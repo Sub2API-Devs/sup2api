@@ -44,7 +44,7 @@ import { useUserFilter } from './users'
 // Records (new-api records): a filter bar + paginated table (useList). The
 // bar shows the common filters (search, time, result, user: picked, or a
 // name search resolved to ids through the core); the others fold under "more
-// filters"; the hit kind (match: exact block cache / similar / auditors,
+// filters"; the hit kind (match: exact block cache / auditors,
 // 0.16.0) sits beside the result. Users, groups and API keys are picked with the host's
 // EntityPicker. The applied ones of those, and the conditions only a link from
 // the detail sets (request, endpoint, session), are removable chips under

@@ -109,36 +109,13 @@ export interface ModEvent {
   text_excerpt?: string
   /** per-stage trace (list and detail; null on 0.1 records) */
   trace?: Trace | null
-  /** what decided the record (0.16.0; absent or '' on older records): the exact block cache, a similar blocked text, or the auditors */
+  /** what decided the record (0.16.0; absent or '' on older records): the exact block cache or the auditors */
   match?: MatchKind | ''
 }
 
 /** What decided a record (GET /events `match`, filter `match=`). */
-export type MatchKind = 'exact' | 'similar' | 'auditor'
-export const MATCH_KINDS: readonly MatchKind[] = ['exact', 'similar', 'auditor']
-
-/** How strong the blocked entry a similar text matched is (sim index entry strength). */
-export type SimStrength = 'auditor' | 'confirmed' | string
-/** What the similarity block did: blocked, review band (moderated as usual), or shadow (counted only). */
-export type SimAction = 'block' | 'review' | 'shadow'
-
-/**
- * The similarity match of a record (GET /events/:id `sim`, 0.16.0; absent
- * when none). jaccard / containment / estimate are 0–1; window is the
- * shingle window the match was computed on.
- */
-export interface SimMatch {
-  entry_id?: number
-  /** the record whose blocked text the entry was made from */
-  source_event_id?: number
-  strength?: SimStrength
-  action?: SimAction | string
-  reason?: string
-  jaccard?: number
-  containment?: number
-  estimate?: number
-  window?: number
-}
+export type MatchKind = 'exact' | 'auditor'
+export const MATCH_KINDS: readonly MatchKind[] = ['exact', 'auditor']
 
 export interface HitCategory {
   category: string
@@ -264,10 +241,6 @@ export interface ModEventDetail extends ModEvent {
   /** full text of the saved input message */
   input_text?: string
   ai_analyzed_at?: string | null
-  /** the similarity match (0.16.0; absent when none) */
-  sim?: SimMatch | null
-  /** the text of the record the similar entry came from (absent when not stored or gone) */
-  sim_source?: { event_id: number; text: string } | null
 }
 
 /** One segment of the saved input message (GET /events/:id/input parts[]). */
@@ -474,10 +447,8 @@ export interface TodayCounts {
   overturned: number
   errors: number
   cache_skipped: number
-  /** 0.16.0 hit kinds of today, when the plugin counts them: exact block cache, similarity block (enforced), shadow matches */
+  /** suspicious requests of today decided by the exact block cache (0.16.0, when the plugin counts them) */
   exact_hits?: number
-  sim_blocked?: number
-  sim_shadow?: number
   auditor_calls: number
   tokens_in: number
   tokens_out: number
@@ -521,8 +492,6 @@ export interface SchemeCounts {
   total: number
   pre: number
   post: number
-  sim_shadow: number
-  sim_enforce: number
   inactive: number
 }
 
@@ -531,8 +500,6 @@ export interface Status {
   running: boolean
   /** the bindings (审核方案, 0.16.0) by how they moderate; inactive = their flow does not apply */
   schemes: SchemeCounts
-  /** the similarity block is on (sim_enabled) */
-  sim_enabled: boolean
   error_rate_alert_percent: number
   today: TodayCounts
   today_from: string
@@ -816,14 +783,11 @@ export interface Binding {
   effective_flow_id?: number
   /** how its requests are moderated (0.16.0): pre = before the upstream call, a hit refuses; post = in the background */
   mode?: BindingMode
-  /** the similarity block (0.16.0) */
-  sim_mode?: SimMode
   /** percent of post requests moderated (0.16.0); pre moderates all */
   sample_rate?: number
 }
 
 export type BindingMode = 'post' | 'pre'
-export type SimMode = 'off' | 'shadow' | 'enforce'
 
 export interface BindingsView {
   bindings: Binding[]
