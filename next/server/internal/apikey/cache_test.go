@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/snapshot"
 )
 
 // reads counts the key lookups of e's database and, while gate is set,
@@ -317,4 +318,55 @@ func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	_, _, okB := c.get("b")
 	_, _, okC := c.get("c")
 	require.Equal(t, []bool{true, false, true}, []bool{okA, okB, okC})
+}
+
+// The shared read is detached from the request but bounded by
+// snapshot.LoadTimeout: a hung connection does not keep it forever.
+func TestCacheReadDetachedButBounded(t *testing.T) {
+	e := setup(t)
+	raw := e.addKey(e.user, e.pubGroup())
+	type seen struct {
+		err      error
+		deadline time.Time
+		ok       bool
+	}
+	got := make(chan seen, 1)
+	require.NoError(t, e.db.Gorm.Callback().Row().Before("gorm:row").Register("test:read_ctx", func(tx *gorm.DB) {
+		d, ok := tx.Statement.Context.Deadline()
+		got <- seen{tx.Statement.Context.Err(), d, ok}
+	}))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // the client left
+	_, _ = e.svc.Authenticate(ctx, raw)
+	r := <-got
+	require.NoError(t, r.err, "the request's cancellation reached the read")
+	require.True(t, r.ok, "the read has no deadline")
+	require.False(t, r.deadline.After(time.Now().Add(snapshot.LoadTimeout)))
+}
+
+// DropIfExhausted (called after a capped key's row is billed) drops the key
+// at once when its cap is reached, so it is refused before quotaTTL; a key
+// under its cap stays cached.
+func TestDropIfExhausted(t *testing.T) {
+	e := setup(t)
+	raw := e.addKey(e.user, e.pubGroup())
+	id := keyIDOf(t, e, raw)
+	e.exec(`UPDATE api_keys SET quota_limit = 1 WHERE id = $1`, id)
+	r := countReads(t, e)
+	clock(e) // no expiry during the test
+	_, err := e.svc.Authenticate(t.Context(), raw)
+	require.NoError(t, err)
+
+	e.write(`UPDATE api_keys SET quota_used = 0.5 WHERE id = $1`, id)
+	e.svc.DropIfExhausted(t.Context(), id)
+	_, err = e.svc.Authenticate(t.Context(), raw)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, r.n.Load(), "a key under its cap was dropped")
+
+	e.write(`UPDATE api_keys SET quota_used = 1 WHERE id = $1`, id)
+	e.svc.DropIfExhausted(t.Context(), id)
+	p, err := e.svc.Authenticate(t.Context(), raw)
+	require.NoError(t, err)
+	require.True(t, p.KeyQuota.Exhausted(), "the used-up key was served from the cache")
+	require.EqualValues(t, 2, r.n.Load())
 }

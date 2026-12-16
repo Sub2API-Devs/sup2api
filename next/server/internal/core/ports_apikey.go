@@ -154,6 +154,14 @@ type APIKeyInvalidator interface {
 	InvalidateAPIKeys(ctx context.Context, c APIKeyChange)
 }
 
+// APIKeyQuotaWatcher drops an API key from the authentication caches once
+// its spend cap is reached (apikey.Service): the biller calls it after it
+// billed a row of a key with a cap, so the key is refused from the next
+// request on, not only when its cached row expires (CONTRACTS §168).
+type APIKeyQuotaWatcher interface {
+	DropIfExhausted(ctx context.Context, keyID int64)
+}
+
 // InvalidateAPIKeys is inv.InvalidateAPIKeys; a nil inv does nothing.
 func InvalidateAPIKeys(ctx context.Context, inv APIKeyInvalidator, c APIKeyChange) {
 	if inv != nil {
