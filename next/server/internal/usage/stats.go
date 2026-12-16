@@ -256,10 +256,8 @@ func (s *Service) loadOverview(ctx context.Context, tz string, loc *time.Locatio
 		if of.scoped {
 			inScope(&f, g, of.accounts)
 		} else {
-			// A plugin's request (an account probe, CONTRACTS §163) has no
-			// user (user_id 0): it is no user's usage. The account side keeps
-			// it, as usage the account served.
-			f.And("u.user_id <> 0")
+			// The account side keeps a probe, as usage the account served.
+			noProbes(&f)
 		}
 		span, err := rollupSpan(ctx, tx, w.last30d, time.Now(), loc)
 		if err != nil {
@@ -365,6 +363,7 @@ func (s *Service) realtime(c *gin.Context, self *int64) {
 		httpapi.Fail(c, err)
 		return
 	}
+	userRows(c, &f)
 	s.serveRealtime(c, f)
 }
 
