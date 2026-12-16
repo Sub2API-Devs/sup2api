@@ -10,8 +10,9 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Plugin KV rules (HostService.KVGet / KVSet / KVDelete / KVList and the
-// batch calls KVGetMany / KVSetMany / KVDeleteMany, CONTRACTS §93). They are
+// Plugin KV rules (HostService.KVGet / KVSet / KVDelete / KVList, the
+// batch calls KVGetMany / KVSetMany / KVDeleteMany, CONTRACTS §93, and
+// KVCompareAndSwap, CONTRACTS §166). They are
 // written once, here: the host enforces them with the Check functions below,
 // the SDK applies them before it sends a batch (so that a batch it serves
 // with single calls, for a KV without batch calls, follows the same rules) and the
@@ -38,6 +39,10 @@ const (
 	// HostService call that carries the batch has no smaller bound (the
 	// broker receives up to gRPC's math.MaxInt32).
 	KVBatchMaxBytes = 3 << 20
+
+	// KVCompareAndSwapHostAPIVersion is the first Host API version whose
+	// host serves KVCompareAndSwap (CONTRACTS §166).
+	KVCompareAndSwapHostAPIVersion = 12
 )
 
 // The Check functions return nil for an argument that follows the rules and
@@ -77,6 +82,23 @@ func CheckKVTTL(ttlSeconds int64) error {
 		return kvInvalid("ttl_seconds must be 0..%d", KVMaxTTLSeconds)
 	}
 	return nil
+}
+
+// CheckKVCompareAndSwap checks one KVCompareAndSwap request: the namespace
+// and key, then expect (KVMaxValueBytes, only when expectFound), then, for a
+// write (not del), the value and the ttl, exactly as KVSet checks them. A
+// delete ignores its value and ttl.
+func CheckKVCompareAndSwap(ns, key string, expectFound bool, expectBytes int, del bool, valueBytes int, ttlSeconds int64) error {
+	if err := cmp.Or(CheckKVNamespace(ns), CheckKVKey(key)); err != nil {
+		return err
+	}
+	if expectFound && expectBytes > KVMaxValueBytes {
+		return kvInvalid("expect exceeds %d bytes", KVMaxValueBytes)
+	}
+	if del {
+		return nil
+	}
+	return cmp.Or(CheckKVValue(valueBytes), CheckKVTTL(ttlSeconds))
 }
 
 // CheckKVBatchKeys checks one KVGetMany or KVDeleteMany request: the
