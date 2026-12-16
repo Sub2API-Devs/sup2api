@@ -32,6 +32,8 @@ func TestRetryable(t *testing.T) {
 	}{
 		{&ProbeError{StatusCode: 200, Code: "server_is_overloaded"}, true},
 		{&ProbeError{StatusCode: 200, Code: "invalid_answer"}, true},
+		{&ProbeError{StatusCode: 200, Code: "incomplete_answer"}, true},
+		{&ProbeError{StatusCode: 0, Code: "probe_timeout"}, true},
 		{&ProbeError{StatusCode: 0, Code: "transport_error"}, true},
 		{&ProbeError{StatusCode: 529, Code: "overloaded_error"}, true},
 		{&ProbeError{StatusCode: 503}, true},

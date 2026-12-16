@@ -1,5 +1,3 @@
-github.com/Ikaleio/dubias/sdk/go v0.2.2 h1:nJCavhOnyDzxmSKVY2wpAx+384KIaDwPkDRLTtniBHw=
-github.com/Ikaleio/dubias/sdk/go v0.2.2/go.mod h1:m0DEuPKAdepmQgFDtigkPYooBVZv/smNX+WZpp9Ekg8=
 github.com/Masterminds/semver/v3 v3.5.0 h1:kQceYJfbupGfZOKZQg0kou0DgAKhzDg2NZPAwZ/2OOE=
 github.com/Masterminds/semver/v3 v3.5.0/go.mod h1:4V+yj/TJE1HU9XfppCwVMZq3I84lprf4nC11bSS5beM=
 github.com/bufbuild/protocompile v0.14.1 h1:iA73zAf/fyljNjQKwYzUHD6AD4R8KMasmwa/FBatYVw=
