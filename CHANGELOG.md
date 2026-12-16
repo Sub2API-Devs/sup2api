@@ -24,7 +24,7 @@
 
 ## 2026-12-16
 
-### 核心 0.3.13 上 server 集群：modelcheck 0.2.0 检测不再全集群串行、内置 codex 换成线上 0.7.6 原包（`f55c5de80`；无迁移；双节点 rolling-v1 零中断；网关仍 0.1.141；ec2pool 未升级）
+### 核心 0.3.13 上 server 集群与 ec2pool：modelcheck 0.2.0 检测不再全集群串行、内置 codex 换成线上 0.7.6 原包（`f55c5de80`；无迁移；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4 秒；网关仍 0.1.141）
 
 - **代码**：`thread/61/agent/a1` `f55c5de80` = develop `7475649bb`（#58 PR #48 modelcheck 0.2.0，#60 PR #47 codex/codex-cli 0.7.5/0.7.6 源码回到仓库）+ 合入 PR #46（`thread/56-moderation-0-16-1-04-00-oom`：moderation 0.16.1 与 0.3.12 发布记录）+ 合入 PR #45（`thread/51-49-50-server-ec2pool`：0.3.11 发布记录）。核心最后迁移仍是 0134，schema 不变（`ff74a74e…6944ee4`），modelcheck 没有新迁移。
 - **构建**（server 本机，`stage/own-0.3.13/`，worktree `~/sup2api/release-0.3.13`）：`bin/sub2api` `d823cef2…1f02`、`bin/sub2api-plugin` `707f75d2…a761`。10 个版本没变的内置包复用 0.3.12 bundle 原包；内置 codex 由 0.7.4 换成线上正在用的 0.7.6 原包（取自 0.3.10 bundle，`05038a72…`，与库里一致），其 codex-cli `b8f3dd60…` 与两节点线上 helper 逐字节相同（0.3.12 bundle 里 0.7.4 带的 `a2b927e7…` 本来就比线上旧，差异属预期）；只有 `modelcheck-0.2.0.s2plugin`（`67f7a401…`）是新包。与 0.3.12 bundle 比对只有这三处变化，17 个第一方包离线生产模式校验通过。清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7`，strategy rolling。
@@ -37,8 +37,16 @@
   - 其他冒烟（临时密钥已删）：分组 9 Claude、分组 19 Gemini 经两节点 7/8 返回 200 且已计费（1 个 Gemini 上游 502）；余额变化等于冒烟费用，无预扣，`503 billing busy` 0。
   - 观察 02:35–02:57：34 次请求，失败只有 codex 号停用导致的 503 no_account 12 次（升级前 1 小时 27 次）和 Gemini 上游 502 2 次，计费 pending/failed 0，无自动停用；`/readyz` 203 次探测全 200。api_key 118（new-api 渠道 392）升级前后都没有流量，无法对比。
   - **modelcheck 提速**：分组 22（16 个号、gpt-6.3-astra）一批，0.1.0 定时批（02:00:01–02:33:53）**33.9 分钟** → 0.2.0 手动批（02:36:07–02:39:49）**3.7 分钟**。探测各 144 次，overloaded 比例 59.7% → 50.0%，并发没有让上游过载变多；这些号已停用、没有真实流量，对正常流量无影响。两批结论几乎都是 mismatched（与 #58 已知的判定问题一致）。停用的号仍会被巡检。
-- **回退**：无迁移，可用 0.3.12 清单 `6d1a4f2f…b280` 建 rolling-v1 反向计划（先只读预检）；插件只升不降，核心回退后 modelcheck 仍是 0.2.0。modelcheck 需要回到 0.1.0 时先停用插件或在配置里关掉 `enabled`，或手工 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.1.0"}`（表结构相同，未实测）。
-- 现场文件：server `~/rel0313/`、`~/sup2api-managed/stage/own-0.3.13/`；部署记录见共享目录 `thread61/deploy.md`。
+- **ec2pool**（北京时间 10:43–11:17）：
+  - 没有用 server 的清单：ec2pool 的内置包和 builtin/trust.pub 用本机密钥 `sup2api-ec2pool-2026`，换成 server 的 `sup2api-plugins-2026` 会让已装插件验签失败。改为本机用同一提交 `f55c5de80` 构建（`/opt/sup2api-gw/stage/own-0.3.13/`），清单 **`f5c6058002510f7d4cb2b54efba7f8ce4eaa0eb54a8af571a16bde246c9b8ce3`**（与 server 不同）；`bin/sub2api` `d823cef2…1f02` 与 server 逐字节一致。没变的内置包复用 ec2pool 自己的原包（moderation-0.16.1 `f086e9c1…`、codex-0.7.6 `a5b627aa…` 均与线上一致），只有 modelcheck-0.2.0（`1592594f…`）用 ec2pool 密钥新签；与 0.3.12 bundle 比对只有这三处变化，trust.pub 不变，17 个包离线校验通过。
+  - 备份 `/opt/sup2api-gw/backups/sup2api-pre-0.3.13-20261216T025557Z.dump`（208,636,226 字节，112 个 TABLE DATA 条目，sha256 `a2318a9b…a030d3c5`）；另导出失败策略、codex 设置、审核配置、账号协议、modelcheck 状态与 #37 PG 内存参数。
+  - 预检 primary-first-v1、blockers 为空（expected_revision 66）；计划 `43d3a5c11da5b0c888772c15870a1619`，`/readyz` 本机 10:56:38.2–10:56:42.2 **中断约 4.0 秒**，公网 sslip 约 4.2 秒；revision 66 → 68。
+  - 核验：核心 0.3.13、迁移 134，6 个启用插件 active、restarts 0；modelcheck 存入 0.2.0 包，仍为预装未启用；日志 ERROR 0、panic 0；失败策略、#37 PG 内存参数（8g / 2GB / 6GB）、codex 设置、审核配置（未配审核器）、账号协议与升级前一致，codex 包与 helper 哈希不变。
+  - codex 冒烟（临时密钥已删）：HTTP `/v1/responses`、`/v1/chat/completions`、`/v1/messages` 非流式与流式 6/6 返回 200 且已计费，原生 WS 两轮 `WS-SMOKE OK`；零预扣、`503 billing busy` 0，扣费流水链式闭合。
+  - 观察 10:56–11:17：1559 次请求，成功率 98.97%（升级前 1 小时 2885 次，99.34%），5xx 1（上游连接失败）、429 / overloaded / 401 都是 0，只有 15 个 499，无自动停用；`/readyz` 215 次探测全 200。日志里换号前的上游 `server_is_overloaded` 次数与升级前几个半小时相当（49–53 次/半小时），属上游波动。
+  - 回退：无迁移，可用 0.3.12 清单 `791d897f…5a4b` 先只读预检，再建 primary-first-v1 反向计划（约 4 秒中断）；插件只升不降。
+- **回退（server）**：无迁移，可用 0.3.12 清单 `6d1a4f2f…b280` 建 rolling-v1 反向计划（先只读预检）；插件只升不降，核心回退后 modelcheck 仍是 0.2.0。modelcheck 需要回到 0.1.0 时先停用插件或在配置里关掉 `enabled`，或手工 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.1.0"}`（表结构相同，未实测）。
+- 现场文件：server `~/rel0313/`、`~/sup2api-managed/stage/own-0.3.13/`；ec2pool `/opt/sup2api-gw/rel0313/`、`/opt/sup2api-gw/stage/own-0.3.13/`、worktree `/opt/sup2api-gw/src0313`；部署记录见共享目录 `thread61/deploy.md`。
 
 本次发布包含的改动：
 

@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-15 起）：网关托管，单节点，网关 0.1.141、核心 0.3.12（都是本机构建）；codex 0.7.6，moderation 0.16.1，`native_websocket` 打开；modelcheck 0.1.0 已预装未启用
+## 现状（2026-12-16 起）：网关托管，单节点，网关 0.1.141、核心 0.3.13（都是本机构建）；codex 0.7.6，moderation 0.16.1，`native_websocket` 打开；modelcheck 0.2.0 已预装未启用
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -16,6 +16,15 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+
+## 2026-12-16 核心 0.3.13（无迁移，primary-first，本机构建；modelcheck 0.2.0、内置 codex 换成线上 0.7.6 原包）
+
+- 同一提交 `f55c5de80`（与 server 集群相同代码），worktree `src0313`，`stage/own-0.3.13/`，密钥 `sup2api-ec2pool-2026`（不能用 server 的清单：trust.pub 不同）。清单 `f5c6058002510f7d4cb2b54efba7f8ce4eaa0eb54a8af571a16bde246c9b8ce3`；`bin/sub2api` `d823cef2…1f02` 与 server 一致；除 modelcheck-0.2.0 外内置包复用本机原包（codex-0.7.6 `a5b627aa…` 取自 `stage/codex-0.7.6`）。
+- 备份 `backups/sup2api-pre-0.3.13-20261216T025557Z.dump`（sha256 `a2318a9b…a030d3c5`）。预检 primary-first-v1（revision 66 → 68），计划 `43d3a5c11da5b0c888772c15870a1619`，本机 `18080` 停服约 4.0 秒（10:56:38.2–10:56:42.2 北京），公网 sslip 4.2 秒。
+- 核验：6 个启用插件 active，modelcheck 0.2.0 预装未启用；ERROR 0；失败策略、#37 PG 内存参数、codex 设置前后一致；codex HTTP 6/6 与原生 WS 两轮冒烟通过、计费正常。观察 20 分钟成功率 98.97%（升级前 99.34%），overloaded 0。记录 `rel0313/`，详见 CHANGELOG 2026-12-16 一节。
+- 回退：用 0.3.12 清单 `791d897f4fb5b7192484d2ad18c2faf49ba03be9097421b4386aa4ad89865a4b` 建 primary-first-v1 反向计划（插件只升不降）。
+
+## 2026-12-15 核心 0.3.12（moderation 0.16.1，primary-first 约 4 秒；详见 CHANGELOG 2026-12-15 一节）
 
 ## 2026-12-14 核心 0.3.11（迁移 0134，primary-first，本机构建；计费去热点与新增内置插件 modelcheck 0.1.0）
 
