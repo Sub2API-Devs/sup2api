@@ -44,28 +44,28 @@ func TestManagedReadinessFollowsIndependentApprovedPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = approvedPluginsReady(ctx, db, registry.New(), "0.1.0"); err == nil {
+	if _, err = approvedPluginsReady(ctx, db, registry.New(), "0.1.0", nil); err == nil {
 		t.Fatal("missing third-party runtime was ready")
 	}
 	reg := managedRegistry{generation: managedGeneration{info: core.PluginInfo{Key: "thirdparty", Version: "2.0.0", Manifest: &manifest.Manifest{HostCompat: ">=0.1.0 <0.2.0"}}}}
-	if _, err = approvedPluginsReady(ctx, db, reg, "0.1.0-dev"); err != nil {
+	if _, err = approvedPluginsReady(ctx, db, reg, "0.1.0-dev", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = approvedPluginsReady(ctx, db, reg, "0.2.0"); err == nil {
+	if _, err = approvedPluginsReady(ctx, db, reg, "0.2.0", nil); err == nil {
 		t.Fatal("incompatible core was ready")
 	}
 	_, err = db.SQL.ExecContext(ctx, `UPDATE plugin_versions SET consent_status='rejected' WHERE plugin_key='thirdparty'`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = approvedPluginsReady(ctx, db, reg, "0.1.0"); err == nil {
+	if _, err = approvedPluginsReady(ctx, db, reg, "0.1.0", nil); err == nil {
 		t.Fatal("revoked plugin was ready")
 	}
 	_, err = db.SQL.ExecContext(ctx, `UPDATE plugins SET status='disabled' WHERE key='thirdparty'`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = approvedPluginsReady(ctx, db, registry.New(), "0.1.0"); err != nil {
+	if _, err = approvedPluginsReady(ctx, db, registry.New(), "0.1.0", nil); err != nil {
 		t.Fatal("disabled independent plugin blocked core", err)
 	}
 	// A removed bundled plugin is absent from the authority and is never
@@ -74,7 +74,7 @@ func TestManagedReadinessFollowsIndependentApprovedPlugins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = approvedPluginsReady(ctx, db, registry.New(), "0.1.0"); err != nil {
+	if _, err = approvedPluginsReady(ctx, db, registry.New(), "0.1.0", nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -93,26 +93,99 @@ func TestManagedReadinessWaitsForPermissionRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := &manifest.Manifest{HostCompat: ">=0.1.0 <0.2.0", HostPermissions: []manifest.HostPermission{{ID: "db.schema"}, {ID: "net.outbound", Optional: true}}}
+	cache := &grantsCache{} // the same answers with the grants cached
 	loaded := func(granted ...string) managedRegistry {
 		return managedRegistry{generation: managedGeneration{info: core.PluginInfo{Key: "granted", Version: "1.0.0", Manifest: m, GrantedPermissions: granted}}}
 	}
-	if _, err = approvedPluginsReady(ctx, db, loaded("db.schema", "net.outbound"), "0.1.0"); err != nil {
+	if _, err = approvedPluginsReady(ctx, db, loaded("db.schema", "net.outbound"), "0.1.0", cache); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.SQL.ExecContext(ctx, `UPDATE plugin_permission_grants SET status='revoked' WHERE plugin_key='granted' AND permission='net.outbound'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = approvedPluginsReady(ctx, db, loaded("db.schema", "net.outbound"), "0.1.0"); err == nil || !strings.Contains(err.Error(), "revocation has not converged") {
+	if _, err = approvedPluginsReady(ctx, db, loaded("db.schema", "net.outbound"), "0.1.0", cache); err == nil || !strings.Contains(err.Error(), "revocation has not converged") {
 		t.Fatalf("stale optional grant kept the node ready: %v", err)
 	}
-	if _, err = approvedPluginsReady(ctx, db, loaded("db.schema"), "0.1.0"); err != nil {
+	if _, err = approvedPluginsReady(ctx, db, loaded("db.schema"), "0.1.0", cache); err != nil {
 		t.Fatalf("reloaded generation without the revoked grant: %v", err)
 	}
 	if _, err = db.SQL.ExecContext(ctx, `UPDATE plugin_permission_grants SET status='revoked' WHERE plugin_key='granted' AND permission='db.schema'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = approvedPluginsReady(ctx, db, loaded(), "0.1.0"); err == nil || !strings.Contains(err.Error(), "required permission") {
+	if _, err = approvedPluginsReady(ctx, db, loaded(), "0.1.0", cache); err == nil || !strings.Contains(err.Error(), "required permission") {
 		t.Fatalf("revoked required permission kept the node ready: %v", err)
+	}
+}
+
+// The readiness check reads a plugin's grants again only when its
+// authorization revision or local version moved: unchanged grants cost no
+// grant-table statement, a revocation written in SQL alone (no event) is
+// read by the next check.
+func TestManagedReadinessReadsGrantsOnlyWhenTheRevisionMoves(t *testing.T) {
+	base := testutil.DB(t)
+	ctx := context.Background()
+	_, err := base.SQL.ExecContext(ctx, `INSERT INTO plugins(key,name,status,active_version) VALUES('cached','{}','enabled','1.0.0');
+		INSERT INTO plugin_versions(plugin_key,version,manifest,manifest_hash,package_sha256,package_size,signature_status,consent_status)
+		VALUES('cached','1.0.0','{}','hash','hash',5,'valid','approved'),('cached','1.1.0','{}','hash','hash',5,'valid','approved');
+		INSERT INTO plugin_permission_grants(plugin_key,permission,status,plugin_version,manifest_hash)
+		VALUES('cached','db.schema','granted','1.0.0','hash')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, queries := testutil.Traced(base)
+	grantReads := func() (n int) {
+		for _, q := range queries.Take() {
+			if strings.Contains(q, "plugin_permission_grants") || strings.Contains(q, "plugin_staged_grants") {
+				n++
+			}
+		}
+		return n
+	}
+	m := &manifest.Manifest{HostCompat: ">=0.1.0 <0.2.0", HostPermissions: []manifest.HostPermission{{ID: "db.schema"}}}
+	at := func(version string) managedRegistry {
+		return managedRegistry{generation: managedGeneration{info: core.PluginInfo{Key: "cached", Version: version, Manifest: m, GrantedPermissions: []string{"db.schema"}}}}
+	}
+	cache := &grantsCache{}
+	ready := func(version string) error {
+		_, err := approvedPluginsReady(ctx, db, at(version), "0.1.0", cache)
+		return err
+	}
+
+	if err := ready("1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	if n := grantReads(); n != 1 {
+		t.Fatalf("first check read the grants %d times, want 1", n)
+	}
+	for range 3 {
+		if err := ready("1.0.0"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := grantReads(); n != 0 {
+		t.Fatalf("checks with an unchanged revision read the grants %d times", n)
+	}
+
+	// Another local version (an upgrade on this node) reads them again.
+	if _, err := base.SQL.ExecContext(ctx, `UPDATE plugins SET desired_version='1.1.0' WHERE key='cached';
+		INSERT INTO plugin_rollouts(plugin_key,action,from_version,target_version,phase) VALUES('cached','upgrade','1.0.0','1.1.0','preparing')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ready("1.1.0"); err != nil {
+		t.Fatal(err)
+	}
+	if n := grantReads(); n != 1 {
+		t.Fatalf("a new local version read the grants %d times, want 1", n)
+	}
+
+	if _, err := base.SQL.ExecContext(ctx, `UPDATE plugin_permission_grants SET status='revoked' WHERE plugin_key='cached'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := ready("1.1.0"); err == nil || !strings.Contains(err.Error(), "revocation has not converged") {
+		t.Fatalf("a revocation in SQL alone kept the node ready: %v", err)
+	}
+	if n := grantReads(); n != 1 {
+		t.Fatalf("the check after the revocation read the grants %d times, want 1", n)
 	}
 }
 
@@ -210,7 +283,7 @@ func TestManagedAdmissionUsesPersistedBootAndRoles(t *testing.T) {
 		return verifyAdmission(ctx, db, "node", a)
 	}
 	m.check = func(ctx context.Context) (string, error) {
-		return approvedPluginsReady(ctx, db, registry.New(), "0.1.0")
+		return approvedPluginsReady(ctx, db, registry.New(), "0.1.0", nil)
 	}
 	var starts atomic.Int32
 	m.start = func() error { starts.Add(1); return nil }
