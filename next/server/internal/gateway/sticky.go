@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/snapshot"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
@@ -35,7 +36,6 @@ const (
 	onFailureStick    = "stick"
 
 	rulesTTL             = 30 * time.Second
-	rulesErrorTTL        = 3 * time.Second
 	stickyRedisTimeout   = 200 * time.Millisecond
 	maxStickyValueBytes  = 4 << 10
 	stickyStatsKeyPrefix = "sticky:stats:"
@@ -185,62 +185,42 @@ func scanStickyKeys(ctx context.Context, rdb redis.UniversalClient, pattern stri
 
 // ---------------------------------------------------------------- rule cache
 
+// ruleCache holds the enabled rules (snapshot.Value: refreshed in the
+// background past rulesTTL; config:changed invalidates it). Before any load
+// succeeded a failed one serves no rules, and the database is asked again
+// after snapshot.ErrorTTL.
 type ruleCache struct {
-	db *store.DB
-	mu sync.Mutex
-	// list is served until until; a failed load is cached as no rules for
-	// rulesErrorTTL, so a database outage is not queried on every request.
-	until time.Time
-	list  []*stickyRule
-	epoch uint64
+	rules *snapshot.Value[[]*stickyRule]
+	mu    sync.Mutex
 	// override replaces the DB in tests.
 	override []*stickyRule
 }
 
-func newRuleCache(db *store.DB) *ruleCache { return &ruleCache{db: db} }
-
-func (c *ruleCache) invalidate() {
-	c.mu.Lock()
-	c.epoch++
-	c.list, c.until = nil, time.Time{}
-	c.mu.Unlock()
+func newRuleCache(db *store.DB) *ruleCache {
+	return &ruleCache{rules: snapshot.New("sticky rules", rulesTTL, func(ctx context.Context) ([]*stickyRule, error) {
+		if db == nil {
+			return nil, nil
+		}
+		all, err := listRules(ctx, db.Gorm)
+		if err != nil {
+			return nil, err
+		}
+		return activeRules(all), nil
+	})}
 }
+
+func (c *ruleCache) invalidate() { c.rules.Invalidate() }
 
 // get returns the enabled rules in evaluation order. A built-in rule is
 // shadowed by an admin rule with the same name.
 func (c *ruleCache) get(ctx context.Context) []*stickyRule {
 	c.mu.Lock()
-	if c.override != nil {
-		l := c.override
-		c.mu.Unlock()
+	l := c.override
+	c.mu.Unlock()
+	if l != nil {
 		return l
 	}
-	if time.Now().Before(c.until) {
-		l := c.list
-		c.mu.Unlock()
-		return l
-	}
-	epoch := c.epoch
-	c.mu.Unlock()
-	if c.db == nil {
-		return nil
-	}
-	var list []*stickyRule
-	ttl := rulesTTL
-	if all, err := listRules(ctx, c.db.Gorm); err != nil {
-		if ctx.Err() != nil {
-			return nil // this request went away; the database may be fine
-		}
-		slog.WarnContext(ctx, "gateway: load sticky rules", "err", err)
-		ttl = rulesErrorTTL
-	} else {
-		list = activeRules(all)
-	}
-	c.mu.Lock()
-	if c.epoch == epoch {
-		c.list, c.until = list, time.Now().Add(ttl)
-	}
-	c.mu.Unlock()
+	list, _ := c.rules.Get(ctx)
 	return list
 }
 

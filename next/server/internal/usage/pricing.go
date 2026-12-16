@@ -18,6 +18,8 @@ type pending struct {
 	RequestID string
 	UserID    int64
 	APIKeyID  int64
+	// KeyCapped is UsageRecord.KeyCapped (unknown to a retry).
+	KeyCapped bool `json:"-"`
 	GroupID   int64
 	AccountID *int64
 	PluginKey string
@@ -50,7 +52,7 @@ type pending struct {
 
 func fromRecord(rec *core.UsageRecord) *pending {
 	p := &pending{
-		RequestID: trunc(rec.RequestID, 64), UserID: rec.UserID, APIKeyID: rec.APIKeyID, GroupID: rec.GroupID,
+		RequestID: trunc(rec.RequestID, 64), UserID: rec.UserID, APIKeyID: rec.APIKeyID, KeyCapped: rec.KeyCapped, GroupID: rec.GroupID,
 		AccountID: rec.AccountID, PluginKey: rec.PluginKey, Platform: rec.Platform, Protocol: rec.Protocol,
 		AccountType: trunc(rec.AccountType, 50), UpstreamProtocol: trunc(rec.UpstreamProtocol, 100),
 		Model: rec.Model, Success: rec.Success, StatusCode: rec.StatusCode, ErrorType: rec.ErrorType,

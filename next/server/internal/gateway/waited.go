@@ -569,6 +569,7 @@ func cloneUsage(r *core.UsageRecord) *core.UsageRecord {
 	raw, _ := json.Marshal(r)
 	var out core.UsageRecord
 	_ = json.Unmarshal(raw, &out)
+	out.KeyCapped = r.KeyCapped // not in the JSON
 	out.Metrics = preserveHostCacheEvidence(r.Metrics, out.Metrics)
 	for i := range out.Additional {
 		out.Additional[i].Metrics = preserveHostCacheEvidence(r.Additional[i].Metrics, out.Additional[i].Metrics)

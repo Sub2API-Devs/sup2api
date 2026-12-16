@@ -13,6 +13,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest/check"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grants"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grpcruntime"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/registry"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
@@ -50,6 +51,7 @@ type pluginRow struct {
 	desired      *string
 	rowVersion   int64
 	uninstalling bool
+	authRevision int64 // grants.RevisionColumn, read before any snapshot of this pass
 	ro           *rolloutRow
 }
 
@@ -88,12 +90,15 @@ type pluginRecord struct {
 	DesiredVersion *string `gorm:"column:desired_version"`
 	RowVersion     int64   `gorm:"column:row_version"`
 	Uninstalling   bool    `gorm:"column:uninstalling"`
+	AuthRevision   int64   `gorm:"column:auth_revision"`
 }
 
-// selectPlugins selects every plugin with its uninstall marker, by key.
+// selectPlugins selects every plugin with its uninstall marker and its
+// authorization revision, by key.
 func selectPlugins(g *gorm.DB) *gorm.DB {
 	return g.Model(&model.Plugin{}).Select(`key, status, active_version, desired_version, row_version,
-		EXISTS (SELECT 1 FROM plugin_uninstalls u WHERE u.plugin_key = plugins.key) AS uninstalling`).Order("key")
+		EXISTS (SELECT 1 FROM plugin_uninstalls u WHERE u.plugin_key = plugins.key) AS uninstalling, ` + grants.RevisionColumn).
+		Joins(grants.RevisionJoin).Order("key")
 }
 
 func (c *Controller) loadPlugins(ctx context.Context) ([]*pluginRow, error) {
@@ -106,7 +111,7 @@ func (c *Controller) loadPlugins(ctx context.Context) ([]*pluginRow, error) {
 	byKey := map[string]*pluginRow{}
 	for _, r := range recs {
 		p := &pluginRow{key: r.Key, status: r.Status, active: r.ActiveVersion, desired: r.DesiredVersion,
-			rowVersion: r.RowVersion, uninstalling: r.Uninstalling}
+			rowVersion: r.RowVersion, uninstalling: r.Uninstalling, authRevision: r.AuthRevision}
 		out = append(out, p)
 		byKey[p.key] = p
 	}
@@ -143,7 +148,12 @@ func (c *Controller) Reconcile(ctx context.Context) {
 		}
 	}
 	seen := map[string]bool{}
+	revisions := make(map[string]int64, len(rows))
+	for _, p := range rows {
+		revisions[p.key] = p.authRevision
+	}
 	var wg sync.WaitGroup
+	wg.Go(func() { c.refreshDraining(ctx, revisions) })
 	reports := make([]core.PluginNodeState, len(rows))
 	for idx, p := range rows {
 		seen[p.key] = true
@@ -322,11 +332,11 @@ func (c *Controller) reconcileKey(ctx context.Context, s *slot, p *pluginRow) co
 	}
 	s.mu.Unlock()
 
+	refreshInstances(ctx, running, p.authRevision, func(err error) {
+		c.log.Debug("plugin refresh failed", "plugin", p.key, "err", err)
+	})
 	stale := false
 	for idx, inst := range running {
-		if err := inst.Refresh(ctx); err != nil {
-			c.log.Debug("plugin refresh failed", "plugin", p.key, "err", err)
-		}
 		// Resource limits changed but the "resources" broadcast was missed
 		// (or an earlier restart failed): replace the instance now.
 		if la, ok := inst.(limitsAware); ok && retryOK[idx] && la.LimitsStale() {

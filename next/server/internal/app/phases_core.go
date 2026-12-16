@@ -170,11 +170,15 @@ func (b *boot) buildIdentity() error {
 // buildKeys builds the groups, the API keys and the proxies.
 func (b *boot) buildKeys() error {
 	b.buildGroups()
-	b.keys = apikey.New(b.db, b.rdb, b.az, b.reg)
+	b.keys = apikey.New(b.db, b.cl.Bus, b.az, b.reg)
+	// What changes a key's authentication drops its cached row (apikey:changed).
+	b.grp.Keys, b.seg.Keys, b.idm.Keys = b.keys, b.keys, b.keys
 	b.keys.Cipher = b.cipher
 	// Per-key caps the owners set (CONTRACTS §60): minute windows and slots.
 	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, "apikey"), b.cl.Slots
 	b.keys.Balances = b.bill
+	// A capped key that billing used up is refused at once (CONTRACTS §168).
+	b.settler.SetKeyQuotas(b.keys)
 	b.prx = proxy.New(b.db, b.cipher, b.cl.Bus, proxy.Options{AllowPrivate: b.cfg.AllowPrivateUpstream, Registry: b.reg, Events: b.events, ScopeGrants: b.az})
 	// Per-account rpm/tpm limits (CONTRACTS §18).
 	b.limiter = account.NewLimiter(b.rdb)
@@ -194,7 +198,7 @@ func (b *boot) buildKeys() error {
 // rates, the model prices and rates) in the group's transaction
 // (CONTRACTS §97).
 func (b *boot) buildGroups() {
-	b.grp = group.New(b.db, b.rdb, b.cl.Bus, b.reg, b.az, b.bill)
+	b.grp = group.New(b.db, b.cl.Bus, b.reg, b.az, b.bill)
 	b.seg = segment.New(segment.Deps{DB: b.db, Authz: b.az, Users: b.az, Platforms: b.grp.Platforms, RatesChanged: b.bill.RatesChanged})
 	b.grp.Parts = []core.GroupWritePart{b.seg, b.bill}
 }

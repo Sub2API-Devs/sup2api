@@ -231,6 +231,10 @@ type BillInput struct {
 	// Reserve registers a plugin's estimate for the reconcile loop; nil for
 	// an ordinary row.
 	Reserve *ReservationEntry
+	// CappedKeyID is the row's API key when it has a spend cap: once the
+	// row is billed, the biller drops the key from the authentication
+	// caches if the cap is reached (APIKeyQuotaWatcher). 0 for none.
+	CappedKeyID int64
 }
 
 // BillPrice is a retry's price of a row.

@@ -73,7 +73,7 @@ func (s *Service) PurgePluginAccounts(ctx context.Context, pluginKey string) (in
 // purged invalidates local caches and
 // broadcasts one account:changed for a bulk deletion.
 func (s *Service) purged(ctx context.Context, pluginKey string, n int) {
-	s.invalidateNode(0)
+	s.invalidateNode(core.AccountChange{})
 	if s.d.Bus == nil {
 		return
 	}
