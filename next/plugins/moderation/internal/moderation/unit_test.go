@@ -555,13 +555,16 @@ func TestRetiredSettings016(t *testing.T) {
 	if !reflect.DeepEqual(s, d) {
 		t.Fatalf("retired keys read: %+v", s)
 	}
-	// The similarity settings: defaults, clamped into 0..1.
-	if d.SimEnabled || d.SimBlockThreshold != 0.85 || d.SimReviewThreshold != 0.5 || d.SimContainment != 0.9 || d.SimConfirmedThreshold != 0.8 || d.SimMinShingles != 30 {
-		t.Fatalf("sim defaults = %+v", d)
+	// The keys of the similarity block removed in 0.16.1: ignored when read,
+	// accepted when saved (a 0.16.0 console still sends them).
+	old := []byte(`{"enabled":true,"sim_enabled":true,"sim_block_threshold":3,"sim_review_threshold":0.9,"sim_containment":"x",
+		"sim_confirmed_threshold":0.8,"sim_min_shingles":0}`)
+	s, err := DecodeSettings(old)
+	if want := DefaultSettings(); err != nil || !s.Enabled || func() bool { want.Enabled = true; return !reflect.DeepEqual(s, want) }() {
+		t.Fatalf("settings with sim keys = %+v, %v", s, err)
 	}
-	if s, _ := DecodeSettings([]byte(`{"sim_enabled":true,"sim_block_threshold":3,"sim_review_threshold":-1,"sim_min_shingles":0}`)); !s.SimEnabled ||
-		s.SimBlockThreshold != 1 || s.SimReviewThreshold != 0 || s.SimMinShingles != 1 {
-		t.Fatalf("sim clamped = %+v", s)
+	if errs := CheckSettings(old); len(errs) > 0 {
+		t.Fatalf("sim keys refused: %v", errs)
 	}
 }
 

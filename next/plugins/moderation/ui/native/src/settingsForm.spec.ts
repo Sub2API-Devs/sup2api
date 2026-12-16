@@ -16,7 +16,7 @@ const REMOVED = [
 /** The keys of the settings page and the watch list's rules (0.16.0), in the order shown. */
 const ORDER = [
   'enabled',
-  'verdict_cache_days', 'sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles',
+  'verdict_cache_days',
   'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images',
   'block_status', 'block_message', 'record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days',
   'fail_policy', 'max_concurrency', 'queue_size', 'max_inflight_mb', 'ttft_timeout_ms', 'error_rate_alert_percent', 'notify_webhook_url', 'notify_webhook_secret',
@@ -26,7 +26,7 @@ const ORDER = [
 const HIDDEN = ['mode', 'api_key']
 
 describe('the settings', () => {
-  it('are the 31 keys of settings_check.go, every shown one once on a page in order, the others hidden', () => {
+  it('are the 25 keys of settings_check.go, every shown one once on a page in order, the others hidden', () => {
     expect(Object.keys(SETTINGS).sort()).toEqual([...ORDER, ...HIDDEN].sort())
     const shown = SECTIONS.flatMap((g) => g.keys)
     expect(new Set(shown).size).toBe(shown.length)
@@ -40,7 +40,6 @@ describe('the settings', () => {
     expect(SECTIONS.map((g) => `${g.page}/${g.id}${g.collapsed ? ' (folded)' : ''}`)).toEqual([
       'settings/master',
       'settings/cache',
-      'settings/simAdvanced (folded)',
       'settings/input',
       'settings/response',
       'settings/records',
@@ -55,15 +54,12 @@ describe('the settings', () => {
     expect(pageKeys('watch')).toEqual(['auto_watch', 'watch_days'])
   })
 
-  it('refuses a review band floor at or above the block threshold', () => {
-    const scope = effectScope()
-    const model = { sim_block_threshold: 0.8, sim_review_threshold: 0.8 }
-    const rules = settingRules(['sim_block_threshold', 'sim_review_threshold'], (k) => k, [])
-    expect(Array.isArray(rules.sim_review_threshold)).toBe(true)
-    const [, check] = rules.sim_review_threshold as Array<{ validator: (v: unknown, ctx: unknown) => unknown }>
-    expect(check.validator(0.8, { model, path: 'sim_review_threshold' })).toBe('settingsTab.reviewBelowBlock')
-    expect(check.validator(0.5, { model, path: 'sim_review_threshold' })).toBeUndefined()
-    scope.stop()
+  it('drops the keys of the similarity block removed in 0.16.1 on save', () => {
+    const SIM = ['sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles']
+    const stored = { enabled: true, verdict_cache_days: 3, ...Object.fromEntries(SIM.map((k) => [k, 0.5])) }
+    const out = currentSettings(stored)
+    for (const k of SIM) expect(out).not.toHaveProperty(k)
+    expect(out).toMatchObject({ enabled: true, verdict_cache_days: 3 })
   })
 
   it('lists the new key of each retired one, and no longer the removed keys', () => {
@@ -214,7 +210,6 @@ describe('the defaults', () => {
       hit_retention_days: 180, other_retention_days: 30, stats_retention_days: 90,
       max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, verdict_cache_days: 7, input_max_chars: 12000,
       input_max_chunks: 8, input_max_images: 8, max_inflight_mb: 128, min_chars: 2,
-      sim_enabled: false, sim_block_threshold: 0.85, sim_review_threshold: 0.5, sim_containment: 0.9, sim_confirmed_threshold: 0.8, sim_min_shingles: 30,
       mode: undefined, api_key: ''
     })
   })
