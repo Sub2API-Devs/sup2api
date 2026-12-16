@@ -85,3 +85,11 @@ func TestCacheWriteEvidenceCloneAndReservedKeyIsolation(t *testing.T) {
 		t.Fatal("same-map host evidence lost")
 	}
 }
+
+// The clone keeps KeyCapped, which is not in the JSON: billing asks about
+// the key's cap only when it is set.
+func TestCloneUsageKeepsKeyCapped(t *testing.T) {
+	if !cloneUsage(&core.UsageRecord{KeyCapped: true}).KeyCapped {
+		t.Fatal("clone lost KeyCapped")
+	}
+}
