@@ -51,7 +51,7 @@ type pluginRow struct {
 	desired      *string
 	rowVersion   int64
 	uninstalling bool
-	authRevision int64 // grants.RevisionColumn, read before any snapshot of this pass
+	authRevision int64 // grants.RevisionColumn, read before any snapshot of this pass; 0 reloads
 	ro           *rolloutRow
 }
 
@@ -140,6 +140,15 @@ func (c *Controller) Reconcile(ctx context.Context) {
 	if err != nil {
 		c.log.Warn("reconcile: load plugins failed", "err", err)
 		return
+	}
+	// A "config" event reloads the plugin's snapshots on this pass whatever
+	// its revision. Taken once the plugins are read, so a failed read loses
+	// none; an event arriving later kicks the next pass.
+	reloads := c.takeReloads()
+	for _, p := range rows {
+		if reloads[p.key] {
+			p.authRevision = 0
+		}
 	}
 	c.setReferenced(rows)
 	for _, p := range rows {

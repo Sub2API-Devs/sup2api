@@ -62,3 +62,32 @@ func TestMigration0136PluginAuthRevisions(t *testing.T) {
 	require.Equal(t, "pa=12, pb=8, pc=1", revs())
 	require.Equal(t, "6", m.read(`SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'plugin_auth_revision%'`))
 }
+
+// The grants a foreign key deletes raise the revision too: deleting a
+// plugins row (uninstall) cascades to its grants, deleting a plugin_versions
+// row to its staged grants. A key installed again keeps counting upwards
+// from where it was, so no snapshot of the old install matches.
+func TestMigration0136CascadesAndReinstall(t *testing.T) {
+	m := newMigrationDB(t, authRevisionsMigration)
+	m.migrateFirst()
+	rev := func() string { return m.read(`SELECT revision FROM plugin_auth_revisions WHERE plugin_key = 'pa'`) }
+	step := func(want, sql string) {
+		t.Helper()
+		m.exec(sql)
+		require.Equal(t, want, rev(), sql)
+	}
+	install := `INSERT INTO plugins (key, name, status) VALUES ('pa', '{}', 'enabled');
+		INSERT INTO plugin_versions (plugin_key, version, manifest, manifest_hash, package_sha256, package_size, signature_status)
+		VALUES ('pa', '2.0.0', '{}', 'h', 's', 1, 'unsigned');
+		INSERT INTO plugin_permission_grants (plugin_key, permission, status, plugin_version, manifest_hash)
+		VALUES ('pa', 'kv', 'granted', '1.0.0', 'h');
+		INSERT INTO plugin_staged_grants (plugin_key, version, permission, status, manifest_hash)
+		VALUES ('pa', '2.0.0', 'kv', 'granted', 'h')`
+	step("3", install)
+	step("4", `DELETE FROM plugin_versions WHERE plugin_key = 'pa'`) // cascades to the staged grant
+	require.Equal(t, "0", m.read(`SELECT count(*) FROM plugin_staged_grants`))
+	step("5", `DELETE FROM plugins WHERE key = 'pa'`) // uninstall: cascades to the grant
+	require.Equal(t, "0", m.read(`SELECT count(*) FROM plugin_permission_grants`))
+	step("8", install)
+	step("10", `DELETE FROM plugins WHERE key = 'pa'`) // both cascades at once
+}
