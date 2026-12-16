@@ -270,8 +270,11 @@ impl ConnState {
         if kind == "error" || kind == "response.failed" {
             self.awaiting_prewarm_response = false;
             self.turn.evict_current();
-            if let Some(ref jar) = self.cookies {
-                jar.evict_routing_affinity(&self.scope);
+            if let Some(jar) = self.cookies.clone() {
+                let scope = self.scope.clone();
+                crate::state_backend::spawn_background(async move {
+                    jar.evict_routing_affinity(&scope).await;
+                });
             }
         }
         if kind == "response.metadata" {
@@ -308,7 +311,7 @@ impl ConnState {
     }
 
     /// Rewrites one message from the core before it goes upstream.
-    pub(crate) fn prepare_outbound(&mut self, text: &str) -> Outbound {
+    pub(crate) async fn prepare_outbound(&mut self, text: &str) -> Outbound {
         let Ok(Value::Object(mut original)) = serde_json::from_str::<Value>(text) else {
             return self.limit(text.to_string());
         };
@@ -370,15 +373,24 @@ impl ConnState {
                 .then(|| serde_json::to_vec(&Value::Object(body.clone())).ok())
                 .flatten();
             let raw_input = serialized.as_deref().unwrap_or(text.as_bytes());
-            if let Some(pooled) = self.session_pool.rewrite_outbound_request(
-                &self.scope,
-                &self.pool_cfg,
-                &mut headers,
-                Some(raw_input),
-            ) {
-                if let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&pooled) {
-                    body = m;
+            match self
+                .session_pool
+                .rewrite_outbound_request(
+                    &self.scope,
+                    &self.pool_cfg,
+                    &mut headers,
+                    Some(raw_input),
+                )
+                .await
+            {
+                Ok(Some(pooled)) => {
+                    if let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&pooled) {
+                        body = m;
+                    }
                 }
+                Ok(None) => {}
+                // Nothing goes upstream without the account's pool state.
+                Err(_) => return Outbound::Reply(shared_state_unavailable()),
             }
         }
 
@@ -746,6 +758,20 @@ pub(crate) fn interrupt_failed(kind: &str, response_id: &str) -> String {
     Value::Object(event).to_string()
 }
 
+/// The local answer to a frame that cannot go out because the account's
+/// shared state is unavailable.
+pub(crate) fn shared_state_unavailable() -> String {
+    serde_json::json!({
+        "type": "error",
+        "status": 503,
+        "error": {
+            "type": crate::state_backend::UNAVAILABLE_TYPE,
+            "message": crate::state_backend::UNAVAILABLE_MESSAGE,
+        }
+    })
+    .to_string()
+}
+
 pub(crate) fn message_too_large(size: usize, limit: usize) -> String {
     serde_json::json!({
         "type": "error",
@@ -953,7 +979,7 @@ where
             }
         };
         let sent = match message {
-            Message::Text(text) => match pump.state.prepare_outbound(text.as_str()) {
+            Message::Text(text) => match pump.state.prepare_outbound(text.as_str()).await {
                 Outbound::Send(s) => pump.send_text(s).await,
                 Outbound::Reply(event) => {
                     let _ = to_local.send(Message::text(event)).await;
@@ -1125,10 +1151,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn turn_state_is_connection_owned_and_downstream_value_is_dropped() {
+    #[tokio::test]
+    async fn turn_state_is_connection_owned_and_downstream_value_is_dropped() {
         let mut st = state(None, None);
-        let first = sent(st.prepare_outbound(&create("t1", "")));
+        let first = sent(st.prepare_outbound(&create("t1", "")).await);
         let cm = first["client_metadata"].as_object().unwrap();
         assert!(
             cm.get(TURN_STATE_KEY).is_none(),
@@ -1138,33 +1164,33 @@ mod tests {
         st.observe_upstream(
             r#"{"type":"response.metadata","headers":{"X-Codex-Turn-State":["ts-1"]}}"#,
         );
-        let second = sent(st.prepare_outbound(&create("t1", "")));
+        let second = sent(st.prepare_outbound(&create("t1", "")).await);
         assert_eq!(second["client_metadata"][TURN_STATE_KEY], "ts-1");
 
-        let third = sent(st.prepare_outbound(&create("t2", "")));
+        let third = sent(st.prepare_outbound(&create("t2", "")).await);
         assert!(third["client_metadata"].get(TURN_STATE_KEY).is_none());
 
         let mut hs = state(None, Some("from-101"));
-        let v = sent(hs.prepare_outbound(&create("t9", "")));
+        let v = sent(hs.prepare_outbound(&create("t9", "")).await);
         assert_eq!(v["client_metadata"][TURN_STATE_KEY], "from-101");
     }
 
-    #[test]
-    fn tool_follow_up_keeps_turn_state_despite_a_new_turn_id() {
+    #[tokio::test]
+    async fn tool_follow_up_keeps_turn_state_despite_a_new_turn_id() {
         let mut st = state(None, Some("ts-101"));
-        let first = sent(st.prepare_outbound(&create("t1", "")));
+        let first = sent(st.prepare_outbound(&create("t1", "")).await);
         assert_eq!(first["client_metadata"][TURN_STATE_KEY], "ts-101");
         st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_1"}}"#);
 
         // A client without turn ids: the core made up another turn id for
         // the tool output that continues resp_1.
         let follow_up = r#"{"type":"response.create","model":"gpt-6","stream":true,"previous_response_id":"resp_1","input":[{"type":"function_call_output","call_id":"c1","output":"ok"}],"client_metadata":{"turn_id":"t-other"}}"#;
-        let v = sent(st.prepare_outbound(follow_up));
+        let v = sent(st.prepare_outbound(follow_up).await);
         assert_eq!(v["client_metadata"][TURN_STATE_KEY], "ts-101");
 
         // A continuation that brings a user message is the next user turn.
         let next = create("t-next", r#""previous_response_id":"resp_1","#);
-        let v = sent(st.prepare_outbound(&next));
+        let v = sent(st.prepare_outbound(&next).await);
         assert!(v["client_metadata"].get(TURN_STATE_KEY).is_none());
     }
 
@@ -1180,11 +1206,11 @@ mod tests {
         assert_eq!(turn_key(&body, raw).as_deref(), Some("anchor:1:0:u1"));
     }
 
-    #[test]
-    fn restamps_request_start_ms_at_send_time() {
+    #[tokio::test]
+    async fn restamps_request_start_ms_at_send_time() {
         let mut st = state(None, None);
         let before = now_unix_ms();
-        let v = sent(st.prepare_outbound(&create("t1", "")));
+        let v = sent(st.prepare_outbound(&create("t1", "")).await);
         let stamped: u128 = v["client_metadata"][STREAM_REQUEST_START_MS_KEY]
             .as_str()
             .unwrap()
@@ -1239,12 +1265,12 @@ mod tests {
         assert!(orders.len() > 1, "HashMap order should vary per request");
     }
 
-    #[test]
-    fn client_metadata_is_inserted_before_access_programs_when_missing() {
+    #[tokio::test]
+    async fn client_metadata_is_inserted_before_access_programs_when_missing() {
         let mut st = state(None, None);
         let v = sent(st.prepare_outbound(
             r#"{"type":"response.create","model":"m","generate":false,"access_programs":null,"request_country":"US"}"#,
-        ));
+        ).await);
         let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
         assert_eq!(
             keys,
@@ -1259,11 +1285,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn previous_response_id_must_belong_to_this_connection() {
+    #[tokio::test]
+    async fn previous_response_id_must_belong_to_this_connection() {
         let mut st = state(None, None);
         let foreign = create("t1", r#""previous_response_id":"resp_other","#);
-        let Outbound::Reply(reply) = st.prepare_outbound(&foreign) else {
+        let Outbound::Reply(reply) = st.prepare_outbound(&foreign).await else {
             panic!("foreign previous_response_id must not go upstream");
         };
         let v: Value = serde_json::from_str(&reply).unwrap();
@@ -1285,18 +1311,21 @@ mod tests {
 
         st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_mine"}}"#);
         let own = create("t1", r#""previous_response_id":"resp_mine","#);
-        let v = sent(st.prepare_outbound(&own));
+        let v = sent(st.prepare_outbound(&own).await);
         assert_eq!(v["previous_response_id"], "resp_mine");
 
         // null / absent previous_response_id is a new chain.
-        let v = sent(st.prepare_outbound(&create("t1", r#""previous_response_id":null,"#)));
+        let v = sent(
+            st.prepare_outbound(&create("t1", r#""previous_response_id":null,"#))
+                .await,
+        );
         assert!(v["previous_response_id"].is_null());
     }
 
-    #[test]
-    fn outbound_limit_replies_locally_with_413() {
+    #[tokio::test]
+    async fn outbound_limit_replies_locally_with_413() {
         let mut st = state(Some(64), None);
-        let Outbound::Reply(r) = st.prepare_outbound(&create("t1", "")) else {
+        let Outbound::Reply(r) = st.prepare_outbound(&create("t1", "")).await else {
             panic!("over-limit message must not be sent");
         };
         let v: Value = serde_json::from_str(&r).unwrap();
@@ -1306,8 +1335,9 @@ mod tests {
         st.remember_response_id(&"r".repeat(80));
         let interrupt =
             r#"{"type":"response.interrupt","response_id":"r","mode":"discard_partial_items"}"#;
-        let Outbound::Reply(r) =
-            st.prepare_outbound(&interrupt.replace("\"r\"", &format!("\"{}\"", "r".repeat(80))))
+        let Outbound::Reply(r) = st
+            .prepare_outbound(&interrupt.replace("\"r\"", &format!("\"{}\"", "r".repeat(80))))
+            .await
         else {
             panic!("over-limit interrupt must not be sent");
         };
@@ -1316,17 +1346,17 @@ mod tests {
         // Other messages pass through byte for byte.
         let other = r#"{"type":"session.update","x":1}"#;
         assert_eq!(
-            open.prepare_outbound(other),
+            open.prepare_outbound(other).await,
             Outbound::Send(other.to_string())
         );
         assert_eq!(
-            open.prepare_outbound("not json"),
+            open.prepare_outbound("not json").await,
             Outbound::Send("not json".into())
         );
     }
 
-    #[test]
-    fn session_pool_maps_websocket_ids_like_http() {
+    #[tokio::test]
+    async fn session_pool_maps_websocket_ids_like_http() {
         let pool = Arc::new(SessionPool::new());
         let cfg = SessionPoolConfig {
             pool_size: 2,
@@ -1350,14 +1380,16 @@ mod tests {
         let scope = "account:7|proxy:direct|id:none".to_string();
         // The handshake is pooled first (server.rs), exactly like an HTTP request.
         let mut handshake = logical.clone();
-        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None);
+        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None)
+            .await
+            .unwrap();
         let pooled_thread = handshake["thread-id"].to_str().unwrap().to_string();
 
         let mut st = ConnState::new(scope, cfg, logical, pool, None, None, None);
         let msg = format!(
             r#"{{"type":"response.create","model":"m","prompt_cache_key":"{thread}","client_metadata":{{"session_id":"{thread}","thread_id":"{thread}","x-codex-window-id":"{thread}:0"}}}}"#
         );
-        let v = sent(st.prepare_outbound(&msg));
+        let v = sent(st.prepare_outbound(&msg).await);
         assert_eq!(v["client_metadata"]["thread_id"], pooled_thread.as_str());
         assert_eq!(v["client_metadata"]["session_id"], pooled_thread.as_str());
         assert_eq!(
@@ -1368,8 +1400,8 @@ mod tests {
         assert_eq!(handshake["x-client-request-id"], pooled_thread.as_str());
     }
 
-    #[test]
-    fn ws_prewarm_handshake_admits_real_turns_and_reuses_only_on_overflow() {
+    #[tokio::test]
+    async fn ws_prewarm_handshake_admits_real_turns_and_reuses_only_on_overflow() {
         let pool = Arc::new(SessionPool::new());
         let cfg = SessionPoolConfig {
             pool_size: 2,
@@ -1396,7 +1428,9 @@ mod tests {
         }
         let scope = "account:81|proxy:direct|id:none".to_string();
         let mut handshake = logical.clone();
-        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None);
+        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None)
+            .await
+            .unwrap();
 
         let mut st = ConnState::new(scope, cfg, logical, pool, None, None, Some("ts-101".into()));
         assert!(!st.logical_headers.contains_key("x-codex-turn-metadata"));
@@ -1415,7 +1449,7 @@ mod tests {
                 "x-codex-turn-metadata": prewarm_tm
             }
         });
-        let pw_out = sent(st.prepare_outbound(&pw_msg.to_string()));
+        let pw_out = sent(st.prepare_outbound(&pw_msg.to_string()).await);
         assert_eq!(pw_out["client_metadata"]["turn_id"], "");
         assert!(pw_out["client_metadata"].get("root_turn_id").is_none());
         st.observe_upstream(r#"{"type":"response.created","response":{"id":"warm_1"}}"#);
@@ -1464,7 +1498,7 @@ mod tests {
                     }
                 })
             };
-            let out = sent(st.prepare_outbound(&msg.to_string()));
+            let out = sent(st.prepare_outbound(&msg.to_string()).await);
             let out_root = out["client_metadata"]["root_turn_id"]
                 .as_str()
                 .unwrap()
@@ -1519,7 +1553,7 @@ mod tests {
                 "x-codex-turn-metadata": tm6
             }
         });
-        let out6 = sent(st.prepare_outbound(&msg6.to_string()));
+        let out6 = sent(st.prepare_outbound(&msg6.to_string()).await);
         let r6 = out6["client_metadata"]["root_turn_id"].as_str().unwrap();
         let u6 = out6["client_metadata"]["turn_id"].as_str().unwrap();
         assert!(
@@ -1529,8 +1563,8 @@ mod tests {
         assert_ne!(r6, u6, "overflow turn 6 must keep turn_id != root_turn_id");
     }
 
-    #[test]
-    fn ws_direct_turn_handshake_and_incremental_tool_followups_preserve_quota() {
+    #[tokio::test]
+    async fn ws_direct_turn_handshake_and_incremental_tool_followups_preserve_quota() {
         let pool = Arc::new(SessionPool::new());
         let cfg = SessionPoolConfig {
             pool_size: 2,
@@ -1558,7 +1592,9 @@ mod tests {
         }
         let scope = "account:82|proxy:direct|id:none".to_string();
         let mut handshake = logical.clone();
-        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None);
+        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None)
+            .await
+            .unwrap();
         let hs_parsed_tm: Value = serde_json::from_str(
             handshake
                 .get("x-codex-turn-metadata")
@@ -1585,7 +1621,7 @@ mod tests {
                 "x-codex-turn-metadata": hs_tm
             }
         });
-        let out1 = sent(st.prepare_outbound(&msg1.to_string()));
+        let out1 = sent(st.prepare_outbound(&msg1.to_string()).await);
         assert_eq!(out1["client_metadata"]["root_turn_id"], hs_root);
         assert_eq!(out1["client_metadata"]["turn_id"], hs_root);
         st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_1"}}"#);
@@ -1614,7 +1650,7 @@ mod tests {
                 "x-codex-turn-metadata": fab_tm
             }
         });
-        let out_follow = sent(st.prepare_outbound(&follow.to_string()));
+        let out_follow = sent(st.prepare_outbound(&follow.to_string()).await);
         assert_eq!(out_follow["client_metadata"]["root_turn_id"], hs_root);
         assert_eq!(out_follow["client_metadata"]["turn_id"], hs_root);
         assert_eq!(out_follow["client_metadata"][TURN_STATE_KEY], "ts-t1");
@@ -1655,7 +1691,7 @@ mod tests {
                     "x-codex-turn-metadata": tm
                 }
             });
-            let out = sent(st.prepare_outbound(&msg.to_string()));
+            let out = sent(st.prepare_outbound(&msg.to_string()).await);
             let r = out["client_metadata"]["root_turn_id"]
                 .as_str()
                 .unwrap()
@@ -1692,7 +1728,7 @@ mod tests {
                 "x-codex-turn-metadata": tm6
             }
         });
-        let out6 = sent(st.prepare_outbound(&msg6.to_string()));
+        let out6 = sent(st.prepare_outbound(&msg6.to_string()).await);
         let r6 = out6["client_metadata"]["root_turn_id"].as_str().unwrap();
         let u6 = out6["client_metadata"]["turn_id"].as_str().unwrap();
         assert!(seen_roots.iter().any(|r| r == r6));
@@ -1737,15 +1773,15 @@ mod tests {
         assert!(http_client_metadata_in_hashmap_order(b"not json").is_none());
     }
 
-    #[test]
-    fn interrupts_are_checked_against_this_connection_and_rebuilt() {
+    #[tokio::test]
+    async fn interrupts_are_checked_against_this_connection_and_rebuilt() {
         let mut st = state(None, None);
         st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_1"}}"#);
 
         // Official shape and key order; unknown fields dropped.
         let sent = st.prepare_outbound(
             r#"{"mode":"discard_partial_items","extra":true,"response_id":"resp_1","type":"response.interrupt","stream_id":"s"}"#,
-        );
+        ).await;
         assert_eq!(
             sent,
             Outbound::Send(
@@ -1757,7 +1793,7 @@ mod tests {
         assert_eq!(
             st.prepare_outbound(
                 r#"{"type":"response.interrupt","response_id":"resp_1","mode":"keep_partial_items"}"#
-            ),
+            ).await,
             Outbound::Send(
                 r#"{"type":"response.interrupt","response_id":"resp_1","mode":"discard_partial_items"}"#
                     .into()
@@ -1765,7 +1801,7 @@ mod tests {
         );
         // response.cancel has no official counterpart: sent as the interrupt.
         assert_eq!(
-            st.prepare_outbound(r#"{"type":"response.cancel","response_id":"resp_1"}"#),
+            st.prepare_outbound(r#"{"type":"response.cancel","response_id":"resp_1"}"#).await,
             Outbound::Send(
                 r#"{"type":"response.interrupt","response_id":"resp_1","mode":"discard_partial_items"}"#
                     .into()
@@ -1777,7 +1813,7 @@ mod tests {
             r#"{"type":"response.cancel","response_id":"resp_other"}"#,
             r#"{"type":"response.interrupt"}"#,
         ] {
-            let Outbound::Reply(r) = st.prepare_outbound(foreign) else {
+            let Outbound::Reply(r) = st.prepare_outbound(foreign).await else {
                 panic!("foreign interrupt must not go upstream: {foreign}");
             };
             let v: Value = serde_json::from_str(&r).unwrap();

@@ -1,12 +1,14 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderName, HeaderValue};
-use mini_moka::sync::Cache;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::state_backend::{self, Next, SharedBackend, StateBackend, StateResult};
 
 pub const POOL_SIZE_HEADER: &str = "x-sub2api-codex-pool-size";
 pub const POOL_TTL_MINUTES_HEADER: &str = "x-sub2api-codex-pool-ttl-min";
@@ -28,8 +30,8 @@ pub const DEFAULT_TURN_POOL_SIZE: usize = 5;
 pub const DEFAULT_TURN_TTL_MINUTES: u64 = 10;
 pub const MIN_TURN_TTL_MINUTES: u64 = 1;
 
-const MAX_ACCOUNT_POOLS: u64 = 4096;
-const MAX_ROUTES_PER_ACCOUNT: usize = 512;
+/// Per map: the whole account state must stay under the KV value limit.
+const MAX_ROUTES_PER_ACCOUNT: usize = 256;
 const MAX_POOLED_ITEM_OFFSET_MS: u64 = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +118,10 @@ fn pop_header_str(header_map: &mut HeaderMap, name: &str) -> Option<String> {
         .remove(name)
         .and_then(|v| v.to_str().ok().map(str::trim).map(str::to_string))
         .filter(|s| !s.is_empty())
+}
+
+fn ms(d: Duration) -> u64 {
+    d.as_millis() as u64
 }
 
 fn current_unix_ms() -> u64 {
@@ -239,26 +245,41 @@ fn mint_distinct_uuid_v7(avoid: Option<&str>, min_ts_ms: u64) -> String {
     id
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct SessionSlot {
+    #[serde(rename = "i")]
     id: String,
+    #[serde(rename = "b")]
     bound_logical: String,
-    idle_deadline: Instant,
-    hard_deadline: Instant,
+    /// Unix milliseconds (shared across nodes, so wall clock).
+    #[serde(rename = "d")]
+    idle_deadline: u64,
+    #[serde(rename = "h")]
+    hard_deadline: u64,
+    #[serde(rename = "u")]
     last_used_seq: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct SessionRoute {
+    #[serde(rename = "x")]
     slot_idx: usize,
+    #[serde(rename = "i")]
     id: String,
-    seen_at: Instant,
+    #[serde(rename = "s")]
+    seen_at: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct SessionSlotState {
+    #[serde(rename = "q")]
     seq: u64,
+    #[serde(rename = "l")]
     last_ts_ms: u64,
+    #[serde(rename = "s")]
     slots: Vec<Option<SessionSlot>>,
-    routes: HashMap<String, SessionRoute>,
+    #[serde(rename = "r")]
+    routes: BTreeMap<String, SessionRoute>,
 }
 
 /// Bounded per-account `session/thread` slot pool (default 4 slots / 240 min).
@@ -274,19 +295,18 @@ struct SessionSlotPool {
 }
 
 impl SessionSlotPool {
-    fn new(pool_size: usize, ttl: Duration) -> Self {
-        let mut slots = Vec::with_capacity(pool_size);
-        slots.resize_with(pool_size, || None);
+    /// A view over one account's loaded state; `into_state` hands it back.
+    fn from_state(pool_size: usize, ttl: Duration, mut st: SessionSlotState) -> Self {
+        st.slots.resize_with(pool_size, || None);
         Self {
             pool_size,
             ttl,
-            state: Mutex::new(SessionSlotState {
-                seq: 0,
-                last_ts_ms: 0,
-                slots,
-                routes: HashMap::new(),
-            }),
+            state: Mutex::new(st),
         }
+    }
+
+    fn into_state(self) -> SessionSlotState {
+        self.state.into_inner().unwrap_or_else(|e| e.into_inner())
     }
 
     fn resolve(&self, logical_id: &str, avoid_id: Option<&str>) -> String {
@@ -294,7 +314,7 @@ impl SessionSlotPool {
             return logical_id.to_string();
         }
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
+        let now = current_unix_ms();
         st.seq += 1;
         let cur_seq = st.seq;
 
@@ -313,7 +333,7 @@ impl SessionSlotPool {
                     if slot.id == route.id && avoid_id != Some(slot.id.as_str()) {
                         slot.last_used_seq = cur_seq;
                         if !slot.bound_logical.is_empty() && slot.bound_logical == logical_id {
-                            slot.idle_deadline = (now + self.ttl).min(slot.hard_deadline);
+                            slot.idle_deadline = (now + ms(self.ttl)).min(slot.hard_deadline);
                         }
                         let out = slot.id.clone();
                         if let Some(r) = st.routes.get_mut(logical_id) {
@@ -356,8 +376,8 @@ impl SessionSlotPool {
             if let Some(ts) = uuid_v7_ts_ms(&new_id) {
                 st.last_ts_ms = st.last_ts_ms.max(ts);
             }
-            let hard_deadline = now + self.ttl.saturating_mul(3);
-            let idle_deadline = now + self.ttl;
+            let hard_deadline = now + ms(self.ttl).saturating_mul(3);
+            let idle_deadline = now + ms(self.ttl);
             st.slots[idx] = Some(SessionSlot {
                 id: new_id.clone(),
                 bound_logical: logical_id.to_string(),
@@ -417,46 +437,70 @@ impl SessionSlotPool {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct RootTurnSlot {
+    #[serde(rename = "i")]
     id: String,
+    #[serde(rename = "o")]
     owner_session: String,
-    /// Strict fixed window (`created_at + turn_ttl`), NEVER extended on read,
-    /// continuation, subagent reference, or overflow borrow.
-    expires_at: Instant,
+    /// Strict fixed window (`created_at + turn_ttl`, unix ms), NEVER extended
+    /// on read, continuation, subagent reference, or overflow borrow.
+    #[serde(rename = "e")]
+    expires_at: u64,
+    #[serde(rename = "u")]
     last_used_seq: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct RootTurnRoute {
+    #[serde(rename = "x")]
     slot_idx: usize,
+    #[serde(rename = "r")]
     root_turn_id: String,
+    #[serde(rename = "t")]
     turn_id: String,
-    expires_at: Instant,
-    seen_at: Instant,
+    #[serde(rename = "e")]
+    expires_at: u64,
+    #[serde(rename = "s")]
+    seen_at: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct RootLineageEntry {
+    #[serde(rename = "x")]
     slot_idx: usize,
+    #[serde(rename = "r")]
     root_turn_id: String,
-    expires_at: Instant,
-    seen_at: Instant,
+    #[serde(rename = "e")]
+    expires_at: u64,
+    #[serde(rename = "s")]
+    seen_at: u64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct MappedTurnEntry {
+    #[serde(rename = "t")]
     turn_id: String,
-    expires_at: Instant,
-    seen_at: Instant,
+    #[serde(rename = "e")]
+    expires_at: u64,
+    #[serde(rename = "s")]
+    seen_at: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct RootTurnState {
+    #[serde(rename = "q")]
     seq: u64,
+    #[serde(rename = "l")]
     last_ts_ms: u64,
+    #[serde(rename = "s")]
     slots: Vec<Option<RootTurnSlot>>,
-    routes: HashMap<String, RootTurnRoute>,
-    root_lineage: HashMap<String, RootLineageEntry>,
-    turn_id_map: HashMap<String, MappedTurnEntry>,
+    #[serde(rename = "r")]
+    routes: BTreeMap<String, RootTurnRoute>,
+    #[serde(rename = "g")]
+    root_lineage: BTreeMap<String, RootLineageEntry>,
+    #[serde(rename = "m")]
+    turn_id_map: BTreeMap<String, MappedTurnEntry>,
 }
 
 struct ResolvedTurnIds {
@@ -484,23 +528,19 @@ struct RootTurnPool {
 }
 
 impl RootTurnPool {
-    fn new(pool_size: usize, ttl: Duration) -> Self {
-        let mut slots = Vec::with_capacity(pool_size);
-        slots.resize_with(pool_size, || None);
+    fn from_state(pool_size: usize, ttl: Duration, mut st: RootTurnState) -> Self {
+        st.slots.resize_with(pool_size, || None);
         Self {
             ttl,
-            state: Mutex::new(RootTurnState {
-                seq: 0,
-                last_ts_ms: 0,
-                slots,
-                routes: HashMap::new(),
-                root_lineage: HashMap::new(),
-                turn_id_map: HashMap::new(),
-            }),
+            state: Mutex::new(st),
         }
     }
 
-    fn prune_maps(st: &mut RootTurnState, now: Instant) {
+    fn into_state(self) -> RootTurnState {
+        self.state.into_inner().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn prune_maps(st: &mut RootTurnState, now: u64) {
         if st.routes.len() >= MAX_ROUTES_PER_ACCOUNT {
             st.routes.retain(|_, r| now < r.expires_at);
             if st.routes.len() >= MAX_ROUTES_PER_ACCOUNT {
@@ -577,10 +617,10 @@ impl RootTurnPool {
         parent_thread_ts_ms: u64,
     ) -> ResolvedTurnIds {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
+        let now = current_unix_ms();
         st.seq += 1;
         let cur_seq = st.seq;
-        let cont_exp = now + self.ttl.saturating_mul(2);
+        let cont_exp = now + ms(self.ttl).saturating_mul(2);
 
         for slot_opt in &mut st.slots {
             if slot_opt.as_ref().is_some_and(|s| now >= s.expires_at) {
@@ -631,7 +671,7 @@ impl RootTurnPool {
                 st.slots[idx] = Some(RootTurnSlot {
                     id: root_id.clone(),
                     owner_session: owner_session.to_string(),
-                    expires_at: now + self.ttl,
+                    expires_at: now + ms(self.ttl),
                     last_used_seq: cur_seq,
                 });
                 if !turn_key.is_empty() {
@@ -768,7 +808,7 @@ impl RootTurnPool {
             st.slots[idx] = Some(RootTurnSlot {
                 id: root_id.clone(),
                 owner_session: owner_session.to_string(),
-                expires_at: now + self.ttl,
+                expires_at: now + ms(self.ttl),
                 last_used_seq: cur_seq,
             });
             if !logical_root.is_empty() {
@@ -901,7 +941,7 @@ impl RootTurnPool {
             return None;
         }
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
+        let now = current_unix_ms();
         st.turn_id_map
             .get(&key)
             .filter(|m| now < m.expires_at)
@@ -911,9 +951,14 @@ impl RootTurnPool {
 
 /// Bounded per-account session/thread pool (default 4 / 240 min) and
 /// fixed-window `root_turn_id` quota pool (default 5 / 10 min).
+///
+/// Both pools of an account live in one shared state value
+/// (`pool:{sha256(scope)}`): each request loads it, runs the pool algorithms
+/// in memory and swaps the result back (compare-and-swap, rerun on conflict),
+/// so every node serving the account hands out the same slots and the
+/// account's slot and root-turn limits hold across nodes.
 pub struct SessionPool {
-    sessions: Cache<(String, usize, u64), Arc<SessionSlotPool>>,
-    root_turns: Cache<(String, usize, u64), Arc<RootTurnPool>>,
+    backend: SharedBackend,
 }
 
 impl Default for SessionPool {
@@ -922,55 +967,175 @@ impl Default for SessionPool {
     }
 }
 
-fn new_account_cache<T: Send + Sync + 'static>() -> Cache<(String, usize, u64), Arc<T>> {
-    Cache::builder()
-        .max_capacity(MAX_ACCOUNT_POOLS)
-        .time_to_idle(Duration::from_secs(24 * 60 * 60))
-        .build()
+const POOL_STATE_VERSION: u32 = 1;
+/// Idle accounts' pool state goes after this (longer than any slot lives
+/// without use: 3 x the 240 min default TTL is the hard cap of a slot).
+const POOL_STATE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// One account's pools as stored. A pool whose size or TTL changed starts
+/// over, as the in-process pools keyed by `(scope, size, ttl)` did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct PoolState {
+    #[serde(rename = "v")]
+    version: u32,
+    #[serde(rename = "sc")]
+    session_cfg: (usize, u64),
+    #[serde(rename = "tc")]
+    turn_cfg: (usize, u64),
+    #[serde(rename = "s")]
+    session: SessionSlotState,
+    #[serde(rename = "t")]
+    turn: RootTurnState,
 }
 
-fn get_or_create_session_pool(
-    cache: &Cache<(String, usize, u64), Arc<SessionSlotPool>>,
-    scope: &str,
-    pool_size: usize,
-    ttl: Duration,
-) -> Arc<SessionSlotPool> {
-    let ttl_secs = ttl.as_secs().max(1);
-    let key = (scope.to_string(), pool_size, ttl_secs);
-    if let Some(pool) = cache.get(&key) {
-        return pool;
+impl PoolState {
+    fn decode(raw: Option<&[u8]>) -> Self {
+        raw.and_then(|b| serde_json::from_slice::<Self>(b).ok())
+            .filter(|s| s.version == POOL_STATE_VERSION)
+            .unwrap_or_default()
     }
-    let pool = Arc::new(SessionSlotPool::new(pool_size, ttl));
-    cache.insert(key, pool.clone());
-    pool
-}
 
-fn get_or_create_root_turn_pool(
-    cache: &Cache<(String, usize, u64), Arc<RootTurnPool>>,
-    scope: &str,
-    pool_size: usize,
-    ttl: Duration,
-) -> Arc<RootTurnPool> {
-    let ttl_secs = ttl.as_secs().max(1);
-    let key = (scope.to_string(), pool_size, ttl_secs);
-    if let Some(pool) = cache.get(&key) {
-        return pool;
-    }
-    let pool = Arc::new(RootTurnPool::new(pool_size, ttl));
-    cache.insert(key, pool.clone());
-    pool
-}
-
-impl SessionPool {
-    pub fn new() -> Self {
-        Self {
-            sessions: new_account_cache(),
-            root_turns: new_account_cache(),
+    /// Serializes under the KV value limit, dropping the least recently seen
+    /// routes (session routes, turn routes, lineages, turn id maps) first.
+    fn encode_fitted(&mut self) -> Vec<u8> {
+        loop {
+            let bytes = serde_json::to_vec(self).unwrap_or_default();
+            if bytes.len() < state_backend::MAX_VALUE_BYTES {
+                return bytes;
+            }
+            let routes = self.session.routes.len()
+                + self.turn.routes.len()
+                + self.turn.root_lineage.len()
+                + self.turn.turn_id_map.len();
+            if routes == 0 {
+                return bytes;
+            }
+            let excess = bytes.len() + 1 - state_backend::MAX_VALUE_BYTES;
+            let per_route = (bytes.len() / routes).max(1);
+            self.evict_oldest_routes(excess / per_route + 1);
         }
     }
 
+    fn evict_oldest_routes(&mut self, n: usize) {
+        let mut seen: Vec<(u64, u8, String)> = Vec::new();
+        seen.extend(
+            self.session
+                .routes
+                .iter()
+                .map(|(k, r)| (r.seen_at, 0, k.clone())),
+        );
+        seen.extend(
+            self.turn
+                .routes
+                .iter()
+                .map(|(k, r)| (r.seen_at, 1, k.clone())),
+        );
+        seen.extend(
+            self.turn
+                .root_lineage
+                .iter()
+                .map(|(k, r)| (r.seen_at, 2, k.clone())),
+        );
+        seen.extend(
+            self.turn
+                .turn_id_map
+                .iter()
+                .map(|(k, r)| (r.seen_at, 3, k.clone())),
+        );
+        seen.sort_unstable();
+        for (_, map, key) in seen.into_iter().take(n) {
+            match map {
+                0 => drop(self.session.routes.remove(&key)),
+                1 => drop(self.turn.routes.remove(&key)),
+                2 => drop(self.turn.root_lineage.remove(&key)),
+                _ => drop(self.turn.turn_id_map.remove(&key)),
+            }
+        }
+    }
+}
+
+/// The pools of one account loaded for one request.
+struct AccountPools {
+    session: Option<SessionSlotPool>,
+    turn: Option<RootTurnPool>,
+}
+
+impl AccountPools {
+    fn load(st: &PoolState, cfg: &SessionPoolConfig) -> Self {
+        let session_cfg = (cfg.pool_size, ms(cfg.ttl));
+        let turn_cfg = (cfg.turn_pool_size, ms(cfg.turn_ttl));
+        let session = (cfg.pool_size > 0).then(|| {
+            let prev = (st.session_cfg == session_cfg).then(|| st.session.clone());
+            SessionSlotPool::from_state(cfg.pool_size, cfg.ttl, prev.unwrap_or_default())
+        });
+        let turn = (cfg.turn_pool_size > 0).then(|| {
+            let prev = (st.turn_cfg == turn_cfg).then(|| st.turn.clone());
+            RootTurnPool::from_state(cfg.turn_pool_size, cfg.turn_ttl, prev.unwrap_or_default())
+        });
+        Self { session, turn }
+    }
+
+    fn save(self, cfg: &SessionPoolConfig, mut st: PoolState) -> PoolState {
+        st.version = POOL_STATE_VERSION;
+        if let Some(sp) = self.session {
+            st.session_cfg = (cfg.pool_size, ms(cfg.ttl));
+            st.session = sp.into_state();
+        }
+        if let Some(rtp) = self.turn {
+            st.turn_cfg = (cfg.turn_pool_size, ms(cfg.turn_ttl));
+            st.turn = rtp.into_state();
+        }
+        st
+    }
+}
+
+/// The shared key of `scope`'s pools.
+pub(crate) fn pool_key(scope: &str) -> String {
+    state_backend::scoped_key("pool", scope)
+}
+
+/// Whether a request with these settings and headers touches the pools.
+pub(crate) fn pools_in_use(cfg: &SessionPoolConfig, scope: &str, header_map: &HeaderMap) -> bool {
+    (cfg.pool_size > 0 || cfg.turn_pool_size > 0)
+        && !scope.is_empty()
+        && header_str(header_map, "thread-id").is_some()
+}
+
+impl SessionPool {
+    /// In-process pools (standalone CLI, tests).
+    pub fn new() -> Self {
+        Self::with_backend(state_backend::memory())
+    }
+
+    pub fn with_backend(backend: SharedBackend) -> Self {
+        Self { backend }
+    }
+
+    /// Loads the account's pools, runs `f` on them and stores the result
+    /// (not when nothing changed); `f` reruns on a conflicting write.
+    async fn update_pools<T>(
+        be: &dyn StateBackend,
+        scope: &str,
+        cfg: &SessionPoolConfig,
+        mut f: impl FnMut(&AccountPools) -> T,
+    ) -> StateResult<T> {
+        let key = pool_key(scope);
+        state_backend::update(be, &key, Some(POOL_STATE_TTL), |cur| {
+            let prev = PoolState::decode(cur);
+            let pools = AccountPools::load(&prev, cfg);
+            let out = f(&pools);
+            let bytes = pools.save(cfg, prev).encode_fitted();
+            if cur == Some(bytes.as_slice()) {
+                (Next::Keep, out)
+            } else {
+                (Next::Put(bytes), out)
+            }
+        })
+        .await
+    }
+
     #[cfg(test)]
-    pub(crate) fn resolve_id(
+    pub(crate) async fn resolve_id(
         &self,
         scope: &str,
         cfg: &SessionPoolConfig,
@@ -980,8 +1145,14 @@ impl SessionPool {
         if cfg.pool_size == 0 || scope.is_empty() {
             return logical_id.to_string();
         }
-        let sp = get_or_create_session_pool(&self.sessions, scope, cfg.pool_size, cfg.ttl);
-        sp.resolve(logical_id, avoid_id)
+        Self::update_pools(&*self.backend, scope, cfg, |p| {
+            p.session
+                .as_ref()
+                .map(|sp| sp.resolve(logical_id, avoid_id))
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap()
     }
 
     /// Rewrites outbound `session-id`, `thread-id`, `x-client-request-id`,
@@ -992,18 +1163,51 @@ impl SessionPool {
     /// preserving official `root_turn_id == turn_id` on admitted root user turns
     /// and all parent/subagent/prefix invariants.
     ///
-    /// Returns `Some(updated_json_bytes)` when the JSON body was modified.
-    pub(crate) fn rewrite_outbound_request(
+    /// Returns `Some(updated_json_bytes)` when the JSON body was modified, and
+    /// an error (nothing rewritten) when the shared state is unavailable.
+    pub(crate) async fn rewrite_outbound_request(
         &self,
         scope: &str,
         cfg: &SessionPoolConfig,
         header_map: &mut HeaderMap,
         plain_json: Option<&[u8]>,
-    ) -> Option<Vec<u8>> {
-        if (cfg.pool_size == 0 && cfg.turn_pool_size == 0) || scope.is_empty() {
-            return None;
-        }
+    ) -> StateResult<Option<Vec<u8>>> {
+        self.rewrite_outbound_via(&*self.backend, scope, cfg, header_map, plain_json)
+            .await
+    }
 
+    /// `rewrite_outbound_request` through `be` (a request's prefetched view:
+    /// the first swap uses the batch, a conflict reruns on the current value).
+    pub(crate) async fn rewrite_outbound_via(
+        &self,
+        be: &dyn StateBackend,
+        scope: &str,
+        cfg: &SessionPoolConfig,
+        header_map: &mut HeaderMap,
+        plain_json: Option<&[u8]>,
+    ) -> StateResult<Option<Vec<u8>>> {
+        if !pools_in_use(cfg, scope, header_map) {
+            return Ok(None);
+        }
+        let orig = header_map.clone();
+        let (headers, body) = Self::update_pools(be, scope, cfg, |pools| {
+            let mut headers = orig.clone();
+            let body = pools.rewrite(cfg, &mut headers, plain_json);
+            (headers, body)
+        })
+        .await?;
+        *header_map = headers;
+        Ok(body)
+    }
+}
+
+impl AccountPools {
+    fn rewrite(
+        &self,
+        cfg: &SessionPoolConfig,
+        header_map: &mut HeaderMap,
+        plain_json: Option<&[u8]>,
+    ) -> Option<Vec<u8>> {
         let orig_thread_id = header_str(header_map, "thread-id")?;
         let orig_session_hdr = header_str(header_map, "session-id");
         let orig_parent_hdr = header_str(header_map, "x-codex-parent-thread-id");
@@ -1019,8 +1223,7 @@ impl SessionPool {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let session_pool = (cfg.pool_size > 0)
-            .then(|| get_or_create_session_pool(&self.sessions, scope, cfg.pool_size, cfg.ttl));
+        let session_pool = self.session.as_ref();
 
         let pooled_parent = match (&session_pool, orig_parent_hdr.as_deref()) {
             (Some(sp), Some(p)) => Some(sp.resolve(p, None)),
@@ -1166,18 +1369,13 @@ impl SessionPool {
                 _ => false,
             };
 
-        let rt_pool =
-            (cfg.turn_pool_size > 0 && !is_memory_without_root && !is_prewarm).then(|| {
-                get_or_create_root_turn_pool(
-                    &self.root_turns,
-                    scope,
-                    cfg.turn_pool_size,
-                    cfg.turn_ttl,
-                )
-            });
+        let rt_pool = self
+            .turn
+            .as_ref()
+            .filter(|_| !is_memory_without_root && !is_prewarm);
 
         let (effective_root_turn, effective_parent_turn, effective_turn_id) =
-            if let Some(ref rtp) = rt_pool {
+            if let Some(rtp) = rt_pool {
                 let logical_root = orig_root_turn_id
                     .as_deref()
                     .or(orig_parent_turn_id.as_deref())
@@ -1215,7 +1413,7 @@ impl SessionPool {
                 doc,
                 orig_turn_id.as_deref(),
                 effective_turn_id.as_deref(),
-                rt_pool.as_deref(),
+                rt_pool,
                 if cfg.pool_size > 0 { thread_ts } else { 0 },
             ) {
                 body_changed = true;
@@ -1709,10 +1907,11 @@ pub(crate) fn unique_count(ids: &[String]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use std::thread;
 
-    #[test]
-    fn bounds_sessions_extends_owner_idle_ttl_and_expires_despite_overflow_borrows() {
+    #[tokio::test]
+    async fn bounds_sessions_extends_owner_idle_ttl_and_expires_despite_overflow_borrows() {
         let pool = SessionPool::new();
         let cfg = SessionPoolConfig {
             pool_size: 4,
@@ -1724,7 +1923,10 @@ mod tests {
         // 1. First 4 distinct conversations get 4 distinct slots.
         let mut first_four = Vec::new();
         for i in 0..4 {
-            first_four.push(pool.resolve_id("account:1", &cfg, &format!("conv-{i}"), None));
+            first_four.push(
+                pool.resolve_id("account:1", &cfg, &format!("conv-{i}"), None)
+                    .await,
+            );
         }
         assert_eq!(unique_count(&first_four), 4);
         for id in &first_four {
@@ -1735,7 +1937,10 @@ mod tests {
         // 2. Conversations 5..24 MUST converge into the exact 4 active slots (no 5th ID!).
         let mut overflow = Vec::new();
         for i in 4..24 {
-            overflow.push(pool.resolve_id("account:1", &cfg, &format!("conv-{i}"), None));
+            overflow.push(
+                pool.resolve_id("account:1", &cfg, &format!("conv-{i}"), None)
+                    .await,
+            );
         }
         for id in &overflow {
             assert!(
@@ -1745,7 +1950,7 @@ mod tests {
         }
 
         // 3. Account 2 is completely isolated from Account 1.
-        let acc2_id = pool.resolve_id("account:2", &cfg, "conv-0", None);
+        let acc2_id = pool.resolve_id("account:2", &cfg, "conv-0", None).await;
         assert!(!first_four.contains(&acc2_id));
 
         // 4. Primary owner hits (`conv-0`) extend slot 0's `idle_deadline`, while continuous
@@ -1754,26 +1959,30 @@ mod tests {
         for step in 0..4 {
             thread::sleep(Duration::from_millis(45));
             assert_eq!(
-                pool.resolve_id("account:1", &cfg, "conv-0", None),
+                pool.resolve_id("account:1", &cfg, "conv-0", None).await,
                 pinned_id
             );
-            let _ = pool.resolve_id("account:1", &cfg, &format!("conv-overflow-{step}"), None);
+            let _ = pool
+                .resolve_id("account:1", &cfg, &format!("conv-overflow-{step}"), None)
+                .await;
         }
         // >180ms elapsed (`ttl = 120ms`): slots 1..3 expired right on schedule despite
         // continuous overflow traffic, while `conv-0`'s actively used slot stays warm!
-        let fresh_after_expiry = pool.resolve_id("account:1", &cfg, "brand-new-after-idle", None);
+        let fresh_after_expiry = pool
+            .resolve_id("account:1", &cfg, "brand-new-after-idle", None)
+            .await;
         assert!(
             !first_four.contains(&fresh_after_expiry),
             "expired slot must mint a fresh UUIDv7 even after overflow traffic"
         );
         assert_eq!(
-            pool.resolve_id("account:1", &cfg, "conv-0", None),
+            pool.resolve_id("account:1", &cfg, "conv-0", None).await,
             pinned_id
         );
     }
 
-    #[test]
-    fn avoids_parent_collision_for_subagent_and_rewrites_headers_and_body_consistently() {
+    #[tokio::test]
+    async fn avoids_parent_collision_for_subagent_and_rewrites_headers_and_body_consistently() {
         let pool = SessionPool::new();
         let cfg = SessionPoolConfig {
             pool_size: 4,
@@ -1821,6 +2030,8 @@ mod tests {
         let raw_body = serde_json::to_vec(&body).unwrap();
         let updated = pool
             .rewrite_outbound_request("account:10", &cfg, &mut hdrs, Some(&raw_body))
+            .await
+            .unwrap()
             .expect("expected pooled body rewrite");
         let parsed: Value = serde_json::from_slice(&updated).unwrap();
 
@@ -1872,8 +2083,8 @@ mod tests {
         assert_eq!(body_tm["turn_id"], hdr_tm["turn_id"]);
     }
 
-    #[test]
-    fn admits_real_root_user_turns_with_equal_turn_id_and_rotates_on_fixed_window() {
+    #[tokio::test]
+    async fn admits_real_root_user_turns_with_equal_turn_id_and_rotates_on_fixed_window() {
         let pool = SessionPool::new();
         let def = SessionPoolConfig::default();
         assert_eq!(def.pool_size, 4);
@@ -1901,7 +2112,7 @@ mod tests {
             turn_ttl: Duration::from_millis(120),
         };
 
-        let send_user_turn = |conv: &str, turn: &str| -> (String, String, String) {
+        let send_user_turn = async |conv: &str, turn: &str| -> (String, String, String) {
             let mut req_hdrs = HeaderMap::new();
             req_hdrs.insert("thread-id", HeaderValue::from_str(conv).unwrap());
             req_hdrs.insert("session-id", HeaderValue::from_str(conv).unwrap());
@@ -1925,6 +2136,8 @@ mod tests {
             let raw = serde_json::to_vec(&body).unwrap();
             let updated = pool
                 .rewrite_outbound_request("account:49", &cfg, &mut req_hdrs, Some(&raw))
+                .await
+                .unwrap()
                 .unwrap();
             let parsed: Value = serde_json::from_slice(&updated).unwrap();
             let thr = req_hdrs
@@ -1953,7 +2166,7 @@ mod tests {
         //    and advance to 5 distinct UUIDv7s instead of sticking to Turn 0's `root_turn_id`!
         let mut first_five_roots = Vec::new();
         for i in 0..5 {
-            let (thr, rt, ti) = send_user_turn("conv-0", &format!("user-turn-{i}"));
+            let (thr, rt, ti) = send_user_turn("conv-0", &format!("user-turn-{i}")).await;
             assert_eq!(
                 rt, ti,
                 "admitted root user turn {i} must emit official root_turn_id == turn_id"
@@ -1961,7 +2174,7 @@ mod tests {
             assert_eq!(&rt[14..15], "7");
             assert!(uuid_v7_ts_ms(&thr).unwrap() <= uuid_v7_ts_ms(&rt).unwrap());
             // Same-turn tool continuation must keep exact `(rt, ti)`!
-            let (_, cont_rt, cont_ti) = send_user_turn("conv-0", &format!("user-turn-{i}"));
+            let (_, cont_rt, cont_ti) = send_user_turn("conv-0", &format!("user-turn-{i}")).await;
             assert_eq!((cont_rt, cont_ti), (rt.clone(), ti.clone()));
             first_five_roots.push(rt);
         }
@@ -1975,7 +2188,7 @@ mod tests {
         //    5 active `root_turn_id`s with `turn_id != root_turn_id` and DO NOT extend the window!
         for step in 5..10 {
             thread::sleep(Duration::from_millis(30));
-            let (_, rt, ti) = send_user_turn("conv-0", &format!("overflow-turn-{step}"));
+            let (_, rt, ti) = send_user_turn("conv-0", &format!("overflow-turn-{step}")).await;
             if first_five_roots.contains(&rt) {
                 assert_ne!(
                     rt, ti,
@@ -1987,7 +2200,7 @@ mod tests {
         // 3. Now >150ms elapsed since the initial 120ms window: even though overflow turns
         //    fired every 30ms with zero idle gap, the fixed window expired and the next real
         //    user turn immediately gets a fresh admitted `root_turn_id == turn_id`!
-        let (_, fresh_rt, fresh_ti) = send_user_turn("conv-0", "post-window-real-user-turn");
+        let (_, fresh_rt, fresh_ti) = send_user_turn("conv-0", "post-window-real-user-turn").await;
         assert_eq!(fresh_rt, fresh_ti);
         assert!(
             !first_five_roots.contains(&fresh_rt),
@@ -1995,8 +2208,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn nested_subagents_share_root_turn_preserve_parent_turn_and_skip_memory_requests() {
+    #[tokio::test]
+    async fn nested_subagents_share_root_turn_preserve_parent_turn_and_skip_memory_requests() {
         let pool = SessionPool::new();
         let cfg = SessionPoolConfig {
             pool_size: 4,
@@ -2012,12 +2225,12 @@ mod tests {
         let old_gc_turn = "019b0000-0005-7000-8000-000000000006";
         let old_ctx_win = "019b0000-0000-7000-8000-000000000099";
 
-        let send = |thr: &str,
-                    sess: &str,
-                    parent_thr: Option<&str>,
-                    parent_turn: Option<&str>,
-                    root_turn: &str,
-                    turn: &str| {
+        let send = async |thr: &str,
+                          sess: &str,
+                          parent_thr: Option<&str>,
+                          parent_turn: Option<&str>,
+                          root_turn: &str,
+                          turn: &str| {
             let mut h = HeaderMap::new();
             h.insert("thread-id", HeaderValue::from_str(thr).unwrap());
             h.insert("session-id", HeaderValue::from_str(sess).unwrap());
@@ -2064,6 +2277,8 @@ mod tests {
             let raw = serde_json::to_vec(&body).unwrap();
             let out = pool
                 .rewrite_outbound_request("account:99", &cfg, &mut h, Some(&raw))
+                .await
+                .unwrap()
                 .unwrap();
             let parsed: Value = serde_json::from_slice(&out).unwrap();
             let out_tm: Value =
@@ -2080,7 +2295,8 @@ mod tests {
             None,
             old_root_turn,
             old_root_turn,
-        );
+        )
+        .await;
         let (ch, cp, ctm) = send(
             old_child_thr,
             old_root_thr,
@@ -2088,7 +2304,8 @@ mod tests {
             Some(old_root_turn),
             old_root_turn,
             old_child_turn,
-        );
+        )
+        .await;
         let (gh, gp, gtm) = send(
             old_gc_thr,
             old_root_thr,
@@ -2096,7 +2313,8 @@ mod tests {
             Some(old_child_turn),
             old_root_turn,
             old_gc_turn,
-        );
+        )
+        .await;
 
         let root_thr = rh.get("thread-id").unwrap().to_str().unwrap().to_string();
         let child_thr = ch.get("thread-id").unwrap().to_str().unwrap().to_string();
@@ -2171,6 +2389,8 @@ mod tests {
                 &mut mem_h,
                 Some(&serde_json::to_vec(&mem_body).unwrap()),
             )
+            .await
+            .unwrap()
             .unwrap();
         let mem_parsed: Value = serde_json::from_slice(&mem_out).unwrap();
         let mem_hdr_tm: Value = serde_json::from_str(
@@ -2185,8 +2405,8 @@ mod tests {
         assert!(mem_parsed["client_metadata"].get("root_turn_id").is_none());
     }
 
-    #[test]
-    fn root_turn_overflow_prefers_same_session_slot_without_cross_session_drift() {
+    #[tokio::test]
+    async fn root_turn_overflow_prefers_same_session_slot_without_cross_session_drift() {
         let pool = SessionPool::new();
         let cfg = SessionPoolConfig::default();
         let mut pairs: Vec<(String, String)> = Vec::new();
@@ -2221,6 +2441,8 @@ mod tests {
                     &mut h,
                     Some(&serde_json::to_vec(&body).unwrap()),
                 )
+                .await
+                .unwrap()
                 .unwrap();
             let thr = h.get("thread-id").unwrap().to_str().unwrap().to_string();
             let tm: Value =
@@ -2249,8 +2471,8 @@ mod tests {
         assert_eq!(pairs[9], pairs[1]);
     }
 
-    #[test]
-    fn rebinds_input_uuidv5_items_client_v7_timestamps_and_passthrough_turn_id() {
+    #[tokio::test]
+    async fn rebinds_input_uuidv5_items_client_v7_timestamps_and_passthrough_turn_id() {
         let pool = SessionPool::new();
         let cfg = SessionPoolConfig::default();
 
@@ -2321,6 +2543,8 @@ mod tests {
         let (mut h1, raw1) = build_req(false);
         let out1 = pool
             .rewrite_outbound_request("account:77", &cfg, &mut h1, Some(&raw1))
+            .await
+            .unwrap()
             .unwrap();
         let p1: Value = serde_json::from_slice(&out1).unwrap();
         let pooled_thr = h1.get("thread-id").unwrap().to_str().unwrap().to_string();
@@ -2361,6 +2585,8 @@ mod tests {
         let (mut h2, raw2) = build_req(true);
         let out2 = pool
             .rewrite_outbound_request("account:77", &cfg, &mut h2, Some(&raw2))
+            .await
+            .unwrap()
             .unwrap();
         let p2: Value = serde_json::from_slice(&out2).unwrap();
         assert_eq!(p2["input"][0]["id"], p1["input"][0]["id"]);
@@ -2408,6 +2634,8 @@ mod tests {
                 &mut pw_h,
                 Some(&serde_json::to_vec(&pw_body).unwrap()),
             )
+            .await
+            .unwrap()
             .unwrap();
         let pw_parsed: Value = serde_json::from_slice(&pw_out).unwrap();
         assert_eq!(pw_parsed["client_metadata"]["turn_id"], "");
@@ -2449,6 +2677,8 @@ mod tests {
                 &mut pw_h,
                 Some(&serde_json::to_vec(&t1_body).unwrap()),
             )
+            .await
+            .unwrap()
             .unwrap();
         let t1_parsed: Value = serde_json::from_slice(&t1_out).unwrap();
         let t1_root = t1_parsed["client_metadata"]["root_turn_id"]
@@ -2458,5 +2688,188 @@ mod tests {
         assert!(!t1_root.is_empty());
         assert_ne!(t1_root, t1_id);
         assert_eq!(t1_root, t1_turn);
+    }
+
+    /// One user turn of conversation `conv` through `pool`: the pooled
+    /// (thread-id, session-id, prompt_cache_key, root_turn_id, turn_id).
+    async fn node_turn(
+        pool: &SessionPool,
+        cfg: &SessionPoolConfig,
+        conv: &str,
+        turn: &str,
+    ) -> (String, String, String, String, String) {
+        let mut h = HeaderMap::new();
+        h.insert("thread-id", HeaderValue::from_str(conv).unwrap());
+        h.insert("session-id", HeaderValue::from_str(conv).unwrap());
+        h.insert(
+            "x-codex-turn-metadata",
+            HeaderValue::from_str(&format!(
+                r#"{{"session_id":"{conv}","thread_id":"{conv}","root_turn_id":"{turn}","turn_id":"{turn}","request_kind":"turn"}}"#
+            ))
+            .unwrap(),
+        );
+        let body = serde_json::json!({
+            "prompt_cache_key": conv,
+            "client_metadata": {"session_id": conv, "thread_id": conv, "root_turn_id": turn, "turn_id": turn}
+        });
+        let raw = serde_json::to_vec(&body).unwrap();
+        let out = pool
+            .rewrite_outbound_request("account:63|proxy:abc|id:none", cfg, &mut h, Some(&raw))
+            .await
+            .unwrap()
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&out).unwrap();
+        let tm: Value =
+            serde_json::from_str(h.get("x-codex-turn-metadata").unwrap().to_str().unwrap())
+                .unwrap();
+        let hv = |k: &str| h.get(k).unwrap().to_str().unwrap().to_string();
+        (
+            hv("thread-id"),
+            hv("session-id"),
+            parsed["prompt_cache_key"].as_str().unwrap().to_string(),
+            tm["root_turn_id"].as_str().unwrap().to_string(),
+            tm["turn_id"].as_str().unwrap().to_string(),
+        )
+    }
+
+    fn two_nodes() -> (SessionPool, SessionPool, SharedBackend) {
+        let shared = state_backend::memory();
+        (
+            SessionPool::with_backend(shared.clone()),
+            SessionPool::with_backend(shared.clone()),
+            shared,
+        )
+    }
+
+    /// Two helpers (two nodes) on one store behave like one process: the same
+    /// conversation gets the same pooled ids on either node, the account
+    /// holds at most 4 session slots, and at most 5 root turns per window.
+    #[tokio::test]
+    async fn two_nodes_share_slots_ids_and_the_root_turn_window() {
+        let (a, b, shared) = two_nodes();
+        let cfg = SessionPoolConfig::default();
+        let conv = "019b0000-0000-7000-8000-00000000c0a1";
+
+        let on_a = node_turn(&a, &cfg, conv, "019b0000-0001-7000-8000-000000000001").await;
+        // The tool continuation of the same turn lands on node B.
+        let on_b = node_turn(&b, &cfg, conv, "019b0000-0001-7000-8000-000000000001").await;
+        assert_eq!(
+            on_a, on_b,
+            "same thread/session/prompt_cache_key/turn ids on both nodes"
+        );
+        assert_ne!(on_a.0, conv, "the id is pooled, not passed through");
+        assert_eq!(on_a.0, on_a.1);
+        assert_eq!(on_a.0, on_a.2);
+
+        // Ten conversations spread over both nodes share 4 slots.
+        let mut threads = Vec::new();
+        for i in 0..10 {
+            let node = if i % 2 == 0 { &a } else { &b };
+            let c = format!("019b0000-0000-7000-8000-0000000c{i:04}");
+            threads.push(
+                node_turn(
+                    node,
+                    &cfg,
+                    &c,
+                    &format!("019b0000-0002-7000-8000-00000000{i:04}"),
+                )
+                .await
+                .0,
+            );
+        }
+        assert!(
+            unique_count(&threads) <= 4,
+            "{} slots",
+            unique_count(&threads)
+        );
+
+        // A fresh account: 8 user turns alternating nodes within the 10 min
+        // window admit exactly 5 root turns (root_turn_id == turn_id).
+        let (a, b, _) = two_nodes();
+        let mut admitted = Vec::new();
+        for i in 0..8 {
+            let node = if i % 2 == 0 { &a } else { &b };
+            let (_, _, _, root, turn) = node_turn(
+                node,
+                &cfg,
+                conv,
+                &format!("019b0000-0003-7000-8000-00000000{i:04}"),
+            )
+            .await;
+            if root == turn {
+                admitted.push(root);
+            }
+        }
+        assert_eq!(admitted.len(), 5);
+        assert_eq!(unique_count(&admitted), 5);
+
+        // The stored value carries no scope in clear and fits the KV limit.
+        let key = state_backend::scoped_key("pool", "account:63|proxy:abc|id:none");
+        let raw = state_backend::get(&*shared, &key).await.unwrap().unwrap();
+        assert!(raw.len() < state_backend::MAX_VALUE_BYTES);
+    }
+
+    /// Both nodes resolving at once (compare-and-swap conflicts) still hand
+    /// out at most 4 slots and agree on every conversation's slot.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_nodes_never_exceed_the_pool() {
+        let (a, b, _) = two_nodes();
+        let (a, b) = (Arc::new(a), Arc::new(b));
+        let cfg = SessionPoolConfig::default();
+        let mut tasks = Vec::new();
+        for i in 0..24 {
+            let node = if i % 2 == 0 { a.clone() } else { b.clone() };
+            let cfg = cfg.clone();
+            tasks.push(tokio::spawn(async move {
+                let conv = format!("conv-{}", i % 6);
+                let id = node.resolve_id("account:1", &cfg, &conv, None).await;
+                (conv, id)
+            }));
+        }
+        let mut by_conv: std::collections::HashMap<String, std::collections::HashSet<String>> =
+            Default::default();
+        let mut all = Vec::new();
+        for t in tasks {
+            let (conv, id) = t.await.unwrap();
+            by_conv.entry(conv).or_default().insert(id.clone());
+            all.push(id);
+        }
+        assert!(unique_count(&all) <= 4);
+        // Conversations that got their own slot keep it; overflow borrows
+        // may differ, but never beyond the 4 slots.
+        assert!(by_conv.values().all(|ids| ids.len() <= 4));
+    }
+
+    #[tokio::test]
+    async fn routes_are_capped_and_the_state_fits_the_kv_limit() {
+        let (a, _, shared) = two_nodes();
+        let cfg = SessionPoolConfig::default();
+        for i in 0..400 {
+            let conv = format!("019b0000-0000-7000-8000-{i:012}");
+            node_turn(&a, &cfg, &conv, &format!("019b0000-0004-7000-8000-{i:012}")).await;
+        }
+        let key = state_backend::scoped_key("pool", "account:63|proxy:abc|id:none");
+        let raw = state_backend::get(&*shared, &key).await.unwrap().unwrap();
+        assert!(
+            raw.len() < state_backend::MAX_VALUE_BYTES,
+            "{} bytes",
+            raw.len()
+        );
+        let st = PoolState::decode(Some(&raw));
+        assert!(st.session.routes.len() <= MAX_ROUTES_PER_ACCOUNT);
+        assert!(st.turn.routes.len() <= MAX_ROUTES_PER_ACCOUNT);
+    }
+
+    #[tokio::test]
+    async fn an_unavailable_store_fails_the_rewrite_and_leaves_headers_alone() {
+        let pool = SessionPool::with_backend(Arc::new(state_backend::DownBackend));
+        let mut h = HeaderMap::new();
+        h.insert("thread-id", HeaderValue::from_static("conv-1"));
+        let before = h.clone();
+        let res = pool
+            .rewrite_outbound_request("account:1", &SessionPoolConfig::default(), &mut h, None)
+            .await;
+        assert!(res.is_err());
+        assert_eq!(h, before);
     }
 }

@@ -8,7 +8,7 @@
 //! to the same tungstenite fork, which writes the five transport headers first
 //! and the rest in `HeaderMap` order (after its `swap_remove`s).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -20,6 +20,7 @@ use futures_util::StreamExt;
 use http::{header, HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::time::{sleep_until, Instant};
@@ -35,9 +36,10 @@ use url::Url;
 
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
 use crate::http_client::{
-    normalize_proxy_url, response_headers_vec, HttpRequestSpec, HttpResponseMeta,
+    normalize_proxy_url, response_headers_vec, ExecError, HttpRequestSpec, HttpResponseMeta,
 };
 use crate::session_pool::SessionPoolConfig;
+use crate::state_backend::{self, Next, SharedBackend, StateBackend, StateResult};
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
     validate_url_policy,
@@ -56,59 +58,184 @@ pub(crate) const WS_MAX_CONNS_HEADER: &str = "x-sub2api-codex-ws-max-conns";
 /// Upper bound of `ws_max_connections` (plugin setting range 1–1024).
 const MAX_WS_CONNS_PER_ACCOUNT: usize = 1024;
 
-/// Counts open upstream WebSockets per account; a slot is held from before
-/// the dial until the relay ends.
-#[derive(Default)]
+/// Holds the per-account WebSocket cap across nodes: every open upstream
+/// WebSocket of a capped account has a lease in `ws:{sha256(account)}`
+/// (lease id -> expiry, unix ms), taken by compare-and-swap before the dial,
+/// renewed while the relay runs and dropped when it ends. A node that dies
+/// leaves leases that expire on their own.
 pub(crate) struct AccountConns {
-    open: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    backend: SharedBackend,
+    lease_ttl: Duration,
+    renew_every: Duration,
 }
 
+/// Leases live this long without renewal.
+const WS_LEASE_TTL: Duration = Duration::from_secs(90);
+const WS_LEASE_RENEW: Duration = Duration::from_secs(30);
+
+impl Default for AccountConns {
+    fn default() -> Self {
+        Self::new(state_backend::memory())
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct LeaseTable(BTreeMap<String, u64>);
+
+impl LeaseTable {
+    fn live(raw: Option<&[u8]>, now: u64) -> Self {
+        let mut t: Self = raw
+            .and_then(|b| serde_json::from_slice(b).ok())
+            .unwrap_or_default();
+        t.0.retain(|_, exp| now < *exp);
+        t
+    }
+
+    fn next(&self) -> Next {
+        if self.0.is_empty() {
+            Next::Delete
+        } else {
+            Next::Put(serde_json::to_vec(self).unwrap_or_default())
+        }
+    }
+}
+
+/// One open (or dialing) upstream WebSocket of an account.
 pub(crate) struct AccountSlot {
+    lease: Option<Lease>,
+}
+
+struct Lease {
     conns: Arc<AccountConns>,
     key: String,
+    id: String,
+    renew: tokio::task::JoinHandle<()>,
 }
 
 impl AccountConns {
-    /// Takes a slot for `key` unless `limit` slots are already held.
-    pub(crate) fn acquire(
+    pub(crate) fn new(backend: SharedBackend) -> Self {
+        Self {
+            backend,
+            lease_ttl: WS_LEASE_TTL,
+            renew_every: WS_LEASE_RENEW,
+        }
+    }
+
+    /// Takes a slot for `key` unless `limit` leases are already held across
+    /// the nodes (None: no cap, nothing shared). Fails when the leases cannot
+    /// be read or written.
+    #[cfg(test)]
+    pub(crate) async fn acquire(
         self: &Arc<Self>,
         key: &str,
         limit: Option<usize>,
-    ) -> Option<AccountSlot> {
-        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        let n = open.entry(key.to_string()).or_insert(0);
-        if limit.is_some_and(|l| *n >= l) {
-            if *n == 0 {
-                open.remove(key);
+    ) -> StateResult<Option<AccountSlot>> {
+        let be = self.backend.clone();
+        self.acquire_via(&*be, key, limit).await
+    }
+
+    /// The shared key `acquire` reads (None: no cap, nothing shared).
+    pub(crate) fn prefetch_key(key: &str, limit: Option<usize>) -> Option<String> {
+        limit.map(|_| state_backend::scoped_key("ws", key))
+    }
+
+    /// `acquire` taking the lease through `be` (a request's prefetched view
+    /// of the store); renewals and the release use the store itself.
+    pub(crate) async fn acquire_via(
+        self: &Arc<Self>,
+        be: &dyn StateBackend,
+        key: &str,
+        limit: Option<usize>,
+    ) -> StateResult<Option<AccountSlot>> {
+        let Some(limit) = limit else {
+            return Ok(Some(AccountSlot { lease: None }));
+        };
+        let skey = state_backend::scoped_key("ws", key);
+        let id = format!("{:016x}", state_backend::random_u64());
+        let ttl = self.lease_ttl;
+        let taken = state_backend::update(be, &skey, Some(ttl), |cur| {
+            let now = state_backend::now_ms();
+            let mut table = LeaseTable::live(cur, now);
+            if table.0.len() >= limit {
+                return (Next::Keep, false);
             }
-            return None;
-        }
-        *n += 1;
-        Some(AccountSlot {
-            conns: Arc::clone(self),
-            key: key.to_string(),
+            table.0.insert(id.clone(), now + ttl.as_millis() as u64);
+            (table.next(), true)
         })
+        .await?;
+        if !taken {
+            return Ok(None);
+        }
+        let renew = tokio::spawn(Self::renew_loop(Arc::clone(self), skey.clone(), id.clone()));
+        Ok(Some(AccountSlot {
+            lease: Some(Lease {
+                conns: Arc::clone(self),
+                key: skey,
+                id,
+                renew,
+            }),
+        }))
+    }
+
+    async fn renew_loop(self: Arc<Self>, key: String, id: String) {
+        loop {
+            tokio::time::sleep(self.renew_every).await;
+            let ttl = self.lease_ttl;
+            let res = state_backend::update(&*self.backend, &key, Some(ttl), |cur| {
+                let now = state_backend::now_ms();
+                let mut table = LeaseTable::live(cur, now);
+                table.0.insert(id.clone(), now + ttl.as_millis() as u64);
+                (table.next(), ())
+            })
+            .await;
+            if let Err(e) = res {
+                state_backend::warn_limited("websocket lease not updated", &e);
+            }
+        }
+    }
+
+    async fn release(&self, key: &str, id: &str) {
+        let res = state_backend::update(&*self.backend, key, Some(self.lease_ttl), |cur| {
+            let mut table = LeaseTable::live(cur, state_backend::now_ms());
+            if table.0.remove(id).is_none() {
+                return (Next::Keep, ());
+            }
+            (table.next(), ())
+        })
+        .await;
+        if let Err(e) = res {
+            state_backend::warn_limited("websocket lease not updated", &e);
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn open(&self, key: &str) -> usize {
-        self.open
-            .lock()
-            .unwrap()
-            .get(key)
-            .copied()
-            .unwrap_or_default()
+    pub(crate) async fn open(&self, key: &str) -> usize {
+        let raw = state_backend::get(&*self.backend, &state_backend::scoped_key("ws", key))
+            .await
+            .unwrap();
+        LeaseTable::live(raw.as_deref(), state_backend::now_ms())
+            .0
+            .len()
+    }
+}
+
+impl AccountSlot {
+    /// Gives the lease back (the relay ended).
+    pub(crate) async fn release(mut self) {
+        if let Some(lease) = self.lease.take() {
+            lease.renew.abort();
+            lease.conns.release(&lease.key, &lease.id).await;
+        }
     }
 }
 
 impl Drop for AccountSlot {
     fn drop(&mut self) {
-        let mut open = self.conns.open.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = open.get_mut(&self.key) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                open.remove(&self.key);
-            }
+        if let Some(lease) = self.lease.take() {
+            lease.renew.abort();
+            state_backend::spawn_background(async move {
+                lease.conns.release(&lease.key, &lease.id).await;
+            });
         }
     }
 }
@@ -368,12 +495,26 @@ pub(crate) enum ConnectOutcome {
 
 /// Dials the upstream with `handshake_headers` (already pooled) and stores the
 /// upgrade response cookies (accepted and rejected) in the account jar.
+#[cfg(test)]
 pub(crate) async fn connect(
     prepared: &PreparedUpstream,
     handshake_headers: &HeaderMap,
     spec: &HttpRequestSpec,
-    cookies: &ChatGptCookieStore,
-) -> Result<ConnectOutcome, String> {
+    cookies: &Arc<ChatGptCookieStore>,
+) -> Result<ConnectOutcome, ExecError> {
+    let shared = cookies.shared().clone();
+    connect_via(&*shared, prepared, handshake_headers, spec, cookies).await
+}
+
+/// `connect` reading the cookie jar through `state` (the handshake's
+/// prefetched view of the store).
+pub(crate) async fn connect_via(
+    state: &dyn StateBackend,
+    prepared: &PreparedUpstream,
+    handshake_headers: &HeaderMap,
+    spec: &HttpRequestSpec,
+    cookies: &Arc<ChatGptCookieStore>,
+) -> Result<ConnectOutcome, ExecError> {
     let jar_url = cookie_url(&prepared.url);
     let existing_cookie = handshake_headers
         .get_all(header::COOKIE)
@@ -389,7 +530,9 @@ pub(crate) async fn connect(
             .as_deref()
             .and_then(|s| HeaderValue::from_str(s).ok())
     } else {
-        cookies.merged_cookie_header_for_url(&prepared.scope, &jar_url, existing_cookie.as_deref())
+        cookies
+            .merged_cookie_header_via(state, &prepared.scope, &jar_url, existing_cookie.as_deref())
+            .await?
     };
     let headers = build_handshake_headers(handshake_headers, cookie);
 
@@ -408,12 +551,22 @@ pub(crate) async fn connect(
     );
     let result = match tokio::time::timeout(HANDSHAKE_TIMEOUT, dial).await {
         Ok(r) => r,
-        Err(_) => return Err("connect failed: websocket handshake timed out".to_string()),
+        Err(_) => {
+            return Err(ExecError::Other(
+                "connect failed: websocket handshake timed out".to_string(),
+            ))
+        }
     };
     match result {
         Ok((socket, response)) => {
             if !spec.ephemeral {
-                cookies.record_header_map(&prepared.scope, &jar_url, response.headers());
+                record_cookies(
+                    cookies,
+                    &prepared.scope,
+                    &jar_url,
+                    response.headers(),
+                    false,
+                );
             }
             let meta = HttpResponseMeta {
                 status: response.status().as_u16(),
@@ -428,8 +581,7 @@ pub(crate) async fn connect(
         }
         Err(WsError::Http(response)) => {
             if !spec.ephemeral {
-                cookies.record_header_map(&prepared.scope, &jar_url, response.headers());
-                cookies.evict_routing_affinity(&prepared.scope);
+                record_cookies(cookies, &prepared.scope, &jar_url, response.headers(), true);
             }
             let meta = HttpResponseMeta {
                 status: response.status().as_u16(),
@@ -439,8 +591,31 @@ pub(crate) async fn connect(
             let body = response.into_body().unwrap_or_default();
             Ok(ConnectOutcome::Rejected { meta, body })
         }
-        Err(err) => Err(format_ws_error(&err)),
+        Err(err) => Err(ExecError::Other(format_ws_error(&err))),
     }
+}
+
+/// Stores the upgrade response's cookies off the handshake path (and, for a
+/// rejected upgrade, drops the routing cookies).
+fn record_cookies(
+    cookies: &Arc<ChatGptCookieStore>,
+    scope: &str,
+    jar_url: &Url,
+    headers: &HeaderMap,
+    rejected: bool,
+) {
+    let (cookies, scope, url, headers) = (
+        Arc::clone(cookies),
+        scope.to_string(),
+        jar_url.clone(),
+        headers.clone(),
+    );
+    state_backend::spawn_background(async move {
+        cookies.record_header_map(&scope, &url, &headers).await;
+        if rejected {
+            cookies.evict_routing_affinity(&scope).await;
+        }
+    });
 }
 
 /// Prefixes transport failures before the upgrade was written with
@@ -847,7 +1022,7 @@ mod tests {
             None,
         );
         let prepared = prepare(&spec).unwrap();
-        let store = ChatGptCookieStore::new();
+        let store = Arc::new(ChatGptCookieStore::new());
         let outcome = connect(&prepared, &prepared.logical_headers, &spec, &store)
             .await
             .unwrap();
@@ -983,8 +1158,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cookie_jar_is_shared_with_http_and_keyed_by_https_url() {
+    #[tokio::test]
+    async fn cookie_jar_is_shared_with_http_and_keyed_by_https_url() {
         let url = Url::parse("wss://chatgpt.com/backend-api/codex/responses").unwrap();
         let jar_url = cookie_url(&url);
         assert_eq!(jar_url.scheme(), "https");
@@ -999,15 +1174,19 @@ mod tests {
             header::SET_COOKIE,
             HeaderValue::from_static("tracking=x; Path=/"),
         );
-        store.record_header_map("scope-a", &jar_url, &h);
+        store.record_header_map("scope-a", &jar_url, &h).await;
         // The same jar an HTTP request to chatgpt.com reads.
         let https = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
         let got = store
             .merged_cookie_header_for_url("scope-a", &https, None)
+            .await
+            .unwrap()
             .unwrap();
         assert_eq!(got, "__cf_bm=v1");
         assert!(store
             .merged_cookie_header_for_url("scope-b", &https, None)
+            .await
+            .unwrap()
             .is_none());
     }
 
@@ -1053,7 +1232,7 @@ mod tests {
             &prepared,
             &prepared.logical_headers,
             &spec,
-            &ChatGptCookieStore::new(),
+            &Arc::new(ChatGptCookieStore::new()),
         )
         .await
         .unwrap();
@@ -1099,7 +1278,7 @@ mod tests {
                 &prepared,
                 &prepared.logical_headers,
                 &spec,
-                &ChatGptCookieStore::new(),
+                &Arc::new(ChatGptCookieStore::new()),
             )
             .await
             .unwrap();
@@ -1372,7 +1551,7 @@ mod tests {
                 &prepared,
                 &prepared.logical_headers,
                 &spec,
-                &ChatGptCookieStore::new(),
+                &Arc::new(ChatGptCookieStore::new()),
             )
             .await
             .unwrap_or_else(|e| panic!("{scheme}: {e}"));
@@ -1545,21 +1724,65 @@ mod tests {
         }
     }
 
-    #[test]
-    fn per_account_connection_cap() {
+    #[tokio::test]
+    async fn per_account_connection_cap() {
         let conns = Arc::new(AccountConns::default());
-        let a = conns.acquire("account:1", Some(2)).unwrap();
-        let b = conns.acquire("account:1", Some(2)).unwrap();
-        assert!(conns.acquire("account:1", Some(2)).is_none());
-        assert!(conns.acquire("account:2", Some(2)).is_some());
-        drop(a);
-        let c = conns.acquire("account:1", Some(2)).unwrap();
-        assert_eq!(conns.open("account:1"), 2);
-        drop((b, c));
-        assert_eq!(conns.open("account:1"), 0);
-        let many: Vec<_> = (0..50).map(|_| conns.acquire("x", None).unwrap()).collect();
-        assert_eq!(conns.open("x"), 50);
-        drop(many);
+        let a = conns.acquire("account:1", Some(2)).await.unwrap().unwrap();
+        let b = conns.acquire("account:1", Some(2)).await.unwrap().unwrap();
+        assert!(conns.acquire("account:1", Some(2)).await.unwrap().is_none());
+        assert!(conns.acquire("account:2", Some(2)).await.unwrap().is_some());
+        a.release().await;
+        let c = conns.acquire("account:1", Some(2)).await.unwrap().unwrap();
+        assert_eq!(conns.open("account:1").await, 2);
+        b.release().await;
+        c.release().await;
+        assert_eq!(conns.open("account:1").await, 0);
+        // No cap: nothing is tracked.
+        let many: Vec<_> =
+            futures_util::future::join_all((0..50).map(|_| conns.acquire("x", None))).await;
+        assert!(many.iter().all(|s| matches!(s, Ok(Some(_)))));
+        assert_eq!(conns.open("x").await, 0);
+    }
+
+    /// Two nodes share one store: together they never exceed the cap; a
+    /// node's leases that are not renewed (it died) expire and free slots,
+    /// while a live relay's lease is kept by its renewals.
+    #[tokio::test]
+    async fn connection_cap_holds_across_nodes_and_dead_leases_expire() {
+        let shared = state_backend::memory();
+        let node = |ttl_ms: u64, renew_ms: u64| {
+            Arc::new(AccountConns {
+                backend: shared.clone(),
+                lease_ttl: Duration::from_millis(ttl_ms),
+                renew_every: Duration::from_millis(renew_ms),
+            })
+        };
+        let (n1, n2) = (node(300, 60_000), node(300, 100));
+        let a1 = n1.acquire("account:7", Some(3)).await.unwrap().unwrap();
+        let a2 = n1.acquire("account:7", Some(3)).await.unwrap().unwrap();
+        let b1 = n2.acquire("account:7", Some(3)).await.unwrap().unwrap();
+        assert!(n2.acquire("account:7", Some(3)).await.unwrap().is_none());
+        assert!(n1.acquire("account:7", Some(3)).await.unwrap().is_none());
+        assert_eq!(n1.open("account:7").await, 3);
+
+        // Node 1 stops renewing (its renew interval is far away): after the
+        // TTL its two leases are gone; node 2's renewed lease stays.
+        std::mem::forget(a1);
+        std::mem::forget(a2);
+        tokio::time::sleep(Duration::from_millis(450)).await;
+        assert_eq!(n2.open("account:7").await, 1);
+        let c1 = n2.acquire("account:7", Some(3)).await.unwrap().unwrap();
+        let c2 = n2.acquire("account:7", Some(3)).await.unwrap().unwrap();
+        assert!(n2.acquire("account:7", Some(3)).await.unwrap().is_none());
+        for s in [b1, c1, c2] {
+            s.release().await;
+        }
+        assert_eq!(n2.open("account:7").await, 0);
+
+        // The store down: the dial is refused, not let through.
+        let down = Arc::new(AccountConns::new(Arc::new(state_backend::DownBackend)));
+        assert!(down.acquire("account:7", Some(3)).await.is_err());
+        assert!(matches!(down.acquire("account:7", None).await, Ok(Some(_))));
     }
 
     #[test]
