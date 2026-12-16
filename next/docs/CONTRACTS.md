@@ -11374,7 +11374,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 ### 166.6 版本与发布
 
 - **Host API 不升，仍是 11**，插件协议仍是 4，理由同 §93.7：升版会让 rolling-v1 滚动更新不可用、并要求换网关，而这次只是加一个 RPC。可以滚动上线，网关不换。
-- 没有这个调用的核心（早于第一个带它的核心版本）回 `UNIMPLEMENTED`，SDK 回 `ErrKVCASUnsupported`。用到 `KVCompareAndSwap` 的插件把 `hostCompat` 下限提到第一个带它的核心版本；插件能装在哪些核心上只由 `hostCompat` 决定（§101.1）。
+- 没有这个调用的核心（早于第一个带它的核心版本）回 `UNIMPLEMENTED`，SDK 回 `ErrKVCASUnsupported`。用到 `KVCompareAndSwap` 的插件把 `hostCompat` 下限提到第一个带它的核心版本 0.3.14（codex 0.7.7 起为 `>=0.3.14 <0.4.0`）；插件能装在哪些核心上只由 `hostCompat` 决定（§101.1）。
 - 没有迁移，没有新的宿主权限（仍是 `kv`），已授予 `kv` 的插件不需要管理员重新同意。
 
 ### 166.7 实现位置与测试
