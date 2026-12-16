@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
-use crate::state_backend::{self, SharedBackend, StateError, StateResult};
+use crate::state_backend::{self, SharedBackend, StateBackend, StateError, StateResult};
 
 pub const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 pub const THREAD_ID_HEADER: &str = "thread-id";
@@ -170,7 +170,8 @@ impl Default for TurnStateStore {
     }
 }
 
-fn entry_key(scope: &str, thread_id: &str) -> Option<String> {
+/// The shared key of `thread_id`'s entry (None: nothing to read).
+pub(crate) fn entry_key(scope: &str, thread_id: &str) -> Option<String> {
     let thread_id = thread_id.trim();
     if scope.is_empty() || thread_id.is_empty() {
         return None;
@@ -193,7 +194,11 @@ impl TurnStateStore {
     }
 
     async fn load(&self, key: &str) -> StateResult<Option<TurnStateEntry>> {
-        Ok(state_backend::get(&*self.backend, key)
+        Self::load_via(&*self.backend, key).await
+    }
+
+    async fn load_via(be: &dyn StateBackend, key: &str) -> StateResult<Option<TurnStateEntry>> {
+        Ok(state_backend::get(be, key)
             .await?
             .and_then(|b| serde_json::from_slice(&b).ok()))
     }
@@ -206,8 +211,19 @@ impl TurnStateStore {
 
     /// The token to replay on this request. Fails when the store cannot be
     /// read (the request must not go out unpinned by mistake).
+    #[cfg(test)]
     pub(crate) async fn resolve_for_request(
         &self,
+        scope: &str,
+        thread_id: &str,
+        scan: &TurnScan,
+    ) -> StateResult<Option<HeaderValue>> {
+        Self::resolve_via(&*self.backend, scope, thread_id, scan).await
+    }
+
+    /// `resolve_for_request` through `be` (a request's prefetched view).
+    pub(crate) async fn resolve_via(
+        be: &dyn StateBackend,
         scope: &str,
         thread_id: &str,
         scan: &TurnScan,
@@ -215,13 +231,13 @@ impl TurnStateStore {
         let Some(key) = entry_key(scope, thread_id) else {
             return Ok(None);
         };
-        let entry = self.load(&key).await?;
+        let entry = Self::load_via(be, &key).await?;
 
         if !scan.is_tool_continuation {
             // Starting a fresh user turn: clear any previous turn's routing token
             // so a stale token is never replayed across user turns.
             if entry.is_some_and(|e| e.user_anchor != scan.user_anchor) {
-                self.backend.delete(&[key]).await?;
+                be.delete(&[key]).await?;
             }
             return Ok(None);
         }

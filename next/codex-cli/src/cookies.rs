@@ -210,11 +210,34 @@ impl ChatGptCookieStore {
     }
 
     fn backend(&self, scope: &str) -> &dyn StateBackend {
+        self.backend_via(scope, &*self.shared)
+    }
+
+    /// The jar's store: `shared` (this store's own or a request's prefetched
+    /// view of it), or this process for a scope without a proxy.
+    fn backend_via<'a>(
+        &'a self,
+        scope: &str,
+        shared: &'a dyn StateBackend,
+    ) -> &'a dyn StateBackend {
         if is_direct_scope(scope) {
             &*self.local
         } else {
-            &*self.shared
+            shared
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &SharedBackend {
+        &self.shared
+    }
+
+    /// The shared key a request to `url` reads (None: nothing shared to read).
+    pub(crate) fn prefetch_key(&self, scope: &str, url: &Url) -> Option<String> {
+        if is_direct_scope(scope) {
+            return None;
+        }
+        trusted_host(url).map(|host| jar_key(scope, &host))
     }
 
     pub fn is_allowed_cookie_name(name: &str) -> bool {
@@ -236,7 +259,11 @@ impl ChatGptCookieStore {
     }
 
     async fn load(&self, scope: &str, key: &str) -> StateResult<Jar> {
-        let raw = state_backend::get(self.backend(scope), key).await?;
+        self.load_via(self.backend(scope), key).await
+    }
+
+    async fn load_via(&self, be: &dyn StateBackend, key: &str) -> StateResult<Jar> {
+        let raw = state_backend::get(be, key).await?;
         let mut jar: Jar = raw
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
@@ -354,8 +381,22 @@ impl ChatGptCookieStore {
     /// The `Cookie` header for a request: the caller's own cookies, then the
     /// jar's by name. Fails when the jar cannot be read (the request must not
     /// go out without the account's cookies).
+    #[cfg(test)]
     pub async fn merged_cookie_header_for_url(
         &self,
+        scope: &str,
+        url: &Url,
+        existing: Option<&str>,
+    ) -> StateResult<Option<HeaderValue>> {
+        self.merged_cookie_header_via(&*self.shared, scope, url, existing)
+            .await
+    }
+
+    /// `merged_cookie_header_for_url` reading the shared jar through
+    /// `shared` (a request's prefetched view).
+    pub async fn merged_cookie_header_via(
+        &self,
+        shared: &dyn StateBackend,
         scope: &str,
         url: &Url,
         existing: Option<&str>,
@@ -365,7 +406,9 @@ impl ChatGptCookieStore {
         let Some(host) = self.host_of(url) else {
             return Ok(fallback());
         };
-        let jar = self.load(scope, &jar_key(scope, &host)).await?;
+        let jar = self
+            .load_via(self.backend_via(scope, shared), &jar_key(scope, &host))
+            .await?;
         if jar.0.is_empty() {
             return Ok(fallback());
         }

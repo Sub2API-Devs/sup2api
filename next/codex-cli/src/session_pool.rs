@@ -8,7 +8,7 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::state_backend::{self, Next, SharedBackend, StateResult};
+use crate::state_backend::{self, Next, SharedBackend, StateBackend, StateResult};
 
 pub const POOL_SIZE_HEADER: &str = "x-sub2api-codex-pool-size";
 pub const POOL_TTL_MINUTES_HEADER: &str = "x-sub2api-codex-pool-ttl-min";
@@ -1089,6 +1089,18 @@ impl AccountPools {
     }
 }
 
+/// The shared key of `scope`'s pools.
+pub(crate) fn pool_key(scope: &str) -> String {
+    state_backend::scoped_key("pool", scope)
+}
+
+/// Whether a request with these settings and headers touches the pools.
+pub(crate) fn pools_in_use(cfg: &SessionPoolConfig, scope: &str, header_map: &HeaderMap) -> bool {
+    (cfg.pool_size > 0 || cfg.turn_pool_size > 0)
+        && !scope.is_empty()
+        && header_str(header_map, "thread-id").is_some()
+}
+
 impl SessionPool {
     /// In-process pools (standalone CLI, tests).
     pub fn new() -> Self {
@@ -1102,13 +1114,13 @@ impl SessionPool {
     /// Loads the account's pools, runs `f` on them and stores the result
     /// (not when nothing changed); `f` reruns on a conflicting write.
     async fn update_pools<T>(
-        &self,
+        be: &dyn StateBackend,
         scope: &str,
         cfg: &SessionPoolConfig,
         mut f: impl FnMut(&AccountPools) -> T,
     ) -> StateResult<T> {
-        let key = state_backend::scoped_key("pool", scope);
-        state_backend::update(&*self.backend, &key, Some(POOL_STATE_TTL), |cur| {
+        let key = pool_key(scope);
+        state_backend::update(be, &key, Some(POOL_STATE_TTL), |cur| {
             let prev = PoolState::decode(cur);
             let pools = AccountPools::load(&prev, cfg);
             let out = f(&pools);
@@ -1133,7 +1145,7 @@ impl SessionPool {
         if cfg.pool_size == 0 || scope.is_empty() {
             return logical_id.to_string();
         }
-        self.update_pools(scope, cfg, |p| {
+        Self::update_pools(&*self.backend, scope, cfg, |p| {
             p.session
                 .as_ref()
                 .map(|sp| sp.resolve(logical_id, avoid_id))
@@ -1160,20 +1172,30 @@ impl SessionPool {
         header_map: &mut HeaderMap,
         plain_json: Option<&[u8]>,
     ) -> StateResult<Option<Vec<u8>>> {
-        if (cfg.pool_size == 0 && cfg.turn_pool_size == 0)
-            || scope.is_empty()
-            || header_str(header_map, "thread-id").is_none()
-        {
+        self.rewrite_outbound_via(&*self.backend, scope, cfg, header_map, plain_json)
+            .await
+    }
+
+    /// `rewrite_outbound_request` through `be` (a request's prefetched view:
+    /// the first swap uses the batch, a conflict reruns on the current value).
+    pub(crate) async fn rewrite_outbound_via(
+        &self,
+        be: &dyn StateBackend,
+        scope: &str,
+        cfg: &SessionPoolConfig,
+        header_map: &mut HeaderMap,
+        plain_json: Option<&[u8]>,
+    ) -> StateResult<Option<Vec<u8>>> {
+        if !pools_in_use(cfg, scope, header_map) {
             return Ok(None);
         }
         let orig = header_map.clone();
-        let (headers, body) = self
-            .update_pools(scope, cfg, |pools| {
-                let mut headers = orig.clone();
-                let body = pools.rewrite(cfg, &mut headers, plain_json);
-                (headers, body)
-            })
-            .await?;
+        let (headers, body) = Self::update_pools(be, scope, cfg, |pools| {
+            let mut headers = orig.clone();
+            let body = pools.rewrite(cfg, &mut headers, plain_json);
+            (headers, body)
+        })
+        .await?;
         *header_map = headers;
         Ok(body)
     }

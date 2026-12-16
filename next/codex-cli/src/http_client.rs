@@ -17,7 +17,7 @@ use url::Url;
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
 use crate::reasoning_cache::{ReasoningCache, ReasoningStreamObserver};
 use crate::session_pool::{SessionPool, SessionPoolConfig};
-use crate::state_backend::{self, SharedBackend, StateError};
+use crate::state_backend::{self, Prefetched, SharedBackend, StateBackend, StateError};
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
     validate_url_policy,
@@ -551,6 +551,72 @@ impl CodexHttpPool {
         spec: &HttpRequestSpec,
         body: Bytes,
     ) -> Result<reqwest::Response, ExecError> {
+        let pre = Prefetched::load(self.state.clone(), self.prefetch_keys(spec)).await?;
+        self.execute_via(&pre, spec, body).await
+    }
+
+    /// The shared keys `execute` reads for `spec`: the cookie jar, and for a
+    /// Responses POST the turn state and the pools (fetched in one batch).
+    pub(crate) fn prefetch_keys(&self, spec: &HttpRequestSpec) -> Vec<String> {
+        let mut keys = Vec::new();
+        if spec.ephemeral {
+            return keys;
+        }
+        let Ok(url) = Url::parse(&spec.url) else {
+            return keys;
+        };
+        let proxy = match spec
+            .proxy
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                match normalize_proxy_url(raw, spec.allow_private, spec.allow_private_proxy) {
+                    Ok(p) => Some(p),
+                    Err(_) => return keys,
+                }
+            }
+            None => None,
+        };
+        let scope = resolve_account_scope(
+            spec.cookie_scope.as_deref(),
+            proxy.as_deref(),
+            &spec.headers,
+        );
+        keys.extend(self.cookies.prefetch_key(&scope, &url));
+        let is_codex_post =
+            spec.method.trim().eq_ignore_ascii_case("POST") && is_codex_responses_endpoint(&url);
+        if !is_codex_post {
+            return keys;
+        }
+        let mut headers = HeaderMap::new();
+        for (k, v) in &spec.headers {
+            if let (Ok(n), Ok(v)) = (
+                HeaderName::from_bytes(k.trim().as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                headers.append(n, v);
+            }
+        }
+        if let Some(tid) = headers.get(THREAD_ID_HEADER).and_then(|v| v.to_str().ok()) {
+            keys.extend(crate::turn_state::entry_key(&scope, tid));
+        }
+        let cfg = SessionPoolConfig::take_from_headers(&mut headers);
+        if crate::session_pool::pools_in_use(&cfg, &scope, &headers) {
+            keys.push(crate::session_pool::pool_key(&scope));
+        }
+        keys
+    }
+
+    /// `execute` reading the account's state through `state` (a request's
+    /// prefetched view of the store).
+    pub(crate) async fn execute_via(
+        &self,
+        state: &dyn StateBackend,
+        spec: &HttpRequestSpec,
+        body: Bytes,
+    ) -> Result<reqwest::Response, ExecError> {
         let parsed_url = Url::parse(&spec.url).map_err(|e| format!("invalid URL: {e}"))?;
         if !matches!(parsed_url.scheme(), "http" | "https") {
             return Err(format!("unsupported HTTP scheme {}", parsed_url.scheme()).into());
@@ -620,7 +686,8 @@ impl CodexHttpPool {
                 .and_then(|ex| HeaderValue::from_str(ex).ok())
         } else {
             self.cookies
-                .merged_cookie_header_for_url(
+                .merged_cookie_header_via(
+                    state,
                     &scope,
                     &parsed_url,
                     joined_existing_cookie.as_deref(),
@@ -675,10 +742,7 @@ impl CodexHttpPool {
         };
 
         if let Some((ref tid, ref scan)) = turn_tracking {
-            let cached_ts = self
-                .turn_states
-                .resolve_for_request(&scope, tid, scan)
-                .await?;
+            let cached_ts = TurnStateStore::resolve_via(state, &scope, tid, scan).await?;
             if !scan.is_tool_continuation {
                 // Starting a fresh real user turn: unconditionally strip any stale
                 // inbound `x-codex-turn-state` header forwarded by a downstream client
@@ -710,7 +774,7 @@ impl CodexHttpPool {
             let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
             if let Some(pooled_json) = self
                 .session_pool
-                .rewrite_outbound_request(&scope, &pool_cfg, &mut header_map, active_plain)
+                .rewrite_outbound_via(state, &scope, &pool_cfg, &mut header_map, active_plain)
                 .await?
             {
                 rewritten_plain_json = Some(pooled_json);

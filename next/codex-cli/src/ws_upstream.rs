@@ -39,7 +39,7 @@ use crate::http_client::{
     normalize_proxy_url, response_headers_vec, ExecError, HttpRequestSpec, HttpResponseMeta,
 };
 use crate::session_pool::SessionPoolConfig;
-use crate::state_backend::{self, Next, SharedBackend, StateResult};
+use crate::state_backend::{self, Next, SharedBackend, StateBackend, StateResult};
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
     validate_url_policy,
@@ -124,8 +124,26 @@ impl AccountConns {
     /// Takes a slot for `key` unless `limit` leases are already held across
     /// the nodes (None: no cap, nothing shared). Fails when the leases cannot
     /// be read or written.
+    #[cfg(test)]
     pub(crate) async fn acquire(
         self: &Arc<Self>,
+        key: &str,
+        limit: Option<usize>,
+    ) -> StateResult<Option<AccountSlot>> {
+        let be = self.backend.clone();
+        self.acquire_via(&*be, key, limit).await
+    }
+
+    /// The shared key `acquire` reads (None: no cap, nothing shared).
+    pub(crate) fn prefetch_key(key: &str, limit: Option<usize>) -> Option<String> {
+        limit.map(|_| state_backend::scoped_key("ws", key))
+    }
+
+    /// `acquire` taking the lease through `be` (a request's prefetched view
+    /// of the store); renewals and the release use the store itself.
+    pub(crate) async fn acquire_via(
+        self: &Arc<Self>,
+        be: &dyn StateBackend,
         key: &str,
         limit: Option<usize>,
     ) -> StateResult<Option<AccountSlot>> {
@@ -135,7 +153,7 @@ impl AccountConns {
         let skey = state_backend::scoped_key("ws", key);
         let id = format!("{:016x}", state_backend::random_u64());
         let ttl = self.lease_ttl;
-        let taken = state_backend::update(&*self.backend, &skey, Some(ttl), |cur| {
+        let taken = state_backend::update(be, &skey, Some(ttl), |cur| {
             let now = state_backend::now_ms();
             let mut table = LeaseTable::live(cur, now);
             if table.0.len() >= limit {
@@ -477,7 +495,21 @@ pub(crate) enum ConnectOutcome {
 
 /// Dials the upstream with `handshake_headers` (already pooled) and stores the
 /// upgrade response cookies (accepted and rejected) in the account jar.
+#[cfg(test)]
 pub(crate) async fn connect(
+    prepared: &PreparedUpstream,
+    handshake_headers: &HeaderMap,
+    spec: &HttpRequestSpec,
+    cookies: &Arc<ChatGptCookieStore>,
+) -> Result<ConnectOutcome, ExecError> {
+    let shared = cookies.shared().clone();
+    connect_via(&*shared, prepared, handshake_headers, spec, cookies).await
+}
+
+/// `connect` reading the cookie jar through `state` (the handshake's
+/// prefetched view of the store).
+pub(crate) async fn connect_via(
+    state: &dyn StateBackend,
     prepared: &PreparedUpstream,
     handshake_headers: &HeaderMap,
     spec: &HttpRequestSpec,
@@ -499,7 +531,7 @@ pub(crate) async fn connect(
             .and_then(|s| HeaderValue::from_str(s).ok())
     } else {
         cookies
-            .merged_cookie_header_for_url(&prepared.scope, &jar_url, existing_cookie.as_deref())
+            .merged_cookie_header_via(state, &prepared.scope, &jar_url, existing_cookie.as_deref())
             .await?
     };
     let headers = build_handshake_headers(handshake_headers, cookie);

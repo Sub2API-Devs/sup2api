@@ -218,6 +218,100 @@ pub fn spawn_background(fut: impl std::future::Future<Output = ()> + Send + 'sta
 }
 
 // ---------------------------------------------------------------------------
+// Prefetched
+
+/// One request's view of the store: the keys it will read are fetched in one
+/// `get_many` up front, later reads of them are served from that batch, and
+/// writes go through (keeping the batch current). A read-modify-write then
+/// costs the batch plus its compare-and-swap.
+pub struct Prefetched {
+    inner: SharedBackend,
+    cache: Mutex<HashMap<String, Option<Vec<u8>>>>,
+}
+
+impl Prefetched {
+    pub async fn load(inner: SharedBackend, mut keys: Vec<String>) -> StateResult<Self> {
+        keys.sort();
+        keys.dedup();
+        let values = if keys.is_empty() {
+            Vec::new()
+        } else {
+            within(Instant::now() + STATE_DEADLINE, inner.get_many(&keys)).await?
+        };
+        Ok(Self {
+            inner,
+            cache: Mutex::new(keys.into_iter().zip(values).collect()),
+        })
+    }
+
+    fn cache(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<Vec<u8>>>> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn remember(&self, key: &str, value: Option<Vec<u8>>) {
+        self.cache().insert(key.to_string(), value);
+    }
+}
+
+impl StateBackend for Prefetched {
+    fn get_many<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, StateResult<Vec<Option<Vec<u8>>>>> {
+        Box::pin(async move {
+            let missing: Vec<String> = {
+                let cache = self.cache();
+                keys.iter()
+                    .filter(|k| !cache.contains_key(*k))
+                    .cloned()
+                    .collect()
+            };
+            if !missing.is_empty() {
+                let fetched = self.inner.get_many(&missing).await?;
+                let mut cache = self.cache();
+                cache.extend(missing.into_iter().zip(fetched));
+            }
+            let cache = self.cache();
+            Ok(keys
+                .iter()
+                .map(|k| cache.get(k).cloned().flatten())
+                .collect())
+        })
+    }
+
+    fn set<'a>(
+        &'a self,
+        key: &'a str,
+        value: Vec<u8>,
+        ttl: Option<Duration>,
+    ) -> BoxFuture<'a, StateResult<()>> {
+        Box::pin(async move {
+            self.inner.set(key, value.clone(), ttl).await?;
+            self.remember(key, Some(value));
+            Ok(())
+        })
+    }
+
+    fn delete<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, StateResult<()>> {
+        Box::pin(async move {
+            self.inner.delete(keys).await?;
+            for k in keys {
+                self.remember(k, None);
+            }
+            Ok(())
+        })
+    }
+
+    fn cas<'a>(&'a self, key: &'a str, req: Cas) -> BoxFuture<'a, StateResult<CasOutcome>> {
+        Box::pin(async move {
+            let out = self.inner.cas(key, req).await?;
+            self.remember(key, out.current.clone());
+            Ok(out)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // MemoryBackend
 
 const MAX_MEMORY_ENTRIES: usize = 65_536;
@@ -583,6 +677,59 @@ impl StateBackend for DownBackend {
     }
 }
 
+/// Counts the calls that reach the store.
+#[cfg(test)]
+pub struct CountingBackend {
+    inner: MemoryBackend,
+    pub calls: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl CountingBackend {
+    pub fn new() -> Self {
+        Self {
+            inner: MemoryBackend::default(),
+            calls: Default::default(),
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn hit(&self) {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+impl StateBackend for CountingBackend {
+    fn get_many<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, StateResult<Vec<Option<Vec<u8>>>>> {
+        self.hit();
+        self.inner.get_many(keys)
+    }
+    fn set<'a>(
+        &'a self,
+        key: &'a str,
+        value: Vec<u8>,
+        ttl: Option<Duration>,
+    ) -> BoxFuture<'a, StateResult<()>> {
+        self.hit();
+        self.inner.set(key, value, ttl)
+    }
+    fn delete<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, StateResult<()>> {
+        self.hit();
+        self.inner.delete(keys)
+    }
+    fn cas<'a>(&'a self, key: &'a str, req: Cas) -> BoxFuture<'a, StateResult<CasOutcome>> {
+        self.hit();
+        self.inner.cas(key, req)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,6 +820,39 @@ mod tests {
         assert!(update(&DownBackend, key, None, |_| (Next::Keep, ()))
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn prefetched_reads_once_and_casts_on_the_batch() {
+        let be = Arc::new(CountingBackend::new());
+        be.inner.set("pool:a", b"1".to_vec(), None).await.unwrap();
+        let pre = Prefetched::load(be.clone(), vec!["pool:a".into(), "ck:a".into()])
+            .await
+            .unwrap();
+        assert_eq!(be.count(), 1);
+        assert_eq!(get(&pre, "ck:a").await.unwrap(), None);
+        let out = update(&pre, "pool:a", None, |cur| {
+            (Next::Put(b"2".to_vec()), cur.map(<[u8]>::to_vec))
+        })
+        .await
+        .unwrap();
+        assert_eq!(out, Some(b"1".to_vec()));
+        assert_eq!(be.count(), 2, "one get_many and one compare-and-swap");
+        assert_eq!(get(&pre, "pool:a").await.unwrap(), Some(b"2".to_vec()));
+        // A stale batch: the swap conflicts and reruns on the current value.
+        be.inner.set("pool:a", b"3".to_vec(), None).await.unwrap();
+        let out = update(&pre, "pool:a", None, |cur| {
+            (Next::Put(b"4".to_vec()), cur.map(<[u8]>::to_vec))
+        })
+        .await
+        .unwrap();
+        assert_eq!(out, Some(b"3".to_vec()));
+        assert_eq!(get(&*be, "pool:a").await.unwrap(), Some(b"4".to_vec()));
+        assert!(
+            Prefetched::load(Arc::new(DownBackend), vec!["pool:a".into()])
+                .await
+                .is_err()
+        );
     }
 
     #[test]
