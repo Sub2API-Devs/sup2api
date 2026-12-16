@@ -214,7 +214,7 @@ func TestSettingsDefaultsAndCache(t *testing.T) {
 	if err != nil || !st.MinBalance.IsZero() || !st.BigCostWarningUSD.Equal(decimal.NewFromInt(10)) {
 		t.Fatalf("defaults %+v %v", st, err)
 	}
-	e.svc.cacheTTL = time.Hour
+	e.svc.settings.SetTTL(time.Hour)
 	e.exec(`INSERT INTO settings (key, value) VALUES ('billing', '{"big_cost_warning_usd":"50"}')`)
 	st, _ = e.svc.Settings(ctx)
 	if !st.BigCostWarningUSD.Equal(decimal.NewFromInt(10)) {

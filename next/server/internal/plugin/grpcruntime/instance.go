@@ -51,9 +51,10 @@ type Instance struct {
 	idle     chan struct{} // closed once draining and no call in flight
 	idleOnce sync.Once
 
-	settings  atomic.Pointer[settings]
-	proc      atomic.Pointer[proc]
-	refreshMu sync.Mutex // serialize DB reads and Configure acknowledgements
+	settings atomic.Pointer[settings]
+	proc     atomic.Pointer[proc]
+	grantsMu sync.Mutex // serializes snapshot reads (RefreshGrants)
+	configMu sync.Mutex // serializes Configure acknowledgements (Reconfigure)
 	// reported are the capabilities the last handshake (GetInfo) reported:
 	// the services the process serves (served).
 	reported atomic.Pointer[map[string]bool]
@@ -160,6 +161,7 @@ func newInstance(rt *Runtime, pkg *registry.Package, binPath, sum string, st *se
 	for _, c := range pkg.Manifest.Capabilities {
 		i.caps[c.ID] = true
 	}
+	carryFences(nil, st)
 	i.settings.Store(st)
 	rt.trackInstance(i)
 	return i
@@ -614,7 +616,7 @@ func verifySocketInsideRunDir(runDir, sockAddr string) error {
 // own: a receive limit of math.MaxInt32, gRPC's own ceiling for one
 // message, not a limit of ours.
 func hostServerOptions() []grpc.ServerOption {
-	return []grpc.ServerOption{grpc.MaxRecvMsgSize(math.MaxInt32)}
+	return []grpc.ServerOption{grpc.MaxRecvMsgSize(math.MaxInt32), grpc.ChainUnaryInterceptor(fenceUnary)}
 }
 
 // verifyHealth requires a healthy plugin before it is used.
@@ -842,15 +844,26 @@ func (i *Instance) restart(reason string) {
 // reconfigured in place. Resource limit changes need a new process: see
 // LimitsStale (the rollout controller replaces the instance).
 func (i *Instance) Refresh(ctx context.Context) error {
-	i.refreshMu.Lock()
-	defer i.refreshMu.Unlock()
+	if err := i.RefreshGrants(ctx); err != nil {
+		return err
+	}
+	return i.Reconfigure(ctx)
+}
+
+// RefreshGrants re-reads settings and grants into the snapshot Host calls
+// are authorized by. Host authorization changes (especially revocation)
+// apply immediately: this never waits for a Configure (Reconfigure holds
+// another lock), so a plugin slow to acknowledge cannot delay them. Host
+// calls running under a grant this revokes or changes are cancelled
+// (carryFences).
+func (i *Instance) RefreshGrants(ctx context.Context) error {
+	i.grantsMu.Lock()
+	defer i.grantsMu.Unlock()
 	st, err := i.rt.loadSettings(ctx, i.pkg)
 	if err != nil {
 		return err
 	}
-	// Host authorization changes (especially revocation) apply immediately;
-	// a plugin cannot delay them by failing Configure. Its acknowledgement is
-	// tracked separately so a transient RPC error is retried on the next pass.
+	carryFences(i.settings.Load(), st)
 	i.settings.Store(st)
 	if i.pkg != nil {
 		i.rt.markTransportRequired(i.pkg.Key, i.pkg.Manifest)
@@ -866,6 +879,19 @@ func (i *Instance) Refresh(ctx context.Context) error {
 		(!p.limits.StrictNetwork && i.rt.o.StrictNetwork && !st.grants.Has("net.direct")) ||
 		(p.limits.Exec != "" && !st.grants.Has("exec")) {
 		i.requestRestart("permission_revoked")
+	}
+	return nil
+}
+
+// Reconfigure sends the current snapshot to the process when it has not
+// acknowledged it yet. Its acknowledgement is tracked separately from the
+// snapshot so a transient RPC error is retried on the next pass.
+func (i *Instance) Reconfigure(ctx context.Context) error {
+	i.configMu.Lock()
+	defer i.configMu.Unlock()
+	p, st := i.proc.Load(), i.settings.Load()
+	if p == nil {
+		return nil
 	}
 	if applied := p.configured.Load(); applied != nil && applied.fingerprint == st.fingerprint {
 		return nil

@@ -273,8 +273,12 @@ func billInput(id int64, p *pending, total decimal.Decimal, reserve *core.Reserv
 	if reserve != nil {
 		status = StatusReserved
 	}
-	return core.BillInput{UsageID: id, RequestID: p.RequestID, UserID: p.UserID, Reprice: reprice, Reserve: reserve,
+	in := core.BillInput{UsageID: id, RequestID: p.RequestID, UserID: p.UserID, Reprice: reprice, Reserve: reserve,
 		Recorded: jsonOr(recordedEvent(p, total, status).Payload, "{}")}
+	if p.KeyCapped {
+		in.CappedKeyID = p.APIKeyID
+	}
+	return in
 }
 
 // usageLogRow is the usage_logs row the settler inserts: every column it

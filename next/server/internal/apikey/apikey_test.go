@@ -16,7 +16,6 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
@@ -166,12 +165,11 @@ func setup(t *testing.T) *env {
 	gin.SetMode(gin.TestMode)
 	db := testutil.DB(t)
 	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	e := &env{t: t, db: db, mr: mr}
 	e.admin = e.exec1(`INSERT INTO users (email, password_hash) VALUES ('admin@x.com', 'x') RETURNING id`)
 	e.user = e.exec1(`INSERT INTO users (email, password_hash) VALUES ('u@x.com', 'x') RETURNING id`)
 	e.authz = &fakeAuthz{admin: e.admin, noGateway: map[int64]bool{}}
-	e.svc = New(db, rdb, e.authz, fakeRegistry{gen: testGen()})
+	e.svc = New(db, nil, e.authz, fakeRegistry{gen: testGen()})
 	engine := gin.New()
 	r := httpapi.NewRouter(engine, fakeTokens{}, e.authz)
 	e.svc.RegisterRoutes(r)
@@ -188,7 +186,16 @@ func (e *env) exec1(sql string, args ...any) int64 {
 	return id
 }
 
+// exec runs a write the way a service would: committed, then announced
+// to the authentication cache (core.APIKeyInvalidator).
 func (e *env) exec(sql string, args ...any) {
+	e.t.Helper()
+	e.write(sql, args...)
+	e.svc.InvalidateAPIKeys(context.Background(), core.APIKeyChange{})
+}
+
+// write runs a write nobody announces: a cached row stays until its TTL.
+func (e *env) write(sql string, args ...any) {
 	e.t.Helper()
 	if _, err := e.db.SQL.ExecContext(context.Background(), sql, args...); err != nil {
 		e.t.Fatal(err)
@@ -503,7 +510,7 @@ func TestAPIKeyLifecycleAndAuth(t *testing.T) {
 		t.Fatalf("list mine: %v", out)
 	}
 
-	// Authentication always reads the current principal from PostgreSQL.
+	// Authentication reads the principal from PostgreSQL, then the cache.
 	p, err := e.svc.Authenticate(ctx, raw)
 	if err != nil {
 		t.Fatal(err)
@@ -516,14 +523,9 @@ func TestAPIKeyLifecycleAndAuth(t *testing.T) {
 	if p.OverdraftLimit != nil {
 		t.Fatalf("overdraft limit: %v", p.OverdraftLimit)
 	}
-	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE users SET overdraft_limit = 12.5 WHERE id = $1`, e.user); err != nil {
-		t.Fatal(err)
-	}
+	e.exec(`UPDATE users SET overdraft_limit = 12.5 WHERE id = $1`, e.user)
 	if p, err = e.svc.Authenticate(ctx, raw); err != nil || p.OverdraftLimit == nil || p.OverdraftLimit.String() != "12.5" {
 		t.Fatalf("overdraft limit: %+v %v", p, err)
-	}
-	if e.mr.Exists("apikey:" + HashKey(raw)) {
-		t.Fatal("security principal must not be cached")
 	}
 	if _, err := e.svc.Authenticate(ctx, "sk-s2a-"+strings.Repeat("x", 40)); codeOf(err) != "unauthenticated" {
 		t.Fatalf("unknown key: %v", err)
@@ -532,17 +534,13 @@ func TestAPIKeyLifecycleAndAuth(t *testing.T) {
 		t.Fatalf("malformed key: %v", err)
 	}
 
-	// Group policy changes are visible on the next authentication, without cached principals.
-	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE groups SET model_filter_mode='blacklist' WHERE id=$1`, pub); err != nil {
-		t.Fatal(err)
-	}
+	// Group policy changes, once announced, are visible on the next authentication.
+	e.exec(`UPDATE groups SET model_filter_mode='blacklist' WHERE id=$1`, pub)
 	p, err = e.svc.Authenticate(ctx, raw)
 	if err != nil || p.Group.ModelFilterMode != "blacklist" || p.Group.AllowsModel("claude-opus-5-5") || !p.Group.AllowsModel("gpt-5") {
 		t.Fatalf("policy principal: %+v %v", p, err)
 	}
-	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE groups SET model_filter_mode='whitelist' WHERE id=$1`, pub); err != nil {
-		t.Fatal(err)
-	}
+	e.exec(`UPDATE groups SET model_filter_mode='whitelist' WHERE id=$1`, pub)
 
 	// last_used_at batching.
 	if err := e.svc.FlushLastUsed(ctx); err != nil {
