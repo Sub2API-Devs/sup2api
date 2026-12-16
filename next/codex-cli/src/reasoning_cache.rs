@@ -479,8 +479,7 @@ impl ReasoningStreamObserver {
         if self.is_json_body {
             if let Ok(doc) = serde_json::from_slice::<Value>(&rem) {
                 if doc.get("error").is_some() {
-                    self.turn_states.evict(&self.scope, &self.thread_id);
-                    self.cookies.evict_routing_affinity(&self.scope);
+                    self.evict_affinity();
                     return;
                 }
                 if let Some(arr) = doc.get("output").and_then(Value::as_array) {
@@ -492,6 +491,17 @@ impl ReasoningStreamObserver {
         } else {
             self.process_sse_line(&rem);
         }
+    }
+
+    /// Drops the turn state and the routing cookies after an upstream error
+    /// (in the background: this runs inside a stream or its drop).
+    fn evict_affinity(&self) {
+        let (turn_states, cookies) = (self.turn_states.clone(), self.cookies.clone());
+        let (scope, thread_id) = (self.scope.clone(), self.thread_id.clone());
+        crate::state_backend::spawn_background(async move {
+            turn_states.evict(&scope, &thread_id).await;
+            cookies.evict_routing_affinity(&scope).await;
+        });
     }
 
     fn process_sse_line(&mut self, raw_line: &[u8]) {
@@ -522,10 +532,7 @@ impl ReasoningStreamObserver {
                     self.observe_output_item(item);
                 }
             }
-            "error" | "response.failed" => {
-                self.turn_states.evict(&self.scope, &self.thread_id);
-                self.cookies.evict_routing_affinity(&self.scope);
-            }
+            "error" | "response.failed" => self.evict_affinity(),
             _ => {}
         }
     }

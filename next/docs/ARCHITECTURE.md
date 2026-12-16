@@ -554,7 +554,7 @@ guard-0.1.0.s2plugin
 flowchart LR
   subgraph host["核心"]
     rt["grpcRuntime"]
-    hs["HostService<br/>Log · KVGet/KVSet/KVDelete/KVList · KVGetMany/KVSetMany/KVDeleteMany（CONTRACTS §93） · GetDSN<br/>AuthzCheck · AccountScopeCheck · LedgerCredit/LedgerDebit · Publish<br/>ListAccounts · GetAccount（CONTRACTS §124）<br/>LockAcquire/LockRenew/LockRelease（CONTRACTS §27.3）<br/>RelayUpstream · ExecuteHTTP（CONTRACTS §112）"]
+    hs["HostService<br/>Log · KVGet/KVSet/KVDelete/KVList · KVGetMany/KVSetMany/KVDeleteMany（CONTRACTS §93） · KVCompareAndSwap（CONTRACTS §166） · GetDSN<br/>AuthzCheck · AccountScopeCheck · LedgerCredit/LedgerDebit · Publish<br/>ListAccounts · GetAccount（CONTRACTS §124）<br/>LockAcquire/LockRenew/LockRelease（CONTRACTS §27.3）<br/>RelayUpstream · ExecuteHTTP（CONTRACTS §112）"]
     eg["EgressService<br/>Dial（双向流）"]
   end
   subgraph plugin["插件进程"]

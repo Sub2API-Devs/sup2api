@@ -833,6 +833,12 @@ func (c *call) send(ctx context.Context, x *execution, req *pluginv1.UpstreamReq
 		if ctx.Err() != nil {
 			return attemptResult{kind: attemptCanceled, err: canceledErr()}
 		}
+		if errors.Is(err, core.ErrUpstreamTransportLocal) {
+			// The transport bridge refused before sending (its limits, its
+			// shared state): another account, the account not blamed, and
+			// the plugin not asked (CONTRACTS §157.9).
+			return localTransportFailure(ctx, c, acc.ID, err)
+		}
 		msg := exchangeError(uctx, err)
 		if a := x.answering; a != nil {
 			return a.exchange(ctx, uctx, ucancel, nil, msg)

@@ -104,6 +104,36 @@ func markWSSession(resp *pluginv1.ClassifyErrorResponse, in *pluginv1.ClassifyEr
 	return resp
 }
 
+// sharedStateUnavailable is the error type sub2api-codex-cli answers (HTTP
+// 503) when it cannot read or update the shared account state before a
+// request (statesvc.go): nothing was sent upstream.
+const sharedStateUnavailable = "codex_shared_state_unavailable"
+
+// isSharedStateUnavailable reports the helper's refusal for its shared
+// state: the 503 answer, or a WebSocket handshake the core reports as a
+// transport error naming it.
+func isSharedStateUnavailable(in *pluginv1.ClassifyErrorRequest) bool {
+	if in.GetStatus() == 0 {
+		return strings.Contains(in.GetTransportError(), sharedStateUnavailable)
+	}
+	return in.GetStatus() == http.StatusServiceUnavailable && parseError(in.GetBodyPrefix()).Type == sharedStateUnavailable
+}
+
+// sharedStateFailure classifies the helper's shared state refusal as a
+// platform failure, like localCapacity: the account is not cooled down,
+// not disabled and its health is untouched (local_failure keeps the
+// administrator's status rules and the statistics off it).
+func sharedStateFailure() *pluginv1.ClassifyErrorResponse {
+	return &pluginv1.ClassifyErrorResponse{
+		Action:          pluginv1.ClassifyErrorResponse_ACTION_FAILOVER,
+		LocalFailure:    true,
+		Reason:          "sub2api-codex-cli shared state store unavailable",
+		ClientStatus:    http.StatusServiceUnavailable,
+		ClientErrorCode: sharedStateUnavailable,
+		ClientMessage:   "shared state store unavailable, please retry later",
+	}
+}
+
 // usageLimitRule takes an account out until the latest reset of its used-up
 // usage windows; the request moves to another account.
 func usageLimitRule(until time.Time) classify.Rule {
@@ -124,6 +154,9 @@ func usageLimitRule(until time.Time) classify.Rule {
 func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
 	if in.GetStatus() == 0 && strings.Contains(in.GetTransportError(), bridgeLocalCapacity) {
 		return localCapacity(in), nil
+	}
+	if isSharedStateUnavailable(in) {
+		return sharedStateFailure(), nil
 	}
 	now := p.now()
 	until, full := p.usedUpUntil(in, now)
