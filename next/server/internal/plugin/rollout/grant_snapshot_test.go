@@ -3,8 +3,12 @@ package rollout_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -25,8 +29,11 @@ type grantNode struct {
 	reg *registry.Registry
 }
 
-func startGrantNode(t *testing.T, interval time.Duration) *grantNode {
+func startGrantNode(t *testing.T, interval time.Duration, before ...func(*harness)) *grantNode {
 	h := newHarness(t)
+	for _, f := range before {
+		f(h)
+	}
 	ctx := context.Background()
 	h.bin = registrytest.TestPlugin(t)
 	registrytest.Install(t, h.db, h.manifest("1.0.0"), h.pkg("1.0.0"), registrytest.DefaultGrants(), "installed")
@@ -129,5 +136,78 @@ func TestGrantRevocationConvergesWithoutBroadcast(t *testing.T) {
 			t.Fatal("the revocation did not converge without a broadcast")
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// statementCounter counts the statements a database runs that name a
+// table: callbacks registered before anything runs on it.
+type statementCounter struct {
+	grants atomic.Int64 // plugin_permission_grants or plugin_staged_grants
+	passes atomic.Int64 // the reconcile pass's plugins statement
+}
+
+func countStatements(t *testing.T, h *harness) *statementCounter {
+	c := &statementCounter{}
+	count := func(tx *gorm.DB) {
+		q := tx.Statement.SQL.String()
+		if strings.Contains(q, "plugin_permission_grants") || strings.Contains(q, "plugin_staged_grants") {
+			c.grants.Add(1)
+		}
+		if strings.Contains(q, "AS uninstalling") {
+			c.passes.Add(1)
+		}
+	}
+	cb := h.db.Gorm.Callback()
+	for _, err := range []error{
+		cb.Query().After("gorm:query").Register("test:count", count),
+		cb.Row().After("gorm:row").Register("test:count", count),
+		cb.Raw().After("gorm:raw").Register("test:count", count),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+// The reconcile pass reads no grant while the plugin's authorization
+// revision stays put, however many passes run. A revocation written to the
+// database alone (no plugin:events message: one lost) moves the revision,
+// and the next pass loads it: the plugin's Host calls are refused within
+// one interval.
+func TestReconcileReadsGrantsOnlyWhenTheRevisionMoves(t *testing.T) {
+	const interval = 300 * time.Millisecond
+	var c *statementCounter
+	n := startGrantNode(t, interval, func(h *harness) { c = countStatements(t, h) })
+
+	time.Sleep(2 * interval) // settle: the passes after enabling
+	c.grants.Store(0)
+	passes := c.passes.Load()
+	time.Sleep(6 * interval)
+	if got := c.passes.Load() - passes; got < 4 {
+		t.Fatalf("%d reconcile passes ran, want at least 4", got)
+	}
+	if got := c.grants.Load(); got != 0 {
+		t.Fatalf("passes with an unchanged revision read the grant tables %d times", got)
+	}
+	if got := n.execute(t); got != "" {
+		t.Fatalf("before the revocation: %q", got)
+	}
+
+	n.setKV(t, "revoked")
+	revoked := time.Now()
+	waitFor(t, "the revocation without a message", func() bool { return n.execute(t) == "permission_denied" })
+	if took := time.Since(revoked); took > 2*interval+time.Second {
+		t.Fatalf("the revocation took %v, the interval is %v", took, interval)
+	}
+	if c.grants.Load() == 0 {
+		t.Fatal("the revocation was loaded without reading the grants")
+	}
+
+	time.Sleep(2 * interval) // the pass that loaded it may still be running
+	c.grants.Store(0)
+	time.Sleep(4 * interval)
+	if got := c.grants.Load(); got != 0 {
+		t.Fatalf("passes after the revocation read the grant tables %d times", got)
 	}
 }

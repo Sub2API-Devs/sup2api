@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -216,20 +217,26 @@ type pluginState struct {
 	From        string `gorm:"column:from_version"`
 	Target      string `gorm:"column:target_version"`
 	Revision    int64  `gorm:"column:row_version"`
+	// AuthRevision is the plugin's authorization revision
+	// (grants.RevisionColumn), read before its grants.
+	AuthRevision int64 `gorm:"column:auth_revision"`
 }
 
 // pluginStates selects every plugin as a pluginState, by key.
 func pluginStates(db *gorm.DB) *gorm.DB {
-	return db.Table("plugins p").
-		Select("p.key, p.status, COALESCE(p.active_version,'') AS active, p.row_version, COALESCE(r.from_version,'') AS from_version, COALESCE(r.target_version,'') AS target_version").
-		Joins("LEFT JOIN plugin_rollouts r ON r.plugin_key=p.key AND r.phase IN ('preparing','activating')").
-		Order("p.key")
+	return db.Table("plugins").
+		Select("plugins.key, plugins.status, COALESCE(plugins.active_version,'') AS active, plugins.row_version, COALESCE(r.from_version,'') AS from_version, COALESCE(r.target_version,'') AS target_version, " + grants.RevisionColumn).
+		Joins("LEFT JOIN plugin_rollouts r ON r.plugin_key=plugins.key AND r.phase IN ('preparing','activating')").
+		Joins(grants.RevisionJoin).
+		Order("plugins.key")
 }
 
 // Readiness follows the actual approved plugin catalog, including third-party
 // plugins. Bundled versions do not impose a minimum or resurrect removed rows.
 // During a live rollout either approved generation is allowed to keep serving.
-func approvedPluginsReady(ctx context.Context, db *store.DB, reg core.PluginRegistry, hostVersion string) (string, error) {
+// cache (nil: none) keeps the grants read last per plugin, so they are read
+// again only when the plugin's authorization revision or local version moved.
+func approvedPluginsReady(ctx context.Context, db *store.DB, reg core.PluginRegistry, hostVersion string, cache *grantsCache) (string, error) {
 	gen := reg.Current()
 	g := store.G(ctx, db.Gorm)
 	var plugins []pluginState
@@ -260,7 +267,9 @@ func approvedPluginsReady(ctx context.Context, db *store.DB, reg core.PluginRegi
 		if local.Manifest == nil {
 			return "", fmt.Errorf("plugin %s manifest is missing", manifest.DisplayID(p.Key))
 		}
-		granted, err := grants.Granted(ctx, db.Gorm, p.Key, local.Version, local.Manifest.HostPermissions)
+		granted, err := cache.granted(p.Key, local.Version, p.AuthRevision, func() (map[string]json.RawMessage, error) {
+			return grants.Granted(ctx, db.Gorm, p.Key, local.Version, local.Manifest.HostPermissions)
+		})
 		if err != nil {
 			return "", err
 		}
