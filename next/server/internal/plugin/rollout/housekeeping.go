@@ -21,6 +21,7 @@ func (c *Controller) drainAsync(key, version string, inst Instance, stop bool) {
 	id := key + "@" + version
 	c.drainMu.Lock()
 	c.draining[id]++
+	c.drainInst[inst] = struct{}{}
 	c.drainMu.Unlock()
 	c.wg.Add(1)
 	go func() {
@@ -31,6 +32,7 @@ func (c *Controller) drainAsync(key, version string, inst Instance, stop bool) {
 			inst.Drain(c.o.DrainTimeout)
 		}
 		c.drainMu.Lock()
+		delete(c.drainInst, inst)
 		c.draining[id]--
 		if c.draining[id] <= 0 {
 			delete(c.draining, id)
@@ -38,6 +40,54 @@ func (c *Controller) drainAsync(key, version string, inst Instance, stop bool) {
 		c.drainMu.Unlock()
 		c.sweepPackages()
 	}()
+}
+
+// refreshDraining refreshes the grant snapshots of the instances still
+// draining: their running calls keep using it, so a revocation must reach
+// them too when its broadcast was lost. revisions are the plugins'
+// authorization revisions of this pass (a plugin not among them reloads).
+func (c *Controller) refreshDraining(ctx context.Context, revisions map[string]int64) {
+	c.drainMu.Lock()
+	insts := make([]Instance, 0, len(c.drainInst))
+	for inst := range c.drainInst {
+		insts = append(insts, inst)
+	}
+	c.drainMu.Unlock()
+	for _, inst := range insts {
+		g, ok := inst.(grantsRefresher)
+		if !ok {
+			continue
+		}
+		if err := g.RefreshGrantsAt(ctx, revisions[inst.Package().Key]); err != nil {
+			c.log.Debug("draining plugin grants refresh failed", "plugin", inst.Package().Key, "err", err)
+		}
+	}
+}
+
+// refreshInstances refreshes the grant snapshots of insts (instances of one
+// plugin, whose authorization revision is revision) first, then
+// reconfigures them, so one process slow to acknowledge Configure does not
+// hold back a revocation on the others. A snapshot loaded at revision is
+// not read again.
+func refreshInstances(ctx context.Context, insts []Instance, revision int64, log func(error)) {
+	for _, inst := range insts {
+		if g, ok := inst.(grantsRefresher); ok {
+			if err := g.RefreshGrantsAt(ctx, revision); err != nil {
+				log(err)
+			}
+		}
+	}
+	for _, inst := range insts {
+		var err error
+		if g, ok := inst.(grantsRefresher); ok {
+			err = g.Reconfigure(ctx)
+		} else {
+			err = inst.Refresh(ctx)
+		}
+		if err != nil {
+			log(err)
+		}
+	}
 }
 
 // setReferenced records the versions the database still refers to:

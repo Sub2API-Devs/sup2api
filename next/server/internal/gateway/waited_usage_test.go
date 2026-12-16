@@ -314,8 +314,10 @@ func TestWaitedRelayPublishesJSONAfterCommit(t *testing.T) {
 		return report(1, 1), nil
 	}
 	const wait = 300 * time.Millisecond
-	time.AfterFunc(wait, func() { close(release) })
+	// start is read before the timer is armed: the facts come at least
+	// wait after it, so an answer that waited for them is never early.
 	start := time.Now()
+	time.AfterFunc(wait, func() { close(release) })
 	res := e.do("/pu/v1/chat", body(testModel, false), nil)
 	if res.status != 200 || !strings.Contains(string(res.body), "hello") {
 		t.Fatalf("status %d %s", res.status, res.body)
