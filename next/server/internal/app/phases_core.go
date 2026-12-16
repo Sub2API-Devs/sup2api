@@ -177,6 +177,8 @@ func (b *boot) buildKeys() error {
 	// Per-key caps the owners set (CONTRACTS §60): minute windows and slots.
 	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, "apikey"), b.cl.Slots
 	b.keys.Balances = b.bill
+	// A capped key that billing used up is refused at once (CONTRACTS §168).
+	b.settler.SetKeyQuotas(b.keys)
 	b.prx = proxy.New(b.db, b.cipher, b.cl.Bus, proxy.Options{AllowPrivate: b.cfg.AllowPrivateUpstream, Registry: b.reg, Events: b.events, ScopeGrants: b.az})
 	// Per-account rpm/tpm limits (CONTRACTS §18).
 	b.limiter = account.NewLimiter(b.rdb)

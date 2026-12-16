@@ -17,7 +17,8 @@
 //     after the invalidation never joins it.
 //
 // Loads run detached from the reader's context (a client that went away
-// fails them for no one); a reader that waits can still leave with its
+// fails them for no one), bounded by LoadTimeout (a hung connection does
+// not keep them forever); a reader that waits can still leave with its
 // context.
 package snapshot
 
@@ -35,6 +36,8 @@ const (
 	// ErrorTTL is how long a failed load holds back the next one; reads
 	// meanwhile get the cached value, or the failure when there is none.
 	ErrorTTL = 2 * time.Second
+	// LoadTimeout bounds a load detached from its readers (Detach).
+	LoadTimeout = 10 * time.Second
 	// logEvery throttles the warnings of failed loads, per cache.
 	logEvery = time.Minute
 )
@@ -119,8 +122,16 @@ func (m *Map[K, V]) start(ctx context.Context, k K, e *entry[V]) <-chan singlefl
 		if v, ok := m.fresh(k, e); ok {
 			return result[V]{val: v}, nil
 		}
-		return m.read(context.WithoutCancel(ctx), k, e), nil
+		ctx, cancel := Detach(ctx)
+		defer cancel()
+		return m.read(ctx, k, e), nil
 	})
+}
+
+// Detach is ctx without its cancellation, bounded by LoadTimeout: the
+// context of a load shared by readers that may leave.
+func Detach(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), LoadTimeout)
 }
 
 // fresh returns the value of e when e is the entry of k and was loaded

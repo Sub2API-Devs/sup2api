@@ -247,3 +247,26 @@ func TestLateReaderDoesNotReload(t *testing.T) {
 	require.Equal(t, 8, r.val, "an invalidated entry loads again")
 	require.EqualValues(t, 2, src.calls.Load())
 }
+
+// A load is detached from its reader but bounded by LoadTimeout: a reader
+// that left does not end it, and a hung connection cannot keep it forever.
+func TestLoadDetachedButBounded(t *testing.T) {
+	type seen struct {
+		err      error
+		deadline time.Time
+		ok       bool
+	}
+	got := make(chan seen, 1)
+	v := New("test", time.Hour, func(ctx context.Context) (int, error) {
+		d, ok := ctx.Deadline()
+		got <- seen{ctx.Err(), d, ok}
+		return 1, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the reader left before the load began
+	_, _ = v.Get(ctx)
+	l := <-got
+	require.NoError(t, l.err, "the reader's cancellation reached the load")
+	require.True(t, l.ok, "the load has no deadline")
+	require.False(t, l.deadline.After(time.Now().Add(LoadTimeout)))
+}
