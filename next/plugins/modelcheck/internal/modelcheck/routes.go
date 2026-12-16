@@ -202,7 +202,7 @@ func (p *Plugin) queueAdded(ctx context.Context, s store, prev, cfg rules.Config
 	}
 	var added []pair
 	for _, e := range entries {
-		for _, pr := range e.pairs() {
+		for _, pr := range e.probePairs() {
 			if _, done := results[pr.key()]; !before[pr.key()] && !done {
 				added = append(added, pr)
 			}
@@ -337,6 +337,7 @@ type resultItem struct {
 	ProbabilityStatus string               `json:"probability_status"`
 	TopCandidates     []verifier.Candidate `json:"top_candidates"`
 	RoundsCompleted   int                  `json:"rounds_completed"`
+	ValidSamples      int                  `json:"valid_samples"`
 	Message           string               `json:"message"`
 	CheckedAt         *time.Time           `json:"checked_at"`
 }
@@ -356,7 +357,7 @@ func (v *view) item(e entry, mt rules.ModelTarget) resultItem {
 		return it
 	}
 	it.State, it.TopModel, it.TopProbability, it.ProbabilityStatus = r.State, r.TopModel, r.TopProbability, r.ProbabilityStatus
-	it.RoundsCompleted, it.Message, it.CheckedAt = r.RoundsCompleted, r.Message, r.CheckedAt
+	it.RoundsCompleted, it.ValidSamples, it.Message, it.CheckedAt = r.RoundsCompleted, r.ValidSamples, r.Message, r.CheckedAt
 	if r.Protocol != "" {
 		it.NativeProtocol = r.Protocol
 	}
@@ -369,14 +370,19 @@ func (v *view) item(e entry, mt rules.ModelTarget) resultItem {
 	return it
 }
 
-var resultStates = []string{model.StateMatched, model.StateMismatched, StatePending, model.StateRunning, model.StateError}
+var resultStates = []string{model.StateMatched, model.StateMismatched, model.StateInsufficient, StatePending, model.StateRunning, model.StateError}
+
+// badState answers a state outside resultStates.
+func badState() *pluginv1.HTTPResponse {
+	return pluginsdk.BadRequest("state", "invalid", "state must be one of "+strings.Join(resultStates, ", "))
+}
 
 // getResults lists the verified (account, model) pairs with their latest
 // verdict; stats count every state of the filtered pairs.
 func (p *Plugin) getResults(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	f := filter{q: strings.TrimSpace(pluginsdk.Query(req, "q")), state: pluginsdk.Query(req, "state")}
 	if f.state != "" && !slices.Contains(resultStates, f.state) {
-		return pluginsdk.BadRequest("state", "invalid", "state must be matched, mismatched, pending, running or error"), nil
+		return badState(), nil
 	}
 	var bad *pluginv1.HTTPResponse
 	if f.groupID, bad = queryID(req, "group_id"); bad != nil {
@@ -433,10 +439,12 @@ func queryID(req *pluginv1.HTTPRequest, name string) (int64, *pluginv1.HTTPRespo
 }
 
 type summaryModel struct {
-	Model          string  `json:"model"`
-	State          string  `json:"state"`
-	TopModel       string  `json:"top_model"`
-	TopProbability float64 `json:"top_probability"`
+	Model             string  `json:"model"`
+	State             string  `json:"state"`
+	TopModel          string  `json:"top_model"`
+	TopProbability    float64 `json:"top_probability"`
+	ProbabilityStatus string  `json:"probability_status"`
+	ValidSamples      int     `json:"valid_samples"`
 }
 
 type accountSummary struct {
@@ -478,7 +486,8 @@ func (p *Plugin) getSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pl
 		for _, mt := range e.target.Models {
 			it := v.item(e, mt)
 			sum.add(it.State)
-			sum.Models = append(sum.Models, summaryModel{Model: it.Model, State: it.State, TopModel: it.TopModel, TopProbability: it.TopProbability})
+			sum.Models = append(sum.Models, summaryModel{Model: it.Model, State: it.State, TopModel: it.TopModel, TopProbability: it.TopProbability,
+				ProbabilityStatus: it.ProbabilityStatus, ValidSamples: it.ValidSamples})
 			if it.CheckedAt != nil && (sum.CheckedAt == nil || it.CheckedAt.After(*sum.CheckedAt)) {
 				sum.CheckedAt = it.CheckedAt
 			}
@@ -531,7 +540,7 @@ func (p *Plugin) postRun(ctx context.Context, req *pluginv1.HTTPRequest) (*plugi
 		}
 	}
 	if body.State != "" && !slices.Contains(resultStates, body.State) {
-		return pluginsdk.BadRequest("state", "invalid", "state must be matched, mismatched, pending, running or error"), nil
+		return badState(), nil
 	}
 	f := filter{groupID: body.GroupID, models: body.Models, state: body.State}
 	var ids []int64

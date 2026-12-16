@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { SBadge, SDateTime, SLink, useViewport } from '@sub2api/ui'
-import { dashboardRoute, loadSummary, percent, stateMark, stateTone, summaryBadge, unixDate, useMcHost, type AccountSummary } from './host'
+import { confidence, dashboardRoute, loadSummary, stateMark, stateTone, summaryBadge, unixDate, useMcHost, type AccountSummary } from './host'
 
 // account.list.quota slot: "✓ Fingerprint 3/3" when every verified model
 // matched, "✗ Fingerprint 2/4" with a mismatch, "? Fingerprint 0/3" while
 // some are pending or failed, "Checking M/T" while checks run. An account
 // no rule covers (or exempt) renders nothing. The rows of one list render
 // share one GET /summary (loadSummary). Hovering or focusing the badge
-// opens a card of each model with its highest-probability model and a link
+// opens a card of each model with its highest-probability model and its
+// confidence (or why there is none: insufficient samples) and a link
 // to the account's results; a tap toggles it on touch screens. As in
 // dynweight's weight badge the card is our own teleported panel: Enter or
 // ArrowDown moves focus into it, Tab past its ends or Escape brings it back.
@@ -28,7 +29,8 @@ watch(() => props.account, load, { immediate: true })
 const badge = computed(() => (summary.value && summary.value.total > 0 ? summaryBadge(summary.value) : null))
 const modelLine = (m: AccountSummary['models'][number]) => {
   if (m.state === 'pending' || m.state === 'running' || m.state === 'error' || !m.top_model) return t(`state.${m.state}`)
-  return t('card.top', { model: m.top_model, p: percent(m.top_probability) })
+  const top = t('card.top', { model: m.top_model, p: confidence(m) })
+  return m.state === 'insufficient' ? `${t('state.insufficient')} · ${top}` : top
 }
 
 // ---- the card
@@ -151,6 +153,7 @@ onBeforeUnmount(hide)
         <div class="mc-acct-card-head">
           <b>{{ t('card.title', { m: summary.matched, t: summary.total }) }}</b>
           <span v-if="summary.mismatched" class="mc-muted">· {{ t('card.mismatched', { n: summary.mismatched }) }}</span>
+          <span v-if="summary.insufficient" class="mc-muted">· {{ t('card.insufficient', { n: summary.insufficient }) }}</span>
           <SDateTime class="mc-muted" :value="unixDate(summary.checked_at)" mode="relative" :empty="t('status.never')" />
         </div>
         <table class="mc-mini">
