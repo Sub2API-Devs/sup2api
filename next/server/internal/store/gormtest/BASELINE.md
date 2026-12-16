@@ -146,6 +146,11 @@ comparison; the gorm row is the production code.
 
 ## Batch 2c: the plugin grant check
 
+> Since core 0.3.14 HostService calls no longer run `grants.Holds`: they
+> read the instance's in-memory grant snapshot (CONTRACTS §5.7, "授权快照与
+> 撤权 fence"). Only the rollout's `db.schema` check before migrating runs
+> it. The numbers below are kept as the record of the statement.
+
 `grants.Holds` runs for every HostService call of a plugin instance that
 needs a host permission (`hostServer.require`), so for every plugin-backed
 gateway request that calls the host (account credentials, KV, locks,

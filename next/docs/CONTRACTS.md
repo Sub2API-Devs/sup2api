@@ -283,6 +283,12 @@
 - 升级同意时，当前授予已覆盖本次范围的宿主权限沿用原授权（`decide` 标 `carried`，审计 `plugin.consent` 的 `decisions[].carried`），请求里列不列都一样，不需要按风险的 `plugin:grant:high`/`plugin:grant:critical`；只有新增、扩大的才按新授予检查。`review.host_permissions[]` 在升级时带 `current_status`、`current_scope`；同意页把这类权限标为“已授予，沿用”，不当作新授予提交（可选的取消勾选即拒绝），缺少 `plugin:grant:critical` 的非超管 admin 不再被已有的 `ui.native` 等授予挡住（2026-11-13 发布前）。
 - **待生效授予**（2026-11-14 0.1.286 候选，迁移 `0098_plugin_staged_grants.sql`）：`plugin_permission_grants` 是激活版本的授予。插件有激活版本（`active_version` 非空，运行中或已禁用）或正在启用某个版本（从未启用过、`enable` 发布准备中，`desired_version`）时，对另一个版本的同意不写这张表，整套决定（该版本申请的每个宿主权限，授予或拒绝）写进 `plugin_staged_grants(plugin_key, version, permission, scope, status, manifest_hash, granted_by, granted_at)`；两者都没有（首次安装、从未启用且没有在启用）时照旧直接写 `plugin_permission_grants`。`DELETE /plugins/:key/grants/:permission` 先锁插件行再改授予行，与同意、发布提交同一顺序。一个版本的实例运行时拿到的授予（`grants.Granted`；HostService 每次调用的复核 `grants.Holds` 同一来源）= 该版本有待生效授予时用它，否则用 `plugin_permission_grants`，再只留该版本 manifest 声明了的宿主权限：旧版本在新版本同意后重启，拿不到新版本才申请的权限，也不受新版本对范围、可选权限的改动影响；此前已写进授予表的别的版本的权限同样被挡掉（声明过滤）。发布提交（`activating`）时把目标版本的待生效授予移入 `plugin_permission_grants`（`grants.Promote`，随后照旧 `ApplyDefaults` 删掉新版本不再申请的）；升级失败或取消（`plugin_rollouts.phase` 为 `failed`/`cancelled`）时删掉目标版本的待生效授予、把该版本退回 `awaiting_consent`（要再升级须重新同意），系统写 `plugin.grants.withdraw` 审计（`detail`：`version`、`reason`（`failed`/`cancelled`）、`permissions`（撤回的已授予权限））；版本没有待生效授予（例如不申请宿主权限）时不撤回、仍是 `approved`。发布前 db.schema 检查、托管就绪检查都按目标/本地版本取授予。`DELETE /plugins/:key/grants/:permission` 同时撤销各版本待生效授予里的同一权限（紧急撤销不会随下次激活回来）。同意的返回 `grants` 是该版本的授予（待生效时即待生效的那套）。“沿用”（`carried`、上传即沿用）始终相对激活版本的授予判断：另一个未激活版本的同意不算已授予。
 - **撤销过的宿主权限不自动恢复**（2026-11-14 0.1.287 候选，无迁移）：`DELETE /plugins/:key/grants/:permission` 撤销的权限，此后的同意（`decide`）不再按“低风险默认授予”给回，也不算沿用；只有同意请求的 `grants` 里显式列出才恢复（低风险不要授予权限，高风险、极高风险照旧按风险要 `plugin:grant:high`/`plugin:grant:critical`）。必需的未列出 400 `consent_required`（`permission %q was revoked and must be granted explicitly`），列在 `denied` 400 `required`（不变）；可选的未列出或列在 `denied` 时记为 `revoked`（不是 `denied`），撤销一直保持到有人显式授予。“撤销过”由 `grants.Revoked` 判断：插件授予表与各版本待生效授予里，该权限最新（`granted_at` 最大，相同时撤销优先）的一行是 `revoked`；所以一次显式授予（写在待生效授予里也算）之后，旧的待生效集合里残留的 `revoked` 不再生效。为让撤销跨版本保留：激活一个不再申请该权限的版本时 `ApplyDefaults` 不删 `revoked` 行（其他照旧删除）；升级失败或取消撤回待生效授予（`grants.Withdraw`）时，集合里 `revoked` 的行在插件授予表没有该权限的行时移入插件授予表。因此插件详情与 `GET /plugins/:key/grants` 可能列出当前版本不再申请、状态为 `revoked` 的权限（不授予任何实例：实例只拿 manifest 声明的、`granted` 的权限）。申请了撤销过的权限的升级包不会上传即沿用（diff 里它算新增），`review.host_permissions[].revoked` 为 `true`（上传返回的 review 与 GET review 都带）；同意页把这类低风险权限从“自动”改为默认不勾选、标“已撤销，勾选才重新授予”，必需的必须勾选才能提交。审计不变：`plugin.consent` 的 `decisions[]` 如实记录 `granted`/`revoked` 与 `carried`。内置插件随镜像升级时系统同意照旧显式授予全部宿主权限（见上面“内置插件”），不受此限。
+- **授权快照与撤权 fence**（2026-12-16，核心 0.3.14，讨论串 #66；无迁移，可滚动；Host API、插件协议不变）：`HostService` 的调用只按插件实例内存里的授权快照判定（`hostServer.require` 读 `settings.grants`），不再每次在 PG 里复核（此前每次调用一条 `grants.Holds` 的 `UNION ALL` 查询，线上每个请求 100 多次）。快照的收敛：
+  - **写入端**：同意、`PUT`/`DELETE /plugins/:key/grants/:permission` 等授权写入提交后，`install.Service.Notify` 先同步刷新本节点该插件的全部实例（`grpcruntime.Runtime.RefreshPlugin`，含排空中的实例），再在 `plugin:events` 广播 `{"type":"config","plugin_key":k}`。接口返回时，本节点的下一次 Host 调用已按新授权判定。
+  - **其他节点**：收到广播后对账（`rollout` 的 reconcile）刷新各实例（`Instance.Refresh`）。广播丢失时，reconcile 每 `ReconcileInterval`（默认 5 秒）照常重读设置与授权（每个实例一次插件行、一次授权查询），所以最坏在一个间隔内收敛。没有新加水位字段，也没有迁移。
+  - **撤权 fence**（`grpcruntime/fence.go`）：快照里每条授权带一个 fence。刷新时授权不变的沿用原 fence；被撤销或 scope 变了（含放宽）的，原 fence 取消，换新的。`HostService` 的 gRPC 拦截器（`fenceUnary`）让 `require` 通过的调用挂在对应授权的 fence 上：fence 取消时，正在进行的调用的 context 被取消，并回 `PERMISSION_DENIED`（`plugin grant revoked or changed`）；先于 fence 完成的调用保留原结果。不需要授权的调用（`RelayUpstream`、`ExecuteHTTP`、`Log` 等）和其他授权下的调用不受影响。核心发起、不经拦截器的调用（`OnObservations` 前的检查）只按快照判定。
+  - **生效口径**：本节点立即生效（新调用按新快照判定，在途调用被取消）；其他节点经 `plugin:events` 立即生效，广播丢失时最坏为兜底对账的间隔（默认 5 秒）。读快照失败（PG 不可用）时保留上一份快照，不再回 `UNAVAILABLE`（`cannot verify current plugin grant` 已删除）。绕过服务直接改授权表（测试夹具、手工 SQL）后，等下一次对账，或发同样的广播。
+  - `grants.Holds` 只剩发布在迁移前对 `db.schema` 的检查使用。测试：`grpcruntime/grant_revocation_test.go`（Host 调用不产生 PG 语句、刷新后下一次调用被拒、撤销与 scope 变更取消在途调用、其他授权的调用不受影响）、`rollout/grant_snapshot_test.go`（真实插件进程：写入端刷新后立即被拒、另一节点改库加广播后被拒、不广播时对账收敛）、`install/local_refresh_test.go`（授权写入在提交后、返回前刷新本节点）。
 - 升级包的宿主权限没有新增或扩大时，上传即沿用原授权（版本直接为 `approved`）；否则进入 `awaiting_consent`，旧版本继续运行。另一个例外（2026-11-13 权限加固期 4 P4C）：新版本新建的插件权限经 `defaults` 或 `inheritFrom` 授予角色时，只要其中有风险不是 `low` 的权限，或授予对象不是内置 `admin`、`operator`、`supplier`（如 `user`、自定义角色），就不沿用，留在 `awaiting_consent` 由人在同意页确认；同意者不能指定的角色（§4“能否指定角色”）上的这些授予挂起待复核（D2，0.1.290起，此前 403），其余照常写入；沿用时上传者不能指定的角色上的授予同样挂起；否则沿用并写 `plugin.consent.auto` 审计（`detail`：`version`、`granted`、`pending: []`、`review_required: false`；每条授予照常有 `authz.sync.grant`）。`review` 增加 `new_role_grants: [RoleGrant]`（不覆盖角色时这次同意会做的授予，按查看者标 `nameable`、`withheld`）与 `role_grants_need_consent`；另有 `needs_db_schema_unconfined`（同意会授予 db.schema 且需要 `plugin:grant:db_schema_unconfined`：节点管理插件数据库、不是官方发布者，与同意时的检查同一函数；理由见 §130.1）和 `user_permissions[].new`（目录里还没有、这次同意才登记的权限；`new_permission_roles` 只对它们生效）（期 4 T82）。`RoleGrant` = `{version?, permission（完整 key）, role, scope（规范后缀，`""` 为全部行）, risk, via: default|override|inherit, needs_consent, nameable（同意者能指定该角色）, withheld（挂起待复核）}`（0.1.290起，去掉 `sensitive`）。同意返回 `ConsentResult` 另含 `withheld: [RoleGrant]`（本次挂起的授予）。操作者同意的 `plugin.consent` 审计另记 `role_grants`（计划）、`pending`（挂起）、`inherit_skipped`；系统与沿用的同意写 `plugin.consent.auto`（`granted`、`pending`、`review_required`、`inherit_skipped`）
 - 内置插件自动升级（系统同意，节点就绪与托管升级提交需要版本 `approved`）同样判断，但需要同意的授予不写入，记在 `plugin.consent.auto` 审计的 `pending` 里（`review_required: true`），其余照常写入；插件列表与详情的 `role_grants_to_review: [RoleGrant]` 列出各版本仍待确认的授予（读 `plugin.consent.auto`、`plugin.consent` 与 `plugin.role_grants.carry`（§4 改名继承）的 `pending`，按 (permission, role, scope) 去重，`risk` 取目录；权限仍是本插件的、存在且不是 removed、当前声明仍接受该范围、角色仍存在且尚未持有该范围，且该版本之后没有 `plugin.role_grants.confirm`/`plugin.role_grants.reject` 审计），由上面的 confirm/reject 处理（两者要求相同资格；只计插件本次安装之后的审计）；继承与默认值一样在同意时按计划算好（§4），激活时才新建的权限不授予任何角色（也不继承）；confirm 经权限目录 `GrantPluginPermission` 写入（带范围，critical 只有超管能确认），`authz.sync.grant` 的 `via` 为 `review`
 - **先授权再安装**（2026-11-23，用户要求：安装、升级前先展示所需权限并确认授权，同意后才安装，取消什么都不留下）：
@@ -6384,7 +6390,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 核心 0.1.273 之前，插件读写自己的 KV 只能经 `HostService` 的 `KVGet` / `KVSet` / `KVDelete` / `KVList`。每次调用先在 PostgreSQL 复核一次 `kv` 授权（`hostServer.require`），再发一条 Redis 命令。在承载流量的节点上实测，这两步分别是 27 ms 和 23 ms，合计每个键约 50 ms。moderation 0.8.0 的判定缓存一个请求最多读 64 个键，写也是这么多；它 8 个一组并发，200 ms 后放弃，所以在这个节点上大部分缓存没有被查到（0.8.1 改用本节的调用，§72）。
 
-本节加三个 RPC，一次调用处理同一个 namespace 下的多个键：**授权只复核一次，Redis 只往返一次**，开销不再随键数增长。proto 只新增这三个 RPC 和它们的消息，单键调用不变。
+本节加三个 RPC，一次调用处理同一个 namespace 下的多个键：**授权只复核一次，Redis 只往返一次**，开销不再随键数增长（核心 0.3.14 起授权改读内存快照，不再查 PG，§5.7“授权快照与撤权 fence”）。proto 只新增这三个 RPC 和它们的消息，单键调用不变。
 
 版本：这三个 RPC 进了核心 0.1.273 的构建；0.1.273 没有发布，第一个发布的带它们的核心是 0.1.274（2026-11-11，93.7）。下文和代码注释里的"0.1.273"指这个构建起的核心。规则只写一处、单键 `KVSet` 的 TTL 上界、`KVGetMany` 提前拒绝，以及 SDK 拒绝负的 TTL，是之后的整理，属于核心 0.1.275 和随它构建的 SDK（2026-11-11 上线），各处标了"0.1.275"。
 
@@ -6407,7 +6413,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 | 项 | 约定 |
 | --- | --- |
-| 授权 | `kv`，与单键调用相同。每次调用复核一次，在校验参数之前 |
+| 授权 | `kv`，与单键调用相同。每次调用检查一次，在校验参数之前（核心 0.3.14 起读授权快照，§5.7） |
 | namespace | 与单键调用相同（`CheckKVNamespace`）：1 到 64 字节（`KVMaxNamespaceBytes`），不含 `:*?[]\`。没有键时也校验 |
 | key | 与单键调用相同（`CheckKVKey`）：1 到 512 字节（`KVMaxKeyBytes`） |
 | value | 与 `KVSet` 相同（`CheckKVValue`）：不超过 64 KiB（`KVMaxValueBytes`） |
@@ -6421,6 +6427,8 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 - `KVGetMany` 的数据量在读完之后才算得出来：一次调用最坏会让核心从 Redis 读入 512 × 64 KiB = 32 MiB。核心按顺序累计，在让合计超过上限的那个值处拒绝，其余的值不再复制进回答（0.1.275 起；0.1.274 全部复制完才算合计）。
 
 ### 93.3 一次授权复核，一次 Redis 往返
+
+核心 0.3.14 起下表的“一次授权查询”为 0：授权读内存快照（§5.7“授权快照与撤权 fence”）。
 
 | RPC | PostgreSQL | Redis |
 | --- | --- | --- |
@@ -6438,8 +6446,8 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 | 情况 | 状态码 |
 | --- | --- |
-| 没有 `kv` 授权，或授权已在 PG 里撤销、scope 已变 | `PERMISSION_DENIED` |
-| 授权查询失败 | `UNAVAILABLE`（`cannot verify current plugin grant`） |
+| 没有 `kv` 授权，或授权已撤销、scope 已变（核心 0.3.14 起以授权快照为准，§5.7） | `PERMISSION_DENIED` |
+| 授权查询失败（0.3.14 之前；之后不再出现） | `UNAVAILABLE`（`cannot verify current plugin grant`） |
 | namespace、key、value、ttl 不合规则；键数超过 512；`KVSetMany` 的数据量超过 3 MiB | `INVALID_ARGUMENT`，信息指出是哪条规则，逐项的带下标（93.2） |
 | 单键 `KVSet` 的 `ttl_seconds` 为负或超过 9223372036 | `INVALID_ARGUMENT`（`ttl_seconds must be 0..9223372036`）。核心 0.1.275 起；0.1.274 及以前负值的信息是 `ttl_seconds must be >= 0`，过大的值不报错 |
 | `KVGetMany` 读到的值合计超过 3 MiB | `RESOURCE_EXHAUSTED`，调用方减少每次的键数重试 |
@@ -6496,7 +6504,7 @@ type KVBatch interface {
 - proto：`sdk/proto/sub2api/plugin/v1/host.proto`（RPC 的注释是给插件作者读的规则全文；消息放在文件末尾，已有消息的生成代码不动）。生成代码 `sdk/gen/pluginv1/host.pb.go`、`host_grpc.pb.go`（`buf generate`，protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
 - 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVGetMany`、`KVSetMany`、`KVDeleteMany`、`kvSetManyLua`；拼 Redis 键的 `kvPrefix`、`kvKey`、`kvKeys`）。
 - SDK：`sdk/protocol/kv.go`（规则，93.2），`sdk/pluginsdk/kvbatch.go`，`sdk/pluginsdk/host.go`（`KV.Set` 的 TTL），`sdk/pluginsdk/pluginsdktest/kvbatch.go`。
-- 宿主测试 `grpcruntime/host_kv_batch_internal_test.go`：顺序与缺失的键；每项自己的 TTL；一项不合法时什么都不写；键数和数据量上限；两个插件、两个 namespace 之间互不可见；授权（含 PG 里撤销）；每次调用恰好一次授权查询和一条 Redis 命令（pgx tracer 和 go-redis hook 计数）；Redis 不可用；单键 `KVSet` 拒绝会溢出的 TTL（`TestKVSetRefusesATTLThatOverflows`）；脚本在第一次写入之前检查自己的参数（`TestKVSetManyScriptChecksItsArguments`，在 miniredis 上）。`TestKVBatchRealRedis` 在设置了 `TEST_REDIS_URL` 时对真实的 Valkey / Redis 运行（CI 设置；本地跳过）：真实 Lua 引擎上的脚本和它的参数检查、512 个键、真实过期。`grpcruntime/kv_batch_test.go` 用真实插件进程（`testdata/testplugin` 的 `/kvbatch`）走 broker 连接，并验证 4 MiB 的连接上限。
+- 宿主测试 `grpcruntime/host_kv_batch_internal_test.go`：顺序与缺失的键；每项自己的 TTL；一项不合法时什么都不写；键数和数据量上限；两个插件、两个 namespace 之间互不可见；授权（含 PG 里撤销后刷新快照）；每次调用恰好一条 Redis 命令、没有 PG 语句（核心 0.3.14 起；SQL tracer 和 go-redis hook 计数）；Redis 不可用；单键 `KVSet` 拒绝会溢出的 TTL（`TestKVSetRefusesATTLThatOverflows`）；脚本在第一次写入之前检查自己的参数（`TestKVSetManyScriptChecksItsArguments`，在 miniredis 上）。`TestKVBatchRealRedis` 在设置了 `TEST_REDIS_URL` 时对真实的 Valkey / Redis 运行（CI 设置；本地跳过）：真实 Lua 引擎上的脚本和它的参数检查、512 个键、真实过期。`grpcruntime/kv_batch_test.go` 用真实插件进程（`testdata/testplugin` 的 `/kvbatch`）走 broker 连接，并验证 4 MiB 的连接上限。
 - 规则本身的测试在 `sdk/protocol/kv_test.go`（`TestKVEntryRules`、`TestKVBatchRules`：每条规则的边界、校验顺序和错误信息）。
 - SDK 测试 `sdk/pluginsdk/kvbatch_internal_test.go`（一批一次调用；没有批量方法的 `KV` 逐个完成、结果相同；不吞其他错误；规则相同；并发上限；`KV.Set` 拒绝负的 TTL，`TestKVSetRefusesANegativeTTL`）和 `sdk/pluginsdk/pluginsdktest/kvbatch_test.go`（FakeHost 的规则、单键调用同样校验 `TestFakeHostKVSingleCallsFollowTheHostRules`、原子写、经 SDK 的端到端）。
 
@@ -11349,15 +11357,17 @@ message KVCompareAndSwapResponse { bool swapped = 1; bool found = 2; bytes curre
 
 | 项 | 约定 |
 | --- | --- |
-| 授权 | `kv`，与 `KVSet` 相同；每次调用在 PG 里复核一次，在校验参数之前 |
+| 授权 | `kv`，与 `KVSet` 相同；每次调用按授权快照检查一次（核心 0.3.14 起不查 PG，§5.7“授权快照与撤权 fence”），在校验参数之前 |
 | namespace、key | 与单键调用相同（`CheckKVNamespace`、`CheckKVKey`） |
 | `expect` | `expect_found=true` 时不超过 64 KiB（`KVMaxValueBytes`），否则 `expect exceeds 65536 bytes` |
 | `value`、`ttl_seconds` | 写入时与 `KVSet` 相同（`CheckKVValue`、`CheckKVTTL`：不超过 64 KiB，0 到 9223372036）；删除时不校验 |
 
 - 规则只写在 `sdk/protocol/kv.go` 的 `CheckKVCompareAndSwap`，宿主、SDK、`pluginsdktest.FakeHost` 都调它，错误信息相同。不合规则回 `INVALID_ARGUMENT`，不访问 Redis。
-- 没有授权或授权已撤销：`PERMISSION_DENIED`；授权查询失败：`UNAVAILABLE`（`cannot verify current plugin grant`）；Redis 失败：`UNAVAILABLE`（`kv unavailable`）。`UNAVAILABLE` 时不知道是否执行了，调用方读一次或按幂等的方式重试。
+- 没有授权或授权已撤销：`PERMISSION_DENIED`（撤销以本节点的授权快照为准，在途调用由 fence 取消，§5.7）；Redis 失败：`UNAVAILABLE`（`kv unavailable`）。`UNAVAILABLE` 时不知道是否执行了，调用方读一次或按幂等的方式重试。
 
-### 166.3 实现：一次授权复核，一条 `EVALSHA`
+### 166.3 实现：一次授权检查，一条 `EVALSHA`
+
+- 授权读内存快照，不查 PG（核心 0.3.14 起，§5.7）。
 
 - 脚本是核心的包级常量 `grpcruntime/host.go` 的 `kvCASLua`（`redis.NewScript`，服务端没有时 `EVALSHA` 换成一次 `EVAL`）：`KEYS[1]` 是 Redis 键，`ARGV` 依次是 `expect_found`（`"0"`/`"1"`）、`expect`、`delete`（`"0"`/`"1"`）、`value`、`ttl` 秒数。脚本先检查参数个数、标志和 ttl（非负整数），再 `GET`、比较，成立时 `DEL`、`SET` 或 `SET … EX`；回答 `{1}`、`{0}` 或 `{0, 现值}`，写入成功时现值由核心按请求里的值填上，不从 Redis 回传。脚本整体执行，其他命令插不进来，所以比较与写入之间没有别的节点的写入。
 - 单键脚本在单实例和以后的 Redis Cluster 上都合法。
@@ -11393,5 +11403,5 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 - proto：`sdk/proto/sub2api/plugin/v1/host.proto`（RPC 的注释是给插件作者读的规则全文；消息放在文件末尾）；生成代码 `sdk/gen/pluginv1/host.pb.go`、`host_grpc.pb.go`（`buf generate`，buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
 - 规则：`sdk/protocol/kv.go`（`CheckKVCompareAndSwap`），测试 `kv_test.go` 的 `TestKVCompareAndSwapRules`。
-- 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVCompareAndSwap`、`kvCASLua`）。测试 `host_kv_cas_internal_test.go`：不存在时创建、冲突回现值、成功写入带 TTL（ttl 0 清掉过期时间）、成功删除与过期的删除、二进制与空值、64 KiB 上限、16 × 25 个 goroutine 并发自增最终计数正确、规则与大小校验不访问 Redis、两个插件和两个 namespace 隔离、授权（含 PG 里撤销，一次授权查询加一条 `EVALSHA`）、Redis 不可用、脚本自己的参数检查；`TestKVCompareAndSwapRealRedis` 在设了 `TEST_REDIS_URL` 时对真实 Redis 跑同一套语义、32 × 20 并发自增和脚本检查。`kv_batch_test.go` 的 `TestKVCompareAndSwapRealPlugin` 从真实插件进程经 broker 调用（含没有 `kv` 授权时被拒）。
+- 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVCompareAndSwap`、`kvCASLua`）。测试 `host_kv_cas_internal_test.go`：不存在时创建、冲突回现值、成功写入带 TTL（ttl 0 清掉过期时间）、成功删除与过期的删除、二进制与空值、64 KiB 上限、16 × 25 个 goroutine 并发自增最终计数正确、规则与大小校验不访问 Redis、两个插件和两个 namespace 隔离、授权（含 PG 里撤销后刷新快照；没有 PG 语句，一条 `EVALSHA`）、Redis 不可用、脚本自己的参数检查；`TestKVCompareAndSwapRealRedis` 在设了 `TEST_REDIS_URL` 时对真实 Redis 跑同一套语义、32 × 20 并发自增和脚本检查。`kv_batch_test.go` 的 `TestKVCompareAndSwapRealPlugin` 从真实插件进程经 broker 调用（含没有 `kv` 授权时被拒）。
 - SDK：`sdk/pluginsdk/kvcas.go`、测试 `kvcas_internal_test.go`（旧核心回 `UNIMPLEMENTED` 时 `ErrKVCASUnsupported`、不看 `HostInfo` 的版本、其他错误原样返回、没有 `KVCAS` 的 KV、请求字段、TTL 向上取整、规则）；替身 `sdk/pluginsdk/pluginsdktest/kvcas.go`，测试 `kvcas_test.go`（经 SDK 的全部语义、16 × 25 并发自增）。
