@@ -14,11 +14,12 @@
 - **托管核心的就绪检查同样看水位**：网关约每 3 秒查一次核心 status，其中就绪检查原来每次为每个启用插件读一次授权表；现在按（插件、本地版本、水位）缓存上次读到的授权，水位或本地版本变了才重读，判定逻辑不变。
 - **迁移 `0136_plugin_auth_revisions.sql`**：新表 `plugin_auth_revisions(plugin_key, revision)`，按现有插件回填 1；触发器在写入的同一事务里递增水位：两张授权表的增删改与 TRUNCATE、`plugins` 新插入的行和 `config_enc`、`egress_policy`、`resource_limits` 的变化（其它列不递增）。新旧核心混跑时（例如 primary-first 期间、回退之后）老核心写授权同样递增，老核心自己照旧每轮全量读；回退到老核心时表和触发器留着无害。
 
-### 核心：账号探测要完整回答、有时限、写不计费的使用记录（开发中，讨论串 #67；核心迁移 0135，改库的版本按 primary-first-v1 发布；迁移只给 `usage_logs` 加一个带常量默认值的列（只改目录、不重写表），旧核心照常读写，向后兼容；插件协议 4、Host API 11 不变）
+### 核心：账号探测要完整回答、有时限、写不计费的使用记录（开发中，讨论串 #67；核心迁移 0135，改库的版本按 primary-first-v1 发布；迁移只给 `usage_logs` 加一个带常量默认值的列（只改目录、不重写表）；非托管部署回退到旧核心是安全的（旧核心照常读写），但已写入的 probe 记录会进入旧版本的概览和汇总；托管部署上了新迁移后不能直接回退到 0.3.14（旧核心拒绝启动、网关拒绝跨 schema 回退），只能用升级前的备份恢复；插件协议 4、Host API 11 不变）
 
 - **`ProbeAccountModel` 只认正常结束的完整回答**（CONTRACTS §163.2）：回答新增 `finish_reason`（各协议归一为 `stop`、`length`、`content_filter`、`refusal`、`tool_calls`、`other`，没收到结束事件为空）和 `input_tokens`、`output_tokens`。2xx 但没有正常结束（被截断、拒答、内容过滤、停不下来）时 `ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因，已收到的文本照常返回。
 - **单条探测有时限**：请求新增 `timeout_seconds`（0 取 300 秒，最多 900 秒），超时 `ok=false`、`error_code="probe_timeout"`，返回已收到的文本。SDK `protocol.ProbeTimeout`、`ProbeDefaultTimeout`、`ProbeMaxTimeout`、`ProbeFinishStop`。
-- **每条探测写一条使用记录，不计费**：`usage_logs` 新增 `source_plugin`（迁移 `0135_usage_source_plugin.sql`，只改目录、不重写表），记调用插件（如 `modelcheck`）；记录没有用户、Key、分组，`billing_status` 为 `free`、费用 0，不扣余额、不占 Key 额度、不计入账号与统计里的费用，也不发 `usage.recorded`；按全局价格算出的成本只作参考写进 `billing_detail.reference_cost`。管理员的使用记录在“用户”处显示来源（“模型检测”），“更多筛选”里可按来源（网关请求 / 插件请求）筛选，接口另有 `source_plugin=<key>`；计费详情显示“参考费用（不计费）”。运营方概览（总量与今日活跃用户）和按用户的汇总不含探测记录，导出的“用户”列写来源名称；账号侧的概览仍计入（账号真实服务的用量）。账号控制台的“测试”仍不写使用记录。
+- **每条探测写一条使用记录，不计费**：`usage_logs` 新增 `source_plugin`（迁移 `0135_usage_source_plugin.sql`，只改目录、不重写表），记调用插件（如 `modelcheck`）；记录没有用户、Key、分组，`billing_status` 为 `free`、费用 0，不扣余额、不占 Key 额度、不计入账号与统计里的费用，也不发 `usage.recorded`；按全局价格算出的成本只作参考写进 `billing_detail.reference_cost`。管理员的使用记录在“用户”处显示来源（“模型检测”），“更多筛选”里可按来源（网关请求 / 插件请求）筛选，接口另有 `source_plugin=<key>`；计费详情显示“参考费用（不计费）”。运营方的概览（总量与今日活跃用户）、汇总（`/usage/summary` 的所有维度，含总量 `group_by=none`、按分组、按 Key、按用户）和实时指标（`/usage/realtime` 的 RPM、TPM、近一分钟失败数）默认不含探测记录（讨论串 #69 统一口径，CONTRACTS §66.7、§163；之前按分组的排行会多出一个“0”分组、实时失败数会被检测拉高），显式传 `source=plugin`（只看探测）或 `source=all`（都算）时照样查得到；按用户的汇总始终不含。导出的“用户”列写来源名称；账号侧的统计和账号用量仍计入探测的请求数和 token（账号真实服务的用量，费用为 0）。账号控制台的“测试”仍不写使用记录。
+- **升级与回退**：改库，按 primary-first-v1 发布，升级前备份；托管部署回退只能用备份恢复（见上）。步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节。
 
 ### modelcheck 0.3.0（开发中，讨论串 #67）：官网口径的 75% 阈值与各轮计票、检测明细、参考库随插件内置（插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql`，核心无迁移，可滚动）
 
@@ -31,6 +32,11 @@
 - **自动停用的原因改用不符票指向的模型**：取投“不符”的各轮里票数最多的模型（票数相同取概率高的），插件迁移 `0004_mismatch_model.sql` 记在结果里；界面在第一名模型旁边显示“不符票指向 <模型>”。
 - **检测被打断时保留已跑完的轮**：明细照记（状态“失败”），结果保持“检测中”，由续跑重新检测，不记成失败。
 - **账号删除后清理**：订阅 `account.deleted`，删掉该账号的检测结果和明细。新增宿主权限 `events`（只订阅这一个事件），升级时需要管理员重新确认授权。
+- **参考数据的来源与许可**：SDK fork 记下上游 commit（`third_party/lmfpd/SUB2API.md`：tag `sdk/go/v0.2.2`，`f5eab0c4`）；参考库的来源 `https://lm.ikale.io/data/`、获取时间、大小和摘要写在 `internal/verifier/ikale/refdata/README.md`，数据许可待确认（随 MIT 的 SDK 默认数据源分发，数据许可未单独声明）。
+- **升级说明**（步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节）：
+  - 新增 `events` 权限（中风险），内置升级后 0.3.0 停在 `awaiting_consent`，0.2.1 继续运行；管理员在控制台确认授权并启用后，才执行插件迁移 0003、0004 并切到 0.3.0。去掉 `net` 是收窄，不需要同意。
+  - 事件订阅从建立时的最新事件开始，不回放历史：0.3.0 启用前已删除账号的结果和明细不会被清理。启用后用数据库超级用户执行一次：`DELETE FROM plg_modelcheck__results r WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = r.account_id AND a.deleted_at IS NULL);`，对 `plg_modelcheck__runs` 执行同样的语句。
+  - 回退到 0.2.1 时，0.2.1 不认识新状态 `low_confidence`，这些结果不会被正确显示和计数；回退前先删掉它们（`DELETE FROM plg_modelcheck__results WHERE state = 'low_confidence';`），由 0.2.1 重新检测。
 
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
