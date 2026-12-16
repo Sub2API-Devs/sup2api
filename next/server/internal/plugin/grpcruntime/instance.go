@@ -857,14 +857,29 @@ func (i *Instance) Refresh(ctx context.Context) error {
 // calls running under a grant this revokes or changes are cancelled
 // (carryFences).
 func (i *Instance) RefreshGrants(ctx context.Context) error {
+	return i.RefreshGrantsAt(ctx, 0)
+}
+
+// RefreshGrantsAt is RefreshGrants without the database reads when the
+// snapshot was loaded at revision, the plugin's authorization revision
+// read before this call (the reconcile pass's plugins statement): nothing
+// it is read from was written since. 0 (unknown) always reloads. A load
+// records the revision its own plugins statement read before the grants,
+// and loads are serialized by grantsMu, so a recorded revision never goes
+// back and a write committed during a load is reloaded on the next pass.
+func (i *Instance) RefreshGrantsAt(ctx context.Context, revision int64) error {
 	i.grantsMu.Lock()
 	defer i.grantsMu.Unlock()
-	st, err := i.rt.loadSettings(ctx, i.pkg)
-	if err != nil {
-		return err
+	st := i.settings.Load()
+	if revision == 0 || revision != st.revision {
+		next, err := i.rt.loadSettings(ctx, i.pkg)
+		if err != nil {
+			return err
+		}
+		carryFences(st, next)
+		i.settings.Store(next)
+		st = next
 	}
-	carryFences(i.settings.Load(), st)
-	i.settings.Store(st)
 	if i.pkg != nil {
 		i.rt.markTransportRequired(i.pkg.Key, i.pkg.Manifest)
 	}

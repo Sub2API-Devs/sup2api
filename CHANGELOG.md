@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心：插件授权兜底轮询改看授权水位（开发中，讨论串 #68；核心迁移 0136，只加不删，新旧核心可以混跑；改库，托管升级按 primary-first-v1 发布；插件协议 4、Host API 11 不变）
+
+- **对账不再每轮重读授权**（CONTRACTS §5.7“授权水位”）：rollout 对账每 5 秒对每个本地插件实例重读插件行和授权（`plugin_permission_grants` ∪ `plugin_staged_grants`），线上约每秒 17 次。现在每插件一个授权水位 `plugin_auth_revisions.revision`，对账在已有的插件查询里顺带读出，水位没变就不读库，变了才全量重读。授权写入后的本节点刷新与 `plugin:events` 广播不变，撤权 fence 不变，广播丢失时仍在一个对账间隔内收敛。
+- **托管核心的就绪检查同样看水位**：网关约每 3 秒查一次核心 status，其中就绪检查原来每次为每个启用插件读一次授权表；现在按（插件、本地版本、水位）缓存上次读到的授权，水位或本地版本变了才重读，判定逻辑不变。
+- **迁移 `0136_plugin_auth_revisions.sql`**：新表 `plugin_auth_revisions(plugin_key, revision)`，按现有插件回填 1；触发器在写入的同一事务里递增水位：两张授权表的增删改与 TRUNCATE、`plugins` 新插入的行和 `config_enc`、`egress_policy`、`resource_limits` 的变化（其它列不递增）。新旧核心混跑时（例如 primary-first 期间、回退之后）老核心写授权同样递增，老核心自己照旧每轮全量读；回退到老核心时表和触发器留着无害。
+
 ### 核心：账号探测要完整回答、有时限、写不计费的使用记录（开发中，讨论串 #67；核心迁移 0135，改库的版本按 primary-first-v1 发布；迁移只给 `usage_logs` 加一个带常量默认值的列（只改目录、不重写表），旧核心照常读写，向后兼容；插件协议 4、Host API 11 不变）
 
 - **`ProbeAccountModel` 只认正常结束的完整回答**（CONTRACTS §163.2）：回答新增 `finish_reason`（各协议归一为 `stop`、`length`、`content_filter`、`refusal`、`tool_calls`、`other`，没收到结束事件为空）和 `input_tokens`、`output_tokens`。2xx 但没有正常结束（被截断、拒答、内容过滤、停不下来）时 `ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因，已收到的文本照常返回。

@@ -386,6 +386,9 @@ type settings struct {
 	limits      resourceLimits
 	fingerprint string
 	fences      map[string]grantFence // per grant, fence.go
+	// revision is the plugin's authorization revision read before the rest
+	// (grants.RevisionColumn); 0 is unknown.
+	revision int64
 }
 
 type resourceLimits struct {
@@ -399,13 +402,13 @@ type resourceLimits struct {
 // are those of its own version (grants.Granted).
 func (r *Runtime) loadSettings(ctx context.Context, pkg *registry.Package) (*settings, error) {
 	key := pkg.Key
-	var row model.Plugin
+	var row settingsRecord
 	err := pluginSettings(store.G(ctx, r.o.DB.Gorm), key).Take(&row).Error
 	if err != nil {
 		return nil, err
 	}
 	enc, limits := row.ConfigEnc, []byte(row.ResourceLimits)
-	st := &settings{configJSON: "{}", egress: core.ValueOr(row.EgressPolicy, "")}
+	st := &settings{configJSON: "{}", egress: core.ValueOr(row.EgressPolicy, ""), revision: row.AuthRevision}
 	if len(enc) > 0 {
 		plain, err := r.o.Cipher.Decrypt(enc, rows.ConfigAAD(key))
 		if err != nil {
@@ -439,7 +442,17 @@ func (r *Runtime) loadSettings(ctx context.Context, pkg *registry.Package) (*set
 	return st, nil
 }
 
-// pluginSettings reads the settings columns of plugin key.
+// settingsRecord is the scan target of pluginSettings.
+type settingsRecord struct {
+	ConfigEnc      []byte          `gorm:"column:config_enc"`
+	EgressPolicy   *string         `gorm:"column:egress_policy"`
+	ResourceLimits json.RawMessage `gorm:"column:resource_limits"`
+	AuthRevision   int64           `gorm:"column:auth_revision"`
+}
+
+// pluginSettings reads the settings columns of plugin key with its
+// authorization revision: one statement, before the grants are read.
 func pluginSettings(db *gorm.DB, key string) *gorm.DB {
-	return db.Select("config_enc", "egress_policy", "resource_limits").Where("key = ?", key)
+	return db.Model(&model.Plugin{}).Select("config_enc, egress_policy, resource_limits, "+grants.RevisionColumn).
+		Joins(grants.RevisionJoin).Where("key = ?", key)
 }

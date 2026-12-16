@@ -80,6 +80,17 @@ func Granted(ctx context.Context, q *gorm.DB, key, version string, declared []ma
 	return out, nil
 }
 
+// A statement on plugins reads each plugin's authorization revision with
+// RevisionJoin and RevisionColumn (auth_revision, 0 when the plugin has no
+// row). Triggers raise plugin_auth_revisions.revision in every transaction
+// that writes the grant tables or the plugins columns of a settings
+// snapshot (migration 0136), so a revision read before the snapshot's rows
+// tells whether they may have changed since (CONTRACTS §5.7).
+const (
+	RevisionJoin   = "LEFT JOIN plugin_auth_revisions ar ON ar.plugin_key = plugins.key"
+	RevisionColumn = "COALESCE(ar.revision, 0) AS auth_revision"
+)
+
 // grantedRows selects the (permission, scope) rows key@version is granted among
 // the permissions ids.
 func grantedRows(db *gorm.DB, key, version string, ids []string) *gorm.DB {
