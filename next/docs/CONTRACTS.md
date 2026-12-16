@@ -2467,7 +2467,7 @@ sub2api 按多节点部署设计，**插件的每个实例都跑在每个节点�
 | `Initializer.Init` **每个实例调用一次**：每个节点各一次，进程重启、资源限制变更（§14.3）、升级时新版本 standby 启动都会再调用 | 不要在 `Init` 里做「全集群只该做一次」的事（建表、导数据、发通知）。建表写进 `migrations/*.sql`；一次性工作放进 manifest `jobs[]` 或用 `lock` | `sdk/pluginsdk/interfaces.go`（`Initializer`），`sdk/pluginsdk/serve.go`（`InitHost` 里调用 `Init`） |
 | 周期性工作用 manifest `jobs[]`：**全集群每个触发点执行一次**（锁 + 唯一索引，§27.2），错过的触发点不补跑；节点在插入运行记录后崩溃，这个触发点就没跑完，也不会重试 | 不要在 `Init` 里自己起定时器 goroutine——那会在每个节点各跑一份。任务本身按「可能没跑完」来写（下一个触发点能接着做） | `server/internal/job/job.go`（包注释、`runScheduled`），§11.7 |
 | 按需互斥（「同一素材同时只同步一次」）用宿主权限 `lock` | 用 `Host.Locks().WithLock(ctx, name, ttl, fn)`：`fn` 用传进来的 ctx 干活（丢锁时它被取消，cause 为 `ErrLockLost`），给外层 ctx 一个框住工作的截止时间（续期只活到它结束）。返回 `(false, nil)` = 别的节点正持有，不是错误；**`fn` 成功但中途丢过锁时返回 `(true, ErrLockLost)`**，说明 `fn` 可能和下一个持有者重叠过，不可幂等的部分必须另有数据库保护。自己手写 gRPC 调用时每次 `LockAcquire` 都要新 token（同 token 重抢会删掉自己的锁） | §27.3，`sdk/pluginsdk/lock.go`（`Locks`） |
-| KV 只有 `Get` / `Set` / `Delete` / `List`，以及一次处理多个键的 `KVGetMany` / `KVSetMany` / `KVDeleteMany`（§93，核心 0.1.273 起），还有单键的条件写 `KVCompareAndSwap`（§166，Host API 12 起：比较后写入或删除，期望“不存在”时就是 SETNX）；**没有自增** | 「读 → 改 → 写」在两个节点并发时**会丢更新**。计数、槽位租约这类条件更新用 `KVCompareAndSwap` 循环（失败时回答里就是现值，不用再读），或放进自己的 schema（事务 / 条件 UPDATE），或在 `lock` 下做。批量写是原子的（全写或全不写），但它不是条件写，同样解决不了丢更新。一次要读写多个键时用批量调用：每个单键调用各做一次授权复核和一次 Redis 往返，批量调用各只做一次 | `sdk/pluginsdk/host.go`（`KV` 接口），`sdk/pluginsdk/kvbatch.go`（批量调用），`sdk/proto/sub2api/plugin/v1/host.proto` |
+| KV 只有 `Get` / `Set` / `Delete` / `List`，以及一次处理多个键的 `KVGetMany` / `KVSetMany` / `KVDeleteMany`（§93，核心 0.1.273 起），还有单键的条件写 `KVCompareAndSwap`（§166：比较后写入或删除，期望“不存在”时就是 SETNX）；**没有自增** | 「读 → 改 → 写」在两个节点并发时**会丢更新**。计数、槽位租约这类条件更新用 `KVCompareAndSwap` 循环（失败时回答里就是现值，不用再读），或放进自己的 schema（事务 / 条件 UPDATE），或在 `lock` 下做。批量写是原子的（全写或全不写），但它不是条件写，同样解决不了丢更新。一次要读写多个键时用批量调用：每个单键调用各做一次授权复核和一次 Redis 往返，批量调用各只做一次 | `sdk/pluginsdk/host.go`（`KV` 接口），`sdk/pluginsdk/kvbatch.go`（批量调用），`sdk/proto/sub2api/plugin/v1/host.proto` |
 | `Publish` 是 **best effort**：无确认、无顺序、无重放，**发布者所在节点自己收不到** | 缓存失效要「**本节点直接生效 + 广播通知其他节点 + 短周期轮询兜底**」三件都做：只广播，本节点不会失效；只靠广播，丢一条消息某个节点就一直是旧的 | `sdk/pluginsdk/host.go`（`Host.Publish` 注释），`server/internal/plugin/rollout/broadcast.go`（`broadcastHub.handle` 跳过 `SourceBootID` 为本节点的消息），`server/internal/core/ports_cluster.go`（`Bus` 注释「every consumer must also reconcile periodically」），§14.3 |
 | `OnEvents` **至少一次**：确认之前的批次会重投，持锁节点切换时也可能重投 | 按事件 `id` 去重（例如在自己的 schema 里对事件 id 建唯一索引） | `server/internal/event/delivery/delivery.go`（包注释），§11.7 |
 | `MigrateData` 在发布协调者被接管后**可能重复执行** | 必须幂等：重跑一遍得到同样的结果 | `server/internal/plugin/rollout/coordinator.go`（`takeOver`、`migrateData`），§11.7 |
@@ -8317,7 +8317,7 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 
 ### 112.10 旧契约的插件包
 
-- 版本：插件线协议 `sdk/protocol.ProtocolVersion` 现为 4（转发 V2 时 1 → 2，#25 时 2 → 3，一个协议多个端点时 3 → 4，§156；go-plugin 握手和 `GetInfoResponse.protocol_version`），Host API 现为 12（§166 加 `KVCompareAndSwap` 时 11 → 12；`runtime-contract.HostAPIVersion`；`sdk/protocol.HostAPIVersion` 定义为它，两者恒等）。
+- 版本：插件线协议 `sdk/protocol.ProtocolVersion` 现为 4（转发 V2 时 1 → 2，#25 时 2 → 3，一个协议多个端点时 3 → 4，§156；go-plugin 握手和 `GetInfoResponse.protocol_version`），Host API 现为 11（`runtime-contract.HostAPIVersion`；`sdk/protocol.HostAPIVersion` 定义为它，两者恒等）。
 - 清单检查报 `outdated_contract`（`check.CodeOutdatedContract`，包级判断是 `check.OutdatedPackage`）：`runtime: "none"`；声明 `platform.execute.v1` 或 `platform.poll.v1`；清单原文里有 `accountTypes[].upstream`、`requestFields`、`request.maxBodyBytes`（这几个字段已不在类型里，从包里的 `manifest.json` 原文读）；§124 起还有宿主授权 `accounts.credentials`、`accounts.read`。协议 3 起还有：账号平台条目写了 `adapted` 或 `adaptOptions`；账号平台条目没写 `answer`（`sdk/manifest/check/retired.go`、`answer.go`）。打包工具在统一提示之后逐行列出是哪些字段（§149.1）。
 - 判断只有一处：`check.OutdatedPackage(manifest, manifestJSON, hostVersion)` 只读清单，返回信息；运行时、上传安装和 CLI 各自包成自己的错误类型。
 - 上传、安装（`pkg.Validate`）和加载（`grpcruntime.Runtime.Load`：清单检查不过时不启动进程；握手协议不符；`GetInfo` 报的协议版本不符）都以同一条信息拒绝：`protocol.OutdatedContractMessage(key, version, hostVersion)`，即 `plugin <key>@<version> was built for an older plugin protocol and cannot be loaded by this core (<host>, plugin protocol 4); install a version built for core <first> or later`，`<first>` 是本插件协议的第一个核心版本 `protocol.FirstCoreVersion`（协议 4 是 `0.3.0`，协议 3 时是 `0.2.0`，协议 2 时是 `0.1.304`；为它构建的插件能在之后同一协议的每个核心上加载，所以不要求为当前核心构建）；`errors.Is(err, grpcruntime.ErrOutdatedContract)` 为真。CLI 的测试要求每个平台插件的 `hostCompat` 下限等于它。
@@ -11308,7 +11308,7 @@ codex 全部上游请求：
 - **滚动升级**：旧核心写下的 `request_precharges` 过期后由 `ReleaseExpiredPrecharges` 退回（最多晚 24 小时），下一个版本用迁移删表、删 `releaseSQL`。新旧核心混跑时旧核心按 `usage:{request_id}` 结算，新核心的状态闸门看到 billed 就跳过，不会重复扣。
 - **压测**：`next/deploy/loadtest/`（`pgbench/hot_full.sql` 测单用户上限、`k6/billing.js` 端到端、`toxiproxy/compose.yml` 注入核心到 PG 的延迟），方法与通过标准见其 `README.md`。
 
-## 166. 插件 KV 条件写 `HostService.KVCompareAndSwap`（2026-12-16，讨论串 #63 块 A，codex 跨节点共享会话池、轮次池等状态需要原子操作；无迁移，没有新的宿主权限；**Host API 11 → 12**；插件协议（4）不变；改契约：`host.proto` 加 `KVCompareAndSwap`（`KVCompareAndSwapRequest` / `KVCompareAndSwapResponse`），`runtime-contract.HostAPIVersion` 12，SDK 加 `pluginsdk.KVCompareAndSwap` / `KVCAS` / `KVCASRequest` / `KVCASResult` / `ErrKVCASUnsupported`、`protocol.CheckKVCompareAndSwap` / `KVCompareAndSwapHostAPIVersion`，`pluginsdktest.FakeHost.KVCompareAndSwap`）
+## 166. 插件 KV 条件写 `HostService.KVCompareAndSwap`（2026-12-16，讨论串 #63 块 A，codex 跨节点共享会话池、轮次池等状态需要原子操作；无迁移，可滚动，没有新的宿主权限；插件协议（4）、Host API（11）不变；改契约：`host.proto` 加 `KVCompareAndSwap`（`KVCompareAndSwapRequest` / `KVCompareAndSwapResponse`），SDK 加 `pluginsdk.KVCompareAndSwap` / `KVCAS` / `KVCASRequest` / `KVCASResult` / `ErrKVCASUnsupported`、`protocol.CheckKVCompareAndSwap`，`pluginsdktest.FakeHost.KVCompareAndSwap`）
 
 KV 原来只有无条件的读写（§27.4、§93），两个节点同时“读 → 改 → 写”会丢更新。本节加一个单键的原子条件写：宿主用自己的 Lua 脚本在 Redis 里一步完成比较和写入（或删除），插件只给参数，仍然不能提交脚本（§93.5）。
 
@@ -11357,28 +11357,28 @@ type KVCASRequest struct { ExpectFound bool; Expect []byte; Value []byte; Delete
 type KVCASResult  struct { Swapped bool; Found bool; Current []byte }
 type KVCAS interface { CompareAndSwap(ctx context.Context, namespace, key string, req KVCASRequest) (KVCASResult, error) }
 func KVCompareAndSwap(ctx context.Context, kv KV, namespace, key string, req KVCASRequest) (KVCASResult, error)
-var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supported by this host (needs Host API 12)")
+var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supported by this host")
 ```
 
 - 插件调用包级函数，把 `host.KV()` 传进去：`pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, req)`。`KV` 接口没有加方法，已有的实现照常编译。
-- `Host.KV()` 返回的 KV 实现了 `KVCAS`。**`HostInfo.HostAPIVersion` 小于 12（`protocol.KVCompareAndSwapHostAPIVersion`）时返回 `ErrKVCASUnsupported`，不发调用**；传进来的 KV 没有实现 `KVCAS`（测试替身、包了一层的 KV）时也返回它。**没有非原子的回退**（与 §93.6 的批量调用不同：逐个完成的批量只是慢，条件写换成读再写就不对了）。这是 §101.1 “SDK 不按 Host API 版本检查功能”的一个例外：旧核心上这个调用会是 `UNIMPLEMENTED`，SDK 提前给出可以 `errors.Is` 的错误，插件据此 fail-closed（codex 在 `Init` 里检查版本）。
+- `Host.KV()` 返回的 KV 实现了 `KVCAS`，**不看 Host API 版本，直接调用宿主**（§101.1）；没有这个调用的旧核心回 gRPC `UNIMPLEMENTED`，SDK 把它换成 `ErrKVCASUnsupported`（可以 `errors.Is`），其他错误原样返回。传进来的 KV 没有实现 `KVCAS`（测试替身、包了一层的 KV）时也返回它。**没有非原子的回退**（与 §93.6 的批量调用不同：逐个完成的批量只是慢，条件写换成读再写就不对了）；插件据此 fail-closed。
 - TTL 按整秒**向上**取整后发送（1 ns 到 1 s 发 1，1.5 s 发 2），所以不到一秒的 TTL 也会过期；这与 `KV.Set`、`KVItem` 的截断不同，因为条件写多用于租约，截成 0 会变成永不过期。最大的 `time.Duration` 向上取整后超过 `KVMaxTTLSeconds`，按它发送。负的 TTL 在写入时回 `INVALID_ARGUMENT`；删除时 TTL 和 Value 不发送、不校验；`ExpectFound=false` 时 `Expect` 不发送。
 - SDK 在发送前用 `protocol.CheckKVCompareAndSwap` 校验，不合规则时回核心会回的错误，什么都不发。
 - 典型的自增：先 `KVCASRequest{Value: "1"}`，不成立时用回答里的 `Current` 作 `Expect`、写 `Current+1`，直到 `Swapped`。
 
 ### 166.5 测试替身
 
-`pluginsdktest.FakeHost.KVCompareAndSwap` 在替身的锁里完成比较和写入，所以并发调用与宿主一样是原子的；规则用同一个 `CheckKVCompareAndSwap`，过期的键算不存在，`KVCalls()` 计 `"KVCompareAndSwap"`。它没有授权这一层。`pluginsdktest.Start` 以当前的 `protocol.HostAPIVersion`（12）握手；要测插件在旧核心上的行为，用 `SkipHandshake` 自己发 `InitHost`（`HostApiVersion: 11`）。
+`pluginsdktest.FakeHost.KVCompareAndSwap` 在替身的锁里完成比较和写入，所以并发调用与宿主一样是原子的；规则用同一个 `CheckKVCompareAndSwap`，过期的键算不存在，`KVCalls()` 计 `"KVCompareAndSwap"`。它没有授权这一层。
 
 ### 166.6 版本与发布
 
-- **Host API 11 → 12**（`runtime-contract.HostAPIVersion`，`sdk/protocol.HostAPIVersion` 等于它）。按契约要求插件能判断核心是否支持条件写，所以这次升版（§93.7 当时为保留滚动更新没有升）。后果：`gateway/internal/control` 要求前后两个核心版本、以及外壳自己编进的 `HostAPIVersion` 相同（§82），所以**这个核心不能 rolling-v1 滚动上线，外壳也要换成用新 `runtime-contract` 构建的网关**；发布按停机重新部署做（`deploy/gateway/README.md` “Host API 变了的核心版本”），先换网关、再换核心。
-- 插件线协议仍是 4，`FirstCoreVersion` 仍是 0.3.0。用到 `KVCompareAndSwap` 的插件把 `hostCompat` 下限提到第一个带它的核心版本。
+- **Host API 不升，仍是 11**，插件协议仍是 4，理由同 §93.7：升版会让 rolling-v1 滚动更新不可用、并要求换网关，而这次只是加一个 RPC。可以滚动上线，网关不换。
+- 没有这个调用的核心（早于第一个带它的核心版本）回 `UNIMPLEMENTED`，SDK 回 `ErrKVCASUnsupported`。用到 `KVCompareAndSwap` 的插件把 `hostCompat` 下限提到第一个带它的核心版本；插件能装在哪些核心上只由 `hostCompat` 决定（§101.1）。
 - 没有迁移，没有新的宿主权限（仍是 `kv`），已授予 `kv` 的插件不需要管理员重新同意。
 
 ### 166.7 实现位置与测试
 
 - proto：`sdk/proto/sub2api/plugin/v1/host.proto`（RPC 的注释是给插件作者读的规则全文；消息放在文件末尾）；生成代码 `sdk/gen/pluginv1/host.pb.go`、`host_grpc.pb.go`（`buf generate`，buf 1.47.2、protoc-gen-go v1.31.0、protoc-gen-go-grpc v1.2.0）。
-- 规则：`sdk/protocol/kv.go`（`CheckKVCompareAndSwap`、`KVCompareAndSwapHostAPIVersion`），测试 `kv_test.go` 的 `TestKVCompareAndSwapRules`。
+- 规则：`sdk/protocol/kv.go`（`CheckKVCompareAndSwap`），测试 `kv_test.go` 的 `TestKVCompareAndSwapRules`。
 - 宿主：`server/internal/plugin/grpcruntime/host.go`（`KVCompareAndSwap`、`kvCASLua`）。测试 `host_kv_cas_internal_test.go`：不存在时创建、冲突回现值、成功写入带 TTL（ttl 0 清掉过期时间）、成功删除与过期的删除、二进制与空值、64 KiB 上限、16 × 25 个 goroutine 并发自增最终计数正确、规则与大小校验不访问 Redis、两个插件和两个 namespace 隔离、授权（含 PG 里撤销，一次授权查询加一条 `EVALSHA`）、Redis 不可用、脚本自己的参数检查；`TestKVCompareAndSwapRealRedis` 在设了 `TEST_REDIS_URL` 时对真实 Redis 跑同一套语义、32 × 20 并发自增和脚本检查。`kv_batch_test.go` 的 `TestKVCompareAndSwapRealPlugin` 从真实插件进程经 broker 调用（含没有 `kv` 授权时被拒）。
-- SDK：`sdk/pluginsdk/kvcas.go`、`host.go`（`hostKV.apiVersion`），测试 `kvcas_internal_test.go`（Host API 小于 12 时 `ErrKVCASUnsupported` 且不发调用、没有 `KVCAS` 的 KV、请求字段、TTL 向上取整、规则）；替身 `sdk/pluginsdk/pluginsdktest/kvcas.go`，测试 `kvcas_test.go`（经 SDK 的全部语义、16 × 25 并发自增）。
+- SDK：`sdk/pluginsdk/kvcas.go`、测试 `kvcas_internal_test.go`（旧核心回 `UNIMPLEMENTED` 时 `ErrKVCASUnsupported`、不看 `HostInfo` 的版本、其他错误原样返回、没有 `KVCAS` 的 KV、请求字段、TTL 向上取整、规则）；替身 `sdk/pluginsdk/pluginsdktest/kvcas.go`，测试 `kvcas_test.go`（经 SDK 的全部语义、16 × 25 并发自增）。

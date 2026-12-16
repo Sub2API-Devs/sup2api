@@ -10,7 +10,7 @@ func TestContractVersions(t *testing.T) {
 	if ProtocolVersion != 4 || Handshake.ProtocolVersion != ProtocolVersion || FirstCoreVersion != "0.3.0" {
 		t.Fatalf("protocol %d, handshake %d", ProtocolVersion, Handshake.ProtocolVersion)
 	}
-	if got := runtimecontract.HostAPIVersion; HostAPIVersion != 12 || got != 12 {
+	if got := runtimecontract.HostAPIVersion; HostAPIVersion != 11 || got != 11 {
 		t.Fatalf("host api %d, runtime contract %d", HostAPIVersion, got)
 	}
 }

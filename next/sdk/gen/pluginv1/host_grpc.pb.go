@@ -107,8 +107,9 @@ type HostServiceClient interface {
 	KVGetMany(ctx context.Context, in *KVGetManyRequest, opts ...grpc.CallOption) (*KVGetManyResponse, error)
 	KVSetMany(ctx context.Context, in *KVSetManyRequest, opts ...grpc.CallOption) (*KVSetManyResponse, error)
 	KVDeleteMany(ctx context.Context, in *KVDeleteManyRequest, opts ...grpc.CallOption) (*KVDeleteManyResponse, error)
-	// kv compare-and-swap (grant "kv", Host API 12, CONTRACTS §166): one
-	// atomic conditional write of one key, run by a host-owned script.
+	// kv compare-and-swap (grant "kv", CONTRACTS §166): one atomic
+	// conditional write of one key, run by a host-owned script. A core
+	// without it answers UNIMPLEMENTED.
 	//
 	//   - The condition: expect_found=false holds when the key does not exist
 	//     (SETNX); expect_found=true holds when it exists and its value equals
@@ -817,8 +818,9 @@ type HostServiceServer interface {
 	KVGetMany(context.Context, *KVGetManyRequest) (*KVGetManyResponse, error)
 	KVSetMany(context.Context, *KVSetManyRequest) (*KVSetManyResponse, error)
 	KVDeleteMany(context.Context, *KVDeleteManyRequest) (*KVDeleteManyResponse, error)
-	// kv compare-and-swap (grant "kv", Host API 12, CONTRACTS §166): one
-	// atomic conditional write of one key, run by a host-owned script.
+	// kv compare-and-swap (grant "kv", CONTRACTS §166): one atomic
+	// conditional write of one key, run by a host-owned script. A core
+	// without it answers UNIMPLEMENTED.
 	//
 	//   - The condition: expect_found=false holds when the key does not exist
 	//     (SETNX); expect_found=true holds when it exists and its value equals

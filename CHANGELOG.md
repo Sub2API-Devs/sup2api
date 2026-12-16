@@ -8,11 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心：插件 KV 条件写 `KVCompareAndSwap`（开发中，讨论串 #63 块 A；无迁移；**Host API 11 → 12**，插件协议 4 不变）
+### 核心：插件 KV 条件写 `KVCompareAndSwap`（开发中，讨论串 #63 块 A；无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.KVCompareAndSwap`**（CONTRACTS §166）：插件对自己的一个 KV 键做原子的比较后写入或删除，期望“不存在”时就是 SETNX；不成立时回答里带着现值，重试不用再读。核心用自己的 Lua 脚本在 Redis 里一步完成（一次授权复核、一条 `EVALSHA`），授权仍是 `kv`，键、值、TTL 的规则与 `KVSet` 相同，不需要管理员重新同意。用于 codex 跨节点共享会话池、轮次池等状态（#63）。
-- SDK `pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, pluginsdk.KVCASRequest{...})`，TTL 按整秒向上取整；核心的 Host API 低于 12 时返回 `pluginsdk.ErrKVCASUnsupported`，没有非原子的回退。`pluginsdktest.FakeHost` 原子实现。
-- **发布须知**：Host API 升到 12，这个核心不能滚动上线，网关外壳也要换成同一批构建的版本（外壳要求核心的 Host API 与自己编进的相同）；按“停机重新部署”发布，先换网关再换核心（`next/deploy/gateway/README.md`）。
+- SDK `pluginsdk.KVCompareAndSwap(ctx, host.KV(), ns, key, pluginsdk.KVCASRequest{...})`，TTL 按整秒向上取整；没有这个调用的旧核心回 gRPC `Unimplemented`，SDK 把它变成 `pluginsdk.ErrKVCASUnsupported`，没有非原子的回退。`pluginsdktest.FakeHost` 原子实现。
+- 只新增 RPC，不升 Host API（沿用 CONTRACTS §93.7），可以滚动上线，不用换网关。用到它的插件把 `hostCompat` 下限提到第一个带它的核心版本。
 
 ### modelcheck 0.2.0（开发中，讨论串 #58）：检测不再全集群串行（只改插件；无迁移，核心、插件协议、Host API 不变）
 

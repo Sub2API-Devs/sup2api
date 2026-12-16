@@ -17,38 +17,47 @@ import (
 )
 
 // casStub records the KVCompareAndSwap requests it receives and answers
-// with resp.
+// with resp, or with err when set.
 type casStub struct {
 	pluginv1.HostServiceClient
 	reqs []*pluginv1.KVCompareAndSwapRequest
 	resp *pluginv1.KVCompareAndSwapResponse
+	err  error
 }
 
 func (s *casStub) KVCompareAndSwap(_ context.Context, in *pluginv1.KVCompareAndSwapRequest, _ ...grpc.CallOption) (*pluginv1.KVCompareAndSwapResponse, error) {
 	s.reqs = append(s.reqs, in)
-	return s.resp, nil
+	return s.resp, s.err
 }
 
-func casKV(s *casStub, apiVersion int32) KV {
-	return newHost(HostInfo{HostAPIVersion: apiVersion}, s, nil, false, 0).KV()
+func casKV(s *casStub) KV {
+	return newHost(HostInfo{HostAPIVersion: protocol.HostAPIVersion}, s, nil, false, 0).KV()
 }
 
-func TestKVCompareAndSwapNeedsHostAPI12(t *testing.T) {
+// The SDK does not look at the Host API version (§101.1): it calls the
+// host, and a core without the call answers UNIMPLEMENTED, which becomes
+// ErrKVCASUnsupported. Other errors are returned as they are.
+func TestKVCompareAndSwapOnACoreWithoutTheCall(t *testing.T) {
 	ctx := context.Background()
+	old := &casStub{err: status.Error(codes.Unimplemented, "method KVCompareAndSwap not implemented")}
+	if _, err := KVCompareAndSwap(ctx, casKV(old), "n", "k", KVCASRequest{Value: []byte("v")}); !errors.Is(err, ErrKVCASUnsupported) {
+		t.Fatalf("UNIMPLEMENTED: %v, want ErrKVCASUnsupported", err)
+	}
+	if len(old.reqs) != 1 {
+		t.Fatalf("the host was called %d times, want 1", len(old.reqs))
+	}
+	// An old HostInfo does not stop the call.
 	s := &casStub{resp: &pluginv1.KVCompareAndSwapResponse{Swapped: true}}
-	for _, v := range []int32{0, 9, 11} {
-		if _, err := KVCompareAndSwap(ctx, casKV(s, v), "n", "k", KVCASRequest{Value: []byte("v")}); !errors.Is(err, ErrKVCASUnsupported) {
-			t.Errorf("Host API %d: %v, want ErrKVCASUnsupported", v, err)
-		}
+	kv := newHost(HostInfo{HostAPIVersion: 9}, s, nil, false, 0).KV()
+	if r, err := KVCompareAndSwap(ctx, kv, "n", "k", KVCASRequest{Value: []byte("v")}); err != nil || !r.Swapped || len(s.reqs) != 1 {
+		t.Fatalf("Host API 9: %+v %v, %d calls", r, err, len(s.reqs))
 	}
-	if len(s.reqs) != 0 {
-		t.Fatalf("an old host was called %d times", len(s.reqs))
-	}
-	if _, err := KVCompareAndSwap(ctx, casKV(s, protocol.HostAPIVersion), "n", "k", KVCASRequest{Value: []byte("v")}); err != nil || len(s.reqs) != 1 {
-		t.Fatalf("Host API %d: %v, %d calls", protocol.HostAPIVersion, err, len(s.reqs))
+	unavailable := &casStub{err: status.Error(codes.Unavailable, "kv unavailable")}
+	if _, err := KVCompareAndSwap(ctx, casKV(unavailable), "n", "k", KVCASRequest{}); status.Code(err) != codes.Unavailable || errors.Is(err, ErrKVCASUnsupported) {
+		t.Fatalf("UNAVAILABLE: %v", err)
 	}
 	// A KV without KVCAS (a wrapper, a test double) is not served another way.
-	if _, err := KVCompareAndSwap(ctx, &plainKV{KV: casKV(s, protocol.HostAPIVersion)}, "n", "k", KVCASRequest{}); !errors.Is(err, ErrKVCASUnsupported) {
+	if _, err := KVCompareAndSwap(ctx, &plainKV{KV: casKV(s)}, "n", "k", KVCASRequest{}); !errors.Is(err, ErrKVCASUnsupported) {
 		t.Errorf("KV without KVCAS: %v", err)
 	}
 	if _, err := KVCompareAndSwap(ctx, nil, "n", "k", KVCASRequest{}); !errors.Is(err, ErrHostNotReady) {
@@ -59,7 +68,7 @@ func TestKVCompareAndSwapNeedsHostAPI12(t *testing.T) {
 func TestKVCompareAndSwapRequestAndResult(t *testing.T) {
 	ctx := context.Background()
 	s := &casStub{resp: &pluginv1.KVCompareAndSwapResponse{Found: true, Current: []byte("theirs")}}
-	kv := casKV(s, protocol.KVCompareAndSwapHostAPIVersion)
+	kv := casKV(s)
 	r, err := KVCompareAndSwap(ctx, kv, "n", "k", KVCASRequest{ExpectFound: true, Expect: []byte("mine"), Value: []byte("next"), TTL: 1500 * time.Millisecond})
 	if err != nil || r.Swapped || !r.Found || string(r.Current) != "theirs" {
 		t.Fatalf("result = %+v %v", r, err)
