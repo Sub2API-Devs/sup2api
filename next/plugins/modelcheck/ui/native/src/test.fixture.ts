@@ -48,6 +48,7 @@ export const summary = (matched: number, mismatched: number, total: number, extr
   total,
   matched,
   mismatched,
+  insufficient: 0,
   pending: total - matched - mismatched,
   running: 0,
   error: 0,
@@ -71,13 +72,14 @@ export const result = (over: Partial<Result>): Result => ({
   state: 'mismatched',
   top_model: 'gpt-5.5',
   top_probability: 0.912,
-  probability_status: 'calibrated',
+  probability_status: 'reference_calibrated',
   top_candidates: [
     { model: 'gpt-5.5', probability: 0.912, score: 0 },
     { model: 'gpt-5.6-luna', probability: 0.061, score: 0 },
     { model: 'gpt-4o', probability: 0.019, score: 0 }
   ],
   rounds_completed: 3,
+  valid_samples: 3,
   message: '',
   checked_at: 1_765_000_000,
   ...over

@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +37,11 @@ const (
 	refreshEvery = 24 * time.Hour
 	// retryEvery spaces the attempts after a failed download.
 	retryEvery = time.Minute
+	// An answer is valid when it holds at least minValidNumbers numbers and
+	// minValidShare of the count asked for: the threshold of lmfpd's
+	// analysis (minimumNumbers in the SDK, which does not export it).
+	minValidNumbers = 80
+	minValidShare   = 0.55
 )
 
 // Analyzer scores the answers of one round (*lmfpd.Detector).
@@ -57,6 +64,9 @@ type LoadFunc func(ctx context.Context) (*Data, error)
 type Verifier struct {
 	load LoadFunc
 	now  func() time.Time
+	// retry and clock space the re-sends of a verification's challenges.
+	retry verifier.Retry
+	clock verifier.Clock
 
 	mu       sync.Mutex // serializes loads
 	data     *Data
@@ -70,7 +80,7 @@ func New(load LoadFunc) *Verifier {
 	if load == nil {
 		load = LoadPublished
 	}
-	return &Verifier{load: load, now: time.Now}
+	return &Verifier{load: load, now: time.Now, retry: verifier.DefaultRetry, clock: verifier.SystemClock}
 }
 
 func (v *Verifier) ID() string { return ID }
@@ -131,25 +141,28 @@ func (v *Verifier) reference(ctx context.Context) (*Data, error) {
 	return d, nil
 }
 
-// Verify runs the rounds and aggregates their rankings.
+// Verify runs the rounds and aggregates their rankings. The re-sends of
+// every round share one budget (verifier.Retry.Budget).
 func (v *Verifier) Verify(ctx context.Context, claimedModel string, rounds int, probe verifier.ProbeFunc) (verifier.Verdict, error) {
 	data, err := v.reference(ctx)
 	if err != nil {
 		return verifier.Verdict{}, err
 	}
 	rounds = verifier.ClampRounds(rounds)
-	var ranked [][]verifier.Ranked
+	retry := v.retry.Start(v.clock)
+	var ranked []verifier.Round
 	var problems []string
 	for i := range rounds {
 		if err := ctx.Err(); err != nil {
 			return verifier.Verdict{}, err
 		}
-		r, err := round(ctx, data.Analyzer, probe)
+		r, err := round(ctx, data.Analyzer, probe, retry)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("round %d: %v", i+1, err))
-			continue
 		}
-		ranked = append(ranked, r)
+		if len(r.Ranking) > 0 {
+			ranked = append(ranked, r)
+		}
 	}
 	verdict, ok := verifier.Aggregate(claimedModel, ranked)
 	if !ok {
@@ -159,50 +172,76 @@ func (v *Verifier) Verify(ctx context.Context, claimedModel string, rounds int, 
 	return verdict, nil
 }
 
-// round sends three challenges at once and ranks the answers.
-func round(ctx context.Context, analyzer Analyzer, probe verifier.ProbeFunc) ([]verifier.Ranked, error) {
+// round sends three challenges at once, then sends again, one challenge at
+// a time, each that failed for a passing reason or got too few numbers
+// (within retry), and ranks the answers. A round that ranks on fewer than
+// three valid answers returns its ranking and why it is short.
+func round(ctx context.Context, analyzer Analyzer, probe verifier.ProbeFunc, retry *verifier.Retrier) (verifier.Round, error) {
 	challenges, err := lmfpd.GenerateChallenges(challengesPerRound)
 	if err != nil {
-		return nil, err
+		return verifier.Round{}, err
 	}
 	outputs := make([]lmfpd.Output, len(challenges))
 	errs := make([]error, len(challenges))
+	send := func(i int) { outputs[i].Text, errs[i] = probe(ctx, challenges[i].Prompt) }
 	var wg sync.WaitGroup
 	for i, c := range challenges {
 		outputs[i].ExpectedCount = c.ExpectedCount
-		wg.Go(func() {
-			outputs[i].Text, errs[i] = probe(ctx, c.Prompt)
-		})
+		wg.Go(func() { send(i) })
 	}
 	wg.Wait()
-	answered := 0
-	for _, e := range errs {
-		if e == nil {
-			answered++
+	for i := range challenges {
+		for n := 1; resend(outputs[i], errs[i]) && retry.Wait(ctx, n); n++ {
+			send(i)
 		}
 	}
-	if answered == 0 {
-		return nil, fmt.Errorf("no answer: %w", errors.Join(errs...))
+	failed := errors.Join(errs...)
+	if !slices.ContainsFunc(errs, func(e error) bool { return e == nil }) {
+		return verifier.Round{}, fmt.Errorf("no answer: %w", failed)
 	}
 	a, err := analyzer.Analyze(outputs, false)
 	if err != nil {
-		return nil, err
+		return verifier.Round{}, err
 	}
-	return Ranking(a)
+	r, err := Ranking(a)
+	if err != nil || r.ValidSamples >= challengesPerRound {
+		return r, err
+	}
+	short := fmt.Sprintf("%d/%d valid answers", r.ValidSamples, challengesPerRound)
+	if failed != nil {
+		return r, fmt.Errorf("%s: %w", short, failed)
+	}
+	return r, errors.New(short)
 }
 
-// Ranking is the ranking of an analysis, or why there is none.
-func Ranking(a *lmfpd.Analysis) ([]verifier.Ranked, error) {
+// resend reports whether a challenge is worth sending again: its probe
+// failed for a passing reason, or it answered too few numbers.
+func resend(o lmfpd.Output, err error) bool {
+	if err != nil {
+		return verifier.Retryable(err)
+	}
+	return !valid(o)
+}
+
+// valid reports whether the detector accepts the answer as a sample.
+func valid(o lmfpd.Output) bool {
+	minimum := max(minValidNumbers, int(math.Ceil(float64(o.ExpectedCount)*minValidShare)))
+	return len(lmfpd.ParseNumbers(o.Text)) >= minimum
+}
+
+// Ranking is the ranking of an analysis and its valid answers, or why
+// there is no ranking.
+func Ranking(a *lmfpd.Analysis) (verifier.Round, error) {
 	if len(a.Results) == 0 {
 		reason := a.Evidence.Reason
 		if reason == "" {
 			reason = a.Decision
 		}
-		return nil, fmt.Errorf("not ranked (%s): %s", a.Decision, reason)
+		return verifier.Round{}, fmt.Errorf("not ranked (%s): %s", a.Decision, reason)
 	}
-	out := make([]verifier.Ranked, len(a.Results))
+	out := verifier.Round{Ranking: make([]verifier.Ranked, len(a.Results)), ValidSamples: a.UsedOutputs}
 	for i, r := range a.Results {
-		out[i] = verifier.Ranked{Model: r.Model, Score: r.Score, Probability: r.Probability}
+		out.Ranking[i] = verifier.Ranked{Model: r.Model, Score: r.Score, Probability: r.Probability}
 	}
 	return out, nil
 }

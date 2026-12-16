@@ -61,7 +61,10 @@ const batchKey = "batch"
 // softStop is how long before its deadline a run stops starting
 // verifications: it then continues in a new run (ContinueAfter) instead of
 // being cut by the task timeout.
-const softStop = 5 * time.Minute
+// A verification takes 2-3 minutes, more when it re-sends challenges
+// (verifier.DefaultRetry: re-sends start within 4 minutes, then the rounds
+// left run), so this leaves room for the longest.
+const softStop = 10 * time.Minute
 
 // enqueue marks the pairs running and queues the JobManual run that
 // verifies them; if it cannot be queued they are put in the error state.
@@ -102,7 +105,7 @@ func (p *Plugin) runPeriodic(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk
 	}
 	var pairs []pair
 	for _, e := range plan(cfg.Config, cat) {
-		pairs = append(pairs, e.pairs()...)
+		pairs = append(pairs, e.probePairs()...)
 	}
 	n, err := p.enqueue(ctx, s, pairs)
 	if err != nil {
@@ -155,8 +158,31 @@ func due(stopAt time.Time) bool { return !stopAt.IsZero() && !time.Now().Before(
 type batch struct {
 	s        store
 	cfg      rules.Config
-	cat      *catalog
 	accounts [][]pairKey
+
+	mu     sync.Mutex // guards cat and readAt
+	cat    *catalog
+	readAt time.Time
+}
+
+// catalogMaxAge is how old the batch's account directory may be when a
+// pair starts: older, it is read again, so that an account disabled while
+// the batch runs is not probed.
+const catalogMaxAge = time.Minute
+
+// account is account id from a directory at most catalogMaxAge old (nil
+// when it is gone). A failed read keeps the copy at hand.
+func (b *batch) account(ctx context.Context, p *Plugin, id int64) *pluginv1.InspectableAccount {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if now := p.now(); now.Sub(b.readAt) >= catalogMaxAge {
+		if cat, err := p.catalog(ctx); err == nil {
+			b.cat, b.readAt = cat, now
+		} else {
+			p.log.Warn("modelcheck: read the account directory failed; using the batch's copy", "error", err.Error())
+		}
+	}
+	return b.cat.byID[id]
 }
 
 // nextBatch reads the running pairs but those skip refuses; nil when none.
@@ -176,7 +202,7 @@ func (p *Plugin) nextBatch(ctx context.Context, s store, skip func(pairKey) bool
 	if err != nil {
 		return nil, err
 	}
-	return &batch{s: s, cfg: cfg.Config, cat: cat, accounts: byAccount(keys)}, nil
+	return &batch{s: s, cfg: cfg.Config, cat: cat, readAt: p.now(), accounts: byAccount(keys)}, nil
 }
 
 // byAccount splits keys sorted by account into one slice per account.
@@ -218,19 +244,23 @@ func (p *Plugin) verifyAccount(ctx context.Context, b *batch, keys []pairKey, st
 
 // tally is what a run did.
 type tally struct {
-	mu     sync.Mutex
-	done   counts
-	failed map[pairKey]error
+	mu      sync.Mutex
+	done    counts
+	skipped int
+	failed  map[pairKey]error
 }
 
 func (t *tally) add(k pairKey, state string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if err != nil {
+	switch {
+	case err != nil:
 		t.failed[k] = err
-		return
+	case state == stateSkipped:
+		t.skipped++
+	default:
+		t.done.add(state)
 	}
-	t.done.add(state)
 }
 
 func (t *tally) failedOn(k pairKey) bool {
@@ -244,7 +274,11 @@ func (t *tally) result() pluginsdk.JobResult {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	c := t.done
-	return pluginsdk.JobResult{Count: c.Total, Message: fmt.Sprintf("verified %d: %d matched, %d mismatched, %d error", c.Total, c.Matched, c.Mismatched, c.Error)}
+	msg := fmt.Sprintf("verified %d: %d matched, %d mismatched, %d insufficient, %d error", c.Total, c.Matched, c.Mismatched, c.Insufficient, c.Error)
+	if t.skipped > 0 {
+		msg += fmt.Sprintf("; skipped %d of disabled accounts", t.skipped)
+	}
+	return pluginsdk.JobResult{Count: c.Total, Message: msg}
 }
 
 // err is the failure of the run: verdicts it could not store.
@@ -258,11 +292,20 @@ func (t *tally) err() error {
 	return errors.Join(errs...)
 }
 
+// stateSkipped is what verifyPair returns for a pair of an account that
+// may not be probed (it stores it as an error).
+const stateSkipped = "skipped"
+
 // verifyPair verifies one (account, model) of the batch now, stores the
-// verdict and then reconciles the account's automatic state. It returns
-// the state stored; an error means nothing was stored.
+// verdict and then reconciles the account's automatic state. An account
+// disabled meanwhile is not probed: the pair is put in the error state and
+// stateSkipped returned. It returns the state stored; an error means
+// nothing was stored.
 func (p *Plugin) verifyPair(ctx context.Context, b *batch, k pairKey) (string, error) {
-	acct := b.cat.byID[k.AccountID]
+	acct := b.account(ctx, p, k.AccountID)
+	if acct != nil && !probeable(acct) {
+		return stateSkipped, b.s.setError(ctx, k, "skipped: the account is "+acct.GetStatus())
+	}
 	var target rules.Target
 	if acct != nil {
 		target = b.cfg.Target(ruleAccount(acct))
@@ -303,7 +346,7 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 			protocol = resp.GetProtocol()
 		}
 		if !resp.GetOk() {
-			return "", fmt.Errorf("probe failed (HTTP %d %s): %s", resp.GetStatusCode(), resp.GetErrorCode(), resp.GetErrorMessage())
+			return "", &verifier.ProbeError{StatusCode: int(resp.GetStatusCode()), Code: resp.GetErrorCode(), Message: resp.GetErrorMessage()}
 		}
 		return resp.GetText(), nil
 	}
@@ -313,12 +356,9 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 		r.Message = err.Error()
 		return r
 	}
-	r.State = model.StateMismatched
-	if verdict.Matched {
-		r.State = model.StateMatched
-	}
+	r.State = verdictState(verdict)
 	r.TopModel, r.TopProbability, r.ProbabilityStatus = verdict.TopModel, verdict.TopProbability, verdict.ProbabilityStatus
-	r.RoundsCompleted, r.Message = verdict.RoundsCompleted, verdict.Message
+	r.RoundsCompleted, r.ValidSamples, r.Message = verdict.RoundsCompleted, verdict.ValidSamples, verdict.Message
 	candidates := verdict.TopCandidates
 	if candidates == nil {
 		candidates = []verifier.Candidate{}
@@ -327,9 +367,21 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 	return r
 }
 
+// verdictState is the result state of a verdict: insufficient without a
+// calibrated probability, else matched or mismatched.
+func verdictState(v verifier.Verdict) string {
+	switch {
+	case v.Insufficient:
+		return model.StateInsufficient
+	case v.Matched:
+		return model.StateMatched
+	}
+	return model.StateMismatched
+}
+
 // reconcile disables the account when one of its targets does not match
 // (auto_disable_on_mismatch), and lifts the plugin's own disable once every
-// target matches.
+// target matches. An insufficient verdict does neither.
 func (p *Plugin) reconcile(ctx context.Context, s store, cfg rules.Config, acct *pluginv1.InspectableAccount, target rules.Target) {
 	results, err := s.results(ctx, []int64{acct.GetId()})
 	if err != nil {
