@@ -162,8 +162,12 @@ func TestAggregateVotes(t *testing.T) {
 // votes, a tie going to the higher round probability, whatever the mean
 // ranking's top (TopModel).
 func TestMismatchModel(t *testing.T) {
-	b := func(prob float64) []Ranked { return []Ranked{{Model: "b", Probability: p(prob)}, {Model: "a", Probability: p(1 - prob)}} }
-	c := func(prob float64) []Ranked { return []Ranked{{Model: "c", Probability: p(prob)}, {Model: "a", Probability: p(1 - prob)}} }
+	b := func(prob float64) []Ranked {
+		return []Ranked{{Model: "b", Probability: p(prob)}, {Model: "a", Probability: p(1 - prob)}}
+	}
+	c := func(prob float64) []Ranked {
+		return []Ranked{{Model: "c", Probability: p(prob)}, {Model: "a", Probability: p(1 - prob)}}
+	}
 	match := []Ranked{{Model: "a", Probability: p(0.99)}}
 	for _, tc := range []struct {
 		name   string

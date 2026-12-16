@@ -17,8 +17,11 @@
   "capabilities": [
     { "id": "app.jobs.v1" },
     { "id": "app.broadcast.v1" },
+    { "id": "app.events.v1" },
     { "id": "http.routes.v1" }
   ],
+
+  "events": { "subscribe": ["account.deleted"], "batchSize": 100 },
 
   "database": { "migrations": "migrations/" },
 
@@ -99,6 +102,14 @@
       "reason": {
         "en": "Store the configuration, the latest verification result of every account and model, and its last 5 verifications with the answers",
         "zh": "保存配置、每个账号与模型的最新检测结果，以及最近 5 次检测的明细（含回答原文）"
+      }
+    },
+    {
+      "id": "events",
+      "scope": { "subscribe": ["account.deleted"] },
+      "reason": {
+        "en": "Drop the verification results and history of a deleted account",
+        "zh": "账号删除后清理它的检测结果和检测明细"
       }
     },
     {
