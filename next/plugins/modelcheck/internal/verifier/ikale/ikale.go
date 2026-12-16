@@ -169,7 +169,7 @@ func round(ctx context.Context, analyzer Analyzer, probe verifier.ProbeFunc, ret
 	wg.Wait()
 	for _, c := range cs {
 		for n := 1; c.resend() && retry.Wait(ctx, n); n++ {
-			c.send(ctx, analyzer, probe)
+			c.send(verifier.WithProbeLimit(ctx, retry.Left()), analyzer, probe)
 		}
 	}
 	r := verifier.Round{Trace: verifier.RoundTrace{Samples: make([]verifier.Sample, len(cs))}}

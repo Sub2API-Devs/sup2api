@@ -182,8 +182,11 @@ func TestVerifyRetriesToCalibrated(t *testing.T) {
 	var mu sync.Mutex
 	sent, orderOf := map[string]int{}, map[string]int{}
 	var calls, inflight, retryPeak atomic.Int32
-	probe := func(_ context.Context, prompt string) (verifier.Answer, error) {
+	var limits []time.Duration // the budget left each probe was bounded by, -1 for none
+	probe := func(ctx context.Context, prompt string) (verifier.Answer, error) {
 		mu.Lock()
+		limit, ok := verifier.ProbeLimit(ctx)
+		limits = append(limits, map[bool]time.Duration{true: limit, false: -1}[ok])
 		if _, ok := orderOf[prompt]; !ok {
 			orderOf[prompt] = len(orderOf) + 1
 		}
@@ -230,6 +233,13 @@ func TestVerifyRetriesToCalibrated(t *testing.T) {
 				t.Fatalf("failed attempt = %+v", a)
 			}
 		}
+	}
+	// The first sends have no bound; each re-send is bounded by the budget
+	// left, less as the waits go by.
+	if !slices.Equal(limits[:3], []time.Duration{-1, -1, -1}) || slices.ContainsFunc(limits[3:], func(d time.Duration) bool {
+		return d <= 0 || d >= verifier.DefaultRetry.Budget
+	}) {
+		t.Fatalf("probe limits = %v", limits)
 	}
 	if calls.Load() != 6 || retryPeak.Load() != 1 || clock.waits() != 3 {
 		t.Fatalf("calls %d, re-sends at once %d, waits %v", calls.Load(), retryPeak.Load(), clock.sleeps)
