@@ -2,6 +2,7 @@ package rollout
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -21,8 +22,11 @@ func (f grantsInst) note(what string) {
 	f.mu.Unlock()
 }
 
-func (f grantsInst) RefreshGrants(context.Context) error { f.note("grants"); return nil }
-func (f grantsInst) Reconfigure(context.Context) error   { f.note("configure"); return nil }
+func (f grantsInst) RefreshGrantsAt(_ context.Context, rev int64) error {
+	f.note(fmt.Sprintf("grants@%d", rev))
+	return nil
+}
+func (f grantsInst) Reconfigure(context.Context) error { f.note("configure"); return nil }
 
 // The reconcile pass refreshes every grant snapshot of a plugin before it
 // waits for any Configure, and falls back to Refresh for other instances.
@@ -33,8 +37,8 @@ func TestRefreshInstancesSnapshotsBeforeConfigure(t *testing.T) {
 	a := grantsInst{newStub(loadPkg(t, dir, "demo", "1.0.0")), "a", &mu, &log}
 	b := grantsInst{newStub(loadPkg(t, dir, "demo", "2.0.0")), "b", &mu, &log}
 	plain := newStub(loadPkg(t, dir, "demo", "3.0.0"))
-	refreshInstances(context.Background(), []Instance{a, b, plain}, func(err error) { t.Fatal(err) })
-	if want := []string{"grants a", "grants b", "configure a", "configure b"}; !slices.Equal(log, want) {
+	refreshInstances(context.Background(), []Instance{a, b, plain}, 7, func(err error) { t.Fatal(err) })
+	if want := []string{"grants@7 a", "grants@7 b", "configure a", "configure b"}; !slices.Equal(log, want) {
 		t.Fatalf("calls = %v, want %v", log, want)
 	}
 	if plain.refreshed != 1 {
@@ -52,8 +56,8 @@ func TestRefreshDrainingRefreshesGrantsUntilDrained(t *testing.T) {
 	old := grantsInst{newStub(loadPkg(t, dir, "demo", "1.0.0")), "old", &mu, &log}
 	old.block = make(chan struct{})
 	c.drainAsync("demo", "1.0.0", old, false)
-	c.refreshDraining(context.Background())
-	if want := []string{"grants old"}; !slices.Equal(log, want) {
+	c.refreshDraining(context.Background(), map[string]int64{"demo": 3})
+	if want := []string{"grants@3 old"}; !slices.Equal(log, want) {
 		t.Fatalf("calls = %v, want %v", log, want)
 	}
 	close(old.block)
@@ -62,7 +66,7 @@ func TestRefreshDrainingRefreshesGrantsUntilDrained(t *testing.T) {
 		defer c.drainMu.Unlock()
 		return len(c.drainInst) == 0
 	})
-	c.refreshDraining(context.Background())
+	c.refreshDraining(context.Background(), nil)
 	if len(log) != 1 {
 		t.Fatalf("a drained instance was refreshed: %v", log)
 	}
