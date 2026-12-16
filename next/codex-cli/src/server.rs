@@ -18,8 +18,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
-use crate::cookies::ChatGptCookieStore;
-use crate::http_client::{response_headers_vec, CodexHttpPool, HttpRequestSpec, HttpResponseMeta};
+use crate::http_client::{
+    response_headers_vec, CodexHttpPool, ExecError, HttpRequestSpec, HttpResponseMeta,
+};
+use crate::state_backend::{self, StateError};
 use crate::{accounts_check, ws_relay, ws_upstream};
 use tungstenite::handshake::derive_accept_key;
 
@@ -90,13 +92,16 @@ pub(crate) struct BridgeState {
 }
 
 impl BridgeState {
+    /// The accounts check and the WebSocket leases keep their state where
+    /// `pool` keeps its own.
     pub(crate) fn new(token: String, pool: CodexHttpPool) -> Self {
+        let state = pool.state_backend().clone();
         Self {
             token,
-            pool,
             ws_permits: Arc::new(tokio::sync::Semaphore::new(MAX_WS_RELAYS)),
-            ws_accounts: Arc::new(ws_upstream::AccountConns::default()),
-            accounts_check: Arc::new(accounts_check::AccountsCheck::default()),
+            ws_accounts: Arc::new(ws_upstream::AccountConns::new(state.clone())),
+            accounts_check: Arc::new(accounts_check::AccountsCheck::new(state)),
+            pool,
         }
     }
 }
@@ -243,8 +248,26 @@ pub async fn run_serve(target: ServeListenTarget) -> Result<(), String> {
         ));
     }
 
-    let cookies = Arc::new(ChatGptCookieStore::new());
-    let state = Arc::new(BridgeState::new(token, CodexHttpPool::new(cookies)));
+    // Per-account state lives in the core's KV through the plugin's state
+    // socket (no local fallback: requests needing it fail with a 503).
+    let listen_unix = match &target {
+        #[cfg(unix)]
+        ServeListenTarget::Unix(path) => Some(path.as_path()),
+        _ => None,
+    };
+    let state_sock = state_backend::state_socket_path(listen_unix);
+    if state_sock.is_none() {
+        eprintln!(
+            "sub2api-codex-cli: warning: no shared state socket (listen on a unix socket or set {}); requests needing account state will fail",
+            state_backend::PLUGIN_SOCKET_DIR_ENV
+        );
+    }
+    let backend: state_backend::SharedBackend =
+        Arc::new(state_backend::RemoteBackend::new(state_sock));
+    let state = Arc::new(BridgeState::new(
+        token,
+        CodexHttpPool::with_backend(backend),
+    ));
 
     match target {
         ServeListenTarget::Tcp(bind_addr) => serve_tcp(&bind_addr, state).await,
@@ -398,6 +421,26 @@ pub(crate) fn sanitize_bridge_error_ascii(msg: &str) -> String {
     out
 }
 
+/// The 503 of a request that did not go out because its account's shared
+/// state is unavailable (the plugin classifies it as a platform error).
+pub(crate) fn shared_state_unavailable_response(err: &StateError) -> Response<BoxBody> {
+    eprintln!(
+        "sub2api-codex-cli: request refused: {}",
+        sanitize_bridge_error_ascii(&err.to_string())
+    );
+    let body = state_backend::unavailable_body();
+    let mut resp = Response::new(full_body(body));
+    *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    if let Ok(hv) = HeaderValue::from_str(state_backend::UNAVAILABLE_TYPE) {
+        resp.headers_mut().insert(HEADER_BRIDGE_ERROR, hv);
+    }
+    resp
+}
+
 pub(crate) fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     let clean = sanitize_bridge_error_ascii(msg);
     let mut resp = Response::new(full_body(clean.clone()));
@@ -452,12 +495,25 @@ pub(crate) async fn handle_request(
 async fn handle_http_proxy(state: &BridgeState, req: Request<Incoming>) -> Response<BoxBody> {
     match proxy_http_inner(state, req).await {
         Ok(resp) => resp,
-        Err((status, msg)) => {
+        Err(ProxyError::State(e)) => shared_state_unavailable_response(&e),
+        Err(ProxyError::Status(status, msg)) => {
             if status == StatusCode::BAD_GATEWAY {
                 log_upstream_error("http", &msg);
             }
             error_response(status, &msg)
         }
+    }
+}
+
+enum ProxyError {
+    Status(StatusCode, String),
+    /// Nothing went upstream: the account's shared state is unavailable.
+    State(StateError),
+}
+
+impl From<(StatusCode, String)> for ProxyError {
+    fn from((status, msg): (StatusCode, String)) -> Self {
+        Self::Status(status, msg)
     }
 }
 
@@ -535,10 +591,15 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
     };
     // Per-account cap (plugin `ws_max_connections`): a local error, so the
     // core treats it like a failed dial and may pick another account.
-    let Some(account_slot) = state
+    let account_slot = match state
         .ws_accounts
         .acquire(&prepared.account_key, prepared.max_conns)
-    else {
+        .await
+    {
+        Ok(slot) => slot,
+        Err(e) => return shared_state_unavailable_response(&e),
+    };
+    let Some(account_slot) = account_slot else {
         return error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             &format!(
@@ -550,31 +611,42 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
     // Pool the handshake identity headers once per connection (design D5).
     let mut handshake_headers = prepared.logical_headers.clone();
     if prepared.pool_cfg.pool_size > 0 || prepared.pool_cfg.turn_pool_size > 0 {
-        let _ = state.pool.session_pool().rewrite_outbound_request(
-            &prepared.scope,
-            &prepared.pool_cfg,
-            &mut handshake_headers,
-            None,
-        );
+        if let Err(e) = state
+            .pool
+            .session_pool()
+            .rewrite_outbound_request(
+                &prepared.scope,
+                &prepared.pool_cfg,
+                &mut handshake_headers,
+                None,
+            )
+            .await
+        {
+            return shared_state_unavailable_response(&e);
+        }
     }
 
     // The official app server's accounts check before its first model
     // request (accounts_check.rs): due accounts send it before dialing.
-    state
+    if let Err(e) = state
         .accounts_check
         .before_upstream(&state.pool, &spec, wham_ua.as_deref())
-        .await;
+        .await
+    {
+        return shared_state_unavailable_response(&e);
+    }
 
     let outcome = match ws_upstream::connect(
         &prepared,
         &handshake_headers,
         &spec,
-        state.pool.cookies(),
+        state.pool.cookies_arc(),
     )
     .await
     {
         Ok(o) => o,
-        Err(e) => {
+        Err(ExecError::State(e)) => return shared_state_unavailable_response(&e),
+        Err(ExecError::Other(e)) => {
             log_upstream_error("websocket", &e);
             return error_response(StatusCode::BAD_GATEWAY, &e);
         }
@@ -620,7 +692,6 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
             let on_upgrade = hyper::upgrade::on(&mut req);
             tokio::spawn(async move {
                 let _permit = permit;
-                let _account_slot = account_slot;
                 let Ok(upgraded) = on_upgrade.await else {
                     return;
                 };
@@ -632,6 +703,7 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
                 )
                 .await;
                 ws_relay::run(local, socket, conn).await;
+                account_slot.release().await;
             });
 
             let mut resp = Response::new(full_body(Bytes::new()));
@@ -669,7 +741,7 @@ impl Drop for StreamObserverGuard {
 async fn proxy_http_inner(
     state: &BridgeState,
     req: Request<Incoming>,
-) -> Result<Response<BoxBody>, (StatusCode, String)> {
+) -> Result<Response<BoxBody>, ProxyError> {
     let mut spec: HttpRequestSpec = decode_meta(&req).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     let wham_ua = accounts_check::take_wham_ua(&mut spec.headers);
     let is_codex_post = spec.method.trim().eq_ignore_ascii_case("POST")
@@ -679,7 +751,8 @@ async fn proxy_http_inner(
         state
             .accounts_check
             .before_upstream(&state.pool, &spec, wham_ua.as_deref())
-            .await;
+            .await
+            .map_err(ProxyError::State)?;
     }
     let collected = req
         .into_body()
@@ -688,9 +761,12 @@ async fn proxy_http_inner(
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("read body: {e}")))?;
     let upstream_resp = state
         .pool
-        .execute(&spec, collected.to_bytes())
+        .execute_shared(&spec, collected.to_bytes())
         .await
-        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+        .map_err(|e| match e {
+            ExecError::State(e) => ProxyError::State(e),
+            ExecError::Other(e) => ProxyError::Status(StatusCode::BAD_GATEWAY, e),
+        })?;
 
     let observer = StreamObserverGuard(state.pool.maybe_stream_observer(&spec, &upstream_resp));
     // codex-rs stops reading a Responses stream at its terminal event and
@@ -850,6 +926,7 @@ mod tests {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     use super::*;
+    use crate::cookies::ChatGptCookieStore;
 
     #[test]
     fn sse_terminal_ends_after_the_terminal_event() {
@@ -2274,7 +2351,10 @@ mod tests {
             HeaderValue::from_static("__oailb=sticky_overloaded_worker; Path=/"),
             HeaderValue::from_static("__cflb=sticky_cflb_worker; Path=/"),
         ];
-        cookies.set_cookies(&expected_scope, &mut seed_cookies.iter(), &chatgpt_url);
+        cookies
+            .set_cookies(&expected_scope, &seed_cookies, &chatgpt_url)
+            .await
+            .unwrap();
 
         let cli = reqwest::Client::builder().no_proxy().build().unwrap();
         let send_via_bridge = |extra_ts: Option<&str>, body_json: serde_json::Value| {
@@ -2347,6 +2427,7 @@ mod tests {
         assert_eq!(
             cookies
                 .cookie_header_for_url(&expected_scope, &chatgpt_url)
+                .await
                 .unwrap()
                 .to_str()
                 .unwrap(),

@@ -1,31 +1,17 @@
-use std::collections::HashMap;
-use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use http::{HeaderMap, HeaderValue};
 use serde::de::IgnoredAny;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
+
+use crate::state_backend::{self, SharedBackend, StateError, StateResult};
 
 pub const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 pub const THREAD_ID_HEADER: &str = "thread-id";
 
 const TURN_STATE_TTL: Duration = Duration::from_secs(30 * 60);
-const MAX_TURN_STATE_ENTRIES: usize = 4096;
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct TurnStateKey {
-    scope: String,
-    thread_id: String,
-}
-
-#[derive(Clone, Debug)]
-struct TurnStateEntry {
-    user_anchor: String,
-    token: HeaderValue,
-    updated_at: Instant,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TurnScan {
@@ -162,8 +148,20 @@ pub(crate) fn is_codex_responses_endpoint(url: &Url) -> bool {
 /// in `codex-rs/core/src/client.rs`: replays `x-codex-turn-state` strictly across
 /// tool-output continuations of the same user turn on the same account scope, and
 /// discards it as soon as a new user turn begins.
+///
+/// Entries are shared across nodes (`ts:{sha256(scope)}:{sha256(thread)}`,
+/// 30 minutes, last writer wins), so a continuation landing on another node
+/// still replays the token.
 pub struct TurnStateStore {
-    entries: RwLock<HashMap<TurnStateKey, TurnStateEntry>>,
+    backend: SharedBackend,
+}
+
+#[derive(Serialize, Deserialize)]
+struct TurnStateEntry {
+    #[serde(rename = "a")]
+    user_anchor: String,
+    #[serde(rename = "t")]
+    token: String,
 }
 
 impl Default for TurnStateStore {
@@ -172,68 +170,77 @@ impl Default for TurnStateStore {
     }
 }
 
+fn entry_key(scope: &str, thread_id: &str) -> Option<String> {
+    let thread_id = thread_id.trim();
+    if scope.is_empty() || thread_id.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}:{}",
+        state_backend::scoped_key("ts", scope),
+        state_backend::sha_hex(thread_id)
+    ))
+}
+
 impl TurnStateStore {
+    /// Entries in this process only (standalone CLI, tests).
     pub fn new() -> Self {
-        Self {
-            entries: RwLock::new(HashMap::new()),
-        }
+        Self::with_backend(state_backend::memory())
     }
 
-    pub(crate) fn resolve_for_request(
+    pub fn with_backend(backend: SharedBackend) -> Self {
+        Self { backend }
+    }
+
+    async fn load(&self, key: &str) -> StateResult<Option<TurnStateEntry>> {
+        Ok(state_backend::get(&*self.backend, key)
+            .await?
+            .and_then(|b| serde_json::from_slice(&b).ok()))
+    }
+
+    async fn save(&self, key: &str, entry: &TurnStateEntry) -> StateResult<()> {
+        let bytes =
+            serde_json::to_vec(entry).map_err(|_| StateError("encode turn state".into()))?;
+        self.backend.set(key, bytes, Some(TURN_STATE_TTL)).await
+    }
+
+    /// The token to replay on this request. Fails when the store cannot be
+    /// read (the request must not go out unpinned by mistake).
+    pub(crate) async fn resolve_for_request(
         &self,
         scope: &str,
         thread_id: &str,
         scan: &TurnScan,
-    ) -> Option<HeaderValue> {
-        let thread_id = thread_id.trim();
-        if scope.is_empty() || thread_id.is_empty() {
-            return None;
-        }
-        let key = TurnStateKey {
-            scope: scope.to_string(),
-            thread_id: thread_id.to_string(),
+    ) -> StateResult<Option<HeaderValue>> {
+        let Some(key) = entry_key(scope, thread_id) else {
+            return Ok(None);
         };
-        let now = Instant::now();
+        let entry = self.load(&key).await?;
 
         if !scan.is_tool_continuation {
             // Starting a fresh user turn: clear any previous turn's routing token
             // so a stale token is never replayed across user turns.
-            if let Ok(mut guard) = self.entries.write() {
-                if guard.get(&key).is_some_and(|e| {
-                    e.user_anchor != scan.user_anchor
-                        || now.duration_since(e.updated_at) >= TURN_STATE_TTL
-                }) {
-                    guard.remove(&key);
-                }
+            if entry.is_some_and(|e| e.user_anchor != scan.user_anchor) {
+                self.backend.delete(&[key]).await?;
             }
-            return None;
+            return Ok(None);
         }
 
-        let guard = self.entries.read().ok()?;
-        let entry = guard.get(&key)?;
-        if now.duration_since(entry.updated_at) >= TURN_STATE_TTL {
-            return None;
-        }
-        if entry.user_anchor != scan.user_anchor {
-            return None;
-        }
-        Some(entry.token.clone())
+        Ok(entry
+            .filter(|e| e.user_anchor == scan.user_anchor)
+            .and_then(|e| HeaderValue::from_str(&e.token).ok()))
     }
 
-    pub fn evict(&self, scope: &str, thread_id: &str) {
-        let thread_id = thread_id.trim();
-        if scope.is_empty() || thread_id.is_empty() {
+    pub async fn evict(&self, scope: &str, thread_id: &str) {
+        let Some(key) = entry_key(scope, thread_id) else {
             return;
-        }
-        if let Ok(mut guard) = self.entries.write() {
-            guard.remove(&TurnStateKey {
-                scope: scope.to_string(),
-                thread_id: thread_id.to_string(),
-            });
+        };
+        if let Err(e) = self.backend.delete(&[key]).await {
+            state_backend::warn_write_failed("turn state", &e);
         }
     }
 
-    pub(crate) fn record_from_response(
+    pub(crate) async fn record_from_response(
         &self,
         scope: &str,
         thread_id: &str,
@@ -241,26 +248,28 @@ impl TurnStateStore {
         status: u16,
         resp_headers: &HeaderMap,
     ) {
-        let thread_id = thread_id.trim();
-        if scope.is_empty() || thread_id.is_empty() {
+        let Some(key) = entry_key(scope, thread_id) else {
             return;
-        }
-        let key = TurnStateKey {
-            scope: scope.to_string(),
-            thread_id: thread_id.to_string(),
         };
+        if let Err(e) = self.record(key, scan, status, resp_headers).await {
+            state_backend::warn_write_failed("turn state", &e);
+        }
+    }
 
+    async fn record(
+        &self,
+        key: String,
+        scan: &TurnScan,
+        status: u16,
+        resp_headers: &HeaderMap,
+    ) -> StateResult<()> {
         if !(200..300).contains(&status) {
             // Evict sticky turn-state on any upstream error (`529`, `5xx`, `429`, `4xx`)
             // so retries and subsequent tool continuations never stay pinned to an
             // overloaded or failed backend worker replica.
-            if let Ok(mut guard) = self.entries.write() {
-                guard.remove(&key);
-            }
-            return;
+            return self.backend.delete(&[key]).await;
         }
 
-        let now = Instant::now();
         let Some(raw_val) = resp_headers
             .get(X_CODEX_TURN_STATE_HEADER)
             .and_then(|v| v.to_str().ok())
@@ -269,42 +278,24 @@ impl TurnStateStore {
         else {
             // Continuation responses often omit a new `x-codex-turn-state` header when
             // the client already supplied the active token; refresh its TTL in-place.
-            if let Ok(mut guard) = self.entries.write() {
-                if let Some(existing) = guard.get_mut(&key) {
-                    if existing.user_anchor == scan.user_anchor {
-                        existing.updated_at = now;
-                    }
+            return match self.load(&key).await? {
+                Some(existing) if existing.user_anchor == scan.user_anchor => {
+                    self.save(&key, &existing).await
                 }
-            }
-            return;
+                _ => Ok(()),
+            };
         };
-        let Ok(token) = HeaderValue::from_str(raw_val) else {
-            return;
-        };
-
-        let Ok(mut guard) = self.entries.write() else {
-            return;
-        };
-        if !guard.contains_key(&key) && guard.len() >= MAX_TURN_STATE_ENTRIES {
-            guard.retain(|_, v| now.duration_since(v.updated_at) < TURN_STATE_TTL);
-            if guard.len() >= MAX_TURN_STATE_ENTRIES {
-                if let Some(oldest_key) = guard
-                    .iter()
-                    .min_by_key(|(_, v)| v.updated_at)
-                    .map(|(k, _)| k.clone())
-                {
-                    guard.remove(&oldest_key);
-                }
-            }
+        if HeaderValue::from_str(raw_val).is_err() {
+            return Ok(());
         }
-        guard.insert(
-            key,
-            TurnStateEntry {
+        self.save(
+            &key,
+            &TurnStateEntry {
                 user_anchor: scan.user_anchor.clone(),
-                token,
-                updated_at: now,
+                token: raw_val.to_string(),
             },
-        );
+        )
+        .await
     }
 }
 
@@ -373,8 +364,8 @@ mod tests {
         assert!(!s3.is_tool_continuation);
     }
 
-    #[test]
-    fn store_replays_within_same_turn_and_isolates_accounts_and_next_turns() {
+    #[tokio::test]
+    async fn store_replays_within_same_turn_and_isolates_accounts_and_next_turns() {
         let store = TurnStateStore::new();
         let mut resp_headers = HeaderMap::new();
         resp_headers.insert(
@@ -388,8 +379,12 @@ mod tests {
         };
         assert!(store
             .resolve_for_request("account:1", "thr-1", &s1)
+            .await
+            .unwrap()
             .is_none());
-        store.record_from_response("account:1", "thr-1", &s1, 200, &resp_headers);
+        store
+            .record_from_response("account:1", "thr-1", &s1, 200, &resp_headers)
+            .await;
 
         // Tool continuation on same account & thread gets cached token.
         let s1_cont = TurnScan {
@@ -399,6 +394,8 @@ mod tests {
         assert_eq!(
             store
                 .resolve_for_request("account:1", "thr-1", &s1_cont)
+                .await
+                .unwrap()
                 .unwrap()
                 .to_str()
                 .unwrap(),
@@ -408,6 +405,8 @@ mod tests {
         // Different account scope never sees Account 1's token.
         assert!(store
             .resolve_for_request("account:2", "thr-1", &s1_cont)
+            .await
+            .unwrap()
             .is_none());
 
         // Next user turn clears Turn 1's token and does not replay it.
@@ -417,23 +416,35 @@ mod tests {
         };
         assert!(store
             .resolve_for_request("account:1", "thr-1", &s2)
+            .await
+            .unwrap()
             .is_none());
         assert!(store
             .resolve_for_request("account:1", "thr-1", &s1_cont)
+            .await
+            .unwrap()
             .is_none());
 
         // 529 / 5xx overload on continuation evicts cached turn-state so retry hits a healthy worker!
-        store.record_from_response("account:1", "thr-1", &s2, 200, &resp_headers);
+        store
+            .record_from_response("account:1", "thr-1", &s2, 200, &resp_headers)
+            .await;
         let s2_cont = TurnScan {
             user_anchor: "3:5:msg_input_u2".to_string(),
             is_tool_continuation: true,
         };
         assert!(store
             .resolve_for_request("account:1", "thr-1", &s2_cont)
+            .await
+            .unwrap()
             .is_some());
-        store.record_from_response("account:1", "thr-1", &s2_cont, 529, &HeaderMap::new());
+        store
+            .record_from_response("account:1", "thr-1", &s2_cont, 529, &HeaderMap::new())
+            .await;
         assert!(store
             .resolve_for_request("account:1", "thr-1", &s2_cont)
+            .await
+            .unwrap()
             .is_none());
     }
 }

@@ -17,6 +17,7 @@ use url::Url;
 use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
 use crate::reasoning_cache::{ReasoningCache, ReasoningStreamObserver};
 use crate::session_pool::{SessionPool, SessionPoolConfig};
+use crate::state_backend::{self, SharedBackend, StateError};
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
     validate_url_policy,
@@ -330,6 +331,7 @@ pub fn format_reqwest_error(err: &reqwest::Error) -> String {
 /// Strictly uses static vendored OpenSSL (`TlsBackend::NativeDefault`) unless an
 /// explicit custom CA bundle is configured — never falls back to `rustls` on error.
 pub struct CodexHttpPool {
+    state: SharedBackend,
     cookies: Arc<ChatGptCookieStore>,
     turn_states: Arc<TurnStateStore>,
     reasoning_cache: Arc<ReasoningCache>,
@@ -337,19 +339,63 @@ pub struct CodexHttpPool {
     clients: RwLock<HashMap<PoolKey, reqwest::Client>>,
 }
 
+/// Why a request did not go out (or came back failed).
+#[derive(Debug)]
+pub enum ExecError {
+    /// The account's shared state could not be read or updated: nothing was
+    /// sent upstream.
+    State(StateError),
+    Other(String),
+}
+
+impl From<String> for ExecError {
+    fn from(e: String) -> Self {
+        Self::Other(e)
+    }
+}
+
+impl From<StateError> for ExecError {
+    fn from(e: StateError) -> Self {
+        Self::State(e)
+    }
+}
+
+impl std::fmt::Display for ExecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::State(e) => e.fmt(f),
+            Self::Other(e) => f.write_str(e),
+        }
+    }
+}
+
 impl CodexHttpPool {
+    /// Per-account state in this process only (standalone CLI subcommands).
     pub fn new(cookies: Arc<ChatGptCookieStore>) -> Self {
+        Self::build(state_backend::memory(), cookies)
+    }
+
+    /// Per-account state in `state` (`serve`: the shared store).
+    pub fn with_backend(state: SharedBackend) -> Self {
+        let cookies = Arc::new(ChatGptCookieStore::with_shared(state.clone()));
+        Self::build(state, cookies)
+    }
+
+    fn build(state: SharedBackend, cookies: Arc<ChatGptCookieStore>) -> Self {
         Self {
+            turn_states: Arc::new(TurnStateStore::with_backend(state.clone())),
+            session_pool: Arc::new(SessionPool::with_backend(state.clone())),
+            state,
             cookies,
-            turn_states: Arc::new(TurnStateStore::new()),
             reasoning_cache: Arc::new(ReasoningCache::new()),
-            session_pool: Arc::new(SessionPool::new()),
             clients: RwLock::new(HashMap::new()),
         }
     }
 
-    pub(crate) fn cookies(&self) -> &ChatGptCookieStore {
-        &self.cookies
+    /// Where the per-account state lives (also for the accounts check and
+    /// the WebSocket leases).
+    pub(crate) fn state_backend(&self) -> &SharedBackend {
+        &self.state
     }
 
     pub(crate) fn cookies_arc(&self) -> &Arc<ChatGptCookieStore> {
@@ -494,9 +540,20 @@ impl CodexHttpPool {
         spec: &HttpRequestSpec,
         body: Bytes,
     ) -> Result<reqwest::Response, String> {
+        self.execute_shared(spec, body)
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    /// `execute`, telling a shared state failure (nothing sent) apart.
+    pub async fn execute_shared(
+        &self,
+        spec: &HttpRequestSpec,
+        body: Bytes,
+    ) -> Result<reqwest::Response, ExecError> {
         let parsed_url = Url::parse(&spec.url).map_err(|e| format!("invalid URL: {e}"))?;
         if !matches!(parsed_url.scheme(), "http" | "https") {
-            return Err(format!("unsupported HTTP scheme {}", parsed_url.scheme()));
+            return Err(format!("unsupported HTTP scheme {}", parsed_url.scheme()).into());
         }
         let proxy = match spec
             .proxy
@@ -562,11 +619,13 @@ impl CodexHttpPool {
                 .as_deref()
                 .and_then(|ex| HeaderValue::from_str(ex).ok())
         } else {
-            self.cookies.merged_cookie_header_for_url(
-                &scope,
-                &parsed_url,
-                joined_existing_cookie.as_deref(),
-            )
+            self.cookies
+                .merged_cookie_header_for_url(
+                    &scope,
+                    &parsed_url,
+                    joined_existing_cookie.as_deref(),
+                )
+                .await?
         };
         if let Some(cookie_hv) = resolved_cookie {
             header_map.insert(header::COOKIE, cookie_hv);
@@ -616,7 +675,10 @@ impl CodexHttpPool {
         };
 
         if let Some((ref tid, ref scan)) = turn_tracking {
-            let cached_ts = self.turn_states.resolve_for_request(&scope, tid, scan);
+            let cached_ts = self
+                .turn_states
+                .resolve_for_request(&scope, tid, scan)
+                .await?;
             if !scan.is_tool_continuation {
                 // Starting a fresh real user turn: unconditionally strip any stale
                 // inbound `x-codex-turn-state` header forwarded by a downstream client
@@ -646,12 +708,11 @@ impl CodexHttpPool {
 
         if is_codex_post && (pool_cfg.pool_size > 0 || pool_cfg.turn_pool_size > 0) {
             let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
-            if let Some(pooled_json) = self.session_pool.rewrite_outbound_request(
-                &scope,
-                &pool_cfg,
-                &mut header_map,
-                active_plain,
-            ) {
+            if let Some(pooled_json) = self
+                .session_pool
+                .rewrite_outbound_request(&scope, &pool_cfg, &mut header_map, active_plain)
+                .await?
+            {
                 rewritten_plain_json = Some(pooled_json);
             }
         }
@@ -732,20 +793,23 @@ impl CodexHttpPool {
             .map_err(|err| format_reqwest_error(&err))?;
 
         if !spec.ephemeral {
-            self.cookies
-                .record_header_map(&scope, resp.url(), resp.headers());
-            if !resp.status().is_success() && is_codex_post {
-                self.cookies.evict_routing_affinity(&scope);
-            }
-            if let Some((ref tid, ref scan)) = turn_tracking {
-                self.turn_states.record_from_response(
-                    &scope,
-                    tid,
-                    scan,
-                    resp.status().as_u16(),
-                    resp.headers(),
-                );
-            }
+            // Saved off the response path (a failure is only logged).
+            let cookies = self.cookies.clone();
+            let turn_states = self.turn_states.clone();
+            let url = resp.url().clone();
+            let headers = resp.headers().clone();
+            let status = resp.status();
+            state_backend::spawn_background(async move {
+                cookies.record_header_map(&scope, &url, &headers).await;
+                if !status.is_success() && is_codex_post {
+                    cookies.evict_routing_affinity(&scope).await;
+                }
+                if let Some((tid, scan)) = turn_tracking {
+                    turn_states
+                        .record_from_response(&scope, &tid, &scan, status.as_u16(), &headers)
+                        .await;
+                }
+            });
         }
         Ok(resp)
     }
