@@ -156,6 +156,9 @@ const (
 	// ChannelUserSessionsChanged carries a user id whose sessions were ended
 	// (token_version moved): nodes drop that user's cached token status.
 	ChannelUserSessionsChanged = "iam:user:changed"
+	// ChannelAPIKeyChanged carries an APIKeyChange (JSON): nodes drop what
+	// they cache of those keys' authentication.
+	ChannelAPIKeyChanged = "apikey:changed"
 )
 
 // PublishAccountChanged announces on account:changed that account id
