@@ -409,6 +409,9 @@ func TestRunVerifyAutoDisable(t *testing.T) {
 		sol.Source != rules.SourceGroup || !slices.Equal(sol.SourceGroupIDs, []int64{1}) || sol.AccountName != "alpha" || sol.Verifier != "ikale" {
 		t.Fatalf("gpt-6.1-sol = %+v", sol)
 	}
+	if sol.Votes == nil || sol.Votes.MismatchModel != "gpt-5.6-luna" || sol.Votes.MismatchProbability != 0.92 || sol.Votes.Mismatched != 2 {
+		t.Fatalf("gpt-6.1-sol votes = %+v", sol.Votes)
+	}
 	// 10 gpt-5 ran while gpt-6.1-sol was still running: no change then.
 	states := e.takeStates()
 	if len(states) != 2 {
@@ -419,7 +422,7 @@ func TestRunVerifyAutoDisable(t *testing.T) {
 		switch s.GetAction() {
 		case pluginv1.AccountAutomaticState_ACTION_DISABLE:
 			disabled = append(disabled, s.GetAccountId())
-			if s.GetReason() != "fingerprint mismatch on gpt-6.1-sol (top match: gpt-5.6-luna 92.0%)" {
+			if s.GetReason() != "fingerprint mismatch on gpt-6.1-sol (detected as gpt-5.6-luna in 2 of 2 rounds, 92.0%)" {
 				t.Errorf("reason = %q", s.GetReason())
 			}
 		case pluginv1.AccountAutomaticState_ACTION_CLEAR:

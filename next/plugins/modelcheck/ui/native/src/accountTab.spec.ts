@@ -119,6 +119,18 @@ describe('ModelCheckAccountTab', () => {
     expect(w.text()).toContain('Low confidence')
   })
 
+  it('shows where the mismatched rounds point, beside the mean ranking\'s top model', async () => {
+    const r = routes()
+    r['GET /results'] = () => ({
+      stats: { total: 1, matched: 0, mismatched: 1, low_confidence: 0, insufficient: 0, pending: 0, running: 0, error: 0 },
+      items: [result({ votes: { matched: 0, mismatched: 2, low_confidence: 1, mismatch_model: 'gpt-5.6-luna', mismatch_probability: 0.9 } })],
+      page: { page: 1, page_size: 200, total: 1 }
+    })
+    const { w } = await mountTab(r)
+    expect(w.get('[data-testid="mc-mismatch-model"]').text()).toBe('Mismatched rounds detected gpt-5.6-luna 90.0%')
+    expect(w.text()).toContain('gpt-5.5')
+  })
+
   it('reads the recent details when opened, the answers behind their own toggle', async () => {
     const r = routes()
     const { w, api } = await mountTab(r)

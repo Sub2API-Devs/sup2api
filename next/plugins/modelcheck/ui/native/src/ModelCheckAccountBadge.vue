@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { SBadge, SDateTime, SLink, useViewport } from '@sub2api/ui'
-import { confidence, dashboardRoute, loadSummary, stateMark, stateTone, summaryBadge, unixDate, useMcHost, votesText, type AccountSummary } from './host'
+import { confidence, dashboardRoute, loadSummary, mismatchText, stateMark, stateTone, summaryBadge, unixDate, useMcHost, votesText, type AccountSummary } from './host'
 
 // account.list.quota slot: "✓ Fingerprint 3/3" when every verified model
 // matched, "✗ Fingerprint 2/4" with a mismatch, "? Fingerprint 0/3" while
@@ -30,7 +30,7 @@ watch(() => props.account, load, { immediate: true })
 const badge = computed(() => (summary.value && summary.value.total > 0 ? summaryBadge(summary.value) : null))
 const modelLine = (m: AccountSummary['models'][number]) => {
   if (m.state === 'pending' || m.state === 'running' || m.state === 'error' || !m.top_model) return t(`state.${m.state}`)
-  const line = [t('card.top', { model: m.top_model, p: confidence(m) }), votesText(m.state, m.votes)].filter(Boolean).join(' · ')
+  const line = [t('card.top', { model: m.top_model, p: confidence(m) }), votesText(m.state, m.votes), mismatchText(m.votes)].filter(Boolean).join(' · ')
   return m.state === 'insufficient' || m.state === 'low_confidence' ? `${t(`state.${m.state}`)} · ${line}` : line
 }
 

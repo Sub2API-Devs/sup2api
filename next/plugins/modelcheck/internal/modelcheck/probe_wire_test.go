@@ -7,6 +7,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/model"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier"
 )
 
@@ -45,5 +46,19 @@ func TestProbeTimeout(t *testing.T) {
 	}
 	if d := probeTimeout(verifier.WithProbeLimit(ctx, 40*time.Second), now); d != 40*time.Second {
 		t.Fatalf("both: %s", d)
+	}
+}
+
+// The automatic disable names the model the mismatched rounds named; a
+// result from before 0.3.0 has only its top model.
+func TestMismatchReason(t *testing.T) {
+	r := model.Result{Model: "gpt-6.1-sol", TopModel: "gpt-6-astra", TopProbability: 0.5, RoundsPlanned: 3, VotesMismatched: 2,
+		MismatchModel: "gpt-5.6-luna", MismatchProbability: 0.91}
+	if got := mismatchReason(r); got != "fingerprint mismatch on gpt-6.1-sol (detected as gpt-5.6-luna in 2 of 3 rounds, 91.0%)" {
+		t.Fatalf("reason = %q", got)
+	}
+	r.MismatchModel = ""
+	if got := mismatchReason(r); got != "fingerprint mismatch on gpt-6.1-sol (top match: gpt-6-astra 50.0%)" {
+		t.Fatalf("old reason = %q", got)
 	}
 }
