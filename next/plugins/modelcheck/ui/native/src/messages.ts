@@ -18,7 +18,8 @@ const zh = {
   votes: {
     matched: '相符 {m}/{n}',
     mismatched: '不符 {m}/{n}',
-    all: '相符 {m} · 不符 {x} · 置信度不足 {l}（共 {n} 轮）'
+    all: '相符 {m} · 不符 {x} · 置信度不足 {l}（共 {n} 轮）',
+    mismatchModel: '不符票指向 {model} {p}'
   },
   badge: {
     matched: '✓ 指纹 {m}/{t}',
@@ -230,7 +231,8 @@ const en: typeof zh = {
   votes: {
     matched: 'Matched {m}/{n}',
     mismatched: 'Mismatched {m}/{n}',
-    all: 'Matched {m} · mismatched {x} · low confidence {l} (of {n} rounds)'
+    all: 'Matched {m} · mismatched {x} · low confidence {l} (of {n} rounds)',
+    mismatchModel: 'Mismatched rounds detected {model} {p}'
   },
   badge: {
     matched: '✓ Fingerprint {m}/{t}',

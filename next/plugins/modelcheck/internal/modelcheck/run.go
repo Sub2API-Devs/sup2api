@@ -386,6 +386,7 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 	r.TopModel, r.TopProbability, r.ProbabilityStatus = verdict.TopModel, verdict.TopProbability, verdict.ProbabilityStatus
 	r.RoundsCompleted, r.ValidSamples, r.Message = verdict.RoundsCompleted, verdict.ValidSamples, verdict.Message
 	r.RoundsPlanned, r.VotesMatched, r.VotesMismatched = verdict.Votes.Rounds(), verdict.Votes.Matched, verdict.Votes.Mismatched
+	r.MismatchModel, r.MismatchProbability = verdict.Votes.MismatchModel, verdict.Votes.MismatchProbability
 	r.ReferenceBuiltAt = verdict.ReferenceVersion
 	if err != nil {
 		r.Message = err.Error()
@@ -449,6 +450,17 @@ func answerOf(resp *pluginv1.ProbeAccountModelResponse) verifier.Answer {
 		InputTokens: resp.GetInputTokens(), OutputTokens: resp.GetOutputTokens()}
 }
 
+// mismatchReason is the reason of the automatic disable for mismatched
+// result r: the model its mismatched rounds named (a result from before
+// 0.3.0 has only its top model).
+func mismatchReason(r model.Result) string {
+	if r.MismatchModel == "" {
+		return fmt.Sprintf("fingerprint mismatch on %s (top match: %s %.1f%%)", r.Model, r.TopModel, r.TopProbability*100)
+	}
+	return fmt.Sprintf("fingerprint mismatch on %s (detected as %s in %d of %d rounds, %.1f%%)",
+		r.Model, r.MismatchModel, r.VotesMismatched, r.RoundsPlanned, r.MismatchProbability*100)
+}
+
 // reconcile disables the account when one of its targets does not match
 // (auto_disable_on_mismatch), and lifts the plugin's own disable once every
 // target matches. An insufficient or low_confidence verdict does neither.
@@ -476,7 +488,7 @@ func (p *Plugin) reconcile(ctx context.Context, s store, cfg rules.Config, acct 
 		slices.SortFunc(mismatched, func(a, b model.Result) int { return strings.Compare(a.Model, b.Model) })
 		r := mismatched[0]
 		req.Action = pluginv1.AccountAutomaticState_ACTION_DISABLE
-		req.Reason = fmt.Sprintf("fingerprint mismatch on %s (top match: %s %.1f%%)", r.Model, r.TopModel, r.TopProbability*100)
+		req.Reason = mismatchReason(r)
 	case len(mismatched) == 0 && matched == len(target.Models):
 		req.Action = pluginv1.AccountAutomaticState_ACTION_CLEAR
 	default:

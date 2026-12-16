@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { SHint, SProgress } from '@sub2api/ui'
-import { calibrated, candidatesText, confidence, percent, referenceDate, useMcHost, votesText, type Result } from './host'
+import { calibrated, candidatesText, confidence, mismatchText, percent, referenceDate, useMcHost, votesText, type Result } from './host'
 
 // The "highest-probability model & probability" cell of the result tables:
 // the top model, a bar and its probability, and the Top-3 candidates under
@@ -21,6 +21,8 @@ const tone = computed(() => (props.row.state === 'mismatched' ? 'danger' : props
 const withConfidence = computed(() => calibrated(props.row))
 const top3 = computed(() => (withConfidence.value ? candidatesText(props.row.top_candidates) : ''))
 const votes = computed(() => votesText(props.row.state, props.row.votes))
+// Where the mismatched rounds point: the model an automatic disable names, which the mean ranking's top may not be.
+const mismatch = computed(() => mismatchText(props.row.votes))
 const reference = computed(() => referenceDate(props.row.reference_built_at))
 </script>
 
@@ -36,6 +38,7 @@ const reference = computed(() => referenceDate(props.row.reference_built_at))
       <SHint v-else inline size="xs" data-testid="mc-no-confidence">{{ confidence(row) }}</SHint>
     </div>
     <div v-if="top3" class="mc-sub mc-mono">{{ t('status.top3', { list: top3 }) }}</div>
+    <div v-if="mismatch" class="mc-sub mc-mono" data-testid="mc-mismatch-model">{{ mismatch }}</div>
     <div v-if="votes || reference" class="mc-sub" data-testid="mc-votes">
       <span v-if="votes">{{ votes }}</span>
       <span v-if="votes && reference"> · </span>
