@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
 
@@ -159,5 +160,40 @@ func TestVerifyCutKeepsRounds(t *testing.T) {
 	if done.result.State != model.StateError || !strings.Contains(done.result.Message, "deadline") || done.run == nil ||
 		done.run.State != model.StateError || !strings.Contains(string(done.run.Rounds), `"vote":"matched"`) {
 		t.Fatalf("verification = %+v run %+v", done.result, done.run)
+	}
+}
+
+// TestDeletedAccountDropsResults: account.deleted drops the account's
+// results and history, and nothing of another account; the batch is acked.
+func TestDeletedAccountDropsResults(t *testing.T) {
+	e := newEnv(t)
+	s, err := e.p.store(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, id := range []int64{10, 20} {
+		if err := s.saveResult(ctx, model.Result{AccountID: id, Model: "gpt-5", Verifier: "ikale", State: model.StateMatched}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.saveRun(ctx, model.Run{AccountID: id, Model: "gpt-5", State: model.StateMatched, CheckedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err := e.p.OnEvents(ctx, &pluginv1.OnEventsRequest{Events: []*pluginv1.Event{
+		{Id: 7, Type: "account.updated", PayloadJson: `{"account_id":20}`},
+		{Id: 8, Type: EventAccountDeleted, PayloadJson: `{"account_id":10,"plugin_key":"codex"}`},
+	}})
+	if err != nil || out.GetAckedThroughId() != 8 {
+		t.Fatalf("OnEvents = %v, %v", out, err)
+	}
+	results, err := s.results(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs10, _ := s.runs(ctx, 10, "")
+	runs20, _ := s.runs(ctx, 20, "")
+	if _, ok := results[pairKey{10, "gpt-5"}]; ok || len(results) != 1 || len(runs10) != 0 || len(runs20) != 1 {
+		t.Fatalf("results %v, runs of 10: %d, of 20: %d", results, len(runs10), len(runs20))
 	}
 }
