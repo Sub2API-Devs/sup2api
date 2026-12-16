@@ -4,9 +4,7 @@ import (
 	"context"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -25,7 +23,6 @@ const (
 )
 
 type priceSnapshot struct {
-	at      time.Time
 	byModel map[string]core.PriceRule // one price per complete model id
 	bases   catalog                   // the same prices as the pricing endpoints show them
 	rules   ruleSet                   // price rules of groups
@@ -47,42 +44,17 @@ func traitsOf(mode string, program *expr.Program) priceTraits {
 // apply sets the traits on r.
 func (t priceTraits) apply(r *core.PriceRule) { r.VideoOnly, r.PerRequest = t.videoOnly, t.perRequest }
 
-// resolved is the list price of a query in snap: nil = none.
-type resolved struct {
-	snap *priceSnapshot
-	rule *core.PriceRule
-}
-
-// snapshot returns the prices requests are billed by: the cached snapshot
-// while younger than cacheTTL, else a new one. One load serves every caller
-// that finds the snapshot stale in an epoch; it is detached from theirs, so
-// a caller that goes away fails it for no one, and a caller after
-// invalidate never joins a load that started before.
+// snapshot returns the prices requests are billed by (snapshot.Value: one
+// load serves every caller that finds no snapshot, a stale one is refreshed
+// in the background, and a caller after invalidate waits for a load begun
+// after it).
 func (s *Service) snapshot(ctx context.Context) (*priceSnapshot, error) {
-	s.mu.Lock()
-	snap, epoch := s.prices, s.epoch
-	s.mu.Unlock()
-	if snap != nil && time.Since(snap.at) < s.cacheTTL {
-		return snap, nil
-	}
-	load := s.loads.DoChan(strconv.FormatUint(epoch, 10), func() (any, error) {
-		return s.loadSnapshot(context.WithoutCancel(ctx), epoch)
-	})
-	select {
-	case r := <-load:
-		if r.Err != nil {
-			return nil, r.Err
-		}
-		return r.Val.(*priceSnapshot), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return s.prices.Get(ctx)
 }
 
 // loadSnapshot reads the enabled global prices, the price rules and the
-// model rates, and keeps them as the snapshot unless invalidate came since
-// epoch.
-func (s *Service) loadSnapshot(ctx context.Context, epoch uint64) (*priceSnapshot, error) {
+// model rates.
+func (s *Service) loadSnapshot(ctx context.Context) (*priceSnapshot, error) {
 	snap, err := loadGlobalPrices(ctx, s.db.Gorm)
 	if err != nil {
 		return nil, err
@@ -93,12 +65,6 @@ func (s *Service) loadSnapshot(ctx context.Context, epoch uint64) (*priceSnapsho
 	if snap.rates, err = loadModelRates(ctx, s.db.Gorm); err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	if s.epoch == epoch {
-		s.prices = snap
-		s.resolved = map[core.PriceQuery]resolved{}
-	}
-	s.mu.Unlock()
 	return snap, nil
 }
 
@@ -110,7 +76,7 @@ func loadGlobalPrices(ctx context.Context, q *gorm.DB) (*priceSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	snap := &priceSnapshot{at: time.Now(), byModel: map[string]core.PriceRule{}, bases: catalog{}}
+	snap := &priceSnapshot{byModel: map[string]core.PriceRule{}, bases: catalog{}}
 	for _, row := range rows {
 		r := core.PriceRule{ID: row.ID, Model: row.Model, Mode: row.Mode, Expression: row.Expression,
 			ExprVersion: core.ValueOr(row.ExprVersion, 0), ExprHash: row.ExprHash}
@@ -196,16 +162,21 @@ func (s *Service) Resolve(ctx context.Context, q core.PriceQuery, segmentID int6
 // snap is the snapshot.
 func (s *Service) resolveIn(snap *priceSnapshot, q core.PriceQuery) *core.PriceRule {
 	s.mu.Lock()
-	hit, ok := s.resolved[q]
+	rule, ok := s.resolved[q]
+	ok = ok && s.resolvedOf == snap
 	s.mu.Unlock()
-	if ok && hit.snap == snap {
-		return hit.rule
+	if ok {
+		return rule
 	}
-	rule := snap.resolve(q)
+	rule = snap.resolve(q)
+	if cur, _ := s.prices.Peek(); cur != snap {
+		return rule // an older snapshot: nothing to keep
+	}
 	s.mu.Lock()
-	if s.prices == snap {
-		s.resolved[q] = resolved{snap: snap, rule: rule}
+	if s.resolvedOf != snap {
+		s.resolvedOf, s.resolved = snap, map[core.PriceQuery]*core.PriceRule{}
 	}
+	s.resolved[q] = rule
 	s.mu.Unlock()
 	return rule
 }

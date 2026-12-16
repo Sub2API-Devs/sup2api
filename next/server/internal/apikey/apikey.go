@@ -16,7 +16,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
@@ -47,20 +46,30 @@ type Service struct {
 	// Balances gives GET /v1/usage the owner's balance.
 	Balances Balances
 	db       *store.DB
-	rdb      redis.UniversalClient // optional cache
+	bus      core.Bus // optional: carries apikey:changed between the nodes
 	authz    core.Authorizer
 	reg      core.PluginRegistry // optional: platforms are [] without it
+
+	cache *keyCache
 
 	mu      sync.Mutex
 	touched map[int64]time.Time
 }
 
-var _ core.APIKeyAuthenticator = (*Service)(nil)
+var (
+	_ core.APIKeyAuthenticator = (*Service)(nil)
+	_ core.APIKeyInvalidator   = (*Service)(nil)
+)
 
-// New builds the service. rdb may be nil (no cache); reg may be nil (keys
-// then list no platforms). Call Run to persist last_used_at in the background.
-func New(db *store.DB, rdb redis.UniversalClient, authz core.Authorizer, reg core.PluginRegistry) *Service {
-	return &Service{db: db, rdb: rdb, authz: authz, reg: reg, touched: map[int64]time.Time{}}
+// New builds the service. bus may be nil (other nodes then see changes once
+// their cache entries expire); reg may be nil (keys then list no
+// platforms). Call Run to persist last_used_at in the background.
+func New(db *store.DB, bus core.Bus, authz core.Authorizer, reg core.PluginRegistry) *Service {
+	s := &Service{db: db, bus: bus, authz: authz, reg: reg, cache: newKeyCache(), touched: map[int64]time.Time{}}
+	if bus != nil {
+		s.subscribe(bus)
+	}
+	return s
 }
 
 // RegisterRoutes mounts the API key endpoints.
@@ -159,8 +168,6 @@ func HashKey(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
-
-func cacheKey(hash string) string { return "apikey:" + hash }
 
 // ---------------------------------------------------------------- HTTP
 

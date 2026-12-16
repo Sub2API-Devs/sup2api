@@ -47,13 +47,16 @@ type UsageRecord struct {
 	// (BalanceGate), nil for the default; not stored.
 	OverdraftLimit *decimal.Decimal `json:"-"`
 	APIKeyID       int64
-	GroupID        int64
-	AccountID      *int64
-	PluginKey      string
-	PluginVersion  string
-	Platform       string // platform of the client endpoint
-	Protocol       string // protocol of the client endpoint
-	AccountType    string // type id of the account (declared by PluginKey)
+	// KeyCapped: the key has a spend cap (KeyQuota.Limit > 0), so billing
+	// checks whether the row used it up (APIKeyQuotaWatcher); not stored.
+	KeyCapped     bool `json:"-"`
+	GroupID       int64
+	AccountID     *int64
+	PluginKey     string
+	PluginVersion string
+	Platform      string // platform of the client endpoint
+	Protocol      string // protocol of the client endpoint
+	AccountType   string // type id of the account (declared by PluginKey)
 	// UpstreamProtocol is the protocol sent upstream; differs from Protocol
 	// when the core converted the request (ARCHITECTURE 6.6), "local" when
 	// the core answered a count_tokens request itself.

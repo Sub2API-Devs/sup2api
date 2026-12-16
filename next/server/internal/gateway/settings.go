@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/snapshot"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
@@ -225,7 +227,6 @@ func (s GatewaySettings) queueFallbackWait() time.Duration {
 }
 
 type settingsSnapshot struct {
-	at               time.Time
 	gateway          GatewaySettings
 	sticky           StickySettings
 	autoDisable      AutoDisableSettings
@@ -234,89 +235,102 @@ type settingsSnapshot struct {
 	failurePolicyErr error
 }
 
-// settingsCache reads the gateway, sticky, auto-disable and scheduling rows
-// with a short TTL; the config:changed broadcast invalidates it immediately.
+// settingsSnapshotKeys are the settings rows of a settingsSnapshot.
+var settingsSnapshotKeys = []string{failurePolicyKey, settingsKeyGateway, settingsKeySticky, settingsKeyAutoDisable, settingsKeyScheduling}
+
+func defaultSettingsSnapshot() settingsSnapshot {
+	return settingsSnapshot{gateway: defaultGatewaySettings(), sticky: defaultStickySettings(),
+		autoDisable: defaultAutoDisableSettings(), scheduling: defaultSchedulingSettings()}
+}
+
+// settingsCache holds the gateway, sticky, auto-disable, scheduling and
+// failure policy rows, read in one statement (snapshot.Value: refreshed in
+// the background past settingsTTL; the config:changed broadcast invalidates
+// it, and the next request waits for a new read).
 type settingsCache struct {
-	db    *store.DB
-	mu    sync.Mutex
-	snap  *settingsSnapshot
-	epoch uint64
+	snap *snapshot.Value[settingsSnapshot]
+	mu   sync.Mutex
 	// override replaces the DB in tests.
 	override *settingsSnapshot
 }
 
-func newSettingsCache(db *store.DB) *settingsCache { return &settingsCache{db: db} }
-
-func (c *settingsCache) invalidate() {
-	c.mu.Lock()
-	c.epoch++
-	c.snap = nil
-	c.mu.Unlock()
+func newSettingsCache(db *store.DB) *settingsCache {
+	return &settingsCache{snap: snapshot.New("gateway settings", settingsTTL, func(ctx context.Context) (settingsSnapshot, error) {
+		if db == nil {
+			return defaultSettingsSnapshot(), nil
+		}
+		return loadSettingsSnapshot(ctx, db.Gorm)
+	})}
 }
 
+func (c *settingsCache) invalidate() { c.snap.Invalidate() }
+
+// get returns the snapshot. Before any read succeeded, a failed one serves
+// the defaults of the rows it did not read, with failurePolicyErr when the
+// failure policy is among them (the request then fails with 503).
 func (c *settingsCache) get(ctx context.Context) settingsSnapshot {
 	c.mu.Lock()
-	if c.override != nil {
-		o := *c.override
-		c.mu.Unlock()
-		o.gateway, o.scheduling = o.gateway.normalized(), o.scheduling.normalized()
-		return o
-	}
-	snap := c.snap
-	epoch := c.epoch
+	o := c.override
 	c.mu.Unlock()
-	if snap != nil && time.Since(snap.at) < settingsTTL {
-		return *snap
+	if o != nil {
+		s := *o
+		s.gateway, s.scheduling = s.gateway.normalized(), s.scheduling.normalized()
+		return s
 	}
-	s := c.load(ctx)
-	c.mu.Lock()
-	if c.epoch == epoch && s.at != (time.Time{}) {
-		c.snap = &s
+	s, err := c.snap.Get(ctx)
+	if err != nil && ctx.Err() != nil { // the caller left before the first read ended
+		s = defaultSettingsSnapshot()
+		s.failurePolicyErr = err
 	}
-	c.mu.Unlock()
 	return s
 }
 
-// load reads the rows. On read errors it keeps the defaults of the rows
-// not read and leaves at zero so the result is not cached.
-func (c *settingsCache) load(ctx context.Context) settingsSnapshot {
-	s := settingsSnapshot{gateway: defaultGatewaySettings(), sticky: defaultStickySettings(),
-		autoDisable: defaultAutoDisableSettings(), scheduling: defaultSchedulingSettings()}
-	if c.db == nil {
-		s.at = time.Now()
-		return s
+// loadSettingsSnapshot reads the rows in one statement. When a row cannot
+// be read or decoded it returns the error with the defaults of that row and
+// the rows after it.
+func loadSettingsSnapshot(ctx context.Context, q *gorm.DB) (settingsSnapshot, error) {
+	s := defaultSettingsSnapshot()
+	rows, err := settingValues(ctx, q, settingsSnapshotKeys)
+	if err == nil {
+		s.failurePolicy, err = decodeFailurePolicy(ctx, rows[failurePolicyKey])
 	}
-	s.failurePolicy, s.failurePolicyErr = loadFailurePolicy(ctx, c.db.Gorm)
-	if s.failurePolicyErr != nil {
-		return s
-	}
-	gw, err := loadGatewaySettings(ctx, c.db.Gorm)
 	if err != nil {
-		return s
+		s.failurePolicyErr = err
+		return s, err
+	}
+	gw, err := decodeGatewaySettings(rows[settingsKeyGateway])
+	if err != nil {
+		return s, err
 	}
 	s.gateway = gw.normalized()
-	st, err := loadStickySettings(ctx, c.db.Gorm)
-	if err != nil {
-		return s
+	if s.sticky, err = decodeStickySettings(rows[settingsKeySticky]); err != nil {
+		return s, err
 	}
-	s.sticky = st
-	ad, err := loadAutoDisableSettings(ctx, c.db.Gorm)
-	if err != nil {
-		return s
+	if s.autoDisable, err = decodeAutoDisableSettings(rows[settingsKeyAutoDisable]); err != nil {
+		return s, err
 	}
-	s.autoDisable = ad
-	sc, err := loadSchedulingSettings(ctx, c.db.Gorm)
-	if err != nil {
-		return s
-	}
-	s.scheduling, s.at = sc, time.Now()
-	return s
+	s.scheduling, err = decodeSchedulingSettings(rows[settingsKeyScheduling])
+	return s, err
+}
+
+// settingValues reads the documents of the settings rows keys in one
+// statement; a key without a row is absent.
+func settingValues(ctx context.Context, q *gorm.DB, keys []string) (map[string][]byte, error) {
+	out := make(map[string][]byte, len(keys))
+	err := store.EachRow(store.G(ctx, q).Model(&model.Setting{}).Select("key, value").Where("key = ANY(?)", store.Strings(keys)), func(rows *sql.Rows) error {
+		var key string
+		var raw []byte
+		if err := rows.Scan(&key, &raw); err != nil {
+			return err
+		}
+		out[key] = raw
+		return nil
+	})
+	return out, err
 }
 
 // settingValue reads the document of settings row key, nil when there is no
-// row (the column is NOT NULL): one row read through Row. The settings
-// cache reloads it once per settingsTTL, in the request that finds the
-// cache stale.
+// row (the column is NOT NULL): one row read through Row.
 func settingValue(ctx context.Context, q *gorm.DB, key string) ([]byte, error) {
 	var raw []byte
 	err := store.G(ctx, q).Model(&model.Setting{}).Select("value").Where("key = ?", key).Row().Scan(&raw)
@@ -326,26 +340,54 @@ func settingValue(ctx context.Context, q *gorm.DB, key string) ([]byte, error) {
 	return raw, err
 }
 
+// loadSetting reads settings row key and decodes it; a failed read returns
+// the decoded defaults with the error.
+func loadSetting[T any](ctx context.Context, q *gorm.DB, key string, decode func([]byte) (T, error)) (T, error) {
+	raw, err := settingValue(ctx, q, key)
+	if err != nil {
+		v, _ := decode(nil)
+		return v, err
+	}
+	return decode(raw)
+}
+
+// loadSettingsRow reads settings row key over the defaults in into.
 func loadSettingsRow(ctx context.Context, q *gorm.DB, key string, into any) error {
 	raw, err := settingValue(ctx, q, key)
-	if err != nil || raw == nil {
+	if err != nil {
 		return err
 	}
-	// Fields absent from the stored document keep the defaults in into.
+	return decodeSetting(raw, into)
+}
+
+// decodeSetting decodes the document raw (nil: no row) over the defaults in
+// into: fields absent from it keep them.
+func decodeSetting(raw []byte, into any) error {
+	if raw == nil {
+		return nil
+	}
 	return json.Unmarshal(raw, into)
 }
 
-func loadGatewaySettings(ctx context.Context, q *gorm.DB) (GatewaySettings, error) {
+func decodeGatewaySettings(raw []byte) (GatewaySettings, error) {
 	v := defaultGatewaySettings()
-	err := loadSettingsRow(ctx, q, settingsKeyGateway, &v)
+	err := decodeSetting(raw, &v)
 	return v, err
 }
 
-func loadStickySettings(ctx context.Context, q *gorm.DB) (StickySettings, error) {
+func decodeStickySettings(raw []byte) (StickySettings, error) {
 	v := defaultStickySettings()
-	err := loadSettingsRow(ctx, q, settingsKeySticky, &v)
+	err := decodeSetting(raw, &v)
 	if v.DefaultTTLSeconds <= 0 {
 		v.DefaultTTLSeconds = defaultStickySettings().DefaultTTLSeconds
 	}
 	return v, err
+}
+
+func loadGatewaySettings(ctx context.Context, q *gorm.DB) (GatewaySettings, error) {
+	return loadSetting(ctx, q, settingsKeyGateway, decodeGatewaySettings)
+}
+
+func loadStickySettings(ctx context.Context, q *gorm.DB) (StickySettings, error) {
+	return loadSetting(ctx, q, settingsKeySticky, decodeStickySettings)
 }
