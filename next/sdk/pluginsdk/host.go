@@ -42,7 +42,7 @@ type Host interface {
 
 	// KV is a Redis-backed, per-plugin namespaced store (grant "kv"). For
 	// many keys at once use KVGetMany, KVSetMany and KVDeleteMany on it; for
-	// an atomic conditional write, KVCompareAndSwap (Host API 12).
+	// an atomic conditional write, KVCompareAndSwap.
 	KV() KV
 
 	// SealSecret encrypts plaintext (<= 64 KiB) with the core master key
@@ -246,7 +246,7 @@ func newHost(info HostInfo, c pluginv1.HostServiceClient, e pluginv1.EgressServi
 
 func (h *host) Info() HostInfo                       { return h.info }
 func (h *host) Logger() *slog.Logger                 { return h.logger }
-func (h *host) KV() KV                               { return hostKV{c: h.client, apiVersion: h.info.HostAPIVersion} }
+func (h *host) KV() KV                               { return hostKV{c: h.client} }
 func (h *host) Client() pluginv1.HostServiceClient   { return h.client }
 func (h *host) Egress() pluginv1.EgressServiceClient { return h.egress }
 func (h *host) EgressInstalled() bool                { return h.installed }
@@ -437,11 +437,8 @@ func ledgerResult(r *pluginv1.LedgerChangeResponse, err error) (*LedgerResult, e
 }
 
 // hostKV is the KV of Host.KV. It also implements KVBatch (kvbatch.go) and
-// KVCAS (kvcas.go), which needs apiVersion, the host's Host API version.
-type hostKV struct {
-	c          pluginv1.HostServiceClient
-	apiVersion int32
-}
+// KVCAS (kvcas.go).
+type hostKV struct{ c pluginv1.HostServiceClient }
 
 func (k hostKV) Get(ctx context.Context, ns, key string) ([]byte, bool, error) {
 	r, err := k.c.KVGet(ctx, &pluginv1.KVGetRequest{Namespace: ns, Key: key})

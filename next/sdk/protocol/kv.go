@@ -39,10 +39,6 @@ const (
 	// HostService call that carries the batch has no smaller bound (the
 	// broker receives up to gRPC's math.MaxInt32).
 	KVBatchMaxBytes = 3 << 20
-
-	// KVCompareAndSwapHostAPIVersion is the first Host API version whose
-	// host serves KVCompareAndSwap (CONTRACTS §166).
-	KVCompareAndSwapHostAPIVersion = 12
 )
 
 // The Check functions return nil for an argument that follows the rules and

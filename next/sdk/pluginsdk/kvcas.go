@@ -5,11 +5,14 @@ import (
 	"errors"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 )
 
-// KV compare-and-swap (grant "kv", Host API 12, CONTRACTS §166).
+// KV compare-and-swap (grant "kv", CONTRACTS §166).
 //
 // One atomic conditional write of one key, run by the host in one step that
 // no other KV call interleaves, on every node:
@@ -38,10 +41,10 @@ import (
 //     loop does not read it again.
 
 // ErrKVCASUnsupported is returned by KVCompareAndSwap when the KV cannot
-// compare and swap: the host is older than Host API 12 (core without
-// HostService.KVCompareAndSwap), or the KV does not implement KVCAS. There
-// is no fallback that would not be atomic.
-var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supported by this host (needs Host API 12)")
+// compare and swap: the core has no HostService.KVCompareAndSwap (it
+// answers UNIMPLEMENTED), or the KV does not implement KVCAS. There is no
+// fallback that would not be atomic.
+var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supported by this host")
 
 // KVCASRequest is the condition and the change of one compare-and-swap.
 type KVCASRequest struct {
@@ -72,8 +75,8 @@ type KVCAS interface {
 }
 
 // KVCompareAndSwap runs req on key of namespace atomically. A kv that does
-// not implement KVCAS, or the KV of a host older than Host API 12, fails
-// with ErrKVCASUnsupported.
+// not implement KVCAS, or the KV of a core without the call, fails with
+// ErrKVCASUnsupported.
 func KVCompareAndSwap(ctx context.Context, kv KV, namespace, key string, req KVCASRequest) (KVCASResult, error) {
 	if kv == nil {
 		return KVCASResult{}, ErrHostNotReady
@@ -86,9 +89,6 @@ func KVCompareAndSwap(ctx context.Context, kv KV, namespace, key string, req KVC
 }
 
 func (k hostKV) CompareAndSwap(ctx context.Context, ns, key string, req KVCASRequest) (KVCASResult, error) {
-	if k.apiVersion < protocol.KVCompareAndSwapHostAPIVersion {
-		return KVCASResult{}, ErrKVCASUnsupported
-	}
 	ttl := kvCASTTLSeconds(req.TTL)
 	if err := protocol.CheckKVCompareAndSwap(ns, key, req.ExpectFound, len(req.Expect), req.Delete, len(req.Value), ttl); err != nil {
 		return KVCASResult{}, err
@@ -101,6 +101,9 @@ func (k hostKV) CompareAndSwap(ctx context.Context, ns, key string, req KVCASReq
 		in.Value, in.TtlSeconds = req.Value, ttl
 	}
 	r, err := k.c.KVCompareAndSwap(ctx, in)
+	if status.Code(err) == codes.Unimplemented {
+		return KVCASResult{}, ErrKVCASUnsupported // a core without the call
+	}
 	if err != nil {
 		return KVCASResult{}, err
 	}
