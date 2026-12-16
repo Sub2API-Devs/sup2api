@@ -702,6 +702,16 @@ impl CodexHttpPool {
         // Internal bridge-only session-pool config headers; always popped before
         // sending upstream.
         let pool_cfg = SessionPoolConfig::take_from_headers(&mut header_map);
+        // Any other internal header stays here as well: no `x-sub2api-*`
+        // header goes upstream (the WebSocket path drops them the same way).
+        let internal: Vec<HeaderName> = header_map
+            .keys()
+            .filter(|n| n.as_str().starts_with("x-sub2api-"))
+            .cloned()
+            .collect();
+        for name in internal {
+            header_map.remove(&name);
+        }
 
         let is_codex_post =
             !spec.ephemeral && method == Method::POST && is_codex_responses_endpoint(&parsed_url);
@@ -1524,8 +1534,12 @@ mod tests {
             {"type":"function_call_output","call_id":"c1","output":"ok"}
         ]});
 
+        // An internal header the helper does not know stays here too.
         let r = node_a
-            .execute(&spec(&[]), Bytes::from(serde_json::to_vec(&turn1).unwrap()))
+            .execute(
+                &spec(&[("x-sub2api-codex-future", "1")]),
+                Bytes::from(serde_json::to_vec(&turn1).unwrap()),
+            )
             .await
             .unwrap();
         assert_eq!(r.status(), 200);
