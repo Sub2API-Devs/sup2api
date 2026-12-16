@@ -88,10 +88,12 @@ func (f *fakeTasks) task(id string) (pluginsdk.Task, bool) {
 }
 
 // stubVerifier answers the top model set for a claimed model, after one
-// probe.
+// probe; for a claim set insufficient its rounds have 2 valid answers and
+// no probability.
 type stubVerifier struct {
-	mu  sync.Mutex
-	top map[string]string
+	mu           sync.Mutex
+	top          map[string]string
+	insufficient map[string]bool
 }
 
 func (s *stubVerifier) ID() string                   { return "ikale" }
@@ -109,25 +111,20 @@ func (s *stubVerifier) Verify(ctx context.Context, claimed string, rounds int, p
 		return verifier.Verdict{}, err
 	}
 	s.mu.Lock()
-	top := s.top[claimed]
+	top, insufficient := s.top[claimed], s.insufficient[claimed]
 	s.mu.Unlock()
 	if top == "" {
 		top = claimed
 	}
-	f := 0.92
-	v, _ := verifier.Aggregate(claimed, repeat(rounds, []verifier.Ranked{{Model: top, Score: 2, Probability: &f}, {Model: "other", Score: 1, Probability: ptr(1 - f)}}))
+	round := verifier.Round{ValidSamples: 3, Ranking: []verifier.Ranked{{Model: top, Score: 2, Probability: ptr(0.92)}, {Model: "other", Score: 1, Probability: ptr(0.08)}}}
+	if insufficient {
+		round = verifier.Round{ValidSamples: 2, Ranking: []verifier.Ranked{{Model: top, Score: 2}, {Model: "other", Score: 1}}}
+	}
+	v, _ := verifier.Aggregate(claimed, slices.Repeat([]verifier.Round{round}, rounds))
 	return v, nil
 }
 
 func ptr(v float64) *float64 { return &v }
-
-func repeat(n int, r []verifier.Ranked) [][]verifier.Ranked {
-	out := make([][]verifier.Ranked, n)
-	for i := range out {
-		out[i] = r
-	}
-	return out
-}
 
 type env struct {
 	t     *testing.T
@@ -164,7 +161,7 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	dsn, schema := pluginsdktest.NewSchema(t, "plg_modelcheck_t")
 	pluginsdktest.ApplyMigrations(t, dsn, schema, filepath.Join("..", "..", "migrations"))
-	e := &env{t: t, tasks: &fakeTasks{tasks: map[string]pluginsdk.Task{}}, ver: &stubVerifier{top: map[string]string{}}}
+	e := &env{t: t, tasks: &fakeTasks{tasks: map[string]pluginsdk.Task{}}, ver: &stubVerifier{top: map[string]string{}, insufficient: map[string]bool{}}}
 	fh := pluginsdktest.NewFakeHost()
 	fh.SetDSN(dsn, schema)
 	fh.ListInspectableAccountsFunc = func(context.Context, *pluginv1.ListInspectableAccountsRequest) (*pluginv1.ListInspectableAccountsResponse, error) {
@@ -382,7 +379,7 @@ func TestRunVerifyAutoDisable(t *testing.T) {
 		t.Fatalf("results = %+v", r)
 	}
 
-	e.ver.set("gpt-6.1-sol", "gpt-6-astra")
+	e.ver.set("gpt-6.1-sol", "gpt-5.6-luna")
 	var run struct {
 		Queued int `json:"queued"`
 	}
@@ -401,7 +398,7 @@ func TestRunVerifyAutoDisable(t *testing.T) {
 		t.Fatalf("account 10 = %+v", r.Stats)
 	}
 	sol := r.Items[slices.IndexFunc(r.Items, func(it resultItem) bool { return it.Model == "gpt-6.1-sol" })]
-	if sol.State != model.StateMismatched || sol.TopModel != "gpt-6-astra" || sol.TopProbability != 0.92 || sol.ProbabilityStatus != verifier.ProbabilityCalibrated ||
+	if sol.State != model.StateMismatched || sol.TopModel != "gpt-5.6-luna" || sol.ValidSamples != 3 || sol.TopProbability != 0.92 || sol.ProbabilityStatus != verifier.ProbabilityCalibrated ||
 		sol.RoundsCompleted != 2 || len(sol.TopCandidates) != 2 || sol.CheckedAt == nil || sol.NativeProtocol != "openai.responses" ||
 		sol.Source != rules.SourceGroup || !slices.Equal(sol.SourceGroupIDs, []int64{1}) || sol.AccountName != "alpha" || sol.Verifier != "ikale" {
 		t.Fatalf("gpt-6.1-sol = %+v", sol)
@@ -416,7 +413,7 @@ func TestRunVerifyAutoDisable(t *testing.T) {
 		switch s.GetAction() {
 		case pluginv1.AccountAutomaticState_ACTION_DISABLE:
 			disabled = append(disabled, s.GetAccountId())
-			if s.GetReason() != "fingerprint mismatch on gpt-6.1-sol (top match: gpt-6-astra 92.0%)" {
+			if s.GetReason() != "fingerprint mismatch on gpt-6.1-sol (top match: gpt-5.6-luna 92.0%)" {
 				t.Errorf("reason = %q", s.GetReason())
 			}
 		case pluginv1.AccountAutomaticState_ACTION_CLEAR:
@@ -461,8 +458,9 @@ func TestRunVerifyAutoDisable(t *testing.T) {
 	}
 	e.do("GET", "/results", map[string]string{"state": "bogus"}, nil, http.StatusBadRequest, nil)
 
-	// The account answers as itself now: the disable is lifted.
-	e.ver.set("gpt-6.1-sol", "gpt-6.1-sol")
+	// The account answers as gpt-6-astra now, which the fingerprint cannot
+	// tell from gpt-6.1-sol: the disable is lifted.
+	e.ver.set("gpt-6.1-sol", "gpt-6-astra")
 	e.do("POST", "/run", nil, map[string]any{"state": "mismatched"}, http.StatusOK, &run)
 	if run.Queued != 1 || e.runQueued() != 1 {
 		t.Fatalf("queued = %d", run.Queued)

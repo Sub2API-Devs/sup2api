@@ -14,7 +14,7 @@ const zh = {
   sep: '、',
   // ModelCheckAccountTab: the core reads the detail tab label at plugin.modelcheck.tabs.<component>.
   tabs: { status: '检测结果', config: '检测配置', ModelCheckAccountTab: '模型检测' },
-  state: { matched: '指纹相符', mismatched: '指纹不符', pending: '待检测', running: '检测中', error: '失败' },
+  state: { matched: '指纹相符', mismatched: '指纹不符', insufficient: '样本不足', pending: '待检测', running: '检测中', error: '失败' },
   badge: {
     matched: '✓ 指纹 {m}/{t}',
     mismatched: '✗ 指纹 {m}/{t}',
@@ -30,7 +30,7 @@ const zh = {
     queued: '已加入检测队列：{n} 项'
   },
   source: { account: '单账号配置', group: '分组 {name}' },
-  stats: { total: '纳管总数', matched: '指纹相符', mismatched: '指纹不符', pending: '待检测' },
+  stats: { total: '纳管总数', matched: '指纹相符', mismatched: '指纹不符', insufficient: '样本不足', pending: '待检测' },
   filter: {
     all: '全部',
     group: '分组',
@@ -55,7 +55,7 @@ const zh = {
       checked: '最近检测'
     },
     top3: 'Top-3：{list}',
-    uncalibrated: '未校准',
+    noConfidence: '置信度不可用 · 基于 {n}/{total} 条有效样本',
     running: '检测进行中…',
     notRun: '尚未执行首次检测',
     never: '从未'
@@ -156,6 +156,7 @@ const zh = {
   card: {
     title: '指纹核对（{m}/{t} 相符）',
     mismatched: '{n} 个不符',
+    insufficient: '{n} 个样本不足',
     top: '最高: {model} ({p})',
     results: '查看检测结果'
   },
@@ -188,7 +189,14 @@ const en: typeof zh = {
   remove: 'Remove',
   sep: ', ',
   tabs: { status: 'Results', config: 'Configuration', ModelCheckAccountTab: 'Model verification' },
-  state: { matched: 'Fingerprint matched', mismatched: 'Fingerprint mismatched', pending: 'Pending', running: 'Checking', error: 'Failed' },
+  state: {
+    matched: 'Fingerprint matched',
+    mismatched: 'Fingerprint mismatched',
+    insufficient: 'Insufficient samples',
+    pending: 'Pending',
+    running: 'Checking',
+    error: 'Failed'
+  },
   badge: {
     matched: '✓ Fingerprint {m}/{t}',
     mismatched: '✗ Fingerprint {m}/{t}',
@@ -204,7 +212,7 @@ const en: typeof zh = {
     queued: 'Queued for checking: {n}'
   },
   source: { account: 'Account override', group: 'Group {name}' },
-  stats: { total: 'Covered', matched: 'Fingerprint matched', mismatched: 'Fingerprint mismatched', pending: 'Pending' },
+  stats: { total: 'Covered', matched: 'Fingerprint matched', mismatched: 'Fingerprint mismatched', insufficient: 'Insufficient samples', pending: 'Pending' },
   filter: {
     all: 'All',
     group: 'Group',
@@ -229,7 +237,7 @@ const en: typeof zh = {
       checked: 'Last checked'
     },
     top3: 'Top-3: {list}',
-    uncalibrated: 'uncalibrated',
+    noConfidence: 'Confidence unavailable · based on {n}/{total} valid samples',
     running: 'Checking…',
     notRun: 'Not checked yet',
     never: 'Never'
@@ -330,6 +338,7 @@ const en: typeof zh = {
   card: {
     title: 'Fingerprint check ({m}/{t} matched)',
     mismatched: '{n} mismatched',
+    insufficient: '{n} with insufficient samples',
     top: 'Top: {model} ({p})',
     results: 'View results'
   },

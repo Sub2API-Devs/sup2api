@@ -34,8 +34,11 @@ func (Config) TableName() string { return Prefix + "configs" }
 const (
 	StateMatched    = "matched"
 	StateMismatched = "mismatched"
-	StateRunning    = "running"
-	StateError      = "error"
+	// StateInsufficient: no round had enough valid answers for a
+	// calibrated probability; nothing is judged (no disable, no clear).
+	StateInsufficient = "insufficient"
+	StateRunning      = "running"
+	StateError        = "error"
 )
 
 // Result is the latest verification of an (account, model).
@@ -50,9 +53,11 @@ type Result struct {
 	ProbabilityStatus string          `gorm:"not null;default:''"`
 	TopCandidates     json.RawMessage `gorm:"type:jsonb;not null;default:'[]'::jsonb"`
 	RoundsCompleted   int             `gorm:"type:integer;not null;default:0"`
-	Message           string          `gorm:"not null;default:''"`
-	CheckedAt         *time.Time
-	UpdatedAt         time.Time `gorm:"not null;default:now();autoUpdateTime:false"`
+	// ValidSamples is the most valid answers of one round (of 3).
+	ValidSamples int    `gorm:"type:integer;not null;default:0"`
+	Message      string `gorm:"not null;default:''"`
+	CheckedAt    *time.Time
+	UpdatedAt    time.Time `gorm:"not null;default:now();autoUpdateTime:false"`
 }
 
 func (Result) TableName() string { return Prefix + "results" }
