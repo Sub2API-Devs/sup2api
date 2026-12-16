@@ -101,9 +101,11 @@ type Retry struct {
 }
 
 // DefaultRetry: a challenge is sent up to 3 times, the re-sends after about
-// 2 s and 5 s. A probe takes 30-50 s (up to 2 min), so three rounds take
-// 2-3 minutes; re-sends start within 4 minutes of the start, which keeps one
-// verification well inside the batch run's soft stop (softStop).
+// 2 s and 5 s. A probe waits for the complete answer, so it takes as long
+// as the account needs to finish it; the plugin bounds each probe (180 s,
+// a re-send also by what is left of the budget). Re-sends start within 4
+// minutes of the start, which keeps one verification well inside the batch
+// run's soft stop (softStop).
 var DefaultRetry = Retry{Attempts: 3, Base: 2 * time.Second, Factor: 2.5, Jitter: 0.2, Budget: 4 * time.Minute}
 
 // Start begins the retry budget of one verification.
@@ -116,6 +118,11 @@ type Retrier struct {
 	Retry
 	clock    Clock
 	deadline time.Time
+}
+
+// Left is what is left of the budget, 0 once it is spent.
+func (r *Retrier) Left() time.Duration {
+	return max(r.deadline.Sub(r.clock.Now()), 0)
 }
 
 // Wait waits before re-send n (1 for the first re-send of a challenge) and

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
@@ -70,6 +71,20 @@ type Answer struct {
 // (Retryable). The Answer may carry the finish reason and tokens of a
 // failed probe too.
 type ProbeFunc func(ctx context.Context, prompt string) (Answer, error)
+
+type probeLimitKey struct{}
+
+// WithProbeLimit bounds the probes sent with ctx to d (a re-send, by what
+// is left of the retry budget); the ProbeFunc reads it (ProbeLimit).
+func WithProbeLimit(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, probeLimitKey{}, d)
+}
+
+// ProbeLimit is the bound WithProbeLimit put on ctx, false without one.
+func ProbeLimit(ctx context.Context) (time.Duration, bool) {
+	d, ok := ctx.Value(probeLimitKey{}).(time.Duration)
+	return d, ok
+}
 
 // Candidate is one model of a verdict's ranking.
 type Candidate struct {

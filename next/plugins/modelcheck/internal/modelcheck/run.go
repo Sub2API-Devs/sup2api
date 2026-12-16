@@ -15,7 +15,6 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/model"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/rules"
@@ -367,7 +366,7 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 	var mu sync.Mutex // the probes of a round run at once
 	var protocol string
 	probe := func(ctx context.Context, prompt string) (verifier.Answer, error) {
-		resp, err := pluginsdk.ProbeAccountModel(ctx, p.host, probeRequest(accountID, mt.Model, prompt))
+		resp, err := pluginsdk.ProbeAccountModel(ctx, p.host, probeRequest(accountID, mt.Model, prompt, probeTimeout(ctx, time.Now())))
 		if err != nil {
 			return verifier.Answer{}, fmt.Errorf("probe: %s", status.Convert(err).Message())
 		}
@@ -411,13 +410,34 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 		ReferenceBuiltAt: r.ReferenceBuiltAt, Summary: summary, Rounds: rounds, CheckedAt: now}}
 }
 
-// probeTimeoutSeconds is how long one probe may take: the core's default,
-// asked for explicitly so the plugin's budget does not follow the core's.
-const probeTimeoutSeconds = protocol.ProbeDefaultTimeout
+const (
+	// probeTimeoutMax is how long one probe may take at most.
+	probeTimeoutMax = 180 * time.Second
+	// probeStoreMargin is the time a probe leaves before the run's
+	// deadline, to store the verdict.
+	probeStoreMargin = 30 * time.Second
+)
 
-// probeRequest is the probe of one challenge.
-func probeRequest(accountID int64, model, prompt string) *pluginv1.ProbeAccountModelRequest {
-	return &pluginv1.ProbeAccountModelRequest{AccountId: accountID, Model: model, Prompt: prompt, TimeoutSeconds: probeTimeoutSeconds}
+// probeTimeout is the time limit of a probe sent with ctx at now:
+// probeTimeoutMax, no more than a re-send's share of the retry budget
+// (verifier.ProbeLimit) and no later than probeStoreMargin before the run's
+// deadline.
+func probeTimeout(ctx context.Context, now time.Time) time.Duration {
+	d := probeTimeoutMax
+	if left, ok := verifier.ProbeLimit(ctx); ok {
+		d = min(d, left)
+	}
+	if end, ok := ctx.Deadline(); ok {
+		d = min(d, end.Add(-probeStoreMargin).Sub(now))
+	}
+	return d
+}
+
+// probeRequest is the probe of one challenge within timeout, in whole
+// seconds, at least one (0 would take the core's default).
+func probeRequest(accountID int64, model, prompt string, timeout time.Duration) *pluginv1.ProbeAccountModelRequest {
+	secs := max(int64((timeout+time.Second-1)/time.Second), 1)
+	return &pluginv1.ProbeAccountModelRequest{AccountId: accountID, Model: model, Prompt: prompt, TimeoutSeconds: secs}
 }
 
 // answerOf is the answer of a probe, kept in the history: its text, how it

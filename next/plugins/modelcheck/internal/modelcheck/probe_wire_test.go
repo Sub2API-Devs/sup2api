@@ -1,21 +1,49 @@
 package modelcheck
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier"
 )
 
-// Each probe asks for the core's default time limit explicitly, and the
-// answer's end and usage go into the history with its text.
+// A probe asks for its time limit in whole seconds, and the answer's end and
+// usage go into the history with its text.
 func TestProbeWire(t *testing.T) {
-	in := probeRequest(7, "gpt-5", "count")
-	if in.GetAccountId() != 7 || in.GetModel() != "gpt-5" || in.GetPrompt() != "count" || in.GetTimeoutSeconds() != 300 {
+	in := probeRequest(7, "gpt-5", "count", 2500*time.Millisecond)
+	if in.GetAccountId() != 7 || in.GetModel() != "gpt-5" || in.GetPrompt() != "count" || in.GetTimeoutSeconds() != 3 {
 		t.Fatalf("probe request: %v", in)
+	}
+	if n := probeRequest(7, "m", "p", -time.Minute).GetTimeoutSeconds(); n != 1 {
+		t.Fatalf("a spent limit asks for %d s, want 1 (0 would be the core's default)", n)
 	}
 	a := answerOf(&pluginv1.ProbeAccountModelResponse{Text: "1 2", FinishReason: "length", InputTokens: 12, OutputTokens: 34,
 		ErrorCode: "incomplete_answer"})
 	if a.Text != "1 2" || a.FinishReason != "length" || a.InputTokens != 12 || a.OutputTokens != 34 {
 		t.Fatalf("answer: %+v", a)
+	}
+}
+
+// A probe takes at most 180 s, a re-send no more than the retry budget left,
+// and none runs into the last 30 s before the run's deadline.
+func TestProbeTimeout(t *testing.T) {
+	now := time.Now()
+	bg := context.Background()
+	if d := probeTimeout(bg, now); d != 180*time.Second {
+		t.Fatalf("no bound: %s", d)
+	}
+	if d := probeTimeout(verifier.WithProbeLimit(bg, 70*time.Second), now); d != 70*time.Second {
+		t.Fatalf("a re-send's budget: %s", d)
+	}
+	ctx, cancel := context.WithDeadline(bg, now.Add(2*time.Minute))
+	defer cancel()
+	if d := probeTimeout(ctx, now); d != 90*time.Second {
+		t.Fatalf("the run's deadline: %s", d)
+	}
+	if d := probeTimeout(verifier.WithProbeLimit(ctx, 40*time.Second), now); d != 40*time.Second {
+		t.Fatalf("both: %s", d)
 	}
 }
