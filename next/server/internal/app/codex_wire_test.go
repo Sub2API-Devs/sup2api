@@ -1286,7 +1286,7 @@ func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, bui
 	done := make(chan error, 1)
 	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.3.16", slog.New(slog.NewTextHandler(coreLog, nil)))
+		done <- Run(ctx, cfg, "0.3.17", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()
