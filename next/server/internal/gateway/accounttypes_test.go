@@ -221,6 +221,7 @@ type fakeConv struct {
 	respErr  error
 	losses   []convert.Loss // reported by every bound converter
 	prepares int
+	sessions []string // Options.SessionKey of every Prepare
 	// failWith ends a stream with an error event and a *StreamError of it,
 	// and a JSON reply with a *RetryableError of it.
 	failWith *convert.UpstreamError
@@ -232,8 +233,9 @@ func (f *fakeConv) Grade() convert.Grade { return convert.GradeFair }
 
 func (f *fakeConv) Losses() []convert.Loss { return f.losses }
 
-func (f *fakeConv) Prepare(b []byte, _ convert.Options) (convert.Converter, []byte, error) {
+func (f *fakeConv) Prepare(b []byte, opt convert.Options) (convert.Converter, []byte, error) {
 	f.prepares++
+	f.sessions = append(f.sessions, opt.SessionKey)
 	if f.reqErr != nil {
 		return nil, nil, f.reqErr
 	}

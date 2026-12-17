@@ -632,6 +632,7 @@ func (p *anthropicParser) member(k string, v any) (err error) {
 		err = p.messages(v)
 	case "system":
 		c.System, err = p.content(v, k)
+		c.System = slices.DeleteFunc(c.System, isBillingHeader)
 	case "max_tokens":
 		err = c.maxTokensParam(k, v)
 	case "stream":
@@ -659,6 +660,19 @@ func (p *anthropicParser) member(k string, v any) (err error) {
 		p.l.add(LossOther, k)
 	}
 	return err
+}
+
+// billingHeaderPrefix starts the system text block Claude Code adds for
+// Anthropic's billing. Its cch changes with every request, so another
+// upstream would see a different prompt prefix each turn (its cache and
+// session anchors miss). It is Anthropic's own, so a converted request
+// leaves it out.
+const billingHeaderPrefix = "x-anthropic-billing-header: "
+
+// isBillingHeader reports Claude Code's billing header block, which no
+// conversion carries.
+func isBillingHeader(p Part) bool {
+	return p.Kind == PartText && strings.HasPrefix(p.Text, billingHeaderPrefix)
 }
 
 func (p *anthropicParser) metadata(v any) error {
