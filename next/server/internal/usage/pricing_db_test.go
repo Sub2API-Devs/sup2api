@@ -242,7 +242,7 @@ func TestRetryNeedsHistoryOfCustomPrice(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, n)
 	require.Equal(t, "billed 0.42480000 0.70800000 1.2000", f.moneyColumns("lost-scale"))
-	require.Equal(t, "failed 0.00000000 null 2.0000", f.moneyColumns("lost-custom"))
+	require.Equal(t, "failed 0.20800000 0.70800000 2.0000", f.moneyColumns("lost-custom"), "a failed row keeps its cost")
 	require.Equal(t, "price expression not found", f.billingDetail("lost-custom").Get("error").String())
 	require.True(t, before.Sub(f.balance()).Equal(dec("0.4248")), "charged %s", before.Sub(f.balance()))
 
@@ -272,7 +272,7 @@ func TestRetryNeedsHistoryOfCustomPriceWithItems(t *testing.T) {
 	n, err := f.svc.RetryPending(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
-	require.Equal(t, "failed 0.00000000 null 2.0000", f.moneyColumns("lost-custom-items"))
+	require.Equal(t, "failed 1.20800000 1.70800000 2.0000", f.moneyColumns("lost-custom-items"), "a failed row keeps its cost")
 	require.Equal(t, "price expression not found", f.billingDetail("lost-custom-items").Get("error").String())
 	require.True(t, before.Equal(f.balance()), "charged %s", before.Sub(f.balance()))
 

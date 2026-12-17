@@ -38,6 +38,7 @@ var tickerAllowed = map[string]struct {
 	"plugin/install/uninstall.go":   {1, "wait inside one uninstall request (#22)"},
 	"cluster/registry.go":           {1, "node heartbeat (#23)"},
 	"cluster/slots.go":              {2, "concurrency slot reclaim and renewal (#24)"},
+	"billing/breaker.go":            {2, "billing breaker: adopting other nodes' openings every second and the opener's database probe, request-path state like the slots (CONTRACTS §170)"},
 	"plugin/rollout/controller.go":  {1, "plugin process reconciliation (#35)"},
 	"plugin/rollout/coordinator.go": {2, "plugin rollout coordination and its lease (#36)"},
 	"plugin/grpcruntime/instance.go": {2,
