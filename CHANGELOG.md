@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心：协议转换带上粘性会话的缓存 key，剔除 Claude Code 计费头（开发中，讨论串 #76；无迁移，可滚动，插件协议 4、Host API 11 不变）
+
+- **转换后的请求带 `prompt_cache_key`**（CONTRACTS §169）：请求经协议转换（如 /v1/messages 转 OpenAI Responses 给 codex 账号）时，粘性规则取到的会话值原文写进 IR 的缓存 key，Responses、Chat 上游收到 `prompt_cache_key`（超过 64 个字符时为它的 SHA-256）。客户端自己带了 `prompt_cache_key` 时不覆盖；没有规则取到值或粘性会话关闭时不写；Anthropic、Gemini 上游不写。同协议直通的请求不变。/v1/messages 只有带 `metadata.user_id` 时才有这个 key。
+- **回归修复**：经转换的 Anthropic 请求重新去掉 Claude Code 的 `x-anthropic-billing-header: ` 系统块（旧 `protocol-codec` 会去掉，IR 转换漏了）。块里的 `cch` 每次请求都变，以前 codex 插件的会话锚点每轮都变、每轮换会话槽。
+- 上线后，已有会话第一次带上 key 或去掉计费头时，codex 插件派生的会话变一次，那一轮缓存可能不命中。
+
 ### codex 0.7.8（开发中，讨论串 #71）：终止错误分类、共享状态拆键与 Cookie CAS、指纹对齐官方 `rust-v0.178.0`（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
 
 - **终止错误分类**（PLUGIN-CODEX §46）：429 由插件自动禁用到重置时刻，403 只分类。429 `usage_limit_reached`、`spend_limit_reached` 和响应头显示用量窗口用满的 429 换号，并把账号自动禁用到重置时刻：取错误体 `resets_at`（没有时 `resets_in_seconds`）与响应头满窗口重置中较晚的一个；都没有时用量默认 1 小时、花费上限默认 24 小时，禁用最长 365 天（不能禁用时冷却到同一时刻，最长 7 天）。以前错误体只有 `usage_limit_reached`、响应头没显示窗口满的 429 原样返回客户端，现在也换号并禁用；禁用也不再截到 7 天。403 只分类，不冷却、不禁用，账号如何处理交给核心的自动禁用规则和故障策略：已知 code 按原因换号（`daybreak_red_strong_session_required` 的原因写“需要重新登录（passkey/SSO 强会话）”，工作区无权限、出口地区不支持等写明原因）或原样返回客户端（请求本身被拒），未知 code 换号，CDN/WAF 页面不变；以前“其他 403 一律禁用”删除。上游错误码照旧作为 `client_error_code` 返回。
