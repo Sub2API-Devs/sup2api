@@ -37,8 +37,8 @@ const (
 
 // policy classifies the failures of the plugin's accounts. The first
 // matching rule wins; an unmatched 4xx is the client's request and is
-// returned as is. For a 429 showing a used-up usage window ClassifyError
-// puts usageLimitRule first.
+// returned as is. For a known 403 code, a usage limit or spend cap 429 or a
+// 429 showing a used-up usage window ClassifyError puts its own rule first.
 var policy = classify.Policy{
 	Parse:     parseError,
 	ErrorType: errorType,
@@ -52,10 +52,13 @@ var policy = classify.Policy{
 		classify.EdgeBlock(),
 		// A refused access token: usually expired; the core renews it.
 		{When: classify.Status(http.StatusUnauthorized), Effect: classify.Cooldown, Cooldown: authCooldown, Reason: "upstream rejected the access token (%d)" + reauthorizeHint},
-		// Other 403s with a vendor error body: the account may not use this.
-		{When: classify.Status(http.StatusForbidden), Effect: classify.Disable, Reason: "upstream refused the account (%d)"},
+		// A 403 of another code (known codes: forbiddenRules): another
+		// account, no account effect; the core's own rules decide what it
+		// does to the account (docs/PLUGIN-CODEX.md §46).
+		{When: classify.Status(http.StatusForbidden), Reason: "upstream refused the account (%d), unknown reason / 上游拒绝了账号，原因未知"},
 		// Any other 429 goes back to the client as is: no cooldown, no
-		// disable (only a used-up usage window takes an account out).
+		// disable (only a used-up usage window, a usage limit or a spend cap
+		// takes an account out).
 		{When: classify.Status(http.StatusTooManyRequests), Return: true, Reason: "upstream 429 without a used-up usage window"},
 		classify.ServerErrors(serverErrorCooldown),
 	},
@@ -134,23 +137,19 @@ func sharedStateFailure() *pluginv1.ClassifyErrorResponse {
 	}
 }
 
-// usageLimitRule takes an account out until the latest reset of its used-up
-// usage windows; the request moves to another account.
-func usageLimitRule(until time.Time) classify.Rule {
-	return classify.Rule{When: classify.Status(http.StatusTooManyRequests), Effect: classify.Cooldown, Reason: usageLimitReason,
-		Until: func(*classify.Input) (time.Time, string, bool) { return until, "x-codex window reset", true }}
-}
-
 // ClassifyError implements pluginsdk.Platform. The upstream error code is
 // passed on to the client (client_error_code) when it is a plain code.
 //
-// A 429 whose headers show a used-up usage window disables the account until
-// the latest reset of those windows: automatic_state DISABLE, which the core
-// applies with or without a published failure policy (CONTRACTS §69) and
-// undoes by itself at that time, and a cooldown to the same time where the
-// account may not be disabled. The windows themselves reach the console
-// through the core's sampling of the declared headers (CONTRACTS §44.3), not
-// through this answer.
+// A usage limit or spend cap 429 and a 429 whose headers show a used-up
+// usage window move the request to another account and disable this one
+// until the reset they name (terminalLimit, classifyLimit): automatic_state
+// DISABLE, which the core applies with or without a published failure
+// policy (CONTRACTS §69) and undoes by itself at that time, and a cooldown
+// where the account may not be disabled. A 403 of a known code is only
+// classified (forbiddenRules, classify_terminal.go): no cooldown, no
+// disable. The windows themselves reach the console through the core's
+// sampling of the declared headers (CONTRACTS §44.3), not through this
+// answer.
 func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
 	if in.GetStatus() == 0 && strings.Contains(in.GetTransportError(), bridgeLocalCapacity) {
 		return localCapacity(in), nil
@@ -159,17 +158,23 @@ func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequ
 		return sharedStateFailure(), nil
 	}
 	now := p.now()
-	until, full := p.usedUpUntil(in, now)
-	if !full {
-		return withClientCode(markWSSession(policy.Classify(now, in), in), in), nil
+	e := parseError(in.GetBodyPrefix())
+	if rule, code, ok := forbiddenRule(in, e); ok {
+		resp := withClientCode(policy.With(rule).Classify(now, in), in)
+		if clientCode.MatchString(code) {
+			resp.ClientErrorCode = code // also when only x-error-json names it
+		}
+		return resp, nil
 	}
-	resp := policy.With(usageLimitRule(until)).Classify(now, in)
-	resp.AutomaticState = &pluginv1.AccountAutomaticState{
-		Action:  pluginv1.AccountAutomaticState_ACTION_DISABLE,
-		Reason:  resp.GetReason(),
-		Release: &pluginv1.AccountAutomaticState_UntilUnix{UntilUnix: resp.GetCooldownUntilUnix()},
+	l, ok := p.terminalLimit(in, e, now)
+	if !ok {
+		until, full := p.usedUpUntil(in, now)
+		if !full {
+			return withClientCode(markWSSession(policy.Classify(now, in), in), in), nil
+		}
+		l = limit{reason: usageLimitReason, until: until, src: "x-codex window reset"}
 	}
-	return withClientCode(resp, in), nil
+	return withClientCode(classifyLimit(in, l, now), in), nil
 }
 
 // withClientCode passes the upstream error code on to the client as
@@ -204,7 +209,8 @@ const statusOverloaded = 529
 var clientCode = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 
 // parseError reads an OpenAI-style error body ({"error":{"message","type",
-// "code"}}), a plain {"error":"..."} or a {"detail":"..."} answer.
+// "code"}}), a plain {"error":"..."}, a {"detail":"..."} or a
+// {"detail":{"message","code"}} answer.
 func parseError(body []byte) classify.Error {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return classify.Error{}
@@ -216,8 +222,11 @@ func parseError(body []byte) classify.Error {
 	case e.Type == gjson.String:
 		return classify.Error{Message: e.String()}
 	}
-	if d := gjson.GetBytes(body, "detail"); d.Type == gjson.String {
+	switch d := gjson.GetBytes(body, "detail"); {
+	case d.Type == gjson.String:
 		return classify.Error{Message: d.String()}
+	case d.IsObject():
+		return classify.Error{Message: d.Get("message").String(), Code: d.Get("code").String()}
 	}
 	return classify.Error{Message: gjson.GetBytes(body, "message").String(), Code: gjson.GetBytes(body, "code").String()}
 }
