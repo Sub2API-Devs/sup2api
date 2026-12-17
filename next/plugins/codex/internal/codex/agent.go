@@ -14,8 +14,9 @@ import (
 // sends to OpenAI: the upstream, the account test, the token refresh, the
 // usage resets and the authorizations. Each is the account's own value
 // (credentials user_agent / originator), else the plugin settings' value, else
-// the built-in official Codex CLI identity (UserAgent, Originator). Untrusted
-// client request headers are never echoed.
+// the built-in official Codex CLI identity (UserAgent, Originator); a
+// User-Agent of the official shape is sent with OfficialVersion
+// (withOfficialVersion). Untrusted client request headers are never echoed.
 
 // agentFields are the credential fields of the account's own values.
 var agentFields = []string{"user_agent", "originator"}
@@ -38,7 +39,7 @@ func (a agent) setHeaders(h map[string]string) map[string]string {
 // an authorization, the form's values).
 func (p *Plugin) agent(c credentials) agent {
 	s := p.settings.Load()
-	ua := cmp.Or(explicitUserAgent(c.UserAgent), explicitUserAgent(s.UserAgent), UserAgent)
+	ua := withOfficialVersion(cmp.Or(explicitUserAgent(c.UserAgent), explicitUserAgent(s.UserAgent), UserAgent))
 	return agent{
 		UserAgent:  ua,
 		Originator: cmp.Or(explicitOriginator(c.Originator, ua), explicitOriginator(s.Originator, ua), Originator),
@@ -161,11 +162,18 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 
 // ValidateSettings implements pluginsdk.SettingsValidator: the console's
 // settings are refused before they are stored when Configure would refuse
-// them, and stored trimmed when trimming changed a value.
+// them or their user_agent does not name Linux (savedAgentError), and
+// stored trimmed when trimming changed a value.
 func (p *Plugin) ValidateSettings(_ context.Context, cfg pluginsdk.Config) (json.RawMessage, error) {
 	m, trimmed, err := checkSettings(cfg)
-	if err != nil || !trimmed {
+	if err != nil {
 		return nil, err
+	}
+	if k, code, msg := m.savedAgentError(); k != "" {
+		return nil, pluginsdk.FieldErrors{}.Add(k, code, msg).Err()
+	}
+	if !trimmed {
+		return nil, nil
 	}
 	return json.Marshal(m)
 }

@@ -63,13 +63,15 @@
   - `POST /auth/codex/start` `{proxy_ticket}` → `{session_id, authorize_url}`；PKCE verifier、state 存 KV（30 分钟）。2026-11-17 起取代 `/auth/siwc/start`，见第 14 节。
   - 开始、轮询、换令牌路由都要 `proxy_ticket`（账号表单**当前**的代理选择，界面每次调用现取一张，第 19 节）：缺了 400 `invalid_argument`（field `proxy_ticket`）；核心拒绝发送（票据或代理不再可用）时开始、换令牌回 400 `proxy_refused`，轮询回 `pending` 并在 `message` 里带拒绝原因。请求没有到 OpenAI，设备码、授权码都没用掉，所以会话保留：代理改好后，下一次轮询或换令牌带着新票据就能继续。例外是设备码登录批准之后的换令牌：用户批准后插件先删会话（授权码只能用一次）再换令牌，这一步被核心拒绝时轮询回 `error`，`message` 要求检查账号表单里的代理后重新开始（会话已删，再轮询只会得到 `expired`）。
   - `POST /auth/codex/exchange` `{session_id, callback_url, proxy_ticket}` → `{credentials}` 或错误。
-  - 四个路由的请求体另带可选的 `user_agent`、`originator`：账号表单此刻填的客户端标识（第 20.2 节），界面每次调用都带上，插件只用于这次调用的请求、不存进会话。校验与 `ValidateCredentials` 对这两个字段的相同（`credMap.agentError`：必须是字符串，去掉首尾空白后不能含控制字符），不合格时 400 `invalid_argument`（field `user_agent` / `originator`，code `pattern`），什么也不发。
+  - 四个路由的请求体另带可选的 `user_agent`、`originator`：账号表单此刻填的客户端标识（第 20.2 节），界面每次调用都带上，插件只用于这次调用的请求、不存进会话。校验与 `ValidateCredentials` 对这两个字段的相同（`credMap.savedAgentError`：必须是字符串，去掉首尾空白后不能含控制字符；0.7.9 起非空的 `user_agent` 括号里的系统必须是 Linux，第 47.1 节），不合格时 400 `invalid_argument`（field `user_agent` / `originator`，code `pattern`；系统不是 Linux 为 `linux_only`），什么也不发。
+  - `GET /agent/default`（0.7.9 起，权限 `codex:manage`）→ `{user_agent}`：没有自己 User-Agent 的账号此刻实际发送的值（插件设置的，否则本机内置的，已按第 47.3 节换成当前官方版本）。只给 User-Agent 冻结用（第 47.4 节）。
   - 两种会话都绑定发起它的登录用户（`pluginsdk.SaveCallerSession`，2026-11-12）：其他用户拿到 `session_id` 也无法继续，得到的回答与会话不存在时相同（轮询 `expired`，exchange 404 `session_expired`）；没有登录用户时 start 回 401。
 - 凭证对象：
   - 共有：`access_token`、`refresh_token`、`id_token`、`expires_at`（Unix 秒）、`email`、`plan_type`（从令牌读出，两种类型都可能有）；除 `access_token` 外缺值时省略。
   - `chatgpt_account_id`（两种类型都有）。
   - `installation_id`（UUID v4，0.3.0 起持久化，0.3.1 起新建表单立即预生成）：新建账号打开 `CodexAuthForm` 时前端立即预生成随机 UUID v4 填入表单（支持手动修改或点击“重新生成”），授权成功（`/auth/device/poll`、`/auth/codex/exchange`）或保存凭证（`ValidateCredentials`）时原样保留合法 UUID v4（仅在 API 直接调用未传时才随机生成）并随凭证存入 `sup2api`（`accounts.credentials_enc`），重新授权与刷新令牌时保留原值。
-  - `user_agent`、`originator`：账号自己的客户端标识（第 20、26 节），表单里填（授权时每次调用带上表单此刻的值，非空时一并写入授权返回的凭证对象）；空或没有时用插件设置的值，再缺省用官方默认标识。
+  - `user_agent`、`originator`：账号自己的客户端标识（第 20、26 节），表单里填（授权时每次调用带上表单此刻的值，非空时一并写入授权返回的凭证对象）；空或没有时用插件设置的值，再缺省用官方默认标识。0.7.9 起保存的 `user_agent` 括号里的系统必须是 Linux，官方形状的版本号发送时换成当前官方版本（第 47 节）。
+  - `frozen_user_agent`：User-Agent 冻结写入的值（只由 `cmd/codex-freeze-agent` 写，用于回退，第 47.4 节）；插件运行时不读它。
   - ~~`chatgpt_siwc`：`client_id`、`ext_agent_host_id`、`scopes`~~（已删除）。
 - 网络权限（与 manifest 一致）：0.2.0 起没有 `net`（平台插件不得申请普通 `net`；0.3.0 起声明极高风险宿主权限 `exec` 与无 `scope` 的 `net.direct`，由随包 `sub2api-codex-cli` 直接建立外部连接并自动应用核心下发的账号代理，见第 26 节）。`auth.openai.com`、`chatgpt.com` 列在 `externalServices`：授权请求是带代理票据的取回（第 19 节），上游请求、令牌刷新与重置次数请求都经账号代理发出。（0.2.0 之前 `net` 只有 `auth.openai.com`，授权请求由插件直连。）不访问 `api.openai.com`，没有模型列表（控制台用 manifest 默认模型），也没有用量查询（窗口由核心从响应头采样，第 13 节）。
 - 其他宿主权限：`platform.register`、`kv`（授权会话）、`lock`（设备码轮询的会话锁，见上）、`routes.admin`、`ui.native`；0.1.3 起另有 `accounts.auto_state`（`types: own`），见第 10 节。
@@ -912,3 +914,44 @@
 - 重新授权：核心换凭证（`PATCH /accounts/:id`，`server/internal/account/handlers.go` 的 `update`）不改账号状态、不清冷却（CONTRACTS §42 已改成与代码一致）。被禁用、冷却的号，重新授权后要管理员“重置状态”或启用。
 - `parseError` 另读 `{"detail":{"code","message"}}` 形式的错误（官方先看 `/detail/code`）。
 - 测试：`classify_test.go`（429 都有禁用：解禁时刻 = 冷却时刻（≤7 天）或更晚（≤365 天），reason 写禁用的解除时刻；`resets_at` 只在体里、只在头里、体头都有取较晚、过期、超过 366 天、`resets_in_seconds`、缺失用默认、超过 7 天、截到 365 天；`spend_limit_reached` 的 reason 不会被 `liftUsageLimit` 解除；每个 403 都没有禁用也没有冷却：各已知 code、`x-error-json`、`detail.code`、未知 code、`cf-mitigated`，strong session 的各种写法；普通 429 不变）、`quota_test.go`（`liftUsageLimit` 解除的正是 `ClassifyError` 设的禁用和冷却）。
+
+## 47. 0.7.9：只用 Linux User-Agent，冻结已有账号的客户端标识（2026-12-17，讨论串 #75，用户决定见讨论串 #74 报告第 7 节；`hostCompat` 仍为 `>=0.3.14 <0.4.0`；无迁移，可单独热升级或滚动；冻结是管理员手动执行的一次性操作，升级时不执行）
+
+用户决定：TLS 指纹保持固定（随包 `sub2api-codex-cli` 的静态 OpenSSL + rustls，与官方 Linux 版相同），不按账号变化；账号之间的差异只靠账号凭证里已有的 `user_agent`、`installation_id`。由此：User-Agent 只能是 Linux 的；已有账号的标识固定下来，不再随镜像（宿主系统、终端）变化。
+
+### 47.1 只允许 Linux User-Agent
+
+- 规则（Go `client_shape.go` 的 `isLinuxUserAgent`，前端 `uaPresets.ts` 的同名函数，两边一致，`TestLinuxDistroPrefixesMatchTheConsole` 核对发行版列表）：取 User-Agent 第一个 `/` 之后第一对括号里分号前的部分（没有 `/` 时从头找），转小写；以 `mac os`、`macos`、`darwin`、`windows` 开头的拒绝；含 `linux` 或以已知发行版名（`linuxDistroPrefixes`：ubuntu、debian、arch、fedora、alpine、rocky 等）开头的通过；**解析不出系统（没有括号，如 `my-agent/2.0`）或系统不认识（如 FreeBSD）的也拒绝**。空值表示用默认，允许。与运行时推断沙箱（`explicitSandboxForUserAgent` 的 `landlock`）是同一个解析。
+- 拦在保存处：账号凭证（`ValidateCredentials`）、插件设置（`ValidateSettings`），以及授权路由带来的表单值（`readCall`，授权请求本身就用这个值）。错误字段 `user_agent`、code `linux_only`，中英双语说明原因：插件的 TLS 指纹固定为官方 Linux 版，macOS/Windows（或无法识别的）系统会与之矛盾。前端在账号表单与插件设置里用同一规则（`settings.ts` 的 `linuxUserAgentRule`，文案 `agent.notLinux`）提前提示。
+- 运行时不变：`Configure` 和请求路径不检查，已存的非 Linux 值照旧发送（线上目前没有），只是再保存时要改掉。
+- 预设：`uaPresets.ts` 删除 macOS、Windows 两组，只剩 Ubuntu、Debian、Arch Linux、Fedora；“随机组合”只从这些里选。已存的 macOS/Windows 预设值在选择器里显示为“自定义”。
+
+### 47.2 冻结的是什么
+
+- 未自定义 User-Agent 的账号用插件设置的值，设置也空时用内置默认（`defaultUserAgent`：读宿主 `/etc/os-release`、架构和终端环境，如 `codex-tui/0.178.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.178.0)`）。换镜像（基础系统升级）或改插件设置，这些账号对上游呈现的系统、终端就一起变了。冻结把**此刻实际发送的值**写进账号凭证的 `user_agent`，以后不再跟随。
+- `installation_id`：0.3.0 之前授权、从未刷新过的账号可能没有；运行时它用 `installationID(账号 id)`，刷新时也写回同一个值（`refresh.go` 的 `legacyInstallationID`）。冻结同样写回这个值，上游看到的不变。注意不能靠控制台“保存”补：`ValidateCredentials` 对没有 `installation_id` 的凭证会生成随机新值，那会改变上游所见。
+
+### 47.3 版本号仍随插件升级
+
+- 运行时（`agent.go` 的 `Plugin.agent`，`withOfficialVersion`）：凭证或设置里的 User-Agent 若是官方形状（`{originator}/{version} ({os}; {arch}) {terminal}`，可带 ` ({client}; {version})` 后缀）且 originator 是 `codex-tui` 或 `codex_cli_rs`，前后两处版本号发送时都换成 `OfficialVersion`；其他 User-Agent 原样发送。存的值不改。
+- 规则对所有这种形状的值生效，不只对冻结写入的：插件发出的 `version` 请求头、请求体结构和 TLS 指纹永远是 `OfficialVersion` 的，User-Agent 写着旧版本反而与它们矛盾（与 47.1 同理）；控制台预设写入的值同样会随插件升级过时。代价：管理员手工填的带版本号的官方形状 User-Agent 不能再钉住旧版本（例如填 `codex-tui/0.174.0 …` 实际发 `codex-tui/0.178.0 …`）；确实要原样发送就换一个 originator（不是官方形状，不替换）。不用冻结标记区分，规则更简单，结果也一致。
+
+### 47.4 执行与回退（`next/plugins/codex/cmd/codex-freeze-agent`）
+
+凭证在核心里加密存放（`accounts.credentials_enc`，核心主密钥 AES-256-GCM，附加数据 `account:<插件 key>`），插件也没有写凭证的宿主接口，所以不走 SQL，只经控制台 API：`GET /api/v1/accounts/:id` 返回凭证（敏感字段 `access_token`、`refresh_token`、`id_token` 打码为 `******`），`PATCH /api/v1/accounts/:id` 送回时核心用库里的值还原打码字段、再经插件 `ValidateCredentials` 校验后加密保存（不改账号状态，不清冷却）。
+
+- 每个账号的改动（`codex.FreezeAgent`）：`user_agent` 为空 → 写入 `GET /api/v1/p/codex/agent/default` 返回的值，同时记在 `frozen_user_agent`；`installation_id` 为空 → 写入 `installationID(账号 id)`。已有值一律不动，所以重复执行不再改任何账号。凭证里存的是旧默认 User-Agent（`codex_cli_rs/0.172.0`–`0.174.0`，运行时视为未设置）的账号不算空，不冻结。
+- 回退（`codex.UnfreezeAgent`，`-rollback`）：只处理有 `frozen_user_agent` 的账号；`user_agent` 仍等于记录值的删掉（恢复为跟随设置/内置），管理员之后改过的保留；两种情况都删掉记录。`installation_id` 不回退：它就是没有该字段时运行时使用的值，删掉反而会在下次保存时被换成随机值。
+- 步骤（在能访问控制台的机器上，`next/plugins/codex` 目录下）：
+  1. 确认插件已升到 0.7.9（有 `/agent/default`），各节点是同一镜像（默认 User-Agent 读的是处理该请求的节点）。如设置了插件 User-Agent，冻结写入的就是它。
+  2. 用有 `account:read`、`account:update`（范围覆盖全部 codex 账号）和 `codex:manage` 的用户建访问密钥 `sak_…`，`export SUB2API_ACCESS_KEY=sak_…`。
+  3. 预演：`go run ./cmd/codex-freeze-agent -url https://<控制台>`，每个将改的账号输出一行 JSON（`id`、`name`、`action`、`fields`、写入后的 `user_agent`、`installation_id`、`applied: false`），stderr 给出数量；可先用 `-ids 1,2` 只看几个。保存输出作改动清单。
+  4. 执行：加 `-apply`（输出 `applied: true`）。中途失败（如某账号被拒）就停下并报错，修好后重跑，已改的不会再改。
+  5. 核对：再跑一次预演应为 0 个；抽查账号测试的 User-Agent。
+  6. 回退：`-rollback`（预演）后 `-rollback -apply`。
+- 并发：读与写之间若该账号恰好刷新了令牌，打码的令牌由核心按写入时的库值还原，不会丢；`expires_at` 等非敏感字段会写回读到的旧值（只是让下次刷新提前），风险可忽略。建议在低峰执行。
+
+### 47.5 测试
+
+- Go：`freeze_test.go`（Linux 判定、发行版列表与前端一致、凭证与授权路由拒绝非 Linux 且信息含原因、`withOfficialVersion`、冻结幂等与已有值不动、`installation_id` 等于 `legacyInstallationID`、回退只撤销未被改过的值、`/agent/default`）；`agent_test.go`（设置拒绝非 Linux 但 `Configure` 接受已存值、旧版本号的凭证与设置 User-Agent 发出时为 `OfficialVersion`）；`cmd/codex-freeze-agent/main_test.go`（模拟核心的打码与还原：预演不写、执行、再执行 0 个、回退、`-ids`、其他插件的账号跳过、鉴权失败）。
+- 前端：`uaPresets.spec.ts`（只剩 Linux 组、每个预设都是 Linux、macOS/Windows 旧值读成自定义、`isLinuxUserAgent`）、`CodexAuthForm.spec.ts`、`CodexSettings.spec.ts`（系统下拉只有 Linux 发行版；macOS、Windows、解析不出系统的被拒，Linux 预设与自定义 Linux 值通过，空值通过）。
