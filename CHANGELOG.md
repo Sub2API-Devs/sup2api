@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
+
+- **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
+- **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
+- **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
+
 ## 2026-12-18
 
 ### 核心 0.3.18（2026-12-18，仅 server 集群；ec2pool 仍 0.3.13）：10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包（GO-2026-7051）（`11d523d8e`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
@@ -23,12 +29,6 @@
 - **回退**：无迁移，用 0.3.17 清单 `47214889fd7df50aa4075b38c180bda6752a237e25f8a3f39824f9d31cc7ad8a` 反向 rolling-v1（预检无 blocker 再执行，零中断）。插件只升不降，回到 0.3.17 核心后 10 个插件仍留在新补丁版本（`hostCompat` 兼容、代码相同）；确需降某个插件用 `POST /api/v1/plugins/<key>/upgrade {"version":"<旧版本>"}`（未实测）。
 - **未做**：没有晋升 `main`、没有发插件 Release、没有向 sup2api-plugin 登记新版本（codex 0.7.10、modelcheck 0.3.1 和这 10 个补丁版本都还要做）；ec2pool 升级待用户决定。
 - 现场文件：server `~/rel0318/`、`~/sup2api-managed/stage/own-0.3.18/`（含 `xnet.out`）；dmit `/root/rel0318/`；部署记录见共享目录 `thread78/deploy-server-0318.md`。
-
-### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
-
-- **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
-- **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
-- **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
 
 ## 2026-12-17
 
