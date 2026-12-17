@@ -674,7 +674,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 
 结构化输出的其他规则（#26 t18）：根不是对象的 schema 到 OpenAI、Anthropic 丢 other，不写格式（D16）；Gemini 的 `text/x.enum` 是裸文本，读入时丢 other；非 OpenAI 客户端的 strict schema（Anthropic 的总是 strict）不满足 OpenAI strict 模式（每个对象 `additionalProperties: false`、`required` 列全所有属性）时写 `strict: false`，丢 other（D3）；`json_object` 到 chat、responses 上游而整个对话没有 "json" 字样时，补一条固定的 system（chat）/ developer（responses）消息 `Respond in JSON.`，不记损失（D5）。
 
-缓存参数（D7，参考 new-api）：`prompt_cache_key` 在 chat ↔ responses 间原样，`prompt_cache_retention` 在 responses → chat 原样；anthropic → chat 时消息文本块的 `cache_control` 原样写到对应 chat 文本部件的 `cache_control` 上（OpenRouter 一类 chat 上游认它，其他上游忽略），`system` 块上的 `cache_control` 丢 other；其余方向（chat/responses → anthropic、anthropic → responses、到/从 gemini）缓存参数与标记丢 other，`prompt_cache_breakpoint` 与 `cache_control` 不互转，也不自动插入断点。
+缓存参数（D7，参考 new-api）：`prompt_cache_key` 在 chat ↔ responses 间原样，`prompt_cache_retention` 在 responses → chat 原样；anthropic → chat 时消息文本块的 `cache_control` 原样写到对应 chat 文本部件的 `cache_control` 上（OpenRouter 一类 chat 上游认它，其他上游忽略），`system` 块上的 `cache_control` 丢 other；其余方向（chat/responses → anthropic、anthropic → responses、到/从 gemini）缓存参数与标记丢 other，`prompt_cache_breakpoint` 与 `cache_control` 不互转，也不自动插入断点。客户端没带 `prompt_cache_key` 时，网关把粘性规则取到的会话值放进 IR 的缓存 key，Responses、Chat 写成 `prompt_cache_key`（超过 64 个字符写 SHA-256），其他协议不写也不记损失（CONTRACTS §169）。Anthropic 入站去掉 Claude Code 的 `x-anthropic-billing-header: ` 系统块。
 
 到 chat 上游的流式请求总是写 `stream_options.include_usage: true`（计费需要），chat reader 按客户端是否要求决定是否转出用量。到 responses 上游总是 `store: false`。
 
