@@ -11210,7 +11210,7 @@ codex 全部上游请求：
 4. 插件收到的 `ExecuteRequest` 与网关一致：`Account.platform` 是端点的平台，`RequestMeta` 带 `request_id`（`probe-<uuid>`）、`protocol` / `client_protocol`、映射后的 `model`、`stream`、全局层与账号层合成的 `environment`、`endpoint`、`upstream_endpoint`、`account_id`，模型在路径参数里的端点（Gemini）带 `path_params`；`inbound_headers` 为空；`extract_usage` 按端点的 `usageSource`；
 5. 回答由插件写的端点（`answer: "plugin"` 且用量不由插件读，如 bedrock、vertex）走 `ExecuteStream`（与 §151 账号测试同一套驱动），其余走 `Execute`：不等待的 relay 在 `Execute` 返回后由核心发出，等待的 relay 在 `Relay` 回调里发出并把观测（非流式带整个响应体）或失败交给插件；
 6. relay 的检查与网关的 `relay_check` 相同：`protocol.CheckRelayHeaders`、`core.CheckPluginUpstream`（清单 `externalServices` 或账号自己的上游地址，加管理员的插件网络访问）、SSRF 守卫（直连解析检查，经代理只拒字面私有地址；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开）；请求头分层为插件默认头、账号覆盖的决定、插件权威头；不跟随重定向；
-7. 回答最多读 512 KiB；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码收到的部分：拼接文本增量作为 `text`，最后一个用量事件（没有时取 `Start.usage_in`）给出 `input_tokens`（含缓存读写）与 `output_tokens`（拿不到为 0），结束事件归一化为 `finish_reason`；流里的错误事件作为失败。
+7. 回答整份读取，不设大小上限（讨论串 #77/#78：原先写死的 512 KiB 会把长回答静默截断、判成不完整并被反复重发；回答只用于解码、不转发，读取由 `timeout_seconds` 约束，符合 §112.16）；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码收到的回答：拼接文本增量作为 `text`，最后一个用量事件（没有时取 `Start.usage_in`）给出 `input_tokens`（含缓存读写）与 `output_tokens`（拿不到为 0），结束事件归一化为 `finish_reason`；流里的错误事件作为失败。
 
 **完整回答**（讨论串 #67，用户决定：不做早停）：`ok` 只在 2xx、解码无错且 `finish_reason` 为 `"stop"` 时为真。`finish_reason` 的取值（`account.probeFinish`，`protocol.ProbeFinishStop`）：
 
