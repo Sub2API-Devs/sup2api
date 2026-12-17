@@ -145,13 +145,13 @@ func usageLimitRule(until time.Time) classify.Rule {
 // ClassifyError implements pluginsdk.Platform. The upstream error code is
 // passed on to the client (client_error_code) when it is a plain code.
 //
-// The terminal errors (classify_terminal.go) and a 429 whose headers show a
-// used-up usage window disable the account for a while: automatic_state
-// DISABLE, which the core applies with or without a published failure policy
-// (CONTRACTS §69) and undoes by itself at that time, and a cooldown where the
-// account may not be disabled. A usage limit or spend cap 429 lasts until
-// the reset it names (terminalRule); a 403 asking for a new sign-in until an
-// administrator signs the account in again (relogin). The windows themselves
+// A usage limit or spend cap 429 (classify_terminal.go) and a 429 whose
+// headers show a used-up usage window disable the account until the reset
+// they name (terminalRule): automatic_state DISABLE, which the core applies
+// with or without a published failure policy (CONTRACTS §69) and undoes by
+// itself at that time, and a cooldown where the account may not be
+// disabled. A 403 asking for a new sign-in only fails over and cools the
+// account down (relogin). The windows themselves
 // reach the console through the core's sampling of the declared headers
 // (CONTRACTS §44.3), not through this answer.
 func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {

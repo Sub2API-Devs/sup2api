@@ -14,9 +14,11 @@ import (
 // Terminal errors (docs/PLUGIN-CODEX.md §44). The official client never
 // retries them on the same session (codex-rs rust-v0.178.0
 // codex-api/src/api_bridge.rs, PR #66999 and #67964): another try on the
-// same account gets the same answer, so the request moves to another account
-// and this one is disabled (automatic_state DISABLE with a release time, the
-// only disable the core applies under a failure policy, CONTRACTS §69).
+// same account gets the same answer, so the request moves to another
+// account. A usage limit or spend cap also disables the account until its
+// reset (automatic_state DISABLE with a release time, the only disable the
+// core applies under a failure policy, CONTRACTS §69); a 403 asking for a
+// new sign-in only cools it down.
 const (
 	// codeSpendLimit is the error code of a workspace spend cap: a 429 whose
 	// error type is usage_limit_reached (GatewaySpendLimitExceeded).
@@ -45,15 +47,11 @@ const (
 	// raised cap up the next day. An administrator who raised it resets the
 	// account's status at once from the console.
 	spendLimitDefault = 24 * time.Hour
-	// reloginDisable keeps an account that needs a new sign-in out until an
-	// administrator signs it in again: the core does not apply a disable
-	// without a release time under a failure policy, and refuses one more
-	// than 366 days ahead (of its own clock: a day less leaves room for
-	// clock skew).
-	reloginDisable = 365 * 24 * time.Hour
-	// reloginCooldown is the cooldown when the account may not be disabled
-	// (its auto-disable or the global switch is off): a new sign-in never
-	// comes by itself, so an hour, not authCooldown.
+	// reloginCooldown keeps an account that needs a new sign-in out of
+	// scheduling for a while. It is only a cooldown, never a disable (the
+	// owner's decision): the account's status stays as it is, and the
+	// account comes back by itself. A new sign-in never comes by itself, so
+	// an hour, not authCooldown.
 	reloginCooldown = time.Hour
 	// maxBodyReset bounds a believable reset time in an error body (the
 	// core's longest automatic disable); a later one is ignored.
@@ -132,13 +130,11 @@ func needsRelogin(in *pluginv1.ClassifyErrorRequest, e classify.Error) bool {
 }
 
 // relogin classifies a 403 asking for a stronger sign-in: another account,
-// and this one disabled until an administrator signs it in again (the
-// longest disable the core takes; reset the status after the new sign-in,
-// docs/PLUGIN-CODEX.md §44).
+// and this one cooled down for reloginCooldown. No automatic disable: the
+// account's status is never changed for it (docs/PLUGIN-CODEX.md §44).
 func relogin(in *pluginv1.ClassifyErrorRequest, now time.Time) *pluginv1.ClassifyErrorResponse {
 	resp := policy.With(classify.Rule{When: classify.Status(http.StatusForbidden), Effect: classify.Cooldown,
 		Cooldown: reloginCooldown, Reason: reloginReason}).Classify(now, in)
-	resp.AutomaticState = disableUntil(resp.GetReason(), now.Add(reloginDisable).Unix())
 	resp.ClientErrorCode = codeStrongSession
 	return resp
 }

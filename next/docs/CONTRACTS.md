@@ -2840,7 +2840,7 @@ PUT 是补丁语义（省略的字段不变），响应为保存后的完整设�
 - 迁移 `0049_account_automatic_state.sql` 只新增 `accounts.auto_disabled_until` 与到期扫描索引，不修改任何已发布迁移。历史 `disabled` 记录不靠错误文本猜测来源，保守保留，管理员可显式重置；新程序只产生 `auto_disabled`。
 - 惰性过期（与旧版 `temp_unschedulable_until` 一致）：调度选号（`Candidates`）把 `auto_disabled_until` 已过的 `auto_disabled` 账号直接当作可用，不依赖任何任务先把状态改回。状态回写由核心低频巡检完成：启动时先跑一轮（补上停机期间到期的），之后每分钟按数据库时间处理最多 200 条到期记录，写审计与 `account.status_changed`，托管节点只有获准工作后才巡检。事务内 `FOR UPDATE SKIP LOCKED` 保证多节点只恢复一次；只处理当前仍是 `auto_disabled` 且当前解除时间已到的记录。期限只存在数据库里，重启、Redis 丢键或插件退出都不会遗失。
 - 管理员 `disabled` 状态永远不被插件或到期扫描解除；`schedulable=false` 永远保留。未指定期限的自动禁用不会被随后到来的定时建议降级，需先显式解除。插件状态变更和到期恢复分别审计 `account.automatic_state` / `account.automatic_recovery`，状态事件与数据库更新同事务提交。
-- 手工“重置状态”同时清除自动解除时间；管理员显式修改 `status` 时取消旧期限。成功重新授权会恢复 `error/auto_disabled`，但不恢复管理员 `disabled`，也不改变调度开关。
+- 手工“重置状态”同时清除自动解除时间；管理员显式修改 `status` 时取消旧期限。重新授权（`PATCH /accounts/:id` 换凭证）不改账号状态、不清冷却，也不改变调度开关：`error`、`auto_disabled` 的账号重新授权后仍需管理员“重置状态”或启用（2026-12-17 按代码修正，此前这里写“成功重新授权会恢复 `error/auto_disabled`”，代码从未这样做）。
 - 到期解除表示恢复调度资格，不等于已向上游验证额度；不发送收费模型探活。上游仍限流时，插件可再次指定新期限；插件观察到额度提前恢复时可主动 `ACTION_CLEAR`。
 - 新接口随 Host API 6 发布（0.1.290 起插件不再在初始化时检查 Host API，§101）。账号列表区分自动禁用并展示解除时间。
 

@@ -245,9 +245,8 @@ func TestClassifyError(t *testing.T) {
 }
 
 // TestClassifyErrorRelogin: a 403 asking for a stronger sign-in moves the
-// request to another account and disables this one for the longest time the
-// core takes, with a reason asking for a new sign-in; a cooldown where the
-// account may not be disabled.
+// request to another account and cools this one down for an hour, with a
+// reason asking for a new sign-in; it never disables the account.
 func TestClassifyErrorRelogin(t *testing.T) {
 	p := newTestPlugin(DefaultEndpoints)
 	for _, tc := range []struct {
@@ -282,10 +281,8 @@ func TestClassifyErrorRelogin(t *testing.T) {
 				strings.HasPrefix(r.GetReason(), usageLimitReason) {
 				t.Fatalf("reason = %q", r.GetReason())
 			}
-			st := r.GetAutomaticState()
-			if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE || st.GetReason() != r.GetReason() ||
-				st.GetUntilUnix() != testNow.Add(365*24*time.Hour).Unix() {
-				t.Fatalf("automatic state = %+v", st)
+			if st := r.GetAutomaticState(); st != nil {
+				t.Fatalf("automatic state = %+v, want none (never disabled)", st)
 			}
 			if r.GetClientErrorCode() != codeStrongSession || r.GetClientStatus() != 0 || r.GetClientMessage() != tc.message ||
 				r.GetClientErrorType() != "permission_error" || r.GetLocalFailure() {
