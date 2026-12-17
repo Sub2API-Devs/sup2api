@@ -1,8 +1,30 @@
 name: CI
 
+# Legacy Sub2API (root backend/, frontend/, deploy/) checks only; next/ is covered by next-ci.yml.
+# next/protocol-codec is listed because backend/go.mod replaces it with ../next/protocol-codec.
 on:
   push:
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'deploy/**'
+      - 'next/protocol-codec/**'
+      - 'Dockerfile'
+      - 'Dockerfile.goreleaser'
+      - 'Makefile'
+      - '.github/release-tools/**'
+      - '.github/workflows/backend-ci.yml'
   pull_request:
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'deploy/**'
+      - 'next/protocol-codec/**'
+      - 'Dockerfile'
+      - 'Dockerfile.goreleaser'
+      - 'Makefile'
+      - '.github/release-tools/**'
+      - '.github/workflows/backend-ci.yml'
 
 permissions:
   contents: read

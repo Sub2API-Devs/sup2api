@@ -17,6 +17,13 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
 
+## 待上线：迁移 0135/0136 与 modelcheck 0.3.0（develop，讨论串 #67、#68、#69；尚未部署）
+
+步骤与 server 相同，见 [ovh 手册](../ovh/README.md)的“待上线”一节（备份、primary-first-v1、托管部署上了新迁移后只能用备份回退、modelcheck 0.3.0 的授权确认、孤儿结果清理 SQL、回退到 0.2.x 的 `low_confidence` 限制、probe 的统计口径）。这台的差异：
+
+- 单节点，primary-first 照常会停服几秒；回退只能用升级前的 `pg_dump`（`backups/`）恢复。
+- modelcheck 目前是 0.2.0 预装未启用：内置升级到 0.3.0 后同样要在控制台确认新增的 `events` 权限；不启用就不会执行插件迁移 0003/0004，也不会发起 probe。以后启用时如果之前已有检测结果，按 ovh 手册第 4 步清理一次已删账号的结果。
+
 ## 2026-12-16 核心 0.3.13（无迁移，primary-first，本机构建；modelcheck 0.2.0、内置 codex 换成线上 0.7.6 原包）
 
 - 同一提交 `f55c5de80`（与 server 集群相同代码），worktree `src0313`，`stage/own-0.3.13/`，密钥 `sup2api-ec2pool-2026`（不能用 server 的清单：trust.pub 不同）。清单 `f5c6058002510f7d4cb2b54efba7f8ce4eaa0eb54a8af571a16bde246c9b8ce3`；`bin/sub2api` `d823cef2…1f02` 与 server 一致；除 modelcheck-0.2.0 外内置包复用本机原包（codex-0.7.6 `a5b627aa…` 取自 `stage/codex-0.7.6`）。

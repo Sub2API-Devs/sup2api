@@ -406,6 +406,20 @@ func (s *Service) seesAccounts(ctx context.Context, self *int64) (bool, error) {
 	return core.Can(ctx, s.Authz, "account:read")
 }
 
+// noProbes keeps to the users' usage: a plugin's request (an account probe,
+// CONTRACTS §163) has no user (user_id 0). It reads user_id, which the hourly
+// rollup keeps, so a filtered statistic still reads the rollup.
+func noProbes(f *store.Conds) { f.And("u.user_id <> 0") }
+
+// userRows applies noProbes to an operator's statistics unless ?source
+// chooses the rows itself (CONTRACTS §66.7, §163). The account side keeps
+// the probes: they are usage the account served.
+func userRows(c *gin.Context, f *store.Conds) {
+	if c.Query("source") == "" {
+		noProbes(f)
+	}
+}
+
 // parseFilter reads the common query parameters for view. self restricts to
 // userID; trailAccounts and trailScoped allow the account filters
 // (seesAccounts).
@@ -470,15 +484,16 @@ func parseFilter(c *gin.Context, self *int64, view trailView) (store.Conds, erro
 		}
 	}
 	// source: "gateway" keeps the gateway's requests, "plugin" those a
-	// plugin made outside it (source_plugin names one).
+	// plugin made outside it (source_plugin names one), "all" (as none) both;
+	// an operator's statistics leave the plugin's out without one (userRows).
 	switch c.Query("source") {
-	case "":
+	case "", "all":
 	case "gateway":
 		f.And("u.source_plugin = ''")
 	case "plugin":
 		f.And("u.source_plugin <> ''")
 	default:
-		return nil, core.ErrInvalidArgument.WithMessage("source must be gateway or plugin")
+		return nil, core.ErrInvalidArgument.WithMessage("source must be gateway, plugin or all")
 	}
 	if v := c.Query("retried"); v != "" {
 		retried, err := strconv.ParseBool(v)
@@ -1049,6 +1064,7 @@ func (s *Service) summarize(c *gin.Context, self *int64) {
 	// The caller's own rows are few; an operator's query scans everyone's, so
 	// it is cached (CONTRACTS §66.3). Parsing above has already refused what
 	// this caller may not ask, and the answer depends only on the query.
+	userRows(c, &f)
 	groups, cacheKey := operatorGroups, c.Request.URL.Query().Encode()
 	if self != nil {
 		groups, cacheKey = selfGroups, ""
@@ -1099,8 +1115,7 @@ func (s *Service) summaryRows(c *gin.Context, f store.Conds, groups groupBys, or
 		return nil, core.ErrInvalidArgument.WithMessage("group_by=hour covers at most 31 days")
 	}
 	if groupKey == "user" {
-		// A plugin's request (an account probe, CONTRACTS §163) has no user.
-		f.And("u.user_id <> 0")
+		noProbes(&f) // even with ?source: a probe is no user's
 	}
 	sh, spanTZ := summaryShapeOf(groupKey, tz, loc)
 	rollable := summaryRollable(c, groupKey)

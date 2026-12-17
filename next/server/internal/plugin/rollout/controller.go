@@ -71,7 +71,11 @@ type Controller struct {
 	referenced map[string]map[string]bool
 	restarting map[string]bool // key -> resource restart running
 	again      map[string]bool // key -> restart requested while running
-	stopped    bool
+	// reload lists plugins whose "config" event arrived since the last pass
+	// read the plugins: that pass reloads their grant snapshots whatever
+	// their authorization revision (CONTRACTS §5.7).
+	reload  map[string]bool
+	stopped bool
 
 	drainMu   sync.Mutex            // leaf lock (may be taken under mu or slot.mu)
 	draining  map[string]int        // key@version -> instances still draining
@@ -126,6 +130,7 @@ func New(o Options) (*Controller, error) {
 		drainInst:    map[Instance]struct{}{},
 		restarting:   map[string]bool{},
 		again:        map[string]bool{},
+		reload:       map[string]bool{},
 		coordinating: map[int64]bool{},
 		handedOff:    map[int64]bool{},
 		ctx:          ctx,
@@ -234,7 +239,9 @@ func ackBootUninstalls(g *gorm.DB, bootID string) *gorm.DB {
 }
 
 // onPluginEvent handles core.ChannelPluginEvents: "resources" restarts the
-// plugin's local instances, anything else triggers a reconcile.
+// plugin's local instances, anything else triggers a reconcile; a "config"
+// event makes it reload the plugin's grant snapshots unconditionally, so an
+// event never depends on the authorization revision.
 func (c *Controller) onPluginEvent(payload []byte) {
 	var m Message
 	_ = json.Unmarshal(payload, &m)
@@ -242,8 +249,23 @@ func (c *Controller) onPluginEvent(payload []byte) {
 		c.requestRestart(m.PluginKey)
 		return
 	}
+	if m.Type == MessageConfig && m.PluginKey != "" {
+		c.mu.Lock()
+		c.reload[m.PluginKey] = true
+		c.mu.Unlock()
+	}
 	c.kick()
 	c.wakeCoordinators()
+}
+
+// takeReloads returns the plugins to reload unconditionally and forgets
+// them: an event that arrives later is left for the next pass.
+func (c *Controller) takeReloads() map[string]bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	keys := c.reload
+	c.reload = map[string]bool{}
+	return keys
 }
 
 func (c *Controller) kick() {
