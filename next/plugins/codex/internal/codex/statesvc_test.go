@@ -63,6 +63,18 @@ func (m *memStateStore) Set(_ context.Context, key string, value []byte, ttl tim
 	return nil
 }
 
+func (m *memStateStore) SetMany(_ context.Context, items []pluginsdk.KVItem) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.err != nil {
+		return m.err
+	}
+	for _, it := range items {
+		m.vals[it.Key], m.ttls[it.Key] = bytes.Clone(it.Value), it.TTL
+	}
+	return nil
+}
+
 func (m *memStateStore) Delete(_ context.Context, keys []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -227,6 +239,36 @@ func TestStateServiceSocket(t *testing.T) {
 	var nilSvc *stateService
 	if err := nilSvc.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStateServiceSetMany(t *testing.T) {
+	e := startStateEnv(t)
+	items := []map[string]any{
+		{"key": "pool:a:r2:s:x", "value": b64("1"), "ttl_ms": 1500},
+		{"key": "pool:a:r2:r:y", "value": b64("2")},
+	}
+	if code, out := e.post(t, "/v1/set_many", map[string]any{"items": items}); code != 200 || len(out) != 0 {
+		t.Fatalf("set_many = %d %v", code, out)
+	}
+	_, out := e.post(t, "/v1/get_many", map[string]any{"keys": []string{"pool:a:r2:s:x", "pool:a:r2:r:y"}})
+	got, _ := json.Marshal(out["values"])
+	if want := `[{"found":true,"value":"` + b64("1") + `"},{"found":true,"value":"` + b64("2") + `"}]`; string(got) != want {
+		t.Fatalf("values = %s, want %s", got, want)
+	}
+	if ttl := e.store.ttls["pool:a:r2:s:x"]; ttl != 2*time.Second {
+		t.Fatalf("ttl = %v, want 2s (rounded up)", ttl)
+	}
+	if code, _ := e.post(t, "/v1/set_many", map[string]any{"items": []map[string]any{}}); code != 200 {
+		t.Fatalf("empty set_many = %d", code)
+	}
+	// One bad item refuses the batch.
+	bad := []map[string]any{{"key": "pool:b", "value": b64("1")}, {"key": "sess:b", "value": b64("1")}}
+	if code, _ := e.post(t, "/v1/set_many", map[string]any{"items": bad}); code != 400 {
+		t.Fatalf("bad key set_many = %d, want 400", code)
+	}
+	if _, ok := e.store.vals["pool:b"]; ok {
+		t.Fatal("a refused batch wrote an item")
 	}
 }
 

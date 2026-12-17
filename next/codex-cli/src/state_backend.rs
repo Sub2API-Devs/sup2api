@@ -1021,6 +1021,23 @@ mod tests {
         be.set(&k, b"y".to_vec(), None).await.unwrap();
         be.delete(std::slice::from_ref(&k)).await.unwrap();
         assert_eq!(get(&*store, &k).await.unwrap(), None);
+        // set_many: one call per chunk of SET_MANY_CHUNK items.
+        let items: Vec<SetItem> = (0..SET_MANY_CHUNK + 3)
+            .map(|i| {
+                (
+                    format!("pool:r:{i}"),
+                    vec![i as u8],
+                    Some(Duration::from_secs(5)),
+                )
+            })
+            .collect();
+        be.set_many(&items).await.unwrap();
+        let keys: Vec<String> = items.iter().map(|(k, _, _)| k.clone()).collect();
+        let got = store.get_many(&keys).await.unwrap();
+        assert!(got
+            .iter()
+            .zip(&items)
+            .all(|(g, (_, v, _))| g.as_ref() == Some(v)));
         let _ = std::fs::remove_dir_all(&dir);
 
         let missing = RemoteBackend::new(Some(dir.join("gone.sock")));
@@ -1060,6 +1077,14 @@ mod tests {
             }
             "/v1/delete" => {
                 st.delete(&keys).await.unwrap();
+                json!({})
+            }
+            "/v1/set_many" => {
+                for it in v["items"].as_array().unwrap() {
+                    st.set(it["key"].as_str().unwrap(), b(&it["value"]), ttl(it))
+                        .await
+                        .unwrap();
+                }
                 json!({})
             }
             "/v1/cas" => {
