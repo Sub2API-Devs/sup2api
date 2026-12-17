@@ -343,6 +343,7 @@ func (c *call) resolveSticky(ctx context.Context) *stickySession {
 type stickyMatched struct {
 	rule        *stickyRule
 	key         string
+	value       string // the session value, as the rule took it
 	model       string
 	bodyVersion uint64
 }
@@ -362,11 +363,24 @@ func (c *call) stickyMatch(ctx context.Context) (*stickyRule, string) {
 			continue
 		}
 		if v := c.stickyValue(ctx, r); v != "" {
-			c.matched.rule, c.matched.key = r, stickyKey(r, c.principal.Group.ID, c.model, v)
+			c.matched.rule, c.matched.key, c.matched.value = r, stickyKey(r, c.principal.Group.ID, c.model, v), v
 			break
 		}
 	}
 	return c.matched.rule, c.matched.key
+}
+
+// sessionValue is the session value the request's sticky rule took, as
+// it was taken: a conversion makes it the request's cache key unless the
+// client gave one (convert.Options.SessionKey). Empty when sticky sessions
+// are off or no rule yields a value, so the cache key and the account
+// affinity always come from the same rule.
+func (c *call) sessionValue(ctx context.Context) string {
+	if !c.stickyCfg.Enabled {
+		return ""
+	}
+	c.stickyMatch(ctx)
+	return c.matched.value
 }
 
 // sessionFingerprint is RequestMeta.session_fingerprint: the HMAC-SHA-256 of
