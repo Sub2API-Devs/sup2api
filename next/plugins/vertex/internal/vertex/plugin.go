@@ -28,7 +28,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.3.1"
+	Version = "0.3.2"
 
 	// Account types (manifest accountTypes[].id).
 	TypeServiceAccount = "vertex_sa"
