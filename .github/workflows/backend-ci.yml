@@ -3,7 +3,12 @@ name: CI
 # Legacy Sub2API (root backend/, frontend/, deploy/) checks only; next/ is covered by next-ci.yml.
 # next/protocol-codec is listed because backend/go.mod replaces it with ../next/protocol-codec.
 on:
+  # Pushes run only on the integration branches; a feature branch is checked
+  # through its pull request.
   push:
+    branches:
+      - develop
+      - main
     paths:
       - 'backend/**'
       - 'frontend/**'
@@ -14,6 +19,8 @@ on:
       - 'Makefile'
       - '.github/release-tools/**'
       - '.github/workflows/backend-ci.yml'
+  # .github/workflows/** too: a pull request that changes any workflow runs
+  # every CI it might affect.
   pull_request:
     paths:
       - 'backend/**'
@@ -24,10 +31,22 @@ on:
       - 'Dockerfile.goreleaser'
       - 'Makefile'
       - '.github/release-tools/**'
-      - '.github/workflows/backend-ci.yml'
+      - '.github/workflows/**'
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# One group per workflow and ref: a pull request cancels its older run when a
+# new commit arrives; develop and main never cancel.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Go cache: one actions/cache entry per job (key backend-go-<os>-<go>-<job>-
+# <go.sum>-<sha>), restored from the newest entry of the same job and saved by
+# develop pushes only. setup-go's own cache gave test and golangci-lint the
+# same key, so only one of them could save it.
 
 jobs:
   shell:
@@ -49,26 +68,62 @@ jobs:
       - uses: actions/checkout@v6
       - name: Check Docker Compose simple mode environment
         run: /bin/sh deploy/tests/docker-compose-simple-mode-env-test.sh
-      - uses: actions/setup-go@v6
+      - id: setup-go
+        uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
           check-latest: false
-          cache: true
-          cache-dependency-path: backend/go.sum
+          cache: false
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          grep -q 'go1.27.5' <<<"$(go version)"
+      - name: Restore the Go cache (test)
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: backend-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-test-${{ hashFiles('backend/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            backend-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-test-${{ hashFiles('backend/go.sum') }}-
+            backend-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-test-
       - name: Unit tests
         working-directory: backend
         run: make test-unit
       - name: Integration tests
         working-directory: backend
         run: make test-integration
+      - name: Save the Go cache (develop pushes only)
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
-  frontend:
-    runs-on: namespace-profile-linux-amd64
+  # The two short Linux checks (release-helpers ran ~9 s, frontend ~80 s) in
+  # one job on a 2 vCPU / 4 GB machine: each used to hold a 4 vCPU slot of the
+  # Namespace concurrency limit and wait minutes for it. Namespace's
+  # nscloud-<image>-<arch>-<cpu>x<mem> label (no profile in this repository
+  # has that shape); ubuntu-24.04 is the image namespace-profile-linux-amd64
+  # runs.
+  frontend-release-helpers:
+    name: frontend and release helpers
+    runs-on: nscloud-ubuntu-24.04-amd64-2x4
     steps:
       - uses: actions/checkout@v6
+      # ------------------------------------------------- release helpers
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Release helpers
+        run: |
+          python -m pip install -r .github/release-tools/requirements-release.txt
+          python -m unittest discover -s .github/release-tools -p 'test_release_matrix.py'
+          bash -n .github/release-tools/release-images.sh
+      # ------------------------------------------------------- frontend
       - name: Setup pnpm
         uses: pnpm/action-setup@v6
         with:
@@ -89,29 +144,55 @@ jobs:
     runs-on: namespace-profile-linux-amd64
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-go@v6
+      - id: setup-go
+        uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
           check-latest: false
-          cache: true
-          cache-dependency-path: backend/go.sum
+          cache: false
       - name: Verify Go version
         run: |
-          go version | grep -q 'go1.27.5'
+          grep -q 'go1.27.5' <<<"$(go version)"
+      - name: Restore the Go cache (golangci-lint)
+        id: go-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: backend-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-golangci-lint-${{ hashFiles('backend/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            backend-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-golangci-lint-${{ hashFiles('backend/go.sum') }}-
+            backend-go-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-golangci-lint-
+      # A cold golangci-lint cache (a full analysis) was killed with exit 137
+      # on the 4x8 machines 30 times in 636 runs. GOMEMLIMIT (70% of the
+      # machine's memory, read here so it follows the profile's shape) makes
+      # the Go GC work harder instead of running out; below 12 GiB the analysis
+      # also runs on 2 CPUs instead of all of them.
+      - name: Memory limit for golangci-lint
+        id: mem
+        run: |
+          set -eu
+          total_kib=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+          limit_mib=$((total_kib * 70 / 100 / 1024))
+          echo "GOMEMLIMIT=${limit_mib}MiB" >> "$GITHUB_ENV"
+          if [ "$total_kib" -lt $((12 * 1024 * 1024)) ]; then
+            echo "args=--concurrency=2" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+          echo "MemTotal ${total_kib} KiB; GOMEMLIMIT=${limit_mib}MiB"
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15
-          args: --timeout=30m
+          args: --timeout=30m ${{ steps.mem.outputs.args }}
           working-directory: backend
-
-  release-helpers:
-    runs-on: namespace-profile-linux-amd64
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
+      - name: Save the Go cache (develop pushes only)
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/cache/save@v6
         with:
-          python-version: '3.12'
-      - run: python -m pip install -r .github/release-tools/requirements-release.txt
-      - run: python -m unittest discover -s .github/release-tools -p 'test_release_matrix.py'
-      - run: bash -n .github/release-tools/release-images.sh
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
