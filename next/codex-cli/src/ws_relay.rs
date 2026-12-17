@@ -1735,6 +1735,27 @@ mod tests {
         assert_ne!(r6, u6);
     }
 
+    /// `responsesapi.websocket_timing` (openai/codex #66771: the server's
+    /// timing metrics, which the official client logs) is passed on as it
+    /// is: it neither ends the turn nor counts as an error.
+    #[test]
+    fn websocket_timing_neither_ends_nor_fails_the_turn() {
+        let mut st = state(None, None);
+        st.awaiting_prewarm_response = true;
+        st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_t"}}"#);
+        st.observe_upstream(
+            r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-1"}}"#,
+        );
+        st.observe_upstream(
+            r#"{"type":"responsesapi.websocket_timing","timing_metrics":{"ttft_ms":12,"error":0}}"#,
+        );
+        assert!(st.awaiting_prewarm_response, "the turn is still open");
+        assert_eq!(st.turn.state.as_deref(), Some("ts-1"), "not an error");
+        assert!(st.response_ids.contains("resp_t"));
+        st.observe_upstream(r#"{"type":"response.completed","response":{"id":"resp_t"}}"#);
+        assert!(!st.awaiting_prewarm_response);
+    }
+
     #[test]
     fn observe_upstream_tracks_ids_and_bounds_memory() {
         let mut st = state(None, None);
