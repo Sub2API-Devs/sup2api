@@ -8,12 +8,6 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### codex 0.7.8（开发中，讨论串 #71）：终止错误分类、共享状态拆键与 Cookie CAS、指纹对齐官方 `rust-v0.178.0`（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
-
-- **终止错误分类**（PLUGIN-CODEX §46）：429 由插件自动禁用到重置时刻，403 只分类。429 `usage_limit_reached`、`spend_limit_reached` 和响应头显示用量窗口用满的 429 换号，并把账号自动禁用到重置时刻：取错误体 `resets_at`（没有时 `resets_in_seconds`）与响应头满窗口重置中较晚的一个；都没有时用量默认 1 小时、花费上限默认 24 小时，禁用最长 365 天（不能禁用时冷却到同一时刻，最长 7 天）。以前错误体只有 `usage_limit_reached`、响应头没显示窗口满的 429 原样返回客户端，现在也换号并禁用；禁用也不再截到 7 天。403 只分类，不冷却、不禁用，账号如何处理交给核心的自动禁用规则和故障策略：已知 code 按原因换号（`daybreak_red_strong_session_required` 的原因写“需要重新登录（passkey/SSO 强会话）”，工作区无权限、出口地区不支持等写明原因）或原样返回客户端（请求本身被拒），未知 code 换号，CDN/WAF 页面不变；以前“其他 403 一律禁用”删除。上游错误码照旧作为 `client_error_code` 返回。
-- **跨节点共享状态**：每个账号的会话池（pool）键拆成多个小键，减少同一个键上串行的 CAS 和大值读写（旧键在读到时懒迁移，旧版本写下的状态照常可用）；Cookie 罐改走 CAS 写入，节点之间不再互相覆盖；原生 WebSocket 放过上游的 `responsesapi.websocket_timing` 事件。
-- **指纹对齐官方正式版 `rust-v0.178.0`**（PLUGIN-CODEX §45，CONTRACTS §162）：`sub2api-codex-cli` 升为 0.178.0，出站 `version` 请求头与默认交互 TUI 身份升为 `codex-tui/0.178.0 (…) … (codex-tui; 0.178.0)`，辅助请求为 `codex_cli_rs/0.178.0 …`；原生表单预设输出 `0.178.0`，仍识别 `0.172.0`–`0.177.3` 已存预设。官方 `rust-v0.177.3..rust-v0.178.0` 的 TLS、HTTP、WebSocket 依赖、请求头顺序与请求体结构没有变化。跟进官方 PR #67074（turn 先到时跳过预热）：这种连接的上游握手头 `x-codex-turn-metadata` 用预热形态，首帧不再带 101 响应的 `x-codex-turn-state`。WebSocket 握手被 426 拒绝、回退 HTTP 时不再剔除 `__oailb`（529 照旧剔除）。黄金样本比对与官方 0 差异。插件设置或账号凭证里写死了 `0.177.3` User-Agent 的，需要手动改成 `0.178.0`。
-
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
@@ -29,6 +23,30 @@
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ## 2026-12-17
+
+### 核心 0.3.16（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：codex 0.7.8 与 sub2api-codex-cli 0.178.0（`2f42224bb`；无核心迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141）
+
+- **代码**：develop `2f42224bb`（PR #61 合并提交，讨论串 #71），PR CI 全部通过；本地在该提交上复跑 `next/codex-cli` 的 `cargo test --locked`（129 通过）和 `next/plugins/codex` 的 `go test ./...`（Go 1.27.5）通过。相对 0.3.15（`bc9f68644`）：只有 codex 插件 0.7.7 → 0.7.8 和 `next/codex-cli` 0.177.3 → 0.178.0；核心迁移目录、runtime-contract、网关、grok-cli 都没有变化，schema `ef989c10…49d6b6` 不变；Host API 11 不变。开发版本号改为 `0.3.16`（`main.Version`、`Dockerfile`、`build-go.sh`、codex 线路测试的核心版本）。
+- **构建**（server 本机，`stage/own-0.3.16/`，脚本自 own-0.3.15 复制，worktree `~/sup2api/release-0.3.16`，161 秒）：`VERSION=0.3.16`；`bin/sub2api` `289c898c…ca44a`、`bin/sub2api-plugin` `d88135d0…dff8`。**codex-cli 用 cargo 重新编译**（rust:1-trixie，`--release --locked`，静态 TLS 检查通过），`296ec780…47c3`，`--version` 0.178.0；grok-cli（`81eef70b…c76f`）从 0.3.15 stage 复制。11 个版本没变的内置包（anthropic、dynweight、gemini、grok_build、mailer、modelcheck 0.3.0、moderation 0.16.1、newapi、openai 0.7.2、sub2api、typesafe）逐字节复用 0.3.15 bundle，新包只有 `codex-0.7.8.s2plugin`（`43721d18…becb`，密钥 sup2api-plugins-2026），包内 helper 与新编二进制一致。与 0.3.15 bundle 比对只有核心两个二进制和 codex 0.7.7→0.7.8 变化；trust.pub 与线上一致（`fcb98208…7b08`）；17 个第一方包离线生产模式校验通过。清单 **`8e96faca36b7546b620bd5891dbfb9df6f486827c27a8bc6535a4f5db50219bb`**，strategy rolling。构建前 `updater.releases` 没有 0.3.16。
+- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.16-pre/before-0.3.16-20261217T115829Z.dump`（676,444,949 字节，`pg_restore --list` 939 条，sha256 `65a406e48f413cf8261122e18498efc5d817a2f36c4e5d1a171a2e3b151088f9`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0316/`）。
+- **上线**（北京时间 20:01–20:04）：预检 rolling-v1、blockers 为空（revision 637）；计划 `f25763d908eae3ec0436589378fbf6b3` 20:01:43–20:03:17，先 ccp（20:01:53 停、20:02:45 恢复），后 sup2api-1（20:02:47 停、20:03:17 恢复）。本机 3130、`api.prophey.ai`、ccp 本机 3140 的 `/readyz` 每秒探测全部 200，**中断 0 秒**。计划完成后内置 rollout 于 20:03:37 把两节点的 codex 切到 0.7.8。
+- **核验**：
+  - 两节点核心 0.3.16，9 个插件 active、restarts 0（codex 0.7.8，其余版本不变）；两节点 `bin/sub2api` 与包内 codex helper 都与构建一致，helper 版本 0.178.0。
+  - 失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置与 verifiers 都与升级前相同。
+  - 共用的 Valkey 里出现新键 `plugin:kv:codex:hs:pool:<sha>:t2` 和 `:r2:*`（与旧键同一个池，懒迁移生效）；旧的 `pool:<sha>` 升级后不再被写，TTL 一路下降，12 小时内自然过期。
+  - 两节点日志 ERROR 0、panic 0，`compare-and-swap`、`local state` 都是 0；WARN 是上游 overloaded、超管登录、滚动时的 route 恢复和停进程时的瞬时状态。
+  - 分组 9 临时密钥（192，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages`（claude-haiku-5-5）共 4 次，全部 200、billed，余额变化等于费用合计。
+- **观察**：分组 22 的 codex 请求（#134–#149 当时都已停用，流量都在 #150）升级前 1 小时（19:01:40–20:01:40）55 次、89.09%，升级后 1 小时（20:03:30–21:03:30）87 次、87.36%；两段的失败都只有上游 529 overloaded，429、403、`local state` 都是 0；成功请求的 p50 延迟 16.3 秒 → 7.0 秒。全站另有 key 141 的 Gemini 400 “Penalty is not enabled for this model”（客户端参数，12-14 起每天都有）。modelcheck 20:00 那轮探测里有 3 条 `invalid_answer`（`unexpected end of JSON input`），都是 77–99 秒的长回答，疑为核心探测读应答的 512 KiB 上限截断了 SSE，真实流量里没有，待另查。
+- **回退**：无核心迁移。先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.7"}` 把 codex 降回 0.7.7（未实测；0.7.7 只认旧键，从升级时的旧状态或空池重新开始），再用 0.3.15 清单 `5f74da6533a02d72d2bc21aecb15071bf924990e51954f4ab3d3b80af75bec19` 建反向 rolling 计划。插件只升不降，只回退核心不会把 codex 降回 0.7.7。
+- 现场文件：server `~/rel0316/`、`~/sup2api-managed/stage/own-0.3.16/`；dmit `/root/rel0316/`（3140 探测）；部署记录见共享目录 `thread71/deploy-server.md`。
+
+本次发布包含的改动：
+
+### codex 0.7.8（讨论串 #71）：终止错误分类、共享状态拆键与 Cookie CAS、指纹对齐官方 `rust-v0.178.0`（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
+
+- **终止错误分类**（PLUGIN-CODEX §46）：429 由插件自动禁用到重置时刻，403 只分类。429 `usage_limit_reached`、`spend_limit_reached` 和响应头显示用量窗口用满的 429 换号，并把账号自动禁用到重置时刻：取错误体 `resets_at`（没有时 `resets_in_seconds`）与响应头满窗口重置中较晚的一个；都没有时用量默认 1 小时、花费上限默认 24 小时，禁用最长 365 天（不能禁用时冷却到同一时刻，最长 7 天）。以前错误体只有 `usage_limit_reached`、响应头没显示窗口满的 429 原样返回客户端，现在也换号并禁用；禁用也不再截到 7 天。403 只分类，不冷却、不禁用，账号如何处理交给核心的自动禁用规则和故障策略：已知 code 按原因换号（`daybreak_red_strong_session_required` 的原因写“需要重新登录（passkey/SSO 强会话）”，工作区无权限、出口地区不支持等写明原因）或原样返回客户端（请求本身被拒），未知 code 换号，CDN/WAF 页面不变；以前“其他 403 一律禁用”删除。上游错误码照旧作为 `client_error_code` 返回。
+- **跨节点共享状态**：每个账号的会话池（pool）键拆成多个小键，减少同一个键上串行的 CAS 和大值读写（旧键在读到时懒迁移，旧版本写下的状态照常可用）；Cookie 罐改走 CAS 写入，节点之间不再互相覆盖；原生 WebSocket 放过上游的 `responsesapi.websocket_timing` 事件。
+- **指纹对齐官方正式版 `rust-v0.178.0`**（PLUGIN-CODEX §45，CONTRACTS §162）：`sub2api-codex-cli` 升为 0.178.0，出站 `version` 请求头与默认交互 TUI 身份升为 `codex-tui/0.178.0 (…) … (codex-tui; 0.178.0)`，辅助请求为 `codex_cli_rs/0.178.0 …`；原生表单预设输出 `0.178.0`，仍识别 `0.172.0`–`0.177.3` 已存预设。官方 `rust-v0.177.3..rust-v0.178.0` 的 TLS、HTTP、WebSocket 依赖、请求头顺序与请求体结构没有变化。跟进官方 PR #67074（turn 先到时跳过预热）：这种连接的上游握手头 `x-codex-turn-metadata` 用预热形态，首帧不再带 101 响应的 `x-codex-turn-state`。WebSocket 握手被 426 拒绝、回退 HTTP 时不再剔除 `__oailb`（529 照旧剔除）。黄金样本比对与官方 0 差异。插件设置或账号凭证里写死了 `0.177.3` User-Agent 的，需要手动改成 `0.178.0`。
 
 ### 核心 0.3.15（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：迁移 0135 probe 使用记录、迁移 0136 插件授权水位、modelcheck 0.3.0（`bc9f68644`；核心迁移 0135、0136，modelcheck 插件迁移 0003、0004；server 双节点 primary-first-v1，中断约 8–9 秒；网关仍 0.1.141）
 
