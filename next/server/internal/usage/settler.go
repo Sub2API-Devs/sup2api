@@ -48,11 +48,9 @@ const (
 
 // TxLedger is the ledger usage bills through. The billing module's
 // *billing.Service implements it: BillUsage bills a row in one statement
-// (CONTRACTS §63.7), ApplyTx moves money in a reconcile or refund
-// transaction, and the precharge release only refunds what cores before
-// thread #50 reserved.
+// (CONTRACTS §63.7) and ApplyTx moves money in a reconcile or refund
+// transaction.
 type TxLedger interface {
-	core.PrechargeReleaser
 	ApplyTx(ctx context.Context, tx *gorm.DB, ch core.LedgerChange) (*core.LedgerResult, error)
 	core.UsageBiller
 	core.BalanceCacher
@@ -71,7 +69,11 @@ type Options struct {
 	FlushInterval time.Duration // default 200ms
 	RetryInterval time.Duration // default 1m
 	RetryAfter    time.Duration // default 1m: only retry rows older than this
-	MaxAttempts   int           // default 10
+	// MaxAttempts bounds the attempts of a row whose billing fails for its
+	// own sake (a price it cannot be priced at, a user that is gone); the
+	// database's failures (store.IsTransient) are retried without end
+	// (CONTRACTS §63.7). Default 10.
+	MaxAttempts int
 	// BillWorkers and BillQueue size the billing worker pool (biller.go):
 	// SUB2API_BILLING_WORKERS, default max(4, half the pool's connections),
 	// and SUB2API_BILLING_QUEUE, default 10000.
@@ -133,6 +135,11 @@ type Service struct {
 	reconcileCfg   *resolved
 	reconcileCfgAt time.Time
 	reconcileEpoch uint64
+
+	// Alerts keeps the notice of a row whose billing was given up, for the
+	// console's record (notify); nil leaves the ERROR log and the row's
+	// anomalies.
+	Alerts core.NotificationRecorder
 
 	// Authz answers the console statistics' optional sections (users and
 	// accounts in GET /usage/overview); nil hides them.

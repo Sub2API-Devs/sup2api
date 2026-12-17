@@ -9,31 +9,11 @@ import (
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/event"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
-
-// A request precharged by a core before thread #50 (a reservation row and
-// its ledger row) is refunded once, however often its release runs: the
-// path RetryPending keeps for one release, for a rolling upgrade.
-func TestLegacyPrechargeReleaseIsIdempotent(t *testing.T) {
-	e := newEnv(t)
-	ctx := context.Background()
-	uid := e.user("legacy-precharge@test.invalid")
-	e.exec(`INSERT INTO user_balances(user_id,balance) VALUES($1,0.25)`, uid)
-	e.exec(`INSERT INTO balance_ledger(user_id,delta,balance_after,kind,ref_type,ref_id,idempotency_key,note)
-		VALUES($1,-0.75,0.25,'usage','precharge','old','precharge:old','request precharge')`, uid)
-	e.exec(`INSERT INTO request_precharges(request_id,user_id,amount) VALUES('old',$1,0.75)`, uid)
-	for range 2 {
-		require.NoError(t, e.db.Tx(ctx, func(tx *gorm.DB) error { _, err := e.svc.ReleasePrechargeTx(ctx, tx, uid, "old"); return err }))
-	}
-	require.True(t, e.balance(uid).Equal(decimal.NewFromInt(1)), "refund balance %s", e.balance(uid))
-	require.Equal(t, 0, e.count(`SELECT count(*) FROM request_precharges`))
-	require.Equal(t, 1, e.count(`SELECT count(*) FROM balance_ledger WHERE idempotency_key='precharge_release:old'`))
-}
 
 func TestPreConsumeSettings(t *testing.T) {
 	e := newEnv(t)
@@ -107,7 +87,6 @@ func TestAdmissionOverdraftBoundaries(t *testing.T) {
 	err = e.svc.CheckBalance(ctx, uid, dec("1"))
 	require.Equal(t, map[string]any{"balance": "-2", "min_balance": "0", "overdraft_limit": "1", "estimate": "0"}, core.AsError(err).Details)
 
-	require.Equal(t, 0, e.count(`SELECT count(*) FROM request_precharges`))
 	require.Equal(t, 0, e.count(`SELECT count(*) FROM balance_ledger WHERE ref_type = 'precharge'`))
 }
 

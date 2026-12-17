@@ -247,8 +247,8 @@ func TestExecutionCloseAfterTheGatewaysFreeRecord(t *testing.T) {
 	if _, err := f.svc.insert(ctx, []*core.UsageRecord{&free}); err != nil {
 		t.Fatal(err)
 	}
-	if !f.balance().Equal(before) || f.scalar(`SELECT count(*) FROM request_precharges`) != "0" {
-		t.Fatal("the gateway's free record did not release the precharge")
+	if !f.balance().Equal(before) {
+		t.Fatal("the gateway's free record billed something")
 	}
 	if err := f.svc.CloseExecutionUnreported(ctx, core.ExecutionUnreported{ID: id, Reason: "sweep"}); err != nil {
 		t.Fatal(err)
@@ -261,8 +261,7 @@ func TestExecutionCloseAfterTheGatewaysFreeRecord(t *testing.T) {
 
 // The recovery sweep closes only executions whose gateway stopped renewing
 // them, and never bills the host's reading: one not renewed for
-// core.ExecutionStaleAfter is closed as unreported (its precharge
-// released); one that is old but still renewed is left to its gateway,
+// core.ExecutionStaleAfter is closed as unreported (billed nothing); one that is old but still renewed is left to its gateway,
 // which then commits it once. Task submissions are left to their receipt,
 // and everything goes after 7 days.
 func TestExecutionRecoveryMarksAndNeverBills(t *testing.T) {
@@ -292,9 +291,8 @@ func TestExecutionRecoveryMarksAndNeverBills(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f.scalar(`SELECT state FROM plugin_executions WHERE id=$1`, stale) != core.ExecutionStateUnreported ||
-		f.scalar(`SELECT billing_status || ' ' || error_type FROM usage_logs WHERE request_id='stale'`) != "free usage_unreported" ||
-		f.scalar(`SELECT count(*) FROM request_precharges`) != "0" {
-		t.Fatal("stale observation not closed as unreported with its precharge released")
+		f.scalar(`SELECT billing_status || ' ' || error_type FROM usage_logs WHERE request_id='stale'`) != "free usage_unreported" {
+		t.Fatal("stale observation not closed as unreported")
 	}
 	if f.scalar(`SELECT state FROM plugin_executions WHERE id=$1`, live) != core.ExecutionStateObserved ||
 		f.scalar(`SELECT state FROM plugin_executions WHERE id=$1`, task) != core.ExecutionStateObserved ||

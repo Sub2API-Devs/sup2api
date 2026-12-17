@@ -143,7 +143,6 @@ func TestPipelineInsertTouchesNoBalance(t *testing.T) {
 	for _, s := range statements {
 		require.NotContains(t, s, "user_balances")
 		require.NotContains(t, s, "balance_ledger")
-		require.NotContains(t, s, "request_precharges")
 	}
 	require.Len(t, svc.billing.queue, 2, "the billable rows wait for the pool")
 	require.True(t, f.balance().Equal(decimal.NewFromInt(10)))
@@ -158,7 +157,7 @@ func TestPipelineBillingErrorThenRetry(t *testing.T) {
 	f.svc.Start(ctx)
 	f.svc.Submit(f.record("flaky", true))
 	waitFor(t, func() bool { return f.scalar(`SELECT count(*) FROM usage_logs WHERE billing_status = 'failed'`) == "1" })
-	require.Equal(t, "failed 1 ledger unavailable 0.00000000", f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') || ' ' ||
+	require.Equal(t, "failed 1 ledger unavailable 0.70800000", f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') || ' ' ||
 		(billing_detail->>'error') || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'flaky'`))
 	require.True(t, f.balance().Equal(decimal.NewFromInt(10)))
 	for range 3 {
@@ -171,6 +170,7 @@ func TestPipelineBillingErrorThenRetry(t *testing.T) {
 }
 
 // (4) A failed attempt is counted even when the caller's context is gone.
+// The row's own failure (not the database's) counts: 4 before, 5 after.
 func TestMarkFailedOutlivesItsContext(t *testing.T) {
 	f := newFixture(t)
 	f.holdBilling()
@@ -179,7 +179,7 @@ func TestMarkFailedOutlivesItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	f.svc.markFailed(ctx, "gone", 4, errors.New("deadline"))
-	require.Equal(t, "failed 4 deadline", f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') || ' ' ||
+	require.Equal(t, "failed 5 deadline", f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') || ' ' ||
 		(billing_detail->>'error') FROM usage_logs WHERE request_id = 'gone'`))
 }
 
@@ -272,8 +272,8 @@ func TestPipelineReservedRowReconciles(t *testing.T) {
 	rf.svc.Stop(ctx)
 }
 
-// A row a retry marked failed (its cost reset) while the pool still held it
-// is billed by the pool at its price, not for free.
+// A row a retry marked failed while the pool still held it keeps its cost
+// and is billed by the pool at its price.
 func TestPoolBillsAtItsPriceAfterAFailedRetry(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -282,7 +282,7 @@ func TestPoolBillsAtItsPriceAfterAFailedRetry(t *testing.T) {
 	require.NoError(t, err)
 	in := <-f.svc.billing.queue
 	f.svc.markFailed(ctx, "held", 2, errors.New("retry failed"))
-	require.Equal(t, "failed 0.00000000", f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'held'`))
+	require.Equal(t, "failed 0.70800000", f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'held'`))
 	require.NoError(t, f.svc.bill(ctx, in))
 	require.Equal(t, "billed 0.70800000", f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'held'`))
 	f.assertBilledOnce(decimal.NewFromInt(10))

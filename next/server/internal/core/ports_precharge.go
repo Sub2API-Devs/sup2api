@@ -1,20 +1,12 @@
 package core
 
-import (
-	"context"
+import "context"
 
-	"gorm.io/gorm"
-)
-
-// RequestPrecharger owns money reserved before any upstream traffic.
+// RequestPrecharger admits a request on its estimate before any upstream
+// traffic: the estimate is priced and checked against the cached balance,
+// and nothing is reserved or written (CONTRACTS §165). The request is billed
+// once, after it finished (UsageBiller).
 type RequestPrecharger interface {
 	PreConsumeTokens(context.Context) (int64, error)
 	Precharge(context.Context, *UsageRecord) error
-}
-
-// PrechargeReleaser is implemented by the ledger. Release and final billing
-// share the usage transaction, so final settlement never charges twice.
-type PrechargeReleaser interface {
-	ReleasePrechargeTx(context.Context, *gorm.DB, int64, string) (*LedgerResult, error)
-	ReleaseExpiredPrecharges(context.Context) error
 }

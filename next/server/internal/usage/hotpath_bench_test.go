@@ -78,8 +78,8 @@ func (s *benchSettler) insert(b *testing.B, rec *core.UsageRecord) {
 }
 
 // A free request's row: one transaction with the usage_logs insert (ON
-// CONFLICT (request_id) DO NOTHING RETURNING id), the release of a
-// precharge it might hold (releaseSQL) and the usage.recorded event.
+// CONFLICT (request_id) DO NOTHING RETURNING id) and the usage.recorded
+// event.
 func BenchmarkHotSettlerInsertFree(b *testing.B) {
 	s := newBenchSettler(b)
 	s.insert(b, s.record(-1, false)) // prepares the statements
