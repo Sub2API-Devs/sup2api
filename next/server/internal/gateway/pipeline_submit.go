@@ -115,8 +115,8 @@ func (c *call) readingEmpty() error {
 
 // endUnreported ends as unreported, when why says so, a request served by
 // account whose answer the host read: the client keeps what it was sent and
-// the record is the free usage_unreported one (submit releases the
-// precharge), logged at ERROR as ExecutionRecords.CloseExecutionUnreported
+// the record is the free usage_unreported one (nothing billed), logged at
+// ERROR as ExecutionRecords.CloseExecutionUnreported
 // does for a relay that waited. It runs when the attempt ends, before the
 // account is credited with the request: an unreported request neither
 // renews its sticky binding nor touches the account's last use.
@@ -137,9 +137,9 @@ func (c *call) endUnreported(ctx context.Context, account int64, why error) {
 //
 // An answer read to its end already holds the real usage and is billed as it
 // stands. Any other one that is not waived pays the estimate it was
-// pre-charged for instead of the nothing a cut-off stream reports: the usage
+// admitted on instead of the nothing a cut-off stream reports: the usage
 // event comes last in every streaming protocol, so hanging up just before it
-// would otherwise release the hold and give the output away.
+// would otherwise give the output away.
 //
 // Not applied when the client left before any upstream answer (nothing was
 // consumed), when the endpoint bills nothing, or when a plugin accounted for
@@ -177,7 +177,7 @@ func (c *call) settleCanceled(ctx context.Context, rec *core.UsageRecord, billin
 }
 
 // canceledTokens is the usage of a request cut off mid-answer: what the
-// answer had reported, completed from the pre-charge estimate.
+// answer had reported, completed from the admission estimate.
 //
 // The prompt side (input and the three cache counts) is taken from one source
 // only. The estimate counts the whole prompt as input, while a response
@@ -203,7 +203,7 @@ func canceledTokens(reported, est core.UsageTokens) core.UsageTokens {
 // and on the record, under usage_logs.anomalies.
 //
 // The settler would have dropped it anyway (initialStatus reads Billable
-// first), silently: no pre-charge, no pending_settlements entry, no reconcile,
+// first), silently: no charge, no pending_settlements entry, no reconcile,
 // for a job the upstream really started - the shape CONTRACTS §25.5 found in
 // the first plugin to reserve, where the submit endpoint had been marked
 // billing "free" because "the submit itself has no final usage". The manifest

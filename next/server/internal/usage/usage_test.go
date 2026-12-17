@@ -37,7 +37,13 @@ const a6Expr = `(len <= 200000 ? tier("standard", p*3 + c*15 + cr*0.3 + cc*3.75 
 type flakyLedger struct {
 	*billing.Service
 	fail atomic.Int32
+	// transient makes the failures the database's (a deadline), which
+	// count no attempt.
+	transient atomic.Bool
 }
+
+// errDatabaseDown is flakyLedger's transient failure.
+var errDatabaseDown = fmt.Errorf("bill usage: %w", context.DeadlineExceeded)
 
 func (f *flakyLedger) ApplyTx(ctx context.Context, tx *gorm.DB, ch core.LedgerChange) (*core.LedgerResult, error) {
 	if f.fail.Add(-1) >= 0 {
@@ -48,6 +54,9 @@ func (f *flakyLedger) ApplyTx(ctx context.Context, tx *gorm.DB, ch core.LedgerCh
 
 func (f *flakyLedger) BillUsage(ctx context.Context, in core.BillInput) (core.BillResult, error) {
 	if f.fail.Add(-1) >= 0 {
+		if f.transient.Load() {
+			return core.BillResult{}, errDatabaseDown
+		}
 		return core.BillResult{}, errors.New("ledger unavailable")
 	}
 	return f.Service.BillUsage(ctx, in)
