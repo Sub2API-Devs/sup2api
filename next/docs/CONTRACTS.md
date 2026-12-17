@@ -11212,7 +11212,7 @@ codex 全部上游请求：
 4. 插件收到的 `ExecuteRequest` 与网关一致：`Account.platform` 是端点的平台，`RequestMeta` 带 `request_id`（`probe-<uuid>`）、`protocol` / `client_protocol`、映射后的 `model`、`stream`、全局层与账号层合成的 `environment`、`endpoint`、`upstream_endpoint`、`account_id`，模型在路径参数里的端点（Gemini）带 `path_params`；`inbound_headers` 为空；`extract_usage` 按端点的 `usageSource`；
 5. 回答由插件写的端点（`answer: "plugin"` 且用量不由插件读，如 bedrock、vertex）走 `ExecuteStream`（与 §151 账号测试同一套驱动），其余走 `Execute`：不等待的 relay 在 `Execute` 返回后由核心发出，等待的 relay 在 `Relay` 回调里发出并把观测（非流式带整个响应体）或失败交给插件；
 6. relay 的检查与网关的 `relay_check` 相同：`protocol.CheckRelayHeaders`、`core.CheckPluginUpstream`（清单 `externalServices` 或账号自己的上游地址，加管理员的插件网络访问）、SSRF 守卫（直连解析检查，经代理只拒字面私有地址；`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开）；请求头分层为插件默认头、账号覆盖的决定、插件权威头；不跟随重定向；
-7. 回答最多读 512 KiB；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码收到的部分：拼接文本增量作为 `text`，最后一个用量事件（没有时取 `Start.usage_in`）给出 `input_tokens`（含缓存读写）与 `output_tokens`（拿不到为 0），结束事件归一化为 `finish_reason`；流里的错误事件作为失败。
+7. 回答整份读取，不设大小上限（讨论串 #77/#78：原先写死的 512 KiB 会把长回答静默截断、判成不完整并被反复重发；回答只用于解码、不转发，读取由 `timeout_seconds` 约束，符合 §112.16）；2xx 时按 `Content-Type`（`text/event-stream` 为流，含 `json` 为单体，否则按构建结果）用 `BuiltinOutbound(协议).NewReader` 解码收到的回答：拼接文本增量作为 `text`，最后一个用量事件（没有时取 `Start.usage_in`）给出 `input_tokens`（含缓存读写）与 `output_tokens`（拿不到为 0），结束事件归一化为 `finish_reason`；流里的错误事件作为失败。
 
 **完整回答**（讨论串 #67，用户决定：不做早停）：`ok` 只在 2xx、解码无错且 `finish_reason` 为 `"stop"` 时为真。`finish_reason` 的取值（`account.probeFinish`，`protocol.ProbeFinishStop`）：
 
@@ -11362,6 +11362,10 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **检测被中断**：一次检测被运行的结束打断（ctx 已结束，或探测已经被任务截止前 30 秒截短）时，已跑完的轮仍写进明细（状态 `error`、`message` 为 ctx 或超时的错误）；结果不记 `error`，保持 running，由续跑的运行重新检测。按上面的运行窗口，按时开始的检测不会被截断，这只发生在核心升级、插件升级、节点停机等提前结束的情况（ctx 被取消时本次运行以失败结束，running 的对象等下一次排队的运行接着测）。
 - **账号删除**：清单加能力 `app.events.v1`，订阅 `account.deleted`（宿主权限 `events`，`scope.subscribe` 只含它；从 0.2.x 升级时管理员要重新确认授权）。收到后在一个事务里删掉这些账号在 `plg_modelcheck__results` 和 `plg_modelcheck__runs` 里的行并广播刷新；删除失败时整批不确认，由核心重投。账号覆盖、分组规则里的账号 id 不动（下次保存配置时按账号目录处理）。订阅从建立时的最新事件开始（不回放历史），升级前已删账号的结果要手工清理一次，SQL 见 `next/deploy/gateway/ovh/README.md`“待上线”一节。
 - **界面**：状态“置信度不足 / Low confidence”（结果页多一张计数卡、筛选项、账号浮层计数）；结果表、账号详情、账号浮层显示计票（结论为相符时“相符 2/3”，不符时“不符 2/3”，其余列出三种票数）和“参考库 <日期>”；平均概率的提示说明它只作参考。账号详情的“模型检测”标签页下方新增折叠的“最近检测明细”（`HistoryPanel`，首次展开才请求 `/history`，结果重读时跟着重读）：每次检测可展开看每轮的判定、检测器结论与第一名、每道题每次发送的结果、结束原因、有效数字与回答原文（原文再单独折叠，超过 64 KB 时注明原长）。
+
+### 164.11 0.3.1：`hostCompat` 下限提到核心 0.3.15（2026-12-17，讨论串 #77 审查 P4、#78；无迁移，可滚动；插件协议（4）、Host API（11）不变）
+
+清单 `hostCompat` 从 `>=0.3.5 <0.4.0` 改为 `>=0.3.15 <0.4.0`，插件代码不变。原因：`accounts.probe`（§163）从核心 0.3.11 才有，0.3.0 起的判定依赖核心 0.3.15 的完整回答语义（§163.2 的 `finish_reason`、`input_tokens` / `output_tokens`、`timeout_seconds`、`incomplete_answer` / `probe_timeout`），旧下限让插件能装在不支持这些的核心上（AGENTS“开发规则”第 4 条）。核心不早于 0.3.15 时行为与 0.3.0 相同；探测整份读取回答（§163.2 第 7 条，讨论串 #78）是核心一侧的修复，不要求再提高下限。
 
 ## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 

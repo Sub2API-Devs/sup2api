@@ -49,9 +49,6 @@ import (
 
 var _ core.AccountProber = (*Service)(nil)
 
-// probeMaxAnswer bounds the answer a probe reads.
-const probeMaxAnswer = 512 << 10
-
 // errProbeTimeout is the cause of a probe that ran out of its time limit.
 var errProbeTimeout = errors.New("probe timeout")
 
@@ -251,7 +248,7 @@ func (p *probe) run(ctx context.Context, a *row, in *pluginv1.ProbeAccountModelR
 		p.res.Message, p.res.ErrorCode = e.Message, e.Code
 		return
 	}
-	p.x = &answerTestRun{s: p.s, bt: p.bt, eg: eg, res: &p.res, limit: probeMaxAnswer, guard: p.guard}
+	p.x = &answerTestRun{s: p.s, bt: p.bt, eg: eg, res: &p.res, guard: p.guard}
 	if err := p.request(ctx, in, upModel); err != nil {
 		p.res.Message = err.Error()
 		var returned *core.ParamOverrideError
@@ -418,7 +415,7 @@ func (p *probe) relay(ctx context.Context, req *pluginv1.UpstreamRequest) (*plug
 }
 
 // exchange sends the plugin's relay through the account's egress (no
-// redirect followed) and reads at most probeMaxAnswer bytes of the answer.
+// redirect followed) and reads the whole answer.
 // resp, closed, is nil when the exchange failed in transport.
 func (p *probe) exchange(ctx context.Context, req *pluginv1.UpstreamRequest) (resp *http.Response, transportErr string) {
 	res := &p.res
@@ -433,7 +430,7 @@ func (p *probe) exchange(ctx context.Context, req *pluginv1.UpstreamRequest) (re
 		return nil, transportErr
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, probeMaxAnswer))
+	body, err := io.ReadAll(resp.Body)
 	p.x.answer, p.x.contentType = body, resp.Header.Get("Content-Type")
 	if err != nil {
 		transportErr = transportError(res.Upstream, err)

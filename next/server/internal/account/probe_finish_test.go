@@ -194,3 +194,51 @@ func TestProbeAccountModelUsageRecord(t *testing.T) {
 		t.Fatalf("unpriced record: %+v", rec)
 	}
 }
+
+// A probe reads the whole answer, however long: a streamed reply past the
+// 512 KiB once read is decoded to its end, through Execute and through
+// ExecuteStream (CONTRACTS §163.2 item 7).
+func TestProbeAccountModelLongAnswer(t *testing.T) {
+	pe := setupProbe(t)
+	codex := pe.account("codex", "oauth", probeKey, "")
+	bedrock := pe.account("bedrock", "aws", probeKey, "")
+	chunk := strings.Repeat("x", 1<<10)
+	const chunks = 1 << 10 // 1 MiB of text
+	want := strings.Repeat(chunk, chunks)
+	delta := "event: response.output_text.delta\n" +
+		`data: {"type":"response.output_text.delta","item_id":"m","output_index":0,"content_index":0,"delta":"` + chunk + `"}` + "\n\n"
+	completed := "event: response.completed\n" +
+		`data: {"type":"response.completed","response":{"id":"r","object":"response","status":"completed","model":"gpt-5","output":[],` +
+		`"usage":{"input_tokens":5,"output_tokens":9,"total_tokens":14}}}` + "\n\n"
+	head := responsesHead[:strings.LastIndex(responsesHead, "event: response.output_text.delta")]
+	pe.up.mu.Lock()
+	pe.up.serve = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/messages" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(strings.Replace(sprintf(anthropicAnswer, "end_turn"), `"text":"1 2"`, `"text":"`+want+`"`, 1)))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(head))
+		for range chunks {
+			_, _ = w.Write([]byte(delta))
+			w.(http.Flusher).Flush()
+		}
+		_, _ = w.Write([]byte(completed))
+	}
+	pe.up.mu.Unlock()
+	for _, tc := range []struct {
+		name  string
+		id    int64
+		model string
+	}{{"codex stream", codex, "gpt-5"}, {"bedrock answer", bedrock, "claude-x"}} {
+		out, err := pe.probe(tc.id, tc.model, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if !out.GetOk() || out.GetFinishReason() != "stop" || len(out.GetText()) != len(want) || out.GetText() != want {
+			t.Fatalf("%s: ok=%v code=%q msg=%q finish=%q text=%d bytes", tc.name, out.GetOk(), out.GetErrorCode(),
+				out.GetErrorMessage(), out.GetFinishReason(), len(out.GetText()))
+		}
+	}
+}
