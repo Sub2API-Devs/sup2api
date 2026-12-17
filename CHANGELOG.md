@@ -14,6 +14,12 @@
 - **回归修复**：经转换的 Anthropic 请求重新去掉 Claude Code 的 `x-anthropic-billing-header: ` 系统块（旧 `protocol-codec` 会去掉，IR 转换漏了）。块里的 `cch` 每次请求都变，以前 codex 插件的会话锚点每轮都变、每轮换会话槽。
 - 上线后，已有会话第一次带上 key 或去掉计费头时，codex 插件派生的会话变一次，那一轮缓存可能不命中。
 
+### codex 0.7.9（开发中，讨论串 #75）：只用 Linux User-Agent，冻结已有账号的客户端标识（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
+
+- **User-Agent 必须是 Linux**（PLUGIN-CODEX §47.1）：插件的 TLS 指纹固定为官方 Linux 版，账号凭证和插件设置保存的 `user_agent` 括号里的系统必须是 Linux 或 Linux 发行版，macOS、Windows 和解析不出系统的值保存时被拒（code `linux_only`，中英双语说明原因），授权时表单带来的值同样检查；空值仍表示默认。已存的值运行时照旧发送，只拦保存。原生表单的预设去掉 macOS、Windows 两组，只剩 Ubuntu、Debian、Arch Linux、Fedora，前端用同一规则提前提示。
+- **官方形状的 User-Agent 跟随插件的官方版本**（§47.3）：凭证或设置里 originator 为 `codex-tui` / `codex_cli_rs` 的官方形状 User-Agent，发送时前后两处版本号都换成插件当前对齐的版本（现为 `0.178.0`），存的值不改；手工填写的旧版本号不再原样发出，要原样发送请换别的 originator。
+- **冻结已有账号的客户端标识**（§47.2、§47.4）：新命令 `next/plugins/codex/cmd/codex-freeze-agent` 经控制台 API（访问密钥）给没有自己 User-Agent 的 codex 账号写入此刻实际发送的值（新路由 `GET /api/v1/p/codex/agent/default`，权限 `codex:manage`），没有 `installation_id` 的写入运行时已在用的派生值；默认只预演，`-apply` 才写，可重复执行，`-rollback` 只撤销它写入且之后没人改过的 User-Agent。升级时不自动执行，线上执行需单独决定。
+
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
