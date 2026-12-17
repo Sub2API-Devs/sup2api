@@ -141,6 +141,8 @@ pub fn now_ms() -> u64 {
 pub enum Next {
     Keep,
     Put(Vec<u8>),
+    /// `Put` with this TTL instead of the call's.
+    PutFor(Vec<u8>, Duration),
     Delete,
 }
 
@@ -170,11 +172,12 @@ pub async fn update_from<T>(
 ) -> StateResult<T> {
     for attempt in 0u32.. {
         let (next, out) = f(current.as_deref());
-        let value = match next {
+        let (value, ttl) = match next {
             Next::Keep => return Ok(out),
-            Next::Put(v) => Some(v),
+            Next::Put(v) => (Some(v), ttl),
+            Next::PutFor(v, t) => (Some(v), Some(t)),
             Next::Delete if current.is_none() => return Ok(out),
-            Next::Delete => None,
+            Next::Delete => (None, ttl),
         };
         let req = Cas {
             expect: current.take(),

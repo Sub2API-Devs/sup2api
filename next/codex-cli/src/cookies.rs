@@ -7,7 +7,7 @@ use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::state_backend::{self, SharedBackend, StateBackend, StateError, StateResult};
+use crate::state_backend::{self, Next, SharedBackend, StateBackend, StateResult};
 
 const MAX_COOKIES_PER_HOST: usize = 32;
 const MAX_COOKIE_VALUE_BYTES: usize = 4096;
@@ -151,10 +151,36 @@ impl Default for ChatGptCookieStore {
 /// Longest a cookie is kept (also without `Max-Age`).
 const MAX_COOKIE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Jar(BTreeMap<String, JarCookie>);
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+impl Jar {
+    /// The live cookies of a stored jar (a value that does not decode is an
+    /// empty jar).
+    fn decode(raw: Option<&[u8]>, now: u64) -> Self {
+        let mut jar: Jar = raw
+            .and_then(|b| serde_json::from_slice(b).ok())
+            .unwrap_or_default();
+        jar.0.retain(|_, c| now < c.expires_ms);
+        jar
+    }
+
+    /// What to store: the jar until its last cookie expires, or nothing.
+    fn encode(&self, now: u64) -> Next {
+        let Some(last) = self.0.values().map(|c| c.expires_ms).max() else {
+            return Next::Delete;
+        };
+        match serde_json::to_vec(self) {
+            Ok(bytes) => Next::PutFor(
+                bytes,
+                Duration::from_millis(last.saturating_sub(now).max(1)),
+            ),
+            Err(_) => Next::Keep,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct JarCookie {
     #[serde(rename = "v")]
     value: String,
@@ -258,29 +284,30 @@ impl ChatGptCookieStore {
             || host.ends_with(".chat.openai.com")
     }
 
-    async fn load(&self, scope: &str, key: &str) -> StateResult<Jar> {
-        self.load_via(self.backend(scope), key).await
-    }
-
     async fn load_via(&self, be: &dyn StateBackend, key: &str) -> StateResult<Jar> {
         let raw = state_backend::get(be, key).await?;
-        let mut jar: Jar = raw
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        let now = state_backend::now_ms();
-        jar.0.retain(|_, c| now < c.expires_ms);
-        Ok(jar)
+        Ok(Jar::decode(raw.as_deref(), state_backend::now_ms()))
     }
 
-    async fn store(&self, scope: &str, key: &str, jar: &Jar) -> StateResult<()> {
+    /// Reads the jar, runs `f` on its live cookies and swaps the result in
+    /// (compare-and-swap, `f` reruns on the value that won a conflict): a
+    /// write never rests on a stale read, so an evicted affinity cookie is
+    /// not written back by a response that read the jar before, and two
+    /// responses' `Set-Cookie`s both land. An empty jar is deleted, an
+    /// unchanged one is not written.
+    async fn modify(&self, scope: &str, key: &str, mut f: impl FnMut(&mut Jar)) -> StateResult<()> {
         let be = self.backend(scope);
-        let now = state_backend::now_ms();
-        let Some(last) = jar.0.values().map(|c| c.expires_ms).max() else {
-            return be.delete(&[key.to_string()]).await;
-        };
-        let bytes = serde_json::to_vec(jar).map_err(|_| StateError("encode jar".into()))?;
-        let ttl = Duration::from_millis(last.saturating_sub(now).max(1));
-        be.set(key, bytes, Some(ttl)).await
+        state_backend::update(be, key, None, |cur| {
+            let now = state_backend::now_ms();
+            let before = Jar::decode(cur, now);
+            let mut jar = before.clone();
+            f(&mut jar);
+            if jar == before {
+                return (Next::Keep, ());
+            }
+            (jar.encode(now), ())
+        })
+        .await
     }
 
     /// Stores the allowed cookies of a response (a failure is only logged:
@@ -321,17 +348,12 @@ impl ChatGptCookieStore {
     }
 
     async fn evict_host(&self, scope: &str, key: &str) -> StateResult<()> {
-        let mut jar = self.load(scope, key).await?;
-        if !ROUTING_AFFINITY_COOKIES
-            .iter()
-            .any(|n| jar.0.contains_key(*n))
-        {
-            return Ok(());
-        }
-        for name in ROUTING_AFFINITY_COOKIES {
-            jar.0.remove(*name);
-        }
-        self.store(scope, key, &jar).await
+        self.modify(scope, key, |jar| {
+            for name in ROUTING_AFFINITY_COOKIES {
+                jar.0.remove(*name);
+            }
+        })
+        .await
     }
 
     pub async fn set_cookies(
@@ -351,24 +373,24 @@ impl ChatGptCookieStore {
         if updates.is_empty() {
             return Ok(());
         }
-        let key = jar_key(scope, &host);
-        let mut jar = self.load(scope, &key).await?;
-        let now = state_backend::now_ms();
-        for u in updates {
-            if u.value.is_empty() {
-                jar.0.remove(&u.name);
-            } else if jar.0.contains_key(&u.name) || jar.0.len() < MAX_COOKIES_PER_HOST {
-                let ttl = u.max_age.unwrap_or(MAX_COOKIE_TTL).min(MAX_COOKIE_TTL);
-                jar.0.insert(
-                    u.name,
-                    JarCookie {
-                        value: u.value,
-                        expires_ms: now.saturating_add(ttl.as_millis() as u64),
-                    },
-                );
+        self.modify(scope, &jar_key(scope, &host), |jar| {
+            let now = state_backend::now_ms();
+            for u in &updates {
+                if u.value.is_empty() {
+                    jar.0.remove(&u.name);
+                } else if jar.0.contains_key(&u.name) || jar.0.len() < MAX_COOKIES_PER_HOST {
+                    let ttl = u.max_age.unwrap_or(MAX_COOKIE_TTL).min(MAX_COOKIE_TTL);
+                    jar.0.insert(
+                        u.name.clone(),
+                        JarCookie {
+                            value: u.value.clone(),
+                            expires_ms: now.saturating_add(ttl.as_millis() as u64),
+                        },
+                    );
+                }
             }
-        }
-        self.store(scope, &key, &jar).await
+        })
+        .await
     }
 
     #[cfg(test)]
@@ -769,5 +791,136 @@ mod tests {
             .merged_cookie_header_for_url(&proxied, &chatgpt, None)
             .await
             .is_err());
+    }
+
+    /// A store that lets another node act between this node's read and its
+    /// write: `between` runs right before the first write.
+    struct Interleaved {
+        inner: SharedBackend,
+        between: Mutex<Option<futures_util::future::BoxFuture<'static, ()>>>,
+    }
+
+    impl StateBackend for Interleaved {
+        fn get_many<'a>(
+            &'a self,
+            keys: &'a [String],
+        ) -> futures_util::future::BoxFuture<'a, StateResult<Vec<Option<Vec<u8>>>>> {
+            self.inner.get_many(keys)
+        }
+        fn set<'a>(
+            &'a self,
+            key: &'a str,
+            value: Vec<u8>,
+            ttl: Option<Duration>,
+        ) -> futures_util::future::BoxFuture<'a, StateResult<()>> {
+            Box::pin(async move {
+                self.run_between().await;
+                self.inner.set(key, value, ttl).await
+            })
+        }
+        fn delete<'a>(
+            &'a self,
+            keys: &'a [String],
+        ) -> futures_util::future::BoxFuture<'a, StateResult<()>> {
+            self.inner.delete(keys)
+        }
+        fn cas<'a>(
+            &'a self,
+            key: &'a str,
+            req: state_backend::Cas,
+        ) -> futures_util::future::BoxFuture<'a, StateResult<state_backend::CasOutcome>> {
+            Box::pin(async move {
+                self.run_between().await;
+                self.inner.cas(key, req).await
+            })
+        }
+    }
+
+    impl Interleaved {
+        /// The other node's action, before this node's first write (a blind
+        /// set would overwrite it, a compare-and-swap sees it).
+        async fn run_between(&self) {
+            let between = self.between.lock().unwrap().take();
+            if let Some(f) = between {
+                f.await;
+            }
+        }
+    }
+
+    /// Node B (`b_set`) writes after node A (`a_act`) changed the jar that B
+    /// had already read.
+    async fn race(
+        a_act: impl FnOnce(
+            Arc<ChatGptCookieStore>,
+            String,
+        ) -> futures_util::future::BoxFuture<'static, ()>,
+        b_set: &[HeaderValue],
+    ) -> Option<HeaderValue> {
+        let shared = state_backend::memory();
+        let a = Arc::new(ChatGptCookieStore::with_shared(shared.clone()));
+        let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let headers = vec![("chatgpt-account-id".to_string(), "acct".to_string())];
+        let scope = resolve_account_scope(Some("account:7"), Some("socks5h://p:1"), &headers);
+        let start = [
+            HeaderValue::from_static("__cf_bm=bm1; Max-Age=1800"),
+            HeaderValue::from_static("__oailb=lb1"),
+        ];
+        a.set_cookies(&scope, &start, &chatgpt).await.unwrap();
+        let b = ChatGptCookieStore::with_shared(Arc::new(Interleaved {
+            inner: shared,
+            between: Mutex::new(Some(a_act(a.clone(), scope.clone()))),
+        }));
+        b.set_cookies(&scope, b_set, &chatgpt).await.unwrap();
+        a.cookie_header_for_url(&scope, &chatgpt).await
+    }
+
+    /// Node A evicts the affinity cookie (a 529) while node B saves a
+    /// response's `__cf_bm` from the jar it read before: `__oailb` stays gone.
+    #[tokio::test]
+    async fn an_evicted_affinity_cookie_is_not_written_back() {
+        let got = race(
+            |a, scope| Box::pin(async move { a.evict_routing_affinity(&scope).await }),
+            &[HeaderValue::from_static("__cf_bm=bm2; Max-Age=1800")],
+        )
+        .await;
+        assert_eq!(got.unwrap(), "__cf_bm=bm2");
+    }
+
+    /// Two responses on two nodes set different cookies at once: both land.
+    #[tokio::test]
+    async fn concurrent_set_cookies_keep_both() {
+        let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let got = race(
+            move |a, scope| {
+                Box::pin(async move {
+                    let set = [HeaderValue::from_static("cf_clearance=cl1; Max-Age=1800")];
+                    a.set_cookies(&scope, &set, &chatgpt).await.unwrap();
+                })
+            },
+            &[HeaderValue::from_static("__cf_bm=bm2; Max-Age=1800")],
+        )
+        .await;
+        assert_eq!(got.unwrap(), "__cf_bm=bm2; __oailb=lb1; cf_clearance=cl1");
+    }
+
+    /// Evicting the last cookie deletes the jar; an unchanged jar is not
+    /// written.
+    #[tokio::test]
+    async fn an_empty_jar_is_deleted_and_an_unchanged_one_not_written() {
+        let counting = Arc::new(state_backend::CountingBackend::new());
+        let store = ChatGptCookieStore::with_shared(counting.clone());
+        let chatgpt = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let headers = vec![("chatgpt-account-id".to_string(), "acct".to_string())];
+        let scope = resolve_account_scope(Some("account:7"), Some("socks5h://p:1"), &headers);
+        let lb = [HeaderValue::from_static("__oailb=lb1")];
+        store.set_cookies(&scope, &lb, &chatgpt).await.unwrap();
+        let after_set = counting.count();
+        store.evict_routing_affinity(&scope).await;
+        let key = jar_key(&scope, "chatgpt.com");
+        assert_eq!(state_backend::get(&*counting, &key).await.unwrap(), None);
+        let before = counting.count();
+        store.evict_routing_affinity(&scope).await;
+        assert_eq!(counting.count() - before, 1, "only the read");
+        assert!(after_set >= 2);
     }
 }
