@@ -1,6 +1,9 @@
 package canon
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -353,6 +356,71 @@ func TestAnthropicToResponses(t *testing.T) {
 	})
 	// (the schema leaves the object open: OpenAI's strict mode refuses it)
 	expectLosses(t, lost, "other:max_tokens", "other:output_config.format.strict", "other:stop_sequences", "reasoning:messages[1].content[0]")
+}
+
+// Claude Code's billing header block changes with every request; a
+// converted request leaves it out and keeps the rest of the system prompt
+// (protocol-codec did the same).
+func TestAnthropicBillingHeaderLeftOut(t *testing.T) {
+	const header = "x-anthropic-billing-header: cc_version=2.1.1; cch=0a1b2;"
+	for _, system := range []string{
+		`[{"type": "text", "text": "` + header + `"}, {"type": "text", "text": "A"}, {"type": "text", "text": "B", "cache_control": {"type": "ephemeral"}}]`,
+		`"` + header + `"`,
+	} {
+		for _, to := range []string{pResponses, pChat} {
+			j, _, lost := mustConvert(t, pAnthropic, to, `{"model": "m", "max_tokens": 8, "system": `+system+`,
+				"messages": [{"role": "user", "content": "hi"}]}`, Options{})
+			if strings.Contains(j.Raw, "billing-header") {
+				t.Fatalf("%s: billing header kept: %s", to, j.Raw)
+			}
+			if strings.HasPrefix(system, "[") && !strings.Contains(j.Raw, `"A`) {
+				t.Fatalf("%s: system lost: %s", to, j.Raw)
+			}
+			if slices.ContainsFunc(lost, func(l string) bool { return strings.HasPrefix(l, "other:system[0]") || l == "other:system" }) {
+				t.Fatalf("%s: losses %v", to, lost)
+			}
+		}
+	}
+	j, _, _ := mustConvert(t, pAnthropic, pResponses, `{"model": "m", "max_tokens": 8,
+		"system": [{"type": "text", "text": "`+header+`"}, {"type": "text", "text": "A"}, {"type": "text", "text": "B"}],
+		"messages": [{"role": "user", "content": "hi"}]}`, Options{})
+	expectJSON(t, j, map[string]string{"instructions": "A\n\nB"})
+}
+
+// The gateway's session value is the cache key of a request whose client
+// gave none: written as an OpenAI upstream takes it (at most 64 characters,
+// a longer one as its SHA-256), left out without a loss elsewhere.
+func TestSessionCacheKey(t *testing.T) {
+	long := strings.Repeat("u", 65)
+	sum := sha256.Sum256([]byte(long))
+	for _, c := range []struct{ from, to, body, session, want string }{
+		{pAnthropic, pResponses, `{"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}`, "sess-1", "sess-1"},
+		{pAnthropic, pChat, `{"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}`, long, hex.EncodeToString(sum[:])},
+		{pChat, pResponses, `{"model": "m", "messages": [{"role": "user", "content": "hi"}]}`, "sess-2", "sess-2"},
+		{pChat, pResponses, `{"model": "m", "prompt_cache_key": "client", "messages": [{"role": "user", "content": "hi"}]}`, "sess-3", "client"},
+		{pChat, pResponses, `{"model": "m", "messages": [{"role": "user", "content": "hi"}]}`, "", ""},
+		{pChat, pAnthropic, `{"model": "m", "messages": [{"role": "user", "content": "hi"}]}`, "sess-4", ""},
+	} {
+		p, ok := assembled(c.from, c.to)
+		if !ok {
+			t.Fatalf("no pair %s -> %s", c.from, c.to)
+		}
+		req, _, err := p.in.Parse(context.Background(), ParseInput{Body: []byte(c.body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetSessionCacheKey(c.session)
+		built, err := p.out.Build(context.Background(), req, BuildOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := gjson.GetBytes(built.Body, "prompt_cache_key").String(); got != c.want {
+			t.Errorf("%s -> %s with %q: prompt_cache_key %q, want %q", c.from, c.to, c.session, got, c.want)
+		}
+		if slices.ContainsFunc(built.Losses, func(l Loss) bool { return l.Path == "" }) {
+			t.Errorf("%s -> %s: the session key is a loss: %v", c.from, c.to, built.Losses)
+		}
+	}
 }
 
 func TestResponsesToChat(t *testing.T) {
