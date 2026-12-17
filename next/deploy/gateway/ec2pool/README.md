@@ -19,10 +19,10 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 
 ## 待上线：迁移 0135/0136 与 modelcheck 0.3.0（develop，讨论串 #67、#68、#69；尚未部署）
 
-步骤与 server 相同，见 [ovh 手册](../ovh/README.md)的“待上线”一节（备份、primary-first-v1、托管部署上了新迁移后只能用备份回退、modelcheck 0.3.0 的授权确认、孤儿结果清理 SQL、回退到 0.2.x 的 `low_confidence` 限制、probe 的统计口径）。这台的差异：
+server 集群已于 2026-12-17 上线 0.3.15，步骤见 [ovh 手册](../ovh/README.md)的部署记录 2026-12-17 一条（备份、primary-first-v1、托管部署上了新迁移后只能用备份回退、孤儿结果清理 SQL、回退到 0.2.x 的 `low_confidence` 限制、probe 的统计口径）。这台的差异：
 
 - 单节点，primary-first 照常会停服几秒；回退只能用升级前的 `pg_dump`（`backups/`）恢复。
-- modelcheck 目前是 0.2.0 预装未启用：内置升级到 0.3.0 后同样要在控制台确认新增的 `events` 权限；不启用就不会执行插件迁移 0003/0004，也不会发起 probe。以后启用时如果之前已有检测结果，按 ovh 手册第 4 步清理一次已删账号的结果。
+- modelcheck 目前是 0.2.0 预装未启用：内置升级会由核心的系统同意自动批准 0.3.0（包括新增的 `events` 权限，server 上实测，不需要控制台确认）；不启用就不会执行插件迁移 0003/0004，也不会发起 probe。以后启用时如果之前已有检测结果，按 ovh 手册第 4 步清理一次已删账号的结果。
 
 ## 2026-12-16 核心 0.3.13（无迁移，primary-first，本机构建；modelcheck 0.2.0、内置 codex 换成线上 0.7.6 原包）
 

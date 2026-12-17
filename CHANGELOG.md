@@ -8,37 +8,6 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心：插件授权兜底轮询改看授权水位（开发中，讨论串 #68；核心迁移 0136，只加不删；改库，托管升级按 primary-first-v1 发布，升级前必须备份，上线后不能直接回退到 0.3.14；插件协议 4、Host API 11 不变）
-
-- **对账不再每轮重读授权**（CONTRACTS §5.7“授权水位”）：rollout 对账每 5 秒对每个本地插件实例重读插件行和授权（`plugin_permission_grants` ∪ `plugin_staged_grants`），线上约每秒 17 次。现在每插件一个授权水位 `plugin_auth_revisions.revision`，对账在已有的插件查询里顺带读出，水位没变就不读库，变了才全量重读。事件不看水位：授权写入后的本节点刷新照旧无条件重读；其他节点收到 `plugin:events` 的 `config` 广播后，下一轮对账对该插件强制重读（水位按 0），不受水位影响。撤权 fence 不变。广播丢失时靠兜底对账收敛，最坏为一个对账间隔（5 秒）加一轮对账的耗时。
-- **托管核心的就绪检查同样看水位**：网关约每 3 秒查一次核心 status，其中就绪检查原来每次为每个启用插件读一次授权表；现在按（插件、本地版本、水位）缓存上次读到的授权，水位或本地版本变了才重读，判定逻辑不变。
-- **迁移 `0136_plugin_auth_revisions.sql`**：新表 `plugin_auth_revisions(plugin_key, revision)`，按现有插件回填 1；触发器在写入的同一事务里递增水位：两张授权表的增删改与 TRUNCATE、`plugins` 新插入的行和 `config_enc`、`egress_policy`、`resource_limits` 的变化（其它列不递增）。只有非托管部署可能出现新旧核心混跑：这时老核心写授权同样递增，老核心自己照旧每轮全量读。
-- **托管部署不能直接回退**：0.3.14 及更早的核心遇到库里不认识的迁移会拒绝启动（`VerifyCoreSchema`），网关也拒绝跨 schema 的自动回退；上了 0136 后要回到 0.3.14 只能用升级前的数据库备份恢复，所以升级前必须备份。
-
-### 核心：账号探测要完整回答、有时限、写不计费的使用记录（开发中，讨论串 #67；核心迁移 0135，改库的版本按 primary-first-v1 发布；迁移只给 `usage_logs` 加一个带常量默认值的列（只改目录、不重写表）；非托管部署回退到旧核心是安全的（旧核心照常读写），但已写入的 probe 记录会进入旧版本的概览和汇总；托管部署上了新迁移后不能直接回退到 0.3.14（旧核心拒绝启动、网关拒绝跨 schema 回退），只能用升级前的备份恢复；插件协议 4、Host API 11 不变）
-
-- **`ProbeAccountModel` 只认正常结束的完整回答**（CONTRACTS §163.2）：回答新增 `finish_reason`（各协议归一为 `stop`、`length`、`content_filter`、`refusal`、`tool_calls`、`other`，没收到结束事件为空）和 `input_tokens`、`output_tokens`。2xx 但没有正常结束（被截断、拒答、内容过滤、停不下来）时 `ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因，已收到的文本照常返回。
-- **单条探测有时限**：请求新增 `timeout_seconds`（0 取 300 秒，最多 900 秒），超时 `ok=false`、`error_code="probe_timeout"`，返回已收到的文本。SDK `protocol.ProbeTimeout`、`ProbeDefaultTimeout`、`ProbeMaxTimeout`、`ProbeFinishStop`。
-- **每条探测写一条使用记录，不计费**：`usage_logs` 新增 `source_plugin`（迁移 `0135_usage_source_plugin.sql`，只改目录、不重写表），记调用插件（如 `modelcheck`）；记录没有用户、Key、分组，`billing_status` 为 `free`、费用 0，不扣余额、不占 Key 额度、不计入账号与统计里的费用，也不发 `usage.recorded`；按全局价格算出的成本只作参考写进 `billing_detail.reference_cost`。管理员的使用记录在“用户”处显示来源（“模型检测”），“更多筛选”里可按来源（网关请求 / 插件请求）筛选，接口另有 `source_plugin=<key>`；计费详情显示“参考费用（不计费）”。运营方的概览（总量与今日活跃用户）、汇总（`/usage/summary` 的所有维度，含总量 `group_by=none`、按分组、按 Key、按用户）和实时指标（`/usage/realtime` 的 RPM、TPM、近一分钟失败数）默认不含探测记录（讨论串 #69 统一口径，CONTRACTS §66.7、§163；之前按分组的排行会多出一个“0”分组、实时失败数会被检测拉高），显式传 `source=plugin`（只看探测）或 `source=all`（都算）时照样查得到；按用户的汇总始终不含。导出的“用户”列写来源名称；账号侧的统计和账号用量仍计入探测的请求数和 token（账号真实服务的用量，费用为 0）。账号控制台的“测试”仍不写使用记录。
-- **升级与回退**：改库，按 primary-first-v1 发布，升级前备份；托管部署回退只能用备份恢复（见上）。步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节。
-
-### modelcheck 0.3.0（开发中，讨论串 #67）：官网口径的 75% 阈值与各轮计票、检测明细、参考库随插件内置（插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql`，核心无迁移，可滚动）
-
-- **判定改用官网口径**（CONTRACTS §164.10）：每轮第一名置信度不低于 75% 才算“相符”或“不符”，多数轮相符才相符、多数轮不符才不符，否则记为新状态“置信度不足”。置信度不足和样本不足一样不触发自动停用、也不解除。界面显示各轮计票（如“相符 2/3”）和参考库版本，平均概率只作参考。
-- **回答是否有效跟 SDK 走**：不再照抄 SDK 的数字门槛，改用 SDK 对每条回答的诊断决定是否补发。
-- **检测明细**：每个账号、模型保留最近 5 次检测的每轮判定、每道题的回答原文（每条最多 64 KB）、发送结果与检测器诊断，在账号详情的“模型检测”标签页里折叠查看。
-- **参考库随插件版本固定**：参考库编进插件，不再每天从网上下载，插件不再申请联网权限；同一插件版本的各节点用同一份参考库（本版为 2026-12-14 构建）。
-- **接上核心 probe 契约**：回答的结束原因、输入与输出 token 写进检测明细；没有正常结束（`incomplete_answer`）或超时（`probe_timeout`）的探测按可重试错误补发。每条探测最多 10 分钟，补发不超过补发预算的剩余，都不晚于任务截止前 30 秒。核心旧版本会忽略这些字段：探测没有时限，明细里也没有结束原因和 token。
-- **补发预算 10 分钟、任务时限 1 小时**：补发预算从 4 分钟放宽到 10 分钟（与单条时限相同）；任务时限从 30 分钟改为 1 小时，离截止不足“轮数 × 10 分钟 + 1.5 分钟”时不再开始新检测，在途的做完后自动续跑，同一账号后面的模型由续跑接着测。
-- **自动停用的原因改用不符票指向的模型**：取投“不符”的各轮里票数最多的模型（票数相同取概率高的），插件迁移 `0004_mismatch_model.sql` 记在结果里；界面在第一名模型旁边显示“不符票指向 <模型>”。
-- **检测被打断时保留已跑完的轮**：明细照记（状态“失败”），结果保持“检测中”，由续跑重新检测，不记成失败。
-- **账号删除后清理**：订阅 `account.deleted`，删掉该账号的检测结果和明细。新增宿主权限 `events`（只订阅这一个事件），升级时需要管理员重新确认授权。
-- **参考数据的来源与许可**：SDK fork 记下上游 commit（`third_party/lmfpd/SUB2API.md`：tag `sdk/go/v0.2.2`，`f5eab0c4`）；参考库的来源 `https://lm.ikale.io/data/`、获取时间、大小和摘要写在 `internal/verifier/ikale/refdata/README.md`；数据按 MIT 许可，已获作者授权随插件再分发，版权方与 `third_party/lmfpd/LICENSE` 一致。
-- **升级说明**（步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节）：
-  - 新增 `events` 权限（中风险），内置升级后 0.3.0 停在 `awaiting_consent`，0.2.1 继续运行；管理员在控制台确认授权并启用后，才执行插件迁移 0003、0004 并切到 0.3.0。去掉 `net` 是收窄，不需要同意。
-  - 事件订阅从建立时的最新事件开始，不回放历史：0.3.0 启用前已删除账号的结果和明细不会被清理。启用后用数据库超级用户执行一次：`DELETE FROM plg_modelcheck__results r WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = r.account_id AND a.deleted_at IS NULL);`，对 `plg_modelcheck__runs` 执行同样的语句。
-  - 回退到 0.2.1 时，0.2.1 不认识新状态 `low_confidence`，这些结果不会被正确显示和计数；回退前先删掉它们（`DELETE FROM plg_modelcheck__results WHERE state = 'low_confidence';`），由 0.2.1 重新检测。
-
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
@@ -52,6 +21,58 @@
 
 - **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
 - **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+
+## 2026-12-17
+
+### 核心 0.3.15（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：迁移 0135 probe 使用记录、迁移 0136 插件授权水位、modelcheck 0.3.0（`bc9f68644`；核心迁移 0135、0136，modelcheck 插件迁移 0003、0004；server 双节点 primary-first-v1，中断约 8–9 秒；网关仍 0.1.141）
+
+- **代码**：develop `bc9f68644`（PR #59 合并提交：讨论串 #66 审查修复、#67 PR #54、#68 PR #58、#69 PR #59）。该提交的 CI、next CI、Security Scan 都通过；另在本地按 `next-ci.yml` 全量复跑（Go 1.27.5，嵌入式 PG）全部通过。相对 0.3.14：核心迁移 0135、0136（schema `ff74a74e…6944ee4` → `ef989c10…49d6b6`），modelcheck 0.2.1 → 0.3.0，其余插件、codex-cli、grok-cli、网关都没有变化；Host API 11 不变。开发版本号改为 `0.3.15`（`main.Version`、`Dockerfile`、`build-go.sh`、codex 线路测试的核心版本）。
+- **构建**（server 本机，`stage/own-0.3.15/`，worktree `~/sup2api/release-0.3.15`，122 秒）：`VERSION=0.3.15`；`bin/sub2api` `f49c702c…87fe`、`bin/sub2api-plugin` `2b4bde9a…4764`。codex-cli（`9e6d0aa6…6cd8`）、grok-cli（`81eef70b…c76f`）从 0.3.14 stage 复制；11 个版本没变的内置包（anthropic、codex 0.7.7、dynweight、gemini、grok_build、mailer、moderation 0.16.1、newapi、openai 0.7.2、sub2api、typesafe）逐字节复用 0.3.14 bundle，新包只有 `modelcheck-0.3.0.s2plugin`（`bdb85c14…d03f`）。与 0.3.14 bundle 比对只有核心两个二进制和 modelcheck 0.2.1→0.3.0 变化；trust.pub 与线上一致（`fcb98208…7b08`）；17 个第一方包离线生产模式校验通过。清单 **`5f74da6533a02d72d2bc21aecb15071bf924990e51954f4ab3d3b80af75bec19`**，strategy maintenance。构建前 `updater.releases` 没有 0.3.15。
+- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.15-pre/before-0.3.15-20261217T082545Z.dump`（676,235,718 字节，`pg_restore --list` 918 条，sha256 `b5510778fe8b3773a17a2ec39d3fc7efec842753bac2b62759f6c1e0f80b2f23`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与结果、插件版本与流量基线（server `~/rel0315/`）。
+- **上线**（北京时间 16:39–16:42）：new-api 渠道 392（原 status=1）16:39:18 关闭，sup2api 侧 api_key 118 自 08:08 起就没有请求。预检 primary-first-v1、blockers 为空（revision 635）；计划 `ce098d9d4093e0d70c2b283ee6510388` 16:40:46–16:42:00：ccp 先转发到主节点并停止，sup2api-1 停机，迁移 `0135_usage_source_plugin.sql`、`0136_plugin_auth_revisions.sql` 于 16:41:29 执行，主节点 16:41:31 启动，ccp 16:41:59 恢复本地服务。**中断**：本机 3130 `/readyz` 约 8.3 秒（16:41:24.9–16:41:33.2），`api.prophey.ai` 约 9.3 秒（16:41:27.7–16:41:37.0），ccp 本机 3140 约 7 秒；计划窗口内 10 次请求，只有 1 次 499（主节点停机那一刻客户端断开）。392 于 16:42:34 原样恢复（status=1、abilities 11 条启用）。
+- **modelcheck 0.3.0 授权**：内置包随核心升级时，核心启动时的系统同意按清单授予全部宿主权限（`ensureBuiltin`），16:42:08 自动批准，`events` 授予的 scope 为 `{"subscribe":["account.deleted"]}`（审计 `plugin.consent`，系统操作）；rollout #351 把 0.2.1 换成 0.3.0，插件迁移 0003、0004 16:42:09 执行，16:42:15 active。**没有停在 `awaiting_consent`**，不需要人工确认（原升级说明写错了，已改）。启用状态和配置（version 2，每 6 小时测分组 22 的 gpt-6.3-astra）与升级前一致。已删账号的孤儿结果和 runs 为 0 行，不需要清理。
+- **核验**：
+  - 两节点核心 0.3.15，9 个插件 active、restarts 0（modelcheck 0.3.0，其余版本不变）；`bin/sub2api` 与构建一致。
+  - `schema_migrations` 到 0136；`usage_logs.source_plugin`（varchar，默认 `''`）已存在；`plugin_auth_revisions` 14 行（每个插件一行，modelcheck 因 0.3.0 授权写入升到 26，其余 1）。
+  - 失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置与 verifiers 都与升级前相同。
+  - 两节点日志 ERROR 0、panic 0；WARN 是超管登录、Landlock、重启时的 route 恢复、5 个仅安装插件的“version already stored with other content”（既有现象）和 modelcheck 0.2.1 实例因授权换版重启一次。
+  - 分组 9 临时密钥（191，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages`（claude-haiku-5-5）共 4 次，全部 200、billed，余额变化等于费用合计，`source_plugin` 为空。
+- **观察**（16:42:30–17:01）：38 次请求，28 次成功；失败是 key 141 的 Gemini 400 “Penalty is not enabled for this model”（客户端参数，12-14 起每天都有）8 次和上游 529 overloaded 2 次，5xx 只有这 2 次，401、429、计费 pending/failed、自动停用都是 0。升级前 1 小时（15:40–16:40）217 次、85.71%，失败同样是 529 和上游 400。api_key 118 升级前 1 小时、升级后都是 0 次（24 小时 462 次、99.13%，都在 08:00–08:08），无法对比。
+- **回退**：托管部署跑过 0135/0136 后不能直接回到 0.3.14（旧核心拒绝启动，网关拒绝跨 schema 的反向计划）。优先修复前进；确需回退只能停两节点、用上面的备份恢复、再 `redeploy` 回 0.3.14 清单 `faa402e469981de80579f9850f7ac51739a6afcd57f685fe5f0ee9f3eaead5c4`（会丢掉备份之后的数据，未演练）。modelcheck 回退到 0.2.1 前先删除 `state = 'low_confidence'` 的结果。
+- 现场文件：server `~/rel0315/`、`~/sup2api-managed/stage/own-0.3.15/`；dmit `/root/rel0315/`（3140 探测）；部署记录见共享目录 `thread69/deploy-server.md`。
+
+本次发布包含的改动：
+
+### 核心：插件授权兜底轮询改看授权水位（讨论串 #68；核心迁移 0136，只加不删；改库，托管升级按 primary-first-v1 发布，升级前必须备份，上线后不能直接回退到 0.3.14；插件协议 4、Host API 11 不变）
+
+- **对账不再每轮重读授权**（CONTRACTS §5.7“授权水位”）：rollout 对账每 5 秒对每个本地插件实例重读插件行和授权（`plugin_permission_grants` ∪ `plugin_staged_grants`），线上约每秒 17 次。现在每插件一个授权水位 `plugin_auth_revisions.revision`，对账在已有的插件查询里顺带读出，水位没变就不读库，变了才全量重读。事件不看水位：授权写入后的本节点刷新照旧无条件重读；其他节点收到 `plugin:events` 的 `config` 广播后，下一轮对账对该插件强制重读（水位按 0），不受水位影响。撤权 fence 不变。广播丢失时靠兜底对账收敛，最坏为一个对账间隔（5 秒）加一轮对账的耗时。
+- **托管核心的就绪检查同样看水位**：网关约每 3 秒查一次核心 status，其中就绪检查原来每次为每个启用插件读一次授权表；现在按（插件、本地版本、水位）缓存上次读到的授权，水位或本地版本变了才重读，判定逻辑不变。
+- **迁移 `0136_plugin_auth_revisions.sql`**：新表 `plugin_auth_revisions(plugin_key, revision)`，按现有插件回填 1；触发器在写入的同一事务里递增水位：两张授权表的增删改与 TRUNCATE、`plugins` 新插入的行和 `config_enc`、`egress_policy`、`resource_limits` 的变化（其它列不递增）。只有非托管部署可能出现新旧核心混跑：这时老核心写授权同样递增，老核心自己照旧每轮全量读。
+- **托管部署不能直接回退**：0.3.14 及更早的核心遇到库里不认识的迁移会拒绝启动（`VerifyCoreSchema`），网关也拒绝跨 schema 的自动回退；上了 0136 后要回到 0.3.14 只能用升级前的数据库备份恢复，所以升级前必须备份。
+
+### 核心：账号探测要完整回答、有时限、写不计费的使用记录（讨论串 #67；核心迁移 0135，改库的版本按 primary-first-v1 发布；迁移只给 `usage_logs` 加一个带常量默认值的列（只改目录、不重写表）；非托管部署回退到旧核心是安全的（旧核心照常读写），但已写入的 probe 记录会进入旧版本的概览和汇总；托管部署上了新迁移后不能直接回退到 0.3.14（旧核心拒绝启动、网关拒绝跨 schema 回退），只能用升级前的备份恢复；插件协议 4、Host API 11 不变）
+
+- **`ProbeAccountModel` 只认正常结束的完整回答**（CONTRACTS §163.2）：回答新增 `finish_reason`（各协议归一为 `stop`、`length`、`content_filter`、`refusal`、`tool_calls`、`other`，没收到结束事件为空）和 `input_tokens`、`output_tokens`。2xx 但没有正常结束（被截断、拒答、内容过滤、停不下来）时 `ok=false`、`error_code="incomplete_answer"`，`error_message` 写明结束原因，已收到的文本照常返回。
+- **单条探测有时限**：请求新增 `timeout_seconds`（0 取 300 秒，最多 900 秒），超时 `ok=false`、`error_code="probe_timeout"`，返回已收到的文本。SDK `protocol.ProbeTimeout`、`ProbeDefaultTimeout`、`ProbeMaxTimeout`、`ProbeFinishStop`。
+- **每条探测写一条使用记录，不计费**：`usage_logs` 新增 `source_plugin`（迁移 `0135_usage_source_plugin.sql`，只改目录、不重写表），记调用插件（如 `modelcheck`）；记录没有用户、Key、分组，`billing_status` 为 `free`、费用 0，不扣余额、不占 Key 额度、不计入账号与统计里的费用，也不发 `usage.recorded`；按全局价格算出的成本只作参考写进 `billing_detail.reference_cost`。管理员的使用记录在“用户”处显示来源（“模型检测”），“更多筛选”里可按来源（网关请求 / 插件请求）筛选，接口另有 `source_plugin=<key>`；计费详情显示“参考费用（不计费）”。运营方的概览（总量与今日活跃用户）、汇总（`/usage/summary` 的所有维度，含总量 `group_by=none`、按分组、按 Key、按用户）和实时指标（`/usage/realtime` 的 RPM、TPM、近一分钟失败数）默认不含探测记录（讨论串 #69 统一口径，CONTRACTS §66.7、§163；之前按分组的排行会多出一个“0”分组、实时失败数会被检测拉高），显式传 `source=plugin`（只看探测）或 `source=all`（都算）时照样查得到；按用户的汇总始终不含。导出的“用户”列写来源名称；账号侧的统计和账号用量仍计入探测的请求数和 token（账号真实服务的用量，费用为 0）。账号控制台的“测试”仍不写使用记录。
+- **升级与回退**：改库，按 primary-first-v1 发布，升级前备份；托管部署回退只能用备份恢复（见上）。步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节。
+
+### modelcheck 0.3.0（讨论串 #67）：官网口径的 75% 阈值与各轮计票、检测明细、参考库随插件内置（插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql`，核心无迁移，可滚动）
+
+- **判定改用官网口径**（CONTRACTS §164.10）：每轮第一名置信度不低于 75% 才算“相符”或“不符”，多数轮相符才相符、多数轮不符才不符，否则记为新状态“置信度不足”。置信度不足和样本不足一样不触发自动停用、也不解除。界面显示各轮计票（如“相符 2/3”）和参考库版本，平均概率只作参考。
+- **回答是否有效跟 SDK 走**：不再照抄 SDK 的数字门槛，改用 SDK 对每条回答的诊断决定是否补发。
+- **检测明细**：每个账号、模型保留最近 5 次检测的每轮判定、每道题的回答原文（每条最多 64 KB）、发送结果与检测器诊断，在账号详情的“模型检测”标签页里折叠查看。
+- **参考库随插件版本固定**：参考库编进插件，不再每天从网上下载，插件不再申请联网权限；同一插件版本的各节点用同一份参考库（本版为 2026-12-14 构建）。
+- **接上核心 probe 契约**：回答的结束原因、输入与输出 token 写进检测明细；没有正常结束（`incomplete_answer`）或超时（`probe_timeout`）的探测按可重试错误补发。每条探测最多 10 分钟，补发不超过补发预算的剩余，都不晚于任务截止前 30 秒。核心旧版本会忽略这些字段：探测没有时限，明细里也没有结束原因和 token。
+- **补发预算 10 分钟、任务时限 1 小时**：补发预算从 4 分钟放宽到 10 分钟（与单条时限相同）；任务时限从 30 分钟改为 1 小时，离截止不足“轮数 × 10 分钟 + 1.5 分钟”时不再开始新检测，在途的做完后自动续跑，同一账号后面的模型由续跑接着测。
+- **自动停用的原因改用不符票指向的模型**：取投“不符”的各轮里票数最多的模型（票数相同取概率高的），插件迁移 `0004_mismatch_model.sql` 记在结果里；界面在第一名模型旁边显示“不符票指向 <模型>”。
+- **检测被打断时保留已跑完的轮**：明细照记（状态“失败”），结果保持“检测中”，由续跑重新检测，不记成失败。
+- **账号删除后清理**：订阅 `account.deleted`，删掉该账号的检测结果和明细。新增宿主权限 `events`（只订阅这一个事件），升级时需要管理员重新确认授权。
+- **参考数据的来源与许可**：SDK fork 记下上游 commit（`third_party/lmfpd/SUB2API.md`：tag `sdk/go/v0.2.2`，`f5eab0c4`）；参考库的来源 `https://lm.ikale.io/data/`、获取时间、大小和摘要写在 `internal/verifier/ikale/refdata/README.md`；数据按 MIT 许可，已获作者授权随插件再分发，版权方与 `third_party/lmfpd/LICENSE` 一致。
+- **升级说明**（步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节）：
+  - 新增 `events` 权限（中风险）。作为内置包随核心升级时，核心启动时的系统同意（`ensureBuiltin`，CONTRACTS §5.7 内置插件约定）会按清单授予全部宿主权限，0.3.0 直接被批准，已启用的部署随即切到 0.3.0 并执行插件迁移 0003、0004，不会停在 `awaiting_consent`（0.3.15 在 server 上实测如此）。只有从商店或手动上传升级时，才要管理员在控制台确认授权。去掉 `net` 是收窄。
+  - 事件订阅从建立时的最新事件开始，不回放历史：0.3.0 启用前已删除账号的结果和明细不会被清理。启用后用数据库超级用户执行一次：`DELETE FROM plg_modelcheck__results r WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = r.account_id AND a.deleted_at IS NULL);`，对 `plg_modelcheck__runs` 执行同样的语句。
+  - 回退到 0.2.1 时，0.2.1 不认识新状态 `low_confidence`，这些结果不会被正确显示和计数；回退前先删掉它们（`DELETE FROM plg_modelcheck__results WHERE state = 'low_confidence';`），由 0.2.1 重新检测。
 
 ## 2026-12-16
 
