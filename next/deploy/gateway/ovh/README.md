@@ -14,6 +14,14 @@
 
 ## 部署记录（新到旧）
 
+2026-12-18 核心 **0.3.18**（10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包，无迁移，rolling-v1 零中断；讨论串 #78，详见 CHANGELOG 2026-12-18 一节）：
+
+- 代码：develop `11d523d8e`（PR #68 合并提交，PR 检查、next CI、Security Scan 通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.18/`（脚本自 own-0.3.17 复制），worktree `~/sup2api/release-0.3.18`。codex-cli、grok-cli 自 0.3.17 没变，两个 helper 从 0.3.17 stage 复制；codex 0.7.10、modelcheck 0.3.1 逐字节复用 0.3.17 bundle；新打包 anthropic 0.6.2、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、moderation 0.16.2、newapi 0.3.1、openai 0.7.3、sub2api 0.3.1、typesafe 0.3.1（密钥 sup2api-plugins-2026）。`go version -m` 确认 12 个内置包的 24 个插件二进制都是 `x/net` v0.64.0。trust.pub 与线上一致。清单 **`514e115d8b4263cc8a9ecc91c4fab2787773d863f36cb793e00a5c944c41b2a4`**，strategy rolling，schema `71bd11c3…` 不变。
+- 备份：`~/sup2api-managed/backups/core-0.3.18-pre/before-0.3.18-20261217T181049Z.dump`（676,778,459 字节，`pg_restore --list` 934 条，sha256 `3e49cbc8…cec3`）。
+- 切换（北京时间）：预检 rolling-v1、blockers 为空（revision 641）；计划 `017d58ff5d61701e47a83654383cf2ef` 02:14:38–02:15:28，ccp 先、sup2api-1 后；3130、`api.prophey.ai`、ccp 3140 每秒探测全部 200，**中断 0 秒**。无迁移，渠道 392 没有动。02:16:25 内置 rollout 把两节点切到 10 个新补丁版本（系统同意自动批准）。
+- 核验：两节点核心 0.3.18，9 个插件 active、restarts 0；配置与升级前一致（moderation 仍关闭）；两节点日志 ERROR 0、熔断 0；分组 9 临时密钥（195，已删）4 次全部 200、billed（anthropic@0.6.2）；前后 30 分钟成功率 90.91% → 91.18%，5xx 0，分组 22 codex 前后都是 100%。记录 server `~/rel0318/`，共享目录 `thread78/deploy-server-0318.md`。
+- 回退：用 0.3.17 清单 `47214889…ad8a` 反向 rolling（零中断）；插件只升不降，10 个补丁版本留在新版本（代码相同、`hostCompat` 兼容）。
+
 2026-12-17 核心 **0.3.17**（迁移 0137 删除旧预扣、记账补到成功与熔断、codex 0.7.10、modelcheck 0.3.1，primary-first-v1；讨论串 #78，详见 CHANGELOG 2026-12-17 一节）：
 
 - 代码：develop `688a451a7`（PR #66 合并提交，PR 检查、next CI、Security Scan 通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.17/`（脚本自 own-0.3.16 复制），worktree `~/sup2api/release-0.3.17`。codex-cli 代码有变化、版本仍 0.178.0，用 cargo 新编（`b1c57b70…74cf`）；grok-cli 从 0.3.16 stage 复制；10 个版本没变的内置包逐字节复用 0.3.16 bundle，新打包 `codex-0.7.10.s2plugin`（`e8b276b6…3983b`）、`modelcheck-0.3.1.s2plugin`（`2cdf8dfa…db33e6`），密钥 sup2api-plugins-2026。trust.pub 与线上一致。清单 **`47214889fd7df50aa4075b38c180bda6752a237e25f8a3f39824f9d31cc7ad8a`**，strategy maintenance，schema `ef989c10…` → `71bd11c3…`。
