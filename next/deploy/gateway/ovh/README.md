@@ -14,6 +14,14 @@
 
 ## 部署记录（新到旧）
 
+2026-12-17 核心 **0.3.16**（codex 0.7.8 与 sub2api-codex-cli 0.178.0，无核心迁移，rolling-v1 零中断；讨论串 #71，详见 CHANGELOG 2026-12-17 一节）：
+
+- 代码：develop `2f42224bb`（PR #61 合并提交，CI 通过；本地复跑 codex-cli `cargo test`、codex 插件 `go test` 通过）。相对 0.3.15 只有 codex 插件与 codex-cli 变化，schema `ef989c10…` 不变。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.16/`（脚本自 own-0.3.15 复制，Rust 一段恢复 0.3.14 的 cargo 编译），worktree `~/sup2api/release-0.3.16`。codex-cli 用 cargo 新编（`296ec780…47c3`，0.178.0），grok-cli 从 0.3.15 stage 复制；11 个版本没变的内置包逐字节复用 0.3.15 bundle，只有 `codex-0.7.8.s2plugin` 新打包（`43721d18…becb`，密钥 sup2api-plugins-2026）。trust.pub 与线上一致。清单 **`8e96faca36b7546b620bd5891dbfb9df6f486827c27a8bc6535a4f5db50219bb`**，strategy rolling。
+- 备份：`~/sup2api-managed/backups/core-0.3.16-pre/before-0.3.16-20261217T115829Z.dump`（676,444,949 字节，`pg_restore --list` 939 条，sha256 `65a406e4…88f9`）。
+- 切换（北京时间）：预检 rolling-v1、blockers 为空（revision 637）；计划 `f25763d908eae3ec0436589378fbf6b3` 20:01:43–20:03:17，先 ccp 后 sup2api-1；3130、`api.prophey.ai`、ccp 3140 的 `/readyz` 全程 200，**中断 0 秒**。20:03:37 内置 rollout 把两节点 codex 切到 0.7.8。不需要关 new-api 渠道 392。
+- 核验：两节点核心 0.3.16、codex 0.7.8、helper 0.178.0，9 个插件 active、restarts 0；配置与升级前一致（moderation 仍关闭）；Valkey 出现 `pool:<sha>:t2`、`:r2:*` 新键，旧 `pool:<sha>` 不再被写；两节点日志 ERROR 0，`compare-and-swap`、`local state` 0；分组 9 临时密钥（192，已删）非流式、流式 4 次全部 200、billed；分组 22 codex 前后 1 小时 89.09% → 87.36%（失败都是上游 529）。记录 server `~/rel0316/`，共享目录 `thread71/deploy-server.md`。
+- 回退：先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.7"}`（未实测），再用 0.3.15 清单 `5f74da65…bec19` 反向 rolling（无迁移，零中断）。
+
 2026-12-17 核心 **0.3.15**（迁移 0135/0136 与 modelcheck 0.3.0，primary-first-v1；讨论串 #69，详见 CHANGELOG 2026-12-17 一节）：
 
 - 代码：develop `bc9f68644`（PR #59 合并提交，CI、next CI、Security Scan 通过；本地按 `next-ci.yml` 全量复跑通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.15/`（脚本自 own-0.3.14 复制），worktree `~/sup2api/release-0.3.15`。codex-cli、grok-cli 自 0.3.14 没变，两个 helper 从 0.3.14 stage 复制；11 个版本没变的内置包（含 codex 0.7.7）逐字节复用 0.3.14 bundle，只有 `modelcheck-0.3.0.s2plugin` 新打包（`bdb85c14…d03f`，密钥 sup2api-plugins-2026）。trust.pub 与线上一致。清单 **`5f74da6533a02d72d2bc21aecb15071bf924990e51954f4ab3d3b80af75bec19`**，strategy maintenance，schema `ff74a74e…` → `ef989c10…`。
