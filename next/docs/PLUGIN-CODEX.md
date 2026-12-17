@@ -814,7 +814,7 @@
 
 ## 44. 跨节点共享状态的键布局（codex 0.7.7 起；拆键与 Cookie CAS 随 0.7.7 之后的下一版，讨论串 #71）
 
-辅助进程 `sub2api-codex-cli` 的按账号状态存在核心的插件 KV 里（Redis 键 `plugin:kv:codex:hs:<key>`），经插件的本机状态服务 `codex-state.sock`（`internal/codex/statesvc.go`：`/v1/get_many`、`/v1/set`、`/v1/set_many`、`/v1/delete`、`/v1/cas`，键只许以 `pool:`、`ck:`、`ts:`、`ac:`、`ws:` 开头）读写。读→改→写一律用比较后写（`state_backend::update`，冲突时在赢家的值上重算，3 秒内不成就 fail-closed，CONTRACTS §157.9）。下表的 `<scope>` 是 `account:<id>|proxy:<指纹>|id:<指纹>`，键里只出现 SHA-256。
+辅助进程 `sub2api-codex-cli` 的按账号状态存在核心的插件 KV 里（Redis 键 `plugin:kv:codex:hs:<key>`），经插件的本机状态服务 `codex-state.sock`（`internal/codex/statesvc.go`：`/v1/get_many`、`/v1/set`、`/v1/set_many`、`/v1/delete`、`/v1/cas`，键只许以 `pool:`、`ck:`、`ts:`、`ac:`、`ws:` 开头）读写。读→改→写一律用比较后写（`state_backend::update`，冲突时在赢家的值上重算；存储报错时 fail-closed。0.7.10 起读写没有自己的时限，跟随发起它的请求，请求取消就停，见第 48 节、CONTRACTS §157.9）。下表的 `<scope>` 是 `account:<id>|proxy:<指纹>|id:<指纹>`，键里只出现 SHA-256。
 
 | 键 | 内容 | TTL | 写法 |
 | --- | --- | --- | --- |
@@ -823,7 +823,6 @@
 | `pool:<sha(scope)>:r2:r:<sha(回合键)>` | 回合路由 `{x, r root_turn_id, t turn_id, e}`（根回合键或 `sub:<根>:<回合>`） | `e`（2 × 轮次 TTL） | 同上 |
 | `pool:<sha(scope)>:r2:g:<sha(逻辑根回合)>` | 根回合归属 `{x, r, e}` | `e` | 同上 |
 | `pool:<sha(scope)>:r2:m:<sha(小写客户端回合 id)>` | 回合 id 映射 `{t, e}` | `e` | 同上 |
-| `pool:<sha(scope)>` | 0.7.7 的单值（两池加全部路由，约 64 KiB） | 12 小时 | 新版只读不写，见 44.2 |
 | `ck:<sha(scope)>:<host>` | Cloudflare / 负载均衡 Cookie 罐 | 罐里最晚的 Cookie 到期 | CAS：在当前值上改，罐空时删除，没变化不写（44.3） |
 | `ts:<sha(scope)>:<sha(thread)>` | HTTP 的 `x-codex-turn-state` | 30 分钟 | 响应后 `set` |
 | `ac:<sha(...)>` | accounts/check 下次到期 | 本次间隔 | CAS 抢到期 |
@@ -842,16 +841,14 @@
   | 热请求（同一回合的工具续接、同会话的下一个请求） | 预取 1 次（含约 64 KiB 池值）+ CAS 1 次（expect + value 约 2 × 64 KiB），每请求必写 | 预取 1 次（槽位表约 1.5 KiB + 3–5 条路由各约 50–130 B），**不写** |
   | 新的用户回合 | 同上 | 预取 1 次 + 槽位表 CAS 1 次（约 2 × 1.5 KiB）+ 路由 `set_many` 1 次（约 0.5 KiB） |
   | 新会话 | 同上 | 同新回合（会话路由与回合路由一起写） |
-  | 账号第一次用新版（没有槽位表） | — | 再加读旧值 1 次（约 64 KiB）和迁移路由 `set_many` 1–2 次，仅一次 |
 
   同一账号的并发请求只有在真的改槽位时才在槽位表上排队，热请求互不等待。
 
 ### 44.2 从 0.7.7 升级与新旧混跑
 
-- **懒迁移**：账号还没有槽位表时，新版读 0.7.7 的单值 `pool:<sha>`；其中仍有效的槽（设置相同的池）原样成为槽位表（槽号、槽 id 不变，`u` 从序号换成保持先后顺序的时间），仍有效的路由（指向活槽的会话路由、未到期的回合路由）先一次 `set_many` 写成路由键，再创建槽位表。所以升级后已有会话的 `prompt_cache_key` 不变、提示缓存不冷。旧值不写不删，靠 12 小时 TTL 过期。
-- **互不读写对方的键**：0.7.7 只读写 `pool:<sha>`，新版只读写 `pool:<sha>:t2` 和 `pool:<sha>:r2:*`（旧值只在没有槽位表时读一次）。两边都把解不开或版本不对的值当成空的（不报错、不 fail-closed）。以后格式再变就换键名（`t3`），不在原键上改格式。
-- **滚动升级期间**（server 两节点，一台新一台旧）：两边各自计数，单号的会话槽和 10 分钟根回合配额在这段时间最多是上限的 2 倍；同一会话轮流落在新旧节点上时两边给的池化 id 可能不同（提示缓存时冷时热）。旧节点在新版迁移之后才建立的会话，等它也升级后在新版里重新占槽或借槽（冷一次）。全部节点升级后恢复全集群合计。
-- **回退到 0.7.7**：旧版只认 `pool:<sha>`，那里是迁移时的旧状态（或已过期），回退后从那里或空池重新开始，不会读到新键。
+- 0.7.8、0.7.9 在账号还没有槽位表时读一次 0.7.7 的单值 `pool:<sha>`，把其中仍有效的槽和路由迁移成槽位表和路由键（懒迁移），旧值不写不删，靠 12 小时 TTL 过期。只有 server 集群跑过 0.7.7，它在 2026-12-17 20:03:37（北京时间）切到 0.7.8，最后写下的旧值在 2026-12-18 08:04（北京时间，即 00:04 UTC）过期，0.7.10 在那之后上线（提前上线也只是没有槽位表的账号提示缓存冷一次，不影响正确性）；ec2pool 从 0.7.6（没有共享键）直接升级，不会有旧值。所以 0.7.10 删掉了懒迁移（第 48 节）：没有槽位表的账号直接从空表开始，`pool:<sha>` 不再读。
+- 两种格式互不读写：新版只读写 `pool:<sha>:t2` 和 `pool:<sha>:r2:*`，把解不开或版本不对的值当成空的（不报错、不 fail-closed）。以后格式再变就换键名（`t3`），不在原键上改格式。
+- 回退到 0.7.7：旧版只认 `pool:<sha>`（已过期），回退后从空池重新开始，不会读到新键。
 
 ### 44.3 Cookie 罐写入用 CAS
 
@@ -864,7 +861,7 @@
 
 ### 44.5 测试
 
-- `session_pool::tests`：`two_nodes_share_slots_ids_and_the_root_turn_window`、`concurrent_nodes_never_exceed_the_pool`、`concurrent_nodes_share_the_root_turn_window`（两节点并发准入根回合：恰好 5 个、同一回合两边 id 相同）、`routes_are_never_trimmed_and_the_table_stays_small`（400 个会话换节点后 id 不变，槽位表 < 4 KiB）、`a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 4 次调用，热请求 1 次只读，新回合 3 次）、`the_legacy_value_is_migrated_on_first_use`、`foreign_or_broken_values_read_as_empty`、`a_lost_route_falls_back_to_the_owned_slot`。
+- `session_pool::tests`：`two_nodes_share_slots_ids_and_the_root_turn_window`、`concurrent_nodes_never_exceed_the_pool`、`concurrent_nodes_share_the_root_turn_window`（两节点并发准入根回合：恰好 5 个、同一回合两边 id 相同）、`routes_are_never_trimmed_and_the_table_stays_small`（400 个会话换节点后 id 不变，槽位表 < 4 KiB）、`a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 3 次调用，热请求 1 次只读，新回合 3 次）、`foreign_or_broken_values_read_as_empty`、`a_lost_route_falls_back_to_the_owned_slot`。
 - `cookies::tests`：`an_evicted_affinity_cookie_is_not_written_back`、`concurrent_set_cookies_keep_both`（两者在旧的无条件写法上失败）、`an_empty_jar_is_deleted_and_an_unchanged_one_not_written`。
 - `ws_relay::tests::websocket_timing_neither_ends_nor_fails_the_turn`、`reasoning_cache::tests::websocket_timing_is_not_an_error_on_sse`；`state_backend::tests::remote_backend_speaks_the_statesvc_protocol`（含 `set_many` 分批）；插件 `TestStateServiceSetMany`。
 - 核心 `server/internal/app` 的 `TestCodexCrossNodeSharedState`（两节点经真实插件与 miniredis）照常通过。
@@ -955,3 +952,25 @@
 
 - Go：`freeze_test.go`（Linux 判定、发行版列表与前端一致、凭证与授权路由拒绝非 Linux 且信息含原因、`withOfficialVersion`、冻结幂等与已有值不动、`installation_id` 等于 `legacyInstallationID`、回退只撤销未被改过的值、`/agent/default`）；`agent_test.go`（设置拒绝非 Linux 但 `Configure` 接受已存值、旧版本号的凭证与设置 User-Agent 发出时为 `OfficialVersion`）；`cmd/codex-freeze-agent/main_test.go`（模拟核心的打码与还原：预演不写、执行、再执行 0 个、回退、`-ids`、其他插件的账号跳过、鉴权失败）。
 - 前端：`uaPresets.spec.ts`（只剩 Linux 组、每个预设都是 Linux、macOS/Windows 旧值读成自定义、`isLinuxUserAgent`）、`CodexAuthForm.spec.ts`、`CodexSettings.spec.ts`（系统下拉只有 Linux 发行版；macOS、Windows、解析不出系统的被拒，Linux 预设与自定义 Linux 值通过，空值通过）。
+
+## 48. 0.7.10：共享状态跟随请求，删除 0.7.7 旧键的懒迁移（2026-12-17，讨论串 #78，按讨论串 #77 审查的 P6、S11、S12；`hostCompat` 仍为 `>=0.3.14 <0.4.0`；无迁移，可单独热升级或滚动）
+
+### 48.1 共享状态没有自己的时限
+
+- 原来辅助进程的每次状态调用（`RemoteBackend::call`）、每次读→改→写（`state_backend::update`，CAS 冲突的重试也算在内）、请求开头的预取（`Prefetched::load`）和会话池的一次更新（`update_pools`）各有写死的 3 秒（`STATE_DEADLINE`），到时就以 `local state: ` 拒绝、换号。这违反“请求路径上只有管理员配置的界限”（CONTRACTS §112.16），而且没登记；存储一慢，codex 的请求就全部本机失败。
+- 现在这些都去掉了，状态读写跟随发起它的请求：核心放弃请求（客户端断开、管理员配置的上游超时到了）就关掉到传输桥的连接，hyper 丢掉这个请求的 future，进行中的状态调用和 CAS 重试一起停下；`RemoteBackend::call` 每次调用的 unix 连接随之关闭（连接任务在调用结束或被丢掉时 abort），插件 `statesvc.go` 的处理函数本来就用 `r.Context()`，随之取消。插件不向辅助进程传状态时限，Go 侧不用改。
+- CAS 冲突说明别的写入者已经成功，所以重试在赢家的值上重算，不设次数上限，间隔是带抖动的指数退避（最多约 128 毫秒）；存储报错（含状态服务不可达、核心 KV 出错）时立刻失败，仍是 `local state: `、换号不冷却（CONTRACTS §157.9）。
+- 响应之后的后台写（Cookie、`turn_state`、WebSocket 租约释放，`spawn_background`）不属于任何请求，靠存储自己出错结束。accounts/check 最多等 5 秒（CONTRACTS §157.10）是对齐官方 `exec_bootstrap_get` 的指纹行为，不变。
+
+### 48.2 删除懒迁移
+
+- 删掉 `LegacyPools`、`LegacySession`、`LegacyTurn`、`legacy_last_used`、`migrate`、`migrate_legacy` 和读旧值的分支，键名前缀函数改名 `pool_base`（键名不变：`pool:<sha>:t2`、`pool:<sha>:r2:*`）。没有槽位表的账号（新账号、空闲超过 12 小时的账号）第一次请求少读一次旧键：冷请求的 KV 调用从 4 次变成 3 次。原因与时机见 44.2。
+
+### 48.3 版本
+
+- 插件 0.7.10。随包 `sub2api-codex-cli` 的版本仍是 0.178.0：`Cargo.toml` 的版本编译成 `CODEX_VERSION`，就是发往上游的官方版本号（User-Agent 等），只随对齐官方升级；辅助进程只改了代码时不改它（0.7.6、0.7.7 的辅助进程改动同样如此），由插件版本区分。
+
+### 48.4 测试
+
+- `state_backend::tests::calls_follow_the_request_not_a_fixed_deadline`（暂停时钟：读一个 10 秒才回答的存储照常拿到值；CAS 一直冲突时持续重试到请求被丢掉为止，丢掉后不再有 CAS）；`session_pool::tests::a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 3 次调用）、`foreign_or_broken_values_read_as_empty`（版本不对的表、解不开的表和路由都当成空的）。
+- 存储故障的用例改为按 `:t2` 后缀选槽位表键：核心 `server/internal/app/codex_crossnode_test.go`（`TestCodexCrossNodeSharedState` 第 ⑥ 步）与 e2e `ac46_codex_shared_state_test.go`。原来取 `pool:*` 里最后一个新键，拆键后可能选到路由键；读非字符串键的 `MGET` 得到 nil、路由写的 `SET` 会覆盖它，只有槽位表的 CAS 会报错，选到路由键时请求照常成功，用例失败。核心测试过去靠 miniredis 按字典序排列侥幸选对。
