@@ -286,6 +286,8 @@ func (d *differ) exchange(path string, g, c *Exchange) {
 		hp := path + ".header[" + strings.ToLower(h.Name) + "]"
 		if h.Value != "" || o.Value != "" {
 			d.eq(hp, h.Value, o.Value)
+		} else if strings.EqualFold(h.Name, "cookie") {
+			d.eq(hp+".shape", cookieNameSet(h.Shape), cookieNameSet(o.Shape))
 		} else {
 			d.eq(hp+".shape", h.Shape, o.Shape)
 		}
@@ -386,4 +388,19 @@ func fragmentPattern(m WSMessage) []int {
 		return nil
 	}
 	return lens[:len(lens)-1]
+}
+
+// cookieNameSet sorts the names of a Cookie header's shape ("names=a;b"):
+// the official client's reqwest cookie store (cookie_store without
+// preserve_order) keeps them in std HashMaps, so their order is random per
+// process (golden codex-0.178.0: __oailb;__cf_bm in one capture,
+// __cf_bm;__oailb in another). The names and the header's position count.
+func cookieNameSet(shape string) string {
+	names, ok := strings.CutPrefix(shape, "names=")
+	if !ok {
+		return shape
+	}
+	list := strings.Split(names, ";")
+	sort.Strings(list)
+	return "names=" + strings.Join(list, ";")
 }

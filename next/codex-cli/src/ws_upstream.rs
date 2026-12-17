@@ -593,7 +593,14 @@ pub(crate) async fn connect_via(
         }
         Err(WsError::Http(response)) => {
             if !spec.ephemeral {
-                record_cookies(cookies, &prepared.scope, &jar_url, response.headers(), true);
+                let evict = rejection_evicts_routing_affinity(response.status());
+                record_cookies(
+                    cookies,
+                    &prepared.scope,
+                    &jar_url,
+                    response.headers(),
+                    evict,
+                );
             }
             let meta = HttpResponseMeta {
                 status: response.status().as_u16(),
@@ -607,14 +614,22 @@ pub(crate) async fn connect_via(
     }
 }
 
-/// Stores the upgrade response's cookies off the handshake path (and, for a
-/// rejected upgrade, drops the routing cookies).
+/// Whether a rejected upgrade drops the routing cookies (`__oailb`, `__cflb`,
+/// the sticky eviction of an overloaded replica). Not for 426: the official
+/// client falls back to HTTP on it and keeps sending both cookies (golden
+/// codex-0.178.0/codex-tui/http-*).
+fn rejection_evicts_routing_affinity(status: http::StatusCode) -> bool {
+    status != http::StatusCode::UPGRADE_REQUIRED
+}
+
+/// Stores the upgrade response's cookies off the handshake path (and, when
+/// `evict`, drops the routing cookies).
 fn record_cookies(
     cookies: &Arc<ChatGptCookieStore>,
     scope: &str,
     jar_url: &Url,
     headers: &HeaderMap,
-    rejected: bool,
+    evict: bool,
 ) {
     let (cookies, scope, url, headers) = (
         Arc::clone(cookies),
@@ -624,7 +639,7 @@ fn record_cookies(
     );
     state_backend::spawn_background(async move {
         cookies.record_header_map(&scope, &url, &headers).await;
-        if rejected {
+        if evict {
             cookies.evict_routing_affinity(&scope).await;
         }
     });
@@ -1200,6 +1215,55 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    /// A 426 (the official client's HTTP fallback) keeps the routing cookies
+    /// for the fallback POSTs (golden codex-0.178.0/codex-tui/http-*); a 529
+    /// or other rejection still drops `__oailb` and keeps `__cf_bm` warm.
+    #[tokio::test]
+    async fn rejected_upgrade_evicts_routing_cookies_except_on_426() {
+        let url = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("__cf_bm=bm; Path=/"),
+        );
+        headers.append(
+            header::SET_COOKIE,
+            HeaderValue::from_static("__oailb=lb; Path=/"),
+        );
+        for (status, want) in [
+            (426u16, "__cf_bm=bm; __oailb=lb"),
+            (529, "__cf_bm=bm"),
+            (403, "__cf_bm=bm"),
+        ] {
+            let cookies = Arc::new(ChatGptCookieStore::new());
+            let scope = format!("account:{status}|proxy:direct|id:none");
+            let evict =
+                rejection_evicts_routing_affinity(http::StatusCode::from_u16(status).unwrap());
+            record_cookies(&cookies, &scope, &url, &headers, evict);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let got = cookies.cookie_header_for_url(&scope, &url).await;
+                let got = got.as_ref().map(|v| v.to_str().unwrap().to_string());
+                if got.as_deref() == Some(want) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "status {status}: cookie header {got:?}, want {want}"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // The eviction runs right after the store: settle, then check again.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let got = cookies.cookie_header_for_url(&scope, &url).await;
+            assert_eq!(
+                got.as_ref().map(|v| v.to_str().unwrap()),
+                Some(want),
+                "status {status}"
+            );
+        }
     }
 
     #[test]

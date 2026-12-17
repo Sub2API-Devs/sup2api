@@ -384,3 +384,40 @@ func TestWebSocketPrewarmMetadata(t *testing.T) {
 		t.Errorf("title turn metadata: %s", tm.Raw)
 	}
 }
+
+// codex-rs 0.178.0 (PR #67074): a turn may claim the socket the startup
+// prewarm opened before the empty warmup is sent. The upgrade then carries
+// the prewarm's x-codex-turn-metadata and the first frame the turn's (golden
+// codex-0.178.0/codex-tui/ws-direct, the title thread): the handshake header
+// keeps the prewarm form while the body keeps the turn's.
+func TestWebSocketTurnClaimingPrewarmSocketKeepsPrewarmHandshakeMetadata(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
+	in := wsRequest(codexCLIUserTurn)
+	in.InboundHeaders["x-codex-turn-metadata"] = `{"session_id":"019bfe9b-0000-7000-8000-000000000001","thread_id":"019bfe9b-0000-7000-8000-000000000001","turn_id":"","request_kind":"prewarm","thread_source":"thread_title","sandbox":"seccomp","sandbox_mode":"read-only"}`
+	r := relayed(t, h, in)
+	hdr := gjson.Parse(r.GetHeaders()["x-codex-turn-metadata"])
+	want := []string{"installation_id", "session_id", "thread_id", "agent_name", "turn_id", "window_id", "window_number",
+		"context_window_id", "request_kind", "history_initialization", "thread_source", "sandbox", "sandbox_mode",
+		"auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled", "analytics_enabled", "model", "reasoning_effort"}
+	if got := topLevelKeys(t, []byte(hdr.Raw)); !slices.Equal(got, want) {
+		t.Errorf("handshake turn metadata keys = %v, want %v", got, want)
+	}
+	if hdr.Get("request_kind").Str != "prewarm" || hdr.Get("turn_id").Str != "" || hdr.Get("thread_source").Str != "thread_title" {
+		t.Errorf("handshake turn metadata: %s", hdr.Raw)
+	}
+	body := gjson.ParseBytes(r.GetBody())
+	tm := gjson.Parse(body.Get("client_metadata." + gjson.Escape("x-codex-turn-metadata")).Str)
+	if tm.Get("request_kind").Str != "turn" || !tm.Get("root_turn_id").Exists() || !tm.Get("turn_started_at_unix_ms").Exists() ||
+		tm.Get("turn_id").Str == "" || tm.Get("session_id").Str != hdr.Get("session_id").Str {
+		t.Errorf("first frame turn metadata: %s (handshake %s)", tm.Raw, hdr.Raw)
+	}
+
+	// An upgrade a turn opened itself (request_kind turn) keeps the turn's
+	// metadata on the handshake, as before.
+	in = wsRequest(codexCLIUserTurn)
+	in.InboundHeaders["x-codex-turn-metadata"] = `{"turn_id":"t","request_kind":"turn"}`
+	hdr = gjson.Parse(relayed(t, h, in).GetHeaders()["x-codex-turn-metadata"])
+	if hdr.Get("request_kind").Str != "turn" || !hdr.Get("root_turn_id").Exists() {
+		t.Errorf("turn-opened handshake turn metadata: %s", hdr.Raw)
+	}
+}
