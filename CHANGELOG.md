@@ -33,7 +33,7 @@
 - **自动停用的原因改用不符票指向的模型**：取投“不符”的各轮里票数最多的模型（票数相同取概率高的），插件迁移 `0004_mismatch_model.sql` 记在结果里；界面在第一名模型旁边显示“不符票指向 <模型>”。
 - **检测被打断时保留已跑完的轮**：明细照记（状态“失败”），结果保持“检测中”，由续跑重新检测，不记成失败。
 - **账号删除后清理**：订阅 `account.deleted`，删掉该账号的检测结果和明细。新增宿主权限 `events`（只订阅这一个事件），升级时需要管理员重新确认授权。
-- **参考数据的来源与许可**：SDK fork 记下上游 commit（`third_party/lmfpd/SUB2API.md`：tag `sdk/go/v0.2.2`，`f5eab0c4`）；参考库的来源 `https://lm.ikale.io/data/`、获取时间、大小和摘要写在 `internal/verifier/ikale/refdata/README.md`，数据许可待确认（随 MIT 的 SDK 默认数据源分发，数据许可未单独声明）。
+- **参考数据的来源与许可**：SDK fork 记下上游 commit（`third_party/lmfpd/SUB2API.md`：tag `sdk/go/v0.2.2`，`f5eab0c4`）；参考库的来源 `https://lm.ikale.io/data/`、获取时间、大小和摘要写在 `internal/verifier/ikale/refdata/README.md`；数据按 MIT 许可，已获作者授权随插件再分发，版权方与 `third_party/lmfpd/LICENSE` 一致。
 - **升级说明**（步骤见 `next/deploy/gateway/ovh/README.md`“待上线”一节）：
   - 新增 `events` 权限（中风险），内置升级后 0.3.0 停在 `awaiting_consent`，0.2.1 继续运行；管理员在控制台确认授权并启用后，才执行插件迁移 0003、0004 并切到 0.3.0。去掉 `net` 是收窄，不需要同意。
   - 事件订阅从建立时的最新事件开始，不回放历史：0.3.0 启用前已删除账号的结果和明细不会被清理。启用后用数据库超级用户执行一次：`DELETE FROM plg_modelcheck__results r WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = r.account_id AND a.deleted_at IS NULL);`，对 `plg_modelcheck__runs` 执行同样的语句。
