@@ -145,16 +145,20 @@ func TestAC46_CodexSharedState(t *testing.T) {
 		t.Errorf("continuation on node-2: x-codex-turn-state %q, want node-1's %q", got, want)
 	}
 
-	// The state store fails for this account (its pool entry is not a
+	// The state store fails for this account (its slot table is not a
 	// string any more): both nodes refuse before sending, nobody blamed.
+	// Only the slot table `pool:<sha>:t2` will do: reads of a non-string key
+	// (MGET) return nil and route writes (SET) overwrite it, so a broken
+	// route key `pool:<sha>:r2:*` fails nothing; the table's
+	// compare-and-swap errors on it.
 	var pool string
-	for _, key := range strings.Fields(e.Redis("KEYS", codexStateKV+"pool:*")) {
-		if !slices.Contains(poolsBefore, key) && !strings.HasSuffix(key, "__probe__") {
+	for _, key := range strings.Fields(e.Redis("KEYS", codexStateKV+"pool:*:t2")) {
+		if !slices.Contains(poolsBefore, key) {
 			pool = key
 		}
 	}
 	if pool == "" {
-		t.Fatal("no new shared pool entry")
+		t.Fatal("no new shared slot table")
 	}
 	e.Redis("DEL", pool)
 	e.Redis("HSET", pool, "broken", "1")

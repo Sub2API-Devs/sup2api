@@ -134,7 +134,7 @@ func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 			return invalid(k, "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
 		}
 	}
-	if k, code, msg := m.agentError(); k != "" {
+	if k, code, msg := m.savedAgentError(); k != "" {
 		return invalid(k, code, msg)
 	}
 	return nil
@@ -153,6 +153,21 @@ func (m credMap) agentError() (k, code, msg string) {
 		if !paramoverride.ValidHeaderValue(v) {
 			return k, "pattern", k + " must not contain control characters / " + k + " 不能包含控制字符"
 		}
+	}
+	return "", "", ""
+}
+
+// savedAgentError is agentError plus the rule of a saved or authorizing
+// user_agent: its system must be Linux (isLinuxUserAgent), "" for the
+// default. Applied where a value is saved (ValidateCredentials,
+// ValidateSettings) or an authorization sends the form's value (readCall),
+// never at Configure or at request time: a stored value keeps working.
+func (m credMap) savedAgentError() (k, code, msg string) {
+	if k, code, msg = m.agentError(); k != "" {
+		return k, code, msg
+	}
+	if ua, _ := m.str("user_agent"); ua != "" && !isLinuxUserAgent(ua) {
+		return "user_agent", "linux_only", "the system in the User-Agent's parentheses must be Linux or a Linux distribution, e.g. (Ubuntu 24.4.0; x86_64): the plugin's TLS fingerprint is the official Linux build's, a macOS/Windows (or unrecognized) system would contradict it / User-Agent 括号里的系统必须是 Linux 或 Linux 发行版，例如 (Ubuntu 24.4.0; x86_64)：插件的 TLS 指纹固定为官方 Linux 版，macOS/Windows（或无法识别的）系统会与之矛盾"
 	}
 	return "", "", ""
 }

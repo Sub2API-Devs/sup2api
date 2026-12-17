@@ -8,19 +8,53 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
+### 核心 0.3.17（未发布）：记账补到成功与记账熔断、删除旧预扣（迁移 0137）、探测整份读取回答、codex 0.7.9 / 0.7.10、modelcheck 0.3.1、`x/net` 安全修复（核心迁移 0137，改库，按 primary-first-v1 发布，上线后不能直接回退；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
-- **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
-- **codex 0.7.1**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-CODEX §38）：恢复按需查询 `GET /backend-api/wham/usage`（清单 `quota.query`，不加 `autoRefresh`，只在手动刷新和用了重置次数后查）。请求经 `sub2api-codex-cli` 传输桥发出，请求头对齐官方 TUI 0.174.0（带 `x-openai-codex-luna-reserve: 1`、`accept: */*`，无 `originator`，辅助进程按官方顺序重排）。两个窗口按时长映射到与响应头相同的 `5h` / `7d`，这次没报的 `5h` / `7d` 记为未知，不再留下旧的 100%。查询失败（401/403、网络错误）在额度单元格显示原因，不当成新结果，不改调度状态。`POST /reset-credits/consume` 成功（`reset` / `already_redeemed`）后自动再查一次，重置页和账号列表马上看到回落后的用量；应答加 `usage_refreshed`、`usage_error`。
-- **额度回落后自动解除“用满”停用**（CONTRACTS §159.5，PLUGIN-CODEX §38.5）：`AccountAutomaticState` 加 `clear_reason_prefix`（CLEAR 只解除原因匹配的自动停用与冷却），`QuotaResult` 加 `automatic_state`（核心在写完快照后应用其中的 CLEAR，失败查询与 DISABLE 忽略）。codex 在 `wham/usage` 明确显示未用满（`limit_reached=false` 且每个窗口 < 100%）时请核心解除自己因额度用满设置的停用与冷却；管理员停用和其它原因的停用不动，查询失败不动状态。`POST /reset-credits/consume` 成功后先查一次用量，由查询决定是否解除（只重置了 5h、周窗口仍满时不解除），查询失败才发带前缀的 CLEAR；令牌吊销（401）等其它原因的自动停用在用了重置次数后保留（0.7.0 会一并清掉）。`account_restored` 改为账号此刻是否可用，为 false 时重置页提示账号仍处于停用。额度查询的 CLEAR 只删除查询开始前就有的冷却，查询中途新写的冷却保留。占位窗口（只有“未知”）只替换快照里已有的 key，不再给没有 5 小时窗口的账号写入永久的“5h 未知”（CONTRACTS §159.7）。重置页在账号列表传入新额度后改用新值。
-- **codex 全部上游请求经 `sub2api-codex-cli`**（CONTRACTS §159.6，PLUGIN-CODEX §38.6）：逐一盘点 usage、重置次数 list / consume、令牌刷新、设备码登录与换令牌、accounts/check、账号测试、对话 HTTP / WS，都经传输桥发出；重置次数请求头改为官方 `/wham/*` 那几项（去掉 `originator`、`accept: */*`），辅助进程对所有 `/backend-api/wham/*` 按官方顺序排头。核心加固：账号代理不可用时传输桥 fail-closed，不再退回核心 Go 传输。e2e 断言上游收到的每个请求都经辅助进程。
-- **grok_build 0.3.2：额度显示与快照，用满时暂停到本期结束**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-GROK-BUILD §6，CONTRACTS §159.8）：三种账号类型声明 `quota.query`（不加 `autoRefresh`，只在控制台手动刷新时查），查询 `GET <base>/billing?format=credits`，经 `sub2api-grok-cli` 传输桥发出；`creditUsagePercent` 作用量、`currentPeriod.end` 作重置时间，窗口按周期类型命名（`weekly` 周额度、`monthly` 月额度、`daily` 日额度，其它 `period` 本期额度），写进核心额度快照，账号列表显示额度格。402、403 spending-limit、429 余额不足不再只冷却 15 分钟：暂停（插件自动停用 + 同时刻冷却）到本期结束，结束时间依次取错误响应体里的重置时间（`reset_at`、`resets_at`、`period_end`、`currentPeriod.end` 等）、最近一次额度查询或账单页查询记下的 `currentPeriod.end`（晚于现在才用）、`Retry-After`（往往很短，不会压过已知的周期结束时间），都没有才退回 15 分钟冷却；最长 31 天。原因统一以 `Grok usage limit reached` 开头（去掉非法 UTF-8，不超过 1000 字节）。“余额不足”只认明确的码和词，去掉了过宽的 “exhausted your”，普通限流（如 “exhausted your rate limit”）不会再被当成余额用完；`spending_limit` 下划线写法的 403 也不再被当成封禁。发布了故障策略时只执行插件的临时停用，账号不能停用时冷却按策略走。其余周期 key 报占位窗口，按 §159.7 只替换已有的 key，周期类型变了不留旧的 100%，也不多出空格。手动刷新查到 `creditUsagePercent < 100` 时只解除这一类暂停（`clear_reason_prefix`），管理员停用、封禁等其它原因不动，查询失败不动状态。中途充值后在账号列表刷新用量即可恢复，账单页加了说明。账单页的 `/billing/probe` 保持不变（另外记下周期结束时间）。
-- 部署顺序：先升核心到 0.3.5，再升 codex 0.7.1、grok_build 0.3.2（旧核心不满足 `hostCompat`）。
+- **版本**：开发版本号改为 `0.3.17`（`main.Version`、`Dockerfile`、`build-go.sh`、codex 线路测试的核心版本）。相对线上 0.3.16（`2f42224bb`）：核心迁移 0137；插件新版本只有 codex 0.7.8 → **0.7.10**（0.7.9 没有单独发布）和 modelcheck 0.3.0 → **0.3.1**；随包 `sub2api-codex-cli` 的代码改了、版本仍是 0.178.0（要重新编译），`grok-cli` 没有变化；其余内置插件版本不变（`x/net` 升级改了所有插件的 `go.mod`/`go.sum`，版本没变的插件要换回 0.3.16 bundle 里的原包）。
+- **发布方式**：迁移 0137 删除 `request_precharges` 并退回剩下的旧预扣，只能 primary-first（或停机）发布，升级前必须备份；上线后不能直接回退到 0.3.16（网关拒绝跨 schema 回退，旧核心的补记任务也会因表不存在整轮失败），只能用升级前的备份恢复。发布与回退步骤见 `next/deploy/rollback/0.3.17-billing-0137-release.md`。
+- **网关**：网关代码只多了把 `SUB2API_BILLING_BREAKER_FAILURES`、`SUB2API_BILLING_BREAKER_PROBE` 加进传给核心的环境白名单（另有 0.3.11 起的 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE` 也还没进线上网关）和依赖升级；不设这些变量时核心用默认值，不需要更新网关。`govulncheck` 显示网关在 `x/net` v0.60.0 时也不调用 GO-2026-7051 的代码。
+- **codex 0.7.10 的上线时间**：最好在 2026-12-18 08:04（北京时间）之后，届时 0.7.7 的旧共享状态键已全部过期；提前上线只是没有槽位表的账号提示缓存冷一次，不影响正确性。`codex-freeze-agent`（0.7.9）升级时不自动执行。
 
-### 核心 0.3.4（开发中，讨论串 #31）：清单的模型协议建议，第一方插件的建议协议调整（无迁移，可滚动；插件协议 4、Host API 11 不变）
+本次发布包含的改动：
 
-- **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
-- **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+### 核心：记账补到成功、记账熔断、删除旧预扣（讨论串 #78，修复 #77 审查的 P1、P2；核心迁移 0137，改库，按 primary-first 发布；插件协议 4、Host API 11 不变）
+
+- **记账补到成功**（CONTRACTS §170.1、§63.7）：记不上账的使用记录保留原费用，不再在重试 10 次后把 `total_cost` 置 0、永久不收钱。数据库的临时故障（连接断开、超时、`57014` 语句超时、`40P01` 死锁、`53300` 连接数满等，判定是 `gormpg.IsTransient`）不计重试次数，补记任务一直补到成功；只有行自己的确定性错误（如价格表达式找不到）计次，到 10 次放弃：写 `anomalies.billing = "gave_up"`、ERROR 日志和一条 `billing_gave_up` 通知记录。
+- **手动补记**：新接口 `POST /api/v1/usage/:id/rebill`（权限 `usage:settle`，名称改为“处理核心放弃结算的用量”）对 pending 或 failed 的使用记录立即补记一次，成功后放弃的行标记为 `rebilled` 并写审计 `usage.rebill`；原因还在时返回 409，不动钱；只扣一次。
+- **记账熔断**（CONTRACTS §170.2、§25.8）：记账因数据库临时故障连续失败 `SUB2API_BILLING_BREAKER_FAILURES`（默认 10）次时，该节点打开熔断并写 Valkey 键 `billing:breaker`（带 TTL），其他节点约 1 秒内跟着打开；打开期间所有要计费的请求在调度和上游之前返回 **503 `billing_unavailable`**（`billing is temporarily unavailable, try again later`），控制台、充值、补记本身不受影响，已放行的在途请求照常完成并补记。打开的节点每 `SUB2API_BILLING_BREAKER_PROBE`（默认 `5s`）ping 一次 PostgreSQL，通过就关闭；任何节点上任何一条记账成功也立即关闭。日志：打开时 ERROR `billing: circuit breaker open, …`，关闭时 INFO `billing: circuit breaker closed`。以前 PostgreSQL 记不上账时余额不动，用户会被一直放行。
+- **删除旧预扣**（CONTRACTS §170.3，迁移 `0137_drop_request_precharges.sql`）：先按原释放语义退回剩下的预扣（每行一条 `refund` 流水，`ref_type` `precharge`，`note` `release request precharge`；对应使用记录还是 pending/failed 的把 `billing_detail.attempts` 清零，交给补记任务重新补），再删除 `request_precharges` 表；旧预扣清理的代码（`ReleaseExpiredPrecharges` 等、`core.PrechargeReleaser`）一并删除，“旧预扣清理一出错整轮补记都不跑”的问题随之消失。迁移不写 `balance.changed` 事件、不动余额缓存（最多 10 分钟内显示退款前的余额，只会多拒、不会多放）。线上情况：ec2pool 这张表为空；server 有 3 行（user 1，各 0.082），迁移会给 user 1 退回共 0.246，写 3 条退款流水。
+- 新环境变量 `SUB2API_BILLING_BREAKER_FAILURES`（正整数，默认 10）、`SUB2API_BILLING_BREAKER_PROBE`（Go 时长，默认 `5s`）：托管部署要等网关更新后才能传给核心，不设时用默认值。
+
+### 核心：账号探测整份读取回答（讨论串 #78，修复 #77 审查的 P3；无迁移；插件协议 4、Host API 11 不变）
+
+- **去掉探测读回答的 512 KiB 上限**（CONTRACTS §163.2 第 7 条）：`accounts.probe`（modelcheck 用）以前只读回答的前 512 KiB，长回答（尤其 SSE）被静默截断、判成不完整（modelcheck 里表现为 `invalid_answer` `unexpected end of JSON input`，0.3.16 上线后观察到 3 条）并被反复重发。现在整份读取，读取只受探测的 `timeout_seconds` 约束。控制台“测试账号”仍只读回答的前缀，不变。
+
+### 核心：协议转换带上粘性会话的缓存 key，剔除 Claude Code 计费头（讨论串 #76，PR #65；无迁移，可滚动，插件协议 4、Host API 11 不变）
+
+- **转换后的请求带 `prompt_cache_key`**（CONTRACTS §169）：请求经协议转换（如 /v1/messages 转 OpenAI Responses 给 codex 账号）时，粘性规则取到的会话值原文写进 IR 的缓存 key，Responses、Chat 上游收到 `prompt_cache_key`（超过 64 个字符时为它的 SHA-256）。客户端自己带了 `prompt_cache_key` 时不覆盖；没有规则取到值或粘性会话关闭时不写；Anthropic、Gemini 上游不写。同协议直通的请求不变。/v1/messages 只有带 `metadata.user_id` 时才有这个 key。
+- **回归修复**：经转换的 Anthropic 请求重新去掉 Claude Code 的 `x-anthropic-billing-header: ` 系统块（旧 `protocol-codec` 会去掉，IR 转换漏了）。块里的 `cch` 每次请求都变，以前 codex 插件的会话锚点每轮都变、每轮换会话槽。
+- 上线后，已有会话第一次带上 key 或去掉计费头时，codex 插件派生的会话变一次，那一轮缓存可能不命中。
+
+### modelcheck 0.3.1（讨论串 #78，修复 #77 审查的 P4；只改清单，无迁移）
+
+- 清单 `hostCompat` 从 `>=0.3.5 <0.4.0` 改为 **`>=0.3.15 <0.4.0`**，插件代码不变。0.3.0 起的判定依赖核心 0.3.15 的完整回答语义（`finish_reason`、`input_tokens` / `output_tokens`、`timeout_seconds`），旧下限让插件能装在不支持这些的核心上（CONTRACTS §163.2）。探测整份读取回答是核心一侧的修复，不要求再提高下限。
+
+### codex 0.7.10（讨论串 #78，修复 #77 审查的 P6、S11、S12）：共享状态跟随请求，删除 0.7.7 旧键的懒迁移（只改插件与随包辅助进程，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
+
+- **共享状态没有自己的时限**（PLUGIN-CODEX §48.1，CONTRACTS §157.9）：`sub2api-codex-cli` 去掉写死的 3 秒共享状态时限（`STATE_DEADLINE`）。以前存储一慢，codex 请求就以 `local state: ` 在本机失败、换号；现在状态读写与 CAS 重试跟随发起它的请求，客户端断开或管理员配置的上游超时到了才停。CAS 冲突不设次数上限、带抖动指数退避（最多约 128 毫秒）；存储报错仍立刻失败（`local state: `，换号不冷却）。
+- **删除 0.7.7 旧键的懒迁移**（§48.2、§44.2）：没有槽位表的账号直接从空表开始，不再读 0.7.7 的单值 `pool:<sha>`，冷请求的 KV 调用从 4 次变成 3 次；键名不变（`pool:<sha>:t2`、`pool:<sha>:r2:*`）。旧键 12 小时 TTL：server 集群 2026-12-17 20:03:37 切到 0.7.8，最后的旧值在 2026-12-18 08:04（北京时间）过期，0.7.10 最好在那之后上线；提前上线只是这些账号提示缓存冷一次。ec2pool 从 0.7.6（没有共享键）直接升级，不受影响。
+- **辅助进程版本仍是 0.178.0**（§48.3）：`Cargo.toml` 的版本就是发往上游的官方版本号，只随对齐官方升级；这次只改了代码，由插件版本区分，所以发布时要重新编译 `sub2api-codex-cli`，不能复用 0.3.16 的二进制。
+- 测试：存储故障的用例改为按 `:t2` 后缀选槽位表键（核心 `codex_crossnode_test.go`、e2e AC46）。
+
+### codex 0.7.9（讨论串 #75，PR #63）：只用 Linux User-Agent，冻结已有账号的客户端标识（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
+
+- **User-Agent 必须是 Linux**（PLUGIN-CODEX §47.1）：插件的 TLS 指纹固定为官方 Linux 版，账号凭证和插件设置保存的 `user_agent` 括号里的系统必须是 Linux 或 Linux 发行版，macOS、Windows 和解析不出系统的值保存时被拒（code `linux_only`，中英双语说明原因），授权时表单带来的值同样检查；空值仍表示默认。已存的值运行时照旧发送，只拦保存。原生表单的预设去掉 macOS、Windows 两组，只剩 Ubuntu、Debian、Arch Linux、Fedora，前端用同一规则提前提示。
+- **官方形状的 User-Agent 跟随插件的官方版本**（§47.3）：凭证或设置里 originator 为 `codex-tui` / `codex_cli_rs` 的官方形状 User-Agent，发送时前后两处版本号都换成插件当前对齐的版本（现为 `0.178.0`），存的值不改；手工填写的旧版本号不再原样发出，要原样发送请换别的 originator。
+- **冻结已有账号的客户端标识**（§47.2、§47.4）：新命令 `next/plugins/codex/cmd/codex-freeze-agent` 经控制台 API（访问密钥）给没有自己 User-Agent 的 codex 账号写入此刻实际发送的值（新路由 `GET /api/v1/p/codex/agent/default`，权限 `codex:manage`），没有 `installation_id` 的写入运行时已在用的派生值；默认只预演，`-apply` 才写，可重复执行，`-rollback` 只撤销它写入且之后没人改过的 User-Agent。升级时不自动执行，线上执行需单独决定。
+
+### 依赖：`golang.org/x/net` v0.64.0 安全修复 GO-2026-7051（讨论串 #73，PR #62；线上 server 0.3.16、ec2pool 0.3.13 都还是 v0.60.0，随 0.3.17 发布）
+
+- 所有 Go 模块 `golang.org/x/net` v0.60.0 → v0.64.0（GO-2026-7051），同时 `x/crypto` v0.57 → v0.60、`x/sys` v0.48 → v0.50（插件沙箱 `landlock_linux.go` 随之适配）、`x/sync`、`x/text` 小版本升级。以前这条误记在已发布的核心 0.3.9 名下，已改正。
 
 ## 2026-12-17
 
@@ -288,7 +322,7 @@
 - **改动汇总**（`ee6d40074`，基于 `main` `89298aab6`）：
   - **codex 0.7.5 + `sub2api-codex-cli` 0.177.3**（`hostCompat` 不变 `>=0.3.5 <0.4.0`，CONTRACTS §162，PLUGIN-CODEX §42）：同步对齐官方最新稳定版 `rust-v0.177.3`，出站 `version` 头与默认交互 TUI 身份升为 `codex-tui/0.177.3 (…) … (codex-tui; 0.177.3)`（前端预设同步输出 `0.177.3` 并兼容识别 `0.172.0`–`0.175.0` 已存预设）；`Cargo.lock` 同步 `zstd-sys` 至 `2.2.0+zstd.1.6.0`（`libzstd 1.6.0`）；设备码申请拒绝含控制字符的 `user_code`。
   - **codex 0.7.4、openai 0.7.2**（讨论串 #46，PLUGIN-CODEX §41）：两种 codex 账号类型与 openai API Key 账号类型的默认模型列表最前面加上 `gpt-6.3-astra`（ec2pool 已手工配好 `gpt-6.3-astra` 表达式价格并为存量 codex 账号补齐该模型）。
-  - **核心 0.3.9**（server 集群）：工具链与依赖升级至 Go 1.27.5 与 `golang.org/x/net` v0.64.0，无数据库迁移（schema 仍为 `f47a2800…2224`）。
+  - **核心 0.3.9**（server 集群）：工具链升级至 Go 1.27.5（当时 `golang.org/x/net` 仍是 v0.60.0；v0.64.0 修复 GO-2026-7051，见“未发布”），无数据库迁移（schema 仍为 `f47a2800…2224`）。
 - **ec2pool**（北京时间 19:20–19:27，零停机插件热升级 + 全局 User-Agent 更新 + 按快照恢复账号）：
   - 构建与验证（`stage/codex-0.7.5/`）：`codex-0.7.5.s2plugin`（`2febfe7113a2da980180193ec8f1cc6ed54ff1bf6ced85212229e3e44fc686d1`，由 `sup2api-ec2pool-2026` 签名并通过线上 `trust.pub` 校验）、静态 TLS 检查、`released-check` 及真实 PostgreSQL 16 端到端集成测试 `TestCodexEndToEndWireAlignment` 全部通过。
   - 热升级：经管理 API 上传并发起 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.5"}`（rollout 67），核心 `0.3.8` 不重启、**中断 0 秒**，`codex` 平滑切换至 `0.7.5`（`ready`、`restarts: 0`）。
@@ -430,6 +464,38 @@
 - 滚动与回退（§72.18.6）：0.15 节点在滚动期间按旧方式处理；回退到 0.15 时按绑定的工作方式和抽样比例不再生效。
 
 ## 2026-12-07
+
+### 核心 0.3.5 上 server 集群与 ec2pool：codex 0.7.1、grok_build 0.3.2（讨论串分支 `thread/32-codex-100` 的 `1eacdd1c0`，之后经 PR #32 合进 develop（`01642b108`）；无迁移；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4.1 秒；网关仍 0.1.141）
+
+- 这一节和下面的 0.3.4 当时只写在“未发布”里（标为开发中），发布后没有移过来，2026-12-17 补记；细节见共享目录 `thread32/deploy-server-0.3.5.md`、`thread32/deploy-ec2pool-0.3.5.md`。
+- **server**（北京时间 18:51:10–18:52:05）：0.3.4 → 0.3.5，清单 `2618475525cf0c875253b7badf5fefa5c69793c6272eb140c8bc5519e2c8eed4`，`/readyz` 全程 200。内置升级把 codex 升到 0.7.1、grok_build 升到 0.3.2，其余 9 个内置包复用 0.3.4 bundle 的原包。server 没有 codex、grok 账号，额度刷新在 ec2pool 上验证。
+- **ec2pool**：primary-first，`/readyz` 中断约 4.1 秒，清单 `95bdd5873094fa25417fecc8a04cc0fc3aac7f6e8f36f9ff838eacb3dff1ea31`（本机密钥签名）；控制台强制刷新额度会真的查上游 `wham/usage` 并写入快照。
+- **回退**：无迁移；先把 codex 降回 0.7.0、grok_build 降回 0.3.1（插件只升不降，只回退核心不会降插件），再用 0.3.4 清单建反向计划。
+
+本次发布包含的改动：
+
+### 核心 0.3.5（讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
+- **codex 0.7.1**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-CODEX §38）：恢复按需查询 `GET /backend-api/wham/usage`（清单 `quota.query`，不加 `autoRefresh`，只在手动刷新和用了重置次数后查）。请求经 `sub2api-codex-cli` 传输桥发出，请求头对齐官方 TUI 0.174.0（带 `x-openai-codex-luna-reserve: 1`、`accept: */*`，无 `originator`，辅助进程按官方顺序重排）。两个窗口按时长映射到与响应头相同的 `5h` / `7d`，这次没报的 `5h` / `7d` 记为未知，不再留下旧的 100%。查询失败（401/403、网络错误）在额度单元格显示原因，不当成新结果，不改调度状态。`POST /reset-credits/consume` 成功（`reset` / `already_redeemed`）后自动再查一次，重置页和账号列表马上看到回落后的用量；应答加 `usage_refreshed`、`usage_error`。
+- **额度回落后自动解除“用满”停用**（CONTRACTS §159.5，PLUGIN-CODEX §38.5）：`AccountAutomaticState` 加 `clear_reason_prefix`（CLEAR 只解除原因匹配的自动停用与冷却），`QuotaResult` 加 `automatic_state`（核心在写完快照后应用其中的 CLEAR，失败查询与 DISABLE 忽略）。codex 在 `wham/usage` 明确显示未用满（`limit_reached=false` 且每个窗口 < 100%）时请核心解除自己因额度用满设置的停用与冷却；管理员停用和其它原因的停用不动，查询失败不动状态。`POST /reset-credits/consume` 成功后先查一次用量，由查询决定是否解除（只重置了 5h、周窗口仍满时不解除），查询失败才发带前缀的 CLEAR；令牌吊销（401）等其它原因的自动停用在用了重置次数后保留（0.7.0 会一并清掉）。`account_restored` 改为账号此刻是否可用，为 false 时重置页提示账号仍处于停用。额度查询的 CLEAR 只删除查询开始前就有的冷却，查询中途新写的冷却保留。占位窗口（只有“未知”）只替换快照里已有的 key，不再给没有 5 小时窗口的账号写入永久的“5h 未知”（CONTRACTS §159.7）。重置页在账号列表传入新额度后改用新值。
+- **codex 全部上游请求经 `sub2api-codex-cli`**（CONTRACTS §159.6，PLUGIN-CODEX §38.6）：逐一盘点 usage、重置次数 list / consume、令牌刷新、设备码登录与换令牌、accounts/check、账号测试、对话 HTTP / WS，都经传输桥发出；重置次数请求头改为官方 `/wham/*` 那几项（去掉 `originator`、`accept: */*`），辅助进程对所有 `/backend-api/wham/*` 按官方顺序排头。核心加固：账号代理不可用时传输桥 fail-closed，不再退回核心 Go 传输。e2e 断言上游收到的每个请求都经辅助进程。
+- **grok_build 0.3.2：额度显示与快照，用满时暂停到本期结束**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-GROK-BUILD §6，CONTRACTS §159.8）：三种账号类型声明 `quota.query`（不加 `autoRefresh`，只在控制台手动刷新时查），查询 `GET <base>/billing?format=credits`，经 `sub2api-grok-cli` 传输桥发出；`creditUsagePercent` 作用量、`currentPeriod.end` 作重置时间，窗口按周期类型命名（`weekly` 周额度、`monthly` 月额度、`daily` 日额度，其它 `period` 本期额度），写进核心额度快照，账号列表显示额度格。402、403 spending-limit、429 余额不足不再只冷却 15 分钟：暂停（插件自动停用 + 同时刻冷却）到本期结束，结束时间依次取错误响应体里的重置时间（`reset_at`、`resets_at`、`period_end`、`currentPeriod.end` 等）、最近一次额度查询或账单页查询记下的 `currentPeriod.end`（晚于现在才用）、`Retry-After`（往往很短，不会压过已知的周期结束时间），都没有才退回 15 分钟冷却；最长 31 天。原因统一以 `Grok usage limit reached` 开头（去掉非法 UTF-8，不超过 1000 字节）。“余额不足”只认明确的码和词，去掉了过宽的 “exhausted your”，普通限流（如 “exhausted your rate limit”）不会再被当成余额用完；`spending_limit` 下划线写法的 403 也不再被当成封禁。发布了故障策略时只执行插件的临时停用，账号不能停用时冷却按策略走。其余周期 key 报占位窗口，按 §159.7 只替换已有的 key，周期类型变了不留旧的 100%，也不多出空格。手动刷新查到 `creditUsagePercent < 100` 时只解除这一类暂停（`clear_reason_prefix`），管理员停用、封禁等其它原因不动，查询失败不动状态。中途充值后在账号列表刷新用量即可恢复，账单页加了说明。账单页的 `/billing/probe` 保持不变（另外记下周期结束时间）。
+- 部署顺序：先升核心到 0.3.5，再升 codex 0.7.1、grok_build 0.3.2（旧核心不满足 `hostCompat`）。
+
+### 核心 0.3.4 上 server 集群与 ec2pool：清单的模型协议建议、新建账号默认开放常用协议、codex 0.7.0（develop `8dc41efcf`，PR #31；无迁移；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4.0 秒；网关仍 0.1.141）
+
+- 细节见共享目录 `thread31/deploy-server-0.3.4.md`、`thread31/deploy-ec2pool-0.3.4.md`。
+- **server**（北京时间 15:24:59–15:25:55）：0.3.3 → 0.3.4，清单 `441ae57671f2a0d072f2f7300608c28419d2b756f2b215b891ef0c26865453e1`，`/readyz` 全程 200。内置升级把插件升到 codex 0.7.0、anthropic 0.6.1、openai 0.7.1、gemini 0.6.1、grok_build 0.3.1；版本没变的内置包复用 0.3.3 的原包。
+- **ec2pool**：primary-first，`/readyz` 中断约 4.0 秒，清单 `f77ffe3ee083b55b00233bb27e9e3cbe6de5d326bed269d4e5e9cae532c65737`（本机密钥签名）；74 个存量账号的协议设置前后一致。
+- **回退**：无迁移；回退到 0.3.3 要先把 codex 降回 0.6.1，再用 0.3.3 清单建反向计划。
+
+本次发布包含的改动：
+
+### 核心 0.3.4（讨论串 #31）：清单的模型协议建议，第一方插件的建议协议调整（无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **清单 `suggestedModelProtocols`**（CONTRACTS §158）：账号类型新字段，控制台新建账号时预填的 `model_protocols`（`[{models, protocols}]`，模型写完整 ID、不能用 `*`，最多 50 条）。和 `suggestedProtocols` 一样只是建议：API 新建不套用，不影响存量账号。`conversionOptions` 的键可以只出现在某条 `suggestedModelProtocols` 里。`GET /account-types` 加 `suggested_model_protocols`（没有时 `[]`）。
+- **第一方插件的建议协议**（控制台新建表单预选；原生协议不写，不写 `openai.responses_ws`）：codex 0.7.0（`hostCompat` `>=0.3.4 <0.4.0`）建议 `anthropic.messages`、`gemini.generate`、`openai.chat`，生图改为只对 `gpt-image-2` 建议 `openai.images`；openai 0.7.1、azure-openai 0.3.1（`azure_v1`）、grok-build 0.3.1 建议 `anthropic.messages`、`gemini.generate`；anthropic 0.6.1、relay 0.6.1、bedrock 0.3.1 建议 `openai.chat`、`openai.responses`、`gemini.generate`；gemini 0.6.1、vertex 0.3.1 建议 `openai.chat`、`openai.responses`、`anthropic.messages`；azure-openai `azure_deployment` 建议 `openai.responses`、`anthropic.messages`、`gemini.generate`。newapi、sub2api、typesafe 不变。除 codex 外 `hostCompat` 不变。开发版本号改为 `0.3.4-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。
 
 ### 核心 0.3.3 上 server 集群：从 0.3.2 升级，codex 0.6.1，原生 WebSocket 打开（`918400798`；无迁移；rolling-v1，零中断；网关仍 0.1.141）
 

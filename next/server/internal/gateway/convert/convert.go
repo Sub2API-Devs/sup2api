@@ -180,6 +180,11 @@ type Options struct {
 	// NoSignatureReplay replays no signature: the retry after Gemini
 	// rejected one. Replies still carry the new ones.
 	NoSignatureReplay bool
+	// SessionKey is the session value the matched sticky rule took from the
+	// client's request, as it was taken; empty when no rule took one. It
+	// becomes the request's cache key unless the client gave one
+	// (canon.Request.SetSessionCacheKey).
+	SessionKey string
 	// InputEstimate estimates the input tokens of the parsed request, for
 	// a converted stream that states them before the upstream has told its
 	// usage (WriteOpen.InputEstimate, D23); 0 when it cannot. nil

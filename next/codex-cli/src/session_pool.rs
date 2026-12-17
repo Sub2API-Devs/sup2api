@@ -2,14 +2,14 @@
 use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::state_backend::{self, within, Next, SetItem, SharedBackend, StateBackend, StateResult};
+use crate::state_backend::{self, Next, SetItem, SharedBackend, StateBackend, StateResult};
 
 pub const POOL_SIZE_HEADER: &str = "x-sub2api-codex-pool-size";
 pub const POOL_TTL_MINUTES_HEADER: &str = "x-sub2api-codex-pool-ttl-min";
@@ -291,13 +291,6 @@ fn touch(at: &mut u64, now: u64, step: u64, stamp: u64) {
 //   owns (`b`, `k`, `g` in the table), so the conversation keeps its slot;
 //   only two nodes borrowing for the same brand-new conversation at the same
 //   moment can each use their own borrow once (the last route written wins).
-// - `pool:<sha(scope)>` — the 0.7.7 single value ([`LegacyPools`]). It is
-//   read only when the table does not exist yet: its live slots become the
-//   table and its live routes are written as route keys (in one `set_many`)
-//   before the table is created, so an upgrade keeps the warm prompt caches.
-//   It is never written; it expires on its own TTL. A 0.7.7 helper never reads
-//   the new keys, so while both run each keeps its own counts (see
-//   PLUGIN-CODEX.md "共享状态").
 // ---------------------------------------------------------------------------
 
 /// What a route key points at.
@@ -1066,8 +1059,6 @@ impl Default for SessionPool {
 }
 
 const POOL_TABLE_VERSION: u32 = 2;
-/// The 0.7.7 single value's version.
-const LEGACY_POOL_VERSION: u32 = 1;
 /// Idle accounts' slot table goes after this (longer than any slot lives
 /// without use: 3 x the 240 min default TTL is the hard cap of a slot).
 const POOL_STATE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
@@ -1097,138 +1088,6 @@ impl PoolTable {
             .ok()
             .filter(|s| s.version == POOL_TABLE_VERSION)
             .unwrap_or_default()
-    }
-}
-
-/// The 0.7.7 single value `pool:<sha(scope)>` (read once, to migrate).
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct LegacyPools {
-    #[serde(rename = "v")]
-    version: u32,
-    #[serde(rename = "sc")]
-    session_cfg: (usize, u64),
-    #[serde(rename = "tc")]
-    turn_cfg: (usize, u64),
-    #[serde(rename = "s")]
-    session: LegacySession,
-    #[serde(rename = "t")]
-    turn: LegacyTurn,
-}
-
-/// `u` of a legacy slot is a per-account sequence number, not a time.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct LegacySession {
-    #[serde(rename = "q")]
-    seq: u64,
-    #[serde(rename = "l")]
-    last_ts_ms: u64,
-    #[serde(rename = "s")]
-    slots: Vec<Option<SessionSlot>>,
-    #[serde(rename = "r")]
-    routes: BTreeMap<String, SessionRoute>,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct LegacyTurn {
-    #[serde(rename = "q")]
-    seq: u64,
-    #[serde(rename = "l")]
-    last_ts_ms: u64,
-    #[serde(rename = "s")]
-    slots: Vec<Option<RootTurnSlot>>,
-    #[serde(rename = "r")]
-    routes: BTreeMap<String, RootTurnRoute>,
-    #[serde(rename = "g")]
-    root_lineage: BTreeMap<String, RootLineageEntry>,
-    #[serde(rename = "m")]
-    turn_id_map: BTreeMap<String, MappedTurnEntry>,
-}
-
-/// A legacy sequence number as a last-use time that keeps the LRU order.
-fn legacy_last_used(seq: u64, used: u64, now: u64) -> u64 {
-    now.saturating_sub(seq.saturating_sub(used))
-}
-
-impl LegacyPools {
-    fn decode(raw: &[u8]) -> Option<Self> {
-        serde_json::from_slice::<Self>(raw)
-            .ok()
-            .filter(|s| s.version == LEGACY_POOL_VERSION)
-    }
-
-    /// The table and the route entries of this value's live state under
-    /// `cfg` (a pool whose settings changed starts over, as it would have).
-    fn migrate(self, cfg: &SessionPoolConfig, routes: &Routes<'_>, now: u64) -> PoolTable {
-        let mut table = PoolTable {
-            version: POOL_TABLE_VERSION,
-            session_cfg: (cfg.pool_size, ms(cfg.ttl)),
-            turn_cfg: (cfg.turn_pool_size, ms(cfg.turn_ttl)),
-            ..Default::default()
-        };
-        if self.session_cfg == table.session_cfg {
-            let s = self.session;
-            let mut slots = s.slots;
-            slots.resize_with(cfg.pool_size, || None);
-            for slot in slots.iter_mut() {
-                if slot
-                    .as_ref()
-                    .is_some_and(|x| now >= x.idle_deadline || now >= x.hard_deadline)
-                {
-                    *slot = None;
-                }
-                if let Some(x) = slot {
-                    x.last_used = legacy_last_used(s.seq, x.last_used, now);
-                }
-            }
-            for (logical, r) in s.routes {
-                let live = slots.get(r.slot_idx).and_then(Option::as_ref);
-                if let Some(slot) = live.filter(|x| x.id == r.id) {
-                    routes.put(Route::Session, &logical, &r, slot.hard_deadline, now);
-                }
-            }
-            table.session = SessionTable {
-                last_ts_ms: s.last_ts_ms,
-                slots,
-            };
-        }
-        if self.turn_cfg == table.turn_cfg {
-            let t = self.turn;
-            let mut slots = t.slots;
-            slots.resize_with(cfg.turn_pool_size, || None);
-            for slot in slots.iter_mut() {
-                if slot.as_ref().is_some_and(|x| now >= x.expires_at) {
-                    *slot = None;
-                }
-                if let Some(x) = slot {
-                    x.last_used = legacy_last_used(t.seq, x.last_used, now);
-                }
-            }
-            for (k, r) in t.routes.into_iter().filter(|(_, r)| now < r.expires_at) {
-                routes.put(Route::Turn, &k, &r, r.expires_at, now);
-            }
-            for (k, r) in t
-                .root_lineage
-                .into_iter()
-                .filter(|(_, r)| now < r.expires_at)
-            {
-                routes.put(Route::Lineage, &k, &r, r.expires_at, now);
-            }
-            for (k, r) in t
-                .turn_id_map
-                .into_iter()
-                .filter(|(_, r)| now < r.expires_at)
-            {
-                routes.put(Route::TurnMap, &k, &r, r.expires_at, now);
-            }
-            table.turn = TurnTable {
-                last_ts_ms: t.last_ts_ms,
-                slots,
-            };
-        }
-        table
     }
 }
 
@@ -1272,19 +1131,19 @@ impl<'a> AccountPools<'a> {
     }
 }
 
-/// The 0.7.7 single value of `scope`'s pools.
-fn legacy_pool_key(scope: &str) -> String {
+/// `pool:<sha(scope)>`, the prefix of every pool key of `scope`.
+fn pool_base(scope: &str) -> String {
     state_backend::scoped_key("pool", scope)
 }
 
 /// The slot table of `scope`'s pools.
 pub(crate) fn pool_table_key(scope: &str) -> String {
-    format!("{}:t2", legacy_pool_key(scope))
+    format!("{}:t2", pool_base(scope))
 }
 
 /// The prefix of `scope`'s route keys.
 fn route_base(scope: &str) -> String {
-    format!("{}:r2", legacy_pool_key(scope))
+    format!("{}:r2", pool_base(scope))
 }
 
 /// Whether a request with these settings and headers touches the pools.
@@ -1347,77 +1206,33 @@ impl SessionPool {
         cfg: &SessionPoolConfig,
         mut f: impl FnMut(&AccountPools<'_>) -> T,
     ) -> StateResult<T> {
-        let deadline = Instant::now() + state_backend::STATE_DEADLINE;
         let base = route_base(scope);
         let table_key = pool_table_key(scope);
         let mut keys = vec![table_key.clone()];
         keys.extend(dry_run(&base, cfg, &mut f));
-        let mut values = within(deadline, be.get_many(&keys)).await?.into_iter();
+        let mut values = be.get_many(&keys).await?.into_iter();
         let table_now = values.next().flatten();
-        let mut loaded: HashMap<String, Option<Vec<u8>>> =
+        let loaded: HashMap<String, Option<Vec<u8>>> =
             keys.into_iter().skip(1).zip(values).collect();
-        let seed = match table_now {
-            Some(_) => None,
-            None => {
-                within(
-                    deadline,
-                    Self::migrate_legacy(be, scope, cfg, &base, &mut loaded),
-                )
-                .await?
-            }
-        };
         let ttl = Some(POOL_STATE_TTL);
-        let (out, writes) =
-            state_backend::update_from(be, &table_key, ttl, table_now, deadline, |cur| {
-                let table = match cur {
-                    Some(raw) => PoolTable::decode(raw),
-                    None => seed.clone().unwrap_or_default(),
-                };
-                let routes = Routes::new(&base, &loaded);
-                let pools = AccountPools::load(&table, cfg, &routes);
-                let out = f(&pools);
-                let bytes = serde_json::to_vec(&pools.save(cfg, table)).unwrap_or_default();
-                let writes = routes.into_writes();
-                if cur == Some(bytes.as_slice()) {
-                    (Next::Keep, (out, writes))
-                } else {
-                    (Next::Put(bytes), (out, writes))
-                }
-            })
-            .await?;
-        if !writes.is_empty() {
-            within(deadline, be.set_many(&writes)).await?;
-        }
-        Ok(out)
-    }
-
-    /// The table to start from when the account has none: the live state of
-    /// its 0.7.7 value, whose routes are stored first (before the table
-    /// exists, so no request can have written a newer route yet).
-    async fn migrate_legacy(
-        be: &dyn StateBackend,
-        scope: &str,
-        cfg: &SessionPoolConfig,
-        base: &str,
-        loaded: &mut HashMap<String, Option<Vec<u8>>>,
-    ) -> StateResult<Option<PoolTable>> {
-        let raw = state_backend::get(be, &legacy_pool_key(scope)).await?;
-        let Some(legacy) = raw.as_deref().and_then(LegacyPools::decode) else {
-            return Ok(None);
-        };
-        let empty = HashMap::new();
-        let routes = Routes::new(base, &empty);
-        let table = legacy.migrate(cfg, &routes, current_unix_ms());
-        let writes = routes.into_writes();
+        let (out, writes) = state_backend::update_from(be, &table_key, ttl, table_now, |cur| {
+            let table = cur.map(PoolTable::decode).unwrap_or_default();
+            let routes = Routes::new(&base, &loaded);
+            let pools = AccountPools::load(&table, cfg, &routes);
+            let out = f(&pools);
+            let bytes = serde_json::to_vec(&pools.save(cfg, table)).unwrap_or_default();
+            let writes = routes.into_writes();
+            if cur == Some(bytes.as_slice()) {
+                (Next::Keep, (out, writes))
+            } else {
+                (Next::Put(bytes), (out, writes))
+            }
+        })
+        .await?;
         if !writes.is_empty() {
             be.set_many(&writes).await?;
         }
-        for (k, v, _) in writes {
-            if let Some(slot) = loaded.get_mut(&k) {
-                *slot = Some(v);
-            }
-        }
-        Ok(Some(table))
+        Ok(out)
     }
 
     #[cfg(test)]
@@ -3161,15 +2976,15 @@ mod tests {
         let conv = "019b0000-0000-7000-8000-00000000c0b1";
         let turn = "019b0000-0001-7000-8000-0000000000b1";
         let cold = node_turn(&pool, &cfg, conv, turn).await;
-        // Cold: batch, legacy probe, table swap, route batch.
-        assert_eq!(counting.count(), 4);
+        // Cold: batch, table swap, route batch.
+        assert_eq!(counting.count(), 3);
         let warm = node_turn(&pool, &cfg, conv, turn).await;
         assert_eq!(cold, warm);
-        assert_eq!(counting.count(), 5, "a warm request is one read");
+        assert_eq!(counting.count(), 4, "a warm request is one read");
         // A new user turn of the same conversation: a slot of the turn
         // window changes (one swap) and its routes are stored (one batch).
         node_turn(&pool, &cfg, conv, "019b0000-0001-7000-8000-0000000000b2").await;
-        assert_eq!(counting.count(), 8);
+        assert_eq!(counting.count(), 7);
     }
 
     /// Two nodes admitting root turns at once: the window admits exactly
@@ -3208,125 +3023,37 @@ mod tests {
         }
     }
 
-    const LEGACY_SCOPE: &str = "account:63|proxy:abc|id:none";
+    const BROKEN_SCOPE: &str = "account:63|proxy:abc|id:none";
 
-    /// A 0.7.7 value: conversation `conv` owns slot 0 (`slot`), `borrower`
-    /// borrows it, and root turn `turn` was admitted as `root`.
-    fn legacy_value(conv: &str, borrower: &str, slot: &str, turn: &str, root: &str) -> Vec<u8> {
-        let now = current_unix_ms();
-        let (ttl, turn_ttl) = (
-            DEFAULT_SESSION_TTL_MINUTES * 60_000,
-            DEFAULT_TURN_TTL_MINUTES * 60_000,
-        );
-        serde_json::to_vec(&serde_json::json!({
-            "v": 1,
-            "sc": [4, ttl], "tc": [5, turn_ttl],
-            "s": {"q": 9, "l": 0,
-                  "s": [{"i": slot, "b": conv, "d": now + ttl, "h": now + 3 * ttl, "u": 9},
-                        {"i": "019b0000-0000-7000-8000-0000000000dd", "b": "gone", "d": now - 1, "h": now + ttl, "u": 1},
-                        null, null],
-                  "r": {conv: {"x": 0, "i": slot, "s": now},
-                        borrower: {"x": 0, "i": slot, "s": now},
-                        "stale": {"x": 1, "i": "019b0000-0000-7000-8000-0000000000dd", "s": now}}},
-            "t": {"q": 3, "l": 0,
-                  "s": [{"i": root, "o": slot, "e": now + turn_ttl, "u": 3}, null, null, null, null],
-                  "r": {turn: {"x": 0, "r": root, "t": root, "e": now + 2 * turn_ttl, "s": now}},
-                  "g": {turn: {"x": 0, "r": root, "e": now + 2 * turn_ttl, "s": now}},
-                  "m": {turn.to_ascii_lowercase(): {"t": root, "e": now + 2 * turn_ttl, "s": now}}}
-        }))
-        .unwrap()
-    }
-
-    /// The first request after the upgrade migrates the 0.7.7 value: the
-    /// conversation keeps its pooled id (warm prompt cache), a borrowed
-    /// conversation keeps its borrow, the admitted turn keeps its ids, and
-    /// the old value is left alone for 0.7.7 helpers still running.
-    #[tokio::test]
-    async fn the_legacy_value_is_migrated_on_first_use() {
-        let (a, b, shared) = two_nodes();
-        let cfg = SessionPoolConfig::default();
-        let conv = "019b0000-0000-7000-8000-00000000c0d1";
-        let slot = "019b0000-0000-7000-8000-0000000000aa";
-        let turn = "019b0000-0006-7000-8000-0000000000d1";
-        let root = "019b0000-0006-7000-8000-0000000000ee";
-        let legacy = legacy_value(conv, "borrower", slot, turn, root);
-        shared
-            .set(&legacy_pool_key(LEGACY_SCOPE), legacy.clone(), None)
-            .await
-            .unwrap();
-
-        let (thread, session, pck, r, t) = node_turn(&a, &cfg, conv, turn).await;
-        assert_eq!(
-            (thread.as_str(), session.as_str(), pck.as_str()),
-            (slot, slot, slot)
-        );
-        assert_eq!((r.as_str(), t.as_str()), (root, root));
-        assert_eq!(
-            b.resolve_id(LEGACY_SCOPE, &cfg, "borrower", None).await,
-            slot
-        );
-        // The expired slot and its route did not come along.
-        assert_ne!(
-            b.resolve_id(LEGACY_SCOPE, &cfg, "stale", None).await,
-            "019b0000-0000-7000-8000-0000000000dd"
-        );
-        // A new conversation does not take the migrated slot.
-        let fresh = b.resolve_id(LEGACY_SCOPE, &cfg, "fresh", None).await;
-        assert_ne!(fresh, slot);
-        let legacy_now = state_backend::get(&*shared, &legacy_pool_key(LEGACY_SCOPE))
-            .await
-            .unwrap();
-        assert_eq!(legacy_now, Some(legacy), "the 0.7.7 value is never written");
-        // Migrated once: a later table is not rebuilt from the old value.
-        let table = state_backend::get(&*shared, &pool_table_key(LEGACY_SCOPE))
-            .await
-            .unwrap()
-            .unwrap();
-        let st = PoolTable::decode(&table);
-        assert_eq!(st.session.slots[0].as_ref().unwrap().id, slot);
-        assert!(st.session.slots[1]
-            .as_ref()
-            .is_none_or(|s| s.id != "019b0000-0000-7000-8000-0000000000dd"));
-    }
-
-    /// Neither format trips over the other or over garbage: a 0.7.7 value
-    /// with another layout, a table that does not decode and a broken route
-    /// all read as empty, and the request goes on.
+    /// A table of another version, a table that does not decode and a
+    /// broken route all read as empty, and the request goes on.
     #[tokio::test]
     async fn foreign_or_broken_values_read_as_empty() {
         let (a, _, shared) = two_nodes();
         let cfg = SessionPoolConfig::default();
-        // The new table is not a 0.7.7 value and vice versa.
-        let legacy = legacy_value("c", "b", "019b0000-0000-7000-8000-0000000000aa", "t", "r");
-        assert!(LegacyPools::decode(&legacy).is_some());
-        assert_eq!(PoolTable::decode(&legacy), PoolTable::default());
-        let table = serde_json::to_vec(&PoolTable {
-            version: POOL_TABLE_VERSION,
+        let other = serde_json::to_vec(&PoolTable {
+            version: POOL_TABLE_VERSION + 1,
             ..Default::default()
         })
         .unwrap();
-        assert!(LegacyPools::decode(&table).is_none());
+        assert_eq!(PoolTable::decode(&other), PoolTable::default());
 
-        shared
-            .set(&legacy_pool_key(LEGACY_SCOPE), b"{not json".to_vec(), None)
-            .await
-            .unwrap();
-        let id = a.resolve_id(LEGACY_SCOPE, &cfg, "conv", None).await;
+        let id = a.resolve_id(BROKEN_SCOPE, &cfg, "conv", None).await;
         assert_eq!(id.len(), 36);
         // A broken table and a broken route: the conversation gets a slot.
         shared
-            .set(&pool_table_key(LEGACY_SCOPE), b"\x00garbage".to_vec(), None)
+            .set(&pool_table_key(BROKEN_SCOPE), b"\x00garbage".to_vec(), None)
             .await
             .unwrap();
         let route = format!(
             "{}:s:{}",
-            route_base(LEGACY_SCOPE),
+            route_base(BROKEN_SCOPE),
             state_backend::sha_hex("conv")
         );
         shared.set(&route, b"[1,2".to_vec(), None).await.unwrap();
-        let again = a.resolve_id(LEGACY_SCOPE, &cfg, "conv", None).await;
+        let again = a.resolve_id(BROKEN_SCOPE, &cfg, "conv", None).await;
         assert_eq!(again.len(), 36);
-        assert_eq!(a.resolve_id(LEGACY_SCOPE, &cfg, "conv", None).await, again);
+        assert_eq!(a.resolve_id(BROKEN_SCOPE, &cfg, "conv", None).await, again);
     }
 
     /// A route lost to a concurrent writer: the conversation still finds the

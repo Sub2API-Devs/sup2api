@@ -47,8 +47,8 @@ func ensureBalance(db *gorm.DB, userID int64) error {
 	return err
 }
 
-// The ledger statements below (applySQL, releaseSQL) are assembled from the
-// fragments that follow. The fragments name their parameters ($user, $key ...), and each statement
+// The ledger statement below (applySQL) is assembled from the fragments
+// that follow. The fragments name their parameters ($user, $key ...), and each statement
 // lists the names in the order of its arguments (store.NewNumbered).
 
 // ledgerInsert starts the INSERT of a ledger row, ledgerInserted ends it: an
@@ -61,40 +61,6 @@ const (
     ON CONFLICT (idempotency_key) DO NOTHING
     RETURNING id, balance_after`
 )
-
-// reservationCTE is the request's reservation, as the statement's snapshot
-// holds it.
-const reservationCTE = `reservation AS (
-    SELECT 1 FROM request_precharges WHERE request_id = $request::varchar AND user_id = $user::bigint
-)`
-
-// hasReservation is the condition under which a release locks the balance
-// row.
-const hasReservation = `EXISTS (SELECT 1 FROM reservation)`
-
-// releaseCTEs release the request's reservation under the balance lock
-// (locked, which holds the row whenever hasReservation does): it is deleted
-// under that lock (released, USING locked), the lock order the ledger and
-// the expiry sweeper share, and refunded with its amount unless the refund's
-// key already exists (refund).
-const releaseCTEs = `released AS (
-    DELETE FROM request_precharges p USING locked
-    WHERE p.request_id = $request::varchar AND p.user_id = $user::bigint
-    RETURNING p.amount
-), refund AS (
-    ` + ledgerInsert + `
-    SELECT $user::bigint, r.amount, l.balance + r.amount, 'refund', 'precharge', $request::varchar,
-        $refund_key::varchar, NULL, NULL, $refund_note::text
-    FROM released r, locked l
-    WHERE NOT EXISTS (SELECT 1 FROM balance_ledger WHERE idempotency_key = $refund_key::varchar)` + ledgerInserted + `
-)`
-
-// releaseColumns are what releaseSQL reports (releaseRow): the refund's
-// row as applied, whether a reservation was deleted and its amount.
-const releaseColumns = `COALESCE((SELECT refund_id FROM applied), 0),
-       COALESCE((SELECT refund_after FROM applied), 0),
-       EXISTS (SELECT 1 FROM released),
-       COALESCE((SELECT amount FROM released), 0)`
 
 // existingCTE is the row of the charge's idempotency key, as the
 // statement's snapshot holds it.
@@ -171,23 +137,6 @@ var applyNames = []string{"user", "delta", "kind", "ref_type", "ref_id", "key", 
 
 var applyStmt = store.NewNumbered(applySQL, applyNames...)
 
-// releaseSQL is ReleasePrechargeTx in one statement: the balance row is
-// locked when the request has a reservation, which releaseCTEs delete and
-// refund. Arguments: the request id, the user, the refund's idempotency key
-// and note. Columns: releaseColumns (releaseRow). It reports no presence:
-// the precharge of an older core reserved only under the user's balance
-// row, so without the row there is nothing to release.
-var releaseSQL = `
-WITH ` + reservationCTE + `, ` + lockedCTE(hasReservation) + `, ` + releaseCTEs + `, applied AS (
-    UPDATE user_balances SET balance = refund.balance_after, updated_at = now()
-    FROM refund
-    WHERE user_balances.user_id = $user::bigint
-    RETURNING refund.id AS refund_id, refund.balance_after AS refund_after
-)
-SELECT ` + releaseColumns
-
-var releaseStmt = store.NewNumbered(releaseSQL, "request", "user", "refund_key", "refund_note")
-
 // runLedger runs a ledger statement whose last column is present on db
 // with args, scanning the others into dest, and when the statement did not
 // find the user's balance row, creates it (ensureBalanceSQL) and runs the
@@ -204,8 +153,6 @@ func runLedger(db *gorm.DB, st store.Numbered, userID int64, args []any, dest ..
 	}
 	return run()
 }
-
-func releaseKey(requestID string) string { return "precharge_release:" + requestID }
 
 // applyRow is what applySQL reports of a change (chargeColumns).
 type applyRow struct {
@@ -272,53 +219,6 @@ func checkDuplicate(dup *core.LedgerResult, ch core.LedgerChange) (*core.LedgerR
 		return nil, core.ErrConflict.WithMessage("idempotency key reused with different user, amount or kind")
 	}
 	return dup, nil
-}
-
-// releaseRow is what releaseSQL reports of a request's reservation
-// (releaseColumns).
-type releaseRow struct {
-	refund   core.LedgerResult // the refund's ledger row; LedgerID 0 when none was written
-	released bool              // a reservation was deleted
-	amount   decimal.Decimal   // its amount
-}
-
-// dest is the row's scan destinations, in the statements' column order.
-func (r *releaseRow) dest() []any {
-	return []any{&r.refund.LedgerID, &r.refund.BalanceAfter, &r.released, &r.amount}
-}
-
-// resolve returns the refund; nil means the request had no reservation. A
-// reservation that was deleted while its refund key already existed
-// (nothing new written) is reported through the existing ledger row, as
-// ApplyTx's duplicate.
-func (r *releaseRow) resolve(ctx context.Context, tx *gorm.DB, key string) (*core.LedgerResult, error) {
-	if !r.released {
-		return nil, nil
-	}
-	if r.refund.LedgerID != 0 {
-		return &r.refund, nil
-	}
-	dup, err := findLedger(ctx, tx, key)
-	if err != nil {
-		return nil, err
-	}
-	if dup == nil {
-		return nil, core.ErrInternal.WithMessage("precharge released without a refund row")
-	}
-	return dup, nil
-}
-
-// releasePrecharge runs releaseSQL for the request's reservation on tx and
-// returns the refund and its amount; nil means the request had no
-// reservation.
-func releasePrecharge(ctx context.Context, tx *gorm.DB, userID int64, requestID string) (*core.LedgerResult, decimal.Decimal, error) {
-	key := releaseKey(requestID)
-	var r releaseRow
-	if err := releaseStmt.Raw(store.G(ctx, tx), requestID, userID, key, "release request precharge").Row().Scan(r.dest()...); err != nil {
-		return nil, r.amount, err
-	}
-	res, err := r.resolve(ctx, tx, key)
-	return res, r.amount, err
 }
 
 func balanceChanged(userID int64, res *core.LedgerResult, delta decimal.Decimal, kind string) core.Event {

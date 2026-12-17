@@ -98,6 +98,7 @@ func (b *boot) buildPackages(trust *pkg.TrustStore) {
 func (b *boot) buildBilling() error {
 	bill := billing.New(b.db, b.rdb, b.cl.Bus, b.events, b.reg)
 	b.bill = bill
+	bill.StartBreaker(billing.BreakerOptions{Failures: b.cfg.BillingBreakerFailures, Probe: b.cfg.BillingBreakerProbe})
 	b.stopper.add("billing", func(context.Context) { bill.Close() })
 	b.work = background.New(8)
 	if b.managed != nil {
@@ -125,6 +126,7 @@ func (b *boot) buildSettlement() error {
 		return fmt.Errorf("usage rollup task: %w", err)
 	}
 	b.ntf = notify.New(b.db, b.reg, notify.Options{CanRun: b.canWork})
+	b.settler.Alerts = b.ntf
 	if err := b.tasks.Register(b.ntf.PurgeTaskSpec()); err != nil {
 		return fmt.Errorf("notify purge task: %w", err)
 	}

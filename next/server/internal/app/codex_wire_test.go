@@ -1092,7 +1092,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	}
 
 	// 7. Multi-Account Isolation: create Account 2 in the SAME workspace ("acct-wire-1")
-	// with custom user_agent and verify its installation_id, User-Agent, HTTP/2 pool, and
+	// with a custom (Linux-only since codex 0.7.9) user_agent and verify its installation_id, User-Agent, HTTP/2 pool, and
 	// Cloudflare cookie jar are 100% isolated from Account 1!
 	group2ID := mustOK(http.MethodPost, "/groups", map[string]any{
 		"name": "codex-wire-grp-2", "description": "wire isolation", "visibility": "public", "rate_multiplier": "1", "model_allowlist": []string{},
@@ -1105,7 +1105,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 			"access_token":       "at-wire-acct2",
 			"refresh_token":      "rt-wire-acct2",
 			"chatgpt_account_id": "acct-wire-1",
-			"user_agent":         "codex_exec/0.172.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11",
+			"user_agent":         "codex_exec/0.172.0 (Fedora 42.0.0; aarch64) gnome-terminal",
 			"originator":         "codex_exec",
 		},
 	}).Get("id").Int()
@@ -1139,12 +1139,12 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if gotCookie := acct2Call2.Headers.Get("Cookie"); !strings.Contains(gotCookie, "__cf_bm=cf_bm_at-wire-acct2") || strings.Contains(gotCookie, accessToken) {
 		t.Fatalf("Account 2 second request cookie mismatch: %q", gotCookie)
 	}
-	if acct2Call1.Headers.Get("User-Agent") != "codex_exec/0.172.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11" || acct2Call1.Headers.Get("Originator") != "codex_exec" {
+	if acct2Call1.Headers.Get("User-Agent") != "codex_exec/0.172.0 (Fedora 42.0.0; aarch64) gnome-terminal" || acct2Call1.Headers.Get("Originator") != "codex_exec" {
 		t.Fatalf("Account 2 custom headers mismatch: %v", acct2Call1.Headers)
 	}
 	acct2TM := gjson.Parse(gjson.GetBytes(acct2Call1.Body, "client_metadata.x-codex-turn-metadata").String())
-	if acct2TM.Get("sandbox").String() != "seatbelt" {
-		t.Fatalf("Account 2 macOS User-Agent must align sandbox=seatbelt, got %q in %s", acct2TM.Get("sandbox").String(), acct2TM.Raw)
+	if acct2TM.Get("sandbox").String() != "landlock" {
+		t.Fatalf("Account 2 Linux User-Agent must align sandbox=landlock, got %q in %s", acct2TM.Get("sandbox").String(), acct2TM.Raw)
 	}
 	if gotInst := gjson.GetBytes(acct2Call1.Body, "client_metadata.x-codex-installation-id").String(); gotInst != acct2InstID {
 		t.Fatalf("Account 2 installation_id=%q, want saved %q", gotInst, acct2InstID)
@@ -1286,7 +1286,7 @@ func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, bui
 	done := make(chan error, 1)
 	coreLog := &lockedBuffer{}
 	go func() {
-		done <- Run(ctx, cfg, "0.3.16", slog.New(slog.NewTextHandler(coreLog, nil)))
+		done <- Run(ctx, cfg, "0.3.17", slog.New(slog.NewTextHandler(coreLog, nil)))
 	}()
 	t.Cleanup(func() {
 		cancel()

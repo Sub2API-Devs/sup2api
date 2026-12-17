@@ -142,8 +142,9 @@ func (c *call) precharge(ctx context.Context) error {
 	return nil
 }
 
-// prechargeEstimate is what precharge reserved money for: the usage a client
-// that hangs up before the usage event is billed instead (CONTRACTS §25.8).
+// prechargeEstimate is the estimate the request was admitted on: the usage a
+// client that hangs up before the usage event is billed instead (CONTRACTS
+// §25.8). Nothing was reserved for it.
 type prechargeEstimate struct {
 	tokens     core.UsageTokens
 	semantics  string

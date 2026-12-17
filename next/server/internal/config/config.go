@@ -90,6 +90,12 @@ type Config struct {
 	// (SUB2API_BILLING_WORKERS, SUB2API_BILLING_QUEUE; CONTRACTS §63.7): 0
 	// takes the defaults, max(4, half the pool's connections) and 10000.
 	BillingWorkers, BillingQueue int
+	// BillingBreakerFailures and BillingBreakerProbe tune the billing
+	// circuit breaker (SUB2API_BILLING_BREAKER_FAILURES,
+	// SUB2API_BILLING_BREAKER_PROBE; CONTRACTS §170): 0 takes the defaults,
+	// 10 failures in a row and 5s.
+	BillingBreakerFailures int
+	BillingBreakerProbe    time.Duration
 }
 
 type ManagedConfig struct {
@@ -217,6 +223,12 @@ func Load(goos string) (*Config, error) {
 		return nil, err
 	}
 	if c.BillingQueue, err = countEnv("SUB2API_BILLING_QUEUE", 1000000); err != nil {
+		return nil, err
+	}
+	if c.BillingBreakerFailures, err = countEnv("SUB2API_BILLING_BREAKER_FAILURES", 1000000); err != nil {
+		return nil, err
+	}
+	if c.BillingBreakerProbe, err = durationEnv("SUB2API_BILLING_BREAKER_PROBE", 0); err != nil {
 		return nil, err
 	}
 

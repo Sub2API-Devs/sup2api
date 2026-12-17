@@ -154,6 +154,8 @@ docker compose exec node-a sub2api-gateway import -manifest https://releases.exa
 
 带迁移 0132（一个协议多个端点，插件协议 4，核心 0.3.0 起，CONTRACTS §156）的核心版本同样只能停机重新部署，全部插件要换成协议 4 的版本。停机前先跑只读预检 `protocol-endpoints-precheck.sql`，步骤见 [../rollback/protocol-endpoints-release.md](../rollback/protocol-endpoints-release.md)；0132 单向，没有回滚脚本，回退只能整库恢复，过了 0132 也不能再用 0130 的回滚脚本。
 
+带迁移 0137（删除旧预扣 `request_precharges`，核心 0.3.17 起，CONTRACTS §170.3）的核心版本走主节点优先，升级前必须备份并跑只读预检，步骤见 [../rollback/0.3.17-billing-0137-release.md](../rollback/0.3.17-billing-0137-release.md)；0137 单向，回退只能整库恢复。同一版本新增的 `SUB2API_BILLING_BREAKER_FAILURES`、`SUB2API_BILLING_BREAKER_PROBE` 要等网关更新后才能传给核心，不设时用默认值。
+
 ### 停机重新部署（计划带不过去的版本）
 
 Host API 变了的核心版本（例如 0.1.304，见它在 CHANGELOG 里的升级须知）不能用计划升级：新核心要求的内置插件只在计划完成后才升级，主节点一直不就绪。改为停机重新部署（网关 0.1.139 起，CONTRACTS §34“停机重新部署”）：

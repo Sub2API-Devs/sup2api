@@ -1,8 +1,13 @@
 package gormpg
 
 import (
+	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -28,5 +33,24 @@ func TestErrors(t *testing.T) {
 	}
 	if SQLState(nil) != "" || ConstraintName(sql.ErrNoRows) != "" || IsDeadlock(nil) {
 		t.Error("an error without a PostgreSQL error reads as one")
+	}
+}
+
+func TestIsTransient(t *testing.T) {
+	for _, err := range []error{
+		context.DeadlineExceeded, fmt.Errorf("bill: %w", context.Canceled), driver.ErrBadConn, sql.ErrConnDone,
+		io.ErrUnexpectedEOF, &net.OpError{Op: "dial", Err: errors.New("connection refused")},
+		&pgconn.PgError{Code: "57014"}, &pgconn.PgError{Code: "40P01"}, &pgconn.PgError{Code: "53300"},
+		&pgconn.PgError{Code: "08006"}, &pgconn.PgError{Code: "57P01"}, &pgconn.PgError{Code: "55P03"},
+	} {
+		if !IsTransient(err) {
+			t.Errorf("IsTransient(%v) = false", err)
+		}
+	}
+	for _, err := range []error{nil, errors.New("price expression not found"),
+		&pgconn.PgError{Code: "23503"}, &pgconn.PgError{Code: "42P01"}, &pgconn.PgError{Code: "22P02"}} {
+		if IsTransient(err) {
+			t.Errorf("IsTransient(%v) = true", err)
+		}
 	}
 }

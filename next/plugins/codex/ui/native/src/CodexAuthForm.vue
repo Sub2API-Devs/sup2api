@@ -20,14 +20,15 @@
 //   the authorization generates, kept across re-authorizations). Every call
 //   of a login sends the current client headers too, so the authorization
 //   requests already use them. A value the plugin refuses (the settings'
-//   rule, a malformed installation_id) shows at its field and fails validate().
+//   rule, a User-Agent whose system is not Linux, a malformed installation_id)
+//   shows at its field and fails validate().
 // - A field error of the server shows at its field when the form has one
 //   (the client headers), else in the list above the form (SCredentialForm).
 import { computed, nextTick, ref, watch } from 'vue'
 import { nativeAccountFormProps, SAlert, SBadge, SButton, SCredentialForm, SDescItem, SDescriptions, SField, SHint, SInput, useCredentialForm, type Rule } from '@sub2api/ui'
 import { useCodexHost, type CodexCredentials } from './host'
 import { AGENT_FIELDS, agentOf, FLOW_OF, generateUUIDv4, hasAccessToken, KNOWN_PLANS, mergeCredentials, revertAuthorizedCredentials, summarize, type AgentField } from './flow'
-import { HEADER_VALUE, UUID_V4 } from './settings'
+import { HEADER_VALUE, linuxUserAgentRule, UUID_V4 } from './settings'
 import { syncPresetOriginator } from './uaPresets'
 import DeviceFlow from './DeviceFlow.vue'
 import OAuthFlow from './OAuthFlow.vue'
@@ -51,7 +52,11 @@ const installationRule: Rule = {
   }
 }
 const form = useCredentialForm(props, emit, {
-  rules: { ...Object.fromEntries(AGENT_FIELDS.map((k) => [k, agentRule])), installation_id: installationRule }
+  rules: {
+    ...Object.fromEntries(AGENT_FIELDS.map((k) => [k, agentRule])),
+    user_agent: [agentRule, linuxUserAgentRule(() => t('agent.notLinux'))],
+    installation_id: installationRule
+  }
 })
 
 // CONTRACTS §23.5: the editor always passes accountType and proxyTicket.

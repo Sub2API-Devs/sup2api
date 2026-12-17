@@ -135,6 +135,30 @@ func appServerUserAgent(ua string) string {
 // with an optional " ({client}; {version})" suffix.
 var officialUserAgentRE = regexp.MustCompile(`^[^/\s]+/([^\s(/]+) \(([^()]*)\) ([^\s()]+)(?: \([^()]*\))?$`)
 
+// officialVersionUserAgentRE is officialUserAgentRE for the official
+// originators (codex-tui, codex_cli_rs), capturing the parts around the two
+// versions: the originator, " ({os}; {arch}) {terminal}" and the suffix's
+// client.
+var officialVersionUserAgentRE = regexp.MustCompile(`^(codex-tui|codex_cli_rs)/[^\s(/]+( \([^()]*\) [^\s()]+)(?: \(([^();]*); [^()]*\))?$`)
+
+// withOfficialVersion names OfficialVersion in a User-Agent of the official
+// shape and originator (both the "{originator}/{version}" prefix and the
+// " ({client}; {version})" suffix), whatever version it was saved with: the
+// request's version header and wire schemas are always OfficialVersion's,
+// so a saved User-Agent follows the plugin's upgrades. Any other
+// User-Agent is kept as it is (docs/PLUGIN-CODEX.md §47.3).
+func withOfficialVersion(ua string) string {
+	m := officialVersionUserAgentRE.FindStringSubmatchIndex(ua)
+	if m == nil {
+		return ua
+	}
+	out := ua[m[2]:m[3]] + "/" + OfficialVersion + ua[m[4]:m[5]]
+	if m[6] >= 0 {
+		out += " (" + ua[m[6]:m[7]] + "; " + OfficialVersion + ")"
+	}
+	return out
+}
+
 // isLegacyDefaultUserAgent reports whether ua is, character for character,
 // the plugin's former default User-Agent on this host (osinfo_legacy.go).
 func isLegacyDefaultUserAgent(ua string) bool {
@@ -320,11 +344,10 @@ type turnIdentity struct {
 	PromptCacheKey     string
 }
 
-// explicitSandboxForUserAgent inspects the `(<os_type> <os_version>; <arch>)`
-// segment of a User-Agent string and returns the matching `codex-rs` sandbox
-// identifier (`"seatbelt"` for macOS, `"windows"` for Windows, `"landlock"`
-// for Linux distributions), or `""` when no recognized OS token is present.
-func explicitSandboxForUserAgent(ua string) string {
+// userAgentSystem is the lower-cased `<os_type> <os_version>` of the
+// `(<os_type> <os_version>; <arch>)` segment of a User-Agent string, "" when
+// it has none.
+func userAgentSystem(ua string) string {
 	search := ua
 	if slash := strings.IndexByte(ua, '/'); slash >= 0 {
 		search = ua[slash+1:]
@@ -346,6 +369,15 @@ func explicitSandboxForUserAgent(ua string) string {
 	if semi := strings.IndexByte(sysPart, ';'); semi >= 0 {
 		sysPart = strings.TrimSpace(sysPart[:semi])
 	}
+	return sysPart
+}
+
+// explicitSandboxForUserAgent maps the system of a User-Agent string
+// (userAgentSystem) to the matching `codex-rs` sandbox identifier
+// (`"seatbelt"` for macOS, `"windows"` for Windows, `"landlock"` for Linux
+// distributions), or `""` when no recognized OS token is present.
+func explicitSandboxForUserAgent(ua string) string {
+	sysPart := userAgentSystem(ua)
 	switch {
 	case strings.HasPrefix(sysPart, "mac os"),
 		strings.HasPrefix(sysPart, "macos"),
@@ -362,6 +394,15 @@ func explicitSandboxForUserAgent(ua string) string {
 		}
 	}
 	return ""
+}
+
+// isLinuxUserAgent reports whether the system of ua is Linux or a known
+// Linux distribution: the only User-Agents an account or the settings may
+// save, as the bundled helper's TLS fingerprint is the official Linux
+// build's (docs/PLUGIN-CODEX.md §47). The console checks the same rule
+// (ui/native/src/uaPresets.ts isLinuxUserAgent).
+func isLinuxUserAgent(ua string) bool {
+	return explicitSandboxForUserAgent(ua) == "landlock"
 }
 
 func sandboxForUserAgent(ua string) (sandbox, explicit string) {
