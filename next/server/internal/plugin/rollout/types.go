@@ -91,6 +91,10 @@ type Message struct {
 	RolloutID int64  `json:"rollout_id,omitempty"`
 }
 
+// MessageConfig reports a committed change of the plugin's settings or
+// grants (install.Notify); every node reloads its snapshots of the plugin.
+const MessageConfig = "config"
+
 // MessageResources asks every node to restart the plugin's instances with
 // the resource limits now stored in plugins.resource_limits.
 const MessageResources = "resources"
