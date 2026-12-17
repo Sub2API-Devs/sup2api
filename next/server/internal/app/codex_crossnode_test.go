@@ -228,17 +228,20 @@ func TestCodexCrossNodeSharedState(t *testing.T) {
 		}
 	}
 
-	// ⑥ The state store fails (the account's pool entry is not a string
+	// ⑥ The state store fails (the account's slot table is not a string
 	// any more, so the store's compare-and-swap errors): both nodes refuse
 	// before sending, and the account is neither cooled down nor disabled.
+	// Only the slot table `pool:<sha>:t2` will do: reads of a non-string key
+	// (MGET) return nil and route writes (SET) overwrite it, so a broken
+	// route key `pool:<sha>:r2:*` fails nothing.
 	var poolKey string
 	for _, k := range mr.Keys() {
-		if strings.HasPrefix(k, codexStateKV+"pool:") && !strings.HasSuffix(k, "__probe__") {
+		if strings.HasPrefix(k, codexStateKV+"pool:") && strings.HasSuffix(k, ":t2") {
 			poolKey = k
 		}
 	}
 	if poolKey == "" {
-		t.Fatalf("no shared pool entry; keys %v", mr.Keys())
+		t.Fatalf("no shared slot table; keys %v", mr.Keys())
 	}
 	saved, err := mr.Get(poolKey)
 	if err != nil {

@@ -63,13 +63,15 @@
   - `POST /auth/codex/start` `{proxy_ticket}` → `{session_id, authorize_url}`；PKCE verifier、state 存 KV（30 分钟）。2026-11-17 起取代 `/auth/siwc/start`，见第 14 节。
   - 开始、轮询、换令牌路由都要 `proxy_ticket`（账号表单**当前**的代理选择，界面每次调用现取一张，第 19 节）：缺了 400 `invalid_argument`（field `proxy_ticket`）；核心拒绝发送（票据或代理不再可用）时开始、换令牌回 400 `proxy_refused`，轮询回 `pending` 并在 `message` 里带拒绝原因。请求没有到 OpenAI，设备码、授权码都没用掉，所以会话保留：代理改好后，下一次轮询或换令牌带着新票据就能继续。例外是设备码登录批准之后的换令牌：用户批准后插件先删会话（授权码只能用一次）再换令牌，这一步被核心拒绝时轮询回 `error`，`message` 要求检查账号表单里的代理后重新开始（会话已删，再轮询只会得到 `expired`）。
   - `POST /auth/codex/exchange` `{session_id, callback_url, proxy_ticket}` → `{credentials}` 或错误。
-  - 四个路由的请求体另带可选的 `user_agent`、`originator`：账号表单此刻填的客户端标识（第 20.2 节），界面每次调用都带上，插件只用于这次调用的请求、不存进会话。校验与 `ValidateCredentials` 对这两个字段的相同（`credMap.agentError`：必须是字符串，去掉首尾空白后不能含控制字符），不合格时 400 `invalid_argument`（field `user_agent` / `originator`，code `pattern`），什么也不发。
+  - 四个路由的请求体另带可选的 `user_agent`、`originator`：账号表单此刻填的客户端标识（第 20.2 节），界面每次调用都带上，插件只用于这次调用的请求、不存进会话。校验与 `ValidateCredentials` 对这两个字段的相同（`credMap.savedAgentError`：必须是字符串，去掉首尾空白后不能含控制字符；0.7.9 起非空的 `user_agent` 括号里的系统必须是 Linux，第 47.1 节），不合格时 400 `invalid_argument`（field `user_agent` / `originator`，code `pattern`；系统不是 Linux 为 `linux_only`），什么也不发。
+  - `GET /agent/default`（0.7.9 起，权限 `codex:manage`）→ `{user_agent}`：没有自己 User-Agent 的账号此刻实际发送的值（插件设置的，否则本机内置的，已按第 47.3 节换成当前官方版本）。只给 User-Agent 冻结用（第 47.4 节）。
   - 两种会话都绑定发起它的登录用户（`pluginsdk.SaveCallerSession`，2026-11-12）：其他用户拿到 `session_id` 也无法继续，得到的回答与会话不存在时相同（轮询 `expired`，exchange 404 `session_expired`）；没有登录用户时 start 回 401。
 - 凭证对象：
   - 共有：`access_token`、`refresh_token`、`id_token`、`expires_at`（Unix 秒）、`email`、`plan_type`（从令牌读出，两种类型都可能有）；除 `access_token` 外缺值时省略。
   - `chatgpt_account_id`（两种类型都有）。
   - `installation_id`（UUID v4，0.3.0 起持久化，0.3.1 起新建表单立即预生成）：新建账号打开 `CodexAuthForm` 时前端立即预生成随机 UUID v4 填入表单（支持手动修改或点击“重新生成”），授权成功（`/auth/device/poll`、`/auth/codex/exchange`）或保存凭证（`ValidateCredentials`）时原样保留合法 UUID v4（仅在 API 直接调用未传时才随机生成）并随凭证存入 `sup2api`（`accounts.credentials_enc`），重新授权与刷新令牌时保留原值。
-  - `user_agent`、`originator`：账号自己的客户端标识（第 20、26 节），表单里填（授权时每次调用带上表单此刻的值，非空时一并写入授权返回的凭证对象）；空或没有时用插件设置的值，再缺省用官方默认标识。
+  - `user_agent`、`originator`：账号自己的客户端标识（第 20、26 节），表单里填（授权时每次调用带上表单此刻的值，非空时一并写入授权返回的凭证对象）；空或没有时用插件设置的值，再缺省用官方默认标识。0.7.9 起保存的 `user_agent` 括号里的系统必须是 Linux，官方形状的版本号发送时换成当前官方版本（第 47 节）。
+  - `frozen_user_agent`：User-Agent 冻结写入的值（只由 `cmd/codex-freeze-agent` 写，用于回退，第 47.4 节）；插件运行时不读它。
   - ~~`chatgpt_siwc`：`client_id`、`ext_agent_host_id`、`scopes`~~（已删除）。
 - 网络权限（与 manifest 一致）：0.2.0 起没有 `net`（平台插件不得申请普通 `net`；0.3.0 起声明极高风险宿主权限 `exec` 与无 `scope` 的 `net.direct`，由随包 `sub2api-codex-cli` 直接建立外部连接并自动应用核心下发的账号代理，见第 26 节）。`auth.openai.com`、`chatgpt.com` 列在 `externalServices`：授权请求是带代理票据的取回（第 19 节），上游请求、令牌刷新与重置次数请求都经账号代理发出。（0.2.0 之前 `net` 只有 `auth.openai.com`，授权请求由插件直连。）不访问 `api.openai.com`，没有模型列表（控制台用 manifest 默认模型），也没有用量查询（窗口由核心从响应头采样，第 13 节）。
 - 其他宿主权限：`platform.register`、`kv`（授权会话）、`lock`（设备码轮询的会话锁，见上）、`routes.admin`、`ui.native`；0.1.3 起另有 `accounts.auto_state`（`types: own`），见第 10 节。
@@ -812,7 +814,7 @@
 
 ## 44. 跨节点共享状态的键布局（codex 0.7.7 起；拆键与 Cookie CAS 随 0.7.7 之后的下一版，讨论串 #71）
 
-辅助进程 `sub2api-codex-cli` 的按账号状态存在核心的插件 KV 里（Redis 键 `plugin:kv:codex:hs:<key>`），经插件的本机状态服务 `codex-state.sock`（`internal/codex/statesvc.go`：`/v1/get_many`、`/v1/set`、`/v1/set_many`、`/v1/delete`、`/v1/cas`，键只许以 `pool:`、`ck:`、`ts:`、`ac:`、`ws:` 开头）读写。读→改→写一律用比较后写（`state_backend::update`，冲突时在赢家的值上重算，3 秒内不成就 fail-closed，CONTRACTS §157.9）。下表的 `<scope>` 是 `account:<id>|proxy:<指纹>|id:<指纹>`，键里只出现 SHA-256。
+辅助进程 `sub2api-codex-cli` 的按账号状态存在核心的插件 KV 里（Redis 键 `plugin:kv:codex:hs:<key>`），经插件的本机状态服务 `codex-state.sock`（`internal/codex/statesvc.go`：`/v1/get_many`、`/v1/set`、`/v1/set_many`、`/v1/delete`、`/v1/cas`，键只许以 `pool:`、`ck:`、`ts:`、`ac:`、`ws:` 开头）读写。读→改→写一律用比较后写（`state_backend::update`，冲突时在赢家的值上重算；存储报错时 fail-closed。0.7.10 起读写没有自己的时限，跟随发起它的请求，请求取消就停，见第 48 节、CONTRACTS §157.9）。下表的 `<scope>` 是 `account:<id>|proxy:<指纹>|id:<指纹>`，键里只出现 SHA-256。
 
 | 键 | 内容 | TTL | 写法 |
 | --- | --- | --- | --- |
@@ -821,7 +823,6 @@
 | `pool:<sha(scope)>:r2:r:<sha(回合键)>` | 回合路由 `{x, r root_turn_id, t turn_id, e}`（根回合键或 `sub:<根>:<回合>`） | `e`（2 × 轮次 TTL） | 同上 |
 | `pool:<sha(scope)>:r2:g:<sha(逻辑根回合)>` | 根回合归属 `{x, r, e}` | `e` | 同上 |
 | `pool:<sha(scope)>:r2:m:<sha(小写客户端回合 id)>` | 回合 id 映射 `{t, e}` | `e` | 同上 |
-| `pool:<sha(scope)>` | 0.7.7 的单值（两池加全部路由，约 64 KiB） | 12 小时 | 新版只读不写，见 44.2 |
 | `ck:<sha(scope)>:<host>` | Cloudflare / 负载均衡 Cookie 罐 | 罐里最晚的 Cookie 到期 | CAS：在当前值上改，罐空时删除，没变化不写（44.3） |
 | `ts:<sha(scope)>:<sha(thread)>` | HTTP 的 `x-codex-turn-state` | 30 分钟 | 响应后 `set` |
 | `ac:<sha(...)>` | accounts/check 下次到期 | 本次间隔 | CAS 抢到期 |
@@ -840,16 +841,14 @@
   | 热请求（同一回合的工具续接、同会话的下一个请求） | 预取 1 次（含约 64 KiB 池值）+ CAS 1 次（expect + value 约 2 × 64 KiB），每请求必写 | 预取 1 次（槽位表约 1.5 KiB + 3–5 条路由各约 50–130 B），**不写** |
   | 新的用户回合 | 同上 | 预取 1 次 + 槽位表 CAS 1 次（约 2 × 1.5 KiB）+ 路由 `set_many` 1 次（约 0.5 KiB） |
   | 新会话 | 同上 | 同新回合（会话路由与回合路由一起写） |
-  | 账号第一次用新版（没有槽位表） | — | 再加读旧值 1 次（约 64 KiB）和迁移路由 `set_many` 1–2 次，仅一次 |
 
   同一账号的并发请求只有在真的改槽位时才在槽位表上排队，热请求互不等待。
 
 ### 44.2 从 0.7.7 升级与新旧混跑
 
-- **懒迁移**：账号还没有槽位表时，新版读 0.7.7 的单值 `pool:<sha>`；其中仍有效的槽（设置相同的池）原样成为槽位表（槽号、槽 id 不变，`u` 从序号换成保持先后顺序的时间），仍有效的路由（指向活槽的会话路由、未到期的回合路由）先一次 `set_many` 写成路由键，再创建槽位表。所以升级后已有会话的 `prompt_cache_key` 不变、提示缓存不冷。旧值不写不删，靠 12 小时 TTL 过期。
-- **互不读写对方的键**：0.7.7 只读写 `pool:<sha>`，新版只读写 `pool:<sha>:t2` 和 `pool:<sha>:r2:*`（旧值只在没有槽位表时读一次）。两边都把解不开或版本不对的值当成空的（不报错、不 fail-closed）。以后格式再变就换键名（`t3`），不在原键上改格式。
-- **滚动升级期间**（server 两节点，一台新一台旧）：两边各自计数，单号的会话槽和 10 分钟根回合配额在这段时间最多是上限的 2 倍；同一会话轮流落在新旧节点上时两边给的池化 id 可能不同（提示缓存时冷时热）。旧节点在新版迁移之后才建立的会话，等它也升级后在新版里重新占槽或借槽（冷一次）。全部节点升级后恢复全集群合计。
-- **回退到 0.7.7**：旧版只认 `pool:<sha>`，那里是迁移时的旧状态（或已过期），回退后从那里或空池重新开始，不会读到新键。
+- 0.7.8、0.7.9 在账号还没有槽位表时读一次 0.7.7 的单值 `pool:<sha>`，把其中仍有效的槽和路由迁移成槽位表和路由键（懒迁移），旧值不写不删，靠 12 小时 TTL 过期。只有 server 集群跑过 0.7.7，它在 2026-12-17 20:03:37（北京时间）切到 0.7.8，最后写下的旧值在 2026-12-18 08:04（北京时间，即 00:04 UTC）过期，0.7.10 在那之后上线（提前上线也只是没有槽位表的账号提示缓存冷一次，不影响正确性）；ec2pool 从 0.7.6（没有共享键）直接升级，不会有旧值。所以 0.7.10 删掉了懒迁移（第 48 节）：没有槽位表的账号直接从空表开始，`pool:<sha>` 不再读。
+- 两种格式互不读写：新版只读写 `pool:<sha>:t2` 和 `pool:<sha>:r2:*`，把解不开或版本不对的值当成空的（不报错、不 fail-closed）。以后格式再变就换键名（`t3`），不在原键上改格式。
+- 回退到 0.7.7：旧版只认 `pool:<sha>`（已过期），回退后从空池重新开始，不会读到新键。
 
 ### 44.3 Cookie 罐写入用 CAS
 
@@ -862,7 +861,7 @@
 
 ### 44.5 测试
 
-- `session_pool::tests`：`two_nodes_share_slots_ids_and_the_root_turn_window`、`concurrent_nodes_never_exceed_the_pool`、`concurrent_nodes_share_the_root_turn_window`（两节点并发准入根回合：恰好 5 个、同一回合两边 id 相同）、`routes_are_never_trimmed_and_the_table_stays_small`（400 个会话换节点后 id 不变，槽位表 < 4 KiB）、`a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 4 次调用，热请求 1 次只读，新回合 3 次）、`the_legacy_value_is_migrated_on_first_use`、`foreign_or_broken_values_read_as_empty`、`a_lost_route_falls_back_to_the_owned_slot`。
+- `session_pool::tests`：`two_nodes_share_slots_ids_and_the_root_turn_window`、`concurrent_nodes_never_exceed_the_pool`、`concurrent_nodes_share_the_root_turn_window`（两节点并发准入根回合：恰好 5 个、同一回合两边 id 相同）、`routes_are_never_trimmed_and_the_table_stays_small`（400 个会话换节点后 id 不变，槽位表 < 4 KiB）、`a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 3 次调用，热请求 1 次只读，新回合 3 次）、`foreign_or_broken_values_read_as_empty`、`a_lost_route_falls_back_to_the_owned_slot`。
 - `cookies::tests`：`an_evicted_affinity_cookie_is_not_written_back`、`concurrent_set_cookies_keep_both`（两者在旧的无条件写法上失败）、`an_empty_jar_is_deleted_and_an_unchanged_one_not_written`。
 - `ws_relay::tests::websocket_timing_neither_ends_nor_fails_the_turn`、`reasoning_cache::tests::websocket_timing_is_not_an_error_on_sse`；`state_backend::tests::remote_backend_speaks_the_statesvc_protocol`（含 `set_many` 分批）；插件 `TestStateServiceSetMany`。
 - 核心 `server/internal/app` 的 `TestCodexCrossNodeSharedState`（两节点经真实插件与 miniredis）照常通过。
@@ -912,3 +911,66 @@
 - 重新授权：核心换凭证（`PATCH /accounts/:id`，`server/internal/account/handlers.go` 的 `update`）不改账号状态、不清冷却（CONTRACTS §42 已改成与代码一致）。被禁用、冷却的号，重新授权后要管理员“重置状态”或启用。
 - `parseError` 另读 `{"detail":{"code","message"}}` 形式的错误（官方先看 `/detail/code`）。
 - 测试：`classify_test.go`（429 都有禁用：解禁时刻 = 冷却时刻（≤7 天）或更晚（≤365 天），reason 写禁用的解除时刻；`resets_at` 只在体里、只在头里、体头都有取较晚、过期、超过 366 天、`resets_in_seconds`、缺失用默认、超过 7 天、截到 365 天；`spend_limit_reached` 的 reason 不会被 `liftUsageLimit` 解除；每个 403 都没有禁用也没有冷却：各已知 code、`x-error-json`、`detail.code`、未知 code、`cf-mitigated`，strong session 的各种写法；普通 429 不变）、`quota_test.go`（`liftUsageLimit` 解除的正是 `ClassifyError` 设的禁用和冷却）。
+
+## 47. 0.7.9：只用 Linux User-Agent，冻结已有账号的客户端标识（2026-12-17，讨论串 #75，用户决定见讨论串 #74 报告第 7 节；`hostCompat` 仍为 `>=0.3.14 <0.4.0`；无迁移，可单独热升级或滚动；冻结是管理员手动执行的一次性操作，升级时不执行）
+
+用户决定：TLS 指纹保持固定（随包 `sub2api-codex-cli` 的静态 OpenSSL + rustls，与官方 Linux 版相同），不按账号变化；账号之间的差异只靠账号凭证里已有的 `user_agent`、`installation_id`。由此：User-Agent 只能是 Linux 的；已有账号的标识固定下来，不再随镜像（宿主系统、终端）变化。
+
+### 47.1 只允许 Linux User-Agent
+
+- 规则（Go `client_shape.go` 的 `isLinuxUserAgent`，前端 `uaPresets.ts` 的同名函数，两边一致，`TestLinuxDistroPrefixesMatchTheConsole` 核对发行版列表）：取 User-Agent 第一个 `/` 之后第一对括号里分号前的部分（没有 `/` 时从头找），转小写；以 `mac os`、`macos`、`darwin`、`windows` 开头的拒绝；含 `linux` 或以已知发行版名（`linuxDistroPrefixes`：ubuntu、debian、arch、fedora、alpine、rocky 等）开头的通过；**解析不出系统（没有括号，如 `my-agent/2.0`）或系统不认识（如 FreeBSD）的也拒绝**。空值表示用默认，允许。与运行时推断沙箱（`explicitSandboxForUserAgent` 的 `landlock`）是同一个解析。
+- 拦在保存处：账号凭证（`ValidateCredentials`）、插件设置（`ValidateSettings`），以及授权路由带来的表单值（`readCall`，授权请求本身就用这个值）。错误字段 `user_agent`、code `linux_only`，中英双语说明原因：插件的 TLS 指纹固定为官方 Linux 版，macOS/Windows（或无法识别的）系统会与之矛盾。前端在账号表单与插件设置里用同一规则（`settings.ts` 的 `linuxUserAgentRule`，文案 `agent.notLinux`）提前提示。
+- 运行时不变：`Configure` 和请求路径不检查，已存的非 Linux 值照旧发送（线上目前没有），只是再保存时要改掉。
+- 预设：`uaPresets.ts` 删除 macOS、Windows 两组，只剩 Ubuntu、Debian、Arch Linux、Fedora；“随机组合”只从这些里选。已存的 macOS/Windows 预设值在选择器里显示为“自定义”。
+
+### 47.2 冻结的是什么
+
+- 未自定义 User-Agent 的账号用插件设置的值，设置也空时用内置默认（`defaultUserAgent`：读宿主 `/etc/os-release`、架构和终端环境，如 `codex-tui/0.178.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.178.0)`）。换镜像（基础系统升级）或改插件设置，这些账号对上游呈现的系统、终端就一起变了。冻结把**此刻实际发送的值**写进账号凭证的 `user_agent`，以后不再跟随。
+- `installation_id`：0.3.0 之前授权、从未刷新过的账号可能没有；运行时它用 `installationID(账号 id)`，刷新时也写回同一个值（`refresh.go` 的 `legacyInstallationID`）。冻结同样写回这个值，上游看到的不变。注意不能靠控制台“保存”补：`ValidateCredentials` 对没有 `installation_id` 的凭证会生成随机新值，那会改变上游所见。
+
+### 47.3 版本号仍随插件升级
+
+- 运行时（`agent.go` 的 `Plugin.agent`，`withOfficialVersion`）：凭证或设置里的 User-Agent 若是官方形状（`{originator}/{version} ({os}; {arch}) {terminal}`，可带 ` ({client}; {version})` 后缀）且 originator 是 `codex-tui` 或 `codex_cli_rs`，前后两处版本号发送时都换成 `OfficialVersion`；其他 User-Agent 原样发送。存的值不改。
+- 规则对所有这种形状的值生效，不只对冻结写入的：插件发出的 `version` 请求头、请求体结构和 TLS 指纹永远是 `OfficialVersion` 的，User-Agent 写着旧版本反而与它们矛盾（与 47.1 同理）；控制台预设写入的值同样会随插件升级过时。代价：管理员手工填的带版本号的官方形状 User-Agent 不能再钉住旧版本（例如填 `codex-tui/0.174.0 …` 实际发 `codex-tui/0.178.0 …`）；确实要原样发送就换一个 originator（不是官方形状，不替换）。不用冻结标记区分，规则更简单，结果也一致。
+
+### 47.4 执行与回退（`next/plugins/codex/cmd/codex-freeze-agent`）
+
+凭证在核心里加密存放（`accounts.credentials_enc`，核心主密钥 AES-256-GCM，附加数据 `account:<插件 key>`），插件也没有写凭证的宿主接口，所以不走 SQL，只经控制台 API：`GET /api/v1/accounts/:id` 返回凭证（敏感字段 `access_token`、`refresh_token`、`id_token` 打码为 `******`），`PATCH /api/v1/accounts/:id` 送回时核心用库里的值还原打码字段、再经插件 `ValidateCredentials` 校验后加密保存（不改账号状态，不清冷却）。
+
+- 每个账号的改动（`codex.FreezeAgent`）：`user_agent` 为空 → 写入 `GET /api/v1/p/codex/agent/default` 返回的值，同时记在 `frozen_user_agent`；`installation_id` 为空 → 写入 `installationID(账号 id)`。已有值一律不动，所以重复执行不再改任何账号。凭证里存的是旧默认 User-Agent（`codex_cli_rs/0.172.0`–`0.174.0`，运行时视为未设置）的账号不算空，不冻结。
+- 回退（`codex.UnfreezeAgent`，`-rollback`）：只处理有 `frozen_user_agent` 的账号；`user_agent` 仍等于记录值的删掉（恢复为跟随设置/内置），管理员之后改过的保留；两种情况都删掉记录。`installation_id` 不回退：它就是没有该字段时运行时使用的值，删掉反而会在下次保存时被换成随机值。
+- 步骤（在能访问控制台的机器上，`next/plugins/codex` 目录下）：
+  1. 确认插件已升到 0.7.9（有 `/agent/default`），各节点是同一镜像（默认 User-Agent 读的是处理该请求的节点）。如设置了插件 User-Agent，冻结写入的就是它。
+  2. 用有 `account:read`、`account:update`（范围覆盖全部 codex 账号）和 `codex:manage` 的用户建访问密钥 `sak_…`，`export SUB2API_ACCESS_KEY=sak_…`。
+  3. 预演：`go run ./cmd/codex-freeze-agent -url https://<控制台>`，每个将改的账号输出一行 JSON（`id`、`name`、`action`、`fields`、写入后的 `user_agent`、`installation_id`、`applied: false`），stderr 给出数量；可先用 `-ids 1,2` 只看几个。保存输出作改动清单。
+  4. 执行：加 `-apply`（输出 `applied: true`）。中途失败（如某账号被拒）就停下并报错，修好后重跑，已改的不会再改。
+  5. 核对：再跑一次预演应为 0 个；抽查账号测试的 User-Agent。
+  6. 回退：`-rollback`（预演）后 `-rollback -apply`。
+- 并发：读与写之间若该账号恰好刷新了令牌，打码的令牌由核心按写入时的库值还原，不会丢；`expires_at` 等非敏感字段会写回读到的旧值（只是让下次刷新提前），风险可忽略。建议在低峰执行。
+
+### 47.5 测试
+
+- Go：`freeze_test.go`（Linux 判定、发行版列表与前端一致、凭证与授权路由拒绝非 Linux 且信息含原因、`withOfficialVersion`、冻结幂等与已有值不动、`installation_id` 等于 `legacyInstallationID`、回退只撤销未被改过的值、`/agent/default`）；`agent_test.go`（设置拒绝非 Linux 但 `Configure` 接受已存值、旧版本号的凭证与设置 User-Agent 发出时为 `OfficialVersion`）；`cmd/codex-freeze-agent/main_test.go`（模拟核心的打码与还原：预演不写、执行、再执行 0 个、回退、`-ids`、其他插件的账号跳过、鉴权失败）。
+- 前端：`uaPresets.spec.ts`（只剩 Linux 组、每个预设都是 Linux、macOS/Windows 旧值读成自定义、`isLinuxUserAgent`）、`CodexAuthForm.spec.ts`、`CodexSettings.spec.ts`（系统下拉只有 Linux 发行版；macOS、Windows、解析不出系统的被拒，Linux 预设与自定义 Linux 值通过，空值通过）。
+
+## 48. 0.7.10：共享状态跟随请求，删除 0.7.7 旧键的懒迁移（2026-12-17，讨论串 #78，按讨论串 #77 审查的 P6、S11、S12；`hostCompat` 仍为 `>=0.3.14 <0.4.0`；无迁移，可单独热升级或滚动）
+
+### 48.1 共享状态没有自己的时限
+
+- 原来辅助进程的每次状态调用（`RemoteBackend::call`）、每次读→改→写（`state_backend::update`，CAS 冲突的重试也算在内）、请求开头的预取（`Prefetched::load`）和会话池的一次更新（`update_pools`）各有写死的 3 秒（`STATE_DEADLINE`），到时就以 `local state: ` 拒绝、换号。这违反“请求路径上只有管理员配置的界限”（CONTRACTS §112.16），而且没登记；存储一慢，codex 的请求就全部本机失败。
+- 现在这些都去掉了，状态读写跟随发起它的请求：核心放弃请求（客户端断开、管理员配置的上游超时到了）就关掉到传输桥的连接，hyper 丢掉这个请求的 future，进行中的状态调用和 CAS 重试一起停下；`RemoteBackend::call` 每次调用的 unix 连接随之关闭（连接任务在调用结束或被丢掉时 abort），插件 `statesvc.go` 的处理函数本来就用 `r.Context()`，随之取消。插件不向辅助进程传状态时限，Go 侧不用改。
+- CAS 冲突说明别的写入者已经成功，所以重试在赢家的值上重算，不设次数上限，间隔是带抖动的指数退避（最多约 128 毫秒）；存储报错（含状态服务不可达、核心 KV 出错）时立刻失败，仍是 `local state: `、换号不冷却（CONTRACTS §157.9）。
+- 响应之后的后台写（Cookie、`turn_state`、WebSocket 租约释放，`spawn_background`）不属于任何请求，靠存储自己出错结束。accounts/check 最多等 5 秒（CONTRACTS §157.10）是对齐官方 `exec_bootstrap_get` 的指纹行为，不变。
+
+### 48.2 删除懒迁移
+
+- 删掉 `LegacyPools`、`LegacySession`、`LegacyTurn`、`legacy_last_used`、`migrate`、`migrate_legacy` 和读旧值的分支，键名前缀函数改名 `pool_base`（键名不变：`pool:<sha>:t2`、`pool:<sha>:r2:*`）。没有槽位表的账号（新账号、空闲超过 12 小时的账号）第一次请求少读一次旧键：冷请求的 KV 调用从 4 次变成 3 次。原因与时机见 44.2。
+
+### 48.3 版本
+
+- 插件 0.7.10。随包 `sub2api-codex-cli` 的版本仍是 0.178.0：`Cargo.toml` 的版本编译成 `CODEX_VERSION`，就是发往上游的官方版本号（User-Agent 等），只随对齐官方升级；辅助进程只改了代码时不改它（0.7.6、0.7.7 的辅助进程改动同样如此），由插件版本区分。
+
+### 48.4 测试
+
+- `state_backend::tests::calls_follow_the_request_not_a_fixed_deadline`（暂停时钟：读一个 10 秒才回答的存储照常拿到值；CAS 一直冲突时持续重试到请求被丢掉为止，丢掉后不再有 CAS）；`session_pool::tests::a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 3 次调用）、`foreign_or_broken_values_read_as_empty`（版本不对的表、解不开的表和路由都当成空的）。
+- 存储故障的用例改为按 `:t2` 后缀选槽位表键：核心 `server/internal/app/codex_crossnode_test.go`（`TestCodexCrossNodeSharedState` 第 ⑥ 步）与 e2e `ac46_codex_shared_state_test.go`。原来取 `pool:*` 里最后一个新键，拆键后可能选到路由键；读非字符串键的 `MGET` 得到 nil、路由写的 `SET` 会覆盖它，只有槽位表的 CAS 会报错，选到路由键时请求照常成功，用例失败。核心测试过去靠 miniredis 按字典序排列侥幸选对。

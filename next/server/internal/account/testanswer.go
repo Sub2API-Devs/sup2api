@@ -113,7 +113,8 @@ type answerTestRun struct {
 	bt  core.AccountTypeBinding
 	eg  core.Egress
 	res *TestResult
-	// limit bounds the prefix of the answer read into answer.
+	// limit bounds the prefix of the answer read into answer; 0 reads
+	// the whole answer (a probe).
 	limit int64
 	// headers are the operator's decisions on the headers of the plugin's
 	// upstream request, between its default and authoritative ones (a
@@ -134,7 +135,7 @@ type answerTestRun struct {
 
 // serve serves in through plugin's ExecuteStream: the plugin's upstream
 // request goes out through x.eg, x.res says what the plugin answered and
-// x.answer holds at most x.limit bytes of the answer.
+// x.answer holds the answer (at most x.limit bytes when limit is set).
 func (x *answerTestRun) serve(ctx context.Context, plugin core.AnswerPlugin, in *pluginv1.ExecuteRequest) {
 	sctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -234,9 +235,14 @@ func (x *answerTestRun) run(ctx context.Context, sess *pluginanswer.Session) {
 		x.verdict(f, resp, transportErr)
 		return
 	}
-	// The plugin's answer, in the declared protocol. A test reads a prefix.
+	// The plugin's answer, in the declared protocol. A test reads a
+	// prefix, a probe the whole answer.
 	x.contentType, res.Status = head.GetContentType(), int(head.GetStatus())
-	x.answer, err = io.ReadAll(io.LimitReader(sess, x.limit))
+	var answer io.Reader = sess
+	if x.limit > 0 {
+		answer = io.LimitReader(sess, x.limit)
+	}
+	x.answer, err = io.ReadAll(answer)
 	if err != nil {
 		x.pluginFailed(err)
 		return
