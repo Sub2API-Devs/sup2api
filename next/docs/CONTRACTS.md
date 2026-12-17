@@ -239,6 +239,8 @@
 | GET/PUT `/settings/sticky` `{enabled, default_ttl_seconds, keep_on_account_disabled}` | `sticky:read` / `sticky:manage` |
 | GET `/sticky-rules/stats` → `[{rule_id, rule, source, hits, misses, rebinds}]`（统计按规则名，同名规则共享，见 §15.5） | `sticky:read` |
 
+粘性规则取到的会话值原文还用作经协议转换的请求的缓存 key（客户端没带时写成上游的 `prompt_cache_key`），见 §169。
+
 ### 5.7 插件（C；D 提供 egress 和资源数据）
 
 | 方法 路径 | 权限 | 说明 |
@@ -11528,3 +11530,22 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 **WebSocket**：握手鉴权一次；之后每轮的重新鉴权（`gateway/websocket.go` 的 `refresh`）读同一个缓存，命中时不查库。失效到来后，下一轮重新读库，按现有规则拒绝（401/403 以 1008 关闭，换了分组以 1012 关闭）。网关代码没有变化。
 
 **测试**：`apikey/cache_test.go`（`TestDropIfExhausted` 用尽立即失效、未用尽不失效，`TestCacheReadDetachedButBounded` 读库脱离请求但有时限，命中不查库、未广播的写入到期后生效、额度 Key 2 秒、撤销禁用与停用用户立即拒绝且只失效该用户、跨节点广播与重连、代次防回填、负缓存与新建、singleflight、WebSocket 多轮只读一次且失效后下一轮被拒、LRU 淘汰）；`iam/users_apikeys_test.go`、`segment/keys_test.go`、`group/group_test.go`（各写入点失效）。
+
+## 169. 协议转换的缓存 key 取粘性会话值；Anthropic 入站剔除 Claude Code 计费头（2026-12-17，讨论串 #76，用户定的修法；无迁移，可滚动；插件协议（4）、Host API（11）不变；改契约：`convert.Options.SessionKey`、`canon.Request.SetSessionCacheKey`）
+
+**问题**：/v1/messages 经 IR 转成 OpenAI Responses 发给 codex 等账号时，转换不处理缓存 key：粘性规则（§5.6）取到的会话值只用来选号，转换后的请求没有 `prompt_cache_key`。另外 IR 不再像旧 `protocol-codec` 那样剔除 Claude Code 的 `x-anthropic-billing-header: ` 系统块，块里的 `cch` 每次请求都变，codex 插件的内容锚点每轮都变。
+
+**做法**（数据流：粘性规则取值 → 转换 → 编码器）：
+- **取值**：`gateway/sticky.go` 的 `stickyMatch` 在第一条命中且取到会话值的规则上，除粘性键外还保留会话值原文（`stickyMatched.value`，即 `stickyValue` 的结果：按 `valueRegex` 截取、最长 4KB，不是 Redis 键里的 sha256，也不做 HMAC）。`call.sessionValue` 在粘性会话开启（`/settings/sticky` 的 `enabled`）时返回它，关闭或没有规则取到值时为空。选号和缓存 key 用的是同一条规则、同一个值，不另写规则，不分入口。
+- **转换**：`convertRoute` 把它放进 `convert.Options.SessionKey`；内置转换对（`convert/pair.go`）解析出 IR 后调用 `canon.Request.SetSessionCacheKey`：IR 的 `Service.CacheKey` 已有值（客户端自己带了 `prompt_cache_key`）时不覆盖，会话值为空时不写（不做兜底）。这个参数没有客户端路径（`Path` 为空），目标协议不接受它时不记损失（`dropUntaken` 跳过），所以 strict 损失策略也不会因此拒绝账号。插件转换器经 IR 线格式照常收到 `cache_key`，自己决定怎么写。
+- **编码器**：OpenAI Responses、Chat 写成 `prompt_cache_key`；超过 64 个字符时写它的 SHA-256（64 位小写 hex），同一个值得到同一个 key（`canon/req_openai.go` 的 `maxOpenAICacheKey`，对客户端自带的超长 key 同样处理）。Anthropic、Gemini 等没有对应字段的协议不写。
+- **不经转换的请求不变**：同协议直通（客户端协议就是账号的声明协议，以及 WebSocket 转 HTTP Responses 的 `wsPassthrough`）不经 IR，请求体原样，客户端带的 `prompt_cache_key` 本来就在，核心不改写。
+
+**各入口改后**：
+- `/v1/messages`：内置规则 `claude-code-session` 取到 `metadata.user_id` 时，转到 Responses、Chat 的请求带 `prompt_cache_key` = 该值（Claude Code 的 user_id 超过 64 个字符，写成它的 SHA-256）；不带 `metadata.user_id` 时不写，和以前一样。
+- `/v1/chat/completions`、`/v1/responses`、Responses WebSocket：内置规则 `openai-prompt-cache-key` 取的就是客户端的 `prompt_cache_key`，转换时 IR 里已有，不覆盖；管理员规则从别处（请求头、API Key 等）取到值、客户端没带 `prompt_cache_key` 时，转换后的请求带上该值。
+- codex 插件不用改：收到 `prompt_cache_key` 后走已有的 `pck:` 分支，按账号加盐派生会话。已有会话第一次带上 key 时，插件派生的会话（和上游缓存）变一次。
+
+**Claude Code 计费头**：Anthropic 入站（`canon/req_anthropic.go`）解析 `system` 后去掉以 `x-anthropic-billing-header: ` 开头的文本块（字符串形式的 `system` 同样），其余系统块和它们的 `cache_control` 不变，不记损失。只影响经转换的请求（Responses、Chat、Gemini、bedrock Converse 等）；Anthropic 直通的请求原样。
+
+**测试**：`sdk/irconv/canon/req_canon_test.go`（`TestAnthropicBillingHeaderLeftOut`、`TestSessionCacheKey`：写入、超长取哈希、不覆盖客户端、无值不写、Anthropic 目标不写且无损失）；`server/internal/gateway/session_cache_key_test.go`（`TestConversionSessionKey`：/v1/messages 的 `metadata.user_id` 原样到 `Options.SessionKey`，无值或粘性关闭为空；`TestBuiltinConversionCacheKey`：内置转换 messages→responses/chat、chat→responses 的出站 `prompt_cache_key`）；验收 `e2e/ac47_conversion_cache_key_test.go`（`TestConversionCacheKey`，经真实网关和 mock 上游：openai 账号（/v1/messages 转 Chat）上游收到的 `prompt_cache_key` 为 user_id 原值或其 SHA-256、三轮一致、无 user_id 不写；codex 账号（转 Responses，插件按收到的 key 派生）三轮一致、随 user_id 而不随内容变、与客户端自带同值 `prompt_cache_key` 的 chat 请求得到同一个 key、cch 每轮变化时 key 不变；计费头不到上游、其余系统提示保留；两个账号时同一会话落在同一账号）。

@@ -272,10 +272,22 @@ func (c *Request) take(name string) (Param, bool) {
 	return Param{}, false
 }
 
-// dropUntaken records every param no builder took as an "other" loss.
+// SetSessionCacheKey makes the gateway's session value (what the matched
+// sticky rule took from the request) the request's cache key, unless the
+// client gave one. The builder of each protocol writes it as that protocol
+// takes it; one with no such member leaves it out, which is no loss: the
+// client did not send it.
+func (c *Request) SetSessionCacheKey(v string) {
+	if v != "" && c.Service.CacheKey == nil {
+		c.Service.CacheKey = &Param{Name: ParamCacheKey, Value: v}
+	}
+}
+
+// dropUntaken records every param no builder took as an "other" loss, but
+// one without a client path (SetSessionCacheKey).
 func (c *Request) dropUntaken(l *losses) {
 	for _, name := range typedParams {
-		if p := *c.typed(name); p != nil && !p.taken {
+		if p := *c.typed(name); p != nil && !p.taken && p.Path != "" {
 			l.add(LossOther, p.Path)
 		}
 	}
