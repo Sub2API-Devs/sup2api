@@ -87,7 +87,7 @@ flowchart LR
   end
 
   pg[("PostgreSQL<br/>public：核心表、各插件的表（plg_&lt;key&gt;__*）<br/>updater：升级计划")]
-  redis[("Redis / Valkey<br/>会话 · 节点注册 · 并发槽位 · 冷却 · 余额缓存<br/>分布式锁 · 广播 · 节点密钥登记")]
+  redis[("Redis / Valkey<br/>会话 · 节点注册 · 并发槽位 · 冷却 · 余额缓存 · 记账熔断<br/>分布式锁 · 广播 · 节点密钥登记")]
   rel["更新源<br/>GitHub Releases 或 HTTPS 目录（releases.json）<br/>核心与网关的清单与安装物"]
   market["插件市场索引<br/>静态 JSON（HTTPS，登记处审核）"]
   up["上游<br/>api.anthropic.com 等"]
