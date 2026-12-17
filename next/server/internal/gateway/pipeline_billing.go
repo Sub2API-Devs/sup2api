@@ -37,8 +37,8 @@ func (c *call) prepareBilling(ctx context.Context) *gwError {
 	return c.admitCharge(ctx)
 }
 
-// admitCharge checks the key's quota and the owner's balance, and
-// precharges the request.
+// admitCharge checks the key's quota and the owner's balance, and admits
+// the request on its estimate (nothing is reserved, CONTRACTS §165).
 func (c *call) admitCharge(ctx context.Context) *gwError {
 	if c.g.d.Balance == nil {
 		return fromCore(core.AsError(errors.New("billing precharger unavailable")), errTypeInternal)

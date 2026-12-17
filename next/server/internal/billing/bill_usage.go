@@ -153,5 +153,6 @@ func (s *Service) BillUsage(ctx context.Context, in core.BillInput) (core.BillRe
 	err := billUsageStmt.Raw(store.G(ctx, s.db.Gorm), billArgs(in)...).Row().
 		Scan(&r.Applied, &r.LedgerID, &balance, &r.Registered)
 	r.Balance = balance
+	s.breaker.observe(ctx, err)
 	return r, err
 }

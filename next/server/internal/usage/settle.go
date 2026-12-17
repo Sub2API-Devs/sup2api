@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -20,28 +21,61 @@ import (
 var errNotPending = errors.New("usage row is not pending")
 
 // markFailed records a failed billing attempt of the row of requestID,
-// attempts its count so far, while the row is still pending or failed; the
-// write outlives ctx (detached), so that RetryPending counts the attempt
-// whatever ended ctx.
-func (s *Service) markFailed(ctx context.Context, requestID string, attempts int, cause error) {
-	slog.WarnContext(ctx, "usage: settlement failed", "request_id", requestID, "attempts", attempts, "err", cause)
-	if attempts >= s.opts.MaxAttempts {
-		slog.ErrorContext(ctx, "usage: settlement gave up", "request_id", requestID, "attempts", attempts, "err", cause)
+// prior the attempts it counted before, while the row is still pending or
+// failed; the write outlives ctx (detached), so that RetryPending sees the
+// attempt whatever ended ctx. The row keeps its cost: it is what the
+// request owes until a retry bills it (CONTRACTS §63.7).
+//
+// Only a failure of the row's own (a price it cannot be priced at, a user
+// that is gone) counts an attempt; the database's (store.IsTransient) are
+// retried without end. The attempt that reaches Options.MaxAttempts gives
+// the row up (giveUp).
+func (s *Service) markFailed(ctx context.Context, requestID string, prior int, cause error) {
+	attempts := prior
+	if !store.IsTransient(cause) {
+		attempts++
 	}
+	slog.WarnContext(ctx, "usage: settlement failed", "request_id", requestID, "attempts", attempts, "err", cause)
 	ctx, cancel := detached(ctx, markTimeout)
 	defer cancel()
-	patch := jsonOr(map[string]any{"attempts": attempts, "error": trunc(cause.Error(), 1000)}, "{}")
+	msg := trunc(cause.Error(), 1000)
+	cols := map[string]any{
+		"billing_status": StatusFailed,
+		"billing_detail": gorm.Expr("billing_detail || ?::jsonb", jsonOr(map[string]any{"attempts": attempts, "error": msg}, "{}")),
+	}
+	gaveUp := attempts > prior && attempts >= s.opts.MaxAttempts
+	if gaveUp {
+		marker := jsonOr(map[string]string{core.AnomalyBilling: core.BillingGaveUp, core.AnomalyBillingError: msg}, "{}")
+		cols["anomalies"] = gorm.Expr("anomalies || ?::jsonb", marker)
+	}
 	// Only a row still unsettled; patch is merged into its billing detail.
 	if err := store.G(ctx, s.db.Gorm).Model(&model.UsageLog{}).
 		Where("request_id = ? AND billing_status IN ('pending', 'failed')", requestID).
-		Updates(map[string]any{
-			"billing_status": StatusFailed,
-			"billing_detail": gorm.Expr("billing_detail || ?::jsonb", patch),
-			// A failed row costs nothing until a retry prices it again.
-			"total_cost": decimal.Zero,
-			"base_cost":  gorm.Expr("NULL"),
-		}).Error; err != nil {
+		Updates(cols).Error; err != nil {
 		slog.ErrorContext(ctx, "usage: mark failed", "request_id", requestID, "err", err)
+		return
+	}
+	if gaveUp {
+		s.giveUp(ctx, requestID, attempts, msg)
+	}
+}
+
+// giveUp reports a row whose billing was given up: an ERROR log and, with
+// Alerts, a notice for the console's record. The row stays failed at its
+// cost for an administrator (POST /usage/:id/rebill).
+func (s *Service) giveUp(ctx context.Context, requestID string, attempts int, msg string) {
+	slog.ErrorContext(ctx, "usage: settlement gave up, left to an administrator", "request_id", requestID, "attempts", attempts, "err", msg)
+	if s.Alerts == nil {
+		return
+	}
+	n := core.Notification{
+		Subject:  "Billing of a usage record was given up",
+		Body:     "The usage record of request " + requestID + " could not be billed after " + strconv.Itoa(attempts) + " attempts: " + msg + "\nIt stays failed at its cost; bill it again with POST /api/v1/usage/:id/rebill once the cause is fixed.",
+		Severity: core.SeverityCritical,
+		Kind:     core.NotificationKindBillingGaveUp,
+	}
+	if _, err := s.Alerts.RecordNotification(ctx, core.NotificationSourceCore, n, ""); err != nil {
+		slog.WarnContext(ctx, "usage: record the billing give-up", "request_id", requestID, "err", err)
 	}
 }
 
@@ -74,8 +108,8 @@ func (s *Service) RetryTaskSpec() core.TaskSpec {
 		Name:  SettlementRetryTask,
 		Title: core.LocalizedText{"en": "Retry pending settlements", "zh": "重试待结算用量"},
 		Description: core.LocalizedText{
-			"en": "Bills the usage rows still pending or failed after a minute, and refunds the expired pre-charges older cores left.",
-			"zh": "补记超过一分钟仍处于待结算或失败的用量记录，并退回旧版本核心留下的过期预扣。",
+			"en": "Bills the usage rows still pending or failed after a minute, until the database bills them.",
+			"zh": "补记超过一分钟仍处于待结算或失败的用量记录，直到记账成功。",
 		},
 		Scope:   core.TaskCluster,
 		Every:   s.opts.RetryInterval,
@@ -129,17 +163,14 @@ func scanPending(row store.RowScanner, p *pending, more ...any) error {
 }
 
 // RetryPending bills pending/failed rows older than Options.RetryAfter
-// that have not exhausted their attempts, priced again from what they
-// froze. It returns the rows examined.
+// that have not been given up, priced again from what they froze. It
+// returns the rows examined.
 func (s *Service) RetryPending(ctx context.Context) (int, error) {
 	if s.opts.CanRetry != nil && !s.opts.CanRetry() {
 		return 0, nil
 	}
 	if s.ledger == nil {
 		return 0, errors.New("no ledger configured")
-	}
-	if err := s.ledger.ReleaseExpiredPrecharges(ctx); err != nil {
-		return 0, err
 	}
 	if err := s.recoverExecutions(ctx); err != nil {
 		slog.WarnContext(ctx, "usage: recover execution observations", "err", err)
@@ -156,7 +187,7 @@ func (s *Service) RetryPending(ctx context.Context) (int, error) {
 			if ctx.Err() != nil {
 				break // stopped, not failed: the attempt does not count
 			}
-			s.markFailed(ctx, p.RequestID, p.Attempts+1, err)
+			s.markFailed(ctx, p.RequestID, p.Attempts, err)
 		}
 	}
 	return len(list), nil
@@ -174,7 +205,8 @@ func (s *Service) retryOne(ctx context.Context, p *pending) error {
 }
 
 // retryable loads up to 500 pending/failed rows older than
-// Options.RetryAfter that have not exhausted their attempts, oldest first.
+// Options.RetryAfter that have not been given up (attempts, which only the
+// rows' own failures count, below Options.MaxAttempts), oldest first.
 func (s *Service) retryable(ctx context.Context) ([]*pending, error) {
 	return store.CollectRows(frozenPrice(store.G(ctx, s.db.Gorm), ", u.id").
 		Where(`u.billing_status IN ('pending', 'failed')

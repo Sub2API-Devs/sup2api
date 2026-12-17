@@ -32,7 +32,6 @@ var sqlPolicy = sqlcheck.Policy{
 	Raw: map[string]string{
 		// The ledger: data-modifying CTEs that move money in one statement.
 		"internal/billing.applyStmt":     "ledger CTE: apply a charge or credit to user_balances and balance_ledger in one statement",
-		"internal/billing.releaseStmt":   "ledger CTE: release a request precharge and refund it in one statement",
 		"internal/billing.billUsageStmt": "ledger CTE: bill a usage row (status gate, balance, ledger row, reconcile entry, events) in one autocommitted statement",
 		// store: the runners of those statements and the system statements
 		// (system.go, ddl.go).
