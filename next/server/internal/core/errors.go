@@ -76,6 +76,10 @@ var (
 	ErrNoAvailableAccount = NewError(http.StatusServiceUnavailable, "no_available_account", "no available account")
 	ErrPluginUnavailable  = NewError(http.StatusServiceUnavailable, "plugin_unavailable", "plugin unavailable")
 	ErrUnavailable        = NewError(http.StatusServiceUnavailable, "unavailable", "service unavailable")
+	// ErrBillingUnavailable: the billing circuit breaker is open - the
+	// ledger cannot record what requests cost, so none is admitted until
+	// it can again (CONTRACTS §170).
+	ErrBillingUnavailable = NewError(http.StatusServiceUnavailable, "billing_unavailable", "billing is temporarily unavailable, try again later")
 	ErrUnsupported        = NewError(http.StatusNotImplemented, "unsupported", "not supported")
 	ErrInternal           = NewError(http.StatusInternalServerError, "internal", "internal error")
 )

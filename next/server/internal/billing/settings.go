@@ -29,7 +29,7 @@ type Settings struct {
 	// their own; 0, the default, admits only above min_balance.
 	MaxOverdraftPerUser decimal.Decimal `json:"max_overdraft_per_user"`
 	// ClientDisconnectPolicy is what a request pays when its client hangs up
-	// while the upstream is answering (CONTRACTS §25.8): the pre-charge
+	// while the upstream is answering (CONTRACTS §25.8): the admission
 	// estimate, the real usage after reading the upstream to its end, or
 	// nothing. The reading has no timeout of its own: it keeps the
 	// upstream exchange's (environment variables, §74.3).

@@ -60,7 +60,6 @@ func All() []any {
 		&PublisherKey{},
 		&Publisher{},
 		&RedeemCode{},
-		&RequestPrecharge{},
 		&RoleAssignableRole{},
 		&Role{},
 		&ScheduledTask{},
