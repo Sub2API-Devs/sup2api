@@ -61,7 +61,7 @@ var wsInbound = map[string]string{
 	"x-codex-window-id":    "019bfe9b-0000-7000-8000-000000000001:0",
 	"x-codex-routing-hint": "model=client-model",
 	"x-codex-turn-state":   "ts-handshake",
-	"user-agent":           "codex_cli_rs/0.177.3 (client)",
+	"user-agent":           "codex_cli_rs/0.178.0 (client)",
 }
 
 func wsRequest(body string) *pluginv1.ExecuteRequest {
