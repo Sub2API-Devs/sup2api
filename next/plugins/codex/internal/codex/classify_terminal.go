@@ -11,7 +11,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
 )
 
-// Terminal errors (docs/PLUGIN-CODEX.md §44). The official client never
+// Terminal errors (docs/PLUGIN-CODEX.md §45). The official client never
 // retries them on the same session (codex-rs rust-v0.178.0
 // codex-api/src/api_bridge.rs, PR #66999 and #67964): another try on the
 // same account gets the same answer, so the request moves to another
@@ -131,7 +131,7 @@ func needsRelogin(in *pluginv1.ClassifyErrorRequest, e classify.Error) bool {
 
 // relogin classifies a 403 asking for a stronger sign-in: another account,
 // and this one cooled down for reloginCooldown. No automatic disable: the
-// account's status is never changed for it (docs/PLUGIN-CODEX.md §44).
+// account's status is never changed for it (docs/PLUGIN-CODEX.md §45).
 func relogin(in *pluginv1.ClassifyErrorRequest, now time.Time) *pluginv1.ClassifyErrorResponse {
 	resp := policy.With(classify.Rule{When: classify.Status(http.StatusForbidden), Effect: classify.Cooldown,
 		Cooldown: reloginCooldown, Reason: reloginReason}).Classify(now, in)
