@@ -52,6 +52,9 @@ type Service struct {
 	// Users decides whose balance an operator may adjust; nil refuses all.
 	Users core.UserGuard
 
+	// breaker refuses requests while billing fails (breaker.go).
+	breaker *breaker
+
 	unsubscribe func()
 }
 
@@ -74,6 +77,7 @@ func New(db *store.DB, rdb redis.UniversalClient, bus core.Bus, events core.Even
 		events:   events,
 		registry: registry,
 	}
+	s.breaker = newBreaker(rdb, s.pingDB, BreakerOptions{})
 	s.prices = snapshot.New("prices", cacheTTL, s.loadSnapshot)
 	s.settings = snapshot.New("billing settings", cacheTTL, func(ctx context.Context) (Settings, error) {
 		return loadSettings(ctx, s.db.Gorm)
@@ -84,8 +88,9 @@ func New(db *store.DB, rdb redis.UniversalClient, bus core.Bus, events core.Even
 	return s
 }
 
-// Close stops the config:changed subscription.
+// Close stops the config:changed subscription and the breaker.
 func (s *Service) Close() {
+	s.breaker.shutdown()
 	if s.unsubscribe != nil {
 		s.unsubscribe()
 	}

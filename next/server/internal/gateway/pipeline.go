@@ -163,7 +163,7 @@ type call struct {
 	// request's session, until releaseSession takes it off (CONTRACTS §71.3).
 	sessionAt    time.Time
 	rateEstimate rateEstimate
-	// precharged is the estimate the request was pre-charged for (nil before
+	// precharged is the estimate the request was admitted on (nil before
 	// precharge, or when the endpoint bills nothing); upstreamResponded says
 	// an upstream answer started to be relayed. Together they decide what a
 	// client that hangs up early is billed (settleCanceled).

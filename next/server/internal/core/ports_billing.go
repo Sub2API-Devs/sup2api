@@ -134,7 +134,8 @@ type ClientDisconnectSource interface {
 
 // BalanceGate admits a request on the cached balance (CONTRACTS §63.7):
 // CheckBalance before pricing the request, Precharge with its estimate.
-// Neither writes anything. overdraft is the user's own overdraft limit
+// Neither writes anything; both refuse with ErrBillingUnavailable while the
+// billing circuit breaker is open (CONTRACTS §170). overdraft is the user's own overdraft limit
 // (APIKeyPrincipal.OverdraftLimit, UsageRecord.OverdraftLimit); nil takes
 // the billing settings' max_overdraft_per_user.
 type BalanceGate interface {
@@ -214,7 +215,9 @@ type UsageBiller interface {
 	// BillUsage marks one pending or failed usage row billed (or reserved)
 	// in one autocommitted statement, which also charges the balance and
 	// writes the ledger row and the events. Applied=false: the row is no
-	// longer pending or failed (idempotent).
+	// longer pending or failed (idempotent). Its failures for the
+	// database's sake (store.IsTransient) open the billing circuit breaker
+	// (CONTRACTS §170), its successes close it.
 	BillUsage(ctx context.Context, in BillInput) (BillResult, error)
 }
 

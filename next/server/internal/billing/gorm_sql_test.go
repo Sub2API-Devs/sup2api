@@ -78,9 +78,6 @@ func TestSQLLedger(t *testing.T) {
 		"apply": func(db *gorm.DB) *gorm.DB {
 			return applyStmt.Raw(db, int64(7), amount.Neg(), core.LedgerKindAdminAdjust, "manual", "ref-1", "adjust:1", &operator, "", "note").Scan(&row)
 		},
-		"release": func(db *gorm.DB) *gorm.DB {
-			return releaseStmt.Raw(db, "req-1", int64(7), releaseKey("req-1"), "release request precharge").Scan(&row)
-		},
 		"bill_usage": func(db *gorm.DB) *gorm.DB {
 			return billUsageStmt.Raw(db, billArgs(core.BillInput{UsageID: 3, RequestID: "req-1", UserID: 7, Recorded: []byte(`{}`)})...).Scan(&row)
 		},

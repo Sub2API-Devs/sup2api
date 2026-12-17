@@ -102,7 +102,8 @@ func (s *Service) enqueueBills(ins []core.BillInput) {
 }
 
 // billWithRetry bills in, trying billTries times; a row it cannot bill is
-// marked failed (its first attempt) for RetryPending.
+// marked failed for RetryPending (an attempt when the failure is the row's
+// own, markFailed).
 func (s *Service) billWithRetry(in core.BillInput) {
 	ctx := context.Background()
 	var err error
@@ -115,7 +116,7 @@ func (s *Service) billWithRetry(in core.BillInput) {
 		}
 		sleepCtx(ctx, backoff)
 	}
-	s.markFailed(ctx, in.RequestID, 1, err)
+	s.markFailed(ctx, in.RequestID, 0, err)
 }
 
 // bill runs BillUsage for in under billTimeout and refreshes the balance

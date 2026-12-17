@@ -159,6 +159,7 @@ func (s *Service) RegisterRoutes(r *httpapi.Router) {
 	// they get their own permission rather than riding on usage:all:read.
 	r.Perm("POST", "/usage/:id/reconcile", "usage:settle", s.retryReconcile)
 	r.Perm("POST", "/usage/:id/refund", "usage:settle", s.refundAbandoned)
+	r.Perm("POST", "/usage/:id/rebill", "usage:settle", s.rebill)
 	r.Perm("GET", "/settings/reconcile", "settings:read", s.getReconcileSettings)
 	r.Perm("PUT", "/settings/reconcile", "settings:manage", s.putReconcileSettings)
 }
