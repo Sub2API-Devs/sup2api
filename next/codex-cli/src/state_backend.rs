@@ -36,8 +36,6 @@ pub const UNAVAILABLE_MESSAGE: &str = "shared state store unavailable";
 /// Every read-modify-write (CAS retries included) and every single call ends
 /// within this bound.
 pub const STATE_DEADLINE: Duration = Duration::from_secs(3);
-/// Largest value the core's KV takes.
-pub const MAX_VALUE_BYTES: usize = 64 * 1024;
 
 /// A shared state call failed. The text names the operation, never a key's
 /// value.
@@ -76,6 +74,9 @@ pub struct CasOutcome {
 
 pub type StateResult<T> = Result<T, StateError>;
 
+/// One entry of a `set_many`: key, value, TTL.
+pub type SetItem = (String, Vec<u8>, Option<Duration>);
+
 /// Shared key-value store with TTLs and compare-and-swap (the semantics of
 /// the plugin statesvc, contract B).
 pub trait StateBackend: Send + Sync {
@@ -91,7 +92,21 @@ pub trait StateBackend: Send + Sync {
     ) -> BoxFuture<'a, StateResult<()>>;
     fn delete<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, StateResult<()>>;
     fn cas<'a>(&'a self, key: &'a str, req: Cas) -> BoxFuture<'a, StateResult<CasOutcome>>;
+    /// Writes every item (each with its own TTL); the remote store does it in
+    /// one call per [`SET_MANY_CHUNK`] items.
+    fn set_many<'a>(&'a self, items: &'a [SetItem]) -> BoxFuture<'a, StateResult<()>> {
+        Box::pin(async move {
+            for (k, v, ttl) in items {
+                self.set(k, v.clone(), *ttl).await?;
+            }
+            Ok(())
+        })
+    }
 }
+
+/// Items per `set_many` call of the remote store (the core's batch calls
+/// take up to 512 keys).
+pub const SET_MANY_CHUNK: usize = 256;
 
 pub type SharedBackend = Arc<dyn StateBackend>;
 
@@ -126,6 +141,8 @@ pub fn now_ms() -> u64 {
 pub enum Next {
     Keep,
     Put(Vec<u8>),
+    /// `Put` with this TTL instead of the call's.
+    PutFor(Vec<u8>, Duration),
     Delete,
 }
 
@@ -136,17 +153,31 @@ pub async fn update<T>(
     be: &dyn StateBackend,
     key: &str,
     ttl: Option<Duration>,
-    mut f: impl FnMut(Option<&[u8]>) -> (Next, T),
+    f: impl FnMut(Option<&[u8]>) -> (Next, T),
 ) -> StateResult<T> {
     let deadline = Instant::now() + STATE_DEADLINE;
-    let mut current = within(deadline, get(be, key)).await?;
+    let current = within(deadline, get(be, key)).await?;
+    update_from(be, key, ttl, current, deadline, f).await
+}
+
+/// `update` starting from `current`, the key's value as the caller just read
+/// it (in a batch with other keys), within `deadline`.
+pub async fn update_from<T>(
+    be: &dyn StateBackend,
+    key: &str,
+    ttl: Option<Duration>,
+    mut current: Option<Vec<u8>>,
+    deadline: Instant,
+    mut f: impl FnMut(Option<&[u8]>) -> (Next, T),
+) -> StateResult<T> {
     for attempt in 0u32.. {
         let (next, out) = f(current.as_deref());
-        let value = match next {
+        let (value, ttl) = match next {
             Next::Keep => return Ok(out),
-            Next::Put(v) => Some(v),
+            Next::Put(v) => (Some(v), ttl),
+            Next::PutFor(v, t) => (Some(v), Some(t)),
             Next::Delete if current.is_none() => return Ok(out),
-            Next::Delete => None,
+            Next::Delete => (None, ttl),
         };
         let req = Cas {
             expect: current.take(),
@@ -167,7 +198,8 @@ pub async fn update<T>(
     unreachable!()
 }
 
-async fn within<T>(
+/// `fut`, failed with "timed out" when it is not done by `deadline`.
+pub async fn within<T>(
     deadline: Instant,
     fut: impl std::future::Future<Output = StateResult<T>>,
 ) -> StateResult<T> {
@@ -307,6 +339,16 @@ impl StateBackend for Prefetched {
             let out = self.inner.cas(key, req).await?;
             self.remember(key, out.current.clone());
             Ok(out)
+        })
+    }
+
+    fn set_many<'a>(&'a self, items: &'a [SetItem]) -> BoxFuture<'a, StateResult<()>> {
+        Box::pin(async move {
+            self.inner.set_many(items).await?;
+            for (k, v, _) in items {
+                self.remember(k, Some(v.clone()));
+            }
+            Ok(())
         })
     }
 }
@@ -486,6 +528,11 @@ struct SetReq<'a> {
 }
 
 #[derive(Serialize)]
+struct SetManyReq<'a> {
+    items: Vec<SetReq<'a>>,
+}
+
+#[derive(Serialize)]
 struct CasReq<'a> {
     key: &'a str,
     expect_found: bool,
@@ -630,6 +677,25 @@ impl StateBackend for RemoteBackend {
         })
     }
 
+    fn set_many<'a>(&'a self, items: &'a [SetItem]) -> BoxFuture<'a, StateResult<()>> {
+        Box::pin(async move {
+            for chunk in items.chunks(SET_MANY_CHUNK) {
+                let req = SetManyReq {
+                    items: chunk
+                        .iter()
+                        .map(|(key, value, ttl)| SetReq {
+                            key,
+                            value: STANDARD.encode(value),
+                            ttl_ms: ttl_ms(*ttl),
+                        })
+                        .collect(),
+                };
+                self.call::<_, Empty>("set_many", &req).await?;
+            }
+            Ok(())
+        })
+    }
+
     fn cas<'a>(&'a self, key: &'a str, req: Cas) -> BoxFuture<'a, StateResult<CasOutcome>> {
         Box::pin(async move {
             let body = CasReq {
@@ -727,6 +793,10 @@ impl StateBackend for CountingBackend {
     fn cas<'a>(&'a self, key: &'a str, req: Cas) -> BoxFuture<'a, StateResult<CasOutcome>> {
         self.hit();
         self.inner.cas(key, req)
+    }
+    fn set_many<'a>(&'a self, items: &'a [SetItem]) -> BoxFuture<'a, StateResult<()>> {
+        self.hit();
+        self.inner.set_many(items)
     }
 }
 
@@ -954,6 +1024,23 @@ mod tests {
         be.set(&k, b"y".to_vec(), None).await.unwrap();
         be.delete(std::slice::from_ref(&k)).await.unwrap();
         assert_eq!(get(&*store, &k).await.unwrap(), None);
+        // set_many: one call per chunk of SET_MANY_CHUNK items.
+        let items: Vec<SetItem> = (0..SET_MANY_CHUNK + 3)
+            .map(|i| {
+                (
+                    format!("pool:r:{i}"),
+                    vec![i as u8],
+                    Some(Duration::from_secs(5)),
+                )
+            })
+            .collect();
+        be.set_many(&items).await.unwrap();
+        let keys: Vec<String> = items.iter().map(|(k, _, _)| k.clone()).collect();
+        let got = store.get_many(&keys).await.unwrap();
+        assert!(got
+            .iter()
+            .zip(&items)
+            .all(|(g, (_, v, _))| g.as_ref() == Some(v)));
         let _ = std::fs::remove_dir_all(&dir);
 
         let missing = RemoteBackend::new(Some(dir.join("gone.sock")));
@@ -993,6 +1080,14 @@ mod tests {
             }
             "/v1/delete" => {
                 st.delete(&keys).await.unwrap();
+                json!({})
+            }
+            "/v1/set_many" => {
+                for it in v["items"].as_array().unwrap() {
+                    st.set(it["key"].as_str().unwrap(), b(&it["value"]), ttl(it))
+                        .await
+                        .unwrap();
+                }
                 json!({})
             }
             "/v1/cas" => {

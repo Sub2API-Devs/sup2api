@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### codex 0.7.8（开发中，讨论串 #71）：终止错误分类、共享状态拆键与 Cookie CAS、指纹对齐官方 `rust-v0.178.0`（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
+
+- **终止错误分类**（PLUGIN-CODEX §46）：429 由插件自动禁用到重置时刻，403 只分类。429 `usage_limit_reached`、`spend_limit_reached` 和响应头显示用量窗口用满的 429 换号，并把账号自动禁用到重置时刻：取错误体 `resets_at`（没有时 `resets_in_seconds`）与响应头满窗口重置中较晚的一个；都没有时用量默认 1 小时、花费上限默认 24 小时，禁用最长 365 天（不能禁用时冷却到同一时刻，最长 7 天）。以前错误体只有 `usage_limit_reached`、响应头没显示窗口满的 429 原样返回客户端，现在也换号并禁用；禁用也不再截到 7 天。403 只分类，不冷却、不禁用，账号如何处理交给核心的自动禁用规则和故障策略：已知 code 按原因换号（`daybreak_red_strong_session_required` 的原因写“需要重新登录（passkey/SSO 强会话）”，工作区无权限、出口地区不支持等写明原因）或原样返回客户端（请求本身被拒），未知 code 换号，CDN/WAF 页面不变；以前“其他 403 一律禁用”删除。上游错误码照旧作为 `client_error_code` 返回。
+- **跨节点共享状态**：每个账号的会话池（pool）键拆成多个小键，减少同一个键上串行的 CAS 和大值读写（旧键在读到时懒迁移，旧版本写下的状态照常可用）；Cookie 罐改走 CAS 写入，节点之间不再互相覆盖；原生 WebSocket 放过上游的 `responsesapi.websocket_timing` 事件。
+- **指纹对齐官方正式版 `rust-v0.178.0`**（PLUGIN-CODEX §45，CONTRACTS §162）：`sub2api-codex-cli` 升为 0.178.0，出站 `version` 请求头与默认交互 TUI 身份升为 `codex-tui/0.178.0 (…) … (codex-tui; 0.178.0)`，辅助请求为 `codex_cli_rs/0.178.0 …`；原生表单预设输出 `0.178.0`，仍识别 `0.172.0`–`0.177.3` 已存预设。官方 `rust-v0.177.3..rust-v0.178.0` 的 TLS、HTTP、WebSocket 依赖、请求头顺序与请求体结构没有变化。跟进官方 PR #67074（turn 先到时跳过预热）：这种连接的上游握手头 `x-codex-turn-metadata` 用预热形态，首帧不再带 101 响应的 `x-codex-turn-state`。WebSocket 握手被 426 拒绝、回退 HTTP 时不再剔除 `__oailb`（529 照旧剔除）。黄金样本比对与官方 0 差异。插件设置或账号凭证里写死了 `0.177.3` User-Agent 的，需要手动改成 `0.178.0`。
+
 ### 核心 0.3.5（开发中，讨论串 #32）：codex 手动刷新直查用量，用了重置次数后自动刷新；grok 额度快照与用满暂停到本期结束（无迁移，可滚动；插件协议 4、Host API 11 不变）
 
 - **`HostService.RefreshAccountQuota`**（CONTRACTS §159）：插件可以请核心对自己的某个账号立即执行一次强制额度查询，和控制台“刷新用量”（`?force=true`）同一实现；账号状态不限（自动停用的也查），查询失败记在快照上、作为结果返回，不改账号状态。SDK `pluginsdk.RefreshAccountQuota`。开发版本号改为 `0.3.5-dev`（`main.Version`、`Dockerfile`、`build-go.sh`）。

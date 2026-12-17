@@ -35,6 +35,7 @@ import (
 //
 //	POST /v1/get_many {"keys":[..]}                       -> {"values":[{"found","value"}..]}
 //	POST /v1/set      {"key","value","ttl_ms"}            -> {}
+//	POST /v1/set_many {"items":[{"key","value","ttl_ms"}..]} -> {}
 //	POST /v1/delete   {"keys":[..]}                       -> {}
 //	POST /v1/cas      {"key","expect_found","expect","value","delete","ttl_ms"}
 //	                                                      -> {"swapped","found","current"}
@@ -84,6 +85,8 @@ type casResult struct {
 type stateStore interface {
 	GetMany(ctx context.Context, keys []string) ([]pluginsdk.KVValue, error)
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
+	// SetMany writes every item with its own TTL, all or nothing.
+	SetMany(ctx context.Context, items []pluginsdk.KVItem) error
 	Delete(ctx context.Context, keys []string) error
 	CompareAndSwap(ctx context.Context, key string, req casRequest) (casResult, error)
 }
@@ -159,6 +162,7 @@ func (s *stateService) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/get_many", stateEndpoint(s, s.getMany))
 	mux.HandleFunc("POST /v1/set", stateEndpoint(s, s.set))
+	mux.HandleFunc("POST /v1/set_many", stateEndpoint(s, s.setMany))
 	mux.HandleFunc("POST /v1/delete", stateEndpoint(s, s.delete))
 	mux.HandleFunc("POST /v1/cas", stateEndpoint(s, s.cas))
 	return mux
@@ -310,6 +314,35 @@ func (s *stateService) set(ctx context.Context, req *stateSet) (stateEmpty, erro
 		return stateEmpty{}, err
 	}
 	return stateEmpty{}, s.store.Set(ctx, req.Key, val, ttl)
+}
+
+type stateSetMany struct {
+	Items []stateSet `json:"items"`
+}
+
+// setMany writes the items in one store call (the helper's route entries
+// of one request, codex-cli session_pool.rs). The core's batch limits
+// (512 items, 3 MiB) come back as 400.
+func (s *stateService) setMany(ctx context.Context, req *stateSetMany) (stateEmpty, error) {
+	if len(req.Items) == 0 {
+		return stateEmpty{}, nil
+	}
+	items := make([]pluginsdk.KVItem, len(req.Items))
+	for i, it := range req.Items {
+		if err := checkStateKeys(it.Key); err != nil {
+			return stateEmpty{}, badState("items[%d]: key not allowed", i)
+		}
+		val, err := decodeStateValue(fmt.Sprintf("items[%d].value", i), it.Value)
+		if err != nil {
+			return stateEmpty{}, err
+		}
+		ttl, err := stateTTL(it.TTLMs)
+		if err != nil {
+			return stateEmpty{}, err
+		}
+		items[i] = pluginsdk.KVItem{Key: it.Key, Value: val, TTL: ttl}
+	}
+	return stateEmpty{}, s.store.SetMany(ctx, items)
 }
 
 func (s *stateService) delete(ctx context.Context, req *stateKeys) (stateEmpty, error) {

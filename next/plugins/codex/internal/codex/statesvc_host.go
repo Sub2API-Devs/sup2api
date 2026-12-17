@@ -20,6 +20,10 @@ func (h hostStateStore) Set(ctx context.Context, key string, value []byte, ttl t
 	return h.kv.Set(ctx, stateNamespace, key, value, ttl)
 }
 
+func (h hostStateStore) SetMany(ctx context.Context, items []pluginsdk.KVItem) error {
+	return pluginsdk.KVSetMany(ctx, h.kv, stateNamespace, items)
+}
+
 func (h hostStateStore) Delete(ctx context.Context, keys []string) error {
 	return pluginsdk.KVDeleteMany(ctx, h.kv, stateNamespace, keys)
 }

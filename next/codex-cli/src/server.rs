@@ -598,14 +598,13 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
     // core treats it like a failed dial and may pick another account.
     // Everything the handshake reads from the shared store, in one batch:
     // the WebSocket leases, the pools, the accounts check and the cookie jar.
-    let pool_active = session_pool::pools_in_use(
-        &prepared.pool_cfg,
-        &prepared.scope,
-        &prepared.logical_headers,
-    );
     let keys = ws_upstream::AccountConns::prefetch_key(&prepared.account_key, prepared.max_conns)
         .into_iter()
-        .chain(pool_active.then(|| session_pool::pool_key(&prepared.scope)))
+        .chain(session_pool::pool_prefetch_keys(
+            &prepared.pool_cfg,
+            &prepared.scope,
+            &prepared.logical_headers,
+        ))
         .chain(state.accounts_check.prefetch_key(&spec, wham_ua.as_deref()))
         .chain(
             (!spec.ephemeral)
@@ -2660,7 +2659,7 @@ mod tests {
                 ("content-type".to_string(), "application/json".to_string()),
                 (
                     accounts_check::WHAM_UA_HEADER.to_string(),
-                    "codex_cli_rs/0.177.3".to_string(),
+                    "codex_cli_rs/0.178.0".to_string(),
                 ),
             ],
             allow_private: true,

@@ -734,4 +734,44 @@ mod tests {
         assert_eq!(doc_t2["input"][1]["encrypted_content"], enc1);
         assert_eq!(doc_t2["input"][4]["encrypted_content"], enc2);
     }
+
+    /// An SSE `responsesapi.websocket_timing` event (the official parser
+    /// ignores it) leaves the account's affinity alone; an `error` event
+    /// evicts it.
+    #[tokio::test]
+    async fn websocket_timing_is_not_an_error_on_sse() {
+        let chatgpt = url::Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let cookies = Arc::new(ChatGptCookieStore::new());
+        let scope = "account:1|proxy:abc|id:none".to_string();
+        let lb = [http::HeaderValue::from_static("__oailb=lb1")];
+        cookies.set_cookies(&scope, &lb, &chatgpt).await.unwrap();
+        let observe = |event: &str| {
+            let mut obs = ReasoningStreamObserver::new(
+                scope.clone(),
+                "thr-1".to_string(),
+                None,
+                Some("text/event-stream"),
+                Arc::new(ReasoningCache::new()),
+                Arc::new(TurnStateStore::new()),
+                cookies.clone(),
+            );
+            obs.observe_chunk(format!("data: {event}\n\n").as_bytes());
+            obs.finish();
+        };
+        let settle = || tokio::time::sleep(std::time::Duration::from_millis(20));
+        observe(
+            r#"{"type":"responsesapi.websocket_timing","timing_metrics":{"ttft_ms":12,"error":0}}"#,
+        );
+        settle().await;
+        assert!(cookies
+            .cookie_header_for_url(&scope, &chatgpt)
+            .await
+            .is_some());
+        observe(r#"{"type":"error","error":{"type":"server_error"}}"#);
+        settle().await;
+        assert!(cookies
+            .cookie_header_for_url(&scope, &chatgpt)
+            .await
+            .is_none());
+    }
 }

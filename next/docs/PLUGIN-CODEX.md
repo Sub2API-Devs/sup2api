@@ -55,7 +55,7 @@
 - 目录 `next/plugins/codex`，key `codex`，runtime grpc，能力 `platform.adapter.v1`、`platform.websocket.v1`、`http.routes.v1`。
 - 两个账号类型都挂内置 `openai` 平台，声明 `endpoints: ["responses"]`（`responses_websocket` 在 0.3.0 移除，第 26 节）、`answer: "passthrough"`。chat 和两个生图协议由核心转换成 Responses：类型不声明它们，只在 `suggestedProtocols` 里建议（控制台新建账号时默认勾选），账号开放了才服务；生图转换的驱动模型写在 `conversionOptions`（0.4.0，第 35 节；此前用清单的同平台适配声明，第 21 节），`streamOnly: ["openai.responses"]`，`refresh: {}`，`sensitiveFields: ["access_token","refresh_token","id_token"]`（没有 `settingsFields`：账号的代理是账号的 `proxy_id` 列，原来写的 `settingsFields: ["proxy_id"]` 没有写入方，已删，第 22 节），表单 `mode: "native"`、组件 `CodexAuthForm`。
 - 插件只实现 `BuildUpstream`，`Execute` 由 SDK 的 `ExecuteDefault` 提供（不等待地中继，返回 `host_usage`，用量由核心按 `openai.responses` 规则读）；`BuildUpstream` 两种类型完全相同，上游是 `chatgpt.com/backend-api/codex/responses`（§2.1 第 7 条的 URL 与头）；请求体用 `jsonedit` 一次改完：`store=false`；字符串 `input` 转数组（空白字符串转 `[]`，其余包成一条 user 消息）；`role:"system"` 的 input 项改成 `developer`；缺 `instructions` 或为 `null` 时补空串（与旧版后端一致；其他值原样转发）；删除不支持字段；WebSocket 协议换成 `wss` + `GET` + `openai-beta`，每轮 `response.create` 消息同样改写（不碰 stream 相关字段；核心每轮调一次 `Execute`，CONTRACTS §83.6）。插件的头全部是权威头（与转发 V2 之前一样，运营方的透传和覆盖改不了），客户端头只转交 `passHeaders` 里的 `x-codex-turn-state`（默认头，第 25 节）；请求体里有非空字符串 `prompt_cache_key` 时加 `session-id`、`thread-id`、`x-client-request-id`（第 16、25 节）。
-- `ClassifyError`：reason 一律纯英文（与 SDK `classify` 一致）；401 → 冷却 5 分钟（`authCooldown`）并提示重新授权（刷新由核心按 `refresh` 声明处理）；408、5xx 与传输错误 → 冷却 10 秒（`serverErrorCooldown`）；429 且响应头显示某个用量窗口 ≥100% 并给出重置时刻 → 自动禁用到最晚的重置时刻（0.1.7 起只看响应头，见第 13 节；0.1.2–0.1.6 见第 9 节）；其他 429 原样返回客户端、不冷却不禁用（0.1.2 起；0.1.1 为冷却）；其他 403 → 禁用；400 原样返回。错误码 `server_is_overloaded`（ChatGPT 后端过载）另把 `client_status` 设为 529：分类照上游状态（5xx 冷却 10 秒、换号），重试用完时客户端收到 529（0.2.3 起，第 24 节）。
+- `ClassifyError`：reason 一律纯英文（与 SDK `classify` 一致；403 的 reason 另附中文，方便控制台处理，第 46 节）；401 → 冷却 5 分钟（`authCooldown`）并提示重新授权（刷新由核心按 `refresh` 声明处理）；408、5xx 与传输错误 → 冷却 10 秒（`serverErrorCooldown`）；**只有 429 由插件自动禁用，403 只分类**（第 46 节）：429 且响应头显示某个用量窗口 ≥100% 并给出重置时刻 → 换号并自动禁用到最晚的重置时刻（0.1.7 起，见第 13 节；0.1.2–0.1.6 见第 9 节）；429 `usage_limit_reached` / `spend_limit_reached`（官方客户端不重试）→ 换号并自动禁用到错误体 `resets_at` / `resets_in_seconds` 与响应头满窗口重置中较晚的时刻（都没有时 1 小时 / 24 小时，最长 365 天），见第 46 节；不能禁用时冷却到同一时刻（最长 7 天）；403 只分类、不冷却不禁用（交给核心的自动禁用规则和故障策略）：已知 code 按原因换号或原样返回，未知 code 换号，CDN/WAF 页面换号且不算账号的错，见第 46 节；其他 429 原样返回客户端、不冷却不禁用（0.1.2 起；0.1.1 为冷却）；400 原样返回。错误码 `server_is_overloaded`（ChatGPT 后端过载）另把 `client_status` 设为 529：分类照上游状态（5xx 冷却 10 秒、换号），重试用完时客户端收到 529（0.2.3 起，第 24 节）。
 - 刷新：`BuildRefreshRequest` / `ParseRefreshResponse`，两种类型相同（Codex 客户端的 `POST /oauth/token` JSON，§2.1 第 5 条）；轮换后的 refresh token 一并保存。失败分类同 Codex CLI：401、`refresh_token_expired` / `refresh_token_reused` / `refresh_token_invalidated`、400 的 `invalid_grant` 是 `AUTH_REJECTED`，其余 `TRANSIENT`（第 25 节）。
 - 管理路由（`scope: admin`，权限 `codex:manage`）。响应按 CONTRACTS §3.1：成功为 `{"data": ...}`（`pluginsdk.DataResponse`，下面写的是 `data` 的内容，控制台 `pluginApi` 自动解包）；请求本身不合法（缺 `session_id`、请求体不是合法 JSON）为 400 `invalid_argument`，`details.fields = [{field, code, message}]`（`pluginsdk.BadRequest`；field 为 `session_id` / `body`，code 为 `required` / `invalid_json`）；授权流程本身的拒绝保留各自的错误码（`device_auth_disabled`、`invalid_callback`、`state_mismatch`、`access_denied`、`authorization_failed` 为 400，`session_expired` 为 404，`upstream_unavailable` / `upstream_error` / `token_exchange_failed` 为 502）。所有 message 为“English / 中文”双语（CONTRACTS §10）。
   - `POST /auth/device/start` `{proxy_ticket}` → `{session_id, verification_url, user_code, interval, expires_in}`；会话存 KV（含 device_auth_id，15 分钟过期）。
@@ -235,8 +235,8 @@
 - 删除 `wham/usage` 查询：`BuildQuotaRequest`、`ParseQuotaResponse` 及其解析、按时长定 key 的容差、窗口合并、`reset-after-seconds` 处理全部删除，插件不再实现 `pluginsdk.QuotaReader`（SDK 对查询调用回 `Unimplemented`）。`backendHeaders` 只剩重置次数接口在用，移到 `resetcredits.go`。
 - 头名只写在 manifest：`main.go` 把嵌入的 manifest 传给 `codex.New(manifestJSON)`，插件读出 `codex_device` 的 `quota.headers`，`ClassifyError` 用这份声明调 `manifest.ReadQuotaHeaders`（与核心采样同一个函数）；manifest 里没有这份声明时插件启动失败。
 - `ClassifyError`：
-  - 窗口用满：状态 429，且响应头里某个窗口（任何时长都算，不只 5 小时 / 周）用量 ≥100% 并有晚于现在的重置时刻。此时 `FAILOVER`，`automatic_state = DISABLE`、`until_unix` 为这些已满窗口中最晚的重置时刻（限定在 7 天内），冷却到同一时刻作为核心不能自动禁用时的后备，reason `Codex usage limit reached until <时间> (x-codex window reset)`。到点由核心自动恢复（CONTRACTS §69）。
-  - 只看响应头：不再读错误体的 `resets_at` / `resets_in_seconds`，不用 `retry-after`，没有 5 分钟默认值。窗口满但没有重置时刻（或重置时刻已过）→ 当作普通 429，原样返回客户端。
+  - 窗口用满：状态 429，且响应头里某个窗口（任何时长都算，不只 5 小时 / 周）用量 ≥100% 并有晚于现在的重置时刻。此时 `FAILOVER`，`automatic_state = DISABLE`、`until_unix` 为这些已满窗口中最晚的重置时刻（限定在 7 天内），冷却到同一时刻作为核心不能自动禁用时的后备，reason `Codex usage limit reached until <时间> (x-codex window reset)`。到点由核心自动恢复（CONTRACTS §69）。第 46 节（2026-12-17）起禁用不再限定在 7 天内，最长 365 天（冷却仍限定在 7 天内），并且错误体为 `usage_limit_reached` / `spend_limit_reached` 的 429 另按错误体的重置时刻处理。
+  - 只看响应头：不再读错误体的 `resets_at` / `resets_in_seconds`，不用 `retry-after`，没有 5 分钟默认值。（错误体为 `usage_limit_reached` 的 429 已被第 46 节改回读错误体并有默认时长；其他 429 仍只看响应头。）窗口满但没有重置时刻（或重置时刻已过）→ 当作普通 429，原样返回客户端。
   - 删除“错误 type/code 为 `usage_limit_reached`（任何状态码）即算用满”：只有这个错误体、没有满窗口的头 → 原样返回客户端。上游错误码仍作为 `client_error_code` 返回（type `usage_limit_reached` 照旧当作 code）。
   - 不再在 `ClassifyErrorResponse.quota` 里附窗口：429 的头由核心自己采样。
   - 其他 429 → `RETURN_TO_CLIENT`，不冷却、不禁用；其他状态码从不因窗口头禁用。401、403、5xx、传输错误的规则不变。
@@ -398,7 +398,7 @@
 - **WebSocket 流内用量事件**（随核心，CONTRACTS §142）：两个类型的 `quota` 加 `events`，声明 `codex.rate_limits` 的 primary / secondary（`rate_limits.{primary,secondary}.{window_minutes,used_percent,reset_at}`，官方 `codex-api/src/rate_limits.rs` 的 `RateLimitEventWindow`；`credits`、`plan_type` 不读）。核心在 WebSocket 会话里收到这条事件时按窗口时长命名采样（与 `x-codex-*` 头同一套 `5h` / `7d`），事件照常转给客户端；只记录窗口，不据此禁用（禁用仍按第 13 节只看 429 的头）。插件代码不变。测试：`manifest_test.go`（两个类型声明相同的事件、读官方事件得到 `7d` / `5h`）。
 - **WebSocket 上游连接可重连**（只改核心，CONTRACTS §142.3）：上游连接结束（60 分钟上限的 `websocket_connection_limit_reached` 之后上游关闭，或断线）时核心保留客户端连接，这一轮的错误事件照常转给客户端，下一轮重新调度、握手新建上游连接；核心不替客户端重发，`previous_response_not_found` 也只是原样转给客户端（官方客户端据此改发完整请求）。此前上游一断客户端连接就以 1011 关闭。
 - **测试**：`execute_test.go`（新会话头、passHeaders 转交为默认头、FedRAMP 用例进一致性套件）、`refresh_test.go`（无 scope、四种续期原因的映射与没有原因时不带字段、新的分类表含大小写与无错误码的 401）、`manifest_test.go`（`accountBoundHeaders`）、`oauth_test.go`（授权地址参数、表单自定义的 originator）、`identity_test.go`；核心 `provider_headers_test.go`。
-- **没做**：426 回退 HTTP 是客户端的事，核心不做；429 错误体 `resets_at` 是否作为用满依据（与第 13 节“只看响应头”冲突，待所有者定）。
+- **没做**：426 回退 HTTP 是客户端的事，核心不做；429 错误体 `resets_at` 是否作为用满依据（与第 13 节“只看响应头”冲突，待所有者定；第 46 节已改为读取）。
 
 ## 26. 0.3.0 / 0.3.1：插件自托管 `sub2api-codex-cli` 传输桥、对齐官方 `codex-rs` 0.172.0 HTTP 协议、移除 WebSocket 与跨账号零关联加固（2026-11-30，用户要求；0.3.0 为合入 develop 时 CI 发出的中间包，正式包为 0.3.1；无迁移，需核心 ≥0.1.321，契约见 CONTRACTS §143）
 
@@ -809,3 +809,106 @@
   1. `ConnState::new` 从连接级 `logical_headers` 剥离仅属于握手首帧的 `x-codex-turn-metadata`，并在 `SessionPool::rewrite_outbound_request` 中改为优先读取当前请求/帧 JSON 体的 `x-codex-turn-metadata` 与 `client_metadata`（仅无请求体的握手阶段回退读头）；
   2. `ConnState` 记录本连接 `prewarm` 产生的响应 ID（随 `MAX_TRACKED_RESPONSE_IDS` 有界淘汰）与当前活跃轮次的逻辑 `(turn_id, root_turn_id, parent_turn_id)`：续接 `prewarm` 响应的首个真实轮次（含 `input: []` 恢复历史空增量轮）正常进入 `RootTurnPool` 分配槽位（配额内 `root_turn_id == turn_id`，超出 5 槽 / 10 分钟固定窗口才借用活跃 `root_turn_id` 且 `turn_id != root_turn_id`）；续接非 `prewarm` 响应且无新 `user` 消息的增量工具续接帧自动沿用当前轮次逻辑 ID，零额外占槽。
 - **测试**：`ws_relay::tests::ws_prewarm_handshake_admits_real_turns_and_reuses_only_on_overflow`、`ws_relay::tests::ws_direct_turn_handshake_and_incremental_tool_followups_preserve_quota`、`session_pool::tests::rebinds_input_uuidv5_items_client_v7_timestamps_and_passthrough_turn_id`。
+
+## 44. 跨节点共享状态的键布局（codex 0.7.7 起；拆键与 Cookie CAS 随 0.7.7 之后的下一版，讨论串 #71）
+
+辅助进程 `sub2api-codex-cli` 的按账号状态存在核心的插件 KV 里（Redis 键 `plugin:kv:codex:hs:<key>`），经插件的本机状态服务 `codex-state.sock`（`internal/codex/statesvc.go`：`/v1/get_many`、`/v1/set`、`/v1/set_many`、`/v1/delete`、`/v1/cas`，键只许以 `pool:`、`ck:`、`ts:`、`ac:`、`ws:` 开头）读写。读→改→写一律用比较后写（`state_backend::update`，冲突时在赢家的值上重算，3 秒内不成就 fail-closed，CONTRACTS §157.9）。下表的 `<scope>` 是 `account:<id>|proxy:<指纹>|id:<指纹>`，键里只出现 SHA-256。
+
+| 键 | 内容 | TTL | 写法 |
+| --- | --- | --- | --- |
+| `pool:<sha(scope)>:t2` | 槽位表：会话池与轮次池的全部槽位（会话槽 `i` id、`b` 所属会话、`d` 空闲到期、`h` 硬到期、`u` 最近使用；轮次槽另有 `o` 所属会话、`e` 固定窗口到期、`k` 准入的根回合、`g` 逻辑根回合）和两池的签发时间下限 `l`。默认 4 + 5 个槽约 1.5 KiB，最大 64 + 64 个槽约 21 KiB | 12 小时 | 只在槽位变化时 CAS：新会话占槽或借槽、新根回合准入或借槽、槽过期、命中时“最近使用”或空闲到期落后超过 `min(TTL/16, 60 秒)` |
+| `pool:<sha(scope)>:r2:s:<sha(会话 id)>` | 会话路由 `{x 槽号, i 槽 id}`（thread-id、session-id、parent、prompt_cache_key 的逻辑值各一条） | 到所指槽的硬到期 | 新建或改指向时，和本请求的其他路由一起一次 `set_many`，在槽位表写成之后 |
+| `pool:<sha(scope)>:r2:r:<sha(回合键)>` | 回合路由 `{x, r root_turn_id, t turn_id, e}`（根回合键或 `sub:<根>:<回合>`） | `e`（2 × 轮次 TTL） | 同上 |
+| `pool:<sha(scope)>:r2:g:<sha(逻辑根回合)>` | 根回合归属 `{x, r, e}` | `e` | 同上 |
+| `pool:<sha(scope)>:r2:m:<sha(小写客户端回合 id)>` | 回合 id 映射 `{t, e}` | `e` | 同上 |
+| `pool:<sha(scope)>` | 0.7.7 的单值（两池加全部路由，约 64 KiB） | 12 小时 | 新版只读不写，见 44.2 |
+| `ck:<sha(scope)>:<host>` | Cloudflare / 负载均衡 Cookie 罐 | 罐里最晚的 Cookie 到期 | CAS：在当前值上改，罐空时删除，没变化不写（44.3） |
+| `ts:<sha(scope)>:<sha(thread)>` | HTTP 的 `x-codex-turn-state` | 30 分钟 | 响应后 `set` |
+| `ac:<sha(...)>` | accounts/check 下次到期 | 本次间隔 | CAS 抢到期 |
+| `ws:<sha(account)>` | WebSocket 连接租约 | 90 秒，每 30 秒续期 | CAS |
+
+### 44.1 会话池与轮次池：槽位表 + 路由小键
+
+- **全集群合计的语义不变**：每号会话槽上限、10 分钟固定窗口的根回合配额、借槽（`turn_id != root_turn_id`，不延长窗口）、会话路由的稳定（同一会话在哪个节点上都是同一个 `thread-id`、`session-id`、`prompt_cache_key`）都由槽位表上的 CAS 保证：两个节点同时给新会话占槽或同时准入根回合，后到的一方在赢家的表上重算，看到会话已占的槽（`b`）或回合已准入的槽（`k`）就用同一个。
+- **一个请求的读写**：路由键由请求本身决定（在空池上“演练”一次算法收集读到的键），HTTP 请求和 WebSocket 握手把槽位表和请求头里能算出的路由键放进请求开头的那一次 `get_many`；只出现在请求体里的路由（少见：与 thread-id 不同的 `prompt_cache_key`、请求体里的回合元数据、`input` 里的回合 id）再取一次。WebSocket 连接内每个 `response.create` 帧一次 `get_many`。
+- **路由不再裁剪**：每条路由一个带 TTL 的小键，0.7.7 因 64 KiB 上限按最久未用裁掉路由的问题没有了。
+- **路由丢失的兜底**：路由写失败或被并发覆盖时，会话回到它占的槽（槽位表的 `b`），已准入的根回合回到它的槽（`k`），子代理的根回合回到 `g`。只有“两个节点在同一毫秒给同一个**全新**会话借槽”时，两边各用一次自己借到的槽，之后以最后写下的路由为准（提示缓存冷一次）。
+- **每请求的 KV 调用与搬运量**（默认 4 + 5 槽，估算）：
+
+  | 情形 | 0.7.7 | 拆键后 |
+  | --- | --- | --- |
+  | 热请求（同一回合的工具续接、同会话的下一个请求） | 预取 1 次（含约 64 KiB 池值）+ CAS 1 次（expect + value 约 2 × 64 KiB），每请求必写 | 预取 1 次（槽位表约 1.5 KiB + 3–5 条路由各约 50–130 B），**不写** |
+  | 新的用户回合 | 同上 | 预取 1 次 + 槽位表 CAS 1 次（约 2 × 1.5 KiB）+ 路由 `set_many` 1 次（约 0.5 KiB） |
+  | 新会话 | 同上 | 同新回合（会话路由与回合路由一起写） |
+  | 账号第一次用新版（没有槽位表） | — | 再加读旧值 1 次（约 64 KiB）和迁移路由 `set_many` 1–2 次，仅一次 |
+
+  同一账号的并发请求只有在真的改槽位时才在槽位表上排队，热请求互不等待。
+
+### 44.2 从 0.7.7 升级与新旧混跑
+
+- **懒迁移**：账号还没有槽位表时，新版读 0.7.7 的单值 `pool:<sha>`；其中仍有效的槽（设置相同的池）原样成为槽位表（槽号、槽 id 不变，`u` 从序号换成保持先后顺序的时间），仍有效的路由（指向活槽的会话路由、未到期的回合路由）先一次 `set_many` 写成路由键，再创建槽位表。所以升级后已有会话的 `prompt_cache_key` 不变、提示缓存不冷。旧值不写不删，靠 12 小时 TTL 过期。
+- **互不读写对方的键**：0.7.7 只读写 `pool:<sha>`，新版只读写 `pool:<sha>:t2` 和 `pool:<sha>:r2:*`（旧值只在没有槽位表时读一次）。两边都把解不开或版本不对的值当成空的（不报错、不 fail-closed）。以后格式再变就换键名（`t3`），不在原键上改格式。
+- **滚动升级期间**（server 两节点，一台新一台旧）：两边各自计数，单号的会话槽和 10 分钟根回合配额在这段时间最多是上限的 2 倍；同一会话轮流落在新旧节点上时两边给的池化 id 可能不同（提示缓存时冷时热）。旧节点在新版迁移之后才建立的会话，等它也升级后在新版里重新占槽或借槽（冷一次）。全部节点升级后恢复全集群合计。
+- **回退到 0.7.7**：旧版只认 `pool:<sha>`，那里是迁移时的旧状态（或已过期），回退后从那里或空池重新开始，不会读到新键。
+
+### 44.3 Cookie 罐写入用 CAS
+
+- 0.7.7 的 `set_cookies`、`evict_routing_affinity` 是“读罐 → 改 → 无条件 `set`”：节点 A 因 529 清掉 `__oailb` 的同时，节点 B 用它之前读到的旧罐保存一个成功响应的 `__cf_bm`，`__oailb` 就被写回来；两个响应同时设置不同 Cookie 时也互相覆盖。现在两者都走 `state_backend::update`：在当前值上应用这次的 `Set-Cookie` 或删除，冲突时在赢家的值上重算；罐空时删除键，没变化不写；TTL 仍是罐里最晚的 Cookie 到期。键名和值的格式不变。
+- 和 0.7.7 混跑时，旧节点的写仍是无条件 `set`，可能覆盖新节点刚做的修改（包括把 `__oailb` 写回）；新节点的写不会再基于过时的读。全部升级后问题消失。没配代理（`proxy:direct`）的账号 Cookie 只在本进程，不受影响。
+
+### 44.4 `responsesapi.websocket_timing`
+
+官方服务端在回合结束前发 `{"type":"responsesapi.websocket_timing","timing_metrics":{...}}`（openai/codex #66771，官方客户端只记日志，SSE 解析器也忽略它）。辅助进程的 WebSocket 中继把上游文本帧原样交给核心，只对 `response.*`、`error` 做观察，这个事件既不结束回合也不算错误；HTTP SSE 观察器只看 `response.output_item.done`、`error`、`response.failed`。核心的 WebSocket 会话只把 `response.completed`、`response.incomplete`、`response.failed`、`error` 当作回合结束（`gateway/websocket.go` 的 `terminalEvents`），其余事件照常转发给客户端；用量规则按事件名匹配，不读它；插件自己不解析上游事件流。
+
+### 44.5 测试
+
+- `session_pool::tests`：`two_nodes_share_slots_ids_and_the_root_turn_window`、`concurrent_nodes_never_exceed_the_pool`、`concurrent_nodes_share_the_root_turn_window`（两节点并发准入根回合：恰好 5 个、同一回合两边 id 相同）、`routes_are_never_trimmed_and_the_table_stays_small`（400 个会话换节点后 id 不变，槽位表 < 4 KiB）、`a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 4 次调用，热请求 1 次只读，新回合 3 次）、`the_legacy_value_is_migrated_on_first_use`、`foreign_or_broken_values_read_as_empty`、`a_lost_route_falls_back_to_the_owned_slot`。
+- `cookies::tests`：`an_evicted_affinity_cookie_is_not_written_back`、`concurrent_set_cookies_keep_both`（两者在旧的无条件写法上失败）、`an_empty_jar_is_deleted_and_an_unchanged_one_not_written`。
+- `ws_relay::tests::websocket_timing_neither_ends_nor_fails_the_turn`、`reasoning_cache::tests::websocket_timing_is_not_an_error_on_sse`；`state_backend::tests::remote_backend_speaks_the_statesvc_protocol`（含 `set_many` 分批）；插件 `TestStateServiceSetMany`。
+- 核心 `server/internal/app` 的 `TestCodexCrossNodeSharedState`（两节点经真实插件与 miniredis）照常通过。
+
+## 45. 0.7.8：同步升级对齐官方 `codex-rs` `rust-v0.178.0`（2026-12-17，讨论串 #71；`hostCompat` 仍为 `>=0.3.14 <0.4.0`；无迁移，可单独热升级或滚动）
+
+- 对照官方 `openai/codex` `rust-v0.177.3` 与 `rust-v0.178.0` 两个 tag 的源码与 `Cargo.lock`（`rust-v0.177.3` 在发布分支上，不是 `rust-v0.178.0` 的祖先，按两棵源码树直接比较），将 `codex` 插件（`0.7.8`）、随包 `sub2api-codex-cli`（`0.178.0`）与原生前端预设统一升级至最新正式版 `rust-v0.178.0`：
+  1. 出站权威头 `version` 升为 `"0.178.0"`，默认交互 TUI 身份升为 `codex-tui/0.178.0 (<OS>; <arch>) <terminal> (codex-tui; 0.178.0)`，辅助请求（`wham/accounts/check` 等）为 `codex_cli_rs/0.178.0 …`；原生前端预设（`uaPresets.ts`）同步输出 `0.178.0` 并向后兼容识别 `0.172.0`–`0.177.3` 已存预设；
+  2. 传输指纹不变：`login/src/auth/default_client.rs` 无改动；`Cargo.lock` 中 `reqwest 0.12.28`、`hyper 1.11.1`、`native-tls 0.2.14`、`openssl-src 300.6.1+3.6.3`、`rustls 0.23.46`、`aws-lc-rs 1.18.1`、`rustls-webpki 0.103.16`、`zstd-sys 2.2.0+zstd.1.6.0`、`tungstenite` / `tokio-tungstenite` 官方 fork commit 均未变（变化的只有 aws-sdk、gix、rmcp、nix、jiff 等与 Responses 传输无关的依赖）；`ResponsesApiRequest` / `ResponseCreateWsRequest` 结构、请求头顺序、`models.json` 不变；
+  3. 跟进官方 PR #67074（turn 先到时跳过预热）：官方启动时的预热 worker 建好 WebSocket 后，turn 如果在空预热（`generate:false`）发出前到达，就直接用这条连接发正式请求（交互 TUI 的标题生成线程总是如此）。这时握手头的 `x-codex-turn-metadata` 是预热形态（`request_kind: "prewarm"`、`turn_id` 为空，没有 `root_turn_id`、`turn_started_at_unix_ms`），首帧带的是 turn 的元数据，且首帧不带 101 响应的 `x-codex-turn-state`。对应改动：
+     - 插件 `client_shape.go`：WebSocket 非预热帧在下游握手头的 turn metadata 为 `request_kind: "prewarm"` 时，上游握手头按预热形态生成（`prewarmHandshakeTurnMetadata`）；首帧请求体没有 turn metadata、只能取握手头时，不沿用握手头里的 `prewarm` 类型；
+     - helper `ws_relay.rs`：`ConnState::new` 在握手头的 turn metadata 为预热形态时丢弃 101 的 turn state（`opened_by_prewarm`），这条连接上第一个 turn 不带它，之后由该 turn 自己的 `response.metadata` 设置；turn 自己建立的连接（如 ws-limit 重连）照旧带 101 的值。
+  4. HTTP 回退的 Cookie：WebSocket 握手被 426 拒绝（官方据此回退 HTTP）时不再剔除粘性 Cookie `__oailb`/`__cflb`，回退的 POST 与官方一样带 `__oailb`；529 等其他拒绝照旧剔除（`ws_upstream.rs` `rejection_evicts_routing_affinity`）。Cookie 名字的先后顺序不对齐：官方 reqwest 的 cookie store（`cookie_store` 0.22.1，未开 `preserve_order`）把 Cookie 存在 std `HashMap` 里，顺序每个进程随机，`fpcapture compare` 按名字集合比较。
+  5. 官方本版另有两处客户端行为变化，不需要跟：(a) WebSocket 回退由“整个会话改走 HTTP”改为“冷却 5 分钟后重试，只有 426 才整个会话停用”（PR #67023），由下游官方客户端自己决定协议；(b) app-server 客户端可带 `ws_request_header_oai_client_session`（PR #67125），交互 TUI 不设置。0.179/0.180 alpha 新增的 `client_metadata.originator` 与 turn 内 HTTP 连接复用属于 alpha，本版不跟。
+- 黄金样本：官方 Release `rust-v0.178.0` 的 `codex-package-x86_64-unknown-linux-musl.tar.gz`（`bin/codex` 与独立 musl 包里的二进制相同）按 `next/tools/fpcapture/golden/run-all.sh MODE=tui` 采集（项目共享目录 `thread27/golden/codex-0.178.0/`）；11 个场景里 `/backend-api/codex/responses`、`/backend-api/wham/accounts/check` 与官方 0 差异（http-large 第二条连接的握手是否带 Cookie 取决于官方这次是否已收到主请求的响应头，属于回放时序差异，见讨论串 #71 比对报告），TLS 指纹不变。
+
+## 46. 429 由插件自动禁用到重置时刻，403 只分类（2026-12-17，讨论串 #71；插件代码 `classify.go`、`classify_terminal.go`；无迁移；本节只改插件代码，版本号随下次发版一起升）
+
+所有者决定：**429 由插件自动禁用；403 之类的交给核心规则**（管理员的自动禁用规则 CONTRACTS §42、故障策略 §69，按状态码、code 和关键词处理），插件对 403 只分类（动作、reason、`client_error_code`），不冷却、不禁用。不在故障策略里替用户加规则。
+
+- 官方错误体字段（`rust-v0.178.0` `codex-api/src/api_bridge.rs`、`error.rs`；PR #66999 在 0.178.0 正式版，PR #67964 只在 `rust-v0.178.0-alpha.7` 起的 main）：
+  - `usage_limit_reached`：HTTP 429，`error.type == "usage_limit_reached"`（code 可空）。codex-rs 只读 `error.resets_at`（Unix 秒）、`plan_type`、`limit_window_minutes`；后端同时还发 `error.resets_in_seconds`（官方测试夹具里有，codex-rs 不读）。WebSocket 的错误事件包成 `{"type":"error","status":429,"error":{...}}`。
+  - `spend_limit_reached`：HTTP 429，`error.type == "usage_limit_reached"` 且 `error.code == "spend_limit_reached"`（`GatewaySpendLimitExceeded`），codex-rs 不读 `resets_at`。main 另有 `api_key_` / `project_` / `organization_spend_limit_exceeded`（API key 账号的），本插件没有接。
+  - 403 的 code 依次从 `detail.code`、`error.code`、响应头 `x-error-json`（base64 的 `{"error":{"code":...}}`）读，与 codex-rs 相同。
+- **429 的自动禁用**（`terminalLimit`、`classifyLimit`）：`FAILOVER`，`automatic_state = DISABLE`、`until_unix` = 解禁时刻，同时 `account_effect = COOLDOWN` 冷却到同一时刻（限定在 7 天内，SDK `classify.MaxCooldown`）作为不能禁用时的兜底（没有故障策略且账号或全局不允许自动禁用时，核心退回冷却）。核心不论是否发布了故障策略都执行带解除时间的禁用，到点自动恢复（CONTRACTS §69），所以线上（开着故障策略）也生效；策略照旧决定这次请求是否重试、换号，禁用成功后不会在同一个号上重试（`failureState.blocked`）。
+  - `usage_limit_reached`（error type 或 code）：解禁时刻取下面几个中最晚的：错误体 `resets_at`，没有可信的 `resets_at` 时用 `now + resets_in_seconds`，以及响应头里已满窗口的最晚重置（第 13 节）。不晚于现在或晚于 366 天的错误体时间不可信，忽略（例如毫秒值、过期值）。都没有时默认 1 小时（`usageLimitDefault`）：最短的 Codex 用量窗口是 5 小时，1 小时能让已恢复的号尽快回来，仍没恢复的号每小时只多一次换号的尝试。reason `Codex usage limit reached until <解禁时刻> (<来源>) ...`。
+  - `spend_limit_reached`（code；error type 不要求）：同上，都没有时默认 24 小时（`spendLimitDefault`）：花费上限是工作区管理员设的预算（按天到按月），只有管理员调高才解除；一天既不让每个请求都先在这个号上失败一次，调高后第二天也会自动回来，管理员也可以在控制台“重置状态”立即恢复。reason `Codex spend limit reached ...`，不以 `Codex usage limit reached` 开头，所以用量恢复和官方重置不会解除它。
+  - 只有响应头显示窗口用满（错误体不是上面两种）的 429：同第 13 节判满，解禁时刻为最晚的重置。其他 429（如 `rate_limit_exceeded`）仍原样返回客户端。
+  - 上限：禁用最长 365 天（`maxLimitDisable`）。核心接受的解除时间是按数据库时间 366 天内（`account/automatic_state.go` `maxAutomaticDisableDuration`），少一天留出时钟误差。禁用不再像冷却那样截到 7 天：重置在 7 天以后的号（周窗口、花费上限）提前回来只会再让一个请求失败一次。冷却仍截到 7 天（SDK 的上限），所以重置超过 7 天时禁用和冷却的时刻不同，reason 写的是禁用的解除时刻。
+  - `liftUsageLimit`（`ACTION_CLEAR`，`clear_reason_prefix = "Codex usage limit reached"`）保留：用量查询显示恢复、用了官方重置次数时提前解除用量的禁用和冷却。
+- **403 只分类，不冷却、不禁用**（`forbiddenRules`）：
+
+| code | 含义（来源） | 动作 | reason |
+|---|---|---|---|
+| `daybreak_red_strong_session_required` | 当前登录不够强，不能使用请求申请的访问计划 `access_programs: {"cyber": "daybreak_red"}`，要用 passkey / SSO 重新登录（PR #67964） | `FAILOVER` | `re-login required (passkey/SSO strong session) / 需要重新登录（passkey/SSO 强会话）: upstream 403 ...` |
+| `codex_workspace_access_denied` | 账号所在工作区不能用 Codex（`WorkspaceAccessDenied`） | `FAILOVER` | `workspace has no Codex access / 账号所在工作区无 Codex 权限` |
+| `invalid_workspace_selected` | 账号选的工作区无效（`WorkspaceAccessDenied`） | `FAILOVER` | `invalid workspace selected / 账号选择的工作区无效` |
+| `unsupported_country_region_territory` | 出口地区不受支持（OpenAI API 的错误码，codex-rs 里没有；账号代理的问题） | `FAILOVER` | `egress region not supported / 出口地区不受支持，请检查账号代理` |
+| `access_program_not_enabled` | 账号没开通请求申请的访问计划（别的号可能有） | `FAILOVER` | `access program not enabled for this account / 账号未开通请求的访问计划` |
+| `model_not_found` | 账号无权使用请求的模型（codex-rs 对 400/403/404 都认） | `FAILOVER` | `model not available to this account / 账号无权使用该模型` |
+| `request_authorization_denied`、`misalignment_policy_violation`、`inference_hook_denied`、`cyber_policy`、`bio_policy`、`content_policy_violation`、`invalid_prompt`、`invalid_access_program`、`unsupported_access_program` | 请求本身被拒（授权、内容策略、工作区推理钩子、访问计划不适用于该模型） | 原样返回客户端 | `upstream refused the request (403), not the account` |
+| 其他 code 或没有 code 的 JSON 403 | 原因未知 | `FAILOVER` | `upstream refused the account (403), unknown reason / 上游拒绝了账号，原因未知` |
+| CDN / WAF 页面（`cf-mitigated: challenge`、HTML、Cloudflare 拦截标记） | 出口被拦，不是账号的错 | `FAILOVER`，不变（`classify.EdgeBlock`） | `upstream edge blocked the request (403), the account is not at fault` |
+
+  reason 末尾照旧附上 ` [code]: <上游 message>`；`client_error_code` 透传上游 code（包括只在 `x-error-json` 里的），`client_message` 是上游 message，不含账号信息。以前“其他 403 → `ACCOUNT_EFFECT_DISABLE`”删除（它在没有故障策略时只是核心的默认冷却，有故障策略时被忽略）。这些 403 是否停用、冷却账号，由管理员的自动禁用规则或故障策略的账号规则决定（例如 403 + 关键词 `daybreak_red_strong_session_required`）。
+  - 发布了故障策略时核心不采用插件的 `action`（CONTRACTS §69）：策略的账号规则默认为空（由旧设置迁来的草稿只有几条登录失效关键词，`loginAccountRules`），默认重试规则也不匹配 403，所以这些 403 直接返回客户端，号不受影响，除非管理员加了对应规则。没有故障策略时插件的 `FAILOVER` 照常生效。
+- 重新授权：核心换凭证（`PATCH /accounts/:id`，`server/internal/account/handlers.go` 的 `update`）不改账号状态、不清冷却（CONTRACTS §42 已改成与代码一致）。被禁用、冷却的号，重新授权后要管理员“重置状态”或启用。
+- `parseError` 另读 `{"detail":{"code","message"}}` 形式的错误（官方先看 `/detail/code`）。
+- 测试：`classify_test.go`（429 都有禁用：解禁时刻 = 冷却时刻（≤7 天）或更晚（≤365 天），reason 写禁用的解除时刻；`resets_at` 只在体里、只在头里、体头都有取较晚、过期、超过 366 天、`resets_in_seconds`、缺失用默认、超过 7 天、截到 365 天；`spend_limit_reached` 的 reason 不会被 `liftUsageLimit` 解除；每个 403 都没有禁用也没有冷却：各已知 code、`x-error-json`、`detail.code`、未知 code、`cf-mitigated`，strong session 的各种写法；普通 429 不变）、`quota_test.go`（`liftUsageLimit` 解除的正是 `ClassifyError` 设的禁用和冷却）。
