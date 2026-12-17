@@ -60,6 +60,7 @@ func (p *pairConverter) request(body []byte, opt Options) (*Request, *Built, []L
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	req.SetSessionCacheKey(opt.SessionKey)
 	built, err := p.out.Build(ctx, req, BuildOptions{
 		EndpointID: opt.UpstreamEndpoint, Options: opt.ConversionOptions,
 		UpstreamModel: opt.UpstreamModel, SignatureBinding: opt.SignatureBinding, NoSignatureReplay: opt.NoSignatureReplay,
