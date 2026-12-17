@@ -810,7 +810,64 @@
   2. `ConnState` 记录本连接 `prewarm` 产生的响应 ID（随 `MAX_TRACKED_RESPONSE_IDS` 有界淘汰）与当前活跃轮次的逻辑 `(turn_id, root_turn_id, parent_turn_id)`：续接 `prewarm` 响应的首个真实轮次（含 `input: []` 恢复历史空增量轮）正常进入 `RootTurnPool` 分配槽位（配额内 `root_turn_id == turn_id`，超出 5 槽 / 10 分钟固定窗口才借用活跃 `root_turn_id` 且 `turn_id != root_turn_id`）；续接非 `prewarm` 响应且无新 `user` 消息的增量工具续接帧自动沿用当前轮次逻辑 ID，零额外占槽。
 - **测试**：`ws_relay::tests::ws_prewarm_handshake_admits_real_turns_and_reuses_only_on_overflow`、`ws_relay::tests::ws_direct_turn_handshake_and_incremental_tool_followups_preserve_quota`、`session_pool::tests::rebinds_input_uuidv5_items_client_v7_timestamps_and_passthrough_turn_id`。
 
-## 44. 0.7.8：同步升级对齐官方 `codex-rs` `rust-v0.178.0`（2026-12-17，讨论串 #71；`hostCompat` 仍为 `>=0.3.14 <0.4.0`；无迁移，可单独热升级或滚动）
+## 44. 跨节点共享状态的键布局（codex 0.7.7 起；拆键与 Cookie CAS 随 0.7.7 之后的下一版，讨论串 #71）
+
+辅助进程 `sub2api-codex-cli` 的按账号状态存在核心的插件 KV 里（Redis 键 `plugin:kv:codex:hs:<key>`），经插件的本机状态服务 `codex-state.sock`（`internal/codex/statesvc.go`：`/v1/get_many`、`/v1/set`、`/v1/set_many`、`/v1/delete`、`/v1/cas`，键只许以 `pool:`、`ck:`、`ts:`、`ac:`、`ws:` 开头）读写。读→改→写一律用比较后写（`state_backend::update`，冲突时在赢家的值上重算，3 秒内不成就 fail-closed，CONTRACTS §157.9）。下表的 `<scope>` 是 `account:<id>|proxy:<指纹>|id:<指纹>`，键里只出现 SHA-256。
+
+| 键 | 内容 | TTL | 写法 |
+| --- | --- | --- | --- |
+| `pool:<sha(scope)>:t2` | 槽位表：会话池与轮次池的全部槽位（会话槽 `i` id、`b` 所属会话、`d` 空闲到期、`h` 硬到期、`u` 最近使用；轮次槽另有 `o` 所属会话、`e` 固定窗口到期、`k` 准入的根回合、`g` 逻辑根回合）和两池的签发时间下限 `l`。默认 4 + 5 个槽约 1.5 KiB，最大 64 + 64 个槽约 21 KiB | 12 小时 | 只在槽位变化时 CAS：新会话占槽或借槽、新根回合准入或借槽、槽过期、命中时“最近使用”或空闲到期落后超过 `min(TTL/16, 60 秒)` |
+| `pool:<sha(scope)>:r2:s:<sha(会话 id)>` | 会话路由 `{x 槽号, i 槽 id}`（thread-id、session-id、parent、prompt_cache_key 的逻辑值各一条） | 到所指槽的硬到期 | 新建或改指向时，和本请求的其他路由一起一次 `set_many`，在槽位表写成之后 |
+| `pool:<sha(scope)>:r2:r:<sha(回合键)>` | 回合路由 `{x, r root_turn_id, t turn_id, e}`（根回合键或 `sub:<根>:<回合>`） | `e`（2 × 轮次 TTL） | 同上 |
+| `pool:<sha(scope)>:r2:g:<sha(逻辑根回合)>` | 根回合归属 `{x, r, e}` | `e` | 同上 |
+| `pool:<sha(scope)>:r2:m:<sha(小写客户端回合 id)>` | 回合 id 映射 `{t, e}` | `e` | 同上 |
+| `pool:<sha(scope)>` | 0.7.7 的单值（两池加全部路由，约 64 KiB） | 12 小时 | 新版只读不写，见 44.2 |
+| `ck:<sha(scope)>:<host>` | Cloudflare / 负载均衡 Cookie 罐 | 罐里最晚的 Cookie 到期 | CAS：在当前值上改，罐空时删除，没变化不写（44.3） |
+| `ts:<sha(scope)>:<sha(thread)>` | HTTP 的 `x-codex-turn-state` | 30 分钟 | 响应后 `set` |
+| `ac:<sha(...)>` | accounts/check 下次到期 | 本次间隔 | CAS 抢到期 |
+| `ws:<sha(account)>` | WebSocket 连接租约 | 90 秒，每 30 秒续期 | CAS |
+
+### 44.1 会话池与轮次池：槽位表 + 路由小键
+
+- **全集群合计的语义不变**：每号会话槽上限、10 分钟固定窗口的根回合配额、借槽（`turn_id != root_turn_id`，不延长窗口）、会话路由的稳定（同一会话在哪个节点上都是同一个 `thread-id`、`session-id`、`prompt_cache_key`）都由槽位表上的 CAS 保证：两个节点同时给新会话占槽或同时准入根回合，后到的一方在赢家的表上重算，看到会话已占的槽（`b`）或回合已准入的槽（`k`）就用同一个。
+- **一个请求的读写**：路由键由请求本身决定（在空池上“演练”一次算法收集读到的键），HTTP 请求和 WebSocket 握手把槽位表和请求头里能算出的路由键放进请求开头的那一次 `get_many`；只出现在请求体里的路由（少见：与 thread-id 不同的 `prompt_cache_key`、请求体里的回合元数据、`input` 里的回合 id）再取一次。WebSocket 连接内每个 `response.create` 帧一次 `get_many`。
+- **路由不再裁剪**：每条路由一个带 TTL 的小键，0.7.7 因 64 KiB 上限按最久未用裁掉路由的问题没有了。
+- **路由丢失的兜底**：路由写失败或被并发覆盖时，会话回到它占的槽（槽位表的 `b`），已准入的根回合回到它的槽（`k`），子代理的根回合回到 `g`。只有“两个节点在同一毫秒给同一个**全新**会话借槽”时，两边各用一次自己借到的槽，之后以最后写下的路由为准（提示缓存冷一次）。
+- **每请求的 KV 调用与搬运量**（默认 4 + 5 槽，估算）：
+
+  | 情形 | 0.7.7 | 拆键后 |
+  | --- | --- | --- |
+  | 热请求（同一回合的工具续接、同会话的下一个请求） | 预取 1 次（含约 64 KiB 池值）+ CAS 1 次（expect + value 约 2 × 64 KiB），每请求必写 | 预取 1 次（槽位表约 1.5 KiB + 3–5 条路由各约 50–130 B），**不写** |
+  | 新的用户回合 | 同上 | 预取 1 次 + 槽位表 CAS 1 次（约 2 × 1.5 KiB）+ 路由 `set_many` 1 次（约 0.5 KiB） |
+  | 新会话 | 同上 | 同新回合（会话路由与回合路由一起写） |
+  | 账号第一次用新版（没有槽位表） | — | 再加读旧值 1 次（约 64 KiB）和迁移路由 `set_many` 1–2 次，仅一次 |
+
+  同一账号的并发请求只有在真的改槽位时才在槽位表上排队，热请求互不等待。
+
+### 44.2 从 0.7.7 升级与新旧混跑
+
+- **懒迁移**：账号还没有槽位表时，新版读 0.7.7 的单值 `pool:<sha>`；其中仍有效的槽（设置相同的池）原样成为槽位表（槽号、槽 id 不变，`u` 从序号换成保持先后顺序的时间），仍有效的路由（指向活槽的会话路由、未到期的回合路由）先一次 `set_many` 写成路由键，再创建槽位表。所以升级后已有会话的 `prompt_cache_key` 不变、提示缓存不冷。旧值不写不删，靠 12 小时 TTL 过期。
+- **互不读写对方的键**：0.7.7 只读写 `pool:<sha>`，新版只读写 `pool:<sha>:t2` 和 `pool:<sha>:r2:*`（旧值只在没有槽位表时读一次）。两边都把解不开或版本不对的值当成空的（不报错、不 fail-closed）。以后格式再变就换键名（`t3`），不在原键上改格式。
+- **滚动升级期间**（server 两节点，一台新一台旧）：两边各自计数，单号的会话槽和 10 分钟根回合配额在这段时间最多是上限的 2 倍；同一会话轮流落在新旧节点上时两边给的池化 id 可能不同（提示缓存时冷时热）。旧节点在新版迁移之后才建立的会话，等它也升级后在新版里重新占槽或借槽（冷一次）。全部节点升级后恢复全集群合计。
+- **回退到 0.7.7**：旧版只认 `pool:<sha>`，那里是迁移时的旧状态（或已过期），回退后从那里或空池重新开始，不会读到新键。
+
+### 44.3 Cookie 罐写入用 CAS
+
+- 0.7.7 的 `set_cookies`、`evict_routing_affinity` 是“读罐 → 改 → 无条件 `set`”：节点 A 因 529 清掉 `__oailb` 的同时，节点 B 用它之前读到的旧罐保存一个成功响应的 `__cf_bm`，`__oailb` 就被写回来；两个响应同时设置不同 Cookie 时也互相覆盖。现在两者都走 `state_backend::update`：在当前值上应用这次的 `Set-Cookie` 或删除，冲突时在赢家的值上重算；罐空时删除键，没变化不写；TTL 仍是罐里最晚的 Cookie 到期。键名和值的格式不变。
+- 和 0.7.7 混跑时，旧节点的写仍是无条件 `set`，可能覆盖新节点刚做的修改（包括把 `__oailb` 写回）；新节点的写不会再基于过时的读。全部升级后问题消失。没配代理（`proxy:direct`）的账号 Cookie 只在本进程，不受影响。
+
+### 44.4 `responsesapi.websocket_timing`
+
+官方服务端在回合结束前发 `{"type":"responsesapi.websocket_timing","timing_metrics":{...}}`（openai/codex #66771，官方客户端只记日志，SSE 解析器也忽略它）。辅助进程的 WebSocket 中继把上游文本帧原样交给核心，只对 `response.*`、`error` 做观察，这个事件既不结束回合也不算错误；HTTP SSE 观察器只看 `response.output_item.done`、`error`、`response.failed`。核心的 WebSocket 会话只把 `response.completed`、`response.incomplete`、`response.failed`、`error` 当作回合结束（`gateway/websocket.go` 的 `terminalEvents`），其余事件照常转发给客户端；用量规则按事件名匹配，不读它；插件自己不解析上游事件流。
+
+### 44.5 测试
+
+- `session_pool::tests`：`two_nodes_share_slots_ids_and_the_root_turn_window`、`concurrent_nodes_never_exceed_the_pool`、`concurrent_nodes_share_the_root_turn_window`（两节点并发准入根回合：恰好 5 个、同一回合两边 id 相同）、`routes_are_never_trimmed_and_the_table_stays_small`（400 个会话换节点后 id 不变，槽位表 < 4 KiB）、`a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 4 次调用，热请求 1 次只读，新回合 3 次）、`the_legacy_value_is_migrated_on_first_use`、`foreign_or_broken_values_read_as_empty`、`a_lost_route_falls_back_to_the_owned_slot`。
+- `cookies::tests`：`an_evicted_affinity_cookie_is_not_written_back`、`concurrent_set_cookies_keep_both`（两者在旧的无条件写法上失败）、`an_empty_jar_is_deleted_and_an_unchanged_one_not_written`。
+- `ws_relay::tests::websocket_timing_neither_ends_nor_fails_the_turn`、`reasoning_cache::tests::websocket_timing_is_not_an_error_on_sse`；`state_backend::tests::remote_backend_speaks_the_statesvc_protocol`（含 `set_many` 分批）；插件 `TestStateServiceSetMany`。
+- 核心 `server/internal/app` 的 `TestCodexCrossNodeSharedState`（两节点经真实插件与 miniredis）照常通过。
+
+## 45. 0.7.8：同步升级对齐官方 `codex-rs` `rust-v0.178.0`（2026-12-17，讨论串 #71；`hostCompat` 仍为 `>=0.3.14 <0.4.0`；无迁移，可单独热升级或滚动）
 
 - 对照官方 `openai/codex` `rust-v0.177.3` 与 `rust-v0.178.0` 两个 tag 的源码与 `Cargo.lock`（`rust-v0.177.3` 在发布分支上，不是 `rust-v0.178.0` 的祖先，按两棵源码树直接比较），将 `codex` 插件（`0.7.8`）、随包 `sub2api-codex-cli`（`0.178.0`）与原生前端预设统一升级至最新正式版 `rust-v0.178.0`：
   1. 出站权威头 `version` 升为 `"0.178.0"`，默认交互 TUI 身份升为 `codex-tui/0.178.0 (<OS>; <arch>) <terminal> (codex-tui; 0.178.0)`，辅助请求（`wham/accounts/check` 等）为 `codex_cli_rs/0.178.0 …`；原生前端预设（`uaPresets.ts`）同步输出 `0.178.0` 并向后兼容识别 `0.172.0`–`0.177.3` 已存预设；

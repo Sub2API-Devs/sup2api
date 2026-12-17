@@ -603,9 +603,9 @@ impl CodexHttpPool {
             keys.extend(crate::turn_state::entry_key(&scope, tid));
         }
         let cfg = SessionPoolConfig::take_from_headers(&mut headers);
-        if crate::session_pool::pools_in_use(&cfg, &scope, &headers) {
-            keys.push(crate::session_pool::pool_key(&scope));
-        }
+        keys.extend(crate::session_pool::pool_prefetch_keys(
+            &cfg, &scope, &headers,
+        ));
         keys
     }
 
