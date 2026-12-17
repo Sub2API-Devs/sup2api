@@ -53,16 +53,29 @@ func TestLandlockConstantsMatchUAPI(t *testing.T) {
 		"LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP": {llNetConnectSendUDP, 1 << 3},
 		"LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET":  {unix.LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET, 1 << 0},
 		"LANDLOCK_SCOPE_SIGNAL":                {unix.LANDLOCK_SCOPE_SIGNAL, 1 << 1},
+		// x/sys v0.50 defines the three this package defines itself.
+		"x/sys LANDLOCK_ACCESS_FS_RESOLVE_UNIX":      {unix.LANDLOCK_ACCESS_FS_RESOLVE_UNIX, 1 << 16},
+		"x/sys LANDLOCK_ACCESS_NET_BIND_UDP":         {unix.LANDLOCK_ACCESS_NET_BIND_UDP, 1 << 2},
+		"x/sys LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP": {unix.LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP, 1 << 3},
 	}
 	for name, v := range uapi {
 		if v[0] != v[1] {
 			t.Errorf("%s = %#x, uapi %#x", name, v[0], v[1])
 		}
 	}
-	// struct landlock_ruleset_attr up to ABI 9: handled_access_fs,
-	// handled_access_net, scoped (the kernel accepts a shorter struct).
-	if n := unsafe.Sizeof(unix.LandlockRulesetAttr{}); n != 24 {
-		t.Errorf("ruleset attr is %d bytes", n)
+	// struct landlock_ruleset_attr: handled_access_fs, handled_access_net
+	// and scoped at offsets 0, 8 and 16 (the kernel accepts a shorter
+	// struct), and the 24 bytes of them are what landlock_create_ruleset is
+	// given. The quiet_* fields x/sys v0.50 added follow and stay zero.
+	var a unix.LandlockRulesetAttr
+	if o := [3]uintptr{unsafe.Offsetof(a.Handled_access_fs), unsafe.Offsetof(a.Handled_access_net), unsafe.Offsetof(a.Scoped)}; o != [3]uintptr{0, 8, 16} {
+		t.Errorf("ruleset attr offsets %v, uapi [0 8 16]", o)
+	}
+	if landlockRulesetAttrSize != 24 {
+		t.Errorf("landlock_create_ruleset is given %d bytes, want 24", landlockRulesetAttrSize)
+	}
+	if n := unsafe.Sizeof(a); n < landlockRulesetAttrSize {
+		t.Errorf("ruleset attr is %d bytes, shorter than the %d passed", n, landlockRulesetAttrSize)
 	}
 }
 
@@ -86,10 +99,14 @@ func TestLandlockHandledPerABI(t *testing.T) {
 		{12, 1<<17 - 1, 15, 3},
 	} {
 		a := landlockHandled(c.abi, true)
-		if a.Access_fs != c.fs || a.Access_net != c.net || a.Scoped != c.scoped {
-			t.Errorf("abi %d: %#x %#x %#x", c.abi, a.Access_fs, a.Access_net, a.Scoped)
+		if a.Handled_access_fs != c.fs || a.Handled_access_net != c.net || a.Scoped != c.scoped {
+			t.Errorf("abi %d: %#x %#x %#x", c.abi, a.Handled_access_fs, a.Handled_access_net, a.Scoped)
 		}
-		if landlockHandled(c.abi, false).Access_net != 0 {
+		// Nothing beyond the prefix passed to the kernel is ever set.
+		if a.Quiet_access_fs != 0 || a.Quiet_access_net != 0 || a.Quiet_scoped != 0 {
+			t.Errorf("abi %d: quiet fields set: %#x %#x %#x", c.abi, a.Quiet_access_fs, a.Quiet_access_net, a.Quiet_scoped)
+		}
+		if landlockHandled(c.abi, false).Handled_access_net != 0 {
 			t.Errorf("abi %d: network handled without strict network", c.abi)
 		}
 	}
