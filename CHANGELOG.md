@@ -8,12 +8,27 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心 0.3.17（未发布）：记账补到成功与记账熔断、删除旧预扣（迁移 0137）、探测整份读取回答、codex 0.7.9 / 0.7.10、modelcheck 0.3.1、`x/net` 安全修复（核心迁移 0137，改库，按 primary-first-v1 发布，上线后不能直接回退；网关仍 0.1.141；插件协议 4、Host API 11 不变）
+## 2026-12-17
 
-- **版本**：开发版本号改为 `0.3.17`（`main.Version`、`Dockerfile`、`build-go.sh`、codex 线路测试的核心版本）。相对线上 0.3.16（`2f42224bb`）：核心迁移 0137；插件新版本只有 codex 0.7.8 → **0.7.10**（0.7.9 没有单独发布）和 modelcheck 0.3.0 → **0.3.1**；随包 `sub2api-codex-cli` 的代码改了、版本仍是 0.178.0（要重新编译），`grok-cli` 没有变化；其余内置插件版本不变（`x/net` 升级改了所有插件的 `go.mod`/`go.sum`，版本没变的插件要换回 0.3.16 bundle 里的原包）。
-- **发布方式**：迁移 0137 删除 `request_precharges` 并退回剩下的旧预扣，只能 primary-first（或停机）发布，升级前必须备份；上线后不能直接回退到 0.3.16（网关拒绝跨 schema 回退，旧核心的补记任务也会因表不存在整轮失败），只能用升级前的备份恢复。发布与回退步骤见 `next/deploy/rollback/0.3.17-billing-0137-release.md`。
-- **网关**：网关代码只多了把 `SUB2API_BILLING_BREAKER_FAILURES`、`SUB2API_BILLING_BREAKER_PROBE` 加进传给核心的环境白名单（另有 0.3.11 起的 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE` 也还没进线上网关）和依赖升级；不设这些变量时核心用默认值，不需要更新网关。`govulncheck` 显示网关在 `x/net` v0.60.0 时也不调用 GO-2026-7051 的代码。
-- **codex 0.7.10 的上线时间**：最好在 2026-12-18 08:04（北京时间）之后，届时 0.7.7 的旧共享状态键已全部过期；提前上线只是没有槽位表的账号提示缓存冷一次，不影响正确性。`codex-freeze-agent`（0.7.9）升级时不自动执行。
+### 核心 0.3.17（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：记账补到成功与记账熔断、删除旧预扣（迁移 0137）、探测整份读取回答、codex 0.7.10、modelcheck 0.3.1、`x/net` 安全修复（`688a451a7`；核心迁移 0137，单向；server 双节点 primary-first-v1，中断约 8–10 秒；网关仍 0.1.141；插件协议 4、Host API 11 不变）
+
+- **代码**：develop `688a451a7`（PR #66 合并提交，讨论串 #78；合并提交与 PR head `3492b0477` 树相同），PR 13 项检查、合并提交上的 next CI 和 Security Scan 都通过。相对 0.3.16（`2f42224bb`）：核心迁移 0137（schema `ef989c10…49d6b6` → `71bd11c3…ed240d`）；插件新版本只有 codex 0.7.8 → **0.7.10**（0.7.9 没有单独发布）和 modelcheck 0.3.0 → **0.3.1**；`next/codex-cli` 改了 `session_pool.rs`、`state_backend.rs`（版本仍 0.178.0，必须重新编译），grok-cli、Host API 11 不变。开发版本号已是 `0.3.17`（`main.Version`、`Dockerfile`、`build-go.sh`、codex 线路测试的核心版本）。
+- **构建**（server 本机，`stage/own-0.3.17/`，脚本自 own-0.3.16 复制，worktree `~/sup2api/release-0.3.17`，Go 段 163 秒）：`VERSION=0.3.17`；`bin/sub2api` `16498d83…20cb`、`bin/sub2api-plugin` `717b5b52…2c02`。**codex-cli 用 cargo 重新编译**（build.sh 先断言 `next/codex-cli` 相对 0.3.16 有变化；rust:1-trixie，`--release --locked`，静态 TLS 检查通过），`b1c57b70…74cf`，`--version` 0.178.0；grok-cli（`81eef70b…c76f`）断言无变化后从 0.3.16 stage 复制。10 个版本没变的内置包（anthropic、dynweight、gemini、grok_build、mailer、moderation 0.16.1、newapi、openai 0.7.2、sub2api、typesafe）逐字节复用 0.3.16 bundle（`x/net` 升级改了所有插件的 `go.mod`，重建会同版本不同字节），新包只有 `codex-0.7.10.s2plugin`（`e8b276b6…3983b`）和 `modelcheck-0.3.1.s2plugin`（`2cdf8dfa…db33e6`），密钥 sup2api-plugins-2026，codex 包内 helper 与新编二进制一致。与 0.3.16 bundle 比对只有核心两个二进制、codex 0.7.8→0.7.10、modelcheck 0.3.0→0.3.1 变化；trust.pub 与线上一致（`fcb98208…7b08`）；17 个第一方包离线生产模式校验通过。清单 **`47214889fd7df50aa4075b38c180bda6752a237e25f8a3f39824f9d31cc7ad8a`**，strategy maintenance。构建前 `updater.releases` 没有 0.3.17。
+- **网关不更新**（仍 0.1.141）：网关代码只多了把 `SUB2API_BILLING_BREAKER_FAILURES`、`SUB2API_BILLING_BREAKER_PROBE`（以及 0.3.11 起的 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）加进传给核心的环境白名单和依赖升级；线上网关传不了这些变量，核心用默认值（熔断 10 次、探测 `5s`）。`govulncheck` 显示网关在 `x/net` v0.60.0 时也不调用 GO-2026-7051 的代码。
+- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.17-pre/before-0.3.17-20261217T153052Z.dump`（676,600,570 字节，`pg_restore --list` 939 条，sha256 `77d89b87eebdcbcaea40e47930464b7de66cb79bb08f5dd45de3428cfc7060bb`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0317/`）。0137 预检：user 1 剩 3 行预扣共 0.246，与手册一致；**与手册不同**的是对应的 3 条使用记录（722、724、726，10-08，`failed`，attempts 10，`total_cost` 0）还在，全库 pending/failed 只有这 3 行，确认后接受。
+- **上线**（北京时间 23:46–23:52）：new-api 渠道 392 于 23:46:32 关闭（status 1→2，整行备份，不含 key）。预检 primary-first-v1、blockers 为空（revision 639）；计划 `0768d4d249d9440d3797125c7de1b9bc` 23:49:07–23:49:53：ccp 先转发到主节点并停止，sup2api-1 停机，迁移 `0137_drop_request_precharges.sql` 于 23:49:25 执行，主节点 23:49:28 恢复，ccp 23:49:52 恢复本地服务。**中断**：本机 3130 `/readyz` 约 8.2 秒，`api.prophey.ai` 约 10.2 秒，ccp 本机 3140 约 9 秒；计划窗口内 3 次请求，5xx 0、499 0（1 次是 key 141 的上游 400 Model armor）。内置 rollout 由系统同意自动批准：23:50:05 codex 0.7.10、23:50:15 modelcheck 0.3.1 启动，没有调用 consent/upgrade 接口。392 于 23:51:33 原样恢复（整行导出与升级前逐字节一致）。codex 0.7.10 早于建议的 12-18 08:04 上线：没有槽位表的账号提示缓存冷一次，不影响正确性。
+- **核验**：
+  - 两节点核心 0.3.17，9 个插件 active、restarts 0（codex 0.7.10、modelcheck 0.3.1，其余版本不变）；两节点 `bin/sub2api` 与包内 codex helper 都与构建一致，helper 版本 0.178.0。
+  - `request_precharges` 已删，迁移记录到 0137；user 1 有 3 条 `refund` 流水（各 +0.082，`release request precharge`）。0137 把 722、724、726 的 attempts 清零，新核心的补记任务 23:50:00 把它们补成 `billed`：722 按 `billing_detail` 里保存的用量重新算出 0.015092 并向 user 1 扣款（10-08 那次请求当时没记上账，属于“记账补到成功”的设计行为，user 1 是内部账号），724、726 费用为 0、没有流水。user 1 余额核对一致，净效果退回 0.246、补扣 0.015092。
+  - 记账熔断没有误开：两节点日志 `circuit breaker`、`billing_unavailable`、`gave_up` 都是 0，Valkey 没有 `billing:breaker`；pending/failed 0。
+  - 失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置与 verifiers 都与升级前相同。
+  - 两节点日志 ERROR 0、panic 0，`compare-and-swap`、`local state` 都是 0；WARN 是超管登录、Landlock、停机时的 route 恢复、5 个仅安装插件的“version already stored with other content”（既有现象）和上游错误。
+  - codex 共享状态：`pool:<sha>:t2`、`:r2:*` 照常被写；旧的 `pool:<sha>` 不再读写，TTL 一路下降，自然过期。
+  - 分组 9 临时密钥（194，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages`（claude-haiku-5-5）共 4 次，全部 200、billed，余额变化等于费用合计，没有 503 `billing_unavailable`。
+- **观察**：升级前 1 小时（22:30–23:30）118 次、70.34%，失败是 key 141 的上游 400 Model armor 22 次、529 overloaded 12 次、401 1 次；升级后约 27 分钟（23:50–00:17）50 次、92.00%，失败只有 key 141 的上游 400 Model armor 4 次，5xx、401、pending/failed、自动停用都是 0。分组 22 的 codex 请求升级前 28 次、71.43%（失败全是 529）→ 升级后 15 次、100%。api_key 118（渠道 392）前后都是 0 次，无法对比。探测长回答不再出现 `invalid_answer` 要等 modelcheck 下一轮定时检测（约 12-18 02:00）确认。
+- **回退**：0137 之后不能直接回退到 0.3.16（网关拒绝跨 schema 的反向计划，0.3.16 核心拒绝启动），优先修复前进。只有 codex 有问题时单独降插件：`POST /api/v1/plugins/codex/upgrade {"version":"0.7.8"}`（未实测；0.7.8 包已从节点目录清理，`plugin_versions` 里仍是 approved）；modelcheck 0.3.1 与 0.3.0 代码相同，不用降。必须回到 0.3.16 时只能停两节点、用上面的备份恢复、再 `redeploy` 回 0.3.16 清单 `8e96faca36b7546b620bd5891dbfb9df6f486827c27a8bc6535a4f5db50219bb`，先起 sup2api-1 再起 ccp（会丢掉备份之后的全部数据，user 1 的 0.246 回到未退、722 回到 failed；未演练）。发布与回退步骤见 `next/deploy/rollback/0.3.17-billing-0137-release.md`（ec2pool 还没升级，手册保留）。
+- **未做**：`codex-freeze-agent`（0.7.9）没有执行；没有晋升 main、没有发插件 Release；插件进程侧的 `x/net` 升级（复用的包仍带 v0.60.0）和 ec2pool 升级待用户决定。
+- 现场文件：server `~/rel0317/`、`~/sup2api-managed/stage/own-0.3.17/`；dmit `/root/rel0317/`（3140 探测、ccp 日志）；部署记录见共享目录 `thread78/deploy-server.md`。
 
 本次发布包含的改动：
 
@@ -55,8 +70,6 @@
 ### 依赖：`golang.org/x/net` v0.64.0 安全修复 GO-2026-7051（讨论串 #73，PR #62；线上 server 0.3.16、ec2pool 0.3.13 都还是 v0.60.0，随 0.3.17 发布）
 
 - 所有 Go 模块 `golang.org/x/net` v0.60.0 → v0.64.0（GO-2026-7051），同时 `x/crypto` v0.57 → v0.60、`x/sys` v0.48 → v0.50（插件沙箱 `landlock_linux.go` 随之适配）、`x/sync`、`x/text` 小版本升级。以前这条误记在已发布的核心 0.3.9 名下，已改正。
-
-## 2026-12-17
 
 ### 核心 0.3.16（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：codex 0.7.8 与 sub2api-codex-cli 0.178.0（`2f42224bb`；无核心迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141）
 
