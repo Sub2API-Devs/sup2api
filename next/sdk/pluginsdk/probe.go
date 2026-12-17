@@ -11,7 +11,7 @@ import (
 // "accounts.probe" grant lists the accounts of every plugin, sends each a
 // diagnostic prompt on its own native dialogue protocol through the
 // account's whole forwarding stack, and auto-disables the ones that do not
-// answer as the model they claim. Cores before 0.3.9 answer Unimplemented.
+// answer as the model they claim. Cores before 0.3.11 answer Unimplemented.
 
 // ListInspectableAccounts lists every group and every non-deleted account
 // with the native dialogue protocols it may be probed on
