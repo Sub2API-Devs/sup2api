@@ -231,9 +231,9 @@ const (
 	UsageExtractFallback = "fallback"
 	// UsageExtractPrecharge: the client hung up before the upstream reported
 	// its usage, and the request was billed from the pre-upstream estimate it
-	// had been pre-charged for (never less than what the response had shown
-	// by then). The upstream did the work; without this the hold would have
-	// been released and the output given away (CONTRACTS §25.8).
+	// was admitted on (never less than what the response had shown by
+	// then). The upstream did the work; without this the output would have
+	// been given away (CONTRACTS §25.8).
 	UsageExtractPrecharge = "precharge"
 	// UsageExtractUnreported: the upstream answered a relay that waited and
 	// the plugin's Execute returned no valid usage, host_usage or task (it

@@ -28,7 +28,7 @@ import (
 // those facts durable before anything is published: BeginExecution before
 // the send, ObserveExecution with the core's reading once the exchange
 // ended, then CommitExecution with the facts or CloseExecutionUnreported
-// without them (a free record, the precharge released, nothing billed).
+// without them (a free record, nothing billed).
 // When the plugin gives up its call meanwhile the upstream is cut.
 
 // commitTimeout bounds the records' writes of one execution, a commit with
@@ -499,11 +499,10 @@ func (w *waitedRelay) confirmTask(ctx context.Context, err error) error {
 // facts did not come (or could not be committed). A task is not registered:
 // taskFailure leaves the free record for submit (the records' recovery
 // never touches a task submission). Any other request whose observation is
-// stored is closed without facts - a free record, the precharge released,
-// nothing billed - and its records own the request's usage; one whose
-// observation could not be confirmed has no execution record to own it, so
-// submit writes the same free record (the settler retries it) and releases
-// the precharge at once. An answer held back is not published (503), one
+// stored is closed without facts - a free record, nothing billed - and its
+// records own the request's usage; one whose observation could not be
+// confirmed has no execution record to own it, so submit writes the same
+// free record (the settler retries it) at once. An answer held back is not published (503), one
 // already streamed ends abruptly.
 func (w *waitedRelay) unreported(ctx context.Context, reason string, cause error) attemptResult {
 	c := w.x.c
