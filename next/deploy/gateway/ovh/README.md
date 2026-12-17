@@ -12,29 +12,19 @@
 
 > 插件商店（迁移 0125，CONTRACTS §136、§137.6）：官方商店默认读 `https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-<分支>/index.json`（频道“正式”是 `index-main`），compose 不设 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`，也不再设 `SUB2API_MARKET_SOURCES`，本集群也没有本地市场服务（以前 `.env` 里的 `http://market:8080` 是单机栈的容器）。升级到带 0125 的核心前不用改 `.env`，升级后从两个节点的 `.env` 删掉 `MARKET_SOURCES`；步骤见 [市场 0125 发布手册](../../rollback/0.1.313-market-0125-release.md)。
 
-## 待上线：迁移 0135/0136 与 modelcheck 0.3.0 的升级步骤（develop，讨论串 #67、#68、#69；尚未部署）
-
-develop 上的下一个核心带核心迁移 0135（`usage_logs.source_plugin`）、0136（插件授权水位）和内置 modelcheck 0.3.0（插件迁移 0003、0004）。上线前按下面的顺序做，ec2pool 的差异见 [ec2pool 手册](../ec2pool/README.md)的“待上线”一节。
-
-1. **备份并走 primary-first-v1**：两条迁移都改库，不能 `rolling-v1`。升级前照常 `pg_dump` 并记 sha256。
-2. **回退只能靠备份**：托管部署跑过 0135/0136 后，0.3.14 核心遇到不认识的迁移会拒绝启动，网关也拒绝跨 schema 的反向计划，所以**不能直接回退到 0.3.14**，只能用第 1 步的备份恢复（会丢掉升级之后的数据）。非托管部署（单机栈、手工起核心）里旧核心照常读写新表结构，回退是安全的；但新核心已写入的 probe 记录（`user_id = 0`）会被旧版本算进运营方概览、汇总和实时指标。
-3. **modelcheck 0.3.0 要管理员重新同意**：新版本多申请宿主权限 `events`（中风险，只订阅 `account.deleted`）。内置升级后 0.3.0 停在 `awaiting_consent`，**0.2.1 继续运行**，检测不中断。到控制台“插件”里确认授权并启用 0.3.0 后，核心才执行插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql` 并切到新版本。0.3.0 去掉了 `net`，这是收窄，不需要同意。
-4. **清理升级前已删账号的结果（一次性）**：事件订阅从订阅建立时的最新事件开始，不回放历史，所以 0.3.0 启用前已经删除的账号，结果和明细不会被自动清理。0.3.0 启用（0003 已执行）后，用数据库超级用户执行一次（先把 `DELETE` 换成 `SELECT count(*)` 看数量）：
-
-   ```sql
-   BEGIN;
-   DELETE FROM plg_modelcheck__results r
-    WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = r.account_id AND a.deleted_at IS NULL);
-   DELETE FROM plg_modelcheck__runs r
-    WHERE NOT EXISTS (SELECT 1 FROM accounts a WHERE a.id = r.account_id AND a.deleted_at IS NULL);
-   COMMIT;
-   ```
-
-   之后在“模型检测”页刷新一次结果。
-5. **modelcheck 回退到 0.2.1 的限制**：0.2.1 不认识 0.3.0 的新状态 `low_confidence`（置信度不足），这类结果在 0.2.1 的结果页、计数和自动停用逻辑里都不会被正确处理。确需回退时，先删掉这些行，让 0.2.1 重新检测：`DELETE FROM plg_modelcheck__results WHERE state = 'low_confidence';`。0003、0004 加的列和 `plg_modelcheck__runs` 表留着即可。
-6. **统计口径**：probe 记录（`source_plugin` 非空、`user_id = 0`）默认不进运营方的概览、汇总（含 `group_by=none/group/api_key/user`）和实时指标；要看它们传 `source=plugin` 或 `source=all`。账号侧统计和账号用量照常计入 probe 的请求数和 token（费用为 0）。
-
 ## 部署记录（新到旧）
+
+2026-12-17 核心 **0.3.15**（迁移 0135/0136 与 modelcheck 0.3.0，primary-first-v1；讨论串 #69，详见 CHANGELOG 2026-12-17 一节）：
+
+- 代码：develop `bc9f68644`（PR #59 合并提交，CI、next CI、Security Scan 通过；本地按 `next-ci.yml` 全量复跑通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.15/`（脚本自 own-0.3.14 复制），worktree `~/sup2api/release-0.3.15`。codex-cli、grok-cli 自 0.3.14 没变，两个 helper 从 0.3.14 stage 复制；11 个版本没变的内置包（含 codex 0.7.7）逐字节复用 0.3.14 bundle，只有 `modelcheck-0.3.0.s2plugin` 新打包（`bdb85c14…d03f`，密钥 sup2api-plugins-2026）。trust.pub 与线上一致。清单 **`5f74da6533a02d72d2bc21aecb15071bf924990e51954f4ab3d3b80af75bec19`**，strategy maintenance，schema `ff74a74e…` → `ef989c10…`。
+- 备份：`~/sup2api-managed/backups/core-0.3.15-pre/before-0.3.15-20261217T082545Z.dump`（676,235,718 字节，`pg_restore --list` 918 条，sha256 `b5510778…2f23`）。**这是回退到 0.3.14 的唯一途径**：托管部署跑过 0135/0136 后，0.3.14 核心拒绝启动，网关也拒绝跨 schema 的反向计划。
+- new-api 渠道 392（`prophey-cc-低注入`，原 status=1、abilities 11 条启用，00:09 UTC 后无流量）：16:39:18 在库里关闭（status=2、abilities 停用），计划完成后 16:42:34 原样恢复。其他指向 api.prophey.ai 的渠道（417、423、424、425）没有动。
+- 切换（北京时间）：预检 primary-first-v1、blockers 为空（revision 635）；计划 `ce098d9d4093e0d70c2b283ee6510388` 16:40:46–16:42:00。ccp 先转发到主节点并停止，sup2api-1 16:41:25 停机、16:41:29 执行迁移 0135、0136、16:41:31 启动，ccp 16:41:37–16:41:59 恢复。本机 3130 `/readyz` 503 **约 8.3 秒**（16:41:24.9–16:41:33.2），`api.prophey.ai` **约 9.3 秒**（16:41:27.7–16:41:37.0），ccp 本机 3140 约 7 秒（16:41:27.6–16:41:33.7）。
+- modelcheck 0.3.0：内置包随核心升级时由核心的系统同意（`ensureBuiltin`）按清单授予全部宿主权限，16:42:08 自动批准（`events` 的 scope 是 `{"subscribe":["account.deleted"]}`），rollout #351 把 0.2.1 换成 0.3.0，插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql` 16:42:09 执行，16:42:15 active。**不会停在 `awaiting_consent`**（原“待上线”一节这么写是错的），不需要人工确认。配置（version 2，每 6 小时测分组 22）与升级前一致。已删账号的孤儿结果与 runs 为 0 行，不需要清理。
+- 核验：两节点核心 0.3.15，9 个插件 active、restarts 0；`usage_logs.source_plugin` 已存在，`plugin_auth_revisions` 14 行；失败策略、codex 设置、计费设置、moderation、modelcheck 配置与升级前一致；两节点日志 ERROR 0、panic 0；分组 9 临时密钥（191，已删）经 api.prophey.ai 和 3130 的非流式、流式 `/v1/messages` 4 次全部 200、billed。记录 server `~/rel0315/`，共享目录 `thread69/deploy-server.md`。
+- 回退：只能停两节点后用上面的备份恢复，再 `redeploy` 回 0.3.14 清单 `faa402e4…d5c4`（会丢掉备份之后的数据，未演练）；优先修复前进。modelcheck 回退到 0.2.1 前先 `DELETE FROM plg_modelcheck__results WHERE state = 'low_confidence';`（0.2.1 不认识这个状态），0003、0004 加的列和 `plg_modelcheck__runs` 表留着即可。
+- 统计口径：probe 记录（`source_plugin` 非空、`user_id = 0`）默认不进运营方的概览、汇总（含 `group_by=none/group/api_key/user`）和实时指标；要看它们传 `source=plugin` 或 `source=all`。账号侧统计和账号用量照常计入 probe 的请求数和 token（费用为 0）。
+
 
 2026-12-16 核心 **0.3.14**（在 server 上从 touwaeriol/sup2api `thread/66-pr-49-50-51-modelcheck-0-2-1-cod` `e4d0c2b5e` 构建；codex 0.7.7 跨节点共享状态（存在共用的 Valkey `plugin:kv:codex:hs:*`）、modelcheck 0.2.1（插件迁移 0002）、请求热路径三项缓存；北京时间 22:46–23:45；核心无迁移，零停机 `rolling-v1`；网关仍 0.1.141；仅 server 集群，ec2pool 仍 0.3.13；讨论串 #66）：
 - 备份 `~/sup2api-managed/backups/core-0.3.14-pre/before-0.3.14-20261216T145008Z.dump`（sha256 `b2740b18…af8332`）。构建 `stage/own-0.3.14/`：`bin/sub2api` `889d9b87…5b60`；codex-cli 用 cargo 新编（`9e6d0aa6…6cd8`，副本在共享目录 `thread66/artifacts/`），除 codex-0.7.7、modelcheck-0.2.1 外内置包逐字节复用 0.3.13 原包。清单 `faa402e469981de80579f9850f7ac51739a6afcd57f685fe5f0ee9f3eaead5c4`。
