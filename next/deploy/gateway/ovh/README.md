@@ -14,6 +14,14 @@
 
 ## 部署记录（新到旧）
 
+2026-12-17 核心 **0.3.17**（迁移 0137 删除旧预扣、记账补到成功与熔断、codex 0.7.10、modelcheck 0.3.1，primary-first-v1；讨论串 #78，详见 CHANGELOG 2026-12-17 一节）：
+
+- 代码：develop `688a451a7`（PR #66 合并提交，PR 检查、next CI、Security Scan 通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.17/`（脚本自 own-0.3.16 复制），worktree `~/sup2api/release-0.3.17`。codex-cli 代码有变化、版本仍 0.178.0，用 cargo 新编（`b1c57b70…74cf`）；grok-cli 从 0.3.16 stage 复制；10 个版本没变的内置包逐字节复用 0.3.16 bundle，新打包 `codex-0.7.10.s2plugin`（`e8b276b6…3983b`）、`modelcheck-0.3.1.s2plugin`（`2cdf8dfa…db33e6`），密钥 sup2api-plugins-2026。trust.pub 与线上一致。清单 **`47214889fd7df50aa4075b38c180bda6752a237e25f8a3f39824f9d31cc7ad8a`**，strategy maintenance，schema `ef989c10…` → `71bd11c3…`。
+- 备份：`~/sup2api-managed/backups/core-0.3.17-pre/before-0.3.17-20261217T153052Z.dump`（676,600,570 字节，`pg_restore --list` 939 条，sha256 `77d89b87…60bb`）。
+- 切换（北京时间）：23:46:32 关 new-api 渠道 392；预检 primary-first-v1、blockers 为空（revision 639）；计划 `0768d4d249d9440d3797125c7de1b9bc` 23:49:07–23:49:53，迁移 0137 于 23:49:25 执行；中断 3130 约 8.2 秒、`api.prophey.ai` 约 10.2 秒、ccp 3140 约 9 秒，窗口内 5xx 0、499 0。23:50 内置 rollout 把两节点切到 codex 0.7.10、modelcheck 0.3.1（系统同意自动批准）。392 于 23:51:33 原样恢复。
+- 核验：两节点核心 0.3.17，9 个插件 active、restarts 0，helper 与构建一致；`request_precharges` 已删，user 1 退回 0.246（3 条 refund），旧的 failed 使用记录 722、724、726 被补记为 billed（722 补扣 0.015092）；熔断没有打开（`billing:breaker` 不存在）；配置与升级前一致（moderation 仍关闭）；两节点日志 ERROR 0；分组 9 临时密钥（194，已删）4 次全部 200、billed；升级后约 27 分钟 50 次、92.00%，5xx 0，分组 22 codex 15 次 100%。记录 server `~/rel0317/`，共享目录 `thread78/deploy-server.md`。
+- 回退：0137 之后不能直接回到 0.3.16，优先修复前进；只降 codex 用 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.8"}`（未实测）；整体回退只能停两节点、用上面的备份恢复、`redeploy` 0.3.16 清单 `8e96faca…19bb`（丢数据，未演练）。步骤见 [0137 发布手册](../../rollback/0.3.17-billing-0137-release.md)。
+
 2026-12-17 核心 **0.3.16**（codex 0.7.8 与 sub2api-codex-cli 0.178.0，无核心迁移，rolling-v1 零中断；讨论串 #71，详见 CHANGELOG 2026-12-17 一节）：
 
 - 代码：develop `2f42224bb`（PR #61 合并提交，CI 通过；本地复跑 codex-cli `cargo test`、codex 插件 `go test` 通过）。相对 0.3.15 只有 codex 插件与 codex-cli 变化，schema `ef989c10…` 不变。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.16/`（脚本自 own-0.3.15 复制，Rust 一段恢复 0.3.14 的 cargo 编译），worktree `~/sup2api/release-0.3.16`。codex-cli 用 cargo 新编（`296ec780…47c3`，0.178.0），grok-cli 从 0.3.15 stage 复制；11 个版本没变的内置包逐字节复用 0.3.15 bundle，只有 `codex-0.7.8.s2plugin` 新打包（`43721d18…becb`，密钥 sup2api-plugins-2026）。trust.pub 与线上一致。清单 **`8e96faca36b7546b620bd5891dbfb9df6f486827c27a8bc6535a4f5db50219bb`**，strategy rolling。
