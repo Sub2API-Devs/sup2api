@@ -189,7 +189,7 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 
 ## Git 流程
 
-- 主维护与开发分支是 `main`（主仓库 `touwaeriol/sup2api`）。新工作从 `main` 开分支，在 `git worktree` 里做，完成后合回 `main`；不要在主工作区里切来切去。
+- 开发分支是 `develop`（主仓库 `touwaeriol/sup2api`）。新工作从 `develop` 开分支，在 `git worktree` 里做，PR 目标是 `develop`；不要在主工作区里切来切去。`main` 只用于晋升发版：把 `develop` 晋升到 `main` 会发布不可修改的插件 Release，必须经用户明确同意并列出版本。
 - 提交时写明路径（`git add next/server/internal/authz/...`），不要用 `git add -A`。工作区里有别人的改动时不要一起提交；生成物、构建产物、`server/web/dist` 的改动不要提交。
 - 提交说明用英文，格式是 `<范围>: <小写开头的短句>`，范围写模块或包名，多个用逗号分开，例如 `authz: lazy enforcer users, in-place reloads`、`store, billing: ...`、`web(session): ...`、`docs: ...`；发布用 `release 0.1.290: ...`。说清楚改了什么、为什么，不写空泛的 `fix bug`。
 - 推送前先问用户。

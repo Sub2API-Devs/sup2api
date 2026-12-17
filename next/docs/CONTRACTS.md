@@ -11538,7 +11538,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 **做法**（数据流：粘性规则取值 → 转换 → 编码器）：
 - **取值**：`gateway/sticky.go` 的 `stickyMatch` 在第一条命中且取到会话值的规则上，除粘性键外还保留会话值原文（`stickyMatched.value`，即 `stickyValue` 的结果：按 `valueRegex` 截取、最长 4KB，不是 Redis 键里的 sha256，也不做 HMAC）。`call.sessionValue` 在粘性会话开启（`/settings/sticky` 的 `enabled`）时返回它，关闭或没有规则取到值时为空。选号和缓存 key 用的是同一条规则、同一个值，不另写规则，不分入口。
-- **转换**：`convertRoute` 把它放进 `convert.Options.SessionKey`；内置转换对（`convert/pair.go`）解析出 IR 后调用 `canon.Request.SetSessionCacheKey`：IR 的 `Service.CacheKey` 已有值（客户端自己带了 `prompt_cache_key`）时不覆盖，会话值为空时不写（不做兜底）。这个参数没有客户端路径（`Path` 为空），目标协议不接受它时不记损失（`dropUntaken` 跳过），所以 strict 损失策略也不会因此拒绝账号。插件转换器经 IR 线格式照常收到 `cache_key`，自己决定怎么写。
+- **转换**：`convertRoute` 把它放进 `convert.Options.SessionKey`；内置转换对（`convert/pair.go`）解析出 IR 后调用 `canon.Request.SetSessionCacheKey`：IR 的 `Service.CacheKey` 已有值（客户端自己带了 `prompt_cache_key`）时不覆盖，会话值为空时不写（不做兜底）。这个参数没有客户端路径（`Path` 为空），内置转换对在目标协议不接受它时不记损失（`dropUntaken` 跳过）。**远端插件转换器例外**：key 经 IR 线格式序列化再传回后来源路径变成 `service.cache_key`，豁免不再生效，目标协议不接受时会记一条 `service.cache_key` 损失；strict 损失策略默认不开（截至 2026-12-17 线上没有任何账号或分组开启），开了才可能因此拒绝账号（用户定：只改说法，不改代码）。插件转换器经 IR 线格式照常收到 `cache_key`，自己决定怎么写。
 - **编码器**：OpenAI Responses、Chat 写成 `prompt_cache_key`；超过 64 个字符时写它的 SHA-256（64 位小写 hex），同一个值得到同一个 key（`canon/req_openai.go` 的 `maxOpenAICacheKey`，对客户端自带的超长 key 同样处理）。Anthropic、Gemini 等没有对应字段的协议不写。
 - **不经转换的请求不变**：同协议直通（客户端协议就是账号的声明协议，以及 WebSocket 转 HTTP Responses 的 `wsPassthrough`）不经 IR，请求体原样，客户端带的 `prompt_cache_key` 本来就在，核心不改写。
 
