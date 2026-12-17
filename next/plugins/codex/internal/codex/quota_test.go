@@ -376,9 +376,9 @@ func TestParseQuotaResponseLiftsUsageLimit(t *testing.T) {
 			t.Errorf("status %d: %v %v", code, res.GetAutomaticState(), err)
 		}
 	}
-	// The cooldown the plugin lifts is the one ClassifyError sets.
+	// The disable and cooldown the plugin lifts are the ones ClassifyError sets.
 	res, _ := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{Status: 429, Headers: slotHeaders(map[string]string{}, "primary", "300", "100", "1800003600")})
-	if res.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN || !strings.HasPrefix(res.GetReason(), usageLimitReason) {
-		t.Errorf("usage-limit effect %v reason = %q", res.GetAccountEffect(), res.GetReason())
+	if !strings.HasPrefix(res.GetAutomaticState().GetReason(), usageLimitReason) || !strings.HasPrefix(res.GetReason(), usageLimitReason) {
+		t.Errorf("usage-limit reason = %q / %q", res.GetAutomaticState().GetReason(), res.GetReason())
 	}
 }

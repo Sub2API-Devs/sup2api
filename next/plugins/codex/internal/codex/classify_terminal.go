@@ -3,6 +3,7 @@ package codex
 import (
 	"encoding/base64"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -13,13 +14,17 @@ import (
 
 // Terminal 429s and 403s (docs/PLUGIN-CODEX.md §45). The official client
 // never retries them on the same session (codex-rs rust-v0.178.0
-// codex-api/src/api_bridge.rs, PR #66999 and #67964). The plugin never
-// disables an account (no automatic_state DISABLE, the owner's decision). A
-// usage limit or spend cap 429 cools the account down until its reset. A
-// 403 is only classified: an account-level one moves the request to another
-// account, a request-level one goes back to the client; neither cools down,
-// as what the account's own problems do to it is the core's automatic
-// disable rules and failure policy (CONTRACTS §42, §69), not the plugin's.
+// codex-api/src/api_bridge.rs, PR #66999 and #67964). The owner's
+// decision: a 429 is the plugin's to act on, a 403 the core's. A usage limit
+// or spend cap 429 (and a 429 showing a used-up window) moves the request to
+// another account and disables this one until its reset (automatic_state
+// DISABLE with a release time, which the core applies with or without a
+// failure policy, CONTRACTS §69), with a cooldown to the same time where it
+// may not be disabled. A 403 is only classified: an account-level one moves
+// the request to another account, a request-level one goes back to the
+// client; neither cools down nor disables, as what an account's own
+// problems do to it is the core's automatic disable rules and failure
+// policy (CONTRACTS §42, §69).
 const (
 	// codeSpendLimit is the error code of a workspace spend cap: a 429 whose
 	// error type is usage_limit_reached (GatewaySpendLimitExceeded).
@@ -47,9 +52,17 @@ const (
 	// raised cap up the next day. An administrator who raised it resets the
 	// account's status at once from the console.
 	spendLimitDefault = 24 * time.Hour
-	// maxBodyReset bounds a believable reset time in an error body; a later
-	// one (a millisecond value, a bogus date) is ignored.
+	// maxBodyReset bounds a believable reset time in an error body (the
+	// core's longest automatic disable); a later one (a millisecond value, a
+	// bogus date) is ignored.
 	maxBodyReset = 366 * 24 * time.Hour
+	// maxLimitDisable bounds the automatic disable of a usage limit or spend
+	// cap. The core takes a release time up to 366 days ahead of its own
+	// clock; a day less leaves room for clock skew. The disable lasts to the
+	// reset itself, not the 7 days a cooldown is clamped to
+	// (classify.MaxCooldown): an account whose reset is further away would
+	// otherwise come back only to fail one more request.
+	maxLimitDisable = 365 * 24 * time.Hour
 )
 
 // errorJSONHeader carries the error as base64 JSON on some 403s; codex-rs
@@ -115,36 +128,62 @@ func forbiddenRule(in *pluginv1.ClassifyErrorRequest, e classify.Error) (rule cl
 	return rule, code, ok
 }
 
-// terminalRule returns the rule for a usage limit or spend cap 429 (ok false
-// for any other answer): the account cools down until the latest reset the
-// body (resets_at, resets_in_seconds) or the headers (a used-up window)
-// name, else for the default.
-func (p *Plugin) terminalRule(in *pluginv1.ClassifyErrorRequest, e classify.Error, now time.Time) (classify.Rule, bool) {
-	if in.GetStatus() != http.StatusTooManyRequests {
-		return classify.Rule{}, false
-	}
-	reason, def := usageLimitReason, usageLimitDefault
-	switch {
-	case e.Code == codeSpendLimit:
-		reason, def = spendLimitReason, spendLimitDefault
-	case e.Type != codeCodexUsageLimit && e.Code != codeCodexUsageLimit:
-		return classify.Rule{}, false
-	}
-	until, src := now.Add(def), "default"
-	if t, s, ok := bodyReset(in.GetBodyPrefix(), now); ok {
-		until, src = t, s
-	}
-	if t, ok := p.usedUpUntil(in, now); ok && (src == "default" || t.After(until)) {
-		until, src = t, "x-codex window reset"
-	}
-	return limitRule(reason, until, src), true
+// limit is a used-up usage limit or spend cap: its reason and its reset
+// (src names where the time came from).
+type limit struct {
+	reason string
+	until  time.Time
+	src    string
 }
 
-// limitRule cools an account down until until (src names where it came
-// from); the request moves to another account.
-func limitRule(reason string, until time.Time, src string) classify.Rule {
-	return classify.Rule{When: classify.Status(http.StatusTooManyRequests), Effect: classify.Cooldown, Reason: reason,
-		Until: func(*classify.Input) (time.Time, string, bool) { return until, src, true }}
+// terminalLimit reads a usage limit or spend cap 429 (ok false for any other
+// answer): the reset is the later of the body's (resets_at, else
+// resets_in_seconds) and the headers' (a used-up window), else the default.
+func (p *Plugin) terminalLimit(in *pluginv1.ClassifyErrorRequest, e classify.Error, now time.Time) (limit, bool) {
+	if in.GetStatus() != http.StatusTooManyRequests {
+		return limit{}, false
+	}
+	l := limit{reason: usageLimitReason, until: now.Add(usageLimitDefault), src: "default"}
+	switch {
+	case e.Code == codeSpendLimit:
+		l.reason, l.until = spendLimitReason, now.Add(spendLimitDefault)
+	case e.Type != codeCodexUsageLimit && e.Code != codeCodexUsageLimit:
+		return limit{}, false
+	}
+	if t, s, ok := bodyReset(in.GetBodyPrefix(), now); ok {
+		l.until, l.src = t, s
+	}
+	if t, ok := p.usedUpUntil(in, now); ok && (l.src == "default" || t.After(l.until)) {
+		l.until, l.src = t, "x-codex window reset"
+	}
+	return l, true
+}
+
+// classifyLimit fails the request over and disables the account until the
+// reset of l (at most maxLimitDisable ahead), with a cooldown to that time
+// (clamped to classify.MaxCooldown) where it may not be disabled. The
+// reason names the release time of the disable.
+func classifyLimit(in *pluginv1.ClassifyErrorRequest, l limit, now time.Time) *pluginv1.ClassifyErrorResponse {
+	rule := classify.Rule{When: classify.Status(http.StatusTooManyRequests), Effect: classify.Cooldown, Reason: l.reason,
+		Until: func(*classify.Input) (time.Time, string, bool) { return l.until, l.src, true }}
+	resp := policy.With(rule).Classify(now, in)
+	cooldown := time.Unix(resp.GetCooldownUntilUnix(), 0)
+	release := l.until
+	if hi := now.Add(maxLimitDisable); release.After(hi) {
+		release = hi
+	}
+	if release.Before(cooldown) {
+		release = cooldown
+	}
+	if release.Unix() != cooldown.Unix() {
+		resp.Reason = strings.Replace(resp.GetReason(), cooldown.UTC().Format(time.RFC3339), release.UTC().Format(time.RFC3339), 1)
+	}
+	resp.AutomaticState = &pluginv1.AccountAutomaticState{
+		Action:  pluginv1.AccountAutomaticState_ACTION_DISABLE,
+		Reason:  resp.GetReason(),
+		Release: &pluginv1.AccountAutomaticState_UntilUnix{UntilUnix: release.Unix()},
+	}
+	return resp
 }
 
 // bodyReset reads the reset time of a usage limit error body: error.resets_at

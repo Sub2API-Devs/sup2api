@@ -41,7 +41,7 @@ func TestClassifyError(t *testing.T) {
 		transport    string
 		action       pluginv1.ClassifyErrorResponse_Action
 		effect       pluginv1.ClassifyErrorResponse_AccountEffect
-		until        int64 // cooldown_until_unix to check; 0 = not checked
+		until        int64 // automatic disable (and cooldown, clamped to a week); 0 = none
 		code         string
 		clientStatus int32  // client_status, 0 = the upstream status
 		reason       string // substring
@@ -60,9 +60,9 @@ func TestClassifyError(t *testing.T) {
 		{name: "429 with a full window of another length", status: 429,
 			headers: slotHeaders(map[string]string{}, "secondary", "1440", "100", "1800050000"),
 			action:  fail, effect: cool, until: 1800050000},
-		{name: "429 reset clamped to a week", status: 429,
+		{name: "429 reset over a week: disabled to it, cooldown clamped to a week", status: 429,
 			headers: slotHeaders(map[string]string{}, "primary", "10080", "100", weekAhead),
-			action:  fail, effect: cool, until: now + 7*24*3600},
+			action:  fail, effect: cool, until: now + 8*24*3600},
 		{name: "429 full without reset-at: the body's resets_in_seconds", status: 429,
 			headers: slotHeaders(map[string]string{"retry-after": "120"}, "primary", "300", "100", ""),
 			body:    `{"error":{"type":"usage_limit_reached","resets_in_seconds":600}}`,
@@ -108,9 +108,12 @@ func TestClassifyError(t *testing.T) {
 		{name: "usage_limit_reached: a resets_in_seconds over 366 days is ignored", status: 429,
 			body:   `{"error":{"type":"usage_limit_reached","resets_in_seconds":40000000}}`,
 			action: fail, effect: cool, until: now + 3600, reason: "(default)"},
-		{name: "usage_limit_reached: resets_at clamped to a week", status: 429,
+		{name: "usage_limit_reached: resets_at a month ahead", status: 429,
 			body:   `{"error":{"type":"usage_limit_reached","resets_at":` + strconv.FormatInt(now+30*24*3600, 10) + `}}`,
-			action: fail, effect: cool, until: now + 7*24*3600, reason: "(resets_at)"},
+			action: fail, effect: cool, until: now + 30*24*3600, reason: "(resets_at)"},
+		{name: "usage_limit_reached: the disable stops at 365 days", status: 429,
+			body:   `{"error":{"type":"usage_limit_reached","resets_at":` + strconv.FormatInt(now+366*24*3600-10, 10) + `}}`,
+			action: fail, effect: cool, until: now + 365*24*3600, reason: "(resets_at)"},
 		{name: "usage_limit_reached without any reset: the default", status: 429,
 			body:   `{"error":{"type":"usage_limit_reached","message":"The usage limit has been reached"}}`,
 			action: fail, effect: cool, until: now + 3600, code: "usage_limit_reached", reason: "(default)"},
@@ -163,6 +166,7 @@ func TestClassifyError(t *testing.T) {
 			action: fail, effect: none},
 		// 403s are only classified (docs/PLUGIN-CODEX.md §45): no cooldown,
 		// no disable; the core's rules decide what they do to the account.
+		// The harness checks both for every 403.
 		{name: "403 of an unknown code fails over", status: 403, body: `{"error":{"message":"forbidden"}}`,
 			action: fail, effect: none, reason: "upstream refused the account (403), unknown reason / 上游拒绝了账号，原因未知: forbidden"},
 		{name: "403 of an unknown code passes it on", status: 403, body: `{"error":{"message":"nope","code":"some_new_code"}}`,
@@ -246,13 +250,25 @@ func TestClassifyError(t *testing.T) {
 			if r.GetQuota() != nil {
 				t.Fatalf("quota = %+v, want none (the core samples the headers)", r.GetQuota())
 			}
-			// The plugin never disables an account.
-			if st := r.GetAutomaticState(); st != nil {
-				t.Fatalf("automatic state = %+v, want none", st)
+			// A 403 never cools down nor disables (the core's rules do).
+			if tc.status == 403 && r.GetCooldownUntilUnix() != 0 {
+				t.Fatalf("403 cooldown until %d, want none", r.GetCooldownUntilUnix())
 			}
-			if tc.until != 0 && r.GetCooldownUntilUnix() != tc.until {
-				t.Fatalf("cooldown until %s, want %s",
-					time.Unix(r.GetCooldownUntilUnix(), 0).UTC(), time.Unix(tc.until, 0).UTC())
+			st := r.GetAutomaticState()
+			if tc.until == 0 {
+				if st != nil {
+					t.Fatalf("automatic state = %+v, want none", st)
+				}
+				return
+			}
+			cooldown := min(tc.until, now+7*24*3600)
+			if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE || st.GetUntilUnix() != tc.until || st.GetReason() != r.GetReason() ||
+				r.GetCooldownUntilUnix() != cooldown {
+				t.Fatalf("automatic state %+v, cooldown until %s, want disable until %s, cooldown until %s", st,
+					time.Unix(r.GetCooldownUntilUnix(), 0).UTC(), time.Unix(tc.until, 0).UTC(), time.Unix(cooldown, 0).UTC())
+			}
+			if want := " until " + time.Unix(tc.until, 0).UTC().Format(time.RFC3339) + " ("; !strings.Contains(r.GetReason(), want) {
+				t.Fatalf("reason = %q, want %q", r.GetReason(), want)
 			}
 		})
 	}
@@ -307,8 +323,8 @@ func TestClassifyErrorRelogin(t *testing.T) {
 }
 
 // TestSpendLimitNotLiftedByUsage: the clear a recovered usage query or an
-// official reset sends (liftUsageLimit) lifts a usage limit's cooldown, not
-// a spend cap's.
+// official reset sends (liftUsageLimit) lifts a usage limit's disable and
+// cooldown, not a spend cap's.
 func TestSpendLimitNotLiftedByUsage(t *testing.T) {
 	p := newTestPlugin(DefaultEndpoints)
 	prefix := liftUsageLimit().GetClearReasonPrefix()
@@ -322,7 +338,7 @@ func TestSpendLimitNotLiftedByUsage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.HasPrefix(r.GetReason(), prefix); got != lifted {
+		if got := strings.HasPrefix(r.GetAutomaticState().GetReason(), prefix) && strings.HasPrefix(r.GetReason(), prefix); got != lifted {
 			t.Fatalf("%s: lifted by the usage clear = %v, want %v", body, got, lifted)
 		}
 	}

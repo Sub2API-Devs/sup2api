@@ -281,9 +281,8 @@ func (p *Plugin) consumeReset(ctx context.Context, id int64, c credentials, cred
 	return res.Get("code").String(), int(res.Get("windows_reset").Int()), nil
 }
 
-// restoreAccount lifts the account's used-up-window block: the cooldown
-// ClassifyError set with usageLimitReason (or the disable earlier plugin
-// versions set with it), and only that one. A
+// restoreAccount lifts the account's used-up-window block: the disable or
+// cool-down ClassifyError set with usageLimitReason, and only that one. A
 // reset fixes the usage, not a revoked token or any other reason's block,
 // which stays (clear_reason_prefix, CONTRACTS §159.5). It reports whether
 // the account is active afterwards: false while another reason (or an

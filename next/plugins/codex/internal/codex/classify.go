@@ -56,9 +56,9 @@ var policy = classify.Policy{
 		// account, no account effect; the core's own rules decide what it
 		// does to the account (docs/PLUGIN-CODEX.md §45).
 		{When: classify.Status(http.StatusForbidden), Reason: "upstream refused the account (%d), unknown reason / 上游拒绝了账号，原因未知"},
-		// Any other 429 goes back to the client as is: no cooldown (only a
-		// used-up usage window, a usage limit or a spend cap cools an account
-		// down).
+		// Any other 429 goes back to the client as is: no cooldown, no
+		// disable (only a used-up usage window, a usage limit or a spend cap
+		// takes an account out).
 		{When: classify.Status(http.StatusTooManyRequests), Return: true, Reason: "upstream 429 without a used-up usage window"},
 		classify.ServerErrors(serverErrorCooldown),
 	},
@@ -137,24 +137,19 @@ func sharedStateFailure() *pluginv1.ClassifyErrorResponse {
 	}
 }
 
-// usageLimitRule cools an account down until the latest reset of its
-// used-up usage windows; the request moves to another account.
-func usageLimitRule(until time.Time) classify.Rule {
-	return limitRule(usageLimitReason, until, "x-codex window reset")
-}
-
 // ClassifyError implements pluginsdk.Platform. The upstream error code is
 // passed on to the client (client_error_code) when it is a plain code.
 //
-// The plugin never disables an account (no automatic_state). A usage limit
-// or spend cap 429 and a 429 whose headers show a used-up usage window cool
-// the account down until the reset they name (terminalRule, usageLimitRule)
-// and move the request to another account; a 403 of a known code is
-// classified by forbiddenRules (classify_terminal.go). Under a published
-// failure policy the core takes neither the plugin's cooldown nor its
-// action (CONTRACTS §69). The windows themselves reach the console through
-// the core's sampling of the declared headers (CONTRACTS §44.3), not
-// through this answer.
+// A usage limit or spend cap 429 and a 429 whose headers show a used-up
+// usage window move the request to another account and disable this one
+// until the reset they name (terminalLimit, classifyLimit): automatic_state
+// DISABLE, which the core applies with or without a published failure
+// policy (CONTRACTS §69) and undoes by itself at that time, and a cooldown
+// where the account may not be disabled. A 403 of a known code is only
+// classified (forbiddenRules, classify_terminal.go): no cooldown, no
+// disable. The windows themselves reach the console through the core's
+// sampling of the declared headers (CONTRACTS §44.3), not through this
+// answer.
 func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
 	if in.GetStatus() == 0 && strings.Contains(in.GetTransportError(), bridgeLocalCapacity) {
 		return localCapacity(in), nil
@@ -171,15 +166,15 @@ func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequ
 		}
 		return resp, nil
 	}
-	rule, terminal := p.terminalRule(in, e, now)
-	if !terminal {
+	l, ok := p.terminalLimit(in, e, now)
+	if !ok {
 		until, full := p.usedUpUntil(in, now)
 		if !full {
 			return withClientCode(markWSSession(policy.Classify(now, in), in), in), nil
 		}
-		rule = usageLimitRule(until)
+		l = limit{reason: usageLimitReason, until: until, src: "x-codex window reset"}
 	}
-	return withClientCode(policy.With(rule).Classify(now, in), in), nil
+	return withClientCode(classifyLimit(in, l, now), in), nil
 }
 
 // withClientCode passes the upstream error code on to the client as
