@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### codex 0.7.8（开发中，讨论串 #71）：终止错误分类、共享状态拆键与 Cookie CAS、指纹对齐官方 `rust-v0.178.0`（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
+
+- **终止错误分类**：`usage_limit_reached` 按上游给的 `resets_at` 把账号停到重置时刻，不再按固定冷却反复试；429 `spend_limit_reached` 与 403 `daybreak_red_strong_session_required` 直接换号，后者同时把账号标记为需要重新登录。
+- **跨节点共享状态**：每个账号的会话池（pool）键拆成多个小键，减少同一个键上串行的 CAS 和大值读写（旧键在读到时懒迁移，旧版本写下的状态照常可用）；Cookie 罐改走 CAS 写入，节点之间不再互相覆盖；原生 WebSocket 放过上游的 `responsesapi.websocket_timing` 事件。
+- **指纹对齐官方正式版 `rust-v0.178.0`**（PLUGIN-CODEX §45，CONTRACTS §162）：`sub2api-codex-cli` 升为 0.178.0，出站 `version` 请求头与默认交互 TUI 身份升为 `codex-tui/0.178.0 (…) … (codex-tui; 0.178.0)`，辅助请求为 `codex_cli_rs/0.178.0 …`；原生表单预设输出 `0.178.0`，仍识别 `0.172.0`–`0.177.3` 已存预设。官方 `rust-v0.177.3..rust-v0.178.0` 的 TLS、HTTP、WebSocket 依赖、请求头顺序与请求体结构没有变化。跟进官方 PR #67074（turn 先到时跳过预热）：这种连接的上游握手头 `x-codex-turn-metadata` 用预热形态，首帧不再带 101 响应的 `x-codex-turn-state`。WebSocket 握手被 426 拒绝、回退 HTTP 时不再剔除 `__oailb`（529 照旧剔除）。黄金样本比对与官方 0 差异。插件设置或账号凭证里写死了 `0.177.3` User-Agent 的，需要手动改成 `0.178.0`。
+
 ### 核心：插件授权兜底轮询改看授权水位（开发中，讨论串 #68；核心迁移 0136，只加不删；改库，托管升级按 primary-first-v1 发布，升级前必须备份，上线后不能直接回退到 0.3.14；插件协议 4、Host API 11 不变）
 
 - **对账不再每轮重读授权**（CONTRACTS §5.7“授权水位”）：rollout 对账每 5 秒对每个本地插件实例重读插件行和授权（`plugin_permission_grants` ∪ `plugin_staged_grants`），线上约每秒 17 次。现在每插件一个授权水位 `plugin_auth_revisions.revision`，对账在已有的插件查询里顺带读出，水位没变就不读库，变了才全量重读。事件不看水位：授权写入后的本节点刷新照旧无条件重读；其他节点收到 `plugin:events` 的 `config` 广播后，下一轮对账对该插件强制重读（水位按 0），不受水位影响。撤权 fence 不变。广播丢失时靠兜底对账收敛，最坏为一个对账间隔（5 秒）加一轮对账的耗时。

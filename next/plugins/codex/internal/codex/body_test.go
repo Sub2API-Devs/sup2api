@@ -515,44 +515,44 @@ func TestUserAgentOSAlignsTurnMetadataSandbox(t *testing.T) {
 		wantSandbox string
 	}{
 		{
-			ua:          "codex_cli_rs/0.177.3 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.178.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Windows 10.0.26100; x86_64) WindowsTerminal",
+			ua:          "codex_cli_rs/0.178.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
 			wantSandbox: "windows",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.178.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Arch Linux rolling; x86_64) kitty",
+			ua:          "codex_cli_rs/0.178.0 (Arch Linux rolling; x86_64) kitty",
 			clientSB:    "windows",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.178.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			clientSB:    "windows_elevated",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.178.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			clientSB:    "seccomp",
 			wantSandbox: "landlock",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Mac OS 15.5; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.178.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 			clientSB:    "bwrap",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Windows 10.0.26100; x86_64) powershell",
+			ua:          "codex_cli_rs/0.178.0 (Windows 10.0.26100; x86_64) powershell",
 			clientSB:    "windows_elevated",
 			wantSandbox: "windows_elevated",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+			ua:          "codex_cli_rs/0.178.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
 			clientSB:    "none",
 			wantSandbox: "none",
 		},
@@ -666,8 +666,8 @@ func TestSyntheticUserContextMarkersAnd0175Headers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if h1["x-codex-installation-id"] != cred.InstallationID || h1["version"] != "0.177.3" {
-		t.Fatalf("unexpected 0.177.3 headers: %v", h1)
+	if h1["x-codex-installation-id"] != cred.InstallationID || h1["version"] != "0.178.0" {
+		t.Fatalf("unexpected 0.178.0 headers: %v", h1)
 	}
 	if h1["thread-id"] != h2["thread-id"] || h1["thread-id"] != h3["thread-id"] {
 		t.Fatalf("thread-id drifted across turns: %q / %q / %q", h1["thread-id"], h2["thread-id"], h3["thread-id"])

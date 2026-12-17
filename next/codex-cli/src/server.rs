@@ -2659,7 +2659,7 @@ mod tests {
                 ("content-type".to_string(), "application/json".to_string()),
                 (
                     accounts_check::WHAM_UA_HEADER.to_string(),
-                    "codex_cli_rs/0.177.3".to_string(),
+                    "codex_cli_rs/0.178.0".to_string(),
                 ),
             ],
             allow_private: true,
