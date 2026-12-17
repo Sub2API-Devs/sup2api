@@ -8,6 +8,13 @@
 //! fallback: when the store cannot be reached, a request that needs it fails
 //! closed ([`unavailable_body`]). The standalone CLI subcommands and the tests
 //! use [`MemoryBackend`].
+//!
+//! No call here has a time limit of its own: a state call is part of the
+//! request that makes it and ends with it. When the core gives up on the
+//! request (the client went away, the admin's upstream timeout passed) it
+//! closes the bridge connection, hyper drops the request's future and with it
+//! the pending call or compare-and-swap retry, which also drops the statesvc
+//! connection, so the plugin's handler sees its request context cancelled.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,9 +40,6 @@ pub const PLUGIN_SOCKET_DIR_ENV: &str = "PLUGIN_UNIX_SOCKET_DIR";
 /// `type` of the error a request gets when the shared state is unavailable.
 pub const UNAVAILABLE_TYPE: &str = "codex_shared_state_unavailable";
 pub const UNAVAILABLE_MESSAGE: &str = "shared state store unavailable";
-/// Every read-modify-write (CAS retries included) and every single call ends
-/// within this bound.
-pub const STATE_DEADLINE: Duration = Duration::from_secs(3);
 
 /// A shared state call failed. The text names the operation, never a key's
 /// value.
@@ -147,27 +151,27 @@ pub enum Next {
 }
 
 /// Reads `key`, runs `f` on its value and swaps in the result, rerunning `f`
-/// on the value that won a conflict (jittered backoff) until it lands or
-/// [`STATE_DEADLINE`] passes. `Next::Keep` writes nothing.
+/// on the value that won a conflict (jittered backoff) until it lands. Every
+/// conflict is another writer landing, so contention always makes progress;
+/// the caller's request bounds the retries (dropping the future stops them),
+/// and a store error ends them at once. `Next::Keep` writes nothing.
 pub async fn update<T>(
     be: &dyn StateBackend,
     key: &str,
     ttl: Option<Duration>,
     f: impl FnMut(Option<&[u8]>) -> (Next, T),
 ) -> StateResult<T> {
-    let deadline = Instant::now() + STATE_DEADLINE;
-    let current = within(deadline, get(be, key)).await?;
-    update_from(be, key, ttl, current, deadline, f).await
+    let current = get(be, key).await?;
+    update_from(be, key, ttl, current, f).await
 }
 
 /// `update` starting from `current`, the key's value as the caller just read
-/// it (in a batch with other keys), within `deadline`.
+/// it (in a batch with other keys).
 pub async fn update_from<T>(
     be: &dyn StateBackend,
     key: &str,
     ttl: Option<Duration>,
     mut current: Option<Vec<u8>>,
-    deadline: Instant,
     mut f: impl FnMut(Option<&[u8]>) -> (Next, T),
 ) -> StateResult<T> {
     for attempt in 0u32.. {
@@ -184,30 +188,14 @@ pub async fn update_from<T>(
             value,
             ttl,
         };
-        let res = within(deadline, be.cas(key, req)).await?;
+        let res = be.cas(key, req).await?;
         if res.swapped {
             return Ok(out);
         }
         current = res.current;
-        let pause = backoff(attempt);
-        if Instant::now() + pause >= deadline {
-            return Err(StateError("compare-and-swap kept conflicting".into()));
-        }
-        tokio::time::sleep(pause).await;
+        tokio::time::sleep(backoff(attempt)).await;
     }
     unreachable!()
-}
-
-/// `fut`, failed with "timed out" when it is not done by `deadline`.
-pub async fn within<T>(
-    deadline: Instant,
-    fut: impl std::future::Future<Output = StateResult<T>>,
-) -> StateResult<T> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    match tokio::time::timeout(left, fut).await {
-        Ok(r) => r,
-        Err(_) => Err(StateError("timed out".into())),
-    }
 }
 
 /// 2^attempt ms (capped at 64) plus up to as much again of jitter.
@@ -268,7 +256,7 @@ impl Prefetched {
         let values = if keys.is_empty() {
             Vec::new()
         } else {
-            within(Instant::now() + STATE_DEADLINE, inner.get_many(&keys)).await?
+            inner.get_many(&keys).await?
         };
         Ok(Self {
             inner,
@@ -580,41 +568,38 @@ impl RemoteBackend {
             .as_ref()
             .ok_or_else(|| fail("no state socket configured"))?;
         let payload = serde_json::to_vec(body).map_err(|_| fail("encode request"))?;
-        let run = async {
-            let stream = tokio::net::UnixStream::connect(path)
-                .await
-                .map_err(|e| fail(&format!("connect: {}", e.kind())))?;
-            let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-                .await
-                .map_err(|_| fail("handshake"))?;
-            tokio::spawn(async move {
-                let _ = conn.await;
-            });
-            let req = http::Request::post(format!("/v1/{op}"))
-                .header(http::header::HOST, "codex-state")
-                .header(http::header::CONTENT_TYPE, "application/json")
-                .body(Full::new(Bytes::from(payload)))
-                .map_err(|_| fail("build request"))?;
-            let resp = sender
-                .send_request(req)
-                .await
-                .map_err(|_| fail("send request"))?;
-            let status = resp.status();
-            let body = resp
-                .into_body()
-                .collect()
-                .await
-                .map_err(|_| fail("read response"))?
-                .to_bytes();
-            if !status.is_success() {
-                return Err(fail(&format!("status {}", status.as_u16())));
-            }
-            serde_json::from_slice::<R>(&body).map_err(|_| fail("decode response"))
-        };
-        match tokio::time::timeout(STATE_DEADLINE, run).await {
-            Ok(r) => r,
-            Err(_) => Err(fail("timed out")),
+        // No timeout of its own: the request making the call bounds it. When
+        // that request is dropped, so is this future, and the guard closes
+        // the connection, cancelling the statesvc handler's context.
+        let stream = tokio::net::UnixStream::connect(path)
+            .await
+            .map_err(|e| fail(&format!("connect: {}", e.kind())))?;
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|_| fail("handshake"))?;
+        let _conn = AbortOnDrop(tokio::spawn(async move {
+            let _ = conn.await;
+        }));
+        let req = http::Request::post(format!("/v1/{op}"))
+            .header(http::header::HOST, "codex-state")
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(Full::new(Bytes::from(payload)))
+            .map_err(|_| fail("build request"))?;
+        let resp = sender
+            .send_request(req)
+            .await
+            .map_err(|_| fail("send request"))?;
+        let status = resp.status();
+        let body = resp
+            .into_body()
+            .collect()
+            .await
+            .map_err(|_| fail("read response"))?
+            .to_bytes();
+        if !status.is_success() {
+            return Err(fail(&format!("status {}", status.as_u16())));
         }
+        serde_json::from_slice::<R>(&body).map_err(|_| fail("decode response"))
     }
 
     #[cfg(not(unix))]
@@ -624,6 +609,17 @@ impl RemoteBackend {
         _body: &B,
     ) -> StateResult<R> {
         Err(StateError(format!("{op}: unix sockets are unavailable")))
+    }
+}
+
+/// Aborts a spawned task when dropped.
+#[cfg(unix)]
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+#[cfg(unix)]
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -890,6 +886,72 @@ mod tests {
         assert!(update(&DownBackend, key, None, |_| (Next::Keep, ()))
             .await
             .is_err());
+    }
+
+    /// A store that answers after `delay` and whose swaps always conflict
+    /// (another writer wins every time).
+    struct SlowContended {
+        delay: Duration,
+        swaps: std::sync::atomic::AtomicUsize,
+    }
+
+    impl StateBackend for SlowContended {
+        fn get_many<'a>(
+            &'a self,
+            keys: &'a [String],
+        ) -> BoxFuture<'a, StateResult<Vec<Option<Vec<u8>>>>> {
+            Box::pin(async move {
+                tokio::time::sleep(self.delay).await;
+                Ok(vec![Some(b"0".to_vec()); keys.len()])
+            })
+        }
+        fn set<'a>(
+            &'a self,
+            _: &'a str,
+            _: Vec<u8>,
+            _: Option<Duration>,
+        ) -> BoxFuture<'a, StateResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn delete<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, StateResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn cas<'a>(&'a self, _: &'a str, _: Cas) -> BoxFuture<'a, StateResult<CasOutcome>> {
+            Box::pin(async move {
+                tokio::time::sleep(self.delay).await;
+                let n = self.swaps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(CasOutcome {
+                    swapped: false,
+                    current: Some(n.to_string().into_bytes()),
+                })
+            })
+        }
+    }
+
+    /// No call has a time limit of its own: a slow store is waited for, and
+    /// conflicting swaps are retried until the request making them is
+    /// dropped (which stops them).
+    #[tokio::test(start_paused = true)]
+    async fn calls_follow_the_request_not_a_fixed_deadline() {
+        let be = SlowContended {
+            delay: Duration::from_secs(10),
+            swaps: Default::default(),
+        };
+        let keys = ["ck:a".to_string()];
+        let read = be.get_many(&keys).await.unwrap();
+        assert_eq!(read, vec![Some(b"0".to_vec())]);
+
+        let req = update(&be, "ac:k", None, |_| (Next::Put(b"x".to_vec()), ()));
+        let cut = tokio::time::timeout(Duration::from_secs(120), req).await;
+        assert!(cut.is_err(), "retries run until the request ends");
+        let swaps = be.swaps.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(swaps > 3, "{swaps} swaps in 120s");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(
+            be.swaps.load(std::sync::atomic::Ordering::SeqCst),
+            swaps,
+            "a dropped request swaps no more"
+        );
     }
 
     #[tokio::test]
