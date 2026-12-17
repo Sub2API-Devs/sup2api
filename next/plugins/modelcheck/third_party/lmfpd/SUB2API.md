@@ -13,7 +13,7 @@ import 路径不变。
 2026-12-04T20:24:10Z，模块 zip 的 `h1:nJCavhOnyDzxmSKVY2wpAx+384KIaDwPkDRLTtniBHw=`）。2026-12-16 核对：
 除 `bundle.go` 和本文件外，本目录与该版本模块的库文件逐字节相同（`cmd/` 未拷贝）。
 
-参考数据（`internal/verifier/ikale/refdata`）不属于 SDK，它的来源和许可见该目录的 `README.md`。
+参考数据（`internal/verifier/ikale/refdata`）不属于 SDK，按 MIT 许可、已获作者授权随插件再分发（版权方与本目录 `LICENSE` 一致），来源见该目录的 `README.md`。
 
 - 没有拷贝上游的 `cmd/conformance`（跨语言一致性工具，不是库）。
 - 升级 SDK：把新版本的库文件（`*.go`、`templates.json`、`go.mod`、`go.sum`、`LICENSE`、`README.md`）
