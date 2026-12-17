@@ -35,7 +35,7 @@ const MAX_POOLED_CLIENTS: usize = 512;
 pub(crate) const OFFICIAL_ACCEPT_ENCODING: &str = "zstd,gzip";
 
 /// Insertion order of an official `POST /backend-api/codex/responses` request
-/// (codex-rs rust-v0.177.3): provider headers; `build_responses_options`
+/// (codex-rs rust-v0.178.0): provider headers; `build_responses_options`
 /// extras then routing hint, turn headers, `x-codex-installation-id` and trace
 /// (`core/src/client.rs` `add_responses_installation_id`); session headers
 /// (`codex-api/src/endpoint/responses.rs:104-111`); `accept` from
@@ -1181,7 +1181,7 @@ mod tests {
     fn codex_http_headers_follow_the_official_insertion_order() {
         let shuffled = [
             ("cookie", "__cf_bm=1"),
-            ("user-agent", "codex_cli_rs/0.177.3"),
+            ("user-agent", "codex_cli_rs/0.178.0"),
             ("thread-id", "th"),
             ("authorization", "Bearer t"),
             ("content-type", "application/json"),
@@ -1193,7 +1193,7 @@ mod tests {
             ("x-custom", "1"),
             ("accept", "text/event-stream"),
             ("content-encoding", "zstd"),
-            ("version", "0.177.3"),
+            ("version", "0.178.0"),
             ("chatgpt-account-id", "acct"),
             ("x-client-request-id", "th"),
             ("x-codex-window-id", "th:0"),
@@ -1330,7 +1330,7 @@ mod tests {
             ("content-type".to_string(), "application/json".to_string()),
             ("accept-encoding".to_string(), "gzip, zstd".to_string()),
             ("thread-id".to_string(), "th".to_string()),
-            ("version".to_string(), "0.177.3".to_string()),
+            ("version".to_string(), "0.178.0".to_string()),
         ];
         let (names, head, body) = capture_one_request(headers, foreign, false).await;
         assert_eq!(body, official);
@@ -1367,7 +1367,7 @@ mod tests {
             ("x-openai-codex-luna-reserve".to_string(), "1".to_string()),
             ("chatgpt-account-id".to_string(), "acct".to_string()),
             ("authorization".to_string(), "Bearer t".to_string()),
-            ("user-agent".to_string(), "codex-tui/0.177.3".to_string()),
+            ("user-agent".to_string(), "codex-tui/0.178.0".to_string()),
         ];
         let (names, head, body) = capture_request(
             "GET",

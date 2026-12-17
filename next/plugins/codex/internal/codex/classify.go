@@ -54,7 +54,7 @@ var policy = classify.Policy{
 		{When: classify.Status(http.StatusUnauthorized), Effect: classify.Cooldown, Cooldown: authCooldown, Reason: "upstream rejected the access token (%d)" + reauthorizeHint},
 		// A 403 of another code (known codes: forbiddenRules): another
 		// account, no account effect; the core's own rules decide what it
-		// does to the account (docs/PLUGIN-CODEX.md §45).
+		// does to the account (docs/PLUGIN-CODEX.md §46).
 		{When: classify.Status(http.StatusForbidden), Reason: "upstream refused the account (%d), unknown reason / 上游拒绝了账号，原因未知"},
 		// Any other 429 goes back to the client as is: no cooldown, no
 		// disable (only a used-up usage window, a usage limit or a spend cap

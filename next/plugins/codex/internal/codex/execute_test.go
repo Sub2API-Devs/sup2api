@@ -59,7 +59,7 @@ func executeCases() []executeCase {
 	return out
 }
 
-const keptAbove = "official Codex CLI 0.177.3 header written authoritatively above operator settings"
+const keptAbove = "official Codex CLI 0.178.0 header written authoritatively above operator settings"
 
 // authoritativeHeaders lists every header the plugin writes authoritatively on
 // HTTP relays, verified by `TestConformance` (`04_headers`).

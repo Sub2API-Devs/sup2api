@@ -164,7 +164,7 @@ func TestClassifyError(t *testing.T) {
 			action: fail, effect: cool, reason: "authorize the account again"},
 		{name: "403 edge page", status: 403, headers: map[string]string{"content-type": "text/html"}, body: `<!DOCTYPE html><title>Just a moment...</title>`,
 			action: fail, effect: none},
-		// 403s are only classified (docs/PLUGIN-CODEX.md §45): no cooldown,
+		// 403s are only classified (docs/PLUGIN-CODEX.md §46): no cooldown,
 		// no disable; the core's rules decide what they do to the account.
 		// The harness checks both for every 403.
 		{name: "403 of an unknown code fails over", status: 403, body: `{"error":{"message":"forbidden"}}`,

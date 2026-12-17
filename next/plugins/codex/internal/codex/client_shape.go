@@ -19,7 +19,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.177.3):
+// Official Codex CLI wire constants (`openai/codex`, `codex-rs` 0.178.0):
 //
 //   - login/src/auth/default_client.rs: DEFAULT_ORIGINATOR = "codex_cli_rs",
 //     User-Agent "{originator}/{version} ({os_type} {os_version}; {arch}) {term}"
@@ -28,7 +28,7 @@ import (
 //     the TUI initializes its app server as client "codex-tui", which sets
 //     the process originator to "codex-tui" and the User-Agent suffix to
 //     "codex-tui; {version}" (the default this plugin emulates)
-//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.177.3")
+//   - model-provider-info/src/lib.rs: version = CARGO_PKG_VERSION ("0.178.0")
 //   - core/src/client.rs & codex-api/src/requests/headers.rs: session-id,
 //     thread-id, x-client-request-id, x-codex-installation-id, x-codex-window-id,
 //     x-codex-turn-metadata, x-codex-beta-features, x-codex-routing-hint,
@@ -44,8 +44,8 @@ const (
 	// default before it emulated the TUI; a stored value equal to it is read
 	// as unset (legacyDefaultAgent).
 	LegacyOriginator = "codex_cli_rs"
-	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.177.3`).
-	OfficialVersion = "0.177.3"
+	// OfficialVersion is `CARGO_PKG_VERSION` of `codex-rs` (`0.178.0`).
+	OfficialVersion = "0.178.0"
 	// OfficialBetaFeatures is the default `x-codex-beta-features` header value.
 	OfficialBetaFeatures = "remote_compaction_v2"
 	// OfficialExclude and OfficialExcludeStreamFields match `build_responses_headers`
@@ -1267,13 +1267,21 @@ func mergeClientMetadata(
 			return true
 		})
 	}
-	if strings.TrimSpace(rawTurnMeta) == "" {
+	fromHeader := strings.TrimSpace(rawTurnMeta) == ""
+	if fromHeader {
 		rawTurnMeta = inboundHeader(inboundHeaders, "x-codex-turn-metadata")
 	}
 
 	var tmMap map[string]any
 	if trimmed := strings.TrimSpace(rawTurnMeta); trimmed != "" && gjson.Valid(trimmed) {
 		_ = json.Unmarshal([]byte(trimmed), &tmMap)
+	}
+	if fromHeader && !prewarm && tmMap != nil {
+		if rk, _ := tmMap["request_kind"].(string); strings.EqualFold(strings.TrimSpace(rk), "prewarm") {
+			// A turn on a socket the prewarm opened: the upgrade's kind is
+			// not the turn's.
+			delete(tmMap, "request_kind")
+		}
 	}
 
 	subagent := firstNonEmpty(ids.Subagent, extra["x-openai-subagent"], inboundHeader(inboundHeaders, "x-openai-subagent"))
@@ -1304,6 +1312,17 @@ func mergeClientMetadata(
 		nowMs,
 		prewarm,
 	)
+
+	if ws && !prewarm {
+		if hm := prewarmHandshakeTurnMetadata(inboundHeaders); hm != nil {
+			// The downstream's startup prewarm opened this socket and a turn
+			// claimed it before the empty warmup was sent (codex-rs 0.178.0,
+			// PR #67074): the upgrade carries the prewarm's metadata, the
+			// first frame the turn's.
+			headerTurnMeta, _ = mergeTurnMetadataMap(hm, ids, ids.SaltedParentThread, ids.SaltedParentTurn, "",
+				subagent, model, reasoningEffort, nowMs, true)
+		}
+	}
 
 	// Read `x-codex-turn-state` strictly from `inboundHeaders`, which the core's
 	// cross-turn `accountBoundHeaders` tracker validates against `account.id` and
@@ -1374,6 +1393,21 @@ func mergeClientMetadata(
 		ResponsesLite:  responsesLite,
 		MemgenRequest:  memgenRequest,
 	}
+}
+
+// prewarmHandshakeTurnMetadata returns the downstream WebSocket upgrade's
+// x-codex-turn-metadata (inboundHeaders are the upgrade request's) when its
+// request_kind is "prewarm", nil otherwise.
+func prewarmHandshakeTurnMetadata(inboundHeaders map[string]string) map[string]any {
+	raw := inboundHeader(inboundHeaders, "x-codex-turn-metadata")
+	if raw == "" || !gjson.Valid(raw) || !strings.EqualFold(strings.TrimSpace(gjson.Get(raw, "request_kind").Str), "prewarm") {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil
+	}
+	return m
 }
 
 func mergeTurnMetadataMap(

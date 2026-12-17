@@ -82,8 +82,12 @@ pub(crate) fn request_frames(text: Utf8Bytes) -> impl Iterator<Item = Message> {
 /// connection: the official client opens it for the session prewarm
 /// (`generate:false`) without keeping that value, so the prewarm carries no
 /// turn state and the first turn carries the one of the prewarm's
-/// `response.metadata` (golden-0.174.0/codex-tui/ws-direct). A prewarm
-/// belongs to no turn: it neither sets nor clears the turn key.
+/// `response.metadata` (golden-0.174.0/codex-tui/ws-direct). Since 0.178.0 a
+/// turn may claim that socket before the warmup is sent and carries no turn
+/// state at all (golden codex-0.178.0/codex-tui/ws-direct, the title thread):
+/// `ConnState::new` drops the 101's value whenever the handshake metadata is
+/// a prewarm's. A prewarm belongs to no turn: it neither sets nor clears the
+/// turn key.
 #[derive(Debug, Default)]
 pub(crate) struct TurnTracker {
     key: Option<String>,
@@ -160,6 +164,21 @@ impl TurnTracker {
     }
 }
 
+/// Whether the handshake's `x-codex-turn-metadata` is a prewarm's
+/// (`request_kind: "prewarm"`): the official startup prewarm opened the socket.
+fn opened_by_prewarm(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-codex-turn-metadata")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| serde_json::from_str::<Value>(v).ok())
+        .and_then(|v| {
+            v.get("request_kind")?
+                .as_str()
+                .map(|k| k.eq_ignore_ascii_case("prewarm"))
+        })
+        .unwrap_or(false)
+}
+
 /// What to do with one message from the core.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outbound {
@@ -205,6 +224,11 @@ impl ConnState {
         max_message_bytes: Option<usize>,
         handshake_turn_state: Option<String>,
     ) -> Self {
+        // A socket the downstream's startup prewarm opened keeps none of the
+        // 101's turn state: the turn that claims it (with or without the
+        // empty warmup, codex-rs 0.178.0 PR #67074) has its own session.
+        let handshake_turn_state =
+            handshake_turn_state.filter(|_| !opened_by_prewarm(&logical_headers));
         // `x-codex-turn-metadata` on the handshake belongs only to the frame
         // that opened the socket (often a `prewarm` or turn 1); keeping it on
         // `logical_headers` would leak handshake turn fields into later frames.
@@ -1173,6 +1197,53 @@ mod tests {
         let mut hs = state(None, Some("from-101"));
         let v = sent(hs.prepare_outbound(&create("t9", "")).await);
         assert_eq!(v["client_metadata"][TURN_STATE_KEY], "from-101");
+    }
+
+    fn state_with_handshake_kind(request_kind: &str, handshake_ts: &str) -> ConnState {
+        let mut logical = HeaderMap::new();
+        logical.insert(
+            HeaderName::from_static("x-codex-turn-metadata"),
+            HeaderValue::from_str(&format!(
+                r#"{{"session_id":"th","thread_id":"th","turn_id":"","request_kind":"{request_kind}"}}"#
+            ))
+            .unwrap(),
+        );
+        ConnState::new(
+            "account:1|proxy:direct|id:none".to_string(),
+            SessionPoolConfig {
+                pool_size: 0,
+                ttl: Duration::from_secs(600),
+                turn_pool_size: 0,
+                turn_ttl: Duration::from_secs(600),
+            },
+            logical,
+            Arc::new(SessionPool::new()),
+            None,
+            None,
+            Some(handshake_ts.to_string()),
+        )
+    }
+
+    /// codex-rs 0.178.0 (PR #67074): a turn that claims the socket the
+    /// startup prewarm opened, before the empty warmup was sent, carries no
+    /// turn state (golden codex-0.178.0/codex-tui/ws-direct, the title
+    /// thread); a socket a turn opened itself keeps the 101's (ws-limit's
+    /// reconnect).
+    #[tokio::test]
+    async fn turn_claiming_a_prewarm_socket_drops_the_handshake_turn_state() {
+        let mut claimed = state_with_handshake_kind("prewarm", "ts-101");
+        let v = sent(claimed.prepare_outbound(&create("t1", "")).await);
+        assert!(v["client_metadata"].get(TURN_STATE_KEY).is_none());
+        // The turn's own response.metadata still sets it for its follow-ups.
+        claimed.observe_upstream(
+            r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-turn"}}"#,
+        );
+        let v = sent(claimed.prepare_outbound(&create("t1", "")).await);
+        assert_eq!(v["client_metadata"][TURN_STATE_KEY], "ts-turn");
+
+        let mut own = state_with_handshake_kind("turn", "ts-101");
+        let v = sent(own.prepare_outbound(&create("t1", "")).await);
+        assert_eq!(v["client_metadata"][TURN_STATE_KEY], "ts-101");
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
 )
 
-// Terminal 429s and 403s (docs/PLUGIN-CODEX.md §45). The official client
+// Terminal 429s and 403s (docs/PLUGIN-CODEX.md §46). The official client
 // never retries them on the same session (codex-rs rust-v0.178.0
 // codex-api/src/api_bridge.rs, PR #66999 and #67964). The owner's
 // decision: a 429 is the plugin's to act on, a 403 the core's. A usage limit

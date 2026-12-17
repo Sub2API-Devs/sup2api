@@ -9,7 +9,7 @@
 //   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
 //     (authorization code + PKCE).
 //
-// Outbound requests match the official Codex CLI (`codex-rs` 0.177.3): headers,
+// Outbound requests match the official Codex CLI (`codex-rs` 0.178.0): headers,
 // `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
 // the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
@@ -32,7 +32,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.7.7"
+	Version = "0.7.8"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
