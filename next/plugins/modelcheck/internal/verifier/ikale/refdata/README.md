@@ -11,5 +11,4 @@
 
 - 来源：`https://lm.ikale.io/data/`（Ikale / Dubias 官方发布的参考库，SDK `github.com/Ikaleio/dubias/sdk/go` 默认的数据源）。
 - 获取时间：2026-12-16T12:38:02Z（`version.json` 的 `fetched_at`）；参考库自身的构建时间 `built_at` 为 2026-12-14T11:57:33.071Z。
-- 许可：**待确认**。数据随 SDK（MIT，见 `third_party/lmfpd/LICENSE`）的默认数据源分发，但数据本身的许可未单独声明；
-  SDK 的 MIT 许可是否覆盖这份数据，需要向上游确认后再改写本节。
+- 许可：MIT。已获作者授权随插件再分发，版权方与 SDK 相同，见 `third_party/lmfpd/LICENSE`。
