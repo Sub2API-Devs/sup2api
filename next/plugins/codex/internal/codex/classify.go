@@ -37,8 +37,8 @@ const (
 
 // policy classifies the failures of the plugin's accounts. The first
 // matching rule wins; an unmatched 4xx is the client's request and is
-// returned as is. For a terminal error or a 429 showing a used-up usage
-// window ClassifyError puts its own rule first.
+// returned as is. For a known 403 code, a usage limit or spend cap 429 or a
+// 429 showing a used-up usage window ClassifyError puts its own rule first.
 var policy = classify.Policy{
 	Parse:     parseError,
 	ErrorType: errorType,
@@ -52,12 +52,13 @@ var policy = classify.Policy{
 		classify.EdgeBlock(),
 		// A refused access token: usually expired; the core renews it.
 		{When: classify.Status(http.StatusUnauthorized), Effect: classify.Cooldown, Cooldown: authCooldown, Reason: "upstream rejected the access token (%d)" + reauthorizeHint},
-		// Other 403s with a vendor error body: the account may not use this
-		// (a 403 asking for a new sign-in is relogin's).
-		{When: classify.Status(http.StatusForbidden), Effect: classify.Disable, Reason: "upstream refused the account (%d)"},
-		// Any other 429 goes back to the client as is: no cooldown, no
-		// disable (only a used-up usage window, a usage limit or a spend cap
-		// takes an account out).
+		// A 403 of another code (known codes: forbiddenRules): another
+		// account, no account effect; the core's own rules decide what it
+		// does to the account (docs/PLUGIN-CODEX.md §45).
+		{When: classify.Status(http.StatusForbidden), Reason: "upstream refused the account (%d), unknown reason / 上游拒绝了账号，原因未知"},
+		// Any other 429 goes back to the client as is: no cooldown (only a
+		// used-up usage window, a usage limit or a spend cap cools an account
+		// down).
 		{When: classify.Status(http.StatusTooManyRequests), Return: true, Reason: "upstream 429 without a used-up usage window"},
 		classify.ServerErrors(serverErrorCooldown),
 	},
@@ -136,8 +137,8 @@ func sharedStateFailure() *pluginv1.ClassifyErrorResponse {
 	}
 }
 
-// usageLimitRule takes an account out until the latest reset of its used-up
-// usage windows; the request moves to another account.
+// usageLimitRule cools an account down until the latest reset of its
+// used-up usage windows; the request moves to another account.
 func usageLimitRule(until time.Time) classify.Rule {
 	return limitRule(usageLimitReason, until, "x-codex window reset")
 }
@@ -145,15 +146,15 @@ func usageLimitRule(until time.Time) classify.Rule {
 // ClassifyError implements pluginsdk.Platform. The upstream error code is
 // passed on to the client (client_error_code) when it is a plain code.
 //
-// A usage limit or spend cap 429 (classify_terminal.go) and a 429 whose
-// headers show a used-up usage window disable the account until the reset
-// they name (terminalRule): automatic_state DISABLE, which the core applies
-// with or without a published failure policy (CONTRACTS §69) and undoes by
-// itself at that time, and a cooldown where the account may not be
-// disabled. A 403 asking for a new sign-in only fails over and cools the
-// account down (relogin). The windows themselves
-// reach the console through the core's sampling of the declared headers
-// (CONTRACTS §44.3), not through this answer.
+// The plugin never disables an account (no automatic_state). A usage limit
+// or spend cap 429 and a 429 whose headers show a used-up usage window cool
+// the account down until the reset they name (terminalRule, usageLimitRule)
+// and move the request to another account; a 403 of a known code is
+// classified by forbiddenRules (classify_terminal.go). Under a published
+// failure policy the core takes neither the plugin's cooldown nor its
+// action (CONTRACTS §69). The windows themselves reach the console through
+// the core's sampling of the declared headers (CONTRACTS §44.3), not
+// through this answer.
 func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
 	if in.GetStatus() == 0 && strings.Contains(in.GetTransportError(), bridgeLocalCapacity) {
 		return localCapacity(in), nil
@@ -163,8 +164,12 @@ func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequ
 	}
 	now := p.now()
 	e := parseError(in.GetBodyPrefix())
-	if needsRelogin(in, e) {
-		return relogin(in, now), nil
+	if rule, code, ok := forbiddenRule(in, e); ok {
+		resp := withClientCode(policy.With(rule).Classify(now, in), in)
+		if clientCode.MatchString(code) {
+			resp.ClientErrorCode = code // also when only x-error-json names it
+		}
+		return resp, nil
 	}
 	rule, terminal := p.terminalRule(in, e, now)
 	if !terminal {
@@ -174,9 +179,7 @@ func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequ
 		}
 		rule = usageLimitRule(until)
 	}
-	resp := policy.With(rule).Classify(now, in)
-	resp.AutomaticState = disableUntil(resp.GetReason(), resp.GetCooldownUntilUnix())
-	return withClientCode(resp, in), nil
+	return withClientCode(policy.With(rule).Classify(now, in), in), nil
 }
 
 // withClientCode passes the upstream error code on to the client as

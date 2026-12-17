@@ -274,8 +274,8 @@ func (p *Plugin) ParseQuotaResponse(ctx context.Context, in *pluginv1.ParseQuota
 		p.storeResetCount(ctx, id, *u.ResetCredits.AvailableCount)
 	}
 	res := &pluginv1.QuotaResult{Windows: u.windows(p.currentTime())}
-	// The usage is back under its limits: the core lifts the disable or
-	// cooldown a used-up window set (ClassifyError, reason usageLimitReason),
+	// The usage is back under its limits: the core lifts the cooldown a
+	// used-up window set (ClassifyError, reason usageLimitReason),
 	// and only that one, once it stored the windows (§38).
 	if u.recovered() {
 		res.AutomaticState = liftUsageLimit()
@@ -283,10 +283,12 @@ func (p *Plugin) ParseQuotaResponse(ctx context.Context, in *pluginv1.ParseQuota
 	return res, nil
 }
 
-// liftUsageLimit is the clear of the account's automatic disable and
-// cooldown whose reason is the plugin's used-up usage window
+// liftUsageLimit is the clear of the account's cooldown (and automatic
+// disable) whose reason is the plugin's used-up usage window
 // (clear_reason_prefix, CONTRACTS §159.5): an administrator's disable and any
-// other reason's block stay.
+// other reason's block stay. ClassifyError only cools down now; the disable
+// is still lifted for the ones earlier plugin versions set (with the same
+// reason, up to 7 days).
 func liftUsageLimit() *pluginv1.AccountAutomaticState {
 	return &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: usageLimitReason}
 }

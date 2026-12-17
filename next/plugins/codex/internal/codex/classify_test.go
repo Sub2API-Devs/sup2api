@@ -26,11 +26,10 @@ func TestClassifyError(t *testing.T) {
 	p := newTestPlugin(DefaultEndpoints)
 	now := testNow.Unix()
 	const (
-		ret     = pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT
-		fail    = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
-		none    = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_UNSPECIFIED
-		cool    = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
-		disable = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE
+		ret  = pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT
+		fail = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
+		none = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_UNSPECIFIED
+		cool = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
 	)
 	full5h := slotHeaders(map[string]string{}, "primary", "300", "100", "1800003600")
 	weekAhead := strconv.FormatInt(now+8*24*3600, 10)
@@ -42,7 +41,7 @@ func TestClassifyError(t *testing.T) {
 		transport    string
 		action       pluginv1.ClassifyErrorResponse_Action
 		effect       pluginv1.ClassifyErrorResponse_AccountEffect
-		until        int64 // cooldown and automatic disable; 0 = no automatic disable
+		until        int64 // cooldown_until_unix to check; 0 = not checked
 		code         string
 		clientStatus int32  // client_status, 0 = the upstream status
 		reason       string // substring
@@ -162,12 +161,31 @@ func TestClassifyError(t *testing.T) {
 			action: fail, effect: cool, reason: "authorize the account again"},
 		{name: "403 edge page", status: 403, headers: map[string]string{"content-type": "text/html"}, body: `<!DOCTYPE html><title>Just a moment...</title>`,
 			action: fail, effect: none},
-		{name: "403 json", status: 403, body: `{"error":{"message":"forbidden"}}`,
-			action: fail, effect: disable},
+		// 403s are only classified (docs/PLUGIN-CODEX.md §45): no cooldown,
+		// no disable; the core's rules decide what they do to the account.
+		{name: "403 of an unknown code fails over", status: 403, body: `{"error":{"message":"forbidden"}}`,
+			action: fail, effect: none, reason: "upstream refused the account (403), unknown reason / 上游拒绝了账号，原因未知: forbidden"},
+		{name: "403 of an unknown code passes it on", status: 403, body: `{"error":{"message":"nope","code":"some_new_code"}}`,
+			action: fail, effect: none, code: "some_new_code", reason: "unknown reason"},
 		{name: "403 workspace denied", status: 403, body: `{"detail":{"code":"codex_workspace_access_denied","message":"no access"}}`,
-			action: fail, effect: disable, code: "codex_workspace_access_denied", reason: "upstream refused the account (403) [codex_workspace_access_denied]: no access"},
-		{name: "403 with another x-error-json code", status: 403, headers: map[string]string{"x-error-json": xErrorJSON("access_program_not_enabled")},
-			body: `{"error":{"message":"denied"}}`, action: fail, effect: disable},
+			action: fail, effect: none, code: "codex_workspace_access_denied",
+			reason: "workspace has no Codex access / 账号所在工作区无 Codex 权限: upstream 403 [codex_workspace_access_denied]: no access"},
+		{name: "403 invalid workspace", status: 403, body: `{"error":{"code":"invalid_workspace_selected"}}`,
+			action: fail, effect: none, code: "invalid_workspace_selected", reason: "invalid workspace selected"},
+		{name: "403 region", status: 403, body: `{"error":{"code":"unsupported_country_region_territory","message":"Country, region, or territory not supported"}}`,
+			action: fail, effect: none, code: "unsupported_country_region_territory", reason: "请检查账号代理"},
+		{name: "403 access program in x-error-json", status: 403, headers: map[string]string{"x-error-json": xErrorJSON("access_program_not_enabled")},
+			body: `{"error":{"message":"denied"}}`, action: fail, effect: none, code: "access_program_not_enabled", reason: "access program not enabled"},
+		{name: "403 model not found", status: 403, body: `{"error":{"code":"model_not_found"}}`,
+			action: fail, effect: none, code: "model_not_found", reason: "model not available to this account"},
+		{name: "403 request authorization denied goes back", status: 403, body: `{"detail":{"code":"request_authorization_denied","message":"denied"}}`,
+			action: ret, effect: none, code: "request_authorization_denied", reason: "upstream refused the request (403), not the account"},
+		{name: "403 misalignment goes back", status: 403, body: `{"error":{"code":"misalignment_policy_violation"}}`,
+			action: ret, effect: none, code: "misalignment_policy_violation"},
+		{name: "403 inference hook goes back", status: 403, body: `{"error":{"code":"inference_hook_denied"}}`,
+			action: ret, effect: none, code: "inference_hook_denied"},
+		{name: "403 cf-mitigated challenge stays an edge block", status: 403, headers: map[string]string{"cf-mitigated": "challenge"},
+			body: `{"error":{"message":"blocked"}}`, action: fail, effect: none, reason: "edge blocked"},
 		{name: "strong session code on a 503 cools down", status: 503,
 			body:   `{"error":{"code":"daybreak_red_strong_session_required"}}`,
 			action: fail, effect: cool, code: "daybreak_red_strong_session_required"},
@@ -228,16 +246,12 @@ func TestClassifyError(t *testing.T) {
 			if r.GetQuota() != nil {
 				t.Fatalf("quota = %+v, want none (the core samples the headers)", r.GetQuota())
 			}
-			st := r.GetAutomaticState()
-			if tc.until == 0 {
-				if st != nil {
-					t.Fatalf("automatic state = %+v, want none", st)
-				}
-				return
+			// The plugin never disables an account.
+			if st := r.GetAutomaticState(); st != nil {
+				t.Fatalf("automatic state = %+v, want none", st)
 			}
-			if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE || st.GetUntilUnix() != tc.until || st.GetReason() != r.GetReason() ||
-				r.GetCooldownUntilUnix() != tc.until {
-				t.Fatalf("automatic state %+v, cooldown until %s, want both %s", st,
+			if tc.until != 0 && r.GetCooldownUntilUnix() != tc.until {
+				t.Fatalf("cooldown until %s, want %s",
 					time.Unix(r.GetCooldownUntilUnix(), 0).UTC(), time.Unix(tc.until, 0).UTC())
 			}
 		})
@@ -245,8 +259,8 @@ func TestClassifyError(t *testing.T) {
 }
 
 // TestClassifyErrorRelogin: a 403 asking for a stronger sign-in moves the
-// request to another account and cools this one down for an hour, with a
-// reason asking for a new sign-in; it never disables the account.
+// request to another account with a reason asking for a new sign-in; it
+// neither cools the account down nor disables it.
 func TestClassifyErrorRelogin(t *testing.T) {
 	p := newTestPlugin(DefaultEndpoints)
 	for _, tc := range []struct {
@@ -273,8 +287,8 @@ func TestClassifyErrorRelogin(t *testing.T) {
 				t.Fatal(err)
 			}
 			if r.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_FAILOVER ||
-				r.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN ||
-				r.GetCooldownUntilUnix() != testNow.Add(time.Hour).Unix() {
+				r.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_UNSPECIFIED ||
+				r.GetCooldownUntilUnix() != 0 {
 				t.Fatalf("action/effect/cooldown = %v %v %d", r.GetAction(), r.GetAccountEffect(), r.GetCooldownUntilUnix())
 			}
 			if !strings.HasPrefix(r.GetReason(), "re-login required (passkey/SSO strong session) / 需要重新登录（passkey/SSO 强会话）: upstream 403") ||
@@ -293,8 +307,8 @@ func TestClassifyErrorRelogin(t *testing.T) {
 }
 
 // TestSpendLimitNotLiftedByUsage: the clear a recovered usage query or an
-// official reset sends (liftUsageLimit) lifts a usage limit's disable, not a
-// spend cap's.
+// official reset sends (liftUsageLimit) lifts a usage limit's cooldown, not
+// a spend cap's.
 func TestSpendLimitNotLiftedByUsage(t *testing.T) {
 	p := newTestPlugin(DefaultEndpoints)
 	prefix := liftUsageLimit().GetClearReasonPrefix()
@@ -308,7 +322,7 @@ func TestSpendLimitNotLiftedByUsage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.HasPrefix(r.GetAutomaticState().GetReason(), prefix); got != lifted {
+		if got := strings.HasPrefix(r.GetReason(), prefix); got != lifted {
 			t.Fatalf("%s: lifted by the usage clear = %v, want %v", body, got, lifted)
 		}
 	}
