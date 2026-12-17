@@ -8,11 +8,21 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心 0.3.18（未发布）：10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包（GO-2026-7051）；无迁移，可 rolling（网关仍 0.1.141；插件协议 4、Host API 11 不变）
+## 2026-12-18
+
+### 核心 0.3.18（2026-12-18，仅 server 集群；ec2pool 仍 0.3.13）：10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包（GO-2026-7051）（`11d523d8e`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
 - **版本**：开发版本号改为 `0.3.18`（`main.Version`、`Dockerfile`、`build-go.sh`、codex 线路测试的核心版本）。核心代码相对 0.3.17 没有变化，没有迁移，可走 rolling-v1。
 - **插件**：0.3.17 逐字节复用 0.3.16 原包的 10 个内置插件仍带 `golang.org/x/net` v0.60.0（GO-2026-7051）；它们的 `go.mod`/`go.sum` 早已是 v0.64.0，这次只升补丁版本，让新内容可以打包、登记：anthropic 0.6.1 → **0.6.2**、dynweight 0.9.0 → **0.9.1**、gemini 0.6.1 → **0.6.2**、grok_build 0.3.2 → **0.3.3**、mailer 0.3.0 → **0.3.1**、moderation 0.16.1 → **0.16.2**、newapi 0.3.0 → **0.3.1**、openai 0.7.2 → **0.7.3**、sub2api 0.3.0 → **0.3.1**、typesafe 0.3.0 → **0.3.1**。代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；codex 0.7.10、modelcheck 0.3.1 已是 v0.64.0 构建，不变。升级夹具随之上移，保持高于正式版：anthropic `0.6.2-test` → `0.6.3-test`、dynweight `0.9.1-test` → `0.9.2-test`（e2e AC05、`build-demo.sh`、`deploy/ci/check.sh`）。
-- **发布**：重新构建这 10 个包（grok_build 随包的 `sub2api-grok-cli` 没有变化，可复用），合进 `main` 后发插件 Release 并向 sup2api-plugin 登记新版本。
+- **代码**：develop `11d523d8e`（PR #68 合并提交，讨论串 #78），PR 13 项检查、合并提交上的 next CI 和 Security Scan 都通过。相对 0.3.17（`688a451a7`）：核心迁移、runtime-contract、网关、`next/codex-cli`、`next/grok-cli` 都没有变化，schema `71bd11c3…ed240d` 不变；codex、modelcheck 目录没有变化。
+- **构建**（server 本机，`stage/own-0.3.18/`，脚本自 own-0.3.17 复制，worktree `~/sup2api/release-0.3.18`，Go 段 129 秒）：`VERSION=0.3.18`；`bin/sub2api` `636baf7f…2f62`、`bin/sub2api-plugin` `b19f38c8…d44e`。codex-cli（`b1c57b70…74cf`）、grok-cli（`81eef70b…c76f`）断言自 `688a451a7` 无变化后从 0.3.17 stage 复制；`codex-0.7.10.s2plugin`、`modelcheck-0.3.1.s2plugin` 逐字节复用 0.3.17 bundle；10 个补丁版本新打包（密钥 sup2api-plugins-2026）：anthropic-0.6.2 `59fe7f4c…`、dynweight-0.9.1 `3cc020fe…`、gemini-0.6.2 `517d6335…`、grok_build-0.3.3 `425d014c…`、mailer-0.3.1 `6b2416d7…`、moderation-0.16.2 `c32ef160…`、newapi-0.3.1 `700f4d38…`、openai-0.7.3 `f48ddf92…`、sub2api-0.3.1 `5f0e28de…`、typesafe-0.3.1 `3458bc5a…`。`go version -m` 检查 bundle 里 12 个内置包的 24 个插件二进制（amd64、arm64）全部是 `golang.org/x/net v0.64.0`。与 0.3.17 bundle 比对只有核心两个二进制和这 10 个插件旧→新；trust.pub 与线上一致（`fcb98208…7b08`）；17 个第一方包离线生产模式校验通过。清单 **`514e115d8b4263cc8a9ecc91c4fab2787773d863f36cb793e00a5c944c41b2a4`**，strategy rolling。构建前 `updater.releases` 没有 0.3.18。
+- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.18-pre/before-0.3.18-20261217T181049Z.dump`（676,778,459 字节，`pg_restore --list` 934 条，sha256 `3e49cbc86acd07adccb84469d76240a7a537171bd8baf2f181078215b275cec3`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0318/`）。无迁移，new-api 渠道 392 没有动。
+- **上线**（北京时间 02:14–02:16）：预检 rolling-v1、blockers 为空（revision 641）；计划 `017d58ff5d61701e47a83654383cf2ef` 02:14:38–02:15:28，ccp 先滚、sup2api-1 后滚。**中断 0 秒**（3130、`api.prophey.ai`、ccp 3140 每秒探测全部 200）。计划完成后内置 rollout 依次上传并切到 10 个新版本（系统同意自动批准，全部 approved、签名有效），02:16:25 两节点 9 个启用插件都是新版本；newapi、sub2api、typesafe 仅安装，新版本已登记。
+- **核验**：两节点核心 0.3.18，9 个插件 active、restarts 0（anthropic 0.6.2、codex 0.7.10、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、modelcheck 0.3.1、moderation 0.16.2、openai 0.7.3），`bin/sub2api` 与构建一致；失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置都与升级前相同；两节点日志 ERROR 0、panic 0，`circuit breaker`、`billing_unavailable`、`gave_up` 0，Valkey 没有 `billing:breaker`，pending/failed 0；以前每次部署都有的 5 条“version already stored with other content”这次没有了。分组 9 临时密钥（195，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages` 共 4 次，全部 200、billed（anthropic@0.6.2），余额变化等于费用合计。0.3.17 的探测修复也已确认：12-18 02:00 那一轮 modelcheck 检测 10 条中成功 7 条（平均 37.7 秒），`invalid_answer` 0 条。
+- **观察**：升级前 30 分钟（01:44–02:14）44 次、90.91%（失败是 modelcheck 探测 overloaded 2、超时 1 和 key 141 的上游 400 Model armor 1）；升级后 30 分钟（02:15–02:45）34 次、91.18%，失败只有 key 141 的上游 400 Model armor 3 次；5xx、401、pending/failed、自动停用都是 0。分组 22 的 codex 请求前后都是 100%（16 次 → 11 次）。api_key 118 前后都是 0 次。
+- **回退**：无迁移，用 0.3.17 清单 `47214889fd7df50aa4075b38c180bda6752a237e25f8a3f39824f9d31cc7ad8a` 反向 rolling-v1（预检无 blocker 再执行，零中断）。插件只升不降，回到 0.3.17 核心后 10 个插件仍留在新补丁版本（`hostCompat` 兼容、代码相同）；确需降某个插件用 `POST /api/v1/plugins/<key>/upgrade {"version":"<旧版本>"}`（未实测）。
+- **未做**：没有晋升 `main`、没有发插件 Release、没有向 sup2api-plugin 登记新版本（codex 0.7.10、modelcheck 0.3.1 和这 10 个补丁版本都还要做）；ec2pool 升级待用户决定。
+- 现场文件：server `~/rel0318/`、`~/sup2api-managed/stage/own-0.3.18/`（含 `xnet.out`）；dmit `/root/rel0318/`；部署记录见共享目录 `thread78/deploy-server-0318.md`。
 
 ## 2026-12-17
 
