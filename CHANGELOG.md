@@ -14,6 +14,12 @@
 - **插件**：0.3.17 逐字节复用 0.3.16 原包的 10 个内置插件仍带 `golang.org/x/net` v0.60.0（GO-2026-7051）；它们的 `go.mod`/`go.sum` 早已是 v0.64.0，这次只升补丁版本，让新内容可以打包、登记：anthropic 0.6.1 → **0.6.2**、dynweight 0.9.0 → **0.9.1**、gemini 0.6.1 → **0.6.2**、grok_build 0.3.2 → **0.3.3**、mailer 0.3.0 → **0.3.1**、moderation 0.16.1 → **0.16.2**、newapi 0.3.0 → **0.3.1**、openai 0.7.2 → **0.7.3**、sub2api 0.3.0 → **0.3.1**、typesafe 0.3.0 → **0.3.1**。代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；codex 0.7.10、modelcheck 0.3.1 已是 v0.64.0 构建，不变。升级夹具随之上移，保持高于正式版：anthropic `0.6.2-test` → `0.6.3-test`、dynweight `0.9.1-test` → `0.9.2-test`（e2e AC05、`build-demo.sh`、`deploy/ci/check.sh`）。
 - **发布**：重新构建这 10 个包（grok_build 随包的 `sub2api-grok-cli` 没有变化，可复用），合进 `main` 后发插件 Release 并向 sup2api-plugin 登记新版本。
 
+### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
+
+- **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
+- **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
+- **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
+
 ## 2026-12-17
 
 ### 核心 0.3.17（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：记账补到成功与记账熔断、删除旧预扣（迁移 0137）、探测整份读取回答、codex 0.7.10、modelcheck 0.3.1、`x/net` 安全修复（`688a451a7`；核心迁移 0137，单向；server 双节点 primary-first-v1，中断约 8–10 秒；网关仍 0.1.141；插件协议 4、Host API 11 不变）
