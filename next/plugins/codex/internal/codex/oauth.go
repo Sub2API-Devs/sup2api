@@ -127,7 +127,7 @@ func (p *Plugin) readCall(req *pluginv1.HTTPRequest) (routeCall, *pluginv1.HTTPR
 		return routeCall{}, errInvalidJSON()
 	}
 	m.trimStrings()
-	if k, code, msg := m.agentError(); k != "" {
+	if k, code, msg := m.savedAgentError(); k != "" {
 		return routeCall{}, pluginsdk.BadRequest(k, code, msg)
 	}
 	instID, ok := m.str("installation_id")

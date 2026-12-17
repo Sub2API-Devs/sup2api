@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### codex 0.7.9（开发中，讨论串 #75）：只用 Linux User-Agent，冻结已有账号的客户端标识（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
+
+- **User-Agent 必须是 Linux**（PLUGIN-CODEX §47.1）：插件的 TLS 指纹固定为官方 Linux 版，账号凭证和插件设置保存的 `user_agent` 括号里的系统必须是 Linux 或 Linux 发行版，macOS、Windows 和解析不出系统的值保存时被拒（code `linux_only`，中英双语说明原因），授权时表单带来的值同样检查；空值仍表示默认。已存的值运行时照旧发送，只拦保存。原生表单的预设去掉 macOS、Windows 两组，只剩 Ubuntu、Debian、Arch Linux、Fedora，前端用同一规则提前提示。
+- **官方形状的 User-Agent 跟随插件的官方版本**（§47.3）：凭证或设置里 originator 为 `codex-tui` / `codex_cli_rs` 的官方形状 User-Agent，发送时前后两处版本号都换成插件当前对齐的版本（现为 `0.178.0`），存的值不改；手工填写的旧版本号不再原样发出，要原样发送请换别的 originator。
+- **冻结已有账号的客户端标识**（§47.2、§47.4）：新命令 `next/plugins/codex/cmd/codex-freeze-agent` 经控制台 API（访问密钥）给没有自己 User-Agent 的 codex 账号写入此刻实际发送的值（新路由 `GET /api/v1/p/codex/agent/default`，权限 `codex:manage`），没有 `installation_id` 的写入运行时已在用的派生值；默认只预演，`-apply` 才写，可重复执行，`-rollback` 只撤销它写入且之后没人改过的 User-Agent。升级时不自动执行，线上执行需单独决定。
+
 ### codex 0.7.8（开发中，讨论串 #71）：终止错误分类、共享状态拆键与 Cookie CAS、指纹对齐官方 `rust-v0.178.0`（只改插件，无迁移，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`）
 
 - **终止错误分类**（PLUGIN-CODEX §46）：429 由插件自动禁用到重置时刻，403 只分类。429 `usage_limit_reached`、`spend_limit_reached` 和响应头显示用量窗口用满的 429 换号，并把账号自动禁用到重置时刻：取错误体 `resets_at`（没有时 `resets_in_seconds`）与响应头满窗口重置中较晚的一个；都没有时用量默认 1 小时、花费上限默认 24 小时，禁用最长 365 天（不能禁用时冷却到同一时刻，最长 7 天）。以前错误体只有 `usage_limit_reached`、响应头没显示窗口满的 429 原样返回客户端，现在也换号并禁用；禁用也不再截到 7 天。403 只分类，不冷却、不禁用，账号如何处理交给核心的自动禁用规则和故障策略：已知 code 按原因换号（`daybreak_red_strong_session_required` 的原因写“需要重新登录（passkey/SSO 强会话）”，工作区无权限、出口地区不支持等写明原因）或原样返回客户端（请求本身被拒），未知 code 换号，CDN/WAF 页面不变；以前“其他 403 一律禁用”删除。上游错误码照旧作为 `client_error_code` 返回。

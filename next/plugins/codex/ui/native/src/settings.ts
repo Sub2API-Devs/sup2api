@@ -1,4 +1,5 @@
-import type { Rules } from '@sub2api/ui'
+import type { Rule, Rules } from '@sub2api/ui'
+import { isLinuxUserAgent } from './uaPresets'
 
 // The plugin settings (Go: codex.Settings, checked again by parseSettings,
 // which is final): the client headers of the accounts that set none, ""
@@ -31,6 +32,20 @@ export const HEADER_VALUE = /^[^\x00-\x08\x0A-\x1F\x7F]*$/
 
 /** Canonical RFC 9562 UUID v4 string (Go: codex.isUUIDv4). */
 export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+/**
+ * A saved user_agent names Linux, or is empty for the default (Go:
+ * codex.savedAgentError, on the account's credentials and the settings);
+ * `message` says why another one is refused.
+ */
+export function linuxUserAgentRule(message: () => string): Rule {
+  return {
+    validator: (v) => {
+      const s = typeof v === 'string' ? v.trim() : ''
+      return !s || isLinuxUserAgent(s) || message()
+    }
+  }
+}
 
 export const SETTINGS_RULES: Rules<CodexSettingsValue> = {
   user_agent: { type: 'string', pattern: HEADER_VALUE },
