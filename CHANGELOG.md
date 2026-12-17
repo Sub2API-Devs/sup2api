@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心 0.3.18（未发布）：10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包（GO-2026-7051）；无迁移，可 rolling（网关仍 0.1.141；插件协议 4、Host API 11 不变）
+
+- **版本**：开发版本号改为 `0.3.18`（`main.Version`、`Dockerfile`、`build-go.sh`、codex 线路测试的核心版本）。核心代码相对 0.3.17 没有变化，没有迁移，可走 rolling-v1。
+- **插件**：0.3.17 逐字节复用 0.3.16 原包的 10 个内置插件仍带 `golang.org/x/net` v0.60.0（GO-2026-7051）；它们的 `go.mod`/`go.sum` 早已是 v0.64.0，这次只升补丁版本，让新内容可以打包、登记：anthropic 0.6.1 → **0.6.2**、dynweight 0.9.0 → **0.9.1**、gemini 0.6.1 → **0.6.2**、grok_build 0.3.2 → **0.3.3**、mailer 0.3.0 → **0.3.1**、moderation 0.16.1 → **0.16.2**、newapi 0.3.0 → **0.3.1**、openai 0.7.2 → **0.7.3**、sub2api 0.3.0 → **0.3.1**、typesafe 0.3.0 → **0.3.1**。代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；codex 0.7.10、modelcheck 0.3.1 已是 v0.64.0 构建，不变。升级夹具随之上移，保持高于正式版：anthropic `0.6.2-test` → `0.6.3-test`、dynweight `0.9.1-test` → `0.9.2-test`（e2e AC05、`build-demo.sh`、`deploy/ci/check.sh`）。
+- **发布**：重新构建这 10 个包（grok_build 随包的 `sub2api-grok-cli` 没有变化，可复用），合进 `main` 后发插件 Release 并向 sup2api-plugin 登记新版本。
+
 ## 2026-12-17
 
 ### 核心 0.3.17（2026-12-17，仅 server 集群；ec2pool 仍 0.3.13）：记账补到成功与记账熔断、删除旧预扣（迁移 0137）、探测整份读取回答、codex 0.7.10、modelcheck 0.3.1、`x/net` 安全修复（`688a451a7`；核心迁移 0137，单向；server 双节点 primary-first-v1，中断约 8–10 秒；网关仍 0.1.141；插件协议 4、Host API 11 不变）
