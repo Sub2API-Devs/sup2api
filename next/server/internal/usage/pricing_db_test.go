@@ -184,7 +184,8 @@ func TestRetryUsesFrozenPriceRule(t *testing.T) {
 	f.holdBilling()
 	_, err = f.svc.insert(ctx, []*core.UsageRecord{custom})
 	require.NoError(t, err)
-	require.Equal(t, "failed 0.00000000 null 1.2000", f.moneyColumns("retry-scale"))
+	// The failed row keeps its cost until the retry bills it.
+	require.Equal(t, "failed 0.42480000 0.70800000 1.2000", f.moneyColumns("retry-scale"))
 	require.Equal(t, "pending 0.20800000 0.70800000 2.0000", f.moneyColumns("retry-custom"))
 
 	changePricesAfterward(t, f, scaled, custom)

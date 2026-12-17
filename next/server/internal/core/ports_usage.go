@@ -314,6 +314,19 @@ const (
 	// answer it was written from. A trace like the four above: summaries do
 	// not count it.
 	AnomalyAnswer = "answer"
+	// AnomalyBilling: BillingGaveUp - the billing of the row failed for its
+	// own sake (not the database's) as often as allowed, so the settlement
+	// retry left it failed at its cost, under AnomalyBillingError; or
+	// BillingRebilled - an administrator billed it since (POST
+	// /usage/:id/rebill). CONTRACTS §63.7.
+	AnomalyBilling      = "billing"
+	AnomalyBillingError = "billing_error"
+)
+
+// Values of AnomalyBilling.
+const (
+	BillingGaveUp   = "gave_up"
+	BillingRebilled = "rebilled"
 )
 
 // Who produced the answer of a request, as the usage API names it.
