@@ -32,7 +32,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.7.8"
+	Version = "0.7.9"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
@@ -150,6 +150,7 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 	p.Handle(http.MethodPost, "/reset-credits/list", p.handleResetList)
 	p.Handle(http.MethodPost, "/reset-credits/consume", p.handleResetConsume)
 	p.Handle(http.MethodPost, "/reset-credits/summary", p.handleResetSummary)
+	p.Handle(http.MethodGet, DefaultAgentPath, p.handleDefaultAgent)
 	return p, nil
 }
 
