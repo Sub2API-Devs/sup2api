@@ -6,7 +6,8 @@ export default {
     pricing: 'Pricing',
     billing: 'Billing & notifications',
     runtime: 'Runtime',
-    topup: 'Top-up & payment'
+    topup: 'Top-up & payment',
+    site: 'Site'
   },
   tabs: {
     notifications: 'Notifications',
@@ -15,7 +16,23 @@ export default {
     gateway: 'Gateway settings',
     sticky: 'Sticky sessions',
     offload: 'CPU protection',
-    topup: 'Top-up settings'
+    topup: 'Top-up settings',
+    site: 'Site'
+  },
+  site: {
+    title: 'Site',
+    subtitle: 'The site name and logo the console shows (sidebar, sign-in page, browser tab).',
+    name: { label: 'Site name', hint: 'Up to 64 characters. Save it empty to go back to the default name {name}.' },
+    logo: {
+      label: 'Logo',
+      hint: 'PNG, JPEG, WebP, GIF, ICO or SVG, up to 1 MB. Uploading or restoring takes effect at once.',
+      upload: 'Upload logo',
+      replace: 'Replace',
+      restore: 'Restore default',
+      uploaded: 'Logo updated',
+      removed: 'Default logo restored',
+      tooLarge: 'The file is larger than 1 MB; pick a smaller image'
+    }
   },
   scheduling: {
     tabs: { failure: 'Failure policy', balance: 'Load balancing' }
