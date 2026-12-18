@@ -8,11 +8,36 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 站点配置：自定义站点名称与 Logo（未发布；无迁移，可滚动；讨论串 #84）
+### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
+
+- **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
+- **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
+- **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
+
+## 2026-12-18
+
+### 核心 0.3.20（2026-12-18，仅 server 集群；ec2pool 不动）：站点配置、codex 0.7.11、modelcheck 0.3.4（`21d424c0c`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
+
+- **代码**：develop `21d424c0c`（PR #78 合并提交，讨论串 #86；CI 全部通过）。相对线上 0.3.19（`e710e5ff0`）：核心迁移、runtime-contract、网关、`next/grok-cli` 都没有变化，schema `71bd11c3…ed240d` 不变；核心新增 `internal/site`（站点配置）、app 接线和控制台页面；SDK `clibridge` 把辅助进程 stderr 的 `warning:` 行改为 Warn 级别；`next/codex-cli` 源码有变化（版本号仍是 0.178.0）。内置插件只有 codex 0.7.10 → **0.7.11**、modelcheck 0.3.2 → **0.3.4**（权限 id 不变，只改了说明文字）。`main.Version`、`build-go.sh` 默认值构建时仍是 `0.3.18`，以 `VERSION=0.3.20` 注入；本次发布记录把这两处改为 `0.3.20`。
+- **构建**（server 本机，`stage/own-0.3.20/`，脚本自 own-0.3.19 复制，worktree `~/sup2api/release-0.3.20`，Go 段 164 秒）：`bin/sub2api` `295b7b805d917dfffc0576f926fa5590040dbc6d68d93228713867c395882f5e`、`bin/sub2api-plugin` `7375dadbf97966e2b468401a8f6560d4a92dbe2bf598f4b22fd7ed03bcef4a56`。codex-cli 用 cargo 重新编译（`rust:1-trixie`，`--release --locked`，静态 TLS 检查通过，`--version` 仍是 0.178.0）：`4a24eb13a7692b435f84d04d002b040810f26d5c562ad444329da664cc3da02e`；grok-cli 断言自 `e710e5ff0` 无变化后从 0.3.19 stage 复制（`81eef70b…c76f`）。新包：`codex-0.7.11.s2plugin` `ca7407b12e9356176453aeb0e4f23b4dacf1e14fcde801d8bab036ba9940cb69`（包内 helper 与新编二进制一致）、`modelcheck-0.3.4.s2plugin` `d78b9d6ac55ed62d2cfeca9971a3e624baf83e6c1ecc69d857b43c00305a2766`（密钥 sup2api-plugins-2026）。其余 10 个内置包逐字节复用 0.3.19 bundle（grok_build 0.3.3 的版本没变，但 SDK 改了会让重建字节不同，所以也复用原包）：anthropic-0.6.2 `59fe7f4c…`、dynweight-0.9.1 `3cc020fe…`、gemini-0.6.2 `517d6335…`、grok_build-0.3.3 `425d014c…`、mailer-0.3.1 `6b2416d7…`、moderation-0.16.2 `c32ef160…`、newapi-0.3.1 `700f4d38…`、openai-0.7.3 `f48ddf92…`、sub2api-0.3.1 `5f0e28de…`、typesafe-0.3.1 `3458bc5a…`。与 0.3.19 bundle 比对只有 `bin/sub2api`、`bin/sub2api-plugin`、codex 0.7.10 → 0.7.11、modelcheck 0.3.2 → 0.3.4；install-only.txt、trust.pub（与线上一致，`fcb98208…7b08`）、trust.keyid 相同；24 个插件二进制都是 `golang.org/x/net v0.64.0`；17 个第一方包离线生产模式校验通过。清单 **`32e11f3992c2fa509b7fff33d230c1036dcec65d4e257ba7a0aea17e8f86fc6c`**（bundle `7b04a1dc…22c8`），strategy rolling。构建前 `updater.releases` 没有 0.3.20。
+- **helper 指纹**：用 `next/tools/fpcapture/golden/candidate-all.sh` 对黄金样本 `codex-0.178.0`（11 个场景，responses 与 wham/accounts/check 两个端点）回放，新 helper（`4a24eb13…`，配 0.7.11 插件）与线上旧 helper（`b1c57b70…`，配 0.7.10 插件）的比对结果逐字相同：TLS（JA3/JA4、扩展集合）、HTTP/1.1（无 ALPN）、请求头和请求体都没有新增差异。剩下的差异两者一样：UA 里的系统版本（样本采于 Debian 12，候选机是 Debian 13，取决于宿主）和 http-large 第二条连接握手的 Cookie 回放时序（#71 已说明）。
+- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.20-pre/before-0.3.20-20261218T091552Z.dump`（519,524,612 字节，`pg_restore --list` 934 条，sha256 `97ef668db5e01ad8a26571f1c7e89af333ac84fc90033bce8e32fd191c86a897`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0320/`）。无迁移，new-api 渠道 392 没有动。
+- **上线**（北京时间 17:33–17:34）：预检 rolling-v1、blockers 为空（revision 645）；计划 `78594078691f2b0cbd13fca1128c6562` 17:33:15–17:34:07，ccp 先滚、sup2api-1 后滚（两边在途请求都很少，stop 各 2–4 秒）。**中断 0 秒**（3130 656 次、`api.prophey.ai` 612 次、ccp 3140 714 次每秒探测全部 200）。计划完成后内置 rollout 把 codex 升到 0.7.11（17:34:19–17:34:26）、modelcheck 升到 0.3.4（17:34:21–17:34:28），系统同意自动批准，没有 awaiting_consent。
+- **核验**：两节点核心 0.3.20，9 个插件 active、restarts 0（anthropic 0.6.2、**codex 0.7.11**、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、**modelcheck 0.3.4**、moderation 0.16.2、openai 0.7.3），两节点 `bin/sub2api` 与 codex helper 都与构建一致；失败策略、codex 设置、计费设置、moderation（仍为 `enabled=false`）、modelcheck 配置与 verifiers 都与升级前相同；`GET /api/v1/settings/site` 200，返回 `{"name":"","logo_url":null}`，`settings` 表没有 `site` 行，首页标题仍是 sub2api，`/favicon.svg` 200。两节点日志 ERROR 0、panic 0，`circuit breaker`、`billing_unavailable`、`gave_up` 0，helper 的 warning 0，`local state` 与 CAS/swap 冲突 0；Valkey 共享状态键正常（`pool:<sha>:t2` 1 个、`:r2:*` 306 个），没有 `billing:breaker`。分组 9 临时密钥（197，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages` 共 4 次，全部 200、billed（anthropic@0.6.2），余额变化等于费用合计 0.000026，503 billing busy 0。
+- **观察**：升级前 30 分钟（17:03–17:33）36 次、30.56%；升级后 30 分钟（17:34–18:04）39 次、58.97%（含冒烟 4 次）。两段的失败都来自升级前就有的问题：key 181 的 503 no available account（分组 22 的 17 个 codex 账号都被管理员停用，最后一个 #150 在 14:14 停用）各 11 次；key 182（账号 129）的上游 400 invalid request 8 → 5 次、上游 503 Overloaded 6 → 0 次。401、pending/failed、自动停用都是 0。codex 流量从 14:14 起就是 0，升级前后都无法统计成功率。api_key 118 最近一次请求在 08:08，前后窗口都是 0 次，24 小时 99.12%（452/448）不变。
+- **modelcheck**：手动触发已有规则（`POST /p/modelcheck/run {"group_id":22}`，不改规则）返回 queued 0：规则覆盖的分组 22 账号都是“禁用”状态，0.3.2 和 0.3.4 默认都不检测禁用账号，下一轮定时检测（20:00）也会是 0。0.3.4 的耗时因此还没法和 0.3.2 比；0.3.2 的最后一次检测（14:00，账号 #150）用时 739.7 秒，14 次探测中 4 次 `probe_timeout`。
+- **回退**：无迁移，用 0.3.19 清单 `9b4bb7964625cea9a0c7d62f92bbdf7fae0413bced2d57d86947ebc24997a5b6` 反向 rolling-v1（预检无 blocker 再执行，零中断）。插件只升不降：回到 0.3.19 核心后 codex 仍是 0.7.11、modelcheck 仍是 0.3.4（`hostCompat` 兼容）；确需降回用 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.10"}`、`POST /api/v1/plugins/modelcheck/upgrade {"version":"0.3.2"}`（旧版本在 plugin_versions 里仍是 approved；未实测）。
+- **未做**：没有晋升 `main`、没有发插件 Release、没有向 sup2api-plugin 登记新版本；ec2pool 没有动。
+- 现场文件：server `~/rel0320/`、`~/sup2api-managed/stage/own-0.3.20/`；dmit `/root/rel0320/`；部署记录见共享目录 `thread88/deploy-server-0320.md`。
+
+本次发布包含的改动：
+
+### 站点配置：自定义站点名称与 Logo（随核心 0.3.20 上线；无迁移，可滚动；讨论串 #84）
 
 - **控制台**：系统设置新增“站点配置”页：设置站点名称（最多 64 个字符，留空恢复默认），上传 Logo（PNG、JPEG、WebP、GIF、ICO、SVG，最大 1 MB），可删除 Logo 恢复默认。侧栏左上角、登录页、浏览器标签页标题和 favicon 显示自定义的 Logo 与名称，保存后立即生效；未配置时保持默认（sub2api 与 “S” 图标）。侧栏的版本号照旧显示。只有 `settings:read` 的用户只能查看。
 - **核心**：新模块 `internal/site`，设置存在 `settings` 表的 `site` 行；公开接口 `GET /api/v1/site`、`GET /api/v1/site/logo`（登录前可读），管理接口 `GET|PUT /api/v1/settings/site`、`PUT|DELETE /api/v1/settings/site/logo`（`settings:read` / `settings:manage`）。Logo 类型只按内容识别；SVG 含脚本、事件属性、`javascript:`、`foreignObject`、外部引用等一律拒绝；图片接口带 `nosniff` 与沙箱 CSP。多节点：保存后广播 `config:changed`（`settings.site`），各节点立即重读。保存写审计。见 CONTRACTS §171。
-### codex 0.7.11（讨论串 #85，修复 #83 审查的 S1–S11）：共享状态的健壮性与可观测性（改插件、随包辅助进程和核心 SDK `clibridge`；无迁移，可滚动，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`；辅助进程版本仍是 0.178.0，出站指纹不变）
+
+### codex 0.7.11（讨论串 #85，修复 #83 审查的 S1–S11）：共享状态的健壮性与可观测性（随核心 0.3.20 上线；改插件、随包辅助进程和核心 SDK `clibridge`；无迁移，可滚动，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`；辅助进程版本仍是 0.178.0，出站指纹不变）
 
 - **CAS 结果不确定时认出自己的写入**（PLUGIN-CODEX §49.1）：go-redis 超时重发 `EVALSHA`、请求中途取消时，CAS 可能已生效而辅助进程以为没写成。现在“冲突但现值就是自己要写的”算写成功；WebSocket 租约闭包认出自己的 id，租约在 CAS 前登记，调用报错或被丢掉时后台释放；accounts/check 认出自己的到期时间，抢到后没走完就把本节点设回到期，CAS 已执行但应答丢失时下一个请求重写同一个值、认回自己的抢占。所有读→改→写闭包要求幂等。不再留下 90 秒的孤儿 WebSocket 租约，也不再整个周期跳过 accounts/check。
 - **WebSocket 连接内的状态调用跟随核心连接**（§49.2）：等待共享状态期间照常回上游 Ping、转发上游事件，核心一侧关闭或出错时立即结束并丢掉这次调用；期间最多暂存 8 条核心消息，排在后面的关闭仍能识别；只缓存需要观察的上游事件。
@@ -23,13 +48,7 @@
 - **文档**：Redis 超时（go-redis 默认 5 秒 × 重试 3 次，约 20 秒）是共享状态事实上的上界，可用 Redis URL 的 `read_timeout` 等参数调，不要开 `ContextTimeoutEnabled`，响应头超时不要短于它（CONTRACTS §157.9、§112.16，PLUGIN-CODEX §48.1）；0.7.10 实际上线时间更正为 2026-12-17 23:50 随核心 0.3.17（§44.2、CONTRACTS §162）；粘性规则的取值应为会话粒度（CONTRACTS §169，控制台规则编辑框的说明同步）。
 - **发布**：要重新编译 `sub2api-codex-cli`（代码变了，版本号不变），不能复用 0.3.17 起的二进制。
 
-### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
-
-- **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
-- **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
-- **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
-
-### modelcheck 0.3.4（讨论串 #82）：一次检测只发 3 条、同时发出、失败不重发，取消轮次，检测对完全异步（未发布；只改插件，无迁移，可滚动，`hostCompat` 不变）
+### modelcheck 0.3.4（讨论串 #82）：一次检测只发 3 条、同时发出、失败不重发，取消轮次，检测对完全异步（随核心 0.3.20 上线；只改插件，无迁移，可滚动，`hostCompat` 不变）
 
 - **起因**：线上实测（server，账号 #150）一次检测要 11～21 分钟：3 轮串行、每轮等最慢的一条、补发再逐条串行，回答停不下来的号每次都撞满超时。
 - **一次检测**（CONTRACTS §164.14）：每个（账号、模型）只发一组 3 道题，同时发出，每条最多 3 分钟；超时、过载、回答无效等任何失败都**不重发**，直接记为这一条的结果。3 条都有效时照旧按校准置信度判定（≥ 75% 判相符 / 不符，否则置信度不足）；只有 1～2 条有效时为“样本不足”（给排名、不给置信度）；一条有效的都没有时为“失败”，原因列出每条的情况，如 `no answer of 3: 2 timed out, 1 overloaded`。一次检测最长约 3 分钟（原来 11～21 分钟）。
@@ -39,11 +58,9 @@
 - **检测明细**：每条探测记录状态（成功、回答无效、超时、过载、出错）和耗时（`elapsed_ms`）；明细的标题直接列出 3 条的状态和耗时，超时醒目标出，不再有“第几轮”。旧明细照常显示。
 - **升级说明**：线上配置里的 `rounds`（`{"rounds":3,...}`）被忽略，不用改配置，下次保存配置后它从库里消失；结果表不迁移，`rounds_planned` 记 1，旧结果的计票列在下次检测时清零。接口 `GET /results`、`GET /summary` 不再返回 `votes`。
 
-### modelcheck 0.3.3（讨论串 #81）：账号列表徽章直接显示第一个被测模型的结果（未发布；只改插件界面，无迁移，可滚动，`hostCompat` 不变）
+### modelcheck 0.3.3（讨论串 #81）：账号列表徽章直接显示第一个被测模型的结果（随核心 0.3.20 上线，包含在 modelcheck 0.3.4 包里；只改插件界面，无迁移，可滚动，`hostCompat` 不变）
 
 - **账号列表**：模型检测徽章不再只显示 `✗ 指纹 0/1` 这样的计数，而是直接显示规则里第一个被测模型的结果，如 `✗ gpt-5.6-luna 100.0%`、`✓ gpt-6.3-astra 98.1%`（概率只在有校准置信度时显示）；样本不足、置信度不足显示 `? 样本不足`、`? 置信度不足`，待检测、检测中、失败显示状态。被测模型不止一个时，后面跟一个 `相符数/总数` 的小徽章，任一模型不符就是红色。悬停浮层照旧列出全部模型（CONTRACTS §164.13）。
-
-## 2026-12-18
 
 ### 核心 0.3.19（2026-12-18，仅 server 集群；ec2pool 仍 0.3.13）：modelcheck 0.3.2（`e710e5ff0`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
