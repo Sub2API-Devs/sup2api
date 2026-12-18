@@ -4,7 +4,9 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { SIcon, SSkeleton } from '@sub2api/ui'
 import { useAppStore, type NavSection } from '@/stores/app'
+import { useSiteStore } from '@/stores/site'
 import { lt } from '@/i18n'
+import SiteLogo from '@/components/SiteLogo.vue'
 import VersionBadge from '@/components/VersionBadge.vue'
 import SidebarGroup from './SidebarGroup.vue'
 import SidebarLink from './SidebarLink.vue'
@@ -16,6 +18,7 @@ import { useNavItemLabel } from './navItem'
 import { useActiveMenuPath } from './useActiveMenu'
 
 const app = useAppStore()
+const site = useSiteStore()
 const route = useRoute()
 const { t } = useI18n()
 const labelOf = useNavItemLabel()
@@ -67,11 +70,9 @@ const { isOpen, toggle } = useOpenSections(activeSubmenu)
     :class="[collapsed ? 'w-[72px]' : 'w-60', app.mobileNavOpen ? 'translate-x-0' : '-translate-x-full']"
   >
     <div class="flex min-h-12 shrink-0 items-center gap-2 border-b border-line px-4 py-2" :class="collapsed ? 'flex-col px-1' : ''">
-      <div class="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary-500 to-primary-700 text-sm font-bold text-white">
-        S
-      </div>
+      <SiteLogo />
       <div class="min-w-0" :class="collapsed ? 'max-w-full' : ''">
-        <span v-if="!collapsed" class="block text-base font-semibold leading-tight tracking-tight text-fg">sub2api</span>
+        <span v-if="!collapsed" class="block text-base font-semibold leading-tight tracking-tight truncate text-fg" :title="site.name" data-testid="site-name">{{ site.name }}</span>
         <VersionBadge :compact="collapsed" />
       </div>
     </div>
