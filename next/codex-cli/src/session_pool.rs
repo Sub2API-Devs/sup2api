@@ -119,6 +119,9 @@ fn pop_header_str(header_map: &mut HeaderMap, name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// A session slot lives at most this many session TTLs from its creation.
+const SLOT_HARD_CAP_TTLS: u32 = 3;
+
 fn ms(d: Duration) -> u64 {
     d.as_millis() as u64
 }
@@ -531,7 +534,7 @@ impl<'a> SessionSlotPool<'a> {
             if let Some(ts) = uuid_v7_ts_ms(&new_id) {
                 st.last_ts_ms = st.last_ts_ms.max(ts);
             }
-            let hard_deadline = now + ms(self.ttl).saturating_mul(3);
+            let hard_deadline = now + ms(self.ttl.saturating_mul(SLOT_HARD_CAP_TTLS));
             let idle_deadline = now + ms(self.ttl);
             st.slots[idx] = Some(SessionSlot {
                 id: new_id.clone(),
@@ -1059,9 +1062,17 @@ impl Default for SessionPool {
 }
 
 const POOL_TABLE_VERSION: u32 = 2;
-/// Idle accounts' slot table goes after this (longer than any slot lives
-/// without use: 3 x the 240 min default TTL is the hard cap of a slot).
+/// An idle account's slot table goes after this at the least.
 const POOL_STATE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+
+/// How long an idle account's slot table lives: no shorter than the longest
+/// slot it can hold (the hard cap, [`SLOT_HARD_CAP_TTLS`] x the session TTL)
+/// or a turn window, so routes never outlive the table they point into.
+fn pool_table_ttl(cfg: &SessionPoolConfig) -> Duration {
+    POOL_STATE_TTL
+        .max(cfg.ttl.saturating_mul(SLOT_HARD_CAP_TTLS))
+        .max(cfg.turn_ttl)
+}
 
 /// One account's slot table as stored. A pool whose size or TTL changed
 /// starts over, as the in-process pools keyed by `(scope, size, ttl)` did.
@@ -1214,7 +1225,7 @@ impl SessionPool {
         let table_now = values.next().flatten();
         let loaded: HashMap<String, Option<Vec<u8>>> =
             keys.into_iter().skip(1).zip(values).collect();
-        let ttl = Some(POOL_STATE_TTL);
+        let ttl = Some(pool_table_ttl(cfg));
         // Idempotent: a table holding our own earlier write (a replayed
         // swap) resolves to the same slots and changes nothing.
         let (out, writes) = state_backend::update_from(be, &table_key, ttl, table_now, |cur| {
