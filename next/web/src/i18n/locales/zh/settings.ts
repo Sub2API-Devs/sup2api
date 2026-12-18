@@ -6,7 +6,8 @@ export default {
     pricing: '定价',
     billing: '计费与通知',
     runtime: '运行环境',
-    topup: '充值/支付'
+    topup: '充值/支付',
+    site: '站点配置'
   },
   tabs: {
     notifications: '通知',
@@ -15,7 +16,23 @@ export default {
     gateway: '网关设置',
     sticky: '粘性会话',
     offload: 'CPU 保护',
-    topup: '充值配置'
+    topup: '充值配置',
+    site: '站点配置'
+  },
+  site: {
+    title: '站点配置',
+    subtitle: '控制台显示的站点名称和 Logo（侧栏、登录页、浏览器标签页）。',
+    name: { label: '站点名称', hint: '最多 64 个字符。留空保存即恢复默认名称 {name}。' },
+    logo: {
+      label: 'Logo',
+      hint: 'PNG、JPEG、WebP、GIF、ICO 或 SVG，不超过 1 MB。上传或恢复默认后立即生效。',
+      upload: '上传 Logo',
+      replace: '更换',
+      restore: '恢复默认',
+      uploaded: 'Logo 已更新',
+      removed: '已恢复默认 Logo',
+      tooLarge: '文件超过 1 MB，请换一个更小的图片'
+    }
   },
   scheduling: {
     tabs: { failure: '故障策略', balance: '均衡负载' }
