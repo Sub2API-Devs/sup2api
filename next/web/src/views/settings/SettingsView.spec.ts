@@ -72,7 +72,8 @@ describe('the settings page', () => {
       failure: '调度策略',
       sticky: '粘性会话',
       offload: 'CPU 保护',
-      updates: '在线更新'
+      updates: '在线更新',
+      site: '站点配置'
     }
     const wrapper = mountSettings()
     for (const [tab, title] of Object.entries(titles)) {
@@ -170,7 +171,7 @@ describe('the settings page', () => {
 })
 
 describe('useSettingsNav', () => {
-  it('knows the ten configuration pages', () => {
+  it('knows the eleven configuration pages', () => {
     const { pages } = setupOf(useSettingsNav)
     expect(pages.value.map(p => p.tab)).toEqual([
       'gateway',
@@ -182,7 +183,8 @@ describe('useSettingsNav', () => {
       'topup',
       'updates',
       'environment',
-      'plugin-egress'
+      'plugin-egress',
+      'site'
     ])
   })
 
@@ -206,14 +208,15 @@ describe('useSettingsNav', () => {
 })
 
 describe('useSettingsMenu', () => {
-  it('lists the ten configuration pages, model prices and the store settings in five groups', () => {
+  it('lists the eleven configuration pages, model prices and the store settings in six groups', () => {
     const groups = setupOf(useSettingsMenu)
     expect(shape(groups.value)).toEqual([
       ['网关', ['gateway', 'failure', 'sticky', 'offload']],
       ['定价', ['/prices']],
       ['计费与通知', ['billing', 'notifications']],
       ['充值/支付', ['topup']],
-      ['运行环境', ['updates', 'environment', 'plugin-egress', '/settings/market']]
+      ['运行环境', ['updates', 'environment', 'plugin-egress', '/settings/market']],
+      ['站点配置', ['site']]
     ])
     expect(groups.value[0].links[2]).toEqual({
       key: 'sticky',
@@ -230,8 +233,8 @@ describe('useSettingsMenu', () => {
 
   it('gives every page an icon of its own that SIcon can draw', () => {
     const icons = setupOf(useSettingsMenu).value.flatMap(g => g.links.map(l => l.item.icon!))
-    expect(icons.filter(hasIcon)).toHaveLength(12)
-    expect(new Set(icons).size).toBe(12)
+    expect(icons.filter(hasIcon)).toHaveLength(13)
+    expect(new Set(icons).size).toBe(13)
   })
 
   it('leaves out the pages the caller may not open and the groups left empty', () => {
