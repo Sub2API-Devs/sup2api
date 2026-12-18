@@ -155,6 +155,12 @@ pub enum Next {
 /// conflict is another writer landing, so contention always makes progress;
 /// the caller's request bounds the retries (dropping the future stops them),
 /// and a store error ends them at once. `Next::Keep` writes nothing.
+///
+/// A swap's outcome can be unsure: the core's Redis client resends a script
+/// whose reply timed out (the resend then conflicts with our own write), and
+/// a dropped or failed call may still have run. A conflict showing exactly
+/// the value we wrote is taken as our write landing; beyond that `f` must be
+/// idempotent: the value it reruns on may hold its own earlier write.
 pub async fn update<T>(
     be: &dyn StateBackend,
     key: &str,
@@ -185,11 +191,11 @@ pub async fn update_from<T>(
         };
         let req = Cas {
             expect: current.take(),
-            value,
+            value: value.clone(),
             ttl,
         };
         let res = be.cas(key, req).await?;
-        if res.swapped {
+        if res.swapped || res.current == value {
             return Ok(out);
         }
         current = res.current;
