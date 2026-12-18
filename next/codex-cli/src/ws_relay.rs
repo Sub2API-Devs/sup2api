@@ -1953,6 +1953,64 @@ mod tests {
         assert_eq!(got[19], r#"{"n":19}"#);
     }
 
+    /// While a frame waits on the shared store, the relay keeps serving both
+    /// sides: the upstream's Pings get their Pongs and its events reach the
+    /// core, and the core closing ends the relay (dropping the state call).
+    #[tokio::test]
+    async fn a_frame_waiting_on_the_store_still_serves_both_sides() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::WebSocketStream;
+        let wait = Duration::from_secs(2);
+        let (core_io, local_io) = tokio::io::duplex(1 << 16);
+        let mut core = WebSocketStream::from_raw_socket(core_io, Role::Client, None).await;
+        let local = WebSocketStream::from_raw_socket(local_io, Role::Server, None).await;
+        let (up_io, server_io) = tokio::io::duplex(1 << 16);
+        let upstream = WebSocketStream::from_raw_socket(up_io, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+        let mut headers = HeaderMap::new();
+        headers.insert("thread-id", HeaderValue::from_static("conv-1"));
+        let stalled = Arc::new(SessionPool::with_backend(Arc::new(
+            crate::state_backend::StalledBackend,
+        )));
+        let st = ConnState::new(
+            "account:1|proxy:direct|id:none".to_string(),
+            SessionPoolConfig::default(),
+            headers,
+            stalled,
+            None,
+            None,
+            None,
+        );
+        let relay = tokio::spawn(run(local, upstream, st));
+        core.send(Message::text(create("t1", ""))).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        server
+            .send(Message::Ping(b"hb".to_vec().into()))
+            .await
+            .unwrap();
+        server
+            .send(Message::text(r#"{"type":"response.done"}"#))
+            .await
+            .unwrap();
+        let pong = tokio::time::timeout(wait, server.next()).await;
+        assert!(
+            matches!(pong, Ok(Some(Ok(Message::Pong(ref p)))) if p.as_ref() == b"hb"),
+            "the upstream Ping is answered: {pong:?}"
+        );
+        let event = tokio::time::timeout(wait, core.next()).await;
+        assert!(
+            matches!(event, Ok(Some(Ok(Message::Text(ref t)))) if t.contains("response.done")),
+            "the upstream event reaches the core: {event:?}"
+        );
+
+        core.close(None).await.unwrap();
+        tokio::time::timeout(wait, relay)
+            .await
+            .expect("the core closing ends the relay")
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn an_upstream_gone_without_close_closes_the_core_connection() {
         use tokio_tungstenite::tungstenite::protocol::Role;

@@ -3074,6 +3074,121 @@ mod tests {
         assert_eq!(node_turn(&b, &cfg, conv, turn).await, first);
     }
 
+    /// The slot table lives at least as long as the longest slot it holds
+    /// (3 x the session TTL), and never less than 12 hours.
+    #[tokio::test]
+    async fn the_slot_table_outlives_its_longest_slot() {
+        let table_ttl = |cfg: SessionPoolConfig| async move {
+            let be = Arc::new(state_backend::MemoryBackend::default());
+            let pool = SessionPool::with_backend(be.clone());
+            node_turn(
+                &pool,
+                &cfg,
+                "conv-ttl",
+                "019b0000-0008-7000-8000-0000000000f1",
+            )
+            .await;
+            be.ttl_left(&pool_table_key("account:63|proxy:abc|id:none"))
+                .unwrap()
+        };
+        let hour = Duration::from_secs(3600);
+        let default = table_ttl(SessionPoolConfig::default()).await;
+        assert!(default > 11 * hour && default <= 12 * hour, "{default:?}");
+        let long = SessionPoolConfig {
+            ttl: Duration::from_secs(20 * 3600),
+            ..SessionPoolConfig::default()
+        };
+        let long = table_ttl(long).await;
+        assert!(long > 59 * hour && long <= 60 * hour, "{long:?}");
+    }
+
+    /// The table swap lands but the route write after it fails: the request
+    /// fails, and the next one finds the slot the table recorded (no second
+    /// slot, the same ids).
+    #[tokio::test]
+    async fn a_failed_route_write_after_the_table_swap_finds_the_slot_again() {
+        struct NoBatch(SharedBackend);
+        impl StateBackend for NoBatch {
+            fn get_many<'a>(
+                &'a self,
+                keys: &'a [String],
+            ) -> futures_util::future::BoxFuture<'a, StateResult<Vec<Option<Vec<u8>>>>>
+            {
+                self.0.get_many(keys)
+            }
+            fn set<'a>(
+                &'a self,
+                key: &'a str,
+                value: Vec<u8>,
+                ttl: Option<Duration>,
+            ) -> futures_util::future::BoxFuture<'a, StateResult<()>> {
+                self.0.set(key, value, ttl)
+            }
+            fn delete<'a>(
+                &'a self,
+                keys: &'a [String],
+            ) -> futures_util::future::BoxFuture<'a, StateResult<()>> {
+                self.0.delete(keys)
+            }
+            fn cas<'a>(
+                &'a self,
+                key: &'a str,
+                req: state_backend::Cas,
+            ) -> futures_util::future::BoxFuture<'a, StateResult<state_backend::CasOutcome>>
+            {
+                self.0.cas(key, req)
+            }
+            fn set_many<'a>(
+                &'a self,
+                _: &'a [SetItem],
+            ) -> futures_util::future::BoxFuture<'a, StateResult<()>> {
+                Box::pin(async { Err(state_backend::StateError("set_many: down".into())) })
+            }
+        }
+
+        let (good, _, shared) = two_nodes();
+        let broken = SessionPool::with_backend(Arc::new(NoBatch(shared.clone())));
+        let cfg = SessionPoolConfig::default();
+        let scope = "account:63|proxy:abc|id:none";
+        let conv = "019b0000-0000-7000-8000-00000000c0f1";
+        let turn = "019b0000-0009-7000-8000-0000000000f1";
+        let mut h = HeaderMap::new();
+        h.insert("thread-id", HeaderValue::from_static(conv));
+        assert!(broken
+            .rewrite_outbound_request(scope, &cfg, &mut h, None)
+            .await
+            .is_err());
+        let raw = state_backend::get(&*shared, &pool_table_key(scope))
+            .await
+            .unwrap()
+            .expect("the table swap landed");
+        let slots: Vec<String> = PoolTable::decode(&raw)
+            .session
+            .slots
+            .into_iter()
+            .flatten()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(slots.len(), 1);
+
+        let got = node_turn(&good, &cfg, conv, turn).await;
+        assert_eq!(got.0, slots[0], "the recorded slot, not a new one");
+        assert_eq!(node_turn(&good, &cfg, conv, turn).await, got);
+        let raw = state_backend::get(&*shared, &pool_table_key(scope))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            PoolTable::decode(&raw)
+                .session
+                .slots
+                .iter()
+                .flatten()
+                .count(),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn an_unavailable_store_fails_the_rewrite_and_leaves_headers_alone() {
         let pool = SessionPool::with_backend(Arc::new(state_backend::DownBackend));

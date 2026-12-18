@@ -220,6 +220,11 @@ impl AccountConns {
         }
     }
 
+    /// Gives back the leases this node holds (shutdown), within `within`.
+    pub(crate) async fn return_all(&self, within: Duration) {
+        let _ = within;
+    }
+
     #[cfg(test)]
     pub(crate) async fn open(&self, key: &str) -> usize {
         let raw = state_backend::get(&*self.backend, &state_backend::scoped_key("ws", key))
@@ -1896,6 +1901,93 @@ mod tests {
         assert!(back, "a's lease did not come back");
         a.release().await;
         assert_eq!(n2.open("account:9").await, 0);
+    }
+
+    fn replaying(replay: state_backend::Replay, times: usize) -> Arc<AccountConns> {
+        Arc::new(AccountConns::new(Arc::new(
+            state_backend::ReplayBackend::new(replay, times),
+        )))
+    }
+
+    /// Waits (up to 2 s) for `key` to have `want` open leases.
+    async fn settles_at(conns: &AccountConns, key: &str, want: usize) -> bool {
+        for _ in 0..100 {
+            if conns.open(key).await == want {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    /// The store ran the swap that took the last slot, but its answer was a
+    /// replay that conflicts with our own write: the lease is ours, not a
+    /// phantom nobody renews or releases (#83 B3).
+    #[tokio::test]
+    async fn a_replayed_swap_takes_the_lease_it_wrote() {
+        let conns = replaying(state_backend::Replay::Resend, 1);
+        let slot = conns.acquire("account:1", Some(1)).await.unwrap();
+        let slot = slot.expect("the lease we wrote is ours");
+        assert_eq!(conns.open("account:1").await, 1);
+        slot.release().await;
+        assert_eq!(conns.open("account:1").await, 0);
+    }
+
+    /// A lease written by a swap whose answer never came back (an error, or
+    /// the handshake dropped meanwhile) is released, not left to expire.
+    #[tokio::test]
+    async fn an_unconfirmed_lease_is_released() {
+        let lost = replaying(state_backend::Replay::Lose, 1);
+        assert!(lost.acquire("account:1", Some(1)).await.is_err());
+        assert!(
+            settles_at(&lost, "account:1", 0).await,
+            "an error leaves no lease"
+        );
+
+        let hung = replaying(state_backend::Replay::Hang, 1);
+        let dial = hung.acquire("account:1", Some(1));
+        assert!(tokio::time::timeout(Duration::from_millis(50), dial)
+            .await
+            .is_err());
+        assert!(
+            settles_at(&hung, "account:1", 0).await,
+            "a dropped handshake leaves no lease"
+        );
+    }
+
+    /// On shutdown a node gives back the leases it holds (one swap per
+    /// account), leaving the other nodes' alone; its relays ending later
+    /// change nothing.
+    #[tokio::test]
+    async fn shutdown_returns_this_nodes_leases() {
+        let shared = state_backend::memory();
+        let (n1, n2) = (
+            Arc::new(AccountConns::new(shared.clone())),
+            Arc::new(AccountConns::new(shared.clone())),
+        );
+        let mut held = Vec::new();
+        for key in ["account:1", "account:1", "account:2"] {
+            held.push(n1.acquire(key, Some(8)).await.unwrap().unwrap());
+        }
+        let other = n2.acquire("account:1", Some(8)).await.unwrap().unwrap();
+        n1.return_all(Duration::from_secs(2)).await;
+        assert_eq!(n2.open("account:1").await, 1, "node 2's lease stays");
+        assert_eq!(n2.open("account:2").await, 0);
+        for slot in held {
+            slot.release().await;
+        }
+        assert_eq!(n2.open("account:1").await, 1);
+        other.release().await;
+        assert_eq!(n2.open("account:1").await, 0);
+
+        // A hung store does not hold the shutdown past its bound.
+        let stuck = Arc::new(AccountConns::new(Arc::new(
+            state_backend::ReplayBackend::new(state_backend::Replay::Stall, 1).after(1),
+        )));
+        let _slot = stuck.acquire("account:3", Some(8)).await.unwrap().unwrap();
+        let t0 = std::time::Instant::now();
+        stuck.return_all(Duration::from_millis(100)).await;
+        assert!(t0.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

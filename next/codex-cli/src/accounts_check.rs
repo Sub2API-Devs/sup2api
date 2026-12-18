@@ -493,6 +493,33 @@ mod tests {
         assert!(!sent && wait == MAX_INTERVAL);
     }
 
+    /// The store ran our claim and answered with a replay showing our own due
+    /// time: the claim is ours, so this node sends the check (#83 B3).
+    #[tokio::test]
+    async fn a_replayed_claim_is_still_ours() {
+        let be = state_backend::ReplayBackend::new(state_backend::Replay::Resend, 1);
+        let (sent, wait) = AccountsCheck::claim_shared_via(&be, "acct").await.unwrap();
+        assert!(sent, "our own due time is our claim");
+        assert!(wait >= MIN_INTERVAL);
+    }
+
+    /// A request dropped while it claims the shared due time leaves the
+    /// check due on this node: the next request claims it again (#83 B4).
+    #[tokio::test]
+    async fn a_claim_dropped_midway_leaves_the_check_due() {
+        let c = AccountsCheck::default();
+        let pool = CodexHttpPool::with_backend(state_backend::memory());
+        let mut s = spec("https://chatgpt.com/backend-api/codex/responses");
+        let ua = take_wham_ua(&mut s.headers).unwrap();
+        let be = state_backend::ReplayBackend::new(state_backend::Replay::Stall, 1);
+        let req = c.before_upstream_via(&be, &pool, &s, Some(&ua));
+        assert!(tokio::time::timeout(Duration::from_millis(50), req)
+            .await
+            .is_err());
+        let key = AccountsCheck::check_key(&s);
+        assert!(sends(c.claim(&key, Instant::now())), "still due here");
+    }
+
     #[test]
     fn an_account_test_check_leaves_the_cookie_jar_alone() {
         let mut s = spec("https://chatgpt.com/backend-api/codex/responses");

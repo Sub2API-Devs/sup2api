@@ -739,6 +739,137 @@ impl StateBackend for DownBackend {
     }
 }
 
+/// A backend whose every call waits forever (the store hangs).
+#[cfg(test)]
+pub struct StalledBackend;
+
+#[cfg(test)]
+impl StateBackend for StalledBackend {
+    fn get_many<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, StateResult<Vec<Option<Vec<u8>>>>> {
+        Box::pin(std::future::pending())
+    }
+    fn set<'a>(
+        &'a self,
+        _: &'a str,
+        _: Vec<u8>,
+        _: Option<Duration>,
+    ) -> BoxFuture<'a, StateResult<()>> {
+        Box::pin(std::future::pending())
+    }
+    fn delete<'a>(&'a self, _: &'a [String]) -> BoxFuture<'a, StateResult<()>> {
+        Box::pin(std::future::pending())
+    }
+    fn cas<'a>(&'a self, _: &'a str, _: Cas) -> BoxFuture<'a, StateResult<CasOutcome>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// How [`ReplayBackend`] answers a swap it has already run.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub enum Replay {
+    /// Runs the same request again and answers with that run (go-redis
+    /// resending the EVALSHA after a read timeout or an EOF).
+    Resend,
+    /// Fails (the reply was lost, or the request was cancelled after the
+    /// store ran it).
+    Lose,
+    /// Never answers (the caller gives up and drops the call).
+    Hang,
+    /// Never answers and never runs it.
+    Stall,
+}
+
+/// A store whose first `times` swaps (after `skip` normal ones) take effect
+/// but are answered as `replay` says; later calls behave normally.
+#[cfg(test)]
+pub struct ReplayBackend {
+    pub inner: MemoryBackend,
+    replay: Replay,
+    /// Swaps still to let through, then swaps still to answer as `replay`.
+    plan: Mutex<(usize, usize)>,
+}
+
+#[cfg(test)]
+impl ReplayBackend {
+    pub fn new(replay: Replay, times: usize) -> Self {
+        Self {
+            inner: MemoryBackend::default(),
+            replay,
+            plan: Mutex::new((0, times)),
+        }
+    }
+
+    /// Lets the first `skip` swaps through untouched.
+    pub fn after(self, skip: usize) -> Self {
+        self.plan.lock().unwrap().0 = skip;
+        self
+    }
+
+    fn take_fault(&self) -> Option<Replay> {
+        let mut plan = self.plan.lock().unwrap();
+        match *plan {
+            (0, 0) => None,
+            (0, ref mut left) => {
+                *left -= 1;
+                Some(self.replay)
+            }
+            (ref mut skip, _) => {
+                *skip -= 1;
+                None
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl StateBackend for ReplayBackend {
+    fn get_many<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, StateResult<Vec<Option<Vec<u8>>>>> {
+        self.inner.get_many(keys)
+    }
+    fn set<'a>(
+        &'a self,
+        key: &'a str,
+        value: Vec<u8>,
+        ttl: Option<Duration>,
+    ) -> BoxFuture<'a, StateResult<()>> {
+        self.inner.set(key, value, ttl)
+    }
+    fn delete<'a>(&'a self, keys: &'a [String]) -> BoxFuture<'a, StateResult<()>> {
+        self.inner.delete(keys)
+    }
+    fn cas<'a>(&'a self, key: &'a str, req: Cas) -> BoxFuture<'a, StateResult<CasOutcome>> {
+        Box::pin(async move {
+            let Some(fault) = self.take_fault() else {
+                return Ok(self.inner.cas_now(key, req));
+            };
+            if matches!(fault, Replay::Stall) {
+                return std::future::pending().await;
+            }
+            self.inner.cas_now(key, req.clone());
+            match fault {
+                Replay::Resend => Ok(self.inner.cas_now(key, req)),
+                Replay::Lose => Err(StateError("cas: reply lost".into())),
+                Replay::Hang | Replay::Stall => std::future::pending().await,
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+impl MemoryBackend {
+    /// How long `key` has left to live (None: absent or no TTL).
+    pub fn ttl_left(&self, key: &str) -> Option<Duration> {
+        let now = now_ms();
+        let map = self.lock();
+        let exp = map.get(key).filter(|e| e.live(now))?.expires_ms?;
+        Some(Duration::from_millis(exp - now))
+    }
+}
+
 /// Counts the calls that reach the store.
 #[cfg(test)]
 pub struct CountingBackend {
@@ -886,6 +1017,31 @@ mod tests {
         assert!(update(&DownBackend, key, None, |_| (Next::Keep, ()))
             .await
             .is_err());
+    }
+
+    /// A swap the store ran but answered as a conflict with our own value (a
+    /// resent EVALSHA) is our write: `f` does not rerun on it.
+    #[tokio::test]
+    async fn update_takes_a_replayed_answer_as_its_own_write() {
+        let be = ReplayBackend::new(Replay::Resend, 2);
+        let mut calls = 0;
+        update(&be, "ac:k", None, |_| {
+            calls += 1;
+            (Next::Put(b"mine".to_vec()), ())
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls, 1, "f ran once");
+        assert_eq!(get(&be, "ac:k").await.unwrap(), Some(b"mine".to_vec()));
+        let mut calls = 0;
+        update(&be, "ac:k", None, |_| {
+            calls += 1;
+            (Next::Delete, ())
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls, 1, "a replayed delete is ours too");
+        assert_eq!(get(&be, "ac:k").await.unwrap(), None);
     }
 
     /// A store that answers after `delay` and whose swaps always conflict
