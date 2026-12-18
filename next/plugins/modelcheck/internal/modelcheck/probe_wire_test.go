@@ -28,13 +28,16 @@ func TestProbeWire(t *testing.T) {
 	}
 }
 
-// A probe takes at most 10 minutes, a re-send no more than the retry budget left,
-// and none runs into the last 30 s before the run's deadline.
+// A probe takes at most 3 minutes, a re-send no more than its round's retry
+// budget left, and none runs into the last 30 s before the run's deadline.
 func TestProbeTimeout(t *testing.T) {
 	now := time.Now()
 	bg := context.Background()
-	if d := probeTimeout(bg, now); d != 10*time.Minute {
+	if d := probeTimeout(bg, now); d != 3*time.Minute {
 		t.Fatalf("no bound: %s", d)
+	}
+	if d := probeTimeout(verifier.WithProbeLimit(bg, verifier.DefaultRetry.Budget), now); d != 3*time.Minute {
+		t.Fatalf("a re-send with the whole budget left: %s", d)
 	}
 	if d := probeTimeout(verifier.WithProbeLimit(bg, 70*time.Second), now); d != 70*time.Second {
 		t.Fatalf("a re-send's budget: %s", d)
@@ -67,14 +70,16 @@ func TestMismatchReason(t *testing.T) {
 // to end before its deadline, and the one-hour task leaves a window to start
 // them in for every number of rounds.
 func TestRunWindow(t *testing.T) {
-	if w := runWindow(3); w != 31*time.Minute+30*time.Second {
+	// Each round: 3 min of first sends and a 4-minute re-send budget.
+	if w := runWindow(3); w != 22*time.Minute+30*time.Second {
 		t.Fatalf("window of 3 rounds = %s", w)
 	}
-	if w := runWindow(verifier.MaxRounds); w >= taskTimeout {
+	if w := runWindow(verifier.MaxRounds); w != 36*time.Minute+30*time.Second || w > taskTimeout {
 		t.Fatalf("window of %d rounds = %s, the task has %s", verifier.MaxRounds, w, taskTimeout)
 	}
-	// The window counts on re-sends ending within one probe's time.
-	if verifier.DefaultRetry.Budget > probeTimeoutMax {
-		t.Fatalf("retry budget %s is longer than a probe's %s", verifier.DefaultRetry.Budget, probeTimeoutMax)
+	// A round's budget leaves room for one re-send that takes a probe's
+	// whole limit.
+	if verifier.DefaultRetry.Budget <= probeTimeoutMax {
+		t.Fatalf("retry budget %s is not longer than a probe's %s", verifier.DefaultRetry.Budget, probeTimeoutMax)
 	}
 }
