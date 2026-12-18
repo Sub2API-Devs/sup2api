@@ -8,6 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 站点配置：自定义站点名称与 Logo（未发布；无迁移，可滚动；讨论串 #84）
+
+- **控制台**：系统设置新增“站点配置”页：设置站点名称（最多 64 个字符，留空恢复默认），上传 Logo（PNG、JPEG、WebP、GIF、ICO、SVG，最大 1 MB），可删除 Logo 恢复默认。侧栏左上角、登录页、浏览器标签页标题和 favicon 显示自定义的 Logo 与名称，保存后立即生效；未配置时保持默认（sub2api 与 “S” 图标）。侧栏的版本号照旧显示。只有 `settings:read` 的用户只能查看。
+- **核心**：新模块 `internal/site`，设置存在 `settings` 表的 `site` 行；公开接口 `GET /api/v1/site`、`GET /api/v1/site/logo`（登录前可读），管理接口 `GET|PUT /api/v1/settings/site`、`PUT|DELETE /api/v1/settings/site/logo`（`settings:read` / `settings:manage`）。Logo 类型只按内容识别；SVG 含脚本、事件属性、`javascript:`、`foreignObject`、外部引用等一律拒绝；图片接口带 `nosniff` 与沙箱 CSP。多节点：保存后广播 `config:changed`（`settings.site`），各节点立即重读。保存写审计。见 CONTRACTS §171。
+
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
 
 - **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
