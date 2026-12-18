@@ -46,11 +46,12 @@ const (
 // MinEvery is the shortest period of the periodic verification.
 const MinEvery = 10 * time.Minute
 
-// Config is the configuration document.
+// Config is the configuration document. A document saved before 0.3.4 may
+// carry "rounds" (one verification now sends one batch of probes): it is
+// ignored on reading and no longer written.
 type Config struct {
 	Enabled               bool                       `json:"enabled"`
 	Verifier              string                     `json:"verifier"`
-	Rounds                int                        `json:"rounds"`
 	ScheduleMode          string                     `json:"schedule_mode"`
 	Every                 string                     `json:"every"`
 	Cron                  string                     `json:"cron"`
@@ -82,7 +83,6 @@ func Default() Config {
 	return Config{
 		Enabled:      true,
 		Verifier:     "ikale",
-		Rounds:       verifier.DefaultRounds,
 		ScheduleMode: ScheduleOff,
 		Every:        "24h",
 		Groups:       []GroupRule{},
@@ -100,12 +100,6 @@ func (c *Config) Normalize(known func(string) bool) error {
 	}
 	if !known(c.Verifier) {
 		bad("verifier: unknown verifier %q", c.Verifier)
-	}
-	if c.Rounds == 0 {
-		c.Rounds = verifier.DefaultRounds
-	}
-	if c.Rounds < verifier.MinRounds || c.Rounds > verifier.MaxRounds {
-		bad("rounds: must be %d to %d", verifier.MinRounds, verifier.MaxRounds)
 	}
 	if c.ScheduleMode == "" {
 		c.ScheduleMode = ScheduleOff

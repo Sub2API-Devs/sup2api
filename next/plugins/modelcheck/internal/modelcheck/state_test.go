@@ -8,9 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb"
@@ -98,7 +96,7 @@ func (c *statusCatalog) set(id int64, status string) {
 }
 
 // TestDisabledAccountsSkipped: a disabled account is never queued, and one
-// disabled while its batch runs is not probed for its next model.
+// disabled after its pairs were queued is not probed.
 func TestDisabledAccountsSkipped(t *testing.T) {
 	e := newEnv(t)
 	cat := serveStatuses(e)
@@ -118,34 +116,25 @@ func TestDisabledAccountsSkipped(t *testing.T) {
 		t.Fatalf("running %q", got)
 	}
 
-	// 10 is disabled while its first model is checked, a minute and more
-	// before the second starts.
-	var clock atomic.Int64
-	start := time.Unix(1_800_000_000, 0)
-	e.p.now = func() time.Time { return start.Add(time.Duration(clock.Load())) }
-	probe := e.fh.ProbeAccountModelFunc
-	e.fh.ProbeAccountModelFunc = func(ctx context.Context, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error) {
-		cat.set(in.GetAccountId(), "disabled")
-		clock.Add(int64(2 * time.Minute))
-		return probe(ctx, in)
-	}
+	// 10 is disabled after its models were queued: neither is probed.
+	cat.set(10, "disabled")
 	e.tasks.take()
 	resp, err = e.h.App.RunJob(context.Background(), &pluginv1.RunJobRequest{JobId: JobManual, Args: []byte("{}"), Scope: "cluster", Attempt: 1})
-	if err != nil || resp.GetCount() != 1 || !strings.HasSuffix(resp.GetMessage(), "; skipped 1 of disabled accounts") {
+	if err != nil || resp.GetCount() != 0 || !strings.HasSuffix(resp.GetMessage(), "; skipped 2 of disabled accounts") {
 		t.Fatalf("run = %+v %v", resp, err)
 	}
 	e.mu.Lock()
 	probes := len(e.probes)
 	e.mu.Unlock()
-	if probes != 1 {
+	if probes != 0 {
 		t.Fatalf("%d probes", probes)
 	}
 	r := e.results(map[string]string{"account_id": "10"})
-	if r.Stats != (counts{Total: 2, Matched: 1, Error: 1}) {
+	if r.Stats != (counts{Total: 2, Error: 2}) {
 		t.Fatalf("results = %+v", r.Stats)
 	}
 	for _, it := range r.Items {
-		if it.Model == "gpt-6.1-sol" && it.Message != "skipped: the account is disabled" {
+		if it.Message != "skipped: the account is disabled" {
 			t.Fatalf("skipped = %+v", it)
 		}
 	}
