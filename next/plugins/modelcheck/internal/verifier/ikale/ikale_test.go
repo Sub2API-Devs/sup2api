@@ -296,8 +296,9 @@ func TestVerifyNotRetryable(t *testing.T) {
 	}
 }
 
-// TestVerifyRetryBudget: no re-send starts past the budget; the rounds left
-// still run, without re-sends.
+// TestVerifyRetryBudget: no re-send starts past its round's budget, which
+// begins when the round's first sends ended; the next round has a budget of
+// its own.
 func TestVerifyRetryBudget(t *testing.T) {
 	v, clock := testVerifier(t, &analyzer{})
 	var calls atomic.Int32
@@ -306,12 +307,74 @@ func TestVerifyRetryBudget(t *testing.T) {
 		clock.advance(3 * time.Minute)
 		return verifier.Answer{}, &verifier.ProbeError{StatusCode: 529, Code: "overloaded_error"}
 	}
-	start := clock.Now()
 	_, err := v.Verify(context.Background(), "m", 2, probe)
-	// Round 1: 3 sends (9 min), one re-send (ends past the 10-minute
-	// budget); round 2: 3 sends.
-	if err == nil || calls.Load() != 7 || clock.waits() != 1 || clock.Now().Sub(start) > 22*time.Minute {
+	// Each round: 3 sends, then two re-sends of the first challenge (the
+	// second starts about 3 min into the 4-minute budget); the next
+	// challenge's wait would end past the budget.
+	if err == nil || calls.Load() != 10 || clock.waits() != 4 {
 		t.Fatalf("err %v, calls %d, waits %d", err, calls.Load(), clock.waits())
+	}
+}
+
+// TestVerifyRetryBudgetPerRound: an answer that would not stop uses up the
+// first round's re-send budget; the second round still sends its
+// overloaded challenge again and ranks on three valid answers.
+func TestVerifyRetryBudgetPerRound(t *testing.T) {
+	an := &analyzer{answers: []*lmfpd.Analysis{
+		{Decision: "partial", UsedOutputs: 2, Results: []lmfpd.AnalysisResult{{Model: "gpt-6-astra", Score: 1}}},
+		scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 2, Probability: p(0.95)}),
+	}}
+	v, clock := testVerifier(t, an)
+	var mu sync.Mutex
+	sent := map[string]int{}
+	var stuck, busy string // the first challenge of round 1 and of round 2
+	var resendLimits []time.Duration
+	probe := func(ctx context.Context, prompt string) (verifier.Answer, error) {
+		mu.Lock()
+		sent[prompt]++
+		n := sent[prompt]
+		switch {
+		case stuck == "":
+			stuck = prompt
+		case busy == "" && n == 1 && len(sent) == 4:
+			busy = prompt
+		}
+		isStuck, isBusy := prompt == stuck, prompt == busy
+		limit, bounded := verifier.ProbeLimit(ctx)
+		if isBusy && n > 1 {
+			resendLimits = append(resendLimits, limit)
+		}
+		mu.Unlock()
+		switch {
+		case isStuck:
+			// Runs until it is cut: the probe's 3 minutes, a re-send its
+			// round's budget left.
+			d := 3 * time.Minute
+			if bounded {
+				d = limit
+			}
+			clock.advance(d)
+			return verifier.Answer{}, &verifier.ProbeError{Code: "probe_timeout", Message: "cut"}
+		case isBusy && n == 1:
+			return verifier.Answer{}, overloaded
+		}
+		return verifier.Answer{Text: answer, FinishReason: "stop"}, nil
+	}
+	got, err := v.Verify(context.Background(), "gpt-6-astra", 2, probe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent[stuck] < 2 || sent[busy] != 2 {
+		t.Fatalf("sends: stuck %d, overloaded %d", sent[stuck], sent[busy])
+	}
+	if len(resendLimits) != 1 || resendLimits[0] <= 0 || resendLimits[0] > verifier.DefaultRetry.Budget {
+		t.Fatalf("round 2 re-send limits = %v", resendLimits)
+	}
+	if len(got.Rounds) != 2 || got.Rounds[1].ValidSamples != 3 || got.Rounds[1].Vote != verifier.DecisionMatched {
+		t.Fatalf("rounds = %+v", got.Rounds)
+	}
+	if len(an.seen) != 2 || slices.ContainsFunc(an.seen[1], func(o lmfpd.Output) bool { return !diagnose(an.real, o).Accepted }) {
+		t.Fatalf("round 2 analyzed %+v", an.seen)
 	}
 }
 
