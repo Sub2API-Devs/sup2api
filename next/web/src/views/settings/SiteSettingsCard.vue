@@ -11,7 +11,7 @@ import SettingsSaveBar from '@/components/SettingsSaveBar.vue'
 import SiteLogo from '@/components/SiteLogo.vue'
 import { useAuthStore } from '@/stores/auth'
 import { DEFAULT_SITE_NAME, SITE_LOGO_ACCEPT, SITE_LOGO_MAX_BYTES, useSiteStore, type SiteView } from '@/stores/site'
-import { errorMessage, notifyError } from '@/utils/errors'
+import { errorMessage, fieldErrors, notifyError } from '@/utils/errors'
 import { applyFormError } from '@/utils/formErrors'
 
 const NAME_MAX = 64
@@ -72,7 +72,8 @@ async function changeLogo(kind: 'upload' | 'remove', send: () => Promise<SiteVie
     site.apply(await send())
     toast(t(`settings.site.logo.${kind === 'upload' ? 'uploaded' : 'removed'}`), 'success')
   } catch (e) {
-    logoError.value = errorMessage(e)
+    // A refused file comes back as invalid_argument with the reason on the field "file".
+    logoError.value = fieldErrors(e).file || errorMessage(e)
   } finally {
     logoBusy.value = null
   }
