@@ -60,6 +60,23 @@ pub enum Swap {
     Conflict,
     /// The answer was a conflict with our own value (a replay): landed.
     Replayed,
+    /// A delete found the key already gone: done, but whose delete (or
+    /// expiry) it was cannot be told, so it counts as neither a replay nor
+    /// a conflict (only in `swaps`).
+    Gone,
+}
+
+impl Swap {
+    /// How a swap that wrote `wrote` (None: a delete) came out, the key now
+    /// holding `current`.
+    pub fn of(swapped: bool, wrote: Option<&[u8]>, current: Option<&[u8]>) -> Self {
+        match (swapped, wrote, current) {
+            (true, _, _) => Swap::Landed,
+            (false, None, None) => Swap::Gone,
+            (false, w, c) if w == c => Swap::Replayed,
+            _ => Swap::Conflict,
+        }
+    }
 }
 
 impl StateStats {
@@ -80,7 +97,7 @@ impl StateStats {
     pub fn swap(&self, outcome: Swap) {
         self.swaps.fetch_add(1, Relaxed);
         match outcome {
-            Swap::Landed => {}
+            Swap::Landed | Swap::Gone => {}
             Swap::Conflict => {
                 self.conflicts.fetch_add(1, Relaxed);
             }
@@ -194,6 +211,25 @@ pub fn spawn_reporter() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swap_outcomes_are_classified() {
+        assert!(matches!(
+            Swap::of(true, Some(b"a"), Some(b"a")),
+            Swap::Landed
+        ));
+        assert!(matches!(
+            Swap::of(false, Some(b"a"), Some(b"a")),
+            Swap::Replayed
+        ));
+        assert!(matches!(
+            Swap::of(false, Some(b"a"), Some(b"b")),
+            Swap::Conflict
+        ));
+        // A delete finding the key already gone may be anyone's delete (or
+        // its expiry): not counted as a replay of ours.
+        assert!(matches!(Swap::of(false, None, None), Swap::Gone));
+    }
 
     #[test]
     fn a_period_reports_its_counts_and_warns_when_slow_or_contended() {

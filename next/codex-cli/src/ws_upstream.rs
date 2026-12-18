@@ -109,11 +109,12 @@ pub(crate) struct AccountSlot {
     lease: Option<Lease>,
 }
 
-/// A lease id this node wrote, or is writing, into `key`. Until it is given
-/// back it is listed in `held`; dropping it gives it back in the background,
-/// so a lease whose swap was never confirmed (the call failed or the
-/// handshake was dropped, while the store may have run it) is not left to
-/// expire.
+/// A lease id this node wrote, or is writing, into `key`. It is listed in
+/// `held` until it has been given back, so shutdown also gives back a lease
+/// whose release is still on its way; dropping it gives it back in the
+/// background, so a lease whose swap was never confirmed (the call failed or
+/// the handshake was dropped, while the store may have run it) is not left
+/// to expire.
 struct Lease {
     conns: Arc<AccountConns>,
     key: String,
@@ -137,35 +138,42 @@ impl Lease {
         }
     }
 
-    /// Stops renewing and unlists the lease: true when it was still listed
-    /// (nobody gave it back yet).
-    fn finish(&mut self) -> bool {
+    /// Stops renewing: true when the lease is still to be given back (it is
+    /// listed: shutdown did not take it).
+    fn stop(&mut self) -> bool {
         if let Some(renew) = self.renew.take() {
             renew.abort();
         }
-        self.conns.unlist(&self.key, &self.id)
+        self.conns.holds(&self.key, &self.id)
     }
 
     /// The swap did not write the lease: nothing to give back.
     fn forget(mut self) {
-        self.finish();
+        self.stop();
+        self.conns.unlist(&self.key, &self.id);
     }
 
     async fn release(mut self) {
-        if self.finish() {
-            self.conns.release(&self.key, &[self.id.as_str()]).await;
+        if self.stop() {
+            give_back(&self.conns, &self.key, &self.id).await;
         }
     }
 }
 
+/// Removes lease `id` from the store, then from `held`.
+async fn give_back(conns: &AccountConns, key: &str, id: &str) {
+    conns.release(key, &[id]).await;
+    conns.unlist(key, id);
+}
+
 impl Drop for Lease {
     fn drop(&mut self) {
-        if !self.finish() {
+        if !self.stop() {
             return;
         }
         let (conns, key, id) = (self.conns.clone(), self.key.clone(), self.id.clone());
         state_backend::spawn_background(async move {
-            conns.release(&key, &[id.as_str()]).await;
+            give_back(&conns, &key, &id).await;
         });
     }
 }
@@ -2077,6 +2085,23 @@ mod tests {
         let t0 = std::time::Instant::now();
         stuck.return_all(Duration::from_millis(100)).await;
         assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+
+    /// A lease dropped just before shutdown (an aborted handshake) whose
+    /// background release has not landed is still given back by return_all,
+    /// so the process exiting does not cut it off.
+    #[tokio::test]
+    async fn shutdown_returns_a_lease_whose_release_is_pending() {
+        // The first swap (the acquire) lands; the second (the background
+        // release) hangs.
+        let conns = Arc::new(AccountConns::new(Arc::new(
+            state_backend::ReplayBackend::new(state_backend::Replay::Stall, 1).after(1),
+        )));
+        let slot = conns.acquire("account:1", Some(8)).await.unwrap().unwrap();
+        drop(slot);
+        tokio::task::yield_now().await;
+        conns.return_all(Duration::from_secs(1)).await;
+        assert_eq!(conns.open("account:1").await, 0);
     }
 
     #[test]
