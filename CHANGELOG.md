@@ -14,14 +14,28 @@
 - **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
 - **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
 
-### modelcheck 0.3.2（讨论串 #80）：补发预算按轮计算，单条探测 3 分钟（未发布；只改插件，无迁移，可滚动，`hostCompat` 不变）
+## 2026-12-18
+
+### 核心 0.3.19（2026-12-18，仅 server 集群；ec2pool 仍 0.3.13）：modelcheck 0.3.2（`e710e5ff0`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
+
+- **代码**：develop `e710e5ff0`（PR #71 合并提交，讨论串 #80）。相对线上 0.3.18（`11d523d8e`）：核心迁移、runtime-contract、网关、`next/server`、`next/sdk`、`next/codex-cli`、`next/grok-cli` 都没有变化，schema `71bd11c3…ed240d` 不变；内置插件只有 modelcheck 0.3.1 → **0.3.2**。另有 PR #69 的 5 个商店插件补丁版本（azure_openai、bedrock、guard、relay、vertex，只改版本号）和文档，商店插件不进核心 bundle，对上线产物没有影响。`main.Version`、`build-go.sh` 默认值仍是 `0.3.18`，构建时以 `VERSION=0.3.19` 注入。
+- **构建**（server 本机，`stage/own-0.3.19/`，脚本自 own-0.3.18 复制，worktree `~/sup2api/release-0.3.19`，Go 段 141 秒）：`bin/sub2api` `96710567…74e1`、`bin/sub2api-plugin` `6a22d44d…44ff`。codex-cli（`b1c57b70…74cf`）、grok-cli（`81eef70b…c76f`）断言自 `11d523d8e` 无变化后从 0.3.18 stage 复制。新包只有 `modelcheck-0.3.2.s2plugin`（`01e8f506876441353c78dcc5a86f8904f3c5ce2120b77699c680ecd4801171e0`，密钥 sup2api-plugins-2026）；其余 11 个内置包逐字节复用 0.3.18 bundle，sha256 与 0.3.18 完全相同：anthropic-0.6.2 `59fe7f4c…`、codex-0.7.10 `e8b276b6…`、dynweight-0.9.1 `3cc020fe…`、gemini-0.6.2 `517d6335…`、grok_build-0.3.3 `425d014c…`、mailer-0.3.1 `6b2416d7…`、moderation-0.16.2 `c32ef160…`、newapi-0.3.1 `700f4d38…`、openai-0.7.3 `f48ddf92…`、sub2api-0.3.1 `5f0e28de…`、typesafe-0.3.1 `3458bc5a…`。与 0.3.18 bundle 比对只有 `bin/sub2api`、`bin/sub2api-plugin` 和 modelcheck 0.3.1 → 0.3.2；install-only.txt、trust.pub（与线上一致，`fcb98208…7b08`）、trust.keyid 相同；12 个内置包的 24 个插件二进制都是 `golang.org/x/net v0.64.0`；17 个第一方包离线生产模式校验通过。清单 **`9b4bb7964625cea9a0c7d62f92bbdf7fae0413bced2d57d86947ebc24997a5b6`**（bundle `1ea35815…b90f`），strategy rolling。构建前 `updater.releases` 没有 0.3.19。
+- **部署前**：备份 `~/sup2api-managed/backups/core-0.3.19-pre/before-0.3.19-20261218T051752Z.dump`（519,484,371 字节，`pg_restore --list` 934 条，sha256 `790f0e8d4105c20852c17994ae6a59047e3cc59bfebed50e9a6e1fa491f838a9`）。只读导出失败策略、codex 设置、计费设置、moderation、modelcheck 配置与流量基线（server `~/rel0319/`）。无迁移，new-api 渠道 392 没有动。
+- **上线**（北京时间 13:22–13:26）：预检 rolling-v1、blockers 为空（revision 643）；计划 `77bf0e220a90d5661b7122ee070fcbf0` 13:22:39–13:25:46，ccp 先滚（排空在途请求约 105 秒）、sup2api-1 后滚（约 38 秒）。**中断 0 秒**（3130、`api.prophey.ai`、ccp 3140 每秒探测共 1,223 次全部 200）。modelcheck 0.3.2 由内置 rollout 系统同意自动批准，两节点都 active。
+- **核验**：两节点核心 0.3.19，9 个插件 active、restarts 0（anthropic 0.6.2、codex 0.7.10、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、**modelcheck 0.3.2**、moderation 0.16.2、openai 0.7.3），`bin/sub2api` 与构建一致，codex helper 不变；失败策略、codex 设置、计费设置、moderation（settings 仍为用户 12-16 关闭的状态）、modelcheck 配置与 verifiers 都与升级前相同；两节点日志 ERROR 0、panic 0，`circuit breaker`、`billing_unavailable`、`gave_up` 0。分组 9 临时密钥（196，已删）经 `api.prophey.ai`（ccp）和 3130（sup2api-1）各发非流式、流式 `/v1/messages` 共 4 次，全部 200、billed（anthropic@0.6.2），余额变化等于费用合计 0.000026，503 billing busy 0。
+- **观察**：升级前 30 分钟（12:52–13:22）58 次、84.48%；升级后 30 分钟（13:25:50–13:55:50）181 次、43.09%。成功率下降全部来自客户端 key 141 的请求量突增（23 → 134 次），其中 96 次是 Gemini 上游 400 Model armor（内容过滤，以往每次部署都有）；其余失败是 key 182（账号 129）的上游 503 Overloaded 4 次、400 invalid request 3 次，升级前就持续出现。去掉 key 141，升级后 key 181 36/36、冒烟 4/4 成功。5xx 只有上游 503，401、pending/failed、自动停用都是 0。api_key 118（渠道 392）最近一次请求在 12-18 08:08（北京时间），升级前后窗口都是 0 次，无法对比；它 24 小时成功率 99.12%（452/448）、7 天 89.16%，升级后不变。ccp 日志 13:47 有 1 条 ERROR `request failed … /api/v1/p/:key/*path … context canceled`（控制台插件接口的请求被客户端取消），其余 ERROR 0。modelcheck 0.3.2 还没跑过定时检测（每 6 小时一次），升级前 1 小时仍有 0.3.1 的 `probe_timeout`（10 分钟）5 条，新的 3 分钟上限和按轮补发要等下一轮确认。
+- **回退**：无迁移，用 0.3.18 清单 `514e115d8b4263cc8a9ecc91c4fab2787773d863f36cb793e00a5c944c41b2a4` 反向 rolling-v1（预检无 blocker 再执行，零中断）。插件只升不降，回到 0.3.18 核心后 modelcheck 仍是 0.3.2（`hostCompat` 兼容）；确需降回用 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.3.1"}`（0.3.1 在 plugin_versions 里仍是 approved；未实测）。
+- **未做**：没有晋升 `main`、没有发插件 Release、没有向 sup2api-plugin 登记新版本；ec2pool 仍 0.3.13。
+- 现场文件：server `~/rel0319/`、`~/sup2api-managed/stage/own-0.3.19/`；dmit `/root/rel0319/`；部署记录见共享目录 `thread80/deploy-server-0319.md`。
+
+本次发布包含的改动：
+
+### modelcheck 0.3.2（讨论串 #80）：补发预算按轮计算，单条探测 3 分钟（随核心 0.3.19 上线；只改插件，无迁移，可滚动，`hostCompat` 不变）
 
 - **每轮都能补发**（CONTRACTS §164.12）：以前一次检测的补发预算是从检测开始算的 10 分钟、各轮共用，第 1 轮只要有一条回答停不下来、跑满单条时限，后面各轮的过载、截断、数字不够的题就一次都不补发，凑不满 3 条有效回答、拿不到校准置信度。现在每轮在首发结束后有自己的 4 分钟补发预算，前面的轮用完了不影响后面的轮；补发探测的时限不超过本轮预算的剩余。
 - **单条探测最多 3 分钟**（原 10 分钟，600 秒 → 180 秒）：停不下来的回答 3 分钟时截断，按可重试错误补发。
 - **运行窗口**：一轮最长 3 + 4 = 7 分钟，一次运行在离截止（任务时限仍是 1 小时）不足“轮数 × 7 分钟 + 1.5 分钟”（3 轮 22.5 分钟，5 轮 36.5 分钟；原为轮数 × 10 分钟 + 1.5 分钟）时不再开始新检测，在途的做完后自动续跑。
 - 不按“数字已经够多”提前截断回答。
-
-## 2026-12-18
 
 ### 核心 0.3.18（2026-12-18，仅 server 集群；ec2pool 仍 0.3.13）：10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包（GO-2026-7051）（`11d523d8e`；无迁移，server 双节点 rolling-v1，零中断；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
