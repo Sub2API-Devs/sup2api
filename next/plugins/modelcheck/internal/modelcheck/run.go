@@ -138,11 +138,15 @@ func (p *Plugin) runManual(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk.J
 	stopAt := stopTime(ctx)
 	tick := time.NewTicker(p.pollEvery)
 	defer tick.Stop()
-	skip := func(k pairKey) bool { return t.failedOn(k) || f.has(k) }
+	// skip refuses the pairs in flight and those that ended after since:
+	// a read begun before one ended may still see it running.
+	skip := func(since uint64) func(pairKey) bool {
+		return func(k pairKey) bool { return t.failedOn(k) || f.busy(k, since) }
+	}
 	for {
 		switch stopping := ctx.Err() != nil || due(stopAt); {
 		case !stopping:
-			b, err := p.nextBatch(ctx, s, skip)
+			b, err := p.nextBatch(ctx, s, skip(f.mark()))
 			if b != nil {
 				for _, k := range b.keys {
 					f.start(k, func() { p.verifyOne(ctx, b, k, t) })
@@ -160,7 +164,7 @@ func (p *Plugin) runManual(ctx context.Context, _ pluginsdk.JobRun) (pluginsdk.J
 			return t.result(), ctx.Err()
 		default:
 			// Stopped near the deadline: what is left goes to a new run.
-			b, err := p.nextBatch(ctx, s, skip)
+			b, err := p.nextBatch(ctx, s, skip(f.mark()))
 			res := t.result()
 			if b != nil {
 				res.ContinueAfter = time.Second
@@ -195,16 +199,22 @@ func runEnding(ctx context.Context) bool {
 
 func due(stopAt time.Time) bool { return !stopAt.IsZero() && !time.Now().Before(stopAt) }
 
-// flight is the verifications a run has in flight, by pair.
+// flight is the verifications a run has in flight, by pair, and when each
+// ended: ends are numbered in order (seq), so that a read of the running
+// pairs can tell the pairs that ended after it began (mark, busy).
 type flight struct {
-	mu   sync.Mutex
-	wg   sync.WaitGroup
-	keys map[pairKey]bool
+	mu    sync.Mutex
+	wg    sync.WaitGroup
+	keys  map[pairKey]bool
+	ended map[pairKey]uint64
+	seq   uint64
 	// done gets a value (without blocking) whenever a verification ends.
 	done chan struct{}
 }
 
-func newFlight() *flight { return &flight{keys: map[pairKey]bool{}, done: make(chan struct{}, 1)} }
+func newFlight() *flight {
+	return &flight{keys: map[pairKey]bool{}, ended: map[pairKey]uint64{}, done: make(chan struct{}, 1)}
+}
 
 // start runs fn for k on its own goroutine.
 func (f *flight) start(k pairKey, fn func()) {
@@ -220,6 +230,8 @@ func (f *flight) start(k pairKey, fn func()) {
 func (f *flight) end(k pairKey) {
 	f.mu.Lock()
 	delete(f.keys, k)
+	f.seq++
+	f.ended[k] = f.seq
 	f.mu.Unlock()
 	select {
 	case f.done <- struct{}{}:
@@ -227,10 +239,21 @@ func (f *flight) end(k pairKey) {
 	}
 }
 
-func (f *flight) has(k pairKey) bool {
+// mark is the number of the last end, taken before reading the running
+// pairs: a pair that ended by then has its verdict stored (a verification
+// stores it before it ends), so the read sees it.
+func (f *flight) mark() uint64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.keys[k]
+	return f.seq
+}
+
+// busy reports whether k is in flight or ended after mark since; a pair that
+// ended before is free to start again (marked running anew: a recheck).
+func (f *flight) busy(k pairKey, since uint64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.keys[k] || f.ended[k] > since
 }
 
 func (f *flight) idle() bool {
@@ -256,6 +279,9 @@ func (p *Plugin) nextBatch(ctx context.Context, s store, skip func(pairKey) bool
 	keys, err := s.running(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if p.afterRunningRead != nil {
+		p.afterRunningRead()
 	}
 	if keys = slices.DeleteFunc(keys, skip); len(keys) == 0 {
 		return nil, nil
