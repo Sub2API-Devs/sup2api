@@ -372,6 +372,7 @@
 | `sticky` | `{enabled, default_ttl_seconds, keep_on_account_disabled}` | `true`、3600、`false` |
 | `gateway` | `{max_attempts, platform_call_timeout_ms, default_hook_timeout_ms}`；后来加的字段见 §78、§84.1、§88、§111（`max_request_body_mb`，默认 128） | 3、2000、300 |
 | `auto_disable` | `{enabled, status_codes, keywords}`（§42.2） | `true`、`"401"`、new-api 的 7 条关键词 |
+| `site` | `{name, logo?: {content_type, data, etag}}`：控制台显示的站点名称与 Logo（§171）；`data` 是图片的 base64，`etag` 是 sha256 十六进制的前 16 位 | `""`、无 Logo（控制台显示默认的 sub2api 与 "S" 图标） |
 
 上表只列最初的字段，后加的字段见各节。插件经 `HostService.GetSettings` 只读地读取的分组与完整字段见 §107.2。
 
@@ -7762,12 +7763,12 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 
 `settings.changed` 事件给需要可靠记录的插件：经 `app.events.v1` 订阅（授权 `events`，`subscribe` 列出它），至少一次投递、每个插件只由一个节点处理（§11.7），适合在变更后做一次性的工作（重算、通知）。它不能代替上面的通知去作废各节点的缓存。
 
-`account-stats`（控制台统计页的显示参数）保存时也广播 `config:changed` `{"key":"settings.account-stats"}`，但不在 106.2 里，不通知插件；`reconcile`（核心对账的内部参数）不广播。两者插件都用不上。
+`account-stats`（控制台统计页的显示参数）、`site`（站点名称与 Logo，§171）保存时也广播 `config:changed` `{"key":"settings.account-stats"}`、`{"key":"settings.site"}`，但不在 106.2 里，不通知插件；`reconcile`（核心对账的内部参数）不广播。两者插件都用不上。
 
 ### 107.4 没有开放的设置
 
 - 故障策略的规则（`failure_policy` 的 `rules`、`history`）：只由核心求值，规则格式也会调整；插件只拿开关（106.2）。
-- `reconcile`、`account-stats`：同上一节。
+- `reconcile`、`account-stats`、`site`：同上一节。
 - 不在 `settings` 表里的配置：更新源与签名公钥（§102）、市场源、插件自己的设置（插件经 `Configure` 收到）、配置文件与环境变量里的连接串和密钥。
 - 用户、分组、账号的数据：有各自的接口和授权（`users.read` 等）。
 
@@ -11608,3 +11609,51 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - 迁移 `0137_drop_request_precharges.sql` 先按原释放的语义退回剩下的预扣，再删表：对每一行（按用户、创建时间），若幂等键 `precharge_release:{request_id}` 的流水不存在，就给余额加上 `amount` 并写一条 `refund` 流水（`ref_type` `precharge`、`ref_id` 请求 id、`note` `release request precharge`），与 `releaseSQL` 写的一样；已经存在的只删行不再退。原释放会跳过“请求的使用记录还是 pending/failed”的预扣（旧核心在结算该行时一起释放），新核心结算不再释放任何东西，所以这类预扣也在这里退回，并把该使用记录的 `billing_detail.attempts` 清零，交给补记任务按 §63.7 补记（旧核心把临时故障也计次，这类行可能已经“用完次数”、`total_cost` 为 0 且不再被捞起）。迁移不写 `balance.changed` 事件，也不动 Valkey 的余额缓存：缓存最多 10 分钟内仍是退款前的余额（偏低，只会多拒、不会多放）。迁移可以重跑（表不在就什么都不做）。
 - 线上情况（组长只读核对，2026-12-17）：ec2pool 这张表为空；server 有 3 行（user 1，各 0.082，10-08 创建、10-09 过期、一直没有释放），迁移会给 user 1 退回共 0.246 并写 3 条退款流水。
 - **发布方式**：primary-first。0.3.16 及以前的核心只在补记任务里读这张表（`RetryPending` 开头的 `ReleaseExpiredPrecharges`），记账语句不碰它；表删掉后旧核心的补记任务每次都会报 `relation "request_precharges" does not exist` 并整轮不跑。primary-first 下迁移完成后不会再有旧核心运行，所以没有这个窗口；若改用 rolling，旧节点在被替换前不补记（新节点照常补记，不丢账）。0137 之后不能回退到 0.3.16 及以前的核心而不恢复备份（旧核心的补记会一直失败）。
+
+## 171. 站点配置：站点名称与 Logo（2026-12-18，讨论串 #84，用户决定：Logo 只支持上传图片，PNG/JPEG/WebP/GIF/ICO/SVG，最大 1 MB，版本号继续显示，有“恢复默认”；无迁移，可滚动；插件协议（4）、Host API（11）不变；不改 `internal/core`）
+
+管理员在“系统设置 → 站点配置”设置站点名称、上传 Logo；控制台的侧栏左上角、登录页、浏览器标签页标题和 favicon 显示它们，未配置时保持默认（名称 sub2api，渐变 “S” 图标，favicon `/favicon.svg`）。侧栏的版本号照旧显示。
+
+### 171.1 存储与多节点
+
+- `settings` 表 `key = 'site'` 一行（§8）：`{"name": "...", "logo": {"content_type": "image/png", "data": "<base64>", "etag": "<sha256 十六进制前 16 位>"}}`，`logo` 没有时省略。没有这一行等于默认值。
+- 模块 `internal/site`，只依赖 `core`、`store`、`httpapi`、`snapshot`、`audit`、`perm`，在 `internal/app` 组装（`buildSettlement` 里与环境变量一起构造，`registerRoutes` 挂路由）。
+- 读取（两个公开接口和 `GET /settings/site`）走 `snapshot.Value`（§167，新鲜期 1 分钟）。保存在一个事务里经 `store.UpdateSettingJSONTx` 锁行改写（名称与 Logo 互不覆盖），同一事务写审计；提交后本节点立即丢掉缓存，再广播 `config:changed` `{"key":"settings.site"}`，各节点收到后丢掉缓存，下一次读取重读数据库。PostgreSQL 是唯一依据；漏掉广播的节点最多晚 1 分钟。
+- 审计动作：`settings.site.update`（`detail` 为 `{name}`）、`settings.site.logo.update`（`{content_type, size, etag}`，不含图片）、`settings.site.logo.delete`；`target_type = settings`，`target_id = site`。不是插件可读的设置段（§107），不写 `settings.changed`。
+
+### 171.2 接口（`/api/v1` 下）
+
+| 接口 | 权限 | 说明 |
+|---|---|---|
+| `GET /site` | 公开（登录页、标签页标题、favicon 在登录前就要用） | `{"name": string, "logo_url": string \| null}`，带 `Cache-Control: no-store` |
+| `GET /site/logo` | 公开 | 图片本身，见 171.4；没有 Logo 时 404 `not_found` |
+| `GET /settings/site` | `settings:read` | 同 `GET /site` |
+| `PUT /settings/site` | `settings:manage` | JSON `{"name": string}`，回同一视图 |
+| `PUT /settings/site/logo` | `settings:manage` | `multipart/form-data`，文件字段 `file`，回同一视图 |
+| `DELETE /settings/site/logo` | `settings:manage` | 删除 Logo（恢复默认图标），回同一视图 |
+
+- `name`：保存的值，未配置为 `""`（控制台显示默认 sub2api）。`logo_url`：未配置为 `null`，否则为 `/api/v1/site/logo?v=<etag>`，图片变了 URL 就变。
+- 两个公开路由登记在 `internal/app/routecheck.go` 的 permissionless 列表（`httpapi.CheckRoutes` 启动自检）。站点配置是“系统设置”的一个页面，菜单仍是一个入口（§132），`menus.go` 不变。
+
+### 171.3 校验
+
+- **名称**：去掉首尾空白；最多 64 个字符（rune）；不得含控制字符（`unicode.IsControl`，含换行、制表符、`U+0085`）；`""`（或全是空白）表示恢复默认。缺少 `name` 字段、超长、含控制字符都回 400 `invalid_argument`，`details.fields` 的 `field` 是 `name`，`code` 是 `required` / `too_long` / `invalid`。
+- **大小**：文件最大 1 MB（1,048,576 字节）。控制台 API 没有全局请求体上限，这个路由自己用 `http.MaxBytesReader` 把请求体限在 1 MB + 64 KB（multipart 的边界与头）；请求体或文件超过都回 413 `payload_too_large`，信息写明上限。缺少 `file` 字段回 400（`field: file, code: required`）。
+- **类型只看内容**：不信客户端的 `Content-Type` 和文件名。先用 `http.DetectContentType`：`image/png`、`image/jpeg`、`image/webp`、`image/gif`、`image/x-icon`（`image/vnd.microsoft.icon` 归一为 `image/x-icon`）直接接受；否则内容（去掉 UTF-8 BOM 和前导空白）以 `<` 开头的按 SVG 检查，通过就是 `image/svg+xml`；其余回 400（`field: file, code: invalid`，信息写明原因）。保存与返回的 `Content-Type` 就是识别出的类型。
+- **SVG**（`site/svg.go`，只拒绝、不改写）：必须是格式正确的 XML（严格模式，未声明的实体也算错），只有一个根元素且是 `svg`。以下任何一项都拒绝：
+  - 元素 `script`、`foreignObject`、`iframe`、`embed`、`object`、`handler`、`listener`（不分大小写、不论命名空间），以及 XHTML 命名空间里的任何元素；
+  - `on` 开头的属性（事件处理）；
+  - 任何属性值去掉空白与控制字符后含 `javascript:`（实体编码后的也算，解析时已解码）；
+  - `href` / `xlink:href`（任何命名空间的 `href`）不以 `#` 或 `data:image/` 开头（外部引用）；`set` / `animate*` 的 `attributeName` 指向 `href`；
+  - `<style>` 内容或 `style` 属性里的 `@import`，或 `url()` 指向 `#` 和 `data:image/` 以外；
+  - `<?xml ...?>` 以外的处理指令（如 `xml-stylesheet`）；带内部子集或 `ENTITY` 的 DOCTYPE（只有公共标识的 DOCTYPE 可以）。
+
+### 171.4 显示安全
+
+- 控制台只用 `<img>` 和 `<link rel="icon">` 显示 Logo，浏览器在这两种场合不执行 SVG 里的脚本，也不加载外部资源。
+- `GET /site/logo` 另外带 `X-Content-Type-Options: nosniff` 和 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`：有人直接打开图片地址，SVG 也被当成沙箱里的文档，不能运行脚本、不能取别的资源。
+- 缓存：回应带 `ETag: "<etag>"`，请求的 `If-None-Match` 匹配（弱比较或 `*`）回 304。查询参数 `v` 等于当前 etag 时 `Cache-Control: public, max-age=31536000, immutable`；不带 `v` 或 `v` 是旧值时回当前图片、`Cache-Control: no-cache`，旧 URL 不会把新图片永久缓存成旧版本。
+
+### 171.5 实现与测试
+
+`internal/site`：`site.go`（设置行、缓存、路由、名称、保存）、`logo.go`（上传、类型识别、图片接口）、`svg.go`（SVG 检查）。测试 `validate_test.go`（名称各情形、各图片类型的识别、SVG 的合法与各类拒绝用例、ETag 匹配）、`site_test.go`（数据库测试，`testutil.DB`：默认值、权限（未登录可读 `/site`、不能写，`settings:read` 只读）、保存名称与审计行、上传 PNG 与 SVG 及各响应头、304、旧 `v`、删除后 404、超过 1 MB 与请求体超限 413、两个节点共用数据库与内存总线时保存后缓存立即失效、别的 key 不失效、`settings.site` 失效）。
