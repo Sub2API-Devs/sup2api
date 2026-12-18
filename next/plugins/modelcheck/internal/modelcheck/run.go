@@ -64,12 +64,14 @@ const batchKey = "batch"
 // continues in a new run (ContinueAfter) with the pairs left running.
 //
 // Each round's first sends go at once and take at most probeTimeoutMax;
-// re-sends end within the retry budget (verifier.DefaultRetry, as long as
-// one probe), which the first round's sends already use up when they take
-// that long: a verification takes at most rounds × probeTimeoutMax, plus a
-// minute for the waits and the analysis and probeStoreMargin to store it.
+// its re-sends, the waits between them included, start and end within the
+// round's own retry budget (verifier.DefaultRetry.Budget), which begins
+// when the first sends ended: a round takes at most probeTimeoutMax +
+// Budget, a verification rounds times that, plus a minute for the analysis
+// and probeStoreMargin to store it.
 func runWindow(rounds int) time.Duration {
-	return time.Duration(verifier.ClampRounds(rounds))*probeTimeoutMax + time.Minute + probeStoreMargin
+	perRound := probeTimeoutMax + verifier.DefaultRetry.Budget
+	return time.Duration(verifier.ClampRounds(rounds))*perRound + time.Minute + probeStoreMargin
 }
 
 // enqueue marks the pairs running and queues the JobManual run that
@@ -450,15 +452,16 @@ func (p *Plugin) verify(ctx context.Context, cfg rules.Config, mt rules.ModelTar
 
 const (
 	// probeTimeoutMax is how long one probe may take at most (the user's
-	// 10 minutes; the core allows 15).
-	probeTimeoutMax = 10 * time.Minute
+	// 3 minutes; the core allows 15). An answer that would not stop is cut
+	// there and re-sent within its round's retry budget.
+	probeTimeoutMax = 3 * time.Minute
 	// probeStoreMargin is the time a probe leaves before the run's
 	// deadline, to store the verdict.
 	probeStoreMargin = 30 * time.Second
 )
 
 // probeTimeout is the time limit of a probe sent with ctx at now:
-// probeTimeoutMax, no more than a re-send's share of the retry budget
+// probeTimeoutMax, no more than what is left of a re-send's round budget
 // (verifier.ProbeLimit) and no later than probeStoreMargin before the run's
 // deadline.
 func probeTimeout(ctx context.Context, now time.Time) time.Duration {

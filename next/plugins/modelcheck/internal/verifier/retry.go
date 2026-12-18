@@ -83,7 +83,7 @@ func (systemClock) Sleep(ctx context.Context, d time.Duration) error {
 // SystemClock is the real clock.
 var SystemClock Clock = systemClock{}
 
-// Retry bounds the re-sends of the challenges of one verification.
+// Retry bounds the re-sends of the challenges of one round.
 type Retry struct {
 	// Attempts is how many times one challenge is sent at most, the first
 	// send included.
@@ -95,26 +95,30 @@ type Retry struct {
 	// Jitter scales every wait by a random factor in [1-Jitter, 1+Jitter],
 	// so that the accounts of a batch do not retry in step.
 	Jitter float64
-	// Budget is how long after the verification began a re-send may still
-	// start; later the verification goes on with the answers it has.
+	// Budget is how long after a round's first sends ended a re-send of
+	// that round may still start; later the round goes on with the answers
+	// it has. Every round has a budget of its own (Start), so a round that
+	// spent its budget does not stop the re-sends of the rounds after it.
 	Budget time.Duration
 }
 
 // DefaultRetry: a challenge is sent up to 3 times, the re-sends after about
 // 2 s and 5 s. A probe waits for the complete answer, up to the plugin's
-// 10-minute limit, and a re-send is bounded by what is left of the budget.
-// The budget is as long as one probe: a challenge that failed fast (busy,
-// cut, too few numbers) is still sent again, one that took the whole limit
-// is not, so re-sends never stretch a verification past one probe's time
-// per round (the batch run's window, runWindow, counts on that).
-var DefaultRetry = Retry{Attempts: 3, Base: 2 * time.Second, Factor: 2.5, Jitter: 0.2, Budget: 10 * time.Minute}
+// 3-minute limit, and a re-send is bounded by what is left of its round's
+// budget. The budget of 4 minutes is one probe's limit plus a minute: after
+// the backoff, one re-send that takes the whole limit (an answer that would
+// not stop) still fits, and so do the quick re-sends of the round's other
+// challenges (busy, cut, too few numbers), while a round never takes more
+// than probeTimeoutMax + Budget (the batch run's window, runWindow, counts
+// on that).
+var DefaultRetry = Retry{Attempts: 3, Base: 2 * time.Second, Factor: 2.5, Jitter: 0.2, Budget: 4 * time.Minute}
 
-// Start begins the retry budget of one verification.
+// Start begins the retry budget of one round, when its first sends ended.
 func (r Retry) Start(clock Clock) *Retrier {
 	return &Retrier{Retry: r, clock: clock, deadline: clock.Now().Add(r.Budget)}
 }
 
-// Retrier spaces the re-sends of one verification (Retry.Start).
+// Retrier spaces the re-sends of one round (Retry.Start).
 type Retrier struct {
 	Retry
 	clock    Clock
