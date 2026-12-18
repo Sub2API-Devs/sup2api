@@ -26,6 +26,9 @@ var permissionlessRoutes = func() map[string]httpapi.Access {
 	// in; the gateway verifies each one and the core checks it against
 	// its order.
 	add(httpapi.AccessPublic, "GET /payment/notify/:gateway", "POST /payment/notify/:gateway")
+	// The site name and logo (CONTRACTS §171): the sign-in page, the tab
+	// title and the favicon show them before anyone signs in.
+	add(httpapi.AccessPublic, "GET /site", "GET /site/logo")
 	// Who the caller is and what they may see, each under the caller's own
 	// limits (the handler narrows); step-up verification of the caller
 	// (CONTRACTS §80.2).

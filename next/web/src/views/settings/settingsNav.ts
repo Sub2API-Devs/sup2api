@@ -80,6 +80,10 @@ const LAYOUT: Group[] = [
       page('plugin-egress', 'settings:read', 'pluginEgress.title', 'globe'),
       ownPage('/settings/market', 'plugin:market:read', 'market.settings.title', 'market')
     ]
+  },
+  {
+    key: 'site',
+    pages: [page('site', 'settings:read', 'settings.tabs.site', 'image')]
   }
 ]
 

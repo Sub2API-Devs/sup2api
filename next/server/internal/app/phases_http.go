@@ -32,6 +32,7 @@ func (b *boot) registerRoutes(r *httpapi.Router) {
 	b.grp.RegisterRoutes(r)
 	b.seg.RegisterRoutes(r)
 	b.env.RegisterRoutes(r)
+	b.site.RegisterRoutes(r)
 	b.ntf.RegisterRoutes(r)
 	b.keys.RegisterRoutes(r)
 	b.prx.RegisterRoutes(r)
