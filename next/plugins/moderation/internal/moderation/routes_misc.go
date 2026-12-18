@@ -25,8 +25,8 @@ const JobCleanup = "cleanup"
 
 // backfillLegacy fills result and retention of the 0.1 records (result
 // ”); the same statement as migrations/0003_flows_watchlist.sql.
-func backfillLegacy(db *gorm.DB) error {
-	return db.Model(&model.Event{}).Where("result = ''").Updates(map[string]any{
+func backfillLegacy(ctx context.Context, db *gorm.DB) error {
+	return db.WithContext(ctx).Model(&model.Event{}).Where("result = ''").Updates(map[string]any{
 		"result": gorm.Expr(`CASE WHEN verdict = 'block' AND action = 'deny' THEN 'block' WHEN verdict IN ('block', 'flag') THEN 'hit'
 			WHEN verdict = 'error' THEN 'error' ELSE 'pass' END`),
 		"timing":         gorm.Expr("CASE WHEN mode = 'enforce' THEN 'pre' ELSE 'post' END"),
@@ -236,7 +236,7 @@ func testBinding(match flowMatch) *Binding {
 		flowID = match.flow.ID
 	}
 	return &Binding{Kind: bindingKind(match.group, match.account), GroupID: match.group, AccountID: match.account, FlowID: flowID,
-		Mode: match.mode, SimMode: match.simMode, SampleRate: match.sampleRate, EffectiveFlowID: flowID}
+		Mode: match.mode, SampleRate: match.sampleRate, EffectiveFlowID: flowID}
 }
 
 // testResult runs m and reports the trace and the summed cost.
@@ -290,7 +290,9 @@ func sumCost(total, c *CallCost) *CallCost {
 // ---------------------------------------------------------------- jobs
 
 // RunJob implements pluginsdk.JobRunner. cleanup deletes records past their
-// retention (purgeRetention) and expired watch entries.
+// retention (purgeRetention) and expired watch entries. Every step and every
+// loop of it stops when ctx ends (the job's time limit). The tables of the
+// similarity block removed in 0.16.1 are not touched.
 func (p *Plugin) RunJob(ctx context.Context, in *pluginv1.RunJobRequest) (*pluginv1.RunJobResponse, error) {
 	switch in.GetJobId() {
 	case JobCleanup:
@@ -306,7 +308,7 @@ func (p *Plugin) RunJob(ctx context.Context, in *pluginv1.RunJobRequest) (*plugi
 	now := p.now().UTC()
 	// Rows 0.1 nodes wrote during a rolling upgrade get their result and
 	// retention like the migration gave the older ones.
-	if err := backfillLegacy(db); err != nil {
+	if err := backfillLegacy(ctx, db); err != nil {
 		return nil, status.Errorf(codes.Internal, "cleanup backfill: %v", err)
 	}
 	// The expiries come first: they are small; the purge may take long and gets what is left of the job
@@ -318,13 +320,9 @@ func (p *Plugin) RunJob(ctx context.Context, in *pluginv1.RunJobRequest) (*plugi
 	if watch > 0 {
 		p.watchChanged(ctx)
 	}
-	// The similarity block: expired and deleted entries go, the stop set is
-	// built again from the passed records of the last days.
-	stops, err := p.simCleanup(ctx, db, now)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "cleanup similarity index: %v", err)
+	if err := ctx.Err(); err != nil {
+		return nil, status.Errorf(codes.DeadlineExceeded, "cleanup stopped: %v", err)
 	}
-	p.simChanged(ctx)
 	pctx, cancel := purgeBudget(ctx)
 	defer cancel()
 	events, err := p.purgeRetention(pctx, db, now)
@@ -337,7 +335,7 @@ func (p *Plugin) RunJob(ctx context.Context, in *pluginv1.RunJobRequest) (*plugi
 	case err != nil:
 		return nil, status.Errorf(codes.Internal, "cleanup: %v", err)
 	}
-	return &pluginv1.RunJobResponse{Message: fmt.Sprintf("deleted %d events and %d expired watch entries, %d stop shingles%s", events, watch, stops, partial)}, nil
+	return &pluginv1.RunJobResponse{Message: fmt.Sprintf("deleted %d events and %d expired watch entries%s", events, watch, partial)}, nil
 }
 
 // purgeReserve is the job time kept back from the retention purge.
@@ -429,7 +427,10 @@ func deleteBatches(ctx context.Context, db *gorm.DB, m any, rows *gorm.DB) (int6
 	batch := rows.Limit(purgeBatch)
 	var total int64
 	for {
-		res := db.Where("ctid = ANY(ARRAY(?))", batch).Delete(m)
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		res := db.WithContext(ctx).Where("ctid = ANY(ARRAY(?))", batch).Delete(m)
 		if res.Error != nil {
 			return total, res.Error
 		}
@@ -458,7 +459,10 @@ func (p *Plugin) expireWatch(ctx context.Context, now time.Time) (int, error) {
 	}
 	n := 0
 	for _, uid := range users {
-		err := db.Transaction(func(tx *gorm.DB) error {
+		if err := ctx.Err(); err != nil {
+			return n, err
+		}
+		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			if err := lockUser(tx, uid); err != nil {
 				return err
 			}

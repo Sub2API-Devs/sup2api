@@ -35,6 +35,7 @@ type managedCore struct {
 	cancel         context.CancelFunc
 	validate       func(context.Context, runtimecontract.Admission) error
 	check          func(context.Context) (string, error)
+	grants         grantsCache // the grants check read last, by authorization revision
 	active         func() int64
 	failure        string
 	schemaContract string

@@ -71,6 +71,10 @@ const (
 	// NotificationKindConverterUnhealthy: a plugin's converter keeps
 	// failing.
 	NotificationKindConverterUnhealthy = "converter_unhealthy"
+	// NotificationKindBillingGaveUp: the billing of a usage row failed for
+	// its own sake as often as allowed and is left to an administrator
+	// (CONTRACTS §63.7, POST /usage/:id/rebill).
+	NotificationKindBillingGaveUp = "billing_gave_up"
 )
 
 // NotifyResult is the queued notification, or the earlier one a duplicate

@@ -20,8 +20,8 @@ import (
 // x/sys has the types and most constants but no wrappers for the three
 // system calls, so they are called directly.
 
-// Rights of include/uapi/linux/landlock.h that x/sys v0.48 does not define
-// (values checked against the header, TestLandlockConstantsMatchUAPI).
+// Rights of include/uapi/linux/landlock.h that x/sys v0.48 did not define
+// (values checked against the header and x/sys, TestLandlockConstantsMatchUAPI).
 const (
 	llFSResolveUnix     = 1 << 16 // LANDLOCK_ACCESS_FS_RESOLVE_UNIX, ABI 9
 	llNetBindUDP        = 1 << 2  // LANDLOCK_ACCESS_NET_BIND_UDP, ABI 10
@@ -48,6 +48,15 @@ var landlockABIRights = []struct {
 	{abi: 10, net: llNetBindUDP | llNetConnectSendUDP},
 }
 
+// landlockRulesetAttrSize is how much of unix.LandlockRulesetAttr
+// landlock_create_ruleset is given: handled_access_fs, handled_access_net and
+// scoped, 24 bytes -- the size this package always passed. x/sys v0.50 added
+// the quiet_* fields after scoped (48 bytes in all); they are never set here,
+// and passing only the prefix keeps the system call byte for byte what it was.
+// (The kernel would accept the whole struct too: since 5.13
+// copy_struct_from_user takes a larger struct whose extra bytes are zero.)
+const landlockRulesetAttrSize = unsafe.Offsetof(unix.LandlockRulesetAttr{}.Quiet_access_fs)
+
 // landlockHandled is the ruleset for a kernel of Landlock ABI abi. Network
 // rights are handled only with strict network: they are a second layer
 // below seccomp, and a plugin started without strict network may dial.
@@ -57,12 +66,12 @@ func landlockHandled(abi int, strictNetwork bool) unix.LandlockRulesetAttr {
 		if r.abi > abi {
 			break
 		}
-		attr.Access_fs |= r.fs
-		attr.Access_net |= r.net
+		attr.Handled_access_fs |= r.fs
+		attr.Handled_access_net |= r.net
 		attr.Scoped |= r.scoped
 	}
 	if !strictNetwork {
-		attr.Access_net = 0
+		attr.Handled_access_net = 0
 	}
 	return attr
 }
@@ -131,7 +140,7 @@ func applyLandlock(o *execOptions) error {
 		return nil // no Landlock: the core logged what is missing at startup (LogStatus)
 	}
 	attr := landlockHandled(abi, o.StrictNetwork)
-	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)
+	fd, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), landlockRulesetAttrSize, 0)
 	if errno != 0 {
 		return fmt.Errorf("landlock_create_ruleset: %w", errno)
 	}
@@ -139,7 +148,7 @@ func applyLandlock(o *execOptions) error {
 	defer unix.Close(ruleset)
 
 	for _, r := range landlockRules(o, os.Getenv) {
-		if err := landlockAllowPath(ruleset, r.path, r.access&attr.Access_fs); err != nil {
+		if err := landlockAllowPath(ruleset, r.path, r.access&attr.Handled_access_fs); err != nil {
 			return err
 		}
 	}

@@ -35,6 +35,10 @@ type Service struct {
 	platforms func(ctx context.Context, groupIDs []int64) (map[int64][]string, error)
 	// ratesChanged is Deps.RatesChanged.
 	ratesChanged func(ctx context.Context)
+	// Keys drops the cached authentication of the API keys once a write
+	// commits (optional; set after New, apikey being built later): it
+	// reads the owner's segment and the segment's terms in the key's group.
+	Keys core.APIKeyInvalidator
 }
 
 // New builds the segment service.
@@ -125,11 +129,15 @@ func UserNotFound(ctx context.Context) error {
 
 // tx runs fn in a transaction. Losing to a concurrent write (a row the
 // writes refer to deleted meanwhile, a deadlock should the lock order leave
-// one possible) is a conflict, not a failure.
+// one possible) is a conflict, not a failure. Every segment write runs here:
+// a committed one drops the cached authentication of every API key.
 func (s *Service) tx(ctx context.Context, fn func(tx *gorm.DB) error) error {
 	err := s.db.Tx(ctx, fn)
-	if store.IsWriteRace(err) {
+	switch {
+	case store.IsWriteRace(err):
 		return core.ChangedMeanwhile(ctx, err)
+	case err == nil:
+		core.InvalidateAPIKeys(ctx, s.Keys, core.APIKeyChange{})
 	}
 	return err
 }

@@ -11,8 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
-
-	"github.com/Sub2API-Devs/sup2api/next/plugins/moderation/internal/moderation/sim"
 )
 
 // Legacy modes: the retired settings key mode (up to 0.15.x the master
@@ -31,13 +29,6 @@ const (
 const (
 	BindingPost = "post" // in the background; the request is sent at once
 	BindingPre  = "pre"  // first; a hit refuses the request
-)
-
-// Similarity block modes of a binding (sim_mode, simblock.go).
-const (
-	SimOff     = "off"
-	SimShadow  = "shadow"
-	SimEnforce = "enforce"
 )
 
 // Verdicts and actions of the 0.1 columns events.verdict / events.action, and
@@ -114,14 +105,6 @@ type Settings struct {
 	NotifyWebhookURL      string `json:"notify_webhook_url"`
 	NotifyWebhookSecret   string `json:"notify_webhook_secret"`
 
-	// The similarity block (CONTRACTS §72.19, simblock.go).
-	SimEnabled            bool    `json:"sim_enabled"`
-	SimBlockThreshold     float64 `json:"sim_block_threshold"`
-	SimReviewThreshold    float64 `json:"sim_review_threshold"`
-	SimContainment        float64 `json:"sim_containment"`
-	SimConfirmedThreshold float64 `json:"sim_confirmed_threshold"`
-	SimMinShingles        int     `json:"sim_min_shingles"`
-
 	// legacyMode and legacyJevSet are the retired keys mode and
 	// jev_default_set as stored ("" and nil: absent), for the one-time
 	// conversions of upgrade.go; legacyJevSet is also the default question
@@ -166,7 +149,6 @@ func DefaultSettings() Settings {
 		HitRetentionDays: 180, OtherRetentionDays: 30,
 		AutoWatch: true, WatchDays: 30,
 		ErrorRateAlertPercent: 5, StatsRetentionDays: 90,
-		SimBlockThreshold: 0.85, SimReviewThreshold: 0.5, SimContainment: 0.9, SimConfirmedThreshold: 0.8, SimMinShingles: 30,
 	}
 }
 
@@ -192,7 +174,6 @@ func DecodeSettings(raw []byte) (Settings, error) {
 	d.storage(&s)
 	d.watch(&s)
 	d.notify(&s)
-	d.sim(&s)
 	d.retired(&s)
 	return s, nil
 }
@@ -359,23 +340,6 @@ func (d decoder) watch(s *Settings) {
 	d.integer("watch_days", &s.WatchDays, 1, 365)
 }
 
-func (d decoder) sim(s *Settings) {
-	d.boolean("sim_enabled", &s.SimEnabled)
-	d.fraction("sim_block_threshold", &s.SimBlockThreshold)
-	d.fraction("sim_review_threshold", &s.SimReviewThreshold)
-	d.fraction("sim_containment", &s.SimContainment)
-	d.fraction("sim_confirmed_threshold", &s.SimConfirmedThreshold)
-	d.integer("sim_min_shingles", &s.SimMinShingles, 1, 1000)
-}
-
-// fraction reads a number between 0 and 1 (clamped).
-func (d decoder) fraction(k string, dst *float64) {
-	var f float64
-	if d.num(k, &f) {
-		*dst = math.Max(0, math.Min(f, 1))
-	}
-}
-
 func (d decoder) notify(s *Settings) {
 	d.integer("error_rate_alert_percent", &s.ErrorRateAlertPercent, 0, 100)
 	d.integer("stats_retention_days", &s.StatsRetentionDays, 7, 3650)
@@ -410,7 +374,6 @@ type config struct {
 	jevDefault   JevQuestions
 	limits       planLimits // chunking of the moderated content
 	maxInflight  int64      // bytes of hook requests in progress (max_inflight_mb)
-	simCfg       sim.Config // the similarity block's thresholds (simConfig)
 }
 
 // compile derives the runtime config from settings.
@@ -418,7 +381,6 @@ func compile(s Settings) *config {
 	c := &config{Settings: s}
 	c.limits = planLimits{maxChars: s.InputMaxChars, maxChunks: s.InputMaxChunks, maxImages: s.InputMaxImages}
 	c.maxInflight = int64(s.MaxInflightMB) << 20
-	c.simCfg = simConfig(s)
 	c.cacheTTL = time.Duration(s.VerdictCacheDays) * 24 * time.Hour
 	c.ttft = time.Duration(s.TTFTTimeoutMs) * time.Millisecond
 	c.watchFor = time.Duration(s.WatchDays) * 24 * time.Hour

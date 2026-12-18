@@ -18,6 +18,8 @@ type pending struct {
 	RequestID string
 	UserID    int64
 	APIKeyID  int64
+	// KeyCapped is UsageRecord.KeyCapped (unknown to a retry).
+	KeyCapped bool `json:"-"`
 	GroupID   int64
 	AccountID *int64
 	PluginKey string
@@ -42,11 +44,15 @@ type pending struct {
 	Expression string
 	Inputs     pendingInputs
 	Attempts   int
+	// UsageID is the row's id and Reserve its reconcile entry, as a retry
+	// read them (pendingDetail).
+	UsageID int64
+	Reserve *core.ReservationEntry
 }
 
 func fromRecord(rec *core.UsageRecord) *pending {
 	p := &pending{
-		RequestID: trunc(rec.RequestID, 64), UserID: rec.UserID, APIKeyID: rec.APIKeyID, GroupID: rec.GroupID,
+		RequestID: trunc(rec.RequestID, 64), UserID: rec.UserID, APIKeyID: rec.APIKeyID, KeyCapped: rec.KeyCapped, GroupID: rec.GroupID,
 		AccountID: rec.AccountID, PluginKey: rec.PluginKey, Platform: rec.Platform, Protocol: rec.Protocol,
 		AccountType: trunc(rec.AccountType, 50), UpstreamProtocol: trunc(rec.UpstreamProtocol, 100),
 		Model: rec.Model, Success: rec.Success, StatusCode: rec.StatusCode, ErrorType: rec.ErrorType,
@@ -125,9 +131,17 @@ type BillingDetail struct {
 	PrimaryCost      *decimal.Decimal `json:"primary_cost,omitempty"`
 	PrimaryListCost  *decimal.Decimal `json:"primary_list_cost,omitempty"`
 	PrimaryTotalCost *decimal.Decimal `json:"primary_total_cost,omitempty"`
-	LedgerID         *int64           `json:"ledger_id,omitempty"`
-	Inputs           pendingInputs    `json:"inputs"`
-	Attempts         int              `json:"attempts"`
+	// LedgerID is the ledger row of a reconcile's correction; a row's own
+	// charge is the ledger row "usage:{request_id}".
+	LedgerID *int64        `json:"ledger_id,omitempty"`
+	Inputs   pendingInputs `json:"inputs"`
+	Attempts int           `json:"attempts"`
+	// Reserve is pendingDetail's, kept when the row is billed.
+	Reserve *core.ReservationEntry `json:"reserve,omitempty"`
+	// ReferenceCost is what the price would charge a free row that carries
+	// one (an account probe's, CONTRACTS §163), TotalCost then 0: shown,
+	// never charged or counted.
+	ReferenceCost *decimal.Decimal `json:"reference_cost,omitempty"`
 }
 
 // amounts are the three figures of priced usage (CONTRACTS §97): base is its

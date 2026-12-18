@@ -2,7 +2,6 @@ package apikey
 
 import (
 	"context"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -14,9 +13,11 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
-// cached holds one authoritative database read. Authentication and scheduling
-// facts are deliberately not cached: a concurrent revoke must not be undone
-// by a reader refilling a Redis entry after invalidation.
+// cached holds one database read of a key (lookupQuery), kept in the
+// node's authentication cache (cache.go): what is checked of it (usable)
+// is checked again on every request (expiry, client IP), the gateway:use
+// permission is asked of authz every time. A cached row is shared by the
+// requests that read it: nothing may change it.
 type cached struct {
 	Found           bool
 	KeyID           int64
@@ -42,6 +43,8 @@ type cached struct {
 	// group (nil = none).
 	SegmentID    int64
 	RateOverride *decimal.Decimal
+	// OverdraftLimit is the owner's users.overdraft_limit (nil = default).
+	OverdraftLimit *decimal.Decimal
 }
 
 // Authenticate resolves a raw client key into a principal.
@@ -50,7 +53,7 @@ func (s *Service) Authenticate(ctx context.Context, rawKey string) (*core.APIKey
 	if len(rawKey) != keyLen || !strings.HasPrefix(rawKey, KeyPrefix) {
 		return nil, core.ErrUnauthenticated.WithMessage("invalid api key")
 	}
-	e, err := s.lookup(ctx, HashKey(rawKey))
+	e, err := s.find(ctx, HashKey(rawKey))
 	if err != nil {
 		return nil, err
 	}
@@ -91,12 +94,13 @@ func (e *cached) principal() *core.APIKeyPrincipal {
 		allow = []string{}
 	}
 	return &core.APIKeyPrincipal{
-		KeyID:        e.KeyID,
-		UserID:       e.UserID,
-		SegmentID:    e.SegmentID,
-		RateOverride: e.RateOverride,
-		KeyLimits:    e.KeyLimits,
-		KeyQuota:     e.KeyQuota,
+		KeyID:          e.KeyID,
+		UserID:         e.UserID,
+		SegmentID:      e.SegmentID,
+		RateOverride:   e.RateOverride,
+		OverdraftLimit: e.OverdraftLimit,
+		KeyLimits:      e.KeyLimits,
+		KeyQuota:       e.KeyQuota,
 		Group: core.GroupInfo{
 			ID:                   e.GroupID,
 			Name:                 e.GroupName,
@@ -120,7 +124,7 @@ const lookupColumns = `k.id, k.user_id, k.status, k.expires_at,
 		COALESCE(g.model_allowlist, '[]'), COALESCE(g.model_filter_mode, 'blacklist'), COALESCE(g.environment, '{}'),
 		COALESCE(` + segment.OpenToKeyOwner + `, false), k.allowed_ips,
 		k.rpm_limit, k.tpm_limit, k.max_concurrency, k.quota_limit, k.quota_used, COALESCE(g.conversion_loss_policy, ''),
-		u.segment_id, sg.rate_override`
+		u.segment_id, sg.rate_override, u.overdraft_limit`
 
 // lookupFrom is lookupQuery's FROM: the joins as one text, which renders
 // as Joins would and allocates less on this path.
@@ -146,7 +150,7 @@ func (s *Service) lookup(ctx context.Context, hash string) (*cached, error) {
 		&e.KeyID, &e.UserID, &e.KeyStatus, &e.ExpiresAt, &e.UserActive,
 		&e.GroupID, &e.GroupName, &e.GroupStatus, &e.RateMultiplier, &allow, &e.ModelFilterMode, &env, &e.GroupAvailable, (*store.Strings)(&e.AllowedIPs),
 		&e.KeyLimits.RPM, &e.KeyLimits.TPM, &e.KeyLimits.Concurrency, &e.KeyQuota.Limit, &e.KeyQuota.Used, &e.GroupLossPolicy,
-		&e.SegmentID, &e.RateOverride)
+		&e.SegmentID, &e.RateOverride, &e.OverdraftLimit)
 	e.ModelAllowlist, e.GroupEnvironment = allow.V, env.V
 	switch {
 	case store.IsNoRows(err):
@@ -185,13 +189,4 @@ func groupError(ctx context.Context, e *cached) error {
 			"API Key 所属分组已不再对当前用户开放"))
 	}
 	return nil
-}
-
-func (s *Service) dropCache(ctx context.Context, hash string) {
-	if s.rdb == nil || hash == "" {
-		return
-	}
-	if err := s.rdb.Del(ctx, cacheKey(hash)).Err(); err != nil {
-		slog.WarnContext(ctx, "apikey: cache drop", "err", err)
-	}
 }

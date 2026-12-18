@@ -26,7 +26,7 @@ var coreProvidedEnv = []string{
 // without a shell, disguise their platform).
 var coreIgnoredEnv = []string{"SUB2API_DATABASE_URL", "SUB2API_REDIS_URL", "SUB2API_TEST_NODE_PLATFORM"}
 
-var envRead = regexp.MustCompile(`(?:Getenv|LookupEnv|boolEnv|durationEnv|int64Env|intEnv|\benv)\("([A-Z][A-Z0-9_]*)"`)
+var envRead = regexp.MustCompile(`(?:Getenv|LookupEnv|boolEnv|durationEnv|int64Env|intEnv|countEnv|\benv)\("([A-Z][A-Z0-9_]*)"`)
 
 // The allowlist follows the core: every variable the core's production code
 // reads is either inherited or provided by the shell. A new core setting

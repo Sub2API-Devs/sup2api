@@ -98,35 +98,56 @@ func (s *Service) runAnswerTest(ctx context.Context, bt core.AccountTypeBinding,
 	in := &pluginv1.ExecuteRequest{Account: acct, Body: body, Meta: &pluginv1.RequestMeta{
 		RequestId: "test-" + uuid.NewString(), Protocol: t.protocol, ClientProtocol: t.protocol, Model: model,
 		Endpoint: t.target.Endpoint.Path, UpstreamEndpoint: t.target.Endpoint.ID, AccountId: acct.GetId()}}
-	sctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	x := &answerTestRun{s: s, bt: bt, eg: eg, res: &res, cancel: cancel}
-	ran := false
-	err = t.plugin.ExecuteStream(sctx, in, core.ExecutionClient{Check: x.check, Fetch: x.fetch}, func(stream core.AnswerStream) {
-		ran = true
-		x.run(sctx, pluginanswer.New(sctx, cancel, stream, 0))
-	})
-	if !ran {
-		x.pluginFailed(err)
-	}
+	x := &answerTestRun{s: s, bt: bt, eg: eg, res: &res, limit: maxTestBody}
+	x.serve(ctx, t.plugin, in)
 	if res.OK {
 		res.Usage = testUsage(t.target, x.answer)
 	}
 	return res
 }
 
-// answerTestRun is one test through ExecuteStream.
+// answerTestRun is one exchange of a test or a probe (probe.go) through
+// the plugin: ExecuteStream (serve), or the relay and fetches of Execute.
 type answerTestRun struct {
 	s   *Service
 	bt  core.AccountTypeBinding
 	eg  core.Egress
 	res *TestResult
+	// limit bounds the prefix of the answer read into answer; 0 reads
+	// the whole answer (a probe).
+	limit int64
+	// headers are the operator's decisions on the headers of the plugin's
+	// upstream request, between its default and authoritative ones (a
+	// probe's account overrides); none for a test.
+	headers core.HeaderOverride
+	// guard checks the target of the plugin's upstream request; nil checks
+	// it as a test's (guardUpstream).
+	guard func(ctx context.Context, req *pluginv1.UpstreamRequest, u *url.URL) error
 	// cancel ends the plugin's call.
 	cancel context.CancelCauseFunc
 	// refused is why the plugin's upstream request was refused.
 	refused error
-	// answer is the prefix of the plugin's answer the usage is read from.
-	answer []byte
+	// answer is the prefix of the plugin's answer the usage is read from,
+	// contentType the answer's.
+	answer      []byte
+	contentType string
+}
+
+// serve serves in through plugin's ExecuteStream: the plugin's upstream
+// request goes out through x.eg, x.res says what the plugin answered and
+// x.answer holds the answer (at most x.limit bytes when limit is set).
+func (x *answerTestRun) serve(ctx context.Context, plugin core.AnswerPlugin, in *pluginv1.ExecuteRequest) {
+	sctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	x.cancel = cancel
+	ran := false
+	err := plugin.ExecuteStream(sctx, in, core.ExecutionClient{Check: x.check, Fetch: x.fetch}, func(stream core.AnswerStream) {
+		ran = true
+		x.run(sctx, pluginanswer.New(sctx, cancel, stream, 0))
+	})
+	if !ran {
+		x.pluginFailed(err)
+	}
 }
 
 // check is ExecutionClient.Check: the target of the plugin's upstream
@@ -138,7 +159,12 @@ func (x *answerTestRun) check(ctx context.Context, req *pluginv1.UpstreamRequest
 		return x.refused
 	}
 	x.res.Upstream = upstreamAddr(u)
-	if x.refused = x.s.guardUpstream(ctx, x.bt.Plugin.Key, u, x.eg.Proxied); x.refused != nil {
+	if x.guard != nil {
+		x.refused = x.guard(ctx, req, u)
+	} else {
+		x.refused = x.s.guardUpstream(ctx, x.bt.Plugin.Key, u, x.eg.Proxied)
+	}
+	if x.refused != nil {
 		x.res.ErrorCode = "upstream_validation_failed"
 	}
 	return x.refused
@@ -209,8 +235,14 @@ func (x *answerTestRun) run(ctx context.Context, sess *pluginanswer.Session) {
 		x.verdict(f, resp, transportErr)
 		return
 	}
-	// The plugin's answer, in the declared protocol. A test reads a prefix.
-	x.answer, err = io.ReadAll(io.LimitReader(sess, maxTestBody))
+	// The plugin's answer, in the declared protocol. A test reads a
+	// prefix, a probe the whole answer.
+	x.contentType, res.Status = head.GetContentType(), int(head.GetStatus())
+	var answer io.Reader = sess
+	if x.limit > 0 {
+		answer = io.LimitReader(sess, x.limit)
+	}
+	x.answer, err = io.ReadAll(answer)
 	if err != nil {
 		x.pluginFailed(err)
 		return
@@ -231,15 +263,9 @@ func (x *answerTestRun) send(ctx context.Context, req *pluginv1.UpstreamRequest)
 	if err != nil {
 		return nil, transportError(x.res.Upstream, err)
 	}
-	for _, headers := range []map[string]string{req.GetDefaultHeaders(), req.GetHeaders()} {
-		for k, v := range headers {
-			if v == "" {
-				hreq.Header.Del(k)
-				continue
-			}
-			hreq.Header.Set(k, v)
-		}
-	}
+	setHeaders(hreq.Header, req.GetDefaultHeaders())
+	x.headers.Apply(hreq.Header)
+	setHeaders(hreq.Header, req.GetHeaders())
 	if body != nil && hreq.Header.Get("Content-Type") == "" {
 		hreq.Header.Set("Content-Type", "application/json")
 	}
@@ -248,6 +274,17 @@ func (x *answerTestRun) send(ctx context.Context, req *pluginv1.UpstreamRequest)
 		return nil, transportError(x.res.Upstream, err)
 	}
 	return resp, ""
+}
+
+// setHeaders sets headers on h; an empty value removes the header.
+func setHeaders(h http.Header, headers map[string]string) {
+	for k, v := range headers {
+		if v == "" {
+			h.Del(k)
+			continue
+		}
+		h.Set(k, v)
+	}
 }
 
 // verdict reports a test that ended before the plugin committed an answer:
