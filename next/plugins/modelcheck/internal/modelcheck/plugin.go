@@ -45,8 +45,11 @@ type Plugin struct {
 	log       *slog.Logger
 	now       func() time.Time
 	pollEvery time.Duration
-	verifiers *verifier.Registry
-	tasksOf   func(pluginsdk.Host) pluginsdk.Tasks
+	// afterRunningRead runs in nextBatch between reading the running pairs
+	// and skipping those in flight (tests: order a race; nil otherwise).
+	afterRunningRead func()
+	verifiers        *verifier.Registry
+	tasksOf          func(pluginsdk.Host) pluginsdk.Tasks
 }
 
 // Option tunes New.

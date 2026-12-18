@@ -300,3 +300,87 @@ func TestCutVerificationContinues(t *testing.T) {
 		t.Fatalf("history %+v %v", runs, err)
 	}
 }
+
+// TestNoDoubleStart: a pair that ends after a poll read it as running (its
+// verdict stored meanwhile) is not started again from that stale read; the
+// poll after it sees the verdict. Marked running again after it ended (a
+// recheck), the same run picks it up once more.
+func TestNoDoubleStart(t *testing.T) {
+	e := newEnv(t)
+	newLoad(e, 1)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	probes := 0
+	probe := e.fh.ProbeAccountModelFunc
+	e.fh.ProbeAccountModelFunc = func(ctx context.Context, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error) {
+		mu.Lock()
+		probes++
+		mu.Unlock()
+		<-release
+		return probe(ctx, in)
+	}
+	e.p.pollEvery = 20 * time.Millisecond
+	e.putConfig(func(c *rules.Config) {
+		c.Groups = []rules.GroupRule{{GroupID: 9, Scope: rules.ScopeAll, Models: []string{"gpt-5"}}}
+	})
+	e.markRunning(101, "gpt-5")
+	reads := 0
+	e.p.afterRunningRead = func() {
+		// The second read happens right after the pair started, while its
+		// probe blocks: it reads the pair running. Let the pair end before
+		// the read's keys are checked against the pairs in flight.
+		if reads++; reads != 2 {
+			return
+		}
+		close(release)
+		for deadline := time.Now().Add(5 * time.Second); e.running() != "" && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond) // past the pair's broadcast and the end of its goroutine
+	}
+	if resp := <-e.runJob(context.Background()); resp.GetCount() != 1 {
+		t.Fatalf("run = %+v", resp)
+	}
+	mu.Lock()
+	n := probes
+	mu.Unlock()
+	if n != 1 { // the stub verifier sends one probe per verification
+		t.Fatalf("%d probes, want 1 (the pair started twice)", n)
+	}
+
+	// A recheck marked while the run goes on is picked up again.
+	e.p.afterRunningRead = nil
+	blocked := make(chan struct{})
+	e.fh.ProbeAccountModelFunc = func(ctx context.Context, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error) {
+		mu.Lock()
+		probes++
+		mu.Unlock()
+		if in.GetAccountId() == 101 && in.GetModel() == "o3" {
+			<-blocked
+		}
+		return probe(ctx, in)
+	}
+	waitRunning := func(want string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); e.running() != want; {
+			if time.Now().After(deadline) {
+				t.Fatalf("running %q, want %q", e.running(), want)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	e.putConfig(func(c *rules.Config) {
+		c.Groups = []rules.GroupRule{{GroupID: 9, Scope: rules.ScopeAll, Models: []string{"gpt-5", "o3"}}}
+	})
+	e.markRunning(101, "o3")
+	e.markRunning(101, "gpt-5")
+	done := e.runJob(context.Background())
+	waitRunning("101:o3") // gpt-5 done in this run, o3 blocked
+	time.Sleep(50 * time.Millisecond)
+	e.markRunning(101, "gpt-5") // rechecked in the same run
+	waitRunning("101:o3")
+	close(blocked)
+	if resp := <-done; resp.GetCount() != 3 || e.running() != "" {
+		t.Fatalf("second run = %+v, running %q", resp, e.running())
+	}
+}
