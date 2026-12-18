@@ -818,7 +818,7 @@
 
 | 键 | 内容 | TTL | 写法 |
 | --- | --- | --- | --- |
-| `pool:<sha(scope)>:t2` | 槽位表：会话池与轮次池的全部槽位（会话槽 `i` id、`b` 所属会话、`d` 空闲到期、`h` 硬到期、`u` 最近使用；轮次槽另有 `o` 所属会话、`e` 固定窗口到期、`k` 准入的根回合、`g` 逻辑根回合）和两池的签发时间下限 `l`。默认 4 + 5 个槽约 1.5 KiB，最大 64 + 64 个槽约 21 KiB | max(12 小时, 槽的硬到期上限 3 × `session_ttl_minutes`)（0.7.11 起；此前固定 12 小时） | 只在槽位变化时 CAS：新会话占槽或借槽、新根回合准入或借槽、槽过期、命中时“最近使用”或空闲到期落后超过 `min(TTL/16, 60 秒)` |
+| `pool:<sha(scope)>:t2` | 槽位表：会话池与轮次池的全部槽位（会话槽 `i` id、`b` 所属会话、`d` 空闲到期、`h` 硬到期、`u` 最近使用；轮次槽另有 `o` 所属会话、`e` 固定窗口到期、`k` 准入的根回合、`g` 逻辑根回合）和两池的签发时间下限 `l`。默认 4 + 5 个槽约 1.5 KiB，最大 64 + 64 个槽约 21 KiB | max(12 小时, 3 × 会话 TTL（槽的硬到期上限）, 轮次 TTL)，每次写入重设（0.7.11 起；此前固定 12 小时） | 只在槽位变化时 CAS：新会话占槽或借槽、新根回合准入或借槽、槽过期、命中时“最近使用”或空闲到期落后超过 `min(TTL/16, 60 秒)` |
 | `pool:<sha(scope)>:r2:s:<sha(会话 id)>` | 会话路由 `{x 槽号, i 槽 id}`（thread-id、session-id、parent、prompt_cache_key 的逻辑值各一条） | 到所指槽的硬到期 | 新建或改指向时，和本请求的其他路由一起一次 `set_many`，在槽位表写成之后 |
 | `pool:<sha(scope)>:r2:r:<sha(回合键)>` | 回合路由 `{x, r root_turn_id, t turn_id, e}`（根回合键或 `sub:<根>:<回合>`） | `e`（2 × 轮次 TTL） | 同上 |
 | `pool:<sha(scope)>:r2:g:<sha(逻辑根回合)>` | 根回合归属 `{x, r, e}` | `e` | 同上 |
@@ -960,7 +960,7 @@
 - 原来辅助进程的每次状态调用（`RemoteBackend::call`）、每次读→改→写（`state_backend::update`，CAS 冲突的重试也算在内）、请求开头的预取（`Prefetched::load`）和会话池的一次更新（`update_pools`）各有写死的 3 秒（`STATE_DEADLINE`），到时就以 `local state: ` 拒绝、换号。这违反“请求路径上只有管理员配置的界限”（CONTRACTS §112.16），而且没登记；存储一慢，codex 的请求就全部本机失败。
 - 现在这些都去掉了，状态读写跟随发起它的请求：核心放弃请求（客户端断开、管理员配置的上游超时到了）就关掉到传输桥的连接，hyper 丢掉这个请求的 future，进行中的状态调用和 CAS 重试一起停下；`RemoteBackend::call` 每次调用的 unix 连接随之关闭（连接任务在调用结束或被丢掉时 abort），插件 `statesvc.go` 的处理函数本来就用 `r.Context()`，随之取消。插件不向辅助进程传状态时限，Go 侧不用改。
 - CAS 冲突说明别的写入者已经成功，所以重试在赢家的值上重算，不设次数上限，间隔是带抖动的指数退避（最多约 128 毫秒）；存储报错（含状态服务不可达、核心 KV 出错）时立刻失败，仍是 `local state: `、换号不冷却（CONTRACTS §157.9）。
-- 事实上的上界是核心的 Redis 客户端（讨论串 #83 S3）：go-redis 默认读写超时 5 秒，超时和断连时重发同一条命令，最多重试 3 次，Redis 一直卡着时一次调用约 20 秒后报错、换号。WebSocket 连接内的状态调用、后台写和租约释放的上界都是它；插件状态服务在辅助进程断开后也要等当前那条 Redis 命令结束。可用 Redis URL 的 `read_timeout`、`write_timeout`、`max_retries` 调整；不要打开 `ContextTimeoutEnabled`（命令中途取消时 Redis 端照样执行，会让“CAS 已生效、辅助进程以为没写成”更常见，见第 49 节）。管理员配置的响应头超时不要短于“Redis 超时 × 重试次数”（默认约 20 秒），否则存储慢会被当成上游超时、冷却账号。登记在 CONTRACTS §112.16、§157.9。
+- 事实上的上界是核心的 Redis 客户端（讨论串 #83 S3）：go-redis 默认读写超时 5 秒，超时和断连时重发同一条命令，最多重试 3 次，Redis 一直卡着时一次调用约 20 秒后报错、换号。后台写和租约释放的上界都是它（WebSocket 连接内的状态调用 0.7.11 起另外跟随核心连接，见 49.2）；插件状态服务在辅助进程断开后也要等当前那条 Redis 命令结束。可用 Redis URL 的 `read_timeout`、`write_timeout`、`max_retries` 调整；不要打开 `ContextTimeoutEnabled`（命令中途取消时 Redis 端照样执行，会让“CAS 已生效、辅助进程以为没写成”更常见，见第 49 节）。管理员配置的响应头超时不要短于“Redis 超时 × 重试次数”（默认约 20 秒），否则存储慢会被当成上游超时、冷却账号。登记在 CONTRACTS §112.16、§157.9。
 - 响应之后的后台写（Cookie、`turn_state`、WebSocket 租约释放，`spawn_background`）不属于任何请求，靠存储自己出错结束。accounts/check 最多等 5 秒（CONTRACTS §157.10）是对齐官方 `exec_bootstrap_get` 的指纹行为，不变。
 
 ### 48.2 删除懒迁移
@@ -980,21 +980,36 @@
 
 ### 49.1 CAS 结果不确定时认出自己的写入（S1）
 
-- 一次 CAS 可能已经在 Redis 生效、辅助进程却以为没写成：核心的 go-redis 在超时或断连时会重发同一条 `EVALSHA`（48.1），第二次执行看到的现值就是自己刚写的，回答“冲突”；请求被取消时，核心侧的命令照样执行完，辅助进程却已经丢掉了这次调用。0.7.10 及以前，WebSocket 租约会因此留下一条既不续期也不释放的孤儿租约（上限设成 1–2 的账号全集群 90 秒内拒绝新连接），accounts/check 会以为别的节点抢到而整个周期不发。
-- 现在：`state_backend::update` 把“冲突、但现值正是自己要写的值”当作写成功（删除时现值不存在同理）；WebSocket 租约的 CAS 发出前先登记一个“未确认租约”，调用被丢掉或报错时在后台把它释放掉；accounts/check 抢到期后如果没有走完（请求被取消），把到期时间放回现在并结束，下一个请求照常发。其余 CAS 闭包都按“冲突值可能是自己的重放”写成幂等。
+- 一次 CAS 可能已经在 Redis 生效、辅助进程却以为没写成：核心的 go-redis 在读超时或 EOF 时会重发同一条 `EVALSHA`（48.1），第二次执行看到的现值就是自己刚写的，回答“冲突”；请求被取消后，核心侧的脚本也可能照样执行完。0.7.10 及以前，WebSocket 租约会因此留下一条既不续期也不释放的孤儿租约（上限设成 1–2 的账号全集群 90 秒内拒绝新连接），accounts/check 会以为别的节点抢到而 30–60 分钟不发。
+- 三层修复，各自独立起作用：
+  1. **通用识别**（`state_backend::update_from`）：CAS 返回没换成、但现值正好等于这次要写的值（删除时现值不存在）就算写成功，不再在它上面重跑闭包。
+  2. **WebSocket 租约**（`ws_upstream::AccountConns::acquire_via`）：闭包先查自己的 id 是否已在表里，在就算抢到（`renew_loop` 原本就这样）。租约 id 在发 CAS **之前**就登记成“未确认租约”（drop guard `Lease`）：CAS 报错或握手 future 被丢掉时在后台释放（一次 CAS，表里没有就只读不写），不再等 90 秒 TTL；CAS 明确没抢到时不再多读一次。
+  3. **accounts/check**（`accounts_check`）：`claim_shared_via` 读到的到期时间等于自己算的 `next_due` 就算自己抢到；`Claim::Send` 分支用 guard（`SendTurn`），不管怎样结束都调用 `done` 并放行等待者，共享到期时间确定之前就结束（出错或被取消）时把本节点这个账号设回到期（`set_due(now)`），下一个请求再抢，不会跳过一个周期（#83 B4）。
+- **所有读→改→写闭包都必须幂等**：冲突时看到的现值可能是自己的重放，闭包要能在它上面重跑而结果不变（`state_backend::update` 的文档、`cookies::modify`、`session_pool::update_pools` 的注释写明了这一点）。以后新增的 CAS 闭包同样遵守。
 
-### 49.2 WebSocket 连接内的状态调用不再让中继停摆（S2）
+### 49.2 WebSocket 连接内的状态调用跟随核心连接（S2）
 
-- 连接建立后，每个 `response.create` 帧都要读共享状态（可能还有 CAS）。原来这些调用在中继任务里直接等待，期间不回上游的 Ping、不读核心一侧，Redis 慢时一轮最多卡二十多秒，上游可能因为没回 Ping 断开。现在帧的准备（`prepare_outbound`）和上游、核心两侧放在同一个 `select!` 里：等待期间照常回 Ping，核心一侧关闭或出错时丢掉这次状态调用、结束中继。
+- 连接建立后，每个 `response.create` 帧都要读共享状态（会话池，可能还有 CAS）。原来这些调用在中继任务里直接等待，期间不回上游的 Ping、不读核心一侧，Redis 慢时一轮最多卡二十多秒（go-redis 的上界），上游可能因为没回 Ping 断开。
+- 现在 `UpstreamPump::prepare` 把帧的准备（`prepare_outbound`）、核心一侧和上游一侧放在同一个轮询里（相当于 `select!`）：
+  - 上游 Ping 照常回 Pong，上游事件照常转给核心；等待期间读到的上游事件在帧准备好之后才交给连接状态观察（`observe_upstream`），语义与原来一致，不会提前改变连接状态；
+  - 核心一侧 Close、出错或 EOF 时立即结束中继，丢掉这次状态调用；
+  - 核心在这期间发来的数据消息先暂存，处理完当前帧再处理（核心的 Ping/Pong 照旧忽略）。
+- 所以连接内的状态调用也跟随核心连接，不只受 go-redis 超时约束。
 
 ### 49.3 正常退出时归还 WebSocket 租约（S4）
 
-- 升级、重载、滚动发布时辅助进程正常退出，原来只中止任务，本节点占着的 WebSocket 租约要等 90 秒 TTL 过期，接近上限的账号在这期间重连会被 `local capacity` 拒绝。现在辅助进程记下本节点的活动租约，accept 循环退出后按账号各做一次 CAS 删掉自己的 id，总共最多等约 2 秒（关停路径，不在请求路径上）；别的节点的租约不动。插件 `Shutdown` 先关辅助进程、再关状态服务的顺序不变。
+- 升级、重载、滚动发布时辅助进程正常退出（SIGTERM、SIGINT、stdin 关闭），原来只中止任务，本节点占着的 WebSocket 租约要等 90 秒 TTL 过期，接近上限的账号在这期间重连会被 `local capacity` 拒绝。
+- 现在 `AccountConns` 记下本节点持有的租约；`run_accept_loop` 在 `abort_all` 之后调用 `return_all(2 秒)`：一次取空记录，每个账号一次 CAS 删掉本节点的全部 id（别的节点的租约不动），所有账号并发，总时限 2 秒（`SHUTDOWN_LEASE_RETURN`，关停路径，不在请求路径上）。超时打 `sub2api-codex-cli: warning: websocket leases not returned within 2s; they expire on their own`，没归还的靠 90 秒 TTL 过期；崩溃或节点宕机仍只靠 TTL。续期循环不会把已归还的租约续回去，之后中继结束也不再重复释放。
+- 插件 `Shutdown` 必须保持先关辅助进程、再关状态服务 `codex-state.sock` 的顺序：归还租约要经状态服务写 KV。
 
 ### 49.4 槽位表 TTL 与可观测性（S11、S7）
 
-- 槽位表 `pool:<sha>:t2` 的 TTL 由固定 12 小时改为 max(12 小时, 槽的硬到期上限 = 3 × `session_ttl_minutes`)：会话 TTL 配得较长（最多 1440 分钟，硬到期 72 小时）的账号空闲超过 12 小时后，槽位表不再先于路由键过期，不必重新签发会话 id、冷一次提示缓存。默认配置（240 分钟）不受影响。
-- 辅助进程给 CAS 冲突次数和状态调用耗时计数，周期性写成 stderr 告警行；辅助进程所有告警行的格式都是 `sub2api-codex-cli: warning: ...`。核心 `sdk/pluginsdk/clibridge` 转发辅助进程 stderr 时，去掉可选的 `<二进制名>: ` 前缀后以 `warning:` 开头的行按 Warn 级别记录（线上默认 INFO 级别能看到），其余行仍是 Debug。这一条改的是 SDK，grok_build 的辅助进程也一样适用。
+- 槽位表 `pool:<sha>:t2` 的 TTL 由固定 12 小时改为 **max(12 小时, 3 × 会话 TTL（即槽的硬到期上限）, 轮次 TTL)**，每次写入时重设（`session_pool::pool_table_ttl`，槽的硬到期与它共用倍数常量 `SLOT_HARD_CAP_TTLS = 3`）。默认 240 分钟仍是 12 小时；会话 TTL 最大 1440 分钟时为 72 小时。路由 `:r2:s` 的 TTL 仍等于所指槽的硬到期，所以不再出现“路由还在、表已过期”而重新签发会话 id、冷一次提示缓存。
+- 共享状态计数（新模块 `state_stats`）：状态调用次数、失败数、总耗时与最大耗时、≥1 秒的慢调用数；读→改→写的 CAS 次数、冲突次数、认作自己写入的重放次数。被请求丢掉的调用也计时，但不算失败。辅助进程（serve）每 5 分钟取值并清零，这段时间有调用才往 stderr 打一行：
+  - 正常：`sub2api-codex-cli: shared state stats: period_s=300 calls=… failed=… avg_ms=… max_ms=… slow=… swaps=… conflicts=… replays=…`
+  - 有慢调用（单次 ≥ 1 秒）或争用（冲突 ≥ 20 且 ≥ CAS 总数的 1/4）时：`sub2api-codex-cli: warning: shared state slow or contended: <同样的字段>`
+  - 字段：`calls`/`failed` 状态服务调用数和失败数；`avg_ms`/`max_ms` 耗时；`slow` ≥ 1 秒的调用数；`swaps` CAS 次数；`conflicts` 被别的写入者抢先的次数；`replays` 认作自己写入的重放应答数。
+- 辅助进程所有告警行的格式都是 `sub2api-codex-cli: warning: ...`（与原有的 `warn_limited`、TLS 告警一致）。核心 `sdk/pluginsdk/clibridge` 转发辅助进程 stderr 时，去掉可选的 `<二进制名>: ` 前缀后以 `warning:` 开头的行按 Warn 级别记录（线上默认 INFO 级别能看到），其余行仍是 Debug：所以正常的计数行只在 Debug 级别可见，慢或争用时的告警行和租约归还超时在线上能看到。这一条改的是 SDK，grok_build 的辅助进程也一样适用。
 
 ### 49.5 插件（Go）
 
@@ -1006,6 +1021,7 @@
 
 ### 49.6 测试
 
-- 辅助进程（`cargo test --locked`）：`state_backend::tests::update_takes_a_replayed_answer_as_its_own_write`、`ws_upstream::tests::a_replayed_swap_takes_the_lease_it_wrote`、`ws_upstream::tests::an_unconfirmed_lease_is_released`、`accounts_check::tests::a_replayed_claim_is_still_ours`、`accounts_check::tests::a_claim_dropped_midway_leaves_the_check_due`、`ws_relay::tests::a_frame_waiting_on_the_store_still_serves_both_sides`、`ws_upstream::tests::shutdown_returns_this_nodes_leases`、`session_pool::tests::the_slot_table_outlives_its_longest_slot`，修复前都失败。
+- 辅助进程（`cargo test --locked`，140 个通过）：`state_backend::tests::update_takes_a_replayed_answer_as_its_own_write`、`ws_upstream::tests::a_replayed_swap_takes_the_lease_it_wrote`（#83 B3 幽灵租约的反向断言）、`ws_upstream::tests::an_unconfirmed_lease_is_released`（报错与挂住两种）、`accounts_check::tests::a_replayed_claim_is_still_ours`、`accounts_check::tests::a_claim_dropped_midway_leaves_the_check_due`（B4）、`ws_relay::tests::a_frame_waiting_on_the_store_still_serves_both_sides`（会话池卡住时上游 Ping 得到 Pong、上游事件到达核心、核心关闭后 2 秒内结束）、`ws_upstream::tests::shutdown_returns_this_nodes_leases`（只删本节点、跨账号、存储挂住时也在时限内返回）、`session_pool::tests::the_slot_table_outlives_its_longest_slot`（默认 12 小时，会话 TTL 20 小时时 60 小时），这 8 个修复前都失败。另有补覆盖的 `session_pool::tests::a_failed_route_write_after_the_table_swap_finds_the_slot_again`（表 CAS 成功、路由 `set_many` 失败：请求报错，下一次拿回同一个槽，修复前后都通过）和新功能的 `state_stats::tests::a_period_reports_its_counts_and_warns_when_slow_or_contended`、`state_backend::tests::swaps_count_conflicts_and_replays`。测试替身 `ReplayBackend`（重发、执行后报错、执行后挂住、不执行挂住）与 `StalledBackend` 模拟 go-redis 重发和存储卡住。
+- 指纹：按 `fpcapture` 黄金样本 `codex-0.178.0/codex-tui` 回放 11 个场景，与 develop 的辅助进程比对输出逐字节相同，指纹不变。
 - 插件：`TestFreezeAgentReplacesAFormerDefault`、`TestProbeStateCAS`（缺 `kv` 授权）、`TestClassifyError`（传输错误里的本机拒绝按普通传输错误分类）、`TestOfficialVersionEverywhere`、`TestLegacyPresetVersionsExcludeOfficial`。核心 SDK：`clibridge` 的 `TestStderrWarningsAtWarn`（两种告警格式按 Warn，其余按 Debug）。
 - `TestCodexCrossNodeSharedState` 在 #83 审查时冷跑失败过一次（2.85 秒，输出没有留下）：本次清掉测试缓存后连跑 5 次、`-race` 3 次都通过，next CI 历史里失败过的运行也没有它；能在几秒内失败的路径是找不到辅助进程二进制且 PATH 里没有 cargo（`build sub2api-codex-cli: exec: "cargo": executable file not found`，本地复现 0.69 秒失败），属环境问题，测试代码不改。
