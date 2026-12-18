@@ -240,6 +240,11 @@ func TestDeviceStartErrors(t *testing.T) {
 	if r := h.Do("POST", "/auth/device/start", nil, startBody); r.GetStatus() != 502 {
 		t.Fatalf("incomplete = %d %s", r.GetStatus(), r.GetBody())
 	}
+	// A user_code with a control character is rejected (codex-rs 0.177.3).
+	iss.on(pathUserCode, reply(200, `{"device_auth_id":"d","user_code":"AB\u001b[2JCD","interval":"5"}`))
+	if r := h.Do("POST", "/auth/device/start", nil, startBody); r.GetStatus() != 502 || decodeError(t, r).Error.Code != "upstream_error" {
+		t.Fatalf("control char user_code = %d %s", r.GetStatus(), r.GetBody())
+	}
 	// A numeric interval and user_code are read too, and clamped.
 	iss.on(pathUserCode, reply(200, `{"device_auth_id":"d","user_code":"WXYZ","interval":600}`))
 	r = h.Do("POST", "/auth/device/start", nil, startBody)

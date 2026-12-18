@@ -15,8 +15,17 @@ import (
 
 func loadFailurePolicy(ctx context.Context, q *gorm.DB) (*FailurePolicy, error) {
 	raw, err := settingValue(ctx, q, failurePolicyKey)
-	if err != nil || raw == nil {
+	if err != nil {
 		return nil, err
+	}
+	return decodeFailurePolicy(ctx, raw)
+}
+
+// decodeFailurePolicy decodes and checks the published policy raw; nil for
+// no row.
+func decodeFailurePolicy(ctx context.Context, raw []byte) (*FailurePolicy, error) {
+	if raw == nil {
+		return nil, nil
 	}
 	var p FailurePolicy
 	if err := json.Unmarshal(raw, &p); err != nil {

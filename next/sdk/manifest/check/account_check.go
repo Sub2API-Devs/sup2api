@@ -14,6 +14,11 @@ import (
 // on the accounts of its own account types (ARCHITECTURE 6.6).
 var scopeOwn = map[string]any{"types": "own"}
 
+// unscopedHostPermissions take no scope: net.direct, and accounts.probe,
+// whose reach (every account, its native protocols only) is the core's
+// (CONTRACTS §163).
+var unscopedHostPermissions = map[string]bool{"net.direct": true, "accounts.probe": true}
+
 // accountExtensions validates accountTypes[].extensionsSchema: a bounded,
 // closed object schema whose properties do not shadow core, credential or
 // settings fields.

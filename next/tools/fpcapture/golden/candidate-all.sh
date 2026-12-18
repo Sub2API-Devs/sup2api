@@ -9,7 +9,8 @@
 # (TestDumpFingerprintCandidate), candidate.sh, then
 # fpcapture compare -only /backend-api/codex/responses and
 # -only /backend-api/wham/accounts/check, into OUT_DIR/compare.txt.
-# Environment: HELPER_BIN, FPCAPTURE_BIN, MOCK_BIN, DRIVER_BIN (candidate.sh).
+# Environment: HELPER_BIN, FPCAPTURE_BIN, MOCK_BIN, DRIVER_BIN, STATE_BIN
+# (candidate.sh; STATE_BIN is built from the plugin here when unset).
 set -eu
 golden=$(cd "${1:?usage: candidate-all.sh GOLDEN_DIR OUT_DIR [SCENARIO...]}" && pwd)
 mkdir -p "${2:?}"
@@ -18,6 +19,10 @@ shift 2
 [ $# -gt 0 ] || set -- ws-direct ws-connect ws-socks5 ws-large ws-tool ws-ping ws-limit http-direct http-connect http-socks5 http-large
 here=$(cd "$(dirname "$0")" && pwd)
 plugin=$(cd "$here/../../../plugins/codex" && pwd)
+if [ -z "${STATE_BIN:-}" ]; then
+	(cd "$plugin" && go test -c -o "$out/codex-plugin.test" ./internal/codex)
+	export STATE_BIN="$out/codex-plugin.test"
+fi
 export RELAY_DIR="$out/relays"
 mkdir -p "$RELAY_DIR"
 : >"$out/compare.txt"

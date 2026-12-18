@@ -33,11 +33,17 @@ import (
 
 const a6Expr = `(len <= 200000 ? tier("standard", p*3 + c*15 + cr*0.3 + cc*3.75 + cc1h*6) : tier("long_context", p*6 + c*22.5 + cr*0.6 + cc*7.5 + cc1h*12)) * (has(header("anthropic-beta"), "fast-mode") ? 2 : 1)`
 
-// flakyLedger fails the first n ApplyTx calls.
+// flakyLedger fails the first n ApplyTx and BillUsage calls.
 type flakyLedger struct {
 	*billing.Service
 	fail atomic.Int32
+	// transient makes the failures the database's (a deadline), which
+	// count no attempt.
+	transient atomic.Bool
 }
+
+// errDatabaseDown is flakyLedger's transient failure.
+var errDatabaseDown = fmt.Errorf("bill usage: %w", context.DeadlineExceeded)
 
 func (f *flakyLedger) ApplyTx(ctx context.Context, tx *gorm.DB, ch core.LedgerChange) (*core.LedgerResult, error) {
 	if f.fail.Add(-1) >= 0 {
@@ -46,12 +52,19 @@ func (f *flakyLedger) ApplyTx(ctx context.Context, tx *gorm.DB, ch core.LedgerCh
 	return f.Service.ApplyTx(ctx, tx, ch)
 }
 
-func (f *flakyLedger) SettleTx(ctx context.Context, tx *gorm.DB, userID int64, requestID string, charge *core.LedgerChange) (*core.LedgerResult, error) {
-	if charge != nil && f.fail.Add(-1) >= 0 {
-		return nil, errors.New("ledger unavailable")
+func (f *flakyLedger) BillUsage(ctx context.Context, in core.BillInput) (core.BillResult, error) {
+	if f.fail.Add(-1) >= 0 {
+		if f.transient.Load() {
+			return core.BillResult{}, errDatabaseDown
+		}
+		return core.BillResult{}, errors.New("ledger unavailable")
 	}
-	return f.Service.SettleTx(ctx, tx, userID, requestID, charge)
+	return f.Service.BillUsage(ctx, in)
 }
+
+// holdBilling keeps inserted rows pending: the billing pool queues them and
+// no worker bills them (RetryPending still does).
+func (f *fixture) holdBilling() { f.svc.billing.running.Store(true) }
 
 type fixture struct {
 	t      *testing.T
@@ -286,7 +299,9 @@ func TestSettleFlow(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &detail); err != nil {
 		t.Fatal(err)
 	}
-	if detail.LedgerID == nil || detail.Tier != "standard" || len(detail.Rules) != 1 || !detail.Rules[0].Matched ||
+	// The row's charge is the ledger row usage:{request_id}, not in the detail.
+	if detail.LedgerID != nil || f.scalar(`SELECT count(*) FROM balance_ledger WHERE idempotency_key = 'usage:req-1'`) != "1" ||
+		detail.Tier != "standard" || len(detail.Rules) != 1 || !detail.Rules[0].Matched ||
 		detail.Breakdown.Vars.Len != 180000 || detail.Inputs.Headers["anthropic-beta"] != "fast-mode" {
 		t.Fatalf("detail: %s", raw)
 	}
@@ -296,14 +311,15 @@ func TestRetryPending(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries) // the pool's every try
 	rec := f.record("req-r", true)
 	f.svc.process(ctx, []*core.UsageRecord{rec})
 	if s := f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') FROM usage_logs WHERE request_id = 'req-r'`); s != "failed 1" {
 		t.Fatalf("after failure: %s", s)
 	}
 
-	// A crash between insert and settlement leaves a pending row.
+	// A crash between insert and billing leaves a pending row.
+	f.holdBilling()
 	crash := f.record("req-crash", true)
 	if _, err := f.svc.insert(ctx, []*core.UsageRecord{crash}); err != nil {
 		t.Fatal(err)
@@ -332,7 +348,7 @@ func TestRetryPending(t *testing.T) {
 		t.Fatalf("balance = %s", b)
 	}
 	// Retrying again does not double charge, and exhausted rows are skipped.
-	f.svc.opts.MaxAttempts = 2
+	f.svc.opts.MaxAttempts = 3 // req-lost: its insert, then one retry
 	n, _ = f.svc.RetryPending(ctx)
 	if n != 1 {
 		t.Fatalf("second retry examined %d", n)
@@ -344,8 +360,9 @@ func TestRetryPending(t *testing.T) {
 	if b := f.balance(); !b.Equal(decimal.RequireFromString("8.584")) {
 		t.Fatalf("balance after retries = %s", b)
 	}
-	// Settling an already billed row is a no-op.
-	if err := f.svc.settle(ctx, fromRecord(rec), false); err != nil {
+	// Billing an already billed row is a no-op.
+	id, _ := strconv.ParseInt(f.scalar(`SELECT id FROM usage_logs WHERE request_id = 'req-r'`), 10, 64)
+	if err := f.svc.bill(ctx, billInput(id, fromRecord(rec), dec("0.708"), nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if n := f.scalar(`SELECT count(*) FROM balance_ledger WHERE kind = 'usage'`); n != "2" {
@@ -367,7 +384,8 @@ func TestSubmitOverflow(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if s := f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'q-2'`); s != "pending" {
+	// Not started, the billing pool bills on the caller's goroutine too.
+	if s := f.scalar(`SELECT billing_status FROM usage_logs WHERE request_id = 'q-2'`); s != "billed" {
 		t.Fatalf("overflow status %s", s)
 	}
 }
@@ -527,7 +545,9 @@ func TestResponseMismatchInAnomalies(t *testing.T) {
 		t.Fatalf("marker still in billing_detail: %s", raw)
 	}
 	// Everything settlement writes is still there.
-	if detail.LedgerID == nil || detail.Tier != "standard" || len(detail.Rules) != 1 || !detail.Rules[0].Matched ||
+	// The row's charge is the ledger row usage:{request_id}, not in the detail.
+	if detail.LedgerID != nil || f.scalar(`SELECT count(*) FROM balance_ledger WHERE idempotency_key = 'usage:req-mismatch'`) != "1" ||
+		detail.Tier != "standard" || len(detail.Rules) != 1 || !detail.Rules[0].Matched ||
 		detail.Breakdown.Vars.Len != 180000 || detail.Inputs.Headers["anthropic-beta"] != "fast-mode" ||
 		detail.Inputs.Semantics != "exclusive" || detail.Attempts != 1 || !detail.TotalCost.Equal(detail.Cost) {
 		t.Fatalf("billing detail lost content: %s", raw)
@@ -554,7 +574,7 @@ func TestResponseMismatchSurvivesFailedSettlement(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	rec := f.record("req-mismatch-retry", true)
 	rec.ResponseMismatch = core.ResponseMismatchSSENotDeclared
 	f.svc.process(ctx, []*core.UsageRecord{rec})
@@ -619,7 +639,7 @@ func TestUsageExtractFallbackMarker(t *testing.T) {
 
 	free := f.record("req-fb-free", false)
 	free.UsageExtract = core.UsageExtractFallback
-	f.ledger.fail.Store(1)
+	f.ledger.fail.Store(billTries)
 	billed := f.record("req-fb", true)
 	billed.UsageExtract = core.UsageExtractFallback
 	f.svc.process(ctx, []*core.UsageRecord{free, billed})

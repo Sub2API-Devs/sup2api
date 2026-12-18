@@ -12,8 +12,7 @@ import type { SectionKey } from './nav'
 // Schemes (审核方案, 0.16.0): the former flows, bindings and execution
 // policy pages in one. A scheme is a binding: scope (default / group /
 // account) → flow → how it moderates (post: in the background, pre: first,
-// a hit refused) → the similarity block (off / shadow / enforce), with the
-// sample rate of post. The master switch is at the top; the flows the
+// a hit refused), with the sample rate of post. The master switch is at the top; the flows the
 // schemes use are listed below the schemes and edited full width
 // (?flow=<id> or ?flow=new), saved = in effect.
 const emit = defineEmits<{ (e: 'go-tab', tab: SectionKey): void; (e: 'test-flow', id: number): void }>()

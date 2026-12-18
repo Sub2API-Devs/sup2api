@@ -7,12 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
@@ -310,7 +310,7 @@ func TestCheckProtocols(t *testing.T) {
 	saved := func(protocols []string, rules []core.ModelProtocolRule, extra ...string) *row {
 		return &row{Protocols: protocols, ExtraProtocols: extra, ModelProtocols: []byte(modelProtocolsJSON(rules))}
 	}
-	closed := nullable[[]string]{Set: true, Valid: true, V: []string{}}
+	closed := httpapi.Nullable[[]string]{Set: true, Valid: true, V: []string{}}
 	chat, none, stale := &[]string{"openai.chat"}, &[]string{}, &[]string{"gemini.generate", "openai.chat"}
 	for _, tc := range []struct {
 		name string
@@ -322,14 +322,14 @@ func TestCheckProtocols(t *testing.T) {
 		{name: "create, every own protocol closed", in: input{Protocols: closed}, want: []string{"protocols:no_protocol"}},
 		{name: "create, closed with a conversion", in: input{Protocols: closed, ModelProtocols: &conversion}},
 		{name: "create, closed with own rules only", in: input{Protocols: closed, ModelProtocols: &ownOnly}, want: []string{"protocols:no_protocol"}},
-		{name: "create, all protocols", in: input{Protocols: nullable[[]string]{Set: true}}},
+		{name: "create, all protocols", in: input{Protocols: httpapi.Nullable[[]string]{Set: true}}},
 		{name: "update closes, the saved rules convert", in: input{Protocols: closed}, cur: saved(nil, conversion)},
 		{name: "update closes, the saved rules do not", in: input{Protocols: closed}, cur: saved(nil, ownOnly), want: []string{"protocols:no_protocol"}},
 		{name: "update drops the conversion of a closed account", in: input{ModelProtocols: &ownOnly}, cur: saved([]string{}, conversion),
 			want: []string{"protocols:no_protocol"}},
 		{name: "update drops the rules of an open account", in: input{ModelProtocols: &[]core.ModelProtocolRule{}}, cur: saved([]string{"openai.responses"}, conversion)},
-		{name: "update reopens", in: input{Protocols: nullable[[]string]{Set: true}}, cur: saved([]string{}, conversion)},
-		{name: "an item error hides no_protocol", in: input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{"anthropic.messages"}}},
+		{name: "update reopens", in: input{Protocols: httpapi.Nullable[[]string]{Set: true}}, cur: saved([]string{}, conversion)},
+		{name: "an item error hides no_protocol", in: input{Protocols: httpapi.Nullable[[]string]{Set: true, Valid: true, V: []string{"anthropic.messages"}}},
 			want: []string{"protocols[0]:cross_platform"}},
 
 		{name: "create, closed with an extra protocol", in: input{Protocols: closed, ExtraProtocols: chat}},
@@ -346,7 +346,7 @@ func TestCheckProtocols(t *testing.T) {
 		})
 	}
 	// The request is normalized in place.
-	in := input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{" openai.responses ", "openai.responses"}},
+	in := input{Protocols: httpapi.Nullable[[]string]{Set: true, Valid: true, V: []string{" openai.responses ", "openai.responses"}},
 		ExtraProtocols: &[]string{" openai.chat ", "openai.chat"},
 		ModelProtocols: &[]core.ModelProtocolRule{{Models: []string{" gpt-5.6 "}, Protocols: []string{"openai.chat", "openai.chat"}}}}
 	require.Empty(t, in.checkProtocols(ctx, served, nil))
@@ -741,7 +741,7 @@ func TestGroupSnapshotProtocolRules(t *testing.T) {
 		map[string]any{"models": []any{"gpt-5.6"}, "protocols": []any{"openai.chat"}},
 		map[string]any{"models": []any{"*"}, "protocols": []any{"anthropic.messages"}}}})
 
-	snap, err := readGroupSnap(store.G(ctx, e.db.Gorm), group, time.Now())
+	snap, err := readGroupSnap(store.G(ctx, e.db.Gorm), group)
 	require.NoError(t, err)
 	rules := map[int64]*core.ProtocolRules{}
 	for _, r := range snap.refs {
@@ -942,7 +942,7 @@ func TestAccountRuleOneMovesDeclaredExtras(t *testing.T) {
 		_, ok := acc.ProtocolRules.Serves("claude-sonnet-4-5", "anthropic.messages", false)
 		return ok
 	}
-	e.svc.invalidateNode(id)
+	e.svc.invalidateNode(core.AccountChange{AccountID: id})
 	require.True(t, opened(), "rule two opens it before any save")
 
 	// The console saves its binding as it shows it: protocols without it.

@@ -98,6 +98,7 @@ func (b *boot) buildPackages(trust *pkg.TrustStore) {
 func (b *boot) buildBilling() error {
 	bill := billing.New(b.db, b.rdb, b.cl.Bus, b.events, b.reg)
 	b.bill = bill
+	bill.StartBreaker(billing.BreakerOptions{Failures: b.cfg.BillingBreakerFailures, Probe: b.cfg.BillingBreakerProbe})
 	b.stopper.add("billing", func(context.Context) { bill.Close() })
 	b.work = background.New(8)
 	if b.managed != nil {
@@ -114,7 +115,8 @@ func (b *boot) buildSettlement() error {
 	b.env = environment.New(b.db, b.cl.Bus, b.cfg.Environment)
 	b.env.Events = b.events
 	b.stopper.add("environment", b.env.Close)
-	b.settler = usage.New(b.db, b.bill, b.bill, b.events, usage.Options{CanRetry: b.canWork, Environment: b.env})
+	b.settler = usage.New(b.db, b.bill, b.bill, b.events, usage.Options{CanRetry: b.canWork, Environment: b.env,
+		BillWorkers: b.cfg.BillingWorkers, BillQueue: b.cfg.BillingQueue})
 	b.settler.Start(b.ctx)
 	b.stopper.add("settler", b.settler.Stop)
 	if err := b.tasks.Register(b.settler.RetryTaskSpec()); err != nil {
@@ -124,6 +126,7 @@ func (b *boot) buildSettlement() error {
 		return fmt.Errorf("usage rollup task: %w", err)
 	}
 	b.ntf = notify.New(b.db, b.reg, notify.Options{CanRun: b.canWork})
+	b.settler.Alerts = b.ntf
 	if err := b.tasks.Register(b.ntf.PurgeTaskSpec()); err != nil {
 		return fmt.Errorf("notify purge task: %w", err)
 	}
@@ -169,11 +172,15 @@ func (b *boot) buildIdentity() error {
 // buildKeys builds the groups, the API keys and the proxies.
 func (b *boot) buildKeys() error {
 	b.buildGroups()
-	b.keys = apikey.New(b.db, b.rdb, b.az, b.reg)
+	b.keys = apikey.New(b.db, b.cl.Bus, b.az, b.reg)
+	// What changes a key's authentication drops its cached row (apikey:changed).
+	b.grp.Keys, b.seg.Keys, b.idm.Keys = b.keys, b.keys, b.keys
 	b.keys.Cipher = b.cipher
 	// Per-key caps the owners set (CONTRACTS §60): minute windows and slots.
 	b.keys.Windows, b.keys.Slots = ratelimit.NewMinute(b.rdb, "apikey"), b.cl.Slots
 	b.keys.Balances = b.bill
+	// A capped key that billing used up is refused at once (CONTRACTS §168).
+	b.settler.SetKeyQuotas(b.keys)
 	b.prx = proxy.New(b.db, b.cipher, b.cl.Bus, proxy.Options{AllowPrivate: b.cfg.AllowPrivateUpstream, Registry: b.reg, Events: b.events, ScopeGrants: b.az})
 	// Per-account rpm/tpm limits (CONTRACTS §18).
 	b.limiter = account.NewLimiter(b.rdb)
@@ -193,7 +200,7 @@ func (b *boot) buildKeys() error {
 // rates, the model prices and rates) in the group's transaction
 // (CONTRACTS §97).
 func (b *boot) buildGroups() {
-	b.grp = group.New(b.db, b.rdb, b.cl.Bus, b.reg, b.az, b.bill)
+	b.grp = group.New(b.db, b.cl.Bus, b.reg, b.az, b.bill)
 	b.seg = segment.New(segment.Deps{DB: b.db, Authz: b.az, Users: b.az, Platforms: b.grp.Platforms, RatesChanged: b.bill.RatesChanged})
 	b.grp.Parts = []core.GroupWritePart{b.seg, b.bill}
 }
@@ -211,6 +218,9 @@ func (b *boot) buildAccounts() error {
 		Locker: b.cl.Locker, CanWork: b.canWork,
 		// A test warns about a model without a price (CONTRACTS §122.5).
 		Priced: b.bill,
+		// Account probes resolve the global environment and write a free
+		// usage record priced for reference (CONTRACTS §163).
+		Environment: b.env, Usage: b.settler, Pricer: b.bill,
 	})
 	// The protocols page counts the accounts a converter serves.
 	b.convChoices.UseAccounts(b.acc)

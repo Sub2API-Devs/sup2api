@@ -380,3 +380,16 @@ func TestCompareSocksHTTPProxy(t *testing.T) {
 		t.Fatalf("a different target must differ: %v", d)
 	}
 }
+
+func TestCompareCookieNamesAsSet(t *testing.T) {
+	capOf := func(shape string) *Capture {
+		return &Capture{Connections: []*Conn{{Via: "direct", Exchanges: []*Exchange{{Method: "POST", Path: "/backend-api/codex/responses",
+			Headers: []Header{{Name: "cookie", Shape: shape}}}}}}}
+	}
+	if d := Compare(capOf("names=__oailb;__cf_bm"), capOf("names=__cf_bm;__oailb"), compareOpts{}); len(d) != 0 {
+		t.Fatalf("cookie order must not count: %v", d)
+	}
+	if d := Compare(capOf("names=__oailb;__cf_bm"), capOf("names=__cf_bm"), compareOpts{}); len(d) != 1 {
+		t.Fatalf("a missing cookie must differ: %v", d)
+	}
+}

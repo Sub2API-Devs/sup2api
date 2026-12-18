@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -175,9 +176,20 @@ func TestCodexBackendStreamsAndStoresNothing(t *testing.T) {
 			t.Errorf("/v1/responses %s: %d", body, resp.StatusCode)
 		}
 	}
-	events, _ := sseData(t, post(t, srv, "/backend-api/codex/responses", auth, `{"model":"gpt-c","input":[],"stream":true,"store":false}`))
+	resp := post(t, srv, "/backend-api/codex/responses", auth, `{"model":"gpt-c","input":[],"stream":true,"store":false}`)
+	id := s.lastRecorded().ID
+	cookies := strings.Join(resp.Header.Values("Set-Cookie"), "\n")
+	if !strings.Contains(cookies, fmt.Sprintf("__cf_bm=mock_bm_%d;", id)) || !strings.Contains(cookies, fmt.Sprintf("__oailb=mock_lb_%d;", id)) ||
+		resp.Header.Get("x-codex-turn-state") != fmt.Sprintf("ts_mock_http_%d", id) {
+		t.Fatalf("codex answer headers: %v", resp.Header)
+	}
+	events, _ := sseData(t, resp)
 	if events[len(events)-1] != "response.completed" {
 		t.Fatalf("events = %v", events)
+	}
+	// The OpenAI API sets none of them.
+	if resp := post(t, srv, "/v1/responses", auth, `{"model":"gpt-c","input":[],"stream":false}`); resp.Header.Get("Set-Cookie") != "" || resp.Header.Get("x-codex-turn-state") != "" {
+		t.Fatalf("/v1/responses answer headers: %v", resp.Header)
 	}
 }
 

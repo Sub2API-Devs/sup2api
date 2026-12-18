@@ -25,14 +25,13 @@ import { useCatalog } from './catalog'
 import { enumLabel, joinList } from './format'
 import { defaultGroupCandidate, groupAccountsFirst, idNumber } from './forms'
 import { canManage, deleteBinding, errorMessage, fetchAccountNames, putBinding, toastError, useModHost } from './host'
-import type { Binding, BindingKind, BindingMode, SimMode } from './types'
+import type { Binding, BindingKind, BindingMode } from './types'
 import { useAsync } from './useAsync'
 
 // The schemes (审核方案) of the schemes page: the bindings of flows to groups
 // and accounts (CONTRACTS §72.17, §72.18), most specific first. A row is
 // scope → flow → how it moderates (post / pre, with the sample rate of
-// post) → the similarity block (off / shadow / enforce); manage users switch
-// the last two in the row (PUT /bindings with the same flow, in effect at
+// post); manage users switch the mode in the row (PUT /bindings with the same flow, in effect at
 // once) and change the rest in a dialog. A preview tells which
 // binding a request of a group sent to an account goes by (both picked with
 // the host's EntityPicker). The table names the bound accounts through the
@@ -93,8 +92,7 @@ const columns = computed<TableColumn[]>(() => {
     { key: 'scope', label: t('bindings.col.scope'), ellipsis: '24rem', hideable: false, mobile: 'title' },
     { key: 'kind', label: t('bindings.col.kind'), nowrap: true, mobile: 'status' },
     { key: 'flow', label: t('bindings.col.flow'), grow: true, mobile: 'meta', mobileSpan: 2 },
-    { key: 'mode', label: t('schemes.col.mode'), nowrap: true, mobile: 'meta' },
-    { key: 'sim', label: t('schemes.col.sim'), nowrap: true, mobile: 'meta' }
+    { key: 'mode', label: t('schemes.col.mode'), nowrap: true, mobile: 'meta' }
   ]
   if (manage.value) c.push({ key: 'actions', label: t('actions'), align: 'right', hideable: false })
   return c
@@ -118,15 +116,11 @@ const openFlow = (id: number) => emit('open-flow', id)
 
 // ---- how a scheme moderates, switched in the row
 const MODES: readonly BindingMode[] = ['post', 'pre']
-const SIM_MODES: readonly SimMode[] = ['off', 'shadow', 'enforce']
 const modeOptions = computed(() => MODES.map((m) => ({ value: m, label: t(`schemes.mode.${m}`) })))
-const simOptions = computed(() => SIM_MODES.map((m) => ({ value: m, label: t(`schemes.sim.${m}`) })))
 const modeTone = (m: BindingMode) => (m === 'pre' ? 'danger' : 'info')
-const simTone = (m: SimMode) => (m === 'enforce' ? 'success' : m === 'shadow' ? 'purple' : 'gray')
 const busyKey = ref('')
-async function setRow(b: Binding, change: { mode?: BindingMode; sim_mode?: SimMode }) {
+async function setRow(b: Binding, change: { mode?: BindingMode }) {
   if (change.mode === 'pre' && !(await host.confirm({ message: t('schemes.preConfirm'), confirmText: t('schemes.mode.pre') }))) return
-  if (change.sim_mode === 'enforce' && !(await host.confirm({ message: t('schemes.enforceConfirm'), confirmText: t('schemes.sim.enforce') }))) return
   busyKey.value = bindingKey(b)
   try {
     await putBinding({ group_id: b.group_id, account_id: b.account_id, flow_id: b.flow_id, ...change })
@@ -260,19 +254,6 @@ const previewResult = computed(() => {
             <SBadge v-else :tone="modeTone(row.mode ?? 'post')">{{ t(`schemes.mode.${row.mode ?? 'post'}`) }}</SBadge>
             <span v-if="(row.mode ?? 'post') === 'post'" class="mod-sub" data-testid="mod-scheme-sample">{{ t('schemes.sampleN', { n: row.sample_rate ?? 100 }) }}</span>
           </span>
-        </template>
-        <template #cell-sim="{ row }">
-          <span v-if="!row.flow_id" class="mod-sub">—</span>
-          <SSegmented
-            v-else-if="manage"
-            :model-value="row.sim_mode ?? 'off'"
-            :options="simOptions"
-            size="sm"
-            :disabled="busyKey === row.key"
-            :aria-label="t('schemes.col.sim')"
-            @update:model-value="setRow(row, { sim_mode: $event as SimMode })"
-          />
-          <SBadge v-else :tone="simTone(row.sim_mode ?? 'off')">{{ t(`schemes.sim.${row.sim_mode ?? 'off'}`) }}</SBadge>
         </template>
         <template #cell-actions="{ row }">
           <span class="mod-row-actions">

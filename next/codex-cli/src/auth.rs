@@ -988,8 +988,10 @@ where
         .unwrap_or_default()
         .trim()
         .to_string();
-    if device_auth_id.is_empty() || user_code.is_empty() {
-        return Err("device code response missing device_auth_id or user_code".to_string());
+    if device_auth_id.is_empty() || user_code.is_empty() || user_code.contains(char::is_control) {
+        return Err(
+            "device code response missing or invalid device_auth_id or user_code".to_string(),
+        );
     }
     let mut interval_secs = match start_json.get("interval") {
         Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(5),

@@ -479,8 +479,7 @@ impl ReasoningStreamObserver {
         if self.is_json_body {
             if let Ok(doc) = serde_json::from_slice::<Value>(&rem) {
                 if doc.get("error").is_some() {
-                    self.turn_states.evict(&self.scope, &self.thread_id);
-                    self.cookies.evict_routing_affinity(&self.scope);
+                    self.evict_affinity();
                     return;
                 }
                 if let Some(arr) = doc.get("output").and_then(Value::as_array) {
@@ -492,6 +491,17 @@ impl ReasoningStreamObserver {
         } else {
             self.process_sse_line(&rem);
         }
+    }
+
+    /// Drops the turn state and the routing cookies after an upstream error
+    /// (in the background: this runs inside a stream or its drop).
+    fn evict_affinity(&self) {
+        let (turn_states, cookies) = (self.turn_states.clone(), self.cookies.clone());
+        let (scope, thread_id) = (self.scope.clone(), self.thread_id.clone());
+        crate::state_backend::spawn_background(async move {
+            turn_states.evict(&scope, &thread_id).await;
+            cookies.evict_routing_affinity(&scope).await;
+        });
     }
 
     fn process_sse_line(&mut self, raw_line: &[u8]) {
@@ -522,10 +532,7 @@ impl ReasoningStreamObserver {
                     self.observe_output_item(item);
                 }
             }
-            "error" | "response.failed" => {
-                self.turn_states.evict(&self.scope, &self.thread_id);
-                self.cookies.evict_routing_affinity(&self.scope);
-            }
+            "error" | "response.failed" => self.evict_affinity(),
             _ => {}
         }
     }
@@ -726,5 +733,45 @@ mod tests {
         let doc_t2: Value = serde_json::from_slice(&patched_t2).unwrap();
         assert_eq!(doc_t2["input"][1]["encrypted_content"], enc1);
         assert_eq!(doc_t2["input"][4]["encrypted_content"], enc2);
+    }
+
+    /// An SSE `responsesapi.websocket_timing` event (the official parser
+    /// ignores it) leaves the account's affinity alone; an `error` event
+    /// evicts it.
+    #[tokio::test]
+    async fn websocket_timing_is_not_an_error_on_sse() {
+        let chatgpt = url::Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
+        let cookies = Arc::new(ChatGptCookieStore::new());
+        let scope = "account:1|proxy:abc|id:none".to_string();
+        let lb = [http::HeaderValue::from_static("__oailb=lb1")];
+        cookies.set_cookies(&scope, &lb, &chatgpt).await.unwrap();
+        let observe = |event: &str| {
+            let mut obs = ReasoningStreamObserver::new(
+                scope.clone(),
+                "thr-1".to_string(),
+                None,
+                Some("text/event-stream"),
+                Arc::new(ReasoningCache::new()),
+                Arc::new(TurnStateStore::new()),
+                cookies.clone(),
+            );
+            obs.observe_chunk(format!("data: {event}\n\n").as_bytes());
+            obs.finish();
+        };
+        let settle = || tokio::time::sleep(std::time::Duration::from_millis(20));
+        observe(
+            r#"{"type":"responsesapi.websocket_timing","timing_metrics":{"ttft_ms":12,"error":0}}"#,
+        );
+        settle().await;
+        assert!(cookies
+            .cookie_header_for_url(&scope, &chatgpt)
+            .await
+            .is_some());
+        observe(r#"{"type":"error","error":{"type":"server_error"}}"#);
+        settle().await;
+        assert!(cookies
+            .cookie_header_for_url(&scope, &chatgpt)
+            .await
+            .is_none());
     }
 }

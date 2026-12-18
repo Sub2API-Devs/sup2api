@@ -32,6 +32,7 @@ func (s *Service) DeleteUser(ctx context.Context, actorID, id int64) error {
 	if err != nil {
 		return err
 	}
+	core.InvalidateAPIKeys(ctx, s.Keys, core.APIKeyChange{UserIDs: []int64{id}})
 	s.sessionsEnded(ctx, id)
 	s.authz.Committed(ctx, v)
 	return nil

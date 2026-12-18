@@ -153,6 +153,7 @@ var (
 	IsUniqueViolation     = gormpg.IsUniqueViolation
 	IsForeignKeyViolation = gormpg.IsForeignKeyViolation
 	IsDeadlock            = gormpg.IsDeadlock
+	IsTransient           = gormpg.IsTransient
 	SQLState              = gormpg.SQLState
 	ConstraintName        = gormpg.ConstraintName
 	Hint                  = gormpg.Hint

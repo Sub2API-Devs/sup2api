@@ -296,7 +296,8 @@ func TestQuotaMirrorBusPayloads(t *testing.T) {
 	db := newFakeQuotaDB()
 	db.set(1, 10, 1)
 	db.set(2, 10, 2)
-	s := &Service{quotaMirror: db.mirror()}
+	s := New(Deps{})
+	s.quotaMirror = db.mirror()
 	_, err := s.AccountQuotaView(t.Context(), []int64{1, 2})
 	require.NoError(t, err)
 	stale := func(id int64) bool { _, st := entryState(s.quotaMirror, id); return st }
@@ -304,12 +305,12 @@ func TestQuotaMirrorBusPayloads(t *testing.T) {
 
 	// A quota write: only that account's quota, the directory stays.
 	db.setHold(make(chan struct{}))
-	s.groups = map[int64]groupSnap{7: {}}
+	s.groups.Put(7, groupSnap{})
+	cached := func() bool { _, ok := s.groups.Peek(7); return ok }
 	s.onAccountChanged([]byte(`{"account_id":1,"kind":"quota"}`))
 	require.True(t, stale(1))
 	require.False(t, stale(2))
-	require.Len(t, s.groups, 1, "a quota write keeps the directory snapshots")
-	require.Zero(t, s.epoch)
+	require.True(t, cached(), "a quota write keeps the directory snapshots")
 	db.release()
 	settle()
 
@@ -318,25 +319,25 @@ func TestQuotaMirrorBusPayloads(t *testing.T) {
 	s.onAccountChanged([]byte(`{"account_id":2}`))
 	require.False(t, stale(1))
 	require.True(t, stale(2))
-	require.Empty(t, s.groups)
-	require.EqualValues(t, 1, s.epoch)
+	require.False(t, cached(), "a message without group_ids drops every group")
 	db.release()
 	settle()
 
 	// Without an id: every account.
 	for _, payload := range []string{`{}`, `{"reason":"group_deleted"}`, `not json`, `{"kind":"quota"}`} {
+		s.groups.Put(7, groupSnap{})
 		db.setHold(make(chan struct{}))
 		s.onAccountChanged([]byte(payload))
 		require.True(t, stale(1), payload)
 		require.True(t, stale(2), payload)
+		require.Equal(t, payload == `{"kind":"quota"}`, cached(), "only the quota-only message keeps the directory: %s", payload)
 		db.release()
 		settle()
 	}
-	require.EqualValues(t, 4, s.epoch, "the quota-only message without an id kept the directory")
 
 	// The node that changed an account drops its mirrored quota too.
 	db.setHold(make(chan struct{}))
-	s.invalidateNode(1)
+	s.invalidateNode(core.AccountChange{AccountID: 1, GroupIDs: []int64{}})
 	require.True(t, stale(1))
 	require.False(t, stale(2))
 	db.release()
@@ -564,7 +565,8 @@ func TestQuotaMirrorReconnectAndPluginSwitch(t *testing.T) {
 	db.set(2, 10, 2)
 	bus := &reconnectBus{}
 	reg := &changingRegistry{}
-	s := &Service{d: Deps{Bus: bus, Registry: reg}, quotaMirror: db.mirror()}
+	s := New(Deps{Bus: bus, Registry: reg})
+	s.quotaMirror = db.mirror()
 	cancel := s.watchChanges(t.Context())
 	defer cancel()
 	_, err := s.AccountQuotaView(t.Context(), []int64{1, 2})
@@ -700,8 +702,8 @@ func TestPublishAccountQuotaChangedPayload(t *testing.T) {
 	var m map[string]any
 	require.NoError(t, json.Unmarshal(got, &m))
 	require.Equal(t, map[string]any{"account_id": float64(9), "kind": "quota"}, m)
-	id, kind := core.ParseAccountChanged(got)
-	require.EqualValues(t, 9, id)
-	require.Equal(t, core.AccountChangeQuota, kind)
+	ch := core.ParseAccountChange(got)
+	require.EqualValues(t, 9, ch.AccountID)
+	require.Equal(t, core.AccountChangeQuota, ch.Kind)
 	require.NoError(t, core.PublishAccountQuotaChanged(t.Context(), nil, 9))
 }

@@ -232,8 +232,9 @@ type UpstreamTransportHandle interface {
 
 // ErrUpstreamTransportLocal is wrapped by the failures of a transport bridge
 // that never reached the upstream and are not the account's: the helper's
-// local capacity is full (its X-Sub2api-Bridge-Error starts with
-// BridgeLocalCapacityPrefix) or the bridge does not serve WebSocket
+// local capacity is full or its local state store is unavailable (its
+// X-Sub2api-Bridge-Error starts with BridgeLocalCapacityPrefix or
+// BridgeLocalStatePrefix) or the bridge does not serve WebSocket
 // upgrades at this moment (CONTRACTS §157.9). The gateway fails such
 // an attempt over to another account without classifying it: no cooldown,
 // no failure-policy account rule, left out of the account's health.
@@ -243,6 +244,13 @@ var ErrUpstreamTransportLocal = errors.New("upstream transport: local failure")
 // refusing an upstream connection because its own connection limits (per
 // account, or in all) are reached (CONTRACTS §157.2).
 const BridgeLocalCapacityPrefix = "local capacity: "
+
+// BridgeLocalStatePrefix starts the X-Sub2api-Bridge-Error of a helper
+// refusing a request because the state it shares with the helpers of the
+// other nodes (session pools, turn pools, cookies) cannot be read or
+// written, e.g. "local state: codex shared state unavailable". It fails
+// closed before anything is sent upstream (CONTRACTS §157.2).
+const BridgeLocalStatePrefix = "local state: "
 
 // UpstreamTransportRegistry registers and removes plugin-owned local transport
 // bridges declared in InitHostResponse.upstream_transport.
@@ -340,6 +348,35 @@ type PluginAccountReader interface {
 // sent is audited (never its headers or bodies).
 type PluginAccountRequester interface {
 	SendPluginAccountRequest(ctx context.Context, pluginKey string, m *manifest.Manifest, in *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
+}
+
+// AccountProber (owner: account, optional on the PluginAccountReader) serves
+// the account probe calls of HostService for a plugin holding the
+// "accounts.probe" grant, which the caller has checked (CONTRACTS §163). It
+// reaches the accounts of EVERY plugin, never handing the calling plugin a
+// credential, a setting or a proxy.
+//
+//   - ListInspectableAccounts lists every group and every live account with
+//     the dialogue protocols of protocol.ProbeProtocols its type declares
+//     and it serves natively.
+//   - ProbeAccountModel sends one prompt to an account on such a protocol
+//     through the account's own forwarding stack (model mapping, overrides,
+//     egress with proxy and transport bridge, the plugin's Execute or
+//     ExecuteStream), within the request's time limit, and decodes the
+//     answer: ok only for a reply that ended normally. Each probe sent is
+//     a free usage record whose source is pluginKey; nothing is billed or
+//     recorded on the account and no failure policy runs. A model the
+//     account does not serve natively is refused (code
+//     "no_native_protocol"); a failed exchange is not an error: the answer
+//     says why.
+//   - SetInspectedAccountAutoState disables an account automatically with a
+//     reason prefixed "<pluginKey>: " (the account's and the global
+//     auto_disable switches decide, a manual disable stays), or lifts only
+//     an automatic disable with that prefix.
+type AccountProber interface {
+	ListInspectableAccounts(ctx context.Context) (*pluginv1.ListInspectableAccountsResponse, error)
+	ProbeAccountModel(ctx context.Context, pluginKey string, in *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error)
+	SetInspectedAccountAutoState(ctx context.Context, pluginKey string, in *pluginv1.SetInspectedAccountAutoStateRequest) (*pluginv1.SetAccountAutomaticStateResponse, error)
 }
 
 // PluginQuotaRefresher (owner: account, optional on the PluginAccountReader)

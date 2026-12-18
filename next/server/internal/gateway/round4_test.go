@@ -346,9 +346,9 @@ func TestGatewaySettingsAPI(t *testing.T) {
 	if gw := g.settings.get(context.Background()).gateway; gw.MaxAttempts != 3 {
 		t.Fatalf("cache %+v", gw)
 	}
-	g.settings.mu.Lock()
-	g.settings.snap.gateway.MaxAttempts = 9 // stale marker
-	g.settings.mu.Unlock()
+	stale := g.settings.get(context.Background())
+	stale.gateway.MaxAttempts = 9 // stale marker
+	g.settings.snap.Put(stale)
 
 	code, res = api("PUT", map[string]any{"max_attempts": 0, "platform_call_timeout_ms": 50000, "default_hook_timeout_ms": 10})
 	if code != 400 || res.Get("error.code").String() != "invalid_argument" || len(res.Get("error.details.fields").Array()) != 3 ||
@@ -375,10 +375,7 @@ func TestGatewaySettingsAPI(t *testing.T) {
 		QueueFallbackMaxWaiting: 100, QueueFallbackWaitSecond: 30, MediaDownloadMaxMB: 64, MaxRequestBodyMB: 128}) || store.by != 7 {
 		t.Fatalf("stored %+v by %d", store.v, store.by)
 	}
-	g.settings.mu.Lock()
-	snap := g.settings.snap
-	g.settings.mu.Unlock()
-	if snap != nil {
+	if _, cached := g.settings.snap.Peek(); cached {
 		t.Fatal("local settings cache not invalidated")
 	}
 	bus.mu.Lock()

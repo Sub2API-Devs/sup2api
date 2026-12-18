@@ -33,7 +33,7 @@ func deadBindingSnapshot(live []int64, dead map[int64]string, bindings ...[3]int
 	for _, b := range bindings {
 		// Each binding moderates pre with a sample rate of its own, so a test
 		// can tell which one applied (TestBindingDecidesHandling).
-		bd := binding{group: b[0], account: b[1], mode: BindingPre, sampleRate: int(b[0]*10 + b[1]), simMode: SimOff}
+		bd := binding{group: b[0], account: b[1], mode: BindingPre, sampleRate: int(b[0]*10 + b[1])}
 		if b[1] == 0 {
 			s.bindGroup(b[0], b[2], bd)
 		} else {

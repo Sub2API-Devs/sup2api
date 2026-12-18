@@ -1,5 +1,5 @@
 -- sql
-SELECT "config_enc","egress_policy","resource_limits" FROM "plugins" WHERE key = $1 LIMIT $2
+SELECT config_enc, egress_policy, resource_limits, COALESCE(ar.revision, 0) AS auth_revision FROM "plugins" LEFT JOIN plugin_auth_revisions ar ON ar.plugin_key = plugins.key WHERE key = $1 LIMIT $2
 -- vars
 $1 string "demo"
 $2 int 1

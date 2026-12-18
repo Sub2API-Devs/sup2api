@@ -8,9 +8,7 @@ import type { SectionKey } from '../nav'
 
 // Running state (new-api status-line, 0.16.0) as short label + badge
 // entries: moderation (the master switch, running or stopped), the schemes
-// (bindings with a flow) and how they moderate (pre / post), their
-// similarity block (shadow / enforce, and whether its switch is on),
-// channels; plus the setup hint when nothing is bound or moderation is off,
+// (bindings with a flow) and how they moderate (pre / post), channels; plus the setup hint when nothing is bound or moderation is off,
 // and a hint when schemes do not apply (GET /status schemes.inactive).
 const props = defineProps<{ status: Status }>()
 const emit = defineEmits<{ (e: 'go-tab', tab: SectionKey): void }>()
@@ -37,8 +35,6 @@ const counts = computed(() => {
     total: live.length,
     pre: live.filter((b) => b.mode === 'pre').length,
     post: live.filter((b) => b.mode !== 'pre').length,
-    sim_shadow: live.filter((b) => b.sim_mode === 'shadow').length,
-    sim_enforce: live.filter((b) => b.sim_mode === 'enforce').length,
     inactive: live.filter((b) => b.inactive).length
   }
 })
@@ -59,15 +55,6 @@ const modes = computed<Badge[] | null>(() => {
   return list
 })
 
-const sim = computed<Badge[]>(() => {
-  const c = counts.value
-  if (!props.status.sim_enabled) return [{ text: t('statusLine.simOff'), tone: 'gray', title: t('statusLine.simOffHint') }]
-  return [
-    { text: t('statusLine.simShadow', { n: c.sim_shadow }), tone: c.sim_shadow ? 'purple' : 'gray' },
-    { text: t('statusLine.simEnforce', { n: c.sim_enforce }), tone: c.sim_enforce ? 'success' : 'gray' }
-  ]
-})
-
 const channels = computed<Badge[]>(() => {
   const all = catalog.state.channels.length
   const down = catalog.state.channels.filter((c) => !c.enabled).length
@@ -81,7 +68,6 @@ const entries = computed(() =>
     { key: 'state', badges: state.value },
     { key: 'schemes', badges: schemes.value },
     { key: 'modes', badges: modes.value },
-    { key: 'sim', badges: sim.value },
     { key: 'channels', badges: channels.value }
   ].filter((e): e is { key: string; badges: Badge[] } => !!e.badges?.length)
 )

@@ -5,6 +5,7 @@ import { ApiError, type PluginHost } from '@sub2api/host'
 import CodexAuthForm from './CodexAuthForm.vue'
 import { setHost } from './host'
 import { UUID_V4 } from './settings'
+import { isLinuxUserAgent } from './uaPresets'
 
 // A plugin host whose t() returns the key, and whose plugin API answers
 // POSTs from `answer` (calls are recorded).
@@ -34,6 +35,7 @@ const OAUTH_CREDS = { access_token: 'at2', refresh_token: 'rt2', id_token: 'it2'
 const CALLBACK = 'http://127.0.0.1:1455/auth/callback'
 /** The client headers a call of a form without its own carries. */
 const NO_AGENT = { user_agent: '', originator: '' }
+const UA_ACCT = 'ua-acct/1 (Ubuntu 24.4.0; aarch64) kitty'
 
 /** The editor's proxyTicket: a ticket of its current proxy choice. */
 let proxyTicket: ReturnType<typeof vi.fn<() => Promise<string>>>
@@ -107,18 +109,37 @@ describe('CodexAuthForm: client headers', () => {
     const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
     expect((w.get('[data-testid="codex-originator"]').element as HTMLInputElement).value).toBe('or-acct')
     expect((w.get('[data-testid="codex-user-agent"]').element as HTMLInputElement).value).toBe('')
-    await w.get('[data-testid="codex-user-agent"]').setValue('ua-acct')
-    expect(lastValue(w)).toEqual({ ...loaded, user_agent: 'ua-acct' })
+    await w.get('[data-testid="codex-user-agent"]').setValue(UA_ACCT)
+    expect(lastValue(w)).toEqual({ ...loaded, user_agent: UA_ACCT })
   })
 
   it('refuses a control character but tab at its field, as the plugin does (paramoverride.ValidHeaderValue)', async () => {
     const loaded = { access_token: '******', email: 'me@example.com' }
-    const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: { ...loaded, user_agent: 'ua\tok' } })
+    const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: { ...loaded, user_agent: 'ua\tok (Debian 13.0.0; x86_64)' } })
     expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(true)
     await w.setProps({ modelValue: { ...loaded, originator: 'or\nbad' } })
     expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(false)
     expect(w.get('[data-testid="codex-agent"]').text()).toContain('agent.invalid')
     expect(w.find('[data-testid="codex-validate-error"]').exists()).toBe(false)
+  })
+
+  it('refuses a User-Agent whose system is not Linux (macOS, Windows, unrecognized) and passes Linux ones and the default', async () => {
+    const loaded = { access_token: '******', email: 'me@example.com' }
+    const validate = () => (w.vm as unknown as { validate(): Promise<boolean> }).validate()
+    const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
+    for (const ua of [
+      'codex-tui/0.178.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.178.0)',
+      'codex-tui/0.178.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.178.0)',
+      'my-custom-agent/2.0'
+    ]) {
+      await w.setProps({ modelValue: { ...loaded, user_agent: ua } })
+      expect(await validate()).toBe(false)
+      expect(w.get('[data-testid="codex-agent"]').text()).toContain('agent.notLinux')
+    }
+    for (const ua of ['', '   ', 'codex-tui/0.178.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.178.0)', UA_ACCT]) {
+      await w.setProps({ modelValue: { ...loaded, user_agent: ua } })
+      expect(await validate()).toBe(true)
+    }
   })
 
   it('sends the form\'s current values with every call of a login', async () => {
@@ -212,50 +233,51 @@ describe('CodexAuthForm: client headers', () => {
     const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
     expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(false)
 
-    // Pick macOS -> emits default macOS Sequoia 15.5 arm64 + Terminal.app
+    // Pick Ubuntu -> emits default Ubuntu 24.04 x86_64 + xterm-256color
     const osSelect = w.get('[data-testid="codex-ua-os"]')
-    // Options: [0]=default, [1]=macos, [2]=windows, [3]=ubuntu ...
+    // Options: [0]=default, [1]=ubuntu, [2]=debian, [3]=arch, [4]=fedora, [5]=custom: Linux only
+    expect(osSelect.findAll('option').map((o) => o.text())).toEqual(['agent.uaModeDefault', 'Ubuntu', 'Debian', 'Arch Linux', 'Fedora', 'agent.uaModeCustom'])
     await osSelect.setValue('1')
-    const macDefault = 'codex-tui/0.175.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.175.0)'
-    expect(lastValue(w)).toEqual({ ...loaded, user_agent: macDefault })
+    const ubuntuDefault = 'codex-tui/0.178.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.178.0)'
+    expect(lastValue(w)).toEqual({ ...loaded, user_agent: ubuntuDefault })
 
-    await w.setProps({ modelValue: { ...loaded, user_agent: macDefault } })
+    await w.setProps({ modelValue: { ...loaded, user_agent: ubuntuDefault } })
     expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(true)
 
-    // Change macOS shell to iTerm2 (index 1 in macOS shells)
+    // Change the shell to bash (index 1 in the Linux shells)
     await w.get('[data-testid="codex-ua-shell"]').setValue('1')
-    const macIterm = 'codex-tui/0.175.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex-tui; 0.175.0)'
-    expect(lastValue(w)).toEqual({ ...loaded, user_agent: macIterm })
+    const ubuntuBash = 'codex-tui/0.178.0 (Ubuntu 24.4.0; x86_64) bash (codex-tui; 0.178.0)'
+    expect(lastValue(w)).toEqual({ ...loaded, user_agent: ubuntuBash })
 
     // Editing originator updates the built-in preset prefix in lockstep
-    await w.setProps({ modelValue: { ...loaded, user_agent: macIterm } })
+    await w.setProps({ modelValue: { ...loaded, user_agent: ubuntuBash } })
     await w.get('[data-testid="codex-originator"]').setValue('codex_exec')
     expect(lastValue(w)).toEqual({
       ...loaded,
       originator: 'codex_exec',
-      user_agent: 'codex_exec/0.175.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex_exec; 0.175.0)'
+      user_agent: 'codex_exec/0.178.0 (Ubuntu 24.4.0; x86_64) bash (codex_exec; 0.178.0)'
     })
 
     // Selecting Custom terminal/shell keeps OS & version active and opens custom shell input
-    const macShellSelect = w.get('[data-testid="codex-ua-shell"]')
-    await macShellSelect.setValue('12') // custom shell option at end of macOS shells
+    const shellSelect = w.get('[data-testid="codex-ua-shell"]')
+    await shellSelect.setValue('12') // custom shell option at the end of the Linux shells
     const customShellInput = w.get('[data-testid="codex-ua-shell-custom"]')
-    await customShellInput.setValue('WarpTerminal/0.2025')
+    await customShellInput.setValue('foot')
     expect(lastValue(w)).toEqual({
       ...loaded,
-      user_agent: 'codex-tui/0.175.0 (Mac OS 15.5.0; arm64) WarpTerminal/0.2025 (codex-tui; 0.175.0)'
+      user_agent: 'codex-tui/0.178.0 (Ubuntu 24.4.0; x86_64) foot (codex-tui; 0.178.0)'
     })
 
     // Switching from a preset directly to Custom hides preset version/shell selectors
-    // Options: [0]=default, [1..6]=6 OS presets, [7]=custom
-    await osSelect.setValue('7')
+    await osSelect.setValue('5')
     expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(false)
     expect(w.find('[data-testid="codex-ua-shell-custom"]').exists()).toBe(false)
 
     // Random button picks a valid built-in preset
     await w.get('[data-testid="codex-ua-random"]').trigger('click')
     const randUA = String(lastValue(w)?.user_agent ?? '')
-    expect(randUA).toMatch(/^codex-tui\/0\.175\.0 \(.* \(codex-tui; 0\.175\.0\)$/)
+    expect(randUA).toMatch(/^codex-tui\/0\.178\.0 \(.* \(codex-tui; 0\.178\.0\)$/)
+    expect(isLinuxUserAgent(randUA)).toBe(true)
 
     // Selecting Default clears user_agent back to ""
     await w.setProps({ modelValue: { ...loaded, user_agent: randUA } })

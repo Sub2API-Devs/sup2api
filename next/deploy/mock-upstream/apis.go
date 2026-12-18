@@ -292,6 +292,7 @@ func (s *server) responses(w http.ResponseWriter, r *http.Request) {
 	created := time.Now().Unix()
 	w.Header().Set("x-request-id", fmt.Sprintf("req_mock_%d", id))
 	w.Header().Set("x-mock-request-id", strconv.FormatInt(id, 10))
+	codexHTTPAnswerHeaders(w, r, id)
 	message := responsesMessageItem(msgID, "completed", []any{responsesTextPart(b.text)})
 	// With the image_generation tool the image call comes first, the
 	// assistant's message after it (the Codex backend's order).

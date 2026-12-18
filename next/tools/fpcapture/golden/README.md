@@ -63,11 +63,13 @@ fpcapture compare -only /backend-api/codex/responses golden.json candidate.json
 cd next/server && go test -c -o /tmp/driver ./internal/clitransport
 cd next/codex-cli && cargo build --release --locked
 export HELPER_BIN=$PWD/next/codex-cli/target/release/sub2api-codex-cli FPCAPTURE_BIN=/tmp/fpcapture MOCK_BIN=/tmp/mock-upstream DRIVER_BIN=/tmp/driver
+# 可选：STATE_BIN（插件 internal/codex 的测试二进制，不设时 candidate-all.sh 现编）
 sh next/tools/fpcapture/golden/candidate-all.sh /tmp/golden/codex-tui /tmp/cand     # 全部场景，结果在 /tmp/cand/compare.txt
 sh next/tools/fpcapture/golden/candidate-all.sh /tmp/golden/codex-tui /tmp/cand ws-tool  # 单个场景
 ```
 
 - `candidate-all.sh` 对每个场景：用 `TestDumpFingerprintCandidate` 把官方请求转成插件的 relay（每条官方连接一条：WebSocket 的每条消息各走一次插件，握手头取第一条消息的；被上游拒绝的握手按预热生成头；POST 一次一条），再由 `candidate.sh` 回放，最后 `compare -socks-http-proxy -only` responses 端点和 `wham/accounts/check`。
+- 辅助进程 `serve` 的按账号状态只存在插件的 `codex-state.sock`（0.7.7 起，没有本地兜底）：`candidate.sh` 用插件测试二进制里的 `TestFingerprintStateService`（内存存储）在临时目录开这个 socket，再以 `PLUGIN_UNIX_SOCKET_DIR` 指给辅助进程。
 - 驱动（`TestFingerprintCandidateDriver`）按连接顺序回放；续发消息的 `previous_response_id` 换成这条连接实际拿到的 id（真实下游客户端也是这样接续的）。
 - `-socks-http-proxy`：官方 HTTP 客户端没开 socks，对 `socks5h://` 代理发 HTTP CONNECT，我们走真 SOCKS5。只有代理看得到这一跳，上游看不到（用户决定的已知差异），比对时只比目标地址。
 

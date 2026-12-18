@@ -28,6 +28,7 @@ use url::Url;
 
 use crate::cookies::resolve_account_scope;
 use crate::http_client::{CodexHttpPool, HttpRequestSpec};
+use crate::state_backend::{self, Next, StateBackend, StateResult};
 
 /// Bridge-only header carrying the User-Agent of the check; never sent upstream.
 pub const WHAM_UA_HEADER: &str = "x-sub2api-codex-wham-ua";
@@ -38,13 +39,17 @@ const MAX_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_TRACKED: usize = 4096;
 
-/// When each account and egress is next due.
+/// When each account and egress is next due. The due time is shared across
+/// nodes (`ac:{sha256(scope)}`, claimed by compare-and-swap, so one node
+/// sends each check); `entries` keeps what this node learned of it and the
+/// check it has in flight.
 #[derive(Default)]
 pub struct AccountsCheck {
     entries: Mutex<HashMap<String, Entry>>,
 }
 
 struct Entry {
+    /// Not due before this (a lower bound of the shared due time).
     due: Instant,
     /// Last asked about: the least recently used is dropped at the cap.
     used: Instant,
@@ -147,6 +152,40 @@ pub fn check_spec(spec: &HttpRequestSpec, user_agent: &str) -> Option<HttpReques
 }
 
 impl AccountsCheck {
+    /// Takes the shared due time of `key` when it has passed: true when this
+    /// node is to send the check, with the due time now in force.
+    async fn claim_shared_via(be: &dyn StateBackend, key: &str) -> StateResult<(bool, Duration)> {
+        let now = state_backend::now_ms();
+        let interval = random_interval();
+        let next_due = now.saturating_add(interval.as_millis() as u64);
+        let skey = state_backend::scoped_key("ac", key);
+        state_backend::update(be, &skey, Some(interval), |cur| {
+            let due = cur
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .and_then(|s| s.trim().parse::<u64>().ok());
+            match due {
+                // Another node's clock may run ahead, or the value be bad:
+                // never wait longer than one interval can be.
+                Some(due) if now < due => (
+                    Next::Keep,
+                    (false, Duration::from_millis(due - now).min(MAX_INTERVAL)),
+                ),
+                _ => (
+                    Next::Put(next_due.to_string().into_bytes()),
+                    (true, interval),
+                ),
+            }
+        })
+        .await
+    }
+
+    fn set_due(&self, key: &str, due: Instant) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = entries.get_mut(key) {
+            e.due = due;
+        }
+    }
+
     /// Claims the check for `key` when it is due: records the next due time
     /// and returns Send, so concurrent connections send it once; those
     /// arriving while it is out get Wait. At most MAX_TRACKED keys are kept:
@@ -199,35 +238,74 @@ impl AccountsCheck {
     /// When `spec`'s account and egress are due, sends the check (bounded,
     /// result ignored); while another request is sending it, waits for that
     /// within the same bound. `user_agent` is what take_wham_ua took from it.
-    pub async fn before_upstream(
-        &self,
-        pool: &CodexHttpPool,
-        spec: &HttpRequestSpec,
-        user_agent: Option<&str>,
-    ) {
-        let Some(check) = user_agent.and_then(|ua| check_spec(spec, ua)) else {
-            return;
-        };
-        let key = resolve_account_scope(
+    /// Fails (the request must not go out) when the shared due time cannot be
+    /// read or claimed.
+    fn check_key(spec: &HttpRequestSpec) -> String {
+        resolve_account_scope(
             spec.cookie_scope.as_deref(),
             spec.proxy.as_deref(),
             &spec.headers,
-        );
+        )
+    }
+
+    /// The shared key `before_upstream` will read: only when this node does
+    /// not already know the check is not due (or in flight).
+    pub fn prefetch_key(&self, spec: &HttpRequestSpec, user_agent: Option<&str>) -> Option<String> {
+        user_agent.and_then(|ua| check_spec(spec, ua))?;
+        let key = Self::check_key(spec);
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let settled = entries.get(&key).is_some_and(|e| {
+            Instant::now() < e.due
+                || e.inflight
+                    .as_ref()
+                    .is_some_and(|rx| rx.has_changed().is_ok())
+        });
+        (!settled).then(|| state_backend::scoped_key("ac", &key))
+    }
+
+    /// `before_upstream` reading the shared due time through `be` (a
+    /// request's prefetched view of the store).
+    pub async fn before_upstream_via(
+        &self,
+        be: &dyn StateBackend,
+        pool: &CodexHttpPool,
+        spec: &HttpRequestSpec,
+        user_agent: Option<&str>,
+    ) -> StateResult<()> {
+        let Some(check) = user_agent.and_then(|ua| check_spec(spec, ua)) else {
+            return Ok(());
+        };
+        let key = Self::check_key(spec);
         match self.claim(&key, Instant::now()) {
-            Claim::Skip => {}
+            Claim::Skip => Ok(()),
             Claim::Wait(mut rx) => {
                 // Returns once the sender is dropped (the check is done).
                 let _ = tokio::time::timeout(CHECK_TIMEOUT, rx.changed()).await;
+                Ok(())
             }
             Claim::Send(tx) => {
-                let run = async {
-                    if let Ok(resp) = pool.execute(&check, Bytes::new()).await {
-                        let _ = resp.bytes().await;
+                let claimed = Self::claim_shared_via(be, &key).await;
+                let (send, wait) = match claimed {
+                    Ok(c) => c,
+                    Err(e) => {
+                        // Not checked: the next request claims again.
+                        self.set_due(&key, Instant::now());
+                        self.done(&key);
+                        return Err(e);
                     }
                 };
-                let _ = tokio::time::timeout(CHECK_TIMEOUT, run).await;
+                self.set_due(&key, Instant::now() + wait);
+                if send {
+                    let run = async {
+                        if let Ok(resp) = pool.execute(&check, Bytes::new()).await {
+                            let _ = resp.bytes().await;
+                        }
+                    };
+                    let _ = tokio::time::timeout(CHECK_TIMEOUT, run).await;
+                }
                 self.done(&key);
                 drop(tx);
+                Ok(())
             }
         }
     }
@@ -246,9 +324,9 @@ mod tests {
                 ("authorization".into(), "Bearer at".into()),
                 (
                     "user-agent".into(),
-                    "codex-tui/0.175.0 (x) y (codex-tui; 0.175.0)".into(),
+                    "codex-tui/0.178.0 (x) y (codex-tui; 0.178.0)".into(),
                 ),
-                (WHAM_UA_HEADER.into(), "codex_cli_rs/0.175.0 (x) y".into()),
+                (WHAM_UA_HEADER.into(), "codex_cli_rs/0.178.0 (x) y".into()),
             ],
             proxy: Some("socks5h://127.0.0.1:1080".into()),
             cookie_scope: Some("acct-scope".into()),
@@ -260,7 +338,7 @@ mod tests {
     fn check_request_has_the_official_shape() {
         let mut s = spec("wss://chatgpt.com/backend-api/codex/responses?x=1");
         let ua = take_wham_ua(&mut s.headers).unwrap();
-        assert_eq!(ua, "codex_cli_rs/0.175.0 (x) y");
+        assert_eq!(ua, "codex_cli_rs/0.178.0 (x) y");
         assert!(s.headers.iter().all(|(k, _)| k != WHAM_UA_HEADER));
         let c = check_spec(&s, &ua).unwrap();
         assert_eq!(c.url, "https://chatgpt.com/backend-api/wham/accounts/check");
@@ -275,7 +353,7 @@ mod tests {
                 "accept"
             ]
         );
-        assert_eq!(c.headers[0].1, "codex_cli_rs/0.175.0 (x) y");
+        assert_eq!(c.headers[0].1, "codex_cli_rs/0.178.0 (x) y");
         assert_eq!(c.headers[3].1, "*/*");
         assert!(c.from_bridge && !c.compress_zstd && !c.follow_redirects);
         assert_eq!(c.proxy.as_deref(), Some("socks5h://127.0.0.1:1080"));
@@ -351,6 +429,68 @@ mod tests {
         assert_eq!(entries.len(), MAX_TRACKED);
         assert!(entries.contains_key("k0") && entries.contains_key("new"));
         assert!(!entries.contains_key("k1"));
+    }
+
+    #[tokio::test]
+    async fn only_one_node_claims_a_due_check() {
+        let shared = state_backend::memory();
+        let claim = |key: &'static str| {
+            let shared = shared.clone();
+            async move { AccountsCheck::claim_shared_via(&*shared, key).await }
+        };
+        let (sent_a, wait_a) = claim("acct").await.unwrap();
+        let (sent_b, wait_b) = claim("acct").await.unwrap();
+        assert!(
+            sent_a && !sent_b,
+            "one node sends, the other learns the due time"
+        );
+        assert!(wait_a >= MIN_INTERVAL - Duration::from_secs(1) && wait_b <= wait_a);
+        assert!(claim("other").await.unwrap().0);
+
+        // Concurrent claims on many nodes: exactly one wins.
+        let nodes: Vec<_> = (0..8).map(|_| shared.clone()).collect();
+        let tasks: Vec<_> = nodes
+            .iter()
+            .map(|n| {
+                let n = n.clone();
+                tokio::spawn(async move {
+                    AccountsCheck::claim_shared_via(&*n, "burst")
+                        .await
+                        .unwrap()
+                        .0
+                })
+            })
+            .collect();
+        let mut won = 0;
+        for t in tasks {
+            won += usize::from(t.await.unwrap());
+        }
+        assert_eq!(won, 1);
+
+        let down = state_backend::DownBackend;
+        assert!(AccountsCheck::claim_shared_via(&down, "acct")
+            .await
+            .is_err());
+    }
+
+    /// A due time far ahead (a node whose clock runs fast, a bad value)
+    /// makes a node wait one interval at most.
+    #[tokio::test]
+    async fn a_far_due_time_waits_one_interval_at_most() {
+        let shared = state_backend::memory();
+        let far = state_backend::now_ms() + 30 * 24 * 3600 * 1000;
+        shared
+            .set(
+                &state_backend::scoped_key("ac", "acct"),
+                far.to_string().into_bytes(),
+                None,
+            )
+            .await
+            .unwrap();
+        let (sent, wait) = AccountsCheck::claim_shared_via(&*shared, "acct")
+            .await
+            .unwrap();
+        assert!(!sent && wait == MAX_INTERVAL);
     }
 
     #[test]

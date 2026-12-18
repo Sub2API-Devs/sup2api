@@ -11,9 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
@@ -51,6 +49,13 @@ func (b *fakeBus) Publish(_ context.Context, ch string, p []byte) error {
 	return nil
 }
 func (b *fakeBus) Subscribe(string, func([]byte)) func() { return func() {} }
+
+// fakeKeys records the API key cache drops.
+type fakeKeys struct{ changes []core.APIKeyChange }
+
+func (k *fakeKeys) InvalidateAPIKeys(_ context.Context, c core.APIKeyChange) {
+	k.changes = append(k.changes, c)
+}
 
 // fakeGen implements the parts of core.Generation used for group platforms.
 type fakeGen struct {
@@ -148,7 +153,7 @@ func TestPlatformResolver(t *testing.T) {
 
 func TestGroupPlatformsWithoutRegistry(t *testing.T) {
 	// No registry: no database access, every group gets [].
-	s := New(nil, nil, nil, nil, nil, nil)
+	s := New(nil, nil, nil, nil, nil)
 	ps, err := s.Platforms(context.Background(), []int64{1, 2})
 	if err != nil || len(ps) != 2 || ps[1] == nil || len(ps[2]) != 0 {
 		t.Fatalf("platforms: %v %v", ps, err)
@@ -160,12 +165,12 @@ func TestGroupPlatformsWithoutRegistry(t *testing.T) {
 }
 
 type env struct {
-	t   *testing.T
-	db  *store.DB
-	svc *Service
-	h   http.Handler
-	mr  *miniredis.Miniredis
-	bus *fakeBus
+	t    *testing.T
+	db   *store.DB
+	svc  *Service
+	h    http.Handler
+	keys *fakeKeys
+	bus  *fakeBus
 	// priced stands in for billing: the models with a list price.
 	priced *fakePriced
 	admin  int64
@@ -175,14 +180,13 @@ type env struct {
 func setup(t *testing.T) *env {
 	gin.SetMode(gin.TestMode)
 	db := testutil.DB(t)
-	mr := miniredis.RunT(t)
-	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
-	e := &env{t: t, db: db, mr: mr, bus: &fakeBus{}, priced: &fakePriced{}}
+	e := &env{t: t, db: db, bus: &fakeBus{}, keys: &fakeKeys{}, priced: &fakePriced{}}
 	e.admin = mkUser(t, db, "admin@x.com")
 	e.user = mkUser(t, db, "user@x.com")
 	engine := gin.New()
 	r := httpapi.NewRouter(engine, fakeTokens{}, fakeAuthz{admin: e.admin})
-	e.svc = New(db, rdb, e.bus, fakeRegistry{gen: testGen()}, authz.New(authz.Deps{}), e.priced)
+	e.svc = New(db, e.bus, fakeRegistry{gen: testGen()}, authz.New(authz.Deps{}), e.priced)
+	e.svc.Keys = e.keys
 	e.svc.RegisterRoutes(r)
 	e.h = engine
 	return e
@@ -250,8 +254,8 @@ func TestGroupCRUDAndVisibility(t *testing.T) {
 	if n := len(out["data"].([]any)); n != 1 {
 		t.Fatalf("user sees %d groups", n)
 	}
-	// Seed a key so the cache drop path is exercised.
-	e.mr.Set("apikey:h1", "{}")
+	// A group write drops the cached authentication of the keys.
+	drops := len(e.keys.changes)
 	if _, err := e.db.SQL.ExecContext(context.Background(), `INSERT INTO api_keys (user_id, group_id, name, key_prefix, key_hash)
 		VALUES ($1, $2, 'k', 'sk-s2a-xxxxx', 'h1')`, e.user, int64(def["id"].(float64))); err != nil {
 		t.Fatal(err)
@@ -259,8 +263,8 @@ func TestGroupCRUDAndVisibility(t *testing.T) {
 	if code, out = e.do(e.admin, "PATCH", fmt.Sprintf("/groups/%d", int64(def["id"].(float64))), map[string]any{"description": "for everyone"}); code != 200 {
 		t.Fatalf("patch default: %d %v", code, out)
 	}
-	if e.mr.Exists("apikey:h1") {
-		t.Fatal("api key cache not dropped")
+	if len(e.keys.changes) != drops+1 {
+		t.Fatalf("api key cache not dropped: %v", e.keys.changes)
 	}
 	// A private group opens to the user once their segment is granted it.
 	if _, err := e.db.SQL.ExecContext(context.Background(), `INSERT INTO segment_groups (segment_id, group_id, granted)
@@ -304,8 +308,12 @@ func TestGroupCRUDAndVisibility(t *testing.T) {
 			t.Fatalf("delete moving keys to %s: %d", bad, code)
 		}
 	}
+	drops = len(e.keys.changes)
 	if code, _ = e.do(e.admin, "DELETE", fmt.Sprintf("/groups/%d?move_keys_to=%d", defID, vipID), nil); code != 204 {
 		t.Fatalf("delete moving keys: %d", code)
+	}
+	if len(e.keys.changes) != drops+1 {
+		t.Fatalf("api key cache not dropped on delete: %v", e.keys.changes)
 	}
 	if g := keyGroup(); g == nil || *g != vipID {
 		t.Fatalf("key not moved: %v", g)

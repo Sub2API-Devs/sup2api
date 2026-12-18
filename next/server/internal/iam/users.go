@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz/casbinrule"
@@ -45,6 +46,10 @@ type User struct {
 	// personal one goes by the user's own email, so there is nothing to mask.
 	// It is an administrator's label: the user's own token response omits it.
 	Segment core.SegmentRef `json:"segment,omitzero"`
+	// OverdraftLimit is the user's own overdraft limit, null for the billing
+	// settings' default (CONTRACTS §63.7); only for callers with
+	// balance:all:read, like Balance.
+	OverdraftLimit *decimal.Decimal `json:"overdraft_limit"`
 }
 
 // userColumns are what scanUser reads, from usersFrom. They are read by
@@ -53,7 +58,7 @@ const userColumns = `u.id, u.email, u.display_name, u.status, u.last_login_at, u
     u.owner_id, (SELECT o.email FROM users o WHERE o.id = u.owner_id),
     COALESCE((SELECT array_agg(k ORDER BY k) FROM (` + casbinrule.RolesOfUser + `) ur(k)), '{}'),
     ` + segment.RefColumns + `,
-    COALESCE((SELECT b.balance FROM user_balances b WHERE b.user_id = u.id), 0)::numeric(20,8)::text`
+    COALESCE((SELECT b.balance FROM user_balances b WHERE b.user_id = u.id), 0)::numeric(20,8)::text, u.overdraft_limit`
 
 const usersFrom = `users u JOIN segments s ON s.id = u.segment_id`
 
@@ -72,7 +77,7 @@ func scanUser(row store.RowScanner) (*User, error) {
 	var u User
 	var balance string
 	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Status, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt, &u.OwnerID, &u.OwnerEmail,
-		(*store.Strings)(&u.Roles), &u.Segment.ID, &u.Segment.Kind, &u.Segment.Name, &u.Segment.UserID, &balance)
+		(*store.Strings)(&u.Roles), &u.Segment.ID, &u.Segment.Kind, &u.Segment.Name, &u.Segment.UserID, &balance, &u.OverdraftLimit)
 	if err != nil {
 		return nil, err
 	}
