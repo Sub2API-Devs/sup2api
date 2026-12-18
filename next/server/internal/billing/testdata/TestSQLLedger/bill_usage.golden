@@ -1,0 +1,54 @@
+-- sql
+WITH billed AS (
+    UPDATE usage_logs u
+    SET billing_status = CASE WHEN $1::boolean THEN 'reserved' ELSE 'billed' END,
+        total_cost     = COALESCE($2::numeric, u.total_cost),
+        base_cost      = COALESCE($3::numeric, u.base_cost),
+        billing_detail = COALESCE($4::jsonb, u.billing_detail),
+        matched_tier   = COALESCE($5::varchar, u.matched_tier),
+        expr_hash      = COALESCE($6::varchar, u.expr_hash)
+    WHERE u.id = $7::bigint AND u.billing_status IN ('pending', 'failed')
+    RETURNING u.id, u.request_id, u.user_id, u.total_cost, u.billing_status
+), bal AS (
+    INSERT INTO user_balances AS b (user_id, balance)
+    SELECT r.user_id, -r.total_cost FROM billed r WHERE r.total_cost > 0
+    ON CONFLICT (user_id) DO UPDATE SET balance = b.balance + EXCLUDED.balance, updated_at = now()
+    RETURNING b.user_id, b.balance
+), led AS (
+    INSERT INTO balance_ledger (user_id, delta, balance_after, kind, ref_type, ref_id,
+        idempotency_key, operator_id, plugin_key, note)
+    SELECT r.user_id, -r.total_cost, b.balance, 'usage', 'usage', r.request_id,
+        'usage:' || r.request_id, NULL, NULL, ''
+    FROM billed r JOIN bal b ON b.user_id = r.user_id
+    RETURNING id, user_id, delta, balance_after
+), ps AS (
+    INSERT INTO pending_settlements (plugin_key, ref_id, usage_log_id, account_id, next_check_at, deadline_at, task_public_id)
+    SELECT $8::varchar, $9::varchar, r.id, $10::bigint, $11::timestamptz, $12::timestamptz, NULLIF($13::text, '')
+    FROM billed r WHERE r.billing_status = 'reserved'
+    ON CONFLICT (plugin_key, ref_id) DO NOTHING
+    RETURNING id
+), ev AS (
+    INSERT INTO events (type, payload)
+    SELECT 'usage.recorded', $14::jsonb FROM billed
+    UNION ALL
+    SELECT 'balance.changed', jsonb_build_object('user_id', l.user_id, 'ledger_id', l.id,
+        'delta', trim_scale(l.delta)::text, 'balance_after', trim_scale(l.balance_after)::text, 'kind', 'usage')
+    FROM led l
+)
+SELECT EXISTS (SELECT 1 FROM billed), COALESCE((SELECT id FROM led), 0),
+       COALESCE((SELECT balance_after FROM led), 0), EXISTS (SELECT 1 FROM ps)
+-- vars
+$1 bool false
+$2 nil
+$3 nil
+$4 nil
+$5 nil
+$6 nil
+$7 int64 3
+$8 string ""
+$9 string ""
+$10 nil
+$11 nil
+$12 nil
+$13 string ""
+$14 string "{}"

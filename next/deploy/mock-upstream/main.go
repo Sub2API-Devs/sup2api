@@ -35,7 +35,8 @@
 //	POST /{v1,v1beta1}/publishers/google/models/{m}:{action}
 //	                                Vertex AI: the Gemini actions above
 //	POST /backend-api/codex/responses  the Codex backend: OpenAI Responses, refused (400 {"detail"}) unless
-//	                                stream is true and store is false
+//	                                stream is true and store is false; answers set the __cf_bm and __oailb
+//	                                cookies and x-codex-turn-state, naming the request id (codex.go)
 //	GET  /backend-api/codex/responses  its WebSocket mode as the official Codex CLI uses it: turn state,
 //	                                codex.rate_limits, response.interrupt, connection limit, handshake
 //	                                401/429/426, x-codex-websocket-max-message-bytes (codexws.go)

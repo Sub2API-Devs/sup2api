@@ -47,9 +47,9 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// Plugin protocol 4; the usage refresh after a reset needs
-	// HostService.RefreshAccountQuota, core >= 0.3.5 (CONTRACTS §159).
-	if m.HostCompat != ">=0.3.5 <0.4.0" {
+	// Plugin protocol 4; the helper's shared state needs
+	// HostService.KVCompareAndSwap, core >= 0.3.14 (CONTRACTS §166).
+	if m.HostCompat != ">=0.3.14 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -192,17 +192,19 @@ func TestManifestShape(t *testing.T) {
 	}
 
 	// Route path -> permission: authorization routes, then the usage reset
-	// routes (docs/PLUGIN-CODEX.md §10). The reset routes act on accounts the
+	// routes (docs/PLUGIN-CODEX.md §10), then the default User-Agent the
+	// agent freeze reads (§47.4). The reset routes act on accounts the
 	// core checks the caller may act on (consume through its account action).
 	wantRoutes := []struct {
-		path, permission string
-		accounts         *manifest.RouteAccounts
+		method, path, permission string
+		accounts                 *manifest.RouteAccounts
 	}{
-		{"/auth/device/start", "codex:manage", nil}, {"/auth/device/poll", "codex:manage", nil},
-		{"/auth/codex/start", "codex:manage", nil}, {"/auth/codex/exchange", "codex:manage", nil},
-		{"/reset-credits/list", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{"body:account_id"}}},
-		{"/reset-credits/consume", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{manifest.AccountActionIDs}}},
-		{"/reset-credits/summary", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
+		{http.MethodPost, "/auth/device/start", "codex:manage", nil}, {http.MethodPost, "/auth/device/poll", "codex:manage", nil},
+		{http.MethodPost, "/auth/codex/start", "codex:manage", nil}, {http.MethodPost, "/auth/codex/exchange", "codex:manage", nil},
+		{http.MethodPost, "/reset-credits/list", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{"body:account_id"}}},
+		{http.MethodPost, "/reset-credits/consume", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{manifest.AccountActionIDs}}},
+		{http.MethodPost, "/reset-credits/summary", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
+		{http.MethodGet, codex.DefaultAgentPath, "codex:manage", nil},
 	}
 	if len(m.Routes) != len(wantRoutes) {
 		t.Fatalf("routes = %+v", m.Routes)
@@ -215,7 +217,7 @@ func TestManifestShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, r := range m.Routes {
-		if r.Method != http.MethodPost || r.Path != wantRoutes[i].path || r.Scope != "admin" || r.Permission != wantRoutes[i].permission {
+		if r.Method != wantRoutes[i].method || r.Path != wantRoutes[i].path || r.Scope != "admin" || r.Permission != wantRoutes[i].permission {
 			t.Errorf("route %d = %+v", i, r)
 		}
 		if got := manifest.EffectiveRouteAccounts(&m, r); !reflect.DeepEqual(got, wantRoutes[i].accounts) {

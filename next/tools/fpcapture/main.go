@@ -26,7 +26,8 @@
 //	    -only keeps the connections whose key contains a string (e.g.
 //	    /backend-api/codex/responses); JA4s listed in the golden's
 //	    tls_extension_order_random (or -order-random-ja4) are compared by
-//	    extension set, not order.
+//	    extension set, not order. Cookie names are compared as a set (the
+//	    official cookie store's order is random per process).
 //	fpcapture annotate cap.json...
 //	    finds the JA4s whose extension order differs between connections
 //	    across the given captures and records them in each.

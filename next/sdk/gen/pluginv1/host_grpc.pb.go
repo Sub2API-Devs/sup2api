@@ -107,6 +107,22 @@ type HostServiceClient interface {
 	KVGetMany(ctx context.Context, in *KVGetManyRequest, opts ...grpc.CallOption) (*KVGetManyResponse, error)
 	KVSetMany(ctx context.Context, in *KVSetManyRequest, opts ...grpc.CallOption) (*KVSetManyResponse, error)
 	KVDeleteMany(ctx context.Context, in *KVDeleteManyRequest, opts ...grpc.CallOption) (*KVDeleteManyResponse, error)
+	// kv compare-and-swap (grant "kv", CONTRACTS §166): one atomic
+	// conditional write of one key, run by a host-owned script. A core
+	// without it answers UNIMPLEMENTED.
+	//
+	//   - The condition: expect_found=false holds when the key does not exist
+	//     (SETNX); expect_found=true holds when it exists and its value equals
+	//     expect byte for byte.
+	//   - When it holds: delete=true deletes the key (value and ttl_seconds
+	//     are ignored); otherwise value is written with ttl_seconds (0: no
+	//     expiry, which clears an earlier one, as KVSet does).
+	//   - The answer is the key after the call: found and current. When the
+	//     condition does not hold (swapped=false) that is the value that made
+	//     it fail, so the caller does not read it again.
+	//   - Namespace, key, value and ttl rules are those of KVSet; expect is
+	//     at most 64 KiB too. Otherwise INVALID_ARGUMENT.
+	KVCompareAndSwap(ctx context.Context, in *KVCompareAndSwapRequest, opts ...grpc.CallOption) (*KVCompareAndSwapResponse, error)
 	// secrets (grant "secrets"): seal / open small values (<= 64 KiB) with the
 	// core master key (AES-256-GCM). The ciphertext is bound to the calling
 	// plugin and to `context`, so another plugin, or another row of the same
@@ -278,6 +294,26 @@ type HostServiceClient interface {
 	// must be of an account type this plugin declares (another plugin's
 	// account is NOT_FOUND). Since core 0.3.5 (Host API 11).
 	RefreshAccountQuota(ctx context.Context, in *RefreshAccountQuotaRequest, opts ...grpc.CallOption) (*RefreshAccountQuotaResponse, error)
+	// Lists groups and non-deleted accounts with their natively exposed built-in
+	// dialogue protocols (openai.chat, openai.responses, anthropic.messages,
+	// gemini.generate), without credentials, settings or proxy secrets.
+	// Requires host permission "accounts.probe".
+	ListInspectableAccounts(ctx context.Context, in *ListInspectableAccountsRequest, opts ...grpc.CallOption) (*ListInspectableAccountsResponse, error)
+	// Sends one internal diagnostic prompt to account_id on model using ONLY the
+	// account's natively declared and exposed dialogue protocol (never converted
+	// extra_protocols) and the account's full native forwarding stack (model
+	// mapping, param/header overrides, environment, plugin Execute/ExecuteStream,
+	// account proxy, netguard and CLI transport bridge), without billing any API
+	// key or triggering gateway failure-policy cooldowns.
+	// Requires host permission "accounts.probe".
+	ProbeAccountModel(ctx context.Context, in *ProbeAccountModelRequest, opts ...grpc.CallOption) (*ProbeAccountModelResponse, error)
+	// Applies or clears an automatic disable prefixed with "<plugin_key>: " on
+	// any account inspected by the calling plugin. ACTION_DISABLE auto-disables
+	// the account (respecting global and per-account auto_disable switches, never
+	// overriding manual disabled); ACTION_CLEAR lifts only automatic disables
+	// whose reason starts with "<plugin_key>: ".
+	// Requires host permission "accounts.probe".
+	SetInspectedAccountAutoState(ctx context.Context, in *SetInspectedAccountAutoStateRequest, opts ...grpc.CallOption) (*SetAccountAutomaticStateResponse, error)
 }
 
 type hostServiceClient struct {
@@ -444,6 +480,15 @@ func (c *hostServiceClient) KVSetMany(ctx context.Context, in *KVSetManyRequest,
 func (c *hostServiceClient) KVDeleteMany(ctx context.Context, in *KVDeleteManyRequest, opts ...grpc.CallOption) (*KVDeleteManyResponse, error) {
 	out := new(KVDeleteManyResponse)
 	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/KVDeleteMany", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) KVCompareAndSwap(ctx context.Context, in *KVCompareAndSwapRequest, opts ...grpc.CallOption) (*KVCompareAndSwapResponse, error) {
+	out := new(KVCompareAndSwapResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/KVCompareAndSwap", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -657,6 +702,33 @@ func (c *hostServiceClient) RefreshAccountQuota(ctx context.Context, in *Refresh
 	return out, nil
 }
 
+func (c *hostServiceClient) ListInspectableAccounts(ctx context.Context, in *ListInspectableAccountsRequest, opts ...grpc.CallOption) (*ListInspectableAccountsResponse, error) {
+	out := new(ListInspectableAccountsResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/ListInspectableAccounts", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) ProbeAccountModel(ctx context.Context, in *ProbeAccountModelRequest, opts ...grpc.CallOption) (*ProbeAccountModelResponse, error) {
+	out := new(ProbeAccountModelResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/ProbeAccountModel", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) SetInspectedAccountAutoState(ctx context.Context, in *SetInspectedAccountAutoStateRequest, opts ...grpc.CallOption) (*SetAccountAutomaticStateResponse, error) {
+	out := new(SetAccountAutomaticStateResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/SetInspectedAccountAutoState", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // HostServiceServer is the server API for HostService service.
 // All implementations must embed UnimplementedHostServiceServer
 // for forward compatibility
@@ -746,6 +818,22 @@ type HostServiceServer interface {
 	KVGetMany(context.Context, *KVGetManyRequest) (*KVGetManyResponse, error)
 	KVSetMany(context.Context, *KVSetManyRequest) (*KVSetManyResponse, error)
 	KVDeleteMany(context.Context, *KVDeleteManyRequest) (*KVDeleteManyResponse, error)
+	// kv compare-and-swap (grant "kv", CONTRACTS §166): one atomic
+	// conditional write of one key, run by a host-owned script. A core
+	// without it answers UNIMPLEMENTED.
+	//
+	//   - The condition: expect_found=false holds when the key does not exist
+	//     (SETNX); expect_found=true holds when it exists and its value equals
+	//     expect byte for byte.
+	//   - When it holds: delete=true deletes the key (value and ttl_seconds
+	//     are ignored); otherwise value is written with ttl_seconds (0: no
+	//     expiry, which clears an earlier one, as KVSet does).
+	//   - The answer is the key after the call: found and current. When the
+	//     condition does not hold (swapped=false) that is the value that made
+	//     it fail, so the caller does not read it again.
+	//   - Namespace, key, value and ttl rules are those of KVSet; expect is
+	//     at most 64 KiB too. Otherwise INVALID_ARGUMENT.
+	KVCompareAndSwap(context.Context, *KVCompareAndSwapRequest) (*KVCompareAndSwapResponse, error)
 	// secrets (grant "secrets"): seal / open small values (<= 64 KiB) with the
 	// core master key (AES-256-GCM). The ciphertext is bound to the calling
 	// plugin and to `context`, so another plugin, or another row of the same
@@ -917,6 +1005,26 @@ type HostServiceServer interface {
 	// must be of an account type this plugin declares (another plugin's
 	// account is NOT_FOUND). Since core 0.3.5 (Host API 11).
 	RefreshAccountQuota(context.Context, *RefreshAccountQuotaRequest) (*RefreshAccountQuotaResponse, error)
+	// Lists groups and non-deleted accounts with their natively exposed built-in
+	// dialogue protocols (openai.chat, openai.responses, anthropic.messages,
+	// gemini.generate), without credentials, settings or proxy secrets.
+	// Requires host permission "accounts.probe".
+	ListInspectableAccounts(context.Context, *ListInspectableAccountsRequest) (*ListInspectableAccountsResponse, error)
+	// Sends one internal diagnostic prompt to account_id on model using ONLY the
+	// account's natively declared and exposed dialogue protocol (never converted
+	// extra_protocols) and the account's full native forwarding stack (model
+	// mapping, param/header overrides, environment, plugin Execute/ExecuteStream,
+	// account proxy, netguard and CLI transport bridge), without billing any API
+	// key or triggering gateway failure-policy cooldowns.
+	// Requires host permission "accounts.probe".
+	ProbeAccountModel(context.Context, *ProbeAccountModelRequest) (*ProbeAccountModelResponse, error)
+	// Applies or clears an automatic disable prefixed with "<plugin_key>: " on
+	// any account inspected by the calling plugin. ACTION_DISABLE auto-disables
+	// the account (respecting global and per-account auto_disable switches, never
+	// overriding manual disabled); ACTION_CLEAR lifts only automatic disables
+	// whose reason starts with "<plugin_key>: ".
+	// Requires host permission "accounts.probe".
+	SetInspectedAccountAutoState(context.Context, *SetInspectedAccountAutoStateRequest) (*SetAccountAutomaticStateResponse, error)
 	mustEmbedUnimplementedHostServiceServer()
 }
 
@@ -977,6 +1085,9 @@ func (UnimplementedHostServiceServer) KVSetMany(context.Context, *KVSetManyReque
 }
 func (UnimplementedHostServiceServer) KVDeleteMany(context.Context, *KVDeleteManyRequest) (*KVDeleteManyResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method KVDeleteMany not implemented")
+}
+func (UnimplementedHostServiceServer) KVCompareAndSwap(context.Context, *KVCompareAndSwapRequest) (*KVCompareAndSwapResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method KVCompareAndSwap not implemented")
 }
 func (UnimplementedHostServiceServer) SecretSeal(context.Context, *SecretSealRequest) (*SecretSealResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SecretSeal not implemented")
@@ -1046,6 +1157,15 @@ func (UnimplementedHostServiceServer) ListConverterStatus(context.Context, *List
 }
 func (UnimplementedHostServiceServer) RefreshAccountQuota(context.Context, *RefreshAccountQuotaRequest) (*RefreshAccountQuotaResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RefreshAccountQuota not implemented")
+}
+func (UnimplementedHostServiceServer) ListInspectableAccounts(context.Context, *ListInspectableAccountsRequest) (*ListInspectableAccountsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListInspectableAccounts not implemented")
+}
+func (UnimplementedHostServiceServer) ProbeAccountModel(context.Context, *ProbeAccountModelRequest) (*ProbeAccountModelResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ProbeAccountModel not implemented")
+}
+func (UnimplementedHostServiceServer) SetInspectedAccountAutoState(context.Context, *SetInspectedAccountAutoStateRequest) (*SetAccountAutomaticStateResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetInspectedAccountAutoState not implemented")
 }
 func (UnimplementedHostServiceServer) mustEmbedUnimplementedHostServiceServer() {}
 
@@ -1380,6 +1500,24 @@ func _HostService_KVDeleteMany_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(HostServiceServer).KVDeleteMany(ctx, req.(*KVDeleteManyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_KVCompareAndSwap_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(KVCompareAndSwapRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).KVCompareAndSwap(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/KVCompareAndSwap",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).KVCompareAndSwap(ctx, req.(*KVCompareAndSwapRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1798,6 +1936,60 @@ func _HostService_RefreshAccountQuota_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostService_ListInspectableAccounts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListInspectableAccountsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).ListInspectableAccounts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/ListInspectableAccounts",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).ListInspectableAccounts(ctx, req.(*ListInspectableAccountsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_ProbeAccountModel_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProbeAccountModelRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).ProbeAccountModel(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/ProbeAccountModel",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).ProbeAccountModel(ctx, req.(*ProbeAccountModelRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_SetInspectedAccountAutoState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetInspectedAccountAutoStateRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).SetInspectedAccountAutoState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/SetInspectedAccountAutoState",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).SetInspectedAccountAutoState(ctx, req.(*SetInspectedAccountAutoStateRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // HostService_ServiceDesc is the grpc.ServiceDesc for HostService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1876,6 +2068,10 @@ var HostService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "KVDeleteMany",
 			Handler:    _HostService_KVDeleteMany_Handler,
+		},
+		{
+			MethodName: "KVCompareAndSwap",
+			Handler:    _HostService_KVCompareAndSwap_Handler,
 		},
 		{
 			MethodName: "SecretSeal",
@@ -1968,6 +2164,18 @@ var HostService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RefreshAccountQuota",
 			Handler:    _HostService_RefreshAccountQuota_Handler,
+		},
+		{
+			MethodName: "ListInspectableAccounts",
+			Handler:    _HostService_ListInspectableAccounts_Handler,
+		},
+		{
+			MethodName: "ProbeAccountModel",
+			Handler:    _HostService_ProbeAccountModel_Handler,
+		},
+		{
+			MethodName: "SetInspectedAccountAutoState",
+			Handler:    _HostService_SetInspectedAccountAutoState_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

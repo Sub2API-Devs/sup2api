@@ -79,6 +79,11 @@ type Service struct {
 	mu          sync.Mutex
 	status      map[int64]statusEntry
 	statusEpoch uint64
+
+	// Keys drops the cached authentication of a user's API keys once a
+	// change of the user commits (optional; set after New, apikey being
+	// built later).
+	Keys core.APIKeyInvalidator
 }
 
 type statusEntry struct {

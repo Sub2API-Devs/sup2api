@@ -12,6 +12,68 @@
 
 > 插件商店（迁移 0125，CONTRACTS §136、§137.6）：官方商店默认读 `https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-<分支>/index.json`（频道“正式”是 `index-main`），compose 不设 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`，也不再设 `SUB2API_MARKET_SOURCES`，本集群也没有本地市场服务（以前 `.env` 里的 `http://market:8080` 是单机栈的容器）。升级到带 0125 的核心前不用改 `.env`，升级后从两个节点的 `.env` 删掉 `MARKET_SOURCES`；步骤见 [市场 0125 发布手册](../../rollback/0.1.313-market-0125-release.md)。
 
+## 部署记录（新到旧）
+
+2026-12-18 核心 **0.3.18**（10 个内置插件补丁版本，用 `x/net` v0.64.0 重新打包，无迁移，rolling-v1 零中断；讨论串 #78，详见 CHANGELOG 2026-12-18 一节）：
+
+- 代码：develop `11d523d8e`（PR #68 合并提交，PR 检查、next CI、Security Scan 通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.18/`（脚本自 own-0.3.17 复制），worktree `~/sup2api/release-0.3.18`。codex-cli、grok-cli 自 0.3.17 没变，两个 helper 从 0.3.17 stage 复制；codex 0.7.10、modelcheck 0.3.1 逐字节复用 0.3.17 bundle；新打包 anthropic 0.6.2、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、moderation 0.16.2、newapi 0.3.1、openai 0.7.3、sub2api 0.3.1、typesafe 0.3.1（密钥 sup2api-plugins-2026）。`go version -m` 确认 12 个内置包的 24 个插件二进制都是 `x/net` v0.64.0。trust.pub 与线上一致。清单 **`514e115d8b4263cc8a9ecc91c4fab2787773d863f36cb793e00a5c944c41b2a4`**，strategy rolling，schema `71bd11c3…` 不变。
+- 备份：`~/sup2api-managed/backups/core-0.3.18-pre/before-0.3.18-20261217T181049Z.dump`（676,778,459 字节，`pg_restore --list` 934 条，sha256 `3e49cbc8…cec3`）。
+- 切换（北京时间）：预检 rolling-v1、blockers 为空（revision 641）；计划 `017d58ff5d61701e47a83654383cf2ef` 02:14:38–02:15:28，ccp 先、sup2api-1 后；3130、`api.prophey.ai`、ccp 3140 每秒探测全部 200，**中断 0 秒**。无迁移，渠道 392 没有动。02:16:25 内置 rollout 把两节点切到 10 个新补丁版本（系统同意自动批准）。
+- 核验：两节点核心 0.3.18，9 个插件 active、restarts 0；配置与升级前一致（moderation 仍关闭）；两节点日志 ERROR 0、熔断 0；分组 9 临时密钥（195，已删）4 次全部 200、billed（anthropic@0.6.2）；前后 30 分钟成功率 90.91% → 91.18%，5xx 0，分组 22 codex 前后都是 100%。记录 server `~/rel0318/`，共享目录 `thread78/deploy-server-0318.md`。
+- 回退：用 0.3.17 清单 `47214889…ad8a` 反向 rolling（零中断）；插件只升不降，10 个补丁版本留在新版本（代码相同、`hostCompat` 兼容）。
+
+2026-12-17 核心 **0.3.17**（迁移 0137 删除旧预扣、记账补到成功与熔断、codex 0.7.10、modelcheck 0.3.1，primary-first-v1；讨论串 #78，详见 CHANGELOG 2026-12-17 一节）：
+
+- 代码：develop `688a451a7`（PR #66 合并提交，PR 检查、next CI、Security Scan 通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.17/`（脚本自 own-0.3.16 复制），worktree `~/sup2api/release-0.3.17`。codex-cli 代码有变化、版本仍 0.178.0，用 cargo 新编（`b1c57b70…74cf`）；grok-cli 从 0.3.16 stage 复制；10 个版本没变的内置包逐字节复用 0.3.16 bundle，新打包 `codex-0.7.10.s2plugin`（`e8b276b6…3983b`）、`modelcheck-0.3.1.s2plugin`（`2cdf8dfa…db33e6`），密钥 sup2api-plugins-2026。trust.pub 与线上一致。清单 **`47214889fd7df50aa4075b38c180bda6752a237e25f8a3f39824f9d31cc7ad8a`**，strategy maintenance，schema `ef989c10…` → `71bd11c3…`。
+- 备份：`~/sup2api-managed/backups/core-0.3.17-pre/before-0.3.17-20261217T153052Z.dump`（676,600,570 字节，`pg_restore --list` 939 条，sha256 `77d89b87…60bb`）。
+- 切换（北京时间）：23:46:32 关 new-api 渠道 392；预检 primary-first-v1、blockers 为空（revision 639）；计划 `0768d4d249d9440d3797125c7de1b9bc` 23:49:07–23:49:53，迁移 0137 于 23:49:25 执行；中断 3130 约 8.2 秒、`api.prophey.ai` 约 10.2 秒、ccp 3140 约 9 秒，窗口内 5xx 0、499 0。23:50 内置 rollout 把两节点切到 codex 0.7.10、modelcheck 0.3.1（系统同意自动批准）。392 于 23:51:33 原样恢复。
+- 核验：两节点核心 0.3.17，9 个插件 active、restarts 0，helper 与构建一致；`request_precharges` 已删，user 1 退回 0.246（3 条 refund），旧的 failed 使用记录 722、724、726 被补记为 billed（722 补扣 0.015092）；熔断没有打开（`billing:breaker` 不存在）；配置与升级前一致（moderation 仍关闭）；两节点日志 ERROR 0；分组 9 临时密钥（194，已删）4 次全部 200、billed；升级后约 27 分钟 50 次、92.00%，5xx 0，分组 22 codex 15 次 100%。记录 server `~/rel0317/`，共享目录 `thread78/deploy-server.md`。
+- 回退：0137 之后不能直接回到 0.3.16，优先修复前进；只降 codex 用 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.8"}`（未实测）；整体回退只能停两节点、用上面的备份恢复、`redeploy` 0.3.16 清单 `8e96faca…19bb`（丢数据，未演练）。步骤见 [0137 发布手册](../../rollback/0.3.17-billing-0137-release.md)。
+
+2026-12-17 核心 **0.3.16**（codex 0.7.8 与 sub2api-codex-cli 0.178.0，无核心迁移，rolling-v1 零中断；讨论串 #71，详见 CHANGELOG 2026-12-17 一节）：
+
+- 代码：develop `2f42224bb`（PR #61 合并提交，CI 通过；本地复跑 codex-cli `cargo test`、codex 插件 `go test` 通过）。相对 0.3.15 只有 codex 插件与 codex-cli 变化，schema `ef989c10…` 不变。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.16/`（脚本自 own-0.3.15 复制，Rust 一段恢复 0.3.14 的 cargo 编译），worktree `~/sup2api/release-0.3.16`。codex-cli 用 cargo 新编（`296ec780…47c3`，0.178.0），grok-cli 从 0.3.15 stage 复制；11 个版本没变的内置包逐字节复用 0.3.15 bundle，只有 `codex-0.7.8.s2plugin` 新打包（`43721d18…becb`，密钥 sup2api-plugins-2026）。trust.pub 与线上一致。清单 **`8e96faca36b7546b620bd5891dbfb9df6f486827c27a8bc6535a4f5db50219bb`**，strategy rolling。
+- 备份：`~/sup2api-managed/backups/core-0.3.16-pre/before-0.3.16-20261217T115829Z.dump`（676,444,949 字节，`pg_restore --list` 939 条，sha256 `65a406e4…88f9`）。
+- 切换（北京时间）：预检 rolling-v1、blockers 为空（revision 637）；计划 `f25763d908eae3ec0436589378fbf6b3` 20:01:43–20:03:17，先 ccp 后 sup2api-1；3130、`api.prophey.ai`、ccp 3140 的 `/readyz` 全程 200，**中断 0 秒**。20:03:37 内置 rollout 把两节点 codex 切到 0.7.8。不需要关 new-api 渠道 392。
+- 核验：两节点核心 0.3.16、codex 0.7.8、helper 0.178.0，9 个插件 active、restarts 0；配置与升级前一致（moderation 仍关闭）；Valkey 出现 `pool:<sha>:t2`、`:r2:*` 新键，旧 `pool:<sha>` 不再被写；两节点日志 ERROR 0，`compare-and-swap`、`local state` 0；分组 9 临时密钥（192，已删）非流式、流式 4 次全部 200、billed；分组 22 codex 前后 1 小时 89.09% → 87.36%（失败都是上游 529）。记录 server `~/rel0316/`，共享目录 `thread71/deploy-server.md`。
+- 回退：先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.7"}`（未实测），再用 0.3.15 清单 `5f74da65…bec19` 反向 rolling（无迁移，零中断）。
+
+2026-12-17 核心 **0.3.15**（迁移 0135/0136 与 modelcheck 0.3.0，primary-first-v1；讨论串 #69，详见 CHANGELOG 2026-12-17 一节）：
+
+- 代码：develop `bc9f68644`（PR #59 合并提交，CI、next CI、Security Scan 通过；本地按 `next-ci.yml` 全量复跑通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.15/`（脚本自 own-0.3.14 复制），worktree `~/sup2api/release-0.3.15`。codex-cli、grok-cli 自 0.3.14 没变，两个 helper 从 0.3.14 stage 复制；11 个版本没变的内置包（含 codex 0.7.7）逐字节复用 0.3.14 bundle，只有 `modelcheck-0.3.0.s2plugin` 新打包（`bdb85c14…d03f`，密钥 sup2api-plugins-2026）。trust.pub 与线上一致。清单 **`5f74da6533a02d72d2bc21aecb15071bf924990e51954f4ab3d3b80af75bec19`**，strategy maintenance，schema `ff74a74e…` → `ef989c10…`。
+- 备份：`~/sup2api-managed/backups/core-0.3.15-pre/before-0.3.15-20261217T082545Z.dump`（676,235,718 字节，`pg_restore --list` 918 条，sha256 `b5510778…2f23`）。**这是回退到 0.3.14 的唯一途径**：托管部署跑过 0135/0136 后，0.3.14 核心拒绝启动，网关也拒绝跨 schema 的反向计划。
+- new-api 渠道 392（`prophey-cc-低注入`，原 status=1、abilities 11 条启用，00:09 UTC 后无流量）：16:39:18 在库里关闭（status=2、abilities 停用），计划完成后 16:42:34 原样恢复。其他指向 api.prophey.ai 的渠道（417、423、424、425）没有动。
+- 切换（北京时间）：预检 primary-first-v1、blockers 为空（revision 635）；计划 `ce098d9d4093e0d70c2b283ee6510388` 16:40:46–16:42:00。ccp 先转发到主节点并停止，sup2api-1 16:41:25 停机、16:41:29 执行迁移 0135、0136、16:41:31 启动，ccp 16:41:37–16:41:59 恢复。本机 3130 `/readyz` 503 **约 8.3 秒**（16:41:24.9–16:41:33.2），`api.prophey.ai` **约 9.3 秒**（16:41:27.7–16:41:37.0），ccp 本机 3140 约 7 秒（16:41:27.6–16:41:33.7）。
+- modelcheck 0.3.0：内置包随核心升级时由核心的系统同意（`ensureBuiltin`）按清单授予全部宿主权限，16:42:08 自动批准（`events` 的 scope 是 `{"subscribe":["account.deleted"]}`），rollout #351 把 0.2.1 换成 0.3.0，插件迁移 `0003_votes_history.sql`、`0004_mismatch_model.sql` 16:42:09 执行，16:42:15 active。**不会停在 `awaiting_consent`**（原“待上线”一节这么写是错的），不需要人工确认。配置（version 2，每 6 小时测分组 22）与升级前一致。已删账号的孤儿结果与 runs 为 0 行，不需要清理。
+- 核验：两节点核心 0.3.15，9 个插件 active、restarts 0；`usage_logs.source_plugin` 已存在，`plugin_auth_revisions` 14 行；失败策略、codex 设置、计费设置、moderation、modelcheck 配置与升级前一致；两节点日志 ERROR 0、panic 0；分组 9 临时密钥（191，已删）经 api.prophey.ai 和 3130 的非流式、流式 `/v1/messages` 4 次全部 200、billed。记录 server `~/rel0315/`，共享目录 `thread69/deploy-server.md`。
+- 回退：只能停两节点后用上面的备份恢复，再 `redeploy` 回 0.3.14 清单 `faa402e4…d5c4`（会丢掉备份之后的数据，未演练）；优先修复前进。modelcheck 回退到 0.2.1 前先 `DELETE FROM plg_modelcheck__results WHERE state = 'low_confidence';`（0.2.1 不认识这个状态），0003、0004 加的列和 `plg_modelcheck__runs` 表留着即可。
+- 统计口径：probe 记录（`source_plugin` 非空、`user_id = 0`）默认不进运营方的概览、汇总（含 `group_by=none/group/api_key/user`）和实时指标；要看它们传 `source=plugin` 或 `source=all`。账号侧统计和账号用量照常计入 probe 的请求数和 token（费用为 0）。
+
+
+2026-12-16 核心 **0.3.14**（在 server 上从 touwaeriol/sup2api `thread/66-pr-49-50-51-modelcheck-0-2-1-cod` `e4d0c2b5e` 构建；codex 0.7.7 跨节点共享状态（存在共用的 Valkey `plugin:kv:codex:hs:*`）、modelcheck 0.2.1（插件迁移 0002）、请求热路径三项缓存；北京时间 22:46–23:45；核心无迁移，零停机 `rolling-v1`；网关仍 0.1.141；仅 server 集群，ec2pool 仍 0.3.13；讨论串 #66）：
+- 备份 `~/sup2api-managed/backups/core-0.3.14-pre/before-0.3.14-20261216T145008Z.dump`（sha256 `b2740b18…af8332`）。构建 `stage/own-0.3.14/`：`bin/sub2api` `889d9b87…5b60`；codex-cli 用 cargo 新编（`9e6d0aa6…6cd8`，副本在共享目录 `thread66/artifacts/`），除 codex-0.7.7、modelcheck-0.2.1 外内置包逐字节复用 0.3.13 原包。清单 `faa402e469981de80579f9850f7ac51739a6afcd57f685fe5f0ee9f3eaead5c4`。
+- 计划 `5573752c6f165b6425e46b8271760f86`（revision 633 起），3130、`api.prophey.ai`、ccp 3140 的 `/readyz` 中断 0 秒；计划完成后内置升级把 codex、modelcheck 全集群统一切到新版本。随后按用户同意重新启用 #134–#149。跨节点共享（同一 pool 键序号递增、槽位不变、cached_tokens > 0）、modelcheck、调度检查与观察见 CHANGELOG 2026-12-16 一节。
+- 核验 codex 共享状态的 Valkey 只读命令：`valkey-cli` 要加 `--tls --sni valkey.prophey.ai`（URL 取自 `docker inspect sup2api-1` 的 `REDIS_URL`；脚本 `~/rel0314/r.sh`、`pools.sh`）。
+- 回滚：codex 0.7.7 生效后 0.3.13 反向计划会被 `PluginCompatibility` 拦下。先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.6"}`（未实测），两节点 0.7.6 active 后立即用 0.3.13 清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7` 建 `rolling-v1` 反向计划；modelcheck 迁移 0002 的数据改动不可逆，需要时从上面的备份取回。
+
+2026-12-16 核心 **0.3.13**（在 server 上从 touwaeriol/sup2api `thread/61/agent/a1` `f55c5de80` 构建 = develop `7475649bb` + PR #45、#46 的内容；modelcheck 0.2.0、内置 codex 换成线上 0.7.6 原包；北京时间 02:34–02:57；无迁移，零停机 `rolling-v1`；网关仍 0.1.141；讨论串 #61）：
+- 备份 `~/sup2api-managed/backups/core-0.3.13-pre/before-0.3.13-20261215T181144Z.dump`（sha256 `580a4a4e…83969c93`）。构建 `stage/own-0.3.13/`：`bin/sub2api` `d823cef2…1f02`，除 modelcheck 0.2.0 外内置包逐字节复用（codex 0.7.6 取自 0.3.10 bundle，与线上一致）。清单 `201a10d9d77e51689fbec1218863cab01ac5fefb283b63f4c3b8daec02f187e7`。
+- 计划 `eeb8d978c4aa3311e1de8f7dd28a557e`（revision 631 起），`/readyz` 中断 0 秒；modelcheck 分组 22 一批 33.9 分钟 → 3.7 分钟。核验与观察见 CHANGELOG 2026-12-16 一节。
+- 回滚：schema 不变，可用 0.3.12 清单 `6d1a4f2f407ad27c29cc70649e046e1bc152d8c0a3d314e0460f289fc666b280` 建 `rolling-v1` 反向计划（插件只升不降）。
+
+2026-12-15 核心 **0.3.12**（moderation 0.16.1，rolling-v1 零中断；详见 CHANGELOG 2026-12-15 一节）。
+
+2026-12-14 核心 **0.3.11**（在 server 上从 touwaeriol/sup2api `develop` `9f6efbfb1` 构建；计费去热点（取消预扣、单语句记账、透支上限）与新增内置插件 modelcheck 0.1.0；北京时间 03:17–03:48；迁移 0134，`primary-first-v1`；网关仍 0.1.141；讨论串 #51）：
+- 升级前两节点核心 `0.3.10`（revision 627）。备份：`~/sup2api-managed/backups/core-0.3.11-pre/before-0.3.11-20261213T191752Z.dump`（496,725,515 字节，`pg_restore --list` 934 条，sha256 `9dcb291f10830706f430ae668c679200453cd0b2f0eec75fb8c22b3709b74db5`）。
+- 构建：`bin/sub2api` sha256 `9f5aee704b9a78f576cc5ff4749c004684100247e1a619d84c43e34c12358f02`、`bin/sub2api-plugin` sha256 `88a05c4927d075e90e329443caa02e02a616f665340218fa9001a808995397e0`（与 ec2pool 逐字节一致）；10 个未变内置包逐字节复用已签名原包，新构建 `modelcheck-0.1.0.s2plugin`（install-only，未启用）与 `codex-0.7.4.s2plugin`（线上已是 `codex 0.7.6`，只升不降保持不变），17 个第一方包及 `codex 0.7.6` 离线校验全部 `HOST-VALIDATE-OK`。清单 `b00238e1edc0fa4b55806b5a3f09b43710093623842c0c4d5e8ea8c895b0500f`（bundle `9ea8f58af661e0c71e8eabc2a052f6bc2217ef89e191ee5461a293491e0fdbb3`），schema `f47a2800…2224` → `ff74a74e…4ee4`。
+- 上线与核验：计划 `9a7563b35e2012d75731e38809cb0f67`（revision 627→629），本机 `3130` `/readyz` 中断 8.5 秒（03:25:30.9→03:25:39.4），`api.prophey.ai` 中断 8.6 秒（03:25:33.6→03:25:42.2），停服时在途请求 0。两节点核心 0.3.11、迁移 134 条，8 个启用插件 active、restarts 0，`modelcheck 0.1.0` installed（未启用，approved），ERROR 0、panic 0；失败策略（revision 10）、codex、计费、审核配置前后一致。8 项冒烟 `200 billed`（临时密钥 183、184 已删）；21.5 分钟观察真实请求 456 次全部成功，零预扣、零 `503 billing busy`，469 条流水链式闭合。
+- 回退：迁移 0134 后预检拒绝直接回退；首选修复前进（0.3.12），其次手工撤销 0134 后 `redeploy` 旧清单（未演练），最后用上述备份整库恢复。详见 CHANGELOG 2026-12-14 一节。
+
+2026-12-12 核心 **0.3.9**（在 ovh 上从 `ee6d40074` 构建；内置 `codex 0.7.5` 对齐官方 `rust-v0.177.3`、`openai 0.7.2` 默认模型加 `gpt-6.3-astra`、Go 1.27.5；北京时间 19:28–19:30；无迁移，零停机滚动 `rolling-v1`；网关仍 0.1.141）：
+- 构建（`stage/own-0.3.9/`，worktree `~/sup2api/release-codex-0.7.5`）：`bin/sub2api` sha256 `419d5b61fd574d89711305da0f0c4bfcbb4d03e3c03a21f6fb4ab0c285a935fe`，9 个未变内置包逐字节复用 0.3.8 原包，新构建 `codex-0.7.5.s2plugin`（`6b2434ca…cd24d`）与 `openai-0.7.2.s2plugin`（`2a0f573a…5f816`），16 个第一方包生产模式离线校验全部 `HOST-VALIDATE-OK`。清单 `3a4d281b646531c9d7c5ae6b4a6f66b2c1c54fe3b3f35e094619eec8d544be94`（amd64 bundle `c43a599de367ca567fca6050970dd01fcfdb96225fda2eff85436f7cf2f7042b`），schema `f47a2800…2224` 不变。
+- 上线与核验（`~/rel039/`）：预检 `rolling-v1` 无阻断（expected_revision 623），计划 `5b73b933d6ec368878ab650dc8b9ba5c`（19:28:24→19:29:17，先 `sup2api-ccp` 后 `sup2api-1`，revision 623→625），`ovh 3130` 与 `api.prophey.ai` `/readyz` 全程 200 零中断。两节点核心 0.3.9、8 个启用插件全部 active（`codex 0.7.5`、`openai 0.7.2` 自动热切换）、restarts 0，两节点日志均 ERROR 0、panic 0；失败策略、codex 设置前后一致，双节点冒烟 200 billed，临时密钥已删。
+- 回滚：schema 不变，可用 0.3.8 清单 `6a6ead3d59f1727b132363288c64ec436d9cf63965862f9f3b7de3be11a517b8` 建 `rolling-v1` 反向计划（插件只升不降）。
+
 2026-12-10 核心 **0.3.8**（在 ovh 上从 touwaeriol/sup2api `main` `1b3b88966` 构建；内置 codex 0.7.3；北京时间 13:17–13:39；无迁移，零停机滚动 `rolling-v1`；网关仍 0.1.141）：
 - 备份：`~/sup2api-managed/backups/core-0.3.8-pre/before-0.3.8-20261210T052528Z.dump`（336,626,683 字节，sha256 `86807f729c2cbf6b55f1795731446c35e2f6f8c03a505b7c526cdf84493c2ab8`）。
 - 构建（`stage/own-0.3.8/`，worktree `~/sup2api/release-0.3.8`）：`bin/sub2api` sha256 `f76eb5f91ea98772adb197a9c874de9fcb0d3c4ea2b446cfdeb0067928b4fd2d`（与 ec2pool 逐字节一致），10 个未变内置包逐字节复用 0.3.7 原包，仅 `codex-0.7.3.s2plugin` 新构建，16 个第一方包离线校验全部 `HOST-VALIDATE-OK`。清单 `6a6ead3d59f1727b132363288c64ec436d9cf63965862f9f3b7de3be11a517b8`（amd64 bundle `666c8a624612a8bbbadb3a081d30d46d6b0875f4afa60fed5b3d29764237ae84`），schema `f47a2800…2224` 不变。

@@ -245,6 +245,62 @@ func (s *Service) refundAbandoned(c *gin.Context) {
 	httpapi.OK(c, gin.H{"refunded": amount, "ledger_id": ledgerRes.LedgerID})
 }
 
+// POST /usage/:id/rebill — bill a usage row that is still pending or
+// failed now, the settlement retry's way (retryOne): priced again from what
+// it froze and billed by the one billing statement (CONTRACTS §63.7). It is
+// how an administrator settles a row whose billing was given up, once its
+// cause (a price, say) is fixed. A failure is answered and counts no
+// attempt; a row given up is marked rebilled once billed.
+//
+// It moves money on the row's user's balance, so the caller must be
+// allowed to adjust that balance (core.ActOnBalance), as for a refund.
+func (s *Service) rebill(c *gin.Context) {
+	ctx := audit.Context(c)
+	id, ok := httpapi.PathID(c, "id")
+	if !ok {
+		return
+	}
+	p, status := &pending{}, ""
+	err := scanPending(frozenPrice(store.G(ctx, s.db.Gorm), ", u.id, u.billing_status").Where("u.id = ?", id).Row(), p, &p.UsageID, &status)
+	switch {
+	case store.IsNoRows(err):
+		err = core.ErrNotFound.WithMessage("usage record not found")
+	case err == nil && status != StatusPending && status != StatusFailed:
+		err = core.ErrConflict.WithMessage("only a usage record that is pending or failed can be billed again")
+	case err == nil:
+		uid, _ := core.UserID(ctx)
+		err = core.GuardOrDeny(s.Users).CanActOnUsers(ctx, uid, core.ActOnBalance, p.UserID)
+		if err == nil {
+			err = s.rebillOne(ctx, uid, p)
+		}
+	}
+	if err != nil {
+		httpapi.Fail(c, err)
+		return
+	}
+	httpapi.OK(c, gin.H{"request_id": p.RequestID, "billed": true})
+}
+
+// rebillOne bills p (retryOne), marks a given-up row rebilled and audits
+// it.
+func (s *Service) rebillOne(ctx context.Context, actor int64, p *pending) error {
+	if err := s.retryOne(ctx, p); err != nil {
+		if store.IsTransient(err) {
+			return core.ErrUnavailable.WithMessage("billing failed, try again later").WithCause(err)
+		}
+		return core.ErrConflict.WithMessage("billing failed: " + trunc(err.Error(), 500)).WithCause(err)
+	}
+	g := store.G(ctx, s.db.Gorm)
+	marker := jsonOr(map[string]string{core.AnomalyBilling: core.BillingRebilled}, "{}")
+	if err := g.Model(&model.UsageLog{}).Where("id = ? AND anomalies->>? = ?", p.UsageID, core.AnomalyBilling, core.BillingGaveUp).
+		Update("anomalies", gorm.Expr("anomalies || ?::jsonb", marker)).Error; err != nil {
+		return err
+	}
+	return audit.Audit(ctx, g, actor, "usage.rebill", "usage_log", x.Itoa64(p.UsageID), map[string]any{
+		"user_id": p.UserID, "request_id": p.RequestID,
+	})
+}
+
 // lockSettlement loads a usage row and its settlement entry, both locked, or
 // reports why the action does not apply.
 func lockSettlement(ctx context.Context, tx *gorm.DB, usageLogID int64) (*reservedRowState, *Settlement, error) {

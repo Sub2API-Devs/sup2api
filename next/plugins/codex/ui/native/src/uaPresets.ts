@@ -1,8 +1,12 @@
-// Built-in official Codex CLI (`codex-rs` 0.175.0) User-Agent presets, as the
+// Built-in official Codex CLI (`codex-rs` 0.178.0) User-Agent presets, as the
 // interactive TUI sends them:
-// `{originator}/0.175.0 ({os_type} {os_version}; {arch}) {terminal_token} ({originator}; 0.175.0)`
+// `{originator}/0.178.0 ({os_type} {os_version}; {arch}) {terminal_token} ({originator}; 0.178.0)`
 // (the app server's client suffix: the TUI initializes it as client
 // `codex-tui`, tui/src/app_server_connection.rs).
+//
+// Only Linux presets: the bundled helper's TLS fingerprint is the official
+// Linux build's, so a saved User-Agent must name Linux (isLinuxUserAgent, Go:
+// codex.isLinuxUserAgent).
 //
 // Every OS type, version string, architecture token, and built-in terminal/shell
 // token matches `codex-rs/login/src/auth/default_client.rs` (`os_info::get()`,
@@ -14,12 +18,12 @@
 // the selected OS and version.
 import type { LocalizedText } from '@sub2api/host'
 
-export const CODEX_CLI_VERSION = '0.175.0'
-const LEGACY_PRESET_VERSIONS = new Set(['0.172.0', '0.173.0', '0.174.0'])
+export const CODEX_CLI_VERSION = '0.178.0'
+const LEGACY_PRESET_VERSIONS = new Set(['0.172.0', '0.173.0', '0.174.0', '0.175.0', '0.177.3'])
 export const DEFAULT_ORIGINATOR = 'codex-tui'
 export const CUSTOM_SHELL_VALUE = '__custom__'
 
-export type PresetOSId = 'macos' | 'windows' | 'ubuntu' | 'debian' | 'arch' | 'fedora'
+export type PresetOSId = 'ubuntu' | 'debian' | 'arch' | 'fedora'
 export type UserAgentMode = 'default' | PresetOSId | 'custom'
 
 export interface OSVersionPreset {
@@ -115,175 +119,6 @@ const LINUX_COMMON_SHELLS: readonly ShellPreset[] = [
 ]
 
 export const UA_OS_PRESETS: readonly OSPresetGroup[] = [
-  {
-    id: 'macos',
-    osType: 'Mac OS',
-    label: { zh: 'macOS', en: 'macOS' },
-    shellPlaceholder: 'Apple_Terminal/455 / zsh / bash / iTerm.app',
-    versions: [
-      {
-        id: 'macos-15.5-arm64',
-        version: '15.5',
-        arch: 'arm64',
-        label: { zh: 'macOS Sequoia 15.5 · Apple Silicon (arm64)', en: 'macOS Sequoia 15.5 · Apple Silicon (arm64)' }
-      },
-      {
-        id: 'macos-15.4.1-arm64',
-        version: '15.4.1',
-        arch: 'arm64',
-        label: { zh: 'macOS Sequoia 15.4.1 · Apple Silicon (arm64)', en: 'macOS Sequoia 15.4.1 · Apple Silicon (arm64)' }
-      },
-      {
-        id: 'macos-15.3.2-arm64',
-        version: '15.3.2',
-        arch: 'arm64',
-        label: { zh: 'macOS Sequoia 15.3.2 · Apple Silicon (arm64)', en: 'macOS Sequoia 15.3.2 · Apple Silicon (arm64)' }
-      },
-      {
-        id: 'macos-26.2-arm64',
-        version: '26.2',
-        arch: 'arm64',
-        label: { zh: 'macOS Tahoe 26.2 · Apple Silicon (arm64)', en: 'macOS Tahoe 26.2 · Apple Silicon (arm64)' }
-      },
-      {
-        id: 'macos-14.7.4-arm64',
-        version: '14.7.4',
-        arch: 'arm64',
-        label: { zh: 'macOS Sonoma 14.7.4 · Apple Silicon (arm64)', en: 'macOS Sonoma 14.7.4 · Apple Silicon (arm64)' }
-      },
-      {
-        id: 'macos-15.5-x86_64',
-        version: '15.5',
-        arch: 'x86_64',
-        label: { zh: 'macOS Sequoia 15.5 · Intel (x86_64)', en: 'macOS Sequoia 15.5 · Intel (x86_64)' }
-      },
-      {
-        id: 'macos-14.7.4-x86_64',
-        version: '14.7.4',
-        arch: 'x86_64',
-        label: { zh: 'macOS Sonoma 14.7.4 · Intel (x86_64)', en: 'macOS Sonoma 14.7.4 · Intel (x86_64)' }
-      }
-    ],
-    shells: [
-      {
-        token: 'Apple_Terminal/455',
-        label: {
-          zh: '默认 · 系统终端 Terminal.app (Apple_Terminal/455)',
-          en: 'Default · Terminal.app (Apple_Terminal/455)'
-        }
-      },
-      {
-        token: 'iTerm.app/3.5.11',
-        label: { zh: 'iTerm2 · zsh (iTerm.app/3.5.11)', en: 'iTerm2 · zsh (iTerm.app/3.5.11)' }
-      },
-      SHELL_ZSH,
-      SHELL_BASH,
-      {
-        token: 'ghostty/1.1.3',
-        label: { zh: 'Ghostty · zsh (ghostty/1.1.3)', en: 'Ghostty · zsh (ghostty/1.1.3)' }
-      },
-      {
-        token: 'vscode/1.105.1',
-        label: { zh: 'VS Code / Cursor · zsh (vscode/1.105.1)', en: 'VS Code / Cursor · zsh (vscode/1.105.1)' }
-      },
-      {
-        token: 'WarpTerminal',
-        label: { zh: 'Warp · zsh (WarpTerminal)', en: 'Warp · zsh (WarpTerminal)' }
-      },
-      {
-        token: 'WezTerm/20240203-110809-5046fc22',
-        label: { zh: 'WezTerm · zsh (WezTerm)', en: 'WezTerm · zsh (WezTerm)' }
-      },
-      {
-        token: 'kitty',
-        label: { zh: 'kitty · zsh (kitty)', en: 'kitty · zsh (kitty)' }
-      },
-      {
-        token: 'Alacritty',
-        label: { zh: 'Alacritty · zsh (Alacritty)', en: 'Alacritty · zsh (Alacritty)' }
-      },
-      {
-        token: 'tmux-256color',
-        label: { zh: 'tmux · zsh / bash (tmux-256color)', en: 'tmux · zsh / bash (tmux-256color)' }
-      },
-      SHELL_XTERM
-    ]
-  },
-  {
-    id: 'windows',
-    osType: 'Windows',
-    label: { zh: 'Windows', en: 'Windows' },
-    shellPlaceholder: 'powershell / pwsh / cmd / WindowsTerminal',
-    versions: [
-      {
-        id: 'win-10.0.26100-x86_64',
-        version: '10.0.26100',
-        arch: 'x86_64',
-        label: { zh: 'Windows 11 24H2 · x86_64 (10.0.26100)', en: 'Windows 11 24H2 · x86_64 (10.0.26100)' }
-      },
-      {
-        id: 'win-10.0.26200-x86_64',
-        version: '10.0.26200',
-        arch: 'x86_64',
-        label: { zh: 'Windows 11 25H2 · x86_64 (10.0.26200)', en: 'Windows 11 25H2 · x86_64 (10.0.26200)' }
-      },
-      {
-        id: 'win-10.0.22631-x86_64',
-        version: '10.0.22631',
-        arch: 'x86_64',
-        label: { zh: 'Windows 11 23H2 · x86_64 (10.0.22631)', en: 'Windows 11 23H2 · x86_64 (10.0.22631)' }
-      },
-      {
-        id: 'win-10.0.19045-x86_64',
-        version: '10.0.19045',
-        arch: 'x86_64',
-        label: { zh: 'Windows 10 22H2 · x86_64 (10.0.19045)', en: 'Windows 10 22H2 · x86_64 (10.0.19045)' }
-      },
-      {
-        id: 'win-10.0.26100-arm64',
-        version: '10.0.26100',
-        arch: 'arm64',
-        label: { zh: 'Windows 11 24H2 · ARM64 (10.0.26100)', en: 'Windows 11 24H2 · ARM64 (10.0.26100)' }
-      }
-    ],
-    shells: [
-      {
-        token: 'WindowsTerminal',
-        label: {
-          zh: '默认 · Windows Terminal (WindowsTerminal)',
-          en: 'Default · Windows Terminal (WindowsTerminal)'
-        }
-      },
-      {
-        token: 'powershell',
-        label: { zh: 'Windows PowerShell (powershell)', en: 'Windows PowerShell (powershell)' }
-      },
-      {
-        token: 'pwsh',
-        label: { zh: 'PowerShell 7 (pwsh)', en: 'PowerShell 7 (pwsh)' }
-      },
-      {
-        token: 'cmd',
-        label: { zh: '命令提示符 CMD (cmd)', en: 'Command Prompt CMD (cmd)' }
-      },
-      {
-        token: 'vscode/1.105.1',
-        label: { zh: 'VS Code / Cursor · PowerShell (vscode/1.105.1)', en: 'VS Code / Cursor · PowerShell (vscode/1.105.1)' }
-      },
-      {
-        token: 'WezTerm/20240203-110809-5046fc22',
-        label: { zh: 'WezTerm · PowerShell (WezTerm)', en: 'WezTerm · PowerShell (WezTerm)' }
-      },
-      {
-        token: 'mintty/3.7.7',
-        label: { zh: 'Git Bash / MSYS2 · bash (mintty/3.7.7)', en: 'Git Bash / MSYS2 · bash (mintty/3.7.7)' }
-      },
-      {
-        token: 'xterm-256color',
-        label: { zh: 'SSH / WSL · bash (xterm-256color)', en: 'SSH / WSL · bash (xterm-256color)' }
-      }
-    ]
-  },
   {
     id: 'ubuntu',
     osType: 'Ubuntu',
@@ -589,8 +424,46 @@ export function pickRandomPresetUserAgent(
     if (ua !== trimmedCurrent) candidates.push(ua)
   }
   if (!candidates.length) {
-    return formatPresetUserAgent('macos', UA_OS_PRESETS[0].versions[0].id, UA_OS_PRESETS[0].shells[0].token, originator)
+    const group = UA_OS_PRESETS[0]
+    return formatPresetUserAgent(group.id, group.versions[0].id, group.shells[0].token, originator)
   }
   const idx = Math.min(candidates.length - 1, Math.max(0, Math.floor(rand() * candidates.length)))
   return candidates[idx]
+}
+
+// Systems that name a Linux distribution without the word "linux" (Go:
+// codex.linuxDistroPrefixes; the Go tests check both lists are the same).
+const LINUX_DISTRO_PREFIXES = [
+  'linux', 'ubuntu', 'debian', 'arch', 'fedora', 'alpine', 'rocky', 'alma',
+  'redhat', 'red hat', 'centos', 'nixos', 'opensuse', 'suse', 'manjaro',
+  'mint', 'pop', 'kali', 'gentoo', 'endeavouros', 'cachyos', 'zorin',
+  'elementary', 'raspbian', 'wolfi', 'void', 'alpaquita', 'alt linux',
+  'amazon linux', 'aosc', 'artix', 'bluefin', 'garuda', 'instantos',
+  'mabox', 'mariner', 'nobara', 'uos', 'opencloudos', 'euleros', 'oracle linux',
+  'pikaos', 'solus', 'ultramarine'
+]
+
+/** The lower-cased `{os_type} {os_version}` of a User-Agent's `({os}; {arch})` segment, '' without one (Go: codex.userAgentSystem). */
+export function userAgentSystem(ua: string): string {
+  const slash = ua.indexOf('/')
+  let search = slash >= 0 ? ua.slice(slash + 1) : ua
+  let open = search.indexOf('(')
+  if (open < 0) {
+    open = ua.indexOf('(')
+    if (open < 0) return ''
+    search = ua
+  }
+  const rest = search.slice(open + 1)
+  const close = rest.indexOf(')')
+  if (close < 0) return ''
+  const sys = rest.slice(0, close).trim().toLowerCase()
+  const semi = sys.indexOf(';')
+  return semi >= 0 ? sys.slice(0, semi).trim() : sys
+}
+
+/** Whether the system of `ua` is Linux or a known Linux distribution: the only User-Agents the plugin saves (Go: codex.isLinuxUserAgent). */
+export function isLinuxUserAgent(ua: string): boolean {
+  const sys = userAgentSystem(ua)
+  if (/^(mac os|macos|darwin|windows)/.test(sys)) return false
+  return sys.includes('linux') || LINUX_DISTRO_PREFIXES.some((p) => sys.startsWith(p))
 }

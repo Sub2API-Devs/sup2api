@@ -9,13 +9,14 @@
 //   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
 //     (authorization code + PKCE).
 //
-// Outbound requests match the official Codex CLI (`codex-rs` 0.175.0): headers,
+// Outbound requests match the official Codex CLI (`codex-rs` 0.178.0): headers,
 // `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
 // the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -31,7 +32,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.7.4"
+	Version = "0.7.10"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
@@ -100,6 +101,8 @@ type Plugin struct {
 	host   pluginsdk.Host
 	ep     Endpoints
 	bridge *clibridge.Bridge
+	// state serves the helper's shared state (statesvc.go).
+	state *stateService
 	// quota are the quota headers ClassifyError reads (quota.go).
 	quota            []manifest.QuotaHeader
 	now              func() time.Time
@@ -147,6 +150,7 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 	p.Handle(http.MethodPost, "/reset-credits/list", p.handleResetList)
 	p.Handle(http.MethodPost, "/reset-credits/consume", p.handleResetConsume)
 	p.Handle(http.MethodPost, "/reset-credits/summary", p.handleResetSummary)
+	p.Handle(http.MethodGet, DefaultAgentPath, p.handleDefaultAgent)
 	return p, nil
 }
 
@@ -155,6 +159,19 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 	p.host = h
 	if l := h.Logger(); l != nil {
 		p.log = l
+	}
+	// The helper keeps its per-account state in the core's KV through the
+	// shared state service, which needs compare-and-swap: no fallback to
+	// node-local state.
+	if err := probeStateCAS(ctx, h.KV(), p.log); err != nil {
+		return err
+	}
+	if dir := stateSocketDir(); dir != "" {
+		s, err := startStateService(dir, hostStateStore{kv: h.KV()}, p.log)
+		if err != nil {
+			return err
+		}
+		p.state = s
 	}
 	// The bundled helper serves the WebSocket upgrade GET /ws (CONTRACTS
 	// §157): declared at InitHost; the "native WebSocket" setting is applied
@@ -172,7 +189,14 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 		},
 		Logger: p.log,
 	}.WithWebSocket())
-	if err != nil {
+	if err == nil && b != nil && p.state == nil {
+		err = errors.New("codex: sub2api-codex-cli listens on TCP (no PLUGIN_UNIX_SOCKET_DIR), where the shared state service is not reachable")
+		_ = b.Close()
+	}
+	if err != nil || b == nil {
+		// Without a helper nothing uses the state service.
+		_ = p.state.Close()
+		p.state = nil
 		return err
 	}
 	p.bridge = b
@@ -216,5 +240,6 @@ func (p *Plugin) UpstreamWebSocket() bool {
 
 // Shutdown implements pluginsdk.Shutdowner.
 func (p *Plugin) Shutdown(_ context.Context) error {
-	return p.bridge.Close()
+	// The helper goes first: it may use the state service while stopping.
+	return errors.Join(p.bridge.Close(), p.state.Close())
 }

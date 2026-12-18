@@ -2,10 +2,13 @@ package codex
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/tidwall/gjson"
@@ -133,4 +136,24 @@ func TestDumpFingerprintCandidate(t *testing.T) {
 	if err := os.WriteFile(filepath.Clean(out), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestFingerprintStateService serves the plugin's shared state socket
+// (codex-state.sock in FPCAPTURE_STATE_DIR, an in-memory store) for the helper
+// of next/tools/fpcapture/golden/candidate.sh, which runs it in the
+// background and stops it with a signal: serve still needs the plugin's
+// statesvc. Skipped without that variable.
+func TestFingerprintStateService(t *testing.T) {
+	dir := os.Getenv("FPCAPTURE_STATE_DIR")
+	if dir == "" {
+		t.Skip("FPCAPTURE_STATE_DIR not set")
+	}
+	svc, err := startStateService(dir, newMemStateStore(), slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = svc.Close() }()
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGTERM, os.Interrupt)
+	<-stop
 }

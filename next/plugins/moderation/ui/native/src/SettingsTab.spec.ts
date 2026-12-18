@@ -48,14 +48,13 @@ afterEach(() => {
 })
 enableAutoUnmount(afterEach)
 
-/** The defaults of the settings (mode and sim_*: kept as stored, on no page). */
+/** The defaults of the settings (mode: kept as stored, on no page). */
 const DEFAULTS = {
   enabled: false, fail_policy: 'open', block_status: 403, block_message: 'Your request was blocked by content moderation. Please revise your input and try again.',
   auto_watch: true, watch_days: 30, error_rate_alert_percent: 5, notify_webhook_url: '', notify_webhook_secret: '', record_pass: false, store_text: true,
   hit_retention_days: 180, other_retention_days: 30, stats_retention_days: 90,
   max_concurrency: 16, queue_size: 1000, ttft_timeout_ms: 10000, verdict_cache_days: 7, input_max_chars: 12000,
   input_max_chunks: 8, input_max_images: 8, max_inflight_mb: 128, min_chars: 2,
-  sim_enabled: false, sim_block_threshold: 0.85, sim_review_threshold: 0.5, sim_containment: 0.9, sim_confirmed_threshold: 0.8, sim_min_shingles: 30,
   mode: 'enforce', api_key: ''
 }
 /** Settings as GET returns them with every optional key set, but the 0.1 API key (secrets masked). */
@@ -67,7 +66,7 @@ delete STORED.api_key
 const PAGES = {
   settings: [
     'enabled',
-    'verdict_cache_days', 'sim_enabled', 'sim_block_threshold', 'sim_review_threshold', 'sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles',
+    'verdict_cache_days',
     'min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images',
     'block_status', 'block_message',
     'record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days',
@@ -84,8 +83,7 @@ const LEGAL: Record<string, unknown> = {
   store_text: false, hit_retention_days: 365, other_retention_days: 60,
   stats_retention_days: 30, max_concurrency: 32, queue_size: 5000, ttft_timeout_ms: 20000, verdict_cache_days: 0,
   input_max_chars: 1000, input_max_chunks: 4, input_max_images: 0,
-  max_inflight_mb: 256, min_chars: 10,
-  sim_enabled: true, sim_block_threshold: 0.9, sim_review_threshold: 0.6, sim_containment: 0.95, sim_confirmed_threshold: 0.7, sim_min_shingles: 50
+  max_inflight_mb: 256, min_chars: 10
 }
 /** Values the rules refuse (a switch offers no such value). */
 const ILLEGAL: Record<string, unknown[]> = {
@@ -107,13 +105,9 @@ const ILLEGAL: Record<string, unknown[]> = {
   input_max_chunks: [0, 33, 1.5],
   input_max_images: [-1, 33, 0.5],
   max_inflight_mb: [15, 4097, 16.5],
-  min_chars: [-1, 1001, 0.5],
-  sim_block_threshold: [-0.1, 1.5],
-  sim_review_threshold: [-0.1, 0.85, 0.9],
-  sim_containment: [1.1],
-  sim_min_shingles: [0, 1001, 1.5]
+  min_chars: [-1, 1001, 0.5]
 }
-const SWITCHES = ['enabled', 'auto_watch', 'record_pass', 'store_text', 'sim_enabled']
+const SWITCHES = ['enabled', 'auto_watch', 'record_pass', 'store_text']
 const ENUMS = ['fail_policy']
 const DURATIONS: string[] = []
 const SECRETS = ['notify_webhook_url', 'notify_webhook_secret']

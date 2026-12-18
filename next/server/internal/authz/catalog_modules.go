@@ -129,10 +129,11 @@ var coreModules = []coreModule{
 		{key: perm.UsageAccountRead, en: "View account usage", zh: "查看账号的使用记录", sensitive: true,
 			desc: lt("View the usage logs and statistics of accounts within the scope granted, without users, API keys or billed amounts.", "查看授权范围内账号的使用记录与统计，不含用户、API Key 与计费金额。"), requires: req(perm.AccountRead)},
 		// Reconcile again, or refund, a pre-charged request the core gave up
-		// on (CONTRACTS §25.4). It moves money, so it is sensitive and is
-		// not implied by reading usage.
-		{key: perm.UsageSettle, en: "Reconcile or refund pre-charged usage", zh: "重新核对或退款预扣费用", sensitive: true,
-			desc: lt("Reconcile again or refund a pre-charged request the core gave up on.", "对核心放弃结算的预扣费请求重新核对或退款。"), requires: req(perm.UsageAllRead)},
+		// on (CONTRACTS §25.4), and bill a usage row whose billing it gave up
+		// (CONTRACTS §63.7). It moves money, so it is sensitive and is not
+		// implied by reading usage.
+		{key: perm.UsageSettle, en: "Settle usage the core gave up on", zh: "处理核心放弃结算的用量", sensitive: true,
+			desc: lt("Reconcile again or refund a pre-charged request the core gave up on, and bill again usage whose billing was given up.", "对核心放弃结算的预扣费请求重新核对或退款，以及重新记账放弃记账的使用记录。"), requires: req(perm.UsageAllRead)},
 	}},
 	{"sticky", lt("Sticky sessions", "粘性会话"), []corePerm{
 		{key: perm.StickyRead, en: "View sticky sessions", zh: "查看粘性会话",

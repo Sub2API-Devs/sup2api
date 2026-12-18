@@ -26,7 +26,7 @@ describe('CodexSettings', () => {
       ws_max_connections: 8
     })
     expect(settings.dirty.value).toBe(false)
-    await input(w, 'user-agent').setValue('my-agent/1.0')
+    await input(w, 'user-agent').setValue('my-agent/1.0 (Linux 6.12.0; x86_64)')
     await input(w, 'session-pool-size').setValue('6')
     await input(w, 'session-ttl-minutes').setValue('180')
     await input(w, 'turn-pool-size').setValue('7')
@@ -36,7 +36,7 @@ describe('CodexSettings', () => {
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
-        user_agent: 'my-agent/1.0',
+        user_agent: 'my-agent/1.0 (Linux 6.12.0; x86_64)',
         originator: '',
         session_pool_size: 6,
         session_ttl_minutes: 180,
@@ -70,7 +70,7 @@ describe('CodexSettings', () => {
     ]) {
       expect(w.text()).toContain(key)
     }
-    expect(input(w, 'user-agent').attributes('placeholder')).toBe('codex-tui/0.175.0')
+    expect(input(w, 'user-agent').attributes('placeholder')).toBe('codex-tui/0.178.0')
     expect(input(w, 'originator').attributes('placeholder')).toBe('codex-tui')
     expect(input(w, 'session-pool-size').attributes('placeholder')).toBe('4')
     expect(input(w, 'session-ttl-minutes').attributes('placeholder')).toBe('240')
@@ -87,27 +87,29 @@ describe('CodexSettings', () => {
     expect(w.find('[data-testid="settings-save-bar"]').exists()).toBe(false)
   })
 
-  it('populates default User-Agent from built-in OS, shell presets and custom shell input', async () => {
+  it('populates default User-Agent from built-in Linux, shell presets and custom shell input', async () => {
     const { w, core, settings } = await mountSettings({})
-    await w.get('[data-testid="codex-settings-ua-os"]').setValue('2') // windows
-    expect(settings.value().user_agent).toBe('codex-tui/0.175.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.175.0)')
+    const osSelect = w.get('[data-testid="codex-settings-ua-os"]')
+    expect(osSelect.findAll('option').map((o) => o.text())).toEqual(['agent.uaModeDefault', 'Ubuntu', 'Debian', 'Arch Linux', 'Fedora', 'agent.uaModeCustom'])
+    await osSelect.setValue('2') // debian
+    expect(settings.value().user_agent).toBe('codex-tui/0.178.0 (Debian 12.0.0; x86_64) xterm-256color (codex-tui; 0.178.0)')
 
-    // Switch Windows shell to built-in powershell (index 1) and cmd (index 3)
+    // Switch the shell to built-in zsh (index 2) and fish (index 3)
     const shellSelect = w.get('[data-testid="codex-settings-ua-shell"]')
-    await shellSelect.setValue('1')
-    expect(settings.value().user_agent).toBe('codex-tui/0.175.0 (Windows 10.0.26100; x86_64) powershell (codex-tui; 0.175.0)')
+    await shellSelect.setValue('2')
+    expect(settings.value().user_agent).toBe('codex-tui/0.178.0 (Debian 12.0.0; x86_64) zsh (codex-tui; 0.178.0)')
     await shellSelect.setValue('3')
-    expect(settings.value().user_agent).toBe('codex-tui/0.175.0 (Windows 10.0.26100; x86_64) cmd (codex-tui; 0.175.0)')
+    expect(settings.value().user_agent).toBe('codex-tui/0.178.0 (Debian 12.0.0; x86_64) fish (codex-tui; 0.178.0)')
 
-    // Pick custom shell option (last option in Windows shell list = index 8) and enter a custom token
-    await shellSelect.setValue('8')
+    // Pick custom shell option (last option in the Linux shell list = index 12) and enter a custom token
+    await shellSelect.setValue('12')
     const customShell = w.get('[data-testid="codex-settings-ua-shell-custom"]')
     await customShell.setValue('Tabby/1.0.215')
-    expect(settings.value().user_agent).toBe('codex-tui/0.175.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex-tui; 0.175.0)')
+    expect(settings.value().user_agent).toBe('codex-tui/0.178.0 (Debian 12.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.178.0)')
 
     await input(w, 'originator').setValue('codex_exec')
-    expect(settings.value()).toEqual({
-      user_agent: 'codex_exec/0.175.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.175.0)',
+    const want = {
+      user_agent: 'codex_exec/0.178.0 (Debian 12.0.0; x86_64) Tabby/1.0.215 (codex_exec; 0.178.0)',
       originator: 'codex_exec',
       session_pool_size: 4,
       session_ttl_minutes: 240,
@@ -115,20 +117,18 @@ describe('CodexSettings', () => {
       turn_ttl_minutes: 10,
       native_websocket: true,
       ws_max_connections: 8
-    })
+    }
+    expect(settings.value()).toEqual(want)
     expect(await settings.save()).toBe(true)
-    expect(core.puts).toEqual([
-      {
-        user_agent: 'codex_exec/0.175.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.175.0)',
-        originator: 'codex_exec',
-        session_pool_size: 4,
-        session_ttl_minutes: 240,
-        turn_pool_size: 5,
-        turn_ttl_minutes: 10,
-        native_websocket: true,
-        ws_max_connections: 8
-      }
-    ])
+    expect(core.puts).toEqual([want])
+  })
+
+  it('refuses to save a User-Agent whose system is not Linux, saying why', async () => {
+    const { w, core, settings } = await mountSettings({})
+    await input(w, 'user-agent').setValue('codex-tui/0.178.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.178.0)')
+    expect(await settings.save()).toBe(false)
+    expect(core.puts).toEqual([])
+    expect(w.text()).toContain('agent.notLinux')
   })
 })
 
@@ -137,8 +137,12 @@ describe('CodexSettings', () => {
 describe('CodexSettings rules', () => {
   const cases: Array<{ name: string; set: M; ok: boolean }> = [
     { name: 'defaults', set: {}, ok: true },
-    { name: 'both set', set: { user_agent: 'sup2api-codex/0.2.0', originator: 'codex_cli_rs' }, ok: true },
-    { name: 'a tab is allowed', set: { user_agent: 'a\tb' }, ok: true },
+    { name: 'both set', set: { user_agent: 'sup2api-codex/0.2.0 (Ubuntu 24.4.0; x86_64)', originator: 'codex_cli_rs' }, ok: true },
+    { name: 'a tab is allowed', set: { user_agent: 'a\tb (Debian 13.0.0; x86_64)' }, ok: true },
+    { name: 'a Linux preset', set: { user_agent: 'codex-tui/0.178.0 (Fedora 41.0.0; x86_64) gnome-terminal (codex-tui; 0.178.0)' }, ok: true },
+    { name: 'a macOS User-Agent', set: { user_agent: 'codex-tui/0.178.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.178.0)' }, ok: false },
+    { name: 'a Windows User-Agent', set: { user_agent: 'codex_cli_rs/0.178.0 (Windows 10.0.26100; x86_64) WindowsTerminal' }, ok: false },
+    { name: 'a User-Agent without a system', set: { user_agent: 'sup2api-codex/0.2.0' }, ok: false },
     { name: 'a line break in the User-Agent', set: { user_agent: 'a\nb' }, ok: false },
     { name: 'a NUL in the originator', set: { originator: 'a\u0000' }, ok: false },
     { name: 'DEL in the originator', set: { originator: 'a\u007f' }, ok: false },

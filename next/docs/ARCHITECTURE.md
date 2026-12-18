@@ -87,7 +87,7 @@ flowchart LR
   end
 
   pg[("PostgreSQL<br/>public：核心表、各插件的表（plg_&lt;key&gt;__*）<br/>updater：升级计划")]
-  redis[("Redis / Valkey<br/>会话 · 节点注册 · 并发槽位 · 冷却 · 余额缓存<br/>分布式锁 · 广播 · 节点密钥登记")]
+  redis[("Redis / Valkey<br/>会话 · 节点注册 · 并发槽位 · 冷却 · 余额缓存 · 记账熔断<br/>分布式锁 · 广播 · 节点密钥登记")]
   rel["更新源<br/>GitHub Releases 或 HTTPS 目录（releases.json）<br/>核心与网关的清单与安装物"]
   market["插件市场索引<br/>静态 JSON（HTTPS，登记处审核）"]
   up["上游<br/>api.anthropic.com 等"]
@@ -185,7 +185,7 @@ flowchart LR
     cool["cooldown:account:{id}"]
     bal["balance:{user_id}<br/>余额缓存"]
     locks["lock:*<br/>任务、事件投递、对账、内置插件安装<br/>插件锁 lock:plugin:{key}:*"]
-    bus["广播频道<br/>plugin:events · authz:changed<br/>account:changed · config:changed"]
+    bus["广播频道<br/>plugin:events · authz:changed<br/>account:changed · config:changed<br/>apikey:changed"]
   end
   subgraph pg["PostgreSQL"]
     desired["插件期望状态 · 发布记录（提交点）"]
@@ -554,7 +554,7 @@ guard-0.1.0.s2plugin
 flowchart LR
   subgraph host["核心"]
     rt["grpcRuntime"]
-    hs["HostService<br/>Log · KVGet/KVSet/KVDelete/KVList · KVGetMany/KVSetMany/KVDeleteMany（CONTRACTS §93） · GetDSN<br/>AuthzCheck · AccountScopeCheck · LedgerCredit/LedgerDebit · Publish<br/>ListAccounts · GetAccount（CONTRACTS §124）<br/>LockAcquire/LockRenew/LockRelease（CONTRACTS §27.3）<br/>RelayUpstream · ExecuteHTTP（CONTRACTS §112）"]
+    hs["HostService<br/>Log · KVGet/KVSet/KVDelete/KVList · KVGetMany/KVSetMany/KVDeleteMany（CONTRACTS §93） · KVCompareAndSwap（CONTRACTS §166） · GetDSN<br/>AuthzCheck · AccountScopeCheck · LedgerCredit/LedgerDebit · Publish<br/>ListAccounts · GetAccount（CONTRACTS §124）<br/>LockAcquire/LockRenew/LockRelease（CONTRACTS §27.3）<br/>RelayUpstream · ExecuteHTTP（CONTRACTS §112）"]
     eg["EgressService<br/>Dial（双向流）"]
   end
   subgraph plugin["插件进程"]
@@ -673,7 +673,7 @@ stateDiagram-v2
 |---|---|
 | 🟢 低 | `kv`、`config`、`log`、`broadcast`、`secrets`（§72.2）、`prices`（只读按模型价格试算费用，§72.13.1） |
 | 🟡 中 | `routes.admin`、`routes.user`、`events`、`jobs`、`ui.menu`、`ui.iframe`、`authz.read`（`AuthzCheck` 查询非本插件的权限 key）、`lock`（CONTRACTS §27.3）、`fs.data`（读写本插件的数据目录，不授予时插件不能读写任何文件，CONTRACTS §43.8） |
-| 🟠 高 | `accounts.auto_state`、`db.schema`、`net`（白名单模式下；内核 seccomp 禁死直连外部套接字，只能经核心 `EgressService` 隧道出网，平台插件不得申请）、`routes.public`、`routes.webhook`、`gateway.hook`、`gateway.endpoint`、`gateway.observe`、`platform.register`、`scheduler.rank`、`sticky.clear`（§74.2）、`payment.gateway`（验签通过的通知可把本网关的订单标为已支付，金额以订单为准，§140）、`users.read`、`notify.send`（经其他插件的渠道向任意外部地址发通知，核心限速，§74.4） |
+| 🟠 高 | `accounts.auto_state`、`accounts.probe`（用所有插件账号的原生对话协议发诊断请求并自动停用回答不符的账号，§163）、`db.schema`、`net`（白名单模式下；内核 seccomp 禁死直连外部套接字，只能经核心 `EgressService` 隧道出网，平台插件不得申请）、`routes.public`、`routes.webhook`、`gateway.hook`、`gateway.endpoint`、`gateway.observe`、`platform.register`、`scheduler.rank`、`sticky.clear`（§74.2）、`payment.gateway`（验签通过的通知可把本网关的订单标为已支付，金额以订单为准，§140）、`users.read`、`notify.send`（经其他插件的渠道向任意外部地址发通知，核心限速，§74.4） |
 | 🔴 极高 | `ledger.credit`、`ledger.debit`、`ui.native`、`users.write`、`db.core_read`（清单 `database.access` 申请的插件以外的表，CONTRACTS §130.4）、`exec`（执行随包附带的 `scope.binaries` 辅助二进制，CONTRACTS §43.8、§143.1）、`net.direct`（无 `scope`；放开内核 seccomp 对 `AF_INET`/`AF_INET6` 外部套接字的封锁，允许插件及其随包辅助 CLI 直接建立外部连接并自动应用核心随请求下发的账号代理，CONTRACTS §43.8、§143.1） |
 
 - 高和极高风险需要逐项勾选；极高风险只能由拥有 `plugin:grant:critical` 的用户批准（2026-10-05 起不再要求再次输入密码，CONTRACTS §3.3）
@@ -819,7 +819,7 @@ sequenceDiagram
 - **插件改写调度参数（可选扩展点，CONTRACTS §24）**：声明了 `scheduler.rank` 的插件可以为**一次请求**改写候选账号的 `priority` 和 `weight`，核心拿改写后的值跑上面这套算法。只对**未命中粘性绑定**的请求调用，每个请求一次（失败切换复用结果），多个插件按 `order` 串行、后者看到前者的结果；超时、出错或结果非法一律 fail open，退回账号自身的值。候选集的筛选、并发槽位、限流、冷却、端点与模型支持性仍全部由核心把关 —— **核心保留最终调度权**，插件只是临时改写账号本来就有的两个参数，不能凭空加账号，也不写库。本次实际发生的改写记入 `usage_logs.sched_decisions`（jsonb，迁移 0011，接口暂不暴露，CONTRACTS §24.5）
 - 限流：rpm/tpm 逐条记录，判断和展示都是精确的近 60 秒（CONTRACTS §68.3），tpm 设了上限时准入即预占（§78.3）；tpd 已移除；spm 是 60 秒滚动窗口内去重的会话数（会话 = 粘性会话键，无粘性规则时每请求一会话；窗口内已有的会话总是放行）。达到上限的账号在本窗口内不参与调度；全部不可用时返回 429 `rate_limited`
 - 模型映射：选定账号后，核心把请求里的模型（body `modelPath` / 路径参数 / `RequestMeta.model`）换成映射后的模型再交给插件，`usage_logs.upstream_model` 记录映射后的模型；计费、白名单、粘性、钩子都看客户端模型
-- 每个节点缓存分组内的账号快照，`account:changed` 广播时失效
+- 每个节点缓存分组内的账号快照（过期后先用旧快照、后台刷新），`account:changed` 广播时按账号失效相关分组（CONTRACTS §167）
 - 并发：账号槽位按 `accounts.max_concurrency`，API Key 槽位按 `api_keys.max_concurrency`（§60），都在 Redis 用 Lua 原子获取；不按用户限制并发（`users.max_concurrency` 列已废弃，保留只为滚动升级时旧核心可读）
 
 ### 6.3 网关钩子
@@ -1142,7 +1142,7 @@ CREATE TABLE model_price_history (
 - 匹配：先按请求的账号分组和完整模型 ID 取模型价格，没有就按完整模型 ID 精确匹配全局价（每个模型只有一条）
 - 费用 = 表达式结果 × 倍率。倍率是 Key 所有者在该账号分组调这个模型生效的那一层：用户分组倍率在鉴权时读出，模型倍率和用户分组模型倍率出自价格快照，由 `core.RateLevels.Rate` 选出；预扣和结算用的是同一个数。命中模型价格时执行的是它自己的表达式
 - 模型价格和全局价都找不到：拒绝请求（返回 403 `model_price_not_configured`），没有放行途径（CONTRACTS §17.3）
-- 编译结果按 `expr_hash` 缓存；价格变更通过 `config:changed` 广播，各节点立即生效。模型价格、模型倍率、用户分组模型倍率与全局价在同一个价格快照里，同样失效；授权、用户分组倍率和基本倍率不经缓存，每个请求鉴权时读库
+- 编译结果按 `expr_hash` 缓存；价格变更通过 `config:changed` 广播，各节点立即生效。模型价格、模型倍率、用户分组模型倍率与全局价在同一个价格快照里，同样失效；授权、用户分组倍率和基本倍率随 API Key 鉴权读出，进各节点的鉴权缓存，相关写入提交后经 `apikey:changed` 立即失效（CONTRACTS §168）
 - 价格试算接口 `POST /api/prices/preview`：输入用量样本、请求头、请求参数，返回费用、命中档位、加价规则；页面上的计算器和保存前的预览都用它。它试的是一条全局价；“某个用户在某个账号分组调用某个模型实际付多少”用 `POST /pricing/quote`，它走真实计费的同一条路径（CONTRACTS §97.6）
 
 #### 保存时校验

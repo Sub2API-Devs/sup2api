@@ -91,6 +91,10 @@ type Message struct {
 	RolloutID int64  `json:"rollout_id,omitempty"`
 }
 
+// MessageConfig reports a committed change of the plugin's settings or
+// grants (install.Notify); every node reloads its snapshots of the plugin.
+const MessageConfig = "config"
+
 // MessageResources asks every node to restart the plugin's instances with
 // the resource limits now stored in plugins.resource_limits.
 const MessageResources = "resources"
@@ -99,6 +103,16 @@ const MessageResources = "resources"
 // process runs with outdated resource limits (grpcruntime.Instance).
 type limitsAware interface {
 	LimitsStale() bool
+}
+
+// grantsRefresher is implemented by instances whose grant snapshot can be
+// refreshed apart from the Configure acknowledgement (grpcruntime.Instance):
+// Refresh is RefreshGrants then Reconfigure. RefreshGrantsAt skips the
+// reload when the snapshot was loaded at the plugin's authorization
+// revision (0 is unknown and always reloads).
+type grantsRefresher interface {
+	RefreshGrantsAt(ctx context.Context, revision int64) error
+	Reconfigure(ctx context.Context) error
 }
 
 // broadcastReceiver is implemented by instances that accept cluster

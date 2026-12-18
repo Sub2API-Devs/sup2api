@@ -22,20 +22,33 @@ type agentCase struct {
 	want     agent
 }
 
+// Saved User-Agents name Linux (savedAgentError).
+const (
+	uaPlugin = "ua-plugin/1 (Linux 6.12.0; x86_64) xterm"
+	uaAcct   = "ua-acct/1 (Ubuntu 24.4.0; aarch64) kitty"
+)
+
 var agentCases = []agentCase{
 	{"built-in", nil, ``, agent{UserAgent, Originator}},
 	{"empty settings", map[string]string{"user_agent": " ", "originator": ""}, `,"user_agent":"","originator":" "`, agent{UserAgent, Originator}},
-	{"settings", map[string]string{"user_agent": "ua-plugin", "originator": "or-plugin"}, ``, agent{"ua-plugin", "or-plugin"}},
-	{"account over settings", map[string]string{"user_agent": "ua-plugin", "originator": "or-plugin"}, `,"user_agent":"ua-acct","originator":"or-acct"`, agent{"ua-acct", "or-acct"}},
-	{"each header on its own", map[string]string{"user_agent": "ua-plugin"}, `,"originator":"or-acct"`, agent{"ua-plugin", "or-acct"}},
-	{"account only", nil, `,"user_agent":" ua-acct "`, agent{"ua-acct", Originator}},
+	{"settings", map[string]string{"user_agent": uaPlugin, "originator": "or-plugin"}, ``, agent{uaPlugin, "or-plugin"}},
+	{"account over settings", map[string]string{"user_agent": uaPlugin, "originator": "or-plugin"}, `,"user_agent":"` + uaAcct + `","originator":"or-acct"`, agent{uaAcct, "or-acct"}},
+	{"each header on its own", map[string]string{"user_agent": uaPlugin}, `,"originator":"or-acct"`, agent{uaPlugin, "or-acct"}},
+	{"account only", nil, `,"user_agent":" ` + uaAcct + ` "`, agent{uaAcct, Originator}},
 	// Stored values equal to the former default (codex_cli_rs) follow the
 	// current one (CONTRACTS §36.4) ...
 	{"former default stored", map[string]string{"user_agent": legacyUAForTest(), "originator": LegacyOriginator},
 		`,"user_agent":"` + legacyUAForTest() + `","originator":"codex_cli_rs"`, agent{UserAgent, Originator}},
 	// ... but an operator's codex_cli_rs preset keeps both headers.
-	{"codex_cli_rs preset", nil, `,"user_agent":"codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455","originator":"codex_cli_rs"`,
-		agent{"codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455", LegacyOriginator}},
+	{"codex_cli_rs preset", nil, `,"user_agent":"codex_cli_rs/0.178.0 (Ubuntu 24.4.0; x86_64) xterm-256color","originator":"codex_cli_rs"`,
+		agent{"codex_cli_rs/0.178.0 (Ubuntu 24.4.0; x86_64) xterm-256color", LegacyOriginator}},
+	// A saved official User-Agent of an older version (a frozen account's
+	// after an upgrade) is sent with OfficialVersion, in both places.
+	{"older official version", map[string]string{"user_agent": "codex_cli_rs/0.174.0 (Fedora 41.0.0; x86_64) gnome-terminal"},
+		`,"user_agent":"codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)"`,
+		agent{"codex-tui/" + OfficialVersion + " (Debian 13.0.0; x86_64) xterm-256color (codex-tui; " + OfficialVersion + ")", Originator}},
+	{"older official version in the settings", map[string]string{"user_agent": "codex_cli_rs/0.174.0 (Fedora 41.0.0; x86_64) gnome-terminal"}, ``,
+		agent{"codex_cli_rs/" + OfficialVersion + " (Fedora 41.0.0; x86_64) gnome-terminal", Originator}},
 }
 
 // legacyUAForTest is this host's former default User-Agent at 0.173.0.
@@ -53,16 +66,16 @@ func TestDefaultAgentIsTheTUI(t *testing.T) {
 	if Originator != "codex-tui" {
 		t.Fatalf("Originator = %q", Originator)
 	}
-	if !strings.HasPrefix(UserAgent, "codex-tui/0.175.0 (") || !strings.HasSuffix(UserAgent, " (codex-tui; 0.175.0)") {
+	if !strings.HasPrefix(UserAgent, "codex-tui/0.178.0 (") || !strings.HasSuffix(UserAgent, " (codex-tui; 0.178.0)") {
 		t.Fatalf("UserAgent = %q", UserAgent)
 	}
 	if got := formatCodexUserAgent("codex-tui", "Debian 13.0.0", "x86_64", "xterm-256color"); got !=
-		"codex-tui/0.175.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.175.0)" {
+		"codex-tui/0.178.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.178.0)" {
 		t.Fatalf("formatCodexUserAgent = %q", got)
 	}
 	for in, want := range map[string]string{
-		"codex-tui/0.175.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.175.0)": "codex_cli_rs/0.175.0 (Debian 13.0.0; x86_64) xterm-256color",
-		"codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                  "codex_cli_rs/0.175.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+		"codex-tui/0.178.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.178.0)": "codex_cli_rs/0.178.0 (Debian 13.0.0; x86_64) xterm-256color",
+		"codex_cli_rs/0.178.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                  "codex_cli_rs/0.178.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 		"sup2api-codex/0.2.0": "sup2api-codex/0.2.0",
 	} {
 		if got := appServerUserAgent(in); got != want {
@@ -245,12 +258,25 @@ func TestValidateSettings(t *testing.T) {
 			t.Errorf("%s: Configure accepted it", c.settings)
 		}
 	}
+	// A user_agent whose system is not Linux is refused when it is saved,
+	// but a stored one still configures the plugin.
+	for _, ua := range nonLinuxUserAgents {
+		settings := `{"user_agent":"` + ua + `"}`
+		resp, err := h.ValidateSettings(settings, nil)
+		if errs := resp.GetErrors(); err != nil || len(errs) != 1 || errs[0].GetField() != "user_agent" || errs[0].GetCode() != "linux_only" ||
+			!strings.Contains(errs[0].GetMessage(), "must be Linux") || !strings.Contains(errs[0].GetMessage(), "必须是 Linux") {
+			t.Errorf("%s: errors = %v %v, want user_agent linux_only", settings, errs, err)
+		}
+		if err := mustPlugin(DefaultEndpoints).Configure(context.Background(), pluginsdk.Config{JSON: []byte(settings)}); err != nil {
+			t.Errorf("%s: Configure refused a stored value: %v", settings, err)
+		}
+	}
 	// Values are trimmed before the check, as an account's own are, and the
 	// trimmed settings are what the core stores.
 	for ok, normalized := range map[string]string{
-		`{}`: "", `{"user_agent":"","originator":""}`: "", `{"user_agent":"sup2api-codex/0.2.0\tx","originator":"codex_cli_rs"}`: "",
-		`{"user_agent":"UA/1\n","originator":" o\r\n"}`:       `{"originator":"o","user_agent":"UA/1"}`,
-		`{"user_agent":" "}`:                                  `{"user_agent":""}`,
+		`{}`: "", `{"user_agent":"","originator":""}`: "", `{"user_agent":"sup2api-codex/0.2.0 (Linux 6.12.0; x86_64)\tx","originator":"codex_cli_rs"}`: "",
+		`{"user_agent":"UA/1 (Debian 13.0.0; x86_64) xterm\n","originator":" o\r\n"}`: `{"originator":"o","user_agent":"UA/1 (Debian 13.0.0; x86_64) xterm"}`,
+		`{"user_agent":" "}`: `{"user_agent":""}`,
 		`{"session_pool_size":4,"session_ttl_minutes":240}`:   "",
 		`{"session_pool_size":0,"session_ttl_minutes":5}`:     "",
 		`{"session_pool_size":64,"session_ttl_minutes":1440}`: "",
@@ -263,10 +289,10 @@ func TestValidateSettings(t *testing.T) {
 		}
 	}
 	p := mustPlugin(DefaultEndpoints)
-	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"user_agent":"UA/1\n","originator":" o\r\n"}`)}); err != nil {
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"user_agent":"UA/1 (Debian 13.0.0; x86_64) xterm\n","originator":" o\r\n"}`)}); err != nil {
 		t.Fatalf("configure trimmed values: %v", err)
 	}
-	if got := p.agent(credentials{}); got != (agent{UserAgent: "UA/1", Originator: "o"}) {
+	if got := p.agent(credentials{}); got != (agent{UserAgent: "UA/1 (Debian 13.0.0; x86_64) xterm", Originator: "o"}) {
 		t.Fatalf("agent = %+v, want the trimmed settings", got)
 	}
 	if size, ttl := p.settings.Load().sessionPoolValues(); size != 4 || ttl != 240 {

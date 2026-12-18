@@ -2,17 +2,19 @@
 // The codex plugin settings (manifest ui.settings.component), shown in the
 // plugin's settings tab: the client headers of the accounts that set none of
 // their own (GET / PUT /plugins/codex/settings through usePluginSettings).
-// The plugin checks them again (ValidateSettings), as an account's own.
+// The plugin checks them again (ValidateSettings), as an account's own; a
+// User-Agent must name Linux there too (linuxUserAgentRule).
 import { computed, nextTick, ref } from 'vue'
 import { SInput, SSettingRow, SSettingsGroup, SSettingsPage, SSwitch, usePluginSettings } from '@sub2api/ui'
 import { useCodexHost } from './host'
-import { SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
+import { linuxUserAgentRule, SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
 import { syncPresetOriginator } from './uaPresets'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 
 const host = useCodexHost()
 const t = host.t
-const settings = usePluginSettings<CodexSettingsValue>({ pluginKey: host.plugin.key, api: host.api, rules: SETTINGS_RULES, defaults: SETTINGS_DEFAULTS })
+const rules = { ...SETTINGS_RULES, user_agent: [SETTINGS_RULES.user_agent, linuxUserAgentRule(() => t('agent.notLinux'))].flat() }
+const settings = usePluginSettings<CodexSettingsValue>({ pluginKey: host.plugin.key, api: host.api, rules, defaults: SETTINGS_DEFAULTS })
 const uaValue = computed(() => String(settings.get('user_agent') ?? ''))
 const originatorValue = computed(() => String(settings.get('originator') ?? ''))
 const settingsUaInput = ref<{ focus?: () => void; $el?: HTMLElement }>()
@@ -57,7 +59,7 @@ function onOriginatorUpdate(raw: unknown) {
         </div>
       </SSettingRow>
       <SSettingRow prop="user_agent" :label="t('settings.userAgent')" :description="t('settings.userAgentHint')">
-        <SInput ref="settingsUaInput" v-bind="settings.bind('user_agent')" mono autocomplete="off" spellcheck="false" placeholder="codex-tui/0.175.0" data-testid="codex-settings-user-agent" />
+        <SInput ref="settingsUaInput" v-bind="settings.bind('user_agent')" mono autocomplete="off" spellcheck="false" placeholder="codex-tui/0.178.0" data-testid="codex-settings-user-agent" />
       </SSettingRow>
       <SSettingRow prop="originator" :label="t('settings.originator')" :description="t('settings.originatorHint')">
         <SInput

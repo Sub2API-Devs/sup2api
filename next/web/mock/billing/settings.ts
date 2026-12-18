@@ -6,6 +6,7 @@ export const billingSettings = {
   pre_consume_tokens: 500,
   min_balance: '0',
   big_cost_warning_usd: '10',
+  max_overdraft_per_user: '0',
   client_disconnect_policy: 'continue'
 }
 const stickySettings = { enabled: true, default_ttl_seconds: 3600, keep_on_account_disabled: false }
@@ -23,6 +24,14 @@ function disconnectFields(b: any) {
   return fields
 }
 
+/** The default overdraft limit (CONTRACTS §165): a decimal string 0–1000000 with at most 8 decimals; one left out keeps its value. */
+function overdraftFields(b: any) {
+  const v = b.max_overdraft_per_user
+  if (v === undefined || v === null) return []
+  const ok = typeof v === 'string' && /^\d+(\.\d{1,8})?$/.test(v) && Number(v) <= 1_000_000
+  return ok ? [] : [{ field: 'max_overdraft_per_user', code: 'invalid', message: 'must be a decimal from 0 to 1000000 with at most 8 decimals' }]
+}
+
 on('GET', '/settings/billing', () => billingSettings)
 on('PUT', '/settings/billing', (req) => {
   const b = { ...(req.body || {}) }
@@ -32,9 +41,10 @@ on('PUT', '/settings/billing', (req) => {
   if (!Number.isInteger(b.pre_consume_tokens) || b.pre_consume_tokens < 0 || b.pre_consume_tokens > 100000000) {
     return fail(400, 'invalid_argument', 'invalid', { fields: [{ field: 'pre_consume_tokens', code: 'invalid', message: 'must be an integer from 0 to 100000000' }] })
   }
-  const fields = disconnectFields(b)
+  const fields = [...disconnectFields(b), ...overdraftFields(b)]
   if (fields.length) return fail(400, 'invalid_argument', 'invalid', { fields })
   Object.assign(billingSettings, { pre_consume_tokens: b.pre_consume_tokens, min_balance: String(b.min_balance), big_cost_warning_usd: String(b.big_cost_warning_usd) })
+  if (b.max_overdraft_per_user !== undefined) billingSettings.max_overdraft_per_user = String(b.max_overdraft_per_user)
   if (b.client_disconnect_policy !== undefined) billingSettings.client_disconnect_policy = b.client_disconnect_policy
   return billingSettings
 })

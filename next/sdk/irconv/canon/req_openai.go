@@ -1,6 +1,8 @@
 package canon
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"strings"
 )
@@ -311,7 +313,16 @@ func takeOpenAIParams(c *Request, out jobject, names ...string) {
 			out[name] = p.Value
 		}
 	}
+	if k, ok := out[ParamCacheKey].(string); ok && len(k) > maxOpenAICacheKey {
+		sum := sha256.Sum256([]byte(k))
+		out[ParamCacheKey] = hex.EncodeToString(sum[:])
+	}
 }
+
+// maxOpenAICacheKey is the longest prompt_cache_key OpenAI takes. A longer
+// key (a session value of the gateway, SetSessionCacheKey) goes as its
+// SHA-256 in hex, 64 characters: the same key for the same value.
+const maxOpenAICacheKey = 64
 
 // openAIShared are the params with the same name and meaning in OpenAI chat
 // and responses.

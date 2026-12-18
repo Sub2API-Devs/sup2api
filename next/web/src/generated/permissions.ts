@@ -508,8 +508,8 @@ export const PERMISSIONS: Record<PermKey, PermMeta> = {
     stepUp: false,
     requires: ['usage:all:read'],
     description: {
-      en: 'Reconcile again or refund a pre-charged request the core gave up on.',
-      zh: '对核心放弃结算的预扣费请求重新核对或退款。'
+      en: 'Reconcile again or refund a pre-charged request the core gave up on, and bill again usage whose billing was given up.',
+      zh: '对核心放弃结算的预扣费请求重新核对或退款，以及重新记账放弃记账的使用记录。'
     }
   },
   'sticky:read': {
