@@ -1,6 +1,6 @@
 export default {
   login: {
-    title: 'Sign in to sub2api',
+    title: 'Sign in to {name}',
     subtitle: 'AI API gateway console',
     email: 'Email',
     password: 'Password',
