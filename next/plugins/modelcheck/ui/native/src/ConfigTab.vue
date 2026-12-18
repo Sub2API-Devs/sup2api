@@ -4,6 +4,7 @@ import { SAlert, SBadge, SButton, SCard, SChip, SHint, SInput, SRowAction, SSele
 import AccountOverrideModal from './AccountOverrideModal.vue'
 import GroupRuleModal from './GroupRuleModal.vue'
 import {
+  accountStatuses,
   canManage,
   clone,
   cronValid,
@@ -207,6 +208,14 @@ async function removeOverride(id: number) {
         <SHint v-if="draft.schedule_mode === 'cron'" size="xs" :tone="cronBad ? 'danger' : 'muted'" class="mc-row-hint">{{
           t(cronBad ? 'cfg.strategy.cronInvalid' : 'cfg.strategy.cronHint')
         }}</SHint>
+        <SSettingRow
+          v-for="st in accountStatuses"
+          :key="st"
+          :label="t(`cfg.statuses.${st}`)"
+          :description="t(`cfg.statuses.${st}Hint`)"
+        >
+          <SSwitch v-model="draft.account_statuses[st]" :disabled="!manage" :aria-label="t(`cfg.statuses.${st}`)" :data-testid="`mc-status-${st}`" />
+        </SSettingRow>
         <SSettingRow :label="t('cfg.strategy.triggerOnAdd')" :description="t('cfg.strategy.triggerOnAddHint')">
           <SSwitch v-model="draft.trigger_on_add" :disabled="!manage" :aria-label="t('cfg.strategy.triggerOnAdd')" />
         </SSettingRow>
