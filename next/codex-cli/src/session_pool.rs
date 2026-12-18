@@ -1215,6 +1215,8 @@ impl SessionPool {
         let loaded: HashMap<String, Option<Vec<u8>>> =
             keys.into_iter().skip(1).zip(values).collect();
         let ttl = Some(POOL_STATE_TTL);
+        // Idempotent: a table holding our own earlier write (a replayed
+        // swap) resolves to the same slots and changes nothing.
         let (out, writes) = state_backend::update_from(be, &table_key, ttl, table_now, |cur| {
             let table = cur.map(PoolTable::decode).unwrap_or_default();
             let routes = Routes::new(&base, &loaded);

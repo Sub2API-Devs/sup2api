@@ -159,11 +159,13 @@ impl AccountsCheck {
         let interval = random_interval();
         let next_due = now.saturating_add(interval.as_millis() as u64);
         let skey = state_backend::scoped_key("ac", key);
+        // Idempotent: the value may be our own claim (a replayed swap).
         state_backend::update(be, &skey, Some(interval), |cur| {
             let due = cur
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .and_then(|s| s.trim().parse::<u64>().ok());
             match due {
+                Some(due) if due == next_due => (Next::Keep, (true, interval)),
                 // Another node's clock may run ahead, or the value be bad:
                 // never wait longer than one interval can be.
                 Some(due) if now < due => (
@@ -284,17 +286,9 @@ impl AccountsCheck {
                 Ok(())
             }
             Claim::Send(tx) => {
-                let claimed = Self::claim_shared_via(be, &key).await;
-                let (send, wait) = match claimed {
-                    Ok(c) => c,
-                    Err(e) => {
-                        // Not checked: the next request claims again.
-                        self.set_due(&key, Instant::now());
-                        self.done(&key);
-                        return Err(e);
-                    }
-                };
-                self.set_due(&key, Instant::now() + wait);
+                let mut turn = SendTurn::new(self, &key, tx);
+                let (send, wait) = Self::claim_shared_via(be, &key).await?;
+                turn.settle(Instant::now() + wait);
                 if send {
                     let run = async {
                         if let Ok(resp) = pool.execute(&check, Bytes::new()).await {
@@ -303,11 +297,46 @@ impl AccountsCheck {
                     };
                     let _ = tokio::time::timeout(CHECK_TIMEOUT, run).await;
                 }
-                self.done(&key);
-                drop(tx);
                 Ok(())
             }
         }
+    }
+}
+
+/// A request's turn to send a check (`Claim::Send`). However it ends (done,
+/// failed, or dropped by its request) the waiters are released; until the
+/// shared due time is settled, ending makes the check due again here, so the
+/// next request claims it rather than skipping an interval.
+struct SendTurn<'a> {
+    checks: &'a AccountsCheck,
+    key: &'a str,
+    settled: bool,
+    _tx: watch::Sender<()>,
+}
+
+impl<'a> SendTurn<'a> {
+    fn new(checks: &'a AccountsCheck, key: &'a str, tx: watch::Sender<()>) -> Self {
+        Self {
+            checks,
+            key,
+            settled: false,
+            _tx: tx,
+        }
+    }
+
+    /// The shared due time is known: not due here before `due`.
+    fn settle(&mut self, due: Instant) {
+        self.checks.set_due(self.key, due);
+        self.settled = true;
+    }
+}
+
+impl Drop for SendTurn<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.checks.set_due(self.key, Instant::now());
+        }
+        self.checks.done(self.key);
     }
 }
 
