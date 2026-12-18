@@ -14,6 +14,10 @@
 - **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
 - **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
 
+### modelcheck 0.3.3（讨论串 #81）：账号列表徽章直接显示第一个被测模型的结果（未发布；只改插件界面，无迁移，可滚动，`hostCompat` 不变）
+
+- **账号列表**：模型检测徽章不再只显示 `✗ 指纹 0/1` 这样的计数，而是直接显示规则里第一个被测模型的结果，如 `✗ gpt-5.6-luna 100.0%`、`✓ gpt-6.3-astra 98.1%`（概率只在有校准置信度时显示）；样本不足、置信度不足显示 `? 样本不足`、`? 置信度不足`，待检测、检测中、失败显示状态。被测模型不止一个时，后面跟一个 `相符数/总数` 的小徽章，任一模型不符就是红色。悬停浮层照旧列出全部模型（CONTRACTS §164.13）。
+
 ### modelcheck 0.3.2（讨论串 #80）：补发预算按轮计算，单条探测 3 分钟（未发布；只改插件，无迁移，可滚动，`hostCompat` 不变）
 
 - **每轮都能补发**（CONTRACTS §164.12）：以前一次检测的补发预算是从检测开始算的 10 分钟、各轮共用，第 1 轮只要有一条回答停不下来、跑满单条时限，后面各轮的过载、截断、数字不够的题就一次都不补发，凑不满 3 条有效回答、拿不到校准置信度。现在每轮在首发结束后有自己的 4 分钟补发预算，前面的轮用完了不影响后面的轮；补发探测的时限不超过本轮预算的剩余。

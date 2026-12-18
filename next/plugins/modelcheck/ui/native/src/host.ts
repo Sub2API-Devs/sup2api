@@ -387,6 +387,35 @@ export function summaryBadge(s: AccountSummary): { tone: Tone; text: string; kin
   return { tone: 'gray', text: t('badge.unknown', n), kind: 'unknown' }
 }
 
+/** The inline badge of the first verified model (the rules' first): "✗ gpt-5.6-luna 100.0%". */
+export interface FirstModelBadge {
+  tone: Tone
+  /** ✓ / ✗ / ?; '' while pending, running or failed. */
+  mark: string
+  /** The highest-probability model, '' when the state is shown instead. */
+  model: string
+  /** The calibrated probability in percent, else ''. */
+  pct: string
+  /** The whole badge as one line (the title of the model name). */
+  text: string
+}
+
+/**
+ * The first model's badge: its top model and calibrated percentage when
+ * matched or mismatched; else its state ("? Insufficient samples",
+ * "Pending"), never an uncalibrated share. Null without models.
+ */
+export function firstModelBadge(s: AccountSummary): FirstModelBadge | null {
+  const m = s.models[0]
+  if (!m) return null
+  const verdict = m.state === 'matched' || m.state === 'mismatched'
+  const mark = verdict || m.state === 'insufficient' || m.state === 'low_confidence' ? stateMark(m.state) : ''
+  const model = verdict ? m.top_model : ''
+  const pct = model && calibrated(m) ? percent(m.top_probability) : ''
+  const text = [mark, model || useMcHost().t(`state.${m.state}`), pct].filter(Boolean).join(' ')
+  return { tone: stateTone(m.state), mark, model, pct, text }
+}
+
 // ------------------------------------------------------------------ routes
 
 /** The plugin page at a tab, filtered to an account when given (?account=). */

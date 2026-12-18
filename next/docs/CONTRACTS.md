@@ -11337,14 +11337,14 @@ codex 全部上游请求：
 |---|---|---|
 | 页面 `dashboard` | `ModelCheckDashboard`（懒加载） | `STabs` 两页：“检测结果”（4 张计数卡，点击按状态筛选；分组、账号搜索、声明模型、状态筛选；“立即检测筛选结果”；结果表含原生协议、规则来源、状态、**比例最高模型 + 概率条 + 百分比**与 **Top-3 候选**、最近检测、单行“重测 / 立即检测”；有 `running` 时每 10 秒自动刷新）与“检测配置”（验证组件与默认策略卡，保存栏一次保存；分组规则卡与单账号配置卡的弹窗保存即生效，只改规则或覆盖，不带走策略卡未保存的修改）。`?tab=status|config`，`?account=<id>` 预置账号筛选后从地址栏去掉 |
 | `account.list.toolbar` | `ModelCheckMismatchChip` | `count > 0` 时显示“指纹不符 N”芯片（`danger`），点击 `setIds` 只看这些账号，再点清除；每 30 秒刷新；没有 `account:read` 时不请求、不显示 |
-| `account.list.quota` | `ModelCheckAccountBadge` | 同一 tick 的各行合并成一次 `GET /summary`（每批 `MAX_ACCOUNT_BATCH`）；不在结果里的账号不渲染。`running > 0` 为“检测中 M/T”（info），有不符为 `✗ 指纹 M/T`（danger），全部相符为 `✓ 指纹 T/T`（success），其余 `? 指纹 M/T`（gray），M 是相符数。悬停、聚焦或轻点弹出浮层：每个模型的 ✓ / ✗ / ? 与“最高: <模型> (<概率>)”，底部链接到插件页该账号的结果 |
+| `account.list.quota` | `ModelCheckAccountBadge` | 同一 tick 的各行合并成一次 `GET /summary`（每批 `MAX_ACCOUNT_BATCH`）；不在结果里的账号不渲染。行内直接显示第一个被测模型（规则里的第一个，`/summary` 的 `models[0]`，§164.13）的结果：相符或不符为 `✓ / ✗ <最高概率模型> <概率>`（色调同结果状态；概率只在 `reference_calibrated` 时显示），样本不足为 `? 样本不足`，置信度不足为 `? 置信度不足`（都不显示模型名和未校准份额），待检测、检测中、失败只显示状态，没有最高概率模型时显示状态；模型名最多约 12em，超出省略、完整内容放 `title`。被测模型多于一个时后面再跟一个小徽章 `M/T`（M 是相符数），色调按整体：`running > 0` 为 info，有不符为 danger，全部相符为 success，其余 gray；`models` 为空时退回整体汇总 `✓ / ✗ / ? 指纹 M/T`、“检测中 M/T”。`aria-label` 仍是整体汇总。悬停、聚焦或轻点弹出浮层：每个模型的 ✓ / ✗ / ? 与“最高: <模型> (<概率>)”，底部链接到插件页该账号的结果 |
 | `account.detail.tabs` | `ModelCheckAccountTab`（懒加载，标签名 `plugin.modelcheck.tabs.ModelCheckAccountTab`） | 摘要“指纹 M/T 相符”、配置来源（跟随分组规则 / 本账号单独配置 / 本账号已豁免 / 未纳管）、“单独配置本账号模型”内联面板（跟随 / 自定义（勾选账号的 `inspectable_models`，可手填补充）/ 豁免，保存调 `PUT /accounts/override` 后整页重读）、“立即检测本账号”；下方表格同结果表的模型、结论、最高概率模型与 Top-3、最近检测与“重测” |
 
-样式只在 `modelcheck.css`（`mc-` 前缀，只用 §23.4 的 8 个颜色变量），文案中英双语（`messages.spec.ts` 校验两种语言键一致、键都被用到、没有 vue-i18n 特殊字符、不含不中立的措辞）。控制台 mock：`web/mock/modelcheck.ts`（9 个路由与原生界面，账号 #30 `✓ 指纹 3/3`、#29 `✗ 指纹 2/4`、#19 待检测、#21 失败、#13 豁免），在 `web/mock/pluginui.ts` 登记。
+样式只在 `modelcheck.css`（`mc-` 前缀，只用 §23.4 的 8 个颜色变量），文案中英双语（`messages.spec.ts` 校验两种语言键一致、键都被用到、没有 vue-i18n 特殊字符、不含不中立的措辞）。控制台 mock：`web/mock/modelcheck.ts`（9 个路由与原生界面，账号 #30 三个模型全部相符、#29 四个模型中有不符、#19 待检测、#21 失败、#13 豁免），在 `web/mock/pluginui.ts` 登记。
 
 ### 164.8 测试
 
-插件界面：`messages.spec.ts`；`decorations.spec.ts`（浮层里样本不足的模型显示“置信度不可用 · 基于 n/3 条有效样本”、不显示百分比；`/summary` 一次请求合并多行、`✓ 指纹 3/3`、`✗ 指纹 2/4`、未纳管不渲染、检测中与 `?`、浮层的最高概率模型、芯片的 `setIds` 切换与无权限不请求）；`accountTab.spec.ts`（最高概率与 Top-3、样本不足不显示百分比与 Top-3、单账号覆盖的保存与重读、豁免、整号检测、两种时间格式）；`configTab.spec.ts`（周期定时器与自动停用经保存栏保存、自定义 Cron 须 5 段、删除规则不带走策略草稿、控制台未提供的周期原样列出）。CI：`sh .github/next-ci/next-check-plugin-ui.sh next/plugins/modelcheck/ui/native`。
+插件界面：`messages.spec.ts`；`decorations.spec.ts`（浮层里样本不足的模型显示“置信度不可用 · 基于 n/3 条有效样本”、不显示百分比；`/summary` 一次请求合并多行、行内第一个模型（相符、不符带校准概率，样本不足、置信度不足、待检测、检测中、失败，长模型名的 `title`）、多模型的 `M/T` 小徽章（后面的模型不符时为 danger，单模型不显示）、没有模型时的 `✗ 指纹 2/4`、未纳管不渲染、检测中与 `?`、浮层列出全部模型的最高概率模型、芯片的 `setIds` 切换与无权限不请求）；`accountTab.spec.ts`（最高概率与 Top-3、样本不足不显示百分比与 Top-3、单账号覆盖的保存与重读、豁免、整号检测、两种时间格式）；`configTab.spec.ts`（周期定时器与自动停用经保存栏保存、自定义 Cron 须 5 段、删除规则不带走策略草稿、控制台未提供的周期原样列出）。CI：`sh .github/next-ci/next-check-plugin-ui.sh next/plugins/modelcheck/ui/native`。
 
 ### 164.9 0.2.1：补发凑满样本、样本不足、等价模型、跳过停用账号（2026-12-16，讨论串 #65；插件迁移 `0002_insufficient.sql`，核心无迁移，可滚动）
 
@@ -11384,6 +11384,11 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **运行窗口**（`runWindow`）：一轮最长 `probeTimeoutMax + Budget`（首发 3 道题同时发，最多 3 分钟；补发与其间的等待都在本轮预算内），一次检测最长 `轮数 × 7 分钟 + 1 分钟`（分析），再加 30 秒写结果：3 轮 22.5 分钟，5 轮（`verifier.MaxRounds`）36.5 分钟，都小于任务时限（`taskTimeout`，1 小时），一次运行在离截止不足 `runWindow(轮数)` 时不再开始新的检测（其余同 §164.10）。按时开始的检测不会被运行的结束截断。
 - **不做**：不按“数字已经够多”提前截断回答（用户决定）。
 - 测试：`TestVerifyRetryBudgetPerRound`（第 1 轮一题跑到截断用光预算，第 2 轮的过载题照样补发并凑满 3 条有效回答；在 0.3.1 的代码上失败）、`TestVerifyRetryBudget`（每轮各自的预算）、`TestProbeTimeout`（默认 3 分钟，补发不超过本轮剩余预算，离 deadline 近时被截短）、`TestRunWindow`（3 轮 22.5 分钟，5 轮 36.5 分钟 ≤ 1 小时，预算长于单条时限）。
+
+### 164.13 0.3.3：账号列表徽章行内显示第一个被测模型的结果（2026-12-18，讨论串 #81；只改插件界面，无迁移，可滚动；`/summary` 字段、插件协议（4）、Host API（11）、`hostCompat`（`>=0.3.15 <0.4.0`）不变）
+
+- **行内徽章**（§164.7 `account.list.quota`）：以前只显示整体计数 `✗ 指纹 0/1`，要悬停才看得到每个模型的最高概率模型；现在直接显示 `models[0]` 的结果，如 `✗ gpt-5.6-luna 100.0%`，多模型时后跟整体 `M/T` 小徽章。口径由纯函数 `firstModelBadge`（`ui/native/src/host.ts`）给出，组件只渲染；浮层、键盘与触屏交互不变。
+- **顺序**：`/summary` 的 `models` 按 `rules.Config.Target` 的顺序生成（单账号自定义：覆盖里的模型顺序；跟随分组：配置里分组规则的顺序、规则内模型的顺序，去掉账号不支持的和重复的），确定且稳定，第一个就是规则里配置的第一个（账号支持的）模型；后端不改。
 
 ## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 
