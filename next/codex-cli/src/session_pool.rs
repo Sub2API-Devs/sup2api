@@ -121,6 +121,8 @@ fn pop_header_str(header_map: &mut HeaderMap, name: &str) -> Option<String> {
 
 /// A session slot lives at most this many session TTLs from its creation.
 const SLOT_HARD_CAP_TTLS: u32 = 3;
+/// A turn's continuation routes live this many turn TTLs.
+const TURN_CONTINUATION_TTLS: u32 = 2;
 
 fn ms(d: Duration) -> u64 {
     d.as_millis() as u64
@@ -781,7 +783,7 @@ impl<'a> RootTurnPool<'a> {
         let mut st = lock(&self.state);
         let now = current_unix_ms();
         let step = touch_step(self.ttl);
-        let cont_exp = now + ms(self.ttl).saturating_mul(2);
+        let cont_exp = now + ms(self.ttl.saturating_mul(TURN_CONTINUATION_TTLS));
 
         for slot_opt in &mut st.slots {
             if slot_opt.as_ref().is_some_and(|s| now >= s.expires_at) {
@@ -1065,13 +1067,15 @@ const POOL_TABLE_VERSION: u32 = 2;
 /// An idle account's slot table goes after this at the least.
 const POOL_STATE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// How long an idle account's slot table lives: no shorter than the longest
-/// slot it can hold (the hard cap, [`SLOT_HARD_CAP_TTLS`] x the session TTL)
-/// or a turn window, so routes never outlive the table they point into.
+/// How long an idle account's slot table lives: no shorter than any route
+/// pointing into it (a session route lives to its slot's hard cap,
+/// [`SLOT_HARD_CAP_TTLS`] x the session TTL; a turn's continuation routes
+/// [`TURN_CONTINUATION_TTLS`] x the turn TTL), so routes never outlive the
+/// table.
 fn pool_table_ttl(cfg: &SessionPoolConfig) -> Duration {
     POOL_STATE_TTL
         .max(cfg.ttl.saturating_mul(SLOT_HARD_CAP_TTLS))
-        .max(cfg.turn_ttl)
+        .max(cfg.turn_ttl.saturating_mul(TURN_CONTINUATION_TTLS))
 }
 
 /// One account's slot table as stored. A pool whose size or TTL changed
