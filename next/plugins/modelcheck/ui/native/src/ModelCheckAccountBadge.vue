@@ -1,19 +1,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { SBadge, SDateTime, SLink, useViewport } from '@sub2api/ui'
-import { confidence, dashboardRoute, loadSummary, mismatchText, stateMark, stateTone, summaryBadge, unixDate, useMcHost, votesText, type AccountSummary } from './host'
+import { confidence, dashboardRoute, firstModelBadge, loadSummary, stateMark, stateTone, summaryBadge, unixDate, useMcHost, type AccountSummary } from './host'
 
-// account.list.quota slot: "✓ Fingerprint 3/3" when every verified model
-// matched, "✗ Fingerprint 2/4" with a mismatch, "? Fingerprint 0/3" while
-// some are pending or failed, "Checking M/T" while checks run. An account
-// no rule covers (or exempt) renders nothing. The rows of one list render
-// share one GET /summary (loadSummary). Hovering or focusing the badge
-// opens a card of each model with its highest-probability model and its
-// confidence (or why there is none: insufficient samples), the vote of
-// the rounds, and a link
-// to the account's results; a tap toggles it on touch screens. As in
-// dynweight's weight badge the card is our own teleported panel: Enter or
-// ArrowDown moves focus into it, Tab past its ends or Escape brings it back.
+// account.list.quota slot: the first verified model's result inline (the
+// rules' first model, firstModelBadge): "✗ gpt-5.6-luna 100.0%" with its
+// highest-probability model and calibrated confidence, "? Insufficient
+// samples", "? Low confidence", "Pending", "Checking" or "Failed"
+// otherwise. With more models a small "M/T" badge follows in the overall
+// tone (summaryBadge: danger on any mismatch), so a later mismatch shows
+// too. An account no rule covers (or exempt) renders nothing. The rows of
+// one list render share one GET /summary (loadSummary). Hovering or
+// focusing the badge opens a card of each model with its
+// highest-probability model and its confidence (or why there is none:
+// insufficient samples), and a link to the
+// account's results; a tap toggles it on touch screens. As in dynweight's
+// weight badge the card is our own teleported panel: Enter or ArrowDown
+// moves focus into it, Tab past its ends or Escape brings it back.
 const props = defineProps<{ account: { id: number; name?: string; status?: string } }>()
 const t = useMcHost().t
 const { touch } = useViewport()
@@ -28,9 +31,10 @@ async function load() {
 watch(() => props.account, load, { immediate: true })
 
 const badge = computed(() => (summary.value && summary.value.total > 0 ? summaryBadge(summary.value) : null))
+const first = computed(() => (badge.value && summary.value ? firstModelBadge(summary.value) : null))
 const modelLine = (m: AccountSummary['models'][number]) => {
   if (m.state === 'pending' || m.state === 'running' || m.state === 'error' || !m.top_model) return t(`state.${m.state}`)
-  const line = [t('card.top', { model: m.top_model, p: confidence(m) }), votesText(m.state, m.votes), mismatchText(m.votes)].filter(Boolean).join(' · ')
+  const line = t('card.top', { model: m.top_model, p: confidence(m) })
   return m.state === 'insufficient' || m.state === 'low_confidence' ? `${t(`state.${m.state}`)} · ${line}` : line
 }
 
@@ -135,7 +139,12 @@ onBeforeUnmount(hide)
       @keydown.enter="intoCard"
       @keydown.down="intoCard"
     >
-      <SBadge :tone="badge.tone" size="xs" class="mc-num" :data-testid="`mc-badge-${account.id}`">{{ badge.text }}</SBadge>
+      <SBadge v-if="first" :tone="first.tone" size="xs" class="mc-num" :data-testid="`mc-badge-${account.id}`">
+        <template v-if="first.model">{{ first.mark }} <span class="mc-acct-model" :title="first.text">{{ first.model }}</span>{{ first.pct && ` ${first.pct}` }}</template>
+        <template v-else>{{ first.text }}</template>
+      </SBadge>
+      <SBadge v-else :tone="badge.tone" size="xs" class="mc-num" :data-testid="`mc-badge-${account.id}`">{{ badge.text }}</SBadge>
+      <SBadge v-if="first && summary.total > 1" :tone="badge.tone" size="xs" class="mc-num mc-ml-xs" :data-testid="`mc-badge-sum-${account.id}`">{{ summary.matched }}/{{ summary.total }}</SBadge>
     </SLink>
     <Teleport to="body">
       <div

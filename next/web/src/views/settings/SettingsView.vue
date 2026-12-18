@@ -10,6 +10,7 @@ import NotificationsSettingsCard from './NotificationsSettingsCard.vue'
 import OffloadSettingsCard from './OffloadSettingsCard.vue'
 import PluginEgressSettingsCard from './PluginEgressSettingsCard.vue'
 import SchedulingPolicyView from './SchedulingPolicyView.vue'
+import SiteSettingsCard from './SiteSettingsCard.vue'
 import UpdateSourceCard from './UpdateSourceCard.vue'
 import { useSettingsNav } from './settingsNav'
 
@@ -38,6 +39,7 @@ const { activeTab: active, activeLabel, missing } = useSettingsNav()
       <UpdateSourceCard v-else-if="active === 'updates'" />
       <PluginEgressSettingsCard v-else-if="active === 'plugin-egress'" />
       <TopupSettings v-else-if="active === 'topup'" />
+      <SiteSettingsCard v-else-if="active === 'site'" />
     </STitleScope>
   </div>
 </template>

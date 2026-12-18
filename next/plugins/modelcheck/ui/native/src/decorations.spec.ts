@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import '@sub2api/ui'
 import { fixtureHost, stubs, summary } from './test.fixture'
+import type { AccountSummary } from './host'
 
 // The account list decorations: the quota badge (one GET /summary for the
 // rows of one tick, ✓ / ✗ / nothing) and the toolbar chip (setIds).
@@ -32,8 +33,8 @@ describe('ModelCheckAccountBadge', () => {
     await flushPromises()
     expect(api.get).toHaveBeenCalledTimes(1)
     expect(api.get).toHaveBeenCalledWith('/summary', { account_ids: '108,109,115' })
-    expect(w.get('[data-testid="mc-badge-108"]').text()).toBe('✓ Fingerprint 3/3')
-    expect(w.get('[data-testid="mc-badge-109"]').text()).toBe('✗ Fingerprint 2/4')
+    expect(w.get('[data-testid="mc-badge-108"]').text()).toBe('✓ gpt-6.3-astra 98.1%')
+    expect(w.get('[data-testid="mc-badge-109"]').text()).toBe('✗ Fingerprint 2/4') // no models listed: the overall count
     expect(w.find('[data-testid="mc-badge-115"]').exists()).toBe(false)
     expect(w.findAll('.mc-acct-badge')).toHaveLength(2)
   })
@@ -55,7 +56,8 @@ describe('ModelCheckAccountBadge', () => {
     const { default: Badge } = await import('./ModelCheckAccountBadge.vue')
     const w = mount(Badge, { props: { account: { id: 109 } }, global: { stubs }, attachTo: document.body })
     await flushPromises()
-    expect(w.text()).toBe('✗ Fingerprint 1/3')
+    expect(w.get('[data-testid="mc-badge-109"]').text()).toBe('✗ gpt-5.5 91.2%')
+    expect(w.get('[data-testid="mc-badge-sum-109"]').text()).toBe('1/3')
     await w.get('.mc-acct-badge').trigger('focusin')
     await flushPromises()
     const card = document.body.querySelector('.mc-acct-card')!
@@ -80,7 +82,7 @@ describe('ModelCheckAccountBadge', () => {
     const { default: Badge } = await import('./ModelCheckAccountBadge.vue')
     const w = mount(Badge, { props: { account: { id: 110 } }, global: { stubs }, attachTo: document.body })
     await flushPromises()
-    expect(w.text()).toBe('? Fingerprint 0/1')
+    expect(w.text()).toBe('? Insufficient samples')
     await w.get('.mc-acct-badge').trigger('focusin')
     await flushPromises()
     const card = document.body.querySelector('.mc-acct-card')!.textContent!
@@ -97,6 +99,80 @@ describe('ModelCheckAccountBadge', () => {
     await flushPromises()
     expect(w.get('[data-testid="mc-badge-1"]').text()).toBe('Checking 1/3')
     expect(w.get('[data-testid="mc-badge-2"]').text()).toBe('? Fingerprint 0/3')
+  })
+})
+
+describe('ModelCheckAccountBadge inline first model', () => {
+  type M = Partial<AccountSummary['models'][number]>
+  const cal = (model: string, state: string, top: string, p: number): M => ({ model, state, top_model: top, top_probability: p, probability_status: 'reference_calibrated' })
+  // Mounts one row per first model (ids 1..n), each with `more` after it.
+  async function rows(firsts: M[], more: M[] = []) {
+    const accounts = Object.fromEntries(
+      firsts.map((m, i) => {
+        const models = [m, ...more].map((x) => ({ model: 'gpt-6.3-astra', state: 'pending', top_model: '', top_probability: 0, ...x }))
+        const count = (st: string) => models.filter((x) => x.state === st).length
+        return [String(i + 1), summary(count('matched'), count('mismatched'), models.length, { pending: count('pending'), running: count('running'), error: count('error'), insufficient: count('insufficient'), low_confidence: count('low_confidence'), models })]
+      })
+    )
+    await fresh({ 'GET /summary': () => ({ accounts }) })
+    const { default: Badge } = await import('./ModelCheckAccountBadge.vue')
+    const Rows = defineComponent({ setup: () => () => h('div', firsts.map((_, i) => h(Badge, { key: i + 1, account: { id: i + 1 } }))) })
+    const w = mount(Rows, { global: { stubs } })
+    await flushPromises()
+    const badge = (id: number) => w.get(`[data-testid="mc-badge-${id}"]`)
+    const sum = (id: number) => w.find(`[data-testid="mc-badge-sum-${id}"]`)
+    return { w, badge, sum }
+  }
+  const tone = (el: { classes: () => string[] }) => el.classes().find((c) => c.startsWith('badge-') && c !== 'badge-xs')
+
+  it('shows the state of the first model, a percentage only when calibrated', async () => {
+    const { badge, sum } = await rows([
+      cal('gpt-6.3-astra', 'mismatched', 'gpt-5.6-luna', 1),
+      cal('gpt-6.3-astra', 'matched', 'gpt-6.3-astra', 0.981),
+      { state: 'insufficient', top_model: 'gpt-5.6-luna', top_probability: 0.024, probability_status: 'uncalibrated', valid_samples: 1 },
+      { state: 'low_confidence', top_model: 'gpt-5.6-luna', top_probability: 0.6, probability_status: 'reference_calibrated' },
+      { state: 'pending' },
+      { state: 'running' },
+      { state: 'error' },
+      { state: 'mismatched', top_model: '', top_probability: 0 },
+      { state: 'matched', top_model: 'gpt-6.3-astra', top_probability: 0.02, probability_status: 'uncalibrated' }
+    ])
+    const texts = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((id) => badge(id).text())
+    expect(texts).toEqual([
+      '✗ gpt-5.6-luna 100.0%',
+      '✓ gpt-6.3-astra 98.1%',
+      '? Insufficient samples',
+      '? Low confidence',
+      'Pending',
+      'Checking',
+      'Failed',
+      '✗ Fingerprint mismatched',
+      '✓ gpt-6.3-astra'
+    ])
+    expect([1, 2, 3, 4, 5, 6, 7].map((id) => tone(badge(id)))).toEqual(['badge-danger', 'badge-success', 'badge-gray', 'badge-purple', 'badge-gray', 'badge-info', 'badge-warning'])
+    expect(texts.join(' ')).not.toMatch(/2\.4%|60\.0%/)
+    expect(sum(1).exists()).toBe(false) // one model: no overall count
+  })
+
+  it('adds the overall M/T after the first model, danger when a later model mismatches', async () => {
+    const { badge, sum } = await rows(
+      [cal('gpt-6.3-astra', 'matched', 'gpt-6.3-astra', 0.981), cal('gpt-6.3-astra', 'running', '', 0)],
+      [cal('gpt-6.2-astra', 'mismatched', 'gpt-5.5', 0.912)]
+    )
+    expect(badge(1).text()).toBe('✓ gpt-6.3-astra 98.1%')
+    expect(tone(badge(1))).toBe('badge-success')
+    expect(sum(1).text()).toBe('1/2')
+    expect(tone(sum(1))).toBe('badge-danger')
+    expect(tone(sum(2))).toBe('badge-info')
+    expect(badge(1).element.closest('a')!.getAttribute('aria-label')).toBe('Fingerprint check (1/2 matched)')
+  })
+
+  it('keeps a long model name in one line with its full text as the title', async () => {
+    const long = 'gpt-6.3-astra-preview-2026-12-01-experimental'
+    const { badge } = await rows([cal('gpt-6.3-astra', 'mismatched', long, 0.95)])
+    const name = badge(1).get('.mc-acct-model')
+    expect(name.text()).toBe(long)
+    expect(name.attributes('title')).toBe(`✗ ${long} 95.0%`)
   })
 })
 

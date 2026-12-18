@@ -7,11 +7,14 @@ import { setupHost } from './host'
 import { vPermission } from './directives/permission'
 import { TABLE_COLUMN_SCOPE_KEY } from '@sub2api/ui'
 import { useAuthStore } from './stores/auth'
+import { useSiteStore } from './stores/site'
 import './style.css'
 import './components/platform/brand.css'
 
 const app = createApp(App)
 app.use(createPinia())
+// Branding is read before sign-in and never holds up the start.
+void useSiteStore().load()
 app.use(i18n)
 setupHost(router)
 app.use(router)
