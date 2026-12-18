@@ -28,6 +28,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/proxy"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/ratelimit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/segment"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/site"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usage"
 )
 
@@ -115,6 +116,8 @@ func (b *boot) buildSettlement() error {
 	b.env = environment.New(b.db, b.cl.Bus, b.cfg.Environment)
 	b.env.Events = b.events
 	b.stopper.add("environment", b.env.Close)
+	b.site = site.New(b.db, b.cl.Bus)
+	b.stopper.add("site", b.site.Close)
 	b.settler = usage.New(b.db, b.bill, b.bill, b.events, usage.Options{CanRetry: b.canWork, Environment: b.env,
 		BillWorkers: b.cfg.BillingWorkers, BillQueue: b.cfg.BillingQueue})
 	b.settler.Start(b.ctx)
