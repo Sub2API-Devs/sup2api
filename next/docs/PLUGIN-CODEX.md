@@ -812,13 +812,13 @@
   2. `ConnState` 记录本连接 `prewarm` 产生的响应 ID（随 `MAX_TRACKED_RESPONSE_IDS` 有界淘汰）与当前活跃轮次的逻辑 `(turn_id, root_turn_id, parent_turn_id)`：续接 `prewarm` 响应的首个真实轮次（含 `input: []` 恢复历史空增量轮）正常进入 `RootTurnPool` 分配槽位（配额内 `root_turn_id == turn_id`，超出 5 槽 / 10 分钟固定窗口才借用活跃 `root_turn_id` 且 `turn_id != root_turn_id`）；续接非 `prewarm` 响应且无新 `user` 消息的增量工具续接帧自动沿用当前轮次逻辑 ID，零额外占槽。
 - **测试**：`ws_relay::tests::ws_prewarm_handshake_admits_real_turns_and_reuses_only_on_overflow`、`ws_relay::tests::ws_direct_turn_handshake_and_incremental_tool_followups_preserve_quota`、`session_pool::tests::rebinds_input_uuidv5_items_client_v7_timestamps_and_passthrough_turn_id`。
 
-## 44. 跨节点共享状态的键布局（codex 0.7.7 起；拆键与 Cookie CAS 随 0.7.7 之后的下一版，讨论串 #71）
+## 44. 跨节点共享状态的键布局（codex 0.7.7 起；拆键与 Cookie CAS 随 0.7.8，讨论串 #71）
 
 辅助进程 `sub2api-codex-cli` 的按账号状态存在核心的插件 KV 里（Redis 键 `plugin:kv:codex:hs:<key>`），经插件的本机状态服务 `codex-state.sock`（`internal/codex/statesvc.go`：`/v1/get_many`、`/v1/set`、`/v1/set_many`、`/v1/delete`、`/v1/cas`，键只许以 `pool:`、`ck:`、`ts:`、`ac:`、`ws:` 开头）读写。读→改→写一律用比较后写（`state_backend::update`，冲突时在赢家的值上重算；存储报错时 fail-closed。0.7.10 起读写没有自己的时限，跟随发起它的请求，请求取消就停，见第 48 节、CONTRACTS §157.9）。下表的 `<scope>` 是 `account:<id>|proxy:<指纹>|id:<指纹>`，键里只出现 SHA-256。
 
 | 键 | 内容 | TTL | 写法 |
 | --- | --- | --- | --- |
-| `pool:<sha(scope)>:t2` | 槽位表：会话池与轮次池的全部槽位（会话槽 `i` id、`b` 所属会话、`d` 空闲到期、`h` 硬到期、`u` 最近使用；轮次槽另有 `o` 所属会话、`e` 固定窗口到期、`k` 准入的根回合、`g` 逻辑根回合）和两池的签发时间下限 `l`。默认 4 + 5 个槽约 1.5 KiB，最大 64 + 64 个槽约 21 KiB | 12 小时 | 只在槽位变化时 CAS：新会话占槽或借槽、新根回合准入或借槽、槽过期、命中时“最近使用”或空闲到期落后超过 `min(TTL/16, 60 秒)` |
+| `pool:<sha(scope)>:t2` | 槽位表：会话池与轮次池的全部槽位（会话槽 `i` id、`b` 所属会话、`d` 空闲到期、`h` 硬到期、`u` 最近使用；轮次槽另有 `o` 所属会话、`e` 固定窗口到期、`k` 准入的根回合、`g` 逻辑根回合）和两池的签发时间下限 `l`。默认 4 + 5 个槽约 1.5 KiB，最大 64 + 64 个槽约 21 KiB | max(12 小时, 槽的硬到期上限 3 × `session_ttl_minutes`)（0.7.11 起；此前固定 12 小时） | 只在槽位变化时 CAS：新会话占槽或借槽、新根回合准入或借槽、槽过期、命中时“最近使用”或空闲到期落后超过 `min(TTL/16, 60 秒)` |
 | `pool:<sha(scope)>:r2:s:<sha(会话 id)>` | 会话路由 `{x 槽号, i 槽 id}`（thread-id、session-id、parent、prompt_cache_key 的逻辑值各一条） | 到所指槽的硬到期 | 新建或改指向时，和本请求的其他路由一起一次 `set_many`，在槽位表写成之后 |
 | `pool:<sha(scope)>:r2:r:<sha(回合键)>` | 回合路由 `{x, r root_turn_id, t turn_id, e}`（根回合键或 `sub:<根>:<回合>`） | `e`（2 × 轮次 TTL） | 同上 |
 | `pool:<sha(scope)>:r2:g:<sha(逻辑根回合)>` | 根回合归属 `{x, r, e}` | `e` | 同上 |
@@ -846,7 +846,7 @@
 
 ### 44.2 从 0.7.7 升级与新旧混跑
 
-- 0.7.8、0.7.9 在账号还没有槽位表时读一次 0.7.7 的单值 `pool:<sha>`，把其中仍有效的槽和路由迁移成槽位表和路由键（懒迁移），旧值不写不删，靠 12 小时 TTL 过期。只有 server 集群跑过 0.7.7，它在 2026-12-17 20:03:37（北京时间）切到 0.7.8，最后写下的旧值在 2026-12-18 08:04（北京时间，即 00:04 UTC）过期，0.7.10 在那之后上线（提前上线也只是没有槽位表的账号提示缓存冷一次，不影响正确性）；ec2pool 从 0.7.6（没有共享键）直接升级，不会有旧值。所以 0.7.10 删掉了懒迁移（第 48 节）：没有槽位表的账号直接从空表开始，`pool:<sha>` 不再读。
+- 0.7.8、0.7.9 在账号还没有槽位表时读一次 0.7.7 的单值 `pool:<sha>`，把其中仍有效的槽和路由迁移成槽位表和路由键（懒迁移），旧值不写不删，靠 12 小时 TTL 过期。只有 server 集群跑过 0.7.7，它在 2026-12-17 20:03:37（北京时间）切到 0.7.8，最后写下的旧值在 2026-12-18 08:04（北京时间，即 00:04 UTC）过期。0.7.10 原建议在那之后上线，实际在 2026-12-17 23:50（北京时间）随核心 0.3.17 上线，早了约 8 小时：那时还没有槽位表的账号提示缓存冷一次，不影响正确性；ec2pool 从 0.7.6（没有共享键）直接升级，不会有旧值。所以 0.7.10 删掉了懒迁移（第 48 节）：没有槽位表的账号直接从空表开始，`pool:<sha>` 不再读。
 - 两种格式互不读写：新版只读写 `pool:<sha>:t2` 和 `pool:<sha>:r2:*`，把解不开或版本不对的值当成空的（不报错、不 fail-closed）。以后格式再变就换键名（`t3`），不在原键上改格式。
 - 回退到 0.7.7：旧版只认 `pool:<sha>`（已过期），回退后从空池重新开始，不会读到新键。
 
@@ -878,7 +878,7 @@
   5. 官方本版另有两处客户端行为变化，不需要跟：(a) WebSocket 回退由“整个会话改走 HTTP”改为“冷却 5 分钟后重试，只有 426 才整个会话停用”（PR #67023），由下游官方客户端自己决定协议；(b) app-server 客户端可带 `ws_request_header_oai_client_session`（PR #67125），交互 TUI 不设置。0.179/0.180 alpha 新增的 `client_metadata.originator` 与 turn 内 HTTP 连接复用属于 alpha，本版不跟。
 - 黄金样本：官方 Release `rust-v0.178.0` 的 `codex-package-x86_64-unknown-linux-musl.tar.gz`（`bin/codex` 与独立 musl 包里的二进制相同）按 `next/tools/fpcapture/golden/run-all.sh MODE=tui` 采集（项目共享目录 `thread27/golden/codex-0.178.0/`）；11 个场景里 `/backend-api/codex/responses`、`/backend-api/wham/accounts/check` 与官方 0 差异（http-large 第二条连接的握手是否带 Cookie 取决于官方这次是否已收到主请求的响应头，属于回放时序差异，见讨论串 #71 比对报告），TLS 指纹不变。
 
-## 46. 429 由插件自动禁用到重置时刻，403 只分类（2026-12-17，讨论串 #71；插件代码 `classify.go`、`classify_terminal.go`；无迁移；本节只改插件代码，版本号随下次发版一起升）
+## 46. 429 由插件自动禁用到重置时刻，403 只分类（2026-12-17，讨论串 #71；插件代码 `classify.go`、`classify_terminal.go`；无迁移；随 0.7.8 发布）
 
 所有者决定：**429 由插件自动禁用；403 之类的交给核心规则**（管理员的自动禁用规则 CONTRACTS §42、故障策略 §69，按状态码、code 和关键词处理），插件对 403 只分类（动作、reason、`client_error_code`），不冷却、不禁用。不在故障策略里替用户加规则。
 
@@ -925,7 +925,7 @@
 
 ### 47.2 冻结的是什么
 
-- 未自定义 User-Agent 的账号用插件设置的值，设置也空时用内置默认（`defaultUserAgent`：读宿主 `/etc/os-release`、架构和终端环境，如 `codex-tui/0.178.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.178.0)`）。换镜像（基础系统升级）或改插件设置，这些账号对上游呈现的系统、终端就一起变了。冻结把**此刻实际发送的值**写进账号凭证的 `user_agent`，以后不再跟随。
+- 未自定义 User-Agent 的账号用插件设置的值，设置也空时用内置默认（`defaultUserAgent`：读宿主 `/etc/os-release`、架构和终端环境，如 `codex-tui/0.178.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.178.0)`）。换镜像（基础系统升级）或改插件设置，这些账号对上游呈现的系统、终端就一起变了。冻结把**此刻实际发送的值**写进账号凭证的 `user_agent`，以后不再跟随。凭证里存着旧默认 User-Agent（0.3.x 早期授权时的 `codex_cli_rs/0.172.0`–`0.174.0 (…) <终端>`）的账号同样算“没有自己的”：运行时只有它与本机算出的旧默认值逐字相同才跟随当前默认，换了基础系统或两个节点镜像不同时就会被当成显式值，身份从 `codex-tui` 跳成 `codex_cli_rs`；0.7.11 起冻结也覆盖它们（讨论串 #83 S5）。
 - `installation_id`：0.3.0 之前授权、从未刷新过的账号可能没有；运行时它用 `installationID(账号 id)`，刷新时也写回同一个值（`refresh.go` 的 `legacyInstallationID`）。冻结同样写回这个值，上游看到的不变。注意不能靠控制台“保存”补：`ValidateCredentials` 对没有 `installation_id` 的凭证会生成随机新值，那会改变上游所见。
 
 ### 47.3 版本号仍随插件升级
@@ -937,10 +937,10 @@
 
 凭证在核心里加密存放（`accounts.credentials_enc`，核心主密钥 AES-256-GCM，附加数据 `account:<插件 key>`），插件也没有写凭证的宿主接口，所以不走 SQL，只经控制台 API：`GET /api/v1/accounts/:id` 返回凭证（敏感字段 `access_token`、`refresh_token`、`id_token` 打码为 `******`），`PATCH /api/v1/accounts/:id` 送回时核心用库里的值还原打码字段、再经插件 `ValidateCredentials` 校验后加密保存（不改账号状态，不清冷却）。
 
-- 每个账号的改动（`codex.FreezeAgent`）：`user_agent` 为空 → 写入 `GET /api/v1/p/codex/agent/default` 返回的值，同时记在 `frozen_user_agent`；`installation_id` 为空 → 写入 `installationID(账号 id)`。已有值一律不动，所以重复执行不再改任何账号。凭证里存的是旧默认 User-Agent（`codex_cli_rs/0.172.0`–`0.174.0`，运行时视为未设置）的账号不算空，不冻结。
+- 每个账号的改动（`codex.FreezeAgent`）：`user_agent` 不是账号自己的（为空，或是运行时视为未设置的旧默认值 `codex_cli_rs/0.172.0`–`0.174.0`，即 `explicitUserAgent` 返回空；0.7.11 起，此前旧默认值不冻结）→ 写入 `GET /api/v1/p/codex/agent/default` 返回的值，同时记在 `frozen_user_agent`；`installation_id` 为空 → 写入 `installationID(账号 id)`。账号自己的值一律不动，所以重复执行不再改任何账号。旧默认值的账号回退时删掉 `user_agent`，恢复为跟随默认，与原来的旧默认值效果相同。
 - 回退（`codex.UnfreezeAgent`，`-rollback`）：只处理有 `frozen_user_agent` 的账号；`user_agent` 仍等于记录值的删掉（恢复为跟随设置/内置），管理员之后改过的保留；两种情况都删掉记录。`installation_id` 不回退：它就是没有该字段时运行时使用的值，删掉反而会在下次保存时被换成随机值。
 - 步骤（在能访问控制台的机器上，`next/plugins/codex` 目录下）：
-  1. 确认插件已升到 0.7.9（有 `/agent/default`），各节点是同一镜像（默认 User-Agent 读的是处理该请求的节点）。如设置了插件 User-Agent，冻结写入的就是它。
+  1. 确认插件已升到 0.7.11（0.7.9 起有 `/agent/default`，0.7.11 起冻结覆盖旧默认 User-Agent 的账号），各节点是同一镜像（默认 User-Agent 读的是处理该请求的节点）。如设置了插件 User-Agent，冻结写入的就是它。
   2. 用有 `account:read`、`account:update`（范围覆盖全部 codex 账号）和 `codex:manage` 的用户建访问密钥 `sak_…`，`export SUB2API_ACCESS_KEY=sak_…`。
   3. 预演：`go run ./cmd/codex-freeze-agent -url https://<控制台>`，每个将改的账号输出一行 JSON（`id`、`name`、`action`、`fields`、写入后的 `user_agent`、`installation_id`、`applied: false`），stderr 给出数量；可先用 `-ids 1,2` 只看几个。保存输出作改动清单。
   4. 执行：加 `-apply`（输出 `applied: true`）。中途失败（如某账号被拒）就停下并报错，修好后重跑，已改的不会再改。
@@ -960,6 +960,7 @@
 - 原来辅助进程的每次状态调用（`RemoteBackend::call`）、每次读→改→写（`state_backend::update`，CAS 冲突的重试也算在内）、请求开头的预取（`Prefetched::load`）和会话池的一次更新（`update_pools`）各有写死的 3 秒（`STATE_DEADLINE`），到时就以 `local state: ` 拒绝、换号。这违反“请求路径上只有管理员配置的界限”（CONTRACTS §112.16），而且没登记；存储一慢，codex 的请求就全部本机失败。
 - 现在这些都去掉了，状态读写跟随发起它的请求：核心放弃请求（客户端断开、管理员配置的上游超时到了）就关掉到传输桥的连接，hyper 丢掉这个请求的 future，进行中的状态调用和 CAS 重试一起停下；`RemoteBackend::call` 每次调用的 unix 连接随之关闭（连接任务在调用结束或被丢掉时 abort），插件 `statesvc.go` 的处理函数本来就用 `r.Context()`，随之取消。插件不向辅助进程传状态时限，Go 侧不用改。
 - CAS 冲突说明别的写入者已经成功，所以重试在赢家的值上重算，不设次数上限，间隔是带抖动的指数退避（最多约 128 毫秒）；存储报错（含状态服务不可达、核心 KV 出错）时立刻失败，仍是 `local state: `、换号不冷却（CONTRACTS §157.9）。
+- 事实上的上界是核心的 Redis 客户端（讨论串 #83 S3）：go-redis 默认读写超时 5 秒，超时和断连时重发同一条命令，最多重试 3 次，Redis 一直卡着时一次调用约 20 秒后报错、换号。WebSocket 连接内的状态调用、后台写和租约释放的上界都是它；插件状态服务在辅助进程断开后也要等当前那条 Redis 命令结束。可用 Redis URL 的 `read_timeout`、`write_timeout`、`max_retries` 调整；不要打开 `ContextTimeoutEnabled`（命令中途取消时 Redis 端照样执行，会让“CAS 已生效、辅助进程以为没写成”更常见，见第 49 节）。管理员配置的响应头超时不要短于“Redis 超时 × 重试次数”（默认约 20 秒），否则存储慢会被当成上游超时、冷却账号。登记在 CONTRACTS §112.16、§157.9。
 - 响应之后的后台写（Cookie、`turn_state`、WebSocket 租约释放，`spawn_background`）不属于任何请求，靠存储自己出错结束。accounts/check 最多等 5 秒（CONTRACTS §157.10）是对齐官方 `exec_bootstrap_get` 的指纹行为，不变。
 
 ### 48.2 删除懒迁移
@@ -974,3 +975,37 @@
 
 - `state_backend::tests::calls_follow_the_request_not_a_fixed_deadline`（暂停时钟：读一个 10 秒才回答的存储照常拿到值；CAS 一直冲突时持续重试到请求被丢掉为止，丢掉后不再有 CAS）；`session_pool::tests::a_warm_request_reads_one_batch_and_writes_nothing`（冷请求 3 次调用）、`foreign_or_broken_values_read_as_empty`（版本不对的表、解不开的表和路由都当成空的）。
 - 存储故障的用例改为按 `:t2` 后缀选槽位表键：核心 `server/internal/app/codex_crossnode_test.go`（`TestCodexCrossNodeSharedState` 第 ⑥ 步）与 e2e `ac46_codex_shared_state_test.go`。原来取 `pool:*` 里最后一个新键，拆键后可能选到路由键；读非字符串键的 `MGET` 得到 nil、路由写的 `SET` 会覆盖它，只有槽位表的 CAS 会报错，选到路由键时请求照常成功，用例失败。核心测试过去靠 miniredis 按字典序排列侥幸选对。
+
+## 49. 0.7.11：共享状态的健壮性与可观测性（2026-12-18，讨论串 #85，修复讨论串 #83 审查的 S1–S11；`hostCompat` 仍为 `>=0.3.14 <0.4.0`；无迁移，可单独热升级或滚动；辅助进程版本仍是 0.178.0，出站指纹不变）
+
+### 49.1 CAS 结果不确定时认出自己的写入（S1）
+
+- 一次 CAS 可能已经在 Redis 生效、辅助进程却以为没写成：核心的 go-redis 在超时或断连时会重发同一条 `EVALSHA`（48.1），第二次执行看到的现值就是自己刚写的，回答“冲突”；请求被取消时，核心侧的命令照样执行完，辅助进程却已经丢掉了这次调用。0.7.10 及以前，WebSocket 租约会因此留下一条既不续期也不释放的孤儿租约（上限设成 1–2 的账号全集群 90 秒内拒绝新连接），accounts/check 会以为别的节点抢到而整个周期不发。
+- 现在：`state_backend::update` 把“冲突、但现值正是自己要写的值”当作写成功（删除时现值不存在同理）；WebSocket 租约的 CAS 发出前先登记一个“未确认租约”，调用被丢掉或报错时在后台把它释放掉；accounts/check 抢到期后如果没有走完（请求被取消），把到期时间放回现在并结束，下一个请求照常发。其余 CAS 闭包都按“冲突值可能是自己的重放”写成幂等。
+
+### 49.2 WebSocket 连接内的状态调用不再让中继停摆（S2）
+
+- 连接建立后，每个 `response.create` 帧都要读共享状态（可能还有 CAS）。原来这些调用在中继任务里直接等待，期间不回上游的 Ping、不读核心一侧，Redis 慢时一轮最多卡二十多秒，上游可能因为没回 Ping 断开。现在帧的准备（`prepare_outbound`）和上游、核心两侧放在同一个 `select!` 里：等待期间照常回 Ping，核心一侧关闭或出错时丢掉这次状态调用、结束中继。
+
+### 49.3 正常退出时归还 WebSocket 租约（S4）
+
+- 升级、重载、滚动发布时辅助进程正常退出，原来只中止任务，本节点占着的 WebSocket 租约要等 90 秒 TTL 过期，接近上限的账号在这期间重连会被 `local capacity` 拒绝。现在辅助进程记下本节点的活动租约，accept 循环退出后按账号各做一次 CAS 删掉自己的 id，总共最多等约 2 秒（关停路径，不在请求路径上）；别的节点的租约不动。插件 `Shutdown` 先关辅助进程、再关状态服务的顺序不变。
+
+### 49.4 槽位表 TTL 与可观测性（S11、S7）
+
+- 槽位表 `pool:<sha>:t2` 的 TTL 由固定 12 小时改为 max(12 小时, 槽的硬到期上限 = 3 × `session_ttl_minutes`)：会话 TTL 配得较长（最多 1440 分钟，硬到期 72 小时）的账号空闲超过 12 小时后，槽位表不再先于路由键过期，不必重新签发会话 id、冷一次提示缓存。默认配置（240 分钟）不受影响。
+- 辅助进程给 CAS 冲突次数和状态调用耗时计数，周期性写成 stderr 告警行；辅助进程所有告警行的格式都是 `sub2api-codex-cli: warning: ...`。核心 `sdk/pluginsdk/clibridge` 转发辅助进程 stderr 时，去掉可选的 `<二进制名>: ` 前缀后以 `warning:` 开头的行按 Warn 级别记录（线上默认 INFO 级别能看到），其余行仍是 Debug。这一条改的是 SDK，grok_build 的辅助进程也一样适用。
+
+### 49.5 插件（Go）
+
+- 冻结工具（S5）：`FreezeAgent` 用 `explicitUserAgent` 判断“没有自己的 User-Agent”，存着旧默认值的账号也写入当前默认值并记 `frozen_user_agent`（47.2、47.4）。
+- `kv` 授权（S6）：清单 `kv` 权限的说明（中英）补上主要用途：跨节点共享辅助进程按账号的运行时状态，未授予时所有 Codex 请求都会失败。Init 的 CAS 探测遇到 `PERMISSION_DENIED` 时 Init 失败，错误信息写明缺少 `kv` 授权（此前只记一条 WARN，插件显示健康，请求却全部 503 换号）。
+- 删除死代码（S9）：`ClassifyError` 里认传输错误中 `local capacity: `、`codex_shared_state_unavailable` 的分支（`localCapacity`、`isSharedStateUnavailable` 的 `status == 0` 分支）走不到：`hostCompat` `>=0.3.14` 的核心都先把这两种本机拒绝包成 `core.ErrUpstreamTransportLocal`，不问插件（CONTRACTS §157.9）。WebSocket 连接内的 503 error 事件仍由插件分类为 `local_failure`。
+- 官方版本号一致性（S8）：新测试比对 `OfficialVersion` 与 `next/codex-cli/Cargo.toml`、`ui/native/src/uaPresets.ts` 的 `CODEX_CLI_VERSION`、`messages.ts` 与 `manifest.json` 描述里的 `codex-tui/<版本>`，并检查 `LEGACY_PRESET_VERSIONS` 不含当前版本。下次对齐官方漏改一处就会失败。
+- 文档与注释（S9、S10）：44.2 与 CONTRACTS §162 写明 0.7.10 实际在 2026-12-17 23:50 随核心 0.3.17 上线；§44、§46 标题改成实际版本；`statesvc.go` 的引用改指本文第 44 节；`osinfo.go` 注释核对为 0.178.0 的 `os_info` 3.14.0（与 0.174.0 相同，格式化不变）；清单 `routes.admin` 英文说明补逗号；CONTRACTS §169 与控制台粘性规则说明补“取值应为会话粒度”。
+
+### 49.6 测试
+
+- 辅助进程（`cargo test --locked`）：`state_backend::tests::update_takes_a_replayed_answer_as_its_own_write`、`ws_upstream::tests::a_replayed_swap_takes_the_lease_it_wrote`、`ws_upstream::tests::an_unconfirmed_lease_is_released`、`accounts_check::tests::a_replayed_claim_is_still_ours`、`accounts_check::tests::a_claim_dropped_midway_leaves_the_check_due`、`ws_relay::tests::a_frame_waiting_on_the_store_still_serves_both_sides`、`ws_upstream::tests::shutdown_returns_this_nodes_leases`、`session_pool::tests::the_slot_table_outlives_its_longest_slot`，修复前都失败。
+- 插件：`TestFreezeAgentReplacesAFormerDefault`、`TestProbeStateCAS`（缺 `kv` 授权）、`TestClassifyError`（传输错误里的本机拒绝按普通传输错误分类）、`TestOfficialVersionEverywhere`、`TestLegacyPresetVersionsExcludeOfficial`。核心 SDK：`clibridge` 的 `TestStderrWarningsAtWarn`（两种告警格式按 Warn，其余按 Debug）。
+- `TestCodexCrossNodeSharedState` 在 #83 审查时冷跑失败过一次（2.85 秒，输出没有留下）：本次清掉测试缓存后连跑 5 次、`-race` 3 次都通过，next CI 历史里失败过的运行也没有它；能在几秒内失败的路径是找不到辅助进程二进制且 PATH 里没有 cargo（`build sub2api-codex-cli: exec: "cargo": executable file not found`，本地复现 0.69 秒失败），属环境问题，测试代码不改。
