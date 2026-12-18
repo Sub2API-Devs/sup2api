@@ -88,10 +88,24 @@ describe('site settings', () => {
 
   it('shows why the server refused a logo', async () => {
     const w = await mountCard()
-    api.put.mockRejectedValue(new ApiError(400, { code: 'invalid_argument', message: 'unsupported image type' }))
-    await pick(w, new File(['x'], 'logo.txt', { type: 'text/plain' }))
-    expect(w.text()).toContain('unsupported image type')
+    api.put.mockRejectedValue(
+      new ApiError(400, {
+        code: 'invalid_argument',
+        message: 'invalid argument',
+        details: { fields: [{ field: 'file', code: 'invalid', message: 'SVG refused: <script> is not allowed' }] }
+      })
+    )
+    await pick(w, new File(['<svg><script/></svg>'], 'logo.svg', { type: 'image/svg+xml' }))
+    expect(w.text()).toContain('SVG refused: <script> is not allowed')
+    expect(w.text()).not.toContain('invalid argument')
     expect(useSiteStore().logoUrl).toBeNull()
+  })
+
+  it('shows an error without field details as it is', async () => {
+    const w = await mountCard()
+    api.put.mockRejectedValue(new ApiError(413, { code: 'payload_too_large', message: 'the logo is larger than 1 MB (1048576 bytes)' }))
+    await pick(w, new File(['x'], 'logo.png', { type: 'image/png' }))
+    expect(w.text()).toContain('the logo is larger than 1 MB')
   })
 
   it('restores the default logo with DELETE', async () => {
