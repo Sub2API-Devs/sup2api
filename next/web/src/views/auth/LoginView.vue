@@ -6,6 +6,8 @@ import { isApiError } from '@sub2api/host'
 import { SAlert, SButton, SField, SInput } from '@sub2api/ui'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
+import { useSiteStore } from '@/stores/site'
+import SiteLogo from '@/components/SiteLogo.vue'
 import { currentLocale, setLocale } from '@/i18n'
 import { errorMessage, fieldErrors } from '@/utils/errors'
 import { passkeyCancelled, passkeySupported } from '@/utils/webauthn'
@@ -13,6 +15,7 @@ import { passkeyCancelled, passkeySupported } from '@/utils/webauthn'
 const { t } = useI18n()
 const auth = useAuthStore()
 const app = useAppStore()
+const site = useSiteStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -118,10 +121,8 @@ function passkey() {
     </div>
     <div class="relative w-full max-w-sm">
       <div class="mb-6 flex flex-col items-center text-center">
-        <div class="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-primary-500 to-primary-700 text-xl font-bold text-white shadow-lg shadow-primary-500/30">
-          S
-        </div>
-        <h1 class="text-xl font-semibold text-fg">{{ t('auth.login.title') }}</h1>
+        <SiteLogo size="lg" class="mb-3" />
+        <h1 class="text-xl font-semibold text-fg [overflow-wrap:anywhere]">{{ t('auth.login.title', { name: site.name }) }}</h1>
         <p class="mt-1 text-sm text-fg-muted">{{ t('auth.login.subtitle') }}</p>
       </div>
       <form v-if="flowToken" class="card space-y-4 p-6" data-testid="login-two-factor" @submit.prevent="submitCode">
