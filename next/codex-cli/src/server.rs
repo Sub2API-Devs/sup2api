@@ -280,6 +280,7 @@ pub async fn run_serve(target: ServeListenTarget) -> Result<(), String> {
         token,
         CodexHttpPool::with_backend(backend),
     ));
+    crate::state_stats::spawn_reporter();
 
     match target {
         ServeListenTarget::Tcp(bind_addr) => serve_tcp(&bind_addr, state).await,

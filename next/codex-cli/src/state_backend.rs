@@ -30,6 +30,7 @@ use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 
 use crate::cookies::hex_encode;
+use crate::state_stats::{self, Swap, STATS};
 
 /// File name of the plugin's state socket, in the directory of the helper's
 /// own socket.
@@ -195,7 +196,13 @@ pub async fn update_from<T>(
             ttl,
         };
         let res = be.cas(key, req).await?;
-        if res.swapped || res.current == value {
+        let replayed = !res.swapped && res.current == value;
+        STATS.swap(match (res.swapped, replayed) {
+            (true, _) => Swap::Landed,
+            (_, true) => Swap::Replayed,
+            _ => Swap::Conflict,
+        });
+        if res.swapped || replayed {
             return Ok(out);
         }
         current = res.current;
@@ -560,8 +567,22 @@ impl RemoteBackend {
         Self { path }
     }
 
-    #[cfg(unix)]
+    /// One statesvc call, timed ([`crate::state_stats`]).
     async fn call<B: Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        op: &'static str,
+        body: &B,
+    ) -> StateResult<R> {
+        let mut timer = state_stats::CallTimer::start();
+        let res = self.exchange(op, body).await;
+        if res.is_err() {
+            timer.failed();
+        }
+        res
+    }
+
+    #[cfg(unix)]
+    async fn exchange<B: Serialize, R: serde::de::DeserializeOwned>(
         &self,
         op: &'static str,
         body: &B,
@@ -609,7 +630,7 @@ impl RemoteBackend {
     }
 
     #[cfg(not(unix))]
-    async fn call<B: Serialize, R: serde::de::DeserializeOwned>(
+    async fn exchange<B: Serialize, R: serde::de::DeserializeOwned>(
         &self,
         op: &'static str,
         _body: &B,
@@ -1048,6 +1069,36 @@ mod tests {
         .unwrap();
         assert_eq!(calls, 1, "a replayed delete is ours too");
         assert_eq!(get(&be, "ac:k").await.unwrap(), None);
+    }
+
+    /// Conflicts and replayed answers are counted for the periodic report.
+    #[tokio::test]
+    async fn swaps_count_conflicts_and_replays() {
+        let before = STATS.peek();
+        let be = ReplayBackend::new(Replay::Resend, 1);
+        update(&be, "ac:k", None, |_| (Next::Put(b"1".to_vec()), ()))
+            .await
+            .unwrap();
+        let mut first = true;
+        update(&be, "ac:k", None, |cur| {
+            if std::mem::take(&mut first) {
+                be.inner.cas_now(
+                    "ac:k",
+                    Cas {
+                        expect: cur.map(<[u8]>::to_vec),
+                        value: Some(b"other".to_vec()),
+                        ttl: None,
+                    },
+                );
+            }
+            (Next::Put(b"2".to_vec()), ())
+        })
+        .await
+        .unwrap();
+        let after = STATS.peek();
+        assert!(after.replays > before.replays);
+        assert!(after.conflicts > before.conflicts);
+        assert!(after.swaps >= before.swaps + 3);
     }
 
     /// A store that answers after `delay` and whose swaps always conflict
