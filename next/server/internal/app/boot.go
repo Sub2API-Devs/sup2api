@@ -40,6 +40,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/proxy"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/redeem"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/segment"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/site"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/task"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/usage"
@@ -80,6 +81,7 @@ type boot struct {
 	grp           *group.Service
 	seg           *segment.Service
 	env           *environment.Service
+	site          *site.Service
 	ntf           *notify.Service
 	keys          *apikey.Service
 	prx           *proxy.Service

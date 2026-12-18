@@ -8,6 +8,10 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 站点配置：自定义站点名称与 Logo（未发布；无迁移，可滚动；讨论串 #84）
+
+- **控制台**：系统设置新增“站点配置”页：设置站点名称（最多 64 个字符，留空恢复默认），上传 Logo（PNG、JPEG、WebP、GIF、ICO、SVG，最大 1 MB），可删除 Logo 恢复默认。侧栏左上角、登录页、浏览器标签页标题和 favicon 显示自定义的 Logo 与名称，保存后立即生效；未配置时保持默认（sub2api 与 “S” 图标）。侧栏的版本号照旧显示。只有 `settings:read` 的用户只能查看。
+- **核心**：新模块 `internal/site`，设置存在 `settings` 表的 `site` 行；公开接口 `GET /api/v1/site`、`GET /api/v1/site/logo`（登录前可读），管理接口 `GET|PUT /api/v1/settings/site`、`PUT|DELETE /api/v1/settings/site/logo`（`settings:read` / `settings:manage`）。Logo 类型只按内容识别；SVG 含脚本、事件属性、`javascript:`、`foreignObject`、外部引用等一律拒绝；图片接口带 `nosniff` 与沙箱 CSP。多节点：保存后广播 `config:changed`（`settings.site`），各节点立即重读。保存写审计。见 CONTRACTS §171。
 ### codex 0.7.11（讨论串 #85，修复 #83 审查的 S1–S11）：共享状态的健壮性与可观测性（改插件、随包辅助进程和核心 SDK `clibridge`；无迁移，可滚动，插件协议 4、Host API 11 不变，`hostCompat` 仍为 `>=0.3.14 <0.4.0`；辅助进程版本仍是 0.178.0，出站指纹不变）
 
 - **CAS 结果不确定时认出自己的写入**（PLUGIN-CODEX §49.1）：go-redis 超时重发 `EVALSHA`、请求中途取消时，CAS 可能已生效而辅助进程以为没写成。现在“冲突但现值就是自己要写的”算写成功；WebSocket 租约闭包认出自己的 id，租约在 CAS 前登记，调用报错或被丢掉时后台释放；accounts/check 认出自己的到期时间，抢到后没走完就把本节点设回到期，CAS 已执行但应答丢失时下一个请求重写同一个值、认回自己的抢占。所有读→改→写闭包要求幂等。不再留下 90 秒的孤儿 WebSocket 租约，也不再整个周期跳过 accounts/check。
@@ -24,6 +28,16 @@
 - **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
 - **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
 - **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
+
+### modelcheck 0.3.4（讨论串 #82）：一次检测只发 3 条、同时发出、失败不重发，取消轮次，检测对完全异步（未发布；只改插件，无迁移，可滚动，`hostCompat` 不变）
+
+- **起因**：线上实测（server，账号 #150）一次检测要 11～21 分钟：3 轮串行、每轮等最慢的一条、补发再逐条串行，回答停不下来的号每次都撞满超时。
+- **一次检测**（CONTRACTS §164.14）：每个（账号、模型）只发一组 3 道题，同时发出，每条最多 3 分钟；超时、过载、回答无效等任何失败都**不重发**，直接记为这一条的结果。3 条都有效时照旧按校准置信度判定（≥ 75% 判相符 / 不符，否则置信度不足）；只有 1～2 条有效时为“样本不足”（给排名、不给置信度）；一条有效的都没有时为“失败”，原因列出每条的情况，如 `no answer of 3: 2 timed out, 1 overloaded`。一次检测最长约 3 分钟（原来 11～21 分钟）。
+- **取消轮次**：“采样强度”设置去掉；结果、账号浮层不再显示计票和“不符票指向”。自动停用原因改为 `fingerprint mismatch on <模型> (detected as <模型>, <概率>%)`。
+- **检测对完全异步**：一次运行不再等一整批账号做完才看下一批；每个（账号、模型）各自检测，同一账号的多个模型也同时测，不设并发上限（用户要求）。运行期间每 3 秒查一次新标的待测对，手动“重测”几秒内开始，不用排在别的检测后面。离任务截止不足 4.5 分钟（原为 22.5 分钟）时不再开始新的检测，剩下的自动续跑。
+- **按账号状态选择检测对象**：检测配置新增三个开关“检测「启用」/「禁用」/「自动禁用」状态的账号”，默认启用开、禁用关、自动禁用开，与原来的行为一致（自动禁用的账号保持检测，插件做的指纹不符停用才能在重测相符后自动解除）。关掉“自动禁用”后，像 Codex 用量达到上限、到点自动启用的账号就不再检测。定时巡检和手动检测都按这个过滤，被过滤掉的账号不发探测。插件只能看到账号的 status（`active` / `disabled` / `auto_disabled`），“启用但不可调度”的账号按启用处理。旧配置没有这个字段时按默认值处理。
+- **检测明细**：每条探测记录状态（成功、回答无效、超时、过载、出错）和耗时（`elapsed_ms`）；明细的标题直接列出 3 条的状态和耗时，超时醒目标出，不再有“第几轮”。旧明细照常显示。
+- **升级说明**：线上配置里的 `rounds`（`{"rounds":3,...}`）被忽略，不用改配置，下次保存配置后它从库里消失；结果表不迁移，`rounds_planned` 记 1，旧结果的计票列在下次检测时清零。接口 `GET /results`、`GET /summary` 不再返回 `votes`。
 
 ### modelcheck 0.3.3（讨论串 #81）：账号列表徽章直接显示第一个被测模型的结果（未发布；只改插件界面，无迁移，可滚动，`hostCompat` 不变）
 

@@ -27,6 +27,7 @@ import './plugins'
 import './topup'
 import './communityPlugins'
 import './pluginConsent'
+import './site'
 
 async function readBody(req: IncomingMessage): Promise<any> {
   const chunks: Buffer[] = []
@@ -106,6 +107,9 @@ export function cspHeader(nonce: string): string {
   ].join('; ')
 }
 
+/** Paths the console reads before sign-in. */
+const PUBLIC_PATHS = ['/site']
+
 async function handle(req: IncomingMessage, res: ServerResponse, next: () => void) {
   const url = new URL(req.url || '/', 'http://localhost')
   if (url.pathname.startsWith('/plugin-ui/')) {
@@ -118,7 +122,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, next: () => voi
   if (!url.pathname.startsWith('/api/v1/')) return next()
   const path = url.pathname.slice('/api/v1'.length)
   const method = (req.method || 'GET').toUpperCase()
-  if (!path.startsWith('/auth/login') && !accessTokenValid(req.headers.authorization)) {
+  if (!path.startsWith('/auth/login') && !PUBLIC_PATHS.includes(path) && !accessTokenValid(req.headers.authorization)) {
     return send(res, 401, { error: { code: 'unauthenticated', message: 'session has ended' } })
   }
   for (const r of routes) {
