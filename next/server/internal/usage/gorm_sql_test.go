@@ -75,6 +75,14 @@ func TestSQLUsageSummaryRollup(t *testing.T) {
 // (batch, two records, with the ids NextIDs reserved): one INSERT of every
 // row, ids included, that returns nothing.
 func TestSQLInsertUsageRow(t *testing.T) {
+	// sqlBill is a row priced at 0.25 (base 0.2, tier "t"), or free.
+	sqlBill := func(rec *core.UsageRecord) rowBill {
+		if !rec.Billable {
+			return rowBill{status: StatusFree, detail: []byte(`{}`)}
+		}
+		return rowBill{status: StatusPending, cost: amounts{base: decimal.RequireFromString("0.2"), list: decimal.RequireFromString("0.2"),
+			total: decimal.RequireFromString("0.25")}, detail: []byte(`{"tier":"t"}`), tier: "t", exprHash: "hash"}
+	}
 	account := int64(7)
 	rec := &core.UsageRecord{RequestID: "req-1", UserID: 3, APIKeyID: 4, GroupID: 5, AccountID: &account, PluginKey: "anthropic",
 		Platform: "anthropic", Protocol: "anthropic.messages", Endpoint: "/v1/messages", Model: "claude-sonnet-4-5",
@@ -85,12 +93,12 @@ func TestSQLInsertUsageRow(t *testing.T) {
 	second.RequestID, second.AccountID, second.Price, second.Billable = "req-2", nil, nil, false
 	t.Run("row", func(t *testing.T) {
 		gormtest.AssertRun(t, func(db *gorm.DB) error {
-			_, err := insertUsageRows(db, []*core.UsageRecord{rec})
+			_, err := insertUsageRows(db, []*core.UsageRecord{rec}, []rowBill{sqlBill(rec)})
 			return err
 		})
 	})
 	t.Run("batch", func(t *testing.T) {
-		rows := []usageLogRow{newUsageLogRow(rec), newUsageLogRow(&second)}
+		rows := []usageLogRow{newUsageLogRow(rec, sqlBill(rec)), newUsageLogRow(&second, sqlBill(&second))}
 		rows[0].ID, rows[1].ID = 101, 102
 		gormtest.AssertRun(t, func(db *gorm.DB) error {
 			return db.Clauses(skipLoggedRequest).CreateInBatches(&rows, store.InsertChunk).Error

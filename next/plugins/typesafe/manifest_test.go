@@ -22,7 +22,7 @@ import (
 
 const (
 	key     = "typesafe"
-	version = "0.3.0"
+	version = "0.3.1"
 )
 
 // TestManifest runs manifest.json through the checks the core runs before

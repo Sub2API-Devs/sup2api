@@ -43,14 +43,20 @@ type UsageRecord struct {
 	// recorded only, never used as an idempotency key.
 	ClientRequestID string
 	UserID          int64
-	APIKeyID        int64
-	GroupID         int64
-	AccountID       *int64
-	PluginKey       string
-	PluginVersion   string
-	Platform        string // platform of the client endpoint
-	Protocol        string // protocol of the client endpoint
-	AccountType     string // type id of the account (declared by PluginKey)
+	// OverdraftLimit is the user's own overdraft limit for admission
+	// (BalanceGate), nil for the default; not stored.
+	OverdraftLimit *decimal.Decimal `json:"-"`
+	APIKeyID       int64
+	// KeyCapped: the key has a spend cap (KeyQuota.Limit > 0), so billing
+	// checks whether the row used it up (APIKeyQuotaWatcher); not stored.
+	KeyCapped     bool `json:"-"`
+	GroupID       int64
+	AccountID     *int64
+	PluginKey     string
+	PluginVersion string
+	Platform      string // platform of the client endpoint
+	Protocol      string // protocol of the client endpoint
+	AccountType   string // type id of the account (declared by PluginKey)
 	// UpstreamProtocol is the protocol sent upstream; differs from Protocol
 	// when the core converted the request (ARCHITECTURE 6.6), "local" when
 	// the core answered a count_tokens request itself.
@@ -143,6 +149,12 @@ type UsageRecord struct {
 	UserAgent          string
 	NodeID             string
 	CreatedAt          time.Time // request start; time functions evaluate against it
+	// SourcePlugin is the key of the plugin that made the request outside
+	// the gateway (usage_logs.source_plugin): an account probe's
+	// (AccountProber.ProbeAccountModel, CONTRACTS §163), whose record has no
+	// user, key or group and is never billed; a Price it carries prices the
+	// usage for reference only. "" for a gateway request.
+	SourcePlugin string
 }
 
 // AdditionalUsage is an independently metered component, excluding the main
@@ -219,9 +231,9 @@ const (
 	UsageExtractFallback = "fallback"
 	// UsageExtractPrecharge: the client hung up before the upstream reported
 	// its usage, and the request was billed from the pre-upstream estimate it
-	// had been pre-charged for (never less than what the response had shown
-	// by then). The upstream did the work; without this the hold would have
-	// been released and the output given away (CONTRACTS §25.8).
+	// was admitted on (never less than what the response had shown by
+	// then). The upstream did the work; without this the output would have
+	// been given away (CONTRACTS §25.8).
 	UsageExtractPrecharge = "precharge"
 	// UsageExtractUnreported: the upstream answered a relay that waited and
 	// the plugin's Execute returned no valid usage, host_usage or task (it
@@ -302,6 +314,19 @@ const (
 	// answer it was written from. A trace like the four above: summaries do
 	// not count it.
 	AnomalyAnswer = "answer"
+	// AnomalyBilling: BillingGaveUp - the billing of the row failed for its
+	// own sake (not the database's) as often as allowed, so the settlement
+	// retry left it failed at its cost, under AnomalyBillingError; or
+	// BillingRebilled - an administrator billed it since (POST
+	// /usage/:id/rebill). CONTRACTS §63.7.
+	AnomalyBilling      = "billing"
+	AnomalyBillingError = "billing_error"
+)
+
+// Values of AnomalyBilling.
+const (
+	BillingGaveUp   = "gave_up"
+	BillingRebilled = "rebilled"
 )
 
 // Who produced the answer of a request, as the usage API names it.
@@ -417,6 +442,9 @@ type UsageReservation struct {
 	// core clamps it with its own max_reconcile_age_sec; zero takes the
 	// core's default.
 	Deadline time.Duration
+	// TaskPublicID is the async task the entry settles, set by the core
+	// when it registers one (usage's registerTask); "" otherwise.
+	TaskPublicID string
 }
 
 type HookDecision struct {

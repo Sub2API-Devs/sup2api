@@ -38,7 +38,9 @@ const components = computed(() => (['additional', 'replacement'] as const)
 const replaced = computed(() => components.value.some(group => group.list === 'replacement'))
 // With items the top of billing_detail sums them all; the primary usage's own amount is primary_total_cost
 // (absent on records settled before it was kept, whose primary formula then shows no amount).
-const primaryTotal = computed(() => (components.value.length ? bd.value.primary_total_cost ?? null : props.u.total_cost))
+// A free record priced for reference (an account probe, CONTRACTS §163) shows what its price would have charged.
+const referenceCost = computed(() => bd.value.reference_cost ?? null)
+const primaryTotal = computed(() => (components.value.length ? bd.value.primary_total_cost ?? null : referenceCost.value ?? props.u.total_cost))
 /** primary + every item = total, for a record with items. */
 const sumTerms = computed(() => [
   ...(replaced.value ? [] : [{ label: t('usage.billing.primaryUsage'), amount: primaryTotal.value }]),
@@ -107,6 +109,10 @@ function label(prefix: string, value: string) {
         <SBadge :tone="listRule.source === 'segment' ? 'gray' : 'info'">{{ listRule.label }}</SBadge>
         <span>{{ listRule.text }}</span>
       </div></SDescItem>
+
+      <SDescItem v-if="referenceCost != null" :label="t('usage.billing.referenceCost')">
+        <span class="font-mono" data-testid="usage-reference-cost">{{ formatMoney(referenceCost, 8) }}</span>
+      </SDescItem>
 
       <SDescItem v-if="bd.list_cost != null" :label="t('usage.billing.listCost')">
         <span class="font-mono" data-testid="usage-list-cost">{{ formatMoney(bd.list_cost, 8) }}</span>

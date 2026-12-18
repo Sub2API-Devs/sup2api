@@ -168,33 +168,34 @@ func (s *Service) Balance(ctx context.Context, userID int64) (decimal.Decimal, e
 			slog.WarnContext(ctx, "billing: read balance cache", "user_id", userID, "err", err)
 		}
 	}
-	var bal decimal.Decimal
-	var lastID int64
-	// Behind the Redis cache: only a miss reads PostgreSQL.
-	err := balanceRead(store.G(ctx, s.db.Gorm), userID).Row().Scan(&bal, &lastID)
-	if err != nil {
-		return decimal.Zero, err
+	// Behind the Redis cache: only a miss reads PostgreSQL, once per user
+	// however many of the user's requests miss together. The read is the
+	// flight's, bounded by balanceReadTimeout; each request waits for it
+	// no longer than its own ctx.
+	ch := s.balanceLoads.DoChan(x.Itoa64(userID), func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), balanceReadTimeout)
+		defer cancel()
+		var bal decimal.Decimal
+		var lastID int64
+		if err := balanceRead(store.G(ctx, s.db.Gorm), userID).Row().Scan(&bal, &lastID); err != nil {
+			return decimal.Zero, err
+		}
+		s.CacheBalance(ctx, userID, lastID, bal)
+		return bal, nil
+	})
+	select {
+	case r := <-ch:
+		if r.Err != nil {
+			return decimal.Zero, r.Err
+		}
+		return r.Val.(decimal.Decimal), nil
+	case <-ctx.Done():
+		return decimal.Zero, ctx.Err()
 	}
-	s.CacheBalance(ctx, userID, lastID, bal)
-	return bal, nil
 }
 
-// CheckBalance implements core.BalanceGate: the balance must exceed
-// settings.min_balance.
-func (s *Service) CheckBalance(ctx context.Context, userID int64) error {
-	bal, err := s.Balance(ctx, userID)
-	if err != nil {
-		return err
-	}
-	st, err := s.Settings(ctx)
-	if err != nil {
-		return err
-	}
-	if !meetsMin(bal, st.MinBalance) {
-		return core.ErrInsufficientBalance.WithDetails(map[string]any{"balance": bal.String(), "min_balance": st.MinBalance.String()})
-	}
-	return nil
-}
+// balanceReadTimeout bounds the PostgreSQL read behind a balance cache miss.
+const balanceReadTimeout = 5 * time.Second
 
 // meetsMin checks if balance meets the minimum threshold: balance > min.
 func meetsMin(balance, min decimal.Decimal) bool {

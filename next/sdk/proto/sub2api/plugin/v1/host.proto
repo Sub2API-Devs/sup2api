@@ -101,6 +101,22 @@ service HostService {
   rpc KVGetMany(KVGetManyRequest) returns (KVGetManyResponse);
   rpc KVSetMany(KVSetManyRequest) returns (KVSetManyResponse);
   rpc KVDeleteMany(KVDeleteManyRequest) returns (KVDeleteManyResponse);
+  // kv compare-and-swap (grant "kv", CONTRACTS §166): one atomic
+  // conditional write of one key, run by a host-owned script. A core
+  // without it answers UNIMPLEMENTED.
+  //
+  //   - The condition: expect_found=false holds when the key does not exist
+  //     (SETNX); expect_found=true holds when it exists and its value equals
+  //     expect byte for byte.
+  //   - When it holds: delete=true deletes the key (value and ttl_seconds
+  //     are ignored); otherwise value is written with ttl_seconds (0: no
+  //     expiry, which clears an earlier one, as KVSet does).
+  //   - The answer is the key after the call: found and current. When the
+  //     condition does not hold (swapped=false) that is the value that made
+  //     it fail, so the caller does not read it again.
+  //   - Namespace, key, value and ttl rules are those of KVSet; expect is
+  //     at most 64 KiB too. Otherwise INVALID_ARGUMENT.
+  rpc KVCompareAndSwap(KVCompareAndSwapRequest) returns (KVCompareAndSwapResponse);
 
   // secrets (grant "secrets"): seal / open small values (<= 64 KiB) with the
   // core master key (AES-256-GCM). The ciphertext is bound to the calling
@@ -300,6 +316,36 @@ service HostService {
   // must be of an account type this plugin declares (another plugin's
   // account is NOT_FOUND). Since core 0.3.5 (Host API 11).
   rpc RefreshAccountQuota(RefreshAccountQuotaRequest) returns (RefreshAccountQuotaResponse);
+
+  // ---------------------------------------------------------------- account probes
+  //
+  // accounts.probe (grant "accounts.probe", high risk, no scope; CONTRACTS
+  // §163): a model verification plugin checks that the accounts of EVERY
+  // plugin answer as the model they claim, on their own native dialogue
+  // protocol, and auto-disables the ones that do not. Since core 0.3.9.
+
+  // Lists groups and non-deleted accounts with their natively exposed built-in
+  // dialogue protocols (openai.chat, openai.responses, anthropic.messages,
+  // gemini.generate), without credentials, settings or proxy secrets.
+  // Requires host permission "accounts.probe".
+  rpc ListInspectableAccounts(ListInspectableAccountsRequest) returns (ListInspectableAccountsResponse);
+
+  // Sends one internal diagnostic prompt to account_id on model using ONLY the
+  // account's natively declared and exposed dialogue protocol (never converted
+  // extra_protocols) and the account's full native forwarding stack (model
+  // mapping, param/header overrides, environment, plugin Execute/ExecuteStream,
+  // account proxy, netguard and CLI transport bridge), without billing any API
+  // key or triggering gateway failure-policy cooldowns.
+  // Requires host permission "accounts.probe".
+  rpc ProbeAccountModel(ProbeAccountModelRequest) returns (ProbeAccountModelResponse);
+
+  // Applies or clears an automatic disable prefixed with "<plugin_key>: " on
+  // any account inspected by the calling plugin. ACTION_DISABLE auto-disables
+  // the account (respecting global and per-account auto_disable switches, never
+  // overriding manual disabled); ACTION_CLEAR lifts only automatic disables
+  // whose reason starts with "<plugin_key>: ".
+  // Requires host permission "accounts.probe".
+  rpc SetInspectedAccountAutoState(SetInspectedAccountAutoStateRequest) returns (SetAccountAutomaticStateResponse);
 }
 
 message ListConverterStatusRequest {}
@@ -880,4 +926,129 @@ message RefreshAccountQuotaResponse {
   // another node's query that was in flight did), otherwise the recorded
   // "auth_rejected: ..." / "transient: ..." reason (CONTRACTS §44.1).
   string error = 1;
+}
+
+message ListInspectableAccountsRequest {}
+
+message ListInspectableAccountsResponse {
+  // Every group, by id.
+  repeated InspectableGroup groups = 1;
+  // Every non-deleted account, by id, whatever its status.
+  repeated InspectableAccount accounts = 2;
+}
+
+message InspectableGroup {
+  int64 id = 1;
+  string name = 2;
+}
+
+message InspectableAccount {
+  int64 id = 1;
+  string name = 2;
+  string plugin_key = 3;
+  string type = 4;
+  // active | auto_disabled | disabled | error ...
+  string status = 5;
+  repeated int64 group_ids = 6;
+  // The account's model list; empty means account.models does not restrict
+  // it (default_models then lists the candidates).
+  repeated string models = 7;
+  // The default models of the account type (manifest defaultModels).
+  repeated string default_models = 8;
+  // The protocols of ["openai.responses", "openai.chat",
+  // "anthropic.messages", "gemini.generate"] the account type declares AND
+  // the account serves natively, in the type's order; a protocol opened
+  // only through a conversion (extra_protocols) is never listed. Empty: the
+  // account cannot be probed.
+  repeated string native_protocols = 9;
+  // The models of models (or default_models when models is empty) that the
+  // account serves on none of native_protocols (e.g. "gpt-image-2" bound
+  // only to "openai.images"): ProbeAccountModel refuses them.
+  repeated string non_inspectable_models = 10;
+}
+
+message ProbeAccountModelRequest {
+  int64 account_id = 1;
+  // The client model name, before the account's model mapping. Required.
+  string model = 2;
+  // The text of the single user turn. Required, at most 32768 bytes.
+  string prompt = 3;
+  // 0 leaves the output limit to the protocol (Anthropic gets the builder's
+  // default, the others none); a positive value is capped at 16384.
+  int64 max_output_tokens = 4;
+  // The time limit of the whole probe (sending, the plugin's call, reading
+  // the answer to its end): 0 takes the core's default of 300 seconds, a
+  // larger value is capped at 900. A probe that runs out of it answers
+  // ok=false, error_code "probe_timeout", with the text received so far.
+  int64 timeout_seconds = 5;
+}
+
+// Every probe the core sends is written to the usage records, free: source
+// plugin the caller's key, no user, the cost its price would charge kept
+// for reference only; no balance, quota or user's spend is touched.
+message ProbeAccountModelResponse {
+  // The upstream answered 2xx, the reply decoded without an error and it
+  // ended normally (finish_reason "stop"). A complete reply that ended
+  // otherwise is ok=false, error_code "incomplete_answer".
+  bool ok = 1;
+  // The native protocol used, e.g. "openai.responses".
+  string protocol = 2;
+  // The model sent upstream (after the account's mapping, or as the plugin
+  // named it).
+  string upstream_model = 3;
+  // The upstream HTTP status; 0 when nothing came back.
+  int32 status_code = 4;
+  // The assistant text of the reply, decoded from the protocol; also the
+  // part received of an incomplete reply or one that timed out.
+  string text = 5;
+  int64 latency_ms = 6;
+  // Why the probe failed, when ok is false; never a credential or the
+  // upstream's raw body beyond a short message. Besides the upstream's and
+  // the core's codes: "incomplete_answer" (2xx, decoded, finish_reason not
+  // "stop"; error_message names the reason) and "probe_timeout".
+  string error_code = 7;
+  string error_message = 8;
+  // Why the reply ended, normalized across protocols: "stop" for a normal
+  // end (Responses completed, Chat stop, Anthropic end_turn or
+  // stop_sequence, Gemini STOP), else "length", "content_filter",
+  // "refusal", "tool_calls" or "other"; "" when no end of the reply was
+  // received (a cut stream, a timeout, an error).
+  string finish_reason = 9;
+  // The usage the reply reports; 0 when it reports none. input_tokens
+  // includes the cached input.
+  int64 input_tokens = 10;
+  int64 output_tokens = 11;
+}
+
+message SetInspectedAccountAutoStateRequest {
+  int64 account_id = 1;
+  // ACTION_DISABLE or ACTION_CLEAR.
+  AccountAutomaticState.Action action = 2;
+  // ACTION_DISABLE: the reason, prefixed with "<plugin_key>: " by the core
+  // when it does not start with it. Ignored for ACTION_CLEAR, which lifts
+  // only a disable whose reason starts with "<plugin_key>: ".
+  string reason = 3;
+  // ACTION_DISABLE only: 0 disables until cleared or reset, otherwise for
+  // this many seconds (at most 366 days).
+  int64 duration_seconds = 4;
+}
+
+// KV compare-and-swap (CONTRACTS §166). It stands after the other messages
+// so that the generated code of the existing ones does not move.
+message KVCompareAndSwapRequest {
+  string namespace = 1;
+  string key = 2;
+  bool expect_found = 3;     // false: write only when the key does not exist (SETNX)
+  bytes expect = 4;          // expect_found=true: compared with the current value byte for byte
+  bytes value = 5;           // <= 64 KiB
+  bool delete = 6;           // true: delete the key when the condition holds (value and ttl ignored)
+  int64 ttl_seconds = 7;     // 0 = no expiry; > 0 sets the ttl of the write
+}
+
+message KVCompareAndSwapResponse {
+  bool swapped = 1;
+  // The key after the call; when swapped is false, the value that made the
+  // condition fail.
+  bool found = 2;
+  bytes current = 3;
 }

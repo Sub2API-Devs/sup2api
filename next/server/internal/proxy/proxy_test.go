@@ -303,14 +303,26 @@ func TestProxyCRUDTestAndDirectory(t *testing.T) {
 		t.Fatalf("client not rebuilt after update: %v", c3.Proxy)
 	}
 
-	// A change made elsewhere (direct DB write) is picked up after recheck.
-	svc.opts.RecheckInterval = time.Millisecond
+	// A change made elsewhere (direct DB write) is picked up by the
+	// background recheck: the stale client serves until it is read again.
+	svc.clients.SetTTL(time.Millisecond)
 	if _, err := db.SQL.ExecContext(ctx, `UPDATE proxies SET status = 'disabled', updated_at = clock_timestamp() WHERE id = $1`, id); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	if pc, err := svc.HTTPClient(ctx, &id); core.AsError(err).Code != "unavailable" || pc.Client != nil || pc.Proxy != nil {
-		t.Fatalf("disabled proxy: %v %v", pc.Proxy, err)
+	if pc, err := svc.HTTPClient(ctx, &id); err != nil || pc.Client != c3.Client {
+		t.Fatalf("stale proxy while rechecking: %v %v", pc.Proxy, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pc, err := svc.HTTPClient(ctx, &id)
+		if err != nil && core.AsError(err).Code == "unavailable" && pc.Client == nil && pc.Proxy == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("disabled proxy: %v %v", pc.Proxy, err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 
 	// socks5 transport uses the proxy URL scheme.

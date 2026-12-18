@@ -22,7 +22,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/plugin/grants"
 )
 
 // Limits enforced by HostService. The rules of the kv calls (the limits of
@@ -54,21 +53,19 @@ type hostServer struct {
 
 func (h *hostServer) key() string { return h.i.pkg.Key }
 
+// require authorizes a Host call against the instance's grant snapshot,
+// without a database round trip, and ties the call to the grant's fence: a
+// refresh that revokes or changes the grant cancels it (fence.go). The
+// snapshot is refreshed at once on the node that writes a grant, on the
+// other nodes when plugin:events tells them, and by the reconcile loop
+// within its interval when that message is lost (CONTRACTS §5.7).
 func (h *hostServer) require(ctx context.Context, permission string) error {
-	if !h.i.Grants().Has(permission) {
+	st := h.i.settings.Load()
+	if !st.grants.Has(permission) {
 		return status.Errorf(codes.PermissionDenied, "plugin %s has no %q grant", h.i.name(), permission)
 	}
-	// Pub/sub accelerates local convergence but cannot authorize calls made
-	// after an emergency revocation has committed in PG. Also reject a stale
-	// broader scope until the local settings have refreshed.
-	if db := h.i.rt.o.DB; db != nil {
-		allowed, err := grants.Holds(ctx, db.Gorm, h.key(), h.i.pkg.Version, permission, h.i.Grants()[permission])
-		if err != nil {
-			return status.Error(codes.Unavailable, "cannot verify current plugin grant")
-		}
-		if !allowed {
-			return status.Errorf(codes.PermissionDenied, "plugin %s grant %q was revoked or changed", h.i.name(), permission)
-		}
+	if f, ok := st.fence(permission); ok {
+		armGrant(ctx, f)
 	}
 	return nil
 }
@@ -336,6 +333,100 @@ func (h *hostServer) KVDeleteMany(ctx context.Context, in *pluginv1.KVDeleteMany
 		return nil, status.Error(codes.Unavailable, "kv unavailable")
 	}
 	return &pluginv1.KVDeleteManyResponse{}, nil
+}
+
+// ------------------------------------------------------------------ kv compare-and-swap
+//
+// KVCompareAndSwap (CONTRACTS §166) is one conditional write of one key,
+// checked like KVSet (protocol.CheckKVCompareAndSwap, the function the SDK
+// and the fake host call too) and run by kvCASLua in one step.
+
+// kvCASLua compares and swaps KEYS[1]. ARGV[1] is expect_found ("0" or
+// "1"), ARGV[2] expect, ARGV[3] delete ("0" or "1"), ARGV[4] the value and
+// ARGV[5] its ttl in whole seconds (0: no expiry). It answers {swapped} when
+// the key does not exist afterwards or holds the written value, and
+// {0, current} when the condition failed on an existing key. Like
+// kvSetManyScript it is the host's own: a plugin supplies values, never
+// code. The arguments are checked before the key is touched.
+const kvCASLua = `
+if #KEYS ~= 1 or #ARGV ~= 5 then
+  return redis.error_reply('kv cas: ' .. #KEYS .. ' keys with ' .. #ARGV .. ' arguments')
+end
+local ttl = tonumber(ARGV[5])
+if ttl == nil or ttl < 0 or ttl ~= math.floor(ttl) then
+  return redis.error_reply('kv cas: bad ttl')
+end
+if (ARGV[1] ~= '0' and ARGV[1] ~= '1') or (ARGV[3] ~= '0' and ARGV[3] ~= '1') then
+  return redis.error_reply('kv cas: bad flag')
+end
+local cur = redis.call('GET', KEYS[1])
+local holds
+if ARGV[1] == '0' then
+  holds = cur == false
+else
+  holds = cur ~= false and cur == ARGV[2]
+end
+if not holds then
+  if cur == false then
+    return {0}
+  end
+  return {0, cur}
+end
+if ARGV[3] == '1' then
+  redis.call('DEL', KEYS[1])
+elseif ttl == 0 then
+  redis.call('SET', KEYS[1], ARGV[4])
+else
+  redis.call('SET', KEYS[1], ARGV[4], 'EX', ARGV[5])
+end
+return {1}
+`
+
+// kvCASScript sends kvCASLua by its hash (EVALSHA) and falls back to EVAL
+// when the server does not know it yet.
+var kvCASScript = redis.NewScript(kvCASLua)
+
+func (h *hostServer) KVCompareAndSwap(ctx context.Context, in *pluginv1.KVCompareAndSwapRequest) (*pluginv1.KVCompareAndSwapResponse, error) {
+	if err := h.require(ctx, "kv"); err != nil {
+		return nil, err
+	}
+	if err := protocol.CheckKVCompareAndSwap(in.GetNamespace(), in.GetKey(), in.GetExpectFound(), len(in.GetExpect()),
+		in.GetDelete(), len(in.GetValue()), in.GetTtlSeconds()); err != nil {
+		return nil, err
+	}
+	var expect, value []byte
+	var ttl int64
+	if in.GetExpectFound() {
+		expect = in.GetExpect()
+	}
+	if !in.GetDelete() {
+		value, ttl = in.GetValue(), in.GetTtlSeconds()
+	}
+	res, err := kvCASScript.Run(ctx, h.i.rt.o.Redis, []string{h.kvPrefix(in.GetNamespace()) + in.GetKey()},
+		kvFlag(in.GetExpectFound()), expect, kvFlag(in.GetDelete()), value, strconv.FormatInt(ttl, 10)).Slice()
+	if err != nil || len(res) == 0 || len(res) > 2 {
+		return nil, status.Error(codes.Unavailable, "kv unavailable")
+	}
+	swapped, _ := res[0].(int64)
+	out := &pluginv1.KVCompareAndSwapResponse{Swapped: swapped == 1}
+	switch {
+	case len(res) == 2:
+		cur, ok := res[1].(string)
+		if !ok || out.Swapped {
+			return nil, status.Error(codes.Unavailable, "kv unavailable")
+		}
+		out.Found, out.Current = true, []byte(cur)
+	case out.Swapped && !in.GetDelete():
+		out.Found, out.Current = true, value
+	}
+	return out, nil
+}
+
+func kvFlag(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
 }
 
 func globEscape(s string) string {
@@ -776,7 +867,7 @@ func toStatus(err error) error {
 		code = codes.NotFound
 	case "conflict":
 		code = codes.AlreadyExists
-	case "insufficient_balance":
+	case "insufficient_balance", "no_native_protocol":
 		code = codes.FailedPrecondition
 	case "rate_limited":
 		code = codes.ResourceExhausted

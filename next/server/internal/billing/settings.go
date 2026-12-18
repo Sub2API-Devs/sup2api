@@ -3,7 +3,6 @@ package billing
 import (
 	"context"
 	"encoding/json"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -25,9 +24,12 @@ type Settings struct {
 	MinBalance          decimal.Decimal `json:"min_balance"`
 	BigCostWarningUSD   decimal.Decimal `json:"big_cost_warning_usd"`
 	OutputReserveTokens int64           `json:"output_reserve_tokens"`
+	// MaxOverdraftPerUser is how far below min_balance admission lets a
+	// user go (CONTRACTS §63.7) when the user has no overdraft_limit of
+	// their own; 0, the default, admits only above min_balance.
 	MaxOverdraftPerUser decimal.Decimal `json:"max_overdraft_per_user"`
 	// ClientDisconnectPolicy is what a request pays when its client hangs up
-	// while the upstream is answering (CONTRACTS §25.8): the pre-charge
+	// while the upstream is answering (CONTRACTS §25.8): the admission
 	// estimate, the real usage after reading the upstream to its end, or
 	// nothing. The reading has no timeout of its own: it keeps the
 	// upstream exchange's (environment variables, §74.3).
@@ -53,14 +55,9 @@ func DefaultSettings() Settings {
 		MinBalance:             decimal.Zero,
 		BigCostWarningUSD:      decimal.NewFromInt(10),
 		OutputReserveTokens:    4000,
-		MaxOverdraftPerUser:    decimal.NewFromInt(5),
+		MaxOverdraftPerUser:    decimal.Zero,
 		ClientDisconnectPolicy: core.DisconnectContinue,
 	}
-}
-
-type settingsSnapshot struct {
-	at time.Time
-	v  Settings
 }
 
 // Settings returns the cached billing settings.
@@ -71,23 +68,21 @@ func (s *Service) Settings(ctx context.Context) (Settings, error) {
 // settingsIn is Settings with a cache miss read through q: a caller in a
 // transaction passes it, so that the read takes no second connection. The
 // transaction does not write the settings, so it reads what the pool would.
+//
+// Through the pool it is the cached snapshot (snapshot.Value); a caller in
+// a transaction takes the cached value of any age, and reads through q
+// when there is none rather than waiting for a load on another connection.
 func (s *Service) settingsIn(ctx context.Context, q *gorm.DB) (Settings, error) {
-	s.mu.Lock()
-	snap := s.settings
-	epoch := s.epoch
-	s.mu.Unlock()
-	if snap != nil && time.Since(snap.at) < s.cacheTTL {
-		return snap.v, nil
+	if q != s.db.Gorm {
+		if v, ok := s.settings.Peek(); ok {
+			return v, nil
+		}
+		return loadSettings(ctx, q)
 	}
-	v, err := loadSettings(ctx, q)
+	v, err := s.settings.Get(ctx)
 	if err != nil {
 		return DefaultSettings(), err
 	}
-	s.mu.Lock()
-	if s.epoch == epoch {
-		s.settings = &settingsSnapshot{at: time.Now(), v: v}
-	}
-	s.mu.Unlock()
 	return v, nil
 }
 
@@ -170,6 +165,7 @@ func (s *Service) putSettings(c *gin.Context) {
 		PreConsumeTokens       *int64           `json:"pre_consume_tokens"`
 		MinBalance             *decimal.Decimal `json:"min_balance"`
 		BigCostWarningUSD      *decimal.Decimal `json:"big_cost_warning_usd"`
+		MaxOverdraftPerUser    *decimal.Decimal `json:"max_overdraft_per_user"`
 		ClientDisconnectPolicy *string          `json:"client_disconnect_policy"`
 	}
 	if !httpapi.BindJSON(c, &in) {
@@ -194,6 +190,12 @@ func (s *Service) putSettings(c *gin.Context) {
 			fields = append(fields, core.FieldError{Field: "big_cost_warning_usd", Code: "invalid", Message: "must be positive"})
 		}
 		cur.BigCostWarningUSD = *in.BigCostWarningUSD
+	}
+	if in.MaxOverdraftPerUser != nil {
+		if f := core.CheckOverdraftLimit("max_overdraft_per_user", *in.MaxOverdraftPerUser); f != nil {
+			fields = append(fields, *f)
+		}
+		cur.MaxOverdraftPerUser = *in.MaxOverdraftPerUser
 	}
 	if in.ClientDisconnectPolicy != nil {
 		if !validDisconnectPolicy(*in.ClientDisconnectPolicy) {

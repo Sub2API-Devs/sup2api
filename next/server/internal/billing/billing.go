@@ -19,11 +19,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing/expr"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/snapshot"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
 // Service is the billing module. It implements core.Pricer,
-// core.BalanceGate and core.Ledger.
+// core.BalanceGate, core.Ledger and core.UsageBiller.
 type Service struct {
 	db       *store.DB
 	rdb      redis.UniversalClient
@@ -31,17 +32,17 @@ type Service struct {
 	events   core.EventPublisher
 	registry core.PluginRegistry
 
-	cacheTTL time.Duration
+	balanceLoads singleflight.Group // balance cache misses, one per user
 
-	slotsOnce      sync.Once
-	prechargeSlots chan struct{}
-
-	mu       sync.Mutex
-	epoch    uint64
-	prices   *priceSnapshot
-	loads    singleflight.Group // snapshot loads, one per epoch
-	resolved map[core.PriceQuery]resolved
-	settings *settingsSnapshot
+	// prices and settings are what requests are billed by: refreshed in the
+	// background past cacheTTL, dropped on config:changed (snapshot.Value).
+	prices   *snapshot.Value[*priceSnapshot]
+	settings *snapshot.Value[Settings]
+	// resolved keeps the list prices resolved in the price snapshot
+	// resolvedOf.
+	mu         sync.Mutex
+	resolvedOf *priceSnapshot
+	resolved   map[core.PriceQuery]*core.PriceRule
 
 	sync SyncDeps
 
@@ -50,6 +51,9 @@ type Service struct {
 	Authz core.Authorizer
 	// Users decides whose balance an operator may adjust; nil refuses all.
 	Users core.UserGuard
+
+	// breaker refuses requests while billing fails (breaker.go).
+	breaker *breaker
 
 	unsubscribe func()
 }
@@ -72,30 +76,34 @@ func New(db *store.DB, rdb redis.UniversalClient, bus core.Bus, events core.Even
 		bus:      bus,
 		events:   events,
 		registry: registry,
-		cacheTTL: time.Minute,
-		resolved: map[core.PriceQuery]resolved{},
 	}
+	s.breaker = newBreaker(rdb, s.pingDB, BreakerOptions{})
+	s.prices = snapshot.New("prices", cacheTTL, s.loadSnapshot)
+	s.settings = snapshot.New("billing settings", cacheTTL, func(ctx context.Context) (Settings, error) {
+		return loadSettings(ctx, s.db.Gorm)
+	})
 	if bus != nil {
 		s.unsubscribe = bus.Subscribe(core.ChannelConfigChanged, func([]byte) { s.invalidate() })
 	}
 	return s
 }
 
-// Close stops the config:changed subscription.
+// Close stops the config:changed subscription and the breaker.
 func (s *Service) Close() {
+	s.breaker.shutdown()
 	if s.unsubscribe != nil {
 		s.unsubscribe()
 	}
 }
 
+// cacheTTL is how long the price and settings snapshots serve without a
+// refresh.
+const cacheTTL = time.Minute
+
 // invalidate drops the price and settings caches.
 func (s *Service) invalidate() {
-	s.mu.Lock()
-	s.epoch++
-	s.prices = nil
-	s.settings = nil
-	s.resolved = map[core.PriceQuery]resolved{}
-	s.mu.Unlock()
+	s.prices.Invalidate()
+	s.settings.Invalidate()
 }
 
 // changed invalidates locally and tells the other nodes.

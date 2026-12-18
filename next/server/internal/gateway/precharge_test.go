@@ -2,9 +2,12 @@ package gateway
 
 import (
 	"context"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/shopspring/decimal"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -47,6 +50,45 @@ func TestPrechargeBeforeUpstream(t *testing.T) {
 	}
 	if len(e.up.keys()) != 0 || e.plat.buildCount() != 0 || len(e.accounts.lastTypes) != 0 {
 		t.Fatal("denied precharge reached upstream or scheduling")
+	}
+	e.record()
+}
+
+// breakerGate is the billing gate with its circuit breaker (CONTRACTS
+// §170): while open, admission answers core.ErrBillingUnavailable.
+type breakerGate struct {
+	*fakeBalance
+	open atomic.Bool
+}
+
+func (g *breakerGate) CheckBalance(ctx context.Context, uid int64, overdraft *decimal.Decimal) error {
+	if g.open.Load() {
+		return core.ErrBillingUnavailable
+	}
+	return g.fakeBalance.CheckBalance(ctx, uid, overdraft)
+}
+
+// While the billing breaker is open a request is refused with 503 in the
+// endpoint's error format, before scheduling or the upstream; once it
+// closes the same request goes through.
+func TestBillingBreakerRefusesWith503(t *testing.T) {
+	e := newEnv(t)
+	gate := &breakerGate{fakeBalance: e.balance}
+	gate.open.Store(true)
+	e.gw.d.Balance = gate
+	r := e.messages(body(testModel, false))
+	if r.status != http.StatusServiceUnavailable || r.json().Get("type").String() != "error" ||
+		!strings.Contains(r.json().Get("error.message").String(), "billing is temporarily unavailable") {
+		t.Fatalf("response %d %s", r.status, r.body)
+	}
+	if len(e.up.keys()) != 0 || e.plat.buildCount() != 0 || len(e.accounts.lastTypes) != 0 {
+		t.Fatal("a request refused by the breaker reached upstream or scheduling")
+	}
+	e.record()
+
+	gate.open.Store(false)
+	if r := e.messages(body(testModel, false)); r.status != http.StatusOK {
+		t.Fatalf("after the breaker closed: %d %s", r.status, r.body)
 	}
 	e.record()
 }

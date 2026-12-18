@@ -9,8 +9,9 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// quoteRecord is what a request is precharged: its primary usage, unless
-// replaced, and each additional or replacement item, at their rates.
+// quoteRecord is what a request's estimate costs at admission: its primary
+// usage, unless replaced, and each additional or replacement item, at their
+// rates.
 func quoteRecord(ctx context.Context, q core.Quoter, r *core.UsageRecord) (decimal.Decimal, error) {
 	items, err := pricedItems(r)
 	if err != nil {
