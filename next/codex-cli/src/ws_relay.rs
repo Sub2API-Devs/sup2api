@@ -179,6 +179,27 @@ fn opened_by_prewarm(headers: &HeaderMap) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether `ConnState::observe_upstream` looks at this upstream event (a
+/// cheap pre-filter of the event types it handles).
+fn observes(text: &str) -> bool {
+    [
+        "\"response.metadata\"",
+        "\"response.created\"",
+        "\"response.in_progress\"",
+        "\"response.completed\"",
+        "\"response.incomplete\"",
+        "\"response.failed\"",
+        "\"response.done\"",
+        "\"error\"",
+    ]
+    .iter()
+    .any(|kind| text.contains(kind))
+}
+
+/// Messages from the core kept while a frame waits on the store; past this
+/// the core is not read until the frame is ready.
+const MAX_HELD_MESSAGES: usize = 8;
+
 /// What to do with one message from the core.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Outbound {
@@ -276,15 +297,7 @@ impl ConnState {
     /// Records response ids and the `response.metadata` turn state of one
     /// upstream event (the event itself is forwarded unchanged).
     pub(crate) fn observe_upstream(&mut self, text: &str) {
-        let interesting = text.contains("\"response.metadata\"")
-            || text.contains("\"response.created\"")
-            || text.contains("\"response.in_progress\"")
-            || text.contains("\"response.completed\"")
-            || text.contains("\"response.incomplete\"")
-            || text.contains("\"response.failed\"")
-            || text.contains("\"response.done\"")
-            || text.contains("\"error\"");
-        if !interesting {
+        if !observes(text) {
             return;
         }
         let Ok(Value::Object(event)) = serde_json::from_str::<Value>(text) else {
@@ -996,13 +1009,14 @@ where
     /// core and its Pings get their Pongs, and the core closing or going away
     /// ends the wait, dropping the pending state calls (`Ok(None)`). Events
     /// read meanwhile are observed once the frame is ready, as they were when
-    /// the upstream was not read meanwhile; a message the core sends
-    /// meanwhile is kept in `held` for after this one. `Err` means the
-    /// upstream is gone.
+    /// the upstream was not read meanwhile (only the events it looks at are
+    /// kept until then). Messages the core sends meanwhile are kept in
+    /// `held` (up to [`MAX_HELD_MESSAGES`]) for after this one, so a Close
+    /// behind them still ends the wait. `Err` means the upstream is gone.
     async fn prepare<L>(
         &mut self,
         local: &mut L,
-        held: &mut Option<Message>,
+        held: &mut VecDeque<Message>,
         text: &str,
     ) -> Result<Option<Outbound>, WsError>
     where
@@ -1016,7 +1030,7 @@ where
                 if let Poll::Ready(out) = prepare.as_mut().poll(cx) {
                     return Poll::Ready(Ok(Some(out)));
                 }
-                while held.is_none() {
+                while held.len() < MAX_HELD_MESSAGES {
                     let Poll::Ready(item) = local.poll_next_unpin(cx) else {
                         break;
                     };
@@ -1025,10 +1039,15 @@ where
                         Some(Ok(Message::Close(_)) | Err(_)) | None => {
                             return Poll::Ready(Ok(None));
                         }
-                        Some(Ok(message)) => *held = Some(message),
+                        Some(Ok(message)) => held.push_back(message),
                     }
                 }
-                match io.poll_incoming(cx, &mut |text| seen.push(text.clone())) {
+                let mut keep = |text: &Utf8Bytes| {
+                    if observes(text.as_str()) {
+                        seen.push(text.clone());
+                    }
+                };
+                match io.poll_incoming(cx, &mut keep) {
                     Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
                     _ => Poll::Pending,
                 }
@@ -1068,10 +1087,10 @@ where
     let mut pump = UpstreamPump::new(upstream, to_local.clone(), state);
     // Whether the upstream went away (rather than the core).
     let mut upstream_gone = false;
-    // A message the core sent while the previous one was being prepared.
-    let mut held = None;
+    // Messages the core sent while an earlier one was being prepared.
+    let mut held = VecDeque::new();
     loop {
-        let next = match held.take() {
+        let next = match held.pop_front() {
             Some(m) => Ok(Some(m)),
             None => pump.next_local(&mut local_rx).await,
         };
@@ -2094,6 +2113,19 @@ mod tests {
             .await
             .expect("the core closing ends the relay")
             .unwrap();
+    }
+
+    /// Only the events observe_upstream handles are kept while a frame
+    /// waits on the store, not the streamed text.
+    #[test]
+    fn only_observed_events_are_kept_while_waiting() {
+        assert!(observes(
+            r#"{"type":"response.created","response":{"id":"r"}}"#
+        ));
+        assert!(observes(r#"{"type":"error","status":429}"#));
+        assert!(!observes(
+            r#"{"type":"response.output_text.delta","delta":"hi"}"#
+        ));
     }
 
     /// The core sends another message while a frame waits on the store and
