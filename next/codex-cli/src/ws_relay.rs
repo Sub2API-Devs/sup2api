@@ -13,7 +13,7 @@
 //! the next data frame, as in codex-rs `WsPump`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::future::poll_fn;
+use std::future::{poll_fn, Future};
 use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -814,31 +814,32 @@ pub(crate) fn message_too_large(size: usize, limit: usize) -> String {
 /// Port of codex-rs `WsPump`: drives the upstream socket, forwarding what it
 /// reads to the core while it waits for and writes outbound frames.
 pub(crate) struct UpstreamPump<S> {
+    io: PumpIo<S>,
+    pub state: ConnState,
+}
+
+/// The pump's sockets, apart from the connection state so the upstream can
+/// be served while the state prepares a frame.
+struct PumpIo<S> {
     socket: S,
     to_local: PollSender<Message>,
-    pub state: ConnState,
     read_budget: Option<usize>,
     queued_pongs: usize,
     /// The upstream's Close was passed on to the core.
     close_mirrored: bool,
 }
 
-impl<S> UpstreamPump<S>
+impl<S> PumpIo<S>
 where
     S: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
 {
-    pub(crate) fn new(socket: S, to_local: mpsc::Sender<Message>, state: ConnState) -> Self {
-        Self {
-            socket,
-            to_local: PollSender::new(to_local),
-            state,
-            read_budget: None,
-            queued_pongs: 0,
-            close_mirrored: false,
-        }
-    }
-
-    fn poll_incoming(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+    /// Reads the upstream into the core's queue, answering Pings; `observe`
+    /// sees each text event as it is forwarded.
+    fn poll_incoming(
+        &mut self,
+        cx: &mut Context<'_>,
+        observe: &mut impl FnMut(&Utf8Bytes),
+    ) -> Poll<Result<(), WsError>> {
         if self.queued_pongs != 0 && self.socket.poll_flush_unpin(cx)?.is_ready() {
             self.queued_pongs = 0;
         }
@@ -873,7 +874,7 @@ where
                 }
                 Message::Pong(_) => {}
                 Message::Text(text) => {
-                    self.state.observe_upstream(text.as_str());
+                    observe(&text);
                     if self.to_local.send_item(Message::Text(text)).is_err() {
                         return Poll::Ready(Err(WsError::ConnectionClosed));
                     }
@@ -893,12 +894,36 @@ where
         cx.waker().wake_by_ref();
         Poll::Pending
     }
+}
+
+impl<S> UpstreamPump<S>
+where
+    S: Stream<Item = Result<Message, WsError>> + Sink<Message, Error = WsError> + Unpin,
+{
+    pub(crate) fn new(socket: S, to_local: mpsc::Sender<Message>, state: ConnState) -> Self {
+        Self {
+            io: PumpIo {
+                socket,
+                to_local: PollSender::new(to_local),
+                read_budget: None,
+                queued_pongs: 0,
+                close_mirrored: false,
+            },
+            state,
+        }
+    }
+
+    fn poll_incoming(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), WsError>> {
+        let state = &mut self.state;
+        self.io
+            .poll_incoming(cx, &mut |text| state.observe_upstream(text.as_str()))
+    }
 
     async fn drive<T>(
         &mut self,
         mut operation: impl FnMut(&mut S, &mut Context<'_>) -> Poll<Result<T, WsError>>,
     ) -> Result<T, WsError> {
-        let mut first = self.read_budget.is_some();
+        let mut first = self.io.read_budget.is_some();
         poll_fn(|cx| {
             let read_first = std::mem::take(&mut first);
             if read_first {
@@ -906,7 +931,7 @@ where
                     return Poll::Ready(Err(e));
                 }
             }
-            let result = operation(&mut self.socket, cx);
+            let result = operation(&mut self.io.socket, cx);
             if !read_first && result.is_pending() {
                 if let Poll::Ready(Err(e)) = self.poll_incoming(cx) {
                     return Poll::Ready(Err(e));
@@ -919,18 +944,18 @@ where
 
     /// `send_frames`: writes the fragments, reading at most 1 MiB ahead.
     pub(crate) async fn send_text(&mut self, text: String) -> Result<(), WsError> {
-        self.read_budget = Some(UPLOAD_READ_AHEAD_BYTES);
+        self.io.read_budget = Some(UPLOAD_READ_AHEAD_BYTES);
         for frame in request_frames(Utf8Bytes::from(text)) {
             self.send_one(frame).await?;
         }
-        self.read_budget = None;
+        self.io.read_budget = None;
         Ok(())
     }
 
     pub(crate) async fn send_message(&mut self, message: Message) -> Result<(), WsError> {
-        self.read_budget = Some(UPLOAD_READ_AHEAD_BYTES);
+        self.io.read_budget = Some(UPLOAD_READ_AHEAD_BYTES);
         self.send_one(message).await?;
-        self.read_budget = None;
+        self.io.read_budget = None;
         Ok(())
     }
 
@@ -965,6 +990,56 @@ where
         })
         .await
     }
+
+    /// `ConnState::prepare_outbound` (which may wait on the shared store)
+    /// while still serving both sides: the upstream's events go on to the
+    /// core and its Pings get their Pongs, and the core closing or going away
+    /// ends the wait, dropping the pending state calls (`Ok(None)`). Events
+    /// read meanwhile are observed once the frame is ready, as they were when
+    /// the upstream was not read meanwhile; a message the core sends
+    /// meanwhile is kept in `held` for after this one. `Err` means the
+    /// upstream is gone.
+    async fn prepare<L>(
+        &mut self,
+        local: &mut L,
+        held: &mut Option<Message>,
+        text: &str,
+    ) -> Result<Option<Outbound>, WsError>
+    where
+        L: Stream<Item = Result<Message, WsError>> + Unpin,
+    {
+        let Self { io, state } = self;
+        let mut seen = Vec::new();
+        let out = {
+            let mut prepare = std::pin::pin!(state.prepare_outbound(text));
+            poll_fn(|cx| {
+                if let Poll::Ready(out) = prepare.as_mut().poll(cx) {
+                    return Poll::Ready(Ok(Some(out)));
+                }
+                while held.is_none() {
+                    let Poll::Ready(item) = local.poll_next_unpin(cx) else {
+                        break;
+                    };
+                    match item {
+                        Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+                        Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                            return Poll::Ready(Ok(None));
+                        }
+                        Some(Ok(message)) => *held = Some(message),
+                    }
+                }
+                match io.poll_incoming(cx, &mut |text| seen.push(text.clone())) {
+                    Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+                    _ => Poll::Pending,
+                }
+            })
+            .await
+        };
+        for text in seen {
+            state.observe_upstream(text.as_str());
+        }
+        out
+    }
 }
 
 /// Runs one relay until either side ends. The upstream is dropped without a
@@ -993,8 +1068,14 @@ where
     let mut pump = UpstreamPump::new(upstream, to_local.clone(), state);
     // Whether the upstream went away (rather than the core).
     let mut upstream_gone = false;
+    // A message the core sent while the previous one was being prepared.
+    let mut held = None;
     loop {
-        let message = match pump.next_local(&mut local_rx).await {
+        let next = match held.take() {
+            Some(m) => Ok(Some(m)),
+            None => pump.next_local(&mut local_rx).await,
+        };
+        let message = match next {
             Ok(Some(m)) => m,
             Ok(None) => break,
             Err(_) => {
@@ -1003,13 +1084,17 @@ where
             }
         };
         let sent = match message {
-            Message::Text(text) => match pump.state.prepare_outbound(text.as_str()).await {
-                Outbound::Send(s) => pump.send_text(s).await,
-                Outbound::Reply(event) => {
-                    let _ = to_local.send(Message::text(event)).await;
-                    Ok(())
+            Message::Text(text) => {
+                match pump.prepare(&mut local_rx, &mut held, text.as_str()).await {
+                    Ok(Some(Outbound::Send(s))) => pump.send_text(s).await,
+                    Ok(Some(Outbound::Reply(event))) => {
+                        let _ = to_local.send(Message::text(event)).await;
+                        Ok(())
+                    }
+                    Ok(None) => break,
+                    Err(e) => Err(e),
                 }
-            },
+            }
             Message::Binary(b) => pump.send_message(Message::Binary(b)).await,
             // The core's keepalive ends here; tungstenite answers its Pings.
             Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => Ok(()),
@@ -1023,7 +1108,7 @@ where
     // An upstream gone without a Close (reset, EOF, a protocol error) still
     // ends the core's connection with one, so the core sees the end of the
     // session at once rather than a dropped socket.
-    if upstream_gone && !pump.close_mirrored {
+    if upstream_gone && !pump.io.close_mirrored {
         let _ = to_local.try_send(Message::Close(Some(CloseFrame {
             code: CloseCode::Error,
             reason: Utf8Bytes::from_static("upstream connection lost"),
@@ -1951,6 +2036,64 @@ mod tests {
         }
         assert_eq!(got[0], r#"{"n":0}"#);
         assert_eq!(got[19], r#"{"n":19}"#);
+    }
+
+    /// While a frame waits on the shared store, the relay keeps serving both
+    /// sides: the upstream's Pings get their Pongs and its events reach the
+    /// core, and the core closing ends the relay (dropping the state call).
+    #[tokio::test]
+    async fn a_frame_waiting_on_the_store_still_serves_both_sides() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::WebSocketStream;
+        let wait = Duration::from_secs(2);
+        let (core_io, local_io) = tokio::io::duplex(1 << 16);
+        let mut core = WebSocketStream::from_raw_socket(core_io, Role::Client, None).await;
+        let local = WebSocketStream::from_raw_socket(local_io, Role::Server, None).await;
+        let (up_io, server_io) = tokio::io::duplex(1 << 16);
+        let upstream = WebSocketStream::from_raw_socket(up_io, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(server_io, Role::Server, None).await;
+        let mut headers = HeaderMap::new();
+        headers.insert("thread-id", HeaderValue::from_static("conv-1"));
+        let stalled = Arc::new(SessionPool::with_backend(Arc::new(
+            crate::state_backend::StalledBackend,
+        )));
+        let st = ConnState::new(
+            "account:1|proxy:direct|id:none".to_string(),
+            SessionPoolConfig::default(),
+            headers,
+            stalled,
+            None,
+            None,
+            None,
+        );
+        let relay = tokio::spawn(run(local, upstream, st));
+        core.send(Message::text(create("t1", ""))).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        server
+            .send(Message::Ping(b"hb".to_vec().into()))
+            .await
+            .unwrap();
+        server
+            .send(Message::text(r#"{"type":"response.done"}"#))
+            .await
+            .unwrap();
+        let pong = tokio::time::timeout(wait, server.next()).await;
+        assert!(
+            matches!(pong, Ok(Some(Ok(Message::Pong(ref p)))) if p.as_ref() == b"hb"),
+            "the upstream Ping is answered: {pong:?}"
+        );
+        let event = tokio::time::timeout(wait, core.next()).await;
+        assert!(
+            matches!(event, Ok(Some(Ok(Message::Text(ref t)))) if t.contains("response.done")),
+            "the upstream event reaches the core: {event:?}"
+        );
+
+        core.close(None).await.unwrap();
+        tokio::time::timeout(wait, relay)
+            .await
+            .expect("the core closing ends the relay")
+            .unwrap();
     }
 
     #[tokio::test]

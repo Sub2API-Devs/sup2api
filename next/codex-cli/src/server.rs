@@ -239,7 +239,13 @@ async fn run_accept_loop<L: BridgeAccept>(listener: &L, state: Arc<BridgeState>)
         }
     }
     conns.abort_all();
+    // Give this node's WebSocket leases back so a restart does not hold the
+    // accounts' connection caps until the leases expire.
+    state.ws_accounts.return_all(SHUTDOWN_LEASE_RETURN).await;
 }
+
+/// How long shutdown waits for the WebSocket leases to be given back.
+const SHUTDOWN_LEASE_RETURN: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub async fn run_serve(target: ServeListenTarget) -> Result<(), String> {
     #[cfg(not(unix))]
@@ -274,6 +280,7 @@ pub async fn run_serve(target: ServeListenTarget) -> Result<(), String> {
         token,
         CodexHttpPool::with_backend(backend),
     ));
+    crate::state_stats::spawn_reporter();
 
     match target {
         ServeListenTarget::Tcp(bind_addr) => serve_tcp(&bind_addr, state).await,
