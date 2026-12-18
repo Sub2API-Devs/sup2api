@@ -86,15 +86,14 @@ func (v *Verifier) Name() manifest.LocalizedText {
 // Models are the models of the built-in reference bank.
 func (v *Verifier) Models() []string { return slices.Clone(v.models) }
 
-// Verify runs the rounds and judges them (verifier.Aggregate). The
-// re-sends of every round share one budget (verifier.Retry.Budget).
+// Verify runs the rounds and judges them (verifier.Aggregate). Each round's
+// re-sends have a budget of their own (verifier.Retry.Budget).
 func (v *Verifier) Verify(ctx context.Context, claimedModel string, rounds int, probe verifier.ProbeFunc) (verifier.Verdict, error) {
 	data, err := v.data()
 	if err != nil {
 		return verifier.Verdict{}, err
 	}
 	rounds = verifier.ClampRounds(rounds)
-	retry := v.retry.Start(v.clock)
 	all := make([]verifier.Round, 0, rounds)
 	var problems []string
 	judge := func() (verifier.Verdict, bool) {
@@ -109,7 +108,7 @@ func (v *Verifier) Verify(ctx context.Context, claimedModel string, rounds int, 
 			verdict, _ := judge()
 			return verdict, err
 		}
-		r, err := round(ctx, data.Analyzer, probe, retry)
+		r, err := v.round(ctx, data.Analyzer, probe)
 		if err != nil {
 			r.Trace.Error = err.Error()
 			problems = append(problems, fmt.Sprintf("round %d: %v", i+1, err))
@@ -158,10 +157,11 @@ func (c *challenge) resend() bool {
 
 // round sends three challenges at once, then sends again, one challenge at
 // a time, each that failed for a passing reason or got an answer the
-// detector does not accept (within retry), and ranks the answers. A round
+// detector does not accept (within the round's own retry budget, which
+// starts when the first sends ended), and ranks the answers. A round
 // that ranks on fewer than three valid answers returns its ranking and why
 // it is short. The round's trace is filled either way.
-func round(ctx context.Context, analyzer Analyzer, probe verifier.ProbeFunc, retry *verifier.Retrier) (verifier.Round, error) {
+func (v *Verifier) round(ctx context.Context, analyzer Analyzer, probe verifier.ProbeFunc) (verifier.Round, error) {
 	generated, err := lmfpd.GenerateChallenges(challengesPerRound)
 	if err != nil {
 		return verifier.Round{}, err
@@ -173,6 +173,7 @@ func round(ctx context.Context, analyzer Analyzer, probe verifier.ProbeFunc, ret
 		wg.Go(func() { cs[i].send(ctx, analyzer, probe) })
 	}
 	wg.Wait()
+	retry := v.retry.Start(v.clock)
 	for _, c := range cs {
 		for n := 1; c.resend() && retry.Wait(ctx, n); n++ {
 			c.send(verifier.WithProbeLimit(ctx, retry.Left()), analyzer, probe)
