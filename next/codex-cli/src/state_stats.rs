@@ -62,6 +62,18 @@ pub enum Swap {
     Replayed,
 }
 
+impl Swap {
+    /// How a swap that wrote `wrote` (None: a delete) came out, the key now
+    /// holding `current`.
+    pub fn of(swapped: bool, wrote: Option<&[u8]>, current: Option<&[u8]>) -> Self {
+        match swapped {
+            true => Swap::Landed,
+            false if current == wrote => Swap::Replayed,
+            false => Swap::Conflict,
+        }
+    }
+}
+
 impl StateStats {
     /// One statesvc call that took `took` (cancelled calls included).
     pub fn call(&self, took: Duration, failed: bool) {
@@ -194,6 +206,25 @@ pub fn spawn_reporter() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swap_outcomes_are_classified() {
+        assert!(matches!(
+            Swap::of(true, Some(b"a"), Some(b"a")),
+            Swap::Landed
+        ));
+        assert!(matches!(
+            Swap::of(false, Some(b"a"), Some(b"a")),
+            Swap::Replayed
+        ));
+        assert!(matches!(
+            Swap::of(false, Some(b"a"), Some(b"b")),
+            Swap::Conflict
+        ));
+        // A delete finding the key already gone may be anyone's delete (or
+        // its expiry): not counted as a replay of ours.
+        assert!(!matches!(Swap::of(false, None, None), Swap::Replayed));
+    }
 
     #[test]
     fn a_period_reports_its_counts_and_warns_when_slow_or_contended() {

@@ -2079,6 +2079,23 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_secs(1));
     }
 
+    /// A lease dropped just before shutdown (an aborted handshake) whose
+    /// background release has not landed is still given back by return_all,
+    /// so the process exiting does not cut it off.
+    #[tokio::test]
+    async fn shutdown_returns_a_lease_whose_release_is_pending() {
+        // The first swap (the acquire) lands; the second (the background
+        // release) hangs.
+        let conns = Arc::new(AccountConns::new(Arc::new(
+            state_backend::ReplayBackend::new(state_backend::Replay::Stall, 1).after(1),
+        )));
+        let slot = conns.acquire("account:1", Some(8)).await.unwrap().unwrap();
+        drop(slot);
+        tokio::task::yield_now().await;
+        conns.return_all(Duration::from_secs(1)).await;
+        assert_eq!(conns.open("account:1").await, 0);
+    }
+
     #[test]
     fn max_conns_header_is_read_and_removed() {
         let mut spec = spec_for(

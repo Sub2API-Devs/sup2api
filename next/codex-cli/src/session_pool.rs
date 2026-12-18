@@ -3113,6 +3113,13 @@ mod tests {
         };
         let long = table_ttl(long).await;
         assert!(long > 59 * hour && long <= 60 * hour, "{long:?}");
+        // A turn's continuation routes live 2 x the turn TTL.
+        let turns = SessionPoolConfig {
+            turn_ttl: Duration::from_secs(10 * 3600),
+            ..SessionPoolConfig::default()
+        };
+        let turns = table_ttl(turns).await;
+        assert!(turns > 19 * hour && turns <= 20 * hour, "{turns:?}");
     }
 
     /// The table swap lands but the route write after it fails: the request

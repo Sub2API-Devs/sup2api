@@ -237,6 +237,20 @@ impl AccountsCheck {
         }
     }
 
+    /// Claims the shared due time for a request that got `Claim::Send`: its
+    /// turn (kept while the check is out) and whether it is to send it.
+    async fn take_turn<'a>(
+        &'a self,
+        be: &dyn StateBackend,
+        key: &'a str,
+        tx: watch::Sender<()>,
+    ) -> StateResult<(SendTurn<'a>, bool)> {
+        let mut turn = SendTurn::new(self, key, tx);
+        let (send, wait) = Self::claim_shared_via(be, key).await?;
+        turn.settle(Instant::now() + wait);
+        Ok((turn, send))
+    }
+
     /// When `spec`'s account and egress are due, sends the check (bounded,
     /// result ignored); while another request is sending it, waits for that
     /// within the same bound. `user_agent` is what take_wham_ua took from it.
@@ -286,9 +300,7 @@ impl AccountsCheck {
                 Ok(())
             }
             Claim::Send(tx) => {
-                let mut turn = SendTurn::new(self, &key, tx);
-                let (send, wait) = Self::claim_shared_via(be, &key).await?;
-                turn.settle(Instant::now() + wait);
+                let (_turn, send) = self.take_turn(be, &key, tx).await?;
                 if send {
                     let run = async {
                         if let Ok(resp) = pool.execute(&check, Bytes::new()).await {
@@ -547,6 +559,28 @@ mod tests {
             .is_err());
         let key = AccountsCheck::check_key(&s);
         assert!(sends(c.claim(&key, Instant::now())), "still due here");
+    }
+
+    /// The claim's swap ran but its request was dropped before the answer:
+    /// the shared due time is now this node's, so the next request here
+    /// takes it as its own claim instead of waiting a whole interval while
+    /// no node sends the check (#85 review).
+    #[tokio::test]
+    async fn a_claim_whose_answer_was_lost_is_still_ours_next_time() {
+        let c = AccountsCheck::default();
+        let be = state_backend::ReplayBackend::new(state_backend::Replay::Hang, 1);
+        let Claim::Send(tx) = c.claim("acct", Instant::now()) else {
+            panic!("due");
+        };
+        let lost = c.take_turn(&be, "acct", tx);
+        assert!(tokio::time::timeout(Duration::from_millis(50), lost)
+            .await
+            .is_err());
+        let Claim::Send(tx) = c.claim("acct", Instant::now()) else {
+            panic!("still due here");
+        };
+        let (_turn, send) = c.take_turn(&be, "acct", tx).await.unwrap();
+        assert!(send, "the due time we wrote is our claim");
     }
 
     #[test]

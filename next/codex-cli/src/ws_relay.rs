@@ -2096,6 +2096,41 @@ mod tests {
             .unwrap();
     }
 
+    /// The core sends another message while a frame waits on the store and
+    /// then closes: the Close still ends the relay.
+    #[tokio::test]
+    async fn a_core_close_after_a_held_message_ends_the_wait() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        use tokio_tungstenite::WebSocketStream;
+        let (core_io, local_io) = tokio::io::duplex(1 << 16);
+        let mut core = WebSocketStream::from_raw_socket(core_io, Role::Client, None).await;
+        let local = WebSocketStream::from_raw_socket(local_io, Role::Server, None).await;
+        let (up_io, _server_io) = tokio::io::duplex(1 << 16);
+        let upstream = WebSocketStream::from_raw_socket(up_io, Role::Client, None).await;
+        let mut headers = HeaderMap::new();
+        headers.insert("thread-id", HeaderValue::from_static("conv-1"));
+        let stalled = Arc::new(SessionPool::with_backend(Arc::new(
+            crate::state_backend::StalledBackend,
+        )));
+        let st = ConnState::new(
+            "account:1|proxy:direct|id:none".to_string(),
+            SessionPoolConfig::default(),
+            headers,
+            stalled,
+            None,
+            None,
+            None,
+        );
+        let relay = tokio::spawn(run(local, upstream, st));
+        core.send(Message::text(create("t1", ""))).await.unwrap();
+        core.send(Message::text(create("t2", ""))).await.unwrap();
+        core.close(None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), relay)
+            .await
+            .expect("the core closing ends the relay")
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn an_upstream_gone_without_close_closes_the_core_connection() {
         use tokio_tungstenite::tungstenite::protocol::Role;

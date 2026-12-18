@@ -196,13 +196,12 @@ pub async fn update_from<T>(
             ttl,
         };
         let res = be.cas(key, req).await?;
-        let replayed = !res.swapped && res.current == value;
-        STATS.swap(match (res.swapped, replayed) {
-            (true, _) => Swap::Landed,
-            (_, true) => Swap::Replayed,
-            _ => Swap::Conflict,
-        });
-        if res.swapped || replayed {
+        STATS.swap(Swap::of(
+            res.swapped,
+            value.as_deref(),
+            res.current.as_deref(),
+        ));
+        if res.swapped || res.current == value {
             return Ok(out);
         }
         current = res.current;
