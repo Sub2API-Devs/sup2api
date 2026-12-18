@@ -318,7 +318,7 @@ func (t *tally) result() pluginsdk.JobResult {
 	msg := fmt.Sprintf("verified %d: %d matched, %d mismatched, %d low confidence, %d insufficient, %d error",
 		c.Total, c.Matched, c.Mismatched, c.LowConfidence, c.Insufficient, c.Error)
 	if t.skipped > 0 {
-		msg += fmt.Sprintf("; skipped %d of disabled accounts", t.skipped)
+		msg += fmt.Sprintf("; skipped %d of accounts whose status is not verified", t.skipped)
 	}
 	if t.cut > 0 {
 		msg += fmt.Sprintf("; %d cut by the run's end, verified again next", t.cut)
@@ -337,8 +337,8 @@ func (t *tally) err() error {
 	return errors.Join(errs...)
 }
 
-// stateSkipped is what verifyPair returns for a pair of an account that
-// may not be probed (it stores it as an error); stateCut for a
+// stateSkipped is what verifyPair returns for a pair of an account whose
+// status is not verified (it stores it as an error); stateCut for a
 // verification the run's end cut, left running for the next run.
 const (
 	stateSkipped = "skipped"
@@ -347,12 +347,13 @@ const (
 
 // verifyPair verifies one (account, model) of the batch now, stores the
 // verdict and then reconciles the account's automatic state. An account
-// disabled since the pair was queued is not probed: the pair is put in the error state and
+// whose status the configuration no longer verifies (it changed since the
+// pair was queued) is not probed: the pair is put in the error state and
 // stateSkipped returned. It returns the state stored; an error means
 // nothing was stored.
 func (p *Plugin) verifyPair(ctx context.Context, b *batch, k pairKey) (string, error) {
 	acct := b.cat.byID[k.AccountID]
-	if acct != nil && !probeable(acct) {
+	if acct != nil && !b.cfg.Verifies(acct.GetStatus()) {
 		return stateSkipped, b.s.setError(ctx, k, "skipped: the account is "+acct.GetStatus())
 	}
 	var target rules.Target

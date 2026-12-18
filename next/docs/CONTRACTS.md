@@ -11293,12 +11293,14 @@ codex 全部上游请求：
   "enabled": true, "verifier": "ikale", "rounds": 3,
   "schedule_mode": "off | every | cron", "every": "24h", "cron": "0 3 * * *",
   "trigger_on_add": false, "auto_disable_on_mismatch": false,
+  "account_statuses": { "active": true, "disabled": false, "auto_disabled": true },
   "groups": [{ "group_id": 1, "scope": "all | accounts", "account_ids": [], "models": ["gpt-6.3-astra"], "verifier": "" }],
   "accounts": { "109": { "mode": "custom | exempt", "models": ["gpt-6.3-astra"], "verifier": "" } }
 }
 ```
 
 - `rounds`：每轮 3 道挑战题，多轮对各候选的校准概率求平均再排序；控制台提供 3（标准，推荐）与 1（快速），插件接受的其它轮数原样显示。**0.3.4 起取消**（§164.14）：读取时忽略，保存时不再写出。
+- `account_statuses`（0.3.4 起，§164.14）：哪些账号状态参与检测，缺省（旧配置没有这个字段）按 `{active: true, disabled: false, auto_disabled: true}` 处理，保存时写出。
 - `every`：Go 时长，至少 10 分钟；控制台提供 6h、12h、24h、168h，其它值原样显示。`cron`：5 段，UTC。
 - 一个账号要检测哪些模型（`rules.Eval`）：**单账号覆盖优先**——`exempt` 什么都不测；`custom` 测它的 `models`；没有覆盖时取命中它的分组规则（`scope: all` 为分组内全部账号，`accounts` 只含 `account_ids`）的模型并集。结果都再与账号的 `inspectable_models`（§163.1 `models` 去掉 `non_inspectable_models`）取交集；`native_protocols` 为空的账号永不纳入。`source` 为 `account`（覆盖）或 `group`（`source_group_ids` 列出命中的分组）。
 - `PUT /accounts/override`：`{account_id, mode: follow | custom | exempt, models?}`，`follow` 删除覆盖；插件在服务端读改写配置（遇到并发修改重试），返回 `{version, updated_at, override}`（`follow` 时 `override` 为 `null`）。
@@ -11403,9 +11405,10 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **检测明细**：`plg_modelcheck__runs.rounds` 仍是列表，新检测只有一个元素（`verifier.Trace`：`samples`、`analysis`、`valid_samples`，不再有 `vote`、`top_model`、`top_probability`、`error`）；每道题的 `attempts` 只有一个元素，加 `outcome`（`ok` / `invalid` / `timeout` / `overloaded` / `error`）和 `elapsed_ms`（这条探测的耗时）。`summary` 去掉 `rounds_completed`、`votes`。0.3.0–0.3.3 的明细照旧能展示。
 - **检测对完全异步**（`runManual`）：一次运行不再按批次等待（原来 `runBatch` 用 `wg.Wait` 等一整批账号都结束才读下一批，手动重测要排在后面）。看到一个 `running` 的（账号、模型）就给它开一个 goroutine，互不等待；同一账号的多个模型也同时检测。不加全局并发上限，探测也不占账号并发槽（用户明确要求）。运行期间每 3 秒（`pollInterval`）查一次 `running`，新标的对（手动重测、定时巡检）几秒内启动，已在跑的不重复启动；在途的对都结束、也没有新的待测对时运行结束。一批对读一次配置和账号目录，它们同时启动，所以不再需要按 1 分钟重读目录（`catalogMaxAge` 已删）；排队后才被停用的账号照旧跳过。
 - **运行窗口**（`runWindow`）：一次检测最长 3 分钟（3 条同时发），加 1 分钟分析和 30 秒写结果，共 4.5 分钟（原为轮数 × 7 分钟 + 1.5 分钟）。离任务截止（1 小时）不足 4.5 分钟时不再启动新的对，等在途的做完，剩下的 `running` 以 `ContinueAfter` 交给下一次运行；被运行结束截断的检测照旧写明细、保持 `running`。
+- **按账号状态过滤**（`rules.Config.AccountStatuses`，`Verifies`）：配置新增 `account_statuses: {active, disabled, auto_disabled}` 三个开关，分别控制启用、禁用、自动禁用状态的账号是否参与检测。默认 `active` 开、`disabled` 关、`auto_disabled` 开，与 0.3.3 的行为一致（0.2.1 起跳过的是管理员禁用的账号；自动禁用的账号一直照常检测，好让插件在重测相符后解除自己做的停用，用户确认默认保持开）。旧配置没有这个字段时按默认值处理，保存时写出。插件只能看到 `InspectableAccount.status`：核心只写 `active`、`disabled`、`auto_disabled` 三种值，自动禁用（用量达到上限、到点自动启用的 Codex 窗口、插件的指纹不符停用等）都是 `auto_disabled`，到期时间 `auto_disabled_until` 和原因不下发。控制台账号列表把"启用但不可调度"（`schedulable = false`）也显示成自动禁用，但插件拿不到 `schedulable`，这类账号按 `active` 处理。其它取值不参与检测（原来代码里的 `error` 状态核心并不会写，已删）。定时巡检、手动检测、新纳入时的首检都按这个配置过滤，被过滤掉的账号不排队、不发探测；排队后账号状态变成不参与检测的，运行时照旧跳过，记 `error`，原因 `skipped: the account is <状态>`，运行结果里写 `skipped N of accounts whose status is not verified`。控制台在“验证组件与默认策略”里加三个开关。
 - **界面**：历史明细的标题直接列出 3 条探测的状态和耗时（成功、回答无效、超时、过载、出错；超时与出错为 danger 色），展开后按题列出状态、耗时、错误、数字个数、结束原因、tokens 和原文，不再有“第几轮”“发送几次”；结果表、账号浮层不再显示计票和“不符票指向”。账号列表徽章（§164.13）不变。
 - **升级**：旧配置里的 `rounds` 被忽略，不需要改配置；保存一次配置后它从库里消失。旧结果行的计票列保留到下次检测被清零。
-- 测试：`TestVerifyConcurrent`（3 条同时在途，耗时约等于最慢一条，记录每条耗时）、`TestVerifyOutcomes`（n=3 相符 / 不符 / 置信度不足、n=2 样本不足、n=0 列出失败原因；每种情况探测恰好 3 次）、`TestClassify`、`TestFailures`、`TestJudgeCalibrated`、`TestJudgeInsufficient`、`TestRoundsIgnored`、`TestConfigIgnoresRounds`（库里带 `rounds` 的旧配置能读，保存后不再写出）、`TestNoBarrier`（账号 A 的探测阻塞时，后标为 running 的账号 B 被启动并完成）、`TestBatchRunsConcurrently`（同一账号的 3 个模型同时检测）、`TestBatchContinuesNearDeadline`、`TestRunWindow`；界面 `accountTab.spec.ts`（明细标题的 3 条状态与耗时、超时为 danger、旧明细照常显示）。
+- 测试：`TestVerifyConcurrent`（3 条同时在途，耗时约等于最慢一条，记录每条耗时）、`TestVerifyOutcomes`（n=3 相符 / 不符 / 置信度不足、n=2 样本不足、n=0 列出失败原因；每种情况探测恰好 3 次）、`TestClassify`、`TestFailures`、`TestJudgeCalibrated`、`TestJudgeInsufficient`、`TestRoundsIgnored`、`TestConfigIgnoresRounds`（库里带 `rounds` 的旧配置能读，保存后不再写出）、`TestNoBarrier`（账号 A 的探测阻塞时，后标为 running 的账号 B 被启动并完成）、`TestBatchRunsConcurrently`（同一账号的 3 个模型同时检测）、`TestBatchContinuesNearDeadline`、`TestRunWindow`、`TestVerifies`（三种状态各自开关、未知状态、缺省值）、`TestAccountStatusesFilter`（三种状态各自开和关，手动检测与定时巡检的排队数和探测数）、`TestAccountStatusesDefault`（库里没有这个字段的旧配置按默认过滤并在保存时写出）；界面 `accountTab.spec.ts`（明细标题的 3 条状态与耗时、超时为 danger、旧明细照常显示）、`configTab.spec.ts`（三个开关的默认值与保存，`normalizeConfig` 补默认值）。
 
 ## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 

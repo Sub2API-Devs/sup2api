@@ -14,7 +14,7 @@ func TestDefaultNormalizes(t *testing.T) {
 	if err := c.Normalize(known); err != nil {
 		t.Fatal(err)
 	}
-	if !c.Enabled || c.Verifier != "ikale" || c.ScheduleMode != ScheduleOff || c.Every != "24h" ||
+	if !c.Enabled || c.Verifier != "ikale" || *c.AccountStatuses != DefaultAccountStatuses() || c.ScheduleMode != ScheduleOff || c.Every != "24h" ||
 		c.Cron != "" || c.TriggerOnAdd || c.AutoDisableOnMismatch || len(c.Groups) != 0 || len(c.Accounts) != 0 {
 		t.Fatalf("default = %+v", c)
 	}
@@ -175,5 +175,36 @@ func TestRoundsIgnored(t *testing.T) {
 	out, err := json.Marshal(c)
 	if err != nil || strings.Contains(string(out), "rounds") {
 		t.Fatalf("saved %s %v", out, err)
+	}
+}
+
+// TestVerifies: each status follows its switch; a status the core does not
+// write is never verified; no switches is the default (active and
+// automatically disabled).
+func TestVerifies(t *testing.T) {
+	statuses := []string{StatusActive, StatusDisabled, StatusAutoDisabled, "error"}
+	for _, c := range []struct {
+		sw   *AccountStatuses
+		want []bool
+	}{
+		{nil, []bool{true, false, true, false}},
+		{&AccountStatuses{Active: true, Disabled: true, AutoDisabled: true}, []bool{true, true, true, false}},
+		{&AccountStatuses{}, []bool{false, false, false, false}},
+		{&AccountStatuses{Disabled: true}, []bool{false, true, false, false}},
+	} {
+		cfg := Config{AccountStatuses: c.sw}
+		for i, s := range statuses {
+			if got := cfg.Verifies(s); got != c.want[i] {
+				t.Errorf("%+v: Verifies(%s) = %v", c.sw, s, got)
+			}
+		}
+	}
+	// A document without the field normalizes to the default and saves it.
+	var c Config
+	if err := json.Unmarshal([]byte(`{"enabled":true,"groups":[],"accounts":{}}`), &c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Normalize(known); err != nil || c.AccountStatuses == nil || *c.AccountStatuses != DefaultAccountStatuses() {
+		t.Fatalf("normalized %+v %v", c.AccountStatuses, err)
 	}
 }

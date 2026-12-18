@@ -31,6 +31,10 @@ export interface AccountOverride {
   verifier?: string
 }
 
+/** The account statuses the core writes; each has its own switch in account_statuses. */
+export const accountStatuses = ['active', 'disabled', 'auto_disabled'] as const
+export type AccountStatus = (typeof accountStatuses)[number]
+
 export interface ModelCheckConfig {
   enabled: boolean
   verifier: string
@@ -41,6 +45,8 @@ export interface ModelCheckConfig {
   cron: string
   trigger_on_add: boolean
   auto_disable_on_mismatch: boolean
+  /** Whether accounts of each status are verified (queued and probed). */
+  account_statuses: Record<AccountStatus, boolean>
   groups: GroupRule[]
   accounts: Record<string, AccountOverride>
 }
@@ -511,6 +517,8 @@ export const defaultConfig = (): ModelCheckConfig => ({
   cron: '',
   trigger_on_add: false,
   auto_disable_on_mismatch: false,
+  // As before the setting: an automatic disable is verified still, so that the plugin can lift its own.
+  account_statuses: { active: true, disabled: false, auto_disabled: true },
   groups: [],
   accounts: {}
 })
@@ -520,6 +528,7 @@ export const normalizeConfig = (c: Partial<ModelCheckConfig> | null | undefined)
   const out = { ...defaultConfig(), ...(c ?? {}) }
   out.groups = (out.groups ?? []).map(g => ({ ...g, account_ids: g.account_ids ?? [], models: g.models ?? [] }))
   out.accounts = out.accounts ?? {}
+  out.account_statuses = { ...defaultConfig().account_statuses, ...(out.account_statuses ?? {}) }
   return out
 }
 
