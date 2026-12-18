@@ -1,6 +1,6 @@
 export default {
   login: {
-    title: '登录 sub2api',
+    title: '登录 {name}',
     subtitle: 'AI API 网关控制台',
     email: '邮箱',
     password: '密码',
