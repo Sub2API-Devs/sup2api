@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-19 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.21；codex 0.8.0（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.4、moderation 0.16.2、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3
+## 现状（2026-12-19 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.21；codex 0.8.1（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.4、moderation 0.16.2、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3
 
 > 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7:/opt/sup2api-gw`。
 >
@@ -15,6 +15,11 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
   - `.env`（0600）：同机 `sup2api-pg-1`（PostgreSQL 16）、`sup2api-redis-1`（Valkey 9）、`SUB2API_MASTER_KEY` 与引导管理员。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
+
+## 2026-12-19 codex 0.8.1 零停机在线热升级（Redis `cli:auth:<acct_id>` 跨节点活跃令牌实时同步与 OTLP 分钟分片 CAS 原子合并）
+
+- 代码：develop `63ac01e4a`；在 `ec2pool`（`/opt/sup2api-gw/stage/codex-0.8.1/`）构建 `codex-0.8.1.s2plugin`（sha256 `aa6ef6b20f968b10531b93070d6a8ca5e40077d13cbdcd3f61238b7b510d8db9`，复用 `sub2api-codex-cli` `78fda4f8…eb9ba` `0.179.0`，由 `sup2api-ec2pool-2026` 签名并通过 `trust.pub` 校验）。
+- 热升级（北京时间 14:55）：传至 `10.60.1.7:/opt/sup2api-gw/rel0321/codex-0.8.1.s2plugin`，经管理 API 上传审批并执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.1"}`（rollout #79），`node-a` 核心 0.3.21 零停机热切换至 **codex 0.8.1**（`state: active`、`restarts: 0`、`ERROR: 0`、公网 `https://sup2api.32.191.20.99.sslip.io/readyz` `200`）。
 
 ## 2026-12-19 核心 0.3.21（自 0.3.13 跨版本升级，迁移 0135–0137，primary-first-v1；codex 0.8.0 + `sub2api-codex-cli` 0.179.0、modelcheck 0.3.4、站点配置与 `x/net` v0.64.0 全套内置包）
 

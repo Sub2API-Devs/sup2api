@@ -14,6 +14,11 @@
 
 ## 部署记录（新到旧）
 
+2026-12-19 **codex 0.8.1**（Redis `cli:auth:<acct_id>` 跨节点活跃令牌实时同步与 OTLP 分钟分片 CAS 原子合并，核心 0.3.21 与 `sub2api-codex-cli` 0.179.0 不变，rolling-v1 零中断；同时热升级 ec2pool，详见 CHANGELOG 2026-12-19 一节）：
+
+- 代码：develop `63ac01e4a`；构建 `~/sup2api-managed/stage/codex-0.8.1/`，仅新打包 `codex-0.8.1.s2plugin`（`90736065b41185da848513601ebcaf69ad632af1e394299374bf70072d555a69`，密钥 `sup2api-plugins-2026`，嵌 `x/net v0.64.0` 与 `sub2api-codex-cli` `07a8035d…5854e`），`bin/sub2api` 与其余 11 个内置包逐字节复用 `own-0.3.21`。清单 **`370c2510adfc03db12ee780a773e43933a08cd1e9cae2c93185c3933c81fb5a5`**（bundle `d74248a8497ad8d56b32b04cef9228132405269e1073e92c981f2cfd6f6b7ded`），strategy rolling。
+- 切换与核验（北京时间 14:58–15:05）：预检 rolling-v1 零阻断，计划 `6110f4213097a598a7e06ccf5d480df8` 先切 `sup2api-ccp`、排空 `sup2api-1` 在途流后切换，**中断 0 秒**；内置同步自动将两节点升至 **codex 0.8.1**（`state: active`、`restarts: 0`、`ERROR: 0`），跨节点冒烟通过（临时密钥已删）。
+
 2026-12-19 核心 **0.3.21**（codex 0.8.0 + `sub2api-codex-cli` 0.179.0 全量官方遥测模拟、跨节点状态同步与 6 预设上游身份 UI，无迁移，rolling-v1 零中断；同时升级 ec2pool，详见 CHANGELOG 2026-12-19 一节）：
 
 - 代码：develop `cb32324b9`（全量门禁与真实 PostgreSQL/Valkey 双节点与线级测试通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.21/`（脚本自 own-0.3.20 复制），worktree `~/sup2api/release-0.3.21`。`bin/sub2api` `2060a300490503e95cf7aed8bdf78d836750309dc95ee775db2a0274bd3f640f`、`bin/sub2api-plugin` `4e166e8f1a8a46fa4a5f465a80a8042d12c51a065db79acc55e01d8192db0c97`；codex-cli 用 cargo 新编（`07a8035da491bcdce7a316e7ce0bb867efca90c4ad1d2ff23fd0a43378c5854e`，`--version` `0.179.0`，静态 TLS 检查通过），grok helper 从 0.3.20 stage 复制（`81eef70b…c76f`）。新打包只有 `codex-0.8.0.s2plugin`（`a51f6a1417b61c67c43a928dcdbbb09df455652a87113529f721121726cb9a98`，密钥 sup2api-plugins-2026），其余 11 个内置包逐字节复用 0.3.20 bundle；24 个插件二进制均嵌 `golang.org/x/net v0.64.0`；17 个第一方包离线生产模式校验通过。trust.pub 与线上一致（`fcb98208…7b08`）。清单 **`c62c67d1a2cbcbb71001b85d9ae4ab2c7229f62cbe4058d4e48845a331f1046c`**（bundle `ca3006e14c909c5af19402b1e2d31f691314b418a334102c42004be900399f3c`），strategy rolling，schema `71bd11c3…ed240d` 不变。

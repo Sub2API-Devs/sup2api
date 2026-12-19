@@ -16,6 +16,12 @@
 
 ## 2026-12-19
 
+### codex 0.8.1（2026-12-19，server 集群 + ec2pool 集群零停机升级）：Redis `cli:auth:<acct_id>` 跨节点活跃令牌实时同步与 OTLP 分钟分片 CAS 原子合并（`63ac01e4a`；核心 0.3.21 与 `sub2api-codex-cli` 0.179.0 不变，`hostCompat` 仍为 `>=0.3.21 <0.4.0`）
+
+- **跨节点 OAuth 令牌轮换实时同步与故障接管**（CONTRACTS §172.2，PLUGIN-CODEX §51）：活跃账号运行时鉴权快照写入插件隔离 KV `cli:auth:<acct_id>`（`TTLClientAuth = 30m`，随 20s 活跃步长与长连接完成帧自动续期）并广播 `state.v1`；当流量从节点 A 全部切至节点 B 并在节点 B 触发核心刷新 OAuth `access_token` 时，值班节点 A 毫秒级热更新内存凭据并在每次周期鉴权心跳前从 Redis 拉取最新快照（后台心跳遇 `401/403` 先核对 Redis 是否已有新令牌避免误熔断；原值班节点重启/停机后备用节点直接从 Redis `cli:auth` 恢复鉴权心跳，全程零 `Host.Account` 审计日志读取）；连续 15 分钟空闲停机、账号停用、真 `401/403` 熔断及 `StopAllOwners` 时立即从 Redis KV 与全集群 L1 删除 `cli:auth:<acct_id>`。
+- **OTLP 分钟分片原子排空 + `KVCompareAndSwap` 增量合并与摘取**：各节点刷盘时原子排空内存累加器（RPC 异常回滚零丢点）并以 `KVCompareAndSwap` 增量合并进 `otel:shard:<acct_id>:<min_epoch>:<node_id>`；值班节点以 `KVCompareAndSwap(..., Delete: true)` 原子摘取并删除非空分片，彻底消除同分钟多次刷盘覆盖及跨分钟/时钟偏移晚到观测的重复计数。
+- **两套集群零中断上线**（北京时间 14:55–15:05）：`ec2pool`（`10.60.1.7`）构建 `codex-0.8.1.s2plugin`（`aa6ef6b20f968b10531b93070d6a8ca5e40077d13cbdcd3f61238b7b510d8db9`，`sup2api-ec2pool-2026` 签名）经管理 API 热升级（rollout #79），`node-a` 零停机切换至 `codex 0.8.1`（`restarts: 0`、`ERROR: 0`）；`server` 双节点集群（`sup2api-ccp` + `sup2api-1`）构建 `codex-0.8.1.s2plugin`（`90736065b41185da848513601ebcaf69ad632af1e394299374bf70072d555a69`，`sup2api-plugins-2026` 签名，复用 `bin/sub2api` `2060a300…`、`sub2api-codex-cli` `07a8035d…` 与其余 11 个内置包），清单 **`370c2510adfc03db12ee780a773e43933a08cd1e9cae2c93185c3933c81fb5a5`**（bundle `d74248a8497ad8d56b32b04cef9228132405269e1073e92c981f2cfd6f6b7ded`），计划 `6110f4213097a598a7e06ccf5d480df8` `rolling-v1` 零中断完成，两节点 `codex 0.8.1` active、`restarts: 0`、`ERROR: 0`。
+
 ### 核心 0.3.21 与 codex 0.8.0（2026-12-19，server 集群 + ec2pool 集群同步上线）：对齐官方 `codex-rs` `rust-v0.179.0`、跨协议客户端伪装与防 Turn 限流、全量客户端/请求遥测模拟、多节点状态同步、6 预设上游身份 UI 与 `sub2api-codex-cli` 0.179.0 纯指纹解耦（`cb32324b9`；server 双节点 rolling-v1 零中断；ec2pool 自 0.3.13 primary-first-v1 升级含迁移 0135–0137；网关仍 0.1.141；插件协议 4、Host API 11 不变）
 
 - **`SendAccountRequestRequest.background`、`clibridge.Config.OnStdoutLine` 与跨协议粘性头防漏**（CONTRACTS §91.1、§112.4、§172.1）：`HostService.SendAccountRequest` 新增可选布尔字段 `background`（为 `true` 时跳过写 `audit_logs`，保留全部归属、主机白名单、联网策略、SSRF 与账号代理 fail-closed 检查，供高频后台遥测与心跳使用）；`pluginsdk/clibridge` 新增 `OnStdoutLine` 非阻塞行回调，供无状态传输桥向插件回传被动流观测；核心网关跨协议转换路由（如 `anthropic.messages` → `openai.responses`）不再透传源协议粘性规则的 `pass_headers`（如 `x-claude-code-*`），原生路由透传保持不变。
