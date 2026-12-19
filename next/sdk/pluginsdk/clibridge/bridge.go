@@ -6,6 +6,7 @@ package clibridge
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -35,6 +36,9 @@ const (
 	respawnMaxDelay   = 5 * time.Second
 	healthyUptime     = 5 * time.Second
 	unhealthyFailures = 3
+
+	stdoutReadBufBytes = 64 * 1024
+	maxStdoutLineBytes = 256 * 1024
 )
 
 // baseInheritedEnv lists the minimal OS and TLS variables safe for a helper CLI
@@ -68,6 +72,10 @@ type Config struct {
 	// handshakes through it and counts the plugin's WebSocket endpoints as
 	// served natively. Leave it off for a helper without /ws.
 	WebSocket bool
+	// OnStdoutLine optionally receives each newline-delimited stdout record
+	// emitted by the helper after the initial ready banner (up to 256 KiB per
+	// line; oversized lines are drained and dropped without stalling the pipe).
+	OnStdoutLine func([]byte)
 	// Logger receives helper lifecycle and stderr logs (optional).
 	Logger *slog.Logger
 }
@@ -387,7 +395,8 @@ func (b *Bridge) spawnOnce(ctx context.Context, sockPath string) (readyBanner, e
 	readyCh := make(chan bannerRes, 1)
 	go func() {
 		defer pipeWG.Done()
-		rd := bufio.NewReader(stdoutPipe)
+		rd := bufio.NewReaderSize(stdoutPipe, stdoutReadBufBytes)
+		defer func() { _, _ = io.Copy(io.Discard, rd) }()
 		line, rErr := rd.ReadBytes('\n')
 		if rErr != nil {
 			readyCh <- bannerRes{err: fmt.Errorf("read %s ready banner: %w", b.cfg.Label, rErr)}
@@ -396,11 +405,12 @@ func (b *Bridge) spawnOnce(ctx context.Context, sockPath string) (readyBanner, e
 		var bn readyBanner
 		if jErr := json.Unmarshal(line, &bn); jErr != nil || strings.TrimSpace(bn.Addr) == "" {
 			readyCh <- bannerRes{err: fmt.Errorf("invalid %s ready banner %q: %v", b.cfg.Label, strings.TrimSpace(string(line)), jErr)}
-			_, _ = io.Copy(io.Discard, rd)
 			return
 		}
 		readyCh <- bannerRes{banner: bn}
-		_, _ = io.Copy(io.Discard, rd)
+		if b.cfg.OnStdoutLine != nil {
+			streamStdoutLines(rd, maxStdoutLineBytes, b.cfg.OnStdoutLine)
+		}
 	}()
 
 	// Wait on pipes before cmd.Wait() as required by os/exec.StdoutPipe/StderrPipe.
@@ -591,4 +601,49 @@ func childEnvironment(hostEnv, extraKeys []string, tokenKey, tokenVal string) []
 		out = append(out, tokenKey+"="+tokenVal)
 	}
 	return out
+}
+
+func streamStdoutLines(rd *bufio.Reader, maxLineBytes int, onLine func([]byte)) {
+	var acc []byte
+	discarding := false
+	for {
+		frag, err := rd.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			if !discarding {
+				if len(acc)+len(frag) > maxLineBytes {
+					acc = acc[:0]
+					discarding = true
+				} else {
+					acc = append(acc, frag...)
+				}
+			}
+			continue
+		}
+		if len(frag) > 0 || len(acc) > 0 {
+			if discarding {
+				discarding = false
+			} else if len(acc) == 0 {
+				trimmed := bytes.TrimRight(frag, "\r\n")
+				if len(trimmed) > 0 && len(trimmed) <= maxLineBytes {
+					cp := make([]byte, len(trimmed))
+					copy(cp, trimmed)
+					onLine(cp)
+				}
+			} else {
+				if len(acc)+len(frag) <= maxLineBytes {
+					acc = append(acc, frag...)
+					trimmed := bytes.TrimRight(acc, "\r\n")
+					if len(trimmed) > 0 {
+						cp := make([]byte, len(trimmed))
+						copy(cp, trimmed)
+						onLine(cp)
+					}
+				}
+				acc = acc[:0]
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
 }

@@ -108,6 +108,21 @@ func TestSendPluginAccountRequest(t *testing.T) {
 			t.Fatalf("audit holds %q: %s", secret, raw)
 		}
 	}
+
+	// Background companion telemetry enforces the same account ownership and
+	// upstream host rules without inserting a row into audit_logs per call.
+	bg := &pluginv1.SendAccountRequestRequest{AccountId: mine, Method: "POST", Url: srv.URL + "/telemetry",
+		Body: []byte(`{"events":[]}`), Background: true}
+	if out, err := e.svc.SendPluginAccountRequest(ctx, "anthropic", testServers, bg); err != nil || out.GetStatus() != 200 {
+		t.Fatalf("background request = %v %v", out, err)
+	}
+	if got := len(e.auditRows(AuditPluginAccountRequest)); got != 4 {
+		t.Fatalf("audit rows after background request = %d, want 4", got)
+	}
+	bg.AccountId = other
+	if _, err := e.svc.SendPluginAccountRequest(ctx, "anthropic", testServers, bg); core.AsError(err).Code != "not_found" {
+		t.Fatalf("background cross-plugin = %v", err)
+	}
 }
 
 // An answer cut short (the connection closes before the declared length) is

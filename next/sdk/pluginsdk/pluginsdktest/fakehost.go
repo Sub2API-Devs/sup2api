@@ -119,6 +119,10 @@ type FakeHost struct {
 	ClearStickyBindingsFunc      func(context.Context, *pluginv1.ClearStickyBindingsRequest) (*pluginv1.ClearStickyBindingsResponse, error)
 	ListNotificationChannelsFunc func(context.Context, *pluginv1.ListNotificationChannelsRequest) (*pluginv1.ListNotificationChannelsResponse, error)
 	NotifyFunc                   func(context.Context, *pluginv1.NotifyRequest) (*pluginv1.NotifyResponse, error)
+	// SendAccountRequestFunc answers SendAccountRequest; nil returns
+	// UNIMPLEMENTED. Every call is recorded in AccountRequests.
+	SendAccountRequestFunc func(context.Context, *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
+	AccountRequests        []*pluginv1.SendAccountRequestRequest
 	// Users answers GetUsers: the users among the requested ids, once each,
 	// in request order. Set it before Start.
 	Users map[int64]*pluginv1.UserInfo

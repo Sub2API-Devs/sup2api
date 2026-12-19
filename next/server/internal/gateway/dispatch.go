@@ -706,8 +706,10 @@ func layerHeaders(h http.Header, req *pluginv1.UpstreamRequest, operator func(ht
 
 // passthroughHeaders fills in the client headers the account's passthrough
 // (CONTRACTS §81), the passthrough keys of its header override (§108) and
-// the matched sticky rule (§5.6; the built-in Claude Code rule forwards the
-// session and sub-agent headers) forward, where h has none yet.
+// the matched sticky rule on a native route (§5.6; the built-in Claude Code
+// rule forwards the session and sub-agent headers, suppressed when a protocol
+// converter translates the request onto another protocol) forward, where h has
+// none yet.
 func (c *call) passthroughHeaders(ctx context.Context, h http.Header, acc *core.Account, rt *typeRoute) {
 	if c.c == nil || c.c.Request == nil {
 		return
@@ -718,7 +720,7 @@ func (c *call) passthroughHeaders(ctx context.Context, h http.Header, acc *core.
 		accID = acc.ID
 		rules = append(rules, acc.HeaderPassthrough, acc.HeaderOverride.Passthrough())
 	}
-	if c.sticky != nil {
+	if c.sticky != nil && (rt == nil || (!rt.cross && rt.conv == nil)) {
 		rules = append(rules, c.sticky.rule.PassHeaders)
 	}
 	for _, r := range rules {

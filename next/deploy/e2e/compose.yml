@@ -171,6 +171,7 @@ services:
         # official address a typesafe account uses by default (AC30).
         aliases:
           - chatgpt.com
+          - ab.chatgpt.com
           - auth.openai.com
           - aiplatform.googleapis.com
           - oauth2.googleapis.com
