@@ -14,6 +14,13 @@
 
 ## 部署记录（新到旧）
 
+2026-12-20 核心 **0.3.22**（新建账号切换认证方式保留基本信息、代理部分掩码密码展示与查看复制，无迁移，12 个内置插件包全部原样复用，rolling-v1 零中断；同时升级 ec2pool，详见 CHANGELOG 2026-12-20 一节）：
+
+- 代码：`ec69f5db3`（Linux `go test -race` 与前端 Vitest 361 个测试文件全过）；构建在 server 本机：`~/sup2api-managed/stage/own-0.3.22/`，worktree `~/sup2api/release-0.3.22`。`bin/sub2api` `0d71fd3159b75fb6ff054404d87f06f21398182c3ba123fce9c687625e559a09`、`bin/sub2api-plugin` `d104c9da79afc7a1dbdf09da48689461a7e652b917a171ca55657370bb5db237`；Rust 传输桥与全部 12 个内置插件 `.s2plugin` 包（含 `codex 0.8.2` `7e33ed00…`、`modelcheck 0.3.5` `c75d4544…`）逐字节复用 `stage/modelcheck-0.3.5` bundle（`COMPARE-OK` 仅 `bin/sub2api` 与 `bin/sub2api-plugin` 变化，24 个插件二进制均嵌 `x/net v0.64.0`，17 个第一方包离线 `HOST-VALIDATE-OK`），`trust.pub` 与线上一致（`fcb98208…7b08`）。清单 **`fdb13e315adaa747be2fed0733952aea973e66fd41cc7301f223574a4bd5dfe1`**（bundle `ec9b06c751a8b34e2794f5fd8c0a0e43fa08ed41b3ef106562f5405441011230`），strategy rolling，schema `71bd11c3…ed240d` 不变。
+- 备份：`~/sup2api-managed/backups/core-0.3.22-pre/before-0.3.22-20261219T192836Z.dump`（431,080,716 字节，`pg_restore --list` 934 条，sha256 `5258ea34fa5aba69809700414680af06abaef94ff7fda2497c5cafad75bef28d`）。
+- 切换与核验（北京时间 03:34–03:48）：预检 rolling-v1 零阻断（revision 655 → 657），计划 `048fdf989045e9c0ad72465905285119`（`03:34:26.9–03:45:04.9`）先切 `sup2api-ccp`、无损排空 `sup2api-1` 14 条在途流后切换，本机 `3130` 与公网 `api.prophey.ai` `/readyz` 全程 200，**中断 0 秒**。两节点核心 **0.3.22**、网关 `0.1.141`，9 个启用插件全部 `active`、`restarts: 0`（anthropic 0.6.2、codex 0.8.2、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、modelcheck 0.3.5、moderation 0.16.2、openai 0.7.3）；失败策略、codex 设置、计费设置、moderation 与 modelcheck 配置/verifiers 前后逐项完全一致；日志 `ERROR 0`、`panic 0`；`GET /api/v1/proxies` 与 `GET /api/v1/lookup/proxies` 实测返回 `password_masked` 与部分掩码代理串摘要。记录 server `~/rel0322/`。
+- 回退：无迁移、插件版本未变，可用 0.3.21+modelcheck-0.3.5 清单 `ace1c894ff865a754955fa56c6e057b72b063a5b5eb165ed307279a6a2836dd9` 建 `rolling-v1` 反向计划（零中断）。
+
 2026-12-19 **modelcheck 0.3.5**（缺样题槽最多并发补发 3 次、`1/3` 或 `2/3` 有效样本按排名第一模型兜底判定并提示“部分匹配”，核心保持 0.3.21、codex 保持 0.8.2，rolling-v1 零中断；同时热升级 ec2pool，详见 CHANGELOG 2026-12-19 一节）：
 
 - 代码：`dbe0ef33d`（Linux `go test -race` 与前端 Vitest 单测全过）；构建 `~/sup2api-managed/stage/modelcheck-0.3.5/`，仅新打包 `modelcheck-0.3.5.s2plugin`（`c75d454431ee65ff59fd27e5886a2469c9309de223faae5b405f68941474717d`，密钥 `sup2api-plugins-2026`，`bin/plugin` amd64 `8cae23d9…` / arm64 `e7695cec…`，24 个插件二进制均嵌 `x/net v0.64.0`，12 个内置包离线 `HOST-VALIDATE-OK`），`bin/sub2api`（`2060a300…`）、`codex-0.8.2.s2plugin` 与其余 10 个内置包逐字节复用 `stage/codex-0.8.2`。清单 **`ace1c894ff865a754955fa56c6e057b72b063a5b5eb165ed307279a6a2836dd9`**（bundle `02d29afe254f0c196c7b9c0645e98ba1b7b9c0e51f6b1c4eef2a0161adc698c6`），strategy rolling。
