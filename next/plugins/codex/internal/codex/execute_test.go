@@ -58,7 +58,7 @@ func executeCases() []executeCase {
 	return out
 }
 
-const keptAbove = "official Codex CLI 0.177.3 header written authoritatively above operator settings"
+const keptAbove = "official Codex CLI 0.179.0 header written authoritatively above operator settings"
 
 // authoritativeHeaders lists every header the plugin writes authoritatively on
 // HTTP relays, verified by `TestConformance` (`04_headers`).
@@ -86,13 +86,8 @@ var authoritativeHeaders = map[string]string{
 	"x-codex-turn-state":                     keptAbove + "; Codex sticky turn-state routing token on HTTP",
 	"x-openai-internal-codex-responses-lite": keptAbove + "; Codex responses-lite flag when client sends lite input",
 	"x-openai-fedramp":                       keptAbove + "; a FedRAMP account's marker",
-	"x-sub2api-codex-pool-size":              keptAbove + "; internal Rust CLI session pool size setting (stripped before upstream)",
-	"x-sub2api-codex-pool-ttl-min":           keptAbove + "; internal Rust CLI session pool idle TTL in minutes (stripped before upstream)",
-	"x-sub2api-codex-turn-pool-size":         keptAbove + "; internal Rust CLI root_turn_id pool size setting (stripped before upstream)",
-	"x-sub2api-codex-turn-ttl-min":           keptAbove + "; internal Rust CLI root_turn_id pool idle TTL in minutes (stripped before upstream)",
 	"openai-beta":                            keptAbove + "; WebSocket handshake responses_websockets beta",
 	"x-sub2api-codex-ws-max-conns":           keptAbove + "; internal Rust CLI per-account upstream WebSocket connection cap (stripped before upstream)",
-	"x-sub2api-codex-wham-ua":                keptAbove + "; internal Rust CLI accounts check User-Agent, opting into the check (stripped before upstream)",
 }
 
 func execRequest(typ, protocol, body string) *pluginv1.ExecuteRequest {

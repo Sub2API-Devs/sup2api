@@ -1,42 +1,67 @@
 <script setup lang="ts">
 // The codex plugin settings (manifest ui.settings.component), shown in the
-// plugin's settings tab: the client headers of the accounts that set none of
-// their own (GET / PUT /plugins/codex/settings through usePluginSettings).
-// The plugin checks them again (ValidateSettings), as an account's own.
-import { computed, nextTick, ref } from 'vue'
-import { SInput, SSettingRow, SSettingsGroup, SSettingsPage, SSwitch, usePluginSettings } from '@sub2api/ui'
+// plugin's settings tab: the default upstream identity (`user_agent` and
+// `originator`) of accounts that follow global settings, plus session/turn
+// pools, WebSocket and telemetry controls (GET / PUT /plugins/codex/settings).
+import { computed, onScopeDispose } from 'vue'
+import {
+  SHint,
+  SInput,
+  SSegmented,
+  SSettingRow,
+  SSettingsGroup,
+  SSettingsPage,
+  SSwitch,
+  usePluginSettings,
+  type SelectOption
+} from '@sub2api/ui'
 import { useCodexHost } from './host'
 import { SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
-import { syncPresetOriginator } from './uaPresets'
+import {
+  CLI_ORIGINATOR,
+  CODEX_CLI_VERSION,
+  defaultPresetIdentity,
+  type PresetIdentity
+} from './uaPresets'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 
 const host = useCodexHost()
 const t = host.t
-const settings = usePluginSettings<CodexSettingsValue>({ pluginKey: host.plugin.key, api: host.api, rules: SETTINGS_RULES, defaults: SETTINGS_DEFAULTS })
+const settings = usePluginSettings<CodexSettingsValue>({
+  pluginKey: host.plugin.key,
+  api: host.api,
+  rules: SETTINGS_RULES,
+  defaults: SETTINGS_DEFAULTS
+})
+const releaseOrig = settings.claim('originator', () => t('settings.upstreamIdentity'))
+onScopeDispose(releaseOrig)
+
 const uaValue = computed(() => String(settings.get('user_agent') ?? ''))
 const originatorValue = computed(() => String(settings.get('originator') ?? ''))
-const settingsUaInput = ref<{ focus?: () => void; $el?: HTMLElement }>()
+const identityError = computed(() => settings.error('user_agent') || settings.error('originator'))
 
-function onPresetUpdate(nextUA: string) {
-  settings.set('user_agent', nextUA)
+type SettingsIdentityMode = 'host' | 'preset'
+const identityMode = computed<SettingsIdentityMode>(() =>
+  uaValue.value.trim() === '' && originatorValue.value.trim() === '' ? 'host' : 'preset'
+)
+const identityModeOptions = computed<SelectOption[]>(() => [
+  { value: 'host', label: t('settings.modeHost') },
+  { value: 'preset', label: t('settings.modePreset') }
+])
+
+function onIdentityChange(next: PresetIdentity) {
+  settings.set('user_agent', next.userAgent)
+  settings.set('originator', next.originator)
 }
 
-function focusCustomUA() {
-  nextTick(() => {
-    if (typeof settingsUaInput.value?.focus === 'function') {
-      settingsUaInput.value.focus()
-      return
-    }
-    settingsUaInput.value?.$el?.querySelector?.('input')?.focus()
-  })
-}
-
-function onOriginatorUpdate(raw: unknown) {
-  const nextOrig = String(raw ?? '')
-  settings.set('originator', nextOrig)
-  const synced = syncPresetOriginator(uaValue.value, nextOrig)
-  if (synced !== undefined) {
-    settings.set('user_agent', synced)
+function onSelectIdentityMode(raw: SelectOption['value']) {
+  const nextMode = raw === 'preset' ? 'preset' : 'host'
+  if (nextMode === 'host') {
+    onIdentityChange({ userAgent: '', originator: '' })
+    return
+  }
+  if (uaValue.value.trim() === '' && originatorValue.value.trim() === '') {
+    onIdentityChange(defaultPresetIdentity())
   }
 }
 </script>
@@ -44,31 +69,37 @@ function onOriginatorUpdate(raw: unknown) {
 <template>
   <SSettingsPage :settings="settings">
     <SSettingsGroup>
-      <SSettingRow stacked :label="t('settings.uaPreset')" :description="t('settings.uaPresetHint')">
+      <SSettingRow
+        stacked
+        prop="user_agent"
+        :label="t('settings.upstreamIdentity')"
+        :description="t('settings.upstreamIdentityHint')"
+        :error="identityError"
+      >
         <div class="cx-settings-ua">
+          <div>
+            <SSegmented
+              :model-value="identityMode"
+              :options="identityModeOptions"
+              :aria-label="t('settings.upstreamIdentity')"
+              :disabled="!settings.canEdit.value"
+              size="sm"
+              data-testid="codex-settings-ua-mode"
+              @update:model-value="onSelectIdentityMode"
+            />
+          </div>
+          <SHint v-if="identityMode === 'host'" size="xs" data-testid="codex-settings-ua-host-hint">
+            {{ t('settings.hostModeHint', { version: CODEX_CLI_VERSION, originator: CLI_ORIGINATOR }) }}
+          </SHint>
           <UserAgentPresetPicker
-            :model-value="uaValue"
+            v-else
+            :user-agent="uaValue"
             :originator="originatorValue"
             :disabled="!settings.canEdit.value"
             testid-prefix="codex-settings-ua"
-            @update:model-value="onPresetUpdate"
-            @focus-custom="focusCustomUA"
+            @change="onIdentityChange"
           />
         </div>
-      </SSettingRow>
-      <SSettingRow prop="user_agent" :label="t('settings.userAgent')" :description="t('settings.userAgentHint')">
-        <SInput ref="settingsUaInput" v-bind="settings.bind('user_agent')" mono autocomplete="off" spellcheck="false" placeholder="codex-tui/0.177.3" data-testid="codex-settings-user-agent" />
-      </SSettingRow>
-      <SSettingRow prop="originator" :label="t('settings.originator')" :description="t('settings.originatorHint')">
-        <SInput
-          :model-value="originatorValue"
-          mono
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="codex-tui"
-          data-testid="codex-settings-originator"
-          @update:model-value="onOriginatorUpdate"
-        />
       </SSettingRow>
       <SSettingRow prop="session_pool_size" :label="t('settings.sessionPoolSize')" :description="t('settings.sessionPoolSizeHint')">
         <SInput
@@ -122,6 +153,9 @@ function onOriginatorUpdate(raw: unknown) {
           placeholder="8"
           data-testid="codex-settings-ws-max-connections"
         />
+      </SSettingRow>
+      <SSettingRow prop="telemetry_enabled" :label="t('settings.telemetryEnabled')" :description="t('settings.telemetryEnabledHint')">
+        <SSwitch v-bind="settings.bind('telemetry_enabled')" data-testid="codex-settings-telemetry-enabled" />
       </SSettingRow>
     </SSettingsGroup>
   </SSettingsPage>

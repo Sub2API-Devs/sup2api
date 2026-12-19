@@ -43,6 +43,7 @@ func TestFingerprintCandidateDriver(t *testing.T) {
 	}
 	var relay struct {
 		Connections []struct {
+			Method   string            `json:"method"`
 			URL      string            `json:"url"`
 			Headers  map[string]string `json:"headers"`
 			Messages []string          `json:"messages"`
@@ -82,7 +83,11 @@ func TestFingerprintCandidateDriver(t *testing.T) {
 		if strings.HasPrefix(c.URL, "wss://") {
 			driveWebSocket(ctx, t, i, eg.Client, c.URL, header, c.Messages)
 		} else {
-			drivePost(ctx, t, i, eg.Client, c.URL, header, c.Messages[0])
+			var body string
+			if len(c.Messages) > 0 {
+				body = c.Messages[0]
+			}
+			driveHTTP(ctx, t, i, eg.Client, c.Method, c.URL, header, body)
 		}
 		cancel()
 	}
@@ -127,9 +132,17 @@ func driveWebSocket(ctx context.Context, t *testing.T, i int, client *http.Clien
 	}
 }
 
-func drivePost(ctx context.Context, t *testing.T, i int, client *http.Client, u string, header http.Header, body string) {
+func driveHTTP(ctx context.Context, t *testing.T, i int, client *http.Client, method, u string, header http.Header, body string) {
 	t.Helper()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader([]byte(body)))
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m == "" {
+		m = http.MethodPost
+	}
+	var bodyReader io.Reader
+	if m != http.MethodGet && m != http.MethodHead {
+		bodyReader = bytes.NewReader([]byte(body))
+	}
+	req, err := http.NewRequestWithContext(ctx, m, u, bodyReader)
 	if err != nil {
 		t.Fatal(err)
 	}

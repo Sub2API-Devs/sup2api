@@ -249,8 +249,8 @@ func TestAllModelsContinuousMultiTurnAndToolCallParityAcrossCodexChatAndResponse
 			if err != nil {
 				t.Fatalf("codex step 3: %v", err)
 			}
-			// Cross-account check on step 2 to verify `fco_` + `passthrough.turn_id` salting:
-			_, bCodex2Acc2, err := p.buildResponsesPayloadForClient(acc2, 20, 5, ProtocolResponses, codexHdr2, buildCodexReq(rawCodexTurn1, "new", codexReplayToolItems), true)
+			// Cross-account failover check (`forceSalted == true`) on step 2 to verify `fco_` + `passthrough.turn_id` salting:
+			_, bCodex2Acc2, err := p.buildPayloadWithForceSalted(acc2, 20, 5, ProtocolResponses, codexHdr2, buildCodexReq(rawCodexTurn1, "new", codexReplayToolItems), true, false, true)
 			if err != nil {
 				t.Fatalf("codex step 2 acc2: %v", err)
 			}
@@ -411,21 +411,26 @@ func verifyRealCodexInvariants(
 		t.Fatalf("%s codex turn-state headers = [%q, %q, %q]", exp.model, h1["x-codex-turn-state"], h2["x-codex-turn-state"], h3["x-codex-turn-state"])
 	}
 
-	// 3. `fco_<uuidv7>` and `internal_chat_message_metadata_passthrough.turn_id` are salted per account
-	//    and match `client_metadata.turn_id` (`t1ID`), never leaking `rawTurn1`!
-	if strings.Contains(string(b2), rawTurn1) || strings.Contains(string(b3), rawTurn1) {
-		t.Fatalf("%s leaked unsalted raw turn_id %q in body", exp.model, rawTurn1)
+	// 3. Valid canonical UUIDv7 `turn_id` and `fco_<uuidv7>` are preserved on the same account
+	//    (`t1ID == rawTurn1`), historical `passthrough.turn_id` stays `t1ID` even on Step 3 (`t3ID`),
+	//    and cross-account failover (`b2Acc2`) salts both `fco_` and `passthrough.turn_id` so `rawTurn1` never leaks!
+	if t1ID != rawTurn1 {
+		t.Fatalf("%s same-account canonical UUIDv7 turn_id = %q, want preserved %q", exp.model, t1ID, rawTurn1)
+	}
+	if strings.Contains(string(b2Acc2), rawTurn1) {
+		t.Fatalf("%s failover acc2 leaked unsalted raw turn_id %q in body", exp.model, rawTurn1)
 	}
 	fcoIdx := wantStep1Items + 2
 	fcoPath := "input." + itoa(fcoIdx)
 	gotFco1 := g2.Get(fcoPath + ".id").Str
 	gotFcoAcc2 := g2Acc2.Get(fcoPath + ".id").Str
 	gotPtTurn := g2.Get(fcoPath + ".internal_chat_message_metadata_passthrough.turn_id").Str
+	gotPtTurnStep3 := g3.Get(fcoPath + ".internal_chat_message_metadata_passthrough.turn_id").Str
 	if !strings.HasPrefix(gotFco1, "fco_") || gotFco1 == gotFcoAcc2 || gotFco1 != g3.Get(fcoPath+".id").Str {
 		t.Fatalf("%s fco_ salting/stability failed: acc1_step2=%q acc2_step2=%q acc1_step3=%q", exp.model, gotFco1, gotFcoAcc2, g3.Get(fcoPath+".id").Str)
 	}
-	if gotPtTurn != t1ID {
-		t.Fatalf("%s passthrough.turn_id = %q, want salted turn_id %q", exp.model, gotPtTurn, t1ID)
+	if gotPtTurn != t1ID || gotPtTurnStep3 != t1ID {
+		t.Fatalf("%s passthrough.turn_id = step2:%q step3:%q, want historical turn_id %q", exp.model, gotPtTurn, gotPtTurnStep3, t1ID)
 	}
 
 	// 4. `history_initialization` preserved (`"new"` -> `"cold_resume"`).

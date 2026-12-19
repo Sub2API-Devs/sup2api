@@ -17,6 +17,7 @@ pub const DEFAULT_RESPONSES_MODEL: &str = "gpt-6-sol";
 const MAX_TURN_METADATA_BYTES: usize = 8096;
 const BODY_HASH_SAMPLE_BYTES: usize = 4096;
 const MIN_PLAUSIBLE_UUIDV7_MS: i64 = 946_684_800_000; // 2000-01-01T00:00:00Z
+const MAX_FUTURE_UUIDV7_SKEW_MS: i64 = 5 * 60_000; // 5 minutes clock skew upper bound
 const FALLBACK_EPOCH_2026_MS: i64 = 1_767_225_600_000; // 2026-01-01T00:00:00Z
 const FALLBACK_SPAN_MS: i64 = 60 * 86_400_000; // 60 days in ms
 
@@ -59,15 +60,48 @@ const UNSUPPORTED_FIELDS: &[&str] = &[
     "generate",
 ];
 
+const ALLOWED_HTTP_RESPONSES_FIELDS: &[&str] = &[
+    "model",
+    "stream",
+    "service_tier",
+    "input",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "reasoning",
+    "store",
+    "stream_options",
+    "include",
+    "prompt_cache_key",
+    "prompt_cache_options",
+    "text",
+    "client_metadata",
+    "access_programs",
+    "request_country",
+];
+
+const OFFICIAL_SANDBOX_TAGS: &[&str] = &[
+    "none",
+    "external",
+    "seatbelt",
+    "seccomp",
+    "windows_sandbox",
+    "windows_elevated",
+    "windows_mxc",
+];
+
 const KNOWN_TURN_METADATA_KEYS: &[&str] = &[
+    "guardian_recorded_items",
     "installation_id",
     "session_id",
     "thread_id",
     "parent_thread_id",
     "forked_from_thread_id",
+    "forked_from_ordinal_exclusive",
     "turn_id",
     "parent_turn_id",
     "root_turn_id",
+    "subagent_kind",
     "window_id",
     "window_number",
     "context_window_id",
@@ -80,7 +114,9 @@ const KNOWN_TURN_METADATA_KEYS: &[&str] = &[
     "node_repl_auto_review_required",
     "node_repl_disabled",
     "turn_started_at_unix_ms",
+    "history_ingest_requested",
     "analytics_enabled",
+    "compaction",
     "model",
     "reasoning_effort",
     "agent_name",
@@ -92,8 +128,8 @@ const KNOWN_TURN_METADATA_KEYS: &[&str] = &[
 fn sandbox_os_family(tag: &str) -> Option<&'static str> {
     match tag {
         "seatbelt" => Some("macos"),
-        "windows" | "windows_elevated" => Some("windows"),
-        "landlock" | "bwrap" | "linux_bubblewrap" => Some("linux"),
+        "windows_sandbox" | "windows_elevated" | "windows_mxc" => Some("windows"),
+        "seccomp" => Some("linux"),
         _ => None,
     }
 }
@@ -103,24 +139,36 @@ fn align_turn_sandbox(
     ids: &TurnIdentity,
     eff_sandbox: &'static str,
 ) -> String {
-    let trimmed = raw_client_sb.trim();
-    if trimmed.is_empty() || matches!(trimmed, "seccomp" | "linux") {
-        return eff_sandbox.to_string();
-    }
     let target = ids.explicit_sandbox.unwrap_or(eff_sandbox);
+    let trimmed = raw_client_sb.trim();
+    if trimmed.is_empty() {
+        return target.to_string();
+    }
+    let normalized = match trimmed {
+        "landlock" | "bwrap" | "linux_bubblewrap" | "linux" => "seccomp",
+        "windows" | "windows_restricted_token" => "windows_sandbox",
+        other => other,
+    };
+    if !OFFICIAL_SANDBOX_TAGS.contains(&normalized) {
+        return target.to_string();
+    }
     if let (Some(in_fam), Some(target_fam)) =
-        (sandbox_os_family(trimmed), sandbox_os_family(target))
+        (sandbox_os_family(normalized), sandbox_os_family(target))
     {
         if in_fam != target_fam {
             return target.to_string();
         }
     }
-    trimmed.to_string()
+    normalized.to_string()
 }
 
 fn model_requires_node_repl_auto_review(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
-    m.starts_with("gpt-6.2-") || m.starts_with("gpt-6.1-") || m == "gpt-6-astra" || m == "gpt-6-sol"
+    m.starts_with("gpt-6.3-astra")
+        || m.starts_with("gpt-6.2-")
+        || m.starts_with("gpt-6.1-")
+        || m == "gpt-6-astra"
+        || m == "gpt-6-sol"
 }
 
 #[derive(Debug, Clone)]
@@ -297,6 +345,16 @@ fn salted_uuid_v5(salt: &str, raw: &str) -> String {
     )
 }
 
+fn is_plausible_timestamp_ms(ts_ms: i64, now_ms: i64) -> bool {
+    if ts_ms < MIN_PLAUSIBLE_UUIDV7_MS {
+        return false;
+    }
+    if now_ms >= MIN_PLAUSIBLE_UUIDV7_MS && ts_ms > now_ms + MAX_FUTURE_UUIDV7_SKEW_MS {
+        return false;
+    }
+    true
+}
+
 /// Maps any thread, session, parent/fork thread, context-window, turn, parent/root turn,
 /// or client item UUID into a single unified per-account UUIDv7 space so every equality
 /// (`session_id == thread_id` on root threads, `child.session_id == child.parent_thread_id == root.thread_id`
@@ -308,7 +366,7 @@ fn salted_entity_uuid_v7(salt: &str, raw: &str, explicit_ts_ms: i64, now_ms: i64
     let canon = if let Some((parsed, ver)) = parse_uuid_bytes(trimmed) {
         if ver == 7 {
             let orig = extract_uuidv7_ts_ms(&parsed);
-            if orig >= MIN_PLAUSIBLE_UUIDV7_MS {
+            if is_plausible_timestamp_ms(orig, now_ms) {
                 ts_ms = orig;
             }
         }
@@ -330,7 +388,7 @@ fn salted_entity_uuid_v7(salt: &str, raw: &str, explicit_ts_ms: i64, now_ms: i64
 }
 
 fn resolve_fallback_uuidv7_ts(sb: &[u8], explicit_ts_ms: i64, now_ms: i64) -> i64 {
-    if explicit_ts_ms >= MIN_PLAUSIBLE_UUIDV7_MS {
+    if is_plausible_timestamp_ms(explicit_ts_ms, now_ms) {
         return explicit_ts_ms;
     }
     let rnd = u32::from_be_bytes([sb[0], sb[1], sb[2], sb[3]]) as i64;
@@ -431,10 +489,9 @@ pub fn derive_turn_identity_at(
     ]);
     let raw_parent_turn = first_non_empty(&[cm_str("parent_turn_id"), tm_str("parent_turn_id")]);
     let raw_root_turn = first_non_empty(&[cm_str("root_turn_id"), tm_str("root_turn_id")]);
-    let subagent = cm_str("x-openai-subagent")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
+    let subagent = cm_str("x-openai-subagent").and_then(normalize_subagent_header);
+    let is_memory_kind =
+        tm_str("request_kind").is_some_and(|rk| rk.trim().eq_ignore_ascii_case("memory"));
     let client_pck = first_non_empty(&[
         parsed
             .as_ref()
@@ -448,12 +505,12 @@ pub fn derive_turn_identity_at(
     let salted_parent_thread =
         raw_parent_thread.map(|p| salted_entity_uuid_v7(&salt, p, 0, now_ms));
     let salted_parent_turn = raw_parent_turn.map(|p| salted_entity_uuid_v7(&salt, p, 0, now_ms));
-    let salted_root_turn = raw_root_turn.map(|p| salted_entity_uuid_v7(&salt, p, 0, now_ms));
+    let mut salted_root_turn = raw_root_turn.map(|p| salted_entity_uuid_v7(&salt, p, 0, now_ms));
 
     let ref_start_ms = tm
         .as_ref()
         .and_then(|t| t.get("turn_started_at_unix_ms"))
-        .and_then(valid_turn_start_ms)
+        .and_then(|v| valid_turn_start_ms(v, now_ms))
         .unwrap_or(now_ms);
     let (stateless_thr_ts, stateless_ctx_ts, stateless_turn_ts) =
         if ref_start_ms >= MIN_PLAUSIBLE_UUIDV7_MS {
@@ -496,6 +553,14 @@ pub fn derive_turn_identity_at(
             now_ms,
         ),
     };
+    if salted_root_turn.is_none()
+        && salted_parent_thread.is_none()
+        && salted_parent_turn.is_none()
+        && subagent.is_none()
+        && !is_memory_kind
+    {
+        salted_root_turn = Some(turn_id.clone());
+    }
 
     let window_number = client_win
         .and_then(parse_client_window_suffix)
@@ -524,25 +589,28 @@ pub fn derive_turn_identity_at(
         .unwrap_or_default();
     let mut prompt_cache_key = session_id.clone();
     let mut header_session_id = session_id.clone();
-    if let Some((sess_pfx, _)) = sess_prefixed.filter(|_| client_pck.is_none()) {
-        prompt_cache_key = format!("{sess_pfx}:{session_id}");
-        header_session_id = prompt_cache_key.clone();
+    if let Some((sess_pfx, _)) = sess_prefixed {
+        header_session_id = format!("{sess_pfx}:{session_id}");
+        if client_pck.is_none() {
+            prompt_cache_key = header_session_id.clone();
+        }
     }
     if let Some(pck) = client_pck {
         if let Some((pfx, _)) = split_prefixed_session_key(pck) {
             eff_session_prefix = pfx.to_string();
             prompt_cache_key = salt_session_or_prefixed_id(&salt, pck, 0, now_ms);
-            let sa_str = subagent.as_deref().unwrap_or_default();
-            if sa_str.is_empty()
-                || sa_str == pfx
-                || client_sess.is_none()
-                || client_sess == Some(pck)
-            {
+            if subagent.is_none() && sess_prefixed.is_none() {
                 header_session_id = prompt_cache_key.clone();
             }
         } else if client_sess.is_some_and(|cs| pck != cs) {
             prompt_cache_key = salt_session_or_prefixed_id(&salt, pck, 0, now_ms);
         }
+    } else if sess_prefixed.is_none()
+        && (is_memory_kind || subagent.as_deref() == Some("memory_consolidation"))
+    {
+        eff_session_prefix = "memory_consolidation".to_string();
+        let base_uuid = salted_parent_thread.as_deref().unwrap_or(&session_id);
+        prompt_cache_key = format!("memory_consolidation:{base_uuid}");
     }
 
     let raw_client_thread_id = client_thr
@@ -573,12 +641,114 @@ pub fn derive_turn_identity_at(
     }
 }
 
-fn valid_turn_start_ms(v: &Value) -> Option<i64> {
-    if let Some(i) = v.as_i64() {
-        return (i >= MIN_PLAUSIBLE_UUIDV7_MS).then_some(i);
+fn valid_turn_start_ms(v: &Value, now_ms: i64) -> Option<i64> {
+    let ts = if let Some(i) = v.as_i64() {
+        i
+    } else {
+        let f = v.as_f64()?;
+        if !f.is_finite() || f < MIN_PLAUSIBLE_UUIDV7_MS as f64 || f >= 1e16 {
+            return None;
+        }
+        f as i64
+    };
+    is_plausible_timestamp_ms(ts, now_ms).then_some(ts)
+}
+
+fn normalize_subagent_header(raw: &str) -> Option<String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        s @ ("collab_spawn" | "review" | "compact" | "memory_consolidation" | "guardian") => {
+            Some(s.to_string())
+        }
+        _ => None,
     }
-    let f = v.as_f64()?;
-    (f.is_finite() && f >= MIN_PLAUSIBLE_UUIDV7_MS as f64 && f < 1e16).then_some(f as i64)
+}
+
+fn subagent_kind_for_header(subagent: &str) -> Option<&'static str> {
+    match subagent {
+        "collab_spawn" => Some("thread_spawn"),
+        "review" => Some("review"),
+        "compact" => Some("compact"),
+        "memory_consolidation" => Some("memory_consolidation"),
+        "guardian" => Some("guardian"),
+        _ => None,
+    }
+}
+
+fn is_valid_subagent_kind(s: &str) -> bool {
+    matches!(
+        s,
+        "thread_spawn" | "review" | "compact" | "memory_consolidation" | "guardian" | "other"
+    )
+}
+
+fn normalize_request_kind(raw: Option<&Value>) -> String {
+    match raw
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some(k @ ("turn" | "prewarm" | "memory" | "compaction" | "thread_title")) => k.to_string(),
+        _ => "turn".to_string(),
+    }
+}
+
+fn normalize_sandbox_mode(raw: Option<&Value>) -> Option<String> {
+    match raw
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some(m @ ("read-only" | "workspace-write" | "danger-full-access" | "external-sandbox")) => {
+            Some(m.to_string())
+        }
+        _ => None,
+    }
+}
+
+fn normalize_history_initialization(raw: Option<&Value>) -> Option<String> {
+    match raw
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some(
+            h @ ("new" | "cleared" | "cold_resume" | "warm_fork" | "cold_fork" | "supplied_history"
+            | "resumed" | "forked"),
+        ) => Some(h.to_string()),
+        _ => None,
+    }
+}
+
+fn normalize_workspace_kind(raw: Option<&Value>) -> Option<String> {
+    match raw
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some(w @ ("projectless" | "project")) => Some(w.to_string()),
+        _ => None,
+    }
+}
+
+fn is_valid_root_agent_path(s: &str) -> bool {
+    if s == "/root" {
+        return true;
+    }
+    let Some(rest) = s.strip_prefix("/root/") else {
+        return false;
+    };
+    if rest.is_empty() || rest.ends_with('/') {
+        return false;
+    }
+    rest.split('/').all(|seg| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && seg != "root"
+            && seg
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+    })
 }
 
 /// Escapes all non-ASCII characters (`> 0x7f`) as lowercase `\uXXXX` UTF-16
@@ -609,6 +779,7 @@ pub struct MergedMetadata {
     pub turn_state: Option<String>,
     pub responses_lite: bool,
     pub memgen_request: bool,
+    pub is_guardian: bool,
 }
 
 struct SaltedLineage<'a> {
@@ -696,25 +867,25 @@ fn fit_turn_metadata_ascii(
     encode(&minimal)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn merge_turn_metadata_map(
     mut map: Map<String, Value>,
     ids: &TurnIdentity,
     lineage: SaltedLineage<'_>,
+    subagent: Option<&str>,
+    is_guardian: bool,
     model: &str,
     reasoning_effort: &str,
+    responses_lite: bool,
 ) -> (String, String) {
-    // Strip client filesystem paths, git remotes, and commit hashes so they never leak.
+    // Strip client filesystem paths, git remotes, commit hashes, and unknown keys.
     map.remove("workspaces");
+    map.retain(|k, _| KNOWN_TURN_METADATA_KEYS.contains(&k.as_str()));
 
-    let req_kind = map
-        .get("request_kind")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("turn")
-        .to_string();
+    let req_kind = normalize_request_kind(map.get("request_kind"));
     map.insert("request_kind".to_string(), Value::String(req_kind.clone()));
-    let is_memory = req_kind.eq_ignore_ascii_case("memory");
+    let is_memory = req_kind == "memory";
+    let is_prewarm = req_kind == "prewarm";
 
     if !is_memory {
         map.insert(
@@ -753,8 +924,21 @@ fn merge_turn_metadata_map(
                 map.insert(key.to_string(), Value::String(val.clone()));
             }
         }
+        if map.contains_key("window_number") {
+            map.insert(
+                "window_number".to_string(),
+                Value::Number(ids.window_number.into()),
+            );
+        }
     }
-    map.insert("turn_id".to_string(), Value::String(ids.turn_id.clone()));
+    map.insert(
+        "turn_id".to_string(),
+        Value::String(if is_prewarm {
+            String::new()
+        } else {
+            ids.turn_id.clone()
+        }),
+    );
 
     if let Some(pt) = lineage.parent_thread {
         map.insert(
@@ -762,6 +946,7 @@ fn merge_turn_metadata_map(
             Value::String(pt.to_string()),
         );
         map.remove("forked_from_thread_id");
+        map.remove("forked_from_ordinal_exclusive");
     } else if let Some(f) = map
         .get("forked_from_thread_id")
         .and_then(Value::as_str)
@@ -773,19 +958,49 @@ fn merge_turn_metadata_map(
             "forked_from_thread_id".to_string(),
             Value::String(salted_entity_uuid_v7(&ids.salt, &f, 0, ids.now_ms)),
         );
+    } else {
+        map.remove("forked_from_thread_id");
+    }
+    if let Some(ord_val) = map.get("forked_from_ordinal_exclusive") {
+        let valid_ord = ord_val.as_u64().or_else(|| {
+            let f = ord_val.as_f64()?;
+            (f.is_finite() && f >= 0.0 && f.fract() == 0.0 && f <= u64::MAX as f64)
+                .then_some(f as u64)
+        });
+        match valid_ord {
+            Some(ord) => {
+                map.insert(
+                    "forked_from_ordinal_exclusive".to_string(),
+                    Value::Number(ord.into()),
+                );
+            }
+            None => {
+                map.remove("forked_from_ordinal_exclusive");
+            }
+        }
     }
     if let Some(ptu) = lineage.parent_turn {
         map.insert("parent_turn_id".to_string(), Value::String(ptu.to_string()));
+    } else {
+        map.remove("parent_turn_id");
     }
-    if let Some(rtu) = lineage.root_turn {
+    if let Some(rtu) = lineage.root_turn.filter(|_| !is_prewarm) {
         map.insert("root_turn_id".to_string(), Value::String(rtu.to_string()));
+    } else {
+        map.remove("root_turn_id");
     }
 
-    if map
+    if is_prewarm {
+        map.remove("turn_started_at_unix_ms");
+    } else if let Some(ts) = map
         .get("turn_started_at_unix_ms")
-        .and_then(valid_turn_start_ms)
-        .is_none()
+        .and_then(|v| valid_turn_start_ms(v, ids.now_ms))
     {
+        map.insert(
+            "turn_started_at_unix_ms".to_string(),
+            Value::Number(ts.into()),
+        );
+    } else {
         map.remove("turn_started_at_unix_ms");
         if ids.now_ms > 0 {
             map.insert(
@@ -808,81 +1023,206 @@ fn merge_turn_metadata_map(
     let final_sandbox = align_turn_sandbox(&existing_sb, ids, eff_sandbox);
     map.insert("sandbox".to_string(), Value::String(final_sandbox.clone()));
 
-    let is_turn = req_kind.eq_ignore_ascii_case("turn");
-    if is_turn {
-        if non_empty_trimmed(map.get("sandbox_mode")).is_none() {
-            let mode = if final_sandbox == "none" {
-                "danger-full-access"
-            } else {
-                "workspace-write"
-            };
-            map.insert("sandbox_mode".to_string(), Value::String(mode.to_string()));
-        }
-        if non_empty_trimmed(map.get("history_initialization")).is_none() {
+    let is_subagent_turn = subagent.is_some() || lineage.parent_thread.is_some() || is_guardian;
+    if !is_memory && is_subagent_turn {
+        let existing_sk = map
+            .get("subagent_kind")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| is_valid_subagent_kind(s));
+        if let Some(sk) = existing_sk {
+            map.insert("subagent_kind".to_string(), Value::String(sk));
+        } else if let Some(mapped) = subagent.and_then(subagent_kind_for_header) {
             map.insert(
-                "history_initialization".to_string(),
-                Value::String("new".to_string()),
+                "subagent_kind".to_string(),
+                Value::String(mapped.to_string()),
             );
+        } else {
+            map.remove("subagent_kind");
         }
-        if non_empty_trimmed(map.get("thread_source")).is_none() {
-            let src = if ids.subagent.is_some() || lineage.parent_thread.is_some() {
-                "subagent"
-            } else {
-                "user"
-            };
-            map.insert("thread_source".to_string(), Value::String(src.to_string()));
-        }
-        if non_empty_trimmed(map.get("turn_trigger")).is_none() {
-            let trig = if ids
-                .subagent
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("memory_consolidation"))
-            {
-                "memory_consolidation"
-            } else {
-                "user"
-            };
-            map.insert("turn_trigger".to_string(), Value::String(trig.to_string()));
-        }
-        if non_empty_trimmed(map.get("workspace_kind")).is_none()
-            && ids.subagent.is_none()
-            && lineage.parent_thread.is_none()
-            && map.get("thread_source").and_then(Value::as_str) == Some("user")
-            && map.get("turn_trigger").and_then(Value::as_str) == Some("user")
-        {
-            map.insert(
-                "workspace_kind".to_string(),
-                Value::String("projectless".to_string()),
-            );
-        }
-        map.entry("analytics_enabled".to_string())
-            .or_insert(Value::Bool(true));
+    } else {
+        map.remove("subagent_kind");
     }
 
-    if !is_memory {
-        if ids.subagent.is_none() && lineage.parent_thread.is_none() {
-            map.entry("agent_name".to_string())
-                .or_insert_with(|| Value::String("/root".to_string()));
+    let is_turn = req_kind == "turn";
+    let default_sandbox_mode = if final_sandbox == "none" {
+        "danger-full-access"
+    } else {
+        "workspace-write"
+    };
+
+    if is_memory {
+        let mode = normalize_sandbox_mode(map.get("sandbox_mode"))
+            .unwrap_or_else(|| "read-only".to_string());
+        map.insert("sandbox_mode".to_string(), Value::String(mode));
+        if map.contains_key("history_initialization") {
+            let hi = normalize_history_initialization(map.get("history_initialization"))
+                .unwrap_or_else(|| "new".to_string());
+            map.insert("history_initialization".to_string(), Value::String(hi));
         }
-        map.entry("auto_review_enabled".to_string())
-            .or_insert(Value::Bool(false));
-        map.entry("node_repl_auto_review_required".to_string())
-            .or_insert(Value::Bool(model_requires_node_repl_auto_review(model)));
-        map.entry("node_repl_disabled".to_string())
-            .or_insert(Value::Bool(false));
-    }
-    if !model.is_empty() {
-        map.insert("model".to_string(), Value::String(model.to_string()));
-    }
-    if !reasoning_effort.is_empty() {
         map.insert(
-            "reasoning_effort".to_string(),
-            Value::String(reasoning_effort.to_string()),
+            "thread_source".to_string(),
+            Value::String("memory_consolidation".to_string()),
+        );
+        map.insert(
+            "turn_trigger".to_string(),
+            Value::String("memory_consolidation".to_string()),
+        );
+        map.remove("workspace_kind");
+    } else if is_turn || is_prewarm {
+        let mode = match map.get("sandbox_mode") {
+            None => default_sandbox_mode.to_string(),
+            Some(Value::String(s)) if s.trim().is_empty() => default_sandbox_mode.to_string(),
+            other => normalize_sandbox_mode(other).unwrap_or_else(|| "workspace-write".to_string()),
+        };
+        map.insert("sandbox_mode".to_string(), Value::String(mode));
+        let hi = normalize_history_initialization(map.get("history_initialization"))
+            .unwrap_or_else(|| "new".to_string());
+        map.insert("history_initialization".to_string(), Value::String(hi));
+
+        if is_guardian {
+            map.insert(
+                "thread_source".to_string(),
+                Value::String("guardian_review".to_string()),
+            );
+            map.remove("turn_trigger");
+            map.remove("workspace_kind");
+        } else {
+            let existing_ts = non_empty_trimmed(map.get("thread_source")).unwrap_or_default();
+            let ts = if is_subagent_turn
+                && (existing_ts.is_empty() || existing_ts.eq_ignore_ascii_case("user"))
+            {
+                "subagent".to_string()
+            } else if existing_ts.is_empty() {
+                "user".to_string()
+            } else {
+                existing_ts
+            };
+            map.insert("thread_source".to_string(), Value::String(ts.clone()));
+
+            if is_prewarm {
+                map.remove("turn_trigger");
+                map.remove("workspace_kind");
+            } else {
+                if non_empty_trimmed(map.get("turn_trigger")).is_none() {
+                    if subagent == Some("memory_consolidation") {
+                        map.insert(
+                            "turn_trigger".to_string(),
+                            Value::String("memory_consolidation".to_string()),
+                        );
+                    } else if ts == "user" || ts == "subagent" {
+                        map.insert(
+                            "turn_trigger".to_string(),
+                            Value::String("user".to_string()),
+                        );
+                    } else {
+                        map.remove("turn_trigger");
+                    }
+                }
+                if is_subagent_turn || ts != "user" {
+                    map.remove("workspace_kind");
+                } else if map.contains_key("workspace_kind") {
+                    let wk = normalize_workspace_kind(map.get("workspace_kind"))
+                        .unwrap_or_else(|| "projectless".to_string());
+                    map.insert("workspace_kind".to_string(), Value::String(wk));
+                } else if map.get("turn_trigger").and_then(Value::as_str) == Some("user") {
+                    map.insert(
+                        "workspace_kind".to_string(),
+                        Value::String("projectless".to_string()),
+                    );
+                }
+            }
+        }
+    } else {
+        if map.contains_key("sandbox_mode") {
+            let sm = normalize_sandbox_mode(map.get("sandbox_mode"))
+                .unwrap_or_else(|| "workspace-write".to_string());
+            map.insert("sandbox_mode".to_string(), Value::String(sm));
+        }
+        if map.contains_key("history_initialization") {
+            let hi = normalize_history_initialization(map.get("history_initialization"))
+                .unwrap_or_else(|| "new".to_string());
+            map.insert("history_initialization".to_string(), Value::String(hi));
+        }
+        if is_guardian {
+            map.insert(
+                "thread_source".to_string(),
+                Value::String("guardian_review".to_string()),
+            );
+            map.remove("turn_trigger");
+            map.remove("workspace_kind");
+        } else if is_subagent_turn {
+            map.remove("workspace_kind");
+        } else if map.contains_key("workspace_kind") {
+            let wk = normalize_workspace_kind(map.get("workspace_kind"))
+                .unwrap_or_else(|| "projectless".to_string());
+            map.insert("workspace_kind".to_string(), Value::String(wk));
+        }
+    }
+
+    if is_turn || is_prewarm {
+        if !map.get("analytics_enabled").is_some_and(Value::is_boolean) {
+            map.insert("analytics_enabled".to_string(), Value::Bool(true));
+        }
+    } else if map.contains_key("analytics_enabled")
+        && !map.get("analytics_enabled").is_some_and(Value::is_boolean)
+    {
+        map.insert("analytics_enabled".to_string(), Value::Bool(true));
+    }
+
+    if is_memory {
+        map.remove("agent_name");
+    } else {
+        let valid_agent = map
+            .get("agent_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| is_valid_root_agent_path(s))
+            .map(ToString::to_string);
+        map.insert(
+            "agent_name".to_string(),
+            Value::String(valid_agent.unwrap_or_else(|| "/root".to_string())),
         );
     }
-    // `codex_version` is only emitted in local MCP `_meta` (`build_turn_metadata_mcp_meta`),
-    // never in `CodexTurnMetadataPayload` on `/responses`.
-    map.remove("codex_version");
+
+    let repl_req = model_requires_node_repl_auto_review(model);
+    for (key, def_bool, require_non_mem) in [
+        ("auto_review_enabled", false, true),
+        ("node_repl_auto_review_required", repl_req, true),
+        ("node_repl_disabled", false, true),
+        ("guardian_recorded_items", false, false),
+        ("history_ingest_requested", false, false),
+    ] {
+        if map.contains_key(key) {
+            if !map.get(key).is_some_and(Value::is_boolean) {
+                map.insert(key.to_string(), Value::Bool(def_bool));
+            }
+        } else if require_non_mem && !is_memory {
+            map.insert(key.to_string(), Value::Bool(def_bool));
+        }
+    }
+
+    if map
+        .get("tool_namespaces_info")
+        .is_some_and(|v| !v.is_object() || !responses_lite)
+    {
+        map.remove("tool_namespaces_info");
+    }
+    if map.get("compaction").is_some_and(|v| !v.is_object()) {
+        map.remove("compaction");
+    }
+
+    if req_kind != "compaction" {
+        if !model.is_empty() {
+            map.insert("model".to_string(), Value::String(model.to_string()));
+        }
+        if !reasoning_effort.is_empty() {
+            map.insert(
+                "reasoning_effort".to_string(),
+                Value::String(reasoning_effort.to_string()),
+            );
+        }
+    }
 
     let body_tm = fit_turn_metadata_ascii(&map, true, eff_sandbox);
     let header_tm = fit_turn_metadata_ascii(&map, false, eff_sandbox);
@@ -899,6 +1239,7 @@ fn non_empty_trimmed(val: Option<&Value>) -> Option<String> {
 pub fn merge_client_metadata(
     existing: Option<Value>,
     ids: &TurnIdentity,
+    originator: &str,
     model: &str,
     reasoning_effort: &str,
     inferred_lite: bool,
@@ -967,7 +1308,45 @@ pub fn merge_client_metadata(
     );
     let salted_parent_turn =
         resolve_salted_id(&ids.salted_parent_turn, raw_parent_turn, "parent_turn_id");
-    let salted_root_turn = resolve_salted_id(&ids.salted_root_turn, raw_root_turn, "root_turn_id");
+    let mut salted_root_turn =
+        resolve_salted_id(&ids.salted_root_turn, raw_root_turn, "root_turn_id");
+
+    let subagent = ids.subagent.clone().or_else(|| {
+        cm.get("x-openai-subagent")
+            .and_then(Value::as_str)
+            .and_then(normalize_subagent_header)
+    });
+    cm.remove("x-openai-subagent");
+
+    let is_memory_kind = tm_map
+        .get("request_kind")
+        .and_then(Value::as_str)
+        .is_some_and(|rk| rk.trim().eq_ignore_ascii_case("memory"));
+    let is_guardian = subagent.as_deref() == Some("guardian")
+        || tm_map
+            .get("thread_source")
+            .and_then(Value::as_str)
+            .is_some_and(|ts| ts.trim().eq_ignore_ascii_case("guardian_review"));
+    if is_memory_kind && salted_parent_turn.is_none() {
+        salted_root_turn = None;
+    }
+
+    let turn_state = non_empty_trimmed(cm.get("x-codex-turn-state"));
+    let is_truthy = |key: &str| {
+        cm.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
+    };
+    let is_falsy = |key: &str| {
+        cm.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("false"))
+    };
+    let responses_lite = !is_falsy("x-openai-internal-codex-responses-lite")
+        && (inferred_lite || is_truthy("x-openai-internal-codex-responses-lite"));
+    let memgen_request = ids.session_prefix == "memory_consolidation"
+        || subagent.as_deref() == Some("memory_consolidation")
+        || is_truthy("x-openai-memgen-request");
 
     let (header_turn_meta, body_turn_meta) = merge_turn_metadata_map(
         tm_map,
@@ -977,96 +1356,77 @@ pub fn merge_client_metadata(
             parent_turn: salted_parent_turn.as_deref(),
             root_turn: salted_root_turn.as_deref(),
         },
+        subagent.as_deref(),
+        is_guardian,
         model,
         reasoning_effort,
+        responses_lite,
     );
 
-    let subagent = ids
-        .subagent
-        .clone()
-        .or_else(|| non_empty_trimmed(cm.get("x-openai-subagent")));
-    let turn_state = non_empty_trimmed(cm.get("x-codex-turn-state"));
-    let is_truthy = |key: &str| {
-        cm.get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.trim().eq_ignore_ascii_case("true"))
-    };
-    let responses_lite = inferred_lite || is_truthy("x-openai-internal-codex-responses-lite");
-    let memgen_request = ids.session_prefix == "memory_consolidation"
-        || subagent
-            .as_deref()
-            .is_some_and(|s| s.eq_ignore_ascii_case("memory_consolidation"))
-        || is_truthy("x-openai-memgen-request");
-
-    cm.insert(
+    let mut clean_cm = Map::new();
+    clean_cm.insert(
         "x-codex-installation-id".to_string(),
         Value::String(ids.installation_id.clone()),
     );
-    cm.insert(
+    let eff_orig = non_empty_trimmed(cm.get("originator"))
+        .or_else(|| {
+            let trimmed = originator.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+        .unwrap_or_else(|| "codex_cli_rs".to_string());
+    clean_cm.insert("originator".to_string(), Value::String(eff_orig));
+    clean_cm.insert(
         "session_id".to_string(),
         Value::String(ids.session_id.clone()),
     );
-    cm.insert(
+    clean_cm.insert(
         "thread_id".to_string(),
         Value::String(ids.thread_id.clone()),
     );
-    cm.insert("turn_id".to_string(), Value::String(ids.turn_id.clone()));
-    cm.insert(
+    clean_cm.insert("turn_id".to_string(), Value::String(ids.turn_id.clone()));
+    clean_cm.insert(
         "x-codex-window-id".to_string(),
         Value::String(ids.window_id.clone()),
     );
-    cm.insert(
-        "x-codex-turn-metadata".to_string(),
-        Value::String(body_turn_meta),
-    );
     if let Some(ref sa) = subagent {
-        cm.insert("x-openai-subagent".to_string(), Value::String(sa.clone()));
-    }
-    if !subagent
-        .as_deref()
-        .is_some_and(|s| s.eq_ignore_ascii_case("guardian"))
-        && non_empty_trimmed(cm.get("guardian_credits_requested")).is_none()
-    {
-        cm.insert(
-            "guardian_credits_requested".to_string(),
-            Value::String("true".to_string()),
-        );
+        clean_cm.insert("x-openai-subagent".to_string(), Value::String(sa.clone()));
     }
     if let Some(ref pt) = salted_parent_thread {
-        cm.insert(
+        clean_cm.insert(
             "x-codex-parent-thread-id".to_string(),
             Value::String(pt.clone()),
         );
     }
     if let Some(ref ptu) = salted_parent_turn {
-        cm.insert("parent_turn_id".to_string(), Value::String(ptu.clone()));
+        clean_cm.insert("parent_turn_id".to_string(), Value::String(ptu.clone()));
     }
     if let Some(ref rtu) = salted_root_turn {
-        cm.insert("root_turn_id".to_string(), Value::String(rtu.clone()));
+        clean_cm.insert("root_turn_id".to_string(), Value::String(rtu.clone()));
     }
-
-    cm.retain(|k, _| !k.starts_with("ws_request_header_"));
-    for stripped_key in [
-        "x-codex-ws-stream-request-start-ms",
-        "x-codex-turn-state",
-        "x-openai-internal-codex-responses-lite",
-        "x-openai-memgen-request",
-        "mcp_attribution",
-        "workspaces",
-        "traceparent",
-        "tracestate",
-    ] {
-        cm.remove(stripped_key);
+    clean_cm.insert(
+        "x-codex-turn-metadata".to_string(),
+        Value::String(body_turn_meta),
+    );
+    if !is_guardian {
+        let gcr = match non_empty_trimmed(cm.get("guardian_credits_requested")).as_deref() {
+            Some(s) if s.eq_ignore_ascii_case("false") => "false",
+            _ => "true",
+        };
+        clean_cm.insert(
+            "guardian_credits_requested".to_string(),
+            Value::String(gcr.to_string()),
+        );
     }
 
     MergedMetadata {
         header_turn_meta,
-        client_metadata: cm,
+        client_metadata: clean_cm,
         subagent,
         parent_thread_id: salted_parent_thread,
         turn_state,
         responses_lite,
         memgen_request,
+        is_guardian,
     }
 }
 
@@ -1285,8 +1645,232 @@ fn normalize_service_tier(raw: Option<Value>) -> Option<&'static str> {
     }
 }
 
+fn default_reasoning_effort_for_model(model: &str) -> &'static str {
+    let m = model.trim().to_ascii_lowercase();
+    let slug = m.rsplit('/').next().unwrap_or(&m).trim();
+    match slug {
+        "gpt-6.3-astra"
+        | "gpt-6.2-sol"
+        | "gpt-6.2-astra"
+        | "gpt-6.1-sol"
+        | "gpt-6.1-terra"
+        | "gpt-6-astra"
+        | "gpt-5.6-sol"
+        | "gpt-daybreak-blue-latest" => "low",
+        "gpt-6"
+        | "gpt-6-sol"
+        | "gpt-6-luna"
+        | "gpt-5.6"
+        | "gpt-5.6-terra"
+        | "gpt-5.6-luna"
+        | "codex-auto-review"
+        | "gpt-daybreak-red-latest"
+        | "gpt-5.5" => "medium",
+        _ if slug.starts_with("gpt-6") => "low",
+        _ => "medium",
+    }
+}
+
+fn model_uses_responses_lite(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    let slug = m.rsplit('/').next().unwrap_or(&m).trim();
+    slug.starts_with("gpt-6")
+        || slug.starts_with("gpt-5.6")
+        || slug.starts_with("gpt-daybreak")
+        || slug == "codex-auto-review"
+}
+
+fn model_supports_verbosity(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    let slug = m.rsplit('/').next().unwrap_or(&m).trim();
+    slug.starts_with("gpt-6")
+        || slug.starts_with("gpt-5")
+        || slug.starts_with("gpt-daybreak")
+        || slug.contains("codex")
+        || slug.starts_with("o1")
+        || slug.starts_with("o3")
+        || slug.starts_with("o4")
+}
+
+fn normalize_reasoning_effort_str(raw: &str, model: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "minimal" && model_uses_responses_lite(model) {
+        return "low".to_string();
+    }
+    match lower.as_str() {
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => lower,
+        _ => default_reasoning_effort_for_model(model).to_string(),
+    }
+}
+
+fn sanitize_reasoning_value(
+    raw: Option<Value>,
+    model: &str,
+    allow_all_turns: bool,
+) -> (Option<Value>, String) {
+    let Some(val) = raw else {
+        return (None, String::new());
+    };
+    if val.is_null() {
+        return (Some(Value::Null), String::new());
+    }
+    let Some(in_map) = val.as_object() else {
+        let fb = match val.as_str() {
+            Some(s) if !s.trim().is_empty() => normalize_reasoning_effort_str(s, model),
+            _ => default_reasoning_effort_for_model(model).to_string(),
+        };
+        let mut rebuilt = Map::new();
+        rebuilt.insert("effort".to_string(), Value::String(fb.clone()));
+        if fb != "none" {
+            rebuilt.insert("summary".to_string(), Value::String("auto".to_string()));
+        }
+        return (Some(Value::Object(rebuilt)), fb);
+    };
+
+    let mut out = Map::new();
+    let mut eff_str = String::new();
+    if let Some(ef) = in_map.get("effort") {
+        match ef {
+            Value::String(s) if !s.trim().is_empty() => {
+                let norm = normalize_reasoning_effort_str(s, model);
+                eff_str = norm.clone();
+                out.insert("effort".to_string(), Value::String(norm));
+            }
+            Value::Number(n) if n.as_u64().is_some_and(|u| u > 0) => {
+                let u = n.as_u64().unwrap();
+                eff_str = u.to_string();
+                out.insert("effort".to_string(), Value::Number(u.into()));
+            }
+            Value::Null => {}
+            _ => {
+                let fb = default_reasoning_effort_for_model(model).to_string();
+                eff_str = fb.clone();
+                out.insert("effort".to_string(), Value::String(fb));
+            }
+        }
+    }
+
+    if eff_str != "none" {
+        if let Some(sm) = in_map.get("summary") {
+            match sm
+                .as_str()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("none") => {}
+                Some(s @ ("auto" | "concise" | "detailed")) => {
+                    out.insert("summary".to_string(), Value::String(s.to_string()));
+                }
+                _ if !sm.is_null() => {
+                    out.insert("summary".to_string(), Value::String("auto".to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if let Some(cx) = in_map.get("context").and_then(Value::as_str) {
+        match cx.trim().to_ascii_lowercase().as_str() {
+            c @ ("auto" | "current_turn") => {
+                out.insert("context".to_string(), Value::String(c.to_string()));
+            }
+            "all_turns" if allow_all_turns => {
+                out.insert(
+                    "context".to_string(),
+                    Value::String("all_turns".to_string()),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    if out.is_empty() {
+        (Some(Value::Null), String::new())
+    } else {
+        (Some(Value::Object(out)), eff_str)
+    }
+}
+
+fn sanitize_text_controls_value(raw: Option<Value>, model: &str) -> Option<Value> {
+    let Value::Object(in_map) = raw? else {
+        return None;
+    };
+    let mut out = Map::new();
+    if model_supports_verbosity(model) {
+        if let Some(v) = in_map
+            .get("verbosity")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| matches!(s.as_str(), "low" | "medium" | "high"))
+        {
+            out.insert("verbosity".to_string(), Value::String(v));
+        }
+    }
+    if let Some(Value::Object(fmt)) = in_map.get("format") {
+        match fmt.get("type").and_then(Value::as_str).map(str::trim) {
+            Some("text") => {
+                out.insert("format".to_string(), json!({ "type": "text" }));
+            }
+            Some("json_object") => {
+                out.insert("format".to_string(), json!({ "type": "json_object" }));
+            }
+            Some("json_schema") => {
+                let valid_fmt = fmt.get("schema").is_some_and(Value::is_object)
+                    && fmt
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| !n.trim().is_empty());
+                if valid_fmt {
+                    let mut clean_fmt = Map::new();
+                    clean_fmt.insert("type".to_string(), Value::String("json_schema".to_string()));
+                    clean_fmt.insert(
+                        "strict".to_string(),
+                        Value::Bool(fmt.get("strict").and_then(Value::as_bool).unwrap_or(false)),
+                    );
+                    clean_fmt.insert("schema".to_string(), fmt.get("schema").unwrap().clone());
+                    clean_fmt.insert(
+                        "name".to_string(),
+                        Value::String(
+                            fmt.get("name")
+                                .and_then(Value::as_str)
+                                .unwrap()
+                                .trim()
+                                .to_string(),
+                        ),
+                    );
+                    if let Some(desc) = fmt
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|d| !d.is_empty())
+                    {
+                        clean_fmt
+                            .insert("description".to_string(), Value::String(desc.to_string()));
+                    }
+                    out.insert("format".to_string(), Value::Object(clean_fmt));
+                }
+            }
+            _ => {}
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
+fn is_valid_encrypted_content_include_item(s: &str) -> bool {
+    let Some(prefix) = s.strip_suffix(".encrypted_content") else {
+        return false;
+    };
+    !prefix.is_empty()
+        && !prefix.starts_with('.')
+        && !prefix.ends_with('.')
+        && !prefix.contains("..")
+        && prefix
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'.')
+}
+
 /// Rewrites an incoming Responses JSON payload into the exact official `codex-rs`
-/// `0.177.3` HTTP `ResponsesApiRequest` shape and builds matching headers.
+/// `0.179.0` HTTP `ResponsesApiRequest` shape and builds matching headers.
 pub fn build_codex_responses_request(
     acc: &StoredAccount,
     cli_originator: Option<&str>,
@@ -1318,7 +1902,63 @@ pub fn build_codex_responses_request(
         .to_string();
     obj.insert("model".to_string(), Value::String(model.clone()));
 
-    let service_tier = normalize_service_tier(obj.remove("service_tier")).unwrap_or_default();
+    let mut service_tier = normalize_service_tier(obj.remove("service_tier")).unwrap_or_default();
+    if obj.get("tools").is_some_and(|v| !v.is_array()) {
+        obj.remove("tools");
+    }
+    if obj
+        .get("prompt_cache_options")
+        .is_some_and(|v| !v.is_object())
+    {
+        obj.remove("prompt_cache_options");
+    }
+    if obj
+        .get("access_programs")
+        .is_some_and(|v| !v.is_null() && !v.is_object())
+    {
+        obj.remove("access_programs");
+    }
+    if let Some(rc) = obj.get("request_country") {
+        let valid_rc = rc.is_null()
+            || rc
+                .as_str()
+                .is_some_and(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()));
+        if !valid_rc {
+            obj.remove("request_country");
+        }
+    }
+
+    let inferred_lite = obj
+        .get("reasoning")
+        .and_then(Value::as_object)
+        .and_then(|r| r.get("context"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("all_turns"));
+    let (sanitized_reasoning, reasoning_effort) =
+        sanitize_reasoning_value(obj.remove("reasoning"), &model, inferred_lite);
+    if let Some(r_val) = sanitized_reasoning {
+        obj.insert("reasoning".to_string(), r_val);
+    }
+    match sanitize_text_controls_value(obj.remove("text"), &model) {
+        Some(t_val) => {
+            obj.insert("text".to_string(), t_val);
+        }
+        None => {
+            obj.remove("text");
+        }
+    }
+
+    let merged = merge_client_metadata(
+        obj.remove("client_metadata"),
+        &ids,
+        &eff_orig,
+        &model,
+        &reasoning_effort,
+        inferred_lite,
+    );
+    if merged.is_guardian {
+        service_tier = "";
+    }
     if !service_tier.is_empty() {
         obj.insert(
             "service_tier".to_string(),
@@ -1326,42 +1966,25 @@ pub fn build_codex_responses_request(
         );
     }
 
-    let reasoning_effort = obj
-        .get("reasoning")
-        .and_then(|r| r.get("effort"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or_default()
-        .to_string();
-    let inferred_lite = obj
-        .get("reasoning")
-        .and_then(|r| r.get("context"))
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("all_turns"));
-
-    let merged = merge_client_metadata(
-        obj.remove("client_metadata"),
-        &ids,
-        &model,
-        &reasoning_effort,
-        inferred_lite,
-    );
-
     for &field in UNSUPPORTED_FIELDS {
         obj.remove(field);
     }
 
-    if let Some(rsd) = obj.remove("stream_options").and_then(|so| {
-        so.as_object()
-            .and_then(|m| m.get("reasoning_summary_delivery"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-    }) {
+    if obj
+        .remove("stream_options")
+        .and_then(|so| {
+            so.as_object()
+                .and_then(|m| m.get("reasoning_summary_delivery"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| s.eq_ignore_ascii_case("sequential_cutoff"))
+                .map(ToString::to_string)
+        })
+        .is_some()
+    {
         obj.insert(
             "stream_options".to_string(),
-            json!({ "reasoning_summary_delivery": rsd }),
+            json!({ "reasoning_summary_delivery": "sequential_cutoff" }),
         );
     }
 
@@ -1409,17 +2032,40 @@ pub fn build_codex_responses_request(
     obj.insert("store".to_string(), Value::Bool(false));
     obj.insert("stream".to_string(), Value::Bool(true));
 
-    if matches!(obj.get("tool_choice"), None | Some(Value::Null)) {
-        obj.insert("tool_choice".to_string(), Value::String("auto".to_string()));
-    }
-    if matches!(obj.get("parallel_tool_calls"), None | Some(Value::Null)) {
+    let normalized_tc = match obj.remove("tool_choice") {
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            tc @ ("auto" | "none" | "required") => Value::String(tc.to_string()),
+            _ => Value::String("auto".to_string()),
+        },
+        Some(Value::Object(m))
+            if m.get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty()) =>
+        {
+            Value::Object(m)
+        }
+        _ => Value::String("auto".to_string()),
+    };
+    obj.insert("tool_choice".to_string(), normalized_tc);
+    if !obj
+        .get("parallel_tool_calls")
+        .is_some_and(Value::is_boolean)
+    {
         obj.insert("parallel_tool_calls".to_string(), Value::Bool(false));
     }
 
-    let mut include_vec: Vec<Value> = match obj.remove("include") {
-        Some(Value::Array(arr)) => arr.into_iter().filter(Value::is_string).collect(),
-        _ => Vec::new(),
-    };
+    let mut include_vec: Vec<Value> = Vec::new();
+    if let Some(Value::Array(arr)) = obj.remove("include") {
+        for v in arr {
+            if let Some(s) = v.as_str().map(str::trim) {
+                if is_valid_encrypted_content_include_item(s)
+                    && !include_vec.iter().any(|x| x.as_str() == Some(s))
+                {
+                    include_vec.push(Value::String(s.to_string()));
+                }
+            }
+        }
+    }
     if !include_vec
         .iter()
         .any(|v| v.as_str() == Some("reasoning.encrypted_content"))
@@ -1436,6 +2082,7 @@ pub fn build_codex_responses_request(
         "client_metadata".to_string(),
         Value::Object(merged.client_metadata),
     );
+    obj.retain(|k, _| ALLOWED_HTTP_RESPONSES_FIELDS.contains(&k.as_str()));
 
     let body =
         serde_json::to_vec(&Value::Object(obj)).map_err(|e| format!("encode request JSON: {e}"))?;
@@ -1448,6 +2095,9 @@ pub fn build_codex_responses_request(
         &model,
         service_tier,
     );
+    if merged.is_guardian {
+        headers.retain(|(k, _)| k != "x-codex-routing-hint");
+    }
     if let Some(ref sa) = merged.subagent {
         push_valid_header(&mut headers, "x-openai-subagent", sa);
     }
@@ -1539,7 +2189,7 @@ mod tests {
         };
         acc.normalize(None).unwrap();
 
-        let raw = r#"{"model":"gpt-6-sol","instructions":"用中文回答 🚀","input":"hello","temperature":0.5,"service_tier":"fast","stream_options":{"include_usage":true,"reasoning_summary_delivery":"auto"},"previous_response_id":"resp_1","generate":false,"prompt_cache_key":"conv-42"}"#.as_bytes();
+        let raw = r#"{"model":"gpt-6-sol","instructions":"用中文回答 🚀","input":"hello","temperature":0.5,"service_tier":"fast","stream_options":{"include_usage":true,"reasoning_summary_delivery":"sequential_cutoff"},"previous_response_id":"resp_1","generate":false,"prompt_cache_key":"conv-42"}"#.as_bytes();
         let http_built = build_codex_responses_request(&acc, None, None, None, raw).unwrap();
         assert_eq!(
             http_built.url,
@@ -1556,7 +2206,7 @@ mod tests {
         assert!(doc.get("generate").is_none());
         assert_eq!(
             doc["stream_options"],
-            json!({ "reasoning_summary_delivery": "auto" })
+            json!({ "reasoning_summary_delivery": "sequential_cutoff" })
         );
         assert!(doc.get("previous_response_id").is_none());
         assert_eq!(doc["input"][0]["role"], "developer");
@@ -1766,7 +2416,7 @@ mod tests {
         assert_eq!(body_tm["turn_started_at_unix_ms"], 1_777_777_777_123i64);
         assert_eq!(body_tm["window_number"], 3);
         assert_eq!(body_tm["request_kind"], "compaction");
-        assert_eq!(body_tm["agent_name"], "planner");
+        assert_eq!(body_tm["agent_name"], "/root");
         assert_eq!(body_tm["sandbox_mode"], "workspace-write");
         assert!(body_tm.get("codex_version").is_none());
         assert!(body_tm.get("workspaces").is_none());
@@ -1832,8 +2482,10 @@ mod tests {
             .headers
             .iter()
             .any(|(k, v)| k == "x-openai-memgen-request" && v == "true"));
-        assert!(built_child.headers.iter().any(|(k, v)| k == "session-id"
-            && v == &format!("memory_consolidation:{salted_root_thread}")));
+        assert!(built_child
+            .headers
+            .iter()
+            .any(|(k, v)| k == "session-id" && v == &salted_root_thread));
         assert_eq!(
             doc_child["client_metadata"]["x-codex-parent-thread-id"],
             salted_root_thread
@@ -1931,22 +2583,67 @@ mod tests {
     fn user_agent_os_aligns_turn_metadata_sandbox() {
         for (ua, client_sb, want_sb) in [
             (
-                "codex_cli_rs/0.172.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+                "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
                 None,
                 "seatbelt",
             ),
             (
-                "codex_cli_rs/0.172.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+                "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+                None,
+                "windows_sandbox",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+                None,
+                "seccomp",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
                 Some("landlock"),
-                "windows",
+                "windows_sandbox",
             ),
             (
-                "codex_cli_rs/0.172.0 (Ubuntu 24.04; x86_64) xterm-256color",
+                "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+                Some("windows_restricted_token"),
+                "windows_sandbox",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+                Some("windows_elevated"),
+                "windows_elevated",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+                Some("windows_mxc"),
+                "windows_mxc",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
                 Some("seatbelt"),
-                "landlock",
+                "seccomp",
             ),
             (
-                "codex_cli_rs/0.172.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+                "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+                Some("bwrap"),
+                "seccomp",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+                Some("docker"),
+                "seccomp",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+                Some("bad"),
+                "seatbelt",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+                Some("external"),
+                "external",
+            ),
+            (
+                "codex_cli_rs/0.179.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
                 Some("none"),
                 "none",
             ),
@@ -1977,8 +2674,197 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-            assert_eq!(body_tm["sandbox"], want_sb, "ua={ua}");
+            assert_eq!(
+                body_tm["sandbox"], want_sb,
+                "ua={ua} client_sb={client_sb:?}"
+            );
         }
+    }
+
+    #[test]
+    fn enforces_0179_field_whitelist_subagent_metadata_and_future_timestamp_guard() {
+        let mut acc = StoredAccount {
+            access_token: "at-local".to_string(),
+            chatgpt_account_id: "acct-local".to_string(),
+            installation_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+            ..Default::default()
+        };
+        acc.normalize(None).unwrap();
+        let now_ms = unix_now_ms();
+        let far_future_ms = now_ms + 30 * 60_000;
+        let mut fb = [0x22u8; 16];
+        put_uuidv7_ts_ms(&mut fb, far_future_ms);
+        fb[6] = (fb[6] & 0x0f) | 0x70;
+        fb[8] = (fb[8] & 0x3f) | 0x80;
+        let far_future_uuid = format_uuid_bytes(&fb);
+
+        // 1. Unknown top-level keys, invalid reasoning/text/include/stream_options/parallel_tool_calls/tools,
+        //    future UUIDv7 / future turn_started_at_unix_ms, and collab_spawn subagent enrichment.
+        let raw = serde_json::to_vec(&json!({
+            "model": "gpt-6-sol",
+            "input": "subagent work",
+            "custom_sdk_private_key": { "leak": true },
+            "metadata": { "tag": "bad" },
+            "tools": "not-an-array",
+            "parallel_tool_calls": "yes",
+            "reasoning": {
+                "effort": "super_ultra",
+                "summary": "verbose_invalid",
+                "unknown_subkey": 123
+            },
+            "text": {
+                "verbosity": "extreme",
+                "unknown_text_key": "drop"
+            },
+            "include": ["bad.field", 42, "reasoning.encrypted_content", "message.encrypted_content"],
+            "stream_options": { "reasoning_summary_delivery": "auto", "include_usage": true },
+            "client_metadata": {
+                "thread_id": far_future_uuid,
+                "x-openai-subagent": "collab_spawn",
+                "x-codex-turn-metadata": json!({
+                    "request_kind": "invalid_kind",
+                    "sandbox_mode": "invalid_mode",
+                    "history_initialization": "bogus_init",
+                    "workspace_kind": "bogus_ws",
+                    "analytics_enabled": "not-a-bool",
+                    "agent_name": "/root/worker",
+                    "subagent_kind": "bogus_subagent_kind",
+                    "turn_started_at_unix_ms": far_future_ms,
+                    "forked_from_ordinal_exclusive": 7,
+                    "guardian_recorded_items": true,
+                    "history_ingest_requested": true,
+                    "subagent_source": "must_strip_0180_field"
+                }).to_string()
+            }
+        }))
+        .unwrap();
+
+        let built = build_codex_responses_request(&acc, None, None, None, &raw).unwrap();
+        let doc: Value = serde_json::from_slice(&built.body).unwrap();
+        assert!(doc.get("custom_sdk_private_key").is_none());
+        assert!(doc.get("metadata").is_none());
+        assert!(doc.get("tools").is_none());
+        assert_eq!(doc["parallel_tool_calls"], Value::Bool(false));
+        assert_eq!(
+            doc["reasoning"],
+            json!({ "effort": "medium", "summary": "auto" })
+        );
+        assert!(doc.get("text").is_none());
+        assert!(doc.get("stream_options").is_none());
+        assert_eq!(
+            doc["include"],
+            json!(["reasoning.encrypted_content", "message.encrypted_content"])
+        );
+
+        let out_thread = doc["client_metadata"]["thread_id"].as_str().unwrap();
+        let (tb, _) = parse_uuid_bytes(out_thread).unwrap();
+        assert!(extract_uuidv7_ts_ms(&tb) <= now_ms + MAX_FUTURE_UUIDV7_SKEW_MS);
+
+        let tm: Value = serde_json::from_str(
+            doc["client_metadata"]["x-codex-turn-metadata"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tm["request_kind"], "turn");
+        assert_eq!(tm["sandbox_mode"], "workspace-write");
+        assert_eq!(tm["history_initialization"], "new");
+        assert!(tm.get("workspace_kind").is_none());
+        assert_eq!(tm["analytics_enabled"], Value::Bool(true));
+        assert_eq!(tm["agent_name"], "/root/worker");
+        assert_eq!(tm["subagent_kind"], "thread_spawn");
+        assert_eq!(tm["forked_from_ordinal_exclusive"], 7);
+        assert_eq!(tm["guardian_recorded_items"], Value::Bool(true));
+        assert_eq!(tm["history_ingest_requested"], Value::Bool(true));
+        assert!(tm.get("subagent_source").is_none());
+        assert!(
+            tm["turn_started_at_unix_ms"].as_i64().unwrap() <= now_ms + MAX_FUTURE_UUIDV7_SKEW_MS
+        );
+
+        // Root user turn rewrites invalid workspace_kind -> "projectless" and strips stray subagent_kind.
+        let root_bad_raw = serde_json::to_vec(&json!({
+            "model": "gpt-6-sol",
+            "input": "root turn",
+            "client_metadata": {
+                "x-codex-turn-metadata": json!({
+                    "workspace_kind": "bogus_ws",
+                    "subagent_kind": "thread_spawn"
+                }).to_string()
+            }
+        }))
+        .unwrap();
+        let built_rb =
+            build_codex_responses_request(&acc, None, None, None, &root_bad_raw).unwrap();
+        let doc_rb: Value = serde_json::from_slice(&built_rb.body).unwrap();
+        let tm_rb: Value = serde_json::from_str(
+            doc_rb["client_metadata"]["x-codex-turn-metadata"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tm_rb["workspace_kind"], "projectless");
+        assert!(tm_rb.get("subagent_kind").is_none());
+
+        // 2. Guardian turn strips service_tier, x-codex-routing-hint, turn_trigger, sets thread_source=guardian_review & subagent_kind=guardian.
+        let guardian_raw = serde_json::to_vec(&json!({
+            "model": "gpt-6-sol",
+            "service_tier": "fast",
+            "input": "check command",
+            "client_metadata": {
+                "x-openai-subagent": "guardian",
+                "x-codex-turn-metadata": json!({
+                    "turn_trigger": "user",
+                    "turn_started_at_unix_ms": (now_ms - 1000) as f64 + 0.75
+                }).to_string()
+            }
+        }))
+        .unwrap();
+        let built_g = build_codex_responses_request(&acc, None, None, None, &guardian_raw).unwrap();
+        let doc_g: Value = serde_json::from_slice(&built_g.body).unwrap();
+        assert!(doc_g.get("service_tier").is_none());
+        assert!(!built_g
+            .headers
+            .iter()
+            .any(|(k, _)| k == "x-codex-routing-hint"));
+        let tm_g: Value = serde_json::from_str(
+            doc_g["client_metadata"]["x-codex-turn-metadata"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tm_g["thread_source"], "guardian_review");
+        assert_eq!(tm_g["subagent_kind"], "guardian");
+        assert_eq!(tm_g["agent_name"], "/root");
+        assert!(tm_g.get("turn_trigger").is_none());
+        assert_eq!(tm_g["turn_started_at_unix_ms"], now_ms - 1000);
+
+        // 3. Memory request sets read-only + memory_consolidation thread_source/turn_trigger and omits agent_name & subagent_kind.
+        let mem_raw = serde_json::to_vec(&json!({
+            "model": "gpt-6-sol",
+            "input": "consolidate",
+            "client_metadata": {
+                "x-openai-subagent": "memory_consolidation",
+                "x-codex-turn-metadata": json!({
+                    "request_kind": "memory",
+                    "agent_name": "/root",
+                    "subagent_kind": "memory_consolidation"
+                }).to_string()
+            }
+        }))
+        .unwrap();
+        let built_m = build_codex_responses_request(&acc, None, None, None, &mem_raw).unwrap();
+        let doc_m: Value = serde_json::from_slice(&built_m.body).unwrap();
+        let tm_m: Value = serde_json::from_str(
+            doc_m["client_metadata"]["x-codex-turn-metadata"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tm_m["sandbox_mode"], "read-only");
+        assert_eq!(tm_m["thread_source"], "memory_consolidation");
+        assert_eq!(tm_m["turn_trigger"], "memory_consolidation");
+        assert!(tm_m.get("agent_name").is_none());
+        assert!(tm_m.get("subagent_kind").is_none());
     }
 
     #[test]

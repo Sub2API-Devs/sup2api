@@ -58,12 +58,11 @@ pub fn build_wham_headers(
     let originator = acc.effective_originator(cli_originator);
     let user_agent = acc.effective_user_agent(cli_user_agent, &originator);
     let mut headers = vec![
+        ("user-agent".to_string(), user_agent),
         (
             "authorization".to_string(),
             format!("Bearer {}", acc.access_token),
         ),
-        ("originator".to_string(), originator),
-        ("user-agent".to_string(), user_agent),
         ("accept".to_string(), "application/json".to_string()),
     ];
     if !acc.chatgpt_account_id.is_empty() {

@@ -31,11 +31,12 @@ const (
 
 // sentRequest is one SendAccountRequest the plugin made.
 type sentRequest struct {
-	accountID int64
-	method    string
-	path      string
-	headers   map[string]string
-	body      string
+	accountID  int64
+	method     string
+	path       string
+	headers    map[string]string
+	body       string
+	background bool
 }
 
 // resetClient is the HostService client the reset routes see: it sends
@@ -84,7 +85,7 @@ func (c *resetClient) SendAccountRequest(ctx context.Context, in *pluginv1.SendA
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 	c.mu.Lock()
-	c.sent = append(c.sent, sentRequest{accountID: in.GetAccountId(), method: in.GetMethod(), path: req.URL.Path, headers: in.GetHeaders(), body: string(in.GetBody())})
+	c.sent = append(c.sent, sentRequest{accountID: in.GetAccountId(), method: in.GetMethod(), path: req.URL.Path, headers: in.GetHeaders(), body: string(in.GetBody()), background: in.GetBackground()})
 	fail := len(c.sent) <= c.transportFailures
 	c.mu.Unlock()
 	if fail {

@@ -1,11 +1,12 @@
 //! Relay between the core's loopback WebSocket and the upstream Responses
 //! WebSocket.
 //!
-//! Core → upstream: `response.create` is rewritten per frame (session pool,
-//! per-connection turn state, `previous_response_id` ownership check,
-//! `x-codex-ws-stream-request-start-ms` restamp, `client_metadata` as a Rust
-//! `HashMap`, outbound size limit), every other message passes through. Text
-//! goes out in 1 MiB fragments like `request_frames`.
+//! Core → upstream: `response.create` is rewritten per frame (`__sub2api_obs_ctx`
+//! extraction and stripping, single-connection `TurnTracker` fallback,
+//! `previous_response_id` ownership check, `x-codex-ws-stream-request-start-ms`
+//! restamp, `client_metadata` as a Rust `HashMap`, outbound size limit), every
+//! other message passes through. Text goes out in 1 MiB fragments like
+//! `request_frames`.
 //!
 //! Upstream → core: messages pass through unchanged; response ids and the
 //! `response.metadata` turn state are recorded. The upstream never receives a
@@ -14,13 +15,11 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::poll_fn;
-use std::sync::Arc;
 use std::task::{ready, Context, Poll};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use http::HeaderMap;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::{CloseCode, Data};
@@ -29,9 +28,8 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message, Utf8Bytes};
 use tokio_util::sync::PollSender;
 
-use crate::cookies::ChatGptCookieStore;
-use crate::session_pool::{SessionPool, SessionPoolConfig};
 use crate::turn_state::scan_responses_turn;
+use crate::wire_tap::{ObsCtx, WireTap, WsTurnTap, OBS_CTX_METADATA_KEY};
 
 /// `responses_websocket.rs` `FRAGMENT_SIZE`.
 pub(crate) const FRAGMENT_SIZE: usize = 1024 * 1024;
@@ -126,7 +124,7 @@ impl TurnTracker {
             }
         }
         if prewarm {
-            return self.state.clone();
+            return None;
         }
         let first = self.requests == 0;
         self.requests += 1;
@@ -169,64 +167,51 @@ pub(crate) enum Outbound {
     Reply(String),
 }
 
-#[derive(Clone, Debug)]
-struct ActiveTurnIds {
-    turn_id: String,
-    root_turn_id: Option<String>,
-    parent_turn_id: Option<String>,
-}
-
 /// Per upstream connection state.
 pub(crate) struct ConnState {
-    pub scope: String,
-    pub pool_cfg: SessionPoolConfig,
-    /// Plugin handshake headers before pooling (with per-turn
-    /// `x-codex-turn-metadata` stripped), the connection-level input of the
-    /// session pool mapping.
-    pub logical_headers: HeaderMap,
-    pub session_pool: Arc<SessionPool>,
-    pub cookies: Option<Arc<ChatGptCookieStore>>,
     pub max_message_bytes: Option<usize>,
     response_ids: HashSet<String>,
     prewarm_response_ids: HashSet<String>,
     response_order: VecDeque<String>,
     awaiting_prewarm_response: bool,
-    active_turn: Option<ActiveTurnIds>,
     pub turn: TurnTracker,
+    wire_tap: WireTap,
+    base_obs: ObsCtx,
+    first_frame_pending: bool,
+    pending_connect_ms: Option<u64>,
+    handshake_models_etag: Option<String>,
+    active_ws_turn: Option<WsTurnTap>,
 }
 
 impl ConnState {
     pub(crate) fn new(
-        scope: String,
-        pool_cfg: SessionPoolConfig,
-        mut logical_headers: HeaderMap,
-        session_pool: Arc<SessionPool>,
-        cookies: Option<Arc<ChatGptCookieStore>>,
+        wire_tap: WireTap,
+        base_obs: ObsCtx,
+        connect_ms: Option<u64>,
         max_message_bytes: Option<usize>,
         handshake_turn_state: Option<String>,
+        handshake_models_etag: Option<String>,
     ) -> Self {
-        // `x-codex-turn-metadata` on the handshake belongs only to the frame
-        // that opened the socket (often a `prewarm` or turn 1); keeping it on
-        // `logical_headers` would leak handshake turn fields into later frames.
-        logical_headers.remove("x-codex-turn-metadata");
         Self {
-            scope,
-            pool_cfg,
-            logical_headers,
-            session_pool,
-            cookies,
             max_message_bytes,
             response_ids: HashSet::new(),
             prewarm_response_ids: HashSet::new(),
             response_order: VecDeque::new(),
             awaiting_prewarm_response: false,
-            active_turn: None,
             turn: TurnTracker::with_handshake(handshake_turn_state),
+            wire_tap,
+            base_obs,
+            first_frame_pending: true,
+            pending_connect_ms: connect_ms,
+            handshake_models_etag,
+            active_ws_turn: None,
         }
     }
 
-    fn pool_active(&self) -> bool {
-        self.pool_cfg.pool_size > 0 || self.pool_cfg.turn_pool_size > 0
+    pub(crate) fn finish_on_disconnect(&mut self, upstream_gone: bool) {
+        if let Some(mut active) = self.active_ws_turn.take() {
+            active.finish_aborted(upstream_gone);
+        }
     }
 
     pub(crate) fn remember_response_id(&mut self, id: &str) {
@@ -249,9 +234,15 @@ impl ConnState {
         self.response_order.push_back(id.to_string());
     }
 
-    /// Records response ids and the `response.metadata` turn state of one
-    /// upstream event (the event itself is forwarded unchanged).
+    /// Records response ids, connection-local `response.metadata` turn state,
+    /// and passive wire-tap turn metrics for one upstream event (forwarded unchanged).
     pub(crate) fn observe_upstream(&mut self, text: &str) {
+        if let Some(ref mut active_tap) = self.active_ws_turn {
+            if active_tap.observe_message(text) {
+                self.active_ws_turn = None;
+            }
+        }
+
         let interesting = text.contains("\"response.metadata\"")
             || text.contains("\"response.created\"")
             || text.contains("\"response.in_progress\"")
@@ -270,9 +261,6 @@ impl ConnState {
         if kind == "error" || kind == "response.failed" {
             self.awaiting_prewarm_response = false;
             self.turn.evict_current();
-            if let Some(ref jar) = self.cookies {
-                jar.evict_routing_affinity(&self.scope);
-            }
         }
         if kind == "response.metadata" {
             if let Some(headers) = event.get("headers").and_then(Value::as_object) {
@@ -309,20 +297,20 @@ impl ConnState {
 
     /// Rewrites one message from the core before it goes upstream.
     pub(crate) fn prepare_outbound(&mut self, text: &str) -> Outbound {
-        let Ok(Value::Object(mut original)) = serde_json::from_str::<Value>(text) else {
+        let Ok(Value::Object(mut body)) = serde_json::from_str::<Value>(text) else {
             return self.limit(text.to_string());
         };
-        match original.get("type").and_then(Value::as_str) {
+        match body.get("type").and_then(Value::as_str) {
             Some("response.create") => {}
             Some(kind @ (INTERRUPT_TYPE | CANCEL_TYPE)) => {
-                return self.prepare_interrupt(kind, &original);
+                return self.prepare_interrupt(kind, &body);
             }
             _ => return self.limit(text.to_string()),
         }
 
         let mut continuation = false;
         let mut prev_is_turn = false;
-        if let Some(prev) = original
+        if let Some(prev) = body
             .get("previous_response_id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
@@ -330,70 +318,76 @@ impl ConnState {
             if !self.response_ids.contains(prev) {
                 return Outbound::Reply(previous_response_not_found(
                     prev,
-                    original.get("stream_id").and_then(Value::as_str),
+                    body.get("stream_id").and_then(Value::as_str),
                 ));
             }
             continuation = true;
             prev_is_turn = !self.prewarm_response_ids.contains(prev);
         }
 
-        let prewarm = is_prewarm_request(&original);
-        self.awaiting_prewarm_response = prewarm;
+        let prewarm = is_prewarm_request(&body);
+        let is_first_frame = std::mem::replace(&mut self.first_frame_pending, false);
+        let frame_obs = self.base_obs.for_ws_frame(
+            body.get("client_metadata").and_then(Value::as_object),
+            is_first_frame,
+            prewarm,
+        );
 
-        // An incremental request continuing a non-prewarm response whose new
-        // input has no user message is a tool follow-up of that turn: a
-        // client without explicit turn ids would otherwise carry a synthetic
-        // per-frame turn id from the plugin and burn a new RootTurnPool slot.
         let is_incremental_tool_followup = !prewarm
             && continuation
             && prev_is_turn
-            && scan_responses_turn(text.as_bytes()).is_none();
+            && scan_responses_turn(text.as_bytes()).is_none()
+            && body_has_continuation_items(&body);
         let turn_key = if is_incremental_tool_followup {
             None
         } else {
-            turn_key(&original, text.as_bytes())
+            turn_key(&body, text.as_bytes())
         };
 
-        let mut restored_turn = false;
-        if is_incremental_tool_followup {
-            if let Some(ref active) = self.active_turn {
-                restored_turn = apply_active_turn_ids(&mut original, active);
-            }
-        } else if !prewarm {
-            self.active_turn = extract_active_turn_ids(&original);
-        }
+        let conn_turn_state = self.turn.on_request(turn_key, continuation, prewarm);
+        let plugin_turn_state = body
+            .get("client_metadata")
+            .and_then(Value::as_object)
+            .and_then(|cm| cm.get(TURN_STATE_KEY))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let effective_turn_state = if prewarm {
+            None
+        } else {
+            conn_turn_state.or(plugin_turn_state)
+        };
 
-        let mut body = original;
-        if self.pool_active() {
-            let mut headers = self.logical_headers.clone();
-            let serialized = restored_turn
-                .then(|| serde_json::to_vec(&Value::Object(body.clone())).ok())
-                .flatten();
-            let raw_input = serialized.as_deref().unwrap_or(text.as_bytes());
-            if let Some(pooled) = self.session_pool.rewrite_outbound_request(
-                &self.scope,
-                &self.pool_cfg,
-                &mut headers,
-                Some(raw_input),
-            ) {
-                if let Ok(Value::Object(m)) = serde_json::from_slice::<Value>(&pooled) {
-                    body = m;
-                }
-            }
-        }
-
-        let turn_state = self.turn.on_request(turn_key, continuation, prewarm);
         let metadata = rebuild_client_metadata(
             body.get("client_metadata"),
-            turn_state.as_deref(),
+            effective_turn_state.as_deref(),
             now_unix_ms(),
         );
         set_client_metadata(&mut body, metadata);
 
-        match serde_json::to_string(&Value::Object(body)) {
+        let outbound = match serde_json::to_string(&Value::Object(body)) {
             Ok(s) => self.limit(s),
             Err(_) => self.limit(text.to_string()),
+        };
+
+        if matches!(outbound, Outbound::Send(_)) {
+            self.awaiting_prewarm_response = prewarm;
+            if let Some(mut prev_active) = self.active_ws_turn.take() {
+                prev_active.finish_aborted(false);
+            }
+            let connect_ms = self.pending_connect_ms.take();
+            let hs_etag = self.handshake_models_etag.take();
+            self.active_ws_turn = WsTurnTap::new(
+                self.wire_tap.clone(),
+                frame_obs,
+                connect_ms,
+                effective_turn_state,
+                hs_etag,
+            );
         }
+
+        outbound
     }
 
     /// Mid-turn control messages. codex-rs sends exactly one,
@@ -416,6 +410,9 @@ impl ConnState {
         if id.is_empty() || !self.response_ids.contains(id) {
             return Outbound::Reply(interrupt_failed(kind, id));
         }
+        if let Some(ref mut active) = self.active_ws_turn {
+            active.mark_interrupt_requested(id);
+        }
         // The official client only ever sends this mode; a client's own is
         // not passed on.
         let mut out = Map::new();
@@ -437,9 +434,8 @@ impl ConnState {
     }
 }
 
-/// The turn a `response.create` belongs to: `client_metadata.turn_id`, the
-/// `turn_id` inside `x-codex-turn-metadata`, or the last user message anchor.
-fn turn_key(body: &Map<String, Value>, raw: &[u8]) -> Option<String> {
+/// Explicit turn ID from `client_metadata.turn_id` or `x-codex-turn-metadata.turn_id`.
+fn explicit_turn_key(body: &Map<String, Value>) -> Option<String> {
     let cm = body.get("client_metadata").and_then(Value::as_object);
     let direct = cm
         .and_then(|m| m.get("turn_id"))
@@ -454,10 +450,28 @@ fn turn_key(body: &Map<String, Value>, raw: &[u8]) -> Option<String> {
             .and_then(|v| v.get("turn_id").and_then(Value::as_str).map(str::to_string))
             .filter(|s| !s.trim().is_empty())
     };
-    direct
-        .or_else(from_meta)
-        .map(|id| format!("turn:{id}"))
+    direct.or_else(from_meta).map(|id| format!("turn:{id}"))
+}
+
+fn turn_key(body: &Map<String, Value>, raw: &[u8]) -> Option<String> {
+    explicit_turn_key(body)
         .or_else(|| scan_responses_turn(raw).map(|s| format!("anchor:{}", s.user_anchor)))
+}
+
+fn body_has_continuation_items(body: &Map<String, Value>) -> bool {
+    let Some(Value::Array(items)) = body.get("input") else {
+        return false;
+    };
+    items.iter().any(|it| {
+        let Some(t) = it.get("type").and_then(Value::as_str) else {
+            return false;
+        };
+        let t = t.trim();
+        t.ends_with("_output")
+            || t.eq_ignore_ascii_case("mcp_approval_response")
+            || t.eq_ignore_ascii_case("compaction")
+            || t.eq_ignore_ascii_case("compaction_summary")
+    })
 }
 
 fn is_prewarm_request(body: &Map<String, Value>) -> bool {
@@ -477,142 +491,10 @@ fn is_prewarm_request(body: &Map<String, Value>) -> bool {
         .unwrap_or(false)
 }
 
-fn extract_active_turn_ids(body: &Map<String, Value>) -> Option<ActiveTurnIds> {
-    let cm = body.get("client_metadata").and_then(Value::as_object)?;
-    let tm_val = cm
-        .get("x-codex-turn-metadata")
-        .and_then(Value::as_str)
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let pick = |key: &str| -> Option<String> {
-        let from_obj = |obj: &Map<String, Value>| {
-            obj.get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        };
-        tm_val
-            .as_ref()
-            .and_then(Value::as_object)
-            .and_then(from_obj)
-            .or_else(|| from_obj(cm))
-    };
-    let turn_id = pick("turn_id")?;
-    Some(ActiveTurnIds {
-        turn_id,
-        root_turn_id: pick("root_turn_id"),
-        parent_turn_id: pick("parent_turn_id"),
-    })
-}
-
-fn apply_active_turn_ids(body: &mut Map<String, Value>, active: &ActiveTurnIds) -> bool {
-    let Some(cm) = body
-        .get_mut("client_metadata")
-        .and_then(Value::as_object_mut)
-    else {
-        return false;
-    };
-    let mut changed = false;
-    if cm.contains_key("turn_id")
-        && cm.get("turn_id").and_then(Value::as_str) != Some(active.turn_id.as_str())
-    {
-        cm.insert("turn_id".to_string(), Value::String(active.turn_id.clone()));
-        changed = true;
-    }
-    match &active.root_turn_id {
-        Some(rt) => {
-            if cm.contains_key("root_turn_id")
-                && cm.get("root_turn_id").and_then(Value::as_str) != Some(rt.as_str())
-            {
-                cm.insert("root_turn_id".to_string(), Value::String(rt.clone()));
-                changed = true;
-            }
-        }
-        None => {
-            if cm.remove("root_turn_id").is_some() {
-                changed = true;
-            }
-        }
-    }
-    match &active.parent_turn_id {
-        Some(pt) => {
-            if cm.get("parent_turn_id").and_then(Value::as_str) != Some(pt.as_str()) {
-                cm.insert("parent_turn_id".to_string(), Value::String(pt.clone()));
-                changed = true;
-            }
-        }
-        None => {
-            if cm.remove("parent_turn_id").is_some() {
-                changed = true;
-            }
-        }
-    }
-    if let Some(raw_tm) = cm
-        .get("x-codex-turn-metadata")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    {
-        if let Ok(mut tm_val) = serde_json::from_str::<Value>(&raw_tm) {
-            if let Some(tm_obj) = tm_val.as_object_mut() {
-                let mut tm_changed = false;
-                if tm_obj.contains_key("turn_id")
-                    && tm_obj.get("turn_id").and_then(Value::as_str)
-                        != Some(active.turn_id.as_str())
-                {
-                    tm_obj.insert("turn_id".to_string(), Value::String(active.turn_id.clone()));
-                    tm_changed = true;
-                }
-                match &active.root_turn_id {
-                    Some(rt) => {
-                        if tm_obj.contains_key("root_turn_id")
-                            && tm_obj.get("root_turn_id").and_then(Value::as_str)
-                                != Some(rt.as_str())
-                        {
-                            tm_obj.insert("root_turn_id".to_string(), Value::String(rt.clone()));
-                            tm_changed = true;
-                        }
-                    }
-                    None => {
-                        if tm_obj.remove("root_turn_id").is_some() {
-                            tm_changed = true;
-                        }
-                    }
-                }
-                match &active.parent_turn_id {
-                    Some(pt) => {
-                        if tm_obj.get("parent_turn_id").and_then(Value::as_str) != Some(pt.as_str())
-                        {
-                            tm_obj.insert("parent_turn_id".to_string(), Value::String(pt.clone()));
-                            tm_changed = true;
-                        }
-                    }
-                    None => {
-                        if tm_obj.remove("parent_turn_id").is_some() {
-                            tm_changed = true;
-                        }
-                    }
-                }
-                if tm_changed {
-                    if let Ok(serialized_tm) = serde_json::to_string(&tm_val) {
-                        cm.insert(
-                            "x-codex-turn-metadata".to_string(),
-                            Value::String(crate::session_pool::to_ascii_json_string(
-                                &serialized_tm,
-                            )),
-                        );
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-    changed
-}
-
 /// `client_metadata` as codex-rs serializes it: a `HashMap<String, String>`
-/// (fresh `RandomState` per request, so the key order is random), without the
-/// core's turn state, with this connection's turn state and a fresh
-/// `x-codex-ws-stream-request-start-ms` stamped last.
+/// (fresh `RandomState` per request, so the key order is random), unconditionally
+/// stripping internal `__sub2api_obs_ctx`, applying `turn_state` when present,
+/// and stamping a fresh `x-codex-ws-stream-request-start-ms`.
 pub(crate) fn rebuild_client_metadata(
     incoming: Option<&Value>,
     turn_state: Option<&str>,
@@ -621,7 +503,8 @@ pub(crate) fn rebuild_client_metadata(
     let mut out: HashMap<String, String> = HashMap::new();
     if let Some(Value::Object(m)) = incoming {
         for (k, v) in m {
-            if k == TURN_STATE_KEY || k == STREAM_REQUEST_START_MS_KEY {
+            if k == TURN_STATE_KEY || k == STREAM_REQUEST_START_MS_KEY || k == OBS_CTX_METADATA_KEY
+            {
                 continue;
             }
             let s = match v {
@@ -641,7 +524,8 @@ pub(crate) fn rebuild_client_metadata(
 
 /// HTTP `ResponsesApiRequest` bodies: re-serializes an existing
 /// `client_metadata` as a fresh Rust `HashMap` (random key order, like
-/// codex-rs), leaving every other byte's meaning and the top-level order alone.
+/// codex-rs) while stripping any internal `__sub2api_obs_ctx` key, leaving
+/// every other byte's meaning and the top-level order alone.
 /// `None` when the body is not a JSON object with a `client_metadata` object.
 pub(crate) fn http_client_metadata_in_hashmap_order(body: &[u8]) -> Option<Vec<u8>> {
     let Ok(Value::Object(mut obj)) = serde_json::from_slice::<Value>(body) else {
@@ -652,6 +536,9 @@ pub(crate) fn http_client_metadata_in_hashmap_order(body: &[u8]) -> Option<Vec<u
     };
     let mut map: HashMap<String, String> = HashMap::with_capacity(cm.len());
     for (k, v) in cm {
+        if k == OBS_CTX_METADATA_KEY {
+            continue;
+        }
         let s = match v {
             Value::String(s) => s.clone(),
             Value::Null => continue,
@@ -970,6 +857,7 @@ where
             break;
         }
     }
+    pump.state.finish_on_disconnect(upstream_gone);
     // An upstream gone without a Close (reset, EOF, a protocol error) still
     // ends the core's connection with one, so the core sees the end of the
     // session at once rather than a dropped socket.
@@ -998,29 +886,21 @@ const WRITER_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 #[cfg(test)]
 mod tests {
     use super::*;
-    use http::{HeaderName, HeaderValue};
-    use std::time::Duration;
 
     fn state(max: Option<usize>, handshake_ts: Option<&str>) -> ConnState {
         ConnState::new(
-            "account:1|proxy:direct|id:none".to_string(),
-            SessionPoolConfig {
-                pool_size: 0,
-                ttl: Duration::from_secs(600),
-                turn_pool_size: 0,
-                turn_ttl: Duration::from_secs(600),
-            },
-            HeaderMap::new(),
-            Arc::new(SessionPool::new()),
+            WireTap::noop(),
+            ObsCtx::default(),
             None,
             max,
             handshake_ts.map(str::to_string),
+            None,
         )
     }
 
     fn create(turn_id: &str, extra: &str) -> String {
         format!(
-            r#"{{"type":"response.create","model":"gpt-6","stream":true,{extra}"input":[{{"type":"message","role":"user","content":[]}}],"store":false,"client_metadata":{{"turn_id":"{turn_id}","x-codex-turn-state":"from-core","x-codex-ws-stream-request-start-ms":"1","thread_id":"th"}},"access_programs":null}}"#
+            r#"{{"type":"response.create","model":"gpt-6","stream":true,{extra}"input":[{{"type":"message","role":"user","content":[]}}],"store":false,"client_metadata":{{"turn_id":"{turn_id}","x-codex-ws-stream-request-start-ms":"1","thread_id":"th"}},"access_programs":null}}"#
         )
     }
 
@@ -1126,27 +1006,41 @@ mod tests {
     }
 
     #[test]
-    fn turn_state_is_connection_owned_and_downstream_value_is_dropped() {
+    fn turn_state_prefers_connection_captured_and_falls_back_to_plugin_except_on_prewarm() {
         let mut st = state(None, None);
+        // No connection turn_state and no plugin turn_state -> omitted.
         let first = sent(st.prepare_outbound(&create("t1", "")));
-        let cm = first["client_metadata"].as_object().unwrap();
-        assert!(
-            cm.get(TURN_STATE_KEY).is_none(),
-            "core value must be dropped"
+        assert!(first["client_metadata"].get(TURN_STATE_KEY).is_none());
+
+        // Connection has not captured turn_state yet, but Go plugin supplies a non-empty one -> adopted.
+        let with_plugin_ts = r#"{"type":"response.create","model":"gpt-6","stream":true,"input":[{"type":"message","role":"user","content":[]}],"client_metadata":{"turn_id":"t1","x-codex-turn-state":"ts-from-plugin"}}"#;
+        let plugin_backed = sent(st.prepare_outbound(with_plugin_ts));
+        assert_eq!(
+            plugin_backed["client_metadata"][TURN_STATE_KEY],
+            "ts-from-plugin"
         );
 
+        // Once the connection captures `response.metadata` turn_state, it wins over any plugin value.
         st.observe_upstream(
-            r#"{"type":"response.metadata","headers":{"X-Codex-Turn-State":["ts-1"]}}"#,
+            r#"{"type":"response.metadata","headers":{"X-Codex-Turn-State":["ts-conn-1"]}}"#,
         );
-        let second = sent(st.prepare_outbound(&create("t1", "")));
-        assert_eq!(second["client_metadata"][TURN_STATE_KEY], "ts-1");
+        let second = sent(st.prepare_outbound(with_plugin_ts));
+        assert_eq!(second["client_metadata"][TURN_STATE_KEY], "ts-conn-1");
 
+        // Fresh turn `t2` without plugin turn_state clears `ts-conn-1`.
         let third = sent(st.prepare_outbound(&create("t2", "")));
         assert!(third["client_metadata"].get(TURN_STATE_KEY).is_none());
 
-        let mut hs = state(None, Some("from-101"));
-        let v = sent(hs.prepare_outbound(&create("t9", "")));
-        assert_eq!(v["client_metadata"][TURN_STATE_KEY], "from-101");
+        // Prewarm NEVER sends `x-codex-turn-state`, even if 101 or plugin metadata carried one.
+        let mut hs_pw = state(None, Some("from-101"));
+        let pw_frame = r#"{"type":"response.create","model":"gpt-6","generate":false,"input":[],"client_metadata":{"turn_id":"","x-codex-turn-state":"ts-from-plugin"}}"#;
+        let pw_sent = sent(hs_pw.prepare_outbound(pw_frame));
+        assert!(pw_sent["client_metadata"].get(TURN_STATE_KEY).is_none());
+        hs_pw.observe_upstream(
+            r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-prewarm"}}"#,
+        );
+        let after_pw = sent(hs_pw.prepare_outbound(&create("t9", "")));
+        assert_eq!(after_pw["client_metadata"][TURN_STATE_KEY], "ts-prewarm");
     }
 
     #[test]
@@ -1326,377 +1220,106 @@ mod tests {
     }
 
     #[test]
-    fn session_pool_maps_websocket_ids_like_http() {
-        let pool = Arc::new(SessionPool::new());
-        let cfg = SessionPoolConfig {
-            pool_size: 2,
-            ttl: Duration::from_secs(3600),
-            turn_pool_size: 0,
-            turn_ttl: Duration::from_secs(600),
+    fn strips_sub2api_obs_ctx_and_emits_per_frame_ws_turn_done_without_rewriting_ids() {
+        let (tap, mut rx) = WireTap::with_channel(8);
+        let base_obs = ObsCtx {
+            account_id: 42,
+            proxy_fp: "0123456789abcdef".into(),
+            thread_id: Some("thr-handshake".into()),
+            logical_thread_id: None,
+            turn_id: None,
+            request_kind: Some("prewarm".into()),
         };
-        let thread = "0193f2a0-0000-7000-8000-000000000001";
-        let mut logical = HeaderMap::new();
-        for (k, v) in [
-            ("thread-id", thread),
-            ("session-id", thread),
-            ("x-client-request-id", thread),
-            ("x-codex-window-id", &format!("{thread}:0")),
-        ] {
-            logical.insert(
-                HeaderName::from_bytes(k.as_bytes()).unwrap(),
-                HeaderValue::from_str(v).unwrap(),
-            );
-        }
-        let scope = "account:7|proxy:direct|id:none".to_string();
-        // The handshake is pooled first (server.rs), exactly like an HTTP request.
-        let mut handshake = logical.clone();
-        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None);
-        let pooled_thread = handshake["thread-id"].to_str().unwrap().to_string();
-
-        let mut st = ConnState::new(scope, cfg, logical, pool, None, None, None);
-        let msg = format!(
-            r#"{{"type":"response.create","model":"m","prompt_cache_key":"{thread}","client_metadata":{{"session_id":"{thread}","thread_id":"{thread}","x-codex-window-id":"{thread}:0"}}}}"#
+        let mut st = ConnState::new(
+            tap,
+            base_obs,
+            Some(25),
+            None,
+            Some("ts-101".into()),
+            Some("\"etag-hs\"".into()),
         );
-        let v = sent(st.prepare_outbound(&msg));
-        assert_eq!(v["client_metadata"]["thread_id"], pooled_thread.as_str());
-        assert_eq!(v["client_metadata"]["session_id"], pooled_thread.as_str());
-        assert_eq!(
-            v["client_metadata"]["x-codex-window-id"],
-            format!("{pooled_thread}:0").as_str()
-        );
-        assert_eq!(v["prompt_cache_key"], pooled_thread.as_str());
-        assert_eq!(handshake["x-client-request-id"], pooled_thread.as_str());
-    }
 
-    #[test]
-    fn ws_prewarm_handshake_admits_real_turns_and_reuses_only_on_overflow() {
-        let pool = Arc::new(SessionPool::new());
-        let cfg = SessionPoolConfig {
-            pool_size: 2,
-            ttl: Duration::from_secs(3600),
-            turn_pool_size: 5,
-            turn_ttl: Duration::from_secs(600),
-        };
+        // Frame 0: prewarm with `__sub2api_obs_ctx`; IDs pass through untouched and `__sub2api_obs_ctx` is stripped!
         let thread = "0193f2a0-0000-7000-8000-000000000101";
-        let prewarm_tm = format!(
-            r#"{{"session_id":"{thread}","thread_id":"{thread}","turn_id":"","request_kind":"prewarm"}}"#
-        );
-        let mut logical = HeaderMap::new();
-        for (k, v) in [
-            ("thread-id", thread),
-            ("session-id", thread),
-            ("x-client-request-id", thread),
-            ("x-codex-window-id", &format!("{thread}:0")),
-            ("x-codex-turn-metadata", &prewarm_tm),
-        ] {
-            logical.insert(
-                HeaderName::from_bytes(k.as_bytes()).unwrap(),
-                HeaderValue::from_str(v).unwrap(),
-            );
-        }
-        let scope = "account:81|proxy:direct|id:none".to_string();
-        let mut handshake = logical.clone();
-        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None);
-
-        let mut st = ConnState::new(scope, cfg, logical, pool, None, None, Some("ts-101".into()));
-        assert!(!st.logical_headers.contains_key("x-codex-turn-metadata"));
-
-        // Frame 0: prewarm (`generate: false`) consumes 0 RootTurnPool slots.
         let pw_msg = serde_json::json!({
             "type": "response.create",
             "model": "gpt-6.3-astra",
             "generate": false,
-            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "warm prompt"}]}],
+            "input": [],
             "prompt_cache_key": thread,
             "client_metadata": {
                 "session_id": thread,
                 "thread_id": thread,
                 "turn_id": "",
-                "x-codex-turn-metadata": prewarm_tm
+                "__sub2api_obs_ctx": r#"{"thread_id":"0193f2a0-0000-7000-8000-000000000101","turn_id":"","request_kind":"prewarm"}"#
             }
         });
         let pw_out = sent(st.prepare_outbound(&pw_msg.to_string()));
-        assert_eq!(pw_out["client_metadata"]["turn_id"], "");
-        assert!(pw_out["client_metadata"].get("root_turn_id").is_none());
+        assert!(pw_out["client_metadata"]
+            .get(OBS_CTX_METADATA_KEY)
+            .is_none());
+        assert!(pw_out["client_metadata"].get(TURN_STATE_KEY).is_none());
+        assert_eq!(pw_out["client_metadata"]["thread_id"], thread);
+        assert_eq!(pw_out["prompt_cache_key"], thread);
+
         st.observe_upstream(r#"{"type":"response.created","response":{"id":"warm_1"}}"#);
         st.observe_upstream(
             r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-warm"}}"#,
         );
         st.observe_upstream(r#"{"type":"response.completed","response":{"id":"warm_1"}}"#);
 
-        // Turns 1..=5: Turn 1 continues `warm_1` with empty delta `input: []`
-        // (restored-history warmup), Turns 2..=5 bring new user messages. All 5
-        // must allocate 5 distinct fresh slots with `root_turn_id == turn_id`.
-        let mut seen_roots = Vec::new();
-        for idx in 1..=5 {
-            let tid = format!("0193f2a0-0000-7000-8000-00000000020{idx}");
-            let tm = format!(
-                r#"{{"session_id":"{thread}","thread_id":"{thread}","turn_id":"{tid}","root_turn_id":"{tid}","request_kind":"turn"}}"#
-            );
-            let msg = if idx == 1 {
-                serde_json::json!({
-                    "type": "response.create",
-                    "model": "gpt-6.3-astra",
-                    "previous_response_id": "warm_1",
-                    "input": [],
-                    "prompt_cache_key": thread,
-                    "client_metadata": {
-                        "session_id": thread,
-                        "thread_id": thread,
-                        "turn_id": tid,
-                        "root_turn_id": tid,
-                        "x-codex-turn-metadata": tm
-                    }
-                })
-            } else {
-                serde_json::json!({
-                    "type": "response.create",
-                    "model": "gpt-6.3-astra",
-                    "previous_response_id": format!("resp_{}", idx - 1),
-                    "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("q{idx}")}]}],
-                    "prompt_cache_key": thread,
-                    "client_metadata": {
-                        "session_id": thread,
-                        "thread_id": thread,
-                        "turn_id": tid,
-                        "root_turn_id": tid,
-                        "x-codex-turn-metadata": tm
-                    }
-                })
-            };
-            let out = sent(st.prepare_outbound(&msg.to_string()));
-            let out_root = out["client_metadata"]["root_turn_id"]
-                .as_str()
-                .unwrap()
-                .to_string();
-            let out_turn = out["client_metadata"]["turn_id"]
-                .as_str()
-                .unwrap()
-                .to_string();
-            assert_ne!(out_root, tid, "turn {idx} must be pooled, not raw");
-            assert_eq!(
-                out_root, out_turn,
-                "turn {idx} within 5-slot quota must emit official root_turn_id == turn_id"
-            );
-            let inner_tm: Value = serde_json::from_str(
-                out["client_metadata"]["x-codex-turn-metadata"]
-                    .as_str()
-                    .unwrap(),
-            )
-            .unwrap();
-            assert_eq!(inner_tm["root_turn_id"], out_root);
-            assert_eq!(inner_tm["turn_id"], out_turn);
-            if idx == 1 {
-                assert_eq!(out["client_metadata"][TURN_STATE_KEY], "ts-warm");
-            } else {
-                assert!(out["client_metadata"].get(TURN_STATE_KEY).is_none());
-            }
-            assert!(!seen_roots.contains(&out_root));
-            seen_roots.push(out_root);
-            st.observe_upstream(&format!(
-                r#"{{"type":"response.created","response":{{"id":"resp_{idx}"}}}}"#
-            ));
-        }
-        assert_eq!(seen_roots.len(), 5);
+        let pw_ev: Value =
+            serde_json::from_slice(&rx.try_recv().expect("prewarm turn_done")).unwrap();
+        assert_eq!(pw_ev["kind"], "turn_done");
+        assert_eq!(pw_ev["transport"], "ws");
+        assert_eq!(pw_ev["account_id"], 42);
+        assert_eq!(pw_ev["proxy_fp"], "0123456789abcdef");
+        assert_eq!(pw_ev["thread_id"], thread);
+        assert_eq!(pw_ev["request_kind"], "prewarm");
+        assert_eq!(pw_ev["response_id"], "warm_1");
+        assert_eq!(pw_ev["turn_state"], "ts-warm");
+        assert_eq!(pw_ev["models_etag"], "\"etag-hs\"");
+        assert_eq!(pw_ev["connect_ms"], 25);
 
-        // Turn 6 within the fixed window overflows: borrows one of the 5 active
-        // `root_turn_id`s with `turn_id != root_turn_id`.
-        let t6 = "0193f2a0-0000-7000-8000-000000000206";
-        let tm6 = format!(
-            r#"{{"session_id":"{thread}","thread_id":"{thread}","turn_id":"{t6}","root_turn_id":"{t6}","request_kind":"turn"}}"#
-        );
-        let msg6 = serde_json::json!({
+        // Frame 1: real Turn 1 overrides `(thread_id, turn_id, request_kind)` via `__sub2api_obs_ctx`,
+        // carries `ts-warm`, keeps plugin IDs untouched, and strips `__sub2api_obs_ctx`.
+        let t1 = "0193f2a0-0000-7000-8000-000000000201";
+        let turn1_msg = serde_json::json!({
             "type": "response.create",
             "model": "gpt-6.3-astra",
-            "previous_response_id": "resp_5",
-            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "q6"}]}],
-            "prompt_cache_key": thread,
-            "client_metadata": {
-                "session_id": thread,
-                "thread_id": thread,
-                "turn_id": t6,
-                "root_turn_id": t6,
-                "x-codex-turn-metadata": tm6
-            }
-        });
-        let out6 = sent(st.prepare_outbound(&msg6.to_string()));
-        let r6 = out6["client_metadata"]["root_turn_id"].as_str().unwrap();
-        let u6 = out6["client_metadata"]["turn_id"].as_str().unwrap();
-        assert!(
-            seen_roots.iter().any(|r| r == r6),
-            "overflow turn 6 must reuse one of the 5 active root_turn_ids"
-        );
-        assert_ne!(r6, u6, "overflow turn 6 must keep turn_id != root_turn_id");
-    }
-
-    #[test]
-    fn ws_direct_turn_handshake_and_incremental_tool_followups_preserve_quota() {
-        let pool = Arc::new(SessionPool::new());
-        let cfg = SessionPoolConfig {
-            pool_size: 2,
-            ttl: Duration::from_secs(3600),
-            turn_pool_size: 5,
-            turn_ttl: Duration::from_secs(600),
-        };
-        let thread = "0193f2a0-0000-7000-8000-000000000301";
-        let t1 = "0193f2a0-0000-7000-8000-000000000401";
-        let hs_tm = format!(
-            r#"{{"session_id":"{thread}","thread_id":"{thread}","turn_id":"{t1}","root_turn_id":"{t1}","request_kind":"turn"}}"#
-        );
-        let mut logical = HeaderMap::new();
-        for (k, v) in [
-            ("thread-id", thread),
-            ("session-id", thread),
-            ("x-client-request-id", thread),
-            ("x-codex-window-id", &format!("{thread}:0")),
-            ("x-codex-turn-metadata", &hs_tm),
-        ] {
-            logical.insert(
-                HeaderName::from_bytes(k.as_bytes()).unwrap(),
-                HeaderValue::from_str(v).unwrap(),
-            );
-        }
-        let scope = "account:82|proxy:direct|id:none".to_string();
-        let mut handshake = logical.clone();
-        pool.rewrite_outbound_request(&scope, &cfg, &mut handshake, None);
-        let hs_parsed_tm: Value = serde_json::from_str(
-            handshake
-                .get("x-codex-turn-metadata")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-        )
-        .unwrap();
-        let hs_root = hs_parsed_tm["root_turn_id"].as_str().unwrap().to_string();
-
-        let mut st = ConnState::new(scope, cfg, logical, pool, None, None, None);
-
-        // Turn 1 frame matches the handshake's Slot #0 (`hs_root`).
-        let msg1 = serde_json::json!({
-            "type": "response.create",
-            "model": "gpt-6.3-astra",
-            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "run ls"}]}],
+            "previous_response_id": "warm_1",
+            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]}],
             "prompt_cache_key": thread,
             "client_metadata": {
                 "session_id": thread,
                 "thread_id": thread,
                 "turn_id": t1,
                 "root_turn_id": t1,
-                "x-codex-turn-metadata": hs_tm
+                "__sub2api_obs_ctx": format!(r#"{{"thread_id":"{thread}","turn_id":"{t1}","request_kind":"turn"}}"#)
             }
         });
-        let out1 = sent(st.prepare_outbound(&msg1.to_string()));
-        assert_eq!(out1["client_metadata"]["root_turn_id"], hs_root);
-        assert_eq!(out1["client_metadata"]["turn_id"], hs_root);
-        st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_1"}}"#);
+        let t1_out = sent(st.prepare_outbound(&turn1_msg.to_string()));
+        assert!(t1_out["client_metadata"]
+            .get(OBS_CTX_METADATA_KEY)
+            .is_none());
+        assert_eq!(t1_out["client_metadata"]["turn_id"], t1);
+        assert_eq!(t1_out["client_metadata"]["root_turn_id"], t1);
+        assert_eq!(t1_out["client_metadata"][TURN_STATE_KEY], "ts-warm");
+
+        st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_t1"}}"#);
         st.observe_upstream(
-            r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-t1"}}"#,
+            r#"{"type":"response.completed","response":{"id":"resp_t1","usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}"#,
         );
 
-        // Generic WS client incremental tool follow-up (plugin fabricated a
-        // fresh synthetic `t_fab` because `input` has no `user` message):
-        // must stay on `(hs_root, hs_root)` and consume 0 extra slots!
-        let t_fab = "0193f2a0-0000-7000-8000-000000000999";
-        let fab_tm = format!(
-            r#"{{"session_id":"{thread}","thread_id":"{thread}","turn_id":"{t_fab}","root_turn_id":"{t_fab}","request_kind":"turn"}}"#
-        );
-        let follow = serde_json::json!({
-            "type": "response.create",
-            "model": "gpt-6.3-astra",
-            "previous_response_id": "resp_1",
-            "input": [{"type": "function_call_output", "call_id": "c1", "output": "ok"}],
-            "prompt_cache_key": thread,
-            "client_metadata": {
-                "session_id": thread,
-                "thread_id": thread,
-                "turn_id": t_fab,
-                "root_turn_id": t_fab,
-                "x-codex-turn-metadata": fab_tm
-            }
-        });
-        let out_follow = sent(st.prepare_outbound(&follow.to_string()));
-        assert_eq!(out_follow["client_metadata"]["root_turn_id"], hs_root);
-        assert_eq!(out_follow["client_metadata"]["turn_id"], hs_root);
-        assert_eq!(out_follow["client_metadata"][TURN_STATE_KEY], "ts-t1");
-        let follow_inner: Value = serde_json::from_str(
-            out_follow["client_metadata"]["x-codex-turn-metadata"]
-                .as_str()
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(follow_inner["root_turn_id"], hs_root);
-        assert_eq!(follow_inner["turn_id"], hs_root);
-        st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_1b"}}"#);
-
-        // Turns 2..=5 on the same WebSocket connection must advance to fresh
-        // slots #1..=#4 (not stay pinned to Turn 1's `hs_root`!).
-        let mut seen_roots = vec![hs_root];
-        for idx in 2..=5 {
-            let tid = format!("0193f2a0-0000-7000-8000-00000000040{idx}");
-            let tm = format!(
-                r#"{{"session_id":"{thread}","thread_id":"{thread}","turn_id":"{tid}","root_turn_id":"{tid}","request_kind":"turn"}}"#
-            );
-            let prev = if idx == 2 {
-                "resp_1b".to_string()
-            } else {
-                format!("resp_{}", idx - 1)
-            };
-            let msg = serde_json::json!({
-                "type": "response.create",
-                "model": "gpt-6.3-astra",
-                "previous_response_id": prev,
-                "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("turn {idx}")}]}],
-                "prompt_cache_key": thread,
-                "client_metadata": {
-                    "session_id": thread,
-                    "thread_id": thread,
-                    "turn_id": tid,
-                    "root_turn_id": tid,
-                    "x-codex-turn-metadata": tm
-                }
-            });
-            let out = sent(st.prepare_outbound(&msg.to_string()));
-            let r = out["client_metadata"]["root_turn_id"]
-                .as_str()
-                .unwrap()
-                .to_string();
-            let u = out["client_metadata"]["turn_id"]
-                .as_str()
-                .unwrap()
-                .to_string();
-            assert_eq!(r, u);
-            assert!(!seen_roots.contains(&r), "turn {idx} must get a fresh slot");
-            seen_roots.push(r);
-            st.observe_upstream(&format!(
-                r#"{{"type":"response.created","response":{{"id":"resp_{idx}"}}}}"#
-            ));
-        }
-        assert_eq!(seen_roots.len(), 5);
-
-        // Turn 6 overflows and reuses one of the 5 slots (`turn_id != root_turn_id`).
-        let t6 = "0193f2a0-0000-7000-8000-000000000406";
-        let tm6 = format!(
-            r#"{{"session_id":"{thread}","thread_id":"{thread}","turn_id":"{t6}","root_turn_id":"{t6}","request_kind":"turn"}}"#
-        );
-        let msg6 = serde_json::json!({
-            "type": "response.create",
-            "model": "gpt-6.3-astra",
-            "previous_response_id": "resp_5",
-            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn 6"}]}],
-            "prompt_cache_key": thread,
-            "client_metadata": {
-                "session_id": thread,
-                "thread_id": thread,
-                "turn_id": t6,
-                "root_turn_id": t6,
-                "x-codex-turn-metadata": tm6
-            }
-        });
-        let out6 = sent(st.prepare_outbound(&msg6.to_string()));
-        let r6 = out6["client_metadata"]["root_turn_id"].as_str().unwrap();
-        let u6 = out6["client_metadata"]["turn_id"].as_str().unwrap();
-        assert!(seen_roots.iter().any(|r| r == r6));
-        assert_ne!(r6, u6);
+        let t1_ev: Value =
+            serde_json::from_slice(&rx.try_recv().expect("turn 1 turn_done")).unwrap();
+        assert_eq!(t1_ev["account_id"], 42);
+        assert_eq!(t1_ev["thread_id"], thread);
+        assert_eq!(t1_ev["turn_id"], t1);
+        assert_eq!(t1_ev["request_kind"], "turn");
+        assert_eq!(t1_ev["response_id"], "resp_t1");
+        assert_eq!(t1_ev["usage"]["input_tokens"], 50);
+        assert!(t1_ev["connect_ms"].is_null());
     }
 
     #[test]
@@ -1717,7 +1340,7 @@ mod tests {
 
     #[test]
     fn http_client_metadata_gets_hashmap_order_and_keeps_the_rest() {
-        let body = br#"{"model":"m","input":[],"client_metadata":{"a":"1","b":"2","c":"3","d":"4","e":"5","f":"6","g":"7","h":"8"},"reasoning":null}"#;
+        let body = br#"{"model":"m","input":[],"client_metadata":{"a":"1","b":"2","c":"3","d":"4","e":"5","f":"6","g":"7","h":"8","__sub2api_obs_ctx":"{\"turn_id\":\"t1\"}"},"reasoning":null}"#;
         let mut orders = HashSet::new();
         for _ in 0..32 {
             let out = http_client_metadata_in_hashmap_order(body).unwrap();
@@ -1729,6 +1352,7 @@ mod tests {
             let cm = v["client_metadata"].as_object().unwrap();
             assert_eq!(cm.len(), 8);
             assert_eq!(cm["e"], "5");
+            assert!(cm.get(OBS_CTX_METADATA_KEY).is_none());
             assert!(cm.get(STREAM_REQUEST_START_MS_KEY).is_none());
             orders.insert(cm.keys().cloned().collect::<Vec<_>>());
         }

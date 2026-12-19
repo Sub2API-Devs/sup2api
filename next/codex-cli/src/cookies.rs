@@ -53,7 +53,7 @@ fn extract_turn_installation_id(headers: &[(String, String)]) -> Option<String> 
         })
 }
 
-fn proxy_fingerprint(proxy: Option<&str>) -> String {
+pub(crate) fn proxy_fingerprint(proxy: Option<&str>) -> String {
     let Some(raw) = proxy.map(str::trim).filter(|s| !s.is_empty()) else {
         return "direct".to_string();
     };
@@ -145,6 +145,9 @@ impl ChatGptCookieStore {
             return false;
         };
         let host = host.to_ascii_lowercase();
+        if host == "ab.chatgpt.com" {
+            return false;
+        }
         host == "chatgpt.com"
             || host.ends_with(".chatgpt.com")
             || host == "chat.openai.com"

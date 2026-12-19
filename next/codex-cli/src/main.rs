@@ -1,4 +1,3 @@
-mod accounts_check;
 mod auth;
 mod cookies;
 mod env_info;
@@ -11,6 +10,7 @@ mod tls;
 mod turn_state;
 mod wham;
 mod wire;
+mod wire_tap;
 mod ws_relay;
 mod ws_upstream;
 mod zstd_frame;
@@ -46,7 +46,7 @@ use crate::wham::{
 use crate::wire::DEFAULT_RESPONSES_MODEL;
 
 const TOP_HELP: &str = "\
-sub2api-codex-cli — Official OpenAI Codex CLI (0.177.3) compatible HTTP client & transport
+sub2api-codex-cli — Official OpenAI Codex CLI (0.179.0) compatible HTTP client & transport
 
 USAGE:
   sub2api-codex-cli <subcommand> [options]
@@ -58,7 +58,7 @@ SUBCOMMANDS:
   login           Authorize ChatGPT account (browser PKCE or --device-auth) and save locally
   status          Show saved local account status, installation_id, and User-Agent
   logout          Remove saved local credentials (optionally --revoke upstream)
-  test            Run official Codex 0.177.3 account test ('ping') with saved/passed credentials
+  test            Run official Codex 0.179.0 account test ('ping') with saved/passed credentials
   quota           Query account quota / rate-limit usage windows (alias: usage)
   reset-credits   List or consume rate-limit reset cards (aliases: resets, reset-cards)
   responses       Send a direct /responses request over HTTP/1.1 zstd
@@ -153,7 +153,7 @@ OPTIONS:
   -h, --help            Show this help message";
 
 const HELP_TEST: &str = "\
-sub2api-codex-cli test — Run official Codex 0.177.3 account liveness test ('ping')
+sub2api-codex-cli test — Run official Codex 0.179.0 account liveness test ('ping')
 
 USAGE:
   sub2api-codex-cli test [--model <SLUG>] [--json] [account options]
@@ -1049,6 +1049,9 @@ mod tests {
     #[test]
     fn help_topics_cover_all_subcommands_and_aliases() {
         let top = help_text_for(None).unwrap();
+        assert!(top.contains("0.179.0"));
+        assert!(!top.contains("0.177.3"));
+        assert!(help_text_for(Some("test")).unwrap().contains("0.179.0"));
         assert!(top.contains("quota"));
         assert!(top.contains("reset-credits"));
         assert!(top.contains("help"));

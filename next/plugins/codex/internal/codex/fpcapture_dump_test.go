@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -53,8 +54,13 @@ func TestDumpFingerprintCandidate(t *testing.T) {
 		headers  map[string]string // the official handshake's or POST's
 		messages []string
 	}
+	hasGoldenAccountsCheck := false
 	var conns []*conn
 	for _, e := range log.Data {
+		if strings.HasSuffix(e.Path, "/backend-api/wham/accounts/check") {
+			hasGoldenAccountsCheck = true
+			continue
+		}
 		if !strings.HasSuffix(e.Path, "/backend-api/codex/responses") {
 			continue
 		}
@@ -74,6 +80,28 @@ func TestDumpFingerprintCandidate(t *testing.T) {
 	}
 
 	h := startExecuting(t, DefaultEndpoints)
+	type relay struct {
+		Method   string            `json:"method,omitempty"`
+		URL      string            `json:"url"`
+		Headers  map[string]string `json:"headers"`
+		Messages []string          `json:"messages,omitempty"`
+	}
+	var preflightRelays []relay
+	if hasGoldenAccountsCheck {
+		h.Host.SendAccountRequestFunc = func(_ context.Context, req *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+			if strings.HasSuffix(req.GetUrl(), "/backend-api/wham/accounts/check") {
+				preflightRelays = append(preflightRelays, relay{
+					Method:  req.GetMethod(),
+					URL:     req.GetUrl(),
+					Headers: req.GetHeaders(),
+				})
+			}
+			return &pluginv1.ExecutionHTTPResponse{
+				Status: 200,
+				Body:   []byte(`{"accounts":[{"id":"acct-1","plan_type":"plus"}]}`),
+			}, nil
+		}
+	}
 	build := func(protocol string, hd map[string]string, body string) *pluginv1.UpstreamRequest {
 		auth := strings.TrimPrefix(hd["authorization"], "Bearer ")
 		creds, _ := json.Marshal(map[string]string{"access_token": auth, "refresh_token": "rt-fpcapture", "chatgpt_account_id": hd["chatgpt-account-id"]})
@@ -85,11 +113,6 @@ func TestDumpFingerprintCandidate(t *testing.T) {
 		req.Account = account(TypeDevice, string(creds))
 		req.InboundHeaders = hd
 		return relayed(t, h, req)
-	}
-	type relay struct {
-		URL      string            `json:"url"`
-		Headers  map[string]string `json:"headers"`
-		Messages []string          `json:"messages"`
 	}
 	var relays []relay
 	for i, c := range conns {
@@ -126,7 +149,8 @@ func TestDumpFingerprintCandidate(t *testing.T) {
 		}
 		relays = append(relays, rl)
 	}
-	b, err := json.MarshalIndent(map[string]any{"connections": relays}, "", "  ")
+	allRelays := append(preflightRelays, relays...)
+	b, err := json.MarshalIndent(map[string]any{"connections": allRelays}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}

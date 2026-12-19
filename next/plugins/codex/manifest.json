@@ -3,10 +3,10 @@
   "key": "codex",
   "name": { "en": "ChatGPT (Codex)", "zh": "ChatGPT（Codex）" },
   "description": {
-    "en": "Serves HTTP and WebSocket /v1/responses and, through the core's conversion, /v1/chat/completions, /v1/images/generations and /v1/images/edits (the Responses image_generation tool; use the image model gpt-image-2) from your own ChatGPT subscription through the Codex CLI's logins: device code or Sign in with Codex. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms). Outbound traffic aligns with the official Codex CLI's interactive TUI (originator: codex-tui, User-Agent: codex-tui/0.177.3 … (codex-tui; 0.177.3), version, x-codex-* headers, ResponsesApiRequest / ResponseCreateWsRequest wire schemas, zstd HTTP /responses request compression, and the plugin-managed sub2api-codex-cli TLS/HTTP/WebSocket transport); originator and User-Agent can also be overridden per account or in plugin settings.",
-    "zh": "用你自己的 ChatGPT 订阅提供 HTTP 与 WebSocket /v1/responses，并经核心转换提供 /v1/chat/completions、/v1/images/generations 和 /v1/images/edits（Responses 的 image_generation 工具；生图模型写 gpt-image-2）；通过 Codex CLI 的登录方式授权：设备码登录或 Sign in with Codex。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。出站请求完整对齐官方 Codex CLI 的交互 TUI（originator: codex-tui、User-Agent: codex-tui/0.177.3 … (codex-tui; 0.177.3)、version、x-codex-* 请求头、ResponsesApiRequest / ResponseCreateWsRequest 报文格式、HTTP /responses 的 zstd 压缩，以及插件托管的 sub2api-codex-cli TLS/HTTP/WebSocket 传输栈）；originator 与 User-Agent 也可按账号或在插件设置中覆盖。"
+    "en": "Serves HTTP and WebSocket /v1/responses and, through the core's conversion, /v1/chat/completions, /v1/images/generations and /v1/images/edits (the Responses image_generation tool; use the image model gpt-image-2) from your own ChatGPT subscription through the Codex CLI's logins: device code or Sign in with Codex. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms). Outbound traffic aligns with the official Codex CLI's interactive TUI (originator: codex-tui, User-Agent: codex-tui/0.179.0 … (codex-tui; 0.179.0), version, x-codex-* headers, ResponsesApiRequest / ResponseCreateWsRequest wire schemas, zstd HTTP /responses request compression, and the plugin-managed sub2api-codex-cli TLS/HTTP/WebSocket transport); originator and User-Agent can also be overridden per account or in plugin settings.",
+    "zh": "用你自己的 ChatGPT 订阅提供 HTTP 与 WebSocket /v1/responses，并经核心转换提供 /v1/chat/completions、/v1/images/generations 和 /v1/images/edits（Responses 的 image_generation 工具；生图模型写 gpt-image-2）；通过 Codex CLI 的登录方式授权：设备码登录或 Sign in with Codex。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。出站请求完整对齐官方 Codex CLI 的交互 TUI（originator: codex-tui、User-Agent: codex-tui/0.179.0 … (codex-tui; 0.179.0)、version、x-codex-* 请求头、ResponsesApiRequest / ResponseCreateWsRequest 报文格式、HTTP /responses 的 zstd 压缩，以及插件托管的 sub2api-codex-cli TLS/HTTP/WebSocket 传输栈）；originator 与 User-Agent 也可按账号或在插件设置中覆盖。"
   },
-  "version": "0.7.6",
+  "version": "0.8.0",
   "publisher": "sub2api",
   "icon": "assets/openai.svg",
   "runtime": "grpc",
@@ -17,7 +17,8 @@
   "capabilities": [
     { "id": "platform.adapter.v1" },
     { "id": "platform.websocket.v1" },
-    { "id": "http.routes.v1" }
+    { "id": "http.routes.v1" },
+    { "id": "app.broadcast.v1" }
   ],
 
   "accountTypes": [
@@ -233,9 +234,11 @@
     { "id": "accounts.auto_state", "scope": { "types": "own" },
       "reason": { "en": "After an official usage reset succeeds, clear the automatic disable and cool-down this plugin set on the account because a usage window was used up", "zh": "官方用量重置成功后，清除本插件因用量窗口用满而对账号设置的自动停用与冷却" } },
     { "id": "kv",
-      "reason": { "en": "Keep the short-lived authorization sessions (device code; Sign in with Codex's PKCE verifier and state) between the console's calls, cache each account's remaining official usage resets so the account list does not ask ChatGPT on every refresh", "zh": "在控制台的多次调用之间保存短期授权会话（设备码；Sign in with Codex 的 PKCE verifier 与 state），缓存每个账号剩余的官方用量重置次数，使账号列表刷新时不必每次询问 ChatGPT" } },
+      "reason": { "en": "Keep the short-lived authorization sessions (device code; Sign in with Codex's PKCE verifier and state) between the console's calls, cache each account's remaining official usage resets so the account list does not ask ChatGPT on every refresh, and share per-account client session slots, cookies, turn lineage, and client telemetry state across cluster nodes", "zh": "在控制台的多次调用之间保存短期授权会话（设备码；Sign in with Codex 的 PKCE verifier 与 state），缓存每个账号剩余的官方用量重置次数使账号列表刷新时不必每次询问 ChatGPT，并在集群多节点之间共享每账号的客户端会话槽位、Cookie、轮次谱系与客户端遥测状态" } },
     { "id": "lock",
-      "reason": { "en": "Let only one device code poll at a time read and update an authorization session, so two concurrent polls (two tabs or two nodes) never both spend the single-use code; likewise let only one usage reset of an account run at a time, so a double click never spends two resets", "zh": "同一时间只允许一次设备码轮询读写授权会话，避免两次并发轮询（两个标签页或两个节点）都去使用一次性授权码；同理同一账号同一时间只允许一次用量重置，避免重复点击消耗两次" } },
+      "reason": { "en": "Let only one device code poll at a time read and update an authorization session, so two concurrent polls (two tabs or two nodes) never both spend the single-use code; let only one usage reset of an account run at a time, so a double click never spends two resets; and coordinate per-account session slot allocation and single-owner client telemetry heartbeats across cluster nodes", "zh": "同一时间只允许一次设备码轮询读写授权会话，避免两次并发轮询（两个标签页或两个节点）都去使用一次性授权码；同一账号同一时间只允许一次用量重置，避免重复点击消耗两次；并在集群多节点之间协调每账号的会话槽位分配与单节点值班的客户端遥测心跳" } },
+    { "id": "broadcast",
+      "reason": { "en": "Broadcast per-account ChatGPT cookie updates, load-balancer affinity evictions, and client session slot state in real time across cluster nodes", "zh": "在集群多节点之间实时广播每个账号的 ChatGPT Cookie 变更、负载均衡粘性淘汰与客户端会话槽位状态" } },
     { "id": "routes.admin",
       "reason": { "en": "Authorization endpoints the account form calls (device code start/poll, Sign in with Codex start/exchange; the core sends their requests to OpenAI through the proxy chosen in the account form) and the official usage reset endpoints (list, spend, cached counts)", "zh": "账号表单调用的授权端点（设备码开始/轮询、Sign in with Codex 开始/换取；它们发往 OpenAI 的请求由核心经账号表单选择的代理发送）与官方用量重置端点（查询、使用、缓存次数）" } },
     { "id": "ui.native",
@@ -246,5 +249,5 @@
       "reason": { "en": "Allow the bundled sub2api-codex-cli helper to open direct outbound connections to OpenAI authorization and ChatGPT Codex upstream endpoints (automatically applying the account's configured proxy) so native TLS and HTTP/2 fingerprints are preserved", "zh": "允许随包附带的 sub2api-codex-cli 辅助进程直接建立发往 OpenAI 授权与 ChatGPT Codex 上游端点的外部连接（自动应用账号配置的代理），以保持官方原生 TLS/HTTP2 指纹" } }
   ],
 
-  "externalServices": ["auth.openai.com", "chatgpt.com"]
+  "externalServices": ["auth.openai.com", "chatgpt.com", "ab.chatgpt.com"]
 }

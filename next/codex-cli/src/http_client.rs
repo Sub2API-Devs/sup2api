@@ -26,7 +26,33 @@ use crate::turn_state::{
     X_CODEX_TURN_STATE_HEADER,
 };
 
+pub const ACCOUNTS_CHECK_PATH: &str = "/backend-api/wham/accounts/check";
+
 const MAX_POOLED_CLIENTS: usize = 512;
+
+/// True when `name` is an internal `x-sub2api-*` bridge/plugin header (ASCII
+/// case-insensitive). Bridge requests strip every matching header before wire
+/// serialization so internal metadata never leaks to any upstream host.
+pub(crate) fn is_internal_sub2api_header(name: &str) -> bool {
+    name.trim()
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("x-sub2api-"))
+}
+
+/// True when `name` is a non-Codex foreign client SDK header (`x-claude-*`,
+/// `anthropic-*`, `x-stainless-*`, `x-goog-*`). Bridge requests strip these
+/// before wire serialization as defense-in-depth so disguised cross-protocol
+/// sessions can never leak third-party client headers to `chatgpt.com`.
+pub(crate) fn is_foreign_client_sdk_header(name: &str) -> bool {
+    let trimmed = name.trim();
+    ["x-claude-", "anthropic-", "x-stainless-", "x-goog-"]
+        .iter()
+        .any(|p| {
+            trimmed
+                .get(..p.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(p))
+        })
+}
 
 /// What codex-rs' reqwest sends: tower-http `Decompression` with the `gzip`
 /// and `zstd` features (`AcceptEncoding::to_header_value`), added only when the
@@ -34,7 +60,7 @@ const MAX_POOLED_CLIENTS: usize = 512;
 pub(crate) const OFFICIAL_ACCEPT_ENCODING: &str = "zstd,gzip";
 
 /// Insertion order of an official `POST /backend-api/codex/responses` request
-/// (codex-rs rust-v0.177.3): provider headers; `build_responses_options`
+/// (codex-rs rust-v0.179.0): provider headers; `build_responses_options`
 /// extras then routing hint, turn headers, `x-codex-installation-id` and trace
 /// (`core/src/client.rs` `add_responses_installation_id`); session headers
 /// (`codex-api/src/endpoint/responses.rs:104-111`); `accept` from
@@ -107,6 +133,7 @@ pub(crate) const WHAM_HEADER_ORDER: &[&str] = &[
     "chatgpt-account-id",
     "x-openai-fedramp",
     "x-openai-codex-luna-reserve",
+    "cache-control",
     "content-type",
     "accept",
     "accept-encoding",
@@ -117,21 +144,145 @@ pub(crate) const WHAM_HEADER_ORDER: &[&str] = &[
 /// outside the table keep their relative order before `content-type`.
 pub(crate) fn order_wham_headers(headers: HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::with_capacity(headers.len());
-    for (name, value) in crate::ws_upstream::order_headers(
-        &headers,
-        WHAM_HEADER_ORDER,
-        "x-openai-codex-luna-reserve",
-    ) {
+    for (name, value) in
+        crate::ws_upstream::order_headers(&headers, WHAM_HEADER_ORDER, "cache-control")
+    {
         out.append(name, value);
     }
     out
 }
 
 /// Whether the core asks for a `/wham/*` request (the plugin's usage query,
-/// reset credits list and consume) through the bridge: its header order is
-/// the official one, not the order the core's map gave.
+/// reset credits list and consume, bootstrap, settings, etc.) through the bridge:
+/// its header order is the official one, not the order the core's map gave.
 fn is_wham_request(spec: &HttpRequestSpec, url: &Url) -> bool {
     spec.from_bridge && url.path().starts_with(WHAM_PATH_PREFIX)
+}
+
+/// Official insertion order for `POST /backend-api/codex/analytics-events/events`
+/// (`codex-rs/analytics/src/client.rs:1248-1296` + reqwest `default_headers()`).
+pub(crate) const ANALYTICS_HEADER_ORDER: &[&str] = &[
+    "authorization",
+    "chatgpt-account-id",
+    "x-openai-fedramp",
+    "content-type",
+    "x-openai-product-sku",
+    "originator",
+    "user-agent",
+    "x-openai-internal-codex-residency",
+    "accept",
+    "accept-encoding",
+    "cookie",
+];
+
+pub(crate) fn order_analytics_headers(headers: HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(headers.len());
+    for (name, value) in crate::ws_upstream::order_headers(
+        &headers,
+        ANALYTICS_HEADER_ORDER,
+        "x-openai-internal-codex-residency",
+    ) {
+        out.append(name, value);
+    }
+    out
+}
+
+fn is_analytics_events_request(spec: &HttpRequestSpec, url: &Url) -> bool {
+    spec.from_bridge
+        && url
+            .path()
+            .trim_end_matches('/')
+            .ends_with("/codex/analytics-events/events")
+}
+
+/// Official insertion order for `GET /backend-api/codex/models`
+/// (`codex-rs/model-provider/src/models_endpoint.rs`). Only orders headers that
+/// were actually supplied by the caller; never fabricates omitted headers.
+pub(crate) const MODELS_HEADER_ORDER: &[&str] = &[
+    "version",
+    "authorization",
+    "chatgpt-account-id",
+    "x-openai-fedramp",
+    "originator",
+    "user-agent",
+    "x-openai-internal-codex-residency",
+    "accept",
+    "accept-encoding",
+    "cookie",
+];
+
+pub(crate) fn order_models_headers(headers: HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(headers.len());
+    for (name, value) in crate::ws_upstream::order_headers(
+        &headers,
+        MODELS_HEADER_ORDER,
+        "x-openai-internal-codex-residency",
+    ) {
+        out.append(name, value);
+    }
+    out
+}
+
+fn is_models_request(spec: &HttpRequestSpec, url: &Url) -> bool {
+    spec.from_bridge && url.path().trim_end_matches('/').ends_with("/codex/models")
+}
+
+/// Official insertion order for `POST https://ab.chatgpt.com/otlp/v1/metrics`
+/// (`codex-rs/otel`).
+pub(crate) const OTLP_METRICS_HEADER_ORDER: &[&str] = &[
+    "statsig-api-key",
+    "content-encoding",
+    "content-type",
+    "user-agent",
+    "accept",
+    "accept-encoding",
+];
+
+pub(crate) fn order_otlp_metrics_headers(headers: HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(headers.len());
+    for (name, value) in
+        crate::ws_upstream::order_headers(&headers, OTLP_METRICS_HEADER_ORDER, "user-agent")
+    {
+        out.append(name, value);
+    }
+    out
+}
+
+pub(crate) fn is_otlp_metrics_endpoint(url: &Url) -> bool {
+    url.path()
+        .trim_end_matches('/')
+        .ends_with("/otlp/v1/metrics")
+}
+
+fn is_ab_chatgpt_v1_endpoint(url: &Url) -> bool {
+    url.host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("ab.chatgpt.com"))
+        && url.path().starts_with("/v1/")
+}
+
+/// Official insertion order for `POST https://ab.chatgpt.com/v1/rgstr`
+/// (`oai-statsig-rust-client`).
+pub(crate) const STATSIG_RGSTR_HEADER_ORDER: &[&str] = &[
+    "statsig-api-key",
+    "statsig-client-time",
+    "statsig-sdk-type",
+    "statsig-sdk-version",
+    "content-type",
+    "accept-encoding",
+    "user-agent",
+    "accept",
+];
+
+pub(crate) fn order_statsig_rgstr_headers(headers: HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(headers.len());
+    for (name, value) in crate::ws_upstream::order_headers(
+        &headers,
+        STATSIG_RGSTR_HEADER_ORDER,
+        "statsig-sdk-version",
+    ) {
+        out.append(name, value);
+    }
+    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -348,26 +499,12 @@ impl CodexHttpPool {
         }
     }
 
-    pub(crate) fn cookies(&self) -> &ChatGptCookieStore {
-        &self.cookies
-    }
-
-    pub(crate) fn cookies_arc(&self) -> &Arc<ChatGptCookieStore> {
-        &self.cookies
-    }
-
-    /// The account session pool shared by HTTP and the Responses WebSocket
-    /// (design D5: one mapping for both transports).
-    pub(crate) fn session_pool(&self) -> &Arc<SessionPool> {
-        &self.session_pool
-    }
-
     pub fn maybe_stream_observer(
         &self,
         spec: &HttpRequestSpec,
         resp: &reqwest::Response,
     ) -> Option<ReasoningStreamObserver> {
-        if spec.ephemeral || !spec.method.trim().eq_ignore_ascii_case("POST") {
+        if spec.from_bridge || spec.ephemeral || !spec.method.trim().eq_ignore_ascii_case("POST") {
             return None;
         }
         let parsed_url = Url::parse(&spec.url).ok()?;
@@ -527,6 +664,11 @@ impl CodexHttpPool {
         let mut has_accept_encoding = false;
         let mut existing_cookies: Vec<String> = Vec::new();
         for (name, value) in &spec.headers {
+            if spec.from_bridge
+                && (is_internal_sub2api_header(name) || is_foreign_client_sdk_header(name))
+            {
+                continue;
+            }
             let hn = HeaderName::from_bytes(name.trim().as_bytes())
                 .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
             if hn == header::CONTENT_ENCODING {
@@ -548,7 +690,11 @@ impl CodexHttpPool {
 
         if !has_accept_encoding {
             let ae = if spec.from_bridge {
-                HeaderValue::from_static(OFFICIAL_ACCEPT_ENCODING)
+                if is_ab_chatgpt_v1_endpoint(&parsed_url) {
+                    HeaderValue::from_static("identity")
+                } else {
+                    HeaderValue::from_static(OFFICIAL_ACCEPT_ENCODING)
+                }
             } else {
                 HeaderValue::from_static("gzip")
             };
@@ -557,7 +703,7 @@ impl CodexHttpPool {
 
         let joined_existing_cookie =
             (!existing_cookies.is_empty()).then(|| existing_cookies.join("; "));
-        let resolved_cookie = if spec.ephemeral {
+        let resolved_cookie = if spec.from_bridge || spec.ephemeral {
             joined_existing_cookie
                 .as_deref()
                 .and_then(|ex| HeaderValue::from_str(ex).ok())
@@ -572,122 +718,134 @@ impl CodexHttpPool {
             header_map.insert(header::COOKIE, cookie_hv);
         }
 
-        let mut rewritten_plain_json: Option<Vec<u8>> = None;
-        // Internal bridge-only session-pool config headers; always popped before
-        // sending upstream.
-        let pool_cfg = SessionPoolConfig::take_from_headers(&mut header_map);
+        let is_responses_post = method == Method::POST && is_codex_responses_endpoint(&parsed_url);
+        let is_standalone_stateful_post = !spec.from_bridge && !spec.ephemeral && is_responses_post;
 
-        let is_codex_post =
-            !spec.ephemeral && method == Method::POST && is_codex_responses_endpoint(&parsed_url);
-
-        let decoded_plain = if is_codex_post {
-            decode_request_json_cow(&body, incoming_encoding.as_deref())
-        } else {
-            None
-        };
-
-        let turn_tracking = if is_codex_post {
-            if let Some(tid) = header_map
-                .get(THREAD_ID_HEADER)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
+        let (final_body, turn_tracking) = if spec.from_bridge {
+            // Bridge mode (`serve`): pure stateless wire fingerprint.
+            // Pre-compressed zstd `/responses` bodies pass through zero-copy without
+            // decompression/recompression; uncompressed `/responses` bodies only
+            // shuffle `client_metadata` keys into Rust `HashMap` order if present.
+            let maybe_reordered = if is_responses_post && !has_content_encoding {
+                crate::ws_relay::http_client_metadata_in_hashmap_order(&body)
+            } else {
+                None
+            };
+            let out_body = if let Some(reordered) = maybe_reordered {
+                if should_compress_zstd(spec, &method, &parsed_url, false, &reordered) {
+                    header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+                    let compressed = zstd::stream::encode_all(Cursor::new(&reordered), 3)
+                        .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(&reordered));
+                    Bytes::from(compressed)
+                } else {
+                    Bytes::from(reordered)
+                }
+            } else if should_compress_zstd(spec, &method, &parsed_url, has_content_encoding, &body)
             {
-                if let Some(ref plain_json) = decoded_plain {
-                    if let Some((patched_json, _count)) = self
-                        .reasoning_cache
-                        .backfill_request(&scope, &tid, plain_json)
-                    {
-                        let scan = scan_responses_turn(&patched_json);
-                        rewritten_plain_json = Some(patched_json);
-                        scan.map(|s| (tid, s))
+                header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+                let compressed = zstd::stream::encode_all(Cursor::new(body.as_ref()), 3)
+                    .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(&body));
+                Bytes::from(compressed)
+            } else {
+                body
+            };
+            (out_body, None)
+        } else {
+            let mut rewritten_plain_json: Option<Vec<u8>> = None;
+            let pool_cfg = SessionPoolConfig::take_from_headers(&mut header_map);
+            let decoded_plain = if is_standalone_stateful_post {
+                decode_request_json_cow(&body, incoming_encoding.as_deref())
+            } else {
+                None
+            };
+
+            let tracking = if is_standalone_stateful_post {
+                if let Some(tid) = header_map
+                    .get(THREAD_ID_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                {
+                    if let Some(ref plain_json) = decoded_plain {
+                        if let Some((patched_json, _count)) = self
+                            .reasoning_cache
+                            .backfill_request(&scope, &tid, plain_json)
+                        {
+                            let scan = scan_responses_turn(&patched_json);
+                            rewritten_plain_json = Some(patched_json);
+                            scan.map(|s| (tid, s))
+                        } else {
+                            scan_responses_turn(plain_json).map(|s| (tid, s))
+                        }
                     } else {
-                        scan_responses_turn(plain_json).map(|s| (tid, s))
+                        None
                     }
                 } else {
                     None
                 }
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            };
 
-        if let Some((ref tid, ref scan)) = turn_tracking {
-            let cached_ts = self.turn_states.resolve_for_request(&scope, tid, scan);
-            if !scan.is_tool_continuation {
-                // Starting a fresh real user turn: unconditionally strip any stale
-                // inbound `x-codex-turn-state` header forwarded by a downstream client
-                // or relay so a new user turn never stays pinned to a prior turn's
-                // overloaded backend worker (`529 server_is_overloaded`).
-                header_map.remove(X_CODEX_TURN_STATE_HEADER);
-            } else if !header_map.contains_key(X_CODEX_TURN_STATE_HEADER) {
-                if let Some(ts) = cached_ts {
-                    header_map.insert(X_CODEX_TURN_STATE_HEADER, ts);
+            if let Some((ref tid, ref scan)) = tracking {
+                let cached_ts = self.turn_states.resolve_for_request(&scope, tid, scan);
+                if !scan.is_tool_continuation {
+                    header_map.remove(X_CODEX_TURN_STATE_HEADER);
+                } else if !header_map.contains_key(X_CODEX_TURN_STATE_HEADER) {
+                    if let Some(ts) = cached_ts {
+                        header_map.insert(X_CODEX_TURN_STATE_HEADER, ts);
+                    }
                 }
             }
-        }
 
-        // A body the core compressed with its own encoder is recompressed here
-        // with the zstd crate at level 3 (codex-rs `http-client/src/request.rs`
-        // `prepare_encoded_json`), so the upstream sees the official zstd frame.
-        if is_codex_post
-            && rewritten_plain_json.is_none()
-            && incoming_encoding
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("zstd"))
-        {
-            if let Some(ref plain) = decoded_plain {
-                rewritten_plain_json = Some(plain.to_vec());
-            }
-        }
-
-        if is_codex_post && (pool_cfg.pool_size > 0 || pool_cfg.turn_pool_size > 0) {
-            let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
-            if let Some(pooled_json) = self.session_pool.rewrite_outbound_request(
-                &scope,
-                &pool_cfg,
-                &mut header_map,
-                active_plain,
-            ) {
-                rewritten_plain_json = Some(pooled_json);
-            }
-        }
-
-        // `client_metadata` is a `HashMap<String, String>` in codex-rs: the
-        // plugin writes it in a reproducible order, the random order is made here.
-        if is_codex_post {
-            let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
-            if let Some(reordered) =
-                active_plain.and_then(crate::ws_relay::http_client_metadata_in_hashmap_order)
+            if is_standalone_stateful_post
+                && (pool_cfg.pool_size > 0 || pool_cfg.turn_pool_size > 0)
             {
-                rewritten_plain_json = Some(reordered);
+                let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
+                if let Some(pooled_json) = self.session_pool.rewrite_outbound_request(
+                    &scope,
+                    &pool_cfg,
+                    &mut header_map,
+                    active_plain,
+                ) {
+                    rewritten_plain_json = Some(pooled_json);
+                }
             }
-        }
 
-        let final_body = if let Some(patched) = rewritten_plain_json {
-            let want_zstd = incoming_encoding
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("zstd"))
-                || should_compress_zstd(spec, &method, &parsed_url, false, &patched);
-            if want_zstd {
+            if is_standalone_stateful_post {
+                let active_plain = rewritten_plain_json.as_deref().or(decoded_plain.as_deref());
+                if let Some(reordered) =
+                    active_plain.and_then(crate::ws_relay::http_client_metadata_in_hashmap_order)
+                {
+                    rewritten_plain_json = Some(reordered);
+                }
+            }
+
+            let out_body = if let Some(patched) = rewritten_plain_json {
+                let want_zstd = incoming_encoding
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("zstd"))
+                    || should_compress_zstd(spec, &method, &parsed_url, false, &patched);
+                if want_zstd {
+                    header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+                    let compressed = zstd::stream::encode_all(Cursor::new(&patched), 3)
+                        .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(&patched));
+                    Bytes::from(compressed)
+                } else {
+                    header_map.remove(header::CONTENT_ENCODING);
+                    Bytes::from(patched)
+                }
+            } else if should_compress_zstd(spec, &method, &parsed_url, has_content_encoding, &body)
+            {
                 header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-                let compressed = zstd::stream::encode_all(Cursor::new(&patched), 3)
-                    .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(&patched));
+                let compressed = zstd::stream::encode_all(Cursor::new(body.as_ref()), 3)
+                    .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(&body));
                 Bytes::from(compressed)
             } else {
-                header_map.remove(header::CONTENT_ENCODING);
-                Bytes::from(patched)
-            }
-        } else if should_compress_zstd(spec, &method, &parsed_url, has_content_encoding, &body) {
-            header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-            let compressed = zstd::stream::encode_all(Cursor::new(body.as_ref()), 3)
-                .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(&body));
-            Bytes::from(compressed)
-        } else {
-            body
+                body
+            };
+            (out_body, tracking)
         };
 
         let custom_ca = cached_custom_ca();
@@ -696,9 +854,8 @@ impl CodexHttpPool {
         // (model-provider request_setup.rs `http_transport`, per attempt) and
         // for the accounts check: a new connection each time, never a pooled
         // one. Other requests keep the cached client.
-        let fresh_connection = is_codex_post
-            || (spec.from_bridge
-                && parsed_url.path() == crate::accounts_check::ACCOUNTS_CHECK_PATH);
+        let fresh_connection =
+            is_responses_post || (spec.from_bridge && parsed_url.path() == ACCOUNTS_CHECK_PATH);
         let cache_client = !spec.ephemeral && !fresh_connection;
         let client = self.get_or_build_client(
             PoolKey {
@@ -715,12 +872,19 @@ impl CodexHttpPool {
         )?;
 
         // `accept-encoding` is only filled in when the caller sent none (above):
-        // a caller's own value stays, because then the core hands the body to
-        // the caller undecoded (clitransport `callerHadAcceptEncoding`).
-        if is_codex_post {
+        // a caller's own value (such as `identity` on Statsig `/v1/rgstr`) stays.
+        if is_responses_post {
             header_map = order_codex_http_headers(header_map);
         } else if is_wham_request(spec, &parsed_url) {
             header_map = order_wham_headers(header_map);
+        } else if is_analytics_events_request(spec, &parsed_url) {
+            header_map = order_analytics_headers(header_map);
+        } else if is_models_request(spec, &parsed_url) {
+            header_map = order_models_headers(header_map);
+        } else if spec.from_bridge && is_otlp_metrics_endpoint(&parsed_url) {
+            header_map = order_otlp_metrics_headers(header_map);
+        } else if spec.from_bridge && is_ab_chatgpt_v1_endpoint(&parsed_url) {
+            header_map = order_statsig_rgstr_headers(header_map);
         }
 
         let resp = client
@@ -731,10 +895,10 @@ impl CodexHttpPool {
             .await
             .map_err(|err| format_reqwest_error(&err))?;
 
-        if !spec.ephemeral {
+        if !spec.from_bridge && !spec.ephemeral {
             self.cookies
                 .record_header_map(&scope, resp.url(), resp.headers());
-            if !resp.status().is_success() && is_codex_post {
+            if !resp.status().is_success() && is_standalone_stateful_post {
                 self.cookies.evict_routing_affinity(&scope);
             }
             if let Some((ref tid, ref scan)) = turn_tracking {
@@ -806,6 +970,9 @@ fn should_compress_zstd(
 ) -> bool {
     if has_content_encoding || body.is_empty() || *method != Method::POST {
         return false;
+    }
+    if is_otlp_metrics_endpoint(url) {
+        return true;
     }
     if spec.from_bridge {
         return spec.compress_zstd;
@@ -1043,7 +1210,7 @@ mod tests {
     fn codex_http_headers_follow_the_official_insertion_order() {
         let shuffled = [
             ("cookie", "__cf_bm=1"),
-            ("user-agent", "codex_cli_rs/0.177.3"),
+            ("user-agent", "codex_cli_rs/0.179.0"),
             ("thread-id", "th"),
             ("authorization", "Bearer t"),
             ("content-type", "application/json"),
@@ -1055,7 +1222,7 @@ mod tests {
             ("x-custom", "1"),
             ("accept", "text/event-stream"),
             ("content-encoding", "zstd"),
-            ("version", "0.177.3"),
+            ("version", "0.179.0"),
             ("chatgpt-account-id", "acct"),
             ("x-client-request-id", "th"),
             ("x-codex-window-id", "th:0"),
@@ -1176,15 +1343,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn core_compressed_body_is_recompressed_like_codex_rs() {
+    async fn bridge_passes_precompressed_zstd_zero_copy_and_compresses_plain_when_requested() {
         let plain = br#"{"model":"gpt-6","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello hello hello hello"}]}]}"#.to_vec();
-        // Another encoder (level 19 with a checksum) stands in for the core's.
+        // Pre-compressed zstd body from Core (`content-encoding: zstd`) must be
+        // forwarded zero-copy without double decompression/recompression.
         let mut enc = zstd::stream::Encoder::new(Vec::new(), 19).unwrap();
         enc.include_checksum(true).unwrap();
         std::io::Write::write_all(&mut enc, &plain).unwrap();
-        let foreign = enc.finish().unwrap();
+        let precompressed = enc.finish().unwrap();
         let official = zstd::stream::encode_all(Cursor::new(&plain), 3).unwrap();
-        assert_ne!(foreign, official);
+        assert_ne!(precompressed, official);
 
         let headers = vec![
             ("authorization".to_string(), "Bearer t".to_string()),
@@ -1192,10 +1360,28 @@ mod tests {
             ("content-type".to_string(), "application/json".to_string()),
             ("accept-encoding".to_string(), "gzip, zstd".to_string()),
             ("thread-id".to_string(), "th".to_string()),
-            ("version".to_string(), "0.177.3".to_string()),
+            ("version".to_string(), "0.179.0".to_string()),
+            (
+                "x-sub2api-codex-obs-ctx".to_string(),
+                r#"{"account_id":42,"proxy_fp":"direct"}"#.to_string(),
+            ),
+            ("X-Sub2Api-Custom-Internal".to_string(), "drop".to_string()),
+            ("cookie".to_string(), "__cf_bm=a".to_string()),
+            ("cookie".to_string(), "__oailb=b".to_string()),
         ];
-        let (names, head, body) = capture_one_request(headers, foreign, false).await;
-        assert_eq!(body, official);
+        let (names, head, body) = capture_one_request(headers, precompressed.clone(), false).await;
+        assert_eq!(
+            body, precompressed,
+            "pre-compressed zstd body must be sent zero-copy"
+        );
+        assert!(
+            !head.to_ascii_lowercase().contains("x-sub2api-"),
+            "x-sub2api-* headers must never leak upstream: {head}"
+        );
+        assert!(
+            head.contains("\r\ncookie: __cf_bm=a; __oailb=b\r\n"),
+            "multiple cookie headers must be merged into one at the end: {head}"
+        );
         assert!(
             head.contains("\r\naccept-encoding: gzip, zstd\r\n"),
             "{head}"
@@ -1207,16 +1393,164 @@ mod tests {
         assert!(pos("content-encoding") < pos("content-type"));
         assert!(pos("content-type") < pos("authorization"));
         assert!(pos("authorization") < pos("accept-encoding"));
+        assert!(pos("accept-encoding") < pos("cookie"));
 
-        // A plain body with compress_zstd is compressed here the same way.
+        // A plain body with compress_zstd is compressed with Rust zstd level 3.
         let headers = vec![("thread-id".to_string(), "th".to_string())];
         let (_, head, body) = capture_one_request(headers, plain.clone(), true).await;
         assert_eq!(body, official);
-        // Without one, the official value is filled in.
         assert!(
             head.contains("\r\naccept-encoding: zstd,gzip\r\n"),
             "{head}"
         );
+    }
+
+    #[tokio::test]
+    async fn analytics_models_otlp_and_statsig_endpoints_match_official_wire_fingerprints() {
+        // 1. POST /backend-api/codex/analytics-events/events
+        let analytics_shuffled = vec![
+            ("cookie".into(), "__cf_bm=bm1".into()),
+            ("accept".into(), "*/*".into()),
+            ("chatgpt-account-id".into(), "acct-1".into()),
+            ("authorization".into(), "Bearer tok".into()),
+            ("content-type".into(), "application/json".into()),
+            ("x-openai-product-sku".into(), "codex".into()),
+            ("user-agent".into(), "codex-tui/0.179.0".into()),
+            ("originator".into(), "codex-tui".into()),
+            ("x-openai-fedramp".into(), "true".into()),
+            ("x-openai-internal-codex-residency".into(), "us".into()),
+            (
+                "x-sub2api-codex-obs-ctx".into(),
+                r#"{"account_id":1}"#.into(),
+            ),
+            ("x-claude-code-session-id".into(), "must-strip".into()),
+            ("anthropic-beta".into(), "must-strip".into()),
+            ("x-stainless-os".into(), "must-strip".into()),
+            ("x-goog-api-client".into(), "must-strip".into()),
+        ];
+        let (names, head, body) = capture_request(
+            "POST",
+            "/backend-api/codex/analytics-events/events",
+            analytics_shuffled,
+            br#"{"events":[]}"#.to_vec(),
+            false,
+        )
+        .await;
+        assert_eq!(body, br#"{"events":[]}"#);
+        assert!(!head.to_ascii_lowercase().contains("x-sub2api-"));
+        assert!(!head.to_ascii_lowercase().contains("x-claude-"));
+        assert!(!head.to_ascii_lowercase().contains("anthropic-"));
+        assert!(!head.to_ascii_lowercase().contains("x-stainless-"));
+        assert!(!head.to_ascii_lowercase().contains("x-goog-"));
+        assert_eq!(
+            names,
+            [
+                "authorization",
+                "chatgpt-account-id",
+                "x-openai-fedramp",
+                "content-type",
+                "x-openai-product-sku",
+                "originator",
+                "user-agent",
+                "x-openai-internal-codex-residency",
+                "accept",
+                "accept-encoding",
+                "cookie",
+                "host",
+                "content-length",
+            ],
+            "{head}"
+        );
+
+        // 2. GET /backend-api/codex/models?client_version=0.179.0 (only passed headers, no fabricated version)
+        let models_shuffled = vec![
+            ("cookie".into(), "__cf_bm=bm1".into()),
+            ("accept".into(), "*/*".into()),
+            ("user-agent".into(), "codex-tui/0.179.0".into()),
+            ("originator".into(), "codex-tui".into()),
+            ("chatgpt-account-id".into(), "acct-1".into()),
+            ("authorization".into(), "Bearer tok".into()),
+            ("x-sub2api-any".into(), "secret".into()),
+        ];
+        let (names, head, _) = capture_request(
+            "GET",
+            "/backend-api/codex/models?client_version=0.179.0",
+            models_shuffled,
+            Vec::new(),
+            false,
+        )
+        .await;
+        assert!(!head.to_ascii_lowercase().contains("version:"));
+        assert!(!head.to_ascii_lowercase().contains("x-sub2api-"));
+        assert_eq!(
+            names,
+            [
+                "authorization",
+                "chatgpt-account-id",
+                "originator",
+                "user-agent",
+                "accept",
+                "accept-encoding",
+                "cookie",
+                "host",
+            ],
+            "{head}"
+        );
+
+        // 3. POST /otlp/v1/metrics: auto-zstd level 3 when content-encoding is absent, exact header order
+        let otlp_plain = br#"{"resourceMetrics":[{"scopeMetrics":[]}]}"#.to_vec();
+        let expected_otlp_zstd = zstd::stream::encode_all(Cursor::new(&otlp_plain), 3).unwrap();
+        let otlp_shuffled = vec![
+            ("accept".into(), "*/*".into()),
+            ("user-agent".into(), "OTel-OTLP-Exporter-Rust/0.31.0".into()),
+            ("content-type".into(), "application/json".into()),
+            ("statsig-api-key".into(), "client-key".into()),
+            ("X-SUB2API-INTERNAL".into(), "never".into()),
+        ];
+        let (names, head, body) =
+            capture_request("POST", "/otlp/v1/metrics", otlp_shuffled, otlp_plain, false).await;
+        assert_eq!(body, expected_otlp_zstd);
+        assert!(!head.to_ascii_lowercase().contains("x-sub2api-"));
+        assert_eq!(
+            names,
+            [
+                "statsig-api-key",
+                "content-encoding",
+                "content-type",
+                "user-agent",
+                "accept",
+                "accept-encoding",
+                "host",
+                "content-length",
+            ],
+            "{head}"
+        );
+        assert!(head.contains("\r\ncontent-encoding: zstd\r\n"), "{head}");
+
+        // 4. POST /v1/rgstr & /v1/initialize: strictly preserve `accept-encoding: identity`
+        for statsig_path in ["/v1/rgstr?k=client-key", "/v1/initialize?k=client-key"] {
+            let rgstr_headers = vec![
+                ("content-type".into(), "application/json".into()),
+                ("accept-encoding".into(), "identity".into()),
+                ("accept".into(), "*/*".into()),
+                ("x-sub2api-trace".into(), "strip-me".into()),
+            ];
+            let (_, head, body) = capture_request(
+                "POST",
+                statsig_path,
+                rgstr_headers,
+                br#"{"events":[]}"#.to_vec(),
+                false,
+            )
+            .await;
+            assert_eq!(body, br#"{"events":[]}"#);
+            assert!(
+                head.contains("\r\naccept-encoding: identity\r\n"),
+                "must preserve accept-encoding: identity on {statsig_path}: {head}"
+            );
+            assert!(!head.contains("zstd,gzip"), "{head}");
+            assert!(!head.to_ascii_lowercase().contains("x-sub2api-"), "{head}");
+        }
     }
     /// The core's `/wham/*` requests arrive with their headers in map
     /// order; they leave with the official TUI's (golden-0.174.0
@@ -1229,7 +1563,7 @@ mod tests {
             ("x-openai-codex-luna-reserve".to_string(), "1".to_string()),
             ("chatgpt-account-id".to_string(), "acct".to_string()),
             ("authorization".to_string(), "Bearer t".to_string()),
-            ("user-agent".to_string(), "codex-tui/0.177.3".to_string()),
+            ("user-agent".to_string(), "codex-tui/0.179.0".to_string()),
         ];
         let (names, head, body) = capture_request(
             "GET",

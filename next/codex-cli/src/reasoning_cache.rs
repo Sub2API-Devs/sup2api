@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use flate2::write::GzDecoder;
 use ring::digest::{digest, SHA256};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::cookies::ChatGptCookieStore;
@@ -367,14 +368,23 @@ fn assistant_message_hash(item: &Value) -> Option<String> {
     Some(short_sha256_hex(trimmed.as_bytes()))
 }
 
-enum StreamDecoder {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AnchoredReasoningItem {
+    pub anchor_kind: String,
+    pub anchor: String,
+    pub raw_json: String,
+}
+
+pub(crate) const MAX_STREAM_LINE_BUFFER_BYTES: usize = MAX_LINE_BUFFER_BYTES;
+
+pub(crate) enum StreamDecoder {
     Identity,
     Gzip(Box<GzDecoder<Vec<u8>>>),
     Zstd(zstd::stream::write::Decoder<'static, Vec<u8>>),
 }
 
 impl StreamDecoder {
-    fn new(content_encoding: Option<&str>) -> Self {
+    pub(crate) fn new(content_encoding: Option<&str>) -> Self {
         match content_encoding
             .map(|s| s.trim().to_ascii_lowercase())
             .as_deref()
@@ -387,7 +397,7 @@ impl StreamDecoder {
         }
     }
 
-    fn push_and_take(&mut self, chunk: &[u8]) -> Vec<u8> {
+    pub(crate) fn push_and_take(&mut self, chunk: &[u8]) -> Vec<u8> {
         match self {
             Self::Identity => chunk.to_vec(),
             Self::Gzip(gz) => {
@@ -406,6 +416,131 @@ impl StreamDecoder {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ReasoningAnchorExtractor {
+    pending_direct: Vec<CachedReasoningItem>,
+    pre_call_fallback: Vec<CachedReasoningItem>,
+    items: Vec<AnchoredReasoningItem>,
+}
+
+impl ReasoningAnchorExtractor {
+    pub(crate) fn observe_output_item(&mut self, item: &Value) {
+        self.observe_output_item_with_cache(item, None);
+    }
+
+    fn observe_output_item_with_cache(
+        &mut self,
+        item: &Value,
+        cache_ctx: Option<(&ReasoningCache, &str, &str)>,
+    ) {
+        let typ = item
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        match typ {
+            "reasoning" => {
+                let Some(enc) = item
+                    .get("encrypted_content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| is_valid_openai_fernet(s))
+                else {
+                    return;
+                };
+                let summary = item
+                    .get("summary")
+                    .filter(|v| v.is_array())
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let clean_item = json!({
+                    "type": "reasoning",
+                    "summary": summary,
+                    "encrypted_content": enc,
+                });
+                self.pending_direct.push(CachedReasoningItem {
+                    enc_hash: short_sha256_hex(enc.as_bytes()),
+                    item_value: clean_item,
+                });
+            }
+            "" | "message" => {
+                let role = item
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if role.eq_ignore_ascii_case("assistant") {
+                    if let Some(mhash) = assistant_message_hash(item) {
+                        if !self.pending_direct.is_empty() {
+                            let captured = std::mem::take(&mut self.pending_direct);
+                            for c in &captured {
+                                if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                                    self.items.push(AnchoredReasoningItem {
+                                        anchor_kind: "msg_hash".to_string(),
+                                        anchor: mhash.clone(),
+                                        raw_json,
+                                    });
+                                }
+                            }
+                            if let Some((cache, scope, thread_id)) = cache_ctx {
+                                cache.record_msg_binding(scope, thread_id, mhash, captured.clone());
+                            }
+                            self.pre_call_fallback = captured;
+                        }
+                    }
+                }
+            }
+            "function_call" | "custom_tool_call" => {
+                if let Some(call_id) = item
+                    .get("call_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let direct = std::mem::take(&mut self.pending_direct);
+                    let pre_msg_fallback = std::mem::take(&mut self.pre_call_fallback);
+                    for c in &pre_msg_fallback {
+                        if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                            self.items.push(AnchoredReasoningItem {
+                                anchor_kind: "pre_msg_fallback".to_string(),
+                                anchor: call_id.to_string(),
+                                raw_json,
+                            });
+                        }
+                    }
+                    for c in &direct {
+                        if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                            self.items.push(AnchoredReasoningItem {
+                                anchor_kind: "call_id".to_string(),
+                                anchor: call_id.to_string(),
+                                raw_json,
+                            });
+                        }
+                    }
+                    if (!direct.is_empty() || !pre_msg_fallback.is_empty()) && cache_ctx.is_some() {
+                        if let Some((cache, scope, thread_id)) = cache_ctx {
+                            cache.record_call_binding(
+                                scope,
+                                thread_id,
+                                call_id.to_string(),
+                                CallReasoningBinding {
+                                    pre_msg_fallback,
+                                    direct,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn into_items(self) -> Vec<AnchoredReasoningItem> {
+        self.items
+    }
+}
+
 /// Zero-delay pass-through SSE / JSON observer that extracts `response.output_item.done`
 /// `reasoning.encrypted_content` items into [`ReasoningCache`] and invalidates
 /// [`TurnStateStore`] if the upstream stream emits an `error` or `response.failed` event.
@@ -418,8 +553,7 @@ pub struct ReasoningStreamObserver {
     cookies: Arc<ChatGptCookieStore>,
     decoder: StreamDecoder,
     line_buf: Vec<u8>,
-    pending_direct: Vec<CachedReasoningItem>,
-    pre_call_fallback: Vec<CachedReasoningItem>,
+    extractor: ReasoningAnchorExtractor,
 }
 
 impl ReasoningStreamObserver {
@@ -444,8 +578,7 @@ impl ReasoningStreamObserver {
             cookies,
             decoder: StreamDecoder::new(content_encoding),
             line_buf: Vec::new(),
-            pending_direct: Vec::new(),
-            pre_call_fallback: Vec::new(),
+            extractor: ReasoningAnchorExtractor::default(),
         }
     }
 
@@ -531,81 +664,10 @@ impl ReasoningStreamObserver {
     }
 
     fn observe_output_item(&mut self, item: &Value) {
-        let typ = item
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim();
-        match typ {
-            "reasoning" => {
-                let Some(enc) = item
-                    .get("encrypted_content")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| is_valid_openai_fernet(s))
-                else {
-                    return;
-                };
-                let summary = item
-                    .get("summary")
-                    .filter(|v| v.is_array())
-                    .cloned()
-                    .unwrap_or_else(|| json!([]));
-                let clean_item = json!({
-                    "type": "reasoning",
-                    "summary": summary,
-                    "encrypted_content": enc,
-                });
-                self.pending_direct.push(CachedReasoningItem {
-                    enc_hash: short_sha256_hex(enc.as_bytes()),
-                    item_value: clean_item,
-                });
-            }
-            "" | "message" => {
-                let role = item
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                if role.eq_ignore_ascii_case("assistant") {
-                    if let Some(mhash) = assistant_message_hash(item) {
-                        if !self.pending_direct.is_empty() {
-                            let captured = std::mem::take(&mut self.pending_direct);
-                            self.cache.record_msg_binding(
-                                &self.scope,
-                                &self.thread_id,
-                                mhash,
-                                captured.clone(),
-                            );
-                            self.pre_call_fallback = captured;
-                        }
-                    }
-                }
-            }
-            "function_call" | "custom_tool_call" => {
-                if let Some(call_id) = item
-                    .get("call_id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let direct = std::mem::take(&mut self.pending_direct);
-                    let pre_msg_fallback = std::mem::take(&mut self.pre_call_fallback);
-                    if !direct.is_empty() || !pre_msg_fallback.is_empty() {
-                        self.cache.record_call_binding(
-                            &self.scope,
-                            &self.thread_id,
-                            call_id.to_string(),
-                            CallReasoningBinding {
-                                pre_msg_fallback,
-                                direct,
-                            },
-                        );
-                    }
-                }
-            }
-            _ => {}
-        }
+        self.extractor.observe_output_item_with_cache(
+            item,
+            Some((&self.cache, &self.scope, &self.thread_id)),
+        );
     }
 }
 

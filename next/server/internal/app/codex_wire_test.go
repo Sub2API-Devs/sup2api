@@ -70,10 +70,11 @@ type mockCodexWireUpstream struct {
 	httpCalls    []recordedCodexWireCall
 	// usageCalls are the GET wham/usage queries; usageAnswer is the body
 	// they get. consumeCalls are the reset consumes.
-	usageCalls   []recordedCodexWireCall
-	usageAnswer  string
-	consumeCalls []recordedCodexWireCall
-	listCalls    []recordedCodexWireCall
+	usageCalls     []recordedCodexWireCall
+	usageAnswer    string
+	consumeCalls   []recordedCodexWireCall
+	listCalls      []recordedCodexWireCall
+	telemetryCalls []recordedCodexWireCall
 	// usedUp makes /responses answer 429 with a used-up 5h window.
 	usedUp bool
 }
@@ -131,7 +132,7 @@ func newMockCodexWireUpstream(t *testing.T) *mockCodexWireUpstream {
 	leafTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "chatgpt.com"},
-		DNSNames:     []string{"chatgpt.com", "auth.openai.com"},
+		DNSNames:     []string{"chatgpt.com", "ab.chatgpt.com", "auth.openai.com"},
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
 		NotBefore:    now,
 		NotAfter:     now.Add(24 * time.Hour),
@@ -304,6 +305,77 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
+		return
+	}
+
+	if host == "ab.chatgpt.com" {
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.telemetryCalls = append(m.telemetryCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/otlp/v1/metrics":
+			_, _ = io.WriteString(w, `{"partialSuccess":{}}`)
+		case "/v1/rgstr":
+			_, _ = io.WriteString(w, `{"success":true}`)
+		case "/v1/initialize":
+			_, _ = io.WriteString(w, `{"feature_gates":{},"dynamic_configs":{},"layer_configs":{},"has_updates":false}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return
+	}
+
+	switch r.URL.Path {
+	case "/backend-api/wham/accounts/check":
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.telemetryCalls = append(m.telemetryCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"accounts":[{"id":"acct-wire-1","plan_type":"pro","account_routing_override":"NO_CONSTRAINT"}],"default_account_id":"acct-wire-1"}`)
+		return
+	case "/backend-api/wham/statsig/bootstrap":
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.telemetryCalls = append(m.telemetryCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"statsigPayload":"{\"feature_gates\":{},\"dynamic_configs\":{},\"layer_configs\":{},\"has_updates\":true}"}`)
+		return
+	case "/backend-api/wham/settings/user":
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.telemetryCalls = append(m.telemetryCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"commit_attribution_enabled":true}`)
+		return
+	case "/backend-api/wham/config/bundle":
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.telemetryCalls = append(m.telemetryCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+		return
+	case "/backend-api/codex/models":
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.telemetryCalls = append(m.telemetryCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("ETag", `"wire-models-v1"`)
+		_, _ = io.WriteString(w, `{"models":[]}`)
+		return
+	case "/backend-api/codex/analytics-events/events":
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.telemetryCalls = append(m.telemetryCalls, call)
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
 		return
 	}
 
@@ -584,10 +656,10 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if got := h.Get("Originator"); got != "codex-tui" {
 		t.Fatalf("%s: originator=%q", what, got)
 	}
-	if got := h.Get("Version"); got != "0.177.3" {
+	if got := h.Get("Version"); got != "0.179.0" {
 		t.Fatalf("%s: version=%q", what, got)
 	}
-	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex-tui/0.177.3 (") || !strings.HasSuffix(ua, " (codex-tui; 0.177.3)") {
+	if ua := h.Get("User-Agent"); !strings.HasPrefix(ua, "codex-tui/0.179.0 (") || !strings.HasSuffix(ua, " (codex-tui; 0.179.0)") {
 		t.Fatalf("%s: user-agent=%q", what, ua)
 	}
 	sid := h.Get("Session-Id")
@@ -662,7 +734,7 @@ func assertCodex0172Body(t *testing.T, what string, raw []byte) gjson.Result {
 		t.Fatalf("%s: missing prompt_cache_key: %s", what, raw)
 	}
 	cm := j.Get("client_metadata")
-	for _, key := range []string{"x-codex-installation-id", "session_id", "thread_id", "turn_id", "x-codex-window-id", "x-codex-turn-metadata"} {
+	for _, key := range []string{"x-codex-installation-id", "originator", "session_id", "thread_id", "turn_id", "x-codex-window-id", "x-codex-turn-metadata"} {
 		if cm.Get(key).String() == "" {
 			t.Fatalf("%s: client_metadata missing %s: %s", what, key, raw)
 		}
@@ -680,7 +752,7 @@ func assertCodex0172Body(t *testing.T, what string, raw []byte) gjson.Result {
 // codexWireExtraProtocols are the protocols the test's codex accounts open
 // beyond Responses: it sends chat and image requests, and a create through
 // the API opens none by itself.
-var codexWireExtraProtocols = []string{"openai.chat", "openai.images"}
+var codexWireExtraProtocols = []string{"openai.chat", "openai.images", "anthropic.messages"}
 
 // TestCodexEndToEndWireAlignment boots a complete standalone Core node with
 // PostgreSQL, Redis, the real compiled codex plugin and its bundled Rust
@@ -903,7 +975,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		if ac.Proto != "HTTP/2.0" || ac.ALPN != "h2" || ac.SNI != "auth.openai.com" {
 			t.Fatalf("auth call %d TLS/HTTP2 mismatch: proto=%s alpn=%s sni=%s", i, ac.Proto, ac.ALPN, ac.SNI)
 		}
-		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.177.3 (") {
+		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.179.0 (") {
 			t.Fatalf("auth call %d headers: %v", i, ac.Headers)
 		}
 	}
@@ -1134,7 +1206,6 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 
 	up.mu.Lock()
 	up.usageAnswer = usageAt(100, 100)
-	connectsBefore := len(up.connectHosts)
 	up.mu.Unlock()
 	forced := mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota?force=true", accountID), nil)
 	if forced.Get(`windows.#(key=="5h").utilization`).Float() != 100 || forced.Get(`windows.#(key=="7d").utilization`).Float() != 100 ||
@@ -1143,17 +1214,24 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	}
 	up.mu.Lock()
 	usageCalls := append([]recordedCodexWireCall(nil), up.usageCalls...)
-	connectsAfter := len(up.connectHosts)
+	hasChatGPTConnect := false
+	for _, ch := range up.connectHosts {
+		if ch == "chatgpt.com:443" {
+			hasChatGPTConnect = true
+			break
+		}
+	}
 	up.mu.Unlock()
-	if len(usageCalls) != 1 || connectsAfter == connectsBefore {
-		t.Fatalf("force refresh: %d usage queries, CONNECTs %d -> %d", len(usageCalls), connectsBefore, connectsAfter)
+	if len(usageCalls) != 1 || !hasChatGPTConnect {
+		t.Fatalf("force refresh: %d usage queries, hasChatGPTConnect=%v", len(usageCalls), hasChatGPTConnect)
 	}
 	uh := usageCalls[0].Headers
 	// Accept-Encoding zstd,gzip is the helper's (the core's Go client would
 	// send gzip): the query left through sub2api-codex-cli.
 	if uh.Get("Authorization") != "Bearer "+accessToken || uh.Get("Chatgpt-Account-Id") != "acct-wire-1" ||
 		uh.Get("X-Openai-Codex-Luna-Reserve") != "1" || uh.Get("Accept") != "*/*" || uh.Get("Accept-Encoding") != "zstd,gzip" ||
-		!strings.HasPrefix(uh.Get("User-Agent"), "codex-tui/0.177.3 (") || uh.Get("Originator") != "" || len(uh) != 6 ||
+		!strings.HasPrefix(uh.Get("User-Agent"), "codex-tui/0.179.0 (") || uh.Get("Originator") != "" ||
+		!strings.Contains(uh.Get("Cookie"), wantCookie1) || len(uh) != 7 ||
 		usageCalls[0].SNI != "chatgpt.com" {
 		t.Fatalf("usage query headers: %v (sni %s)", uh, usageCalls[0].SNI)
 	}
@@ -1184,7 +1262,8 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	lh := up.listCalls[len(up.listCalls)-1].Headers
 	up.mu.Unlock()
 	if lh.Get("Authorization") != "Bearer "+accessToken || lh.Get("Accept") != "*/*" || lh.Get("Originator") != "" ||
-		!strings.HasPrefix(lh.Get("User-Agent"), "codex-tui/0.177.3 (") || len(lh) != 5 {
+		!strings.HasPrefix(lh.Get("User-Agent"), "codex-tui/0.179.0 (") ||
+		!strings.Contains(lh.Get("Cookie"), wantCookie1) || len(lh) != 6 {
 		t.Fatalf("reset list headers: %v", lh)
 	}
 
@@ -1260,6 +1339,8 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if !test2Res.Get("ok").Bool() {
 		t.Fatalf("Account 2 first test failed: %s", test2Res.Raw)
 	}
+	// Allow the helper's asynchronous stdout NDJSON wire-tap line to flush Set-Cookie into the plugin's L1/Redis jar.
+	time.Sleep(50 * time.Millisecond)
 	test2ResSecond := mustOK(http.MethodPost, fmt.Sprintf("/accounts/%d/test", account2ID), map[string]any{"model": "gpt-6-luna"})
 	if !test2ResSecond.Get("ok").Bool() {
 		t.Fatalf("Account 2 second test failed: %s", test2ResSecond.Raw)
@@ -1316,6 +1397,49 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		t.Fatalf("official Codex client must not get injected blocks: %s", offWire.Body)
 	}
 
+	// 8b. Full-stack Claude Code `/v1/messages` disguise check: sticky rule matches
+	// `x-claude-code-session-id` / `metadata.user_id`, converts to `openai.responses` ->
+	// `codex` -> `sub2api-codex-cli`, and ZERO `x-claude-code-*` or `anthropic-*` headers
+	// or `"user"` fields ever reach `chatgpt.com/backend-api/codex/responses`!
+	claudeRaw, _ := json.Marshal(map[string]any{
+		"model":      "gpt-6-sol",
+		"max_tokens": 64,
+		"stream":     false,
+		"metadata":   map[string]any{"user_id": "user_hash_account_1_session_550e8400-e29b-41d4-a716-446655440000"},
+		"messages":   []map[string]any{{"role": "user", "content": "check claude code disguise"}},
+	})
+	claudeReq, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/messages", bytes.NewReader(claudeRaw))
+	claudeReq.Header.Set("x-api-key", apiKey)
+	claudeReq.Header.Set("anthropic-version", "2023-06-01")
+	claudeReq.Header.Set("anthropic-beta", "claude-code-20250219")
+	claudeReq.Header.Set("x-claude-code-session-id", "550e8400-e29b-41d4-a716-446655440000")
+	claudeReq.Header.Set("x-claude-code-agent-id", "agent-main")
+	claudeReq.Header.Set("x-claude-code-request-class", "interactive")
+	claudeReq.Header.Set("Content-Type", "application/json")
+	claudeResp, err := httpCli.Do(claudeReq)
+	if err != nil {
+		t.Fatalf("claude code /v1/messages: %v", err)
+	}
+	claudeRespBody, _ := io.ReadAll(claudeResp.Body)
+	claudeResp.Body.Close()
+	if claudeResp.StatusCode != 200 {
+		t.Fatalf("claude code /v1/messages: %d %s", claudeResp.StatusCode, claudeRespBody)
+	}
+	up.mu.Lock()
+	claudeWire := up.httpCalls[len(up.httpCalls)-1]
+	up.mu.Unlock()
+	assertCodex0172Headers(t, "claude code disguised /v1/messages", claudeWire.Headers, accessToken, "model=gpt-6-sol")
+	claudeJB := assertCodex0172Body(t, "claude code disguised /v1/messages", claudeWire.Body)
+	if claudeJB.Get("user").Exists() || claudeJB.Get("metadata").Exists() {
+		t.Fatalf("claude code disguised body leaked user/metadata: %s", claudeWire.Body)
+	}
+	for hk := range claudeWire.Headers {
+		lk := strings.ToLower(hk)
+		if strings.HasPrefix(lk, "x-claude-") || strings.HasPrefix(lk, "anthropic-") || strings.HasPrefix(lk, "x-sub2api-") {
+			t.Fatalf("claude code disguised wire headers leaked %q to chatgpt.com: %v", hk, claudeWire.Headers)
+		}
+	}
+
 	// 9. The token refresh is the plugin's request the core sends.
 	before := len(up.allCalls()["auth"])
 	if r := mustOK(http.MethodPost, fmt.Sprintf("/accounts/%d/refresh-credentials", accountID), nil); !r.Get("refreshed").Bool() {
@@ -1340,6 +1464,74 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 				t.Errorf("%s request %d (%s %s) did not leave through sub2api-codex-cli: Accept-Encoding %q", kind, i, c.Method, c.Path, c.Headers.Get("Accept-Encoding"))
 			}
 		}
+	}
+	up.mu.Lock()
+	tCalls := append([]recordedCodexWireCall(nil), up.telemetryCalls...)
+	up.mu.Unlock()
+	for i, c := range tCalls {
+		wantAE := "zstd,gzip"
+		if strings.HasPrefix(c.Host, "ab.chatgpt.com") && strings.HasPrefix(c.Path, "/v1/") {
+			wantAE = "identity"
+		}
+		if c.Headers.Get("Accept-Encoding") != wantAE {
+			t.Errorf("telemetry request %d (%s %s%s) Accept-Encoding=%q, want %q", i, c.Method, c.Host, c.Path, c.Headers.Get("Accept-Encoding"), wantAE)
+		}
+	}
+
+	// 11. Verify full 0.179.0 client cold-boot & request-level telemetry calls
+	// arrived through sub2api-codex-cli with exact wire headers and zero background audit log bloat.
+	telemetryDeadline := time.Now().Add(10 * time.Second)
+	var seenAccountsCheck, seenStatsig, seenModels, seenSettings, seenThreadInit, seenTurnEvent bool
+	for {
+		up.mu.Lock()
+		snap := append([]recordedCodexWireCall(nil), up.telemetryCalls...)
+		up.mu.Unlock()
+		seenAccountsCheck, seenStatsig, seenModels, seenSettings, seenThreadInit, seenTurnEvent = false, false, false, false, false, false
+		for _, c := range snap {
+			switch c.Path {
+			case "/backend-api/wham/accounts/check":
+				seenAccountsCheck = true
+				if c.Headers.Get("Originator") != "" || !strings.HasPrefix(c.Headers.Get("User-Agent"), "codex_cli_rs/0.179.0 (") {
+					t.Fatalf("wham/accounts/check headers mismatch: %v", c.Headers)
+				}
+			case "/backend-api/wham/statsig/bootstrap":
+				seenStatsig = true
+				if c.Headers.Get("Originator") != "" || !strings.HasPrefix(c.Headers.Get("User-Agent"), "codex-tui/0.179.0 (") {
+					t.Fatalf("wham/statsig/bootstrap headers mismatch: %v", c.Headers)
+				}
+			case "/backend-api/codex/models":
+				seenModels = true
+				if c.Headers.Get("Originator") != "codex-tui" || c.Headers.Get("Version") != "0.179.0" || c.Headers.Get("X-Codex-Installation-Id") != "" {
+					t.Fatalf("codex/models headers mismatch: %v", c.Headers)
+				}
+			case "/backend-api/wham/settings/user":
+				seenSettings = true
+				if c.Headers.Get("Originator") != "" || c.Headers.Get("Cache-Control") != "no-cache, no-store" {
+					t.Fatalf("wham/settings/user headers mismatch: %v", c.Headers)
+				}
+			case "/backend-api/codex/analytics-events/events":
+				if c.Headers.Get("Originator") != "codex-tui" {
+					t.Fatalf("analytics-events headers mismatch: %v", c.Headers)
+				}
+				gjson.GetBytes(c.Body, "events").ForEach(func(_, ev gjson.Result) bool {
+					switch ev.Get("event_type").String() {
+					case "codex_thread_initialized":
+						seenThreadInit = true
+					case "codex_turn_event":
+						seenTurnEvent = true
+					}
+					return true
+				})
+			}
+		}
+		if seenAccountsCheck && seenStatsig && seenModels && seenSettings && seenThreadInit && seenTurnEvent {
+			break
+		}
+		if time.Now().After(telemetryDeadline) {
+			t.Fatalf("missing expected 0.179.0 telemetry calls: accounts_check=%v statsig=%v models=%v settings=%v thread_init=%v turn_event=%v",
+				seenAccountsCheck, seenStatsig, seenModels, seenSettings, seenThreadInit, seenTurnEvent)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 

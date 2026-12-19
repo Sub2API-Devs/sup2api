@@ -332,6 +332,10 @@ message SendAccountRequestRequest {
   // Sent as is; Content-Type defaults to application/json when a body is
   // given and the headers set none.
   bytes body = 5;
+  // High-frequency background companion traffic (e.g. client telemetry):
+  // enforces the same account ownership, host policy, SSRF and proxy rules,
+  // without inserting a row into audit_logs per call.
+  bool background = 6;
 }
 
 message SetAccountAutomaticStateRequest {

@@ -349,7 +349,8 @@ type reasoningWire struct {
 
 // normalizeReasoningEffort clamps legacy GPT-5 `"minimal"` effort to `"low"`
 // on GPT-6 / GPT-5.6 / Daybreak models (`useResponsesLite == true`), whose
-// upstream supported set starts at `"low"` (`low`, `medium`, `high`, `xhigh`, `max`).
+// upstream supported set starts at `"low"` (`low`, `medium`, `high`, `xhigh`, `max`),
+// and falls back to the model's default effort on unrecognized effort strings.
 func normalizeReasoningEffort(effort string, profile codexModelProfile) string {
 	trimmed := strings.TrimSpace(effort)
 	if trimmed == "" {
@@ -363,109 +364,276 @@ func normalizeReasoningEffort(effort string, profile codexModelProfile) string {
 	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
 		return lower
 	default:
-		return trimmed
+		if profile.defaultReasoningEffort != "" {
+			return profile.defaultReasoningEffort
+		}
+		return "medium"
 	}
 }
 
-// applyModelDefaults inspects `reasoning` (`effort`, `summary`, `context`) and
-// `text.verbosity` field by field and populates only the missing defaults from
-// official `models.json` while preserving any explicit client values.
-func applyModelDefaults(
+func normalizeReasoningSummaryValue(raw string) (summary string, explicitlyOmitted, valid bool) {
+	switch norm := strings.ToLower(strings.TrimSpace(raw)); norm {
+	case "":
+		return "", false, false
+	case "none":
+		return "", true, true
+	case "auto", "concise", "detailed":
+		return norm, false, true
+	default:
+		return "", false, false
+	}
+}
+
+func normalizeReasoningContextValue(raw string, allowAllTurns bool) string {
+	switch norm := strings.ToLower(strings.TrimSpace(raw)); norm {
+	case "auto", "current_turn":
+		return norm
+	case "all_turns":
+		if allowAllTurns {
+			return "all_turns"
+		}
+		return ""
+	default:
+		return ""
+	}
+}
+
+// sanitizeAndApplyReasoningAndText validates and normalizes top-level
+// `reasoning` (`effort`, `summary`, `context`) and `text` (`verbosity`,
+// `format`), stripping unknown subkeys and populating missing model defaults
+// when `populateDefaults` is true.
+func sanitizeAndApplyReasoningAndText(
 	d *jsonedit.Doc,
 	root gjson.Result,
 	profile codexModelProfile,
-	useRLite bool,
-) (effectiveEffort string, hasReasoningSummary bool) {
+	populateDefaults, useRLite, inferredLite, hasCodexTurnMetadata bool,
+) (effectiveEffort, effectiveSummary string) {
 	r := root.Get("reasoning")
-	var effortVal any
-	if r.IsObject() {
+	allowAllTurns := useRLite || inferredLite
+
+	switch {
+	case !r.Exists() || r.Type == gjson.Null:
+		if populateDefaults {
+			var effortVal any
+			if topRE := root.Get("reasoning_effort"); topRE.Type == gjson.String {
+				if s := normalizeReasoningEffort(topRE.Str, profile); s != "" {
+					effortVal = s
+					effectiveEffort = s
+				}
+			}
+			if effortVal == nil && profile.defaultReasoningEffort != "" {
+				effortVal = profile.defaultReasoningEffort
+				effectiveEffort = profile.defaultReasoningEffort
+			}
+			var summaryVal, contextVal string
+			if effortVal != nil && !strings.EqualFold(effectiveEffort, "none") {
+				summaryVal = "auto"
+			}
+			if useRLite {
+				contextVal = "all_turns"
+			}
+			if effortVal != nil || summaryVal != "" || contextVal != "" {
+				d.Set("reasoning", marshalJSONNoEscape(reasoningWire{
+					Effort:  effortVal,
+					Summary: summaryVal,
+					Context: contextVal,
+				}))
+			}
+			effectiveSummary = summaryVal
+		}
+
+	case !r.IsObject():
+		fallbackEffort := profile.defaultReasoningEffort
+		if fallbackEffort == "" {
+			fallbackEffort = "medium"
+		}
+		if r.Type == gjson.String {
+			if s := normalizeReasoningEffort(r.Str, profile); s != "" {
+				fallbackEffort = s
+			}
+		}
+		effectiveEffort = fallbackEffort
+		var summaryVal, contextVal string
+		if !strings.EqualFold(effectiveEffort, "none") {
+			summaryVal = "auto"
+		}
+		if useRLite {
+			contextVal = "all_turns"
+		}
+		d.Set("reasoning", marshalJSONNoEscape(reasoningWire{
+			Effort:  fallbackEffort,
+			Summary: summaryVal,
+			Context: contextVal,
+		}))
+		effectiveSummary = summaryVal
+
+	default:
+		var effortVal any
 		ef := r.Get("effort")
-		switch ef.Type {
-		case gjson.String:
+		switch {
+		case ef.Type == gjson.String:
 			if s := normalizeReasoningEffort(ef.Str, profile); s != "" {
 				effortVal = s
 				effectiveEffort = s
 			}
-		case gjson.Number:
-			if n := ef.Int(); n > 0 {
+		case ef.Type == gjson.Number:
+			if n := ef.Int(); n > 0 && float64(n) == ef.Float() {
 				effortVal = n
 				effectiveEffort = strconv.FormatInt(n, 10)
+			} else {
+				fb := profile.defaultReasoningEffort
+				if fb == "" {
+					fb = "medium"
+				}
+				effortVal = fb
+				effectiveEffort = fb
+			}
+		case ef.Exists() && ef.Type != gjson.Null:
+			fb := profile.defaultReasoningEffort
+			if fb == "" {
+				fb = "medium"
+			}
+			effortVal = fb
+			effectiveEffort = fb
+		}
+		if effortVal == nil && populateDefaults {
+			if topRE := root.Get("reasoning_effort"); topRE.Type == gjson.String {
+				if s := normalizeReasoningEffort(topRE.Str, profile); s != "" {
+					effortVal = s
+					effectiveEffort = s
+				}
+			}
+			if effortVal == nil && profile.defaultReasoningEffort != "" {
+				effortVal = profile.defaultReasoningEffort
+				effectiveEffort = profile.defaultReasoningEffort
 			}
 		}
-	}
-	if effortVal == nil {
-		if topRE := root.Get("reasoning_effort"); topRE.Type == gjson.String {
-			if s := normalizeReasoningEffort(topRE.Str, profile); s != "" {
-				effortVal = s
-				effectiveEffort = s
-			}
-		}
-	}
-	if effortVal == nil && profile.defaultReasoningEffort != "" {
-		effortVal = profile.defaultReasoningEffort
-		effectiveEffort = profile.defaultReasoningEffort
-	}
 
-	var summaryVal string
-	explicitSummaryNone := false
-	if r.IsObject() {
-		if sm := r.Get("summary"); sm.Type == gjson.String {
-			trimmed := strings.TrimSpace(sm.Str)
-			if strings.EqualFold(trimmed, "none") {
-				explicitSummaryNone = true
-			} else if trimmed != "" {
-				summaryVal = trimmed
+		var summaryVal string
+		explicitSummaryOmitted := false
+		sm := r.Get("summary")
+		switch {
+		case sm.Exists() && sm.Type != gjson.Null:
+			if sm.Type == gjson.String {
+				normSm, omitted, valid := normalizeReasoningSummaryValue(sm.Str)
+				if omitted {
+					explicitSummaryOmitted = true
+				} else if valid {
+					summaryVal = normSm
+				} else if !strings.EqualFold(effectiveEffort, "none") {
+					summaryVal = "auto"
+				} else {
+					explicitSummaryOmitted = true
+				}
+			} else if !strings.EqualFold(effectiveEffort, "none") {
+				summaryVal = "auto"
+			} else {
+				explicitSummaryOmitted = true
 			}
+		case hasCodexTurnMetadata && !sm.Exists():
+			// Real Codex CLI with hide_agent_reasoning omits reasoning.summary inside
+			// an explicit reasoning object; preserve that omission verbatim.
+			explicitSummaryOmitted = true
 		}
-	}
-	if summaryVal == "" && !explicitSummaryNone && effortVal != nil && !strings.EqualFold(effectiveEffort, "none") {
-		summaryVal = "auto"
-	}
+		if strings.EqualFold(effectiveEffort, "none") {
+			summaryVal = ""
+			explicitSummaryOmitted = true
+		}
+		if summaryVal == "" && !explicitSummaryOmitted && populateDefaults && effortVal != nil && !strings.EqualFold(effectiveEffort, "none") {
+			summaryVal = "auto"
+		}
 
-	var contextVal string
-	if useRLite {
-		if r.IsObject() {
-			if cx := r.Get("context"); cx.Type == gjson.String {
-				contextVal = strings.TrimSpace(cx.Str)
-			}
+		var contextVal string
+		if cx := r.Get("context"); cx.Type == gjson.String {
+			contextVal = normalizeReasoningContextValue(cx.Str, allowAllTurns)
 		}
-		if contextVal == "" {
+		if contextVal == "" && useRLite {
 			contextVal = "all_turns"
 		}
-	} else if r.IsObject() {
-		if cx := r.Get("context"); cx.Type == gjson.String {
-			trimmed := strings.TrimSpace(cx.Str)
-			if !strings.EqualFold(trimmed, "all_turns") {
-				contextVal = trimmed
-			}
+
+		if effortVal != nil || summaryVal != "" || contextVal != "" {
+			d.Set("reasoning", marshalJSONNoEscape(reasoningWire{
+				Effort:  effortVal,
+				Summary: summaryVal,
+				Context: contextVal,
+			}))
+		} else {
+			d.Set("reasoning", []byte("null"))
 		}
+		effectiveSummary = summaryVal
 	}
 
-	if effortVal != nil || summaryVal != "" || contextVal != "" {
-		d.Set("reasoning", marshalJSONNoEscape(reasoningWire{
-			Effort:  effortVal,
-			Summary: summaryVal,
-			Context: contextVal,
-		}))
-	}
+	sanitizeTextControls(d, root.Get("text"), profile, populateDefaults)
+	return effectiveEffort, effectiveSummary
+}
 
-	if profile.defaultVerbosity != "" {
-		txt := root.Get("text")
-		switch {
-		case !txt.Exists() || txt.Type == gjson.Null:
+func sanitizeTextControls(d *jsonedit.Doc, txt gjson.Result, profile codexModelProfile, populateDefaults bool) {
+	supportsVerbosity := profile.defaultVerbosity != ""
+	if !txt.Exists() || txt.Type == gjson.Null {
+		if txt.Exists() {
+			d.Delete("text")
+		}
+		if populateDefaults && supportsVerbosity {
 			d.Set("text", []byte(`{"verbosity":`+strconv.Quote(profile.defaultVerbosity)+`}`))
-		case txt.IsObject() && !txt.Get("verbosity").Exists():
-			rawTxt := []byte(txt.Raw)
-			editedTxt, err := jsonedit.Edit(rawTxt, func(sub *jsonedit.Doc) {
-				sub.Set("verbosity", []byte(strconv.Quote(profile.defaultVerbosity)))
-			})
-			if err == nil {
-				d.Replace(txt, editedTxt)
+		}
+		return
+	}
+	if !txt.IsObject() {
+		if populateDefaults && supportsVerbosity {
+			d.Set("text", []byte(`{"verbosity":`+strconv.Quote(profile.defaultVerbosity)+`}`))
+		} else {
+			d.Delete("text")
+		}
+		return
+	}
+
+	var verb string
+	if supportsVerbosity {
+		if v := txt.Get("verbosity"); v.Type == gjson.String {
+			switch nv := strings.ToLower(strings.TrimSpace(v.Str)); nv {
+			case "low", "medium", "high":
+				verb = nv
+			}
+		}
+		if verb == "" && populateDefaults {
+			verb = profile.defaultVerbosity
+		}
+	}
+
+	var fmtRaw []byte
+	if f := txt.Get("format"); f.IsObject() {
+		switch strings.TrimSpace(f.Get("type").Str) {
+		case "text":
+			fmtRaw = []byte(`{"type":"text"}`)
+		case "json_object":
+			fmtRaw = []byte(`{"type":"json_object"}`)
+		case "json_schema":
+			if f.Get("schema").IsObject() && strings.TrimSpace(f.Get("name").Str) != "" {
+				strict := "false"
+				if f.Get("strict").Type == gjson.True {
+					strict = "true"
+				}
+				schemaRaw := compactOrRawJSON([]byte(f.Get("schema").Raw))
+				nameRaw := strconv.Quote(strings.TrimSpace(f.Get("name").Str))
+				if desc := strings.TrimSpace(f.Get("description").Str); desc != "" {
+					fmtRaw = []byte(`{"type":"json_schema","strict":` + strict + `,"schema":` + string(schemaRaw) + `,"name":` + nameRaw + `,"description":` + strconv.Quote(desc) + `}`)
+				} else {
+					fmtRaw = []byte(`{"type":"json_schema","strict":` + strict + `,"schema":` + string(schemaRaw) + `,"name":` + nameRaw + `}`)
+				}
 			}
 		}
 	}
 
-	return effectiveEffort, summaryVal != ""
+	switch {
+	case verb == "" && len(fmtRaw) == 0:
+		d.Delete("text")
+	case verb != "" && len(fmtRaw) == 0:
+		d.Replace(txt, []byte(`{"verbosity":`+strconv.Quote(verb)+`}`))
+	case verb == "" && len(fmtRaw) > 0:
+		d.Replace(txt, []byte(`{"format":`+string(fmtRaw)+`}`))
+	default:
+		d.Replace(txt, []byte(`{"verbosity":`+strconv.Quote(verb)+`,"format":`+string(fmtRaw)+`}`))
+	}
 }
 
 // fieldOrder is the declaration order of an official request struct, which
@@ -532,47 +700,32 @@ var wsFieldOrder = newFieldOrder(
 	"request_country",
 )
 
-type rawJSONField struct {
-	key string
-	val []byte
-}
-
-// orderResponsesTopLevelFields orders a payload as `ResponsesApiRequest`.
-func orderResponsesTopLevelFields(src, inputOverride []byte) []byte {
-	return httpFieldOrder.apply(src, inputOverride)
-}
-
-// apply reorders top-level JSON object members to match the struct without
-// re-parsing or re-allocating nested `input` items. When `inputOverride` is
-// non-nil, it is spliced in as the `"input"` value directly so callers do not
-// have to copy a multi-megabyte `input` twice through `jsonedit.Doc`. Like
-// serde (`reasoning: Option<Reasoning>` without skip_serializing_if), a
-// missing `reasoning` is written as `null`.
-func (o *fieldOrder) apply(src, inputOverride []byte) []byte {
+func (o *fieldOrder) applyWithStashed(src, inputOverride []byte, stashed map[string][]byte) []byte {
 	parsed := parseBytesReadOnly(src)
 	if !parsed.IsObject() {
 		return src
 	}
 
 	known := make([][]byte, len(o.keys))
-	var extra []rawJSONField
-	alreadyOrdered := len(inputOverride) == 0
+	alreadyOrdered := len(inputOverride) == 0 && len(stashed) == 0
 	prevRank := -1
 
 	parsed.ForEach(func(k, v gjson.Result) bool {
 		key := k.Str
-		valSlice := sliceOfResult(src, v)
-		if key == "input" && len(inputOverride) > 0 {
-			valSlice = inputOverride
-		}
 		if rank, ok := o.rank[key]; ok {
-			if len(extra) > 0 || rank < prevRank {
+			valSlice := sliceOfResult(src, v)
+			if key == "input" && len(inputOverride) > 0 {
+				valSlice = inputOverride
+			} else if raw, ok := stashed[key]; ok {
+				valSlice = raw
+			}
+			if rank < prevRank {
 				alreadyOrdered = false
 			}
 			prevRank = rank
 			known[rank] = valSlice
 		} else {
-			extra = append(extra, rawJSONField{key: key, val: valSlice})
+			alreadyOrdered = false
 		}
 		return true
 	})
@@ -588,7 +741,19 @@ func (o *fieldOrder) apply(src, inputOverride []byte) []byte {
 		return src
 	}
 
-	out := make([]byte, 0, len(src)+len(inputOverride)+8)
+	exactCap := 2
+	nFields := 0
+	for i, key := range o.keys {
+		if val := known[i]; len(val) > 0 {
+			exactCap += len(key) + 3 + len(val)
+			nFields++
+		}
+	}
+	if nFields > 1 {
+		exactCap += nFields - 1
+	}
+
+	out := make([]byte, 0, exactCap)
 	out = append(out, '{')
 	first := true
 	appendField := func(key string, val []byte) {
@@ -605,9 +770,6 @@ func (o *fieldOrder) apply(src, inputOverride []byte) []byte {
 		if val := known[i]; len(val) > 0 {
 			appendField(key, val)
 		}
-	}
-	for _, f := range extra {
-		appendField(f.key, f.val)
 	}
 	out = append(out, '}')
 	return out

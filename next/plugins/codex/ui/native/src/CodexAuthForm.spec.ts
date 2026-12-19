@@ -32,8 +32,11 @@ function fakeHost(): PluginHost {
 const DEVICE_CREDS = { access_token: 'at', refresh_token: 'rt', id_token: 'it', expires_at: 1800000000, email: 'me@example.com', chatgpt_account_id: 'acc-1', plan_type: 'plus' }
 const OAUTH_CREDS = { access_token: 'at2', refresh_token: 'rt2', id_token: 'it2', expires_at: 1800000000, email: 'me@example.com', chatgpt_account_id: 'acc-2', plan_type: 'pro' }
 const CALLBACK = 'http://127.0.0.1:1455/auth/callback'
-/** The client headers a call of a form without its own carries. */
+/** The client headers a call of a form in Global settings mode carries. */
 const NO_AGENT = { user_agent: '', originator: '' }
+const MAC_DESKTOP_UA = 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
+const LINUX_DESKTOP_UA = 'Codex Desktop/0.179.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)'
+const WIN_CLI_UA = 'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)'
 
 /** The editor's proxyTicket: a ticket of its current proxy choice. */
 let proxyTicket: ReturnType<typeof vi.fn<() => Promise<string>>>
@@ -46,6 +49,8 @@ function mountForm(props: { accountType: { type: string } } & Record<string, unk
 /** The last v-model value the form emitted. */
 const lastValue = (w: VueWrapper) => (w.emitted('update:modelValue') as unknown[][] | undefined)?.at(-1)?.[0] as Record<string, unknown> | undefined
 const installInput = (w: VueWrapper) => (w.get('[data-testid="codex-installation-id"]').element as HTMLInputElement).value
+const pickMode = (w: VueWrapper, mode: 'global' | 'dedicated') =>
+  w.get(`[data-testid="codex-agent-mode"] input[value="${mode}"]`).setValue(true)
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -101,17 +106,138 @@ describe('CodexAuthForm: personal-use notice', () => {
   })
 })
 
-describe('CodexAuthForm: client headers', () => {
-  it('edits the account\'s own User-Agent and originator in the credentials', async () => {
-    const loaded = { access_token: '******', email: 'me@example.com', originator: 'or-acct' }
+describe('CodexAuthForm: structured upstream identity', () => {
+  it('removes manual User-Agent / Originator textboxes and switches cleanly between Global settings and Dedicated preset', async () => {
+    const loaded = { access_token: '******', email: 'me@example.com' }
     const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
-    expect((w.get('[data-testid="codex-originator"]').element as HTMLInputElement).value).toBe('or-acct')
-    expect((w.get('[data-testid="codex-user-agent"]').element as HTMLInputElement).value).toBe('')
-    await w.get('[data-testid="codex-user-agent"]').setValue('ua-acct')
-    expect(lastValue(w)).toEqual({ ...loaded, user_agent: 'ua-acct' })
+
+    // No raw manual inputs exist anywhere in the form
+    expect(w.find('[data-testid="codex-user-agent"]').exists()).toBe(false)
+    expect(w.find('[data-testid="codex-originator"]').exists()).toBe(false)
+
+    // Defaults to Global settings mode when user_agent and originator are empty
+    expect(w.find('[data-testid="codex-agent-global-hint"]').exists()).toBe(true)
+    expect(w.find('[data-testid="codex-ua-picker"]').exists()).toBe(false)
+
+    // Switch to Dedicated preset -> auto-populates MacOS · Desktop (user_agent + originator)
+    await pickMode(w, 'dedicated')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop'
+    })
+
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.find('[data-testid="codex-agent-global-hint"]').exists()).toBe(false)
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(MAC_DESKTOP_UA)
+    expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewAuto')
+
+    // Switch preset: [0]=macos-desktop, [1]=macos-cli, [2]=linux-desktop, [3]=linux-cli, [4]=windows-desktop, [5]=windows-cli
+    const presetSelect = w.get('[data-testid="codex-ua-preset"]')
+    await presetSelect.setValue('2') // Linux · Desktop
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: LINUX_DESKTOP_UA,
+      originator: 'Codex Desktop'
+    })
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(LINUX_DESKTOP_UA)
+
+    await presetSelect.setValue('5') // Windows · CLI
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: WIN_CLI_UA,
+      originator: 'codex-tui'
+    })
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(WIN_CLI_UA)
+
+    // Custom terminal token on Windows CLI, and leaving custom input empty falls back to WindowsTerminal
+    const shellSelect = w.get('[data-testid="codex-ua-shell"]')
+    await shellSelect.setValue('8') // CUSTOM_SHELL_VALUE at end of Windows CLI shells
+    await w.setProps({ modelValue: lastValue(w) })
+    const customShellInput = w.get('[data-testid="codex-ua-shell-custom"]')
+    await customShellInput.setValue('Tabby/1.0.215')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: 'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex-tui; 0.179.0)',
+      originator: 'codex-tui'
+    })
+    await w.setProps({ modelValue: lastValue(w) })
+    await customShellInput.setValue('')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: WIN_CLI_UA,
+      originator: 'codex-tui'
+    })
+
+    // Random button picks a valid official Desktop or CLI preset and syncs originator
+    await w.get('[data-testid="codex-ua-random"]').trigger('click')
+    const randVal = lastValue(w)!
+    expect(typeof randVal.user_agent).toBe('string')
+    expect(['Codex Desktop', 'codex-tui']).toContain(randVal.originator)
+    if (randVal.originator === 'Codex Desktop') {
+      expect(String(randVal.user_agent)).toMatch(/^Codex Desktop\/0\.179\.0 \(.* \(Codex Desktop; 26\.1215\.22330\)$/)
+    } else {
+      expect(String(randVal.user_agent)).toMatch(/^codex-tui\/0\.179\.0 \(.* \(codex-tui; 0\.179\.0\)$/)
+    }
+
+    // Switching back to Global settings clears both user_agent and originator to ""
+    await w.setProps({ modelValue: randVal })
+    await pickMode(w, 'global')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: '',
+      originator: ''
+    })
   })
 
-  it('refuses a control character but tab at its field, as the plugin does (paramoverride.ValidHeaderValue)', async () => {
+  it('preserves a legacy custom User-Agent in read-only preview until the operator changes any option', async () => {
+    const loaded = {
+      access_token: '******',
+      email: 'me@example.com',
+      user_agent: 'my-legacy-custom-ua/1.0',
+      originator: 'my-custom-orig'
+    }
+    const w = mountForm({ mode: 'edit', account: { id: 2, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
+
+    // Opens in Dedicated mode showing verbatim legacy UA without mutating v-model
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe('my-legacy-custom-ua/1.0')
+    expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewLegacyCustom')
+
+    // Changing any option above immediately auto-generates an official preset
+    await w.get('[data-testid="codex-ua-preset"]').setValue('0') // MacOS · Desktop
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop'
+    })
+  })
+
+  it('reverse-parses legacy stored presets without mutating on mount and upgrades to 0.179.0 when policy is switched', async () => {
+    const legacyUA = 'Codex Desktop/0.179.0-alpha.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
+    const loaded = {
+      access_token: '******',
+      email: 'me@example.com',
+      user_agent: legacyUA,
+      originator: 'Codex Desktop'
+    }
+    const w = mountForm({ mode: 'edit', account: { id: 3, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(legacyUA)
+    expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewLegacyVersion')
+
+    // Policy dropdown: [0]=stored (disabled), [1]=latest (0.179.0)
+    await w.get('[data-testid="codex-ua-policy"]').setValue('1')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop'
+    })
+  })
+
+  it('refuses a control character but tab in stored client headers, as the plugin does (paramoverride.ValidHeaderValue)', async () => {
     const loaded = { access_token: '******', email: 'me@example.com' }
     const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: { ...loaded, user_agent: 'ua\tok' } })
     expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(true)
@@ -121,7 +247,7 @@ describe('CodexAuthForm: client headers', () => {
     expect(w.find('[data-testid="codex-validate-error"]').exists()).toBe(false)
   })
 
-  it('sends the form\'s current values with every call of a login', async () => {
+  it('sends the auto-generated preset headers (including Codex Desktop) with every call of a login', async () => {
     answer = (path) => {
       if (path === '/auth/device/start') return { session_id: 's1', verification_url: 'https://x', user_code: 'C', interval: 5, expires_in: 900 }
       if (path === '/auth/device/poll') return { status: 'pending' }
@@ -129,28 +255,62 @@ describe('CodexAuthForm: client headers', () => {
       if (path === '/auth/codex/exchange') return { credentials: OAUTH_CREDS }
       throw new Error(`unexpected ${path}`)
     }
-    const w = mountForm({ accountType: { type: 'codex_device' }, modelValue: { user_agent: 'ua-1' } })
+    const w = mountForm({ accountType: { type: 'codex_device' } })
     const id1 = installInput(w)
     expect(UUID_V4.test(id1)).toBe(true)
+
+    // Switch to Dedicated preset -> MacOS · Desktop
+    await pickMode(w, 'dedicated')
+    await w.setProps({ modelValue: lastValue(w) })
+
     await w.get('[data-testid="codex-device-start"]').trigger('click')
     await flushPromises()
-    expect(calls.at(-1)?.body).toEqual({ proxy_ticket: 'sealed-ticket', user_agent: 'ua-1', originator: '', installation_id: id1 })
-    // Changed while the login runs: the next call has the new values.
-    await w.setProps({ modelValue: { user_agent: 'ua-2', originator: 'or-2', installation_id: id1 } })
-    await vi.advanceTimersByTimeAsync(5000)
-    expect(calls.at(-1)?.body).toEqual({ session_id: 's1', proxy_ticket: 'sealed-ticket', user_agent: 'ua-2', originator: 'or-2', installation_id: id1 })
+    expect(calls.at(-1)?.body).toEqual({
+      proxy_ticket: 'sealed-ticket',
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop',
+      installation_id: id1
+    })
 
-    // The other auth method picked: its login sends them too.
-    await w.setProps({ accountType: { type: 'codex_oauth' } })
-    const id2 = installInput(w)
+    // Switch preset to Windows · CLI while login runs: next poll carries the new values
+    await w.get('[data-testid="codex-ua-preset"]').setValue('5')
+    await w.setProps({ modelValue: lastValue(w) })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(calls.at(-1)?.body).toEqual({
+      session_id: 's1',
+      proxy_ticket: 'sealed-ticket',
+      user_agent: WIN_CLI_UA,
+      originator: 'codex-tui',
+      installation_id: id1
+    })
+
+    // Switch auth method to codex_oauth: its login carries them too and preserves them on completion
+    await w.setProps({ accountType: { type: 'codex_oauth' }, modelValue: { user_agent: MAC_DESKTOP_UA, originator: 'Codex Desktop', installation_id: id1 } })
     await w.get('[data-testid="codex-oauth-start"]').trigger('click')
     await flushPromises()
-    expect(calls.at(-1)?.body).toEqual({ proxy_ticket: 'sealed-ticket', user_agent: 'ua-2', originator: 'or-2', installation_id: id2 })
-    await w.setProps({ modelValue: { originator: 'or-3', installation_id: id2 } })
+    expect(calls.at(-1)?.body).toEqual({
+      proxy_ticket: 'sealed-ticket',
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop',
+      installation_id: id1
+    })
     await w.get('[data-testid="codex-oauth-callback"]').setValue(`${CALLBACK}?code=c&state=s`)
     await w.get('[data-testid="codex-oauth-complete"]').trigger('click')
     await flushPromises()
-    expect(calls.at(-1)?.body).toEqual({ session_id: 'w1', callback_url: `${CALLBACK}?code=c&state=s`, proxy_ticket: 'sealed-ticket', user_agent: '', originator: 'or-3', installation_id: id2 })
+    expect(calls.at(-1)?.body).toEqual({
+      session_id: 'w1',
+      callback_url: `${CALLBACK}?code=c&state=s`,
+      proxy_ticket: 'sealed-ticket',
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop',
+      installation_id: id1
+    })
+    expect(lastValue(w)).toEqual({
+      ...OAUTH_CREDS,
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop',
+      installation_id: id1
+    })
   })
 
   it('pre-generates a UUID v4 installation_id on create, supports Regenerate and manual edit, and preserves it across authorization', async () => {
@@ -160,8 +320,6 @@ describe('CodexAuthForm: client headers', () => {
       throw new Error(`unexpected ${path}`)
     }
     const w = mountForm({ accountType: { type: 'codex_oauth' } })
-    expect(w.find('[data-testid="codex-user-agent"]').exists()).toBe(true)
-    expect(w.find('[data-testid="codex-originator"]').exists()).toBe(true)
     const pregenerated = installInput(w)
     expect(UUID_V4.test(pregenerated)).toBe(true)
     expect(lastValue(w)).toEqual({ installation_id: pregenerated })
@@ -205,62 +363,6 @@ describe('CodexAuthForm: client headers', () => {
     await w.setProps({ modelValue: { ...loaded, installation_id: 'not-a-uuid' } })
     expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(false)
     expect(w.get('[data-testid="codex-agent"]').text()).toContain('agent.invalidUuid')
-  })
-
-  it('builds official User-Agent from built-in OS, version/arch and terminal/shell presets', async () => {
-    const loaded = { access_token: '******', email: 'me@example.com' }
-    const w = mountForm({ mode: 'edit', account: { id: 1, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
-    expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(false)
-
-    // Pick macOS -> emits default macOS Sequoia 15.5 arm64 + Terminal.app
-    const osSelect = w.get('[data-testid="codex-ua-os"]')
-    // Options: [0]=default, [1]=macos, [2]=windows, [3]=ubuntu ...
-    await osSelect.setValue('1')
-    const macDefault = 'codex-tui/0.177.3 (Mac OS 15.5.0; arm64) Apple_Terminal/455 (codex-tui; 0.177.3)'
-    expect(lastValue(w)).toEqual({ ...loaded, user_agent: macDefault })
-
-    await w.setProps({ modelValue: { ...loaded, user_agent: macDefault } })
-    expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(true)
-
-    // Change macOS shell to iTerm2 (index 1 in macOS shells)
-    await w.get('[data-testid="codex-ua-shell"]').setValue('1')
-    const macIterm = 'codex-tui/0.177.3 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex-tui; 0.177.3)'
-    expect(lastValue(w)).toEqual({ ...loaded, user_agent: macIterm })
-
-    // Editing originator updates the built-in preset prefix in lockstep
-    await w.setProps({ modelValue: { ...loaded, user_agent: macIterm } })
-    await w.get('[data-testid="codex-originator"]').setValue('codex_exec')
-    expect(lastValue(w)).toEqual({
-      ...loaded,
-      originator: 'codex_exec',
-      user_agent: 'codex_exec/0.177.3 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11 (codex_exec; 0.177.3)'
-    })
-
-    // Selecting Custom terminal/shell keeps OS & version active and opens custom shell input
-    const macShellSelect = w.get('[data-testid="codex-ua-shell"]')
-    await macShellSelect.setValue('12') // custom shell option at end of macOS shells
-    const customShellInput = w.get('[data-testid="codex-ua-shell-custom"]')
-    await customShellInput.setValue('WarpTerminal/0.2025')
-    expect(lastValue(w)).toEqual({
-      ...loaded,
-      user_agent: 'codex-tui/0.177.3 (Mac OS 15.5.0; arm64) WarpTerminal/0.2025 (codex-tui; 0.177.3)'
-    })
-
-    // Switching from a preset directly to Custom hides preset version/shell selectors
-    // Options: [0]=default, [1..6]=6 OS presets, [7]=custom
-    await osSelect.setValue('7')
-    expect(w.find('[data-testid="codex-ua-details"]').exists()).toBe(false)
-    expect(w.find('[data-testid="codex-ua-shell-custom"]').exists()).toBe(false)
-
-    // Random button picks a valid built-in preset
-    await w.get('[data-testid="codex-ua-random"]').trigger('click')
-    const randUA = String(lastValue(w)?.user_agent ?? '')
-    expect(randUA).toMatch(/^codex-tui\/0\.177\.3 \(.* \(codex-tui; 0\.177\.3\)$/)
-
-    // Selecting Default clears user_agent back to ""
-    await w.setProps({ modelValue: { ...loaded, user_agent: randUA } })
-    await w.get('[data-testid="codex-ua-os"]').setValue('0')
-    expect(lastValue(w)).toEqual({ ...loaded, user_agent: '' })
   })
 })
 
@@ -521,27 +623,45 @@ describe('CodexAuthForm: editing', () => {
     expect(w.emitted('update:modelValue')).toBeUndefined()
   })
 
-  it('re-authorizes with the same flow', async () => {
+  it('re-authorizes with the same flow and preserves dedicated preset identity', async () => {
     answer = (path) => {
       if (path === '/auth/codex/start') return { session_id: 'w2', authorize_url: 'https://auth.openai.com/a' }
       if (path === '/auth/codex/exchange') return { credentials: { ...OAUTH_CREDS, email: 'old@example.com' } }
       throw new Error(`unexpected ${path}`)
     }
-    const w = mountForm({ mode: 'edit', account: { id: 7, type: 'codex_oauth' }, accountType: { type: 'codex_oauth' }, modelValue: { ...masked, proxy_note: 'kept', originator: 'or-acct' } })
+    const w = mountForm({
+      mode: 'edit',
+      account: { id: 7, type: 'codex_oauth' },
+      accountType: { type: 'codex_oauth' },
+      modelValue: { ...masked, proxy_note: 'kept', user_agent: MAC_DESKTOP_UA, originator: 'Codex Desktop' }
+    })
     await w.get('[data-testid="codex-reauth"]').trigger('click')
     await w.get('[data-testid="codex-oauth-start"]').trigger('click')
     await flushPromises()
-    // The account's own client headers, as the form holds them, go along.
-    expect(calls[0]).toEqual({ path: '/auth/codex/start', body: { proxy_ticket: 'sealed-ticket', user_agent: '', originator: 'or-acct' } })
+    expect(calls[0]).toEqual({
+      path: '/auth/codex/start',
+      body: { proxy_ticket: 'sealed-ticket', user_agent: MAC_DESKTOP_UA, originator: 'Codex Desktop' }
+    })
     await w.get('[data-testid="codex-oauth-callback"]').setValue(`${CALLBACK}?code=c&state=s`)
     await w.get('[data-testid="codex-oauth-complete"]').trigger('click')
     await flushPromises()
-    expect(lastValue(w)).toEqual({ ...OAUTH_CREDS, email: 'old@example.com', proxy_note: 'kept', originator: 'or-acct' })
+    expect(lastValue(w)).toEqual({
+      ...OAUTH_CREDS,
+      email: 'old@example.com',
+      proxy_note: 'kept',
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop'
+    })
     expect(w.get('[data-testid="codex-authorized"]').text()).toContain('done.titleReauth')
 
     // "Authorize again" puts the loaded credentials back.
     await w.get('[data-testid="codex-again"]').trigger('click')
-    expect(lastValue(w)).toEqual({ ...masked, proxy_note: 'kept', originator: 'or-acct' })
+    expect(lastValue(w)).toEqual({
+      ...masked,
+      proxy_note: 'kept',
+      user_agent: MAC_DESKTOP_UA,
+      originator: 'Codex Desktop'
+    })
   })
 
   // Cancelling unmounts the flow; the answer of its call in flight is dropped.
@@ -621,12 +741,10 @@ describe('CodexAuthForm: validate()', () => {
     expect(w.get('[data-testid="credential-form-errors"]').text()).toContain('token rejected')
   })
 
-  it('shows a server error of a client header at its field', async () => {
+  it('claims server errors on user_agent / originator inside the upstream identity panel', async () => {
     const w = mountForm({ accountType: { type: 'codex_device' }, errors: { user_agent: 'bad user agent' } })
     await flushPromises()
-    const input = w.get('[data-testid="codex-user-agent"]')
-    expect(input.attributes('aria-invalid')).toBe('true')
-    expect(document.getElementById(input.attributes('aria-describedby')!)?.textContent).toBe('bad user agent')
+    expect(w.get('[data-testid="codex-agent-error"]').text()).toBe('bad user agent')
     expect(w.find('[data-testid="credential-form-errors"]').exists()).toBe(false)
   })
 })

@@ -1,4 +1,4 @@
-//! Upstream Responses WebSocket dialer aligned with codex-rs rust-v0.177.3
+//! Upstream Responses WebSocket dialer aligned with codex-rs rust-v0.179.0
 //! (`websocket-client/src/lib.rs`, `websocket-client/src/dialer.rs`,
 //! `codex-api/src/endpoint/responses_websocket.rs` `connect_websocket`).
 //!
@@ -33,11 +33,11 @@ use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::{client_async_tls_with_config, Connector, MaybeTlsStream, WebSocketStream};
 use url::Url;
 
-use crate::cookies::{resolve_account_scope, ChatGptCookieStore};
+use crate::cookies::resolve_account_scope;
 use crate::http_client::{
-    normalize_proxy_url, response_headers_vec, HttpRequestSpec, HttpResponseMeta,
+    is_foreign_client_sdk_header, is_internal_sub2api_header, normalize_proxy_url,
+    response_headers_vec, HttpRequestSpec, HttpResponseMeta,
 };
-use crate::session_pool::SessionPoolConfig;
 use crate::tls::{
     cached_custom_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
     validate_url_policy,
@@ -187,7 +187,8 @@ fn is_dropped_ws_header(name: &str) -> bool {
             | "cookie"
             | X_CODEX_TURN_STATE_HEADER
     ) || name.starts_with("sec-websocket-")
-        || name.starts_with("x-sub2api-")
+        || is_internal_sub2api_header(name)
+        || is_foreign_client_sdk_header(name)
 }
 
 /// Orders `headers` by `order`; names missing from `order` keep their relative
@@ -272,11 +273,9 @@ pub(crate) fn build_rustls_client_config() -> Arc<ClientConfig> {
 /// Pieces of a `/ws` bridge request the relay needs after the handshake.
 pub(crate) struct PreparedUpstream {
     pub url: Url,
-    pub scope: String,
     pub proxy: Option<String>,
-    /// Plugin headers after the pool config was taken out and before pooling.
+    /// Plugin headers after internal `x-sub2api-*` headers were stripped.
     pub logical_headers: HeaderMap,
-    pub pool_cfg: SessionPoolConfig,
     /// Per-account cap on concurrent upstream WebSockets (plugin setting
     /// `ws_max_connections`, internal handshake header, never sent upstream).
     pub max_conns: Option<usize>,
@@ -311,47 +310,41 @@ pub(crate) fn prepare(spec: &HttpRequestSpec) -> Result<PreparedUpstream, String
         proxy.as_deref(),
         &spec.headers,
     );
+    let mut max_conns: Option<usize> = None;
     let mut logical_headers = HeaderMap::with_capacity(spec.headers.len());
     for (name, value) in &spec.headers {
-        let hn = HeaderName::from_bytes(name.trim().as_bytes())
+        let trimmed_name = name.trim();
+        if trimmed_name.eq_ignore_ascii_case(WS_MAX_CONNS_HEADER) {
+            max_conns = value
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(|n| n.min(MAX_WS_CONNS_PER_ACCOUNT));
+            continue;
+        }
+        if spec.from_bridge && is_internal_sub2api_header(trimmed_name) {
+            continue;
+        }
+        let hn = HeaderName::from_bytes(trimmed_name.as_bytes())
             .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
         let hv = HeaderValue::from_str(value)
             .map_err(|e| format!("invalid header value for {name:?}: {e}"))?;
         logical_headers.append(hn, hv);
     }
-    let pool_cfg = SessionPoolConfig::take_from_headers(&mut logical_headers);
-    let max_conns = logical_headers
-        .remove(WS_MAX_CONNS_HEADER)
-        .and_then(|v| v.to_str().ok().and_then(|s| s.trim().parse::<usize>().ok()))
-        .filter(|n| *n > 0)
-        .map(|n| n.min(MAX_WS_CONNS_PER_ACCOUNT));
     let account_key = spec
         .cookie_scope
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map_or_else(|| scope.clone(), str::to_string);
+        .map_or(scope, str::to_string);
     Ok(PreparedUpstream {
         url,
-        scope,
         proxy,
         logical_headers,
-        pool_cfg,
         max_conns,
         account_key,
     })
-}
-
-/// The URL the cookie store keys on (`wss` is stored as `https`).
-pub(crate) fn cookie_url(url: &Url) -> Url {
-    let mut u = url.clone();
-    let scheme = match url.scheme() {
-        "wss" => "https",
-        "ws" => "http",
-        other => other,
-    };
-    let _ = u.set_scheme(scheme);
-    u
 }
 
 pub(crate) enum ConnectOutcome {
@@ -362,19 +355,18 @@ pub(crate) enum ConnectOutcome {
     },
     Rejected {
         meta: HttpResponseMeta,
+        headers: HeaderMap,
         body: Vec<u8>,
     },
 }
 
-/// Dials the upstream with `handshake_headers` (already pooled) and stores the
-/// upgrade response cookies (accepted and rejected) in the account jar.
+/// Dials the upstream with `handshake_headers`, merging any caller-supplied
+/// `Cookie` headers into a single trailing `cookie` header in the official order.
 pub(crate) async fn connect(
     prepared: &PreparedUpstream,
     handshake_headers: &HeaderMap,
     spec: &HttpRequestSpec,
-    cookies: &ChatGptCookieStore,
 ) -> Result<ConnectOutcome, String> {
-    let jar_url = cookie_url(&prepared.url);
     let existing_cookie = handshake_headers
         .get_all(header::COOKIE)
         .iter()
@@ -383,14 +375,9 @@ pub(crate) async fn connect(
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join("; ");
-    let existing_cookie = (!existing_cookie.is_empty()).then_some(existing_cookie);
-    let cookie = if spec.ephemeral {
-        existing_cookie
-            .as_deref()
-            .and_then(|s| HeaderValue::from_str(s).ok())
-    } else {
-        cookies.merged_cookie_header_for_url(&prepared.scope, &jar_url, existing_cookie.as_deref())
-    };
+    let cookie = (!existing_cookie.is_empty())
+        .then(|| HeaderValue::from_str(&existing_cookie).ok())
+        .flatten();
     let headers = build_handshake_headers(handshake_headers, cookie);
 
     let mut request = prepared
@@ -412,9 +399,6 @@ pub(crate) async fn connect(
     };
     match result {
         Ok((socket, response)) => {
-            if !spec.ephemeral {
-                cookies.record_header_map(&prepared.scope, &jar_url, response.headers());
-            }
             let meta = HttpResponseMeta {
                 status: response.status().as_u16(),
                 version: format!("{:?}", response.version()),
@@ -427,17 +411,18 @@ pub(crate) async fn connect(
             })
         }
         Err(WsError::Http(response)) => {
-            if !spec.ephemeral {
-                cookies.record_header_map(&prepared.scope, &jar_url, response.headers());
-                cookies.evict_routing_affinity(&prepared.scope);
-            }
+            let resp_headers = response.headers().clone();
             let meta = HttpResponseMeta {
                 status: response.status().as_u16(),
                 version: format!("{:?}", response.version()),
-                headers: response_headers_vec(response.headers()),
+                headers: response_headers_vec(&resp_headers),
             };
             let body = response.into_body().unwrap_or_default();
-            Ok(ConnectOutcome::Rejected { meta, body })
+            Ok(ConnectOutcome::Rejected {
+                meta,
+                headers: resp_headers,
+                body,
+            })
         }
         Err(err) => Err(format_ws_error(&err)),
     }
@@ -741,6 +726,16 @@ pub(crate) fn handshake_turn_state(headers: &HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Reads `x-models-etag` from the 101 response.
+pub(crate) fn handshake_models_etag(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-models-etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,7 +751,7 @@ mod tests {
             ("x-codex-turn-metadata", "{\"turn_id\":\"t\"}"),
             (
                 "user-agent",
-                "codex_cli_rs/0.177.3 (Linux 6.1; x86_64) xterm",
+                "codex_cli_rs/0.179.0 (Linux 6.1; x86_64) xterm",
             ),
             ("x-codex-installation-id", "inst-1"),
             ("x-codex-routing-hint", "model=gpt-6"),
@@ -766,7 +761,7 @@ mod tests {
             ("session-id", "se"),
             ("originator", "codex_cli_rs"),
             ("x-codex-beta-features", "remote_compaction_v2"),
-            ("version", "0.177.3"),
+            ("version", "0.179.0"),
             ("x-client-request-id", "th"),
             ("x-codex-window-id", "th:0"),
             (
@@ -778,6 +773,7 @@ mod tests {
             ("sec-websocket-protocol", "x"),
             ("host", "evil"),
             ("x-sub2api-codex-pool-size", "0"),
+            ("X-Sub2Api-Codex-Obs-Ctx", "{\"account_id\":1}"),
             ("x-sub2api-codex-ws-max-conns", "8"),
         ];
         if with_cookie {
@@ -847,12 +843,11 @@ mod tests {
             None,
         );
         let prepared = prepare(&spec).unwrap();
-        let store = ChatGptCookieStore::new();
-        let outcome = connect(&prepared, &prepared.logical_headers, &spec, &store)
+        let outcome = connect(&prepared, &prepared.logical_headers, &spec)
             .await
             .unwrap();
         match outcome {
-            ConnectOutcome::Rejected { meta, body } => {
+            ConnectOutcome::Rejected { meta, body, .. } => {
                 assert_eq!(meta.status, 426);
                 assert_eq!(body, b"nope");
                 assert!(meta.headers.iter().any(|(k, v)| k == "x-test" && v == "1"));
@@ -983,32 +978,34 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cookie_jar_is_shared_with_http_and_keyed_by_https_url() {
-        let url = Url::parse("wss://chatgpt.com/backend-api/codex/responses").unwrap();
-        let jar_url = cookie_url(&url);
-        assert_eq!(jar_url.scheme(), "https");
-        assert!(ChatGptCookieStore::is_trusted_chatgpt_url(&jar_url));
-        let store = ChatGptCookieStore::new();
-        let mut h = HeaderMap::new();
-        h.append(
-            header::SET_COOKIE,
-            HeaderValue::from_static("__cf_bm=v1; Path=/; Secure"),
+    #[tokio::test]
+    async fn existing_cookie_headers_are_merged_and_placed_last_on_handshake() {
+        let (addr, server) = capture_server().await;
+        let mut hdrs = typical_headers(true);
+        hdrs.push(("Cookie".into(), "__oailb=lb2".into()));
+        let spec = spec_for(
+            &format!("ws://{addr}/backend-api/codex/responses"),
+            hdrs,
+            None,
         );
-        h.append(
-            header::SET_COOKIE,
-            HeaderValue::from_static("tracking=x; Path=/"),
+        let prepared = prepare(&spec).unwrap();
+        assert!(
+            !prepared
+                .logical_headers
+                .keys()
+                .any(|k| k.as_str().starts_with("x-sub2api-")),
+            "prepare must strip all x-sub2api-* headers"
         );
-        store.record_header_map("scope-a", &jar_url, &h);
-        // The same jar an HTTP request to chatgpt.com reads.
-        let https = Url::parse("https://chatgpt.com/backend-api/codex/responses").unwrap();
-        let got = store
-            .merged_cookie_header_for_url("scope-a", &https, None)
+        let out = connect(&prepared, &prepared.logical_headers, &spec)
+            .await
             .unwrap();
-        assert_eq!(got, "__cf_bm=v1");
-        assert!(store
-            .merged_cookie_header_for_url("scope-b", &https, None)
-            .is_none());
+        assert!(matches!(out, ConnectOutcome::Rejected { .. }));
+        let head = server.await.unwrap();
+        assert!(
+            head.contains("\r\ncookie: __cf_bm=abc; __oailb=lb2\r\n"),
+            "{head}"
+        );
+        assert!(!head.to_ascii_lowercase().contains("x-sub2api-"), "{head}");
     }
 
     #[test]
@@ -1049,14 +1046,9 @@ mod tests {
             Some(format!("http://user:pass@{proxy_addr}")),
         );
         let prepared = prepare(&spec).unwrap();
-        let out = connect(
-            &prepared,
-            &prepared.logical_headers,
-            &spec,
-            &ChatGptCookieStore::new(),
-        )
-        .await
-        .unwrap();
+        let out = connect(&prepared, &prepared.logical_headers, &spec)
+            .await
+            .unwrap();
         assert!(matches!(out, ConnectOutcome::Rejected { ref meta, .. } if meta.status == 403));
         let (connect_req, upgrade) = server.await.unwrap();
         assert_eq!(
@@ -1095,14 +1087,9 @@ mod tests {
                 Some(format!("{scheme}://{proxy_addr}")),
             );
             let prepared = prepare(&spec).unwrap();
-            let out = connect(
-                &prepared,
-                &prepared.logical_headers,
-                &spec,
-                &ChatGptCookieStore::new(),
-            )
-            .await
-            .unwrap();
+            let out = connect(&prepared, &prepared.logical_headers, &spec)
+                .await
+                .unwrap();
             assert!(matches!(out, ConnectOutcome::Rejected { ref meta, .. } if meta.status == 401));
             let (greet, head, rest, upgrade) = server.await.unwrap();
             assert_eq!(greet, [5, 1, 0], "no-auth offer only");
@@ -1368,14 +1355,9 @@ mod tests {
                 Some(format!("{scheme}://user:pa%3Ass@{proxy_addr}")),
             );
             let prepared = prepare(&spec).unwrap();
-            let out = connect(
-                &prepared,
-                &prepared.logical_headers,
-                &spec,
-                &ChatGptCookieStore::new(),
-            )
-            .await
-            .unwrap_or_else(|e| panic!("{scheme}: {e}"));
+            let out = connect(&prepared, &prepared.logical_headers, &spec)
+                .await
+                .unwrap_or_else(|e| panic!("{scheme}: {e}"));
             assert!(matches!(out, ConnectOutcome::Rejected { ref meta, .. } if meta.status == 401));
             let (target, upgrade) = server.await.unwrap().expect("proxy hung up");
             let mut want = vec![3, "chatgpt.invalid".len() as u8];
@@ -1492,7 +1474,7 @@ mod tests {
     }
 
     /// The crates whose versions shape bytes on the wire stay on the versions of
-    /// codex-rs rust-v0.177.3's Cargo.lock (design §2, R1). Move them together with
+    /// codex-rs rust-v0.179.0's Cargo.lock (design §2, R1). Move them together with
     /// the official baseline.
     #[test]
     fn fingerprint_dependencies_match_the_official_lockfile() {

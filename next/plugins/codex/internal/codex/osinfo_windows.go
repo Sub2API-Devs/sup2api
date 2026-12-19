@@ -32,7 +32,7 @@ func detectHostOSLabel() string {
 }
 
 func hostSandbox() string {
-	return "windows"
+	return "windows_sandbox"
 }
 
 // legacyHostOSLabel is the former reading (osinfo_legacy.go), unchanged here.

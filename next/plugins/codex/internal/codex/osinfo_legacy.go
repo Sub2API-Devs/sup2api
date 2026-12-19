@@ -11,8 +11,11 @@ import (
 // version). Kept only to recognize stored values equal to that default
 // (agent.go explicitUserAgent): they follow the current default.
 
-// legacyDefaultVersions are the Codex CLI versions the former default named.
+// legacyDefaultVersions are the Codex CLI versions the former codex_cli_rs default named.
 var legacyDefaultVersions = []string{"0.172.0", "0.173.0", "0.174.0"}
+
+// legacyTUIDefaultVersions are the former codex-tui default versions of this host.
+var legacyTUIDefaultVersions = []string{"0.174.0", "0.175.0", "0.177.3"}
 
 // legacyDefaultUserAgents are the former default User-Agents of this host.
 var legacyDefaultUserAgents = func() map[string]bool {
@@ -20,9 +23,15 @@ var legacyDefaultUserAgents = func() map[string]bool {
 	if term == "unknown" {
 		term = defaultPresetTerminalForGOOS(runtime.GOOS)
 	}
-	m := make(map[string]bool, len(legacyDefaultVersions))
+	arch := officialArch()
+	legacyOS := legacyHostOSLabel()
+	hostOS := detectHostOSLabel()
+	m := make(map[string]bool, len(legacyDefaultVersions)+len(legacyTUIDefaultVersions))
 	for _, v := range legacyDefaultVersions {
-		m[sanitizeUserAgentASCII(LegacyOriginator+"/"+v+" ("+legacyHostOSLabel()+"; "+officialArch()+") "+term)] = true
+		m[sanitizeUserAgentASCII(LegacyOriginator+"/"+v+" ("+legacyOS+"; "+arch+") "+term)] = true
+	}
+	for _, v := range legacyTUIDefaultVersions {
+		m[sanitizeUserAgentASCII(OfficialOriginator+"/"+v+" ("+hostOS+"; "+arch+") "+term+" ("+OfficialOriginator+"; "+v+")")] = true
 	}
 	return m
 }()

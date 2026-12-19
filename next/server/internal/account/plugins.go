@@ -192,14 +192,16 @@ func (s *Service) SendPluginAccountRequest(ctx context.Context, pluginKey string
 		ans = s.sendPluginCall(sendCtx, pluginCall{plugin: pluginKey, what: "account request", method: method, url: in.GetUrl(),
 			headers: in.GetHeaders(), body: in.GetBody(), noRedirects: true}, eg)
 	}
-	detail := map[string]any{"plugin_key": pluginKey, "method": method, "status": ans.status, "via": "host.SendAccountRequest"}
-	if u, err := url.Parse(in.GetUrl()); err == nil {
-		// Escaped: a decoded %00 would make the jsonb insert fail and leave
-		// the request sent without its row.
-		detail["host"], detail["path"] = u.Host, u.EscapedPath()
-	}
-	if err := audit.Audit(context.WithoutCancel(ctx), s.d.DB.Gorm, 0, AuditPluginAccountRequest, "account", itoa(id), detail); err != nil {
-		slog.WarnContext(ctx, "account: audit plugin account request", "plugin", pluginKey, "account", id, "err", err)
+	if !in.GetBackground() {
+		detail := map[string]any{"plugin_key": pluginKey, "method": method, "status": ans.status, "via": "host.SendAccountRequest"}
+		if u, err := url.Parse(in.GetUrl()); err == nil {
+			// Escaped: a decoded %00 would make the jsonb insert fail and leave
+			// the request sent without its row.
+			detail["host"], detail["path"] = u.Host, u.EscapedPath()
+		}
+		if err := audit.Audit(context.WithoutCancel(ctx), s.d.DB.Gorm, 0, AuditPluginAccountRequest, "account", itoa(id), detail); err != nil {
+			slog.WarnContext(ctx, "account: audit plugin account request", "plugin", pluginKey, "account", id, "err", err)
+		}
 	}
 	return &pluginv1.ExecutionHTTPResponse{Status: ans.status, Headers: ans.headers, Body: ans.body,
 		TransportError: ans.transportError}, nil

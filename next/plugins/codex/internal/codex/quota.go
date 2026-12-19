@@ -91,7 +91,7 @@ func (p *Plugin) usedUpUntil(in *pluginv1.ClassifyErrorRequest, now time.Time) (
 // bearer token and ChatGPT account, x-openai-codex-luna-reserve: 1 and
 // accept: */*; no originator. FedRAMP accounts add x-openai-fedramp as on
 // every backend request. The bridge adds accept-encoding and orders them.
-func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
+func (p *Plugin) BuildQuotaRequest(ctx context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
 	acc := in.GetAccount()
 	if !knownType(acc.GetType()) {
 		return nil, status.Errorf(codes.InvalidArgument, "unknown account type %q", acc.GetType())
@@ -103,9 +103,11 @@ func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaReq
 	if c.AccessToken == "" {
 		return nil, status.Error(codes.FailedPrecondition, "the account has no access_token; authorize it again / 账号没有 access_token，请重新授权")
 	}
+	urlStr := p.ep.ChatGPT + usagePath
 	h := p.backendHeaders(c)
 	h[lunaReserveHeader] = "1"
-	return &pluginv1.BuildQuotaRequestResponse{Method: http.MethodGet, Url: p.ep.ChatGPT + usagePath, Headers: h}, nil
+	p.decorateAuxHeaders(ctx, AuxRequestQuota, acc, c, http.MethodGet, urlStr, "", h)
+	return &pluginv1.BuildQuotaRequestResponse{Method: http.MethodGet, Url: urlStr, Headers: h}, nil
 }
 
 // usageWindow is one window of the wham/usage answer; nil fields were absent

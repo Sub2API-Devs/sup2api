@@ -49,6 +49,11 @@ func TestHelperProcess(t *testing.T) {
 			}
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(readyBanner{Network: network, Addr: addr, Version: "1.0.0-test"})
+		if os.Getenv("CLIBRIDGE_TEST_EMIT_OBS") == "1" {
+			_, _ = os.Stdout.WriteString(`{"seq":1,"kind":"headers"}` + "\n")
+			_, _ = os.Stdout.WriteString(`{"seq":2,"pad":"` + strings.Repeat("x", maxStdoutLineBytes+8192) + `"}` + "\n")
+			_, _ = os.Stdout.WriteString(`{"seq":3,"kind":"turn_done"}` + "\n")
+		}
 		if os.Getenv("CLIBRIDGE_TEST_EXIT_SOON") == "1" {
 			time.Sleep(80 * time.Millisecond)
 			os.Exit(0)
@@ -304,5 +309,47 @@ func TestSetWebSocket(t *testing.T) {
 	b.SetWebSocket(false)
 	if b.UpstreamTransport().GetWebsocket() {
 		t.Fatal("off")
+	}
+}
+
+func TestOnStdoutLineStreamsValidAndDrainsOversizedWithoutStalling(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLUGIN_UNIX_SOCKET_DIR", "")
+	t.Setenv("TEST_HELPER_BIN", exe)
+	t.Setenv("CLIBRIDGE_TEST_HELPER_MODE", "serve")
+	t.Setenv("CLIBRIDGE_TEST_EMIT_OBS", "1")
+	t.Setenv("CLIBRIDGE_TEST_EXIT_SOON", "")
+
+	gotCh := make(chan string, 8)
+	b, err := Start(context.Background(), Config{
+		Label:             "demo",
+		BinaryName:        "test",
+		ArgsPrefix:        []string{"-test.run=^TestHelperProcess$", "--", "serve"},
+		EnvOverride:       "TEST_HELPER_BIN",
+		BridgeTokenEnv:    "DEMO_TOK",
+		ExtraInheritedEnv: []string{"CLIBRIDGE_TEST_HELPER_MODE", "CLIBRIDGE_TEST_EMIT_OBS"},
+		OnStdoutLine: func(line []byte) {
+			gotCh <- string(line)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer b.Close()
+
+	var lines []string
+	for i := 0; i < 2; i++ {
+		select {
+		case s := <-gotCh:
+			lines = append(lines, s)
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for stdout line %d (got %v)", i+1, lines)
+		}
+	}
+	if lines[0] != `{"seq":1,"kind":"headers"}` || lines[1] != `{"seq":3,"kind":"turn_done"}` {
+		t.Fatalf("unexpected stdout lines: %v", lines)
 	}
 }

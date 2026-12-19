@@ -6,15 +6,24 @@ import { setHost } from './host'
 
 type M = Record<string, any>
 
+const MAC_DESKTOP_UA = 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
+const WIN_DESKTOP_UA = 'Codex Desktop/0.179.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)'
+
 /** CodexSettings over a fake core holding `values` (no secrets: ui.settings.secrets is empty). */
 const mountSettings = (values: M = {}, granted = ['plugin:manage']) => mount(CodexSettings, { plugin: 'codex', setHost, values, granted })
 const input = (w: VueWrapper, id: string) => w.get(`[data-testid="codex-settings-${id}"]`)
+const pickMode = (w: VueWrapper, mode: 'host' | 'preset') =>
+  w.get(`[data-testid="codex-settings-ua-mode"] input[value="${mode}"]`).setValue(true)
 
 afterEach(cleanup)
 
 describe('CodexSettings', () => {
-  it('fills defaults and saves the whole value', async () => {
+  it('fills defaults (Follow host OS) and saves the whole value with structured client preset', async () => {
     const { w, core, settings } = await mountSettings({})
+    expect(w.find('[data-testid="codex-settings-user-agent"]').exists()).toBe(false)
+    expect(w.find('[data-testid="codex-settings-originator"]').exists()).toBe(false)
+    expect(w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
+
     expect(settings.value()).toEqual({
       user_agent: '',
       originator: '',
@@ -23,38 +32,42 @@ describe('CodexSettings', () => {
       turn_pool_size: 5,
       turn_ttl_minutes: 10,
       native_websocket: true,
-      ws_max_connections: 8
+      ws_max_connections: 8,
+      telemetry_enabled: true
     })
     expect(settings.dirty.value).toBe(false)
-    await input(w, 'user-agent').setValue('my-agent/1.0')
+
+    await pickMode(w, 'preset')
     await input(w, 'session-pool-size').setValue('6')
     await input(w, 'session-ttl-minutes').setValue('180')
     await input(w, 'turn-pool-size').setValue('7')
     await input(w, 'turn-ttl-minutes').setValue('15')
     await input(w, 'native-websocket').setValue(false)
     await input(w, 'ws-max-connections').setValue('4')
+    await input(w, 'telemetry-enabled').setValue(false)
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
-        user_agent: 'my-agent/1.0',
-        originator: '',
+        user_agent: MAC_DESKTOP_UA,
+        originator: 'Codex Desktop',
         session_pool_size: 6,
         session_ttl_minutes: 180,
         turn_pool_size: 7,
         turn_ttl_minutes: 15,
         native_websocket: false,
-        ws_max_connections: 4
+        ws_max_connections: 4,
+        telemetry_enabled: false
       }
     ])
   })
 
-  it('labels, help and placeholders', async () => {
-    const { w } = await mountSettings({ originator: 'ops' })
+  it('labels, help, placeholders and legacy custom preview fallback', async () => {
+    const { w } = await mountSettings({ user_agent: 'custom-legacy/1.0', originator: 'ops' })
     for (const key of [
-      'settings.userAgent',
-      'settings.userAgentHint',
-      'settings.originator',
-      'settings.originatorHint',
+      'settings.upstreamIdentity',
+      'settings.upstreamIdentityHint',
+      'settings.modeHost',
+      'settings.modePreset',
       'settings.sessionPoolSize',
       'settings.sessionPoolSizeHint',
       'settings.sessionTtlMinutes',
@@ -66,19 +79,21 @@ describe('CodexSettings', () => {
       'settings.nativeWebSocket',
       'settings.nativeWebSocketHint',
       'settings.wsMaxConnections',
-      'settings.wsMaxConnectionsHint'
+      'settings.wsMaxConnectionsHint',
+      'settings.telemetryEnabled',
+      'settings.telemetryEnabledHint'
     ]) {
       expect(w.text()).toContain(key)
     }
-    expect(input(w, 'user-agent').attributes('placeholder')).toBe('codex-tui/0.177.3')
-    expect(input(w, 'originator').attributes('placeholder')).toBe('codex-tui')
+    expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe('custom-legacy/1.0')
+    expect(w.get('[data-testid="codex-settings-ua-preview-meta"]').text()).toBe('agent.uaPreviewLegacyCustom')
     expect(input(w, 'session-pool-size').attributes('placeholder')).toBe('4')
     expect(input(w, 'session-ttl-minutes').attributes('placeholder')).toBe('240')
     expect(input(w, 'turn-pool-size').attributes('placeholder')).toBe('5')
     expect(input(w, 'turn-ttl-minutes').attributes('placeholder')).toBe('10')
     expect(input(w, 'ws-max-connections').attributes('placeholder')).toBe('8')
     expect((input(w, 'native-websocket').element as HTMLInputElement).checked).toBe(true)
-    expect((input(w, 'originator').element as HTMLInputElement).value).toBe('ops')
+    expect((input(w, 'telemetry-enabled').element as HTMLInputElement).checked).toBe(true)
   })
 
   it('without edit rights every control is disabled and there is no save bar', async () => {
@@ -87,48 +102,60 @@ describe('CodexSettings', () => {
     expect(w.find('[data-testid="settings-save-bar"]').exists()).toBe(false)
   })
 
-  it('populates default User-Agent from built-in OS, shell presets and custom shell input', async () => {
+  it('auto-generates User-Agent and Originator across Desktop/CLI presets, custom shell token, and Follow host OS reset', async () => {
     const { w, core, settings } = await mountSettings({})
-    await w.get('[data-testid="codex-settings-ua-os"]').setValue('2') // windows
-    expect(settings.value().user_agent).toBe('codex-tui/0.177.3 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.177.3)')
 
-    // Switch Windows shell to built-in powershell (index 1) and cmd (index 3)
+    // Switch from Follow host OS -> Client preset (defaults to MacOS · Desktop)
+    await pickMode(w, 'preset')
+    expect(settings.value().user_agent).toBe(MAC_DESKTOP_UA)
+    expect(settings.value().originator).toBe('Codex Desktop')
+    expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(MAC_DESKTOP_UA)
+
+    // Switch to Windows · Desktop ([4]) -> Originator: Codex Desktop, default terminal unknown
+    const presetSelect = w.get('[data-testid="codex-settings-ua-preset"]')
+    await presetSelect.setValue('4')
+    expect(settings.value().user_agent).toBe(WIN_DESKTOP_UA)
+    expect(settings.value().originator).toBe('Codex Desktop')
+
+    // Switch to Windows · CLI ([5]) -> Originator: codex-tui, default terminal WindowsTerminal
+    await presetSelect.setValue('5')
+    expect(settings.value().user_agent).toBe(
+      'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)'
+    )
+    expect(settings.value().originator).toBe('codex-tui')
+
+    // Switch Windows CLI shell to powershell (index 1) and custom token (index 8)
     const shellSelect = w.get('[data-testid="codex-settings-ua-shell"]')
     await shellSelect.setValue('1')
-    expect(settings.value().user_agent).toBe('codex-tui/0.177.3 (Windows 10.0.26100; x86_64) powershell (codex-tui; 0.177.3)')
-    await shellSelect.setValue('3')
-    expect(settings.value().user_agent).toBe('codex-tui/0.177.3 (Windows 10.0.26100; x86_64) cmd (codex-tui; 0.177.3)')
-
-    // Pick custom shell option (last option in Windows shell list = index 8) and enter a custom token
+    expect(settings.value().user_agent).toBe(
+      'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) powershell (codex-tui; 0.179.0)'
+    )
     await shellSelect.setValue('8')
     const customShell = w.get('[data-testid="codex-settings-ua-shell-custom"]')
     await customShell.setValue('Tabby/1.0.215')
-    expect(settings.value().user_agent).toBe('codex-tui/0.177.3 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex-tui; 0.177.3)')
+    expect(settings.value().user_agent).toBe(
+      'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex-tui; 0.179.0)'
+    )
+    expect(settings.value().originator).toBe('codex-tui')
 
-    await input(w, 'originator').setValue('codex_exec')
-    expect(settings.value()).toEqual({
-      user_agent: 'codex_exec/0.177.3 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.177.3)',
-      originator: 'codex_exec',
+    expect(await settings.save()).toBe(true)
+    expect(core.puts.at(-1)).toEqual({
+      user_agent: 'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex-tui; 0.179.0)',
+      originator: 'codex-tui',
       session_pool_size: 4,
       session_ttl_minutes: 240,
       turn_pool_size: 5,
       turn_ttl_minutes: 10,
       native_websocket: true,
-      ws_max_connections: 8
+      ws_max_connections: 8,
+      telemetry_enabled: true
     })
-    expect(await settings.save()).toBe(true)
-    expect(core.puts).toEqual([
-      {
-        user_agent: 'codex_exec/0.177.3 (Windows 10.0.26100; x86_64) Tabby/1.0.215 (codex_exec; 0.177.3)',
-        originator: 'codex_exec',
-        session_pool_size: 4,
-        session_ttl_minutes: 240,
-        turn_pool_size: 5,
-        turn_ttl_minutes: 10,
-        native_websocket: true,
-        ws_max_connections: 8
-      }
-    ])
+
+    // Switch back to Follow host OS -> clears user_agent and originator to ""
+    await pickMode(w, 'host')
+    expect(settings.value().user_agent).toBe('')
+    expect(settings.value().originator).toBe('')
+    expect(w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
   })
 })
 
@@ -137,7 +164,7 @@ describe('CodexSettings', () => {
 describe('CodexSettings rules', () => {
   const cases: Array<{ name: string; set: M; ok: boolean }> = [
     { name: 'defaults', set: {}, ok: true },
-    { name: 'both set', set: { user_agent: 'sup2api-codex/0.2.0', originator: 'codex_cli_rs' }, ok: true },
+    { name: 'both set', set: { user_agent: MAC_DESKTOP_UA, originator: 'Codex Desktop' }, ok: true },
     { name: 'a tab is allowed', set: { user_agent: 'a\tb' }, ok: true },
     { name: 'a line break in the User-Agent', set: { user_agent: 'a\nb' }, ok: false },
     { name: 'a NUL in the originator', set: { originator: 'a\u0000' }, ok: false },
@@ -166,7 +193,9 @@ describe('CodexSettings rules', () => {
     { name: 'ws connections min (1)', set: { ws_max_connections: 1 }, ok: true },
     { name: 'ws connections max (1024)', set: { ws_max_connections: 1024 }, ok: true },
     { name: 'ws connections below 1', set: { ws_max_connections: 0 }, ok: false },
-    { name: 'ws connections over 1024', set: { ws_max_connections: 1025 }, ok: false }
+    { name: 'ws connections over 1024', set: { ws_max_connections: 1025 }, ok: false },
+    { name: 'telemetry disabled', set: { telemetry_enabled: false }, ok: true },
+    { name: 'telemetry not a boolean', set: { telemetry_enabled: 'yes' }, ok: false }
   ]
   for (const c of cases) {
     it(c.name, async () => {
@@ -181,6 +210,7 @@ describe('CodexSettings rules', () => {
         turn_ttl_minutes: 10,
         native_websocket: true,
         ws_max_connections: 8,
+        telemetry_enabled: true,
         ...c.set
       })
       expect(await settings.validate()).toBe(c.ok)

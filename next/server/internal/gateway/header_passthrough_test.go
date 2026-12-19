@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
 // An account's header passthrough (CONTRACTS §81) copies client headers onto
@@ -103,5 +107,32 @@ func TestStickyRulePassHeaders(t *testing.T) {
 		r := e.do("/v1/messages", body(testModel, false), client)
 		require.Equal(t, 200, r.status, string(r.body))
 		assert.Empty(t, e.up.last().header.Get("X-Custom-Trace"))
+	})
+	t.Run("cross protocol suppresses sticky pass headers", func(t *testing.T) {
+		e, plat, up := sameChatEnv(t, openAIStreamOnly())
+		e.accounts.serveOn(10, "openai.responses", "anthropic.messages")
+		e.enableSticky(onFailureFailover)
+		var gotHeader http.Header
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotHeader = r.Header.Clone()
+			up.handle(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		plat.route = func(*pluginv1.ExecuteRequest) string { return srv.URL + "/v1/responses" }
+
+		claudeHeaders := map[string]string{
+			"X-Claude-Code-Session-Id":      "sess-cc-1",
+			"X-Claude-Code-Agent-Id":        "agent-cc-7",
+			"X-Claude-Code-Parent-Agent-Id": "parent-cc-1",
+			"X-Claude-Code-Request-Class":   "interactive",
+			"X-Claude-Code-Agent-Type":      "main",
+		}
+		r := e.do("/v1/messages", withSession(body(testModel, false), "user_abc_account_1_session_12345678-1234-4123-8123-123456789abc"), claudeHeaders)
+		require.Equal(t, 200, r.status, string(r.body))
+		require.NotNil(t, gotHeader)
+		for k := range claudeHeaders {
+			assert.Empty(t, gotHeader.Get(k), "converted route must not leak %s", k)
+		}
+		_ = e.record()
 	})
 }

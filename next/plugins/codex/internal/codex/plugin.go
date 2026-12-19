@@ -9,13 +9,14 @@
 //   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
 //     (authorization code + PKCE).
 //
-// Outbound requests match the official Codex CLI (`codex-rs` 0.177.3): headers,
+// Outbound requests match the official Codex CLI (`codex-rs` 0.179.0): headers,
 // `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
 // the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"math"
 	"net/http"
@@ -31,7 +32,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.7.6"
+	Version = "0.8.0"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
@@ -106,6 +107,8 @@ type Plugin struct {
 	fixedNowUnixNano atomic.Int64
 	log              *slog.Logger
 	settings         atomic.Pointer[Settings]
+	telemetry        atomic.Pointer[TelemetryHooks]
+	defaultEngine    atomic.Pointer[defaultTelemetryBinding]
 	// helperWS overrides helperWebSocket in tests (nil: ask the bridge).
 	helperWS func() bool
 }
@@ -147,6 +150,7 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 	p.Handle(http.MethodPost, "/reset-credits/list", p.handleResetList)
 	p.Handle(http.MethodPost, "/reset-credits/consume", p.handleResetConsume)
 	p.Handle(http.MethodPost, "/reset-credits/summary", p.handleResetSummary)
+	p.installDefaultTelemetryHooks()
 	return p, nil
 }
 
@@ -170,12 +174,20 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 			JsonOnly:     true,
 			MinBytes:     1,
 		},
-		Logger: p.log,
+		OnStdoutLine: p.onBridgeStdoutLine,
+		Logger:       p.log,
 	}.WithWebSocket())
 	if err != nil {
 		return err
 	}
 	p.bridge = b
+	if th := p.telemetry.Load(); th != nil && th.OnInit != nil {
+		if err := th.OnInit(ctx, h); err != nil {
+			_ = p.bridge.Close()
+			p.bridge = nil
+			return err
+		}
+	}
 	return nil
 }
 
@@ -215,6 +227,10 @@ func (p *Plugin) UpstreamWebSocket() bool {
 }
 
 // Shutdown implements pluginsdk.Shutdowner.
-func (p *Plugin) Shutdown(_ context.Context) error {
-	return p.bridge.Close()
+func (p *Plugin) Shutdown(ctx context.Context) error {
+	var hookErr error
+	if th := p.telemetry.Load(); th != nil && th.OnShutdown != nil {
+		hookErr = th.OnShutdown(ctx)
+	}
+	return errors.Join(hookErr, p.bridge.Close())
 }

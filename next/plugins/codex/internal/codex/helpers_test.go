@@ -49,7 +49,7 @@ func testEndpoints(base string) Endpoints { return Endpoints{Auth: base, ChatGPT
 func startPlugin(t *testing.T, p *Plugin) *pluginsdktest.Harness {
 	t.Helper()
 	h := pluginsdktest.Start(t, p, pluginsdktest.Options{Manifest: testManifest, SDK: []pluginsdk.Option{pluginsdk.WithInfo("codex", Version)}})
-	h.Host.ExternalServices = []string{"auth.openai.com", "chatgpt.com", "127.0.0.1", "auth.example"}
+	h.Host.ExternalServices = []string{"auth.openai.com", "chatgpt.com", "ab.chatgpt.com", "127.0.0.1", "auth.example"}
 	h.Host.ExecuteHTTPFunc = sendFetch
 	return h
 }

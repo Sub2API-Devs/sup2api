@@ -34,6 +34,17 @@ func (f *FakeHost) Notify(ctx context.Context, in *pluginv1.NotifyRequest) (*plu
 	return f.NotifyFunc(ctx, in)
 }
 
+func (f *FakeHost) SendAccountRequest(ctx context.Context, in *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	f.mu.Lock()
+	f.AccountRequests = append(f.AccountRequests, proto.Clone(in).(*pluginv1.SendAccountRequestRequest))
+	fn := f.SendAccountRequestFunc
+	f.mu.Unlock()
+	if fn == nil {
+		return nil, status.Error(codes.Unimplemented, "no SendAccountRequest handler")
+	}
+	return fn(ctx, in)
+}
+
 // Serve marks userID as the caller of a request in flight until done is
 // called, as the host does around HTTPService.HandleHTTP. AccountScopeCheck
 // only answers about such a user.

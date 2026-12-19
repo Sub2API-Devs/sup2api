@@ -19,13 +19,15 @@ type credentials struct {
 	RefreshToken     string `json:"refresh_token"`
 	IDToken          string `json:"id_token"`
 	ChatGPTAccountID string `json:"chatgpt_account_id"`
+	PlanType         string `json:"plan_type"`
 	// InstallationID is the account's own Codex installation id (UUIDv4,
 	// filled in by ValidateCredentials and the authorizations).
 	InstallationID string `json:"installation_id"`
 	// UserAgent and Originator are the account's own client headers, ""
 	// for none (agent.go).
-	UserAgent  string `json:"user_agent"`
-	Originator string `json:"originator"`
+	UserAgent           string `json:"user_agent"`
+	Originator          string `json:"originator"`
+	PinUserAgentVersion bool   `json:"pin_user_agent_version,omitempty"`
 }
 
 func parseCredentials(raw string) (credentials, error) {
@@ -38,6 +40,7 @@ func parseCredentials(raw string) (credentials, error) {
 	c.RefreshToken = strings.TrimSpace(c.RefreshToken)
 	c.IDToken = strings.TrimSpace(c.IDToken)
 	c.ChatGPTAccountID = strings.TrimSpace(c.ChatGPTAccountID)
+	c.PlanType = strings.TrimSpace(c.PlanType)
 	c.InstallationID = strings.TrimSpace(c.InstallationID)
 	c.UserAgent = strings.TrimSpace(c.UserAgent)
 	c.Originator = strings.TrimSpace(c.Originator)
@@ -136,6 +139,11 @@ func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 	}
 	if k, code, msg := m.agentError(); k != "" {
 		return invalid(k, code, msg)
+	}
+	if v, present := m["pin_user_agent_version"]; present && v != nil {
+		if _, ok := v.(bool); !ok {
+			return invalid("pin_user_agent_version", "pattern", "pin_user_agent_version must be a boolean / pin_user_agent_version 必须是布尔值")
+		}
 	}
 	return nil
 }

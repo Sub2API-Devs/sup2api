@@ -45,7 +45,7 @@ func fileExists(p string) bool {
 }
 
 func hostSandbox() string {
-	return "landlock"
+	return "seccomp"
 }
 
 // legacyHostOSLabel is the former Linux reading (osinfo_legacy.go).

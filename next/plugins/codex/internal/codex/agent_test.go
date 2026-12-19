@@ -29,13 +29,15 @@ var agentCases = []agentCase{
 	{"account over settings", map[string]string{"user_agent": "ua-plugin", "originator": "or-plugin"}, `,"user_agent":"ua-acct","originator":"or-acct"`, agent{"ua-acct", "or-acct"}},
 	{"each header on its own", map[string]string{"user_agent": "ua-plugin"}, `,"originator":"or-acct"`, agent{"ua-plugin", "or-acct"}},
 	{"account only", nil, `,"user_agent":" ua-acct "`, agent{"ua-acct", Originator}},
-	// Stored values equal to the former default (codex_cli_rs) follow the
-	// current one (CONTRACTS §36.4) ...
+	// Stored values equal to the former default (codex_cli_rs or prior codex-tui release)
+	// follow the current one (CONTRACTS §36.4) ...
 	{"former default stored", map[string]string{"user_agent": legacyUAForTest(), "originator": LegacyOriginator},
 		`,"user_agent":"` + legacyUAForTest() + `","originator":"codex_cli_rs"`, agent{UserAgent, Originator}},
+	{"former 0.177.3 TUI default stored", map[string]string{"user_agent": legacyTUIUAForTest(), "originator": Originator},
+		`,"user_agent":"` + legacyTUIUAForTest() + `"`, agent{UserAgent, Originator}},
 	// ... but an operator's codex_cli_rs preset keeps both headers.
-	{"codex_cli_rs preset", nil, `,"user_agent":"codex_cli_rs/0.177.3 (Mac OS 15.5; arm64) Apple_Terminal/455","originator":"codex_cli_rs"`,
-		agent{"codex_cli_rs/0.177.3 (Mac OS 15.5; arm64) Apple_Terminal/455", LegacyOriginator}},
+	{"codex_cli_rs preset", nil, `,"user_agent":"codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455","originator":"codex_cli_rs"`,
+		agent{"codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455", LegacyOriginator}},
 }
 
 // legacyUAForTest is this host's former default User-Agent at 0.173.0.
@@ -48,28 +50,39 @@ func legacyUAForTest() string {
 	panic("no legacy default")
 }
 
-// The built-in identity is the official TUI's (golden-0.174.0/codex-tui).
+// legacyTUIUAForTest is a former default TUI User-Agent at 0.177.3.
+func legacyTUIUAForTest() string {
+	for ua := range legacyDefaultUserAgents {
+		if strings.HasPrefix(ua, "codex-tui/0.177.3 (") {
+			return ua
+		}
+	}
+	panic("no 0.177.3 TUI legacy default")
+}
+
+// The built-in identity is the official TUI's (codex-rs 0.179.0).
 func TestDefaultAgentIsTheTUI(t *testing.T) {
 	if Originator != "codex-tui" {
 		t.Fatalf("Originator = %q", Originator)
 	}
-	if !strings.HasPrefix(UserAgent, "codex-tui/0.177.3 (") || !strings.HasSuffix(UserAgent, " (codex-tui; 0.177.3)") {
+	if !strings.HasPrefix(UserAgent, "codex-tui/0.179.0 (") || !strings.HasSuffix(UserAgent, " (codex-tui; 0.179.0)") {
 		t.Fatalf("UserAgent = %q", UserAgent)
 	}
 	if got := formatCodexUserAgent("codex-tui", "Debian 13.0.0", "x86_64", "xterm-256color"); got !=
-		"codex-tui/0.177.3 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.177.3)" {
+		"codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)" {
 		t.Fatalf("formatCodexUserAgent = %q", got)
 	}
 	for in, want := range map[string]string{
-		"codex-tui/0.177.3 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.177.3)": "codex_cli_rs/0.177.3 (Debian 13.0.0; x86_64) xterm-256color",
-		"codex_cli_rs/0.177.3 (Mac OS 15.5; arm64) Apple_Terminal/455":                  "codex_cli_rs/0.177.3 (Mac OS 15.5; arm64) Apple_Terminal/455",
+		"codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)":       "codex_cli_rs/0.179.0 (Debian 13.0.0; x86_64) xterm-256color",
+		"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)": "codex_cli_rs/0.179.0 (Mac OS 15.7.1; arm64) unknown",
+		"codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                        "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 		"sup2api-codex/0.2.0": "sup2api-codex/0.2.0",
 	} {
 		if got := appServerUserAgent(in); got != want {
 			t.Errorf("appServerUserAgent(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if isLegacyDefaultUserAgent(UserAgent) || !isLegacyDefaultUserAgent(legacyUAForTest()) {
+	if isLegacyDefaultUserAgent(UserAgent) || !isLegacyDefaultUserAgent(legacyUAForTest()) || !isLegacyDefaultUserAgent(legacyTUIUAForTest()) {
 		t.Fatal("legacy default detection")
 	}
 }
@@ -232,6 +245,8 @@ func TestValidateSettings(t *testing.T) {
 		{`{"turn_ttl_minutes":0}`, "turn_ttl_minutes", "minimum"},
 		{`{"turn_ttl_minutes":1441}`, "turn_ttl_minutes", "maximum"},
 		{`{"turn_ttl_minutes":"10"}`, "turn_ttl_minutes", "type"},
+		{`{"telemetry_enabled":"true"}`, "telemetry_enabled", "type"},
+		{`{"telemetry_enabled":1}`, "telemetry_enabled", "type"},
 	}
 	for _, c := range refused {
 		resp, err := h.ValidateSettings(c.settings, nil)
@@ -292,5 +307,106 @@ func TestValidateSettings(t *testing.T) {
 	}
 	if size, ttl := p.settings.Load().turnPoolValues(); size != 0 || ttl != 10 {
 		t.Fatalf("disabled turnPoolValues = (%d, %d), want (0, 10)", size, ttl)
+	}
+	// Legacy stored JSON without "telemetry_enabled" MUST default to true.
+	if !p.TelemetryEnabled() {
+		t.Fatal("omitted telemetry_enabled must default to true")
+	}
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"telemetry_enabled":false}`)}); err != nil {
+		t.Fatalf("configure telemetry_enabled false: %v", err)
+	}
+	if p.TelemetryEnabled() {
+		t.Fatal("explicit telemetry_enabled:false must disable telemetry")
+	}
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{}`)}); err != nil {
+		t.Fatalf("configure empty JSON: %v", err)
+	}
+	if !p.TelemetryEnabled() {
+		t.Fatal("reconfiguring empty JSON must restore telemetry_enabled default true")
+	}
+}
+
+func TestCodexDesktopAndFirstPartyVersionAutoUpgrade(t *testing.T) {
+	h := startExecuting(t, DefaultEndpoints)
+	ctx := context.Background()
+
+	cases := []struct {
+		name     string
+		settings map[string]string
+		credJSON string
+		wantUA   string
+		wantOrig string
+	}{
+		{
+			name:     "Codex Desktop 0.177.3 auto-upgrades version preserving CalVer and derives originator",
+			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"Codex Desktop/0.177.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)"}`,
+			wantUA:   "Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
+			wantOrig: "Codex Desktop",
+		},
+		{
+			name:     "Codex Desktop pinned version honors pin_user_agent_version while deriving originator",
+			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"Codex Desktop/0.177.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)","pin_user_agent_version":true}`,
+			wantUA:   "Codex Desktop/0.177.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
+			wantOrig: "Codex Desktop",
+		},
+		{
+			name:     "custom codex-tui 0.178.2 auto-upgrades both prefix and client suffix versions",
+			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"codex-tui/0.178.2 (Ubuntu 24.04; x86_64) kitty (codex-tui; 0.178.2)"}`,
+			wantUA:   "codex-tui/0.179.0 (Ubuntu 24.04; x86_64) kitty (codex-tui; 0.179.0)",
+			wantOrig: "codex-tui",
+		},
+		{
+			name:     "codex_vscode 0.179.0-alpha.4 prerelease auto-upgrades to 0.179.0 and derives originator",
+			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"codex_vscode/0.179.0-alpha.4 (Windows 10.0.26100; x86_64) WindowsTerminal (codex_vscode; 0.179.0-alpha.4)"}`,
+			wantUA:   "codex_vscode/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex_vscode; 0.179.0)",
+			wantOrig: "codex_vscode",
+		},
+		{
+			name:     "codex_cli_rs 0.174.0 without originator auto-upgrades and derives codex_cli_rs",
+			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"codex_cli_rs/0.174.0 (Mac OS 15.5; arm64) Apple_Terminal/455"}`,
+			wantUA:   "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+			wantOrig: "codex_cli_rs",
+		},
+		{
+			name: "plugin settings Codex Desktop 0.176.0 auto-upgrades and derives Codex Desktop originator",
+			settings: map[string]string{
+				"user_agent": "Codex Desktop/0.176.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1201.10000)",
+			},
+			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1"}`,
+			wantUA:   "Codex Desktop/0.179.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1201.10000)",
+			wantOrig: "Codex Desktop",
+		},
+	}
+
+	for _, tc := range cases {
+		if errs := h.Configure(tc.settings, nil); len(errs) > 0 {
+			t.Fatalf("%s configure: %v", tc.name, errs)
+		}
+		vResp, err := h.Platform.ValidateCredentials(ctx, &pluginv1.ValidateCredentialsRequest{
+			AccountType:     TypeOAuth,
+			CredentialsJson: tc.credJSON,
+		})
+		if err != nil || len(vResp.GetErrors()) > 0 {
+			t.Fatalf("%s ValidateCredentials failed: err=%v fields=%v", tc.name, err, vResp.GetErrors())
+		}
+		in := execRequest(TypeDevice, ProtocolResponses, `{"model":"gpt-6-sol","input":"hi"}`)
+		in.Account = account(TypeOAuth, tc.credJSON)
+		hd := relayed(t, h, in).GetHeaders()
+		if hd["user-agent"] != tc.wantUA || hd["originator"] != tc.wantOrig {
+			t.Fatalf("%s: got user-agent=%q originator=%q, want (%q, %q)",
+				tc.name, hd["user-agent"], hd["originator"], tc.wantUA, tc.wantOrig)
+		}
+	}
+
+	// Non-boolean pin_user_agent_version must be rejected by ValidateCredentials.
+	badResp, err := h.Platform.ValidateCredentials(ctx, &pluginv1.ValidateCredentialsRequest{
+		AccountType:     TypeOAuth,
+		CredentialsJson: `{"access_token":"at-1","refresh_token":"rt-1","pin_user_agent_version":"yes"}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(badResp.GetErrors()) != 1 || badResp.GetErrors()[0].GetField() != "pin_user_agent_version" {
+		t.Fatalf("expected pin_user_agent_version type error, got %v", badResp.GetErrors())
 	}
 }

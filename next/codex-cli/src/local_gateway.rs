@@ -59,7 +59,7 @@ async fn execute_codex_http_with_refresh(
     session: &AuthSession,
     base_url: Option<&str>,
     raw_body: &[u8],
-) -> Result<(reqwest::Response, StoredAccount, String), String> {
+) -> Result<(reqwest::Response, StoredAccount, String, HttpRequestSpec), String> {
     let mut acc = session.valid_account(None).await?;
     let mut built = build_codex_responses_request(
         &acc,
@@ -100,9 +100,9 @@ async fn execute_codex_http_with_refresh(
             .pool()
             .execute(&retry_spec, Bytes::from(built.body))
             .await?;
-        return Ok((retry_resp, acc, built.model));
+        return Ok((retry_resp, acc, built.model, retry_spec));
     }
-    Ok((resp, acc, built.model))
+    Ok((resp, acc, built.model, spec))
 }
 
 fn parse_sse_data_json(line: &str) -> Option<Value> {
@@ -185,7 +185,7 @@ pub async fn run_account_test(
     let raw_seed = serde_json::to_vec(&seed).map_err(|e| e.to_string())?;
 
     let start = Instant::now();
-    let (resp, acc, resolved_model) =
+    let (resp, acc, resolved_model, _) =
         execute_codex_http_with_refresh(session, base_url, &raw_seed).await?;
     let status = resp.status().as_u16();
     let resp_headers = response_headers_vec(resp.headers());
@@ -269,7 +269,7 @@ pub async fn run_direct_responses(
     raw_body: &[u8],
     raw_sse: bool,
 ) -> Result<(), String> {
-    let (resp, _, _) = execute_codex_http_with_refresh(session, base_url, raw_body).await?;
+    let (resp, _, _, _) = execute_codex_http_with_refresh(session, base_url, raw_body).await?;
     if !resp.status().is_success() {
         let st = resp.status().as_u16();
         let err_body = read_decoded_body(resp).await?;
@@ -587,7 +587,7 @@ async fn handle_gateway_http_responses(
         .and_then(|v| v.get("stream").and_then(Value::as_bool))
         .unwrap_or(false);
 
-    let (up_resp, _, _) =
+    let (up_resp, _, _, spec) =
         match execute_codex_http_with_refresh(&cfg.session, cfg.base_url.as_deref(), &seeded_body)
             .await
         {
@@ -606,6 +606,8 @@ async fn handle_gateway_http_responses(
         return r;
     }
 
+    let mut observer = cfg.session.pool().maybe_stream_observer(&spec, &up_resp);
+
     if client_stream {
         let is_gzip = up_resp
             .headers()
@@ -617,14 +619,41 @@ async fn handle_gateway_http_responses(
                 Ok(b) => b,
                 Err(e) => return json_error(StatusCode::BAD_GATEWAY, "decode_error", &e),
             };
+            if let Some(ref mut obs) = observer {
+                obs.observe_chunk(&decoded);
+                obs.finish();
+            }
             let mut r = Response::new(full_body(decoded));
             copy_safe_upstream_headers(&up_headers, r.headers_mut());
             r.headers_mut().remove(header::CONTENT_ENCODING);
             return r;
         }
-        let stream = up_resp
-            .bytes_stream()
-            .map(|item| item.map(Frame::data).map_err(std::io::Error::other));
+        struct GatewayObserverGuard(Option<crate::reasoning_cache::ReasoningStreamObserver>);
+        impl Drop for GatewayObserverGuard {
+            fn drop(&mut self) {
+                if let Some(mut obs) = self.0.take() {
+                    obs.finish();
+                }
+            }
+        }
+        let stream = futures_util::stream::unfold(
+            (
+                Box::pin(up_resp.bytes_stream()),
+                GatewayObserverGuard(observer),
+            ),
+            |(mut upstream, mut guard)| async move {
+                match upstream.next().await {
+                    None => None,
+                    Some(Err(e)) => Some((Err(std::io::Error::other(e)), (upstream, guard))),
+                    Some(Ok(chunk)) => {
+                        if let Some(ref mut obs) = guard.0 {
+                            obs.observe_chunk(&chunk);
+                        }
+                        Some((Ok(Frame::data(chunk)), (upstream, guard)))
+                    }
+                }
+            },
+        );
         let mut r = Response::new(BodyExt::boxed(StreamBody::new(stream)));
         copy_safe_upstream_headers(&up_headers, r.headers_mut());
         return r;
@@ -635,6 +664,10 @@ async fn handle_gateway_http_responses(
         Ok(b) => b,
         Err(e) => return json_error(StatusCode::BAD_GATEWAY, "upstream_read_error", &e),
     };
+    if let Some(mut obs) = observer {
+        obs.observe_chunk(&sse_bytes);
+        obs.finish();
+    }
     let (_, terminal) = parse_sse_events(&sse_bytes);
     let Some(resp_obj) = terminal else {
         return json_error(
@@ -672,7 +705,7 @@ async fn handle_gateway_chat_completions(
         Err(e) => return json_error(StatusCode::BAD_REQUEST, "invalid_request", &e),
     };
 
-    let (up_resp, _, model) = match execute_codex_http_with_refresh(
+    let (up_resp, _, model, spec) = match execute_codex_http_with_refresh(
         &cfg.session,
         cfg.base_url.as_deref(),
         &resp_req_bytes,
@@ -691,10 +724,15 @@ async fn handle_gateway_chat_completions(
         return r;
     }
 
+    let mut observer = cfg.session.pool().maybe_stream_observer(&spec, &up_resp);
     let sse_bytes = match read_decoded_body(up_resp).await {
         Ok(b) => b,
         Err(e) => return json_error(StatusCode::BAD_GATEWAY, "upstream_read_error", &e),
     };
+    if let Some(mut obs) = observer.take() {
+        obs.observe_chunk(&sse_bytes);
+        obs.finish();
+    }
     let (text, terminal) = parse_sse_events(&sse_bytes);
     let resp_id = terminal
         .as_ref()

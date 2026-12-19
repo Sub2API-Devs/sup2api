@@ -385,22 +385,43 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 		rootTM.Get("root_turn_id").Str != saltedRootTurn {
 		t.Fatalf("root_turn_id != turn_id on root turn: cm=%s tm=%s", gRoot.Get("client_metadata").Raw, rootTM.Raw)
 	}
-	// UUIDv7 48-bit timestamp prefix preserved (`019ab73f-ef00-7...`) while random bits are salted!
-	if !strings.HasPrefix(saltedRootThread, "019ab73f-ef00-7") || saltedRootThread == rawRootThread {
-		t.Fatalf("UUIDv7 timestamp prefix not preserved on saltedRootThread = %q", saltedRootThread)
+	// Same-account canonical UUIDv7 pass-through: valid client UUIDv7s are preserved verbatim while installation_id is replaced!
+	if saltedRootThread != rawRootThread || saltedRootTurn != rawRootTurn {
+		t.Fatalf("valid canonical UUIDv7 must be preserved on same account: thread=%q (want %q) turn=%q (want %q)",
+			saltedRootThread, rawRootThread, saltedRootTurn, rawRootTurn)
 	}
-	// Developer `input[0].id` recomputed with `Uuid::new_v5(Uuid::new_v5(OID, saltedRootThread), baseText)`!
+	if hRoot["x-codex-installation-id"] != acc1.InstallationID || gRoot.Get("client_metadata.originator").Str != Originator {
+		t.Fatalf("installation_id / originator not enforced: headers=%v cm=%s", hRoot, gRoot.Get("client_metadata").Raw)
+	}
+	// Developer `input[0].id` computed with `Uuid::new_v5(Uuid::new_v5(OID, saltedRootThread), baseText)`!
 	wantBaseMsgID := "msg_" + threadContentUUIDv5(saltedRootThread, []byte(baseText))
 	if got := gRoot.Get("input.0.id").Str; got != wantBaseMsgID {
 		t.Fatalf("input[0].id = %q, want recomputed UUIDv5 %q", got, wantBaseMsgID)
 	}
-	// User `input[1].id` salted as UUIDv7 preserving timestamp prefix; `input[2]` (`reasoning` with `encrypted_content`)
+	// User `input[1].id` preserved as canonical UUIDv7 on same account; `input[2]` (`reasoning` with `encrypted_content`)
 	// strips outer `id` (avoiding `400 invalid_encrypted_content` when downstream relays rewrite `rs_*`) while preserving `encrypted_content`!
-	if got := gRoot.Get("input.1.id").Str; !strings.HasPrefix(got, "msg_019ab73f-f0f5-7") || got == "msg_"+rawUserMsgUUID {
-		t.Fatalf("input[1].id = %q, want salted UUIDv7", got)
+	if got := gRoot.Get("input.1.id").Str; got != "msg_"+rawUserMsgUUID {
+		t.Fatalf("input[1].id = %q, want preserved UUIDv7 %q", got, "msg_"+rawUserMsgUUID)
 	}
 	if gRoot.Get("input.2.id").Exists() || gRoot.Get("input.2.encrypted_content").Str != validFernetBlob {
 		t.Fatalf("reasoning replay item sanitization failed: %s", gRoot.Get("input.2").Raw)
+	}
+
+	// Cross-account failover (`forceSalted == true`) salts UUIDv7 while preserving 48-bit timestamp prefix and recomputing UUIDv5!
+	hRootFailover, bRootFailover, err := p.buildPayloadWithForceSalted(acc2, 20, 5, "", nil, rootReq, true, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gRootFailover := gjson.ParseBytes(bRootFailover)
+	failoverThread := hRootFailover["thread-id"]
+	if !strings.HasPrefix(failoverThread, "019ab73f-ef00-7") || failoverThread == rawRootThread {
+		t.Fatalf("UUIDv7 timestamp prefix not preserved on failover salted thread = %q", failoverThread)
+	}
+	if got := gRootFailover.Get("input.0.id").Str; got != "msg_"+threadContentUUIDv5(failoverThread, []byte(baseText)) {
+		t.Fatalf("failover input[0].id = %q, want recomputed UUIDv5 for failoverThread", got)
+	}
+	if got := gRootFailover.Get("input.1.id").Str; !strings.HasPrefix(got, "msg_019ab73f-f0f5-7") || got == "msg_"+rawUserMsgUUID {
+		t.Fatalf("failover input[1].id = %q, want salted UUIDv7", got)
 	}
 
 	// 2. Child SubAgent spawned from Root:
@@ -495,7 +516,7 @@ func TestOfficialCorrelationInvariantsAcrossRootSubagentInternalAndFork(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, bFork2, err := p.buildResponsesPayload(acc2, 20, 5, forkReq)
+	_, bFork2, err := p.buildPayloadWithForceSalted(acc2, 20, 5, "", nil, forkReq, true, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,44 +536,79 @@ func TestUserAgentOSAlignsTurnMetadataSandbox(t *testing.T) {
 		wantSandbox string
 	}{
 		{
-			ua:          "codex_cli_rs/0.177.3 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.179.0 (Mac OS 15.5.0; arm64) Apple_Terminal/455",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Windows 10.0.26100; x86_64) WindowsTerminal",
-			wantSandbox: "windows",
+			ua:          "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+			wantSandbox: "windows_sandbox",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Ubuntu 24.04; x86_64) xterm-256color",
-			wantSandbox: "landlock",
+			ua:          "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			wantSandbox: "seccomp",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Arch Linux rolling; x86_64) kitty",
+			ua:          "codex_cli_rs/0.179.0 (Arch Linux rolling; x86_64) kitty",
 			clientSB:    "windows",
-			wantSandbox: "landlock",
+			wantSandbox: "seccomp",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			clientSB:    "windows_elevated",
-			wantSandbox: "landlock",
+			wantSandbox: "seccomp",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Ubuntu 24.04; x86_64) xterm-256color",
+			ua:          "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
 			clientSB:    "seccomp",
-			wantSandbox: "landlock",
+			wantSandbox: "seccomp",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Mac OS 15.5; arm64) Apple_Terminal/455",
+			ua:          "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			clientSB:    "landlock",
+			wantSandbox: "seccomp",
+		},
+		{
+			ua:          "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			clientSB:    "linux_bubblewrap",
+			wantSandbox: "seccomp",
+		},
+		{
+			ua:          "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+			clientSB:    "docker",
+			wantSandbox: "seccomp",
+		},
+		{
+			ua:          "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 			clientSB:    "bwrap",
 			wantSandbox: "seatbelt",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Windows 10.0.26100; x86_64) powershell",
+			ua:          "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+			clientSB:    "bad",
+			wantSandbox: "seatbelt",
+		},
+		{
+			ua:          "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+			clientSB:    "external",
+			wantSandbox: "external",
+		},
+		{
+			ua:          "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) powershell",
+			clientSB:    "windows_restricted_token",
+			wantSandbox: "windows_sandbox",
+		},
+		{
+			ua:          "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) powershell",
 			clientSB:    "windows_elevated",
 			wantSandbox: "windows_elevated",
 		},
 		{
-			ua:          "codex_cli_rs/0.177.3 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+			ua:          "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) powershell",
+			clientSB:    "windows_mxc",
+			wantSandbox: "windows_mxc",
+		},
+		{
+			ua:          "codex_cli_rs/0.179.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
 			clientSB:    "none",
 			wantSandbox: "none",
 		},
@@ -604,13 +660,17 @@ func TestInboundCodexHeadersMsgInputAndContextWindowMonotonicity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h2, b2, err := p.buildResponsesPayloadWithHeaders(acc2, 20, 5, inbound, reqBody)
+	// Cross-account failover (`forceSalted == true`) isolates valid UUIDv7s onto acc2:
+	h2, b2, err := p.buildPayloadWithForceSalted(acc2, 20, 5, "", inbound, reqBody, true, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	if h1["thread-id"] != rawThr || h1["session-id"] != "memory_consolidation:"+rawThr {
+		t.Fatalf("same-account canonical UUIDv7 thread/session must be preserved: h1=%v", h1)
+	}
 	if h1["thread-id"] == h2["thread-id"] || h1["session-id"] == h2["session-id"] {
-		t.Fatalf("inbound thread-id/session-id not isolated across accounts: h1=%v h2=%v", h1, h2)
+		t.Fatalf("failover thread-id/session-id not isolated across accounts: h1=%v h2=%v", h1, h2)
 	}
 	if h1["x-codex-turn-state"] != "http-sticky-ts-99" ||
 		h1["x-openai-internal-codex-responses-lite"] != "true" ||
@@ -625,8 +685,8 @@ func TestInboundCodexHeadersMsgInputAndContextWindowMonotonicity(t *testing.T) {
 	id0Acc1 := g1.Get("input.0.id").Str
 	id0Acc2 := g2.Get("input.0.id").Str
 	id1Acc1 := g1.Get("input.1.id").Str
-	if !strings.HasPrefix(id0Acc1, "msg_input_019ab740-02ec-7") || id0Acc1 == rawMsgInput || id0Acc1 == id0Acc2 {
-		t.Fatalf("msg_input_<uuidv7> not salted per account: raw=%q acc1=%q acc2=%q", rawMsgInput, id0Acc1, id0Acc2)
+	if id0Acc1 != rawMsgInput || !strings.HasPrefix(id0Acc2, "msg_input_019ab740-02ec-7") || id0Acc1 == id0Acc2 {
+		t.Fatalf("msg_input_<uuidv7> preservation / failover salting mismatch: raw=%q acc1=%q acc2=%q", rawMsgInput, id0Acc1, id0Acc2)
 	}
 	if !strings.HasPrefix(id1Acc1, "msg_input_") {
 		t.Fatalf("stateless user message did not receive msg_input_<uuidv7>: %q", id1Acc1)
@@ -666,8 +726,8 @@ func TestSyntheticUserContextMarkersAnd0175Headers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if h1["x-codex-installation-id"] != cred.InstallationID || h1["version"] != "0.177.3" {
-		t.Fatalf("unexpected 0.177.3 headers: %v", h1)
+	if h1["x-codex-installation-id"] != cred.InstallationID || h1["version"] != "0.179.0" {
+		t.Fatalf("unexpected 0.179.0 headers: %v", h1)
 	}
 	if h1["thread-id"] != h2["thread-id"] || h1["thread-id"] != h3["thread-id"] {
 		t.Fatalf("thread-id drifted across turns: %q / %q / %q", h1["thread-id"], h2["thread-id"], h3["thread-id"])

@@ -74,7 +74,7 @@ func TestManifestShape(t *testing.T) {
 	if st := m.UI.Settings; st == nil || st.Mode != "native" || st.Component != "CodexSettings" || st.Page != "" {
 		t.Fatalf("ui.settings = %+v", st)
 	}
-	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes}
+	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppBroadcast}
 	var caps []string
 	for _, c := range m.Capabilities {
 		caps = append(caps, c.ID)
@@ -167,7 +167,7 @@ func TestManifestShape(t *testing.T) {
 		perms[perm.ID] = perm
 	}
 	// No account grant: the plugin receives its own accounts (CONTRACTS §124).
-	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "routes.admin", "ui.native", "exec", "net.direct"} {
+	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "broadcast", "routes.admin", "ui.native", "exec", "net.direct"} {
 		if _, ok := perms[id]; !ok {
 			t.Errorf("host permission %s missing", id)
 		}
@@ -175,7 +175,7 @@ func TestManifestShape(t *testing.T) {
 	if _, ok := perms["net"]; ok {
 		t.Errorf("platform plugin must not declare plain net: %+v", perms["net"])
 	}
-	if len(perms) != 8 {
+	if len(perms) != 9 {
 		t.Errorf("host permissions = %v", perms)
 	}
 	if c := perms["accounts.auto_state"]; c.Scope["types"] != "own" || len(c.Scope) != 1 {
@@ -187,7 +187,7 @@ func TestManifestShape(t *testing.T) {
 	if len(perms["net.direct"].Scope) != 0 {
 		t.Errorf("net.direct scope = %v, want none", perms["net.direct"].Scope)
 	}
-	if !slices.Equal(m.ExternalServices, []string{"auth.openai.com", "chatgpt.com"}) {
+	if !slices.Equal(m.ExternalServices, []string{"auth.openai.com", "chatgpt.com", "ab.chatgpt.com"}) {
 		t.Errorf("externalServices = %v", m.ExternalServices)
 	}
 
@@ -281,7 +281,7 @@ func TestManifestServes(t *testing.T) {
 	if h.Info.GetPluginKey() != "codex" {
 		t.Fatalf("info = %v", h.Info)
 	}
-	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes} {
+	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppBroadcast} {
 		if !slices.Contains(h.Info.GetCapabilities(), c) {
 			t.Errorf("capability %s missing from %v", c, h.Info.GetCapabilities())
 		}

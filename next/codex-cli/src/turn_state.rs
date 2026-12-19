@@ -66,23 +66,34 @@ fn is_continuation_item_type(item_type: &str) -> bool {
         || t.eq_ignore_ascii_case("compaction_summary")
 }
 
-fn extract_scan_message_text(content: Option<&Value>) -> String {
-    match content {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(parts)) => {
-            let mut out = String::new();
-            for p in parts {
-                if let Some(t) = p.get("text").and_then(Value::as_str) {
-                    out.push_str(t);
-                    if out.len() >= 512 {
-                        break;
-                    }
-                }
-            }
-            out
-        }
-        _ => String::new(),
+fn strip_delimited_span(raw: &str, open_tag: &str, close_tag: &str) -> String {
+    if !raw.contains(open_tag) {
+        return raw.to_string();
     }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find(open_tag) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + open_tag.len()..];
+        if let Some(end) = after_open.find(close_tag) {
+            rest = &after_open[end + close_tag.len()..];
+        } else {
+            out.push_str(&rest[start..]);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_all_synthetic_spans(raw: &str) -> String {
+    let mut s = strip_delimited_span(raw, "<system-reminder>", "</system-reminder>");
+    s = strip_delimited_span(&s, "<local-command-caveat>", "</local-command-caveat>");
+    s = strip_delimited_span(&s, "<environment_context>", "</environment_context>");
+    s = strip_delimited_span(&s, "<time_reminder>", "</time_reminder>");
+    s = strip_delimited_span(&s, "<turn_aborted>", "</turn_aborted>");
+    s = strip_delimited_span(&s, "<INSTRUCTIONS>", "</INSTRUCTIONS>");
+    s
 }
 
 pub(crate) fn is_synthetic_user_context_text(raw: &str) -> bool {
@@ -90,10 +101,53 @@ pub(crate) fn is_synthetic_user_context_text(raw: &str) -> bool {
     if t.is_empty() {
         return false;
     }
-    t.starts_with("<environment_context>")
-        || t.starts_with("<time_reminder>")
-        || t.starts_with("<turn_aborted>")
-        || (t.starts_with("<system-reminder>") && t.ends_with("</system-reminder>"))
+    if (t.starts_with("<environment_context>") && !t.contains("</environment_context>"))
+        || (t.starts_with("<time_reminder>") && !t.contains("</time_reminder>"))
+        || (t.starts_with("<turn_aborted>") && !t.contains("</turn_aborted>"))
+    {
+        return true;
+    }
+    if t.contains("<system-reminder>")
+        || t.contains("<local-command-caveat>")
+        || t.contains("<environment_context>")
+        || t.contains("<time_reminder>")
+        || t.contains("<turn_aborted>")
+        || t.contains("<INSTRUCTIONS>")
+    {
+        return strip_all_synthetic_spans(t).trim().is_empty();
+    }
+    false
+}
+
+fn content_is_purely_synthetic(content: Option<&Value>) -> bool {
+    match content {
+        Some(Value::String(s)) => is_synthetic_user_context_text(s),
+        Some(Value::Array(parts)) => {
+            if parts.is_empty() {
+                return false;
+            }
+            let mut saw_synthetic = false;
+            for p in parts {
+                if let Some(t) = p.get("text").and_then(Value::as_str) {
+                    let trimmed = t.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if is_synthetic_user_context_text(trimmed) {
+                        saw_synthetic = true;
+                    } else {
+                        return false;
+                    }
+                } else if let Some(pt) = p.get("type").and_then(Value::as_str) {
+                    if !pt.is_empty() && pt != "input_text" && pt != "text" {
+                        return false;
+                    }
+                }
+            }
+            saw_synthetic
+        }
+        _ => false,
+    }
 }
 
 /// Scans an uncompressed `/backend-api/codex/responses` JSON payload, ignoring
@@ -126,8 +180,7 @@ pub(crate) fn scan_responses_turn(body: &[u8]) -> Option<TurnScan> {
                 .as_deref()
                 .is_some_and(|r| r.trim().eq_ignore_ascii_case("user"))
         {
-            let sample = extract_scan_message_text(item.content.as_ref());
-            if is_synthetic_user_context_text(&sample) {
+            if content_is_purely_synthetic(item.content.as_ref()) {
                 continue;
             }
             user_count += 1;

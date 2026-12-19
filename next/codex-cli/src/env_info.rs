@@ -1,7 +1,7 @@
 use std::env;
 
 pub const DEFAULT_ORIGINATOR: &str = "codex_cli_rs";
-pub const CODEX_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const CODEX_VERSION: &str = "0.179.0";
 pub const ORIGINATOR_OVERRIDE_ENV: &str = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE";
 pub const USER_AGENT_OVERRIDE_ENV: &str = "SUB2API_CODEX_USER_AGENT";
 
@@ -82,30 +82,26 @@ fn default_preset_terminal() -> &'static str {
     }
 }
 
-/// Returns the platform sandbox identifier matching `turn_metadata.rs` in `codex-rs`.
+/// Returns the platform sandbox identifier matching `protocol/src/sandbox.rs` in `codex-rs` 0.179.0.
 pub fn default_sandbox() -> &'static str {
-    #[cfg(target_os = "linux")]
-    {
-        "landlock"
-    }
     #[cfg(target_os = "macos")]
     {
         "seatbelt"
     }
     #[cfg(windows)]
     {
-        "windows"
+        "windows_sandbox"
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
-        "none"
+        "seccomp"
     }
 }
 
 /// Inspects the `(<os_type> <os_version>; <arch>)` segment of a `User-Agent`
-/// string and returns the matching `codex-rs` sandbox tag (`"seatbelt"` for
-/// macOS, `"windows"` for Windows, `"landlock"` for Linux distributions), or
-/// `None` if no recognized OS token is present.
+/// string and returns the matching `codex-rs` 0.179.0 sandbox tag (`"seatbelt"`
+/// for macOS, `"windows_sandbox"` for Windows, `"seccomp"` for Linux
+/// distributions), or `None` if no recognized OS token is present.
 pub fn explicit_sandbox_for_user_agent(ua: &str) -> Option<&'static str> {
     let search = match ua.find('/') {
         Some(slash) => &ua[slash + 1..],
@@ -132,7 +128,7 @@ pub fn explicit_sandbox_for_user_agent(ua: &str) -> Option<&'static str> {
     {
         Some("seatbelt")
     } else if os_part.starts_with("windows") {
-        Some("windows")
+        Some("windows_sandbox")
     } else if os_part.contains("linux")
         || [
             "ubuntu",
@@ -164,7 +160,7 @@ pub fn explicit_sandbox_for_user_agent(ua: &str) -> Option<&'static str> {
         .iter()
         .any(|p| os_part.starts_with(p))
     {
-        Some("landlock")
+        Some("seccomp")
     } else {
         None
     }
@@ -461,6 +457,12 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+
+    #[test]
+    fn codex_version_matches_cargo_package_version() {
+        assert_eq!(CODEX_VERSION, "0.179.0");
+        assert_eq!(CODEX_VERSION, env!("CARGO_PKG_VERSION"));
+    }
 
     #[test]
     fn real_host_user_agent_has_valid_official_format() {

@@ -9,7 +9,7 @@ func detectHostOSLabel() string {
 }
 
 func hostSandbox() string {
-	return "none"
+	return "seccomp"
 }
 
 // legacyHostOSLabel is the former reading (osinfo_legacy.go), unchanged here.

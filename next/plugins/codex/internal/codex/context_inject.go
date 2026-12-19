@@ -11,22 +11,91 @@ const (
 	timeReminderMarker      = "<time_reminder>"
 	turnAbortedMarker       = "<turn_aborted>"
 	systemReminderMarker    = "<system-reminder>"
+	systemReminderClose     = "</system-reminder>"
+	localCommandCaveatOpen  = "<local-command-caveat>"
+	localCommandCaveatClose = "</local-command-caveat>"
+	agentsMDHeaderMarker    = "# AGENTS.md instructions"
+	instructionsOpenMarker  = "<INSTRUCTIONS>"
 	maxPromptScanItemSample = 16 * 1024
 )
 
+func stripDelimitedSpan(s, openTag, closeTag string) string {
+	if !strings.Contains(s, openTag) {
+		return s
+	}
+	var sb strings.Builder
+	rest := s
+	for {
+		start := strings.Index(rest, openTag)
+		if start < 0 {
+			sb.WriteString(rest)
+			break
+		}
+		sb.WriteString(rest[:start])
+		afterOpen := rest[start+len(openTag):]
+		end := strings.Index(afterOpen, closeTag)
+		if end < 0 {
+			sb.WriteString(rest[start:])
+			break
+		}
+		rest = afterOpen[end+len(closeTag):]
+	}
+	return sb.String()
+}
+
+// stripInlineSystemReminders removes all `<system-reminder>...</system-reminder>`
+// spans injected by third-party coding agents (such as Claude Code) so dynamic
+// per-step reminders never cause thread_id or turn_id drift.
+func stripInlineSystemReminders(raw string) string {
+	return stripDelimitedSpan(raw, systemReminderMarker, systemReminderClose)
+}
+
+func stripAllSyntheticContextSpans(raw string) string {
+	s := stripInlineSystemReminders(raw)
+	s = stripDelimitedSpan(s, localCommandCaveatOpen, localCommandCaveatClose)
+	s = stripDelimitedSpan(s, envContextMarker, "</environment_context>")
+	s = stripDelimitedSpan(s, timeReminderMarker, "</time_reminder>")
+	s = stripDelimitedSpan(s, turnAbortedMarker, "</turn_aborted>")
+	for strings.Contains(s, agentsMDHeaderMarker) && strings.Contains(s, "</INSTRUCTIONS>") {
+		start := strings.Index(s, agentsMDHeaderMarker)
+		end := strings.Index(s[start:], "</INSTRUCTIONS>")
+		if end < 0 {
+			break
+		}
+		s = s[:start] + s[start+end+len("</INSTRUCTIONS>"):]
+	}
+	s = stripDelimitedSpan(s, instructionsOpenMarker, "</INSTRUCTIONS>")
+	return s
+}
+
 // isSyntheticUserContextText reports whether a `role == "user"` input message
-// text is an internal context-injection block (`<environment_context>`,
-// `<time_reminder>`, `<turn_aborted>`, or a standalone `<system-reminder>...</system-reminder>`
-// block) rather than a genuine user prompt turn.
+// text is purely an internal context-injection block (`<environment_context>`,
+// `<time_reminder>`, `<turn_aborted>`, `AGENTS.md` `<INSTRUCTIONS>`,
+// `<local-command-caveat>`, or one or more `<system-reminder>...</system-reminder>`
+// blocks with no real user prompt text remaining after stripping) rather than a
+// genuine user prompt turn. If a real user prompt follows a closed synthetic tag
+// in the same text block, this returns false so the new user turn is never swallowed.
 func isSyntheticUserContextText(raw string) bool {
 	t := strings.TrimSpace(raw)
 	if t == "" {
 		return false
 	}
-	return strings.HasPrefix(t, envContextMarker) ||
-		strings.HasPrefix(t, timeReminderMarker) ||
-		strings.HasPrefix(t, turnAbortedMarker) ||
-		(strings.HasPrefix(t, systemReminderMarker) && strings.HasSuffix(t, "</system-reminder>"))
+	// Legacy unclosed prefix blocks (when no closing tag exists at all in `t`).
+	if (strings.HasPrefix(t, envContextMarker) && !strings.Contains(t, "</environment_context>")) ||
+		(strings.HasPrefix(t, timeReminderMarker) && !strings.Contains(t, "</time_reminder>")) ||
+		(strings.HasPrefix(t, turnAbortedMarker) && !strings.Contains(t, "</turn_aborted>")) {
+		return true
+	}
+	if strings.Contains(t, systemReminderMarker) ||
+		strings.Contains(t, localCommandCaveatOpen) ||
+		strings.Contains(t, envContextMarker) ||
+		strings.Contains(t, timeReminderMarker) ||
+		strings.Contains(t, turnAbortedMarker) ||
+		strings.Contains(t, agentsMDHeaderMarker) ||
+		strings.Contains(t, instructionsOpenMarker) {
+		return strings.TrimSpace(stripAllSyntheticContextSpans(t)) == ""
+	}
+	return false
 }
 
 // shouldCompleteConversationalDefaults reports whether a request is a normal

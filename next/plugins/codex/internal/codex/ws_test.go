@@ -105,8 +105,11 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 			t.Errorf("handshake %s = %q, want %q", k, hd[k], v)
 		}
 	}
-	if hd["thread-id"] == wsInbound["thread-id"] {
-		t.Errorf("client identities leaked into the handshake: %v", hd)
+	if hd["thread-id"] != wsInbound["thread-id"] {
+		t.Errorf("valid client UUIDv7 thread-id should be preserved on same account: got %q, want %q", hd["thread-id"], wsInbound["thread-id"])
+	}
+	if hd["x-codex-installation-id"] == "client-install" || hd["user-agent"] == wsInbound["user-agent"] || hd["x-codex-routing-hint"] == wsInbound["x-codex-routing-hint"] {
+		t.Errorf("client installation/user-agent/routing-hint leaked into the handshake: %v", hd)
 	}
 	if !strings.Contains(hd["x-codex-turn-metadata"], `"turn_id"`) {
 		t.Errorf("x-codex-turn-metadata = %q", hd["x-codex-turn-metadata"])
@@ -176,10 +179,13 @@ func TestWebSocketClientMetadata(t *testing.T) {
 	body := strings.Replace(codexCLIUserTurn, `"reasoning":{"effort":"medium","summary":"auto"}`, `"reasoning":{"effort":"medium","summary":"auto","context":"all_turns"}`, 1)
 	r := relayed(t, h, wsRequest(body))
 	cm := gjson.GetBytes(r.GetBody(), "client_metadata")
-	for _, k := range []string{"x-codex-installation-id", "session_id", "thread_id", "turn_id", "x-codex-window-id", "x-codex-turn-metadata", "guardian_credits_requested"} {
+	for _, k := range []string{"x-codex-installation-id", "originator", "session_id", "thread_id", "turn_id", "x-codex-window-id", "x-codex-turn-metadata", "guardian_credits_requested"} {
 		if cm.Get(gjson.Escape(k)).Str == "" {
 			t.Errorf("client_metadata lacks %s: %s", k, cm.Raw)
 		}
+	}
+	if cm.Get("originator").Str != Originator {
+		t.Errorf("client_metadata.originator = %q, want %q", cm.Get("originator").Str, Originator)
 	}
 	if cm.Get(gjson.Escape(wsResponsesLiteKey)).Str != "true" {
 		t.Errorf("responses-lite key missing: %s", cm.Raw)
@@ -192,8 +198,8 @@ func TestWebSocketClientMetadata(t *testing.T) {
 			t.Errorf("client_metadata keeps %s: %s", k, cm.Raw)
 		}
 	}
-	if cm.Get(gjson.Escape("x-codex-installation-id")).Str == "client-install" || cm.Get("thread_id").Str == "019bfe9b-0000-7000-8000-000000000001" {
-		t.Errorf("client identities kept: %s", cm.Raw)
+	if cm.Get(gjson.Escape("x-codex-installation-id")).Str == "client-install" || cm.Get("thread_id").Str != "019bfe9b-0000-7000-8000-000000000001" {
+		t.Errorf("installation_id must be replaced while valid UUIDv7 thread_id is preserved: %s", cm.Raw)
 	}
 	// The full turn metadata (tool_namespaces_info allowed) in the official
 	// field order, installation id first.

@@ -123,11 +123,11 @@ func (p *Plugin) handleResetList(ctx context.Context, req *pluginv1.HTTPRequest)
 	if in.AccountID <= 0 {
 		return pluginsdk.BadRequest("account_id", "required", "account_id is required / 缺少 account_id"), nil
 	}
-	c, bad := p.resetAccount(ctx, in.AccountID)
+	acc, c, bad := p.resetAccount(ctx, in.AccountID)
 	if bad != nil {
 		return bad, nil
 	}
-	r, bad := p.sendBackend(ctx, in.AccountID, c, http.MethodGet, resetCreditsPath, nil)
+	r, bad := p.sendBackend(ctx, acc, c, http.MethodGet, resetCreditsPath, nil)
 	if bad != nil {
 		return bad, nil
 	}
@@ -150,7 +150,7 @@ func (p *Plugin) handleResetConsume(ctx context.Context, req *pluginv1.HTTPReque
 		return pluginsdk.BadRequest("account_ids", "count", "name exactly one account: a reset is used one account at a time / 只能指定一个账号：重置次数一次只对一个账号使用"), nil
 	}
 	id := in.AccountIDs[0]
-	c, bad := p.resetAccount(ctx, id)
+	acc, c, bad := p.resetAccount(ctx, id)
 	if bad != nil {
 		return bad, nil
 	}
@@ -164,7 +164,7 @@ func (p *Plugin) handleResetConsume(ctx context.Context, req *pluginv1.HTTPReque
 	}
 	defer p.releaseLock(ctx, lock)
 
-	outcome, windows, bad := p.consumeReset(ctx, id, c, strings.TrimSpace(in.CreditID))
+	outcome, windows, bad := p.consumeReset(ctx, acc, c, strings.TrimSpace(in.CreditID))
 	if bad != nil {
 		return bad, nil
 	}
@@ -267,12 +267,12 @@ func (p *Plugin) accountActive(ctx context.Context, id int64) bool {
 // consumeReset sends the consume request. A transport failure (status 0)
 // is retried once with the same redeem_request_id, so the backend spends at
 // most one credit whichever attempt reached it.
-func (p *Plugin) consumeReset(ctx context.Context, id int64, c credentials, creditID string) (outcome string, windows int, bad *pluginv1.HTTPResponse) {
+func (p *Plugin) consumeReset(ctx context.Context, acc *pluginv1.Account, c credentials, creditID string) (outcome string, windows int, bad *pluginv1.HTTPResponse) {
 	body, _ := json.Marshal(consumeBody{RedeemRequestID: newUUID(), CreditID: creditID})
-	r, bad := p.sendBackend(ctx, id, c, http.MethodPost, resetConsumePath, body)
+	r, bad := p.sendBackend(ctx, acc, c, http.MethodPost, resetConsumePath, body)
 	if r != nil && r.GetStatus() == 0 {
-		p.log.Warn("codex: reset consume transport failure, retrying once", "account_id", id, "error", r.GetTransportError())
-		r, bad = p.sendBackend(ctx, id, c, http.MethodPost, resetConsumePath, body)
+		p.log.Warn("codex: reset consume transport failure, retrying once", "account_id", acc.GetId(), "error", r.GetTransportError())
+		r, bad = p.sendBackend(ctx, acc, c, http.MethodPost, resetConsumePath, body)
 	}
 	if bad != nil {
 		return "", 0, bad
@@ -305,22 +305,23 @@ func resetLockName(id int64) string { return "codex-reset:" + strconv.FormatInt(
 
 // resetAccount reads an account's credentials for the reset routes; bad is
 // the route answer when it cannot be used.
-func (p *Plugin) resetAccount(ctx context.Context, id int64) (c credentials, bad *pluginv1.HTTPResponse) {
+func (p *Plugin) resetAccount(ctx context.Context, id int64) (acc *pluginv1.Account, c credentials, bad *pluginv1.HTTPResponse) {
 	if p.host == nil {
-		return c, errNotReady()
+		return nil, c, errNotReady()
 	}
-	acc, err := p.host.Account(ctx, id)
+	var err error
+	acc, err = p.host.Account(ctx, id)
 	if status.Code(err) == codes.NotFound {
-		return c, pluginsdk.ErrorResponse(http.StatusNotFound, "account_not_found", "no such ChatGPT (Codex) account / 找不到该 ChatGPT（Codex）账号")
+		return nil, c, pluginsdk.ErrorResponse(http.StatusNotFound, "account_not_found", "no such ChatGPT (Codex) account / 找不到该 ChatGPT（Codex）账号")
 	}
 	if err != nil {
-		return c, pluginsdk.Unavailable("read the account / 读取账号失败: " + err.Error())
+		return nil, c, pluginsdk.Unavailable("read the account / 读取账号失败: " + err.Error())
 	}
 	c, err = parseCredentials(acc.GetCredentialsJson())
 	if err != nil || c.AccessToken == "" {
-		return c, pluginsdk.ErrorResponse(http.StatusConflict, "not_authorized", "the account has no usable access_token; authorize it again / 账号没有可用的 access_token，请重新授权")
+		return nil, c, pluginsdk.ErrorResponse(http.StatusConflict, "not_authorized", "the account has no usable access_token; authorize it again / 账号没有可用的 access_token，请重新授权")
 	}
-	return c, nil
+	return acc, c, nil
 }
 
 // backendHeaders are the headers the official TUI sends to the ChatGPT
@@ -346,15 +347,28 @@ func (p *Plugin) backendHeaders(c credentials) map[string]string {
 }
 
 // sendBackend has the core send one request to the ChatGPT backend for the
-// account, with backendHeaders. r is the backend's answer; bad is the route
-// answer when it is not a usable 2xx (r is still returned then).
-func (p *Plugin) sendBackend(ctx context.Context, id int64, c credentials, method, path string, body []byte) (r *pluginv1.ExecutionHTTPResponse, bad *pluginv1.HTTPResponse) {
+// account, with backendHeaders (Background: false so admin actions remain
+// audited). r is the backend's answer; bad is the route answer when it is not
+// a usable 2xx (r is still returned then).
+func (p *Plugin) sendBackend(ctx context.Context, acc *pluginv1.Account, c credentials, method, path string, body []byte) (r *pluginv1.ExecutionHTTPResponse, bad *pluginv1.HTTPResponse) {
+	id := acc.GetId()
+	urlStr := p.ep.ChatGPT + path
 	h := p.backendHeaders(c)
 	if body != nil {
 		h["content-type"] = "application/json"
 	}
+	auxKind := AuxRequestResetList
+	if path == resetConsumePath {
+		auxKind = AuxRequestResetConsume
+	}
+	p.decorateAuxHeaders(ctx, auxKind, acc, c, method, urlStr, "", h)
 	r, err := pluginsdk.SendAccountRequest(ctx, p.host, &pluginv1.SendAccountRequestRequest{
-		AccountId: id, Method: method, Url: p.ep.ChatGPT + path, Headers: h, Body: body,
+		AccountId:  id,
+		Method:     method,
+		Url:        urlStr,
+		Headers:    h,
+		Body:       body,
+		Background: false,
 	})
 	if err != nil {
 		p.log.Warn("codex: send an account request", "account_id", id, "path", path, "error", err.Error())

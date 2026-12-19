@@ -13,6 +13,7 @@ export interface CodexSettingsValue extends Record<string, unknown> {
   turn_ttl_minutes?: number
   native_websocket?: boolean
   ws_max_connections?: number
+  telemetry_enabled?: boolean
 }
 
 export const SETTINGS_DEFAULTS: CodexSettingsValue = {
@@ -23,7 +24,8 @@ export const SETTINGS_DEFAULTS: CodexSettingsValue = {
   turn_pool_size: 5,
   turn_ttl_minutes: 10,
   native_websocket: true,
-  ws_max_connections: 8
+  ws_max_connections: 8,
+  telemetry_enabled: true
 }
 
 /** A header value: no control character but tab (Go: paramoverride.ValidHeaderValue). */
@@ -40,5 +42,6 @@ export const SETTINGS_RULES: Rules<CodexSettingsValue> = {
   turn_pool_size: { type: 'integer', min: 0, max: 64 },
   turn_ttl_minutes: { type: 'integer', min: 1, max: 1440 },
   native_websocket: { type: 'boolean' },
-  ws_max_connections: { type: 'integer', min: 1, max: 1024 }
+  ws_max_connections: { type: 'integer', min: 1, max: 1024 },
+  telemetry_enabled: { type: 'boolean' }
 }
