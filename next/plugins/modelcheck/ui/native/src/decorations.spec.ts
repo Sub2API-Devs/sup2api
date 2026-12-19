@@ -91,6 +91,28 @@ describe('ModelCheckAccountBadge', () => {
     expect(card).not.toMatch(/\d%/)
   })
 
+  it('prompts partial match inline and on hover when judged on fewer than 3 valid samples', async () => {
+    await fresh({
+      'GET /summary': () => ({
+        accounts: {
+          '111': summary(0, 1, 1, {
+            pending: 0,
+            models: [{ model: 'gpt-6.3-astra', state: 'mismatched', top_model: 'gpt-5.6-luna', top_probability: 0, probability_status: 'uncalibrated', valid_samples: 2 }]
+          })
+        }
+      })
+    })
+    const { default: Badge } = await import('./ModelCheckAccountBadge.vue')
+    const w = mount(Badge, { props: { account: { id: 111 } }, global: { stubs }, attachTo: document.body })
+    await flushPromises()
+    expect(w.get('[data-testid="mc-badge-111"]').text()).toBe('✗ gpt-5.6-luna partial 2/3')
+    await w.get('.mc-acct-badge').trigger('focusin')
+    await flushPromises()
+    const card = document.body.querySelector('.mc-acct-card')!.textContent!
+    expect(card).toContain('Top: gpt-5.6-luna (Partial match · based on 2/3 valid samples (no confidence))')
+    expect(card).not.toMatch(/\d%/)
+  })
+
   it('shows the running checks and the unknown mark', async () => {
     await fresh({ 'GET /summary': () => ({ accounts: { '1': summary(1, 0, 3, { running: 1, pending: 1 }), '2': summary(0, 0, 3) } }) })
     const { default: Badge } = await import('./ModelCheckAccountBadge.vue')
@@ -135,9 +157,10 @@ describe('ModelCheckAccountBadge inline first model', () => {
       { state: 'running' },
       { state: 'error' },
       { state: 'mismatched', top_model: '', top_probability: 0 },
-      { state: 'matched', top_model: 'gpt-6.3-astra', top_probability: 0.02, probability_status: 'uncalibrated' }
+      { state: 'matched', top_model: 'gpt-6.3-astra', top_probability: 0.02, probability_status: 'uncalibrated' },
+      { state: 'matched', top_model: 'gpt-6.3-astra', top_probability: 0, probability_status: 'uncalibrated', valid_samples: 2 }
     ])
-    const texts = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((id) => badge(id).text())
+    const texts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((id) => badge(id).text())
     expect(texts).toEqual([
       '✗ gpt-5.6-luna 100.0%',
       '✓ gpt-6.3-astra 98.1%',
@@ -147,7 +170,8 @@ describe('ModelCheckAccountBadge inline first model', () => {
       'Checking',
       'Failed',
       '✗ Fingerprint mismatched',
-      '✓ gpt-6.3-astra'
+      '✓ gpt-6.3-astra',
+      '✓ gpt-6.3-astra partial 2/3'
     ])
     expect([1, 2, 3, 4, 5, 6, 7].map((id) => tone(badge(id)))).toEqual(['badge-danger', 'badge-success', 'badge-gray', 'badge-purple', 'badge-gray', 'badge-info', 'badge-warning'])
     expect(texts.join(' ')).not.toMatch(/2\.4%|60\.0%/)

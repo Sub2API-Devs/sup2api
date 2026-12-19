@@ -71,13 +71,20 @@ func TestJudgeCalibrated(t *testing.T) {
 	}
 }
 
-// TestJudgeInsufficient: an uncalibrated ranking judges nothing and its
-// candidates carry no probability; no ranking is no verdict.
-func TestJudgeInsufficient(t *testing.T) {
+// TestJudgePartial: an uncalibrated ranking (1 or 2 valid samples left after
+// retries) judges directly by its top-ranked candidate while keeping
+// ProbabilityUncalibrated and zero probabilities so the UI marks it partial;
+// an empty ranking has no verdict.
+func TestJudgePartial(t *testing.T) {
 	v := Judge("a", []Ranked{{Model: "b", Score: 2}, {Model: "a", Score: 1}}, 2)
-	if v.Decision != DecisionInsufficient || v.ProbabilityStatus != ProbabilityUncalibrated || v.TopModel != "b" || v.TopProbability != 0 ||
-		v.ValidSamples != 2 || len(v.TopCandidates) != 2 || v.TopCandidates[1].Probability != 0 {
-		t.Fatalf("verdict = %+v", v)
+	if v.Decision != DecisionMismatched || v.ProbabilityStatus != ProbabilityUncalibrated || v.TopModel != "b" || v.TopProbability != 0 ||
+		v.ValidSamples != 2 || len(v.TopCandidates) != 2 || v.TopCandidates[0].Probability != 0 || v.TopCandidates[1].Probability != 0 {
+		t.Fatalf("partial mismatch = %+v", v)
+	}
+	v = Judge(" GPT-6.1-SOL ", []Ranked{{Model: "gpt-6-astra", Score: 3.8}, {Model: "gpt-5.6-luna", Score: 1.9}}, 1)
+	if v.Decision != DecisionMatched || v.ProbabilityStatus != ProbabilityUncalibrated || v.TopModel != "gpt-6-astra" ||
+		v.TopProbability != 0 || v.ValidSamples != 1 {
+		t.Fatalf("partial match = %+v", v)
 	}
 	if v := Judge("a", nil, 0); v.Ranked() || v.Decision != DecisionInsufficient {
 		t.Fatalf("no ranking = %+v", v)
@@ -146,6 +153,37 @@ func TestClassify(t *testing.T) {
 	} {
 		if got := Classify(c.err); got != c.want {
 			t.Errorf("Classify(%v) = %s, want %s", c.err, got, c.want)
+		}
+	}
+}
+
+func TestRetryable(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{context.Canceled, false},
+		{fmt.Errorf("probe: %w", context.DeadlineExceeded), true},
+		{&ProbeError{Code: CodeTimeout}, true},
+		{&ProbeError{StatusCode: 408}, true},
+		{&ProbeError{StatusCode: 429, Code: "x"}, true},
+		{&ProbeError{StatusCode: 500}, true},
+		{&ProbeError{StatusCode: 503}, true},
+		{&ProbeError{StatusCode: 529, Code: "overloaded_error"}, true},
+		{&ProbeError{StatusCode: 200, Code: "server_is_overloaded"}, true},
+		{&ProbeError{StatusCode: 200, Code: "rate_limit_custom"}, true},
+		{&ProbeError{StatusCode: 200, Code: "incomplete_answer"}, true},
+		{&ProbeError{StatusCode: 200, Code: "invalid_answer"}, true},
+		{&ProbeError{StatusCode: 0, Code: "transport_error"}, true},
+		{&ProbeError{StatusCode: 400, Code: "model_not_found"}, false},
+		{&ProbeError{StatusCode: 400, Code: "invalid_request"}, false},
+		{&ProbeError{StatusCode: 401, Code: "token_revoked"}, false},
+		{&ProbeError{StatusCode: 403, Code: "forbidden"}, false},
+		{errors.New("probe: gone"), false},
+	} {
+		if got := Retryable(c.err); got != c.want {
+			t.Errorf("Retryable(%v) = %v, want %v", c.err, got, c.want)
 		}
 	}
 }

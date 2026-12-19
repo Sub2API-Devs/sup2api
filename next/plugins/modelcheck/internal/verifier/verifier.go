@@ -198,9 +198,11 @@ type Ranked struct {
 // none) made of validSamples answers. A calibrated ranking judges when its
 // top candidate has at least Threshold: matched when that candidate is
 // Equivalent to the claim, else mismatched; below Threshold it is
-// low_confidence. An uncalibrated one is insufficient. The verdict keeps
-// the first TopCandidates candidates, with no probability when
-// uncalibrated.
+// low_confidence. An uncalibrated ranking (fewer than three valid answers
+// after retries) judges directly by its top-ranked candidate, keeping
+// ProbabilityUncalibrated so callers and the UI mark it as a partial match.
+// The verdict keeps the first TopCandidates candidates, with no probability
+// when uncalibrated.
 func Judge(claimedModel string, ranking []Ranked, validSamples int) Verdict {
 	v := Verdict{Decision: DecisionInsufficient, ProbabilityStatus: ProbabilityUncalibrated, ValidSamples: validSamples}
 	if len(ranking) == 0 {
@@ -218,6 +220,11 @@ func Judge(claimedModel string, ranking []Ranked, validSamples int) Verdict {
 	if ranking[0].Probability == nil {
 		for i := range v.TopCandidates {
 			v.TopCandidates[i].Probability = 0
+		}
+		if Equivalent(top.Model, claimedModel) {
+			v.Decision = DecisionMatched
+		} else {
+			v.Decision = DecisionMismatched
 		}
 		return v
 	}

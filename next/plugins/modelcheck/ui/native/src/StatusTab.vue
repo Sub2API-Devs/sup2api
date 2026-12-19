@@ -9,6 +9,8 @@ import {
   errorMessage,
   fetchResults,
   modelsOf,
+  partialVerdict,
+  PROBES,
   resultKey,
   states,
   stateTone,
@@ -191,6 +193,16 @@ async function runFiltered() {
         <template #cell-model="{ row }"><span class="mc-mono">{{ row.model }}</span></template>
         <template #cell-state="{ row }">
           <SBadge :tone="stateTone(row.state)" size="xs" dot>{{ t(`state.${row.state}`) }}</SBadge>
+          <SBadge
+            v-if="partialVerdict(row)"
+            tone="warning"
+            size="xs"
+            class="mc-ml-xs"
+            :title="t('status.partialHint', { n: row.valid_samples ?? 0, total: PROBES })"
+            data-testid="mc-partial-badge"
+          >
+            {{ t('status.partialBadge', { n: row.valid_samples ?? 0, total: PROBES }) }}
+          </SBadge>
         </template>
         <template #cell-top="{ row }"><ProbCell :row="row" /></template>
         <template #cell-checked_at="{ row }">

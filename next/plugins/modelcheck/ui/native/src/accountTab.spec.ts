@@ -119,7 +119,25 @@ describe('ModelCheckAccountTab', () => {
     expect(w.findAll('button').filter((b) => b.text() === 'Recheck')).toHaveLength(2)
   })
 
-  it('shows a verdict without a confidence as insufficient samples, with no percentage', async () => {
+  it('shows a partial-sample verdict with a Partial badge and partial-match note', async () => {
+    const r = routes()
+    r['GET /results'] = () => ({
+      stats: { total: 1, matched: 0, mismatched: 1, insufficient: 0, pending: 0, running: 0, error: 0 },
+      items: [result({ state: 'mismatched', top_model: 'gpt-5.6-luna', top_probability: 0, probability_status: 'uncalibrated', valid_samples: 2, top_candidates: [{ model: 'gpt-5.6-luna', probability: 0, score: 4 }] })],
+      page: { page: 1, page_size: 200, total: 1 }
+    })
+    const { w } = await mountTab(r)
+    expect(w.text()).toContain('Fingerprint mismatched')
+    const partial = w.get('[data-testid="mc-partial-badge"]')
+    expect(partial.text()).toBe('Partial 2/3')
+    expect(partial.attributes('title')).toBe('Fewer than 3 valid samples after retries (2/3); judged by the top-ranked model on the valid samples')
+    expect(w.text()).toContain('gpt-5.6-luna')
+    expect(w.get('[data-testid="mc-no-confidence"]').text()).toBe('Partial match · based on 2/3 valid samples (no confidence)')
+    expect(w.text()).not.toMatch(/\d%/)
+    expect(w.text()).not.toContain('Top-3')
+  })
+
+  it('shows a legacy verdict without a confidence as insufficient samples, with no percentage', async () => {
     const r = routes()
     r['GET /results'] = () => ({
       stats: { total: 1, matched: 0, mismatched: 0, insufficient: 1, pending: 0, running: 0, error: 0 },

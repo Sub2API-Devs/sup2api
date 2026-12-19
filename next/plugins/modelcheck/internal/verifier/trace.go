@@ -28,8 +28,8 @@ type Trace struct {
 	ValidSamples int    `json:"valid_samples"`
 }
 
-// Sample is one challenge and its probe (Attempts has one element; before
-// 0.3.4 a challenge could be sent again).
+// Sample is one challenge slot and its probes (Attempts has the initial probe
+// plus up to MaxRetries replenishments when earlier answers were not valid).
 type Sample struct {
 	ExpectedCount int       `json:"expected_count"`
 	Attempts      []Attempt `json:"attempts"`
@@ -122,6 +122,45 @@ var overloadedCodes = []string{
 	"overloaded",
 	"rate_limit_exceeded",
 	"rate_limit_error",
+}
+
+// transientCodes are upstream or stream error codes worth replenishing even
+// when StatusCode is 200 or 0.
+var transientCodes = []string{
+	"incomplete_answer",
+	"invalid_answer",
+	"server_error",
+	"api_error",
+	"transport_error",
+}
+
+// Retryable reports whether a failed probe is worth replenishing with a new
+// challenge: timeouts, busy/5xx upstreams, and truncated or broken streams;
+// permanent 4xx errors (auth, unsupported model, invalid request) and host
+// call failures are not retried.
+func Retryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pe *ProbeError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return false
+	case errors.Is(err, context.DeadlineExceeded):
+		return true
+	case !errors.As(err, &pe):
+		return false
+	case pe.Code == CodeTimeout,
+		pe.StatusCode == http.StatusRequestTimeout,
+		pe.StatusCode == http.StatusTooManyRequests,
+		pe.StatusCode >= http.StatusInternalServerError:
+		return true
+	case slices.Contains(overloadedCodes, pe.Code),
+		strings.HasPrefix(pe.Code, "rate_limit_"),
+		slices.Contains(transientCodes, pe.Code):
+		return true
+	}
+	return false
 }
 
 // Classify is the outcome of a probe that returned err: OutcomeOK without

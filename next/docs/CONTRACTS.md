@@ -11413,6 +11413,19 @@ Ikale 只有一轮 3 条回答都有效（数字个数 ≥ max(80, ⌈0.55 × �
 - **升级**：旧配置里的 `rounds` 被忽略，不需要改配置；保存一次配置后它从库里消失。旧结果行的计票列保留到下次检测被清零。
 - 测试：`TestVerifyConcurrent`（3 条同时在途，耗时约等于最慢一条，记录每条耗时）、`TestVerifyOutcomes`（n=3 相符 / 不符 / 置信度不足、n=2 样本不足、n=0 列出失败原因；每种情况探测恰好 3 次）、`TestClassify`、`TestFailures`、`TestJudgeCalibrated`、`TestJudgeInsufficient`、`TestRoundsIgnored`、`TestConfigIgnoresRounds`（库里带 `rounds` 的旧配置能读，保存后不再写出）、`TestNoBarrier`（账号 A 的探测阻塞时，后标为 running 的账号 B 被启动并完成）、`TestBatchRunsConcurrently`（同一账号的 3 个模型同时检测）、`TestBatchContinuesNearDeadline`、`TestRunWindow`、`TestVerifies`（三种状态各自开关、未知状态、缺省值）、`TestAccountStatusesFilter`（三种状态各自开和关，手动检测与定时巡检的排队数和探测数）、`TestAccountStatusesDefault`（库里没有这个字段的旧配置按默认过滤并在保存时写出）；界面 `accountTab.spec.ts`（明细标题的 3 条状态与耗时、超时为 danger、旧明细照常显示）、`configTab.spec.ts`（三个开关的默认值与保存，`normalizeConfig` 补默认值）。
 
+### 164.15 0.3.5：不足 3 条有效回答时最多并发补发 3 次，补不满时按有效样本排名第一判定并提示“部分匹配”（2026-12-19；只改插件，无迁移，可滚动；插件协议（4）、Host API（11）、`hostCompat`（`>=0.3.15 <0.4.0`）不变；取代 §164.14 的“任何失败都不重发”“0<n<3 记 `insufficient`”与 4.5 分钟运行窗口）
+
+起因：大批量账号同时并发探测且叠加线上实时流量时，单次不重发容易因 1～2 道题超时或数字个数未达标落入 `1/3`、`2/3` 样本不足而无法自动判定。用户定为：不足 3 条有效回答时补发，最多补 3 次；3 次仍补不满时以已有有效样本的排名结果为准，并对部分匹配给出明确提示。
+
+- **按槽并发补发**（`ikale.MaxRetries = 3`，`verifier.Retryable`）：首发 3 道挑战题同时发出。若有槽位未拿到有效回答（检测器未接受的 `invalid` 回答，或可重试探测失败：`probe_timeout`、408、429、5xx（含 529）、`server_is_overloaded`、`overloaded_error`、`overloaded`、`rate_limit_*`、`incomplete_answer`、`invalid_answer`、`server_error`、`api_error`、`transport_error`），仅对缺失槽位**重新生成新挑战题并发补发**，最多补发 3 轮（单槽最多共 4 次尝试），凑满 3 条有效回答立即结束；含过载或 5xx 的补发轮前退避 `2s × 轮次`（`defaultRetryDelay`）。确定性 4xx（如 401 鉴权失效、403、400 模型不支持/请求非法）与宿主调用错误不补发；距任务截止不足 35 秒（`minRetryMargin`）或 ctx 已取消时不再启动新补发轮。每个槽位历次尝试完整记入 `Sample.Attempts`。
+- **判定与自动停用**（`verifier.Judge`，`mismatchReason`）：
+  - `n = 3`：校准排名（`probability_status = "reference_calibrated"`），第一名置信度 ≥ 0.75 判 `matched` / `mismatched`（`verifier.Equivalent` 生效），低于 0.75 判 `low_confidence`。
+  - `0 < n < 3`（补满 3 次或遇到不可重试错误后仍有 1 或 2 条有效回答）：直接按有效样本得分排名第一的模型（`TopModel`）与声称模型做等价比较，判定 **`matched` 或 `mismatched`**，同时保持 `probability_status = "uncalibrated"`、`top_probability = 0`、`valid_samples = n`、`message = "n/3 valid answers: <失败原因>"` 标识部分样本判定；`auto_disable_on_mismatch` 与 `/mismatched` 照常生效，部分样本不符的自动停用原因写 `modelcheck: fingerprint mismatch on <模型> (detected as <top_model> on <n>/3 partial samples)`，重测部分样本相符同样可解除插件自己的停用。存量库里 0.3.4 及更早留下的 `insufficient` 旧行在重测前原样展示。
+  - `n = 0`：记 `error`，列出各槽位最后一次失败原因。
+- **运行窗口**（`runWindow`）：首发 + 最多 3 轮并发补发共最多 4 轮探测（`4 × 3 分钟`），加 1 分钟分析与 30 秒写库余量，共 **13 分 30 秒**（仍小于 1 小时任务时限的 1/4）。
+- **界面提示**（`partialVerdict`：`matched` / `mismatched` 且未校准、`0 < valid_samples < 3`）：检测结果表（`StatusTab`）与账号详情标签页（`ModelCheckAccountTab`）在相符/不符徽章旁追加 warning 徽章 **`部分匹配 n/3`**（`Partial n/3`，悬停提示补发后未凑满 3 条、按有效样本第一名判定），概率列提示 **`部分匹配 · 基于 n/3 条有效样本（无校准置信度）`**；账号列表行内徽章（`firstModelBadge`）显示 **`✓ / ✗ <模型> 部分 n/3`**（`partial n/3`），浮层同样标明部分匹配与有效样本数。
+- 测试：`TestJudgePartial`、`TestRetryable`、`TestVerifyOutcomes`（含 1～2 轮补发凑满校准、3 轮补不满转部分样本相符/不符、400/401 零补发、全败留存 4 次尝试明细）、`TestVerifyBackoffAndNearDeadline`、`TestMismatchReason`（校准百分比与部分样本两种文案）、`TestRunWindow`、`TestPartialVerdictJudgesAndMarksPartial`；界面 `decorations.spec.ts`、`accountTab.spec.ts`、`messages.spec.ts`。
+
 ## 165. 计费去热点：取消请求准入预扣，缓存余额准入加透支上限，每个请求一条自动提交的记账语句（2026-12-13，讨论串 #50，用户决定“混合方案，不用定时器”；核心迁移 0134（`users.overdraft_limit`）；改库，按 primary-first 发布；插件协议（4）、Host API（11）不变；改契约：`core.UsageBiller`、`core.APIKeyPrincipal.OverdraftLimit`，计费设置 `max_overdraft_per_user` 开始生效，`PATCH /users/:id` 加 `overdraft_limit`，新环境变量 `SUB2API_BILLING_WORKERS`、`SUB2API_BILLING_QUEUE`）
 
 - **行为**：准入、扣费、兜底的规则见 §63.7（取代 2026-11-08 的预扣与结算两条）和 §25.8（准入估算与透支上限）。不再预扣，"billing is busy" 的两处 503 不再出现；余额不足仍是 402 `insufficient_balance`。
