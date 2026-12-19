@@ -14,6 +14,13 @@
 - **bedrock 随 SDK 带上的变化**：bedrock 的 Converse 路径（非 Claude 模型）用 `sdk/irconv` 的内置 Anthropic 入站解析（`sdk/irconv/canon`），新包会带上 PR #65 的 canon 改动：入站 Anthropic 请求去掉 Claude Code 的 `x-anthropic-billing-header: ` system 块（每次请求都变，转给别的上游会让提示前缀每轮不同）。会话缓存键（`SetSessionCacheKey`）只由核心网关调用，bedrock 不用；OpenAI 构建器里超长 `prompt_cache_key` 取 SHA-256 的改动 bedrock 也用不到。这些都在插件进程内生效，不依赖新的宿主行为，所以 `hostCompat` 不变。其余 SDK 新增（`KVCompareAndSwap`、账号探测）这 5 个插件都没有调用。
 - **发布**：合进 `main` 后 `plugin-release.yml` 发 Release `plugin-azure_openai-v0.3.2`、`plugin-bedrock-v0.3.2`、`plugin-guard-v0.5.1`、`plugin-relay-v0.6.2`、`plugin-vertex-v0.3.2`，再向 sup2api-plugin 的 `develop` 登记（guard 照旧不登记）。
 
+## 2026-12-20
+
+### 核心 0.3.22（2026-12-20，无迁移，可滚动）：新建账号切换认证方式保留基本信息；代理支持部分掩码密码展示、查看与复制
+
+- **新建账号切换认证方式保留基本信息**（CONTRACTS §41.3、§110.9）：修复同一 `creationGroup` 内切换认证方式（如 Codex 设备码 ↔ Codex）时清空上方已填账号名称、账号分组以及已选/粘贴代理的问题。
+- **代理部分掩码密码与查看、复制体验优化**（CONTRACTS §15.4、§21.5、§96.1、§96.3）：`GET /proxies`、`GET /proxies/:id` 新增不可逆部分掩码字段 `password_masked`（短密码全掩码 `"****"`，较长密码保留首尾 1–3 位便于区分同入口 `host:port` 下的不同代理账号）；`GET /lookup/proxies` 支持按主机、代理用户名、出口 IP 搜索，并在候选摘要返回 `protocol://[user[:password_masked]@]host:port`（无认证不显示多余占位，有出口 IP 时附带显示）。账号编辑弹窗与详情抽屉在关联可见代理时直接展示上述代理串与出口 IP，支持一键「复制」及（有密码且具 `proxy:manage` 权限时经 `POST /proxies/:id/reveal-url` 二次验证）「查看 / 隐藏」完整代理串；代理管理列表认证列同步展示部分掩码密码。
+
 ## 2026-12-19
 
 ### modelcheck 0.3.5（2026-12-19，server 集群 + ec2pool 集群零停机升级）：缺样题槽最多并发补发 3 次、`1/3` 或 `2/3` 有效样本按最高排名模型判定并显式提示“部分匹配”（`dbe0ef33d`；核心保持 0.3.21，`hostCompat` 仍为 `>=0.3.15 <0.4.0`）

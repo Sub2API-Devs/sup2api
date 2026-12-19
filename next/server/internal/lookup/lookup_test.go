@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/group"
@@ -62,9 +63,10 @@ func (fakeAuthz) CanGrant(context.Context, int64, []string) error { return nil }
 //	       bob is his owner
 //	erin   has user:read:team; she owns bob, so her team is bob and dave
 type fixture struct {
-	t  *testing.T
-	db *store.DB
-	h  http.Handler
+	t      *testing.T
+	db     *store.DB
+	cipher *secret.Cipher
+	h      http.Handler
 
 	admin, alice, bob, carol, dave, erin int64
 	// zeta is public, alpha restricted (alice's segment only) and named after
@@ -80,7 +82,9 @@ const oddGroup = `lk 100%_off\`
 
 func newFixture(t *testing.T) *fixture {
 	gin.SetMode(gin.TestMode)
-	f := &fixture{t: t, db: testutil.DB(t)}
+	cipher, err := secret.New([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	f := &fixture{t: t, db: testutil.DB(t), cipher: cipher}
 	f.admin = f.insert(`INSERT INTO users (email, password_hash) VALUES ('lk-admin@x.test', 'x') RETURNING id`)
 	f.alice = f.insert(`INSERT INTO users (email, display_name, password_hash) VALUES ('lk-alice@x.test', 'Alice', 'x') RETURNING id`)
 	f.bob = f.insert(`INSERT INTO users (email, display_name, password_hash) VALUES ('lk-bob@x.test', 'Bob_Zhang', 'x') RETURNING id`)
@@ -139,7 +143,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	r := httpapi.NewRouter(engine, fakeTokens{}, authz)
 	bill := billing.New(f.db, nil, nil, nil, nil)
-	New(f.db, authz, bill).RegisterRoutes(r)
+	New(f.db, authz, bill, WithCipher(f.cipher)).RegisterRoutes(r)
 	// The self-service lists that mine=true is defined by.
 	group.New(f.db, nil, nil, nil, bill).RegisterRoutes(r)
 	bill.RegisterRoutes(r)
@@ -450,4 +454,38 @@ func TestLookupGroupOnlyModels(t *testing.T) {
 	require.Contains(t, prices.Prices, struct{ Model string }{"lk-claude-own"})
 	got, _ = found(t, f.get(f.alice, "models?mine=true"))
 	require.Equal(t, []string{"lk-claude-a", "lk-claude-own", "lk-gemini-1"}, got)
+}
+
+func TestLookupProxiesMaskedAuthAndSearch(t *testing.T) {
+	f := newFixture(t)
+	enc1, err := f.cipher.Encrypt([]byte("FgIkcAOi"), core.ProxyPasswordAAD)
+	require.NoError(t, err)
+	enc2, err := f.cipher.Encrypt([]byte("1234"), core.ProxyPasswordAAD)
+	require.NoError(t, err)
+
+	ins := `INSERT INTO proxies (name, protocol, host, port, username, password_enc, real_ip, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`
+	p1 := f.insert(ins, "http://isp.decodo.com:10148", "http", "isp.decodo.com", 10148, "erio_us1", enc1, "38.10.20.30", f.admin)
+	p2 := f.insert(ins, "http://isp.decodo.com:10148", "http", "isp.decodo.com", 10148, "erio_us2", enc2, nil, f.admin)
+	p3 := f.insert(ins, "user-only", "socks5", "::1", 1080, "erio_v6", nil, nil, f.admin)
+
+	// Search by username, host and exit IP.
+	got, _ := found(t, f.get(f.admin, "proxies?q=erio_us1"))
+	require.Equal(t, []string{"http://isp.decodo.com:10148"}, got)
+	got, _ = found(t, f.get(f.admin, "proxies?q=38.10.20.30"))
+	require.Equal(t, []string{"http://isp.decodo.com:10148"}, got)
+	got, _ = found(t, f.get(f.admin, "proxies?q=decodo.com"))
+	require.Len(t, got, 2)
+
+	// Hints include masked credentials and optional real_ip, omitting empty auth.
+	w := f.get(f.admin, fmt.Sprintf("proxies?ids=%d,%d,%d", p1, p2, p3))
+	require.Equal(t, 200, w.Code, w.Body.String())
+	res := data[Result](t, w)
+	hints := map[int64]string{}
+	for _, it := range res.Items {
+		hints[int64(it.ID.(float64))] = it.Hint
+	}
+	require.Equal(t, "http://erio_us1:Fg****Oi@isp.decodo.com:10148 · 38.10.20.30", hints[p1])
+	require.Equal(t, "http://erio_us2:****@isp.decodo.com:10148", hints[p2])
+	require.Equal(t, "socks5://erio_v6@[::1]:1080", hints[p3])
 }

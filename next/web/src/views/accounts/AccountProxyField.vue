@@ -6,6 +6,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SButton, SField, SHint, SInput, SSegmented } from '@sub2api/ui'
 import ProxyPicker from '@/components/ProxyPicker.vue'
+import AccountProxySummary from './AccountProxySummary.vue'
 import type { ProxyChoice } from './useProxyChoice'
 
 const props = defineProps<{ proxy: ProxyChoice; required?: boolean }>()
@@ -37,6 +38,7 @@ const modeOptions = computed(() => [
         <template v-else>{{ t('accounts.proxyUrlHint') }}</template>
       </template>
     </SField>
+    <AccountProxySummary v-if="mode === 'existing' && proxyId" :proxy-id="proxyId" class="mt-1.5" />
     <SHint v-if="showProbed" tone="success" size="xs" class="mt-1" role="status" data-testid="proxy-probe-result">
       {{ t(probed!.created ? 'accounts.proxyProbeCreated' : 'accounts.proxyProbeReused', { protocol: probed!.protocol, ip: probed!.ip, id: probed!.id }) }}
     </SHint>

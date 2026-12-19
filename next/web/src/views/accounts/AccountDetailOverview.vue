@@ -10,6 +10,7 @@ import AccountBalanceCell from './AccountBalanceCell.vue'
 import LastTestCell from './AccountLastTest.vue'
 import AccountLimitsTable from './AccountLimitsTable.vue'
 import AccountQuotaCell from './AccountQuotaCell.vue'
+import AccountProxySummary from './AccountProxySummary.vue'
 import AccountExtraProtocolNotes from './AccountExtraProtocolNotes.vue'
 import AccountTypeEndpoints from './AccountTypeEndpoints.vue'
 import AccountTypePlatforms from './AccountTypePlatforms.vue'
@@ -82,6 +83,7 @@ function expiry(at: string | null | undefined): string {
         <SLink v-if="coolingDown(account) && canResetStatus" as="button" class="ml-2 text-xs" :title="t('accounts.resetStatusHint')" @click="emit('reset-status')">{{ t('accounts.resetStatus') }}</SLink>
       </SDescItem>
       <SDescItem :label="t('accounts.groups')">{{ groupsText }}</SDescItem>
+      <SDescItem v-if="account.proxy_id" :label="t('accounts.proxy')"><AccountProxySummary :proxy-id="account.proxy_id" show-id /></SDescItem>
       <SDescItem :label="t('accounts.priority')">{{ account.priority }}</SDescItem>
       <SDescItem :label="t('accounts.weight')">{{ account.weight ?? 1 }}</SDescItem>
       <SDescItem :label="t('accounts.listUi.limitsColumn')"><AccountLimitsTable :account="account" class="max-w-xl" /></SDescItem>

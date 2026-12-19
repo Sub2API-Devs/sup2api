@@ -413,8 +413,9 @@ export interface Proxy {
   host: string
   port: number
   username: string
-  /** The password is never returned (CONTRACTS §15.4); this tells whether one is stored. */
+  /** The plain-text password is never returned (CONTRACTS §15.4); has_password tells whether one is stored and password_masked holds an irreversible partial mask. */
   has_password?: boolean
+  password_masked?: string
   status: string
   account_count?: number
   /** Owner (CONTRACTS §21.2); null for legacy rows, which only all-level keys can see. */

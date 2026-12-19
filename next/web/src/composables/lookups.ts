@@ -85,8 +85,22 @@ export function useGroupsWith(ids: () => number[]) {
   return computed(() => [...groups.value, ...[...farGroups.values()].filter((g) => g !== null)])
 }
 
+/** Proxies past the first page, read by id; null while asked for and where the core shows none. */
+const farProxies = reactive(new Map<number, Proxy | null>())
+
+const PROXY_READ = 'proxy:read'
+
+function canReadProxies(): boolean {
+  const auth = useAuthStore() as { has: (k: string) => boolean; hasAction?: (k: string) => boolean }
+  return typeof auth.hasAction === 'function' ? auth.hasAction(PROXY_READ) : auth.has(PROXY_READ)
+}
+
 export function useProxiesLookup(force = false) {
-  if (force) forgetEntityNames('proxy')
+  if (force) {
+    forgetEntityNames('proxy')
+    farProxies.clear()
+  }
+  if (!canReadProxies()) return { proxies, ready: Promise.resolve() }
   if (force || !proxiesP) {
     proxiesP = fetchFirstPage<Proxy>('/proxies')
       .then((items) => {
@@ -97,6 +111,31 @@ export function useProxiesLookup(force = false) {
       })
   }
   return { proxies, ready: proxiesP }
+}
+
+/**
+ * Looks up one proxy by id from the cached first page of /proxies, or reads
+ * GET /proxies/:id once when the first page is full (200+ proxies).
+ */
+export function useProxyById(id: () => number | null | undefined) {
+  const { proxies: list, ready } = useProxiesLookup()
+  watch(
+    id,
+    async (wanted) => {
+      if (!wanted || !canReadProxies()) return
+      await ready
+      if (!list?.value || list.value.length < FIRST_PAGE) return
+      if (farProxies.has(wanted) || list.value.some((p) => p.id === wanted)) return
+      farProxies.set(wanted, null)
+      void api.get<Proxy>(`/proxies/${wanted}`).then((p) => farProxies.set(wanted, p), () => undefined)
+    },
+    { immediate: true }
+  )
+  return computed<Proxy | null>(() => {
+    const wanted = id()
+    if (!wanted) return null
+    return list?.value?.find((p) => p.id === wanted) ?? farProxies.get(wanted) ?? null
+  })
 }
 
 const environmentVariables = ref<EnvironmentVariable[]>([])

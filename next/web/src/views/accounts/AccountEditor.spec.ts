@@ -331,4 +331,44 @@ describe('native plugin account form', () => {
     await flushPromises()
     expect(w.get('[data-testid="proxy-field"]').text()).toContain('invalid proxy URL: missing port')
   })
+
+  it('preserves name, groups and proxy choice when switching auth method within the same creation group', async () => {
+    const oauthType = { ...nativeType, type: 'codex_oauth' } as unknown as AccountType
+    const Form = { name: 'NativeForm', props: ['modelValue'], emits: ['update:modelValue'], template: '<div />' }
+    pluginStore.component = () => Form
+    const w = render(undefined, false, nativeType)
+    await flushPromises()
+
+    // Fill name, groups, probed/selected proxy, and plugin credentials
+    const nameInput = w.findAll('input').find((el) => el.attributes('placeholder') === '例如 claude-main')!
+    await nameInput.setValue('codex-acc-1')
+    w.findComponent({ name: 'GroupPicker' }).vm.$emit('update:modelValue', [2, 5])
+    await chooseProxy(w, 176)
+    w.getComponent(Form).vm.$emit('update:modelValue', { access_token: 'tok-device' })
+    await flushPromises()
+
+    // Switch auth method within the same creation group ("codex")
+    await w.setProps({ accountType: oauthType })
+    await flushPromises()
+
+    expect((nameInput.element as HTMLInputElement).value).toBe('codex-acc-1')
+    expect(w.findComponent({ name: 'GroupPicker' }).props('modelValue')).toEqual([2, 5])
+    expect(w.getComponent(ProxyPicker).props('modelValue')).toBe(176)
+    expect(w.getComponent(Form).props('modelValue')).toEqual({})
+
+    // Also preserves pasted proxy URL mode across auth method switch
+    await w.get('[data-testid="proxy-mode"] input[value="url"]').setValue(true)
+    await w.get('[data-testid="proxy-url"]').setValue('http://erio:pass@isp.decodo.com:10148')
+    await w.setProps({ accountType: nativeType })
+    await flushPromises()
+
+    expect((w.get('[data-testid="proxy-url"]').element as HTMLInputElement).value).toBe('http://erio:pass@isp.decodo.com:10148')
+
+    // Switching to an unrelated type resets the basics
+    await w.setProps({ accountType: { ...accountType, plugin_key: 'openai', type: 'apikey', creation_group: 'openai' } as unknown as AccountType })
+    await flushPromises()
+    expect((nameInput.element as HTMLInputElement).value).toBe('')
+    expect(w.findComponent({ name: 'GroupPicker' }).props('modelValue')).toEqual([])
+    expect(w.getComponent(ProxyPicker).props('modelValue')).toBeNull()
+  })
 })

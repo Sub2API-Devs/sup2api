@@ -3,9 +3,11 @@ package lookup
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"gorm.io/gorm"
 
+	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/segment"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
@@ -73,10 +75,44 @@ var entities = []*entity{
 	{
 		// GET /proxies.
 		kind: "proxies", from: "proxies p", id: "p.id", name: "p.name",
-		hint: "p.protocol || '://' || p.host || ':' || p.port", status: "p.status",
-		read: "proxy:read", table: core.ProxyRows,
+		matches: []string{"p.host", "p.username", "COALESCE(p.real_ip, '')"},
+		hint:    "p.protocol || '://' || CASE WHEN position(':' in p.host) > 0 THEN '[' || p.host || ']' ELSE p.host END || ':' || p.port",
+		extra:   "p.username || E'\\n' || COALESCE(p.real_ip, '')",
+		secret:  "p.password_enc",
+		format:  formatProxyHint,
+		status:  "p.status",
+		read:    "proxy:read", table: core.ProxyRows,
 		mine: &ownRows{scope: callerIs("p.created_by = ?")},
 	},
+}
+
+// formatProxyHint builds a proxy lookup hint as
+// "protocol://[user[:maskedPass]@]host:port[ · real_ip]".
+func formatProxyHint(cipher *secret.Cipher, r itemRow) string {
+	protocol, hostPort, ok := strings.Cut(r.Hint, "://")
+	if !ok {
+		return r.Hint
+	}
+	var username, realIP string
+	if idx := strings.LastIndexByte(r.Extra, '\n'); idx >= 0 {
+		username, realIP = r.Extra[:idx], r.Extra[idx+1:]
+	} else {
+		username = r.Extra
+	}
+	var masked string
+	if len(r.Secret) > 0 {
+		masked = core.ProxyPasswordMask
+		if cipher != nil {
+			if b, err := cipher.Decrypt(r.Secret, core.ProxyPasswordAAD); err == nil {
+				masked = core.MaskProxyPassword(string(b))
+			}
+		}
+	}
+	out := core.FormatMaskedProxyHostPort(protocol, hostPort, username, masked)
+	if realIP != "" {
+		out += " · " + realIP
+	}
+	return out
 }
 
 // groupOpenTo holds for the groups a user ("?") can use: the range of GET

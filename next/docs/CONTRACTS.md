@@ -714,7 +714,7 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 
 ### 15.4 代理（`proxy/proxy.go`）
 
-响应对象：`{id, name, protocol, host, port, username, has_password, status, account_count, created_by, created_by_email, created_at, updated_at}`。**密码从不返回**，只有 `has_password`；`account_count` 为引用该代理的未删除账号数；`created_by` / `created_by_email`（§21，`LEFT JOIN users`，创建人软删后仍返回邮箱；历史行为 `null`）。路由权限自 §21 起为"全部级 / 自己级任一"（下表列全部级 key），自己级只作用于 `created_by` = 调用者的行。
+响应对象：`{id, name, protocol, host, port, username, has_password, password_masked?, status, account_count, created_by, created_by_email, created_at, updated_at, real_ip?, real_ip_updated_at?}`。**明文密码从不返回**：未设置密码时 `has_password=false` 且省略 `password_masked`；设置密码时 `has_password=true`，`password_masked` 返回不可逆的部分掩码（`core.MaskProxyPassword`：长度 ≤ 4 为 `"****"`，5–7 位保留首尾各 1 位加 `"****"`，8–11 位保留首尾各 2 位加 `"****"`，≥ 12 位保留首尾各 3 位加 `"****"`；无法解密时兜底 `"****"`），便于区分同一入口 `host:port` 下的不同代理账号，完整明文密码只走二次验证加审计的 `POST /proxies/:id/reveal-url`（§80.2）；`account_count` 为引用该代理的未删除账号数；`created_by` / `created_by_email`（§21，`LEFT JOIN users`，创建人软删后仍返回邮箱；历史行为 `null`）。路由权限自 §21 起为"全部级 / 自己级任一"（下表列全部级 key），自己级只作用于 `created_by` = 调用者的行。
 
 | 方法 路径 | 权限 | 请求 | 约定 |
 |---|---|---|---|
@@ -1339,7 +1339,7 @@ type ProxyResolver interface {
 - 账号页、代理页：列表加"创建人"列（`created_by_email`，全部级才显示）与"只看我的"开关；行操作按范围判定（R8：`useScope().can`，与 `DataScope.AllowsRow` 同一规则：全部；own 比 `created_by === me.id`；`account/X`、`proxy/X` 比 id；分组比 `row.group_ids`），供账号页、代理页、分组页共用。
 - 权限判断（R8）：`auth.has(k)` 为“持有的某个模式蕴含 k”（`web/src/authz/implies.ts`，与 Go 共用 `sdk/permvectors/vectors.json`）；`auth.hasAction(a)` 为任意范围持有该动作。路由 `meta.action` 按 `hasAction` 放行，`meta.perm` 按 `has`，二者满足其一即可。新建代理需要 `proxy:manage:own`（被全部或 own 蕴含）。插件宿主 `host.permissions` 提供可选的 `hasAction`、`scope`（UI 3.15，`web/packages/ui/README.md`“宿主权限的范围查询”）。
 - 角色页与访问密钥（R8）：`scope_type` 非空的动作勾选后展开范围选择（全部 / 自己创建的 / 指定分组 / 指定账号或代理 / 分组内的指定账号，可叠加；选全部时其余置灰；`account:create` 不指定账号，只有全部 / 自己创建的 / 指定分组），提交规范 key；候选按操作者（密钥为用户自己）的范围裁剪；id 经 `/lookup/*` 显示名称，已删除显示“#id（已删除）”。用户页角色徽章的提示为该角色的范围摘要。
-- 账号表单代理字段二选一：**选择已有**（`ProxyPicker`，列表来自 `/proxies`，后端已按范围过滤）| **粘贴代理串**（`proxy_url`，placeholder `socks5://user:pass@host:port`，前端只做形状提示）；保存后刷新代理缓存；`proxy_url` 的字段错误显示在该输入下。
+- 账号表单代理字段二选一：**选择已有**（`ProxyPicker`，列表来自 `/lookup/proxies`，后端已按范围过滤；已选可见代理在下方单行展示 `protocol://[user[:password_masked]@]host:port`（无认证时不带 `@`）、出口 IP 与停用标记，有密码且调用者持有该代理 `proxy:manage` 时支持点「查看 / 隐藏」经 `POST /proxies/:id/reveal-url` 二次验证原地展开明文及「复制」完整代理串，无密码时对可见调用者直接支持「复制」；账号详情概览页同样展示该摘要）| **粘贴代理串**（`proxy_url`，placeholder `socks5://user:pass@host:port`，前端只做形状提示）；保存后刷新代理缓存；`proxy_url` 的字段错误显示在该输入下。
 - 代理页表单加"粘贴代理串自动填充"（前端解析填到各字段，不依赖后端）。
 - 基础地址输入（`@sub2api/ui` 的 `SUrlPresetInput`；2026-11-19 前是 schema 部件 `url-presets`）：受限设置给出允许值时只能从中选（已存的、不在列表里的值也保留为可选项），只有一个允许值时只读并提示"由管理员设置"。
 - 角色页：见上文 R8 的范围选择（新 key 由 `/permissions` 带 label 与 `scope_type` 下发）。
@@ -2775,7 +2775,7 @@ SDK 提供 `pluginsdk.TaskNotFound(reason)`、`pluginsdk.PollFailure(reason)` �
 
 ### 41.3 控制台
 
-- 新建账号进入第 2 步时，用所选账号类型的预设填充模型列表与映射，并提示"已按插件预设填入 N 个模型与 M 条映射"。同一 `creationGroup` 内切换认证方式时，若模型与映射仍与上一类型的预设完全相同（用户没改过），换成新类型的预设；改过则保留。编辑已有账号不预填。
+- 新建账号进入第 2 步时，用所选账号类型的预设填充模型列表与映射，并提示"已按插件预设填入 N 个模型与 M 条映射"。同一 `creationGroup` 内切换认证方式时，上方基本信息（名称、账号分组、已选代理或粘贴的代理串及探测结果）保留，凭据清空，模型、映射、协议与通用控件按新类型的声明默认值重新初始化（§110.9，`newAccount.ts`）。编辑已有账号不预填。
 - 模型区按钮："填入预设模型（N）"（合并，已有的保留）、"从上游获取"（§19）、复制（逗号分隔）、清空（= 所有模型）。配置了映射的模型标签用紫色标出，悬停显示目标模型。
 - 映射区：表格编辑（请求模型 → 上游模型，输入时提示已知模型 ID）或 JSON 编辑；"填入预设映射（N）"合并映射（已有的请求模型不覆盖），模型列表非空时同时把这些请求模型加入列表。模型列表非空、而映射的请求模型不在其中时给出警告和"加入模型列表"。
 - 编辑器仍分"接入配置 / 模型配置 / 调度与限流"三块。左侧导航显示每块摘要（名称；模型与映射数量；优先级 · 权重 · 并发）和错误标记，上方展示账号类型（图标、插件与版本、平台）。同一 `creationGroup` 的认证方式改为单选卡片；限流输入框带单位；没有凭证字段的类型显示说明，不留空白。切换分块时回到顶部。
@@ -2819,7 +2819,7 @@ SDK 提供 `pluginsdk.TaskNotFound(reason)`、`pluginsdk.PollFailure(reason)` �
 |---|---|---|
 | `enabled` | bool，默认 `true` | 全局开关。`false` 时任何来源都不自动禁用（一律降级为冷却） |
 | `status_codes` | string，默认 `"401"` | 逗号分隔的状态码或闭区间，如 `"401,403,500-503"`；每个码 100–599，最多 50 段；空串 = 不按状态码禁用。保存时规范化（去空格、排序、合并相邻与重叠） |
-| `keywords` | string[]，默认 new-api 的 7 条（`your credit balance is too low`、`this organization has been disabled.`、`you exceeded your current quota`、`permission denied`、`the security token included in the request is invalid`、`operation not allowed`、`your account is not authorized`） | 保存时去首尾空格、转小写、去重、丢弃空项；每项 ≤ 200 字符，最多 100 项；`[]` = 不按关键词禁用 |
+| `keywords` | string[]，默认 new-api 的 7 条（`your credit balance is too low`、`this organization has been disabled.`、`you exceeded your current quota`、`permission denied`、`the security token included in the request is invalid`、`operation not allowed`、`your account is not authorized`）加 OpenAI Codex 账号套餐不支持模型的 `model is not supported when using codex with a chatgpt account` | 保存时去首尾空格、转小写、去重、丢弃空项；每项 ≤ 200 字符，最多 100 项；`[]` = 不按关键词禁用 |
 
 PUT 是补丁语义（省略的字段不变），响应为保存后的完整设置。字段错误：`status_codes`（`invalid`）、`keywords`（`too_many`）、`keywords[i]`（`invalid`）。
 
@@ -3449,7 +3449,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - 响应已提交、WebSocket 已升级、任务/辅助操作不可重放、传输结果不确定、账号资源硬绑定、预算或期限耗尽时不自动重放。内层 SDK/CLI 请求不属于核心尝试计数。
 - 与账号健康无关、由核心自己判定的失败不交给两张规则表（`gwError.NeutralReason`，`gateway/failure_policy_runtime.go` 的 `planAvailabilityFailure`）：模型可用性的执行前检查（§44.7）、账号参数覆盖拦下的请求（§84）、插件不可用（`Execute` 报错或崩溃、中继被核心拒绝，§112.2、§112.5）、SSRF 拒绝的目标地址（`upstream_address_rejected`）、不被允许的目标主机（`upstream_host_not_allowed`，§112.17）。这些失败直接换号，不执行账号规则（不冷却、不禁用），决策记录写对应的原因；尝试次数用尽时结果与没有发布策略时相同：请求自己的失败（可用性拒绝、覆盖的应答）原样返回，其余是 503 `no_available_account`（Anthropic 格式 529）。（转发 V2 收尾起；此前插件不可用、被拒的中继和地址在策略下按核心的 503 处理：一次尝试后回 503 `plugin_unavailable`，命中核心来源的账号规则还会冷却或禁用账号。）
 - 决策记录保存到 `usage_logs.anomalies.failure_policy`，用量详情显示，统计时不把该过程记录本身算作异常。界面复用公共设置卡片、保存条、表格、菜单、弹窗和描述组件。详见 [设计与实现](GATEWAY-FAILURE-POLICY-DESIGN.md)。
-- 默认账号规则（`loginAccountRules`，迁移草稿用同一组）：`login-invalid` = 401 + 登录失效关键词（Anthropic API 的 `oauth access token has been revoked`、`oauth token has been revoked`、`invalid x-api-key`、`invalid bearer token`，new-api 关键词里的 `the security token included in the request is invalid`、`your account is not authorized`，OpenAI/Codex 吊销 OAuth 令牌时的错误码 `token_revoked` 与消息 `invalidated oauth token`），`account-on-hold` = 403 + Anthropic API 的 `oauth authentication is currently not allowed for this organization`，动作都是自动禁用。插件把 401/403 判为禁用，但没有命中关键词时核心只冷却（§42、§69），所以上游新的登录失败文字必须同时加进这两条规则。已发布的策略由迁移 0072/0074 写入这两条，当时还带着只有 CCGateway 会回的关键词（CLI/Worker 错误码 `oauth_refresh_dead`、`not_logged_in`、`oauth_account_on_hold`，引擎消息 `has cleared its stored login`，CC 客户端自己的 `oauth refresh token is no longer valid`），迁移 0075（2026-11-02，CLI v44）又给两条各追加了 `stored_login_refused_restart_needed`、`stored_login_refused_admin`。0.1.290 删除 CCGateway：代码默认值去掉这些关键词，迁移 0102 从已发布的策略里去掉（条件见 §101.5）。`token_revoked`、`invalidated oauth token` 在 0102 之后才加进代码默认值，没有迁移写入已发布的策略，由管理员手动添加。
+- 默认账号规则（`defaultAccountRules` = `loginAccountRules` + `codex-model-unsupported`，迁移草稿用同一组）：`login-invalid` = 401 + 登录失效关键词（Anthropic API 的 `oauth access token has been revoked`、`oauth token has been revoked`、`invalid x-api-key`、`invalid bearer token`，new-api 关键词里的 `the security token included in the request is invalid`、`your account is not authorized`，OpenAI/Codex 吊销 OAuth 令牌时的错误码 `token_revoked` 与消息 `invalidated oauth token`），`account-on-hold` = 403 + Anthropic API 的 `oauth authentication is currently not allowed for this organization`，`codex-model-unsupported` = 400 + OpenAI Codex 账号无权使用所请求模型的 `model is not supported when using codex with a chatgpt account`（例如付费订阅过期降级为 free；默认重试规则 `defaultRetryRules` 同步带同名 400 重试规则并设 `no_same_account_retry: true` 跳过原账号直接换号，迁移草稿的 `migrated-disable` 不重复拷贝该关键词），动作都是自动禁用。插件把 401/403 判为禁用，但没有命中关键词时核心只冷却（§42、§69），所以上游新的登录失败文字必须同时加进这两条规则。已发布的策略由迁移 0072/0074 写入 `login-invalid`、`account-on-hold` 两条，当时还带着只有 CCGateway 会回的关键词（CLI/Worker 错误码 `oauth_refresh_dead`、`not_logged_in`、`oauth_account_on_hold`，引擎消息 `has cleared its stored login`，CC 客户端自己的 `oauth refresh token is no longer valid`），迁移 0075（2026-11-02，CLI v44）又给两条各追加了 `stored_login_refused_restart_needed`、`stored_login_refused_admin`。0.1.290 删除 CCGateway：代码默认值去掉这些关键词，迁移 0102 从已发布的策略里去掉（条件见 §101.5）。`token_revoked`、`invalidated oauth token` 与 `codex-model-unsupported` 在 0102 之后才加进代码默认值，没有迁移写入已发布的策略，由管理员手动添加。
 
 ## 59. 账号订阅类型与保存前插件调整（已删除）
 
@@ -6577,7 +6577,7 @@ kind: users | groups | api-keys | accounts | models | proxies
 
 | 参数 | 说明 |
 |---|---|
-| `q` | 可选，去首尾空格。按名称列不区分大小写“包含”匹配，`%`、`_`、`\` 按字面匹配（`store.Like` 转义）。users 的 `q` 匹配 `email` 或 `display_name` 任一（同 `GET /users` 的 `q`），其它 kind 只匹配名称列。`q` 全是数字且不超出 int64 时同时按 id 精确匹配，id 命中的那一行排最前；超出 int64 的数字串只按名称匹配。models 没有数字 id，只按名称 |
+| `q` | 可选，去首尾空格。按名称列不区分大小写“包含”匹配，`%`、`_`、`\` 按字面匹配（`store.Like` 转义）。users 的 `q` 匹配 `email` 或 `display_name` 任一（同 `GET /users` 的 `q`）；proxies 的 `q` 匹配 `name`、`host`、`username` 或 `real_ip` 任一；其它 kind 只匹配名称列。`q` 全是数字且不超出 int64 时同时按 id 精确匹配，id 命中的那一行排最前；超出 int64 的数字串只按名称匹配。models 没有数字 id，只按名称 |
 | `ids` | 可选，逗号分隔的正整数（models 传模型名），最多 100 个。给了就只返回这些 id 对应的行：忽略 `q` 和 `limit`，`more` 恒为 `false`；不存在、已软删除、不在调用者可见范围内的 id 直接省略，不报错。`mine`、`user_id` 照常生效。空串等同没给 |
 | `limit` | 1..50，默认 20 |
 | `mine` | 布尔，默认 `false`。`true` 只查调用者自己的，范围见 96.3 |
@@ -6610,7 +6610,7 @@ kind: users | groups | api-keys | accounts | models | proxies
 | api-keys | `api_keys`（所属用户取自 `users`） | `name` | 全量：所属用户的 `email`；`mine=true`：`key_prefix` | `status`（不反映过期） | 已软删除 |
 | accounts | `accounts` | `name` | `plugin_key` | `status` | 已软删除 |
 | models | `model_prices` 并上 `price_rules` 的模型名（§97.1：账号分组自己定价、没有全局价的模型也在内） | `model` | 无 | 无 | — |
-| proxies | `proxies` | `name` | `protocol://host:port` | `status` | — |
+| proxies | `proxies` | `name`（`q` 还匹配 `host`、`username`、`real_ip`） | `protocol://[user[:password_masked]@]host:port`（无认证时 `protocol://host:port`；IPv6 主机带方括号；有 `real_ip` 时追加 ` · <real_ip>`） | `status` | — |
 
 | kind | 全量（不带 `mine`） | `mine=true` |
 |---|---|---|
@@ -8101,7 +8101,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 原示意图：[mockups/protocol-binding.html](mockups/protocol-binding.html)（2026-11-17 的版本，没有“额外开放协议”卡，账号编辑器部分已过时）。只改了 `next/web/src`（`views/accounts/protocols/`），`@sub2api/ui`、`@sub2api/host` 的公开接口和版本没有变。协议列由 `GET /account-types` 的 `declared_protocols` 和 `selectable_protocols` 给出，不从 `endpoints` 推。
 
 - **账号编辑器**的“协议与模型”分区（2026-12-05 账号编辑器改为流程图，设计见 [DESIGN-2026-12-05-PROTOCOL-FLOW.md](DESIGN-2026-12-05-PROTOCOL-FLOW.md)；存储与 110.2–110.6 的判定不变，仍是 `protocols`、`extra_protocols`、`model_protocols` 三个字段），卡片顺序是 模型列表 → 模型映射 → 协议（一张卡，右上角切换“可视化 / JSON”）。
-  - 流程图：每个出口（类型声明的协议，`declared_protocols`）一块，桌面从左到右五列：入口 · 连线 · 通用协议 · 连线 · 出口。第一行入口就是出口本身，直线连到出口，节点只写名称和“透传”，没有勾选框（开关在出口节点上）；其余入口是 `selectable_protocols` 里 `target_protocol` 属于这个出口的协议，经“通用协议”节点连到出口（只有透传一行时不画通用协议节点）。经转换的入口节点显示勾选框、名称、转换等级、“插件建议” / “第三方”徽标，有损说明是节点的提示框（`STooltip`：悬停、键盘聚焦或在手机上点按节点空白处显示）；勾上 = 开放（实线），没勾 = 灰色虚线。出口节点显示勾选框、名称、小号的“出口”副标签和模型按钮。新建账号的表单直接以类型在清单里声明的默认值初始化（`views/accounts/newAccount.ts`：核心空白值 + `default_models`、`default_model_mapping`、`default_limits` 与通用控件默认值、`suggested_protocols`、`suggested_model_protocols`，过滤掉当前服务不了的协议和空规则），后端不套用；新建时切换账号类型就用新类型的默认值重新初始化（凭据以外不保留改动）。勾选的额外开放协议或模型协议规则与插件建议不同时（新建或已有账号都算；插件没有建议的类型不显示）显示“恢复插件建议”按钮，把 `extra_protocols`、`model_protocols` 恢复成建议值。编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
+  - 流程图：每个出口（类型声明的协议，`declared_protocols`）一块，桌面从左到右五列：入口 · 连线 · 通用协议 · 连线 · 出口。第一行入口就是出口本身，直线连到出口，节点只写名称和“透传”，没有勾选框（开关在出口节点上）；其余入口是 `selectable_protocols` 里 `target_protocol` 属于这个出口的协议，经“通用协议”节点连到出口（只有透传一行时不画通用协议节点）。经转换的入口节点显示勾选框、名称、转换等级、“插件建议” / “第三方”徽标，有损说明是节点的提示框（`STooltip`：悬停、键盘聚焦或在手机上点按节点空白处显示）；勾上 = 开放（实线），没勾 = 灰色虚线。出口节点显示勾选框、名称、小号的“出口”副标签和模型按钮。新建账号的表单直接以类型在清单里声明的默认值初始化（`views/accounts/newAccount.ts`：核心空白值 + `default_models`、`default_model_mapping`、`default_limits` 与通用控件默认值、`suggested_protocols`、`suggested_model_protocols`，过滤掉当前服务不了的协议和空规则），后端不套用；新建时在同一 `creationGroup` 内切换认证方式保留上方基本信息（名称、账号分组、已选代理或粘贴的代理串及探测状态），清空凭据并用新类型的默认值重新初始化模型、协议与通用控件。勾选的额外开放协议或模型协议规则与插件建议不同时（新建或已有账号都算；插件没有建议的类型不显示）显示“恢复插件建议”按钮，把 `extra_protocols`、`model_protocols` 恢复成建议值。编辑已有账号不套用建议。保存请求一定带 `extra_protocols`（没勾也带 `[]`）。
   - 模型在出口上选：出口节点有模型按钮（“所有模型” / “N 个模型”，带下拉图标，`aria-expanded`、`aria-controls` 指向面板），点开是“所有模型 / 指定模型”面板，指定时用账号模型列表的标签选（列表为空时手输；有映射的模型在标签的提示框里写出映射目标）。出口勾选关掉，连到它的入口一起关；出口指定模型时，出口和所有已勾选的、连到它的入口一起改成这组模型（原生出口写 `"*"` 条目，入口写进 `model_protocols`）；入口勾上后默认跟随出口的模型。与默认相同的模型条目自动清掉。
   - **入口单独选模型**（2026-12-06）：勾上的经转换入口（不含透传行和孤儿入口）右侧也有模型按钮，与出口同一个组件，点开在这个入口下方展开“跟随出口 / 指定模型”面板（下方的行和连线随面板下移）。整张卡同一时间只开一个模型面板，出口的和入口的共用一个打开状态，点开另一个先前那个就关上；协议被关闭（无论怎么关的：取消勾选、随出口关闭、JSON 读回、恢复插件建议）时面板一并关上，再勾上不自动弹出。指定模型只改这个入口，能选的是出口服务的模型（出口是所有模型时是账号的模型列表），面板另外列出它当前服务、不在可选列表里的模型（旧数据），出口面板同样；入口不服务列表里任何模型（模型列表为空）时选“指定模型”不改数据（JSON 不变），按钮显示“指定模型”，输入第一个模型才写入；入口的模型全部取消即关闭它。入口模型与出口相同即跟随（按钮文案与出口一样），不同显示“N 个模型”；JSON 里每个入口都写出自己的模型（`from` 的值），读回时与出口相同即跟随，与旧数据同一表示。出口改模型时，跟随的入口一起改，单独指定过的入口取与出口新模型的交集，交集为空就关闭。唯一出口不能指定模型不变，但入口在唯一出口下可以单独指定模型（出口仍服务所有模型；存成没有 `"*"` 的按模型条目，110.6 的校验接受）。设计见 DESIGN-2026-12-05-PROTOCOL-FLOW §3.7。
   - **唯一出口不能指定模型**：账号只有一个出口时，指定模型会让其余模型一个协议都没有（`"*"` 条目协议为空，后端报 `required`），“指定模型”不可选并提示改账号的模型列表；关掉另一个出口、剩下的唯一出口原来是“指定模型”时，它和跟随它的入口自动回到所有模型；JSON 里给唯一开着的出口指定模型报“只剩一个出口时不能指定模型，请改账号的模型列表”。旧数据已经是“指定模型”的照常显示，可视化和 JSON 里都还能改它的模型或改回所有模型。

@@ -153,3 +153,33 @@ describe('groups without group:read', () => {
     expect(get).not.toHaveBeenCalled()
   })
 })
+
+describe('proxy by id lookup', () => {
+  beforeEach(() => {
+    get.mockReset()
+    list.mockReset()
+  })
+
+  const proxy = (id: number) => ({ id, name: `http://p:${id}`, protocol: 'http' as const, host: 'p', port: id, username: `u${id}`, status: 'active' })
+  const settled = () => new Promise((resolve) => setTimeout(resolve))
+
+  it('reads from the first page without extra requests and fetches far ids when the first page is full', async () => {
+    list.mockResolvedValue({ items: Array.from({ length: 200 }, (_, i) => proxy(i + 1)) })
+    get.mockImplementation(async (path: string) => {
+      if (path === '/proxies/250') return proxy(250)
+      throw new Error('not found')
+    })
+    const { useProxyById } = await fresh()
+    const { ref } = await import('vue')
+    const id = ref<number | null>(5)
+    const found = useProxyById(() => id.value)
+    await settled()
+    expect(found.value).toEqual(proxy(5))
+    expect(get).not.toHaveBeenCalled()
+
+    id.value = 250
+    await settled()
+    expect(get).toHaveBeenCalledWith('/proxies/250')
+    expect(found.value).toEqual(proxy(250))
+  })
+})
