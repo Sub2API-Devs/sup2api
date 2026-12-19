@@ -14,6 +14,14 @@
 
 ## 部署记录（新到旧）
 
+2026-12-19 核心 **0.3.21**（codex 0.8.0 + `sub2api-codex-cli` 0.179.0 全量官方遥测模拟、跨节点状态同步与 6 预设上游身份 UI，无迁移，rolling-v1 零中断；同时升级 ec2pool，详见 CHANGELOG 2026-12-19 一节）：
+
+- 代码：develop `cb32324b9`（全量门禁与真实 PostgreSQL/Valkey 双节点与线级测试通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.21/`（脚本自 own-0.3.20 复制），worktree `~/sup2api/release-0.3.21`。`bin/sub2api` `2060a300490503e95cf7aed8bdf78d836750309dc95ee775db2a0274bd3f640f`、`bin/sub2api-plugin` `4e166e8f1a8a46fa4a5f465a80a8042d12c51a065db79acc55e01d8192db0c97`；codex-cli 用 cargo 新编（`07a8035da491bcdce7a316e7ce0bb867efca90c4ad1d2ff23fd0a43378c5854e`，`--version` `0.179.0`，静态 TLS 检查通过），grok helper 从 0.3.20 stage 复制（`81eef70b…c76f`）。新打包只有 `codex-0.8.0.s2plugin`（`a51f6a1417b61c67c43a928dcdbbb09df455652a87113529f721121726cb9a98`，密钥 sup2api-plugins-2026），其余 11 个内置包逐字节复用 0.3.20 bundle；24 个插件二进制均嵌 `golang.org/x/net v0.64.0`；17 个第一方包离线生产模式校验通过。trust.pub 与线上一致（`fcb98208…7b08`）。清单 **`c62c67d1a2cbcbb71001b85d9ae4ab2c7229f62cbe4058d4e48845a331f1046c`**（bundle `ca3006e14c909c5af19402b1e2d31f691314b418a334102c42004be900399f3c`），strategy rolling，schema `71bd11c3…ed240d` 不变。
+- 备份：`~/sup2api-managed/backups/core-0.3.21-pre/before-0.3.21-20261219T054921Z.dump`（425,966,988 字节，`pg_restore --list` 934 条，sha256 `3fc8f28f0e7ba94ae319376c6b74e5f814bff5f222a82d706c8db89a37470341`）。
+- 切换（北京时间）：预检 rolling-v1、blockers 为空（revision 647）；计划 `5b8c993d8423890e0d49ffc6e91687bb` 13:53:10–13:58:53，ccp 先滚、sup2api-1 排空 3 条在途流后切换；3130、`api.prophey.ai` 每秒探测全程 200，**中断 0 秒**。13:59:09–13:59:14 内置 rollout（#365）把两节点 codex 切到 0.8.0（系统同意自动批准）。渠道 392 没有动。
+- 核验：两节点核心 0.3.21，9 个插件 active、restarts 0（anthropic 0.6.2、**codex 0.8.0**、dynweight 0.9.1、gemini 0.6.2、grok_build 0.3.3、mailer 0.3.1、modelcheck 0.3.4、moderation 0.16.2、openai 0.7.3）；失败策略、codex 设置、计费设置、moderation、modelcheck 配置与 verifiers 与升级前完全一致；日志 ERROR 0、panic 0；分组 9 临时密钥（198，已删）经 `api.prophey.ai`（ccp）与 3130（sup2api-1）各发非流式、流式 `/v1/messages` 共 4 次，全部 200、billed（费用合计 `0.00002720`，与账本扣减一致，`503 billing busy` 0）。记录 server `~/rel0321/`。
+- 回退：codex 0.8.0 的 `hostCompat` 为 `>=0.3.21 <0.4.0`；如需回退核心到 0.3.20，先 `POST /api/v1/plugins/codex/upgrade {"version":"0.7.11"}` 将两节点 codex 降回 0.7.11，再用 0.3.20 清单 `32e11f3992c2fa509b7fff33d230c1036dcec65d4e257ba7a0aea17e8f86fc6c` 建 `rolling-v1` 反向计划（零中断）。
+
 2026-12-18 核心 **0.3.20**（站点配置、codex 0.7.11、modelcheck 0.3.4，无迁移，rolling-v1 零中断；讨论串 #88，详见 CHANGELOG 2026-12-18 一节）：
 
 - 代码：develop `21d424c0c`（PR #78 合并提交，CI 通过）。构建在 server 本机：`~/sup2api-managed/stage/own-0.3.20/`（脚本自 own-0.3.19 复制），worktree `~/sup2api/release-0.3.20`。codex-cli 源码有变化，用 cargo 重新编译（`4a24eb13…a02e`，`--version` 仍是 0.178.0，指纹回放与线上旧 helper 结果相同）；grok helper 从 0.3.19 stage 复制。新打包 `codex-0.7.11.s2plugin`（`ca7407b1…cb69`）、`modelcheck-0.3.4.s2plugin`（`d78b9d6a…2766`），其余 10 个内置包逐字节复用 0.3.19 bundle。trust.pub 与线上一致。清单 **`32e11f3992c2fa509b7fff33d230c1036dcec65d4e257ba7a0aea17e8f86fc6c`**，strategy rolling，schema `71bd11c3…` 不变。

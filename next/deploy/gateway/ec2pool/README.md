@@ -2,27 +2,27 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-16 起）：网关托管，单节点，网关 0.1.141、核心 0.3.13（都是本机构建）；codex 0.7.6，moderation 0.16.1，`native_websocket` 打开；modelcheck 0.2.0 已预装未启用
+## 现状（2026-12-19 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.21；codex 0.8.0（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.4、moderation 0.16.2、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3
 
+> 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7:/opt/sup2api-gw`。
+>
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
-- 目录 `/opt/sup2api-gw`，compose 项目 `sup2api-gw`，接入外部网络 `sup2api_default`。
-  - `node-a`（容器 `sup2api-gw-a`，主节点，`127.0.0.1:18080`），镜像 `sup2api-gateway:0.1.140`（本机从源码构建；`.env.bak-gw139` 指向 0.1.139），状态卷 `sup2api-gw_node-a`（`/var/lib/sub2api`，持久）。只有一个节点（用户 11-17 决定）：核心更新没有别的节点承接流量，走主节点优先，会短暂停服；网关一键更新单节点中断约 10 秒，控制台要求确认。
-  - `releases`（`sup2api-gw-releases`，caddy，`https://sup2api-gw-releases/sup2api` 提供 `publish/sup2api/`）：节点配置的 `release_origin`，离线导入核心清单用；平时更新走控制台的更新源（默认 GitHub `Sub2API-Devs/sup2api`），这里的超管能用密码完成二次验证。
-  - 证书是本机自签的 Ed25519 CA（`certs/`，CA 私钥在 `certs/ca/`，0700），SAN 为容器名；`config/node-a.json`：`cluster_id` = `sup2api-ec2pool`，`trusted_proxies` = docker 网关 `10.200.70.1/32`。
-  - `.env`（0600）：与旧部署同一个 PostgreSQL、Valkey、`SUB2API_MASTER_KEY` 与引导管理员。
-- PostgreSQL 16（`sup2api-pg-1`，库 `sup2api`）、Valkey 9（`sup2api-redis-1`，AOF）与开发插件市场（`sup2api-market-1`）仍属于旧项目 `sup2api`（`/opt/sup2api`，`./compose.sh`），继续运行。
-- 入口：宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `127.0.0.1:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上 antigravity、cliproxy 站点的连接）。
-- 内置插件签名密钥：核心 0.1.298 起在没设 `SUB2API_BUILTIN_TRUST_KEY` 时自己读 `builtin/trust.pub`，compose 里不再设这个变量（0.1.297 期间手动设过，备份 `compose.yml.bak-with-trustkey`；回到 0.1.297 要加回去）。
-- 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
-- 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
+- 目录 `10.60.1.7:/opt/sup2api-gw`，compose 项目 `sup2api-gw`。
+  - `node-a`（容器 `sup2api-gw-a`，主节点，`18080`），镜像 `sup2api-gateway:0.1.141`，状态卷 `sup2api-gw_node-a`（`/var/lib/sub2api`，持久）。单节点更新走 `primary-first-v1`，会短暂停服几秒。
+  - `releases`（`sup2api-gw-releases`，caddy，`https://sup2api-gw-releases/sup2api` 提供 `publish/sup2api/`）：节点配置的 `release_origin`，离线导入核心清单用。
+  - 证书是本机自签的 Ed25519 CA（`certs/`），SAN 为容器名；`config/node-a.json`：`cluster_id` = `sup2api-ec2pool`。
+  - `.env`（0600）：同机 `sup2api-pg-1`（PostgreSQL 16）、`sup2api-redis-1`（Valkey 9）、`SUB2API_MASTER_KEY` 与引导管理员。
+- 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
+- 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
 
-## 待上线：迁移 0135/0136 与 modelcheck 0.3.0（develop，讨论串 #67、#68、#69；尚未部署）
+## 2026-12-19 核心 0.3.21（自 0.3.13 跨版本升级，迁移 0135–0137，primary-first-v1；codex 0.8.0 + `sub2api-codex-cli` 0.179.0、modelcheck 0.3.4、站点配置与 `x/net` v0.64.0 全套内置包）
 
-server 集群已于 2026-12-17 上线 0.3.15，步骤见 [ovh 手册](../ovh/README.md)的部署记录 2026-12-17 一条（备份、primary-first-v1、托管部署上了新迁移后只能用备份回退、孤儿结果清理 SQL、回退到 0.2.x 的 `low_confidence` 限制、probe 的统计口径）。这台的差异：
-
-- 单节点，primary-first 照常会停服几秒；回退只能用升级前的 `pg_dump`（`backups/`）恢复。
-- modelcheck 目前是 0.2.0 预装未启用：内置升级会由核心的系统同意自动批准 0.3.0（包括新增的 `events` 权限，server 上实测，不需要控制台确认）；不启用就不会执行插件迁移 0003/0004，也不会发起 probe。以后启用时如果之前已有检测结果，按 ovh 手册第 4 步清理一次已删账号的结果。
+- 代码：develop `cb32324b9`（与 server 集群同一提交），在 `ec2pool`（`src0321`、`stage/own-0.3.21/`）构建并用 `sup2api-ec2pool-2026` 签名：`bin/sub2api` `2060a300490503e95cf7aed8bdf78d836750309dc95ee775db2a0274bd3f640f`（与 server 逐字节一致）、`sub2api-codex-cli` `78fda4f82ea6224fea257cdcdd0b265d72c81e34827ea5a6c010ad11776eb9ba`（`0.179.0`，静态 TLS 检查通过）、`sub2api-grok-cli` `81eef70b…c76f`（自 0.3.13 无改动复用）；12 个内置包与 5 个市场包共 17 个第一方包全部新鲜打包并通过离线生产模式校验（`HOST-VALIDATE-OK`）。清单 **`53fcf56b58212e80578a9c1bbf1622c9a18caeee459594f6c300495161c7871b`**（bundle `a26942758d78a8c94711f82c706823ecf530b2fe1875e45488f954f9d27ee020`），strategy maintenance，schema `ff74a74e…`（0134）→ `71bd11c3…`（0137）。
+- 升级前预检与备份（`10.60.1.7:/opt/sup2api-gw/`）：`request_precharges` 0 行，`schema_migrations` 134 条；在线备份 `backups/sup2api-pre-0.3.21-20261219T055111Z.dump`（206 MB，`pg_restore --list` 789 条 / `TABLE DATA` 115 条，sha256 `881936e84524ae553fa4cbe297746db42eda6e6781845daffb6c0d20d226b5ce`）。
+- 切换（北京时间）：预检 primary-first-v1、blockers 为空（revision 68）；计划 `850b18aff74d24ad6c779cb140c3516c` 14:01:38–14:01:54，停机迁移窗口 `14:01:46.2–14:01:54.3`（本机 `18080` 约 **8.1 秒**，公网 `https://sup2api.32.191.20.99.sslip.io` 约 **8.2 秒**）。随后内置 rollout（#75–#78）将 7 个已启用插件自动批准升至当前版本（`bundled plugins run the versions of this release`）。
+- 核验：网关 0.1.141、核心 0.3.21，`schema_migrations` 137 条，`request_precharges` 已删除，Valkey 无 `billing:breaker`；7 个启用插件 active（anthropic 0.6.2、**codex 0.8.0**、gemini 0.6.2、grok_build 0.3.3、**modelcheck 0.3.4**、**moderation 0.16.2**、**openai 0.7.3**），5 个 install-only 插件保持 `installed` 未启用；失败策略与 codex 设置与升级前一致，`GET /api/v1/site` 200；日志 ERROR 0、panic 0。线上 85 个非删除 codex 账号在升级前（12-18 17:05 UTC 起）均处于 `auto_disabled`（24）或 `disabled`（61），未改动任何存量账号状态，临时测试密钥（103）已删。记录 `10.60.1.7:/opt/sup2api-gw/rel0321/`、`ec2pool:/opt/sup2api-gw/stage/own-0.3.21/`。
+- 回退：已执行单向迁移 0135–0137，网关预检会拒绝跨 schema 反向计划，优先修复前进；极端情况下只能停 `sup2api-gw-a`、用上述 `sup2api-pre-0.3.21-20261219T055111Z.dump` 恢复数据库后 `redeploy` 回 0.3.13 清单 `f5c6058002510f7d4cb2b54efba7f8ce4eaa0eb54a8af571a16bde246c9b8ce3`（丢备份后数据，未演练）。
 
 ## 2026-12-16 核心 0.3.13（无迁移，primary-first，本机构建；modelcheck 0.2.0、内置 codex 换成线上 0.7.6 原包）
 
