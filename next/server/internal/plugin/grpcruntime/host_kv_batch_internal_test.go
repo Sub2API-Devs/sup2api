@@ -453,8 +453,8 @@ func TestKVSetManyScriptChecksItsArguments(t *testing.T) {
 }
 
 // TestKVBatchChecksTheGrantOnceAndMakesOneRedisRoundTrip is the point of the
-// batch calls: whatever the number of keys, one grant query in PostgreSQL
-// and one command to Redis.
+// batch calls: whatever the number of keys, one command to Redis, and the
+// grant is read from the snapshot (no PostgreSQL statement).
 func TestKVBatchChecksTheGrantOnceAndMakesOneRedisRoundTrip(t *testing.T) {
 	base := testutil.DB(t)
 	ctx := context.Background()
@@ -472,8 +472,8 @@ func TestKVBatchChecksTheGrantOnceAndMakesOneRedisRoundTrip(t *testing.T) {
 	}
 	expect := func(what string, wantRedis ...string) {
 		t.Helper()
-		if got := queries.Take(); len(got) != 1 || !strings.Contains(got[0], "plugin_permission_grants") {
-			t.Errorf("%s: PostgreSQL statements = %q, want the one grant check", what, got)
+		if got := queries.Take(); len(got) != 0 {
+			t.Errorf("%s: PostgreSQL statements = %q, want none", what, got)
 		}
 		if got := calls.take(); !slices.Equal(got, wantRedis) {
 			t.Errorf("%s: Redis commands = %v, want %v", what, got, wantRedis)
@@ -511,17 +511,19 @@ func TestKVBatchChecksTheGrantOnceAndMakesOneRedisRoundTrip(t *testing.T) {
 	if got := kvBatchCodes(h, "n", nil); got != allCodes(codes.OK) {
 		t.Fatalf("no keys: %v", got)
 	}
-	if got := queries.Take(); len(got) != 3 {
-		t.Errorf("three calls without keys: %d PostgreSQL statements, want 3", len(got))
+	if got := queries.Take(); len(got) != 0 {
+		t.Errorf("three calls without keys: %d PostgreSQL statements, want none", len(got))
 	}
 	if got := calls.take(); len(got) != 0 {
 		t.Errorf("calls without keys reached Redis: %v", got)
 	}
 
-	// A grant revoked in PostgreSQL stops the next call, before Redis.
+	// A grant revoked in PostgreSQL stops the next call after the refresh,
+	// before Redis.
 	if _, err := base.SQL.ExecContext(ctx, `UPDATE plugin_permission_grants SET status='revoked'`); err != nil {
 		t.Fatal(err)
 	}
+	h.i.rt.RefreshPlugin(ctx, "pa")
 	if got := kvBatchCodes(h, "n", keys); got != allCodes(codes.PermissionDenied) {
 		t.Fatalf("revoked grant: %v", got)
 	}

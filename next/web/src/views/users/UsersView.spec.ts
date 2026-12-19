@@ -10,13 +10,14 @@ const mocks = vi.hoisted(() => ({
   patch: vi.fn(async (_path: string, _body: Record<string, unknown>) => ({})),
   epoch: 0,
   superuser: false,
-  perms: null as string[] | null
+  perms: null as string[] | null,
+  detail: null as object | null
 }))
 vi.mock('@sub2api/host', async (original) => {
   const real = await original<typeof import('@sub2api/host')>()
   const api = {
     ...real.api,
-    get: vi.fn(async (path: string) => (path === '/me/assignable-roles' ? mocks.assignable : [])),
+    get: vi.fn(async (path: string) => (path === '/me/assignable-roles' ? mocks.assignable : path.startsWith('/users/') ? mocks.detail : [])),
     list: vi.fn(async () => ({ items: mocks.users, page: { page: 1, page_size: 20, total: mocks.users.length }, paged: true })),
     put: mocks.put,
     patch: mocks.patch
@@ -67,6 +68,7 @@ beforeEach(() => {
   mocks.perms = null
   mocks.put.mockClear()
   mocks.patch.mockClear()
+  mocks.detail = null
   mocks.assignable = [managed('operator'), managed('supplier'), managed('user')]
 })
 
@@ -193,5 +195,27 @@ describe('UsersView owners (CONTRACTS §103.3)', () => {
     await w.get('[data-testid="user-edit-owner"]').setValue('')
     await save(w)
     expect(mocks.patch).toHaveBeenLastCalledWith('/users/6', expect.objectContaining({ owner_id: 0 }))
+  })
+  it('reads the overdraft limit from the user detail and sends it only when changed; empty clears it (CONTRACTS §165)', async () => {
+    mocks.users = [user(6, ['user'])]
+    mocks.detail = { id: 6, overdraft_limit: '20' }
+    const w = await render()
+    await edit(w, 6)
+    const input = () => w.get('input[data-testid="user-edit-overdraft"]')
+    expect((input().element as HTMLInputElement).value).toBe('20')
+    await save(w)
+    expect(mocks.patch.mock.calls.at(-1)?.[1].overdraft_limit).toBeUndefined()
+    await edit(w, 6)
+    await input().setValue('1.123456789')
+    await save(w)
+    expect(mocks.patch).toHaveBeenCalledTimes(1)
+    expect(w.text()).toContain('请输入不小于 0 的数字，最多 8 位小数，或留空')
+    await input().setValue('30.5')
+    await save(w)
+    expect(mocks.patch).toHaveBeenLastCalledWith('/users/6', expect.objectContaining({ overdraft_limit: '30.5' }))
+    await edit(w, 6)
+    await input().setValue('')
+    await save(w)
+    expect(mocks.patch).toHaveBeenLastCalledWith('/users/6', expect.objectContaining({ overdraft_limit: null }))
   })
 })

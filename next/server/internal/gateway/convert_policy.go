@@ -147,6 +147,7 @@ func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, si
 	opt.AdaptModel, opt.UpstreamModel, opt.UpstreamEndpoint = rt.adaptModel, model, rt.endpoint
 	opt.ConversionOptions = rt.binding.Type.ConversionOptions[c.ep.Protocol]
 	opt.SignatureBinding, opt.NoSignatureReplay = sig.binding, sig.noReplay
+	opt.SessionKey = c.sessionValue(ctx)
 	bound, body, err := rt.unbound.Prepare(c.bodyFor(ctx, rt), opt)
 	if err == nil && (bound == nil || bound.From() != rt.unbound.From() || bound.To() != rt.unbound.To()) {
 		err = fmt.Errorf("converter %s -> %s returned a different pair", rt.unbound.From(), rt.unbound.To())

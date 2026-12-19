@@ -80,6 +80,17 @@ func Granted(ctx context.Context, q *gorm.DB, key, version string, declared []ma
 	return out, nil
 }
 
+// A statement on plugins reads each plugin's authorization revision with
+// RevisionJoin and RevisionColumn (auth_revision, 0 when the plugin has no
+// row). Triggers raise plugin_auth_revisions.revision in every transaction
+// that writes the grant tables or the plugins columns of a settings
+// snapshot (migration 0136), so a revision read before the snapshot's rows
+// tells whether they may have changed since (CONTRACTS §5.7).
+const (
+	RevisionJoin   = "LEFT JOIN plugin_auth_revisions ar ON ar.plugin_key = plugins.key"
+	RevisionColumn = "COALESCE(ar.revision, 0) AS auth_revision"
+)
+
 // grantedRows selects the (permission, scope) rows key@version is granted among
 // the permissions ids.
 func grantedRows(db *gorm.DB, key, version string, ids []string) *gorm.DB {
@@ -88,10 +99,9 @@ func grantedRows(db *gorm.DB, key, version string, ids []string) *gorm.DB {
 }
 
 // Holds reports whether key@version is granted permission now, with exactly
-// scope unless it is nil: the per-call check behind an instance's cached
-// grants, and the rollout's check of db.schema before migrating. Every
-// HostService call that needs a permission runs it (BenchmarkHotGrantHolds,
-// gormtest/BASELINE.md).
+// scope unless it is nil: the rollout's check of db.schema before
+// migrating. HostService calls do not run it: they read the instance's
+// grant snapshot (grpcruntime fence.go, CONTRACTS §5.7).
 func Holds(ctx context.Context, q *gorm.DB, key, version, permission string, scope []byte) (bool, error) {
 	var one int
 	err := holdsQuery(store.G(ctx, q), key, version, permission, scope).Row().Scan(&one)

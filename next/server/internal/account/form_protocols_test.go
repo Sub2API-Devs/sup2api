@@ -9,6 +9,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 )
 
 // formGen is testGen with the gemini platform's two v1beta generation
@@ -105,7 +106,7 @@ func TestRuleOneOnSave(t *testing.T) {
 
 	// M1: the console sends its binding without the protocol.
 	m1 := &row{ExtraProtocols: []string{declared, converted}}
-	in, fe := save(m1, input{Protocols: nullable[[]string]{Set: true}, ExtraProtocols: extra(converted)})
+	in, fe := save(m1, input{Protocols: httpapi.Nullable[[]string]{Set: true}, ExtraProtocols: extra(converted)})
 	require.Empty(t, fe)
 	require.Nil(t, in.Protocols.V)
 	require.Equal(t, []string{converted, declared}, *in.ExtraProtocols, "M1 carries it over")
@@ -114,7 +115,7 @@ func TestRuleOneOnSave(t *testing.T) {
 	// into protocols, with or without protocols in the request.
 	m2 := &row{Protocols: []string{}, ExtraProtocols: []string{declared, converted}}
 	require.True(t, opens(m2.Protocols, m2.ExtraProtocols, declared), "rule two opens it before any save")
-	in, fe = save(m2, input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(converted)})
+	in, fe = save(m2, input{Protocols: httpapi.Nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(converted)})
 	require.Empty(t, fe)
 	require.True(t, in.Protocols.Set && in.Protocols.Valid)
 	require.Equal(t, []string{declared}, in.Protocols.V, "moved into protocols: shown ticked")
@@ -125,7 +126,7 @@ func TestRuleOneOnSave(t *testing.T) {
 	require.Equal(t, []string{converted}, *in.ExtraProtocols)
 	// Saved so, unticking it closes it: nothing carries it back.
 	migrated := &row{Protocols: in.Protocols.V, ExtraProtocols: *in.ExtraProtocols}
-	in, fe = save(migrated, input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(converted)})
+	in, fe = save(migrated, input{Protocols: httpapi.Nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(converted)})
 	require.Empty(t, fe)
 	require.Equal(t, []string{}, in.Protocols.V)
 	require.Equal(t, []string{converted}, *in.ExtraProtocols)
@@ -133,7 +134,7 @@ func TestRuleOneOnSave(t *testing.T) {
 
 	// M1 switching to chosen protocols: the administrator saw every own
 	// protocol open, so the choice stands and the extra entry goes.
-	in, fe = save(m1, input{Protocols: nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(declared, converted)})
+	in, fe = save(m1, input{Protocols: httpapi.Nullable[[]string]{Set: true, Valid: true, V: []string{}}, ExtraProtocols: extra(declared, converted)})
 	require.Empty(t, fe)
 	require.Equal(t, []string{}, in.Protocols.V)
 	require.Equal(t, []string{converted}, *in.ExtraProtocols)

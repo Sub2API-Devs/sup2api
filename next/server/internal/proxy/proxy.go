@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -27,6 +26,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/netguard"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/snapshot"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
@@ -65,17 +65,18 @@ type Service struct {
 
 	direct *http.Client
 
-	mu      sync.Mutex
-	clients map[int64]*entry
-	epoch   uint64
+	// clients holds the client of each proxy (snapshot.Map): read again in
+	// the background every RecheckInterval, dropped when the proxy changes.
+	clients *snapshot.Map[int64, *entry]
 }
 
+// entry is the client of a proxy as its row stood at updatedAt; client is
+// nil when there is no such proxy.
 type entry struct {
 	client    *http.Client
 	ref       core.ProxyRef
 	status    string
 	updatedAt time.Time
-	checkedAt time.Time
 }
 
 var _ core.ProxyDirectory = (*Service)(nil)
@@ -100,11 +101,9 @@ func New(db *store.DB, cipher *secret.Cipher, bus core.Bus, opts Options) *Servi
 		IdleConnTimeout:       90 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}}
-	return &Service{
-		db: db, cipher: cipher, bus: bus, opts: opts,
-		direct:  direct,
-		clients: map[int64]*entry{},
-	}
+	s := &Service{db: db, cipher: cipher, bus: bus, opts: opts, direct: direct}
+	s.clients = snapshot.NewMap("proxies", opts.RecheckInterval, s.readEntry)
+	return s
 }
 
 // RegisterRoutes mounts the proxy endpoints. Every route accepts any scope of
@@ -147,14 +146,9 @@ func (s *Service) Run(ctx context.Context) {
 
 // Invalidate drops the cached client of one proxy.
 func (s *Service) Invalidate(id int64) {
-	s.mu.Lock()
-	s.epoch++
-	e := s.clients[id]
-	delete(s.clients, id)
-	s.mu.Unlock()
-	if e != nil {
-		e.client.CloseIdleConnections()
-	}
+	e, _ := s.clients.Peek(id)
+	s.clients.Invalidate(id)
+	e.closeIdle()
 }
 
 func (s *Service) changed(ctx context.Context, id int64) {
@@ -319,57 +313,51 @@ func (s *Service) HTTPClient(ctx context.Context, proxyID *int64) (core.ProxyCli
 	if proxyID == nil {
 		return core.ProxyClient{Client: s.direct}, nil
 	}
-	id := *proxyID
-	now := time.Now()
-	s.mu.Lock()
-	e := s.clients[id]
-	epoch := s.epoch
-	s.mu.Unlock()
-	if e != nil && now.Sub(e.checkedAt) < s.opts.RecheckInterval {
-		return e.result()
+	e, err := s.clients.Get(ctx, *proxyID)
+	if err != nil {
+		return core.ProxyClient{}, err
 	}
+	return e.result()
+}
+
+// readEntry reads proxy id for the cache: the cached entry while its row
+// is unchanged (keeping the client's connections), else a new client.
+func (s *Service) readEntry(ctx context.Context, id int64) (*entry, error) {
 	var r row
 	err := store.G(ctx, s.db.Gorm).Model(&model.Proxy{}).
 		Select("protocol, host, port, username, password_enc, status, allow_private, updated_at").
 		Where("id = ?", id).Take(&r).Error
 	if store.IsNoRows(err) {
-		s.Invalidate(id)
-		return core.ProxyClient{}, core.ErrNotFound.WithMessage("proxy not found")
+		return &entry{}, nil
 	}
 	if err != nil {
-		if e != nil {
-			// Keep serving the last known client when the database hiccups.
-			return e.result()
-		}
-		return core.ProxyClient{}, err
+		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if cur := s.clients[id]; cur != nil && !cur.updatedAt.Before(r.UpdatedAt) {
-		if s.epoch == epoch && cur.updatedAt.Equal(r.UpdatedAt) {
-			copy := *cur
-			copy.checkedAt = now
-			s.clients[id] = &copy
-		}
-		return cur.result()
-	}
-	if s.epoch != epoch {
-		return core.ProxyClient{}, core.ErrUnavailable.WithMessage("proxy changed while resolving; retry")
+	cur, _ := s.clients.Peek(id)
+	if cur != nil && cur.client != nil && !cur.updatedAt.Before(r.UpdatedAt) {
+		return cur, nil
 	}
 	ne, err := s.buildEntry(id, &r)
 	if err != nil {
-		return core.ProxyClient{}, err
+		return nil, err
 	}
-	if old := s.clients[id]; old != nil {
-		old.client.CloseIdleConnections()
+	ne.status, ne.updatedAt = r.Status, r.UpdatedAt
+	cur.closeIdle()
+	return ne, nil
+}
+
+// closeIdle closes the idle connections of the entry's client, if any.
+func (e *entry) closeIdle() {
+	if e != nil && e.client != nil {
+		e.client.CloseIdleConnections()
 	}
-	ne.status, ne.updatedAt, ne.checkedAt = r.Status, r.UpdatedAt, now
-	s.clients[id] = ne
-	return ne.result()
 }
 
 // result is the entry's client and proxy; a disabled proxy gives neither.
 func (e *entry) result() (core.ProxyClient, error) {
+	if e.client == nil {
+		return core.ProxyClient{}, core.ErrNotFound.WithMessage("proxy not found")
+	}
 	if e.status != "active" {
 		// Never silently fall back to a direct connection.
 		return core.ProxyClient{}, core.ErrUnavailable.WithMessage("proxy disabled")

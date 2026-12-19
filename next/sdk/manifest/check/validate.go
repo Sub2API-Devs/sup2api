@@ -547,8 +547,8 @@ func (v *validator) hostPermissions() {
 				v.add(f+".scope.domains", "invalid_type", "domains must be a list of strings")
 			}
 		}
-		if hp.ID == "net.direct" && len(hp.Scope) > 0 {
-			v.add(f+".scope", "unsupported", "net.direct takes no scope")
+		if unscopedHostPermissions[hp.ID] && len(hp.Scope) > 0 {
+			v.add(f+".scope", "unsupported", "%s takes no scope", hp.ID)
 		}
 		if hp.ID == "exec" {
 			if bins, ok := StringList(hp.Scope, "binaries"); ok {

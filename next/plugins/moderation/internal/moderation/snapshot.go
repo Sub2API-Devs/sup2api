@@ -86,10 +86,9 @@ type binding struct {
 	// group, account: the binding's key (account 0 = a group binding).
 	group, account int64
 	// mode: BindingPre or BindingPost; sampleRate: the percent of post
-	// requests moderated; simMode: the similarity block (simblock.go).
+	// requests moderated.
 	mode       string
 	sampleRate int
-	simMode    string
 }
 
 // accountKey is an account binding: the account within a group, or in any
@@ -460,14 +459,14 @@ func (p *Plugin) loadSnapshot(ctx context.Context) (*snapshot, error) {
 		return nil, err
 	}
 	for _, g := range groups {
-		s.bindGroup(g.GroupID, g.FlowID, binding{group: g.GroupID, mode: g.Mode, sampleRate: g.SampleRate, simMode: g.SimMode})
+		s.bindGroup(g.GroupID, g.FlowID, binding{group: g.GroupID, mode: g.Mode, sampleRate: g.SampleRate})
 	}
 	var accounts []model.FlowAccount
 	if err := db.Find(&accounts).Error; err != nil {
 		return nil, err
 	}
 	for _, a := range accounts {
-		s.bindAccount(accountKey{a.GroupID, a.AccountID}, a.FlowID, binding{group: a.GroupID, account: a.AccountID, mode: a.Mode, sampleRate: a.SampleRate, simMode: a.SimMode})
+		s.bindAccount(accountKey{a.GroupID, a.AccountID}, a.FlowID, binding{group: a.GroupID, account: a.AccountID, mode: a.Mode, sampleRate: a.SampleRate})
 	}
 	p.proxies.retain(proxies)
 	return s, nil

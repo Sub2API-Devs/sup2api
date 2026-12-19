@@ -194,39 +194,20 @@ type groupMember struct {
 // groupSnapshot returns the group's schedulable accounts: active ones and
 // those under a timed automatic disable, whose release times it lists.
 func (s *Service) groupSnapshot(ctx context.Context, groupID int64) (groupSnap, error) {
-	now := time.Now()
-	s.cacheMu.Lock()
-	snap, ok := s.groups[groupID]
-	epoch := s.epoch
-	s.cacheMu.Unlock()
-	if ok && now.Sub(snap.at) < snapshotTTL {
-		return snap, nil
-	}
-	v, err, _ := s.sf.Do("g:"+itoa(groupID), func() (any, error) {
-		// A miss of the snapshot cache runs this read on a gateway request.
-		snap, err := readGroupSnap(store.G(ctx, s.d.DB.Gorm), groupID, now)
-		if err != nil {
-			return nil, err
-		}
-		s.cacheMu.Lock()
-		if s.epoch == epoch {
-			s.groups[groupID] = snap
-		}
-		s.cacheMu.Unlock()
-		return snap, nil
-	})
-	if err != nil {
-		return groupSnap{}, err
-	}
-	return v.(groupSnap), nil
+	return s.groups.Get(ctx, groupID)
 }
 
-// readGroupSnap reads the group's snapshot taken at now: its schedulable
-// accounts in scheduling order, the active ones and those under a timed
-// automatic disable with its release time. A miss of the snapshot cache
-// runs it on a gateway request: its rows are scanned by position.
-func readGroupSnap(db *gorm.DB, groupID int64, now time.Time) (groupSnap, error) {
-	snap := groupSnap{at: now, refs: []core.AccountRef{}}
+// holds reports whether account id is in the snapshot.
+func (g groupSnap) holds(id int64) bool {
+	return slices.ContainsFunc(g.refs, func(r core.AccountRef) bool { return r.ID == id })
+}
+
+// readGroupSnap reads the group's snapshot: its schedulable accounts in
+// scheduling order, the active ones and those under a timed automatic
+// disable with its release time. A node's first read of the group runs it
+// on a gateway request: its rows are scanned by position.
+func readGroupSnap(db *gorm.DB, groupID int64) (groupSnap, error) {
+	snap := groupSnap{refs: []core.AccountRef{}}
 	// The columns that are no field of an AccountRef. Every row replaces
 	// them, so one set serves the whole read instead of one per row.
 	var col struct {
@@ -271,16 +252,25 @@ func readGroupSnap(db *gorm.DB, groupID int64, now time.Time) (groupSnap, error)
 
 // Load returns one account with decrypted credentials (not deleted; any status).
 func (s *Service) Load(ctx context.Context, id int64) (*core.Account, error) {
-	now := time.Now()
-	s.cacheMu.Lock()
-	snap, ok := s.accounts[id]
-	epoch := s.epoch
-	s.cacheMu.Unlock()
-	if ok && now.Sub(snap.at) < snapshotTTL {
-		acc := snap.acc
-		return &acc, nil
+	a, err := s.accounts.Get(ctx, id)
+	if err != nil {
+		return nil, err
 	}
-	a, err := s.loadLive(ctx, id)
+	if a == nil {
+		return nil, notFound(ctx)
+	}
+	acc := *a
+	return &acc, nil
+}
+
+// readAccount reads live account id with decrypted credentials for the
+// accounts snapshot; nil when there is none. A node's first read of the
+// account runs it on a gateway request, so it is scanned through Row.
+func (s *Service) readAccount(ctx context.Context, id int64) (*core.Account, error) {
+	a, err := s.liveRow(ctx, id)
+	if store.IsNoRows(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -289,11 +279,6 @@ func (s *Service) Load(ctx context.Context, id int64) (*core.Account, error) {
 		return nil, err
 	}
 	acc := a.coreAccount(plain)
-	s.cacheMu.Lock()
-	if s.epoch == epoch {
-		s.accounts[id] = accountSnap{at: now, acc: acc}
-	}
-	s.cacheMu.Unlock()
 	return &acc, nil
 }
 
@@ -347,14 +332,19 @@ func (s *Service) wrapEgress(pluginKey string, eg core.Egress) core.Egress {
 	return s.d.PluginEgress.WrapEgress(pluginKey, eg)
 }
 
-// loadLive is loadRow of any live account, unlocked, for Load: a miss of
-// its cache runs it on a gateway request, so it is scanned through Row.
+// loadLive is loadRow of any live account, unlocked.
 func (s *Service) loadLive(ctx context.Context, id int64) (*row, error) {
-	a, err := scanRow(selectRows(store.G(ctx, s.d.DB.Gorm)).Where("a.id = ? AND a.deleted_at IS NULL", id).Row())
+	a, err := s.liveRow(ctx, id)
 	if store.IsNoRows(err) {
 		return nil, notFound(ctx)
 	}
 	return a, err
+}
+
+// liveRow reads live account id, unlocked, scanned through Row (Load's
+// snapshot reads it on a gateway request); no row is an IsNoRows error.
+func (s *Service) liveRow(ctx context.Context, id int64) (*row, error) {
+	return scanRow(selectRows(store.G(ctx, s.d.DB.Gorm)).Where("a.id = ? AND a.deleted_at IS NULL", id).Row())
 }
 
 // IsCoolingDown reports whether the account has an active cooldown.

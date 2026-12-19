@@ -14,8 +14,6 @@ import (
 // is no transaction they refuse before any statement.
 func TestLedgerNeedsTransaction(t *testing.T) {
 	s, ctx, pool := &Service{}, context.Background(), store.DryRun()
-	_, err := s.SettleTx(ctx, pool, 1, "r", nil)
-	require.ErrorIs(t, err, store.ErrNoTx)
-	_, err = s.ApplyTx(ctx, pool, core.LedgerChange{})
+	_, err := s.ApplyTx(ctx, pool, core.LedgerChange{})
 	require.ErrorIs(t, err, store.ErrNoTx)
 }

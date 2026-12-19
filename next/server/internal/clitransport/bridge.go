@@ -346,6 +346,11 @@ func (rt *RoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if errText := bridgeResp.Header.Get(headerBridgeErr); errText != "" {
 		_ = bridgeResp.Body.Close()
 		loopCancel()
+		if err := bridgeLocalError(errText); err != nil {
+			// The helper refused before sending anything: no WroteRequest,
+			// as for a pre-write error (CONTRACTS §157.9).
+			return nil, err
+		}
 		bErr := errors.New(errText)
 		if !isPreWriteBridgeError(errText) {
 			notifyWroteRequest(req.Context(), bErr)
@@ -636,6 +641,19 @@ func notifyWroteRequest(ctx context.Context, err error) {
 	if trace := httptrace.ContextClientTrace(ctx); trace != nil && trace.WroteRequest != nil {
 		trace.WroteRequest(httptrace.WroteRequestInfo{Err: err})
 	}
+}
+
+// bridgeLocalError is the error of a helper's X-Sub2api-Bridge-Error that
+// refuses the request for the helper's own reasons - its connection limits
+// (core.BridgeLocalCapacityPrefix) or its shared state store
+// (core.BridgeLocalStatePrefix) - wrapping core.ErrUpstreamTransportLocal,
+// or nil for any other error. Nothing reached the upstream and the account
+// is not to blame (CONTRACTS §157.2, §157.9).
+func bridgeLocalError(errText string) error {
+	if strings.HasPrefix(errText, core.BridgeLocalCapacityPrefix) || strings.HasPrefix(errText, core.BridgeLocalStatePrefix) {
+		return fmt.Errorf("%w: %s", core.ErrUpstreamTransportLocal, errText)
+	}
+	return nil
 }
 
 func isPreWriteBridgeError(msg string) bool {

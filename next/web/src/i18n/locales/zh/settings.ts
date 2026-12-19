@@ -6,7 +6,8 @@ export default {
     pricing: '定价',
     billing: '计费与通知',
     runtime: '运行环境',
-    topup: '充值/支付'
+    topup: '充值/支付',
+    site: '站点配置'
   },
   tabs: {
     notifications: '通知',
@@ -15,7 +16,23 @@ export default {
     gateway: '网关设置',
     sticky: '粘性会话',
     offload: 'CPU 保护',
-    topup: '充值配置'
+    topup: '充值配置',
+    site: '站点配置'
+  },
+  site: {
+    title: '站点配置',
+    subtitle: '控制台显示的站点名称和 Logo（侧栏、登录页、浏览器标签页）。',
+    name: { label: '站点名称', hint: '最多 64 个字符。留空保存即恢复默认名称 {name}。' },
+    logo: {
+      label: 'Logo',
+      hint: 'PNG、JPEG、WebP、GIF、ICO 或 SVG，不超过 1 MB。上传或恢复默认后立即生效。',
+      upload: '上传 Logo',
+      replace: '更换',
+      restore: '恢复默认',
+      uploaded: 'Logo 已更新',
+      removed: '已恢复默认 Logo',
+      tooLarge: '文件超过 1 MB，请换一个更小的图片'
+    }
   },
   scheduling: {
     tabs: { failure: '故障策略', balance: '均衡负载' }
@@ -121,9 +138,9 @@ export default {
       queue_fallback_max_waiting: '所有候选账号都满时，每个账号最多几个请求排队。0 表示不排队，直接返回 429。',
       queue_fallback_wait_seconds: '所有候选账号都满时的最长等待，超时返回 429。0 表示不排队。',
       platform_call_timeout_ms:
-        '两种单次调用的超时：插件对上游失败做错误分类；网关为请求读取“客户端中途断开时”的计费策略，超时读不到按预扣计费。插件转发请求时自身的处理不限时间。',
+        '两种单次调用的超时：插件对上游失败做错误分类；网关为请求读取“客户端中途断开时”的计费策略，超时读不到按准入估算计费。插件转发请求时自身的处理不限时间。',
       default_hook_timeout_ms: 'manifest 未设置超时的钩子使用此值。',
-      platform_hotpath_timeout_ms: '每个请求在调度前不属于钩子的平台调用超时：解析模型、为预扣估算用量。',
+      platform_hotpath_timeout_ms: '每个请求在调度前不属于钩子的平台调用超时：解析模型、为准入估算用量。',
       max_request_body_mb:
         '每个网关请求的请求体大小上限（MB），超出返回 413；WebSocket 的单条消息也按它限制。这是唯一的请求大小上限，端点、账号分组和插件都不能另设。',
       media_download_max_mb: '请求转换到 Gemini 时下载 http(s) 图片等媒体，单个文件的大小上限（MB）。',
@@ -153,25 +170,28 @@ export default {
     notInteger: '请输入整数'
   },
   billing: {
-    preConsumeTokens: '请求预扣 Token 数',
-    preConsumeHint: '文本请求预占的输入 Token 下限，默认 500；本地估算超过此值时使用估算值。0 表示不设下限，最终仍按实际用量结算。视频使用插件自己的用量估算。',
+    preConsumeTokens: '准入估算 Token 下限',
+    preConsumeHint: '文本请求准入估算的输入 Token 下限，默认 500；本地估算超过此值时使用估算值。准入时用估算费用和缓存的余额判断能否放行，不预扣，最终按实际用量扣费。0 表示不设下限。视频使用插件自己的用量估算。',
     preConsumeInvalid: '请输入 0 到 100000000 之间的整数',
     title: '计费',
     minBalance: '最低余额',
-    minBalanceHint: '余额不高于该值时，请求返回 402 余额不足（默认 0）。',
+    minBalanceHint: '余额减去这次请求的准入估算后不高于“最低余额 − 透支上限”时，请求返回 402 余额不足（默认 0）。',
+    maxOverdraft: '默认透支上限',
+    maxOverdraftHint: '允许余额低于最低余额多少美元仍放行请求，默认 0（不允许透支）。用户可单独设置透支上限覆盖它。准入读的是缓存余额，并发请求可能一起放行，余额可能再多扣几次请求的费用。',
+    maxOverdraftInvalid: '请输入 0 到 1000000 之间的数字，最多 8 位小数',
     bigCost: '高额费用警告阈值',
     bigCostHint: '保存价格时，若 100 万输入 token 的费用超过该值，需要二次确认。',
     decimalInvalid: '请输入数字，最多 8 位小数',
     disconnectPolicy: '客户端中途断开时',
     disconnect: {
-      precharge: '按预扣计费',
+      precharge: '按估算计费',
       continue: '读完再计费',
       free: '不计费'
     },
     disconnectHint: {
-      precharge: '立即中止上游请求，按请求前的预扣估算计费。',
+      precharge: '立即中止上游请求，按请求前的准入估算计费。',
       continue:
-        '不再向客户端发送，但继续读完上游响应，按上游报告的实际用量计费。读取期间仍占用账号并发，并和普通请求一样受上游整体超时、流式空闲超时限制；读不完时按预扣估算计费。默认。',
+        '不再向客户端发送，但继续读完上游响应，按上游报告的实际用量计费。读取期间仍占用账号并发，并和普通请求一样受上游整体超时、流式空闲超时限制；读不完时按准入估算计费。默认。',
       free: '立即中止上游请求，这次请求不计费。客户端收完正文再断开即可不付输出费用，只建议在内部或可信环境使用。'
     }
   }

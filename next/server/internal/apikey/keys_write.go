@@ -65,9 +65,8 @@ func (s *Service) createMine(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	// A negative lookup of this hash cannot be cached (the key is new), but
-	// drop it anyway to be safe.
-	s.dropCache(ctx, k.KeyHash)
+	// A miss of the new hash may be cached (missTTL): the key works at once.
+	s.invalidateKeys(ctx, k.KeyHash)
 	out, err := s.ownKey(ctx, k.ID, uid)
 	if err != nil {
 		httpapi.Fail(c, err)
@@ -145,8 +144,8 @@ func (s *Service) ownKey(ctx context.Context, id, ownerID int64) (*APIKey, error
 
 // updateMine edits the owner's key: its name, expiry and IP allowlist, its
 // status (active | disabled), its group (one the owner may use), its caps,
-// and resets the quota it used. Authentication
-// reads them on every request, so the next call already sees the change.
+// and resets the quota it used. The key's cached authentication is dropped
+// on every node, so the next call already sees the change.
 func (s *Service) updateMine(c *gin.Context) {
 	ctx := audit.Context(c)
 	uid, _ := core.UserID(ctx)
@@ -168,7 +167,7 @@ func (s *Service) updateMine(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	s.dropCache(ctx, hash)
+	s.invalidateKeys(ctx, hash)
 	k, err := s.ownKey(ctx, id, uid)
 	if err != nil {
 		httpapi.Fail(c, err)
@@ -367,8 +366,7 @@ func (s *Service) rotate(c *gin.Context, ownerID int64) {
 		httpapi.Fail(c, err)
 		return
 	}
-	s.dropCache(ctx, oldHash)
-	s.dropCache(ctx, HashKey(raw))
+	s.invalidateKeys(ctx, oldHash, HashKey(raw))
 	k, err := s.ownKey(ctx, id, ownerID)
 	if err != nil {
 		httpapi.Fail(c, err)
@@ -468,7 +466,7 @@ func (s *Service) softDelete(ctx context.Context, id int64, ownerID int64) error
 	if err != nil {
 		return err
 	}
-	s.dropCache(ctx, hash)
+	s.invalidateKeys(ctx, hash)
 	return nil
 }
 

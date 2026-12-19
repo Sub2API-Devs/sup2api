@@ -132,9 +132,9 @@ func TestRecordFlowSource(t *testing.T) {
 	}
 	v := decodeData[BindingsView](t, h.Do("GET", "/bindings", nil, nil))
 	want := map[int64]Binding{
-		9: {Kind: BindingGroup, GroupID: 9, FlowID: bound, Mode: BindingPre, SimMode: SimOff, SampleRate: 100, Inactive: true, EffectiveFlowID: def,
+		9: {Kind: BindingGroup, GroupID: 9, FlowID: bound, Mode: BindingPre, SampleRate: 100, Inactive: true, EffectiveFlowID: def,
 			FallbackReason: FallbackDisabled},
-		0: {Kind: BindingGroup, FlowID: def, Mode: BindingPre, SimMode: SimOff, SampleRate: 100, EffectiveFlowID: def},
+		0: {Kind: BindingGroup, FlowID: def, Mode: BindingPre, SampleRate: 100, EffectiveFlowID: def},
 	}
 	for _, b := range v.Bindings {
 		if b != want[b.GroupID] {

@@ -427,8 +427,8 @@ func TestWebSocketSettingSwitchesServesNatively(t *testing.T) {
 	}
 }
 
-// The helper's 503 for its own connection limits ("local capacity: ...")
-// and an upgrade the bridge does not serve now are local failures
+// The helper's 503 for its own connection limits ("local capacity: ...") or
+// its shared state store ("local state: ..."), and an upgrade the bridge does not serve now are local failures
 // (core.ErrUpstreamTransportLocal), which the gateway fails over without
 // cooling the account down; any other local bridge error is not
 // (CONTRACTS §157.2, §157.5).
@@ -445,6 +445,13 @@ func TestWebSocketLocalRefusalsAreMarked(t *testing.T) {
 	}
 	if _, _, err := dialThrough(ctx, wsEgress(t, capacity, false)); !errors.Is(err, core.ErrUpstreamTransportLocal) {
 		t.Fatalf("upgrade not served = %v", err)
+	}
+	state := serveTCP(t, wsHelper(t, "tok", func(_ httpRequestSpec, w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(headerBridgeErr, core.BridgeLocalStatePrefix+"codex shared state unavailable")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	if _, _, err := dialThrough(ctx, wsEgress(t, state, true)); !errors.Is(err, core.ErrUpstreamTransportLocal) || !strings.Contains(err.Error(), "codex shared state unavailable") {
+		t.Fatalf("shared state refusal = %v", err)
 	}
 	other := serveTCP(t, wsHelper(t, "tok", func(_ httpRequestSpec, w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(headerBridgeErr, "proxy connect failed: local capacity: of the proxy")

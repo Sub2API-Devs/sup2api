@@ -54,7 +54,6 @@ const days = (min: number, max: number, def: number, more: Partial<SettingSpec> 
 const toggle = (def: boolean, more: Partial<SettingSpec> = {}): SettingSpec => ({ kind: 'switch', default: def, help: true, ...more })
 const choice = (options: readonly string[], more: Partial<SettingSpec> = {}): SettingSpec => ({ kind: 'enum', options, default: options[0], help: true, ...more })
 const NO_HELP = { help: undefined }
-const ratio = (def: number, more: Partial<SettingSpec> = {}): SettingSpec => ({ kind: 'decimal', min: 0, max: 1, step: 0.01, default: def, help: true, ...more })
 
 /** Every setting (31 keys), the keys the plugin accepts (settings_check.go settingsRules). */
 export const SETTINGS = {
@@ -81,14 +80,6 @@ export const SETTINGS = {
   input_max_images: int(0, 32, 8),
   max_inflight_mb: int(16, 4096, 128, { unit: 'MiB' }),
   min_chars: int(0, 1000, 2, { unit: 'chars' }),
-  // The similarity block (0.16.0): its switch and thresholds; each scheme
-  // chooses off / shadow / enforce (PUT /bindings sim_mode).
-  sim_enabled: toggle(false),
-  sim_block_threshold: ratio(0.85),
-  sim_review_threshold: ratio(0.5),
-  sim_containment: ratio(0.9),
-  sim_confirmed_threshold: ratio(0.8),
-  sim_min_shingles: int(1, 1000, 30),
   // Retired in 0.16.0 (enabled and the binding modes replaced it), kept as
   // stored for the 0.15.x nodes of a rolling upgrade or a rollback.
   mode: { kind: 'hidden', default: undefined },
@@ -124,8 +115,7 @@ export interface SettingSection {
  */
 export const SECTIONS: readonly SettingSection[] = [
   { id: 'master', page: 'settings', description: true, keys: ['enabled'] },
-  { id: 'cache', page: 'settings', description: true, keys: ['verdict_cache_days', 'sim_enabled', 'sim_block_threshold', 'sim_review_threshold'] },
-  { id: 'simAdvanced', page: 'settings', collapsed: true, keys: ['sim_containment', 'sim_confirmed_threshold', 'sim_min_shingles'] },
+  { id: 'cache', page: 'settings', description: true, keys: ['verdict_cache_days'] },
   { id: 'input', page: 'settings', description: true, keys: ['min_chars', 'input_max_chars', 'input_max_chunks', 'input_max_images'] },
   { id: 'response', page: 'settings', description: true, keys: ['block_status', 'block_message'] },
   { id: 'records', page: 'settings', description: true, keys: ['record_pass', 'store_text', 'hit_retention_days', 'other_retention_days', 'stats_retention_days'] },
@@ -332,7 +322,6 @@ function ruleOf(key: string, t: Translate): Rule | Rule[] {
     case 'duration':
       return { type: 'integer', min: s.min, max: s.max }
     case 'decimal':
-      if (key === 'sim_review_threshold') return [{ type: 'number', min: s.min, max: s.max }, { validator: (v, ctx) => (Number(v) >= Number(ctx.model.sim_block_threshold ?? settingDefault('sim_block_threshold')) ? t('settingsTab.reviewBelowBlock') : undefined) }]
       return { type: 'number', min: s.min, max: s.max }
     case 'enum':
       return { enum: s.options }

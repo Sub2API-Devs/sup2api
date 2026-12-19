@@ -239,7 +239,7 @@ type ExecutionRecords interface {
 	RenewExecution(ctx context.Context, id string) error
 	// CommitExecution accepts the facts Execute returned, in one
 	// transaction with the execution row locked: the usage record with its
-	// charge and the release of the request's precharge, for ExecutionOpWatch
+	// charge, for ExecutionOpWatch
 	// also the task registration with its reserve and monitor, and the row's
 	// move to committed. The execution must be observed.
 	//
@@ -256,16 +256,14 @@ type ExecutionRecords interface {
 	// with the row locked it writes the free usage record from the stored
 	// observation - success false, ErrorType UsageErrorUnreported, tokens
 	// and metrics cleared, billing status free, UsageExtract
-	// UsageExtractUnreported - which releases the request's precharge, and
-	// moves the row to unreported keeping its record and observation. The
+	// UsageExtractUnreported - and moves the row to unreported keeping its record and observation. The
 	// account is not penalised; the implementation logs at ERROR with
 	// in.Reason.
 	//
 	// Closing an execution already unreported is a no-op returning nil. A
 	// committed one is ErrConflict (its facts stand). One still in state
 	// intent has no durable observation and is an error: nothing is written
-	// (the gateway submits the request's free record itself, which releases
-	// the precharge). When the request already has its usage record - that
+	// (the gateway submits the request's free record itself). When the request already has its usage record - that
 	// free record, for an observation stored although its acknowledgement
 	// was lost - the row moves to unreported without writing another.
 	CloseExecutionUnreported(context.Context, ExecutionUnreported) error
