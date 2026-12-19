@@ -14,6 +14,11 @@
 
 ## 部署记录（新到旧）
 
+2026-12-19 **codex 0.8.2**（多节点零 L1 明文鉴权与持久 WS 退役令牌防护、会话池无锁 CAS、WS `426` 粘性保全及 `0.179.0` 线级细节终审对齐，核心保持 0.3.21，`sub2api-codex-cli` 0.179.0 随包重编，rolling-v1 零中断；同时热升级 ec2pool，详见 CHANGELOG 2026-12-19 一节）：
+
+- 代码：develop `023da8f2d` / `95b85a7bf`（Linux `go test -race` 与 `cargo test --locked` 全过）；构建 `~/sup2api-managed/stage/codex-0.8.2/`，用 cargo 新编 `sub2api-codex-cli` `0.179.0`（`4e97d12ab93722c13276b75fb3b76b840282deeb6bdda411b104114552924bfa`，静态 TLS 检查通过）并新打包 `codex-0.8.2.s2plugin`（`7e33ed009c044da53e8f1a4caf37067fdd1e1d0de9fd3578909985f37799d544`，密钥 `sup2api-plugins-2026`，`bin/plugin` `4dcb484e…073342`，24 个插件二进制均嵌 `x/net v0.64.0`，12 个内置包离线 `HOST-VALIDATE-OK`），`bin/sub2api`（`2060a300…`）与其余 11 个内置包逐字节复用 `own-0.3.21`。清单 **`dd4ff12931ee94bc459282551a272f36e12a8c0eda29eb898a641ec8ce30dbf9`**（bundle `7499db7cf53ec63a7b1ac6e7eaaecd39dcfe8dcf544477ac40e5d1a0d3a6056e`），strategy rolling。
+- 切换与核验（北京时间 21:54–22:00）：预检 rolling-v1 零阻断（revision 651 → 653），计划 `2d76a517c5052e4b81431f4a56faad1e` 先切 `sup2api-ccp`、无损排空 `sup2api-1` 15 条在途流后切换，3130 与 `api.prophey.ai` `/readyz` 全程 200，**中断 0 秒**；内置同步自动将两节点升至 **codex 0.8.2**（`state: active`、`restarts: 0`、新实例 `ERROR: 0`）。
+
 2026-12-19 **codex 0.8.1**（Redis `cli:auth:<acct_id>` 跨节点活跃令牌实时同步与 OTLP 分钟分片 CAS 原子合并，核心 0.3.21 与 `sub2api-codex-cli` 0.179.0 不变，rolling-v1 零中断；同时热升级 ec2pool，详见 CHANGELOG 2026-12-19 一节）：
 
 - 代码：develop `63ac01e4a`；构建 `~/sup2api-managed/stage/codex-0.8.1/`，仅新打包 `codex-0.8.1.s2plugin`（`90736065b41185da848513601ebcaf69ad632af1e394299374bf70072d555a69`，密钥 `sup2api-plugins-2026`，嵌 `x/net v0.64.0` 与 `sub2api-codex-cli` `07a8035d…5854e`），`bin/sub2api` 与其余 11 个内置包逐字节复用 `own-0.3.21`。清单 **`370c2510adfc03db12ee780a773e43933a08cd1e9cae2c93185c3933c81fb5a5`**（bundle `d74248a8497ad8d56b32b04cef9228132405269e1073e92c981f2cfd6f6b7ded`），strategy rolling。
