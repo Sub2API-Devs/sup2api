@@ -12,7 +12,6 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 )
 
 // Cooldowns (docs/PLUGIN-CODEX.md §4).
@@ -37,8 +36,8 @@ const (
 
 // policy classifies the failures of the plugin's accounts. The first
 // matching rule wins; an unmatched 4xx is the client's request and is
-// returned as is. For a 429 showing a used-up usage window ClassifyError
-// puts usageLimitRule first.
+// returned as is. For a known 403 code, a usage limit or spend cap 429 or a
+// 429 showing a used-up usage window ClassifyError puts its own rule first.
 var policy = classify.Policy{
 	Parse:     parseError,
 	ErrorType: errorType,
@@ -52,10 +51,13 @@ var policy = classify.Policy{
 		classify.EdgeBlock(),
 		// A refused access token: usually expired; the core renews it.
 		{When: classify.Status(http.StatusUnauthorized), Effect: classify.Cooldown, Cooldown: authCooldown, Reason: "upstream rejected the access token (%d)" + reauthorizeHint},
-		// Other 403s with a vendor error body: the account may not use this.
-		{When: classify.Status(http.StatusForbidden), Effect: classify.Disable, Reason: "upstream refused the account (%d)"},
+		// A 403 of another code (known codes: forbiddenRules): another
+		// account, no account effect; the core's own rules decide what it
+		// does to the account (docs/PLUGIN-CODEX.md §46).
+		{When: classify.Status(http.StatusForbidden), Reason: "upstream refused the account (%d), unknown reason / 上游拒绝了账号，原因未知"},
 		// Any other 429 goes back to the client as is: no cooldown, no
-		// disable (only a used-up usage window takes an account out).
+		// disable (only a used-up usage window, a usage limit or a spend cap
+		// takes an account out).
 		{When: classify.Status(http.StatusTooManyRequests), Return: true, Reason: "upstream 429 without a used-up usage window"},
 		classify.ServerErrors(serverErrorCooldown),
 	},
@@ -72,27 +74,6 @@ var policy = classify.Policy{
 // back to HTTP. None of them cools the account down.
 var wsSessionCodes = []string{"previous_response_not_found", "websocket_connection_limit_reached", "websocket_message_too_large"}
 
-// bridgeLocalCapacity starts the X-Sub2api-Bridge-Error of sub2api-codex-cli
-// refusing an upstream WebSocket because its own connection limits (per
-// account, or in all) are reached (CONTRACTS §157.2). The core reports it
-// inside the transport error ("...: local capacity: ..."), so it is looked
-// for anywhere in it.
-const bridgeLocalCapacity = "local capacity: "
-
-// localCapacity is the classification of a handshake the helper refused for
-// its own connection limits: another account, the account not cooled down
-// and its health untouched (local_failure). Cores that recognise the refusal
-// themselves (core.ErrUpstreamTransportLocal) never ask.
-func localCapacity(in *pluginv1.ClassifyErrorRequest) *pluginv1.ClassifyErrorResponse {
-	return &pluginv1.ClassifyErrorResponse{
-		Action:        pluginv1.ClassifyErrorResponse_ACTION_FAILOVER,
-		LocalFailure:  true,
-		Reason:        "sub2api-codex-cli connection limit: " + textutil.Clip(in.GetTransportError(), 200),
-		ClientStatus:  http.StatusServiceUnavailable,
-		ClientMessage: "no upstream connection available, please retry later",
-	}
-}
-
 // markWSSession flags the WebSocket session errors (wsSessionCodes) as
 // local failures: the connection's, not the account's, so neither the
 // administrator's status rules (a 400 or 413 auto-disable rule) nor the
@@ -104,39 +85,70 @@ func markWSSession(resp *pluginv1.ClassifyErrorResponse, in *pluginv1.ClassifyEr
 	return resp
 }
 
-// usageLimitRule takes an account out until the latest reset of its used-up
-// usage windows; the request moves to another account.
-func usageLimitRule(until time.Time) classify.Rule {
-	return classify.Rule{When: classify.Status(http.StatusTooManyRequests), Effect: classify.Cooldown, Reason: usageLimitReason,
-		Until: func(*classify.Input) (time.Time, string, bool) { return until, "x-codex window reset", true }}
+// sharedStateUnavailable is the error type sub2api-codex-cli answers (HTTP
+// 503) when it cannot read or update the shared account state before a
+// request (statesvc.go): nothing was sent upstream.
+const sharedStateUnavailable = "codex_shared_state_unavailable"
+
+// isSharedStateUnavailable reports the helper's refusal for its shared
+// state inside an open WebSocket: the 503 error event. A refusal before
+// anything went upstream (HTTP, a WebSocket handshake) never gets here: the
+// core recognises it (core.ErrUpstreamTransportLocal, CONTRACTS §157.9), as
+// it does the helper's connection limits.
+func isSharedStateUnavailable(in *pluginv1.ClassifyErrorRequest) bool {
+	return in.GetStatus() == http.StatusServiceUnavailable && parseError(in.GetBodyPrefix()).Type == sharedStateUnavailable
+}
+
+// sharedStateFailure classifies the helper's shared state refusal as a
+// platform failure: the account is not cooled down, not disabled and its
+// health is untouched (local_failure keeps the administrator's status rules
+// and the statistics off it).
+func sharedStateFailure() *pluginv1.ClassifyErrorResponse {
+	return &pluginv1.ClassifyErrorResponse{
+		Action:          pluginv1.ClassifyErrorResponse_ACTION_FAILOVER,
+		LocalFailure:    true,
+		Reason:          "sub2api-codex-cli shared state store unavailable",
+		ClientStatus:    http.StatusServiceUnavailable,
+		ClientErrorCode: sharedStateUnavailable,
+		ClientMessage:   "shared state store unavailable, please retry later",
+	}
 }
 
 // ClassifyError implements pluginsdk.Platform. The upstream error code is
 // passed on to the client (client_error_code) when it is a plain code.
 //
-// A 429 whose headers show a used-up usage window disables the account until
-// the latest reset of those windows: automatic_state DISABLE, which the core
-// applies with or without a published failure policy (CONTRACTS §69) and
-// undoes by itself at that time, and a cooldown to the same time where the
-// account may not be disabled. The windows themselves reach the console
-// through the core's sampling of the declared headers (CONTRACTS §44.3), not
-// through this answer.
+// A usage limit or spend cap 429 and a 429 whose headers show a used-up
+// usage window move the request to another account and disable this one
+// until the reset they name (terminalLimit, classifyLimit): automatic_state
+// DISABLE, which the core applies with or without a published failure
+// policy (CONTRACTS §69) and undoes by itself at that time, and a cooldown
+// where the account may not be disabled. A 403 of a known code is only
+// classified (forbiddenRules, classify_terminal.go): no cooldown, no
+// disable. The windows themselves reach the console through the core's
+// sampling of the declared headers (CONTRACTS §44.3), not through this
+// answer.
 func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
-	if in.GetStatus() == 0 && strings.Contains(in.GetTransportError(), bridgeLocalCapacity) {
-		return localCapacity(in), nil
+	if isSharedStateUnavailable(in) {
+		return sharedStateFailure(), nil
 	}
 	now := p.now()
-	until, full := p.usedUpUntil(in, now)
-	if !full {
-		return withClientCode(markWSSession(policy.Classify(now, in), in), in), nil
+	e := parseError(in.GetBodyPrefix())
+	if rule, code, ok := forbiddenRule(in, e); ok {
+		resp := withClientCode(policy.With(rule).Classify(now, in), in)
+		if clientCode.MatchString(code) {
+			resp.ClientErrorCode = code // also when only x-error-json names it
+		}
+		return resp, nil
 	}
-	resp := policy.With(usageLimitRule(until)).Classify(now, in)
-	resp.AutomaticState = &pluginv1.AccountAutomaticState{
-		Action:  pluginv1.AccountAutomaticState_ACTION_DISABLE,
-		Reason:  resp.GetReason(),
-		Release: &pluginv1.AccountAutomaticState_UntilUnix{UntilUnix: resp.GetCooldownUntilUnix()},
+	l, ok := p.terminalLimit(in, e, now)
+	if !ok {
+		until, full := p.usedUpUntil(in, now)
+		if !full {
+			return withClientCode(markWSSession(policy.Classify(now, in), in), in), nil
+		}
+		l = limit{reason: usageLimitReason, until: until, src: "x-codex window reset"}
 	}
-	return withClientCode(resp, in), nil
+	return withClientCode(classifyLimit(in, l, now), in), nil
 }
 
 // withClientCode passes the upstream error code on to the client as
@@ -171,7 +183,8 @@ const statusOverloaded = 529
 var clientCode = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 
 // parseError reads an OpenAI-style error body ({"error":{"message","type",
-// "code"}}), a plain {"error":"..."} or a {"detail":"..."} answer.
+// "code"}}), a plain {"error":"..."}, a {"detail":"..."} or a
+// {"detail":{"message","code"}} answer.
 func parseError(body []byte) classify.Error {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return classify.Error{}
@@ -183,8 +196,11 @@ func parseError(body []byte) classify.Error {
 	case e.Type == gjson.String:
 		return classify.Error{Message: e.String()}
 	}
-	if d := gjson.GetBytes(body, "detail"); d.Type == gjson.String {
+	switch d := gjson.GetBytes(body, "detail"); {
+	case d.Type == gjson.String:
 		return classify.Error{Message: d.String()}
+	case d.IsObject():
+		return classify.Error{Message: d.Get("message").String(), Code: d.Get("code").String()}
 	}
 	return classify.Error{Message: gjson.GetBytes(body, "message").String(), Code: gjson.GetBytes(body, "code").String()}
 }

@@ -1619,7 +1619,7 @@ func (e *Engine) processObservation(ctx context.Context, obs BridgeWireObservati
 		if len(obs.SetCookies) > 0 {
 			e.applyCookieUpdates(ctx, obs.AccountID, proxyFP, obs.SetCookies, now)
 		}
-		if failed {
+		if failed && !(strings.EqualFold(obs.Transport, "ws") && obs.Status == http.StatusUpgradeRequired) {
 			e.evictCookieAffinity(ctx, obs.AccountID, proxyFP, now)
 		}
 		if obs.Status == http.StatusUnauthorized || obs.Status == http.StatusForbidden ||

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
@@ -345,7 +346,7 @@ func (in *input) settleDeclaredExtras(ts typeServing, saved protocolBinding, b *
 			}
 		}
 		b.protocols = protocols
-		in.Protocols = nullable[[]string]{Set: true, Valid: true, V: protocols}
+		in.Protocols = httpapi.Nullable[[]string]{Set: true, Valid: true, V: protocols}
 	}
 	b.extra = extra
 	in.ExtraProtocols = &extra

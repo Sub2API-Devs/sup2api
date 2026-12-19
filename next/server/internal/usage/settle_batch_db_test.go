@@ -12,7 +12,6 @@ import (
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/billing/expr"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
@@ -26,6 +25,7 @@ import (
 // inserted record gets its own row's id.
 func TestInsertBatchChunksAndDuplicates(t *testing.T) {
 	f := newFixture(t)
+	f.holdBilling()
 	ctx := context.Background()
 	stored := f.record("batch-stored", false)
 	if _, err := f.svc.insert(ctx, []*core.UsageRecord{stored}); err != nil {
@@ -53,7 +53,7 @@ func TestInsertBatchChunksAndDuplicates(t *testing.T) {
 	inserted, err := f.svc.insertAtomic(ctx, batch, nil, func(_ *gorm.DB, got map[string]int64) error {
 		ids = got
 		return nil
-	}, false)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,27 +98,26 @@ func TestInsertBatchChunksAndDuplicates(t *testing.T) {
 	}
 }
 
-// A pending row settled by several workers at once (a retry racing the
-// queue) is charged once, and the precharge it held comes back once.
-func TestSettleConcurrentSameRow(t *testing.T) {
+// A row billed by several retries at once (two nodes, or a retry racing
+// the pool) is charged once: the billing statement's status gate.
+func TestBillConcurrentSameRow(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
+	f.ledger.fail.Store(billTries)
 	rec := f.record("race-row", true)
-	if err := f.bill.Precharge(ctx, rec); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := f.svc.insert(ctx, []*core.UsageRecord{rec}); err != nil {
 		t.Fatal(err)
 	}
-	p := fromRecord(rec)
+	if s := f.scalar(`SELECT billing_status || ' ' || (billing_detail->>'attempts') FROM usage_logs WHERE request_id = 'race-row'`); s != "failed 1" {
+		t.Fatalf("after the pool gave up: %s", s)
+	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 6)
-	for i := range 6 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs <- f.svc.settle(ctx, p, i%2 == 1) // the retry loop skips locked rows
-		}()
+	for range 6 {
+		wg.Go(func() {
+			_, err := f.svc.RetryPending(ctx)
+			errs <- err
+		})
 	}
 	wg.Wait()
 	close(errs)
@@ -130,12 +129,9 @@ func TestSettleConcurrentSameRow(t *testing.T) {
 	if s := f.scalar(`SELECT billing_status || ' ' || total_cost::text FROM usage_logs WHERE request_id = 'race-row'`); s != "billed 0.70800000" {
 		t.Fatalf("row: %s", s)
 	}
-	for key, want := range map[string]string{"usage:race-row": "1", "precharge_release:race-row": "1", "precharge:race-row": "1"} {
-		if n := f.scalar(`SELECT count(*) FROM balance_ledger WHERE idempotency_key = $1`, key); n != want {
-			t.Fatalf("%s: %s rows", key, n)
-		}
+	if n := f.scalar(`SELECT count(*) FROM balance_ledger WHERE idempotency_key = 'usage:race-row'`); n != "1" {
+		t.Fatalf("%s charges", n)
 	}
-	// 10 - 0.708: the precharge went out and came back once.
 	if b := f.balance(); !b.Equal(dec("9.292")) {
 		t.Fatalf("balance %s", b)
 	}
@@ -154,29 +150,26 @@ const valuesSQL = `
 		cache_creation_1h_tokens, image_input_tokens, image_output_tokens, metrics, sticky_rule, sticky_hit, hook_decisions, rate_multiplier,
 		price_id, expr_hash, billing_mode, billing_detail, billing_status, latency_ms, first_token_ms,
 		client_ip, user_agent, node_id, created_at, account_type, upstream_protocol, client_request_id,
-		sched_decisions, plugin_detail, anomalies, upload_ms, conversion)
+		sched_decisions, plugin_detail, anomalies, upload_ms, conversion, total_cost, base_cost, matched_tier)
 	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,
-		$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49)
+		$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52)
 	ON CONFLICT (request_id) DO NOTHING
 	RETURNING id`
 
-func valuesArgs(rec *core.UsageRecord) []any {
-	status := initialStatus(rec)
+// valuesArgs takes the billing columns from b, the record's price: the
+// pricing is checked elsewhere (pricing_db_test.go).
+func valuesArgs(rec *core.UsageRecord, b rowBill) []any {
+	status := b.status
 	var priceID *int64
 	var exprHash, mode string
-	detail := jsonOr(pendingDetail{Inputs: pendingInputs{Semantics: rec.UsageSemantics}}, "{}")
-	if status == StatusPending || status == StatusReserved {
-		if rec.Price != nil {
-			exprHash, mode = rec.Price.ExprHash, rec.Price.Mode
-			if rec.Price.ID > 0 {
-				priceID = &rec.Price.ID
-			}
-			if exprHash == "" {
-				exprHash = expr.Hash(rec.Price.Expression)
-			}
+	var base *decimal.Decimal
+	if status != StatusFree {
+		exprHash, mode, base = b.exprHash, rec.Price.Mode, &b.cost.base
+		if rec.Price.ID > 0 {
+			priceID = &rec.Price.ID
 		}
-		detail = jsonOr(pendingDetail{Inputs: recordInputs(rec)}, "{}")
 	}
+	detail := b.detail
 	anomalies := jsonOr(rec.Anomalies(), "{}")
 	created := rec.CreatedAt
 	if created.IsZero() {
@@ -197,7 +190,8 @@ func valuesArgs(rec *core.UsageRecord) []any {
 		rate, priceID, exprHash, mode, detail, status, rec.LatencyMs, rec.FirstTokenMs,
 		trunc(rec.ClientIP, 64), trunc(rec.UserAgent, 500), trunc(rec.NodeID, 100), created,
 		trunc(rec.AccountType, 50), trunc(rec.UpstreamProtocol, 100), trunc(rec.ClientRequestID, 128),
-		jsonOr(rec.SchedDecisions, "[]"), pluginDetailJSON(rec.PluginDetail), anomalies, rec.UploadMs, conversionJSON(rec.Conversion)}
+		jsonOr(rec.SchedDecisions, "[]"), pluginDetailJSON(rec.PluginDetail), anomalies, rec.UploadMs, conversionJSON(rec.Conversion),
+		b.cost.total, base, b.tier}
 }
 
 // The batch insert stores each value as a one-row VALUES insert does
@@ -206,6 +200,7 @@ func valuesArgs(rec *core.UsageRecord) []any {
 // conversion, documents, free and billable records.
 func TestInsertBatchMatchesValuesInsert(t *testing.T) {
 	f := newFixture(t)
+	f.holdBilling()
 	ctx := context.Background()
 	account := int64(42)
 	full := func(rec *core.UsageRecord) *core.UsageRecord {
@@ -228,7 +223,8 @@ func TestInsertBatchMatchesValuesInsert(t *testing.T) {
 	var batch []*core.UsageRecord
 	for name, build := range variants {
 		var id int64
-		if err := f.db.SQL.QueryRowContext(ctx, valuesSQL, valuesArgs(build("values-"+name))...).Scan(&id); err != nil {
+		rec := build("values-" + name)
+		if err := f.db.SQL.QueryRowContext(ctx, valuesSQL, valuesArgs(rec, f.svc.rowBillOf(ctx, rec))...).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		batch = append(batch, build("batch-"+name))
@@ -260,11 +256,15 @@ func TestInsertBatchChunks(t *testing.T) {
 	for i := range batch {
 		batch[i] = f.record(fmt.Sprintf("one-%03d", i), i%2 == 0)
 	}
+	bills := make([]rowBill, len(batch))
+	for i, rec := range batch {
+		bills[i] = f.svc.rowBillOf(ctx, rec)
+	}
 	db, trace := testutil.Traced(f.db)
 	var statements []string
 	err := db.Tx(ctx, func(tx *gorm.DB) error {
 		trace.Take() // BEGIN
-		ids, err := insertUsageRows(store.G(ctx, tx), batch)
+		ids, err := insertUsageRows(store.G(ctx, tx), batch, bills)
 		statements = trace.Take()
 		for i, id := range ids {
 			if id == 0 {

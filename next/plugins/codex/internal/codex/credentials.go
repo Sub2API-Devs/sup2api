@@ -137,7 +137,7 @@ func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 			return invalid(k, "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
 		}
 	}
-	if k, code, msg := m.agentError(); k != "" {
+	if k, code, msg := m.savedAgentError(); k != "" {
 		return invalid(k, code, msg)
 	}
 	if v, present := m["pin_user_agent_version"]; present && v != nil {
@@ -163,6 +163,13 @@ func (m credMap) agentError() (k, code, msg string) {
 		}
 	}
 	return "", "", ""
+}
+
+// savedAgentError validates client headers for saved credentials, settings,
+// and authorization calls across all supported official Desktop and CLI presets
+// (macOS, Linux, Windows).
+func (m credMap) savedAgentError() (k, code, msg string) {
+	return m.agentError()
 }
 
 // normalizeExpiresAt turns a string expires_at into a number (an empty one is

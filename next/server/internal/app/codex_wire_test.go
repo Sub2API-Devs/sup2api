@@ -40,6 +40,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
 
@@ -438,6 +439,10 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		resetUnix := strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Set-Cookie", fmt.Sprintf("__cf_bm=cf_bm_%s; Path=/; Domain=.chatgpt.com; Secure; HttpOnly", cookieTag))
+		// The load balancer's affinity cookie and the turn's routing token
+		// change with every response (codexWireTurnState).
+		w.Header().Add("Set-Cookie", fmt.Sprintf("__oailb=%s; Path=/; Domain=.chatgpt.com; Secure", codexWireAffinity(idx)))
+		w.Header().Set("X-Codex-Turn-State", codexWireTurnState(idx))
 		w.Header().Set("X-Codex-Primary-Used-Percent", "37.5")
 		w.Header().Set("X-Codex-Primary-Window-Minutes", "300")
 		w.Header().Set("X-Codex-Primary-Reset-At", resetUnix)
@@ -508,6 +513,13 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 
 	w.WriteHeader(http.StatusNotFound)
 }
+
+// codexWireTurnState and codexWireAffinity are the x-codex-turn-state and
+// the __oailb cookie the mock answers the idx-th (1-based) /responses
+// request with; fixed width, so that no one is a prefix of another.
+func codexWireTurnState(idx int) string { return fmt.Sprintf("ts-http-%04d", idx) }
+
+func codexWireAffinity(idx int) string { return fmt.Sprintf("oailb-%04d", idx) }
 
 func buildSignedCodexPluginBundle(t *testing.T, builtinDir string) string {
 	t.Helper()
@@ -766,169 +778,18 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	up := newMockCodexWireUpstream(t)
 	t.Setenv("SSL_CERT_FILE", up.caPEM)
 
-	workDir, err := os.MkdirTemp("", "s2w-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
-	builtinDir := filepath.Join(workDir, "builtin")
-	if err := os.MkdirAll(builtinDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	trustKey := buildSignedCodexPluginBundle(t, builtinDir)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	coreAddr := ln.Addr().String()
-	_ = ln.Close()
-
+	builtinDir, trustKey := codexWireBuiltin(t)
 	const (
 		adminEmail = "admin@codex-wire.test"
 		adminPass  = "Codex-Wire-Admin-Pass-123!"
 	)
-	cfg := &config.Config{
-		HTTPAddr:               coreAddr,
-		PublicURL:              "http://" + coreAddr,
-		NodeID:                 "codex-wire-node",
-		DatabaseURL:            testutil.DSN(db),
-		RedisURL:               "redis://" + mr.Addr(),
-		MasterKey:              bytes.Repeat([]byte{7}, 32),
-		BootstrapAdminEmail:    adminEmail,
-		BootstrapAdminPassword: adminPass,
-		AllowPrivateUpstream:   true,
-		Plugins: config.PluginConfig{
-			DataDir:            filepath.Join(workDir, "p"),
-			RunDir:             filepath.Join(workDir, "r"),
-			BuiltinDir:         builtinDir,
-			DevMode:            true,
-			VerifySignatures:   true,
-			OfficialRootKeys:   []string{trustKey},
-			EgressAllowPrivate: true,
-			MaxPackageBytes:    64 << 20,
-		},
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan error, 1)
-	coreLog := &lockedBuffer{}
-	go func() {
-		done <- Run(ctx, cfg, "0.3.5-dev", slog.New(slog.NewTextHandler(coreLog, nil)))
-	}()
-	t.Cleanup(func() {
-		cancel()
-		select {
-		case <-done:
-		case <-time.After(15 * time.Second):
-			t.Error("core node did not shut down within 15s")
-		}
-	})
-
-	baseURL := "http://" + coreAddr
-	httpCli := &http.Client{Timeout: 30 * time.Second}
-
-	// The builtin bundle converges in one install round and a 5s pause
-	// when idle; a CI runner testing every package at once can take many
-	// times that.
-	deadline := time.Now().Add(120 * time.Second)
-	for {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for core /healthz 200 (builtin codex convergence); core log:\n%s", coreLog)
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("core exited early: %v; core log:\n%s", err, coreLog)
-		default:
-		}
-		resp, err := httpCli.Get(baseURL + "/healthz")
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	var token string
-	apiCall := func(method, path string, body any, headers ...string) (int, gjson.Result) {
-		t.Helper()
-		doOnce := func(proof string) (int, []byte) {
-			var rdr io.Reader
-			if body != nil {
-				raw, err := json.Marshal(body)
-				if err != nil {
-					t.Fatal(err)
-				}
-				rdr = bytes.NewReader(raw)
-			}
-			req, err := http.NewRequest(method, baseURL+"/api/v1"+path, rdr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if body != nil {
-				req.Header.Set("Content-Type", "application/json")
-			}
-			if token != "" {
-				req.Header.Set("Authorization", "Bearer "+token)
-			}
-			if proof != "" {
-				req.Header.Set("X-Verify-Proof", proof)
-			}
-			for i := 0; i+1 < len(headers); i += 2 {
-				req.Header.Set(headers[i], headers[i+1])
-			}
-			resp, err := httpCli.Do(req)
-			if err != nil {
-				t.Fatalf("%s %s: %v", method, path, err)
-			}
-			defer resp.Body.Close()
-			out, _ := io.ReadAll(resp.Body)
-			return resp.StatusCode, out
-		}
-		status, raw := doOnce("")
-		if status == http.StatusForbidden && gjson.GetBytes(raw, "error.code").String() == "verification_required" {
-			det := gjson.GetBytes(raw, "error.details")
-			vBody, _ := json.Marshal(map[string]string{
-				"scope":    det.Get("scope").String(),
-				"context":  det.Get("context").String(),
-				"method":   "password",
-				"password": adminPass,
-			})
-			vReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/v1/me/verify", bytes.NewReader(vBody))
-			vReq.Header.Set("Content-Type", "application/json")
-			vReq.Header.Set("Authorization", "Bearer "+token)
-			vResp, err := httpCli.Do(vReq)
-			if err != nil {
-				t.Fatal(err)
-			}
-			vRaw, _ := io.ReadAll(vResp.Body)
-			_ = vResp.Body.Close()
-			if vResp.StatusCode != http.StatusOK {
-				t.Fatalf("step-up verify failed: %d %s", vResp.StatusCode, vRaw)
-			}
-			if fresh := gjson.GetBytes(vRaw, "data.access_token").String(); fresh != "" {
-				token = fresh
-			}
-			status, raw = doOnce(gjson.GetBytes(vRaw, "data.proof").String())
-		}
-		return status, gjson.ParseBytes(raw)
-	}
-	mustOK := func(method, path string, body any, headers ...string) gjson.Result {
-		t.Helper()
-		status, res := apiCall(method, path, body, headers...)
-		if status < 200 || status >= 300 {
-			t.Fatalf("%s %s -> HTTP %d: %s", method, path, status, res.Raw)
-		}
-		return res.Get("data")
-	}
+	node := startCodexWireCore(t, db, mr, builtinDir, trustKey, "codex-wire-node", adminEmail, adminPass)
+	baseURL, coreLog, httpCli := node.baseURL, node.log, node.cli
+	api := node.admin()
+	mustOK := api.mustOK
 
 	// Login as bootstrap super_admin.
-	loginData := mustOK(http.MethodPost, "/auth/login", map[string]any{"email": adminEmail, "password": adminPass})
-	token = loginData.Get("access_token").String()
-	adminID := loginData.Get("user.id").Int()
+	adminID := api.login()
 
 	// Create HTTP CONNECT proxy pointing to our TLS upstream tunnel.
 	prxURL, err := url.Parse(up.prxSrv.URL)
@@ -1310,7 +1171,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	}
 
 	// 7. Multi-Account Isolation: create Account 2 in the SAME workspace ("acct-wire-1")
-	// with custom user_agent and verify its installation_id, User-Agent, HTTP/2 pool, and
+	// with a custom (Linux-only since codex 0.7.9) user_agent and verify its installation_id, User-Agent, HTTP/2 pool, and
 	// Cloudflare cookie jar are 100% isolated from Account 1!
 	group2ID := mustOK(http.MethodPost, "/groups", map[string]any{
 		"name": "codex-wire-grp-2", "description": "wire isolation", "visibility": "public", "rate_multiplier": "1", "model_allowlist": []string{},
@@ -1323,7 +1184,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 			"access_token":       "at-wire-acct2",
 			"refresh_token":      "rt-wire-acct2",
 			"chatgpt_account_id": "acct-wire-1",
-			"user_agent":         "codex_exec/0.172.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11",
+			"user_agent":         "codex_exec/0.172.0 (Fedora 42.0.0; aarch64) gnome-terminal",
 			"originator":         "codex_exec",
 		},
 	}).Get("id").Int()
@@ -1359,12 +1220,12 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if gotCookie := acct2Call2.Headers.Get("Cookie"); !strings.Contains(gotCookie, "__cf_bm=cf_bm_at-wire-acct2") || strings.Contains(gotCookie, accessToken) {
 		t.Fatalf("Account 2 second request cookie mismatch: %q", gotCookie)
 	}
-	if acct2Call1.Headers.Get("User-Agent") != "codex_exec/0.172.0 (Mac OS 15.5.0; arm64) iTerm.app/3.5.11" || acct2Call1.Headers.Get("Originator") != "codex_exec" {
+	if acct2Call1.Headers.Get("User-Agent") != "codex_exec/0.172.0 (Fedora 42.0.0; aarch64) gnome-terminal" || acct2Call1.Headers.Get("Originator") != "codex_exec" {
 		t.Fatalf("Account 2 custom headers mismatch: %v", acct2Call1.Headers)
 	}
 	acct2TM := gjson.Parse(gjson.GetBytes(acct2Call1.Body, "client_metadata.x-codex-turn-metadata").String())
-	if acct2TM.Get("sandbox").String() != "seatbelt" {
-		t.Fatalf("Account 2 macOS User-Agent must align sandbox=seatbelt, got %q in %s", acct2TM.Get("sandbox").String(), acct2TM.Raw)
+	if acct2TM.Get("sandbox").String() != "seccomp" {
+		t.Fatalf("Account 2 Linux User-Agent must align sandbox=seccomp, got %q in %s", acct2TM.Get("sandbox").String(), acct2TM.Raw)
 	}
 	if gotInst := gjson.GetBytes(acct2Call1.Body, "client_metadata.x-codex-installation-id").String(); gotInst != acct2InstID {
 		t.Fatalf("Account 2 installation_id=%q, want saved %q", gotInst, acct2InstID)
@@ -1533,6 +1394,225 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// codexWireBuiltin builds the signed codex bundle (plugin, helper) into a
+// fresh builtin directory and returns it with the key that trusts it.
+func codexWireBuiltin(t *testing.T) (builtinDir, trustKey string) {
+	t.Helper()
+	workDir, err := os.MkdirTemp("", "s2w-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
+	builtinDir = filepath.Join(workDir, "builtin")
+	if err := os.MkdirAll(builtinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return builtinDir, buildSignedCodexPluginBundle(t, builtinDir)
+}
+
+// codexWireCore is a complete core node running in the background.
+type codexWireCore struct {
+	t                     *testing.T
+	baseURL               string
+	log                   *lockedBuffer
+	cli                   *http.Client
+	adminEmail, adminPass string
+}
+
+// startCodexWireCore boots a core node on PostgreSQL db and Redis mr with
+// the builtin codex bundle and waits until it is healthy (the bundle
+// installed). Nodes started on the same db and mr form one cluster; each
+// has its own plugin directories but the package store.
+func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, builtinDir, trustKey, nodeID, adminEmail, adminPass string) *codexWireCore {
+	t.Helper()
+	// Short: the plugins' unix sockets live under it.
+	workDir, err := os.MkdirTemp("", "s2n-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
+	// The plugin package store is the directory next to the builtin one,
+	// shared by every node: a standalone core keeps packages in its own
+	// directory, where the shell would fetch them from the other nodes.
+	shared := filepath.Join(filepath.Dir(builtinDir), "blobs")
+	for _, dir := range []string{filepath.Join(workDir, "p"), shared} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	blobsLink := filepath.Join(workDir, "p", "blobs")
+	if err := os.Symlink(shared, blobsLink); err != nil {
+		if goruntime.GOOS == "windows" {
+			if out, jErr := exec.Command("cmd", "/c", "mklink", "/J", blobsLink, shared).CombinedOutput(); jErr != nil {
+				t.Fatalf("symlink/junction %s -> %s: %v (%s)", blobsLink, shared, err, out)
+			}
+		} else {
+			t.Fatal(err)
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	cfg := &config.Config{
+		HTTPAddr:               coreAddr,
+		PublicURL:              "http://" + coreAddr,
+		NodeID:                 nodeID,
+		DatabaseURL:            testutil.DSN(db),
+		RedisURL:               "redis://" + mr.Addr(),
+		MasterKey:              bytes.Repeat([]byte{7}, 32),
+		BootstrapAdminEmail:    adminEmail,
+		BootstrapAdminPassword: adminPass,
+		AllowPrivateUpstream:   true,
+		Plugins: config.PluginConfig{
+			DataDir:            filepath.Join(workDir, "p"),
+			RunDir:             filepath.Join(workDir, "r"),
+			BuiltinDir:         builtinDir,
+			DevMode:            true,
+			VerifySignatures:   true,
+			OfficialRootKeys:   []string{trustKey},
+			EgressAllowPrivate: true,
+			MaxPackageBytes:    64 << 20,
+		},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	coreLog := &lockedBuffer{}
+	go func() {
+		done <- Run(ctx, cfg, "0.3.21", slog.New(slog.NewTextHandler(coreLog, nil)))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			t.Errorf("core node %s did not shut down within 15s", nodeID)
+		}
+	})
+
+	n := &codexWireCore{t: t, baseURL: "http://" + coreAddr, log: coreLog, cli: &http.Client{Timeout: 30 * time.Second},
+		adminEmail: adminEmail, adminPass: adminPass}
+	// The builtin bundle converges in one install round and a 5s pause
+	// when idle; a CI runner testing every package at once can take many
+	// times that.
+	deadline := time.Now().Add(120 * time.Second)
+	for {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for core %s /healthz 200 (builtin codex convergence); core log:\n%s", nodeID, coreLog)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("core %s exited early: %v; core log:\n%s", nodeID, err, coreLog)
+		default:
+		}
+		resp, err := n.cli.Get(n.baseURL + "/healthz")
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return n
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// codexWireAPI calls a node's console API as the bootstrap administrator.
+type codexWireAPI struct {
+	n     *codexWireCore
+	token string
+}
+
+func (n *codexWireCore) admin() *codexWireAPI { return &codexWireAPI{n: n} }
+
+// login signs the administrator in and returns its user id.
+func (a *codexWireAPI) login() int64 {
+	a.n.t.Helper()
+	data := a.mustOK(http.MethodPost, "/auth/login", map[string]any{"email": a.n.adminEmail, "password": a.n.adminPass})
+	a.token = data.Get("access_token").String()
+	return data.Get("user.id").Int()
+}
+
+// call sends one console API request (passing a step-up verification with
+// the password when asked) and returns the status and the JSON answer.
+func (a *codexWireAPI) call(method, path string, body any, headers ...string) (int, gjson.Result) {
+	t := a.n.t
+	t.Helper()
+	doOnce := func(proof string) (int, []byte) {
+		var rdr io.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rdr = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequest(method, a.n.baseURL+"/api/v1"+path, rdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if a.token != "" {
+			req.Header.Set("Authorization", "Bearer "+a.token)
+		}
+		if proof != "" {
+			req.Header.Set("X-Verify-Proof", proof)
+		}
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		resp, err := a.n.cli.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, out
+	}
+	status, raw := doOnce("")
+	if status == http.StatusForbidden && gjson.GetBytes(raw, "error.code").String() == "verification_required" {
+		det := gjson.GetBytes(raw, "error.details")
+		vBody, _ := json.Marshal(map[string]string{
+			"scope":    det.Get("scope").String(),
+			"context":  det.Get("context").String(),
+			"method":   "password",
+			"password": a.n.adminPass,
+		})
+		vReq, _ := http.NewRequest(http.MethodPost, a.n.baseURL+"/api/v1/me/verify", bytes.NewReader(vBody))
+		vReq.Header.Set("Content-Type", "application/json")
+		vReq.Header.Set("Authorization", "Bearer "+a.token)
+		vResp, err := a.n.cli.Do(vReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		vRaw, _ := io.ReadAll(vResp.Body)
+		_ = vResp.Body.Close()
+		if vResp.StatusCode != http.StatusOK {
+			t.Fatalf("step-up verify failed: %d %s", vResp.StatusCode, vRaw)
+		}
+		if fresh := gjson.GetBytes(vRaw, "data.access_token").String(); fresh != "" {
+			a.token = fresh
+		}
+		status, raw = doOnce(gjson.GetBytes(vRaw, "data.proof").String())
+	}
+	return status, gjson.ParseBytes(raw)
+}
+
+// mustOK is call that fails the test on anything but 2xx and returns data.
+func (a *codexWireAPI) mustOK(method, path string, body any, headers ...string) gjson.Result {
+	a.n.t.Helper()
+	status, res := a.call(method, path, body, headers...)
+	if status < 200 || status >= 300 {
+		a.n.t.Fatalf("%s %s -> HTTP %d: %s", method, path, status, res.Raw)
+	}
+	return res.Get("data")
 }
 
 // lockedBuffer collects the log of a core running in the background.

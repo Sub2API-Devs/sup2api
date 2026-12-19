@@ -92,7 +92,7 @@ describe('usageSearchLayout', () => {
   it('puts the model, user and API key on an operator\'s first row and the rest behind More filters', () => {
     const { primary, advanced } = usageSearchLayout(admin)
     expect(primary).toEqual(['model', 'user', 'api_key'])
-    expect(advanced).toEqual(['group', 'request_id', 'account', 'client_ip', 'protocol', 'conversion', 'success', 'retried', 'billing_status'])
+    expect(advanced).toEqual(['group', 'request_id', 'account', 'client_ip', 'protocol', 'conversion', 'source', 'success', 'retried', 'billing_status'])
     expect(usageSearchLayout({ ...admin, accounts: false }).advanced.slice(0, 3)).toEqual(['group', 'request_id', 'client_ip'])
   })
 
@@ -100,7 +100,7 @@ describe('usageSearchLayout', () => {
     const { primary, advanced, params } = usageSearchLayout(self)
     expect(primary).toEqual(['model', 'group', 'api_key'])
     expect(advanced).toEqual(['request_id', 'client_ip', 'protocol', 'success', 'retried', 'billing_status'])
-    for (const key of ['user_id', 'user_email', 'account_id', 'node_id', 'conversion']) expect(params).not.toContain(key)
+    for (const key of ['user_id', 'user_email', 'account_id', 'node_id', 'conversion', 'source', 'source_plugin']) expect(params).not.toContain(key)
     // the group is picked on the first row; a group name a link brought is still managed, as a chip
     expect(usageSearchLayout(self).tagged).not.toContain('group_id')
     expect(usageSearchLayout(self).tagged).toContain('group_name')
@@ -134,7 +134,7 @@ describe('usageSearchLayout', () => {
     expect(primary).toEqual(['model', 'account'])
     expect(advanced).toEqual(['request_id', 'protocol', 'success', 'retried'])
     expect(usageSearchLayout({ ...view, errors: true }).advanced).toEqual(['request_id', 'protocol', 'retried', 'status_code', 'error_type'])
-    for (const key of ['user_id', 'api_key_id', 'group_id', 'group_name', 'client_ip', 'client_request_id', 'conversion', 'billing_status', 'node_id']) expect(params).not.toContain(key)
+    for (const key of ['user_id', 'api_key_id', 'group_id', 'group_name', 'client_ip', 'client_request_id', 'conversion', 'source', 'billing_status', 'node_id']) expect(params).not.toContain(key)
     for (const key of ['platform', 'endpoint', 'plugin_key', 'account_type', 'stream', 'status_code']) expect(params).toContain(key)
   })
 })

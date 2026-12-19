@@ -255,6 +255,9 @@ func (s *Service) loadOverview(ctx context.Context, tz string, loc *time.Locatio
 		}
 		if of.scoped {
 			inScope(&f, g, of.accounts)
+		} else {
+			// The account side keeps a probe, as usage the account served.
+			noProbes(&f)
 		}
 		span, err := rollupSpan(ctx, tx, w.last30d, time.Now(), loc)
 		if err != nil {
@@ -269,7 +272,7 @@ func (s *Service) loadOverview(ctx context.Context, tz string, loc *time.Locatio
 				totalsColumns(``, false)+`, `+
 				sumOf(`u.requests`, `u.at >= @last5m`)+`, `+
 				sumOf(`u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens`, `u.at >= @last5m`)+`,
-			count(DISTINCT u.user_id) FILTER (WHERE u.at >= @today)`, map[string]any{
+			count(DISTINCT u.user_id) FILTER (WHERE u.at >= @today AND u.user_id <> 0)`, map[string]any{
 				"today": w.today, "yesterday": w.yesterday, "last5m": w.last5m,
 			}).Row().Scan(targets...); err != nil {
 			return err
@@ -360,6 +363,7 @@ func (s *Service) realtime(c *gin.Context, self *int64) {
 		httpapi.Fail(c, err)
 		return
 	}
+	userRows(c, &f)
 	s.serveRealtime(c, f)
 }
 

@@ -109,7 +109,10 @@ func (p *Plugin) installDefaultTelemetryHooks() {
 				return UpstreamDecoration{}
 			}
 			rawBody := in.Request.GetBody()
-			inboundHeaders := sanitizeStaleWSInboundHeaders(in.Request.GetInboundHeaders(), in.WebSocket, rawBody, in.WebSocket && strings.TrimSpace(in.PreviousResponseID) != "")
+			inboundHeaders := in.InboundHeaders
+			if inboundHeaders == nil {
+				inboundHeaders = in.Request.GetInboundHeaders()
+			}
 			proxyURL := formatAccountProxyURL(in.Account)
 			traits := extractUpstreamTelemetryTraits(
 				rawBody,
@@ -411,11 +414,18 @@ func extractUpstreamTelemetryTraits(
 	}
 	isToolCont := inputEndsWithToolOutput(rawBody, root.Get("input"))
 
+	fromHeader := false
 	var tmMap map[string]any
 	if rawTM := root.Get("client_metadata.x-codex-turn-metadata"); rawTM.Type == gjson.String && gjson.Valid(rawTM.Str) {
 		_ = json.Unmarshal([]byte(rawTM.Str), &tmMap)
 	} else if hdrTM := inboundHeader(inboundHeaders, "x-codex-turn-metadata"); hdrTM != "" && gjson.Valid(hdrTM) {
 		_ = json.Unmarshal([]byte(hdrTM), &tmMap)
+		fromHeader = true
+	}
+	if fromHeader && !prewarm && tmMap != nil {
+		if rk, _ := tmMap["request_kind"].(string); strings.EqualFold(strings.TrimSpace(rk), "prewarm") {
+			delete(tmMap, "request_kind")
+		}
 	}
 
 	reqKind := "turn"

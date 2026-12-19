@@ -145,3 +145,39 @@ func TestKVBatchRules(t *testing.T) {
 		t.Errorf("answer above the limit: %v %q, want ResourceExhausted %q", got.Code(), got.Message(), want)
 	}
 }
+
+func TestKVCompareAndSwapRules(t *testing.T) {
+	big := KVMaxValueBytes + 1
+	for name, c := range map[string]struct {
+		ns, key     string
+		expectFound bool
+		expect      int
+		del         bool
+		value       int
+		ttl         int64
+		wantErr     string
+	}{
+		"setnx":                 {ns: "n", key: "k", value: 3, ttl: 60},
+		"swap at the limits":    {ns: "n", key: "k", expectFound: true, expect: KVMaxValueBytes, value: KVMaxValueBytes, ttl: KVMaxTTLSeconds},
+		"bad namespace":         {ns: "a:b", key: "k", wantErr: "namespace must be"},
+		"empty key":             {ns: "n", wantErr: "key must be"},
+		"expect too big":        {ns: "n", key: "k", expectFound: true, expect: big, wantErr: "expect exceeds 65536 bytes"},
+		"expect ignored":        {ns: "n", key: "k", expect: big},
+		"value too big":         {ns: "n", key: "k", value: big, wantErr: "value exceeds 65536 bytes"},
+		"negative ttl":          {ns: "n", key: "k", ttl: -1, wantErr: "ttl_seconds must be"},
+		"delete ignores value":  {ns: "n", key: "k", expectFound: true, del: true, value: big, ttl: -1},
+		"delete checks expect":  {ns: "n", key: "k", expectFound: true, expect: big, del: true, wantErr: "expect exceeds"},
+		"delete checks the key": {ns: "n", key: strings.Repeat("k", KVMaxKeyBytes+1), del: true, wantErr: "key must be"},
+	} {
+		err := CheckKVCompareAndSwap(c.ns, c.key, c.expectFound, c.expect, c.del, c.value, c.ttl)
+		if c.wantErr == "" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		if status.Code(err) != codes.InvalidArgument || !strings.Contains(status.Convert(err).Message(), c.wantErr) {
+			t.Errorf("%s: %v, want InvalidArgument %q", name, err, c.wantErr)
+		}
+	}
+}

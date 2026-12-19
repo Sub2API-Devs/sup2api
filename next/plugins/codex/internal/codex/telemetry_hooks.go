@@ -67,6 +67,7 @@ type UpstreamHookInput struct {
 	Request              *pluginv1.ExecuteRequest
 	Account              *pluginv1.Account
 	Identity             AccountClientIdentity
+	InboundHeaders       map[string]string
 	ApiKeyID             int64
 	ClientProtocol       string
 	WebSocket            bool

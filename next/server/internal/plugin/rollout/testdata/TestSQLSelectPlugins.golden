@@ -1,4 +1,4 @@
 -- sql
 SELECT key, status, active_version, desired_version, row_version,
-		EXISTS (SELECT 1 FROM plugin_uninstalls u WHERE u.plugin_key = plugins.key) AS uninstalling FROM "plugins" ORDER BY key
+		EXISTS (SELECT 1 FROM plugin_uninstalls u WHERE u.plugin_key = plugins.key) AS uninstalling, COALESCE(ar.revision, 0) AS auth_revision FROM "plugins" LEFT JOIN plugin_auth_revisions ar ON ar.plugin_key = plugins.key ORDER BY key
 -- vars

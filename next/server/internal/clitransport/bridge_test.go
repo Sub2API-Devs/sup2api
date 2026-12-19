@@ -3,6 +3,7 @@ package clitransport
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,9 +11,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -460,5 +463,54 @@ func TestRouterMissingProxyFailsClosedAndCorruptResponseFails(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "https://api.example.com/v1/models", nil)
 	if _, err := eg.Client.Do(req); err == nil {
 		t.Fatal("expected gzip decode error")
+	}
+}
+
+// The helper's refusals for its own reasons - its connection limits
+// ("local capacity: ") and its shared state store ("local state: ") - are
+// local failures on the HTTP path too (core.ErrUpstreamTransportLocal),
+// reported as not written; any other bridge error is not (CONTRACTS §157.2,
+// §157.9).
+func TestHTTPLocalRefusalsAreMarked(t *testing.T) {
+	router := NewRouter(true)
+	t.Cleanup(func() { _ = router.Close() })
+	var answer atomic.Value
+	addr := startMockBridgeServer(t, "tok", func(_ httpRequestSpec, _ []byte, w http.ResponseWriter) {
+		w.Header().Set(headerBridgeErr, answer.Load().(string))
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	if _, err := router.Register("codex", &pluginv1.UpstreamTransport{Network: "tcp", Address: addr, Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	eg := router.WrapEgress("codex", core.Egress{Client: &http.Client{}, AccountID: 7})
+	do := func(errText string) (error, []error) {
+		answer.Store(errText)
+		var wrote []error
+		trace := &httptrace.ClientTrace{WroteRequest: func(i httptrace.WroteRequestInfo) { wrote = append(wrote, i.Err) }}
+		req, _ := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), http.MethodPost, "https://chatgpt.com/backend-api/codex/responses", strings.NewReader(`{}`))
+		resp, err := eg.Client.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return err, wrote
+	}
+	for _, text := range []string{
+		core.BridgeLocalCapacityPrefix + "4 connections of account 7 open",
+		core.BridgeLocalStatePrefix + "codex shared state unavailable",
+	} {
+		err, wrote := do(text)
+		if !errors.Is(err, core.ErrUpstreamTransportLocal) || !strings.Contains(err.Error(), text) {
+			t.Fatalf("%q: %v", text, err)
+		}
+		if len(wrote) != 0 {
+			t.Fatalf("%q: reported as written: %v", text, wrote)
+		}
+	}
+	err, wrote := do("upstream read failed: connection reset; local state: of the proxy")
+	if err == nil || errors.Is(err, core.ErrUpstreamTransportLocal) {
+		t.Fatalf("other bridge error = %v", err)
+	}
+	if len(wrote) != 1 || wrote[0] == nil {
+		t.Fatalf("other bridge error not reported as written: %v", wrote)
 	}
 }

@@ -605,12 +605,14 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
                 Ok(hv) => hv,
                 Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
+            let handshake_ts = ws_upstream::handshake_turn_state(&headers)
+                .filter(|_| !ws_relay::opened_by_prewarm(&prepared.logical_headers));
             let conn = ws_relay::ConnState::new(
                 state.wire_tap.clone(),
                 obs_ctx,
                 Some(connect_ms),
                 ws_upstream::max_message_bytes(&headers),
-                ws_upstream::handshake_turn_state(&headers),
+                handshake_ts,
                 ws_upstream::handshake_models_etag(&headers),
             );
             let on_upgrade = hyper::upgrade::on(&mut req);

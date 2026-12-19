@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-12 起）：网关托管，单节点，网关 0.1.141、核心 0.3.8（都是本机构建）；codex 0.7.6、openai 0.7.2（均含 `gpt-6.3-astra` 默认模型，全局 Ubuntu `0.177.3` TUI User-Agent），`native_websocket` 打开
+## 现状（2026-12-16 起）：网关托管，单节点，网关 0.1.141、核心 0.3.13（都是本机构建）；codex 0.7.6，moderation 0.16.1，`native_websocket` 打开；modelcheck 0.2.0 已预装未启用
 
 > 0.1.306–0.1.311 的发布记录在 `/opt/sup2api-gw/rel306`、`rel307`、`rel311` 与 `stage/own-<版本>/`，本文件没有逐条补录。
 
@@ -17,10 +17,27 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 本机构建的内置包用只留在这台机器上的插件密钥 `sup2api-ec2pool-2026` 签名（`keys/plugin-sign/`，0700；公钥 `YnVgIX8xaLoG1A9SgZ8nGIp+vl/opLYEK/UbxRwE+Ts=`），ovh 的 `sup2api-plugins-2026` 私钥没有搬过来。分组 `chatGPT`（id 1）下有 73 个 `codex_device` 账号（id 2–75），是有真实流量的环境。`SUB2API_PLUGIN_MAX_MEMORY_MB=1024` 仍设着（0.1.304 起默认不封顶，平台插件要经手完整请求体，见 CHANGELOG 0.1.304 升级须知）。
 - 插件：`SUB2API_PLUGIN_VERIFY_SIGNATURES=false`（沿用旧部署）；已装插件包原来由旧核心用开发密钥 `sub2api-dev` 签名，Release 内置包用 `sup2api-plugins-2026` 签名，同版本的包保留原样。
 
-## 2026-12-12 codex 0.7.6 与 openai 0.7.2 零停机热升级（修复原生 WebSocket 多轮 `RootTurnPool` 帧级优先级与增量续接，补齐 openai 默认模型 `gpt-6.3-astra`）
+## 待上线：迁移 0135/0136 与 modelcheck 0.3.0（develop，讨论串 #67、#68、#69；尚未部署）
 
-- 构建与验证（`src-codex-075` `456670a29`，`stage/codex-0.7.6/`）：Linux 98 条 Rust 单测、静态 TLS 检查与真实 PostgreSQL 16 端到端 `TestCodexEndToEndWireAlignment` 通过；`codex-0.7.6.s2plugin`（sha256 `a5b627aabf7eb32f6c2851bdf64e61116096aebba18a76a90ec9b3eedb8ac30b`）与 `openai-0.7.2.s2plugin`（sha256 `7dcd0afd157963cf7c8b5541f40465a31430a341cc2fe0424c313b618d2eec86`）由 `sup2api-ec2pool-2026` 签名并通过线上 `trust.pub` 校验。
-- 热升级与实测：经管理 API 上传并热升级 `codex 0.7.5 → 0.7.6`（rollout 68）与 `openai 0.7.1 → 0.7.2`（rollout 69），核心 `0.3.8` 零停机切换完成（均 `active`/`ready`、`restarts: 0`）；`codex_device`、`codex_oauth` 与 `openai` `apikey` 默认模型首位均为 `gpt-6.3-astra`（75 个存量 codex 账号及 `model_prices` 均已包含 `gpt-6.3-astra`）；`gpt-6.3-astra` HTTP `/v1/responses` 与原生 WebSocket `/v1/responses` 双轮连续对话实测全部 200 completed（临时密钥已删，ERROR 0）。
+server 集群已于 2026-12-17 上线 0.3.15，步骤见 [ovh 手册](../ovh/README.md)的部署记录 2026-12-17 一条（备份、primary-first-v1、托管部署上了新迁移后只能用备份回退、孤儿结果清理 SQL、回退到 0.2.x 的 `low_confidence` 限制、probe 的统计口径）。这台的差异：
+
+- 单节点，primary-first 照常会停服几秒；回退只能用升级前的 `pg_dump`（`backups/`）恢复。
+- modelcheck 目前是 0.2.0 预装未启用：内置升级会由核心的系统同意自动批准 0.3.0（包括新增的 `events` 权限，server 上实测，不需要控制台确认）；不启用就不会执行插件迁移 0003/0004，也不会发起 probe。以后启用时如果之前已有检测结果，按 ovh 手册第 4 步清理一次已删账号的结果。
+
+## 2026-12-16 核心 0.3.13（无迁移，primary-first，本机构建；modelcheck 0.2.0、内置 codex 换成线上 0.7.6 原包）
+
+- 同一提交 `f55c5de80`（与 server 集群相同代码），worktree `src0313`，`stage/own-0.3.13/`，密钥 `sup2api-ec2pool-2026`（不能用 server 的清单：trust.pub 不同）。清单 `f5c6058002510f7d4cb2b54efba7f8ce4eaa0eb54a8af571a16bde246c9b8ce3`；`bin/sub2api` `d823cef2…1f02` 与 server 一致；除 modelcheck-0.2.0 外内置包复用本机原包（codex-0.7.6 `a5b627aa…` 取自 `stage/codex-0.7.6`）。
+- 备份 `backups/sup2api-pre-0.3.13-20261216T025557Z.dump`（sha256 `a2318a9b…a030d3c5`）。预检 primary-first-v1（revision 66 → 68），计划 `43d3a5c11da5b0c888772c15870a1619`，本机 `18080` 停服约 4.0 秒（10:56:38.2–10:56:42.2 北京），公网 sslip 4.2 秒。
+- 核验：6 个启用插件 active，modelcheck 0.2.0 预装未启用；ERROR 0；失败策略、#37 PG 内存参数、codex 设置前后一致；codex HTTP 6/6 与原生 WS 两轮冒烟通过、计费正常。观察 20 分钟成功率 98.97%（升级前 99.34%），overloaded 0。记录 `rel0313/`，详见 CHANGELOG 2026-12-16 一节。
+- 回退：用 0.3.12 清单 `791d897f4fb5b7192484d2ad18c2faf49ba03be9097421b4386aa4ad89865a4b` 建 primary-first-v1 反向计划（插件只升不降）。
+
+## 2026-12-15 核心 0.3.12（moderation 0.16.1，primary-first 约 4 秒；详见 CHANGELOG 2026-12-15 一节）
+
+## 2026-12-14 核心 0.3.11（迁移 0134，primary-first，本机构建；计费去热点与新增内置插件 modelcheck 0.1.0）
+
+- `develop` `9f6efbfb1`，清单 `7405d9cb2b09507bb995ce932baad2346fc83f0c615839492d7bfe31b31e8f31`（bundle `79a177c237b9390f2a70d2ee2ead04eda141276610fa7d473ed9480eae3efa3c`）；`bin/sub2api` 与 server 逐字节一致（`9f5aee70…8f02`），10 个未变内置包复用已签名原包，新构建 `modelcheck 0.1.0`（install-only）与 `codex 0.7.4`（线上保持 `codex 0.7.6`）。升级前核心 0.3.8（revision 62）。发布前 pg_dump 到 `backups/sup2api-pre-0.3.11-20261213T195502Z.dump`（190,120,496 字节，sha256 `e195a700…e906b`）。
+- 预检 primary-first-v1（revision 62 → 64），计划 `38ea517778991a3099b78b97e9ba3ca9`，本机 `18080` 停服约 4.2 秒（03:55:47.3–03:55:51.5 北京），公网 `sslip` 4.4 秒。迁移到 134；6 个启用插件 active（`codex 0.7.6`、`openai 0.7.2` 等），restarts 0，`modelcheck 0.1.0` installed（未启用），ERROR 0、panic 0；失败策略（revision 7）、codex、审核、账号协议设置前后逐字节一致，#37 的 PG 内存参数未变、`sup2api-pg-1` 未重建。HTTP 6 项与双轮原生 WebSocket 冒烟（`WS-SMOKE OK`）全部 200 billed，零预扣、零 `503 billing is busy`，13 条新流水链式闭合；临时密钥已删。
+- 回退：迁移 0134 后预检拒绝直接回退，首选修复前进；其余做法见 CHANGELOG 2026-12-14 一节。
 
 ## 2026-12-12 codex 0.7.5 零停机热升级与全局 Ubuntu `0.177.3` User-Agent 同步
 

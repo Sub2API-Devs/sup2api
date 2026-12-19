@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/shopspring/decimal"
@@ -16,43 +17,65 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
 
+// errNotPending is a row another path has settled already.
 var errNotPending = errors.New("usage row is not pending")
 
-// settle computes the cost and, in one transaction, writes the ledger row,
-// the usage billing fields and the usage.recorded event.
-func (s *Service) settle(ctx context.Context, p *pending, skipLocked bool) error {
-	var err error
-	var ledgerRes *core.LedgerResult
-	err = s.db.Tx(ctx, func(tx *gorm.DB) error {
-		var err error
-		ledgerRes, err = s.settleTx(ctx, tx, p, skipLocked)
-		return err
-	})
-	if errors.Is(err, errNotPending) {
-		return nil
+// markFailed records a failed billing attempt of the row of requestID,
+// prior the attempts it counted before, while the row is still pending or
+// failed; the write outlives ctx (detached), so that RetryPending sees the
+// attempt whatever ended ctx. The row keeps its cost: it is what the
+// request owes until a retry bills it (CONTRACTS §63.7).
+//
+// Only a failure of the row's own (a price it cannot be priced at, a user
+// that is gone) counts an attempt; the database's (store.IsTransient) are
+// retried without end. The attempt that reaches Options.MaxAttempts gives
+// the row up (giveUp).
+func (s *Service) markFailed(ctx context.Context, requestID string, prior int, cause error) {
+	attempts := prior
+	if !store.IsTransient(cause) {
+		attempts++
 	}
-	if err != nil {
-		return err
+	slog.WarnContext(ctx, "usage: settlement failed", "request_id", requestID, "attempts", attempts, "err", cause)
+	ctx, cancel := detached(ctx, markTimeout)
+	defer cancel()
+	msg := trunc(cause.Error(), 1000)
+	cols := map[string]any{
+		"billing_status": StatusFailed,
+		"billing_detail": gorm.Expr("billing_detail || ?::jsonb", jsonOr(map[string]any{"attempts": attempts, "error": msg}, "{}")),
 	}
-	s.cacheBalance(ctx, p.UserID, ledgerRes)
-	return nil
-}
-
-func (s *Service) markFailed(ctx context.Context, p *pending, cause error) {
-	attempts := p.Attempts + 1
-	slog.WarnContext(ctx, "usage: settlement failed", "request_id", p.RequestID, "attempts", attempts, "err", cause)
-	if attempts >= s.opts.MaxAttempts {
-		slog.ErrorContext(ctx, "usage: settlement gave up", "request_id", p.RequestID, "attempts", attempts, "err", cause)
+	gaveUp := attempts > prior && attempts >= s.opts.MaxAttempts
+	if gaveUp {
+		marker := jsonOr(map[string]string{core.AnomalyBilling: core.BillingGaveUp, core.AnomalyBillingError: msg}, "{}")
+		cols["anomalies"] = gorm.Expr("anomalies || ?::jsonb", marker)
 	}
-	patch := jsonOr(map[string]any{"attempts": attempts, "error": trunc(cause.Error(), 1000), "inputs": p.Inputs}, "{}")
 	// Only a row still unsettled; patch is merged into its billing detail.
 	if err := store.G(ctx, s.db.Gorm).Model(&model.UsageLog{}).
-		Where("request_id = ? AND billing_status IN ('pending', 'failed')", p.RequestID).
-		Updates(map[string]any{
-			"billing_status": StatusFailed,
-			"billing_detail": gorm.Expr("billing_detail || ?::jsonb", patch),
-		}).Error; err != nil {
-		slog.ErrorContext(ctx, "usage: mark failed", "request_id", p.RequestID, "err", err)
+		Where("request_id = ? AND billing_status IN ('pending', 'failed')", requestID).
+		Updates(cols).Error; err != nil {
+		slog.ErrorContext(ctx, "usage: mark failed", "request_id", requestID, "err", err)
+		return
+	}
+	if gaveUp {
+		s.giveUp(ctx, requestID, attempts, msg)
+	}
+}
+
+// giveUp reports a row whose billing was given up: an ERROR log and, with
+// Alerts, a notice for the console's record. The row stays failed at its
+// cost for an administrator (POST /usage/:id/rebill).
+func (s *Service) giveUp(ctx context.Context, requestID string, attempts int, msg string) {
+	slog.ErrorContext(ctx, "usage: settlement gave up, left to an administrator", "request_id", requestID, "attempts", attempts, "err", msg)
+	if s.Alerts == nil {
+		return
+	}
+	n := core.Notification{
+		Subject:  "Billing of a usage record was given up",
+		Body:     "The usage record of request " + requestID + " could not be billed after " + strconv.Itoa(attempts) + " attempts: " + msg + "\nIt stays failed at its cost; bill it again with POST /api/v1/usage/:id/rebill once the cause is fixed.",
+		Severity: core.SeverityCritical,
+		Kind:     core.NotificationKindBillingGaveUp,
+	}
+	if _, err := s.Alerts.RecordNotification(ctx, core.NotificationSourceCore, n, ""); err != nil {
+		slog.WarnContext(ctx, "usage: record the billing give-up", "request_id", requestID, "err", err)
 	}
 }
 
@@ -73,24 +96,24 @@ func recordedEvent(p *pending, total decimal.Decimal, status string) core.Event 
 
 // ---------------------------------------------------------------- retry
 
-// SettlementRetryTask is the node task that retries pending settlements.
+// SettlementRetryTask is the cluster task that retries pending settlements.
 const SettlementRetryTask = "core.usage.settlement_retry"
 
-// RetryTaskSpec is core.usage.settlement_retry: every Options.RetryInterval
-// on each node that may work, RetryPending (rows are shared through SKIP
-// LOCKED and settled under their idempotency keys).
+// RetryTaskSpec is core.usage.settlement_retry: RetryPending every
+// Options.RetryInterval (a minute) on one node of the cluster. Each node
+// also runs it once at start (retryAtStart); the billing statement's status
+// gate bills a row once however many of them meet.
 func (s *Service) RetryTaskSpec() core.TaskSpec {
 	return core.TaskSpec{
 		Name:  SettlementRetryTask,
 		Title: core.LocalizedText{"en": "Retry pending settlements", "zh": "重试待结算用量"},
 		Description: core.LocalizedText{
-			"en": "Releases expired pre-charges and settles again the usage rows that are still pending or failed; every node that may work takes its share.",
-			"zh": "释放过期的预扣，并重新结算仍处于待结算或失败的用量记录；每个可工作节点都跑，各自分摊。",
+			"en": "Bills the usage rows still pending or failed after a minute, until the database bills them.",
+			"zh": "补记超过一分钟仍处于待结算或失败的用量记录，直到记账成功。",
 		},
-		Scope:       core.TaskNode,
-		Every:       s.opts.RetryInterval,
-		Timeout:     5 * time.Minute,
-		RequireWork: true,
+		Scope:   core.TaskCluster,
+		Every:   s.opts.RetryInterval,
+		Timeout: 5 * time.Minute,
 		Handler: func(ctx context.Context, _ core.TaskRun) (core.TaskResult, error) {
 			n, err := s.RetryPending(ctx)
 			if n > 0 {
@@ -135,21 +158,19 @@ func scanPending(row store.RowScanner, p *pending, more ...any) error {
 	_ = json.Unmarshal(metrics, &p.Metrics)
 	var pd pendingDetail
 	_ = json.Unmarshal(detail, &pd)
-	p.Inputs, p.Attempts = pd.Inputs, pd.Attempts
+	p.Inputs, p.Attempts, p.Reserve = pd.Inputs, pd.Attempts, pd.Reserve
 	return nil
 }
 
-// RetryPending settles pending/failed rows older than Options.RetryAfter
-// that have not exhausted their attempts. It returns the rows examined.
+// RetryPending bills pending/failed rows older than Options.RetryAfter
+// that have not been given up, priced again from what they froze. It
+// returns the rows examined.
 func (s *Service) RetryPending(ctx context.Context) (int, error) {
 	if s.opts.CanRetry != nil && !s.opts.CanRetry() {
 		return 0, nil
 	}
 	if s.ledger == nil {
 		return 0, errors.New("no ledger configured")
-	}
-	if err := s.ledger.ReleaseExpiredPrecharges(ctx); err != nil {
-		return 0, err
 	}
 	if err := s.recoverExecutions(ctx); err != nil {
 		slog.WarnContext(ctx, "usage: recover execution observations", "err", err)
@@ -162,91 +183,37 @@ func (s *Service) RetryPending(ctx context.Context) (int, error) {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := s.settle(ctx, p, true); err != nil {
-			s.markFailed(ctx, p, err)
+		if err := s.retryOne(ctx, p); err != nil {
+			if ctx.Err() != nil {
+				break // stopped, not failed: the attempt does not count
+			}
+			s.markFailed(ctx, p.RequestID, p.Attempts, err)
 		}
 	}
 	return len(list), nil
 }
 
+// retryOne prices p again and bills it.
+func (s *Service) retryOne(ctx context.Context, p *pending) error {
+	cost, detail, hash, err := s.priceOf(ctx, p)
+	if err != nil {
+		return err
+	}
+	detail.Reserve = p.Reserve
+	price := &core.BillPrice{Total: cost.total, Base: cost.base, Detail: jsonOr(detail, "{}"), Tier: trunc(detail.Tier, 100), Expr: hash}
+	return s.bill(ctx, billInput(p.UsageID, p, cost.total, p.Reserve, price))
+}
+
 // retryable loads up to 500 pending/failed rows older than
-// Options.RetryAfter that have not exhausted their attempts, oldest first.
+// Options.RetryAfter that have not been given up (attempts, which only the
+// rows' own failures count, below Options.MaxAttempts), oldest first.
 func (s *Service) retryable(ctx context.Context) ([]*pending, error) {
-	return store.CollectRows(frozenPrice(store.G(ctx, s.db.Gorm), "").
+	return store.CollectRows(frozenPrice(store.G(ctx, s.db.Gorm), ", u.id").
 		Where(`u.billing_status IN ('pending', 'failed')
 		  AND u.created_at < now() - make_interval(secs => ?)
 		  AND COALESCE((u.billing_detail->>'attempts')::int, 0) < ?`, s.opts.RetryAfter.Seconds(), s.opts.MaxAttempts).
 		Order("u.id").Limit(500), func(rows *sql.Rows) (*pending, error) {
 		p := &pending{}
-		return p, scanPending(rows, p)
+		return p, scanPending(rows, p, &p.UsageID)
 	})
-}
-
-func (s *Service) settleTx(ctx context.Context, tx *gorm.DB, p *pending, skipLocked bool) (*core.LedgerResult, error) {
-	if err := store.RequireTx(tx); err != nil {
-		return nil, err
-	}
-	cost, detail, exprHash, err := s.priceOf(ctx, p)
-	if err != nil {
-		return nil, err
-	}
-	total := cost.total
-	g := store.G(ctx, tx)
-	if err := lockPending(g, p.RequestID, skipLocked); err != nil {
-		return nil, err
-	}
-	ledgerRes, err := s.settleLedgerTx(ctx, tx, p.UserID, p.RequestID, total)
-	if err != nil {
-		return nil, err
-	}
-	if total.Sign() > 0 {
-		detail.LedgerID = &ledgerRes.LedgerID
-	}
-	if err := markBilled(g, p, cost, detail, exprHash); err != nil {
-		return nil, err
-	}
-	if s.events != nil {
-		return ledgerRes, s.events.Emit(ctx, tx, recordedEvent(p, total, StatusBilled))
-	}
-	return ledgerRes, nil
-}
-
-// lockPending locks the usage row of requestID FOR UPDATE; errNotPending
-// when it is not pending or failed, or, with skipLocked, when another
-// settlement holds it (no row).
-func lockPending(g *gorm.DB, requestID string, skipLocked bool) error {
-	if err := store.RequireTx(g); err != nil {
-		return err
-	}
-	lock := store.ForUpdate()
-	if skipLocked {
-		lock = lock.SkipLocked()
-	}
-	var status string
-	if err := g.Model(model.UsageLog{}).Select("billing_status").Where("request_id = ?", requestID).
-		Clauses(lock).Row().Scan(&status); err != nil {
-		if store.IsNoRows(err) {
-			return errNotPending
-		}
-		return err
-	}
-	if status != StatusPending && status != StatusFailed {
-		return errNotPending
-	}
-	return nil
-}
-
-// markBilled writes the settled cost of p onto its usage row.
-func markBilled(g *gorm.DB, p *pending, cost amounts, detail BillingDetail, exprHash string) error {
-	var priceID *int64
-	if p.PriceID > 0 {
-		priceID = &p.PriceID
-	}
-	// The model is a value: an UPDATE through a pointer to one copies each
-	// assigned value into it, on every settlement, for nobody to read.
-	return g.Model(model.UsageLog{}).Where("request_id = ?", p.RequestID).Updates(map[string]any{
-		"total_cost": cost.total, "billing_status": StatusBilled, "billing_detail": store.Bytes(jsonOr(detail, "{}")),
-		"matched_tier": trunc(detail.Tier, 100), "expr_hash": exprHash, "billing_mode": p.Mode, "price_id": priceID,
-		"rate_multiplier": p.Rate, "base_cost": cost.base,
-	}).Error
 }

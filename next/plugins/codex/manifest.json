@@ -11,7 +11,7 @@
   "icon": "assets/openai.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.3.5 <0.4.0",
+  "hostCompat": ">=0.3.21 <0.4.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
@@ -199,7 +199,8 @@
     { "method": "POST", "path": "/auth/codex/exchange", "scope": "admin", "permission": "codex:manage" },
     { "method": "POST", "path": "/reset-credits/list", "scope": "admin", "permission": "codex:reset", "accounts": { "action": "update", "from": ["body:account_id"] } },
     { "method": "POST", "path": "/reset-credits/consume", "scope": "admin", "permission": "codex:reset" },
-    { "method": "POST", "path": "/reset-credits/summary", "scope": "admin", "permission": "codex:reset", "accounts": { "action": "read", "from": ["body:account_ids"] } }
+    { "method": "POST", "path": "/reset-credits/summary", "scope": "admin", "permission": "codex:reset", "accounts": { "action": "read", "from": ["body:account_ids"] } },
+    { "method": "GET", "path": "/agent/default", "scope": "admin", "permission": "codex:manage" }
   ],
 
   "ui": {
@@ -240,7 +241,7 @@
     { "id": "broadcast",
       "reason": { "en": "Broadcast per-account ChatGPT cookie updates, load-balancer affinity evictions, and client session slot state in real time across cluster nodes", "zh": "在集群多节点之间实时广播每个账号的 ChatGPT Cookie 变更、负载均衡粘性淘汰与客户端会话槽位状态" } },
     { "id": "routes.admin",
-      "reason": { "en": "Authorization endpoints the account form calls (device code start/poll, Sign in with Codex start/exchange; the core sends their requests to OpenAI through the proxy chosen in the account form) and the official usage reset endpoints (list, spend, cached counts)", "zh": "账号表单调用的授权端点（设备码开始/轮询、Sign in with Codex 开始/换取；它们发往 OpenAI 的请求由核心经账号表单选择的代理发送）与官方用量重置端点（查询、使用、缓存次数）" } },
+      "reason": { "en": "Authorization endpoints the account form calls (device code start/poll, Sign in with Codex start/exchange; the core sends their requests to OpenAI through the proxy chosen in the account form), the official usage reset endpoints (list, spend, cached counts) and the User-Agent of the accounts without their own, read by the operator-run User-Agent freeze", "zh": "账号表单调用的授权端点（设备码开始/轮询、Sign in with Codex 开始/换取；它们发往 OpenAI 的请求由核心经账号表单选择的代理发送）、官方用量重置端点（查询、使用、缓存次数），以及管理员手动执行的 User-Agent 冻结读取的“未自定义账号当前 User-Agent”" } },
     { "id": "ui.native",
       "reason": { "en": "The account form (CodexAuthForm) that runs the device code and Sign in with Codex flows, the official usage reset decoration and detail tab of the accounts (CodexResetBadge, CodexResetTab), and the settings form (CodexSettings)", "zh": "执行设备码登录与 Sign in with Codex 流程的账号表单（CodexAuthForm），账号的官方重置次数装饰、详情标签页（CodexResetBadge、CodexResetTab），以及设置表单（CodexSettings）" } },
     { "id": "exec", "scope": { "binaries": ["runtimes/{os}-{arch}/sub2api-codex-cli"] },

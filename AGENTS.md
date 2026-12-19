@@ -22,19 +22,19 @@
 | `next/runtime-contract` | 外壳与核心的协议，以及核心、网关、SDK 共用的数据库层 `gormpg`（打开连接、组合器、SQL 检查器 `gormpg/sqlcheck`） |
 | `next/sdk` | 插件契约：`proto`/`gen`（gRPC）、`manifest`、`pluginsdk`（插件开发包）、`pgdb`（插件的 GORM 句柄）、`hierarchy`（表里的树：物化路径，核心的用户上级也用它）、`testpg`（测试用 PostgreSQL） |
 | `next/plugins/*` | 官方插件，每个是独立 Go 模块；发布过的版本登记在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135） |
-| `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` rust-v0.177.3：HTTP 走原生静态 OpenSSL TLS 指纹（仅自定义 CA 走 `rustls`）+ HTTP/1.1 + zstd；Responses WebSocket 走 `rustls` + `aws-lc-rs` 和官方 fork 的 tungstenite，自实现帧层；随 `codex` 插件包分发，CONTRACTS §143、§157、§162） |
+| `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` rust-v0.178.0：HTTP 走原生静态 OpenSSL TLS 指纹（仅自定义 CA 走 `rustls`）+ HTTP/1.1 + zstd；Responses WebSocket 走 `rustls` + `aws-lc-rs` 和官方 fork 的 tungstenite，自实现帧层；随 `codex` 插件包分发，CONTRACTS §143、§157、§162） |
 | `next/grok-cli` | Grok Build 官方客户端传输桥与独立 CLI（Rust，`sub2api-grok-cli`，对齐 `grok-build` 1.0.45 的纯 `rustls` HTTP2/zstd 传输；随 `grok_build` 插件包分发，CONTRACTS §144） |
 | `next/tools/sub2api-plugin` | 插件 CLI：keygen、build（默认只编本机平台）、pack（一个包只含一个平台：`--platform`；`--shared-only` 先打 `runtimes/` 以外的共享内容，`--shared` 再按平台合包，同一版本各平台包的共享摘要一致；`--all-platforms` 把所有平台打进一个 `<key>-<版本>.s2plugin`，只给内置包和本地市场用；`--require-exec-helpers`）、`compare`（核对同一版本的各平台包）、`platforms`（列出商店平台 linux/amd64、linux/arm64）、sign、verify、index（版本条目带 `artifacts`）、`registry`（含 `add-artifact`：给已发布版本追加平台）、`released-check`、`db diff/check`、`dev`、`validate`（不构建就按宿主规则检查清单）、`install`（让核心审查并带批准安装一个包，`--grant`、`--ack-answer-risk`、`--replace-converter`、`--confirm-builtin`，CONTRACTS §149） |
 | `next/tools/fpcapture` | 指纹抓包与比对工具（只用于测试，不进镜像）：本地终结 TLS（自签 CA）并转发给 mock，记录 ClientHello（JA3/JA4）、HTTP/1.1 请求头的顺序和大小写、请求体编码、WebSocket 帧，`compare` 逐项比对两份结构化特征；`golden/` 是采集官方 Codex CLI 黄金样本的脚本 |
 | `next/web` | 控制台（Vue 3 + Vite + TS + Pinia + Tailwind），`packages/` 下是共享给插件的 `@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` |
-| `next/deploy` | 镜像构建脚本、网关托管部署（`gateway/`）、单机栈（`single/`）、e2e 栈、单向发布进行中的发布与回退手册（`rollback/`，发布完成、不能再回退后删除；现在有协议绑定的升级手册 `protocol-binding-release.md` 和它的只读查询 `protocol-binding-conversions.sql`、协议 3 的升级手册 `extra-protocols-release.md`（迁移 0130，预检 `extra-protocols-precheck.sql`、回滚 `extra-protocols-rollback.sql`）、协议 4 的升级手册 `protocol-endpoints-release.md`（迁移 0132，单向，预检 `protocol-endpoints-precheck.sql`），以及插件商店迁移 0125 的发布手册 `0.1.313-market-0125-release.md`、核心充值迁移 0126 的发布手册 `topup-0126-release.md`） |
+| `next/deploy` | 镜像构建脚本、网关托管部署（`gateway/`）、单机栈（`single/`）、e2e 栈、计费压测（`loadtest/`：pgbench、k6、toxiproxy，CONTRACTS §165）、单向发布进行中的发布与回退手册（`rollback/`，发布完成、不能再回退后删除；现在有协议绑定的升级手册 `protocol-binding-release.md` 和它的只读查询 `protocol-binding-conversions.sql`、协议 3 的升级手册 `extra-protocols-release.md`（迁移 0130，预检 `extra-protocols-precheck.sql`、回滚 `extra-protocols-rollback.sql`）、协议 4 的升级手册 `protocol-endpoints-release.md`（迁移 0132，单向，预检 `protocol-endpoints-precheck.sql`），以及插件商店迁移 0125 的发布手册 `0.1.313-market-0125-release.md`、核心充值迁移 0126 的发布手册 `topup-0126-release.md`、删除旧预扣迁移 0137 的发布手册 `0.3.17-billing-0137-release.md`） |
 | `next/e2e` | 验收测试，需要部署好的栈；CI 只编译不运行 |
 | `next/protocol-codec` | 早期为 ccgateway 引入的协议转换库。`next/` 里没有模块 import 它（next CI 仍按普通模块检查它）；但根目录旧版 `backend/` 经 `replace` 依赖它（根目录 `Dockerfile` 也复制它），所以暂不能删（CONVERT-MATRIX.md 开头）。不要在新代码里引用 |
 | `next/docs` | 契约、架构、设计稿、交接、审计记录 |
 
 CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse`、核心里的 `internal/ccgateway` 和只为它服务的 helper history、provider resources、fallback credits）已在 0.1.290 删除，只留在 Git 历史里：最后的源码是 `317b0c331`（`git show 317b0c331:next/plugins/ccgateway/manifest.json`）。迁移 0102 删掉了它的表和插件行（CONTRACTS §101.5）。
 
-**仓库根目录的 `backend/`、`frontend/` 是旧版 Sub2API**（Ent ORM + Gin，前端用 pnpm），连同根目录的 `Dockerfile`、`Makefile`、`deploy/`、`docs/`、`openspec/`、`DEV_GUIDE.md` 以及 `.github/workflows/backend-ci.yml`、`release.yml`。它们只作参考保留（ARCHITECTURE §16.1）：`next/` 不引用它们，`go.work` 不包含它们，2026-11-05 导入以来没有提交改动过它们。除非用户明确要求，不要改动、不要在它们上面开发新功能。`DEV_GUIDE.md` 描述的就是这套旧代码。
+**仓库根目录的 `backend/`、`frontend/` 是旧版 Sub2API**（Ent ORM + Gin，前端用 pnpm），连同根目录的 `Dockerfile`、`Makefile`、`deploy/`、`docs/`、`openspec/`、`DEV_GUIDE.md` 以及 `.github/workflows/backend-ci.yml`、`release.yml`。它们只作参考保留（ARCHITECTURE §16.1）：`next/` 不引用它们，`go.work` 不包含它们，2026-11-05 导入以来没有提交改动过它们。除非用户明确要求，不要改动、不要在它们上面开发新功能。`DEV_GUIDE.md` 描述的就是这套旧代码。旧版 CI（`backend-ci.yml`，workflow 名 `CI`）只在这套旧代码的路径变化时触发（`backend/`、`frontend/`、`deploy/`、`next/protocol-codec/`（旧 `backend/` 经 `replace` 依赖它）、根目录 `Dockerfile`、`Dockerfile.goreleaser`、`Makefile`、`.github/release-tools/` 和它自己），只改 `next/` 的提交不跑它。
 
 根目录的 `CHANGELOG.md` 记录的是 `next/` 的发布，属于现行文档。
 
@@ -45,14 +45,14 @@ CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse
 ### 核心（`next/server`）
 
 - HTTP 用 Gin（`internal/httpapi`）。控制台接口在 `/api/v1`，网关在 `/v1` 等平台声明的端点，插件路由在 `/api/v1/p/:key/*`。路由用 `r.Public` / `r.Self` / `r.Perm` / `r.PermAny` / `r.PermScoped` 注册，启动时 `httpapi.CheckRoutes` 自检路由表（CONTRACTS §3.3）。
-- 模块化单体：`internal/` 下每个业务模块（`iam`、`authz`、`apikey`、`group`、`account`、`billing`、`usage`、`gateway`、`plugin`、`event`、`job`、`task`、`cluster` 等）只暴露构造函数、实现 `core` 接口的类型和 `RegisterRoutes`。**模块之间只通过 `internal/core` 里的接口依赖**，不 import 别人的包（`core`、`store`、`httpapi`、`config`、`testutil`，以及 Redis 限流工具包 `ratelimit`（`Minute` 窗口、`Lockout` 失败或次数锁定）除外），组装在 `internal/app`（CONTRACTS §1）。`core` 自己不 import `store`（gormguard `[core-store]`）。
+- 模块化单体：`internal/` 下每个业务模块（`iam`、`authz`、`apikey`、`group`、`account`、`billing`、`usage`、`gateway`、`plugin`、`event`、`job`、`task`、`cluster` 等）只暴露构造函数、实现 `core` 接口的类型和 `RegisterRoutes`。**模块之间只通过 `internal/core` 里的接口依赖**，不 import 别人的包（`core`、`store`、`httpapi`、`config`、`testutil`，以及 Redis 限流工具包 `ratelimit`（`Minute` 窗口、`Lockout` 失败或次数锁定）、请求路径的缓存组件 `snapshot`（过期先用旧值后台刷新、单飞、失效后同步重读，CONTRACTS §167）除外），组装在 `internal/app`（CONTRACTS §1）。`core` 自己不 import `store`（gormguard `[core-store]`）。
 - 改 `CONTRACTS.md`、`sdk/proto`、`sdk/manifest`、`server/internal/core`、核心迁移，属于改契约，要在交付说明里写清楚并同步文档。
 
 ### 数据库：PostgreSQL 16 + GORM
 
 - 驱动是 pgx v5 的 `stdlib`，连接池是 `database/sql`，GORM 跑在上面。连接由 `runtime-contract/gormpg` 一处打开，核心、网关、插件 SDK 共用；连接池大小只由环境变量（核心 `SUB2API_PG_MAX_CONNS`、网关 `SUB2API_GATEWAY_POOL_MAX_CONNS`）或默认值决定，DSN 里不写 `pool_*` 参数。PostgreSQL 错误的 SQLSTATE、约束名也只经 `gormpg`（核心经 `store` 的同名函数）读取。
-- **表结构只以 SQL 迁移为准**：核心迁移在 `server/internal/migrations/NNNN_*.sql`（目前到 0133），已应用的文件不许再改。核心的 GORM 模型由迁移生成（`store/modelgen`，加或改迁移后在 `next/server` 下跑 `go run ./cmd/gen-models`），生成的 `internal/store/model` 不手改。运行时不跑 AutoMigrate。
-- **只用 GORM 的模型和查询构造器写语句**（`Create`、`Updates`、`Where`、`clause.OnConflict`、`clause.Returning`、`store.ForUpdate()` 等；子查询和 `UNION ALL` 用 `(?)` 组合）。整条手写的 SQL 只允许出现在允许列表登记过的地方：账本的 4 条 data-modifying CTE（`billing` 的 precharge、apply、release、settle）、`store` 里非数据语句的小助手（事务级 advisory 锁、`SetLocal`、`ClockTimestamp` 等）、`DDL`、迁移执行器、`modelgen`，以及 `gormpg` 的薄组合器（`Exists`、`InsertSelect`、`NextIDs`、`RelationExists`、`TryXactLock`）。
+- **表结构只以 SQL 迁移为准**：核心迁移在 `server/internal/migrations/NNNN_*.sql`（目前到 0137），已应用的文件不许再改。核心的 GORM 模型由迁移生成（`store/modelgen`，加或改迁移后在 `next/server` 下跑 `go run ./cmd/gen-models`），生成的 `internal/store/model` 不手改。运行时不跑 AutoMigrate。
+- **只用 GORM 的模型和查询构造器写语句**（`Create`、`Updates`、`Where`、`clause.OnConflict`、`clause.Returning`、`store.ForUpdate()` 等；子查询和 `UNION ALL` 用 `(?)` 组合）。整条手写的 SQL 只允许出现在允许列表登记过的地方：账本的 data-modifying CTE（`billing` 的 apply、bill_usage（每个请求一条自动提交的记账语句，CONTRACTS §63.7）；预扣在 #50 删除，CONTRACTS §165，清理旧预扣的 release 与 `request_precharges` 表在 #78 删除，CONTRACTS §170）、`store` 里非数据语句的小助手（事务级 advisory 锁、`SetLocal`、`ClockTimestamp` 等）、`DDL`、迁移执行器、`modelgen`，以及 `gormpg` 的薄组合器（`Exists`、`InsertSelect`、`NextIDs`、`RelationExists`、`TryXactLock`）。
 - 交给 GORM 的 SQL 文本必须由常量构成，**值只走 `?` 参数**；运行时选的列名经固定白名单变成 `clause.Column`/`clause.OrderByColumn`。
 - 这些规则由源码检查强制执行，检查器是 `runtime-contract/gormpg/sqlcheck`，各模块只保留自己的允许列表：核心是 `server/internal/store/gormguard`（`[raw-sql]`、`[sql-const]`、`[tx-lock]`、`[gorm-tx]`、`[pgx-import]`、`[casbin-api]` 等，说明见 `gormguard/doc.go`，允许列表在 `rawsql_test.go`），网关是 `gateway/internal/sqlguard`，SDK 与插件是 `sdk/pgdb` 的 `TestNoRawSQL`、`TestNoPgxImports`。允许列表里没有命中的条目也算失败。
 - 事务只在 `store.DB.Tx` 里开；加锁的函数必须在事务里调用（`store.RequireTx`）；不要用 `Debug()` 或覆盖会话配置的 `Session`。
@@ -189,7 +189,7 @@ CI 只跑 `npm ci`、`typecheck`、`test`；`lint` 本地也要跑。
 
 ## Git 流程
 
-- 主维护与开发分支是 `main`（主仓库 `touwaeriol/sup2api`）。新工作从 `main` 开分支，在 `git worktree` 里做，完成后合回 `main`；不要在主工作区里切来切去。
+- 开发分支是 `develop`（主仓库 `touwaeriol/sup2api`）。新工作从 `develop` 开分支，在 `git worktree` 里做，PR 目标是 `develop`；不要在主工作区里切来切去。`main` 只用于晋升发版：把 `develop` 晋升到 `main` 会发布不可修改的插件 Release，必须经用户明确同意并列出版本。
 - 提交时写明路径（`git add next/server/internal/authz/...`），不要用 `git add -A`。工作区里有别人的改动时不要一起提交；生成物、构建产物、`server/web/dist` 的改动不要提交。
 - 提交说明用英文，格式是 `<范围>: <小写开头的短句>`，范围写模块或包名，多个用逗号分开，例如 `authz: lazy enforcer users, in-place reloads`、`store, billing: ...`、`web(session): ...`、`docs: ...`；发布用 `release 0.1.290: ...`。说清楚改了什么、为什么，不写空泛的 `fix bug`。
 - 推送前先问用户。

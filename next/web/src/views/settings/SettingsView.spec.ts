@@ -72,7 +72,8 @@ describe('the settings page', () => {
       failure: '调度策略',
       sticky: '粘性会话',
       offload: 'CPU 保护',
-      updates: '在线更新'
+      updates: '在线更新',
+      site: '站点配置'
     }
     const wrapper = mountSettings()
     for (const [tab, title] of Object.entries(titles)) {
@@ -130,6 +131,29 @@ describe('the settings page', () => {
     wrapper.unmount()
   })
 
+  it('edits the default overdraft limit (CONTRACTS §165): shown, checked and saved as a decimal string', async () => {
+    api.get.mockImplementation(path =>
+      Promise.resolve(path === '/settings/billing' ? { pre_consume_tokens: 500, min_balance: '0', big_cost_warning_usd: '10', max_overdraft_per_user: '5', client_disconnect_policy: 'continue' } : {})
+    )
+    const wrapper = mountSettings()
+    await flushPromises()
+    const input = wrapper.get('[data-testid="billing-settings"] input[data-testid="max-overdraft-per-user"]')
+    expect((input.element as HTMLInputElement).value).toBe('5')
+    for (const bad of ['-1', '1.123456789', '1000000.5', 'abc']) {
+      await input.setValue(bad)
+      await wrapper.get('[data-testid="settings-save"]').trigger('click')
+      await flushPromises()
+      expect(api.put.mock.calls.filter(([path]) => path === '/settings/billing')).toHaveLength(0)
+      expect(wrapper.text()).toContain('请输入 0 到 1000000 之间的数字，最多 8 位小数')
+    }
+    await input.setValue(' 12.5 ')
+    await wrapper.get('[data-testid="settings-save"]').trigger('click')
+    await flushPromises()
+    const body = api.put.mock.calls.find(([path]) => path === '/settings/billing')?.[1] as Record<string, unknown>
+    expect(body).toMatchObject({ max_overdraft_per_user: '12.5' })
+    wrapper.unmount()
+  })
+
   it('retains saving and removes the empty billing header for read-only users', async () => {
     const wrapper = mountSettings()
     await flushPromises()
@@ -147,7 +171,7 @@ describe('the settings page', () => {
 })
 
 describe('useSettingsNav', () => {
-  it('knows the ten configuration pages', () => {
+  it('knows the eleven configuration pages', () => {
     const { pages } = setupOf(useSettingsNav)
     expect(pages.value.map(p => p.tab)).toEqual([
       'gateway',
@@ -159,7 +183,8 @@ describe('useSettingsNav', () => {
       'topup',
       'updates',
       'environment',
-      'plugin-egress'
+      'plugin-egress',
+      'site'
     ])
   })
 
@@ -183,14 +208,15 @@ describe('useSettingsNav', () => {
 })
 
 describe('useSettingsMenu', () => {
-  it('lists the ten configuration pages, model prices and the store settings in five groups', () => {
+  it('lists the eleven configuration pages, model prices and the store settings in six groups', () => {
     const groups = setupOf(useSettingsMenu)
     expect(shape(groups.value)).toEqual([
       ['网关', ['gateway', 'failure', 'sticky', 'offload']],
       ['定价', ['/prices']],
       ['计费与通知', ['billing', 'notifications']],
       ['充值/支付', ['topup']],
-      ['运行环境', ['updates', 'environment', 'plugin-egress', '/settings/market']]
+      ['运行环境', ['updates', 'environment', 'plugin-egress', '/settings/market']],
+      ['站点配置', ['site']]
     ])
     expect(groups.value[0].links[2]).toEqual({
       key: 'sticky',
@@ -207,8 +233,8 @@ describe('useSettingsMenu', () => {
 
   it('gives every page an icon of its own that SIcon can draw', () => {
     const icons = setupOf(useSettingsMenu).value.flatMap(g => g.links.map(l => l.item.icon!))
-    expect(icons.filter(hasIcon)).toHaveLength(12)
-    expect(new Set(icons).size).toBe(12)
+    expect(icons.filter(hasIcon)).toHaveLength(13)
+    expect(new Set(icons).size).toBe(13)
   })
 
   it('leaves out the pages the caller may not open and the groups left empty', () => {

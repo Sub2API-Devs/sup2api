@@ -123,6 +123,14 @@ type FakeHost struct {
 	// UNIMPLEMENTED. Every call is recorded in AccountRequests.
 	SendAccountRequestFunc func(context.Context, *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
 	AccountRequests        []*pluginv1.SendAccountRequestRequest
+	// ListInspectableAccountsFunc, ProbeAccountModelFunc and
+	// SetInspectedAccountAutoStateFunc answer the account probe calls
+	// (CONTRACTS §163); nil returns UNIMPLEMENTED. The fake has no grants;
+	// a probe is checked as the host checks it (protocol.CheckProbe) before
+	// its function is called. Set them before Start.
+	ListInspectableAccountsFunc      func(context.Context, *pluginv1.ListInspectableAccountsRequest) (*pluginv1.ListInspectableAccountsResponse, error)
+	ProbeAccountModelFunc            func(context.Context, *pluginv1.ProbeAccountModelRequest) (*pluginv1.ProbeAccountModelResponse, error)
+	SetInspectedAccountAutoStateFunc func(context.Context, *pluginv1.SetInspectedAccountAutoStateRequest) (*pluginv1.SetAccountAutomaticStateResponse, error)
 	// Users answers GetUsers: the users among the requested ids, once each,
 	// in request order. Set it before Start.
 	Users map[int64]*pluginv1.UserInfo

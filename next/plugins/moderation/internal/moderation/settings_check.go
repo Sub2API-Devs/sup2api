@@ -44,12 +44,15 @@ var settingsRules = fieldcheck.Fields{
 	"input_max_images":         fieldcheck.Integer().Range(0, 32),
 	"max_inflight_mb":          fieldcheck.Integer().Range(16, 4096),
 	"min_chars":                fieldcheck.Integer().Range(0, 1000),
-	"sim_enabled":              fieldcheck.Bool(),
-	"sim_block_threshold":      fieldcheck.Number().Min(0).Max(1),
-	"sim_review_threshold":     fieldcheck.Number().Min(0).Max(1),
-	"sim_containment":          fieldcheck.Number().Min(0).Max(1),
-	"sim_confirmed_threshold":  fieldcheck.Number().Min(0).Max(1),
-	"sim_min_shingles":         fieldcheck.Integer().Range(1, 1000),
+	// The keys of the similarity block, removed in 0.16.1: accepted with any
+	// value and ignored, so that settings a 0.16.0 console sends still save
+	// (the current pages drop them). Remove after the 0.16.x line.
+	"sim_enabled":             fieldcheck.Any(),
+	"sim_block_threshold":     fieldcheck.Any(),
+	"sim_review_threshold":    fieldcheck.Any(),
+	"sim_containment":         fieldcheck.Any(),
+	"sim_confirmed_threshold": fieldcheck.Any(),
+	"sim_min_shingles":        fieldcheck.Any(),
 }
 
 // CheckSettings reports what the rules refuse in raw settings (one error per
@@ -65,30 +68,7 @@ func CheckSettings(raw []byte) pluginsdk.FieldErrors {
 	if json.Unmarshal(raw, &values) != nil {
 		return pluginsdk.FieldErrors{}.Add("", "invalid_json", "settings must be a JSON object / 设置必须是 JSON 对象")
 	}
-	errs := fieldcheck.Check(settingsRules, values)
-	return checkSimThresholds(errs, values)
-}
-
-// checkSimThresholds refuses a review threshold that is not below the block
-// threshold (each as saved, or its default), when both are valid otherwise.
-func checkSimThresholds(errs pluginsdk.FieldErrors, values map[string]any) pluginsdk.FieldErrors {
-	for _, e := range errs {
-		if f := e.GetField(); f == "sim_block_threshold" || f == "sim_review_threshold" {
-			return errs // one error per field: its own comes first
-		}
-	}
-	d := DefaultSettings()
-	block, review := d.SimBlockThreshold, d.SimReviewThreshold
-	if v, ok := values["sim_block_threshold"].(float64); ok {
-		block = v
-	}
-	if v, ok := values["sim_review_threshold"].(float64); ok {
-		review = v
-	}
-	if review >= block {
-		errs = errs.Add("sim_review_threshold", "range", "sim_review_threshold must be below sim_block_threshold / 复审带下限必须小于直接拦截阈值")
-	}
-	return errs
+	return fieldcheck.Check(settingsRules, values)
 }
 
 // ValidateSettings implements pluginsdk.SettingsValidator: the core stores

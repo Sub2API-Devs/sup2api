@@ -79,6 +79,11 @@ function ownerFor(who: Identity, reach: number[] | null, id: number, want: unkno
 }
 
 /** A user as the API returns it: with its segment and its owner's email. */
+/** Overdraft limits set on users (users.overdraft_limit, CONTRACTS §165); absent = null, following the billing setting. */
+const overdraftLimits = new Map<number, string>([[4, '20']])
+/** The user detail: the list item plus the overdraft limit. */
+const userDetail = (u: MockUser) => ({ ...userOut(u), overdraft_limit: overdraftLimits.get(u.id) ?? null })
+
 export function userOut(u: MockUser) {
   return { ...u, owner_email: users.find((x) => x.id === u.owner_id)?.email ?? null, segment: segmentRef(segmentOfUser(u.id)) }
 }
@@ -107,7 +112,7 @@ on('GET', '/users/:id', (req) => {
   const reach = userReach(caller(req), 'user:read')
   if (reach === undefined) return noUserAction('user:read')
   const u = findUser(req)
-  return u && reaches(reach, u.id) ? userOut(u) : fail(404, 'not_found', 'user not found')
+  return u && reaches(reach, u.id) ? userDetail(u) : fail(404, 'not_found', 'user not found')
 })
 on('POST', '/users', (req) => {
   const who = caller(req)
@@ -145,6 +150,11 @@ on('PATCH', '/users/:id', (req) => {
   const u = findUser(req)
   if (!u || !reaches(reach, u.id)) return fail(404, 'not_found', 'user not found')
   const b = req.body || {}
+  // overdraft_limit: a non-negative decimal string with at most 8 decimals; null clears it, left out keeps it.
+  const overdraft = b.overdraft_limit
+  if (overdraft != null && (typeof overdraft !== 'string' || !/^\d+(\.\d{1,8})?$/.test(overdraft))) {
+    return invalid('overdraft_limit', 'must be a non-negative decimal with at most 8 decimals')
+  }
   if (b.owner_id != null) {
     const owner = ownerFor(who, reach, u.id, b.owner_id)
     if (!('owner' in owner)) return owner
@@ -152,8 +162,10 @@ on('PATCH', '/users/:id', (req) => {
   }
   if (b.display_name !== undefined) u.display_name = b.display_name
   if (b.status !== undefined) u.status = b.status
+  if (overdraft === null) overdraftLimits.delete(u.id)
+  else if (overdraft !== undefined) overdraftLimits.set(u.id, overdraft)
   u.updated_at = now()
-  return userOut(u)
+  return userDetail(u)
 })
 on('DELETE', '/users/:id', stepUp('user.delete', (req) => {
   const u = findUser(req)

@@ -183,6 +183,23 @@ pub(crate) struct ConnState {
     active_ws_turn: Option<WsTurnTap>,
 }
 
+/// Whether the handshake's `x-codex-turn-metadata` is a prewarm's
+/// (`request_kind: "prewarm"`): the official startup prewarm opened the socket
+/// (`codex-rs` 0.178.0+ PR #67074), so any 101 `x-codex-turn-state` must not
+/// carry over to a turn claiming that socket.
+pub(crate) fn opened_by_prewarm(headers: &http::HeaderMap) -> bool {
+    headers
+        .get("x-codex-turn-metadata")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| serde_json::from_str::<Value>(v).ok())
+        .and_then(|v| {
+            v.get("request_kind")?
+                .as_str()
+                .map(|k| k.eq_ignore_ascii_case("prewarm"))
+        })
+        .unwrap_or(false)
+}
+
 impl ConnState {
     pub(crate) fn new(
         wire_tap: WireTap,

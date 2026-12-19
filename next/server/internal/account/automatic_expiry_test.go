@@ -104,8 +104,8 @@ func TestAutomaticRecoveryTaskRunsAtStart(t *testing.T) {
 
 func TestCandidatesSkipPendingRelease(t *testing.T) {
 	s := New(Deps{})
-	s.groups[7] = groupSnap{at: time.Now(), refs: []core.AccountRef{{ID: 1}, {ID: 2}, {ID: 3}},
-		releases: map[int64]time.Time{2: time.Now().Add(time.Hour), 3: time.Now().Add(-time.Second)}}
+	s.groups.Put(7, groupSnap{refs: []core.AccountRef{{ID: 1}, {ID: 2}, {ID: 3}},
+		releases: map[int64]time.Time{2: time.Now().Add(time.Hour), 3: time.Now().Add(-time.Second)}})
 	if got := candidateIDs(t, s, 7); !slices.Equal(got, []int64{1, 3}) {
 		t.Fatalf("candidates %v", got)
 	}
@@ -130,8 +130,8 @@ func TestRestingAccounts(t *testing.T) {
 	t.Cleanup(func() { _ = rdb.Close() })
 	s := New(Deps{Redis: rdb})
 	ref := func(id int64, typ string) core.AccountRef { return core.AccountRef{ID: id, PluginKey: "p", Type: typ} }
-	s.groups[7] = groupSnap{at: time.Now(), refs: []core.AccountRef{ref(1, "a"), ref(2, "a"), ref(3, "a"), ref(4, "a"), ref(5, "b")},
-		releases: map[int64]time.Time{2: time.Now().Add(time.Hour), 3: time.Now().Add(-time.Second)}}
+	s.groups.Put(7, groupSnap{refs: []core.AccountRef{ref(1, "a"), ref(2, "a"), ref(3, "a"), ref(4, "a"), ref(5, "b")},
+		releases: map[int64]time.Time{2: time.Now().Add(time.Hour), 3: time.Now().Add(-time.Second)}})
 	for _, id := range []int64{4, 5} {
 		mr.Set(cooldownKey(id), "fixture")
 		mr.SetTTL(cooldownKey(id), time.Minute)

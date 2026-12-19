@@ -150,6 +150,7 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 	p.Handle(http.MethodPost, "/reset-credits/list", p.handleResetList)
 	p.Handle(http.MethodPost, "/reset-credits/consume", p.handleResetConsume)
 	p.Handle(http.MethodPost, "/reset-credits/summary", p.handleResetSummary)
+	p.Handle(http.MethodGet, DefaultAgentPath, p.handleDefaultAgent)
 	p.installDefaultTelemetryHooks()
 	return p, nil
 }
@@ -183,8 +184,10 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 	p.bridge = b
 	if th := p.telemetry.Load(); th != nil && th.OnInit != nil {
 		if err := th.OnInit(ctx, h); err != nil {
-			_ = p.bridge.Close()
-			p.bridge = nil
+			if p.bridge != nil {
+				_ = p.bridge.Close()
+				p.bridge = nil
+			}
 			return err
 		}
 	}

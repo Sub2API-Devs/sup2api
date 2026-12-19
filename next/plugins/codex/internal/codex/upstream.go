@@ -361,22 +361,12 @@ func (p *Plugin) buildPayloadWithForceSalted(
 
 // sanitizeStaleWSInboundHeaders drops stale HTTP-Upgrade `x-codex-turn-metadata`
 // and `x-codex-turn-state` headers on subsequent WebSocket `response.create` frames
-// (e.g. a non-prewarm frame after a `request_kind:"prewarm"` handshake, or a frame
-// continuing a known `previous_response_id`) so frozen handshake headers never leak
-// prewarm/Turn-1 metadata onto later turns.
+// (a frame continuing a previously recorded `previous_response_id`) so frozen
+// handshake headers never leak prewarm/Turn-1 metadata onto later turns, while
+// preserving a prewarm-opened socket's handshake metadata on the initial upgrade
+// (`codex-rs` PR #67074).
 func sanitizeStaleWSInboundHeaders(inboundHeaders map[string]string, ws bool, rawBody []byte, hasKnownPrevResp bool) map[string]string {
-	if !ws || len(rawBody) == 0 || len(inboundHeaders) == 0 {
-		return inboundHeaders
-	}
-	hdrTM := inboundHeader(inboundHeaders, "x-codex-turn-metadata")
-	if hdrTM == "" && !hasKnownPrevResp {
-		return inboundHeaders
-	}
-	root := parseBytesReadOnly(rawBody)
-	framePrewarm := root.Get("generate").Type == gjson.False
-	stalePrewarmHdr := !framePrewarm && hdrTM != "" && gjson.Valid(hdrTM) &&
-		strings.EqualFold(strings.TrimSpace(gjson.Get(hdrTM, "request_kind").Str), "prewarm")
-	if !stalePrewarmHdr && !hasKnownPrevResp {
+	if !ws || !hasKnownPrevResp || len(rawBody) == 0 || len(inboundHeaders) == 0 {
 		return inboundHeaders
 	}
 	out := make(map[string]string, len(inboundHeaders))
@@ -409,7 +399,6 @@ func (p *Plugin) buildPayloadWithContext(
 	if execReq != nil && execReq.GetMeta() != nil {
 		sessFP = execReq.GetMeta().GetSessionFingerprint()
 	}
-	inboundHeaders = sanitizeStaleWSInboundHeaders(inboundHeaders, ws, rawBody, false)
 	rawIn := extractRawTurnInputsAt(rawBody, inboundHeaders, sessFP, nowMs)
 
 	th := p.telemetry.Load()
@@ -436,6 +425,7 @@ func (p *Plugin) buildPayloadWithContext(
 			Request:              execReq,
 			Account:              acc,
 			Identity:             ident,
+			InboundHeaders:       inboundHeaders,
 			ApiKeyID:             apiKeyID,
 			ClientProtocol:       clientProtocol,
 			WebSocket:            ws,
@@ -465,6 +455,7 @@ func (p *Plugin) buildPayloadWithContext(
 				cleanedHdrs := sanitizeStaleWSInboundHeaders(inboundHeaders, ws, rawBody, true)
 				if len(cleanedHdrs) != len(inboundHeaders) {
 					inboundHeaders = cleanedHdrs
+					hookIn.InboundHeaders = cleanedHdrs
 					rawIn = extractRawTurnInputsAt(rawBody, inboundHeaders, sessFP, nowMs)
 					hookIn.RawThreadID = rawIn.clientThr
 					hookIn.RawSessionID = rawIn.clientSess
