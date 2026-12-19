@@ -47,8 +47,8 @@ var agentCases = []agentCase{
 	// A saved official User-Agent of an older version (a frozen account's
 	// after an upgrade) is sent with OfficialVersion, in both places.
 	{"older official version", map[string]string{"user_agent": "codex_cli_rs/0.174.0 (Fedora 41.0.0; x86_64) gnome-terminal"},
-		`,"user_agent":"codex-tui/0.174.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.174.0)"`,
-		agent{"codex-tui/" + OfficialVersion + " (Debian 13.0.0; x86_64) xterm-256color (codex-tui; " + OfficialVersion + ")", Originator}},
+		`,"user_agent":"codex-tui/0.174.0 (Debian 13.0.0; x86_64) kitty (codex-tui; 0.174.0)"`,
+		agent{"codex-tui/" + OfficialVersion + " (Debian 13.0.0; x86_64) kitty (codex-tui; " + OfficialVersion + ")", Originator}},
 	{"older official version in the settings", map[string]string{"user_agent": "codex_cli_rs/0.174.0 (Fedora 41.0.0; x86_64) gnome-terminal"}, ``,
 		agent{"codex_cli_rs/" + OfficialVersion + " (Fedora 41.0.0; x86_64) gnome-terminal", LegacyOriginator}},
 }
