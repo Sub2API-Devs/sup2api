@@ -3,6 +3,7 @@ package telemetry
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"strings"
 )
 
@@ -87,15 +88,25 @@ type BridgeWireObservation struct {
 	ReasoningItems      []ReasoningObservedItem `json:"reasoning_items,omitempty"`
 }
 
+// IsWSUpgradeRequired reports whether the observation is a WebSocket handshake
+// HTTP 426 Upgrade Required response (protocol negotiation asking the client
+// to retry over HTTP, rather than an upstream request or routing failure).
+func (o BridgeWireObservation) IsWSUpgradeRequired() bool {
+	return o.Kind == ObsKindHeaders &&
+		strings.EqualFold(o.Transport, "ws") &&
+		o.Status == http.StatusUpgradeRequired
+}
+
 // IsUpstreamFailure reports whether the observation indicates an HTTP error
 // (e.g. 529, 5xx, 429, 4xx, transport 0) or a failed stream completion.
-// Note that HTTP 101 Switching Protocols on WebSocket handshakes is a success.
+// Note that HTTP 101 Switching Protocols and HTTP 426 Upgrade Required on
+// WebSocket handshakes are not treated as upstream failures.
 func (o BridgeWireObservation) IsUpstreamFailure() bool {
 	if o.Status == 0 {
 		if o.Kind == ObsKindHeaders {
 			return true
 		}
-	} else if o.Status != 101 && (o.Status < 200 || o.Status >= 300) {
+	} else if o.Status != http.StatusSwitchingProtocols && !o.IsWSUpgradeRequired() && (o.Status < 200 || o.Status >= 300) {
 		return true
 	}
 	if o.HTTPErrorStatus != nil && *o.HTTPErrorStatus >= 400 {

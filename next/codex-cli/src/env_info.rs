@@ -154,8 +154,24 @@ pub fn explicit_sandbox_for_user_agent(ua: &str) -> Option<&'static str> {
             "zorin",
             "elementary",
             "raspbian",
+            "raspberry",
             "wolfi",
             "void",
+            "alpaquita",
+            "aosc",
+            "artix",
+            "bluefin",
+            "garuda",
+            "instantos",
+            "mabox",
+            "mariner",
+            "nobara",
+            "uos",
+            "opencloudos",
+            "euleros",
+            "pikaos",
+            "solus",
+            "ultramarine",
         ]
         .iter()
         .any(|p| os_part.starts_with(p))
@@ -523,5 +539,11 @@ mod tests {
         );
         let plist = "<plist><dict><key>ProductName</key><string>macOS</string><key>ProductVersion</key><string>15.3.1</string></dict></plist>";
         assert_eq!(parse_macos_plist_version(plist), Some("15.3.1".to_string()));
+        assert_eq!(
+            explicit_sandbox_for_user_agent(
+                "codex-tui/0.179.0 (Raspberry Pi OS 12.0.0; aarch64) xterm-256color (codex-tui; 0.179.0)"
+            ),
+            Some("seccomp")
+        );
     }
 }

@@ -173,6 +173,7 @@ func (p *Plugin) installDefaultTelemetryHooks() {
 				IsToolContinuation:    traits.isToolContinuation,
 				IsSubagent:            derived.Subagent != "" || derived.ParentThreadID != "" || derived.ParentTurnID != "",
 				IsPrewarm:             in.Prewarm,
+				WebSocket:             in.WebSocket,
 				RequestKind:           traits.requestKind,
 				PreviousResponseID:    traits.prevResponseID,
 				Model:                 in.Model,
@@ -273,6 +274,7 @@ func (p *Plugin) installDefaultTelemetryHooks() {
 			var obsHdr string
 			if p.bridge != nil {
 				obsHdr = (telemetry.ObsContext{
+					AccountID:   in.Identity.AccountID,
 					ProxyFP:     telemetry.ProxyFingerprint(proxyURL),
 					RequestKind: string(in.Kind),
 				}).Encode()

@@ -285,6 +285,47 @@ pub(crate) fn order_statsig_rgstr_headers(headers: HeaderMap) -> HeaderMap {
     out
 }
 
+/// Official insertion order for `auth.openai.com` OAuth and device-auth requests
+/// (`codex-rs/login/src/oauth/client.rs` sets `content-type` first, then
+/// `codex-rs/http-client/src/client.rs` appends `default_headers()`
+/// `originator`, `user-agent`, `x-openai-internal-codex-residency` and trace
+/// headers, followed by `accept`, `accept-encoding` and `cookie`).
+pub(crate) const AUTH_HEADER_ORDER: &[&str] = &[
+    "content-type",
+    "originator",
+    "user-agent",
+    "x-openai-internal-codex-residency",
+    "traceparent",
+    "tracestate",
+    "accept",
+    "accept-encoding",
+    "cookie",
+];
+
+pub(crate) fn order_auth_headers(headers: HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(headers.len());
+    for (name, value) in
+        crate::ws_upstream::order_headers(&headers, AUTH_HEADER_ORDER, "tracestate")
+    {
+        out.append(name, value);
+    }
+    out
+}
+
+fn is_auth_request(spec: &HttpRequestSpec, url: &Url) -> bool {
+    if !spec.from_bridge {
+        return false;
+    }
+    if url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("auth.openai.com"))
+    {
+        return true;
+    }
+    let p = url.path().trim_end_matches('/');
+    matches!(p, "/oauth/token" | "/oauth/revoke") || p.starts_with("/api/accounts/deviceauth/")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TlsBackend {
     NativeDefault,
@@ -885,6 +926,8 @@ impl CodexHttpPool {
             header_map = order_otlp_metrics_headers(header_map);
         } else if spec.from_bridge && is_ab_chatgpt_v1_endpoint(&parsed_url) {
             header_map = order_statsig_rgstr_headers(header_map);
+        } else if is_auth_request(spec, &parsed_url) {
+            header_map = order_auth_headers(header_map);
         }
 
         let resp = client
@@ -1652,5 +1695,33 @@ mod tests {
         let (names, _, _) =
             capture_request("GET", "/backend-api/other", list, Vec::new(), false).await;
         assert_eq!(names[0], "accept", "{names:?}");
+
+        // OAuth / device-auth endpoints follow AUTH_HEADER_ORDER regardless of Go map iteration.
+        let auth_shuffled = vec![
+            ("user-agent".into(), "codex-tui/0.179.0".into()),
+            ("accept".into(), "application/json".into()),
+            ("originator".into(), "codex-tui".into()),
+            ("content-type".into(), "application/json".into()),
+        ];
+        let (auth_names, _, _) = capture_request(
+            "POST",
+            "/oauth/token",
+            auth_shuffled,
+            br#"{"grant_type":"refresh_token"}"#.to_vec(),
+            false,
+        )
+        .await;
+        assert_eq!(
+            auth_names,
+            [
+                "content-type",
+                "originator",
+                "user-agent",
+                "accept",
+                "accept-encoding",
+                "host",
+                "content-length",
+            ]
+        );
     }
 }

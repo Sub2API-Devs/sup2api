@@ -35,14 +35,14 @@ const (
 	TTLOtelNode        = 20 * time.Minute
 	TTLOtelShard       = 15 * time.Minute
 
-	LockTTLPool       = 5 * time.Second
 	LockTTLThreadInit = 5 * time.Second
 	LockTTLBoot       = 10 * time.Second
 	LockTTLOwner      = 90 * time.Second
 
-	maxL1Entries     = 8192
-	maxSingleKVBytes = 64 * 1024
-	activeWriteStep  = 20_000 // throttle cli:state last_active_ms writes to once per 20s
+	maxL1Entries          = 8192
+	maxSingleKVBytes      = 64 * 1024
+	maxRetiredTokenHashes = 8
+	activeWriteStep       = 20_000 // throttle cli:state last_active_ms writes to once per 20s
 )
 
 // ClientState is stored at cli:state:<acct_id> (TTL 24h, < 4 KiB, zero secrets).
@@ -57,6 +57,8 @@ type ClientState struct {
 	LastBundleMs       int64           `json:"last_bundle_ms"`
 	SettingsFetched    bool            `json:"settings_fetched"`
 	StatsigUser        json.RawMessage `json:"statsig_user,omitempty"`
+	LastTokenHash      string          `json:"last_token_hash,omitempty"`
+	RetiredTokenHashes []string        `json:"retired_token_hashes,omitempty"`
 }
 
 // PendingTurnAggregate accumulates multi-step tool-call sampling loops across nodes
@@ -219,10 +221,6 @@ func keyOtelShard(accountID, minEpoch int64, nodeID string) string {
 	return fmt.Sprintf("otel:shard:%d:%d:%s", accountID, minEpoch, safeKeySegment(nodeID, 96))
 }
 
-func lockNamePool(accountID int64) string {
-	return "pool:" + strconv.FormatInt(accountID, 10)
-}
-
 func lockNameBoot(accountID int64) string {
 	return "telemetry:boot:" + strconv.FormatInt(accountID, 10)
 }
@@ -347,6 +345,32 @@ func (s *stateStore) putL1(key string, value []byte, ttl time.Duration) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, exists := s.l1[key]; !exists && len(s.l1) >= maxL1Entries {
+		s.evictL1Locked(nowMs)
+	}
+	s.l1[key] = l1Entry{
+		value:     cp,
+		expiresMs: expMs,
+		touchedMs: nowMs,
+	}
+}
+
+// putL1AndClearDirty updates L1 memory and clears any pending dirty staging for
+// key so a deferred micro-batch flush never overwrites a newer peer broadcast or CAS write.
+func (s *stateStore) putL1AndClearDirty(key string, value []byte, ttl time.Duration) {
+	if key == "" || len(value) > maxSingleKVBytes {
+		return
+	}
+	nowMs := s.nowMs()
+	var expMs int64
+	if ttl > 0 {
+		expMs = nowMs + ttl.Milliseconds()
+	}
+	cp := append([]byte(nil), value...)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.dirty, key)
 	if _, exists := s.l1[key]; !exists && len(s.l1) >= maxL1Entries {
 		s.evictL1Locked(nowMs)
 	}
@@ -504,6 +528,33 @@ func (s *stateStore) writeNow(ctx context.Context, items ...pluginsdk.KVItem) er
 	return s.sendKVSetMany(ctx, valid)
 }
 
+// writeBackendOnly writes items directly to Host.KV without caching plaintext in local L1.
+func (s *stateStore) writeBackendOnly(ctx context.Context, items ...pluginsdk.KVItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	valid := make([]pluginsdk.KVItem, 0, len(items))
+	s.mu.Lock()
+	for _, it := range items {
+		if it.Key == "" || len(it.Value) > maxSingleKVBytes {
+			continue
+		}
+		delete(s.l1, it.Key)
+		delete(s.dirty, it.Key)
+		valid = append(valid, pluginsdk.KVItem{
+			Key:   it.Key,
+			Value: append([]byte(nil), it.Value...),
+			TTL:   it.TTL,
+		})
+	}
+	s.mu.Unlock()
+
+	if s.host == nil || s.host.KV() == nil || len(valid) == 0 {
+		return nil
+	}
+	return s.sendKVSetMany(ctx, valid)
+}
+
 // deleteNow removes keys from dirty staging, local L1, and Host.KV immediately.
 func (s *stateStore) deleteNow(ctx context.Context, keys ...string) error {
 	if len(keys) == 0 {
@@ -645,7 +696,7 @@ func (s *stateStore) handleBroadcast(topic string, payload []byte) (event, key s
 		s.deleteL1(msg.Key)
 		return msg.Event, msg.Key, nil
 	}
-	s.putL1(msg.Key, msg.Value, ttl)
+	s.putL1AndClearDirty(msg.Key, msg.Value, ttl)
 	return msg.Event, msg.Key, nil
 }
 

@@ -259,7 +259,11 @@ func buildAppServerClientMeta(p Persona, omitExperimental bool) AppServerClientM
 	clientVer := cmp.Or(p.ClientVersion, p.AppVersion, DefaultOfficialVersion)
 	rpcTransport := cmp.Or(p.RPCTransport, resolveRPCTransport(orig, clientName))
 	var expPtr *bool
-	if !omitExperimental {
+	if omitExperimental {
+		// Subagent thread startup (`subagent_thread_started_event_request` in
+		// codex-rs/analytics/src/events.rs:1666-1673) always runs in-process.
+		rpcTransport = "in_process"
+	} else {
 		exp := true
 		expPtr = &exp
 	}
@@ -682,9 +686,9 @@ func BuildTurnEventsPayload(tc turnAnalyticsContext, obs BridgeWireObservation) 
 						StartedAtMs:                    uint64(max(startedAtMs, 0)),
 						CompletedAtMs:                  uint64(max(completedAtMs, 0)),
 						DurationMs:                     durPtr,
-						FinalApprovalOutcome:           "not_needed",
-						TerminalStatus:                 termStatus,
-						FailureKind:                    failKind,
+						FinalApprovalOutcome:           "unknown",
+						TerminalStatus:                 "completed",
+						FailureKind:                    nil,
 						RequestedAdditionalPermissions: false,
 						RequestedNetworkAccess:         false,
 					},
@@ -723,7 +727,7 @@ func BuildTurnEventsPayload(tc turnAnalyticsContext, obs BridgeWireObservation) 
 						StartedAtMs:                    uint64(max(startedAtMs, 0)),
 						CompletedAtMs:                  uint64(max(completedAtMs, 0)),
 						DurationMs:                     durPtr,
-						FinalApprovalOutcome:           "not_needed",
+						FinalApprovalOutcome:           "unknown",
 						TerminalStatus:                 termStatus,
 						FailureKind:                    failKind,
 						RequestedAdditionalPermissions: false,

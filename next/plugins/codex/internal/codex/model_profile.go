@@ -17,6 +17,9 @@ type codexModelProfile struct {
 	defaultReasoningEffort     string
 	defaultVerbosity           string
 	nodeReplAutoReviewRequired bool
+	ultraEffort                string
+	disallowMax                bool
+	supportsPersistent         bool
 }
 
 func canonicalModelSlug(model string) string {
@@ -32,12 +35,22 @@ func modelProfileFor(model string) codexModelProfile {
 	switch m {
 	case "":
 		return codexModelProfile{}
-	case "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra":
+	case "gpt-6.3-astra":
 		return codexModelProfile{
 			useResponsesLite:           true,
 			defaultReasoningEffort:     "low",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: true,
+			ultraEffort:                "xhigh",
+			supportsPersistent:         true,
+		}
+	case "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra":
+		return codexModelProfile{
+			useResponsesLite:           true,
+			defaultReasoningEffort:     "low",
+			defaultVerbosity:           "low",
+			nodeReplAutoReviewRequired: true,
+			ultraEffort:                "xhigh",
 		}
 	case "gpt-6", "gpt-6-sol":
 		return codexModelProfile{
@@ -45,6 +58,7 @@ func modelProfileFor(model string) codexModelProfile {
 			defaultReasoningEffort:     "medium",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: true,
+			ultraEffort:                "max",
 		}
 	case "gpt-6-luna":
 		return codexModelProfile{
@@ -52,6 +66,7 @@ func modelProfileFor(model string) codexModelProfile {
 			defaultReasoningEffort:     "medium",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: false,
+			ultraEffort:                "max",
 		}
 	case "gpt-5.6-sol", "gpt-daybreak-blue-latest":
 		return codexModelProfile{
@@ -59,6 +74,7 @@ func modelProfileFor(model string) codexModelProfile {
 			defaultReasoningEffort:     "low",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: false,
+			ultraEffort:                "max",
 		}
 	case "gpt-5.6", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review":
 		return codexModelProfile{
@@ -66,6 +82,7 @@ func modelProfileFor(model string) codexModelProfile {
 			defaultReasoningEffort:     "medium",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: false,
+			ultraEffort:                "max",
 		}
 	case "gpt-daybreak-red-latest":
 		return codexModelProfile{
@@ -73,6 +90,7 @@ func modelProfileFor(model string) codexModelProfile {
 			defaultReasoningEffort:     "medium",
 			defaultVerbosity:           "high",
 			nodeReplAutoReviewRequired: false,
+			ultraEffort:                "max",
 		}
 	case "gpt-5.5":
 		return codexModelProfile{
@@ -80,16 +98,28 @@ func modelProfileFor(model string) codexModelProfile {
 			defaultReasoningEffort:     "medium",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: false,
+			ultraEffort:                "xhigh",
+			disallowMax:                true,
 		}
 	}
 
 	switch {
+	case strings.HasPrefix(m, "gpt-6.3"):
+		return codexModelProfile{
+			useResponsesLite:           true,
+			defaultReasoningEffort:     "low",
+			defaultVerbosity:           "low",
+			nodeReplAutoReviewRequired: true,
+			ultraEffort:                "xhigh",
+			supportsPersistent:         true,
+		}
 	case strings.HasPrefix(m, "gpt-6"):
 		return codexModelProfile{
 			useResponsesLite:           true,
 			defaultReasoningEffort:     "low",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: true,
+			ultraEffort:                "xhigh",
 		}
 	case strings.HasPrefix(m, "gpt-5.6"), strings.HasPrefix(m, "gpt-daybreak"):
 		return codexModelProfile{
@@ -97,6 +127,7 @@ func modelProfileFor(model string) codexModelProfile {
 			defaultReasoningEffort:     "medium",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: false,
+			ultraEffort:                "max",
 		}
 	case strings.HasPrefix(m, "gpt-5"),
 		strings.Contains(m, "codex"),
@@ -108,6 +139,8 @@ func modelProfileFor(model string) codexModelProfile {
 			defaultReasoningEffort:     "medium",
 			defaultVerbosity:           "low",
 			nodeReplAutoReviewRequired: false,
+			ultraEffort:                "xhigh",
+			disallowMax:                true,
 		}
 	default:
 		return codexModelProfile{}
@@ -347,10 +380,17 @@ type reasoningWire struct {
 	Context string `json:"context,omitempty"`
 }
 
-// normalizeReasoningEffort clamps legacy GPT-5 `"minimal"` effort to `"low"`
-// on GPT-6 / GPT-5.6 / Daybreak models (`useResponsesLite == true`), whose
-// upstream supported set starts at `"low"` (`low`, `medium`, `high`, `xhigh`, `max`),
-// and falls back to the model's default effort on unrecognized effort strings.
+func isNoReasoningEffort(effort string) bool {
+	return strings.EqualFold(effort, "none") || strings.EqualFold(effort, "disabled")
+}
+
+// normalizeReasoningEffort aligns effort values with `codex-rs` `0.179.0`
+// `protocol/src/openai_models/reasoning_effort.rs`: clamps legacy `"minimal"`
+// to `"low"` on Responses Lite models, resolves `"ultra"` to the model's
+// multi-agent/max level, resolves `"persistent"` / `"disabled"` to wire
+// `"disabled"` on persistent-capable models (`gpt-6.3*`), clamps `"max"` to
+// `"xhigh"` on models without `max` (`gpt-5.5`), and falls back to the model's
+// default effort on unrecognized strings.
 func normalizeReasoningEffort(effort string, profile codexModelProfile) string {
 	trimmed := strings.TrimSpace(effort)
 	if trimmed == "" {
@@ -361,8 +401,29 @@ func normalizeReasoningEffort(effort string, profile codexModelProfile) string {
 		return "low"
 	}
 	switch lower {
-	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+	case "none", "minimal", "low", "medium", "high", "xhigh":
 		return lower
+	case "max":
+		if profile.disallowMax {
+			return "xhigh"
+		}
+		return "max"
+	case "ultra":
+		if profile.ultraEffort != "" {
+			return profile.ultraEffort
+		}
+		if profile.disallowMax {
+			return "xhigh"
+		}
+		return "max"
+	case "persistent", "disabled":
+		if profile.supportsPersistent {
+			return "disabled"
+		}
+		if profile.defaultReasoningEffort != "" {
+			return profile.defaultReasoningEffort
+		}
+		return "medium"
 	default:
 		if profile.defaultReasoningEffort != "" {
 			return profile.defaultReasoningEffort
@@ -426,7 +487,7 @@ func sanitizeAndApplyReasoningAndText(
 				effectiveEffort = profile.defaultReasoningEffort
 			}
 			var summaryVal, contextVal string
-			if effortVal != nil && !strings.EqualFold(effectiveEffort, "none") {
+			if effortVal != nil && !isNoReasoningEffort(effectiveEffort) {
 				summaryVal = "auto"
 			}
 			if useRLite {
@@ -454,7 +515,7 @@ func sanitizeAndApplyReasoningAndText(
 		}
 		effectiveEffort = fallbackEffort
 		var summaryVal, contextVal string
-		if !strings.EqualFold(effectiveEffort, "none") {
+		if !isNoReasoningEffort(effectiveEffort) {
 			summaryVal = "auto"
 		}
 		if useRLite {
@@ -520,12 +581,12 @@ func sanitizeAndApplyReasoningAndText(
 					explicitSummaryOmitted = true
 				} else if valid {
 					summaryVal = normSm
-				} else if !strings.EqualFold(effectiveEffort, "none") {
+				} else if !isNoReasoningEffort(effectiveEffort) {
 					summaryVal = "auto"
 				} else {
 					explicitSummaryOmitted = true
 				}
-			} else if !strings.EqualFold(effectiveEffort, "none") {
+			} else if !isNoReasoningEffort(effectiveEffort) {
 				summaryVal = "auto"
 			} else {
 				explicitSummaryOmitted = true
@@ -535,11 +596,11 @@ func sanitizeAndApplyReasoningAndText(
 			// an explicit reasoning object; preserve that omission verbatim.
 			explicitSummaryOmitted = true
 		}
-		if strings.EqualFold(effectiveEffort, "none") {
+		if isNoReasoningEffort(effectiveEffort) {
 			summaryVal = ""
 			explicitSummaryOmitted = true
 		}
-		if summaryVal == "" && !explicitSummaryOmitted && populateDefaults && effortVal != nil && !strings.EqualFold(effectiveEffort, "none") {
+		if summaryVal == "" && !explicitSummaryOmitted && populateDefaults && effortVal != nil && !isNoReasoningEffort(effectiveEffort) {
 			summaryVal = "auto"
 		}
 

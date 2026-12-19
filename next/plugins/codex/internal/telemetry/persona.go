@@ -388,7 +388,9 @@ var managedConfigPlans = map[string]bool{
 	"enterprise_cbp_automation":  true,
 	"enterprise_cbp_usage_based": true,
 	"enterprise":                 true,
+	"hc":                         true, // serde alias for Enterprise in codex-rs/protocol/src/auth.rs
 	"edu":                        true,
+	"education":                  true, // serde alias for Edu in codex-rs/protocol/src/auth.rs
 	"edu_plus":                   true,
 	"edu_pro":                    true,
 	"sci":                        true,

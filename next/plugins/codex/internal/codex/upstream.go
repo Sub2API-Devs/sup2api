@@ -539,19 +539,30 @@ type bodyInfo struct {
 	obsCtxHeader     string
 }
 
-func isUpperASCIIAlpha(c byte) bool {
-	return c >= 'A' && c <= 'Z'
+func isASCIIAlpha(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
 }
 
-// normalizeRequestCountry preserves top-level `request_country` only when the
-// inbound payload explicitly specified `null` or a two-letter uppercase ASCII
-// ISO country code (`codex-rs` `0.179.0` `protocol/src/request_country.rs`).
+// normalizeRequestCountry preserves top-level `request_country` when the
+// inbound payload specified `null` or a two-letter ASCII ISO country code,
+// normalizing `"XX"` to `null` (`codex-rs` `0.179.0` `protocol/src/request_country.rs`).
 func normalizeRequestCountry(d *jsonedit.Doc, rc gjson.Result) {
 	if !rc.Exists() || rc.Type == gjson.Null {
 		return
 	}
-	if rc.Type == gjson.String && len(rc.Str) == 2 && isUpperASCIIAlpha(rc.Str[0]) && isUpperASCIIAlpha(rc.Str[1]) {
-		return
+	if rc.Type == gjson.String {
+		trimmed := strings.TrimSpace(rc.Str)
+		if len(trimmed) == 2 && isASCIIAlpha(trimmed[0]) && isASCIIAlpha(trimmed[1]) {
+			upper := strings.ToUpper(trimmed)
+			if upper == "XX" {
+				d.Replace(rc, []byte("null"))
+				return
+			}
+			if rc.Str != upper {
+				d.Replace(rc, []byte(strconv.Quote(upper)))
+			}
+			return
+		}
 	}
 	d.Delete("request_country")
 }
@@ -710,10 +721,11 @@ func codexBodyMode(
 	}
 
 	// In `codex-rs`, `StreamOptions` only carries `reasoning_summary_delivery: "sequential_cutoff"`
-	// when explicitly enabled (`codex-api/src/common.rs:313-320`); strip any other value or extra keys.
+	// when `reasoning.summary` is active (`core/src/client.rs:1453-1458`); strip any other value or extra keys.
 	if so := root.Get("stream_options"); so.Exists() {
 		rsd := so.Get("reasoning_summary_delivery")
-		if so.IsObject() && rsd.Type == gjson.String && strings.EqualFold(strings.TrimSpace(rsd.Str), "sequential_cutoff") {
+		omitForEmptySummary := (emulateClient || root.Get("reasoning").Exists()) && reasoningSummary == ""
+		if !omitForEmptySummary && so.IsObject() && rsd.Type == gjson.String && strings.EqualFold(strings.TrimSpace(rsd.Str), "sequential_cutoff") {
 			d.Replace(so, []byte(`{"reasoning_summary_delivery":"sequential_cutoff"}`))
 		} else {
 			d.Delete("stream_options")
@@ -746,10 +758,10 @@ func codexBodyMode(
 	d.Set("stream", []byte("true"))
 
 	normalizeToolChoice(d, root.Get("tool_choice"))
-	if !useRLite {
-		if ptc := root.Get("parallel_tool_calls"); ptc.Type != gjson.True && ptc.Type != gjson.False {
-			d.Set("parallel_tool_calls", []byte("false"))
-		}
+	if useRLite || mergedMeta.ResponsesLite {
+		d.Set("parallel_tool_calls", []byte("false"))
+	} else if ptc := root.Get("parallel_tool_calls"); ptc.Type != gjson.True && ptc.Type != gjson.False {
+		d.Set("parallel_tool_calls", []byte("false"))
 	}
 
 	rewriteInclude(d, root.Get("include"))

@@ -31,6 +31,17 @@ type StatsigBootstrapRequest struct {
 	BrandName     string  `json:"brand_name"`
 }
 
+func statsigWindowType(p Persona) string {
+	rpc := cmp.Or(p.RPCTransport, resolveRPCTransport(p.Originator, p.ClientName))
+	if strings.EqualFold(rpc, "stdio") {
+		return "app-server"
+	}
+	if strings.EqualFold(p.Originator, "codex_cli_rs") {
+		return "cli"
+	}
+	return StatsigWindowTUI
+}
+
 // BuildStatsigBootstrapBody builds the 8-field JSON body for POST /backend-api/wham/statsig/bootstrap.
 func BuildStatsigBootstrapBody(p Persona, stableID string) ([]byte, error) {
 	locale := "en-US"
@@ -41,7 +52,7 @@ func BuildStatsigBootstrapBody(p Persona, stableID string) ([]byte, error) {
 		Locale:        &locale,
 		SystemName:    cmp.Or(p.RuntimeOS, "linux"),
 		SystemVersion: cmp.Or(p.OSVersion, "Unknown"),
-		WindowType:    StatsigWindowTUI,
+		WindowType:    statsigWindowType(p),
 		BrandName:     StatsigBrandName,
 	})
 }

@@ -1090,3 +1090,107 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 			subHdrs["session-id"], subHdrs["x-codex-parent-thread-id"])
 	}
 }
+
+func TestWire0179ModelProfilePersistentUltraRequestCountryAndDistroSandbox(t *testing.T) {
+	p := newTestPlugin(testEndpoints("https://chatgpt.com"))
+	cred := credentials{
+		AccessToken:      "at-acct-082",
+		ChatGPTAccountID: "acct-082",
+		InstallationID:   "66666666-6666-4666-8666-666666666666",
+	}
+
+	// 1. Raspberry Pi OS User-Agent -> explicit sandbox "seccomp", request_country "XX" -> JSON null,
+	//    gpt-6.3-astra reasoning.effort "persistent" -> "disabled" with NO summary:"auto" and NO stream_options,
+	//    and RLite model forces parallel_tool_calls:true -> false.
+	credRpi := cred
+	credRpi.UserAgent = "codex-tui/0.179.0 (Raspberry Pi OS 12.0.0; aarch64) xterm-256color (codex-tui; 0.179.0)"
+	rpiBody := []byte(`{
+		"model": "gpt-6.3-astra",
+		"input": "check persistent effort",
+		"parallel_tool_calls": true,
+		"request_country": "xx",
+		"reasoning": {"effort": "persistent"},
+		"stream_options": {"include_usage": true}
+	}`)
+	hdrRpi, outRpi, err := p.buildResponsesPayloadForClient(credRpi, 1, 1, ProtocolResponses, nil, rpiBody, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoDuplicateKeys(t, "0.8.2 rpi persistent request", outRpi)
+	gRpi := gjson.ParseBytes(outRpi)
+	tmRpi := gjson.Parse(hdrRpi["x-codex-turn-metadata"])
+	if tmRpi.Get("sandbox").Str != "seccomp" {
+		t.Fatalf("expected Raspberry Pi OS sandbox=seccomp, got %q (tm=%s)", tmRpi.Get("sandbox").Str, tmRpi.Raw)
+	}
+	if gRpi.Get("reasoning.effort").Str != "disabled" || gRpi.Get("reasoning.summary").Exists() {
+		t.Fatalf("expected persistent->disabled without summary:auto on gpt-6.3-astra, got %s", gRpi.Get("reasoning").Raw)
+	}
+	if gRpi.Get("stream_options").Exists() {
+		t.Fatalf("expected stream_options omitted when reasoning summary is empty, got %s", gRpi.Get("stream_options").Raw)
+	}
+	if ptc := gRpi.Get("parallel_tool_calls"); ptc.Type != gjson.False {
+		t.Fatalf("expected RLite gpt-6.3-astra parallel_tool_calls forced to false, got %s", ptc.Raw)
+	}
+	if rc := gRpi.Get("request_country"); !rc.Exists() || rc.Type != gjson.Null {
+		t.Fatalf("expected request_country 'xx' rewritten to JSON null, got exists=%v type=%v raw=%s", rc.Exists(), rc.Type, rc.Raw)
+	}
+
+	// 2. Effort aliases: ultra -> xhigh on gpt-6.3, ultra -> max on gpt-6-sol, max -> xhigh on gpt-5.5;
+	//    lowercase request_country "us" -> "US"; non-RLite gpt-5.5 preserves parallel_tool_calls:true.
+	cases := []struct {
+		model      string
+		inEffort   string
+		wantEffort string
+		wantPTC    bool
+	}{
+		{model: "gpt-6.3", inEffort: "ultra", wantEffort: "xhigh", wantPTC: false},
+		{model: "gpt-6-sol", inEffort: "ultra", wantEffort: "max", wantPTC: false},
+		{model: "gpt-5.5", inEffort: "max", wantEffort: "xhigh", wantPTC: true},
+	}
+	for _, tc := range cases {
+		raw := []byte(`{
+			"model": "` + tc.model + `",
+			"input": "effort check",
+			"parallel_tool_calls": true,
+			"request_country": "us",
+			"reasoning": {"effort": "` + tc.inEffort + `"}
+		}`)
+		_, out, err := p.buildResponsesPayload(cred, 1, 1, raw)
+		if err != nil {
+			t.Fatalf("%s(%s): %v", tc.model, tc.inEffort, err)
+		}
+		g := gjson.ParseBytes(out)
+		if got := g.Get("reasoning.effort").Str; got != tc.wantEffort {
+			t.Fatalf("%s effort(%s) = %q, want %q (reasoning=%s)", tc.model, tc.inEffort, got, tc.wantEffort, g.Get("reasoning").Raw)
+		}
+		if g.Get("reasoning.summary").Str != "auto" {
+			t.Fatalf("%s effort(%s) missing summary=auto: %s", tc.model, tc.inEffort, g.Get("reasoning").Raw)
+		}
+		if gotPTC := g.Get("parallel_tool_calls").Bool(); gotPTC != tc.wantPTC {
+			t.Fatalf("%s parallel_tool_calls = %v, want %v", tc.model, gotPTC, tc.wantPTC)
+		}
+		if g.Get("request_country").Str != "US" {
+			t.Fatalf("%s request_country = %q, want US", tc.model, g.Get("request_country").Str)
+		}
+	}
+
+	// 3. Memory turn unconditionally strips any incoming thread/window identity keys from turn_metadata.
+	rawMemDirty := []byte(`{
+		"model": "gpt-6-sol",
+		"input": "consolidate",
+		"client_metadata": {
+			"x-openai-subagent": "memory_consolidation",
+			"x-codex-turn-metadata": "{\"request_kind\":\"memory\",\"installation_id\":\"66666666-6666-4666-8666-666666666666\",\"session_id\":\"019ab740-0000-7111-8222-333344445555\",\"thread_id\":\"019ab740-0000-7111-8222-333344445555\",\"window_id\":\"019ab740-0000-7111-8222-333344445555:0\",\"window_number\":0,\"context_window_id\":1}"
+		}
+	}`)
+	hdrMem, _, err := p.buildResponsesPayload(cred, 1, 1, rawMemDirty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmMem := gjson.Parse(hdrMem["x-codex-turn-metadata"])
+	for _, stripped := range []string{"installation_id", "session_id", "thread_id", "window_id", "window_number", "context_window_id"} {
+		if tmMem.Get(stripped).Exists() {
+			t.Fatalf("memory turn_metadata leaked %q: %s", stripped, tmMem.Raw)
+		}
+	}
+}

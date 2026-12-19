@@ -32,7 +32,7 @@ import (
 
 const (
 	// Version is the plugin version (manifest.json "version").
-	Version = "0.8.1"
+	Version = "0.8.2"
 	// Originator is the default `originator` header of the official Codex CLI.
 	Originator = OfficialOriginator
 
@@ -231,9 +231,10 @@ func (p *Plugin) UpstreamWebSocket() bool {
 
 // Shutdown implements pluginsdk.Shutdowner.
 func (p *Plugin) Shutdown(ctx context.Context) error {
+	bridgeErr := p.bridge.Close()
 	var hookErr error
 	if th := p.telemetry.Load(); th != nil && th.OnShutdown != nil {
 		hookErr = th.OnShutdown(ctx)
 	}
-	return errors.Join(hookErr, p.bridge.Close())
+	return errors.Join(hookErr, bridgeErr)
 }

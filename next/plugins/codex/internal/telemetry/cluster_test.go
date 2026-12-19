@@ -90,7 +90,9 @@ type inBroadcastCtxKey struct{}
 
 type clusterNodeKV struct {
 	pluginsdk.KV
-	node *testClusterNode
+	node        *testClusterNode
+	casMu       sync.Mutex
+	casOverride func(ns, key string, req pluginsdk.KVCASRequest) (pluginsdk.KVCASResult, error, bool)
 }
 
 func (k *clusterNodeKV) checkNoBroadcast(ctx context.Context, op string) {
@@ -145,6 +147,14 @@ func (k *clusterNodeKV) DeleteMany(ctx context.Context, ns string, keys []string
 
 func (k *clusterNodeKV) CompareAndSwap(ctx context.Context, ns, key string, req pluginsdk.KVCASRequest) (pluginsdk.KVCASResult, error) {
 	k.checkNoBroadcast(ctx, "CompareAndSwap")
+	k.casMu.Lock()
+	fn := k.casOverride
+	k.casMu.Unlock()
+	if fn != nil {
+		if res, err, handled := fn(ns, key, req); handled {
+			return res, err
+		}
+	}
 	return pluginsdk.KVCompareAndSwap(ctx, k.KV, ns, key, req)
 }
 
@@ -1721,11 +1731,15 @@ func TestClusterSixSessionsFourSlotsSingleThreadInitAndDesktopMultiAgentMetrics(
 				initByThread[tid]++
 			}
 			asc := ev.Get("event_params.app_server_client")
+			wantRPC := "stdio"
+			if ev.Get("event_type").Str == "codex_thread_initialized" && ev.Get("event_params.subagent_source").Type == gjson.String {
+				wantRPC = "in_process"
+			}
 			if asc.Get("product_client_id").Str != "Codex Desktop" ||
 				asc.Get("client_name").Str != "Codex Desktop" ||
 				asc.Get("client_version").Str != "26.1215.22330" ||
-				asc.Get("rpc_transport").Str != "stdio" {
-				t.Fatalf("unexpected Codex Desktop app_server_client in %s: %s", ev.Get("event_type").Str, asc.Raw)
+				asc.Get("rpc_transport").Str != wantRPC {
+				t.Fatalf("unexpected Codex Desktop app_server_client in %s (want rpc=%s): %s", ev.Get("event_type").Str, wantRPC, asc.Raw)
 			}
 		}
 	}
@@ -2364,5 +2378,524 @@ func TestClusterCrossNodeMultiFlushAndLateMinuteShardExactCount(t *testing.T) {
 	}
 	if secondHarvestCount != 2 {
 		t.Fatalf("second harvest count = %d, want exact 2 (1 late M0 delta + 1 M1 turn, zero double-count)", secondHarvestCount)
+	}
+}
+
+func TestClusterStaleToken401Foreground403Retry200AndWSFrozenTokenGuard(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 19, 18, 0, 0, 0, time.UTC)
+	cl := newThreeNodeCluster(t, t0)
+
+	const acctID int64 = 950
+	cl.SetAccount(acctID, true, "active")
+
+	assertZeroPlaintextAuthInL1 := func(step string) {
+		t.Helper()
+		for _, n := range cl.nodes {
+			if raw, ok := n.engine.store.getL1(keyClientAuth(acctID)); ok || len(raw) > 0 {
+				t.Fatalf("[%s] node %s cached plaintext cli:auth in L1 (%d bytes)", step, n.nodeID, len(raw))
+			}
+		}
+	}
+
+	// 1. Cold-boot on Node 1 with tok-v1 (Node 1 holds owner) + standby on Node 3.
+	thr := MintUUIDv7WithMinTs(cl.Clock().UnixMilli())
+	turn1 := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + 10)
+	_, err := cl.nodes[0].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:           acctID,
+		AccountType:         "codex_oauth",
+		AccessToken:         "tok-v1",
+		ChatGPTAccountID:    "org-950",
+		UserAgent:           testClusterUA,
+		TelemetryEnabled:    true,
+		LogicalThreadID:     thr,
+		RawClientThreadUUID: thr,
+		TurnID:              turn1,
+		Model:               "gpt-5.3-codex",
+		Fetch:               cl.FetchFunc("plus"),
+	})
+	if err != nil {
+		t.Fatalf("Node 1 PrepareRequest(tok-v1): %v", err)
+	}
+	_, err = cl.nodes[2].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:        acctID,
+		AccountType:      "codex_oauth",
+		AccessToken:      "tok-v1",
+		ChatGPTAccountID: "org-950",
+		UserAgent:        testClusterUA,
+		TelemetryEnabled: true,
+		LogicalThreadID:  thr,
+		TurnID:           turn1,
+		Model:            "gpt-5.3-codex",
+	})
+	if err != nil {
+		t.Fatalf("Node 3 standby PrepareRequest(tok-v1): %v", err)
+	}
+	cl.FlushAll(ctx)
+	assertZeroPlaintextAuthInL1("after initial cold-boot")
+
+	// 2. Simulate in-flight background heartbeat race (P1-1):
+	//    When Owner Node 1 fires /codex/models with stale tok-v1, Node 2 concurrently rotates cli:auth to tok-v2
+	//    BEFORE upstream returns 401 AND emits CLI stdout {"kind":"headers","status":401} on Node 1!
+	//    Owner MUST NOT self-destruct; it must reload tok-v2 and succeed on the next tick.
+	cl.mu.Lock()
+	rotatedDuringInflight := false
+	cl.handler = func(rec capturedAccountRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		if rec.AccountID == acctID && rec.Path == "/backend-api/codex/models" {
+			authHdr, _ := rec.headerCI("authorization")
+			if authHdr == "Bearer tok-v1" && !rotatedDuringInflight {
+				rotatedDuringInflight = true
+				// Peer Node 2 writes fresh tok-v2 into KV while Node 1's tok-v1 heartbeat is in flight.
+				turnRot := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + 20)
+				_, prepErr := cl.nodes[1].engine.PrepareRequest(ctx, PrepareInput{
+					AccountID:        acctID,
+					AccountType:      "codex_oauth",
+					AccessToken:      "tok-v2",
+					ChatGPTAccountID: "org-950",
+					UserAgent:        testClusterUA,
+					TelemetryEnabled: true,
+					LogicalThreadID:  thr,
+					TurnID:           turnRot,
+					Model:            "gpt-5.3-codex",
+				})
+				if prepErr != nil {
+					t.Errorf("concurrent Node 2 PrepareRequest(tok-v2): %v", prepErr)
+				}
+				// Also simulate sub2api-codex-cli emitting its passive stdout observation for this background 401!
+				bgObs401, _ := json.Marshal(map[string]any{
+					"kind":         "headers",
+					"transport":    "http",
+					"url":          "https://chatgpt.com/backend-api/codex/models?client_version=0.179.0",
+					"status":       401,
+					"account_id":   acctID,
+					"request_kind": "models",
+				})
+				cl.nodes[0].engine.OnStdoutLine(bgObs401)
+				return &pluginv1.ExecutionHTTPResponse{Status: 401, Body: []byte(`{"detail":"stale tok-v1"}`)}, nil
+			}
+		}
+		return defaultClusterUpstreamHandler(rec), nil
+	}
+	cl.mu.Unlock()
+
+	// Temporarily restore Node 1's w.auth to tok-v1 right before tick to force the stale in-flight 401 race.
+	cl.nodes[0].engine.updateHeldOwnerAuth(acctID, accountAuthSnapshot{
+		AccessToken:      "tok-v1",
+		ChatGPTAccountID: "org-950",
+		Persona:          ResolvePersona(testClusterUA, DefaultOriginator, "0.179.0"),
+	})
+	cl.Advance(275 * time.Second)
+	cl.TickAllOwners(ctx)
+	cl.FlushAll(ctx)
+	assertZeroPlaintextAuthInL1("after stale-token background 401 race")
+
+	if !rotatedDuringInflight {
+		t.Fatal("expected stale-token 401 race handler to trigger")
+	}
+	if snap, held := cl.nodes[0].engine.ownerAuthSnapshot(acctID); !held || snap.AccessToken != "tok-v2" {
+		t.Fatalf("Owner Node 1 falsely aborted or failed to reload tok-v2: held=%v token=%q", held, snap.AccessToken)
+	}
+
+	// 3. Persistent WebSocket subsequent frame (`WebSocket: true`, `PreviousResponseID != ""`) carrying
+	//    frozen stale `s.pacct` tok-v1 on Node 1 AND Node 3 MUST NOT overwrite `cli:auth` (tok-v2) or Owner `w.auth`!
+	wsTurn := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + 30)
+	for _, idx := range []int{0, 2} {
+		_, err := cl.nodes[idx].engine.PrepareRequest(ctx, PrepareInput{
+			AccountID:          acctID,
+			AccountType:        "codex_oauth",
+			AccessToken:        "tok-v1", // frozen stale s.pacct token!
+			ChatGPTAccountID:   "org-950",
+			UserAgent:          testClusterUA,
+			TelemetryEnabled:   true,
+			WebSocket:          true,
+			PreviousResponseID: "resp_ws_prev_1",
+			LogicalThreadID:    thr,
+			TurnID:             wsTurn,
+			Model:              "gpt-5.3-codex",
+		})
+		if err != nil {
+			t.Fatalf("WS frozen-token PrepareRequest on node %d: %v", idx+1, err)
+		}
+	}
+	cl.FlushAll(ctx)
+	assertZeroPlaintextAuthInL1("after WS frozen-token continuation")
+
+	if snap, held := cl.nodes[0].engine.ownerAuthSnapshot(acctID); !held || snap.AccessToken != "tok-v2" {
+		t.Fatalf("WS frozen tok-v1 overwrote Owner w.auth: held=%v token=%q", held, snap.AccessToken)
+	}
+	rawKVAuth, found, err := cl.nodes[1].host.KV().Get(ctx, Namespace, keyClientAuth(acctID))
+	if err != nil || !found {
+		t.Fatalf("expected cli:auth in KV: found=%v err=%v", found, err)
+	}
+	var storedAuth accountAuthSnapshot
+	if err := json.Unmarshal(rawKVAuth, &storedAuth); err != nil || storedAuth.AccessToken != "tok-v2" {
+		t.Fatalf("WS frozen tok-v1 polluted Redis cli:auth: got %q (err=%v)", storedAuth.AccessToken, err)
+	}
+
+	// 4. Foreground 403 (e.g. model_not_found) MUST NOT abort owner or wipe cli:auth!
+	obs403, _ := json.Marshal(map[string]any{
+		"kind":       "headers",
+		"transport":  "http",
+		"url":        "https://chatgpt.com/backend-api/codex/responses",
+		"status":     403,
+		"account_id": acctID,
+		"thread_id":  thr,
+		"turn_id":    wsTurn,
+	})
+	cl.nodes[1].engine.OnStdoutLine(obs403)
+	cl.FlushAll(ctx)
+	if snap, held := cl.nodes[0].engine.ownerAuthSnapshot(acctID); !held || snap.AccessToken != "tok-v2" {
+		t.Fatalf("foreground 403 falsely aborted owner: held=%v token=%q", held, snap.AccessToken)
+	}
+
+	// 5. Foreground 401 -> Core Refresh -> immediate retry 200 on same turn (P1-1 single-step prev chain):
+	//    Attempt 1 prepares turnRetry with tok-v2; Core gets 401, refreshes to tok-v3, and calls PrepareRequest
+	//    again for turnRetry with tok-v3 BEFORE Attempt 1's delayed stdout headers(401) arrives!
+	//    - Attempt 1's headers(401) must bind to prev (tok-v2), see cli:auth is already tok-v3, and NOT abort owner;
+	//    - Attempt 2's turn_done(200) must still find the active tok-v3 turn record and emit codex_turn_event!
+	cl.ClearSentRequests()
+	turnRetry := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + 40)
+	prepAttempt1, err := cl.nodes[1].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:        acctID,
+		AccountType:      "codex_oauth",
+		AccessToken:      "tok-v2",
+		ChatGPTAccountID: "org-950",
+		UserAgent:        testClusterUA,
+		TelemetryEnabled: true,
+		LogicalThreadID:  thr,
+		TurnID:           turnRetry,
+		Model:            "gpt-5.3-codex",
+	})
+	if err != nil {
+		t.Fatalf("Attempt 1 PrepareRequest(tok-v2): %v", err)
+	}
+	prepAttempt2, err := cl.nodes[1].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:        acctID,
+		AccountType:      "codex_oauth",
+		AccessToken:      "tok-v3",
+		ChatGPTAccountID: "org-950",
+		UserAgent:        testClusterUA,
+		TelemetryEnabled: true,
+		LogicalThreadID:  thr,
+		TurnID:           prepAttempt1.PoolDecision.TurnID,
+		Model:            "gpt-5.3-codex",
+	})
+	if err != nil {
+		t.Fatalf("Attempt 2 retry PrepareRequest(tok-v3): %v", err)
+	}
+	cl.FlushAll(ctx)
+
+	delayedAttempt1Obs401, _ := json.Marshal(map[string]any{
+		"kind":       "headers",
+		"transport":  "http",
+		"url":        "https://chatgpt.com/backend-api/codex/responses",
+		"status":     401,
+		"account_id": acctID,
+		"thread_id":  prepAttempt1.PoolDecision.ThreadID,
+		"turn_id":    prepAttempt1.PoolDecision.TurnID,
+	})
+	cl.nodes[1].engine.OnStdoutLine(delayedAttempt1Obs401)
+	cl.FlushAll(ctx)
+
+	if snap, held := cl.nodes[0].engine.ownerAuthSnapshot(acctID); !held || snap.AccessToken != "tok-v3" {
+		t.Fatalf("delayed Attempt 1 401 falsely aborted owner after refresh to tok-v3: held=%v token=%q", held, snap.AccessToken)
+	}
+
+	attempt2Done200, _ := json.Marshal(map[string]any{
+		"kind":             "turn_done",
+		"transport":        "http",
+		"url":              "https://chatgpt.com/backend-api/codex/responses",
+		"status":           200,
+		"account_id":       acctID,
+		"thread_id":        prepAttempt2.PoolDecision.ThreadID,
+		"turn_id":          prepAttempt2.PoolDecision.TurnID,
+		"response_id":      "resp_retry_ok",
+		"completed_status": "completed",
+		"duration_ms":      250,
+	})
+	cl.nodes[1].engine.OnStdoutLine(attempt2Done200)
+	cl.FlushAll(ctx)
+	assertZeroPlaintextAuthInL1("after retry 200 turn_done")
+
+	var sawRetryTurnEvent bool
+	for _, r := range cl.SentRequests() {
+		if r.AccountID == acctID && r.Path == "/backend-api/codex/analytics-events/events" {
+			for _, ev := range gjson.GetBytes(r.Body, "events").Array() {
+				if ev.Get("event_type").Str == "codex_turn_event" &&
+					ev.Get("event_params.turn_id").Str == prepAttempt2.PoolDecision.TurnID {
+					sawRetryTurnEvent = true
+					if gotAuth, _ := r.headerCI("authorization"); gotAuth != "Bearer tok-v3" {
+						t.Fatalf("retry codex_turn_event used stale token %q, want Bearer tok-v3", gotAuth)
+					}
+				}
+			}
+		}
+	}
+	if !sawRetryTurnEvent {
+		t.Fatal("Attempt 2 retry turn_done(200) failed to emit codex_turn_event (activeTurnRecord prematurely consumed by 401)")
+	}
+}
+
+func TestClusterWS426FallbackPreservesCookiesTurnStateAndTurnRecord(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 19, 19, 0, 0, 0, time.UTC)
+	cl := newThreeNodeCluster(t, t0)
+
+	const acctID int64 = 951
+	cl.SetAccount(acctID, true, "active")
+
+	thr := MintUUIDv7WithMinTs(cl.Clock().UnixMilli())
+	turn1 := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + 10)
+	prep1, err := cl.nodes[0].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:           acctID,
+		AccountType:         "codex_oauth",
+		AccessToken:         "tok-951",
+		ChatGPTAccountID:    "org-951",
+		UserAgent:           testClusterUA,
+		TelemetryEnabled:    true,
+		WebSocket:           true,
+		LogicalThreadID:     thr,
+		RawClientThreadUUID: thr,
+		TurnID:              turn1,
+		Model:               "gpt-5.3-codex",
+		Fetch:               cl.FetchFunc("plus"),
+	})
+	if err != nil {
+		t.Fatalf("turn1 PrepareRequest: %v", err)
+	}
+	// Seed sticky TurnState + __cflb cookie from step 1 of a multi-step tool turn.
+	done1, _ := json.Marshal(map[string]any{
+		"kind":                   "turn_done",
+		"transport":              "http",
+		"url":                    "https://chatgpt.com/backend-api/codex/responses",
+		"status":                 200,
+		"account_id":             acctID,
+		"proxy_fp":               "direct",
+		"thread_id":              prep1.PoolDecision.ThreadID,
+		"turn_id":                prep1.PoolDecision.TurnID,
+		"turn_state":             "ts-sticky-v1",
+		"response_id":            "resp_1",
+		"has_pending_tool_calls": true,
+		"set_cookies":            []string{"__cflb=cflb-seed; Path=/; Domain=chatgpt.com; HttpOnly; Secure"},
+		"completed_status":       "completed",
+		"duration_ms":            120,
+	})
+	cl.nodes[0].engine.OnStdoutLine(done1)
+	cl.FlushAll(ctx)
+
+	// Step 2 (tool continuation of the same turn) attempts WebSocket first, hits 426 Upgrade Required
+	// with a new __oailb Set-Cookie, then falls back to HTTP POST /responses (200 OK)!
+	cl.ClearSentRequests()
+	prep2, err := cl.nodes[0].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:          acctID,
+		AccountType:        "codex_oauth",
+		AccessToken:        "tok-951",
+		ChatGPTAccountID:   "org-951",
+		UserAgent:          testClusterUA,
+		TelemetryEnabled:   true,
+		WebSocket:          true,
+		IsToolContinuation: true,
+		PreviousResponseID: "resp_1",
+		LogicalThreadID:    thr,
+		TurnID:             prep1.PoolDecision.TurnID,
+		Model:              "gpt-5.3-codex",
+	})
+	if err != nil {
+		t.Fatalf("turn2 PrepareRequest: %v", err)
+	}
+	if prep2.ReplayTurnState != "ts-sticky-v1" {
+		t.Fatalf("expected turn2 ReplayTurnState=ts-sticky-v1, got %q", prep2.ReplayTurnState)
+	}
+
+	ws426, _ := json.Marshal(map[string]any{
+		"kind":        "headers",
+		"transport":   "ws",
+		"url":         "wss://chatgpt.com/backend-api/codex/responses",
+		"status":      426,
+		"account_id":  acctID,
+		"proxy_fp":    "direct",
+		"thread_id":   prep2.PoolDecision.ThreadID,
+		"turn_id":     prep2.PoolDecision.TurnID,
+		"set_cookies": []string{"__oailb=oailb-from-426; Path=/; Secure"},
+	})
+	cl.nodes[0].engine.OnStdoutLine(ws426)
+	cl.FlushAll(ctx)
+
+	// Verify BOTH __cflb (from turn 1) and __oailb (from WS 426) are present (NOT evicted!)
+	// and TurnState in ThreadMeta was NOT wiped by WS 426!
+	rawCookies, okCookies := cl.nodes[0].engine.store.getL1(keyCookies(acctID, "direct"))
+	if !okCookies {
+		t.Fatal("missing CookieJar in L1 after WS 426")
+	}
+	var jarAfter426 CookieJar
+	if err := json.Unmarshal(rawCookies, &jarAfter426); err != nil {
+		t.Fatalf("unmarshal CookieJar: %v", err)
+	}
+	if jarAfter426.Cookies["__cflb"] != "cflb-seed" || jarAfter426.Cookies["__oailb"] != "oailb-from-426" {
+		t.Fatalf("WS 426 evicted or missed load-balancer cookies: got %+v", jarAfter426.Cookies)
+	}
+	rawMeta, okMeta := cl.nodes[0].engine.store.getL1(keyThreadMeta(acctID, thr))
+	if !okMeta {
+		t.Fatal("missing ThreadMeta in L1 after WS 426")
+	}
+	var metaAfter426 ThreadMeta
+	_ = json.Unmarshal(rawMeta, &metaAfter426)
+	if metaAfter426.TurnState != "ts-sticky-v1" || metaAfter426.LastStepFailed {
+		t.Fatalf("WS 426 corrupted ThreadMeta TurnState/LastStepFailed: %+v", metaAfter426)
+	}
+
+	// Now HTTP fallback finishes with 200 OK -> activeTurnRecord must still be intact and emit codex_turn_event!
+	httpFallbackDone, _ := json.Marshal(map[string]any{
+		"kind":             "turn_done",
+		"transport":        "http",
+		"url":              "https://chatgpt.com/backend-api/codex/responses",
+		"status":           200,
+		"account_id":       acctID,
+		"proxy_fp":         "direct",
+		"thread_id":        prep2.PoolDecision.ThreadID,
+		"turn_id":          prep2.PoolDecision.TurnID,
+		"turn_state":       "ts-sticky-v2",
+		"response_id":      "resp_2",
+		"completed_status": "completed",
+		"duration_ms":      190,
+	})
+	cl.nodes[0].engine.OnStdoutLine(httpFallbackDone)
+	cl.FlushAll(ctx)
+
+	var turn2Events int
+	for _, r := range cl.SentRequests() {
+		if r.AccountID == acctID && r.Path == "/backend-api/codex/analytics-events/events" {
+			for _, ev := range gjson.GetBytes(r.Body, "events").Array() {
+				if ev.Get("event_type").Str == "codex_turn_event" &&
+					ev.Get("event_params.turn_id").Str == prep2.PoolDecision.TurnID {
+					turn2Events++
+				}
+			}
+		}
+	}
+	if turn2Events != 1 {
+		t.Fatalf("expected 1 codex_turn_event after WS 426 -> HTTP 200 fallback, got %d", turn2Events)
+	}
+}
+
+func TestClusterConcurrentPoolCASBroadcastDirtyClearAndShardCASRollback(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 19, 20, 0, 10, 0, time.UTC)
+	cl := newThreeNodeCluster(t, t0)
+
+	const acctID int64 = 952
+	cl.SetAccount(acctID, true, "active")
+
+	// 1. Race 4 concurrent logical threads across all 3 nodes simultaneously into resolveAccountPools (MaxSlots=4).
+	//    Pure KVCompareAndSwap must assign 4 distinct outbound SessionSlotPool ThreadIDs with zero lost updates!
+	logicals := make([]string, 4)
+	for i := range logicals {
+		logicals[i] = MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + int64(i*10))
+	}
+	outboundSet := make([]string, 4)
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			node := cl.nodes[idx%len(cl.nodes)]
+			turnID := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + int64(100+idx))
+			prep, err := node.engine.PrepareRequest(ctx, PrepareInput{
+				AccountID:        acctID,
+				AccountType:      "codex_oauth",
+				AccessToken:      "tok-952",
+				ChatGPTAccountID: "org-952",
+				UserAgent:        testClusterUA,
+				TelemetryEnabled: true,
+				LogicalThreadID:  logicals[idx],
+				TurnID:           turnID,
+				Model:            "gpt-5.3-codex",
+				Fetch:            cl.FetchFunc("plus"),
+			})
+			if err != nil {
+				t.Errorf("concurrent PrepareRequest %d: %v", idx, err)
+				return
+			}
+			outboundSet[idx] = prep.PoolDecision.ThreadID
+		}(i)
+	}
+	wg.Wait()
+	cl.FlushAll(ctx)
+
+	uniqueSlots := map[string]bool{}
+	for _, tid := range outboundSet {
+		if tid != "" {
+			uniqueSlots[tid] = true
+		}
+	}
+	if len(uniqueSlots) != 4 {
+		t.Fatalf("expected 4 distinct SessionSlotPool outbound ThreadIDs under concurrent CAS, got %d (%v)", len(uniqueSlots), outboundSet)
+	}
+
+	// 2. Verify handleBroadcast(non-empty payload) clears dirty on peer node so flushDirty does NOT clobber newer broadcast!
+	staleKey := "thr:test:dirty-clear"
+	cl.nodes[1].engine.store.stageDirty(staleKey, []byte(`{"v":"stale"}`), TTLThreadMeta)
+	cl.nodes[0].engine.store.publishState(ctx, BroadcastEventClientStateSync, staleKey, []byte(`{"v":"fresh"}`), TTLThreadMeta)
+	if err := cl.nodes[0].host.KV().Set(ctx, Namespace, staleKey, []byte(`{"v":"fresh"}`), TTLThreadMeta); err != nil {
+		t.Fatalf("KV.Set fresh: %v", err)
+	}
+	// Flushing Node 2 must NOT overwrite KV back to {"v":"stale"}!
+	if err := cl.nodes[1].engine.store.flushDirty(ctx); err != nil {
+		t.Fatalf("Node 2 flushDirty: %v", err)
+	}
+	if gotRaw, ok, _ := cl.nodes[0].host.KV().Get(ctx, Namespace, staleKey); !ok || string(gotRaw) != `{"v":"fresh"}` {
+		t.Fatalf("Node 2 flushDirty overwrote newer peer broadcast in KV: got %s", gotRaw)
+	}
+
+	// 3. Force 9 consecutive CAS conflicts on Node 2's OTLP shard flush (P2-1):
+	//    flushLocalShardsAndDirty MUST return errShardCASExhausted and roll the delta back into RAM,
+	//    so once CAS contention clears, the next flush + harvest exports the exact count with 0 lost data!
+	persona := ResolvePersona(testClusterUA, DefaultOriginator, "0.179.0")
+	dur150 := int64(150)
+	now := cl.Clock()
+	cl.nodes[1].engine.recordShardMutation(acctID, now, func(sh *OtelMinuteShard) {
+		sh.RecordTurnMetrics(persona, "gpt-5.3-codex", false, BridgeWireObservation{
+			Kind:            ObsKindTurnDone,
+			Status:          200,
+			AccountID:       acctID,
+			CompletedStatus: "completed",
+			DurationMs:      &dur150,
+		}, now.UnixNano())
+	})
+
+	cl.nodes[1].host.kv.casMu.Lock()
+	cl.nodes[1].host.kv.casOverride = func(ns, key string, _ pluginsdk.KVCASRequest) (pluginsdk.KVCASResult, error, bool) {
+		if strings.HasPrefix(key, "otel:shard:") {
+			return pluginsdk.KVCASResult{Swapped: false, Found: true, Current: []byte(`{}`)}, nil, true
+		}
+		return pluginsdk.KVCASResult{}, nil, false
+	}
+	cl.nodes[1].host.kv.casMu.Unlock()
+
+	if err := cl.nodes[1].engine.flushLocalShardsAndDirty(ctx); err == nil {
+		t.Fatal("expected flushLocalShardsAndDirty to return error on 9 consecutive shard CAS conflicts")
+	}
+
+	// Remove CAS conflict override, flush again, advance +65s, and verify exact count == 5 (4 initial turns + 1 rolled-back turn)!
+	cl.nodes[1].host.kv.casMu.Lock()
+	cl.nodes[1].host.kv.casOverride = nil
+	cl.nodes[1].host.kv.casMu.Unlock()
+
+	if err := cl.nodes[1].engine.flushLocalShardsAndDirty(ctx); err != nil {
+		t.Fatalf("retry flushLocalShardsAndDirty after CAS contention cleared: %v", err)
+	}
+	cl.ClearSentRequests()
+	cl.Advance(65 * time.Second)
+	cl.TickAllOwners(ctx)
+
+	var harvested uint64
+	for _, r := range cl.SentRequests() {
+		if r.AccountID == acctID && r.Path == "/otlp/v1/metrics" {
+			harvested += extractOTLPHistogramCount(t, r.Body, "codex.turn.e2e_duration_ms", false)
+		}
+	}
+	// Note: the 4 initial PrepareRequests didn't emit turn_done, so only the 1 rolled-back RecordTurnMetrics was recorded!
+	if harvested != 1 {
+		t.Fatalf("harvested count after shard CAS rollback = %d, want exact 1 (zero data loss)", harvested)
 	}
 }

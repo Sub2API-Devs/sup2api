@@ -62,7 +62,7 @@ var linuxDistroPrefixes = []string{
 	"linux", "ubuntu", "debian", "arch", "fedora", "alpine", "rocky", "alma",
 	"redhat", "red hat", "centos", "nixos", "opensuse", "suse", "manjaro",
 	"mint", "pop", "kali", "gentoo", "endeavouros", "cachyos", "zorin",
-	"elementary", "raspbian", "wolfi", "void", "alpaquita", "alt linux",
+	"elementary", "raspbian", "raspberry", "wolfi", "void", "alpaquita", "alt linux",
 	"amazon linux", "aosc", "artix", "bluefin", "garuda", "instantos",
 	"mabox", "mariner", "nobara", "uos", "opencloudos", "euleros", "oracle linux",
 	"pikaos", "solus", "ultramarine",
@@ -141,30 +141,6 @@ func appServerUserAgent(ua string) string {
 // with an optional " ({client}; {version})" suffix, allowing spaces inside
 // "{originator}" (such as "Codex Desktop").
 var officialUserAgentRE = regexp.MustCompile(`^([^/\r\n]+)/([^\s(/]+) \(([^()]*)\) ([^\s()]+)(?: \(([^()]*)\))?$`)
-
-// officialVersionUserAgentRE is officialUserAgentRE for the official
-// originators (codex-tui, codex_cli_rs), capturing the parts around the two
-// versions: the originator, " ({os}; {arch}) {terminal}" and the suffix's
-// client.
-var officialVersionUserAgentRE = regexp.MustCompile(`^(codex-tui|codex_cli_rs)/[^\s(/]+( \([^()]*\) [^\s()]+)(?: \(([^();]*); [^()]*\))?$`)
-
-// withOfficialVersion names OfficialVersion in a User-Agent of the official
-// shape and originator (both the "{originator}/{version}" prefix and the
-// " ({client}; {version})" suffix), whatever version it was saved with: the
-// request's version header and wire schemas are always OfficialVersion's,
-// so a saved User-Agent follows the plugin's upgrades. Any other
-// User-Agent is kept as it is (docs/PLUGIN-CODEX.md §47.3).
-func withOfficialVersion(ua string) string {
-	m := officialVersionUserAgentRE.FindStringSubmatchIndex(ua)
-	if m == nil {
-		return ua
-	}
-	out := ua[m[2]:m[3]] + "/" + OfficialVersion + ua[m[4]:m[5]]
-	if m[6] >= 0 {
-		out += " (" + ua[m[6]:m[7]] + "; " + OfficialVersion + ")"
-	}
-	return out
-}
 
 // isLegacyDefaultUserAgent reports whether ua is, character for character,
 // the plugin's former default User-Agent on this host (osinfo_legacy.go).
@@ -400,9 +376,9 @@ func userAgentSystem(ua string) string {
 }
 
 // explicitSandboxForUserAgent maps the system of a User-Agent string
-// (userAgentSystem) to the matching `codex-rs` sandbox identifier
-// (`"seatbelt"` for macOS, `"windows"` for Windows, `"landlock"` for Linux
-// distributions), or `""` when no recognized OS token is present.
+// (userAgentSystem) to the matching `codex-rs` 0.179.0 sandbox identifier
+// (`"seatbelt"` for macOS, `"windows_sandbox"` for Windows, `"seccomp"` for
+// Linux distributions), or `""` when no recognized OS token is present.
 func explicitSandboxForUserAgent(ua string) string {
 	sysPart := userAgentSystem(ua)
 	switch {
@@ -1519,8 +1495,9 @@ var clientMetadataInsertOrder = []string{
 // (other keys after, sorted), not Go's sorted map order. On the wire the CLI's
 // `HashMap<String, String>` has a random order (a fresh RandomState per
 // map); a plugin build must be deterministic (conformance: the same input
-// builds the same request), so sub2api-codex-cli re-serializes it with a
-// Rust HashMap right before sending (HTTP and WebSocket).
+// builds the same request). WebSocket frames are re-serialized with a Rust
+// HashMap in sub2api-codex-cli when stamping per-frame metadata, whereas HTTP
+// responses bodies pre-compressed by clitransport pass through zero-copy.
 func marshalClientMetadata(cm map[string]string) []byte {
 	var buf bytes.Buffer
 	buf.WriteByte('{')
@@ -1948,24 +1925,12 @@ func mergeTurnMetadataMap(
 		m["window_number"] = ids.WindowNumber
 		m["context_window_id"] = ids.ContextWindowID
 	} else {
-		if _, ok := m["installation_id"]; ok {
-			m["installation_id"] = ids.InstallationID
-		}
-		if _, ok := m["session_id"]; ok {
-			m["session_id"] = ids.SessionID
-		}
-		if _, ok := m["thread_id"]; ok {
-			m["thread_id"] = ids.ThreadID
-		}
-		if _, ok := m["window_id"]; ok {
-			m["window_id"] = ids.WindowID
-		}
-		if _, ok := m["window_number"]; ok {
-			m["window_number"] = ids.WindowNumber
-		}
-		if _, ok := m["context_window_id"]; ok {
-			m["context_window_id"] = ids.ContextWindowID
-		}
+		delete(m, "installation_id")
+		delete(m, "session_id")
+		delete(m, "thread_id")
+		delete(m, "window_id")
+		delete(m, "window_number")
+		delete(m, "context_window_id")
 	}
 	m["turn_id"] = ids.TurnID
 	if prewarm {
