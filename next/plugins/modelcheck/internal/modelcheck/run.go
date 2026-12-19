@@ -19,6 +19,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/model"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/rules"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier/ikale"
 )
 
 // syncTasks registers JobManual (Enqueue only runs registered tasks) and
@@ -65,10 +66,11 @@ const pollInterval = 3 * time.Second
 // runWindow is how long before its deadline a run stops starting
 // verifications: the longest one takes, so that one started in time is
 // never cut by the run's end. A verification sends its probes at once and
-// each once, so it takes at most probeTimeoutMax, plus a minute for the
-// analysis and probeStoreMargin to store it. The run then continues in a
-// new run (ContinueAfter) with the pairs left running.
-const runWindow = probeTimeoutMax + time.Minute + probeStoreMargin
+// replenishes missing slots up to ikale.MaxRetries waves (each wave at most
+// probeTimeoutMax), plus a minute for the analysis and probeStoreMargin to
+// store it. The run then continues in a new run (ContinueAfter) with the
+// pairs left running.
+const runWindow = (1+ikale.MaxRetries)*probeTimeoutMax + time.Minute + probeStoreMargin
 
 // enqueue marks the pairs running and queues the JobManual run that
 // verifies them; if it cannot be queued they are put in the error state.
@@ -512,7 +514,7 @@ func probeCallError(err error) error {
 const (
 	// probeTimeoutMax is how long one probe may take at most (the user's
 	// 3 minutes; the core allows 15). An answer that would not stop is cut
-	// there and recorded as timed out; it is not sent again.
+	// there and recorded as timed out.
 	probeTimeoutMax = 3 * time.Minute
 	// probeStoreMargin is the time a probe leaves before the run's
 	// deadline, to store the verdict.
@@ -547,8 +549,13 @@ func answerOf(resp *pluginv1.ProbeAccountModelResponse) verifier.Answer {
 }
 
 // mismatchReason is the reason of the automatic disable for mismatched
-// result r: the model detected and its probability.
+// result r: the model detected and its calibrated probability, or the
+// partial valid-sample count when uncalibrated.
 func mismatchReason(r model.Result) string {
+	if r.ProbabilityStatus == verifier.ProbabilityUncalibrated {
+		return fmt.Sprintf("fingerprint mismatch on %s (detected as %s on %d/%d partial samples)",
+			r.Model, r.TopModel, r.ValidSamples, ikale.Challenges)
+	}
 	return fmt.Sprintf("fingerprint mismatch on %s (detected as %s, %.1f%%)", r.Model, r.TopModel, r.TopProbability*100)
 }
 

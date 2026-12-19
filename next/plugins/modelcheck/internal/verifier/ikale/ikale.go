@@ -27,9 +27,21 @@ import (
 // ID is the verifier id.
 const ID = "ikale"
 
-// Challenges is how many challenges one verification sends, all at once;
-// three valid answers give a calibrated ranking.
+// Challenges is how many challenges one verification sends at once; three
+// valid answers give a calibrated ranking.
 const Challenges = 3
+
+// MaxRetries is how many replenishment waves a verification sends at most
+// for challenge slots that did not yet get a valid answer.
+const MaxRetries = 3
+
+// defaultRetryDelay spaces a replenishment wave after an overloaded or 5xx
+// attempt; zero in unit tests.
+const defaultRetryDelay = 2 * time.Second
+
+// minRetryMargin is the time left before ctx's deadline below which no new
+// replenishment wave is started (matches the host run's store margin).
+const minRetryMargin = 35 * time.Second
 
 // Analyzer scores the answers of a verification (*lmfpd.Detector).
 type Analyzer interface {
@@ -47,8 +59,9 @@ type LoadFunc func() (*Data, error)
 
 // Verifier is the Ikale fingerprint verifier.
 type Verifier struct {
-	models []string
-	data   func() (*Data, error)
+	models     []string
+	data       func() (*Data, error)
+	retryDelay time.Duration
 }
 
 // New returns the verifier on the built-in reference data. The detector is
@@ -58,7 +71,9 @@ func New() *Verifier {
 	if err != nil {
 		panic("ikale: the built-in reference data: " + err.Error())
 	}
-	return newVerifier(models, LoadBuiltIn)
+	v := newVerifier(models, LoadBuiltIn)
+	v.retryDelay = defaultRetryDelay
+	return v
 }
 
 func newVerifier(models []string, load LoadFunc) *Verifier {
@@ -83,10 +98,11 @@ func (v *Verifier) Name() manifest.LocalizedText {
 // Models are the models of the built-in reference bank.
 func (v *Verifier) Models() []string { return slices.Clone(v.models) }
 
-// Verify sends Challenges challenges at once, each once, and judges the
-// answers (verifier.Judge). With fewer than Challenges valid answers the
-// verdict is the uncalibrated ranking and its Message says why the others
-// failed; with none, or no ranking, it is an error.
+// Verify sends Challenges challenges at once, replenishes missing slots with
+// fresh challenges concurrently up to MaxRetries times, and judges the
+// answers (verifier.Judge). Three valid answers judge with calibrated
+// confidence; fewer than three after retries judge by the top-ranked model
+// as a partial match and say why the others failed; none valid is an error.
 func (v *Verifier) Verify(ctx context.Context, claimedModel string, probe verifier.ProbeFunc) (verifier.Verdict, error) {
 	data, err := v.data()
 	if err != nil {
@@ -96,36 +112,114 @@ func (v *Verifier) Verify(ctx context.Context, claimedModel string, probe verifi
 	if err != nil {
 		return verifier.Verdict{ReferenceVersion: data.BuiltAt}, err
 	}
-	trace, outputs := send(ctx, data.Analyzer, generated, probe)
+	trace, outputs := v.send(ctx, data.Analyzer, generated, probe)
 	verdict, err := judge(claimedModel, data.Analyzer, trace, outputs)
 	verdict.ReferenceVersion = data.BuiltAt
 	return verdict, err
 }
 
-// send probes every challenge at once and records each probe; an answer is
-// checked by the detector alone (diagnose). outputs holds the answers, an
-// empty text for a failed probe.
-func send(ctx context.Context, analyzer Analyzer, generated []lmfpd.Challenge, probe verifier.ProbeFunc) (verifier.Trace, []lmfpd.Output) {
-	trace := verifier.Trace{Samples: make([]verifier.Sample, len(generated))}
-	outputs := make([]lmfpd.Output, len(generated))
+// slot tracks one of the Challenges positions across the initial send and
+// up to MaxRetries replenishments.
+type slot struct {
+	output    lmfpd.Output
+	sample    verifier.Sample
+	ok        bool
+	retryable bool
+	backoff   bool
+}
+
+func (s *slot) probeOne(ctx context.Context, analyzer Analyzer, ch lmfpd.Challenge, probe verifier.ProbeFunc) {
+	start := time.Now()
+	ans, err := probe(ctx, ch.Prompt)
+	att := verifier.NewAttempt(ans, err, time.Since(start))
+	out := lmfpd.Output{ExpectedCount: ch.ExpectedCount}
+	s.ok, s.retryable, s.backoff = false, false, false
+	if err == nil {
+		out.Text = ans.Text
+		att.Diagnostic = diagnose(analyzer, out)
+		if att.Diagnostic != nil && att.Diagnostic.Accepted {
+			s.ok = true
+		} else {
+			att.Outcome = verifier.OutcomeInvalid
+			s.retryable = true
+		}
+	} else {
+		s.retryable = verifier.Retryable(err)
+		s.backoff = att.Outcome == verifier.OutcomeOverloaded || att.Status >= 500
+	}
+	s.output = out
+	s.sample.ExpectedCount = ch.ExpectedCount
+	s.sample.Attempts = append(s.sample.Attempts, att)
+}
+
+// send probes every challenge at once, then replenishes slots that did not
+// yet produce a valid answer (and did not fail permanently) with fresh
+// challenges concurrently, up to MaxRetries waves.
+func (v *Verifier) send(ctx context.Context, analyzer Analyzer, generated []lmfpd.Challenge, probe verifier.ProbeFunc) (verifier.Trace, []lmfpd.Output) {
+	slots := make([]slot, len(generated))
 	var wg sync.WaitGroup
-	for i, g := range generated {
-		outputs[i].ExpectedCount = g.ExpectedCount
-		wg.Go(func() {
-			start := time.Now()
-			ans, err := probe(ctx, g.Prompt)
-			att := verifier.NewAttempt(ans, err, time.Since(start))
-			if err == nil {
-				outputs[i].Text = ans.Text
-				if att.Diagnostic = diagnose(analyzer, outputs[i]); att.Diagnostic == nil || !att.Diagnostic.Accepted {
-					att.Outcome = verifier.OutcomeInvalid
-				}
-			}
-			trace.Samples[i] = verifier.Sample{ExpectedCount: g.ExpectedCount, Attempts: []verifier.Attempt{att}}
-		})
+	for i, ch := range generated {
+		wg.Go(func() { slots[i].probeOne(ctx, analyzer, ch, probe) })
 	}
 	wg.Wait()
+
+	for retry := 1; retry <= MaxRetries && canRetry(ctx); retry++ {
+		var pending []int
+		needBackoff := false
+		for i := range slots {
+			if !slots[i].ok && slots[i].retryable {
+				pending = append(pending, i)
+				needBackoff = needBackoff || slots[i].backoff
+			}
+		}
+		if len(pending) == 0 {
+			break
+		}
+		if needBackoff && v.retryDelay > 0 && !sleepCtx(ctx, v.retryDelay*time.Duration(retry)) {
+			break
+		}
+		if !canRetry(ctx) {
+			break
+		}
+		fresh, err := lmfpd.GenerateChallenges(len(pending))
+		if err != nil {
+			break
+		}
+		for j, idx := range pending {
+			ch := fresh[j]
+			wg.Go(func() { slots[idx].probeOne(ctx, analyzer, ch, probe) })
+		}
+		wg.Wait()
+	}
+
+	trace := verifier.Trace{Samples: make([]verifier.Sample, len(slots))}
+	outputs := make([]lmfpd.Output, len(slots))
+	for i := range slots {
+		trace.Samples[i] = slots[i].sample
+		outputs[i] = slots[i].output
+	}
 	return trace, outputs
+}
+
+func canRetry(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if d, ok := ctx.Deadline(); ok && time.Until(d) <= minRetryMargin {
+		return false
+	}
+	return true
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // judge analyzes the answers of trace and judges claimedModel on them. The

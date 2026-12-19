@@ -406,9 +406,10 @@ export interface FirstModelBadge {
 }
 
 /**
- * The first model's badge: its top model and calibrated percentage when
- * matched or mismatched; else its state ("? Insufficient samples",
- * "Pending"), never an uncalibrated share. Null without models.
+ * The first model's badge: its top model and calibrated percentage (or
+ * "partial n/3" when judged on partial samples) when matched or mismatched;
+ * else its state ("? Insufficient samples", "Pending"), never an uncalibrated
+ * share. Null without models.
  */
 export function firstModelBadge(s: AccountSummary): FirstModelBadge | null {
   const m = s.models[0]
@@ -416,7 +417,13 @@ export function firstModelBadge(s: AccountSummary): FirstModelBadge | null {
   const verdict = m.state === 'matched' || m.state === 'mismatched'
   const mark = verdict || m.state === 'insufficient' || m.state === 'low_confidence' ? stateMark(m.state) : ''
   const model = verdict ? m.top_model : ''
-  const pct = model && calibrated(m) ? percent(m.top_probability) : ''
+  const pct = model
+    ? calibrated(m)
+      ? percent(m.top_probability)
+      : partialVerdict(m)
+        ? useMcHost().t('badge.partial', { n: m.valid_samples ?? 0, total: PROBES })
+        : ''
+    : ''
   const text = [mark, model || useMcHost().t(`state.${m.state}`), pct].filter(Boolean).join(' ')
   return { tone: stateTone(m.state), mark, model, pct, text }
 }
@@ -480,9 +487,16 @@ export const percent = (p: number) => `${((Number(p) || 0) * 100).toFixed(1)}%`
 /** Whether a verdict carries a confidence (a calibrated probability). */
 export const calibrated = (r: { probability_status?: string }) => r.probability_status === 'reference_calibrated'
 
-/** A verdict's confidence: its probability in percent, or "confidence unavailable · based on n/3 valid samples". */
-export const confidence = (r: { probability_status?: string; top_probability: number; valid_samples?: number }) =>
-  calibrated(r) ? percent(r.top_probability) : useMcHost().t('status.noConfidence', { n: r.valid_samples ?? 0, total: PROBES })
+/** Whether a matched or mismatched verdict was judged on fewer than PROBES valid samples (no calibrated confidence). */
+export const partialVerdict = (r: { state?: string; probability_status?: string; valid_samples?: number }) =>
+  (r.state === 'matched' || r.state === 'mismatched') && !calibrated(r) && (r.valid_samples ?? 0) > 0 && (r.valid_samples ?? 0) < PROBES
+
+/** A verdict's confidence: its probability in percent, a partial-match note, or "confidence unavailable · based on n/3 valid samples". */
+export const confidence = (r: { state?: string; probability_status?: string; top_probability: number; valid_samples?: number }) => {
+  if (calibrated(r)) return percent(r.top_probability)
+  const params = { n: r.valid_samples ?? 0, total: PROBES }
+  return partialVerdict(r) ? useMcHost().t('status.partialConfidence', params) : useMcHost().t('status.noConfidence', params)
+}
 
 /** The date of a reference data built_at ("2026-12-14"), or ''. */
 export const referenceDate = (builtAt: string | null | undefined) => (builtAt ?? '').slice(0, 10)

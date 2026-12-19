@@ -169,49 +169,103 @@ func TestVerifyConcurrent(t *testing.T) {
 	}
 }
 
-// TestVerifyOutcomes: n valid answers of 3, nothing re-sent. 3 judge with
-// the calibrated probability, 1 or 2 give the uncalibrated ranking
-// (insufficient) and say why the others failed, 0 is an error that lists
-// every failure.
+// TestVerifyOutcomes covers calibrated verdicts, replenishment up to
+// MaxRetries, fallback to partial-sample verdicts once retries are exhausted,
+// non-retryable 4xx failures, and all-failed runs.
 func TestVerifyOutcomes(t *testing.T) {
 	short := func() (verifier.Answer, error) { return verifier.Answer{Text: "1, 2, 3", FinishReason: "stop"}, nil }
-	partial := &lmfpd.Analysis{Decision: "partial", UsedOutputs: 2, Results: []lmfpd.AnalysisResult{{Model: "claude-x", Score: 2}, {Model: "gpt-6-astra", Score: 1}}}
+	authErr := &verifier.ProbeError{StatusCode: 401, Code: "token_revoked", Message: "revoked"}
+	badReq := &verifier.ProbeError{StatusCode: 400, Code: "invalid_request", Message: "no"}
+	partial2 := &lmfpd.Analysis{Decision: "partial", UsedOutputs: 2, Results: []lmfpd.AnalysisResult{{Model: "claude-x", Score: 2}, {Model: "gpt-6-astra", Score: 1}}}
+	partial1Match := &lmfpd.Analysis{Decision: "partial", UsedOutputs: 1, Results: []lmfpd.AnalysisResult{{Model: "gpt-6-astra", Score: 3.5}, {Model: "claude-x", Score: 1.2}}}
 	for name, c := range map[string]struct {
-		replies  []func() (verifier.Answer, error)
-		analysis *lmfpd.Analysis
-		decision string
-		valid    int
-		message  string
-		outcomes []string
+		replies   []func() (verifier.Answer, error)
+		analysis  *lmfpd.Analysis
+		wantCalls int
+		decision  string
+		probStat  string
+		valid     int
+		message   string
+		outcomes  []string
 	}{
-		"3 valid, mismatched": {
-			replies:  []func() (verifier.Answer, error){ok, ok, ok},
-			analysis: scored(lmfpd.AnalysisResult{Model: "claude-x", Score: 2, Probability: p(0.8)}),
-			decision: verifier.DecisionMismatched, valid: 3,
+		"3 valid immediately, mismatched": {
+			replies:   []func() (verifier.Answer, error){ok, ok, ok},
+			analysis:  scored(lmfpd.AnalysisResult{Model: "claude-x", Score: 2, Probability: p(0.8)}),
+			wantCalls: 3, decision: verifier.DecisionMismatched, probStat: verifier.ProbabilityCalibrated, valid: 3,
 			outcomes: []string{"ok", "ok", "ok"},
 		},
-		"3 valid, low confidence": {
-			replies:  []func() (verifier.Answer, error){ok, ok, ok},
-			analysis: scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 2, Probability: p(0.6)}),
-			decision: verifier.DecisionLowConfidence, valid: 3,
+		"3 valid immediately, low confidence": {
+			replies:   []func() (verifier.Answer, error){ok, ok, ok},
+			analysis:  scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 2, Probability: p(0.6)}),
+			wantCalls: 3, decision: verifier.DecisionLowConfidence, probStat: verifier.ProbabilityCalibrated, valid: 3,
 			outcomes: []string{"ok", "ok", "ok"},
 		},
-		"2 valid": {
-			replies:  []func() (verifier.Answer, error){ok, fails(timedOut), ok},
-			analysis: partial, decision: verifier.DecisionInsufficient, valid: 2,
+		"replenished to 3 valid on retry 1": {
+			replies:   []func() (verifier.Answer, error){ok, fails(timedOut), ok, ok},
+			analysis:  scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 3, Probability: p(0.95)}),
+			wantCalls: 4, decision: verifier.DecisionMatched, probStat: verifier.ProbabilityCalibrated, valid: 3,
+			outcomes: []string{"ok", "ok", "ok"},
+		},
+		"replenished 2 missing slots concurrently across 2 retries": {
+			replies:   []func() (verifier.Answer, error){ok, short, fails(overloaded), ok, short, ok},
+			analysis:  scored(lmfpd.AnalysisResult{Model: "claude-x", Score: 3, Probability: p(0.99)}),
+			wantCalls: 6, decision: verifier.DecisionMismatched, probStat: verifier.ProbabilityCalibrated, valid: 3,
+			outcomes: []string{"ok", "ok", "ok"},
+		},
+		"2 valid after 3 failed retries judges partial mismatch": {
+			replies:   []func() (verifier.Answer, error){ok, fails(timedOut), ok, short, fails(overloaded), fails(timedOut)},
+			analysis:  partial2,
+			wantCalls: 6, decision: verifier.DecisionMismatched, probStat: verifier.ProbabilityUncalibrated, valid: 2,
 			message:  "2/3 valid answers: 1 timed out",
 			outcomes: []string{"ok", "timeout", "ok"},
 		},
-		"0 valid: failures": {
-			replies:  []func() (verifier.Answer, error){fails(timedOut), fails(overloaded), fails(timedOut)},
-			message:  "no answer of 3: 2 timed out, 1 overloaded",
-			outcomes: []string{"timeout", "overloaded", "timeout"},
+		"1 valid after 3 failed retries on 2 slots judges partial match": {
+			replies: []func() (verifier.Answer, error){
+				ok, fails(timedOut), fails(timedOut),
+				fails(timedOut), fails(timedOut),
+				fails(timedOut), fails(timedOut),
+				fails(timedOut), fails(timedOut),
+			},
+			analysis:  partial1Match,
+			wantCalls: 9, decision: verifier.DecisionMatched, probStat: verifier.ProbabilityUncalibrated, valid: 1,
+			message:  "1/3 valid answers: 2 timed out",
+			outcomes: []string{"ok", "timeout", "timeout"},
 		},
-		"0 valid: refused answers": {
-			replies:  []func() (verifier.Answer, error){short, short, fails(&verifier.ProbeError{StatusCode: 400, Code: "invalid_request", Message: "no"})},
-			analysis: &lmfpd.Analysis{Decision: "unscorable", Evidence: lmfpd.Evidence{Reason: "too few numbers"}},
-			message:  "not ranked (unscorable): too few numbers (2 invalid answer, 1 failed: probe failed (HTTP 400 invalid_request): no)",
-			outcomes: []string{"invalid", "invalid", "error"},
+		"1 valid + 2 permanent 400 errors does not retry": {
+			replies:   []func() (verifier.Answer, error){ok, fails(badReq), fails(badReq)},
+			analysis:  partial1Match,
+			wantCalls: 3, decision: verifier.DecisionMatched, probStat: verifier.ProbabilityUncalibrated, valid: 1,
+			message:  "1/3 valid answers: 2 failed: probe failed (HTTP 400 invalid_request): no",
+			outcomes: []string{"ok", "error", "error"},
+		},
+		"0 valid: permanent 401 errors do not retry": {
+			replies:   []func() (verifier.Answer, error){fails(authErr), fails(authErr), fails(authErr)},
+			wantCalls: 3,
+			message:   "no answer of 3: 3 failed: probe failed (HTTP 401 token_revoked): revoked",
+			outcomes:  []string{"error", "error", "error"},
+		},
+		"0 valid after 3 retries: transient failures": {
+			replies: []func() (verifier.Answer, error){
+				fails(timedOut), fails(overloaded), fails(timedOut),
+				fails(timedOut), fails(overloaded), fails(timedOut),
+				fails(timedOut), fails(overloaded), fails(timedOut),
+				fails(timedOut), fails(overloaded), fails(timedOut),
+			},
+			wantCalls: 12,
+			message:   "no answer of 3: 2 timed out, 1 overloaded",
+			outcomes:  []string{"timeout", "overloaded", "timeout"},
+		},
+		"0 valid after 3 retries: refused answers": {
+			replies: []func() (verifier.Answer, error){
+				short, short, fails(badReq),
+				short, short,
+				short, short,
+				short, short,
+			},
+			analysis:  &lmfpd.Analysis{Decision: "unscorable", Evidence: lmfpd.Evidence{Reason: "too few numbers"}},
+			wantCalls: 9,
+			message:   "not ranked (unscorable): too few numbers (2 invalid answer, 1 failed: probe failed (HTTP 400 invalid_request): no)",
+			outcomes:  []string{"invalid", "invalid", "error"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -222,28 +276,54 @@ func TestVerifyOutcomes(t *testing.T) {
 			v := testVerifier(t, an)
 			f := &fakeProber{replies: c.replies}
 			got, err := v.Verify(context.Background(), "gpt-6-astra", f.probe)
-			if f.calls != 3 {
-				t.Fatalf("probes sent %d, want 3 (none re-sent)", f.calls)
+			if f.calls != c.wantCalls {
+				t.Fatalf("probes sent %d, want %d", f.calls, c.wantCalls)
 			}
 			if (err != nil) != (c.decision == "") || got.Message != c.message || got.ReferenceVersion != "built" {
 				t.Fatalf("verdict %+v, err %v", got, err)
 			}
-			if err == nil && (got.Decision != c.decision || got.ValidSamples != c.valid) {
+			if err == nil && (got.Decision != c.decision || got.ValidSamples != c.valid || got.ProbabilityStatus != c.probStat) {
 				t.Fatalf("verdict = %+v", got)
 			}
-			if c.decision == verifier.DecisionInsufficient && (got.TopModel != "claude-x" || got.TopProbability != 0 || got.ProbabilityStatus != verifier.ProbabilityUncalibrated) {
-				t.Fatalf("insufficient verdict = %+v", got)
+			if err == nil && c.probStat == verifier.ProbabilityUncalibrated && got.TopProbability != 0 {
+				t.Fatalf("uncalibrated probability = %v", got.TopProbability)
 			}
 			outcomes := make([]string, len(got.Trace.Samples))
 			for i, s := range got.Trace.Samples {
-				outcomes[i] = s.Attempts[0].Outcome
+				outcomes[i] = s.Attempts[len(s.Attempts)-1].Outcome
 			}
-			// The replies go to the probes in the order they arrive.
 			slices.Sort(outcomes)
 			if want := slices.Sorted(slices.Values(c.outcomes)); !slices.Equal(outcomes, want) {
 				t.Fatalf("outcomes = %v, want %v", outcomes, want)
 			}
 		})
+	}
+}
+
+func TestVerifyBackoffAndNearDeadline(t *testing.T) {
+	an := &analyzer{answers: []*lmfpd.Analysis{
+		scored(lmfpd.AnalysisResult{Model: "gpt-6-astra", Score: 3, Probability: p(0.95)}),
+	}}
+	v := testVerifier(t, an)
+	v.retryDelay = 40 * time.Millisecond
+	f := &fakeProber{replies: []func() (verifier.Answer, error){ok, fails(overloaded), ok, ok}}
+	start := time.Now()
+	got, err := v.Verify(context.Background(), "gpt-6-astra", f.probe)
+	if err != nil || got.Decision != verifier.DecisionMatched || f.calls != 4 || time.Since(start) < 40*time.Millisecond {
+		t.Fatalf("backoff verify: calls=%d elapsed=%s verdict=%+v err=%v", f.calls, time.Since(start), got, err)
+	}
+
+	// Near ctx deadline (<= minRetryMargin): does not start a replenishment wave.
+	anNear := &analyzer{answers: []*lmfpd.Analysis{
+		{Decision: "partial", UsedOutputs: 2, Results: []lmfpd.AnalysisResult{{Model: "claude-x", Score: 2}}},
+	}}
+	vNear := testVerifier(t, anNear)
+	fNear := &fakeProber{replies: []func() (verifier.Answer, error){ok, fails(timedOut), ok}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	gotNear, err := vNear.Verify(ctx, "gpt-6-astra", fNear.probe)
+	if err != nil || fNear.calls != 3 || gotNear.Decision != verifier.DecisionMismatched || gotNear.ValidSamples != 2 {
+		t.Fatalf("near deadline: calls=%d verdict=%+v err=%v", fNear.calls, gotNear, err)
 	}
 }
 

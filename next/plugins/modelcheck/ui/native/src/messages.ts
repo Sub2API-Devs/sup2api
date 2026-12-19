@@ -19,7 +19,8 @@ const zh = {
     matched: '✓ 指纹 {m}/{t}',
     mismatched: '✗ 指纹 {m}/{t}',
     unknown: '? 指纹 {m}/{t}',
-    running: '检测中 {m}/{t}'
+    running: '检测中 {m}/{t}',
+    partial: '部分 {n}/{total}'
   },
   run: {
     now: '立即检测',
@@ -56,6 +57,9 @@ const zh = {
     },
     top3: 'Top-3：{list}',
     noConfidence: '置信度不可用 · 基于 {n}/{total} 条有效样本',
+    partialBadge: '部分匹配 {n}/{total}',
+    partialHint: '补发后仍未凑满 {total} 条有效样本（当前 {n}/{total}），按有效样本排名第一的模型判定',
+    partialConfidence: '部分匹配 · 基于 {n}/{total} 条有效样本（无校准置信度）',
     probabilityHint: '第一名的校准置信度；不低于 75% 才判定相符或不符',
     reference: '参考库 {v}',
     running: '检测进行中…',
@@ -75,7 +79,7 @@ const zh = {
       enabled: '启用模型检测',
       enabledHint: '关闭后不再定时检测，也不再自动停用账号；已有结果保留。',
       verifier: '默认验证组件',
-      verifierHint: '每个模型同时发 3 道题（约消耗 3k 输出 tokens），每道题只发一次、失败不重发，在本地计算候选模型的概率分布。3 条回答都有效且第一名置信度不低于 75% 才判定相符或不符，否则为「置信度不足」或「样本不足」（不触发自动停用）。参考库随插件版本内置。',
+      verifierHint: '每个模型同时发 3 道题（约消耗 3k 输出 tokens），未拿到有效回答的题最多补发 3 次，在本地计算候选模型的得分与概率分布。凑满 3 条有效回答且第一名置信度不低于 75% 判定相符或不符（低于 75% 为「置信度不足」）；补发 3 次后仍只有 1 或 2 条有效回答时，按有效样本排名第一的模型直接判定并标记「部分匹配」。参考库随插件版本内置。',
       schedule: '检测周期（平台内置定时器）',
       scheduleHint: '由平台集群定时任务调度，多节点不重复执行，可在「系统 → 定时任务」查看。',
       cron: 'Cron 表达式',
@@ -184,7 +188,7 @@ const zh = {
   },
   history: {
     title: '最近检测明细',
-    description: '每个模型保留最近 5 次检测：3 条探测各自的结果与耗时、回答原文（每条最多 64 KB）、结束原因与检测器诊断。',
+    description: '每个模型保留最近 5 次检测：3 道挑战题每次发送的结果与耗时、回答原文（每条最多 64 KB）、结束原因与检测器诊断。',
     loadFailed: '加载检测明细失败',
     empty: '还没有检测明细',
     analysis: { scored: '已校准', partial: '仅排名', unscorable: '无法评分', not_model: '不像模型回答' },
@@ -224,7 +228,8 @@ const en: typeof zh = {
     matched: '✓ Fingerprint {m}/{t}',
     mismatched: '✗ Fingerprint {m}/{t}',
     unknown: '? Fingerprint {m}/{t}',
-    running: 'Checking {m}/{t}'
+    running: 'Checking {m}/{t}',
+    partial: 'partial {n}/{total}'
   },
   run: {
     now: 'Check now',
@@ -268,6 +273,9 @@ const en: typeof zh = {
     },
     top3: 'Top-3: {list}',
     noConfidence: 'Confidence unavailable · based on {n}/{total} valid samples',
+    partialBadge: 'Partial {n}/{total}',
+    partialHint: 'Fewer than {total} valid samples after retries ({n}/{total}); judged by the top-ranked model on the valid samples',
+    partialConfidence: 'Partial match · based on {n}/{total} valid samples (no confidence)',
     probabilityHint: 'The calibrated confidence of the top model; it judges matched or mismatched at 75% or more',
     reference: 'Reference data {v}',
     running: 'Checking…',
@@ -287,7 +295,7 @@ const en: typeof zh = {
       enabled: 'Enable model verification',
       enabledHint: 'Off: no scheduled checks and no automatic disabling; existing results are kept.',
       verifier: 'Default verifier',
-      verifierHint: 'Sends 3 challenges per model at once (about 3k output tokens), each once and never again on failure, and computes the probability of each candidate model locally. Only 3 valid answers with a top model at 75% or more judge matched or mismatched; otherwise the result is “low confidence” or “insufficient samples” (no automatic disable). The reference data is built into the plugin version.',
+      verifierHint: 'Sends 3 challenges per model at once (about 3k output tokens), replenishing missing valid answers up to 3 times, and scores the candidate models locally. Three valid answers with a top model at 75% or more judge matched or mismatched (below 75% is “low confidence”); 1 or 2 valid answers left after 3 retries judge directly by the top-ranked model and mark the result as a partial match. The reference data is built into the plugin version.',
       schedule: 'Schedule (platform task)',
       scheduleHint: 'Run as a platform cluster task: never twice across nodes, listed under System → Scheduled tasks.',
       cron: 'Cron expression',
@@ -396,7 +404,7 @@ const en: typeof zh = {
   },
   history: {
     title: 'Recent verification details',
-    description: 'The last 5 verifications of each model: each of the 3 probes with its outcome and time, its answer (up to 64 KB), finish reason and the detector’s diagnostics.',
+    description: 'The last 5 verifications of each model: each of the 3 challenges and its attempts with outcome and time, answer (up to 64 KB), finish reason and the detector’s diagnostics.',
     loadFailed: 'Failed to load the details',
     empty: 'No verification details yet',
     analysis: { scored: 'Calibrated', partial: 'Ranking only', unscorable: 'Unscorable', not_model: 'Not like a model' },

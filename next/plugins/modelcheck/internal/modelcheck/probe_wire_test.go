@@ -58,19 +58,24 @@ func TestProbeCallError(t *testing.T) {
 	}
 }
 
-// The automatic disable names the model detected and its probability.
+// The automatic disable names the model detected and its probability, or the
+// partial valid-sample count when uncalibrated.
 func TestMismatchReason(t *testing.T) {
-	r := model.Result{Model: "gpt-6.1-sol", TopModel: "gpt-5.6-luna", TopProbability: 0.91}
+	r := model.Result{Model: "gpt-6.1-sol", TopModel: "gpt-5.6-luna", TopProbability: 0.91, ProbabilityStatus: verifier.ProbabilityCalibrated}
 	if got := mismatchReason(r); got != "fingerprint mismatch on gpt-6.1-sol (detected as gpt-5.6-luna, 91.0%)" {
 		t.Fatalf("reason = %q", got)
+	}
+	partial := model.Result{Model: "gpt-6.3-astra", TopModel: "gpt-5.6-luna", ValidSamples: 2, ProbabilityStatus: verifier.ProbabilityUncalibrated}
+	if got := mismatchReason(partial); got != "fingerprint mismatch on gpt-6.3-astra (detected as gpt-5.6-luna on 2/3 partial samples)" {
+		t.Fatalf("partial reason = %q", got)
 	}
 }
 
 // A run stops starting verifications early enough for the longest of them
-// (its probes at once, each at most probeTimeoutMax) to end before its
-// deadline, which leaves most of the one-hour task to start them in.
+// (initial wave + up to 3 replenishment waves, each at most probeTimeoutMax)
+// to end before its deadline, leaving most of the one-hour task to start them.
 func TestRunWindow(t *testing.T) {
-	if runWindow != 4*time.Minute+30*time.Second || runWindow > taskTimeout/10 {
+	if runWindow != 13*time.Minute+30*time.Second || runWindow > taskTimeout/4 {
 		t.Fatalf("window = %s, the task has %s", runWindow, taskTimeout)
 	}
 }

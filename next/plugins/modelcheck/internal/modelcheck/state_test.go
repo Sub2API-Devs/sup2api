@@ -21,10 +21,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/modelcheck/internal/verifier"
 )
 
-// TestInsufficientJudgesNothing: a verdict without a calibrated probability
-// is stored as insufficient with its valid samples and no probability,
-// counted apart, and neither disables nor clears the account.
-func TestInsufficientJudgesNothing(t *testing.T) {
+// TestPartialVerdictJudgesAndMarksPartial: an uncalibrated ranking (1 or 2
+// valid samples left after retries) judges matched or mismatched directly by
+// its top-ranked model, keeps ProbabilityUncalibrated and zero probabilities
+// so the UI marks it as a partial match, disables on mismatch with a
+// partial-sample reason, and lifts the disable once matched.
+func TestPartialVerdictJudgesAndMarksPartial(t *testing.T) {
 	e := newEnv(t)
 	e.putConfig(func(c *rules.Config) {
 		c.AutoDisableOnMismatch = true
@@ -39,11 +41,11 @@ func TestInsufficientJudgesNothing(t *testing.T) {
 	}
 	e.tasks.take()
 	resp, err := e.h.App.RunJob(context.Background(), &pluginv1.RunJobRequest{JobId: JobManual, Args: []byte("{}"), Scope: "cluster", Attempt: 1})
-	if err != nil || resp.GetCount() != 1 || resp.GetMessage() != "verified 1: 0 matched, 0 mismatched, 0 low confidence, 1 insufficient, 0 error" {
+	if err != nil || resp.GetCount() != 1 || resp.GetMessage() != "verified 1: 0 matched, 1 mismatched, 0 low confidence, 0 insufficient, 0 error" {
 		t.Fatalf("run = %+v %v", resp, err)
 	}
-	r := e.results(map[string]string{"state": model.StateInsufficient})
-	if r.Stats != (counts{Total: 1, Insufficient: 1}) || len(r.Items) != 1 {
+	r := e.results(map[string]string{"state": model.StateMismatched})
+	if r.Stats != (counts{Total: 1, Mismatched: 1}) || len(r.Items) != 1 {
 		t.Fatalf("results = %+v", r)
 	}
 	it := r.Items[0]
@@ -51,7 +53,9 @@ func TestInsufficientJudgesNothing(t *testing.T) {
 		len(it.TopCandidates) != 2 || it.TopCandidates[0].Probability != 0 {
 		t.Fatalf("item = %+v", it)
 	}
-	if states := e.takeStates(); len(states) != 0 {
+	states := e.takeStates()
+	if len(states) != 1 || states[0].GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE ||
+		states[0].GetReason() != "fingerprint mismatch on gpt-5 (detected as gpt-5.6-luna on 2/3 partial samples)" {
 		t.Fatalf("states = %v", states)
 	}
 	var mism struct {
@@ -63,9 +67,19 @@ func TestInsufficientJudgesNothing(t *testing.T) {
 	}
 	e.do("GET", "/summary", map[string]string{"account_ids": "10"}, nil, http.StatusOK, &sum)
 	s := sum.Accounts["10"]
-	if mism.Count != 0 || s.Insufficient != 1 || s.Mismatched != 0 || len(s.Models) != 1 || s.Models[0].ValidSamples != 2 ||
+	if mism.Count != 1 || s.Insufficient != 0 || s.Mismatched != 1 || len(s.Models) != 1 || s.Models[0].ValidSamples != 2 ||
 		s.Models[0].ProbabilityStatus != verifier.ProbabilityUncalibrated {
 		t.Fatalf("mismatched %d, summary %+v", mism.Count, sum.Accounts)
+	}
+
+	// Recheck with a partial match lifts the plugin's automatic disable.
+	e.ver.set("gpt-5", "gpt-5")
+	e.postRun(map[string]any{"account_ids": []int64{10}})
+	if n := e.runQueued(); n != 1 {
+		t.Fatalf("recheck ran %d", n)
+	}
+	if states = e.takeStates(); len(states) != 1 || states[0].GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR {
+		t.Fatalf("clear states = %v", states)
 	}
 }
 
