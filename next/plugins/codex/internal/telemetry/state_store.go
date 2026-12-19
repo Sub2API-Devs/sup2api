@@ -25,6 +25,7 @@ const (
 	BroadcastTopic = "state.v1"
 
 	TTLClientState     = 24 * time.Hour
+	TTLClientAuth      = 30 * time.Minute
 	TTLCookies         = 24 * time.Hour
 	TTLPool            = 12 * time.Hour
 	TTLThreadMeta      = 4 * time.Hour
@@ -161,6 +162,10 @@ type broadcastMessage struct {
 // Key builders (all under Namespace = "telemetry").
 func keyClientState(accountID int64) string {
 	return "cli:state:" + strconv.FormatInt(accountID, 10)
+}
+
+func keyClientAuth(accountID int64) string {
+	return "cli:auth:" + strconv.FormatInt(accountID, 10)
 }
 
 func keyOwnerAbort(accountID int64) string {
@@ -497,6 +502,35 @@ func (s *stateStore) writeNow(ctx context.Context, items ...pluginsdk.KVItem) er
 		return nil
 	}
 	return s.sendKVSetMany(ctx, valid)
+}
+
+// deleteNow removes keys from dirty staging, local L1, and Host.KV immediately.
+func (s *stateStore) deleteNow(ctx context.Context, keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	valid := make([]string, 0, len(keys))
+	s.mu.Lock()
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		delete(s.dirty, k)
+		valid = append(valid, k)
+	}
+	s.mu.Unlock()
+
+	s.deleteL1(valid...)
+	if s.host == nil || s.host.KV() == nil || len(valid) == 0 {
+		return nil
+	}
+	var firstErr error
+	for chunk := range slices.Chunk(valid, protocol.KVBatchMaxKeys) {
+		if err := pluginsdk.KVDeleteMany(ctx, s.host.KV(), Namespace, chunk); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // flushDirty drains all staged dirty items and writes them with KVSetMany.

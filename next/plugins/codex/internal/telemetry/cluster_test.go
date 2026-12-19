@@ -143,6 +143,11 @@ func (k *clusterNodeKV) DeleteMany(ctx context.Context, ns string, keys []string
 	return pluginsdk.KVDeleteMany(ctx, k.KV, ns, keys)
 }
 
+func (k *clusterNodeKV) CompareAndSwap(ctx context.Context, ns, key string, req pluginsdk.KVCASRequest) (pluginsdk.KVCASResult, error) {
+	k.checkNoBroadcast(ctx, "CompareAndSwap")
+	return pluginsdk.KVCompareAndSwap(ctx, k.KV, ns, key, req)
+}
+
 type clusterNodeHost struct {
 	pluginsdk.Host
 	node   *testClusterNode
@@ -2078,4 +2083,286 @@ func extractOTLPCounterSum(t *testing.T, body []byte, metricName string) int64 {
 		}
 	}
 	return total
+}
+
+func TestClusterOwnerPicksUpRefreshedTokenOnTrafficSwitchToNodeBAndCleansUpAuthKV(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 19, 16, 0, 0, 0, time.UTC)
+	cl := newThreeNodeCluster(t, t0)
+
+	const acctID int64 = 901
+	cl.SetAccount(acctID, true, "active")
+
+	// 1. Traffic initially hits Node 1 with tok-901-v1 -> Node 1 acquires telemetry:owner:901.
+	// Also touch Node 3 once with tok-901-v1 so Node 3 is a standby worker (holding NO token in RAM).
+	thr1 := MintUUIDv7WithMinTs(cl.Clock().UnixMilli())
+	turn1 := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + 10)
+	_, err := cl.nodes[0].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:           acctID,
+		AccountType:         "codex_oauth",
+		AccessToken:         "tok-901-v1",
+		ChatGPTAccountID:    "org-901",
+		UserAgent:           testClusterUA,
+		TelemetryEnabled:    true,
+		LogicalThreadID:     thr1,
+		RawClientThreadUUID: thr1,
+		TurnID:              turn1,
+		Model:               "gpt-5.3-codex",
+		Fetch:               cl.FetchFunc("plus"),
+	})
+	if err != nil {
+		t.Fatalf("Node 1 initial PrepareRequest: %v", err)
+	}
+	_, err = cl.nodes[2].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:        acctID,
+		AccountType:      "codex_oauth",
+		AccessToken:      "tok-901-v1",
+		ChatGPTAccountID: "org-901",
+		UserAgent:        testClusterUA,
+		TelemetryEnabled: true,
+		LogicalThreadID:  thr1,
+		TurnID:           turn1,
+		Model:            "gpt-5.3-codex",
+	})
+	if err != nil {
+		t.Fatalf("Node 3 standby PrepareRequest: %v", err)
+	}
+	cl.FlushAll(ctx)
+
+	if snap, held := cl.nodes[0].engine.ownerAuthSnapshot(acctID); !held || snap.AccessToken != "tok-901-v1" {
+		t.Fatalf("expected Node 1 to hold owner with tok-901-v1, got held=%v token=%q", held, snap.AccessToken)
+	}
+	if snap, held := cl.nodes[2].engine.ownerAuthSnapshot(acctID); held || snap.AccessToken != "" {
+		t.Fatalf("expected non-owner Node 3 to keep RAM token zeroed, got held=%v token=%q", held, snap.AccessToken)
+	}
+
+	// 2. Subsequent traffic switches 100% to Node 2, where Core refreshed the OAuth token to tok-901-v2.
+	// Upstream now strictly rejects tok-901-v1 with 401 Unauthorized!
+	cl.mu.Lock()
+	cl.handler = func(rec capturedAccountRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		if rec.AccountID == acctID {
+			if authHdr, hasAuth := rec.headerCI("authorization"); hasAuth && authHdr != "Bearer tok-901-v2" {
+				return &pluginv1.ExecutionHTTPResponse{Status: 401, Body: []byte(`{"detail":"expired token v1"}`)}, nil
+			}
+		}
+		return defaultClusterUpstreamHandler(rec), nil
+	}
+	cl.mu.Unlock()
+
+	cl.Advance(30 * time.Second)
+	turn2 := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + 20)
+	_, err = cl.nodes[1].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:        acctID,
+		AccountType:      "codex_oauth",
+		AccessToken:      "tok-901-v2",
+		ChatGPTAccountID: "org-901",
+		UserAgent:        testClusterUA,
+		TelemetryEnabled: true,
+		LogicalThreadID:  thr1,
+		TurnID:           turn2,
+		Model:            "gpt-5.3-codex",
+	})
+	if err != nil {
+		t.Fatalf("Node 2 rotated-token PrepareRequest: %v", err)
+	}
+	cl.FlushAll(ctx)
+
+	// Node 1 MUST immediately have tok-901-v2 via BroadcastEventClientStateSync on cli:auth:901!
+	if snap, held := cl.nodes[0].engine.ownerAuthSnapshot(acctID); !held || snap.AccessToken != "tok-901-v2" {
+		t.Fatalf("expected Owner Node 1 to pick up tok-901-v2 immediately from Node 2 traffic, got held=%v token=%q", held, snap.AccessToken)
+	}
+
+	// 3. Advance 10m (crossing 270s /codex/models and 10m /wham/statsig/bootstrap, < 15m idle) ->
+	// Owner Node 1 sends BOTH authenticated heartbeats using tok-901-v2 with ZERO 401 errors!
+	cl.ClearSentRequests()
+	cl.Advance(10 * time.Minute)
+	cl.TickAllOwners(ctx)
+
+	var modelsOK, statsigOK int
+	for _, r := range cl.SentRequests() {
+		if r.AccountID != acctID {
+			continue
+		}
+		switch r.Path {
+		case "/backend-api/codex/models":
+			if got, _ := r.headerCI("authorization"); got != "Bearer tok-901-v2" {
+				t.Fatalf("Owner %s sent /codex/models with stale auth %q", r.NodeID, got)
+			}
+			modelsOK++
+		case "/backend-api/wham/statsig/bootstrap":
+			if got, _ := r.headerCI("authorization"); got != "Bearer tok-901-v2" {
+				t.Fatalf("Owner %s sent /wham/statsig/bootstrap with stale auth %q", r.NodeID, got)
+			}
+			statsigOK++
+		}
+	}
+	if modelsOK != 1 || statsigOK != 1 {
+		t.Fatalf("expected models=1 and statsig=1 with rotated tok-901-v2 on Owner Node 1, got models=%d statsig=%d", modelsOK, statsigOK)
+	}
+
+	// 4. Refresh activity on Node 2, then shut down Owner Node 1 with zero further traffic!
+	// Surviving standby Node 2/3 takes over telemetry:owner:901, hydrates tok-901-v2 from Redis cli:auth:901,
+	// and runs the next 270s /codex/models refresh seamlessly without needing a new gateway request!
+	turn3 := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + 30)
+	_, err = cl.nodes[1].engine.PrepareRequest(ctx, PrepareInput{
+		AccountID:        acctID,
+		AccountType:      "codex_oauth",
+		AccessToken:      "tok-901-v2",
+		ChatGPTAccountID: "org-901",
+		UserAgent:        testClusterUA,
+		TelemetryEnabled: true,
+		LogicalThreadID:  thr1,
+		TurnID:           turn3,
+		Model:            "gpt-5.3-codex",
+	})
+	if err != nil {
+		t.Fatalf("Node 2 pre-failover PrepareRequest: %v", err)
+	}
+	cl.FlushAll(ctx)
+
+	cl.nodes[0].alive.Store(false)
+	if err := cl.nodes[0].engine.Shutdown(ctx); err != nil {
+		t.Fatalf("Node 1 Shutdown: %v", err)
+	}
+
+	cl.ClearSentRequests()
+	cl.Advance(5 * time.Minute) // crosses 270s models interval, still < 15m idle!
+	cl.TickAllOwners(ctx)
+
+	var failoverModels int
+	for _, r := range cl.SentRequests() {
+		if r.AccountID == acctID && r.Path == "/backend-api/codex/models" {
+			if r.NodeID == "node-1" {
+				t.Fatalf("shut-down node-1 sent /codex/models")
+			}
+			if got, _ := r.headerCI("authorization"); got != "Bearer tok-901-v2" {
+				t.Fatalf("takeover owner %s sent /codex/models with wrong auth %q", r.NodeID, got)
+			}
+			failoverModels++
+		}
+	}
+	if failoverModels != 1 {
+		t.Fatalf("expected surviving takeover owner to load tok-901-v2 from Redis cli:auth and refresh /codex/models once, got %d", failoverModels)
+	}
+
+	// 5. Advance 16m (>= 15m continuous idle) -> cli:auth:901 MUST be deleted from Redis KV and zeroed on all nodes!
+	cl.Advance(16 * time.Minute)
+	cl.TickAllOwners(ctx)
+
+	if rawAuth, found, err := cl.nodes[1].host.KV().Get(ctx, Namespace, keyClientAuth(acctID)); err != nil || found || len(rawAuth) > 0 {
+		t.Fatalf("expected cli:auth:%d deleted from Redis KV after 15m idle shutdown (found=%v len=%d err=%v)", acctID, found, len(rawAuth), err)
+	}
+	for _, n := range cl.nodes {
+		if !n.alive.Load() {
+			continue
+		}
+		if rawL1, ok := n.engine.store.getL1(keyClientAuth(acctID)); ok || len(rawL1) > 0 {
+			t.Fatalf("node %s retained cli:auth:%d in L1 after 15m idle shutdown", n.nodeID, acctID)
+		}
+	}
+	if len(cl.fakeHost.AccountReads) != 0 {
+		t.Fatalf("expected ZERO audited Host.Account calls, got %v", cl.fakeHost.AccountReads)
+	}
+}
+
+func TestClusterCrossNodeMultiFlushAndLateMinuteShardExactCount(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 19, 17, 0, 10, 0, time.UTC)
+	cl := newThreeNodeCluster(t, t0)
+
+	const acctID int64 = 902
+	cl.SetAccount(acctID, true, "active")
+	thr := MintUUIDv7WithMinTs(cl.Clock().UnixMilli())
+
+	emitTurnOnNode := func(nodeIdx int, suffix string) {
+		turnID := MintUUIDv7WithMinTs(cl.Clock().UnixMilli() + int64(len(suffix)))
+		prep, err := cl.nodes[nodeIdx].engine.PrepareRequest(ctx, PrepareInput{
+			AccountID:        acctID,
+			AccountType:      "codex_oauth",
+			AccessToken:      "tok-902",
+			ChatGPTAccountID: "org-902",
+			UserAgent:        testClusterUA,
+			TelemetryEnabled: true,
+			LogicalThreadID:  thr,
+			TurnID:           turnID,
+			Model:            "gpt-5.3-codex",
+			Fetch:            cl.FetchFunc("plus"),
+		})
+		if err != nil {
+			t.Fatalf("node %d PrepareRequest(%s): %v", nodeIdx+1, suffix, err)
+		}
+		obs, _ := json.Marshal(map[string]any{
+			"kind":             "turn_done",
+			"transport":        "http",
+			"url":              "https://chatgpt.com/backend-api/codex/responses",
+			"status":           200,
+			"account_id":       acctID,
+			"proxy_fp":         "direct",
+			"thread_id":        prep.PoolDecision.ThreadID,
+			"turn_id":          prep.PoolDecision.TurnID,
+			"response_id":      "resp_" + suffix,
+			"completed_status": "completed",
+			"duration_ms":      400,
+		})
+		cl.nodes[nodeIdx].engine.OnStdoutLine(obs)
+	}
+
+	// 1. In minute M0, emit 1 turn on Node 1 (owner) and TWO separately flushed batches on Node 2!
+	// CAS merge must combine Node 2's two flushes (1 + 1 = 2) instead of overwriting or losing the first flush.
+	emitTurnOnNode(0, "m0_n1_a")
+	emitTurnOnNode(1, "m0_n2_a")
+	cl.FlushAll(ctx)
+
+	cl.Advance(5 * time.Second) // still inside M0!
+	emitTurnOnNode(1, "m0_n2_b")
+	cl.FlushAll(ctx)
+
+	// Harvest M0 at M1 (+60s): total count across Node 1 (1) + Node 2 (2) MUST equal 3.
+	cl.ClearSentRequests()
+	cl.Advance(60 * time.Second)
+	m1Time := cl.Clock()
+	m0Time := m1Time.Add(-30 * time.Second)
+	cl.TickAllOwners(ctx)
+
+	var firstHarvestCount uint64
+	for _, r := range cl.SentRequests() {
+		if r.AccountID == acctID && r.Path == "/otlp/v1/metrics" {
+			firstHarvestCount += extractOTLPHistogramCount(t, r.Body, "codex.turn.e2e_duration_ms", false)
+		}
+	}
+	if firstHarvestCount != 3 {
+		t.Fatalf("M0 harvest count = %d, want 3 (1 from Node 1 + 2 CAS-merged flushes from Node 2)", firstHarvestCount)
+	}
+
+	// 2. Simulate a late/clock-skewed metric arriving on Node 2 for already-harvested minute M0,
+	// plus 1 normal turn on Node 3 in M1. Because Node 2 drained its M0 RAM accumulator on flush,
+	// flushing the late M0 delta writes ONLY count=1 (NOT 2+1=3!).
+	persona := ResolvePersona(testClusterUA, DefaultOriginator, "0.179.0")
+	dur300 := int64(300)
+	cl.nodes[1].engine.recordShardMutation(acctID, m0Time, func(sh *OtelMinuteShard) {
+		sh.RecordTurnMetrics(persona, "gpt-5.3-codex", false, BridgeWireObservation{
+			Kind:            ObsKindTurnDone,
+			Status:          200,
+			AccountID:       acctID,
+			CompletedStatus: "completed",
+			DurationMs:      &dur300,
+		}, m0Time.UnixNano())
+	})
+	emitTurnOnNode(2, "m1_n3_a")
+	cl.FlushAll(ctx)
+
+	// Advance to M2 (+65s) and harvest -> MUST export exact count = 2 (1 late M0 on Node 2 + 1 M1 on Node 3), NEVER 4!
+	cl.ClearSentRequests()
+	cl.Advance(65 * time.Second)
+	cl.TickAllOwners(ctx)
+
+	var secondHarvestCount uint64
+	for _, r := range cl.SentRequests() {
+		if r.AccountID == acctID && r.Path == "/otlp/v1/metrics" {
+			secondHarvestCount += extractOTLPHistogramCount(t, r.Body, "codex.turn.e2e_duration_ms", false)
+		}
+	}
+	if secondHarvestCount != 2 {
+		t.Fatalf("second harvest count = %d, want exact 2 (1 late M0 delta + 1 M1 turn, zero double-count)", secondHarvestCount)
+	}
 }

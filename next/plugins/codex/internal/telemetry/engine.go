@@ -130,13 +130,13 @@ type PrepareOutput struct {
 }
 
 type accountAuthSnapshot struct {
-	AccessToken      string
-	ChatGPTAccountID string
-	InstallationID   string
-	FedRAMP          bool
-	ProxyURL         string
-	ProxyFP          string
-	Persona          Persona
+	AccessToken      string  `json:"access_token"`
+	ChatGPTAccountID string  `json:"chatgpt_account_id,omitempty"`
+	InstallationID   string  `json:"installation_id,omitempty"`
+	FedRAMP          bool    `json:"fedramp,omitempty"`
+	ProxyURL         string  `json:"proxy_url,omitempty"`
+	ProxyFP          string  `json:"proxy_fp,omitempty"`
+	Persona          Persona `json:"persona"`
 }
 
 func (a *accountAuthSnapshot) zero() {
@@ -337,6 +337,7 @@ func (e *Engine) HandleBroadcast(_ context.Context, topic string, payload []byte
 	switch event {
 	case BroadcastEventModelsETag:
 		if acctID, ok := parseClientStateAccountKey(key); ok {
+			e.syncOwnerAuthFromL1(acctID)
 			if auth, held := e.ownerAuthSnapshot(acctID); held && auth.AccessToken != "" {
 				e.enqueueAsyncSend(func(sctx context.Context) {
 					defer auth.zero()
@@ -345,10 +346,10 @@ func (e *Engine) HandleBroadcast(_ context.Context, topic string, payload []byte
 			}
 		}
 	case BroadcastEventClientStateSync:
-		// If this node only holds a post-failover tokenless owner lease (auth.AccessToken == "")
-		// while another node just handled a live authenticated request, yield the lease so the
-		// node holding live credentials in RAM can take full authenticated ownership.
-		if acctID, ok := parseClientStateAccountKey(key); ok {
+		if acctID, ok := parseClientAuthAccountKey(key); ok {
+			e.syncOwnerAuthFromL1(acctID)
+		} else if acctID, ok := parseClientStateAccountKey(key); ok {
+			e.syncOwnerAuthFromL1(acctID)
 			e.yieldTokenlessOwner(acctID)
 		}
 	case BroadcastEventOwnerAuthAbort:
@@ -371,6 +372,52 @@ func parseClientStateAccountKey(key string) (int64, bool) {
 	return id, true
 }
 
+func parseClientAuthAccountKey(key string) (int64, bool) {
+	rawID, ok := strings.CutPrefix(key, "cli:auth:")
+	if !ok || rawID == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(rawID, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
+}
+
+func (e *Engine) syncOwnerAuthFromL1(accountID int64) {
+	raw, ok := e.store.getL1(keyClientAuth(accountID))
+	if !ok || len(raw) == 0 {
+		return
+	}
+	var snap accountAuthSnapshot
+	if json.Unmarshal(raw, &snap) != nil || snap.AccessToken == "" {
+		return
+	}
+	e.updateHeldOwnerAuth(accountID, snap)
+}
+
+func (e *Engine) updateHeldOwnerAuth(accountID int64, snap accountAuthSnapshot) {
+	if snap.AccessToken == "" {
+		return
+	}
+	e.ownersMu.Lock()
+	w := e.owners[accountID]
+	e.ownersMu.Unlock()
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if !w.stopped {
+		w.persona = snap.Persona
+		w.proxyFP = snap.ProxyFP
+		w.installID = snap.InstallationID
+		if w.holdingOwner {
+			w.auth = snap
+		}
+	}
+	w.mu.Unlock()
+}
+
 func parseOwnerAbortAccountKey(key string) (int64, bool) {
 	rawID, ok := strings.CutPrefix(key, "cli:abort:")
 	if !ok || rawID == "" {
@@ -384,6 +431,7 @@ func parseOwnerAbortAccountKey(key string) (int64, bool) {
 }
 
 func (e *Engine) abortLocalOwnerFromBroadcast(accountID int64) {
+	e.store.deleteL1(keyClientAuth(accountID))
 	e.ownersMu.Lock()
 	w := e.owners[accountID]
 	if w != nil {
@@ -593,6 +641,7 @@ func (e *Engine) PrepareRequest(ctx context.Context, in PrepareInput) (PrepareOu
 	kCookies := keyCookies(in.AccountID, proxyFP)
 	kPool := keyPool(in.AccountID)
 	kState := keyClientState(in.AccountID)
+	kAuth := keyClientAuth(in.AccountID)
 	kOwner, hasOwnerKey := keyThreadOwner(in.RawClientThreadUUID)
 	logicalInput := cmp.Or(strings.TrimSpace(in.LogicalThreadID), strings.TrimSpace(in.RawClientThreadUUID))
 
@@ -606,8 +655,8 @@ func (e *Engine) PrepareRequest(ctx context.Context, in PrepareInput) (PrepareOu
 		kPrefetchMeta = keyThreadMeta(in.AccountID, logicalInput)
 	}
 
-	prefetchKeys := make([]string, 0, 8)
-	ttls := make(map[string]time.Duration, 8)
+	prefetchKeys := make([]string, 0, 9)
+	ttls := make(map[string]time.Duration, 9)
 	addPrefetch := func(k string, ttl time.Duration) {
 		if k != "" && in.AccountID > 0 {
 			prefetchKeys = append(prefetchKeys, k)
@@ -618,6 +667,7 @@ func (e *Engine) PrepareRequest(ctx context.Context, in PrepareInput) (PrepareOu
 	addPrefetch(kPool, TTLPool)
 	if in.TelemetryEnabled && !in.Ephemeral {
 		addPrefetch(kState, TTLClientState)
+		addPrefetch(kAuth, TTLClientAuth)
 	}
 	if hasOwnerKey && in.AccountID > 0 {
 		prefetchKeys = append(prefetchKeys, kOwner)
@@ -909,6 +959,16 @@ func (e *Engine) PrepareRequest(ctx context.Context, in PrepareInput) (PrepareOu
 	}
 	if stateDirty {
 		e.saveClientState(ctx, in.AccountID, &cliState)
+	}
+	var prevAuth accountAuthSnapshot
+	hasPrevAuth := false
+	if rawAuth, ok := prefetched[kAuth]; ok && len(rawAuth) > 0 {
+		if json.Unmarshal(rawAuth, &prevAuth) == nil && prevAuth.AccessToken != "" {
+			hasPrevAuth = true
+		}
+	}
+	if stateDirty || !hasPrevAuth || prevAuth != authSnap {
+		e.saveClientAuth(ctx, in.AccountID, authSnap)
 	}
 
 	e.wakeOrUpdateOwner(ctx, in.AccountID, authSnap, cliState)
@@ -2055,12 +2115,21 @@ func (e *Engine) touchClientLastActive(ctx context.Context, accountID, nowMs int
 	var st ClientState
 	if raw, ok := e.store.getL1(kState); ok && len(raw) > 0 {
 		_ = json.Unmarshal(raw, &st)
+	} else if rawFresh, okFresh := e.store.getFresh(ctx, kState, TTLClientState); okFresh && len(rawFresh) > 0 {
+		_ = json.Unmarshal(rawFresh, &st)
 	}
 	if st.BootedAtMs == 0 || (st.LastActiveMs > 0 && nowMs-st.LastActiveMs < activeWriteStep) {
 		return
 	}
 	st.LastActiveMs = nowMs
 	e.saveClientState(ctx, accountID, &st)
+
+	kAuth := keyClientAuth(accountID)
+	if rawAuth, ok := e.store.getL1(kAuth); ok && len(rawAuth) > 0 {
+		_ = e.store.writeNow(ctx, pluginsdk.KVItem{Key: kAuth, Value: rawAuth, TTL: TTLClientAuth})
+	} else if rawFresh, okFresh := e.store.getFresh(ctx, kAuth, TTLClientAuth); okFresh && len(rawFresh) > 0 {
+		_ = e.store.writeNow(ctx, pluginsdk.KVItem{Key: kAuth, Value: rawFresh, TTL: TTLClientAuth})
+	}
 }
 
 func (e *Engine) emitSupersededPendingTurn(accountID int64, threadID string, agg *PendingTurnAggregate, auth accountAuthSnapshot, nowMs int64) {
@@ -2310,66 +2379,145 @@ func (e *Engine) recordShardMutation(accountID int64, now time.Time, fn func(*Ot
 	}
 }
 
-func (e *Engine) collectDirtyShardItems() []pluginsdk.KVItem {
+func (e *Engine) drainDirtyShards() (drained map[int64]map[int64]*OtelMinuteShard, nodeItems []pluginsdk.KVItem) {
 	e.shardsMu.Lock()
 	defer e.shardsMu.Unlock()
 	if len(e.dirtyShards) == 0 {
-		return nil
+		return nil, nil
 	}
-	var items []pluginsdk.KVItem
-	seenAcct := make(map[int64]bool)
+	if e.host == nil || e.host.KV() == nil {
+		clear(e.dirtyShards)
+		return nil, nil
+	}
+	drained = make(map[int64]map[int64]*OtelMinuteShard, len(e.dirtyShards))
 	for acctID, mins := range e.dirtyShards {
 		byMin := e.shards[acctID]
 		for m := range mins {
 			sh := byMin[m]
+			delete(byMin, m)
 			if sh == nil || sh.IsEmpty() {
 				continue
 			}
-			b, err := json.Marshal(sh)
-			if err != nil || len(b) > maxSingleKVBytes {
-				continue
+			if drained[acctID] == nil {
+				drained[acctID] = make(map[int64]*OtelMinuteShard, len(mins))
 			}
-			items = append(items, pluginsdk.KVItem{
-				Key:   keyOtelShard(acctID, m, e.nodeID),
-				Value: b,
-				TTL:   TTLOtelShard,
-			})
-			seenAcct[acctID] = true
+			drained[acctID][m] = sh
 		}
-	}
-	for acctID := range seenAcct {
-		items = append(items, pluginsdk.KVItem{
-			Key:   keyOtelNode(acctID, e.nodeID),
-			Value: []byte("1"),
-			TTL:   TTLOtelNode,
-		})
+		if len(byMin) == 0 {
+			delete(e.shards, acctID)
+		}
+		if len(drained[acctID]) > 0 {
+			nodeItems = append(nodeItems, pluginsdk.KVItem{
+				Key:   keyOtelNode(acctID, e.nodeID),
+				Value: []byte("1"),
+				TTL:   TTLOtelNode,
+			})
+		}
 	}
 	clear(e.dirtyShards)
-	return items
+	return drained, nodeItems
 }
 
-func (e *Engine) purgeLocalShardsUpTo(accountID, maxMinEpoch int64) {
+func (e *Engine) restoreUnflushedShardDelta(acctID, minEpoch int64, delta *OtelMinuteShard) {
+	if delta == nil || delta.IsEmpty() {
+		return
+	}
 	e.shardsMu.Lock()
 	defer e.shardsMu.Unlock()
-	if byMin := e.shards[accountID]; byMin != nil {
-		for m := range byMin {
-			if m <= maxMinEpoch {
-				delete(byMin, m)
+	byMin := e.shards[acctID]
+	if byMin == nil {
+		byMin = make(map[int64]*OtelMinuteShard)
+		e.shards[acctID] = byMin
+	}
+	if cur := byMin[minEpoch]; cur != nil {
+		cur.Merge(delta)
+	} else {
+		byMin[minEpoch] = delta
+	}
+	if e.dirtyShards[acctID] == nil {
+		e.dirtyShards[acctID] = make(map[int64]bool)
+	}
+	e.dirtyShards[acctID][minEpoch] = true
+}
+
+func (e *Engine) mergeShardDeltaToKV(ctx context.Context, acctID, minEpoch int64, delta *OtelMinuteShard) error {
+	if delta == nil || delta.IsEmpty() || e.host == nil || e.host.KV() == nil {
+		return nil
+	}
+	deltaBytes, err := json.Marshal(delta)
+	if err != nil || len(deltaBytes) > maxSingleKVBytes {
+		return nil
+	}
+	kv := e.host.KV()
+	key := keyOtelShard(acctID, minEpoch, e.nodeID)
+
+	res, err := pluginsdk.KVCompareAndSwap(ctx, kv, Namespace, key, pluginsdk.KVCASRequest{
+		ExpectFound: false,
+		Value:       deltaBytes,
+		TTL:         TTLOtelShard,
+	})
+	if errors.Is(err, pluginsdk.ErrKVCASUnsupported) {
+		return kv.Set(ctx, Namespace, key, deltaBytes, TTLOtelShard)
+	}
+	if err != nil {
+		return err
+	}
+	if res.Swapped {
+		return nil
+	}
+
+	for range 8 {
+		if !res.Found || len(res.Current) == 0 {
+			res, err = pluginsdk.KVCompareAndSwap(ctx, kv, Namespace, key, pluginsdk.KVCASRequest{
+				ExpectFound: false,
+				Value:       deltaBytes,
+				TTL:         TTLOtelShard,
+			})
+		} else {
+			var merged OtelMinuteShard
+			if json.Unmarshal(res.Current, &merged) != nil {
+				merged = *newOtelMinuteShard(minEpoch, e.nodeID, e.now().UnixNano())
 			}
+			merged.Merge(delta)
+			mergedBytes, merr := json.Marshal(&merged)
+			if merr != nil || len(mergedBytes) > maxSingleKVBytes {
+				return nil
+			}
+			res, err = pluginsdk.KVCompareAndSwap(ctx, kv, Namespace, key, pluginsdk.KVCASRequest{
+				ExpectFound: true,
+				Expect:      res.Current,
+				Value:       mergedBytes,
+				TTL:         TTLOtelShard,
+			})
+		}
+		if err != nil {
+			return err
+		}
+		if res.Swapped {
+			return nil
 		}
 	}
-	if dirtyMin := e.dirtyShards[accountID]; dirtyMin != nil {
-		for m := range dirtyMin {
-			if m <= maxMinEpoch {
-				delete(dirtyMin, m)
-			}
-		}
-	}
+	return nil
 }
 
 func (e *Engine) flushLocalShardsAndDirty(ctx context.Context) error {
-	shardItems := e.collectDirtyShardItems()
-	return e.store.flushDirty(ctx, shardItems...)
+	drained, nodeItems := e.drainDirtyShards()
+	var firstShardErr error
+	for acctID, byMin := range drained {
+		for minEpoch, delta := range byMin {
+			if err := e.mergeShardDeltaToKV(ctx, acctID, minEpoch, delta); err != nil {
+				if firstShardErr == nil {
+					firstShardErr = err
+				}
+				e.restoreUnflushedShardDelta(acctID, minEpoch, delta)
+			}
+		}
+	}
+	dirtyErr := e.store.flushDirty(ctx, nodeItems...)
+	if firstShardErr != nil {
+		return firstShardErr
+	}
+	return dirtyErr
 }
 
 // ---------------------------------------------------------------- Owner Duty Lifecycle (telemetry:owner:<acct_id>)
@@ -2614,11 +2762,14 @@ func (e *Engine) stepAccountOwner(ctx context.Context, w *accountWorker, lastOTL
 	if !holding {
 		return false
 	}
+	if auth.AccessToken == "" {
+		auth, persona = e.refreshHeldOwnerAuth(ctx, w)
+	}
 
 	// 15m idle auto-shutdown on the active owner node:
 	// harvest ALL remaining shards (including current minute!), flush OTLP & /v1/rgstr,
 	// reset ClientState boot markers so the next session runs a fresh cold-boot,
-	// zero credentials, release telemetry:owner:<acct_id>, and terminate worker!
+	// delete cli:auth:<acct_id> from Redis & L1, zero credentials, release telemetry:owner:<acct_id>, and terminate worker!
 	if idle {
 		_ = e.flushLocalShardsAndDirty(ctx)
 		e.harvestAndExportShards(ctx, w.accountID, persona, st.StatsigUser, now, true)
@@ -2633,6 +2784,7 @@ func (e *Engine) stepAccountOwner(ctx context.Context, w *accountWorker, lastOTL
 			st = afterSt
 		}
 
+		e.deleteClientAuth(ctx, w.accountID)
 		resetSt := ClientState{
 			PlanType:    st.PlanType,
 			ModelsETag:  st.ModelsETag,
@@ -2667,13 +2819,21 @@ func (e *Engine) stepAccountOwner(ctx context.Context, w *accountWorker, lastOTL
 		e.harvestAndExportShards(ctx, w.accountID, persona, st.StatsigUser, now, false)
 	}
 
-	// Authenticated heartbeats require live in-memory credentials on the owner node.
+	accountsCheckDue := st.AccountsCheckDueMs > 0 && nowMs >= st.AccountsCheckDueMs
+	modelsDue := st.LastModelsMs > 0 && nowMs-st.LastModelsMs >= e.modelsInterval.Milliseconds()
+	statsigDue := st.LastStatsigMs > 0 && nowMs-st.LastStatsigMs >= e.statsigInterval.Milliseconds()
+	bundleDue := IsManagedConfigPlan(st.PlanType) && st.LastBundleMs > 0 && nowMs-st.LastBundleMs >= e.bundleInterval.Milliseconds()
+	if accountsCheckDue || modelsDue || statsigDue || bundleDue {
+		auth, _ = e.refreshHeldOwnerAuth(ctx, w)
+	}
+
+	// Authenticated heartbeats require live credentials on the owner node (or in Redis cli:auth:<acct_id>).
 	if auth.AccessToken == "" {
 		return false
 	}
 
 	// 1b. Every [30m, 60m] while continuously active: refresh GET /backend-api/wham/accounts/check in background.
-	if st.AccountsCheckDueMs > 0 && nowMs >= st.AccountsCheckDueMs {
+	if accountsCheckDue {
 		if !e.isAccountStillEnabled(ctx, w.accountID) {
 			e.abortOwnerOnDisabledOrAuthError(ctx, w)
 			return true
@@ -2684,7 +2844,7 @@ func (e *Engine) stepAccountOwner(ctx context.Context, w *accountWorker, lastOTL
 	}
 
 	// 2. Every 270s: verify account is still Enabled via zero-audit Host.ListAccounts, then refresh /codex/models.
-	if st.LastModelsMs > 0 && nowMs-st.LastModelsMs >= e.modelsInterval.Milliseconds() {
+	if modelsDue {
 		if !e.isAccountStillEnabled(ctx, w.accountID) {
 			e.abortOwnerOnDisabledOrAuthError(ctx, w)
 			return true
@@ -2695,7 +2855,7 @@ func (e *Engine) stepAccountOwner(ctx context.Context, w *accountWorker, lastOTL
 	}
 
 	// 3. Every 10m: refresh POST /backend-api/wham/statsig/bootstrap and flush /v1/rgstr exposures if any.
-	if st.LastStatsigMs > 0 && nowMs-st.LastStatsigMs >= e.statsigInterval.Milliseconds() {
+	if statsigDue {
 		if !e.isAccountStillEnabled(ctx, w.accountID) {
 			e.abortOwnerOnDisabledOrAuthError(ctx, w)
 			return true
@@ -2706,7 +2866,7 @@ func (e *Engine) stepAccountOwner(ctx context.Context, w *accountWorker, lastOTL
 	}
 
 	// 4. Every 15m (strictly 13 managed plans only): refresh GET /backend-api/wham/config/bundle.
-	if IsManagedConfigPlan(st.PlanType) && st.LastBundleMs > 0 && nowMs-st.LastBundleMs >= e.bundleInterval.Milliseconds() {
+	if bundleDue {
 		if !e.isAccountStillEnabled(ctx, w.accountID) {
 			e.abortOwnerOnDisabledOrAuthError(ctx, w)
 			return true
@@ -2728,6 +2888,7 @@ func (e *Engine) removeOwnerWorker(accountID int64, w *accountWorker) {
 }
 
 func (e *Engine) abortOwnerOnDisabledOrAuthError(ctx context.Context, w *accountWorker) {
+	e.deleteClientAuth(ctx, w.accountID)
 	w.mu.Lock()
 	e.releaseOwnerLocked(ctx, w)
 	if !w.stopped {
@@ -2742,6 +2903,7 @@ func (e *Engine) abortOwnerAccountCluster(ctx context.Context, accountID int64) 
 	if accountID <= 0 {
 		return
 	}
+	e.deleteClientAuth(ctx, accountID)
 	e.ownersMu.Lock()
 	w := e.owners[accountID]
 	e.ownersMu.Unlock()
@@ -2752,8 +2914,9 @@ func (e *Engine) abortOwnerAccountCluster(ctx context.Context, accountID int64) 
 }
 
 // StopAllOwners immediately stops all active/standby per-account telemetry workers,
-// zeroes in-memory credentials, and releases held owner locks without shutting down
-// the shared state/cookie/session-pool engine (used when telemetry_enabled is turned off).
+// deletes shared cli:auth:<acct_id> entries, zeroes in-memory credentials, and releases
+// held owner locks without shutting down the shared state/cookie/session-pool engine
+// (used when telemetry_enabled is turned off).
 func (e *Engine) StopAllOwners(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2767,6 +2930,7 @@ func (e *Engine) StopAllOwners(ctx context.Context) {
 	e.ownersMu.Unlock()
 
 	for _, w := range owners {
+		e.deleteClientAuth(ctx, w.accountID)
 		w.mu.Lock()
 		e.releaseOwnerLocked(ctx, w)
 		if !w.stopped {
@@ -2867,8 +3031,12 @@ func (e *Engine) harvestAndExportShards(
 			if !kvVal.Found || len(kvVal.Value) == 0 {
 				continue
 			}
+			claimedRaw, claimed := e.claimAndDeleteShardKV(ctx, chunk[i], kvVal.Value)
+			if !claimed || len(claimedRaw) == 0 {
+				continue
+			}
 			var sh OtelMinuteShard
-			if json.Unmarshal(kvVal.Value, &sh) == nil {
+			if json.Unmarshal(claimedRaw, &sh) == nil {
 				merged.Merge(&sh)
 			}
 			harvestedKeys = append(harvestedKeys, chunk[i])
@@ -2879,10 +3047,6 @@ func (e *Engine) harvestAndExportShards(
 		return
 	}
 	e.store.deleteL1(harvestedKeys...)
-	e.purgeLocalShardsUpTo(accountID, maxMin)
-	for chunk := range slices.Chunk(harvestedKeys, protocol.KVBatchMaxKeys) {
-		_ = pluginsdk.KVDeleteMany(ctx, e.host.KV(), Namespace, chunk)
-	}
 
 	if merged.HasMetrics() {
 		payloads, err := BuildOTLPMetricPayloads(persona, merged, now.UnixNano())
@@ -2930,6 +3094,36 @@ func (e *Engine) discoverActiveOtelNodes(ctx context.Context, accountID int64) [
 	return out
 }
 
+func (e *Engine) claimAndDeleteShardKV(ctx context.Context, key string, initial []byte) ([]byte, bool) {
+	if e.host == nil || e.host.KV() == nil || len(initial) == 0 {
+		return nil, false
+	}
+	kv := e.host.KV()
+	cur := initial
+	for range 8 {
+		res, err := pluginsdk.KVCompareAndSwap(ctx, kv, Namespace, key, pluginsdk.KVCASRequest{
+			ExpectFound: true,
+			Expect:      cur,
+			Delete:      true,
+		})
+		if errors.Is(err, pluginsdk.ErrKVCASUnsupported) {
+			_ = kv.Delete(ctx, Namespace, key)
+			return cur, true
+		}
+		if err != nil {
+			return nil, false
+		}
+		if res.Swapped {
+			return cur, true
+		}
+		if !res.Found || len(res.Current) == 0 {
+			return nil, false
+		}
+		cur = res.Current
+	}
+	return nil, false
+}
+
 // ---------------------------------------------------------------- Companion Outbound HTTP Senders
 
 func (e *Engine) sendBackgroundAccountRequest(ctx context.Context, req *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
@@ -2971,16 +3165,24 @@ func (e *Engine) buildWhamHeaders(ctx context.Context, accountID int64, auth acc
 	return h
 }
 
-func (e *Engine) checkAuthRejected(ctx context.Context, accountID int64, resp *pluginv1.ExecutionHTTPResponse) bool {
+func isAuthRejectedStatus(resp *pluginv1.ExecutionHTTPResponse) bool {
 	if resp == nil {
 		return false
 	}
 	st := resp.GetStatus()
-	if st == http.StatusUnauthorized || st == http.StatusForbidden {
-		e.abortOwnerAccountCluster(ctx, accountID)
-		return true
+	return st == http.StatusUnauthorized || st == http.StatusForbidden
+}
+
+func (e *Engine) checkAuthRejected(ctx context.Context, accountID int64, usedToken string, resp *pluginv1.ExecutionHTTPResponse) bool {
+	if !isAuthRejectedStatus(resp) {
+		return false
 	}
-	return false
+	if fresh, ok := e.loadFreshClientAuth(ctx, accountID); ok && fresh.AccessToken != "" && fresh.AccessToken != usedToken {
+		e.updateHeldOwnerAuth(accountID, fresh)
+		return false
+	}
+	e.abortOwnerAccountCluster(ctx, accountID)
+	return true
 }
 
 func (e *Engine) postAnalyticsEvents(ctx context.Context, accountID int64, auth accountAuthSnapshot, payload []byte) (*pluginv1.ExecutionHTTPResponse, error) {
@@ -2996,7 +3198,7 @@ func (e *Engine) postAnalyticsEvents(ctx context.Context, accountID int64, auth 
 		Background: true,
 	})
 	if err == nil {
-		e.checkAuthRejected(ctx, accountID, resp)
+		e.checkAuthRejected(ctx, accountID, auth.AccessToken, resp)
 	}
 	return resp, err
 }
@@ -3014,17 +3216,21 @@ func (e *Engine) fetchAccountsCheckBackground(ctx context.Context, accountID int
 		Background: true,
 	})
 	nowMs := e.nowMs()
-	st.AccountsCheckDueMs = nowMs + randomJitterMs(30*time.Minute, 60*time.Minute)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return false
 		}
+		st.AccountsCheckDueMs = nowMs + randomJitterMs(30*time.Minute, 60*time.Minute)
 		e.saveClientState(ctx, accountID, st)
 		return true
 	}
-	if e.checkAuthRejected(ctx, accountID, resp) {
+	if e.checkAuthRejected(ctx, accountID, auth.AccessToken, resp) {
 		return false
 	}
+	if isAuthRejectedStatus(resp) {
+		return true
+	}
+	st.AccountsCheckDueMs = nowMs + randomJitterMs(30*time.Minute, 60*time.Minute)
 	if resp != nil && resp.GetStatus() >= 200 && resp.GetStatus() < 300 {
 		if pt := ParseAccountsCheckPlanType(resp.GetBody(), auth.ChatGPTAccountID); pt != "" {
 			st.PlanType = pt
@@ -3035,6 +3241,10 @@ func (e *Engine) fetchAccountsCheckBackground(ctx context.Context, accountID int
 }
 
 func (e *Engine) fetchModelsBackground(ctx context.Context, accountID int64, auth accountAuthSnapshot) {
+	if fresh, ok := e.loadFreshClientAuth(ctx, accountID); ok {
+		e.updateHeldOwnerAuth(accountID, fresh)
+		auth = fresh
+	}
 	var st ClientState
 	kState := keyClientState(accountID)
 	if raw, ok := e.store.getFresh(ctx, kState, TTLClientState); ok && len(raw) > 0 {
@@ -3069,8 +3279,11 @@ func (e *Engine) fetchModelsWithState(ctx context.Context, accountID int64, auth
 	if err != nil {
 		return !errors.Is(err, context.Canceled)
 	}
-	if e.checkAuthRejected(ctx, accountID, resp) {
+	if e.checkAuthRejected(ctx, accountID, auth.AccessToken, resp) {
 		return false
+	}
+	if isAuthRejectedStatus(resp) {
+		return true
 	}
 	st.LastModelsMs = end.UnixMilli()
 	e.saveClientState(ctx, accountID, st)
@@ -3103,8 +3316,11 @@ func (e *Engine) fetchStatsigBootstrapBackground(ctx context.Context, accountID 
 	if sendErr != nil && errors.Is(sendErr, context.Canceled) {
 		return false
 	}
-	if e.checkAuthRejected(ctx, accountID, resp) {
+	if e.checkAuthRejected(ctx, accountID, auth.AccessToken, resp) {
 		return false
+	}
+	if isAuthRejectedStatus(resp) {
+		return true
 	}
 
 	statusCode := 0
@@ -3172,8 +3388,11 @@ func (e *Engine) fetchUserSettingsBackground(ctx context.Context, accountID int6
 	if err != nil {
 		return !errors.Is(err, context.Canceled)
 	}
-	if e.checkAuthRejected(ctx, accountID, resp) {
+	if e.checkAuthRejected(ctx, accountID, auth.AccessToken, resp) {
 		return false
+	}
+	if isAuthRejectedStatus(resp) {
+		return true
 	}
 	st.SettingsFetched = true
 	e.saveClientState(ctx, accountID, st)
@@ -3197,8 +3416,11 @@ func (e *Engine) fetchConfigBundleBackground(ctx context.Context, accountID int6
 	if err != nil {
 		return !errors.Is(err, context.Canceled)
 	}
-	if e.checkAuthRejected(ctx, accountID, resp) {
+	if e.checkAuthRejected(ctx, accountID, auth.AccessToken, resp) {
 		return false
+	}
+	if isAuthRejectedStatus(resp) {
+		return true
 	}
 	st.LastBundleMs = e.nowMs()
 	e.saveClientState(ctx, accountID, st)
@@ -3262,6 +3484,68 @@ func (e *Engine) saveClientState(ctx context.Context, accountID int64, st *Clien
 		TTL:   TTLClientState,
 	})
 	e.store.publishState(ctx, BroadcastEventClientStateSync, k, b, TTLClientState)
+}
+
+func (e *Engine) saveClientAuth(ctx context.Context, accountID int64, auth accountAuthSnapshot) {
+	if accountID <= 0 || auth.AccessToken == "" {
+		return
+	}
+	b, err := json.Marshal(auth)
+	if err != nil {
+		return
+	}
+	k := keyClientAuth(accountID)
+	_ = e.store.writeNow(ctx, pluginsdk.KVItem{
+		Key:   k,
+		Value: b,
+		TTL:   TTLClientAuth,
+	})
+	e.store.publishState(ctx, BroadcastEventClientStateSync, k, b, TTLClientAuth)
+}
+
+func (e *Engine) loadFreshClientAuth(ctx context.Context, accountID int64) (accountAuthSnapshot, bool) {
+	if accountID <= 0 {
+		return accountAuthSnapshot{}, false
+	}
+	raw, ok := e.store.getFresh(ctx, keyClientAuth(accountID), TTLClientAuth)
+	if !ok || len(raw) == 0 {
+		return accountAuthSnapshot{}, false
+	}
+	var snap accountAuthSnapshot
+	if json.Unmarshal(raw, &snap) != nil || snap.AccessToken == "" {
+		return accountAuthSnapshot{}, false
+	}
+	return snap, true
+}
+
+func (e *Engine) refreshHeldOwnerAuth(ctx context.Context, w *accountWorker) (accountAuthSnapshot, Persona) {
+	if fresh, ok := e.loadFreshClientAuth(ctx, w.accountID); ok {
+		w.mu.Lock()
+		if !w.stopped && w.holdingOwner {
+			w.auth = fresh
+			w.persona = fresh.Persona
+			w.proxyFP = fresh.ProxyFP
+			w.installID = fresh.InstallationID
+		}
+		auth := w.auth
+		persona := w.persona
+		w.mu.Unlock()
+		return auth, persona
+	}
+	w.mu.Lock()
+	auth := w.auth
+	persona := w.persona
+	w.mu.Unlock()
+	return auth, persona
+}
+
+func (e *Engine) deleteClientAuth(ctx context.Context, accountID int64) {
+	if accountID <= 0 {
+		return
+	}
+	k := keyClientAuth(accountID)
+	_ = e.store.deleteNow(ctx, k)
+	e.store.publishState(ctx, BroadcastEventClientStateSync, k, nil, TTLClientAuth)
 }
 
 func mergeClientState(dst *ClientState, src *ClientState) {
