@@ -16,6 +16,15 @@
 
 ## 2026-12-19
 
+### modelcheck 0.3.5（2026-12-19，server 集群 + ec2pool 集群零停机升级）：缺样题槽最多并发补发 3 次、`1/3` 或 `2/3` 有效样本按最高排名模型判定并显式提示“部分匹配”（`dbe0ef33d`；核心保持 0.3.21，`hostCompat` 仍为 `>=0.3.15 <0.4.0`）
+
+- **缺样并发补发与部分匹配兜底判定**（CONTRACTS §164.15）：
+  - **并发补发最多 3 次**：首轮并发发出 3 道题后，仅对未得到有效回答（`!Accepted`）且错误可重试（超时、`408`/`429`/`5xx`/`529`、上游过载/限流、`incomplete_answer`/`invalid_answer` 等；永久性 `4xx` 如 `400`/`401`/`403` 与宿主调用失败不重试）且剩余运行预算 ≥35 秒的槽位重新生成新题并发补发，最多补发 3 次（单槽最多 4 次尝试），凑满 3 条有效回答即停；每槽历次尝试均完整记入 `Sample.Attempts`，单次检测运行锁窗口相应放宽至 `13m30s`。
+  - **部分样本按第一名模型判定 + UI“部分匹配”提示**：补发结束后若凑满 3 条有效回答仍按校准置信度 ≥75% 判定；若仅剩 `1/3` 或 `2/3` 条有效回答（`probability_status: "uncalibrated"`，`top_probability: 0`），直接按有效样本排名第一的候选模型与声明模型比对判定 `matched` 或 `mismatched`（仅 `0/3` 有效回答且曾有探测到达上游时为 `insufficient`），自动停用原因注明 `on <n>/3 partial samples`，检测结果表、账号详情“模型检测”标签页及账号列表内联徽章均显式展示警告徽标 `部分匹配 n/3`（`Partial n/3`）及无校准置信度说明。
+- **两套集群零中断上线与 ec2pool 实测验证**（北京时间 23:40–23:55）：
+  - `ec2pool`（`10.60.1.7`）构建 `modelcheck-0.3.5.s2plugin`（`49c9cbb9df9fb96517855d08aeb350b6b625bf2f39bddf575dd77ca5da9542c5`，双架构 `bin/plugin` `8cae23d9…` / `e7695cec…` 均嵌 `x/net v0.64.0`，`sup2api-ec2pool-2026` 签名，12 个内置包 `HOST-VALIDATE-OK`），经管理 API 上传审批并执行 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.3.5"}`（rollout #81），`node-a` 核心 0.3.21 零停机热切换至 `modelcheck 0.3.5`（`state: active`、`restarts: 0`、`ERROR: 0`、本机与公网 `/readyz` `200`）；随后对 0.3.4 下因单题超时处于 `insufficient` 的 14 个在线账号重测 `gpt-6.3-astra`，其中 12 个经并发补发凑满 `3/3` 有效样本校准判定 `mismatched`（`gpt-5.6-luna` `99.9%–100.0%`），2 个（`#59`、`#94`）补发后以 `2/3` 部分匹配兜底判定 `mismatched`（`gpt-5.6-luna`），14 个降智账号已全部停用；
+  - `server` 双节点集群（`sup2api-ccp` + `sup2api-1`）Linux `go test -race` 与前端 Vitest 单测全过，打包 `modelcheck-0.3.5.s2plugin`（`c75d454431ee65ff59fd27e5886a2469c9309de223faae5b405f68941474717d`，双架构 `bin/plugin` 与 `ec2pool` 逐字节一致，`sup2api-plugins-2026` 签名，`bin/sub2api` `2060a300…`、`codex-0.8.2.s2plugin` 与其余 10 个内置包逐字节复用，24 个二进制均嵌 `x/net v0.64.0` 且 `HOST-VALIDATE-OK`），清单 **`ace1c894ff865a754955fa56c6e057b72b063a5b5eb165ed307279a6a2836dd9`**（bundle `02d29afe254f0c196c7b9c0645e98ba1b7b9c0e51f6b1c4eef2a0161adc698c6`），计划 `9a2cdf09781d8f20b78831656e420cbc`（revision 653 → 655）先切 `sup2api-ccp`、无损排空 `sup2api-1` 在途流后切换，**中断 0 秒**，内置同步自动将两节点升至 `modelcheck 0.3.5`（`state: active`、`restarts: 0`、`ERROR: 0`）。
+
 ### codex 0.8.2（2026-12-19，server 集群 + ec2pool 集群零停机升级）：多节点零 L1 明文鉴权与持久 WS 退役令牌防护、会话池无锁 CAS、WS `426` 粘性保全及 `0.179.0` 线级细节终审对齐（`023da8f2d` / `95b85a7bf`；核心保持 0.3.21，`sub2api-codex-cli` 0.179.0 随包重编，`hostCompat` 仍为 `>=0.3.21 <0.4.0`）
 
 - **多节点令牌轮换、持久 WebSocket 冻结旧令牌防护与零 L1 明文存储**（CONTRACTS §172.2，PLUGIN-CODEX §52）：`cli:auth:<acct_id>` 全部改为 `writeBackendOnly` / `readBackendOnly` 直读直写 Redis KV，移除 `PrepareRequest` 常规批量预取，仅用 32 字节 SHA-256 摘要 `authMemo` 做进程内写入节流并以空载荷 `"state.v1"` 广播仅唤醒持有 `telemetry:owner:<acct_id>` 的值班节点重读 KV，保证全集群任意非值班节点的进程内存与 L1 缓存**零明文 OAuth 令牌**；`ClientState` 跨空闲重置保留 `LastTokenHash` 与最近 8 个 `RetiredTokenHashes`，拦截持久 WebSocket 连接握手冻结 `s.pacct` 旧令牌回写覆盖新刷新令牌；`activeTurnRecord` 记录 `WireAccessToken` 并维护 60 秒单步 `prev` 重试链，前台与后台统一仅在 `401`（解耦前台 `403` 与非对话旁路观测）时校验本次请求令牌是否已被新令牌取代，消除旧令牌在途 `401` 误熔断与 `401 -> Refresh -> 重试 200` 丢 `codex_turn_event`。

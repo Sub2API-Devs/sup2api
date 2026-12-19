@@ -14,6 +14,11 @@
 
 ## 部署记录（新到旧）
 
+2026-12-19 **modelcheck 0.3.5**（缺样题槽最多并发补发 3 次、`1/3` 或 `2/3` 有效样本按排名第一模型兜底判定并提示“部分匹配”，核心保持 0.3.21、codex 保持 0.8.2，rolling-v1 零中断；同时热升级 ec2pool，详见 CHANGELOG 2026-12-19 一节）：
+
+- 代码：`dbe0ef33d`（Linux `go test -race` 与前端 Vitest 单测全过）；构建 `~/sup2api-managed/stage/modelcheck-0.3.5/`，仅新打包 `modelcheck-0.3.5.s2plugin`（`c75d454431ee65ff59fd27e5886a2469c9309de223faae5b405f68941474717d`，密钥 `sup2api-plugins-2026`，`bin/plugin` amd64 `8cae23d9…` / arm64 `e7695cec…`，24 个插件二进制均嵌 `x/net v0.64.0`，12 个内置包离线 `HOST-VALIDATE-OK`），`bin/sub2api`（`2060a300…`）、`codex-0.8.2.s2plugin` 与其余 10 个内置包逐字节复用 `stage/codex-0.8.2`。清单 **`ace1c894ff865a754955fa56c6e057b72b063a5b5eb165ed307279a6a2836dd9`**（bundle `02d29afe254f0c196c7b9c0645e98ba1b7b9c0e51f6b1c4eef2a0161adc698c6`），strategy rolling。
+- 切换与核验（北京时间 23:41–23:49）：预检 rolling-v1 零阻断（revision 653 → 655），计划 `9a2cdf09781d8f20b78831656e420cbc` 先切 `sup2api-ccp`、无损排空 `sup2api-1` 6 条在途流后切换，3130 与 `api.prophey.ai` `/readyz` 全程 200，**中断 0 秒**；内置同步自动将两节点升至 **modelcheck 0.3.5**（9 个启用插件全部 `state: active`、`restarts: 0`、`ERROR: 0`）。
+
 2026-12-19 **codex 0.8.2**（多节点零 L1 明文鉴权与持久 WS 退役令牌防护、会话池无锁 CAS、WS `426` 粘性保全及 `0.179.0` 线级细节终审对齐，核心保持 0.3.21，`sub2api-codex-cli` 0.179.0 随包重编，rolling-v1 零中断；同时热升级 ec2pool，详见 CHANGELOG 2026-12-19 一节）：
 
 - 代码：develop `023da8f2d` / `95b85a7bf`（Linux `go test -race` 与 `cargo test --locked` 全过）；构建 `~/sup2api-managed/stage/codex-0.8.2/`，用 cargo 新编 `sub2api-codex-cli` `0.179.0`（`4e97d12ab93722c13276b75fb3b76b840282deeb6bdda411b104114552924bfa`，静态 TLS 检查通过）并新打包 `codex-0.8.2.s2plugin`（`7e33ed009c044da53e8f1a4caf37067fdd1e1d0de9fd3578909985f37799d544`，密钥 `sup2api-plugins-2026`，`bin/plugin` `4dcb484e…073342`，24 个插件二进制均嵌 `x/net v0.64.0`，12 个内置包离线 `HOST-VALIDATE-OK`），`bin/sub2api`（`2060a300…`）与其余 11 个内置包逐字节复用 `own-0.3.21`。清单 **`dd4ff12931ee94bc459282551a272f36e12a8c0eda29eb898a641ec8ce30dbf9`**（bundle `7499db7cf53ec63a7b1ac6e7eaaecd39dcfe8dcf544477ac40e5d1a0d3a6056e`），strategy rolling。

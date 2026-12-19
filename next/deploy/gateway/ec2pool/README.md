@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-19 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.21；codex 0.8.2（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.4、moderation 0.16.2、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3
+## 现状（2026-12-19 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.21；codex 0.8.2（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.5、moderation 0.16.2、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3
 
 > 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7:/opt/sup2api-gw`。
 >
@@ -15,6 +15,11 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
   - `.env`（0600）：同机 `sup2api-pg-1`（PostgreSQL 16）、`sup2api-redis-1`（Valkey 9）、`SUB2API_MASTER_KEY` 与引导管理员。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
+
+## 2026-12-19 modelcheck 0.3.5 零停机在线热升级与样本不足账号补发/部分匹配重测
+
+- 代码：`dbe0ef33d`；在 `ec2pool`（`/opt/sup2api-gw/stage/modelcheck-0.3.5/`）构建 `modelcheck-0.3.5.s2plugin`（sha256 `49c9cbb9df9fb96517855d08aeb350b6b625bf2f39bddf575dd77ca5da9542c5`，`bin/plugin` amd64 `8cae23d9e1d08d59dce2523b470e80df2f2320af1966a5f6a1f1a35ee899cd72` / arm64 `e7695cec1dbaf20117ec61334c0bcf0d18f4f7ae4db44356a552fa53bbc2cc0f`，嵌 `x/net v0.64.0`，由 `sup2api-ec2pool-2026` 签名并通过 `trust.pub` `2214b9b9…` 与 12 个内置包离线 `HOST-VALIDATE-OK` 校验）。
+- 热升级与重测实证（北京时间 23:40–23:55）：传至 `10.60.1.7:/opt/sup2api-gw/rel0321/modelcheck-0.3.5.s2plugin`，经管理 API 上传审批并执行 `POST /api/v1/plugins/modelcheck/upgrade {"version":"0.3.5"}`（rollout #81），`node-a` 核心 0.3.21 零停机热切换至 **modelcheck 0.3.5**（`state: active`、`restarts: 0`、`ERROR: 0`、本机 `18080` 与公网 `https://sup2api.32.191.20.99.sslip.io/readyz` 均为 `200`）；对原 `0.3.4` 下处于 `insufficient` 的 14 个在线账号重测 `gpt-6.3-astra`，其中 12 个经并发补发凑满 `3/3` 有效样本校准判定 `mismatched`（`gpt-5.6-luna` `99.9%–100.0%`），2 个（`#59`、`#94`）补发后以 `2/3` 部分匹配判定 `mismatched`（`gpt-5.6-luna`），连同首轮 9 个 `mismatched` 账号共 23 个降智账号已全部停用，保留 3 个 `matched` 账号（`#61`、`#65`、`#69`）在线调度。
 
 ## 2026-12-19 codex 0.8.2 零停机在线热升级（多节点零 L1 明文鉴权与持久 WS 退役令牌防护、会话池无锁 CAS、WS `426` 粘性保全及 `0.179.0` 线级细节终审对齐）
 
