@@ -50,3 +50,45 @@ func TestParseProxyURL(t *testing.T) {
 		})
 	}
 }
+
+func TestMaskProxyPassword(t *testing.T) {
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"a", "****"},
+		{"1234", "****"},
+		{"12345", "1****5"},
+		{"abcdefg", "a****g"},
+		{"password", "pa****rd"},
+		{"12345678901", "12****01"},
+		{"session-us-001", "ses****001"},
+	}
+	for _, tt := range tests {
+		if got := MaskProxyPassword(tt.in); got != tt.want {
+			t.Errorf("MaskProxyPassword(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+func TestFormatMaskedProxyURL(t *testing.T) {
+	tests := []struct {
+		protocol, host string
+		port           int
+		user, masked   string
+		want           string
+	}{
+		{"http", "proxy.example.com", 10148, "", "", "http://proxy.example.com:10148"},
+		{"http", "proxy.example.com", 10148, "erio", "", "http://erio@proxy.example.com:10148"},
+		{"http", "proxy.example.com", 10148, "erio", "pa****rd", "http://erio:pa****rd@proxy.example.com:10148"},
+		{"socks5", "proxy.example.com", 1080, "", "pa****rd", "socks5://:pa****rd@proxy.example.com:1080"},
+		{"http", "::1", 8080, "u@x", "p#****1", "http://u%40x:p%23****1@[::1]:8080"},
+	}
+	for _, tt := range tests {
+		if got := FormatMaskedProxyURL(tt.protocol, tt.host, tt.port, tt.user, tt.masked); got != tt.want {
+			t.Errorf("FormatMaskedProxyURL(%q,%q,%d,%q,%q) = %q, want %q",
+				tt.protocol, tt.host, tt.port, tt.user, tt.masked, got, tt.want)
+		}
+	}
+}

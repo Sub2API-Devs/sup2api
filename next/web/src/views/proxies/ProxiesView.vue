@@ -286,9 +286,9 @@ function onAction(p: Proxy, key: string) {
         <SCode inline :text="`${row.host}:${row.port}`" />
       </template>
       <template #cell-auth="{ row }">
-        <span v-if="row.username" class="text-xs">{{ row.username }}<SHint v-if="row.has_password" inline size="xs"> / ••••</SHint></span>
-        <SHint v-else-if="row.has_password" inline size="xs">••••</SHint>
-        <SHint v-else inline>{{ t('common.none') }}</SHint>
+        <span v-if="row.username" class="font-mono text-xs">{{ row.username }}<SHint v-if="row.has_password" inline size="xs" class="font-mono">:{{ row.password_masked || '****' }}</SHint></span>
+        <SHint v-else-if="row.has_password" inline size="xs" class="font-mono">:{{ row.password_masked || '****' }}</SHint>
+        <SHint v-else inline>—</SHint>
       </template>
       <template #cell-real_ip="{ row }">
         <div v-if="row.real_ip" class="text-xs">

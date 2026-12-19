@@ -211,7 +211,7 @@ func TestProxyCRUDTestAndDirectory(t *testing.T) {
 	}
 	p := data(out)
 	id := int64(p["id"].(float64))
-	if p["has_password"] != true || p["password"] != nil {
+	if p["has_password"] != true || p["password"] != nil || p["password_masked"] != "s****t" {
 		t.Fatalf("password exposure: %v", p)
 	}
 	if p["created_by"].(float64) != float64(admin) || p["created_by_email"] != "admin@x.com" {

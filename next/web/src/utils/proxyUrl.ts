@@ -57,3 +57,40 @@ function decode(s: string): string {
     return s
   }
 }
+
+export const PROXY_PASSWORD_MASK = '****'
+
+function escapeUserinfo(value: string, keepMask = false): string {
+  if (keepMask) {
+    const idx = value.indexOf(PROXY_PASSWORD_MASK)
+    if (idx >= 0) {
+      return (
+        encodeURIComponent(value.slice(0, idx)) +
+        PROXY_PASSWORD_MASK +
+        encodeURIComponent(value.slice(idx + PROXY_PASSWORD_MASK.length))
+      )
+    }
+  }
+  return encodeURIComponent(value)
+}
+
+/**
+ * Formats a stored proxy as a display URL (protocol://[user[:maskedPass]@]host:port),
+ * omitting userinfo altogether when neither username nor password is present.
+ */
+export function formatProxyDisplayURL(p: {
+  protocol: string
+  host: string
+  port: number
+  username?: string | null
+  has_password?: boolean
+  password_masked?: string | null
+}): string {
+  const hostPort = p.host.includes(':') ? `[${p.host}]:${p.port}` : `${p.host}:${p.port}`
+  const user = p.username || ''
+  const pass = p.password_masked || (p.has_password ? PROXY_PASSWORD_MASK : '')
+  if (!user && !pass) return `${p.protocol}://${hostPort}`
+  const userEnc = escapeUserinfo(user)
+  if (!pass) return `${p.protocol}://${userEnc}@${hostPort}`
+  return `${p.protocol}://${userEnc}:${escapeUserinfo(pass, true)}@${hostPort}`
+}

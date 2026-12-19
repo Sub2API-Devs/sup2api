@@ -32,6 +32,7 @@ import AccountProxyField from './AccountProxyField.vue'
 import AccountSchedulingPane from './AccountSchedulingPane.vue'
 import AccountTypeCard from './AccountTypeCard.vue'
 import FetchedModelsModal from './FetchedModelsModal.vue'
+import { sameCreationGroup } from './accountTypeChoices'
 import { savedAccountValues, useCommonControls, type CommonControlName, type ControlValues } from './commonControls'
 import { newAccount } from './newAccount'
 import { useUsageLimitEdit } from './useUsageLimitEdit'
@@ -168,12 +169,14 @@ function applyFetched(picked: string[]) {
 
 // ---------------------------------------------------------------- load
 
-/** Fills the form from the account (or a new one) and the account type. */
-function fillForm(a: Account | null | undefined, at: AccountType | null) {
-  basic.name = a?.name || ''
-  basic.group_ids = [...(a?.group_ids || [])]
-  basic.proxy_id = a?.proxy_id ?? null
-  proxy.reset()
+/** Fills the form from the account (or a new one) and the account type; `keepBasics` preserves name, groups and proxy across auth variants of one creation group. */
+function fillForm(a: Account | null | undefined, at: AccountType | null, keepBasics = false) {
+  if (!keepBasics) {
+    basic.name = a?.name || ''
+    basic.group_ids = [...(a?.group_ids || [])]
+    basic.proxy_id = a?.proxy_id ?? null
+    proxy.reset()
+  }
   basic.conversion_loss_policy = a?.conversion_loss_policy ?? null
   const initial = a ? { ...a, controls: savedAccountValues(a, coreValues()) } : newAccount(at, coreValues(), ownCaller())
   editorModels.setSaved(initial.models, initial.model_mapping, !a)
@@ -205,14 +208,16 @@ function applyValues(values: ControlValues) {
 
 watch(
   () => [props.account, props.accountType] as const,
-  ([a, at]) => {
+  ([a, at], prev) => {
     tab.value = 'connection'
     errors.value = {}
     credErrors.value = {}
     tabbed.clearErrors()
     editorModels.resetEditing()
-    // Another type for a new account starts the form over from its defaults.
-    fillForm(a, at)
+    // Another type for a new account starts the form over from its defaults;
+    // switching auth variants within one creation group keeps the basics above.
+    const keepBasics = !a && !prev?.[0] && sameCreationGroup(at, prev?.[1])
+    fillForm(a, at, keepBasics)
     credentials.value = { ...(a?.credentials || {}) }
   },
   { immediate: true }

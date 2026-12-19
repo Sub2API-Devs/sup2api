@@ -1,10 +1,76 @@
 package core
 
 import (
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
 )
+
+// ProxyPasswordMask is the fixed middle mask used in partially masked proxy
+// passwords (CONTRACTS §15.4).
+const ProxyPasswordMask = "****"
+
+// ProxyPasswordAAD is the AEAD additional data for proxies.password_enc.
+var ProxyPasswordAAD = []byte("proxy")
+
+// MaskProxyPassword returns an irreversible partial mask of pw so operators
+// can tell different proxy credentials under the same host:port apart without
+// exposing the full secret:
+//   - empty -> ""
+//   - <= 4 runes -> "****"
+//   - 5..7 runes -> 1 leading + "****" + 1 trailing
+//   - 8..11 runes -> 2 leading + "****" + 2 trailing
+//   - >= 12 runes -> 3 leading + "****" + 3 trailing
+func MaskProxyPassword(pw string) string {
+	if pw == "" {
+		return ""
+	}
+	r := []rune(pw)
+	n := len(r)
+	var keep int
+	switch {
+	case n <= 4:
+		return ProxyPasswordMask
+	case n <= 7:
+		keep = 1
+	case n <= 11:
+		keep = 2
+	default:
+		keep = 3
+	}
+	return string(r[:keep]) + ProxyPasswordMask + string(r[n-keep:])
+}
+
+// FormatMaskedProxyURL formats a proxy display URL
+// (protocol://[user[:maskedPass]@]host:port), omitting the userinfo section
+// altogether when both username and passwordMasked are empty.
+func FormatMaskedProxyURL(protocol, host string, port int, username, passwordMasked string) string {
+	return FormatMaskedProxyHostPort(protocol, net.JoinHostPort(host, strconv.Itoa(port)), username, passwordMasked)
+}
+
+// FormatMaskedProxyHostPort is FormatMaskedProxyURL when host:port is already
+// joined. Userinfo characters are URL-escaped as in reveal-url while keeping
+// ProxyPasswordMask ("****") literal.
+func FormatMaskedProxyHostPort(protocol, hostPort, username, passwordMasked string) string {
+	base := protocol + "://"
+	if username == "" && passwordMasked == "" {
+		return base + hostPort
+	}
+	userEnc := url.User(username).String()
+	if passwordMasked == "" {
+		return base + userEnc + "@" + hostPort
+	}
+	var passEnc string
+	if idx := strings.Index(passwordMasked, ProxyPasswordMask); idx >= 0 {
+		prefix := passwordMasked[:idx]
+		suffix := passwordMasked[idx+len(ProxyPasswordMask):]
+		passEnc = url.User(prefix).String() + ProxyPasswordMask + url.User(suffix).String()
+	} else {
+		passEnc = url.User(passwordMasked).String()
+	}
+	return base + userEnc + ":" + passEnc + "@" + hostPort
+}
 
 // ParseProxyURL parses a proxy URL such as socks5://user:pass@host:1080 into
 // a ProxySpec (CONTRACTS §21.4). It lives in core so that the account module

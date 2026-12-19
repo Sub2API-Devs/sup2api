@@ -34,7 +34,7 @@ import (
 // DefaultProbeURL is requested through a proxy by POST /proxies/:id/test.
 const DefaultProbeURL = "https://api.ipify.org?format=json"
 
-var passwordAAD = []byte("proxy")
+var passwordAAD = core.ProxyPasswordAAD
 
 // Options tunes the service; zero values select defaults.
 type Options struct {
@@ -368,18 +368,22 @@ func (e *entry) result() (core.ProxyClient, error) {
 
 // ---------------------------------------------------------------- HTTP
 
-// Proxy is the API view of a proxies row (the password is never returned).
+// Proxy is the API view of a proxies row (the plain-text password is never
+// returned; password_masked carries an irreversible partial mask when a
+// password is stored).
 type Proxy struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Protocol     string `json:"protocol"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	Username     string `json:"username"`
-	HasPassword  bool   `json:"has_password"`
-	Status       string `json:"status"`
-	AccountCount int64  `json:"account_count"`
-	CreatedBy    *int64 `json:"created_by"`
+	ID             int64  `json:"id"`
+	Name           string `json:"name"`
+	Protocol       string `json:"protocol"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Username       string `json:"username"`
+	HasPassword    bool   `json:"has_password"`
+	PasswordMasked string `json:"password_masked,omitempty"`
+	PasswordEnc    []byte `json:"-"`
+	Status         string `json:"status"`
+	AccountCount   int64  `json:"account_count"`
+	CreatedBy      *int64 `json:"created_by"`
 	// CreatedByEmail is the creator's email, also for soft-deleted users.
 	CreatedByEmail  *string    `json:"created_by_email"`
 	CreatedAt       time.Time  `json:"created_at"`
@@ -390,7 +394,7 @@ type Proxy struct {
 
 // proxyColumns are the columns of Proxy; account_count only counts accounts
 // of enabled plugins (both placeholders take the same pluginKeys value).
-const proxyColumns = `p.id, p.name, p.protocol, p.host, p.port, p.username, p.password_enc IS NOT NULL AS has_password,
+const proxyColumns = `p.id, p.name, p.protocol, p.host, p.port, p.username, p.password_enc IS NOT NULL AS has_password, p.password_enc,
 	p.status, (SELECT count(*) FROM accounts a WHERE a.proxy_id = p.id AND a.deleted_at IS NULL
 	  AND (?::text[] IS NULL OR a.plugin_key = ANY(?))) AS account_count,
 	p.created_by, u.email AS created_by_email, p.created_at, p.updated_at, p.real_ip, p.real_ip_updated_at`
@@ -415,6 +419,26 @@ func notFound(ctx context.Context) error {
 	return core.ErrNotFound.WithMessage(t(ctx, "proxy not found", "代理不存在"))
 }
 
+// fillMasked decrypts p.PasswordEnc into an irreversible partial mask and
+// clears the raw ciphertext from p.
+func (s *Service) fillMasked(p *Proxy) {
+	if len(p.PasswordEnc) == 0 {
+		return
+	}
+	enc := p.PasswordEnc
+	p.PasswordEnc = nil
+	if s.cipher == nil {
+		p.PasswordMasked = core.ProxyPasswordMask
+		return
+	}
+	b, err := s.cipher.Decrypt(enc, passwordAAD)
+	if err != nil {
+		p.PasswordMasked = core.ProxyPasswordMask
+		return
+	}
+	p.PasswordMasked = core.MaskProxyPassword(string(b))
+}
+
 // load returns one proxy in scope; others are 404.
 func (s *Service) load(ctx context.Context, id int64, scope core.DataScope) (*Proxy, error) {
 	var p Proxy
@@ -425,6 +449,7 @@ func (s *Service) load(ctx context.Context, id int64, scope core.DataScope) (*Pr
 	if err != nil {
 		return nil, err
 	}
+	s.fillMasked(&p)
 	return &p, nil
 }
 
@@ -465,6 +490,9 @@ func (s *Service) list(c *gin.Context) {
 		Find(&items).Error; err != nil {
 		httpapi.Fail(c, err)
 		return
+	}
+	for _, p := range items {
+		s.fillMasked(p)
 	}
 	httpapi.List(c, items, httpapi.Page{Page: page, PageSize: size, Total: total})
 }

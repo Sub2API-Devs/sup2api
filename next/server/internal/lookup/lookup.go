@@ -18,6 +18,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/secret"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
@@ -47,6 +48,9 @@ type entity struct {
 	// than its name.
 	matches []string
 	hint    string // optional expression: text that tells rows of one name apart
+	extra   string // optional text expression read for format
+	secret  string // optional bytea expression read for format
+	format  func(cipher *secret.Cipher, r itemRow) string
 	status  string // optional column, returned as stored
 	live    string // optional condition leaving out soft-deleted rows
 
@@ -103,8 +107,9 @@ type Item struct {
 
 // itemRow is an Item as query reads it.
 type itemRow struct {
-	ID                 itemID
-	Name, Hint, Status string
+	ID                        itemID
+	Name, Hint, Status, Extra string
+	Secret                    []byte
 }
 
 // itemID is the id column as the driver hands it: an int64, or the name of
@@ -128,12 +133,25 @@ type Service struct {
 	db     *store.DB
 	authz  core.Authorizer
 	priced core.PricedModels // the models with a list price in a group (billing)
+	cipher *secret.Cipher
 	kinds  map[string]*entity
 }
 
+// Option configures Service.
+type Option func(*Service)
+
+// WithCipher supplies the cipher used to partially mask encrypted fields in
+// lookup hints (proxies.password_enc).
+func WithCipher(c *secret.Cipher) Option {
+	return func(s *Service) { s.cipher = c }
+}
+
 // New builds the service over the kinds of entities.go.
-func New(db *store.DB, authz core.Authorizer, priced core.PricedModels) *Service {
+func New(db *store.DB, authz core.Authorizer, priced core.PricedModels, opts ...Option) *Service {
 	s := &Service{db: db, authz: authz, priced: priced, kinds: make(map[string]*entity, len(entities))}
+	for _, opt := range opts {
+		opt(s)
+	}
 	for _, e := range entities {
 		s.kinds[e.kind] = e
 	}
@@ -193,14 +211,18 @@ func (s *Service) lookup(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
+	// statement asked for one row more than the limit to learn this.
+	more := p.ids == nil && len(rows) > p.limit
+	if more {
+		rows = rows[:p.limit]
+	}
 	items := make([]Item, len(rows))
 	for i, r := range rows {
-		items[i] = Item{ID: r.ID.v, Name: r.Name, Hint: r.Hint, Status: r.Status}
-	}
-	// statement asked for one row more than the limit to learn this.
-	more := p.ids == nil && len(items) > p.limit
-	if more {
-		items = items[:p.limit]
+		hint := r.Hint
+		if e.format != nil {
+			hint = e.format(s.cipher, r)
+		}
+		items[i] = Item{ID: r.ID.v, Name: r.Name, Hint: hint, Status: r.Status}
 	}
 	httpapi.OK(c, Result{Items: items, More: more})
 }
@@ -431,7 +453,14 @@ func (e *entity) query(db *gorm.DB, p *params, f store.Conds, own bool, dst *[]i
 		hint = e.mine.hint
 	}
 	// The aliases are the columns of itemRow.
-	db = db.Table(e.from).Select(e.key() + " AS id, " + e.name + " AS name, " + orEmpty(hint) + " AS hint, " + orEmpty(e.status) + " AS status").
+	cols := e.key() + " AS id, " + e.name + " AS name, " + orEmpty(hint) + " AS hint, " + orEmpty(e.status) + " AS status"
+	if e.extra != "" {
+		cols += ", " + e.extra + " AS extra"
+	}
+	if e.secret != "" {
+		cols += ", " + e.secret + " AS secret"
+	}
+	db = db.Table(e.from).Select(cols).
 		Scopes(f.Scope()).
 		// One expression for the whole order: GORM renders an ORDER BY
 		// expression in place of the columns of other Order calls.
