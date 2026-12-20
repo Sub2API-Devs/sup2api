@@ -70,3 +70,26 @@ describe('audit log page', () => {
     expect(lastQuery()).toEqual({ action: 'login', page: 3, page_size: 20 })
   })
 })
+
+describe('audit log page past the end', () => {
+  beforeEach(() => {
+    list.mockClear()
+    i18n.global.locale.value = 'en'
+  })
+
+  it('replaces a page past the end with the last page', async () => {
+    list.mockImplementation(async (_path, q) => ({ items: q.page > 2 ? [] : ([{ id: 1 }] as any), page: { page: q.page, page_size: q.page_size, total: 25 }, paged: true }))
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/system/audit', component: AuditView }] })
+    await router.push('/system/audit')
+    await router.push('/system/audit?action=login&page=9')
+    const w = mount({ template: '<router-view />' }, { global: { plugins: [i18n, router] } })
+    await settle()
+    expect(router.currentRoute.value.query).toEqual({ action: 'login', page: '2' })
+    expect(lastQuery()).toEqual({ action: 'login', page: 2, page_size: 20 })
+    // Replaced, not pushed: Back leaves the list instead of returning to page 9.
+    router.back()
+    await settle()
+    expect(router.currentRoute.value.fullPath).toBe('/system/audit')
+    w.unmount()
+  })
+})
