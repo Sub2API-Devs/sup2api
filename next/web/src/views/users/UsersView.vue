@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { api } from '@sub2api/host'
 import { fetchAllPages, fetchFirstPage } from '@/composables/lookups'
 import {
@@ -54,15 +54,12 @@ import { P, type PermRef } from '@/generated/permissions'
 
 const { t } = useI18n()
 const auth = useAuthStore()
-const route = useRoute()
 const router = useRouter()
-/** A filter the address bar may set: other pages link here with ?role= or ?segment=. */
-const fromQuery = (key: string) => (typeof route.query[key] === 'string' ? route.query[key] : '')
 const scope = useScope()
 // The users in reach of user:read (CONTRACTS §103.3): every user, or the
 // caller's team; owner_id narrows to those directly under a user, direct to
 // those directly under the caller.
-const list = useList<User>('/users', { q: '', status: '', role: fromQuery('role'), segment: fromQuery('segment'), owner_id: '', direct: '' })
+const list = useList<User>('/users', { q: '', status: '', role: '', segment: '', owner_id: '', direct: '' })
 const teamOnly = computed(() => scope.level(P.UserRead) === 'team')
 const onlyDirect = filterFlag(list.filters, 'direct')
 

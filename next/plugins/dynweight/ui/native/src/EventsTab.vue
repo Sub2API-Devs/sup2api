@@ -17,10 +17,26 @@ const catalog = useCatalog()
 
 const filter = reactive(emptyFilter())
 const kind = ref('')
-if (props.preset) Object.assign(filter, filterQuery(props.preset))
 const query = () => ({ ...filterQuery(filter), kind: kind.value })
 
-const list = useList<WeightEvent>(keyListApi(), '/events', query(), { pageSize: 50 })
+const list = useList<WeightEvent>(keyListApi(), '/events', { ...emptyFilter(), kind: '' }, {
+  pageSize: 50,
+  immediate: !props.preset,
+  url: { prefix: 'events_' }
+})
+function syncDraft() {
+  filter.account_id = String(list.filters.account_id ?? '')
+  filter.group_id = String(list.filters.group_id ?? '')
+  filter.model = String(list.filters.model ?? '')
+  kind.value = String(list.filters.kind ?? '')
+}
+syncDraft()
+watch(() => [list.filters.account_id, list.filters.group_id, list.filters.model, list.filters.kind], syncDraft)
+if (props.preset) {
+  Object.assign(filter, filterQuery(props.preset))
+  kind.value = ''
+  Object.assign(list.filters, query())
+}
 const allAccounts = seesAllAccounts()
 const needsAccount = computed(() => !allAccounts && !list.filters.account_id)
 const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('events.loadFailed')) : ''))

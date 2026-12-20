@@ -23,6 +23,36 @@ export function baseUsageFilters(range: RangeKey, log = false) {
   }
 }
 
+const BOOL_USAGE_PARAMS = new Set(['retried', 'success', 'stream'])
+
+/** All URL query filter keys permitted for `view` and `accounts` permission. */
+export function usageUrlKeys(view: UsageView, accounts = false): string[] {
+  const textParams = new Set(Object.values(ENTITY_FIELDS).flatMap(e => (e.text ? [e.text] : [])))
+  return [...usageSearchLayout({ view, accounts, errors: true }).params, 'from', 'to'].filter(k => {
+    if (view !== 'all' && k === 'group_name') return false
+    if (view === 'account' && textParams.has(k)) return false
+    if (!accounts && (k === 'account_id' || k === 'account_name')) return false
+    return true
+  })
+}
+
+/** Validates and sanitizes incoming URL query parameters for a usage page (`view` and `accounts` permissions). */
+export function parseUsageUrlFilters(raw: Record<string, unknown>, view: UsageView, accounts = false): Record<string, string> {
+  const allowed = new Set(usageUrlKeys(view, accounts))
+  const out: Record<string, string> = {}
+  for (const [k, val] of Object.entries(raw)) {
+    const v = Array.isArray(val) ? val[0] : val
+    if (typeof v !== 'string' || v === '' || !allowed.has(k)) continue
+    if (NUMERIC_ID_PARAMS.has(k) && !isEntityId(v)) continue
+    if (BOOL_USAGE_PARAMS.has(k) && v !== 'true' && v !== 'false') continue
+    out[k] = v
+  }
+  for (const { id, text } of Object.values(ENTITY_FIELDS)) {
+    if (text && out[id]) delete out[text]
+  }
+  return out
+}
+
 /** Values of the operators' conversion filter (CONVERT-MATRIX §6.2): by grade, any converted grade, or with losses. */
 export const CONVERSION_FILTERS = ['native', 'converted', 'good', 'fair', 'local', 'lossy'] as const
 

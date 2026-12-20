@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { isApiError } from '@sub2api/host'
+import { isApiError, useUrlState } from '@sub2api/host'
 import {
   SAlert,
   SBadge,
@@ -67,19 +67,17 @@ function stagesSummary(s: Spec | null): string {
 const groupChips = (f: Flow) => groupsOf(f).map((id) => ({ key: String(id), label: groupLabel(id), title: groupLabel(id) }))
 
 // ---- filters
-const nameQuery = ref('')
-/** The group picker's id ('' = every group). */
-const groupFilter = ref('')
+const filters = useUrlState({ q: '', group: '' }, { prefix: 'flows_' })
 const defaultGroup = computed(() => defaultGroupCandidate(t('flows.defaultGroup')))
 const filtered = computed(() => {
-  const q = nameQuery.value.trim().toLowerCase()
-  const group = idNumber(groupFilter.value)
-  return rows.value.filter((f) => (!groupFilter.value || groupsOf(f).includes(group)) && (!q || f.name.toLowerCase().includes(q)))
+  const q = filters.q.trim().toLowerCase()
+  const group = idNumber(filters.group)
+  return rows.value.filter((f) => (!filters.group || groupsOf(f).includes(group)) && (!q || f.name.toLowerCase().includes(q)))
 })
-const filtersOn = computed(() => groupFilter.value !== '')
+const filtersOn = computed(() => filters.group !== '')
 function resetFilters() {
-  nameQuery.value = ''
-  groupFilter.value = ''
+  filters.q = ''
+  filters.group = ''
 }
 
 const hasStats = computed(() => rows.value.some((f) => f.stats_24h))
@@ -192,11 +190,11 @@ function remove(f: Flow) {
   <div>
     <div class="mod-section">
       <SHint class="mod-hint">{{ t('flows.hint') }}</SHint>
-      <SFilterBar :aria-label="t('filter')" :active-count="filtersOn ? 1 : 0" :dirty="filtersOn || !!nameQuery" :on-reset="resetFilters" class="mod-block">
+      <SFilterBar :aria-label="t('filter')" :active-count="filtersOn ? 1 : 0" :dirty="filtersOn || !!filters.q" :on-reset="resetFilters" class="mod-block">
         <template #primary>
-          <SInput v-model="nameQuery" type="search" size="sm" icon="search" :placeholder="t('flows.searchName')" :aria-label="t('flows.searchName')" class="mod-flows-search" clearable />
+          <SInput v-model="filters.q" type="search" size="sm" icon="search" :placeholder="t('flows.searchName')" :aria-label="t('flows.searchName')" class="mod-flows-search" clearable />
         </template>
-        <EntityPicker v-model:id="groupFilter" kind="group" size="sm" :extra="defaultGroup" :placeholder="t('flows.groupFilter')" class="mod-flows-group" />
+        <EntityPicker v-model:id="filters.group" kind="group" size="sm" :extra="defaultGroup" :placeholder="t('flows.groupFilter')" class="mod-flows-group" />
         <template #end>
           <STableColumnSettings :state="columnState" />
           <template v-if="!compact">

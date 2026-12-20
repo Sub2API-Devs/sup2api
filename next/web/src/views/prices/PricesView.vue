@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { api } from '@sub2api/host'
 import { SAlert, SBadge, SButton, SChip, SDropdown, SHint, SInput, SLink, SPageHeader, SPagination, SSelect, SSwitch, STable, type MenuAction, type TableColumn, type Tone } from '@sub2api/ui'
 import type { Price } from '@/api/types'
@@ -16,31 +16,23 @@ import { priceCells, priceExtras, usd } from '@/components/pricing/pricingFormat
 import { PRICE_MODES, type PriceMode } from './priceExpr'
 
 const { t } = useI18n()
-const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const canManage = computed(() => auth.has('price:manage'))
 const canSimulate = computed(() => canSimulatePrices(auth))
 
-function queryStr(k: string): string {
-  const v = route.query[k]
-  return typeof v === 'string' ? v : ''
-}
-const querySource = () => (/^\d+$/.test(queryStr('sync_source_id')) ? queryStr('sync_source_id') : '')
-
-// ?source= and ?sync_source_id= come from the sync sources page ("view these prices").
-const { items, loading, error, page, pageSize, total, filters, reload } = useList<Price>('/prices', {
-  mode: '',
-  source: ['manual', 'sync'].includes(queryStr('source')) ? queryStr('source') : '',
-  sync_source_id: querySource(),
-  q: ''
-})
-
-watch(
-  () => route.query.sync_source_id,
-  () => {
-    const s = querySource()
-    if (s !== filters.sync_source_id) filters.sync_source_id = s
+// ?source= and ?sync_source_id= may also come from the sync sources page ("view these prices").
+const { items, loading, error, page, pageSize, total, filters, reload } = useList<Price>(
+  '/prices',
+  { mode: '', source: '', sync_source_id: '', q: '' },
+  {
+    url: {
+      parse: raw => ({
+        ...raw,
+        source: ['manual', 'sync'].includes(raw.source) ? raw.source : '',
+        sync_source_id: /^\d+$/.test(raw.sync_source_id || '') ? raw.sync_source_id : ''
+      })
+    }
   }
 )
 
@@ -73,9 +65,6 @@ const filteredSourceName = computed(() => {
 
 function clearSourceFilter() {
   filters.sync_source_id = ''
-  const q = { ...route.query }
-  delete q.sync_source_id
-  router.replace({ query: q })
 }
 
 const columns = computed<TableColumn[]>(() => [

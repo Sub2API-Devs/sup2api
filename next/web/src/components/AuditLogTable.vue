@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api } from '@sub2api/host'
+import { api, useUrlState } from '@sub2api/host'
 import { SDateTime, SAlert, SCode, SHint, SPagination, STable, type TableColumn } from '@sub2api/ui'
 import { errorMessage } from '@/utils/errors'
 
@@ -25,7 +25,8 @@ interface AuditRow {
 }
 
 const rows = ref<AuditRow[]>([])
-const page = ref(1), pageSize = ref(20), total = ref(0), loading = ref(false), error = ref('')
+const pager = useUrlState({ page: 1, page_size: 20 }, { debounce: 0 })
+const page = toRef(pager, 'page'), pageSize = toRef(pager, 'page_size'), total = ref(0), loading = ref(false), error = ref('')
 let serial = 0
 const columns = computed<TableColumn[]>(() => [
   { key: 'created_at', label: t('observe.time') },

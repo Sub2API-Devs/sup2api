@@ -23,7 +23,7 @@ const channelsLoaded = ref(false)
 const test = ref({ channel: '', recipients: '' })
 const testing = ref(false)
 const testErrors = ref<Record<string, string>>({})
-const records = useList<NotificationRecord>('/notifications', { status: '' })
+const records = useList<NotificationRecord>('/notifications', { status: '' }, { url: false })
 
 const channelOptions = computed(() => channels.value.map((c) => ({ value: c.id, label: `${localizedText(c.label, locale.value)} (${c.id})` })))
 const statusOptions = computed(() => [

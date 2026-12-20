@@ -617,3 +617,20 @@ async function save() {
 没有“返回”按钮，上级页面走面包屑。
 
 **工具栏决定按钮的尺寸和浮动。** 页头的工具栏和 `STabs #end` 是工具栏：里面的 `SButton` 忽略自己的 `size`，一律是 md，所以每个工具栏都是一个控件高。直接在控制台外壳下的页头工具栏里，带 `icon` 的 `variant="primary"` 按钮在手机上变成右下角的圆形按钮（同 `SButton fab`）；不想浮动时写 `:fab="false"`（显式的 `fab` 总是优先）。`STabs #end`、嵌套范围（标签页、弹窗、抽屉）里的页头不浮动，`block` 按钮也不浮动。从工具栏里打开的弹窗、抽屉和底部面板不属于工具栏：里面的按钮照常用自己的 `size`，也不浮动。按钮只用 `variant` 区分主次，不另做按用途命名的按钮组件；尺寸和浮动交给所在的容器。
+
+## 表格筛选条件与分页 URL 同步（UI SDK 4.4）
+
+表格的筛选条件与分页参数通过 `@sub2api/host` 统一与当前路由的 query 参数双向同步，支持刷新保留、链接直达与浏览器前进/后退，业务页面与插件组件无需直接引入 `vue-router`。只新增导出与可选参数，4.0–4.3 的接口不变。用到 `useUrlState` 或 `useList` 的 `url` 选项的插件声明 `hostUICompat: "^4.4"`，`hostCompat` 要求核心 `>=0.3.23`（0.3.22 是最后一个带 UI 4.3 的核心）。
+
+```ts
+import { useList, useUrlState } from '@sub2api/host'
+
+// 1. 服务端分页表：filters、page、page_size 自动与 URL query 双向同步
+const list = useList<Row>(host.pluginApi, '/rows', { q: '', status: '' }, { url: true })
+
+// 2. 本地筛选或自定义响应结构表：直接绑定响应式 URL 状态
+const filter = useUrlState({ q: '', state: '', page: 1, page_size: 50 })
+```
+
+- **干净 URL 与无关参数保留**：等于初始默认值的字段（如空串、`page = 1`、默认 `pageSize`）自动从地址栏移除；写回走防抖 `router.replace` 不污染后退历史栈，且只增删当前实例声明的参数，原样保留 `?tab=`、`?edit=`、`?record=` 等同路由其他参数。
+- **弹层与子表自动隔离**：`SModal`、`SDrawer` 与移动端底部弹层（`OverlaySurface`）自动通过 `Symbol.for('sub2api.urlScope')` 标记弹层作用域，弹层内渲染的子列表自动保持纯内存状态，不污染底层页面 URL；同路由下多个实例声明重叠参数名时，后挂载的子表自动让出 URL（可通过 `prefix` 区分并存多表，或通过 `omit` 排除无需入 URL 的内存字段）。

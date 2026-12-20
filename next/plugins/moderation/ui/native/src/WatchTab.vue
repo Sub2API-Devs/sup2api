@@ -67,9 +67,34 @@ const filter = reactive(emptyFilter())
 const users = useUserFilter()
 const query = () => ({ new_only: filter.new_only || '', category: filter.category, sort: filter.sort, user_id: users.query.value.user_id ?? '', user_ids: users.query.value.user_ids ?? '' })
 
-const list = useWatchList(query(), (m) => (meta.value = m))
+function parseWatchUrl(raw: Record<string, string>) {
+  const uid = raw.user_id && /^[1-9]\d*$/.test(raw.user_id) && Number.isSafeInteger(Number(raw.user_id)) ? Number(raw.user_id) : ''
+  return {
+    ...(raw.new_only === 'true' || raw.new_only === '1' ? { new_only: true } : {}),
+    ...(raw.category ? { category: raw.category } : {}),
+    ...(raw.sort && ['new', 'last_hit', 'severity', 'total'].includes(raw.sort) ? { sort: raw.sort } : {}),
+    ...(uid ? { user_id: uid } : {})
+  }
+}
+
+const list = useWatchList(query(), (m) => (meta.value = m), {
+  url: { prefix: 'watch_', omit: ['user_ids'], parse: parseWatchUrl }
+})
 const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('watch.loadFailed')) : ''))
 const apply = () => applyFilters(list.filters, query())
+function syncWatchFilter() {
+  const f = list.filters
+  filter.new_only = f.new_only === true || f.new_only === 'true'
+  filter.category = String(f.category ?? '')
+  filter.sort = String(f.sort || 'new')
+  if ((f.user_id || '') !== (users.query.value.user_id ?? '')) {
+    filter.user_id = f.user_id ? String(f.user_id) : ''
+    filter.user_text = ''
+    void users.resolve(filter.user_id, '')
+  }
+}
+syncWatchFilter()
+watch(() => [list.filters.new_only, list.filters.category, list.filters.sort, list.filters.user_id], syncWatchFilter)
 watch(() => [filter.new_only, filter.category, filter.sort], apply)
 
 async function search() {

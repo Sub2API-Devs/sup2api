@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useUrlState } from '@sub2api/host'
 import {
   SAlert,
   SBadge,
@@ -67,18 +68,32 @@ const accountLabel = (id: number) => {
 const groupLabel = (id: number) => (id === 0 ? t('flows.defaultGroup') : catalog.groupName(id))
 
 // ---- filters
-const kindFilter = ref<BindingKind | null>(null)
-const query = ref('')
+const filters = useUrlState(
+  { q: '', kind: '' },
+  {
+    prefix: 'schemes_',
+    parse: raw => ({
+      q: raw.q ?? '',
+      kind: ['group_account', 'account', 'group'].includes(raw.kind) ? raw.kind : ''
+    })
+  }
+)
+const kindFilter = computed<BindingKind | null>({
+  get: () => (filters.kind || null) as BindingKind | null,
+  set: v => {
+    filters.kind = v ?? ''
+  }
+})
 const kindOptions = computed(() => [
   { value: null, label: t('bindings.allKinds') },
   ...(['group_account', 'account', 'group'] as const).map((k) => ({ value: k, label: t(`bindings.kind.${k}`) }))
 ])
 function resetFilters() {
-  kindFilter.value = null
-  query.value = ''
+  filters.kind = ''
+  filters.q = ''
 }
 const filtered = computed(() => {
-  const q = query.value.trim().toLowerCase()
+  const q = filters.q.trim().toLowerCase()
   return rows.value.filter((b) => {
     if (kindFilter.value && bindingKind(b.group_id, b.account_id) !== kindFilter.value) return false
     if (!q) return true
@@ -191,9 +206,9 @@ const previewResult = computed(() => {
     <SHint size="xs" class="mod-block">{{ t('schemes.legend') }}</SHint>
     <SAlert v-if="error" tone="danger" class="mod-block">{{ error }}</SAlert>
 
-    <SFilterBar :aria-label="t('filter')" :active-count="kindFilter ? 1 : 0" :dirty="!!kindFilter || query.trim() !== ''" :on-reset="resetFilters">
+    <SFilterBar :aria-label="t('filter')" :active-count="kindFilter ? 1 : 0" :dirty="!!kindFilter || filters.q.trim() !== ''" :on-reset="resetFilters">
       <template #primary>
-        <SInput v-model="query" type="search" size="sm" icon="search" :placeholder="t('bindings.search')" :aria-label="t('bindings.search')" class="mod-bindings-search" clearable />
+        <SInput v-model="filters.q" type="search" size="sm" icon="search" :placeholder="t('bindings.search')" :aria-label="t('bindings.search')" class="mod-bindings-search" clearable />
       </template>
       <SSelect
         :model-value="kindFilter"

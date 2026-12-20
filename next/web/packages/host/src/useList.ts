@@ -1,5 +1,6 @@
-import { reactive, ref, watch, type Ref } from 'vue'
+import { getCurrentScope, onScopeDispose, reactive, ref, watch, type Ref } from 'vue'
 import type { ApiClient, PageInfo, Query } from './http'
+import { bindListUrl, type UrlStateOptions } from './urlState'
 
 export interface UseListOptions {
   /** Initial page size (20). */
@@ -8,6 +9,12 @@ export interface UseListOptions {
   immediate?: boolean
   /** Called with the error of a failed load (the `error` ref is set either way). */
   onError?: (e: unknown) => void
+  /**
+   * Synchronize `filters`, `page` and `page_size` bidirectionally with the
+   * current route's URL query parameters via `HostContext.router` (UI 4.4).
+   * Automatically disabled inside modals / drawers (`OverlaySurface`).
+   */
+  url?: boolean | UrlStateOptions
 }
 
 export interface UseListResult<T> {
@@ -35,13 +42,15 @@ export function useList<T>(
   initialFilters: Record<string, any> = {},
   opts: UseListOptions = {}
 ): UseListResult<T> {
+  const defaultPageSize = opts.pageSize ?? 20
   const items = ref<T[]>([]) as Ref<T[]>
   const loading = ref(false)
   const error = ref<unknown>(null)
   const page = ref(1)
-  const pageSize = ref(opts.pageSize ?? 20)
+  const pageSize = ref(defaultPageSize)
   const total = ref(0)
-  const filters = reactive({ ...initialFilters })
+  const defaults = { ...initialFilters }
+  const filters = reactive({ ...defaults })
   let seq = 0
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -66,20 +75,45 @@ export function useList<T>(
     }
   }
 
-  watch([page, pageSize], () => reload())
+  const urlOpts = opts.url === true ? {} : opts.url || null
+  const urlSync = urlOpts
+    ? bindListUrl({
+        filters,
+        defaults,
+        page,
+        pageSize,
+        defaultPageSize,
+        opts: urlOpts,
+        onExternalChange: () => {
+          clearTimeout(timer)
+          void reload()
+        }
+      })
+    : null
+
+  watch([page, pageSize], () => {
+    if (urlSync?.isApplyingRoute()) return
+    urlSync?.syncNow()
+    void reload()
+  })
   watch(
     () => ({ ...filters }),
     () => {
+      if (urlSync?.isApplyingRoute()) return
       clearTimeout(timer)
       timer = setTimeout(() => {
         if (page.value !== 1) page.value = 1
-        else reload()
+        else {
+          urlSync?.syncNow()
+          void reload()
+        }
       }, 250)
     },
-    { deep: true }
+    { deep: true, flush: 'sync' }
   )
 
-  if (opts.immediate !== false) reload()
+  if (getCurrentScope()) onScopeDispose(() => clearTimeout(timer))
+  if (opts.immediate !== false) void reload()
 
   return { items, loading, error, page, pageSize, total, filters, reload }
 }

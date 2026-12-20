@@ -26,7 +26,7 @@ import UsageLiveStats from './UsageLiveStats.vue'
 import UsageTable from './UsageTable.vue'
 import UserRanking from './UserRanking.vue'
 import { useUsageSummary } from './useUsageSummary'
-import { baseUsageFilters, entityPatch, queryUsageFilters } from './usageFilters'
+import { baseUsageFilters, entityPatch, parseUsageUrlFilters, usageUrlKeys } from './usageFilters'
 import type { UsageRow } from './usage'
 import type { UsageView } from './view'
 
@@ -57,11 +57,10 @@ const showAccount = computed(() => props.view === 'account' || (props.view === '
 
 // The request log opens like new-api's: today from 00:00:00 to an hour from
 // now, both ends shown to the second.
-const range = ref<RangeKey>('today')
 const baseFilters = baseUsageFilters('today', true)
-// A link from the dashboard opens the page already filtered.
-const fromQuery = queryUsageFilters(route.query, props.view, showAccount.value)
-if (fromQuery.from || fromQuery.to) range.value = 'custom'
+// A link from the dashboard or a refreshed URL opens the page already filtered.
+const fromQuery = parseUsageUrlFilters(route.query, props.view, showAccount.value)
+const range = ref<RangeKey>(fromQuery.from || fromQuery.to ? 'custom' : 'today')
 
 // The log type.
 const logTypes = computed(() =>
@@ -75,7 +74,20 @@ const logTypes = computed(() =>
 )
 const initialTab = String(route.query.tab || '')
 const tab = ref(logTypes.value.some((x) => x.value === initialTab) ? initialTab : 'records')
-const { items, loading, page, pageSize, total, filters, reload: reloadList } = useList<UsageRow>(props.listPath, { ...baseFilters, ...fromQuery, ...(tab.value === 'errors' ? { success: 'false' } : {}) })
+const { items, loading, page, pageSize, total, filters, reload: reloadList } = useList<UsageRow>(
+  props.listPath,
+  { ...baseFilters, ...fromQuery, ...(tab.value === 'errors' ? { success: 'false' } : {}) },
+  {
+    url: {
+      keys: usageUrlKeys(props.view, showAccount.value),
+      defaults: () => ({ ...baseFilters, ...(tab.value === 'errors' ? { success: 'false' } : {}) }),
+      parse: raw => ({
+        ...parseUsageUrlFilters(raw, props.view, showAccount.value),
+        ...(tab.value === 'errors' ? { success: 'false' } : {})
+      })
+    }
+  }
+)
 // A type the page added has its own filters, in place of the search.
 const extraOpen = computed(() => props.extraTabs.some((x) => x.key === tab.value))
 watch(

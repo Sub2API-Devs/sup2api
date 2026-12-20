@@ -9,8 +9,7 @@
 // every part. The requests themselves are on the usage records page.
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
-import { api } from '@sub2api/host'
+import { api, useUrlState } from '@sub2api/host'
 import { SButton, SDateRange, SSegmented, type RangeKey } from '@sub2api/ui'
 import type { UsageSummaryRow } from '@/api/types'
 import UsageSummaryCards from '@/components/UsageSummaryCards.vue'
@@ -18,7 +17,7 @@ import UsageCharts from '@/components/stats/UsageCharts.vue'
 import { autoGranularity, hourAllowed, type Granularity } from '@/components/stats/stats'
 import { useAuthStore } from '@/stores/auth'
 import UsageFilters from './UsageFilters.vue'
-import { baseUsageFilters, entityPatch, queryUsageFilters } from './usageFilters'
+import { baseUsageFilters, entityPatch, parseUsageUrlFilters, usageUrlKeys } from './usageFilters'
 import { useUsageSummary } from './useUsageSummary'
 import { LIST_PRICE_LABEL, type UsageView } from './view'
 
@@ -31,16 +30,20 @@ const props = withDefaults(
   {}
 )
 const { t } = useI18n()
-const route = useRoute()
 const auth = useAuthStore()
 
 const showAccount = computed(() => props.view === 'account' || (props.view === 'all' && auth.has('account:read')))
 /** The account view names its costs as the list price; the others keep each part's own label. */
 const costLabel = computed(() => (props.view === 'account' ? t(LIST_PRICE_LABEL) : undefined))
 
-const fromQuery = queryUsageFilters(route.query, props.view, showAccount.value)
-const range = ref<RangeKey>(fromQuery.from || fromQuery.to ? 'custom' : props.defaultRange)
-const filters = reactive<Record<string, string>>({ ...baseUsageFilters(props.defaultRange), ...fromQuery })
+const defaultFilters = baseUsageFilters(props.defaultRange, false)
+const filters = useUrlState<Record<string, string>>(defaultFilters, {
+  keys: usageUrlKeys(props.view, showAccount.value),
+  parse: raw => parseUsageUrlFilters(raw, props.view, showAccount.value)
+})
+const range = ref<RangeKey>(
+  filters.from !== defaultFilters.from || filters.to !== defaultFilters.to ? 'custom' : props.defaultRange
+)
 
 // Granularity: automatic (hours up to a day) until the user picks one; a new
 // range goes back to automatic. Hours over 31 days are refused by the server.

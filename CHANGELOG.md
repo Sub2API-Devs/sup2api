@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心 0.3.23 与内置插件 modelcheck 0.3.6、dynweight 0.9.2、moderation 0.16.3（未发布；无迁移，可滚动；UI SDK 4.4.0，插件协议 4、Host API 11 不变）
+
+- **UI SDK 4.4.0 表格筛选条件与分页 URL 双向同步**（CONTRACTS §23.8、§173）：`@sub2api/host` 新增 `useUrlState(defaults, opts)` 并为 `useList` 扩展 `url?: boolean | UrlStateOptions`（首次请求前同步从 URL 水合筛选条件与页码/每页条数，默认值自动省略保持干净 URL，`router.replace` 防抖写回并保留同路由无关 query 参数，浏览器前进/后退自动还原重载）；`@sub2api/ui` 弹层外壳 `OverlaySurface` 自动隔离弹窗/抽屉内嵌表格，避免污染背景主页面 URL。
+- **控制台全量表格 URL 化**：控制台 `useList` 默认开启 URL 同步，覆盖账号、账号分组、用户分组、代理、用户、我的 API Key、模型价格、优惠码、兑换码、充值订单、余额流水、我的余额流水（`ledger_` 前缀）与三种视角的用量明细，并通过 `useUrlState` 覆盖用量概览、已安装插件、插件市场、后台任务、审计日志、可用模型与价格同步预览页面；刷新页面或分享链接即可保留全部筛选与分页状态。
+- **内置插件表格同步接入**：`modelcheck` 0.3.5 → **0.3.6**（检测结果表筛选与分页）、`dynweight` 0.9.1 → **0.9.2**（有效权重 `status_` 与权重事件 `events_` 筛选及分页，升级夹具同步为 `0.9.3-test`）、`moderation` 0.16.2 → **0.16.3**（审核记录、观察名单 `watch_`、审核方案 `schemes_` 与审核流程 `flows_` 筛选及分页），清单均声明 `hostCompat: ">=0.3.23 <0.4.0"`、`hostUICompat: "^4.4"`。
+
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
 
 - **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
