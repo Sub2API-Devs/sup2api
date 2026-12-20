@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { api, useUrlState } from '@sub2api/host'
 import { SDateTime, SAlert, SCode, SHint, SPagination, STable, type TableColumn } from '@sub2api/ui'
 import { errorMessage } from '@/utils/errors'
@@ -12,6 +13,7 @@ import { errorMessage } from '@/utils/errors'
 // page through `firstPage()`.
 const props = defineProps<{ query?: Record<string, string>; hideTarget?: boolean; prefix?: string }>()
 const { t } = useI18n()
+const router = useRouter()
 
 interface AuditRow {
   id: number
@@ -47,11 +49,25 @@ async function load() {
     rows.value = r.items
     total.value = r.page.total
     error.value = ''
+    toLastPage()
   } catch (e) {
     if (token === serial) error.value = errorMessage(e)
   } finally {
     if (token === serial) loading.value = false
   }
+}
+
+/** A page past the end (a stale link, rows deleted) moves to the last page, replacing the entry. */
+function toLastPage() {
+  const last = Math.ceil(total.value / pageSize.value)
+  if (rows.value.length || last < 1 || page.value <= last) return
+  const key = (props.prefix ?? '') + 'page'
+  const query = { ...router.currentRoute.value.query }
+  // The URL owns the page: replace it there (a push would trap Back on the empty page).
+  if (query[key] !== String(page.value)) return void (page.value = last)
+  if (last > 1) query[key] = String(last)
+  else delete query[key]
+  void router.replace({ query })
 }
 
 /** Back to the first page, for a new search made here (its load follows the change). */
