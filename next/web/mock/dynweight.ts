@@ -2,6 +2,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join, normalize } from 'node:path'
 import { accounts } from './accounts'
+import { uiPluginVersion } from './pluginManifest'
 import { fail, on, paginate } from './router'
 
 // Mock of the dynweight plugin routes (/p/dynweight/*, CONTRACTS §74.5) and
@@ -15,9 +16,8 @@ const DW_DIST = fileURLToPath(new URL('../../plugins/dynweight/ui/native/dist/',
 
 export const dynweightUIPlugin = {
   key: 'dynweight',
-  version: '0.5.0',
+  ...uiPluginVersion('dynweight'),
   name: { en: 'Dynamic Weight', zh: '动态权重' },
-  asset_base: '/plugin-ui/dynweight/0.5.0-dev',
   menus: [{ id: 'dynweight', section: 'gateway', label: { en: 'Dynamic Weight', zh: '动态权重' }, page: 'dashboard', icon: 'chart' }],
   pages: { dashboard: { type: 'native', title: { en: 'Dynamic Weight', zh: '动态权重' }, component: 'DynweightDashboard' } },
   slots: [
@@ -38,8 +38,7 @@ export const dynweightUIPlugin = {
     }
   ],
   native_entry: 'ui/native/entry.js',
-  trust: 'official',
-  host_ui_compat: '^4.0'
+  trust: 'official'
 }
 
 export function dynweightAsset(path: string): { type: string; body: Buffer } | null {

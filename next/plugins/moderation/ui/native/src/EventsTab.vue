@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { urlId, urlInt, useDraftFilters } from '@sub2api/host'
 import {
   SAlert,
   SBulkBar,
@@ -34,7 +35,7 @@ import VerdictBadge from './VerdictBadge.vue'
 import { useCatalog } from './catalog'
 import { useCategoryOptions } from './categories'
 import { filterChips, flowQuery, flowValue, isSet, pairOptions, type FilterField } from './eventFilters'
-import { applyFilters, defaultGroupCandidate, idNumber } from './forms'
+import { applyFilters, defaultGroupCandidate } from './forms'
 import { enumLabel, enumOptions, idText, isSuspicious, ms, num } from './format'
 import { canManage, errorMessage, useEventList, useModHost } from './host'
 import { MATCH_KINDS, type EventFilter, type ReviewStatus } from './types'
@@ -63,10 +64,9 @@ const { compact } = useViewport()
 const emptyForm = () => ({
   result: 'suspicious',
   match: '',
-  // the user picker: a picked id or a name search, never both
-  user_id: '',
-  user_text: '',
   q: '',
+  from: '',
+  to: '',
   // more filters; flow stands for two query parameters (eventFilters)
   review_status: '',
   severity: '',
@@ -82,123 +82,80 @@ const emptyForm = () => ({
   endpoint: '',
   session_fp: ''
 })
-type FormKey = keyof ReturnType<typeof emptyForm>
-const form = reactive(emptyForm())
+type Form = ReturnType<typeof emptyForm>
+type FormKey = keyof Form
+const TRIMMED = ['request_id', 'endpoint', 'session_fp', 'q'] as const
 const range = ref<RangeKey>('all')
-const from = ref('')
-const to = ref('')
 const rangeKeys: RangeKey[] = ['all', 'today', '7d', '30d', 'custom']
 
-/** The user filter resolved to user_id / user_ids. */
+/** The user picker (a picked id or a name search, never both), resolved to user_id / user_ids. */
+const user = reactive({ id: '', text: '' })
 const users = useUserFilter()
 
-function query() {
+/** The list filters of a form, with the resolved user filter. */
+function query(f: Form) {
+  const { flow, ...rest } = f
   return {
-    result: form.result,
-    match: form.match,
-    timing: form.timing,
-    review_status: form.review_status,
-    severity: form.severity,
-    watch_level: form.watch_level,
-    replayed: form.replayed,
-    category: form.category,
-    ...flowQuery(form.flow),
-    group_id: form.group_id,
-    api_key_id: form.api_key_id,
+    ...rest,
+    ...Object.fromEntries(TRIMMED.map(k => [k, f[k].trim()])),
+    ...flowQuery(flow),
     user_id: users.query.value.user_id ?? '',
-    user_ids: users.query.value.user_ids ?? '',
-    request_id: form.request_id.trim(),
-    endpoint: form.endpoint.trim(),
-    session_fp: form.session_fp.trim(),
-    q: form.q.trim(),
-    from: from.value,
-    to: to.value
+    user_ids: users.query.value.user_ids ?? ''
   }
 }
 
-function parseEventUrl(raw: Record<string, string>) {
-  const posInt = (s?: string) => (s && /^[1-9]\d*$/.test(s) && Number.isSafeInteger(Number(s)) ? Number(s) : '')
-  const fid = posInt(raw.flow_id)
+/** The form of applied filters. */
+function toForm(f: Record<string, unknown>): Form {
+  const out = emptyForm()
+  for (const k of Object.keys(out) as FormKey[]) out[k] = String(f[k] ?? '')
+  out.flow = flowValue(f)
+  return out
+}
+
+// Ids are validated (a bad one is dropped); every other key is taken as is,
+// '' included (?result= is "any result").
+const parseEventUrl = (raw: Record<string, string>) => {
+  const flowId = urlInt(raw.flow_id)
   return {
-    ...raw,
-    ...(raw.flow_id !== undefined ? { flow_id: fid } : {}),
-    ...(raw.flow_version !== undefined ? { flow_version: fid ? posInt(raw.flow_version) : '' } : {}),
-    ...(raw.user_id !== undefined ? { user_id: posInt(raw.user_id) } : {}),
-    ...(raw.group_id !== undefined ? { group_id: Number.isNaN(idNumber(raw.group_id)) ? '' : raw.group_id } : {}),
-    ...(raw.api_key_id !== undefined ? { api_key_id: posInt(raw.api_key_id) ? raw.api_key_id : '' } : {})
+    flow_id: flowId,
+    flow_version: flowId ? urlInt(raw.flow_version) : undefined,
+    user_id: urlInt(raw.user_id),
+    // group 0 is the default group
+    group_id: urlInt(raw.group_id, { min: 0 })?.toString(),
+    api_key_id: urlId(raw.api_key_id)
   }
 }
 
-const list = useEventList(query(), {
+const list = useEventList(query(emptyForm()), {
   immediate: !props.preset,
   url: { omit: ['user_ids'], parse: parseEventUrl }
 })
 const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('events.loadFailed')) : ''))
 
-const apply = () => applyFilters(list.filters, query())
+// The form follows the applied filters (URL, Back / Forward); a user filter
+// applied elsewhere is resolved again.
+const drafts = useDraftFilters<Record<string, unknown>, Form>(list.filters, {
+  toDraft: toForm,
+  onSync: (d, f) => {
+    if (!d.from && !d.to) range.value = 'all'
+    else if (range.value === 'all') range.value = 'custom'
+    if ((f.user_id || '') === (users.query.value.user_id ?? '')) return
+    Object.assign(user, { id: f.user_id ? String(f.user_id) : '', text: '' })
+    void users.resolve(user.id, '')
+  }
+})
+const form = drafts.draft
+drafts.sync()
 
-function syncFormFromFilters() {
-  const f = list.filters
-  form.result = String(f.result ?? '')
-  form.match = String(f.match ?? '')
-  form.timing = String(f.timing ?? '')
-  form.review_status = String(f.review_status ?? '')
-  form.severity = String(f.severity ?? '')
-  form.watch_level = String(f.watch_level ?? '')
-  form.replayed = String(f.replayed ?? '')
-  form.category = String(f.category ?? '')
-  form.flow = flowValue(f)
-  form.group_id = String(f.group_id ?? '')
-  form.api_key_id = String(f.api_key_id ?? '')
-  if ((f.user_id || '') !== (users.query.value.user_id ?? '')) {
-    form.user_id = f.user_id ? String(f.user_id) : ''
-    form.user_text = ''
-    void users.resolve(form.user_id, '')
-  }
-  form.request_id = String(f.request_id ?? '')
-  form.endpoint = String(f.endpoint ?? '')
-  form.session_fp = String(f.session_fp ?? '')
-  form.q = String(f.q ?? '')
-  from.value = String(f.from ?? '')
-  to.value = String(f.to ?? '')
-  if (from.value || to.value) {
-    if (range.value === 'all') range.value = 'custom'
-  } else {
-    range.value = 'all'
-  }
-}
-syncFormFromFilters()
-watch(
-  () => [
-    list.filters.result,
-    list.filters.match,
-    list.filters.timing,
-    list.filters.review_status,
-    list.filters.severity,
-    list.filters.watch_level,
-    list.filters.replayed,
-    list.filters.category,
-    list.filters.flow_id,
-    list.filters.flow_version,
-    list.filters.group_id,
-    list.filters.api_key_id,
-    list.filters.user_id,
-    list.filters.request_id,
-    list.filters.endpoint,
-    list.filters.session_fp,
-    list.filters.q,
-    list.filters.from,
-    list.filters.to
-  ],
-  syncFormFromFilters
-)
+const apply = () => applyFilters(list.filters, query(form))
+
 if (props.preset) {
-  form.user_id = String(props.preset.user_id)
-  void users.resolve(form.user_id, '').then(() => apply())
+  user.id = String(props.preset.user_id)
+  void users.resolve(user.id, '').then(() => apply())
 }
 
 async function search() {
-  if ((await users.resolve(form.user_id, form.user_text)) && !apply()) list.reload()
+  if ((await users.resolve(user.id, user.text)) && !apply()) list.reload()
 }
 
 /**
@@ -208,15 +165,14 @@ async function search() {
  * filter keeps it.
  */
 function pickUser() {
-  if (form.user_id || form.user_text) form.api_key_id = ''
+  if (user.id || user.text) form.api_key_id = ''
   search()
 }
 
 function reset(userId = '') {
-  Object.assign(form, emptyForm(), { user_id: userId })
+  Object.assign(form, emptyForm())
+  Object.assign(user, { id: userId, text: '' })
   range.value = 'all'
-  from.value = ''
-  to.value = ''
   search()
 }
 
@@ -251,7 +207,7 @@ const advancedFields = computed<Field[]>(() => {
     },
     { key: 'group_id', label: t('stats.group'), text: (id) => catalog.groupName(Number(id)), picker: { kind: 'group', extra: defaultGroupCandidate(t('defaultGroup')) } },
     // only the keys of the picked user, when one is picked
-    { key: 'api_key_id', label: t('events.apiKey'), text: (id) => idText(Number(id)), picker: { kind: 'api_key', scope: { user_id: form.user_id } } },
+    { key: 'api_key_id', label: t('events.apiKey'), text: (id) => idText(Number(id)), picker: { kind: 'api_key', scope: { user_id: user.id } } },
     { key: 'timing', label: t('events.timing'), options: enumOptions('timing', ['pre', 'post']) },
     { key: 'watch_level', label: t('events.watch'), options: [{ value: 'any', label: t('events.watched') }] },
     {
@@ -282,7 +238,9 @@ const activeCount = computed(() => {
   return [isSet(f.from) || isSet(f.to), f.result !== 'suspicious', isSet(f.match), isSet(f.user_id) || isSet(f.user_ids)].filter(Boolean).length
 })
 /** Reset is enabled while any filter is applied (the chips hold the more filters and the hidden ones) or the form is off its default. */
-const dirty = computed(() => activeCount.value + chips.value.length > 0 || isSet(applied.value.q) || Object.entries(emptyForm()).some(([k, v]) => form[k as FormKey] !== v))
+const dirty = computed(
+  () => activeCount.value + chips.value.length > 0 || isSet(applied.value.q) || !!(user.id || user.text) || Object.entries(emptyForm()).some(([k, v]) => form[k as FormKey] !== v)
+)
 
 function removeChip(key: string) {
   form[key as FormKey] = ''
@@ -296,7 +254,7 @@ function clearChips() {
 // Selects apply at once (the pickers on their `change`); typed text on search.
 // Compared as a string: a catalog refresh that rebuilds the fields with the
 // same values does not apply what is typed.
-watch(() => JSON.stringify([form.result, form.match, from.value, to.value, ...advancedFields.value.filter((f) => f.options).map((f) => form[f.key])]), apply)
+watch(() => JSON.stringify([form.result, form.match, form.from, form.to, ...advancedFields.value.filter((f) => f.options).map((f) => form[f.key])]), apply)
 watch(
   () => props.preset,
   (p) => p && reset(String(p.user_id))
@@ -350,7 +308,7 @@ function onReviewed(ids: number[], status: ReviewStatus) {
 
 function filterUser(id: number) {
   userOpen.value = false
-  Object.assign(form, { user_id: String(id), user_text: '' })
+  Object.assign(user, { id: String(id), text: '' })
   search()
 }
 
@@ -362,8 +320,8 @@ function filterUser(id: number) {
 function filterBy(q: EventFilter) {
   if (q.request_id) {
     range.value = 'all'
-    from.value = to.value = ''
     Object.assign(form, emptyForm(), { result: '' })
+    Object.assign(user, { id: '', text: '' })
   }
   Object.assign(form, q)
   search()
@@ -390,11 +348,11 @@ watch(() => list.items.value, () => (checked.value = []))
         <template #primary>
           <SInput v-model="form.q" type="search" size="sm" icon="search" class="mod-filter-q" :placeholder="t('events.q')" :aria-label="t('events.q')" />
         </template>
-        <SDateRange v-model:range="range" v-model:from="from" v-model:to="to" :keys="rangeKeys" size="sm" :label="false" />
+        <SDateRange v-model:range="range" v-model:from="form.from" v-model:to="form.to" :keys="rangeKeys" size="sm" :label="false" />
         <SSelect v-model="form.result" size="sm" class="mod-filter-md" :options="resultOptions" :aria-label="t('events.result')" :title="t('events.result')" />
         <SSelect v-model="form.match" size="sm" class="mod-filter-md" :options="matchOptions" :aria-label="t('events.match')" :title="t('events.match')" />
         <SField :error="users.error.value" class="mod-filter-lg">
-          <EntityPicker v-model:id="form.user_id" v-model:text="form.user_text" kind="user" size="sm" :placeholder="t('events.user')" @change="pickUser" />
+          <EntityPicker v-model:id="user.id" v-model:text="user.text" kind="user" size="sm" :placeholder="t('events.user')" @change="pickUser" />
         </SField>
         <template #advanced>
           <template v-for="f in advancedFields" :key="f.key">

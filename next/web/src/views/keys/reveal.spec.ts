@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { maskKey, revealKey, searchQuery } from './reveal'
 
 const post = vi.hoisted(() => vi.fn())
-vi.mock('@sub2api/host', () => ({ api: { post } }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { post } }))
 
 const PREFIX = 'sk-s2a-a1b2c'
 const FULL = `${PREFIX}${'x'.repeat(35)}`

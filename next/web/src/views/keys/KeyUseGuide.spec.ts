@@ -7,7 +7,7 @@ import KeyUseGuide from './KeyUseGuide.vue'
 import { gatewayBase } from './keyClients'
 
 const { post, open, notifyError } = vi.hoisted(() => ({ post: vi.fn(), open: vi.fn(), notifyError: vi.fn() }))
-vi.mock('@sub2api/host', () => ({ api: { post } }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { post } }))
 vi.mock('./openApp', () => ({ useOpenApp: () => open }))
 vi.mock('@/utils/errors', () => ({ notifyError }))
 vi.mock('@/composables/platforms', () => ({

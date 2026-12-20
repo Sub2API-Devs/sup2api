@@ -8,7 +8,7 @@ import { typeCountsQuery, useAccountTypeCounts, type TypeCounts } from './useAcc
 import { useAccountFilters } from './useAccountFilters'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn() }))
-vi.mock('@sub2api/host', () => ({ api: { get: mocks.get } }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: mocks.get } }))
 
 enableAutoUnmount(afterEach)
 afterEach(() => {

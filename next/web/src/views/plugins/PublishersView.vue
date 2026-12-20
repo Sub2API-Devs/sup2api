@@ -3,7 +3,9 @@
 // and the local publishers that sign manually uploaded packages (CONTRACTS
 // §136, §137). The store tab needs the market permission; the local tab's
 // "new publisher" action sits at the end of the tab bar (CONTRACTS §133).
-import { computed, ref } from 'vue'
+// The tab and the local list's paging (?local_page=) are in the URL.
+import { computed, ref, toRef } from 'vue'
+import { urlEnum, useUrlState } from '@sub2api/host'
 import { useI18n } from 'vue-i18n'
 import { SButton, SPageHeader, STabs, type TabItem } from '@sub2api/ui'
 import { useAuthStore } from '@/stores/auth'
@@ -13,7 +15,9 @@ import LocalPublishers from './publishers/LocalPublishers.vue'
 const { t } = useI18n()
 const auth = useAuthStore()
 const counts = ref<Record<string, number>>({})
-const tab = ref(auth.has('plugin:market:read') ? 'store' : 'local')
+// The tab is ?tab= in the URL; without the market permission only the local one exists.
+const TABS = auth.has('plugin:market:read') ? (['store', 'local'] as const) : (['local'] as const)
+const tab = toRef(useUrlState({ tab: TABS[0] as string }, { debounce: 0, parse: raw => ({ tab: urlEnum(raw.tab, TABS) }) }), 'tab')
 
 const tabs = computed<TabItem[]>(() => [
   ...(auth.has('plugin:market:read') ? [{ key: 'store', label: t('publishers.tabs.store'), badge: counts.value.store }] : []),

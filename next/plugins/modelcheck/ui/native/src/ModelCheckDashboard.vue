@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { urlInt, useUrlState } from '@sub2api/host'
 import { SButton, SPageHeader, STabs } from '@sub2api/ui'
 import StatusTab from './StatusTab.vue'
 import ConfigTab from './ConfigTab.vue'
@@ -15,12 +16,12 @@ const t = host.t
 type TabKey = 'status' | 'config'
 const tabs = computed(() => (['status', 'config'] as const).map(key => ({ key, label: t(`tabs.${key}`) })))
 
-const query = host.router.currentRoute.value.query
-const initialTab: TabKey = query.tab === 'config' ? 'config' : 'status'
-const presetAccount = typeof query.account === 'string' && /^\d+$/.test(query.account) ? Number(query.account) : 0
-if (presetAccount) {
-  void host.router.replace({ query: Object.fromEntries(Object.entries(query).filter(([k]) => k !== 'account')) })
-}
+const initialTab: TabKey = host.router.currentRoute.value.query.tab === 'config' ? 'config' : 'status'
+// ?account= is consumed through the URL state queue, so that dropping it and
+// the results tab writing its filter make one navigation.
+const link = useUrlState({ account: '' }, { debounce: 0, router: host.router })
+const presetAccount = urlInt(link.account) ?? 0
+link.account = ''
 
 const tab = ref<TabKey>(initialTab)
 const visited = ref(new Set<TabKey>([tab.value]))

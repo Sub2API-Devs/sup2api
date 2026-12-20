@@ -12,7 +12,7 @@ const { post, patch, del, confirm, toast, copyText } = vi.hoisted(() => ({
   toast: vi.fn(),
   copyText: vi.fn()
 }))
-vi.mock('@sub2api/host', () => ({ api: { post, patch, del } }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { post, patch, del } }))
 vi.mock('@sub2api/ui', async original => ({ ...(await original<typeof import('@sub2api/ui')>()), confirm, toast }))
 vi.mock('@/utils/format', () => ({ copyText }))
 vi.mock('@/utils/errors', () => ({ errorMessage: (e: Error) => e.message }))

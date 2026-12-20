@@ -4,8 +4,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { i18n } from '@/i18n'
 import PluginDetailView from './PluginDetailView.vue'
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), confirm: vi.fn(async () => false) }))
-vi.mock('@sub2api/host', async (original) => ({ ...await original<typeof import('@sub2api/host')>(), api: { get: mocks.get } }))
+const mocks = vi.hoisted(() => ({ get: vi.fn(), list: vi.fn(), confirm: vi.fn(async () => false) }))
+vi.mock('@sub2api/host', async (original) => ({ ...await original<typeof import('@sub2api/host')>(), api: { get: mocks.get, list: mocks.list } }))
 vi.mock('@sub2api/ui', async (original) => ({ ...await original<object>(), confirm: mocks.confirm }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ me: { roles: [], superuser: true, permissions: [] }, has: () => true }) }))
 enableAutoUnmount(afterEach)
@@ -209,5 +209,17 @@ describe('plugin detail view', () => {
     const { w } = await render()
     await w.findAll('button').find((b) => b.text() === 'Disable')!.trigger('click')
     expect((mocks.confirm.mock.calls[0] as unknown as [{ message: string }])[0].message).toBe(i18n.global.t('plugins.detail.disableConfirm'))
+  })
+
+  it('pages the audit tab under audit_ in the address, beside the tab', async () => {
+    mocks.list.mockImplementation(async (_path: string, q: { page: number; page_size: number }) => ({ items: [], page: { page: q.page, page_size: q.page_size, total: 100 }, paged: true }))
+    const { w, router } = await render('?tab=audit&audit_page=2')
+    expect(mocks.list).toHaveBeenLastCalledWith('/audit-logs', { target_type: 'plugin', target_id: 'guard', page: 2, page_size: 20 })
+    await w.get('[data-testid="audit-log-table"] [aria-label="Next"]').trigger('click')
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ tab: 'audit', audit_page: '3' })
+    expect(mocks.list).toHaveBeenLastCalledWith('/audit-logs', { target_type: 'plugin', target_id: 'guard', page: 3, page_size: 20 })
   })
 })

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api, listAll } from '@sub2api/host'
+import { api, listAll, urlInt } from '@sub2api/host'
 import { SAlert, SBulkBar, SButton, SCode, SCopyButton, SDateTime, SEmpty, SInput, SModal, SPageHeader, SPagination, SRowAction, SSelect, SStatusBadge, STable, toast, type TableColumn } from '@sub2api/ui'
 import type { ApiKey, Group } from '@/api/types'
 import { deleteWithConfirm } from '@/composables/crud'
@@ -37,11 +37,7 @@ const list = useList<ApiKey>(
   { q: '', status: '', group_id: '' as number | '' },
   {
     url: {
-      parse: raw => ({
-        q: raw.q ?? '',
-        status: raw.status ?? '',
-        group_id: /^\d+$/.test(raw.group_id || '') ? Number(raw.group_id) : ''
-      })
+      parse: raw => ({ group_id: urlInt(raw.group_id) })
     }
   }
 )

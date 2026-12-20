@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef, toRef, triggerRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { api, useUrlState } from '@sub2api/host'
+import { api, urlEnum, useUrlState } from '@sub2api/host'
 import {
   SBadge,
   SButton,
@@ -55,21 +55,29 @@ const fetchError = ref('')
 const selected = shallowRef(new Set<string>())
 
 const SYNC_TABS: readonly Tab[] = ['pending', 'create', 'update', 'manual', 'unchanged']
+// page / page_size are checked by useUrlState itself (page_size up to MAX_PAGE_SIZE).
 const urlFilters = useUrlState(
   { tab: 'pending' as Tab, q: '', page: 1, page_size: 100 },
-  {
-    parse: raw => ({
-      ...raw,
-      tab: SYNC_TABS.includes(raw.tab as Tab) ? (raw.tab as Tab) : 'pending',
-      page: /^\d+$/.test(raw.page || '') ? Math.max(1, Number(raw.page)) : 1,
-      page_size: /^\d+$/.test(raw.page_size || '') ? Math.max(1, Number(raw.page_size)) : 100
-    })
-  }
+  { parse: raw => ({ tab: urlEnum(raw.tab, SYNC_TABS) }) }
 )
-const tab = toRef(urlFilters, 'tab')
-const q = toRef(urlFilters, 'q')
+/**
+ * A filter of the rows: changed here it starts from the first page; restored
+ * by Back / Forward (written to the state directly) it keeps the page restored with it.
+ */
+function filterRef<K extends 'tab' | 'q' | 'page_size'>(key: K) {
+  return computed({
+    get: () => urlFilters[key],
+    set: (v: (typeof urlFilters)[K]) => {
+      if (urlFilters[key] === v) return
+      urlFilters[key] = v
+      urlFilters.page = 1
+    }
+  })
+}
+const tab = filterRef('tab')
+const q = filterRef('q')
 const page = toRef(urlFilters, 'page')
-const pageSize = toRef(urlFilters, 'page_size')
+const pageSize = filterRef('page_size')
 
 const sourceName = computed(() => source.value?.name || `#${sourceId.value}`)
 
@@ -151,8 +159,6 @@ const filtered = computed(() => {
     return !s || x.model.toLowerCase().includes(s)
   })
 })
-
-watch([tab, q, pageSize], () => (page.value = 1))
 
 const pageRows = computed(() => filtered.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 

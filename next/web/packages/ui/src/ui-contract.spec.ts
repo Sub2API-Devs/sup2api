@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import * as ui from './index'
-import { HOST_COMPONENT_NAMES, HOST_UI_VERSION, MAX_ACCOUNT_BATCH, satisfiesRange } from '@sub2api/host'
+import { HOST_COMPONENT_NAMES, HOST_UI_VERSION, MAX_ACCOUNT_BATCH, satisfiesRange, type ListUrlOptions } from '@sub2api/host'
 import { HOST_UI_VERSION as PRESET_UI_VERSION } from '@sub2api/vite-preset'
 import hostPackage from '../../host/package.json'
 import presetPackage from '../../vite-preset/package.json'
@@ -94,6 +94,9 @@ describe('host UI 4 contract', () => {
     const host = await import('@sub2api/host')
     expect(host.useUrlState).toBeTypeOf('function')
     expect(host.URL_SCOPE_KEY).toBe(Symbol.for('sub2api.urlScope'))
+    for (const name of ['useDraftFilters', 'urlInt', 'urlId', 'urlEnum'] as const) expect(host[name], name).toBeTypeOf('function')
+    expect(host.MAX_PAGE_SIZE).toBe(200)
+    expectTypeOf<Parameters<typeof ui.SResourcePage>[0]['url']>().toEqualTypeOf<boolean | ListUrlOptions | undefined>()
     expect(readme).toContain('（UI SDK 4.4）')
     expect(readme).toContain('hostUICompat: "^4.4"')
   })
