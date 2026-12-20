@@ -131,13 +131,16 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_PASSWORD: sub2api
+          PGDATA: /var/lib/postgresql/data/pgdata
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
+          --tmpfs /var/lib/postgresql/data:rw,size=4g
+          --shm-size=512m
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 1s
+          --health-timeout 3s
+          --health-retries 30
     env:
       TEST_DATABASE_URL: postgres://postgres:sub2api@127.0.0.1:5432/postgres?sslmode=disable
       VERSION: ${{ needs.meta.outputs.version }}
@@ -148,6 +151,8 @@ jobs:
         with:
           ref: ${{ needs.meta.outputs.sha }}
           persist-credentials: false
+      - name: Tune PostgreSQL for test throughput
+        run: sh .github/next-ci/next-tune-pg.sh
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ needs.meta.outputs.go_version }}
