@@ -1403,7 +1403,7 @@ type ProxyResolver interface {
 
 ### 23.2 `@sub2api/host`
 
-`register(host)` 收到 `PluginHost`（= `HostContext` + 插件作用域成员）；控制台自己的代码用 `useHost()` 取 `HostContext`（`provideHost` 由控制台启动时调用一次，插件不要调）。
+`register(host)` 收到 `PluginHost`（= `HostContext` + 插件作用域成员）；控制台自己的代码用 `useHost()` 取 `HostContext`（`provideHost` 由控制台启动时调用一次，插件不要调）。`peekHost()`（UI 4.4）返回已注入的 `HostContext`，未注入时返回 `null` 而不抛错：供 SDK 内部（`useUrlState` 取 `router`）与单测在宿主可能尚未初始化时读取上下文；`ctx`、`provideHost`、`peekHost`、`useHost` 位于 `context.ts`，与 `urlState.ts` 无循环导入。
 
 | 成员 | 类型 / 说明 |
 |---|---|
@@ -1446,13 +1446,14 @@ type ProxyResolver interface {
 
 | 导出 | 说明 |
 |---|---|
-| `useList<T>(client, path, initialFilters?, opts?)` | `client: ApiClient`（插件传 `host.pluginApi`，核心接口传 `host.api`）；`path: string \| () => string`（相对客户端根，函数时每次加载重新求值）；`initialFilters: Record<string, any>`（`{}`）；`opts: UseListOptions {pageSize?（20）, immediate?（true，创建即加载）, onError?(e), url?: boolean \| UrlStateOptions（UI 4.4，§23.8）}` |
-| 返回 `UseListResult<T>` | `{items: Ref<T[]>, loading: Ref<boolean>, error: Ref<unknown>, page: Ref<number>, pageSize: Ref<number>, total: Ref<number>, filters: reactive 对象, reload(): Promise<void>}` |
+| `useList<T, F>(client, path, initialFilters?, opts?)` | `client: ApiClient`（插件传 `host.pluginApi`，核心接口传 `host.api`）；`path: string \| () => string`（相对客户端根，函数时每次加载重新求值）；`initialFilters: F`（`{}`；UI 4.4 起第二个泛型 `F` 约束筛选对象，只写 `useList<T>` 的旧写法照旧可用）；`opts: UseListOptions<F> {pageSize?（20）, immediate?（true，创建即加载）, onError?(e), url?: boolean \| ListUrlOptions<F>（UI 4.4，§23.8）}` |
+| 返回 `UseListResult<T, F>` | `{items: Ref<T[]>, loading: Ref<boolean>, error: Ref<unknown>, page: Ref<number>, pageSize: Ref<number>, total: Ref<number>, filters: F（reactive）, reload(): Promise<void>}` |
 
 - 每次加载发 `client.list(path, {page, page_size, ...filters})`（§3.1 分页信封；`filters` 中的空值由客户端省略）；`total` 取 `page.total`，响应是裸数组时用长度。
-- 改 `page` / `pageSize` 立即重载；改 `filters` 的任一键先防抖 250 ms，再把 `page` 置回 1（已在第 1 页则直接重载）。并发加载只有最后一次能写入状态（序号守卫），旧响应丢弃。
+- 改 `page` / `pageSize` 立即重载；改 `filters` 的任一键先防抖 250 ms（开启 `url` 时由 `url.debounce` 覆盖，`<= 0` 在微任务里执行），再把 `page` 置回 1（已在第 1 页则直接重载）。并发加载只有最后一次能写入状态（序号守卫），旧响应丢弃。
+- 越界空页回退（UI 4.4，原在控制台 `@/composables/useList`，下沉到 SDK 后主站与全部插件共用）：一次加载返回空页、`total > 0` 且 `page` 大于末页（期间行被删掉、或链接带了过大的页码）时，自动退到末页重载，开启 `url` 时 URL 走 `router.replace`（不留下越界页的历史记录）。
 - 失败时 `error` 置为异常并调用 `opts.onError(e)`（缺省什么也不做，`items` 保持上次的值）；插件通常传 `onError: (e) => host.toast(errorMessage(e), 'error')` 之类。控制台的 `@/composables/useList` 是它的薄封装：绑定 `api`、把 `onError` 接到错误提示，并默认开启 `url: opts.url ?? true`（抽屉/内嵌子表传 `{ url: false }`），签名 `useList<T>(path, initialFilters?, opts?)`。
-- 例：`const list = useList<Event>(host.pluginApi, '/events', { q: '', status: '' }, { url: true })`，配合 `STable :rows="list.items.value"`、`SPagination v-model:page="list.page.value"`，筛选框直接 `v-model="list.filters.q"`，刷新与浏览器前进/后退自动保留筛选条件和页码。
+- 例：`const list = useList<Event>(host.pluginApi, '/events', { q: '', status: '' }, { url: true })`，配合 `STable :rows="list.items.value"`、`SPagination v-model:page="list.page.value" v-model:page-size="list.pageSize.value"`（不要再接 `@update:page="load"` 之类的手动重载，`useList` 自己监听页码与页长），刷新与浏览器前进/后退自动保留筛选条件和页码。下拉框可以直接 `v-model="list.filters.status"`（即改即查）；要“输入后按回车或点搜索才提交”的搜索框用 `useDraftFilters(list.filters)` 的草稿（§23.8），不要把输入框直接绑在 `list.filters` 上，否则打字停顿即发请求并写 URL。
 
 ### 23.3 `@sub2api/ui`
 
@@ -1536,7 +1537,7 @@ type ProxyResolver interface {
 | `useCredentialForm(props, emit, {rules, defaults?})` + `SCredentialForm`、`nativeAccountFormProps` | 原生账号表单（§23.5）：`props.errors` 作为服务端错误，`defaults` 只在新建时填，顶部列出没有字段认领的错误 |
 | `createApiKeyForm(spec)` | API Key 加基础地址一类账号类型的整个表单组件。`api_key` 默认只要求非空（去掉首尾空白后不为空，与插件后端一致，§127），`spec.apiKey.min`/`max`/`pattern` 写了才检查；`spec.baseUrl`（`false` 为没有）默认规则与插件后端 `apikey.NormalizeBaseURL` 一致（去首尾空白后为空算没填；否则要有主机的 http(s) 地址，scheme 不分大小写，不含 userinfo、空白、`?`、`#`），没有 `account:settings:custom` 时按 `guarded_settings` 只给官方值；`spec.extra` 加其它字段（`text` `secret` `url` `select` `textarea` `date-time` `switch`，可分节） |
 | `usePluginSettings({pluginKey, api, rules, defaults?})` + `SSettingsPage` | 插件设置（`GET/PUT /plugins/:key/settings`）：读入时填默认值、整份 PUT、保存后重读，字段错误显示在对应行，`reenter` 时提示重新填写密钥；自带保存栏与离开确认（离开路由、同一路由换 `?tab=` 等查询参数、关闭页面时，有未保存的修改先询问） |
-| `SSecretInput`、`SUrlPresetInput`、`SFormSection`、`SDateTimeInput`、`SResourcePage` | 密钥输入（`******` 表示沿用，`clearable` 清除已存值，`plain` 用于敏感地址）、基础地址（预设或受限设置的允许值）、表单分节（可折叠，有值或有错误时展开）、RFC 3339 时间输入、插件列表页（列表、搜索、新建弹窗） |
+| `SSecretInput`、`SUrlPresetInput`、`SFormSection`、`SDateTimeInput`、`SResourcePage` | 密钥输入（`******` 表示沿用，`clearable` 清除已存值，`plain` 用于敏感地址）、基础地址（预设或受限设置的允许值）、表单分节（可折叠，有值或有错误时展开）、RFC 3339 时间输入、插件列表页（列表、搜索、新建弹窗；UI 4.4 起可选 `url?: boolean \| ListUrlOptions` prop，透传给内部 `useList` 的 `url`，把搜索词、页码与页长同步到 URL，§23.8） |
 | `@sub2api/ui/testing` | 只能在 spec 里引用的测试辅助：`fakeHost`、`mountAccountForm`、`fillControls`、`keyAndUrlCases`、`fakeCore`、`mountSettings`、`checkMessages`、`cleanup` |
 
 `@sub2api/host` 配套导出 `useGuardedSettings(accountType)`、`toFieldPath`、`settingsFieldErrors`、`errorMessage`、`isSilentError`。宿主控件改用 `host.components` 的 `ProxyPicker`、`EntityPicker`、`EntityMultiPicker`、`HeaderOverrideEditor`（原来的 schema 部件 `proxy-select`、`group-select`、`entity-select`、`header-override` 随 `SchemaForm` 删除）。表单校验只为即时提示，保存时的最终校验在插件后端（账号凭证 `ValidateCredentials`，插件设置 `ValidateSettings`，§75.1）。
@@ -1635,11 +1636,20 @@ type ProxyResolver interface {
 
 所有主页面表格的筛选条件与分页（`page`、`page_size`）统一与当前路由的 URL 查询参数双向同步，F5 刷新、复制链接分享及浏览器前进/后退均自动保持当前筛选结果，不把各视图手写的 `useRoute`/`useRouter` 胶水散落到业务组件里。`HOST_UI_VERSION`、`@sub2api/ui`、`@sub2api/host`、`@sub2api/vite-preset` 升至 `4.4.0`（用到的插件声明 `hostUICompat: "^4.4"`、`hostCompat: ">=0.3.23 <0.4.0"`；说明见 `web/packages/ui/README.md`“表格筛选条件与分页 URL 同步（UI SDK 4.4）”及 §173）：
 
-| 导出 | 说明 |
+| 导出（`@sub2api/host`） | 说明 |
 |---|---|
-| `useUrlState<T>(defaults, opts?)`（`@sub2api/host`） | 返回与 `HostContext.router` 当前路由 query 双向同步的响应式状态对象，适用于客户端本地过滤列表或非 `useList` 表格视图。挂载时在首次请求前同步水合初始 query 并按 `defaults` 类型自动转型（number / boolean / string）；等于默认值的键（含 `page=1`、`page_size=默认页长`、空串）不写入 URL；保留同一路由上不属于本状态的 query 键（如 `?tab=`、`?record=`、`?user=`、`?flow=`）；状态变更以 `router.replace` 防抖写回（默认 250ms），浏览器前进/后退外部变更立即反向更新状态。选项 `UrlStateOptions { prefix?, omit?, keys?, debounce?, parse?, defaults?, router? }` |
-| `useList(..., { url })`（`@sub2api/host`） | `UseListOptions` 新增 `url?: boolean \| UrlStateOptions`。开启后在首次 `load()` 前同步从 URL 水合 `filters`、`page`、`pageSize`（不会先拉第 1 页再重拉第 N 页），筛选与翻页经 `router.replace` 同步回 URL，浏览器前进/后退触发列表重载。`@sub2api/host` 默认不开启以保持旧插件零破坏；控制台 `@/composables/useList` 默认开启 `url: opts.url ?? true` |
-| `URL_SCOPE_KEY`（`Symbol.for('sub2api.urlScope')`） | `@sub2api/ui` 的弹层外壳 `OverlaySurface.vue`（`SModal`、`SDrawer`、`SFormModal` 共用）自动 `provide(URL_SCOPE_KEY, false)`；弹层/抽屉内的任何表格（如账号详情抽屉内的用量与插件标签页、优惠码使用记录抽屉等）自动退化为纯内存状态，不污染背景主页面的 URL。同一路由下第二个尝试认领重叠 query 键的列表也自动退化为内存模式 |
+| `useUrlState<T>(defaults, opts?: UrlStateOptions<T>)` | 返回与当前路由 query 双向同步的响应式状态对象，适用于客户端本地过滤列表或非 `useList` 表格视图。挂载时在首次请求前同步水合初始 query 并按 `defaults` 类型自动转型（number / boolean / string）；等于默认值的键（含 `page=1`、`page_size=默认页长`、空串、`false`）不写入 URL；保留同一路由上不属于本状态的 query 键（如 `?tab=`、`?record=`、`?user=`、`?flow=`）；状态变更防抖写回（默认 250 ms），浏览器前进/后退等外部变更立即反向更新状态 |
+| `UrlStateOptions<T>` | `{ prefix?, omit?: (keyof T)[], keys?, debounce?（250；<= 0 在微任务里写）, parse?(raw), router?, onExternalChange?() }`。`prefix` 给本状态的 query 键加前缀（`ledger_kind`）；`omit` 的键只留在内存；`keys` 是 `defaults` 以外动态出现的键；`router` 缺省取 `HostContext.router`（`peekHost()`），没有时取组件注入的 vue-router；`onExternalChange` 在一次外部 URL 变化（前进/后退、链接）写入状态后调用一次 |
+| `useList(..., { url })` | `UseListOptions<F>.url?: boolean \| ListUrlOptions<F>`。开启后在首次 `load()` 前同步从 URL 水合 `filters`、`page`、`pageSize`（不会先拉第 1 页再重拉第 N 页），筛选与翻页同步回 URL，外部变化触发列表重载。`@sub2api/host` 默认不开启以保持旧插件零破坏；控制台 `@/composables/useList` 默认开启 `url: opts.url ?? true` |
+| `ListUrlOptions<F>` | `Omit<UrlStateOptions<F>, 'onExternalChange'>` 加 `defaults?: Partial<F> \| () => Record<string, any>`：`initialFilters` 已带链接预设或页签覆盖值时，用它指定“规范默认值”（等于它的键不写进 URL；函数形式每次读写都重新求值）；`debounce` 同时是筛选重载的防抖 |
+| `URL_SCOPE_KEY`（`Symbol.for('sub2api.urlScope')`） | `@sub2api/ui` 的弹层外壳 `OverlaySurface.vue`（`SModal`、`SDrawer`、`SFormModal` 共用）从 `@sub2api/host` 导入它并 `provide(URL_SCOPE_KEY, false)`；弹层/抽屉内的任何表格自动退化为纯内存状态，不污染背景主页面的 URL。同一路由下第二个尝试认领重叠 query 键的列表也自动退化为内存模式（开发模式下 `console.warn` 提示改用 `prefix`） |
+| `MAX_PAGE_SIZE`（200） | 从 URL 读入的 `page_size` 上限（原为 500），对齐核心 `httpapi.PageBounds` 与插件 `pluginsdk.Pagination` 的 200 硬上限 |
+| `urlInt(raw, {min?（1）, max?})`、`urlId(raw)`、`urlEnum(raw, allowed, fallback?)` | `parse` 用的校验器：`urlInt` 是 `[min, max]` 内的十进制安全整数，否则 `undefined`；`urlId` 是正整数 id 的规范字符串（`''` 原样返回），否则 `undefined`；`urlEnum` 在 `allowed` 内返回原值，否则 `fallback`（缺省 `undefined`） |
+| `useDraftFilters<F, D>(applied, opts?)` → `DraftFilters<D>` | “下拉即查、搜索框提交才查”的草稿表单：`draft`（reactive，初值 `toDraft(applied)`）、`apply()`（把 `fromDraft(draft)` 写进 `applied`，有键变化返回 `true`，此时 `useList` 自己回第 1 页重载；返回 `false` 时调用方通常改为 `list.reload()`）、`reset(overrides?)`（回到 `initial` 并立即 `apply`）、`sync()`（从 `applied` 重拉草稿）。`applied`（一般是 `list.filters`）被 URL 水合、前进/后退或别处改写时草稿自动跟随。`DraftFiltersOptions { toDraft?, fromDraft?, onSync?(draft, applied), initial? }`（缺省都是浅拷贝） |
+
+- **历史记录口径**：只有页码（`page` / `<prefix>page`）变化时走 `router.push`，浏览器后退回到上一页；筛选条件变化、`page_size` 变化（连带回到第 1 页）、外部变化回灌后的补写以及越界空页自动退到末页都走 `router.replace`，连续输入不堆叠历史记录。同一微任务内多个实例的写入合并成一次导航（有任一非页码键变化即 `replace`）。控制台路由的 `scrollBehavior` 在同一路径只改 query 时不滚回顶部（有 `savedPosition` 时仍用它），筛选写回不会把长页面拉回页首。
+- **`parse` 增量语义**：`parse(raw)` 收到本实例拥有且 URL 中出现的键（已去掉前缀，空串 `''` 也会传入，如 `?result=`）；它返回对象的**自有属性**覆盖内置转型：值非 `undefined` 时直接采用，值为 `undefined` 表示拒绝该键（保留默认值）；**没有出现在返回对象里的键**继续走内置转型（按默认值类型转 number / boolean / string，`page` 正整数、`page_size` 为 `1..MAX_PAGE_SIZE`，不合法时回默认值）。所以要拒绝非法值必须显式返回 `undefined`（如 `sort: urlEnum(raw.sort, SORTS)`），靠“省略该键”会让原始字符串透传。
+- **同步内核**：`useUrlState` 与 `useList(..., { url })` 共用 `createQuerySync`：只在本实例拥有的 query 键真的变化时回灌（同路由其他代码 `replace` 掉 `?account=`、切 `?tab=`、关抽屉删 `?record=` 不会回滚状态，也不取消防抖中的写入）；写入按 router 排队，上一次导航仍在途时叠加在它的目标 query 上；路由正在离开当前路径时清掉防抖、不再写旧路由。
 
 ## 24. 插件改写候选账号的调度参数（priority / weight）（2026-09-29，用户要求）
 
@@ -11729,17 +11739,19 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 ### 173.1 SDK 统一能力（`@sub2api/host`、`@sub2api/ui`、`@sub2api/vite-preset` 4.4.0）
 
-- **`@sub2api/host` `useUrlState` 与 `useList(..., { url })`**（`packages/host/src/urlState.ts`、`useList.ts`）：
-  1. **首次加载前同步水合**：组件创建时先从 `HostContext.router`（单测未注入 host 时兼容 `vue-router` 的注入或 mock，无 router 时静默退化为纯内存状态且零控制台警告）读取当前路由 query，完成白名单/类型转换（`parse` / `coerceValue` / 正整数页码与 `1..500` 页长校验）写入 `filters`、`page`、`pageSize`，再触发首次列表请求，避免双请求闪烁。
-  2. **干净 URL 与正交合并**：等于默认值的筛选键、`page=1`、`page_size=默认页长` 一律从 URL 移除；写回时拷贝并保留当前路由上其他组件拥有的参数（`?tab=`、`?record=`、`?user=`、`?flow=` 等），统一走 `router.replace`（输入过程中不堆叠历史记录，跨页导航与浏览器前进/后退按预期还原并重载）。
-  3. **弹层自动隔离与同路由冲突保护**：`@sub2api/ui` 的 `OverlaySurface.vue` 通过 `Symbol.for('sub2api.urlScope')` 向子树注入 `false`（两个包之间零依赖耦合），所有 `SModal` / `SDrawer` / `SFormModal` 内的表格自动跳过 URL 读写；同一路由同一时间若已有主表认领某 query 键，后挂载且键重叠的内嵌子表自动退回内存模式，同页并存的多表格通过 `prefix`（如 `ledger_`、`status_`、`events_`、`watch_`、`flows_`、`schemes_`）隔离命名空间。
+- **`@sub2api/host` `useUrlState` 与 `useList(..., { url })`**（`packages/host/src/urlState.ts`、`useList.ts`，两者是同一个同步内核 `createQuerySync` 的薄封装）：
+  1. **首次加载前同步水合**：组件创建时先从 `HostContext.router`（`peekHost()`；未注入时取组件注入的 vue-router 或单测的 mock，无 router 时静默退化为纯内存状态且零控制台警告）读取当前路由 query，经 `parse`（增量覆盖，§23.8）与内置转型（正整数页码、`1..MAX_PAGE_SIZE`（200）页长）写入 `filters`、`page`、`pageSize`，再触发首次列表请求，避免双请求闪烁。
+  2. **干净 URL、正交合并与历史记录口径**：等于默认值的筛选键、`page=1`、`page_size=默认页长` 一律从 URL 移除；写回时只增删本实例拥有的键，保留其他组件的参数（`?tab=`、`?record=`、`?user=`、`?flow=` 等）。只有页码翻页走 `router.push`（后退回到上一页）；筛选变化、改页长（连带回第 1 页）、越界空页退回末页、外部回灌后的补写都走 `router.replace`，连续输入不堆叠历史记录。同一微任务内的写入按 router 合并成一次导航，上一次导航在途时叠加在它的目标 query 上；只在本实例拥有的键真的变化时回灌，同路由别的代码改无关参数不会回滚状态；离开当前路由时不再写旧路由。
+  3. **弹层自动隔离与同路由冲突保护**：`@sub2api/ui` 的 `OverlaySurface.vue` 直接从 `@sub2api/host` 导入 `URL_SCOPE_KEY`（`Symbol.for('sub2api.urlScope')`）并向子树注入 `false`，所有 `SModal` / `SDrawer` / `SFormModal` 内的表格自动跳过 URL 读写；同一路由同一时间若已有主表认领某 query 键，后挂载且键重叠的内嵌子表自动退回内存模式（开发模式 `console.warn`），同页并存的多表格通过 `prefix`（如 `ledger_`、`status_`、`events_`、`watch_`、`flows_`、`schemes_`、`local_`、`audit_`）隔离命名空间。
+  4. **新增导出**：`MAX_PAGE_SIZE`（200，原 500）、`urlInt` / `urlId` / `urlEnum`（`parse` 校验器）、`useDraftFilters`（及 `DraftFilters`、`DraftFiltersOptions`，草稿表单）、`peekHost`、类型 `UrlStateOptions<T>` / `ListUrlOptions<F>`；`useList` 改为 `useList<T, F>`，支持 `url.debounce`（`<= 0` 在微任务里刷新），并下沉越界空页回退（`!items.length && total > 0 && page > 末页` 时退到末页，URL `replace`），主站与全部插件共享。
+  5. **`@sub2api/ui` `SResourcePage`** 新增可选 `url?: boolean | ListUrlOptions` prop，透传给内部 `useList`。
 
 ### 173.2 控制台与内置插件覆盖范围
 
 - **控制台（核心 0.3.23）**：
-  - `web/src/composables/useList.ts` 默认 `url: opts.url ?? true`，全量覆盖账号（`omit: ['ids']`，水合到高级筛选项时自动展开高级筛选面板）、账号分组、用户分组、代理、用户（删除原手写 `fromQuery`）、我的 API Key（含分组 ID 校验与搜索词双向同步）、价格表（删除原手写 `watch(route.query)` 胶水）、优惠码、兑换码、充值订单、管理端余额流水、我的余额流水（`prefix: 'ledger_'`）以及全部三种视角的用量明细（`/usage`、`/me/usage`、`/account-usage`，通过 `UrlStateOptions.keys` 动态跟踪工具栏筛选项并严格执行各视角权限参数白名单）；抽屉与设置卡片内的 4 个内嵌子列表显式 `{ url: false }`。
-  - 非 `useList` 筛选视图统一接入 `useUrlState`：用量概览（`/usage/overview`、`/me/usage/overview`、`/account-usage/overview`）、已安装插件、插件市场、后台任务、审计日志、可用模型列表、价格同步预览。
+  - `web/src/composables/useList.ts` 默认 `url: opts.url ?? true`，全量覆盖账号（`omit: ['ids']`，水合到高级筛选项时自动展开高级筛选面板）、账号分组、用户分组、代理、用户（删除原手写 `fromQuery`）、我的 API Key（含分组 ID 校验与搜索词双向同步）、价格表（删除原手写 `watch(route.query)` 胶水）、优惠码、兑换码、充值订单、我的充值订单（`MyOrdersPage.vue`）、管理端余额流水、我的余额流水（`prefix: 'ledger_'`）、本地发布者（`LocalPublishers.vue`，`prefix: 'local_'`；所在的发布者管理页 `PublishersView.vue` 的 `?tab=`（`store` / `local`）同步到 URL）以及全部三种视角的用量明细（`/usage`、`/me/usage`、`/account-usage`，通过 `UrlStateOptions.keys` 动态跟踪工具栏筛选项并严格执行各视角权限参数白名单）；抽屉、侧栏与设置卡片内的 3 个子列表（`PromoUsageDrawer`、`PriceModelList`、`NotificationsSettingsCard`）显式 `{ url: false }`，弹层内的其余表格由 `OverlaySurface` 自动隔离。
+  - 非 `useList` 筛选视图统一接入 `useUrlState`：用量概览（`/usage/overview`、`/me/usage/overview`、`/account-usage/overview`）、已安装插件、插件市场、后台任务、审计日志（插件详情页 `PluginDetailView` 审计页签里的 `AuditLogTable` 用 `prefix: 'audit_'`，与详情页自己的 query 互不冲突）、可用模型列表、价格同步预览、协议与转换（`ProtocolsView.vue`：`q`、`platform`、`domain`、`attention`、`view`（`list` / `matrix` 白名单），与详情抽屉的 `?protocol=&tab=` 正交共存）。
 - **内置插件同步升级（`hostCompat: ">=0.3.23 <0.4.0"`，`hostUICompat: "^4.4"`）**：
-  - **`modelcheck` 0.3.5 → 0.3.6**：`StatusTab.vue` 用 `useUrlState` 同步分组、账号搜索词、模型、状态、指定账号 ID 及分页（兼容从账号页 `?account=<id>` 跳入预设并在清除芯片后从 URL 移除）。
-  - **`dynweight` 0.9.1 → 0.9.2**（升级测试夹具同步为 `0.9.3-test`）：`StatusTab.vue`（`prefix: 'status_'`，含 `degraded` 开关）与 `EventsTab.vue`（`prefix: 'events_'`，含事件类型筛选）启用 `useList(..., { url })`，支持双标签页 `v-show` 保活互不干扰；账号详情抽屉内的 `AccountTab.vue` 保持 `url: false`。
-  - **`moderation` 0.16.2 → 0.16.3**：`EventsTab.vue`（审核记录，保留 `?record=<id>` 详情深链，`omit: ['user_ids']`）与 `WatchTab.vue`（观察名单，`prefix: 'watch_'`，保留 `?user=<id>` 抽屉深链）启用 `useList(..., { url })`；`SchemesTab` 同页并存的 `SchemeTable.vue`（`prefix: 'schemes_'`）与 `FlowList.vue`（`prefix: 'flows_'`，与编辑器 `?flow=` 互不冲突）接入 `useUrlState`。
+  - **`modelcheck` 0.3.5 → 0.3.6**：结果页 `StatusTab.vue` 用 `useList(..., { pageSize: 50, url: { debounce: 0, parse } })`（`host.ts` 的 `useResultList` 包一层 `ApiClient`，从 `GET /results` 取出 `stats` 并给行加 `key`），同步分组、账号搜索词、模型、状态、指定账号 ID 及分页（`group_id`、`account_id` 经 `urlId`、`state` 经 `urlEnum` 校验）。下拉、状态统计卡片与账号芯片即改即查并回到第 1 页；搜索框是 `useDraftFilters` 草稿，打字过程不发请求、不写 URL，回车、清空或点“搜索”才提交（搜索词没变时重新加载）。从账号页 `?account=<id>` 跳入时，`ModelCheckDashboard.vue` 用 `useUrlState` 读出并删掉 `?account`，与结果页写入的 `?account_id=` 合并为一次导航，预设不被回滚，清除芯片后不残留。
+  - **`dynweight` 0.9.1 → 0.9.2**（升级测试夹具同步为 `0.9.3-test`）：`StatusTab.vue`（`prefix: 'status_'`，含 `degraded` 开关）与 `EventsTab.vue`（`prefix: 'events_'`，含事件类型筛选）启用 `useList(..., { url })`，支持双标签页 `v-show` 保活互不干扰；两者共用 `host.ts` 的 `useKeyDraft`（基于 `useDraftFilters` 的账号/分组/模型草稿，`search()` 有变化即提交、否则重新加载）与 `parseKeyUrl`（`account_id`、`group_id` 经 `urlId`，`degraded`、`kind` 经 `urlEnum`）。账号列表 `?account=&group=&model=` 跳入的预设与状态页“查看事件”切到 `?tab=events` 时的事件筛选都不会被同路由的 `replace` 回滚。账号详情抽屉内的 `AccountTab.vue` 保持 `url: false`。
+  - **`moderation` 0.16.2 → 0.16.3**：`EventsTab.vue`（审核记录，保留 `?record=<id>` 详情深链，`omit: ['user_ids']`）与 `WatchTab.vue`（观察名单，`prefix: 'watch_'`，保留 `?user=<id>` 抽屉深链）启用 `useList(..., { url })`，两处表单都用 `useDraftFilters` 跟随已应用的筛选（用户选择器单独保存，按名字搜索的结果不会被同步冲掉）；`parse` 对要校验的键显式返回 `undefined` 拒绝非法值（`EventsTab` 的 `flow_id`、`flow_version`、`user_id`、`api_key_id`，`group_id` 允许 `0` 默认分组；`WatchTab` 的 `sort` 经 `urlEnum`、`user_id` 经 `urlInt`、`new_only` 只认 `1` / `true`），其余字符串键走内置转型，`?result=`（全部结果）刷新后保持 `''` 不回到默认的 `suspicious`；`SchemesTab` 同页并存的 `SchemeTable.vue`（`prefix: 'schemes_'`，`kind` 经 `urlEnum(raw.kind, BINDING_KINDS)`）与 `FlowList.vue`（`prefix: 'flows_'`，与编辑器 `?flow=` 互不冲突）接入 `useUrlState`。

@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
 import { api, useUrlState } from '@sub2api/host'
 import { SDateTime, SAlert, SCode, SHint, SPagination, STable, type TableColumn } from '@sub2api/ui'
 import { errorMessage } from '@/utils/errors'
 
 // Audit log rows (GET /audit-logs, audit:read) matching `query`, newest first.
 // Writes served by plugin routes (plugin.route.write) show their request
-// under the action.
-const props = defineProps<{ query?: Record<string, string>; hideTarget?: boolean }>()
+// under the action. The page is in the URL (?<prefix>page=); a new `query`
+// keeps it (Back / Forward restore both at once): a search moves to the first
+// page through `firstPage()`.
+const props = defineProps<{ query?: Record<string, string>; hideTarget?: boolean; prefix?: string }>()
 const { t } = useI18n()
+const router = useRouter()
 
 interface AuditRow {
   id: number
@@ -25,7 +29,7 @@ interface AuditRow {
 }
 
 const rows = ref<AuditRow[]>([])
-const pager = useUrlState({ page: 1, page_size: 20 }, { debounce: 0 })
+const pager = useUrlState({ page: 1, page_size: 20 }, { prefix: props.prefix, debounce: 0 })
 const page = toRef(pager, 'page'), pageSize = toRef(pager, 'page_size'), total = ref(0), loading = ref(false), error = ref('')
 let serial = 0
 const columns = computed<TableColumn[]>(() => [
@@ -45,6 +49,7 @@ async function load() {
     rows.value = r.items
     total.value = r.page.total
     error.value = ''
+    toLastPage()
   } catch (e) {
     if (token === serial) error.value = errorMessage(e)
   } finally {
@@ -52,16 +57,32 @@ async function load() {
   }
 }
 
-function reload() {
-  if (page.value === 1) void load()
-  else page.value = 1
+/** A page past the end (a stale link, rows deleted) moves to the last page, replacing the entry. */
+function toLastPage() {
+  const last = Math.ceil(total.value / pageSize.value)
+  if (rows.value.length || last < 1 || page.value <= last) return
+  const key = (props.prefix ?? '') + 'page'
+  const query = { ...router.currentRoute.value.query }
+  // The URL owns the page: replace it there (a push would trap Back on the empty page).
+  if (query[key] !== String(page.value)) return void (page.value = last)
+  if (last > 1) query[key] = String(last)
+  else delete query[key]
+  void router.replace({ query })
 }
 
-watch(page, load)
-watch(pageSize, reload)
-watch(() => JSON.stringify(props.query || {}), reload)
+/** Back to the first page, for a new search made here (its load follows the change). */
+function firstPage() {
+  page.value = 1
+}
+
+// One load for whatever changed together (a Back restoring the query and the page);
+// a new page size starts from the first page.
+watch([() => JSON.stringify(props.query || {}), page, pageSize], ([, p, size], [, , oldSize]) => {
+  if (size !== oldSize && p !== 1) firstPage()
+  else void load()
+})
 onMounted(load)
-defineExpose({ load, loading })
+defineExpose({ load, loading, firstPage })
 </script>
 
 <template>

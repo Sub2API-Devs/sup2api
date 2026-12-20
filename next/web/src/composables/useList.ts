@@ -1,4 +1,4 @@
-import { computed, watch, type WritableComputedRef } from 'vue'
+import { computed, type WritableComputedRef } from 'vue'
 import { api, useList as useHostList, type UseListOptions, type UseListResult } from '@sub2api/host'
 import { notifyError } from '@/utils/errors'
 
@@ -11,19 +11,12 @@ import { notifyError } from '@/utils/errors'
  * Changing a filter resets to page 1 and reloads (debounced for text).
  * A page left without rows while others have some gives way to the last page.
  */
-export function useList<T>(
+export function useList<T, F extends Record<string, any> = Record<string, any>>(
   path: string | (() => string),
-  initialFilters: Record<string, any> = {},
-  opts: Omit<UseListOptions, 'onError'> = {}
-): UseListResult<T> {
-  const list = useHostList<T>(api, path, initialFilters, { ...opts, url: opts.url ?? true, onError: notifyError })
-  // A page past the last one has no rows to show (they were deleted, here or
-  // elsewhere, since it was opened): the list moves to the last page.
-  watch(list.items, items => {
-    const last = Math.ceil(list.total.value / list.pageSize.value)
-    if (!items.length && last >= 1 && list.page.value > last) list.page.value = last
-  })
-  return list
+  initialFilters: F = {} as F,
+  opts: Omit<UseListOptions<F>, 'onError'> = {}
+): UseListResult<T, F> {
+  return useHostList<T, F>(api, path, initialFilters, { ...opts, url: opts.url ?? true, onError: notifyError })
 }
 
 /**

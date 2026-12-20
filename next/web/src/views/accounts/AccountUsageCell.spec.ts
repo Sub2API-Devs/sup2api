@@ -5,7 +5,7 @@ import { i18n } from '@/i18n'
 import AccountUsageCell from './AccountUsageCell.vue'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn() }))
-vi.mock('@sub2api/host', () => ({ api: { get: mocks.get } }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get: mocks.get } }))
 
 enableAutoUnmount(afterEach)
 const figures = (cost: string, requests: number) => ({ cost, raw_cost: cost, requests, tokens: 1500 })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useUrlState } from '@sub2api/host'
+import { urlEnum, useUrlState } from '@sub2api/host'
 import {
   SAlert,
   SBadge,
@@ -21,7 +21,7 @@ import {
   type TableColumn
 } from '@sub2api/ui'
 import BindingEditModal from './BindingEditModal.vue'
-import { bindingKey, bindingKind, hasAccountBindings, resolveSteps, sortBindings, staleBinding } from './bindingOps'
+import { BINDING_KINDS, bindingKey, bindingKind, hasAccountBindings, resolveSteps, sortBindings, staleBinding } from './bindingOps'
 import { useCatalog } from './catalog'
 import { enumLabel, joinList } from './format'
 import { defaultGroupCandidate, groupAccountsFirst, idNumber } from './forms'
@@ -72,10 +72,7 @@ const filters = useUrlState(
   { q: '', kind: '' },
   {
     prefix: 'schemes_',
-    parse: raw => ({
-      q: raw.q ?? '',
-      kind: ['group_account', 'account', 'group'].includes(raw.kind) ? raw.kind : ''
-    })
+    parse: raw => ({ kind: urlEnum(raw.kind, BINDING_KINDS) })
   }
 )
 const kindFilter = computed<BindingKind | null>({
@@ -86,7 +83,7 @@ const kindFilter = computed<BindingKind | null>({
 })
 const kindOptions = computed(() => [
   { value: null, label: t('bindings.allKinds') },
-  ...(['group_account', 'account', 'group'] as const).map((k) => ({ value: k, label: t(`bindings.kind.${k}`) }))
+  ...BINDING_KINDS.map((k) => ({ value: k, label: t(`bindings.kind.${k}`) }))
 ])
 function resetFilters() {
   filters.kind = ''
