@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationRaw, type RouteRecordRaw, type ScrollPosition } from 'vue-router'
+import { createRouter, createWebHistory, type RouteLocationNormalized, type RouteLocationRaw, type RouteRecordRaw, type RouterScrollBehavior } from 'vue-router'
 import { session } from '@sub2api/host'
 import { useAuthStore } from '@/stores/auth'
 import { ACCOUNT_ACTIONS, PROXY_ACTIONS } from '@/composables/useScope'
@@ -159,7 +159,7 @@ const routes: RouteRecordRaw[] = [
  * Back / Forward restores the saved position; a query-only change on the same
  * page (filters, paging, tabs) keeps it; any other navigation starts at the top.
  */
-function scrollBehavior(to: RouteLocationNormalized, from: RouteLocationNormalized, saved: ScrollPosition | null) {
+const scrollBehavior: RouterScrollBehavior = (to, from, saved) => {
   if (saved) return saved
   if (to.path === from.path) return false
   return { top: 0 }
