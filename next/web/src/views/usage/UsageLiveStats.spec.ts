@@ -6,7 +6,7 @@ import UsageLiveStats from './UsageLiveStats.vue'
 import type { UsageView } from './view'
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }))
-vi.mock('@sub2api/host', () => ({ api: { get } }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get } }))
 enableAutoUnmount(afterEach)
 
 const summary = { total_cost: '12.5', standard_cost: '25', cache_read_tokens: 75, prompt_tokens: 100 }

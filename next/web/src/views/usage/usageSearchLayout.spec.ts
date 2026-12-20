@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@sub2api/host'
 import { resetEntityLookups } from '@/components/entity/lookup'
-import { entityPatch, fieldParams, keyHoldsForUser, queryUsageFilters, usageSearchLayout } from './usageFilters'
+import { entityPatch, fieldParams, keyHoldsForUser, parseUsageUrlFilters, usageSearchLayout, usageUrlKeys, usageUrlParse } from './usageFilters'
 
 const get = vi.hoisted(() => vi.fn())
 vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { get } }))
@@ -27,31 +27,58 @@ describe('entity search fields', () => {
   })
 
   it('a link presets the exact model or the model search, the exact one alone when it brings both', () => {
-    expect(queryUsageFilters({ model: 'gpt-4o', account_name: 'main' }, 'all')).toEqual({ model: 'gpt-4o' })
-    expect(queryUsageFilters({ model_contains: 'gpt' }, 'self')).toEqual({ model_contains: 'gpt' })
-    expect(queryUsageFilters({ model: 'gpt-4o', model_contains: 'opus' }, 'all')).toEqual({ model: 'gpt-4o' })
+    expect(parseUsageUrlFilters({ model: 'gpt-4o', account_name: 'main' }, 'all')).toEqual({ model: 'gpt-4o' })
+    expect(parseUsageUrlFilters({ model_contains: 'gpt' }, 'self')).toEqual({ model_contains: 'gpt' })
+    expect(parseUsageUrlFilters({ model: 'gpt-4o', model_contains: 'opus' }, 'all')).toEqual({ model: 'gpt-4o' })
   })
 
   it('a link presets the entities by id: the group for anyone, the user for an operator, the account for one who reads accounts', () => {
     const link = { user_id: '3', group_id: '7', api_key_id: '104', account_id: '25' }
-    expect(queryUsageFilters(link, 'all', true)).toEqual(link)
-    expect(queryUsageFilters(link, 'all')).toEqual({ user_id: '3', group_id: '7', api_key_id: '104' })
-    expect(queryUsageFilters(link, 'self')).toEqual({ group_id: '7', api_key_id: '104' })
+    expect(parseUsageUrlFilters(link, 'all', true)).toEqual(link)
+    expect(parseUsageUrlFilters(link, 'all')).toEqual({ user_id: '3', group_id: '7', api_key_id: '104' })
+    expect(parseUsageUrlFilters(link, 'self')).toEqual({ group_id: '7', api_key_id: '104' })
   })
 
   it('a link presets the retried filter for anyone, as true or false only (CONTRACTS §98)', () => {
-    expect(queryUsageFilters({ retried: 'true' }, 'self')).toEqual({ retried: 'true' })
-    expect(queryUsageFilters({ retried: 'false' }, 'all')).toEqual({ retried: 'false' })
-    for (const retried of ['1', 'yes', 'TRUE']) expect(queryUsageFilters({ retried }, 'all')).toEqual({})
+    expect(parseUsageUrlFilters({ retried: 'true' }, 'self')).toEqual({ retried: 'true' })
+    expect(parseUsageUrlFilters({ retried: 'false' }, 'all')).toEqual({ retried: 'false' })
+    for (const retried of ['1', 'yes', 'TRUE']) expect(parseUsageUrlFilters({ retried }, 'all')).toEqual({})
   })
 
   it('a link presets the account view with its own filters only', () => {
     const link = { user_id: '3', group_id: '7', api_key_id: '104', account_id: '25', model: 'gpt-4o', model_contains: 'gpt', retried: 'true', client_ip: '1.2.3.4' }
-    expect(queryUsageFilters(link, 'account', true)).toEqual({ account_id: '25', model: 'gpt-4o', retried: 'true' })
+    expect(parseUsageUrlFilters(link, 'account', true)).toEqual({ account_id: '25', model: 'gpt-4o', retried: 'true' })
+  })
+
+  it('a link presets only the parameters of its view: the user and group name for an operator, the account for one who reads accounts', () => {
+    const all = usageUrlKeys('all', true)
+    expect(all).toEqual(expect.arrayContaining(['from', 'to', 'user_id', 'user_email', 'group_name', 'account_id', 'account_name', 'model_contains']))
+    expect(usageUrlKeys('all')).not.toEqual(expect.arrayContaining(['account_id']))
+    expect(usageUrlKeys('all')).not.toContain('account_name')
+    for (const k of ['user_id', 'user_email', 'group_name', 'account_id']) expect(usageUrlKeys('self', true)).not.toContain(k)
+    const account = usageUrlKeys('account', true)
+    expect(account).toEqual(expect.arrayContaining(['from', 'to', 'model', 'account_id', 'retried']))
+    for (const k of ['model_contains', 'account_name', 'user_id', 'group_id', 'api_key_id', 'client_ip']) expect(account).not.toContain(k)
+  })
+
+  it('a stream or status other than true / false is dropped', () => {
+    expect(parseUsageUrlFilters({ stream: 'true', success: 'false' }, 'all')).toEqual({ stream: 'true', success: 'false' })
+    expect(parseUsageUrlFilters({ stream: 'yes', success: '1' }, 'all')).toEqual({})
+  })
+
+  it('as the URL state parse, rejects every parameter it drops instead of letting it through', () => {
+    const parse = usageUrlParse('account', true)
+    expect(parse({ model: 'gpt-4o', model_contains: 'op', user_id: 'abc', account_id: '25' })).toEqual({
+      model: 'gpt-4o',
+      model_contains: undefined,
+      user_id: undefined,
+      account_id: '25'
+    })
+    expect(usageUrlParse('all')({ model: 'a', model_contains: 'b', user_id: '' })).toEqual({ model: 'a', model_contains: undefined, user_id: undefined })
   })
 
   it.each(['abc', '0', '007', '-1', '1.5', ' 7'])('a link id that is not one (%o) is dropped; a model, being a name, is kept', id => {
-    expect(queryUsageFilters({ user_id: id, group_id: id, api_key_id: id, account_id: id, model: id }, 'all', true)).toEqual({ model: id })
+    expect(parseUsageUrlFilters({ user_id: id, group_id: id, api_key_id: id, account_id: id, model: id }, 'all', true)).toEqual({ model: id })
   })
 })
 
