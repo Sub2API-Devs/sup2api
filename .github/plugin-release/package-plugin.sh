@@ -76,14 +76,18 @@ if [ "$have" != "$ver" ]; then
   exit 1
 fi
 
-if [ -z "$SHARED_TAR" ] && [ -f "$dir/ui/native/package.json" ]; then
+if [ -z "$SHARED_TAR" ] && [ "${SKIP_UI_CHECK:-0}" != "1" ] && [ -f "$dir/ui/native/package.json" ]; then
   sh .github/next-ci/next-check-plugin-ui.sh "$dir/ui/native" >&2
 fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT INT TERM
-cli="$work/sub2api-plugin"
-(cd next/tools/sub2api-plugin && CGO_ENABLED=0 go build -trimpath -o "$cli" .)
+if [ -n "${SUB2API_PLUGIN_BIN:-}" ] && [ -x "$SUB2API_PLUGIN_BIN" ]; then
+  cli=$SUB2API_PLUGIN_BIN
+else
+  cli="$work/sub2api-plugin"
+  (cd next/tools/sub2api-plugin && CGO_ENABLED=0 go build -trimpath -o "$cli" .)
+fi
 
 # stage_helper <stage_dir> <os/arch> <bin_name> <bins_dir>
 # copies <bins_dir>/<os>_<arch>[_*]/<bin_name> into the stage's runtimes/.
@@ -113,8 +117,15 @@ buildx_helper() {
   target=$1; plat=$2
   bins_dir="$work/$target"
   echo "==> building $target ($plat)" >&2
-  docker buildx build --platform "$plat" --target "$target" \
-    --output "type=local,dest=$bins_dir/$(printf '%s' "$plat" | tr / _)" -f next/Dockerfile next >&2
+  set -- --platform "$plat" --target "$target" \
+    --output "type=local,dest=$bins_dir/$(printf '%s' "$plat" | tr / _)"
+  if [ "${BUILDX_GHA_CACHE:-0}" = "1" ]; then
+    scope="plugin-helper-${target}-$(printf '%s' "$plat" | tr / -)"
+    set -- "$@" \
+      --cache-from "type=gha,scope=$scope" \
+      --cache-to "type=gha,mode=max,scope=$scope"
+  fi
+  docker buildx build "$@" -f next/Dockerfile next >&2
   printf '%s\n' "$bins_dir"
 }
 
