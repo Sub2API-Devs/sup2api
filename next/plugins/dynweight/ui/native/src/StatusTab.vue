@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { MAX_ACCOUNT_BATCH, useList } from '@sub2api/host'
+import { MAX_ACCOUNT_BATCH, urlEnum, useList } from '@sub2api/host'
 import { SAlert, SBadge, SBulkBar, SButton, SCard, SField, SHint, SModal, SSwitch } from '@sub2api/ui'
 import KeyFilters from './KeyFilters.vue'
 import KeyStatusTable from './KeyStatusTable.vue'
 import StatsPanel from './StatsPanel.vue'
 import { useCatalog } from './catalog'
-import { applyQuery, canReset, emptyFilter, errorMessage, filterQuery, keyListApi, keyOf, modelCandidates, resetsAllAccounts, seesAllAccounts, useDwHost, useReset, type Filter, type KeyStatus } from './host'
+import { canReset, emptyFilter, errorMessage, keyListApi, keyOf, modelCandidates, parseKeyUrl, resetsAllAccounts, seesAllAccounts, useDwHost, useKeyDraft, useReset, type Filter, type KeyStatus } from './host'
 
 // Effective weights per (account, group, model), degraded first, each with
 // its evaluation detail. A key, the selected accounts (optionally in one
@@ -23,34 +23,23 @@ const { EntityPicker } = host.components
 const manage = computed(() => canReset())
 const catalog = useCatalog()
 
-const filter = reactive(emptyFilter())
-const degraded = ref(true)
-const query = () => ({ ...filterQuery(filter), degraded: degraded.value ? '1' : '0' })
-
 const allAccounts = seesAllAccounts()
 const list = useList<KeyStatus>(keyListApi(), '/status', { ...emptyFilter(), degraded: '1' }, {
   pageSize: 50,
   immediate: !props.preset,
-  url: { prefix: 'status_' }
+  url: { prefix: 'status_', parse: raw => ({ ...parseKeyUrl(raw), degraded: urlEnum(raw.degraded, ['0', '1']) }) }
 })
-function syncDraft() {
-  filter.account_id = String(list.filters.account_id ?? '')
-  filter.group_id = String(list.filters.group_id ?? '')
-  filter.model = String(list.filters.model ?? '')
-  degraded.value = list.filters.degraded === '1'
-}
-syncDraft()
-watch(() => [list.filters.account_id, list.filters.group_id, list.filters.model, list.filters.degraded], syncDraft)
+const { draft: filter, search } = useKeyDraft(list, {
+  toDraft: a => ({ degraded: a.degraded === '1' }),
+  fromDraft: d => ({ degraded: d.degraded ? '1' : '0' })
+})
 if (props.preset) {
-  Object.assign(filter, filterQuery(props.preset))
-  degraded.value = false
-  Object.assign(list.filters, query())
+  Object.assign(filter, props.preset, { degraded: false })
+  search()
 }
 const needsAccount = computed(() => !allAccounts && !list.filters.account_id)
 const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('status.loadFailed')) : ''))
 const models = computed(() => modelCandidates(list.items.value))
-
-const search = () => applyQuery(list, query())
 
 function clear() {
   Object.assign(filter, emptyFilter())
@@ -109,7 +98,7 @@ const showEvents = (r: KeyStatus) => emit('show-events', { account_id: String(r.
     <SCard>
       <KeyFilters v-model="filter" :loading="list.loading.value" :models="models" @search="search" @clear="clear">
         <SField class="dw-filter" :label="t('status.degradedOnly')">
-          <SSwitch v-model="degraded" @update:model-value="search" />
+          <SSwitch v-model="filter.degraded" @update:model-value="search" />
         </SField>
       </KeyFilters>
     </SCard>
