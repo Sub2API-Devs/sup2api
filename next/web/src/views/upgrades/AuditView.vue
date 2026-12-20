@@ -18,8 +18,9 @@ const query = computed(() => ({ action: filter.value }))
 
 function search() {
   const next = action.value.trim()
-  if (next === filter.value) table.value?.load()
-  else filter.value = next
+  if (next === filter.value) return void table.value?.load()
+  filter.value = next
+  table.value?.firstPage()
 }
 </script>
 

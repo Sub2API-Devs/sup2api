@@ -1,7 +1,6 @@
 import { computed, type MaybeRefOrGetter, toValue } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { logRangeBounds, rangeBounds, type RangeKey } from '@sub2api/ui'
-import type { LocationQuery } from 'vue-router'
 import { entityOf, isEntityId, type EntityKind } from '@/components/entity/entities'
 import { lookupEntities, useEntityNames } from '@/components/entity/lookup'
 import { sourceLabelKey } from './usage'
@@ -53,42 +52,21 @@ export function parseUsageUrlFilters(raw: Record<string, unknown>, view: UsageVi
   return out
 }
 
+/**
+ * The `parse` of a usage page's URL state: the valid filters of
+ * `parseUsageUrlFilters`, every other parameter present rejected (undefined).
+ */
+export const usageUrlParse = (view: UsageView, accounts = false) => (raw: Record<string, string>) => {
+  const ok = parseUsageUrlFilters(raw, view, accounts)
+  return Object.fromEntries(Object.keys(raw).map(k => [k, ok[k]]))
+}
+
 /** Values of the operators' conversion filter (CONVERT-MATRIX §6.2): by grade, any converted grade, or with losses. */
 export const CONVERSION_FILTERS = ['native', 'converted', 'good', 'fair', 'local', 'lossy'] as const
 
 /** Label key of a conversion filter value: the grade's, or the filter's own. */
 export const conversionFilterLabel = (v: string) =>
   v === 'converted' || v === 'lossy' ? `usage.conversion.filters.${v}` : `accounts.conversion.grades.${v}`
-
-const QUERY_FILTERS = ['user_id', 'group_id', 'group_name', 'model', 'model_contains', 'api_key_id', 'account_id', 'retried', 'from', 'to'] as const
-/** Link filters of an operator only: a user cannot preset another user. */
-const OPERATOR_QUERY_FILTERS: readonly string[] = ['user_id', 'group_name', 'account_id']
-/** The link filters of the account view (CONTRACTS §103.5), which refuses the rest. */
-const ACCOUNT_QUERY_FILTERS: readonly string[] = ['model', 'account_id', 'retried', 'from', 'to']
-
-/**
- * The filters a link presets (?user_id=…&from=…&to=…) for `view`: an
- * operator's, the caller's own (no other user's), or the account view's own.
- * `accounts`: the operator may read accounts (the API refuses the account
- * filter to any other). An id that is not one (?user_id=abc), or a retried=
- * other than true / false, is dropped rather than sent to the list and the
- * lookup.
- */
-export function queryUsageFilters(query: LocationQuery, view: UsageView, accounts = false): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const k of QUERY_FILTERS) {
-    const v = query[k]
-    if (typeof v !== 'string' || v === '') continue
-    if (view === 'account' ? !ACCOUNT_QUERY_FILTERS.includes(k) : OPERATOR_QUERY_FILTERS.includes(k) && view !== 'all') continue
-    if (k === 'account_id' && !accounts) continue
-    if (NUMERIC_ID_PARAMS.has(k) && !isEntityId(v)) continue
-    if (k === 'retried' && v !== 'true' && v !== 'false') continue
-    out[k] = v
-  }
-  // The model picker shows one of the two: the exact model leaves no search beside it.
-  if (out.model) delete out.model_contains
-  return out
-}
 
 // A search field is named after the query parameter it sets, except those
 // that pick an entity (EntityPicker): they set the picked id (`id`) or, where

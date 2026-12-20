@@ -3,6 +3,7 @@ import { mount } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { i18n } from '@/i18n'
 import { useSettingsMenu } from '@/views/settings/settingsNav'
+import type { RouteLocationNormalized } from 'vue-router'
 import { router } from './index'
 
 const auth = vi.hoisted(() => ({ denied: [] as string[], me: {} as object | null, loadMe: vi.fn() }))
@@ -184,5 +185,23 @@ describe('a caller whose account could not be loaded', () => {
       auth.denied = []
     })
     expect(await follow('/groups')).toBe('/groups')
+  })
+})
+
+describe('scroll position', () => {
+  const scroll = (to: string, from: string, saved: { left: number; top: number } | null = null) =>
+    router.options.scrollBehavior!(at(to), at(from), saved)
+  const at = (path: string) => router.resolve(path) as unknown as RouteLocationNormalized
+
+  it('restores the saved position on Back / Forward', () => {
+    expect(scroll('/groups', '/prices', { left: 0, top: 640 })).toEqual({ left: 0, top: 640 })
+  })
+
+  it('keeps the position when only the query of the page changes', () => {
+    expect(scroll('/groups?q=a&page=2', '/groups?q=a')).toBe(false)
+  })
+
+  it('starts another page at the top', () => {
+    expect(scroll('/prices', '/groups?page=2')).toEqual({ top: 0 })
   })
 })

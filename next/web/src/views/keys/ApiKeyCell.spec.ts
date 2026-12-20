@@ -11,7 +11,7 @@ const { post, copyText, notifyError, toast } = vi.hoisted(() => ({
   toast: vi.fn()
 }))
 vi.mock('@sub2api/ui', async original => ({ ...(await original<typeof import('@sub2api/ui')>()), toast }))
-vi.mock('@sub2api/host', () => ({ api: { post } }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { post } }))
 vi.mock('@/utils/format', () => ({ copyText }))
 vi.mock('@/utils/errors', () => ({ notifyError }))
 enableAutoUnmount(afterEach)

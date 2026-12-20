@@ -259,6 +259,36 @@ describe('ProtocolsView', () => {
     expect(w.find('tr[data-protocol]').exists()).toBe(false)
   })
 
+  it('opens on the search, filters and view the address names, an unknown view as the list', async () => {
+    server.protocols.push(protocol('anthropic.messages'))
+    const w = await render({ q: 'chat', attention: 'true', view: 'bogus' })
+    expect((w.get('[data-testid="protocols-search"]').element as HTMLInputElement).value).toBe('chat')
+    expect(rowIds(w)).toEqual(['openai.chat', 'acme.chat'])
+    const matrix = await render({ view: 'matrix', domain: 'chat' })
+    expect(matrix.find('[data-testid="conversion-matrix"]').exists()).toBe(true)
+    expect(matrix.find('tr[data-protocol]').exists()).toBe(false)
+  })
+
+  it('writes the search and the filters into the address beside the drawer, which keeps them', async () => {
+    vi.useFakeTimers()
+    try {
+      const w = await render()
+      await w.get('[data-testid="protocols-search"]').setValue('chat')
+      await w.get('input[data-testid="protocols-attention"]').setValue(true)
+      await vi.advanceTimersByTimeAsync(300)
+      expect(mocks.route.query).toEqual({ q: 'chat', attention: 'true' })
+      await row(w, 'acme.chat').trigger('click')
+      expect(mocks.route.query).toEqual({ q: 'chat', attention: 'true', protocol: 'acme.chat', tab: 'converters' })
+      await vi.advanceTimersByTimeAsync(300)
+      expect((w.get('[data-testid="protocols-search"]').element as HTMLInputElement).value).toBe('chat')
+      w.findComponent({ name: 'SSegmented' }).vm.$emit('update:modelValue', 'matrix')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(mocks.route.query).toEqual({ q: 'chat', attention: 'true', view: 'matrix', protocol: 'acme.chat', tab: 'converters' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('tells of a protocol the address names but the server does not list, and drops it from the address', async () => {
     const w = await render({ protocol: 'gone.chat', tab: 'events', keep: '1' })
     expect(mocks.toast).toHaveBeenCalledWith(tt('protocols.drawer.notFound'), 'warning')

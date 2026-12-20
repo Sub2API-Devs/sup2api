@@ -29,13 +29,14 @@ const overview = (): TasksOverview => ({
   ]
 })
 
-async function render(query: Record<string, string> = {}) {
+async function open(query: Record<string, string> = {}) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/system/tasks', component: TasksView }] })
   await router.push({ path: '/system/tasks', query })
   const wrapper = mount(TasksView, { global: { plugins: [i18n, router] }, attachTo: document.body })
   await flushPromises()
-  return wrapper
+  return { wrapper, router }
 }
+const render = async (query: Record<string, string> = {}) => (await open(query)).wrapper
 
 describe('scheduled tasks page', () => {
   beforeEach(() => {
@@ -133,6 +134,36 @@ describe('scheduled tasks page', () => {
     const wrapper = await render()
     expect(wrapper.text()).toContain('没有全集群任务')
     expect(wrapper.text()).toContain('无')
+    wrapper.unmount()
+  })
+
+  it('opens the tab and the node a link names, and follows Back / Forward between the tabs', async () => {
+    const { wrapper, router } = await open({ tab: 'nodes', node: 'node-b' })
+    const headers = () => wrapper.get('[data-testid="tasks-nodes"]').findAll('th').map((th) => th.text())
+    expect(headers().indexOf('node-b')).toBeLessThan(headers().indexOf('node-a'))
+
+    await router.push({ query: { tab: 'cluster', node: 'node-b' } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tasks-cluster"]').exists()).toBe(true)
+    router.back()
+    await flushPromises()
+    await new Promise((r) => setTimeout(r, 0))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="tasks-nodes"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('writes the tab picked back to the URL, the default one left out, and ignores an unknown one', async () => {
+    const { wrapper, router } = await open({ tab: 'bogus' })
+    expect(wrapper.find('[data-testid="tasks-cluster"]').exists()).toBe(true)
+    const nodesTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('节点任务'))!
+    await nodesTab.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.tab).toBe('nodes')
+    const clusterTab = wrapper.findAll('[role="tab"]').find((b) => b.text().includes('全集群任务'))!
+    await clusterTab.trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query.tab).toBeUndefined()
     wrapper.unmount()
   })
 })

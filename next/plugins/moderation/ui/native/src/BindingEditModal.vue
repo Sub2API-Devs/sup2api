@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { isApiError } from '@sub2api/host'
 import { SAlert, SButton, SField, SHint, SInput, SModal, SSegmented, SSelect } from '@sub2api/ui'
-import { bindingKind } from './bindingOps'
+import { BINDING_KINDS, bindingKind } from './bindingOps'
 import { useCatalog } from './catalog'
 import { defaultGroupCandidate, groupAccountsFirst, idNumber } from './forms'
 import { fetchAccountGroups, putBinding, toastError, useModHost } from './host'
@@ -59,7 +59,7 @@ watch(
   }
 )
 
-const kindOptions = computed(() => (['group_account', 'account', 'group'] as const).map((k) => ({ value: k, label: t(`bindings.kind.${k}`) })))
+const kindOptions = computed(() => BINDING_KINDS.map((k) => ({ value: k, label: t(`bindings.kind.${k}`) })))
 const needsGroup = computed(() => form.kind !== 'account')
 const needsAccount = computed(() => form.kind !== 'group')
 

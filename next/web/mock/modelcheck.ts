@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { join, normalize } from 'node:path'
 import { accounts } from './accounts'
 import { groups } from './groups'
+import { uiPluginVersion } from './pluginManifest'
 import { fail, on } from './router'
 
 // Mock of the modelcheck plugin routes (/p/modelcheck/*, CONTRACTS §164) and
@@ -17,9 +18,8 @@ const MC_DIST = fileURLToPath(new URL('../../plugins/modelcheck/ui/native/dist/'
 
 export const modelcheckUIPlugin = {
   key: 'modelcheck',
-  version: '0.1.0',
+  ...uiPluginVersion('modelcheck'),
   name: { en: 'Model Verification', zh: '模型检测' },
-  asset_base: '/plugin-ui/modelcheck/0.1.0-dev',
   menus: [{ id: 'modelcheck', section: 'gateway', label: { en: 'Model Verification', zh: '模型检测' }, page: 'dashboard', icon: 'check' }],
   pages: { dashboard: { type: 'native', title: { en: 'Model Verification', zh: '模型检测' }, component: 'ModelCheckDashboard' } },
   slots: [
@@ -28,8 +28,7 @@ export const modelcheckUIPlugin = {
     { slot: 'account.detail.tabs', component: 'ModelCheckAccountTab', permission: 'modelcheck:read' }
   ],
   native_entry: 'ui/native/entry.js',
-  trust: 'official',
-  host_ui_compat: '^4.3'
+  trust: 'official'
 }
 
 export function modelcheckAsset(path: string): { type: string; body: Buffer } | null {
