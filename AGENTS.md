@@ -152,7 +152,7 @@ cd next/runtime-contract && go test -race -count=1 ./...
 cd next/sdk && go test -count=1 ./...                    # 含 pgdb 的 TestNoRawSQL、TestNoPgxImports
 cd next/tools/sub2api-plugin && go test -count=1 ./...   # 含 TestDBCheck、TestReleasedCheck
 cd next/tools/sub2api-plugin && go run . released-check --plugins ../../plugins --index https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-main/index.json   # 读不到索引只警告，CI 加 --strict（同时核对 index-main 与 index-develop）
-cd next/plugins/<name> && go test -count=1 ./...
+cd next/plugins/<name> && go test -count=1 ./...         # 仓库根 sh .github/next-ci/next-check-plugins.sh 并行检查全部插件模块
 ```
 
 ### Rust 传输桥（`next/codex-cli`、`next/grok-cli`）
@@ -163,7 +163,7 @@ cd next/grok-cli && cargo fmt --check && cargo test --locked && cargo build --re
 sh .github/next-ci/next-check-static-tls.sh next/codex-cli/target/release/sub2api-codex-cli   # 在仓库根；不许动态链接 libssl/libcrypto
 ```
 
-- `codex` 与 `grok_build` 将它们打进各自 `.s2plugin` 的 `runtimes/<os>-<arch>/`，启动时经 `exec` + `net.direct`（由 `plugin:grant:critical` 批准）与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册本地 Unix socket 传输桥（CONTRACTS §143、§144）。`server/internal/app/codex_wire_test.go` 要用 `next/codex-cli/target/{release,debug}/sub2api-codex-cli`，跑核心测试前先构建；CI 的 server 任务先构建两个 Rust 工程再跑 Go 测试。
+- `codex` 与 `grok_build` 将它们打进各自 `.s2plugin` 的 `runtimes/<os>-<arch>/`，启动时经 `exec` + `net.direct`（由 `plugin:grant:critical` 批准）与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册本地 Unix socket 传输桥（CONTRACTS §143、§144）。`server/internal/app/codex_wire_test.go` 要用 `next/codex-cli/target/{release,debug}/sub2api-codex-cli`，跑核心测试前先构建；CI 由独立的 `rust-release` 任务构建 `sub2api-codex-cli` 并经 artifact 传给 `server` 与 `server-race`（`sub2api-grok-cli` 由并行的 `rust-check` 构建并校验静态链接）。
 - codex-cli 的 OpenSSL 是 vendored 静态链接（reqwest `native-tls-vendored`），构建要 C 编译器、`perl`、`make`，不要 `libssl-dev`；改依赖后提交 `Cargo.lock`（`--locked`）。
 
 - 平台插件的测试里调一致性套件 `sdk/pluginsdk/pluginsdktest/conformance`（`conformance.Run`）；它在运行期间替换进程的默认传输和解析器，不要和用网络的测试并行。用 `standard` 库写的插件另跑黄金样例（`sdk/pluginsdk/standard/goldentest`）。

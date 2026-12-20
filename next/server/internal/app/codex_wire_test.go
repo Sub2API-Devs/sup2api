@@ -521,22 +521,52 @@ func codexWireTurnState(idx int) string { return fmt.Sprintf("ts-http-%04d", idx
 
 func codexWireAffinity(idx int) string { return fmt.Sprintf("oailb-%04d", idx) }
 
+var (
+	codexBundleOnce      sync.Once
+	cachedCodexPkgName   string
+	cachedCodexPkgZip    []byte
+	cachedCodexTrustKey  string
+	cachedCodexBundleErr error
+)
+
 func buildSignedCodexPluginBundle(t *testing.T, builtinDir string) string {
 	t.Helper()
+	codexBundleOnce.Do(func() {
+		cachedCodexPkgName, cachedCodexPkgZip, cachedCodexTrustKey, cachedCodexBundleErr = compileSignedCodexPluginBundle()
+	})
+	if cachedCodexBundleErr != nil {
+		t.Fatal(cachedCodexBundleErr)
+	}
+	if err := os.WriteFile(filepath.Join(builtinDir, cachedCodexPkgName), cachedCodexPkgZip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(builtinDir, "install-only.txt"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return cachedCodexTrustKey
+}
+
+func compileSignedCodexPluginBundle() (pkgName string, pkgZip []byte, trustKey string, err error) {
 	_, thisFile, _, _ := goruntime.Caller(0)
 	serverDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 	codexDir := filepath.Clean(filepath.Join(serverDir, "..", "plugins", "codex"))
 
 	manifestBytes, err := os.ReadFile(filepath.Join(codexDir, "manifest.json"))
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, "", err
 	}
 	var m manifest.Manifest
 	if err := json.Unmarshal(manifestBytes, &m); err != nil {
-		t.Fatal(err)
+		return "", nil, "", err
 	}
 
-	binTmp := filepath.Join(t.TempDir(), "codex-plugin")
+	tmpDir, err := os.MkdirTemp("", "codex-plugin-build-*")
+	if err != nil {
+		return "", nil, "", err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	binTmp := filepath.Join(tmpDir, "codex-plugin")
 	if goruntime.GOOS == "windows" {
 		binTmp += ".exe"
 	}
@@ -544,11 +574,11 @@ func buildSignedCodexPluginBundle(t *testing.T, builtinDir string) string {
 	cmd.Dir = codexDir
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build codex plugin: %v\n%s", err, out)
+		return "", nil, "", fmt.Errorf("build codex plugin: %w\n%s", err, out)
 	}
 	binBytes, err := os.ReadFile(binTmp)
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, "", err
 	}
 
 	files := map[string][]byte{
@@ -560,10 +590,13 @@ func buildSignedCodexPluginBundle(t *testing.T, builtinDir string) string {
 	}
 	files[binEntry] = binBytes
 
-	cliPath := locateOrBuildCodexCLI(t, filepath.Clean(filepath.Join(serverDir, "..", "codex-cli")))
+	cliPath, err := resolveOrBuildCodexCLI(filepath.Clean(filepath.Join(serverDir, "..", "codex-cli")))
+	if err != nil {
+		return "", nil, "", err
+	}
 	cliBytes, err := os.ReadFile(cliPath)
 	if err != nil {
-		t.Fatalf("read sub2api-codex-cli %s: %v", cliPath, err)
+		return "", nil, "", fmt.Errorf("read sub2api-codex-cli %s: %w", cliPath, err)
 	}
 	helperEntry := fmt.Sprintf("runtimes/%s-%s/sub2api-codex-cli", goruntime.GOOS, goruntime.GOARCH)
 	if goruntime.GOOS == "windows" {
@@ -589,16 +622,16 @@ func buildSignedCodexPluginBundle(t *testing.T, builtinDir string) string {
 
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, "", err
 	}
 	const keyID = "codex-wire-dev"
 	sig, err := pkgsig.Sign(files, m.Publisher, keyID, priv)
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, "", err
 	}
 	sigBytes, err := json.Marshal(sig)
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, "", err
 	}
 	files[pkgsig.SignatureFile] = sigBytes
 
@@ -612,31 +645,33 @@ func buildSignedCodexPluginBundle(t *testing.T, builtinDir string) string {
 	for _, p := range paths {
 		fw, err := zw.Create(p)
 		if err != nil {
-			t.Fatal(err)
+			return "", nil, "", err
 		}
 		if _, err := fw.Write(files[p]); err != nil {
-			t.Fatal(err)
+			return "", nil, "", err
 		}
 	}
 	if err := zw.Close(); err != nil {
-		t.Fatal(err)
+		return "", nil, "", err
 	}
 
-	pkgName := fmt.Sprintf("%s-%s.s2plugin", m.Key, m.Version)
-	if err := os.WriteFile(filepath.Join(builtinDir, pkgName), zipBuf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(builtinDir, "install-only.txt"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	pkgName = fmt.Sprintf("%s-%s.s2plugin", m.Key, m.Version)
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
-	return keyID + "=" + pubB64
+	return pkgName, zipBuf.Bytes(), keyID + "=" + pubB64, nil
 }
 
 func locateOrBuildCodexCLI(t *testing.T, cargoDir string) string {
 	t.Helper()
+	p, err := resolveOrBuildCodexCLI(cargoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func resolveOrBuildCodexCLI(cargoDir string) (string, error) {
 	if env := strings.TrimSpace(os.Getenv("SUB2API_CODEX_CLI")); env != "" {
-		return env
+		return env, nil
 	}
 	binName := "sub2api-codex-cli"
 	if goruntime.GOOS == "windows" {
@@ -645,15 +680,15 @@ func locateOrBuildCodexCLI(t *testing.T, cargoDir string) string {
 	for _, profile := range []string{"release", "debug"} {
 		cand := filepath.Join(cargoDir, "target", profile, binName)
 		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-			return cand
+			return cand, nil
 		}
 	}
 	cmd := exec.Command("cargo", "build", "--release", "--locked")
 	cmd.Dir = cargoDir
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build sub2api-codex-cli: %v\n%s", err, out)
+		return "", fmt.Errorf("build sub2api-codex-cli: %w\n%s", err, out)
 	}
-	return filepath.Join(cargoDir, "target", "release", binName)
+	return filepath.Join(cargoDir, "target", "release", binName), nil
 }
 
 func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken, wantModelHint string) {
