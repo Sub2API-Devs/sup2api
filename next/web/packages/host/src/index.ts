@@ -9,8 +9,21 @@ import { createClient, type ApiClient } from './http'
 export * from './http'
 export * from './routes'
 export * from './bridge-protocol'
+export { provideHost, peekHost, useHost } from './context'
 export { useList, type UseListOptions, type UseListResult } from './useList'
-export { useUrlState, URL_SCOPE_KEY, type UrlStateOptions } from './urlState'
+export {
+  useUrlState,
+  useDraftFilters,
+  urlInt,
+  urlId,
+  urlEnum,
+  URL_SCOPE_KEY,
+  MAX_PAGE_SIZE,
+  type UrlStateOptions,
+  type ListUrlOptions,
+  type DraftFilters,
+  type DraftFiltersOptions
+} from './urlState'
 export { toFieldPath, settingsFieldErrors } from './fields'
 export { errorMessage, isSilentError } from './errors'
 export { useGuardedSettings, CUSTOM_SETTINGS_PERMISSION, type AccountTypeView, type GuardedSettings } from './guarded'
@@ -161,23 +174,6 @@ export interface PluginHost extends HostContext {
 export interface NativePluginModule {
   register(host: PluginHost): void | Promise<void>
   unregister?(): void | Promise<void>
-}
-
-let ctx: HostContext | null = null
-
-export function provideHost(c: HostContext | null) {
-  ctx = c
-}
-
-/** Returns the active host context if initialized, or null (used by SDK composables in unit tests). */
-export function peekHost(): HostContext | null {
-  return ctx
-}
-
-/** Returns the host context (console or plugin code). */
-export function useHost(): HostContext {
-  if (!ctx) throw new Error('@sub2api/host: host context not initialised')
-  return ctx
 }
 
 /**
