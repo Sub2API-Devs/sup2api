@@ -7,9 +7,10 @@
 // SFormModal holding the slot ({ close, done }); its Save runs `submit`
 // (validate and post there; resolving false keeps the dialog open), and a
 // successful create goes back to page 1, reloads and emits `created`. A
-// slot that saves by itself calls `done()`.
+// slot that saves by itself calls `done()`. `url` synchronizes the search,
+// page and page size with the URL query (useList's `url` option).
 import { computed, ref, useSlots } from 'vue'
-import { errorMessage, isSilentError, useHost, useList, type ApiClient } from '@sub2api/host'
+import { errorMessage, isSilentError, useHost, useList, type ApiClient, type ListUrlOptions } from '@sub2api/host'
 import SButton from './SButton.vue'
 import SFormModal from './SFormModal.vue'
 import SInput from './SInput.vue'
@@ -30,13 +31,15 @@ const props = defineProps<{
   canCreate?: boolean
   /** Save of the create dialog; false keeps it open. */
   submit?: () => Promise<boolean | void>
+  /** Synchronize the search, page and page size with the URL query. */
+  url?: boolean | ListUrlOptions
 }>()
 const emit = defineEmits<{ (e: 'created'): void }>()
 const slots = useSlots()
 const t = useUiT()
 const host = useHost()
 const notify = (e: unknown) => isSilentError(e) || toast(errorMessage(e, host.i18n.t), 'error')
-const list = useList<T>(props.client, () => props.path, props.search ? { [props.search]: '' } : {}, { onError: notify })
+const list = useList<T>(props.client, () => props.path, props.search ? { [props.search]: '' } : {}, { onError: notify, url: props.url })
 const cellSlots = computed(() => Object.keys(slots).filter((n) => n.startsWith('cell-')))
 const creating = ref(false)
 const saving = ref(false)

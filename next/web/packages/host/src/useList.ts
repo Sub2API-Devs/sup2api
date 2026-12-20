@@ -1,8 +1,8 @@
 import { getCurrentScope, onScopeDispose, reactive, ref, watch, type Ref } from 'vue'
-import type { ApiClient, PageInfo, Query } from './http'
-import { bindListUrl, type UrlStateOptions } from './urlState'
+import type { ApiClient, Query } from './http'
+import { bindListUrl, debouncer, type ListUrlOptions } from './urlState'
 
-export interface UseListOptions {
+export interface UseListOptions<F extends Record<string, any> = Record<string, any>> {
   /** Initial page size (20). */
   pageSize?: number
   /** Load on creation (true). */
@@ -13,18 +13,19 @@ export interface UseListOptions {
    * Synchronize `filters`, `page` and `page_size` bidirectionally with the
    * current route's URL query parameters via `HostContext.router` (UI 4.4).
    * Automatically disabled inside modals / drawers (`OverlaySurface`).
+   * `debounce` (250 ms) also sets the filter reload delay.
    */
-  url?: boolean | UrlStateOptions
+  url?: boolean | ListUrlOptions<F>
 }
 
-export interface UseListResult<T> {
+export interface UseListResult<T, F extends Record<string, any> = Record<string, any>> {
   items: Ref<T[]>
   loading: Ref<boolean>
   error: Ref<unknown>
   page: Ref<number>
   pageSize: Ref<number>
   total: Ref<number>
-  filters: Record<string, any>
+  filters: F
   reload: () => Promise<void>
 }
 
@@ -34,14 +35,15 @@ export interface UseListResult<T> {
  *   list.items, list.loading, list.page, list.pageSize, list.total, list.reload()
  * Changing page / pageSize reloads; changing a filter resets to page 1 and
  * reloads (debounced 250 ms). Stale responses are dropped (only the latest
- * load may write the state).
+ * load may write the state). A page past the last one (rows deleted since)
+ * gives way to the last page.
  */
-export function useList<T>(
+export function useList<T, F extends Record<string, any> = Record<string, any>>(
   client: ApiClient,
   path: string | (() => string),
-  initialFilters: Record<string, any> = {},
-  opts: UseListOptions = {}
-): UseListResult<T> {
+  initialFilters: F = {} as F,
+  opts: UseListOptions<F> = {}
+): UseListResult<T, F> {
   const defaultPageSize = opts.pageSize ?? 20
   const items = ref<T[]>([]) as Ref<T[]>
   const loading = ref(false)
@@ -50,9 +52,10 @@ export function useList<T>(
   const pageSize = ref(defaultPageSize)
   const total = ref(0)
   const defaults = { ...initialFilters }
-  const filters = reactive({ ...defaults })
+  const filters = reactive({ ...defaults }) as F
+  const urlOpts = opts.url === true ? {} : opts.url || null
+  const delay = urlOpts?.debounce ?? 250
   let seq = 0
-  let timer: ReturnType<typeof setTimeout> | undefined
 
   async function reload() {
     const my = ++seq
@@ -64,8 +67,12 @@ export function useList<T>(
       const res = await client.list<T>(typeof path === 'function' ? path() : path, q)
       if (my !== seq) return
       items.value = res.items
-      const p: PageInfo = res.page
-      total.value = p.total ?? res.items.length
+      total.value = res.page.total ?? res.items.length
+      const last = Math.ceil(total.value / pageSize.value)
+      if (!res.items.length && last >= 1 && page.value > last) {
+        page.value = last
+        urlSync?.syncNow('replace')
+      }
     } catch (e) {
       if (my !== seq) return
       error.value = e
@@ -75,7 +82,14 @@ export function useList<T>(
     }
   }
 
-  const urlOpts = opts.url === true ? {} : opts.url || null
+  const filterReload = debouncer(() => {
+    if (page.value !== 1) page.value = 1
+    else {
+      urlSync?.syncNow('replace')
+      void reload()
+    }
+  })
+
   const urlSync = urlOpts
     ? bindListUrl({
         filters,
@@ -85,34 +99,26 @@ export function useList<T>(
         defaultPageSize,
         opts: urlOpts,
         onExternalChange: () => {
-          clearTimeout(timer)
+          filterReload.cancel()
           void reload()
         }
       })
     : null
 
-  watch([page, pageSize], () => {
+  watch([page, pageSize], ([, size], [, oldSize]) => {
     if (urlSync?.isApplyingRoute()) return
-    urlSync?.syncNow()
+    // A page-only move pushes a history entry; a page size change replaces.
+    urlSync?.syncNow(size !== oldSize ? 'replace' : undefined)
     void reload()
   })
+  // Sync flush so `isApplyingRoute` covers the writes of an applied URL change.
   watch(
     () => ({ ...filters }),
-    () => {
-      if (urlSync?.isApplyingRoute()) return
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (page.value !== 1) page.value = 1
-        else {
-          urlSync?.syncNow()
-          void reload()
-        }
-      }, 250)
-    },
+    () => urlSync?.isApplyingRoute() || filterReload.run(delay),
     { deep: true, flush: 'sync' }
   )
 
-  if (getCurrentScope()) onScopeDispose(() => clearTimeout(timer))
+  if (getCurrentScope()) onScopeDispose(filterReload.cancel)
   if (opts.immediate !== false) void reload()
 
   return { items, loading, error, page, pageSize, total, filters, reload }
