@@ -186,3 +186,20 @@ describe('a caller whose account could not be loaded', () => {
     expect(await follow('/groups')).toBe('/groups')
   })
 })
+
+describe('scroll position', () => {
+  const scroll = (to: string, from: string, saved: { left: number; top: number } | null = null) =>
+    router.options.scrollBehavior!(router.resolve(to), router.resolve(from), saved)
+
+  it('restores the saved position on Back / Forward', () => {
+    expect(scroll('/groups', '/prices', { left: 0, top: 640 })).toEqual({ left: 0, top: 640 })
+  })
+
+  it('keeps the position when only the query of the page changes', () => {
+    expect(scroll('/groups?q=a&page=2', '/groups?q=a')).toBe(false)
+  })
+
+  it('starts another page at the top', () => {
+    expect(scroll('/prices', '/groups?page=2')).toEqual({ top: 0 })
+  })
+})
