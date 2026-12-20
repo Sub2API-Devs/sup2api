@@ -307,7 +307,7 @@ onMounted(load)
         <SettingsTab v-else-if="tab === 'settings' && settings" :plugin-key="detail.key" :settings="settings" />
         <div v-else-if="tab === 'audit'" class="space-y-3">
           <SHint>{{ t('plugins.detail.auditHint') }}</SHint>
-          <AuditLogTable :query="{ target_type: 'plugin', target_id: detail.key }" hide-target />
+          <AuditLogTable :query="{ target_type: 'plugin', target_id: detail.key }" prefix="audit_" hide-target />
         </div>
 
       </STabs>

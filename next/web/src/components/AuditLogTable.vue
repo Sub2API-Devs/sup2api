@@ -7,8 +7,10 @@ import { errorMessage } from '@/utils/errors'
 
 // Audit log rows (GET /audit-logs, audit:read) matching `query`, newest first.
 // Writes served by plugin routes (plugin.route.write) show their request
-// under the action.
-const props = defineProps<{ query?: Record<string, string>; hideTarget?: boolean }>()
+// under the action. The page is in the URL (?<prefix>page=); a new `query`
+// keeps it (Back / Forward restore both at once): a search moves to the first
+// page through `firstPage()`.
+const props = defineProps<{ query?: Record<string, string>; hideTarget?: boolean; prefix?: string }>()
 const { t } = useI18n()
 
 interface AuditRow {
@@ -25,7 +27,7 @@ interface AuditRow {
 }
 
 const rows = ref<AuditRow[]>([])
-const pager = useUrlState({ page: 1, page_size: 20 }, { debounce: 0 })
+const pager = useUrlState({ page: 1, page_size: 20 }, { prefix: props.prefix, debounce: 0 })
 const page = toRef(pager, 'page'), pageSize = toRef(pager, 'page_size'), total = ref(0), loading = ref(false), error = ref('')
 let serial = 0
 const columns = computed<TableColumn[]>(() => [
@@ -52,16 +54,19 @@ async function load() {
   }
 }
 
-function reload() {
-  if (page.value === 1) void load()
-  else page.value = 1
+/** Back to the first page, for a new search made here (its load follows the change). */
+function firstPage() {
+  page.value = 1
 }
 
-watch(page, load)
-watch(pageSize, reload)
-watch(() => JSON.stringify(props.query || {}), reload)
+// One load for whatever changed together (a Back restoring the query and the page);
+// a new page size starts from the first page.
+watch([() => JSON.stringify(props.query || {}), page, pageSize], ([, p, size], [, , oldSize]) => {
+  if (size !== oldSize && p !== 1) firstPage()
+  else void load()
+})
 onMounted(load)
-defineExpose({ load, loading })
+defineExpose({ load, loading, firstPage })
 </script>
 
 <template>
