@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { definePluginHost, MAX_ACCOUNT_BATCH, type ApiClient, type UseListResult } from '@sub2api/host'
+import { definePluginHost, MAX_ACCOUNT_BATCH, urlId, useDraftFilters, type ApiClient, type UseListResult } from '@sub2api/host'
 import type { SelectOption, StatusTone, Tone } from '@sub2api/ui'
 
 // Plugin-scoped host handed to register(); shared by all dynweight components.
@@ -155,6 +155,30 @@ export function applyQuery(list: UseListResult<unknown>, next: Record<string, st
 
 /** Query of a filter, trimmed. */
 export const filterQuery = (f: Filter): Filter => ({ account_id: f.account_id.trim(), group_id: f.group_id.trim(), model: f.model.trim() })
+
+/** URL validation of a key filter (useList `url.parse`): ids are positive integers. */
+export const parseKeyUrl = (raw: Record<string, string>) => ({ account_id: urlId(raw.account_id), group_id: urlId(raw.group_id) })
+
+/**
+ * The key filter of a list (plus the `extra` fields of a tab) edited as a
+ * draft over the list's applied filters, which the URL hydrates: `search()`
+ * applies the draft (back to page 1), or reloads when it is the applied one.
+ */
+export function useKeyDraft<X extends Record<string, unknown>>(
+  list: UseListResult<unknown>,
+  extra: { toDraft: (applied: Record<string, any>) => X; fromDraft: (draft: X) => Record<string, string> }
+) {
+  const { draft, apply } = useDraftFilters<Record<string, any>, Filter & X>(list.filters, {
+    toDraft: a => ({ account_id: String(a.account_id ?? ''), group_id: String(a.group_id ?? ''), model: String(a.model ?? ''), ...extra.toDraft(a) }),
+    fromDraft: d => ({ ...filterQuery(d), ...extra.fromDraft(d) })
+  })
+  return {
+    draft,
+    search: () => {
+      if (!apply()) void list.reload()
+    }
+  }
+}
 
 /** A model offered by the model pickers beside the core's own (EntityPicker `extra`). */
 export interface ModelCandidate {
