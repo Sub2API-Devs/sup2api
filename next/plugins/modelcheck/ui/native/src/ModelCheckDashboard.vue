@@ -19,7 +19,7 @@ const tabs = computed(() => (['status', 'config'] as const).map(key => ({ key, l
 const initialTab: TabKey = host.router.currentRoute.value.query.tab === 'config' ? 'config' : 'status'
 // ?account= is consumed through the URL state queue, so that dropping it and
 // the results tab writing its filter make one navigation.
-const link = useUrlState({ account: '' }, { debounce: 0 })
+const link = useUrlState({ account: '' }, { debounce: 0, router: host.router })
 const presetAccount = urlInt(link.account) ?? 0
 link.account = ''
 
