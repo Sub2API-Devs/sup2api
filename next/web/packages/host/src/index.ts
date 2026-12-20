@@ -10,12 +10,13 @@ export * from './http'
 export * from './routes'
 export * from './bridge-protocol'
 export { useList, type UseListOptions, type UseListResult } from './useList'
+export { useUrlState, URL_SCOPE_KEY, type UrlStateOptions } from './urlState'
 export { toFieldPath, settingsFieldErrors } from './fields'
 export { errorMessage, isSilentError } from './errors'
 export { useGuardedSettings, CUSTOM_SETTINGS_PERMISSION, type AccountTypeView, type GuardedSettings } from './guarded'
 
 /** Version of the host UI contract; plugins declare hostUICompat against it. */
-export const HOST_UI_VERSION = '4.3.0'
+export const HOST_UI_VERSION = '4.4.0'
 
 /**
  * Accounts per plugin account action request and per `GET /accounts?ids=`
@@ -164,8 +165,13 @@ export interface NativePluginModule {
 
 let ctx: HostContext | null = null
 
-export function provideHost(c: HostContext) {
+export function provideHost(c: HostContext | null) {
   ctx = c
+}
+
+/** Returns the active host context if initialized, or null (used by SDK composables in unit tests). */
+export function peekHost(): HostContext | null {
+  return ctx
 }
 
 /** Returns the host context (console or plugin code). */

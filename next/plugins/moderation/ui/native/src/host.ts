@@ -1,4 +1,4 @@
-import { apiBase, definePluginHost, isApiError, listAll, pluginApiBase, requestRaw, useList, type ApiClient, type ListResult, type PageInfo, type Query } from '@sub2api/host'
+import { apiBase, definePluginHost, isApiError, listAll, pluginApiBase, requestRaw, useList, type ApiClient, type ListResult, type PageInfo, type Query, type UseListOptions } from '@sub2api/host'
 import type {
   Auditor,
   AuditorDraft,
@@ -91,7 +91,7 @@ export const EVENTS_PATH = '/events'
 export const WATCHLIST_PATH = '/watchlist'
 
 /** Paged records (GET /events) for a filter query. */
-export const useEventList = (query: Query) => useList<ModEvent>(api(), EVENTS_PATH, query)
+export const useEventList = (query: Query, opts?: UseListOptions) => useList<ModEvent>(api(), EVENTS_PATH, query, opts)
 
 export const fetchEvent = (id: number) => api().get<ModEventDetail>(`${EVENTS_PATH}/${id}`)
 export const fetchEventInput = (id: number) => api().get<EventInput>(`${EVENTS_PATH}/${id}/input`)
@@ -238,7 +238,7 @@ export const fetchWatchList = (query: Query) => getWatchList<WatchItem>(query)
  * Paged watch list (GET /watchlist) for a filter query; onMeta gets the
  * envelope's counts of the latest load only (useList drops older responses too).
  */
-export function useWatchList(query: Query, onMeta: (m: WatchListMeta) => void) {
+export function useWatchList(query: Query, onMeta: (m: WatchListMeta) => void, opts?: UseListOptions) {
   let seq = 0
   const client: ApiClient = {
     ...api(),
@@ -249,7 +249,7 @@ export function useWatchList(query: Query, onMeta: (m: WatchListMeta) => void) {
       return r
     }
   }
-  return useList<WatchItem>(client, WATCHLIST_PATH, query)
+  return useList<WatchItem>(client, WATCHLIST_PATH, query, opts)
 }
 
 // ---- core API (host.api): users, groups and this plugin's settings

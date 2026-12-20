@@ -17,7 +17,7 @@ const props = defineProps<{ open: boolean; promo: PromoCode }>()
 const emit = defineEmits<{ 'update:open': [open: boolean] }>()
 const { t } = useI18n()
 
-const list = useList<PromoUsage>(TOPUP_PATHS.promoUsages(props.promo.id))
+const list = useList<PromoUsage>(TOPUP_PATHS.promoUsages(props.promo.id), {}, { url: false })
 
 const columns = computed<TableColumn[]>(() => {
   const col = columnOf('admin.promo.usage.fields')

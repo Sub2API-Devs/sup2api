@@ -39,7 +39,7 @@ type PublisherKey = NonNullable<Publisher['keys']>[number]
 const { t } = useI18n()
 const auth = useAuthStore()
 const canManage = computed(() => auth.has('publisher:manage'))
-const list = useList<Publisher>('/publishers')
+const list = useList<Publisher>('/publishers', {}, { url: false })
 const emit = defineEmits<{ count: [n: number] }>()
 watch(() => list.total.value, (n) => emit('count', n), { immediate: true })
 

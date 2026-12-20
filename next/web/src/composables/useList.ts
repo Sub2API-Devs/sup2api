@@ -16,7 +16,7 @@ export function useList<T>(
   initialFilters: Record<string, any> = {},
   opts: Omit<UseListOptions, 'onError'> = {}
 ): UseListResult<T> {
-  const list = useHostList<T>(api, path, initialFilters, { ...opts, onError: notifyError })
+  const list = useHostList<T>(api, path, initialFilters, { ...opts, url: opts.url ?? true, onError: notifyError })
   // A page past the last one has no rows to show (they were deleted, here or
   // elsewhere, since it was opened): the list moves to the last page.
   watch(list.items, items => {

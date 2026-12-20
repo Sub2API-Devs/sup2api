@@ -57,9 +57,9 @@ func TestManifestShape(t *testing.T) {
 	if hp := perms[protocol.ProbePermission]; hp == nil || len(hp.Scope) != 0 {
 		t.Errorf("accounts.probe must be requested without a scope: %+v", hp)
 	}
-	// The verdicts need the probe's complete answers (finish reason, usage,
-	// the whole answer) of core 0.3.15 (CONTRACTS §164.11).
-	if m.HostCompat != ">=0.3.15 <0.4.0" {
+	// The verdicts need the probe's complete answers (core 0.3.15, CONTRACTS
+	// §164.11) and the UI uses @sub2api/host useUrlState (core 0.3.23 / UI 4.4).
+	if m.HostCompat != ">=0.3.23 <0.4.0" {
 		t.Errorf("hostCompat = %q", m.HostCompat)
 	}
 	// The reference data is built in (0.3.0): the plugin does not go online.

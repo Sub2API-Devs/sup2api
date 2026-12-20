@@ -23,12 +23,29 @@ const { EntityPicker } = host.components
 const manage = computed(() => canReset())
 const catalog = useCatalog()
 
-const filter = reactive({ ...emptyFilter(), ...(props.preset ? filterQuery(props.preset) : {}) })
-const degraded = ref(!props.preset)
-const query = () => ({ ...filterQuery(filter), degraded: degraded.value ? '1' : '' })
+const filter = reactive(emptyFilter())
+const degraded = ref(true)
+const query = () => ({ ...filterQuery(filter), degraded: degraded.value ? '1' : '0' })
 
 const allAccounts = seesAllAccounts()
-const list = useList<KeyStatus>(keyListApi(), '/status', query(), { pageSize: 50 })
+const list = useList<KeyStatus>(keyListApi(), '/status', { ...emptyFilter(), degraded: '1' }, {
+  pageSize: 50,
+  immediate: !props.preset,
+  url: { prefix: 'status_' }
+})
+function syncDraft() {
+  filter.account_id = String(list.filters.account_id ?? '')
+  filter.group_id = String(list.filters.group_id ?? '')
+  filter.model = String(list.filters.model ?? '')
+  degraded.value = list.filters.degraded === '1'
+}
+syncDraft()
+watch(() => [list.filters.account_id, list.filters.group_id, list.filters.model, list.filters.degraded], syncDraft)
+if (props.preset) {
+  Object.assign(filter, filterQuery(props.preset))
+  degraded.value = false
+  Object.assign(list.filters, query())
+}
 const needsAccount = computed(() => !allAccounts && !list.filters.account_id)
 const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('status.loadFailed')) : ''))
 const models = computed(() => modelCandidates(list.items.value))

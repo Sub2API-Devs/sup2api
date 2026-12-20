@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useUrlState } from '@sub2api/host'
 import { SAlert, SBadge, SButton, SCard, SChip, SDateTime, SField, SInput, SPagination, SRowAction, SSelect, SStatCard, STable, useAutoRefresh, type SelectOption, type TableColumn } from '@sub2api/ui'
 import ProbCell from './ProbCell.vue'
 import {
@@ -33,23 +34,43 @@ const t = host.t
 const manage = computed(() => canManage())
 const catalog = useCatalog()
 
-const filter = reactive({ group_id: '', q: '', model: '', state: '', account_id: props.accountId ? String(props.accountId) : '' })
-const page = reactive({ page: 1, page_size: 50, total: 0 })
+const filter = useUrlState({
+  group_id: '',
+  q: '',
+  model: '',
+  state: '',
+  account_id: '',
+  page: 1,
+  page_size: 50
+})
+if (props.accountId) filter.account_id = String(props.accountId)
+const total = ref(0)
 const rows = ref<Array<Result & { key: string }>>([])
 const stats = ref<Stats>(emptyStats())
 const loading = ref(false)
 const error = ref('')
 
+const snap = () => JSON.stringify([filter.group_id, filter.q.trim(), filter.model, filter.state, filter.account_id, filter.page, filter.page_size])
 let seq = 0
+let loadedSnap = ''
 async function load() {
+  loadedSnap = snap()
   const mine = ++seq
   loading.value = true
   try {
-    const r = await fetchResults({ ...filter, q: filter.q.trim(), page: page.page, page_size: page.page_size })
+    const r = await fetchResults({
+      group_id: filter.group_id,
+      q: filter.q.trim(),
+      model: filter.model,
+      state: filter.state,
+      account_id: filter.account_id,
+      page: filter.page,
+      page_size: filter.page_size
+    })
     if (mine !== seq) return
     rows.value = r.items.map(x => ({ ...x, key: resultKey(x) }))
     stats.value = r.stats
-    page.total = r.page.total
+    total.value = r.page.total
     error.value = ''
   } catch (e) {
     if (mine === seq) error.value = errorMessage(e, t('status.loadFailed'))
@@ -58,11 +79,19 @@ async function load() {
   }
 }
 void load()
+watch(
+  () => host.router.currentRoute.value.query,
+  () => {
+    void nextTick(() => {
+      if (snap() !== loadedSnap) void load()
+    })
+  }
+)
 // While checks run, their rows refresh by themselves.
 useAutoRefresh(load, () => (stats.value.running > 0 ? 10_000 : 0))
 
 function search() {
-  page.page = 1
+  filter.page = 1
   void load()
 }
 
@@ -128,7 +157,7 @@ async function runFiltered() {
     host.toast(t('run.noAccounts'), 'warning')
     return
   }
-  if (!(await host.confirm({ message: t('run.filteredConfirm', { n: page.total }), confirmText: t('run.now') }))) return
+  if (!(await host.confirm({ message: t('run.filteredConfirm', { n: total.value }), confirmText: t('run.now') }))) return
   await run(body, 'filtered')
 }
 </script>
@@ -167,7 +196,7 @@ async function runFiltered() {
         </SField>
         <div class="mc-filter-actions">
           <SButton icon="search" :loading="loading" @click="search">{{ t('filter.search') }}</SButton>
-          <SButton v-if="manage" variant="primary" icon="play" :loading="busy === 'filtered'" :disabled="!page.total" data-testid="mc-run-filtered" @click="runFiltered">
+          <SButton v-if="manage" variant="primary" icon="play" :loading="busy === 'filtered'" :disabled="!total" data-testid="mc-run-filtered" @click="runFiltered">
             {{ t('run.filtered') }}
           </SButton>
         </div>
@@ -217,11 +246,11 @@ async function runFiltered() {
           />
         </template>
       </STable>
-      <div v-if="page.total > page.page_size" class="mc-pager">
+      <div v-if="total > filter.page_size" class="mc-pager">
         <SPagination
-          v-model:page="page.page"
-          v-model:page-size="page.page_size"
-          :total="page.total"
+          v-model:page="filter.page"
+          v-model:page-size="filter.page_size"
+          :total="total"
           @update:page="load"
           @update:page-size="search"
         />

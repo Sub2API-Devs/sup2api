@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, toRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useUrlState } from '@sub2api/host'
 import { SBadge, SButton, SEmpty, SHint, SInput, SLink, SPageHeader, SSelect, STable, toast, type TableColumn, type Tone } from '@sub2api/ui'
 import PluginStatusBadge from './parts/PluginStatusBadge.vue'
 import type { PluginSummary } from '@/api/types'
@@ -27,8 +28,9 @@ const { inactiveLines } = useConverterText()
 
 const items = ref<PluginSummary[]>([])
 const loading = ref(false)
-const q = ref('')
-const status = ref<string | null>(null)
+const urlFilters = useUrlState({ q: '', status: '' as string | null })
+const q = toRef(urlFilters, 'q')
+const status = toRef(urlFilters, 'status')
 const fileInput = ref<HTMLInputElement>()
 /** The store's upgrades of the installed plugins (the official store's default channel). */
 const upgrades = usePluginUpgrades(items)

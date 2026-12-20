@@ -32,10 +32,28 @@ import { useKeyUsage } from './keyUsage'
 import { searchQuery } from './reveal'
 
 const { t } = useI18n()
-const list = useList<ApiKey>('/me/api-keys', { q: '', status: '', group_id: '' })
+const list = useList<ApiKey>(
+  '/me/api-keys',
+  { q: '', status: '', group_id: '' as number | '' },
+  {
+    url: {
+      parse: raw => ({
+        q: raw.q ?? '',
+        status: raw.status ?? '',
+        group_id: /^\d+$/.test(raw.group_id || '') ? Number(raw.group_id) : ''
+      })
+    }
+  }
+)
 /** What the search box holds; the list is asked for searchQuery() of it. */
-const search = ref('')
+const search = ref(String(list.filters.q || ''))
 watch(search, (text) => (list.filters.q = searchQuery(text)))
+watch(
+  () => list.filters.q,
+  (q) => {
+    if (searchQuery(search.value) !== (q || '')) search.value = String(q || '')
+  }
+)
 const platforms = usePlatforms()
 platforms.load()
 const canReadUsage = useAuthStore().has('usage:self:read')

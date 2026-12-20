@@ -17,7 +17,7 @@ const props = defineProps<{ current: number | null; canManage: boolean }>()
 const router = useRouter()
 const { t } = useI18n()
 
-const { items, loading, page, pageSize, total, filters, reload } = useList<Price>('/prices', { q: kept.q, mode: kept.mode }, { pageSize: 20, immediate: kept.page === 1 })
+const { items, loading, page, pageSize, total, filters, reload } = useList<Price>('/prices', { q: kept.q, mode: kept.mode }, { pageSize: 20, immediate: kept.page === 1, url: false })
 // A kept page past the first loads as it is set.
 page.value = kept.page
 watch([() => filters.q, () => filters.mode, page], ([q, mode, p]) => Object.assign(kept, { q, mode, page: p }))

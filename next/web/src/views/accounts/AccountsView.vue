@@ -78,9 +78,11 @@ const canCreate = computed(() => auth.hasAction(ACCOUNT_ACTIONS.create))
 // `mine=true` (owned by the caller) and `owner_id=<id>` work at every level, `subordinates=true`
 // (owned by the caller's team) with a team scope; `created_by=<id>` only at the all level (ignored otherwise).
 // The usage column's "today" is the browser's day (CONTRACTS §73).
-const list = useList<Account>(`/accounts?${new URLSearchParams(todayQuery())}`, {
-  plugin_key: '', type: '', group_id: '', status: '', model: '', q: '', mine: '', owner_id: '', subordinates: '', created_by: '', orphaned: '', ids: ''
-})
+const list = useList<Account>(
+  `/accounts?${new URLSearchParams(todayQuery())}`,
+  { plugin_key: '', type: '', group_id: '', status: '', model: '', q: '', mine: '', owner_id: '', subordinates: '', created_by: '', orphaned: '', ids: '' },
+  { url: { omit: ['ids'] } }
+)
 const { idsFilters, idsCommon, toolbarProps, clearIds } = useIdsFilter(list.filters)
 const { onlyMine, onlySubordinates, showOrphaned, typeFilter, statusOptions: statusSelectOptions, advancedOpen: advancedFilters, filterCount, hasAdvanced: hasAdvancedFilters, reset: resetFilters } = useAccountFilters(list.filters, clearIds)
 // Counts of the type filter, read again whenever the list loads.

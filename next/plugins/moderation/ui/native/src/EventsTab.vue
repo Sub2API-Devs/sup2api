@@ -34,7 +34,7 @@ import VerdictBadge from './VerdictBadge.vue'
 import { useCatalog } from './catalog'
 import { useCategoryOptions } from './categories'
 import { filterChips, flowQuery, flowValue, isSet, pairOptions, type FilterField } from './eventFilters'
-import { applyFilters, defaultGroupCandidate } from './forms'
+import { applyFilters, defaultGroupCandidate, idNumber } from './forms'
 import { enumLabel, enumOptions, idText, isSuspicious, ms, num } from './format'
 import { canManage, errorMessage, useEventList, useModHost } from './host'
 import { MATCH_KINDS, type EventFilter, type ReviewStatus } from './types'
@@ -84,14 +84,13 @@ const emptyForm = () => ({
 })
 type FormKey = keyof ReturnType<typeof emptyForm>
 const form = reactive(emptyForm())
-if (props.preset) form.user_id = String(props.preset.user_id)
 const range = ref<RangeKey>('all')
 const from = ref('')
 const to = ref('')
 const rangeKeys: RangeKey[] = ['all', 'today', '7d', '30d', 'custom']
 
 /** The user filter resolved to user_id / user_ids. */
-const users = useUserFilter(props.preset ? [props.preset.user_id] : null)
+const users = useUserFilter()
 
 function query() {
   return {
@@ -117,10 +116,86 @@ function query() {
   }
 }
 
-const list = useEventList(query())
+function parseEventUrl(raw: Record<string, string>) {
+  const posInt = (s?: string) => (s && /^[1-9]\d*$/.test(s) && Number.isSafeInteger(Number(s)) ? Number(s) : '')
+  const fid = posInt(raw.flow_id)
+  return {
+    ...raw,
+    ...(raw.flow_id !== undefined ? { flow_id: fid } : {}),
+    ...(raw.flow_version !== undefined ? { flow_version: fid ? posInt(raw.flow_version) : '' } : {}),
+    ...(raw.user_id !== undefined ? { user_id: posInt(raw.user_id) } : {}),
+    ...(raw.group_id !== undefined ? { group_id: Number.isNaN(idNumber(raw.group_id)) ? '' : raw.group_id } : {}),
+    ...(raw.api_key_id !== undefined ? { api_key_id: posInt(raw.api_key_id) ? raw.api_key_id : '' } : {})
+  }
+}
+
+const list = useEventList(query(), {
+  immediate: !props.preset,
+  url: { omit: ['user_ids'], parse: parseEventUrl }
+})
 const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('events.loadFailed')) : ''))
 
 const apply = () => applyFilters(list.filters, query())
+
+function syncFormFromFilters() {
+  const f = list.filters
+  form.result = String(f.result ?? '')
+  form.match = String(f.match ?? '')
+  form.timing = String(f.timing ?? '')
+  form.review_status = String(f.review_status ?? '')
+  form.severity = String(f.severity ?? '')
+  form.watch_level = String(f.watch_level ?? '')
+  form.replayed = String(f.replayed ?? '')
+  form.category = String(f.category ?? '')
+  form.flow = flowValue(f)
+  form.group_id = String(f.group_id ?? '')
+  form.api_key_id = String(f.api_key_id ?? '')
+  if ((f.user_id || '') !== (users.query.value.user_id ?? '')) {
+    form.user_id = f.user_id ? String(f.user_id) : ''
+    form.user_text = ''
+    void users.resolve(form.user_id, '')
+  }
+  form.request_id = String(f.request_id ?? '')
+  form.endpoint = String(f.endpoint ?? '')
+  form.session_fp = String(f.session_fp ?? '')
+  form.q = String(f.q ?? '')
+  from.value = String(f.from ?? '')
+  to.value = String(f.to ?? '')
+  if (from.value || to.value) {
+    if (range.value === 'all') range.value = 'custom'
+  } else {
+    range.value = 'all'
+  }
+}
+syncFormFromFilters()
+watch(
+  () => [
+    list.filters.result,
+    list.filters.match,
+    list.filters.timing,
+    list.filters.review_status,
+    list.filters.severity,
+    list.filters.watch_level,
+    list.filters.replayed,
+    list.filters.category,
+    list.filters.flow_id,
+    list.filters.flow_version,
+    list.filters.group_id,
+    list.filters.api_key_id,
+    list.filters.user_id,
+    list.filters.request_id,
+    list.filters.endpoint,
+    list.filters.session_fp,
+    list.filters.q,
+    list.filters.from,
+    list.filters.to
+  ],
+  syncFormFromFilters
+)
+if (props.preset) {
+  form.user_id = String(props.preset.user_id)
+  void users.resolve(form.user_id, '').then(() => apply())
+}
 
 async function search() {
   if ((await users.resolve(form.user_id, form.user_text)) && !apply()) list.reload()

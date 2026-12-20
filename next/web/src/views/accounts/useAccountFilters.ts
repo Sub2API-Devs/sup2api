@@ -12,7 +12,7 @@ import { typeKey } from './accountTypes'
 const ADVANCED = ['model', 'owner_id', 'created_by', 'mine', 'subordinates', 'orphaned']
 
 export function useAccountFilters(filters: Record<string, string>, clearIds: () => void) {
-  const advancedOpen = ref(false)
+  const advancedOpen = ref(ADVANCED.some((key) => !!filters[key]))
   return {
     ...switches(filters),
     ...selectOptions(),

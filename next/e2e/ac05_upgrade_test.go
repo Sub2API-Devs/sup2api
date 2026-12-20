@@ -17,7 +17,7 @@ import (
 // dynweight's adds a migration.
 const (
 	anthropicUpgradeFixture   = "0.6.3-test"
-	dynweightUpgradeFixture   = "0.9.2-test"
+	dynweightUpgradeFixture   = "0.9.3-test"
 	dynweightFixtureMigration = "0004_config_rule_count.sql"
 )
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useUrlState } from '@sub2api/host'
 import { SButton, SDateRange, SPageHeader, SSelect, rangeBounds, type RangeKey, type TabItem } from '@sub2api/ui'
 import { useAuthStore } from '@/stores/auth'
 import { LEDGER_RANGES, useKindOptions } from '@/views/ledger/kinds'
@@ -16,8 +17,11 @@ const auth = useAuthStore()
 const extraTabs = computed<TabItem[]>(() => (auth.has('balance:self:read') ? [{ key: 'ledger', label: t('stats.tabs.ledger') }] : []))
 const tab = ref('records')
 
-const ledgerRange = ref<RangeKey>('month')
-const ledgerFilters = reactive({ ...rangeBounds('month'), kind: '' })
+const defaultLedgerBounds = rangeBounds('month')
+const ledgerFilters = useUrlState({ ...defaultLedgerBounds, kind: '' }, { prefix: 'ledger_' })
+const ledgerRange = ref<RangeKey>(
+  ledgerFilters.from !== defaultLedgerBounds.from || ledgerFilters.to !== defaultLedgerBounds.to ? 'custom' : 'month'
+)
 // Without a field label the empty choice names the filter, like the search bar's.
 const kinds = useKindOptions()
 const kindChoices = computed(() => kinds.value.map((x) => (x.value === '' ? { ...x, label: t('ledger.cols.kind') } : x)))

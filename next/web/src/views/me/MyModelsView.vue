@@ -4,10 +4,10 @@
 // caller pays there: each model at its list price times the rate the caller
 // pays for it there, which a column shows with where it comes from
 // (CONTRACTS §79.5, §97.6).
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { api, isApiError } from '@sub2api/host'
+import { api, isApiError, useUrlState } from '@sub2api/host'
 import { SAlert, SBadge, SCard, SChip, SInput, SPageHeader, SSelect, STable, type TableColumn } from '@sub2api/ui'
 import type { MyPriceRow, MyPrices } from '@/api/pricing'
 import type { Group } from '@/api/types'
@@ -23,7 +23,8 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const groups = ref<Group[]>([])
-const search = ref('')
+const urlFilters = useUrlState({ q: '' })
+const search = toRef(urlFilters, 'q')
 
 /** The chosen group, kept in ?group= so that a link can open it; '' is every group, at the base price. */
 const groupID = computed({

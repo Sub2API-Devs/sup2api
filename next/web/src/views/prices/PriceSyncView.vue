@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, triggerRef, watch } from 'vue'
+import { computed, ref, shallowRef, toRef, triggerRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { api } from '@sub2api/host'
+import { api, useUrlState } from '@sub2api/host'
 import {
   SBadge,
   SButton,
@@ -54,10 +54,22 @@ const fetchError = ref('')
 // select-all over thousands of rows cheap.
 const selected = shallowRef(new Set<string>())
 
-const tab = ref<Tab>('pending')
-const q = ref('')
-const page = ref(1)
-const pageSize = ref(100)
+const SYNC_TABS: readonly Tab[] = ['pending', 'create', 'update', 'manual', 'unchanged']
+const urlFilters = useUrlState(
+  { tab: 'pending' as Tab, q: '', page: 1, page_size: 100 },
+  {
+    parse: raw => ({
+      ...raw,
+      tab: SYNC_TABS.includes(raw.tab as Tab) ? (raw.tab as Tab) : 'pending',
+      page: /^\d+$/.test(raw.page || '') ? Math.max(1, Number(raw.page)) : 1,
+      page_size: /^\d+$/.test(raw.page_size || '') ? Math.max(1, Number(raw.page_size)) : 100
+    })
+  }
+)
+const tab = toRef(urlFilters, 'tab')
+const q = toRef(urlFilters, 'q')
+const page = toRef(urlFilters, 'page')
+const pageSize = toRef(urlFilters, 'page_size')
 
 const sourceName = computed(() => source.value?.name || `#${sourceId.value}`)
 
@@ -93,11 +105,14 @@ async function fetchPreview() {
 
 watch(
   sourceId,
-  () => {
+  (_, prev) => {
     source.value = null
     preview.value = null
-    tab.value = 'pending'
-    q.value = ''
+    if (prev !== undefined) {
+      tab.value = 'pending'
+      q.value = ''
+      page.value = 1
+    }
     loadSource()
     fetchPreview()
   },

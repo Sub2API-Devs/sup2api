@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
 import { SButton, SField, SPageHeader, SPagination, SSelect, STimeRange, rangeBounds, type RangeKey } from '@sub2api/ui'
 import type { LedgerEntry } from '@/api/types'
 import { activeFilterCount, useList } from '@/composables/useList'
@@ -11,15 +10,14 @@ import LedgerTable from './LedgerTable.vue'
 import { LEDGER_RANGES, useKindOptions } from './kinds'
 
 const { t } = useI18n()
-const route = useRoute()
 
-const range = ref<RangeKey>('month')
+const defaultBounds = rangeBounds('month')
 const { items, loading, error, page, pageSize, total, filters, reload } = useList<LedgerEntry>('/ledger', {
-  ...rangeBounds('month'),
-  // Opened from the users page with ?user_id=<id>.
-  user_id: typeof route.query.user_id === 'string' ? route.query.user_id : '',
+  ...defaultBounds,
+  user_id: '',
   kind: ''
 })
+const range = ref<RangeKey>(filters.from !== defaultBounds.from || filters.to !== defaultBounds.to ? 'custom' : 'month')
 
 const kindOptions = useKindOptions()
 const adjustOpen = ref(false)

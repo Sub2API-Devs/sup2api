@@ -32,7 +32,7 @@ const manage = computed(() => canReset())
 const catalog = useCatalog()
 
 const query = () => ({ account_id: String(props.account.id), group_id: '', model: '', degraded: '' })
-const list = useList<KeyStatus>(host.pluginApi, '/status', query(), { pageSize: 50 })
+const list = useList<KeyStatus>(host.pluginApi, '/status', query(), { pageSize: 50, url: false })
 const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('status.loadFailed')) : ''))
 
 // The degraded summary is the scheduling snapshot (GET /weights), as on the

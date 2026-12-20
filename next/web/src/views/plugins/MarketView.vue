@@ -3,9 +3,10 @@
 // ones, else the official store's default channel), its plugins filtered by
 // name, publisher and state, and each plugin's action: install, upgrade to
 // the channel's latest version, or why it cannot (CONTRACTS §136, §137).
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, toRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { useUrlState } from '@sub2api/host'
 import { SButton, SCard, SEmpty, SFilterBar, SHint, SInput, SPageHeader, SSelect, SSpinner } from '@sub2api/ui'
 import type { MarketPlugin } from '@/api/marketTypes'
 import { useAuthStore } from '@/stores/auth'
@@ -24,10 +25,11 @@ const market = useMarket(REMEMBERED)
 const { stores, store, channel, listing, items, hostVersion, loading, loadingStore, enabledChannels } = market
 const canConfigure = computed(() => auth.has(MARKET_MANAGE_PERM))
 
-const q = ref('')
+const urlFilters = useUrlState({ q: '', publisher: '', status: '' as MarketStatusFilter })
+const q = toRef(urlFilters, 'q')
 /** Publisher filter ('' = all). */
-const publisher = ref('')
-const status = ref<MarketStatusFilter>('')
+const publisher = toRef(urlFilters, 'publisher')
+const status = toRef(urlFilters, 'status')
 
 const publisherChoices = computed(() => [
   { value: '', label: t('market.allPublishers') },

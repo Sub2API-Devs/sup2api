@@ -25,7 +25,7 @@ function useSeenMethods(rows: () => Order[]) {
 /** Status and method options, the chips and counts of the filter bar. */
 export function useOrderFilters(filters: OrderFilters, rows: () => Order[]) {
   const { t } = useI18n()
-  const range = ref<RangeKey>('all')
+  const range = ref<RangeKey>(filters.from || filters.to ? 'custom' : 'all')
   const methods = useSeenMethods(rows)
 
   const any = (name: string): SelectOption => ({ value: '', label: t('topup.admin.anyOf', { name }) })

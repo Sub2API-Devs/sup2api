@@ -2,10 +2,10 @@
 // System → Scheduled tasks (TASK-FRAMEWORK-DESIGN §10.3): an overview, the
 // cluster tasks, a task × node matrix of the node tasks, and a drawer with
 // the history of one task.
-import { computed, ref, watch } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { api, isApiError } from '@sub2api/host'
+import { api, isApiError, useUrlState } from '@sub2api/host'
 import { SAutoRefresh, SBadge, SButton, SDateTime, SDropdown, SFilterBar, SGrid, SHint, SInput, SPageHeader, SSelect, SStatCard, SStatusBadge, SSwitch, STable, STabs, toast, useAutoRefresh, type TableColumn } from '@sub2api/ui'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/errors'
@@ -29,9 +29,10 @@ const refreshing = ref(false)
 const refreshSeconds = ref(10)
 const tab = ref(route.query.tab === 'nodes' ? 'nodes' : 'cluster')
 const focusNode = ref(typeof route.query.node === 'string' ? route.query.node : '')
-const search = ref('')
-const source = ref<string | number | boolean | null>('')
-const state = ref<string | number | boolean | null>('')
+const urlFilters = useUrlState({ q: '', source: '' as string | number | boolean | null, state: '' as string | number | boolean | null })
+const search = toRef(urlFilters, 'q')
+const source = toRef(urlFilters, 'source')
+const state = toRef(urlFilters, 'state')
 const submitted = ref(new Set<string>())
 const drawer = ref({ open: false, name: '', node: '' })
 let inflight = false

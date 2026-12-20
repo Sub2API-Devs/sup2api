@@ -18,7 +18,11 @@ const emit = defineEmits<{ (e: 'update:loading', value: boolean): void }>()
 const { t } = useI18n()
 const { balance, loading: balanceLoading, negative, reload: reloadBalance } = useMyBalance()
 
-const { items, loading, error, page, pageSize, total, filters, reload } = useList<LedgerEntry>('/me/ledger', { ...props.filters })
+const { items, loading, error, page, pageSize, total, filters, reload } = useList<LedgerEntry>(
+  '/me/ledger',
+  { ...props.filters },
+  { url: { prefix: 'ledger_', omit: ['from', 'to', 'kind'] } }
+)
 watch(() => props.filters, (v) => Object.assign(filters, v), { deep: true })
 
 function reloadAll() {

@@ -22,7 +22,7 @@
 // content: the panel is as tall as its form's max-height allows (pickers
 // whose list changes length, multi-step editors) and the body keeps its
 // scrollbar gutter, so neither the dialog nor the content width moves.
-import { computed, ref, useId } from 'vue'
+import { computed, provide, ref, useId } from 'vue'
 import { useUiT } from '../i18n'
 import SIcon from '../SIcon.vue'
 import { useDialog, useSheetSwipe, type OverlayForm } from '../overlay'
@@ -30,6 +30,8 @@ import { resetTitleContext } from '../titleContext'
 import { provideToolbar } from '../toolbar'
 resetTitleContext()
 provideToolbar(null)
+// Lists and filter bars inside a modal, drawer or mobile sheet do not write to the page's URL query.
+provide(Symbol.for('sub2api.urlScope'), false)
 
 const props = withDefaults(
   defineProps<{
