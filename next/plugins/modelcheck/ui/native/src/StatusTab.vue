@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { useUrlState } from '@sub2api/host'
+import { computed, ref } from 'vue'
+import { urlEnum, urlId, useDraftFilters } from '@sub2api/host'
 import { SAlert, SBadge, SButton, SCard, SChip, SDateTime, SField, SInput, SPagination, SRowAction, SSelect, SStatCard, STable, useAutoRefresh, type SelectOption, type TableColumn } from '@sub2api/ui'
 import ProbCell from './ProbCell.vue'
 import {
   canManage,
+  emptyResultFilters,
   emptyStats,
   enumOptions,
   errorMessage,
-  fetchResults,
   modelsOf,
   partialVerdict,
   PROBES,
@@ -18,6 +18,7 @@ import {
   unixDate,
   useCatalog,
   useMcHost,
+  useResultList,
   useRun,
   type Result,
   type RunBody,
@@ -27,81 +28,45 @@ import {
 // Every verified (account, model): five counters (clicking one filters by
 // its state), the filters, a run of what is filtered, and the result table
 // with the highest-probability model, its Top-3 candidates and a per-row
-// rerun. `accountId` (the page's ?account=) presets the account filter.
+// rerun. The filters and page live in the URL; the selects apply at once,
+// the search box when submitted. `accountId` (the page's ?account=) presets
+// the account filter.
 const props = defineProps<{ accountId?: number }>()
 const host = useMcHost()
 const t = host.t
 const manage = computed(() => canManage())
 const catalog = useCatalog()
 
-const filter = useUrlState({
-  group_id: '',
-  q: '',
-  model: '',
-  state: '',
-  account_id: '',
-  page: 1,
-  page_size: 50
-})
-if (props.accountId) filter.account_id = String(props.accountId)
-const total = ref(0)
-const rows = ref<Array<Result & { key: string }>>([])
 const stats = ref<Stats>(emptyStats())
-const loading = ref(false)
-const error = ref('')
+const list = useResultList(emptyResultFilters(), s => (stats.value = s), {
+  pageSize: 50,
+  immediate: false,
+  url: { debounce: 0, parse: raw => ({ group_id: urlId(raw.group_id), account_id: urlId(raw.account_id), state: urlEnum(raw.state, states) }) }
+})
+const filter = list.filters
+const { draft, apply } = useDraftFilters(filter, { fromDraft: d => ({ ...d, q: d.q.trim() }) })
+const preset = props.accountId ? String(props.accountId) : ''
+// A new preset loads through the filter change, anything else loads here.
+if (preset && filter.account_id !== preset) filter.account_id = preset
+else void list.reload()
 
-const snap = () => JSON.stringify([filter.group_id, filter.q.trim(), filter.model, filter.state, filter.account_id, filter.page, filter.page_size])
-let seq = 0
-let loadedSnap = ''
-async function load() {
-  loadedSnap = snap()
-  const mine = ++seq
-  loading.value = true
-  try {
-    const r = await fetchResults({
-      group_id: filter.group_id,
-      q: filter.q.trim(),
-      model: filter.model,
-      state: filter.state,
-      account_id: filter.account_id,
-      page: filter.page,
-      page_size: filter.page_size
-    })
-    if (mine !== seq) return
-    rows.value = r.items.map(x => ({ ...x, key: resultKey(x) }))
-    stats.value = r.stats
-    total.value = r.page.total
-    error.value = ''
-  } catch (e) {
-    if (mine === seq) error.value = errorMessage(e, t('status.loadFailed'))
-  } finally {
-    if (mine === seq) loading.value = false
-  }
-}
-void load()
-watch(
-  () => host.router.currentRoute.value.query,
-  () => {
-    void nextTick(() => {
-      if (snap() !== loadedSnap) void load()
-    })
-  }
-)
+const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('status.loadFailed')) : ''))
+const load = list.reload
 // While checks run, their rows refresh by themselves.
 useAutoRefresh(load, () => (stats.value.running > 0 ? 10_000 : 0))
 
+/** Applies the draft (back to page 1), or reloads when it is the applied filter. */
 function search() {
-  filter.page = 1
-  void load()
+  if (!apply()) void load()
 }
 
 function setState(s: string) {
-  filter.state = filter.state === s ? '' : s
+  draft.state = filter.state === s ? '' : s
   search()
 }
 
 function clearAccount() {
-  filter.account_id = ''
+  draft.account_id = ''
   search()
 }
 
@@ -157,7 +122,7 @@ async function runFiltered() {
     host.toast(t('run.noAccounts'), 'warning')
     return
   }
-  if (!(await host.confirm({ message: t('run.filteredConfirm', { n: total.value }), confirmText: t('run.now') }))) return
+  if (!(await host.confirm({ message: t('run.filteredConfirm', { n: list.total.value }), confirmText: t('run.now') }))) return
   await run(body, 'filtered')
 }
 </script>
@@ -183,20 +148,20 @@ async function runFiltered() {
     <SCard class="mc-section">
       <div class="mc-filters">
         <SField class="mc-filter" :label="t('filter.group')">
-          <SSelect v-model="filter.group_id" :options="groupOptions" searchable @update:model-value="search" />
+          <SSelect v-model="draft.group_id" :options="groupOptions" searchable @update:model-value="search" />
         </SField>
         <SField class="mc-filter mc-filter-wide" :label="t('filter.account')">
-          <SInput v-model="filter.q" icon="search" clearable :placeholder="t('filter.accountPlaceholder')" @keydown.enter="search" @clear="search" />
+          <SInput v-model="draft.q" icon="search" clearable :placeholder="t('filter.accountPlaceholder')" @keydown.enter="search" @clear="search" />
         </SField>
         <SField class="mc-filter" :label="t('filter.model')">
-          <SSelect v-model="filter.model" :options="modelOptions" searchable creatable @update:model-value="search" @create="(m: string) => ((filter.model = m), search())" />
+          <SSelect v-model="draft.model" :options="modelOptions" searchable creatable @update:model-value="search" @create="(m: string) => ((draft.model = m), search())" />
         </SField>
         <SField class="mc-filter" :label="t('filter.state')">
-          <SSelect v-model="filter.state" :options="stateOptions" @update:model-value="search" />
+          <SSelect v-model="draft.state" :options="stateOptions" @update:model-value="search" />
         </SField>
         <div class="mc-filter-actions">
-          <SButton icon="search" :loading="loading" @click="search">{{ t('filter.search') }}</SButton>
-          <SButton v-if="manage" variant="primary" icon="play" :loading="busy === 'filtered'" :disabled="!total" data-testid="mc-run-filtered" @click="runFiltered">
+          <SButton icon="search" :loading="list.loading.value" @click="search">{{ t('filter.search') }}</SButton>
+          <SButton v-if="manage" variant="primary" icon="play" :loading="busy === 'filtered'" :disabled="!list.total.value" data-testid="mc-run-filtered" @click="runFiltered">
             {{ t('run.filtered') }}
           </SButton>
         </div>
@@ -209,7 +174,7 @@ async function runFiltered() {
     <SAlert v-if="error" tone="danger" class="mc-section">{{ error }}</SAlert>
 
     <SCard class="mc-section" :padded="false">
-      <STable :columns="columns" :rows="rows" row-key="key" :loading="loading" dense :empty-text="t('status.empty')">
+      <STable :columns="columns" :rows="list.items.value" row-key="key" :loading="list.loading.value" dense :empty-text="t('status.empty')">
         <template #cell-account="{ row }">
           <span>{{ row.account_name || catalog.accountName(row.account_id) }}</span>
           <span class="mc-id">#{{ row.account_id }}</span>
@@ -246,14 +211,8 @@ async function runFiltered() {
           />
         </template>
       </STable>
-      <div v-if="total > filter.page_size" class="mc-pager">
-        <SPagination
-          v-model:page="filter.page"
-          v-model:page-size="filter.page_size"
-          :total="total"
-          @update:page="load"
-          @update:page-size="search"
-        />
+      <div v-if="list.total.value > list.pageSize.value" class="mc-pager">
+        <SPagination v-model:page="list.page.value" v-model:page-size="list.pageSize.value" :total="list.total.value" />
       </div>
     </SCard>
   </div>

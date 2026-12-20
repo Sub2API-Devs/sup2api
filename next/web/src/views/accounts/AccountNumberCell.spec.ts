@@ -5,7 +5,7 @@ import { i18n } from '@/i18n'
 import AccountNumberCell from './AccountNumberCell.vue'
 
 const patch = vi.hoisted(() => vi.fn())
-vi.mock('@sub2api/host', () => ({ api: { patch } }))
+vi.mock('@sub2api/host', async original => ({ ...(await original<typeof import('@sub2api/host')>()), api: { patch } }))
 const notifyError = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/errors', () => ({ notifyError }))
 const toast = vi.hoisted(() => vi.fn())

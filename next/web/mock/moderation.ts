@@ -1,6 +1,7 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join, normalize } from 'node:path'
+import { pluginManifest, uiPluginVersion } from './pluginManifest'
 import { fail, nextId, now, on, paginate } from './router'
 
 // Mock of the moderation plugin 0.2 routes (/p/moderation/*, CONTRACTS §72.11)
@@ -10,16 +11,14 @@ const MOD_DIST = fileURLToPath(new URL('../../plugins/moderation/ui/native/dist/
 
 export const moderationUIPlugin = {
   key: 'moderation',
-  version: '0.2.0',
+  ...uiPluginVersion('moderation'),
   name: { en: 'Prompt Moderation', zh: '提示词审核' },
-  asset_base: '/plugin-ui/moderation/0.2.0-dev',
   menus: [{ id: 'moderation', section: 'security', label: { en: 'Prompt Moderation', zh: '提示词审核' }, page: 'dashboard', icon: 'shield' }],
   // The pages as the manifest declares them (the sections in ui.pages.dashboard.nav).
-  pages: JSON.parse(readFileSync(fileURLToPath(new URL('../../plugins/moderation/manifest.json', import.meta.url)), 'utf8')).ui.pages,
+  pages: pluginManifest('moderation').ui.pages,
   slots: [],
   native_entry: 'ui/native/entry.js',
-  trust: 'official',
-  host_ui_compat: '^4.0'
+  trust: 'official'
 }
 
 export function moderationAsset(path: string): { type: string; body: Buffer } | null {

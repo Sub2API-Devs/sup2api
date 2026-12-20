@@ -1,5 +1,5 @@
 import { reactive, ref } from 'vue'
-import { definePluginHost, MAX_ACCOUNT_BATCH } from '@sub2api/host'
+import { definePluginHost, MAX_ACCOUNT_BATCH, useList, type ApiClient, type ListResult, type Query, type UseListOptions } from '@sub2api/host'
 import type { SelectOption, Tone } from '@sub2api/ui'
 
 // Plugin-scoped host handed to register(); shared by all modelcheck
@@ -173,16 +173,6 @@ export interface Stats {
   error: number
 }
 
-export interface ResultsQuery {
-  group_id?: string
-  account_id?: string
-  q?: string
-  model?: string
-  state?: string
-  page?: number
-  page_size?: number
-}
-
 export interface ResultsBody {
   stats: Stats
   items: Result[]
@@ -190,7 +180,7 @@ export interface ResultsBody {
 }
 
 /** GET /results without the empty filters. */
-export async function fetchResults(q: ResultsQuery): Promise<ResultsBody> {
+export async function fetchResults(q: Query): Promise<ResultsBody> {
   const query = Object.fromEntries(Object.entries(q).filter(([, v]) => v !== '' && v !== undefined && v !== null).map(([k, v]) => [k, String(v)]))
   const r = await api().get<Partial<ResultsBody> | null>('/results', query)
   return {
@@ -198,6 +188,38 @@ export async function fetchResults(q: ResultsQuery): Promise<ResultsBody> {
     items: r?.items ?? [],
     page: r?.page ?? { page: 1, page_size: Number(q.page_size) || 50, total: 0 }
   }
+}
+
+/** The status tab's result filters ('' = any). */
+export interface ResultFilters {
+  group_id: string
+  q: string
+  model: string
+  state: string
+  account_id: string
+}
+
+export const emptyResultFilters = (): ResultFilters => ({ group_id: '', q: '', model: '', state: '', account_id: '' })
+
+/** A result row keyed by resultKey. */
+export type ResultRow = Result & { key: string }
+
+/**
+ * Paged results (GET /results) for a filter set; onStats gets the stats of
+ * the latest load only (useList drops older responses too).
+ */
+export function useResultList(filters: ResultFilters, onStats: (s: Stats) => void, opts?: UseListOptions<ResultFilters>) {
+  let seq = 0
+  const client: ApiClient = {
+    ...api(),
+    async list<T>(_path: string, q?: Query): Promise<ListResult<T>> {
+      const my = ++seq
+      const r = await fetchResults(q ?? {})
+      if (my === seq) onStats(r.stats)
+      return { items: r.items.map(x => ({ ...x, key: resultKey(x) })) as T[], page: r.page, paged: true }
+    }
+  }
+  return useList<ResultRow, ResultFilters>(client, '/results', filters, opts)
 }
 
 export const emptyStats = (): Stats => ({ total: 0, matched: 0, mismatched: 0, low_confidence: 0, insufficient: 0, pending: 0, running: 0, error: 0 })

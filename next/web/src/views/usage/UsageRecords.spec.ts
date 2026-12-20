@@ -8,11 +8,23 @@ import UsageRecords from './UsageRecords.vue'
 // Data sources are stubbed: what this spec checks is the page around them -
 // the log type in the URL and the search bar, and the failed requests being the
 // list with success=false.
+type ListUrl = { keys?: string[]; parse?: (raw: Record<string, string>) => Record<string, unknown> }
+/** The filters the real list reads from the URL on creation: its keys, through its parse (undefined rejects a key). */
+function hydrate(init: Record<string, unknown>, url?: ListUrl): Record<string, unknown> {
+  const raw = Object.fromEntries(Object.entries(query).filter(([k]) => k in init || url?.keys?.includes(k)))
+  const parsed = url?.parse?.(raw) ?? {}
+  const out = { ...init }
+  for (const [k, v] of Object.entries(raw)) {
+    const val = k in parsed ? parsed[k] : v
+    if (val !== undefined) out[k] = val
+  }
+  return out
+}
 const lists: Array<{ path: string; filters: Record<string, unknown>; reload: ReturnType<typeof vi.fn>; immediate: boolean }> = []
 vi.mock('@/composables/useList', async importOriginal => ({
   ...(await importOriginal<object>()),
-  useList: (path: string, init: Record<string, unknown>, opts: { immediate?: boolean } = {}) => {
-    const l = { items: ref([]), loading: ref(false), page: ref(1), pageSize: ref(20), total: ref(0), filters: reactive({ ...init }), reload: vi.fn() }
+  useList: (path: string, init: Record<string, unknown>, opts: { immediate?: boolean; url?: ListUrl } = {}) => {
+    const l = { items: ref([]), loading: ref(false), page: ref(1), pageSize: ref(20), total: ref(0), filters: reactive(hydrate(init, opts.url)), reload: vi.fn() }
     lists.push({ path, filters: l.filters, reload: l.reload, immediate: opts.immediate !== false })
     return l
   }

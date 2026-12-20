@@ -17,7 +17,7 @@ import UsageCharts from '@/components/stats/UsageCharts.vue'
 import { autoGranularity, hourAllowed, type Granularity } from '@/components/stats/stats'
 import { useAuthStore } from '@/stores/auth'
 import UsageFilters from './UsageFilters.vue'
-import { baseUsageFilters, entityPatch, parseUsageUrlFilters, usageUrlKeys } from './usageFilters'
+import { baseUsageFilters, entityPatch, usageUrlKeys, usageUrlParse } from './usageFilters'
 import { useUsageSummary } from './useUsageSummary'
 import { LIST_PRICE_LABEL, type UsageView } from './view'
 
@@ -39,7 +39,7 @@ const costLabel = computed(() => (props.view === 'account' ? t(LIST_PRICE_LABEL)
 const defaultFilters = baseUsageFilters(props.defaultRange, false)
 const filters = useUrlState<Record<string, string>>(defaultFilters, {
   keys: usageUrlKeys(props.view, showAccount.value),
-  parse: raw => parseUsageUrlFilters(raw, props.view, showAccount.value)
+  parse: usageUrlParse(props.view, showAccount.value)
 })
 const range = ref<RangeKey>(
   filters.from !== defaultFilters.from || filters.to !== defaultFilters.to ? 'custom' : props.defaultRange

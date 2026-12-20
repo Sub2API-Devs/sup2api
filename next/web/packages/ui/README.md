@@ -517,7 +517,7 @@ defineExpose({ validate: form.validate })
 - **`SDateTimeInput`**：日期时间输入（`modelValue?: string`，RFC 3339）：输入框按本地时间显示，选好的时间发 RFC 3339（UTC），清空发 `undefined`（不发这个键）；其余属性（`placeholder`、`disabled`、`size` 等）落到里面的 `SInput`。只读的时间显示用 `SDateTime`。
 - **`createApiKeyForm(spec)`**：返回整个账号表单组件，`host.registerComponent(name, createApiKeyForm({...}))`。`spec.apiKey`（默认只要求非空：去掉首尾空白后不能为空，与插件后端的规则一致；`min`/`max`/`pattern` 没有默认值，写了才检查；`placeholder`、`help`）、`spec.baseUrl`（`false` 表示没有；默认规则与插件后端 `apikey.NormalizeBaseURL` 一致：去掉首尾空白后为空算没填，否则要是有主机的 http(s) 地址（scheme 不分大小写），不含 userinfo、空白、`?`、`#`；`required`、`presets`、`pattern`（替换默认规则）、`message`（不符合 `pattern` 时的提示）、`label`（默认本包的“Base URL”）、`placeholder`、`help`、`first`（放在 API Key 前面）；没有 `account:settings:custom` 时按 `guarded_settings` 只给官方值）、`spec.extra`（`key`、`kind`：`text` `secret` `url` `select` `textarea` `date-time` `switch`，`label`、`help`、`placeholder`、`options`、`presets`、`rules`、`section`、`when`、`mono`（`text`、`textarea` 用等宽字体，同 `SInput` 的 `mono`，其它控件忽略）；`section` 写标题函数，或 `{ title, help?, collapsed? }`（类型 `FieldSection`），从这个字段起是一个 `SFormSection`，之后标题相同或没写 `section` 的字段都在这一节里）、`spec.defaults`；`url` 字段若在类型的 `guarded_settings` 里，和 Base URL 一样只给官方值。文字都写成函数（`() => host.t('…')`），随语言切换；API Key、Base URL 的标签用本包的文案，Base URL 的标签可用 `baseUrl.label` 替换。`date-time` 是 `SDateTimeInput`。
 - **`usePluginSettings({ pluginKey, api, rules, defaults? })`** + **`SSettingsPage`**：插件设置（`GET/PUT /plugins/:key/settings`）：每次读到设置都填一次默认值，填好后的值是"未修改"的基准；保存先 `validate()`，再整份 PUT，成功后重新读一遍（刚填的密钥变回 `******`，重置回到保存后的值），重读期间不进入 `loading`，表单不会被卸掉；失败的文案用 `@sub2api/host` 的 `errorMessage`，会话结束、取消验证、请求中止不提示；字段错误显示在对应行，整体的错误用提示条；只有插件设置权限的人改了别的设置又保留着密钥时，那个密钥显示"要修改其他设置，需要重新填写这个密钥"。返回 `useForm` 的全部方法，外加 `loading`、`saving`、`loadError`、`dirty`、`canEdit`（`plugin:manage` 或清单 `ui.settings.permission`）、`reload()`、`save()`、`reset()`。`SSettingsPage`（`settings`、`title?`、`description?`，默认插槽放 `SSettingsGroup`）自带加载与重试、底部保存栏（未保存提示、重置、保存）、离开确认（路由离开、同一路由换查询参数如 `?tab=` 切换、关闭页面）；在输入框里按 Enter 也会保存，但没有改动时什么都不做；不能编辑时控件全部禁用、不显示保存栏。
-- **`SResourcePage`**：插件的列表页（`client`（`host.pluginApi`）、`path`、`columns`、`search?`（查询参数名，有它才有搜索框）、`rowKey?`、`createLabel?`、`canCreate?`、`submit?`）。内部用 `useList` 和 `STable`（卡片形式）加分页，工具栏有刷新按钮；`cell-<key>` 插槽照传给 `STable`，`toolbar` 插槽放在搜索框后。`canCreate` 且有 `create` 插槽时显示新建按钮，打开 `SFormModal`，插槽参数 `{ close, done }`；弹窗的保存调用 `submit()`（在里面校验并提交，返回 `false` 则不关；抛错时按 `errorMessage` 提示，弹窗不关），成功后回到第一页刷新并发出 `created`。弹窗关闭时插槽内容会卸载：表单状态写在插槽里的组件内部时，下次打开自然是空的；状态放在页面上（比如页面上的一个 `ref`）的，要作者自己清空。
+- **`SResourcePage`**：插件的列表页（`client`（`host.pluginApi`）、`path`、`columns`、`search?`（查询参数名，有它才有搜索框）、`rowKey?`、`createLabel?`、`canCreate?`、`submit?`）。内部用 `useList` 和 `STable`（卡片形式）加分页，工具栏有刷新按钮；可选 `url`（UI 4.4，`boolean | ListUrlOptions`）把搜索词、页码与页长同步到 URL；`cell-<key>` 插槽照传给 `STable`，`toolbar` 插槽放在搜索框后。`canCreate` 且有 `create` 插槽时显示新建按钮，打开 `SFormModal`，插槽参数 `{ close, done }`；弹窗的保存调用 `submit()`（在里面校验并提交，返回 `false` 则不关；抛错时按 `errorMessage` 提示，弹窗不关），成功后回到第一页刷新并发出 `created`。弹窗关闭时插槽内容会卸载：表单状态写在插槽里的组件内部时，下次打开自然是空的；状态放在页面上（比如页面上的一个 `ref`）的，要作者自己清空。
 - `@sub2api/host` 新导出 `useGuardedSettings(accountType)`（`allowed(field)`、`locked(field)`、`guarded`）、类型 `AccountTypeView`，以及 `settingsFieldErrors`、`toFieldPath`（服务端字段名转表单路径；本包不再另起名字导出）、`errorMessage(e, t)` 和 `isSilentError(e)`（控制台的报错文案与"哪些失败不提示"，控制台自己也用这两个）。
 
 ### 测试辅助：`@sub2api/ui/testing`（UI SDK 4.0）
@@ -620,17 +620,29 @@ async function save() {
 
 ## 表格筛选条件与分页 URL 同步（UI SDK 4.4）
 
-表格的筛选条件与分页参数通过 `@sub2api/host` 统一与当前路由的 query 参数双向同步，支持刷新保留、链接直达与浏览器前进/后退，业务页面与插件组件无需直接引入 `vue-router`。只新增导出与可选参数，4.0–4.3 的接口不变。用到 `useUrlState` 或 `useList` 的 `url` 选项的插件声明 `hostUICompat: "^4.4"`，`hostCompat` 要求核心 `>=0.3.23`（0.3.22 是最后一个带 UI 4.3 的核心）。
+表格的筛选条件与分页参数通过 `@sub2api/host` 统一与当前路由的 query 参数双向同步，支持刷新保留、链接直达与浏览器前进/后退，业务页面与插件组件无需直接引入 `vue-router`。只新增导出与可选参数，4.0–4.3 的接口不变。用到 `useUrlState`、`useList` 的 `url` 选项或下面任一新导出的插件声明 `hostUICompat: "^4.4"`，`hostCompat` 要求核心 `>=0.3.23`（0.3.22 是最后一个带 UI 4.3 的核心）。契约见 CONTRACTS §23.8、§173。
 
 ```ts
-import { useList, useUrlState } from '@sub2api/host'
+import { urlEnum, urlId, useDraftFilters, useList, useUrlState } from '@sub2api/host'
 
 // 1. 服务端分页表：filters、page、page_size 自动与 URL query 双向同步
-const list = useList<Row>(host.pluginApi, '/rows', { q: '', status: '' }, { url: true })
+const list = useList<Row>(host.pluginApi, '/rows', { q: '', status: '', group_id: '' }, {
+  url: { parse: raw => ({ status: urlEnum(raw.status, ['on', 'off']), group_id: urlId(raw.group_id) }) }
+})
 
-// 2. 本地筛选或自定义响应结构表：直接绑定响应式 URL 状态
+// 2. 搜索框提交才查：草稿跟随已应用的筛选，回车或点“搜索”时提交
+const { draft, apply } = useDraftFilters(list.filters, { fromDraft: d => ({ ...d, q: d.q.trim() }) })
+const search = () => apply() || list.reload()
+
+// 3. 本地筛选或自定义响应结构表：直接绑定响应式 URL 状态
 const filter = useUrlState({ q: '', state: '', page: 1, page_size: 50 })
 ```
 
-- **干净 URL 与无关参数保留**：等于初始默认值的字段（如空串、`page = 1`、默认 `pageSize`）自动从地址栏移除；写回走防抖 `router.replace` 不污染后退历史栈，且只增删当前实例声明的参数，原样保留 `?tab=`、`?edit=`、`?record=` 等同路由其他参数。
-- **弹层与子表自动隔离**：`SModal`、`SDrawer` 与移动端底部弹层（`OverlaySurface`）自动通过 `Symbol.for('sub2api.urlScope')` 标记弹层作用域，弹层内渲染的子列表自动保持纯内存状态，不污染底层页面 URL；同路由下多个实例声明重叠参数名时，后挂载的子表自动让出 URL（可通过 `prefix` 区分并存多表，或通过 `omit` 排除无需入 URL 的内存字段）。
+- **干净 URL 与无关参数保留**：等于初始默认值的字段（如空串、`false`、`page = 1`、默认 `pageSize`）自动从地址栏移除；只增删当前实例声明的参数，原样保留 `?tab=`、`?edit=`、`?record=` 等同路由其他参数。同路由其他代码改这些无关参数（剥离跳入用的 `?account=`、切 `?tab=`）不会回滚表格状态。
+- **历史记录**：只有翻页（仅 `page` 变化）走 `router.push`，浏览器后退回到上一页；筛选变化、改页长（连带回第 1 页）、越界页退回末页都走 `router.replace`，连续输入不堆叠历史记录。筛选写回默认防抖 250 ms，`debounce` 可改（`<= 0` 在微任务里写，`useList` 的筛选重载也随之立即发生）；控制台同一路径只改 query 时不滚回页首。
+- **分页保护**：URL 里的 `page` 须为正整数，`page_size` 为 `1..MAX_PAGE_SIZE`（200，与核心和插件 SDK 的分页上限一致），否则用默认值；`useList` 加载到空页且页码越过末页（`total > 0`）时自动退到末页。
+- **`parse` 是增量覆盖**：它收到 URL 中出现的本实例参数（去掉前缀，空串 `''` 也会传入）；返回对象里的键覆盖内置转型，值为 `undefined` 表示拒绝（保留默认值）；**没返回的键继续走内置转型**（按默认值类型转数字 / 布尔 / 字符串）。所以要丢弃非法值必须显式返回 `undefined`，用 `urlInt(raw, {min?, max?})`、`urlId(raw)`（正整数 id 字符串）、`urlEnum(raw, allowed, fallback?)` 即可，靠省略键会让原始字符串透传。
+- **草稿表单 `useDraftFilters(applied, opts?)`**：返回 `{ draft, apply, reset, sync }`；`apply()` 有键变化时返回 `true`（`useList` 自行回第 1 页重载），没变化时调用方通常 `list.reload()`。`applied` 被 URL 水合或前进/后退改写时草稿自动跟随；`opts` 可给 `toDraft`、`fromDraft`、`onSync`、`initial`。不要把搜索输入框直接 `v-model` 到 `list.filters`，否则打字停顿就会在当前页发请求并写 URL。
+- **分页组件**：`SPagination v-model:page="list.page.value" v-model:page-size="list.pageSize.value"` 即可，不要再接 `@update:page` 手动重载（会重复请求）。
+- **弹层与子表自动隔离**：`SModal`、`SDrawer` 与移动端底部弹层共用的 `OverlaySurface` 从 `@sub2api/host` 导入 `URL_SCOPE_KEY` 并注入 `false`，弹层内渲染的子列表自动保持纯内存状态，不污染底层页面 URL；同路由下多个实例声明重叠参数名时，后挂载的子表自动让出 URL（开发模式下有警告；可通过 `prefix` 区分并存多表，或通过 `omit` 排除无需入 URL 的内存字段）。
+- **类型**：`useUrlState` 的选项是 `UrlStateOptions<T>`（`prefix`、`omit`、`keys`、`debounce`、`parse`、`router`、`onExternalChange`），`useList` 的 `url` 是 `ListUrlOptions<F>`（同上去掉 `onExternalChange`，加 `defaults`：`initialFilters` 带了链接预设时指定规范默认值）；`useList<T, F>` 的第二个泛型约束筛选对象。
