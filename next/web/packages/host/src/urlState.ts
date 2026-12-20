@@ -1,140 +1,91 @@
 import { getCurrentInstance, getCurrentScope, inject, nextTick, onScopeDispose, reactive, watch, type Ref } from 'vue'
 import * as vueRouter from 'vue-router'
 import type { LocationQuery, RouteLocationNormalizedLoaded, Router } from 'vue-router'
-import { peekHost } from './index'
+import { peekHost } from './context'
 
 /**
- * Global Vue injection symbol marking whether the component tree is on the main
- * page surface (true, default) or inside an overlay dialog/drawer/sheet (false,
- * provided by @sub2api/ui's OverlaySurface). Using Symbol.for keeps @sub2api/ui
- * and @sub2api/host decoupled without a package dependency between them.
+ * Vue injection key marking whether the component tree is on the main page
+ * surface (true, default) or inside an overlay dialog / drawer / sheet (false,
+ * provided by @sub2api/ui's OverlaySurface). Lists there stay in memory.
  */
 export const URL_SCOPE_KEY = Symbol.for('sub2api.urlScope')
 
-export interface UrlStateOptions {
+/** Largest `page_size` read from the URL; the server pagination caps at the same value. */
+export const MAX_PAGE_SIZE = 200
+
+export type NavMode = 'push' | 'replace'
+
+export interface UrlStateOptions<T extends Record<string, any> = Record<string, any>> {
   /** Query parameter prefix (default "", e.g. "ledger_" -> ?ledger_kind=topup). */
   prefix?: string
   /** State keys kept in memory only and never read from or written to the URL. */
-  omit?: readonly string[]
-  /**
-   * Additional dynamic state keys synchronized with the URL whose default value
-   * when absent from `defaults` is `undefined` (omitted from the state object
-   * until set).
-   */
+  omit?: readonly (keyof T & string)[]
+  /** Additional dynamic keys synchronized with the URL (absent from the state until set). */
   keys?: readonly string[]
-  /** Debounce milliseconds before router.replace on state changes (default 250; 0 flushes on microtask). */
+  /** Debounce milliseconds before writing state changes to the URL (default 250; <= 0 flushes on a microtask). */
   debounce?: number
   /**
-   * Optional sanitizer / validator for incoming URL query parameters. Receives
-   * the present owned string parameters (with `prefix` stripped) and returns
-   * the subset of values to apply over `defaults`.
+   * Validator of incoming URL parameters. Receives the present owned strings
+   * (prefix stripped, '' kept) and returns overrides: a returned value wins, a
+   * returned `undefined` rejects the key (the default stays), and keys it does
+   * not return go through the built-in coercion (numbers, booleans, `page`,
+   * `page_size`).
    */
-  parse?: (raw: Record<string, string>) => Partial<Record<string, any>>
-  /**
-   * Optional canonical defaults when `useList`'s `initialFilters` already merged
-   * URL/link presets or dynamic tab overrides (function re-evaluates on write/read).
-   */
-  defaults?: Record<string, any> | (() => Record<string, any>)
+  parse?: (raw: Record<string, string>) => Partial<T> & Record<string, unknown>
   /** Explicit router instance (defaults to HostContext.router). */
   router?: Router
+  /** Called once after a URL change made elsewhere (Back / Forward, a link) was applied to the state. */
+  onExternalChange?: () => void
 }
 
-const claimedByRouter = new WeakMap<object, Map<string, Set<string>>>()
-
-function inUrlScope(): boolean {
-  return getCurrentInstance() ? inject<boolean>(URL_SCOPE_KEY, true) !== false : true
+export interface ListUrlOptions<F extends Record<string, any> = Record<string, any>> extends Omit<UrlStateOptions<F>, 'onExternalChange'> {
+  /**
+   * Canonical defaults (omitted from the URL) when `useList`'s `initialFilters`
+   * already carry link presets or tab overrides; a function is re-evaluated on
+   * every read and write.
+   */
+  defaults?: Partial<F> | (() => Record<string, any>)
 }
 
-interface RouteAdapter {
-  owner: object
-  path: () => string
-  query: () => LocationQuery
-  replace?: (query: Record<string, any>) => unknown
+/** Decimal integer within [min (1), max], else undefined. */
+export function urlInt(raw: string | undefined, opts: { min?: number; max?: number } = {}): number | undefined {
+  if (raw === undefined || !/^-?\d+$/.test(raw)) return undefined
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n) || n < (opts.min ?? 1) || (opts.max !== undefined && n > opts.max)) return undefined
+  return n
 }
 
-function fromRouter(r: Router | null | undefined): RouteAdapter | null {
-  if (!r || !r.currentRoute?.value) return null
-  return {
-    owner: r,
-    path: () => r.currentRoute.value.path,
-    query: () => r.currentRoute.value.query,
-    replace: typeof r.replace === 'function' ? q => r.replace({ query: q }) : undefined
-  }
+/** A positive integer id kept as a string: canonical digits, '' as is, else undefined. */
+export function urlId(raw: string | undefined): string | undefined {
+  if (raw === '') return ''
+  const n = urlInt(raw)
+  return n === undefined ? undefined : String(n)
 }
 
-function resolveRoute(explicit?: Router): RouteAdapter | null {
-  const direct = fromRouter(explicit ?? peekHost()?.router)
-  if (direct) return direct
-  if (!getCurrentInstance()) return null
-  const vr = vueRouter as Partial<typeof vueRouter>
-  if ('routerKey' in vr && vr.routerKey) {
-    const r = inject<Router | null>(vr.routerKey, null)
-    const viaRouter = fromRouter(r)
-    if (viaRouter) return viaRouter
-    const route = 'routeLocationKey' in vr && vr.routeLocationKey ? inject<RouteLocationNormalizedLoaded | null>(vr.routeLocationKey, null) : null
-    if (route && route.query) {
-      return {
-        owner: r ?? route,
-        path: () => route.path ?? '/',
-        query: () => route.query,
-        replace: typeof r?.replace === 'function' ? q => r.replace({ query: q }) : undefined
-      }
-    }
-    return null
-  }
-  const r = 'useRouter' in vr && typeof vr.useRouter === 'function' ? vr.useRouter() : undefined
-  const viaRouter = fromRouter(r)
-  if (viaRouter) return viaRouter
-  const route = 'useRoute' in vr && typeof vr.useRoute === 'function' ? vr.useRoute() : undefined
-  if (route && route.query) {
-    return {
-      owner: r ?? route,
-      path: () => route.path ?? '/',
-      query: () => route.query,
-      replace: typeof r?.replace === 'function' ? q => r!.replace({ query: q }) : undefined
-    }
-  }
-  return null
+/** `raw` when it is one of `allowed`, else `fallback`. */
+export function urlEnum<const V extends string>(raw: string | undefined, allowed: readonly V[], fallback?: V): V | undefined {
+  return raw !== undefined && (allowed as readonly string[]).includes(raw) ? (raw as V) : fallback
 }
 
-/**
- * Claims `queryKeys` on `routePath` for the lifetime of the active Vue effect
- * scope. Returns false when another mounted list on the same route already owns
- * any of those keys, preventing embedded sub-lists or drawers from colliding
- * with the primary page table. Outside an effect scope (plain unit tests),
- * claims are not held across calls.
- */
-function claimRouteKeys(owner: object, routePath: string, queryKeys: string[]): boolean {
-  const scope = getCurrentScope()
-  if (!scope || !queryKeys.length) return true
-  let byPath = claimedByRouter.get(owner)
-  if (!byPath) {
-    byPath = new Map()
-    claimedByRouter.set(owner, byPath)
-  }
-  let active = byPath.get(routePath)
-  if (!active) {
-    active = new Set()
-    byPath.set(routePath, active)
-  }
-  if (queryKeys.some(k => active!.has(k))) return false
-  for (const k of queryKeys) active.add(k)
-  onScopeDispose(() => {
-    for (const k of queryKeys) active!.delete(k)
-    if (!active!.size) byPath!.delete(routePath)
-  })
-  return true
-}
+// ---------------------------------------------------------------------------
+// Value coding
+
+const PAGE_LIMITS = new Map<string, { max?: number }>([
+  ['page', {}],
+  ['page_size', { max: MAX_PAGE_SIZE }]
+])
 
 function firstStr(v: unknown): string | undefined {
   const item = Array.isArray(v) ? v[0] : v
   return typeof item === 'string' ? item : undefined
 }
 
-function coerceValue(raw: string, def: unknown): unknown {
+function coerceKey(key: string, raw: string | undefined, def: unknown): unknown {
+  if (raw === undefined) return def
   if (typeof def === 'number') {
-    if (raw.trim() === '') return def
-    const n = Number(raw)
+    const limits = PAGE_LIMITS.get(key)
+    if (limits) return urlInt(raw, limits) ?? def
+    const n = raw.trim() === '' ? NaN : Number(raw)
     return Number.isFinite(n) ? n : def
   }
   if (typeof def === 'boolean') {
@@ -145,253 +96,500 @@ function coerceValue(raw: string, def: unknown): unknown {
   return raw
 }
 
-function isDefaultValue(val: unknown, def: unknown): boolean {
-  if (val === def) return true
-  if (val === undefined || val === null) return def === '' || def === undefined || def === null || def === false
-  if (val === '') return def === '' || def === undefined || def === null
-  if (val === false && (def === '' || def === undefined || def === null)) return true
-  if (def !== '' && def !== null && def !== undefined && typeof def !== 'boolean' && String(val) === String(def)) return true
-  return false
+/** Canonical form of a state value: nullish, '' and false all mean "unset". */
+const canon = (v: unknown): string => (v == null || v === false ? '' : String(v))
+const sameVal = (a: unknown, b: unknown) => canon(a) === canon(b)
+
+/** URL string of `val`, or undefined when it equals the default (kept out of the URL). */
+function encodeValue(val: unknown, def: unknown): string | undefined {
+  if (sameVal(val, def)) return undefined
+  return val == null ? '' : String(val)
 }
 
-function readFiltersFromQuery<T extends Record<string, any>>(
-  query: LocationQuery,
-  base: T,
-  keys: string[],
-  prefix: string,
-  parse?: UrlStateOptions['parse']
+function encodeState(state: Record<string, any>, defaults: Record<string, any>, keys: readonly string[]) {
+  const out: Record<string, string | undefined> = {}
+  for (const k of keys) out[k] = encodeValue(state[k], defaults[k])
+  return out
+}
+
+function decodeState(
+  raw: Record<string, string>,
+  base: Record<string, any>,
+  keys: readonly string[],
+  parse?: (raw: Record<string, string>) => Record<string, unknown>
 ): Record<string, any> {
+  const parsed = parse?.(raw) ?? {}
   const next: Record<string, any> = {}
   for (const k of keys) {
-    if (k in base) next[k] = base[k]
-  }
-  if (parse) {
-    const raw: Record<string, string> = {}
-    for (const k of keys) {
-      const s = firstStr(query[prefix + k])
-      if (s !== undefined && s !== '') raw[k] = s
+    if (Object.prototype.hasOwnProperty.call(parsed, k)) {
+      if (parsed[k] !== undefined) next[k] = parsed[k]
+      else if (k in base) next[k] = base[k]
+    } else if (k in raw || k in base) {
+      next[k] = coerceKey(k, raw[k], base[k])
     }
-    const sanitized = parse(raw)
-    for (const k of keys) {
-      if (k in sanitized && sanitized[k] !== undefined) next[k] = sanitized[k]
-    }
-    return next
-  }
-  for (const k of keys) {
-    const s = firstStr(query[prefix + k])
-    if (s !== undefined) next[k] = coerceValue(s, base[k])
   }
   return next
 }
 
-function applyTrackedState(target: Record<string, any>, next: Record<string, any>, keys: string[]) {
+/** Assigns the keys of `next` that differ from `target` (missing ones are deleted); true when any changed. */
+function assignChanged(target: Record<string, any>, next: Record<string, any>, keys: readonly string[]): boolean {
+  let changed = false
   for (const k of keys) {
+    if (k in next ? sameVal(target[k], next[k]) : !(k in target)) continue
+    changed = true
     if (k in next) target[k] = next[k]
-    else if (k in target) delete target[k]
+    else delete target[k]
+  }
+  return changed
+}
+
+/** Debounced call: `run(delay)` restarts the wait (<= 0 runs on the next microtask); repeated runs coalesce. */
+export function debouncer(fn: () => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let token = 0
+  const cancel = () => {
+    clearTimeout(timer)
+    token++
+  }
+  const run = (delay: number) => {
+    cancel()
+    if (delay > 0) timer = setTimeout(fn, delay)
+    else {
+      const mine = token
+      void Promise.resolve().then(() => mine === token && fn())
+    }
+  }
+  return { run, cancel }
+}
+
+// ---------------------------------------------------------------------------
+// Router access
+
+interface RouteAdapter {
+  owner: object
+  path: () => string
+  query: () => LocationQuery
+  push?: (query: Record<string, any>) => unknown
+  replace?: (query: Record<string, any>) => unknown
+}
+
+function navigators(r: Partial<Router> | null | undefined): Pick<RouteAdapter, 'push' | 'replace'> {
+  const replace = typeof r?.replace === 'function' ? (query: Record<string, any>) => r.replace!({ query }) : undefined
+  return { push: typeof r?.push === 'function' ? query => r.push!({ query }) : replace, replace }
+}
+
+function fromRouter(r: Router | null | undefined): RouteAdapter | null {
+  if (!r?.currentRoute?.value) return null
+  return { owner: r, path: () => r.currentRoute.value.path, query: () => r.currentRoute.value.query, ...navigators(r) }
+}
+
+/** A vue-router export, or undefined when a spec mocks vue-router without it. */
+function routerExport<K extends keyof typeof vueRouter>(key: K): (typeof vueRouter)[K] | undefined {
+  return key in vueRouter ? vueRouter[key] : undefined
+}
+
+function resolveRoute(explicit?: Router): RouteAdapter | null {
+  const direct = fromRouter(explicit ?? peekHost()?.router)
+  if (direct || !getCurrentInstance()) return direct
+  const rKey = routerExport('routerKey')
+  const lKey = routerExport('routeLocationKey')
+  const r = rKey ? inject<Router | null>(rKey, null) : routerExport('useRouter')?.()
+  const viaRouter = fromRouter(r)
+  if (viaRouter) return viaRouter
+  const route = lKey ? inject<RouteLocationNormalizedLoaded | null>(lKey, null) : routerExport('useRoute')?.()
+  return route?.query ? { owner: r ?? route, path: () => route.path ?? '/', query: () => route.query, ...navigators(r) } : null
+}
+
+function inUrlScope(): boolean {
+  return getCurrentInstance() ? inject<boolean>(URL_SCOPE_KEY, true) !== false : true
+}
+
+function isDev(): boolean {
+  const env = (import.meta as { env?: { DEV?: boolean } }).env
+  if (typeof env?.DEV === 'boolean') return env.DEV
+  return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.NODE_ENV !== 'production'
+}
+
+const claimedByRouter = new WeakMap<object, Map<string, Set<string>>>()
+
+/**
+ * Claims `queryKeys` on `routePath` for the lifetime of the active effect
+ * scope. Returns false when another mounted list on the same route already
+ * owns any of them (the newcomer then stays in memory). Outside an effect
+ * scope (plain unit tests), claims are not held.
+ */
+function claimRouteKeys(owner: object, routePath: string, queryKeys: readonly string[]): boolean {
+  if (!getCurrentScope()) return true
+  let byPath = claimedByRouter.get(owner)
+  if (!byPath) claimedByRouter.set(owner, (byPath = new Map()))
+  let active = byPath.get(routePath)
+  if (!active) byPath.set(routePath, (active = new Set()))
+  const taken = queryKeys.filter(k => active.has(k))
+  if (taken.length) {
+    if (isDev()) console.warn(`[@sub2api/host] URL query keys ${taken.join(', ')} on ${routePath} are already synchronized by another list; this one stays in memory (use a prefix).`)
+    return false
+  }
+  for (const k of queryKeys) active.add(k)
+  onScopeDispose(() => {
+    for (const k of queryKeys) active.delete(k)
+    if (!active.size) byPath.delete(routePath)
+  })
+  return true
+}
+
+// ---------------------------------------------------------------------------
+// Per-router navigation state: one merged navigation per microtask, writes
+// stacked on the navigation still in flight, no writes while leaving the route.
+
+interface Target {
+  path: string
+  query: LocationQuery
+  /** The route location seen by beforeEach, matched again in afterEach. */
+  nav?: unknown
+}
+
+interface Batch {
+  route: RouteAdapter
+  patch: Record<string, string | undefined>
+  mode: NavMode
+}
+
+interface RouterSyncState {
+  /** The navigation in flight (ours, or any seen by beforeEach). */
+  inflight: Target | null
+  queue: Map<string, Batch>
+  scheduled: boolean
+  leaveListeners: Set<(path: string) => void>
+  stopGuards?: () => void
+}
+
+const syncByRouter = new WeakMap<object, RouterSyncState>()
+
+function routerState(owner: object): RouterSyncState {
+  let st = syncByRouter.get(owner)
+  if (!st) syncByRouter.set(owner, (st = { inflight: null, queue: new Map(), scheduled: false, leaveListeners: new Set() }))
+  return st
+}
+
+const isLeaving = (st: RouterSyncState, routePath: string) => !!st.inflight && st.inflight.path !== routePath
+
+/** Tracks navigations of a real router (beforeEach / afterEach / onError) while any sync instance lives. */
+function trackNavigation(st: RouterSyncState, owner: object, onLeave: (path: string) => void) {
+  const r = owner as Partial<Router>
+  if (typeof r.beforeEach !== 'function' || typeof r.afterEach !== 'function' || !getCurrentScope()) return
+  st.leaveListeners.add(onLeave)
+  if (!st.stopGuards) {
+    const offs = [
+      r.beforeEach(to => {
+        st.inflight = { path: to.path, query: to.query, nav: to }
+        for (const l of st.leaveListeners) l(to.path)
+      }),
+      r.afterEach(to => {
+        if (st.inflight?.nav === to) st.inflight = null
+      }),
+      r.onError?.(() => {
+        st.inflight = null
+      })
+    ]
+    st.stopGuards = () => offs.forEach(off => off?.())
+  }
+  onScopeDispose(() => {
+    st.leaveListeners.delete(onLeave)
+    if (st.leaveListeners.size) return
+    st.stopGuards?.()
+    st.stopGuards = undefined
+  })
+}
+
+function patchQuery(base: LocationQuery, patch: Record<string, string | undefined>): Record<string, any> | null {
+  const next: Record<string, any> = { ...base }
+  let changed = false
+  for (const [qk, want] of Object.entries(patch)) {
+    if (want === undefined ? !(qk in next) : firstStr(next[qk]) === want) continue
+    changed = true
+    if (want === undefined) delete next[qk]
+    else next[qk] = want
+  }
+  return changed ? next : null
+}
+
+function flushQueue(st: RouterSyncState) {
+  st.scheduled = false
+  const batches = [...st.queue]
+  st.queue.clear()
+  for (const [path, { route, patch, mode }] of batches) {
+    const base = st.inflight ?? { path: route.path(), query: route.query() }
+    if (base.path !== path) continue
+    const query = patchQuery(base.query, patch)
+    if (!query) continue
+    const mine: Target = { path, query }
+    st.inflight = mine
+    const nav = mode === 'push' ? route.push?.(query) : route.replace?.(query)
+    void Promise.resolve(nav)
+      .catch(() => {})
+      .finally(() => {
+        if (st.inflight === mine) st.inflight = null
+      })
   }
 }
 
-function sameTrackedVal(cur: unknown, next: unknown, hasBase: boolean): boolean {
-  if (cur === next) return true
-  if (!hasBase && (cur === '' || cur === undefined) && (next === '' || next === undefined)) return true
-  return false
+function submit(st: RouterSyncState, route: RouteAdapter, path: string, patch: Record<string, string | undefined>, mode: NavMode) {
+  const batch = st.queue.get(path)
+  if (batch) {
+    Object.assign(batch.patch, patch)
+    if (mode === 'replace') batch.mode = 'replace'
+    batch.route = route
+  } else st.queue.set(path, { route, patch: { ...patch }, mode })
+  if (st.scheduled) return
+  st.scheduled = true
+  void Promise.resolve().then(() => flushQueue(st))
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number, max?: number): number {
-  if (raw === undefined || !/^\d+$/.test(raw)) return fallback
-  const n = Number(raw)
-  if (!Number.isSafeInteger(n) || n < 1 || (max !== undefined && n > max)) return fallback
-  return n
+// ---------------------------------------------------------------------------
+// The sync kernel
+
+interface QuerySyncSpec {
+  router?: Router
+  prefix: string
+  /** State keys (unprefixed) owned in the URL. */
+  keys: readonly string[]
+  /** Current state as URL strings by state key (undefined = absent). */
+  encode: () => Record<string, string | undefined>
+  /** Writes present URL strings (by state key) into the state; true when it changed. */
+  apply: (raw: Record<string, string>) => boolean
+  /** Runs after an external URL change was applied and the applying window closed. */
+  onExternal?: () => void
+}
+
+export interface QuerySync {
+  /** Writes the state to the URL after `delay` (debounced). */
+  schedule: (delay: number) => void
+  /** Writes the state now; `mode` defaults to push for a page-only change, replace otherwise. */
+  syncNow: (mode?: NavMode) => void
+  /** True while a URL change made elsewhere is being applied to the state. */
+  isApplying: () => boolean
 }
 
 /**
- * Reactive filter / table state bidirectionally synchronized with the current
- * route's URL query parameters via `HostContext.router` (`router.replace`).
- *
- * - Default values (matching `defaults`) are omitted so clean URLs stay clean.
- * - Unrelated query keys on the route (`?tab=`, `?edit=`, etc.) are preserved.
- * - Automatically falls back to pure in-memory `reactive` state inside modals /
- *   drawers (`OverlaySurface`), when another primary table on the same route
- *   already owns the same query keys, or in unit tests without a host router.
+ * The single URL <-> state primitive behind `useUrlState` and `useList`.
+ * Hydrates the state synchronously, then:
+ * - reacts only when its own query keys change in the URL (a snapshot of what
+ *   it last read or wrote), so other code navigating on the same route never
+ *   rolls back the state or drops a pending write;
+ * - submits patches of its own keys to a per-router queue merged into one
+ *   navigation per microtask and stacked on the navigation still in flight;
+ * - never navigates while the router is leaving the route;
+ * - re-writes the URL after applying an external change when a watcher
+ *   derived another value meanwhile.
+ * Returns null when the URL is out of reach (overlay, no router, key clash).
  */
-export function useUrlState<T extends Record<string, any>>(defaults: T, opts: UrlStateOptions = {}): T {
-  const base = { ...defaults }
-  const state = reactive({ ...base }) as T
-  if (!inUrlScope()) return state
-  const route = resolveRoute(opts.router)
-  if (!route) return state
-
-  const prefix = opts.prefix ?? ''
-  const omit = new Set(opts.omit ?? [])
-  const allKeys = [...new Set([...Object.keys(base), ...(opts.keys ?? [])])]
-  const keys = allKeys.filter(k => !omit.has(k))
-  if (!keys.length) return state
-
+export function createQuerySync(spec: QuerySyncSpec): QuerySync | null {
+  if (!spec.keys.length || !inUrlScope()) return null
+  const route = resolveRoute(spec.router)
+  if (!route) return null
   const routePath = route.path()
-  const queryKeys = keys.map(k => prefix + k)
-  if (!claimRouteKeys(route.owner, routePath, queryKeys)) return state
+  const qk = (k: string) => spec.prefix + k
+  const queryKeys = spec.keys.map(qk)
+  if (!claimRouteKeys(route.owner, routePath, queryKeys)) return null
 
-  // Synchronous initial hydration before callers trigger their first fetch.
-  const initial = readFiltersFromQuery(route.query(), base, keys, prefix, opts.parse)
-  applyTrackedState(state as Record<string, any>, initial, keys)
-
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let applyingRoute = false
-  const delay = opts.debounce ?? 250
-
-  function syncNow() {
-    clearTimeout(timer)
-    if (!route!.replace || route!.path() !== routePath) return
-    const nextQuery: Record<string, any> = { ...route!.query() }
-    let changed = false
-    for (const k of keys) {
-      const qk = prefix + k
-      const val = (state as Record<string, any>)[k]
-      const want = isDefaultValue(val, base[k]) ? undefined : String(val)
-      const cur = firstStr(nextQuery[qk])
-      if (want === undefined) {
-        if (qk in nextQuery) {
-          delete nextQuery[qk]
-          changed = true
-        }
-      } else if (cur !== want) {
-        nextQuery[qk] = want
-        changed = true
-      }
+  const st = routerState(route.owner)
+  const pageKey = qk('page')
+  const read = (query: LocationQuery) => Object.fromEntries(queryKeys.map(k => [k, firstStr(query[k])]))
+  const rawOf = (owned: Record<string, string | undefined>) => {
+    const raw: Record<string, string> = {}
+    for (const k of spec.keys) {
+      const s = owned[qk(k)]
+      if (s !== undefined) raw[k] = s
     }
-    if (changed) void Promise.resolve(route!.replace(nextQuery)).catch(() => {})
+    return raw
+  }
+  const wanted = () => {
+    const enc = spec.encode()
+    return Object.fromEntries(spec.keys.map(k => [qk(k), enc[k]]))
   }
 
-  watch(
-    () => keys.map(k => (state as Record<string, any>)[k]),
-    () => {
-      if (applyingRoute) return
-      clearTimeout(timer)
-      if (delay <= 0) void nextTick(syncNow)
-      else timer = setTimeout(syncNow, delay)
-    },
-    { flush: 'sync' }
-  )
+  let snap = read(route.query())
+  spec.apply(rawOf(snap))
+  let applying = false
+  const syncNow = (mode?: NavMode) => {
+    pending.cancel()
+    if (!route.replace || route.path() !== routePath || isLeaving(st, routePath)) return
+    const want = wanted()
+    const changed = queryKeys.filter(k => want[k] !== snap[k])
+    if (!changed.length) return
+    snap = want
+    submit(st, route, routePath, want, mode ?? (changed.every(k => k === pageKey) ? 'push' : 'replace'))
+  }
+  const pending = debouncer(() => syncNow())
 
   watch(
     () => [route.path(), route.query()] as const,
     ([path, query]) => {
       if (path !== routePath) return
-      const incoming = readFiltersFromQuery(query, base, keys, prefix, opts.parse)
-      if (!keys.some(k => !sameTrackedVal((state as Record<string, any>)[k], incoming[k], k in base))) return
-      clearTimeout(timer)
-      applyingRoute = true
-      applyTrackedState(state as Record<string, any>, incoming, keys)
+      const owned = read(query)
+      if (queryKeys.every(k => owned[k] === snap[k])) return
+      snap = owned
+      pending.cancel()
+      applying = true
+      const changed = spec.apply(rawOf(owned))
       void nextTick(() => {
-        applyingRoute = false
+        applying = false
+        syncNow('replace')
+        if (changed) spec.onExternal?.()
       })
     }
   )
 
-  if (getCurrentScope()) onScopeDispose(() => clearTimeout(timer))
-  return state
+  trackNavigation(st, route.owner, path => path !== routePath && pending.cancel())
+  if (getCurrentScope()) onScopeDispose(() => pending.cancel())
+  return { schedule: pending.run, syncNow, isApplying: () => applying }
+}
+
+// ---------------------------------------------------------------------------
+// Public wrappers
+
+/**
+ * Reactive filter / table state bidirectionally synchronized with the current
+ * route's URL query parameters via `HostContext.router`.
+ *
+ * - Default values are omitted so clean URLs stay clean; unrelated query keys
+ *   (`?tab=`, `?edit=`) are preserved.
+ * - A change of `page` alone pushes a history entry; every other change replaces.
+ * - Falls back to plain in-memory state inside modals / drawers
+ *   (`OverlaySurface`), when another list on the same route already owns the
+ *   same query keys, or without a router.
+ */
+export function useUrlState<T extends Record<string, any>>(defaults: T, opts: UrlStateOptions<T> = {}): T {
+  const base: Record<string, any> = { ...defaults }
+  const state = reactive({ ...base }) as Record<string, any>
+  const omit = new Set<string>(opts.omit ?? [])
+  const keys = [...new Set([...Object.keys(base), ...(opts.keys ?? [])])].filter(k => !omit.has(k))
+  const sync = createQuerySync({
+    router: opts.router,
+    prefix: opts.prefix ?? '',
+    keys,
+    encode: () => encodeState(state, base, keys),
+    apply: raw => assignChanged(state, decodeState(raw, base, keys, opts.parse), keys),
+    onExternal: opts.onExternalChange
+  })
+  if (sync) {
+    const delay = opts.debounce ?? 250
+    watch(
+      () => keys.map(k => state[k]),
+      () => sync.isApplying() || sync.schedule(delay),
+      { flush: 'sync' }
+    )
+  }
+  return state as T
 }
 
 export interface ListUrlBinding {
-  syncNow: () => void
+  syncNow: (mode?: NavMode) => void
   isApplyingRoute: () => boolean
 }
 
-/** Internal URL binding shared by `useList` when `opts.url` is enabled. */
+const PAGE_KEYS = ['page', 'page_size'] as const
+
+/** Internal URL binding of `useList` when `opts.url` is enabled. */
 export function bindListUrl(args: {
   filters: Record<string, any>
   defaults: Record<string, any>
   page: Ref<number>
   pageSize: Ref<number>
   defaultPageSize: number
-  opts: UrlStateOptions
+  opts: ListUrlOptions<any>
   onExternalChange: () => void
 }): ListUrlBinding | null {
-  if (!inUrlScope()) return null
-  const route = resolveRoute(args.opts.router)
-  if (!route) return null
-
-  const getDefaults = () => (typeof args.opts.defaults === 'function' ? args.opts.defaults() : (args.opts.defaults ?? args.defaults))
-  const base0 = getDefaults()
-  const prefix = args.opts.prefix ?? ''
-  const omit = new Set(args.opts.omit ?? [])
-  const allKeys = [...new Set([...Object.keys(base0), ...(args.opts.keys ?? [])])]
-  const filterKeys = allKeys.filter(k => !omit.has(k) && k !== 'page' && k !== 'page_size')
-  const trackPage = !omit.has('page')
-  const trackPageSize = !omit.has('page_size')
-  const pageKey = prefix + 'page'
-  const sizeKey = prefix + 'page_size'
-
-  const ownedQueryKeys = [
-    ...filterKeys.map(k => prefix + k),
-    ...(trackPage ? [pageKey] : []),
-    ...(trackPageSize ? [sizeKey] : [])
-  ]
-  const routePath = route.path()
-  if (!claimRouteKeys(route.owner, routePath, ownedQueryKeys)) return null
-
-  const q0 = route.query()
-  const initialFilters = readFiltersFromQuery(q0, base0, filterKeys, prefix, args.opts.parse)
-  applyTrackedState(args.filters, initialFilters, filterKeys)
-  if (trackPage) args.page.value = parsePositiveInt(firstStr(q0[pageKey]), 1)
-  if (trackPageSize) args.pageSize.value = parsePositiveInt(firstStr(q0[sizeKey]), args.defaultPageSize, 500)
-
-  let applyingRoute = false
-
-  function syncNow() {
-    if (!route!.replace || route!.path() !== routePath) return
-    const curDefaults = getDefaults()
-    const nextQuery: Record<string, any> = { ...route!.query() }
-    let changed = false
-
-    const setParam = (qk: string, want: string | undefined) => {
-      const cur = firstStr(nextQuery[qk])
-      if (want === undefined) {
-        if (qk in nextQuery) {
-          delete nextQuery[qk]
-          changed = true
-        }
-      } else if (cur !== want) {
-        nextQuery[qk] = want
-        changed = true
-      }
-    }
-
-    for (const k of filterKeys) {
-      const val = args.filters[k]
-      setParam(prefix + k, isDefaultValue(val, curDefaults[k]) ? undefined : String(val))
-    }
-    if (trackPage) setParam(pageKey, args.page.value > 1 ? String(args.page.value) : undefined)
-    if (trackPageSize) setParam(sizeKey, args.pageSize.value !== args.defaultPageSize ? String(args.pageSize.value) : undefined)
-
-    if (changed) void Promise.resolve(route!.replace(nextQuery)).catch(() => {})
-  }
-
-  watch(
-    () => [route.path(), route.query()] as const,
-    ([path, query]) => {
-      if (path !== routePath) return
-      const curDefaults = getDefaults()
-      const nextFilters = readFiltersFromQuery(query, curDefaults, filterKeys, prefix, args.opts.parse)
-      const nextPage = trackPage ? parsePositiveInt(firstStr(query[pageKey]), 1) : args.page.value
-      const nextSize = trackPageSize ? parsePositiveInt(firstStr(query[sizeKey]), args.defaultPageSize, 500) : args.pageSize.value
-      const filtersDiff = filterKeys.some(k => !sameTrackedVal(args.filters[k], nextFilters[k], k in curDefaults))
-      const pageDiff = args.page.value !== nextPage || args.pageSize.value !== nextSize
-      if (!filtersDiff && !pageDiff) return
-
-      applyingRoute = true
-      applyTrackedState(args.filters, nextFilters, filterKeys)
-      args.page.value = nextPage
-      args.pageSize.value = nextSize
-      args.onExternalChange()
-      void nextTick(() => {
-        applyingRoute = false
-      })
-    }
+  const { filters, page, pageSize, opts } = args
+  const getDefaults = (): Record<string, any> => (typeof opts.defaults === 'function' ? opts.defaults() : (opts.defaults ?? args.defaults))
+  const omit = new Set<string>(opts.omit ?? [])
+  const filterKeys = [...new Set([...Object.keys(getDefaults()), ...(opts.keys ?? [])])].filter(
+    k => !omit.has(k) && !(PAGE_KEYS as readonly string[]).includes(k)
   )
+  const pageKeys = PAGE_KEYS.filter(k => !omit.has(k))
+  const pageDefaults = () => ({ page: 1, page_size: args.defaultPageSize })
 
-  return {
-    syncNow,
-    isApplyingRoute: () => applyingRoute
+  const sync = createQuerySync({
+    router: opts.router,
+    prefix: opts.prefix ?? '',
+    keys: [...filterKeys, ...pageKeys],
+    encode: () => ({
+      ...encodeState(filters, getDefaults(), filterKeys),
+      ...encodeState({ page: page.value, page_size: pageSize.value }, pageDefaults(), pageKeys)
+    }),
+    apply: raw => {
+      const changed = assignChanged(filters, decodeState(raw, getDefaults(), filterKeys, opts.parse), filterKeys)
+      const paging = { page, page_size: pageSize }
+      let moved = false
+      for (const k of pageKeys) {
+        const v = coerceKey(k, raw[k], pageDefaults()[k]) as number
+        moved ||= paging[k].value !== v
+        paging[k].value = v
+      }
+      return changed || moved
+    },
+    onExternal: args.onExternalChange
+  })
+  return sync && { syncNow: sync.syncNow, isApplyingRoute: sync.isApplying }
+}
+
+// ---------------------------------------------------------------------------
+// Draft filters
+
+export interface DraftFiltersOptions<F extends Record<string, any>, D extends Record<string, any> = F> {
+  /** Draft of the applied filters (default: a shallow copy). */
+  toDraft?: (applied: F) => D
+  /** Filters applied from the draft (default: a shallow copy). */
+  fromDraft?: (draft: D) => Partial<F>
+  /** Called after the draft was re-pulled from the applied filters. */
+  onSync?: (draft: D, applied: F) => void
+  /** Draft that `reset()` starts from (default: the draft at creation). */
+  initial?: D | (() => D)
+}
+
+export interface DraftFilters<D extends Record<string, any>> {
+  draft: D
+  /** Projects `draft` into `applied`; returns `true` when at least one key in `applied` changed. */
+  apply: () => boolean
+  /** Resets `draft` (to initial draft snapshot merged with `overrides`) and applies immediately; returns `true` when `applied` changed. */
+  reset: (overrides?: Partial<D>) => boolean
+  /** Re-pulls `draft` from `applied`. */
+  sync: () => void
+}
+
+/**
+ * A filter form edited as a draft and applied on demand (search box + Search
+ * button) over the applied filters (`list.filters`): URL hydration and
+ * Back / Forward changes of `applied` flow back into the draft.
+ */
+export function useDraftFilters<F extends Record<string, any>, D extends Record<string, any> = F>(
+  applied: F,
+  opts: DraftFiltersOptions<F, D> = {}
+): DraftFilters<D> {
+  const toDraft = opts.toDraft ?? ((a: F) => ({ ...a }) as unknown as D)
+  const fromDraft = opts.fromDraft ?? ((d: D) => ({ ...d }) as unknown as Partial<F>)
+  const start = toDraft(applied)
+  const initial = (): D => (typeof opts.initial === 'function' ? (opts.initial as () => D)() : { ...(opts.initial ?? start) })
+  const draft = reactive({ ...start }) as D
+
+  function sync() {
+    Object.assign(draft, toDraft(applied))
+    opts.onSync?.(draft, applied)
   }
+  function apply(): boolean {
+    let changed = false
+    for (const [k, v] of Object.entries(fromDraft(draft))) {
+      if (applied[k] === v) continue
+      ;(applied as Record<string, any>)[k] = v
+      changed = true
+    }
+    return changed
+  }
+  function reset(overrides: Partial<D> = {}): boolean {
+    Object.assign(draft, initial(), overrides)
+    return apply()
+  }
+
+  watch(() => ({ ...applied }), sync)
+  return { draft, apply, reset, sync }
 }
