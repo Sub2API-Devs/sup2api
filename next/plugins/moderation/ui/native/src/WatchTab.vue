@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { urlEnum, urlInt, useDraftFilters } from '@sub2api/host'
 import {
   SAlert,
   SBadge,
@@ -61,47 +62,46 @@ const catalog = useCatalog()
 const { compact } = useViewport()
 
 const meta = ref<WatchListMeta | null>(null)
-// user_id / user_text: the user picker's picked id or name search, never both
-const emptyFilter = () => ({ new_only: false, category: '', sort: 'new', user_id: '', user_text: '' })
-const filter = reactive(emptyFilter())
+const SORTS = ['new', 'last_hit', 'severity', 'total'] as const
+const emptyFilter = () => ({ new_only: false, category: '', sort: 'new' })
+type Filter = ReturnType<typeof emptyFilter>
+/** The user picker (a picked id or a name search, never both), resolved to user_id / user_ids. */
+const user = reactive({ id: '', text: '' })
 const users = useUserFilter()
-const query = () => ({ new_only: filter.new_only || '', category: filter.category, sort: filter.sort, user_id: users.query.value.user_id ?? '', user_ids: users.query.value.user_ids ?? '' })
+const query = (f: Filter) => ({ new_only: f.new_only || '', category: f.category, sort: f.sort, user_id: users.query.value.user_id ?? '', user_ids: users.query.value.user_ids ?? '' })
 
-function parseWatchUrl(raw: Record<string, string>) {
-  const uid = raw.user_id && /^[1-9]\d*$/.test(raw.user_id) && Number.isSafeInteger(Number(raw.user_id)) ? Number(raw.user_id) : ''
-  return {
-    ...(raw.new_only === 'true' || raw.new_only === '1' ? { new_only: true } : {}),
-    ...(raw.category ? { category: raw.category } : {}),
-    ...(raw.sort && ['new', 'last_hit', 'severity', 'total'].includes(raw.sort) ? { sort: raw.sort } : {}),
-    ...(uid ? { user_id: uid } : {})
-  }
-}
+// Bad values are dropped; new_only is '' (the default) or true.
+const parseWatchUrl = (raw: Record<string, string>) => ({
+  new_only: urlEnum(raw.new_only, ['1', 'true']) && true,
+  sort: urlEnum(raw.sort, SORTS),
+  user_id: urlInt(raw.user_id)
+})
 
-const list = useWatchList(query(), (m) => (meta.value = m), {
+const list = useWatchList(query(emptyFilter()), (m) => (meta.value = m), {
   url: { prefix: 'watch_', omit: ['user_ids'], parse: parseWatchUrl }
 })
 const error = computed(() => (list.error.value ? errorMessage(list.error.value, t('watch.loadFailed')) : ''))
-const apply = () => applyFilters(list.filters, query())
-function syncWatchFilter() {
-  const f = list.filters
-  filter.new_only = f.new_only === true || f.new_only === 'true'
-  filter.category = String(f.category ?? '')
-  filter.sort = String(f.sort || 'new')
-  if ((f.user_id || '') !== (users.query.value.user_id ?? '')) {
-    filter.user_id = f.user_id ? String(f.user_id) : ''
-    filter.user_text = ''
-    void users.resolve(filter.user_id, '')
+// The form follows the applied filters (URL, Back / Forward); a user filter
+// applied elsewhere is resolved again.
+const drafts = useDraftFilters<Record<string, unknown>, Filter>(list.filters, {
+  toDraft: f => ({ new_only: f.new_only === true || f.new_only === 'true', category: String(f.category ?? ''), sort: String(f.sort || 'new') }),
+  onSync: (_d, f) => {
+    if ((f.user_id || '') === (users.query.value.user_id ?? '')) return
+    Object.assign(user, { id: f.user_id ? String(f.user_id) : '', text: '' })
+    void users.resolve(user.id, '')
   }
-}
-syncWatchFilter()
-watch(() => [list.filters.new_only, list.filters.category, list.filters.sort, list.filters.user_id], syncWatchFilter)
+})
+const filter = drafts.draft
+drafts.sync()
+const apply = () => applyFilters(list.filters, query(filter))
 watch(() => [filter.new_only, filter.category, filter.sort], apply)
 
 async function search() {
-  if ((await users.resolve(filter.user_id, filter.user_text)) && !apply()) list.reload()
+  if ((await users.resolve(user.id, user.text)) && !apply()) list.reload()
 }
 function reset() {
   Object.assign(filter, emptyFilter())
+  Object.assign(user, { id: '', text: '' })
   search()
 }
 /** The rules block (a settings page): its unsaved edits ask before leaving (ModerationDashboard). */
@@ -115,7 +115,7 @@ defineExpose({
 
 /** A select without a label: its first option reads "<name>: all". */
 const anyOf = (name: string, options: SelectOption[]) => [{ value: '', label: t('events.anyOf', { name }) }, ...options]
-const sortOptions = computed(() => enumOptions('watchList.sort', ['new', 'last_hit', 'severity', 'total']).map((o) => ({ ...o, label: host.i18n.t('ui.filterChip', { label: t('watchList.sortBy'), value: o.label }) })))
+const sortOptions = computed(() => enumOptions('watchList.sort', SORTS).map((o) => ({ ...o, label: host.i18n.t('ui.filterChip', { label: t('watchList.sortBy'), value: o.label }) })))
 const categories = useCategoryOptions()
 const categoryOptions = computed(() => anyOf(t('watchList.category'), categories.value))
 
@@ -127,7 +127,7 @@ const advanced = computed<Array<FilterField<AdvancedKey> & { searchable?: boolea
 const chips = computed(() => filterChips(advanced.value, filter))
 /** Bar filters off their default (the phone sheet adds the chips to its badge). */
 const activeCount = computed(() => [filter.new_only, filter.sort !== 'new'].filter(Boolean).length)
-const dirty = computed(() => activeCount.value + chips.value.length > 0 || filter.user_id !== '' || filter.user_text !== '')
+const dirty = computed(() => activeCount.value + chips.value.length > 0 || user.id !== '' || user.text !== '')
 function removeChip(key: string) {
   filter[key as AdvancedKey] = ''
 }
@@ -224,7 +224,7 @@ const showUser = (id: number) => emit('show-user', id)
       <SFilterBar :aria-label="t('filter')" :active-count="activeCount" :advanced-count="chips.length" :dirty="dirty" :on-reset="reset" @done="search">
         <template #primary>
           <SField :error="users.error.value" class="mod-filter-lg">
-            <EntityPicker v-model:id="filter.user_id" v-model:text="filter.user_text" kind="user" size="sm" :placeholder="t('events.user')" @change="search" />
+            <EntityPicker v-model:id="user.id" v-model:text="user.text" kind="user" size="sm" :placeholder="t('events.user')" @change="search" />
           </SField>
         </template>
         <SSelect v-model="filter.sort" size="sm" class="mod-filter-sm" :options="sortOptions" :aria-label="t('watchList.sortBy')" :title="t('watchList.sortBy')" />
