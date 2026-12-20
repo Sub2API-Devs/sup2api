@@ -2,10 +2,9 @@
 // System → Scheduled tasks (TASK-FRAMEWORK-DESIGN §10.3): an overview, the
 // cluster tasks, a task × node matrix of the node tasks, and a drawer with
 // the history of one task.
-import { computed, ref, toRef, watch } from 'vue'
+import { computed, ref, toRef } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
-import { api, isApiError, useUrlState } from '@sub2api/host'
+import { api, isApiError, urlEnum, useUrlState } from '@sub2api/host'
 import { SAutoRefresh, SBadge, SButton, SDateTime, SDropdown, SFilterBar, SGrid, SHint, SInput, SPageHeader, SSelect, SStatCard, SStatusBadge, SSwitch, STable, STabs, toast, useAutoRefresh, type TableColumn } from '@sub2api/ui'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/errors'
@@ -19,7 +18,6 @@ const REFRESH_CHOICES = [0, 10, 30, 60]
 
 const { t, te, locale } = useI18n()
 const auth = useAuthStore()
-const route = useRoute(), router = useRouter()
 const canRun = computed(() => auth.has('task:run'))
 const canManage = computed(() => auth.has('task:manage'))
 
@@ -27,8 +25,13 @@ const overview = ref<TasksOverview | null>(null)
 const loading = ref(true)
 const refreshing = ref(false)
 const refreshSeconds = ref(10)
-const tab = ref(route.query.tab === 'nodes' ? 'nodes' : 'cluster')
-const focusNode = ref(typeof route.query.node === 'string' ? route.query.node : '')
+// The tab and the node a link focuses (?node=, sorted first in the matrix) follow the URL, Back / Forward included.
+const location = useUrlState(
+  { tab: 'cluster' as 'cluster' | 'nodes', node: '' },
+  { debounce: 0, parse: raw => ({ tab: urlEnum(raw.tab, ['cluster', 'nodes'] as const) }) }
+)
+const tab = toRef(location, 'tab')
+const focusNode = toRef(location, 'node')
 const urlFilters = useUrlState({ q: '', source: '' as string | number | boolean | null, state: '' as string | number | boolean | null })
 const search = toRef(urlFilters, 'q')
 const source = toRef(urlFilters, 'source')
@@ -56,8 +59,6 @@ async function load(manual = false) {
 }
 useAutoRefresh(load, () => refreshSeconds.value * 1000)
 void load()
-
-watch(tab, (v) => { void router.replace({ query: { ...route.query, tab: v === 'cluster' ? undefined : v } }) })
 
 const tabs = computed(() => [
   { key: 'cluster', label: t('tasks.tabs.cluster'), badge: overview.value?.cluster.length },

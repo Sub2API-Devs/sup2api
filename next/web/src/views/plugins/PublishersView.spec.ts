@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { SFormModal } from '@sub2api/ui'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { i18n } from '@/i18n'
 import { INSTALLED, STORE, installedPlugin, serveStore, storePlugin } from '@/testing/marketFixtures'
 import { storePublishers } from './publishers/storePublishers'
@@ -76,6 +77,36 @@ describe('PublishersView', () => {
     expect(w.find('[data-testid="store-publishers"]').exists()).toBe(false)
     // The local tab alone: no tab bar.
     expect(w.findAll('[role="tab"]')).toHaveLength(0)
+    expect(w.get('[data-testid="local-publisher-id-rule"]').isVisible()).toBe(true)
+  })
+
+  async function routed(url: string) {
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/plugins/publishers', component: { render: () => null } }] })
+    await router.push(url)
+    const w = mount(PublishersView, { global: { plugins: [i18n, router], stubs: { teleport: true } } })
+    await flushPromises()
+    return { w, router }
+  }
+  const activeTab = (w: Awaited<ReturnType<typeof render>>) => w.get('[role="tab"][aria-selected="true"]').text()
+
+  it('opens the tab and the local page the URL names, and writes both back', async () => {
+    mocks.list.mockResolvedValue({ items: LOCAL, page: { total: 45 } })
+    const { w, router } = await routed('/plugins/publishers?tab=local&local_page=2')
+    expect(activeTab(w)).toContain(i18n.global.t('publishers.tabs.local'))
+    expect(mocks.list).toHaveBeenLastCalledWith('/publishers', { page: 2, page_size: 20 })
+    await w.findAll('[role="tab"]')[0].trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.query).toEqual({ local_page: '2' })
+    await router.push({ query: { tab: 'local', local_page: '3' } })
+    await flushPromises()
+    expect(activeTab(w)).toContain(i18n.global.t('publishers.tabs.local'))
+    expect(mocks.list).toHaveBeenLastCalledWith('/publishers', { page: 3, page_size: 20 })
+  })
+
+  it('keeps the local tab without the market permission, whatever the URL says', async () => {
+    mocks.perms = ['plugin:read', 'plugin:manage']
+    const { w } = await routed('/plugins/publishers?tab=store')
+    expect(w.find('[data-testid="store-publishers"]').exists()).toBe(false)
     expect(w.get('[data-testid="local-publisher-id-rule"]').isVisible()).toBe(true)
   })
 })

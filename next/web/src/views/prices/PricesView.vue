@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { api } from '@sub2api/host'
+import { api, urlEnum, urlId } from '@sub2api/host'
 import { SAlert, SBadge, SButton, SChip, SDropdown, SHint, SInput, SLink, SPageHeader, SPagination, SSelect, SSwitch, STable, type MenuAction, type TableColumn, type Tone } from '@sub2api/ui'
 import type { Price } from '@/api/types'
 import ModelBadge from '@/components/platform/ModelBadge.vue'
@@ -27,11 +27,7 @@ const { items, loading, error, page, pageSize, total, filters, reload } = useLis
   { mode: '', source: '', sync_source_id: '', q: '' },
   {
     url: {
-      parse: raw => ({
-        ...raw,
-        source: ['manual', 'sync'].includes(raw.source) ? raw.source : '',
-        sync_source_id: /^\d+$/.test(raw.sync_source_id || '') ? raw.sync_source_id : ''
-      })
+      parse: raw => ({ source: urlEnum(raw.source, ['manual', 'sync']), sync_source_id: urlId(raw.sync_source_id) })
     }
   }
 )

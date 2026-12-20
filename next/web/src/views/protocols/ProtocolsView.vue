@@ -5,11 +5,11 @@
 // goes by what a protocol carries (its domain: chat, images, embeddings,
 // count_tokens, other), then in the server's order. A protocol's
 // detail is a drawer the address names (?protocol=<id>&tab=<tab>), so other
-// pages can link to it.
-import { computed, onMounted, ref, watch } from 'vue'
+// pages can link to it. The search, filters and view are in the address too.
+import { computed, onMounted, ref, toRefs, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { api } from '@sub2api/host'
+import { api, urlEnum, useUrlState } from '@sub2api/host'
 import { SAlert, SBadge, SButton, SCheckbox, SEmpty, SHint, SInput, SLink, SPageHeader, SSegmented, SSelect, STable, toast, useViewport, type TableColumn } from '@sub2api/ui'
 import type { ProtocolEvent, ProtocolInfo } from '@/api/types'
 import ProblemIcon from '@/components/ProblemIcon.vue'
@@ -39,11 +39,13 @@ const loading = ref(false)
 /** A load answered: what the address names can be looked up. */
 const loaded = ref(false)
 const failed = ref<unknown>(null)
-const q = ref('')
-const platform = ref<string | null>(null)
-const domain = ref<string | null>(null)
-const attention = ref(false)
-const view = ref<'list' | 'matrix'>('list')
+// The search, the filters and the view follow the URL beside the drawer's ?protocol=&tab=.
+const { q, platform, domain, attention, view } = toRefs(
+  useUrlState(
+    { q: '', platform: '' as string | null, domain: '' as string | null, attention: false, view: 'list' as 'list' | 'matrix' },
+    { parse: (raw) => ({ view: urlEnum(raw.view, ['list', 'matrix'] as const) }) }
+  )
+)
 const matrix = ref<InstanceType<typeof ConversionMatrix>>()
 
 const nameOf = (p: ProtocolInfo) => protocolName(p.protocol, p.label)
