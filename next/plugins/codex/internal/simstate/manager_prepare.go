@@ -225,8 +225,9 @@ func (m *Manager) prepareTestPassthrough(ctx context.Context, in PrepareInput, p
 	return out
 }
 
-// batchPrefetchTurnKeys fetches L1 misses and 20s soft-revalidation keys (including kMeta and kReasoning
-// per [P1] F-04) in a SINGLE KVGetMany RPC.
+// batchPrefetchTurnKeys fetches L1 misses, 20s soft-revalidation keys (including kMeta and kReasoning
+// per [P1] F-04) and the cookie jar (always: the account's affinity cookies follow it across
+// nodes even before the writer's broadcast lands) in a SINGLE KVGetMany RPC.
 func (m *Manager) batchPrefetchTurnKeys(
 	ctx context.Context, in PrepareInput,
 	kCookies, kPool, kState,
@@ -236,7 +237,7 @@ func (m *Manager) batchPrefetchTurnKeys(
 	keys := make([]string, 0, 11)
 	ttls := make(map[string]time.Duration, 11)
 	softAges := map[string]time.Duration{
-		kCookies: SoftRefreshAge,
+		kCookies: kvstore.AlwaysRevalidate,
 		kPool:    SoftRefreshAge,
 	}
 	if in.TelemetryEnabled && !in.Ephemeral {

@@ -201,7 +201,8 @@ func TestManifestShape(t *testing.T) {
 	// Route path -> permission: authorization routes, then the usage reset
 	// routes (docs/PLUGIN-CODEX.md §10), then the default User-Agent the
 	// agent freeze reads (§47.4). The reset routes act on accounts the
-	// core checks the caller may act on (consume through its account action).
+	// core checks the caller may act on (consume through its account action);
+	// the subscription summary (§54) only reads accounts the caller may read.
 	wantRoutes := []struct {
 		method, path, permission string
 		accounts                 *manifest.RouteAccounts
@@ -211,6 +212,7 @@ func TestManifestShape(t *testing.T) {
 		{http.MethodPost, "/reset-credits/list", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{"body:account_id"}}},
 		{http.MethodPost, "/reset-credits/consume", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{manifest.AccountActionIDs}}},
 		{http.MethodPost, "/reset-credits/summary", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
+		{http.MethodPost, "/subscription/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodGet, codex.DefaultAgentPath, "codex:manage", nil},
 	}
 	if len(m.Routes) != len(wantRoutes) {
@@ -236,8 +238,13 @@ func TestManifestShape(t *testing.T) {
 			t.Errorf("route %s %s is not served: %v %s", r.Method, r.Path, err, resp.GetBody())
 		}
 	}
-	if len(m.UserPermissions) != 2 || m.UserPermissions[0].Key != "codex:manage" || m.UserPermissions[1].Key != "codex:reset" {
+	if len(m.UserPermissions) != 3 || m.UserPermissions[0].Key != "codex:manage" || m.UserPermissions[1].Key != "codex:reset" || m.UserPermissions[2].Key != "codex:view" {
 		t.Fatalf("userPermissions = %+v", m.UserPermissions)
+	}
+	// Viewing the cached plan is low risk, granted like the reset permission,
+	// so an upgrade adopts it without a new consent.
+	if v := m.UserPermissions[2]; v.Risk != "" || !reflect.DeepEqual(v.Defaults, m.UserPermissions[1].Defaults) {
+		t.Errorf("codex:view = %+v", v)
 	}
 	// Spending a reset cannot be undone; the permission says so.
 	if d := m.UserPermissions[1].Description; !strings.Contains(d["en"], "cannot be undone") || !strings.Contains(d["zh"], "不可撤回") {
@@ -254,9 +261,18 @@ func TestManifestShape(t *testing.T) {
 		a.Confirm["en"] == "" || a.Confirm["zh"] == "" || !slices.Equal(a.AccountTypes, accountTypes) {
 		t.Errorf("reset action = %+v", a)
 	}
-	for _, sl := range m.UI.Slots {
-		if sl.Permission != "codex:reset" || !slices.Equal(sl.AccountTypes, accountTypes) {
-			t.Errorf("slot %s = %+v", sl.Slot, sl)
+	// The plan badge sits before the reset badge in the same quota cell.
+	wantSlots := [][3]string{
+		{"account.list.quota", "CodexPlanBadge", "codex:view"},
+		{"account.list.quota", "CodexResetBadge", "codex:reset"},
+		{"account.detail.tabs", "CodexResetTab", "codex:reset"},
+	}
+	if len(m.UI.Slots) != len(wantSlots) {
+		t.Fatalf("slots = %+v", m.UI.Slots)
+	}
+	for i, sl := range m.UI.Slots {
+		if [3]string{sl.Slot, sl.Component, sl.Permission} != wantSlots[i] || !slices.Equal(sl.AccountTypes, accountTypes) {
+			t.Errorf("slot %d = %+v", i, sl)
 		}
 	}
 }
