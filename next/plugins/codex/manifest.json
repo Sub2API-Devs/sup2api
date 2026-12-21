@@ -23,7 +23,7 @@
   ],
 
   "events": {
-    "subscribe": ["account.updated", "account.status_changed", "account.deleted"],
+    "subscribe": ["account.created", "account.updated", "account.status_changed", "account.deleted"],
     "batchSize": 100
   },
 
@@ -254,8 +254,8 @@
       "reason": { "en": "Let only one device code poll at a time read and update an authorization session, so two concurrent polls (two tabs or two nodes) never both spend the single-use code; let only one usage reset of an account run at a time, so a double click never spends two resets; and coordinate per-account session slot allocation and single-owner client telemetry heartbeats across cluster nodes", "zh": "同一时间只允许一次设备码轮询读写授权会话，避免两次并发轮询（两个标签页或两个节点）都去使用一次性授权码；同一账号同一时间只允许一次用量重置，避免重复点击消耗两次；并在集群多节点之间协调每账号的会话槽位分配与单节点值班的客户端遥测心跳" } },
     { "id": "broadcast",
       "reason": { "en": "Broadcast per-account ChatGPT cookie updates, load-balancer affinity evictions, and client session slot state in real time across cluster nodes", "zh": "在集群多节点之间实时广播每个账号的 ChatGPT Cookie 变更、负载均衡粘性淘汰与客户端会话槽位状态" } },
-    { "id": "events", "scope": { "subscribe": ["account.updated", "account.status_changed", "account.deleted"] },
-      "reason": { "en": "Stop background client telemetry heartbeats and evict cached session, cookie, and turn state when an account is disabled, deleted, or its credentials or proxy change", "zh": "在账号停用、删除或凭证、代理变更时停止后台客户端遥测心跳并清理缓存的会话、Cookie 与轮次状态" } },
+    { "id": "events", "scope": { "subscribe": ["account.created", "account.updated", "account.status_changed", "account.deleted"] },
+      "reason": { "en": "Run the initial client cold-boot handshake when an account is created or re-authorized, and stop background client telemetry heartbeats and evict cached session, cookie, and turn state when an account is disabled, deleted, or its credentials or proxy change", "zh": "账号新建或重新授权时触发初始客户端冷启动握手；账号停用、删除或凭证、代理变更时停止后台客户端遥测心跳并清理缓存的会话、Cookie 与轮次状态" } },
     { "id": "routes.admin",
       "reason": { "en": "Authorization endpoints the account form calls (device code start/poll, Sign in with Codex start/exchange; the core sends their requests to OpenAI through the proxy chosen in the account form), the official usage reset endpoints (list, spend, cached counts) and the User-Agent of the accounts without their own, read by the operator-run User-Agent freeze", "zh": "账号表单调用的授权端点（设备码开始/轮询、Sign in with Codex 开始/换取；它们发往 OpenAI 的请求由核心经账号表单选择的代理发送）、官方用量重置端点（查询、使用、缓存次数），以及管理员手动执行的 User-Agent 冻结读取的“未自定义账号当前 User-Agent”" } },
     { "id": "ui.native",
