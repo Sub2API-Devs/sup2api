@@ -16,6 +16,7 @@ func (p *Plugin) registerRoutes() {
 	p.Handle(http.MethodPost, "/reset-credits/list", p.acct.HandleResetList)
 	p.Handle(http.MethodPost, "/reset-credits/consume", p.acct.HandleResetConsume)
 	p.Handle(http.MethodPost, "/reset-credits/summary", p.acct.HandleResetSummary)
+	p.Handle(http.MethodPost, "/subscription/summary", p.acct.HandleSubscriptionSummary)
 	p.Handle(http.MethodGet, DefaultAgentPath, p.acct.HandleDefaultAgent)
 }
 

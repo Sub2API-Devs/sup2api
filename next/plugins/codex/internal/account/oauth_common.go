@@ -228,6 +228,8 @@ func (s *Service) credentialsFromToken(tr TokenResponse, call RouteCall) Credent
 		InstallationID:   instID,
 		UserAgent:        call.FormUserAgent,
 		Originator:       call.FormOriginator,
+
+		SubscriptionActiveUntil: id.SubscriptionActiveUntil,
 	}
 }
 

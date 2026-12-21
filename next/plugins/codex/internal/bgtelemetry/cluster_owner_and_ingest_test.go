@@ -168,7 +168,7 @@ func newClusterHarness(t *testing.T) *clusterHarness {
 	var sp stubTelemetryPlugin
 	pluginsdktest.Start(t, &sp, pluginsdktest.Options{
 		Host: h.fh,
-		SDK:  []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.3")},
+		SDK:  []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.4")},
 	})
 	h.baseHost = &harnessNodeHost{Host: sp.host, ch: h, nodeID: "node-a"}
 	return h
@@ -179,7 +179,7 @@ func (h *clusterHarness) newNodeHost(t *testing.T, nodeID string) pluginsdk.Host
 	var sp stubTelemetryPlugin
 	pluginsdktest.Start(t, &sp, pluginsdktest.Options{
 		Host: h.fh,
-		SDK:  []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.3")},
+		SDK:  []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.4")},
 	})
 	return &harnessNodeHost{Host: sp.host, ch: h, nodeID: nodeID}
 }

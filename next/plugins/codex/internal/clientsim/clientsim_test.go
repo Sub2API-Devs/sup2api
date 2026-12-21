@@ -44,7 +44,7 @@ func newUnitHost(t *testing.T, nodeID string) (pluginsdk.Host, *pluginsdktest.Fa
 	noop := &noopPlatform{}
 	h := pluginsdktest.Start(t, noop, pluginsdktest.Options{
 		Host: fh,
-		SDK:  []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.3")},
+		SDK:  []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.4")},
 	})
 	_ = h
 	return noop.host, fh

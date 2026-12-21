@@ -48,6 +48,12 @@ func TestCodexStart(t *testing.T) {
 	if len(q) != len(want)+2 || len(q.Get("state")) != 43 || len(q.Get("code_challenge")) != 43 {
 		t.Errorf("query = %v", q)
 	}
+	// The parameters keep the official insertion order
+	// (codex-rs login/src/oauth/authorization.rs:21-41, server.rs:664-680).
+	if got, wantOrder := queryKeys(u.RawQuery), []string{"response_type", "client_id", "redirect_uri", "code_challenge",
+		"code_challenge_method", "state", "scope", "id_token_add_organizations", "codex_cli_simplified_flow", "originator"}; strings.Join(got, ",") != strings.Join(wantOrder, ",") {
+		t.Errorf("query order = %v, want %v", got, wantOrder)
+	}
 	// The stored verifier matches the challenge; the session is bound to
 	// its caller (Harness.Do is user 1).
 	kv, _ := h.Host.KVGet(context.Background(), &pluginv1.KVGetRequest{Namespace: kvCodex, Key: s.SessionID})
@@ -234,4 +240,14 @@ func TestParseCallback(t *testing.T) {
 			t.Errorf("%q: want an error", in)
 		}
 	}
+}
+
+// queryKeys lists the parameter names of a raw query or form in sent order.
+func queryKeys(raw string) []string {
+	var keys []string
+	for _, kv := range strings.Split(raw, "&") {
+		k, _, _ := strings.Cut(kv, "=")
+		keys = append(keys, k)
+	}
+	return keys
 }
