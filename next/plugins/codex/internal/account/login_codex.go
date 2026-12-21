@@ -56,20 +56,22 @@ func PKCEChallenge(verifier string) string {
 }
 
 // AuthorizeURL builds the official Sign in with Codex browser authorization URL
-// matching codex-rs/login/src/server.rs:build_authorize_url.
+// matching codex-rs/login/src/server.rs:build_authorize_url, keeping the official
+// parameter insertion order (authorization.rs:21-41, server.rs:591-595).
 func AuthorizeURL(authBase, state, verifier, originator string) string {
-	q := url.Values{}
-	q.Set("response_type", "code")
-	q.Set("client_id", CodexClientID)
-	q.Set("redirect_uri", CodexRedirectURI)
-	q.Set("code_challenge", PKCEChallenge(verifier))
-	q.Set("code_challenge_method", "S256")
-	q.Set("state", state)
-	q.Set("scope", CodexScope)
-	q.Set("id_token_add_organizations", "true")
-	q.Set("codex_cli_simplified_flow", "true")
-	q.Set("originator", originator)
-	return strings.TrimRight(authBase, "/") + "/oauth/authorize?" + q.Encode()
+	q := EncodeOrderedForm([]FormPair{
+		{Key: "response_type", Val: "code"},
+		{Key: "client_id", Val: CodexClientID},
+		{Key: "redirect_uri", Val: CodexRedirectURI},
+		{Key: "code_challenge", Val: PKCEChallenge(verifier)},
+		{Key: "code_challenge_method", Val: "S256"},
+		{Key: "state", Val: state},
+		{Key: "scope", Val: CodexScope},
+		{Key: "id_token_add_organizations", Val: "true"},
+		{Key: "codex_cli_simplified_flow", Val: "true"},
+		{Key: "originator", Val: originator},
+	})
+	return strings.TrimRight(authBase, "/") + "/oauth/authorize?" + string(q)
 }
 
 // ParseCallback extracts code/state/error from a pasted callback URL, query string, or fragment.
@@ -178,6 +180,7 @@ func (s *Service) HandleCodexExchange(ctx context.Context, req *pluginv1.HTTPReq
 		return upstreamError(f.code, f.msg), nil
 	}
 	s.deleteEntry(ctx, KVCodexNamespace, id)
+	s.tryObtainAPIKey(ctx, call, c.IDToken)
 	return pluginsdk.DataResponse(CodexExchangeResponse{Credentials: c}), nil
 }
 

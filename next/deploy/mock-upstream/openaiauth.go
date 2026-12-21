@@ -76,18 +76,32 @@ func (s *server) deviceToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// grantTokenExchange is the API key exchange the Codex CLI sends after a
+// browser login (codex-rs login/src/server.rs obtain_api_key).
+const grantTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+
 func (s *server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	body := readBody(r)
 	id := s.record(r, body, "", false, "")
 	form, err := url.ParseQuery(string(body))
-	code := form.Get("code")
-	if err != nil || form.Get("grant_type") != "authorization_code" || code == "" {
-		s.authAnswer(w, id, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+	switch {
+	case err != nil:
+	case form.Get("grant_type") == grantTokenExchange && validAPIKeyExchange(form):
+		s.authAnswer(w, id, http.StatusOK, map[string]any{"access_token": "sk-mock-api-key"})
+		return
+	case form.Get("grant_type") == "authorization_code" && form.Get("code") != "":
+		code := form.Get("code")
+		s.authAnswer(w, id, http.StatusOK, map[string]any{
+			"access_token": "at-" + code, "refresh_token": "rt-" + code, "id_token": mockIDToken(), "expires_in": 86400,
+		})
 		return
 	}
-	s.authAnswer(w, id, http.StatusOK, map[string]any{
-		"access_token": "at-" + code, "refresh_token": "rt-" + code, "id_token": mockIDToken(), "expires_in": 86400,
-	})
+	s.authAnswer(w, id, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+}
+
+func validAPIKeyExchange(form url.Values) bool {
+	return form.Get("client_id") != "" && form.Get("requested_token") == "openai-api-key" &&
+		form.Get("subject_token") != "" && form.Get("subject_token_type") == "urn:ietf:params:oauth:token-type:id_token"
 }
 
 // mockIDToken is an unsigned JWT with the claims the codex plugin reads.

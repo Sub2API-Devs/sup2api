@@ -58,8 +58,8 @@ func codexDeviceLogin(t testing.TB, admin *Session, choice map[string]any) gjson
 }
 
 // expectAuthCalls requires the requests to the authorization server since
-// mark to be paths, in order, the plugin's own (Originator), over TLS, and
-// all through the proxy or all direct.
+// mark to be paths, in order, sent with raw HttpClientBuilder headers (no
+// Originator, [P2] F-5), over TLS, and all through the proxy or all direct.
 func expectAuthCalls(t testing.TB, m *Mock, mark int64, proxied bool, paths ...string) []MockRequest {
 	t.Helper()
 	var calls []MockRequest
@@ -72,7 +72,7 @@ func expectAuthCalls(t testing.TB, m *Mock, mark int64, proxied bool, paths ...s
 		t.Fatalf("requests to %s = %d, want %v: %+v", codexAuthHost, len(calls), paths, calls)
 	}
 	for i, r := range calls {
-		if r.Path != paths[i] || r.Method != http.MethodPost || !r.TLS || r.Proxied != proxied || r.Header("originator") != "codex_cli_rs" {
+		if r.Path != paths[i] || r.Method != http.MethodPost || !r.TLS || r.Proxied != proxied || r.Header("originator") != "" {
 			t.Fatalf("request %d to %s: %s %s tls=%v proxied=%v originator=%q, want POST %s proxied=%v",
 				i, codexAuthHost, r.Method, r.Path, r.TLS, r.Proxied, r.Header("originator"), paths[i], proxied)
 		}
@@ -166,9 +166,16 @@ func TestAC38_CodexAuthorizationThroughFormProxy(t *testing.T) {
 		x := admin.OK(t, http.MethodPost, "/p/codex/auth/codex/exchange",
 			map[string]any{"session_id": start.Get("session_id").String(), "callback_url": callback,
 				"proxy_ticket": codexProxyTicket(t, admin, "codex_oauth", map[string]any{"proxy_id": proxyID})})
-		calls := expectAuthCalls(t, m, mark, true, "/oauth/token")
-		if x.Get("credentials.access_token").String() != "at-"+code || !strings.Contains(calls[0].Body, "code="+code) {
+		// The code redemption, then the API key exchange of the official
+		// browser login (codex-rs server.rs obtain_api_key).
+		calls := expectAuthCalls(t, m, mark, true, "/oauth/token", "/oauth/token")
+		if x.Get("credentials.access_token").String() != "at-"+code || !strings.Contains(calls[0].Body, "grant_type=authorization_code") ||
+			!strings.Contains(calls[0].Body, "code="+code) {
 			t.Fatalf("credentials %s from the exchange %s", x.Raw, calls[0].Body)
+		}
+		if !strings.Contains(calls[1].Body, "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange") ||
+			!strings.Contains(calls[1].Body, "requested_token=openai-api-key") {
+			t.Fatalf("api key exchange %s", calls[1].Body)
 		}
 	})
 }
