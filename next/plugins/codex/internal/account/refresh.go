@@ -51,10 +51,12 @@ type SyncInfo struct {
 	InstallationID      string
 }
 
-// RefreshOutcome pairs the protobuf RefreshResult returned to core with SyncInfo.
+// RefreshOutcome pairs the protobuf RefreshResult returned to core with SyncInfo
+// and, on success, the account's resulting plan snapshot.
 type RefreshOutcome struct {
-	Result *pluginv1.RefreshResult
-	Sync   SyncInfo
+	Result       *pluginv1.RefreshResult
+	Sync         SyncInfo
+	Subscription Subscription
 }
 
 // IsPermanentRefreshFailure reports whether a failed token refresh is permanent
@@ -167,6 +169,14 @@ func ParseRefreshResponse(in *pluginv1.ParseRefreshResponseRequest, now time.Tim
 			patch[k] = v
 		}
 	}
+	sub := oldCreds.Subscription()
+	if idt := strings.TrimSpace(tr.IDToken); idt != "" {
+		// Plan and billing period come from the same id_token: a new one
+		// replaces the stored end, removing it (null) when it carries none.
+		patch[subscriptionUntilField] = nilIfEmpty(id.SubscriptionActiveUntil)
+		sub.ActiveUntil = id.SubscriptionActiveUntil
+	}
+	sub.Plan = cmp.Or(id.PlanType, sub.Plan)
 	if exp := tokenExpiresAt(tr, now); exp > 0 {
 		patch["expires_at"] = exp
 	}
@@ -191,7 +201,15 @@ func ParseRefreshResponse(in *pluginv1.ParseRefreshResponseRequest, now time.Tim
 			NewChatGPTAccountID: cmp.Or(id.AccountID, oldCreds.ChatGPTAccountID),
 			InstallationID:      effInst,
 		},
+		Subscription: sub,
 	}, nil
+}
+
+func nilIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 func legacyInstallationID(acc *pluginv1.Account, parsed Credentials) string {

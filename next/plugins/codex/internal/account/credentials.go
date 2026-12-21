@@ -84,6 +84,9 @@ type Credentials struct {
 	UserAgent           string `json:"user_agent,omitempty"`
 	Originator          string `json:"originator,omitempty"`
 	PinUserAgentVersion bool   `json:"pin_user_agent_version,omitempty"`
+	// SubscriptionActiveUntil (RFC 3339 UTC) is the non-sensitive end of the
+	// ChatGPT billing period read from the same id_token as PlanType.
+	SubscriptionActiveUntil string `json:"subscription_active_until,omitempty"`
 }
 
 // EffectiveInstallationID returns c.InstallationID when set, or the deterministic
@@ -117,6 +120,7 @@ type rawCredentialsWire struct {
 	UserAgent           string          `json:"user_agent"`
 	Originator          string          `json:"originator"`
 	PinUserAgentVersion bool            `json:"pin_user_agent_version"`
+	SubscriptionActive  string          `json:"subscription_active_until"`
 }
 
 // ParseCredentials parses stored account credentials JSON, trimming string fields
@@ -139,6 +143,8 @@ func ParseCredentials(raw string) (Credentials, error) {
 		UserAgent:           strings.TrimSpace(wire.UserAgent),
 		Originator:          strings.TrimSpace(wire.Originator),
 		PinUserAgentVersion: wire.PinUserAgentVersion,
+
+		SubscriptionActiveUntil: NormalizeSubscriptionTime(wire.SubscriptionActive),
 	}
 	return c, err
 }
@@ -195,9 +201,10 @@ func ValidateCredentials(in *pluginv1.ValidateCredentialsRequest) *pluginv1.Vali
 	}
 	filled := m.fillIdentity()
 	planChanged := m.normalizePlanField()
+	subChanged := m.normalizeSubscriptionField()
 	instFilled := m.fillInstallationID()
 	out := &pluginv1.ValidateCredentialsResponse{}
-	if changed || expChanged || filled || planChanged || instFilled {
+	if changed || expChanged || filled || planChanged || subChanged || instFilled {
 		b, _ := json.Marshal(m)
 		out.NormalizedCredentialsJson = string(b)
 	}
@@ -206,8 +213,10 @@ func ValidateCredentials(in *pluginv1.ValidateCredentialsRequest) *pluginv1.Vali
 
 type credMap map[string]any
 
+const subscriptionUntilField = "subscription_active_until"
+
 var (
-	optionalStringCredFields = []string{"refresh_token", "id_token", "email", "chatgpt_account_id", "plan_type", "installation_id"}
+	optionalStringCredFields = []string{"refresh_token", "id_token", "email", "chatgpt_account_id", "plan_type", "installation_id", subscriptionUntilField}
 	agentHeaderCredFields    = []string{"user_agent", "originator"}
 )
 
@@ -247,6 +256,9 @@ func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 		if k == "installation_id" && v != "" && !codexprim.IsUUIDv4(v) {
 			return invalidCredField("installation_id", "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
 		}
+		if k == subscriptionUntilField && v != "" && NormalizeSubscriptionTime(v) == "" {
+			return invalidCredField(k, "pattern", k+" must be an RFC 3339 time / "+k+" 必须是 RFC 3339 时间")
+		}
 	}
 	if k, code, msg := m.agentError(); k != "" {
 		return invalidCredField(k, code, msg)
@@ -282,6 +294,16 @@ func (m credMap) normalizePlanField() bool {
 		return false
 	}
 	m["plan_type"] = norm
+	return true
+}
+
+func (m credMap) normalizeSubscriptionField() bool {
+	cur, _ := m.str(subscriptionUntilField)
+	norm := NormalizeSubscriptionTime(cur)
+	if cur == "" || norm == cur {
+		return false
+	}
+	m[subscriptionUntilField] = norm
 	return true
 }
 
@@ -327,6 +349,12 @@ func (m credMap) fillIdentity() bool {
 	fill("email", id.Email)
 	fill("plan_type", id.PlanType)
 	fill("chatgpt_account_id", id.AccountID)
+	// The billing period goes with the id_token it was read from: a newly
+	// submitted id_token replaces a stored one.
+	if cur, _ := m.str(subscriptionUntilField); id.SubscriptionActiveUntil != "" && cur != id.SubscriptionActiveUntil {
+		m[subscriptionUntilField] = id.SubscriptionActiveUntil
+		changed = true
+	}
 	return changed
 }
 

@@ -26,6 +26,9 @@ func (p *Plugin) ParseRefreshResponse(ctx context.Context, in *pluginv1.ParseRef
 		return nil, err
 	}
 	p.sim.OnRefreshSynced(ctx, in.GetAccount(), oldCreds, out.Sync)
+	if out.Result.GetErrorType() == pluginv1.RefreshResult_ERROR_TYPE_UNSPECIFIED {
+		p.acct.StoreSubscription(ctx, in.GetAccount().GetId(), out.Subscription)
+	}
 	return out.Result, nil
 }
 
