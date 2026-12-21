@@ -1139,3 +1139,10 @@
 - **根因**：0.8.0 把共享状态迁进 Go 后，节点间的一致靠“进程内 L1 + `state.v1` 广播 + 20 秒软重验”（`kvstore.GetManyWithSoftMaxAge`）。节点 A 收到响应后把 Cookie 罐 CAS 进 Redis 再广播；节点 B 的 L1 只在广播送达（核心经 Redis 订阅、再起 goroutine 调插件 `OnBroadcast`）后才更新。B 在这之前处理同一账号的下一个请求时，`PrepareTurnState` 的预取命中 B 自己上一轮留下的 L1（未满 20 秒不回读），于是发出 B 上一轮的 `__oailb`。测试等到 Redis 里有新值就发下一个请求，赶上广播还没送达就失败；在插件 `OnBroadcast` 里人为加 300 毫秒延迟可以稳定复现。
 - **修法**：`kvstore.AlwaysRevalidate` 软重验期：键每次都放进同一次 `KVGetMany` 回读 Redis（读到就以 Redis 为准；键已不存在时丢掉 L1 副本；读失败才用 L1 副本，与原来预取失败时一样）。`batchPrefetchTurnKeys` 与 `LoadCookieJar` 的 Cookie 罐键改用它；其他键（槽位表、`thr:meta`、推理缓存、WebSocket 租约等）仍是 20 秒软重验。代价：请求开头那次 `KVGetMany` 不再能整个省掉（之前全部 L1 命中时为零次）。同一节点收到 `Set-Cookie` 时先改 L1（`ApplyCookieUpdatesL1Fast`）、随后在分片里 CAS 进 Redis；在这两步之间到达本节点的请求现在读到的是 Redis 里上一版的罐，与 0.7.x 每请求读 Redis 时的语义相同。
 - **测试**：`internal/kvstore` `TestAlwaysRevalidateReadsThroughFreshL1`（L1 新鲜时仍取 Redis 的值、Redis 键已删时丢掉 L1、Redis 出错时退回 L1）；`TestCodexCrossNodeSharedState` 在 `OnBroadcast` 加 300 毫秒延迟时修复前必败、修复后通过。
+
+## 55. 0.8.4 补充：授权地址参数顺序对齐 `codex-rs` `rust-v0.179.0`，以及有意不照搬的两项机制（2026-12-21，讨论串 #98；随 0.8.4 一同发布，`hostCompat` 仍为 `>=0.3.21 <0.4.0`；无数据库迁移，可滚动/热升级）
+
+1. **`AuthorizeURL` 查询参数固定顺序**：Sign in with Codex 的授权地址改用 `EncodeOrderedForm`，按官方 `login/src/oauth/authorization.rs:21-41`、`login/src/server.rs:664-680` 的顺序输出 10 个查询参数（`response_type`、`client_id`、`redirect_uri`、`code_challenge`、`code_challenge_method`、`state`、`scope`、`id_token_add_organizations`、`codex_cli_simplified_flow`、`originator`），不再经 Go `url.Values.Encode()` 按字典序重排。Go 插件（`internal/account/login_codex.go`）与独立 CLI（`next/codex-cli/src/standalone/auth/pkce.rs`）都有顺序回归单测。
+2. **设计边界：有意不照搬的两项机制**（防止以后误当成“漏对齐”补回来）：
+   - **不发浏览器 OAuth 的二次 `token-exchange`（`obtain_api_key`）**：官方 `login_server_e2e.rs:230-233` 已把它标为待移除的旧遗留流程；ChatGPT 订阅模式（`AuthMode::Chatgpt`）完全不用换回的 API Key，设备码登录（`device_code_auth.rs:226`）也不发。省略它，慢代理就拖不垮授权码已被消费的登录会话，也不会在绑定了 Platform 组织的账号上签发用不到的孤儿 API Key。
+   - **保存账号、定时刷额度、测试连接、`modelcheck` 探测都不旁路唤醒后台客户端进程**：官方 `codex login` 子命令（`cli/src/login.rs:201-212`）凭证落盘后直接退出，不发握手。网关只在真实对话流量经 `RecordDispatchedTurn` 进来时拉起 `OwnerSupervisor`，避免批量导入/编辑账号或周期性探测造成“进程启动 + 15 分钟心跳 + 零对话事件”的异常特征，也让空闲账号在 Redis 里不驻留明文令牌。

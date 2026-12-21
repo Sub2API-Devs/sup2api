@@ -16,6 +16,7 @@
 - **存量账号**：升级后先显示“未知套餐”，下一次令牌刷新（自动或手动）或刷新用量后从已存的 `id_token` 补齐，不需要重新授权。
 - 套餐名 `prolite` 显示为“Pro 5x”（原“Pro Lite”）。详见 `next/docs/PLUGIN-CODEX.md` 第 54 节。
 - **修复：跨节点 Cookie 落后一轮**（0.8.0 起）：账号在一个节点收到的 Cloudflare / 负载均衡 Cookie（`__oailb` 等）写进 Redis 后，另一个节点在广播送达前处理同一账号的请求，仍用本机缓存里的旧 Cookie 罐（20 秒软重验期内不回读 Redis），上游看到的 `__oailb` 落后一轮。现在请求路径上的 Cookie 罐每次都在请求开头那一次 `KVGetMany` 里回读 Redis（Redis 读失败时才用本机缓存），其余共享状态仍是 20 秒软重验。CI 的 `TestCodexCrossNodeSharedState` ③ 因此时好时坏（自 12-19 起）。详见 `next/docs/PLUGIN-CODEX.md` 54.5。
+- **授权地址参数顺序对齐官方**（讨论串 #98）：Sign in with Codex 的 `AuthorizeURL` 10 个查询参数改按官方 `codex-rs` `rust-v0.179.0` 的固定顺序输出（`response_type`、`client_id`、`redirect_uri`、`code_challenge`、`code_challenge_method`、`state`、`scope`、`id_token_add_organizations`、`codex_cli_simplified_flow`、`originator`），不再按字典序重排；Go 插件与 `sub2api-codex-cli` 均补顺序回归单测（Rust 只加测试，传输桥二进制不变）。有意不照搬的 `token-exchange` 与旁路冷启动见 `next/docs/PLUGIN-CODEX.md` 第 55 节。
 
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
 
