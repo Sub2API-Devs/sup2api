@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { SChip, useAutoRefresh, useViewport } from '@sub2api/ui'
-import { fetchMismatched, useMcHost, type Mismatched } from './host'
+import { fetchMismatched, summaryVersion, useMcHost, type Mismatched } from './host'
 
 // account.list.toolbar slot: "Mismatch N" as a toggle chip that filters the
 // account list to the accounts with a mismatched model (setIds) and back.
@@ -24,6 +24,7 @@ async function load() {
   }
 }
 void load()
+watch(summaryVersion, load)
 useAutoRefresh(load, 30_000)
 
 const count = computed(() => mismatched.value?.count ?? 0)

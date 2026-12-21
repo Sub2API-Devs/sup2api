@@ -9,7 +9,7 @@ import { useGroupsLookup } from '@/composables/lookups'
 import { ACCOUNT_ACTIONS } from '@/composables/useScope'
 import { P } from '@/generated/permissions'
 import { useAuthStore } from '@/stores/auth'
-import { usePluginStore } from '@/stores/plugins'
+import { usePluginStore, type PluginAccountActionEntry } from '@/stores/plugins'
 import { notifyError } from '@/utils/errors'
 import { formatRelative } from '@/utils/format'
 import { useAccountTypes } from './accountTypes'
@@ -34,6 +34,7 @@ import AccountDeleteDialog from './AccountDeleteDialog.vue'
 import AccountDetailModal from './AccountDetailModal.vue'
 import AccountOwnerDialog, { type AccountOwner } from './AccountOwnerDialog.vue'
 import AccountRevealModal from './AccountRevealModal.vue'
+import PluginAccountActionModal from './PluginAccountActionModal.vue'
 import LastTestCell from './AccountLastTest.vue'
 import { rowActions, runRowAction, type RowActionDeps } from './accountRowActions'
 import { usePluginAccountActions } from './usePluginAccountActions'
@@ -258,6 +259,12 @@ function changeOwner(a: Account) {
 }
 const ownerChanged = ({ id, ...owner }: AccountOwner) => patchAccount(id, owner)
 const revealModal = ref<InstanceType<typeof AccountRevealModal>>()
+const pluginActionOpen = ref(false)
+const pluginActionTarget = ref<{ entry: PluginAccountActionEntry; account: Account } | null>(null)
+function openPluginActionModal(account: Account, entry: PluginAccountActionEntry) {
+  pluginActionTarget.value = { entry, account }
+  pluginActionOpen.value = true
+}
 
 const rowActionDeps: RowActionDeps = {
   canReveal: can.canReveal,
@@ -278,7 +285,7 @@ const rowActionDeps: RowActionDeps = {
   get declaredActions() {
     return plugins.accountActions
   },
-  runPluginAccountAction: (a, entry) => declaredActions.run(entry, [a])
+  runPluginAccountAction: (a, entry) => (entry.component ? openPluginActionModal(a, entry) : declaredActions.run(entry, [a]))
 }
 const actionsFor = (a: Account) => rowActions(a, rowActionDeps)
 function onAction(a: Account, key: string) {
@@ -462,6 +469,7 @@ const denseRows = ref(true)
     <AccountOwnerDialog v-model:open="ownerOpen" :account="ownerTarget" @changed="ownerChanged" />
 
     <AccountRevealModal ref="revealModal" />
+    <PluginAccountActionModal v-model:open="pluginActionOpen" :entry="pluginActionTarget?.entry ?? null" :account="pluginActionTarget?.account ?? null" @changed="list.reload()" />
     <AccountDetailModal
       v-model:open="detailOpen"
       :account="detail"

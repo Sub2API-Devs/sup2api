@@ -43,20 +43,30 @@ export function usePluginAccountActions(reload: () => unknown) {
     for (let i = 0; i < accounts.length; i += MAX_ACCOUNT_BATCH) batches.push(accounts.slice(i, i + MAX_ACCOUNT_BATCH))
     running.value = true
     let ok = 0
+    let queued: number | null = null
     try {
       for (const batch of batches) {
-        await api.post(path, { account_ids: batch.map((a) => a.id) }, { signal: AbortSignal.timeout(95000) })
+        const res = await api.post<{ queued?: unknown } | null>(path, { account_ids: batch.map((a) => a.id) }, { signal: AbortSignal.timeout(95000) })
+        if (typeof res?.queued === 'number') queued = (queued ?? 0) + res.queued
         ok += batch.length
       }
-      if (accounts.length === 1) toast(t('accounts.pluginActions.done', { name }), 'success')
-      else bulkToast('accounts.bulk', ok, [])
+      if (queued !== null) {
+        toast(
+          queued > 0 ? t('accounts.pluginActions.queued', { name, n: queued }) : t('accounts.pluginActions.nothingQueued', { name }),
+          queued > 0 ? 'success' : 'warning'
+        )
+      } else if (accounts.length === 1) {
+        toast(t('accounts.pluginActions.done', { name }), 'success')
+      } else {
+        bulkToast('accounts.bulk', ok, [])
+      }
     } catch (error) {
       // Batches run in order: the accounts from the failed one on were not processed.
       bulkToast('accounts.bulk', ok, accounts.slice(ok).map((item) => ({ item, error })))
     } finally {
       running.value = false
     }
-    if (ok) reload()
+    if (ok && queued !== 0) reload()
   }
 
   return { running, run }

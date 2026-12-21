@@ -33,6 +33,9 @@ func (p *Plugin) routes() {
 	p.Handle("GET", "/mismatched", p.getMismatched)
 	p.Handle("GET", "/history", p.getHistory)
 	p.Handle("POST", "/run", p.postRun)
+	p.Handle("POST", "/probe", p.postProbe)
+	p.Handle("GET", "/probes", p.getProbes)
+	p.Handle("POST", "/probe/cancel", p.postProbeCancel)
 }
 
 func unavailable(err error) *pluginv1.HTTPResponse { return pluginsdk.Unavailable(err.Error()) }
@@ -568,6 +571,8 @@ type runBody struct {
 
 // postRun queues the verification of the selected pairs (all without a
 // selection); the account list's bulk action posts {"account_ids": [...]}.
+// When specific accounts are targeted and no pair can be queued, it refuses
+// with a specific reason instead of silently answering {"queued": 0}.
 func (p *Plugin) postRun(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	var body runBody
 	if len(req.GetBody()) > 0 {
@@ -588,15 +593,62 @@ func (p *Plugin) postRun(ctx context.Context, req *pluginv1.HTTPRequest) (*plugi
 		return resp, nil
 	}
 	if !v.cfg.Config.Enabled {
+		if len(ids) > 0 {
+			return pluginsdk.ErrorResponse(http.StatusBadRequest, "verification_disabled",
+				"model verification is disabled / 模型检测未启用，请先在检测配置中开启"), nil
+		}
 		return pluginsdk.DataResponse(map[string]any{"queued": 0}), nil
+	}
+	pairs := selectPairs(v.entries, v.results, f)
+	if len(pairs) == 0 && len(ids) > 0 {
+		return noPairsForAccounts(v, ids), nil
 	}
 	s, err := p.store(ctx)
 	if err != nil {
 		return unavailable(err), nil
 	}
-	queued, err := p.enqueue(ctx, s, selectPairs(v.entries, v.results, f))
+	queued, err := p.enqueue(ctx, s, pairs)
 	if err != nil {
 		return unavailable(err), nil
 	}
 	return pluginsdk.DataResponse(map[string]any{"queued": queued}), nil
+}
+
+// noPairsForAccounts explains why none of the requested accounts produced a
+// pair to queue.
+func noPairsForAccounts(v *view, ids []int64) *pluginv1.HTTPResponse {
+	if slices.ContainsFunc(v.entries, func(e entry) bool { return !e.verified }) {
+		return pluginsdk.ErrorResponse(http.StatusBadRequest, "status_not_verified",
+			"the account's status is not enabled for verification / 该账号当前状态未开启模型检测（可在「模型检测 → 检测配置」中开启）")
+	}
+	if len(v.entries) > 0 {
+		return pluginsdk.ErrorResponse(http.StatusBadRequest, "nothing_to_verify",
+			"no matching model to verify / 没有符合条件的待检测模型")
+	}
+	found, exempt, inspectable := 0, 0, 0
+	for _, id := range ids {
+		a, ok := v.cat.byID[id]
+		if !ok {
+			continue
+		}
+		found++
+		if v.cfg.Config.Accounts[strconv.FormatInt(id, 10)].Mode == rules.ModeExempt {
+			exempt++
+			continue
+		}
+		if len(ruleAccount(a).Inspectable()) > 0 {
+			inspectable++
+		}
+	}
+	switch {
+	case found > 0 && exempt == found:
+		return pluginsdk.ErrorResponse(http.StatusBadRequest, "account_exempt",
+			"the account is exempt from model verification / 该账号已豁免模型检测")
+	case found > 0 && inspectable == 0:
+		return pluginsdk.ErrorResponse(http.StatusBadRequest, "no_native_protocol",
+			"the account has no native chat protocol or inspectable model / 该账号不支持原生对话协议或没有可检测的模型")
+	default:
+		return pluginsdk.ErrorResponse(http.StatusBadRequest, "not_configured",
+			"no model is configured to verify on this account; add a group rule or set account models first / 该账号尚未配置检测规则，请先在账号详情「模型检测」或「检测配置」中选择要检测的模型")
+	}
 }

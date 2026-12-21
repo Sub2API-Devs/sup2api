@@ -14,7 +14,7 @@ const zh = {
   sep: '、',
   // ModelCheckAccountTab: the core reads the detail tab label at plugin.modelcheck.tabs.<component>.
   tabs: { status: '检测结果', config: '检测配置', ModelCheckAccountTab: '模型检测' },
-  state: { matched: '指纹相符', mismatched: '指纹不符', low_confidence: '置信度不足', insufficient: '样本不足', pending: '待检测', running: '检测中', error: '失败' },
+  state: { matched: '指纹相符', mismatched: '指纹不符', low_confidence: '置信度不足', insufficient: '样本不足', pending: '待检测', running: '检测中', error: '失败', idle: '未检测', canceled: '已停止' },
   badge: {
     matched: '✓ 指纹 {m}/{t}',
     mismatched: '✗ 指纹 {m}/{t}',
@@ -26,9 +26,9 @@ const zh = {
     now: '立即检测',
     retest: '重测',
     filtered: '立即检测筛选结果',
-    filteredConfirm: '对筛选到的 {n} 项（账号 × 模型）立即检测？检测在后台排队执行，会消耗这些账号的额度。',
     noAccounts: '没有账号符合搜索条件',
-    queued: '已加入检测队列：{n} 项'
+    queued: '已加入检测队列：{n} 项',
+    nothingQueued: '没有可入队的检测项，请检查检测总开关、账号状态开关或检测规则'
   },
   source: { account: '单账号配置', group: '分组 {name}' },
   stats: { total: '纳管总数', matched: '指纹相符', mismatched: '指纹不符', low_confidence: '置信度不足', insufficient: '样本不足', pending: '待检测' },
@@ -178,6 +178,7 @@ const zh = {
     sources: { follow: '跟随分组规则', custom: '本账号单独配置', exempt: '本账号已豁免', none: '未纳管' },
     configure: '单独配置本账号模型',
     collapse: '收起',
+    openModal: '交互式检测',
     runAll: '立即检测本账号',
     panelTitle: '单独指定本账号要检测的模型（覆盖分组规则）',
     followHint: '使用本账号所属分组的检测规则。',
@@ -200,6 +201,36 @@ const zh = {
     tokens: 'tokens 输入 {i} / 输出 {o}',
     answer: '回答原文',
     truncated: '原文 {n} 字节，只保存前 64 KB'
+  },
+  modal: {
+    title: '模型检测 · {name}',
+    total: '共 {n}',
+    matchedCount: '指纹相符 {n}',
+    mismatchedCount: '指纹不符 {n}',
+    otherCount: '待定 {n}',
+    errorCount: '失败 {n}',
+    runningCount: '检测中 {n}',
+    canceledCount: '已停止 {n}',
+    copyMatched: '复制相符模型',
+    copyMismatched: '复制不符模型',
+    copied: '已复制 {n} 个模型',
+    hint: '走本账号原生对话协议（{proto}）并发发送 3 道指纹挑战题（缺样自动补发）；仅作实时诊断，不会自动停用账号。',
+    noNative: '本账号没有声明原生对话协议（OpenAI / Anthropic / Gemini），无法进行模型指纹检测。',
+    search: '搜索模型…',
+    invalidModel: '模型名称「{model}」不合法',
+    selectVisible: '全选当前列表（{n}）',
+    selectAbnormal: '仅选异常项',
+    selected: '已选 {n}',
+    noMatch: '没有匹配的模型',
+    sourceRule: '规则纳管',
+    sourceCustom: '自定义',
+    probeOne: '检测',
+    stop: '停止',
+    close: '关闭',
+    runSelected: '检测所选（{n}）',
+    runAll: '检测全部（{n}）',
+    doneToast: '检测完成：相符 {matched}，不符 {mismatched}，其他/失败 {other}',
+    stoppedToast: '已停止检测：已完成相符 {matched}，不符 {mismatched}'
   }
 }
 
@@ -222,7 +253,9 @@ const en: typeof zh = {
     insufficient: 'Insufficient samples',
     pending: 'Pending',
     running: 'Checking',
-    error: 'Failed'
+    error: 'Failed',
+    idle: 'Not checked',
+    canceled: 'Stopped'
   },
   badge: {
     matched: '✓ Fingerprint {m}/{t}',
@@ -235,9 +268,9 @@ const en: typeof zh = {
     now: 'Check now',
     retest: 'Recheck',
     filtered: 'Check filtered now',
-    filteredConfirm: 'Check the {n} filtered (account, model) pairs now? The checks are queued in the background and use these accounts’ quota.',
     noAccounts: 'No account matches the search',
-    queued: 'Queued for checking: {n}'
+    queued: 'Queued for checking: {n}',
+    nothingQueued: 'Nothing to queue; check that verification, the account status switches and the rules cover eligible accounts'
   },
   source: { account: 'Account override', group: 'Group {name}' },
   stats: {
@@ -394,6 +427,7 @@ const en: typeof zh = {
     sources: { follow: 'its groups’ rules', custom: 'this account’s override', exempt: 'exempt', none: 'not covered' },
     configure: 'Set this account’s models',
     collapse: 'Collapse',
+    openModal: 'Interactive check',
     runAll: 'Check this account now',
     panelTitle: 'Models of this account to verify (before group rules)',
     followHint: 'Uses the rules of the groups the account is in.',
@@ -416,6 +450,36 @@ const en: typeof zh = {
     tokens: 'Tokens in {i} / out {o}',
     answer: 'Answer',
     truncated: '{n} bytes; the first 64 KB are kept'
+  },
+  modal: {
+    title: 'Model Verification · {name}',
+    total: 'Total {n}',
+    matchedCount: 'Matched {n}',
+    mismatchedCount: 'Mismatched {n}',
+    otherCount: 'Inconclusive {n}',
+    errorCount: 'Failed {n}',
+    runningCount: 'Checking {n}',
+    canceledCount: 'Stopped {n}',
+    copyMatched: 'Copy matched',
+    copyMismatched: 'Copy mismatched',
+    copied: 'Copied {n} models',
+    hint: 'Sends 3 fingerprint challenges over the account’s native chat protocol ({proto}) with automatic retries; diagnosis only, never disables the account.',
+    noNative: 'This account declares no native chat protocol (OpenAI / Anthropic / Gemini) and cannot run fingerprint verification.',
+    search: 'Filter models…',
+    invalidModel: 'Invalid model ID “{model}”',
+    selectVisible: 'Select visible ({n})',
+    selectAbnormal: 'Select abnormal',
+    selected: 'Selected {n}',
+    noMatch: 'No matching model',
+    sourceRule: 'Covered',
+    sourceCustom: 'Custom',
+    probeOne: 'Check',
+    stop: 'Stop',
+    close: 'Close',
+    runSelected: 'Check selected ({n})',
+    runAll: 'Check all ({n})',
+    doneToast: 'Verification finished: {matched} matched, {mismatched} mismatched, {other} other/failed',
+    stoppedToast: 'Verification stopped: {matched} matched, {mismatched} mismatched'
   }
 }
 

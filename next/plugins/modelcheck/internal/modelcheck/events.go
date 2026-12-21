@@ -57,12 +57,16 @@ func deletedAccounts(events []*pluginv1.Event) []int64 {
 	return ids
 }
 
-// deleteAccounts drops the results and the history of the accounts.
+// deleteAccounts drops the results, the history and any interactive probes of
+// the accounts.
 func (s store) deleteAccounts(ctx context.Context, ids []int64) error {
 	return s.with(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("account_id IN ?", ids).Delete(&model.Result{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("account_id IN ?", ids).Delete(&model.Run{}).Error
+		if err := tx.Where("account_id IN ?", ids).Delete(&model.Run{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("account_id IN ?", ids).Delete(&model.Probe{}).Error
 	})
 }

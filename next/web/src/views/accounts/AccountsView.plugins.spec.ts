@@ -34,6 +34,7 @@ describe('declared plugin account actions and the toolbar slot (CONTRACTS §23.3
     mocks.canUpdate = true
     mocks.accountActions = [reset]
     mocks.slotEntries.mockReturnValue([])
+    mocks.component.mockReturnValue(undefined)
     mocks.confirm.mockResolvedValue(true)
     mocks.post.mockResolvedValue({})
     i18n.global.locale.value = 'zh'
@@ -283,5 +284,33 @@ describe('declared plugin account actions and the toolbar slot (CONTRACTS §23.3
     await flushPromises()
     expect(list.filters.ids).toBe('')
     expect(chips(w)).toEqual([])
+  })
+
+  it('opens a native component for a single-row click when component is declared, while bulk keeps posting to route (UI 4.5)', async () => {
+    const VerifyModal = { name: 'VerifyModal', props: ['open', 'account'], emits: ['update:open', 'changed'], template: '<div v-if="open" data-testid="verify-modal" />' }
+    mocks.component.mockImplementation((key: string, name?: string) => (key === 'modelcheck' && name === 'ModelCheckModal' ? VerifyModal : undefined))
+    mocks.accountActions = [
+      { pluginKey: 'modelcheck', id: 'verify', label: { en: 'Verify models now', zh: '立即检测模型' }, permission: 'modelcheck:manage', component: 'ModelCheckModal', route: 'POST /run', bulk: true }
+    ]
+    const w = render({ ...stubs, PluginAccountActionModal: false })
+    dropdowns(w)[0].vm.$emit('select', 'declared:modelcheck:verify')
+    await flushPromises()
+    expect(mocks.post).not.toHaveBeenCalled()
+    const modal = w.getComponent(VerifyModal)
+    expect(modal.props('open')).toBe(true)
+    expect(modal.props('account')).toMatchObject({ id: 29 })
+    modal.vm.$emit('changed')
+    await flushPromises()
+    expect(mocks.reload).toHaveBeenCalledOnce()
+    modal.vm.$emit('update:open', false)
+    await flushPromises()
+    expect(w.find('[data-testid="verify-modal"]').exists()).toBe(false)
+
+    // Bulk bar still posts account_ids to the declared route.
+    await w.get('[data-testid="select-rows"]').trigger('click')
+    await flushPromises()
+    bulkMore(w).vm.$emit('select', 'declared:modelcheck:verify')
+    await flushPromises()
+    expect(mocks.post).toHaveBeenCalledWith('/p/modelcheck/run', { account_ids: [29, 30] }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 })

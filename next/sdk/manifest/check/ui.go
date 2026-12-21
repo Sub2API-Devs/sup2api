@@ -291,11 +291,13 @@ func (v *validator) ownAccountTypes(f string, ids []string) {
 	}
 }
 
-// uiAccountActions validates ui.accountActions (UI 3.6). An action needs no
-// hostPermission of its own and no ui.native: the console renders it from
-// the declaration and the route it posts to is an admin route, which
-// routes.admin already covers. The route's permission must be the action's,
-// so what the console shows is exactly what the plugin lets through.
+// uiAccountActions validates ui.accountActions (UI 3.6, component UI 4.5).
+// A route-only action needs no hostPermission of its own and no ui.native:
+// the console renders it from the declaration and the route it posts to is an
+// admin route, which routes.admin already covers. An action declaring
+// component opens a registered native UI component on a single-row click and
+// requires ui.native (and still needs route when bulk is set). Whenever route
+// is declared, its permission must match the action's.
 func (v *validator) uiAccountActions(u *manifest.UI) {
 	ids := map[string]bool{}
 	for i, act := range u.AccountActions {
@@ -325,6 +327,24 @@ func (v *validator) uiAccountActions(u *manifest.UI) {
 			v.add(f+".visibleFor", "invalid", "visibleFor must be \"editable\" or \"all\"")
 		}
 		v.ownAccountTypes(f+".accountTypes", act.AccountTypes)
+		if act.Component != "" {
+			v.needPerm(f+".component", "ui.native", "native account action components")
+			if u.Native == nil {
+				v.add(f+".component", "missing_native_ui", "native account action components require ui.native")
+			}
+			if act.Bulk && act.Route == "" {
+				v.add(f+".route", "required", "bulk account actions require a POST route")
+			}
+			if len(act.Confirm) > 0 && act.Route == "" {
+				v.add(f+".confirm", "unsupported", "confirm is only honoured on actions posting to a route")
+			}
+		}
+		if act.Route == "" {
+			if act.Component == "" {
+				v.add(f+".route", "required", "route or component is required")
+			}
+			continue
+		}
 		r := v.routeRef(f+".route", act.Route, "POST")
 		if r == nil {
 			continue
