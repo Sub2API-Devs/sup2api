@@ -113,14 +113,38 @@ describe('ModelCheckAccountBadge', () => {
     expect(card).not.toMatch(/\d%/)
   })
 
-  it('shows the running checks and the unknown mark', async () => {
-    await fresh({ 'GET /summary': () => ({ accounts: { '1': summary(1, 0, 3, { running: 1, pending: 1 }), '2': summary(0, 0, 3) } }) })
-    const { default: Badge } = await import('./ModelCheckAccountBadge.vue')
-    const Rows = defineComponent({ setup: () => () => h('div', [1, 2].map((id) => h(Badge, { key: id, account: { id } }))) })
-    const w = mount(Rows, { global: { stubs } })
-    await flushPromises()
-    expect(w.get('[data-testid="mc-badge-1"]').text()).toBe('Checking 1/3')
-    expect(w.get('[data-testid="mc-badge-2"]').text()).toBe('? Fingerprint 0/3')
+  it('shows the running checks and the unknown mark, and auto-refreshes while running', async () => {
+    vi.useFakeTimers()
+    try {
+      let running = true
+      const { api } = await fresh({
+        'GET /summary': () => ({
+          accounts: {
+            '1': running
+              ? summary(1, 0, 3, { running: 1, pending: 1 })
+              : summary(3, 0, 3, { models: [{ model: 'gpt-6.3-astra', state: 'matched', top_model: 'gpt-6.3-astra', top_probability: 0.99, probability_status: 'reference_calibrated' }] }),
+            '2': summary(0, 0, 3)
+          }
+        })
+      })
+      const { default: Badge } = await import('./ModelCheckAccountBadge.vue')
+      const Rows = defineComponent({ setup: () => () => h('div', [1, 2].map((id) => h(Badge, { key: id, account: { id } }))) })
+      const w = mount(Rows, { global: { stubs } })
+      await flushPromises()
+      expect(w.get('[data-testid="mc-badge-1"]').text()).toBe('Checking 1/3')
+      expect(w.get('[data-testid="mc-badge-2"]').text()).toBe('? Fingerprint 0/3')
+
+      running = false
+      await vi.advanceTimersByTimeAsync(10_000)
+      await flushPromises()
+      expect(w.get('[data-testid="mc-badge-1"]').text()).toBe('✓ gpt-6.3-astra 99.0%')
+      const callsAfterDone = api.get.mock.calls.length
+      await vi.advanceTimersByTimeAsync(20_000)
+      await flushPromises()
+      expect(api.get).toHaveBeenCalledTimes(callsAfterDone)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

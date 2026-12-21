@@ -96,4 +96,26 @@ describe('usePluginAccountActions (CONTRACTS §23.3 UI 3.6)', () => {
     expect(mocks.toast).toHaveBeenLastCalledWith('成功 0 个，失败 1 个；acc-1：down', 'warning')
     expect(mocks.reload).not.toHaveBeenCalled()
   })
+
+  it('reports async queued counts instead of immediate completion for actions returning { queued }', async () => {
+    const verify = { pluginKey: 'modelcheck', id: 'verify', label: { en: 'Verify models now', zh: '立即检测模型' }, permission: 'modelcheck:manage', route: 'POST /run', bulk: true }
+    const { run } = setup()
+    mocks.post.mockResolvedValueOnce({ queued: 2 })
+    await run(verify, accounts(1))
+    expect(mocks.confirm).not.toHaveBeenCalled()
+    expect(mocks.toast).toHaveBeenLastCalledWith('「立即检测模型」已加入后台队列（2 项）', 'success')
+    expect(mocks.reload).toHaveBeenCalledOnce()
+
+    mocks.reload.mockClear()
+    mocks.post.mockResolvedValueOnce({ queued: 300 }).mockResolvedValueOnce({ queued: 120 })
+    await run(verify, accounts(700))
+    expect(mocks.toast).toHaveBeenLastCalledWith('「立即检测模型」已加入后台队列（420 项）', 'success')
+    expect(mocks.reload).toHaveBeenCalledOnce()
+
+    mocks.reload.mockClear()
+    mocks.post.mockResolvedValueOnce({ queued: 0 })
+    await run(verify, accounts(1))
+    expect(mocks.toast).toHaveBeenLastCalledWith('「立即检测模型」没有可入队的项', 'warning')
+    expect(mocks.reload).not.toHaveBeenCalled()
+  })
 })

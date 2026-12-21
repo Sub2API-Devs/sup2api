@@ -93,7 +93,7 @@ func TestManifestShape(t *testing.T) {
 			t.Errorf("route %s is not served: %v", sig, err)
 		}
 	}
-	if len(m.UI.AccountActions) != 1 || m.UI.AccountActions[0].Route != "POST /run" || !m.UI.AccountActions[0].Bulk {
+	if len(m.UI.AccountActions) != 1 || m.UI.AccountActions[0].Route != "POST /run" || !m.UI.AccountActions[0].Bulk || len(m.UI.AccountActions[0].Confirm) != 0 {
 		t.Errorf("account actions = %+v", m.UI.AccountActions)
 	}
 	slots := map[string]string{}
