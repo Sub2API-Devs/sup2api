@@ -89,9 +89,20 @@ func TestInteractiveProbeDiagnosisAndRuleSync(t *testing.T) {
 	if d2.State != model.StateMismatched || d2.TopModel != "gpt-4o-mini" {
 		t.Fatalf("mismatched probe = %+v", d2)
 	}
-	e.do("GET", "/summary", map[string]string{"account_ids": "10"}, nil, http.StatusOK, &sum)
-	if got := sum.Accounts["10"]; got.Mismatched != 1 {
-		t.Fatalf("rule-covered summary should refresh: %+v", got)
+	// The probe row is marked finished before the rule result is saved, so
+	// the badge may lag the probe state by a moment: poll for it.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sum.Accounts = nil
+		e.do("GET", "/summary", map[string]string{"account_ids": "10"}, nil, http.StatusOK, &sum)
+		got := sum.Accounts["10"]
+		if got.Mismatched == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rule-covered summary should refresh: %+v", got)
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 	e.mu.Lock()
 	autoStates := len(e.states)
