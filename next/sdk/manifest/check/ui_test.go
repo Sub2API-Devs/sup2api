@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -501,6 +502,53 @@ func TestAccountActions(t *testing.T) {
 		if c := uiCodes(withAccountAction(">=0.1.256 <0.2.0", act)); len(c) > 0 {
 			t.Errorf("visibleFor %q is valid: %v", vf, c)
 		}
+	}
+}
+
+// ui.accountActions[].component (UI 4.5): a single-row click opens a
+// registered native component (requiring ui.native); bulk actions still
+// require a POST route.
+func TestAccountActionComponent(t *testing.T) {
+	withNative := func(act manifest.AccountAction) *manifest.Manifest {
+		m := withAccountAction(">=0.3.24 <0.4.0", act)
+		m.HostUICompat = "^4.5"
+		return m
+	}
+	modalOnly := manifest.AccountAction{ID: "probe", Label: manifest.LocalizedText{"en": "Probe"}, Icon: "play",
+		Permission: "assets:manage", Component: "ProbeModal"}
+	if c := uiCodes(withNative(modalOnly)); len(c) > 0 {
+		t.Fatalf("a component-only account action must be accepted: %v", c)
+	}
+	modalAndBulk := modalOnly
+	modalAndBulk.Route = "POST /assets/reset"
+	modalAndBulk.Bulk = true
+	if c := uiCodes(withNative(modalAndBulk)); len(c) > 0 {
+		t.Fatalf("a component action with a bulk POST route must be accepted: %v", c)
+	}
+	// Neither route nor component.
+	neither := modalOnly
+	neither.Component = ""
+	if c := uiCodes(withNative(neither)); c["ui.accountActions[0].route"] != "required" {
+		t.Errorf("missing route and component: %v", c)
+	}
+	// Bulk without route.
+	bulkNoRoute := modalOnly
+	bulkNoRoute.Bulk = true
+	if c := uiCodes(withNative(bulkNoRoute)); c["ui.accountActions[0].route"] != "required" {
+		t.Errorf("bulk without route: %v", c)
+	}
+	// Confirm without route.
+	confirmNoRoute := modalOnly
+	confirmNoRoute.Confirm = manifest.LocalizedText{"en": "Sure?"}
+	if c := uiCodes(withNative(confirmNoRoute)); c["ui.accountActions[0].confirm"] != "unsupported" {
+		t.Errorf("confirm without route: %v", c)
+	}
+	// Component without ui.native entry or host permission.
+	noNative := withAccountAction(">=0.3.24 <0.4.0", modalOnly)
+	noNative.UI.Native = nil
+	noNative.HostPermissions = slices.DeleteFunc(noNative.HostPermissions, func(hp manifest.HostPermission) bool { return hp.ID == "ui.native" })
+	if c := uiCodes(noNative); c["ui.accountActions[0].component"] == "" {
+		t.Errorf("component without ui.native must be rejected: %v", c)
 	}
 }
 

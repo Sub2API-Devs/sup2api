@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { SAlert, SBadge, SButton, SCard, SDateTime, SField, SHint, SRadioGroup, SRowAction, STable, useAutoRefresh, type SelectOption, type TableColumn } from '@sub2api/ui'
 import HistoryPanel from './HistoryPanel.vue'
+import ModelCheckModal from './ModelCheckModal.vue'
 import ModelPicker from './ModelPicker.vue'
 import ProbCell from './ProbCell.vue'
 import {
@@ -111,6 +112,7 @@ async function savePanel() {
 
 // ---- runs and the table
 const { busy, run } = useRun(load)
+const modalOpen = ref(false)
 const runAll = () => run({ account_ids: [props.account.id] }, 'all')
 const runRow = (r: Result) => run({ account_ids: [r.account_id], models: [r.model] }, resultKey(r))
 
@@ -136,6 +138,7 @@ const columns = computed<TableColumn[]>(() => [
       </span>
       <span class="mc-acct-summary-actions">
         <SButton v-if="manage" size="sm" icon="settings" :aria-expanded="panel.open" data-testid="mc-configure" @click="togglePanel">{{ t(panel.open ? 'acct.collapse' : 'acct.configure') }}</SButton>
+        <SButton v-if="manage" size="sm" icon="play" data-testid="mc-open-modal" @click="modalOpen = true">{{ t('acct.openModal') }}</SButton>
         <SButton v-if="manage" size="sm" variant="primary" icon="play" :loading="busy === 'all'" :disabled="!stats.total" data-testid="mc-run-account" @click="runAll">{{ t('acct.runAll') }}</SButton>
       </span>
     </div>
@@ -183,5 +186,6 @@ const columns = computed<TableColumn[]>(() => [
     </STable>
 
     <HistoryPanel v-if="stats.total" :account-id="account.id" :stamp="stamp" />
+    <ModelCheckModal v-if="manage" v-model:open="modalOpen" :account="account" @changed="load" />
   </div>
 </template>

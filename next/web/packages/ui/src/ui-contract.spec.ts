@@ -13,13 +13,14 @@ describe('host UI 4 contract', () => {
     expect('STabLayout' in ui).toBe(false)
     expect('TabBar' in ui).toBe(false)
   })
-  it('rejects plugins built for UI 3 or older and accepts ^4.0 to ^4.4', () => {
-    expect(HOST_UI_VERSION).toBe('4.4.0')
+  it('rejects plugins built for UI 3 or older and accepts ^4.0 to ^4.5', () => {
+    expect(HOST_UI_VERSION).toBe('4.5.0')
     expect(satisfiesRange(HOST_UI_VERSION, '^4.1')).toBe(true)
     expect(satisfiesRange(HOST_UI_VERSION, '^4.2')).toBe(true)
     expect(satisfiesRange(HOST_UI_VERSION, '^4.3')).toBe(true)
     expect(satisfiesRange(HOST_UI_VERSION, '^4.4')).toBe(true)
-    expect(satisfiesRange(HOST_UI_VERSION, '^4.5')).toBe(false)
+    expect(satisfiesRange(HOST_UI_VERSION, '^4.5')).toBe(true)
+    expect(satisfiesRange(HOST_UI_VERSION, '^4.6')).toBe(false)
     for (const range of ['^1.0', '^2.0', '^3.0', '^3.20']) expect(satisfiesRange(HOST_UI_VERSION, range), range).toBe(false)
     expect(satisfiesRange(HOST_UI_VERSION, '^4.0')).toBe(true)
     expect(satisfiesRange('3.20.0', '^4.0')).toBe(false)
@@ -99,6 +100,11 @@ describe('host UI 4 contract', () => {
     expectTypeOf<Parameters<typeof ui.SResourcePage>[0]['url']>().toEqualTypeOf<boolean | ListUrlOptions | undefined>()
     expect(readme).toContain('（UI SDK 4.4）')
     expect(readme).toContain('hostUICompat: "^4.4"')
+  })
+  it('documents native modal components on account row actions (UI 4.5)', () => {
+    expect(readme).toContain('（UI SDK 4.5）')
+    expect(readme).toContain('hostUICompat: "^4.5"')
+    expect(readme).toContain('`component`')
   })
   it('exports the horizontal clip probe the permission matrix uses (UI 3.16)', () => {
     expect(ui.useScrollClip).toBeDefined()

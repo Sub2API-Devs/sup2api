@@ -58,25 +58,33 @@ func TestManifestShape(t *testing.T) {
 		t.Errorf("accounts.probe must be requested without a scope: %+v", hp)
 	}
 	// The verdicts need the probe's complete answers (core 0.3.15, CONTRACTS
-	// §164.11) and the UI uses @sub2api/host useUrlState (core 0.3.23 / UI 4.4).
-	if m.HostCompat != ">=0.3.23 <0.4.0" {
-		t.Errorf("hostCompat = %q", m.HostCompat)
+	// §164.11) and the single-row account action opens ModelCheckModal via
+	// ui.accountActions[].component (core 0.3.24 / UI 4.5).
+	if m.HostCompat != ">=0.3.24 <0.4.0" || m.HostUICompat != "^4.5" {
+		t.Errorf("hostCompat = %q hostUICompat = %q", m.HostCompat, m.HostUICompat)
 	}
 	// The reference data is built in (0.3.0): the plugin does not go online.
 	if perms["net"] != nil {
 		t.Errorf("net is requested: %+v", perms["net"])
 	}
-	want := map[string]string{
-		"GET /verifiers":         "modelcheck:read",
-		"GET /catalog":           "modelcheck:read",
-		"GET /config":            "modelcheck:read",
-		"PUT /config":            "modelcheck:manage",
-		"PUT /accounts/override": "modelcheck:manage",
-		"GET /results":           "modelcheck:read",
-		"GET /summary":           "modelcheck:read",
-		"GET /mismatched":        "modelcheck:read",
-		"GET /history":           "modelcheck:read",
-		"POST /run":              "modelcheck:manage",
+	type routeWant struct {
+		perm     string
+		accounts *manifest.RouteAccounts
+	}
+	want := map[string]routeWant{
+		"GET /verifiers":         {perm: "modelcheck:read"},
+		"GET /catalog":           {perm: "modelcheck:read"},
+		"GET /config":            {perm: "modelcheck:read"},
+		"PUT /config":            {perm: "modelcheck:manage"},
+		"PUT /accounts/override": {perm: "modelcheck:manage"},
+		"GET /results":           {perm: "modelcheck:read"},
+		"GET /summary":           {perm: "modelcheck:read"},
+		"GET /mismatched":        {perm: "modelcheck:read"},
+		"GET /history":           {perm: "modelcheck:read"},
+		"POST /run":              {perm: "modelcheck:manage"},
+		"POST /probe":            {perm: "modelcheck:manage", accounts: &manifest.RouteAccounts{Action: "update", From: []string{"body:account_id"}}},
+		"GET /probes":            {perm: "modelcheck:read", accounts: &manifest.RouteAccounts{Action: "read", From: []string{"query:account_id"}}},
+		"POST /probe/cancel":     {perm: "modelcheck:manage", accounts: &manifest.RouteAccounts{Action: "update", From: []string{"body:account_id"}}},
 	}
 	if len(m.Routes) != len(want) {
 		t.Errorf("%d routes, want %d", len(m.Routes), len(want))
@@ -84,7 +92,10 @@ func TestManifestShape(t *testing.T) {
 	p := modelcheck.New()
 	for _, r := range m.Routes {
 		sig := r.Method + " " + r.Path
-		if want[sig] != r.Permission || r.Scope != "admin" || r.Accounts != nil {
+		w := want[sig]
+		sameAccounts := (w.accounts == nil && r.Accounts == nil) ||
+			(w.accounts != nil && r.Accounts != nil && w.accounts.Action == r.Accounts.Action && slices.Equal(w.accounts.From, r.Accounts.From))
+		if w.perm != r.Permission || r.Scope != "admin" || !sameAccounts {
 			t.Errorf("route %s: permission %q scope %q accounts %+v", sig, r.Permission, r.Scope, r.Accounts)
 		}
 		// Without a host every route answers an error, but not "no route".
@@ -93,7 +104,8 @@ func TestManifestShape(t *testing.T) {
 			t.Errorf("route %s is not served: %v", sig, err)
 		}
 	}
-	if len(m.UI.AccountActions) != 1 || m.UI.AccountActions[0].Route != "POST /run" || !m.UI.AccountActions[0].Bulk {
+	if len(m.UI.AccountActions) != 1 || m.UI.AccountActions[0].Component != "ModelCheckModal" ||
+		m.UI.AccountActions[0].Route != "POST /run" || !m.UI.AccountActions[0].Bulk || len(m.UI.AccountActions[0].Confirm) != 0 {
 		t.Errorf("account actions = %+v", m.UI.AccountActions)
 	}
 	slots := map[string]string{}

@@ -17,6 +17,7 @@ export function register(host: PluginHost) {
   host.registerComponent('ModelCheckMismatchChip', ModelCheckMismatchChip)
   host.registerComponent('ModelCheckAccountBadge', ModelCheckAccountBadge)
   host.registerComponent('ModelCheckAccountTab', lazyPage(() => import('./ModelCheckAccountTab.vue')))
+  host.registerComponent('ModelCheckModal', lazyPage(() => import('./ModelCheckModal.vue')))
 }
 
 export function unregister() {

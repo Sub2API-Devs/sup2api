@@ -10,7 +10,7 @@ import (
 
 // All lists every model, for sub2api-plugin db.
 func All() []any {
-	return []any{&Config{}, &Result{}, &Run{}}
+	return []any{&Config{}, &Result{}, &Run{}, &Probe{}}
 }
 
 // Prefix starts the name of every table, index and constraint of the
@@ -42,6 +42,7 @@ const (
 	StateLowConfidence = "low_confidence"
 	StateRunning       = "running"
 	StateError         = "error"
+	StateCanceled      = "canceled"
 )
 
 // Result is the latest verification of an (account, model).
@@ -91,3 +92,20 @@ type Run struct {
 }
 
 func (Run) TableName() string { return Prefix + "runs" }
+
+// Probe is one interactive diagnostic verification of an (account, model)
+// started from the console modal: polled and cancelable across cluster nodes.
+type Probe struct {
+	ID        int64           `gorm:"primaryKey;index:plg_modelcheck__probes_account_idx,priority:2"`
+	AccountID int64           `gorm:"not null;index:plg_modelcheck__probes_account_idx,priority:1"`
+	Model     string          `gorm:"not null"`
+	Verifier  string          `gorm:"not null;default:''"`
+	Protocol  string          `gorm:"not null;default:''"`
+	State     string          `gorm:"not null"`
+	LatencyMs int64           `gorm:"not null;default:0"`
+	Detail    json.RawMessage `gorm:"type:jsonb;not null;default:'{}'::jsonb"`
+	CreatedAt time.Time       `gorm:"not null;default:now();autoCreateTime:false"`
+	UpdatedAt time.Time       `gorm:"not null;default:now();autoUpdateTime:false"`
+}
+
+func (Probe) TableName() string { return Prefix + "probes" }

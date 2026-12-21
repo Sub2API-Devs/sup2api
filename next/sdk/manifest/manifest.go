@@ -1258,19 +1258,22 @@ const SlotAccountDetailTabs = "account.detail.tabs"
 // column (UI 3.8).
 const SlotAccountListQuota = "account.list.quota"
 
-// AccountAction is a declarative account operation. The console calls
-// Route as "POST /api/v1/p/<key><path>" with {"account_ids": [...]}, a
-// one-element array for a single row, at most MaxAccountBatch accounts per
-// request, looks only at the status code and reloads the list on success.
+// AccountAction is a declarative account operation. A single-row click
+// mounts Component when declared (a registered native UI component, UI 4.5,
+// given {open, account} and emitting update:open / changed), or else posts
+// {"account_ids": [id]} to Route ("POST /api/v1/p/<key><path>"). A bulk bar
+// click (Bulk: true) posts {"account_ids": [...]} to Route, at most
+// MaxAccountBatch accounts per request, and reloads the list on success.
 type AccountAction struct {
-	ID         string        `json:"id"`                // unique within the plugin
-	Label      LocalizedText `json:"label"`             // menu text
-	Icon       string        `json:"icon,omitempty"`    // SIcon name
-	Permission string        `json:"permission"`        // required: plugin-local key in userPermissions, equal to the route's
-	Route      string        `json:"route"`             // "POST /path": an admin route declared in routes
-	Bulk       bool          `json:"bulk,omitempty"`    // also offered in the bulk bar
-	Confirm    LocalizedText `json:"confirm,omitempty"` // confirmation text, {n} = account count; none means no prompt
-	Danger     bool          `json:"danger,omitempty"`  // rendered as a destructive item
+	ID         string        `json:"id"`                  // unique within the plugin
+	Label      LocalizedText `json:"label"`               // menu text
+	Icon       string        `json:"icon,omitempty"`      // SIcon name
+	Permission string        `json:"permission"`          // required: plugin-local key in userPermissions
+	Route      string        `json:"route,omitempty"`     // "POST /path": an admin route declared in routes
+	Component  string        `json:"component,omitempty"` // registered native component opened on a single-row click (UI 4.5)
+	Bulk       bool          `json:"bulk,omitempty"`      // also offered in the bulk bar (requires Route)
+	Confirm    LocalizedText `json:"confirm,omitempty"`   // confirmation text for Route, {n} = account count; none means no prompt
+	Danger     bool          `json:"danger,omitempty"`    // rendered as a destructive item
 	// VisibleFor says which rows offer the action: "editable" (the default
 	// when empty) only rows the user may update (account:update), "all"
 	// every row the user can see. Orphaned accounts never offer it.

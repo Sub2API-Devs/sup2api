@@ -26,11 +26,13 @@ async function mountAt(url: string, component: 'StatusTab' | 'ModelCheckDashboar
     items: [result({ account_id: Number(q?.account_id) || 109 })],
     page: { page: Number(q?.page) || 1, page_size: 50, total: 120 }
   }))
+  const runPost = vi.fn(() => ({ queued: 2 }))
   const routes = {
     'GET /catalog': () => ({ groups: [{ id: 1, name: 'codex-pool' }], accounts: [codexAccount(12, 'codex-a', ['gpt-6.3-astra']), codexAccount(109, 'codex-team-02', ['gpt-6.3-astra'])] }),
     'GET /config': () => ({ version: 1, updated_at: 1, config: {} }),
     'GET /verifiers': () => ({ items: [] }),
-    'GET /results': results
+    'GET /results': results,
+    'POST /run': runPost
   }
   const router: Router = createRouter({ history: createMemoryHistory(), routes: [{ path: DASHBOARD, component: defineComponent({ render: () => null }) }] })
   router.beforeEach(async () => {
@@ -44,7 +46,7 @@ async function mountAt(url: string, component: 'StatusTab' | 'ModelCheckDashboar
   const { default: C } = component === 'StatusTab' ? await import('./StatusTab.vue') : await import('./ModelCheckDashboard.vue')
   const w = mount(C, { global: { stubs, plugins: [router] }, attachTo: document.body })
   await settle()
-  return { w, router, results }
+  return { w, router, results, runPost, host: f.host, api: f.api }
 }
 
 async function settle() {
@@ -109,5 +111,23 @@ describe('StatusTab', () => {
     expect(lastCall(results)).not.toHaveProperty('account_id')
     expect(query(router)).toEqual({})
     expect(w.find('.mc-filter-chips').exists()).toBe(false)
+  })
+
+  it('queues filtered checks directly without a confirmation dialog and warns when 0 are queued', async () => {
+    const { w, host, api, runPost } = await mountAt(`${DASHBOARD}?group_id=1`)
+    await w.get('[data-testid="mc-run-filtered"]').trigger('click')
+    await settle()
+    expect(host.confirm).not.toHaveBeenCalled()
+    expect(api.post).toHaveBeenCalledWith('/run', { group_id: 1 })
+    expect(host.toast).toHaveBeenCalledWith('Queued for checking: 2', 'success')
+
+    runPost.mockReturnValueOnce({ queued: 0 })
+    await w.get('[data-testid="mc-run-filtered"]').trigger('click')
+    await settle()
+    expect(host.confirm).not.toHaveBeenCalled()
+    expect(host.toast).toHaveBeenLastCalledWith(
+      'Nothing to queue; check that verification, the account status switches and the rules cover eligible accounts',
+      'warning'
+    )
   })
 })

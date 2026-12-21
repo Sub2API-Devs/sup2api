@@ -616,7 +616,9 @@ export default {
   resetStatusConfirm: '确定清除账号「{name}」的禁用、错误原因与冷却并恢复为启用状态？允许调度开关保持不变；若上游凭证仍失效或限流，账号可能再次自动禁用或冷却。',
   resetStatusDone: '账号状态已重置',
   pluginActions: {
-    done: '「{name}」已完成'
+    done: '「{name}」已完成',
+    queued: '「{name}」已加入后台队列（{n} 项）',
+    nothingQueued: '「{name}」没有可入队的项'
   },
   credRefresh: {
     label: '令牌',
