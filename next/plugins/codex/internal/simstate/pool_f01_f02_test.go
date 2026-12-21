@@ -26,7 +26,7 @@ func newTestHost(t *testing.T) (*pluginsdktest.FakeHost, pluginsdk.Host) {
 	var sp stubPlugin
 	_ = pluginsdktest.Start(t, &sp, pluginsdktest.Options{
 		Host: fh,
-		SDK:  []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.3")},
+		SDK:  []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.4")},
 	})
 	return fh, sp.host
 }

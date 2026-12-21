@@ -57,7 +57,9 @@ describe('CodexResetBadge', () => {
     await wrapper.get('[data-testid="codex-reset-badge"] button').trigger('click')
     await flushPromises()
     expect(document.body.querySelector('[data-testid="codex-reset-tab"]')).not.toBeNull()
-    expect(calls.at(-1)).toEqual({ path: '/reset-credits/list', body: { account_id: 7 } })
+    expect(calls).toContainEqual({ path: '/reset-credits/list', body: { account_id: 7 } })
+    // The tab's subscription card reads the cached snapshot, never the list route.
+    expect(calls).toContainEqual({ path: '/subscription/summary', body: { account_ids: [7] } })
   })
 
   it('splits a tick of more than MAX_ACCOUNT_BATCH ids into several requests, and keeps the counts when one fails', async () => {

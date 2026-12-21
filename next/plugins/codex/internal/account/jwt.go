@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
@@ -23,18 +24,23 @@ type JWTIdentity struct {
 	PlanType  string
 	FedRAMP   bool
 	ExpiresAt int64
+	// SubscriptionActiveUntil is the end of the current ChatGPT billing
+	// period (chatgpt_subscription_active_until) as RFC 3339 UTC, read only
+	// from idToken's auth claim; "" when absent or malformed.
+	SubscriptionActiveUntil string
 }
 
 // ParseJWTIdentity extracts Email, AccountID (chatgpt_account_id), normalized
-// PlanType (chatgpt_plan_type), FedRAMP flag, and access-token ExpiresAt.
-// Claims from idToken take priority over accessToken; FedRAMP is read strictly
-// from idToken's auth claim as in codex-rs.
+// PlanType (chatgpt_plan_type), FedRAMP flag, SubscriptionActiveUntil, and
+// access-token ExpiresAt. Claims from idToken take priority over accessToken;
+// FedRAMP and SubscriptionActiveUntil are read strictly from idToken's auth claim.
 func ParseJWTIdentity(idToken, accessToken string) JWTIdentity {
 	var id JWTIdentity
 	if idClaims, ok := oauthutil.DecodeJWTClaims(idToken); ok && idClaims != nil {
 		id.fillFromClaims(idClaims)
 		if auth, _ := idClaims[openAIAuthClaim].(map[string]any); auth != nil {
 			id.FedRAMP, _ = auth["chatgpt_account_is_fedramp"].(bool)
+			id.SubscriptionActiveUntil = NormalizeSubscriptionTime(claimString(auth, "chatgpt_subscription_active_until"))
 		}
 	}
 	if atClaims, ok := oauthutil.DecodeJWTClaims(accessToken); ok && atClaims != nil {
@@ -73,6 +79,16 @@ func TokenExpiry(accessToken string) int64 {
 	}
 	exp, _ := oauthutil.ParseExpiresAt(claims["exp"])
 	return exp
+}
+
+// NormalizeSubscriptionTime canonicalizes an RFC 3339 timestamp to UTC
+// (time.RFC3339), returning "" for an empty or malformed value.
+func NormalizeSubscriptionTime(v string) string {
+	t, err := time.Parse(time.RFC3339, strings.TrimSpace(v))
+	if err != nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func claimString(c map[string]any, key string) string {

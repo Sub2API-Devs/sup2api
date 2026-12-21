@@ -112,6 +112,8 @@ export interface CredentialSummary {
   /** ms since the epoch, or null when unknown. */
   expiresAt: number | null
   accountId: string
+  /** End of the ChatGPT billing period (RFC 3339), '' when unknown. */
+  activeUntil: string
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
@@ -123,7 +125,8 @@ export function summarize(creds: Record<string, unknown> | null | undefined): Cr
     email: str(c.email),
     plan: str(c.plan_type),
     expiresAt: Number.isFinite(exp) && exp > 0 ? exp * 1000 : null,
-    accountId: str(c.chatgpt_account_id)
+    accountId: str(c.chatgpt_account_id),
+    activeUntil: str(c.subscription_active_until)
   }
 }
 

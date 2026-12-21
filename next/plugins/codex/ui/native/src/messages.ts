@@ -121,7 +121,7 @@ const zh = {
     go: 'Go',
     plus: 'Plus',
     pro: 'Pro',
-    prolite: 'Pro Lite',
+    prolite: 'Pro 5x',
     promax: 'Pro Max',
     team: 'Team',
     self_serve_business_prolite: 'Self Serve Business ProLite',
@@ -183,6 +183,28 @@ const zh = {
     badge: '重置 ×{n}',
     badgeTitle: '官方重置次数 {n}，点开查看明细',
     modalTitle: '官方重置 · {name}'
+  },
+  subscription: {
+    title: '订阅',
+    plan: '订阅等级',
+    until: '订阅到期',
+    unknownPlan: '未知套餐',
+    left: '剩 {n} 天',
+    today: '今天到期',
+    tomorrow: '明天到期',
+    unverified: '待核验',
+    ended: '订阅已结束',
+    undated: '到期 —',
+    planTitle: 'ChatGPT {plan}',
+    untilTitle: '到期：{date}（{text}）',
+    unverifiedTitle: '到期日 {date} 已过：可能已自动续费，刷新令牌后确认',
+    endedTitle: '订阅已于 {date} 结束',
+    undatedTitle: '到期时间未知：刷新令牌后显示',
+    unverifiedDetail: '待核验：可能已自动续费，刷新令牌后确认',
+    undatedDetail: '— 刷新令牌后显示',
+    endedPrefix: '上一周期于',
+    endedSuffix: '结束',
+    hint: '取自账号令牌（id_token）的最近一次快照，随令牌刷新更新，不向 OpenAI 另发请求；是否自动续费、是否试用期，令牌里没有，不展示。'
   },
   actionFailed: '操作失败'
 }
@@ -309,7 +331,7 @@ const en: Messages = {
     go: 'Go',
     plus: 'Plus',
     pro: 'Pro',
-    prolite: 'Pro Lite',
+    prolite: 'Pro 5x',
     promax: 'Pro Max',
     team: 'Team',
     self_serve_business_prolite: 'Self Serve Business ProLite',
@@ -372,7 +394,29 @@ const en: Messages = {
     badgeTitle: '{n} official reset(s): open for the details',
     modalTitle: 'Official resets · {name}'
   },
-  actionFailed: 'Action failed'
+  subscription: {
+    title: 'Subscription',
+    plan: 'Plan',
+    until: 'Subscription ends',
+    unknownPlan: 'Unknown plan',
+    left: '{n}d left',
+    today: 'Ends today',
+    tomorrow: 'Ends tomorrow',
+    unverified: 'To verify',
+    ended: 'Ended',
+    undated: 'Ends —',
+    planTitle: 'ChatGPT {plan}',
+    untilTitle: 'Ends: {date} ({text})',
+    unverifiedTitle: 'The end date {date} has passed: the plan may have renewed; refresh the token to confirm',
+    endedTitle: 'The subscription ended on {date}',
+    undatedTitle: 'End unknown: shown after the next token refresh',
+    unverifiedDetail: 'To verify: may have renewed; refresh the token to confirm',
+    undatedDetail: '— shown after the next token refresh',
+    endedPrefix: 'The last period ended on',
+    endedSuffix: '',
+    hint: 'The last snapshot read from the account\'s id_token, updated with each token refresh; nothing extra is asked from OpenAI. Auto-renewal and trial status are not in the token and are not shown.'
+  },
+  actionFailed: 'Operation failed'
 }
 
 export default { zh, en }

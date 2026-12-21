@@ -41,12 +41,9 @@ import {
   AGENT_FIELDS,
   agentOf,
   FLOW_OF,
-  formatUnknownPlanLabel,
   generateUUIDv4,
   hasAccessToken,
-  KNOWN_PLANS,
   mergeCredentials,
-  normalizePlanType,
   revertAuthorizedCredentials,
   summarize
 } from './flow'
@@ -57,6 +54,8 @@ import DeviceFlow from './DeviceFlow.vue'
 import OAuthFlow from './OAuthFlow.vue'
 import UsageNotice from './UsageNotice.vue'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
+import CodexSubscriptionExpiry from './CodexSubscriptionExpiry.vue'
+import { planLabel as planOf } from './subscription'
 
 const props = defineProps(nativeAccountFormProps)
 const emit = defineEmits<{ (e: 'update:modelValue', value: Record<string, unknown>): void }>()
@@ -168,11 +167,9 @@ const hasCurrent = computed(() => editing.value && hasAccessToken(original.value
 const showFlow = computed(() => !fresh.value && (!hasCurrent.value || reauthOpen.value))
 const freshSummary = computed(() => summarize(fresh.value as Record<string, unknown> | null))
 
-function planLabel(plan: string): string {
-  const norm = normalizePlanType(plan)
-  if (!norm) return ''
-  return (KNOWN_PLANS as readonly string[]).includes(norm) ? t(`plan.${norm}`) : formatUnknownPlanLabel(norm)
-}
+const planLabel = (plan: string) => planOf(t, plan)
+/** The stored plan and billing-period end (non-sensitive credential fields). */
+const currentSubscription = computed(() => ({ plan: current.value.plan, active_until: current.value.activeUntil }))
 
 function formatTime(ms: number | null): string {
   return ms ? host.i18n.formatDateTime(ms) : t('current.unknown')
@@ -312,6 +309,9 @@ defineExpose({ validate })
           <SDescItem :label="t('current.expires')">
             <span class="cx-num">{{ formatTime(current.expiresAt) }}</span>
             <span v-if="current.expiresAt && current.expiresAt < Date.now()" class="cx-muted cx-ml">{{ t('current.expired') }}</span>
+          </SDescItem>
+          <SDescItem :label="t('subscription.until')">
+            <CodexSubscriptionExpiry :sub="currentSubscription" />
           </SDescItem>
           <SDescItem v-if="current.accountId" :label="t('current.accountId')" :value="current.accountId" mono />
         </SDescriptions>

@@ -8,6 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### codex 0.8.4：账号列表与详情显示 ChatGPT 订阅等级和到期时间（未发布；只改 codex 插件，核心、SDK 与迁移不变，`hostCompat` 仍为 `>=0.3.21 <0.4.0`；无迁移，可滚动）
+
+- **列表**：账号列表“余额”列的插件区新增套餐徽章与到期文字（`CodexPlanBadge`）：剩余 >7 天灰色、≤7 天琥珀、≤24 小时红色“今天到期 / 明天到期”；到期日已过但仍是付费套餐显示“待核验”（可能已自动续费，刷新令牌后确认）；降为 Free 显示“订阅已结束”；不知道到期显示“到期 —”，都不知道显示虚线“未知套餐”。整页一次请求，只读插件缓存。
+- **详情**：codex 详情标签页顶部加“订阅”卡片（订阅等级、订阅到期），编辑表单“当前授权”加一行订阅到期。
+- **数据来源**：OpenAI `id_token` 的 `chatgpt_subscription_active_until`，登录、刷新令牌、保存账号时写进凭证新字段 `subscription_active_until`（非敏感），刷新令牌与刷新用量时写进插件 KV；**不新增任何对 OpenAI 的请求**。新只读路由 `POST /subscription/summary` 与新权限 `codex:view`（低风险，默认 admin、operator，升级自动沿用）。
+- **存量账号**：升级后先显示“未知套餐”，下一次令牌刷新（自动或手动）或刷新用量后从已存的 `id_token` 补齐，不需要重新授权。
+- 套餐名 `prolite` 显示为“Pro 5x”（原“Pro Lite”）。详见 `next/docs/PLUGIN-CODEX.md` 第 54 节。
+
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
 
 - **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。

@@ -147,11 +147,12 @@ func startAccountHarness(t *testing.T, ep Endpoints, decorate AuxHeaderDecorator
 	tp.Handle(http.MethodPost, "/reset-credits/list", svc.HandleResetList)
 	tp.Handle(http.MethodPost, "/reset-credits/consume", svc.HandleResetConsume)
 	tp.Handle(http.MethodPost, "/reset-credits/summary", svc.HandleResetSummary)
+	tp.Handle(http.MethodPost, "/subscription/summary", svc.HandleSubscriptionSummary)
 	tp.Handle(http.MethodGet, DefaultAgentPath, svc.HandleDefaultAgent)
 
 	ph := pluginsdktest.Start(t, tp, pluginsdktest.Options{
 		Manifest: testManifest,
-		SDK:      []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.3")},
+		SDK:      []pluginsdk.Option{pluginsdk.WithInfo("codex", "0.8.4")},
 	})
 	ph.Host.ExternalServices = []string{"auth.openai.com", "chatgpt.com", "127.0.0.1"}
 	ph.Host.ExecuteHTTPFunc = func(ctx context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
