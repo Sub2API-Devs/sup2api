@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { SBadge, SDateTime, SLink, useAutoRefresh, useViewport } from '@sub2api/ui'
-import { confidence, dashboardRoute, firstModelBadge, loadSummary, stateMark, stateTone, summaryBadge, unixDate, useMcHost, type AccountSummary } from './host'
+import { confidence, dashboardRoute, firstModelBadge, loadSummary, stateMark, stateTone, summaryBadge, summaryVersion, unixDate, useMcHost, type AccountSummary } from './host'
 
 // account.list.quota slot: the first verified model's result inline (the
 // rules' first model, firstModelBadge): "✗ gpt-5.6-luna 100.0%" with its
@@ -29,6 +29,7 @@ async function load() {
 }
 // The list keeps a row's instance across its reloads: a new row object reloads too.
 watch(() => props.account, load, { immediate: true })
+watch(summaryVersion, load)
 useAutoRefresh(load, () => ((summary.value?.running ?? 0) > 0 ? 10_000 : 0))
 
 const badge = computed(() => (summary.value && summary.value.total > 0 ? summaryBadge(summary.value) : null))

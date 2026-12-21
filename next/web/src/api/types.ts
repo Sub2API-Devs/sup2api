@@ -1887,8 +1887,9 @@ export interface UIPageNavItem {
 
 /**
  * A plugin's declarative account action (manifest `ui.accountActions`,
- * CONTRACTS §23.3 UI 3.6): a row menu entry (and, with `bulk`, a bulk bar
- * entry) that POSTs the account id(s) to the plugin's own `route`.
+ * CONTRACTS §23.3 UI 3.6, `component` UI 4.5): a row menu entry opening
+ * `component` when declared (or else POSTing the account id to `route`), and,
+ * with `bulk` + `route`, a bulk bar entry POSTing the selected account ids.
  */
 export interface PluginAccountAction {
   id: string
@@ -1896,8 +1897,10 @@ export interface PluginAccountAction {
   icon?: string
   /** Plugin-local permission key, the same as the route's. */
   permission: string
-  /** `POST <path>`, one of the plugin's admin routes. */
-  route: string
+  /** `POST <path>`, one of the plugin's admin routes (optional when `component` is declared without `bulk`). */
+  route?: string
+  /** Registered native component opened on a single-row click (UI 4.5). */
+  component?: string
   bulk?: boolean
   /** Confirmation text; `{n}` is the number of accounts. */
   confirm?: LText

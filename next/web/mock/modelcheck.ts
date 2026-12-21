@@ -22,7 +22,7 @@ export const modelcheckUIPlugin = {
   name: { en: 'Model Verification', zh: '模型检测' },
   menus: [{ id: 'modelcheck', section: 'gateway', label: { en: 'Model Verification', zh: '模型检测' }, page: 'dashboard', icon: 'check' }],
   pages: { dashboard: { type: 'native', title: { en: 'Model Verification', zh: '模型检测' }, component: 'ModelCheckDashboard' } },
-  account_actions: [{ id: 'verify', label: { en: 'Verify models now', zh: '立即检测模型' }, icon: 'play', permission: 'modelcheck:manage', route: 'POST /run', bulk: true }],
+  account_actions: [{ id: 'verify', label: { en: 'Verify models now', zh: '立即检测模型' }, icon: 'play', permission: 'modelcheck:manage', component: 'ModelCheckModal', route: 'POST /run', bulk: true }],
   slots: [
     { slot: 'account.list.toolbar', component: 'ModelCheckMismatchChip', permission: 'modelcheck:read' },
     { slot: 'account.list.quota', component: 'ModelCheckAccountBadge', permission: 'modelcheck:read' },
@@ -297,4 +297,96 @@ on('POST', '/p/modelcheck/run', (req) => {
     return fail(400, 'not_configured', 'no model is configured to verify on this account; add a group rule or set account models first / 该账号尚未配置检测规则，请先在账号详情「模型检测」或「检测配置」中选择要检测的模型')
   }
   return { queued: picked.length }
+})
+
+let nextProbeId = 1
+const activeProbes = new Map<number, any>()
+
+on('POST', '/p/modelcheck/probe', (req) => {
+  const b = req.body ?? {}
+  const accountId = Number(b.account_id)
+  const modelName = String(b.model ?? '').trim()
+  if (!accountId || !modelName) return fail(400, 'invalid_argument', 'account_id and model are required')
+  const acct = catalogAccounts().find((a) => a.id === accountId)
+  if (!acct) return fail(404, 'not_found', 'account not found')
+  if (!acct.native_protocols.length) return fail(400, 'no_native_protocol', 'the account has no native chat protocol / 该账号不支持原生对话协议，无法进行指纹检测')
+  const id = nextProbeId++
+  const item: any = {
+    id,
+    account_id: accountId,
+    model: modelName,
+    verifier: 'ikale',
+    protocol: acct.native_protocols[0],
+    state: 'running',
+    latency_ms: 0,
+    top_model: '',
+    top_probability: 0,
+    probability_status: '',
+    top_candidates: [],
+    valid_samples: 0,
+    reference_built_at: '2026-12-14T11:57:33.071Z',
+    message: ''
+  }
+  activeProbes.set(id, item)
+  setTimeout(() => {
+    const cur = activeProbes.get(id)
+    if (!cur || cur.state !== 'running') return
+    const isMismatch = accountId === 29 && modelName === 'gpt-6.3-astra'
+    const top = isMismatch ? 'gpt-5.6-luna' : modelName
+    const p = isMismatch ? 0.994 : 0.962
+    Object.assign(cur, {
+      state: isMismatch ? 'mismatched' : 'matched',
+      latency_ms: 1840,
+      top_model: top,
+      top_probability: p,
+      probability_status: 'reference_calibrated',
+      top_candidates: cand([[top, p], ['gpt-5.5', 1 - p]]),
+      valid_samples: 3,
+      checked_at: unix(),
+      trace: {
+        analysis: 'scored',
+        valid_samples: 3,
+        samples: [1, 2, 3].map((n) => ({
+          expected_count: 200,
+          attempts: [
+            {
+              outcome: 'ok',
+              elapsed_ms: 1400 + n * 120,
+              finish_reason: 'stop',
+              input_tokens: 96,
+              output_tokens: 612,
+              text: Array.from({ length: 20 }, (_, i) => (i * 17 + n * 13) % 1000).join(', '),
+              text_bytes: 94,
+              diagnostic: { parsed_numbers: 200, minimum_numbers: 110, accepted: true, raw_out_of_range_count: 0 }
+            }
+          ]
+        }))
+      }
+    })
+  }, 1500)
+  return item
+})
+
+on('GET', '/p/modelcheck/probes', (req) => {
+  const accountId = Number(req.query.account_id)
+  const ids = String(req.query.ids ?? '')
+    .split(',')
+    .map(Number)
+    .filter((n) => n > 0)
+  return { items: ids.map((id) => activeProbes.get(id)).filter((it) => it && it.account_id === accountId) }
+})
+
+on('POST', '/p/modelcheck/probe/cancel', (req) => {
+  const b = req.body ?? {}
+  const accountId = Number(b.account_id)
+  const ids: number[] = (b.ids ?? []).map(Number)
+  let canceled = 0
+  for (const id of ids) {
+    const it = activeProbes.get(id)
+    if (it && it.account_id === accountId && it.state === 'running') {
+      it.state = 'canceled'
+      canceled++
+    }
+  }
+  return { canceled }
 })

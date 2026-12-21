@@ -23,7 +23,7 @@ vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }), useRouter: () =>
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ has: () => false, hasAction: () => false }) }))
 vi.mock('@/stores/plugins', async () => {
   const { mocks } = await import('./accountsState')
-  return { usePluginStore: () => ({ slotEntries: mocks.slotEntries, get accountActions() { return mocks.accountActions }, plugin: () => undefined, component: () => undefined }) }
+  return { usePluginStore: () => ({ listed: true, pending: {}, errors: {}, uiMismatch: () => null, slotEntries: mocks.slotEntries, get accountActions() { return mocks.accountActions }, plugin: () => undefined, component: mocks.component }) }
 })
 vi.mock('@/composables/lookups', async (original) => {
   const { mocks } = await import('./accountsState')

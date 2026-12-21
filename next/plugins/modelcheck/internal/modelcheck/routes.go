@@ -33,6 +33,9 @@ func (p *Plugin) routes() {
 	p.Handle("GET", "/mismatched", p.getMismatched)
 	p.Handle("GET", "/history", p.getHistory)
 	p.Handle("POST", "/run", p.postRun)
+	p.Handle("POST", "/probe", p.postProbe)
+	p.Handle("GET", "/probes", p.getProbes)
+	p.Handle("POST", "/probe/cancel", p.postProbeCancel)
 }
 
 func unavailable(err error) *pluginv1.HTTPResponse { return pluginsdk.Unavailable(err.Error()) }
