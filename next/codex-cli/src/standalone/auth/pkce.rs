@@ -159,6 +159,7 @@ pub(super) async fn exchange_authorization_code(
     proxy: Option<String>,
     allow_private: bool,
 ) -> Result<TokenEndpointResponse, String> {
+    let token_url = format!("{}/oauth/token", issuer.trim_end_matches('/'));
     let form_body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
         .append_pair("client_id", CODEX_CLIENT_ID)
@@ -166,63 +167,10 @@ pub(super) async fn exchange_authorization_code(
         .append_pair("redirect_uri", redirect_uri)
         .append_pair("code_verifier", verifier)
         .finish();
-    let (status, bytes) = post_token_form(pool, issuer, form_body, proxy, allow_private).await?;
-    if !status.is_success() {
-        return Err(format!(
-            "OAuth token exchange failed (HTTP {}): {}",
-            status.as_u16(),
-            String::from_utf8_lossy(&bytes)
-        ));
-    }
-    serde_json::from_slice(&bytes).map_err(|e| format!("decode OAuth token response: {e}"))
-}
 
-/// Best-effort API key token-exchange the official browser login sends right
-/// after redeeming the code (`codex-rs` 0.179.0 `login/src/server.rs`
-/// `obtain_api_key`, awaited with `.ok()`). The device code login never sends
-/// it. Callers ignore the result: a failure never fails the login.
-pub(super) async fn try_obtain_api_key(
-    pool: &StandaloneHttpClient,
-    issuer: &str,
-    id_token: &str,
-    proxy: Option<String>,
-    allow_private: bool,
-) -> Result<(), String> {
-    let form_body = url::form_urlencoded::Serializer::new(String::new())
-        .append_pair(
-            "grant_type",
-            "urn:ietf:params:oauth:grant-type:token-exchange",
-        )
-        .append_pair("client_id", CODEX_CLIENT_ID)
-        .append_pair("requested_token", "openai-api-key")
-        .append_pair("subject_token", id_token)
-        .append_pair(
-            "subject_token_type",
-            "urn:ietf:params:oauth:token-type:id_token",
-        )
-        .finish();
-    let (status, _) = post_token_form(pool, issuer, form_body, proxy, allow_private).await?;
-    if !status.is_success() {
-        return Err(format!(
-            "API key exchange failed (HTTP {})",
-            status.as_u16()
-        ));
-    }
-    Ok(())
-}
-
-/// POSTs an ordered form to `{issuer}/oauth/token` with only the raw
-/// `HttpClientBuilder` content type (no Originator / User-Agent).
-async fn post_token_form(
-    pool: &StandaloneHttpClient,
-    issuer: &str,
-    form_body: String,
-    proxy: Option<String>,
-    allow_private: bool,
-) -> Result<(StatusCode, Vec<u8>), String> {
     let spec = HttpRequestSpec {
         method: "POST".to_string(),
-        url: format!("{}/oauth/token", issuer.trim_end_matches('/')),
+        url: token_url,
         headers: vec![(
             "content-type".to_string(),
             "application/x-www-form-urlencoded".to_string(),
@@ -235,7 +183,15 @@ async fn post_token_form(
     };
     let resp = pool.execute(&spec, Bytes::from(form_body)).await?;
     let status = resp.status();
-    Ok((status, read_decoded_body(resp).await?))
+    let bytes = read_decoded_body(resp).await?;
+    if !status.is_success() {
+        return Err(format!(
+            "OAuth token exchange failed (HTTP {}): {}",
+            status.as_u16(),
+            String::from_utf8_lossy(&bytes)
+        ));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("decode OAuth token response: {e}"))
 }
 
 type CallbackSenderSlot = Arc<std::sync::Mutex<Option<oneshot::Sender<Result<String, String>>>>>;
@@ -430,17 +386,6 @@ impl PreparedPkceLogin {
             opts.allow_private,
         )
         .await?;
-        let id_token = tr.id_token.trim();
-        if !id_token.is_empty() {
-            let _ = try_obtain_api_key(
-                pool,
-                &opts.issuer,
-                id_token,
-                opts.proxy.clone(),
-                opts.allow_private,
-            )
-            .await;
-        }
         apply_token_response(existing, tr, opts)
     }
 }
@@ -493,87 +438,7 @@ pub fn try_open_browser(url: &str) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU16, Ordering};
-    use std::sync::Mutex;
-
-    use http_body_util::BodyExt;
-
     use super::*;
-    use crate::standalone::cookies::ChatGptCookieStore;
-
-    const TOKEN_EXCHANGE_KEYS: [&str; 5] = [
-        "grant_type",
-        "client_id",
-        "requested_token",
-        "subject_token",
-        "subject_token_type",
-    ];
-
-    fn keys_of(raw: &str) -> Vec<String> {
-        url::form_urlencoded::parse(raw.as_bytes())
-            .map(|(k, _)| k.into_owned())
-            .collect()
-    }
-
-    fn pool() -> StandaloneHttpClient {
-        StandaloneHttpClient::new(Arc::new(ChatGptCookieStore::new()))
-    }
-
-    /// Recorded token requests: (header names, body).
-    type Seen = Arc<Mutex<Vec<(Vec<String>, String)>>>;
-
-    /// A scripted `/oauth/token`: the code redemption answers tokens with an
-    /// id_token, the API key exchange answers `api_key_status`. Every request
-    /// is recorded as (header names, body).
-    struct FakeIssuer {
-        url: String,
-        api_key_status: Arc<AtomicU16>,
-        seen: Seen,
-    }
-
-    async fn fake_issuer() -> FakeIssuer {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let api_key_status = Arc::new(AtomicU16::new(200));
-        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-        let (st, sn) = (api_key_status.clone(), seen.clone());
-        tokio::spawn(async move {
-            while let Ok((tcp, _)) = listener.accept().await {
-                let (st, sn) = (st.clone(), sn.clone());
-                let svc = service_fn(move |req: Request<Incoming>| {
-                    let (st, sn) = (st.clone(), sn.clone());
-                    async move {
-                        let names = req.headers().keys().map(|k| k.to_string()).collect();
-                        let body = req.into_body().collect().await.unwrap().to_bytes();
-                        let body = String::from_utf8_lossy(&body).into_owned();
-                        let exchange = body.starts_with("grant_type=urn");
-                        sn.lock().unwrap().push((names, body));
-                        let (status, json) = if exchange {
-                            (st.load(Ordering::SeqCst), r#"{"access_token":"sk-key"}"#)
-                        } else {
-                            (
-                                200,
-                                r#"{"access_token":"at-1","refresh_token":"rt-1","id_token":"a.b.c","expires_in":60}"#,
-                            )
-                        };
-                        let mut r = Response::new(Full::new(Bytes::from(json)));
-                        *r.status_mut() = StatusCode::from_u16(status).unwrap();
-                        Ok::<_, Infallible>(r)
-                    }
-                });
-                tokio::spawn(async move {
-                    let _ = ServerBuilder::new(TokioExecutor::new())
-                        .serve_connection(TokioIo::new(tcp), svc)
-                        .await;
-                });
-            }
-        });
-        FakeIssuer {
-            url: format!("http://{addr}"),
-            api_key_status,
-            seen,
-        }
-    }
 
     #[tokio::test]
     async fn authorize_url_keeps_official_parameter_order() {
@@ -585,8 +450,10 @@ mod tests {
         };
         let prepared = prepare_browser_pkce_login(&opts).await.unwrap();
         let u = Url::parse(&prepared.authorize_url).unwrap();
+        let keys: Vec<String> = u.query_pairs().map(|(k, _)| k.into_owned()).collect();
+        // codex-rs 0.179.0 login/src/oauth/authorization.rs:21-41, server.rs:664-680.
         assert_eq!(
-            keys_of(u.query().unwrap()),
+            keys,
             [
                 "response_type",
                 "client_id",
@@ -599,85 +466,6 @@ mod tests {
                 "codex_cli_simplified_flow",
                 "originator",
             ]
-        );
-    }
-
-    #[tokio::test]
-    async fn browser_login_sends_api_key_exchange_and_ignores_its_failure() {
-        let iss = fake_issuer().await;
-        let pool = pool();
-        for status in [200u16, 400, 403, 500] {
-            iss.api_key_status.store(status, Ordering::SeqCst);
-            iss.seen.lock().unwrap().clear();
-            let opts = LoginOptions {
-                issuer: iss.url.clone(),
-                port: Some(0),
-                no_browser: true,
-                allow_private: true,
-                ..Default::default()
-            };
-            let prepared = prepare_browser_pkce_login(&opts).await.unwrap();
-            let u = Url::parse(&prepared.authorize_url).unwrap();
-            let state = u
-                .query_pairs()
-                .find(|(k, _)| k == "state")
-                .unwrap()
-                .1
-                .into_owned();
-            let cb = format!(
-                "http://{}/auth/callback?code=code-1&state={state}",
-                prepared.callback_addr
-            );
-            tokio::spawn(async move {
-                let cli = reqwest::Client::builder().no_proxy().build().unwrap();
-                let _ = cli.get(cb).send().await;
-            });
-            let acc = prepared
-                .wait_and_exchange(&pool, None, &opts)
-                .await
-                .unwrap_or_else(|e| panic!("API key exchange {status} failed the login: {e}"));
-            assert_eq!(acc.access_token, "at-1");
-            assert_eq!(acc.refresh_token, "rt-1");
-            assert_eq!(acc.id_token, "a.b.c");
-
-            let seen = iss.seen.lock().unwrap().clone();
-            assert_eq!(seen.len(), 2, "token requests: {seen:?}");
-            assert!(seen[0].1.starts_with("grant_type=authorization_code&"));
-            let (names, body) = &seen[1];
-            assert_eq!(keys_of(body), TOKEN_EXCHANGE_KEYS);
-            assert_eq!(
-                body,
-                &format!(
-                    "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange\
-                     &client_id={CODEX_CLIENT_ID}&requested_token=openai-api-key\
-                     &subject_token=a.b.c\
-                     &subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aid_token"
-                )
-            );
-            assert!(!names.iter().any(|n| n == "originator" || n == "user-agent"));
-        }
-    }
-
-    #[tokio::test]
-    async fn api_key_exchange_reports_failures_without_panicking() {
-        let iss = fake_issuer().await;
-        iss.api_key_status.store(403, Ordering::SeqCst);
-        let pool = pool();
-        assert!(try_obtain_api_key(&pool, &iss.url, "a.b.c", None, true)
-            .await
-            .is_err());
-        iss.api_key_status.store(200, Ordering::SeqCst);
-        assert!(try_obtain_api_key(&pool, &iss.url, "a.b.c", None, true)
-            .await
-            .is_ok());
-        // An unreachable issuer is an error the caller ignores.
-        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = closed.local_addr().unwrap();
-        drop(closed);
-        assert!(
-            try_obtain_api_key(&pool, &format!("http://{addr}"), "a.b.c", None, true)
-                .await
-                .is_err()
         );
     }
 }

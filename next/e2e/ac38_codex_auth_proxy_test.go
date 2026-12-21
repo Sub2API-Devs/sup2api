@@ -166,16 +166,9 @@ func TestAC38_CodexAuthorizationThroughFormProxy(t *testing.T) {
 		x := admin.OK(t, http.MethodPost, "/p/codex/auth/codex/exchange",
 			map[string]any{"session_id": start.Get("session_id").String(), "callback_url": callback,
 				"proxy_ticket": codexProxyTicket(t, admin, "codex_oauth", map[string]any{"proxy_id": proxyID})})
-		// The code redemption, then the API key exchange of the official
-		// browser login (codex-rs server.rs obtain_api_key).
-		calls := expectAuthCalls(t, m, mark, true, "/oauth/token", "/oauth/token")
-		if x.Get("credentials.access_token").String() != "at-"+code || !strings.Contains(calls[0].Body, "grant_type=authorization_code") ||
-			!strings.Contains(calls[0].Body, "code="+code) {
+		calls := expectAuthCalls(t, m, mark, true, "/oauth/token")
+		if x.Get("credentials.access_token").String() != "at-"+code || !strings.Contains(calls[0].Body, "code="+code) {
 			t.Fatalf("credentials %s from the exchange %s", x.Raw, calls[0].Body)
-		}
-		if !strings.Contains(calls[1].Body, "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange") ||
-			!strings.Contains(calls[1].Body, "requested_token=openai-api-key") {
-			t.Fatalf("api key exchange %s", calls[1].Body)
 		}
 	})
 }

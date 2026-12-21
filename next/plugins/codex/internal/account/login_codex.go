@@ -57,7 +57,7 @@ func PKCEChallenge(verifier string) string {
 
 // AuthorizeURL builds the official Sign in with Codex browser authorization URL
 // matching codex-rs/login/src/server.rs:build_authorize_url, keeping the official
-// parameter insertion order (authorization.rs:21-41, server.rs:591-595).
+// parameter insertion order (authorization.rs:21-41, server.rs:664-680).
 func AuthorizeURL(authBase, state, verifier, originator string) string {
 	q := EncodeOrderedForm([]FormPair{
 		{Key: "response_type", Val: "code"},
@@ -180,7 +180,6 @@ func (s *Service) HandleCodexExchange(ctx context.Context, req *pluginv1.HTTPReq
 		return upstreamError(f.code, f.msg), nil
 	}
 	s.deleteEntry(ctx, KVCodexNamespace, id)
-	s.tryObtainAPIKey(ctx, call, c.IDToken)
 	return pluginsdk.DataResponse(CodexExchangeResponse{Credentials: c}), nil
 }
 

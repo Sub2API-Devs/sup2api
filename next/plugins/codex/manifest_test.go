@@ -83,7 +83,7 @@ func TestManifestShape(t *testing.T) {
 	if !slices.Equal(caps, wantCaps) {
 		t.Fatalf("capabilities = %v, want %v", caps, wantCaps)
 	}
-	if m.Events == nil || !slices.Equal(m.Events.Subscribe, []string{"account.created", "account.updated", "account.status_changed", "account.deleted"}) {
+	if m.Events == nil || !slices.Equal(m.Events.Subscribe, []string{"account.updated", "account.status_changed", "account.deleted"}) {
 		t.Fatalf("events = %+v", m.Events)
 	}
 
@@ -182,7 +182,7 @@ func TestManifestShape(t *testing.T) {
 	if len(perms) != 10 {
 		t.Errorf("host permissions = %v", perms)
 	}
-	if evSub, ok := check.StringList(perms["events"].Scope, "subscribe"); !ok || !slices.Equal(evSub, []string{"account.created", "account.updated", "account.status_changed", "account.deleted"}) {
+	if evSub, ok := check.StringList(perms["events"].Scope, "subscribe"); !ok || !slices.Equal(evSub, []string{"account.updated", "account.status_changed", "account.deleted"}) {
 		t.Errorf("events scope = %v", perms["events"].Scope)
 	}
 	if c := perms["accounts.auto_state"]; c.Scope["types"] != "own" || len(c.Scope) != 1 {

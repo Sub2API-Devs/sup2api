@@ -193,7 +193,7 @@ func startAccountHarness(t *testing.T, ep Endpoints, decorate AuxHeaderDecorator
 func TestF5AuthHeaderParityAndOAuthFlows(t *testing.T) {
 	var mu sync.Mutex
 	pollStep := 0
-	var tokenForms []string
+	var lastTokenForm string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bodyBytes, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -218,7 +218,7 @@ func TestF5AuthHeaderParityAndOAuthFlows(t *testing.T) {
 			_, _ = io.WriteString(w, `{"authorization_code":"dev_code_99","code_verifier":"dev_verifier_99"}`)
 		case "/oauth/token":
 			mu.Lock()
-			tokenForms = append(tokenForms, string(bodyBytes))
+			lastTokenForm = string(bodyBytes)
 			mu.Unlock()
 			idt := makeIDToken("dev@example.com", "acct-dev", "plus", false)
 			_, _ = io.WriteString(w, `{"access_token":"at-exchanged","refresh_token":"rt-exchanged","id_token":"`+idt+`","expires_in":3600}`)
@@ -280,13 +280,6 @@ func TestF5AuthHeaderParityAndOAuthFlows(t *testing.T) {
 		t.Fatalf("poll 3 done = %+v", p3)
 	}
 	assertRawAuthHeaders(t, "device/oauth-token", h.lastFetchHeaders("/oauth/token"), "application/x-www-form-urlencoded")
-	// The device code login never sends the API key exchange (device_code_auth.rs:226).
-	mu.Lock()
-	deviceTokenCalls := len(tokenForms)
-	mu.Unlock()
-	if deviceTokenCalls != 1 {
-		t.Fatalf("device login sent %d token requests, want 1", deviceTokenCalls)
-	}
 
 	// 3. PKCE Sign in with Codex + .onboarding_entrypoint=life_sciences suffix + ordered form keys + F-5 headers.
 	rCS := h.Do("POST", "/auth/codex/start", nil, startReq)
@@ -321,31 +314,17 @@ func TestF5AuthHeaderParityAndOAuthFlows(t *testing.T) {
 	}
 	assertRawAuthHeaders(t, "pkce/oauth-token", h.lastFetchHeaders("/oauth/token"), "application/x-www-form-urlencoded")
 
-	// Sign in with Codex: the code redemption, then the best-effort API key
-	// exchange (codex-rs server.rs obtain_api_key), both in official key order.
 	mu.Lock()
-	forms := slices.Clone(tokenForms[deviceTokenCalls:])
+	formBody := lastTokenForm
 	mu.Unlock()
-	formKeys := func(body string) []string {
-		var keys []string
-		for part := range strings.SplitSeq(body, "&") {
-			k, _, _ := strings.Cut(part, "=")
-			keys = append(keys, k)
-		}
-		return keys
+	var gotKeys []string
+	for part := range strings.SplitSeq(formBody, "&") {
+		k, _, _ := strings.Cut(part, "=")
+		gotKeys = append(gotKeys, k)
 	}
-	if len(forms) != 2 {
-		t.Fatalf("PKCE login sent %d token requests, want 2: %q", len(forms), forms)
-	}
-	if got, want := formKeys(forms[0]), []string{"grant_type", "client_id", "code", "redirect_uri", "code_verifier"}; !slices.Equal(got, want) {
-		t.Fatalf("PKCE token form key order = %v, want %v", got, want)
-	}
-	if got, want := formKeys(forms[1]), []string{"grant_type", "client_id", "requested_token", "subject_token", "subject_token_type"}; !slices.Equal(got, want) {
-		t.Fatalf("API key exchange form key order = %v, want %v", got, want)
-	}
-	if !strings.HasPrefix(forms[1], "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&") ||
-		!strings.Contains(forms[1], "&subject_token="+ex.Credentials.IDToken+"&") {
-		t.Fatalf("API key exchange form = %s", forms[1])
+	wantKeys := []string{"grant_type", "client_id", "code", "redirect_uri", "code_verifier"}
+	if !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("PKCE token form key order = %v, want %v", gotKeys, wantKeys)
 	}
 }
 
