@@ -211,6 +211,24 @@ func (s *Service) redeemCode(ctx context.Context, login string, call RouteCall, 
 	return s.credentialsFromToken(tr, call), nil
 }
 
+// tryObtainAPIKey mirrors codex-rs/login/src/server.rs obtain_api_key (446-450,
+// 1036-1070): after a browser PKCE login the official CLI performs a best-effort
+// token-exchange for an API key. The answer and any failure are ignored
+// (official `.await.ok()`); device-code login never sends it.
+func (s *Service) tryObtainAPIKey(ctx context.Context, call RouteCall, idToken string) {
+	idToken = strings.TrimSpace(idToken)
+	if idToken == "" {
+		return
+	}
+	_, _ = s.postRawAuthOrderedForm(ctx, call, s.ep.Auth+"/oauth/token", []FormPair{
+		{Key: "grant_type", Val: "urn:ietf:params:oauth:grant-type:token-exchange"},
+		{Key: "client_id", Val: CodexClientID},
+		{Key: "requested_token", Val: "openai-api-key"},
+		{Key: "subject_token", Val: idToken},
+		{Key: "subject_token_type", Val: "urn:ietf:params:oauth:token-type:id_token"},
+	})
+}
+
 func (s *Service) credentialsFromToken(tr TokenResponse, call RouteCall) Credentials {
 	id := ParseJWTIdentity(tr.IDToken, tr.AccessToken)
 	instID := call.FormInstallationID

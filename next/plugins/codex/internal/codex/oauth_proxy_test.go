@@ -70,6 +70,9 @@ func TestAuthRequestsCarryTheTicket(t *testing.T) {
 		{"poll-ticket", iss.srv.URL + pathDeviceToken, headers("application/json"), `{"device_auth_id":"dev-1","user_code":"ABCD"}`},
 		{"poll-ticket", iss.srv.URL + pathOAuthToken, headers("application/x-www-form-urlencoded"), form("code-1", "ver-1", iss.srv.URL+"/deviceauth/callback")},
 		{"exchange-ticket", iss.srv.URL + pathOAuthToken, headers("application/x-www-form-urlencoded"), ""},
+		// Sign in with Codex alone follows up with the API key exchange
+		// (codex-rs server.rs obtain_api_key); the device code login does not.
+		{"exchange-ticket", iss.srv.URL + pathOAuthToken, headers("application/x-www-form-urlencoded"), tokenExchangeForm(tok)},
 	}
 	if len(fetches) != len(want) {
 		t.Fatalf("%d fetches, want %d", len(fetches), len(want))

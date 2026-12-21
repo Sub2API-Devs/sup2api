@@ -126,3 +126,30 @@ func TestOpenAIAuthDirectAndNoTunnel(t *testing.T) {
 		t.Fatalf("CONNECT without TLS = %d", resp.StatusCode)
 	}
 }
+
+// The API key exchange after a browser login answers a mock key when every
+// field the Codex CLI sends is right, invalid_grant otherwise.
+func TestOpenAIAuthAPIKeyExchange(t *testing.T) {
+	_, srv := newTestServer(t)
+	valid := url.Values{
+		"grant_type": {grantTokenExchange}, "client_id": {"app_x"}, "requested_token": {"openai-api-key"},
+		"subject_token": {"id-tok"}, "subject_token_type": {"urn:ietf:params:oauth:token-type:id_token"},
+	}
+	resp := post(t, srv, "/oauth/token", nil, valid.Encode())
+	var out struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != 200 || out.AccessToken != "sk-mock-api-key" {
+		t.Fatalf("api key exchange = %d %+v %v", resp.StatusCode, out, err)
+	}
+	for _, k := range []string{"client_id", "requested_token", "subject_token", "subject_token_type"} {
+		bad := url.Values{}
+		for kk, v := range valid {
+			bad[kk] = v
+		}
+		bad.Set(k, "")
+		if resp := post(t, srv, "/oauth/token", nil, bad.Encode()); resp.StatusCode != 400 {
+			t.Errorf("without %s = %d", k, resp.StatusCode)
+		}
+	}
+}

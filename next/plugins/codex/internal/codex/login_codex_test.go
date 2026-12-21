@@ -48,6 +48,12 @@ func TestCodexStart(t *testing.T) {
 	if len(q) != len(want)+2 || len(q.Get("state")) != 43 || len(q.Get("code_challenge")) != 43 {
 		t.Errorf("query = %v", q)
 	}
+	// The parameters keep the official insertion order
+	// (codex-rs login/src/oauth/authorization.rs:21-41, server.rs:591-595).
+	if got, wantOrder := queryKeys(u.RawQuery), []string{"response_type", "client_id", "redirect_uri", "code_challenge",
+		"code_challenge_method", "state", "scope", "id_token_add_organizations", "codex_cli_simplified_flow", "originator"}; strings.Join(got, ",") != strings.Join(wantOrder, ",") {
+		t.Errorf("query order = %v, want %v", got, wantOrder)
+	}
 	// The stored verifier matches the challenge; the session is bound to
 	// its caller (Harness.Do is user 1).
 	kv, _ := h.Host.KVGet(context.Background(), &pluginv1.KVGetRequest{Namespace: kvCodex, Key: s.SessionID})
@@ -79,9 +85,23 @@ func TestCodexExchange(t *testing.T) {
 		return h.Do("POST", "/auth/codex/exchange", nil, map[string]string{"proxy_ticket": testTicket, "session_id": id, "callback_url": cb})
 	}
 	tok := idToken("me@example.com", "acct-1", "plus")
+	// The browser login sends two token requests (codex-rs server.rs:446-450,
+	// 1036-1070): the code redemption, then a best-effort API key exchange
+	// whose answer (apiKeyStatus) never changes the login.
+	apiKeyStatus := 200
 	iss.on(pathOAuthToken, func(w http.ResponseWriter, body []byte) {
+		if form, _ := url.ParseQuery(string(body)); form.Get("grant_type") != "authorization_code" {
+			if string(body) != tokenExchangeForm(tok) {
+				t.Errorf("token-exchange form = %s", body)
+			}
+			reply(apiKeyStatus, `{"access_token":"sk-api-key"}`)(w, body)
+			return
+		}
+		if got := queryKeys(string(body)); strings.Join(got, ",") != "grant_type,client_id,code,redirect_uri,code_verifier" {
+			t.Errorf("token form order = %v", got)
+		}
 		form, _ := url.ParseQuery(string(body))
-		if form.Get("grant_type") != "authorization_code" || form.Get("client_id") != CodexClientID || form.Get("code") != "code-1" ||
+		if form.Get("client_id") != CodexClientID || form.Get("code") != "code-1" ||
 			form.Get("redirect_uri") != CodexRedirectURI || form.Get("code_verifier") == "" || len(form) != 5 {
 			t.Errorf("token form = %v", form)
 		}
@@ -105,11 +125,30 @@ func TestCodexExchange(t *testing.T) {
 	if out.Credentials != want {
 		t.Fatalf("credentials = %+v", out.Credentials)
 	}
-	// The verifier sent is the one behind the challenge.
-	form, _ := url.ParseQuery(iss.lastBody(pathOAuthToken))
+	// The verifier sent is the one behind the challenge; the API key exchange follows.
+	bodies := iss.bodiesOf(pathOAuthToken)
+	if len(bodies) != 2 || bodies[1] != tokenExchangeForm(tok) {
+		t.Fatalf("token requests = %q", bodies)
+	}
+	form, _ := url.ParseQuery(bodies[0])
 	if pkceChallenge(form.Get("code_verifier")) != q.Get("code_challenge") {
 		t.Fatal("code_verifier does not match the challenge")
 	}
+	// A refused API key exchange never fails the login (official `.await.ok()`).
+	for _, st := range []int{400, 403, 500} {
+		apiKeyStatus = st
+		id, q := start()
+		r := exchange(id, "?code=code-1&state="+q.Get("state"))
+		var got CodexExchangeResponse
+		if r.GetStatus() != 200 {
+			t.Fatalf("api key exchange %d failed the login: %d %s", st, r.GetStatus(), r.GetBody())
+		}
+		mustData(t, r.GetBody(), &got)
+		if got.Credentials.AccessToken != "at-1" || got.Credentials.RefreshToken != "rt-1" || got.Credentials.IDToken != tok {
+			t.Fatalf("api key exchange %d changed the credentials: %+v", st, got.Credentials)
+		}
+	}
+	apiKeyStatus = 200
 	// The session is used up.
 	if r := exchange(id, cb); r.GetStatus() != 404 || decodeError(t, r).Error.Code != "session_expired" {
 		t.Fatalf("reused session = %d %s", r.GetStatus(), r.GetBody())
@@ -234,4 +273,32 @@ func TestParseCallback(t *testing.T) {
 			t.Errorf("%q: want an error", in)
 		}
 	}
+}
+
+// queryKeys lists the parameter names of a raw query or form in sent order.
+func queryKeys(raw string) []string {
+	var keys []string
+	for _, kv := range strings.Split(raw, "&") {
+		k, _, _ := strings.Cut(kv, "=")
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// tokenExchangeForm is the API key exchange body of codex-rs obtain_api_key.
+func tokenExchangeForm(idToken string) string {
+	return string(encodeOrderedForm([]formPair{
+		{key: "grant_type", val: "urn:ietf:params:oauth:grant-type:token-exchange"},
+		{key: "client_id", val: CodexClientID},
+		{key: "requested_token", val: "openai-api-key"},
+		{key: "subject_token", val: idToken},
+		{key: "subject_token_type", val: "urn:ietf:params:oauth:token-type:id_token"},
+	}))
+}
+
+// bodiesOf returns every body the issuer received on path, in order.
+func (f *fakeIssuer) bodiesOf(path string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.bodies[path]...)
 }
