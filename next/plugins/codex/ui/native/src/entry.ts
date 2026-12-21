@@ -1,5 +1,6 @@
 import type { PluginHost } from '@sub2api/host'
 import CodexAuthForm from './CodexAuthForm.vue'
+import CodexPlanBadge from './CodexPlanBadge.vue'
 import CodexResetBadge from './CodexResetBadge.vue'
 import CodexResetTab from './CodexResetTab.vue'
 import CodexSettings from './CodexSettings.vue'
@@ -18,6 +19,7 @@ export function register(host: PluginHost) {
   host.registerComponent('CodexAuthForm', CodexAuthForm)
   host.registerComponent('CodexResetTab', CodexResetTab)
   host.registerComponent('CodexResetBadge', CodexResetBadge)
+  host.registerComponent('CodexPlanBadge', CodexPlanBadge)
   host.registerComponent('CodexSettings', CodexSettings)
 }
 
