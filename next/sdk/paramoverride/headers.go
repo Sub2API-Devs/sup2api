@@ -7,9 +7,10 @@ import "strings"
 // override §84, the header override §108):
 // credentials (credentialHeaders; an account's own are set by the code
 // building its upstream request), hop-by-hop and framing headers the
-// transport owns, and client addresses a client could forge. The API key
-// account types (sdk/pluginsdk/standard) hold their ordinary headers to the
-// same list; only their Auth may write a credential header.
+// transport owns, client addresses a client could forge, and distributed
+// tracing or device/edge correlation headers. The API key account types
+// (sdk/pluginsdk/standard) hold their ordinary headers to the same list;
+// only their Auth may write a credential header.
 var blockedHeaders = map[string]struct{}{
 	// RFC 9110 / 7230 hop-by-hop and framing.
 	"connection":        {},
@@ -35,6 +36,16 @@ var blockedHeaders = map[string]struct{}{
 	"true-client-ip":      {},
 	"x-client-ip":         {},
 	"x-cluster-client-ip": {},
+	// Distributed tracing, OpenAI device/session correlation and Cloudflare edge correlation.
+	"traceparent":        {},
+	"tracestate":         {},
+	"baggage":            {},
+	"sentry-trace":       {},
+	"oai-device-id":      {},
+	"oai-client-session": {},
+	"cf-ray":             {},
+	"cf-ipcountry":       {},
+	"cf-visitor":         {},
 }
 
 // credentialHeaders are the blocked headers that carry a credential: the
