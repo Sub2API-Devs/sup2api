@@ -1,47 +1,52 @@
 package codex
 
 import (
-	"bytes"
-	"encoding/json"
+	"context"
 	"net/http"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-// Request and answer helpers of the routes (the authorization routes in
-// oauth.go, the reset routes in resetcredits.go and resetcache.go).
+func (p *Plugin) registerRoutes() {
+	p.Handle(http.MethodPost, "/auth/device/start", p.acct.HandleDeviceStart)
+	p.Handle(http.MethodPost, "/auth/device/poll", p.acct.HandleDevicePoll)
+	p.Handle(http.MethodPost, "/auth/codex/start", p.acct.HandleCodexStart)
+	p.Handle(http.MethodPost, "/auth/codex/exchange", p.acct.HandleCodexExchange)
+	p.Handle(http.MethodPost, "/reset-credits/list", p.acct.HandleResetList)
+	p.Handle(http.MethodPost, "/reset-credits/consume", p.acct.HandleResetConsume)
+	p.Handle(http.MethodPost, "/reset-credits/summary", p.acct.HandleResetSummary)
+	p.Handle(http.MethodGet, DefaultAgentPath, p.acct.HandleDefaultAgent)
+}
 
-// decodeOptional reads an optional JSON body ("" or {} are both fine).
-func decodeOptional(req *pluginv1.HTTPRequest, v any) error {
-	if len(bytes.TrimSpace(req.GetBody())) == 0 {
-		return nil
+// OnBroadcast implements pluginsdk.BroadcastHandler.
+func (p *Plugin) OnBroadcast(ctx context.Context, in *pluginv1.OnBroadcastRequest) (*pluginv1.OnBroadcastResponse, error) {
+	if err := p.sim.HandleBroadcast(ctx, in.GetTopic(), in.GetPayload()); err != nil {
+		return nil, err
 	}
-	return json.Unmarshal(req.GetBody(), v)
+	return &pluginv1.OnBroadcastResponse{}, nil
 }
 
-// errInvalidJSON and errNoSession are malformed route requests
-// (pluginsdk.BadRequest: 400 invalid_argument with details.fields).
-func errInvalidJSON() *pluginv1.HTTPResponse {
-	return pluginsdk.BadRequest("body", "invalid_json", "the request body is not valid JSON / 请求体不是合法 JSON")
+// OnEvents implements pluginsdk.EventHandler.
+func (p *Plugin) OnEvents(ctx context.Context, in *pluginv1.OnEventsRequest) (*pluginv1.OnEventsResponse, error) {
+	if err := p.sim.HandleEvents(ctx, in.GetEvents()); err != nil {
+		return nil, err
+	}
+	return &pluginv1.OnEventsResponse{}, nil
 }
 
-func errNoSession() *pluginv1.HTTPResponse {
-	return pluginsdk.BadRequest("session_id", "required", "session_id is required / 缺少 session_id")
-}
-
-// errNotReady is a 503 for a route called before Init.
-func errNotReady() *pluginv1.HTTPResponse {
-	return pluginsdk.Unavailable("the plugin is not ready / 插件尚未就绪: " + pluginsdk.ErrHostNotReady.Error())
-}
-
-// flowError is a 400 refusal of the authorization flow with its own code.
-func flowError(code, msg string) *pluginv1.HTTPResponse {
-	return pluginsdk.ErrorResponse(http.StatusBadRequest, code, msg)
-}
-
-// upstreamError is a 502 for an answer of OpenAI or ChatGPT the route cannot
-// use, with its own code.
-func upstreamError(code, msg string) *pluginv1.HTTPResponse {
-	return pluginsdk.ErrorResponse(http.StatusBadGateway, code, msg)
-}
+var (
+	_ pluginsdk.Platform                  = (*Plugin)(nil)
+	_ pluginsdk.UpstreamBuilder           = (*Plugin)(nil)
+	_ pluginsdk.QuotaReader               = (*Plugin)(nil)
+	_ pluginsdk.CredentialRefresher       = (*Plugin)(nil)
+	_ pluginsdk.HTTP                      = (*Plugin)(nil)
+	_ pluginsdk.BroadcastHandler          = (*Plugin)(nil)
+	_ pluginsdk.EventHandler              = (*Plugin)(nil)
+	_ pluginsdk.Initializer               = (*Plugin)(nil)
+	_ pluginsdk.Configurer                = (*Plugin)(nil)
+	_ pluginsdk.SettingsValidator         = (*Plugin)(nil)
+	_ pluginsdk.HealthChecker             = (*Plugin)(nil)
+	_ pluginsdk.Shutdowner                = (*Plugin)(nil)
+	_ pluginsdk.UpstreamTransportProvider = (*Plugin)(nil)
+)

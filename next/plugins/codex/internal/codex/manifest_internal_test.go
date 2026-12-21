@@ -28,8 +28,8 @@ func TestManifest080CoreValidationAndPermissions(t *testing.T) {
 		t.Errorf("check.Validate %s: %s (%s)", f.Field, f.Message, f.Code)
 	}
 
-	if m.Version != "0.8.2" || Version != "0.8.2" {
-		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.8.2", m.Version, Version)
+	if m.Version != "0.8.3" || Version != "0.8.3" {
+		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.8.3", m.Version, Version)
 	}
 	if !strings.Contains(m.Description["en"], "0.179.0") || strings.Contains(m.Description["en"], "0.177.3") ||
 		!strings.Contains(m.Description["zh"], "0.179.0") || strings.Contains(m.Description["zh"], "0.177.3") {
@@ -41,6 +41,7 @@ func TestManifest080CoreValidationAndPermissions(t *testing.T) {
 		manifest.CapPlatformWebSocket,
 		manifest.CapHTTPRoutes,
 		manifest.CapAppBroadcast,
+		manifest.CapAppEvents,
 	}
 	var gotCaps []string
 	for _, c := range m.Capabilities {
@@ -64,14 +65,20 @@ func TestManifest080CoreValidationAndPermissions(t *testing.T) {
 	}
 	for _, reqPerm := range []string{
 		"platform.register", "accounts.auto_state", "kv", "lock",
-		"broadcast", "routes.admin", "ui.native", "exec", "net.direct",
+		"broadcast", "events", "routes.admin", "ui.native", "exec", "net.direct",
 	} {
 		if _, ok := perms[reqPerm]; !ok {
 			t.Errorf("missing hostPermission %q", reqPerm)
 		}
 	}
-	if len(perms) != 9 {
-		t.Fatalf("hostPermissions count = %d, want 9: %v", len(perms), perms)
+	if len(perms) != 10 {
+		t.Fatalf("hostPermissions count = %d, want 10: %v", len(perms), perms)
+	}
+	for _, lang := range []string{"en", "zh"} {
+		reason := perms["net.direct"].Reason[lang]
+		if !strings.Contains(reason, "HTTP/1.1") || strings.Contains(reason, "HTTP/2") || strings.Contains(reason, "HTTP2") {
+			t.Errorf("net.direct reason[%s] = %q, want HTTP/1.1 (not HTTP/2)", lang, reason)
+		}
 	}
 
 	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")

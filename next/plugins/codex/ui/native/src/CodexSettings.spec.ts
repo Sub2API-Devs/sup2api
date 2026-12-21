@@ -6,6 +6,7 @@ import { setHost } from './host'
 
 type M = Record<string, any>
 
+const LINUX_CLI_UA = 'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
 const MAC_DESKTOP_UA = 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
 const WIN_DESKTOP_UA = 'Codex Desktop/0.179.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)'
 
@@ -48,8 +49,8 @@ describe('CodexSettings', () => {
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
-        user_agent: MAC_DESKTOP_UA,
-        originator: 'Codex Desktop',
+        user_agent: LINUX_CLI_UA,
+        originator: 'codex-tui',
         session_pool_size: 6,
         session_ttl_minutes: 180,
         turn_pool_size: 7,
@@ -105,20 +106,20 @@ describe('CodexSettings', () => {
   it('auto-generates User-Agent and Originator across Desktop/CLI presets, custom shell token, and Follow host OS reset', async () => {
     const { w, core, settings } = await mountSettings({})
 
-    // Switch from Follow host OS -> Client preset (defaults to MacOS · Desktop)
+    // Switch from Built-in default -> Client preset (defaults to Linux · CLI)
     await pickMode(w, 'preset')
-    expect(settings.value().user_agent).toBe(MAC_DESKTOP_UA)
-    expect(settings.value().originator).toBe('Codex Desktop')
-    expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(MAC_DESKTOP_UA)
+    expect(settings.value().user_agent).toBe(LINUX_CLI_UA)
+    expect(settings.value().originator).toBe('codex-tui')
+    expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(LINUX_CLI_UA)
 
-    // Switch to Windows · Desktop ([4]) -> Originator: Codex Desktop, default terminal unknown
+    // Switch to Windows · Desktop ([3]) -> Originator: Codex Desktop, default terminal unknown
     const presetSelect = w.get('[data-testid="codex-settings-ua-preset"]')
-    await presetSelect.setValue('4')
+    await presetSelect.setValue('3')
     expect(settings.value().user_agent).toBe(WIN_DESKTOP_UA)
     expect(settings.value().originator).toBe('Codex Desktop')
 
-    // Switch to Windows · CLI ([5]) -> Originator: codex-tui, default terminal WindowsTerminal
-    await presetSelect.setValue('5')
+    // Switch to Windows · CLI ([4]) -> Originator: codex-tui, default terminal WindowsTerminal
+    await presetSelect.setValue('4')
     expect(settings.value().user_agent).toBe(
       'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)'
     )

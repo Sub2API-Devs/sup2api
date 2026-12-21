@@ -145,7 +145,7 @@ func TestBuildQuotaRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := r.GetHeaders()
-	if h["user-agent"] != "my-agent/1.0" || h["x-openai-fedramp"] != "true" || h["chatgpt-account-id"] != "" || h["originator"] != "" {
+	if h["user-agent"] != "my-agent/1.0" || h["x-openai-fedramp"] != "true" || h["x-openai-codex-luna-reserve"] != "" || h["chatgpt-account-id"] != "" || h["originator"] != "" {
 		t.Errorf("headers = %v", h)
 	}
 	for _, tc := range []struct {

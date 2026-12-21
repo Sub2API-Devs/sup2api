@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/bgtelemetry"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
@@ -396,20 +396,25 @@ func TestWire0179RelayNonStandardAndChatNonRLitePassthrough(t *testing.T) {
 		t.Fatalf("tool_namespaces_info must not exist when !responsesLite: %s", bodyTM.Raw)
 	}
 
-	// input[0] is promoted top-level `instructions` -> ordinary developer message (`generic.developer_instructions`, NO content_item_metadata on !RLite).
+	// input[0] is promoted top-level `instructions` -> unconditional `model.base_instructions`
+	// (`W-01`: msg_<uuidv5>, NO turn_id, NO create_time, NO content_item_metadata on !RLite).
 	pt0 := g.Get("input.0.internal_chat_message_metadata_passthrough")
-	if pt0.Get("turn_id").Str == "" || pt0.Get("create_time").Type != gjson.Number ||
-		pt0.Get("content_item_kinds").Raw != `["generic.developer_instructions"]` ||
+	if pt0.Get("turn_id").Exists() || pt0.Get("create_time").Exists() ||
+		pt0.Get("content_item_kinds").Raw != `["model.base_instructions"]` ||
 		pt0.Get("content_item_metadata").Exists() {
-		t.Fatalf("input[0] promoted developer passthrough wrong on !RLite: %s", pt0.Raw)
+		t.Fatalf("input[0] promoted base instructions passthrough wrong on !RLite: %s", pt0.Raw)
 	}
 
-	// input[1] is "You are Codex..." base instructions -> ONLY content_item_kinds: ["model.base_instructions"], NO turn_id, NO create_time, NO content_item_metadata!
+	// input[1] is historical `system` message inside `input[]` -> `msg_<uuidv7>` + `turn_id` + `create_time` +
+	// `generic.developer_instructions` (never guessed from `"You are Codex"`, NO content_item_metadata on !RLite).
+	if _, ver, ok := parseUUIDBytes(strings.TrimPrefix(g.Get("input.1.id").Str, "msg_")); !ok || ver != 7 {
+		t.Fatalf("input[1] historical developer id = %q, want msg_<uuidv7>", g.Get("input.1.id").Str)
+	}
 	pt1 := g.Get("input.1.internal_chat_message_metadata_passthrough")
-	if pt1.Get("turn_id").Exists() || pt1.Get("create_time").Exists() ||
-		pt1.Get("content_item_kinds").Raw != `["model.base_instructions"]` ||
+	if pt1.Get("turn_id").Str == "" || pt1.Get("create_time").Type != gjson.Number ||
+		pt1.Get("content_item_kinds").Raw != `["generic.developer_instructions"]` ||
 		pt1.Get("content_item_metadata").Exists() {
-		t.Fatalf("input[1] base instructions passthrough wrong: %s", pt1.Raw)
+		t.Fatalf("input[1] historical developer passthrough wrong on !RLite: %s", pt1.Raw)
 	}
 
 	// input[2] is 3-part user message -> kinds ["environments.environment_context","user.text","user.image"], NO content_item_metadata on !RLite.
@@ -540,136 +545,122 @@ func TestWire0179TelemetrySettingAndCompactionMetadata(t *testing.T) {
 	}
 }
 
-func TestTelemetryHooksLifecycleAndInjection(t *testing.T) {
+func TestSimulatorPluginLifecycleAndEndToEndIntegration(t *testing.T) {
+	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
+	t.Setenv("SUB2API_CODEX_CLI", "")
+
 	const restoredFernet = "gAAAAABn9x0y1z2a3b4c5d6e7f8g9h0i1j2k3l4m5n6o7p8q9r0s1t2u3v4w5x6y7z8A9B0C1D2E3F4G=="
-	const (
-		wsRestoredThread = "019ab750-0001-7000-8000-111111111111"
-		wsRestoredTurn   = "019ab750-0009-7000-8000-222222222222"
-		overrideSession  = "019ab750-0099-7000-8000-333333333333"
-		overrideRootTurn = "019ab750-0088-7000-8000-444444444444"
-	)
+	const sharedClientThread = "019ab740-0000-7111-8222-333344445555"
 
-	var (
-		configuredCount atomic.Int32
-		broadcastTopic  atomic.Value
-		afterModel      atomic.Value
-		shutdownCalled  atomic.Bool
-		auxKinds        []AuxRequestKind
-	)
-
-	hooks := &TelemetryHooks{
-		OnConfigure: func(_ context.Context, s Settings) {
-			if s.telemetryEnabled() {
-				configuredCount.Add(1)
-			}
-		},
-		OnBroadcast: func(_ context.Context, topic string, payload []byte, sourceNodeID string) error {
-			broadcastTopic.Store(topic + ":" + sourceNodeID + ":" + string(payload))
-			return nil
-		},
-		OnShutdown: func(_ context.Context) error {
-			shutdownCalled.Store(true)
-			return nil
-		},
-		BeforeUpstream: func(_ context.Context, in UpstreamHookInput) (UpstreamPrePlan, error) {
-			if in.WebSocket && in.PreviousResponseID == "resp_prev_99" && !in.HasActiveUserMessage {
-				return UpstreamPrePlan{
-					Restored: &TurnLineage{
-						ThreadID:   wsRestoredThread,
-						SessionID:  wsRestoredThread,
-						TurnID:     wsRestoredTurn,
-						RootTurnID: wsRestoredTurn,
-					},
-				}, nil
-			}
-			return UpstreamPrePlan{ForceSalted: in.RawThreadID == "019ab740-0000-7111-8222-333344445555"}, nil
-		},
-		DecorateUpstream: func(_ context.Context, in UpstreamHookInput, lin TurnLineage) UpstreamDecoration {
-			var ov *TurnLineage
-			if !in.WebSocket {
-				ov = &TurnLineage{
-					SessionID:       overrideSession,
-					HeaderSessionID: overrideSession,
-					PromptCacheKey:  overrideSession,
-					RootTurnID:      overrideRootTurn,
-				}
-			}
-			return UpstreamDecoration{
-				OverrideLineage: ov,
-				CookieHeader:    "__Secure-next-auth.session-token=tok1; cf_clearance=cf1",
-				ObsCtxHeader:    `{"account_id":7,"thread_id":"` + lin.ThreadID + `"}`,
-				WSObsCtxMeta:    `{"ws":true,"account_id":7}`,
-				ReplayTurnState: "replayed-ts-42",
-				BackfillReasoning: func(_ gjson.Result, _ int) string {
-					return restoredFernet
-				},
-			}
-		},
-		AfterUpstream: func(_ context.Context, _ UpstreamHookInput, final FinalUpstreamSummary) {
-			afterModel.Store(final.Model + ":" + final.TurnState)
-		},
-		DecorateAux: func(_ context.Context, in AuxRequestContext) AuxRequestDecoration {
-			auxKinds = append(auxKinds, in.Kind)
-			return AuxRequestDecoration{
-				CookieHeader: "oai-did=" + in.Identity.InstallationID,
-				ObsCtxHeader: `{"aux":"` + string(in.Kind) + `"}`,
-			}
-		},
-	}
-
-	// 1. HTTP BuildUpstream + WS previous_response_id continuation without user message + Quota + TestRequest:
 	p := newTestPlugin(DefaultEndpoints)
-	p.SetTelemetryHooks(hooks)
 	h := startPlugin(t, p)
 	h.Configure(map[string]any{"telemetry_enabled": true}, nil)
-	if configuredCount.Load() == 0 {
-		t.Fatal("OnConfigure hook was not invoked")
+
+	accOwner := account(TypeOAuth, `{"access_token":"at-owner","chatgpt_account_id":"acct-owner","installation_id":"11111111-1e60-4600-a1fa-60a6bfea118e"}`)
+	accOwner.Id = 6
+	acc := account(TypeOAuth, `{"access_token":"at-hook","chatgpt_account_id":"acct-hook","installation_id":"489dac31-1e60-4600-a1fa-60a6bfea118e"}`)
+	acc.Id = 7
+
+	// 1. Account 6 claims sharedClientThread; Account 7 cross-account failover salts it,
+	//    while wire observations populate cookies, sticky x-codex-turn-state, and reasoning cache.
+	_, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 9},
+		Account: accOwner,
+		Body:    []byte(`{"model":"gpt-6-sol","input":"claim thread","client_metadata":{"thread_id":"` + sharedClientThread + `"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	acc := account(TypeOAuth, `{"access_token":"at-hook","chatgpt_account_id":"acct-hook","installation_id":"489dac31-1e60-4600-a1fa-60a6bfea118e"}`)
-	httpExec := &pluginv1.ExecuteRequest{
+	upSeed, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 9},
+		Account: acc,
+		Body: []byte(`{
+			"model": "gpt-6-sol",
+			"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]}],
+			"client_metadata": {"thread_id": "` + sharedClientThread + `"}
+		}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saltedThr := upSeed.GetHeaders()["thread-id"]
+	saltedTurn := gjson.GetBytes(upSeed.GetBody(), "client_metadata.turn_id").Str
+	if saltedThr == "" || saltedThr == sharedClientThread {
+		t.Fatalf("cross-account failover did not salt thread-id: %v", upSeed.GetHeaders())
+	}
+	for _, retired := range []string{"x-sub2api-codex-pool-size", "x-sub2api-codex-wham-ua"} {
+		if _, has := upSeed.GetHeaders()[retired]; has {
+			t.Fatalf("retired helper header %s must not be emitted: %v", retired, upSeed.GetHeaders())
+		}
+	}
+
+	hdrObs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind:      bgtelemetry.ObsKindHeaders,
+		Transport: "http",
+		URL:       "https://chatgpt.com/backend-api/codex/responses",
+		Status:    200,
+		AccountID: acc.GetId(),
+		ProxyFP:   "direct",
+		ThreadID:  saltedThr,
+		TurnID:    saltedTurn,
+		TurnState: "replayed-ts-42",
+		SetCookies: []string{
+			"__cf_bm=cf_bm_tok; Path=/; Secure; HttpOnly",
+		},
+	})
+	doneObs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind:            bgtelemetry.ObsKindTurnDone,
+		Transport:       "http",
+		Status:          200,
+		AccountID:       acc.GetId(),
+		ProxyFP:         "direct",
+		ThreadID:        saltedThr,
+		TurnID:          saltedTurn,
+		ResponseID:      "resp_prev_99",
+		TurnState:       "replayed-ts-42",
+		CompletedStatus: "completed",
+		ObsPayloadWire: bgtelemetry.ObsPayloadWire{
+			HasPendingToolCalls: true,
+			ReasoningItems: []simstate.ReasoningObservedItem{{
+				AnchorKind: simstate.ReasoningAnchorCallDirect,
+				Anchor:     "call_99",
+				RawJSON:    `{"id":"rs_99","type":"reasoning","summary":[],"encrypted_content":"` + restoredFernet + `"}`,
+			}},
+		},
+	})
+	p.Simulator().ObserveBridgeLine(hdrObs)
+	p.Simulator().ObserveBridgeLine(doneObs)
+	if err := p.Simulator().Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stateless continuation on Account 7 replays sticky x-codex-turn-state, cookies, and splices cached reasoning!
+	upHTTP, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
 		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 9},
 		Account: acc,
 		Body: []byte(`{
 			"model": "gpt-6-sol",
 			"input": [
 				{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
-				{"type": "reasoning", "summary": [], "encrypted_content": "EqgfAnthropicInvalidSignature"}
+				{"type": "function_call", "call_id": "call_99", "name": "sh", "arguments": "{}"},
+				{"type": "function_call_output", "call_id": "call_99", "output": "ok"}
 			],
-			"client_metadata": {"thread_id": "019ab740-0000-7111-8222-333344445555"}
+			"client_metadata": {"thread_id": "` + sharedClientThread + `"}
 		}`),
-	}
-	upHTTP, err := p.BuildUpstream(context.Background(), httpExec)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertNoDuplicateKeys(t, "hooked HTTP BuildUpstream", upHTTP.GetBody())
-	if upHTTP.GetHeaders()["thread-id"] == "019ab740-0000-7111-8222-333344445555" {
-		t.Fatalf("BeforeUpstream ForceSalted did not salt thread-id: %v", upHTTP.GetHeaders())
-	}
-	if upHTTP.GetHeaders()["session-id"] != overrideSession ||
-		upHTTP.GetHeaders()["x-codex-turn-state"] != "replayed-ts-42" ||
-		upHTTP.GetHeaders()[CookieHeader] != "__Secure-next-auth.session-token=tok1; cf_clearance=cf1" ||
-		!strings.Contains(upHTTP.GetHeaders()[ObsCtxHeader], `"account_id":7`) {
-		t.Fatalf("DecorateUpstream headers not applied: %v", upHTTP.GetHeaders())
-	}
-	for _, retired := range []string{"x-sub2api-codex-pool-size", "x-sub2api-codex-wham-ua"} {
-		if _, has := upHTTP.GetHeaders()[retired]; has {
-			t.Fatalf("retired helper header %s must not be emitted: %v", retired, upHTTP.GetHeaders())
-		}
-	}
-	gHTTP := gjson.ParseBytes(upHTTP.GetBody())
-	if gHTTP.Get("prompt_cache_key").Str != overrideSession ||
-		gHTTP.Get("client_metadata.root_turn_id").Str != overrideRootTurn ||
-		gHTTP.Get("input.1.encrypted_content").Str != restoredFernet {
-		t.Fatalf("DecorateUpstream body overrides / BackfillReasoning failed: %s", upHTTP.GetBody())
-	}
-	if afterModel.Load() != "gpt-6-sol:replayed-ts-42" {
-		t.Fatalf("AfterUpstream summary = %v", afterModel.Load())
+	assertNoDuplicateKeys(t, "simulated HTTP continuation", upHTTP.GetBody())
+	if upHTTP.GetHeaders()["x-codex-turn-state"] != "replayed-ts-42" ||
+		!strings.Contains(upHTTP.GetHeaders()[CookieHeader], "__cf_bm=cf_bm_tok") ||
+		gjson.GetBytes(upHTTP.GetBody(), "input.1.encrypted_content").Str != restoredFernet {
+		t.Fatalf("continuation cookie/turn-state/reasoning backfill mismatch: hdr=%v body=%s", upHTTP.GetHeaders(), upHTTP.GetBody())
 	}
 
 	// 2. WebSocket tool-output continuation with `previous_response_id` and NO `user` message:
-	wsExec := &pluginv1.ExecuteRequest{
+	upWS, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
 		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponsesWS, Model: "gpt-6-sol", ApiKeyId: 9},
 		Account: acc,
 		Body: []byte(`{
@@ -678,40 +669,36 @@ func TestTelemetryHooksLifecycleAndInjection(t *testing.T) {
 			"previous_response_id": "resp_prev_99",
 			"input": [{"type": "function_call_output", "call_id": "call_99", "output": "ok"}]
 		}`),
-	}
-	upWS, err := p.BuildUpstream(context.Background(), wsExec)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertNoDuplicateKeys(t, "hooked WS continuation", upWS.GetBody())
+	assertNoDuplicateKeys(t, "simulated WS continuation", upWS.GetBody())
 	gWS := gjson.ParseBytes(upWS.GetBody())
-	if upWS.GetHeaders()["thread-id"] != wsRestoredThread ||
-		gWS.Get("client_metadata.thread_id").Str != wsRestoredThread ||
-		gWS.Get("client_metadata.turn_id").Str != wsRestoredTurn ||
-		gWS.Get("client_metadata."+WSObsCtxMetadataKey).Str != `{"ws":true,"account_id":7}` ||
-		gWS.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Str != wsRestoredTurn {
-		t.Fatalf("WS previous_response_id lineage restoration / __sub2api_obs_ctx failed: hdr=%v body=%s", upWS.GetHeaders(), upWS.GetBody())
+	if upWS.GetHeaders()["thread-id"] != saltedThr ||
+		gWS.Get("client_metadata.thread_id").Str != saltedThr ||
+		gWS.Get("client_metadata.turn_id").Str != saltedTurn ||
+		gWS.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Str != saltedTurn {
+		t.Fatalf("WS previous_response_id lineage restoration failed: hdr=%v body=%s", upWS.GetHeaders(), upWS.GetBody())
 	}
 
-	// 3. Aux hooks on BuildTestRequest & BuildQuotaRequest:
+	// 3. Aux Cookie decoration on BuildTestRequest, BuildQuotaRequest, and resetcredits (Background == false):
 	testResp, err := p.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{Account: acc})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if testResp.GetHeaders()[CookieHeader] == "" || testResp.GetHeaders()[ObsCtxHeader] != `{"aux":"test"}` {
-		t.Fatalf("BuildTestRequest missing aux Cookie/ObsCtx headers: %v", testResp.GetHeaders())
+	if !strings.Contains(testResp.GetHeaders()[CookieHeader], "__cf_bm=cf_bm_tok") {
+		t.Fatalf("BuildTestRequest missing synced Cookie header: %v", testResp.GetHeaders())
 	}
 	quotaResp, err := p.BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{Account: acc})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if quotaResp.GetHeaders()[CookieHeader] == "" || quotaResp.GetHeaders()[ObsCtxHeader] != `{"aux":"quota"}` {
-		t.Fatalf("BuildQuotaRequest missing aux Cookie/ObsCtx headers: %v", quotaResp.GetHeaders())
+	if !strings.Contains(quotaResp.GetHeaders()[CookieHeader], "__cf_bm=cf_bm_tok") {
+		t.Fatalf("BuildQuotaRequest missing synced Cookie header: %v", quotaResp.GetHeaders())
 	}
 
-	// 4. Aux hook on resetcredits sendBackend + Background == false verification:
 	e := newResetEnv(t)
-	e.p.SetTelemetryHooks(hooks)
 	e.backend = func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"available_count":0,"credits":[]}`)
 	}
@@ -720,33 +707,20 @@ func TestTelemetryHooksLifecycleAndInjection(t *testing.T) {
 		t.Fatalf("reset-credits/list = %d %s", r.GetStatus(), r.GetBody())
 	}
 	reqs := e.client.requests()
-	lastResetReq := reqs[len(reqs)-1]
-	if lastResetReq.background {
+	if reqs[len(reqs)-1].background {
 		t.Fatal("sendBackend must keep Background: false for audit logging")
 	}
-	if lastResetReq.headers[CookieHeader] == "" || lastResetReq.headers[ObsCtxHeader] != `{"aux":"reset_list"}` {
-		t.Fatalf("sendBackend missing aux Cookie/ObsCtx headers: %v", lastResetReq.headers)
-	}
-	if !slices.Equal(auxKinds, []AuxRequestKind{AuxRequestTest, AuxRequestQuota, AuxRequestResetList}) {
-		t.Fatalf("auxKinds = %v", auxKinds)
-	}
 
-	// 5. BroadcastHandler & Shutdown hooks:
+	// 4. BroadcastHandler & Shutdown:
 	if _, err := p.OnBroadcast(context.Background(), &pluginv1.OnBroadcastRequest{
-		Topic:        "cookie.up",
-		Payload:      []byte(`{"id":7}`),
+		Topic:        simstate.BroadcastTopic,
+		Payload:      []byte(`{}`),
 		SourceNodeId: "node-a",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if broadcastTopic.Load() != `cookie.up:node-a:{"id":7}` {
-		t.Fatalf("OnBroadcast = %v", broadcastTopic.Load())
-	}
 	if err := p.Shutdown(context.Background()); err != nil {
 		t.Fatal(err)
-	}
-	if !shutdownCalled.Load() {
-		t.Fatal("OnShutdown hook was not invoked")
 	}
 }
 
@@ -866,7 +840,7 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 		!tmSub.Get("analytics_enabled").Bool() ||
 		tmSub.Get("agent_name").Str != "/root/worker" ||
 		tmSub.Get("subagent_kind").Str != "thread_spawn" ||
-		tmSub.Get("forked_from_ordinal_exclusive").Int() != 5 ||
+		tmSub.Get("forked_from_ordinal_exclusive").Exists() ||
 		!tmSub.Get("guardian_recorded_items").Bool() ||
 		!tmSub.Get("history_ingest_requested").Bool() ||
 		tmSub.Get("subagent_source").Exists() ||
@@ -912,15 +886,18 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 		t.Fatalf("root turn_metadata sanitization failed: %s", tmRoot.Raw)
 	}
 
-	// 3. Guardian turn: thread_source="guardian_review", subagent_kind="guardian", agent_name="/root",
-	//    and strips turn_trigger, top-level service_tier, x-codex-routing-hint, guardian_credits_requested.
+	// 3. Guardian turn (`W-04`): sets `x-codex-guardian: reviewer`, `thread_source="guardian_review"`,
+	//    `turn_trigger="guardian_review"`, `agent_name="/root"`, omits `subagent_kind`, preserves
+	//    `client_metadata.parent_response_id`, and strips top-level `service_tier`, `x-codex-routing-hint`,
+	//    and `guardian_credits_requested`.
 	rawGuardian := []byte(`{
 		"model": "gpt-6-sol",
 		"service_tier": "fast",
 		"input": "guardian check",
 		"client_metadata": {
 			"x-openai-subagent": "guardian",
-			"x-codex-turn-metadata": "{\"turn_trigger\":\"user\"}"
+			"parent_response_id": "resp_parent_123",
+			"x-codex-turn-metadata": "{}"
 		}
 	}`)
 	hdrGuard, outGuard, err := p.buildResponsesPayload(cred, 1, 1, rawGuardian)
@@ -929,48 +906,86 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 	}
 	gGuard := gjson.ParseBytes(outGuard)
 	if gGuard.Get("service_tier").Exists() || hdrGuard["x-codex-routing-hint"] != "" ||
+		hdrGuard["x-codex-guardian"] != "reviewer" ||
+		gGuard.Get("client_metadata.parent_response_id").Str != "resp_parent_123" ||
 		gGuard.Get("client_metadata.guardian_credits_requested").Exists() {
-		t.Fatalf("guardian turn leaked service_tier / routing-hint / guardian_credits_requested: hdr=%v body=%s", hdrGuard, outGuard)
+		t.Fatalf("guardian turn header/client_metadata mismatch: hdr=%v body=%s", hdrGuard, outGuard)
 	}
 	tmGuard := gjson.Parse(hdrGuard["x-codex-turn-metadata"])
 	if tmGuard.Get("thread_source").Str != "guardian_review" ||
-		tmGuard.Get("subagent_kind").Str != "guardian" ||
-		tmGuard.Get("agent_name").Str != "/root" ||
-		tmGuard.Get("turn_trigger").Exists() {
+		tmGuard.Get("turn_trigger").Str != "guardian_review" ||
+		tmGuard.Get("subagent_kind").Exists() ||
+		tmGuard.Get("agent_name").Str != "/root" {
 		t.Fatalf("guardian turn_metadata mismatch: %s", tmGuard.Raw)
 	}
 
-	// 4. Memory turn: sandbox_mode="read-only", thread_source="memory_consolidation",
-	//    turn_trigger="memory_consolidation", omits agent_name & subagent_kind,
-	//    and keeps bare UUID session-id header while prompt_cache_key carries memory_consolidation:<uuid>!
-	rawMem := []byte(`{
+	// 4a. Stage-1 Memory turn (`request_kind: "memory"`, `W-05`): exact 6 keys in `x-codex-turn-metadata`,
+	//     keeps `x-codex-window-id` (`<thread_id>:0`, `memories/write/src/runtime.rs:354-360`), omits
+	//     `x-codex-beta-features` and `x-openai-memgen-request`, and keeps bare UUID `prompt_cache_key`
+	//     when `parent_thread_id` is absent.
+	rawMemStage1 := []byte(`{
 		"model": "gpt-6-sol",
-		"input": "consolidate memories",
+		"input": "extract stage-1 memories",
 		"client_metadata": {
-			"x-openai-subagent": "memory_consolidation",
 			"x-codex-turn-metadata": "{\"request_kind\":\"memory\",\"agent_name\":\"/root\",\"subagent_kind\":\"memory_consolidation\"}"
 		}
 	}`)
-	hdrMem, outMem, err := p.buildResponsesPayload(cred, 1, 1, rawMem)
+	hdrMem1, outMem1, err := p.buildResponsesPayload(cred, 1, 1, rawMemStage1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gMem := gjson.ParseBytes(outMem)
-	if strings.Contains(hdrMem["session-id"], ":") ||
-		!strings.HasPrefix(gMem.Get("prompt_cache_key").Str, "memory_consolidation:") {
-		t.Fatalf("memory session-id header (%q) vs prompt_cache_key (%q) mismatch", hdrMem["session-id"], gMem.Get("prompt_cache_key").Str)
+	gMem1 := gjson.ParseBytes(outMem1)
+	wantMem1Win := hdrMem1["thread-id"] + ":0"
+	if strings.Contains(hdrMem1["session-id"], ":") ||
+		gMem1.Get("prompt_cache_key").Str != hdrMem1["session-id"] ||
+		hdrMem1["x-codex-window-id"] != wantMem1Win ||
+		gMem1.Get("client_metadata.x-codex-window-id").Str != wantMem1Win ||
+		hdrMem1["x-codex-beta-features"] != "" ||
+		hdrMem1["x-openai-memgen-request"] != "" {
+		t.Fatalf("Stage-1 memory header/PCK mismatch: hdr=%v pck=%q cm=%s",
+			hdrMem1, gMem1.Get("prompt_cache_key").Str, gMem1.Get("client_metadata").Raw)
 	}
-	tmMem := gjson.Parse(hdrMem["x-codex-turn-metadata"])
-	if tmMem.Get("sandbox_mode").Str != "read-only" ||
-		tmMem.Get("thread_source").Str != "memory_consolidation" ||
-		tmMem.Get("turn_trigger").Str != "memory_consolidation" ||
-		tmMem.Get("agent_name").Exists() ||
-		tmMem.Get("subagent_kind").Exists() {
-		t.Fatalf("memory turn_metadata mismatch: %s", tmMem.Raw)
+	tmMem1 := gjson.Parse(hdrMem1["x-codex-turn-metadata"])
+	if tmMem1.Get("sandbox_mode").Str != "read-only" ||
+		tmMem1.Get("thread_source").Str != "memory_consolidation" ||
+		tmMem1.Get("turn_trigger").Str != "memory_consolidation" ||
+		tmMem1.Get("root_turn_id").Str != tmMem1.Get("turn_id").Str ||
+		tmMem1.Get("turn_started_at_unix_ms").Exists() ||
+		tmMem1.Get("sandbox").Exists() ||
+		tmMem1.Get("model").Exists() ||
+		tmMem1.Get("reasoning_effort").Exists() ||
+		tmMem1.Get("agent_name").Exists() ||
+		tmMem1.Get("subagent_kind").Exists() {
+		t.Fatalf("Stage-1 memory turn_metadata mismatch: %s", tmMem1.Raw)
 	}
 
-	// 5. WebSocket first frame (`ws && previous_response_id == ""`) strips forged x-codex-turn-state
-	//    and strips unknown top-level WS keys while keeping `type` & `generate`.
+	// 4b. Stage-2 Memory consolidation subagent (`subagent: "memory_consolidation"`, `request_kind: "turn"`):
+	//     sends `x-openai-memgen-request: "true"` and prefixes `prompt_cache_key` with `memory_consolidation:<parent_thread_id>`.
+	rawMemStage2 := []byte(`{
+		"model": "gpt-6-sol",
+		"input": "consolidate stage-2 memories",
+		"client_metadata": {
+			"x-openai-subagent": "memory_consolidation",
+			"x-codex-parent-thread-id": "019ab73f-ef00-7abc-8def-0123456789ab",
+			"x-codex-turn-metadata": "{\"request_kind\":\"turn\"}"
+		}
+	}`)
+	hdrMem2, outMem2, err := p.buildResponsesPayload(cred, 1, 1, rawMemStage2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gMem2 := gjson.ParseBytes(outMem2)
+	if hdrMem2["x-openai-memgen-request"] != "true" ||
+		hdrMem2["x-codex-window-id"] != "" ||
+		gMem2.Get("client_metadata.x-codex-window-id").Exists() ||
+		strings.Contains(hdrMem2["session-id"], ":") ||
+		gMem2.Get("prompt_cache_key").Str != "memory_consolidation:"+hdrMem2["x-codex-parent-thread-id"] {
+		t.Fatalf("Stage-2 memory_consolidation header/PCK mismatch: hdr=%v pck=%q cm=%s",
+			hdrMem2, gMem2.Get("prompt_cache_key").Str, gMem2.Get("client_metadata").Raw)
+	}
+
+	// 5. WebSocket first frame strips untrusted body client_metadata["x-codex-turn-state"] and unknown WS keys,
+	//    while core-verified inbound x-codex-turn-state rides only inside WS client_metadata ([P2] F-3).
 	wsFirstFrame := []byte(`{
 		"type": "response.create",
 		"model": "gpt-6-sol",
@@ -981,88 +996,76 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 			"x-codex-turn-state": "forged-first-frame-ts"
 		}
 	}`)
-	wsHdrs, wsOut, err := p.buildPayloadWithForceSalted(
+	wsHdrsNoIn, wsOutNoIn, err := p.buildPayloadWithForceSalted(
+		cred, 1, 1, ProtocolResponses, nil, wsFirstFrame, true, true, false,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gWSFirst := gjson.ParseBytes(wsOutNoIn)
+	if wsHdrsNoIn["x-codex-turn-state"] != "" || gWSFirst.Get("client_metadata.x-codex-turn-state").Exists() {
+		t.Fatalf("WS first frame failed to strip forged body x-codex-turn-state: hdr=%v body=%s", wsHdrsNoIn, wsOutNoIn)
+	}
+	if gWSFirst.Get("rogue_ws_field").Exists() || gWSFirst.Get("type").Str != "response.create" || !gWSFirst.Get("generate").Bool() {
+		t.Fatalf("WS top-level field filtering broken: %s", wsOutNoIn)
+	}
+	wsHdrsVerified, wsOutVerified, err := p.buildPayloadWithForceSalted(
 		cred, 1, 1, ProtocolResponses,
-		map[string]string{"x-codex-turn-state": "forged-header-ts"},
+		map[string]string{"x-codex-turn-state": "verified-header-ts"},
 		wsFirstFrame, true, true, false,
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gWSFirst := gjson.ParseBytes(wsOut)
-	if wsHdrs["x-codex-turn-state"] != "" || gWSFirst.Get("client_metadata.x-codex-turn-state").Exists() {
-		t.Fatalf("WS first frame failed to strip forged x-codex-turn-state: hdr=%v body=%s", wsHdrs, wsOut)
-	}
-	if gWSFirst.Get("rogue_ws_field").Exists() || gWSFirst.Get("type").Str != "response.create" || !gWSFirst.Get("generate").Bool() {
-		t.Fatalf("WS top-level field filtering broken: %s", wsOut)
+	if wsHdrsVerified["x-codex-turn-state"] != "" ||
+		gjson.GetBytes(wsOutVerified, "client_metadata."+gjson.Escape("x-codex-turn-state")).Str != "verified-header-ts" {
+		t.Fatalf("WS verified inbound x-codex-turn-state [P2] F-3 mismatch: hdr=%v body=%s", wsHdrsVerified, wsOutVerified)
 	}
 
-	// 6. TurnHistory (`TurnEpochs`) priority in `planInputTurnIDs` + `LogicalThreadID` preservation in `TelemetryHooks`.
-	const (
-		epochTurn0 = "019ab740-0010-7111-8222-333344445555"
-		epochTurn1 = "019ab740-0020-7111-8222-333344445555"
-		activeTurn = "019ab740-0030-7111-8222-333344445555"
-		logicalThr = "019ab740-9999-7111-8222-333344445555"
-	)
-	var observedFinalLogical atomic.Value
-	pHook := newTestPlugin(DefaultEndpoints)
-	pHook.SetTelemetryHooks(&TelemetryHooks{
-		BeforeUpstream: func(_ context.Context, _ UpstreamHookInput) (UpstreamPrePlan, error) {
-			return UpstreamPrePlan{
-				Restored: &TurnLineage{
-					LogicalThreadID: logicalThr,
-				},
-			}, nil
-		},
-		DecorateUpstream: func(_ context.Context, _ UpstreamHookInput, lin TurnLineage) UpstreamDecoration {
-			if lin.LogicalThreadID != logicalThr {
-				t.Errorf("DecorateUpstream lost restored LogicalThreadID: got %q, want %q", lin.LogicalThreadID, logicalThr)
-			}
-			return UpstreamDecoration{
-				OverrideLineage: &TurnLineage{
-					TurnID:      activeTurn,
-					RootTurnID:  epochTurn0,
-					TurnHistory: []string{epochTurn0, epochTurn1, activeTurn},
-				},
-			}
-		},
-		AfterUpstream: func(_ context.Context, _ UpstreamHookInput, final FinalUpstreamSummary) {
-			observedFinalLogical.Store(final.Lineage.LogicalThreadID)
-		},
-	})
+	// 6. TurnHistory (`TurnEpochs`) priority in `planInputTurnIDs` across 3 consecutive turns on a real Simulator.
+	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
+	t.Setenv("SUB2API_CODEX_CLI", "")
+	pSim := newTestPlugin(DefaultEndpoints)
+	_ = startPlugin(t, pSim)
 	acc := account(TypeOAuth, `{"access_token":"at-th","chatgpt_account_id":"acct-th","installation_id":"489dac31-1e60-4600-a1fa-60a6bfea118e"}`)
-	multiTurnExec := &pluginv1.ExecuteRequest{
-		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, ClientProtocol: ProtocolChat, Model: "gpt-6-sol", Stream: true, ApiKeyId: 1},
-		Account: acc,
-		Body: []byte(`{
-			"model": "gpt-6-sol",
-			"instructions": "Follow rules.",
-			"input": [
-				{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn zero"}]},
-				{"type": "message", "role": "assistant", "id": "msg_a0", "content": [{"type": "output_text", "text": "reply zero"}]},
-				{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn one"}]},
-				{"type": "message", "role": "assistant", "id": "msg_a1", "content": [{"type": "output_text", "text": "reply one"}]},
-				{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn two"}]}
-			]
-		}`),
+	runChatEpoch := func(body string) *pluginv1.UpstreamRequest {
+		up, err := pSim.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, ClientProtocol: ProtocolChat, Model: "gpt-6-sol", Stream: true, ApiKeyId: 1},
+			Account: acc,
+			Body:    []byte(body),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return up
 	}
-	upMT, err := pHook.BuildUpstream(context.Background(), multiTurnExec)
-	if err != nil {
-		t.Fatal(err)
-	}
+	upE0 := runChatEpoch(`{"model":"gpt-6-sol","prompt_cache_key":"chat-epochs-1","instructions":"Follow rules.","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"turn zero"}]}]}`)
+	epochTurn0 := gjson.GetBytes(upE0.GetBody(), "client_metadata.turn_id").Str
+	upE1 := runChatEpoch(`{"model":"gpt-6-sol","prompt_cache_key":"chat-epochs-1","instructions":"Follow rules.","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"turn zero"}]},{"type":"message","role":"assistant","id":"msg_a0","content":[{"type":"output_text","text":"reply zero"}]},{"type":"message","role":"user","content":[{"type":"input_text","text":"turn one"}]}]}`)
+	epochTurn1 := gjson.GetBytes(upE1.GetBody(), "client_metadata.turn_id").Str
+	upMT := runChatEpoch(`{
+		"model": "gpt-6-sol",
+		"prompt_cache_key": "chat-epochs-1",
+		"instructions": "Follow rules.",
+		"input": [
+			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn zero"}]},
+			{"type": "message", "role": "assistant", "id": "msg_a0", "content": [{"type": "output_text", "text": "reply zero"}]},
+			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn one"}]},
+			{"type": "message", "role": "assistant", "id": "msg_a1", "content": [{"type": "output_text", "text": "reply one"}]},
+			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "turn two"}]}
+		]
+	}`)
 	gMT := gjson.ParseBytes(upMT.GetBody())
-	// input.0 is promoted instructions -> gets Turn 0 (`epochTurn0`)
-	// input.1 is user turn 0 -> `epochTurn0`
-	// input.3 is user turn 1 -> `epochTurn1`
-	// input.5 is user turn 2 (current) -> `activeTurn`
-	if gMT.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Str != epochTurn0 ||
+	activeTurn := gMT.Get("client_metadata.turn_id").Str
+	if epochTurn0 == "" || epochTurn1 == "" || activeTurn == "" || epochTurn0 == epochTurn1 || epochTurn1 == activeTurn {
+		t.Fatalf("expected 3 distinct epoch turn IDs, got %q, %q, %q", epochTurn0, epochTurn1, activeTurn)
+	}
+	if gMT.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Exists() ||
+		gMT.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "model.base_instructions" ||
 		gMT.Get("input.1.internal_chat_message_metadata_passthrough.turn_id").Str != epochTurn0 ||
 		gMT.Get("input.3.internal_chat_message_metadata_passthrough.turn_id").Str != epochTurn1 ||
 		gMT.Get("input.5.internal_chat_message_metadata_passthrough.turn_id").Str != activeTurn {
 		t.Fatalf("planInputTurnIDs failed to apply TurnHistory epochs: %s", gMT.Get("input").Raw)
-	}
-	if observedFinalLogical.Load() != logicalThr {
-		t.Fatalf("AfterUpstream LogicalThreadID = %v, want %q", observedFinalLogical.Load(), logicalThr)
 	}
 
 	// Subagent omitting `thread-id` while sending `session-id == x-codex-parent-thread-id` must NEVER derive thread-id == parent-thread-id.
@@ -1073,7 +1076,7 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 		map[string]string{
 			"session-id":               parentUUID,
 			"x-codex-parent-thread-id": parentUUID,
-			"x-codex-subagent":         "review",
+			"x-openai-subagent":        "review",
 		},
 		[]byte(`{"model":"gpt-6-sol","input":"review diff"}`),
 		false, true, false,
@@ -1122,11 +1125,11 @@ func TestWire0179ModelProfilePersistentUltraRequestCountryAndDistroSandbox(t *te
 	if tmRpi.Get("sandbox").Str != "seccomp" {
 		t.Fatalf("expected Raspberry Pi OS sandbox=seccomp, got %q (tm=%s)", tmRpi.Get("sandbox").Str, tmRpi.Raw)
 	}
-	if gRpi.Get("reasoning.effort").Str != "disabled" || gRpi.Get("reasoning.summary").Exists() {
-		t.Fatalf("expected persistent->disabled without summary:auto on gpt-6.3-astra, got %s", gRpi.Get("reasoning").Raw)
+	if gRpi.Get("reasoning.effort").Str != "disabled" || gRpi.Get("reasoning.summary").Str != "auto" {
+		t.Fatalf("expected persistent->disabled with summary:auto ([P1] F-1) on gpt-6.3-astra, got %s", gRpi.Get("reasoning").Raw)
 	}
 	if gRpi.Get("stream_options").Exists() {
-		t.Fatalf("expected stream_options omitted when reasoning summary is empty, got %s", gRpi.Get("stream_options").Raw)
+		t.Fatalf("expected invalid include_usage-only stream_options omitted, got %s", gRpi.Get("stream_options").Raw)
 	}
 	if ptc := gRpi.Get("parallel_tool_calls"); ptc.Type != gjson.False {
 		t.Fatalf("expected RLite gpt-6.3-astra parallel_tool_calls forced to false, got %s", ptc.Raw)
@@ -1192,5 +1195,281 @@ func TestWire0179ModelProfilePersistentUltraRequestCountryAndDistroSandbox(t *te
 		if tmMem.Get(stripped).Exists() {
 			t.Fatalf("memory turn_metadata leaked %q: %s", stripped, tmMem.Raw)
 		}
+	}
+}
+
+func TestWire0179Part1AuditFixes(t *testing.T) {
+	p := newTestPlugin(testEndpoints("https://chatgpt.com"))
+	cred := credentials{
+		AccessToken:      "at-p1",
+		ChatGPTAccountID: "acct-p1",
+		InstallationID:   "77777777-7777-4777-8777-777777777777",
+	}
+
+	// 1. [A1-P0-1] Tool JSON Schema literal protection (`default`, `const`, `enum`, `examples` untouched),
+	//    `type: ["object", "null"]` gets `"properties": {}`, and `type: "custom"` `format` backfills `syntax`/`definition`.
+	rawToolsBody := []byte(`{
+		"model": "gpt-5.5",
+		"input": "schema literal check",
+		"tools": [
+			{
+				"type": "function",
+				"name": "write_config",
+				"parameters": {
+					"$schema": "http://json-schema.org/draft-07/schema#",
+					"type": "object",
+					"properties": {
+						"nullable_obj": {"type": ["object", "null"]},
+						"sample": {
+							"type": "object",
+							"default": {"$schema": "keep-in-default", "type": "object"},
+							"const": {"$schema": "keep-in-const", "type": "object"},
+							"enum": [{"$schema": "keep-in-enum", "type": "object"}],
+							"examples": [{"$schema": "keep-in-examples", "type": "object"}]
+						}
+					}
+				}
+			},
+			{
+				"type": "custom",
+				"name": "patch_tool",
+				"format": {"type": "grammar"}
+			}
+		]
+	}`)
+	_, outTools, err := p.buildResponsesPayload(cred, 1, 1, rawToolsBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gTools := gjson.ParseBytes(outTools)
+	params := gTools.Get("tools.0.parameters")
+	if params.Get("$schema").Exists() || !params.Get("properties.nullable_obj.properties").IsObject() {
+		t.Fatalf("expected top-level $schema stripped and nullable_obj properties:{} injected: %s", params.Raw)
+	}
+	sample := params.Get("properties.sample")
+	if !sample.Get("properties").IsObject() {
+		t.Fatalf("expected sample schema to receive properties:{}: %s", sample.Raw)
+	}
+	for _, litKey := range []string{"default", "const", "enum.0", "examples.0"} {
+		lit := sample.Get(litKey)
+		if !strings.HasPrefix(lit.Get("$schema").Str, "keep-in-") || lit.Get("properties").Exists() {
+			t.Fatalf("data literal %s was corrupted by schema recursion: %s", litKey, lit.Raw)
+		}
+	}
+	customFmt := gTools.Get("tools.1.format")
+	if !customFmt.Get("syntax").Exists() || customFmt.Get("syntax").Str != "" ||
+		!customFmt.Get("definition").Exists() || customFmt.Get("definition").Str != "" {
+		t.Fatalf("custom tool format failed to backfill syntax/definition: %s", customFmt.Raw)
+	}
+
+	// 2. [A1-P0-2] Pre-existing `additional_tools` normalizes tools without `$schema`, computes `at_<uuidv5>`
+	//    from normalized bytes, and [A1-P1-2] places injected `base_instructions` AFTER `input[0]=additional_tools`.
+	preATBody := []byte(`{
+		"model": "gpt-6.3-astra",
+		"instructions": "Base instructions after AT.",
+		"input": [
+			{
+				"id": "at_019ab740-0000-5111-8222-333344445555",
+				"type": "additional_tools",
+				"role": "developer",
+				"tools": [{"type": "function", "name": "ping", "parameters": {"type": ["object", "null"]}}]
+			},
+			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]}
+		]
+	}`)
+	hdrAT, outAT, err := p.buildResponsesPayload(cred, 1, 1, preATBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gAT := gjson.ParseBytes(outAT)
+	if gAT.Get("input.0.type").Str != "additional_tools" ||
+		gAT.Get("input.1.role").Str != "developer" ||
+		gAT.Get("input.1.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "model.base_instructions" {
+		t.Fatalf("expected input[0]=additional_tools and input[1]=base_instructions: %s", gAT.Get("input").Raw)
+	}
+	normATTools := gAT.Get("input.0.tools").Raw
+	if !gAT.Get("input.0.tools.0.parameters.properties").IsObject() {
+		t.Fatalf("pre-existing additional_tools without $schema was not normalized: %s", normATTools)
+	}
+	wantATID := "at_" + threadContentUUIDv5(hdrAT["thread-id"], []byte(normATTools))
+	if gotATID := gAT.Get("input.0.id").Str; gotATID != wantATID {
+		t.Fatalf("pre-existing additional_tools id = %q, want %q (from normalized tools)", gotATID, wantATID)
+	}
+
+	// 3. [A1-P0-3] `service_tier` stripping ("auto", "default", and "priority" on daybreak models; "flex" preserved).
+	for _, tc := range []struct {
+		model    string
+		inTier   string
+		wantTier string
+	}{
+		{"gpt-6-sol", "auto", ""},
+		{"gpt-6-sol", "default", ""},
+		{"gpt-6-sol", "fast", "priority"},
+		{"gpt-daybreak-blue-latest", "priority", ""},
+		{"gpt-daybreak-red-latest", "fast", ""},
+		{"gpt-daybreak-blue-latest", "flex", "flex"},
+	} {
+		h, b, err := p.buildResponsesPayload(cred, 1, 1, []byte(`{"model":"`+tc.model+`","service_tier":"`+tc.inTier+`","input":"hi"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := gjson.GetBytes(b, "service_tier").Str
+		if got != tc.wantTier {
+			t.Fatalf("%s service_tier(%q) = %q, want %q", tc.model, tc.inTier, got, tc.wantTier)
+		}
+		if tc.wantTier == "" && strings.Contains(h["x-codex-routing-hint"], ";tier=") {
+			t.Fatalf("%s routing hint leaked tier for stripped %q: %q", tc.model, tc.inTier, h["x-codex-routing-hint"])
+		}
+	}
+
+	// 4. [A1-P0-4] `x-claude-code-parent-session-id` detects subagent and is stripped before egress.
+	acc := account(TypeOAuth, `{"access_token":"at-cc","chatgpt_account_id":"acct-cc","installation_id":"77777777-7777-4777-8777-777777777777"}`)
+	ccUp, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, ClientProtocol: "anthropic.messages", Model: "gpt-6-sol", Stream: true, ApiKeyId: 1},
+		Account: acc,
+		InboundHeaders: map[string]string{
+			"x-claude-code-session-id":        "22222222-2222-4333-8444-555555555555",
+			"x-claude-code-parent-session-id": "11111111-2222-4333-8444-555555555555",
+		},
+		Body: []byte(`{"model":"gpt-6-sol","input":"subagent task"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ccUp.GetHeaders()["x-openai-subagent"] == "" || ccUp.GetHeaders()["x-codex-parent-thread-id"] == "" {
+		t.Fatalf("x-claude-code-parent-session-id failed to derive subagent lineage: %v", ccUp.GetHeaders())
+	}
+	if v, ok := ccUp.GetHeaders()["x-claude-code-parent-session-id"]; !ok || v != "" {
+		t.Fatalf("x-claude-code-parent-session-id must carry empty removal tombstone before egress: ok=%v v=%q hdrs=%v", ok, v, ccUp.GetHeaders())
+	}
+
+	// 5. [A1-P0-5] `rewriteInclude` RLite vs standard allowlists, [A1-P1-3] `input_file` disables RLite auto-upgrade,
+	//    [A1-P1-4] `prompt_cache_options` & `access_programs`, [A1-P1-7] `response_format` -> `text.format` + default name,
+	//    [A1-P1-8] probe disables telemetry, and [A1-P1-9] `guardian_credits_requested`=="true" & `turn_trigger` <= 128 cap.
+	longTrigger := strings.Repeat("x", 129)
+	nonRLiteBody := []byte(`{
+		"model": "gpt-6-sol",
+		"prompt_cache_options": {"ttl": "12h", "rogue": 1},
+		"access_programs": {"cyber": "daybreak_blue", "rogue": 2},
+		"response_format": {"type": "json_schema", "json_schema": {"strict": true, "schema": {"type": "object"}}},
+		"include": ["foo.encrypted_content", "web_search_call.action.sources", "output.encrypted_content"],
+		"input": [{"type": "message", "role": "user", "content": [{"type": "input_file", "file_id": "file-1"}, {"type": "input_text", "text": "read pdf"}]}],
+		"client_metadata": {
+			"guardian_credits_requested": "false",
+			"x-codex-turn-metadata": "{\"turn_trigger\":\"` + longTrigger + `\"}"
+		}
+	}`)
+	probeUp, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", RequestId: "probe-check-1"},
+		Account: acc,
+		Body:    nonRLiteBody,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if probeUp.GetHeaders()["x-openai-internal-codex-responses-lite"] != "" {
+		t.Fatalf("input_file request must NOT auto-upgrade to Responses Lite: %v", probeUp.GetHeaders())
+	}
+	gNonRL := gjson.ParseBytes(probeUp.GetBody())
+	if gNonRL.Get("include").Raw != `["reasoning.encrypted_content","web_search_call.action.sources","output.encrypted_content"]` {
+		t.Fatalf("standard rewriteInclude mismatch: %s", gNonRL.Get("include").Raw)
+	}
+	if gNonRL.Get("prompt_cache_options").Raw != `{"ttl":"12h"}` || gNonRL.Get("access_programs").Raw != `{"cyber":"daybreak_blue"}` {
+		t.Fatalf("prompt_cache_options/access_programs sanitization failed: pco=%s ap=%s",
+			gNonRL.Get("prompt_cache_options").Raw, gNonRL.Get("access_programs").Raw)
+	}
+	if gNonRL.Get("text.format.name").Str != "codex_output_schema" || !gNonRL.Get("text.format.schema.properties").IsObject() {
+		t.Fatalf("response_format -> text.format migration failed: %s", gNonRL.Get("text").Raw)
+	}
+	if gNonRL.Get("client_metadata.guardian_credits_requested").Str != "true" {
+		t.Fatalf("non-guardian guardian_credits_requested must always be 'true', got %q", gNonRL.Get("client_metadata.guardian_credits_requested").Str)
+	}
+	tmProbe := gjson.Parse(probeUp.GetHeaders()["x-codex-turn-metadata"])
+	if tmProbe.Get("analytics_enabled").Bool() || tmProbe.Get("turn_trigger").Str != "user" {
+		t.Fatalf("system probe analytics_enabled / >128B turn_trigger fallback failed: %s", tmProbe.Raw)
+	}
+
+	// Invalid prompt_cache_options & access_programs are deleted, and RLite drops standard-only include items.
+	_, outBadOpts, err := p.buildResponsesPayload(cred, 1, 1, []byte(`{
+		"model": "gpt-6-sol",
+		"prompt_cache_options": {"ttl": "5m"},
+		"access_programs": {"cyber": "invalid_prog"},
+		"include": ["web_search_call.action.sources", "foo.encrypted_content", "output.encrypted_content"],
+		"input": "hi"
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gBadOpts := gjson.ParseBytes(outBadOpts)
+	if gBadOpts.Get("prompt_cache_options").Exists() || gBadOpts.Get("access_programs").Exists() {
+		t.Fatalf("invalid prompt_cache_options/access_programs must be deleted: %s", outBadOpts)
+	}
+	if gBadOpts.Get("include").Raw != `["reasoning.encrypted_content","output.encrypted_content"]` {
+		t.Fatalf("RLite rewriteInclude must strip web_search_call.action.sources & foo.encrypted_content: %s", gBadOpts.Get("include").Raw)
+	}
+
+	// 6. [A1-P1-1] Guardian preserves top-level `tools` alongside `input[0]=additional_tools`.
+	_, outGuardTools, err := p.buildResponsesPayload(cred, 1, 1, []byte(`{
+		"model": "gpt-6-sol",
+		"tools": [{"type": "function", "name": "approve", "parameters": {"type": "object"}}],
+		"input": "review tool call",
+		"client_metadata": {"x-openai-subagent": "guardian"}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gGT := gjson.ParseBytes(outGuardTools)
+	if !gGT.Get("tools").IsArray() || gGT.Get("input.0.type").Str != "additional_tools" {
+		t.Fatalf("Guardian request must preserve top-level tools alongside input[0]=additional_tools: %s", outGuardTools)
+	}
+
+	// 7. [A1-P1-5] `configuration_update` gating & consecutive collapsing, plus [A1-P1-10] item ID & passthrough hygiene.
+	_, outNoCU, err := p.buildResponsesPayload(cred, 1, 1, []byte(`{
+		"model": "gpt-6-sol",
+		"input": [
+			{"type": "configuration_update", "reasoning": {"effort": "high"}},
+			{"type": "context_compaction", "id": "cmp_ok_1", "internal_chat_message_metadata_passthrough": {"turn_id": "t1"}},
+			{"type": "context_compaction", "id": "cmpNoUnderscore"},
+			{"type": "agent_message", "id": "amsg_ok_1", "content": []},
+			{"type": "agent_message", "id": "amsgNoUnderscore", "content": []},
+			{"type": "function_call", "id": "fcNoUnderscore", "call_id": "call_1", "name": "sh", "arguments": "{}"},
+			{"type": "message", "role": "user", "content": []}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gNoCU := gjson.ParseBytes(outNoCU)
+	for _, it := range gNoCU.Get("input").Array() {
+		if it.Get("type").Str == "configuration_update" {
+			t.Fatalf("gpt-6-sol (!supportsReasoningEffortUpdates) must strip configuration_update: %s", outNoCU)
+		}
+	}
+	cmpPT := gNoCU.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Str
+	if gNoCU.Get("input.0.id").Str != "cmp_ok_1" || cmpPT == "" || cmpPT == "t1" ||
+		gNoCU.Get("input.1.id").Exists() ||
+		gNoCU.Get("input.2.id").Str != "amsg_ok_1" ||
+		gNoCU.Get("input.3.id").Exists() ||
+		gNoCU.Get("input.4.id").Exists() ||
+		gNoCU.Get("input.5.internal_chat_message_metadata_passthrough.content_item_metadata").Exists() {
+		t.Fatalf("item ID <prefix>_ or context_compaction/empty-content passthrough hygiene failed: %s", gNoCU.Get("input").Raw)
+	}
+
+	_, outCollapseCU, err := p.buildResponsesPayload(cred, 1, 1, []byte(`{
+		"model": "gpt-6.3-astra",
+		"input": [
+			{"type": "configuration_update", "reasoning": {"effort": "low"}},
+			{"type": "configuration_update", "reasoning": {"effort": "xhigh"}},
+			{"type": "message", "role": "user", "content": "run"}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gCCU := gjson.ParseBytes(outCollapseCU)
+	if len(gCCU.Get("input").Array()) != 2 ||
+		gCCU.Get("input.0.type").Str != "configuration_update" ||
+		gCCU.Get("input.0.reasoning.effort").Str != "xhigh" {
+		t.Fatalf("consecutive configuration_update items must collapse keeping last: %s", gCCU.Get("input").Raw)
 	}
 }

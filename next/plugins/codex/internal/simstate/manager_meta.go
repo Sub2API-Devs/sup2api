@@ -1,0 +1,303 @@
+package simstate
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+)
+
+func initBasePreparedMeta(in PrepareInput, out *PrepareOutput, logicalInput, obsReqKind string, isAux bool) PreparedMeta {
+	pm := PreparedMeta{
+		FinalThreadID:         cmp.Or(out.PoolDecision.ThreadID, logicalInput),
+		FinalTurnID:           out.PoolDecision.TurnID,
+		EffectiveThreadSource: strings.TrimSpace(in.ThreadSource),
+		EffectiveRequestKind:  obsReqKind,
+		AuxHelper:             isAux,
+		SubagentDepth:         out.PoolDecision.SubagentDepth,
+	}
+	pm.FinalSessionID = cmp.Or(out.PoolDecision.SessionID, pm.FinalThreadID)
+	if !in.IsPrewarm && pm.FinalTurnID == "" {
+		pm.FinalTurnID = strings.TrimSpace(in.TurnID)
+	}
+	pm.LogicalThreadID = cmp.Or(logicalInput, pm.FinalThreadID)
+	if out.LookupPrevTurn != nil && out.LookupPrevTurn.LogicalThreadID != "" && logicalInput == "" {
+		pm.LogicalThreadID = out.LookupPrevTurn.LogicalThreadID
+	}
+	pm.EffectiveSubagent = cmp.Or(out.PoolDecision.BorrowedSubagent, strings.TrimSpace(in.Subagent))
+	pm.EffectiveIsSubagent = in.IsSubagent || pm.EffectiveSubagent != ""
+	if pm.EffectiveIsSubagent && pm.SubagentDepth <= 0 {
+		pm.SubagentDepth = 1
+	}
+	if strings.TrimSpace(in.Model) != "" {
+		pm.MultiAgentVersion = MultiAgentVersionForModel(in.Model)
+	}
+	out.MinWindowNumber = out.PoolDecision.MinWindowNumber
+	out.LockedHistoryInit = out.PoolDecision.LockedHistoryInit
+	return pm
+}
+
+func (m *Manager) prepareThreadMeta(
+	ctx context.Context,
+	in PrepareInput,
+	out *PrepareOutput,
+	logicalInput, reqKind, obsReqKind string,
+	isAux bool,
+	nowMs int64,
+) PreparedMeta {
+	pm := initBasePreparedMeta(in, out, logicalInput, obsReqKind, isAux)
+	// [P0] F-02 & [P2] F-12: Aux helpers never read, create, overwrite, or clear thr:meta!
+	if isAux || in.AccountID <= 0 || pm.LogicalThreadID == "" {
+		return pm
+	}
+
+	baseMeta := pm
+	baseDec := out.PoolDecision
+	var broadcastSnap bool
+
+	_, _, _ = m.UpdateThreadMetaCAS(ctx, in.AccountID, pm.LogicalThreadID, nowMs,
+		func(cur *ThreadMeta) []byte {
+			if !broadcastSnap {
+				return nil
+			}
+			b, err := json.Marshal(cur)
+			if err != nil {
+				return nil
+			}
+			return b
+		},
+		func(meta *ThreadMeta, _ bool) bool {
+			pm = baseMeta
+			out.PoolDecision = baseDec
+			out.TurnHistory = nil
+			broadcastSnap = mutatePreparedThreadMeta(in, out, meta, &pm, reqKind, nowMs)
+			return true
+		},
+	)
+	return pm
+}
+
+func mutatePreparedThreadMeta(
+	in PrepareInput,
+	out *PrepareOutput,
+	meta *ThreadMeta,
+	pm *PreparedMeta,
+	reqKind string,
+	nowMs int64,
+) bool {
+	broadcastSnap := false
+	applyMetaContinuationRestore(in, meta, pm, out)
+
+	var effPrev *ResponseLineage
+	if out.LookupPrevTurn != nil && !out.LookupPrevTurn.IsPrewarm && out.LookupPrevTurn.TurnID != "" &&
+		!in.ThreadOnlyPrev && strings.EqualFold(pm.FinalTurnID, out.LookupPrevTurn.TurnID) {
+		effPrev = out.LookupPrevTurn
+	}
+	out.ReplayTurnState = computeReplayTurnState(in, *meta, effPrev)
+
+	isCont := in.IsToolContinuation || effPrev != nil
+	isRetry := !in.IsPrewarm && !isCont && pm.FinalTurnID != "" && strings.EqualFold(meta.LastTurnID, pm.FinalTurnID)
+
+	if !isCont && !isRetry && meta.ActiveTurnAnchor != "" && in.ActiveTurnAnchor != "" &&
+		meta.ActiveTurnAnchor != in.ActiveTurnAnchor && meta.TurnState != "" {
+		meta.TurnState, broadcastSnap = "", true
+	}
+	if !in.IsPrewarm && meta.PendingTurn != nil && meta.PendingTurn.TurnID != "" &&
+		pm.FinalTurnID != "" && !strings.EqualFold(meta.PendingTurn.TurnID, pm.FinalTurnID) {
+		cp := meta.PendingTurn.Clone()
+		pm.SupersededPending, meta.PendingTurn, broadcastSnap = &cp, nil, true
+	}
+	if len(in.ToolOutputs) > 0 && meta.PendingTurn != nil && ApplyObservedToolOutputs(meta.PendingTurn, in.ToolOutputs, nowMs) {
+		broadcastSnap = true
+	}
+	if applyTurnCountAndMultiAgentKind(in, out, meta, pm, isCont, isRetry) {
+		broadcastSnap = true
+	}
+	syncMetaWindowAndFields(in, out, meta, pm, reqKind, isCont || isRetry)
+	return broadcastSnap
+}
+
+func applyMetaContinuationRestore(in PrepareInput, meta *ThreadMeta, pm *PreparedMeta, out *PrepareOutput) {
+	if !in.IsPrewarm && in.IsToolContinuation && in.SynthesizedTurnUUID && meta.LastTurnID != "" {
+		pm.FinalTurnID = meta.LastTurnID
+		out.PoolDecision.TurnID = meta.LastTurnID
+		out.PoolDecision.RootTurnID = cmp.Or(meta.LastRootTurnID, meta.LastTurnID)
+		// [P0] F-01: Unconditionally restore ParentTurnID (even when "") so self-parent loops are impossible!
+		out.PoolDecision.ParentTurnID = meta.LastParentTurnID
+		if meta.LastFinalThreadID != "" {
+			pm.FinalThreadID = meta.LastFinalThreadID
+			pm.FinalSessionID = cmp.Or(meta.LastSessionID, meta.LastFinalThreadID)
+			out.PoolDecision.ThreadID = pm.FinalThreadID
+			out.PoolDecision.SessionID = pm.FinalSessionID
+			out.PoolDecision.ParentThreadID = meta.LastParentThread
+			if !in.IsSubagent {
+				out.PoolDecision.BorrowedSubagent = meta.LastSubagent
+				pm.EffectiveSubagent = cmp.Or(out.PoolDecision.BorrowedSubagent, strings.TrimSpace(in.Subagent))
+				pm.EffectiveIsSubagent = in.IsSubagent || pm.EffectiveSubagent != ""
+			}
+		}
+	}
+	if out.PoolDecision.TurnID != "" && strings.EqualFold(out.PoolDecision.ParentTurnID, out.PoolDecision.TurnID) {
+		out.PoolDecision.ParentTurnID = ""
+	}
+}
+
+func applyTurnCountAndMultiAgentKind(in PrepareInput, out *PrepareOutput, meta *ThreadMeta, pm *PreparedMeta, isCont, isRetry bool) bool {
+	isSpawn := IsMultiAgentSpawnSource(pm.EffectiveSubagent, pm.EffectiveThreadSource, pm.EffectiveIsSubagent)
+	if isRetry {
+		pm.IsFirstTurn = meta.LastTurnFirstClaimed
+		if isSpawn {
+			if meta.TurnCount <= 1 {
+				pm.MultiAgentTurnKind = "initial"
+			} else {
+				pm.MultiAgentTurnKind = "follow_up"
+			}
+		}
+		return false
+	}
+	isFirstLogical := meta.TurnCount == 0 && !isCont
+	if out.PoolDecision.SessionPooled || out.PoolDecision.ParentThreadID != "" {
+		pm.IsFirstTurn = out.PoolDecision.ClaimedFirstTurn && !isCont
+	} else {
+		pm.IsFirstTurn = isFirstLogical
+	}
+	if in.IsPrewarm || isCont {
+		return false
+	}
+	meta.TurnCount++
+	meta.LastTurnFirstClaimed = pm.IsFirstTurn
+	if isSpawn {
+		pm.EmitMultiAgentStart = true
+		if isFirstLogical {
+			pm.MultiAgentTurnKind = "initial"
+		} else {
+			pm.MultiAgentTurnKind = "follow_up"
+		}
+	}
+	return true
+}
+
+func syncMetaWindowAndFields(in PrepareInput, out *PrepareOutput, meta *ThreadMeta, pm *PreparedMeta, reqKind string, isContOrRetry bool) {
+	switchedSlot := meta.LastFinalThreadID != "" && pm.FinalThreadID != "" && !strings.EqualFold(meta.LastFinalThreadID, pm.FinalThreadID)
+	if switchedSlot {
+		meta.MaxWindowNumber = max(in.WindowNumber, out.PoolDecision.MinWindowNumber)
+		meta.HistoryInit = cmp.Or(out.PoolDecision.LockedHistoryInit, strings.TrimSpace(in.HistoryInit))
+	} else if out.PoolDecision.MinWindowNumber > meta.MaxWindowNumber {
+		meta.MaxWindowNumber = max(meta.MaxWindowNumber, in.WindowNumber, out.PoolDecision.MinWindowNumber)
+		meta.HistoryInit = cmp.Or(out.PoolDecision.LockedHistoryInit, strings.TrimSpace(in.HistoryInit))
+	} else {
+		meta.MaxWindowNumber = max(meta.MaxWindowNumber, in.WindowNumber)
+		if meta.HistoryInit == "" && strings.TrimSpace(in.HistoryInit) != "" {
+			meta.HistoryInit = strings.TrimSpace(in.HistoryInit)
+		}
+	}
+	out.MinWindowNumber = max(out.PoolDecision.MinWindowNumber, meta.MaxWindowNumber)
+	out.LockedHistoryInit = cmp.Or(out.PoolDecision.LockedHistoryInit, meta.HistoryInit)
+
+	if meta.MultiAgentVersion == "" && strings.TrimSpace(in.Model) != "" {
+		meta.MultiAgentVersion = MultiAgentVersionForModel(in.Model)
+	}
+	pm.MultiAgentVersion = cmp.Or(meta.MultiAgentVersion, pm.MultiAgentVersion)
+	if pm.SubagentDepth > 0 {
+		meta.SubagentDepth = pm.SubagentDepth
+	} else if meta.SubagentDepth > 0 && pm.EffectiveIsSubagent {
+		pm.SubagentDepth = meta.SubagentDepth
+	}
+	if !in.IsPrewarm && pm.FinalTurnID != "" {
+		meta.TurnEpochs, out.TurnHistory = syncTurnEpochs(
+			meta.TurnEpochs, in.UserTurnDigests, pm.FinalTurnID,
+			strings.TrimSpace(in.PreviousResponseID) != "", isContOrRetry,
+		)
+	}
+	if in.ActiveTurnAnchor != "" {
+		meta.ActiveTurnAnchor = in.ActiveTurnAnchor
+	}
+	meta.LastFinalThreadID, meta.LastSessionID = pm.FinalThreadID, pm.FinalSessionID
+	meta.LastTurnID = pm.FinalTurnID
+	meta.LastRootTurnID = out.PoolDecision.RootTurnID
+	meta.LastParentTurnID = out.PoolDecision.ParentTurnID
+	meta.LastIsPrewarm = in.IsPrewarm
+	meta.LastModel = strings.TrimSpace(in.Model)
+	meta.LastServiceTier = strings.TrimSpace(in.ServiceTier)
+	meta.LastEffort = strings.TrimSpace(in.ReasoningEffort)
+	meta.LastSummary = strings.TrimSpace(in.ReasoningSummary)
+	meta.LastThreadSource = pm.EffectiveThreadSource
+	meta.LastRequestKind = reqKind
+	meta.LastSubagent, meta.LastIsSubagent = pm.EffectiveSubagent, pm.EffectiveIsSubagent
+	meta.LastParentThread = out.PoolDecision.ParentThreadID
+}
+
+// PersistResponseLineage writes resp:<acct>:<resp_id> and broadcasts it across nodes.
+func (m *Manager) PersistResponseLineage(ctx context.Context, accountID int64, responseID string, lin ResponseLineage) {
+	rid := strings.TrimSpace(responseID)
+	if accountID <= 0 || rid == "" || strings.TrimSpace(lin.ThreadID) == "" {
+		return
+	}
+	if b, err := json.Marshal(lin); err == nil {
+		kLin := KeyResponseLineage(accountID, rid)
+		_ = m.store.WriteNow(ctx, pluginsdk.KVItem{Key: kLin, Value: b, TTL: TTLResponseLineage})
+		m.store.PublishState(ctx, BroadcastEventThreadStateSync, accountID, kLin, b, TTLResponseLineage, 0)
+	}
+}
+
+// PersistResponseLineageL1Fast primes L1 synchronously with ResponseLineage for 0ms local continuations.
+func (m *Manager) PersistResponseLineageL1Fast(accountID int64, responseID string, lin ResponseLineage) {
+	rid := strings.TrimSpace(responseID)
+	if accountID <= 0 || rid == "" || strings.TrimSpace(lin.ThreadID) == "" {
+		return
+	}
+	if b, err := json.Marshal(lin); err == nil {
+		m.store.PutL1(KeyResponseLineage(accountID, rid), b, TTLResponseLineage)
+	}
+}
+
+// SyncThreadMetaTurnStateL1Fast updates an already-cached L1 ThreadMeta with turnState/responseID
+// without inventing a partial L1 entry on cache miss and without advancing Revision.
+func (m *Manager) SyncThreadMetaTurnStateL1Fast(accountID int64, logicalThreadID, turnState, responseID string, failed bool, nowMs int64) {
+	if accountID <= 0 || strings.TrimSpace(logicalThreadID) == "" {
+		return
+	}
+	kMeta := KeyThreadMeta(accountID, logicalThreadID)
+	raw, ok := m.store.PeekL1(kMeta)
+	if !ok || len(raw) == 0 {
+		return
+	}
+	var meta ThreadMeta
+	if json.Unmarshal(raw, &meta) != nil {
+		return
+	}
+	if !ApplyObsFieldsToMeta(&meta, turnState, responseID, failed, false) {
+		return
+	}
+	meta.UpdatedAtMs = nowMs
+	if b, err := json.Marshal(meta); err == nil {
+		m.store.PutL1(kMeta, b, TTLThreadMeta)
+	}
+}
+
+// ApplyObsFieldsToMeta updates TurnState, LastResponseID, LastStepFailed, and rollback flags on meta.
+func ApplyObsFieldsToMeta(meta *ThreadMeta, turnState, responseID string, failed, rollbackFirst bool) bool {
+	changed := false
+	if rollbackFirst && meta.LastTurnFirstClaimed {
+		meta.LastTurnFirstClaimed = false
+		if meta.TurnCount > 0 {
+			meta.TurnCount--
+		}
+		changed = true
+	}
+	if failed {
+		if meta.TurnState != "" || !meta.LastStepFailed {
+			meta.TurnState, meta.LastStepFailed, changed = "", true, true
+		}
+		return changed
+	}
+	if ts := strings.TrimSpace(turnState); ts != "" && (meta.TurnState != ts || meta.LastStepFailed) {
+		meta.TurnState, meta.LastStepFailed, changed = ts, false, true
+	}
+	if rid := strings.TrimSpace(responseID); rid != "" && meta.LastResponseID != rid {
+		meta.LastResponseID, changed = rid, true
+	}
+	return changed
+}

@@ -61,10 +61,14 @@ export function agentOf(creds: Record<string, unknown> | null | undefined): Form
   }
 }
 
-/** base with the client headers and installation_id of from (where from has them). */
+/** base with the client headers, pin_user_agent_version, and installation_id of from (where from has them). */
 export function withAgent(base: Record<string, unknown>, from: Record<string, unknown> | null | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base }
   for (const k of CLIENT_FIELDS) if (from && k in from) out[k] = from[k]
+  if (from) {
+    if (from.pin_user_agent_version === true) out.pin_user_agent_version = true
+    else delete out.pin_user_agent_version
+  }
   return out
 }
 
@@ -207,5 +211,54 @@ export function pollDelay(interval: unknown): number {
   return Number.isFinite(n) && n > 0 ? Math.max(MIN_POLL_SECONDS, n) * 1000 : DEFAULT_POLL_MS
 }
 
-/** Plans with a message (plan.<id>); others are shown as given. */
-export const KNOWN_PLANS = ['free', 'go', 'plus', 'pro', 'team', 'business', 'enterprise', 'edu'] as const
+/**
+ * Official `KnownPlan` SKUs (`codex-rs/protocol/src/auth.rs`) and `wham/usage`
+ * `PlanType` SKUs (`rate_limit_status_payload.rs`) with localized labels (`plan.<id>`).
+ */
+export const KNOWN_PLANS = [
+  'free',
+  'go',
+  'plus',
+  'pro',
+  'prolite',
+  'promax',
+  'team',
+  'self_serve_business_prolite',
+  'self_serve_business_usage_based',
+  'business',
+  'ent26',
+  'hc_consumption',
+  'law',
+  'finserv',
+  'enterprise_cbp_automation',
+  'enterprise_cbp_usage_based',
+  'enterprise',
+  'edu',
+  'edu_plus',
+  'edu_pro',
+  'sci',
+  'sci_plus',
+  'guest',
+  'free_workspace',
+  'quorum',
+  'k12'
+] as const
+
+/** Normalizes raw OpenAI JWT / `wham/usage` plan strings (`hc` -> `enterprise`, `education` -> `edu`). */
+export function normalizePlanType(raw: string | null | undefined): string {
+  const p = (raw ?? '').trim().toLowerCase()
+  if (p === 'hc') return 'enterprise'
+  if (p === 'education') return 'edu'
+  return p
+}
+
+/** Gracefully formats unknown future SKU slugs (e.g. `custom_tier_v2` -> `Custom Tier V2`). */
+export function formatUnknownPlanLabel(raw: string | null | undefined): string {
+  const norm = (raw ?? '').trim()
+  if (!norm) return ''
+  return norm
+    .split(/[_-\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(' ')
+}

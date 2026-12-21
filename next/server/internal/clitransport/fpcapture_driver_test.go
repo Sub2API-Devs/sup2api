@@ -56,9 +56,10 @@ func TestFingerprintCandidateDriver(t *testing.T) {
 	// upstreams allowed (only the helper's address check, nothing on the wire).
 	router := NewRouter(true)
 	t.Cleanup(func() { _ = router.Close() })
-	// The codex plugin's declaration (plugin.go, clibridge.Config).
+	// The codex plugin's declaration (plugin.go, clibridge.Config): HTTP zstd
+	// compression is handled directly by sub2api-codex-cli (`Zstd: nil`).
 	if _, err := router.Register("codex", &pluginv1.UpstreamTransport{Network: "tcp", Address: addr, Token: token, Websocket: true,
-		Zstd: &pluginv1.ZstdCompressionRule{PathSuffixes: []string{"/backend-api/codex/responses"}, JsonOnly: true, MinBytes: 1}}); err != nil {
+		Zstd: nil}); err != nil {
 		t.Fatal(err)
 	}
 	egress := core.Egress{Client: &http.Client{}, AccountID: 7}

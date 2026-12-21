@@ -86,6 +86,10 @@ var authoritativeHeaders = map[string]string{
 	"x-codex-parent-thread-id":               keptAbove + "; Codex salted parent thread UUID from client_metadata or inbound header",
 	"x-codex-turn-state":                     keptAbove + "; Codex sticky turn-state routing token on HTTP",
 	"x-openai-internal-codex-responses-lite": keptAbove + "; Codex responses-lite flag when client sends lite input",
+	"x-codex-guardian":                       keptAbove + "; Codex Guardian reviewer attribution header",
+	"x-claude-code-session-id":               keptAbove + "; inbound Claude Code session header stripped before upstream",
+	"x-claude-code-parent-session-id":        keptAbove + "; inbound Claude Code parent session header stripped before upstream",
+	"x-claude-code-request-class":            keptAbove + "; inbound Claude Code request class header stripped before upstream",
 	"x-openai-fedramp":                       keptAbove + "; a FedRAMP account's marker",
 	"openai-beta":                            keptAbove + "; WebSocket handshake responses_websockets beta",
 	"x-sub2api-codex-ws-max-conns":           keptAbove + "; internal Rust CLI per-account upstream WebSocket connection cap (stripped before upstream)",
@@ -181,7 +185,7 @@ func TestExecuteHTTP(t *testing.T) {
 	hd := r.GetHeaders()
 	if hd["authorization"] != "Bearer at-device" ||
 		hd["chatgpt-account-id"] != "acct-1" ||
-		hd["originator"] != OfficialOriginator ||
+		hd["originator"] != Originator ||
 		hd["user-agent"] != UserAgent ||
 		hd["version"] != OfficialVersion ||
 		hd["accept"] != "text/event-stream" ||
@@ -220,7 +224,7 @@ func TestExecuteHTTP(t *testing.T) {
 		doc.Get("tool_choice").Str != "auto" || doc.Get("parallel_tool_calls").Raw != "false" ||
 		doc.Get("reasoning.effort").Str != "high" || doc.Get("reasoning.summary").Str != "auto" ||
 		doc.Get("reasoning.context").Str != "all_turns" ||
-		doc.Get("stream_options").Exists() ||
+		doc.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" ||
 		doc.Get("text.verbosity").Str != "low" ||
 		doc.Get("include.0").Str != "reasoning.encrypted_content" {
 		t.Fatalf("default Codex fields missing: %s", r.GetBody())
@@ -238,7 +242,7 @@ func TestExecuteHTTP(t *testing.T) {
 		turnMeta.Get("root_turn_id").Str != turnMeta.Get("turn_id").Str ||
 		turnMeta.Get("model").Str != "gpt-6-sol" || turnMeta.Get("reasoning_effort").Str != "high" ||
 		!turnMeta.Get("node_repl_auto_review_required").Bool() ||
-		turnMeta.Get("sandbox").Str != hostSandbox() ||
+		turnMeta.Get("sandbox").Str != "seccomp" ||
 		turnMeta.Get("turn_started_at_unix_ms").Int() != testNow.UnixMilli() ||
 		len(turnMeta.Get("context_window_id").Str) != 36 {
 		t.Fatalf("turn metadata = %s", hd["x-codex-turn-metadata"])
@@ -395,8 +399,8 @@ func TestExecuteLargeBody(t *testing.T) {
 	head := `{"model":"gpt-6-sol","stream":true,"input":[{"role":"system","content":"s"},{"role":"user","content":"`
 	r := relayed(t, h, execRequest(TypeDevice, ProtocolResponses, head+big+`"}],"temperature":1,"instructions":""}`))
 	doc := gjson.ParseBytes(r.GetBody())
-	if doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content").Str != "s" ||
-		len(doc.Get("input.1.content").Str) != len(big) ||
+	if doc.Get("input.0.type").Str != "message" || doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content.0.text").Str != "s" ||
+		doc.Get("input.1.type").Str != "message" || len(doc.Get("input.1.content.0.text").Str) != len(big) ||
 		doc.Get("instructions").Exists() || doc.Get("temperature").Exists() || doc.Get("store").Raw != "false" {
 		t.Fatalf("large body rewrite failed (len %d)", len(r.GetBody()))
 	}

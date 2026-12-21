@@ -45,8 +45,8 @@ func TestNoDefaultPromptOrEnvironmentContextInjectionWithStableCachePrefix(t *te
 	}
 	if g1.Get("input.#").Int() != 3 ||
 		g1.Get("input.0.role").Str != "developer" || g1.Get("input.0.content.0.text").Str != "Reply in JSON." ||
-		g1.Get("input.1.role").Str != "developer" || g1.Get("input.1.content").Str != "Schema v1" ||
-		g1.Get("input.2.role").Str != "user" || g1.Get("input.2.content").Str != "first turn" {
+		g1.Get("input.1.type").Str != "message" || g1.Get("input.1.role").Str != "developer" || g1.Get("input.1.content.0.text").Str != "Schema v1" ||
+		g1.Get("input.2.type").Str != "message" || g1.Get("input.2.role").Str != "user" || g1.Get("input.2.content.0.text").Str != "first turn" {
 		t.Fatalf("unexpected input layout: %s", b1)
 	}
 
@@ -141,23 +141,28 @@ func TestInputItemIDSanitizationAndAccountSaltedHashing(t *testing.T) {
 	if !strings.HasPrefix(fcoID, "fco_") || len(fcoID) != 40 || fcoID != g1Again.Get("input.12.id").Str || fcoID == g2.Get("input.12.id").Str {
 		t.Fatalf("function_call_output non-standard id mapping failed: acc1=%q acc2=%q", fcoID, g2.Get("input.12.id").Str)
 	}
-	for _, strippedIdx := range []int{4, 5, 7, 8, 9, 10, 13, 15, 17} {
+	for _, strippedIdx := range []int{4, 5, 7, 10, 13, 15, 17} {
 		item := g1.Get("input").Array()[strippedIdx]
 		if item.Get("id").Exists() {
 			t.Fatalf("input[%d].id = %q should have been stripped: %s", strippedIdx, item.Get("id").Raw, item.Raw)
 		}
 	}
 	if gotEnc := g1.Get("input.9.encrypted_content").Str; !strings.HasPrefix(gotEnc, "gAAAAABoIPOH") {
-		t.Fatalf("valid OpenAI encrypted_content should be preserved when outer rs_* id is stripped, got %s", g1.Get("input.9").Raw)
+		t.Fatalf("valid OpenAI encrypted_content should be preserved on rs_* item, got %s", g1.Get("input.9").Raw)
 	}
-	if g1.Get("input.17.encrypted_content").Exists() || !g1.Get("input.17.summary").IsArray() {
-		t.Fatalf("foreign provider encrypted_content must be stripped and summary initialized to [], got %s", g1.Get("input.17").Raw)
+	if g1.Get("input.7.encrypted_content").Type != gjson.Null || g1.Get("input.8.encrypted_content").Type != gjson.Null {
+		t.Fatalf("unencrypted reasoning items must serialize encrypted_content: null, got %s / %s", g1.Get("input.7").Raw, g1.Get("input.8").Raw)
+	}
+	if g1.Get("input.17.encrypted_content").Type != gjson.Null || !g1.Get("input.17.summary").IsArray() {
+		t.Fatalf("foreign provider encrypted_content must become null and summary initialized to [], got %s", g1.Get("input.17").Raw)
 	}
 	if g1.Get("input.4.call_id").Exists() {
 		t.Fatalf("stray call_id on assistant message should be stripped: %s", g1.Get("input.4").Raw)
 	}
 	wantKept := map[int]string{
 		6:  "msg_valid_assistant_1",
+		8:  "rs_unencrypted_404",
+		9:  "rs_corrupted_downstream_id",
 		11: "fc_valid_1",
 		14: "ctc_valid_1",
 		16: "ws_valid_1",
@@ -216,7 +221,7 @@ func TestNonCodexAutoResponsesLiteAndModelDefaults(t *testing.T) {
 	if gLite.Get("reasoning.effort").Str != "low" ||
 		gLite.Get("reasoning.summary").Str != "auto" ||
 		gLite.Get("reasoning.context").Str != "all_turns" ||
-		gLite.Get("stream_options").Exists() ||
+		gLite.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" ||
 		gLite.Get("text.verbosity").Str != "low" ||
 		gLite.Get("text.format.type").Str != "json_object" {
 		t.Fatalf("unexpected model defaults on gpt-6.2-sol: %s", bLite)
@@ -270,7 +275,7 @@ func TestNonCodexAutoResponsesLiteAndModelDefaults(t *testing.T) {
 		}
 		if gd.Get("reasoning.effort").Str != tc.wantEffort ||
 			gd.Get("reasoning.summary").Str != "auto" ||
-			gd.Get("stream_options").Exists() ||
+			gd.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" ||
 			gd.Get("text.verbosity").Str != "low" {
 			t.Fatalf("%s: model defaults mismatch: %s", tc.name, bd)
 		}
@@ -452,8 +457,10 @@ func TestDownstreamRelayWithOriginatorAndCorruptedRsIDIsRepairedAndCompleted(t *
 		gd.Get("text.verbosity").Str != "low" {
 		t.Fatalf("expected missing reasoning/text defaults filled: reasoning=%s text=%s", gd.Get("reasoning").Raw, gd.Get("text").Raw)
 	}
-	// 4. Corrupted outer `rs_*` ID stripped on `input[3]` while valid OpenAI Fernet `encrypted_content` is preserved!
-	if gd.Get("input.3.type").Str != "reasoning" || gd.Get("input.3.id").Exists() || gd.Get("input.3.encrypted_content").Str != validFernet {
-		t.Fatalf("expected corrupted outer rs_* stripped and encrypted_content preserved: %s", gd.Get("input.3").Raw)
+	// 4. Valid `rs_*` ID and OpenAI Fernet `encrypted_content` are both preserved on same-account replay!
+	if gd.Get("input.3.type").Str != "reasoning" ||
+		gd.Get("input.3.id").Str != "rs_0e88285508d70202016b0fb8740b0087d08891dde37cd6f55d" ||
+		gd.Get("input.3.encrypted_content").Str != validFernet {
+		t.Fatalf("expected valid rs_* ID and encrypted_content preserved: %s", gd.Get("input.3").Raw)
 	}
 }

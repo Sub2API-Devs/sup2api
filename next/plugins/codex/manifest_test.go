@@ -75,13 +75,16 @@ func TestManifestShape(t *testing.T) {
 	if st := m.UI.Settings; st == nil || st.Mode != "native" || st.Component != "CodexSettings" || st.Page != "" {
 		t.Fatalf("ui.settings = %+v", st)
 	}
-	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppBroadcast}
+	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppBroadcast, manifest.CapAppEvents}
 	var caps []string
 	for _, c := range m.Capabilities {
 		caps = append(caps, c.ID)
 	}
 	if !slices.Equal(caps, wantCaps) {
 		t.Fatalf("capabilities = %v, want %v", caps, wantCaps)
+	}
+	if m.Events == nil || !slices.Equal(m.Events.Subscribe, []string{"account.updated", "account.status_changed", "account.deleted"}) {
+		t.Fatalf("events = %+v", m.Events)
 	}
 
 	if len(m.AccountTypes) != 2 || m.AccountTypes[0].ID != codex.TypeDevice || m.AccountTypes[1].ID != codex.TypeOAuth {
@@ -168,7 +171,7 @@ func TestManifestShape(t *testing.T) {
 		perms[perm.ID] = perm
 	}
 	// No account grant: the plugin receives its own accounts (CONTRACTS §124).
-	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "broadcast", "routes.admin", "ui.native", "exec", "net.direct"} {
+	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "broadcast", "events", "routes.admin", "ui.native", "exec", "net.direct"} {
 		if _, ok := perms[id]; !ok {
 			t.Errorf("host permission %s missing", id)
 		}
@@ -176,8 +179,11 @@ func TestManifestShape(t *testing.T) {
 	if _, ok := perms["net"]; ok {
 		t.Errorf("platform plugin must not declare plain net: %+v", perms["net"])
 	}
-	if len(perms) != 9 {
+	if len(perms) != 10 {
 		t.Errorf("host permissions = %v", perms)
+	}
+	if evSub, ok := check.StringList(perms["events"].Scope, "subscribe"); !ok || !slices.Equal(evSub, []string{"account.updated", "account.status_changed", "account.deleted"}) {
+		t.Errorf("events scope = %v", perms["events"].Scope)
 	}
 	if c := perms["accounts.auto_state"]; c.Scope["types"] != "own" || len(c.Scope) != 1 {
 		t.Errorf("accounts.auto_state scope = %v", c.Scope)
@@ -284,7 +290,7 @@ func TestManifestServes(t *testing.T) {
 	if h.Info.GetPluginKey() != "codex" {
 		t.Fatalf("info = %v", h.Info)
 	}
-	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppBroadcast} {
+	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppBroadcast, manifest.CapAppEvents} {
 		if !slices.Contains(h.Info.GetCapabilities(), c) {
 			t.Errorf("capability %s missing from %v", c, h.Info.GetCapabilities())
 		}

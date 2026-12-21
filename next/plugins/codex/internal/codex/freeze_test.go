@@ -71,10 +71,11 @@ func TestUpgradeFirstPartyUserAgent(t *testing.T) {
 		"codex_cli_rs/0.172.0 (Ubuntu 24.4.0; aarch64) kitty":                                           "codex_cli_rs/" + v + " (Ubuntu 24.4.0; aarch64) kitty",
 		"codex_cli_rs/0.177.3 (Ubuntu 24.4.0; x86_64) bash (codex_exec; 0.177.3)":                       "codex_cli_rs/" + v + " (Ubuntu 24.4.0; x86_64) bash (codex_exec; " + v + ")",
 		"Codex Desktop/0.179.0-alpha.5.1 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)": "Codex Desktop/" + v + " (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
+		"codex_exec/0.174.0 (Debian 13.0.0; x86_64) xterm (codex_exec; 0.174.0)":                        "codex_exec/" + v + " (Debian 13.0.0; x86_64) xterm (codex_exec; " + v + ")",
 		UserAgent: UserAgent,
 		// Not the official shape or originator: as it is.
-		"codex_exec/0.174.0 (Debian 13.0.0; x86_64) xterm (codex_exec; 0.174.0)": "codex_exec/0.174.0 (Debian 13.0.0; x86_64) xterm (codex_exec; 0.174.0)",
-		"my-agent/1 (Linux 6.12.0; x86_64) xterm":                                "my-agent/1 (Linux 6.12.0; x86_64) xterm",
+		"custom_agent/0.174.0 (Debian 13.0.0; x86_64) xterm (custom_agent; 0.174.0)": "custom_agent/0.174.0 (Debian 13.0.0; x86_64) xterm (custom_agent; 0.174.0)",
+		"my-agent/1 (Linux 6.12.0; x86_64) xterm":                                    "my-agent/1 (Linux 6.12.0; x86_64) xterm",
 		"codex-tui/0.174.0":                         "codex-tui/0.174.0",
 		"codex-tui/0.174.0 (Debian 13.0.0; x86_64)": "codex-tui/0.174.0 (Debian 13.0.0; x86_64)",
 		"": "",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentOf, callbackShape, CODEX_FIELDS, DEFAULT_POLL_MS, formatCountdown, generateUUIDv4, hasAccessToken, mergeCredentials, MIN_POLL_SECONDS, pollDelay, revertAuthorizedCredentials, summarize, withAgent } from './flow'
+import { agentOf, callbackShape, CODEX_FIELDS, DEFAULT_POLL_MS, formatCountdown, formatUnknownPlanLabel, generateUUIDv4, hasAccessToken, KNOWN_PLANS, mergeCredentials, MIN_POLL_SECONDS, normalizePlanType, pollDelay, revertAuthorizedCredentials, summarize, withAgent } from './flow'
 import { UUID_V4 } from './settings'
 
 describe('withAgent', () => {
@@ -137,5 +137,43 @@ describe('pollDelay', () => {
     expect(pollDelay(0)).toBe(DEFAULT_POLL_MS)
     expect(pollDelay('x')).toBe(DEFAULT_POLL_MS)
     expect(pollDelay(undefined)).toBe(DEFAULT_POLL_MS)
+  })
+})
+
+describe('KNOWN_PLANS, normalizePlanType & formatUnknownPlanLabel', () => {
+  it('includes all 22 official codex-rs KnownPlan SKUs plus wham/usage SKUs and normalizes aliases', () => {
+    const official22 = [
+      'free',
+      'go',
+      'plus',
+      'pro',
+      'prolite',
+      'promax',
+      'team',
+      'self_serve_business_prolite',
+      'self_serve_business_usage_based',
+      'business',
+      'ent26',
+      'hc_consumption',
+      'law',
+      'finserv',
+      'enterprise_cbp_automation',
+      'enterprise_cbp_usage_based',
+      'enterprise',
+      'edu',
+      'edu_plus',
+      'edu_pro',
+      'sci',
+      'sci_plus'
+    ]
+    for (const sku of [...official22, 'guest', 'free_workspace', 'quorum', 'k12']) {
+      expect(KNOWN_PLANS).toContain(sku)
+    }
+    expect(normalizePlanType(' HC ')).toBe('enterprise')
+    expect(normalizePlanType('Education')).toBe('edu')
+    expect(normalizePlanType('sci_plus')).toBe('sci_plus')
+    expect(formatUnknownPlanLabel('future_custom_tier')).toBe('Future Custom Tier')
+    expect(formatUnknownPlanLabel('enterprise-v3')).toBe('Enterprise V3')
+    expect(formatUnknownPlanLabel('   ')).toBe('')
   })
 })

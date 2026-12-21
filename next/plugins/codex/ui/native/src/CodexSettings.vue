@@ -17,12 +17,8 @@ import {
 } from '@sub2api/ui'
 import { useCodexHost } from './host'
 import { SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
-import {
-  CLI_ORIGINATOR,
-  CODEX_CLI_VERSION,
-  defaultPresetIdentity,
-  type PresetIdentity
-} from './uaPresets'
+import { CLI_ORIGINATOR, CODEX_CLI_VERSION, type PresetIdentity } from './presets/catalog'
+import { defaultPresetIdentity } from './presets/selector'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 
 const host = useCodexHost()

@@ -178,6 +178,14 @@ func TestCodexExchange(t *testing.T) {
 		t.Fatalf("after denial = %d %s", r.GetStatus(), r.GetBody())
 	}
 
+	// Callback state with .onboarding_entrypoint=life_sciences suffix is accepted cleanly.
+	iss.on(pathOAuthToken, reply(200, `{"access_token":"at-ls","refresh_token":"rt-ls","expires_in":3600}`))
+	id, q = start()
+	r = exchange(id, "http://127.0.0.1:1455/auth/callback?code=c&state="+url.QueryEscape(q.Get("state")+".onboarding_entrypoint=life_sciences"))
+	if r.GetStatus() != 200 {
+		t.Fatalf("life_sciences state suffix rejected = %d %s", r.GetStatus(), r.GetBody())
+	}
+
 	// The token endpoint refuses the code: the answer says why.
 	iss.on(pathOAuthToken, reply(400, `{"error":"invalid_grant","error_description":"code already used"}`))
 	id, q = start()

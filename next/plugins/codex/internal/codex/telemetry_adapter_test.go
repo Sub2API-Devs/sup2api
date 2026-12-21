@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -11,7 +12,8 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/telemetry"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/bgtelemetry"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
@@ -77,13 +79,13 @@ func startThreeNodePluginCluster(t *testing.T, cfg map[string]any) []*clusterPlu
 
 func flushPluginNode(t *testing.T, n *clusterPluginNode) {
 	t.Helper()
-	eng := n.plugin.TelemetryEngine()
-	if eng == nil {
-		t.Fatalf("%s has nil TelemetryEngine", n.nodeID)
+	svc := n.plugin.Simulator().Service()
+	if svc == nil {
+		t.Fatalf("%s has nil bgtelemetry.Service", n.nodeID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if err := eng.Flush(ctx); err != nil {
+	if err := svc.Flush(ctx); err != nil {
 		t.Fatalf("%s Flush: %v", n.nodeID, err)
 	}
 }
@@ -135,8 +137,8 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 	// 2. Wire observation on Node A: Set-Cookie + x-codex-turn-state + reasoning_items
 	//    propagate immediately to Node B and Node C, and 529 evicts __cflb affinity.
 	const validFernet = "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6Y"
-	headersObs, _ := json.Marshal(telemetry.BridgeWireObservation{
-		Kind:      telemetry.ObsKindHeaders,
+	headersObs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind:      bgtelemetry.ObsKindHeaders,
 		Transport: "http",
 		URL:       "https://chatgpt.com/backend-api/codex/responses",
 		Status:    200,
@@ -150,8 +152,8 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 			"__cflb=lb_affinity_1; Path=/; HttpOnly",
 		},
 	})
-	turnDoneObs, _ := json.Marshal(telemetry.BridgeWireObservation{
-		Kind:            telemetry.ObsKindTurnDone,
+	turnDoneObs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind:            bgtelemetry.ObsKindTurnDone,
 		Transport:       "http",
 		Status:          200,
 		AccountID:       acc7.GetId(),
@@ -161,16 +163,18 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 		ResponseID:      "resp_cross_node_1",
 		TurnState:       "ts-sticky-node-a",
 		CompletedStatus: "completed",
-		ReasoningItems: []telemetry.ReasoningObservedItem{
-			{
-				AnchorKind: telemetry.ReasoningAnchorCallDirect,
-				Anchor:     "call_tool_42",
-				RawJSON:    `{"id":"rs_123","type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}],"encrypted_content":"` + validFernet + `"}`,
+		ObsPayloadWire: bgtelemetry.ObsPayloadWire{
+			ReasoningItems: []simstate.ReasoningObservedItem{
+				{
+					AnchorKind: simstate.ReasoningAnchorCallDirect,
+					Anchor:     "call_tool_42",
+					RawJSON:    `{"id":"rs_123","type":"reasoning","summary":[{"type":"summary_text","text":"thinking"}],"encrypted_content":"` + validFernet + `"}`,
+				},
 			},
 		},
 	})
-	nodes[0].plugin.onBridgeStdoutLine(headersObs)
-	nodes[0].plugin.onBridgeStdoutLine(turnDoneObs)
+	nodes[0].plugin.Simulator().ObserveBridgeLine(headersObs)
+	nodes[0].plugin.Simulator().ObserveBridgeLine(turnDoneObs)
 	flushPluginNode(t, nodes[0])
 
 	// Node B BuildQuotaRequest & BuildTestRequest immediately carry the synchronized cookies:
@@ -244,8 +248,8 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 	}
 
 	// 5. 529 failure observed on Node B evicts `__cflb` routing affinity across all 3 nodes while preserving `__cf_bm`:
-	fail529Obs, _ := json.Marshal(telemetry.BridgeWireObservation{
-		Kind:      telemetry.ObsKindHeaders,
+	fail529Obs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind:      bgtelemetry.ObsKindHeaders,
 		Transport: "http",
 		URL:       "https://chatgpt.com/backend-api/codex/responses",
 		Status:    529,
@@ -253,7 +257,7 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 		ProxyFP:   "direct",
 		ThreadID:  clientThreadV7,
 	})
-	nodes[1].plugin.onBridgeStdoutLine(fail529Obs)
+	nodes[1].plugin.Simulator().ObserveBridgeLine(fail529Obs)
 	flushPluginNode(t, nodes[1])
 
 	quotaAfter529, err := nodes[2].plugin.BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{Account: acc7})
@@ -261,24 +265,78 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	cHdr := quotaAfter529.GetHeaders()[CookieHeader]
-	if strings.Contains(cHdr, "__cflb=") || !strings.Contains(cHdr, "__cf_bm=bm_tok") {
-		t.Fatalf("Node C cookies after 529 = %q, want __cflb evicted and __cf_bm retained", cHdr)
+	if !strings.Contains(cHdr, "__cflb=lb_affinity_1") || !strings.Contains(cHdr, "__cf_bm=bm_tok") {
+		t.Fatalf("Node C cookies after 529 = %q, want both __cflb and __cf_bm retained (official reqwest cookie_store parity)", cHdr)
 	}
 
-	// 6. SessionSlotPool (size=2) convergence across all 3 nodes:
-	//    3 distinct conversations on Account 7 must converge onto <= 2 distinct outbound thread-ids.
-	seenThreads := make(map[string]bool)
-	for i, pck := range []string{clientThreadV7, "conv-second", "conv-third"} {
+	// 6. Under TurnPool(size=2) overflow, excess conversations borrow via dedicated collab_spawn child
+	//    threads ([A4-P0-1]) while capping distinct root_turn_ids <= 2; when TurnPool has headroom
+	//    (size=6), SessionSlotPool(size=2) converges 3 root conversations onto <= 2 root thread-ids.
+	seenRootTurns := make(map[string]bool)
+	for i, pck := range []string{clientThreadV7, "conv-overflow-1", "conv-overflow-2"} {
 		req := &pluginv1.ExecuteRequest{
 			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 11},
 			Account: acc7,
 			Body:    []byte(`{"model":"gpt-6-sol","prompt_cache_key":"` + pck + `","input":"msg-` + pck + `"}`),
 		}
 		up := relayed(t, nodes[i%3].h, req)
-		seenThreads[up.GetHeaders()["thread-id"]] = true
+		seenRootTurns[gjson.GetBytes(up.GetBody(), "client_metadata.root_turn_id").Str] = true
+		if i > 0 && (up.GetHeaders()["x-openai-subagent"] != "collab_spawn" || up.GetHeaders()["x-codex-parent-thread-id"] != clientThreadV7) {
+			t.Fatalf("expected cross-thread TurnPool(size=2) overflow to mint collab_spawn child under %q, got hdr=%v", clientThreadV7, up.GetHeaders())
+		}
 	}
-	if len(seenThreads) > 2 {
-		t.Fatalf("SessionSlotPool(size=2) produced %d distinct thread-ids across 3 nodes, want <= 2: %v", len(seenThreads), seenThreads)
+	if len(seenRootTurns) > 2 {
+		t.Fatalf("TurnPool(size=2) produced %d distinct root_turn_ids, want <= 2: %v", len(seenRootTurns), seenRootTurns)
+	}
+
+	for _, n := range nodes {
+		if errs := n.h.Configure(map[string]any{
+			"telemetry_enabled": true,
+			"session_pool_size": 2,
+			"turn_pool_size":    6,
+		}, nil); len(errs) > 0 {
+			t.Fatalf("reconfigure %s: %v", n.nodeID, errs)
+		}
+	}
+	seenRootThreads := make(map[string]bool)
+	var secondThreadID, secondTurnID string
+	for i, pck := range []string{clientThreadV7, "conv-root-second", "conv-root-third"} {
+		req := &pluginv1.ExecuteRequest{
+			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 11},
+			Account: acc7,
+			Body:    []byte(`{"model":"gpt-6-sol","prompt_cache_key":"` + pck + `","input":"msg-` + pck + `"}`),
+		}
+		up := relayed(t, nodes[i%3].h, req)
+		thr := up.GetHeaders()["thread-id"]
+		if i < 2 {
+			seenRootThreads[thr] = true
+			if i == 1 {
+				secondThreadID = thr
+				secondTurnID = gjson.GetBytes(up.GetBody(), "client_metadata.turn_id").Str
+			}
+		} else if seenRootThreads[thr] || up.GetHeaders()["x-openai-subagent"] != "collab_spawn" || !seenRootThreads[up.GetHeaders()["x-codex-parent-thread-id"]] {
+			t.Fatalf("all-in-flight SessionSlotPool(size=2) overflow must isolate via collab_spawn child under a root slot, got hdr=%v rootSlots=%v", up.GetHeaders(), seenRootThreads)
+		}
+	}
+	if len(seenRootThreads) > 2 {
+		t.Fatalf("SessionSlotPool(size=2) produced %d distinct root thread-ids across 3 nodes, want <= 2: %v", len(seenRootThreads), seenRootThreads)
+	}
+	doneSecond, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind: "turn_done", Transport: "http", Status: 200, AccountID: acc7.GetId(),
+		ThreadID: secondThreadID, TurnID: secondTurnID, CompletedStatus: "completed",
+	})
+	nodes[1].plugin.Simulator().ObserveBridgeLine(doneSecond)
+	flushPluginNode(t, nodes[1])
+
+	upFourth := relayed(t, nodes[0].h, &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 11},
+		Account: acc7,
+		Body:    []byte(`{"model":"gpt-6-sol","prompt_cache_key":"conv-root-fourth","input":"msg-conv-root-fourth"}`),
+	})
+	seenRootThreads[upFourth.GetHeaders()["thread-id"]] = true
+	tmFourth := gjson.Parse(upFourth.GetHeaders()["x-codex-turn-metadata"])
+	if len(seenRootThreads) > 2 || tmFourth.Get("window_number").Int() < 1 || tmFourth.Get("history_initialization").Str != "cleared" {
+		t.Fatalf("idle SessionSlotPool(size=2) eviction must reuse root slot with window_number>=1 and history_initialization=cleared: roots=%v tm=%s", seenRootThreads, tmFourth.Raw)
 	}
 }
 
@@ -367,14 +425,31 @@ func TestClaudeCodeDisguiseSessionContinuityAntiTurnLimitAndOfficialBenchmark(t 
 	if gStep1.Get("user").Exists() {
 		t.Fatalf("top-level user field must be stripped after session extraction: %s", bStep1)
 	}
-	for hk := range upStep1.GetHeaders() {
+	for hk, hv := range upStep1.GetHeaders() {
 		lk := strings.ToLower(hk)
-		if strings.HasPrefix(lk, "x-claude-") || strings.HasPrefix(lk, "anthropic-") {
-			t.Fatalf("leaked foreign client header %q on disguised Codex request", hk)
+		// Empty value "" is pluginsdk.Upstream.RemoveHeader's authoritative removal tombstone
+		// ensuring Core's layerHeaders strips inbound PassHeaders (x-claude-code-session-id,
+		// x-claude-code-request-class) before wire egress; any non-empty value is a leak.
+		if (strings.HasPrefix(lk, "x-claude-") || strings.HasPrefix(lk, "anthropic-")) && hv != "" {
+			t.Fatalf("leaked foreign client header %q=%q on disguised Codex request", hk, hv)
 		}
 	}
-	if !strings.Contains(upStep1.GetHeaders()[CookieHeader], "__cf_bm=cc_boot_cookie") {
-		t.Fatalf("expected cold-boot wham/accounts/check cookie on Step 1: %v", upStep1.GetHeaders())
+	if v, ok := upStep1.GetHeaders()["x-claude-code-session-id"]; !ok || v != "" {
+		t.Fatalf("expected RemoveHeader tombstone for x-claude-code-session-id, got ok=%v v=%q", ok, v)
+	}
+	// Cold-boot wham/accounts/check runs asynchronously in background Step 0 (0ms foreground TTFT):
+	// wait briefly for the owner's cold-boot to store __cf_bm=cc_boot_cookie into the shared CookieJar.
+	cookieDeadline := time.Now().Add(2 * time.Second)
+	for {
+		flushPluginNode(t, nodes[0])
+		cVal, _ := nodes[0].plugin.Simulator().Service().CookieHeaderForAccount(context.Background(), accCC.GetId(), "", "https://chatgpt.com/backend-api/codex/responses")
+		if strings.Contains(cVal, "__cf_bm=cc_boot_cookie") {
+			break
+		}
+		if time.Now().After(cookieDeadline) {
+			t.Fatalf("expected async cold-boot wham/accounts/check cookie in shared CookieJar, got %q", cVal)
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 
 	threadA := upStep1.GetHeaders()["thread-id"]
@@ -446,10 +521,12 @@ func TestClaudeCodeDisguiseSessionContinuityAntiTurnLimitAndOfficialBenchmark(t 
 	}
 	upHaiku := relayed(t, nodes[1].h, haikuHelperReq)
 	gHaiku := gjson.ParseBytes(upHaiku.GetBody())
-	if gHaiku.Get("client_metadata.root_turn_id").Str != rootTurn1 ||
-		gHaiku.Get("client_metadata.turn_id").Str == rootTurn1 {
-		t.Fatalf("Haiku helper must PreferBorrow Turn 1's root_turn_id=%s with distinct turn_id, got root=%q turn=%q",
-			rootTurn1, gHaiku.Get("client_metadata.root_turn_id").Str, gHaiku.Get("client_metadata.turn_id").Str)
+	helperRootTurn := gHaiku.Get("client_metadata.root_turn_id").Str
+	if helperRootTurn == "" || gHaiku.Get("client_metadata.turn_id").Str != helperRootTurn ||
+		helperRootTurn == rootTurn1 || upHaiku.GetHeaders()["x-openai-subagent"] != "" ||
+		upHaiku.GetHeaders()["thread-id"] == threadA {
+		t.Fatalf("Haiku helper must use shared 10m HelperTurn on temporary non-slot thread without collab_spawn, got hdr=%v cm=%s",
+			upHaiku.GetHeaders(), gHaiku.Get("client_metadata").Raw)
 	}
 
 	// 3. 10-step multi-node `<system-reminder>` tool-call loop for Turn 1!
@@ -460,32 +537,36 @@ func TestClaudeCodeDisguiseSessionContinuityAntiTurnLimitAndOfficialBenchmark(t 
 	ttftStep := int64(80)
 	emitStepDone := func(nodeIdx int, step int, hasPendingTools bool) {
 		tsTok := "ts-cc-step-" + string(rune('0'+step))
-		obs, _ := json.Marshal(telemetry.BridgeWireObservation{
-			Kind:                telemetry.ObsKindTurnDone,
-			Transport:           "http",
-			URL:                 "https://chatgpt.com/backend-api/codex/responses",
-			Status:              200,
-			AccountID:           accCC.GetId(),
-			ProxyFP:             "direct",
-			ThreadID:            threadA,
-			TurnID:              turn1,
-			ResponseID:          "resp_cc_step",
-			TurnState:           tsTok,
-			CompletedStatus:     "completed",
-			TTFTMs:              &ttftStep,
-			DurationMs:          &durStep,
-			HasPendingToolCalls: hasPendingTools,
-			Usage: &telemetry.UsageObservation{
-				InputTokens:  100,
-				OutputTokens: 30,
-				TotalTokens:  130,
+		obs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+			Kind:            bgtelemetry.ObsKindTurnDone,
+			Transport:       "http",
+			URL:             "https://chatgpt.com/backend-api/codex/responses",
+			Status:          200,
+			AccountID:       accCC.GetId(),
+			ProxyFP:         "direct",
+			ThreadID:        threadA,
+			TurnID:          turn1,
+			ResponseID:      "resp_cc_step",
+			TurnState:       tsTok,
+			CompletedStatus: "completed",
+			ObsTimingWire: bgtelemetry.ObsTimingWire{
+				TTFTMs:     &ttftStep,
+				DurationMs: &durStep,
 			},
-			Tools: &telemetry.ToolsObservation{
-				Total:        1,
-				ShellCommand: 1,
+			ObsPayloadWire: bgtelemetry.ObsPayloadWire{
+				HasPendingToolCalls: hasPendingTools,
+				Usage: &simstate.UsageObservation{
+					InputTokens:  100,
+					OutputTokens: 30,
+					TotalTokens:  130,
+				},
+				Tools: &simstate.ToolsObservation{
+					Total:        1,
+					ShellCommand: 1,
+				},
 			},
 		})
-		nodes[nodeIdx].plugin.onBridgeStdoutLine(obs)
+		nodes[nodeIdx].plugin.Simulator().ObserveBridgeLine(obs)
 		flushPluginNode(t, nodes[nodeIdx])
 	}
 
@@ -572,7 +653,7 @@ func TestClaudeCodeDisguiseSessionContinuityAntiTurnLimitAndOfficialBenchmark(t 
 	//    - Same-thread overflow borrow (Turn 6 on Session A) MUST carry `parent_turn_id` (`turn_ts > parent_turn_ts >= root_turn_ts`).
 	//    - Cross-thread overflow borrows (Turns 7..12 on Session B) MUST disguise as `collab_spawn` subagents
 	//      (`x-openai-subagent: "collab_spawn"`, `x-codex-parent-thread-id == threadA`, `parent_turn_id != ""`, NO `workspace_kind: "projectless"`)!
-	distinctRoots := map[string]bool{rootTurn1: true}
+	distinctRoots := map[string]bool{rootTurn1: true, helperRootTurn: true}
 	var sawSameThreadBorrow, sawCrossThreadCollabSpawn bool
 	for turnNum := 2; turnNum <= 12; turnNum++ {
 		ccUser := ccUserA
@@ -751,10 +832,15 @@ func TestUserTurnPropagationEdgeCasesAuditRegression(t *testing.T) {
 	if upT2.GetHeaders()["thread-id"] != upT1.GetHeaders()["thread-id"] {
 		t.Fatalf("Turn 2 after 45m drifted thread-id: got %q, want %q", upT2.GetHeaders()["thread-id"], upT1.GetHeaders()["thread-id"])
 	}
-	// Historical Turn 1 developer prefix (`input.0`) and historical Turn 1 user message (`input.1`)
-	// MUST still carry Turn 1's exact minted `t1TurnID` after 45 minutes!
-	if gotDevPT := gT2.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Str; gotDevPT != t1TurnID {
-		t.Fatalf("Turn 2 after 45m mutated developer prefix passthrough.turn_id: got %q, want Turn 1 %q", gotDevPT, t1TurnID)
+	// Top-level instructions (`input.0`) is BaseInstructionsFragment (`model.base_instructions`,
+	// deterministic `msg_<uuidv5>`, NO turn_id or create_time), while historical Turn 1 user
+	// message (`input.1`) MUST still carry Turn 1's exact minted `t1TurnID` after 45 minutes!
+	if gT2.Get("input.0.id").Str == "" || gT2.Get("input.0.id").Str != gT1.Get("input.0.id").Str ||
+		gT2.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "model.base_instructions" ||
+		gT2.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Exists() ||
+		gT2.Get("input.0.internal_chat_message_metadata_passthrough.create_time").Exists() {
+		t.Fatalf("Turn 2 top-level instructions BaseInstructionsFragment mismatch: t1=%s t2=%s",
+			gT1.Get("input.0").Raw, gT2.Get("input.0").Raw)
 	}
 	if gotHistUserPT := gT2.Get("input.1.internal_chat_message_metadata_passthrough.turn_id").Str; gotHistUserPT != t1TurnID {
 		t.Fatalf("Turn 2 after 45m mutated Turn 1 historical user passthrough.turn_id: got %q, want Turn 1 %q", gotHistUserPT, t1TurnID)
@@ -783,8 +869,8 @@ func TestUserTurnPropagationEdgeCasesAuditRegression(t *testing.T) {
 	if gjson.GetBytes(upPre.GetBody(), "client_metadata.turn_id").Str != "" {
 		t.Fatalf("prewarm must keep empty turn_id: %s", upPre.GetBody())
 	}
-	preObs, _ := json.Marshal(telemetry.BridgeWireObservation{
-		Kind:        telemetry.ObsKindTurnDone,
+	preObs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind:        bgtelemetry.ObsKindTurnDone,
 		Transport:   "ws",
 		Status:      200,
 		AccountID:   acc.GetId(),
@@ -793,7 +879,10 @@ func TestUserTurnPropagationEdgeCasesAuditRegression(t *testing.T) {
 		ResponseID:  "resp_ws_prewarm",
 		RequestKind: "prewarm",
 	})
-	p.TelemetryEngine().OnStdoutLine(preObs)
+	p.Simulator().ObserveBridgeLine(preObs)
+	if err := p.Simulator().Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	// WS Turn 1 continuing `resp_ws_prewarm` with `input: []` AND frozen prewarm handshake headers:
 	wsT1Req := &pluginv1.ExecuteRequest{
@@ -808,20 +897,25 @@ func TestUserTurnPropagationEdgeCasesAuditRegression(t *testing.T) {
 	if gWST1.Get("client_metadata.turn_id").Str != wsTurn1 || tmWST1.Get("request_kind").Str != "turn" {
 		t.Fatalf("WS Turn 1 after prewarm with input:[] failed to enter RootTurnPool or leaked stale prewarm header: body=%s", upWST1.GetBody())
 	}
-	t1DoneObs, _ := json.Marshal(telemetry.BridgeWireObservation{
-		Kind:                telemetry.ObsKindTurnDone,
-		Transport:           "ws",
-		Status:              200,
-		AccountID:           acc.GetId(),
-		ProxyFP:             "direct",
-		ThreadID:            wsThr,
-		TurnID:              wsTurn1,
-		ResponseID:          "resp_ws_turn1",
-		TurnState:           "ts-ws-turn1",
-		RequestKind:         "turn",
-		HasPendingToolCalls: false,
+	t1DoneObs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind:        bgtelemetry.ObsKindTurnDone,
+		Transport:   "ws",
+		Status:      200,
+		AccountID:   acc.GetId(),
+		ProxyFP:     "direct",
+		ThreadID:    wsThr,
+		TurnID:      wsTurn1,
+		ResponseID:  "resp_ws_turn1",
+		TurnState:   "ts-ws-turn1",
+		RequestKind: "turn",
+		ObsPayloadWire: bgtelemetry.ObsPayloadWire{
+			HasPendingToolCalls: false,
+		},
 	})
-	p.TelemetryEngine().OnStdoutLine(t1DoneObs)
+	p.Simulator().ObserveBridgeLine(t1DoneObs)
+	if err := p.Simulator().Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	// WS Turn 2 continuing `resp_ws_turn1` with `input: []` and explicit NEW `wsTurn2`:
 	// MUST advance to `wsTurn2` (NOT stay pinned to `wsTurn1`) and MUST NOT replay `ts-ws-turn1`!
@@ -865,7 +959,279 @@ func TestUserTurnPropagationEdgeCasesAuditRegression(t *testing.T) {
 	gMem := gjson.ParseBytes(upMem.GetBody())
 	tmMemHdr := gjson.Parse(upMem.GetHeaders()["x-codex-turn-metadata"])
 	tmMemBody := gjson.Parse(gMem.Get("client_metadata.x-codex-turn-metadata").Str)
-	if gMem.Get("client_metadata.root_turn_id").Exists() || tmMemHdr.Get("root_turn_id").Exists() || tmMemBody.Get("root_turn_id").Exists() {
-		t.Fatalf("memory request leaked unsalted or mismatched root_turn_id: cm=%s hdrTM=%s", gMem.Get("client_metadata").Raw, tmMemHdr.Raw)
+	memRootTurn := tmMemHdr.Get("root_turn_id").Str
+	if _, ok := canonicalUUIDv7(memRootTurn); !ok ||
+		memRootTurn == "raw-unsalted-root" ||
+		gMem.Get("client_metadata.root_turn_id").Str != memRootTurn ||
+		tmMemBody.Get("root_turn_id").Str != memRootTurn {
+		t.Fatalf("Stage-1 memory request must keep salted UUIDv7 root_turn_id (never raw-unsalted-root): cm=%s hdrTM=%s",
+			gMem.Get("client_metadata").Raw, tmMemHdr.Raw)
+	}
+	wantMemWin := upMem.GetHeaders()["thread-id"] + ":0"
+	if upMem.GetHeaders()["x-codex-window-id"] != wantMemWin ||
+		gMem.Get("client_metadata.x-codex-window-id").Str != wantMemWin ||
+		upMem.GetHeaders()["x-codex-beta-features"] != "" ||
+		upMem.GetHeaders()["x-openai-memgen-request"] != "" {
+		t.Fatalf("Stage-1 memory request window_id or header mismatch (want window_id=%q): hdr=%v cm=%s",
+			wantMemWin, upMem.GetHeaders(), gMem.Get("client_metadata").Raw)
+	}
+	var memKeys []string
+	tmMemHdr.ForEach(func(k, _ gjson.Result) bool {
+		memKeys = append(memKeys, k.Str)
+		return true
+	})
+	wantMemKeys := []string{"turn_id", "request_kind", "root_turn_id", "thread_source", "turn_trigger", "sandbox_mode"}
+	if !slices.Equal(memKeys, wantMemKeys) {
+		t.Fatalf("Stage-1 memory turn_metadata keys = %v, want exact 6 keys %v (%s)", memKeys, wantMemKeys, tmMemHdr.Raw)
+	}
+}
+
+func TestTelemetryAdapterSystemProbeBorrowsSingleSlotAndClusterWSBudget(t *testing.T) {
+	ctx := context.Background()
+	nodes := startThreeNodePluginCluster(t, map[string]any{
+		"telemetry_enabled":  true,
+		"ws_max_connections": 2,
+	})
+	n1, n2 := nodes[0], nodes[1]
+
+	acc := account(TypeOAuth, `{"access_token":"at-probe","refresh_token":"rt-probe","chatgpt_account_id":"ws-probe"}`)
+	acc.Id = 909
+
+	// 1. Burst 36 back-to-back core ProbeAccountModel requests ("probe-*", user_id=0, api_key_id=0)
+	// across 3 nodes: all 36 MUST share at most 1 root_turn_id, wake 0 client owners (cli:state absent),
+	// and keep wire request_kind="turn".
+	rootTurns := make(map[string]bool)
+	for i := range 36 {
+		probeReq := &pluginv1.ExecuteRequest{
+			Meta: &pluginv1.RequestMeta{
+				Protocol:  ProtocolResponses,
+				Model:     "gpt-6-sol",
+				Stream:    true,
+				RequestId: "probe-" + strconv.Itoa(i),
+				UserId:    0,
+				ApiKeyId:  0,
+			},
+			Account: acc,
+			Body:    []byte(`{"model":"gpt-6-sol","input":"ping ` + strconv.Itoa(i) + `"}`),
+		}
+		target := nodes[i%len(nodes)]
+		up := relayed(t, target.h, probeReq)
+		tm := gjson.Parse(up.GetHeaders()["x-codex-turn-metadata"])
+		if tm.Get("request_kind").Str != "turn" {
+			t.Fatalf("probe %d leaked non-turn request_kind on wire: %s", i, tm.Raw)
+		}
+		if rt := tm.Get("root_turn_id").Str; rt != "" {
+			rootTurns[rt] = true
+		}
+	}
+	if len(rootTurns) != 1 {
+		t.Fatalf("36 system probe requests allocated %d root_turn_ids (want 1 shared borrowed slot): %v", len(rootTurns), rootTurns)
+	}
+	for _, n := range nodes {
+		flushPluginNode(t, n)
+	}
+	probeKeys := []string{"cli:state:909", "cli:auth:909", "cli:pool:909"}
+	stMap, err := pluginsdk.KVGetMany(ctx, n1.plugin.Host().KV(), "telemetry", probeKeys)
+	if err != nil {
+		t.Fatalf("KV GetMany: %v", err)
+	}
+	for i, item := range stMap {
+		if item.Found {
+			t.Fatalf("system probes must not pollute session pool or activate client telemetry, found key %q", probeKeys[i])
+		}
+	}
+
+	// 2. Cluster-wide WebSocket connection cap deduction + sub-50ms pending handshake reservation across 3 nodes:
+	// - Node 1 opens 1 WS connection ("wsc-1");
+	// - Node 2 initiates a WS handshake -> reserves the 2nd slot (budget "1");
+	// - Before Node 2's handshake finishes, Node 3 concurrently initiates a WS handshake -> sees "-1" (race closed!);
+	// - Node 2's handshake fails (status 502) -> pending slot immediately released -> Node 3 now gets "1", opens "wsc-2",
+	//   Node 2 sees "-1", and closing "wsc-1" restores budget "1".
+	n3 := nodes[2]
+	openObs := func(connID string) []byte {
+		b, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+			Kind:      bgtelemetry.ObsKindHeaders,
+			Transport: "ws",
+			Status:    101,
+			AccountID: acc.GetId(),
+			WSConnID:  connID,
+		})
+		return b
+	}
+	failHandshakeObs := func(pendingKey string) []byte {
+		b, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+			Kind:         bgtelemetry.ObsKindHeaders,
+			Transport:    "ws",
+			Status:       502,
+			AccountID:    acc.GetId(),
+			WSPendingKey: pendingKey,
+		})
+		return b
+	}
+	closeObs := func(connID string) []byte {
+		b, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+			Kind:      bgtelemetry.ObsKindWSClosed,
+			AccountID: acc.GetId(),
+			WSConnID:  connID,
+		})
+		return b
+	}
+
+	n1.plugin.Simulator().ObserveBridgeLine(openObs("wsc-1"))
+	flushPluginNode(t, n1)
+	upWS1 := relayed(t, n2.h, &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponsesWS, Model: "gpt-6-sol", ApiKeyId: 7},
+		Account: acc,
+		Body:    []byte(`{"type":"response.create","model":"gpt-6-sol","input":"ws turn 1"}`),
+	})
+	if got := upWS1.GetHeaders()[WSMaxConnsHeader]; got != "1" {
+		t.Fatalf("Node 2 ws-max-conns with 1 peer WS = %q, want 1", got)
+	}
+
+	// Node 3 races while Node 2's handshake is still pending: 1 established (Node 1) + 1 pending (Node 2) == 2 -> "-1"!
+	upWSRace := relayed(t, n3.h, &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponsesWS, Model: "gpt-6-sol", ApiKeyId: 7},
+		Account: acc,
+		Body:    []byte(`{"type":"response.create","model":"gpt-6-sol","input":"ws concurrent race"}`),
+	})
+	if got := upWSRace.GetHeaders()[WSMaxConnsHeader]; got != "-1" {
+		t.Fatalf("Node 3 concurrent WS handshake during Node 2 pending must be capped at -1, got %q", got)
+	}
+
+	// Node 2's handshake fails -> releases its exact pending:<node-b>:<nonce> reservation immediately.
+	wsRawItems, err := pluginsdk.KVGetMany(ctx, n2.plugin.Host().KV(), "telemetry", []string{"cli:ws:909"})
+	if err != nil || len(wsRawItems) == 0 || !wsRawItems[0].Found {
+		t.Fatalf("expected cli:ws:909 in KV: err=%v items=%v", err, wsRawItems)
+	}
+	var pendingN2Key string
+	gjson.GetBytes(wsRawItems[0].Value, "leases").ForEach(func(k, _ gjson.Result) bool {
+		if strings.HasPrefix(k.Str, "pending:node-b:") {
+			pendingN2Key = k.Str
+			return false
+		}
+		return true
+	})
+	if pendingN2Key == "" {
+		t.Fatalf("expected pending:node-b:* reservation in cli:ws:909, got %s", wsRawItems[0].Value)
+	}
+	n2.plugin.Simulator().ObserveBridgeLine(failHandshakeObs(pendingN2Key))
+	flushPluginNode(t, n2)
+
+	n1.plugin.Simulator().ObserveBridgeLine(openObs("wsc-2"))
+	flushPluginNode(t, n1)
+	upWS2 := relayed(t, n2.h, &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponsesWS, Model: "gpt-6-sol", ApiKeyId: 7},
+		Account: acc,
+		Body:    []byte(`{"type":"response.create","model":"gpt-6-sol","input":"ws turn 2"}`),
+	})
+	if got := upWS2.GetHeaders()[WSMaxConnsHeader]; got != "-1" {
+		t.Fatalf("Node 2 ws-max-conns with 2/2 peer WS = %q, want -1", got)
+	}
+
+	n1.plugin.Simulator().ObserveBridgeLine(closeObs("wsc-1"))
+	flushPluginNode(t, n1)
+	upWS3 := relayed(t, n2.h, &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponsesWS, Model: "gpt-6-sol", ApiKeyId: 7},
+		Account: acc,
+		Body:    []byte(`{"type":"response.create","model":"gpt-6-sol","input":"ws turn 3"}`),
+	})
+	if got := upWS3.GetHeaders()[WSMaxConnsHeader]; got != "1" {
+		t.Fatalf("Node 2 ws-max-conns after closing 1 peer WS = %q, want 1", got)
+	}
+}
+
+func TestTelemetryAdapterBackgroundRefreshAndAccountEventsSync(t *testing.T) {
+	ctx := context.Background()
+	nodes := startThreeNodePluginCluster(t, map[string]any{
+		"telemetry_enabled": true,
+	})
+	n1, n2 := nodes[0], nodes[1]
+
+	acc := account(TypeOAuth, `{"access_token":"at-v1","refresh_token":"rt-v1","chatgpt_account_id":"ws-sync","plan_type":"pro"}`)
+	acc.Id = 919
+
+	// 1. Foreground turn on Node 1 seeds cli:auth:919 and cli:state:919.
+	_ = relayed(t, n1.h, &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 11},
+		Account: acc,
+		Body:    []byte(`{"model":"gpt-6-sol","input":"seed active client"}`),
+	})
+	flushPluginNode(t, n1)
+
+	readAuthToken := func() (string, bool) {
+		items, err := pluginsdk.KVGetMany(ctx, n1.plugin.Host().KV(), "telemetry", []string{"cli:auth:919"})
+		if err != nil {
+			t.Fatalf("KVGetMany cli:auth:919: %v", err)
+		}
+		if len(items) == 0 || !items[0].Found {
+			return "", false
+		}
+		return gjson.GetBytes(items[0].Value, "access_token").String(), true
+	}
+	if tok, ok := readAuthToken(); !ok || tok != "at-v1" {
+		t.Fatalf("initial cli:auth:919 token = %q (ok=%v), want at-v1", tok, ok)
+	}
+
+	// 2. Background token refresh runs on Node 2 with ZERO foreground /responses traffic:
+	// cli:auth:919 updates immediately to at-v2, and Core's subsequent account.updated
+	// event (without changed_fields) preserves at-v2!
+	refRes, err := n2.plugin.ParseRefreshResponse(ctx, &pluginv1.ParseRefreshResponseRequest{
+		Account: acc,
+		Status:  200,
+		Body:    []byte(`{"access_token":"at-v2","refresh_token":"rt-v2","expires_in":3600}`),
+	})
+	if err != nil || refRes.GetErrorType() != pluginv1.RefreshResult_ERROR_TYPE_UNSPECIFIED {
+		t.Fatalf("ParseRefreshResponse: err=%v res=%v", err, refRes)
+	}
+	if tok, ok := readAuthToken(); !ok || tok != "at-v2" {
+		t.Fatalf("cli:auth:919 after background ParseRefreshResponse = %q (ok=%v), want at-v2", tok, ok)
+	}
+	if _, err := n1.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
+		Events: []*pluginv1.Event{
+			{Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","type":"codex_oauth","name":"a"}`},
+			{Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","changed_fields":["name","proxy.real_ip"]}`},
+			{Type: "account.deleted", PayloadJson: `{"account_id":919,"plugin_key":"anthropic"}`},
+		},
+	}); err != nil {
+		t.Fatalf("OnEvents harmless updates: %v", err)
+	}
+	if tok, ok := readAuthToken(); !ok || tok != "at-v2" {
+		t.Fatalf("cli:auth:919 after refresh/harmless account.updated = %q (ok=%v), want at-v2", tok, ok)
+	}
+
+	// 3. Proxy change via account.updated (e.g. proxy.host or proxy_id) immediately invalidates cli:auth:919!
+	if _, err := n1.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
+		Events: []*pluginv1.Event{
+			{Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","changed_fields":["proxy.host"]}`},
+		},
+	}); err != nil {
+		t.Fatalf("OnEvents proxy.host update: %v", err)
+	}
+	if tok, ok := readAuthToken(); ok || tok != "" {
+		t.Fatalf("expected cli:auth:919 invalidated on proxy.host change, still got %q", tok)
+	}
+
+	// 4. Re-seed with new credentials, then verify account.status_changed ("disabled") and
+	// permanent refresh failure (401 invalid_grant) both purge cli:auth:919 immediately.
+	accV2 := account(TypeOAuth, `{"access_token":"at-v2","refresh_token":"rt-v2","chatgpt_account_id":"ws-sync","plan_type":"pro"}`)
+	accV2.Id = 919
+	_ = relayed(t, n2.h, &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 11},
+		Account: accV2,
+		Body:    []byte(`{"model":"gpt-6-sol","input":"re-seed"}`),
+	})
+	flushPluginNode(t, n2)
+	if tok, ok := readAuthToken(); !ok || tok != "at-v2" {
+		t.Fatalf("re-seeded cli:auth:919 = %q (ok=%v)", tok, ok)
+	}
+	if _, err := n2.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
+		Events: []*pluginv1.Event{
+			{Type: "account.status_changed", PayloadJson: `{"account_id":919,"plugin_key":"codex","status":"disabled"}`},
+		},
+	}); err != nil {
+		t.Fatalf("OnEvents disabled: %v", err)
+	}
+	if tok, ok := readAuthToken(); ok || tok != "" {
+		t.Fatalf("expected cli:auth:919 purged on status=disabled, still got %q", tok)
 	}
 }

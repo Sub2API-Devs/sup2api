@@ -20,14 +20,11 @@
 #                      go test -run TestDumpFingerprintCandidate ./internal/codex
 #   DRIVER_BIN     the core's bridge driver (required):
 #                    cd next/server && go test -c -o $DRIVER_BIN ./internal/clitransport
-#   STATE_BIN      the plugin's shared state socket that serve needs
-#                  (TestFingerprintStateService, required):
-#                    cd next/plugins/codex && go test -c -o $STATE_BIN ./internal/codex
 set -eu
 
 if [ "${1:-}" != "--inner" ]; then
 	[ $# -eq 2 ] || { echo "usage: $0 SCENARIO OUT_DIR" >&2; exit 2; }
-	: "${HELPER_BIN:?}" "${FPCAPTURE_BIN:?}" "${MOCK_BIN:?}" "${RELAY_DIR:?}" "${DRIVER_BIN:?}" "${STATE_BIN:?}"
+	: "${HELPER_BIN:?}" "${FPCAPTURE_BIN:?}" "${MOCK_BIN:?}" "${RELAY_DIR:?}" "${DRIVER_BIN:?}"
 	mkdir -p "$2"
 	out=$(cd "$2" && pwd)
 	exec unshare -rmn sh "$0" --inner "$1" "$out"
@@ -77,18 +74,10 @@ done
 
 unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy NO_PROXY no_proxy SSL_CERT_FILE SSL_CERT_DIR
 token=fpcapture-candidate-bridge-token
-mkdir -m 700 "$work/state"
-# A test binary reads its package's files: run it from the package directory.
-pkg=$(cd "$(dirname "$0")/../../../plugins/codex/internal/codex" && pwd)
-(cd "$pkg" && FPCAPTURE_STATE_DIR="$work/state" exec "$STATE_BIN" -test.run '^TestFingerprintStateService$' -test.count=1 -test.timeout=0 >"$work/state.log" 2>&1) &
-for _ in $(seq 100); do
-	[ -S "$work/state/codex-state.sock" ] && break
-	sleep 0.1
-done
 # The helper exits when its stdin closes (its parent is gone): keep it open
 # on a fifo this shell holds, and stop it at the end.
 mkfifo "$work/helper.stdin"
-PLUGIN_UNIX_SOCKET_DIR="$work/state" SUB2API_CODEX_BRIDGE_TOKEN=$token "$HELPER_BIN" serve --bind 127.0.0.1:7777 <"$work/helper.stdin" >"$work/helper.log" 2>&1 &
+SUB2API_CODEX_BRIDGE_TOKEN=$token "$HELPER_BIN" serve --bind 127.0.0.1:7777 <"$work/helper.stdin" >"$work/helper.log" 2>&1 &
 helper=$!
 exec 3>"$work/helper.stdin"
 for _ in $(seq 100); do

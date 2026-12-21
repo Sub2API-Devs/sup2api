@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
@@ -87,12 +88,12 @@ func TestDefaultAgentIsTheTUI(t *testing.T) {
 	}
 	for in, want := range map[string]string{
 		"codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)":       "codex_cli_rs/0.179.0 (Debian 13.0.0; x86_64) xterm-256color",
-		"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)": "codex_cli_rs/0.179.0 (Mac OS 15.7.1; arm64) unknown",
+		"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)": "Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown",
 		"codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                        "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 		"sup2api-codex/0.2.0": "sup2api-codex/0.2.0",
 	} {
-		if got := appServerUserAgent(in); got != want {
-			t.Errorf("appServerUserAgent(%q) = %q, want %q", in, got, want)
+		if got := codexprim.WhamUserAgent(in, OfficialVersion); got != want {
+			t.Errorf("WhamUserAgent(%q) = %q, want %q", in, got, want)
 		}
 	}
 	if isLegacyDefaultUserAgent(UserAgent) || !isLegacyDefaultUserAgent(legacyUAForTest()) || !isLegacyDefaultUserAgent(legacyTUIUAForTest()) {
@@ -100,10 +101,39 @@ func TestDefaultAgentIsTheTUI(t *testing.T) {
 	}
 }
 
+func TestDefaultUserAgentDeterministicLinuxCLI(t *testing.T) {
+	want := "codex-tui/" + OfficialVersion + " (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; " + OfficialVersion + ")"
+	if UserAgent != want {
+		t.Fatalf("UserAgent = %q, want %q", UserAgent, want)
+	}
+	if !isLinuxUserAgent(UserAgent) || explicitSandboxForUserAgent(UserAgent) != "seccomp" {
+		t.Fatalf("UserAgent %q must be recognized as Linux (seccomp)", UserAgent)
+	}
+	if isLegacyDefaultUserAgent(UserAgent) {
+		t.Fatalf("current UserAgent %q must not be classified as legacy default", UserAgent)
+	}
+	for _, env := range []map[string]string{
+		{"TERM": "alacritty", "TERM_PROGRAM": "", "WT_SESSION": ""},
+		{"TERM": "xterm-kitty", "TERM_PROGRAM": "iTerm.app", "TERM_PROGRAM_VERSION": "3.5.11"},
+		{"TERM": "dumb", "TERM_PROGRAM": "vscode", "TERM_PROGRAM_VERSION": "1.105.1", "WT_SESSION": "1"},
+	} {
+		for k, v := range env {
+			t.Setenv(k, v)
+		}
+		if got := defaultUserAgent(); got != want {
+			t.Fatalf("defaultUserAgent() with env %v = %q, want %q", env, got, want)
+		}
+	}
+}
+
 // configure applies the case's plugin settings.
 func (c agentCase) configure(t *testing.T, h *pluginsdktest.Harness) {
 	t.Helper()
-	if errs := h.Configure(c.settings, nil); len(errs) > 0 {
+	settings := c.settings
+	if settings == nil {
+		settings = map[string]string{}
+	}
+	if errs := h.Configure(settings, nil); len(errs) > 0 {
 		t.Fatalf("%s: configure: %v", c.name, errs)
 	}
 }
@@ -169,12 +199,15 @@ func TestAgentResetRequests(t *testing.T) {
 	}
 }
 
-// An authorization runs before the account is saved: every route call
-// carries the form's own client headers, and its requests (the device code,
-// each poll, both token exchanges) send them resolved as an account's.
+// An authorization runs before the account is saved: unauthenticated POSTs to
+// auth.openai.com use raw HttpClientBuilder headers (Content-Type only, no
+// Originator/Accept, [P2] F-5), while /oauth/authorize carries the resolved
+// originator query parameter and the exchanged credentials preserve the form's
+// own client headers so subsequent authenticated requests resolve them.
 func TestAgentAuthorization(t *testing.T) {
 	iss := newFakeIssuer(t)
-	h := startPlugin(t, newTestPlugin(testEndpoints(iss.srv.URL)))
+	p := newTestPlugin(testEndpoints(iss.srv.URL))
+	h := startPlugin(t, p)
 	iss.on(pathUserCode, reply(200, `{"device_auth_id":"dev-1","user_code":"ABCD","interval":"5"}`))
 	iss.on(pathDeviceToken, reply(200, `{"authorization_code":"code-1","code_verifier":"ver-1"}`))
 	iss.on(pathOAuthToken, reply(200, `{"access_token":"at-1","refresh_token":"rt-1","expires_in":60}`))
@@ -182,32 +215,44 @@ func TestAgentAuthorization(t *testing.T) {
 	call := func(c agentCase, members string) string {
 		return `{"proxy_ticket":"` + testTicket + `"` + c.account + members + `}`
 	}
-	sent := func(c agentCase, what, path string) {
+	checkRawAuth := func(c agentCase, what, path string) {
 		t.Helper()
 		got := iss.headers[path]
-		checkAgent(t, what, c, got.Get("User-Agent"), got.Get("Originator"))
+		if got.Get("Content-Type") == "" || got.Get("Originator") != "" || got.Get("Accept") != "" {
+			t.Errorf("%s %s: unexpected raw auth headers = %v", c.name, what, got)
+		}
 	}
 	for _, c := range agentCases {
 		c.configure(t, h)
 		var device DeviceStartResponse
 		mustData(t, h.Do("POST", "/auth/device/start", nil, call(c, ``)).GetBody(), &device)
-		sent(c, "device code", pathUserCode)
+		checkRawAuth(c, "device code", pathUserCode)
 		var poll DevicePollResponse
 		mustData(t, h.Do("POST", "/auth/device/poll", nil, call(c, `,"session_id":"`+device.SessionID+`"`)).GetBody(), &poll)
-		if poll.Status != pollDone {
+		if poll.Status != pollDone || poll.Credentials == nil {
 			t.Fatalf("%s: poll = %+v", c.name, poll)
 		}
-		sent(c, "poll", pathDeviceToken)
-		sent(c, "device code exchange", pathOAuthToken)
+		checkRawAuth(c, "poll", pathDeviceToken)
+		checkRawAuth(c, "device code exchange", pathOAuthToken)
+		devResolved := poll.Credentials.ResolveAgent(p.Settings())
+		checkAgent(t, "device credentials resolved", c, devResolved.UserAgent, devResolved.Originator)
 
 		var codex CodexStartResponse
 		mustData(t, h.Do("POST", "/auth/codex/start", nil, call(c, ``)).GetBody(), &codex)
 		u, _ := url.Parse(codex.AuthorizeURL)
+		if gotOrig := u.Query().Get("originator"); gotOrig != c.want.Originator {
+			t.Errorf("%s authorize_url originator = %q, want %q", c.name, gotOrig, c.want.Originator)
+		}
 		cb := `,"session_id":"` + codex.SessionID + `","callback_url":"?code=code-2&state=` + u.Query().Get("state") + `"`
-		if r := h.Do("POST", "/auth/codex/exchange", nil, call(c, cb)); r.GetStatus() != 200 {
+		r := h.Do("POST", "/auth/codex/exchange", nil, call(c, cb))
+		if r.GetStatus() != 200 {
 			t.Fatalf("%s: exchange = %d %s", c.name, r.GetStatus(), r.GetBody())
 		}
-		sent(c, "Sign in with Codex exchange", pathOAuthToken)
+		checkRawAuth(c, "Sign in with Codex exchange", pathOAuthToken)
+		var ex CodexExchangeResponse
+		mustData(t, r.GetBody(), &ex)
+		exResolved := ex.Credentials.ResolveAgent(p.Settings())
+		checkAgent(t, "codex credentials resolved", c, exResolved.UserAgent, exResolved.Originator)
 	}
 }
 
@@ -312,44 +357,44 @@ func TestValidateSettings(t *testing.T) {
 	if got := p.agent(credentials{}); got != (agent{UserAgent: "UA/1 (Debian 13.0.0; x86_64) xterm", Originator: "o"}) {
 		t.Fatalf("agent = %+v, want the trimmed settings", got)
 	}
-	if size, ttl := p.settings.Load().sessionPoolValues(); size != 4 || ttl != 240 {
-		t.Fatalf("default sessionPoolValues = (%d, %d), want (4, 240)", size, ttl)
+	if size, ttl := p.Settings().SessionPoolValues(); size != 4 || ttl != 240 {
+		t.Fatalf("default SessionPoolValues = (%d, %d), want (4, 240)", size, ttl)
 	}
-	if size, ttl := p.settings.Load().turnPoolValues(); size != 5 || ttl != 10 {
-		t.Fatalf("default turnPoolValues = (%d, %d), want (5, 10)", size, ttl)
+	if size, ttl := p.Settings().TurnPoolValues(); size != 5 || ttl != 10 {
+		t.Fatalf("default TurnPoolValues = (%d, %d), want (5, 10)", size, ttl)
 	}
 	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"session_pool_size":8,"session_ttl_minutes":120,"turn_pool_size":7,"turn_ttl_minutes":15}`)}); err != nil {
 		t.Fatalf("configure pool settings: %v", err)
 	}
-	if size, ttl := p.settings.Load().sessionPoolValues(); size != 8 || ttl != 120 {
-		t.Fatalf("custom sessionPoolValues = (%d, %d), want (8, 120)", size, ttl)
+	if size, ttl := p.Settings().SessionPoolValues(); size != 8 || ttl != 120 {
+		t.Fatalf("custom SessionPoolValues = (%d, %d), want (8, 120)", size, ttl)
 	}
-	if size, ttl := p.settings.Load().turnPoolValues(); size != 7 || ttl != 15 {
-		t.Fatalf("custom turnPoolValues = (%d, %d), want (7, 15)", size, ttl)
+	if size, ttl := p.Settings().TurnPoolValues(); size != 7 || ttl != 15 {
+		t.Fatalf("custom TurnPoolValues = (%d, %d), want (7, 15)", size, ttl)
 	}
 	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"session_pool_size":0,"turn_pool_size":0}`)}); err != nil {
 		t.Fatalf("configure disabled pool: %v", err)
 	}
-	if size, ttl := p.settings.Load().sessionPoolValues(); size != 0 || ttl != 240 {
-		t.Fatalf("disabled sessionPoolValues = (%d, %d), want (0, 240)", size, ttl)
+	if size, ttl := p.Settings().SessionPoolValues(); size != 0 || ttl != 240 {
+		t.Fatalf("disabled SessionPoolValues = (%d, %d), want (0, 240)", size, ttl)
 	}
-	if size, ttl := p.settings.Load().turnPoolValues(); size != 0 || ttl != 10 {
-		t.Fatalf("disabled turnPoolValues = (%d, %d), want (0, 10)", size, ttl)
+	if size, ttl := p.Settings().TurnPoolValues(); size != 0 || ttl != 10 {
+		t.Fatalf("disabled TurnPoolValues = (%d, %d), want (0, 10)", size, ttl)
 	}
 	// Legacy stored JSON without "telemetry_enabled" MUST default to true.
-	if !p.TelemetryEnabled() {
+	if !p.Settings().EffectiveTelemetryEnabled() {
 		t.Fatal("omitted telemetry_enabled must default to true")
 	}
 	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"telemetry_enabled":false}`)}); err != nil {
 		t.Fatalf("configure telemetry_enabled false: %v", err)
 	}
-	if p.TelemetryEnabled() {
+	if p.Settings().EffectiveTelemetryEnabled() {
 		t.Fatal("explicit telemetry_enabled:false must disable telemetry")
 	}
 	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{}`)}); err != nil {
 		t.Fatalf("configure empty JSON: %v", err)
 	}
-	if !p.TelemetryEnabled() {
+	if !p.Settings().EffectiveTelemetryEnabled() {
 		t.Fatal("reconfiguring empty JSON must restore telemetry_enabled default true")
 	}
 }
@@ -407,7 +452,11 @@ func TestCodexDesktopAndFirstPartyVersionAutoUpgrade(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		if errs := h.Configure(tc.settings, nil); len(errs) > 0 {
+		settings := tc.settings
+		if settings == nil {
+			settings = map[string]string{}
+		}
+		if errs := h.Configure(settings, nil); len(errs) > 0 {
 			t.Fatalf("%s configure: %v", tc.name, errs)
 		}
 		vResp, err := h.Platform.ValidateCredentials(ctx, &pluginv1.ValidateCredentialsRequest{

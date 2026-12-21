@@ -1,11 +1,10 @@
 /// Encodes `input` as a valid RFC 8878 Zstandard single-segment frame using
 /// uncompressed `Raw_Block` chunks (<= 128 KiB each).
 ///
-/// Note: When invoked via the Go core bridge (`clitransport`), request bodies
-/// are pre-compressed at Zstandard level 3 (`klauspost/compress/zstd`) and arrive
-/// with `Content-Encoding: zstd` already set, bypassing this fallback encoder.
-/// This encoder ensures standalone CLI calls (`sub2api-codex-cli request --compress-zstd`)
-/// also emit valid RFC 8878 Zstandard frames without requiring C `libzstd`.
+/// Pure-Rust fallback encoder used only if C `libzstd` compression fails
+/// unexpectedly (`zstd::stream::encode_all` level 3 on `/backend-api/codex/responses`
+/// or `zstd::bulk::compress` level 0 on `/otlp/v1/metrics`), guaranteeing valid
+/// RFC 8878 Zstandard frames in both bridge (`serve`) and standalone CLI modes.
 pub fn encode_zstd_frame(input: &[u8]) -> Vec<u8> {
     const MAX_BLOCK_SIZE: usize = 128 * 1024;
     let blocks = if input.is_empty() {

@@ -1,0 +1,1170 @@
+use std::io::Write;
+use std::time::Instant;
+
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use http::{header, HeaderMap, HeaderValue};
+use serde_json::{json, Value};
+
+use super::tool_classify::classify_named_tool_call;
+use super::*;
+use crate::http_client::HttpRequestSpec;
+use crate::scope::proxy_fingerprint;
+
+#[test]
+fn obs_ctx_parses_header_and_falls_back_to_cookie_scope_and_proxy_fp() {
+    let spec_with_hdr = HttpRequestSpec {
+        method: "POST".into(),
+        url: "https://chatgpt.com/backend-api/codex/responses".into(),
+        headers: vec![(
+            "X-Sub2api-Codex-Obs-Ctx".into(),
+            r#"{"account_id":42,"proxy_fp":"0123456789abcdef","thread_id":"thr-1","turn_id":"turn-1","request_kind":"turn"}"#.into(),
+        )],
+        ..Default::default()
+    };
+    let ctx = ObsCtx::from_spec(&spec_with_hdr);
+    assert_eq!(ctx.account_id, 42);
+    assert_eq!(ctx.proxy_fp, "0123456789abcdef");
+    assert_eq!(ctx.thread_id.as_deref(), Some("thr-1"));
+    assert_eq!(ctx.turn_id.as_deref(), Some("turn-1"));
+    assert_eq!(ctx.request_kind.as_deref(), Some("turn"));
+
+    let spec_fallback = HttpRequestSpec {
+        method: "GET".into(),
+        url: "https://chatgpt.com/backend-api/wham/usage".into(),
+        headers: vec![("thread-id".into(), "thr-fallback".into())],
+        proxy: Some("socks5://127.0.0.1:1080".into()),
+        cookie_scope: Some("account:77".into()),
+        ..Default::default()
+    };
+    let fb = ObsCtx::from_spec(&spec_fallback);
+    assert_eq!(fb.account_id, 77);
+    assert_eq!(
+        fb.proxy_fp,
+        proxy_fingerprint(Some("socks5://127.0.0.1:1080"))
+    );
+    assert_eq!(fb.proxy_fp.len(), 16);
+    assert_eq!(fb.thread_id.as_deref(), Some("thr-fallback"));
+
+    let spec_direct = HttpRequestSpec {
+        cookie_scope: Some("account:9".into()),
+        ..Default::default()
+    };
+    let direct = ObsCtx::from_spec(&spec_direct);
+    assert_eq!(direct.account_id, 9);
+    assert_eq!(direct.proxy_fp, "direct");
+}
+
+#[test]
+fn headers_event_collects_all_set_cookies_turn_state_and_models_etag() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.append(
+        header::SET_COOKIE,
+        HeaderValue::from_static("__cf_bm=bm1; Path=/; HttpOnly"),
+    );
+    hm.append(
+        header::SET_COOKIE,
+        HeaderValue::from_static("__oailb=lb1; Path=/"),
+    );
+    hm.insert("x-codex-turn-state", HeaderValue::from_static("ts-abc"));
+    hm.insert("x-models-etag", HeaderValue::from_static("\"etag-v1\""));
+
+    let ctx = ObsCtx {
+        account_id: 42,
+        proxy_fp: "direct".into(),
+        thread_id: Some("th-1".into()),
+        logical_thread_id: Some("lth-1".into()),
+        turn_id: Some("tu-1".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+    tap.emit_headers(
+        "http",
+        "https://chatgpt.com/backend-api/codex/responses",
+        200,
+        &ctx,
+        &hm,
+    );
+
+    let raw = rx.try_recv().expect("headers line emitted");
+    assert_eq!(*raw.last().unwrap(), b'\n');
+    assert_eq!(raw.iter().filter(|&&b| b == b'\n').count(), 1);
+    let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+    assert_eq!(val["kind"], "headers");
+    assert_eq!(val["transport"], "http");
+    assert_eq!(val["status"], 200);
+    assert_eq!(val["account_id"], 42);
+    assert_eq!(val["proxy_fp"], "direct");
+    assert_eq!(val["thread_id"], "th-1");
+    assert_eq!(val["turn_id"], "tu-1");
+    assert_eq!(val["request_kind"], "turn");
+    assert_eq!(
+        val["set_cookies"],
+        json!(["__cf_bm=bm1; Path=/; HttpOnly", "__oailb=lb1; Path=/"])
+    );
+    assert_eq!(val["turn_state"], "ts-abc");
+    assert_eq!(val["models_etag"], "\"etag-v1\"");
+}
+
+#[test]
+fn http_turn_tap_decodes_zstd_and_gzip_sse_extracting_usage_tools_and_reasoning() {
+    let fernet =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6Y";
+    let sse = format!(
+        "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_z1\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{fernet}\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_sh1\",\"name\":\"exec_command\",\"arguments\":\"{{}}\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_2\",\"type\":\"custom_tool_call\",\"call_id\":\"call_patch1\",\"name\":\"apply_patch\",\"input\":\"***\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_3\",\"type\":\"function_call\",\"call_id\":\"call_mcp1\",\"name\":\"mcp__github__get_issue\",\"arguments\":\"{{}}\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_4\",\"type\":\"function_call\",\"call_id\":\"call_sub1\",\"namespace\":\"collaboration\",\"name\":\"spawn_agent\",\"arguments\":\"{{}}\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_5\",\"type\":\"function_call\",\"call_id\":\"call_dyn1\",\"name\":\"custom_lookup\",\"arguments\":\"{{}}\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"ws_1\",\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{{\"type\":\"search\",\"query\":\"rustlang\"}}}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"ig_1\",\"type\":\"image_generation_call\",\"status\":\"completed\",\"revised_prompt\":\"A rust crab\",\"result\":\"b64\"}}}}\n\n\
+         data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_z1\",\"usage\":{{\"input_tokens\":120,\"input_tokens_details\":{{\"cached_tokens\":64,\"cache_write_tokens\":16}},\"output_tokens\":45,\"output_tokens_details\":{{\"reasoning_tokens\":12}},\"total_tokens\":165}}}}}}\n\n"
+    );
+
+    for enc_kind in ["identity", "zstd", "gzip"] {
+        let (tap, mut rx) = WireTap::with_channel(8);
+        let mut hm = HeaderMap::new();
+        hm.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        hm.insert("x-codex-turn-state", HeaderValue::from_static("ts-sse"));
+        let payload = match enc_kind {
+            "zstd" => {
+                hm.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+                zstd::stream::encode_all(std::io::Cursor::new(sse.as_bytes()), 3).unwrap()
+            }
+            "gzip" => {
+                hm.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+                gz.write_all(sse.as_bytes()).unwrap();
+                gz.finish().unwrap()
+            }
+            _ => sse.as_bytes().to_vec(),
+        };
+
+        let ctx = ObsCtx {
+            account_id: 42,
+            proxy_fp: "direct".into(),
+            thread_id: Some("thr-sse".into()),
+            logical_thread_id: Some("lthr-sse".into()),
+            turn_id: Some("turn-sse".into()),
+            request_kind: Some("turn".into()),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let mut turn_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 18, &hm).expect("tap enabled");
+        for chunk in payload.chunks(37) {
+            turn_tap.observe_chunk(chunk);
+        }
+        drop(turn_tap);
+
+        let started_raw = rx.try_recv().expect("turn_started emitted");
+        let started_val: Value =
+            serde_json::from_slice(&started_raw[..started_raw.len() - 1]).unwrap();
+        assert_eq!(started_val["kind"], "turn_started", "{enc_kind}");
+        assert_eq!(started_val["transport"], "http", "{enc_kind}");
+        assert_eq!(started_val["response_id"], "resp_z1");
+        assert_eq!(started_val["turn_state"], "ts-sse");
+
+        let raw = rx.try_recv().expect("turn_done emitted");
+        let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+        assert_eq!(val["kind"], "turn_done", "{enc_kind}");
+        assert_eq!(val["transport"], "http", "{enc_kind}");
+        assert_eq!(val["status"], 200);
+        assert_eq!(val["response_id"], "resp_z1");
+        assert_eq!(val["turn_state"], "ts-sse");
+        assert_eq!(val["completed_status"], "completed");
+        assert!(val["error_code"].is_null());
+        assert!(val["http_error_status"].is_null());
+        assert!(val["ttft_ms"].as_u64().is_some());
+        assert_eq!(val["connect_ms"], 18);
+        assert_eq!(val["usage"]["input_tokens"], 120);
+        assert_eq!(val["usage"]["cached_input_tokens"], 64);
+        assert_eq!(val["usage"]["cache_write_input_tokens"], 16);
+        assert_eq!(val["usage"]["output_tokens"], 45);
+        assert_eq!(val["usage"]["reasoning_output_tokens"], 12);
+        assert_eq!(val["usage"]["total_tokens"], 165);
+        assert_eq!(val["tools"]["total"], 7);
+        assert_eq!(val["tools"]["shell_command"], 1);
+        assert_eq!(val["tools"]["file_change"], 1);
+        assert_eq!(val["tools"]["mcp_tool"], 1);
+        assert_eq!(val["tools"]["subagent_tool"], 1);
+        assert_eq!(val["tools"]["dynamic_tool"], 1);
+        assert_eq!(val["tools"]["web_search"], 1);
+        assert_eq!(val["tools"]["image_generation"], 1);
+        assert_eq!(val["tools"]["web_search_query_present"], true);
+        assert_eq!(val["tools"]["image_revised_prompt_present"], true);
+        assert_eq!(val["has_pending_tool_calls"], true);
+        assert_eq!(val["web_search_ids"], json!(["ws_1"]));
+        assert_eq!(
+            val["web_search_calls"],
+            json!([{"id": "ws_1", "action": "search", "query_count": 1}])
+        );
+        assert_eq!(
+            val["image_gen_calls"],
+            json!([{"call_id": "ig_1", "status": "completed", "revised_prompt_present": true}])
+        );
+        assert_eq!(val["observed_tools"].as_array().unwrap().len(), 5);
+        assert_eq!(val["stream_events"]["duration_count"], 10);
+        assert_eq!(
+            val["stream_events"]["duration_buckets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            35
+        );
+        assert_eq!(val["image_generation_ids"], json!(["ig_1"]));
+        assert_eq!(val["logical_thread_id"], "lthr-sse");
+        assert_eq!(val["reasoning_items"].as_array().unwrap().len(), 1);
+        assert_eq!(val["reasoning_items"][0]["anchor_kind"], "call_id");
+        assert_eq!(val["reasoning_items"][0]["anchor"], "call_sh1");
+        let rs_inner: Value =
+            serde_json::from_str(val["reasoning_items"][0]["raw_json"].as_str().unwrap()).unwrap();
+        assert!(rs_inner.get("id").is_none());
+        assert_eq!(rs_inner["encrypted_content"], fernet);
+    }
+}
+
+#[test]
+fn ws_turn_tap_extracts_websocket_timing_and_trims_oversize_reasoning_items() {
+    let (tap, mut rx) = WireTap::with_channel(8);
+    let ctx = ObsCtx {
+        account_id: 99,
+        proxy_fp: "abcdef0123456789".into(),
+        thread_id: Some("thr-ws".into()),
+        logical_thread_id: None,
+        turn_id: Some("turn-ws".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+    let mut ws_tap =
+        WsTurnTap::new(tap.clone(), ctx, Some(33), None, Some("\"etag-ws\"".into())).unwrap();
+
+    assert!(!ws_tap.observe_message(r#"{"type":"response.created","response":{"id":"resp_ws_1"}}"#));
+    let ws_started_1: Value = {
+        let raw = rx
+            .try_recv()
+            .expect("ws turn_started emitted immediately on response.created");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(ws_started_1["kind"], "turn_started");
+    assert_eq!(ws_started_1["response_id"], "resp_ws_1");
+    assert!(ws_started_1["turn_state"].is_null());
+
+    assert!(!ws_tap.observe_message(
+        r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-ws-1"}}"#
+    ));
+    let ws_started_2: Value = {
+        let raw = rx
+            .try_recv()
+            .expect("ws turn_started update emitted immediately on response.metadata");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(ws_started_2["kind"], "turn_started");
+    assert_eq!(ws_started_2["response_id"], "resp_ws_1");
+    assert_eq!(ws_started_2["turn_state"], "ts-ws-1");
+    assert!(!ws_tap.observe_message(r#"{"type":"response.output_text.delta","delta":"hi"}"#));
+    assert!(!ws_tap.observe_message(
+        r#"{"type":"responsesapi.websocket_timing","timing_metrics":{"responses_duration_excl_engine_and_client_tool_time_ms":120.4,"engine_service_total_ms":450.2,"engine_iapi_ttft_total_ms":310.0,"engine_service_ttft_total_ms":340.0,"engine_iapi_tbt_across_engine_calls_ms":2.5,"engine_service_tbt_across_engine_calls_ms":5.25}}"#
+    ));
+
+    let huge_fernet = format!("gAAAA{}", "A".repeat(40_000));
+    for idx in 0..8 {
+        let rs_ev = json!({
+            "type": "response.output_item.done",
+            "item": {
+                "id": format!("rs_{idx}"),
+                "type": "reasoning",
+                "summary": [],
+                "encrypted_content": huge_fernet,
+            }
+        });
+        let fc_ev = json!({
+            "type": "response.output_item.done",
+            "item": {
+                "id": format!("fc_{idx}"),
+                "type": "function_call",
+                "call_id": format!("call_{idx}"),
+                "name": "exec_command",
+                "arguments": "{}",
+            }
+        });
+        assert!(!ws_tap.observe_message(&rs_ev.to_string()));
+        assert!(!ws_tap.observe_message(&fc_ev.to_string()));
+    }
+
+    assert!(ws_tap.observe_message(
+        r#"{"type":"response.completed","response":{"id":"resp_ws_1","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}"#
+    ));
+
+    let raw = rx.try_recv().expect("ws turn_done emitted");
+    assert!(
+        raw.len() <= SOFT_MAX_LINE_BYTES + 1,
+        "NDJSON line {} exceeded SOFT_MAX_LINE_BYTES ({})",
+        raw.len(),
+        SOFT_MAX_LINE_BYTES
+    );
+    assert_eq!(*raw.last().unwrap(), b'\n');
+    let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+    assert_eq!(val["transport"], "ws");
+    assert_eq!(val["response_id"], "resp_ws_1");
+    assert_eq!(val["turn_state"], "ts-ws-1");
+    assert_eq!(val["models_etag"], "\"etag-ws\"");
+    assert_eq!(val["connect_ms"], 33);
+    assert_eq!(val["ws_timing"]["overhead_ms"], 120);
+    assert_eq!(val["ws_timing"]["inference_ms"], 450);
+    assert_eq!(val["ws_timing"]["engine_iapi_ttft_ms"], 310);
+    assert_eq!(val["ws_timing"]["engine_service_ttft_ms"], 340);
+    assert_eq!(val["ws_timing"]["engine_iapi_tbt_ms"], 2.5);
+    assert_eq!(val["ws_timing"]["engine_service_tbt_ms"], 5.25);
+    let kept_arr = val["reasoning_items"].as_array().unwrap();
+    let kept = kept_arr.len();
+    assert!(kept < 8 && kept > 0, "expected partial trim, kept {kept}");
+    assert_eq!(kept_arr.last().unwrap()["anchor"], "call_7");
+    assert!(kept_arr.iter().all(|it| it["anchor"] != "call_0"));
+
+    let (small_tap, _small_rx) = WireTap::with_channel(1);
+    let hm = HeaderMap::new();
+    let c = ObsCtx::default();
+    small_tap.emit_headers("http", "https://chatgpt.com/x", 200, &c, &hm);
+    small_tap.emit_headers("http", "https://chatgpt.com/x", 200, &c, &hm);
+    assert_eq!(small_tap.dropped_count(), 1);
+}
+
+#[test]
+fn http_turn_tap_emits_immediately_on_terminal_sse_and_survives_33mib_oversized_line() {
+    let (tap, mut rx) = WireTap::with_channel(8);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    hm.insert("x-codex-turn-state", HeaderValue::from_static("ts-imm"));
+    let ctx = ObsCtx {
+        account_id: 42,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-imm".into()),
+        logical_thread_id: None,
+        turn_id: Some("turn-imm".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut turn_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 10, &hm).expect("tap enabled");
+
+    let mut chunk = Vec::with_capacity((33 << 20) + 512);
+    chunk.extend_from_slice(b"data: {\"type\":\"response.output_item.done\",\"b64\":\"");
+    chunk.resize(33 << 20, b'Z');
+    chunk.extend_from_slice(
+        b"\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_imm\",\"usage\":{\"input_tokens\":9,\"output_tokens\":4,\"total_tokens\":13}}}\n\n",
+    );
+
+    turn_tap.observe_chunk(&chunk);
+
+    let raw = rx
+        .try_recv()
+        .expect("turn_done must be emitted immediately on terminal SSE line");
+    let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+    assert_eq!(val["kind"], "turn_done");
+    assert_eq!(val["response_id"], "resp_imm");
+    assert_eq!(val["turn_state"], "ts-imm");
+    assert_eq!(val["completed_status"], "completed");
+    assert_eq!(val["usage"]["total_tokens"], 13);
+
+    turn_tap.finish(false);
+    drop(turn_tap);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn turn_done_omits_usage_when_unseen_and_emits_transport_failure_and_ws_closed() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let ctx = ObsCtx {
+        account_id: 7,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-abort".into()),
+        logical_thread_id: None,
+        turn_id: Some("turn-abort".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    let now = Instant::now();
+    let mut turn_tap =
+        HttpTurnTap::new(tap.clone(), 200, ctx.clone(), now, now, 5, &hm).expect("tap enabled");
+    turn_tap.observe_chunk(
+        b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ab\"}}\n\n",
+    );
+    let started_raw = rx
+        .try_recv()
+        .expect("turn_started emitted immediately before drop");
+    let started: Value = serde_json::from_slice(&started_raw[..started_raw.len() - 1]).unwrap();
+    assert_eq!(started["kind"], "turn_started");
+    assert_eq!(started["response_id"], "resp_ab");
+    drop(turn_tap);
+
+    let aborted_raw = rx.try_recv().expect("aborted turn_done");
+    let aborted: Value = serde_json::from_slice(&aborted_raw[..aborted_raw.len() - 1]).unwrap();
+    assert_eq!(aborted["completed_status"], "interrupted");
+    assert!(
+        aborted.get("usage").is_none(),
+        "usage must be omitted when unseen: {aborted}"
+    );
+
+    tap.emit_transport_failure(
+        "http",
+        "https://chatgpt.com/backend-api/codex/responses",
+        &ctx,
+        Some(44),
+        "transport_error",
+    );
+    let tf_raw = rx.try_recv().expect("transport failure turn_done");
+    let tf: Value = serde_json::from_slice(&tf_raw[..tf_raw.len() - 1]).unwrap();
+    assert_eq!(tf["kind"], "turn_done");
+    assert_eq!(tf["transport"], "http");
+    assert_eq!(tf["status"], 0);
+    assert_eq!(tf["account_id"], 7);
+    assert_eq!(tf["turn_id"], "turn-abort");
+    assert_eq!(tf["completed_status"], "failed");
+    assert_eq!(tf["error_code"], "transport_error");
+    assert_eq!(tf["connect_ms"], 44);
+    assert_eq!(tf["duration_ms"], 44);
+    assert!(tf.get("usage").is_none());
+    assert!(tf.get("tools").is_none());
+
+    tap.emit_transport_failure(
+        "http",
+        "https://chatgpt.com/backend-api/codex/responses",
+        &ObsCtx {
+            account_id: 7,
+            ..Default::default()
+        },
+        Some(1),
+        "transport_error",
+    );
+    assert!(rx.try_recv().is_err());
+
+    tap.emit_headers_with_ws_conn(
+        "ws",
+        "wss://chatgpt.com/backend-api/codex/responses",
+        101,
+        &ctx,
+        &HeaderMap::new(),
+        Some("wsc-99".to_string()),
+    );
+    let hdr_raw = rx.try_recv().expect("ws headers with conn id");
+    let hdr: Value = serde_json::from_slice(&hdr_raw[..hdr_raw.len() - 1]).unwrap();
+    assert_eq!(hdr["kind"], "headers");
+    assert_eq!(hdr["ws_conn_id"], "wsc-99");
+
+    tap.emit_ws_closed(7, "wsc-99");
+    let cls_raw = rx.try_recv().expect("ws_closed event");
+    let cls: Value = serde_json::from_slice(&cls_raw[..cls_raw.len() - 1]).unwrap();
+    assert_eq!(
+        cls,
+        json!({
+            "kind": "ws_closed",
+            "account_id": 7,
+            "ws_conn_id": "wsc-99",
+        })
+    );
+}
+
+#[test]
+fn non_terminal_error_guard_preserves_trailing_reasoning_and_records_real_errors_at_eof() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    hm.insert("x-codex-turn-state", HeaderValue::from_static("ts-keep"));
+    let ctx = ObsCtx {
+        account_id: 42,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-err-guard".into()),
+        logical_thread_id: None,
+        turn_id: Some("turn-err-guard".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    let fernet =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6Y";
+    let sse_ok = format!(
+        "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_guard_1\"}}}}\n\n\
+         data: {{\"type\":\"error\",\"error\":{{}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{fernet}\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_after_err\",\"name\":\"exec_command\",\"arguments\":\"{{}}\"}}}}\n\n\
+         data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_guard_1\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":4,\"total_tokens\":14}}}}}}\n\n"
+    );
+    let now = Instant::now();
+    let mut turn_tap = HttpTurnTap::new(tap.clone(), 200, ctx.clone(), now, now, 5, &hm).unwrap();
+    turn_tap.observe_chunk(sse_ok.as_bytes());
+    drop(turn_tap);
+
+    let started_raw = rx.try_recv().expect("turn_started");
+    let started: Value = serde_json::from_slice(&started_raw[..started_raw.len() - 1]).unwrap();
+    assert_eq!(started["kind"], "turn_started");
+
+    let done_raw = rx.try_recv().expect("turn_done");
+    let done: Value = serde_json::from_slice(&done_raw[..done_raw.len() - 1]).unwrap();
+    assert_eq!(done["kind"], "turn_done");
+    assert_eq!(done["completed_status"], "completed");
+    assert!(done["error_code"].is_null(), "{done}");
+    assert_eq!(done["turn_state"], "ts-keep");
+    assert_eq!(done["usage"]["total_tokens"], 14);
+    assert_eq!(done["reasoning_items"].as_array().unwrap().len(), 1);
+    assert_eq!(done["reasoning_items"][0]["anchor"], "call_after_err");
+
+    let now2 = Instant::now();
+    let mut err_tap = HttpTurnTap::new(tap, 200, ctx, now2, now2, 5, &hm).unwrap();
+    err_tap.observe_chunk(
+        b"data: {\"type\":\"error\",\"error\":{\"code\":\"server_is_overloaded\",\"message\":\"try again\"}}\n\n",
+    );
+    assert!(rx.try_recv().is_err());
+    err_tap.finish(false);
+
+    let fail_raw = rx.try_recv().expect("failed turn_done at EOF");
+    let fail: Value = serde_json::from_slice(&fail_raw[..fail_raw.len() - 1]).unwrap();
+    assert_eq!(fail["completed_status"], "failed");
+    assert_eq!(fail["error_code"], "server_is_overloaded");
+    assert!(fail["turn_state"].is_null());
+}
+
+#[test]
+fn authentic_tool_classification_observed_tools_web_search_calls_and_stream_events_histogram() {
+    let (tap, mut rx) = WireTap::with_channel(8);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let ctx = ObsCtx {
+        account_id: 11,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-tools".into()),
+        logical_thread_id: None,
+        turn_id: Some("turn-tools".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut turn_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 3, &hm).unwrap();
+
+    let items = [
+        json!({"type":"function_call","call_id":"c_sh","name":"exec_command","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_sh2","name":"write_stdin","arguments":"{}"}),
+        json!({"type":"local_shell_call","id":"c_lsh","status":"completed"}),
+        json!({"type":"custom_tool_call","call_id":"c_pa","name":"apply_patch","input":"***"}),
+        json!({"type":"function_call","call_id":"c_co1","name":"spawn_agent","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_co2","name":"followup_task","arguments":"{\"target\":\"worker-a\"}"}),
+        json!({"type":"function_call","call_id":"c_co3","name":"send_message","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_co4","name":"list_agents","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_co5","namespace":"multi_agent_v1","name":"wait","arguments":"{\"ids\":[\"t1\",\"t2\"]}"}),
+        json!({"type":"mcp_tool_call","id":"c_mcp1","server_label":"linear","name":"list_issues"}),
+        json!({"type":"function_call","call_id":"c_mcp2","name":"mcp__gh__pr","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_mcp3","namespace":"mcp__box","name":"exec_command","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d1","name":"Bash","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d2","name":"bash","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d3","name":"Write","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d4","name":"Edit","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d5","name":"MultiEdit","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d6","name":"write_file","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d7","name":"Task","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d8","name":"Agent","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d9","name":"wait","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_d10","namespace":"skills","name":"reload","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_ctl1","name":"update_plan","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_ctl2","name":"view_image","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_ctl3","name":"sleep","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_ctl4","namespace":"clock","name":"sleep","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_ex1","name":"tool_search","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_ex2","namespace":"permissions","name":"request_permissions","arguments":"{}"}),
+        json!({"type":"function_call","call_id":"c_ex3","name":"environment_info","arguments":"{}"}),
+        json!({"id":"ws_multi","type":"web_search_call","action":{"type":"search","queries":["q1","q2","q3"]}}),
+        json!({"id":"ws_single","type":"web_search_call","action":{"type":"search","query":"q_only"}}),
+        json!({"id":"ws_empty","type":"web_search_call","action":{"type":"search"}}),
+        json!({"id":"ws_open","type":"web_search_call","action":{"type":"open_page","url":"https://example.com"}}),
+        json!({"id":"ws_find","type":"web_search_call","action":{"type":"find_in_page","pattern":"foo"}}),
+        json!({"id":"ws_unknown","type":"web_search_call","action":{"type":"future_action"}}),
+    ];
+
+    for item in &items {
+        let ev = json!({"type": "response.output_item.done", "item": item});
+        turn_tap.observe_chunk(format!("data: {ev}\n\n").as_bytes());
+    }
+    for i in 0..70 {
+        let ev = format!("data: {{\"type\":\"custom.synthetic.ev_{i}\"}}\n\n");
+        turn_tap.observe_chunk(ev.as_bytes());
+    }
+    turn_tap.observe_chunk(
+        b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_tools\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}\n\n",
+    );
+    drop(turn_tap);
+
+    let raw = rx.try_recv().expect("turn_done");
+    let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+    assert_eq!(val["tools"]["shell_command"], 3);
+    assert_eq!(val["tools"]["file_change"], 1);
+    assert_eq!(val["tools"]["subagent_tool"], 5);
+    assert_eq!(val["tools"]["mcp_tool"], 3);
+    assert_eq!(val["tools"]["dynamic_tool"], 10);
+    assert_eq!(val["tools"]["web_search"], 6);
+    assert_eq!(val["tools"]["total"], 32);
+
+    let obs_tools = val["observed_tools"].as_array().unwrap();
+    assert_eq!(obs_tools.len(), 26);
+    assert_eq!(
+        obs_tools[0],
+        json!({"kind": "shell", "call_id": "c_sh", "name": "exec_command"})
+    );
+    assert_eq!(
+        obs_tools[4],
+        json!({"kind": "collab", "call_id": "c_co1", "name": "spawn_agent"})
+    );
+    assert_eq!(
+        obs_tools[5],
+        json!({"kind": "collab", "call_id": "c_co2", "name": "followup_task", "receiver_thread_count": 1, "target_agent": "worker-a"})
+    );
+    assert_eq!(
+        obs_tools[8],
+        json!({"kind": "collab", "call_id": "c_co5", "namespace": "multi_agent_v1", "name": "wait_agent", "receiver_thread_count": 2})
+    );
+    assert_eq!(
+        obs_tools[9],
+        json!({"kind": "mcp", "call_id": "c_mcp1", "name": "mcp__linear__list_issues"})
+    );
+    assert_eq!(
+        obs_tools[11],
+        json!({"kind": "mcp", "call_id": "c_mcp3", "namespace": "mcp__box", "name": "mcp__box__exec_command"})
+    );
+    for dyn_item in &obs_tools[12..22] {
+        assert_eq!(dyn_item["kind"], "dynamic", "{dyn_item}");
+    }
+    assert_eq!(
+        obs_tools[20],
+        json!({"kind": "dynamic", "call_id": "c_d9", "name": "wait"})
+    );
+    assert_eq!(
+        obs_tools[21],
+        json!({"kind": "dynamic", "call_id": "c_d10", "namespace": "skills", "name": "reload"})
+    );
+    assert_eq!(
+        obs_tools[22],
+        json!({"kind": "control", "call_id": "c_ctl1", "name": "update_plan"})
+    );
+    assert_eq!(
+        obs_tools[25],
+        json!({"kind": "control", "call_id": "c_ctl4", "namespace": "clock", "name": "clock.sleep"})
+    );
+
+    assert_eq!(
+        val["web_search_calls"],
+        json!([
+            {"id": "ws_multi", "action": "search", "query_count": 3},
+            {"id": "ws_single", "action": "search", "query_count": 1},
+            {"id": "ws_empty", "action": "search"},
+            {"id": "ws_open", "action": "open_page"},
+            {"id": "ws_find", "action": "find_in_page"},
+            {"id": "ws_unknown", "action": "other"},
+        ])
+    );
+
+    let se = &val["stream_events"];
+    let total_frames = (items.len() + 70 + 1) as u64;
+    assert_eq!(se["duration_count"], total_frames);
+    let buckets = se["duration_buckets"].as_array().unwrap();
+    assert_eq!(buckets.len(), 35);
+    let bucket_sum: u64 = buckets.iter().map(|v| v.as_u64().unwrap()).sum();
+    assert_eq!(bucket_sum, total_frames);
+    assert_eq!(se["counts"]["other"], 8);
+}
+
+#[test]
+fn turn_done_with_1_2_mib_encrypted_content_evicts_oversize_reasoning_below_192_kib() {
+    let (tap, mut rx) = WireTap::with_channel(8);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    hm.insert("x-codex-turn-state", HeaderValue::from_static("ts-12m"));
+    let ctx = ObsCtx {
+        account_id: 88,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-12m".into()),
+        logical_thread_id: Some("lthr-12m".into()),
+        turn_id: Some("turn-12m".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    let now = Instant::now();
+    let mut turn_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 12, &hm).unwrap();
+    let fernet_1_2_mib = format!("gAAAA{}", "A".repeat(1_258_291));
+    let sse = format!(
+        "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_12m\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_big\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{fernet_1_2_mib}\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_big\",\"type\":\"function_call\",\"call_id\":\"call_big\",\"name\":\"exec_command\",\"arguments\":\"{{}}\"}}}}\n\n\
+         data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_12m\",\"usage\":{{\"input_tokens\":500,\"output_tokens\":100,\"total_tokens\":600}}}}}}\n\n"
+    );
+    turn_tap.observe_chunk(sse.as_bytes());
+    drop(turn_tap);
+
+    let _ = rx.try_recv().expect("turn_started");
+    let done_raw = rx
+        .try_recv()
+        .expect("turn_done must not be dropped on 1.2 MiB encrypted_content");
+    assert!(
+        done_raw.len() < 192 * 1024,
+        "expected turn_done < 192 KiB, got {} bytes",
+        done_raw.len()
+    );
+    let done: Value = serde_json::from_slice(&done_raw[..done_raw.len() - 1]).unwrap();
+    assert_eq!(done["kind"], "turn_done");
+    assert_eq!(done["response_id"], "resp_12m");
+    assert_eq!(done["turn_state"], "ts-12m");
+    assert_eq!(done["usage"]["total_tokens"], 600);
+    assert_eq!(done["stream_events"]["duration_count"], 4);
+}
+
+#[test]
+fn tool_classifier_exhaustive_0_179_0_mcp_collab_control_extensions_and_excluded_parity() {
+    for (ns, name, want_name) in [
+        (Some("mcp__srv"), "exec_command", "mcp__srv__exec_command"),
+        (Some("mcp__srv"), "write_stdin", "mcp__srv__write_stdin"),
+        (Some("mcp__srv"), "apply_patch", "mcp__srv__apply_patch"),
+        (Some("mcp__srv"), "spawn_agent", "mcp__srv__spawn_agent"),
+        (Some("mcp__srv"), "update_plan", "mcp__srv__update_plan"),
+        (
+            Some("mcp__srv"),
+            "request_permissions",
+            "mcp__srv__request_permissions",
+        ),
+        (None, "mcp__gh__list_prs", "mcp__gh__list_prs"),
+        (Some("functions"), "mcp__gh__list_prs", "mcp__gh__list_prs"),
+    ] {
+        let mut t = TurnTools::default();
+        assert_eq!(
+            classify_named_tool_call(&mut t, ns, name),
+            Some(("mcp", want_name.to_string())),
+            "{ns:?} {name}"
+        );
+        assert_eq!(t.mcp_tool, 1);
+        assert_eq!(t.total, 1);
+    }
+
+    for (ns, name, want) in [
+        (None, "exec_command", "exec_command"),
+        (None, "write_stdin", "write_stdin"),
+        (None, "shell", "shell"),
+        (None, "shell_command", "shell_command"),
+        (None, "local_shell", "local_shell"),
+        (None, "container.exec", "container.exec"),
+        (Some("container"), "exec", "container.exec"),
+        (Some("functions"), "write_stdin", "write_stdin"),
+    ] {
+        let mut t = TurnTools::default();
+        assert_eq!(
+            classify_named_tool_call(&mut t, ns, name),
+            Some(("shell", want.to_string()))
+        );
+        assert_eq!(t.shell_command, 1);
+        assert_eq!(t.total, 1);
+    }
+
+    // Exact 9 `CollabAgentTool` variants (NO `"stop_agent"`, NO message-board tools).
+    for (ns, name, want) in [
+        (Some("multi_agent_v1"), "wait", "wait_agent"),
+        (Some("agents"), "wait", "wait_agent"),
+        (Some("collaboration"), "wait", "wait_agent"),
+        (Some("multi_agent_v1"), "spawn_agent", "spawn_agent"),
+        (Some("agents"), "send_message", "send_message"),
+        (None, "spawn_agent", "spawn_agent"),
+        (None, "send_input", "send_input"),
+        (None, "resume_agent", "resume_agent"),
+        (None, "wait_agent", "wait_agent"),
+        (None, "close_agent", "close_agent"),
+        (None, "send_message", "send_message"),
+        (None, "list_agents", "list_agents"),
+        (None, "followup_task", "followup_task"),
+        (None, "interrupt_agent", "interrupt_agent"),
+        (Some("functions"), "list_agents", "list_agents"),
+    ] {
+        let mut t = TurnTools::default();
+        assert_eq!(
+            classify_named_tool_call(&mut t, ns, name),
+            Some(("collab", want.to_string())),
+            "{ns:?} {name}"
+        );
+        assert_eq!(t.subagent_tool, 1);
+        assert_eq!(t.total, 1);
+    }
+
+    // `"stop_agent"` MUST NOT classify as `"collab"` or `"dynamic"`.
+    for ns in [
+        None,
+        Some("agents"),
+        Some("collaboration"),
+        Some("multi_agent_v1"),
+    ] {
+        let mut t = TurnTools::default();
+        assert_eq!(classify_named_tool_call(&mut t, ns, "stop_agent"), None);
+        assert_eq!(t.subagent_tool, 0);
+        assert_eq!(t.dynamic_tool, 0);
+        assert_eq!(t.total, 0);
+    }
+
+    // Bare `"wait"` in default / `"functions"` namespace classifies as `"dynamic"`.
+    for ns in [None, Some(""), Some("functions")] {
+        let mut t = TurnTools::default();
+        assert_eq!(
+            classify_named_tool_call(&mut t, ns, "wait"),
+            Some(("dynamic", "wait".to_string()))
+        );
+        assert_eq!(t.subagent_tool, 0);
+        assert_eq!(t.dynamic_tool, 1);
+    }
+
+    // Exact built-in control tools matching `extension_tools.rs:118-134` + core handlers.
+    for (ns, name, want) in [
+        (Some("clock"), "sleep", "clock.sleep"),
+        (Some("clock"), "curr_time", "clock.curr_time"),
+        (
+            Some("notes"),
+            "list_files_by_prefix",
+            "notes.list_files_by_prefix",
+        ),
+        (Some("notes"), "read_file", "notes.read_file"),
+        (Some("notes"), "search_contents", "notes.search_contents"),
+        (Some("notes"), "append_to_file", "notes.append_to_file"),
+        (Some("notes"), "write_file", "notes.write_file"),
+        (Some("history"), "list_windows", "history.list_windows"),
+        (Some("history"), "list_items", "history.list_items"),
+        (Some("history"), "read_item", "history.read_item"),
+        (
+            Some("history"),
+            "search_contents",
+            "history.search_contents",
+        ),
+        (Some("goals"), "get_goal", "goals.get_goal"),
+        (Some("goals"), "create_goal", "goals.create_goal"),
+        (Some("goals"), "update_goal", "goals.update_goal"),
+        (
+            Some("message_user"),
+            "send_message_to_user_async",
+            "message_user.send_message_to_user_async",
+        ),
+        (
+            Some("message_user"),
+            "request_user_input",
+            "message_user.request_user_input",
+        ),
+        (None, "update_plan", "update_plan"),
+        (None, "view_image", "view_image"),
+        (None, "sleep", "sleep"),
+        (None, "curr_time", "curr_time"),
+        (None, "request_user_input", "request_user_input"),
+        (None, "request_user_input_async", "request_user_input_async"),
+        (
+            None,
+            "send_message_to_user_async",
+            "send_message_to_user_async",
+        ),
+        (None, "send_user_message_async", "send_user_message_async"),
+        (Some("functions"), "update_plan", "update_plan"),
+    ] {
+        let mut t = TurnTools::default();
+        assert_eq!(
+            classify_named_tool_call(&mut t, ns, name),
+            Some(("control", want.to_string())),
+            "{ns:?} {name}"
+        );
+        assert_eq!(t.total, 1);
+        assert_eq!(t.dynamic_tool, 0);
+    }
+
+    // Arbitrary non-builtin names inside `notes` / `history` / `goals` must NOT falsely match control!
+    for (ns, name) in [
+        (Some("notes"), "unknown_custom"),
+        (Some("history"), "unknown_custom"),
+        (Some("goals"), "unknown_custom"),
+        (Some("custom_ext"), "sleep"),
+    ] {
+        let mut t = TurnTools::default();
+        assert_eq!(
+            classify_named_tool_call(&mut t, ns, name),
+            Some(("dynamic", name.to_string())),
+            "{ns:?} {name}"
+        );
+        assert_eq!(t.dynamic_tool, 1);
+    }
+
+    // Built-in non-control harness & extension tools -> excluded (`None`, zero fake dynamic calls).
+    for (ns, name) in [
+        (Some("permissions"), "request_permissions"),
+        (None, "request_permissions"),
+        (None, "tool_search"),
+        (None, "tool_suggest"),
+        (None, "multi_env_copy_file"),
+        (Some("skills"), "read"),
+        (Some("skills"), "list"),
+        (Some("skills"), "installations"),
+        (Some("memories"), "add_ad_hoc_note"),
+        (Some("memories"), "list"),
+        (Some("memories"), "read"),
+        (Some("memories"), "search"),
+        (Some("guardian_board"), "get_channel_names"),
+        (Some("guardian_board"), "get_channels"),
+        (Some("guardian_board"), "list_threads"),
+        (Some("guardian_board"), "search_posts"),
+        (Some("guardian_board"), "read_thread"),
+        (Some("guardian_board"), "read_post"),
+        (Some("guardian_board"), "subscribed_channels"),
+        (Some("guardian_board"), "subscribe"),
+        (Some("guardian_board"), "unsubscribe"),
+        (None, "post"),
+        (None, "subscribe"),
+        (None, "unsubscribe"),
+        (None, "read_board"),
+        (None, "list_channels"),
+        (Some("collaboration"), "post"),
+        (Some("collaboration"), "read_thread"),
+        (Some("agents"), "subscribe"),
+        (Some("mcp_utils"), "list_mcp_resources"),
+        (Some("config"), "set"),
+        (None, "list_mcp_resources"),
+        (None, "list_mcp_resource_templates"),
+        (None, "read_mcp_resource"),
+        (None, "environment_info"),
+        (None, "wait_for_environment"),
+        (None, "get_context_remaining"),
+        (None, "new_context"),
+        (None, "list_agent_models"),
+        (None, "request_plugin_install"),
+        (None, "list_available_plugins_to_install"),
+        (None, "test_sync_tool"),
+    ] {
+        let mut t = TurnTools::default();
+        assert_eq!(
+            classify_named_tool_call(&mut t, ns, name),
+            None,
+            "{ns:?} {name}"
+        );
+        assert_eq!(t.total, 0);
+        assert_eq!(t.dynamic_tool, 0);
+    }
+}
+
+#[test]
+fn ttfm_ms_tracks_first_assistant_message_or_delta_and_omits_on_tool_only_turns() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let ctx = ObsCtx {
+        account_id: 42,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-ttfm".into()),
+        turn_id: Some("tu-ttfm".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    let mut ws_tap = WsTurnTap::new(tap.clone(), ctx.clone(), Some(5), None, None).unwrap();
+    assert!(!ws_tap.observe_message(
+        r#"{"type":"response.reasoning_summary_text.delta","delta":"thinking..."}"#
+    ));
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    assert!(!ws_tap.observe_message(
+        r#"{"type":"response.output_item.added","item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}"#
+    ));
+    assert!(ws_tap.observe_message(
+        r#"{"type":"response.completed","response":{"id":"resp_ttfm_1","usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}"#
+    ));
+    let ev1: Value = {
+        let raw = rx.try_recv().expect("ws turn_done");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    let ttft1 = ev1["ttft_ms"].as_u64().expect("ttft_ms set");
+    let ttfm1 = ev1["ttfm_ms"]
+        .as_u64()
+        .expect("ttfm_ms set on output_item.added message");
+    assert!(ttfm1 >= ttft1 + 10);
+
+    let mut ws_tool = WsTurnTap::new(tap, ctx, None, None, None).unwrap();
+    assert!(!ws_tool.observe_message(
+        r#"{"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","call_id":"c1","name":"exec_command","arguments":"{}"}}"#
+    ));
+    assert!(
+        ws_tool.observe_message(r#"{"type":"response.completed","response":{"id":"resp_ttfm_2"}}"#)
+    );
+    let ev2: Value = {
+        let raw = rx.try_recv().expect("tool-only turn_done");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert!(ev2["ttft_ms"].as_u64().is_some());
+    assert!(ev2.get("ttfm_ms").is_none());
+}
+
+#[test]
+fn http_turn_tap_uses_headers_received_at_baseline_joins_multiline_data_and_records_done_frames() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let ctx = ObsCtx {
+        account_id: 42,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-ml".into()),
+        turn_id: Some("tu-ml".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    let headers_received_at = Instant::now();
+    let started_at = headers_received_at - std::time::Duration::from_millis(300);
+    let mut turn_tap =
+        HttpTurnTap::new(tap, 200, ctx, started_at, headers_received_at, 300, &hm).unwrap();
+
+    let multiline_sse = concat!(
+        ": keepalive comment\r\n",
+        "event: response.output_text.delta\r\n",
+        "data: {\"type\":\"response.output_text.delta\",\r\n",
+        "data: \"delta\":\"hello world\"}\r\n\r\n",
+        "data: [DONE]\r\n\n",
+        "event: response.done\n",
+        "data: {\"type\":\"response.done\",\n",
+        "data: \"response\":{\"id\":\"resp_ml_1\",\"usage\":{\"input_tokens\":12,\"output_tokens\":6,\"total_tokens\":18}}}\n\n",
+    );
+    turn_tap.observe_chunk(multiline_sse.as_bytes());
+    drop(turn_tap);
+
+    let raw = rx.try_recv().expect("multiline turn_done");
+    let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+    assert_eq!(val["completed_status"], "completed");
+    assert_eq!(val["response_id"], "resp_ml_1");
+    assert_eq!(val["usage"]["total_tokens"], 18);
+    assert!(val["ttft_ms"].as_u64().unwrap() >= 250);
+    assert!(val["ttfm_ms"].as_u64().unwrap() >= 250);
+    assert!(val["stream_events"]["duration_max_ms"].as_f64().unwrap() < 150.0);
+    assert_eq!(val["stream_events"]["duration_count"], 3);
+    assert_eq!(
+        val["stream_events"]["counts"]["response.output_text.delta"],
+        1
+    );
+    assert_eq!(val["stream_events"]["counts"]["message"], 1);
+    assert_eq!(val["stream_events"]["counts"]["response.done"], 1);
+}
+
+#[test]
+fn web_run_imagegen_incomplete_reason_failed_sse_counts_and_whatwg_flush_eof_parity() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let ctx = ObsCtx {
+        account_id: 55,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-179".into()),
+        turn_id: Some("turn-179".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    // 1. Standalone `web.run`, `image_gen.imagegen`, hosted `image_generation_call`,
+    // SSE `event:` priority over JSON `"type"`, malformed JSON frame -> `failed_counts`,
+    // and `response.incomplete` -> `incomplete_reason`.
+    let now = Instant::now();
+    let mut turn_tap = HttpTurnTap::new(tap.clone(), 200, ctx.clone(), now, now, 8, &hm).unwrap();
+    let sse = concat!(
+        "event: custom.sse.override\n",
+        "data: {\"type\":\"generic.inner\"}\n\n",
+        "event: response.output_text.delta\n",
+        "data: {malformed_json_payload\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_web_1\",\"namespace\":\"web\",\"name\":\"run\",\"arguments\":\"{\\\"search_query\\\":[{\\\"q\\\":\\\"rust 1.85\\\"},{\\\"q\\\":\\\"codex 0.179.0\\\"}]}\"}}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_web_2\",\"namespace\":\"web\",\"name\":\"run\",\"arguments\":\"{\\\"open\\\":[{\\\"ref_id\\\":\\\"https://openai.com\\\"}]}\"}}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_img_ext\",\"namespace\":\"image_gen\",\"name\":\"imagegen\",\"arguments\":\"{\\\"prompt\\\":\\\"draw a crab\\\"}\"}}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"image_generation_call\",\"id\":\"ig_hosted\",\"status\":\"failed\"}}\n\n",
+        "data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_inc_1\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n",
+    );
+    turn_tap.observe_chunk(sse.as_bytes());
+    drop(turn_tap);
+
+    let raw = rx.try_recv().expect("turn_done");
+    let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+    assert_eq!(val["completed_status"], "incomplete");
+    assert_eq!(val["incomplete_reason"], "max_output_tokens");
+    assert_eq!(val["error_code"], "max_output_tokens");
+    assert_eq!(val["tools"]["web_search"], 2);
+    assert_eq!(val["tools"]["image_generation"], 2);
+    assert_eq!(val["tools"]["dynamic_tool"], 0);
+    assert_eq!(val["tools"]["total"], 4);
+    assert_eq!(val["tools"]["web_search_query_present"], true);
+    assert!(val.get("observed_tools").is_none());
+    assert_eq!(
+        val["web_search_calls"],
+        json!([
+            {"id": "call_web_1", "action": "search", "query_count": 2},
+            {"id": "call_web_2", "action": "open_page"},
+        ])
+    );
+    assert_eq!(
+        val["image_gen_calls"],
+        json!([
+            {"call_id": "call_img_ext", "status": "completed", "revised_prompt_present": false},
+            {"call_id": "ig_hosted", "status": "failed", "revised_prompt_present": false},
+        ])
+    );
+    assert_eq!(val["stream_events"]["counts"]["custom.sse.override"], 1);
+    assert!(val["stream_events"]["counts"]
+        .get("generic.inner")
+        .is_none());
+    assert_eq!(
+        val["stream_events"]["failed_counts"]["response.output_text.delta"],
+        1
+    );
+
+    // 2. `response.failed` records into `failed_counts["response.failed"]` (not `counts`),
+    // and WhatWG §9.2.6 drops trailing unterminated SSE blocks lacking `\n\n` at EOF.
+    let now2 = Instant::now();
+    let mut unclosed_tap =
+        HttpTurnTap::new(tap.clone(), 200, ctx.clone(), now2, now2, 4, &hm).unwrap();
+    // Trailing `response.completed` has NO `\n\n` blank line at EOF -> must be dropped!
+    unclosed_tap.observe_chunk(
+        b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"unclosed\"}}",
+    );
+    drop(unclosed_tap);
+    let unc_raw = rx.try_recv().expect("unclosed turn_done");
+    let unc: Value = serde_json::from_slice(&unc_raw[..unc_raw.len() - 1]).unwrap();
+    assert_eq!(unc["completed_status"], "interrupted");
+    assert!(unc["response_id"].is_null());
+    assert_eq!(unc["stream_events"]["duration_count"], 1);
+
+    let mut ws_fail = WsTurnTap::new(tap, ctx, None, None, None).unwrap();
+    assert!(ws_fail.observe_message(
+        r#"{"type":"response.failed","response":{"id":"resp_f1","error":{"code":"rate_limit_exceeded"}}}"#
+    ));
+    let fail_raw = rx.try_recv().expect("ws failed turn_done");
+    let fail_val: Value = serde_json::from_slice(&fail_raw[..fail_raw.len() - 1]).unwrap();
+    assert_eq!(fail_val["completed_status"], "failed");
+    assert_eq!(fail_val["error_code"], "rate_limit_exceeded");
+    assert_eq!(
+        fail_val["stream_events"]["failed_counts"]["response.failed"],
+        1
+    );
+    assert!(fail_val["stream_events"]["counts"]
+        .get("response.failed")
+        .is_none());
+}

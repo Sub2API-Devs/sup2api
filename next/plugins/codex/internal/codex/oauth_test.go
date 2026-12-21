@@ -144,8 +144,8 @@ func TestDeviceFlow(t *testing.T) {
 		start.VerificationURL != iss.srv.URL+"/codex/device" {
 		t.Fatalf("start = %+v", start)
 	}
-	if ua := iss.headers[pathUserCode].Get("User-Agent"); ua != UserAgent {
-		t.Fatalf("issuer saw user agent %q", ua)
+	if orig := iss.headers[pathUserCode].Get("Originator"); orig != "" || iss.headers[pathUserCode].Get("Accept") != "" {
+		t.Fatalf("unauthenticated deviceauth/usercode leaked Originator=%q Accept=%q ([P2] F-5)", orig, iss.headers[pathUserCode].Get("Accept"))
 	}
 	poll := func() DevicePollResponse {
 		t.Helper()

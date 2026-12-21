@@ -28,9 +28,27 @@ import (
 // without those variables.
 func TestDumpFingerprintCandidate(t *testing.T) {
 	in, out := os.Getenv("FPCAPTURE_CANDIDATE_REQUESTS"), os.Getenv("FPCAPTURE_CANDIDATE_OUT")
+	synthetic := false
 	if in == "" || out == "" {
-		t.Skip("FPCAPTURE_CANDIDATE_REQUESTS / FPCAPTURE_CANDIDATE_OUT not set")
+		synthetic = true
+		tmpDir := t.TempDir()
+		in = filepath.Join(tmpDir, "requests.json")
+		out = filepath.Join(tmpDir, "candidate.json")
+		sample := `{
+			"data": [
+				{"id": 1, "method": "GET", "path": "/backend-api/wham/accounts/check", "headers": {"authorization": "Bearer at-fp"}},
+				{"id": 2, "method": "GET", "path": "/backend-api/codex/responses", "headers": {"authorization": "Bearer at-fp", "chatgpt-account-id": "acct-1"}},
+				{"id": 3, "method": "GET", "path": "/backend-api/codex/responses", "headers": {"authorization": "Bearer at-fp", "chatgpt-account-id": "acct-1"}},
+				{"id": 4, "method": "WS", "path": "/backend-api/codex/responses", "body": "{\"type\":\"response.create\",\"model\":\"gpt-6-sol\",\"generate\":false,\"input\":[]}"},
+				{"id": 5, "method": "WS", "path": "/backend-api/codex/responses", "body": "{\"type\":\"response.create\",\"model\":\"gpt-6-sol\",\"input\":\"hello\"}"},
+				{"id": 6, "method": "POST", "path": "/backend-api/codex/responses", "headers": {"authorization": "Bearer at-fp", "chatgpt-account-id": "acct-1"}, "body": "{\"model\":\"gpt-6-sol\",\"input\":\"post hello\"}"}
+			]
+		}`
+		if err := os.WriteFile(in, []byte(sample), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	_ = synthetic
 	raw, err := os.ReadFile(filepath.Clean(in))
 	if err != nil {
 		t.Fatal(err)
@@ -156,5 +174,8 @@ func TestDumpFingerprintCandidate(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Clean(out), b, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if synthetic && gjson.GetBytes(b, "connections.#").Int() < 3 {
+		t.Fatalf("synthetic fpcapture dump expected >= 3 connections, got %s", b)
 	}
 }

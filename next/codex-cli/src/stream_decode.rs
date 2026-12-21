@@ -1,0 +1,277 @@
+//! Pure stateless stream decompression (`identity` / `gzip` / `zstd`), bounded SSE
+//! line scanning, and encrypted reasoning anchor extraction.
+
+use std::io::Write;
+
+use flate2::write::GzDecoder;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::scope::short_sha256_hex;
+
+pub(crate) const MAX_STREAM_LINE_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub(crate) struct CachedReasoningItem {
+    pub enc_hash: String,
+    pub item_value: Value,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CallReasoningBinding {
+    pub pre_msg_fallback: Vec<CachedReasoningItem>,
+    pub direct: Vec<CachedReasoningItem>,
+}
+
+pub(crate) enum AnchoredBindingEvent {
+    Message {
+        msg_hash: String,
+        items: Vec<CachedReasoningItem>,
+    },
+    ToolCall {
+        call_id: String,
+        binding: CallReasoningBinding,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AnchoredReasoningItem {
+    pub anchor_kind: String,
+    pub anchor: String,
+    pub raw_json: String,
+}
+
+pub(crate) fn is_valid_openai_fernet(s: &str) -> bool {
+    s.len() >= 64
+        && s.starts_with("gAAAA")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'+' | b'/' | b'='))
+}
+
+pub(crate) fn assistant_message_hash(item: &Value) -> Option<String> {
+    let content = item.get("content")?;
+    let mut text = String::new();
+    match content {
+        Value::String(s) => text.push_str(s),
+        Value::Array(parts) => {
+            for p in parts {
+                if let Some(t) = p.get("text").and_then(Value::as_str) {
+                    text.push_str(t);
+                } else if let Some(r) = p.get("refusal").and_then(Value::as_str) {
+                    text.push_str(r);
+                }
+            }
+        }
+        _ => return None,
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(short_sha256_hex(trimmed.as_bytes()))
+}
+
+/// Scans `chunk` line-by-line for `\n`, bounding `line_buf` to `max_line_bytes`
+/// without discarding subsequent valid lines that share a chunk with an
+/// oversized line.
+pub(crate) fn scan_bounded_sse_lines<F>(
+    line_buf: &mut Vec<u8>,
+    discarding_oversized_line: &mut bool,
+    chunk: &[u8],
+    max_line_bytes: usize,
+    mut on_line: F,
+) where
+    F: FnMut(&[u8]) -> bool,
+{
+    let mut rem = chunk;
+    while !rem.is_empty() {
+        if *discarding_oversized_line {
+            match rem.iter().position(|&b| b == b'\n') {
+                Some(nl) => {
+                    *discarding_oversized_line = false;
+                    rem = &rem[nl + 1..];
+                    continue;
+                }
+                None => return,
+            }
+        }
+
+        match rem.iter().position(|&b| b == b'\n') {
+            Some(nl) => {
+                let segment = &rem[..nl];
+                rem = &rem[nl + 1..];
+                if line_buf.is_empty() {
+                    if segment.len() <= max_line_bytes && on_line(segment) {
+                        return;
+                    }
+                } else if line_buf.len() + segment.len() <= max_line_bytes {
+                    line_buf.extend_from_slice(segment);
+                    let stop = on_line(line_buf);
+                    line_buf.clear();
+                    if stop {
+                        return;
+                    }
+                } else {
+                    line_buf.clear();
+                }
+            }
+            None => {
+                if line_buf.len() + rem.len() <= max_line_bytes {
+                    line_buf.extend_from_slice(rem);
+                } else {
+                    line_buf.clear();
+                    *discarding_oversized_line = true;
+                }
+                return;
+            }
+        }
+    }
+}
+
+pub(crate) enum StreamDecoder {
+    Identity,
+    Gzip(Box<GzDecoder<Vec<u8>>>),
+    Zstd(zstd::stream::write::Decoder<'static, Vec<u8>>),
+}
+
+impl StreamDecoder {
+    pub(crate) fn new(content_encoding: Option<&str>) -> Self {
+        match content_encoding
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("gzip") => Self::Gzip(Box::new(GzDecoder::new(Vec::new()))),
+            Some("zstd") => zstd::stream::write::Decoder::new(Vec::new())
+                .map(Self::Zstd)
+                .unwrap_or(Self::Identity),
+            _ => Self::Identity,
+        }
+    }
+
+    pub(crate) fn push_and_take(&mut self, chunk: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Identity => chunk.to_vec(),
+            Self::Gzip(gz) => {
+                if gz.write_all(chunk).is_err() || gz.flush().is_err() {
+                    return Vec::new();
+                }
+                std::mem::take(gz.get_mut())
+            }
+            Self::Zstd(zd) => {
+                if zd.write_all(chunk).is_err() || zd.flush().is_err() {
+                    return Vec::new();
+                }
+                std::mem::take(zd.get_mut())
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct ReasoningAnchorExtractor {
+    pending_direct: Vec<CachedReasoningItem>,
+    pre_call_fallback: Vec<CachedReasoningItem>,
+    items: Vec<AnchoredReasoningItem>,
+}
+
+impl ReasoningAnchorExtractor {
+    pub(crate) fn observe_output_item(&mut self, item: &Value) -> Option<AnchoredBindingEvent> {
+        let typ = item
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        match typ {
+            "reasoning" => {
+                let enc = item
+                    .get("encrypted_content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| is_valid_openai_fernet(s))?;
+                let summary = item
+                    .get("summary")
+                    .filter(|v| v.is_array())
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                let clean_item = json!({
+                    "type": "reasoning",
+                    "summary": summary,
+                    "encrypted_content": enc,
+                });
+                self.pending_direct.push(CachedReasoningItem {
+                    enc_hash: short_sha256_hex(enc.as_bytes()),
+                    item_value: clean_item,
+                });
+                None
+            }
+            "" | "message" => {
+                let role = item
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                if !role.eq_ignore_ascii_case("assistant") || self.pending_direct.is_empty() {
+                    return None;
+                }
+                let mhash = assistant_message_hash(item)?;
+                let captured = std::mem::take(&mut self.pending_direct);
+                for c in &captured {
+                    if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                        self.items.push(AnchoredReasoningItem {
+                            anchor_kind: "msg_hash".to_string(),
+                            anchor: mhash.clone(),
+                            raw_json,
+                        });
+                    }
+                }
+                self.pre_call_fallback = captured.clone();
+                Some(AnchoredBindingEvent::Message {
+                    msg_hash: mhash,
+                    items: captured,
+                })
+            }
+            "function_call" | "custom_tool_call" => {
+                let call_id = item
+                    .get("call_id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())?;
+                let direct = std::mem::take(&mut self.pending_direct);
+                let pre_msg_fallback = std::mem::take(&mut self.pre_call_fallback);
+                for c in &pre_msg_fallback {
+                    if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                        self.items.push(AnchoredReasoningItem {
+                            anchor_kind: "pre_msg_fallback".to_string(),
+                            anchor: call_id.to_string(),
+                            raw_json,
+                        });
+                    }
+                }
+                for c in &direct {
+                    if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                        self.items.push(AnchoredReasoningItem {
+                            anchor_kind: "call_id".to_string(),
+                            anchor: call_id.to_string(),
+                            raw_json,
+                        });
+                    }
+                }
+                if direct.is_empty() && pre_msg_fallback.is_empty() {
+                    return None;
+                }
+                Some(AnchoredBindingEvent::ToolCall {
+                    call_id: call_id.to_string(),
+                    binding: CallReasoningBinding {
+                        pre_msg_fallback,
+                        direct,
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_items(self) -> Vec<AnchoredReasoningItem> {
+        self.items
+    }
+}

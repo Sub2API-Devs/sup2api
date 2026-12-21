@@ -41,15 +41,18 @@ import {
   AGENT_FIELDS,
   agentOf,
   FLOW_OF,
+  formatUnknownPlanLabel,
   generateUUIDv4,
   hasAccessToken,
   KNOWN_PLANS,
   mergeCredentials,
+  normalizePlanType,
   revertAuthorizedCredentials,
   summarize
 } from './flow'
 import { HEADER_VALUE, UUID_V4 } from './settings'
-import { defaultPresetIdentity, type PresetIdentity } from './uaPresets'
+import { type PresetIdentity } from './presets/catalog'
+import { defaultPresetIdentity } from './presets/selector'
 import DeviceFlow from './DeviceFlow.vue'
 import OAuthFlow from './OAuthFlow.vue'
 import UsageNotice from './UsageNotice.vue'
@@ -143,9 +146,11 @@ watch(
   }
 )
 // The editor cleared the credentials under us (e.g. reopened for a new account).
+let pendingEmittedModel: Record<string, unknown> | null = null
 watch(
   () => props.modelValue,
   (v) => {
+    pendingEmittedModel = null
     if (fresh.value && !hasAccessToken(v)) fresh.value = null
     if (props.mode === 'create' && v && !('installation_id' in v) && Object.keys(v).length === 0) {
       original.value = initModelWithInstallationId(v)
@@ -164,8 +169,9 @@ const showFlow = computed(() => !fresh.value && (!hasCurrent.value || reauthOpen
 const freshSummary = computed(() => summarize(fresh.value as Record<string, unknown> | null))
 
 function planLabel(plan: string): string {
-  if (!plan) return ''
-  return (KNOWN_PLANS as readonly string[]).includes(plan.toLowerCase()) ? t(`plan.${plan.toLowerCase()}`) : plan
+  const norm = normalizePlanType(plan)
+  if (!norm) return ''
+  return (KNOWN_PLANS as readonly string[]).includes(norm) ? t(`plan.${norm}`) : formatUnknownPlanLabel(norm)
 }
 
 function formatTime(ms: number | null): string {
@@ -211,19 +217,44 @@ const agentModeOptions = computed<SelectOption[]>(() => [
   { value: 'dedicated', label: t('agent.modeDedicated') }
 ])
 
-function setIdentity(next: PresetIdentity) {
-  emit('update:modelValue', {
-    ...effectiveModel.value,
+const pinVersion = computed(() => effectiveModel.value.pin_user_agent_version === true)
+
+function currentModelForEmit(): Record<string, unknown> {
+  return pendingEmittedModel ?? effectiveModel.value
+}
+
+function emitModelUpdate(next: Record<string, unknown>) {
+  pendingEmittedModel = next
+  emit('update:modelValue', next)
+}
+
+function setPinVersion(pinned: boolean) {
+  const next: Record<string, unknown> = { ...currentModelForEmit() }
+  if (pinned) {
+    next.pin_user_agent_version = true
+  } else {
+    delete next.pin_user_agent_version
+  }
+  emitModelUpdate(next)
+}
+
+function setIdentity(next: PresetIdentity, clearPin = false) {
+  const nextModel: Record<string, unknown> = {
+    ...currentModelForEmit(),
     user_agent: next.userAgent,
     originator: next.originator
-  })
+  }
+  if (clearPin || (next.userAgent.trim() === '' && next.originator.trim() === '')) {
+    delete nextModel.pin_user_agent_version
+  }
+  emitModelUpdate(nextModel)
   form.clearValidate(['user_agent', 'originator'])
 }
 
 function onSelectAgentMode(raw: SelectOption['value']) {
   const nextMode = raw === 'dedicated' ? 'dedicated' : 'global'
   if (nextMode === 'global') {
-    setIdentity({ userAgent: '', originator: '' })
+    setIdentity({ userAgent: '', originator: '' }, true)
     return
   }
   if (agent.value.user_agent.trim() === '' && agent.value.originator.trim() === '') {
@@ -331,8 +362,11 @@ defineExpose({ validate })
           :key="`${account?.id ?? 'new'}-${type}`"
           :user-agent="agent.user_agent"
           :originator="agent.originator"
+          :pin-version="pinVersion"
+          allow-pin
           testid-prefix="codex-ua"
           @change="setIdentity"
+          @update:pin-version="setPinVersion"
         />
 
         <SAlert v-if="agentError" tone="danger" dense data-testid="codex-agent-error">{{ agentError }}</SAlert>

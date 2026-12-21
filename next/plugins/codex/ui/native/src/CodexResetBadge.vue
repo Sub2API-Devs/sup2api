@@ -12,6 +12,7 @@ import { requestResetCount, resetCount } from './resetCount'
 import type { QuotaLike } from './resetCredits'
 
 const props = defineProps<{ account: { id: number; name?: string; quota?: QuotaLike | null } }>()
+const emit = defineEmits<{ (e: 'changed'): void }>()
 const t = useCodexHost().t
 const open = ref(false)
 const count = computed(() => resetCount(props.account.id))
@@ -30,7 +31,7 @@ watch(
       t('reset.badge', { n: count })
     }}</SChip>
     <SModal v-model:open="open" :title="t('reset.modalTitle', { name: account.name || `#${account.id}` })" width="lg">
-      <CodexResetTab v-if="open" :account="account" />
+      <CodexResetTab v-if="open" :account="account" @changed="emit('changed')" />
     </SModal>
   </template>
 </template>

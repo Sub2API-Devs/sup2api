@@ -30,6 +30,7 @@ func TestClassifyError(t *testing.T) {
 		fail = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
 		none = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_UNSPECIFIED
 		cool = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
+		dis  = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE
 	)
 	full5h := slotHeaders(map[string]string{}, "primary", "300", "100", "1800003600")
 	weekAhead := strconv.FormatInt(now+8*24*3600, 10)
@@ -164,18 +165,19 @@ func TestClassifyError(t *testing.T) {
 			action: fail, effect: cool, reason: "authorize the account again"},
 		{name: "403 edge page", status: 403, headers: map[string]string{"content-type": "text/html"}, body: `<!DOCTYPE html><title>Just a moment...</title>`,
 			action: fail, effect: none},
-		// 403s are only classified (docs/PLUGIN-CODEX.md §46): no cooldown,
-		// no disable; the core's rules decide what they do to the account.
-		// The harness checks both for every 403.
+		// Known 403s follow W-16 (docs/PLUGIN-CODEX.md §46, §53): workspace and
+		// strong-session 403s set ACCOUNT_EFFECT_DISABLE without timed cooldown or
+		// AutomaticState; other account-level 403s fail over with no account effect;
+		// body-coded request-level 403s return to the client.
 		{name: "403 of an unknown code fails over", status: 403, body: `{"error":{"message":"forbidden"}}`,
 			action: fail, effect: none, reason: "upstream refused the account (403), unknown reason / 上游拒绝了账号，原因未知: forbidden"},
 		{name: "403 of an unknown code passes it on", status: 403, body: `{"error":{"message":"nope","code":"some_new_code"}}`,
 			action: fail, effect: none, code: "some_new_code", reason: "unknown reason"},
 		{name: "403 workspace denied", status: 403, body: `{"detail":{"code":"codex_workspace_access_denied","message":"no access"}}`,
-			action: fail, effect: none, code: "codex_workspace_access_denied",
+			action: fail, effect: dis, code: "codex_workspace_access_denied",
 			reason: "workspace has no Codex access / 账号所在工作区无 Codex 权限: upstream 403 [codex_workspace_access_denied]: no access"},
 		{name: "403 invalid workspace", status: 403, body: `{"error":{"code":"invalid_workspace_selected"}}`,
-			action: fail, effect: none, code: "invalid_workspace_selected", reason: "invalid workspace selected"},
+			action: fail, effect: dis, code: "invalid_workspace_selected", reason: "invalid workspace selected"},
 		{name: "403 region", status: 403, body: `{"error":{"code":"unsupported_country_region_territory","message":"Country, region, or territory not supported"}}`,
 			action: fail, effect: none, code: "unsupported_country_region_territory", reason: "请检查账号代理"},
 		{name: "403 access program in x-error-json", status: 403, headers: map[string]string{"x-error-json": xErrorJSON("access_program_not_enabled")},
@@ -184,6 +186,40 @@ func TestClassifyError(t *testing.T) {
 			action: fail, effect: none, code: "model_not_found", reason: "model not available to this account"},
 		{name: "403 request authorization denied goes back", status: 403, body: `{"detail":{"code":"request_authorization_denied","message":"denied"}}`,
 			action: ret, effect: none, code: "request_authorization_denied", reason: "upstream refused the request (403), not the account"},
+		{name: "403 request authorization denied only in x-error-json fails over", status: 403,
+			headers: map[string]string{"x-error-json": xErrorJSON("request_authorization_denied")},
+			body:    `{"error":{"message":"forbidden"}}`,
+			action:  fail, effect: none, code: "request_authorization_denied", reason: "request authorization denied on this account"},
+		{name: "404 model_not_found fails over", status: 404,
+			body:   `{"error":{"code":"model_not_found","message":"The model does not exist"}}`,
+			action: fail, effect: none, code: "model_not_found", reason: "model not available to this account"},
+		{name: "400 model_not_found with model_not_in_accessible_catalog fails over", status: 400,
+			body:   `{"error":{"code":"model_not_found","subreason":"model_not_in_accessible_catalog","message":"Model not in catalog"}}`,
+			action: fail, effect: none, code: "model_not_found", reason: "model not in accessible catalog"},
+		{name: "400 model_not_found without accessible-catalog subreason returns to client", status: 400,
+			body:   `{"error":{"code":"model_not_found","message":"Invalid model name"}}`,
+			action: ret, effect: none, code: "model_not_found"},
+		{name: "429 insufficient_quota disables account for 24h", status: 429,
+			body:   `{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota"}}`,
+			action: fail, effect: cool, until: now + 24*3600, code: "insufficient_quota", reason: "Codex quota or plan limit reached until"},
+		{name: "429 credit_balance_exhausted disables account for 24h", status: 429,
+			body:   `{"error":{"code":"credit_balance_exhausted","message":"Credit balance exhausted"}}`,
+			action: fail, effect: cool, until: now + 24*3600, code: "credit_balance_exhausted", reason: "Codex quota or plan limit reached until"},
+		{name: "429 organization_usage_limit_exceeded disables account", status: 429,
+			body:   `{"error":{"code":"organization_usage_limit_exceeded"}}`,
+			action: fail, effect: cool, until: now + 24*3600, code: "organization_usage_limit_exceeded", reason: "Codex quota or plan limit reached until"},
+		{name: "429 api_key_spend_limit_exceeded disables account", status: 429,
+			body:   `{"error":{"code":"api_key_spend_limit_exceeded"}}`,
+			action: fail, effect: cool, until: now + 24*3600, code: "api_key_spend_limit_exceeded", reason: "Codex quota or plan limit reached until"},
+		{name: "429 project_spend_limit_exceeded disables account", status: 429,
+			body:   `{"error":{"code":"project_spend_limit_exceeded"}}`,
+			action: fail, effect: cool, until: now + 24*3600, code: "project_spend_limit_exceeded", reason: "Codex quota or plan limit reached until"},
+		{name: "429 organization_spend_limit_exceeded disables account", status: 429,
+			body:   `{"error":{"code":"organization_spend_limit_exceeded"}}`,
+			action: fail, effect: cool, until: now + 24*3600, code: "organization_spend_limit_exceeded", reason: "Codex quota or plan limit reached until"},
+		{name: "429 usage_not_included type disables account", status: 429,
+			body:   `{"error":{"type":"usage_not_included","message":"Upgrade your plan"}}`,
+			action: fail, effect: cool, until: now + 24*3600, code: "usage_not_included", reason: "Codex quota or plan limit reached until"},
 		{name: "403 misalignment goes back", status: 403, body: `{"error":{"code":"misalignment_policy_violation"}}`,
 			action: ret, effect: none, code: "misalignment_policy_violation"},
 		{name: "403 inference hook goes back", status: 403, body: `{"error":{"code":"inference_hook_denied"}}`,
@@ -203,15 +239,8 @@ func TestClassifyError(t *testing.T) {
 		// so a transport error naming one is an ordinary one here.
 		{name: "transport naming the helper connection limit", status: 0, action: fail, effect: cool, clientStatus: 502,
 			transport: `failed to WebSocket dial: local capacity: 4 websocket connections of the account open`},
-		{name: "transport naming the helper shared state", status: 0, action: fail, effect: cool, clientStatus: 502,
-			transport: `failed to WebSocket dial: codex_shared_state_unavailable: shared state store unavailable`},
-		// sub2api-codex-cli could not use the shared state store: nothing
-		// went upstream, the account is not to blame.
-		{name: "helper shared state unavailable", status: 503, action: fail, effect: none, clientStatus: 503, local: true,
-			body: `{"error":{"type":"codex_shared_state_unavailable","message":"shared state store unavailable"}}`,
-			code: "codex_shared_state_unavailable", reason: "shared state store unavailable"},
-		{name: "upstream 503 of another type cools down", status: 503, action: fail, effect: cool,
-			body: `{"error":{"type":"service_unavailable_error","message":"codex_shared_state_unavailable"}}`},
+		{name: "upstream 503 cools down", status: 503, action: fail, effect: cool,
+			body: `{"error":{"type":"service_unavailable_error","message":"service temporarily unavailable"}}`},
 		// The error the ChatGPT backends sent on 2026-11-25: as the core hands
 		// over an early stream error (500) and a stream-only one (502).
 		{name: "overloaded stream error", status: 500, body: overloadedBody,
@@ -248,7 +277,7 @@ func TestClassifyError(t *testing.T) {
 			if r.GetQuota() != nil {
 				t.Fatalf("quota = %+v, want none (the core samples the headers)", r.GetQuota())
 			}
-			// A 403 never cools down nor disables (the core's rules do).
+			// A 403 never sets a timed cooldown (W-16 uses ACCOUNT_EFFECT_DISABLE without cooldown or AutomaticState).
 			if tc.status == 403 && r.GetCooldownUntilUnix() != 0 {
 				t.Fatalf("403 cooldown until %d, want none", r.GetCooldownUntilUnix())
 			}
@@ -273,8 +302,8 @@ func TestClassifyError(t *testing.T) {
 }
 
 // TestClassifyErrorRelogin: a 403 asking for a stronger sign-in moves the
-// request to another account with a reason asking for a new sign-in; it
-// neither cools the account down nor disables it.
+// request to another account and permanently disables this account until an
+// administrator re-authorizes it (`W-16`), without setting a timed cooldown.
 func TestClassifyErrorRelogin(t *testing.T) {
 	p := newTestPlugin(DefaultEndpoints)
 	for _, tc := range []struct {
@@ -301,7 +330,7 @@ func TestClassifyErrorRelogin(t *testing.T) {
 				t.Fatal(err)
 			}
 			if r.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_FAILOVER ||
-				r.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_UNSPECIFIED ||
+				r.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE ||
 				r.GetCooldownUntilUnix() != 0 {
 				t.Fatalf("action/effect/cooldown = %v %v %d", r.GetAction(), r.GetAccountEffect(), r.GetCooldownUntilUnix())
 			}
@@ -310,7 +339,7 @@ func TestClassifyErrorRelogin(t *testing.T) {
 				t.Fatalf("reason = %q", r.GetReason())
 			}
 			if st := r.GetAutomaticState(); st != nil {
-				t.Fatalf("automatic state = %+v, want none (never disabled)", st)
+				t.Fatalf("automatic state = %+v, want none (W-16 sets ACCOUNT_EFFECT_DISABLE without AutomaticState)", st)
 			}
 			if r.GetClientErrorCode() != codeStrongSession || r.GetClientStatus() != 0 || r.GetClientMessage() != tc.message ||
 				r.GetClientErrorType() != "permission_error" || r.GetLocalFailure() {
@@ -329,6 +358,9 @@ func TestSpendLimitNotLiftedByUsage(t *testing.T) {
 	for body, lifted := range map[string]bool{
 		`{"error":{"type":"usage_limit_reached"}}`:                              true,
 		`{"error":{"type":"usage_limit_reached","code":"spend_limit_reached"}}`: false,
+		`{"error":{"type":"insufficient_quota"}}`:                               false,
+		`{"error":{"code":"credit_balance_exhausted"}}`:                         false,
+		`{"error":{"type":"usage_not_included"}}`:                               false,
 	} {
 		r, err := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
 			Account: account(TypeDevice, `{}`), Status: 429, BodyPrefix: []byte(body),

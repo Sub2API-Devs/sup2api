@@ -5,30 +5,49 @@ import {
   CLI_ORIGINATOR,
   CODEX_CLI_VERSION,
   CODEX_DESKTOP_SUFFIX_VERSION,
+  DEFAULT_CLIENT_PRESET_ID,
   DEFAULT_DESKTOP_TERMINAL,
   DESKTOP_ORIGINATOR,
-  defaultPresetIdentity,
   findClientPreset,
-  formatPresetIdentity,
+  LINUX_DISTRO_PREFIXES,
+  normalizeOsInfoVersion,
   osInfoVersion,
-  parsePresetUserAgent,
-  pickRandomPresetIdentity,
-  sanitizeShellToken,
-  switchClientPreset,
   UA_CLIENT_PRESETS
-} from './uaPresets'
+} from './presets/catalog'
+import {
+  extractOSFamily,
+  isFirstPartyOriginator,
+  parsePresetUserAgent,
+  sanitizeShellToken,
+  upgradeFirstPartyUserAgent
+} from './presets/parser'
+import {
+  defaultPresetIdentity,
+  formatPresetIdentity,
+  pickRandomPresetIdentity,
+  switchClientPreset
+} from './presets/selector'
 
 describe('uaPresets', () => {
-  it('generates exact official User-Agent and Originator defaults for all 6 Desktop and CLI presets', () => {
+  it('generates exact official User-Agent and Originator defaults for all 5 official presets with linux-cli first', () => {
+    expect(DEFAULT_CLIENT_PRESET_ID).toBe('linux-cli')
     expect(UA_CLIENT_PRESETS.map((p) => p.id)).toEqual([
+      'linux-cli',
       'macos-desktop',
       'macos-cli',
-      'linux-desktop',
-      'linux-cli',
       'windows-desktop',
       'windows-cli'
     ])
+    expect(findClientPreset('linux-desktop')).toBeUndefined()
 
+    expect(defaultPresetIdentity()).toEqual({
+      originator: 'codex-tui',
+      userAgent: 'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
+    })
+    expect(defaultPresetIdentity('linux-cli')).toEqual({
+      originator: 'codex-tui',
+      userAgent: 'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
+    })
     expect(defaultPresetIdentity('macos-desktop')).toEqual({
       originator: 'Codex Desktop',
       userAgent: 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
@@ -36,14 +55,6 @@ describe('uaPresets', () => {
     expect(defaultPresetIdentity('macos-cli')).toEqual({
       originator: 'codex-tui',
       userAgent: 'codex-tui/0.179.0 (Mac OS 15.7.1; arm64) Apple_Terminal/455 (codex-tui; 0.179.0)'
-    })
-    expect(defaultPresetIdentity('linux-desktop')).toEqual({
-      originator: 'Codex Desktop',
-      userAgent: 'Codex Desktop/0.179.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)'
-    })
-    expect(defaultPresetIdentity('linux-cli')).toEqual({
-      originator: 'codex-tui',
-      userAgent: 'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
     })
     expect(defaultPresetIdentity('windows-desktop')).toEqual({
       originator: 'Codex Desktop',
@@ -109,6 +120,17 @@ describe('uaPresets', () => {
     expect(parsePresetUserAgent('', 'custom-only-originator')).toEqual({ mode: 'legacy' })
     expect(parsePresetUserAgent('my-custom-agent/2.0')).toEqual({ mode: 'legacy' })
     expect(parsePresetUserAgent('codex_cli_rs/0.179.0 (FreeBSD 14.2; x86_64) xterm')).toEqual({ mode: 'legacy' })
+
+    // Discontinued Linux Desktop User-Agent strings from previously saved accounts fall back safely to read-only legacy mode.
+    expect(
+      parsePresetUserAgent(
+        'Codex Desktop/0.179.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)',
+        'Codex Desktop'
+      )
+    ).toEqual({ mode: 'legacy' })
+    expect(
+      parsePresetUserAgent('Codex Desktop/0.179.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)')
+    ).toEqual({ mode: 'legacy' })
 
     // Mismatched custom originator is preserved as legacy custom rather than silently overwritten.
     expect(
@@ -224,29 +246,77 @@ describe('uaPresets', () => {
       ['1.2.3.4', '1.2.3.4'],
       ['Unknown', 'Unknown'],
       ['', 'Unknown'],
+      ['   ', 'Unknown'],
+      ['\t\n', 'Unknown'],
       ['+7', '7.0.0']
     ] as const) {
       expect(osInfoVersion(raw)).toBe(want)
+      expect(normalizeOsInfoVersion(raw)).toBe(want)
     }
   })
 
-  it('picks stratified random presets across both Desktop and CLI different from the current User-Agent', () => {
+  it('classifies OS families including mac_os and all 47 Linux distro prefixes, and upgrades unpinned first-party UAs to 0.179.0', () => {
+    expect(LINUX_DISTRO_PREFIXES.length).toBeGreaterThanOrEqual(47)
+    expect(extractOSFamily('Codex Desktop/0.179.0 (mac_os 15.7.1; arm64) unknown')).toBe('macos')
+    expect(extractOSFamily('Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown')).toBe('macos')
+    expect(extractOSFamily('codex-tui/0.179.0 (Darwin 24.1.0; arm64) zsh')).toBe('macos')
+    expect(extractOSFamily('codex-tui/0.179.0 (Windows 10.0.26100; x86_64) pwsh')).toBe('windows')
+    for (const prefix of LINUX_DISTRO_PREFIXES) {
+      expect(extractOSFamily(`codex-tui/0.179.0 (${prefix} 1.0.0; x86_64) xterm-256color`)).toBe('linux')
+      expect(extractOSFamily(`codex-tui/0.179.0 (${prefix.replace(/ /g, '_')} 1.0.0; x86_64) xterm-256color`)).toBe('linux')
+    }
+    expect(extractOSFamily('codex-tui/0.179.0 (FreeBSD 14.2; x86_64) xterm')).toBe('')
+
+    const legacyDesktop = 'Codex Desktop/0.179.0-alpha.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
+    expect(upgradeFirstPartyUserAgent(legacyDesktop, false)).toBe(
+      'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
+    )
+    expect(upgradeFirstPartyUserAgent(legacyDesktop, true)).toBe(legacyDesktop)
+
+    const legacyTui = 'codex-tui/0.177.3 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.177.3)'
+    expect(upgradeFirstPartyUserAgent(legacyTui, false)).toBe(
+      'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
+    )
+    expect(upgradeFirstPartyUserAgent(legacyTui, true)).toBe(legacyTui)
+
+    for (const orig of [
+      'codex-tui',
+      'Codex Desktop',
+      'Codex CLI',
+      'codex_cli_rs',
+      'codex_vscode',
+      'codex_exec',
+      'codex_atlas',
+      'codex_chatgpt_desktop'
+    ]) {
+      expect(isFirstPartyOriginator(orig)).toBe(true)
+      expect(
+        upgradeFirstPartyUserAgent(`${orig}/0.177.0 (Ubuntu 24.4.0; x86_64) dumb (${orig}; 0.177.0)`, false)
+      ).toBe(`${orig}/0.179.0 (Ubuntu 24.4.0; x86_64) dumb (${orig}; 0.179.0)`)
+    }
+    expect(isFirstPartyOriginator('my-custom-agent')).toBe(false)
+    expect(isFirstPartyOriginator('')).toBe(false)
+  })
+
+  it('picks stratified random presets across the 5 official Desktop and CLI presets different from the current User-Agent', () => {
     const first = pickRandomPresetIdentity('', () => 0)
     const second = pickRandomPresetIdentity(first.userAgent, () => 0)
     expect(second.userAgent).not.toBe(first.userAgent)
-    expect(first.originator).toBe('Codex Desktop')
+    expect(first.originator).toBe('codex-tui')
     expect(parsePresetUserAgent(first.userAgent, first.originator).mode).toBe('preset')
     expect(parsePresetUserAgent(second.userAgent, second.originator).mode).toBe('preset')
 
-    // Sampling across the [0, 1) range hits all 6 presets (Desktop and CLI)
+    // Sampling across the [0, 1) range hits all 5 official presets (and never linux-desktop)
     const seenPresets = new Set<string>()
-    for (let i = 0; i < 6; i++) {
-      const sample = pickRandomPresetIdentity('', () => (i + 0.25) / 6)
+    for (let i = 0; i < 5; i++) {
+      const sample = pickRandomPresetIdentity('', () => (i + 0.25) / 5)
       const p = parsePresetUserAgent(sample.userAgent, sample.originator)
       expect(p.mode).toBe('preset')
       seenPresets.add(p.presetId!)
     }
-    expect(seenPresets.size).toBe(6)
+    expect(seenPresets).toEqual(
+      new Set(['linux-cli', 'macos-desktop', 'macos-cli', 'windows-desktop', 'windows-cli'])
+    )
   })
 
   it('sanitizes custom terminal tokens containing spaces or parentheses so User-Agent stays parseable', () => {

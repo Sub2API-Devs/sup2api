@@ -11,29 +11,34 @@ import {
   CUSTOM_SHELL_VALUE,
   DEFAULT_CLIENT_PRESET_ID,
   DEFAULT_ORIGINATOR,
-  defaultPresetIdentity,
   findClientPreset,
-  formatPresetIdentity,
-  parsePresetUserAgent,
-  pickRandomPresetIdentity,
-  switchClientPreset,
   UA_CLIENT_PRESETS,
   type ClientPresetId,
   type PresetIdentity
-} from './uaPresets'
+} from './presets/catalog'
+import { isFirstPartyOriginator, parsePresetUserAgent, upgradeFirstPartyUserAgent } from './presets/parser'
+import {
+  defaultPresetIdentity,
+  formatPresetIdentity,
+  pickRandomPresetIdentity,
+  switchClientPreset
+} from './presets/selector'
 
 const props = withDefaults(
   defineProps<{
     userAgent: string
     originator?: string
+    pinVersion?: boolean
+    allowPin?: boolean
     disabled?: boolean
     testidPrefix?: string
   }>(),
-  { originator: '', disabled: false, testidPrefix: 'codex-ua' }
+  { originator: '', pinVersion: false, allowPin: false, disabled: false, testidPrefix: 'codex-ua' }
 )
 
 const emit = defineEmits<{
   (e: 'change', value: PresetIdentity): void
+  (e: 'update:pinVersion', value: boolean): void
 }>()
 
 const host = useCodexHost()
@@ -62,6 +67,7 @@ const activePresetValue = computed<SelectOption['value']>(() =>
 )
 const activePolicyValue = computed<SelectOption['value']>(() => {
   if (isLegacyCustom.value) return null
+  if (props.allowPin && props.pinVersion) return 'pinned'
   return parsed.value.legacyVersion ? 'stored' : 'latest'
 })
 const activeVersionValue = computed<SelectOption['value']>(() =>
@@ -104,13 +110,29 @@ const policyOptions = computed<SelectOption[]>(() => {
     label: t('agent.uaVersionLatest', { version: CODEX_CLI_VERSION })
   }
   if (parsed.value.mode === 'preset' && parsed.value.legacyVersion) {
-    return [
+    const base: SelectOption[] = [
       {
         value: 'stored',
         label: t('agent.uaVersionStored', { version: parsed.value.legacyVersion }),
         disabled: true
       },
       latest
+    ]
+    if (props.allowPin) {
+      base.push({
+        value: 'pinned',
+        label: t('agent.uaVersionPinned', { version: parsed.value.legacyVersion })
+      })
+    }
+    return base
+  }
+  if (props.allowPin && !isLegacyCustom.value) {
+    return [
+      latest,
+      {
+        value: 'pinned',
+        label: t('agent.uaVersionPinned', { version: CODEX_CLI_VERSION })
+      }
     ]
   }
   return [latest]
@@ -133,21 +155,39 @@ const shellOptions = computed<SelectOption[]>(() => [
 
 const previewUA = computed(() => {
   const trimmed = props.userAgent.trim()
-  if (isLegacyCustom.value) return trimmed || '—'
-  return trimmed || defaultPresetIdentity().userAgent
+  if (!trimmed) return isLegacyCustom.value ? '—' : defaultPresetIdentity().userAgent
+  return upgradeFirstPartyUserAgent(trimmed, props.pinVersion)
 })
 
-const previewCopyText = computed(() => props.userAgent.trim())
+const previewCopyText = computed(() => {
+  const trimmed = props.userAgent.trim()
+  return trimmed ? upgradeFirstPartyUserAgent(trimmed, props.pinVersion) : ''
+})
+
+const firstPartyOriginatorPrefix = (ua: string): string => {
+  const slash = ua.indexOf('/')
+  if (slash <= 0) return ''
+  const orig = ua.slice(0, slash).trim()
+  return isFirstPartyOriginator(orig) ? orig : ''
+}
 
 const effectiveOriginator = computed(() => {
   const trimmedOrig = props.originator.trim()
-  if (isLegacyCustom.value) return trimmedOrig || DEFAULT_ORIGINATOR
+  if (isLegacyCustom.value) {
+    return trimmedOrig || firstPartyOriginatorPrefix(props.userAgent.trim()) || DEFAULT_ORIGINATOR
+  }
   return trimmedOrig || activePreset.value.originator
 })
 
 const previewMeta = computed(() => {
   if (isLegacyCustom.value) {
     return t('agent.uaPreviewLegacyCustom', { originator: effectiveOriginator.value })
+  }
+  if (props.allowPin && props.pinVersion) {
+    return t('agent.uaPreviewPinned', {
+      originator: effectiveOriginator.value,
+      version: parsed.value.legacyVersion ?? CODEX_CLI_VERSION
+    })
   }
   if (parsed.value.legacyVersion) {
     return t('agent.uaPreviewLegacyVersion', {
@@ -180,7 +220,15 @@ function onSelectPreset(raw: SelectOption['value']) {
 }
 
 function onSelectPolicy(raw: SelectOption['value']) {
+  if (raw === 'pinned') {
+    if (props.allowPin) emit('update:pinVersion', true)
+    return
+  }
   if (raw !== 'latest') return
+  if (props.allowPin && props.pinVersion) {
+    emit('update:pinVersion', false)
+  }
+  if (!parsed.value.legacyVersion && parsed.value.mode === 'preset') return
   const preset = activePreset.value
   const verId = parsed.value.mode === 'preset' ? (parsed.value.versionId ?? preset.versions[0].id) : preset.versions[0].id
   const shell =

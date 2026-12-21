@@ -182,15 +182,20 @@ func TestAllModelsContinuousMultiTurnAndToolCallParityAcrossCodexChatAndResponse
 					"workspace_kind":                 "projectless",
 				}
 				tmBytes, _ := json.Marshal(tmObj)
+				wantPTC := "false"
+				if !exp.useRLite {
+					wantPTC = "true"
+				}
 				return []byte(`{` +
 					`"model":` + quoteJSON(exp.model) + `,` +
 					`"stream":true,` +
 					`"input":[` + strings.Join(items, ",") + `],` +
 					topToolsField +
 					`"tool_choice":"auto",` +
-					`"parallel_tool_calls":false,` +
+					`"parallel_tool_calls":` + wantPTC + `,` +
 					`"reasoning":` + reasoningJSON + `,` +
 					`"store":false,` +
+					`"stream_options":{"reasoning_summary_delivery":"sequential_cutoff"},` +
 					`"include":["reasoning.encrypted_content"],` +
 					`"prompt_cache_key":` + quoteJSON(rawCodexThread) + `,` +
 					`"text":{"verbosity":` + quoteJSON(exp.defaultVerbosity) + `},` +
@@ -492,8 +497,13 @@ func verifyAPIvsCodexParity(
 	if g1.Get("text").Raw != gCodex1.Get("text").Raw {
 		t.Fatalf("%s [%s] text = %s, want %s", exp.model, protoLabel, g1.Get("text").Raw, gCodex1.Get("text").Raw)
 	}
-	if g1.Get("tool_choice").Raw != `"auto"` || g1.Get("parallel_tool_calls").Raw != "false" ||
+	wantParallel := "false"
+	if !exp.useRLite {
+		wantParallel = "true"
+	}
+	if g1.Get("tool_choice").Raw != `"auto"` || g1.Get("parallel_tool_calls").Raw != wantParallel ||
 		g1.Get("store").Raw != "false" || g1.Get("stream").Raw != "true" ||
+		g1.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" ||
 		g1.Get("include").Raw != `["reasoning.encrypted_content"]` {
 		t.Fatalf("%s [%s] core wire flags mismatch: %s", exp.model, protoLabel, bAPI1)
 	}

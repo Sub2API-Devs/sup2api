@@ -37,7 +37,7 @@ func TestBuildTestRequest(t *testing.T) {
 		if r.GetMethod() != "POST" ||
 			r.GetUrl() != "https://chatgpt.com/backend-api/codex/responses" ||
 			hd["chatgpt-account-id"] != "acct-1" ||
-			hd["originator"] != OfficialOriginator ||
+			hd["originator"] != Originator ||
 			hd["user-agent"] != UserAgent ||
 			hd["version"] != OfficialVersion ||
 			hd["accept"] != "text/event-stream" ||
@@ -54,6 +54,7 @@ func TestBuildTestRequest(t *testing.T) {
 			t.Fatalf("%s: unexpected test request %v", tc.typ, r)
 		}
 		doc := gjson.Parse(r.GetBodyJson())
+		tm := gjson.Parse(hd["x-codex-turn-metadata"])
 		if doc.Get("model").Str != tc.wantModel ||
 			doc.Get("store").Raw != "false" ||
 			doc.Get("stream").Raw != "true" ||
@@ -61,10 +62,28 @@ func TestBuildTestRequest(t *testing.T) {
 			doc.Get("input.#").Int() != 1 ||
 			doc.Get("tool_choice").Str != "auto" ||
 			doc.Get("parallel_tool_calls").Raw != "false" ||
+			doc.Get("reasoning.summary").Str != "auto" ||
+			doc.Get("reasoning.context").Str != "all_turns" ||
+			doc.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" ||
+			doc.Get("text.verbosity").Str != "low" ||
+			hd["x-openai-internal-codex-responses-lite"] != "true" ||
+			tm.Get("analytics_enabled").Type != gjson.False ||
 			doc.Get("include.0").Str != "reasoning.encrypted_content" ||
 			doc.Get("prompt_cache_key").Str != hd["session-id"] ||
 			doc.Get("client_metadata.thread_id").Str != hd["thread-id"] {
-			t.Fatalf("%s test body = %s", tc.typ, r.GetBodyJson())
+			t.Fatalf("%s test body = %s (hdr=%v)", tc.typ, r.GetBodyJson(), hd)
+		}
+		r2, err := h.Platform.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{
+			Account:   account(tc.typ, deviceCreds),
+			Model:     tc.model,
+			Protocols: []string{ProtocolResponses, ProtocolImages},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r2.GetHeaders()["thread-id"] == hd["thread-id"] ||
+			gjson.Get(r2.GetBodyJson(), "client_metadata.turn_id").Str == doc.Get("client_metadata.turn_id").Str {
+			t.Fatalf("BuildTestRequest must generate fresh CSPRNG UUIDv7 thread_id/turn_id on each call")
 		}
 	}
 }

@@ -1,0 +1,193 @@
+package bgtelemetry
+
+import (
+	"context"
+	"slices"
+	"sync"
+)
+
+const (
+	asyncHTTPWorkerCount    = 12
+	maxPerAccountAsyncHTTP  = 2
+	maxPerAccountAsyncQueue = 32
+	maxGlobalBackgroundHTTP = 32
+
+	ctrlWorkerCount          = 4
+	ctrlOverflowWorkerCap    = 8
+	ctrlQueueCap             = 512
+	accountEnabledCacheTTLMs = 3_000
+)
+
+type asyncHTTPJob struct {
+	fn     func(context.Context)
+	onDrop func()
+}
+
+type acctHTTPQueue struct {
+	inFlight  int
+	scheduled bool
+	queue     []asyncHTTPJob
+}
+
+type asyncHTTPPool struct {
+	mu          sync.Mutex
+	readyCh     chan int64
+	accounts    map[int64]*acctHTTPQueue
+	totalActive int
+	idleWaiters []chan struct{}
+}
+
+func newAsyncHTTPPool() *asyncHTTPPool {
+	return &asyncHTTPPool{
+		readyCh:  make(chan int64, 1024),
+		accounts: make(map[int64]*acctHTTPQueue),
+	}
+}
+
+func (p *asyncHTTPPool) isIdle() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.totalActive <= 0
+}
+
+func (p *asyncHTTPPool) enqueue(accountID int64, onDrop func(), fn func(context.Context)) {
+	if fn == nil {
+		if onDrop != nil {
+			onDrop()
+		}
+		return
+	}
+	p.mu.Lock()
+	q := p.accounts[accountID]
+	if q == nil {
+		q = &acctHTTPQueue{}
+		p.accounts[accountID] = q
+	}
+	if len(q.queue) >= maxPerAccountAsyncQueue {
+		p.mu.Unlock()
+		if onDrop != nil {
+			onDrop()
+		}
+		return
+	}
+	q.queue = append(q.queue, asyncHTTPJob{fn: fn, onDrop: onDrop})
+	p.totalActive++
+	p.tryScheduleLocked(accountID, q)
+	p.mu.Unlock()
+}
+
+func (p *asyncHTTPPool) tryScheduleLocked(accountID int64, q *acctHTTPQueue) {
+	if q != nil && len(q.queue) > 0 && q.inFlight < maxPerAccountAsyncHTTP && !q.scheduled {
+		select {
+		case p.readyCh <- accountID:
+			q.scheduled = true
+		default:
+		}
+	}
+}
+
+func (p *asyncHTTPPool) popNext(accountID int64) (asyncHTTPJob, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	q := p.accounts[accountID]
+	if q == nil {
+		return asyncHTTPJob{}, false
+	}
+	q.scheduled = false
+	if len(q.queue) == 0 || q.inFlight >= maxPerAccountAsyncHTTP {
+		return asyncHTTPJob{}, false
+	}
+	job := q.queue[0]
+	q.queue[0] = asyncHTTPJob{}
+	q.queue = q.queue[1:]
+	q.inFlight++
+	p.tryScheduleLocked(accountID, q)
+	return job, true
+}
+
+func (p *asyncHTTPPool) finishJob(accountID int64) {
+	p.mu.Lock()
+	if q := p.accounts[accountID]; q != nil {
+		q.inFlight--
+		if len(q.queue) > 0 {
+			p.tryScheduleLocked(accountID, q)
+		} else if q.inFlight <= 0 {
+			delete(p.accounts, accountID)
+		}
+	}
+	for id, q := range p.accounts {
+		if len(q.queue) > 0 && q.inFlight < maxPerAccountAsyncHTTP && !q.scheduled {
+			p.tryScheduleLocked(id, q)
+		}
+	}
+	p.totalActive--
+	var waiters []chan struct{}
+	if p.totalActive <= 0 {
+		p.totalActive = 0
+		waiters, p.idleWaiters = p.idleWaiters, nil
+	}
+	p.mu.Unlock()
+	for _, ch := range waiters {
+		close(ch)
+	}
+}
+
+func (p *asyncHTTPPool) drainAndZero() {
+	var drops []func()
+	var waiters []chan struct{}
+	p.mu.Lock()
+	for id, q := range p.accounts {
+		if len(q.queue) > 0 {
+			for i := range q.queue {
+				if q.queue[i].onDrop != nil {
+					drops = append(drops, q.queue[i].onDrop)
+				}
+				q.queue[i] = asyncHTTPJob{}
+			}
+			p.totalActive -= len(q.queue)
+			q.queue = nil
+		}
+		if q.inFlight <= 0 {
+			delete(p.accounts, id)
+		}
+	}
+	if p.totalActive <= 0 {
+		p.totalActive = 0
+		waiters, p.idleWaiters = p.idleWaiters, nil
+	}
+	p.mu.Unlock()
+	for _, fn := range drops {
+		safeCallNoArg(fn)
+	}
+	for _, ch := range waiters {
+		close(ch)
+	}
+}
+
+func (p *asyncHTTPPool) waitIdle(ctx, bgCtx context.Context) error {
+	p.mu.Lock()
+	if p.totalActive <= 0 {
+		p.mu.Unlock()
+		return nil
+	}
+	ch := make(chan struct{})
+	p.idleWaiters = append(p.idleWaiters, ch)
+	p.mu.Unlock()
+	remove := func() {
+		p.mu.Lock()
+		if idx := slices.Index(p.idleWaiters, ch); idx >= 0 {
+			p.idleWaiters = slices.Delete(p.idleWaiters, idx, idx+1)
+		}
+		p.mu.Unlock()
+	}
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		remove()
+		return ctx.Err()
+	case <-bgCtx.Done():
+		remove()
+		return bgCtx.Err()
+	}
+}

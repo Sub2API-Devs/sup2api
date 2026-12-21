@@ -34,6 +34,7 @@ const OAUTH_CREDS = { access_token: 'at2', refresh_token: 'rt2', id_token: 'it2'
 const CALLBACK = 'http://127.0.0.1:1455/auth/callback'
 /** The client headers a call of a form in Global settings mode carries. */
 const NO_AGENT = { user_agent: '', originator: '' }
+const LINUX_CLI_UA = 'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
 const MAC_DESKTOP_UA = 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
 const LINUX_DESKTOP_UA = 'Codex Desktop/0.179.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)'
 const WIN_CLI_UA = 'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)'
@@ -119,31 +120,31 @@ describe('CodexAuthForm: structured upstream identity', () => {
     expect(w.find('[data-testid="codex-agent-global-hint"]').exists()).toBe(true)
     expect(w.find('[data-testid="codex-ua-picker"]').exists()).toBe(false)
 
-    // Switch to Dedicated preset -> auto-populates MacOS · Desktop (user_agent + originator)
+    // Switch to Dedicated preset -> auto-populates Linux · CLI (user_agent + originator)
     await pickMode(w, 'dedicated')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: LINUX_CLI_UA,
+      originator: 'codex-tui'
+    })
+
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.find('[data-testid="codex-agent-global-hint"]').exists()).toBe(false)
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(LINUX_CLI_UA)
+    expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewAuto')
+
+    // Switch preset: [0]=linux-cli, [1]=macos-desktop, [2]=macos-cli, [3]=windows-desktop, [4]=windows-cli
+    const presetSelect = w.get('[data-testid="codex-ua-preset"]')
+    await presetSelect.setValue('1') // MacOS · Desktop
     expect(lastValue(w)).toEqual({
       ...loaded,
       user_agent: MAC_DESKTOP_UA,
       originator: 'Codex Desktop'
     })
-
     await w.setProps({ modelValue: lastValue(w) })
-    expect(w.find('[data-testid="codex-agent-global-hint"]').exists()).toBe(false)
     expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(MAC_DESKTOP_UA)
-    expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewAuto')
 
-    // Switch preset: [0]=macos-desktop, [1]=macos-cli, [2]=linux-desktop, [3]=linux-cli, [4]=windows-desktop, [5]=windows-cli
-    const presetSelect = w.get('[data-testid="codex-ua-preset"]')
-    await presetSelect.setValue('2') // Linux · Desktop
-    expect(lastValue(w)).toEqual({
-      ...loaded,
-      user_agent: LINUX_DESKTOP_UA,
-      originator: 'Codex Desktop'
-    })
-    await w.setProps({ modelValue: lastValue(w) })
-    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(LINUX_DESKTOP_UA)
-
-    await presetSelect.setValue('5') // Windows · CLI
+    await presetSelect.setValue('4') // Windows · CLI
     expect(lastValue(w)).toEqual({
       ...loaded,
       user_agent: WIN_CLI_UA,
@@ -207,7 +208,7 @@ describe('CodexAuthForm: structured upstream identity', () => {
     expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewLegacyCustom')
 
     // Changing any option above immediately auto-generates an official preset
-    await w.get('[data-testid="codex-ua-preset"]').setValue('0') // MacOS · Desktop
+    await w.get('[data-testid="codex-ua-preset"]').setValue('1') // MacOS · Desktop
     expect(lastValue(w)).toEqual({
       ...loaded,
       user_agent: MAC_DESKTOP_UA,
@@ -215,8 +216,32 @@ describe('CodexAuthForm: structured upstream identity', () => {
     })
   })
 
-  it('reverse-parses legacy stored presets without mutating on mount and upgrades to 0.179.0 when policy is switched', async () => {
+  it('displays a previously saved Linux Codex Desktop account read-only without mutating credentials unless edited', async () => {
+    const loaded = {
+      access_token: '******',
+      email: 'me@example.com',
+      user_agent: LINUX_DESKTOP_UA,
+      originator: 'Codex Desktop'
+    }
+    const w = mountForm({ mode: 'edit', account: { id: 9, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
+
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(LINUX_DESKTOP_UA)
+    expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewLegacyCustom')
+    expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(true)
+
+    // Operator explicitly selects Linux · CLI ([0])
+    await w.get('[data-testid="codex-ua-preset"]').setValue('0')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: LINUX_CLI_UA,
+      originator: 'codex-tui'
+    })
+  })
+
+  it('reverse-parses legacy stored presets without mutating on mount, shows live 0.179.0 preview when unpinned, pins version, and clears pin on latest or global', async () => {
     const legacyUA = 'Codex Desktop/0.179.0-alpha.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
+    const liveUpgradedUA = 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
     const loaded = {
       access_token: '******',
       email: 'me@example.com',
@@ -225,16 +250,41 @@ describe('CodexAuthForm: structured upstream identity', () => {
     }
     const w = mountForm({ mode: 'edit', account: { id: 3, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
     expect(w.emitted('update:modelValue')).toBeUndefined()
-    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(legacyUA)
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(liveUpgradedUA)
     expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewLegacyVersion')
 
-    // Policy dropdown: [0]=stored (disabled), [1]=latest (0.179.0)
+    // Policy dropdown on legacy preset with allow-pin: [0]=stored (disabled), [1]=latest (0.179.0), [2]=pinned
+    await w.get('[data-testid="codex-ua-policy"]').setValue('2')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      pin_user_agent_version: true
+    })
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(legacyUA)
+    expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewPinned')
+
+    // Switching policy to [1]=latest upgrades stored UA to MAC_DESKTOP_UA AND clears pin_user_agent_version!
     await w.get('[data-testid="codex-ua-policy"]').setValue('1')
     expect(lastValue(w)).toEqual({
       ...loaded,
       user_agent: MAC_DESKTOP_UA,
       originator: 'Codex Desktop'
     })
+    expect('pin_user_agent_version' in lastValue(w)!).toBe(false)
+    await w.setProps({ modelValue: lastValue(w) })
+
+    // On a current 0.179.0 preset, policy [1]=pinned sets pin_user_agent_version: true; switching to global clears it!
+    await w.get('[data-testid="codex-ua-policy"]').setValue('1')
+    expect(lastValue(w)!.pin_user_agent_version).toBe(true)
+    await w.setProps({ modelValue: lastValue(w) })
+
+    await pickMode(w, 'global')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      user_agent: '',
+      originator: ''
+    })
+    expect('pin_user_agent_version' in lastValue(w)!).toBe(false)
   })
 
   it('refuses a control character but tab in stored client headers, as the plugin does (paramoverride.ValidHeaderValue)', async () => {
@@ -259,7 +309,7 @@ describe('CodexAuthForm: structured upstream identity', () => {
     const id1 = installInput(w)
     expect(UUID_V4.test(id1)).toBe(true)
 
-    // Switch to Dedicated preset -> MacOS · Desktop
+    // Switch to Dedicated preset -> Linux · CLI
     await pickMode(w, 'dedicated')
     await w.setProps({ modelValue: lastValue(w) })
 
@@ -267,13 +317,13 @@ describe('CodexAuthForm: structured upstream identity', () => {
     await flushPromises()
     expect(calls.at(-1)?.body).toEqual({
       proxy_ticket: 'sealed-ticket',
-      user_agent: MAC_DESKTOP_UA,
-      originator: 'Codex Desktop',
+      user_agent: LINUX_CLI_UA,
+      originator: 'codex-tui',
       installation_id: id1
     })
 
-    // Switch preset to Windows · CLI while login runs: next poll carries the new values
-    await w.get('[data-testid="codex-ua-preset"]').setValue('5')
+    // Switch preset to Windows · CLI ([4]) while login runs: next poll carries the new values
+    await w.get('[data-testid="codex-ua-preset"]').setValue('4')
     await w.setProps({ modelValue: lastValue(w) })
     await vi.advanceTimersByTimeAsync(5000)
     expect(calls.at(-1)?.body).toEqual({
@@ -770,5 +820,30 @@ describe('CodexAuthForm: proxy ticket', () => {
     await flushPromises()
     expect(calls).toEqual([{ path: '/auth/codex/start', body: { proxy_ticket: 'another-ticket', ...NO_AGENT, installation_id: instId } }])
     expect(proxyTicket).toHaveBeenCalledTimes(2)
+  })
+
+  it('renders localized plan badges for all 22 official KnownPlan SKUs, aliases, and unknown future SKUs', () => {
+    for (const [raw, expected] of [
+      ['hc', 'plan.enterprise'],
+      ['education', 'plan.edu'],
+      ['prolite', 'plan.prolite'],
+      ['promax', 'plan.promax'],
+      ['self_serve_business_usage_based', 'plan.self_serve_business_usage_based'],
+      ['enterprise_cbp_usage_based', 'plan.enterprise_cbp_usage_based'],
+      ['sci_plus', 'plan.sci_plus'],
+      ['free_workspace', 'plan.free_workspace'],
+      ['quorum', 'plan.quorum'],
+      ['k12', 'plan.k12'],
+      ['future_custom_plan', 'Future Custom Plan']
+    ] as const) {
+      const w = mountForm({
+        mode: 'edit',
+        account: { id: 42, type: 'codex_oauth' },
+        accountType: { type: 'codex_oauth' },
+        modelValue: { access_token: '******', email: 'me@example.com', plan_type: raw }
+      })
+      expect(w.get('[data-testid="codex-current"]').text()).toContain(expected)
+      w.unmount()
+    }
   })
 })

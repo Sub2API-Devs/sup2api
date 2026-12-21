@@ -1,0 +1,203 @@
+package main
+
+import (
+	"bytes"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const (
+	codexModulePrefix   = "github.com/Sub2API-Devs/sup2api/next/plugins/codex"
+	internalImportRoot  = codexModulePrefix + "/internal/"
+	maxProdGoFileLines  = 380
+	maxStructFlatFields = 32
+)
+
+// allowedInternalDAG defines the 9 isolated internal packages and their strict
+// acyclic dependency allowlist. Any unexpected internal package or unlisted
+// cross-package import fails the build guard.
+var allowedInternalDAG = map[string][]string{
+	"codexprim":    {},
+	"persona":      {"codexprim"},
+	"kvstore":      {"codexprim"},
+	"account":      {"codexprim", "persona"},
+	"wiredisguise": {"codexprim", "persona"},
+	"simstate":     {"codexprim", "kvstore"},
+	"bgtelemetry":  {"codexprim", "persona", "kvstore", "simstate"},
+	"clientsim":    {"codexprim", "persona", "account", "wiredisguise", "simstate", "bgtelemetry"},
+	"codex":        {"codexprim", "persona", "account", "wiredisguise", "clientsim"},
+}
+
+func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
+	verifyAcyclicAllowlist(t, allowedInternalDAG)
+
+	entries, err := os.ReadDir("internal")
+	if err != nil {
+		t.Fatalf("read internal/: %v", err)
+	}
+	var gotPkgs []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			t.Errorf("unexpected file directly under internal/: %s", e.Name())
+			continue
+		}
+		gotPkgs = append(gotPkgs, e.Name())
+		if _, ok := allowedInternalDAG[e.Name()]; !ok {
+			t.Errorf("unexpected internal package %q (must be one of the 9 isolated packages)", e.Name())
+		}
+	}
+	if len(gotPkgs) != len(allowedInternalDAG) {
+		t.Errorf("internal/ has %d packages (%v), want %d", len(gotPkgs), gotPkgs, len(allowedInternalDAG))
+	}
+
+	fset := token.NewFileSet()
+	checkedFiles := 0
+	err = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case "node_modules", "ui", "assets", "i18n", "runtimes":
+				return filepath.SkipDir
+			}
+			if strings.HasPrefix(d.Name(), ".") && d.Name() != "." {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		checkedFiles++
+		rel := filepath.ToSlash(path)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		lines := countLines(src)
+		if lines >= maxProdGoFileLines {
+			t.Errorf("%s has %d lines; every production .go file must be < %d lines", rel, lines, maxProdGoFileLines)
+		}
+
+		af, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", rel, err)
+		}
+		ast.Inspect(af, func(n ast.Node) bool {
+			ts, ok := n.(*ast.TypeSpec)
+			if !ok {
+				return true
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if !ok || st.Fields == nil {
+				return true
+			}
+			if nFields := len(st.Fields.List); nFields > maxStructFlatFields {
+				pos := fset.Position(ts.Pos())
+				t.Errorf("%s:%d: struct %s has %d flat fields in Fields.List (must be <= %d)", rel, pos.Line, ts.Name.Name, nFields, maxStructFlatFields)
+			}
+			return true
+		})
+		ownerPkg := ownerInternalPackage(rel)
+		for _, imp := range af.Imports {
+			impPath, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				t.Fatalf("%s: unquote import %s: %v", rel, imp.Path.Value, err)
+			}
+			if !strings.HasPrefix(impPath, codexModulePrefix) {
+				continue
+			}
+			if !strings.HasPrefix(impPath, internalImportRoot) {
+				t.Errorf("%s imports non-internal module package %q", rel, impPath)
+				continue
+			}
+			targetPkg := strings.TrimPrefix(impPath, internalImportRoot)
+			if strings.Contains(targetPkg, "/") {
+				t.Errorf("%s imports nested sub-package %q; internal packages must stay flat", rel, impPath)
+				continue
+			}
+			if ownerPkg == "" {
+				if targetPkg != "codex" {
+					t.Errorf("entrypoint %s imports internal/%s directly; outer commands must only import internal/codex", rel, targetPkg)
+				}
+				continue
+			}
+			if targetPkg == ownerPkg {
+				continue
+			}
+			if !slices.Contains(allowedInternalDAG[ownerPkg], targetPkg) {
+				t.Errorf("%s (internal/%s) has forbidden cross-domain import internal/%s (allowed: %v)", rel, ownerPkg, targetPkg, allowedInternalDAG[ownerPkg])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk module: %v", err)
+	}
+	if checkedFiles == 0 {
+		t.Fatal("architecture guard inspected 0 production .go files")
+	}
+}
+
+func ownerInternalPackage(rel string) string {
+	after, ok := strings.CutPrefix(rel, "internal/")
+	if !ok {
+		return ""
+	}
+	pkg, rest, hasSlash := strings.Cut(after, "/")
+	if !hasSlash || strings.Contains(rest, "/") {
+		return pkg
+	}
+	return pkg
+}
+
+func countLines(src []byte) int {
+	if len(src) == 0 {
+		return 0
+	}
+	n := bytes.Count(src, []byte{'\n'})
+	if src[len(src)-1] != '\n' {
+		n++
+	}
+	return n
+}
+
+func verifyAcyclicAllowlist(t *testing.T, dag map[string][]string) {
+	t.Helper()
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]int, len(dag))
+	var visit func(pkg string, stack []string)
+	visit = func(pkg string, stack []string) {
+		switch state[pkg] {
+		case visiting:
+			t.Fatalf("cycle in allowedInternalDAG: %s -> %s", strings.Join(stack, " -> "), pkg)
+		case visited:
+			return
+		}
+		state[pkg] = visiting
+		nextStack := append(stack, pkg)
+		for _, dep := range dag[pkg] {
+			if _, exists := dag[dep]; !exists {
+				t.Fatalf("allowedInternalDAG[%q] references unknown package %q", pkg, dep)
+			}
+			visit(dep, nextStack)
+		}
+		state[pkg] = visited
+	}
+	for pkg := range dag {
+		visit(pkg, nil)
+	}
+}

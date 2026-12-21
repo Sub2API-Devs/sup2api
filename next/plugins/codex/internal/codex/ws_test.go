@@ -46,6 +46,7 @@ const codexCLITurn = `{"type":"response.create","model":"gpt-6-sol","stream":tru
 	`"thread_id":"019bfe9b-0000-7000-8000-000000000001","turn_id":"019bfe9b-0000-7000-8000-0000000000aa",` +
 	`"x-codex-window-id":"019bfe9b-0000-7000-8000-000000000001:0","x-codex-turn-state":"ts-from-client",` +
 	`"ws_request_header_traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",` +
+	`"ws_request_header_tracestate":"vendor=trace","ws_request_header_oai_client_session":"sess-client",` +
 	`"x-codex-ws-stream-request-start-ms":"1700000000000","unknown_key":"x"}}`
 
 // codexCLIUserTurn is codexCLITurn as a user turn (codexCLITurn carries
@@ -85,7 +86,7 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 	want := map[string]string{
 		"authorization":                 "Bearer at-device",
 		"chatgpt-account-id":            "acct-1",
-		"originator":                    OfficialOriginator,
+		"originator":                    Originator,
 		"user-agent":                    UserAgent,
 		"version":                       OfficialVersion,
 		"openai-beta":                   WebSocketBeta,
@@ -98,7 +99,7 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 		"x-codex-installation-id":       cm.Get("x-codex-installation-id").Str,
 		"session-id":                    cm.Get("session_id").Str,
 		"x-codex-window-id":             cm.Get("x-codex-window-id").Str,
-		wsMaxConnsHeader:                "8",
+		WSMaxConnsHeader:                "8",
 	}
 	for k, v := range want {
 		if hd[k] != v || v == "" {
@@ -130,8 +131,8 @@ func TestWebSocketHandshakeHeaders(t *testing.T) {
 
 	// The per-account connection cap follows the setting.
 	h.Configure(map[string]any{"ws_max_connections": 3}, nil)
-	if got := relayed(t, h, wsRequest(codexCLITurn)).GetHeaders()[wsMaxConnsHeader]; got != "3" {
-		t.Errorf("%s = %q after the setting, want 3", wsMaxConnsHeader, got)
+	if got := relayed(t, h, wsRequest(codexCLITurn)).GetHeaders()[WSMaxConnsHeader]; got != "3" {
+		t.Errorf("%s = %q after the setting, want 3", WSMaxConnsHeader, got)
 	}
 }
 
@@ -143,7 +144,7 @@ func TestWebSocketMessageShape(t *testing.T) {
 	raw := r.GetBody()
 	keys := topLevelKeys(t, raw)
 	wantOrder := []string{"type", "model", "stream", "previous_response_id", "input", "tool_choice", "parallel_tool_calls",
-		"reasoning", "store", "include", "prompt_cache_key", "text", "generate", "client_metadata"}
+		"reasoning", "store", "stream_options", "include", "prompt_cache_key", "text", "generate", "client_metadata"}
 	if !slices.Equal(keys, wantOrder) {
 		t.Fatalf("keys = %v\nwant   %v\n%s", keys, wantOrder, raw)
 	}
@@ -177,7 +178,9 @@ func TestWebSocketMessageShape(t *testing.T) {
 func TestWebSocketClientMetadata(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
 	body := strings.Replace(codexCLIUserTurn, `"reasoning":{"effort":"medium","summary":"auto"}`, `"reasoning":{"effort":"medium","summary":"auto","context":"all_turns"}`, 1)
-	r := relayed(t, h, wsRequest(body))
+	reqNoVerifiedTS := wsRequest(body)
+	delete(reqNoVerifiedTS.InboundHeaders, "x-codex-turn-state")
+	r := relayed(t, h, reqNoVerifiedTS)
 	cm := gjson.GetBytes(r.GetBody(), "client_metadata")
 	for _, k := range []string{"x-codex-installation-id", "originator", "session_id", "thread_id", "turn_id", "x-codex-window-id", "x-codex-turn-metadata", "guardian_credits_requested"} {
 		if cm.Get(gjson.Escape(k)).Str == "" {
@@ -193,10 +196,26 @@ func TestWebSocketClientMetadata(t *testing.T) {
 	if got := cm.Get(gjson.Escape(wsStreamRequestStartKey)).Str; got != "1800000000000" {
 		t.Errorf("%s = %q, want the plugin's clock", wsStreamRequestStartKey, got)
 	}
-	for _, k := range []string{"x-codex-turn-state", "ws_request_header_traceparent", "unknown_key"} {
+	for _, k := range []string{
+		"x-codex-turn-state",
+		"ws_request_header_traceparent",
+		"ws_request_header_tracestate",
+		"ws_request_header_oai_client_session",
+		"unknown_key",
+	} {
 		if cm.Get(gjson.Escape(k)).Exists() {
 			t.Errorf("client_metadata keeps %s: %s", k, cm.Raw)
 		}
+	}
+	// When Core passes a verified inbound x-codex-turn-state header ([P2] F-3),
+	// WebSocket non-prewarm frames forward that verified token in client_metadata
+	// (never the untrusted body token and never on the HTTP Upgrade handshake).
+	rWithVerifiedTS := relayed(t, h, wsRequest(body))
+	if got := gjson.GetBytes(rWithVerifiedTS.GetBody(), "client_metadata."+gjson.Escape("x-codex-turn-state")).Str; got != "ts-handshake" {
+		t.Errorf("verified inbound x-codex-turn-state in WS client_metadata = %q, want ts-handshake", got)
+	}
+	if rWithVerifiedTS.GetHeaders()["x-codex-turn-state"] != "" {
+		t.Errorf("WS Upgrade headers must omit x-codex-turn-state, got %q", rWithVerifiedTS.GetHeaders()["x-codex-turn-state"])
 	}
 	if cm.Get(gjson.Escape("x-codex-installation-id")).Str == "client-install" || cm.Get("thread_id").Str != "019bfe9b-0000-7000-8000-000000000001" {
 		t.Errorf("installation_id must be replaced while valid UUIDv7 thread_id is preserved: %s", cm.Raw)
@@ -321,15 +340,15 @@ func TestNativeWebSocketSetting(t *testing.T) {
 		ws      bool
 		maxConn int
 	}{
-		{`{}`, true, defaultWSMaxConnections},
-		{`{"native_websocket":false}`, false, defaultWSMaxConnections},
+		{`{}`, true, 8},
+		{`{"native_websocket":false}`, false, 8},
 		{`{"native_websocket":true,"ws_max_connections":16}`, true, 16},
 	} {
 		if err := p.Configure(ctx, pluginsdk.Config{JSON: json.RawMessage(tc.cfg)}); err != nil {
 			t.Fatalf("%s: %v", tc.cfg, err)
 		}
-		if p.UpstreamWebSocket() != tc.ws || p.settings.Load().wsMaxConnections() != tc.maxConn {
-			t.Errorf("%s: ws = %v, max = %d", tc.cfg, p.UpstreamWebSocket(), p.settings.Load().wsMaxConnections())
+		if p.UpstreamWebSocket() != tc.ws || p.Settings().EffectiveWSMaxConnections() != tc.maxConn {
+			t.Errorf("%s: ws = %v, max = %d", tc.cfg, p.UpstreamWebSocket(), p.Settings().EffectiveWSMaxConnections())
 		}
 	}
 	for _, bad := range []string{`{"native_websocket":"yes"}`, `{"ws_max_connections":0}`, `{"ws_max_connections":1025}`} {

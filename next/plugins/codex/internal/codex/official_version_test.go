@@ -3,7 +3,10 @@ package codex
 import (
 	"os"
 	"regexp"
+	"slices"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 )
 
 // officialVersionSources are the files outside this package naming the
@@ -17,7 +20,7 @@ var officialVersionSources = []struct {
 	// The helper reports it as its own version (CODEX_VERSION).
 	{"../../../../codex-cli/Cargo.toml", regexp.MustCompile(`(?m)^version = "([^"]+)"`)},
 	// The console's presets (messages.ts interpolates {version} from CODEX_CLI_VERSION).
-	{"../../ui/native/src/uaPresets.ts", regexp.MustCompile(`CODEX_CLI_VERSION = '([^']+)'`)},
+	{"../../ui/native/src/presets/catalog.ts", regexp.MustCompile(`CODEX_CLI_VERSION = '([^']+)'`)},
 	// The manifest's description names the default User-Agent.
 	{"../../manifest.json", regexp.MustCompile(`codex-tui/([0-9][0-9.]*[0-9])|\(codex-tui; ([0-9][0-9.]*[0-9])\)`)},
 }
@@ -52,13 +55,32 @@ func TestOfficialVersionEverywhere(t *testing.T) {
 // The console's preset recognizer accepts OfficialVersion without treating it
 // as a legacy version.
 func TestPresetVersionAlignsWithOfficial(t *testing.T) {
-	b, err := os.ReadFile("../../ui/native/src/uaPresets.ts")
+	b, err := os.ReadFile("../../ui/native/src/presets/catalog.ts")
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := regexp.MustCompile(`CODEX_CLI_VERSION = '([^']+)'`).FindSubmatch(b)
 	if m == nil || string(m[1]) != OfficialVersion {
-		t.Fatalf("uaPresets.ts CODEX_CLI_VERSION = %q, want %q", m, OfficialVersion)
+		t.Fatalf("presets/catalog.ts CODEX_CLI_VERSION = %q, want %q", m, OfficialVersion)
+	}
+}
+
+func TestLinuxDistroPrefixesMatchTheConsole(t *testing.T) {
+	b, err := os.ReadFile("../../ui/native/src/presets/catalog.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?s)export const LINUX_DISTRO_PREFIXES = \[(.*?)\] as const`).FindSubmatch(b)
+	if block == nil {
+		t.Fatal("LINUX_DISTRO_PREFIXES not found in presets/catalog.ts")
+	}
+	matches := regexp.MustCompile(`'([^']+)'`).FindAllSubmatch(block[1], -1)
+	got := make([]string, 0, len(matches))
+	for _, m := range matches {
+		got = append(got, string(m[1]))
+	}
+	if !slices.Equal(got, codexprim.LinuxDistroPrefixes) {
+		t.Fatalf("uaPresets.ts LINUX_DISTRO_PREFIXES mismatch:\n got: %q\nwant: %q", got, codexprim.LinuxDistroPrefixes)
 	}
 }
 

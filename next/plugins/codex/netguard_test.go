@@ -17,6 +17,7 @@ import (
 // All outbound traffic must traverse HostService + sub2api-codex-cli UDS.
 func TestNoDirectNetworkOrTLS(t *testing.T) {
 	forbiddenImports := map[string]bool{
+		"os/exec":                      true,
 		"crypto/tls":                   true,
 		"net/http/httptrace":           true,
 		"net/http/cookiejar":           true,

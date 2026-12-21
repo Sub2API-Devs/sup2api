@@ -75,4 +75,51 @@ describe('CodexResetBadge', () => {
     await flushPromises()
     expect(resetCount(1000)).toBe(3)
   })
+
+  it('syncs setResetCount from /reset-credits/list and forwards @changed when a reset credit is redeemed', async () => {
+    calls = []
+    let listCount = 2
+    const post = vi.fn(async (path: string, body?: any) => {
+      calls.push({ path, body })
+      if (path === '/reset-credits/summary') return { accounts: { '88': { available_count: 1, updated_at: 1 } } }
+      if (path === '/reset-credits/list') {
+        return {
+          available_count: listCount,
+          credits: listCount > 0 ? [{ id: 'rc-1', status: 'available', title: 'Full reset' }] : []
+        }
+      }
+      if (path === '/reset-credits/consume') {
+        listCount = 1
+        return { windows_reset: 2, account_restored: true, usage_refreshed: false }
+      }
+      return {}
+    })
+    setHost({
+      t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
+      i18n: { locale: ref('en'), formatDateTime: (v: unknown) => String(v), t: (k: string) => k, text: (v: unknown) => String(v ?? '') },
+      can: () => true,
+      permissions: { hasAction: () => true },
+      confirm: vi.fn(async () => true),
+      toast: vi.fn(),
+      api: { get: vi.fn() },
+      pluginApi: { post }
+    } as unknown as PluginHost)
+
+    wrapper = mount(CodexResetBadge, { props: { account: { id: 88, name: 'Acct88' } }, attachTo: document.body })
+    await flushPromises()
+    expect(resetCount(88)).toBe(1)
+
+    await wrapper.get('[data-testid="codex-reset-badge"] button').trigger('click')
+    await flushPromises()
+    // /reset-credits/list returned available_count=2 -> setResetCount updated badge live!
+    expect(resetCount(88)).toBe(2)
+
+    const useBtn = document.body.querySelector('[data-testid="codex-reset-use-next"]') as HTMLButtonElement | null
+    expect(useBtn).not.toBeNull()
+    useBtn!.click()
+    await flushPromises()
+
+    expect(resetCount(88)).toBe(1)
+    expect(wrapper.emitted('changed')).toHaveLength(1)
+  })
 })

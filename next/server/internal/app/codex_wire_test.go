@@ -34,11 +34,13 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/coder/websocket"
 	"github.com/klauspost/compress/zstd"
 	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/config"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
@@ -58,6 +60,12 @@ type recordedCodexWireCall struct {
 	ContentEncoding string
 }
 
+type recordedCodexWSFrame struct {
+	ConnIdx       int
+	HandshakeAuth string
+	Body          []byte
+}
+
 type mockCodexWireUpstream struct {
 	t      *testing.T
 	tlsSrv *httptest.Server
@@ -67,15 +75,24 @@ type mockCodexWireUpstream struct {
 	mu           sync.Mutex
 	connectHosts []string
 	devicePolled map[string]bool
+	refreshSeq   int
 	authCalls    []recordedCodexWireCall
 	httpCalls    []recordedCodexWireCall
+	wsHandshakes []recordedCodexWireCall
+	wsFrames     []recordedCodexWSFrame
+	wsTurnSeq    int
+	wsForce426   bool
 	// usageCalls are the GET wham/usage queries; usageAnswer is the body
 	// they get. consumeCalls are the reset consumes.
-	usageCalls     []recordedCodexWireCall
-	usageAnswer    string
-	consumeCalls   []recordedCodexWireCall
-	listCalls      []recordedCodexWireCall
-	telemetryCalls []recordedCodexWireCall
+	usageCalls          []recordedCodexWireCall
+	usageAnswer         string
+	consumeCalls        []recordedCodexWireCall
+	listCalls           []recordedCodexWireCall
+	telemetryCalls      []recordedCodexWireCall
+	accountsCheckPlans  map[string]string
+	rejectedTokens      map[string]bool
+	staleAuthViolations []string
+	responsesHook       func(idx int, call recordedCodexWireCall, w http.ResponseWriter) bool
 	// usedUp makes /responses answer 429 with a used-up 5h window.
 	usedUp bool
 }
@@ -295,6 +312,20 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 				"code_verifier":      "verifier-" + devID,
 			})
 		case "/oauth/token":
+			if gjson.ValidBytes(call.Body) && gjson.GetBytes(call.Body, "grant_type").String() == "refresh_token" {
+				m.mu.Lock()
+				m.refreshSeq++
+				seq := m.refreshSeq
+				m.mu.Unlock()
+				rt := gjson.GetBytes(call.Body, "refresh_token").String()
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"access_token":  fmt.Sprintf("at-refreshed-%d-%s", seq, rt),
+					"refresh_token": fmt.Sprintf("rt-refreshed-%d", seq),
+					"id_token":      wireIDToken("acct-wire-1", "wire@example.com", "pro"),
+					"expires_in":    86400,
+				})
+				return
+			}
 			vals, _ := url.ParseQuery(string(call.Body))
 			code := vals.Get("code")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -328,20 +359,48 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	checkTelemetryToken := func(call recordedCodexWireCall) bool {
+		tok := strings.TrimSpace(strings.TrimPrefix(call.Headers.Get("Authorization"), "Bearer "))
+		m.mu.Lock()
+		rejected := tok != "" && m.rejectedTokens[tok]
+		if rejected {
+			m.staleAuthViolations = append(m.staleAuthViolations, fmt.Sprintf("%s %s token=%s", call.Method, call.Path, tok))
+		}
+		m.mu.Unlock()
+		if rejected {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"code":"token_expired","message":"Access token retired"}}`)
+			return false
+		}
+		return true
+	}
+
 	switch r.URL.Path {
 	case "/backend-api/wham/accounts/check":
 		call := m.recordCall(r)
 		m.mu.Lock()
 		m.telemetryCalls = append(m.telemetryCalls, call)
+		tok := strings.TrimSpace(strings.TrimPrefix(call.Headers.Get("Authorization"), "Bearer "))
+		plan := "pro"
+		if m.accountsCheckPlans != nil && m.accountsCheckPlans[tok] != "" {
+			plan = m.accountsCheckPlans[tok]
+		}
 		m.mu.Unlock()
+		if !checkTelemetryToken(call) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"accounts":[{"id":"acct-wire-1","plan_type":"pro","account_routing_override":"NO_CONSTRAINT"}],"default_account_id":"acct-wire-1"}`)
+		_, _ = fmt.Fprintf(w, `{"accounts":[{"id":"acct-wire-1","plan_type":%q,"account_routing_override":"NO_CONSTRAINT"}],"default_account_id":"acct-wire-1"}`, plan)
 		return
 	case "/backend-api/wham/statsig/bootstrap":
 		call := m.recordCall(r)
 		m.mu.Lock()
 		m.telemetryCalls = append(m.telemetryCalls, call)
 		m.mu.Unlock()
+		if !checkTelemetryToken(call) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"statsigPayload":"{\"feature_gates\":{},\"dynamic_configs\":{},\"layer_configs\":{},\"has_updates\":true}"}`)
 		return
@@ -350,14 +409,31 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		m.mu.Lock()
 		m.telemetryCalls = append(m.telemetryCalls, call)
 		m.mu.Unlock()
+		if !checkTelemetryToken(call) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"commit_attribution_enabled":true}`)
+		return
+	case "/backend-api/wham/security-setup":
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.telemetryCalls = append(m.telemetryCalls, call)
+		m.mu.Unlock()
+		if !checkTelemetryToken(call) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
 		return
 	case "/backend-api/wham/config/bundle":
 		call := m.recordCall(r)
 		m.mu.Lock()
 		m.telemetryCalls = append(m.telemetryCalls, call)
 		m.mu.Unlock()
+		if !checkTelemetryToken(call) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{}`)
 		return
@@ -366,6 +442,9 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		m.mu.Lock()
 		m.telemetryCalls = append(m.telemetryCalls, call)
 		m.mu.Unlock()
+		if !checkTelemetryToken(call) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("ETag", `"wire-models-v1"`)
 		_, _ = io.WriteString(w, `{"models":[]}`)
@@ -375,6 +454,9 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		m.mu.Lock()
 		m.telemetryCalls = append(m.telemetryCalls, call)
 		m.mu.Unlock()
+		if !checkTelemetryToken(call) {
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"ok":true}`)
 		return
@@ -409,12 +491,122 @@ func (m *mockCodexWireUpstream) serveHTTPS(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if r.URL.Path == "/backend-api/codex/responses" && r.Method == http.MethodGet && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		call := m.recordCall(r)
+		m.mu.Lock()
+		m.wsHandshakes = append(m.wsHandshakes, call)
+		wsIdx := len(m.wsHandshakes)
+		force426 := m.wsForce426
+		m.mu.Unlock()
+
+		cookieTag := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		w.Header().Set("Set-Cookie", fmt.Sprintf("__cf_bm=cf_bm_%s; Path=/; Domain=.chatgpt.com; Secure; HttpOnly", cookieTag))
+		w.Header().Add("Set-Cookie", fmt.Sprintf("__oailb=oailb-ws-%04d; Path=/; Domain=.chatgpt.com; Secure", wsIdx))
+		if force426 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUpgradeRequired)
+			_, _ = io.WriteString(w, `{"error":{"type":"upgrade_required","message":"WebSocket endpoint unavailable; retry over HTTP"}}`)
+			return
+		}
+		resetUnix := strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10)
+		w.Header().Set("X-Codex-Primary-Used-Percent", "12.5")
+		w.Header().Set("X-Codex-Primary-Window-Minutes", "300")
+		w.Header().Set("X-Codex-Primary-Reset-At", resetUnix)
+
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			CompressionMode:    websocket.CompressionContextTakeover,
+			InsecureSkipVerify: true,
+		})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		conn.SetReadLimit(16 << 20)
+
+		for {
+			_, frame, rerr := conn.Read(r.Context())
+			if rerr != nil {
+				return
+			}
+			m.mu.Lock()
+			m.wsFrames = append(m.wsFrames, recordedCodexWSFrame{
+				ConnIdx:       wsIdx,
+				HandshakeAuth: r.Header.Get("Authorization"),
+				Body:          append([]byte(nil), frame...),
+			})
+			m.wsTurnSeq++
+			turnSeq := m.wsTurnSeq
+			m.mu.Unlock()
+
+			if gjson.GetBytes(frame, "type").String() != "response.create" {
+				continue
+			}
+			model := gjson.GetBytes(frame, "model").String()
+			respID := fmt.Sprintf("resp_ws_%d", turnSeq)
+			msgID := fmt.Sprintf("msg_ws_%d", turnSeq)
+			text := fmt.Sprintf("ws-ok-%d", turnSeq)
+			writeEvt := func(ev map[string]any) bool {
+				b, _ := json.Marshal(ev)
+				return conn.Write(r.Context(), websocket.MessageText, b) == nil
+			}
+			if !writeEvt(map[string]any{
+				"type":    "response.metadata",
+				"headers": map[string]any{"x-codex-turn-state": fmt.Sprintf("ts-ws-%04d", turnSeq)},
+			}) {
+				return
+			}
+			if !writeEvt(map[string]any{
+				"type": "response.created",
+				"response": map[string]any{
+					"id": respID, "object": "response", "created_at": time.Now().Unix(),
+					"status": "in_progress", "model": model, "output": []any{},
+				},
+			}) {
+				return
+			}
+			if !writeEvt(map[string]any{
+				"type": "response.output_text.delta", "item_id": msgID,
+				"output_index": 0, "content_index": 0, "delta": text,
+			}) {
+				return
+			}
+			if !writeEvt(map[string]any{
+				"type": "response.output_item.done", "output_index": 0,
+				"item": map[string]any{
+					"type": "message", "id": msgID, "status": "completed", "role": "assistant",
+					"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}},
+				},
+			}) {
+				return
+			}
+			if !writeEvt(map[string]any{
+				"type": "response.completed",
+				"response": map[string]any{
+					"id": respID, "object": "response", "created_at": time.Now().Unix(),
+					"status": "completed", "model": model, "output": []any{},
+					"usage": map[string]any{
+						"input_tokens": 18, "output_tokens": 6,
+						"input_tokens_details":  map[string]any{"cached_tokens": 4},
+						"output_tokens_details": map[string]any{"reasoning_tokens": 0},
+						"total_tokens":          24,
+					},
+				},
+			}) {
+				return
+			}
+		}
+	}
+
 	if r.URL.Path == "/backend-api/codex/responses" && r.Method == http.MethodPost {
 		call := m.recordCall(r)
 		m.mu.Lock()
 		m.httpCalls = append(m.httpCalls, call)
 		idx := len(m.httpCalls)
+		hook := m.responsesHook
 		m.mu.Unlock()
+		if hook != nil && hook(idx, call, w) {
+			return
+		}
 
 		m.mu.Lock()
 		usedUp := m.usedUp
@@ -716,12 +908,14 @@ func assertCodex0172Headers(t *testing.T, what string, h http.Header, wantToken,
 	if len(sid) != 36 || len(tid) != 36 || tid != cid || len(iid) != 36 {
 		t.Fatalf("%s: session-id=%q thread-id=%q x-client-request-id=%q x-codex-installation-id=%q", what, sid, tid, cid, iid)
 	}
-	if got := h.Get("X-Codex-Window-Id"); got != tid+":0" {
-		t.Fatalf("%s: x-codex-window-id=%q, want %s:0", what, got, tid)
-	}
 	tm := h.Get("X-Codex-Turn-Metadata")
 	if gjson.Get(tm, "turn_id").String() == "" {
 		t.Fatalf("%s: x-codex-turn-metadata=%q", what, tm)
+	}
+	winNum := gjson.Get(tm, "window_number").Int()
+	wantWinID := fmt.Sprintf("%s:%d", tid, winNum)
+	if winNum < 0 || h.Get("X-Codex-Window-Id") != wantWinID || gjson.Get(tm, "window_id").String() != wantWinID {
+		t.Fatalf("%s: x-codex-window-id=%q tm.window_id=%q winNum=%d, want %s", what, h.Get("X-Codex-Window-Id"), gjson.Get(tm, "window_id").String(), winNum, wantWinID)
 	}
 	if got := h.Get("X-Codex-Beta-Features"); got != "remote_compaction_v2" {
 		t.Fatalf("%s: x-codex-beta-features=%q", what, got)
@@ -871,7 +1065,9 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 		if ac.Proto != "HTTP/2.0" || ac.ALPN != "h2" || ac.SNI != "auth.openai.com" {
 			t.Fatalf("auth call %d TLS/HTTP2 mismatch: proto=%s alpn=%s sni=%s", i, ac.Proto, ac.ALPN, ac.SNI)
 		}
-		if ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.179.0 (") {
+		isRefresh := ac.Path == "/oauth/token" && strings.HasPrefix(ac.Headers.Get("Content-Type"), "application/json")
+		if (!isRefresh && (ac.Headers.Get("Originator") != "" || ac.Headers.Get("User-Agent") != "")) ||
+			(isRefresh && (ac.Headers.Get("Originator") != "codex-tui" || !strings.HasPrefix(ac.Headers.Get("User-Agent"), "codex-tui/0.179.0 ("))) {
 			t.Fatalf("auth call %d headers: %v", i, ac.Headers)
 		}
 	}
@@ -1255,7 +1451,7 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if gotCookie := acct2Call2.Headers.Get("Cookie"); !strings.Contains(gotCookie, "__cf_bm=cf_bm_at-wire-acct2") || strings.Contains(gotCookie, accessToken) {
 		t.Fatalf("Account 2 second request cookie mismatch: %q", gotCookie)
 	}
-	if acct2Call1.Headers.Get("User-Agent") != "codex_exec/0.172.0 (Fedora 42.0.0; aarch64) gnome-terminal" || acct2Call1.Headers.Get("Originator") != "codex_exec" {
+	if acct2Call1.Headers.Get("User-Agent") != "codex_exec/0.179.0 (Fedora 42.0.0; aarch64) gnome-terminal" || acct2Call1.Headers.Get("Originator") != "codex_exec" {
 		t.Fatalf("Account 2 custom headers mismatch: %v", acct2Call1.Headers)
 	}
 	acct2TM := gjson.Parse(gjson.GetBytes(acct2Call1.Body, "client_metadata.x-codex-turn-metadata").String())
@@ -1341,8 +1537,10 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	if r := mustOK(http.MethodPost, fmt.Sprintf("/accounts/%d/refresh-credentials", accountID), nil); !r.Get("refreshed").Bool() {
 		t.Fatalf("refresh-credentials: %s", r.Raw)
 	}
-	if after := up.allCalls()["auth"]; len(after) != before+1 || after[len(after)-1].Path != "/oauth/token" {
-		t.Fatalf("refresh: %d auth calls after %d", len(after), before)
+	if after := up.allCalls()["auth"]; len(after) != before+1 || after[len(after)-1].Path != "/oauth/token" ||
+		after[len(after)-1].Headers.Get("Originator") != "codex-tui" ||
+		!strings.HasPrefix(after[len(after)-1].Headers.Get("User-Agent"), "codex-tui/0.179.0 (") {
+		t.Fatalf("refresh: %d auth calls after %d: %+v", len(after), before, after)
 	}
 
 	// 10. Every request the upstream got - logins, token refresh, account
@@ -1375,14 +1573,15 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	}
 
 	// 11. Verify full 0.179.0 client cold-boot & request-level telemetry calls
-	// arrived through sub2api-codex-cli with exact wire headers and zero background audit log bloat.
+	// arrived through sub2api-codex-cli with exact wire headers and zero background audit log bloat,
+	// while experimental Feature::StatsigGates (wham/statsig/bootstrap & /v1/rgstr) stays disabled by default.
 	telemetryDeadline := time.Now().Add(10 * time.Second)
-	var seenAccountsCheck, seenStatsig, seenModels, seenSettings, seenThreadInit, seenTurnEvent bool
+	var seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent bool
 	for {
 		up.mu.Lock()
 		snap := append([]recordedCodexWireCall(nil), up.telemetryCalls...)
 		up.mu.Unlock()
-		seenAccountsCheck, seenStatsig, seenModels, seenSettings, seenThreadInit, seenTurnEvent = false, false, false, false, false, false
+		seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent = false, false, false, false, false
 		for _, c := range snap {
 			switch c.Path {
 			case "/backend-api/wham/accounts/check":
@@ -1390,11 +1589,8 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 				if c.Headers.Get("Originator") != "" || !strings.HasPrefix(c.Headers.Get("User-Agent"), "codex_cli_rs/0.179.0 (") {
 					t.Fatalf("wham/accounts/check headers mismatch: %v", c.Headers)
 				}
-			case "/backend-api/wham/statsig/bootstrap":
-				seenStatsig = true
-				if c.Headers.Get("Originator") != "" || !strings.HasPrefix(c.Headers.Get("User-Agent"), "codex-tui/0.179.0 (") {
-					t.Fatalf("wham/statsig/bootstrap headers mismatch: %v", c.Headers)
-				}
+			case "/backend-api/wham/statsig/bootstrap", "/v1/rgstr":
+				t.Fatalf("unexpected experimental Statsig call in 0.179.0 default profile: %s", c.Path)
 			case "/backend-api/codex/models":
 				seenModels = true
 				if c.Headers.Get("Originator") != "codex-tui" || c.Headers.Get("Version") != "0.179.0" || c.Headers.Get("X-Codex-Installation-Id") != "" {
@@ -1420,12 +1616,12 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 				})
 			}
 		}
-		if seenAccountsCheck && seenStatsig && seenModels && seenSettings && seenThreadInit && seenTurnEvent {
+		if seenAccountsCheck && seenModels && seenSettings && seenThreadInit && seenTurnEvent {
 			break
 		}
 		if time.Now().After(telemetryDeadline) {
-			t.Fatalf("missing expected 0.179.0 telemetry calls: accounts_check=%v statsig=%v models=%v settings=%v thread_init=%v turn_event=%v",
-				seenAccountsCheck, seenStatsig, seenModels, seenSettings, seenThreadInit, seenTurnEvent)
+			t.Fatalf("missing expected 0.179.0 telemetry calls: accounts_check=%v models=%v settings=%v thread_init=%v turn_event=%v",
+				seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -1454,6 +1650,44 @@ type codexWireCore struct {
 	log                   *lockedBuffer
 	cli                   *http.Client
 	adminEmail, adminPass string
+	accMu                 sync.RWMutex
+	acc                   *account.Service
+}
+
+func (n *codexWireCore) accountService() *account.Service {
+	n.accMu.RLock()
+	defer n.accMu.RUnlock()
+	return n.acc
+}
+
+func runCodexWireCore(ctx context.Context, cfg *config.Config, version string, log *slog.Logger, onReady func(*boot)) error {
+	b := &boot{ctx: ctx, cfg: cfg, version: version, log: log, stopper: newTeardown()}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		b.stopper.run(sctx)
+	}()
+	if err := b.openStorage(); err != nil {
+		return err
+	}
+	if err := b.startCluster(); err != nil {
+		return err
+	}
+	trust, err := b.buildCoreServices()
+	if err != nil {
+		return err
+	}
+	if err := b.startPluginRuntime(trust); err != nil {
+		return err
+	}
+	b.buildBackground()
+	if err := b.startBackground(); err != nil {
+		return err
+	}
+	if onReady != nil {
+		onReady(b)
+	}
+	return b.startHTTP()
 }
 
 // startCodexWireCore boots a core node on PostgreSQL db and Redis mr with
@@ -1519,8 +1753,14 @@ func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, bui
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	coreLog := &lockedBuffer{}
+	n := &codexWireCore{t: t, baseURL: "http://" + coreAddr, log: coreLog, cli: &http.Client{Timeout: 30 * time.Second},
+		adminEmail: adminEmail, adminPass: adminPass}
 	go func() {
-		done <- Run(ctx, cfg, "0.3.21", slog.New(slog.NewTextHandler(coreLog, nil)))
+		done <- runCodexWireCore(ctx, cfg, "0.3.21", slog.New(slog.NewTextHandler(coreLog, nil)), func(b *boot) {
+			n.accMu.Lock()
+			n.acc = b.acc
+			n.accMu.Unlock()
+		})
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -1530,9 +1770,6 @@ func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, bui
 			t.Errorf("core node %s did not shut down within 15s", nodeID)
 		}
 	})
-
-	n := &codexWireCore{t: t, baseURL: "http://" + coreAddr, log: coreLog, cli: &http.Client{Timeout: 30 * time.Second},
-		adminEmail: adminEmail, adminPass: adminPass}
 	// The builtin bundle converges in one install round and a 5s pause
 	// when idle; a CI runner testing every package at once can take many
 	// times that.

@@ -54,10 +54,16 @@ func TestAuthRequestsCarryTheTicket(t *testing.T) {
 	}
 
 	headers := func(contentType string) string {
-		return fmt.Sprint(map[string]string{"Accept": "application/json", "Content-Type": contentType, "Originator": Originator, "User-Agent": UserAgent})
+		return fmt.Sprint(map[string]string{"Content-Type": contentType})
 	}
 	form := func(code, verifier, redirect string) string {
-		return url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {redirect}, "client_id": {CodexClientID}, "code_verifier": {verifier}}.Encode()
+		return string(encodeOrderedForm([]formPair{
+			{key: "grant_type", val: "authorization_code"},
+			{key: "client_id", val: CodexClientID},
+			{key: "code", val: code},
+			{key: "redirect_uri", val: redirect},
+			{key: "code_verifier", val: verifier},
+		}))
 	}
 	want := []struct{ ticket, url, headers, body string }{
 		{testTicket, iss.srv.URL + pathUserCode, headers("application/json"), `{"client_id":"` + CodexClientID + `"}`},
@@ -80,10 +86,11 @@ func TestAuthRequestsCarryTheTicket(t *testing.T) {
 	if string(fetches[3].GetBody()) != form("code-2", sent.Get("code_verifier"), CodexRedirectURI) || oauthutil.PKCEChallenge(sent.Get("code_verifier")) != u.Query().Get("code_challenge") {
 		t.Errorf("codex exchange body = %s", fetches[3].GetBody())
 	}
-	// What reached OpenAI: the plugin's headers and nothing of the proxy.
+	// Unauthenticated login POSTs send raw HttpClientBuilder headers (Content-Type only,
+	// no Originator/Accept, [P2] F-5) and never leak Proxy-Authorization.
 	for _, path := range []string{pathUserCode, pathOAuthToken} {
 		got := iss.headers[path]
-		if got.Get("User-Agent") != UserAgent || got.Get("Originator") != Originator || got.Get("Accept") != "application/json" || got.Get("Proxy-Authorization") != "" {
+		if got.Get("Content-Type") == "" || got.Get("Originator") != "" || got.Get("Accept") != "" || got.Get("Proxy-Authorization") != "" {
 			t.Errorf("%s headers = %v", path, got)
 		}
 	}

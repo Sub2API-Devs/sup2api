@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-20 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.22；codex 0.8.2（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.5、moderation 0.16.2、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3
+## 现状（2026-12-21 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.22；codex 0.8.3（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.5、moderation 0.16.2、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3
 
 > 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7:/opt/sup2api-gw`。
 >
@@ -15,6 +15,12 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
   - `.env`（0600）：同机 `sup2api-pg-1`（PostgreSQL 16）、`sup2api-redis-1`（Valkey 9）、`SUB2API_MASTER_KEY` 与引导管理员。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
+
+## 2026-12-21 codex 0.8.3 零停机在线热升级（反共享/防套壳遥测自洁、跨账号切换残留剥离、9 包无环模块化与 `sub2api-codex-cli` 0.179.0 帧级加固）
+
+- 构建与校验：在 `ec2pool`（`/opt/sup2api-gw/stage/codex-0.8.3/`）用 cargo 新编 `sub2api-codex-cli` `0.179.0`（sha256 `2177ea53a8377ea5edb454c9db7adfd6b276e42b19056eef5504d494792a4770`，124 条 Rust 单测与静态 OpenSSL TLS 检查全过，与 server 集群逐字节一致），前端 Vitest 129 条单测与 Linux `CGO_ENABLED=1 go test -race` 11 个包全过，`released-check` 通过；打包双架构 `codex-0.8.3.s2plugin`（sha256 `4585b1e5f21fd7d2f2a889ff7195d624dacf58dd93159ef97c676fe1b656d5d2`，内容摘要 `567a600bb0bc0a41b7442f18cd39c34d14bbfbeca1a31e5ac6f929727e9de3e2`，`bin/plugin` amd64 `b19c7df6fb864af43307e0f65e5b696fb11bd72fb3515a1230d39b3814bc55c4` / arm64 `06aa31715ba7d8cd8eca5cd07363f0a14eaae8b6160470d6a18ec2217f454e25` 均嵌 `x/net v0.64.0` 且与 server 集群逐字节一致，由 `sup2api-ec2pool-2026` 签名并通过 `trust.pub` `2214b9b9…` 与 12 个内置包离线 `HOST-VALIDATE-OK` 校验）。
+- 热升级与实证（北京时间 20:20–20:33）：传至 `10.60.1.7:/opt/sup2api-gw/rel0322/codex-0.8.3.s2plugin`，经管理 API 上传批准新增 `"events"` 等宿主权限并执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.3"}`（rollout `#82`），`node-a` 核心 0.3.22 零停机（1.53 秒平滑切换，本机 `18080` 24/24 与公网 `https://sup2api.32.191.20.99.sslip.io/readyz` 23/23 全程 `200`，**中断 0 秒**）热切换至 **codex 0.8.3**（7 个启用插件全部 `state: active`、`restarts: 0`）；插件设置 `user_agent`（`Ubuntu 24.4.0` 预设）原样保持且 `/p/codex/agent/default` 正常解析为 `codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)`，存量账号与系统设置前后逐字节一致（`DB-INVARIANTS-IDENTICAL`）；切换后 12 分钟内承载 146 次 `200` 真实流量，`audit_logs` 后台 `plugin.account_request` 刷屏 0 条，日志 `ERROR 0`、`panic 0`。
+- 回退：无迁移，如需回退插件可执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.2"}`（零停机）。
 
 ## 2026-12-20 核心 0.3.22（无迁移，primary-first-v1，本机构建；新建账号切换认证方式保留基本信息、代理部分掩码密码展示与查看复制）
 

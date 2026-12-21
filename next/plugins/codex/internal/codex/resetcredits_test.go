@@ -193,10 +193,6 @@ const resetUsage = `{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reac
 func newResetEnv(t *testing.T) *resetEnv {
 	t.Helper()
 	e := &resetEnv{usage: resetUsage, snapshots: map[int64]*pluginv1.QuotaResult{}}
-	// Re-reads after a reset happen at once in tests.
-	delays := usageRetryDelays
-	usageRetryDelays = []time.Duration{0, 0}
-	t.Cleanup(func() { usageRetryDelays = delays })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == usagePath {
 			e.usageHeaders = append(e.usageHeaders, r.Header.Clone())
@@ -210,6 +206,8 @@ func newResetEnv(t *testing.T) *resetEnv {
 	}))
 	t.Cleanup(srv.Close)
 	p := newTestPlugin(testEndpoints(srv.URL))
+	// Re-reads after a reset happen at once in tests.
+	p.acct.UsageRetryDelays = []time.Duration{0, 0}
 	e.p = p
 	e.h = startPlugin(t, p)
 	e.client = &resetClient{HostServiceClient: p.host.Client()}
@@ -539,7 +537,7 @@ func TestResetConsumeClearFailureStillSucceeds(t *testing.T) {
 	}
 	// The reading lifts the block (its CLEAR fails here), so the usage is
 	// read again after each retry delay, each reading asking for the CLEAR.
-	if n := len(e.client.clearCalls()); n != 1+len(usageRetryDelays) {
+	if n := len(e.client.clearCalls()); n != 1+len(e.p.acct.UsageRetryDelays) {
 		t.Errorf("CLEAR attempts = %d", n)
 	}
 }
@@ -587,7 +585,7 @@ func TestResetConsumeStopsRereadingWhileStillFull(t *testing.T) {
 	if got != (ResetConsumeResponse{Outcome: "reset", WindowsReset: 1, UsageRefreshed: true}) {
 		t.Errorf("answer = %+v, want account_restored false", got)
 	}
-	if ids := e.client.refreshCalls(); len(ids) != 1+len(usageRetryDelays) {
+	if ids := e.client.refreshCalls(); len(ids) != 1+len(e.p.acct.UsageRetryDelays) {
 		t.Errorf("refreshed = %v", ids)
 	}
 	if len(e.client.clearCalls()) != 0 || e.client.status != "auto_disabled" {

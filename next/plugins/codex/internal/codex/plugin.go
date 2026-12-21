@@ -1,116 +1,180 @@
-// Package codex implements the codex plugin: two account types for the
-// built-in openai platform that use the operator's OWN ChatGPT subscription
-// (docs/PLUGIN-CODEX.md). They differ only in how the Codex CLI's tokens are
-// obtained; afterwards both go to the ChatGPT Codex backend and refresh with
-// the Codex client:
-//
-//   - codex_device: the Codex device code login (the public flow of the Codex
-//     CLI's --device-auth);
-//   - codex_oauth: Sign in with Codex, the Codex CLI's browser login
-//     (authorization code + PKCE).
-//
-// Outbound requests match the official Codex CLI (`codex-rs` 0.179.0): headers,
-// `ResponsesApiRequest` wire payloads, OAuth and refresh requests, paired with
-// the plugin-managed `sub2api-codex-cli` Rust HTTP transport.
 package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
-	"net/http"
-	"strings"
 	"sync/atomic"
 	"time"
 
+	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/clientsim"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/clibridge"
 )
 
-const (
-	// Version is the plugin version (manifest.json "version").
-	Version = "0.8.2"
-	// Originator is the default `originator` header of the official Codex CLI.
-	Originator = OfficialOriginator
-
-	// Account types (manifest accountTypes[].id).
-	TypeDevice = "codex_device"
-	TypeOAuth  = "codex_oauth"
-
-	// PlatformID is the built-in platform both types serve.
-	PlatformID = "openai"
-	// ProtocolResponses is the upstream protocol BuildUpstream speaks (manifest
-	// endpoint "responses"; chat completions and image requests reach the plugin
-	// converted to Responses by the core).
-	ProtocolResponses = "openai.responses"
-	// ProtocolResponsesWS is the native Responses WebSocket protocol (manifest
-	// endpoint "responses_websocket"): one response.create message per turn,
-	// relayed over a sub2api-codex-cli upstream WebSocket (CONTRACTS §143).
-	ProtocolResponsesWS = "openai.responses_ws"
-	// WebSocketBeta is the official handshake's openai-beta header value
-	// (codex-rs core/src/client.rs RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE).
-	WebSocketBeta = "responses_websockets=2026-02-06"
-
-	// Default service roots; tests point them at fake servers (Endpoints).
-	DefaultAuthBase    = "https://auth.openai.com"
-	DefaultChatGPTBase = "https://chatgpt.com"
-
-	// CodexClientID is the Codex CLI's public OAuth client (both logins and
-	// the refresh).
-	CodexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
-	// RefreshReasonProactive matches `RefreshReason::ProactiveExpiry` in
-	// `codex-rs/login/src/auth/manager.rs`.
-	RefreshReasonProactive = "proactive_expiry"
-	// CodexRedirectURI and CodexScope are Sign in with Codex's, as the Codex
-	// CLI's browser login sends them (codex-rs 0.172.0 login/src/server.rs:
-	// `http://127.0.0.1:{port}/auth/callback`, bound on 127.0.0.1): the
-	// local callback on its default port and the scope it asks for.
-	CodexRedirectURI = "http://127.0.0.1:1455/auth/callback"
-	CodexScope       = "openid profile email offline_access api.connectors.read api.connectors.invoke"
-
-	// DefaultTestModel is used by BuildTestRequest when no model is given.
-	DefaultTestModel = "gpt-6-luna"
-	// ImageChatModel is the chat model driving the image_generation tool of
-	// an image request.
-	ImageChatModel = "gpt-6-luna"
-	// Client protocols converted to Responses (manifest suggestedProtocols).
-	ProtocolChat   = "openai.chat"
-	ProtocolImages = "openai.images"
-)
-
-// UserAgent is the built-in User-Agent matching `codex-rs` `get_codex_user_agent()`.
-var UserAgent = defaultUserAgent()
-
-// Endpoints are the service roots the plugin talks to (no trailing slash).
-type Endpoints struct {
-	// Auth is the OpenAI issuer: device code, token and authorize endpoints.
-	Auth string
-	// ChatGPT serves the Codex backend (the upstream).
-	ChatGPT string
-}
-
-// DefaultEndpoints are the production roots.
-var DefaultEndpoints = Endpoints{Auth: DefaultAuthBase, ChatGPT: DefaultChatGPTBase}
-
-// Plugin is the codex plugin.
+// Plugin implements the sub2api-next Codex platform plugin host adapter.
 type Plugin struct {
 	*pluginsdk.Router
-	host   pluginsdk.Host
-	ep     Endpoints
-	bridge *clibridge.Bridge
-	// quota are the quota headers ClassifyError reads (quota.go).
+	host             pluginsdk.Host
+	ep               Endpoints
 	quota            []manifest.QuotaHeader
+	settings         atomic.Pointer[persona.Settings]
+	acct             *acctpkg.Service
+	sim              *clientsim.Simulator
+	bridge           *clibridge.Bridge
 	now              func() time.Time
 	fixedNowUnixNano atomic.Int64
 	log              *slog.Logger
-	settings         atomic.Pointer[Settings]
-	telemetry        atomic.Pointer[TelemetryHooks]
-	defaultEngine    atomic.Pointer[defaultTelemetryBinding]
-	// helperWS overrides helperWebSocket in tests (nil: ask the bridge).
-	helperWS func() bool
+	helperWS         func() bool
+}
+
+// New constructs a Plugin configured for the production OpenAI and ChatGPT endpoints.
+func New(manifestJSON []byte) (*Plugin, error) {
+	return NewWithEndpoints(DefaultEndpoints, manifestJSON)
+}
+
+// NewWithEndpoints constructs a Plugin configured for ep.
+func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
+	quota, err := acctpkg.QuotaHeadersFromManifest(manifestJSON)
+	if err != nil {
+		return nil, err
+	}
+	normEP := ep.Normalized()
+	p := &Plugin{
+		Router: pluginsdk.NewRouter(),
+		ep:     normEP,
+		quota:  quota,
+		now:    time.Now,
+		log:    slog.New(slog.DiscardHandler),
+	}
+	p.fixedNowUnixNano.Store(math.MinInt64)
+	p.settings.Store(persona.DefaultSettings())
+	p.sim = clientsim.New(clientsim.Config{
+		Endpoints:       normEP,
+		OfficialVersion: OfficialVersion,
+		Clock:           p.currentTime,
+		Settings:        p.Settings,
+		BridgeActive:    func() bool { return p.bridge != nil },
+	})
+	p.acct = acctpkg.NewService(acctpkg.ServiceConfig{
+		Endpoints:   normEP,
+		Host:        p.Host,
+		Settings:    p.Settings,
+		Now:         p.currentTime,
+		Log:         func() *slog.Logger { return p.log },
+		DecorateAux: p.sim.AuxDecorator(),
+	})
+	p.registerRoutes()
+	return p, nil
+}
+
+// Init starts the optional bundled sub2api-codex-cli transport bridge and
+// initializes multi-node client simulation (including the host KV CAS grant probe).
+func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
+	p.host = h
+	if l := h.Logger(); l != nil {
+		p.log = l
+	}
+	b, err := clibridge.MaybeStart(ctx, clibridge.Config{
+		Label:             "codex",
+		BinaryName:        "sub2api-codex-cli",
+		EnvOverride:       "SUB2API_CODEX_CLI",
+		BridgeTokenEnv:    "SUB2API_CODEX_BRIDGE_TOKEN",
+		ExtraInheritedEnv: []string{"CODEX_CA_CERTIFICATE"},
+		OnStdoutLine:      p.sim.ObserveBridgeLine,
+		Logger:            p.log,
+	}.WithWebSocket())
+	if err != nil {
+		return err
+	}
+	p.bridge = b
+	if err := p.sim.Init(ctx, h); err != nil {
+		if p.bridge != nil {
+			_ = p.bridge.Close()
+			p.bridge = nil
+		}
+		return err
+	}
+	return nil
+}
+
+// Configure validates and applies updated plugin settings and refreshes WebSocket capability.
+func (p *Plugin) Configure(ctx context.Context, cfg pluginsdk.Config) error {
+	s, _, err := persona.ParseAndValidateSettings(cfg.JSON)
+	if err != nil {
+		return err
+	}
+	p.settings.Store(s)
+	p.bridge.SetWebSocket(p.UpstreamWebSocket())
+	p.sim.Configure(ctx, s)
+	return nil
+}
+
+// ValidateSettings validates submitted plugin settings and returns normalized JSON when trimmed.
+func (p *Plugin) ValidateSettings(_ context.Context, cfg pluginsdk.Config) (json.RawMessage, error) {
+	_, norm, err := persona.ParseAndValidateSettings(cfg.JSON)
+	return norm, err
+}
+
+// UpstreamTransport reports the local sub2api-codex-cli transport descriptor to core.
+func (p *Plugin) UpstreamTransport() *pluginv1.UpstreamTransport {
+	return p.bridge.UpstreamTransport()
+}
+
+// UpstreamWebSocket reports whether native Responses WebSocket is active for this instance.
+func (p *Plugin) UpstreamWebSocket() bool {
+	return p.helperWebSocket() && p.Settings().EffectiveNativeWebSocket()
+}
+
+func (p *Plugin) helperWebSocket() bool {
+	if p.helperWS != nil {
+		return p.helperWS()
+	}
+	return p.bridge != nil
+}
+
+// Health checks the local sub2api-codex-cli bridge health.
+func (p *Plugin) Health(ctx context.Context) (*pluginv1.HealthResponse, error) {
+	return p.bridge.Health(ctx)
+}
+
+// Shutdown aborts in-flight background telemetry HTTP requests first, closes the
+// local CLI bridge, and then drains remaining simulator shards and cluster locks.
+func (p *Plugin) Shutdown(ctx context.Context) error {
+	p.sim.StopBackground()
+	var bridgeErr error
+	if p.bridge != nil {
+		bridgeErr = p.bridge.Close()
+	}
+	simErr := p.sim.Shutdown(ctx)
+	return errors.Join(simErr, bridgeErr)
+}
+
+// Host returns the bound pluginsdk.Host, or nil before Init.
+func (p *Plugin) Host() pluginsdk.Host { return p.host }
+
+// Simulator returns the underlying client simulation facade.
+func (p *Plugin) Simulator() *clientsim.Simulator { return p.sim }
+
+// AccountService returns the underlying account route and quota service.
+func (p *Plugin) AccountService() *acctpkg.Service { return p.acct }
+
+// Settings returns the active plugin settings snapshot.
+func (p *Plugin) Settings() *persona.Settings {
+	if s := p.settings.Load(); s != nil {
+		return s
+	}
+	return persona.DefaultSettings()
+}
+
+func (p *Plugin) responsesURL() string {
+	return p.ep.ChatGPT + "/backend-api/codex/responses"
 }
 
 func (p *Plugin) currentTime() time.Time {
@@ -118,123 +182,4 @@ func (p *Plugin) currentTime() time.Time {
 		return time.Unix(0, ns).UTC()
 	}
 	return p.now()
-}
-
-// New returns the plugin talking to the production endpoints.
-func New(manifestJSON []byte) (*Plugin, error) {
-	return NewWithEndpoints(DefaultEndpoints, manifestJSON)
-}
-
-// NewWithEndpoints returns the plugin talking to ep.
-func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
-	quota, err := quotaHeaders(manifestJSON)
-	if err != nil {
-		return nil, err
-	}
-	p := &Plugin{
-		Router: pluginsdk.NewRouter(),
-		ep: Endpoints{
-			Auth:    strings.TrimRight(ep.Auth, "/"),
-			ChatGPT: strings.TrimRight(ep.ChatGPT, "/"),
-		},
-		quota: quota,
-		now:   time.Now,
-		log:   slog.New(slog.DiscardHandler),
-	}
-	p.fixedNowUnixNano.Store(math.MinInt64)
-	p.settings.Store(defaultSettings())
-	p.Handle(http.MethodPost, "/auth/device/start", p.handleDeviceStart)
-	p.Handle(http.MethodPost, "/auth/device/poll", p.handleDevicePoll)
-	p.Handle(http.MethodPost, "/auth/codex/start", p.handleCodexStart)
-	p.Handle(http.MethodPost, "/auth/codex/exchange", p.handleCodexExchange)
-	p.Handle(http.MethodPost, "/reset-credits/list", p.handleResetList)
-	p.Handle(http.MethodPost, "/reset-credits/consume", p.handleResetConsume)
-	p.Handle(http.MethodPost, "/reset-credits/summary", p.handleResetSummary)
-	p.Handle(http.MethodGet, DefaultAgentPath, p.handleDefaultAgent)
-	p.installDefaultTelemetryHooks()
-	return p, nil
-}
-
-// Init implements pluginsdk.Initializer.
-func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
-	p.host = h
-	if l := h.Logger(); l != nil {
-		p.log = l
-	}
-	// The bundled helper serves the WebSocket upgrade GET /ws (CONTRACTS
-	// §157): declared at InitHost; the "native WebSocket" setting is applied
-	// after Configure (UpstreamWebSocket).
-	b, err := clibridge.MaybeStart(ctx, clibridge.Config{
-		Label:             "codex",
-		BinaryName:        "sub2api-codex-cli",
-		EnvOverride:       "SUB2API_CODEX_CLI",
-		BridgeTokenEnv:    "SUB2API_CODEX_BRIDGE_TOKEN",
-		ExtraInheritedEnv: []string{"CODEX_CA_CERTIFICATE"},
-		Zstd: &pluginv1.ZstdCompressionRule{
-			PathSuffixes: []string{"/backend-api/codex/responses"},
-			JsonOnly:     true,
-			MinBytes:     1,
-		},
-		OnStdoutLine: p.onBridgeStdoutLine,
-		Logger:       p.log,
-	}.WithWebSocket())
-	if err != nil {
-		return err
-	}
-	p.bridge = b
-	if th := p.telemetry.Load(); th != nil && th.OnInit != nil {
-		if err := th.OnInit(ctx, h); err != nil {
-			if p.bridge != nil {
-				_ = p.bridge.Close()
-				p.bridge = nil
-			}
-			return err
-		}
-	}
-	return nil
-}
-
-var _ pluginsdk.HealthChecker = (*Plugin)(nil)
-
-// Health implements pluginsdk.HealthChecker.
-func (p *Plugin) Health(ctx context.Context) (*pluginv1.HealthResponse, error) {
-	return p.bridge.Health(ctx)
-}
-
-// UpstreamTransport implements pluginsdk.UpstreamTransportProvider. At
-// InitHost its websocket capability only says whether the helper speaks
-// WebSocket: the settings switch is not known before Configure, so the
-// effective capability is reported after each Configure (UpstreamWebSocket).
-func (p *Plugin) UpstreamTransport() *pluginv1.UpstreamTransport {
-	return p.bridge.UpstreamTransport()
-}
-
-// helperWebSocket reports whether the running helper relays native
-// WebSocket.
-func (p *Plugin) helperWebSocket() bool {
-	if p.helperWS != nil {
-		return p.helperWS()
-	}
-	// The bundled helper always serves /ws (started WithWebSocket); the
-	// transport's bit itself follows the setting (SetWebSocket).
-	return p.bridge != nil
-}
-
-// UpstreamWebSocket is the native WebSocket capability reported to the core
-// after each Configure (Configure sets it on the bridge, whose transport the
-// SDK reports as ConfigureResponse.upstream_websocket, CONTRACTS §157.1): the helper supports it and the "native WebSocket"
-// setting (default on) allows it. Off, the core falls back to its HTTP
-// bridge for WebSocket clients.
-func (p *Plugin) UpstreamWebSocket() bool {
-	return p.helperWebSocket() && p.settings.Load().nativeWebSocket()
-}
-
-// Shutdown implements pluginsdk.Shutdowner.
-func (p *Plugin) Shutdown(ctx context.Context) error {
-	bridgeErr := p.bridge.Close()
-	var hookErr error
-	if th := p.telemetry.Load(); th != nil && th.OnShutdown != nil {
-		hookErr = th.OnShutdown(ctx)
-	}
-	return errors.Join(hookErr, bridgeErr)
 }
