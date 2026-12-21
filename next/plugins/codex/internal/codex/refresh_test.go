@@ -104,8 +104,12 @@ func TestParseRefreshResponse(t *testing.T) {
 		if patch["access_token"] != "at-new" || patch["refresh_token"] != "rt-new" || patch["id_token"] != tok ||
 			patch["expires_at"] != float64(testNow.Unix()+3600) || patch["email"] != "me@example.com" ||
 			patch["chatgpt_account_id"] != "acct-2" || patch["plan_type"] != "pro" ||
-			patch["installation_id"] != installationID(7) || len(patch) != 8 {
+			patch["installation_id"] != installationID(7) || len(patch) != 9 {
 			t.Fatalf("%s patch = %v", typ, patch)
+		}
+		// The new id_token carries no billing period: the stored one is removed (null).
+		if v, ok := patch["subscription_active_until"]; !ok || v != nil {
+			t.Fatalf("%s patch subscription_active_until = %v (present %v)", typ, v, ok)
 		}
 	}
 

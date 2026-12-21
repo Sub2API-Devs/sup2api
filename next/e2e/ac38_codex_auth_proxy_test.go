@@ -58,8 +58,8 @@ func codexDeviceLogin(t testing.TB, admin *Session, choice map[string]any) gjson
 }
 
 // expectAuthCalls requires the requests to the authorization server since
-// mark to be paths, in order, the plugin's own (Originator), over TLS, and
-// all through the proxy or all direct.
+// mark to be paths, in order, sent with raw HttpClientBuilder headers (no
+// Originator, [P2] F-5), over TLS, and all through the proxy or all direct.
 func expectAuthCalls(t testing.TB, m *Mock, mark int64, proxied bool, paths ...string) []MockRequest {
 	t.Helper()
 	var calls []MockRequest
@@ -72,7 +72,7 @@ func expectAuthCalls(t testing.TB, m *Mock, mark int64, proxied bool, paths ...s
 		t.Fatalf("requests to %s = %d, want %v: %+v", codexAuthHost, len(calls), paths, calls)
 	}
 	for i, r := range calls {
-		if r.Path != paths[i] || r.Method != http.MethodPost || !r.TLS || r.Proxied != proxied || r.Header("originator") != "codex_cli_rs" {
+		if r.Path != paths[i] || r.Method != http.MethodPost || !r.TLS || r.Proxied != proxied || r.Header("originator") != "" {
 			t.Fatalf("request %d to %s: %s %s tls=%v proxied=%v originator=%q, want POST %s proxied=%v",
 				i, codexAuthHost, r.Method, r.Path, r.TLS, r.Proxied, r.Header("originator"), paths[i], proxied)
 		}

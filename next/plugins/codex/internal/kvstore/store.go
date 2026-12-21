@@ -29,6 +29,12 @@ const (
 	DefaultCASRetries = 24
 	// MaxFallbackTTL caps local L1 fallback lifetime during transient KV outages.
 	MaxFallbackTTL = 20 * time.Second
+	// AlwaysRevalidate as a GetManyWithSoftMaxAge soft age re-reads the key
+	// from Host.KV on every call, in the same batch as the misses; the L1
+	// copy only answers when that read fails. For state another node may
+	// have just written: a peer's L1 follows its broadcast, which can arrive
+	// after the next request.
+	AlwaysRevalidate time.Duration = -1
 
 	maxBatchKeys  = 512
 	maxBatchBytes = 3 << 20

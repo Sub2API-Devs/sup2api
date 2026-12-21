@@ -71,6 +71,7 @@
   - `chatgpt_account_id`（两种类型都有）。
   - `installation_id`（UUID v4，0.3.0 起持久化，0.3.1 起新建表单立即预生成）：新建账号打开 `CodexAuthForm` 时前端立即预生成随机 UUID v4 填入表单（支持手动修改或点击“重新生成”），授权成功（`/auth/device/poll`、`/auth/codex/exchange`）或保存凭证（`ValidateCredentials`）时原样保留合法 UUID v4（仅在 API 直接调用未传时才随机生成）并随凭证存入 `sup2api`（`accounts.credentials_enc`），重新授权与刷新令牌时保留原值。
   - `user_agent`、`originator`：账号自己的客户端标识（第 20、26 节），表单里填（授权时每次调用带上表单此刻的值，非空时一并写入授权返回的凭证对象）；空或没有时用插件设置的值，再缺省用官方默认标识。0.7.9 起保存的 `user_agent` 括号里的系统必须是 Linux，官方形状的版本号发送时换成当前官方版本（第 47 节）。
+  - `subscription_active_until`（0.8.4 起，非敏感）：ChatGPT 本期订阅的结束时间（RFC 3339 UTC），与 `plan_type` 取自同一个 `id_token` 的 `https://api.openai.com/auth` claim（`chatgpt_subscription_active_until`），见第 54 节。
   - `frozen_user_agent`：User-Agent 冻结写入的值（只由 `cmd/codex-freeze-agent` 写，用于回退，第 47.4 节）；插件运行时不读它。
   - ~~`chatgpt_siwc`：`client_id`、`ext_agent_host_id`、`scopes`~~（已删除）。
 - 网络权限（与 manifest 一致）：0.2.0 起没有 `net`（平台插件不得申请普通 `net`；0.3.0 起声明极高风险宿主权限 `exec` 与无 `scope` 的 `net.direct`，由随包 `sub2api-codex-cli` 直接建立外部连接并自动应用核心下发的账号代理，见第 26 节）。`auth.openai.com`、`chatgpt.com` 列在 `externalServices`：授权请求是带代理票据的取回（第 19 节），上游请求、令牌刷新与重置次数请求都经账号代理发出。（0.2.0 之前 `net` 只有 `auth.openai.com`，授权请求由插件直连。）不访问 `api.openai.com`，没有模型列表（控制台用 manifest 默认模型），也没有用量查询（窗口由核心从响应头采样，第 13 节）。
@@ -1102,3 +1103,46 @@
        [otel]
        metrics_exporter = "none"
        ```
+
+## 54. 0.8.4：账号列表与详情显示订阅等级和到期时间（2026-12-21，用户要求，讨论串 #97；只改 codex 插件，核心、SDK、proto 与数据库迁移不变，`hostCompat` 仍为 `>=0.3.21 <0.4.0`，`hostUICompat` 仍为 `^4.0`；无迁移，可滚动/热升级）
+
+### 54.1 数据来源与口径
+
+- **不新增任何上游请求**：OpenAI 签发的 `id_token` 的 `https://api.openai.com/auth` claim 里本来就有 `chatgpt_plan_type`、`chatgpt_subscription_active_start`、`chatgpt_subscription_active_until`、`chatgpt_subscription_last_checked`。插件只读其中的 `chatgpt_subscription_active_until`（`account.JWTIdentity.SubscriptionActiveUntil`，按 RFC 3339 解析后统一成 UTC，格式错误或缺失为空；只读 `id_token`，不读 access token）。不照搬旧版 `backend/` 的 `accounts/check/v4`、`/subscriptions` 与 Firefox 指纹；codex 对上游的请求口径不变。是否自动续费、是否试用期令牌里没有，不展示。
+- **凭证字段** `subscription_active_until`（非敏感，不在 `sensitiveFields`）：
+  - 登录（`credentialsFromToken`，设备码与 Sign in with Codex 相同）写入；
+  - 刷新（`ParseRefreshResponse`）：应答带新 `id_token` 时用它覆盖（新 `id_token` 里没有该字段时补丁写 `null` 删除旧值，保证套餐与到期来自同一个 `id_token`）；没有新 `id_token` 时保留旧值（补丁里不出现）；
+  - 保存（`ValidateCredentials`）：提交了非掩码的 `id_token`（核心会先把 `******` 还原成库里的值）时按它填写或覆盖；其余情况只校验（必须是字符串、RFC 3339）并规范成 UTC。
+- **数据新鲜度**：跟着令牌刷新走（核心定时扫描，access token 将到期时刷新；401 时立即刷新；控制台可手动刷新令牌）。到期日已过、令牌还没刷新时账号可能已经自动续费，所以界面显示“待核验”，不判为“已过期”。
+
+### 54.2 KV 缓存与只读路由
+
+- 插件 KV，namespace `subscription`，key 为账号 id，值 `{"plan", "active_until", "updated_at"}`（`account.Subscription`），TTL 30 天，读写在 `internal/account/subscription_cache.go`；批量读与重置次数共用 `loadCachedMany`（一次 `KVGetMany`）。
+- 写入：刷新成功（`Plugin.ParseRefreshResponse`，套餐取新令牌，缺失时取旧凭证；到期见上）；用量查询（`ParseAndCacheQuotaResponse`，即控制台“刷新用量”与重置后的用量重读）：取账号当前凭证（可读的 `id_token` 优先，否则存的 `plan_type`、`subscription_active_until`），`wham/usage` 应答带 `plan_type` 时套餐以它为准（更新，能看出已降为 Free）。两者都不知道时不写。KV 失败只记 warn。
+- 路由 `POST /subscription/summary` `{account_ids}` → `{accounts: {"<id>": {plan?, active_until?, updated_at}}}`：`scope: admin`，**新权限 `codex:view`**（低风险，默认 admin、operator，与 `codex:reset` 同样的默认，升级时按 CONTRACTS §5.7 自动沿用，不需要重新同意），`accounts: {action: "read", from: ["body:account_ids"]}`（核心先确认调用者能读这些账号）。插件路由的 `permission` 只能写插件自己的权限 key（核心按 `p:<插件>:<key>` 判定），所以设计稿里写的“复用核心 `accounts:read`”无法直接做到，改为 `codex:view` + 账号读校验。路由只读 KV：不发上游请求、不读账号凭证（`Host.Account` 每次都写审计，不用作回退）；没有调用者 401，超过 500 个账号 400，宿主未就绪 503，没缓存的账号不出现在应答里。
+- **存量账号**：0.8.4 之前的账号没有 KV，也没有 `subscription_active_until` 字段，列表先显示“未知套餐”。下一次令牌刷新（自动或手动“刷新令牌”）或一次“刷新用量”后就有数据：两者都会从账号已存的 `id_token` 读出套餐与到期，不必重新授权。编辑账号并保存也会把字段补进凭证（但不写 KV）。
+
+### 54.3 界面
+
+- 列表：`account.list.quota` 插槽新增 `CodexPlanBadge`（权限 `codex:view`，排在 `CodexResetBadge` 前面，同一行、不换行）。套餐徽章 `SChip xs`：Free 灰（neutral），Go、Plus 天蓝（info），Pro、Pro 5x（`prolite`）、Pro Max 紫（accent），Team、Business、Enterprise、Edu 等工作区套餐 primary；未知套餐虚线灰；名称映射沿用 `plan.<id>` 词条（`prolite` 改为“Pro 5x”，`hc` → Enterprise，`education` → Edu），未收录的值首字母大写，超过 12 个字符截断、悬停看全名。到期文字：>7 天灰色“剩 N 天”；≤7 天琥珀“剩 N 天”；≤24 小时红色“今天到期 / 明天到期”；到期已过且仍是付费套餐琥珀“待核验”（悬停显示原到期日与“可能已自动续费，刷新令牌后确认”）；Free 且有过到期日（已过）红色“订阅已结束”（悬停显示结束日期）；从未付费的 Free 只有徽章；知道套餐不知道到期灰色“到期 —”（悬停“刷新令牌后显示”）；都不知道只显示虚线“未知套餐”。summary 还没回答（首屏请求未返回）或请求失败时什么都不显示，回答后才区分有数据与“未知套餐”（详情卡片同样）。同一 tick 的各行合并成一次 `POST /subscription/summary`（每 500 个账号一批，`summaryCache.ts`，重置次数徽章也改用它）。
+- 详情：codex 详情标签页（`CodexResetTab`）顶部加“订阅”卡片（`CodexSubscriptionCard`，没有 `codex:view` 时不显示），只两行：订阅等级、订阅到期（绝对时间 + 状态；待核验时日期加删除线）。编辑表单 `CodexAuthForm` 的“当前授权”面板加一行“订阅到期”，读凭证里的 `subscription_active_until`。
+- 不做筛选、排序、到期提醒（会动核心）。Team / Business 等工作区账号的到期时间口径（工作区计费周期还是个人订阅）需要上线后用真实账号核对。
+
+### 54.4 测试
+
+- Go：`internal/account/subscription_test.go`（`id_token` 订阅到期的有 / 无 / 格式错 / 非字符串 / 只在 access token 里；登录写入；`ValidateCredentials` 填写、覆盖旧值、掩码时规范化与格式错误拒绝；刷新时新 `id_token` 覆盖、无 `id_token` 保留、失败不出快照；KV + 路由：无数据为空、用量应答的 `plan_type` 优先、去重与非正整数过滤、不发上游请求、刷新快照覆盖、请求体非法与超过 500 个 400、无调用者 401、无宿主 503），`internal/codex/refresh_test.go`（补丁删除旧到期），`manifest_test.go`（新路由、`codex:view` 默认与风险、插槽顺序）。
+- 界面：`CodexPlanBadge.spec.ts`（>7 天、≤7 天、≤24 小时今天 / 明天、待核验、订阅已结束、从未付费的 Free、到期未知、未知套餐、工作区配色与长名截断、阈值边界、一页只发一次请求；详情卡片的待核验与无权限时不请求）。
+
+### 54.5 修复：跨节点 Cookie 罐每个请求回读 Redis
+
+- **现象**：CI 的 `TestCodexCrossNodeSharedState` ③ 自 0.8.0（12-19）起时好时坏，例如 `node 2 request 10: Cookie "__oailb=oailb-0008; ..."，want ... __oailb=oailb-0009`：另一节点的请求带的是落后一轮的 `__oailb`。
+- **根因**：0.8.0 把共享状态迁进 Go 后，节点间的一致靠“进程内 L1 + `state.v1` 广播 + 20 秒软重验”（`kvstore.GetManyWithSoftMaxAge`）。节点 A 收到响应后把 Cookie 罐 CAS 进 Redis 再广播；节点 B 的 L1 只在广播送达（核心经 Redis 订阅、再起 goroutine 调插件 `OnBroadcast`）后才更新。B 在这之前处理同一账号的下一个请求时，`PrepareTurnState` 的预取命中 B 自己上一轮留下的 L1（未满 20 秒不回读），于是发出 B 上一轮的 `__oailb`。测试等到 Redis 里有新值就发下一个请求，赶上广播还没送达就失败；在插件 `OnBroadcast` 里人为加 300 毫秒延迟可以稳定复现。
+- **修法**：`kvstore.AlwaysRevalidate` 软重验期：键每次都放进同一次 `KVGetMany` 回读 Redis（读到就以 Redis 为准；键已不存在时丢掉 L1 副本；读失败才用 L1 副本，与原来预取失败时一样）。`batchPrefetchTurnKeys` 与 `LoadCookieJar` 的 Cookie 罐键改用它；其他键（槽位表、`thr:meta`、推理缓存、WebSocket 租约等）仍是 20 秒软重验。代价：请求开头那次 `KVGetMany` 不再能整个省掉（之前全部 L1 命中时为零次）。同一节点收到 `Set-Cookie` 时先改 L1（`ApplyCookieUpdatesL1Fast`）、随后在分片里 CAS 进 Redis；在这两步之间到达本节点的请求现在读到的是 Redis 里上一版的罐，与 0.7.x 每请求读 Redis 时的语义相同。
+- **测试**：`internal/kvstore` `TestAlwaysRevalidateReadsThroughFreshL1`（L1 新鲜时仍取 Redis 的值、Redis 键已删时丢掉 L1、Redis 出错时退回 L1）；`TestCodexCrossNodeSharedState` 在 `OnBroadcast` 加 300 毫秒延迟时修复前必败、修复后通过。
+
+## 55. 0.8.4 补充：授权地址参数顺序对齐 `codex-rs` `rust-v0.179.0`，以及有意不照搬的两项机制（2026-12-21，讨论串 #98；随 0.8.4 一同发布，`hostCompat` 仍为 `>=0.3.21 <0.4.0`；无数据库迁移，可滚动/热升级）
+
+1. **`AuthorizeURL` 查询参数固定顺序**：Sign in with Codex 的授权地址改用 `EncodeOrderedForm`，按官方 `login/src/oauth/authorization.rs:21-41`、`login/src/server.rs:664-680` 的顺序输出 10 个查询参数（`response_type`、`client_id`、`redirect_uri`、`code_challenge`、`code_challenge_method`、`state`、`scope`、`id_token_add_organizations`、`codex_cli_simplified_flow`、`originator`），不再经 Go `url.Values.Encode()` 按字典序重排。Go 插件（`internal/account/login_codex.go`）与独立 CLI（`next/codex-cli/src/standalone/auth/pkce.rs`）都有顺序回归单测。
+2. **设计边界：有意不照搬的两项机制**（防止以后误当成“漏对齐”补回来）：
+   - **不发浏览器 OAuth 的二次 `token-exchange`（`obtain_api_key`）**：官方 `login_server_e2e.rs:230-233` 已把它标为待移除的旧遗留流程；ChatGPT 订阅模式（`AuthMode::Chatgpt`）完全不用换回的 API Key，设备码登录（`device_code_auth.rs:226`）也不发。省略它，慢代理就拖不垮授权码已被消费的登录会话，也不会在绑定了 Platform 组织的账号上签发用不到的孤儿 API Key。
+   - **保存账号、定时刷额度、测试连接、`modelcheck` 探测都不旁路唤醒后台客户端进程**：官方 `codex login` 子命令（`cli/src/login.rs:201-212`）凭证落盘后直接退出，不发握手。网关只在真实对话流量经 `RecordDispatchedTurn` 进来时拉起 `OwnerSupervisor`，避免批量导入/编辑账号或周期性探测造成“进程启动 + 15 分钟心跳 + 零对话事件”的异常特征，也让空闲账号在 Redis 里不驻留明文令牌。
