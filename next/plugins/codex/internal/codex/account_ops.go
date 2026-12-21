@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"cmp"
 	"context"
 
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
@@ -29,9 +30,15 @@ func (p *Plugin) ParseRefreshResponse(ctx context.Context, in *pluginv1.ParseRef
 	return out.Result, nil
 }
 
-// BuildQuotaRequest implements pluginsdk.QuotaReader and decorates auxiliary cookies/ObsCtx.
+// BuildQuotaRequest implements pluginsdk.QuotaReader, decorates auxiliary cookies/ObsCtx
+// and hands the account's credentials to the initial cold-boot coordination.
 func (p *Plugin) BuildQuotaRequest(ctx context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
-	return acctpkg.BuildQuotaRequest(ctx, in, p.ep.ChatGPT, p.Settings(), p.sim.AuxDecorator())
+	out, err := acctpkg.BuildQuotaRequest(ctx, in, p.ep.ChatGPT, p.Settings(), p.sim.AuxDecorator())
+	if err == nil {
+		creds, _ := acctpkg.ParseCredentials(in.GetAccount().GetCredentialsJson())
+		p.sim.OnQuotaAccountTouch(ctx, in.GetAccount(), creds, "")
+	}
+	return out, err
 }
 
 // ParseQuotaResponse implements pluginsdk.QuotaReader, caching any reset-credit count
@@ -41,9 +48,12 @@ func (p *Plugin) ParseQuotaResponse(ctx context.Context, in *pluginv1.ParseQuota
 	if err != nil {
 		return nil, err
 	}
+	creds, _ := acctpkg.ParseCredentials(in.GetAccount().GetCredentialsJson())
 	if out.ObservedPlanType != "" {
-		creds, _ := acctpkg.ParseCredentials(in.GetAccount().GetCredentialsJson())
 		p.sim.OnQuotaPlanObserved(ctx, in.GetAccount(), creds, out.ObservedPlanType)
+	}
+	if out.Result.GetErrorType() == pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
+		p.sim.OnQuotaAccountTouch(ctx, in.GetAccount(), creds, cmp.Or(out.ObservedPlanType, creds.PlanType))
 	}
 	return out.Result, nil
 }
