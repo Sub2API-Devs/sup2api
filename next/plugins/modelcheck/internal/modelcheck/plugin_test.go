@@ -591,7 +591,8 @@ func TestPeriodicQueuesEveryTarget(t *testing.T) {
 	if r := e.results(nil); r.Stats != (counts{Total: 1, Matched: 1}) {
 		t.Fatalf("results = %+v", r.Stats)
 	}
-	// Disabled: nothing is queued.
+	// Disabled: nothing is queued for an unscoped run, while targeting an
+	// account refuses with verification_disabled.
 	e.putConfig(func(c *rules.Config) { c.Enabled = false })
 	var run struct {
 		Queued int `json:"queued"`
@@ -600,6 +601,60 @@ func TestPeriodicQueuesEveryTarget(t *testing.T) {
 	if run.Queued != 0 || len(e.tasks.take()) != 0 {
 		t.Fatalf("queued while disabled = %d", run.Queued)
 	}
+}
+
+// TestRunTargetedAccountRefusesWhenNothingQueued: targeting specific accounts
+// (the account list's row/bulk action or the detail tab) refuses with an
+// explicit error code instead of silently answering {"queued": 0} when no
+// (account, model) pair can be queued.
+func TestRunTargetedAccountRefusesWhenNothingQueued(t *testing.T) {
+	e := newEnv(t)
+	cat := serveStatuses(e)
+
+	expectErrCode := func(body any, wantCode string) {
+		t.Helper()
+		resp := e.h.Do("POST", "/run", nil, body)
+		if int(resp.GetStatus()) != http.StatusBadRequest {
+			t.Fatalf("POST /run %+v: status %d, want 400: %s", body, resp.GetStatus(), resp.GetBody())
+		}
+		var env struct {
+			Error struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(resp.GetBody(), &env); err != nil {
+			t.Fatal(err)
+		}
+		if env.Error.Code != wantCode || env.Error.Message == "" {
+			t.Fatalf("POST /run %+v: code %q msg %q, want %q", body, env.Error.Code, env.Error.Message, wantCode)
+		}
+	}
+
+	// Uncovered inspectable account -> not_configured.
+	expectErrCode(map[string]any{"account_ids": []int64{10}}, "not_configured")
+	// Account without a native dialogue protocol (40) or with image-only models (50) -> no_native_protocol.
+	expectErrCode(map[string]any{"account_ids": []int64{40}}, "no_native_protocol")
+	expectErrCode(map[string]any{"account_ids": []int64{50}}, "no_native_protocol")
+
+	// Exempt account -> account_exempt.
+	e.putConfig(func(c *rules.Config) {
+		c.Groups = []rules.GroupRule{{GroupID: 1, Scope: rules.ScopeAll, Models: []string{"gpt-5"}}}
+		c.Accounts = map[string]rules.AccountOverride{"10": {Mode: rules.ModeExempt}}
+	})
+	expectErrCode(map[string]any{"account_ids": []int64{10}}, "account_exempt")
+
+	// Covered account whose status switch is off -> status_not_verified.
+	cat.set(20, rules.StatusDisabled)
+	expectErrCode(map[string]any{"account_ids": []int64{20}}, "status_not_verified")
+
+	// Covered active account with a model filter matching nothing -> nothing_to_verify.
+	cat.set(20, rules.StatusActive)
+	expectErrCode(map[string]any{"account_ids": []int64{20}, "models": []string{"claude-opus"}}, "nothing_to_verify")
+
+	// Master switch off -> verification_disabled.
+	e.putConfig(func(c *rules.Config) { c.Enabled = false })
+	expectErrCode(map[string]any{"account_ids": []int64{20}}, "verification_disabled")
 }
 
 func status404(id string) error {

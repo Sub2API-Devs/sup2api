@@ -22,6 +22,7 @@ export const modelcheckUIPlugin = {
   name: { en: 'Model Verification', zh: '模型检测' },
   menus: [{ id: 'modelcheck', section: 'gateway', label: { en: 'Model Verification', zh: '模型检测' }, page: 'dashboard', icon: 'check' }],
   pages: { dashboard: { type: 'native', title: { en: 'Model Verification', zh: '模型检测' }, component: 'ModelCheckDashboard' } },
+  account_actions: [{ id: 'verify', label: { en: 'Verify models now', zh: '立即检测模型' }, icon: 'play', permission: 'modelcheck:manage', route: 'POST /run', bulk: true }],
   slots: [
     { slot: 'account.list.toolbar', component: 'ModelCheckMismatchChip', permission: 'modelcheck:read' },
     { slot: 'account.list.quota', component: 'ModelCheckAccountBadge', permission: 'modelcheck:read' },
@@ -291,6 +292,9 @@ on('POST', '/p/modelcheck/run', (req) => {
           : matched(t.model, 0.9 + Math.round(Math.random() * 80) / 1000, t.account.inspectable_models.filter((m) => m !== t.model).slice(0, 2).map((m, i): [string, number] => [m, 0.012 / (i + 1)]), 0)
       )
     }, 4000)
+  }
+  if (!picked.length && ids.size) {
+    return fail(400, 'not_configured', 'no model is configured to verify on this account; add a group rule or set account models first / 该账号尚未配置检测规则，请先在账号详情「模型检测」或「检测配置」中选择要检测的模型')
   }
   return { queued: picked.length }
 })

@@ -26,9 +26,9 @@ const zh = {
     now: '立即检测',
     retest: '重测',
     filtered: '立即检测筛选结果',
-    filteredConfirm: '对筛选到的 {n} 项（账号 × 模型）立即检测？检测在后台排队执行，会消耗这些账号的额度。',
     noAccounts: '没有账号符合搜索条件',
-    queued: '已加入检测队列：{n} 项'
+    queued: '已加入检测队列：{n} 项',
+    nothingQueued: '没有可入队的检测项，请检查检测总开关、账号状态开关或检测规则'
   },
   source: { account: '单账号配置', group: '分组 {name}' },
   stats: { total: '纳管总数', matched: '指纹相符', mismatched: '指纹不符', low_confidence: '置信度不足', insufficient: '样本不足', pending: '待检测' },
@@ -235,9 +235,9 @@ const en: typeof zh = {
     now: 'Check now',
     retest: 'Recheck',
     filtered: 'Check filtered now',
-    filteredConfirm: 'Check the {n} filtered (account, model) pairs now? The checks are queued in the background and use these accounts’ quota.',
     noAccounts: 'No account matches the search',
-    queued: 'Queued for checking: {n}'
+    queued: 'Queued for checking: {n}',
+    nothingQueued: 'Nothing to queue; check that verification, the account status switches and the rules cover eligible accounts'
   },
   source: { account: 'Account override', group: 'Group {name}' },
   stats: {

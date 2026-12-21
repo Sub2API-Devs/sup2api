@@ -621,7 +621,9 @@ export default {
   resetStatusConfirm: 'Restore "{name}" to enabled and clear its error reason and cooldown? The scheduling switch stays unchanged. If credentials are still invalid or upstream limits remain, the account may be automatically disabled or cooled down again.',
   resetStatusDone: 'Account status reset',
   pluginActions: {
-    done: '"{name}" completed'
+    done: '"{name}" completed',
+    queued: '"{name}" queued ({n})',
+    nothingQueued: '"{name}": nothing to queue'
   },
   credRefresh: {
     label: 'Token',

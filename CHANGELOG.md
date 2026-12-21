@@ -8,6 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### modelcheck 0.3.7 与控制台账号插件操作异步队列提示（未发布；无迁移，可滚动；插件协议 4、Host API 11 不变）
+
+- **发起模型检测免二次确认**（CONTRACTS §164.16）：移除 `modelcheck` 清单 `ui.accountActions` 中 `verify`（「立即检测模型」）的 `confirm` 字段及模型检测页「立即检测筛选结果」的 `host.confirm` 二次确认，点击即直接提交。
+- **定向账号空入队明确报错与异步队列如实反馈**（CONTRACTS §23.3、§164.16）：对指定账号调用 `POST /run` 时若因未配置检测规则、总开关关闭、账号状态未开启检测、账号已豁免或无原生对话协议导致 0 项入队，返回 `400` 明确原因而非静默返回 `{"queued": 0}`；控制台对返回 `{ queued }` 的异步插件操作如实提示“已加入后台队列（N 项）”，不再误报立即“已完成”，且账号列表行内徽标在 `running > 0` 时每 10 秒自动轮询刷新检测结果。
+
 ### 核心 0.3.23 与内置插件 modelcheck 0.3.6、dynweight 0.9.2、moderation 0.16.3（未发布；无迁移，可滚动；UI SDK 4.4.0，插件协议 4、Host API 11 不变）
 
 - **UI SDK 4.4.0 表格筛选条件与分页 URL 双向同步**（CONTRACTS §23.8、§173）：`@sub2api/host` 新增 `useUrlState(defaults, opts)` 并为 `useList` 扩展 `url?: boolean | ListUrlOptions`（首次请求前同步从 URL 水合筛选条件与页码/每页条数，默认值自动省略保持干净 URL，只增删本表自己的 query 参数、保留同路由无关参数，浏览器前进/后退自动还原重载）。**只有翻页走 `router.push`**（浏览器后退回到上一页），筛选变化、改每页条数、越界页自动退回末页都走 `router.replace`（连续输入不堆叠历史记录）；同一时刻多个表格的写入合并成一次导航，同路由其他代码改无关参数（如剥离跳入用的 `?account=`、切 `?tab=`）不会回滚表格状态；控制台同一页面只改 query 时不再滚回页首。`page_size` 上限从 500 改为 200（`MAX_PAGE_SIZE`，与核心和插件 SDK 的分页上限一致），页码越过末页时自动退到末页（主站与插件共用）。新增辅助导出 `urlInt`、`urlId`、`urlEnum`（URL 参数校验）、`useDraftFilters`（“下拉即查、搜索框提交才查”的草稿表单）、`peekHost`，以及类型 `UrlStateOptions<T>`、`ListUrlOptions<F>`；`parse` 改为增量覆盖（空串也会传入，返回 `undefined` 表示拒绝，未返回的键走内置转型）。`@sub2api/ui` 弹层外壳 `OverlaySurface` 从 `@sub2api/host` 导入 `URL_SCOPE_KEY`，自动隔离弹窗/抽屉内嵌表格；`SResourcePage` 新增可选 `url` 属性。

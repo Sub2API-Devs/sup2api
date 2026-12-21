@@ -245,7 +245,8 @@ export function useRun(reload: () => unknown) {
     busy.value = tag
     try {
       const r = await runChecks(body)
-      host.toast(host.t('run.queued', { n: r?.queued ?? 0 }), 'success')
+      const n = r?.queued ?? 0
+      host.toast(n > 0 ? host.t('run.queued', { n }) : host.t('run.nothingQueued'), n > 0 ? 'success' : 'warning')
       await reload()
       return true
     } catch (e) {

@@ -122,7 +122,6 @@ async function runFiltered() {
     host.toast(t('run.noAccounts'), 'warning')
     return
   }
-  if (!(await host.confirm({ message: t('run.filteredConfirm', { n: list.total.value }), confirmText: t('run.now') }))) return
   await run(body, 'filtered')
 }
 </script>
