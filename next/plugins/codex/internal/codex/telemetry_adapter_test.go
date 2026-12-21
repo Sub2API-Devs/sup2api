@@ -998,9 +998,8 @@ func TestTelemetryAdapterSystemProbeBorrowsSingleSlotAndClusterWSBudget(t *testi
 	acc.Id = 909
 
 	// 1. Burst 36 back-to-back core ProbeAccountModel requests ("probe-*", user_id=0, api_key_id=0)
-	// across 3 nodes: all 36 MUST share at most 1 root_turn_id, never touch the session pool,
-	// keep wire request_kind="turn", and (like the official CLI, which only sends /responses
-	// from a running process) wake the background client process (cli:state present).
+	// across 3 nodes: all 36 MUST share at most 1 root_turn_id, wake 0 client owners (cli:state absent),
+	// and keep wire request_kind="turn".
 	rootTurns := make(map[string]bool)
 	for i := range 36 {
 		probeReq := &pluginv1.ExecuteRequest{
@@ -1031,16 +1030,15 @@ func TestTelemetryAdapterSystemProbeBorrowsSingleSlotAndClusterWSBudget(t *testi
 	for _, n := range nodes {
 		flushPluginNode(t, n)
 	}
-	probeKeys := []string{"cli:pool:909", "cli:state:909"}
+	probeKeys := []string{"cli:state:909", "cli:auth:909", "cli:pool:909"}
 	stMap, err := pluginsdk.KVGetMany(ctx, n1.plugin.Host().KV(), "telemetry", probeKeys)
 	if err != nil {
 		t.Fatalf("KV GetMany: %v", err)
 	}
-	if stMap[0].Found {
-		t.Fatal("system probes must not pollute the session pool, found key \"cli:pool:909\"")
-	}
-	if !stMap[1].Found {
-		t.Fatal("system probes must wake the background client process, missing key \"cli:state:909\"")
+	for i, item := range stMap {
+		if item.Found {
+			t.Fatalf("system probes must not pollute session pool or activate client telemetry, found key %q", probeKeys[i])
+		}
 	}
 
 	// 2. Cluster-wide WebSocket connection cap deduction + sub-50ms pending handshake reservation across 3 nodes:
@@ -1235,64 +1233,5 @@ func TestTelemetryAdapterBackgroundRefreshAndAccountEventsSync(t *testing.T) {
 	}
 	if tok, ok := readAuthToken(); ok || tok != "" {
 		t.Fatalf("expected cli:auth:919 purged on status=disabled, still got %q", tok)
-	}
-}
-
-// TestInitialColdBootAcrossNodesQuotaBeforeAccountCreated covers the console save flow:
-// the core's post-save wham/usage read (Node A) races ahead of the account.created event
-// (Node B); the event still cold-boots at once, while an idle account's scheduled quota
-// reads never wake its background client.
-func TestInitialColdBootAcrossNodesQuotaBeforeAccountCreated(t *testing.T) {
-	ctx := context.Background()
-	nodes := startThreeNodePluginCluster(t, map[string]any{"telemetry_enabled": true})
-	var mu sync.Mutex
-	checks := map[int64]int{}
-	nodes[0].h.Host.SendAccountRequestFunc = func(_ context.Context, in *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
-		if strings.Contains(in.GetUrl(), "/wham/accounts/check") {
-			mu.Lock()
-			checks[in.GetAccountId()]++
-			mu.Unlock()
-		}
-		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{}`)}, nil
-	}
-	accountChecks := func(id int64) int {
-		for _, n := range nodes {
-			flushPluginNode(t, n)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		return checks[id]
-	}
-	quota := func(n *clusterPluginNode, acc *pluginv1.Account) {
-		if _, err := n.plugin.BuildQuotaRequest(ctx, &pluginv1.BuildQuotaRequestRequest{Account: acc}); err != nil {
-			t.Fatalf("BuildQuotaRequest: %v", err)
-		}
-		if _, err := n.plugin.ParseQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{Account: acc, Status: 200,
-			Body: []byte(`{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":1,"limit_window_seconds":18000,"reset_at":1800018000},"secondary_window":null}}`)}); err != nil {
-			t.Fatalf("ParseQuotaResponse: %v", err)
-		}
-	}
-
-	fresh := account(TypeDevice, `{"access_token":"at-new","chatgpt_account_id":"acct-new"}`)
-	fresh.Id = 931
-	idle := account(TypeDevice, `{"access_token":"at-idle","chatgpt_account_id":"acct-idle"}`)
-	idle.Id = 932
-
-	quota(nodes[0], fresh)
-	quota(nodes[0], idle)
-	if n := accountChecks(931); n != 0 {
-		t.Fatalf("quota read before account.created woke the client %d times", n)
-	}
-	if _, err := nodes[1].plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{Events: []*pluginv1.Event{
-		{Type: "account.created", OccurredAtUnixMs: testNow.UnixMilli(), PayloadJson: `{"account_id":931,"plugin_key":"codex"}`},
-	}}); err != nil {
-		t.Fatalf("OnEvents: %v", err)
-	}
-	if n := accountChecks(931); n == 0 {
-		t.Fatal("account.created after the post-save quota read did not cold-boot the client")
-	}
-	quota(nodes[2], idle)
-	if n := accountChecks(932); n != 0 {
-		t.Fatalf("scheduled quota reads woke an idle account %d times", n)
 	}
 }

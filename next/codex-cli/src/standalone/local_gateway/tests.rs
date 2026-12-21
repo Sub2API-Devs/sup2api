@@ -165,20 +165,6 @@ async fn standalone_pkce_and_device_login_auto_refresh_and_local_gateway_http() 
                             assert!(!has_ua);
                             let params: std::collections::HashMap<String, String> =
                                 url::form_urlencoded::parse(&body).into_owned().collect();
-                            if params.get("grant_type").map(String::as_str)
-                                == Some("urn:ietf:params:oauth:grant-type:token-exchange")
-                            {
-                                assert_eq!(params["client_id"], CODEX_CLIENT_ID);
-                                assert_eq!(params["requested_token"], "openai-api-key");
-                                assert_eq!(
-                                    params["subject_token_type"],
-                                    "urn:ietf:params:oauth:token-type:id_token"
-                                );
-                                assert!(!params["subject_token"].is_empty());
-                                return Ok(Response::new(full_body(
-                                    json!({"access_token": "sk-mock-api-key"}).to_string(),
-                                )));
-                            }
                             assert_eq!(params["grant_type"], "authorization_code");
                             assert_eq!(params["client_id"], CODEX_CLIENT_ID);
                             let code = &params["code"];

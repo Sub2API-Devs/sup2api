@@ -111,7 +111,6 @@ func (s *Simulator) SimulateTest(
 
 	urlStr := s.responsesURL()
 	s.DecorateAux(ctx, acc, creds, account.AuxKindTest, urlStr, shaped.Headers)
-	s.wakeClientProcess(ctx, acc, acc.GetId(), creds)
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        http.MethodPost,
 		Url:           urlStr,
@@ -176,15 +175,12 @@ func (s *Simulator) HandleBroadcast(ctx context.Context, topic string, payload [
 	return nil
 }
 
-// HandleEvents processes core account lifecycle events (created, deleted, status_changed,
-// updated); created and re-authorized accounts are armed for the initial cold boot.
+// HandleEvents processes core account lifecycle events (deleted, status_changed, updated).
 func (s *Simulator) HandleEvents(ctx context.Context, events []*pluginv1.Event) error {
 	svc := s.svc.Load()
 	if svc == nil {
 		return nil
 	}
-	arms := initialBootArms{}
-	defer s.flushInitialBootArms(ctx, svc, arms)
 	for _, ev := range events {
 		if ev == nil {
 			continue
@@ -198,25 +194,13 @@ func (s *Simulator) HandleEvents(ctx context.Context, events []*pluginv1.Event) 
 			continue
 		}
 		switch ev.GetType() {
-		case "account.created":
-			if accountEventSchedulable(payload) {
-				arms.arm(accountID, ev.GetOccurredAtUnixMs())
-			}
 		case "account.deleted":
 			svc.NotifyAccountChanged(ctx, accountID, true)
-			arms.disarm(ctx, svc, accountID)
 		case "account.status_changed":
-			disabled := !accountEventSchedulable(payload)
-			svc.NotifyAccountChanged(ctx, accountID, disabled)
-			if disabled {
-				arms.disarm(ctx, svc, accountID)
-			}
+			st := strings.ToLower(strings.TrimSpace(gjson.Get(payload, "status").String()))
+			svc.NotifyAccountChanged(ctx, accountID, st != "" && st != "active" && st != "cooldown")
 		case "account.updated":
-			reauth := accountUpdateInvalidatesAuth(payload)
-			svc.NotifyAccountChanged(ctx, accountID, reauth)
-			if reauth && accountEventSchedulable(payload) {
-				arms.arm(accountID, ev.GetOccurredAtUnixMs())
-			}
+			svc.NotifyAccountChanged(ctx, accountID, accountUpdateInvalidatesAuth(payload))
 		}
 	}
 	return nil
@@ -232,7 +216,6 @@ func (s *Simulator) OnRefreshSynced(ctx context.Context, acc *pluginv1.Account, 
 	}
 	if sync.PermanentRejected {
 		svc.NotifyAccountChanged(ctx, accountID, true)
-		svc.ClearPendingInitialBoot(ctx, accountID)
 		return
 	}
 	if sync.NewAccessToken == "" {
