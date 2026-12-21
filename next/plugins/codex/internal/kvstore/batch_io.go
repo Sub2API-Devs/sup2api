@@ -15,7 +15,8 @@ func (s *Store) GetMany(ctx context.Context, keys []string, ttls map[string]time
 }
 
 // GetManyWithSoftMaxAge serves unexpired L1 hits immediately and batches L1 misses
-// plus L1 entries older than softAges[key] into single-RPC KVGetMany chunks.
+// plus L1 entries older than softAges[key] (every entry for AlwaysRevalidate)
+// into single-RPC KVGetMany chunks.
 func (s *Store) GetManyWithSoftMaxAge(ctx context.Context, keys []string, ttls, softAges map[string]time.Duration) map[string][]byte {
 	out := make(map[string][]byte, len(keys))
 	if len(keys) == 0 {
@@ -55,7 +56,9 @@ func (s *Store) collectL1HitsAndMisses(
 			out[k] = append([]byte(nil), e.value...)
 			softAge := softAges[k]
 			_, isDirty := s.dirty[k]
-			if !hasBackend || isDirty || softAge <= 0 || e.cachedAtMs <= 0 || (nowMs-e.cachedAtMs) < softAge.Milliseconds() {
+			fresh := softAge != AlwaysRevalidate &&
+				(softAge <= 0 || e.cachedAtMs <= 0 || (nowMs-e.cachedAtMs) < softAge.Milliseconds())
+			if !hasBackend || isDirty || fresh {
 				continue
 			}
 			if softFallback == nil {

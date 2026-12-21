@@ -1133,3 +1133,9 @@
 - Go：`internal/account/subscription_test.go`（`id_token` 订阅到期的有 / 无 / 格式错 / 非字符串 / 只在 access token 里；登录写入；`ValidateCredentials` 填写、覆盖旧值、掩码时规范化与格式错误拒绝；刷新时新 `id_token` 覆盖、无 `id_token` 保留、失败不出快照；KV + 路由：无数据为空、用量应答的 `plan_type` 优先、去重与非正整数过滤、不发上游请求、刷新快照覆盖、请求体非法与超过 500 个 400、无调用者 401、无宿主 503），`internal/codex/refresh_test.go`（补丁删除旧到期），`manifest_test.go`（新路由、`codex:view` 默认与风险、插槽顺序）。
 - 界面：`CodexPlanBadge.spec.ts`（>7 天、≤7 天、≤24 小时今天 / 明天、待核验、订阅已结束、从未付费的 Free、到期未知、未知套餐、工作区配色与长名截断、阈值边界、一页只发一次请求；详情卡片的待核验与无权限时不请求）。
 
+### 54.5 修复：跨节点 Cookie 罐每个请求回读 Redis
+
+- **现象**：CI 的 `TestCodexCrossNodeSharedState` ③ 自 0.8.0（12-19）起时好时坏，例如 `node 2 request 10: Cookie "__oailb=oailb-0008; ..."，want ... __oailb=oailb-0009`：另一节点的请求带的是落后一轮的 `__oailb`。
+- **根因**：0.8.0 把共享状态迁进 Go 后，节点间的一致靠“进程内 L1 + `state.v1` 广播 + 20 秒软重验”（`kvstore.GetManyWithSoftMaxAge`）。节点 A 收到响应后把 Cookie 罐 CAS 进 Redis 再广播；节点 B 的 L1 只在广播送达（核心经 Redis 订阅、再起 goroutine 调插件 `OnBroadcast`）后才更新。B 在这之前处理同一账号的下一个请求时，`PrepareTurnState` 的预取命中 B 自己上一轮留下的 L1（未满 20 秒不回读），于是发出 B 上一轮的 `__oailb`。测试等到 Redis 里有新值就发下一个请求，赶上广播还没送达就失败；在插件 `OnBroadcast` 里人为加 300 毫秒延迟可以稳定复现。
+- **修法**：`kvstore.AlwaysRevalidate` 软重验期：键每次都放进同一次 `KVGetMany` 回读 Redis（读到就以 Redis 为准；键已不存在时丢掉 L1 副本；读失败才用 L1 副本，与原来预取失败时一样）。`batchPrefetchTurnKeys` 与 `LoadCookieJar` 的 Cookie 罐键改用它；其他键（槽位表、`thr:meta`、推理缓存、WebSocket 租约等）仍是 20 秒软重验。代价：请求开头那次 `KVGetMany` 不再能整个省掉（之前全部 L1 命中时为零次）。同一节点收到 `Set-Cookie` 时先改 L1（`ApplyCookieUpdatesL1Fast`）、随后在分片里 CAS 进 Redis；在这两步之间到达本节点的请求现在读到的是 Redis 里上一版的罐，与 0.7.x 每请求读 Redis 时的语义相同。
+- **测试**：`internal/kvstore` `TestAlwaysRevalidateReadsThroughFreshL1`（L1 新鲜时仍取 Redis 的值、Redis 键已删时丢掉 L1、Redis 出错时退回 L1）；`TestCodexCrossNodeSharedState` 在 `OnBroadcast` 加 300 毫秒延迟时修复前必败、修复后通过。

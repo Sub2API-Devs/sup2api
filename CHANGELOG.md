@@ -15,6 +15,7 @@
 - **数据来源**：OpenAI `id_token` 的 `chatgpt_subscription_active_until`，登录、刷新令牌、保存账号时写进凭证新字段 `subscription_active_until`（非敏感），刷新令牌与刷新用量时写进插件 KV；**不新增任何对 OpenAI 的请求**。新只读路由 `POST /subscription/summary` 与新权限 `codex:view`（低风险，默认 admin、operator，升级自动沿用）。
 - **存量账号**：升级后先显示“未知套餐”，下一次令牌刷新（自动或手动）或刷新用量后从已存的 `id_token` 补齐，不需要重新授权。
 - 套餐名 `prolite` 显示为“Pro 5x”（原“Pro Lite”）。详见 `next/docs/PLUGIN-CODEX.md` 第 54 节。
+- **修复：跨节点 Cookie 落后一轮**（0.8.0 起）：账号在一个节点收到的 Cloudflare / 负载均衡 Cookie（`__oailb` 等）写进 Redis 后，另一个节点在广播送达前处理同一账号的请求，仍用本机缓存里的旧 Cookie 罐（20 秒软重验期内不回读 Redis），上游看到的 `__oailb` 落后一轮。现在请求路径上的 Cookie 罐每次都在请求开头那一次 `KVGetMany` 里回读 Redis（Redis 读失败时才用本机缓存），其余共享状态仍是 20 秒软重验。CI 的 `TestCodexCrossNodeSharedState` ③ 因此时好时坏（自 12-19 起）。详见 `next/docs/PLUGIN-CODEX.md` 54.5。
 
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
 

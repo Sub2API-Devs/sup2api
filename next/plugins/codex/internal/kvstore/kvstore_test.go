@@ -623,6 +623,51 @@ func TestBatchIOListKeysAllTouchBackendTTLAndLocalLocks(t *testing.T) {
 	_ = lk2.Release(ctx)
 }
 
+// A key read with AlwaysRevalidate follows Host.KV even while its L1 copy is
+// fresh (a peer's write whose broadcast has not landed yet), drops the L1 copy
+// when the key is gone, and falls back to L1 only when the read fails.
+func TestAlwaysRevalidateReadsThroughFreshL1(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	backend := newFakeBackend(clock)
+	store := New(Config{Host: backend, Clock: clock, Namespace: "telemetry"})
+	ttls := map[string]time.Duration{"ck:1": time.Hour}
+	read := func(soft time.Duration) string {
+		return string(store.GetManyWithSoftMaxAge(ctx, []string{"ck:1"}, ttls, map[string]time.Duration{"ck:1": soft})["ck:1"])
+	}
+
+	store.PutL1("ck:1", []byte(`{"v":"mine"}`), time.Hour)
+	_ = backend.Set(ctx, "telemetry", "ck:1", []byte(`{"v":"peer"}`), time.Hour)
+	if got := read(20 * time.Second); got != `{"v":"mine"}` {
+		t.Fatalf("20s soft age with a fresh L1 = %s, want the L1 copy", got)
+	}
+	if got := read(AlwaysRevalidate); got != `{"v":"peer"}` {
+		t.Fatalf("AlwaysRevalidate = %s, want the peer's value from Host.KV", got)
+	}
+
+	store.PutL1("ck:1", []byte(`{"v":"mine"}`), time.Hour)
+	backend.mu.Lock()
+	backend.kvErr = errors.New("kv down")
+	backend.mu.Unlock()
+	if got := read(AlwaysRevalidate); got != `{"v":"mine"}` {
+		t.Fatalf("AlwaysRevalidate with Host.KV failing = %s, want the L1 copy", got)
+	}
+	backend.mu.Lock()
+	backend.kvErr = nil
+	backend.mu.Unlock()
+
+	if err := store.DeleteBackendOnly(ctx, "ck:1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(AlwaysRevalidate); got != "" {
+		t.Fatalf("AlwaysRevalidate after the key was deleted = %s, want nothing", got)
+	}
+	if _, ok := store.PeekL1("ck:1"); ok {
+		t.Fatal("the L1 copy of a deleted key survived AlwaysRevalidate")
+	}
+}
+
 func TestConcurrentIOMuLockHierarchyAndCASContentionStress(t *testing.T) {
 	ctx := context.Background()
 	backend := newFakeBackend(time.Now)
