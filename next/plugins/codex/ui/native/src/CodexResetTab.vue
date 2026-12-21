@@ -19,6 +19,7 @@ import { SAlert, SBadge, SButton, SDateTime, SEmpty, SHint, SSkeleton, SStatusBa
 import { errorMessage, listResetCredits, redeemResetCredit, useCodexHost, type ResetCredit, type ResetCredits, type ResetOutcome } from './host'
 import { allCredits, anyFull, availableCredits, unixMs, usageWindows, type QuotaLike } from './resetCredits'
 import { setResetCount } from './resetCount'
+import CodexSubscriptionCard from './CodexSubscriptionCard.vue'
 
 const props = defineProps<{ account: { id: number; name?: string; quota?: QuotaLike | null } }>()
 // The account changed on the server (a reset was spent): the host reloads it.
@@ -152,6 +153,7 @@ watch(
 
 <template>
   <div class="cx-reset" data-testid="codex-reset-tab">
+    <CodexSubscriptionCard :account-id="account.id" />
     <div class="cx-reset-head">
       <div class="cx-reset-count">
         <span class="cx-reset-num cx-num" data-testid="codex-reset-count">{{ loading && !data ? '…' : count }}</span>

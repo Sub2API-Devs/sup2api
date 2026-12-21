@@ -32,6 +32,8 @@ export interface CodexCredentials {
   installation_id?: string
   user_agent?: string
   originator?: string
+  /** End of the ChatGPT billing period (RFC 3339 UTC), read from the same id_token as plan_type. */
+  subscription_active_until?: string
 }
 
 // ------------------------------------------------------------------ device code (codex_device)
@@ -120,6 +122,24 @@ export const listResetCredits = (accountId: number) => api().post<ResetCredits>(
 export const summarizeResetCredits = (accountIds: number[]) => api().post<ResetSummary>('/reset-credits/summary', { account_ids: accountIds })
 export const redeemResetCredit = (accountId: number, creditId?: string) =>
   api().post<ResetOutcome>('/reset-credits/consume', { account_ids: [accountId], ...(creditId ? { credit_id: creditId } : {}) })
+
+// ------------------------------------------------------------------ subscription
+
+/** An account's cached plan snapshot; a field the plugin has not seen is left out. */
+export interface Subscription {
+  plan?: string
+  /** End of the current billing period, RFC 3339 UTC. */
+  active_until?: string
+  /** Unix seconds of the snapshot. */
+  updated_at?: number
+}
+
+/** Cached plan snapshots (POST /subscription/summary): written on token refreshes and usage reads, never read from OpenAI on the call; accounts without one are left out. */
+export interface SubscriptionSummary {
+  accounts: Record<string, Subscription>
+}
+
+export const summarizeSubscriptions = (accountIds: number[]) => api().post<SubscriptionSummary>('/subscription/summary', { account_ids: accountIds })
 
 // ------------------------------------------------------------------ helpers
 

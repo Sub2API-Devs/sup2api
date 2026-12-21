@@ -34,13 +34,13 @@ type ResetSummaryResponse struct {
 	Accounts map[string]ResetCount `json:"accounts"`
 }
 
-func resetCountKey(id int64) string {
+func accountKey(id int64) string {
 	return strconv.FormatInt(id, 10)
 }
 
 // StoreResetCount caches account id's available reset-credit count in KV.
 func (s *Service) StoreResetCount(ctx context.Context, id int64, n int) {
-	err := s.saveCached(ctx, KVResetCountNamespace, resetCountKey(id), ResetCount{
+	err := s.saveCached(ctx, KVResetCountNamespace, accountKey(id), ResetCount{
 		AvailableCount: n,
 		UpdatedAt:      s.now().Unix(),
 	}, ResetCountTTL)
@@ -51,23 +51,59 @@ func (s *Service) StoreResetCount(ctx context.Context, id int64, n int) {
 
 // DeleteResetCount evicts account id's cached reset-credit count after a consume attempt.
 func (s *Service) DeleteResetCount(ctx context.Context, id int64) {
-	s.deleteEntry(ctx, KVResetCountNamespace, resetCountKey(id))
+	s.deleteEntry(ctx, KVResetCountNamespace, accountKey(id))
 }
 
 // LoadResetCounts reads cached reset counts for ids in a single batch KV call.
 func (s *Service) LoadResetCounts(ctx context.Context, ids []int64) map[string]ResetCount {
-	out := map[string]ResetCount{}
+	return loadCachedMany[ResetCount](ctx, s, KVResetCountNamespace, ids)
+}
+
+// HandleResetSummary returns cached reset counts for the requested accounts without hitting ChatGPT.
+func (s *Service) HandleResetSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
+	ids, bad := s.readSummaryIDs(req)
+	if bad != nil {
+		return bad, nil
+	}
+	return pluginsdk.DataResponse(ResetSummaryResponse{Accounts: s.LoadResetCounts(ctx, ids)}), nil
+}
+
+// readSummaryIDs decodes a summary route's {"account_ids": [...]} body into
+// positive unique ids, refusing callers without a console user, oversized
+// batches and an unready host.
+func (s *Service) readSummaryIDs(req *pluginv1.HTTPRequest) ([]int64, *pluginv1.HTTPResponse) {
+	if req.GetCaller().GetUserId() <= 0 {
+		return nil, pluginsdk.Unauthenticated()
+	}
+	var in ResetSummaryRequest
+	if err := decodeOptionalJSON(req, &in); err != nil {
+		return nil, errInvalidJSON()
+	}
+	ids := positiveUniqueIDs(in.AccountIDs)
+	if len(ids) > manifest.MaxAccountBatch {
+		return nil, pluginsdk.BadRequest("account_ids", "max", "at most "+strconv.Itoa(manifest.MaxAccountBatch)+" accounts per request / 每次最多 "+strconv.Itoa(manifest.MaxAccountBatch)+" 个账号")
+	}
+	if s.host() == nil {
+		return nil, errNotReady()
+	}
+	return ids, nil
+}
+
+// loadCachedMany reads one KV namespace's JSON entries for ids in a single
+// batch call, keyed by account ID string; unreadable entries are skipped.
+func loadCachedMany[T any](ctx context.Context, s *Service, ns string, ids []int64) map[string]T {
+	out := map[string]T{}
 	h := s.host()
 	if h == nil || len(ids) == 0 {
 		return out
 	}
 	keys := make([]string, len(ids))
 	for i, id := range ids {
-		keys[i] = resetCountKey(id)
+		keys[i] = accountKey(id)
 	}
-	values, err := pluginsdk.KVGetMany(ctx, h.KV(), KVResetCountNamespace, keys)
+	values, err := pluginsdk.KVGetMany(ctx, h.KV(), ns, keys)
 	if err != nil {
-		s.log().Warn("codex: read cached reset counts", "accounts", len(ids), "error", err.Error())
+		s.log().Warn("codex: read cached account entries", "namespace", ns, "accounts", len(ids), "error", err.Error())
 		return out
 	}
 	failed := 0
@@ -75,7 +111,7 @@ func (s *Service) LoadResetCounts(ctx context.Context, ids []int64) map[string]R
 		if !v.Found {
 			continue
 		}
-		var c ResetCount
+		var c T
 		if json.Unmarshal(v.Value, &c) != nil {
 			failed++
 			continue
@@ -83,25 +119,9 @@ func (s *Service) LoadResetCounts(ctx context.Context, ids []int64) map[string]R
 		out[keys[i]] = c
 	}
 	if failed > 0 {
-		s.log().Warn("codex: decode cached reset counts", "failed", failed, "of", len(ids))
+		s.log().Warn("codex: decode cached account entries", "namespace", ns, "failed", failed, "of", len(ids))
 	}
 	return out
-}
-
-// HandleResetSummary returns cached reset counts for the requested accounts without hitting ChatGPT.
-func (s *Service) HandleResetSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	var in ResetSummaryRequest
-	if err := decodeOptionalJSON(req, &in); err != nil {
-		return errInvalidJSON(), nil
-	}
-	ids := positiveUniqueIDs(in.AccountIDs)
-	if len(ids) > manifest.MaxAccountBatch {
-		return pluginsdk.BadRequest("account_ids", "max", "at most "+strconv.Itoa(manifest.MaxAccountBatch)+" accounts per request / 每次最多 "+strconv.Itoa(manifest.MaxAccountBatch)+" 个账号"), nil
-	}
-	if s.host() == nil {
-		return errNotReady(), nil
-	}
-	return pluginsdk.DataResponse(ResetSummaryResponse{Accounts: s.LoadResetCounts(ctx, ids)}), nil
 }
 
 func positiveUniqueIDs(ids []int64) []int64 {

@@ -435,3 +435,37 @@ pub fn try_open_browser(url: &str) {
             .spawn();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn authorize_url_keeps_official_parameter_order() {
+        let opts = LoginOptions {
+            issuer: "https://auth.example".to_string(),
+            port: Some(0),
+            no_browser: true,
+            ..Default::default()
+        };
+        let prepared = prepare_browser_pkce_login(&opts).await.unwrap();
+        let u = Url::parse(&prepared.authorize_url).unwrap();
+        let keys: Vec<String> = u.query_pairs().map(|(k, _)| k.into_owned()).collect();
+        // codex-rs 0.179.0 login/src/oauth/authorization.rs:21-41, server.rs:664-680.
+        assert_eq!(
+            keys,
+            [
+                "response_type",
+                "client_id",
+                "redirect_uri",
+                "code_challenge",
+                "code_challenge_method",
+                "state",
+                "scope",
+                "id_token_add_organizations",
+                "codex_cli_simplified_flow",
+                "originator",
+            ]
+        );
+    }
+}

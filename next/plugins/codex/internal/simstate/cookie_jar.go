@@ -269,10 +269,12 @@ func formatMergedCookieHeader(matched []CookieEntry, existing string) string {
 	return sb.String()
 }
 
-// LoadCookieJar loads the per-(account, proxyFP) CookieJar with 20s soft-refresh revalidation.
+// LoadCookieJar loads the per-(account, proxyFP) CookieJar from Host.KV (L1 only
+// when the read fails): the other node's last response may not have reached
+// this node's L1 yet.
 func (m *Manager) LoadCookieJar(ctx context.Context, accountID int64, proxyFP string) CookieJar {
 	k := KeyCookies(accountID, proxyFP)
-	vals := m.store.GetManyWithSoftMaxAge(ctx, []string{k}, map[string]time.Duration{k: TTLCookies}, map[string]time.Duration{k: SoftRefreshAge})
+	vals := m.store.GetManyWithSoftMaxAge(ctx, []string{k}, map[string]time.Duration{k: TTLCookies}, map[string]time.Duration{k: kvstore.AlwaysRevalidate})
 	return m.decodeCookieJar(accountID, proxyFP, vals[k])
 }
 

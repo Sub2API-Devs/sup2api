@@ -78,14 +78,15 @@ describe('hasAccessToken', () => {
 
 describe('summarize', () => {
   it('reads email, plan, expiry (seconds → ms) and ids', () => {
-    expect(summarize({ email: ' a@b.c ', plan_type: 'pro', expires_at: 1700000000, chatgpt_account_id: 'acc' })).toEqual({
+    expect(summarize({ email: ' a@b.c ', plan_type: 'pro', expires_at: 1700000000, chatgpt_account_id: 'acc', subscription_active_until: '2026-12-02T10:30:52Z' })).toEqual({
       email: 'a@b.c',
       plan: 'pro',
       expiresAt: 1700000000000,
-      accountId: 'acc'
+      accountId: 'acc',
+      activeUntil: '2026-12-02T10:30:52Z'
     })
     expect(summarize({ expires_at: 'soon' }).expiresAt).toBeNull()
-    expect(summarize(undefined)).toEqual({ email: '', plan: '', expiresAt: null, accountId: '' })
+    expect(summarize(undefined)).toEqual({ email: '', plan: '', expiresAt: null, accountId: '', activeUntil: '' })
   })
 })
 
