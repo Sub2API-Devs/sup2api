@@ -278,3 +278,93 @@
 .mc-history-sample { margin: 6px 0 0 12px; }
 .mc-history-attempt { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-left: 12px; font-size: 12px; }
 .mc-history-text { max-height: 240px; overflow: auto; font-size: 11px; }
+
+/* ---- interactive single-account verification modal (ModelCheckModal) */
+.mc-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.mc-modal-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.625rem 0.875rem;
+  border: 1px solid rgb(var(--line));
+  border-radius: 0.75rem;
+  background: rgb(var(--surface-2));
+  font-size: 0.875rem;
+}
+.mc-modal-summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-left: auto;
+}
+.mc-modal-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.mc-modal-search {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.mc-modal-custom {
+  flex: 1 1 16rem;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.mc-modal-custom-row {
+  display: flex;
+  gap: 0.5rem;
+}
+.mc-modal-custom-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mc-modal-selectbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  color: rgb(var(--fg-muted));
+}
+.mc-modal-selectbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.mc-modal-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 18rem;
+  min-width: 0;
+}
+.mc-modal-model-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-modal-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+.mc-modal-expand {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  font-size: 0.75rem;
+}

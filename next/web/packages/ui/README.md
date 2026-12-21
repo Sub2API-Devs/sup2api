@@ -646,3 +646,28 @@ const filter = useUrlState({ q: '', state: '', page: 1, page_size: 50 })
 - **分页组件**：`SPagination v-model:page="list.page.value" v-model:page-size="list.pageSize.value"` 即可，不要再接 `@update:page` 手动重载（会重复请求）。
 - **弹层与子表自动隔离**：`SModal`、`SDrawer` 与移动端底部弹层共用的 `OverlaySurface` 从 `@sub2api/host` 导入 `URL_SCOPE_KEY` 并注入 `false`，弹层内渲染的子列表自动保持纯内存状态，不污染底层页面 URL；同路由下多个实例声明重叠参数名时，后挂载的子表自动让出 URL（开发模式下有警告；可通过 `prefix` 区分并存多表，或通过 `omit` 排除无需入 URL 的内存字段）。
 - **类型**：`useUrlState` 的选项是 `UrlStateOptions<T>`（`prefix`、`omit`、`keys`、`debounce`、`parse`、`router`、`onExternalChange`），`useList` 的 `url` 是 `ListUrlOptions<F>`（同上去掉 `onExternalChange`，加 `defaults`：`initialFilters` 带了链接预设时指定规范默认值）；`useList<T, F>` 的第二个泛型约束筛选对象。
+
+## 账号行操作原生弹窗扩展点（UI SDK 4.5）
+
+声明式账号操作 `ui.accountActions` 新增可选字段 `component`：单行菜单点击时直接挂载插件在 `register(host)` 中注册的原生组件（如针对当前账号的交互式诊断弹窗），无需向 `route` 发送批量 `POST` 请求；同时保留 `bulk: true` + `route: "POST <path>"` 供多选批量栏继续投递后台队列。4.0–4.4 的接口不变；用到 `ui.accountActions[].component` 的插件声明 `hostUICompat: "^4.5"`，`hostCompat` 要求核心 `>=0.3.24`（0.3.23 是最后一个带 UI 4.4 的核心），并声明 `ui.native` 与宿主权限 `ui.native`。
+
+```json
+{
+  "ui": {
+    "accountActions": [
+      {
+        "id": "verify",
+        "label": { "en": "Verify models now", "zh": "立即检测模型" },
+        "icon": "play",
+        "permission": "modelcheck:manage",
+        "component": "ModelCheckModal",
+        "route": "POST /run",
+        "bulk": true
+      }
+    ]
+  }
+}
+```
+
+- **单行与批量行为**：单行菜单点击带 `component` 的条目时，控制台渲染该原生组件并传入 `{ open: boolean, account: Account }`，监听 `@update:open`（关闭弹窗）与可选 `@changed`（刷新账号列表）；多选批量栏「更多操作」仅列出同时声明了 `bulk: true` 和 `route` 的条目，点击仍向 `route` 发送 `{"account_ids": [...]}`。
+- **隔离与降级**：插件原生模块尚未加载完成、发生渲染异常或 `hostUICompat` 不匹配时，控制台在托管的 `SModal` 内展示加载指示器或错误信息与重试按钮，不阻断账号列表。

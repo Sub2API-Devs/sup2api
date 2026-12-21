@@ -11,8 +11,8 @@
   "icon": "text:M",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.3.23 <0.4.0",
-  "hostUICompat": "^4.4",
+  "hostCompat": ">=0.3.24 <0.4.0",
+  "hostUICompat": "^4.5",
 
   "capabilities": [
     { "id": "app.jobs.v1" },
@@ -50,7 +50,10 @@
     { "method": "GET", "path": "/summary", "scope": "admin", "permission": "modelcheck:read" },
     { "method": "GET", "path": "/mismatched", "scope": "admin", "permission": "modelcheck:read" },
     { "method": "GET", "path": "/history", "scope": "admin", "permission": "modelcheck:read" },
-    { "method": "POST", "path": "/run", "scope": "admin", "permission": "modelcheck:manage" }
+    { "method": "POST", "path": "/run", "scope": "admin", "permission": "modelcheck:manage" },
+    { "method": "POST", "path": "/probe", "scope": "admin", "permission": "modelcheck:manage", "accounts": { "action": "update", "from": ["body:account_id"] } },
+    { "method": "GET", "path": "/probes", "scope": "admin", "permission": "modelcheck:read", "accounts": { "action": "read", "from": ["query:account_id"] } },
+    { "method": "POST", "path": "/probe/cancel", "scope": "admin", "permission": "modelcheck:manage", "accounts": { "action": "update", "from": ["body:account_id"] } }
   ],
 
   "ui": {
@@ -74,6 +77,7 @@
         "label": { "en": "Verify models now", "zh": "立即检测模型" },
         "icon": "play",
         "permission": "modelcheck:manage",
+        "component": "ModelCheckModal",
         "route": "POST /run",
         "bulk": true
       }
@@ -136,8 +140,8 @@
     {
       "id": "ui.native",
       "reason": {
-        "en": "Provide the model verification page, the mismatch chip and the result badge in the account list, and the model verification tab of an account",
-        "zh": "提供模型检测页面，在账号列表中显示指纹不符提示和检测结果徽标，在账号详情中显示模型检测标签页"
+        "en": "Provide the model verification page, the interactive single-account verification modal, the mismatch chip and the result badge in the account list, and the model verification tab of an account",
+        "zh": "提供模型检测页面、单账号交互式模型检测弹窗，在账号列表中显示指纹不符提示和检测结果徽标，在账号详情中显示模型检测标签页"
       }
     }
   ]

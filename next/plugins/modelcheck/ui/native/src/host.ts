@@ -231,6 +231,9 @@ export interface RunBody {
   state?: string
 }
 
+/** Bumped whenever an interactive probe or manual run updates rule-covered results, so decorations reload immediately. */
+export const summaryVersion = ref(0)
+
 export const runChecks = (body: RunBody) => api().post<{ queued: number }>('/run', body)
 
 /**
@@ -247,6 +250,7 @@ export function useRun(reload: () => unknown) {
       const r = await runChecks(body)
       const n = r?.queued ?? 0
       host.toast(n > 0 ? host.t('run.queued', { n }) : host.t('run.nothingQueued'), n > 0 ? 'success' : 'warning')
+      if (n > 0) summaryVersion.value++
       await reload()
       return true
     } catch (e) {
@@ -258,6 +262,38 @@ export function useRun(reload: () => unknown) {
   }
   return { busy, run }
 }
+
+// ------------------------------------------------------------------ interactive probes (ModelCheckModal)
+
+export interface ProbeItem {
+  id: number
+  account_id: number
+  model: string
+  verifier: string
+  protocol: string
+  state: State | 'canceled' | string
+  latency_ms: number
+  top_model: string
+  top_probability: number
+  probability_status: ProbabilityStatus
+  top_candidates: Candidate[]
+  valid_samples: number
+  reference_built_at: string
+  message: string
+  checked_at?: Timestamp
+  trace?: Trace | null
+}
+
+export const startProbe = (body: { account_id: number; model: string; verifier?: string }) => api().post<ProbeItem>('/probe', body)
+
+export async function fetchProbes(accountId: number, ids: number[]): Promise<ProbeItem[]> {
+  if (!ids.length) return []
+  const r = await api().get<{ items: ProbeItem[] | null } | null>('/probes', { account_id: String(accountId), ids: ids.join(',') })
+  return r?.items ?? []
+}
+
+export const cancelProbes = (accountId: number, ids: number[]) =>
+  ids.length ? api().post<{ canceled: number }>('/probe/cancel', { account_id: accountId, ids }) : Promise.resolve({ canceled: 0 })
 
 /** Row key of a (account, model) result. */
 export const resultKey = (r: { account_id: number; model: string }) => `${r.account_id}|${r.model}`
@@ -337,6 +373,23 @@ export const outcomeTone = (o: Outcome) => (o === 'ok' ? 'success' : o === 'time
 
 /** A duration in seconds with one decimal: "37.2 s" ('' when unknown). */
 export const elapsedText = (ms: number | undefined) => (ms == null ? '' : useMcHost().t('history.seconds', { s: (ms / 1000).toFixed(1) }))
+
+/** Whether the answer kept is the start of a longer one (text_bytes counts UTF-8 bytes). */
+export const attemptClipped = (a: Attempt) => a.text_bytes > new TextEncoder().encode(a.text).length
+
+/** A probe's outcome and time: "Timed out · 180.0 s". */
+export const attemptProbeLabel = (a: Attempt) => [useMcHost().t(`history.outcome.${attemptOutcome(a)}`), elapsedText(a.elapsed_ms)].filter(Boolean).join(' · ')
+
+/** A probe's details in a line: its error, numbers, finish reason and tokens. */
+export function attemptLine(a: Attempt): string {
+  const t = useMcHost().t
+  const parts: string[] = []
+  if (a.error_code || a.error) parts.push([a.status ? `HTTP ${a.status}` : '', a.error_code, a.error].filter(Boolean).join(' '))
+  if (a.diagnostic) parts.push(t('history.parsed', { p: a.diagnostic.parsed_numbers, min: a.diagnostic.minimum_numbers }))
+  if (a.finish_reason) parts.push(t('history.finish', { v: a.finish_reason }))
+  if (a.input_tokens || a.output_tokens) parts.push(t('history.tokens', { i: a.input_tokens ?? 0, o: a.output_tokens ?? 0 }))
+  return parts.join(' · ')
+}
 
 /** The last probe of every challenge of a run, in order (one per challenge since 0.3.4). */
 export const runProbes = (run: HistoryRun): Attempt[] =>

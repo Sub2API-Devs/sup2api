@@ -82,7 +82,7 @@ function bulkMenu(deps: AccountBulkDeps, picked: Picked, run: ReturnType<typeof 
     countItem('enable', picked.value.enable),
     countItem('disable', picked.value.toggle),
     countItem('reset', picked.value.reset),
-    ...plugins.accountActions.filter((x) => x.bulk).map(declaredItem)
+    ...plugins.accountActions.filter((x) => x.bulk && x.route).map(declaredItem)
   ])
   function onMore(key: string) {
     if (key === 'enable' || key === 'disable') return void run.toggle(key === 'enable')

@@ -420,11 +420,12 @@ func (p *Plugin) verifyPair(ctx context.Context, b *batch, k pairKey) (string, e
 	return done.result.State, nil
 }
 
-// verification is what verify found: the result row and the run of the
-// history (none when the verifier did not run).
+// verification is what verify found: the result row, the run of the history
+// (none when the verifier did not run) and the trace of the probes sent.
 type verification struct {
 	result model.Result
 	run    *model.Run
+	trace  *verifier.Trace
 }
 
 // runSummary is the verdict of a run of the history (model.Run.Summary).
@@ -496,8 +497,9 @@ func (p *Plugin) verify(ctx context.Context, mt rules.ModelTarget, accountID int
 	})
 	// The rounds column keeps its list form (one trace; a run of 0.3.0–0.3.3
 	// has one per round).
-	rounds, _ := json.Marshal([]verifier.Trace{verdict.Trace})
-	return verification{result: r, run: &model.Run{AccountID: accountID, Model: mt.Model, State: r.State,
+	trace := verdict.Trace
+	rounds, _ := json.Marshal([]verifier.Trace{trace})
+	return verification{result: r, trace: &trace, run: &model.Run{AccountID: accountID, Model: mt.Model, State: r.State,
 		ReferenceBuiltAt: r.ReferenceBuiltAt, Summary: summary, Rounds: rounds, CheckedAt: now}}
 }
 

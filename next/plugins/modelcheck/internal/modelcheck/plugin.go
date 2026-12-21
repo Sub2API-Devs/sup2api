@@ -9,6 +9,7 @@ package modelcheck
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -27,6 +28,8 @@ const (
 	JobManual = "manual_verify"
 	// TopicUpdated tells the other nodes the configuration or results changed.
 	TopicUpdated = "updated"
+	// TopicProbeCancel tells the node running an interactive probe to cancel it.
+	TopicProbeCancel = "probe_cancel"
 )
 
 // taskTimeout bounds one run of either task: the longest a cluster job may
@@ -50,6 +53,10 @@ type Plugin struct {
 	afterRunningRead func()
 	verifiers        *verifier.Registry
 	tasksOf          func(pluginsdk.Host) pluginsdk.Tasks
+
+	probeMu sync.Mutex
+	probes  map[int64]context.CancelFunc
+	probeWg sync.WaitGroup
 }
 
 // Option tunes New.
@@ -86,6 +93,7 @@ func New(opts ...Option) *Plugin {
 		pollEvery:    pollInterval,
 		verifiers:    verifier.NewRegistry(ikale.New()),
 		tasksOf:      func(h pluginsdk.Host) pluginsdk.Tasks { return h.Tasks() },
+		probes:       map[int64]context.CancelFunc{},
 	}
 	for _, o := range opts {
 		o(p)
@@ -96,6 +104,7 @@ func New(opts ...Option) *Plugin {
 	// Nothing is cached between requests: every route and job reads the
 	// stored configuration and results, so there is nothing to reload.
 	p.OnTopic(TopicUpdated, func(context.Context, pluginsdk.Broadcast) error { return nil })
+	p.OnTopic(TopicProbeCancel, p.onProbeCancel)
 	return p
 }
 
@@ -137,4 +146,20 @@ func (p *Plugin) publish(ctx context.Context) {
 	if err := p.host.Publish(ctx, TopicUpdated, nil); err != nil {
 		p.log.Warn("modelcheck: broadcast failed", "error", err.Error())
 	}
+}
+
+// Shutdown implements pluginsdk.Shutdowner: cancels any interactive probes
+// still in flight on this node and waits for them while ctx permits.
+func (p *Plugin) Shutdown(ctx context.Context) error {
+	p.cancelAllProbes()
+	done := make(chan struct{})
+	go func() {
+		p.probeWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	return nil
 }

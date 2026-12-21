@@ -11,8 +11,10 @@ import { calibrated, candidatesText, confidence, percent, referenceDate, useMcHo
 // The probability is the calibrated probability of the top model (it
 // judges at 75% or more); the reference data's version is shown below.
 const props = defineProps<{
-  row: Pick<Result, 'state' | 'top_model' | 'top_probability' | 'top_candidates' | 'message' | 'probability_status' | 'valid_samples'> &
-    Partial<Pick<Result, 'reference_built_at'>>
+  row: Omit<Pick<Result, 'state' | 'top_model' | 'top_probability' | 'top_candidates' | 'message' | 'probability_status' | 'valid_samples'>, 'state'> & {
+    state: string
+    reference_built_at?: string
+  }
 }>()
 const t = useMcHost().t
 
