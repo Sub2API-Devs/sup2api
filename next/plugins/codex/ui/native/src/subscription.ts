@@ -14,6 +14,8 @@ const subs = createSummaryCache((ids) => summarizeSubscriptions(ids))
 
 /** The cached snapshot of an account; undefined when none is known. */
 export const subscriptionOf = (id: number) => subs.get(id)
+/** Whether the summary route has answered for the account (until then nothing is shown). */
+export const subscriptionAnswered = (id: number) => subs.answered(id)
 /** Asks for an account's snapshot; the ids asked for in the same tick share one request. */
 export const requestSubscription = (id: number) => subs.request(id)
 

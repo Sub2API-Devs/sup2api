@@ -6,12 +6,13 @@ import { computed, watch } from 'vue'
 import { SChip, SDescItem, SDescriptions, SHint } from '@sub2api/ui'
 import CodexSubscriptionExpiry from './CodexSubscriptionExpiry.vue'
 import { useCodexHost } from './host'
-import { planLabel, planTone, requestSubscription, subscriptionOf } from './subscription'
+import { planLabel, planTone, requestSubscription, subscriptionAnswered, subscriptionOf } from './subscription'
 
 const props = defineProps<{ accountId: number }>()
 const host = useCodexHost()
 const t = host.t
 const allowed = computed(() => host.can('codex:view'))
+const ready = computed(() => subscriptionAnswered(props.accountId))
 const sub = computed(() => subscriptionOf(props.accountId))
 const label = computed(() => planLabel(t, sub.value?.plan))
 
@@ -32,10 +33,10 @@ watch(
     <SDescriptions dense label-width="8rem">
       <SDescItem :label="t('subscription.plan')">
         <SChip v-if="label" size="xs" :tone="planTone(sub?.plan)">{{ label }}</SChip>
-        <SChip v-else size="xs" class="cx-plan-unknown">{{ t('subscription.unknownPlan') }}</SChip>
+        <SChip v-else-if="ready" size="xs" class="cx-plan-unknown">{{ t('subscription.unknownPlan') }}</SChip>
       </SDescItem>
       <SDescItem :label="t('subscription.until')">
-        <CodexSubscriptionExpiry :sub="sub" />
+        <CodexSubscriptionExpiry v-if="ready" :sub="sub" />
       </SDescItem>
     </SDescriptions>
     <SHint size="xs">{{ t('subscription.hint') }}</SHint>

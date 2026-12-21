@@ -134,6 +134,55 @@ describe('CodexPlanBadge', () => {
   })
 })
 
+describe('CodexPlanBadge before an answer', () => {
+  function pendingHost() {
+    let settle!: { resolve: (v: unknown) => void; reject: (e: unknown) => void }
+    const post = vi.fn(
+      (path: string, body?: any) =>
+        new Promise((resolve, reject) => {
+          calls.push({ path, body })
+          settle = { resolve, reject }
+        })
+    )
+    setHost({ ...fakeHost({}), pluginApi: { post } } as unknown as PluginHost)
+    return () => settle
+  }
+
+  it('renders nothing while the request is pending, then the unknown plan once answered', async () => {
+    const settle = pendingHost()
+    wrapper = mount(Rows, { props: { ids: [201] } })
+    await flushPromises()
+    expect(calls).toEqual([{ path: '/subscription/summary', body: { account_ids: [201] } }])
+    expect(wrapper.find('[data-testid="codex-plan-badge"]').exists()).toBe(false)
+    expect(wrapper.text()).toBe('')
+    settle().resolve({ accounts: {} })
+    await flushPromises()
+    expect(row(wrapper, 0)).toMatchObject({ state: 'none', plan: 'subscription.unknownPlan', dashed: true })
+  })
+
+  it('renders nothing when the request fails', async () => {
+    const settle = pendingHost()
+    wrapper = mount(Rows, { props: { ids: [202] } })
+    await flushPromises()
+    settle().reject(new Error('down'))
+    await flushPromises()
+    expect(wrapper.find('[data-testid="codex-plan-badge"]').exists()).toBe(false)
+    expect(wrapper.text()).toBe('')
+  })
+
+  it('keeps the detail card free of "unknown plan" until answered', async () => {
+    const settle = pendingHost()
+    wrapper = mount(CodexSubscriptionCard, { props: { accountId: 203 } })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('subscription.unknownPlan')
+    expect(wrapper.find('[data-testid="codex-subscription-expiry"]').exists()).toBe(false)
+    settle().resolve({ accounts: { '203': { plan: 'pro', active_until: iso(NOW + 23 * DAY) } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('plan.pro')
+    expect(wrapper.get('[data-testid="codex-subscription-expiry"]').attributes('data-state')).toBe('ok')
+  })
+})
+
 describe('subscription rules', () => {
   const t = (k: string) => k
   it('puts the thresholds at 7 days and 24 hours', () => {

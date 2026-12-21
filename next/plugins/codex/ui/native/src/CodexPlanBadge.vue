@@ -7,11 +7,13 @@
 import { computed, watch } from 'vue'
 import { SBadge, SChip } from '@sub2api/ui'
 import { useCodexHost } from './host'
-import { expiryOf, expiryText, expiryTone, planTone, requestSubscription, shortPlanLabel, subscriptionOf, subscriptionTitle } from './subscription'
+import { expiryOf, expiryText, expiryTone, planTone, requestSubscription, shortPlanLabel, subscriptionAnswered, subscriptionOf, subscriptionTitle } from './subscription'
 
 const props = defineProps<{ account: { id: number } }>()
 const host = useCodexHost()
 const t = host.t
+// Nothing until the summary answers: a pending or failed request is not "unknown plan".
+const ready = computed(() => subscriptionAnswered(props.account.id))
 const sub = computed(() => subscriptionOf(props.account.id))
 const view = computed(() => expiryOf(sub.value))
 const label = computed(() => shortPlanLabel(t, sub.value?.plan))
@@ -28,7 +30,7 @@ watch(
 </script>
 
 <template>
-  <span class="cx-plan" :title="title" data-testid="codex-plan-badge" :data-state="view.state">
+  <span v-if="ready" class="cx-plan" :title="title" data-testid="codex-plan-badge" :data-state="view.state">
     <SChip v-if="label" size="xs" :tone="planTone(sub?.plan)" data-testid="codex-plan-name">{{ label }}</SChip>
     <SChip v-else size="xs" class="cx-plan-unknown" data-testid="codex-plan-name">{{ t('subscription.unknownPlan') }}</SChip>
     <SBadge v-if="text && tone" size="xs" :tone="tone" data-testid="codex-plan-expiry">{{ text }}</SBadge>

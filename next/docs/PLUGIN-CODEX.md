@@ -1124,7 +1124,7 @@
 
 ### 54.3 界面
 
-- 列表：`account.list.quota` 插槽新增 `CodexPlanBadge`（权限 `codex:view`，排在 `CodexResetBadge` 前面，同一行、不换行）。套餐徽章 `SChip xs`：Free 灰（neutral），Go、Plus 天蓝（info），Pro、Pro 5x（`prolite`）、Pro Max 紫（accent），Team、Business、Enterprise、Edu 等工作区套餐 primary；未知套餐虚线灰；名称映射沿用 `plan.<id>` 词条（`prolite` 改为“Pro 5x”，`hc` → Enterprise，`education` → Edu），未收录的值首字母大写，超过 12 个字符截断、悬停看全名。到期文字：>7 天灰色“剩 N 天”；≤7 天琥珀“剩 N 天”；≤24 小时红色“今天到期 / 明天到期”；到期已过且仍是付费套餐琥珀“待核验”（悬停显示原到期日与“可能已自动续费，刷新令牌后确认”）；Free 且有过到期日（已过）红色“订阅已结束”（悬停显示结束日期）；从未付费的 Free 只有徽章；知道套餐不知道到期灰色“到期 —”（悬停“刷新令牌后显示”）；都不知道只显示虚线“未知套餐”。同一 tick 的各行合并成一次 `POST /subscription/summary`（每 500 个账号一批，`summaryCache.ts`，重置次数徽章也改用它）。
+- 列表：`account.list.quota` 插槽新增 `CodexPlanBadge`（权限 `codex:view`，排在 `CodexResetBadge` 前面，同一行、不换行）。套餐徽章 `SChip xs`：Free 灰（neutral），Go、Plus 天蓝（info），Pro、Pro 5x（`prolite`）、Pro Max 紫（accent），Team、Business、Enterprise、Edu 等工作区套餐 primary；未知套餐虚线灰；名称映射沿用 `plan.<id>` 词条（`prolite` 改为“Pro 5x”，`hc` → Enterprise，`education` → Edu），未收录的值首字母大写，超过 12 个字符截断、悬停看全名。到期文字：>7 天灰色“剩 N 天”；≤7 天琥珀“剩 N 天”；≤24 小时红色“今天到期 / 明天到期”；到期已过且仍是付费套餐琥珀“待核验”（悬停显示原到期日与“可能已自动续费，刷新令牌后确认”）；Free 且有过到期日（已过）红色“订阅已结束”（悬停显示结束日期）；从未付费的 Free 只有徽章；知道套餐不知道到期灰色“到期 —”（悬停“刷新令牌后显示”）；都不知道只显示虚线“未知套餐”。summary 还没回答（首屏请求未返回）或请求失败时什么都不显示，回答后才区分有数据与“未知套餐”（详情卡片同样）。同一 tick 的各行合并成一次 `POST /subscription/summary`（每 500 个账号一批，`summaryCache.ts`，重置次数徽章也改用它）。
 - 详情：codex 详情标签页（`CodexResetTab`）顶部加“订阅”卡片（`CodexSubscriptionCard`，没有 `codex:view` 时不显示），只两行：订阅等级、订阅到期（绝对时间 + 状态；待核验时日期加删除线）。编辑表单 `CodexAuthForm` 的“当前授权”面板加一行“订阅到期”，读凭证里的 `subscription_active_until`。
 - 不做筛选、排序、到期提醒（会动核心）。Team / Business 等工作区账号的到期时间口径（工作区计费周期还是个人订阅）需要上线后用真实账号核对。
 
