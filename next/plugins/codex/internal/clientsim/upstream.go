@@ -115,6 +115,9 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 	// 7. Sync finalized post-rewrite fields with full AuxHelper isolation ([P1-3]) and build Upstream.
 	if active {
 		syncDispatchedTurnFields(svc, accountID, env, ids, shaped.BodyInfo, prepMeta)
+		if isProbeOrTestRequest(env) {
+			s.wakeClientProcess(ctx, req.Account, accountID, req.Credentials)
+		}
 	}
 	return buildFinalUpstream(req, shaped, targetURL, clientProto, reqModel), nil
 }

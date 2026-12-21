@@ -1576,13 +1576,26 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 	// arrived through sub2api-codex-cli with exact wire headers and zero background audit log bloat,
 	// while experimental Feature::StatsigGates (wham/statsig/bootstrap & /v1/rgstr) stays disabled by default.
 	telemetryDeadline := time.Now().Add(10 * time.Second)
-	var seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent bool
+	// Account 2 (created through POST /accounts with a codex_exec persona)
+	// cold-boots from account.created as well; its background client keeps
+	// its own persona, so its calls are checked apart from Account 1's.
+	const acct2WhamUA = "codex_exec/0.179.0 (Fedora 42.0.0; aarch64) gnome-terminal"
+	var seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent, seenAcct2Check bool
 	for {
 		up.mu.Lock()
 		snap := append([]recordedCodexWireCall(nil), up.telemetryCalls...)
 		up.mu.Unlock()
-		seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent = false, false, false, false, false
+		seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent, seenAcct2Check = false, false, false, false, false, false
 		for _, c := range snap {
+			if c.Headers.Get("Authorization") == "Bearer at-wire-acct2" {
+				if c.Path == "/backend-api/wham/accounts/check" {
+					seenAcct2Check = true
+					if c.Headers.Get("Originator") != "" || c.Headers.Get("User-Agent") != acct2WhamUA {
+						t.Fatalf("Account 2 wham/accounts/check headers mismatch: %v", c.Headers)
+					}
+				}
+				continue
+			}
 			switch c.Path {
 			case "/backend-api/wham/accounts/check":
 				seenAccountsCheck = true
@@ -1616,12 +1629,12 @@ func TestCodexEndToEndWireAlignment(t *testing.T) {
 				})
 			}
 		}
-		if seenAccountsCheck && seenModels && seenSettings && seenThreadInit && seenTurnEvent {
+		if seenAccountsCheck && seenModels && seenSettings && seenThreadInit && seenTurnEvent && seenAcct2Check {
 			break
 		}
 		if time.Now().After(telemetryDeadline) {
-			t.Fatalf("missing expected 0.179.0 telemetry calls: accounts_check=%v models=%v settings=%v thread_init=%v turn_event=%v",
-				seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent)
+			t.Fatalf("missing expected 0.179.0 telemetry calls: accounts_check=%v models=%v settings=%v thread_init=%v turn_event=%v acct2_accounts_check=%v",
+				seenAccountsCheck, seenModels, seenSettings, seenThreadInit, seenTurnEvent, seenAcct2Check)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
