@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -176,14 +177,19 @@ type prepared struct {
 	// addressChanged: an upstream address field differs from the stored one
 	// (on create: one is set).
 	addressChanged bool
+	// secretChanged and settingsChanged: the secret part, the settings are
+	// not the stored ones (sameJSON); true on create.
+	secretChanged   bool
+	settingsChanged bool
 }
 
 // credBase is what prepare needs of an existing account: the stored secret
-// part, the merged plaintext and whether the caller may reveal it.
+// part, the stored settings, the merged plaintext and whether the caller may reveal it.
 type credBase struct {
-	secret []byte
-	old    []byte
-	reveal bool
+	secret   []byte
+	settings []byte
+	old      []byte
+	reveal   bool
 }
 
 // credBase decrypts a's credentials; reveal is whether a is in the caller's
@@ -205,7 +211,7 @@ func (s *Service) credBase(ctx context.Context, a *row) (*credBase, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &credBase{secret: plain, old: mustJSON(all), reveal: reveal}, nil
+	return &credBase{secret: plain, settings: a.Settings, old: mustJSON(all), reveal: reveal}, nil
 }
 
 // prepare validates credentials (the plugin, then the guarded
@@ -310,7 +316,18 @@ func (s *Service) prepare(ctx context.Context, bt core.AccountTypeBinding, raw j
 		}
 		stJSON = mustJSON(st)
 	}
-	return &prepared{enc: enc, settings: stJSON, secret: secJSON, addressChanged: moved}, nil
+	return &prepared{enc: enc, settings: stJSON, secret: secJSON, addressChanged: moved,
+		secretChanged:   base == nil || !sameJSON(secJSON, base.secret),
+		settingsChanged: base == nil || !sameJSON(stJSON, base.settings)}, nil
+}
+
+// sameJSON reports whether two JSON objects hold the same values, whatever
+// their key order and spacing (numbers compare as written); one that cannot
+// be read is the same as none.
+func sameJSON(a, b []byte) bool {
+	x, errX := decodeCreds(a)
+	y, errY := decodeCreds(b)
+	return errX == nil && errY == nil && reflect.DeepEqual(x, y)
 }
 
 // ---------------------------------------------------------------- guarded settings

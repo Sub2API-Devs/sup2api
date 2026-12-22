@@ -1,7 +1,6 @@
 package account
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -967,9 +966,12 @@ func setList(set map[string]any, column string, v *[]string) {
 	}
 }
 
-// changedFields lists the request fields present in a PATCH for the audit
-// detail (names only, never values; credentials is one name).
-func (in *input) changedFields() []string {
+// changedFields lists the fields of a PATCH for the audit detail and the
+// account.updated event (names only, never values). They are the request
+// fields present, but for the credentials object the console sends with
+// every save: p, it prepared (nil without one), names "credentials" when the
+// secret part changed and "settings" when a settings field of it did.
+func (in *input) changedFields(p *prepared) []string {
 	out := []string{}
 	set := func(name string, present bool) {
 		if present {
@@ -1001,8 +1003,8 @@ func (in *input) changedFields() []string {
 	set("protocols", in.Protocols.Set)
 	set("extra_protocols", in.ExtraProtocols != nil)
 	set("model_protocols", in.ModelProtocols != nil)
-	set("credentials", in.hasCredentials())
-	set("settings", len(in.Settings) > 0)
+	set("credentials", p != nil && p.secretChanged)
+	set("settings", len(in.Settings) > 0 || p != nil && p.settingsChanged)
 	return out
 }
 
@@ -1749,12 +1751,11 @@ func (s *Service) update(c *gin.Context) {
 			httpapi.Fail(c, err)
 			return
 		}
-		// Unchanged credentials keep their ciphertext: a fresh nonce would
-		// look like a credential change to whatever compares the stored bytes.
-		if stored, err := parseObject(base.secret); err == nil && bytes.Equal(mustJSON(stored), p.secret) {
-			p.enc = cur.CredEnc
-		}
 	}
+	replaced := p != nil && p.secretChanged
+	// Another key, address or proxy: what the upstream reported so far is
+	// read afresh.
+	reread := replaced || p != nil && p.settingsChanged || len(in.Settings) > 0 || in.ProxyID.Set || byURL != nil
 	bt, registered := s.accountType(cur.PluginKey, cur.Type)
 	// What the type serves decides which protocols the account can be bound to.
 	var served typeServing
@@ -1792,6 +1793,7 @@ func (s *Service) update(c *gin.Context) {
 	controls.converge(&in, cur)
 	uid, _ := core.UserID(ctx)
 	setProxy, proxyCreated, usageLimitConverged := in.ProxyID.Set, false, false
+	changed := in.changedFields(p)
 	err = s.d.DB.Tx(ctx, func(tx *gorm.DB) error {
 		locked, err := s.loadRow(ctx, tx, id, scope, true)
 		if err != nil {
@@ -1828,10 +1830,8 @@ func (s *Service) update(c *gin.Context) {
 			}
 			proxyID, setProxy, proxyCreated = &pid, true, created
 		}
-		var enc []byte
 		var settings *string
 		if p != nil {
-			enc = p.enc
 			st := string(p.settings)
 			settings = &st
 		}
@@ -1868,11 +1868,20 @@ func (s *Service) update(c *gin.Context) {
 		if setProxy {
 			set["proxy_id"] = proxyID
 		}
-		if enc != nil {
-			set["credentials_enc"] = enc
+		// Unchanged credentials keep their ciphertext: a fresh nonce would
+		// look like a credential change to whatever compares the stored bytes.
+		if replaced {
+			set["credentials_enc"] = p.enc
 		}
 		if err := scopedAccount(store.G(ctx, tx), id, scope).Updates(set).Error; err != nil {
 			return err
+		}
+		// Other credentials may be another upstream account's: its quota is
+		// not the one seen so far (CONTRACTS §44.1).
+		if replaced {
+			if err := store.ResetAccountQuota(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		if statusChanged && *in.Status == "active" && limitDisabled(locked.Status, locked.AutoDisabledSource) {
 			if err := waiveUsageLimit(ctx, tx, id, locked.AutoDisabledUntil); err != nil { // enabled by hand (§73.4)
@@ -1893,7 +1902,7 @@ func (s *Service) update(c *gin.Context) {
 			}
 		}
 		if err := audit.Audit(ctx, tx, uid, "account.update", "account", itoa(id),
-			map[string]any{"fields": in.changedFields()}); err != nil {
+			map[string]any{"fields": changed}); err != nil {
 			return err
 		}
 		name := locked.Name
@@ -1902,13 +1911,13 @@ func (s *Service) update(c *gin.Context) {
 		}
 		// Another key, address or proxy may read another balance: the next
 		// read starts afresh (CONTRACTS §52.3).
-		if p != nil || extensionSettings != nil || setProxy {
+		if reread {
 			if err := store.DeleteBalance(ctx, tx, id); err != nil {
 				return err
 			}
 		}
 		payload := basicPayload(id, locked.PluginKey, locked.Type, name)
-		payload["changed_fields"] = in.changedFields()
+		payload["changed_fields"] = changed
 		evs := []core.Event{{Type: core.EventAccountUpdated, Payload: payload}}
 		if statusChanged {
 			evs = append(evs, core.Event{Type: core.EventAccountStatusChanged,
@@ -1920,8 +1929,10 @@ func (s *Service) update(c *gin.Context) {
 		httpapi.Fail(c, err)
 		return
 	}
-	if p != nil || extensionSettings != nil || setProxy {
+	if replaced {
 		s.quota.forget(id)
+	}
+	if reread {
 		s.evictQuotaCache(ctx, id)
 		s.evictBalanceCache(ctx, id)
 	}
