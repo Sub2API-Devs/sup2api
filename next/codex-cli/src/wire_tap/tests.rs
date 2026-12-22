@@ -269,10 +269,7 @@ fn unanchored_reasoning_emits_id_binding_without_duplicating_ciphertext() {
     assert_eq!(val["reasoning_items"][0]["item_id"], real_rs_id);
     assert_eq!(val["reasoning_items"][0]["raw_json"], "");
     assert_eq!(
-        val["reasoning_items"][0]["anchor"]
-            .as_str()
-            .unwrap()
-            .len(),
+        val["reasoning_items"][0]["anchor"].as_str().unwrap().len(),
         32
     );
 }
