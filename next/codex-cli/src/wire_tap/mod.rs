@@ -29,7 +29,9 @@ use tokio::sync::mpsc;
 
 #[cfg(test)]
 pub use events::TurnTools;
-pub use events::{HeadersEvent, TurnDoneEvent, TurnStartedEvent, WsClosedEvent};
+pub use events::{
+    HeadersEvent, ObservedRateLimits, TurnDoneEvent, TurnStartedEvent, WsClosedEvent,
+};
 pub use http_tap::HttpTurnTap;
 pub use obs_ctx::ObsCtx;
 pub use ws_tap::WsTurnTap;
@@ -144,6 +146,7 @@ impl WireTap {
             .collect();
         let turn_state = header_trimmed(headers, "x-codex-turn-state");
         let models_etag = extract_models_etag(url, headers);
+        let rate_limits = extract_rate_limits_from_headers(headers);
 
         let mut ev = HeadersEvent {
             kind: "headers",
@@ -165,6 +168,7 @@ impl WireTap {
             } else {
                 String::new()
             },
+            rate_limits,
         };
 
         if let Some(line) = encode_headers_line(&mut ev) {
@@ -271,7 +275,7 @@ impl WireTap {
                 .or_else(|| accumulator::extract_error_code(&doc))
         });
         let models_etag = header_trimmed(headers, "x-models-etag");
-        self.emit_turn_done(TurnDoneEvent::failed_transport(
+        let mut ev = TurnDoneEvent::failed_transport(
             "ws",
             status,
             obs,
@@ -280,8 +284,19 @@ impl WireTap {
             Some(status),
             models_etag,
             obs.ws_pending_key.clone(),
-        ));
+        );
+        ev.rate_limits = extract_rate_limits_from_headers(headers);
+        self.emit_turn_done(ev);
     }
+}
+
+pub(crate) fn extract_rate_limits_from_headers(headers: &HeaderMap) -> Option<ObservedRateLimits> {
+    stream_recorder::extract_rate_limits_by_header(|name| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(std::borrow::Cow::Borrowed)
+    })
 }
 
 pub(crate) fn header_trimmed(headers: &HeaderMap, name: &str) -> Option<String> {

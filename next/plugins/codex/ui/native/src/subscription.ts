@@ -28,11 +28,13 @@ const PLAN_TONES: Record<string, StatusTone> = { free: 'neutral', free_workspace
 
 /**
  * How the end of the period reads: ok (> 7 days), soon (≤ 7 days), imminent
- * (≤ 24 h: today / tomorrow), unverified (passed, still a paid plan), ended
- * (a free plan after a paid period), undated (a known plan, no end), none
- * (nothing to say: a never-paid free plan, or neither plan nor end known).
+ * (≤ 24 h: today / tomorrow), active (passed, but upstream verified the paid
+ * plan is still active after the billing date), unverified (passed, still a
+ * paid plan without post-expiry verification), ended (a free plan after a paid
+ * period), undated (a known plan, no end), none (nothing to say: a never-paid
+ * free plan, or neither plan nor end known).
  */
-export type ExpiryState = 'ok' | 'soon' | 'imminent' | 'unverified' | 'ended' | 'undated' | 'none'
+export type ExpiryState = 'ok' | 'soon' | 'imminent' | 'active' | 'unverified' | 'ended' | 'undated' | 'none'
 
 export interface ExpiryView {
   state: ExpiryState
@@ -52,7 +54,10 @@ export function expiryOf(sub: Subscription | undefined, now = Date.now()): Expir
   if (FREE_PLANS.has(plan)) return view(until !== null && until <= now ? 'ended' : 'none')
   if (until === null) return view(plan ? 'undated' : 'none')
   const left = until - now
-  if (left <= 0) return view('unverified')
+  if (left <= 0) {
+    const verifiedMs = typeof sub?.verified_at === 'number' && Number.isFinite(sub.verified_at) && sub.verified_at > 0 ? sub.verified_at * 1000 : null
+    return view(verifiedMs !== null && verifiedMs >= until ? 'active' : 'unverified')
+  }
   if (left <= DAY_MS) return view('imminent', 1, new Date(until).toDateString() !== new Date(now).toDateString())
   const days = Math.ceil(left / DAY_MS)
   return view(days <= SOON_DAYS ? 'soon' : 'ok', days)
@@ -75,6 +80,8 @@ export function expiryText(t: T, v: ExpiryView): string {
       return t('subscription.left', { n: v.days })
     case 'imminent':
       return t(v.tomorrow ? 'subscription.tomorrow' : 'subscription.today')
+    case 'active':
+      return t('subscription.active')
     case 'unverified':
       return t('subscription.unverified')
     case 'ended':
@@ -112,6 +119,7 @@ export function subscriptionTitle(t: T, formatDateTime: (v: number) => string, s
   const lines = [label ? t('subscription.planTitle', { plan: label }) : t('subscription.unknownPlan')]
   const date = v.until === null ? '' : formatDateTime(v.until)
   if (v.state === 'ok' || v.state === 'soon' || v.state === 'imminent') lines.push(t('subscription.untilTitle', { date, text: expiryText(t, v) }))
+  else if (v.state === 'active') lines.push(t('subscription.activeTitle', { date }))
   else if (v.state === 'unverified') lines.push(t('subscription.unverifiedTitle', { date }))
   else if (v.state === 'ended') lines.push(t('subscription.endedTitle', { date }))
   else if (v.state === 'undated' || !label) lines.push(t('subscription.undatedTitle'))

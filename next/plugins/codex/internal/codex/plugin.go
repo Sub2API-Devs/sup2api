@@ -61,14 +61,21 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 		Clock:           p.currentTime,
 		Settings:        p.Settings,
 		BridgeActive:    func() bool { return p.bridge != nil },
+		OnAccountPlanVerified: func(ctx context.Context, accountID int64, planType string) {
+			p.acct.RecordVerifiedPlan(ctx, accountID, planType)
+		},
+		OnRateLimitsObserved: func(accountID int64, obs acctpkg.ObservedRateLimits) {
+			p.acct.ObserveRateLimits(accountID, obs)
+		},
 	})
 	p.acct = acctpkg.NewService(acctpkg.ServiceConfig{
-		Endpoints:   normEP,
-		Host:        p.Host,
-		Settings:    p.Settings,
-		Now:         p.currentTime,
-		Log:         func() *slog.Logger { return p.log },
-		DecorateAux: p.sim.AuxDecorator(),
+		Endpoints:      normEP,
+		Host:           p.Host,
+		Settings:       p.Settings,
+		Now:            p.currentTime,
+		Log:            func() *slog.Logger { return p.log },
+		DecorateAux:    p.sim.AuxDecorator(),
+		OnSessionReset: p.sim.RotateSessionSlots,
 	})
 	p.registerRoutes()
 	return p, nil
@@ -101,6 +108,7 @@ func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
 		}
 		return err
 	}
+	p.acct.SyncAccountPolicies(ctx)
 	return nil
 }
 
@@ -147,6 +155,7 @@ func (p *Plugin) Health(ctx context.Context) (*pluginv1.HealthResponse, error) {
 // Shutdown aborts in-flight background telemetry HTTP requests first, closes the
 // local CLI bridge, and then drains remaining simulator shards and cluster locks.
 func (p *Plugin) Shutdown(ctx context.Context) error {
+	p.acct.Shutdown(ctx)
 	p.sim.StopBackground()
 	var bridgeErr error
 	if p.bridge != nil {

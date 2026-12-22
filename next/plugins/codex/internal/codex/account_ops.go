@@ -51,7 +51,12 @@ func (p *Plugin) ParseQuotaResponse(ctx context.Context, in *pluginv1.ParseQuota
 	return out.Result, nil
 }
 
+// CheckModelAvailability implements pluginsdk.ModelAvailabilityChecker.
+func (p *Plugin) CheckModelAvailability(ctx context.Context, in *pluginv1.CheckModelAvailabilityRequest) (*pluginv1.CheckModelAvailabilityResponse, error) {
+	return p.acct.CheckModelAvailability(ctx, in)
+}
+
 // ClassifyError implements pluginsdk.ErrorClassifier.
-func (p *Plugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
-	return acctpkg.ClassifyError(in, p.quota, p.currentTime())
+func (p *Plugin) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
+	return p.acct.ClassifyError(ctx, in, p.quota)
 }

@@ -14,6 +14,7 @@ const view = computed(() => expiryOf(props.sub))
 const tone = computed(() => expiryTone(view.value.state))
 const text = computed(() => {
   const s = view.value.state
+  if (s === 'active') return t('subscription.activeDetail')
   if (s === 'unverified') return t('subscription.unverifiedDetail')
   return s === 'undated' || s === 'none' ? t('subscription.undatedDetail') : expiryText(t, view.value)
 })
@@ -22,6 +23,11 @@ const text = computed(() => {
 <template>
   <span class="cx-plan" data-testid="codex-subscription-expiry" :data-state="view.state">
     <template v-if="view.state === 'ended'">{{ t('subscription.endedPrefix') }} <SDateTime :value="view.until" mode="absolute" /> {{ t('subscription.endedSuffix') }}</template>
+    <template v-else-if="view.state === 'active'">
+      <span class="cx-muted">{{ t('subscription.activePrefix') }}</span>
+      <SDateTime :value="view.until" mode="absolute" class="cx-num" />
+      <span class="cx-muted">· {{ text }}</span>
+    </template>
     <template v-else>
       <SDateTime :value="view.until" mode="absolute" class="cx-num" :class="{ 'cx-strike': view.state === 'unverified' }" />
       <SBadge v-if="tone" size="xs" :tone="tone">{{ text }}</SBadge>

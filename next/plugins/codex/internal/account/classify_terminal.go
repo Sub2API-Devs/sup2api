@@ -171,11 +171,13 @@ func terminalLimit(
 		return rateLimitWindow{}, false
 	}
 	l := rateLimitWindow{reason: UsageLimitReason, until: now.Add(usageLimitDefault), src: "default"}
+	creditsOrSpendCap := false
 	switch {
 	case e.Code == codeSpendLimit:
-		l.reason, l.until = spendLimitReason, now.Add(spendLimitDefault)
-	case e.Type == codeInsufficientQuota || terminalQuota429Codes[e.Code] ||
-		e.Type == codeUsageNotIncluded || e.Code == codeUsageNotIncluded:
+		l.reason, l.until, creditsOrSpendCap = spendLimitReason, now.Add(spendLimitDefault), true
+	case e.Type == codeInsufficientQuota || terminalQuota429Codes[e.Code]:
+		l.reason, l.until, creditsOrSpendCap = quotaLimitReason, now.Add(spendLimitDefault), true
+	case e.Type == codeUsageNotIncluded || e.Code == codeUsageNotIncluded:
 		l.reason, l.until = quotaLimitReason, now.Add(spendLimitDefault)
 	case e.Type == codeCodexUsageLimit || e.Code == codeCodexUsageLimit:
 	default:
@@ -184,8 +186,14 @@ func terminalLimit(
 	if t, s, ok := parseBodyReset(in.GetBodyPrefix(), now); ok {
 		l.until, l.src = t, s
 	}
-	if t, ok := UsedUpUntil(quotaHeaders, in, now); ok && (l.src == "default" || t.After(l.until)) {
-		l.until, l.src = t, "x-codex window reset"
+	if t, ok := UsedUpUntil(quotaHeaders, in, now); ok {
+		if creditsOrSpendCap {
+			if l.src == "default" || t.Before(l.until) {
+				l.until, l.src = t, "x-codex window reset"
+			}
+		} else if l.src == "default" || t.After(l.until) {
+			l.until, l.src = t, "x-codex window reset"
+		}
 	}
 	return l, true
 }

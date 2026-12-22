@@ -36,6 +36,9 @@ func accountKey(id int64) string {
 // StoreResetCount caches account id's available reset-credit count.
 func (s *Service) StoreResetCount(ctx context.Context, id int64, n int) {
 	s.resets.Store(ctx, id, ResetCount{AvailableCount: n, UpdatedAt: s.now().Unix()})
+	if n > 0 {
+		s.clearNoCreditAutoResetState(ctx, id)
+	}
 }
 
 // DeleteResetCount evicts account id's cached reset-credit count after a consume attempt.

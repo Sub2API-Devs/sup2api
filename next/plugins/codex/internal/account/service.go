@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
@@ -14,13 +16,17 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-const lockReleaseTimeout = 5 * time.Second
+const (
+	lockReleaseTimeout    = 5 * time.Second
+	defaultAutoResetDelay = 100 * time.Millisecond
+	serviceShutdownBudget = 1500 * time.Millisecond
+)
 
 // AuxHeaderDecorator optionally injects Cookie and bridge observation headers
 // onto auxiliary ChatGPT backend requests without coupling account to clientsim.
 type AuxHeaderDecorator func(ctx context.Context, acc *pluginv1.Account, kind, targetURL string, h map[string]string)
 
-// ServiceConfig configures an account Service for OAuth login, reset-credit, and agent routes.
+// ServiceConfig configures an account Service for OAuth login, reset-credit, automation, and agent routes.
 type ServiceConfig struct {
 	Endpoints        Endpoints
 	Host             func() pluginsdk.Host
@@ -28,10 +34,13 @@ type ServiceConfig struct {
 	Now              func() time.Time
 	Log              func() *slog.Logger
 	DecorateAux      AuxHeaderDecorator
+	OnSessionReset   func(ctx context.Context, accountID int64)
 	UsageRetryDelays []time.Duration
+	AutoResetDelay   *time.Duration
 }
 
-// Service handles Device Code login, PKCE Sign in with Codex, reset-credits, and default-agent routes.
+// Service handles Device Code login, PKCE Sign in with Codex, reset-credits,
+// automation policies/shields, and default-agent routes.
 type Service struct {
 	ep               Endpoints
 	hostFn           func() pluginsdk.Host
@@ -39,9 +48,32 @@ type Service struct {
 	nowFn            func() time.Time
 	logFn            func() *slog.Logger
 	decorateAux      AuxHeaderDecorator
+	onSessionReset   func(ctx context.Context, accountID int64)
 	UsageRetryDelays []time.Duration
-	subs             *accountCache[Subscription]
-	resets           *accountCache[ResetCount]
+	autoResetDelay   time.Duration
+
+	subs    *accountCache[Subscription]
+	resets  *accountCache[ResetCount]
+	credits *accountCache[CreditsSnapshot]
+
+	policyMu sync.RWMutex
+	policies map[int64]AccountOverride
+
+	obsMu           sync.RWMutex
+	observedWindows map[int64]map[string]observedWindow
+	creditsMemo     map[int64]creditsMemoEntry
+	shieldLogged    map[int64]shieldLogMemo
+
+	resetMu      sync.RWMutex
+	resetStates  map[int64]autoResetRecord
+	resetFlights map[int64]chan struct{}
+	resetChecked map[int64]int64
+
+	bgCtx        context.Context
+	bgCancel     context.CancelFunc
+	shuttingDown atomic.Bool
+	wgMu         sync.RWMutex
+	wg           sync.WaitGroup
 }
 
 // NewService creates a decoupled account route and host-interaction Service.
@@ -50,6 +82,11 @@ func NewService(cfg ServiceConfig) *Service {
 	if delays == nil {
 		delays = []time.Duration{1500 * time.Millisecond, 3 * time.Second}
 	}
+	resetDelay := defaultAutoResetDelay
+	if cfg.AutoResetDelay != nil {
+		resetDelay = max(*cfg.AutoResetDelay, 0)
+	}
+	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Service{
 		ep:               cfg.Endpoints.Normalized(),
 		hostFn:           cfg.Host,
@@ -57,11 +94,78 @@ func NewService(cfg ServiceConfig) *Service {
 		nowFn:            cfg.Now,
 		logFn:            cfg.Log,
 		decorateAux:      cfg.DecorateAux,
+		onSessionReset:   cfg.OnSessionReset,
 		UsageRetryDelays: delays,
+		autoResetDelay:   resetDelay,
+		policies:         make(map[int64]AccountOverride),
+		observedWindows:  make(map[int64]map[string]observedWindow),
+		creditsMemo:      make(map[int64]creditsMemoEntry),
+		shieldLogged:     make(map[int64]shieldLogMemo),
+		resetStates:      make(map[int64]autoResetRecord),
+		resetFlights:     make(map[int64]chan struct{}),
+		resetChecked:     make(map[int64]int64),
+		bgCtx:            bgCtx,
+		bgCancel:         bgCancel,
 	}
 	s.subs = newAccountCache(s, KVSubscriptionNamespace, s.readSubscription)
 	s.resets = newAccountCache[ResetCount](s, KVResetCountNamespace, nil)
+	s.credits = newAccountCache[CreditsSnapshot](s, KVCreditsNamespace, nil)
 	return s
+}
+
+func (s *Service) goBackground(fn func(ctx context.Context)) bool {
+	if s == nil {
+		return false
+	}
+	s.wgMu.RLock()
+	if s.shuttingDown.Load() {
+		s.wgMu.RUnlock()
+		return false
+	}
+	s.wg.Add(1)
+	s.wgMu.RUnlock()
+	go func() {
+		defer s.wg.Done()
+		fn(s.bgCtx)
+	}()
+	return true
+}
+
+// WaitAsync blocks until all in-flight background automation tasks complete or ctx expires.
+func (s *Service) WaitAsync(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Shutdown cancels and drains all background automation workers cleanly.
+func (s *Service) Shutdown(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.wgMu.Lock()
+	s.shuttingDown.Store(true)
+	s.wgMu.Unlock()
+	if s.bgCancel != nil {
+		s.bgCancel()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	wctx, cancel := context.WithTimeout(ctx, serviceShutdownBudget)
+	defer cancel()
+	_ = s.WaitAsync(wctx)
 }
 
 func (s *Service) host() pluginsdk.Host {

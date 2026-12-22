@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,8 @@ type Config struct {
 	IdleTimeout          time.Duration
 	OwnerLockTTL         time.Duration
 	BootLockTTL          time.Duration
+
+	OnAccountPlanVerified func(ctx context.Context, accountID int64, planType string)
 }
 
 // TurnAuthInput carries bgtelemetry-only OAuth credentials and client persona fields ([P1-1]).
@@ -142,6 +145,7 @@ func New(cfg Config) *Service {
 		bootLockTTL:    cmp.Or(cfg.BootLockTTL, LockTTLBoot),
 		bgCtx:          bgCtx, shuttingDown: &svc.shuttingDown,
 		tryWGAdd: tryWGAdd, wgDone: wgDone, ensureStarted: ensureStarted,
+		onPlanVerified: cfg.OnAccountPlanVerified,
 	})
 	svc.auth.SetOwners(svc.owners)
 	svc.sender.SetOnAccountDisabled(func(ctx context.Context, accountID int64) {
@@ -204,6 +208,15 @@ func (s *Service) runMicroBatchFlusher() {
 func (s *Service) State() *simstate.Manager { return s.stateMgr }
 func (s *Service) Store() *kvstore.Store    { return s.store }
 func (s *Service) NodeID() string           { return s.stateMgr.NodeID() }
+
+// RotateSessionSlots clears all pooled SessionSlots and slot-backed SessionRoutes
+// for accountID without disturbing cookies or background telemetry heartbeats.
+func (s *Service) RotateSessionSlots(ctx context.Context, accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.stateMgr.ClearIdleSessionSlots(ctx, accountID, math.MaxInt64, math.MaxInt64)
+}
 
 func (s *Service) PrecheckRequest(ctx context.Context, accountID int64, rawClientThreadUUID, previousResponseID string) (bool, *simstate.ResponseLineage) {
 	return s.stateMgr.PrecheckRequest(ctx, accountID, rawClientThreadUUID, previousResponseID)
