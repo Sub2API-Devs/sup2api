@@ -217,7 +217,8 @@ impl ReasoningAnchorExtractor {
                 });
                 let enc_hash = short_sha256_hex(enc.as_bytes());
                 if let Some(ref id) = item_id {
-                    if let Some(existing) = self.observed_ids.iter_mut().find(|(h, _)| h == &enc_hash)
+                    if let Some(existing) =
+                        self.observed_ids.iter_mut().find(|(h, _)| h == &enc_hash)
                     {
                         existing.1 = id.clone();
                     } else {
