@@ -115,36 +115,44 @@ func classifyWithService(
 	resp := withClientCode(classifyLimit(in, l, now), in)
 	if s != nil && id > 0 && l.reason == UsageLimitReason {
 		if reset7dUnix, ok7d := s.extractFull7dResetFor429(in, quotaHeaders, l, now); ok7d {
-			policy := s.ResolvePolicy(id)
-			if _, okAuto := qualifiesForAutoReset(policy, 100, reset7dUnix, now.Unix()); okAuto {
-				cur, found := s.loadAutoResetState(ctx, id)
-				blocked := found && sameResetCycle(cur.CycleResetAt, reset7dUnix) &&
-					(cur.State == autoResetStateNoCredit || cur.State == autoResetStateFailed)
-				if !blocked {
-					s.MaybeTriggerAutoReset(ctx, id, reset7dUnix)
-					resp.Action = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
-					resp.AccountEffect = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
-					resp.CooldownUntilUnix = now.Add(autoResetFailoverCool).Unix()
-					resp.AutomaticState = nil
-				}
+			if _, suppress := s.triggerOrInspectAutoReset(ctx, id, reset7dUnix, now.Unix()); suppress {
+				resp.Action = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
+				resp.AccountEffect = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
+				resp.CooldownUntilUnix = now.Add(autoResetFailoverCool).Unix()
+				resp.AutomaticState = nil
 			}
 		}
 	}
 	return resp, nil
 }
 
+func parseHeaderBool(v string) (val, ok bool) {
+	s := strings.TrimSpace(v)
+	switch {
+	case s == "1" || strings.EqualFold(s, "true"):
+		return true, true
+	case s == "0" || strings.EqualFold(s, "false"):
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func (s *Service) hasUsableCreditsFor429(ctx context.Context, id int64, headers map[string]string) bool {
-	hdrUnlimited := strings.ToLower(lookupHeader(headers, "x-codex-credits-unlimited"))
-	hdrHas := strings.ToLower(lookupHeader(headers, "x-codex-credits-has-credits"))
-	hdrBal := lookupHeader(headers, "x-codex-credits-balance")
-	if hdrUnlimited == "true" {
+	if unlim, ok := parseHeaderBool(lookupHeader(headers, "x-codex-credits-unlimited")); ok && unlim {
 		return true
 	}
-	if hdrHas == "true" {
-		return hdrBal == "" || parseBalancePositive(hdrBal)
+	hdrBal := strings.TrimSpace(lookupHeader(headers, "x-codex-credits-balance"))
+	balKnown := hdrBal != ""
+	balPos := balKnown && parseBalancePositive(hdrBal)
+	if has, ok := parseHeaderBool(lookupHeader(headers, "x-codex-credits-has-credits")); ok {
+		if !has {
+			return false
+		}
+		return !balKnown || balPos
 	}
-	if hdrHas == "false" || (hdrBal != "" && !parseBalancePositive(hdrBal)) {
-		return false
+	if balKnown {
+		return balPos
 	}
 	snap, ok := s.loadAccountCredits(ctx, id)
 	return ok && snap.Usable()

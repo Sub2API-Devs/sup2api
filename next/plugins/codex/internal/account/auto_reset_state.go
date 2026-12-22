@@ -19,12 +19,18 @@ const (
 
 	autoResetStateInflight = "inflight"
 	autoResetStateDone     = "done"
+	autoResetStateNothing  = "nothing_to_reset"
 	autoResetStateNoCredit = "no_credit"
 	autoResetStateFailed   = "failed"
 
-	autoResetCycleJitterSec   = 120
+	// autoResetCycleJitterSec bounds |a - b| between two 7d reset_at observations
+	// that each jitter within ±120s around the same weekly anchor (up to 240s apart).
+	autoResetCycleJitterSec   = 240
+	autoResetSecondCardMinSec = 120
+	autoResetPostDoneGraceSec = 15
 	autoResetLeaseSec         = 95
 	autoResetFailedBackoffSec = 30
+	autoResetMaxFailures      = 2
 )
 
 type autoResetRecord struct {
@@ -34,6 +40,46 @@ type autoResetRecord struct {
 	RedeemRequestID string `json:"redeem_request_id"`
 	LeaseUntil      int64  `json:"lease_until"`
 	UpdatedAt       int64  `json:"updated_at"`
+	QuotaRecovered  bool   `json:"quota_recovered,omitempty"`
+	FailCount       int    `json:"fail_count,omitempty"`
+}
+
+func (r autoResetRecord) activeInflight(nowUnix int64) bool {
+	return r.State == autoResetStateInflight && nowUnix < r.LeaseUntil
+}
+
+func (r autoResetRecord) inPostDoneGrace(nowUnix int64) bool {
+	return r.State == autoResetStateDone && r.UpdatedAt > 0 &&
+		nowUnix-r.UpdatedAt <= autoResetPostDoneGraceSec
+}
+
+func (r autoResetRecord) effectiveFailCount() int {
+	if r.FailCount > 0 {
+		return r.FailCount
+	}
+	if r.State == autoResetStateFailed {
+		return 1
+	}
+	return 0
+}
+
+func (r autoResetRecord) blocksCycleClaim(reset7dUnix, nowUnix int64) bool {
+	if r.activeInflight(nowUnix) {
+		return true
+	}
+	if !sameResetCycle(r.CycleResetAt, reset7dUnix) {
+		return false
+	}
+	switch r.State {
+	case autoResetStateNoCredit, autoResetStateNothing:
+		return true
+	case autoResetStateDone:
+		return !r.QuotaRecovered || nowUnix-r.UpdatedAt <= autoResetSecondCardMinSec
+	case autoResetStateFailed:
+		return r.effectiveFailCount() >= autoResetMaxFailures || nowUnix-r.UpdatedAt < autoResetFailedBackoffSec
+	default:
+		return false
+	}
 }
 
 func sameResetCycle(a, b int64) bool {
@@ -147,6 +193,7 @@ func (s *Service) loadAutoResetState(ctx context.Context, id int64) (autoResetRe
 		raw, found, kvErr := kv.Get(ctx, KVAutoResetNamespace, accountKey(id))
 		if kvErr == nil {
 			if !found || len(raw) == 0 {
+				s.clearLocalResetState(id)
 				return autoResetRecord{}, false
 			}
 			var rec autoResetRecord
@@ -164,9 +211,106 @@ func (s *Service) loadAutoResetState(ctx context.Context, id int64) (autoResetRe
 }
 
 func (s *Service) setLocalResetState(id int64, rec autoResetRecord) {
+	nowUnix := s.now().Unix()
 	s.resetMu.Lock()
 	s.resetStates[id] = rec
+	if rec.State == autoResetStateInflight || (rec.State == autoResetStateDone && !rec.QuotaRecovered) {
+		delete(s.resetChecked, id)
+	} else {
+		s.resetChecked[id] = nowUnix
+	}
 	s.resetMu.Unlock()
+}
+
+func (s *Service) clearLocalResetState(id int64) {
+	nowUnix := s.now().Unix()
+	s.resetMu.Lock()
+	delete(s.resetStates, id)
+	s.resetChecked[id] = nowUnix
+	s.resetMu.Unlock()
+}
+
+// onResetConsumed executes the shared post-redemption cleanup for manual and
+// automatic resets: evicting stale reset_count cache and observed windows, and
+// rotating pooled session slots (openai/codex#68592).
+func (s *Service) onResetConsumed(ctx context.Context, id int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	s.DeleteResetCount(ctx, id)
+	s.clearObservedWindows(id)
+	if s.onSessionReset != nil {
+		s.onSessionReset(ctx, id)
+	}
+}
+
+func (s *Service) deleteAutoResetRecord(ctx context.Context, id int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	s.clearLocalResetState(id)
+	s.deleteEntry(ctx, KVAutoResetNamespace, accountKey(id))
+}
+
+func (s *Service) maybeMarkQuotaRecoveredAsync(id, nowUnix int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	s.resetMu.RLock()
+	rec, hasLocal := s.resetStates[id]
+	checkedAt, hasChecked := s.resetChecked[id]
+	s.resetMu.RUnlock()
+	needSync := (hasLocal && (rec.State == autoResetStateInflight || (rec.State == autoResetStateDone && !rec.QuotaRecovered))) ||
+		!hasChecked || nowUnix-checkedAt >= creditsWriteThrottleSec
+	if !needSync {
+		return
+	}
+	s.goBackground(func(bctx context.Context) {
+		s.markAutoResetQuotaRecovered(bctx, id)
+	})
+}
+
+func (s *Service) markAutoResetQuotaRecovered(ctx context.Context, id int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	kv, err := s.kv()
+	if err != nil {
+		return
+	}
+	key := accountKey(id)
+	for range 2 {
+		raw, found, err := kv.Get(ctx, KVAutoResetNamespace, key)
+		if err != nil {
+			return
+		}
+		if !found || len(raw) == 0 {
+			s.clearLocalResetState(id)
+			return
+		}
+		var cur autoResetRecord
+		if json.Unmarshal(raw, &cur) != nil {
+			return
+		}
+		if cur.State != autoResetStateDone || cur.QuotaRecovered {
+			s.setLocalResetState(id, cur)
+			return
+		}
+		cur.QuotaRecovered = true
+		nextBytes, _ := json.Marshal(cur)
+		r, err := pluginsdk.KVCompareAndSwap(ctx, kv, KVAutoResetNamespace, key, pluginsdk.KVCASRequest{
+			ExpectFound: true,
+			Expect:      raw,
+			Value:       nextBytes,
+		})
+		if err != nil {
+			return
+		}
+		if r.Swapped {
+			s.setLocalResetState(id, cur)
+			return
+		}
+	}
 }
 
 func (s *Service) registerLocalResetFlight(id int64) chan struct{} {

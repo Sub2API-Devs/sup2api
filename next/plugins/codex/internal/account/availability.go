@@ -52,14 +52,14 @@ func (s *Service) evaluateCandidateAvailability(
 ) *pluginv1.ModelAvailability {
 	id := c.GetAccountId()
 	ar, hasAR := resetMap[id]
-	if hasAR && ar.State == autoResetStateInflight && nowUnix < ar.LeaseUntil {
+	if hasAR && ar.activeInflight(nowUnix) {
 		if !single {
 			return availabilityAnswer(c, pluginv1.ModelAvailability_UNAVAILABLE, availReasonResetInflight, nowUnix+inflightMultiRetrySec)
 		}
 		waitStart := time.Now()
 		ar, hasAR = s.waitSingleCandidateInflight(ctx, id, singleCandidateWaitMax)
 		checkNow := nowUnix + max(int64(time.Since(waitStart).Seconds()), 0)
-		if hasAR && ar.State == autoResetStateInflight && checkNow < ar.LeaseUntil {
+		if hasAR && ar.activeInflight(checkNow) {
 			return availabilityAnswer(c, pluginv1.ModelAvailability_UNAVAILABLE, availReasonResetInflight, nowUnix+inflightSingleRetrySec)
 		}
 	}
@@ -74,11 +74,8 @@ func (s *Service) evaluateCandidateAvailability(
 	policy := s.ResolvePolicy(id)
 	if full7d {
 		if _, ok := qualifiesForAutoReset(policy, w7d.Utilization, w7d.ResetsAtUnix, nowUnix); ok {
-			alreadyTerminal := hasAR && sameResetCycle(ar.CycleResetAt, w7d.ResetsAtUnix) &&
-				(ar.State == autoResetStateNoCredit || ar.State == autoResetStateFailed || ar.State == autoResetStateDone)
-			if !alreadyTerminal {
-				st := s.MaybeTriggerAutoReset(ctx, id, w7d.ResetsAtUnix)
-				if st == autoResetStateInflight {
+			if !hasAR || !ar.blocksCycleClaim(w7d.ResetsAtUnix, nowUnix) {
+				if s.MaybeTriggerAutoReset(ctx, id, w7d.ResetsAtUnix) == autoResetStateInflight {
 					return availabilityAnswer(c, pluginv1.ModelAvailability_UNAVAILABLE, availReasonResetInflight, nowUnix+inflightMultiRetrySec)
 				}
 			}
@@ -111,7 +108,7 @@ func (s *Service) effectiveCandidateWindows(
 	hasAR bool,
 	nowUnix int64,
 ) (w5h, w7d *observedWindow) {
-	cycleDone := hasAR && ar.State == autoResetStateDone
+	snapUpdatedAt := snap.GetUpdatedAtUnix()
 	var cand5h, cand7d *observedWindow
 	for _, w := range snap.GetWindows() {
 		if w == nil {
@@ -122,7 +119,7 @@ func (s *Service) effectiveCandidateWindows(
 			Utilization:        w.GetUtilization(),
 			UtilizationUnknown: w.GetUtilizationUnknown(),
 			ResetsAtUnix:       w.GetResetsAtUnix(),
-			ObservedAtUnix:     snap.GetUpdatedAtUnix(),
+			ObservedAtUnix:     snapUpdatedAt,
 		}
 		switch w.GetKey() {
 		case "5h":
@@ -131,10 +128,18 @@ func (s *Service) effectiveCandidateWindows(
 			cand7d = ow
 		}
 	}
-	// If the candidate's 7d snapshot still reflects the cycle that just finished
-	// resetting, discard the stale pre-reset snapshot so post-reset traffic flows immediately.
-	if cycleDone && cand7d != nil && sameResetCycle(ar.CycleResetAt, cand7d.ResetsAtUnix) {
-		cand5h, cand7d = nil, nil
+	// Bypass only stale >=100% core snapshots captured before/at reset completion
+	// within the short 15s post-reset transition window; fresher snapshots and any
+	// post-reset observedWindows remain strictly enforced for Credits shielding.
+	if hasAR && ar.inPostDoneGrace(nowUnix) &&
+		cand7d != nil && sameResetCycle(ar.CycleResetAt, cand7d.ResetsAtUnix) &&
+		(snapUpdatedAt == 0 || snapUpdatedAt <= ar.UpdatedAt) {
+		if cand5h != nil && !cand5h.UtilizationUnknown && cand5h.Utilization >= 100 {
+			cand5h = nil
+		}
+		if !cand7d.UtilizationUnknown && cand7d.Utilization >= 100 {
+			cand7d = nil
+		}
 	}
 
 	var mem5h, mem7d *observedWindow
@@ -151,9 +156,6 @@ func (s *Service) effectiveCandidateWindows(
 			}
 		}
 		s.obsMu.RUnlock()
-	}
-	if cycleDone && mem7d != nil && sameResetCycle(ar.CycleResetAt, mem7d.ResetsAtUnix) {
-		mem5h, mem7d = nil, nil
 	}
 	return mergeCandidateAndObservedWindow(cand5h, mem5h, nowUnix), mergeCandidateAndObservedWindow(cand7d, mem7d, nowUnix)
 }
@@ -220,6 +222,7 @@ func (s *Service) loadAutoResetStatesBatch(ctx context.Context, candidates []*pl
 		if vals, err := pluginsdk.KVGetMany(ctx, kv, KVAutoResetNamespace, keys); err == nil {
 			for i, v := range vals {
 				if !v.Found || len(v.Value) == 0 {
+					s.clearLocalResetState(ids[i])
 					continue
 				}
 				var rec autoResetRecord

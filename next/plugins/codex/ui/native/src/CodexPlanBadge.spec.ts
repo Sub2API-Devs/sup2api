@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
-import { SBadge, SChip } from '@sub2api/ui'
+import { SBadge, SChip, SDateTime } from '@sub2api/ui'
 import type { PluginHost } from '@sub2api/host'
 import CodexPlanBadge from './CodexPlanBadge.vue'
 import CodexSubscriptionCard from './CodexSubscriptionCard.vue'
@@ -220,13 +220,15 @@ describe('CodexSubscriptionCard', () => {
     expect(exp.find('.cx-strike').exists()).toBe(true)
   })
 
-  it('shows active detail without strikethrough when a paid plan was verified after its billing date', async () => {
+  it('shows active detail with last-period prefix and without strikethrough when a paid plan was verified after its billing date', async () => {
     setHost(fakeHost({ '69': SNAPSHOTS['69'] }))
     wrapper = mount(CodexSubscriptionCard, { props: { accountId: 69 } })
     await flushPromises()
     const exp = wrapper.get('[data-testid="codex-subscription-expiry"]')
     expect(exp.attributes('data-state')).toBe('active')
-    expect(exp.text()).toContain('subscription.activeDetail')
+    expect(exp.text()).toContain('subscription.activePrefix')
+    expect(exp.findComponent(SDateTime).props('value')).toBe(NOW - 2 * DAY)
+    expect(exp.text()).toContain('· subscription.activeDetail')
     expect(exp.find('.cx-strike').exists()).toBe(false)
     expect(exp.findComponent(SBadge).exists()).toBe(false)
   })

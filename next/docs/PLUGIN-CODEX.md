@@ -1236,20 +1236,20 @@
 
 - **触发条件**：仅当生效 `effective_auto_reset == true` 且 **`7d` 周窗口 `utilization >= 100`、`resets_at > now`** 并满足 `gte`/`lte` 剩余天数阈值时触发（仅 `5h` 满而 `7d < 100%` 绝不消耗整包重置卡）。支持从 `sub2api-codex-cli` HTTP 200 / WS `codex.rate_limits` 被动观测、`wham/usage` 查询、`CheckModelAvailability` 与 429 `ClassifyError` 触发。
 - **两级跨节点防重（`internal/account/auto_reset.go`）**：
-  1. KV `auto_reset/<account_id>` `KVCompareAndSwap` 抢占 95s `inflight` 租约（带 `attempt_id` 与 CAS 超时回读校验防假阴性）：同周期 `|cycle_reset_at - reset_7d_unix| <= 120s` 内，`done`/`no_credit` 直接跳过、`failed` 30s 退避、崩溃租约过期接管时**复用原 `redeem_request_id`** 保证上游 `/wham/rate-limit-reset-credits/consume` 幂等不双扣；
+  1. KV `auto_reset/<account_id>` `KVCompareAndSwap` 抢占 95s `inflight` 租约（带 `attempt_id` 与 CAS 超时回读校验防假阴性）：同周期 `|cycle_reset_at - reset_7d_unix| <= 120s` 内，`no_credit` / `nothing_to_reset` 直接跳过；`done` 在 `<= 120s` 防重窗内或尚未实测到 `7d < 100%`（`!quota_recovered`）时跳过，一旦实测配额回落（`quota_recovered = true`）且已过 `120s` 防抖窗，同周再次把 `7d` 打满 `100%` 时允许生成新 `redeem_request_id` 自动核销第 2 张重置卡；`failed` 在 30s 退避后允许 `CheckModelAvailability` 与 `MaybeTriggerAutoReset` 对称自动重试 1 次（`fail_count >= 2` 终止）；崩溃租约过期接管时**复用原 `redeem_request_id`** 保证上游 `/wham/rate-limit-reset-credits/consume` 幂等不双扣；
   2. `Host.Locks("codex-reset:<account_id>", 90s)` 与管理员手动点击「使用官方重置」严格互斥。
 - **结果联动**：
-  - `reset` / `already_redeemed`：删除 `reset_count` 缓存 → 刷新 `wham/usage` 并 `LiftUsageLimit()` → 回调 `RotateSessionSlots` 轮换该账号 `simstate` 会话槽位（规避官方 `openai/codex#68592` 旧会话粘滞扣积分问题，同时完整保留 Cookie 罐与后台遥测心跳） → 标记 `done` 并写入 `auto_history` `reset_ok`；
-  - `no_credit`：立即将 `reset_count` 置 `0`、标记本周期 `no_credit` 并记 `reset_no_credit`；`nothing_to_reset` 刷新用量标 `done` 记 `reset_nothing`；上游异常标 `failed` 记 `reset_failed`。
+  - `reset` / `already_redeemed`（手动与自动共享后置清理 `onResetConsumed`）：删除 `reset_count` 缓存并清理内存 `observedWindows` → 刷新 `wham/usage` 并 `LiftUsageLimit()` → 回调 `RotateSessionSlots` 轮换该账号 `simstate` 会话槽位（规避官方 `openai/codex#68592` 旧会话粘滞扣积分问题，同时完整保留 Cookie 罐与后台遥测心跳；手动重置额外清理旧 `auto_reset/<id>` 记录） → 自动重置标记 `done` 并写入 `auto_history` `reset_ok`；
+  - `no_credit`：立即将 `reset_count` 置 `0`、标记本周期 `no_credit` 并记 `reset_no_credit`；`nothing_to_reset` 刷新用量标 `nothing_to_reset` 记 `reset_nothing`；上游异常标 `failed`（递增 `fail_count`）记 `reset_failed`。
 
 ### 58.4 积分（Credits）网关预检护盾与双重防自动禁用
 
 1. **`CheckModelAvailability` 准入护盾（`manifest.json` 开启 `"modelAvailability": true`）**：
-   - 账号处于 `auto_reset` `inflight` 租约内：多候选选号返回 `UNAVAILABLE (reason: "auto_reset_inflight", retry_at_unix: now+5)` 让核心无损分流至同组其他号（`AccountAction: "none"` 且保留粘性会话）；单候选（如 `wsSession.reuse`）最多等待 `<= 500ms`，完成后立即绕过刚 `done` 周期的陈旧满额快照放行 `AVAILABLE`；
+   - 账号处于 `auto_reset` `inflight` 租约内：多候选选号返回 `UNAVAILABLE (reason: "auto_reset_inflight", retry_at_unix: now+5)` 让核心无损分流至同组其他号（`AccountAction: "none"` 且保留粘性会话）；单候选（如 `wsSession.reuse`）最多等待 `<= 500ms`，完成后在 `<= 15s` 短过渡窗内仅绕过重置前采集的陈旧满额核心快照放行 `AVAILABLE`（重置后新刷新的快照与新观测到的 `5h`/`7d` 满额仍严格执行积分护盾）；
    - `5h` 或 `7d` 任一窗口满 `100%` 且无法自动重置时：若 `effective_auto_credits == false`（默认保护积分），返回 `UNAVAILABLE (reason: "credits_disabled", retry_at_unix: maxFullResetUnix)` 在选号阶段跳过避免静默扣积分，并按周期去重记录 `credits_shielded`；若 `effective_auto_credits == true`，返回 `AVAILABLE` 放行使用积分并去重记录 `credits_active`。
 2. **`ClassifyError` 双重防自动禁用（`internal/account/classify.go`、`classify_terminal.go`、`quota.go`）**：
-   - **积分消耗期防误封**：当 `effective_auto_credits == true` 且响应头 `x-codex-credits-*`（或未带否定头时的缓存 Credits 快照）表明仍有可用积分时，非终止码的瞬时并发/RPM HTTP 429 跳过 `UsedUpUntil` 满额响应头兜底，不下发 `ACTION_DISABLE`；真耗尽命中 `spend_limit_reached` / `credit_balance_exhausted` / `insufficient_quota` 时，若响应头报告满额免费窗口恢复时刻早于 24h 默认值或月度账单重置时刻，解禁时间对齐至最早免费额度恢复时刻，且 `LiftUsageLimit()` 的 `ClearReasonPrefix` 统一为 `"Codex "`（覆盖 usage / spend / quota 三类自动限额，绝不误清管理员停用或 401/403 停用）。
-   - **自动重置期防误封**：429 `UsageLimitReason` 命中满足自动重置条件且未标 `no_credit`/`failed` 的 `7d` 周期时，启动后台重置并返回 `ACTION_FAILOVER` + `15s` 短冷却 + **`AutomaticState = nil`**，数据库状态全程保持 `active`（不丢粘性绑定、不杀后台遥测、不断在用原生 WebSocket）。
+   - **积分消耗期防误封**：当 `effective_auto_credits == true` 且响应头 `x-codex-credits-*`（支持 `"true"`/`"1"`、`"false"`/`"0"` 及正数 `balance`，或未带否定头时的缓存 Credits 快照）表明仍有可用积分时，非终止码的瞬时并发/RPM HTTP 429 跳过 `UsedUpUntil` 满额响应头兜底，不下发 `ACTION_DISABLE`；真耗尽命中 `spend_limit_reached` / `credit_balance_exhausted` / `insufficient_quota` 时，若响应头报告满额免费窗口恢复时刻早于 24h 默认值或月度账单重置时刻，解禁时间对齐至最早免费额度恢复时刻，且 `LiftUsageLimit()` 的 `ClearReasonPrefix` 统一为 `"Codex "`（覆盖 usage / spend / quota 三类自动限额，绝不误清管理员停用或 401/403 停用）。
+   - **自动重置期防误封**：429 `UsageLimitReason` 仅在成功启动/正处于有效 `inflight` 租约内，或刚完成重置 `<= 15s` 宽限窗内的在途迟到 429 时，返回 `ACTION_FAILOVER` + `15s` 短冷却 + **`AutomaticState = nil`**，数据库状态全程保持 `active`（不丢粘性绑定、不杀后台遥测、不断在用原生 WebSocket）；若处于 `nothing_to_reset`、`no_credit`、`failed` 或已过 `15s` 宽限窗仍持续 429，则正常回退 `ACTION_DISABLE`。
 
 ### 58.5 修复在用付费账号一直显示琥珀色「待核验」
 

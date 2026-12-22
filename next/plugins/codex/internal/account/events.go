@@ -105,5 +105,6 @@ func (s *Service) purgeLocalAccountState(id int64) {
 
 	s.resetMu.Lock()
 	delete(s.resetStates, id)
+	delete(s.resetChecked, id)
 	s.resetMu.Unlock()
 }

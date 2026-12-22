@@ -146,6 +146,7 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	if outcome != outcomeReset && outcome != outcomeAlreadyRedeemed {
 		return upstreamError("upstream_error", "unknown reset outcome / 未知的重置结果: "+strconv.Quote(textutil.Clip(outcome, 64))), nil
 	}
+	s.onResetConsumed(ctx, id)
 	out := ResetConsumeResponse{Outcome: outcome, WindowsReset: windows}
 	out.UsageError = s.RefreshUsage(ctx, id)
 	out.UsageRefreshed = out.UsageError == ""
@@ -154,6 +155,7 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	} else {
 		out.AccountRestored = s.restoreAccount(ctx, id)
 	}
+	s.deleteAutoResetRecord(ctx, id)
 	return pluginsdk.DataResponse(out), nil
 }
 

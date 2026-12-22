@@ -67,6 +67,7 @@ type Service struct {
 	resetMu      sync.RWMutex
 	resetStates  map[int64]autoResetRecord
 	resetFlights map[int64]chan struct{}
+	resetChecked map[int64]int64
 
 	bgCtx        context.Context
 	bgCancel     context.CancelFunc
@@ -102,6 +103,7 @@ func NewService(cfg ServiceConfig) *Service {
 		shieldLogged:     make(map[int64]shieldLogMemo),
 		resetStates:      make(map[int64]autoResetRecord),
 		resetFlights:     make(map[int64]chan struct{}),
+		resetChecked:     make(map[int64]int64),
 		bgCtx:            bgCtx,
 		bgCancel:         bgCancel,
 	}

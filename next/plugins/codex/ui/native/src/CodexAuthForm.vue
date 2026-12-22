@@ -19,7 +19,7 @@
 //   kept across re-authorizations; plus `installation_id` (a UUIDv4 pre-filled
 //   on create and kept across re-authorizations). Every call of a login sends
 //   the current client headers too.
-import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
 import {
   nativeAccountFormProps,
   SAlert,
@@ -218,7 +218,19 @@ const accountCredits = ref<CreditsSnapshot | null>(null)
 
 async function loadAccountAutomation(id: number | undefined) {
   accountCredits.value = id ? (automationOf(id)?.credits ?? null) : null
-  if (!id || host.can?.('codex:view') !== true) return
+  if (host.can?.('codex:view') !== true) return
+  if (!id) {
+    try {
+      const d = await fetchAutomationDefaults()
+      if (d) {
+        setAutomationDefaults(d)
+        automationDefaults.value = cachedAutomationDefaults()
+      }
+    } catch {
+      // Silent fallback to built-in / cached defaults.
+    }
+    return
+  }
   try {
     const res = await summarizeAutomation([id], false)
     if (res?.defaults) {
@@ -232,19 +244,6 @@ async function loadAccountAutomation(id: number | undefined) {
     // Silent fallback when summary cache is unreachable.
   }
 }
-
-onMounted(async () => {
-  if (host.can?.('codex:view') !== true) return
-  try {
-    const d = await fetchAutomationDefaults()
-    if (d) {
-      setAutomationDefaults(d)
-      automationDefaults.value = cachedAutomationDefaults()
-    }
-  } catch {
-    // Silent fallback to built-in / cached defaults.
-  }
-})
 
 watch(
   () => props.account?.id,

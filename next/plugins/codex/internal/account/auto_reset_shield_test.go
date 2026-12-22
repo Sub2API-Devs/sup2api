@@ -289,6 +289,7 @@ func TestAutoResetCASDedupTakeoverFalseNegativeLockAndOutcomes(t *testing.T) {
 		Host:             svc.hostFn,
 		Settings:         svc.settingsFn,
 		Now:              svc.nowFn,
+		OnSessionReset:   svc.onSessionReset,
 		UsageRetryDelays: []time.Duration{0},
 		AutoResetDelay:   &zero,
 	})
@@ -559,6 +560,379 @@ func TestClassifyErrorAntiDisableProtections(t *testing.T) {
 	if rFallback.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE ||
 		rFallback.GetAutomaticState().GetUntilUnix() != reset7d {
 		t.Fatalf("expected fallback ACTION_DISABLE after no_credit, got %+v", rFallback.GetAutomaticState())
+	}
+}
+
+func TestPostResetCreditsShieldPreservedAndManualResetCleanup(t *testing.T) {
+	st := persona.DefaultSettings()
+	st.AutoResetEnabled = true
+	st.AutoCreditsEnabled = false
+	env := newAutoResetEnv(t, st)
+	svc := env.h.svc
+	ctx := context.Background()
+
+	curNow := testNow
+	svc.nowFn = func() time.Time { return curNow }
+	t0 := curNow.Unix()
+	t5h := t0 + 2*3600
+	t7d := t0 + 5*86400
+
+	mkCandAt := func(updatedAt int64, u5h, u7d float64) *pluginv1.ModelAvailabilityCandidate {
+		return &pluginv1.ModelAvailabilityCandidate{
+			AccountId:   42,
+			AccountType: TypeOAuth,
+			Model:       "gpt-6.3-astra",
+			Quota: &pluginv1.AccountQuotaSnapshot{
+				UpdatedAtUnix: updatedAt,
+				Windows: []*pluginv1.QuotaWindow{
+					{Key: "5h", Utilization: u5h, ResetsAtUnix: t5h},
+					{Key: "7d", Utilization: u7d, ResetsAtUnix: t7d},
+				},
+			},
+		}
+	}
+
+	// 1. Trigger auto-reset to "done" at t0.
+	if stClaim := svc.MaybeTriggerAutoReset(ctx, 42, t7d); stClaim != autoResetStateInflight {
+		t.Fatalf("expected inflight, got %q", stClaim)
+	}
+	_ = svc.WaitAsync(ctx)
+	rec, ok := svc.loadAutoResetState(ctx, 42)
+	if !ok || rec.State != autoResetStateDone {
+		t.Fatalf("expected done record, got ok=%v rec=%+v", ok, rec)
+	}
+
+	// 2. [M2.1] Fresh core snapshot captured AFTER reset (UpdatedAtUnix > ar.UpdatedAt) with 5h=100%
+	// MUST trigger UNAVAILABLE ("credits_disabled") shield instead of being wiped!
+	curNow = curNow.Add(5 * time.Second)
+	resFreshSnap, err := svc.CheckModelAvailability(ctx, &pluginv1.CheckModelAvailabilityRequest{
+		NowUnix:    curNow.Unix(),
+		Candidates: []*pluginv1.ModelAvailabilityCandidate{mkCandAt(t0+3, 100, 12)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSnap := resFreshSnap.GetResults()[0]
+	if gotSnap.GetState() != pluginv1.ModelAvailability_UNAVAILABLE || gotSnap.GetReason() != availReasonCreditsDisabled || gotSnap.GetRetryAtUnix() != t5h {
+		t.Fatalf("fresh post-reset 5h=100%% snapshot must engage credits shield, got %+v", gotSnap)
+	}
+
+	// 3. [M2.1] Passive ObserveRateLimits after reset reporting 5h=100% (even when core snapshot is stale)
+	// MUST also engage the credits shield throughout the remaining week!
+	svc.ObserveRateLimits(42, ObservedRateLimits{
+		PrimaryWindowMinutes:   ptrInt64(300),
+		PrimaryUsedPercent:     ptrFloat(100),
+		PrimaryResetAt:         ptrInt64(t5h),
+		SecondaryWindowMinutes: ptrInt64(10080),
+		SecondaryUsedPercent:   ptrFloat(15),
+		SecondaryResetAt:       ptrInt64(t7d),
+	})
+	_ = svc.WaitAsync(ctx)
+	resObs, _ := svc.CheckModelAvailability(ctx, &pluginv1.CheckModelAvailabilityRequest{
+		NowUnix:    curNow.Unix(),
+		Candidates: []*pluginv1.ModelAvailabilityCandidate{mkCandAt(t0, 20, 100)},
+	})
+	gotObs := resObs.GetResults()[0]
+	if gotObs.GetState() != pluginv1.ModelAvailability_UNAVAILABLE || gotObs.GetReason() != availReasonCreditsDisabled || gotObs.GetRetryAtUnix() != t5h {
+		t.Fatalf("post-reset observed 5h=100%% must engage credits shield, got %+v", gotObs)
+	}
+
+	// 4. [M2.2] Manual HandleResetConsume clears observedWindows, evicts reset_count & auto_reset record, and calls OnSessionReset!
+	svc.StoreResetCount(ctx, 42, 2)
+	rotBefore := env.sessionRotated.Load()
+	httpResp, err := svc.HandleResetConsume(ctx, &pluginv1.HTTPRequest{
+		Caller: &pluginv1.Caller{UserId: 1},
+		Body:   []byte(`{"account_ids":[42]}`),
+	})
+	if err != nil || httpResp.GetStatus() != 200 {
+		t.Fatalf("manual HandleResetConsume = %d %s (err=%v)", httpResp.GetStatus(), httpResp.GetBody(), err)
+	}
+	if env.sessionRotated.Load() != rotBefore+1 {
+		t.Fatalf("expected manual HandleResetConsume to rotate session slots: %d -> %d", rotBefore, env.sessionRotated.Load())
+	}
+	if _, hasRec := svc.loadAutoResetState(ctx, 42); hasRec {
+		t.Fatalf("expected manual HandleResetConsume to clear prior auto_reset record")
+	}
+	if counts, _ := svc.LoadResetCounts(ctx, []int64{42}); len(counts) != 0 {
+		t.Fatalf("expected manual HandleResetConsume to evict reset_count cache, got %+v", counts)
+	}
+	// Stale observedWindows 5h=100% was cleared, so healthy snapshot now routes AVAILABLE immediately.
+	resAfterManual, _ := svc.CheckModelAvailability(ctx, &pluginv1.CheckModelAvailabilityRequest{
+		NowUnix:    curNow.Unix(),
+		Candidates: []*pluginv1.ModelAvailabilityCandidate{mkCandAt(curNow.Unix(), 5, 10)},
+	})
+	if resAfterManual.GetResults()[0].GetState() != pluginv1.ModelAvailability_AVAILABLE {
+		t.Fatalf("expected AVAILABLE immediately after manual reset cleared observedWindows, got %+v", resAfterManual.GetResults()[0])
+	}
+}
+
+func TestNothingToResetFallbackAndSecondCardInSameWeek(t *testing.T) {
+	st := persona.DefaultSettings()
+	st.AutoResetEnabled = true
+	st.AutoResetThresholdDir = "gte"
+	st.AutoResetDays = 3
+	env := newAutoResetEnv(t, st)
+	svc := env.h.svc
+	ctx := context.Background()
+	qh, err := QuotaHeadersFromManifest(testManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	curNow := testNow
+	svc.nowFn = func() time.Time { return curNow }
+	acc := &pluginv1.Account{Id: 42, Type: TypeOAuth}
+
+	// 1. [M3.1 & M3.3] outcomeNothingToReset records "nothing_to_reset" (NOT "done") and subsequent 429 disables instead of 15s loop!
+	cycleNothing := curNow.Unix() + 5*86400
+	env.consumeBody.Store(`{"code":"nothing_to_reset","windows_reset":0}`)
+	svc.MaybeTriggerAutoReset(ctx, 42, cycleNothing)
+	_ = svc.WaitAsync(ctx)
+
+	recNothing, ok := svc.loadAutoResetState(ctx, 42)
+	if !ok || recNothing.State != autoResetStateNothing {
+		t.Fatalf("expected state=%q, got ok=%v rec=%+v", autoResetStateNothing, ok, recNothing)
+	}
+	rAfterNothing, err := svc.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{
+		Account: acc,
+		Status:  429,
+		Headers: map[string]string{
+			"x-codex-secondary-window-minutes": "10080",
+			"x-codex-secondary-used-percent":   "100",
+			"x-codex-secondary-reset-at":       strconv.FormatInt(cycleNothing, 10),
+		},
+		BodyPrefix: []byte(`{"error":{"type":"usage_limit_reached"}}`),
+	}, qh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rAfterNothing.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE ||
+		rAfterNothing.GetAutomaticState().GetUntilUnix() != cycleNothing {
+		t.Fatalf("429 after nothing_to_reset MUST fall back to ACTION_DISABLE (no 15s loop), got %+v", rAfterNothing)
+	}
+
+	// 2. [M3.2 & M3.3] Same-week 2nd reset card unlock & post-15s grace loop prevention.
+	env.consumeBody.Store(`{"code":"reset","windows_reset":2}`)
+	cycleWeek := curNow.Unix() + 6*86400
+	callsBefore := env.consumeCalls.Load()
+
+	// Card #1 redeemed at curNow.
+	if st1 := svc.MaybeTriggerAutoReset(ctx, 42, cycleWeek); st1 != autoResetStateInflight {
+		t.Fatalf("card #1 expected inflight, got %q", st1)
+	}
+	_ = svc.WaitAsync(ctx)
+	firstRedeemID, _ := env.lastRedeemID.Load().(string)
+	if env.consumeCalls.Load() != callsBefore+1 || firstRedeemID == "" {
+		t.Fatalf("card #1 consume mismatch: calls=%d rid=%q", env.consumeCalls.Load(), firstRedeemID)
+	}
+
+	// Within <= 15s post-done grace: late concurrent 429 is still shielded from ACTION_DISABLE.
+	curNow = curNow.Add(10 * time.Second)
+	rLateInflight, _ := svc.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{
+		Account: acc,
+		Status:  429,
+		Headers: map[string]string{
+			"x-codex-secondary-window-minutes": "10080",
+			"x-codex-secondary-used-percent":   "100",
+			"x-codex-secondary-reset-at":       strconv.FormatInt(cycleWeek, 10),
+		},
+		BodyPrefix: []byte(`{"error":{"type":"usage_limit_reached"}}`),
+	}, qh)
+	if rLateInflight.GetAutomaticState() != nil || rLateInflight.GetCooldownUntilUnix() != curNow.Unix()+15 {
+		t.Fatalf("late 429 within 15s post-done grace should suppress disable, got %+v", rLateInflight)
+	}
+
+	// Past 15s grace (and past 120s) WITHOUT QuotaRecovered (<100% never seen):
+	// MUST NOT burn a 2nd card, and persistent 429 MUST trigger ACTION_DISABLE!
+	curNow = curNow.Add(180 * time.Second)
+	rPersistent429, _ := svc.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{
+		Account: acc,
+		Status:  429,
+		Headers: map[string]string{
+			"x-codex-secondary-window-minutes": "10080",
+			"x-codex-secondary-used-percent":   "100",
+			"x-codex-secondary-reset-at":       strconv.FormatInt(cycleWeek, 10),
+		},
+		BodyPrefix: []byte(`{"error":{"type":"usage_limit_reached"}}`),
+	}, qh)
+	_ = svc.WaitAsync(ctx)
+	if env.consumeCalls.Load() != callsBefore+1 {
+		t.Fatalf("must NOT spend 2nd card when 7d never recovered below 100%%, calls=%d", env.consumeCalls.Load())
+	}
+	if rPersistent429.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE {
+		t.Fatalf("persistent 429 past 15s grace without new reset MUST fall back to ACTION_DISABLE, got %+v", rPersistent429)
+	}
+
+	// Now observe real quota recovery (7d drops to 8% < 100%) -> marks QuotaRecovered = true!
+	svc.ObserveRateLimits(42, ObservedRateLimits{
+		SecondaryWindowMinutes: ptrInt64(10080),
+		SecondaryUsedPercent:   ptrFloat(8),
+		SecondaryResetAt:       ptrInt64(cycleWeek),
+	})
+	_ = svc.WaitAsync(ctx)
+	recRecovered, ok := svc.loadAutoResetState(ctx, 42)
+	if !ok || !recRecovered.QuotaRecovered {
+		t.Fatalf("expected QuotaRecovered=true after observing 7d<100%%, got %+v", recRecovered)
+	}
+
+	// Later in the SAME week (UpdatedAt > 120s ago and QuotaRecovered == true), 7d hits 100% a 2nd time -> unlocks Card #2!
+	rSecondCard, _ := svc.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{
+		Account: acc,
+		Status:  429,
+		Headers: map[string]string{
+			"x-codex-secondary-window-minutes": "10080",
+			"x-codex-secondary-used-percent":   "100",
+			"x-codex-secondary-reset-at":       strconv.FormatInt(cycleWeek+20, 10),
+		},
+		BodyPrefix: []byte(`{"error":{"type":"usage_limit_reached"}}`),
+	}, qh)
+	if rSecondCard.GetAutomaticState() != nil || rSecondCard.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_FAILOVER {
+		t.Fatalf("2nd card claim on 429 should suppress ACTION_DISABLE while resetting, got %+v", rSecondCard)
+	}
+	_ = svc.WaitAsync(ctx)
+	secondRedeemID, _ := env.lastRedeemID.Load().(string)
+	if env.consumeCalls.Load() != callsBefore+2 || secondRedeemID == firstRedeemID {
+		t.Fatalf("expected 2nd reset card redeemed with fresh RedeemRequestID: calls=%d rid1=%q rid2=%q", env.consumeCalls.Load(), firstRedeemID, secondRedeemID)
+	}
+}
+
+func TestCreditsHeaderBoolParityAndSymmetricalFailedRetryCap(t *testing.T) {
+	st := persona.DefaultSettings()
+	st.AutoResetEnabled = true
+	st.AutoResetDays = 3
+	env := newAutoResetEnv(t, st)
+	svc := env.h.svc
+	ctx := context.Background()
+	qh, err := QuotaHeadersFromManifest(testManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. [S1] parseHeaderBool & hasUsableCreditsFor429 parity with Rust wire_tap parse_bool_str ("1"/"0", balance-only).
+	for _, tc := range []struct {
+		in     string
+		wantV  bool
+		wantOK bool
+	}{
+		{"true", true, true},
+		{" TRUE ", true, true},
+		{"1", true, true},
+		{" 1 ", true, true},
+		{"false", false, true},
+		{" FALSE ", false, true},
+		{"0", false, true},
+		{" 0 ", false, true},
+		{"", false, false},
+		{"yes", false, false},
+	} {
+		if v, ok := parseHeaderBool(tc.in); v != tc.wantV || ok != tc.wantOK {
+			t.Fatalf("parseHeaderBool(%q) = (%v, %v), want (%v, %v)", tc.in, v, ok, tc.wantV, tc.wantOK)
+		}
+	}
+
+	nowUnix := testNow.Unix()
+	accCredits := &pluginv1.Account{Id: 77, Type: TypeOAuth, SettingsJson: `{"auto_credits_mode":"on"}`}
+	// Positive balance header alone (without has-credits header or KV cache) shields transient 429.
+	rBalOnly, _ := svc.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{
+		Account: accCredits,
+		Status:  429,
+		Headers: map[string]string{
+			"x-codex-primary-window-minutes": "300",
+			"x-codex-primary-used-percent":   "100",
+			"x-codex-primary-reset-at":       strconv.FormatInt(nowUnix+3600, 10),
+			"x-codex-credits-balance":        "4.20",
+		},
+		BodyPrefix: []byte(`{"error":{"message":"transient rpm"}}`),
+	}, qh)
+	if rBalOnly.GetAutomaticState() != nil {
+		t.Fatalf("positive balance header alone must shield transient 429, got %+v", rBalOnly)
+	}
+
+	// "x-codex-credits-has-credits: 0" must NOT fall through to stale cached KV Credits!
+	svc.StoreCredits(ctx, 77, CreditsSnapshot{HasCredits: true, Balance: "10.00", UpdatedAt: nowUnix})
+	rZeroFlag, _ := svc.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{
+		Account: accCredits,
+		Status:  429,
+		Headers: map[string]string{
+			"x-codex-primary-window-minutes": "300",
+			"x-codex-primary-used-percent":   "100",
+			"x-codex-primary-reset-at":       strconv.FormatInt(nowUnix+3600, 10),
+			"x-codex-credits-has-credits":    "0",
+		},
+		BodyPrefix: []byte(`{"error":{"message":"exhausted"}}`),
+	}, qh)
+	if rZeroFlag.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE {
+		t.Fatalf("has-credits=0 must override stale KV cache and disable, got %+v", rZeroFlag)
+	}
+
+	// 2. [S2] Symmetrical single retry after 30s backoff across CheckModelAvailability & MaybeTriggerAutoReset, capped at FailCount == 2.
+	curNow := testNow
+	svc.nowFn = func() time.Time { return curNow }
+	env.consumeStatus.Store(502)
+	env.consumeBody.Store(`{"error":{"message":"upstream gateway timeout"}}`)
+
+	cycleFail := curNow.Unix() + 5*86400
+	cand := &pluginv1.ModelAvailabilityCandidate{
+		AccountId:   42,
+		AccountType: TypeOAuth,
+		Model:       "gpt-6.3-astra",
+		Quota: &pluginv1.AccountQuotaSnapshot{
+			UpdatedAtUnix: curNow.Unix(),
+			Windows: []*pluginv1.QuotaWindow{
+				{Key: "7d", Utilization: 100, ResetsAtUnix: cycleFail},
+			},
+		},
+	}
+
+	// Failure #1 via CheckModelAvailability.
+	avail1, _ := svc.CheckModelAvailability(ctx, &pluginv1.CheckModelAvailabilityRequest{
+		NowUnix:    curNow.Unix(),
+		Candidates: []*pluginv1.ModelAvailabilityCandidate{cand, {AccountId: 43, AccountType: TypeOAuth, Model: "gpt-6.3-astra"}},
+	})
+	if avail1.GetResults()[0].GetReason() != availReasonResetInflight {
+		t.Fatalf("attempt #1 should enter auto_reset_inflight, got %+v", avail1.GetResults()[0])
+	}
+	_ = svc.WaitAsync(ctx)
+	rec1, _ := svc.loadAutoResetState(ctx, 42)
+	if rec1.State != autoResetStateFailed || rec1.FailCount != 1 || env.consumeCalls.Load() != 1 {
+		t.Fatalf("expected FailCount=1 after first failure, got rec=%+v calls=%d", rec1, env.consumeCalls.Load())
+	}
+
+	// Within 30s backoff (+15s): CheckModelAvailability does NOT retry and falls through to credits_disabled shield.
+	curNow = curNow.Add(15 * time.Second)
+	availBackoff, _ := svc.CheckModelAvailability(ctx, &pluginv1.CheckModelAvailabilityRequest{
+		NowUnix:    curNow.Unix(),
+		Candidates: []*pluginv1.ModelAvailabilityCandidate{cand},
+	})
+	if availBackoff.GetResults()[0].GetReason() != availReasonCreditsDisabled || env.consumeCalls.Load() != 1 {
+		t.Fatalf("within 30s backoff must shield without retry: %+v calls=%d", availBackoff.GetResults()[0], env.consumeCalls.Load())
+	}
+
+	// At >= 30s (+31s total): CheckModelAvailability symmetrically triggers Retry #2!
+	curNow = curNow.Add(16 * time.Second)
+	availRetry, _ := svc.CheckModelAvailability(ctx, &pluginv1.CheckModelAvailabilityRequest{
+		NowUnix:    curNow.Unix(),
+		Candidates: []*pluginv1.ModelAvailabilityCandidate{cand, {AccountId: 43, AccountType: TypeOAuth, Model: "gpt-6.3-astra"}},
+	})
+	if availRetry.GetResults()[0].GetReason() != availReasonResetInflight {
+		t.Fatalf("after 30s backoff CheckModelAvailability must symmetrically retry once, got %+v", availRetry.GetResults()[0])
+	}
+	_ = svc.WaitAsync(ctx)
+	rec2, _ := svc.loadAutoResetState(ctx, 42)
+	if rec2.State != autoResetStateFailed || rec2.FailCount != 2 || env.consumeCalls.Load() != 2 {
+		t.Fatalf("expected terminal FailCount=2 after second failure, got rec=%+v calls=%d", rec2, env.consumeCalls.Load())
+	}
+
+	// Past another 60s with FailCount == 2: BOTH CheckModelAvailability and MaybeTriggerAutoReset treat as terminal!
+	curNow = curNow.Add(60 * time.Second)
+	availTerminal, _ := svc.CheckModelAvailability(ctx, &pluginv1.CheckModelAvailabilityRequest{
+		NowUnix:    curNow.Unix(),
+		Candidates: []*pluginv1.ModelAvailabilityCandidate{cand},
+	})
+	stTerminal := svc.MaybeTriggerAutoReset(ctx, 42, cycleFail)
+	_ = svc.WaitAsync(ctx)
+	if availTerminal.GetResults()[0].GetReason() != availReasonCreditsDisabled || stTerminal != autoResetStateFailed || env.consumeCalls.Load() != 2 {
+		t.Fatalf("FailCount>=2 must terminate retries symmetrically: avail=%+v st=%q calls=%d", availTerminal.GetResults()[0], stTerminal, env.consumeCalls.Load())
 	}
 }
 

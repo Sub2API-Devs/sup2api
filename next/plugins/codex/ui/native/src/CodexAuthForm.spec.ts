@@ -858,7 +858,10 @@ describe('CodexAuthForm: quota & credits automation panel', () => {
       auto_reset_days: 4,
       auto_credits_enabled: false
     }),
-    summaryReply?: (body: any) => unknown
+    summaryReply: (body: any) => unknown = () => ({
+      defaults: defaultsReply(),
+      accounts: {}
+    })
   ): PluginHost {
     const get = vi.fn(async (path: string) => {
       calls.push({ path, body: undefined })
@@ -868,7 +871,7 @@ describe('CodexAuthForm: quota & credits automation panel', () => {
     })
     const post = vi.fn(async (path: string, body?: any) => {
       calls.push({ path, body })
-      const r = path === '/automation/summary' && summaryReply ? summaryReply(body) : answer(path, body)
+      const r = path === '/automation/summary' ? summaryReply(body) : answer(path, body)
       if (r instanceof Error) throw r
       return r
     })
@@ -906,13 +909,24 @@ describe('CodexAuthForm: quota & credits automation panel', () => {
     const w = mountForm({ mode: 'edit', account: { id: 152, type: 'codex_oauth' }, accountType: { type: 'codex_oauth' }, modelValue: loaded })
     await flushPromises()
 
-    expect(calls.map((c) => c.path)).toEqual(['/automation/summary', '/automation/defaults'])
+    // Edit mode reuses defaults from POST /automation/summary without firing a duplicate GET /automation/defaults!
+    expect(calls.map((c) => c.path)).toEqual(['/automation/summary'])
     expect(w.emitted('update:modelValue')).toBeUndefined()
     expect(w.get('[data-testid="codex-auto-credits-snapshot"]').text()).toContain('185.5')
     expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.resetHintInheritOn')
     expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.ruleLte')
     expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('4')
     w.unmount()
+
+    // Create mode (!account?.id) fetches GET /automation/defaults once without calling POST /automation/summary!
+    calls = []
+    invalidateAutomation()
+    const wCreate = mountForm({ mode: 'create', accountType: { type: 'codex_oauth' } })
+    await flushPromises()
+    expect(calls.map((c) => c.path)).toEqual(['/automation/defaults'])
+    expect(wCreate.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.resetHintInheritOn')
+    expect(wCreate.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('4')
+    wCreate.unmount()
 
     // Failing endpoints silently fall back to built-in off / gte / 3 / off
     invalidateAutomation()

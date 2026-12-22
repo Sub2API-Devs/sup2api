@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { VueWrapper } from '@vue/test-utils'
 import { cleanup, mountSettings as mount } from '@sub2api/ui/testing'
 import CodexSettings from './CodexSettings.vue'
+import { cachedAutomationDefaults, invalidateAutomation } from './automation'
 import { setHost } from './host'
 
 type M = Record<string, any>
@@ -16,7 +17,10 @@ const input = (w: VueWrapper, id: string) => w.get(`[data-testid="codex-settings
 const pickMode = (w: VueWrapper, mode: 'host' | 'preset') =>
   w.get(`[data-testid="codex-settings-ua-mode"] input[value="${mode}"]`).setValue(true)
 
-afterEach(cleanup)
+afterEach(() => {
+  invalidateAutomation()
+  cleanup()
+})
 
 describe('CodexSettings', () => {
   it('fills defaults (Follow host OS) and saves the whole value with structured client preset', async () => {
@@ -187,6 +191,48 @@ describe('CodexSettings', () => {
     expect(settings.value().user_agent).toBe('')
     expect(settings.value().originator).toBe('')
     expect(w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
+  })
+
+  it('does not pollute global cachedAutomationDefaults on unsaved direction switches, syncing only after save()', async () => {
+    invalidateAutomation()
+    const { w, settings } = await mountSettings({})
+    expect(cachedAutomationDefaults()).toEqual({
+      auto_reset_enabled: false,
+      auto_reset_threshold_dir: 'gte',
+      auto_reset_days: 3,
+      auto_credits_enabled: false
+    })
+
+    // Toggle direction & switches WITHOUT saving -> module cache remains untouched!
+    await input(w, 'auto-reset-enabled').setValue(true)
+    await w.get('[data-testid="codex-settings-auto-reset-dir"] input[value="lte"]').setValue(true)
+    await input(w, 'auto-reset-days').setValue('1.5')
+    await input(w, 'auto-credits-enabled').setValue(true)
+    expect(settings.dirty.value).toBe(true)
+    expect(cachedAutomationDefaults()).toEqual({
+      auto_reset_enabled: false,
+      auto_reset_threshold_dir: 'gte',
+      auto_reset_days: 3,
+      auto_credits_enabled: false
+    })
+
+    // Resetting unsaved edits keeps cache clean.
+    settings.reset()
+    await w.vm.$nextTick()
+    expect(cachedAutomationDefaults().auto_reset_threshold_dir).toBe('gte')
+
+    // Re-apply and commit via save() -> cache updates only after successful persistence.
+    await input(w, 'auto-reset-enabled').setValue(true)
+    await w.get('[data-testid="codex-settings-auto-reset-dir"] input[value="lte"]').setValue(true)
+    await input(w, 'auto-reset-days').setValue('1.5')
+    await input(w, 'auto-credits-enabled').setValue(true)
+    expect(await settings.save()).toBe(true)
+    expect(cachedAutomationDefaults()).toEqual({
+      auto_reset_enabled: true,
+      auto_reset_threshold_dir: 'lte',
+      auto_reset_days: 1.5,
+      auto_credits_enabled: true
+    })
   })
 })
 

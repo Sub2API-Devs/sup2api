@@ -27,37 +27,32 @@ func (s *Service) TriggerAutoResetAsync(id, reset7dUnix int64) {
 // MaybeTriggerAutoReset claims cross-node inflight lease via KVCompareAndSwap when
 // account id's 7d window qualifies for automatic reset and launches the background worker.
 func (s *Service) MaybeTriggerAutoReset(ctx context.Context, id, reset7dUnix int64) string {
-	if s == nil || id <= 0 || s.host() == nil || s.shuttingDown.Load() {
+	if s == nil {
 		return ""
 	}
-	nowUnix := s.now().Unix()
+	st, _ := s.triggerOrInspectAutoReset(ctx, id, reset7dUnix, s.now().Unix())
+	return st
+}
+
+func (s *Service) triggerOrInspectAutoReset(ctx context.Context, id, reset7dUnix, nowUnix int64) (state string, suppressDisable bool) {
+	if s == nil || id <= 0 || s.host() == nil || s.shuttingDown.Load() {
+		return "", false
+	}
 	policy := s.ResolvePolicy(id)
 	remDays, ok := qualifiesForAutoReset(policy, 100, reset7dUnix, nowUnix)
 	if !ok {
-		return ""
+		return "", false
 	}
 
-	s.resetMu.RLock()
-	_, localRunning := s.resetFlights[id]
-	curLocal, hasLocal := s.resetStates[id]
-	s.resetMu.RUnlock()
-	if localRunning {
-		return autoResetStateInflight
-	}
-	if hasLocal && sameResetCycle(curLocal.CycleResetAt, reset7dUnix) {
-		switch curLocal.State {
-		case autoResetStateDone, autoResetStateNoCredit:
-			return curLocal.State
-		case autoResetStateFailed:
-			if nowUnix-curLocal.UpdatedAt < autoResetFailedBackoffSec {
-				return curLocal.State
-			}
-		}
+	if s.localResetFlight(id) != nil {
+		return autoResetStateInflight, true
 	}
 
 	rec, claimed := s.tryClaimAutoReset(ctx, id, reset7dUnix, nowUnix)
 	if !claimed {
-		return rec.State
+		suppress := rec.activeInflight(nowUnix) ||
+			(sameResetCycle(rec.CycleResetAt, reset7dUnix) && rec.inPostDoneGrace(nowUnix))
+		return rec.State, suppress
 	}
 	doneCh := s.registerLocalResetFlight(id)
 	if !s.goBackground(func(bctx context.Context) {
@@ -65,9 +60,9 @@ func (s *Service) MaybeTriggerAutoReset(ctx context.Context, id, reset7dUnix int
 		s.runAutoResetWorker(bctx, id, rec, remDays)
 	}) {
 		s.finishLocalResetFlight(id, doneCh)
-		return ""
+		return "", false
 	}
-	return autoResetStateInflight
+	return autoResetStateInflight, true
 }
 
 func (s *Service) tryClaimAutoReset(ctx context.Context, id, reset7dUnix, nowUnix int64) (autoResetRecord, bool) {
@@ -84,22 +79,23 @@ func (s *Service) tryClaimAutoReset(ctx context.Context, id, reset7dUnix, nowUni
 		}
 		var cur autoResetRecord
 		validCur := found && len(raw) > 0 && json.Unmarshal(raw, &cur) == nil
+		if !validCur {
+			s.clearLocalResetState(id)
+		}
 		redeemReqID := ""
+		failCount := 0
 		if validCur {
 			s.setLocalResetState(id, cur)
-			if cur.State == autoResetStateInflight && nowUnix < cur.LeaseUntil {
+			if cur.blocksCycleClaim(reset7dUnix, nowUnix) {
 				return cur, false
 			}
 			if sameResetCycle(cur.CycleResetAt, reset7dUnix) {
 				switch cur.State {
-				case autoResetStateDone, autoResetStateNoCredit:
-					return cur, false
 				case autoResetStateInflight:
 					redeemReqID = cur.RedeemRequestID
+					failCount = cur.FailCount
 				case autoResetStateFailed:
-					if nowUnix-cur.UpdatedAt < autoResetFailedBackoffSec {
-						return cur, false
-					}
+					failCount = cur.effectiveFailCount()
 				}
 			}
 		}
@@ -114,6 +110,7 @@ func (s *Service) tryClaimAutoReset(ctx context.Context, id, reset7dUnix, nowUni
 			RedeemRequestID: redeemReqID,
 			LeaseUntil:      nowUnix + autoResetLeaseSec,
 			UpdatedAt:       nowUnix,
+			FailCount:       failCount,
 		}
 		nextBytes, _ := json.Marshal(next)
 		r, casErr := pluginsdk.KVCompareAndSwap(ctx, kv, KVAutoResetNamespace, key, pluginsdk.KVCASRequest{
@@ -172,16 +169,12 @@ func (s *Service) runAutoResetWorker(parentCtx context.Context, id int64, claim 
 
 	switch outcome {
 	case outcomeReset, outcomeAlreadyRedeemed:
-		s.DeleteResetCount(wctx, id)
-		s.clearObservedWindows(id)
+		s.onResetConsumed(wctx, id)
 		usageErr := s.RefreshUsage(wctx, id)
 		if usageErr == "" && acc.GetProperties().GetStatus() != "active" {
 			_ = s.activeAfterReset(wctx, id)
 		} else {
 			_ = s.restoreAccount(wctx, id)
-		}
-		if s.onSessionReset != nil {
-			s.onSessionReset(wctx, id)
 		}
 		s.finishAutoResetAttempt(wctx, id, claim, autoResetStateDone, HistoryKindResetOK, outcome, windows, remDays, "")
 	case outcomeNoCredit:
@@ -191,7 +184,7 @@ func (s *Service) runAutoResetWorker(parentCtx context.Context, id int64, claim 
 		s.clearObservedWindows(id)
 		_ = s.RefreshUsage(wctx, id)
 		_ = s.restoreAccount(wctx, id)
-		s.finishAutoResetAttempt(wctx, id, claim, autoResetStateDone, HistoryKindResetNothing, outcomeNothingToReset, 0, remDays, "")
+		s.finishAutoResetAttempt(wctx, id, claim, autoResetStateNothing, HistoryKindResetNothing, outcomeNothingToReset, 0, remDays, "")
 	default:
 		clipped := textutil.Clip(outcome, 64)
 		s.finishAutoResetAttempt(wctx, id, claim, autoResetStateFailed, HistoryKindResetFailed, clipped, 0, remDays, "unknown reset outcome: "+clipped)
@@ -225,6 +218,10 @@ func (s *Service) finishAutoResetAttempt(
 	detail string,
 ) {
 	nowUnix := s.now().Unix()
+	failCount := 0
+	if newState == autoResetStateFailed {
+		failCount = claim.FailCount + 1
+	}
 	rec := autoResetRecord{
 		CycleResetAt:    claim.CycleResetAt,
 		State:           newState,
@@ -232,6 +229,8 @@ func (s *Service) finishAutoResetAttempt(
 		RedeemRequestID: claim.RedeemRequestID,
 		LeaseUntil:      0,
 		UpdatedAt:       nowUnix,
+		QuotaRecovered:  newState == autoResetStateDone && s.observed7dKnownUnder100(id, nowUnix),
+		FailCount:       failCount,
 	}
 	s.storeAutoResetState(ctx, id, rec)
 	s.AppendAutoHistory(ctx, id, AutoHistoryEntry{

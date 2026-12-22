@@ -171,7 +171,7 @@ func (s *Service) ObserveRateLimits(id int64, rl ObservedRateLimits) {
 	}
 	nowUnix := s.now().Unix()
 	var reset7dUnix int64
-	var full7d bool
+	var full7d, recovered7d bool
 
 	s.obsMu.Lock()
 	winMap := s.observedWindows[id]
@@ -202,9 +202,13 @@ func (s *Service) ObserveRateLimits(id int64, rl ObservedRateLimits) {
 			ResetsAtUnix:   rUnix,
 			ObservedAtUnix: nowUnix,
 		}
-		if key == "7d" && *used >= 100 && rUnix > nowUnix {
-			full7d = true
-			reset7dUnix = rUnix
+		if key == "7d" {
+			if *used >= 100 && rUnix > nowUnix {
+				full7d = true
+				reset7dUnix = rUnix
+			} else if *used < 100 {
+				recovered7d = true
+			}
 		}
 	}
 	applySlot(rl.PrimaryWindowMinutes, rl.PrimaryUsedPercent, rl.PrimaryResetAt)
@@ -244,6 +248,9 @@ func (s *Service) ObserveRateLimits(id int64, rl ObservedRateLimits) {
 			s.credits.Store(bctx, id, snap)
 		})
 	}
+	if recovered7d {
+		s.maybeMarkQuotaRecoveredAsync(id, nowUnix)
+	}
 	if full7d {
 		s.TriggerAutoResetAsync(id, reset7dUnix)
 	}
@@ -253,7 +260,7 @@ func (s *Service) recordQuotaWindowsAndMaybeReset(ctx context.Context, id int64,
 	if s == nil || id <= 0 {
 		return
 	}
-	var full7d bool
+	var full7d, recovered7d bool
 	var reset7dUnix int64
 	s.obsMu.Lock()
 	winMap := make(map[string]observedWindow, len(windows))
@@ -268,14 +275,21 @@ func (s *Service) recordQuotaWindowsAndMaybeReset(ctx context.Context, id int64,
 			ResetsAtUnix:       w.GetResetsAtUnix(),
 			ObservedAtUnix:     nowUnix,
 		}
-		if w.GetKey() == "7d" && !w.GetUtilizationUnknown() && w.GetUtilization() >= 100 && w.GetResetsAtUnix() > nowUnix {
-			full7d = true
-			reset7dUnix = w.GetResetsAtUnix()
+		if w.GetKey() == "7d" && !w.GetUtilizationUnknown() {
+			if w.GetUtilization() >= 100 && w.GetResetsAtUnix() > nowUnix {
+				full7d = true
+				reset7dUnix = w.GetResetsAtUnix()
+			} else if w.GetUtilization() < 100 {
+				recovered7d = true
+			}
 		}
 	}
 	s.observedWindows[id] = winMap
 	s.obsMu.Unlock()
 
+	if recovered7d {
+		s.markAutoResetQuotaRecovered(ctx, id)
+	}
 	if full7d {
 		s.MaybeTriggerAutoReset(ctx, id, reset7dUnix)
 	}

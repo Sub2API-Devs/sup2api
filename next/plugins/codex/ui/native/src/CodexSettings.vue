@@ -3,7 +3,7 @@
 // plugin's settings tab: the default upstream identity (`user_agent` and
 // `originator`) of accounts that follow global settings, plus session/turn
 // pools, WebSocket and telemetry controls (GET / PUT /plugins/codex/settings).
-import { computed, onScopeDispose } from 'vue'
+import { computed, onScopeDispose, watch } from 'vue'
 import {
   SHint,
   SInput,
@@ -17,7 +17,7 @@ import {
 } from '@sub2api/ui'
 import { useCodexHost, type ThresholdDir } from './host'
 import { DEFAULT_AUTOMATION, SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
-import { formatDays, setAutomationDefaults } from './automation'
+import { formatDays, invalidateAutomation, setAutomationDefaults } from './automation'
 import { CLI_ORIGINATOR, CODEX_CLI_VERSION, type PresetIdentity } from './presets/catalog'
 import { defaultPresetIdentity } from './presets/selector'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
@@ -64,15 +64,23 @@ const autoResetExplainText = computed(() => {
 })
 
 function onSelectAutoResetDir(raw: SelectOption['value']) {
-  const dir: ThresholdDir = raw === 'lte' ? 'lte' : 'gte'
-  settings.set('auto_reset_threshold_dir', dir)
-  setAutomationDefaults({
-    auto_reset_enabled: autoResetEnabled.value,
-    auto_reset_threshold_dir: dir,
-    auto_reset_days: Number(autoResetDaysDisplay.value),
-    auto_credits_enabled: Boolean(settings.get('auto_credits_enabled'))
-  })
+  settings.set('auto_reset_threshold_dir', raw === 'lte' ? 'lte' : 'gte')
 }
+
+watch(
+  () => settings.saving.value,
+  (isSaving, wasSaving) => {
+    if (wasSaving && !isSaving && !settings.dirty.value) {
+      invalidateAutomation()
+      setAutomationDefaults({
+        auto_reset_enabled: autoResetEnabled.value,
+        auto_reset_threshold_dir: autoResetDir.value,
+        auto_reset_days: Number(autoResetDaysDisplay.value),
+        auto_credits_enabled: Boolean(settings.get('auto_credits_enabled'))
+      })
+    }
+  }
+)
 
 type SettingsIdentityMode = 'host' | 'preset'
 const identityMode = computed<SettingsIdentityMode>(() =>
