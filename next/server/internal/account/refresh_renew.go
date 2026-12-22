@@ -145,7 +145,9 @@ func (s *Service) recordRefreshFailure(ctx context.Context, t *refreshTarget, st
 }
 
 // saveRenewal merges patch into t's credentials and saves them, unless the
-// account changed meanwhile; a saved renewal is told to every node.
+// account changed meanwhile; a saved renewal is told to every node. The
+// account is the same one: its quota snapshot and the samples not written
+// yet stay (migration 0138).
 func (s *Service) saveRenewal(ctx context.Context, t *refreshTarget, patch map[string]any, state store.RefreshState) (*RefreshOutcome, error) {
 	enc, err := s.mergedCredentials(ctx, t, patch)
 	if err != nil {
@@ -161,7 +163,6 @@ func (s *Service) saveRenewal(ctx context.Context, t *refreshTarget, patch map[s
 		slog.WarnContext(ctx, "account: credentials changed while refreshing; renewal discarded", "account", id)
 		return &RefreshOutcome{Skipped: refreshChanged}, nil
 	}
-	s.quota.forget(id)
 	s.evictQuotaCache(ctx, id)
 	s.changed(ctx, id)
 	slog.InfoContext(ctx, "account: credentials refreshed", "account", id, "type", t.row.Type, "expires_at", state.ExpiresAt)

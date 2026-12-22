@@ -59,36 +59,55 @@ func quotaNextCheck(now time.Time, res *pluginv1.QuotaResult, failures int, fail
 	return next
 }
 
-func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBinding, a *row, manual bool, floor time.Duration) (*store.QuotaSnapshot, error) {
+// executeQuotaQuery runs the active query of a's quota (leasedQuotaQuery)
+// and returns the snapshot as stored afterwards. One the upstream refused
+// 401 runs once more with the renewed credentials (withCredentialRetry): the
+// renewal voided its lease and cleared its error (migration 0138), and the
+// second takes a lease of its own, not held back by the first (floor 0).
+func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBinding, a *row, manual bool, floor time.Duration) (snap *store.QuotaSnapshot, err error) {
+	// The query reads the credentials itself, under its lease.
+	s.withCredentialRetry(ctx, a, nil, func(a *row, _ []byte) (refused []byte) {
+		snap, refused, err = s.leasedQuotaQuery(ctx, bt, a, manual, floor)
+		floor = 0
+		return refused
+	})
+	return snap, err
+}
+
+// leasedQuotaQuery takes the lease of a's quota query, runs it and stores
+// what the plugin read or why it failed; without the lease nothing is asked.
+// It returns the snapshot as stored afterwards and the credentials the
+// upstream answered 401 (refusedCredentials).
+func (s *Service) leasedQuotaQuery(ctx context.Context, bt core.AccountTypeBinding, a *row, manual bool, floor time.Duration) (snap *store.QuotaSnapshot, refused []byte, err error) {
 	revision := quotaPluginRevision(bt)
 	current, ok := s.accountType(a.PluginKey, a.Type)
 	if !ok || quotaPluginRevision(current) != revision {
-		return s.d.DB.AccountQuota(ctx, a.ID)
+		return s.storedQuota(ctx, a.ID)
 	}
 	created, err := store.EnsureAccountQuota(ctx, s.d.DB.Gorm, a.ID, revision, bt.Type.Quota.AutoRefresh)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if created {
 		s.quotaChanged(ctx, a.ID)
 	}
 	claim, err := s.d.DB.LeaseAccountQuota(ctx, a.ID, revision, floor, quotaQueryTimeout+10*time.Second, manual)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if claim == nil {
-		return s.d.DB.AccountQuota(ctx, a.ID)
+		return s.storedQuota(ctx, a.ID)
 	}
 	a, err = s.loadRow(ctx, s.d.DB.Gorm, a.ID, core.AllScope, false)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	valid, err := s.d.DB.AccountQuotaClaimValid(ctx, claim)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !valid || (!manual && !claim.Initial && !a.Schedulable) {
-		return s.d.DB.AccountQuota(ctx, a.ID)
+		return s.storedQuota(ctx, a.ID)
 	}
 	// The cooldown before the query: its clear (§159.5) may delete only this
 	// one, not one a request set while the query ran.
@@ -113,7 +132,7 @@ func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBind
 			}
 		}
 	}()
-	res, queryErr := s.runQuotaQuery(qctx, bt, a)
+	res, refused, queryErr := s.runQuotaQuery(qctx, bt, a)
 	var windows map[string]store.QuotaWindow
 	if queryErr == nil {
 		windows, queryErr = normalizedQuota(res)
@@ -123,17 +142,17 @@ func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBind
 	<-done
 	current, ok = s.accountType(a.PluginKey, a.Type)
 	if !ok || quotaPluginRevision(current) != revision || ctx.Err() != nil || (s.d.CanWork != nil && !s.d.CanWork()) {
-		return s.d.DB.AccountQuota(ctx, a.ID)
+		return s.storedQuota(ctx, a.ID)
 	}
 	if errors.Is(queryErr, errQuotaQueryUnimplemented) {
 		released, err := s.d.DB.ReleaseAccountQuotaQuery(ctx, claim, time.Now().Add(quotaFresh))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if released {
 			s.evictQuotaCache(ctx, a.ID)
 		}
-		return s.d.DB.AccountQuota(ctx, a.ID)
+		return s.storedQuota(ctx, a.ID)
 	}
 	if expired {
 		queryErr = errors.New("quota query cancelled or timed out")
@@ -144,7 +163,7 @@ func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBind
 	}
 	applied, err := s.d.DB.CompleteAccountQuota(ctx, claim, windows, msg, quotaNextCheck(time.Now(), res, claim.Failures, queryErr != nil))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if applied {
 		s.evictQuotaCache(ctx, a.ID)
@@ -156,7 +175,15 @@ func (s *Service) executeQuotaQuery(ctx context.Context, bt core.AccountTypeBind
 			s.applyQuotaAutomaticState(ctx, bt.Plugin.Key, a.ID, res.GetAutomaticState(), cooldownSeen)
 		}
 	}
-	return s.d.DB.AccountQuota(ctx, a.ID)
+	snap, err = s.d.DB.AccountQuota(ctx, a.ID)
+	return snap, refused, err
+}
+
+// storedQuota is leasedQuotaQuery's answer when no query was completed: the
+// snapshot as it is.
+func (s *Service) storedQuota(ctx context.Context, id int64) (*store.QuotaSnapshot, []byte, error) {
+	snap, err := s.d.DB.AccountQuota(ctx, id)
+	return snap, nil, err
 }
 
 // applyQuotaAutomaticState applies the clear a successful quota query asked

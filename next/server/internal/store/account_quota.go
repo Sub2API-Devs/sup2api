@@ -377,6 +377,9 @@ func ensureAccountQuota(db *gorm.DB, id int64, rev string, auto bool) *gorm.DB {
 	})
 }
 
+// ResetAccountQuota empties the account's snapshot and starts a new
+// generation: its credentials may now be another upstream account's. A
+// renewal of the same account's keeps the snapshot (migration 0138).
 func ResetAccountQuota(ctx context.Context, q *gorm.DB, id int64) error {
 	return resetAccountQuota(G(ctx, q), id).Error
 }
