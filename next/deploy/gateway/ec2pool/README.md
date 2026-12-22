@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-22 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.25；codex 0.8.7（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.7、moderation 0.16.3、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3（另预装 dynweight 0.9.2 等 5 个未启用插件）
+## 现状（2026-12-22 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.25；codex 0.8.8（`sub2api-codex-cli` 0.179.0）、modelcheck 0.3.7、moderation 0.16.3、openai 0.7.3、anthropic 0.6.2、gemini 0.6.2、grok_build 0.3.3（另预装 dynweight 0.9.2 等 5 个未启用插件）
 
 > 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7:/opt/sup2api-gw`。
 >
@@ -15,6 +15,12 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
   - `.env`（0600）：同机 `sup2api-pg-1`（PostgreSQL 16）、`sup2api-redis-1`（Valkey 9）、`SUB2API_MASTER_KEY` 与引导管理员。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
+
+## 2026-12-22 codex 0.8.8 与 `sub2api-codex-cli` 0.179.0 零停机在线热升级（自动使用官方重置卡与两级跨节点防重、自动使用积分护盾与双重防自动禁用、在用付费订阅「生效中」核验修复）
+
+- 代码：`develop` `5dc80f3fc6`（PR #96 合并提交，与 server 集群同一提交），在 `ec2pool`（`/opt/sup2api-gw/stage/codex-0.8.8/`，worktree `src-codex-0.8.8`）容器化新编 `sub2api-codex-cli` `0.179.0`（sha256 `61337ae661e74f06a7575667bbb048724727ff485c8ad1ee92f91fc3f0388e1a`，129 条 Rust 单测与 `next-check-static-tls.sh` 静态 OpenSSL TLS 检查全过），执行 codex 原生界面 `vue-tsc` + Vitest（14 个测试文件）+ `vite build`、Go 1.27.5 `gofmt`/`go vet`/`CGO_ENABLED=1 go test -race`（11 个包连 PG 16 零 SKIP）与 `-race -count=10 ./internal/account -run TestAutoReset`、`released-check --strict`（`index-main`、`index-develop`）、`sub2api-plugin validate` 与 12 个内置包离线 `HOST-VALIDATE-OK`（`HostVersion = "0.3.25"`）全部通过；打包双架构 `codex-0.8.8.s2plugin`（sha256 `0f85bceabd98d16fc90aeb3de822f867e25b930896aef38eb27508c3f5365398`，内容摘要 `87fcb650803474497cb841199e3bb54fa7bbeae115857171997989bade10c48b`，`source.json` 源码摘要 `a506b50bf112818648931f0cf76a8a25b6233defa2b3c0619b0757980d8f3def`、`bin/plugin` amd64 `3509f7432b43dc7ae2e99e6cb9fc797619535b48b19d0aba476653acc110bb75` / arm64 `902de31f76e2429b8b120227ef9487c40af4cff6cceac695f80a0dcb882a4347` 均嵌 `x/net v0.64.0` 且与 server 集群逐字节一致，由 `sup2api-ec2pool-2026` 签名并通过 `trust.pub` `2214b9b9…03ad` 校验）。
+- 热升级与实证（北京时间 21:27）：传至 `10.60.1.7:/opt/sup2api-gw/rel0325/codex-0.8.8.s2plugin`，经管理 API 审查、上传（宿主权限与用户权限不变）并执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.8"}`（rollout `#89`，`1.03s` 平滑收敛），`node-a` 核心 `0.3.25` 零停机（**中断 0 秒**，本机 `18080/readyz` 与公网 `https://sup2api.32.191.20.99.sslip.io/readyz` 全程 `200`）热切换至 **codex 0.8.8**（7 个启用插件全部 `state: active`、`restarts: 0`）；插件设置原样保持，`/api/v1/ui/plugins` 声明 `CodexPlanBadge`、`CodexResetBadge`、`CodexResetTab`，`GET /api/v1/p/codex/automation/defaults`（`auto_reset_enabled: false`、`gte` / `3` 天、`auto_credits_enabled: false`）与 `POST /api/v1/p/codex/{automation,subscription,reset-credits}/summary` 均返回 `200`，Sign in with Codex 授权链接 10 个查询参数顺序对齐官方（`AUTHURL-ORDER-OK`），存量 70 条非空额度窗口、账号状态与系统设置前后逐字节一致（`DB-INVARIANTS-IDENTICAL`），`audit_logs` 后台 `plugin.account_request` 刷屏 0 条、新增事件死信 0 条，日志 `ERROR 0`、`panic 0`。记录 `10.60.1.7:/opt/sup2api-gw/rel0325/`、`ec2pool:/opt/sup2api-gw/stage/codex-0.8.8/`。
+- 回退：无迁移，如需回退插件可执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.7"}`（零停机）。
 
 ## 2026-12-22 核心 0.3.25 与 codex 0.8.7（迁移 0138，primary-first-v1，本机构建；刷新令牌保留额度窗口、检测/测试/刷新用量遇 401 自动刷新重试、codex 套餐与重置次数永久缓存及存量凭证自动补读）
 
