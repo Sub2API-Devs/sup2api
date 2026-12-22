@@ -8,6 +8,12 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 内置插件 codex 0.8.8（未发布；仅修改 codex 插件，核心、SDK、proto 与数据库迁移不变，`hostCompat` 仍为 `>=0.3.21 <0.4.0`，宿主权限与用户权限不变）
+
+- **自动使用官方重置卡与两级跨节点防重**（`PLUGIN-CODEX.md` 第 58 节）：支持插件全局默认与账号级覆盖（`auto_reset_enabled` / `auto_reset_mode`、`auto_reset_threshold_dir` `gte`|`lte`、`auto_reset_days` `0~7` 天，默认关闭），仅在周用量（`7d`）满 `100%` 且满足剩余天数条件时触发（`5h` 满而 `7d` 未满不消耗整包重置卡）。支持从 HTTP 200 / WS `codex.rate_limits` 被动观测抢先触发及 429 触发，经 KV `auto_reset/<id>` `KVCompareAndSwap`（`±120s` 同周期去重、崩溃租约接管复用 `redeem_request_id` 幂等）与 `codex-reset:<id>` 集群锁双重互斥防重；重置成功后自动刷新用量、解除自动限额并轮换该账号 `simstate` 会话槽位（保留 Cookie 罐与后台遥测心跳），在 KV `auto_history/<id>` 保留最近 10 条操作记录。
+- **自动使用积分（Credits）网关护盾与双重防自动禁用**（`PLUGIN-CODEX.md` 第 58.4 节）：两个账号类型开启 `modelAvailability` 并实现 `CheckModelAvailability`，免费窗口满 `100%` 且未开启自动使用积分（`auto_credits_enabled` / `auto_credits_mode`，默认关闭）时在选号阶段直接跳过以保护积分余额，自动重置 `inflight` 期间多候选无损分流、单候选短等放行；`ClassifyError` 在积分消耗期屏蔽瞬时并发/RPM 429 的 `UsedUpUntil` 满额响应头误封，在自动重置期返回 `ACTION_FAILOVER` + `15s` 短冷却且不下发 `ACTION_DISABLE`（账号全程保持 `active`，不丢粘性会话、不杀遥测、不断在用原生 WebSocket），并将 `spend_limit_reached` / `credit_balance_exhausted` 解禁时间对齐最早免费窗口恢复时刻（`LiftUsageLimit` 统一清理 `"Codex "` 限额前缀）。新增两条只读管理路由 `GET /automation/defaults` 与 `POST /automation/summary`（权限均为 `codex:view`），账号策略经 `Host.ListAccounts` 与事件热同步，零 `audit_logs` 刷屏。
+- **修复在用付费账号长期显示琥珀色「待核验」**（`PLUGIN-CODEX.md` 第 58.5 节）：`ParseJWTIdentity` 同时检查 `id_token` 与 `access_token` 取较新的 `chatgpt_subscription_active_until` 与令牌签发时刻 `IssuedAt`，`Subscription` 新增 `verified_at`，在存量凭证首次补读、令牌刷新、`wham/usage` 查询与后台 `wham/accounts/check` 四个既有流程中自动更新核验时间（零新增上游请求），区分到期后真未核验的「待核验」与上游实测仍在生效的付费套餐「生效中」。
+
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）（未发布；不随核心内置，核心版本不变）
 
 - **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.1**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.1-test`（e2e `guard.go`）。
