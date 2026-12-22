@@ -55,10 +55,13 @@ const (
 	// one account on one node; a status change is written at once.
 	quotaPassiveInterval = 30 * time.Second
 	quotaQueryTimeout    = 20 * time.Second
-	maxQuotaError        = 512
-	maxQuotaErrorDetail  = 256
-	quotaFlushTick       = 5 * time.Second // also core.account.quota_sweep's period
-	quotaIdle            = 10 * time.Minute
+	// quotaCallTimeout bounds an explicit refresh: the query, a renewal of
+	// refused credentials and the query again (withCredentialRetry).
+	quotaCallTimeout    = 2*quotaQueryTimeout + renewalTimeout + 5*time.Second
+	maxQuotaError       = 512
+	maxQuotaErrorDetail = 256
+	quotaFlushTick      = 5 * time.Second // also core.account.quota_sweep's period
+	quotaIdle           = 10 * time.Minute
 )
 
 var errQuotaQueryUnimplemented = errors.New("quota query is not implemented")
@@ -236,7 +239,7 @@ func (s *Service) accountQuota(ctx context.Context, a *row, force bool) (*QuotaS
 func (s *Service) sharedQuotaQuery(ctx context.Context, bt core.AccountTypeBinding, a *row, force bool) (*store.QuotaSnapshot, error) {
 	v, err, _ := s.quotaFlight.Do(itoa(a.ID), func() (any, error) {
 		// Not tied to the first caller: the others wait for the same result.
-		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quotaQueryTimeout+5*time.Second)
+		qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), quotaCallTimeout)
 		defer cancel()
 		return s.queryQuota(qctx, bt, a, force)
 	})
@@ -313,39 +316,41 @@ func (s *Service) queryQuota(ctx context.Context, bt core.AccountTypeBinding, a 
 	return s.executeQuotaQuery(ctx, bt, a, true, floor)
 }
 
-// runQuotaQuery performs one active query and saves its windows. It returns
-// the error to record on the snapshot, "" on success or when the plugin does
-// not implement the query after all.
-func (s *Service) runQuotaQuery(ctx context.Context, bt core.AccountTypeBinding, a *row) (*pluginv1.QuotaResult, error) {
+// runQuotaQuery performs one active query. It returns what the plugin read,
+// the credentials the upstream answered 401 (refusedCredentials) and the
+// error to record on the snapshot, errQuotaQueryUnimplemented when the
+// plugin does not implement the query after all.
+func (s *Service) runQuotaQuery(ctx context.Context, bt core.AccountTypeBinding, a *row) (res *pluginv1.QuotaResult, refused []byte, err error) {
 	plain, err := s.decrypt(a.PluginKey, a.CredEnc)
 	if err != nil {
-		return nil, errors.New("quota credentials unavailable")
+		return nil, nil, errors.New("quota credentials unavailable")
 	}
 	// The query goes out through the row's proxy; without it the plugin is
 	// not called.
 	eg, err := s.rowEgress(ctx, a)
 	if err != nil {
-		return nil, queryFailure(false, core.AsError(err).Message, "")
+		return nil, nil, queryFailure(false, core.AsError(err).Message, "")
 	}
 	acct := a.pluginAccount(plain, eg.Proxy)
 	built, err := bt.Client.BuildQuotaRequest(ctx, &pluginv1.BuildQuotaRequestRequest{Account: acct})
 	if status.Code(err) == codes.Unimplemented {
 		slog.DebugContext(ctx, "account: plugin declares quota.query but does not implement it", "plugin", bt.Plugin.Key, "type", a.Type)
-		return nil, errQuotaQueryUnimplemented
+		return nil, nil, errQuotaQueryUnimplemented
 	}
 	if err != nil || built == nil {
-		return nil, errors.New("quota request builder unavailable")
+		return nil, nil, errors.New("quota request builder unavailable")
 	}
 	in := s.sendQuotaRequest(ctx, bt.Plugin.Key, built, eg)
 	in.Account = acct
-	res, err := bt.Client.ParseQuotaResponse(ctx, in)
+	refused = refusedCredentials(int(in.GetStatus()), plain)
+	res, err = bt.Client.ParseQuotaResponse(ctx, in)
 	if status.Code(err) == codes.Unimplemented {
-		return nil, errQuotaQueryUnimplemented
+		return nil, refused, errQuotaQueryUnimplemented
 	}
 	if err != nil || res == nil {
-		return nil, errors.New("quota response parser unavailable")
+		return nil, refused, errors.New("quota response parser unavailable")
 	}
-	return res, nil
+	return res, refused, nil
 }
 
 // quotaErrorDetail is the plugin's reason for a failed quota query, kept

@@ -166,7 +166,8 @@ func (p *fakePlatform) BuildRefreshRequest(_ context.Context, in *pluginv1.Build
 	return &pluginv1.BuildRefreshRequestResponse{Url: u, BodyJson: fmt.Sprintf(`{"refresh_token":%q}`, rt)}, nil
 }
 
-// ParseRefreshResponse reads {"access_token","refresh_token","expires_in"};
+// ParseRefreshResponse reads {"access_token","refresh_token","expires_in"}
+// and "api_key", the credential the fake plugins' own calls send, when given;
 // 400 is auth_rejected (invalid_grant), anything else non-200 transient.
 func (p *fakePlatform) ParseRefreshResponse(_ context.Context, in *pluginv1.ParseRefreshResponseRequest) (*pluginv1.RefreshResult, error) {
 	p.count("ParseRefreshResponse")
@@ -184,6 +185,9 @@ func (p *fakePlatform) ParseRefreshResponse(_ context.Context, in *pluginv1.Pars
 	}
 	if rt := gjson.GetBytes(in.Body, "refresh_token").String(); rt != "" {
 		patch["refresh_token"] = rt
+	}
+	if key := gjson.GetBytes(in.Body, "api_key").String(); key != "" {
+		patch["api_key"] = key
 	}
 	b, _ := json.Marshal(patch)
 	return &pluginv1.RefreshResult{CredentialsPatchJson: string(b)}, nil
