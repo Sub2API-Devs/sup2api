@@ -26,6 +26,7 @@ type ReasoningObservedItem struct {
 	AnchorKind string `json:"anchor_kind"`
 	Anchor     string `json:"anchor"`
 	RawJSON    string `json:"raw_json"`
+	ItemID     string `json:"item_id,omitempty"`
 }
 
 // UnmarshalJSON accepts raw_json encoded either as a JSON string or as an inline JSON object.
@@ -34,12 +35,14 @@ func (r *ReasoningObservedItem) UnmarshalJSON(data []byte) error {
 		AnchorKind string          `json:"anchor_kind"`
 		Anchor     string          `json:"anchor"`
 		RawJSON    json.RawMessage `json:"raw_json"`
+		ItemID     string          `json:"item_id"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
 	r.AnchorKind = strings.TrimSpace(wire.AnchorKind)
 	r.Anchor = strings.TrimSpace(wire.Anchor)
+	r.ItemID = strings.TrimSpace(wire.ItemID)
 	trimmed := bytes.TrimSpace(wire.RawJSON)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		r.RawJSON = ""
@@ -90,12 +93,13 @@ func (e ReasoningBindingEntry) callDirectItems() []CachedReasoningItem {
 // ThreadReasoningCache stores up to 24 (<= 56 KiB) reasoning bindings at thr:rs:<acct>:<logical>.
 type ThreadReasoningCache struct {
 	Entries     []ReasoningBindingEntry `json:"entries"`
+	IDBindings  []ReasoningIDBinding    `json:"id_bindings,omitempty"`
 	UpdatedAtMs int64                   `json:"updated_at_ms"`
 }
 
 // Clone returns a deep copy of ThreadReasoningCache.
 func (c ThreadReasoningCache) Clone() ThreadReasoningCache {
-	if len(c.Entries) == 0 {
+	if len(c.Entries) == 0 && len(c.IDBindings) == 0 {
 		return ThreadReasoningCache{UpdatedAtMs: c.UpdatedAtMs}
 	}
 	b, err := json.Marshal(c)
@@ -163,12 +167,26 @@ func (c *ThreadReasoningCache) MergeObserved(items []ReasoningObservedItem, nowM
 	msgBatchesByAnchor := make(map[string][]CachedReasoningItem)
 
 	for _, obs := range items {
-		anchor := strings.TrimSpace(obs.Anchor)
-		clean, ok := SanitizeReasoningItemJSON(obs.RawJSON)
-		if anchor == "" || !ok {
+		kind := normalizeReasoningAnchorKind(obs.AnchorKind)
+		candID := extractObservedReasoningID(obs)
+		if kind == ReasoningAnchorIDBinding {
+			if c.upsertIDBinding(extractObservedEncHash(obs), candID) {
+				changed = true
+			}
 			continue
 		}
-		switch normalizeReasoningAnchorKind(obs.AnchorKind) {
+		anchor := strings.TrimSpace(obs.Anchor)
+		clean, ok := SanitizeReasoningItemJSON(obs.RawJSON)
+		if !ok {
+			continue
+		}
+		if c.upsertIDBinding(clean.EncHash, candID) {
+			changed = true
+		}
+		if anchor == "" {
+			continue
+		}
+		switch kind {
 		case ReasoningAnchorMsgHash:
 			if _, seen := msgBatchesByAnchor[anchor]; !seen {
 				msgBatchOrder = append(msgBatchOrder, anchor)
@@ -215,6 +233,8 @@ func normalizeReasoningAnchorKind(raw string) string {
 		return ReasoningAnchorCallPreFallback
 	case "call_direct", "direct", "call_id", "call", "function_call", "custom_tool_call":
 		return ReasoningAnchorCallDirect
+	case ReasoningAnchorIDBinding, "id_only", "rs_id":
+		return ReasoningAnchorIDBinding
 	default:
 		return ""
 	}
@@ -313,15 +333,22 @@ func (c *ThreadReasoningCache) trimAndMarshal() []byte {
 	if len(c.Entries) > MaxReasoningCacheEntries {
 		c.Entries = slices.Clone(c.Entries[len(c.Entries)-MaxReasoningCacheEntries:])
 	}
+	if len(c.IDBindings) > MaxReasoningIDBindings {
+		c.IDBindings = slices.Clone(c.IDBindings[len(c.IDBindings)-MaxReasoningIDBindings:])
+	}
 	for {
 		b, err := json.Marshal(c)
 		if err != nil {
-			c.Entries = nil
+			c.Entries, c.IDBindings = nil, nil
 			return []byte(`{"entries":null}`)
 		}
-		if len(b) <= MaxReasoningCacheBytes || len(c.Entries) == 0 {
+		if len(b) <= MaxReasoningCacheBytes || (len(c.Entries) == 0 && len(c.IDBindings) == 0) {
 			return b
 		}
-		c.Entries = c.Entries[1:]
+		if len(c.Entries) > 0 {
+			c.Entries = c.Entries[1:]
+		} else {
+			c.IDBindings = c.IDBindings[1:]
+		}
 	}
 }

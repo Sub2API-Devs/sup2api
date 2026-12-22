@@ -222,11 +222,59 @@ fn http_turn_tap_decodes_zstd_and_gzip_sse_extracting_usage_tools_and_reasoning(
         assert_eq!(val["reasoning_items"].as_array().unwrap().len(), 1);
         assert_eq!(val["reasoning_items"][0]["anchor_kind"], "call_id");
         assert_eq!(val["reasoning_items"][0]["anchor"], "call_sh1");
+        assert_eq!(val["reasoning_items"][0]["item_id"], "rs_1");
         let rs_inner: Value =
             serde_json::from_str(val["reasoning_items"][0]["raw_json"].as_str().unwrap()).unwrap();
         assert!(rs_inner.get("id").is_none());
         assert_eq!(rs_inner["encrypted_content"], fernet);
     }
+}
+
+#[test]
+fn unanchored_reasoning_emits_id_binding_without_duplicating_ciphertext() {
+    let fernet =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6Y";
+    let real_rs_id = "rs_0cb8b0d8b354524f016b29c38d9b30dc9376f5406d1f4caff4";
+    let sse = format!(
+        "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_ws_only\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"{real_rs_id}\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{fernet}\"}}}}\n\n\
+         data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"ws_1\",\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{{\"type\":\"search\",\"query\":\"codex\"}}}}}}\n\n\
+         data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_ws_only\"}}}}\n\n"
+    );
+    let (tap, mut rx) = WireTap::with_channel(8);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let ctx = ObsCtx {
+        account_id: 7,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-id-only".into()),
+        logical_thread_id: Some("lthr-id-only".into()),
+        turn_id: Some("turn-id-only".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut turn_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 5, &hm).expect("tap enabled");
+    turn_tap.observe_chunk(sse.as_bytes());
+    drop(turn_tap);
+
+    let _ = rx.try_recv().expect("turn_started");
+    let raw = rx.try_recv().expect("turn_done");
+    let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+    assert_eq!(val["reasoning_items"].as_array().unwrap().len(), 1);
+    assert_eq!(val["reasoning_items"][0]["anchor_kind"], "id_binding");
+    assert_eq!(val["reasoning_items"][0]["item_id"], real_rs_id);
+    assert_eq!(val["reasoning_items"][0]["raw_json"], "");
+    assert_eq!(
+        val["reasoning_items"][0]["anchor"]
+            .as_str()
+            .unwrap()
+            .len(),
+        32
+    );
 }
 
 #[test]

@@ -29,28 +29,29 @@ type Config struct {
 // PrepareTurnContext carries optional model, transport, cookie, and continuation context
 // for Manager.PrepareTurnState without any OAuth token or client persona fields.
 type PrepareTurnContext struct {
-	ProxyURL           string
-	TelemetryEnabled   bool
-	Ephemeral          bool
-	SessionTTLMinutes  int
-	ThreadOnlyPrev     bool
-	LogicalSessionID   string
-	IsPrewarm          bool
-	WebSocket          bool
-	WSPendingKey       string
-	HistoryInit        string
-	ToolOutputs        []ObservedToolOutput
-	PreviousResponseID string
-	Model              string
-	ReasoningEffort    string
-	ReasoningSummary   string
-	ServiceTier        string
-	Subagent           string
-	UserTurnDigests    []string
-	TargetURL          string
-	ExistingCookie     string
-	ForceSalted        bool
-	OwnerPrechecked    bool
+	ProxyURL                  string
+	TelemetryEnabled          bool
+	Ephemeral                 bool
+	SessionTTLMinutes         int
+	ThreadOnlyPrev            bool
+	LogicalSessionID          string
+	IsPrewarm                 bool
+	WebSocket                 bool
+	WSPendingKey              string
+	HistoryInit               string
+	ToolOutputs               []ObservedToolOutput
+	PreviousResponseID        string
+	Model                     string
+	ReasoningEffort           string
+	ReasoningSummary          string
+	ServiceTier               string
+	Subagent                  string
+	UserTurnDigests           []string
+	PresentReasoningEncHashes []string
+	TargetURL                 string
+	ExistingCookie            string
+	ForceSalted               bool
+	OwnerPrechecked           bool
 }
 
 // PrepareInput supplies pure distributed runtime-state inputs to Manager.PrepareTurnState.
@@ -115,6 +116,8 @@ type PrepareOutput struct {
 	WSObsMetaValue        string
 	Meta                  PreparedMeta
 	PrefetchedClientState []byte
+	ReasoningCacheChecked bool
+	ReasoningIDsByEncHash map[string]string
 }
 
 // Manager coordinates distributed client runtime state across cluster nodes

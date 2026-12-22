@@ -12,6 +12,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/bgtelemetry"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -1471,5 +1472,133 @@ func TestWire0179Part1AuditFixes(t *testing.T) {
 		gCCU.Get("input.0.type").Str != "configuration_update" ||
 		gCCU.Get("input.0.reasoning.effort").Str != "xhigh" {
 		t.Fatalf("consecutive configuration_update items must collapse keeping last: %s", gCCU.Get("input").Raw)
+	}
+}
+
+func TestReasoningReplayIDVerificationRepairAndColdFallback(t *testing.T) {
+	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
+	t.Setenv("SUB2API_CODEX_CLI", "")
+
+	p := newTestPlugin(DefaultEndpoints)
+	h := startPlugin(t, p)
+	h.Configure(map[string]any{"telemetry_enabled": true}, nil)
+
+	acc := account(TypeDevice, `{"access_token":"at-rs-verify","chatgpt_account_id":"acct-rs-verify","installation_id":"11111111-1111-4111-8111-111111111111"}`)
+	acc.Id = 35
+
+	const (
+		clientThr   = "01a29000-0000-7000-8000-000000000001"
+		trueRsBF    = "rs_0a11223344556677016b2a0100000087d0bd2e92e6b751c400"
+		trueRsA     = "rs_0f49a508f4038132016b2a01169e6c87d0bd2e92e6b751c485"
+		trueRsUnanc = "rs_0925667d60b77fd8016b2a0151203c87d1a7dd0d959b331d6d"
+		wrongRealRs = "rs_0cb8b0d8b354524f016b29c38d9b30dc9376f5406d1f4caff4"
+		fakeHexRs   = "rs_748ffca0622324149d6128a27de886f9ced8fe3dcafd29ed27"
+		encBF       = "gAAAAABnBF01uJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq11"
+		encA        = "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6Y"
+		encUnanc    = "gAAAAABpKLMNuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq99"
+		encCold     = "gAAAAABqXYZ1uJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq00"
+	)
+
+	// Step 1: Dispatch Turn 1 so logicalThreadID is registered, then observe tool-anchored
+	// reasoning (encBF -> trueRsBF), message-anchored reasoning (encA -> trueRsA), and unanchored id_binding (encUnanc -> trueRsUnanc).
+	up1, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6.3-astra", Stream: true, ApiKeyId: 9},
+		Account: acc,
+		Body: []byte(`{
+			"model": "gpt-6.3-astra",
+			"input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "step 1"}]}],
+			"client_metadata": {"thread_id": "` + clientThr + `"}
+		}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saltedThr := up1.GetHeaders()["thread-id"]
+	saltedTurn := gjson.Parse(up1.GetHeaders()["x-codex-turn-metadata"]).Get("turn_id").Str
+
+	doneObs, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
+		Kind:            bgtelemetry.ObsKindTurnDone,
+		Transport:       "http",
+		Status:          200,
+		AccountID:       acc.GetId(),
+		ProxyFP:         "direct",
+		ThreadID:        saltedThr,
+		LogicalThreadID: saltedThr,
+		TurnID:          saltedTurn,
+		ResponseID:      "resp_step_1",
+		CompletedStatus: "completed",
+		ObsPayloadWire: bgtelemetry.ObsPayloadWire{
+			HasPendingToolCalls: true,
+			ReasoningItems: []simstate.ReasoningObservedItem{
+				{
+					AnchorKind: simstate.ReasoningAnchorCallDirect,
+					Anchor:     "call_step_1",
+					RawJSON:    `{"type":"reasoning","summary":[],"encrypted_content":"` + encBF + `"}`,
+					ItemID:     trueRsBF,
+				},
+				{
+					AnchorKind: simstate.ReasoningAnchorMsgHash,
+					Anchor:     "deadbeefdeadbeefdeadbeefdeadbeef",
+					RawJSON:    `{"type":"reasoning","summary":[],"encrypted_content":"` + encA + `"}`,
+					ItemID:     trueRsA,
+				},
+				{
+					AnchorKind: simstate.ReasoningAnchorIDBinding,
+					Anchor:     codexprim.ShortSHA256Hex(encUnanc, 16),
+					ItemID:     trueRsUnanc,
+				},
+			},
+		},
+	})
+	p.Simulator().ObserveBridgeLine(doneObs)
+	if err := p.Simulator().Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Step 2: Replay on the same thread testing all 4 cases in one input[]:
+	//   - [1] Backfilled reasoning before call_step_1 (client omitted reasoning entirely) -> restored with "type" 1st, "id": trueRsBF 2nd!
+	//   - [4] Mismatched real Flake ID (wrongRealRs + encA) -> repaired to trueRsA!
+	//   - [5] Synthetic 50-hex ID (fakeHexRs + encUnanc) -> repaired to trueRsUnanc!
+	//   - [6] Cold/cross-channel unknown ciphertext (wrongRealRs + encCold) -> outer "id" stripped, encCold preserved!
+	up2, err := p.BuildUpstream(context.Background(), &pluginv1.ExecuteRequest{
+		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6.3-astra", Stream: true, ApiKeyId: 9},
+		Account: acc,
+		Body: []byte(`{
+			"model": "gpt-6.3-astra",
+			"input": [
+				{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "step 1"}]},
+				{"type": "function_call", "call_id": "call_step_1", "name": "sh", "arguments": "{}"},
+				{"type": "function_call_output", "call_id": "call_step_1", "output": "ok"},
+				{"type": "reasoning", "id": "` + wrongRealRs + `", "summary": [], "encrypted_content": "` + encA + `"},
+				{"type": "reasoning", "id": "` + fakeHexRs + `", "summary": [], "encrypted_content": "` + encUnanc + `"},
+				{"type": "reasoning", "id": "` + wrongRealRs + `", "summary": [], "encrypted_content": "` + encCold + `"},
+				{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "step 2"}]}
+			],
+			"client_metadata": {"thread_id": "` + clientThr + `"}
+		}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertNoDuplicateKeys(t, "reasoning replay verification", up2.GetBody())
+	g2 := gjson.ParseBytes(up2.GetBody())
+
+	// [1] Backfilled reasoning item gets authentic trueRsBF with "type" 1st and "id" 2nd.
+	bf := g2.Get("input.1")
+	if bf.Get("type").Str != "reasoning" || bf.Get("id").Str != trueRsBF || bf.Get("encrypted_content").Str != encBF ||
+		!strings.HasPrefix(bf.Raw, `{"type":"reasoning","id":"`+trueRsBF+`"`) {
+		t.Fatalf("backfilled reasoning ID/order mismatch: %s", bf.Raw)
+	}
+	// [4] Mismatched real Flake ID (wrongRealRs + encA) repaired to trueRsA.
+	if got := g2.Get("input.4.id").Str; got != trueRsA {
+		t.Fatalf("mismatched real Flake rs_ ID not repaired: got %q, want %q (raw=%s)", got, trueRsA, g2.Get("input.4").Raw)
+	}
+	// [5] Synthetic 50-hex ID (fakeHexRs + encUnanc) repaired via unanchored id_binding to trueRsUnanc.
+	if got := g2.Get("input.5.id").Str; got != trueRsUnanc {
+		t.Fatalf("unanchored id_binding rs_ ID not repaired: got %q, want %q (raw=%s)", got, trueRsUnanc, g2.Get("input.5").Raw)
+	}
+	// [6] Cold/cross-channel unverified ciphertext strips outer "id" while keeping encCold.
+	if g2.Get("input.6.id").Exists() || g2.Get("input.6.encrypted_content").Str != encCold {
+		t.Fatalf("cold unverified reasoning item must strip id and keep encrypted_content: %s", g2.Get("input.6").Raw)
 	}
 }

@@ -129,7 +129,7 @@ func TestAllModelsContinuousMultiTurnAndToolCallParityAcrossCodexChatAndResponse
 		rawFcoUUID     = "01a23545-0b0c-7682-be07-fdf7f79d5332"
 		rawUser2UUID   = "01a23545-161a-75d2-b1cf-e04168020ca0"
 
-		serverRsID  = "rs_019ac000-0000-7000-8000-000000000001"
+		serverRsID  = "rs_0e88285508d70202016b0fb8740b0087d08891dde37cd6f55d"
 		serverFcID  = "fc_019ac000-0000-7000-8000-000000000002"
 		serverMsgID = "msg_019ac000-0000-7000-8000-000000000012"
 	)

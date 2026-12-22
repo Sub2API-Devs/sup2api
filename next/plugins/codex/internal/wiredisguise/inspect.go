@@ -97,6 +97,7 @@ type InboundInputSpec struct {
 	HasInputFile               bool
 	HasAdditionalTools         bool
 	UserTurnDigests            []string
+	PresentReasoningEncHashes  []string
 	ToolOutputs                []ObservedToolOutput
 	HasMissingReasoningTargets bool
 	MissingReasoningCallIDs    []string
@@ -178,6 +179,7 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 			HasInputFile:               scan.hasInputFile,
 			HasAdditionalTools:         scan.hasAdditionalTools,
 			UserTurnDigests:            scan.userTurnDigests,
+			PresentReasoningEncHashes:  scan.presentEncHashes,
 			ToolOutputs:                scan.toolOutputs,
 			HasMissingReasoningTargets: len(scan.missingCallIDs) > 0 || len(scan.missingMsgHashes) > 0,
 			MissingReasoningCallIDs:    scan.missingCallIDs,

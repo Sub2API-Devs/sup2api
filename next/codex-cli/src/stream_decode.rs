@@ -14,6 +14,7 @@ pub(crate) const MAX_STREAM_LINE_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone, Debug)]
 pub(crate) struct CachedReasoningItem {
     pub enc_hash: String,
+    pub item_id: Option<String>,
     pub item_value: Value,
 }
 
@@ -39,6 +40,8 @@ pub struct AnchoredReasoningItem {
     pub anchor_kind: String,
     pub anchor: String,
     pub raw_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
 }
 
 pub(crate) fn is_valid_openai_fernet(s: &str) -> bool {
@@ -171,10 +174,18 @@ impl StreamDecoder {
 pub(crate) struct ReasoningAnchorExtractor {
     pending_direct: Vec<CachedReasoningItem>,
     pre_call_fallback: Vec<CachedReasoningItem>,
+    observed_ids: Vec<(String, String)>,
+    emitted_id_hashes: Vec<String>,
     items: Vec<AnchoredReasoningItem>,
 }
 
 impl ReasoningAnchorExtractor {
+    fn note_emitted_id(&mut self, enc_hash: &str, item_id: &Option<String>) {
+        if item_id.is_some() && !self.emitted_id_hashes.iter().any(|h| h == enc_hash) {
+            self.emitted_id_hashes.push(enc_hash.to_string());
+        }
+    }
+
     pub(crate) fn observe_output_item(&mut self, item: &Value) -> Option<AnchoredBindingEvent> {
         let typ = item
             .get("type")
@@ -188,6 +199,12 @@ impl ReasoningAnchorExtractor {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| is_valid_openai_fernet(s))?;
+                let item_id = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| s.starts_with("rs_") && s.len() > 3)
+                    .map(str::to_string);
                 let summary = item
                     .get("summary")
                     .filter(|v| v.is_array())
@@ -198,8 +215,18 @@ impl ReasoningAnchorExtractor {
                     "summary": summary,
                     "encrypted_content": enc,
                 });
+                let enc_hash = short_sha256_hex(enc.as_bytes());
+                if let Some(ref id) = item_id {
+                    if let Some(existing) = self.observed_ids.iter_mut().find(|(h, _)| h == &enc_hash)
+                    {
+                        existing.1 = id.clone();
+                    } else {
+                        self.observed_ids.push((enc_hash.clone(), id.clone()));
+                    }
+                }
                 self.pending_direct.push(CachedReasoningItem {
-                    enc_hash: short_sha256_hex(enc.as_bytes()),
+                    enc_hash,
+                    item_id,
                     item_value: clean_item,
                 });
                 None
@@ -217,10 +244,12 @@ impl ReasoningAnchorExtractor {
                 let captured = std::mem::take(&mut self.pending_direct);
                 for c in &captured {
                     if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                        self.note_emitted_id(&c.enc_hash, &c.item_id);
                         self.items.push(AnchoredReasoningItem {
                             anchor_kind: "msg_hash".to_string(),
                             anchor: mhash.clone(),
                             raw_json,
+                            item_id: c.item_id.clone(),
                         });
                     }
                 }
@@ -240,19 +269,23 @@ impl ReasoningAnchorExtractor {
                 let pre_msg_fallback = std::mem::take(&mut self.pre_call_fallback);
                 for c in &pre_msg_fallback {
                     if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                        self.note_emitted_id(&c.enc_hash, &c.item_id);
                         self.items.push(AnchoredReasoningItem {
                             anchor_kind: "pre_msg_fallback".to_string(),
                             anchor: call_id.to_string(),
                             raw_json,
+                            item_id: c.item_id.clone(),
                         });
                     }
                 }
                 for c in &direct {
                     if let Ok(raw_json) = serde_json::to_string(&c.item_value) {
+                        self.note_emitted_id(&c.enc_hash, &c.item_id);
                         self.items.push(AnchoredReasoningItem {
                             anchor_kind: "call_id".to_string(),
                             anchor: call_id.to_string(),
                             raw_json,
+                            item_id: c.item_id.clone(),
                         });
                     }
                 }
@@ -271,7 +304,17 @@ impl ReasoningAnchorExtractor {
         }
     }
 
-    pub(crate) fn into_items(self) -> Vec<AnchoredReasoningItem> {
+    pub(crate) fn into_items(mut self) -> Vec<AnchoredReasoningItem> {
+        for (enc_hash, id) in self.observed_ids {
+            if !self.emitted_id_hashes.iter().any(|h| h == &enc_hash) {
+                self.items.push(AnchoredReasoningItem {
+                    anchor_kind: "id_binding".to_string(),
+                    anchor: enc_hash,
+                    raw_json: String::new(),
+                    item_id: Some(id),
+                });
+            }
+        }
         self.items
     }
 }

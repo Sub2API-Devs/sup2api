@@ -178,6 +178,24 @@ func IsValidOpenAIFernet(s string) bool {
 	return true
 }
 
+// IsValidOpenAIReasoningID reports whether s matches OpenAI's server-issued
+// 25-byte Flake reasoning item ID format ("rs_" + 50 lowercase hex chars with
+// format version byte 0x01 at offset 8 and a plausible 32-bit Unix second
+// timestamp at offsets 9..13), rejecting synthetic random hex or corrupted IDs.
+func IsValidOpenAIReasoningID(s string) bool {
+	if len(s) != 53 || !strings.HasPrefix(s, "rs_") || s[19:21] != "01" {
+		return false
+	}
+	for i := 3; i < 53; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	tsSec, err := strconv.ParseUint(s[21:29], 16, 32)
+	return err == nil && tsSec >= 0x60000000 && tsSec <= 0x90000000
+}
+
 // CanonicalModelSlug normalizes a model identifier to lowercase and strips any
 // leading provider or "models/" path segments via LastIndexByte('/').
 func CanonicalModelSlug(model string) string {

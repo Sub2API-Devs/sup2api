@@ -18,6 +18,7 @@ type singlePassInputScan struct {
 	activeTurnIdx      int
 	activeTurnSeed     string
 	userTurnDigests    []string
+	presentEncHashes   []string
 	toolOutputs        []ObservedToolOutput
 	missingCallIDs     []string
 	missingMsgHashes   []string
@@ -160,7 +161,7 @@ func (sc *inputObjectScanner) visitObj(it gjson.Result, trackReasoning bool) {
 		}
 	}
 	if trackReasoning {
-		scanReasoningItem(it, typ, role, &sc.stepHasEncrypted, &sc.satisfiedCallIDs, &sc.res.missingCallIDs, &sc.res.missingMsgHashes)
+		scanReasoningItem(it, typ, role, &sc.stepHasEncrypted, &sc.satisfiedCallIDs, &sc.res.missingCallIDs, &sc.res.missingMsgHashes, &sc.res.presentEncHashes)
 	}
 }
 
@@ -201,12 +202,15 @@ func scanReasoningItem(
 	typ, role string,
 	stepHasEncrypted *bool,
 	satisfiedCallIDs *map[string]bool,
-	missingCallIDs, missingMsgHashes *[]string,
+	missingCallIDs, missingMsgHashes, presentEncHashes *[]string,
 ) {
 	switch {
 	case typ == "reasoning":
-		if codexprim.IsValidOpenAIFernet(strings.TrimSpace(it.Get("encrypted_content").Str)) {
+		if enc := strings.TrimSpace(it.Get("encrypted_content").Str); codexprim.IsValidOpenAIFernet(enc) {
 			*stepHasEncrypted = true
+			if h := codexprim.ShortSHA256Hex(enc, 16); h != "" && !slices.Contains(*presentEncHashes, h) {
+				*presentEncHashes = append(*presentEncHashes, h)
+			}
 		}
 	case (typ == "" || typ == "message") && strings.EqualFold(role, "assistant"):
 		if !*stepHasEncrypted {

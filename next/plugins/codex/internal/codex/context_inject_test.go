@@ -141,7 +141,7 @@ func TestInputItemIDSanitizationAndAccountSaltedHashing(t *testing.T) {
 	if !strings.HasPrefix(fcoID, "fco_") || len(fcoID) != 40 || fcoID != g1Again.Get("input.12.id").Str || fcoID == g2.Get("input.12.id").Str {
 		t.Fatalf("function_call_output non-standard id mapping failed: acc1=%q acc2=%q", fcoID, g2.Get("input.12.id").Str)
 	}
-	for _, strippedIdx := range []int{4, 5, 7, 10, 13, 15, 17} {
+	for _, strippedIdx := range []int{4, 5, 7, 9, 10, 13, 15, 17} {
 		item := g1.Get("input").Array()[strippedIdx]
 		if item.Get("id").Exists() {
 			t.Fatalf("input[%d].id = %q should have been stripped: %s", strippedIdx, item.Get("id").Raw, item.Raw)
@@ -162,7 +162,6 @@ func TestInputItemIDSanitizationAndAccountSaltedHashing(t *testing.T) {
 	wantKept := map[int]string{
 		6:  "msg_valid_assistant_1",
 		8:  "rs_unencrypted_404",
-		9:  "rs_corrupted_downstream_id",
 		11: "fc_valid_1",
 		14: "ctc_valid_1",
 		16: "ws_valid_1",

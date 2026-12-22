@@ -210,21 +210,23 @@ func (s *Simulator) prepareAndBackfillUpstream(
 	}
 	bareSess, hdrSess := splitPooledSessionID(prep.PoolDecision.SessionID)
 	ids = wiredisguise.ApplyResolvedLineage(ids, wiredisguise.LineageOverride{
-		LogicalThreadID:   logicalThr,
-		ThreadID:          prep.PoolDecision.ThreadID,
-		SessionID:         bareSess,
-		HeaderSessionID:   hdrSess,
-		MinWindowNumber:   prep.MinWindowNumber,
-		LockedHistoryInit: prep.LockedHistoryInit,
-		TurnID:            prep.PoolDecision.TurnID,
-		RootTurnID:        prep.PoolDecision.RootTurnID,
-		ParentThreadID:    prep.PoolDecision.ParentThreadID,
-		ParentTurnID:      prep.PoolDecision.ParentTurnID,
-		Subagent:          cmp.Or(prep.PoolDecision.BorrowedSubagent, ids.Subagent),
-		TurnIDMap:         prep.PoolDecision.TurnIDMap,
-		TurnHistory:       prep.TurnHistory,
-		ReplayTurnState:   prep.ReplayTurnState,
-		WSObsCtx:          wsObsMeta,
+		LogicalThreadID:       logicalThr,
+		ThreadID:              prep.PoolDecision.ThreadID,
+		SessionID:             bareSess,
+		HeaderSessionID:       hdrSess,
+		MinWindowNumber:       prep.MinWindowNumber,
+		LockedHistoryInit:     prep.LockedHistoryInit,
+		TurnID:                prep.PoolDecision.TurnID,
+		RootTurnID:            prep.PoolDecision.RootTurnID,
+		ParentThreadID:        prep.PoolDecision.ParentThreadID,
+		ParentTurnID:          prep.PoolDecision.ParentTurnID,
+		Subagent:              cmp.Or(prep.PoolDecision.BorrowedSubagent, ids.Subagent),
+		TurnIDMap:             prep.PoolDecision.TurnIDMap,
+		TurnHistory:           prep.TurnHistory,
+		ReplayTurnState:       prep.ReplayTurnState,
+		WSObsCtx:              wsObsMeta,
+		ReasoningCacheChecked: prep.ReasoningCacheChecked,
+		ReasoningIDsByEncHash: prep.ReasoningIDsByEncHash,
 	})
 	if !env.IsPrewarm && !env.IsProbe && !prep.Meta.AuxHelper && env.HasMissingReasoningTargets {
 		rawBody = svc.BackfillReasoningContext(

@@ -294,3 +294,35 @@ func TestIdentityHelpers(t *testing.T) {
 		t.Fatalf("IsValidHeaderValue failed RFC 9110 control char check")
 	}
 }
+
+func TestIsValidOpenAIReasoningID(t *testing.T) {
+	valid := []string{
+		"rs_0cb8b0d8b354524f016b29c38d9b30dc9376f5406d1f4caff4",
+		"rs_0e88285508d70202016b0fb8740b0087d08891dde37cd6f55d",
+		"rs_0f49a508f4038132016b2a01169e6c87d0bd2e92e6b751c485",
+		"rs_0925667d60b77fd8016b2a0151203c87d1a7dd0d959b331d6d",
+	}
+	for _, id := range valid {
+		if !IsValidOpenAIReasoningID(id) {
+			t.Fatalf("IsValidOpenAIReasoningID(%q) = false, want true", id)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"rs_",
+		"rs_corrupted_downstream_id",
+		"rs_019ac000-0000-7000-8000-000000000001",
+		"rs_748ffca0622324149d6128a27de886f9ced8fe3dcafd29ed27", // synthetic random 50-hex (version byte 0x9d != 0x01)
+		"rs_9f1b0608d416aba46b5b20820b551bc59388f42843938088a4", // synthetic random 50-hex
+		"rs_0cb8b0d8b354524f015f0000009b30dc9376f5406d1f4caff4", // timestamp < 0x60000000
+		"rs_0cb8b0d8b354524f01910000009b30dc9376f5406d1f4caff4", // timestamp > 0x90000000
+		"rs_0CB8B0D8B354524F016B29C38D9B30DC9376F5406D1F4CAFF4", // uppercase hex rejected
+		"fc_0cb8b0d8b354524f016b29c38d9b30dc9376f5406d1f4caff4", // wrong prefix
+	}
+	for _, id := range invalid {
+		if IsValidOpenAIReasoningID(id) {
+			t.Fatalf("IsValidOpenAIReasoningID(%q) = true, want false", id)
+		}
+	}
+}

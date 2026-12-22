@@ -101,7 +101,7 @@ func TestCrossAccountFailoverZeroAccountAResidualLeak(t *testing.T) {
 					"tool_calls_complete": true
 				}
 			},
-			{"id": "rs_acctA_01", "type": "reasoning", "encrypted_content": %q, "summary": []},
+			{"id": "rs_0a11223344556677016b29c38d9b30dc9376f5406d1f4caff4", "type": "reasoning", "encrypted_content": %q, "summary": []},
 			{"id": "msg_acctA_asst01", "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Running checks."}]},
 			{"id": "amsg_acctA_01", "type": "agent_message", "role": "assistant", "content": [{"type": "output_text", "text": "Agent note."}]},
 			{"id": "fc_acctA_01", "type": "function_call", "call_id": "call_AcctAPaired001", "name": "Bash", "arguments": "{}"},
@@ -139,7 +139,7 @@ func TestCrossAccountFailoverZeroAccountAResidualLeak(t *testing.T) {
 			envSame.RawClientThreadUUID, envSame.RawClientForkedUUID, envSame.ClientOwnerKey)
 	}
 	gSame := gjson.ParseBytes(shapedSame.Body)
-	if gSame.Get("input.2.id").Str != "rs_acctA_01" ||
+	if gSame.Get("input.2.id").Str != "rs_0a11223344556677016b29c38d9b30dc9376f5406d1f4caff4" ||
 		gSame.Get("input.3.id").Str != "msg_acctA_asst01" ||
 		gSame.Get("input.5.id").Str != "fc_acctA_01" ||
 		gSame.Get("input.5.call_id").Str != "call_AcctAPaired001" ||
@@ -154,7 +154,7 @@ func TestCrossAccountFailoverZeroAccountAResidualLeak(t *testing.T) {
 	bodyBStr := string(shapedB.Body)
 	accountATokens := []string{
 		thrA, forkThrA, turn1A, turn2A, msgInA, fcoA, ctcoA,
-		"rs_acctA_01", "msg_acctA_asst01", "amsg_acctA_01", "fc_acctA_01", "fc_acctA_exec1",
+		"rs_0a11223344556677016b29c38d9b30dc9376f5406d1f4caff4", "msg_acctA_asst01", "amsg_acctA_01", "fc_acctA_01", "fc_acctA_exec1",
 		"ctc_acctA_01", "lsh_acctA_01", "mtc_acctA_01", "tsc_acctA_01",
 		"ws_acctA_01", "ig_acctA_01", "cmp_acctA_01", "cmp_acctA_02", "cmp_acctA_03",
 		"call_AcctAPaired001", "call_AcctACustom002", "call_AcctAUnpaired003", "call_AcctAMCP004", "call_AcctATS005",

@@ -31,25 +31,27 @@ type TurnSaltingSpec struct {
 
 // TurnLineageSpec holds resolved wire session, thread, turn, window, and continuation IDs.
 type TurnLineageSpec struct {
-	InstallationID     string
-	SessionID          string
-	HeaderSessionID    string
-	ThreadID           string
-	TurnID             string
-	SaltedParentThread string
-	SaltedParentTurn   string
-	SaltedRootTurn     string
-	Subagent           string
-	WindowNumber       int
-	MinWindowNumber    int
-	WindowID           string
-	ContextWindowID    string
-	PromptCacheKey     string
-	LockedHistoryInit  string
-	TurnIDMap          map[string]string
-	TurnHistory        []string
-	ReplayTurnState    string
-	WSObsCtx           string
+	InstallationID        string
+	SessionID             string
+	HeaderSessionID       string
+	ThreadID              string
+	TurnID                string
+	SaltedParentThread    string
+	SaltedParentTurn      string
+	SaltedRootTurn        string
+	Subagent              string
+	WindowNumber          int
+	MinWindowNumber       int
+	WindowID              string
+	ContextWindowID       string
+	PromptCacheKey        string
+	LockedHistoryInit     string
+	TurnIDMap             map[string]string
+	TurnHistory           []string
+	ReplayTurnState       string
+	WSObsCtx              string
+	ReasoningCacheChecked bool
+	ReasoningIDsByEncHash map[string]string
 }
 
 // TurnIdentity holds the resolved Codex CLI installation, session, thread, window,
@@ -73,25 +75,27 @@ func (ids TurnIdentity) effectiveSandbox() string {
 // LineageOverride carries session-pool, turn-epoch, window-floor, and WS replay
 // overrides computed by simstate/clientsim and applied via ApplyResolvedLineage.
 type LineageOverride struct {
-	LogicalThreadID   string
-	ThreadID          string
-	SessionID         string
-	HeaderSessionID   string
-	PromptCacheKey    string
-	WindowNumber      int
-	MinWindowNumber   int
-	WindowID          string
-	ContextWindowID   string
-	TurnID            string
-	RootTurnID        string
-	ParentThreadID    string
-	ParentTurnID      string
-	Subagent          string
-	LockedHistoryInit string
-	TurnIDMap         map[string]string
-	TurnHistory       []string
-	ReplayTurnState   string
-	WSObsCtx          string
+	LogicalThreadID       string
+	ThreadID              string
+	SessionID             string
+	HeaderSessionID       string
+	PromptCacheKey        string
+	WindowNumber          int
+	MinWindowNumber       int
+	WindowID              string
+	ContextWindowID       string
+	TurnID                string
+	RootTurnID            string
+	ParentThreadID        string
+	ParentTurnID          string
+	Subagent              string
+	LockedHistoryInit     string
+	TurnIDMap             map[string]string
+	TurnHistory           []string
+	ReplayTurnState       string
+	WSObsCtx              string
+	ReasoningCacheChecked bool
+	ReasoningIDsByEncHash map[string]string
 }
 
 // DeriveBaseIdentity derives the deterministic per-account TurnIdentity from
@@ -259,6 +263,10 @@ func ApplyResolvedLineage(ids TurnIdentity, ov LineageOverride) TurnIdentity {
 	}
 	ids.ReplayTurnState = cmp.Or(strings.TrimSpace(ov.ReplayTurnState), ids.ReplayTurnState)
 	ids.WSObsCtx = cmp.Or(strings.TrimSpace(ov.WSObsCtx), ids.WSObsCtx)
+	if ov.ReasoningCacheChecked {
+		ids.ReasoningCacheChecked = true
+		ids.ReasoningIDsByEncHash = ov.ReasoningIDsByEncHash
+	}
 	return ids
 }
 

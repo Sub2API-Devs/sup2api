@@ -41,7 +41,10 @@ func (m *Manager) PrepareTurnState(ctx context.Context, in PrepareInput) (Prepar
 	logicalInput := cmp.Or(strings.TrimSpace(in.LogicalThreadID), strings.TrimSpace(in.RawClientThreadUUID))
 
 	var out PrepareOutput
-	prefetched, kCookies, kPool, kMeta := m.prefetchAndClaimTurnState(ctx, in, proxyFP, logicalInput, isAux, &out)
+	prefetched, kCookies, kPool, kMeta, kReasoning := m.prefetchAndClaimTurnState(ctx, in, proxyFP, logicalInput, isAux, &out)
+	out.ReasoningIDsByEncHash, out.ReasoningCacheChecked = m.resolveTurnReasoningIDs(
+		ctx, in.AccountID, kReasoning, prefetched[kReasoning], in.PresentReasoningEncHashes, out.CrossAccountFailover,
+	)
 	m.restoreContinuationFromPrefetchedMeta(&in, out.LookupPrevTurn, prefetched[kMeta], logicalInput, isAux)
 
 	claimFirstTurn := !in.IsPrewarm && !isAux && !strings.EqualFold(reqKind, "prewarm")
@@ -60,7 +63,7 @@ func (m *Manager) prefetchAndClaimTurnState(
 	proxyFP, logicalInput string,
 	isAux bool,
 	out *PrepareOutput,
-) (prefetched map[string][]byte, kCookies, kPool, kMeta string) {
+) (prefetched map[string][]byte, kCookies, kPool, kMeta, kReasoning string) {
 	kCookies = KeyCookies(in.AccountID, proxyFP)
 	kPool = KeyPool(in.AccountID)
 	kState := KeyClientState(in.AccountID)
@@ -72,7 +75,7 @@ func (m *Manager) prefetchAndClaimTurnState(
 			in.RawClientForkedUUID,
 		)
 	}
-	var kPrevResp, kReasoning, kWS string
+	var kPrevResp, kWS string
 	if prev := strings.TrimSpace(in.PreviousResponseID); prev != "" && in.AccountID > 0 {
 		kPrevResp = KeyResponseLineage(in.AccountID, prev)
 	}
@@ -105,7 +108,7 @@ func (m *Manager) prefetchAndClaimTurnState(
 			out.LookupPrevTurn = &lin
 		}
 	}
-	return prefetched, kCookies, kPool, kMeta
+	return prefetched, kCookies, kPool, kMeta, kReasoning
 }
 
 func buildPoolResolveParams(

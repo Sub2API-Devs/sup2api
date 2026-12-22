@@ -169,7 +169,7 @@ func ensureOuterTypeAndIDFirst(raw []byte) []byte {
 		return raw
 	}
 	typVal := obj.Get("type")
-	if typVal.Type != gjson.String || (typVal.Str != "message" && typVal.Str != "additional_tools") {
+	if typVal.Type != gjson.String || (typVal.Str != "message" && typVal.Str != "additional_tools" && typVal.Str != "reasoning") {
 		return raw
 	}
 	idVal := obj.Get("id")

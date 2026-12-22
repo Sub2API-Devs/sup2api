@@ -7,6 +7,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 )
 
@@ -388,6 +389,10 @@ func TestSinglePassInspectInboundFacts(t *testing.T) {
 	if !env.HasMissingReasoningTargets || !slices.Equal(env.MissingReasoningCallIDs, []string{"call_2"}) {
 		t.Fatalf("expected missing reasoning target only for call_2, got has=%v calls=%v msgs=%v",
 			env.HasMissingReasoningTargets, env.MissingReasoningCallIDs, env.MissingReasoningMsgHashes)
+	}
+	wantEncHash := codexprim.ShortSHA256Hex(fernet, 16)
+	if !slices.Equal(env.PresentReasoningEncHashes, []string{wantEncHash}) {
+		t.Fatalf("PresentReasoningEncHashes = %v, want [%s]", env.PresentReasoningEncHashes, wantEncHash)
 	}
 	if len(env.ToolOutputs) != 2 ||
 		env.ToolOutputs[0].CallID != "call_1" || env.ToolOutputs[0].Failed || env.ToolOutputs[0].DurationMs != 45 || env.ToolOutputs[0].ByteLen != len("ok_result") ||

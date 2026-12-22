@@ -37,7 +37,7 @@ func rewriteInputItemID(
 		}
 	}
 	if !isClientAllocatedInputItem(item) {
-		sanitizeReplayItem(d, item, ids.ForceSalted)
+		sanitizeReplayItem(d, item, ids)
 		return ""
 	}
 	if strings.TrimSpace(item.Get("type").Str) == "configuration_update" {

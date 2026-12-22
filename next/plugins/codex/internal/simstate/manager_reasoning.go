@@ -61,18 +61,20 @@ func (m *Manager) MergeReasoningItems(ctx context.Context, accountID int64, logi
 	})
 }
 
-// MergeReasoningItemsL1Fast merges reasoning items into an already-present L1 reasoning cache synchronously.
+// MergeReasoningItemsL1Fast merges reasoning items into an already-present L1 reasoning cache
+// (or creates one in standalone/in-memory mode) synchronously.
 func (m *Manager) MergeReasoningItemsL1Fast(accountID int64, logicalThreadID string, items []ReasoningObservedItem, nowMs int64) {
 	if accountID <= 0 || strings.TrimSpace(logicalThreadID) == "" || len(items) == 0 {
 		return
 	}
 	k := KeyReasoningCache(accountID, logicalThreadID)
 	raw, ok := m.store.PeekL1(k)
-	if !ok || len(raw) == 0 {
+	hasKV := m.store.Host() != nil && m.store.Host().KV() != nil
+	if hasKV && (!ok || len(raw) == 0) {
 		return
 	}
 	var cache ThreadReasoningCache
-	if json.Unmarshal(raw, &cache) != nil {
+	if len(raw) > 0 && json.Unmarshal(raw, &cache) != nil {
 		return
 	}
 	if b, changed := cache.MergeObserved(items, nowMs); changed {

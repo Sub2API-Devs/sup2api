@@ -12,27 +12,33 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 )
 
-func sanitizeReplayItem(d *jsonedit.Doc, item gjson.Result, forceSalted bool) {
+func sanitizeReplayItem(d *jsonedit.Doc, item gjson.Result, ids TurnIdentity) {
 	if strings.TrimSpace(item.Get("type").Str) == "reasoning" {
-		sanitizeReasoningReplayItem(d, item, forceSalted)
+		sanitizeReasoningReplayItem(d, item, ids)
 		return
 	}
 	idRes := item.Get("id")
 	if !idRes.Exists() {
 		return
 	}
-	if forceSalted || idRes.Type != gjson.String || shouldStripReplayItemID(item, strings.TrimSpace(idRes.Str)) {
+	if ids.ForceSalted || idRes.Type != gjson.String || shouldStripReplayItemID(item, strings.TrimSpace(idRes.Str)) {
 		d.Object(item).Delete("id")
 	}
 }
 
-func sanitizeReasoningReplayItem(d *jsonedit.Doc, item gjson.Result, forceSalted bool) {
+func sanitizeReasoningReplayItem(d *jsonedit.Doc, item gjson.Result, ids TurnIdentity) {
 	obj := d.Object(item)
 	hasValidEnc, hasForeignEnc := false, false
+	var encHash string
 	enc := item.Get("encrypted_content")
 	if enc.Exists() && enc.Type != gjson.Null {
-		if enc.Type == gjson.String && codexprim.IsValidOpenAIFernet(strings.TrimSpace(enc.Str)) {
-			hasValidEnc = true
+		if enc.Type == gjson.String {
+			if trimmed := strings.TrimSpace(enc.Str); codexprim.IsValidOpenAIFernet(trimmed) {
+				hasValidEnc = true
+				encHash = codexprim.ShortSHA256Hex(trimmed, 16)
+			} else {
+				hasForeignEnc = true
+			}
 		} else {
 			hasForeignEnc = true
 		}
@@ -40,24 +46,44 @@ func sanitizeReasoningReplayItem(d *jsonedit.Doc, item gjson.Result, forceSalted
 	if !hasValidEnc && (!enc.Exists() || enc.Type != gjson.Null) {
 		obj.Set("encrypted_content", []byte("null"))
 	}
-	if idRes := item.Get("id"); idRes.Exists() {
-		keepID := false
-		if !forceSalted && !hasForeignEnc && idRes.Type == gjson.String {
-			rawID := strings.TrimSpace(idRes.Str)
-			if isValidReasoningItemID(rawID) {
-				keepID = true
-				if idRes.Str != rawID {
-					d.Replace(idRes, []byte(strconv.Quote(rawID)))
-				}
-			}
-		}
-		if !keepID {
+	wantID := resolveReasoningReplayID(item, hasValidEnc, hasForeignEnc, encHash, ids)
+	idRes := item.Get("id")
+	switch {
+	case wantID == "":
+		if idRes.Exists() {
 			obj.Delete("id")
 		}
+	case !idRes.Exists():
+		obj.Set("id", []byte(strconv.Quote(wantID)))
+	case idRes.Type != gjson.String || idRes.Str != wantID:
+		d.Replace(idRes, []byte(strconv.Quote(wantID)))
 	}
 	if sum := item.Get("summary"); !sum.IsArray() {
 		obj.Set("summary", []byte("[]"))
 	}
+}
+
+func resolveReasoningReplayID(item gjson.Result, hasValidEnc, hasForeignEnc bool, encHash string, ids TurnIdentity) string {
+	if ids.ForceSalted || hasForeignEnc {
+		return ""
+	}
+	if hasValidEnc {
+		if ids.ReasoningCacheChecked {
+			return ids.ReasoningIDsByEncHash[encHash]
+		}
+		if idRes := item.Get("id"); idRes.Type == gjson.String {
+			if rawID := strings.TrimSpace(idRes.Str); codexprim.IsValidOpenAIReasoningID(rawID) {
+				return rawID
+			}
+		}
+		return ""
+	}
+	if idRes := item.Get("id"); idRes.Type == gjson.String {
+		if rawID := strings.TrimSpace(idRes.Str); isValidReasoningItemID(rawID) {
+			return rawID
+		}
+	}
+	return ""
 }
 
 func isValidReasoningItemID(s string) bool {
