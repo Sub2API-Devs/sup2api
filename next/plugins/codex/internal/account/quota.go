@@ -305,16 +305,17 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (
 	}, nil
 }
 
-// ParseAndCacheQuotaResponse parses a quota response and persists any reported
-// reset-credit count and the account's plan snapshot (its credentials, with a
-// plan_type the usage answer reports taking precedence) in the plugin KV cache.
+// ParseAndCacheQuotaResponse parses a quota response and, only when the usage
+// query succeeded, caches any reported reset-credit count and the account's
+// plan snapshot (its credentials, with a plan_type the usage answer reports
+// taking precedence). A failed query (401, 5xx, transport) changes neither.
 func (s *Service) ParseAndCacheQuotaResponse(ctx context.Context, in *pluginv1.ParseQuotaResponseRequest) (QuotaOutcome, error) {
 	out, err := ParseQuotaResponse(in, s.now())
-	if err != nil {
+	if err != nil || out.Result.GetErrorType() != pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
 		return out, err
 	}
 	id := in.GetAccount().GetId()
-	if id > 0 && s.host() != nil && out.ResetCreditsCount != nil {
+	if out.ResetCreditsCount != nil {
 		s.StoreResetCount(ctx, id, *out.ResetCreditsCount)
 	}
 	creds, _ := ParseCredentials(in.GetAccount().GetCredentialsJson())

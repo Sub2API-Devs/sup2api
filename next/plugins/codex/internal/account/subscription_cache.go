@@ -3,18 +3,14 @@ package account
 import (
 	"cmp"
 	"context"
-	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-const (
-	// KVSubscriptionNamespace stores per-account cached ChatGPT plan snapshots.
-	KVSubscriptionNamespace = "subscription"
-	// SubscriptionTTL bounds how long a cached snapshot lives without refresh.
-	SubscriptionTTL = 30 * 24 * time.Hour
-)
+// KVSubscriptionNamespace stores per-account cached ChatGPT plan snapshots
+// (accountCache: no expiry, filled from the account's stored credentials).
+const KVSubscriptionNamespace = "subscription"
 
 // Subscription is one account's ChatGPT plan and billing-period end as last
 // seen in its id_token (or, for Plan, a newer usage answer). ActiveUntil is
@@ -45,28 +41,53 @@ func (c Credentials) Subscription() Subscription {
 	}
 }
 
-// StoreSubscription caches account id's plan snapshot in KV; an empty snapshot is skipped.
+// StoreSubscription caches account id's plan snapshot; an empty snapshot is skipped.
 func (s *Service) StoreSubscription(ctx context.Context, id int64, sub Subscription) {
-	if id <= 0 || !sub.known() || s.host() == nil {
+	if !sub.known() {
 		return
 	}
 	sub.UpdatedAt = s.now().Unix()
-	if err := s.saveCached(ctx, KVSubscriptionNamespace, accountKey(id), sub, SubscriptionTTL); err != nil {
-		s.log().Warn("codex: cache the subscription", "account_id", id, "error", err.Error())
+	s.subs.Store(ctx, id, sub)
+}
+
+// LoadSubscriptions returns the known plan snapshots of ids, filling the
+// accounts the cache has never seen from their stored credentials. Accounts
+// checked without plan data are cached as such and left out.
+func (s *Service) LoadSubscriptions(ctx context.Context, ids []int64) (map[string]Subscription, error) {
+	subs, err := s.subs.LoadMany(ctx, ids)
+	for k, sub := range subs {
+		if !sub.known() {
+			delete(subs, k)
+		}
 	}
+	return subs, err
 }
 
-// LoadSubscriptions reads cached plan snapshots for ids in a single batch KV call.
-func (s *Service) LoadSubscriptions(ctx context.Context, ids []int64) map[string]Subscription {
-	return loadCachedMany[Subscription](ctx, s, KVSubscriptionNamespace, ids)
+// readSubscription is the subscription cache's fill: the plan snapshot of the
+// account's stored credentials (no upstream request; the host audits the
+// read). Credentials without plan data give an empty snapshot, which is
+// cached so the account is not read again until its credentials change.
+func (s *Service) readSubscription(ctx context.Context, id int64) (Subscription, error) {
+	h := s.host()
+	if h == nil {
+		return Subscription{}, pluginsdk.ErrHostNotReady
+	}
+	acc, err := h.Account(ctx, id)
+	if err != nil {
+		return Subscription{}, err
+	}
+	creds, _ := ParseCredentials(acc.GetCredentialsJson())
+	sub := creds.Subscription()
+	sub.UpdatedAt = s.now().Unix()
+	return sub, nil
 }
 
-// HandleSubscriptionSummary returns cached plan snapshots for the requested
-// accounts. It only reads KV: no upstream request and no credential read.
+// HandleSubscriptionSummary returns the plan snapshots of the requested
+// accounts from the cache (filling missing ones from stored credentials,
+// never from OpenAI); 503 when the cache cannot be read.
 func (s *Service) HandleSubscriptionSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	ids, bad := s.readSummaryIDs(req)
-	if bad != nil {
-		return bad, nil
-	}
-	return pluginsdk.DataResponse(SubscriptionSummaryResponse{Accounts: s.LoadSubscriptions(ctx, ids)}), nil
+	return s.serveSummary(req, func(ids []int64) (any, error) {
+		subs, err := s.LoadSubscriptions(ctx, ids)
+		return SubscriptionSummaryResponse{Accounts: subs}, err
+	})
 }

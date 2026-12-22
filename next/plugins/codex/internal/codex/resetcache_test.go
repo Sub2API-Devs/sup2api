@@ -115,10 +115,10 @@ func TestResetSummary(t *testing.T) {
 		t.Fatalf("summary with an undecodable value = %+v", got)
 	}
 
-	// An unreadable KV leaves the accounts out; the route still answers.
+	// An unreadable KV answers 503, so the console keeps what it shows.
 	e.host.kv = failingKV{}
-	if got := e.summary(t, 29); len(got) != 0 {
-		t.Fatalf("summary with a failing KV = %+v", got)
+	if r := e.h.Do("POST", "/reset-credits/summary", nil, map[string]any{"account_ids": []int64{29}}); r.GetStatus() != http.StatusServiceUnavailable {
+		t.Fatalf("summary with a failing KV = %d %s", r.GetStatus(), r.GetBody())
 	}
 	if n := len(e.client.requests()); n != 0 {
 		t.Fatalf("summary sent %d upstream requests", n)

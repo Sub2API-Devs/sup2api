@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
@@ -31,6 +32,7 @@ func (p *Plugin) OnBroadcast(ctx context.Context, in *pluginv1.OnBroadcastReques
 // OnEvents implements pluginsdk.EventHandler.
 func (p *Plugin) OnEvents(ctx context.Context, in *pluginv1.OnEventsRequest) (*pluginv1.OnEventsResponse, error) {
 	events := in.GetEvents()
+	p.acct.HandleAccountEvents(ctx, acctpkg.AccountEvents(events))
 	if err := p.sim.HandleEvents(ctx, events); err != nil {
 		return nil, err
 	}
