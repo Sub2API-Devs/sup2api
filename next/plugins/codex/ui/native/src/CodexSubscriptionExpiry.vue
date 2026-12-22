@@ -14,6 +14,7 @@ const view = computed(() => expiryOf(props.sub))
 const tone = computed(() => expiryTone(view.value.state))
 const text = computed(() => {
   const s = view.value.state
+  if (s === 'active') return t('subscription.activeDetail')
   if (s === 'unverified') return t('subscription.unverifiedDetail')
   return s === 'undated' || s === 'none' ? t('subscription.undatedDetail') : expiryText(t, view.value)
 })

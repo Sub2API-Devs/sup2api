@@ -1,9 +1,10 @@
 import type { Rules } from '@sub2api/ui'
+import type { AutomationDefaults, ThresholdDir } from './host'
 
 // The plugin settings (Go: codex.Settings, checked again by parseSettings,
 // which is final): the client headers of the accounts that set none, ""
 // for the built-in ones; the session pools; native Responses WebSocket and its
-// per-account upstream connection cap.
+// per-account upstream connection cap; and global quota/credits automation.
 export interface CodexSettingsValue extends Record<string, unknown> {
   user_agent?: string
   originator?: string
@@ -14,6 +15,19 @@ export interface CodexSettingsValue extends Record<string, unknown> {
   native_websocket?: boolean
   ws_max_connections?: number
   telemetry_enabled?: boolean
+  auto_reset_enabled?: boolean
+  auto_reset_threshold_dir?: ThresholdDir
+  auto_reset_days?: number
+  auto_credits_enabled?: boolean
+}
+
+export const THRESHOLD_DIRS = ['gte', 'lte'] as const
+
+export const DEFAULT_AUTOMATION: AutomationDefaults = {
+  auto_reset_enabled: false,
+  auto_reset_threshold_dir: 'gte',
+  auto_reset_days: 3,
+  auto_credits_enabled: false
 }
 
 export const SETTINGS_DEFAULTS: CodexSettingsValue = {
@@ -25,7 +39,8 @@ export const SETTINGS_DEFAULTS: CodexSettingsValue = {
   turn_ttl_minutes: 10,
   native_websocket: true,
   ws_max_connections: 8,
-  telemetry_enabled: true
+  telemetry_enabled: true,
+  ...DEFAULT_AUTOMATION
 }
 
 /** A header value: no control character but tab (Go: paramoverride.ValidHeaderValue). */
@@ -43,5 +58,9 @@ export const SETTINGS_RULES: Rules<CodexSettingsValue> = {
   turn_ttl_minutes: { type: 'integer', min: 1, max: 1440 },
   native_websocket: { type: 'boolean' },
   ws_max_connections: { type: 'integer', min: 1, max: 1024 },
-  telemetry_enabled: { type: 'boolean' }
+  telemetry_enabled: { type: 'boolean' },
+  auto_reset_enabled: { type: 'boolean' },
+  auto_reset_threshold_dir: { type: 'string', enum: THRESHOLD_DIRS },
+  auto_reset_days: { type: 'number', min: 0, max: 7 },
+  auto_credits_enabled: { type: 'boolean' }
 }

@@ -1,22 +1,42 @@
 <script setup lang="ts">
-// account.detail.tabs slot (both account types): OpenAI's official Codex
-// usage resets. Shows how many the account has, every credit (usable first,
-// then being used and used ones, dimmed) with its status, wording and
-// expiry, and the account's 5 h / weekly usage from the core's snapshot;
-// "Use" spends one (the header button the soonest to expire, a row's button
-// that row's), then reloads the credits and emits `changed` so the console
-// reloads the account (the list row's status and usage; the console closes
-// the detail, CONTRACTS §91b.2). After a spent reset the plugin has the
-// core read the usage again (wham/usage, PLUGIN-CODEX §38), so the tab reads
-// the refreshed snapshot (GET /accounts/:id/quota, no upstream call); when
-// that refresh failed and windows were reset, the usage is marked as
-// awaiting the account's next request, with the reason, instead of still
-// showing "used up". A refusal (nothing to reset, no reset left) is a
-// warning, not an error: nothing was spent.
+// account.detail.tabs slot (both account types): subscription snapshot,
+// effective quota/credits automation policy & recent auto action history, and
+// OpenAI's official Codex usage resets.
 import { computed, ref, watch } from 'vue'
 import { isApiError } from '@sub2api/host'
-import { SAlert, SBadge, SButton, SDateTime, SEmpty, SHint, SSkeleton, SStatusBadge, type Tone } from '@sub2api/ui'
-import { errorMessage, listResetCredits, redeemResetCredit, useCodexHost, type ResetCredit, type ResetCredits, type ResetOutcome } from './host'
+import {
+  SAlert,
+  SBadge,
+  SButton,
+  SDateTime,
+  SDescItem,
+  SDescriptions,
+  SEmpty,
+  SHint,
+  SSkeleton,
+  SStatusBadge,
+  type Tone
+} from '@sub2api/ui'
+import {
+  automationOf,
+  creditsSnapshotText,
+  historyEntryMeta,
+  policySourceText,
+  setAccountAutomation,
+  setAutomationDefaults,
+  thresholdRuleText
+} from './automation'
+import {
+  errorMessage,
+  listResetCredits,
+  redeemResetCredit,
+  summarizeAutomation,
+  useCodexHost,
+  type AccountAutomationSummary,
+  type ResetCredit,
+  type ResetCredits,
+  type ResetOutcome
+} from './host'
 import { allCredits, anyFull, availableCredits, unixMs, usageWindows, type QuotaLike } from './resetCredits'
 import { setResetCount } from './resetCount'
 import CodexSubscriptionCard from './CodexSubscriptionCard.vue'
@@ -28,10 +48,10 @@ const host = useCodexHost()
 const t = host.t
 // POST /reset-credits/list and /consume act on the account (RouteAccounts
 // update): without account:update at any scope both are refused, so the tab
-// says so instead of failing to load. An account outside the scope still
-// gets the core's 404.
+// says so instead of failing to load.
 const mayUpdate = computed(() => host.permissions.hasAction?.('account:update') === true)
 const canUse = computed(() => mayUpdate.value && host.can('codex:reset'))
+const canViewAutomation = computed(() => host.can?.('codex:view') === true)
 
 /** Refusals that spent nothing: shown as a warning with the plugin's message. */
 const REFUSALS = new Set(['nothing_to_reset', 'no_credit'])
@@ -44,6 +64,7 @@ const statusLabels = computed(() => ({
 }))
 
 const data = ref<ResetCredits | null>(null)
+const autoData = ref<AccountAutomationSummary | null>(null)
 /** The snapshot read after a reset refreshed it; null: the account's own. */
 const freshQuota = ref<QuotaLike | null>(null)
 /** Set once a reset cleared windows without a usage refresh: the snapshot is stale until the account's next request. */
@@ -55,6 +76,14 @@ const error = ref('')
 /** The id of the credit being used, '' when idle. */
 const busy = ref('')
 
+const autoSummary = computed(() => autoData.value ?? automationOf(props.account.id) ?? null)
+const historyItems = computed(() =>
+  (autoSummary.value?.history ?? []).slice(0, 10).map((entry) => ({
+    ...entry,
+    meta: historyEntryMeta(t, entry)
+  }))
+)
+
 const credits = computed(() => availableCredits(data.value))
 const listed = computed(() => allCredits(data.value))
 const count = computed(() => data.value?.available_count ?? 0)
@@ -63,6 +92,20 @@ const usage = computed(() => {
   return awaitingUsage.value ? ws.map((w) => ({ ...w, full: false })) : ws
 })
 const full = computed(() => anyFull(usage.value))
+
+async function loadAutomation() {
+  if (!canViewAutomation.value) return
+  const id = props.account.id
+  try {
+    const res = await summarizeAutomation([id], true)
+    if (res?.defaults) setAutomationDefaults(res.defaults)
+    const summary = res?.accounts?.[String(id)] ?? null
+    if (summary) setAccountAutomation(id, summary)
+    if (id === props.account.id) autoData.value = summary
+  } catch {
+    // Keep existing view silently when summary cache cannot be read.
+  }
+}
 
 async function load() {
   if (!mayUpdate.value) return
@@ -106,7 +149,7 @@ async function use(c: ResetCredit) {
   } finally {
     busy.value = ''
   }
-  await load()
+  await Promise.all([load(), loadAutomation()])
   // Only a consume that answered: a refusal or an error spent nothing.
   if (spent) emit('changed')
 }
@@ -142,10 +185,12 @@ watch(
   () => props.account.id,
   () => {
     data.value = null
+    autoData.value = null
     freshQuota.value = null
     awaitingUsage.value = false
     usageError.value = ''
     void load()
+    void loadAutomation()
   },
   { immediate: true }
 )
@@ -154,6 +199,37 @@ watch(
 <template>
   <div class="cx-reset" data-testid="codex-reset-tab">
     <CodexSubscriptionCard :account-id="account.id" />
+
+    <div v-if="canViewAutomation && autoSummary" class="cx-panel" data-testid="codex-automation-card">
+      <div class="cx-panel-head">
+        <span class="cx-title">{{ t('automation.cardTitle') }}</span>
+      </div>
+      <SDescriptions dense label-width="9rem">
+        <SDescItem :label="t('automation.autoResetTitle')">
+          <span class="cx-auto-status" data-testid="codex-automation-reset-status">
+            <SBadge size="xs" :tone="autoSummary.policy.effective_auto_reset ? 'success' : 'gray'">
+              {{ autoSummary.policy.effective_auto_reset ? t('automation.statusEnabled') : t('automation.statusDisabled') }}
+            </SBadge>
+            <span v-if="autoSummary.policy.effective_auto_reset" class="cx-num">
+              {{ t('automation.trigger7dRule', { rule: thresholdRuleText(t, autoSummary.policy.effective_threshold_dir, autoSummary.policy.effective_days) }) }}
+            </span>
+            <span class="cx-muted">({{ policySourceText(t, autoSummary.policy.auto_reset_mode) }})</span>
+          </span>
+        </SDescItem>
+        <SDescItem :label="t('automation.autoCreditsTitle')">
+          <span class="cx-auto-status" data-testid="codex-automation-credits-status">
+            <SBadge size="xs" :tone="autoSummary.policy.effective_auto_credits ? 'info' : 'gray'">
+              {{ autoSummary.policy.effective_auto_credits ? t('automation.creditsStatusAllowed') : t('automation.creditsStatusShielded') }}
+            </SBadge>
+            <span class="cx-muted">({{ policySourceText(t, autoSummary.policy.auto_credits_mode) }})</span>
+          </span>
+        </SDescItem>
+        <SDescItem :label="t('automation.creditsSnapshotLabel')">
+          <span class="cx-num" data-testid="codex-automation-credits-balance">{{ creditsSnapshotText(t, autoSummary.credits) }}</span>
+        </SDescItem>
+      </SDescriptions>
+    </div>
+
     <div class="cx-reset-head">
       <div class="cx-reset-count">
         <span class="cx-reset-num cx-num" data-testid="codex-reset-count">{{ loading && !data ? '…' : count }}</span>
@@ -216,5 +292,30 @@ watch(
         <SButton v-if="canUse && c.status === 'available'" size="sm" :loading="busy === c.id" :disabled="!!busy" @click="use(c)">{{ t('reset.use') }}</SButton>
       </li>
     </ul>
+
+    <div v-if="canViewAutomation && autoSummary" class="cx-panel" data-testid="codex-auto-history">
+      <div class="cx-panel-head cx-panel-head--between">
+        <span class="cx-title">{{ t('automation.historyTitle') }}</span>
+        <span class="cx-muted cx-reset-desc">{{ t('automation.historyHint') }}</span>
+      </div>
+      <div v-if="!historyItems.length" class="cx-muted cx-history-empty" data-testid="codex-auto-history-empty">
+        {{ t('automation.historyEmpty') }}
+      </div>
+      <ul v-else class="cx-reset-list cx-history-list">
+        <li
+          v-for="(item, idx) in historyItems"
+          :key="`${item.ts}-${item.kind}-${idx}`"
+          class="cx-history-item"
+          data-testid="codex-auto-history-item"
+          :data-kind="item.kind"
+        >
+          <div class="cx-history-head">
+            <SBadge size="xs" :tone="item.meta.tone">{{ item.meta.label }}</SBadge>
+            <SDateTime :value="item.ts * 1000" mode="absolute" class="cx-muted cx-num cx-reset-desc" />
+          </div>
+          <div v-if="item.meta.summary" class="cx-muted cx-reset-meta cx-num">{{ item.meta.summary }}</div>
+        </li>
+      </ul>
+    </div>
   </div>
 </template>

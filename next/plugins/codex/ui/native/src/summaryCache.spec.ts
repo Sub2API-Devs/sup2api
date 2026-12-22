@@ -40,4 +40,17 @@ describe('createSummaryCache', () => {
     expect(cache.answered(3)).toBe(false)
     expect(cache.get(3)).toBeUndefined()
   })
+
+  it('invalidates a single account or the entire cache', () => {
+    const cache = createSummaryCache(async () => ({ accounts: {} }))
+    cache.set(1, 'plus')
+    cache.set(2, 'pro')
+    cache.invalidate(1)
+    expect(cache.answered(1)).toBe(false)
+    expect(cache.get(1)).toBeUndefined()
+    expect(cache.get(2)).toBe('pro')
+    cache.invalidate()
+    expect(cache.answered(2)).toBe(false)
+    expect(cache.get(2)).toBeUndefined()
+  })
 })
