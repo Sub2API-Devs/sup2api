@@ -24,6 +24,8 @@ type answeringPlatform struct {
 	*fakePlatform
 	// crash ends the call with an error once the upstream answered.
 	crash bool
+	// refuse ends the call with a 401 of the plugin's own, nothing sent.
+	refuse bool
 	// requests are the requests the plugin was handed.
 	requests []*pluginv1.ExecuteRequest
 }
@@ -45,6 +47,9 @@ func (p *answeringPlatform) ExecuteStream(ctx context.Context, in *pluginv1.Exec
 }
 
 func (p *answeringPlatform) serve(ctx context.Context, in *pluginv1.ExecuteRequest, s *answerPipe) error {
+	if p.refuse {
+		return s.emit(&pluginv1.ExecPluginFrame{Kind: &pluginv1.ExecPluginFrame_Failed{Failed: &pluginv1.AttemptFailed{Status: 401}}})
+	}
 	key := gjson.Get(in.GetAccount().GetCredentialsJson(), "api_key").String()
 	if err := s.emit(&pluginv1.ExecPluginFrame{Kind: &pluginv1.ExecPluginFrame_Upstream{Upstream: &pluginv1.UpstreamRequest{
 		Url: p.testURL, Body: in.GetBody(), Headers: map[string]string{"x-api-key": key}}}}); err != nil {

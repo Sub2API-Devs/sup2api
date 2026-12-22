@@ -24,8 +24,8 @@ import (
 // read the answer, and saves the merged credentials only if they are still
 // the ones it started from (refresh_renew.go). A refresh token the upstream
 // refused for good is not tried again until the credentials change. The
-// gateway renews an account its upstream answered 401 at once
-// (refresh_recover.go, CONTRACTS §141).
+// gateway, a test, a probe and a quota query renew an account its upstream
+// answered 401 at once (refresh_recover.go, CONTRACTS §141, §175).
 
 const (
 	// refreshSweepInterval is the period of core.account.credential_refresh
@@ -35,6 +35,8 @@ const (
 	refreshLockTTL = time.Minute
 	// refreshTimeout bounds the plugin calls and the upstream request.
 	refreshTimeout = 30 * time.Second
+	// renewalTimeout bounds a renewal that has its lock (renewalContext).
+	renewalTimeout = refreshTimeout + 15*time.Second
 	// refreshConcurrency is how many accounts a sweep renews at once
 	// (sub2api provider_concurrency).
 	refreshConcurrency = 4
@@ -104,7 +106,7 @@ func (s *Service) refreshAccount(ctx context.Context, id int64, reason refreshRe
 // already have rotated the refresh token, and only the saved answer holds
 // the new one.
 func renewalContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout+15*time.Second)
+	return context.WithTimeout(context.WithoutCancel(ctx), renewalTimeout)
 }
 
 // decodeCreds decodes a credentials object keeping numbers as written.

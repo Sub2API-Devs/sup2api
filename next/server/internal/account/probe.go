@@ -9,10 +9,12 @@ package account
 // SSRF guard, the plugin's transport bridge) and the plugin's Execute or
 // ExecuteStream, with the relay judged as the gateway judges it. A probe
 // has a time limit and is ok only for a reply that ended normally. Like a
-// console test it changes nothing on the account: no last test, no
-// cooldown, no failure policy. Unlike one it leaves a usage record, free
-// and without a user, whose source is the calling plugin: the price of the
-// model, when it has one, prices it for reference only (CONTRACTS §163).
+// console test it changes nothing on the account (no last test, no
+// cooldown, no failure policy), except that credentials the upstream
+// refused are renewed and tried once more (credential_retry.go). Unlike one
+// it leaves a usage record, free and without a user, whose source is the
+// calling plugin: the price of the model, when it has one, prices it for
+// reference only (CONTRACTS §163).
 
 import (
 	"cmp"
@@ -169,11 +171,14 @@ func (s *Service) ProbeAccountModel(ctx context.Context, pluginKey string, in *p
 	if !acc.ServesModel(clientModel) || len(protocols) == 0 {
 		return nil, errNoNativeProtocol.WithDetails(map[string]any{"model": clientModel})
 	}
-	p := &probe{s: s, bt: bt, acc: &acc, model: clientModel, protocol: protocols[0], target: tp.endpoints[protocols[0]],
+	p := &probe{s: s, bt: bt, model: clientModel, protocol: protocols[0], target: tp.endpoints[protocols[0]],
 		requestID: "probe-" + uuid.NewString(), start: time.Now()}
 	limit := protocol.ProbeTimeout(in)
 	pctx, cancel := context.WithTimeoutCause(ctx, limit, errProbeTimeout)
-	p.run(pctx, a, in)
+	s.withCredentialRetry(pctx, a, plain, func(a *row, plain []byte) []byte {
+		p.run(pctx, a, plain, in)
+		return refusedCredentials(p.res.upstreamStatus, plain)
+	})
 	timedOut := errors.Is(context.Cause(pctx), errProbeTimeout)
 	cancel()
 	out := p.response(ctx)
@@ -213,14 +218,25 @@ func (p *probe) record(ctx context.Context, pluginKey string, out *pluginv1.Prob
 
 // probe is one ProbeAccountModel call on an account.
 type probe struct {
-	s   *Service
-	bt  core.AccountTypeBinding
-	acc *core.Account
+	s  *Service
+	bt core.AccountTypeBinding
 	// model is the client model; protocol the native protocol probed and
 	// target the endpoint it is probed on.
 	model    string
 	protocol string
 	target   core.EndpointTarget
+	probeRun
+	// requestID is the probe's request id (RequestMeta, usage_logs) and
+	// start when it began; usage is the reply's, nil without one.
+	requestID string
+	start     time.Time
+	usage     *irv1.Usage
+}
+
+// probeRun is one run of a probe on its account: what was sent and came
+// back.
+type probeRun struct {
+	acc *core.Account
 	// built is the request in the protocol, before the overrides; exec what
 	// the plugin is handed.
 	built *irconv.Built
@@ -229,15 +245,13 @@ type probe struct {
 	x     *answerTestRun
 	// relayed: the plugin's relay waited and went out inside Execute.
 	relayed bool
-	// requestID is the probe's request id (RequestMeta, usage_logs) and
-	// start when it began; usage is the reply's, nil without one.
-	requestID string
-	start     time.Time
-	usage     *irv1.Usage
 }
 
-// run probes the account of row a; p.res and p.x hold what came back.
-func (p *probe) run(ctx context.Context, a *row, in *pluginv1.ProbeAccountModelRequest) {
+// run probes the account of row a, its credentials plain; p.probeRun holds
+// what came back, nothing of an earlier run.
+func (p *probe) run(ctx context.Context, a *row, plain []byte, in *pluginv1.ProbeAccountModelRequest) {
+	acc := a.coreAccount(plain)
+	p.probeRun = probeRun{acc: &acc}
 	upModel := p.acc.MapModel(p.model)
 	p.res = TestResult{Model: upModel, Protocol: p.protocol, ErrorCode: "invalid_probe_request", ErrorSource: "gateway"}
 	// The probe goes out through the row's proxy; without it nothing is
