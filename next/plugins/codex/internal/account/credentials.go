@@ -1,6 +1,7 @@
 // Package account implements Codex account credentials, JWT identity claims,
 // Device Code and PKCE Sign in with Codex login flows, token refresh, quota
-// parsing, rate-limit reset credits, error classification, and agent freezing.
+// parsing, rate-limit reset credits, automation policies/shields, error
+// classification, and agent freezing.
 package account
 
 import (
@@ -14,7 +15,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/accountform"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -73,19 +73,17 @@ func KnownAccountType(typ string) bool {
 // Credentials is the unified Codex account credential payload persisted in sub2api
 // and returned by both Device Code and Sign in with Codex login flows.
 type Credentials struct {
-	AccessToken         string `json:"access_token"`
-	RefreshToken        string `json:"refresh_token,omitempty"`
-	IDToken             string `json:"id_token,omitempty"`
-	ExpiresAt           int64  `json:"expires_at,omitempty"`
-	Email               string `json:"email,omitempty"`
-	PlanType            string `json:"plan_type,omitempty"`
-	ChatGPTAccountID    string `json:"chatgpt_account_id,omitempty"`
-	InstallationID      string `json:"installation_id,omitempty"`
-	UserAgent           string `json:"user_agent,omitempty"`
-	Originator          string `json:"originator,omitempty"`
-	PinUserAgentVersion bool   `json:"pin_user_agent_version,omitempty"`
-	// SubscriptionActiveUntil (RFC 3339 UTC) is the non-sensitive end of the
-	// ChatGPT billing period read from the same id_token as PlanType.
+	AccessToken             string `json:"access_token"`
+	RefreshToken            string `json:"refresh_token,omitempty"`
+	IDToken                 string `json:"id_token,omitempty"`
+	ExpiresAt               int64  `json:"expires_at,omitempty"`
+	Email                   string `json:"email,omitempty"`
+	PlanType                string `json:"plan_type,omitempty"`
+	ChatGPTAccountID        string `json:"chatgpt_account_id,omitempty"`
+	InstallationID          string `json:"installation_id,omitempty"`
+	UserAgent               string `json:"user_agent,omitempty"`
+	Originator              string `json:"originator,omitempty"`
+	PinUserAgentVersion     bool   `json:"pin_user_agent_version,omitempty"`
 	SubscriptionActiveUntil string `json:"subscription_active_until,omitempty"`
 }
 
@@ -132,18 +130,17 @@ func ParseCredentials(raw string) (Credentials, error) {
 	var wire rawCredentialsWire
 	err := json.Unmarshal([]byte(raw), &wire)
 	c := Credentials{
-		AccessToken:         strings.TrimSpace(wire.AccessToken),
-		RefreshToken:        strings.TrimSpace(wire.RefreshToken),
-		IDToken:             strings.TrimSpace(wire.IDToken),
-		ExpiresAt:           parseFlexibleInt64(wire.ExpiresAt),
-		Email:               strings.TrimSpace(wire.Email),
-		PlanType:            codexprim.NormalizePlanType(wire.PlanType),
-		ChatGPTAccountID:    strings.TrimSpace(wire.ChatGPTAccountID),
-		InstallationID:      strings.TrimSpace(wire.InstallationID),
-		UserAgent:           strings.TrimSpace(wire.UserAgent),
-		Originator:          strings.TrimSpace(wire.Originator),
-		PinUserAgentVersion: wire.PinUserAgentVersion,
-
+		AccessToken:             strings.TrimSpace(wire.AccessToken),
+		RefreshToken:            strings.TrimSpace(wire.RefreshToken),
+		IDToken:                 strings.TrimSpace(wire.IDToken),
+		ExpiresAt:               parseFlexibleInt64(wire.ExpiresAt),
+		Email:                   strings.TrimSpace(wire.Email),
+		PlanType:                codexprim.NormalizePlanType(wire.PlanType),
+		ChatGPTAccountID:        strings.TrimSpace(wire.ChatGPTAccountID),
+		InstallationID:          strings.TrimSpace(wire.InstallationID),
+		UserAgent:               strings.TrimSpace(wire.UserAgent),
+		Originator:              strings.TrimSpace(wire.Originator),
+		PinUserAgentVersion:     wire.PinUserAgentVersion,
 		SubscriptionActiveUntil: NormalizeSubscriptionTime(wire.SubscriptionActive),
 	}
 	return c, err
@@ -181,7 +178,7 @@ func AccountCredentials(acc *pluginv1.Account) (Credentials, error) {
 	return c, nil
 }
 
-// ValidateCredentials checks and normalizes submitted account credentials.
+// ValidateCredentials checks and normalizes submitted account credentials and settings.
 func ValidateCredentials(in *pluginv1.ValidateCredentialsRequest) *pluginv1.ValidateCredentialsResponse {
 	typ := in.GetAccountType()
 	if !KnownAccountType(typ) {
@@ -190,6 +187,10 @@ func ValidateCredentials(in *pluginv1.ValidateCredentialsRequest) *pluginv1.Vali
 	var m credMap
 	if err := json.Unmarshal([]byte(orEmptyObject(in.GetCredentialsJson())), &m); err != nil || m == nil {
 		return invalidCredField("access_token", "invalid", "credentials must be a JSON object / 凭证必须是 JSON 对象")
+	}
+	normSettings, badSettings := ValidateAccountSettings(in.GetSettingsJson())
+	if badSettings != nil {
+		return badSettings
 	}
 	changed := m.trimStrings()
 	if bad := m.checkStrings(); bad != nil {
@@ -203,7 +204,7 @@ func ValidateCredentials(in *pluginv1.ValidateCredentialsRequest) *pluginv1.Vali
 	planChanged := m.normalizePlanField()
 	subChanged := m.normalizeSubscriptionField()
 	instFilled := m.fillInstallationID()
-	out := &pluginv1.ValidateCredentialsResponse{}
+	out := &pluginv1.ValidateCredentialsResponse{NormalizedSettingsJson: normSettings}
 	if changed || expChanged || filled || planChanged || subChanged || instFilled {
 		b, _ := json.Marshal(m)
 		out.NormalizedCredentialsJson = string(b)
@@ -284,29 +285,6 @@ func (m credMap) agentError() (k, code, msg string) {
 	return "", "", ""
 }
 
-func (m credMap) normalizePlanField() bool {
-	cur, ok := m.str("plan_type")
-	if !ok || cur == "" {
-		return false
-	}
-	norm := codexprim.NormalizePlanType(cur)
-	if norm == cur {
-		return false
-	}
-	m["plan_type"] = norm
-	return true
-}
-
-func (m credMap) normalizeSubscriptionField() bool {
-	cur, _ := m.str(subscriptionUntilField)
-	norm := NormalizeSubscriptionTime(cur)
-	if cur == "" || norm == cur {
-		return false
-	}
-	m[subscriptionUntilField] = norm
-	return true
-}
-
 func (m credMap) normalizeExpiresAt() (changed bool, bad *pluginv1.ValidateCredentialsResponse) {
 	const msg = "expires_at must be Unix seconds / expires_at 必须是 Unix 秒"
 	switch v := m["expires_at"].(type) {
@@ -335,10 +313,17 @@ func (m credMap) normalizeExpiresAt() (changed bool, bad *pluginv1.ValidateCrede
 
 func (m credMap) fillIdentity() bool {
 	idt, _ := m.str("id_token")
-	if idt == "" || idt == MaskedSecret {
+	at, _ := m.str("access_token")
+	if idt == MaskedSecret {
+		idt = ""
+	}
+	if at == MaskedSecret {
+		at = ""
+	}
+	if idt == "" && at == "" {
 		return false
 	}
-	id := ParseJWTIdentity(idt, "")
+	id := ParseJWTIdentity(idt, at)
 	changed := false
 	fill := func(k, v string) {
 		if cur, _ := m.str(k); cur == "" && v != "" {
@@ -349,30 +334,15 @@ func (m credMap) fillIdentity() bool {
 	fill("email", id.Email)
 	fill("plan_type", id.PlanType)
 	fill("chatgpt_account_id", id.AccountID)
-	// The billing period goes with the id_token it was read from: a newly
-	// submitted id_token replaces a stored one.
-	if cur, _ := m.str(subscriptionUntilField); id.SubscriptionActiveUntil != "" && cur != id.SubscriptionActiveUntil {
+	cur, _ := m.str(subscriptionUntilField)
+	if idt != "" {
+		if id.SubscriptionActiveUntil != "" && cur != id.SubscriptionActiveUntil {
+			m[subscriptionUntilField] = id.SubscriptionActiveUntil
+			changed = true
+		}
+	} else if id.SubscriptionActiveUntil != "" && newerSubscriptionTime(cur, id.SubscriptionActiveUntil) != cur {
 		m[subscriptionUntilField] = id.SubscriptionActiveUntil
 		changed = true
 	}
 	return changed
-}
-
-func (m credMap) fillInstallationID() bool {
-	if cur, _ := m.str("installation_id"); cur != "" {
-		return false
-	}
-	m["installation_id"] = codexprim.NewUUIDv4()
-	return true
-}
-
-func invalidCredField(field, code, msg string) *pluginv1.ValidateCredentialsResponse {
-	return accountform.Invalid(accountform.FieldError(field, code, msg))
-}
-
-func orEmptyObject(s string) string {
-	if strings.TrimSpace(s) == "" {
-		return "{}"
-	}
-	return s
 }

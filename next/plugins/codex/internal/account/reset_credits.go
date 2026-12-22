@@ -146,6 +146,7 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	if outcome != outcomeReset && outcome != outcomeAlreadyRedeemed {
 		return upstreamError("upstream_error", "unknown reset outcome / 未知的重置结果: "+strconv.Quote(textutil.Clip(outcome, 64))), nil
 	}
+	s.onResetConsumed(ctx, id)
 	out := ResetConsumeResponse{Outcome: outcome, WindowsReset: windows}
 	out.UsageError = s.RefreshUsage(ctx, id)
 	out.UsageRefreshed = out.UsageError == ""
@@ -154,6 +155,7 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	} else {
 		out.AccountRestored = s.restoreAccount(ctx, id)
 	}
+	s.deleteAutoResetRecord(ctx, id)
 	return pluginsdk.DataResponse(out), nil
 }
 
@@ -202,7 +204,14 @@ func (s *Service) accountActive(ctx context.Context, id int64) bool {
 }
 
 func (s *Service) consumeReset(ctx context.Context, acc *pluginv1.Account, c Credentials, creditID string) (outcome string, windows int, bad *pluginv1.HTTPResponse) {
-	body, _ := json.Marshal(consumeBody{RedeemRequestID: codexprim.NewUUIDv4(), CreditID: creditID})
+	return s.consumeResetWithID(ctx, acc, c, creditID, codexprim.NewUUIDv4())
+}
+
+func (s *Service) consumeResetWithID(ctx context.Context, acc *pluginv1.Account, c Credentials, creditID, redeemReqID string) (outcome string, windows int, bad *pluginv1.HTTPResponse) {
+	if redeemReqID == "" {
+		redeemReqID = codexprim.NewUUIDv4()
+	}
+	body, _ := json.Marshal(consumeBody{RedeemRequestID: redeemReqID, CreditID: creditID})
 	r, bad := s.sendBackend(ctx, acc, c, http.MethodPost, ResetConsumePath, body)
 	if r != nil && r.GetStatus() == 0 {
 		s.log().Warn("codex: reset consume transport failure, retrying once", "account_id", acc.GetId(), "error", r.GetTransportError())

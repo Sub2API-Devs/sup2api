@@ -58,15 +58,53 @@ func AccountEvents(events []*pluginv1.Event) []AccountEvent {
 	return out
 }
 
-// HandleAccountEvents drops the cached plan and reset count of a deleted
-// account and of one whose credentials an operator saved (the plan is then
-// filled again from the new credentials). The core's own token renewal
-// carries no changed_fields and keeps them.
+// HandleAccountEvents evicts per-account KV and in-memory state when an account
+// is deleted or its credentials change, and refreshes in-memory automation
+// policies when account settings change.
 func (s *Service) HandleAccountEvents(ctx context.Context, events []AccountEvent) {
+	needPolicySync := false
 	for _, e := range events {
-		if e.Type == EventAccountDeleted || e.Type == EventAccountUpdated && e.Changed("credentials") {
+		switch e.Type {
+		case EventAccountDeleted:
+			k := accountKey(e.AccountID)
 			s.subs.Delete(ctx, e.AccountID)
 			s.resets.Delete(ctx, e.AccountID)
+			s.credits.Delete(ctx, e.AccountID)
+			s.deleteEntry(ctx, KVAutoResetNamespace, k)
+			s.deleteEntry(ctx, KVAutoHistoryNamespace, k)
+			s.purgeLocalAccountState(e.AccountID)
+		case EventAccountUpdated:
+			if e.Changed("credentials") {
+				s.subs.Delete(ctx, e.AccountID)
+				s.resets.Delete(ctx, e.AccountID)
+				s.credits.Delete(ctx, e.AccountID)
+			}
+			if len(e.ChangedFields) == 0 || e.Changed("settings") {
+				needPolicySync = true
+			}
 		}
 	}
+	if needPolicySync {
+		s.SyncAccountPolicies(ctx)
+	}
+}
+
+func (s *Service) purgeLocalAccountState(id int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	s.policyMu.Lock()
+	delete(s.policies, id)
+	s.policyMu.Unlock()
+
+	s.obsMu.Lock()
+	delete(s.observedWindows, id)
+	delete(s.creditsMemo, id)
+	delete(s.shieldLogged, id)
+	s.obsMu.Unlock()
+
+	s.resetMu.Lock()
+	delete(s.resetStates, id)
+	delete(s.resetChecked, id)
+	s.resetMu.Unlock()
 }

@@ -163,27 +163,33 @@ func parseCodexSemver(v string) (major, minor, patch int, hasPrerelease, ok bool
 
 // Settings holds validated Codex plugin settings.
 type Settings struct {
-	UserAgent         string `json:"user_agent"`
-	Originator        string `json:"originator"`
-	SessionPoolSize   int    `json:"session_pool_size"`
-	SessionTTLMinutes int    `json:"session_ttl_minutes"`
-	TurnPoolSize      int    `json:"turn_pool_size"`
-	TurnTTLMinutes    int    `json:"turn_ttl_minutes"`
-	NativeWebSocket   bool   `json:"native_websocket"`
-	WSMaxConnections  int    `json:"ws_max_connections"`
-	TelemetryEnabled  bool   `json:"telemetry_enabled"`
+	UserAgent             string  `json:"user_agent"`
+	Originator            string  `json:"originator"`
+	SessionPoolSize       int     `json:"session_pool_size"`
+	SessionTTLMinutes     int     `json:"session_ttl_minutes"`
+	TurnPoolSize          int     `json:"turn_pool_size"`
+	TurnTTLMinutes        int     `json:"turn_ttl_minutes"`
+	NativeWebSocket       bool    `json:"native_websocket"`
+	WSMaxConnections      int     `json:"ws_max_connections"`
+	TelemetryEnabled      bool    `json:"telemetry_enabled"`
+	AutoResetEnabled      bool    `json:"auto_reset_enabled"`
+	AutoResetThresholdDir string  `json:"auto_reset_threshold_dir"`
+	AutoResetDays         float64 `json:"auto_reset_days"`
+	AutoCreditsEnabled    bool    `json:"auto_credits_enabled"`
 }
 
 // DefaultSettings returns a new Settings populated with official defaults.
 func DefaultSettings() *Settings {
 	return &Settings{
-		SessionPoolSize:   codexprim.DefaultSessionPoolSize,
-		SessionTTLMinutes: codexprim.DefaultSessionTTLMinutes,
-		TurnPoolSize:      codexprim.DefaultTurnPoolSize,
-		TurnTTLMinutes:    codexprim.DefaultTurnTTLMinutes,
-		NativeWebSocket:   true,
-		WSMaxConnections:  codexprim.DefaultWSMaxConnections,
-		TelemetryEnabled:  true,
+		SessionPoolSize:       codexprim.DefaultSessionPoolSize,
+		SessionTTLMinutes:     codexprim.DefaultSessionTTLMinutes,
+		TurnPoolSize:          codexprim.DefaultTurnPoolSize,
+		TurnTTLMinutes:        codexprim.DefaultTurnTTLMinutes,
+		NativeWebSocket:       true,
+		WSMaxConnections:      codexprim.DefaultWSMaxConnections,
+		TelemetryEnabled:      true,
+		AutoResetThresholdDir: ThresholdDirGTE,
+		AutoResetDays:         DefaultAutoResetDays,
 	}
 }
 
@@ -227,15 +233,19 @@ func (s *Settings) TurnPoolValues() (poolSize, ttlMinutes int) {
 
 // SettingsRules defines the server-side fieldcheck schema for Codex plugin settings.
 var SettingsRules = fieldcheck.Fields{
-	"user_agent":          fieldcheck.String(),
-	"originator":          fieldcheck.String(),
-	"session_pool_size":   fieldcheck.Integer().Range(0, codexprim.MaxSessionPoolSize),
-	"session_ttl_minutes": fieldcheck.Integer().Range(codexprim.MinSessionTTLMinutes, codexprim.MaxSessionTTLMinutes),
-	"turn_pool_size":      fieldcheck.Integer().Range(0, codexprim.MaxSessionPoolSize),
-	"turn_ttl_minutes":    fieldcheck.Integer().Range(codexprim.MinTurnTTLMinutes, codexprim.MaxSessionTTLMinutes),
-	"native_websocket":    fieldcheck.Bool(),
-	"ws_max_connections":  fieldcheck.Integer().Range(1, codexprim.MaxWSMaxConnections),
-	"telemetry_enabled":   fieldcheck.Bool(),
+	"user_agent":               fieldcheck.String(),
+	"originator":               fieldcheck.String(),
+	"session_pool_size":        fieldcheck.Integer().Range(0, codexprim.MaxSessionPoolSize),
+	"session_ttl_minutes":      fieldcheck.Integer().Range(codexprim.MinSessionTTLMinutes, codexprim.MaxSessionTTLMinutes),
+	"turn_pool_size":           fieldcheck.Integer().Range(0, codexprim.MaxSessionPoolSize),
+	"turn_ttl_minutes":         fieldcheck.Integer().Range(codexprim.MinTurnTTLMinutes, codexprim.MaxSessionTTLMinutes),
+	"native_websocket":         fieldcheck.Bool(),
+	"ws_max_connections":       fieldcheck.Integer().Range(1, codexprim.MaxWSMaxConnections),
+	"telemetry_enabled":        fieldcheck.Bool(),
+	"auto_reset_enabled":       fieldcheck.Bool(),
+	"auto_reset_threshold_dir": fieldcheck.String().OneOf("", ThresholdDirGTE, ThresholdDirLTE),
+	"auto_reset_days":          fieldcheck.Number().Range(0, MaxAutoResetDays),
+	"auto_credits_enabled":     fieldcheck.Bool(),
 }
 
 // ParseAndValidateSettings validates rawJSON against SettingsRules, trims outer
@@ -253,9 +263,6 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return nil, nil, invalidJSON()
 	}
-	if err := fieldcheck.Check(SettingsRules, m).Err(); err != nil {
-		return nil, nil, err
-	}
 	trimmed := false
 	for k, v := range m {
 		if str, ok := v.(string); ok {
@@ -264,6 +271,9 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 				trimmed = true
 			}
 		}
+	}
+	if err := fieldcheck.Check(SettingsRules, m).Err(); err != nil {
+		return nil, nil, err
 	}
 	for _, k := range []string{"user_agent", "originator"} {
 		if str, ok := m[k].(string); ok && !codexprim.IsValidHeaderValue(str) {
@@ -287,7 +297,11 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 	if orig, ok := m["originator"].(string); ok {
 		s.Originator = orig
 	}
-	if !trimmed {
+	autoChanged, err := applyAutomationSettings(s, m)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !trimmed && !autoChanged {
 		return s, nil, nil
 	}
 	norm, err := json.Marshal(m)

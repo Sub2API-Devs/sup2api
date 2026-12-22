@@ -7,7 +7,78 @@ use serde::{Deserialize, Serialize};
 use super::obs_ctx::ObsCtx;
 use crate::stream_decode::AnchoredReasoningItem;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct ObservedRateLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_window_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_reset_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_window_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_reset_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_has_credits: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_unlimited: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_balance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reached_type: Option<String>,
+}
+
+fn overwrite_if_some<T>(dst: &mut Option<T>, src: Option<T>) {
+    if src.is_some() {
+        *dst = src;
+    }
+}
+
+impl ObservedRateLimits {
+    pub fn is_empty(&self) -> bool {
+        self.primary_used_percent.is_none()
+            && self.primary_window_minutes.is_none()
+            && self.primary_reset_at.is_none()
+            && self.secondary_used_percent.is_none()
+            && self.secondary_window_minutes.is_none()
+            && self.secondary_reset_at.is_none()
+            && self.credits_has_credits.is_none()
+            && self.credits_unlimited.is_none()
+            && self.credits_balance.is_none()
+            && self.reached_type.is_none()
+    }
+
+    pub(crate) fn into_option(self) -> Option<Self> {
+        (!self.is_empty()).then_some(self)
+    }
+
+    pub(crate) fn merge_from(&mut self, other: Self) {
+        overwrite_if_some(&mut self.primary_used_percent, other.primary_used_percent);
+        overwrite_if_some(
+            &mut self.primary_window_minutes,
+            other.primary_window_minutes,
+        );
+        overwrite_if_some(&mut self.primary_reset_at, other.primary_reset_at);
+        overwrite_if_some(
+            &mut self.secondary_used_percent,
+            other.secondary_used_percent,
+        );
+        overwrite_if_some(
+            &mut self.secondary_window_minutes,
+            other.secondary_window_minutes,
+        );
+        overwrite_if_some(&mut self.secondary_reset_at, other.secondary_reset_at);
+        overwrite_if_some(&mut self.credits_has_credits, other.credits_has_credits);
+        overwrite_if_some(&mut self.credits_unlimited, other.credits_unlimited);
+        overwrite_if_some(&mut self.credits_balance, other.credits_balance);
+        overwrite_if_some(&mut self.reached_type, other.reached_type);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HeadersEvent {
     pub kind: &'static str,
     pub transport: &'static str,
@@ -33,6 +104,8 @@ pub struct HeadersEvent {
     pub ws_conn_id: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ws_pending_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limits: Option<ObservedRateLimits>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -198,6 +271,8 @@ pub struct TurnDoneEvent {
     pub stream_events: Option<StreamEventsSummary>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub reasoning_items: Vec<AnchoredReasoningItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limits: Option<ObservedRateLimits>,
 }
 
 impl TurnDoneEvent {
@@ -246,6 +321,7 @@ impl TurnDoneEvent {
             image_generation_ids: Vec::new(),
             stream_events: None,
             reasoning_items: Vec::new(),
+            rate_limits: None,
         }
     }
 }

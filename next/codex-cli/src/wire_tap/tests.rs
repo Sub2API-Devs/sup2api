@@ -1213,3 +1213,314 @@ fn web_run_imagegen_incomplete_reason_failed_sse_counts_and_whatwg_flush_eof_par
         .get("response.failed")
         .is_none());
 }
+
+#[test]
+fn headers_and_turn_done_omit_rate_limits_when_absent_or_invalid() {
+    assert!(ObservedRateLimits::default().is_empty());
+
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let ctx = ObsCtx {
+        account_id: 42,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-no-rl".into()),
+        turn_id: Some("tu-no-rl".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    // 1. Completely absent rate-limit headers -> zero JSON bloat (no `"rate_limits"` key).
+    let plain_hm = HeaderMap::new();
+    tap.emit_headers(
+        "http",
+        "https://chatgpt.com/backend-api/codex/responses",
+        200,
+        &ctx,
+        &plain_hm,
+    );
+    let raw_plain = rx.try_recv().expect("plain headers emitted");
+    let plain_val: Value = serde_json::from_slice(&raw_plain[..raw_plain.len() - 1]).unwrap();
+    assert!(
+        plain_val.get("rate_limits").is_none(),
+        "rate_limits must be omitted when no headers present: {plain_val}"
+    );
+
+    // 2. All invalid / out-of-range values -> treated as empty and omitted.
+    let mut bad_hm = HeaderMap::new();
+    bad_hm.insert(
+        "x-codex-primary-used-percent",
+        HeaderValue::from_static("-1.5"),
+    );
+    bad_hm.insert(
+        "x-codex-secondary-used-percent",
+        HeaderValue::from_static("NaN"),
+    );
+    bad_hm.insert(
+        "x-codex-primary-window-minutes",
+        HeaderValue::from_static("0"),
+    );
+    bad_hm.insert(
+        "x-codex-secondary-window-minutes",
+        HeaderValue::from_static("-60"),
+    );
+    bad_hm.insert("x-codex-primary-reset-at", HeaderValue::from_static("0"));
+    bad_hm.insert(
+        "x-codex-secondary-reset-at",
+        HeaderValue::from_static("-100"),
+    );
+    bad_hm.insert(
+        "x-codex-credits-has-credits",
+        HeaderValue::from_static("maybe"),
+    );
+    bad_hm.insert("x-codex-credits-unlimited", HeaderValue::from_static("2"));
+    bad_hm.insert("x-codex-credits-balance", HeaderValue::from_static("   "));
+    bad_hm.insert(
+        "x-codex-rate-limit-reached-type",
+        HeaderValue::from_static(" \t "),
+    );
+    assert_eq!(extract_rate_limits_from_headers(&bad_hm), None);
+    tap.emit_headers(
+        "http",
+        "https://chatgpt.com/backend-api/codex/responses",
+        200,
+        &ctx,
+        &bad_hm,
+    );
+    let raw_bad = rx.try_recv().expect("invalid-rl headers emitted");
+    let bad_val: Value = serde_json::from_slice(&raw_bad[..raw_bad.len() - 1]).unwrap();
+    assert!(
+        bad_val.get("rate_limits").is_none(),
+        "rate_limits must be omitted when all headers are invalid: {bad_val}"
+    );
+
+    // 3. Turn without valid rate_limits frames omits `"rate_limits"` on TurnDoneEvent.
+    let mut ws_tap = WsTurnTap::new(tap, ctx, Some(10), None, None).unwrap();
+    assert!(!ws_tap.observe_message(
+        r#"{"type":"codex.rate_limits","rate_limits":{"primary":{"limit_window_seconds":30}}}"#
+    ));
+    assert!(
+        ws_tap.observe_message(r#"{"type":"response.completed","response":{"id":"resp_no_rl"}}"#)
+    );
+    let raw_done = rx.try_recv().expect("turn_done emitted");
+    let done_val: Value = serde_json::from_slice(&raw_done[..raw_done.len() - 1]).unwrap();
+    assert!(
+        done_val.get("rate_limits").is_none(),
+        "rate_limits must be omitted on TurnDoneEvent when empty: {done_val}"
+    );
+}
+
+#[test]
+fn http_200_and_ws_429_handshake_extract_quota_and_credits_headers() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        "x-codex-primary-used-percent",
+        HeaderValue::from_static("42.5"),
+    );
+    hm.insert(
+        "x-codex-primary-window-minutes",
+        HeaderValue::from_static("300"),
+    );
+    hm.insert(
+        "x-codex-primary-reset-at",
+        HeaderValue::from_static("1800003600.75"),
+    );
+    hm.insert(
+        "x-codex-secondary-used-percent",
+        HeaderValue::from_static("100"),
+    );
+    hm.insert(
+        "x-codex-secondary-window-minutes",
+        HeaderValue::from_static("10080"),
+    );
+    hm.insert(
+        "x-codex-secondary-reset-at",
+        HeaderValue::from_static("1800600000000"),
+    );
+    hm.insert(
+        "x-codex-credits-has-credits",
+        HeaderValue::from_static("TRUE"),
+    );
+    hm.insert("x-codex-credits-unlimited", HeaderValue::from_static("0"));
+    hm.insert(
+        "x-codex-credits-balance",
+        HeaderValue::from_static("  18.75  "),
+    );
+    hm.insert(
+        "x-codex-rate-limit-reached-type",
+        HeaderValue::from_static(" usage_limit_reached "),
+    );
+
+    let ctx = ObsCtx {
+        account_id: 69,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-hdr".into()),
+        turn_id: Some("tu-hdr".into()),
+        request_kind: Some("turn".into()),
+        ws_pending_key: "wsp-429".into(),
+        ..Default::default()
+    };
+
+    let expected_rl = json!({
+        "primary_used_percent": 42.5,
+        "primary_window_minutes": 300,
+        "primary_reset_at": 1800003600,
+        "secondary_used_percent": 100.0,
+        "secondary_window_minutes": 10080,
+        "secondary_reset_at": 1800600000,
+        "credits_has_credits": true,
+        "credits_unlimited": false,
+        "credits_balance": "18.75",
+        "reached_type": "usage_limit_reached",
+    });
+
+    // 1. HTTP 200 headers event.
+    tap.emit_headers(
+        "http",
+        "https://chatgpt.com/backend-api/codex/responses",
+        200,
+        &ctx,
+        &hm,
+    );
+    let raw_http = rx.try_recv().expect("http 200 headers emitted");
+    let http_val: Value = serde_json::from_slice(&raw_http[..raw_http.len() - 1]).unwrap();
+    assert_eq!(http_val["kind"], "headers");
+    assert_eq!(http_val["status"], 200);
+    assert_eq!(http_val["rate_limits"], expected_rl);
+
+    // Also verify `"1"` -> true and `"False"` -> false boolean header variants on WS 429 handshake.
+    let mut ws_hm = hm.clone();
+    ws_hm.insert("x-codex-credits-has-credits", HeaderValue::from_static("1"));
+    ws_hm.insert(
+        "x-codex-credits-unlimited",
+        HeaderValue::from_static("False"),
+    );
+
+    tap.emit_headers(
+        "ws",
+        "wss://chatgpt.com/backend-api/codex/responses",
+        429,
+        &ctx,
+        &ws_hm,
+    );
+    tap.emit_ws_handshake_rejection(
+        429,
+        &ctx,
+        27,
+        &ws_hm,
+        br#"{"error":{"code":"usage_limit_reached","message":"Quota reached"}}"#,
+    );
+
+    let raw_ws_hdr = rx.try_recv().expect("ws 429 headers emitted");
+    let ws_hdr_val: Value = serde_json::from_slice(&raw_ws_hdr[..raw_ws_hdr.len() - 1]).unwrap();
+    assert_eq!(ws_hdr_val["kind"], "headers");
+    assert_eq!(ws_hdr_val["transport"], "ws");
+    assert_eq!(ws_hdr_val["status"], 429);
+    assert_eq!(ws_hdr_val["ws_pending_key"], "wsp-429");
+    assert_eq!(ws_hdr_val["rate_limits"], expected_rl);
+
+    let raw_ws_done = rx.try_recv().expect("ws 429 turn_done emitted");
+    let ws_done_val: Value = serde_json::from_slice(&raw_ws_done[..raw_ws_done.len() - 1]).unwrap();
+    assert_eq!(ws_done_val["kind"], "turn_done");
+    assert_eq!(ws_done_val["transport"], "ws");
+    assert_eq!(ws_done_val["status"], 429);
+    assert_eq!(ws_done_val["http_error_status"], 429);
+    assert_eq!(ws_done_val["completed_status"], "failed");
+    assert_eq!(ws_done_val["error_code"], "usage_limit_reached");
+    assert_eq!(ws_done_val["ws_pending_key"], "wsp-429");
+    assert_eq!(ws_done_val["rate_limits"], expected_rl);
+}
+
+#[test]
+fn ws_and_sse_streams_merge_codex_rate_limits_and_metadata_headers_into_turn_done() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let ctx = ObsCtx {
+        account_id: 88,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-stream-rl".into()),
+        turn_id: Some("tu-stream-rl".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    // 1. WebSocket turn: `response.metadata` headers + nested `codex.rate_limits` + flat update.
+    let mut ws_tap = WsTurnTap::new(tap.clone(), ctx.clone(), Some(12), None, None).unwrap();
+    assert!(!ws_tap.observe_message(
+        r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-rl","X-Codex-Credits-Has-Credits":"true","x-codex-credits-unlimited":"0","x-codex-credits-balance":"50.00"}}"#
+    ));
+    let _ = rx.try_recv().expect("turn_started from response.metadata");
+
+    // Nested `rate_limits` with `window_minutes`, `limit_window_seconds`, ms `reset_at`, and string reached_type.
+    assert!(!ws_tap.observe_message(
+        r#"{"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":35.5,"window_minutes":300,"reset_at":1800003600},"secondary":{"used_percent":88.0,"limit_window_seconds":604800,"reset_at":1800600000500},"rate_limit_reached_type":"approaching_limit"}}"#
+    ));
+    // Flat top-level update with `primary_window`, numeric `credits.balance`, float `reset_at`,
+    // and object `rate_limit_reached_type` overriding earlier fields while keeping untouched ones.
+    assert!(!ws_tap.observe_message(
+        r#"{"type":"codex.rate_limits","primary_window":{"used_percent":40.25,"reset_at":1800003660.9},"credits":{"balance":49.25},"rate_limit_reached_type":{"type":" usage_limit_reached "}}"#
+    ));
+    assert!(ws_tap.observe_message(
+        r#"{"type":"response.completed","response":{"id":"resp_ws_rl","usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12}}}"#
+    ));
+
+    let ws_raw = rx.try_recv().expect("ws turn_done emitted");
+    let ws_done: Value = serde_json::from_slice(&ws_raw[..ws_raw.len() - 1]).unwrap();
+    assert_eq!(ws_done["completed_status"], "completed");
+    assert!(
+        ws_done.get("ttft_ms").and_then(Value::as_u64).is_none(),
+        "codex.rate_limits must not falsely trigger ttft_ms"
+    );
+    assert_eq!(ws_done["stream_events"]["counts"]["codex.rate_limits"], 2);
+    assert_eq!(ws_done["stream_events"]["duration_count"], 4);
+    assert_eq!(
+        ws_done["rate_limits"],
+        json!({
+            "primary_used_percent": 40.25,
+            "primary_window_minutes": 300,
+            "primary_reset_at": 1800003660,
+            "secondary_used_percent": 88.0,
+            "secondary_window_minutes": 10080,
+            "secondary_reset_at": 1800600000,
+            "credits_has_credits": true,
+            "credits_unlimited": false,
+            "credits_balance": "49.25",
+            "reached_type": "usage_limit_reached",
+        })
+    );
+
+    // 2. HTTP SSE turn: `codex.response.metadata`, `window_minutes` precedence over `limit_window_seconds`,
+    // `secondary_window` via `limit_window_seconds`, string `credits.balance`, and top-level reached_type fallback.
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let now = Instant::now();
+    let mut sse_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 9, &hm).unwrap();
+    let sse = concat!(
+        "data: {\"type\":\"codex.response.metadata\",\"headers\":{\"x-codex-primary-used-percent\":\"10\"}}\n\n",
+        "data: {\"type\":\"codex.rate_limits\",\"rate_limits\":{\"primary\":{\"used_percent\":12.5,\"window_minutes\":300,\"limit_window_seconds\":3600,\"reset_at\":1800018000},\"secondary_window\":{\"used_percent\":100.0,\"limit_window_seconds\":18000,\"reset_at\":1800020000},\"credits\":{\"has_credits\":false,\"unlimited\":true,\"balance\":\" 0.00 \"}},\"rate_limit_reached_type\":\"weekly_limit\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_sse_rl\"}}\n\n",
+    );
+    sse_tap.observe_chunk(sse.as_bytes());
+    drop(sse_tap);
+
+    let sse_raw = rx.try_recv().expect("sse turn_done emitted");
+    let sse_done: Value = serde_json::from_slice(&sse_raw[..sse_raw.len() - 1]).unwrap();
+    assert_eq!(sse_done["completed_status"], "completed");
+    assert_eq!(sse_done["stream_events"]["counts"]["codex.rate_limits"], 1);
+    assert_eq!(
+        sse_done["rate_limits"],
+        json!({
+            "primary_used_percent": 12.5,
+            "primary_window_minutes": 300,
+            "primary_reset_at": 1800018000,
+            "secondary_used_percent": 100.0,
+            "secondary_window_minutes": 300,
+            "secondary_reset_at": 1800020000,
+            "credits_has_credits": false,
+            "credits_unlimited": true,
+            "credits_balance": "0.00",
+            "reached_type": "weekly_limit",
+        })
+    );
+}

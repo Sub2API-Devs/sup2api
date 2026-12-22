@@ -1,6 +1,7 @@
 package clientsim
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/bgtelemetry"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/wiredisguise"
@@ -159,11 +161,35 @@ func (s *Simulator) AuxDecorator() account.AuxHeaderDecorator {
 }
 
 // ObserveBridgeLine routes one sub2api-codex-cli stdout NDJSON observation line
-// to the 8-shard non-blocking ingestion pool.
+// to the 8-shard non-blocking ingestion pool and forwards passive rate-limit observations.
 func (s *Simulator) ObserveBridgeLine(line []byte) {
 	if svc := s.svc.Load(); svc != nil {
 		svc.OnStdoutLine(line)
 	}
+	if s.onRateLimits == nil || !bytes.Contains(line, []byte(`"rate_limits"`)) {
+		return
+	}
+	obs, ok := bgtelemetry.ParseBridgeWireObservation(line)
+	if !ok || obs.AccountID <= 0 || obs.RateLimits == nil {
+		return
+	}
+	rk := strings.TrimSpace(obs.RequestKind)
+	if strings.EqualFold(rk, "probe") || strings.EqualFold(rk, "test") {
+		return
+	}
+	rl := obs.RateLimits
+	s.onRateLimits(obs.AccountID, account.ObservedRateLimits{
+		PrimaryUsedPercent:     rl.PrimaryUsedPercent,
+		PrimaryWindowMinutes:   rl.PrimaryWindowMinutes,
+		PrimaryResetAt:         rl.PrimaryResetAt,
+		SecondaryUsedPercent:   rl.SecondaryUsedPercent,
+		SecondaryWindowMinutes: rl.SecondaryWindowMinutes,
+		SecondaryResetAt:       rl.SecondaryResetAt,
+		CreditsHasCredits:      rl.CreditsHasCredits,
+		CreditsUnlimited:       rl.CreditsUnlimited,
+		CreditsBalance:         rl.CreditsBalance,
+		ReachedType:            rl.ReachedType,
+	})
 }
 
 // HandleBroadcast processes cluster broadcast messages for shared state and owner sync.

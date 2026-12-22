@@ -20,7 +20,6 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 )
 
 const (
@@ -28,6 +27,11 @@ const (
 	UsagePath = "/backend-api/wham/usage"
 	// LunaReserveHeader is sent by the official TUI on non-FedRAMP usage queries.
 	LunaReserveHeader = "x-openai-codex-luna-reserve"
+
+	// AutoLimitClearPrefix matches all automatic rate/spend/quota disables set by this plugin
+	// ("Codex usage limit reached", "Codex spend limit reached", "Codex quota or plan limit reached")
+	// while leaving administrative disables and 401/403 blocks untouched.
+	AutoLimitClearPrefix = "Codex "
 
 	// Auxiliary request kind identifiers passed to AuxHeaderDecorator.
 	AuxKindQuota        = "quota"
@@ -42,12 +46,13 @@ const (
 
 var usageWindowKeys = []string{"5h", "7d"}
 
-// QuotaOutcome holds the parsed QuotaResult plus optional discovered plan_type
-// and reset-credit count so callers can cache/notify without coupling quota.go.
+// QuotaOutcome holds the parsed QuotaResult plus optional discovered plan_type,
+// reset-credit count, and Credits balance snapshot.
 type QuotaOutcome struct {
 	Result            *pluginv1.QuotaResult
 	ObservedPlanType  string
 	ResetCreditsCount *int
+	Credits           *CreditsSnapshot
 }
 
 // QuotaHeadersFromManifest extracts codex_device quota headers from manifest.json.
@@ -97,12 +102,13 @@ func BackendHeaders(c Credentials, settings *persona.Settings) map[string]string
 	return h
 }
 
-// LiftUsageLimit constructs the AccountAutomaticState clear action scoped strictly
-// to UsageLimitReason so administrative disables and non-usage blocks remain intact.
+// LiftUsageLimit constructs the AccountAutomaticState clear action scoped to
+// AutoLimitClearPrefix ("Codex ") so usage, spend, and quota limits clear on recovery
+// while administrative disables and 401/403 blocks remain intact.
 func LiftUsageLimit() *pluginv1.AccountAutomaticState {
 	return &pluginv1.AccountAutomaticState{
 		Action:            pluginv1.AccountAutomaticState_ACTION_CLEAR,
-		ClearReasonPrefix: UsageLimitReason,
+		ClearReasonPrefix: AutoLimitClearPrefix,
 	}
 }
 
@@ -160,6 +166,7 @@ type usageResponse struct {
 	ResetCredits *struct {
 		AvailableCount *int `json:"available_count"`
 	} `json:"rate_limit_reset_credits"`
+	Credits *usageCreditsWire `json:"credits"`
 }
 
 func (u *usageWindow) quotaWindow(now time.Time) (*pluginv1.QuotaWindow, bool) {
@@ -302,26 +309,42 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (
 		Result:            res,
 		ObservedPlanType:  codexprim.NormalizePlanType(u.PlanType),
 		ResetCreditsCount: resetCnt,
+		Credits:           u.Credits.snapshot(now.Unix()),
 	}, nil
 }
 
-// ParseAndCacheQuotaResponse parses a quota response and, only when the usage
-// query succeeded, caches any reported reset-credit count and the account's
-// plan snapshot (its credentials, with a plan_type the usage answer reports
-// taking precedence). A failed query (401, 5xx, transport) changes neither.
+// ParseAndCacheQuotaResponse parses a quota response and, on 2xx success, caches
+// reset-credit counts, Credits balance snapshots, verified plan metadata, and
+// checks whether a full 7d window qualifies for automatic reset.
 func (s *Service) ParseAndCacheQuotaResponse(ctx context.Context, in *pluginv1.ParseQuotaResponseRequest) (QuotaOutcome, error) {
-	out, err := ParseQuotaResponse(in, s.now())
+	acc := in.GetAccount()
+	id := acc.GetId()
+	if id > 0 {
+		s.UpsertAccountSettingsJSON(id, acc.GetSettingsJson())
+	}
+	now := s.now()
+	out, err := ParseQuotaResponse(in, now)
 	if err != nil || out.Result.GetErrorType() != pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
 		return out, err
 	}
-	id := in.GetAccount().GetId()
 	if out.ResetCreditsCount != nil {
 		s.StoreResetCount(ctx, id, *out.ResetCreditsCount)
 	}
-	creds, _ := ParseCredentials(in.GetAccount().GetCredentialsJson())
-	sub := creds.Subscription()
-	sub.Plan = cmp.Or(out.ObservedPlanType, sub.Plan)
+	if out.Credits != nil {
+		s.StoreCredits(ctx, id, *out.Credits)
+	}
+	cached, _ := s.peekCachedSubscription(ctx, id)
+	creds, _ := ParseCredentials(acc.GetCredentialsJson())
+	credsSub := creds.Subscription()
+	sub := Subscription{
+		Plan:        cmp.Or(out.ObservedPlanType, credsSub.Plan, cached.Plan),
+		ActiveUntil: newerSubscriptionTime(cached.ActiveUntil, credsSub.ActiveUntil),
+	}
+	if sub.known() {
+		sub.VerifiedAt = max(cached.VerifiedAt, credsSub.VerifiedAt, now.Unix())
+	}
 	s.StoreSubscription(ctx, id, sub)
+	s.recordQuotaWindowsAndMaybeReset(ctx, id, out.Result.GetWindows(), now.Unix())
 	return out, nil
 }
 
@@ -336,16 +359,4 @@ func (s *Service) RefreshUsage(ctx context.Context, id int64) string {
 		return "the usage could not be refreshed / 用量刷新失败: " + status.Convert(err).Message()
 	}
 	return out.GetError()
-}
-
-func usageStatusMessage(st int32, body []byte, secrets ...string) string {
-	return fmt.Sprintf("usage endpoint status %d / 用量接口返回状态 %d: %s", st, st, snippetText(string(body), secrets...))
-}
-
-func quotaError(t pluginv1.QuotaResult_ErrorType, msg string) *pluginv1.QuotaResult {
-	return &pluginv1.QuotaResult{ErrorType: t, ErrorMessage: textutil.Clip(msg, 500)}
-}
-
-func snippetText(raw string, secrets ...string) string {
-	return textutil.Clip(strings.TrimSpace(RedactSecrets(raw, secrets...)), maxSnippetLen)
 }
