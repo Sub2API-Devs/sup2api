@@ -108,28 +108,44 @@ type ObsPayloadWire struct {
 	ReasoningItems      []simstate.ReasoningObservedItem `json:"reasoning_items,omitempty"`
 }
 
+// ObservedRateLimitsWire carries passive x-codex-* header and WebSocket codex.rate_limits
+// window and Credits observations emitted by sub2api-codex-cli.
+type ObservedRateLimitsWire struct {
+	PrimaryUsedPercent     *float64 `json:"primary_used_percent,omitempty"`
+	PrimaryWindowMinutes   *int64   `json:"primary_window_minutes,omitempty"`
+	PrimaryResetAt         *int64   `json:"primary_reset_at,omitempty"`
+	SecondaryUsedPercent   *float64 `json:"secondary_used_percent,omitempty"`
+	SecondaryWindowMinutes *int64   `json:"secondary_window_minutes,omitempty"`
+	SecondaryResetAt       *int64   `json:"secondary_reset_at,omitempty"`
+	CreditsHasCredits      *bool    `json:"credits_has_credits,omitempty"`
+	CreditsUnlimited       *bool    `json:"credits_unlimited,omitempty"`
+	CreditsBalance         *string  `json:"credits_balance,omitempty"`
+	ReachedType            *string  `json:"reached_type,omitempty"`
+}
+
 // BridgeWireObservation matches one NDJSON line emitted on stdout by sub2api-codex-cli.
 type BridgeWireObservation struct {
-	Kind             string   `json:"kind"`
-	Transport        string   `json:"transport,omitempty"`
-	WSConnID         string   `json:"ws_conn_id,omitempty"`
-	WSPendingKey     string   `json:"ws_pending_key,omitempty"`
-	URL              string   `json:"url,omitempty"`
-	Status           int      `json:"status,omitempty"`
-	AccountID        int64    `json:"account_id,omitempty"`
-	ProxyFP          string   `json:"proxy_fp,omitempty"`
-	ThreadID         string   `json:"thread_id,omitempty"`
-	LogicalThreadID  string   `json:"logical_thread_id,omitempty"`
-	TurnID           string   `json:"turn_id,omitempty"`
-	RequestKind      string   `json:"request_kind,omitempty"`
-	AuxHelper        bool     `json:"aux_helper,omitempty"`
-	SetCookies       []string `json:"set_cookies,omitempty"`
-	TurnState        string   `json:"turn_state,omitempty"`
-	ModelsETag       string   `json:"models_etag,omitempty"`
-	ResponseID       string   `json:"response_id,omitempty"`
-	CompletedStatus  string   `json:"completed_status,omitempty"`
-	IncompleteReason string   `json:"incomplete_reason,omitempty"`
-	ErrorCode        string   `json:"error_code,omitempty"`
+	Kind             string                  `json:"kind"`
+	Transport        string                  `json:"transport,omitempty"`
+	WSConnID         string                  `json:"ws_conn_id,omitempty"`
+	WSPendingKey     string                  `json:"ws_pending_key,omitempty"`
+	URL              string                  `json:"url,omitempty"`
+	Status           int                     `json:"status,omitempty"`
+	AccountID        int64                   `json:"account_id,omitempty"`
+	ProxyFP          string                  `json:"proxy_fp,omitempty"`
+	ThreadID         string                  `json:"thread_id,omitempty"`
+	LogicalThreadID  string                  `json:"logical_thread_id,omitempty"`
+	TurnID           string                  `json:"turn_id,omitempty"`
+	RequestKind      string                  `json:"request_kind,omitempty"`
+	AuxHelper        bool                    `json:"aux_helper,omitempty"`
+	SetCookies       []string                `json:"set_cookies,omitempty"`
+	TurnState        string                  `json:"turn_state,omitempty"`
+	ModelsETag       string                  `json:"models_etag,omitempty"`
+	ResponseID       string                  `json:"response_id,omitempty"`
+	CompletedStatus  string                  `json:"completed_status,omitempty"`
+	IncompleteReason string                  `json:"incomplete_reason,omitempty"`
+	ErrorCode        string                  `json:"error_code,omitempty"`
+	RateLimits       *ObservedRateLimitsWire `json:"rate_limits,omitempty"`
 	ObsTimingWire
 	ObsPayloadWire
 }

@@ -18,6 +18,8 @@ func (p *Plugin) registerRoutes() {
 	p.Handle(http.MethodPost, "/reset-credits/consume", p.acct.HandleResetConsume)
 	p.Handle(http.MethodPost, "/reset-credits/summary", p.acct.HandleResetSummary)
 	p.Handle(http.MethodPost, "/subscription/summary", p.acct.HandleSubscriptionSummary)
+	p.Handle(http.MethodGet, AutomationDefaultsPath, p.acct.HandleAutomationDefaults)
+	p.Handle(http.MethodPost, AutomationSummaryPath, p.acct.HandleAutomationSummary)
 	p.Handle(http.MethodGet, DefaultAgentPath, p.acct.HandleDefaultAgent)
 }
 
@@ -48,6 +50,8 @@ func (p *Plugin) OnEvents(ctx context.Context, in *pluginv1.OnEventsRequest) (*p
 var (
 	_ pluginsdk.Platform                  = (*Plugin)(nil)
 	_ pluginsdk.UpstreamBuilder           = (*Plugin)(nil)
+	_ pluginsdk.ModelAvailabilityChecker  = (*Plugin)(nil)
+	_ pluginsdk.ErrorClassifier           = (*Plugin)(nil)
 	_ pluginsdk.QuotaReader               = (*Plugin)(nil)
 	_ pluginsdk.CredentialRefresher       = (*Plugin)(nil)
 	_ pluginsdk.HTTP                      = (*Plugin)(nil)

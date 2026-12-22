@@ -102,7 +102,8 @@ func TestManifestShape(t *testing.T) {
 		if at.CreationGroup != "codex" || at.AuthMethodLabel["en"] != labels[at.ID] || at.AuthMethodLabel["zh"] != zhLabels[at.ID] {
 			t.Errorf("%s creationGroup/authMethodLabel = %q %v", at.ID, at.CreationGroup, at.AuthMethodLabel)
 		}
-		if !slices.Equal(at.SensitiveFields, []string{"access_token", "refresh_token", "id_token"}) || len(at.SettingsFields) != 0 {
+		wantSettings := []string{"auto_reset_mode", "auto_reset_threshold_dir", "auto_reset_days", "auto_credits_mode"}
+		if !slices.Equal(at.SensitiveFields, []string{"access_token", "refresh_token", "id_token"}) || !slices.Equal(at.SettingsFields, wantSettings) {
 			t.Errorf("%s sensitive/settings = %v %v", at.ID, at.SensitiveFields, at.SettingsFields)
 		}
 		if at.Refresh == nil {
@@ -119,7 +120,7 @@ func TestManifestShape(t *testing.T) {
 		// autoRefresh).
 		q := at.Quota
 		if q == nil || !q.Query || q.AutoRefresh || !reflect.DeepEqual(q.Headers, codexQuotaHeaders) ||
-			!reflect.DeepEqual(q.Events, codexQuotaEvents) || at.ModelAvailability {
+			!reflect.DeepEqual(q.Events, codexQuotaEvents) || !at.ModelAvailability {
 			t.Fatalf("%s quota = %+v modelAvailability = %v", at.ID, q, at.ModelAvailability)
 		}
 		if len(q.Windows) != 2 || q.Windows[0].Key != "5h" || q.Windows[1].Key != "7d" {
@@ -213,6 +214,8 @@ func TestManifestShape(t *testing.T) {
 		{http.MethodPost, "/reset-credits/consume", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{manifest.AccountActionIDs}}},
 		{http.MethodPost, "/reset-credits/summary", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodPost, "/subscription/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
+		{http.MethodGet, "/automation/defaults", "codex:view", nil},
+		{http.MethodPost, "/automation/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodGet, codex.DefaultAgentPath, "codex:manage", nil},
 	}
 	if len(m.Routes) != len(wantRoutes) {

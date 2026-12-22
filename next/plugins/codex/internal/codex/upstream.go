@@ -14,7 +14,9 @@ import (
 
 // BuildUpstream implements pluginsdk.UpstreamBuilder via single-pass clientsim.SimulateUpstream.
 func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
-	creds, err := acctpkg.AccountCredentials(in.GetAccount())
+	acc := in.GetAccount()
+	p.acct.UpsertAccountSettingsJSON(acc.GetId(), acc.GetSettingsJson())
+	creds, err := acctpkg.AccountCredentials(acc)
 	if err != nil {
 		return nil, err
 	}
