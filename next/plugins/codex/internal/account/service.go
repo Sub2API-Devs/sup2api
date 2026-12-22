@@ -40,6 +40,8 @@ type Service struct {
 	logFn            func() *slog.Logger
 	decorateAux      AuxHeaderDecorator
 	UsageRetryDelays []time.Duration
+	subs             *accountCache[Subscription]
+	resets           *accountCache[ResetCount]
 }
 
 // NewService creates a decoupled account route and host-interaction Service.
@@ -48,7 +50,7 @@ func NewService(cfg ServiceConfig) *Service {
 	if delays == nil {
 		delays = []time.Duration{1500 * time.Millisecond, 3 * time.Second}
 	}
-	return &Service{
+	s := &Service{
 		ep:               cfg.Endpoints.Normalized(),
 		hostFn:           cfg.Host,
 		settingsFn:       cfg.Settings,
@@ -57,6 +59,9 @@ func NewService(cfg ServiceConfig) *Service {
 		decorateAux:      cfg.DecorateAux,
 		UsageRetryDelays: delays,
 	}
+	s.subs = newAccountCache(s, KVSubscriptionNamespace, s.readSubscription)
+	s.resets = newAccountCache[ResetCount](s, KVResetCountNamespace, nil)
+	return s
 }
 
 func (s *Service) host() pluginsdk.Host {
@@ -121,15 +126,6 @@ func (s *Service) saveSession(ctx context.Context, ns, id string, req *pluginv1.
 		return err
 	}
 	return pluginsdk.UpdateCallerSession(ctx, kv, ns, id, req, v, ttl)
-}
-
-func (s *Service) saveCached(ctx context.Context, ns, id string, v any, ttl time.Duration) error {
-	kv, err := s.kv()
-	if err != nil {
-		return err
-	}
-	b, _ := json.Marshal(v)
-	return kv.Set(ctx, ns, id, b, ttl)
 }
 
 func (s *Service) deleteEntry(ctx context.Context, ns, id string) {

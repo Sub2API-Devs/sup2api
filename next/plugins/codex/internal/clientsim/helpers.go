@@ -2,9 +2,8 @@ package clientsim
 
 import (
 	"cmp"
+	"slices"
 	"strings"
-
-	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/bgtelemetry"
@@ -148,24 +147,12 @@ func resolveClaimsWithJWTFallback(c account.Credentials) (chatGPTAccountID, plan
 	return acctClaim, plan
 }
 
-func accountUpdateInvalidatesAuth(payload string) bool {
-	cf := gjson.Get(payload, "changed_fields")
-	if !cf.IsArray() {
-		return false
-	}
-	invalidates := false
-	cf.ForEach(func(_, item gjson.Result) bool {
-		f := strings.ToLower(strings.TrimSpace(item.String()))
-		switch {
-		case f == "credentials", f == "proxy_id", f == "proxy_url",
-			f == "schedulable", f == "settings", f == "status":
-			invalidates = true
-			return false
-		case strings.HasPrefix(f, "proxy.") && f != "proxy.real_ip":
-			invalidates = true
-			return false
+func accountUpdateInvalidatesAuth(changed []string) bool {
+	return slices.ContainsFunc(changed, func(f string) bool {
+		switch f {
+		case "credentials", "proxy_id", "proxy_url", "schedulable", "settings", "status":
+			return true
 		}
-		return true
+		return strings.HasPrefix(f, "proxy.") && f != "proxy.real_ip"
 	})
-	return invalidates
 }

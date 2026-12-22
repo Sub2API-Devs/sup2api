@@ -161,7 +161,8 @@ func (p *Plugin) usedUpUntil(in *pluginv1.ClassifyErrorRequest, now time.Time) (
 }
 
 func (p *Plugin) loadResetCounts(ctx context.Context, ids []int64) map[string]ResetCount {
-	return p.acct.LoadResetCounts(ctx, ids)
+	counts, _ := p.acct.LoadResetCounts(ctx, ids)
+	return counts
 }
 
 func (p *Plugin) storeResetCount(ctx context.Context, id int64, n int) {

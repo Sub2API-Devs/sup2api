@@ -9,10 +9,10 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// Renewal after an upstream 401 (CONTRACTS §141.2): the gateway asks
-// RecoverCredentials for an account whose upstream has just refused its
-// credentials, and tries the same request once more on it when the answer
-// is yes.
+// Renewal after an upstream 401 (CONTRACTS §141.2): the gateway, and the
+// calls of credential_retry.go, ask RecoverCredentials for an account whose
+// upstream has just refused its credentials, and try the same request once
+// more on it when the answer is yes.
 
 var _ core.CredentialRecovery = (*Service)(nil)
 

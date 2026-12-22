@@ -325,7 +325,7 @@
 | 类型 | payload | 写入方 |
 |---|---|---|
 | `usage.recorded` | `{request_id, user_id, api_key_id, group_id, account_id, plugin_key, platform, protocol, model, success, status_code, error_type, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cache_creation_1h_tokens, image_input_tokens, image_output_tokens, total_cost, billing_status, latency_ms, created_at}`（两个图片字段见 §118） | B（结算后） |
-| `account.created` / `account.updated` / `account.deleted` | `{account_id, plugin_key, platform, type, name}` | A |
+| `account.created` / `account.updated` / `account.deleted` | `{account_id, plugin_key, platform, type, name}`；管理员修改账号的 `account.updated` 另有 `changed_fields`（字段名数组，含义见 §175.5） | A |
 | `account.status_changed` | `{account_id, platform, status, reason, cooldown_until?}`；status 含 `cooldown` | A |
 | `user.created` / `user.updated` | `{user_id, email, status}` | A |
 | `balance.changed` | `{user_id, ledger_id, delta, balance_after, kind}` | B |
@@ -3022,6 +3022,8 @@ PUT 是补丁语义（省略的字段不变），响应为保存后的完整设�
 | `updated_at` | 窗口最近一次写入时间（数据库时钟）；NULL = 尚无数据 |
 | `last_passive_at` / `last_active_at` | 最近一次被动写入 / 最近一次主动查询**尝试**（成功与否），非强制查询的 30 分钟下限按后者在 PG 中原子判断，多节点有效；手动 `force=true` 不受时间间隔限制 |
 
+**账号变化时快照怎么变**（迁移 0138 起，§175.1；此前 `credentials_enc`、`settings`、`proxy_id` 任何变化都清空）：换插件或类型、管理员保存了不同的凭证时清空；续期令牌、改设置、改代理只换 `generation`，窗口保留。
+
 窗口 key：`5h`、`7d`、`7d_sonnet`、`7d_fable` 为控制台已知 key（Anthropic 的 `7d_oi` 头 / `seven_day_overage_included` 字段即 Fable 周窗口；2026-10 起 usage 应答不再给该字段，改在 `limits[]` 中以 `kind: "weekly_scoped"`、`scope.model.display_name: "Fable"`、`percent` 给出，旧字段缺失时取它；Sonnet 同理），其他供应商可用自定义 key（`^[a-z0-9][a-z0-9_]{0,31}$`）。`utilization` 一律为**百分比**（0–100，可因超额超过 100）。
 
 ### 44.2 manifest：`accountTypes[].quota`
@@ -3059,7 +3061,7 @@ PUT 是补丁语义（省略的字段不变），响应为保存后的完整设�
 
 - `BuildQuotaRequest(BuildQuotaRequestRequest{account})` → `{method（默认 GET）, url, headers, body_json}`。账号带解密凭证（调用对象总是账号类型的声明插件）。
 - 核心经账号代理发送（直连时过 netguard，`SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM` 放开同网关），响应体整份交给插件（转发 V2 收尾起，§112.17；此前上限 64 KiB，超出置 `truncated`，该字段已删除）。
-- `ParseQuotaResponse(ParseQuotaResponseRequest{account, status, headers（小写）, body, transport_error})`（字段 6 `truncated` 已删除并 `reserved`） → `QuotaResult{windows[], error_type, error_message}`。`QuotaWindow{key, utilization（百分比）, resets_at_unix（0 = 未知）, status, used, limit}`；`utilization` 为 0 且 `limit > 0` 时核心按 `used / limit` 计算。`error_type`：`ERROR_TYPE_UNSPECIFIED`（成功）、`ERROR_TYPE_AUTH_REJECTED`（凭证被拒）、`ERROR_TYPE_TRANSIENT`（其他）。错误只记录到快照（截断 512 字节），**不**冷却、不禁用账号——那是网关分类（§42）的职责。
+- `ParseQuotaResponse(ParseQuotaResponseRequest{account, status, headers（小写）, body, transport_error})`（字段 6 `truncated` 已删除并 `reserved`） → `QuotaResult{windows[], error_type, error_message}`。`QuotaWindow{key, utilization（百分比）, resets_at_unix（0 = 未知）, status, used, limit}`；`utilization` 为 0 且 `limit > 0` 时核心按 `used / limit` 计算。`error_type`：`ERROR_TYPE_UNSPECIFIED`（成功）、`ERROR_TYPE_AUTH_REJECTED`（凭证被拒）、`ERROR_TYPE_TRANSIENT`（其他）。错误只记录到快照（截断 512 字节），**不**冷却、不禁用账号——那是网关分类（§42）的职责。上游回 401 且类型声明了 `refresh` 时，先续期凭证再查一次（核心 0.3.25 起，§175.2）。
 - 只有声明了 `quota.query` 的类型才会被调用；插件回 `Unimplemented` 视为只支持被动（不记错误）。
 - 核心 0.3.5 起 `QuotaResult.automatic_state`（字段 5）可附带一个 CLEAR，核心在快照写入后应用（§159.5）。SDK：`pluginsdk.QuotaReader` 接口，未实现时自动回 `Unimplemented`。
 
@@ -3104,8 +3106,8 @@ QuotaSnapshot = { supported: boolean, source: "passive"|"active"|"", updated_at:
 - 请求按插件批量携带 `ModelAvailabilityCandidate{account_id, account_type, model, client_model, quota}` 与 `now_unix`。`model` 为上游模型，`quota` 为持久化快照，不携带凭据或任意账号配置。结果逐账号、逐模型返回 `AVAILABLE`、`UNAVAILABLE` 或 `UNKNOWN`，可附原因及可信重试时间。核心不认识供应商模型前缀、套餐窗口和耗尽阈值。
 - SDK 提供可选 `ModelAvailabilityChecker`；随 Host API 7 发布。wire protocol 仍为 1，插件不需要实现新接口。
 - 权重、优先级及粘性规则保持原有行为。有效粘性绑定不参加权重抽选，也不累计分配补偿；模型不可用是硬准入，不可用 `scheduler.rank` 的权重 0 代替，不可被排序插件 fail-open 恢复。（「硬准入」只针对插件明确返回的 `UNAVAILABLE`；核心侧检查本身失败时放行，见上一条。）
-- `quota.autoRefresh` 依赖 `quota.query`。录入事务记录待查询状态，提交后执行首次查询；网络请求不在账号事务内（0.1.290 之前还要等账号生命周期资源就绪，随该契约删除，§101.5）。后台正常复查默认 30 分钟；插件可建议更早的复查（窗口重置），失败后按 1、2、4、8、16 分钟退避，之后每 30 分钟；任何非强制查询之间至少隔 1 分钟（PG 中执行，只防突发），较晚的调度时间仍保留（最多 24 小时）。此前下限为 30 分钟，窗口重置后的复查和失败重试都被推迟到 30 分钟后，期间账号不可调度（2026-10-21）；手动强制刷新跳过时间限制，但共用租约。失败保留账号及调度开关并记录错误；不得为额度查询启用停用账号、注销或刷新 OAuth 授权（额度查询只针对启用的账号）。
-- `QuotaResult.next_check_at_unix` 由插件建议，核心限定调用频率并维护持久化检查计划。查询完成必须校验租约、身份代次和快照版本，旧任务不能覆盖重新授权后的身份或新收到的限额事实。没有首次成功快照时插件可返回 `UNKNOWN`，不得伪造 0% 或默认为已确认可用。（2026-11-02 起核心对 `UNKNOWN` 放行：它表示插件无法判断，插件要拦截必须返回 `UNAVAILABLE`。）
+- `quota.autoRefresh` 依赖 `quota.query`。录入事务记录待查询状态，提交后执行首次查询；网络请求不在账号事务内（0.1.290 之前还要等账号生命周期资源就绪，随该契约删除，§101.5）。后台正常复查默认 30 分钟；插件可建议更早的复查（窗口重置），失败后按 1、2、4、8、16 分钟退避，之后每 30 分钟；任何非强制查询之间至少隔 1 分钟（PG 中执行，只防突发），较晚的调度时间仍保留（最多 24 小时）。此前下限为 30 分钟，窗口重置后的复查和失败重试都被推迟到 30 分钟后，期间账号不可调度（2026-10-21）；手动强制刷新跳过时间限制，但共用租约。失败保留账号及调度开关并记录错误；不得为额度查询启用停用账号或注销 OAuth 授权（后台复查只针对启用的账号）；上游以 401 拒绝凭证时续期一次再查（核心 0.3.25 起，§175.2；此前不刷新授权）。
+- `QuotaResult.next_check_at_unix` 由插件建议，核心限定调用频率并维护持久化检查计划。查询完成必须校验租约、身份代次和快照版本，旧任务不能覆盖重新授权后的身份或新收到的限额事实。代次变化只表示旧查询、旧观测作废，不等于快照已清空（§175.1）。没有首次成功快照时插件可返回 `UNKNOWN`，不得伪造 0% 或默认为已确认可用。（2026-11-02 起核心对 `UNKNOWN` 放行：它表示插件无法判断，插件要拦截必须返回 `UNAVAILABLE`。）
 - 额度查询只有普通 HTTP 目标（`BuildQuotaRequestResponse.url`）；运行时目标 `runtime_operation`（字段 5，`AccountQuotaRuntime`）在 0.1.290 随 CCGateway 删除，字段号保留不用。配额解析统一由插件的 `ParseQuotaResponse` 完成。
 - 2026-10-21 起：快照（最近一次成功查询）有效期为 65 分钟，大于两个查询周期；有效期内查询失败（`transient: …`）不再判 `UNKNOWN`，仍按上次成功的窗口判断，过期后为 `quota_refresh_failed`。未耗尽窗口到达 reset 时间直接视为可用（只会多出额度），不再判 `quota_reset_unconfirmed`；已知耗尽窗口仍按上条规则等重置后的查询确认，核心按插件建议在重置后约 1 分钟内复查。核心与插件需一起发布：只升级插件时，旧核心的 30 分钟下限仍会推迟这次复查。
 - `ClassifyErrorResponse.quota` 承载插件确认的配额观测，核心只校验及存储。观测保存使用准入时由核心捕获的 `AccountQuotaSnapshot.generation`，不得信任插件指定的身份代次；重新授权前的迟到拒绝或恢复不能覆盖新身份。revision 已变化的旧查询不能延后更新的复查计划或覆盖失败计数。2026-11-02 起：插件失败放行的账号，准入仍记录核心读到的快照（含 generation），观测照常保存；准入时没有快照的账号（generation 0）不保存观测，HTTP 请求在执行前检查读到快照后补上准入，WebSocket 会话整个连接期间都不保存。执行前检查只在准入与当前两边 generation 都大于 0 且不同（重新授权等换代）时换号；准入用的是旧值或没有快照时，以执行前读到的为准；执行前读不到快照时沿用准入快照、不等待。执行前检查的结论（含换号）不交给故障策略（§69），不冷却、不停用账号。
@@ -3233,7 +3235,7 @@ claude-oauth 插件原来有个每 30 分钟跑一次的 `refresh_tokens` 任务
    - 拿到锁后重新读一遍账号，确认仍然到期。另一个节点可能刚续过，手上的 refresh token 也可能已经用掉了。
    - 调用插件、发出请求、合并凭证，再用条件更新保存：`UPDATE … WHERE credentials_enc = <开始时的密文>`。如果续期期间管理员改过凭证，以管理员的为准，这次结果丢弃（`skipped: changed`）。
    - 一旦开始就不受调用方取消影响：上游可能已经轮换了 refresh token，只有把回包存下来才拿得到新的那个。
-   - 保存成功后：在同一事务里写审计 `account.credentials_refresh`（actor 0，detail 含新的 `expires_at`）并发 `account.updated` 事件；然后广播 `account:changed`，各节点的账号缓存随之失效。
+   - 保存成功后：在同一事务里写审计 `account.credentials_refresh`（actor 0，detail 含新的 `expires_at`）并发 `account.updated` 事件；然后广播 `account:changed`，各节点的账号缓存随之失效。额度快照保留，只换代次；还没落库的被动样本也保留（§175.1）。
 4. **失败处理**：
    - `auth_rejected`：记下当前凭证密文的 SHA-256。只要凭证没变，扫描就不再尝试，直到管理员重新授权、凭证变了才会再试。**不改账号状态**：下一次网关请求的 401 会由 §42 自动禁用处理，和 sub2api 一样。
    - `transient`：记录下来，下一轮扫描重试。
@@ -3243,7 +3245,7 @@ claude-oauth 插件原来有个每 30 分钟跑一次的 `refresh_tokens` 任务
    - 没到期的凭证（其余所有保存）什么都不启动；读不出过期时间的凭证同第 2 条，不续期。
    - 保存接口不等它，响应里的 `refresh` 仍是保存那一刻的状态。它不受请求取消影响；进程关停时也不等它，被打断的账号仍然到期，由下一轮扫描续上。协程里的 panic 被恢复并记 ERROR。
    - 用途：表单没法自己换到第一枚令牌的账号类型（vertex 的服务账号、用户凭证）在校验时把 `expires_at` 写成一个已经过去的值，保存后几秒内就有令牌。
-6. **401 立即续期**（2026-11-28，§141.2）：网关请求的上游回 401 时，网关请账号服务对这个账号做一次续期（`RecoverCredentials`，同一把账号锁；锁被占时等它结束、重读；它在这份凭证上续期失败了就不再重复），成功后在同一账号上重发这次尝试。
+6. **401 立即续期**（2026-11-28，§141.2）：网关请求的上游回 401 时，网关请账号服务对这个账号做一次续期（`RecoverCredentials`，同一把账号锁；锁被占时等它结束、重读；它在这份凭证上续期失败了就不再重复），成功后在同一账号上重发这次尝试。账号测试、账号探测、额度主动查询遇到 401 时同样续期并重发一次（§175.2）。
 
 ### 48.4 数据与接口
 
@@ -10038,6 +10040,7 @@ cluster 任务，每分钟一次，单次至多 5 分钟，按下面的顺序：
   - 否则按原因 `REASON_UNAUTHORIZED` 续期（§48.3 的流程：调插件、经账号代理发送、条件更新保存、审计、事件、`account:changed`）。这个原因不看过期时间（上游刚拒绝了这份凭证），但仍跳过被判“已拒绝”的同一份凭证（`rejected_cred_hash`，§48.3 第 4 条）；失败照常记进续期状态。续期一旦开始不受客户端离开影响（同 §48.3）。
 - **重发**：回答“可以重试”时，这次尝试在**同一账号**上从头再跑一次（重新 `Load` 拿新凭证、重新 `Execute`、重新中继），结果就是这次尝试的结果：不算换号、不加尝试次数、不冷却、不罚账号，使用记录的 `attempts` 不变。续期期间客户端离开时按客户端断开结束，不再重发（客户端离开指 HTTP 请求的上下文结束、WebSocket 会话的 `present` 结束；只停止等锁，已开始的续期照常完成）。被恢复掉的 401 已经发过一次 `ResponseStarted` 观察事件，重发再发一次，所以一次尝试可能有两个“开始”。
 - **只恢复一次**：每个请求每个账号最多一次（`call.recovery.tried`）。回答“不行”、续期出错，或重发后又是 401，都走原来的分类（冷却、自动禁用、换号、故障策略），与没有本节时完全相同。换到的下一个账号自己还能恢复一次。
+- 网关之外的三个入口（账号测试、账号探测、额度主动查询）用同一个 `RecoverCredentials`，见 §175.2。
 - **不恢复的**：账号类型没声明 `refresh`；任务提交端点（它的失败一律回给客户端、从不换号）；不经 `recovering` 跑的尝试（见下条）。
 - **接线**：`(*call).recovering(present context.Context, try func() attemptResult) attemptResult`，`present` 是客户端在场的上下文。`try` 是在一个账号上的一次尝试，必须自己重新 `Load` 账号；`recovering` 在 `try` 期间允许恢复，`try` 返回 `attemptRecovered` 时（握手的 401 经 `cl.classify` 续期成功）再跑一次 `try`。HTTP 用 `attemptRecovering(ctx, ref, n)`（就是 `recovering` 包住 `attempt`）；WebSocket 在 `wsSession.connect` 里用 `cl.recovering(s.present, func() attemptResult { return s.dial(ctx, cl, ref) })`（握手被拒时还没有向客户端写过任何东西；测试 `gateway/websocket_recovery_test.go`）。`recoverUnauthorized` 只在 `recovering` 里生效，`attemptRecovered` 不会漏到不认识它的地方。
 
@@ -11089,7 +11092,7 @@ codex 自 0.1.7 只靠响应头被动采样额度（PLUGIN-CODEX §13），清�
 | 账号状态 | 不限：`auto_disabled`、不可调度的账号同样查询（手动查询本来就不看状态，§44.7 只约束后台复查） |
 | 发送 | 与所有额度查询相同：插件的 `BuildQuotaRequest` 描述请求，核心经账号出口（`rowEgress` → `core.PluginEgress.WrapEgress`）发出；声明了 `exec` + `net.direct` 的插件因此经它的传输桥由辅助进程发出（§143.1），不会退回核心的 Go 客户端（桥不可用时按 §157.9 fail-closed，记为传输错误） |
 | 返回 | `RefreshAccountQuotaResponse.error`：查询后快照的 `error`，`""` = 成功（含抢不到租约、由别的节点刚查完的情况）。查询失败（上游 401/403、网络错误、插件解析失败）**不是** RPC 错误，按 §44.4 记在快照上并原样返回；不冷却、不禁用、不改账号状态 |
-| 时限 | 查询自身 20 秒（`quotaQueryTimeout`），由调用方的 ctx（插件路由调用 30 秒）兜底 |
+| 时限 | 查询自身 20 秒（`quotaQueryTimeout`）；上游回 401 时续期后再查一次，整次最多 90 秒（`quotaCallTimeout`，§175.2）。插件只等到自己的 ctx 结束（路由调用 30 秒），核心照常做完 |
 | 并发 | 插件在路由调用（console 槽位）里调用它时，核心再以 console 槽位调用插件的 `BuildQuotaRequest` / `ParseQuotaResponse`；console 槽位默认 16，路由调用自身占一个，不会互相等死（极端并发下按各自超时结束） |
 
 - 旧核心对这个 RPC 回 `UNIMPLEMENTED`（`UnimplementedHostServiceServer`）。依赖它的插件提高 `hostCompat`（codex 0.7.1 起 `>=0.3.5`），或把 `UNIMPLEMENTED` 当成“没刷新”处理（codex 两者都做）。
@@ -11270,7 +11273,7 @@ codex 全部上游请求：
 
 **时限**：超过 `timeout_seconds` 仍没有完整回答时，`ok=false`、`error_code="probe_timeout"`、`error_message` 写明时限，`text` 是已经收到并解码的部分（插件写回答的端点也一样）；时限内完整结束的回答即使时限恰好在之后到达仍按正常结果返回。
 
-非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。探测不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、结束原因、耗时，不含提示词与回答）。
+非 2xx、传输失败、插件失败或解码失败**不是 RPC 错误**：返回 `ok=false` 与 `status_code`、`error_code`、`error_message`（上游错误体里的错误码、最多 1 KiB 的消息，不含凭证）。上游回 401 且类型声明了 `refresh` 时先续期凭证、再发一次，两次共用 `timeout_seconds`，下面的日志、使用记录和返回值只有最后一次的（核心 0.3.25 起，§175.2）。探测不改 `last_test_*`、不改 `last_used_at`、不调用 `ClassifyError`、不触发冷却与失败策略；记一行 `INFO` 日志（插件、账号、模型、协议、状态、错误码、结束原因、耗时，不含提示词与回答）。
 
 **使用记录**（讨论串 #67，用户决定：每条 probe 写一条使用记录但不计费）：每次真正开始的探测（请求检查与选协议通过之后，含出口、构建失败和超时）都经 `core.Settler.Submit` 写一行 `usage_logs`，**不扣费**：
 
@@ -11787,3 +11790,53 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 - **清单与校验**（`sdk/manifest`、`sdk/manifest/check/ui.go`）：`manifest.AccountAction` 新增可选字段 `component`（`ui.accountActions[].component`）。条目须至少声明 `route` 或 `component` 之一；声明 `component` 时须同时具备 `ui.native` 与宿主权限 `ui.native`，若同时开启 `bulk: true` 仍须提供 `POST` `route`（无 `route` 时不可声明 `bulk: true` 或 `confirm`）。`GET /ui/plugins` 按原有权限过滤规则原样下发 `component`。
 - **控制台与版本**（`HOST_UI_VERSION`、`@sub2api/host`、`@sub2api/ui`、`@sub2api/vite-preset` 升至 `4.5.0`，核心 `0.3.24`）：账号列表单行菜单点击带 `component` 的插件操作时，`AccountsView.vue` 通过 `PluginAccountActionModal.vue` 直接挂载该原生组件并传入 `{ open: boolean, account: Account }`（监听 `@update:open` 与 `@changed`），未加载、加载异常或契约不匹配时在托管 `SModal` 内展示 `PluginComponent` 加载态或错误重试，不阻断核心页面；多选批量栏「更多操作」对同时声明 `bulk: true` 与 `route` 的条目继续投递 `POST /api/v1/p/<key><path>` `{"account_ids": [...]}`。老插件（`^4.0`–`^4.4`）无需重编原样兼容；使用 `ui.accountActions[].component` 的插件声明 `hostUICompat: "^4.5"`、`hostCompat: ">=0.3.24 <0.4.0"`（首个接入插件为 `modelcheck` 0.3.7，见 §164.16）。
+
+## 175. 续期令牌不再清空额度；账号测试、探测、额度查询遇到 401 先续期再试一次（2026-12-22，讨论串 #101；核心 0.3.25；核心迁移 0138，按 primary-first 发布，不能滚动；插件协议 4、Host API 11、`internal/core` 不变）
+
+### 175.1 账号变化与额度快照
+
+迁移 0053 的触发器在凭证、设置、代理有任何变化时清空快照。续期令牌必然改写 `credentials_enc`，于是同一个账号每次续期都丢掉额度；没有流量的账号（停用、额度用满）会一直空着。迁移 0138 重写触发器函数 `invalidate_account_quota_identity`，由“是否换了账号”决定清不清空：
+
+| 变化 | 快照 |
+|---|---|
+| `plugin_key` 或 `type` 变化 | 清空（触发器） |
+| 管理员保存了不同的凭证：`PATCH /accounts/:id` 要保存的凭证明文与已存的不同（还原掩码、插件规范化之后，§175.5） | 清空：同一事务里调用 `store.ResetAccountQuota`；提交后丢掉本节点还没落库的样本 |
+| 续期令牌（`saveRenewal`）、改设置、改代理、原样提交未变的凭证 | 保留 `windows`、`source`、`updated_at`、`last_passive_at` 和还没落库的样本 |
+| `status`、`schedulable`、`deleted_at` 变化 | 只换 `generation`、作废租约（不变） |
+
+- 保留时仍换 `generation`、`revision + 1`、作废租约、`failures` 归零、清掉 `error`，`refresh_status` 按有没有 `updated_at` 记 `ready` 或 `pending`；`autoRefresh` 的类型立即到期复查。所以进行中的旧查询和换代前请求的观测照旧写不进来，预检与执行前检查的代次比较（§44.7）不变，只是换代后读到的是上次的窗口而不是空快照。
+- 写 `credentials_enc` 的只有三处：新建账号（没有快照）、`PATCH /accounts/:id`（含重新授权）、续期。以后新增会换成另一个上游账号的写入路径，必须在同一事务里调用 `store.ResetAccountQuota`：触发器分不清续期和换号。
+- 迁移不恢复已经清空的额度，要等下一次流量或手动刷新。
+
+### 175.2 401 续期并重试（`account/credential_retry.go`）
+
+- `(*Service).withCredentialRetry(ctx, a, plain, call)`：运行一次 `call`；它返回被上游拒绝的凭证（`refusedCredentials`：上游真实回的状态是 401 时为所用明文，否则 nil）且类型声明了 `refresh` 时，调用 `RecoverCredentials`（§141.2，加锁、“已被别处换过”、“已拒绝”的判断都在那里），成功后重新读取账号行与明文，**只再运行一次**。没有第二次运行时，第一次的结果就是结果：没声明 `refresh`、续期失败、`ctx` 已结束都是如此；第二次仍是 401 时返回第二次的结果。
+- 只认上游自己回的 401：插件在没有发请求时给出的 401、网关本地的拒绝都不触发。回答由插件写的类型按上游响应的状态判断，不按插件写出的状态。
+- 停用的账号同样续期，与手动“刷新令牌”一致；调用方只需要原来的权限（如 `account:test`）。
+- 等续期不超过 `ctx`；已经开始的续期不受影响，会做完并保存。
+
+| 入口 | 约定 |
+|---|---|
+| 账号探测 `ProbeAccountModel` | 两次共用 `timeout_seconds` 和同一个 `request_id`；日志、使用记录、返回值只有最后一次。续期期间超时按 §163.2 记 `probe_timeout`，`status_code` 仍是 401 |
+| 账号测试（`BuildTestRequest` 与插件写回答的两条路径） | `last_test_*` 和 HTTP 应答只有最后一次 |
+| 额度主动查询（强制刷新、`RefreshAccountQuota`、后台扫描） | 换凭证作废了第一次的租约，第二次重新领租约，不受 1 分钟下限限制。第一次的 401 照常记在快照上，续期成功时由触发器清掉；续期期间读快照会短暂看到它，续期失败时它就是最终结果。领不到租约（别处正在查）时返回当时的快照 |
+
+网关的恢复（`gateway/recovery.go`）不变。账号余额查询（§52）没有接：声明余额的类型都没有 `refresh`。
+
+### 175.3 升级与回退
+
+有核心迁移，发布包策略是 `maintenance`，计划只能是 `primary-first-v1`：新旧核心不能混跑，0138 之后旧核心保存新凭证时不会清空额度。0138 只替换函数，不改表、不改数据。上线后不能直接回退到 0.3.24（网关拒绝跨 schema 的反向计划），用修复版本前进，或用升级前的备份恢复；升级前照常做完整备份。
+
+### 175.4 测试
+
+- `store/account_quota_test.go` `TestQuotaKeptUnlessTheTypeChanges`：触发器各分支。
+- `account/credential_retry_test.go`：`TestRefusedCredentialsAreRenewedOnce`（探测、测试各两条路径，额度手动与扫描 × 续期成功、再次 401、续期被拒、续期失败、没声明 `refresh`）、`TestConcurrentProbesRenewOnce`、`TestProbeRenewalWithinTheTimeLimit`、`TestPluginsOwn401RenewsNothing`、`TestRenewalKeepsQuota`、`TestAccountUpdateQuota`（含原样提交凭证并改名、只改设置、换代理、换凭证时的 `changed_fields`、密文与快照）；`ownership_test.go` 的 `changedFields`。
+
+### 175.5 `changed_fields`：凭证真的变了才算
+
+控制台每次保存账号都带上掩码后的凭证。此前只要请求里有 `credentials`，`account.updated` 的 `changed_fields` 和审计 `account.update` 的 `fields` 就记 `credentials`，改个名字也会让插件（codex）当成换了凭证。现在：
+
+- 判断只做一次，在 `prepare` 里：还原掩码、插件规范化之后，凭证部分与已存明文按 JSON 语义比较（`sameJSON`：键顺序、空白不算变化，数字按原文比较），结果是 `prepared.secretChanged`；设置部分同样得到 `settingsChanged`。清空额度、写 `credentials_enc`、`changed_fields` 都用它。
+- `credentials`：凭证明文变了才有。`settings`：请求带了 `settings`，或随凭证提交的设置字段（如 `base_url`）变了（此前后者记成 `credentials`）。其余字段名仍表示“请求里带了”，不比较新旧值。
+- 凭证没变时不写 `credentials_enc`；凭证、设置、代理都没变时不清余额快照（§52.3）。`refreshSaved`（§48.3 第 5 条）照旧：已到期的凭证保存后立即续期。
+- 插件规范化改了已存的凭证（如 codex 给旧账号补 `installation_id`、把字符串 `expires_at` 改成数字）也算变化：写入的明文确实不同。每个账号最多一次，之后已是规范形式。

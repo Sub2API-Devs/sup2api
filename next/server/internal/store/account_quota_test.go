@@ -160,6 +160,66 @@ func TestQuotaLeaseFencesIdentityAndLateCompletion(t *testing.T) {
 	require.False(t, ok)
 }
 
+// A change of the credentials, the settings or the proxy starts a new
+// generation and keeps the quota last seen (migration 0138); another type or
+// plugin empties it.
+func TestQuotaKeptUnlessTheTypeChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name, set     string
+		seen, emptied bool
+	}{
+		{"credentials", `credentials_enc='new'::bytea`, true, false},
+		{"settings", `settings='{"base_url":"https://other.example"}'`, true, false},
+		{"proxy", `proxy_id=(SELECT id FROM proxies)`, true, false},
+		{"credentials before any quota", `credentials_enc='new'::bytea`, false, true},
+		{"type", `type='other_type'`, true, true},
+		{"plugin", `plugin_key='other'`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, db := t.Context(), testutil.DB(t)
+			id := createTestAccount(t, db)
+			_, err := db.SQL.ExecContext(ctx, `INSERT INTO proxies(name,protocol,host,port) VALUES('p','http','proxy.example',8080)`)
+			require.NoError(t, err)
+			ensureQuota(t, db, id, "v1", true)
+			if tc.seen {
+				require.NoError(t, db.SaveAccountQuota(ctx, id, store.QuotaPassive, map[string]store.QuotaWindow{"5h": {Utilization: 42}}))
+			}
+			_, err = db.SQL.ExecContext(ctx, `UPDATE account_quota_snapshots SET error='auth_rejected: expired',refresh_status='error',failures=3,
+				lease_until=now()+interval '1 minute',next_check_at=now()+interval '1 hour' WHERE account_id=$1`, id)
+			require.NoError(t, err)
+			before, err := db.AccountQuota(ctx, id)
+			require.NoError(t, err)
+
+			_, err = db.SQL.ExecContext(ctx, `UPDATE accounts SET `+tc.set+` WHERE id=$1`, id)
+			require.NoError(t, err)
+			after, err := db.AccountQuota(ctx, id)
+			require.NoError(t, err)
+			require.Greater(t, after.Generation, before.Generation)
+			require.Equal(t, before.Revision+1, after.Revision)
+			require.Empty(t, after.Error)
+			require.WithinDuration(t, time.Now(), *after.NextCheckAt, 10*time.Second)
+			var failures int
+			var leased bool
+			require.NoError(t, db.SQL.QueryRowContext(ctx, `SELECT failures,lease_until IS NOT NULL FROM account_quota_snapshots WHERE account_id=$1`, id).Scan(&failures, &leased))
+			require.Zero(t, failures)
+			require.False(t, leased)
+			if tc.emptied {
+				require.Empty(t, after.Windows)
+				require.Empty(t, after.Source)
+				require.Nil(t, after.UpdatedAt)
+				require.Nil(t, after.LastPassiveAt)
+				require.Equal(t, "pending", after.RefreshStatus)
+				return
+			}
+			require.Equal(t, before.Windows, after.Windows)
+			require.Equal(t, before.Source, after.Source)
+			require.Equal(t, before.UpdatedAt, after.UpdatedAt)
+			require.Equal(t, before.LastPassiveAt, after.LastPassiveAt)
+			require.Equal(t, "ready", after.RefreshStatus)
+		})
+	}
+}
+
 func TestQuotaClaimInvalidationAndManualControls(t *testing.T) {
 	for _, change := range []string{"deleted", "disabled", "plugin_disabled", "plugin_revision", "name"} {
 		t.Run(change, func(t *testing.T) {

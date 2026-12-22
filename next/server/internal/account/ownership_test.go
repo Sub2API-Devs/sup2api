@@ -819,13 +819,20 @@ func TestInputProxyURL(t *testing.T) {
 	}
 	in = input{}
 	_ = json.Unmarshal([]byte(`{"name":"n","proxy_id":null,"credentials":null,"models":[],"rpm_limit":1}`), &in)
-	if got := fmt.Sprint(in.changedFields()); got != "[name proxy_id models rpm_limit]" {
+	if got := fmt.Sprint(in.changedFields(nil)); got != "[name proxy_id models rpm_limit]" {
 		t.Fatalf("changedFields: %s", got)
 	}
 	in = input{}
 	_ = json.Unmarshal([]byte(`{"credentials":{"api_key":"k"},"proxy_url":"http://h:1"}`), &in)
-	if got := fmt.Sprint(in.changedFields()); got != "[proxy_url credentials]" {
-		t.Fatalf("changedFields creds: %s", got)
+	for want, p := range map[string]*prepared{
+		"[proxy_url]":                      {},
+		"[proxy_url credentials]":          {secretChanged: true},
+		"[proxy_url settings]":             {settingsChanged: true},
+		"[proxy_url credentials settings]": {secretChanged: true, settingsChanged: true},
+	} {
+		if got := fmt.Sprint(in.changedFields(p)); got != want {
+			t.Fatalf("changedFields creds: %s, want %s", got, want)
+		}
 	}
 }
 
