@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { ApiError, type PluginHost } from '@sub2api/host'
 import CodexResetTab from './CodexResetTab.vue'
+import { invalidateAutomation, resolveEffectivePolicy } from './automation'
 import { setHost } from './host'
 
 // A plugin host whose t() returns the key; the plugin API answers POSTs from
@@ -24,7 +25,7 @@ const QUOTA = { windows: [{ key: '5h', utilization: 100, resets_at: '2026-11-10T
 const REFRESHED = { windows: [{ key: '5h', utilization: 0, resets_at: '2026-11-10T17:00:00Z' }] }
 let quotaAfter: unknown
 
-function fakeHost(canReset = true, actions = ['account:update']): PluginHost {
+function fakeHost(canReset = true, actions = ['account:update'], canView = false): PluginHost {
   const post = vi.fn(async (path: string, body?: unknown) => {
     calls.push({ path, body })
     const r = answer(path, body)
@@ -34,7 +35,7 @@ function fakeHost(canReset = true, actions = ['account:update']): PluginHost {
   return {
     t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
     i18n: { locale: ref('en'), formatDateTime: (v: unknown) => `T(${Number(v)})`, t: (k: string) => k, text: (v: unknown) => String(v ?? '') },
-    can: (p: string) => p === 'codex:reset' && canReset,
+    can: (p: string) => (p === 'codex:reset' && canReset) || (p === 'codex:view' && canView),
     permissions: { hasAction: (a: string) => actions.includes(a) },
     confirm: vi.fn(async () => true),
     toast: vi.fn(),
@@ -49,8 +50,8 @@ function fakeHost(canReset = true, actions = ['account:update']): PluginHost {
 }
 
 let wrapper: VueWrapper | null = null
-async function mountTab(canReset = true, actions?: string[]) {
-  host = fakeHost(canReset, actions)
+async function mountTab(canReset = true, actions?: string[], canView = false) {
+  host = fakeHost(canReset, actions, canView)
   setHost(host)
   wrapper = mount(CodexResetTab, { props: { account: { id: 29, name: 'plus', quota: QUOTA } }, attachTo: document.body })
   await flushPromises()
@@ -65,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
+  invalidateAutomation()
   setHost(null)
 })
 
@@ -240,5 +242,73 @@ describe('CodexResetTab', () => {
     expect(w.text()).toContain('ChatGPT unreachable / 无法连接 ChatGPT')
     expect(w.text()).not.toContain('reset.emptyTitle')
     expect(w.find('.cx-reset-list').exists()).toBe(false)
+  })
+
+  it('fetches automation summary with include_history=true and renders policy card & recent history (up to 10 entries)', async () => {
+    const history = Array.from({ length: 12 }, (_, i) => ({
+      ts: 1700000000 + i * 60,
+      kind: i === 0 ? 'reset_ok' : i === 1 ? 'credits_shielded' : 'reset_nothing',
+      windows_reset: i === 0 ? 2 : undefined,
+      remaining_days: i === 0 ? 4.5 : undefined,
+      credits_balance: i === 1 ? '185.50' : undefined,
+      detail: `entry-${i}`
+    }))
+    answer = (path) => {
+      if (path === '/reset-credits/list') return structuredClone(CREDITS)
+      if (path === '/subscription/summary') return { accounts: { '29': { plan: 'pro' } } }
+      if (path === '/automation/summary') {
+        return {
+          defaults: { auto_reset_enabled: false, auto_reset_threshold_dir: 'gte', auto_reset_days: 3, auto_credits_enabled: false },
+          accounts: {
+            '29': {
+              policy: resolveEffectivePolicy({ auto_reset_mode: 'on', auto_reset_threshold_dir: 'gte', auto_reset_days: 3, auto_credits_mode: 'off' }),
+              credits: { has_credits: true, unlimited: false, balance: '185.50', updated_at: 1700000000 },
+              history
+            }
+          }
+        }
+      }
+      return new Error(`unexpected ${path}`)
+    }
+
+    const w = await mountTab(true, ['account:update'], true)
+    expect(calls).toContainEqual({ path: '/automation/summary', body: { account_ids: [29], include_history: true } })
+
+    const card = w.get('[data-testid="codex-automation-card"]')
+    expect(card.get('[data-testid="codex-automation-reset-status"]').text()).toContain('automation.statusEnabled')
+    expect(card.get('[data-testid="codex-automation-reset-status"]').text()).toContain('automation.sourceOverride')
+    expect(card.get('[data-testid="codex-automation-credits-status"]').text()).toContain('automation.creditsStatusShielded')
+    expect(card.get('[data-testid="codex-automation-credits-balance"]').text()).toBe('automation.creditsBalance:{"balance":"185.50"}')
+
+    const histPanel = w.get('[data-testid="codex-auto-history"]')
+    const items = histPanel.findAll('[data-testid="codex-auto-history-item"]')
+    expect(items).toHaveLength(10)
+    expect(items[0].attributes('data-kind')).toBe('reset_ok')
+    expect(items[0].text()).toContain('automation.historyKindResetOk')
+    expect(items[0].text()).toContain('entry-0')
+    expect(items[1].attributes('data-kind')).toBe('credits_shielded')
+    expect(items[1].text()).toContain('185.50')
+  })
+
+  it('shows a muted empty line when automation history has no entries', async () => {
+    answer = (path) => {
+      if (path === '/reset-credits/list') return structuredClone(CREDITS)
+      if (path === '/subscription/summary') return { accounts: {} }
+      if (path === '/automation/summary') {
+        return {
+          defaults: { auto_reset_enabled: false, auto_reset_threshold_dir: 'gte', auto_reset_days: 3, auto_credits_enabled: false },
+          accounts: {
+            '29': {
+              policy: resolveEffectivePolicy({}),
+              history: []
+            }
+          }
+        }
+      }
+      return new Error(`unexpected ${path}`)
+    }
+    const w = await mountTab(true, ['account:update'], true)
+    expect(w.get('[data-testid="codex-auto-history-empty"]').text()).toBe('automation.historyEmpty')
+    expect(w.get('[data-testid="codex-automation-credits-balance"]').text()).toBe('automation.creditsUnknown')
   })
 })

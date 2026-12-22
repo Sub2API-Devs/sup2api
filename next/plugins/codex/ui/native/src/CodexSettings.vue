@@ -15,8 +15,9 @@ import {
   usePluginSettings,
   type SelectOption
 } from '@sub2api/ui'
-import { useCodexHost } from './host'
-import { SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
+import { useCodexHost, type ThresholdDir } from './host'
+import { DEFAULT_AUTOMATION, SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
+import { formatDays, setAutomationDefaults } from './automation'
 import { CLI_ORIGINATOR, CODEX_CLI_VERSION, type PresetIdentity } from './presets/catalog'
 import { defaultPresetIdentity } from './presets/selector'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
@@ -30,11 +31,48 @@ const settings = usePluginSettings<CodexSettingsValue>({
   defaults: SETTINGS_DEFAULTS
 })
 const releaseOrig = settings.claim('originator', () => t('settings.upstreamIdentity'))
-onScopeDispose(releaseOrig)
+const releaseAutoDir = settings.claim('auto_reset_threshold_dir', () => t('settings.autoResetThreshold'))
+onScopeDispose(() => {
+  releaseOrig()
+  releaseAutoDir()
+})
 
 const uaValue = computed(() => String(settings.get('user_agent') ?? ''))
 const originatorValue = computed(() => String(settings.get('originator') ?? ''))
 const identityError = computed(() => settings.error('user_agent') || settings.error('originator'))
+
+const autoResetEnabled = computed(() => Boolean(settings.get('auto_reset_enabled')))
+const autoResetDir = computed<ThresholdDir>(() => (settings.get('auto_reset_threshold_dir') === 'lte' ? 'lte' : 'gte'))
+const autoResetDaysDisplay = computed(() => {
+  const raw = settings.get('auto_reset_days')
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : DEFAULT_AUTOMATION.auto_reset_days
+  return formatDays(n)
+})
+const autoResetThresholdError = computed(
+  () => settings.error('auto_reset_days') || settings.error('auto_reset_threshold_dir')
+)
+const thresholdDirOptions = computed<SelectOption[]>(() => [
+  { value: 'gte', label: t('automation.dirGte') },
+  { value: 'lte', label: t('automation.dirLte') }
+])
+const autoResetExplainText = computed(() => {
+  const base = t(
+    autoResetDir.value === 'lte' ? 'settings.autoResetExplainLte' : 'settings.autoResetExplainGte',
+    { days: autoResetDaysDisplay.value }
+  )
+  return autoResetEnabled.value ? base : `${base} ${t('settings.autoResetSavedAsDefault')}`
+})
+
+function onSelectAutoResetDir(raw: SelectOption['value']) {
+  const dir: ThresholdDir = raw === 'lte' ? 'lte' : 'gte'
+  settings.set('auto_reset_threshold_dir', dir)
+  setAutomationDefaults({
+    auto_reset_enabled: autoResetEnabled.value,
+    auto_reset_threshold_dir: dir,
+    auto_reset_days: Number(autoResetDaysDisplay.value),
+    auto_credits_enabled: Boolean(settings.get('auto_credits_enabled'))
+  })
+}
 
 type SettingsIdentityMode = 'host' | 'preset'
 const identityMode = computed<SettingsIdentityMode>(() =>
@@ -152,6 +190,50 @@ function onSelectIdentityMode(raw: SelectOption['value']) {
       </SSettingRow>
       <SSettingRow prop="telemetry_enabled" :label="t('settings.telemetryEnabled')" :description="t('settings.telemetryEnabledHint')">
         <SSwitch v-bind="settings.bind('telemetry_enabled')" data-testid="codex-settings-telemetry-enabled" />
+      </SSettingRow>
+    </SSettingsGroup>
+
+    <SSettingsGroup :title="t('settings.automationGroup')" :description="t('settings.automationGroupHint')">
+      <SSettingRow prop="auto_reset_enabled" :label="t('settings.autoResetEnabled')" :description="t('settings.autoResetEnabledHint')">
+        <SSwitch v-bind="settings.bind('auto_reset_enabled')" data-testid="codex-settings-auto-reset-enabled" />
+      </SSettingRow>
+      <SSettingRow
+        stacked
+        prop="auto_reset_days"
+        :label="t('settings.autoResetThreshold')"
+        :description="t('settings.autoResetThresholdHint')"
+        :error="autoResetThresholdError"
+      >
+        <div class="cx-auto-threshold" :class="{ 'cx-auto-threshold--dim': !autoResetEnabled }">
+          <div class="cx-threshold-row">
+            <SSegmented
+              :model-value="autoResetDir"
+              :options="thresholdDirOptions"
+              :aria-label="t('settings.autoResetThreshold')"
+              :disabled="!settings.canEdit.value"
+              size="sm"
+              data-testid="codex-settings-auto-reset-dir"
+              @update:model-value="onSelectAutoResetDir"
+            />
+            <SInput
+              v-bind="settings.bindNumber('auto_reset_days')"
+              type="number"
+              size="sm"
+              class="cx-days-input cx-num"
+              :min="0"
+              :max="7"
+              :step="0.5"
+              placeholder="3"
+              :suffix="t('automation.daysUnit')"
+              :disabled="!settings.canEdit.value"
+              data-testid="codex-settings-auto-reset-days"
+            />
+          </div>
+          <SHint size="xs" data-testid="codex-settings-auto-reset-hint">{{ autoResetExplainText }}</SHint>
+        </div>
+      </SSettingRow>
+      <SSettingRow prop="auto_credits_enabled" :label="t('settings.autoCreditsEnabled')" :description="t('settings.autoCreditsEnabledHint')">
+        <SSwitch v-bind="settings.bind('auto_credits_enabled')" data-testid="codex-settings-auto-credits-enabled" />
       </SSettingRow>
     </SSettingsGroup>
   </SSettingsPage>

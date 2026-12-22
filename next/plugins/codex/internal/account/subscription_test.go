@@ -43,10 +43,16 @@ func TestParseJWTSubscriptionUntil(t *testing.T) {
 			t.Errorf("%s: until = %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	// Only the id_token's auth claim counts, never the access token's.
+	// Both id_token and access_token auth claims are checked; when both carry
+	// valid timestamps, the newer one wins.
 	at := fakeJWT(map[string]any{openAIAuthClaim: map[string]any{untilClaim: untilUTC}})
-	if got := ParseJWTIdentity("", at).SubscriptionActiveUntil; got != "" {
-		t.Errorf("until from the access token = %q", got)
+	if got := ParseJWTIdentity("", at).SubscriptionActiveUntil; got != untilUTC {
+		t.Errorf("until from the access token = %q, want %q", got, untilUTC)
+	}
+	newerUTC := "2027-01-02T10:30:52Z"
+	atNewer := fakeJWT(map[string]any{openAIAuthClaim: map[string]any{untilClaim: newerUTC}})
+	if got := ParseJWTIdentity(subIDToken("pro", untilUTC), atNewer).SubscriptionActiveUntil; got != newerUTC {
+		t.Errorf("newer until across id_token and access_token = %q, want %q", got, newerUTC)
 	}
 }
 
@@ -103,14 +109,14 @@ func TestRefreshWritesOrKeepsSubscription(t *testing.T) {
 		mustJSON(t, []byte(out.Result.GetCredentialsPatchJson()), &patch)
 		return out, patch
 	}
-	// A new id_token: plan and period both from it.
+	// A new id_token: plan and period both from it, and VerifiedAt is updated.
 	out, patch := refresh(`{"access_token":"at-new","id_token":"` + subIDToken("pro", untilUTC) + `"}`)
-	if patch[subscriptionUntilField] != untilUTC || patch["plan_type"] != "pro" || out.Subscription != (Subscription{Plan: "pro", ActiveUntil: untilUTC}) {
+	if patch[subscriptionUntilField] != untilUTC || patch["plan_type"] != "pro" || out.Subscription != (Subscription{Plan: "pro", ActiveUntil: untilUTC, VerifiedAt: testNow.Unix()}) {
 		t.Fatalf("new id_token: patch %v, subscription %+v", patch, out.Subscription)
 	}
-	// No id_token: the stored period stays (not in the patch).
+	// No id_token: the stored period stays (not in the patch), VerifiedAt is updated.
 	out, patch = refresh(`{"access_token":"at-new"}`)
-	if _, ok := patch[subscriptionUntilField]; ok || out.Subscription != (Subscription{Plan: "plus", ActiveUntil: "2026-11-02T10:30:52Z"}) {
+	if _, ok := patch[subscriptionUntilField]; ok || out.Subscription != (Subscription{Plan: "plus", ActiveUntil: "2026-11-02T10:30:52Z", VerifiedAt: testNow.Unix()}) {
 		t.Fatalf("no id_token: patch %v, subscription %+v", patch, out.Subscription)
 	}
 	// A failed refresh reports no snapshot.

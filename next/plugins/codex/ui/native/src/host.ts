@@ -130,6 +130,8 @@ export interface Subscription {
   plan?: string
   /** End of the current billing period, RFC 3339 UTC. */
   active_until?: string
+  /** Unix seconds when upstream / fresh JWT verified this plan snapshot. */
+  verified_at?: number
   /** Unix seconds of the snapshot. */
   updated_at?: number
 }
@@ -140,6 +142,66 @@ export interface SubscriptionSummary {
 }
 
 export const summarizeSubscriptions = (accountIds: number[]) => api().post<SubscriptionSummary>('/subscription/summary', { account_ids: accountIds })
+
+// ------------------------------------------------------------------ quota & credits automation
+
+export type AutoMode = 'inherit' | 'on' | 'off'
+export type ThresholdDir = 'gte' | 'lte'
+
+export interface AutomationDefaults {
+  auto_reset_enabled: boolean
+  auto_reset_threshold_dir: ThresholdDir
+  auto_reset_days: number
+  auto_credits_enabled: boolean
+}
+
+export interface AccountAutomationPolicy {
+  auto_reset_mode: AutoMode
+  override_threshold_dir?: ThresholdDir | ''
+  override_days?: number | null
+  auto_credits_mode: AutoMode
+  effective_auto_reset: boolean
+  effective_threshold_dir: ThresholdDir
+  effective_days: number
+  effective_auto_credits: boolean
+}
+
+export interface CreditsSnapshot {
+  has_credits: boolean
+  unlimited: boolean
+  balance?: string
+  updated_at: number
+}
+
+export interface AutoHistoryEntry {
+  ts: number
+  kind: 'reset_ok' | 'reset_no_credit' | 'reset_nothing' | 'reset_failed' | 'credits_shielded' | 'credits_active' | string
+  outcome?: string
+  windows_reset?: number
+  cycle_reset_at?: number
+  remaining_days?: number
+  credits_balance?: string
+  detail?: string
+}
+
+export interface AccountAutomationSummary {
+  policy: AccountAutomationPolicy
+  credits?: CreditsSnapshot
+  last_event?: AutoHistoryEntry
+  history?: AutoHistoryEntry[]
+}
+
+export interface AutomationSummary {
+  defaults: AutomationDefaults
+  accounts: Record<string, AccountAutomationSummary>
+}
+
+export const fetchAutomationDefaults = () => api().get<AutomationDefaults>('/automation/defaults')
+export const summarizeAutomation = (accountIds: number[], includeHistory = false) =>
+  api().post<AutomationSummary>('/automation/summary', {
+    account_ids: accountIds,
+    ...(includeHistory ? { include_history: true } : {})
+  })
 
 // ------------------------------------------------------------------ helpers
 

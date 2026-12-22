@@ -34,7 +34,11 @@ describe('CodexSettings', () => {
       turn_ttl_minutes: 10,
       native_websocket: true,
       ws_max_connections: 8,
-      telemetry_enabled: true
+      telemetry_enabled: true,
+      auto_reset_enabled: false,
+      auto_reset_threshold_dir: 'gte',
+      auto_reset_days: 3,
+      auto_credits_enabled: false
     })
     expect(settings.dirty.value).toBe(false)
 
@@ -46,6 +50,11 @@ describe('CodexSettings', () => {
     await input(w, 'native-websocket').setValue(false)
     await input(w, 'ws-max-connections').setValue('4')
     await input(w, 'telemetry-enabled').setValue(false)
+    await input(w, 'auto-reset-enabled').setValue(true)
+    await w.get('[data-testid="codex-settings-auto-reset-dir"] input[value="lte"]').setValue(true)
+    await input(w, 'auto-reset-days').setValue('2.5')
+    await input(w, 'auto-credits-enabled').setValue(true)
+    expect(w.get('[data-testid="codex-settings-auto-reset-hint"]').text()).toContain('settings.autoResetExplainLte')
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
@@ -57,7 +66,11 @@ describe('CodexSettings', () => {
         turn_ttl_minutes: 15,
         native_websocket: false,
         ws_max_connections: 4,
-        telemetry_enabled: false
+        telemetry_enabled: false,
+        auto_reset_enabled: true,
+        auto_reset_threshold_dir: 'lte',
+        auto_reset_days: 2.5,
+        auto_credits_enabled: true
       }
     ])
   })
@@ -82,7 +95,17 @@ describe('CodexSettings', () => {
       'settings.wsMaxConnections',
       'settings.wsMaxConnectionsHint',
       'settings.telemetryEnabled',
-      'settings.telemetryEnabledHint'
+      'settings.telemetryEnabledHint',
+      'settings.automationGroup',
+      'settings.automationGroupHint',
+      'settings.autoResetEnabled',
+      'settings.autoResetEnabledHint',
+      'settings.autoResetThreshold',
+      'settings.autoResetThresholdHint',
+      'settings.autoResetExplainGte',
+      'settings.autoResetSavedAsDefault',
+      'settings.autoCreditsEnabled',
+      'settings.autoCreditsEnabledHint'
     ]) {
       expect(w.text()).toContain(key)
     }
@@ -93,8 +116,11 @@ describe('CodexSettings', () => {
     expect(input(w, 'turn-pool-size').attributes('placeholder')).toBe('5')
     expect(input(w, 'turn-ttl-minutes').attributes('placeholder')).toBe('10')
     expect(input(w, 'ws-max-connections').attributes('placeholder')).toBe('8')
+    expect(input(w, 'auto-reset-days').attributes('placeholder')).toBe('3')
     expect((input(w, 'native-websocket').element as HTMLInputElement).checked).toBe(true)
     expect((input(w, 'telemetry-enabled').element as HTMLInputElement).checked).toBe(true)
+    expect((input(w, 'auto-reset-enabled').element as HTMLInputElement).checked).toBe(false)
+    expect((input(w, 'auto-credits-enabled').element as HTMLInputElement).checked).toBe(false)
   })
 
   it('without edit rights every control is disabled and there is no save bar', async () => {
@@ -149,7 +175,11 @@ describe('CodexSettings', () => {
       turn_ttl_minutes: 10,
       native_websocket: true,
       ws_max_connections: 8,
-      telemetry_enabled: true
+      telemetry_enabled: true,
+      auto_reset_enabled: false,
+      auto_reset_threshold_dir: 'gte',
+      auto_reset_days: 3,
+      auto_credits_enabled: false
     })
 
     // Switch back to Follow host OS -> clears user_agent and originator to ""
@@ -196,7 +226,20 @@ describe('CodexSettings rules', () => {
     { name: 'ws connections below 1', set: { ws_max_connections: 0 }, ok: false },
     { name: 'ws connections over 1024', set: { ws_max_connections: 1025 }, ok: false },
     { name: 'telemetry disabled', set: { telemetry_enabled: false }, ok: true },
-    { name: 'telemetry not a boolean', set: { telemetry_enabled: 'yes' }, ok: false }
+    { name: 'telemetry not a boolean', set: { telemetry_enabled: 'yes' }, ok: false },
+    { name: 'auto reset enabled', set: { auto_reset_enabled: true }, ok: true },
+    { name: 'auto reset not a boolean', set: { auto_reset_enabled: 'yes' }, ok: false },
+    { name: 'auto reset threshold dir gte', set: { auto_reset_threshold_dir: 'gte' }, ok: true },
+    { name: 'auto reset threshold dir lte', set: { auto_reset_threshold_dir: 'lte' }, ok: true },
+    { name: 'auto reset threshold dir invalid', set: { auto_reset_threshold_dir: 'bad' }, ok: false },
+    { name: 'auto reset days min (0)', set: { auto_reset_days: 0 }, ok: true },
+    { name: 'auto reset days half step (3.5)', set: { auto_reset_days: 3.5 }, ok: true },
+    { name: 'auto reset days max (7)', set: { auto_reset_days: 7 }, ok: true },
+    { name: 'auto reset days negative', set: { auto_reset_days: -0.5 }, ok: false },
+    { name: 'auto reset days over 7', set: { auto_reset_days: 7.5 }, ok: false },
+    { name: 'auto reset days not a number', set: { auto_reset_days: 'abc' }, ok: false },
+    { name: 'auto credits enabled', set: { auto_credits_enabled: true }, ok: true },
+    { name: 'auto credits not a boolean', set: { auto_credits_enabled: 1 }, ok: false }
   ]
   for (const c of cases) {
     it(c.name, async () => {
@@ -212,6 +255,10 @@ describe('CodexSettings rules', () => {
         native_websocket: true,
         ws_max_connections: 8,
         telemetry_enabled: true,
+        auto_reset_enabled: false,
+        auto_reset_threshold_dir: 'gte',
+        auto_reset_days: 3,
+        auto_credits_enabled: false,
         ...c.set
       })
       expect(await settings.validate()).toBe(c.ok)

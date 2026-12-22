@@ -1,0 +1,204 @@
+package account
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+
+	"github.com/tidwall/gjson"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+)
+
+const (
+	// KVAutoResetNamespace coordinates cross-node per-cycle automatic reset-credit claims.
+	KVAutoResetNamespace = "auto_reset"
+
+	autoResetStateInflight = "inflight"
+	autoResetStateDone     = "done"
+	autoResetStateNoCredit = "no_credit"
+	autoResetStateFailed   = "failed"
+
+	autoResetCycleJitterSec   = 120
+	autoResetLeaseSec         = 95
+	autoResetFailedBackoffSec = 30
+)
+
+type autoResetRecord struct {
+	CycleResetAt    int64  `json:"cycle_reset_at"`
+	State           string `json:"state"`
+	AttemptID       string `json:"attempt_id"`
+	RedeemRequestID string `json:"redeem_request_id"`
+	LeaseUntil      int64  `json:"lease_until"`
+	UpdatedAt       int64  `json:"updated_at"`
+}
+
+func sameResetCycle(a, b int64) bool {
+	if a <= 0 || b <= 0 {
+		return false
+	}
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d <= autoResetCycleJitterSec
+}
+
+func round1(v float64) float64 {
+	return math.Round(v*10) / 10
+}
+
+func qualifiesForAutoReset(policy AccountAutomationPolicy, util7d float64, reset7dUnix, nowUnix int64) (remDays float64, ok bool) {
+	if !policy.EffectiveAutoReset || util7d < 100 || reset7dUnix <= nowUnix {
+		return 0, false
+	}
+	remDays = float64(reset7dUnix-nowUnix) / 86400.0
+	if policy.EffectiveThresholdDir == persona.ThresholdDirLTE {
+		return remDays, remDays <= policy.EffectiveDays
+	}
+	return remDays, remDays >= policy.EffectiveDays
+}
+
+func (s *Service) storeAutoResetState(ctx context.Context, id int64, rec autoResetRecord) {
+	s.setLocalResetState(id, rec)
+	kv, err := s.kv()
+	if err != nil {
+		return
+	}
+	b, _ := json.Marshal(rec)
+	if err := kv.Set(ctx, KVAutoResetNamespace, accountKey(id), b, 0); err != nil {
+		s.log().Warn("codex: update auto_reset state", "account_id", id, "state", rec.State, "error", err.Error())
+	}
+}
+
+func (s *Service) releaseInflightAutoResetClaim(ctx context.Context, id int64, attemptID string) {
+	kv, err := s.kv()
+	if err != nil {
+		return
+	}
+	key := accountKey(id)
+	raw, found, err := kv.Get(ctx, KVAutoResetNamespace, key)
+	if err != nil || !found {
+		return
+	}
+	var cur autoResetRecord
+	if json.Unmarshal(raw, &cur) != nil || cur.AttemptID != attemptID {
+		return
+	}
+	if r, err := pluginsdk.KVCompareAndSwap(ctx, kv, KVAutoResetNamespace, key, pluginsdk.KVCASRequest{
+		ExpectFound: true, Expect: raw, Delete: true,
+	}); err == nil && r.Swapped {
+		s.resetMu.Lock()
+		if local, ok := s.resetStates[id]; ok && local.AttemptID == attemptID {
+			delete(s.resetStates, id)
+		}
+		s.resetMu.Unlock()
+	}
+}
+
+func (s *Service) clearNoCreditAutoResetState(ctx context.Context, id int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	kv, err := s.kv()
+	if err != nil {
+		return
+	}
+	key := accountKey(id)
+	raw, found, err := kv.Get(ctx, KVAutoResetNamespace, key)
+	if err != nil || !found {
+		return
+	}
+	var cur autoResetRecord
+	if json.Unmarshal(raw, &cur) != nil || cur.State != autoResetStateNoCredit {
+		return
+	}
+	if r, err := pluginsdk.KVCompareAndSwap(ctx, kv, KVAutoResetNamespace, key, pluginsdk.KVCASRequest{
+		ExpectFound: true, Expect: raw, Delete: true,
+	}); err == nil && r.Swapped {
+		s.resetMu.Lock()
+		if local, ok := s.resetStates[id]; ok && local.State == autoResetStateNoCredit {
+			delete(s.resetStates, id)
+		}
+		s.resetMu.Unlock()
+	}
+}
+
+func (s *Service) readAutoResetFromKV(ctx context.Context, kv pluginsdk.KV, id int64) (autoResetRecord, bool) {
+	raw, found, err := kv.Get(ctx, KVAutoResetNamespace, accountKey(id))
+	if err != nil || !found || len(raw) == 0 {
+		return autoResetRecord{}, false
+	}
+	var rec autoResetRecord
+	if json.Unmarshal(raw, &rec) != nil {
+		return autoResetRecord{}, false
+	}
+	return rec, true
+}
+
+func (s *Service) loadAutoResetState(ctx context.Context, id int64) (autoResetRecord, bool) {
+	if s == nil || id <= 0 {
+		return autoResetRecord{}, false
+	}
+	if kv, err := s.kv(); err == nil {
+		raw, found, kvErr := kv.Get(ctx, KVAutoResetNamespace, accountKey(id))
+		if kvErr == nil {
+			if !found || len(raw) == 0 {
+				return autoResetRecord{}, false
+			}
+			var rec autoResetRecord
+			if json.Unmarshal(raw, &rec) != nil {
+				return autoResetRecord{}, false
+			}
+			s.setLocalResetState(id, rec)
+			return rec, true
+		}
+	}
+	s.resetMu.RLock()
+	rec, ok := s.resetStates[id]
+	s.resetMu.RUnlock()
+	return rec, ok
+}
+
+func (s *Service) setLocalResetState(id int64, rec autoResetRecord) {
+	s.resetMu.Lock()
+	s.resetStates[id] = rec
+	s.resetMu.Unlock()
+}
+
+func (s *Service) registerLocalResetFlight(id int64) chan struct{} {
+	ch := make(chan struct{})
+	s.resetMu.Lock()
+	s.resetFlights[id] = ch
+	s.resetMu.Unlock()
+	return ch
+}
+
+func (s *Service) finishLocalResetFlight(id int64, ch chan struct{}) {
+	s.resetMu.Lock()
+	if s.resetFlights[id] == ch {
+		delete(s.resetFlights, id)
+	}
+	s.resetMu.Unlock()
+	close(ch)
+}
+
+func (s *Service) localResetFlight(id int64) chan struct{} {
+	s.resetMu.RLock()
+	ch := s.resetFlights[id]
+	s.resetMu.RUnlock()
+	return ch
+}
+
+func extractHTTPResponseMessage(resp *pluginv1.HTTPResponse) string {
+	if resp == nil || len(resp.GetBody()) == 0 {
+		return "request failed"
+	}
+	if msg := gjson.GetBytes(resp.GetBody(), "error.message").String(); msg != "" {
+		return textutil.Clip(msg, 200)
+	}
+	return textutil.Clip(string(resp.GetBody()), 200)
+}

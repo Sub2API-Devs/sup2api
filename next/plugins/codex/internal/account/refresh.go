@@ -171,12 +171,19 @@ func ParseRefreshResponse(in *pluginv1.ParseRefreshResponseRequest, now time.Tim
 	}
 	sub := oldCreds.Subscription()
 	if idt := strings.TrimSpace(tr.IDToken); idt != "" {
-		// Plan and billing period come from the same id_token: a new one
-		// replaces the stored end, removing it (null) when it carries none.
+		// Plan and billing period come from the new token response: a new
+		// id_token replaces the stored end, removing it (null) when neither
+		// token carries one.
 		patch[subscriptionUntilField] = nilIfEmpty(id.SubscriptionActiveUntil)
+		sub.ActiveUntil = id.SubscriptionActiveUntil
+	} else if id.SubscriptionActiveUntil != "" && newerSubscriptionTime(sub.ActiveUntil, id.SubscriptionActiveUntil) != sub.ActiveUntil {
+		patch[subscriptionUntilField] = id.SubscriptionActiveUntil
 		sub.ActiveUntil = id.SubscriptionActiveUntil
 	}
 	sub.Plan = cmp.Or(id.PlanType, sub.Plan)
+	if sub.known() {
+		sub.VerifiedAt = max(id.IssuedAt, now.Unix())
+	}
 	if exp := tokenExpiresAt(tr, now); exp > 0 {
 		patch["expires_at"] = exp
 	}

@@ -25,6 +25,9 @@ export const AGENT_FIELDS = ['user_agent', 'originator'] as const
 export type AgentField = (typeof AGENT_FIELDS)[number]
 export const CLIENT_FIELDS = [...AGENT_FIELDS, 'installation_id'] as const
 export type ClientField = (typeof CLIENT_FIELDS)[number]
+/** Per-account quota & credits automation override keys (manifest accountTypes[].settingsFields). */
+export const AUTOMATION_FIELDS = ['auto_reset_mode', 'auto_reset_threshold_dir', 'auto_reset_days', 'auto_credits_mode'] as const
+export type AutomationField = (typeof AUTOMATION_FIELDS)[number]
 /** The account's own client headers and valid UUIDv4 installation_id, "" for none. */
 export interface FormAgent {
   user_agent: string
@@ -61,13 +64,19 @@ export function agentOf(creds: Record<string, unknown> | null | undefined): Form
   }
 }
 
-/** base with the client headers, pin_user_agent_version, and installation_id of from (where from has them). */
+/** base with the client headers, pin_user_agent_version, installation_id, and automation overrides of from (where from has them). */
 export function withAgent(base: Record<string, unknown>, from: Record<string, unknown> | null | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base }
   for (const k of CLIENT_FIELDS) if (from && k in from) out[k] = from[k]
   if (from) {
     if (from.pin_user_agent_version === true) out.pin_user_agent_version = true
     else delete out.pin_user_agent_version
+    for (const k of AUTOMATION_FIELDS) {
+      if (k in from) {
+        if (from[k] !== undefined) out[k] = from[k]
+        else delete out[k]
+      }
+    }
   }
   return out
 }
@@ -78,10 +87,14 @@ export function mergeCredentials(current: Record<string, unknown> | null | undef
   for (const k of CODEX_FIELDS) delete out[k]
   for (const [k, v] of Object.entries(fresh)) if (v !== undefined && v !== null) out[k] = v
   // Keep an existing account's installation_id across re-authorizations (or an operator-typed override);
-  // keep the form's user_agent / originator authoritative even when explicitly cleared to "".
+  // keep the form's user_agent / originator and automation overrides authoritative.
   if (existingInstallId) out.installation_id = existingInstallId
   for (const k of AGENT_FIELDS) {
     if (current && k in current) out[k] = current[k]
+  }
+  for (const k of AUTOMATION_FIELDS) {
+    if (current && k in current && current[k] !== undefined) out[k] = current[k]
+    else delete out[k]
   }
   return out
 }
@@ -93,6 +106,12 @@ export function revertAuthorizedCredentials(
   fresh: CodexCredentials | null
 ): Record<string, unknown> {
   const out = withAgent(original, current)
+  if (current) {
+    for (const k of AUTOMATION_FIELDS) {
+      if (k in current && current[k] !== undefined) out[k] = current[k]
+      else delete out[k]
+    }
+  }
   const origInst = typeof original.installation_id === 'string' ? original.installation_id.trim() : ''
   if (!origInst && fresh?.installation_id && out.installation_id === fresh.installation_id) {
     delete out.installation_id

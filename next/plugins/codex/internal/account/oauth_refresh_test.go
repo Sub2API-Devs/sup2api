@@ -46,9 +46,13 @@ func (p *testHarnessPlugin) BuildTestRequest(context.Context, *pluginv1.BuildTes
 	return &pluginv1.BuildTestRequestResponse{Method: "POST", Url: "https://chatgpt.com/backend-api/codex/responses"}, nil
 }
 
-func (p *testHarnessPlugin) ClassifyError(_ context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
+func (p *testHarnessPlugin) CheckModelAvailability(ctx context.Context, in *pluginv1.CheckModelAvailabilityRequest) (*pluginv1.CheckModelAvailabilityResponse, error) {
+	return p.svc.CheckModelAvailability(ctx, in)
+}
+
+func (p *testHarnessPlugin) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
 	qh, _ := QuotaHeadersFromManifest(testManifest)
-	return ClassifyError(in, qh, p.svc.now())
+	return p.svc.ClassifyError(ctx, in, qh)
 }
 
 func (p *testHarnessPlugin) Execute(context.Context, *pluginv1.ExecuteRequest) (*pluginv1.ExecuteResponse, error) {
@@ -130,6 +134,7 @@ func startAccountHarness(t *testing.T, ep Endpoints, decorate AuxHeaderDecorator
 	t.Helper()
 	ah := &accountTestHarness{now: testNow}
 	tp := &testHarnessPlugin{Router: pluginsdk.NewRouter()}
+	zero := time.Duration(0)
 	svc := NewService(ServiceConfig{
 		Endpoints:        ep,
 		Host:             func() pluginsdk.Host { return tp.host },
@@ -137,7 +142,9 @@ func startAccountHarness(t *testing.T, ep Endpoints, decorate AuxHeaderDecorator
 		Now:              ah.currentTime,
 		DecorateAux:      decorate,
 		UsageRetryDelays: []time.Duration{0, 0},
+		AutoResetDelay:   &zero,
 	})
+	t.Cleanup(func() { svc.Shutdown(context.Background()) })
 	tp.svc = svc
 	ah.svc = svc
 	tp.Handle(http.MethodPost, "/auth/device/start", svc.HandleDeviceStart)
@@ -148,6 +155,8 @@ func startAccountHarness(t *testing.T, ep Endpoints, decorate AuxHeaderDecorator
 	tp.Handle(http.MethodPost, "/reset-credits/consume", svc.HandleResetConsume)
 	tp.Handle(http.MethodPost, "/reset-credits/summary", svc.HandleResetSummary)
 	tp.Handle(http.MethodPost, "/subscription/summary", svc.HandleSubscriptionSummary)
+	tp.Handle(http.MethodGet, AutomationDefaultsPath, svc.HandleAutomationDefaults)
+	tp.Handle(http.MethodPost, AutomationSummaryPath, svc.HandleAutomationSummary)
 	tp.Handle(http.MethodGet, DefaultAgentPath, svc.HandleDefaultAgent)
 
 	ph := pluginsdktest.Start(t, tp, pluginsdktest.Options{

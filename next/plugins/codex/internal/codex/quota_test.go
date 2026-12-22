@@ -364,7 +364,7 @@ func TestParseQuotaResponseLiftsUsageLimit(t *testing.T) {
 			}
 			continue
 		}
-		if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || st.GetClearReasonPrefix() != usageLimitReason || st.GetRelease() != nil {
+		if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || st.GetClearReasonPrefix() != AutoLimitClearPrefix || st.GetRelease() != nil {
 			t.Errorf("%s: automatic state %v", tc.name, st)
 		}
 	}

@@ -19,7 +19,7 @@
 //   kept across re-authorizations; plus `installation_id` (a UUIDv4 pre-filled
 //   on create and kept across re-authorizations). Every call of a login sends
 //   the current client headers too.
-import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import {
   nativeAccountFormProps,
   SAlert,
@@ -36,9 +36,19 @@ import {
   type Rule,
   type SelectOption
 } from '@sub2api/ui'
-import { useCodexHost, type CodexCredentials } from './host'
+import {
+  fetchAutomationDefaults,
+  summarizeAutomation,
+  useCodexHost,
+  type AutoMode,
+  type AutomationDefaults,
+  type CodexCredentials,
+  type CreditsSnapshot,
+  type ThresholdDir
+} from './host'
 import {
   AGENT_FIELDS,
+  AUTOMATION_FIELDS,
   agentOf,
   FLOW_OF,
   generateUUIDv4,
@@ -47,6 +57,17 @@ import {
   revertAuthorizedCredentials,
   summarize
 } from './flow'
+import {
+  autoCreditsFormHint,
+  automationOf,
+  autoResetFormHint,
+  cachedAutomationDefaults,
+  creditsSnapshotText,
+  formatDays,
+  resolveEffectivePolicy,
+  setAccountAutomation,
+  setAutomationDefaults
+} from './automation'
 import { HEADER_VALUE, UUID_V4 } from './settings'
 import { type PresetIdentity } from './presets/catalog'
 import { defaultPresetIdentity } from './presets/selector'
@@ -55,7 +76,7 @@ import OAuthFlow from './OAuthFlow.vue'
 import UsageNotice from './UsageNotice.vue'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 import CodexSubscriptionExpiry from './CodexSubscriptionExpiry.vue'
-import { planLabel as planOf } from './subscription'
+import { planLabel as planOf, subscriptionOf } from './subscription'
 
 const props = defineProps(nativeAccountFormProps)
 const emit = defineEmits<{ (e: 'update:modelValue', value: Record<string, unknown>): void }>()
@@ -73,15 +94,30 @@ const installationRule: Rule = {
     return UUID_V4.test(s.trim()) || t('agent.invalidUuid')
   }
 }
+/** auto_reset_days: optional (empty inherits global default), or a finite number in [0, 7]. */
+const autoResetDaysRule: Rule = {
+  validator: (v) => {
+    if (v === undefined || v === null || v === '') return true
+    if (typeof v === 'string' && !v.trim()) return true
+    const n = typeof v === 'number' ? v : Number(v)
+    return (Number.isFinite(n) && n >= 0 && n <= 7) || t('automation.invalidDays')
+  }
+}
 const form = useCredentialForm(props, emit, {
-  rules: { ...Object.fromEntries(AGENT_FIELDS.map((k) => [k, agentRule])), installation_id: installationRule }
+  rules: {
+    ...Object.fromEntries(AGENT_FIELDS.map((k) => [k, agentRule])),
+    installation_id: installationRule,
+    auto_reset_days: autoResetDaysRule
+  }
 })
-// Claim user_agent & originator so server/local validation errors show inside the upstream identity panel.
+// Claim user_agent & originator and automation fields so server/local validation errors show inside their own panels.
 const releaseUA = form.claim('user_agent', () => t('agent.title'))
 const releaseOrig = form.claim('originator', () => t('agent.title'))
+const releaseAuto = AUTOMATION_FIELDS.map((k) => form.claim(k, () => t('automation.panelTitle')))
 onScopeDispose(() => {
   releaseUA()
   releaseOrig()
+  for (const r of releaseAuto) r()
 })
 
 // CONTRACTS §23.5: the editor always passes accountType and proxyTicket.
@@ -168,8 +204,82 @@ const showFlow = computed(() => !fresh.value && (!hasCurrent.value || reauthOpen
 const freshSummary = computed(() => summarize(fresh.value as Record<string, unknown> | null))
 
 const planLabel = (plan: string) => planOf(t, plan)
-/** The stored plan and billing-period end (non-sensitive credential fields). */
-const currentSubscription = computed(() => ({ plan: current.value.plan, active_until: current.value.activeUntil }))
+/** The stored plan and billing-period end (non-sensitive credential fields), enriched with cached verified_at when known. */
+const currentSubscription = computed(() => ({
+  plan: current.value.plan,
+  active_until: current.value.activeUntil,
+  ...(props.account?.id ? { verified_at: subscriptionOf(props.account.id)?.verified_at } : {})
+}))
+
+// ------------------------------------------------------------------ automation policy & preview
+
+const automationDefaults = ref<AutomationDefaults>(cachedAutomationDefaults())
+const accountCredits = ref<CreditsSnapshot | null>(null)
+
+async function loadAccountAutomation(id: number | undefined) {
+  accountCredits.value = id ? (automationOf(id)?.credits ?? null) : null
+  if (!id || host.can?.('codex:view') !== true) return
+  try {
+    const res = await summarizeAutomation([id], false)
+    if (res?.defaults) {
+      setAutomationDefaults(res.defaults)
+      automationDefaults.value = cachedAutomationDefaults()
+    }
+    const summary = res?.accounts?.[String(id)]
+    if (summary) setAccountAutomation(id, summary)
+    if (props.account?.id === id) accountCredits.value = summary?.credits ?? null
+  } catch {
+    // Silent fallback when summary cache is unreachable.
+  }
+}
+
+onMounted(async () => {
+  if (host.can?.('codex:view') !== true) return
+  try {
+    const d = await fetchAutomationDefaults()
+    if (d) {
+      setAutomationDefaults(d)
+      automationDefaults.value = cachedAutomationDefaults()
+    }
+  } catch {
+    // Silent fallback to built-in / cached defaults.
+  }
+})
+
+watch(
+  () => props.account?.id,
+  (id) => {
+    void loadAccountAutomation(id)
+  },
+  { immediate: true }
+)
+
+const effectivePolicy = computed(() => resolveEffectivePolicy(effectiveModel.value, automationDefaults.value))
+const autoModeOptions = computed<SelectOption[]>(() => [
+  { value: 'inherit', label: t('automation.modeInherit') },
+  { value: 'on', label: t('automation.modeOn') },
+  { value: 'off', label: t('automation.modeOff') }
+])
+const thresholdDirOptions = computed<SelectOption[]>(() => [
+  { value: 'gte', label: t('automation.dirGte') },
+  { value: 'lte', label: t('automation.dirLte') }
+])
+const autoResetDaysInput = computed<string | number | null>(() => {
+  const raw = effectiveModel.value.auto_reset_days
+  return raw === undefined || raw === null || raw === '' ? null : (raw as string | number)
+})
+const autoResetDaysPlaceholder = computed(() =>
+  t('automation.daysPlaceholder', { days: formatDays(automationDefaults.value.auto_reset_days) })
+)
+const autoResetHintText = computed(() => autoResetFormHint(t, effectivePolicy.value))
+const autoCreditsHintText = computed(() => autoCreditsFormHint(t, effectivePolicy.value, accountCredits.value))
+const automationError = computed(
+  () =>
+    form.error('auto_reset_mode') ||
+    form.error('auto_reset_threshold_dir') ||
+    (effectivePolicy.value.auto_reset_mode !== 'on' ? form.error('auto_reset_days') : undefined) ||
+    form.error('auto_credits_mode')
+)
 
 function formatTime(ms: number | null): string {
   return ms ? host.i18n.formatDateTime(ms) : t('current.unknown')
@@ -269,6 +379,59 @@ function regenerateInstallationId() {
   prefillInstallationId.value = next
   emit('update:modelValue', { ...effectiveModel.value, installation_id: next })
   form.clearValidate('installation_id')
+}
+
+function onSelectAutoResetMode(raw: SelectOption['value']) {
+  const mode: AutoMode = raw === 'on' || raw === 'off' ? raw : 'inherit'
+  const next: Record<string, unknown> = { ...currentModelForEmit() }
+  if (mode === 'inherit') {
+    delete next.auto_reset_mode
+    delete next.auto_reset_threshold_dir
+    delete next.auto_reset_days
+  } else if (mode === 'off') {
+    next.auto_reset_mode = 'off'
+    delete next.auto_reset_threshold_dir
+    delete next.auto_reset_days
+  } else {
+    next.auto_reset_mode = 'on'
+  }
+  emitModelUpdate(next)
+  form.clearValidate(['auto_reset_mode', 'auto_reset_threshold_dir', 'auto_reset_days'])
+}
+
+function onSelectAutoResetDir(raw: SelectOption['value']) {
+  const dir: ThresholdDir = raw === 'lte' ? 'lte' : 'gte'
+  const next: Record<string, unknown> = {
+    ...currentModelForEmit(),
+    auto_reset_mode: 'on',
+    auto_reset_threshold_dir: dir
+  }
+  emitModelUpdate(next)
+  form.clearValidate('auto_reset_threshold_dir')
+}
+
+function onUpdateAutoResetDays(raw: string | number | FileList | null) {
+  const next: Record<string, unknown> = { ...currentModelForEmit(), auto_reset_mode: 'on' }
+  if (raw === null || raw === undefined || raw === '' || (typeof raw === 'string' && !raw.trim())) {
+    delete next.auto_reset_days
+    emitModelUpdate(next)
+    form.clearValidate('auto_reset_days')
+    return
+  }
+  next.auto_reset_days = typeof raw === 'number' ? raw : Number(raw)
+  emitModelUpdate(next)
+}
+
+function onSelectAutoCreditsMode(raw: SelectOption['value']) {
+  const mode: AutoMode = raw === 'on' || raw === 'off' ? raw : 'inherit'
+  const next: Record<string, unknown> = { ...currentModelForEmit() }
+  if (mode === 'inherit') {
+    delete next.auto_credits_mode
+  } else {
+    next.auto_credits_mode = mode
+  }
+  emitModelUpdate(next)
+  form.clearValidate('auto_credits_mode')
 }
 
 function openReauth() {
@@ -377,6 +540,78 @@ defineExpose({ validate })
             <SButton size="sm" variant="secondary" icon="refresh" data-testid="codex-installation-id-regenerate" @click="regenerateInstallationId">{{ t('agent.regenerateInstallationId') }}</SButton>
           </div>
         </SField>
+      </div>
+
+      <!-- Quota & Credits Automation Overrides -->
+      <div class="cx-panel" data-testid="codex-automation">
+        <div class="cx-panel-head cx-panel-head--between">
+          <span class="cx-title">{{ t('automation.panelTitle') }}</span>
+          <SBadge v-if="accountCredits" size="xs" tone="gray" class="cx-num" data-testid="codex-auto-credits-snapshot">
+            {{ creditsSnapshotText(t, accountCredits) }}
+          </SBadge>
+        </div>
+
+        <div class="cx-auto-block">
+          <div class="cx-panel-head cx-panel-head--between">
+            <span class="cx-auto-label">{{ t('automation.autoResetTitle') }}</span>
+            <SSegmented
+              :model-value="effectivePolicy.auto_reset_mode"
+              :options="autoModeOptions"
+              :aria-label="t('automation.autoResetTitle')"
+              size="sm"
+              data-testid="codex-auto-reset-mode"
+              @update:model-value="onSelectAutoResetMode"
+            />
+          </div>
+
+          <SField v-if="effectivePolicy.auto_reset_mode === 'on'" prop="auto_reset_days" size="sm">
+            <div class="cx-threshold-row">
+              <SSegmented
+                :model-value="effectivePolicy.effective_threshold_dir"
+                :options="thresholdDirOptions"
+                :aria-label="t('settings.autoResetThreshold')"
+                size="sm"
+                data-testid="codex-auto-reset-dir"
+                @update:model-value="onSelectAutoResetDir"
+              />
+              <SInput
+                :model-value="autoResetDaysInput"
+                type="number"
+                size="sm"
+                class="cx-days-input cx-num"
+                :min="0"
+                :max="7"
+                :step="0.5"
+                :placeholder="autoResetDaysPlaceholder"
+                :suffix="t('automation.daysUnit')"
+                data-testid="codex-auto-reset-days"
+                @update:model-value="onUpdateAutoResetDays"
+              />
+            </div>
+          </SField>
+
+          <SHint size="xs" data-testid="codex-auto-reset-hint">{{ autoResetHintText }}</SHint>
+        </div>
+
+        <div class="cx-divider" />
+
+        <div class="cx-auto-block">
+          <div class="cx-panel-head cx-panel-head--between">
+            <span class="cx-auto-label">{{ t('automation.autoCreditsTitle') }}</span>
+            <SSegmented
+              :model-value="effectivePolicy.auto_credits_mode"
+              :options="autoModeOptions"
+              :aria-label="t('automation.autoCreditsTitle')"
+              size="sm"
+              data-testid="codex-auto-credits-mode"
+              @update:model-value="onSelectAutoCreditsMode"
+            />
+          </div>
+
+          <SHint size="xs" data-testid="codex-auto-credits-hint">{{ autoCreditsHintText }}</SHint>
+        </div>
+
+        <SAlert v-if="automationError" tone="danger" dense data-testid="codex-automation-error">{{ automationError }}</SAlert>
       </div>
 
       <SAlert v-if="localError" tone="danger" dense data-testid="codex-validate-error">{{ localError }}</SAlert>

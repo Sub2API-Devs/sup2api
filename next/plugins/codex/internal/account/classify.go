@@ -1,6 +1,7 @@
 package account
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"slices"
@@ -15,11 +16,12 @@ import (
 )
 
 const (
-	authCooldown        = 5 * time.Minute
-	serverErrorCooldown = 10 * time.Second
+	authCooldown          = 5 * time.Minute
+	serverErrorCooldown   = 10 * time.Second
+	autoResetFailoverCool = 15 * time.Second
 
 	codeCodexUsageLimit = "usage_limit_reached"
-	// UsageLimitReason is the automatic-disable reason prefix cleared by LiftUsageLimit().
+	// UsageLimitReason is the automatic-disable reason for used-up free quota windows.
 	UsageLimitReason = "Codex usage limit reached"
 	reauthorizeHint  = "; refresh the token or authorize the account again"
 
@@ -52,13 +54,37 @@ var basePolicy = classify.Policy{
 	},
 }
 
-// ClassifyError classifies an upstream HTTP/WebSocket failure for core scheduling,
-// cooldown, automatic account disable, or direct client return.
+// ClassifyError classifies an upstream HTTP/WebSocket failure as a pure function
+// without per-account automation state.
 func ClassifyError(
 	in *pluginv1.ClassifyErrorRequest,
 	quotaHeaders []manifest.QuotaHeader,
 	now time.Time,
 ) (*pluginv1.ClassifyErrorResponse, error) {
+	return classifyWithService(context.Background(), nil, in, quotaHeaders, now)
+}
+
+// ClassifyError classifies an upstream HTTP/WebSocket failure with account-aware
+// Credits and automatic-reset anti-disable protections.
+func (s *Service) ClassifyError(
+	ctx context.Context,
+	in *pluginv1.ClassifyErrorRequest,
+	quotaHeaders []manifest.QuotaHeader,
+) (*pluginv1.ClassifyErrorResponse, error) {
+	return classifyWithService(ctx, s, in, quotaHeaders, s.now())
+}
+
+func classifyWithService(
+	ctx context.Context,
+	s *Service,
+	in *pluginv1.ClassifyErrorRequest,
+	quotaHeaders []manifest.QuotaHeader,
+	now time.Time,
+) (*pluginv1.ClassifyErrorResponse, error) {
+	id := in.GetAccount().GetId()
+	if s != nil && id > 0 {
+		s.UpsertAccountSettingsJSON(id, in.GetAccount().GetSettingsJson())
+	}
 	e := parseUpstreamError(in.GetBodyPrefix())
 	if rule, code, ok := forbiddenRule(in, e); ok {
 		resp := withClientCode(basePolicy.With(rule).Classify(now, in), in)
@@ -70,15 +96,120 @@ func ClassifyError(
 	if rule, ok := modelNotFoundRule(in, e); ok {
 		return withClientCode(basePolicy.With(rule).Classify(now, in), in), nil
 	}
+
 	l, ok := terminalLimit(in, e, quotaHeaders, now)
 	if !ok {
+		if s != nil && id > 0 && in.GetStatus() == http.StatusTooManyRequests {
+			policy := s.ResolvePolicy(id)
+			if policy.EffectiveAutoCredits && s.hasUsableCreditsFor429(ctx, id, in.GetHeaders()) {
+				return withClientCode(markWSSession(basePolicy.Classify(now, in), in), in), nil
+			}
+		}
 		until, full := UsedUpUntil(quotaHeaders, in, now)
 		if !full {
 			return withClientCode(markWSSession(basePolicy.Classify(now, in), in), in), nil
 		}
 		l = rateLimitWindow{reason: UsageLimitReason, until: until, src: "x-codex window reset"}
 	}
-	return withClientCode(classifyLimit(in, l, now), in), nil
+
+	resp := withClientCode(classifyLimit(in, l, now), in)
+	if s != nil && id > 0 && l.reason == UsageLimitReason {
+		if reset7dUnix, ok7d := s.extractFull7dResetFor429(in, quotaHeaders, l, now); ok7d {
+			policy := s.ResolvePolicy(id)
+			if _, okAuto := qualifiesForAutoReset(policy, 100, reset7dUnix, now.Unix()); okAuto {
+				cur, found := s.loadAutoResetState(ctx, id)
+				blocked := found && sameResetCycle(cur.CycleResetAt, reset7dUnix) &&
+					(cur.State == autoResetStateNoCredit || cur.State == autoResetStateFailed)
+				if !blocked {
+					s.MaybeTriggerAutoReset(ctx, id, reset7dUnix)
+					resp.Action = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
+					resp.AccountEffect = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
+					resp.CooldownUntilUnix = now.Add(autoResetFailoverCool).Unix()
+					resp.AutomaticState = nil
+				}
+			}
+		}
+	}
+	return resp, nil
+}
+
+func (s *Service) hasUsableCreditsFor429(ctx context.Context, id int64, headers map[string]string) bool {
+	hdrUnlimited := strings.ToLower(lookupHeader(headers, "x-codex-credits-unlimited"))
+	hdrHas := strings.ToLower(lookupHeader(headers, "x-codex-credits-has-credits"))
+	hdrBal := lookupHeader(headers, "x-codex-credits-balance")
+	if hdrUnlimited == "true" {
+		return true
+	}
+	if hdrHas == "true" {
+		return hdrBal == "" || parseBalancePositive(hdrBal)
+	}
+	if hdrHas == "false" || (hdrBal != "" && !parseBalancePositive(hdrBal)) {
+		return false
+	}
+	snap, ok := s.loadAccountCredits(ctx, id)
+	return ok && snap.Usable()
+}
+
+func (s *Service) extractFull7dResetFor429(
+	in *pluginv1.ClassifyErrorRequest,
+	quotaHeaders []manifest.QuotaHeader,
+	l rateLimitWindow,
+	now time.Time,
+) (int64, bool) {
+	id := in.GetAccount().GetId()
+	nowUnix := now.Unix()
+	var readings []manifest.QuotaReading
+	if len(quotaHeaders) > 0 {
+		get := func(name string) string { return lookupHeader(in.GetHeaders(), strings.ToLower(name)) }
+		readings = manifest.ReadQuotaHeaders(quotaHeaders, get, now)
+	}
+	for _, r := range readings {
+		if r.Key != "7d" {
+			continue
+		}
+		if r.Utilization < 100 {
+			return 0, false
+		}
+		if r.ResetsAt != nil && r.ResetsAt.After(now) {
+			return r.ResetsAt.Unix(), true
+		}
+		if obsReset, ok := s.observedFull7dResetUnix(id, nowUnix); ok {
+			return obsReset, true
+		}
+		if l.until.After(now) {
+			return l.until.Unix(), true
+		}
+		return 0, false
+	}
+	if obsReset, ok := s.observedFull7dResetUnix(id, nowUnix); ok {
+		return obsReset, true
+	}
+	if len(readings) == 0 && !s.observed7dKnownUnder100(id, nowUnix) && l.src != "default" && l.until.After(now) {
+		return l.until.Unix(), true
+	}
+	return 0, false
+}
+
+func (s *Service) observedFull7dResetUnix(id, nowUnix int64) (int64, bool) {
+	s.obsMu.RLock()
+	defer s.obsMu.RUnlock()
+	if wm := s.observedWindows[id]; wm != nil {
+		if w, ok := wm["7d"]; ok && !w.UtilizationUnknown && w.Utilization >= 100 && w.ResetsAtUnix > nowUnix {
+			return w.ResetsAtUnix, true
+		}
+	}
+	return 0, false
+}
+
+func (s *Service) observed7dKnownUnder100(id, nowUnix int64) bool {
+	s.obsMu.RLock()
+	defer s.obsMu.RUnlock()
+	if wm := s.observedWindows[id]; wm != nil {
+		if w, ok := wm["7d"]; ok && !w.UtilizationUnknown && w.Utilization < 100 && (w.ResetsAtUnix == 0 || w.ResetsAtUnix > nowUnix) {
+			return true
+		}
+	}
+	return false
 }
 
 func markWSSession(resp *pluginv1.ClassifyErrorResponse, in *pluginv1.ClassifyErrorRequest) *pluginv1.ClassifyErrorResponse {

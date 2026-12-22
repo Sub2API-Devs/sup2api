@@ -12,7 +12,7 @@ import (
 
 const (
 	// Version is the Codex plugin package version (manifest.json "version").
-	Version = "0.8.7"
+	Version = "0.8.8"
 	// OfficialVersion is the official codex-rs release version emulated on the wire.
 	OfficialVersion = persona.OfficialVersion
 	// Originator and LegacyOriginator expose default originator values.
@@ -54,9 +54,12 @@ const (
 	CodexScope             = acctpkg.CodexScope
 	RefreshReasonProactive = acctpkg.RefreshReasonProactive
 
-	// Agent-freeze route and metadata field constants.
-	DefaultAgentPath     = acctpkg.DefaultAgentPath
-	FrozenUserAgentField = acctpkg.FrozenUserAgentField
+	// Agent-freeze and automation route constants.
+	DefaultAgentPath       = acctpkg.DefaultAgentPath
+	AutomationDefaultsPath = acctpkg.AutomationDefaultsPath
+	AutomationSummaryPath  = acctpkg.AutomationSummaryPath
+	FrozenUserAgentField   = acctpkg.FrozenUserAgentField
+	AutoLimitClearPrefix   = acctpkg.AutoLimitClearPrefix
 )
 
 var (
@@ -73,16 +76,22 @@ var (
 
 // Public type aliases preserved for main.go, cmd/codex-freeze-agent, and integration tests.
 type (
-	Endpoints             = acctpkg.Endpoints
-	Settings              = persona.Settings
-	DefaultAgent          = acctpkg.DefaultAgent
-	DeviceStartResponse   = acctpkg.DeviceStartResponse
-	DevicePollResponse    = acctpkg.DevicePollResponse
-	CodexStartResponse    = acctpkg.CodexStartResponse
-	CodexExchangeResponse = acctpkg.CodexExchangeResponse
-	ResetCredit           = acctpkg.ResetCredit
-	ResetCreditsResponse  = acctpkg.ResetCreditsResponse
-	ResetConsumeResponse  = acctpkg.ResetConsumeResponse
-	ResetCount            = acctpkg.ResetCount
-	ResetSummaryResponse  = acctpkg.ResetSummaryResponse
+	Endpoints                 = acctpkg.Endpoints
+	Settings                  = persona.Settings
+	DefaultAgent              = acctpkg.DefaultAgent
+	DeviceStartResponse       = acctpkg.DeviceStartResponse
+	DevicePollResponse        = acctpkg.DevicePollResponse
+	CodexStartResponse        = acctpkg.CodexStartResponse
+	CodexExchangeResponse     = acctpkg.CodexExchangeResponse
+	ResetCredit               = acctpkg.ResetCredit
+	ResetCreditsResponse      = acctpkg.ResetCreditsResponse
+	ResetConsumeResponse      = acctpkg.ResetConsumeResponse
+	ResetCount                = acctpkg.ResetCount
+	ResetSummaryResponse      = acctpkg.ResetSummaryResponse
+	AutomationDefaults        = acctpkg.AutomationDefaults
+	AccountAutomationPolicy   = acctpkg.AccountAutomationPolicy
+	CreditsSnapshot           = acctpkg.CreditsSnapshot
+	AutoHistoryEntry          = acctpkg.AutoHistoryEntry
+	AccountAutomationSummary  = acctpkg.AccountAutomationSummary
+	AutomationSummaryResponse = acctpkg.AutomationSummaryResponse
 )

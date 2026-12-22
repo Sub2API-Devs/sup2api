@@ -50,7 +50,7 @@ const Rows = defineComponent({
   setup: (p) => () => h('div', p.ids.map((id) => h(CodexPlanBadge, { key: id, account: { id } })))
 })
 
-const SNAPSHOTS: Record<string, { plan?: string; active_until?: string }> = {
+const SNAPSHOTS: Record<string, { plan?: string; active_until?: string; verified_at?: number }> = {
   '1': { plan: 'plus', active_until: iso(NOW + 23 * DAY) },
   '2': { plan: 'pro', active_until: iso(NOW + 5 * DAY) },
   '3': { plan: 'prolite', active_until: iso(NOW + 5 * HOUR) },
@@ -60,7 +60,8 @@ const SNAPSHOTS: Record<string, { plan?: string; active_until?: string }> = {
   '7': { plan: 'free' },
   '8': { plan: 'plus' },
   '10': { plan: 'business', active_until: iso(NOW + 18 * DAY) },
-  '11': { plan: 'custom_tier_super_long' }
+  '11': { plan: 'custom_tier_super_long' },
+  '69': { plan: 'pro', active_until: iso(NOW - 2 * DAY), verified_at: Math.floor((NOW - HOUR) / 1000) }
 }
 
 async function mountRows(ids: number[]) {
@@ -105,11 +106,15 @@ describe('CodexPlanBadge', () => {
     expect(row(w, 1)).toMatchObject({ state: 'imminent', expiry: 'subscription.tomorrow', expiryTone: 'danger' })
   })
 
-  it('marks a passed end of a paid plan as to verify, with the original date in the title', async () => {
-    const w = await mountRows([5])
-    const r = row(w, 0)
-    expect(r).toMatchObject({ state: 'unverified', expiry: 'subscription.unverified', expiryTone: 'warning' })
-    expect(r.title).toContain(`subscription.unverifiedTitle:{"date":"at(${NOW - 3 * DAY})"}`)
+  it('marks a passed end of a paid plan as to verify when unverified since expiry, and active (plain gray) when verified upstream after expiry', async () => {
+    const w = await mountRows([5, 69])
+    const rUnverified = row(w, 0)
+    expect(rUnverified).toMatchObject({ state: 'unverified', expiry: 'subscription.unverified', expiryTone: 'warning' })
+    expect(rUnverified.title).toContain(`subscription.unverifiedTitle:{"date":"at(${NOW - 3 * DAY})"}`)
+
+    const rActive = row(w, 1)
+    expect(rActive).toMatchObject({ state: 'active', plan: 'plan.pro', planTone: 'accent', expiry: 'subscription.active', expiryTone: null })
+    expect(rActive.title).toContain(`subscription.activeTitle:{"date":"at(${NOW - 2 * DAY})"}`)
   })
 
   it('says a free plan after a paid period has ended, and shows a never-paid free plan alone', async () => {
@@ -213,6 +218,17 @@ describe('CodexSubscriptionCard', () => {
     expect(exp.attributes('data-state')).toBe('unverified')
     expect(exp.text()).toContain('subscription.unverifiedDetail')
     expect(exp.find('.cx-strike').exists()).toBe(true)
+  })
+
+  it('shows active detail without strikethrough when a paid plan was verified after its billing date', async () => {
+    setHost(fakeHost({ '69': SNAPSHOTS['69'] }))
+    wrapper = mount(CodexSubscriptionCard, { props: { accountId: 69 } })
+    await flushPromises()
+    const exp = wrapper.get('[data-testid="codex-subscription-expiry"]')
+    expect(exp.attributes('data-state')).toBe('active')
+    expect(exp.text()).toContain('subscription.activeDetail')
+    expect(exp.find('.cx-strike').exists()).toBe(false)
+    expect(exp.findComponent(SBadge).exists()).toBe(false)
   })
 
   it('is hidden and asks nothing without codex:view', async () => {
