@@ -6,14 +6,15 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use super::events::{
-    ObservedImageGenCall, ObservedToolCall, ObservedWebSearchCall, TurnStartedEvent, TurnTools,
-    TurnUsage, WsTiming,
+    ObservedImageGenCall, ObservedRateLimits, ObservedToolCall, ObservedWebSearchCall,
+    TurnStartedEvent, TurnTools, TurnUsage, WsTiming,
 };
 use super::obs_ctx::ObsCtx;
 pub(crate) use super::stream_recorder::extract_error_code;
 use super::stream_recorder::{
-    is_structural_event_kind, item_is_assistant_message, item_records_ttft, json_header_value,
-    parse_ws_timing, StreamEventsRecorder, WS_TIMING_KIND,
+    extract_rate_limits_from_json_headers, is_structural_event_kind, item_is_assistant_message,
+    item_records_ttft, json_header_value, parse_rate_limits_event, parse_ws_timing,
+    StreamEventsRecorder, RATE_LIMITS_KIND, WS_TIMING_KIND,
 };
 use super::tool_classify::classify_tool_item;
 use super::WireTap;
@@ -53,6 +54,7 @@ pub(crate) struct TurnAccumulator {
     pub(super) saw_output_item_done: bool,
     pub(super) stream_events: StreamEventsRecorder,
     pub(super) reasoning: ReasoningAnchorExtractor,
+    pub(super) rate_limits: ObservedRateLimits,
     pub(crate) interrupt_requested: bool,
 }
 
@@ -106,6 +108,7 @@ impl TurnAccumulator {
             saw_output_item_done: false,
             stream_events: StreamEventsRecorder::default(),
             reasoning: ReasoningAnchorExtractor::default(),
+            rate_limits: ObservedRateLimits::default(),
             interrupt_requested: false,
         }
     }
@@ -231,6 +234,9 @@ impl TurnAccumulator {
             if let Some(etag) = json_header_value(headers, "x-models-etag") {
                 self.models_etag = Some(etag);
             }
+            if let Some(rl) = extract_rate_limits_from_json_headers(headers) {
+                self.rate_limits.merge_from(rl);
+            }
         }
         self.maybe_emit_turn_started(tap);
     }
@@ -300,6 +306,10 @@ impl TurnAccumulator {
             }
             WS_TIMING_KIND => {
                 parse_ws_timing(ev, &mut self.ws_timing);
+                false
+            }
+            RATE_LIMITS_KIND => {
+                parse_rate_limits_event(ev, &mut self.rate_limits);
                 false
             }
             "response.created" => {

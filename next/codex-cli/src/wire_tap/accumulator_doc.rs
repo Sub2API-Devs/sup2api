@@ -162,6 +162,7 @@ impl TurnAccumulator {
             image_generation_ids: self.image_generation_ids,
             stream_events: self.stream_events.into_summary(),
             reasoning_items: self.reasoning.into_items(),
+            rate_limits: self.rate_limits.into_option(),
         }
     }
 }
