@@ -1186,26 +1186,30 @@ func TestTelemetryAdapterBackgroundRefreshAndAccountEventsSync(t *testing.T) {
 	if tok, ok := readAuthToken(); !ok || tok != "at-v2" {
 		t.Fatalf("cli:auth:919 after background ParseRefreshResponse = %q (ok=%v), want at-v2", tok, ok)
 	}
-	if _, err := n1.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
+	if resp, err := n1.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
 		Events: []*pluginv1.Event{
-			{Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","type":"codex_oauth","name":"a"}`},
-			{Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","changed_fields":["name","proxy.real_ip"]}`},
-			{Type: "account.deleted", PayloadJson: `{"account_id":919,"plugin_key":"anthropic"}`},
+			{Id: 101, Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","type":"codex_oauth","name":"a"}`},
+			{Id: 102, Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","changed_fields":["name","proxy.real_ip"]}`},
+			{Id: 103, Type: "account.deleted", PayloadJson: `{"account_id":919,"plugin_key":"anthropic"}`},
 		},
 	}); err != nil {
 		t.Fatalf("OnEvents harmless updates: %v", err)
+	} else if resp.GetAckedThroughId() != 103 {
+		t.Fatalf("OnEvents AckedThroughId = %d, want 103", resp.GetAckedThroughId())
 	}
 	if tok, ok := readAuthToken(); !ok || tok != "at-v2" {
 		t.Fatalf("cli:auth:919 after refresh/harmless account.updated = %q (ok=%v), want at-v2", tok, ok)
 	}
 
 	// 3. Proxy change via account.updated (e.g. proxy.host or proxy_id) immediately invalidates cli:auth:919!
-	if _, err := n1.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
+	if resp, err := n1.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
 		Events: []*pluginv1.Event{
-			{Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","changed_fields":["proxy.host"]}`},
+			{Id: 104, Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","changed_fields":["proxy.host"]}`},
 		},
 	}); err != nil {
 		t.Fatalf("OnEvents proxy.host update: %v", err)
+	} else if resp.GetAckedThroughId() != 104 {
+		t.Fatalf("OnEvents AckedThroughId = %d, want 104", resp.GetAckedThroughId())
 	}
 	if tok, ok := readAuthToken(); ok || tok != "" {
 		t.Fatalf("expected cli:auth:919 invalidated on proxy.host change, still got %q", tok)
@@ -1224,12 +1228,14 @@ func TestTelemetryAdapterBackgroundRefreshAndAccountEventsSync(t *testing.T) {
 	if tok, ok := readAuthToken(); !ok || tok != "at-v2" {
 		t.Fatalf("re-seeded cli:auth:919 = %q (ok=%v)", tok, ok)
 	}
-	if _, err := n2.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
+	if resp, err := n2.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
 		Events: []*pluginv1.Event{
-			{Type: "account.status_changed", PayloadJson: `{"account_id":919,"plugin_key":"codex","status":"disabled"}`},
+			{Id: 105, Type: "account.status_changed", PayloadJson: `{"account_id":919,"plugin_key":"codex","status":"disabled"}`},
 		},
 	}); err != nil {
 		t.Fatalf("OnEvents disabled: %v", err)
+	} else if resp.GetAckedThroughId() != 105 {
+		t.Fatalf("OnEvents AckedThroughId = %d, want 105", resp.GetAckedThroughId())
 	}
 	if tok, ok := readAuthToken(); ok || tok != "" {
 		t.Fatalf("expected cli:auth:919 purged on status=disabled, still got %q", tok)

@@ -1147,7 +1147,7 @@
    - **不发浏览器 OAuth 的二次 `token-exchange`（`obtain_api_key`）**：官方 `login_server_e2e.rs:230-233` 已把它标为待移除的旧遗留流程；ChatGPT 订阅模式（`AuthMode::Chatgpt`）完全不用换回的 API Key，设备码登录（`device_code_auth.rs:226`）也不发。省略它，慢代理就拖不垮授权码已被消费的登录会话，也不会在绑定了 Platform 组织的账号上签发用不到的孤儿 API Key。
    - **保存账号、定时刷额度、测试连接、`modelcheck` 探测都不旁路唤醒后台客户端进程**：官方 `codex login` 子命令（`cli/src/login.rs:201-212`）凭证落盘后直接退出，不发握手。网关只在真实对话流量经 `RecordDispatchedTurn` 进来时拉起 `OwnerSupervisor`，避免批量导入/编辑账号或周期性探测造成“进程启动 + 15 分钟心跳 + 零对话事件”的异常特征，也让空闲账号在 Redis 里不驻留明文令牌。
 
-## 56. 0.8.5：回放推理块 `item_id` 精准核验、错配修复与伪造剥离（2026-12-22；同步更新 `codex` 插件与 `sub2api-codex-cli` 0.179.0，`hostCompat` 仍为 `>=0.3.21 <0.4.0`；无数据库迁移，可滚动/热升级）
+## 56. 0.8.5 / 0.8.6：回放推理块 `item_id` 精准核验、错配修复、伪造剥离与 `OnEvents` 游标确认修复（2026-12-22；同步更新 `codex` 插件与 `sub2api-codex-cli` 0.179.0，`hostCompat` 仍为 `>=0.3.21 <0.4.0`；无数据库迁移，可滚动/热升级）
 
 1. **上游校验机制与线上报错根因**：
    - OpenAI 在签发 `reasoning.encrypted_content`（Fernet 密文 `gAAAA...`）时将推理块生成时的原始 `item_id`（`rs_...`）封装在密文内部。多轮回放 `input[]` 时，若请求中的 `reasoning` 对象携带外层 `"id"`，上游会校验 `密文内嵌 item_id == 外层 item.id`，不一致即返回 `400 invalid_encrypted_content`（`Encrypted content item_id did not match the target item id`）；在 `store: false` 模式下若省略外层 `"id"`，上游直接从密文内部还原 `item_id`。
@@ -1158,3 +1158,5 @@
      - **官方原生客户端正常回放**：`enc_hash` 命中缓存且 `id` 一致 → 原样保留 `"id": "rs_..."`，字节特征与官方 `codex-rs` 完全一致；无状态协议转换回填（`BackfillReasoningContext`）的推理块同样自动补回真实 `"id": "rs_..."` 且保证 `"type"` 在前、`"id"` 在后；
      - **同会话错配或伪造 `rs_` ID**：`enc_hash` 命中缓存但外层 `id` 不匹配 → 自动原地修复为该密文对应的真实 `rs_id`；
      - **跨渠道切流 / 隔天冷恢复的未知密文或跨账号故障切换（`ForceSalted`）**：无法由当前线程缓存核实归属（或明确跨账号切换）时剥离外层 `"id"`、保留有效 `encrypted_content`，交由上游从密文内部水合，彻底消除 `400` 报错。
+3. **修复 `OnEvents` 漏填 `AckedThroughId` 导致账号变更事件重投死信（0.8.6，修复 0.8.3 起问题）**：
+   - `internal/codex/routes.go` 的 `OnEvents` 在消费完 `account.updated` / `account.status_changed` / `account.deleted` 批次后返回批次最大事件 ID（`AckedThroughId`），消除核心事件投递器因 `plugin acknowledged through id 0, not past cursor` 重复退避重投并写入 `plugin_event_deadletters` 的问题。

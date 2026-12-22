@@ -30,10 +30,17 @@ func (p *Plugin) OnBroadcast(ctx context.Context, in *pluginv1.OnBroadcastReques
 
 // OnEvents implements pluginsdk.EventHandler.
 func (p *Plugin) OnEvents(ctx context.Context, in *pluginv1.OnEventsRequest) (*pluginv1.OnEventsResponse, error) {
-	if err := p.sim.HandleEvents(ctx, in.GetEvents()); err != nil {
+	events := in.GetEvents()
+	if err := p.sim.HandleEvents(ctx, events); err != nil {
 		return nil, err
 	}
-	return &pluginv1.OnEventsResponse{}, nil
+	var acked int64
+	for _, ev := range events {
+		if id := ev.GetId(); id > acked {
+			acked = id
+		}
+	}
+	return &pluginv1.OnEventsResponse{AckedThroughId: acked}, nil
 }
 
 var (
