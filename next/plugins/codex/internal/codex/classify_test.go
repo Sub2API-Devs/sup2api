@@ -349,18 +349,21 @@ func TestClassifyErrorRelogin(t *testing.T) {
 	}
 }
 
-// TestSpendLimitNotLiftedByUsage: the clear a recovered usage query or an
-// official reset sends (liftUsageLimit) lifts a usage limit's disable and
-// cooldown, not a spend cap's.
+// TestAutoLimitsLiftedByUsageButAuthAndForbiddenPreserved verifies that
+// LiftUsageLimit ("Codex ") lifts usage, spend, and quota 429 disables once
+// usage recovers, while 401/403 disables are never matched by the clear prefix.
 func TestSpendLimitNotLiftedByUsage(t *testing.T) {
 	p := newTestPlugin(DefaultEndpoints)
 	prefix := liftUsageLimit().GetClearReasonPrefix()
+	if prefix != AutoLimitClearPrefix {
+		t.Fatalf("ClearReasonPrefix = %q, want %q", prefix, AutoLimitClearPrefix)
+	}
 	for body, lifted := range map[string]bool{
 		`{"error":{"type":"usage_limit_reached"}}`:                              true,
-		`{"error":{"type":"usage_limit_reached","code":"spend_limit_reached"}}`: false,
-		`{"error":{"type":"insufficient_quota"}}`:                               false,
-		`{"error":{"code":"credit_balance_exhausted"}}`:                         false,
-		`{"error":{"type":"usage_not_included"}}`:                               false,
+		`{"error":{"type":"usage_limit_reached","code":"spend_limit_reached"}}`: true,
+		`{"error":{"type":"insufficient_quota"}}`:                               true,
+		`{"error":{"code":"credit_balance_exhausted"}}`:                         true,
+		`{"error":{"type":"usage_not_included"}}`:                               true,
 	} {
 		r, err := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
 			Account: account(TypeDevice, `{}`), Status: 429, BodyPrefix: []byte(body),
@@ -370,6 +373,25 @@ func TestSpendLimitNotLiftedByUsage(t *testing.T) {
 		}
 		if got := strings.HasPrefix(r.GetAutomaticState().GetReason(), prefix) && strings.HasPrefix(r.GetReason(), prefix); got != lifted {
 			t.Fatalf("%s: lifted by the usage clear = %v, want %v", body, got, lifted)
+		}
+	}
+	for _, tc := range []struct {
+		status int32
+		body   string
+	}{
+		{401, `{"detail":"Unauthorized"}`},
+		{403, `{"error":{"code":"daybreak_red_strong_session_required"}}`},
+		{403, `{"detail":{"code":"codex_workspace_access_denied","message":"no access"}}`},
+		{403, `{"error":{"code":"invalid_workspace_selected"}}`},
+	} {
+		r, err := p.ClassifyError(context.Background(), &pluginv1.ClassifyErrorRequest{
+			Account: account(TypeDevice, `{}`), Status: tc.status, BodyPrefix: []byte(tc.body),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(r.GetReason(), prefix) {
+			t.Fatalf("status %d %s reason %q must not match clear prefix %q", tc.status, tc.body, r.GetReason(), prefix)
 		}
 	}
 }

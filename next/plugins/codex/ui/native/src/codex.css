@@ -274,3 +274,67 @@
 .cx-strike {
   text-decoration: line-through;
 }
+
+/* ---- quota & credits automation (CodexSettings / CodexAuthForm / CodexResetTab) */
+.cx-auto-threshold {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  width: 100%;
+  max-width: 44rem;
+}
+.cx-auto-threshold--dim {
+  opacity: 0.78;
+}
+.cx-threshold-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.cx-days-input {
+  width: 9.5rem;
+}
+.cx-auto-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.cx-auto-label {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: rgb(var(--fg));
+}
+.cx-divider {
+  height: 1px;
+  background: rgb(var(--line));
+  margin: 0.125rem 0;
+}
+.cx-auto-status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+.cx-history-empty {
+  font-size: 0.75rem;
+}
+.cx-history-list {
+  background: rgb(var(--surface));
+}
+.cx-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.5rem 0.875rem;
+}
+.cx-history-item + .cx-history-item {
+  border-top: 1px solid rgb(var(--line));
+}
+.cx-history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}

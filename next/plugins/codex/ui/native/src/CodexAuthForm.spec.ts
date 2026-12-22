@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { ApiError, type PluginHost } from '@sub2api/host'
 import CodexAuthForm from './CodexAuthForm.vue'
+import { invalidateAutomation } from './automation'
 import { setHost } from './host'
 import { UUID_V4 } from './settings'
 
@@ -65,6 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
+  invalidateAutomation()
   setHost(null)
   vi.useRealTimers()
 })
@@ -845,5 +847,221 @@ describe('CodexAuthForm: proxy ticket', () => {
       expect(w.get('[data-testid="codex-current"]').text()).toContain(expected)
       w.unmount()
     }
+  })
+})
+
+describe('CodexAuthForm: quota & credits automation panel', () => {
+  function hostWithAutomation(
+    defaultsReply: () => unknown = () => ({
+      auto_reset_enabled: true,
+      auto_reset_threshold_dir: 'lte',
+      auto_reset_days: 4,
+      auto_credits_enabled: false
+    }),
+    summaryReply: (body: any) => unknown = () => ({
+      defaults: defaultsReply(),
+      accounts: {}
+    })
+  ): PluginHost {
+    const get = vi.fn(async (path: string) => {
+      calls.push({ path, body: undefined })
+      const r = path === '/automation/defaults' ? defaultsReply() : new Error(`unexpected GET ${path}`)
+      if (r instanceof Error) throw r
+      return r
+    })
+    const post = vi.fn(async (path: string, body?: any) => {
+      calls.push({ path, body })
+      const r = path === '/automation/summary' ? summaryReply(body) : answer(path, body)
+      if (r instanceof Error) throw r
+      return r
+    })
+    return {
+      t: (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key),
+      i18n: { locale: ref('en'), formatDateTime: (v: unknown) => `T(${Number(v)})`, t: (k: string) => k, text: (v: unknown) => String(v ?? '') },
+      can: (p: string) => p === 'codex:view',
+      pluginApi: { get, post, put: vi.fn(), patch: vi.fn(), delete: vi.fn() }
+    } as unknown as PluginHost
+  }
+
+  it('loads global defaults and account credits snapshot on edit without dirtying v-model, and falls back silently on failure', async () => {
+    setHost(
+      hostWithAutomation(
+        () => ({ auto_reset_enabled: true, auto_reset_threshold_dir: 'lte', auto_reset_days: 4, auto_credits_enabled: false }),
+        () => ({
+          defaults: { auto_reset_enabled: true, auto_reset_threshold_dir: 'lte', auto_reset_days: 4, auto_credits_enabled: false },
+          accounts: {
+            '152': {
+              policy: {
+                auto_reset_mode: 'inherit',
+                auto_credits_mode: 'inherit',
+                effective_auto_reset: true,
+                effective_threshold_dir: 'lte',
+                effective_days: 4,
+                effective_auto_credits: false
+              },
+              credits: { has_credits: true, unlimited: false, balance: '185.5', updated_at: 100 }
+            }
+          }
+        })
+      )
+    )
+    const loaded = { access_token: '******', email: 'pro@example.com' }
+    const w = mountForm({ mode: 'edit', account: { id: 152, type: 'codex_oauth' }, accountType: { type: 'codex_oauth' }, modelValue: loaded })
+    await flushPromises()
+
+    // Edit mode reuses defaults from POST /automation/summary without firing a duplicate GET /automation/defaults!
+    expect(calls.map((c) => c.path)).toEqual(['/automation/summary'])
+    expect(w.emitted('update:modelValue')).toBeUndefined()
+    expect(w.get('[data-testid="codex-auto-credits-snapshot"]').text()).toContain('185.5')
+    expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.resetHintInheritOn')
+    expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.ruleLte')
+    expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('4')
+    w.unmount()
+
+    // Create mode (!account?.id) fetches GET /automation/defaults once without calling POST /automation/summary!
+    calls = []
+    invalidateAutomation()
+    const wCreate = mountForm({ mode: 'create', accountType: { type: 'codex_oauth' } })
+    await flushPromises()
+    expect(calls.map((c) => c.path)).toEqual(['/automation/defaults'])
+    expect(wCreate.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.resetHintInheritOn')
+    expect(wCreate.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('4')
+    wCreate.unmount()
+
+    // Failing endpoints silently fall back to built-in off / gte / 3 / off
+    invalidateAutomation()
+    setHost(
+      hostWithAutomation(
+        () => new Error('down'),
+        () => new Error('down')
+      )
+    )
+    const w2 = mountForm({ mode: 'edit', account: { id: 153, type: 'codex_oauth' }, accountType: { type: 'codex_oauth' }, modelValue: loaded })
+    await flushPromises()
+    expect(w2.get('[data-testid="codex-auto-reset-hint"]').text()).toBe('automation.resetHintInheritOff')
+    expect(w2.find('[data-testid="codex-auto-credits-snapshot"]').exists()).toBe(false)
+  })
+
+  it('switches 3-state auto-reset and auto-credits modes, cleans override keys on inherit/off, and validates days in 0..7', async () => {
+    setHost(hostWithAutomation())
+    const loaded = { access_token: '******', email: 'pro@example.com' }
+    const w = mountForm({ mode: 'edit', account: { id: 15, type: 'codex_device' }, accountType: { type: 'codex_device' }, modelValue: loaded })
+    await flushPromises()
+
+    expect(w.find('[data-testid="codex-auto-reset-days"]').exists()).toBe(false)
+
+    // Switch auto-reset -> 'on': expands threshold controls with global placeholder (4)
+    await w.get('[data-testid="codex-auto-reset-mode"] input[value="on"]').setValue(true)
+    expect(lastValue(w)).toEqual({ ...loaded, auto_reset_mode: 'on' })
+    await w.setProps({ modelValue: lastValue(w) })
+
+    const daysInput = w.get('[data-testid="codex-auto-reset-days"]')
+    expect(daysInput.attributes('placeholder')).toBe('automation.daysPlaceholder:{"days":"4"}')
+
+    // Switch dir -> 'gte' and set days -> 2.5
+    await w.get('[data-testid="codex-auto-reset-dir"] input[value="gte"]').setValue(true)
+    await w.setProps({ modelValue: lastValue(w) })
+    await w.get('[data-testid="codex-auto-reset-days"]').setValue('2.5')
+    expect(lastValue(w)).toEqual({
+      ...loaded,
+      auto_reset_mode: 'on',
+      auto_reset_threshold_dir: 'gte',
+      auto_reset_days: 2.5
+    })
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.resetHintOverrideOn')
+    expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.ruleGte')
+    expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('2.5')
+    expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(true)
+
+    // Out-of-range days (e.g. 8) fails validation
+    await w.get('[data-testid="codex-auto-reset-days"]').setValue('8')
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(false)
+    expect(w.get('[data-testid="codex-automation"]').text()).toContain('automation.invalidDays')
+
+    // Clearing days input deletes auto_reset_days (inherits global days) and passes validation
+    await w.get('[data-testid="codex-auto-reset-days"]').setValue('')
+    expect('auto_reset_days' in lastValue(w)!).toBe(false)
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(await (w.vm as unknown as { validate(): Promise<boolean> }).validate()).toBe(true)
+
+    // Switch auto-reset -> 'off': writes 'off' and deletes threshold override keys
+    await w.get('[data-testid="codex-auto-reset-mode"] input[value="off"]').setValue(true)
+    expect(lastValue(w)).toEqual({ ...loaded, auto_reset_mode: 'off' })
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.find('[data-testid="codex-auto-reset-days"]').exists()).toBe(false)
+    expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toBe('automation.resetHintOverrideOff')
+
+    // Switch auto-reset -> 'inherit': deletes auto_reset_mode too so JSON stays clean
+    await w.get('[data-testid="codex-auto-reset-mode"] input[value="inherit"]').setValue(true)
+    expect(lastValue(w)).toEqual(loaded)
+
+    // Switch auto-credits -> 'on' -> 'off' -> 'inherit'
+    await w.setProps({ modelValue: lastValue(w) })
+    await w.get('[data-testid="codex-auto-credits-mode"] input[value="on"]').setValue(true)
+    expect(lastValue(w)).toEqual({ ...loaded, auto_credits_mode: 'on' })
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.get('[data-testid="codex-auto-credits-hint"]').text()).toContain('automation.creditsHintOverrideOn')
+
+    await w.get('[data-testid="codex-auto-credits-mode"] input[value="off"]').setValue(true)
+    expect(lastValue(w)).toEqual({ ...loaded, auto_credits_mode: 'off' })
+    await w.setProps({ modelValue: lastValue(w) })
+    expect(w.get('[data-testid="codex-auto-credits-hint"]').text()).toContain('automation.creditsHintOverrideOff')
+
+    await w.get('[data-testid="codex-auto-credits-mode"] input[value="inherit"]').setValue(true)
+    expect(lastValue(w)).toEqual(loaded)
+  })
+
+  it('preserves edited automation overrides across re-authorization and undo (Authorize again)', async () => {
+    answer = (path) => {
+      if (path === '/auth/codex/start') return { session_id: 'w9', authorize_url: 'https://auth.openai.com/a' }
+      if (path === '/auth/codex/exchange') return { credentials: OAUTH_CREDS }
+      throw new Error(`unexpected ${path}`)
+    }
+    const masked = { access_token: '******', refresh_token: '******', email: 'old@example.com' }
+    const w = mountForm({
+      mode: 'edit',
+      account: { id: 99, type: 'codex_oauth' },
+      accountType: { type: 'codex_oauth' },
+      modelValue: { ...masked }
+    })
+
+    // Operator configures automation overrides before re-authorizing
+    await w.get('[data-testid="codex-auto-reset-mode"] input[value="on"]').setValue(true)
+    await w.setProps({ modelValue: lastValue(w) })
+    await w.get('[data-testid="codex-auto-reset-dir"] input[value="lte"]').setValue(true)
+    await w.setProps({ modelValue: lastValue(w) })
+    await w.get('[data-testid="codex-auto-reset-days"]').setValue('1.5')
+    await w.setProps({ modelValue: lastValue(w) })
+    await w.get('[data-testid="codex-auto-credits-mode"] input[value="on"]').setValue(true)
+    await w.setProps({ modelValue: lastValue(w) })
+
+    // Complete re-authorization -> new tokens merged, all 4 automation fields kept intact!
+    await w.get('[data-testid="codex-reauth"]').trigger('click')
+    await w.get('[data-testid="codex-oauth-start"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-testid="codex-oauth-callback"]').setValue(`${CALLBACK}?code=c&state=s`)
+    await w.get('[data-testid="codex-oauth-complete"]').trigger('click')
+    await flushPromises()
+
+    const expectedAuto = {
+      auto_reset_mode: 'on',
+      auto_reset_threshold_dir: 'lte',
+      auto_reset_days: 1.5,
+      auto_credits_mode: 'on'
+    }
+    expect(lastValue(w)).toEqual({
+      ...OAUTH_CREDS,
+      ...expectedAuto
+    })
+    await w.setProps({ modelValue: lastValue(w) })
+
+    // Undo re-authorization ("Authorize again") -> restores masked tokens AND keeps edited automation overrides!
+    await w.get('[data-testid="codex-again"]').trigger('click')
+    expect(lastValue(w)).toEqual({
+      ...masked,
+      ...expectedAuto
+    })
   })
 })

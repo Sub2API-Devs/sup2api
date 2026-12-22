@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agentOf, callbackShape, CODEX_FIELDS, DEFAULT_POLL_MS, formatCountdown, formatUnknownPlanLabel, generateUUIDv4, hasAccessToken, KNOWN_PLANS, mergeCredentials, MIN_POLL_SECONDS, normalizePlanType, pollDelay, revertAuthorizedCredentials, summarize, withAgent } from './flow'
+import { agentOf, AUTOMATION_FIELDS, callbackShape, CODEX_FIELDS, DEFAULT_POLL_MS, formatCountdown, formatUnknownPlanLabel, generateUUIDv4, hasAccessToken, KNOWN_PLANS, mergeCredentials, MIN_POLL_SECONDS, normalizePlanType, pollDelay, revertAuthorizedCredentials, summarize, withAgent } from './flow'
 import { UUID_V4 } from './settings'
 
 describe('withAgent', () => {
@@ -11,6 +11,28 @@ describe('withAgent', () => {
 
   it('a re-authorization keeps them', () => {
     expect(mergeCredentials({ access_token: '******', user_agent: 'ua', originator: 'or' }, { access_token: 'at' })).toEqual({ access_token: 'at', user_agent: 'ua', originator: 'or' })
+  })
+
+  it('preserves all 4 automation override fields across re-authorization and undo', () => {
+    expect(AUTOMATION_FIELDS).toEqual(['auto_reset_mode', 'auto_reset_threshold_dir', 'auto_reset_days', 'auto_credits_mode'])
+    const auto = {
+      auto_reset_mode: 'on',
+      auto_reset_threshold_dir: 'lte',
+      auto_reset_days: 2.5,
+      auto_credits_mode: 'off'
+    }
+    expect(withAgent({ access_token: '******' }, auto)).toEqual({ access_token: '******', ...auto })
+    expect(mergeCredentials({ access_token: '******', ...auto }, { access_token: 'at', email: 'me@x.com' })).toEqual({
+      access_token: 'at',
+      email: 'me@x.com',
+      ...auto
+    })
+    // Reverting after operator cleared overrides back to inherit does not revive stale overrides from original
+    const original = { access_token: '******', ...auto }
+    expect(revertAuthorizedCredentials(original, { access_token: 'at', auto_credits_mode: 'on' }, { access_token: 'at' })).toEqual({
+      access_token: '******',
+      auto_credits_mode: 'on'
+    })
   })
 })
 

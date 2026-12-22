@@ -14,6 +14,7 @@ import (
 const (
 	openAIAuthClaim    = "https://api.openai.com/auth"
 	openAIProfileClaim = "https://api.openai.com/profile"
+	tokenMaxTTLSeconds = 10 * 86400
 )
 
 // JWTIdentity holds non-authoritative account metadata extracted from OpenAI
@@ -24,30 +25,44 @@ type JWTIdentity struct {
 	PlanType  string
 	FedRAMP   bool
 	ExpiresAt int64
+	IssuedAt  int64
 	// SubscriptionActiveUntil is the end of the current ChatGPT billing
-	// period (chatgpt_subscription_active_until) as RFC 3339 UTC, read only
-	// from idToken's auth claim; "" when absent or malformed.
+	// period (chatgpt_subscription_active_until) as RFC 3339 UTC, choosing
+	// the newer valid timestamp across idToken and accessToken; "" when absent.
 	SubscriptionActiveUntil string
 }
 
 // ParseJWTIdentity extracts Email, AccountID (chatgpt_account_id), normalized
-// PlanType (chatgpt_plan_type), FedRAMP flag, SubscriptionActiveUntil, and
-// access-token ExpiresAt. Claims from idToken take priority over accessToken;
-// FedRAMP and SubscriptionActiveUntil are read strictly from idToken's auth claim.
+// PlanType (chatgpt_plan_type), FedRAMP flag (idToken only), SubscriptionActiveUntil
+// (newer valid timestamp across idToken and accessToken), IssuedAt, and ExpiresAt.
 func ParseJWTIdentity(idToken, accessToken string) JWTIdentity {
 	var id JWTIdentity
+	var idUntil, atUntil string
 	if idClaims, ok := oauthutil.DecodeJWTClaims(idToken); ok && idClaims != nil {
 		id.fillFromClaims(idClaims)
 		if auth, _ := idClaims[openAIAuthClaim].(map[string]any); auth != nil {
 			id.FedRAMP, _ = auth["chatgpt_account_is_fedramp"].(bool)
-			id.SubscriptionActiveUntil = NormalizeSubscriptionTime(claimString(auth, "chatgpt_subscription_active_until"))
+			idUntil = NormalizeSubscriptionTime(claimString(auth, "chatgpt_subscription_active_until"))
+		}
+		if iat, okIat := oauthutil.ParseExpiresAt(idClaims["iat"]); okIat && iat > id.IssuedAt {
+			id.IssuedAt = iat
 		}
 	}
 	if atClaims, ok := oauthutil.DecodeJWTClaims(accessToken); ok && atClaims != nil {
 		id.fillFromClaims(atClaims)
+		if auth, _ := atClaims[openAIAuthClaim].(map[string]any); auth != nil {
+			atUntil = NormalizeSubscriptionTime(claimString(auth, "chatgpt_subscription_active_until"))
+		}
 		if exp, okExp := oauthutil.ParseExpiresAt(atClaims["exp"]); okExp {
 			id.ExpiresAt = exp
 		}
+		if iat, okIat := oauthutil.ParseExpiresAt(atClaims["iat"]); okIat && iat > id.IssuedAt {
+			id.IssuedAt = iat
+		}
+	}
+	id.SubscriptionActiveUntil = newerSubscriptionTime(idUntil, atUntil)
+	if id.IssuedAt <= 0 && id.ExpiresAt > 0 {
+		id.IssuedAt = max(id.ExpiresAt-tokenMaxTTLSeconds, 0)
 	}
 	return id
 }
@@ -58,6 +73,22 @@ func (id *JWTIdentity) fillFromClaims(c map[string]any) {
 	id.Email = cmp.Or(id.Email, claimString(c, "email"), claimString(profile, "email"))
 	id.AccountID = cmp.Or(id.AccountID, claimString(auth, "chatgpt_account_id"))
 	id.PlanType = cmp.Or(id.PlanType, codexprim.NormalizePlanType(claimString(auth, "chatgpt_plan_type")))
+}
+
+func newerSubscriptionTime(a, b string) string {
+	a, b = NormalizeSubscriptionTime(a), NormalizeSubscriptionTime(b)
+	if a == "" {
+		return b
+	}
+	if b == "" {
+		return a
+	}
+	ta, okA := parseRFC3339Unix(a)
+	tb, okB := parseRFC3339Unix(b)
+	if okA && okB && tb > ta {
+		return b
+	}
+	return a
 }
 
 // IsFedRAMP reports whether idToken marks a FedRAMP ChatGPT account.

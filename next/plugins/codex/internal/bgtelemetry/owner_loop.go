@@ -87,6 +87,7 @@ type OwnerSupervisor struct {
 	tryWGAdd       func(int) bool
 	wgDone         func()
 	ensureStarted  func()
+	onPlanVerified func(ctx context.Context, accountID int64, planType string)
 
 	mu     sync.Mutex
 	owners map[int64]*accountWorker
@@ -110,6 +111,7 @@ type ownerSupervisorConfig struct {
 	tryWGAdd       func(int) bool
 	wgDone         func()
 	ensureStarted  func()
+	onPlanVerified func(ctx context.Context, accountID int64, planType string)
 }
 
 func newOwnerSupervisor(cfg ownerSupervisorConfig) *OwnerSupervisor {
@@ -121,7 +123,8 @@ func newOwnerSupervisor(cfg ownerSupervisorConfig) *OwnerSupervisor {
 		ownerLockTTL: cfg.ownerLockTTL, bootLockTTL: cfg.bootLockTTL,
 		bgCtx: cfg.bgCtx, shuttingDown: cfg.shuttingDown,
 		tryWGAdd: cfg.tryWGAdd, wgDone: cfg.wgDone, ensureStarted: cfg.ensureStarted,
-		owners: make(map[int64]*accountWorker),
+		onPlanVerified: cfg.onPlanVerified,
+		owners:         make(map[int64]*accountWorker),
 	}
 }
 

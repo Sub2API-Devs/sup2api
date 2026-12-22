@@ -102,7 +102,7 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 		t.Fatalf("unexpected QuotaOutcome metadata: %+v", qOut)
 	}
 	if qOut.Result.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR ||
-		qOut.Result.GetAutomaticState().GetClearReasonPrefix() != UsageLimitReason {
+		qOut.Result.GetAutomaticState().GetClearReasonPrefix() != AutoLimitClearPrefix {
 		t.Fatalf("expected LiftUsageLimit AutomaticState on recovered usage: %+v", qOut.Result.GetAutomaticState())
 	}
 

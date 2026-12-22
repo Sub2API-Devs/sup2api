@@ -44,6 +44,18 @@ export function createSummaryCache<T>(fetch: (ids: number[]) => Promise<{ accoun
       values.set(id, v)
       done.add(id)
     },
+    /** Clears one account's cached value, or the whole cache when `id` is omitted. */
+    invalidate(id?: number) {
+      if (id === undefined) {
+        values.clear()
+        done.clear()
+        pending.clear()
+        return
+      }
+      values.delete(id)
+      done.delete(id)
+      pending.delete(id)
+    },
     /** Asks for an account's value; the ids asked for in the same tick share one request. */
     request(id: number) {
       pending.add(id)

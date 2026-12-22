@@ -29,11 +29,13 @@ const (
 
 // Config configures a client simulation Simulator.
 type Config struct {
-	Endpoints       account.Endpoints
-	OfficialVersion string
-	Clock           func() time.Time
-	Settings        func() *persona.Settings
-	BridgeActive    func() bool
+	Endpoints             account.Endpoints
+	OfficialVersion       string
+	Clock                 func() time.Time
+	Settings              func() *persona.Settings
+	BridgeActive          func() bool
+	OnAccountPlanVerified func(ctx context.Context, accountID int64, planType string)
+	OnRateLimitsObserved  func(accountID int64, obs account.ObservedRateLimits)
 }
 
 // Simulator coordinates single-pass /responses request shaping, distributed
@@ -44,6 +46,8 @@ type Simulator struct {
 	clockFn         func() time.Time
 	settingsFn      func() *persona.Settings
 	bridgeActiveFn  func() bool
+	onPlanVerified  func(ctx context.Context, accountID int64, planType string)
+	onRateLimits    func(accountID int64, obs account.ObservedRateLimits)
 
 	mu   sync.RWMutex
 	host pluginsdk.Host
@@ -59,6 +63,8 @@ func New(cfg Config) *Simulator {
 		clockFn:         cfg.Clock,
 		settingsFn:      cfg.Settings,
 		bridgeActiveFn:  cfg.BridgeActive,
+		onPlanVerified:  cfg.OnAccountPlanVerified,
+		onRateLimits:    cfg.OnRateLimitsObserved,
 	}
 }
 
@@ -80,10 +86,11 @@ func (s *Simulator) Init(ctx context.Context, host pluginsdk.Host) error {
 	s.mu.Unlock()
 
 	svc := bgtelemetry.New(bgtelemetry.Config{
-		Host:            host,
-		Endpoints:       telemetryEndpointsFor(s.ep),
-		OfficialVersion: s.officialVersion,
-		Clock:           s.now,
+		Host:                  host,
+		Endpoints:             telemetryEndpointsFor(s.ep),
+		OfficialVersion:       s.officialVersion,
+		Clock:                 s.now,
+		OnAccountPlanVerified: s.onPlanVerified,
 	})
 	defAgent := (account.Credentials{}).ResolveAgent(s.settings())
 	svc.OnPluginIdentityConfigured(defAgent.UserAgent, defAgent.Originator)
@@ -160,6 +167,13 @@ func (s *Simulator) WaitAsync(ctx context.Context) error {
 func (s *Simulator) TriggerOwnerTick(ctx context.Context) {
 	if svc := s.svc.Load(); svc != nil {
 		svc.TriggerOwnerTick(ctx)
+	}
+}
+
+// RotateSessionSlots rotates pooled SessionSlots for accountID after an official reset.
+func (s *Simulator) RotateSessionSlots(ctx context.Context, accountID int64) {
+	if svc := s.svc.Load(); svc != nil {
+		svc.RotateSessionSlots(ctx, accountID)
 	}
 }
 

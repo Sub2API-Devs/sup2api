@@ -440,7 +440,7 @@ func TestResetConsumeOutcomes(t *testing.T) {
 			// The usage query's clear (the usage is back under its limits),
 			// only the used-up-window block; the reset sends none of its own.
 			if len(clears) != 1 || clears[0].GetAccountId() != resetDeviceID ||
-				clears[0].GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || clears[0].GetState().GetClearReasonPrefix() != usageLimitReason {
+				clears[0].GetState().GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || clears[0].GetState().GetClearReasonPrefix() != AutoLimitClearPrefix {
 				t.Errorf("clears = %v", clears)
 			}
 		})
@@ -783,7 +783,9 @@ func TestResetConsumeLiftsOnlyTheUsageLimit(t *testing.T) {
 		{"revoked token", revoked, resetUsage, 0, "auto_disabled", 3},
 		{"weekly still full", limited, weekly, 0, "auto_disabled", 0},
 		{"no reading, usage limit", limited, `{}`, http.StatusServiceUnavailable, "active", 1},
+		{"no reading, spend limit", "Codex spend limit reached until 2026-12-08T10:00:00Z (default)", `{}`, http.StatusServiceUnavailable, "active", 1},
 		{"no reading, revoked token", revoked, `{}`, http.StatusServiceUnavailable, "auto_disabled", 1},
+		{"no reading, workspace 403", "workspace has no Codex access / 账号所在工作区无 Codex 权限: upstream 403", `{}`, http.StatusServiceUnavailable, "auto_disabled", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newResetEnv(t)
@@ -804,8 +806,8 @@ func TestResetConsumeLiftsOnlyTheUsageLimit(t *testing.T) {
 				t.Errorf("clears = %v", clears)
 			}
 			for _, c := range clears {
-				if c.GetState().GetClearReasonPrefix() != usageLimitReason {
-					t.Errorf("clear without the usage-limit prefix: %v", c)
+				if c.GetState().GetClearReasonPrefix() != AutoLimitClearPrefix {
+					t.Errorf("clear without the auto-limit prefix: %v", c)
 				}
 			}
 			if e.client.status != tc.want {

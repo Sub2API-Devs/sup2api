@@ -1,6 +1,6 @@
 # codex 插件：ChatGPT 账号（Codex 设备码 / Sign in with Codex）
 
-日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01，非 Codex 客户端 `Responses Lite` 快车道、模型推理默认值、无状态会话首轮缓存锚点与 `turn_state` 同轮自动回放 2026-12-02）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）；0.3.2 增加非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（第 27 节）。当前版本为 0.6.0（未发布，清单 `hostCompat: ">=0.3.2 <0.4.0"`，插件协议 4：原生 Responses WebSocket 经随包辅助进程完整对齐官方 Codex 指纹、HTTP 指纹补齐，第 36 节）；它之前的 0.4.0（插件协议 3，第 35 节）；它之前的 0.3.3（未发布，`hostCompat: ">=0.1.321 <0.2.0"`）：为非 Codex 客户端自动接入官方 `Responses Lite`（`RLite`）快车道、按 `models.json` 补齐 `reasoning`（默认 `effort`、`summary: "auto"`，与真实 CLI 一致默认不注入 `stream_options`）与 `text.verbosity`、为不传 `prompt_cache_key` 的 `/v1/chat/completions` 等无状态多轮会话派生首轮会话锚点并稳定同轮工具续接 `turn_id` 及历史 `msg_input_<uuidv7>` / `fco_<uuidv7>` / `ctco_<uuidv7>`、加盐重写 `internal_chat_message_metadata_passthrough.turn_id`、按 `ResponsesApiRequest` 顶层声明顺序输出字段并对齐根轮次 `x-codex-turn-metadata`（`root_turn_id`、`agent_name`、`model`、`reasoning_effort`、`node_repl_auto_review_required`），同时在 `sub2api-codex-cli` 内按 `(account_scope, thread_id, active_user_turn_anchor)` 自动回放同一用户轮次工具续接的 `x-codex-turn-state`（第 28 节）。核心契约见 CONTRACTS §83、§112、§141、§143，额度见 §44、§69。第 4 节按演进主线写；第 6–25 节是各版本当时的记录，现状以第 26–28 节和第 35 节为准。
+日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01，非 Codex 客户端 `Responses Lite` 快车道、模型推理默认值、无状态会话首轮缓存锚点与 `turn_state` 同轮自动回放 2026-12-02）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）；0.3.2 增加非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（第 27 节）。当前版本为 0.6.0（未发布，清单 `hostCompat: ">=0.3.2 <0.4.0"`，插件协议 4：原生 Responses WebSocket 经随包辅助进程完整对齐官方 Codex 指纹、HTTP 指纹补齐，第 36 节）；它之前的 0.4.0（插件协议 3，第 35 节）；它之前的 0.3.3（未发布，`hostCompat: ">=0.1.321 <0.2.0"`）：为非 Codex 客户端自动接入官方 `Responses Lite`（`RLite`）快车道、按 `models.json` 补齐 `reasoning`（默认 `effort`、`summary: "auto"`，与真实 CLI 一致默认不注入 `stream_options`）与 `text.verbosity`、为不传 `prompt_cache_key` 的 `/v1/chat/completions` 等无状态多轮会话派生首轮会话锚点并稳定同轮工具续接 `turn_id` 及历史 `msg_input_<uuidv7>` / `fco_<uuidv7>` / `ctco_<uuidv7>`、加盐重写 `internal_chat_message_metadata_passthrough.turn_id`、按 `ResponsesApiRequest` 顶层声明顺序输出字段并对齐根轮次 `x-codex-turn-metadata`（`root_turn_id`、`agent_name`、`model`、`reasoning_effort`、`node_repl_auto_review_required`），同时在 `sub2api-codex-cli` 内按 `(account_scope, thread_id, active_user_turn_anchor)` 自动回放同一用户轮次工具续接的 `x-codex-turn-state`（第 28 节）。核心契约见 CONTRACTS §83、§112、§141、§143，额度见 §44、§69。第 4 节按演进主线写；第 6–25 节是各版本当时的记录，现状以第 26–28 节、第 35–38 节及第 53–58 节（当前开发版本 **0.8.8**，`hostCompat: ">=0.3.21 <0.4.0"`）为准。
 
 ## 1. 目标与边界
 
@@ -1211,3 +1211,47 @@
 - `internal/codex/cache_events_test.go`（修复前失败）：删除账号、保存凭证后两个缓存被删；核心续期事件、改名改代理、其他插件的事件不删。
 - `internal/codex/resetcache_test.go`：KV 读失败由 200 改为断言 503。
 - 界面 `summaryCache.spec.ts`：请求失败保留已显示的值、首次失败不标记为已回答，成功应答才删除缺席的账号（把失败分支改成删除时两条都失败）。
+
+## 58. 0.8.8：自动使用官方重置卡、自动使用积分（Credits）网关护盾、防自动禁用与订阅「生效中」双令牌核验（2026-12-22，讨论串 #102；仅修改 codex 插件，核心、SDK、proto 与数据库迁移零改动，不新增宿主权限或用户权限、不新增额外上游轮询请求，`hostCompat` 仍为 `>=0.3.21 <0.4.0`；无迁移，可滚动/热升级）
+
+### 58.1 4+4 配置模型与零审计内存策略表
+
+1. **插件全局设置（`persona.Settings`，`plugins.config_enc`）**：
+   - `auto_reset_enabled`（`bool`，默认 `false`）：是否默认开启周用量（`7d`）满额自动使用官方重置卡；
+   - `auto_reset_threshold_dir`（`"gte" | "lte"`，空串规范化为 `"gte"`）：周重置剩余天数比较方向（`剩余 ≥` 或 `剩余 ≤`）；
+   - `auto_reset_days`（`float64`，默认 `3`，范围 `0 <= v <= 7`）：周窗口距重置剩余天数阈值；
+   - `auto_credits_enabled`（`bool`，默认 `false`）：5h/7d 免费窗口满 `100%` 时是否默认允许继续放行消耗账号积分（Credits）。
+2. **账号级覆盖（`manifest.json` 两个 `accountTypes` 声明 `settingsFields`，存入 `accounts.settings` 明文 JSONB）**：
+   - `auto_reset_mode`（`"" | "inherit" | "on" | "off"`）、`auto_reset_threshold_dir`（`"" | "gte" | "lte"`）、`auto_reset_days`（`null` 或 `0 <= v <= 7`）、`auto_credits_mode`（`"" | "inherit" | "on" | "off"`）。
+   - 编辑账号仅修改上述设置时核心 `secretChanged = false`，不清空已有的 `5h`/`7d` 配额快照或 `subscription`/`reset_count` KV 缓存。
+3. **零审计内存同步（`internal/account/auto_routes.go`）**：
+   - 插件在 `Init` 启动及收到 `account.updated`（`changed_fields` 为空或含 `settings`）时通过分页 `Host.ListAccounts(..., IncludeInactive: true)` 刷新内存策略字典（**严禁调 `Host.Account` 解密凭证，零 `audit_logs` 写入**），并在 `BuildUpstream`、`ParseQuotaResponse`、`ClassifyError` 热路径顺手 `UpsertAccountSettingsJSON` 实时同步；`ResolvePolicy(accountID)` 0ms 无 I/O 合并生效策略。
+
+### 58.2 只读自动化管理路由（权限 `codex:view`）
+
+- `GET /automation/defaults`（`scope: admin`，权限 `codex:view`，无 `accounts` 约束、`GET` 不写 `audit_logs`）：返回全局生效默认 `{auto_reset_enabled, auto_reset_threshold_dir, auto_reset_days, auto_credits_enabled}`，供新建/编辑账号弹窗展示“跟随插件全局设置”的当前值。
+- `POST /automation/summary`（`scope: admin`，权限 `codex:view`，`accounts: {action: "read", from: ["body:account_ids"]}`）：请求体 `{account_ids, include_history}`，一次批量读取账号合并后的生效策略 `policy`、被动缓存的积分快照 `credits`（KV `credits`）、最近一条操作 `last_event` 及可选的最近 10 条历史记录 `history`（KV `auto_history`，最新在前）。
+
+### 58.3 自动使用官方重置卡与两级跨节点防重
+
+- **触发条件**：仅当生效 `effective_auto_reset == true` 且 **`7d` 周窗口 `utilization >= 100`、`resets_at > now`** 并满足 `gte`/`lte` 剩余天数阈值时触发（仅 `5h` 满而 `7d < 100%` 绝不消耗整包重置卡）。支持从 `sub2api-codex-cli` HTTP 200 / WS `codex.rate_limits` 被动观测、`wham/usage` 查询、`CheckModelAvailability` 与 429 `ClassifyError` 触发。
+- **两级跨节点防重（`internal/account/auto_reset.go`）**：
+  1. KV `auto_reset/<account_id>` `KVCompareAndSwap` 抢占 95s `inflight` 租约（带 `attempt_id` 与 CAS 超时回读校验防假阴性）：同周期 `|cycle_reset_at - reset_7d_unix| <= 120s` 内，`no_credit` / `nothing_to_reset` 直接跳过；`done` 在 `<= 120s` 防重窗内或尚未实测到 `7d < 100%`（`!quota_recovered`）时跳过，一旦实测配额回落（`quota_recovered = true`）且已过 `120s` 防抖窗，同周再次把 `7d` 打满 `100%` 时允许生成新 `redeem_request_id` 自动核销第 2 张重置卡；`failed` 在 30s 退避后允许 `CheckModelAvailability` 与 `MaybeTriggerAutoReset` 对称自动重试 1 次（`fail_count >= 2` 终止）；崩溃租约过期接管时**复用原 `redeem_request_id`** 保证上游 `/wham/rate-limit-reset-credits/consume` 幂等不双扣；
+  2. `Host.Locks("codex-reset:<account_id>", 90s)` 与管理员手动点击「使用官方重置」严格互斥。
+- **结果联动**：
+  - `reset` / `already_redeemed`（手动与自动共享后置清理 `onResetConsumed`）：删除 `reset_count` 缓存并清理内存 `observedWindows` → 刷新 `wham/usage` 并 `LiftUsageLimit()` → 回调 `RotateSessionSlots` 轮换该账号 `simstate` 会话槽位（规避官方 `openai/codex#68592` 旧会话粘滞扣积分问题，同时完整保留 Cookie 罐与后台遥测心跳；手动重置额外清理旧 `auto_reset/<id>` 记录） → 自动重置标记 `done` 并写入 `auto_history` `reset_ok`；
+  - `no_credit`：立即将 `reset_count` 置 `0`、标记本周期 `no_credit` 并记 `reset_no_credit`；`nothing_to_reset` 刷新用量标 `nothing_to_reset` 记 `reset_nothing`；上游异常标 `failed`（递增 `fail_count`）记 `reset_failed`。
+
+### 58.4 积分（Credits）网关预检护盾与双重防自动禁用
+
+1. **`CheckModelAvailability` 准入护盾（`manifest.json` 开启 `"modelAvailability": true`）**：
+   - 账号处于 `auto_reset` `inflight` 租约内：多候选选号返回 `UNAVAILABLE (reason: "auto_reset_inflight", retry_at_unix: now+5)` 让核心无损分流至同组其他号（`AccountAction: "none"` 且保留粘性会话）；单候选（如 `wsSession.reuse`）最多等待 `<= 500ms`，完成后在 `<= 15s` 短过渡窗内仅绕过重置前采集的陈旧满额核心快照放行 `AVAILABLE`（重置后新刷新的快照与新观测到的 `5h`/`7d` 满额仍严格执行积分护盾）；
+   - `5h` 或 `7d` 任一窗口满 `100%` 且无法自动重置时：若 `effective_auto_credits == false`（默认保护积分），返回 `UNAVAILABLE (reason: "credits_disabled", retry_at_unix: maxFullResetUnix)` 在选号阶段跳过避免静默扣积分，并按周期去重记录 `credits_shielded`；若 `effective_auto_credits == true`，返回 `AVAILABLE` 放行使用积分并去重记录 `credits_active`。
+2. **`ClassifyError` 双重防自动禁用（`internal/account/classify.go`、`classify_terminal.go`、`quota.go`）**：
+   - **积分消耗期防误封**：当 `effective_auto_credits == true` 且响应头 `x-codex-credits-*`（支持 `"true"`/`"1"`、`"false"`/`"0"` 及正数 `balance`，或未带否定头时的缓存 Credits 快照）表明仍有可用积分时，非终止码的瞬时并发/RPM HTTP 429 跳过 `UsedUpUntil` 满额响应头兜底，不下发 `ACTION_DISABLE`；真耗尽命中 `spend_limit_reached` / `credit_balance_exhausted` / `insufficient_quota` 时，若响应头报告满额免费窗口恢复时刻早于 24h 默认值或月度账单重置时刻，解禁时间对齐至最早免费额度恢复时刻，且 `LiftUsageLimit()` 的 `ClearReasonPrefix` 统一为 `"Codex "`（覆盖 usage / spend / quota 三类自动限额，绝不误清管理员停用或 401/403 停用）。
+   - **自动重置期防误封**：429 `UsageLimitReason` 仅在成功启动/正处于有效 `inflight` 租约内，或刚完成重置 `<= 15s` 宽限窗内的在途迟到 429 时，返回 `ACTION_FAILOVER` + `15s` 短冷却 + **`AutomaticState = nil`**，数据库状态全程保持 `active`（不丢粘性绑定、不杀后台遥测、不断在用原生 WebSocket）；若处于 `nothing_to_reset`、`no_credit`、`failed` 或已过 `15s` 宽限窗仍持续 429，则正常回退 `ACTION_DISABLE`。
+
+### 58.5 修复在用付费账号一直显示琥珀色「待核验」
+
+- `ParseJWTIdentity(idToken, accessToken)` 同时读取 `id_token` 与 `access_token` 的 `https://api.openai.com/auth.chatgpt_subscription_active_until`（均合法时取**较新时间戳**，FedRAMP 仍严格只读 `id_token`），并提取令牌 `iat`（缺失时按 `exp - 10d` 保守下界推算）为 `IssuedAt`；`ParseRefreshResponse` 在无新 `id_token` 但新 `access_token` 携带更新 `active_until` 时同步写回凭证补丁。
+- `Subscription` 新增 `verified_at`（Unix 秒），在四个既有零额外请求时机自动维护：① 存量凭证首次 `fill` 补读取 JWT `IssuedAt`（双掩码时取 `expires_at - 10d`）；② 令牌刷新成功取 `max(IssuedAt, now)`；③ `wham/usage` 2xx 成功合并最新 `plan_type` 与 `now`；④ 后台 `bgtelemetry` `wham/accounts/check` 2xx 成功回调 `RecordVerifiedPlan` 更新实时 `plan`（保留 `active_until`）与 `now`。前端据此在 `verified_at >= active_until` 时展示低调常规「生效中」而非琥珀色警告「待核验」。
