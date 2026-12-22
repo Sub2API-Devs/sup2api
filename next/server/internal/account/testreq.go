@@ -68,6 +68,9 @@ type TestResult struct {
 	// Warnings do not fail the test but tell that client calls would still
 	// fail, such as a model without a price (CONTRACTS §122.5).
 	Warnings []TestWarning `json:"warnings,omitempty"`
+	// upstreamStatus is the status the upstream itself answered (0 = none):
+	// Status may be one the plugin gave its answer.
+	upstreamStatus int
 }
 
 // TestUsage is the token usage read from a test response. Fields follow the
@@ -219,6 +222,7 @@ func (s *Service) runTest(ctx context.Context, bt core.AccountTypeBinding, acct 
 		return res
 	}
 	defer resp.Body.Close()
+	res.upstreamStatus = resp.StatusCode
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxTestBody))
 	if res.answered(resp.StatusCode, resp.Header, snippet) {
 		res.Usage = testUsage(target, snippet)

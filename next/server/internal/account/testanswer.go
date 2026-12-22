@@ -273,6 +273,7 @@ func (x *answerTestRun) send(ctx context.Context, req *pluginv1.UpstreamRequest)
 	if err != nil {
 		return nil, transportError(x.res.Upstream, err)
 	}
+	x.res.upstreamStatus = resp.StatusCode
 	return resp, ""
 }
 
