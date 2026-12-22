@@ -12,7 +12,7 @@ import (
 
 const (
 	// Version is the Codex plugin package version (manifest.json "version").
-	Version = "0.8.6"
+	Version = "0.8.7"
 	// OfficialVersion is the official codex-rs release version emulated on the wire.
 	OfficialVersion = persona.OfficialVersion
 	// Originator and LegacyOriginator expose default originator values.

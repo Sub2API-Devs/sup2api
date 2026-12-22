@@ -202,12 +202,12 @@
 
 ### 10.6 次数缓存（账号列表装饰器）
 
-- 位置：插件 KV，namespace `reset_count`，key 为账号 id，值 `{"available_count", "updated_at"}`，TTL 7 天（键名与读写封装都在 `resetcache.go`）。
+- 位置：插件 KV，namespace `reset_count`，key 为账号 id，值 `{"available_count", "updated_at"}`（0.8.7 起另带 `"ttl":0`），0.8.7 前 TTL 7 天，0.8.7 起不过期，读写统一经 `internal/account/account_cache.go` 的 `accountCache`（第 57 节）。
 - 写入：`/reset-credits/list` 成功时用应答的 `available_count` 写入。0.1.3–0.1.6 还在 `ParseQuotaResponse` 解析 `wham/usage` 时写入，0.1.7 随查询一起删除（第 13 节），所以次数只由 list 刷新、由 consume 删除。0.7.1 恢复查询后（第 38 节），`wham/usage` 应答带 `rate_limit_reset_credits.available_count` 时也写入。
 - 失效：consume 得到 `reset` / `already_redeemed` 或未知 `code`（可能已扣）后**删除**该账号的缓存键，而不是写“原数 − 1”（原数可能已过时，`already_redeemed` 也未必是这次扣的），也不为此再调一次 list（多一次上游请求）。装饰器在下次打开明细（list）后恢复显示。`nothing_to_reset` / `no_credit` 不动缓存。
-- KV 读写失败一律只记 warn：不让 list / consume 失败；summary 中读失败的账号视为没有缓存（一次请求只记一条 warn，带失败个数）。
-- summary 一次批量读（`pluginsdk.KVGetMany`，CONTRACTS §93）取全部账号的缓存；一次至多 500 个账号，在批量读 512 个键的上限内。批量读失败时全部视为没有缓存，单个值解不开的只略过该账号。
-- 测试：`resetcache_test.go`：summary（去重与非正整数过滤、缺失账号不出现、500 个通过、501 个 400、请求体不是 JSON、一次 summary 只有一次批量读、缓存值解不开时只略过该账号、KV 失败仍 200、不发上游请求）、list 写入与 consume 后删除（拒绝的 consume 不删，KV 失败不影响 consume）。
+- KV 写失败只记 warn：不让 list / consume 失败。
+- summary 一次批量读（`pluginsdk.KVGetMany`，CONTRACTS §93）取全部账号的缓存；一次至多 500 个账号，在批量读 512 个键的上限内。单个值解不开的只略过该账号（记 warn）。批量读失败时 0.8.6 及以前答 200 空结果（控制台据此删掉已显示的次数），0.8.7 起答 503，控制台保留原值（第 57 节）。账号删除或管理员保存凭证时删除该账号的缓存（第 57 节）。
+- 测试：`resetcache_test.go`：summary（去重与非正整数过滤、缺失账号不出现、500 个通过、501 个 400、请求体不是 JSON、一次 summary 只有一次批量读、缓存值解不开时只略过该账号、KV 失败 503（0.8.7 前为 200）、不发上游请求）、list 写入与 consume 后删除（拒绝的 consume 不删，KV 失败不影响 consume）。
 
 ## 11. 0.1.4：权限加固（2026-11-13，随核心权限加固发布）
 
@@ -1117,10 +1117,10 @@
 
 ### 54.2 KV 缓存与只读路由
 
-- 插件 KV，namespace `subscription`，key 为账号 id，值 `{"plan", "active_until", "updated_at"}`（`account.Subscription`），TTL 30 天，读写在 `internal/account/subscription_cache.go`；批量读与重置次数共用 `loadCachedMany`（一次 `KVGetMany`）。
-- 写入：刷新成功（`Plugin.ParseRefreshResponse`，套餐取新令牌，缺失时取旧凭证；到期见上）；用量查询（`ParseAndCacheQuotaResponse`，即控制台“刷新用量”与重置后的用量重读）：取账号当前凭证（可读的 `id_token` 优先，否则存的 `plan_type`、`subscription_active_until`），`wham/usage` 应答带 `plan_type` 时套餐以它为准（更新，能看出已降为 Free）。两者都不知道时不写。KV 失败只记 warn。
-- 路由 `POST /subscription/summary` `{account_ids}` → `{accounts: {"<id>": {plan?, active_until?, updated_at}}}`：`scope: admin`，**新权限 `codex:view`**（低风险，默认 admin、operator，与 `codex:reset` 同样的默认，升级时按 CONTRACTS §5.7 自动沿用，不需要重新同意），`accounts: {action: "read", from: ["body:account_ids"]}`（核心先确认调用者能读这些账号）。插件路由的 `permission` 只能写插件自己的权限 key（核心按 `p:<插件>:<key>` 判定），所以设计稿里写的“复用核心 `accounts:read`”无法直接做到，改为 `codex:view` + 账号读校验。路由只读 KV：不发上游请求、不读账号凭证（`Host.Account` 每次都写审计，不用作回退）；没有调用者 401，超过 500 个账号 400，宿主未就绪 503，没缓存的账号不出现在应答里。
-- **存量账号**：0.8.4 之前的账号没有 KV，也没有 `subscription_active_until` 字段，列表先显示“未知套餐”。下一次令牌刷新（自动或手动“刷新令牌”）或一次“刷新用量”后就有数据：两者都会从账号已存的 `id_token` 读出套餐与到期，不必重新授权。编辑账号并保存也会把字段补进凭证（但不写 KV）。
+- 插件 KV，namespace `subscription`，key 为账号 id，值 `{"plan", "active_until", "updated_at"}`（`account.Subscription`），读写在 `internal/account/subscription_cache.go`。0.8.4–0.8.6 的 TTL 是 30 天、批量读与重置次数共用 `loadCachedMany`；0.8.7 起两者都经 `accountCache`，不过期（第 57 节）。
+- 写入：刷新成功（`Plugin.ParseRefreshResponse`，套餐取新令牌，缺失时取旧凭证；到期见上）；用量查询（`ParseAndCacheQuotaResponse`，即控制台“刷新用量”与重置后的用量重读）：取账号当前凭证（可读的 `id_token` 优先，否则存的 `plan_type`、`subscription_active_until`），`wham/usage` 应答带 `plan_type` 时套餐以它为准（更新，能看出已降为 Free）。两者都不知道时不写。KV 失败只记 warn。0.8.4–0.8.6 不看用量查询的成败都写（401 时会用旧 `id_token` 的套餐盖掉更新的值）；0.8.7 起只有查询成功（结果没有 `error_type`）才写（第 57 节）。
+- 路由 `POST /subscription/summary` `{account_ids}` → `{accounts: {"<id>": {plan?, active_until?, updated_at}}}`：`scope: admin`，**新权限 `codex:view`**（低风险，默认 admin、operator，与 `codex:reset` 同样的默认，升级时按 CONTRACTS §5.7 自动沿用，不需要重新同意），`accounts: {action: "read", from: ["body:account_ids"]}`（核心先确认调用者能读这些账号）。插件路由的 `permission` 只能写插件自己的权限 key（核心按 `p:<插件>:<key>` 判定），所以设计稿里写的“复用核心 `accounts:read`”无法直接做到，改为 `codex:view` + 账号读校验。路由不发上游请求。0.8.4–0.8.6 只读 KV、不读账号凭证，KV 读失败时答 200 空结果；0.8.7 起 KV 里没有的账号由插件读一次账号已存的凭证补上（`Host.Account`，每个账号一条审计，之后不再读），KV 读失败答 503（第 57 节）。没有调用者 401，超过 500 个账号 400，宿主未就绪 503，没有套餐信息的账号不出现在应答里。
+- **存量账号**：0.8.4 之前的账号没有 KV，也没有 `subscription_active_until` 字段。0.8.4–0.8.6 列表先显示“未知套餐”，要等下一次令牌刷新或“刷新用量”；停用的账号很少走到这两步，会一直显示“未知套餐”。0.8.7 起第一次出现在列表里时自动从已存的凭证补读（第 57 节），不必重新授权。
 
 ### 54.3 界面
 
@@ -1160,3 +1160,54 @@
      - **跨渠道切流 / 隔天冷恢复的未知密文或跨账号故障切换（`ForceSalted`）**：无法由当前线程缓存核实归属（或明确跨账号切换）时剥离外层 `"id"`、保留有效 `encrypted_content`，交由上游从密文内部水合，彻底消除 `400` 报错。
 3. **修复 `OnEvents` 漏填 `AckedThroughId` 导致账号变更事件重投死信（0.8.6，修复 0.8.3 起问题）**：
    - `internal/codex/routes.go` 的 `OnEvents` 在消费完 `account.updated` / `account.status_changed` / `account.deleted` 批次后返回批次最大事件 ID（`AckedThroughId`），消除核心事件投递器因 `plugin acknowledged through id 0, not past cursor` 重复退避重投并写入 `plugin_event_deadletters` 的问题。
+
+## 57. 0.8.7：套餐与重置次数统一由一个每账号缓存组件读写，不过期、自动补读、失败不清空（2026-12-22，讨论串 #101；只改 codex 插件，核心、SDK、proto 与数据库迁移不变，不新增宿主权限、不新增上游请求，`hostCompat` 仍为 `>=0.3.21 <0.4.0`，`hostUICompat` 仍为 `^4.0`；无迁移，可滚动/热升级）
+
+### 57.1 问题（0.8.4–0.8.6）
+
+1. **KV 读失败当成“没有数据”**：`loadCachedMany` 读 KV 出错时返回空结果，两个 summary 路由仍答 200；控制台 `summaryCache.ts` 据此删掉已显示的值，套餐变成“未知套餐”、次数徽标消失。
+2. **用量查询失败也写套餐**：`ParseAndCacheQuotaResponse` 不看查询成败都写缓存，401 时用旧 `id_token` 里的套餐盖掉更新的值（已复现：`free` 被改回 `pro`）。
+3. **到期消失**：套餐 30 天、重置次数 7 天没更新就被 KV 删除。
+4. **存量账号从未写过套餐**：缓存从 0.8.4 才有，只在刷新令牌或刷新用量时写；停用的账号很少走到这两步，一直显示“未知套餐”。
+
+### 57.2 组件：`accountCache[T]`（`internal/account/account_cache.go`）
+
+套餐（`subscription`）与重置次数（`reset_count`）各是一个 `accountCache` 实例，在 `NewService` 里建好，两个 namespace 的读写只经它：
+
+- **写**（`Store`）：`KV.Set`，TTL 0（不过期）。只有拿到新值时才调用：刷新令牌成功、用量查询成功、`/reset-credits/list` 成功。写失败只记 warn。
+- **删**（`Delete`）：consume 之后（重置次数），以及 57.4 的账号事件。
+- **批量读**（`LoadMany`）：一次 `KVGetMany`。KV 读失败把错误返回给调用方，两个 summary 路由答 **503**（`pluginsdk.Unavailable`，消息 `read the cache / 读取缓存失败: …`），控制台照旧保留已显示的值（`summaryCache.ts` 的失败分支本来就保留，只补了测试）。单个值解不开时按“没有”处理并记 warn。
+- **自动补读**（只有套餐有，`fill`）：KV 里没有的账号，用 `Host.Account` 读账号已存的凭证，经 `Credentials.Subscription()`（可读的 `id_token` 优先，其次存的 `plan_type`、`subscription_active_until`）得出套餐和到期日，写回 KV 并在这次应答里返回。
+  - 不请求上游；不唤醒后台遥测进程（第 55 节）；每个账号多一条核心审计（`Host.Account` 每次都审计），写入后不再读。
+  - 一次 `LoadMany` 最多 8 个补读并发（`cacheFillConcurrency`）；同一节点同一账号的并发补读合并为一次（进程内 flight 表），各请求共享结果。
+  - 凭证里确实没有套餐信息的账号也写一条 `{"updated_at":…}`（“已查过、无数据”），之后刷新列表不再读凭证、不再写审计；路由只返回 `plan` 或 `active_until` 非空的条目，这类账号仍不出现在应答里（界面显示“未知套餐”）。
+  - 单个账号补读失败（读账号出错、账号不存在）只记 warn，不进应答、不写 KV，下次再试；其他账号照常返回。
+  - 写回用 `KVCompareAndSwap`（CONTRACTS §166）：期望值是读 KV 时看到的内容（不存在，或解不开的原字节），条件不成立说明期间有人写过（例如刷新令牌写了更新的套餐），就不覆盖，应答改用 KV 里的现值。CAS 调用本身失败时应答仍返回补读到的值，不写 KV，下次再试。
+- **重置次数不补读**：次数只有 OpenAI 知道，读凭证得不到。
+
+### 57.3 旧值兼容
+
+- 键和值的格式不变，0.8.4–0.8.6 写的 `subscription`、`reset_count` 值直接可读，不写迁移代码。
+- 0.8.7 写的值多一个 `"ttl":0` 字段（`encodeCacheEntry`），用来区分“不过期”的新值和带 TTL 的旧值；两个类型的 JSON 解码忽略它，路由应答里也没有它。
+- `LoadMany` 读到没有这个字段的旧值时，顺手用 CAS（期望值为读到的原字节）把同样内容改写成不过期，每个旧键只改写一次；与补读共用同一个并发上限。期间被别人改写或删除的键不动。
+
+### 57.4 失效
+
+复用账号事件处理：事件解码移到 `account.AccountEvents`（插件过滤、`account_id`、`status`、`changed_fields`），`clientsim.HandleEvents`（遥测）与 `Service.HandleAccountEvents`（缓存）共用；`codex.OnEvents` 先调后者再调前者，后者不依赖遥测服务是否启动。
+
+- `account.deleted`：删除两个缓存。
+- `account.updated` 且 `changed_fields` 含 `credentials`（管理员保存凭证）：删除两个缓存，套餐随后由下一次列表请求自动补读。
+- 核心自己续期令牌发出的 `account.updated` 没有 `changed_fields`，不删除；其他字段的修改（名称、代理等）也不删除。
+- 事件是异步投递的：删除与同时进行的写入谁先谁后都只影响一次显示，下一次刷新或补读会写回正确的值。
+- 注意：控制台的账号编辑器保存时总是把（掩码的）凭证一起提交，核心按“提交了凭证”记 `credentials`，所以**任何一次编辑保存**都会删除这两个缓存。套餐会自动补读（多一条审计）；重置次数要等下一次“刷新用量”或打开重置明细才再出现。
+
+### 57.5 用量查询
+
+`ParseAndCacheQuotaResponse` 只在 `ParseQuotaResponse` 成功（结果没有 `error_type`）时写重置次数和套餐；401/403、5xx、传输错误、应答不是 JSON 都不改缓存。
+
+### 57.6 测试
+
+- `internal/account/account_cache_test.go`（修复前全部失败）：KV 读失败时两个 summary 路由 503 且不回退读凭证；用量查询 401 / 500 / 传输错误不改已有套餐；所有写入 TTL 为 0；缺失时补读一次、第二次请求不再读凭证且不发上游请求；无套餐信息的账号只读一次且不出现在应答里；部分账号补读失败不影响其他账号、下次重试；补读期间刷新令牌写入的值不被覆盖；三个并发请求只读一次凭证；解不开的值按缺失补读；旧值（带 TTL）各改写一次成不过期且不读凭证。`TestResetCountIsNeverBackfilled` 确认次数不补读。
+- `internal/codex/cache_events_test.go`（修复前失败）：删除账号、保存凭证后两个缓存被删；核心续期事件、改名改代理、其他插件的事件不删。
+- `internal/codex/resetcache_test.go`：KV 读失败由 200 改为断言 503。
+- 界面 `summaryCache.spec.ts`：请求失败保留已显示的值、首次失败不标记为已回答，成功应答才删除缺席的账号（把失败分支改成删除时两条都失败）。

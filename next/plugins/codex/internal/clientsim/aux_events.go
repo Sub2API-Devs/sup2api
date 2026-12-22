@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -181,26 +180,14 @@ func (s *Simulator) HandleEvents(ctx context.Context, events []*pluginv1.Event) 
 	if svc == nil {
 		return nil
 	}
-	for _, ev := range events {
-		if ev == nil {
-			continue
-		}
-		payload := ev.GetPayloadJson()
-		if pk := strings.TrimSpace(gjson.Get(payload, "plugin_key").String()); pk != "" && pk != "codex" {
-			continue
-		}
-		accountID := gjson.Get(payload, "account_id").Int()
-		if accountID <= 0 {
-			continue
-		}
-		switch ev.GetType() {
-		case "account.deleted":
-			svc.NotifyAccountChanged(ctx, accountID, true)
-		case "account.status_changed":
-			st := strings.ToLower(strings.TrimSpace(gjson.Get(payload, "status").String()))
-			svc.NotifyAccountChanged(ctx, accountID, st != "" && st != "active" && st != "cooldown")
-		case "account.updated":
-			svc.NotifyAccountChanged(ctx, accountID, accountUpdateInvalidatesAuth(payload))
+	for _, ev := range account.AccountEvents(events) {
+		switch ev.Type {
+		case account.EventAccountDeleted:
+			svc.NotifyAccountChanged(ctx, ev.AccountID, true)
+		case account.EventAccountStatusChanged:
+			svc.NotifyAccountChanged(ctx, ev.AccountID, ev.Status != "" && ev.Status != "active" && ev.Status != "cooldown")
+		case account.EventAccountUpdated:
+			svc.NotifyAccountChanged(ctx, ev.AccountID, accountUpdateInvalidatesAuth(ev.ChangedFields))
 		}
 	}
 	return nil
