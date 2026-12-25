@@ -19,6 +19,7 @@ fn compresses_codex_responses_post_when_uncompressed() {
         cookie_scope: None,
         ephemeral: false,
         from_bridge: true,
+        ..Default::default()
     };
     let url = Url::parse(&spec.url).unwrap();
     let body =
@@ -91,6 +92,71 @@ fn compresses_codex_responses_post_when_uncompressed() {
         false,
         &body
     ));
+}
+
+#[test]
+fn tls_profile_parses_and_selects_matching_backend_and_alpn() {
+    assert_eq!(TlsProfile::default(), TlsProfile::LinuxOpensslH1);
+    assert_eq!(
+        TlsProfile::parse("linux_openssl_h1"),
+        Some(TlsProfile::LinuxOpensslH1)
+    );
+    assert_eq!(
+        TlsProfile::parse("macos-rustls-h2"),
+        Some(TlsProfile::MacosRustlsH2)
+    );
+    assert_eq!(
+        TlsProfile::parse("WINDOWS_RUSTLS_H2"),
+        Some(TlsProfile::WindowsRustlsH2)
+    );
+    assert_eq!(
+        TlsProfile::parse("windows_rustls_h1"),
+        Some(TlsProfile::WindowsRustlsH1)
+    );
+    assert_eq!(TlsProfile::parse("bogus"), None);
+
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(false, TlsProfile::LinuxOpensslH1),
+        TlsBackend::NativeDefault
+    );
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(true, TlsProfile::LinuxOpensslH1),
+        TlsBackend::Rustls
+    );
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(false, TlsProfile::MacosRustlsH2),
+        TlsBackend::Rustls
+    );
+    assert_eq!(
+        TlsProfile::MacosRustlsH2.alpn_protocols(),
+        &[b"h2".as_slice(), b"http/1.1".as_slice()]
+    );
+    assert_eq!(
+        TlsProfile::WindowsRustlsH1.alpn_protocols(),
+        &[b"http/1.1".as_slice()]
+    );
+    assert!(TlsProfile::WindowsRustlsH1.http1_only());
+    assert!(!TlsProfile::MacosRustlsH2.http1_only());
+}
+
+#[test]
+fn promotes_bridge_socks5_to_remote_dns_socks5h() {
+    assert_eq!(
+        promote_bridge_socks5_remote_dns("socks5://u:p@proxy.example:1080".into(), true),
+        "socks5h://u:p@proxy.example:1080"
+    );
+    assert_eq!(
+        promote_bridge_socks5_remote_dns("socks5h://u:p@proxy.example:1080".into(), true),
+        "socks5h://u:p@proxy.example:1080"
+    );
+    assert_eq!(
+        promote_bridge_socks5_remote_dns("http://u:p@proxy.example:8080".into(), true),
+        "http://u:p@proxy.example:8080"
+    );
+    assert_eq!(
+        promote_bridge_socks5_remote_dns("socks5://u:p@proxy.example:1080".into(), false),
+        "socks5://u:p@proxy.example:1080"
+    );
 }
 
 #[tokio::test]

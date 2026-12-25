@@ -9,6 +9,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/bgtelemetry"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/wiredisguise"
@@ -101,6 +102,8 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 			ChatGPTAccountID:       req.Credentials.ChatGPTAccountID,
 			IsFedRAMP:              account.IsFedRAMP(req.Credentials.IDToken),
 			AccountRoutingOverride: routingOverride,
+			TLSProfile:             resolveTLSProfile(agent.UserAgent, req.Credentials.TLSProfile, settings.EffectiveTLSProfile()),
+			ConnReuse:              settings.EffectiveHTTPKeepAlive(),
 		},
 		CookieHeader:       cookieHeader,
 		ObsCtxHeader:       obsHeader,
@@ -117,6 +120,18 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 		syncDispatchedTurnFields(svc, accountID, env, ids, shaped.BodyInfo, prepMeta)
 	}
 	return buildFinalUpstream(req, shaped, targetURL, clientProto, reqModel), nil
+}
+
+func resolveTLSProfile(userAgent, acctProfile, settingsProfile string) string {
+	uaFam := codexprim.ClassifyOSFamily(userAgent)
+	for _, raw := range []string{acctProfile, settingsProfile} {
+		if norm := codexprim.NormalizeTLSProfile(raw); norm != "" {
+			if uaFam == "" || codexprim.TLSProfileOSFamily(norm) == uaFam {
+				return norm
+			}
+		}
+	}
+	return codexprim.TLSProfileForOSFamily(uaFam)
 }
 
 func resolveInboundHeadersAndBody(req UpstreamInput) (map[string]string, []byte) {

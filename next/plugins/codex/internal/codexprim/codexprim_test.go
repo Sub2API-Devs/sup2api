@@ -187,6 +187,28 @@ func TestOSFamilyClassification(t *testing.T) {
 	}
 }
 
+func TestTLSProfileHelpers(t *testing.T) {
+	if got := NormalizeTLSProfile("MACOS-RUSTLS-H2"); got != TLSProfileMacosRustlsH2 {
+		t.Fatalf("NormalizeTLSProfile = %q, want %q", got, TLSProfileMacosRustlsH2)
+	}
+	if IsValidTLSProfile("freebsd_ssl") {
+		t.Fatal("expected unknown tls_profile to be rejected")
+	}
+	cases := []struct {
+		ua, wantProfile, wantOS string
+	}{
+		{"codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)", TLSProfileLinuxOpensslH1, "linux"},
+		{"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)", TLSProfileMacosRustlsH2, "macos"},
+		{"codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)", TLSProfileWindowsRustlsH2, "windows"},
+	}
+	for _, tc := range cases {
+		p := TLSProfileForUserAgent(tc.ua)
+		if p != tc.wantProfile || TLSProfileOSFamily(p) != tc.wantOS {
+			t.Fatalf("TLSProfileForUserAgent(%q) = %q (os=%q), want %q (os=%q)", tc.ua, p, TLSProfileOSFamily(p), tc.wantProfile, tc.wantOS)
+		}
+	}
+}
+
 func TestIdentityHelpers(t *testing.T) {
 	if pfx, bare := SplitPrefixedSessionKey("compact:019c8000-0000-7000-8000-000000000001"); pfx != "compact" || bare != "019c8000-0000-7000-8000-000000000001" {
 		t.Fatalf("SplitPrefixedSessionKey(compact) = (%q, %q)", pfx, bare)

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::{header, HeaderMap, HeaderName, HeaderValue};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::extensions::compression::deflate::DeflateConfig;
 use tokio_tungstenite::tungstenite::extensions::ExtensionsConfig;
@@ -23,7 +23,6 @@ pub(crate) use dialer::UpstreamSocket;
 #[cfg(test)]
 pub(crate) use dialer::{connect_happy_eyeballs, tunnel, ProxyEndpoint, HAPPY_EYEBALLS_DELAY};
 
-use crate::custom_ca::{cached_custom_ca, ensure_rustls_crypto_provider};
 use crate::header_order::{
     is_foreign_client_sdk_header, is_internal_sub2api_header, order_headers, WS_HEADER_ORDER,
     WS_UNKNOWN_AFTER,
@@ -151,20 +150,9 @@ pub(crate) fn websocket_config() -> WebSocketConfig {
 /// `http-client/src/custom_ca.rs` `build_rustls_client_config`: native roots
 /// plus the custom CA, no client auth, every other field at its default.
 pub(crate) fn build_rustls_client_config() -> Result<Arc<ClientConfig>, WsError> {
-    ensure_rustls_crypto_provider();
-    let custom_ca = cached_custom_ca()
-        .map_err(|msg| WsError::Io(io::Error::new(io::ErrorKind::InvalidData, msg)))?;
-    let mut roots = RootCertStore::empty();
-    let native = rustls_native_certs::load_native_certs();
-    let _ = roots.add_parsable_certificates(native.certs);
-    for der in custom_ca.ders.iter() {
-        let _ = roots.add(der.clone());
-    }
-    Ok(Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    ))
+    crate::custom_ca::build_rustls_client_config(&[])
+        .map(Arc::new)
+        .map_err(|msg| WsError::Io(io::Error::new(io::ErrorKind::InvalidData, msg)))
 }
 
 /// Pieces of a `/ws` bridge request the relay needs after the handshake.

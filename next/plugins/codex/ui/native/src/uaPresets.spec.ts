@@ -298,25 +298,27 @@ describe('uaPresets', () => {
     expect(isFirstPartyOriginator('')).toBe(false)
   })
 
-  it('picks stratified random presets across the 5 official Desktop and CLI presets different from the current User-Agent', () => {
+  it('picks weighted random presets (macOS 60%, Windows 30%, Linux 10%) different from the current User-Agent', () => {
     const first = pickRandomPresetIdentity('', () => 0)
     const second = pickRandomPresetIdentity(first.userAgent, () => 0)
     expect(second.userAgent).not.toBe(first.userAgent)
-    expect(first.originator).toBe('codex-tui')
     expect(parsePresetUserAgent(first.userAgent, first.originator).mode).toBe('preset')
     expect(parsePresetUserAgent(second.userAgent, second.originator).mode).toBe('preset')
 
-    // Sampling across the [0, 1) range hits all 5 official presets (and never linux-desktop)
+    // Sampling uniformly across [0, 1) hits all 5 presets with 60% macOS / 30% Windows / 10% Linux
     const seenPresets = new Set<string>()
-    for (let i = 0; i < 5; i++) {
-      const sample = pickRandomPresetIdentity('', () => (i + 0.25) / 5)
+    const famCounts: Record<string, number> = { macos: 0, windows: 0, linux: 0 }
+    for (let i = 0; i < 100; i++) {
+      const sample = pickRandomPresetIdentity('', () => (i + 0.5) / 100)
       const p = parsePresetUserAgent(sample.userAgent, sample.originator)
       expect(p.mode).toBe('preset')
       seenPresets.add(p.presetId!)
+      famCounts[extractOSFamily(sample.userAgent)] = (famCounts[extractOSFamily(sample.userAgent)] ?? 0) + 1
     }
     expect(seenPresets).toEqual(
       new Set(['linux-cli', 'macos-desktop', 'macos-cli', 'windows-desktop', 'windows-cli'])
     )
+    expect(famCounts).toEqual({ macos: 60, windows: 30, linux: 10 })
   })
 
   it('sanitizes custom terminal tokens containing spaces or parentheses so User-Agent stays parseable', () => {

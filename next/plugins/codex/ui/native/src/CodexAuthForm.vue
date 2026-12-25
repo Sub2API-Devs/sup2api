@@ -70,7 +70,7 @@ import {
 } from './automation'
 import { HEADER_VALUE, UUID_V4 } from './settings'
 import { type PresetIdentity } from './presets/catalog'
-import { defaultPresetIdentity } from './presets/selector'
+import { pickRandomPresetIdentity } from './presets/selector'
 import DeviceFlow from './DeviceFlow.vue'
 import OAuthFlow from './OAuthFlow.vue'
 import UsageNotice from './UsageNotice.vue'
@@ -364,7 +364,7 @@ function onSelectAgentMode(raw: SelectOption['value']) {
     return
   }
   if (agent.value.user_agent.trim() === '' && agent.value.originator.trim() === '') {
-    setIdentity(defaultPresetIdentity())
+    setIdentity(pickRandomPresetIdentity(''))
   }
 }
 

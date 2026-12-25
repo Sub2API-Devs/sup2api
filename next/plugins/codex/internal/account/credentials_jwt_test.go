@@ -125,6 +125,9 @@ func TestUnifiedCredentialsAndValidation(t *testing.T) {
 		{TypeOAuth, `{"access_token":"x","user_agent":"bad\nua"}`, "user_agent"},
 		{TypeOAuth, `{"access_token":"x","pin_user_agent_version":"yes"}`, "pin_user_agent_version"},
 		{TypeOAuth, `{"access_token":"x","expires_at":-5}`, "expires_at"},
+		{TypeOAuth, `{"access_token":"x","tls_profile":"bad_profile"}`, "tls_profile"},
+		{TypeOAuth, `{"access_token":"x","user_agent":"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)","tls_profile":"linux_openssl_h1"}`, "tls_profile"},
+		{TypeOAuth, `{"access_token":"x","user_agent":"codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)","tls_profile":"macos_rustls_h2"}`, "tls_profile"},
 	} {
 		r := ValidateCredentials(&pluginv1.ValidateCredentialsRequest{AccountType: tc.typ, CredentialsJson: tc.raw})
 		if len(r.GetErrors()) == 0 || r.GetErrors()[0].GetField() != tc.field {

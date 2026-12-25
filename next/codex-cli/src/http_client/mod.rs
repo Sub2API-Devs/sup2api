@@ -1,7 +1,9 @@
 //! Pure stateless HTTP client pool aligned with `codex-rs/http-client` (`rust-v0.179.0`).
 //!
-//! Strictly uses static vendored OpenSSL (`TlsBackend::NativeDefault`) unless an
-//! explicit custom CA bundle is configured — never falls back to `rustls` on error.
+//! Selects per-account TLS backend matching `codex-rs/http-client` (`rust-v0.179.0`):
+//! `LinuxOpensslH1` uses static vendored OpenSSL (`TlsBackend::NativeDefault`), while
+//! `MacosRustlsH2`, `WindowsRustlsH2`, `WindowsRustlsH1`, and explicit custom-CA bundles
+//! use `rustls` (`aws-lc-rs`, `prefer-post-quantum`) with matching ALPN protocols.
 //! Contains zero standalone stateful caches (`ChatGptCookieStore`, `TurnStateStore`,
 //! `ReasoningCache`, `SessionPool` live exclusively under `crate::standalone`).
 
@@ -43,10 +45,57 @@ mod tests;
 
 const MAX_POOLED_CLIENTS: usize = 512;
 
+/// Internal bridge header selecting the per-account outbound TLS profile (stripped before upstream).
+pub const TLS_PROFILE_HEADER: &str = "x-sub2api-codex-tls-profile";
+/// Internal bridge header enabling per-account HTTP keep-alive reuse on Codex endpoints (stripped before upstream).
+pub const CONN_REUSE_HEADER: &str = "x-sub2api-codex-conn-reuse";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TlsBackend {
     NativeDefault,
     Rustls,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsProfile {
+    /// Static vendored OpenSSL (Linux default `codex-rs` HTTP path).
+    #[default]
+    LinuxOpensslH1,
+    /// `rustls` (`aws-lc-rs` PQ) with ALPN `h2,http/1.1` (matches `codex-rs` `build_with_macos_rustls`).
+    MacosRustlsH2,
+    /// `rustls` (`aws-lc-rs` PQ) with ALPN `h2,http/1.1` (matches `codex-rs` Windows `rustls` fallback).
+    WindowsRustlsH2,
+    /// `rustls` (`aws-lc-rs` PQ) with ALPN `http/1.1` and HTTP/1.1-only transport.
+    WindowsRustlsH1,
+}
+
+impl TlsProfile {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "linux_openssl_h1" | "linux-openssl-h1" => Some(Self::LinuxOpensslH1),
+            "macos_rustls_h2" | "macos-rustls-h2" => Some(Self::MacosRustlsH2),
+            "windows_rustls_h2" | "windows-rustls-h2" => Some(Self::WindowsRustlsH2),
+            "windows_rustls_h1" | "windows-rustls-h1" => Some(Self::WindowsRustlsH1),
+            _ => None,
+        }
+    }
+
+    pub fn uses_rustls(self) -> bool {
+        !matches!(self, Self::LinuxOpensslH1)
+    }
+
+    pub fn alpn_protocols(self) -> &'static [&'static [u8]] {
+        match self {
+            Self::LinuxOpensslH1 => &[],
+            Self::MacosRustlsH2 | Self::WindowsRustlsH2 => &[b"h2", b"http/1.1"],
+            Self::WindowsRustlsH1 => &[b"http/1.1"],
+        }
+    }
+
+    pub fn http1_only(self) -> bool {
+        matches!(self, Self::WindowsRustlsH1)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -54,6 +103,7 @@ struct PoolKey {
     scope: String,
     proxy: Option<String>,
     tls: TlsBackend,
+    tls_profile: TlsProfile,
     custom_ca_hash: u64,
     follow_redirects: bool,
     allow_private: bool,
@@ -82,6 +132,10 @@ pub struct HttpRequestSpec {
     pub ephemeral: bool,
     #[serde(default)]
     pub from_bridge: bool,
+    #[serde(default)]
+    pub tls_profile: TlsProfile,
+    #[serde(default)]
+    pub reuse_connections: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +242,16 @@ fn apply_endpoint_header_order(
     }
 }
 
+fn promote_bridge_socks5_remote_dns(proxy_url: String, from_bridge: bool) -> String {
+    if !from_bridge {
+        return proxy_url;
+    }
+    if let Some(rest) = proxy_url.strip_prefix("socks5://") {
+        return format!("socks5h://{rest}");
+    }
+    proxy_url
+}
+
 async fn validate_target_and_proxy(
     spec: &HttpRequestSpec,
     parsed_url: &Url,
@@ -201,11 +265,14 @@ async fn validate_target_and_proxy(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(raw_proxy) => Some(normalize_proxy_url(
-            raw_proxy,
-            spec.allow_private,
-            spec.allow_private_proxy,
-        )?),
+        Some(raw_proxy) => {
+            let normalized = normalize_proxy_url(
+                raw_proxy,
+                spec.allow_private,
+                spec.allow_private_proxy,
+            )?;
+            Some(promote_bridge_socks5_remote_dns(normalized, spec.from_bridge))
+        }
         None => None,
     };
     if !spec.allow_private {
@@ -246,8 +313,8 @@ impl CodexHttpPool {
         Self::new()
     }
 
-    fn select_tls_backend(has_custom_ca: bool) -> TlsBackend {
-        if has_custom_ca {
+    fn select_tls_backend(has_custom_ca: bool, profile: TlsProfile) -> TlsBackend {
+        if has_custom_ca || profile.uses_rustls() {
             TlsBackend::Rustls
         } else {
             TlsBackend::NativeDefault
@@ -307,10 +374,20 @@ impl CodexHttpPool {
         };
 
         if key.tls == TlsBackend::Rustls {
-            ensure_rustls_crypto_provider();
-            builder = builder.use_rustls_tls();
-            for cert in custom_certs {
-                builder = builder.add_root_certificate(cert.clone());
+            if key.tls_profile.uses_rustls() {
+                let tls_cfg = crate::custom_ca::build_rustls_client_config(
+                    key.tls_profile.alpn_protocols(),
+                )?;
+                builder = builder.use_preconfigured_tls(tls_cfg);
+                if key.tls_profile.http1_only() {
+                    builder = builder.http1_only();
+                }
+            } else {
+                ensure_rustls_crypto_provider();
+                builder = builder.use_rustls_tls();
+                for cert in custom_certs {
+                    builder = builder.add_root_certificate(cert.clone());
+                }
             }
         }
 
@@ -352,18 +429,19 @@ impl CodexHttpPool {
         );
 
         let custom_ca = cached_custom_ca()?;
-        let tls = Self::select_tls_backend(!custom_ca.is_empty());
+        let tls = Self::select_tls_backend(!custom_ca.is_empty(), spec.tls_profile);
         let fresh_connection = is_responses_post
             || parsed_url.path().trim_end_matches('/') == ACCOUNTS_CHECK_PATH
             || is_models_request(&parsed_url)
             || is_analytics_events_request(&parsed_url)
             || is_auth_request(&parsed_url);
-        let cache_client = !spec.ephemeral && !fresh_connection;
+        let cache_client = !spec.ephemeral && (spec.reuse_connections || !fresh_connection);
         let client = self.get_or_build_client(
             PoolKey {
                 scope,
                 proxy,
                 tls,
+                tls_profile: spec.tls_profile,
                 custom_ca_hash: custom_ca.hash,
                 follow_redirects: spec.follow_redirects,
                 allow_private: spec.allow_private,
