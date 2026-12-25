@@ -27,6 +27,8 @@ const (
 	// Internal loopback bridge and outbound header keys.
 	WSMaxConnsHeader    = "x-sub2api-codex-ws-max-conns"
 	ObsCtxHeader        = "x-sub2api-codex-obs-ctx"
+	TLSProfileHeader    = codexprim.TLSProfileHeader
+	ConnReuseHeader     = codexprim.ConnReuseHeader
 	WSObsCtxMetadataKey = "__sub2api_obs_ctx"
 	CookieHeader        = "cookie"
 	FedRAMPHeader       = "x-openai-fedramp"
@@ -58,6 +60,8 @@ type HeaderAuthInput struct {
 	ChatGPTAccountID       string
 	IsFedRAMP              bool
 	AccountRoutingOverride string
+	TLSProfile             string
+	ConnReuse              bool
 }
 
 func setValidHeader(h map[string]string, key, val string) {
@@ -128,6 +132,8 @@ func BuildResponsesHeaders(auth HeaderAuthInput, agent persona.Agent, ids TurnId
 	}
 	setValidHeader(h, CookieHeader, info.CookieHeader)
 	setValidHeader(h, ObsCtxHeader, info.ObsCtxHeader)
+	setValidHeader(h, TLSProfileHeader, auth.TLSProfile)
+	h[ConnReuseHeader] = strconv.FormatBool(auth.ConnReuse)
 	return h
 }
 
@@ -142,7 +148,7 @@ func BuildWSHandshakeHeaders(
 	wsMaxConns int,
 ) map[string]string {
 	h := BuildResponsesHeaders(auth, agent, ids, info)
-	for _, k := range []string{"accept", "content-type", "x-codex-turn-state", "x-openai-internal-codex-responses-lite"} {
+	for _, k := range []string{"accept", "content-type", "x-codex-turn-state", "x-openai-internal-codex-responses-lite", ConnReuseHeader} {
 		delete(h, k)
 	}
 	h["openai-beta"] = WebSocketBeta

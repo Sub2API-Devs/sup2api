@@ -145,6 +145,9 @@ func (s *AsyncSender) BuildWhamHeaders(
 		"accept":        "*/*",
 		ObsHeaderName:   (simstate.ObsContext{AccountID: accountID, ProxyFP: auth.ProxyFP, RequestKind: reqKind}).Encode(),
 	}
+	if auth.Persona.TLSProfile != "" {
+		h[codexprim.TLSProfileHeader] = auth.Persona.TLSProfile
+	}
 	if withOriginator {
 		h["originator"] = cmp.Or(auth.Persona.Originator, codexprim.DefaultOriginator)
 	}

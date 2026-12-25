@@ -217,6 +217,17 @@ func (s *Service) credentialsFromToken(tr TokenResponse, call RouteCall) Credent
 	if instID == "" {
 		instID = codexprim.NewUUIDv4()
 	}
+	ua := call.FormUserAgent
+	orig := call.FormOriginator
+	tlsProfile := codexprim.TLSProfileForUserAgent(ua)
+	if ua == "" && orig == "" {
+		if s.settings().EffectiveAutoRandomDevice() {
+			ag, tp := persona.PickRandomWeightedAgent()
+			ua, orig, tlsProfile = ag.UserAgent, ag.Originator, tp
+		} else {
+			tlsProfile = ""
+		}
+	}
 	return Credentials{
 		AccessToken:      strings.TrimSpace(tr.AccessToken),
 		RefreshToken:     strings.TrimSpace(tr.RefreshToken),
@@ -226,8 +237,9 @@ func (s *Service) credentialsFromToken(tr TokenResponse, call RouteCall) Credent
 		PlanType:         id.PlanType,
 		ChatGPTAccountID: id.AccountID,
 		InstallationID:   instID,
-		UserAgent:        call.FormUserAgent,
-		Originator:       call.FormOriginator,
+		UserAgent:        ua,
+		Originator:       orig,
+		TLSProfile:       tlsProfile,
 
 		SubscriptionActiveUntil: id.SubscriptionActiveUntil,
 	}

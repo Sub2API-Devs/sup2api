@@ -305,6 +305,8 @@ func TestValidateSettings(t *testing.T) {
 		{`{"turn_ttl_minutes":"10"}`, "turn_ttl_minutes", "type"},
 		{`{"telemetry_enabled":"true"}`, "telemetry_enabled", "type"},
 		{`{"telemetry_enabled":1}`, "telemetry_enabled", "type"},
+		{`{"tls_profile":"bogus"}`, "tls_profile", "enum"},
+		{`{"http_keep_alive":"yes"}`, "http_keep_alive", "type"},
 	}
 	for _, c := range refused {
 		resp, err := h.ValidateSettings(c.settings, nil)
@@ -485,5 +487,38 @@ func TestCodexDesktopAndFirstPartyVersionAutoUpgrade(t *testing.T) {
 	}
 	if len(badResp.GetErrors()) != 1 || badResp.GetErrors()[0].GetField() != "pin_user_agent_version" {
 		t.Fatalf("expected pin_user_agent_version type error, got %v", badResp.GetErrors())
+	}
+}
+
+func TestBuildUpstreamTLSProfileAndKeepAlive(t *testing.T) {
+	cases := []struct {
+		name, cred, keepAlive, wantTLS, wantReuse string
+	}{
+		{"linux default", `{"access_token":"at-1","user_agent":"codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)"}`, "false", codexprim.TLSProfileLinuxOpensslH1, "false"},
+		{"macos auto rustls h2", `{"access_token":"at-1","user_agent":"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)"}`, "true", codexprim.TLSProfileMacosRustlsH2, "true"},
+		{"windows override h1", `{"access_token":"at-1","user_agent":"codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)","tls_profile":"windows_rustls_h1"}`, "true", codexprim.TLSProfileWindowsRustlsH1, "true"},
+		{"mismatched override ignored", `{"access_token":"at-1","user_agent":"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)","tls_profile":"linux_openssl_h1"}`, "false", codexprim.TLSProfileMacosRustlsH2, "false"},
+	}
+	p := newTestPlugin(DefaultEndpoints)
+	h := startPlugin(t, p)
+	for _, tc := range cases {
+		if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"http_keep_alive":` + tc.keepAlive + `}`)}); err != nil {
+			t.Fatalf("%s configure: %v", tc.name, err)
+		}
+		in := execRequest(TypeOAuth, ProtocolResponses, `{"model":"gpt-6-sol","input":"hi"}`)
+		in.Account = account(TypeOAuth, tc.cred)
+		hd := relayed(t, h, in).GetHeaders()
+		if hd["x-sub2api-codex-tls-profile"] != tc.wantTLS || hd["x-sub2api-codex-conn-reuse"] != tc.wantReuse {
+			t.Fatalf("%s: got tls=%q reuse=%q, want (%q, %q)", tc.name, hd["x-sub2api-codex-tls-profile"], hd["x-sub2api-codex-conn-reuse"], tc.wantTLS, tc.wantReuse)
+		}
+	}
+	wsIn := execRequest(TypeOAuth, ProtocolResponsesWS, `{"type":"response.create","model":"gpt-6-sol","input":"hi"}`)
+	wsIn.Account = account(TypeOAuth, cases[1].cred)
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: []byte(`{"http_keep_alive":true}`)}); err != nil {
+		t.Fatalf("ws configure: %v", err)
+	}
+	wsHD := relayed(t, h, wsIn).GetHeaders()
+	if _, has := wsHD["x-sub2api-codex-conn-reuse"]; has {
+		t.Fatalf("ws handshake must not emit x-sub2api-codex-conn-reuse: %v", wsHD)
 	}
 }

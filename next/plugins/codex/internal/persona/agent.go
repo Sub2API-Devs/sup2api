@@ -165,6 +165,9 @@ func parseCodexSemver(v string) (major, minor, patch int, hasPrerelease, ok bool
 type Settings struct {
 	UserAgent             string  `json:"user_agent"`
 	Originator            string  `json:"originator"`
+	TLSProfile            string  `json:"tls_profile"`
+	HTTPKeepAlive         bool    `json:"http_keep_alive"`
+	AutoRandomDevice      bool    `json:"auto_random_device"`
 	SessionPoolSize       int     `json:"session_pool_size"`
 	SessionTTLMinutes     int     `json:"session_ttl_minutes"`
 	TurnPoolSize          int     `json:"turn_pool_size"`
@@ -195,6 +198,20 @@ func DefaultSettings() *Settings {
 
 // EffectiveNativeWebSocket reports whether native Responses WebSocket is enabled.
 func (s *Settings) EffectiveNativeWebSocket() bool { return s == nil || s.NativeWebSocket }
+
+// EffectiveHTTPKeepAlive reports whether per-account HTTP keep-alive reuse is enabled on Codex endpoints.
+func (s *Settings) EffectiveHTTPKeepAlive() bool { return s != nil && s.HTTPKeepAlive }
+
+// EffectiveAutoRandomDevice reports whether login auto-assigns a weighted random device persona when omitted.
+func (s *Settings) EffectiveAutoRandomDevice() bool { return s != nil && s.AutoRandomDevice }
+
+// EffectiveTLSProfile returns the normalized global TLS profile override, or "" for UA-auto selection.
+func (s *Settings) EffectiveTLSProfile() string {
+	if s == nil {
+		return ""
+	}
+	return codexprim.NormalizeTLSProfile(s.TLSProfile)
+}
 
 // EffectiveTelemetryEnabled reports whether telemetry and multi-node state sync are enabled.
 func (s *Settings) EffectiveTelemetryEnabled() bool { return s == nil || s.TelemetryEnabled }
@@ -235,6 +252,9 @@ func (s *Settings) TurnPoolValues() (poolSize, ttlMinutes int) {
 var SettingsRules = fieldcheck.Fields{
 	"user_agent":               fieldcheck.String(),
 	"originator":               fieldcheck.String(),
+	"tls_profile":              fieldcheck.String().OneOf("", codexprim.TLSProfileLinuxOpensslH1, codexprim.TLSProfileMacosRustlsH2, codexprim.TLSProfileWindowsRustlsH2, codexprim.TLSProfileWindowsRustlsH1),
+	"http_keep_alive":          fieldcheck.Bool(),
+	"auto_random_device":       fieldcheck.Bool(),
 	"session_pool_size":        fieldcheck.Integer().Range(0, codexprim.MaxSessionPoolSize),
 	"session_ttl_minutes":      fieldcheck.Integer().Range(codexprim.MinSessionTTLMinutes, codexprim.MaxSessionTTLMinutes),
 	"turn_pool_size":           fieldcheck.Integer().Range(0, codexprim.MaxSessionPoolSize),
@@ -296,6 +316,9 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 	}
 	if orig, ok := m["originator"].(string); ok {
 		s.Originator = orig
+	}
+	if tp, ok := m["tls_profile"].(string); ok {
+		s.TLSProfile = tp
 	}
 	autoChanged, err := applyAutomationSettings(s, m)
 	if err != nil {

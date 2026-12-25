@@ -20,6 +20,14 @@ export const CUSTOM_SHELL_VALUE = '__custom__'
 
 export type PresetOSFamily = 'macos' | 'linux' | 'windows'
 export type PresetClientKind = 'desktop' | 'cli'
+export type TlsProfileId = 'linux_openssl_h1' | 'macos_rustls_h2' | 'windows_rustls_h2' | 'windows_rustls_h1'
+
+/** Returns the default sub2api-codex-cli TLS profile matching an OS family. */
+export function defaultTlsProfileForFamily(family: PresetOSFamily): TlsProfileId {
+  if (family === 'macos') return 'macos_rustls_h2'
+  if (family === 'windows') return 'windows_rustls_h2'
+  return 'linux_openssl_h1'
+}
 export type ClientPresetId =
   | 'linux-cli'
   | 'macos-desktop'
@@ -98,6 +106,9 @@ const SHELL_KITTY = shell('kitty', 'kitty · zsh / fish (kitty)')
 const SHELL_ALACRITTY = shell('Alacritty', 'Alacritty · zsh / bash (Alacritty)')
 const SHELL_WEZTERM = shell('WezTerm/20240203-110809-5046fc22', 'WezTerm (WezTerm/20240203-110809-5046fc22)')
 const SHELL_WARP = shell('WarpTerminal', 'Warp · zsh (WarpTerminal)')
+const SHELL_ZELLIJ = shell('zellij', 'Zellij (zellij)')
+const SHELL_REX = shell('Rex', 'Rex (Rex)')
+const SHELL_ORCA = shell('Orca', 'Orca (Orca)')
 const SHELL_WT_DEFAULT = shell('WindowsTerminal', '默认 · Windows Terminal (WindowsTerminal)', 'Default · Windows Terminal (WindowsTerminal)')
 const SHELL_WT = shell('WindowsTerminal', 'Windows Terminal (WindowsTerminal)')
 const SHELL_POWERSHELL = shell('powershell', 'Windows PowerShell (powershell)')
@@ -108,8 +119,12 @@ const SHELL_WSL_XTERM = shell('xterm-256color', 'SSH / WSL · bash (xterm-256col
 
 const MACOS_VERSIONS: readonly OSVersionPreset[] = [
   osVer('macos-15.7.1-arm64', 'Mac OS', '15.7.1', 'arm64', 'macOS Sequoia 15.7.1 · Apple Silicon (arm64)'),
+  osVer('macos-15.6.1-arm64', 'Mac OS', '15.6.1', 'arm64', 'macOS Sequoia 15.6.1 · Apple Silicon (arm64)'),
   osVer('macos-15.5-arm64', 'Mac OS', '15.5', 'arm64', 'macOS Sequoia 15.5 · Apple Silicon (arm64)'),
+  osVer('macos-15.2-arm64', 'Mac OS', '15.2', 'arm64', 'macOS Sequoia 15.2 · Apple Silicon (arm64)'),
   osVer('macos-26.2-arm64', 'Mac OS', '26.2', 'arm64', 'macOS Tahoe 26.2 · Apple Silicon (arm64)'),
+  osVer('macos-26.1-arm64', 'Mac OS', '26.1', 'arm64', 'macOS Tahoe 26.1 · Apple Silicon (arm64)'),
+  osVer('macos-14.8.1-arm64', 'Mac OS', '14.8.1', 'arm64', 'macOS Sonoma 14.8.1 · Apple Silicon (arm64)'),
   osVer('macos-14.7.4-arm64', 'Mac OS', '14.7.4', 'arm64', 'macOS Sonoma 14.7.4 · Apple Silicon (arm64)'),
   osVer('macos-15.4.1-arm64', 'Mac OS', '15.4.1', 'arm64', 'macOS Sequoia 15.4.1 · Apple Silicon (arm64)'),
   osVer('macos-15.3.2-arm64', 'Mac OS', '15.3.2', 'arm64', 'macOS Sequoia 15.3.2 · Apple Silicon (arm64)'),
@@ -120,6 +135,7 @@ const MACOS_VERSIONS: readonly OSVersionPreset[] = [
 
 const LINUX_VERSIONS: readonly OSVersionPreset[] = [
   osVer('ubuntu-24.04-x86_64', 'Ubuntu', '24.04', 'x86_64', 'Ubuntu 24.04 LTS · x86_64'),
+  osVer('ubuntu-24.10-x86_64', 'Ubuntu', '24.10', 'x86_64', 'Ubuntu 24.10 · x86_64'),
   osVer('ubuntu-22.04-x86_64', 'Ubuntu', '22.04', 'x86_64', 'Ubuntu 22.04 LTS · x86_64'),
   osVer('ubuntu-24.04-aarch64', 'Ubuntu', '24.04', 'aarch64', 'Ubuntu 24.04 LTS · aarch64'),
   osVer('ubuntu-22.04-aarch64', 'Ubuntu', '22.04', 'aarch64', 'Ubuntu 22.04 LTS · aarch64'),
@@ -129,16 +145,25 @@ const LINUX_VERSIONS: readonly OSVersionPreset[] = [
   osVer('debian-13-aarch64', 'Debian', '13', 'aarch64', 'Debian 13 Trixie · aarch64'),
   // os-release has no VERSION_ID on Arch: os_info reports Unknown.
   osVer('arch-rolling-x86_64', 'Arch Linux', 'Unknown', 'x86_64', 'Arch Linux Rolling · x86_64'),
+  osVer('arch-rolling-aarch64', 'Arch Linux', 'Unknown', 'aarch64', 'Arch Linux Rolling · aarch64'),
   osVer('fedora-41-x86_64', 'Fedora', '41', 'x86_64', 'Fedora 41 · x86_64'),
   osVer('fedora-40-x86_64', 'Fedora', '40', 'x86_64', 'Fedora 40 · x86_64'),
-  osVer('fedora-41-aarch64', 'Fedora', '41', 'aarch64', 'Fedora 41 · aarch64')
+  osVer('fedora-41-aarch64', 'Fedora', '41', 'aarch64', 'Fedora 41 · aarch64'),
+  osVer('rocky-9.5-x86_64', 'Rocky Linux', '9.5', 'x86_64', 'Rocky Linux 9.5 · x86_64'),
+  osVer('alpine-3.21-x86_64', 'Alpine', '3.21', 'x86_64', 'Alpine Linux 3.21 · x86_64'),
+  osVer('opensuse-tumbleweed-x86_64', 'openSUSE Tumbleweed', 'Unknown', 'x86_64', 'openSUSE Tumbleweed · x86_64'),
+  osVer('manjaro-24.2-x86_64', 'Manjaro', '24.2', 'x86_64', 'Manjaro 24.2 · x86_64'),
+  osVer('nixos-24.11-x86_64', 'NixOS', '24.11', 'x86_64', 'NixOS 24.11 · x86_64')
 ]
 
 const WINDOWS_VERSIONS: readonly OSVersionPreset[] = [
   osVer('win-10.0.26100-x86_64', 'Windows', '10.0.26100', 'x86_64', 'Windows 11 24H2 · x86_64 (10.0.26100)'),
   osVer('win-10.0.26200-x86_64', 'Windows', '10.0.26200', 'x86_64', 'Windows 11 25H2 · x86_64 (10.0.26200)'),
+  osVer('win-10.0.26200-arm64', 'Windows', '10.0.26200', 'arm64', 'Windows 11 25H2 · ARM64 (10.0.26200)'),
   osVer('win-10.0.22631-x86_64', 'Windows', '10.0.22631', 'x86_64', 'Windows 11 23H2 · x86_64 (10.0.22631)'),
+  osVer('win-10.0.22621-x86_64', 'Windows', '10.0.22621', 'x86_64', 'Windows 11 22H2 · x86_64 (10.0.22621)'),
   osVer('win-10.0.19045-x86_64', 'Windows', '10.0.19045', 'x86_64', 'Windows 10 22H2 · x86_64 (10.0.19045)'),
+  osVer('win-10.0.20348-x86_64', 'Windows', '10.0.20348', 'x86_64', 'Windows Server 2022 · x86_64 (10.0.20348)'),
   osVer('win-10.0.26100-arm64', 'Windows', '10.0.26100', 'arm64', 'Windows 11 24H2 · ARM64 (10.0.26100)')
 ]
 
@@ -153,6 +178,9 @@ const MACOS_NONDEFAULT_SHELLS: readonly ShellPreset[] = [
   SHELL_KITTY,
   SHELL_ALACRITTY,
   SHELL_TMUX,
+  SHELL_ZELLIJ,
+  SHELL_REX,
+  SHELL_ORCA,
   SHELL_XTERM
 ]
 
@@ -161,13 +189,17 @@ const LINUX_NONDEFAULT_SHELLS: readonly ShellPreset[] = [
   SHELL_ZSH,
   SHELL_FISH,
   SHELL_TMUX,
+  SHELL_ZELLIJ,
   SHELL_VSCODE,
   SHELL_GNOME,
   SHELL_KONSOLE,
   SHELL_GHOSTTY,
   SHELL_KITTY,
   SHELL_ALACRITTY,
-  SHELL_WEZTERM
+  SHELL_WEZTERM,
+  SHELL_WARP,
+  SHELL_REX,
+  SHELL_ORCA
 ]
 
 const WINDOWS_NONDEFAULT_SHELLS: readonly ShellPreset[] = [
@@ -176,6 +208,8 @@ const WINDOWS_NONDEFAULT_SHELLS: readonly ShellPreset[] = [
   SHELL_CMD,
   SHELL_VSCODE,
   SHELL_WEZTERM,
+  SHELL_ALACRITTY,
+  SHELL_WARP,
   SHELL_MINTTY,
   SHELL_WSL_XTERM
 ]

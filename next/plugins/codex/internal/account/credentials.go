@@ -83,6 +83,7 @@ type Credentials struct {
 	InstallationID          string `json:"installation_id,omitempty"`
 	UserAgent               string `json:"user_agent,omitempty"`
 	Originator              string `json:"originator,omitempty"`
+	TLSProfile              string `json:"tls_profile,omitempty"`
 	PinUserAgentVersion     bool   `json:"pin_user_agent_version,omitempty"`
 	SubscriptionActiveUntil string `json:"subscription_active_until,omitempty"`
 }
@@ -117,6 +118,7 @@ type rawCredentialsWire struct {
 	InstallationID      string          `json:"installation_id"`
 	UserAgent           string          `json:"user_agent"`
 	Originator          string          `json:"originator"`
+	TLSProfile          string          `json:"tls_profile"`
 	PinUserAgentVersion bool            `json:"pin_user_agent_version"`
 	SubscriptionActive  string          `json:"subscription_active_until"`
 }
@@ -140,6 +142,7 @@ func ParseCredentials(raw string) (Credentials, error) {
 		InstallationID:          strings.TrimSpace(wire.InstallationID),
 		UserAgent:               strings.TrimSpace(wire.UserAgent),
 		Originator:              strings.TrimSpace(wire.Originator),
+		TLSProfile:              codexprim.NormalizeTLSProfile(wire.TLSProfile),
 		PinUserAgentVersion:     wire.PinUserAgentVersion,
 		SubscriptionActiveUntil: NormalizeSubscriptionTime(wire.SubscriptionActive),
 	}
@@ -217,7 +220,7 @@ type credMap map[string]any
 const subscriptionUntilField = "subscription_active_until"
 
 var (
-	optionalStringCredFields = []string{"refresh_token", "id_token", "email", "chatgpt_account_id", "plan_type", "installation_id", subscriptionUntilField}
+	optionalStringCredFields = []string{"refresh_token", "id_token", "email", "chatgpt_account_id", "plan_type", "installation_id", "tls_profile", subscriptionUntilField}
 	agentHeaderCredFields    = []string{"user_agent", "originator"}
 )
 
@@ -257,8 +260,18 @@ func (m credMap) checkStrings() *pluginv1.ValidateCredentialsResponse {
 		if k == "installation_id" && v != "" && !codexprim.IsUUIDv4(v) {
 			return invalidCredField("installation_id", "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
 		}
+		if k == "tls_profile" && v != "" && !codexprim.IsValidTLSProfile(v) {
+			return invalidCredField("tls_profile", "pattern", "unsupported tls_profile / 不支持的 tls_profile")
+		}
 		if k == subscriptionUntilField && v != "" && NormalizeSubscriptionTime(v) == "" {
 			return invalidCredField(k, "pattern", k+" must be an RFC 3339 time / "+k+" 必须是 RFC 3339 时间")
+		}
+	}
+	if tp, _ := m.str("tls_profile"); tp != "" {
+		if ua, _ := m.str("user_agent"); ua != "" {
+			if uaFam, tpFam := codexprim.ClassifyOSFamily(ua), codexprim.TLSProfileOSFamily(tp); uaFam != "" && tpFam != "" && uaFam != tpFam {
+				return invalidCredField("tls_profile", "os_mismatch", "tls_profile OS family must match user_agent / tls_profile 系统家族必须与 user_agent 一致")
+			}
 		}
 	}
 	if k, code, msg := m.agentError(); k != "" {

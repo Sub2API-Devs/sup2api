@@ -33,6 +33,18 @@ const BLOCKED_TRACE_AND_CORRELATION_HEADERS: &[&str] = &[
     "cf-ray",
     "cf-ipcountry",
     "cf-visitor",
+    "cf-connecting-ip",
+    "accept-language",
+    "x-forwarded-for",
+    "x-real-ip",
+    "x-client-ip",
+    "true-client-ip",
+    "forwarded",
+    "x-request-id",
+    "x-correlation-id",
+    "x-b3-traceid",
+    "x-b3-spanid",
+    "x-amzn-trace-id",
 ];
 
 /// True when `name` is a non-Codex foreign client SDK header (`x-claude-*`,

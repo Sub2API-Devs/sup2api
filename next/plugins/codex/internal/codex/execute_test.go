@@ -93,6 +93,8 @@ var authoritativeHeaders = map[string]string{
 	"x-openai-fedramp":                       keptAbove + "; a FedRAMP account's marker",
 	"openai-beta":                            keptAbove + "; WebSocket handshake responses_websockets beta",
 	"x-sub2api-codex-ws-max-conns":           keptAbove + "; internal Rust CLI per-account upstream WebSocket connection cap (stripped before upstream)",
+	"x-sub2api-codex-tls-profile":            keptAbove + "; internal Rust CLI per-account TLS profile selector (stripped before upstream)",
+	"x-sub2api-codex-conn-reuse":             keptAbove + "; internal Rust CLI HTTP keep-alive reuse hint (stripped before upstream)",
 }
 
 func execRequest(typ, protocol, body string) *pluginv1.ExecuteRequest {
