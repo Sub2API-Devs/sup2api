@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn codex_version_matches_cargo_package_version() {
-    assert_eq!(CODEX_VERSION, "0.179.0");
+    assert_eq!(CODEX_VERSION, "0.180.0");
     assert_eq!(CODEX_VERSION, env!("CARGO_PKG_VERSION"));
 }
 
@@ -69,7 +69,7 @@ fn os_release_and_macos_plist_parsers_extract_clean_versions() {
     assert_eq!(parse_macos_plist_version(plist), Some("15.3.1".to_string()));
     assert_eq!(
         explicit_sandbox_for_user_agent(
-            "codex-tui/0.179.0 (Raspberry Pi OS 12.0.0; aarch64) xterm-256color (codex-tui; 0.179.0)"
+            "codex-tui/0.180.0 (Raspberry Pi OS 12.0.0; aarch64) xterm-256color (codex-tui; 0.180.0)"
         ),
         Some("seccomp")
     );
@@ -78,15 +78,24 @@ fn os_release_and_macos_plist_parsers_extract_clean_versions() {
 #[test]
 fn explicit_sandbox_maps_mac_os_to_seatbelt_and_covers_all_linux_distros() {
     for mac_ua in [
-        "codex-tui/0.179.0 (Mac OS 15.4.0; arm64) Ghostty",
-        "codex-tui/0.179.0 (mac_os 15.4.0; arm64) Ghostty",
-        "codex_cli_rs/0.179.0 (macOS 15.3.1; arm64) Apple_Terminal/455",
-        "codex_cli_rs/0.179.0 (Darwin 24.3.0; arm64) iTerm.app",
+        "codex-tui/0.180.0 (Mac OS 15.4.0; arm64) Ghostty",
+        "codex-tui/0.180.0 (mac_os 15.4.0; arm64) Ghostty",
+        "codex_cli_rs/0.180.0 (macOS 15.3.1; arm64) Apple_Terminal/455",
+        "codex_cli_rs/0.180.0 (Darwin 24.3.0; arm64) iTerm.app",
     ] {
         assert_eq!(
             explicit_sandbox_for_user_agent(mac_ua),
             Some("seatbelt"),
             "{mac_ua}"
+        );
+    }
+
+    for prefix in crate::os_family::LINUX_DISTRO_PREFIXES {
+        let ua = format!("codex-tui/0.180.0 ({prefix} 1.0.0; x86_64) xterm-256color");
+        assert_eq!(
+            explicit_sandbox_for_user_agent(&ua),
+            Some("seccomp"),
+            "{ua}"
         );
     }
 
@@ -99,6 +108,7 @@ fn explicit_sandbox_maps_mac_os_to_seatbelt_and_covers_all_linux_distros() {
         "Rocky Linux 9.5",
         "AlmaLinux 9.5",
         "RedHatEnterprise 9.4",
+        "Red_Hat 9.4",
         "Red Hat Enterprise Linux 9",
         "CentOS 9",
         "NixOS 24.11",
@@ -118,6 +128,8 @@ fn explicit_sandbox_maps_mac_os_to_seatbelt_and_covers_all_linux_distros() {
         "Wolfi 20250101",
         "Void rolling",
         "Alpaquita 23",
+        "ALT Linux 10",
+        "Amazon Linux 2023",
         "AOSC OS 12",
         "Artix rolling",
         "Bluefin 41",
@@ -125,12 +137,11 @@ fn explicit_sandbox_maps_mac_os_to_seatbelt_and_covers_all_linux_distros() {
         "InstantOS 24",
         "Mabox 24",
         "Mariner 2.0",
-        "CBL-Mariner 2.0",
         "Nobara 41",
         "UOS 20",
         "OpenCloudOS 9",
-        "openEuler 24.03",
         "EulerOS 2.0",
+        "Oracle Linux 9.5",
         "openKylin 2.0",
         "openkylin 2.0",
         "Deepin 23",
@@ -140,17 +151,19 @@ fn explicit_sandbox_maps_mac_os_to_seatbelt_and_covers_all_linux_distros() {
         "PikaOS 4",
         "Solus 4.7",
         "Ultramarine 41",
-        "Amazon 2023",
-        "Oracle 9.5",
-        "Bazzite 41",
     ] {
-        let ua = format!("codex-tui/0.179.0 ({distro}; x86_64) xterm-256color");
+        let ua = format!("codex-tui/0.180.0 ({distro}; x86_64) xterm-256color");
         assert_eq!(
             explicit_sandbox_for_user_agent(&ua),
             Some("seccomp"),
             "{ua}"
         );
     }
+
+    assert_eq!(
+        explicit_sandbox_for_user_agent("codex-tui/0.180.0 (FreeBSD 14.2; x86_64) xterm-256color"),
+        None
+    );
 
     assert_eq!(
         parse_os_release("NAME=\"openKylin\"\nVERSION_ID=\"2.0\"\nID=openkylin\n"),

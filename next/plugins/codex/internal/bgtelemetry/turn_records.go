@@ -3,10 +3,7 @@ package bgtelemetry
 import (
 	"cmp"
 	"strconv"
-	"strings"
 	"sync"
-
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 )
 
 const (
@@ -42,6 +39,7 @@ type activeTurnRecord struct {
 	Auth               accountAuthSnapshot
 	CreatedAtMs        int64
 	prev               *activeTurnRecord
+	activeTurnWireState
 }
 
 func (r *activeTurnRecord) zeroAll() {
@@ -65,16 +63,24 @@ func turnRecordKey(accountID int64, threadID, turnID string) string {
 	return strconv.FormatInt(accountID, 10) + "|" + threadID + "|" + turnID
 }
 
-// TurnRecordStore maintains bounded in-memory per-turn metadata and auth snapshots
-// between request dispatch and stdout wire-observation ingestion.
+func turnMemoKey(accountID int64, turnID string) string {
+	return strconv.FormatInt(accountID, 10) + "|" + turnID
+}
+
+// TurnRecordStore maintains bounded in-memory per-turn metadata, wire config memos,
+// and auth snapshots between request dispatch and stdout wire-observation ingestion.
 type TurnRecordStore struct {
 	mu    sync.Mutex
 	turns map[string]*activeTurnRecord
+	memos map[string]*turnWireMemo
 }
 
 // NewTurnRecordStore constructs an empty TurnRecordStore.
 func NewTurnRecordStore() *TurnRecordStore {
-	return &TurnRecordStore{turns: make(map[string]*activeTurnRecord)}
+	return &TurnRecordStore{
+		turns: make(map[string]*activeTurnRecord),
+		memos: make(map[string]*turnWireMemo),
+	}
 }
 
 func (s *TurnRecordStore) deleteLocked(r *activeTurnRecord) {
@@ -97,6 +103,17 @@ func (s *TurnRecordStore) deleteLocked(r *activeTurnRecord) {
 	}
 }
 
+func (s *TurnRecordStore) sweepMemosLocked(cutoff int64) {
+	for k, m := range s.memos {
+		if m.UpdatedAtMs < cutoff {
+			delete(s.memos, k)
+		}
+	}
+	if len(s.memos) > MaxActiveTurnRecords {
+		clear(s.memos)
+	}
+}
+
 // Store inserts rec, sweeping expired entries and capping map cardinality to MaxActiveTurnRecords.
 func (s *TurnRecordStore) Store(rec *activeTurnRecord) {
 	if rec == nil {
@@ -105,7 +122,7 @@ func (s *TurnRecordStore) Store(rec *activeTurnRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if len(s.turns) >= MaxActiveTurnRecords/2 {
+	if len(s.turns) >= MaxActiveTurnRecords/2 || len(s.memos) >= MaxActiveTurnRecords/2 {
 		cutoff := rec.CreatedAtMs - ActiveTurnRecordTTLMs
 		for k, v := range s.turns {
 			if v.CreatedAtMs < cutoff {
@@ -113,6 +130,7 @@ func (s *TurnRecordStore) Store(rec *activeTurnRecord) {
 				delete(s.turns, k)
 			}
 		}
+		s.sweepMemosLocked(cutoff)
 	}
 
 	metaThr := cmp.Or(rec.LogicalThreadID, rec.FinalThreadID)
@@ -127,34 +145,17 @@ func (s *TurnRecordStore) Store(rec *activeTurnRecord) {
 		}
 	}
 	for len(s.turns) >= MaxActiveTurnRecords || len(s.turns)+keysNeeded > MaxActiveTurnRecords {
-		var oldestKey string
-		var oldestRec *activeTurnRecord
-		for k, v := range s.turns {
-			if oldestRec == nil || v.CreatedAtMs < oldestRec.CreatedAtMs {
-				oldestKey, oldestRec = k, v
-			}
-		}
-		if oldestRec == nil {
+		if !s.evictOldestTurnRecordLocked() {
 			break
 		}
-		s.deleteLocked(oldestRec)
-		delete(s.turns, oldestKey)
-		oldestRec.zeroAll()
 	}
 
 	if rec.TurnID != "" {
-		primaryKey := turnRecordKey(rec.AccountID, metaThr, rec.TurnID)
-		if old := s.turns[primaryKey]; old != nil && old != rec {
-			if rec.CreatedAtMs-old.CreatedAtMs < 60_000 {
-				if old.prev != nil {
-					old.prev.zeroAll()
-					old.prev = nil
-				}
-				rec.prev = old
-			} else {
-				old.zeroAll()
-			}
+		if memo := s.memos[turnMemoKey(rec.AccountID, rec.TurnID)]; memo != nil && !rec.AuxHelper {
+			rec.activeTurnWireState.mergeFrom(memo.activeTurnWireState)
 		}
+		primaryKey := turnRecordKey(rec.AccountID, metaThr, rec.TurnID)
+		linkReplacedTurnRecord(rec, s.turns[primaryKey])
 		s.turns[primaryKey] = rec
 		if rec.FinalThreadID != "" && rec.FinalThreadID != metaThr {
 			s.turns[turnRecordKey(rec.AccountID, rec.FinalThreadID, rec.TurnID)] = rec
@@ -165,42 +166,76 @@ func (s *TurnRecordStore) Store(rec *activeTurnRecord) {
 	}
 }
 
+func (s *TurnRecordStore) evictOldestTurnRecordLocked() bool {
+	var oldestKey string
+	var oldestRec *activeTurnRecord
+	for k, v := range s.turns {
+		if oldestRec == nil || v.CreatedAtMs < oldestRec.CreatedAtMs {
+			oldestKey, oldestRec = k, v
+		}
+	}
+	if oldestRec == nil {
+		return false
+	}
+	s.deleteLocked(oldestRec)
+	delete(s.turns, oldestKey)
+	oldestRec.zeroAll()
+	return true
+}
+
+func linkReplacedTurnRecord(rec, old *activeTurnRecord) {
+	if old == nil || old == rec {
+		return
+	}
+	if rec.CreatedAtMs-old.CreatedAtMs >= 60_000 {
+		old.zeroAll()
+		return
+	}
+	if old.prev != nil {
+		old.prev.zeroAll()
+		old.prev = nil
+	}
+	rec.prev = old
+}
+
+func (s *TurnRecordStore) resolveLookupHitLocked(head *activeTurnRecord, consume, preferPrev, allowDelete bool) *activeTurnRecord {
+	if head == nil {
+		return nil
+	}
+	if preferPrev && head.prev != nil {
+		target := head.prev
+		if consume {
+			head.prev = nil
+		}
+		return target
+	}
+	if consume && allowDelete {
+		if head.prev != nil {
+			head.prev.zeroAll()
+			head.prev = nil
+		}
+		s.deleteLocked(head)
+	}
+	return head
+}
+
 // Lookup finds a matching activeTurnRecord, optionally consuming it on final turn_done.
 func (s *TurnRecordStore) Lookup(accountID int64, logicalThreadID, finalThreadID, turnID string, consume, preferPrev bool) *activeTurnRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	primaryThr := cmp.Or(logicalThreadID, finalThreadID)
-	resolveHit := func(head *activeTurnRecord, allowDelete bool) *activeTurnRecord {
-		if head == nil {
-			return nil
-		}
-		if preferPrev && head.prev != nil {
-			target := head.prev
-			if consume {
-				head.prev = nil
-			}
-			return target
-		}
-		if consume && allowDelete {
-			if head.prev != nil {
-				head.prev.zeroAll()
-				head.prev = nil
-			}
-			s.deleteLocked(head)
-		}
-		return head
-	}
 	if turnID != "" {
 		for _, thr := range []string{primaryThr, finalThreadID} {
-			if thr != "" {
-				if r, ok := s.turns[turnRecordKey(accountID, thr, turnID)]; ok {
-					return resolveHit(r, true)
-				}
+			if thr == "" {
+				continue
+			}
+			if r, ok := s.turns[turnRecordKey(accountID, thr, turnID)]; ok {
+				return s.resolveLookupHitLocked(r, consume, preferPrev, true)
 			}
 		}
 	}
 	r := s.turns[turnRecordKey(accountID, primaryThr, "")]
-	return resolveHit(r, turnID == "" || (r != nil && r.TurnID == turnID))
+	return s.resolveLookupHitLocked(r, consume, preferPrev, turnID == "" || (r != nil && r.TurnID == turnID))
 }
 
 // UpdateAuth atomically updates rec.Auth under the store mutex.
@@ -215,46 +250,7 @@ func (s *TurnRecordStore) UpdateAuth(rec *activeTurnRecord, auth accountAuthSnap
 	s.mu.Unlock()
 }
 
-// SyncFields updates post-rewrite model/tier/effort/summary/request_kind on an active turn record.
-func (s *TurnRecordStore) SyncFields(accountID int64, metaThreadID, finalThreadID, finalTurnID, model, serviceTier, effort, summary, reqKind string, auxHelper bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var rec *activeTurnRecord
-	if finalTurnID != "" {
-		rec = s.turns[turnRecordKey(accountID, metaThreadID, finalTurnID)]
-		if rec == nil && finalThreadID != "" && finalThreadID != metaThreadID {
-			rec = s.turns[turnRecordKey(accountID, finalThreadID, finalTurnID)]
-		}
-	}
-	if rec == nil && (!auxHelper || (finalThreadID != "" && metaThreadID == finalThreadID)) {
-		rec = s.turns[turnRecordKey(accountID, metaThreadID, "")]
-	}
-	if rec == nil || (!auxHelper && rec.AuxHelper) {
-		return
-	}
-	if auxHelper {
-		rec.AuxHelper = true
-	}
-	if m := strings.TrimSpace(model); m != "" {
-		rec.Model = m
-		if rec.MultiAgentVersion == "" {
-			rec.MultiAgentVersion = simstate.MultiAgentVersionForModel(m)
-		}
-	}
-	if st := strings.TrimSpace(serviceTier); st != "" {
-		rec.ServiceTier = st
-	}
-	rec.Effort = strings.TrimSpace(effort)
-	rec.Summary = strings.TrimSpace(summary)
-	if rk := strings.TrimSpace(reqKind); rk != "" {
-		rec.RequestKind = rk
-		if simstate.IsAuxHelper(rk, rec.ThreadSource, false, false) {
-			rec.AuxHelper = true
-		}
-	}
-}
-
-// SweepExpired zeroes and deletes turn records older than ActiveTurnRecordTTLMs.
+// SweepExpired zeroes and deletes turn records and memos older than ActiveTurnRecordTTLMs.
 func (s *TurnRecordStore) SweepExpired(nowMs int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -265,6 +261,7 @@ func (s *TurnRecordStore) SweepExpired(nowMs int64) {
 			delete(s.turns, k)
 		}
 	}
+	s.sweepMemosLocked(cutoff)
 }
 
 // ClearAndZeroAll zeroes all stored secrets and empties the turn record map on shutdown.
@@ -274,5 +271,6 @@ func (s *TurnRecordStore) ClearAndZeroAll() {
 		r.zeroAll()
 	}
 	clear(s.turns)
+	clear(s.memos)
 	s.mu.Unlock()
 }

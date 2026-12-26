@@ -36,37 +36,14 @@ func (a *AuthSync) SaveClientAuth(ctx context.Context, accountID int64, auth acc
 		BroadcastPayload: func(*accountAuthSnapshot) []byte { return nil },
 	}, func(cur *accountAuthSnapshot, exists bool) (bool, error) {
 		retiredOldHash, personaChanged = "", false
-		if exists && cur.AccessToken != "" {
-			cur.ensureClaims()
-			cur.Persona.ProxyURL = cmp.Or(cur.Persona.ProxyURL, cur.ProxyURL)
-			exHash := tokenShortHash(cur.AccessToken)
-			if cur.Persona.UserAgent != "" && !personasTelemetryEqual(cur.Persona, auth.Persona) {
-				prevPersona, personaChanged = cur.Persona, true
+		if !exists || cur.AccessToken == "" {
+			if auth.TokenGeneration == 0 {
+				auth.TokenGeneration = 1
 			}
-			if exHash != curHash {
-				if isTokenSnapshotOlder(auth, *cur) || a.isHashRetired(ctx, accountID, curHash, knownRetired) {
-					adopted = *cur
-					return false, nil
-				}
-				retiredOldHash = exHash
-				if auth.TokenGeneration <= cur.TokenGeneration {
-					auth.TokenGeneration = cur.TokenGeneration + 1
-				}
-			} else {
-				auth.TokenGeneration = max(auth.TokenGeneration, cur.TokenGeneration)
-				curCmp := *cur
-				curCmp.SavedAtMs = auth.SavedAtMs
-				if curCmp == auth {
-					cur.SavedAtMs = max(cur.SavedAtMs, nowMs)
-					adopted = *cur
-					return true, nil
-				}
-			}
-		} else if auth.TokenGeneration == 0 {
-			auth.TokenGeneration = 1
+			*cur, adopted = auth, auth
+			return true, nil
 		}
-		*cur, adopted = auth, auth
-		return true, nil
+		return a.mergeExistingClientAuthCAS(ctx, accountID, cur, &auth, curHash, knownRetired, nowMs, &adopted, &retiredOldHash, &prevPersona, &personaChanged), nil
 	})
 	if err == nil && committed && res.AccessToken != "" {
 		adopted = res
@@ -85,6 +62,43 @@ func (a *AuthSync) SaveClientAuth(ctx context.Context, accountID int64, auth acc
 		}
 	}
 	return adopted
+}
+
+func (a *AuthSync) mergeExistingClientAuthCAS(
+	ctx context.Context, accountID int64, cur, auth *accountAuthSnapshot, curHash string, knownRetired []string, nowMs int64,
+	adopted *accountAuthSnapshot, retiredOldHash *string, prevPersona *persona.Persona, personaChanged *bool,
+) bool {
+	cur.ensureClaims()
+	cur.Persona.ProxyURL = cmp.Or(cur.Persona.ProxyURL, cur.ProxyURL)
+	exHash := tokenShortHash(cur.AccessToken)
+	if !auth.PinUserAgentVersion && cur.PinUserAgentVersion && cur.Persona.UserAgent == auth.Persona.UserAgent {
+		auth.PinUserAgentVersion = true
+	}
+	if cur.Persona.UserAgent != "" && !personasTelemetryEqual(cur.Persona, auth.Persona) {
+		*prevPersona, *personaChanged = cur.Persona, true
+	}
+	if exHash != curHash {
+		if isTokenSnapshotOlder(*auth, *cur) || a.isHashRetired(ctx, accountID, curHash, knownRetired) {
+			*adopted = *cur
+			return false
+		}
+		*retiredOldHash = exHash
+		if auth.TokenGeneration <= cur.TokenGeneration {
+			auth.TokenGeneration = cur.TokenGeneration + 1
+		}
+		*cur, *adopted = *auth, *auth
+		return true
+	}
+	auth.TokenGeneration = max(auth.TokenGeneration, cur.TokenGeneration)
+	curCmp := *cur
+	curCmp.SavedAtMs = auth.SavedAtMs
+	if curCmp == *auth {
+		cur.SavedAtMs = max(cur.SavedAtMs, nowMs)
+		*adopted = *cur
+		return true
+	}
+	*cur, *adopted = *auth, *auth
+	return true
 }
 
 func (a *AuthSync) collectKnownRetiredHashes(accountID int64, auth *accountAuthSnapshot, cliState *ClientState, curHash string) []string {
@@ -249,6 +263,7 @@ func (a *AuthSync) HandlePersonaRotation(ctx context.Context, accountID int64, o
 	if ok && cliState != nil {
 		*cliState = merged
 	}
+	_ = a.store.DeleteNow(ctx, KeyStatsigState(accountID))
 	a.owners.NudgeReboot(accountID)
 	a.sender.EnqueueControl(func(cctx context.Context) {
 		_ = a.shards.FlushLocalShardsAndDirty(cctx)
@@ -281,17 +296,19 @@ func (a *AuthSync) SyncRefreshedAccountAuthWithPlan(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, hasAuth := a.LoadFreshClientAuth(ctx, accountID)
+	prevAuth, hasAuth := a.LoadFreshClientAuth(ctx, accountID)
 	rawSt, hasSt := a.store.GetFresh(ctx, simstate.KeyClientState(accountID), simstate.TTLClientState)
 	hasOwner := a.owners.HasLocalOwner(accountID)
 	if !hasAuth && !hasSt && !hasOwner {
 		return
 	}
-	p := persona.ResolvePersona(userAgent, originator, a.officialVersion)
+	pinVer := hasAuth && prevAuth.PinUserAgentVersion && strings.TrimSpace(userAgent) == prevAuth.Persona.UserAgent
+	p := resolveTelemetryPersona(userAgent, originator, a.officialVersion, pinVer)
 	p.ProxyURL = strings.TrimSpace(proxyURL)
 	proxyFP := codexprim.ProxyFingerprint(proxyURL)
 	instID := cmp.Or(strings.TrimSpace(installationID), codexprim.AccountInstallationID(accountID))
 	snap := newAccountAuthSnapshot(newTok, chatGPTAccountID, instID, proxyURL, proxyFP, fedRAMP, p)
+	snap.PinUserAgentVersion = pinVer
 	newHash, oldHash := tokenShortHash(newTok), tokenShortHash(oldAccessToken)
 	newPHash := personaTelemetryHash(p)
 	cleanPlan := strings.ToLower(strings.TrimSpace(planType))
@@ -300,9 +317,12 @@ func (a *AuthSync) SyncRefreshedAccountAuthWithPlan(
 	if len(rawSt) > 0 {
 		_ = json.Unmarshal(rawSt, &st)
 	}
-	accepted := false
+	tokenChanged := (hasAuth && prevAuth.AccessToken != "" && prevAuth.AccessToken != newTok) ||
+		(oldHash != "" && oldHash != newHash)
+	nowMs := max(a.store.NowMs(), 1)
+	accepted, personaRotated := false, false
 	mergedSt, okSt := a.MutateClientState(ctx, accountID, simstate.BroadcastEventClientStateSync, func(cur *ClientState, _ bool) bool {
-		accepted = false
+		accepted, personaRotated = false, false
 		if slices.Contains(cur.RetiredTokenHashes, newHash) ||
 			isJWTStrictlyOlder(snap.IssuedAtSec, snap.ExpiresAtSec, cur.LastTokenIssuedAtSec, cur.LastTokenExpiresAtSec) {
 			return false
@@ -310,7 +330,8 @@ func (a *AuthSync) SyncRefreshedAccountAuthWithPlan(
 		changed := false
 		if newPHash != "" && cur.PersonaHash != "" && cur.PersonaHash != newPHash {
 			cur.resetProcessResidency()
-			cur.PersonaHash, changed = newPHash, true
+			cur.BootedAtMs = nowMs
+			cur.PersonaHash, personaRotated, changed = newPHash, true, true
 		}
 		if cleanPlan != "" && cur.PlanType != cleanPlan {
 			cur.PlanType, changed = cleanPlan, true
@@ -322,6 +343,9 @@ func (a *AuthSync) SyncRefreshedAccountAuthWithPlan(
 			}
 		}
 		if cur.LastTokenHash != newHash || cur.TokenGeneration == 0 {
+			if cur.LastTokenHash != "" && cur.LastTokenHash != newHash {
+				tokenChanged = true
+			}
 			cur.TokenGeneration++
 			cur.LastTokenHash = newHash
 			cur.LastTokenIssuedAtSec, cur.LastTokenExpiresAtSec = snap.IssuedAtSec, snap.ExpiresAtSec
@@ -334,11 +358,17 @@ func (a *AuthSync) SyncRefreshedAccountAuthWithPlan(
 		st = mergedSt
 		snap.TokenGeneration = cmp.Or(snap.TokenGeneration, st.TokenGeneration)
 	}
+	if okSt && personaRotated {
+		_ = a.store.DeleteNow(ctx, KeyStatsigState(accountID))
+	}
 	if !accepted && slices.Contains(st.RetiredTokenHashes, newHash) {
 		return
 	}
 	if hasAuth || st.LastActiveMs > 0 || hasOwner {
 		adopted := a.SaveClientAuth(ctx, accountID, snap, &st, a.store.NowMs())
 		a.owners.UpdateHeldOwnerAuth(accountID, adopted)
+		if tokenChanged && adopted.AccessToken == newTok {
+			a.owners.clearPendingStatsigBackoffAndNudge(ctx, accountID)
+		}
 	}
 }

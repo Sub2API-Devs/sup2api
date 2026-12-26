@@ -3,6 +3,7 @@ package simstate
 import (
 	"bytes"
 	"encoding/json"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
@@ -43,10 +44,21 @@ func TestSimstateArchitectureGuards(t *testing.T) {
 		if lines >= 380 {
 			t.Errorf("production file %s has %d lines (must be < 380)", name, lines)
 		}
-		f, err := parser.ParseFile(fset, name, raw, parser.ImportsOnly)
+		f, err := parser.ParseFile(fset, name, raw, 0)
 		if err != nil {
 			t.Fatalf("ParseFile(%s): %v", name, err)
 		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			ts, ok := n.(*ast.TypeSpec)
+			if !ok {
+				return true
+			}
+			st, ok := ts.Type.(*ast.StructType)
+			if ok && st.Fields != nil && len(st.Fields.List) > 32 {
+				t.Errorf("%s: struct %s has %d flat fields (must be <= 32)", name, ts.Name.Name, len(st.Fields.List))
+			}
+			return true
+		})
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
 			if strings.Contains(p, ".") && !allowedExternal[p] {
@@ -121,7 +133,7 @@ func TestUnifiedIsAuxHelperPredicateF02(t *testing.T) {
 }
 
 func TestBroadcastMonotonicAcceptorF03(t *testing.T) {
-	acc := MakeBroadcastAcceptor()
+	acc := AcceptBroadcast
 
 	// 1. thr:meta:* rejects lower Revision, accepts equal or higher.
 	if acc("thr:meta:7:t1", []byte(`{"rev":5}`), []byte(`{"rev":4}`)) {

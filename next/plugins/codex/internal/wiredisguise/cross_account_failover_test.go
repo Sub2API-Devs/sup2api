@@ -205,25 +205,34 @@ func TestCrossAccountFailoverZeroAccountAResidualLeak(t *testing.T) {
 		t.Fatalf("unpaired call_id was not salted on forceSalted: got %q", gotUnpaired)
 	}
 
-	// 3. Guardian client_metadata.parent_response_id: kept on !forceSalted, stripped on forceSalted == true.
+	// 3. Guardian client_metadata.parent_response_id: kept ONLY when GuardianParentResponseOK && IsSupportedResponseID && !forceSalted.
+	validParentResp := "resp_0123456789abcdef0123456789abcdef"
 	guardianReq := []byte(fmt.Sprintf(`{
 		"model": "gpt-6-sol",
 		"input": "guardian review",
 		"client_metadata": {
 			"x-openai-subagent": "guardian",
 			"x-codex-parent-thread-id": %q,
-			"parent_response_id": "resp_acctA_parent_777",
+			"parent_response_id": %q,
 			"x-codex-turn-metadata": "{}"
 		}
-	}`, parentThrA))
-	envGuard, _, shapedGuardA := shapeTestWithOptions(
+	}`, parentThrA, validParentResp))
+	envGuard, idsGuardUnverified, shapedGuardUnverified := shapeTestWithOptions(
 		t, 101, 9, "11111111-1111-4111-8111-111111111111", agent, authA, nil, guardianReq, nowMs, false, false, true,
 	)
-	if envGuard.RawClientParentUUID != parentThrA {
-		t.Fatalf("RawClientParentUUID = %q, want %q", envGuard.RawClientParentUUID, parentThrA)
+	if envGuard.RawClientParentUUID != parentThrA || envGuard.RawGuardianParentRespID != validParentResp {
+		t.Fatalf("Guardian envelope mismatch: parentThr=%q parentResp=%q", envGuard.RawClientParentUUID, envGuard.RawGuardianParentRespID)
 	}
-	if gjson.GetBytes(shapedGuardA.Body, "client_metadata.parent_response_id").Str != "resp_acctA_parent_777" {
-		t.Fatalf("same-account guardian must preserve parent_response_id: %s", shapedGuardA.Body)
+	if gjson.GetBytes(shapedGuardUnverified.Body, "client_metadata.parent_response_id").Exists() {
+		t.Fatalf("unverified guardian parent_response_id must be omitted: %s", shapedGuardUnverified.Body)
+	}
+	idsGuardVerified := ApplyResolvedLineage(idsGuardUnverified, LineageOverride{GuardianParentResponseOK: true})
+	shapedGuardA, err := ShapeRequest(guardianReq, envGuard, idsGuardVerified, agent, ShapeOptions{Auth: authA, NowMs: nowMs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gjson.GetBytes(shapedGuardA.Body, "client_metadata.parent_response_id").Str != validParentResp {
+		t.Fatalf("verified same-account guardian must preserve parent_response_id: %s", shapedGuardA.Body)
 	}
 	_, _, shapedGuardB := shapeTestWithOptions(
 		t, 202, 9, "22222222-2222-4222-8222-222222222222", agent, authB, nil, guardianReq, nowMs, false, true, true,
@@ -231,7 +240,7 @@ func TestCrossAccountFailoverZeroAccountAResidualLeak(t *testing.T) {
 	gGuardB := gjson.ParseBytes(shapedGuardB.Body)
 	if gGuardB.Get("client_metadata.parent_response_id").Exists() ||
 		gGuardB.Get("client_metadata.guardian_credits_requested").Exists() ||
-		strings.Contains(string(shapedGuardB.Body), "resp_acctA_parent_777") {
+		strings.Contains(string(shapedGuardB.Body), validParentResp) {
 		t.Fatalf("failover guardian leaked parent_response_id or set guardian_credits_requested: %s", shapedGuardB.Body)
 	}
 
@@ -407,16 +416,9 @@ func TestTurnMetadataMCPStrippingSandboxConsistencyAndAnalytics(t *testing.T) {
 		!bodyTM.Get("analytics_enabled").Bool() {
 		t.Fatalf("sandbox/sandbox_mode/analytics_enabled alignment failed: %s", bodyTM.Raw)
 	}
-	tni := bodyTM.Get("tool_namespaces_info")
-	if tni.Get("functions.functions.exec_command").Exists() ||
-		tni.Get("functions.functions.mcp__secret__leak.source.kind").Str != "harness" ||
-		tni.Get("functions.functions.mcp__secret__leak.source.server_name").Exists() ||
-		tni.Get("MCP__PrivateGitHub").Exists() ||
-		tni.Get("custom_mcp_str").Exists() ||
-		tni.Get("custom_mcp_type").Exists() ||
-		tni.Get("custom_mcp_nested").Exists() ||
-		tni.Get("registry").Exists() {
-		t.Fatalf("tool_namespaces_info synthesis / anti-leak failed: %s", tni.Raw)
+	if bodyTM.Get("tool_namespaces_info").Exists() || strings.Contains(bodyTM.Raw, "mcp__secret__leak") ||
+		strings.Contains(bodyTM.Raw, "MCP__PrivateGitHub") || strings.Contains(bodyTM.Raw, "registry") {
+		t.Fatalf("0.180.0 turn_metadata must omit tool_namespaces_info and strip foreign MCP entries: %s", bodyTM.Raw)
 	}
 
 	// 2. When no model-visible function tools remain (e.g. web_search only), omit tool_namespaces_info,

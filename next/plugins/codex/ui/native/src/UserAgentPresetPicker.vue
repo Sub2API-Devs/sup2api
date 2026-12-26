@@ -153,16 +153,14 @@ const shellOptions = computed<SelectOption[]>(() => [
   { value: CUSTOM_SHELL_VALUE, label: t('agent.uaShellCustomOption') }
 ])
 
-const previewUA = computed(() => {
-  const trimmed = props.userAgent.trim()
-  if (!trimmed) return isLegacyCustom.value ? '—' : defaultPresetIdentity().userAgent
-  return upgradeFirstPartyUserAgent(trimmed, props.pinVersion)
-})
-
 const previewCopyText = computed(() => {
   const trimmed = props.userAgent.trim()
   return trimmed ? upgradeFirstPartyUserAgent(trimmed, props.pinVersion) : ''
 })
+
+const previewUA = computed(
+  () => previewCopyText.value || (isLegacyCustom.value ? '—' : defaultPresetIdentity().userAgent)
+)
 
 const firstPartyOriginatorPrefix = (ua: string): string => {
   const slash = ua.indexOf('/')
@@ -212,6 +210,22 @@ function focusCustomShell() {
   })
 }
 
+function currentVersionAndShell() {
+  const preset = activePreset.value
+  if (parsed.value.mode !== 'preset') {
+    return {
+      presetId: preset.id,
+      versionId: preset.versions[0].id,
+      shellToken: preset.shells[0].token
+    }
+  }
+  const versionId = parsed.value.versionId ?? preset.versions[0].id
+  const shellToken = showCustomShell.value
+    ? customShellDraft.value
+    : (parsed.value.shellToken ?? preset.shells[0].token)
+  return { presetId: preset.id, versionId, shellToken }
+}
+
 function onSelectPreset(raw: SelectOption['value']) {
   if (!raw) return
   forceCustomShell.value = false
@@ -229,51 +243,39 @@ function onSelectPolicy(raw: SelectOption['value']) {
     emit('update:pinVersion', false)
   }
   if (!parsed.value.legacyVersion && parsed.value.mode === 'preset') return
-  const preset = activePreset.value
-  const verId = parsed.value.mode === 'preset' ? (parsed.value.versionId ?? preset.versions[0].id) : preset.versions[0].id
-  const shell =
-    parsed.value.mode === 'preset'
-      ? (showCustomShell.value ? customShellDraft.value : (parsed.value.shellToken ?? preset.shells[0].token))
-      : preset.shells[0].token
-  emit('change', formatPresetIdentity(preset.id, verId, shell))
+  const { presetId, versionId, shellToken } = currentVersionAndShell()
+  emit('change', formatPresetIdentity(presetId, versionId, shellToken))
 }
 
 function onSelectVersion(raw: SelectOption['value']) {
   if (!raw) return
-  const preset = activePreset.value
-  const verId = String(raw)
-  const shell =
-    parsed.value.mode === 'preset'
-      ? (showCustomShell.value ? customShellDraft.value : (parsed.value.shellToken ?? preset.shells[0].token))
-      : preset.shells[0].token
-  emit('change', formatPresetIdentity(preset.id, verId, shell))
+  const { presetId, shellToken } = currentVersionAndShell()
+  emit('change', formatPresetIdentity(presetId, String(raw), shellToken))
 }
 
 function onSelectShell(raw: SelectOption['value']) {
   if (!raw) return
   const picked = String(raw)
-  const preset = activePreset.value
-  const verId = parsed.value.mode === 'preset' ? (parsed.value.versionId ?? preset.versions[0].id) : preset.versions[0].id
+  const { presetId, versionId } = currentVersionAndShell()
   if (picked === CUSTOM_SHELL_VALUE) {
     const initial = parsed.value.mode === 'preset' && parsed.value.customShell ? (parsed.value.shellToken ?? '') : ''
     forceCustomShell.value = true
     customShellDraft.value = initial
-    emit('change', formatPresetIdentity(preset.id, verId, initial))
+    emit('change', formatPresetIdentity(presetId, versionId, initial))
     focusCustomShell()
     return
   }
   forceCustomShell.value = false
   customShellDraft.value = ''
-  emit('change', formatPresetIdentity(preset.id, verId, picked))
+  emit('change', formatPresetIdentity(presetId, versionId, picked))
 }
 
 function onCustomShellInput(raw: unknown) {
   const text = String(raw ?? '')
-  const preset = activePreset.value
-  const verId = parsed.value.mode === 'preset' ? (parsed.value.versionId ?? preset.versions[0].id) : preset.versions[0].id
+  const { presetId, versionId } = currentVersionAndShell()
   forceCustomShell.value = true
   customShellDraft.value = text
-  emit('change', formatPresetIdentity(preset.id, verId, text))
+  emit('change', formatPresetIdentity(presetId, versionId, text))
 }
 
 function onRandomize() {

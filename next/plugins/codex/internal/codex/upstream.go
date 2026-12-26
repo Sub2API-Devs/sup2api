@@ -20,30 +20,33 @@ func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest)
 	if err != nil {
 		return nil, err
 	}
-	var targetURL string
-	ws := false
-	switch proto := in.GetMeta().GetProtocol(); proto {
-	case ProtocolResponses:
-		targetURL = p.responsesURL()
-	case ProtocolResponsesWS:
-		ws = true
-		targetURL = pluginsdk.WebSocketURL(p.responsesURL())
-	default:
-		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
-	}
-	u, err := p.sim.SimulateUpstream(ctx, clientsim.UpstreamInput{
+	upIn := clientsim.UpstreamInput{
 		Request:        in,
-		Account:        in.GetAccount(),
+		Account:        acc,
 		Credentials:    creds,
-		AccountID:      in.GetAccount().GetId(),
+		AccountID:      acc.GetId(),
 		ApiKeyID:       in.GetMeta().GetApiKeyId(),
 		ClientProtocol: in.GetMeta().GetClientProtocol(),
 		InboundHeaders: in.GetInboundHeaders(),
 		RawBody:        in.GetBody(),
-		TargetURL:      targetURL,
 		EmulateClient:  true,
-		WebSocket:      ws,
-	})
+	}
+	switch proto := in.GetMeta().GetProtocol(); proto {
+	case ProtocolResponses:
+		upIn.TargetURL = p.responsesURL()
+	case ProtocolResponsesWS:
+		upIn.WebSocket = true
+		upIn.TargetURL = pluginsdk.WebSocketURL(p.responsesURL())
+	case ProtocolImages:
+		u, err := p.sim.SimulateImagesUpstream(ctx, upIn)
+		if err != nil {
+			return nil, err
+		}
+		return u.Build()
+	default:
+		return nil, status.Errorf(codes.InvalidArgument, "unsupported upstream protocol %q", proto)
+	}
+	u, err := p.sim.SimulateUpstream(ctx, upIn)
 	if err != nil {
 		return nil, err
 	}

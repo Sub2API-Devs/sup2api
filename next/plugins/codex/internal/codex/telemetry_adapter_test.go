@@ -300,7 +300,7 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 		}
 	}
 	seenRootThreads := make(map[string]bool)
-	var secondThreadID, secondTurnID string
+	var secondThreadID, secondTurnID, thirdThreadID string
 	for i, pck := range []string{clientThreadV7, "conv-root-second", "conv-root-third"} {
 		req := &pluginv1.ExecuteRequest{
 			Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 11},
@@ -314,12 +314,15 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 			secondThreadID = thr
 			secondTurnID = gjson.GetBytes(up.GetBody(), "client_metadata.turn_id").Str
 		}
+		if i == 2 {
+			thirdThreadID = thr
+		}
 		if up.GetHeaders()["x-openai-subagent"] != "" || up.GetHeaders()["x-codex-parent-thread-id"] != "" {
-			t.Fatalf("SessionSlotPool(size=2) overflow must reuse root slot without fake collab_spawn, got hdr=%v", up.GetHeaders())
+			t.Fatalf("SessionSlotPool(size=2) overflow must never forge collab_spawn, got hdr=%v", up.GetHeaders())
 		}
 	}
-	if len(seenRootThreads) > 2 {
-		t.Fatalf("SessionSlotPool(size=2) produced %d distinct root thread-ids across 3 nodes, want <= 2: %v", len(seenRootThreads), seenRootThreads)
+	if len(seenRootThreads) != 3 || thirdThreadID == secondThreadID {
+		t.Fatalf("SessionSlotPool(size=2) with 2 in-flight slots must assign sticky overflow thread-id without hijacking active slots, got %v", seenRootThreads)
 	}
 	doneSecond, _ := json.Marshal(bgtelemetry.BridgeWireObservation{
 		Kind: "turn_done", Transport: "http", Status: 200, AccountID: acc7.GetId(),
@@ -333,10 +336,11 @@ func TestPluginTelemetryEngineThreeNodeIntegration(t *testing.T) {
 		Account: acc7,
 		Body:    []byte(`{"model":"gpt-6-sol","prompt_cache_key":"conv-root-fourth","input":"msg-conv-root-fourth"}`),
 	})
-	seenRootThreads[upFourth.GetHeaders()["thread-id"]] = true
+	fourthThreadID := upFourth.GetHeaders()["thread-id"]
 	tmFourth := gjson.Parse(upFourth.GetHeaders()["x-codex-turn-metadata"])
-	if len(seenRootThreads) > 2 || tmFourth.Get("window_number").Int() < 1 || tmFourth.Get("history_initialization").Str != "new" {
-		t.Fatalf("idle SessionSlotPool(size=2) eviction must reuse root slot with window_number>=1 and history_initialization=new: roots=%v tm=%s", seenRootThreads, tmFourth.Raw)
+	if fourthThreadID == "" || fourthThreadID == secondThreadID || tmFourth.Get("window_number").Int() != 0 || tmFourth.Get("history_initialization").Str != "new" {
+		t.Fatalf("idle SessionSlotPool(size=2) eviction must mint fresh thread-id with window_number=0 and history_initialization=new: fourth=%q second=%q tm=%s",
+			fourthThreadID, secondThreadID, tmFourth.Raw)
 	}
 }
 
@@ -833,13 +837,13 @@ func TestUserTurnPropagationEdgeCasesAuditRegression(t *testing.T) {
 		t.Fatalf("Turn 2 after 45m drifted thread-id: got %q, want %q", upT2.GetHeaders()["thread-id"], upT1.GetHeaders()["thread-id"])
 	}
 	// Top-level custom instructions (`input.0`) is DeveloperInstructions (`generic.developer_instructions`,
-	// deterministic `msg_<uuidv5>`, NO turn_id or create_time), while historical Turn 1 user
-	// message (`input.1`) MUST still carry Turn 1's exact minted `t1TurnID` after 45 minutes!
-	if gT2.Get("input.0.id").Str == "" || gT2.Get("input.0.id").Str != gT1.Get("input.0.id").Str ||
+	// deterministic `msg_<uuidv7>` + Turn 1 `turn_id` + `create_time`, byte-for-byte stable across Turn 2),
+	// while historical Turn 1 user message (`input.1`) MUST still carry Turn 1's exact minted `t1TurnID` after 45 minutes!
+	if gT2.Get("input.0.id").Str == "" || gT2.Get("input.0").Raw != gT1.Get("input.0").Raw ||
 		gT2.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "generic.developer_instructions" ||
 		gT2.Get("input.0.internal_chat_message_metadata_passthrough.content_item_metadata.0.provenance.type").Str != "developer_instructions" ||
-		gT2.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Exists() ||
-		gT2.Get("input.0.internal_chat_message_metadata_passthrough.create_time").Exists() {
+		gT2.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Str != t1TurnID ||
+		gT2.Get("input.0.internal_chat_message_metadata_passthrough.create_time").Type != gjson.Number {
 		t.Fatalf("Turn 2 top-level custom instructions DeveloperInstructions mismatch: t1=%s t2=%s",
 			gT1.Get("input.0").Raw, gT2.Get("input.0").Raw)
 	}
@@ -981,9 +985,9 @@ func TestUserTurnPropagationEdgeCasesAuditRegression(t *testing.T) {
 		memKeys = append(memKeys, k.Str)
 		return true
 	})
-	wantMemKeys := []string{"turn_id", "request_kind", "root_turn_id", "thread_source", "turn_trigger", "sandbox_mode"}
+	wantMemKeys := []string{"turn_id", "request_kind", "root_turn_id", "thread_source", "turn_trigger", "sandbox", "sandbox_mode"}
 	if !slices.Equal(memKeys, wantMemKeys) {
-		t.Fatalf("Stage-1 memory turn_metadata keys = %v, want exact 6 keys %v (%s)", memKeys, wantMemKeys, tmMemHdr.Raw)
+		t.Fatalf("Stage-1 memory turn_metadata keys = %v, want exact 7 keys %v (%s)", memKeys, wantMemKeys, tmMemHdr.Raw)
 	}
 }
 
@@ -1048,14 +1052,16 @@ func TestTelemetryAdapterSystemProbeBorrowsSingleSlotAndClusterWSBudget(t *testi
 		t.Fatalf("KV GetMany: %v", err)
 	}
 	if stMap[0].Found {
-		t.Fatalf("system probes on cold account must never allocate or mutate session pool cli:pool:909")
+		if gjson.GetBytes(stMap[0].Value, "slots.#").Int() != 0 || gjson.GetBytes(stMap[0].Value, "turns.#").Int() != 0 {
+			t.Fatalf("system probes on cold account must never allocate user SessionSlots or TurnSlots in cli:pool:909: %s", stMap[0].Value)
+		}
 	}
 	if !stMap[1].Found {
 		t.Fatalf("system probes with telemetry_enabled:true must activate closed-loop cli:state:909 matching analytics_enabled:true")
 	}
 
 	// 1b. Active account (1 live user turn populates cli:pool:909): burst 36 back-to-back probes across 3 nodes
-	// MUST read-only borrow that single live session/root_turn slot without allocating new slots in cli:pool:909!
+	// MUST reuse the dedicated ProbeThreadID across all 3 nodes without polluting the user's live SessionSlot!
 	liveUserUp := relayed(t, n1.h, &pluginv1.ExecuteRequest{
 		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6-sol", Stream: true, ApiKeyId: 17},
 		Account: acc,
@@ -1091,8 +1097,8 @@ func TestTelemetryAdapterSystemProbeBorrowsSingleSlotAndClusterWSBudget(t *testi
 		borrowedRoots[tm.Get("root_turn_id").Str] = true
 		distinctBorrowedTurns[tm.Get("turn_id").Str] = true
 	}
-	if len(borrowedRoots) != 1 || !borrowedRoots[liveRootTurnID] || len(borrowedThreads) != 1 || !borrowedThreads[liveSessID] || len(distinctBorrowedTurns) != 36 {
-		t.Fatalf("36 active-account probes failed read-only borrow of live slot (%s / %s): roots=%v threads=%v distinctTurns=%d",
+	if len(borrowedThreads) != 1 || borrowedThreads[liveSessID] || borrowedRoots[liveRootTurnID] || len(distinctBorrowedTurns) != 36 {
+		t.Fatalf("36 active-account probes failed dedicated ProbeThreadID isolation from live user slot (%s / %s): roots=%v threads=%v distinctTurns=%d",
 			liveSessID, liveRootTurnID, borrowedRoots, borrowedThreads, len(distinctBorrowedTurns))
 	}
 
@@ -1244,7 +1250,7 @@ func TestTelemetryAdapterBackgroundRefreshAndAccountEventsSync(t *testing.T) {
 	if resp, err := n1.plugin.OnEvents(ctx, &pluginv1.OnEventsRequest{
 		Events: []*pluginv1.Event{
 			{Id: 101, Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","type":"codex_oauth","name":"a"}`},
-			{Id: 102, Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","changed_fields":["name","proxy.real_ip"]}`},
+			{Id: 102, Type: "account.updated", PayloadJson: `{"account_id":919,"plugin_key":"codex","changed_fields":["name","notes"]}`},
 			{Id: 103, Type: "account.deleted", PayloadJson: `{"account_id":919,"plugin_key":"anthropic"}`},
 		},
 	}); err != nil {
@@ -1405,6 +1411,7 @@ func TestClaudeCodeEndToEndWireConvergenceForeignToolFoldingAndHTTPFallback(t *t
 		"You are Claude Code, Anthropic's official CLI for Claude.",
 		"<system-reminder>", "</system-reminder>",
 		"<local-command-caveat>", "</local-command-caveat>",
+		"<context_note>", "</context_note>",
 		"<shell_version>", "America/Los_Angeles", "2026-12-23",
 		`"request_country"`, `"access_programs"`,
 		"msg_input_",
@@ -1415,9 +1422,9 @@ func TestClaudeCodeEndToEndWireConvergenceForeignToolFoldingAndHTTPFallback(t *t
 	}
 	for _, required := range []string{
 		"You are an interactive CLI coding agent.",
-		"<context_note>Read CLAUDE.md first.</context_note>",
-		"<context_note>Plan mode active</context_note>",
-		"<context_note>Local command caveat</context_note>",
+		"Read CLAUDE.md first.",
+		"Plan mode active",
+		"Local command caveat",
 		"<timezone>UTC</timezone>", "<current_date>2029-02-05</current_date>",
 		"CLAUDE.md", ".claude/settings.json",
 	} {
@@ -1436,11 +1443,10 @@ func TestClaudeCodeEndToEndWireConvergenceForeignToolFoldingAndHTTPFallback(t *t
 	}
 	bodyTM1 := gjson.Parse(g1.Get("client_metadata.x-codex-turn-metadata").Str)
 	hdrTM1 := gjson.Parse(up1.GetHeaders()["x-codex-turn-metadata"])
-	if hdrTM1.Get("tool_namespaces_info").Exists() ||
-		bodyTM1.Get("tool_namespaces_info.functions.functions.Read.source.kind").Str != "harness" ||
-		bodyTM1.Get("tool_namespaces_info.functions.functions.mcp__priv_github__list_prs.source.kind").Str != "harness" ||
-		bodyTM1.Get("tool_namespaces_info.functions.functions.mcp__priv_github__list_prs.source.server_name").Exists() {
-		t.Fatalf("private MCP tool_namespaces_info failed harness neutralization: bodyTM=%s hdrTM=%s", bodyTM1.Raw, hdrTM1.Raw)
+	if hdrTM1.Get("tool_namespaces_info").Exists() || bodyTM1.Get("tool_namespaces_info").Exists() ||
+		hdrTM1.Get("sampling_request_id").Exists() || hdrTM1.Get("predecessor_response_ids").Exists() ||
+		bodyTM1.Get("sampling_request_id").Str == "" || !bodyTM1.Get("predecessor_response_ids").IsArray() {
+		t.Fatalf("0.180.0 turn_metadata failed default tool_namespaces_info omission or sampling lineage: bodyTM=%s hdrTM=%s", bodyTM1.Raw, hdrTM1.Raw)
 	}
 
 	thrID := up1.GetHeaders()["thread-id"]
@@ -1573,8 +1579,9 @@ func TestClaudeCodeEndToEndWireConvergenceForeignToolFoldingAndHTTPFallback(t *t
 		t.Fatalf("expected 1 folded codex_turn_event, got %d", len(turnEvents))
 	}
 	ep := turnEvents[0].Get("event_params")
-	if ep.Get("sampling_request_count").Int() != 1 ||
-		ep.Get("tool_blocking_ms").Int() != 0 ||
+	if ep.Get("sampling_request_count").Int() != 3 ||
+		ep.Get("tool_blocking_ms").Int() != 3600 ||
+		ep.Get("sampling_ms").Int()+ep.Get("tool_blocking_ms").Int() != ep.Get("duration_ms").Int() ||
 		ep.Get("dynamic_tool_call_count").Int() != 0 ||
 		ep.Get("mcp_tool_call_count").Int() != 0 ||
 		ep.Get("total_tool_call_count").Int() != 0 ||

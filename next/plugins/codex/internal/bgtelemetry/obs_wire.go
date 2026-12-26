@@ -1,13 +1,16 @@
-// Package bgtelemetry implements official codex-rs rust-v0.179.0 OTLP metrics,
-// analytics-events payloads, 8-way account-sharded wire observation ingestion,
-// and single-owner background client lifecycle tasks layered cleanly on top of
-// internal/simstate.
+// Package bgtelemetry implements official codex-rs rust-v0.180.0 OTLP metrics,
+// analytics-events payloads, Statsig bootstrap/refresh evaluations, 8-way
+// account-sharded wire observation ingestion, and single-owner background
+// client lifecycle tasks layered cleanly on top of internal/simstate.
 package bgtelemetry
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +20,8 @@ import (
 )
 
 const (
-	DefaultChatGPTBase = "https://chatgpt.com"
+	DefaultChatGPTBase    = "https://chatgpt.com"
+	DefaultStatsigAPIBase = "https://ab.chatgpt.com"
 
 	// ObsHeaderName and WSObsMetaKey re-export simstate's wire correlation identifiers.
 	ObsHeaderName = simstate.ObsHeaderName
@@ -36,16 +40,19 @@ const (
 	MaxPendingTurnIdleMs     = 15 * 60 * 1000
 	MaxRetiredTokenHashes    = 8
 
-	DefaultOTLPInterval         = 60 * time.Second
-	DefaultModelsInterval       = 5 * time.Minute
-	DefaultConfigBundleInterval = 15 * time.Minute
-	DefaultIdleTimeout          = 15 * time.Minute
-	DefaultProcessResidencyTTL  = 8 * time.Hour
-	MicroBatchInterval          = 100 * time.Millisecond
-	AccountsCheckTimeout        = 5 * time.Second
-	SecuritySetupTimeout        = 3 * time.Second
-	ColdBootStepTimeout         = 5 * time.Second
-	ShutdownHardLimit           = 1500 * time.Millisecond
+	DefaultOTLPInterval           = 60 * time.Second
+	DefaultModelsInterval         = 270 * time.Second
+	DefaultConfigBundleInterval   = 15 * time.Minute
+	DefaultIdleTimeout            = 15 * time.Minute
+	DefaultProcessResidencyTTL    = 8 * time.Hour
+	StatsigBootstrapRetryInterval = 60 * time.Second
+	StatsigRefreshInterval        = 10 * time.Minute
+	MicroBatchInterval            = 100 * time.Millisecond
+	AccountsCheckTimeout          = 5 * time.Second
+	SecuritySetupTimeout          = 3 * time.Second
+	ColdBootStepTimeout           = 5 * time.Second
+	StatsigTimeout                = 10 * time.Second
+	ShutdownHardLimit             = 1500 * time.Millisecond
 )
 
 // ObservedToolCall describes one model tool call observed on the upstream stream.
@@ -60,16 +67,27 @@ type ObservedToolCall struct {
 	TargetAgent         *string `json:"target_agent,omitempty"`
 }
 
+// StreamKindDuration carries exact per-event-kind latency histogram statistics.
+type StreamKindDuration struct {
+	Count   uint64   `json:"count"`
+	SumMs   float64  `json:"sum_ms"`
+	MinMs   float64  `json:"min_ms"`
+	MaxMs   float64  `json:"max_ms"`
+	Buckets []uint64 `json:"buckets,omitempty"`
+}
+
 // StreamEventsObservation carries pre-aggregated SSE / WebSocket event counts
-// (Counts for success=true and FailedCounts for success=false) and duration buckets.
+// (Counts for success=true and FailedCounts for success=false) and per-kind duration buckets.
 type StreamEventsObservation struct {
-	Counts          map[string]uint64 `json:"counts,omitempty"`
-	FailedCounts    map[string]uint64 `json:"failed_counts,omitempty"`
-	DurationCount   uint64            `json:"duration_count,omitempty"`
-	DurationSumMs   float64           `json:"duration_sum_ms,omitempty"`
-	DurationMinMs   float64           `json:"duration_min_ms,omitempty"`
-	DurationMaxMs   float64           `json:"duration_max_ms,omitempty"`
-	DurationBuckets []uint64          `json:"duration_buckets,omitempty"`
+	Counts              map[string]uint64             `json:"counts,omitempty"`
+	FailedCounts        map[string]uint64             `json:"failed_counts,omitempty"`
+	DurationCount       uint64                        `json:"duration_count,omitempty"`
+	DurationSumMs       float64                       `json:"duration_sum_ms,omitempty"`
+	DurationMinMs       float64                       `json:"duration_min_ms,omitempty"`
+	DurationMaxMs       float64                       `json:"duration_max_ms,omitempty"`
+	DurationBuckets     []uint64                      `json:"duration_buckets,omitempty"`
+	KindDurations       map[string]StreamKindDuration `json:"kind_durations,omitempty"`
+	FailedKindDurations map[string]StreamKindDuration `json:"failed_kind_durations,omitempty"`
 }
 
 // WSTimingObservation captures server-reported responsesapi.websocket_timing durations.
@@ -90,6 +108,7 @@ type ObsTimingWire struct {
 	TTFMMs          *int64                   `json:"ttfm_ms,omitempty"`
 	DurationMs      *int64                   `json:"duration_ms,omitempty"`
 	ConnectMs       *int64                   `json:"connect_ms,omitempty"`
+	RetryCount      uint32                   `json:"retry_count,omitempty"`
 	WSTiming        *WSTimingObservation     `json:"ws_timing,omitempty"`
 	StreamEvents    *StreamEventsObservation `json:"stream_events,omitempty"`
 }
@@ -106,6 +125,7 @@ type ObsPayloadWire struct {
 	WebSearchIDs        []string                         `json:"web_search_ids,omitempty"`
 	ImageGenerationIDs  []string                         `json:"image_generation_ids,omitempty"`
 	ReasoningItems      []simstate.ReasoningObservedItem `json:"reasoning_items,omitempty"`
+	RectifiedEncHashes  []string                         `json:"rectified_enc_hashes,omitempty"`
 }
 
 // ObservedRateLimitsWire carries passive x-codex-* header and WebSocket codex.rate_limits
@@ -153,6 +173,11 @@ type BridgeWireObservation struct {
 // IsWSUpgradeRequired reports whether the observation is a WebSocket handshake HTTP 426 response.
 func (o BridgeWireObservation) IsWSUpgradeRequired() bool {
 	return o.Kind == ObsKindHeaders && strings.EqualFold(o.Transport, "ws") && o.Status == http.StatusUpgradeRequired
+}
+
+// IsUnauthorized reports whether the observation carries an HTTP 401 status or error status.
+func (o BridgeWireObservation) IsUnauthorized() bool {
+	return o.Status == http.StatusUnauthorized || (o.HTTPErrorStatus != nil && *o.HTTPErrorStatus == http.StatusUnauthorized)
 }
 
 // IsUpstreamFailure reports whether the observation indicates an HTTP error or failed stream completion.
@@ -243,7 +268,15 @@ func personaTelemetryHash(p persona.Persona) string {
 // WakeOrUpdate wakes on it, so an owner that took over a fully booted account is not woken per request.
 func (st *ClientState) needsColdBoot(nowMs int64) bool {
 	return st.PendingFlushPersona != nil || !st.BootCompleted || nowMs >= st.AccountsCheckDueMs ||
-		st.LastModelsMs == 0 || !st.SettingsFetched || (persona.IsManagedConfigPlan(st.PlanType) && st.LastBundleMs == 0)
+		st.LastModelsMs == 0 || (persona.IsManagedConfigPlan(st.PlanType) && st.LastBundleMs == 0)
+}
+
+func residencyDurationWithJitter(accountID, nowMs int64) int64 {
+	const minMs = int64(6 * time.Hour / time.Millisecond)
+	const spanMs = int64(4 * time.Hour / time.Millisecond)
+	sum := sha256.Sum256([]byte("residency:" + strconv.FormatInt(accountID, 10) + ":" + strconv.FormatInt(nowMs, 10)))
+	offset := int64(binary.BigEndian.Uint64(sum[:8])&0x7fffffffffffffff) % (spanMs + 1)
+	return minMs + offset
 }
 
 func (st *ClientState) resetProcessResidency() {

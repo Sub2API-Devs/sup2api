@@ -136,11 +136,16 @@ func TestBuildTestRequestByProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := gjson.Parse(r.GetBodyJson())
-	if body.Get("model").Str != ImageChatModel || body.Get("tools.0.type").Str != "image_generation" || body.Get("tools.0.model").Str != "gpt-image-2" ||
-		body.Get("tool_choice.type").Str != "image_generation" || body.Get("stream").Raw != "true" || body.Get("store").Raw != "false" ||
-		body.Get("instructions").Exists() || body.Get("input.0.content.0.type").Str != "input_text" ||
-		r.GetModel() != "gpt-image-2" || r.GetUsageProtocol() != ProtocolResponses {
+	if r.GetUrl() != "https://chatgpt.com/backend-api/codex/images/generations" ||
+		body.Get("model").Str != "gpt-image-2" || body.Get("prompt").Str != "a small white dot" ||
+		body.Get("n").Int() != 1 || body.Get("quality").Str != "low" || body.Get("size").Str != "1024x1024" ||
+		r.GetHeaders()["x-codex-image-turn-id"] == "" || r.GetHeaders()["x-codex-turn-metadata"] == "" ||
+		r.GetModel() != "gpt-image-2" || r.GetUsageProtocol() != ProtocolImages {
 		t.Fatalf("image test = %v", r)
+	}
+	r, err = build("gpt-6-luna", ProtocolImages, ProtocolResponses)
+	if err != nil || r.GetUrl() != "https://chatgpt.com/backend-api/codex/responses" || r.GetUsageProtocol() != ProtocolResponses {
+		t.Fatalf("chat model with [openai.images, openai.responses] must test /responses: %v %v", r, err)
 	}
 	if _, err := build("gpt-6-sol", "openai.embeddings"); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("no protocol to test: %v", err)

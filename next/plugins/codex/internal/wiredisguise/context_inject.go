@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 )
 
 const (
@@ -18,6 +20,10 @@ const (
 	skillsInstructionsMarker      = "<skills_instructions>"
 	subagentNotificationMarker    = "<subagent_notification>"
 	userShellCommandMarker        = "<user_shell_command>"
+	budgetReminderMarker          = "<budget_reminder>"
+	rolloutBudgetMarker           = "<rollout_budget>"
+	contextWindowReminderMarker   = "<context_window_reminder>"
+	contextWindowMarker           = "<context_window>"
 
 	systemReminderMarker    = "<system-reminder>"
 	systemReminderClose     = "</system-reminder>"
@@ -27,9 +33,6 @@ const (
 	instructionsOpenMarker  = "<INSTRUCTIONS>"
 
 	maxPromptScanItemSample = 16 * 1024
-
-	// ProtocolImages is the OpenAI image generation client protocol identifier.
-	ProtocolImages = "openai.images"
 )
 
 var syntheticDelimitedPairs = [][2]string{
@@ -45,18 +48,10 @@ var syntheticDelimitedPairs = [][2]string{
 	{skillsInstructionsMarker, "</skills_instructions>"},
 	{subagentNotificationMarker, "</subagent_notification>"},
 	{userShellCommandMarker, "</user_shell_command>"},
-}
-
-var unclosedSyntheticPairs = [][2]string{
-	{envContextMarker, "</environment_context>"},
-	{timeReminderMarker, "</time_reminder>"},
-	{currentTimeReminderMarker, "</current_time_reminder>"},
-	{currentTimeUnavailableMarker, "</current_time_unavailable>"},
-	{turnAbortedMarker, "</turn_aborted>"},
-	{skillMarker, "</skill>"},
-	{skillsInstructionsMarker, "</skills_instructions>"},
-	{subagentNotificationMarker, "</subagent_notification>"},
-	{userShellCommandMarker, "</user_shell_command>"},
+	{budgetReminderMarker, "</budget_reminder>"},
+	{rolloutBudgetMarker, "</rollout_budget>"},
+	{contextWindowReminderMarker, "</context_window_reminder>"},
+	{contextWindowMarker, "</context_window>"},
 }
 
 func stripDelimitedSpan(s, openTag, closeTag string) string {
@@ -88,10 +83,7 @@ func stripInlineSystemReminders(raw string) string {
 	s = stripDelimitedSpan(s, systemReminderMarker, systemReminderClose)
 	s = stripDelimitedSpan(s, localCommandCaveatOpen, localCommandCaveatClose)
 	s = stripDelimitedSpan(s, contextNoteOpen, contextNoteClose)
-	if strings.Contains(s, claudeBrandSentence) {
-		s = strings.ReplaceAll(s, claudeBrandSentence, neutralCodingAgentSentence)
-	}
-	return s
+	return scrubClaudeCodeBrand(s)
 }
 
 func stripAllSyntheticContextSpans(raw string) string {
@@ -118,7 +110,7 @@ func isSyntheticUserContextText(raw string) bool {
 	if t == "" {
 		return false
 	}
-	for _, pair := range unclosedSyntheticPairs {
+	for _, pair := range syntheticDelimitedPairs[3:] {
 		if strings.HasPrefix(t, pair[0]) && !strings.Contains(t, pair[1]) {
 			return true
 		}
@@ -133,9 +125,23 @@ func isSyntheticUserContextText(raw string) bool {
 		}
 	}
 	if !hasMarker {
+		if isMediaWrapperText(t) {
+			return true
+		}
 		return false
 	}
 	return strings.TrimSpace(stripAllSyntheticContextSpans(t)) == ""
+}
+
+func isMediaWrapperText(trimmed string) bool {
+	if trimmed == "<image>" || trimmed == "</image>" || trimmed == "<audio>" || trimmed == "</audio>" {
+		return true
+	}
+	if (strings.HasPrefix(trimmed, "<image name=") || strings.HasPrefix(trimmed, "<audio name=")) &&
+		strings.HasSuffix(trimmed, ">") && !strings.Contains(trimmed, "\n") {
+		return true
+	}
+	return false
 }
 
 func extractCleanUserContent(body []byte, content gjson.Result) string {
@@ -225,7 +231,7 @@ func isActiveUserTurnItem(body []byte, item gjson.Result) bool {
 	return extractCleanUserContent(body, item.Get("content")) != ""
 }
 
-func shouldCompleteConversationalDefaults(root gjson.Result, inboundHeaders map[string]string, clientProtocol string, hasTurnInput, isMemgen bool) bool {
+func shouldCompleteConversationalDefaults(root gjson.Result, clientProtocol string, hasTurnInput, isMemgen bool) bool {
 	if clientProtocol == ProtocolImages {
 		return false
 	}
@@ -236,9 +242,9 @@ func shouldCompleteConversationalDefaults(root gjson.Result, inboundHeaders map[
 }
 
 func isMemgenTurnRequest(root gjson.Result, inboundHeaders map[string]string, tm gjson.Result) bool {
-	if strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-memgen-request"), "true") ||
+	if strings.EqualFold(codexprim.LookupHeaderCI(inboundHeaders, "x-openai-memgen-request"), "true") ||
 		strings.EqualFold(strings.TrimSpace(root.Get("client_metadata.x-openai-memgen-request").Str), "true") ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-subagent"), "memory_consolidation") ||
+		strings.EqualFold(codexprim.LookupHeaderCI(inboundHeaders, "x-openai-subagent"), "memory_consolidation") ||
 		strings.EqualFold(strings.TrimSpace(root.Get("client_metadata.x-openai-subagent").Str), "memory_consolidation") {
 		return true
 	}

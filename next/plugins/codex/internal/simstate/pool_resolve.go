@@ -155,7 +155,8 @@ func (s *AccountPoolState) canSatisfyPrevLineageL1(p PoolResolveParams) bool {
 	if p.ClaimFirstTurn && !s.isThreadFirstTurnClaimed(p.PrevLineage.ThreadID) {
 		return false
 	}
-	if !s.canSatisfyWindowAndHistoryL1(p.PrevLineage.ThreadID, p.WindowNumber, p.HistoryInit) {
+	isPre := p.IsPrewarm || strings.EqualFold(p.RequestKind, "prewarm")
+	if !s.canSatisfyWindowAndHistoryL1(p.PrevLineage.ThreadID, p.WindowNumber, p.HistoryInit, isPre) {
 		return false
 	}
 	if s.continuesPrevLineage(p) {
@@ -170,6 +171,7 @@ func (s *AccountPoolState) canSatisfyPrevLineageL1(p PoolResolveParams) bool {
 }
 
 func (s *AccountPoolState) canSatisfySessionRouteL1(p PoolResolveParams, thrKey string) bool {
+	isPre := p.IsPrewarm || strings.EqualFold(p.RequestKind, "prewarm")
 	if p.IsSubagent {
 		avoid := p.ParentThreadID
 		if p.ParentThreadID != "" && p.Cfg.SessionPoolSize > 0 {
@@ -185,7 +187,7 @@ func (s *AccountPoolState) canSatisfySessionRouteL1(p PoolResolveParams, thrKey 
 		}
 		resolvedID := s.SessionRoutes[subKey].ID
 		return (!p.ClaimFirstTurn || s.isThreadFirstTurnClaimed(resolvedID)) &&
-			s.canSatisfyWindowAndHistoryL1(resolvedID, p.WindowNumber, p.HistoryInit)
+			s.canSatisfyWindowAndHistoryL1(resolvedID, p.WindowNumber, p.HistoryInit, isPre)
 	}
 	if p.Cfg.SessionPoolSize <= 0 {
 		return true
@@ -195,7 +197,7 @@ func (s *AccountPoolState) canSatisfySessionRouteL1(p PoolResolveParams, thrKey 
 		return false
 	}
 	return (!p.ClaimFirstTurn || s.isThreadFirstTurnClaimed(resolvedID)) &&
-		s.canSatisfyWindowAndHistoryL1(resolvedID, p.WindowNumber, p.HistoryInit)
+		s.canSatisfyWindowAndHistoryL1(resolvedID, p.WindowNumber, p.HistoryInit, isPre)
 }
 
 // Resolve mutates AccountPoolState deterministically to assign session and turn slots.
@@ -221,16 +223,21 @@ func (s *AccountPoolState) Resolve(p PoolResolveParams) (decision PoolDecision, 
 		dirty = dirty || cChanged
 	}
 
-	winNum, histInit, wch := s.syncWindowAndHistory(decision.ThreadID, p.WindowNumber, p.HistoryInit)
+	isPre := p.IsPrewarm || strings.EqualFold(p.RequestKind, "prewarm")
+	effWin := p.WindowNumber
+	if decision.SessionPooled && decision.SessionSlotNew && normalizeHistoryInit(p.HistoryInit) == "new" {
+		effWin = 0
+	}
+	winNum, histInit, wch := s.syncWindowAndHistory(decision.ThreadID, effWin, p.HistoryInit, isPre)
 	decision.MinWindowNumber, decision.LockedHistoryInit = winNum, histInit
 	dirty = dirty || wch
 
-	if p.IsPrewarm || strings.EqualFold(p.RequestKind, "prewarm") {
+	if isPre {
 		decision.TurnIDMap = s.snapshotTurnIDMap(p.NowMs)
 		return decision, dirty
 	}
 	if p.Cfg.TurnPoolSize == 0 || p.isTurnPoolExempt() {
-		claimed, ch := s.touchDispatchedThread(decision.ThreadID, p.NowMs, !p.isAuxHelper(), p.ClaimFirstTurn)
+		claimed, ch := s.touchDispatchedThread(decision.ThreadID, p.TurnID, p.NowMs, !p.isAuxHelper(), p.ClaimFirstTurn)
 		decision.ClaimedFirstTurn = claimed
 		decision.TurnID, decision.RootTurnID, decision.ParentTurnID = p.TurnID, p.RootTurnID, p.ParentTurnID
 		decision.TurnIDMap = s.snapshotTurnIDMap(p.NowMs)
@@ -238,7 +245,7 @@ func (s *AccountPoolState) Resolve(p PoolResolveParams) (decision PoolDecision, 
 	}
 
 	s.assignTurnTarget(p, pooledParent, allowPassthrough, &decision, &dirty)
-	claimed, ch := s.touchDispatchedThread(decision.ThreadID, p.NowMs, !p.isAuxHelper(), p.ClaimFirstTurn)
+	claimed, ch := s.touchDispatchedThread(decision.ThreadID, decision.TurnID, p.NowMs, !p.isAuxHelper(), p.ClaimFirstTurn)
 	decision.ClaimedFirstTurn = claimed
 	decision.TurnIDMap = s.snapshotTurnIDMap(p.NowMs)
 	return decision, dirty || ch
@@ -258,8 +265,8 @@ func (s *AccountPoolState) resolveContinuedPrevLineage(p PoolResolveParams) (Poo
 		TurnIDMap:     s.snapshotTurnIDMap(p.NowMs),
 	}
 	isPre := p.IsPrewarm || strings.EqualFold(p.RequestKind, "prewarm")
-	claimed, ch := s.touchDispatchedThread(d.ThreadID, p.NowMs, !isPre, p.ClaimFirstTurn)
-	winNum, histInit, wch := s.syncWindowAndHistory(d.ThreadID, p.WindowNumber, p.HistoryInit)
+	claimed, ch := s.touchDispatchedThread(d.ThreadID, d.TurnID, p.NowMs, !isPre, p.ClaimFirstTurn)
+	winNum, histInit, wch := s.syncWindowAndHistory(d.ThreadID, p.WindowNumber, p.HistoryInit, isPre)
 	d.ClaimedFirstTurn, d.MinWindowNumber, d.LockedHistoryInit = claimed, winNum, histInit
 	if p.IsPrewarm {
 		d.TurnID, d.RootTurnID = "", ""
@@ -268,10 +275,11 @@ func (s *AccountPoolState) resolveContinuedPrevLineage(p PoolResolveParams) (Poo
 }
 
 // BorrowReadOnlyOnContention computes a wire-valid PoolDecision strictly from already-committed
-// TurnSlots in authoritative s WITHOUT minting an uncommitted 6th root_turn_id ([P2] F-11).
+// TurnSlots in authoritative s for subagent/aux borrowers, while regular root user turns never
+// borrow cross-thread RootTurnID / ParentTurnID ([P2] F-11).
 func (s AccountPoolState) BorrowReadOnlyOnContention(p PoolResolveParams) PoolDecision {
 	cp := s.Clone()
-	if p.Cfg.TurnPoolSize == 0 || p.isTurnPoolExempt() {
+	if p.Cfg.TurnPoolSize == 0 || p.isTurnPoolExempt() || (!p.isAuxHelper() && !p.IsSubagent && strings.TrimSpace(p.ParentThreadID) == "") {
 		d, _ := cp.Resolve(p)
 		return d
 	}
@@ -281,11 +289,22 @@ func (s AccountPoolState) BorrowReadOnlyOnContention(p PoolResolveParams) PoolDe
 			return d
 		}
 	}
+	prefSess := strings.TrimSpace(p.ParentThreadID)
+	if prefSess != "" {
+		if resolved := cp.resolveExistingParentThread(prefSess, p.Cfg.SessionPoolSize, p.NowMs); resolved != "" {
+			prefSess = resolved
+		}
+	}
 	var fill *RootTurnSlot
 	for _, sl := range cp.TurnSlots {
-		if sl != nil && p.NowMs < sl.ExpiresAtMs && sl.ID != "" {
+		if sl == nil || p.NowMs >= sl.ExpiresAtMs || sl.ID == "" {
+			continue
+		}
+		if fill == nil || (prefSess != "" && strings.EqualFold(sl.OwnerSession, prefSess)) {
 			fill = sl
-			break
+			if prefSess != "" && strings.EqualFold(sl.OwnerSession, prefSess) {
+				break
+			}
 		}
 	}
 	if fill == nil {

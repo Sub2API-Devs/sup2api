@@ -35,43 +35,6 @@ type ObservedToolOutput struct {
 	AudioItems int    `json:"audio_items,omitempty"`
 }
 
-// ExtractToolOutputs scans a Responses API JSON body's input field and extracts
-// deduplicated tool-call output facts in appearance order.
-func ExtractToolOutputs(rawBody []byte) []ObservedToolOutput {
-	if len(rawBody) == 0 {
-		return nil
-	}
-	in := gjson.GetBytes(rawBody, "input")
-	if !in.Exists() {
-		return nil
-	}
-	var out []ObservedToolOutput
-	byCallIdx := make(map[string]int)
-	appendItem := func(it gjson.Result) {
-		if !it.IsObject() {
-			return
-		}
-		rec, ok := ParseObservedToolOutput(it, strings.TrimSpace(it.Get("type").Str))
-		if !ok {
-			return
-		}
-		if idx, dup := byCallIdx[rec.CallID]; dup {
-			out[idx] = rec
-			return
-		}
-		byCallIdx[rec.CallID] = len(out)
-		out = append(out, rec)
-	}
-	if in.IsObject() {
-		appendItem(in)
-	} else if in.IsArray() {
-		for _, item := range in.Array() {
-			appendItem(item)
-		}
-	}
-	return out
-}
-
 // ParseObservedToolOutput inspects a single Responses input object item and returns
 // its ObservedToolOutput if it is one of the 7 official tool output item types.
 func ParseObservedToolOutput(it gjson.Result, rawTyp string) (ObservedToolOutput, bool) {

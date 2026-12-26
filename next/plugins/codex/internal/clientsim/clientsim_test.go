@@ -14,10 +14,12 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/bgtelemetry"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/wiredisguise"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/platforms"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
 )
@@ -189,7 +191,7 @@ func TestSimulatorSinglePassUpstreamTestAuxAndLifecycle(t *testing.T) {
 		t.Fatalf("SimulateTest AccountID=0 failed: resp=%v err=%v", zeroResp, err)
 	}
 
-	// Bare IsProbe request gets macOS <environment_context>, analytics_enabled following settings, and read-only borrows active pool!
+	// Bare IsProbe request gets macOS <environment_context>, analytics_enabled following settings, and uses the dedicated reusable ProbeThreadID isolated from user SessionSlot!
 	probeUp, err := sim.SimulateUpstream(ctx, UpstreamInput{
 		Request: &pluginv1.ExecuteRequest{
 			Meta: &pluginv1.RequestMeta{SessionFingerprint: "probe-mc-1", RequestId: "probe-req-1"},
@@ -214,14 +216,17 @@ func TestSimulatorSinglePassUpstreamTestAuxAndLifecycle(t *testing.T) {
 		gjson.GetBytes(builtProbe.GetBody(), "input.1.content.0.text").Str != "Reply OK" {
 		t.Fatalf("IsProbe missing injected macOS environment_context: %s", string(builtProbe.GetBody()))
 	}
-	if gjson.Get(builtProbe.GetHeaders()["x-codex-turn-metadata"], "root_turn_id").Str == gjson.Get(builtProbe.GetHeaders()["x-codex-turn-metadata"], "turn_id").Str {
-		t.Fatalf("expected IsProbe on active account 42 to read-only borrow active RootTurnSlot: %s", builtProbe.GetHeaders()["x-codex-turn-metadata"])
+	probeThr1 := builtProbe.GetHeaders()["thread-id"]
+	if probeThr1 == "" || gjson.Get(builtProbe.GetHeaders()["x-codex-turn-metadata"], "root_turn_id").Str != gjson.Get(builtProbe.GetHeaders()["x-codex-turn-metadata"], "turn_id").Str {
+		t.Fatalf("expected IsProbe on active account 42 to use clean root ProbeThreadID isolated from user SessionSlot: %s", builtProbe.GetHeaders()["x-codex-turn-metadata"])
 	}
 
 	imgTest, err := sim.SimulateTest(ctx, acc, creds, "gpt-image-2", []string{wiredisguise.ProtocolImages})
-	if err != nil || gjson.Get(imgTest.GetBodyJson(), "model").Str != ImageChatModel ||
-		gjson.Get(imgTest.GetBodyJson(), "tools.0.model").Str != "gpt-image-2" {
-		t.Fatalf("SimulateTest image mismatch: resp=%v err=%v", imgTest, err)
+	if err != nil || !strings.HasSuffix(imgTest.GetUrl(), "/backend-api/codex/images/generations") ||
+		gjson.Get(imgTest.GetBodyJson(), "model").Str != "gpt-image-2" ||
+		gjson.Get(imgTest.GetBodyJson(), "prompt").Str != "a small white dot" ||
+		imgTest.GetUsageProtocol() != wiredisguise.ProtocolImages {
+		t.Fatalf("SimulateTest native image mismatch: resp=%v err=%v", imgTest, err)
 	}
 
 	// 3. OnRefreshSynced, OnQuotaPlanObserved, and HandleEvents (permanent rejection / deletion).
@@ -486,5 +491,137 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 		metaFinal.LastTurnID != obsMain2.TurnID || metaFinal.PendingTurn != nil || metaFinal.TurnCount != 1 {
 		t.Fatalf("[P1-3] fallback TurnRecord was polluted by PreferBorrow! metaFinal=%+v (want turn=%q)",
 			metaFinal, obsMain2.TurnID)
+	}
+}
+
+func Test0180ImagesExtensionHeadersBodyDefaultsBridgeGateAndRealIPInvalidation(t *testing.T) {
+	ctx := context.Background()
+	host, _ := newUnitHost(t, "node-img")
+	fixedNow := time.Unix(1_800_100_000, 0)
+	var bridgeOn atomic.Bool
+	bridgeOn.Store(true)
+	settings := persona.DefaultSettings()
+
+	sim := New(Config{
+		Clock:        func() time.Time { return fixedNow },
+		Settings:     func() *persona.Settings { return settings },
+		BridgeActive: bridgeOn.Load,
+	})
+	if err := sim.Init(ctx, host); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = sim.Shutdown(ctx) }()
+
+	// 1. [P0-3] proxy.real_ip update must invalidate cached auth/proxy state.
+	if !accountUpdateInvalidatesAuth([]string{"proxy.real_ip"}) {
+		t.Fatal("proxy.real_ip update must invalidate cached account auth/proxy state")
+	}
+
+	// 2. [P1-6] ShapeCodexImageBody defaults background=opaque, quality=auto, size=auto and preserves explicit size=auto.
+	shapedGen, modGen, _, err := ShapeCodexImageBody([]byte(`{"prompt":"draw a cat","size":"auto"}`), false, "")
+	if err != nil {
+		t.Fatalf("ShapeCodexImageBody: %v", err)
+	}
+	gGen := gjson.ParseBytes(shapedGen)
+	if modGen != DefaultImageModel || gGen.Get("background").Str != "opaque" ||
+		gGen.Get("quality").Str != "auto" || gGen.Get("size").Str != "auto" {
+		t.Fatalf("ShapeCodexImageBody defaults mismatch: %s", shapedGen)
+	}
+
+	acc := &pluginv1.Account{
+		Id:              55,
+		Type:            account.TypeOAuth,
+		CredentialsJson: `{"access_token":"at-img-55","chatgpt_account_id":"org-55","installation_id":"550e8400-e29b-41d4-a716-446655440055"}`,
+	}
+	creds, err := account.AccountCredentials(acc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgTest, err := sim.SimulateTest(ctx, acc, creds, "gpt-image-2", []string{wiredisguise.ProtocolImages})
+	if err != nil || gjson.Get(imgTest.GetBodyJson(), "background").Str != "opaque" {
+		t.Fatalf("SimulateImageTest must include background=opaque: resp=%v err=%v", imgTest, err)
+	}
+
+	// 3. [P1-5, P2-6] SimulateImagesUpstream injects x-sub2api-codex-image-stream ONLY when BridgeActive && Stream,
+	//    and emits extension-form x-codex-turn-metadata with codex_version and turn_id == x-codex-image-turn-id.
+	upGenStream, err := sim.SimulateImagesUpstream(ctx, UpstreamInput{
+		Request: &pluginv1.ExecuteRequest{
+			Meta: &pluginv1.RequestMeta{Endpoint: "/v1/images/generations", Stream: true},
+			Body: []byte(`{"prompt":"mountain sunrise"}`),
+		},
+		Account:     acc,
+		Credentials: creds,
+		AccountID:   acc.GetId(),
+	})
+	if err != nil {
+		t.Fatalf("SimulateImagesUpstream stream+bridge: %v", err)
+	}
+	builtGen, err := upGenStream.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builtGen.GetHeaders()[wiredisguise.ImageStreamHeader] != "image_generation.completed" {
+		t.Fatalf("expected %s=image_generation.completed when BridgeActive && Stream, got %v",
+			wiredisguise.ImageStreamHeader, builtGen.GetHeaders())
+	}
+	imgTM := gjson.Parse(builtGen.GetHeaders()["x-codex-turn-metadata"])
+	if imgTM.Get("codex_version").Str != "0.180.0" ||
+		imgTM.Get("turn_id").Str != builtGen.GetHeaders()[wiredisguise.ImageTurnIDHeader] ||
+		imgTM.Get("installation_id").Exists() || imgTM.Get("window_id").Exists() ||
+		imgTM.Get("request_kind").Exists() || imgTM.Get("root_turn_id").Exists() {
+		t.Fatalf("extension x-codex-turn-metadata mismatch: %s", imgTM.Raw)
+	}
+
+	upEditStream, err := sim.SimulateImagesUpstream(ctx, UpstreamInput{
+		Request: &pluginv1.ExecuteRequest{
+			Meta: &pluginv1.RequestMeta{UpstreamEndpoint: platforms.EndpointImagesEdits, Stream: true},
+			Body: []byte(`{"prompt":"add snow","images":[{"image_url":"data:image/png;base64,iVBORw0KGgo="}]}`),
+		},
+		Account:     acc,
+		Credentials: creds,
+		AccountID:   acc.GetId(),
+	})
+	if err != nil {
+		t.Fatalf("SimulateImagesUpstream edit stream+bridge: %v", err)
+	}
+	builtEdit, _ := upEditStream.Build()
+	if builtEdit.GetHeaders()[wiredisguise.ImageStreamHeader] != "image_edit.completed" {
+		t.Fatalf("expected image_edit.completed header on edit stream, got %v", builtEdit.GetHeaders())
+	}
+
+	bridgeOn.Store(false)
+	upNoBridge, err := sim.SimulateImagesUpstream(ctx, UpstreamInput{
+		Request: &pluginv1.ExecuteRequest{
+			Meta: &pluginv1.RequestMeta{Endpoint: "/v1/images/generations", Stream: true},
+			Body: []byte(`{"prompt":"mountain sunrise"}`),
+		},
+		Account:     acc,
+		Credentials: creds,
+		AccountID:   acc.GetId(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtNoBridge, _ := upNoBridge.Build()
+	if _, hasHdr := builtNoBridge.GetHeaders()[wiredisguise.ImageStreamHeader]; hasHdr {
+		t.Fatalf("must NOT inject %s when BridgeActive is false: %v", wiredisguise.ImageStreamHeader, builtNoBridge.GetHeaders())
+	}
+
+	// 4. [P0-2] Unpersisted AccountID == 0 with empty InstallationID mints random UUIDv4 instead of AccountInstallationID(0).
+	noInstCreds := creds
+	noInstCreds.InstallationID = ""
+	rZero1, err := sim.SimulateTest(ctx, &pluginv1.Account{Id: 0, Type: account.TypeOAuth}, noInstCreds, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rZero2, err := sim.SimulateTest(ctx, &pluginv1.Account{Id: 0, Type: account.TypeOAuth}, noInstCreds, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst1 := gjson.Get(rZero1.GetHeaders()["x-codex-turn-metadata"], "installation_id").Str
+	inst2 := gjson.Get(rZero2.GetHeaders()["x-codex-turn-metadata"], "installation_id").Str
+	if !codexprim.IsUUIDv4(inst1) || !codexprim.IsUUIDv4(inst2) || inst1 == inst2 ||
+		inst1 == codexprim.AccountInstallationID(0) || inst1 == codexprim.LegacyDeterministicInstallationID(0) {
+		t.Fatalf("AccountID=0 empty InstallationID must mint fresh random UUIDv4s: inst1=%q inst2=%q", inst1, inst2)
 	}
 }

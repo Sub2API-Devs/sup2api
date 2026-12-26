@@ -5,8 +5,51 @@ import (
 	"slices"
 )
 
-func (s *OtelMinuteShard) addPrebucketedStreamDurationMs(name string, se *StreamEventsObservation, tags map[string]string, nowNano int64) {
-	if se == nil || se.DurationCount == 0 {
+func (s *OtelMinuteShard) recordPerKindStreamDurations(
+	name string,
+	se *StreamEventsObservation,
+	entries []streamKindEntry,
+	totalCount uint64,
+	withTags func(kind, okStr string) map[string]string,
+	nowNano int64,
+) {
+	hasExplicitFailed := len(se.FailedKindDurations) > 0 || len(se.FailedCounts) > 0
+	if len(se.KindDurations) > 0 || len(se.FailedKindDurations) > 0 {
+		for _, kind := range sortedMapKeys(se.KindDurations) {
+			kd := se.KindDurations[kind]
+			if kd.Count == 0 {
+				continue
+			}
+			okStr := "true"
+			if !hasExplicitFailed && (kind == "parse_error" || kind == "stream_error") {
+				okStr = "false"
+			}
+			s.addPrebucketedKindDurationMs(name, kd, withTags(kind, okStr), nowNano)
+		}
+		for _, kind := range sortedMapKeys(se.FailedKindDurations) {
+			if kd := se.FailedKindDurations[kind]; kd.Count > 0 {
+				s.addPrebucketedKindDurationMs(name, kd, withTags(kind, "false"), nowNano)
+			}
+		}
+		return
+	}
+	if se.DurationCount == 0 || totalCount == 0 {
+		return
+	}
+	for _, e := range entries {
+		var bkts []uint64
+		if len(entries) == 1 && se.DurationCount == e.count {
+			bkts = se.DurationBuckets
+		}
+		sumMs := max(se.DurationSumMs, 0) * (float64(e.count) / float64(totalCount))
+		s.addPrebucketedKindDurationMs(name, StreamKindDuration{
+			Count: e.count, SumMs: sumMs, MinMs: se.DurationMinMs, MaxMs: se.DurationMaxMs, Buckets: bkts,
+		}, withTags(e.kind, e.okStr), nowNano)
+	}
+}
+
+func (s *OtelMinuteShard) addPrebucketedKindDurationMs(name string, kd StreamKindDuration, tags map[string]string, nowNano int64) {
+	if kd.Count == 0 {
 		return
 	}
 	cleanTags, ok := validateMetricAndTags(name, tags)
@@ -16,35 +59,44 @@ func (s *OtelMinuteShard) addPrebucketedStreamDurationMs(name string, se *Stream
 	bounds := millisecondDurationBoundaries
 	bkts := make([]uint64, len(bounds)+1)
 	var sumBuckets uint64
-	for i := 0; i < min(len(se.DurationBuckets), len(bkts)); i++ {
-		bkts[i] = se.DurationBuckets[i]
+	for i := 0; i < min(len(kd.Buckets), len(bkts)); i++ {
+		bkts[i] = kd.Buckets[i]
 		sumBuckets += bkts[i]
 	}
 	if sumBuckets == 0 {
 		mean := 0.0
-		if se.DurationSumMs >= 0 {
-			mean = se.DurationSumMs / float64(se.DurationCount)
+		if kd.SumMs >= 0 {
+			mean = kd.SumMs / float64(kd.Count)
 		}
 		idx, _ := slices.BinarySearch(bounds, mean)
-		bkts[idx] = se.DurationCount
+		bkts[idx] = kd.Count
 	}
 	sample := &HistogramSample{
 		Name: name, Unit: "ms", Description: "Duration in milliseconds.", IsDuration: true,
-		Tags: cleanTags, Count: se.DurationCount, Sum: max(se.DurationSumMs, 0),
-		Min: max(se.DurationMinMs, 0), Max: max(se.DurationMaxMs, 0),
+		Tags: cleanTags, Count: kd.Count, Sum: max(kd.SumMs, 0),
+		Min: max(kd.MinMs, 0), Max: max(kd.MaxMs, 0),
 		BucketCounts: bkts, ExpScale: expHistMaxScale,
 	}
-	for i, c := range bkts {
-		if c == 0 {
-			continue
+	if kd.Count == 1 {
+		sample.recordExpPositiveOrZero(sample.Min, 1)
+	} else {
+		for i, c := range bkts {
+			if c == 0 {
+				continue
+			}
+			rep := 0.0
+			if i > 0 && i < len(bounds) {
+				rep = (bounds[i-1] + bounds[i]) * 0.5
+			} else if i >= len(bounds) {
+				rep = max(sample.Max, bounds[len(bounds)-1]+1)
+			}
+			if sample.Max >= sample.Min {
+				rep = min(max(rep, sample.Min), sample.Max)
+			} else {
+				rep = max(rep, sample.Min)
+			}
+			sample.recordExpPositiveOrZero(rep, c)
 		}
-		rep := 0.0
-		if i > 0 && i < len(bounds) {
-			rep = (bounds[i-1] + bounds[i]) * 0.5
-		} else if i >= len(bounds) {
-			rep = max(sample.Max, bounds[len(bounds)-1]+1)
-		}
-		sample.recordExpPositiveOrZero(rep, c)
 	}
 	k := seriesKey(name, cleanTags)
 	if s.Histograms == nil {

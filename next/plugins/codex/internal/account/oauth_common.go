@@ -112,12 +112,22 @@ func (a authAnswer) describe(secrets ...string) string {
 // matching codex-rs/login/src/device_code_auth.rs:168,188 and login/src/server.rs:810,892:
 // NO Originator, NO User-Agent, and NO Accept: application/json (only Content-Type).
 func (s *Service) postRawAuth(ctx context.Context, call RouteCall, rawURL, contentType string, body []byte) (authAnswer, error) {
+	agent := call.Agent
+	if agent.UserAgent == "" && agent.Originator == "" {
+		agent = (Credentials{}).ResolveAgent(s.settings())
+	}
+	headers := map[string]string{
+		"Content-Type": contentType,
+	}
+	if agentTLSProfile(agent) == "native" {
+		headers[codexprim.InternalTLSProfileHeader] = "native"
+	}
 	out, err := pluginsdk.Fetch(ctx, &pluginv1.ExecutionHTTPRequest{
 		Method:      http.MethodPost,
 		Url:         rawURL,
 		Body:        body,
 		ProxyTicket: call.Ticket,
-		Headers:     map[string]string{"Content-Type": contentType},
+		Headers:     headers,
 	})
 	if err != nil {
 		return authAnswer{}, err

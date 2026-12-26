@@ -174,6 +174,16 @@ func (s *Store) WriteNow(ctx context.Context, items ...pluginsdk.KVItem) error {
 	return s.writeItems(ctx, true, items...)
 }
 
+func (s *Store) restageFailedWrites(toSend []pluginsdk.KVItem, sentSeq map[string]uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, it := range toSend {
+		if s.keySeq[it.Key] == sentSeq[it.Key] {
+			s.putDirtyLocked(it.Key, it, sentSeq[it.Key])
+		}
+	}
+}
+
 // WriteBackendOnly writes items directly to Host.KV under per-key shard locks while evicting L1/dirty.
 func (s *Store) WriteBackendOnly(ctx context.Context, items ...pluginsdk.KVItem) error {
 	return s.writeItems(ctx, false, items...)
@@ -233,13 +243,7 @@ func (s *Store) writeItems(ctx context.Context, cacheL1 bool, items ...pluginsdk
 	}
 	if err := s.sendKVSetMany(ctx, toSend); err != nil {
 		if cacheL1 && ctx.Err() == nil {
-			s.mu.Lock()
-			for _, it := range toSend {
-				if s.keySeq[it.Key] == sentSeq[it.Key] {
-					s.putDirtyLocked(it.Key, it, sentSeq[it.Key])
-				}
-			}
-			s.mu.Unlock()
+			s.restageFailedWrites(toSend, sentSeq)
 		}
 		return err
 	}

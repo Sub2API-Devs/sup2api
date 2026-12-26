@@ -7,7 +7,7 @@ import (
 )
 
 // ModelProfile captures per-model wire capabilities and defaults from official
-// codex-rs/models-manager/models.json (rust-v0.179.0).
+// codex-rs/models-manager/models.json (rust-v0.180.0).
 type ModelProfile struct {
 	UseResponsesLite               bool
 	DefaultReasoningEffort         string
@@ -21,6 +21,7 @@ type ModelProfile struct {
 	UltraEffort                    string
 	DisallowMax                    bool
 	SupportsPersistent             bool
+	SupportsEffortNone             bool
 	SupportsImageDetailOriginal    bool
 }
 
@@ -48,7 +49,7 @@ var (
 		UseResponsesLite: true, DefaultReasoningEffort: "low", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: true,
 		SupportsPriorityTier: true, SupportsUltra: true, NodeReplAutoReviewRequired: true,
-		UltraEffort: "xhigh", SupportsPersistent: true, SupportsImageDetailOriginal: true,
+		UltraEffort: "xhigh", SupportsPersistent: true, SupportsEffortNone: true, SupportsImageDetailOriginal: true,
 	}
 	profGPT61And62 = ModelProfile{
 		UseResponsesLite: true, DefaultReasoningEffort: "low", DefaultVerbosity: "low",
@@ -92,6 +93,12 @@ var (
 		SupportsPriorityTier: true, SupportsUltra: false, NodeReplAutoReviewRequired: false,
 		UltraEffort: "max", SupportsImageDetailOriginal: true,
 	}
+	profCodexAutoReview = ModelProfile{
+		UseResponsesLite: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
+		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
+		SupportsPriorityTier: true, SupportsUltra: false, NodeReplAutoReviewRequired: false,
+		UltraEffort: "max", SupportsEffortNone: true, SupportsImageDetailOriginal: true,
+	}
 	profDaybreakBlue = ModelProfile{
 		UseResponsesLite: true, DefaultReasoningEffort: "low", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
@@ -134,10 +141,11 @@ var exactModelCatalog = map[string]ModelProfile{
 	"gpt-5.6":                  profGPT56Base,
 	"gpt-5.6-terra":            profGPT56Base,
 	"gpt-5.6-luna":             profGPT56LunaAndReview,
-	"codex-auto-review":        profGPT56LunaAndReview,
+	"codex-auto-review":        profCodexAutoReview,
 	"gpt-daybreak-blue-latest": profDaybreakBlue,
 	"gpt-daybreak-red-latest":  profDaybreakRed,
 	"gpt-5.5":                  profGPT55,
+	"gpt-5":                    profLegacyReasoning,
 }
 
 type prefixModelRule struct {
@@ -149,18 +157,25 @@ var prefixModelCatalog = []prefixModelRule{
 	{"gpt-6.3", profGPT63},
 	{"gpt-6.2", profGPT61And62},
 	{"gpt-6.1", profGPT61And62},
-	{"gpt-6", profGPT6GenericPrefix},
+	{"gpt-6-", profGPT6GenericPrefix},
 	{"gpt-daybreak-red", profDaybreakRed},
 	{"gpt-daybreak", profDaybreakBlue},
 	{"gpt-5.6", profGPT56Base},
 	{"gpt-5.5", profGPT55},
-	{"gpt-5", profLegacyReasoning},
+	{"gpt-5-", profLegacyReasoning},
+	{"gpt-5.1", profLegacyReasoning},
+	{"gpt-5.2", profLegacyReasoning},
+	{"gpt-5.3", profLegacyReasoning},
+	{"gpt-5.4", profLegacyReasoning},
 	{"o1", profLegacyReasoning},
 	{"o3", profLegacyReasoning},
 	{"o4", profLegacyReasoning},
+	{"gpt-4", ModelProfile{}},
+	{"gpt-3.5", ModelProfile{}},
 }
 
 // ModelProfileFor resolves the wire capability profile for model.
+// Unknown/future model slugs clone profGPT63 (#68654).
 func ModelProfileFor(model string) ModelProfile {
 	m := codexprim.CanonicalModelSlug(model)
 	if m == "" {
@@ -174,8 +189,5 @@ func ModelProfileFor(model string) ModelProfile {
 			return rule.profile
 		}
 	}
-	if strings.Contains(m, "codex") {
-		return profLegacyReasoning
-	}
-	return ModelProfile{}
+	return profGPT63
 }

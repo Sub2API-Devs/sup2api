@@ -4,6 +4,10 @@ import (
 	"strconv"
 
 	"github.com/tidwall/gjson"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 )
 
 type fieldOrder struct {
@@ -135,4 +139,39 @@ func (o *fieldOrder) applyWithStashed(src, inputOverride []byte, stashed map[str
 	}
 	out = append(out, '}')
 	return out
+}
+
+func resolveFirstInputTurnID(src []byte, inField gjson.Result, ids TurnIdentity, prewarm, supportsUpdates bool) string {
+	if prewarm {
+		return ""
+	}
+	if inField.IsArray() {
+		kept, _ := filterConfigurationUpdates(inField.Array(), supportsUpdates)
+		firstTurnID, _ := planInputTurnIDsFromItems(src, kept, ids, false)
+		return firstTurnID
+	}
+	return ids.TurnID
+}
+
+func finalizeOrderedWireBody(d *jsonedit.Doc, body []byte, root gjson.Result, finalInput []byte, ws bool) ([]byte, error) {
+	order := &httpFieldOrder
+	if ws {
+		order = &wsFieldOrder
+	}
+	var unknownTopKeys []string
+	root.ForEach(func(k, _ gjson.Result) bool {
+		if _, ok := order.rank[k.Str]; !ok && !touchedTopLevelKeys[k.Str] {
+			unknownTopKeys = append(unknownTopKeys, k.Str)
+		}
+		return true
+	})
+	for _, uk := range unknownTopKeys {
+		d.Delete(uk)
+	}
+	stashed := stashLargeUntouchedFields(d, body, root, order)
+	metaOut, err := d.Bytes()
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	return order.applyWithStashed(metaOut, finalInput, stashed), nil
 }

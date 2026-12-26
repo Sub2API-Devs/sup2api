@@ -43,7 +43,7 @@ func (m *Manager) PrepareTurnState(ctx context.Context, in PrepareInput) (Prepar
 	var out PrepareOutput
 	prefetched, kCookies, kPool, kMeta, kReasoning := m.prefetchAndClaimTurnState(ctx, in, proxyFP, logicalInput, isAux, &out)
 	out.ReasoningIDsByEncHash, out.ReasoningCacheChecked = m.resolveTurnReasoningIDs(
-		ctx, in.AccountID, kReasoning, prefetched[kReasoning], in.PresentReasoningEncHashes, out.CrossAccountFailover,
+		ctx, in.AccountID, kReasoning, prefetched[kReasoning], in.PresentReasoningEncHashes,
 	)
 	m.restoreContinuationFromPrefetchedMeta(&in, out.LookupPrevTurn, prefetched[kMeta], logicalInput, isAux)
 
@@ -52,7 +52,9 @@ func (m *Manager) PrepareTurnState(ctx context.Context, in PrepareInput) (Prepar
 		ctx, in.AccountID, kPool, prefetched[kPool],
 		buildPoolResolveParams(in, reqKind, out.CrossAccountFailover, claimFirstTurn, out.LookupPrevTurn, nowMs),
 	)
-	out.Meta = m.prepareThreadMeta(ctx, in, &out, logicalInput, kMeta, prefetched[kMeta], reqKind, obsReqKind, isAux, nowMs)
+	var preMeta ThreadMeta
+	out.Meta, preMeta = m.prepareThreadMeta(ctx, in, &out, logicalInput, kMeta, prefetched[kMeta], reqKind, obsReqKind, isAux, nowMs)
+	m.resolveTurnPredecessorsAndGuardian(ctx, in, &out, preMeta, logicalInput, reqKind, isAux, prefetched)
 	m.finalizePreparedTurnOutput(&out, in, prefetched[kCookies], proxyFP, targetURL, obsReqKind, isAux, now)
 	return out, nil
 }
@@ -92,7 +94,8 @@ func (m *Manager) prefetchAndClaimTurnState(
 	if kReasoning != "" {
 		_, hadL1Reasoning = m.store.PeekL1(kReasoning)
 	}
-	prefetched = m.batchPrefetchTurnKeys(ctx, in, kCookies, kPool, kState, kPrevResp, kReasoning, kMeta, kWS, kMain, kParent, kFork)
+	extraRespKeys := collectExtraResponseLineageKeys(in, kPrevResp)
+	prefetched = m.batchPrefetchTurnKeys(ctx, in, kCookies, kPool, kState, kPrevResp, kReasoning, kMeta, kWS, extraRespKeys, kMain, kParent, kFork)
 	out.ReasoningBackendFetched = kReasoning != "" && !hadL1Reasoning && m.store.Host() != nil && m.store.Host().KV() != nil
 	out.PrefetchedClientState = prefetched[kState]
 	out.CrossAccountFailover = in.ForceSalted
@@ -186,51 +189,6 @@ func (m *Manager) finalizePreparedTurnOutput(
 	}
 }
 
-func (m *Manager) prepareProbeFastPath(ctx context.Context, in PrepareInput, proxyFP, targetURL string, now time.Time, nowMs int64) PrepareOutput {
-	pCfg := NormalizePoolConfig(in.SessionPoolSize, in.SessionTTLMinutes, in.TurnPoolSize, in.TurnTTLMinutes)
-	dec := m.resolveReadOnlyProbeLineage(ctx, in.AccountID, nowMs, pCfg)
-	probeThr, probeTurn := dec.ThreadID, dec.TurnID
-	out := PrepareOutput{
-		PoolDecision: dec,
-		Meta: PreparedMeta{
-			FinalThreadID: probeThr, FinalSessionID: probeThr, FinalTurnID: probeTurn,
-			LogicalThreadID: probeThr, EffectiveRequestKind: "probe", AuxHelper: true,
-		},
-	}
-	if in.AccountID > 0 && IsChatGPTCookieTarget(targetURL, m.chatgptHost) {
-		out.CookieHeader = m.LoadCookieJar(ctx, in.AccountID, proxyFP).MergedHeaderValueForURL(targetURL, in.ExistingCookie, now)
-	}
-	base := ObsContext{AccountID: in.AccountID, ProxyFP: proxyFP, ThreadID: probeThr, LogicalThreadID: probeThr, TurnID: probeTurn, RequestKind: "probe", AuxHelper: true}
-	out.WSObsMetaValue = base.Encode()
-	base.WSPendingKey = strings.TrimSpace(in.WSPendingKey)
-	out.ObsHeaderValue = base.Encode()
-	return out
-}
-
-func (m *Manager) prepareTestPassthrough(ctx context.Context, in PrepareInput, proxyFP, targetURL string, now time.Time) PrepareOutput {
-	thr := cmp.Or(strings.TrimSpace(in.LogicalThreadID), strings.TrimSpace(in.RawClientThreadUUID))
-	sess := cmp.Or(strings.TrimSpace(in.LogicalSessionID), thr)
-	turn := strings.TrimSpace(in.TurnID)
-	out := PrepareOutput{
-		PoolDecision: PoolDecision{
-			ThreadID: thr, SessionID: sess, ParentThreadID: strings.TrimSpace(in.ParentThreadID),
-			TurnID: turn, RootTurnID: strings.TrimSpace(in.RootTurnID), ParentTurnID: strings.TrimSpace(in.ParentTurnID),
-		},
-		Meta: PreparedMeta{
-			FinalThreadID: thr, FinalSessionID: sess, FinalTurnID: turn,
-			LogicalThreadID: thr, EffectiveRequestKind: "test",
-		},
-	}
-	if in.AccountID > 0 && IsChatGPTCookieTarget(targetURL, m.chatgptHost) {
-		out.CookieHeader = m.LoadCookieJar(ctx, in.AccountID, proxyFP).MergedHeaderValueForURL(targetURL, in.ExistingCookie, now)
-	}
-	base := ObsContext{AccountID: in.AccountID, ProxyFP: proxyFP, ThreadID: thr, LogicalThreadID: thr, TurnID: turn, RequestKind: "test"}
-	out.WSObsMetaValue = base.Encode()
-	base.WSPendingKey = strings.TrimSpace(in.WSPendingKey)
-	out.ObsHeaderValue = base.Encode()
-	return out
-}
-
 // batchPrefetchTurnKeys fetches L1 misses, 20s soft-revalidation keys (including kMeta and kReasoning
 // per [P1] F-04) and the cookie jar (always: the account's affinity cookies follow it across
 // nodes even before the writer's broadcast lands) in a SINGLE KVGetMany RPC.
@@ -238,10 +196,11 @@ func (m *Manager) batchPrefetchTurnKeys(
 	ctx context.Context, in PrepareInput,
 	kCookies, kPool, kState,
 	kPrevResp, kReasoning, kMeta, kWS string,
+	extraRespKeys []string,
 	ownerKeys ...string,
 ) map[string][]byte {
-	keys := make([]string, 0, 11)
-	ttls := make(map[string]time.Duration, 11)
+	keys := make([]string, 0, 11+len(extraRespKeys))
+	ttls := make(map[string]time.Duration, 11+len(extraRespKeys))
 	softAges := map[string]time.Duration{
 		kCookies: kvstore.AlwaysRevalidate,
 		kPool:    SoftRefreshAge,
@@ -269,6 +228,9 @@ func (m *Manager) batchPrefetchTurnKeys(
 		add(kOwner, TTLThreadOwner)
 	}
 	add(kPrevResp, TTLResponseLineage)
+	for _, kExtraResp := range extraRespKeys {
+		add(kExtraResp, TTLResponseLineage)
+	}
 	add(kReasoning, TTLReasoningCache)
 	add(kMeta, TTLThreadMeta)
 	return m.store.GetManyWithSoftMaxAge(ctx, keys, ttls, softAges)

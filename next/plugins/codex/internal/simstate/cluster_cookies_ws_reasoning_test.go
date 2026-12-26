@@ -12,6 +12,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
@@ -283,7 +284,7 @@ func TestRFC6265CookieJarAndFlattenedReasoningOccurrencesBackfill(t *testing.T) 
 	f1 := "gAAAAABnFIRST_BATCH_1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV"
 	f2 := "gAAAAABnSECOND_BATCH_234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV"
 	asstMsg := `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}`
-	mhash, ok := AssistantMessageHash([]byte(asstMsg))
+	mhash, ok := codexprim.AssistantMessageHash([]byte(asstMsg))
 	if !ok {
 		t.Fatal("AssistantMessageHash failed")
 	}
@@ -309,5 +310,118 @@ func TestRFC6265CookieJarAndFlattenedReasoningOccurrencesBackfill(t *testing.T) 
 	// Idempotent second pass makes 0 changes!
 	if _, changedAgain := rc.ApplyBackfill(patched); changedAgain {
 		t.Fatal("ApplyBackfill must be strictly idempotent")
+	}
+}
+
+func TestSameTurnPredecessorResponseIDsAndPooledBrandNewSlotWindowReset(t *testing.T) {
+	ctx := context.Background()
+	curNow := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	_, baseHost := newTestHost(t)
+	mgr := NewManager(Config{Host: baseHost, Clock: func() time.Time { return curNow }, NodeID: "node-pred"})
+	defer func() { _ = mgr.Shutdown(ctx) }()
+
+	// 1. [P2-1] Brand-new pooled session slot with HistoryInit=="new" resets starting window_number to 0.
+	outPooled, err := mgr.PrepareTurnState(ctx, PrepareInput{
+		AccountID:             88,
+		SessionPoolSize:       2,
+		TurnPoolSize:          2,
+		SynthesizedThreadUUID: true,
+		SynthesizedTurnUUID:   true,
+		LogicalThreadID:       MintUUIDv7WithMinTs(curNow.UnixMilli()),
+		TurnID:                MintUUIDv7WithMinTs(curNow.UnixMilli() + 25),
+		WindowNumber:          5,
+		PrepareTurnContext: PrepareTurnContext{
+			HistoryInit: "new",
+			Model:       "gpt-6.3-astra",
+		},
+	})
+	if err != nil {
+		t.Fatalf("PrepareTurnState pooled brand-new: %v", err)
+	}
+	if !outPooled.PoolDecision.SessionPooled || !outPooled.PoolDecision.SessionSlotNew ||
+		!outPooled.ResetWindowZero || outPooled.MinWindowNumber != 0 {
+		t.Fatalf("brand-new pooled slot with HistoryInit==new must reset window_number=0: dec=%+v reset=%v minWin=%d",
+			outPooled.PoolDecision, outPooled.ResetWindowZero, outPooled.MinWindowNumber)
+	}
+
+	// 2. [P2-2] Same-turn 2nd+ step (TurnID == preMeta.LastTurnID even when IsToolContinuation == false):
+	//    - If previous step had no response ID yet, omit predecessor_response_ids (HasPredecessorResponseIDs == false, NEVER []).
+	//    - Once previous step recorded a valid resp_<32hex>, emit [preMeta.LastResponseID].
+	const acctID int64 = 99
+	thr := MintUUIDv7WithMinTs(curNow.UnixMilli() + 100)
+	turn1 := MintUUIDv7WithMinTs(curNow.UnixMilli() + 150)
+
+	step1, err := mgr.PrepareTurnState(ctx, PrepareInput{
+		AccountID:           acctID,
+		LogicalThreadID:     thr,
+		RawClientThreadUUID: thr,
+		TurnID:              turn1,
+		RootTurnID:          turn1,
+		ActiveTurnAnchor:    "uturn:0:hello",
+		PrepareTurnContext:  PrepareTurnContext{HistoryInit: "new", Model: "gpt-6.3-astra"},
+	})
+	if err != nil {
+		t.Fatalf("step1 PrepareTurnState: %v", err)
+	}
+	if !step1.HasPredecessorResponseIDs || len(step1.PredecessorResponseIDs) != 0 {
+		t.Fatalf("step 1 must emit empty predecessor_response_ids:[]: has=%v list=%v",
+			step1.HasPredecessorResponseIDs, step1.PredecessorResponseIDs)
+	}
+
+	// Simulate LastTurnID where step 1 failed without recording a valid LastResponseID.
+	_, _, _ = mgr.UpdateThreadMetaCAS(ctx, acctID, step1.Meta.LogicalThreadID, curNow.UnixMilli(),
+		nil,
+		func(cur *ThreadMeta, _ bool) bool {
+			cur.LastTurnID = step1.Meta.FinalTurnID
+			cur.LastResponseID = ""
+			cur.LastStepFailed = true
+			return true
+		},
+	)
+	step2NoResp, err := mgr.PrepareTurnState(ctx, PrepareInput{
+		AccountID:           acctID,
+		LogicalThreadID:     thr,
+		RawClientThreadUUID: thr,
+		TurnID:              step1.Meta.FinalTurnID,
+		RootTurnID:          step1.Meta.FinalTurnID,
+		ActiveTurnAnchor:    "uturn:0:hello",
+		IsToolContinuation:  false,
+		PrepareTurnContext:  PrepareTurnContext{HistoryInit: "new", Model: "gpt-6.3-astra"},
+	})
+	if err != nil {
+		t.Fatalf("step2NoResp PrepareTurnState: %v", err)
+	}
+	if step2NoResp.HasPredecessorResponseIDs {
+		t.Fatalf("same-turn step 2+ without valid LastResponseID must omit predecessor_response_ids (not []), got has=%v list=%v",
+			step2NoResp.HasPredecessorResponseIDs, step2NoResp.PredecessorResponseIDs)
+	}
+
+	validResp := "resp_" + strings.Repeat("c", 32)
+	_, _, _ = mgr.UpdateThreadMetaCAS(ctx, acctID, step1.Meta.LogicalThreadID, curNow.UnixMilli()+50,
+		nil,
+		func(cur *ThreadMeta, _ bool) bool {
+			cur.LastTurnID = step1.Meta.FinalTurnID
+			cur.LastResponseID = validResp
+			cur.LastStepFailed = false
+			return true
+		},
+	)
+	step2WithResp, err := mgr.PrepareTurnState(ctx, PrepareInput{
+		AccountID:           acctID,
+		LogicalThreadID:     thr,
+		RawClientThreadUUID: thr,
+		TurnID:              step1.Meta.FinalTurnID,
+		RootTurnID:          step1.Meta.FinalTurnID,
+		ActiveTurnAnchor:    "uturn:0:hello",
+		IsToolContinuation:  false,
+		PrepareTurnContext:  PrepareTurnContext{HistoryInit: "new", Model: "gpt-6.3-astra"},
+	})
+	if err != nil {
+		t.Fatalf("step2WithResp PrepareTurnState: %v", err)
+	}
+	if !step2WithResp.HasPredecessorResponseIDs || len(step2WithResp.PredecessorResponseIDs) != 1 ||
+		step2WithResp.PredecessorResponseIDs[0] != validResp {
+		t.Fatalf("same-turn step 2+ with valid LastResponseID must emit [%s], got has=%v list=%v",
+			validResp, step2WithResp.HasPredecessorResponseIDs, step2WithResp.PredecessorResponseIDs)
 	}
 }

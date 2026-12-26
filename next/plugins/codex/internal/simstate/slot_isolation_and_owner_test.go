@@ -15,8 +15,8 @@ func TestMultiKeyCrossAccountPrecheckSingleBatch(t *testing.T) {
 	if got, ok := KeyThreadOwner(uValid); !ok || got != "thr:owner:"+uValid {
 		t.Fatalf("KeyThreadOwner(uuid) = (%q, %v)", got, ok)
 	}
-	if got, ok := KeySessionOwner(ckUpper); !ok || got != "thr:owner:"+strings.ToLower(ckUpper) {
-		t.Fatalf("KeySessionOwner(ck) = (%q, %v)", got, ok)
+	if got, ok := KeyThreadOwner(ckUpper); !ok || got != "thr:owner:"+strings.ToLower(ckUpper) {
+		t.Fatalf("KeyThreadOwner(ck) = (%q, %v)", got, ok)
 	}
 	for _, invalid := range []string{
 		"", "not-a-uuid", "ck_short", "ck_0123456789abcdef0123456789abcdeg",
@@ -158,7 +158,7 @@ func TestFastClockClientUUIDv7NeverPoisonsPoolTimestamps(t *testing.T) {
 	}
 }
 
-func TestIdleSessionSlotEvictionAdvancesWindowAndCleansRoutes(t *testing.T) {
+func TestIdleSessionSlotEvictionMintsFreshThreadAndLocksHistoryInit(t *testing.T) {
 	ctx := context.Background()
 	curNow := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	_, host := newTestHost(t)
@@ -167,6 +167,7 @@ func TestIdleSessionSlotEvictionAdvancesWindowAndCleansRoutes(t *testing.T) {
 
 	const acctID int64 = 520
 	slotIDs := make([]string, 4)
+	seen := make(map[string]bool, 6)
 	for i := range 4 {
 		curNow = curNow.Add(10 * time.Millisecond)
 		u := fmt.Sprintf("user-conv-%d", i)
@@ -178,27 +179,47 @@ func TestIdleSessionSlotEvictionAdvancesWindowAndCleansRoutes(t *testing.T) {
 			t.Fatalf("seed %d: %v", i, err)
 		}
 		slotIDs[i] = out.PoolDecision.ThreadID
-		if out.MinWindowNumber != 0 || out.LockedHistoryInit != "" {
-			t.Fatalf("initial slot %d expected window 0, got win=%d hist=%q", i, out.MinWindowNumber, out.LockedHistoryInit)
+		seen[slotIDs[i]] = true
+		if !out.PoolDecision.SessionSlotNew || out.MinWindowNumber != 0 || out.LockedHistoryInit != "" {
+			t.Fatalf("initial slot %d expected new slot window 0, got new=%v win=%d hist=%q",
+				i, out.PoolDecision.SessionSlotNew, out.MinWindowNumber, out.LockedHistoryInit)
 		}
-		mgr.ClearPoolSlotInFlight(ctx, acctID, slotIDs[i])
+		mgr.ClearPoolSlotInFlightTurn(ctx, acctID, slotIDs[i], out.PoolDecision.TurnID)
 	}
 
-	// User 4 arrives when all 4 slots are IDLE -> evicts LRU Slot 0 (slotIDs[0]), bumps window to 1 ("new" by default), deletes user-conv-0 route!
+	// [P0-3] User 4 arrives when all 4 slots are IDLE -> evicts LRU Slot 0, MUST mint a brand-new ThreadID
+	// (NEVER reusing user-conv-0's slotIDs[0]!), reset WindowNumber=0,HistoryInit="new", SessionSlotNew=true!
 	curNow = curNow.Add(20 * time.Millisecond)
 	out4, err := mgr.PrepareTurnState(ctx, PrepareInput{
 		AccountID: acctID, LogicalThreadID: "user-conv-4", SynthesizedThreadUUID: true, SynthesizedTurnUUID: true,
 		TurnID: MintUUIDv7WithMinTs(curNow.UnixMilli()), SessionPoolSize: 4, TurnPoolSize: 5,
+		PrepareTurnContext: PrepareTurnContext{HistoryInit: "new"},
 	})
 	if err != nil {
 		t.Fatalf("evict idle slot: %v", err)
 	}
-	if out4.PoolDecision.ThreadID != slotIDs[0] || out4.PoolDecision.BorrowedSubagent != "" ||
-		out4.MinWindowNumber != 1 || out4.LockedHistoryInit != "new" {
-		t.Fatalf("expected clean idle eviction onto S0:1/new, got thr=%s win=%d hist=%q dec=%+v",
-			out4.PoolDecision.ThreadID, out4.MinWindowNumber, out4.LockedHistoryInit, out4.PoolDecision)
+	if seen[out4.PoolDecision.ThreadID] || !out4.PoolDecision.SessionSlotNew || out4.PoolDecision.SessionReused ||
+		out4.PoolDecision.BorrowedSubagent != "" || out4.MinWindowNumber != 0 || out4.LockedHistoryInit != "new" {
+		t.Fatalf("[P0-3] expected fresh ThreadID with win=0 hist=new SessionSlotNew=true, got thr=%s (oldS0=%s) win=%d hist=%q dec=%+v",
+			out4.PoolDecision.ThreadID, slotIDs[0], out4.MinWindowNumber, out4.LockedHistoryInit, out4.PoolDecision)
 	}
-	mgr.ClearPoolSlotInFlight(ctx, acctID, slotIDs[0])
+	seen[out4.PoolDecision.ThreadID] = true
+
+	// Subsequent turn on user-conv-4 attempting to flip HistoryInit="forked" MUST keep LockedHistoryInit="new"!
+	curNow = curNow.Add(15 * time.Millisecond)
+	out4Turn2, err := mgr.PrepareTurnState(ctx, PrepareInput{
+		AccountID: acctID, LogicalThreadID: "user-conv-4", SynthesizedThreadUUID: true, SynthesizedTurnUUID: true,
+		TurnID: MintUUIDv7WithMinTs(curNow.UnixMilli()), SessionPoolSize: 4, TurnPoolSize: 5,
+		PrepareTurnContext: PrepareTurnContext{HistoryInit: "forked"},
+	})
+	if err != nil {
+		t.Fatalf("user-conv-4 turn 2: %v", err)
+	}
+	if out4Turn2.PoolDecision.ThreadID != out4.PoolDecision.ThreadID || out4Turn2.LockedHistoryInit != "new" {
+		t.Fatalf("expected immutable LockedHistoryInit=new on same SessionSlot, got thr=%s hist=%q",
+			out4Turn2.PoolDecision.ThreadID, out4Turn2.LockedHistoryInit)
+	}
+	mgr.ClearPoolSlotInFlightTurn(ctx, acctID, out4Turn2.PoolDecision.ThreadID, out4Turn2.PoolDecision.TurnID)
 
 	rawPool, _, _ := host.KV().Get(ctx, Namespace, KeyPool(acctID))
 	var ps AccountPoolState
@@ -208,11 +229,12 @@ func TestIdleSessionSlotEvictionAdvancesWindowAndCleansRoutes(t *testing.T) {
 	if _, stale := ps.SessionRoutes["user-conv-0"]; stale {
 		t.Fatal("stale SessionRoutes[user-conv-0] was not deleted on idle eviction")
 	}
-	if ps.SessionSlots[0].BoundLogical != "user-conv-4" || ps.SessionSlots[0].MaxWindowNumber != 1 || ps.SessionSlots[0].HistoryInit != "new" {
+	if ps.SessionSlots[0].BoundLogical != "user-conv-4" || ps.SessionSlots[0].ID != out4.PoolDecision.ThreadID ||
+		ps.SessionSlots[0].MaxWindowNumber != 0 || ps.SessionSlots[0].HistoryInit != "new" {
 		t.Fatalf("unexpected evicted slot 0 state: %+v", ps.SessionSlots[0])
 	}
 
-	// User 0 returns later with explicit HistoryInit="resumed" and evicts LRU idle Slot 1 -> starts S1:1 ("resumed").
+	// User 0 returns later with explicit HistoryInit="resumed" and evicts LRU idle Slot 1 -> mints fresh ThreadID, win=0, hist="resumed".
 	curNow = curNow.Add(20 * time.Millisecond)
 	out0Return, err := mgr.PrepareTurnState(ctx, PrepareInput{
 		AccountID: acctID, LogicalThreadID: "user-conv-0", SynthesizedThreadUUID: true, SynthesizedTurnUUID: true,
@@ -222,32 +244,30 @@ func TestIdleSessionSlotEvictionAdvancesWindowAndCleansRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("user 0 return: %v", err)
 	}
-	if out0Return.PoolDecision.ThreadID != slotIDs[1] || out0Return.MinWindowNumber != 1 || out0Return.LockedHistoryInit != "resumed" {
-		t.Fatalf("expected user 0 returning onto idle S1 to start S1:1/resumed, got thr=%s win=%d hist=%q",
+	if seen[out0Return.PoolDecision.ThreadID] || !out0Return.PoolDecision.SessionSlotNew ||
+		out0Return.MinWindowNumber != 0 || out0Return.LockedHistoryInit != "resumed" {
+		t.Fatalf("expected user 0 returning onto idle S1 to mint fresh ThreadID win=0/resumed, got thr=%s win=%d hist=%q",
 			out0Return.PoolDecision.ThreadID, out0Return.MinWindowNumber, out0Return.LockedHistoryInit)
 	}
 
-	// Verify rebinding an unclaimed slot (!FirstTurnClaimed, e.g. prewarm-only slot) does NOT bump MaxWindowNumber or force "cleared".
+	// Prewarm-only slot leaves HistoryInit unlocked until Turn 1 claims it.
 	var unclaimedPool AccountPoolState
 	pCfg := NormalizePoolConfig(4, 30, 5, 10)
-	for i := range 4 {
-		unclaimedPool.Resolve(PoolResolveParams{
-			Cfg: pCfg, NowMs: curNow.UnixMilli() + int64(i), LogicalThreadID: fmt.Sprintf("prewarm-%d", i),
-			SynthesizedThreadUUID: true, IsPrewarm: true, RequestKind: "prewarm",
-		})
-	}
-	reboundDec, _ := unclaimedPool.Resolve(PoolResolveParams{
-		Cfg: pCfg, NowMs: curNow.UnixMilli() + 50, LogicalThreadID: "fresh-after-prewarm",
-		SynthesizedThreadUUID: true, SynthesizedTurnUUID: true, TurnID: MintUUIDv7WithMinTs(curNow.UnixMilli() + 50),
-		ClaimFirstTurn: true,
+	prewarmDec, _ := unclaimedPool.Resolve(PoolResolveParams{
+		Cfg: pCfg, NowMs: curNow.UnixMilli() + 40, LogicalThreadID: "prewarm-then-resume",
+		SynthesizedThreadUUID: true, IsPrewarm: true, RequestKind: "prewarm", HistoryInit: "new",
 	})
-	if reboundDec.MinWindowNumber != 0 || reboundDec.LockedHistoryInit != "" {
-		t.Fatalf("unclaimed slot rebind must keep window=0 and empty LockedHistoryInit, got win=%d hist=%q",
-			reboundDec.MinWindowNumber, reboundDec.LockedHistoryInit)
+	firstRealTurn, _ := unclaimedPool.Resolve(PoolResolveParams{
+		Cfg: pCfg, NowMs: curNow.UnixMilli() + 50, LogicalThreadID: "prewarm-then-resume",
+		SynthesizedThreadUUID: true, SynthesizedTurnUUID: true, TurnID: MintUUIDv7WithMinTs(curNow.UnixMilli() + 50),
+		ClaimFirstTurn: true, HistoryInit: "resumed",
+	})
+	if firstRealTurn.ThreadID != prewarmDec.ThreadID || firstRealTurn.MinWindowNumber != 0 || firstRealTurn.LockedHistoryInit != "resumed" {
+		t.Fatalf("Turn 1 after prewarm must lock HistoryInit=resumed on prewarmed slot, got %+v", firstRealTurn)
 	}
 }
 
-func TestAllSessionSlotsInFlightConcurrentOverflowZeroCollision(t *testing.T) {
+func TestAllSessionSlotsInFlightConcurrentOverflowZeroHijack(t *testing.T) {
 	ctx := context.Background()
 	curNow := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
 	_, baseHost := newTestHost(t)
@@ -257,19 +277,20 @@ func TestAllSessionSlotsInFlightConcurrentOverflowZeroCollision(t *testing.T) {
 	defer func() { _ = mgr.Shutdown(ctx) }()
 
 	const acctID int64 = 530
-	seenThreads := make(map[string]struct{}, 4)
-	seenRoots := make(map[string]struct{}, 5)
+	seenThreads := make(map[string]struct{}, 8)
+	seenRoots := make(map[string]struct{}, 8)
 	decisions := make([]PoolDecision, 8)
 
 	// Launch 8 simultaneous active root streams without clearing InFlightUntilMs on slots 0..3:
-	// MUST strictly cap at 4 root SessionSlots and 5 RootTurnSlots with ZERO fake collab_spawn ghost subagents!
+	// Slots 0..3 MUST NEVER be hijacked; streams 4..7 get clean sticky overflow ThreadIDs in SessionRoutes,
+	// and regular root user turns NEVER borrow cross-thread RootTurnID / ParentTurnID!
 	for i := range 8 {
 		curNow = curNow.Add(5 * time.Millisecond)
 		logical := fmt.Sprintf("active-stream-%d", i)
 		out, err := mgr.PrepareTurnState(ctx, PrepareInput{
 			AccountID: acctID, LogicalThreadID: logical, SynthesizedThreadUUID: true, SynthesizedTurnUUID: true,
 			TurnID: MintUUIDv7WithMinTs(curNow.UnixMilli()), ActiveTurnAnchor: "anc-" + logical,
-			SessionPoolSize: 4, TurnPoolSize: 5, TurnTTLMinutes: 10,
+			SessionPoolSize: 4, TurnPoolSize: 8, TurnTTLMinutes: 10,
 		})
 		if err != nil {
 			t.Fatalf("stream %d: %v", i, err)
@@ -277,27 +298,36 @@ func TestAllSessionSlotsInFlightConcurrentOverflowZeroCollision(t *testing.T) {
 		dec := out.PoolDecision
 		decisions[i] = dec
 		if dec.BorrowedSubagent != "" || dec.ParentThreadID != "" || out.Meta.EffectiveIsSubagent {
-			t.Fatalf("stream %d fabricated fake collab_spawn subagent on non-subagent request: dec=%+v meta=%+v", i, dec, out.Meta)
+			t.Fatalf("stream %d fabricated fake subagent on root user request: dec=%+v meta=%+v", i, dec, out.Meta)
+		}
+		if dec.TurnBorrowed || dec.RootTurnID != dec.TurnID || dec.ParentTurnID != "" {
+			t.Fatalf("root user stream %d polluted RootTurnID/ParentTurnID: %+v", i, dec)
+		}
+		if !dec.SessionSlotNew {
+			t.Fatalf("stream %d expected SessionSlotNew=true: %+v", i, dec)
 		}
 		seenThreads[dec.ThreadID] = struct{}{}
 		seenRoots[dec.RootTurnID] = struct{}{}
-		if i < 5 && dec.TurnBorrowed {
-			t.Fatalf("stream %d should allocate one of the 5 primary RootTurnSlots: %+v", i, dec)
-		}
-		if i >= 5 && (!dec.TurnBorrowed || dec.TurnSlotNew || dec.TurnID == dec.RootTurnID) {
-			t.Fatalf("overflow stream %d must borrow an existing RootTurnSlot without fake collab_spawn: %+v", i, dec)
-		}
 	}
-	if len(seenThreads) != 4 {
-		t.Fatalf("expected strict 4-root-SessionSlot cap across 8 concurrent root streams, got %d distinct ThreadIDs", len(seenThreads))
+	if len(seenThreads) != 8 {
+		t.Fatalf("expected 8 non-colliding ThreadIDs (4 in-flight slots + 4 sticky overflow routes), got %d", len(seenThreads))
 	}
-	if len(seenRoots) != 5 {
-		t.Fatalf("expected strict 5-RootTurnSlot cap across 8 concurrent root streams, got %d distinct RootTurnIDs", len(seenRoots))
+	if len(seenRoots) != 8 {
+		t.Fatalf("expected 8 distinct root user RootTurnIDs without cross-thread borrowing, got %d", len(seenRoots))
 	}
 
-	// Complete stream 4 so another SessionSlot becomes idle while stream 7's SessionSlot remains in-flight;
-	// Step 2 tool continuation of overflow stream 7 MUST satisfy 100% from L1 (0 cli:pool CAS) and preserve stream 7's lineage!
-	mgr.ClearPoolSlotInFlight(ctx, acctID, decisions[4].ThreadID)
+	rawPool, _, _ := baseHost.KV().Get(ctx, Namespace, KeyPool(acctID))
+	var ps AccountPoolState
+	_ = json.Unmarshal(rawPool, &ps)
+	for i := range 4 {
+		if ps.SessionSlots[i] == nil || ps.SessionSlots[i].ID != decisions[i].ThreadID || ps.SessionSlots[i].BoundLogical != fmt.Sprintf("active-stream-%d", i) {
+			t.Fatalf("in-flight SessionSlot %d was hijacked! got=%+v wantThr=%s", i, ps.SessionSlots[i], decisions[i].ThreadID)
+		}
+	}
+
+	// Complete stream 0 so SessionSlot 0 becomes idle; Step 2 tool continuation of overflow stream 7
+	// MUST satisfy 100% from L1 (0 cli:pool CAS) and stay sticky to overflow decisions[7].ThreadID!
+	mgr.ClearPoolSlotInFlightTurn(ctx, acctID, decisions[0].ThreadID, decisions[0].TurnID)
 	casBefore := poolCAS
 	curNow = curNow.Add(30 * time.Millisecond)
 	cont7, err := mgr.PrepareTurnState(ctx, PrepareInput{
@@ -312,7 +342,8 @@ func TestAllSessionSlotsInFlightConcurrentOverflowZeroCollision(t *testing.T) {
 		t.Fatalf("expected stream 7 Step 2 continuation to satisfy from L1 with 0 cli:pool CAS, got %d", poolCAS-casBefore)
 	}
 	if cont7.PoolDecision.ThreadID != decisions[7].ThreadID || cont7.PoolDecision.TurnID != decisions[7].TurnID ||
-		cont7.PoolDecision.RootTurnID != decisions[7].RootTurnID || cont7.PoolDecision.BorrowedSubagent != "" || cont7.PoolDecision.ParentThreadID != "" {
+		cont7.PoolDecision.RootTurnID != decisions[7].RootTurnID || cont7.PoolDecision.ParentTurnID != "" ||
+		cont7.PoolDecision.BorrowedSubagent != "" || cont7.PoolDecision.ParentThreadID != "" {
 		t.Fatalf("stream 7 continuation drifted lineage:\ngot:  %+v\nwant: %+v", cont7.PoolDecision, decisions[7])
 	}
 }

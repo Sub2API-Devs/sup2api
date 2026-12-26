@@ -45,23 +45,28 @@ func sanitizeContentPartArray(d *jsonedit.Doc, arr gjson.Result, responsesLite, 
 		return
 	}
 	jsonedit.EachElement(arr, func(part gjson.Result) {
-		if !part.IsObject() {
-			return
-		}
-		if emulateClient && part.Get("prompt_cache_breakpoint").Exists() {
-			d.Object(part).Delete("prompt_cache_breakpoint")
-		}
-		if part.Get("type").Str == "input_image" {
-			det := part.Get("detail")
-			if responsesLite {
-				if det.Exists() {
-					d.Object(part).Delete("detail")
-				}
-			} else if det.Type == gjson.String && strings.EqualFold(strings.TrimSpace(det.Str), "original") && !profile.SupportsImageDetailOriginal {
-				d.Replace(det, []byte(`"high"`))
-			}
-		}
+		sanitizeOneContentPart(d, part, responsesLite, emulateClient, profile)
 	})
+}
+
+func sanitizeOneContentPart(d *jsonedit.Doc, part gjson.Result, responsesLite, emulateClient bool, profile ModelProfile) {
+	if !part.IsObject() {
+		return
+	}
+	if emulateClient && part.Get("prompt_cache_breakpoint").Exists() {
+		d.Object(part).Delete("prompt_cache_breakpoint")
+	}
+	if part.Get("type").Str != "input_image" {
+		return
+	}
+	det := part.Get("detail")
+	if responsesLite {
+		if det.Exists() {
+			d.Object(part).Delete("detail")
+		}
+	} else if det.Type == gjson.String && strings.EqualFold(strings.TrimSpace(det.Str), "original") && !profile.SupportsImageDetailOriginal {
+		d.Replace(det, []byte(`"high"`))
+	}
 }
 
 func expandEasyInputMessageAndSanitizeContent(
@@ -115,7 +120,7 @@ func expandEasyInputMessageAndSanitizeContent(
 	}
 	if typ == "additional_tools" {
 		if toolsArr := item.Get("tools"); toolsArr.IsArray() {
-			if normTools, ok := normalizeResponsesAPITools(src, toolsArr); ok {
+			if normTools, ok := normalizeAdditionalToolsSpecs(src, toolsArr, responsesLite); ok {
 				d.Replace(toolsArr, normTools)
 				return normTools
 			}

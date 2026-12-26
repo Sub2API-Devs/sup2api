@@ -7,18 +7,18 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
 )
 
 const (
-	// ProtocolResponses, ProtocolResponsesWS, and ProtocolChat identify the
-	// upstream and converted client protocols served by the Codex plugin.
+	// ProtocolResponses, ProtocolResponsesWS, ProtocolChat, and ProtocolImages
+	// identify the upstream and converted client protocols served by the Codex plugin.
 	ProtocolResponses   = "openai.responses"
 	ProtocolResponsesWS = "openai.responses_ws"
 	ProtocolChat        = "openai.chat"
+	ProtocolImages      = "openai.images"
 
 	// OfficialBetaFeatures, OfficialExclude, OfficialExcludeStreamFields, and WebSocketBeta
-	// match codex-rs/core/src/client.rs (0.179.0).
+	// match codex-rs/core/src/client.rs (0.180.0).
 	OfficialBetaFeatures        = "remote_compaction_v2"
 	OfficialExclude             = "tools,usage.attribution"
 	OfficialExcludeStreamFields = "delta.sequence_number,reasoning.added.encrypted_content"
@@ -31,8 +31,12 @@ const (
 	// RectifyEncryptedHeader set to "1" lets the bridge strip undecryptable
 	// encrypted content and resend; the bridge removes it before the upstream.
 	RectifyEncryptedHeader = "x-sub2api-codex-rectify-encrypted"
-	CookieHeader           = "cookie"
-	FedRAMPHeader          = "x-openai-fedramp"
+	// ImageStreamHeader asks sub2api-codex-cli to frame a 2xx Codex
+	// /backend-api/codex/images/{generations,edits} JSON reply as OpenAI
+	// image_generation.completed / image_edit.completed SSE; stripped before upstream.
+	ImageStreamHeader = "x-sub2api-codex-image-stream"
+	CookieHeader      = "cookie"
+	FedRAMPHeader     = "x-openai-fedramp"
 )
 
 // PassHeaders lists manifest passHeaders cleared when omitted so raw client headers never leak.
@@ -64,7 +68,7 @@ type HeaderAuthInput struct {
 }
 
 func setValidHeader(h map[string]string, key, val string) {
-	if val != "" && paramoverride.ValidHeaderValue(val) {
+	if val != "" && codexprim.IsValidHeaderValue(val) {
 		h[key] = val
 	}
 }
@@ -81,14 +85,17 @@ func RoutingHint(model, serviceTier string) string {
 	return "model=" + model
 }
 
-// BuildResponsesHeaders constructs the full header map of an official codex-rs 0.179.0
-// HTTP POST /backend-api/codex/responses request (including version: 0.179.0).
-func BuildResponsesHeaders(auth HeaderAuthInput, agent persona.Agent, ids TurnIdentity, info BodyInfo) map[string]string {
-	headerSessionID := cmp.Or(ids.HeaderSessionID, ids.SessionID)
+func buildBaseCodexHeaders(auth HeaderAuthInput, agent persona.Agent, accept string) map[string]string {
+	effOriginator := cmp.Or(agent.Originator, persona.DefaultOriginator)
+	effUserAgent := cmp.Or(agent.UserAgent, persona.DefaultUserAgent)
+	resolvedVer := codexprim.WholeClientVersion(persona.ResolvePersona(effUserAgent, effOriginator, persona.OfficialVersion).AppVersion)
 	h := map[string]string{
 		"authorization": "Bearer " + auth.AccessToken,
-		"originator":    cmp.Or(agent.Originator, persona.DefaultOriginator),
-		"user-agent":    cmp.Or(agent.UserAgent, persona.DefaultUserAgent),
+		"originator":    effOriginator,
+		"user-agent":    effUserAgent,
+		"version":       resolvedVer,
+		"accept":        accept,
+		"content-type":  "application/json",
 	}
 	if auth.ChatGPTAccountID != "" {
 		h["chatgpt-account-id"] = auth.ChatGPTAccountID
@@ -99,9 +106,14 @@ func BuildResponsesHeaders(auth HeaderAuthInput, agent persona.Agent, ids TurnId
 	if ro := strings.TrimSpace(auth.AccountRoutingOverride); ro != "" && !strings.EqualFold(ro, "NO_CONSTRAINT") {
 		setValidHeader(h, "x-openai-account-routing-override", ro)
 	}
-	h["version"] = persona.OfficialVersion
-	h["accept"] = "text/event-stream"
-	h["content-type"] = "application/json"
+	return h
+}
+
+// BuildResponsesHeaders constructs the full header map of an official codex-rs
+// HTTP POST /backend-api/codex/responses request with version aligned to agent's persona.
+func BuildResponsesHeaders(auth HeaderAuthInput, agent persona.Agent, ids TurnIdentity, info BodyInfo) map[string]string {
+	headerSessionID := cmp.Or(ids.HeaderSessionID, ids.SessionID)
+	h := buildBaseCodexHeaders(auth, agent, "text/event-stream")
 	h["session-id"] = headerSessionID
 	h["thread-id"] = ids.ThreadID
 	h["x-client-request-id"] = ids.ThreadID

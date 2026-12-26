@@ -202,20 +202,22 @@ func isGenuineOpenAICallID(cid string) bool {
 	return true
 }
 
-func hasForeignToolCallIDPrefix(cid string) bool {
-	lower := strings.ToLower(cid)
-	return strings.HasPrefix(lower, "toolu_") || strings.HasPrefix(lower, "srvtoolu_") ||
-		strings.HasPrefix(lower, "tooluse_") || strings.HasPrefix(lower, "call_legacy_") ||
-		strings.HasPrefix(lower, "chatcmpl-tool-")
+func canonicalForeignCallID(apiKeyID int64, rawCallID string) string {
+	seed := "sub2api-canon-call:" + strconv.FormatInt(apiKeyID, 10) + ":" + strings.TrimSpace(rawCallID)
+	return "call_" + codexprim.ShortSHA256Hex(seed, 12)
 }
 
 func saltedHistoricalCallID(rawCallID string, ids TurnIdentity) string {
-	sum := sha256.Sum256([]byte(ids.Salt + ":" + strconv.FormatInt(ids.ApiKeyID, 10) + ":call_id:" + strings.TrimSpace(rawCallID)))
+	trimmed := strings.TrimSpace(rawCallID)
+	if !ids.ForceSalted && !isGenuineOpenAICallID(trimmed) {
+		return canonicalForeignCallID(ids.ApiKeyID, trimmed)
+	}
+	sum := sha256.Sum256([]byte(ids.Salt + ":" + strconv.FormatInt(ids.ApiKeyID, 10) + ":call_id:" + trimmed))
 	return "call_" + hex.EncodeToString(sum[:12])
 }
 
 func collectMappableCallIDs(input gjson.Result, forceSalted bool) map[string]bool {
-	var seenCalls, seenOutputs, out map[string]bool
+	var out map[string]bool
 	mark := func(cid string) {
 		if out == nil {
 			out = make(map[string]bool, 4)
@@ -234,36 +236,8 @@ func collectMappableCallIDs(input gjson.Result, forceSalted bool) map[string]boo
 		if cid == "" {
 			return
 		}
-		if forceSalted {
+		if forceSalted || !isGenuineOpenAICallID(cid) {
 			mark(cid)
-			return
-		}
-		if isGenuineOpenAICallID(cid) {
-			return
-		}
-		if hasForeignToolCallIDPrefix(cid) {
-			mark(cid)
-		}
-		typ := strings.TrimSpace(item.Get("type").Str)
-		if toolOutputItemPrefix(typ) != "" {
-			if seenOutputs == nil {
-				seenOutputs = make(map[string]bool, 4)
-			}
-			seenOutputs[cid] = true
-			if seenCalls[cid] {
-				mark(cid)
-			}
-			return
-		}
-		switch typ {
-		case "function_call", "tool_call", "custom_tool_call", "local_shell_call", "mcp_tool_call", "tool_search_call":
-			if seenCalls == nil {
-				seenCalls = make(map[string]bool, 4)
-			}
-			seenCalls[cid] = true
-			if seenOutputs[cid] {
-				mark(cid)
-			}
 		}
 	}
 	if input.IsObject() {

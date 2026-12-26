@@ -414,8 +414,8 @@ func TestWireDisguiseEndToEndAndClaudeSubagentIsolation(t *testing.T) {
 	}`)
 
 	hdr1, out1, _ := shapeTestHTTP(t, 42, 7, "11111111-1111-4111-8111-111111111111", agentTUI, auth, nil, disguisedReq, nowMs)
-	if hdr1["x-openai-internal-codex-responses-lite"] != "true" || hdr1["version"] != "0.179.0" {
-		t.Fatalf("expected RLite and version=0.179.0 headers, got %v", hdr1)
+	if hdr1["x-openai-internal-codex-responses-lite"] != "true" || hdr1["version"] != "0.180.0" {
+		t.Fatalf("expected RLite and version=0.180.0 headers, got %v", hdr1)
 	}
 	if strings.Contains(string(out1), "$schema") || strings.Contains(string(out1), "prompt_cache_breakpoint") ||
 		strings.Contains(string(out1), "toolu_01ClaudeCall") || strings.Contains(string(out1), "call_legacy_99") {
@@ -428,11 +428,14 @@ func TestWireDisguiseEndToEndAndClaudeSubagentIsolation(t *testing.T) {
 	if g1.Get("input.1.content.0.text").Str != "You are an interactive CLI coding agent." {
 		t.Fatalf("Claude Code brand sentence not neutralized: %q", g1.Get("input.1.content.0.text").Str)
 	}
+	if _, ver, ok := codexprim.ParseUUIDBytes(strings.TrimPrefix(g1.Get("input.1.id").Str, "msg_")); !ok || ver != 7 {
+		t.Fatalf("promoted custom instructions id = %q, want msg_<uuidv7>", g1.Get("input.1.id").Str)
+	}
 	ptBase := g1.Get("input.1.internal_chat_message_metadata_passthrough")
-	if ptBase.Get("turn_id").Exists() || ptBase.Get("create_time").Exists() ||
+	if !ptBase.Get("turn_id").Exists() || !ptBase.Get("create_time").Exists() ||
 		ptBase.Get("content_item_kinds.0").Str != "generic.developer_instructions" ||
 		ptBase.Get("content_item_metadata.0.provenance.type").Str != "developer_instructions" {
-		t.Fatalf("non-Codex instructions passthrough mismatch: %s", ptBase.Raw)
+		t.Fatalf("non-Codex custom instructions passthrough mismatch: %s", ptBase.Raw)
 	}
 	if _, ver, ok := codexprim.ParseUUIDBytes(strings.TrimPrefix(g1.Get("input.2.id").Str, "msg_")); !ok || ver != 7 {
 		t.Fatalf("historical developer item id = %q, want msg_<uuidv7>", g1.Get("input.2.id").Str)

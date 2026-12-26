@@ -176,7 +176,8 @@ func isTestRequestKind(kind string) bool {
 func isNonTurnObsRequestKind(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "test", "quota", "reset_list", "reset_consume",
-		"accounts_check", "analytics_events", "models", "settings_user", "security_setup", "config_bundle":
+		"accounts_check", "analytics_events", "models", "settings_user", "security_setup", "config_bundle",
+		"statsig_bootstrap", "statsig_initialize", "otlp_metrics":
 		return true
 	default:
 		return false
@@ -254,7 +255,7 @@ func (p *IngestPool) OnStdoutLine(line []byte) {
 
 	obsThr, obsLogical, obsTurn := strings.TrimSpace(obs.ThreadID), strings.TrimSpace(obs.LogicalThreadID), strings.TrimSpace(obs.TurnID)
 	failed := obs.IsUpstreamFailure()
-	is401 := obs.Status == http.StatusUnauthorized || (obs.HTTPErrorStatus != nil && *obs.HTTPErrorStatus == http.StatusUnauthorized)
+	is401 := obs.IsUnauthorized()
 
 	if strings.EqualFold(obs.Transport, "ws") && obs.Kind == ObsKindHeaders && obs.Status == http.StatusSwitchingProtocols && strings.TrimSpace(obs.WSConnID) != "" {
 		p.stateMgr.NoteLocalWSOpenFast(obs.AccountID, obs.WSConnID, nowMs)

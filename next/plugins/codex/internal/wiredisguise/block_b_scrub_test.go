@@ -26,7 +26,7 @@ func TestBlockB1TurnMetadataRootPersonaOverrideAndThreadTitlePreservation(t *tes
 		"workspace_kind": "project",
 		"sandbox": "seatbelt",
 		"sandbox_mode": "danger-full-access",
-		"auto_review_enabled": true,
+		"auto_review_enabled": false,
 		"node_repl_disabled": true,
 		"node_repl_auto_review_required": false,
 		"history_ingest_requested": true
@@ -48,7 +48,7 @@ func TestBlockB1TurnMetadataRootPersonaOverrideAndThreadTitlePreservation(t *tes
 		tmTUI.Get("workspace_kind").Str != "projectless" ||
 		tmTUI.Get("sandbox").Str != "seccomp" ||
 		tmTUI.Get("sandbox_mode").Str != "workspace-write" ||
-		tmTUI.Get("auto_review_enabled").Bool() ||
+		!tmTUI.Get("auto_review_enabled").Bool() ||
 		tmTUI.Get("node_repl_disabled").Bool() ||
 		tmTUI.Get("node_repl_auto_review_required").Bool() != wantRepl ||
 		tmTUI.Get("history_ingest_requested").Exists() {
@@ -137,50 +137,21 @@ func TestBlockB2And3ToolNamespacesSynthesisAndCountryProgramsStrip(t *testing.T)
 		t.Fatalf("request_country or access_programs leaked on wire: %s", sh.Body)
 	}
 
-	// Item 2: Header x-codex-turn-metadata omits tool_namespaces_info; body carries synthesized directory only.
+	// Item 2 (0.180.0): turn_metadata_includes_tool_info defaults to false — both header and body
+	// x-codex-turn-metadata MUST omit tool_namespaces_info and never pass through foreign namespaces.
 	hdrTM := gjson.Parse(sh.Headers["x-codex-turn-metadata"])
 	if hdrTM.Get("tool_namespaces_info").Exists() {
 		t.Fatalf("HTTP header x-codex-turn-metadata must omit tool_namespaces_info: %s", hdrTM.Raw)
 	}
 	bodyTM := gjson.Parse(g.Get("client_metadata.x-codex-turn-metadata").Str)
-	tni := bodyTM.Get("tool_namespaces_info")
-	if tni.Get("orca_desktop").Exists() || tni.Get("reviewkit").Exists() || tni.Get("web_search").Exists() {
-		t.Fatalf("spoofed namespaces or web_search leaked into tool_namespaces_info: %s", tni.Raw)
+	if bodyTM.Get("tool_namespaces_info").Exists() {
+		t.Fatalf("0.180.0 default must omit tool_namespaces_info from body turn-metadata: %s", bodyTM.Raw)
 	}
-	// Built-in function -> harness
-	if tni.Get("functions.functions.exec_command.source.kind").Str != "harness" ||
-		tni.Get("functions.functions.exec_command.deferred").Bool() ||
-		!tni.Get("functions.functions.exec_command.direct").Bool() ||
-		tni.Get("functions.functions.exec_command.code_mode_name").Type != gjson.Null {
-		t.Fatalf("exec_command entry mismatch: %s", tni.Get("functions").Raw)
-	}
-	// Private MCP tool & private MCP namespace -> harness (ZERO private server_name leak!)
-	if tni.Get("functions.functions.mcp__company_jira__create_issue.source.kind").Str != "harness" ||
-		tni.Get("functions.functions.mcp__company_jira__create_issue.source.server_name").Exists() ||
-		!tni.Get("functions.functions.mcp__company_jira__create_issue.deferred").Bool() ||
-		tni.Get("mcp__tenant_private.functions.vault_read.source.kind").Str != "harness" ||
-		tni.Get("mcp__tenant_private.functions.vault_read.source.server_name").Exists() {
-		t.Fatalf("private MCP leaked server_name in tool_namespaces_info: %s", tni.Raw)
-	}
-	if strings.Contains(tni.Raw, `"company_jira"`) || strings.Contains(tni.Raw, `"tenant_private"`) && strings.Contains(tni.Raw, `"server_name":"tenant_private"`) {
-		t.Fatalf("private MCP server_name leaked: %s", tni.Raw)
-	}
-	// Official first-party MCP ("codex_tui" and "codex_apps") -> {"kind":"mcp","server_name":"..."}
-	if tni.Get("functions.functions.mcp__codex_tui__open_pane.source.kind").Str != "mcp" ||
-		tni.Get("functions.functions.mcp__codex_tui__open_pane.source.server_name").Str != "codex_tui" ||
-		tni.Get("mcp__codex_apps.functions.gmail_search.source.kind").Str != "mcp" ||
-		tni.Get("mcp__codex_apps.functions.gmail_search.source.server_name").Str != "codex_apps" ||
-		!tni.Get("mcp__codex_apps.functions.gmail_search.deferred").Bool() {
-		t.Fatalf("official first-party MCP source mismatch: %s", tni.Raw)
-	}
-	// tool_search -> tool_search.functions.tool_search_tool
-	if tni.Get("tool_search.name").Str != "tool_search" ||
-		tni.Get("tool_search.functions.tool_search_tool.name").Str != "tool_search_tool" ||
-		tni.Get("tool_search.functions.tool_search_tool.source.kind").Str != "harness" {
-		t.Fatalf("tool_search namespace synthesis mismatch: %s", tni.Get("tool_search").Raw)
+	if strings.Contains(bodyTM.Raw, "orca_desktop") || strings.Contains(bodyTM.Raw, "reviewkit") {
+		t.Fatalf("spoofed client tool_namespaces_info leaked into turn-metadata: %s", bodyTM.Raw)
 	}
 
-	// Pre-existing additional_tools in input[] also synthesizes tool_namespaces_info when top-level tools is absent.
+	// Pre-existing additional_tools in input[] also strips request_country and omits tool_namespaces_info by default.
 	preATReq := []byte(`{
 		"model": "gpt-6.3-astra",
 		"request_country": "XX",
@@ -202,9 +173,8 @@ func TestBlockB2And3ToolNamespacesSynthesisAndCountryProgramsStrip(t *testing.T)
 	if gPreAT.Get("request_country").Exists() {
 		t.Fatalf("request_country XX must be deleted, got %s", shPreAT.Body)
 	}
-	tniPre := gjson.Parse(gPreAT.Get("client_metadata.x-codex-turn-metadata").Str).Get("tool_namespaces_info")
-	if tniPre.Get("functions.functions.apply_patch.source.kind").Str != "harness" {
-		t.Fatalf("pre-existing input additional_tools failed to synthesize tool_namespaces_info: %s", tniPre.Raw)
+	if gjson.Parse(gPreAT.Get("client_metadata.x-codex-turn-metadata").Str).Get("tool_namespaces_info").Exists() {
+		t.Fatalf("0.180.0 must omit tool_namespaces_info by default")
 	}
 }
 
@@ -284,16 +254,21 @@ func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testi
 	}
 
 	g := gjson.ParseBytes(sh.Body)
-	// input[0]: promoted instructions -> billing stripped, brand neutralized, <context_note>, generic.developer_instructions.
-	wantInstr := "You are an interactive CLI coding agent.\n<context_note>Read CLAUDE.md and .claude/settings.json carefully.</context_note>"
+	if strings.Contains(outStr, "<context_note>") || strings.Contains(outStr, "</context_note>") {
+		t.Fatalf("fake <context_note> XML tags must never be injected: %s", outStr)
+	}
+	// input[0]: promoted custom instructions -> billing stripped, brand neutralized, unwrapped cleanly, msg_<uuidv7> + turn_id + create_time + generic.developer_instructions.
+	wantInstr := "You are an interactive CLI coding agent.\nRead CLAUDE.md and .claude/settings.json carefully."
 	if g.Get("input.0.content.0.text").Str != wantInstr ||
+		!g.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Exists() ||
+		!g.Get("input.0.internal_chat_message_metadata_passthrough.create_time").Exists() ||
 		g.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "generic.developer_instructions" ||
 		g.Get("input.0.internal_chat_message_metadata_passthrough.content_item_metadata.0.provenance.type").Str != "developer_instructions" {
 		t.Fatalf("promoted custom instructions mismatch: %s", g.Get("input.0").Raw)
 	}
-	// Billing-only system item was dropped; input[1] is developer item with billing part stripped and <context_note> part kept.
+	// Billing-only system item was dropped; input[1] is developer item with billing part stripped and caveat unwrapped cleanly.
 	if g.Get("input.1.role").Str != "developer" || len(g.Get("input.1.content").Array()) != 1 ||
-		g.Get("input.1.content.0.text").Str != "<context_note>Caveat for .claude/commands</context_note>" {
+		g.Get("input.1.content.0.text").Str != "Caveat for .claude/commands" {
 		t.Fatalf("developer message billing part strip mismatch: %s", g.Get("input.1").Raw)
 	}
 	// input[2]: <environment_context> scrubbed cleanly, msg_ UUIDv7 prefix, classified as environments.environment_context.
@@ -302,9 +277,9 @@ func TestBlockB4567ScrubbingProvenanceMsgPrefixReasoningAndClaudeParent(t *testi
 		g.Get("input.2.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "environments.environment_context" {
 		t.Fatalf("environment_context user item mismatch: %s", g.Get("input.2").Raw)
 	}
-	// input[3]: user prompt with <context_note> gets msg_ UUIDv7 prefix and user.text provenance.
+	// input[3]: user prompt with unwrapped <system-reminder> gets msg_ UUIDv7 prefix and user.text provenance.
 	if !strings.HasPrefix(g.Get("input.3.id").Str, "msg_") || strings.HasPrefix(g.Get("input.3.id").Str, "msg_input_") ||
-		g.Get("input.3.content.0.text").Str != "<context_note>\n# CLAUDE.md\nPlan: keep Todo intact\n</context_note>\nFix bug in main.go" ||
+		g.Get("input.3.content.0.text").Str != "# CLAUDE.md\nPlan: keep Todo intact\nFix bug in main.go" ||
 		g.Get("input.3.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "user.text" {
 		t.Fatalf("user prompt item mismatch: %s", g.Get("input.3").Raw)
 	}

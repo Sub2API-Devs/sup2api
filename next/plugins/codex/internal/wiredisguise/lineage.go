@@ -2,7 +2,7 @@ package wiredisguise
 
 import (
 	"cmp"
-	"strconv"
+	"slices"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
@@ -21,37 +21,45 @@ type TurnSaltingSpec struct {
 	ForceSalted             bool
 	TelemetryDisabled       bool
 	Originator              string
+	AppVersion              string
 	RawClientThreadID       string
 	LogicalThreadID         string
 	SessionPrefix           string
 	ExplicitPrefixedSession bool
 	Sandbox                 string
 	ExplicitSandbox         string
+	ClientSamplingReqID     string
+	InputItemCount          int
+	InputTailDigest         string
 }
 
 // TurnLineageSpec holds resolved wire session, thread, turn, window, and continuation IDs.
 type TurnLineageSpec struct {
-	InstallationID        string
-	SessionID             string
-	HeaderSessionID       string
-	ThreadID              string
-	TurnID                string
-	SaltedParentThread    string
-	SaltedParentTurn      string
-	SaltedRootTurn        string
-	Subagent              string
-	WindowNumber          int
-	MinWindowNumber       int
-	WindowID              string
-	ContextWindowID       string
-	PromptCacheKey        string
-	LockedHistoryInit     string
-	TurnIDMap             map[string]string
-	TurnHistory           []string
-	ReplayTurnState       string
-	WSObsCtx              string
-	ReasoningCacheChecked bool
-	ReasoningIDsByEncHash map[string]string
+	InstallationID            string
+	SessionID                 string
+	HeaderSessionID           string
+	ThreadID                  string
+	TurnID                    string
+	SaltedParentThread        string
+	SaltedParentTurn          string
+	SaltedRootTurn            string
+	Subagent                  string
+	WindowNumber              int
+	MinWindowNumber           int
+	WindowID                  string
+	ContextWindowID           string
+	PromptCacheKey            string
+	LockedHistoryInit         string
+	TurnIDMap                 map[string]string
+	TurnHistory               []string
+	ReplayTurnState           string
+	WSObsCtx                  string
+	ReasoningCacheChecked     bool
+	ReasoningIDsByEncHash     map[string]string
+	SamplingRequestID         string
+	PredecessorResponseIDs    []string
+	HasPredecessorResponseIDs bool
+	GuardianParentResponseOK  bool
 }
 
 // TurnIdentity holds the resolved Codex CLI installation, session, thread, window,
@@ -66,36 +74,61 @@ func (ids TurnIdentity) effectiveOriginator() string {
 }
 
 func (ids TurnIdentity) effectiveSandbox() string {
-	if ids.Sandbox != "" {
+	if officialSandboxTags[ids.Sandbox] {
 		return ids.Sandbox
 	}
-	return persona.HostSandbox()
+	return "seatbelt"
+}
+
+func (ids TurnIdentity) withAgentDefaults(agent persona.Agent) TurnIdentity {
+	if ids.Originator == "" {
+		ids.Originator = cmp.Or(agent.Originator, persona.DefaultOriginator)
+	}
+	if ids.AppVersion == "" {
+		effUA := cmp.Or(agent.UserAgent, persona.DefaultUserAgent)
+		ids.AppVersion = persona.ResolvePersona(effUA, ids.Originator, persona.OfficialVersion).AppVersion
+	}
+	if agent.UserAgent != "" && (ids.Sandbox == "" || ids.ExplicitSandbox == "") {
+		sb, expSB := SandboxForUserAgent(agent.UserAgent)
+		if ids.Sandbox == "" {
+			ids.Sandbox = sb
+		}
+		if ids.ExplicitSandbox == "" {
+			ids.ExplicitSandbox = expSB
+		}
+	}
+	return ids
 }
 
 // LineageOverride carries session-pool, turn-epoch, window-floor, and WS replay
 // overrides computed by simstate/clientsim and applied via ApplyResolvedLineage.
 type LineageOverride struct {
-	LogicalThreadID       string
-	ThreadID              string
-	SessionID             string
-	HeaderSessionID       string
-	PromptCacheKey        string
-	WindowNumber          int
-	MinWindowNumber       int
-	WindowID              string
-	ContextWindowID       string
-	TurnID                string
-	RootTurnID            string
-	ParentThreadID        string
-	ParentTurnID          string
-	Subagent              string
-	LockedHistoryInit     string
-	TurnIDMap             map[string]string
-	TurnHistory           []string
-	ReplayTurnState       string
-	WSObsCtx              string
-	ReasoningCacheChecked bool
-	ReasoningIDsByEncHash map[string]string
+	LogicalThreadID           string
+	ThreadID                  string
+	SessionID                 string
+	HeaderSessionID           string
+	PromptCacheKey            string
+	WindowNumber              int
+	MinWindowNumber           int
+	ResetWindowZero           bool
+	WindowID                  string
+	ContextWindowID           string
+	TurnID                    string
+	RootTurnID                string
+	ParentThreadID            string
+	ParentTurnID              string
+	Subagent                  string
+	LockedHistoryInit         string
+	TurnIDMap                 map[string]string
+	TurnHistory               []string
+	ReplayTurnState           string
+	WSObsCtx                  string
+	ReasoningCacheChecked     bool
+	ReasoningIDsByEncHash     map[string]string
+	SamplingRequestID         string
+	PredecessorResponseIDs    []string
+	HasPredecessorResponseIDs bool
+	GuardianParentResponseOK  bool
 }
 
 // DeriveBaseIdentity derives the deterministic per-account TurnIdentity from
@@ -125,13 +158,8 @@ func DeriveIdentityWithOptions(
 }
 
 func deriveIdentityWithOptions(
-	accountID, apiKeyID int64,
-	installationID, sandbox string,
-	telemetryEnabled bool,
-	env InboundEnvelope,
-	nowMs int64,
-	forceSalted bool,
-	restored *LineageOverride,
+	accountID, apiKeyID int64, installationID, sandbox string, telemetryEnabled bool,
+	env InboundEnvelope, nowMs int64, forceSalted bool, restored *LineageOverride,
 ) TurnIdentity {
 	salt, baseInstID := AccountFixedSalt(accountID, installationID)
 	turnSeed := cmp.Or(env.BodyDigest, "empty")
@@ -148,19 +176,16 @@ func deriveIdentityWithOptions(
 	if saltedRootTurn == "" && restored != nil {
 		saltedRootTurn = strings.TrimSpace(restored.RootTurnID)
 	}
-
-	statelessThrTs, statelessCtxTs, statelessTurnTs := statelessTurnTimestamps(env.TurnStartedMs, nowMs)
+	statelessThrTs, statelessCtxTs, statelessTurnTs := statelessTurnTimestamps(salt, "stateless:"+turnSeed, env.TurnStartedMs, nowMs)
 	threadID, sessionID, sessPrefix, rawClientThr, sessIsPrefixed := deriveThreadAndSessionIDs(
 		salt, apiKeyID, env, turnSeed, saltedParentThread, statelessThrTs, nowMs, forceSalted, restored,
 	)
-
 	winNum := extractInitialWindowNumber(env)
 	turnID := deriveTurnUUIDv7(salt, apiKeyID, env, turnSeed, threadID, winNum, statelessTurnTs, nowMs, forceSalted, restored)
 	if saltedRootTurn == "" && (env.IsMemoryKind || (saltedParentThread == "" && saltedParentTurn == "" && env.Subagent == "")) {
 		saltedRootTurn = turnID
 	}
 	turnTsMs, _ := codexprim.ExtractUUIDv7UnixMs(turnID)
-
 	winNum, winID, ctxWinID := deriveWindowAndContextIDs(
 		salt, apiKeyID, env, threadID, statelessCtxTs, turnTsMs, nowMs, forceSalted,
 	)
@@ -175,6 +200,7 @@ func deriveIdentityWithOptions(
 	if sandboxOSFamily(sandbox) != "" {
 		expSandbox = sandbox
 	}
+	samplingReqID, predIDs, hasPredIDs, guardianOK := deriveInitialSamplingLineage(salt, threadID, turnID, env, forceSalted, restored)
 
 	return TurnIdentity{
 		TurnSaltingSpec: TurnSaltingSpec{
@@ -193,21 +219,28 @@ func deriveIdentityWithOptions(
 			ExplicitPrefixedSession: sessIsPrefixed,
 			Sandbox:                 sandbox,
 			ExplicitSandbox:         expSandbox,
+			ClientSamplingReqID:     env.ClientSamplingRequestID,
+			InputItemCount:          env.InputItemCount,
+			InputTailDigest:         env.InputTailDigest,
 		},
 		TurnLineageSpec: TurnLineageSpec{
-			InstallationID:     baseInstID,
-			SessionID:          sessionID,
-			HeaderSessionID:    headerSessionID,
-			ThreadID:           threadID,
-			TurnID:             turnID,
-			SaltedParentThread: saltedParentThread,
-			SaltedParentTurn:   saltedParentTurn,
-			SaltedRootTurn:     saltedRootTurn,
-			Subagent:           env.Subagent,
-			WindowNumber:       winNum,
-			WindowID:           winID,
-			ContextWindowID:    ctxWinID,
-			PromptCacheKey:     promptCacheKey,
+			InstallationID:            baseInstID,
+			SessionID:                 sessionID,
+			HeaderSessionID:           headerSessionID,
+			ThreadID:                  threadID,
+			TurnID:                    turnID,
+			SaltedParentThread:        saltedParentThread,
+			SaltedParentTurn:          saltedParentTurn,
+			SaltedRootTurn:            saltedRootTurn,
+			Subagent:                  env.Subagent,
+			WindowNumber:              winNum,
+			WindowID:                  winID,
+			ContextWindowID:           ctxWinID,
+			PromptCacheKey:            promptCacheKey,
+			SamplingRequestID:         samplingReqID,
+			PredecessorResponseIDs:    predIDs,
+			HasPredecessorResponseIDs: hasPredIDs,
+			GuardianParentResponseOK:  guardianOK,
 		},
 	}
 }
@@ -241,7 +274,7 @@ func ApplyResolvedLineage(ids TurnIdentity, ov LineageOverride) TurnIdentity {
 		ids.PromptCacheKey = resolveOverridePromptCacheKey(ids)
 	}
 
-	winChanged := applyOverrideWindowNumbers(&ids, ov.WindowNumber, ov.MinWindowNumber)
+	winChanged := applyOverrideWindowNumbers(&ids, ov.WindowNumber, ov.MinWindowNumber, ov.ResetWindowZero)
 	if s := strings.TrimSpace(ov.TurnID); s != "" {
 		ids.TurnID = s
 		if ts, ok := codexprim.ExtractUUIDv7UnixMs(s); ok {
@@ -267,67 +300,25 @@ func ApplyResolvedLineage(ids TurnIdentity, ov LineageOverride) TurnIdentity {
 		ids.ReasoningCacheChecked = true
 		ids.ReasoningIDsByEncHash = ov.ReasoningIDsByEncHash
 	}
+	if ovSample := strings.TrimSpace(ov.SamplingRequestID); ovSample != "" {
+		ids.SamplingRequestID = ovSample
+	} else if threadChanged || strings.TrimSpace(ov.TurnID) != "" {
+		ids.SamplingRequestID = deriveSamplingRequestID(
+			ids.Salt, ids.ClientSamplingReqID, ids.ThreadID, ids.TurnID, ids.InputItemCount, ids.InputTailDigest,
+		)
+	}
+	ids.HasPredecessorResponseIDs = ov.HasPredecessorResponseIDs
+	if ov.HasPredecessorResponseIDs {
+		preds := slices.Clone(ov.PredecessorResponseIDs)
+		if preds == nil {
+			preds = []string{}
+		}
+		ids.PredecessorResponseIDs = preds
+	} else {
+		ids.PredecessorResponseIDs = nil
+	}
+	if ov.GuardianParentResponseOK {
+		ids.GuardianParentResponseOK = true
+	}
 	return ids
-}
-
-func resolveOverrideHeaderSession(ids TurnIdentity, ovHdrSess, ovSess string) string {
-	if ovHdrSess != "" {
-		if ids.Subagent != "" && !ids.ExplicitPrefixedSession {
-			_, bare := codexprim.SplitPrefixedSessionKey(ovHdrSess)
-			return bare
-		}
-		return ovHdrSess
-	}
-	if ovSess == "" {
-		return ids.HeaderSessionID
-	}
-	if ids.SessionPrefix != "" && (ids.Subagent == "" || ids.ExplicitPrefixedSession) {
-		return ids.SessionPrefix + ":" + ovSess
-	}
-	return ovSess
-}
-
-func resolveOverridePromptCacheKey(ids TurnIdentity) string {
-	if pfx, _ := codexprim.SplitPrefixedSessionKey(ids.PromptCacheKey); pfx != "" {
-		if pfx == "memory_consolidation" && ids.SaltedParentThread != "" {
-			return "memory_consolidation:" + ids.SaltedParentThread
-		}
-		return pfx + ":" + ids.SessionID
-	}
-	if ids.SessionPrefix == "memory_consolidation" && ids.SaltedParentThread != "" {
-		return "memory_consolidation:" + ids.SaltedParentThread
-	}
-	if ids.SessionPrefix != "" && (ids.Subagent == "" || ids.ExplicitPrefixedSession) {
-		return ids.SessionPrefix + ":" + ids.SessionID
-	}
-	return ids.SessionID
-}
-
-func applyOverrideWindowNumbers(ids *TurnIdentity, winNum, minWinNum int) bool {
-	changed := false
-	if winNum > ids.WindowNumber {
-		ids.WindowNumber = winNum
-		changed = true
-	}
-	if minWinNum > ids.WindowNumber {
-		ids.MinWindowNumber = minWinNum
-		ids.WindowNumber = minWinNum
-		changed = true
-	} else if minWinNum > ids.MinWindowNumber {
-		ids.MinWindowNumber = minWinNum
-	}
-	return changed
-}
-
-func resolveOverrideWindowID(ids TurnIdentity, ovWinID string, threadChanged, winChanged bool) string {
-	if ovWinID != "" {
-		if _, n, ok := ParseClientWindowID(ovWinID); ok && n < ids.WindowNumber {
-			return ids.ThreadID + ":" + strconv.Itoa(ids.WindowNumber)
-		}
-		return ovWinID
-	}
-	if threadChanged || winChanged || ids.WindowID == "" {
-		return ids.ThreadID + ":" + strconv.Itoa(ids.WindowNumber)
-	}
-	return ids.WindowID
 }

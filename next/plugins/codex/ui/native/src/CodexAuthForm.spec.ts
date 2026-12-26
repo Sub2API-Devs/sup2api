@@ -35,12 +35,12 @@ const OAUTH_CREDS = { access_token: 'at2', refresh_token: 'rt2', id_token: 'it2'
 const CALLBACK = 'http://127.0.0.1:1455/auth/callback'
 /** The client headers a call of a form in Global settings mode carries. */
 const NO_AGENT = { user_agent: '', originator: '' }
-const LINUX_CLI_UA = 'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
-const DEBIAN_CLI_UA = 'codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
-const FEDORA_TMUX_UA = 'codex-tui/0.179.0 (Fedora 41.0.0; x86_64) tmux-256color (codex-tui; 0.179.0)'
-const MAC_DESKTOP_UA = 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
-const LINUX_DESKTOP_UA = 'Codex Desktop/0.179.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)'
-const WIN_CLI_UA = 'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)'
+const LINUX_CLI_UA = 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
+const DEBIAN_CLI_UA = 'codex-tui/0.180.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
+const FEDORA_TMUX_UA = 'codex-tui/0.180.0 (Fedora 41.0.0; x86_64) tmux-256color (codex-tui; 0.180.0)'
+const MAC_DESKTOP_UA = 'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
+const LINUX_DESKTOP_UA = 'Codex Desktop/0.180.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)'
+const WIN_CLI_UA = 'codex-tui/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.180.0)'
 
 /** The editor's proxyTicket: a ticket of its current proxy choice. */
 let proxyTicket: ReturnType<typeof vi.fn<() => Promise<string>>>
@@ -158,7 +158,7 @@ describe('CodexAuthForm: structured upstream identity', () => {
     await customShellInput.setValue('Tabby/1.0.215')
     expect(lastValue(w)).toEqual({
       ...loaded,
-      user_agent: 'codex-tui/0.179.0 (Debian 13.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.179.0)',
+      user_agent: 'codex-tui/0.180.0 (Debian 13.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.180.0)',
       originator: 'codex-tui'
     })
     await w.setProps({ modelValue: lastValue(w) })
@@ -234,8 +234,8 @@ describe('CodexAuthForm: structured upstream identity', () => {
     })
   })
 
-  it('reverse-parses legacy stored Linux presets without mutating on mount, shows live 0.179.0 preview when unpinned, pins version, and clears pin on latest or global', async () => {
-    const legacyUA = 'codex-tui/0.177.3 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.177.3)'
+  it('reverse-parses legacy stored Linux presets without mutating on mount, shows live 0.180.0 preview when unpinned, pins version, and clears pin on latest or global', async () => {
+    const legacyUA = 'codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
     const loaded = {
       access_token: '******',
       email: 'me@example.com',
@@ -247,7 +247,7 @@ describe('CodexAuthForm: structured upstream identity', () => {
     expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(DEBIAN_CLI_UA)
     expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewLegacyVersion')
 
-    // Policy dropdown on legacy preset with allow-pin: [0]=stored (disabled), [1]=latest (0.179.0), [2]=pinned
+    // Policy dropdown on legacy preset with allow-pin: [0]=stored (disabled), [1]=latest (0.180.0), [2]=pinned
     await w.get('[data-testid="codex-ua-policy"]').setValue('2')
     expect(lastValue(w)).toEqual({
       ...loaded,
@@ -267,7 +267,7 @@ describe('CodexAuthForm: structured upstream identity', () => {
     expect('pin_user_agent_version' in lastValue(w)!).toBe(false)
     await w.setProps({ modelValue: lastValue(w) })
 
-    // On a current 0.179.0 preset, policy [1]=pinned sets pin_user_agent_version: true; switching to global clears it!
+    // On a current 0.180.0 preset, policy [1]=pinned sets pin_user_agent_version: true; switching to global clears it!
     await w.get('[data-testid="codex-ua-policy"]').setValue('1')
     expect(lastValue(w)!.pin_user_agent_version).toBe(true)
     await w.setProps({ modelValue: lastValue(w) })

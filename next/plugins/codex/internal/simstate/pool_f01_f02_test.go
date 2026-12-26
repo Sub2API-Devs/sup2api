@@ -330,10 +330,9 @@ type failingCASHost struct {
 
 func (h *failingCASHost) KV() pluginsdk.KV { return h.kv }
 
-// TestF11CASContentionBorrowsCommittedTurnSlot verifies [P2] F-11:
-// When CAS retries exhaust against cli:pool:<acct> while node B's local L1 is empty,
-// BorrowReadOnlyOnContention borrows an authoritative committed RootTurnSlot from Valkey
-// instead of minting an uncommitted 6th root_turn_id!
+// TestF11CASContentionBorrowsCommittedTurnSlot verifies [P2] F-11 and cross-thread RootTurnPool isolation:
+// Under 100% CAS contention on cli:pool:<acct>, regular root user turns NEVER borrow another thread's
+// RootTurnID/ParentTurnID, while IsSubagent / PreferBorrow requests borrow an authoritative committed RootTurnSlot!
 func TestF11CASContentionBorrowsCommittedTurnSlot(t *testing.T) {
 	ctx := context.Background()
 	curNow := time.Date(2026, 12, 20, 14, 0, 0, 0, time.UTC)
@@ -358,44 +357,74 @@ func TestF11CASContentionBorrowsCommittedTurnSlot(t *testing.T) {
 	mgrB := NewManager(Config{Host: &failingCASHost{Host: baseHost, kv: fkv}, Clock: func() time.Time { return curNow }, NodeID: "node-b"})
 	defer func() { _ = mgrB.Shutdown(ctx) }()
 
+	// 1. Regular root user turn on candThr MUST NOT borrow seedThr's RootTurnID!
 	candThr := MintUUIDv7WithMinTs(curNow.UnixMilli() + 100)
 	candTurn := MintUUIDv7WithMinTs(curNow.UnixMilli() + 110)
-	contOut, err := mgrB.PrepareTurnState(ctx, PrepareInput{
+	rootUserOut, err := mgrB.PrepareTurnState(ctx, PrepareInput{
 		AccountID: acctID, LogicalThreadID: candThr, RawClientThreadUUID: candThr,
 		TurnID: candTurn, RootTurnID: candTurn, SessionPoolSize: 4, TurnPoolSize: 5,
 	})
 	if err != nil {
-		t.Fatalf("contention PrepareTurnState: %v", err)
+		t.Fatalf("contention root user PrepareTurnState: %v", err)
 	}
-	if contOut.PoolDecision.RootTurnID != seeded.PoolDecision.RootTurnID || !contOut.PoolDecision.TurnBorrowed ||
-		contOut.PoolDecision.TurnID == contOut.PoolDecision.RootTurnID {
-		t.Fatalf("F-11 regression: expected read-only borrow of committed RootTurnID %q, got %+v",
-			seeded.PoolDecision.RootTurnID, contOut.PoolDecision)
+	if rootUserOut.PoolDecision.TurnBorrowed || rootUserOut.PoolDecision.RootTurnID != rootUserOut.PoolDecision.TurnID ||
+		rootUserOut.PoolDecision.ParentTurnID != "" || rootUserOut.PoolDecision.RootTurnID == seeded.PoolDecision.RootTurnID {
+		t.Fatalf("regular root user turn polluted cross-thread RootTurnID under contention: %+v", rootUserOut.PoolDecision)
+	}
+
+	// 2. Subagent turn referencing seedThr borrows the committed RootTurnSlot cleanly under contention.
+	subTurn := MintUUIDv7WithMinTs(curNow.UnixMilli() + 120)
+	subOut, err := mgrB.PrepareTurnState(ctx, PrepareInput{
+		AccountID: acctID, LogicalThreadID: "sub-cont-1", ParentThreadID: seedThr,
+		SynthesizedThreadUUID: true, SynthesizedTurnUUID: true, IsSubagent: true,
+		TurnID: subTurn, SessionPoolSize: 4, TurnPoolSize: 5,
+	})
+	if err != nil {
+		t.Fatalf("contention subagent PrepareTurnState: %v", err)
+	}
+	if subOut.PoolDecision.RootTurnID != seeded.PoolDecision.RootTurnID || !subOut.PoolDecision.TurnBorrowed ||
+		subOut.PoolDecision.TurnID == subOut.PoolDecision.RootTurnID {
+		t.Fatalf("F-11 regression: expected subagent read-only borrow of committed RootTurnID %q, got %+v",
+			seeded.PoolDecision.RootTurnID, subOut.PoolDecision)
 	}
 }
 
 func TestPoolProbeOverflowSubagentAndFailoverParity(t *testing.T) {
 	ctx := context.Background()
 	curNow := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
-	_, host := newTestHost(t)
+	_, baseHost := newTestHost(t)
+	var probePoolCAS int
+	host := &casCountingHost{Host: baseHost, kv: &casCountingKV{KV: baseHost.KV(), poolCAS: func() { probePoolCAS++ }}}
 	mgr := NewManager(Config{Host: host, Clock: func() time.Time { return curNow }, NodeID: "node-1"})
 	defer func() { _ = mgr.Shutdown(ctx) }()
 
-	// 1. 16 concurrent probes on a cold account mint 16 distinct monotonic real-time UUIDv7 TurnIDs with 0 cli:pool writes.
+	// 1. 39 modelcheck probes reuse 1 dedicated per-account ProbeThreadID (1 initial CAS, 0 on probes 2..39),
+	// rotating ONLY after SessionTTLMinutes expiry!
 	const probeAcct int64 = 401
-	seenProbeTurns := make(map[string]struct{}, 16)
+	seenProbeTurns := make(map[string]struct{}, 39)
 	var prevProbeTs int64
-	for i := range 16 {
+	var dedicatedProbeThr string
+	probeCASStart := probePoolCAS
+	for i := range 39 {
 		out, err := mgr.PrepareTurnState(ctx, PrepareInput{
 			AccountID: probeAcct, LogicalThreadID: fmt.Sprintf("p-%d", i), IsProbe: true,
-			SessionPoolSize: 4, TurnPoolSize: 5,
+			SessionPoolSize: 4, TurnPoolSize: 5, PrepareTurnContext: PrepareTurnContext{SessionTTLMinutes: 30},
 		})
 		if err != nil {
 			t.Fatalf("probe %d: %v", i, err)
 		}
 		thrID, turnID := out.PoolDecision.ThreadID, out.PoolDecision.TurnID
-		if !IsPlausibleUUIDv7(thrID) || !IsPlausibleUUIDv7(turnID) {
+		if !IsPlausibleUUIDv7At(thrID, 0) || !IsPlausibleUUIDv7At(turnID, 0) {
 			t.Fatalf("probe %d produced non-UUIDv7 IDs: thr=%q turn=%q", i, thrID, turnID)
+		}
+		if i == 0 {
+			dedicatedProbeThr = thrID
+			if !out.PoolDecision.SessionSlotNew || out.PoolDecision.SessionReused {
+				t.Fatalf("first probe expected SessionSlotNew=true, got %+v", out.PoolDecision)
+			}
+		} else if thrID != dedicatedProbeThr || !out.PoolDecision.SessionReused || out.PoolDecision.SessionSlotNew {
+			t.Fatalf("probe %d sprayed orphan ThreadID %q instead of reusing dedicated %q: %+v",
+				i, thrID, dedicatedProbeThr, out.PoolDecision)
 		}
 		if _, dup := seenProbeTurns[turnID]; dup {
 			t.Fatalf("probe %d collided TurnID %q", i, turnID)
@@ -408,17 +437,26 @@ func TestPoolProbeOverflowSubagentAndFailoverParity(t *testing.T) {
 		}
 		prevProbeTs = turnTs
 	}
-	if _, found, _ := host.KV().Get(ctx, Namespace, KeyPool(probeAcct)); found {
-		t.Fatal("IsProbe must never write cli:pool")
+	if gotCAS := probePoolCAS - probeCASStart; gotCAS != 1 {
+		t.Fatalf("expected exactly 1 cli:pool CAS across 39 probes on same account, got %d", gotCAS)
+	}
+	// Advance past SessionTTLMinutes (30m) -> rotates ProbeThreadID cleanly!
+	curNow = curNow.Add(31 * time.Minute)
+	rotProbe, err := mgr.PrepareTurnState(ctx, PrepareInput{
+		AccountID: probeAcct, LogicalThreadID: "p-rot", IsProbe: true,
+		SessionPoolSize: 4, TurnPoolSize: 5, PrepareTurnContext: PrepareTurnContext{SessionTTLMinutes: 30},
+	})
+	if err != nil || rotProbe.PoolDecision.ThreadID == dedicatedProbeThr || !rotProbe.PoolDecision.SessionSlotNew {
+		t.Fatalf("expected ProbeThreadID rotation after SessionTTL expiry, got %+v (old=%q)", rotProbe.PoolDecision, dedicatedProbeThr)
 	}
 
-	// 2. 6 user turns on same thread: first 5 passthrough, 6th borrows turn 0 without fake collab_spawn;
-	// probes on active userAcct read-only borrow active SessionSlot & RootTurnSlot with 0 cli:pool CAS writes;
+	// 2. 6 regular root user turns with TurnPoolSize=5: slots 0..4 keep fresh RootTurnID == TurnID,
+	// turn 5 (6th turn within 10m TTL) borrows same-thread uThr's oldest slot without forging collab_spawn;
+	// probes on active userAcct use dedicated ProbeThreadID (never borrowing/polluting user SessionSlot uThr);
 	// cross-account failover on account 403 isolates thread & turn IDs!
 	const userAcct int64 = 402
 	uThr := MintUUIDv7WithMinTs(curNow.UnixMilli())
 	turns := make([]string, 6)
-	activeRoots := make(map[string]bool, 5)
 	for i := range 6 {
 		turns[i] = MintUUIDv7WithMinTs(curNow.UnixMilli() + int64(10+i*10))
 		out, err := mgr.PrepareTurnState(ctx, PrepareInput{
@@ -430,22 +468,21 @@ func TestPoolProbeOverflowSubagentAndFailoverParity(t *testing.T) {
 			t.Fatalf("turn %d: %v", i, err)
 		}
 		if i < 5 {
-			activeRoots[turns[i]] = true
-		}
-		if i < 5 && (out.PoolDecision.TurnBorrowed || out.PoolDecision.TurnID != turns[i]) {
-			t.Fatalf("turn %d should pass through unchanged: %+v", i, out.PoolDecision)
-		}
-		if i == 5 && (!out.PoolDecision.TurnBorrowed || out.PoolDecision.RootTurnID != turns[0] || out.PoolDecision.BorrowedSubagent != "") {
-			t.Fatalf("turn 5 overflow should borrow turns[0] on same thread without fake collab_spawn: %+v", out.PoolDecision)
+			if out.PoolDecision.TurnBorrowed || out.PoolDecision.TurnID != turns[i] ||
+				out.PoolDecision.RootTurnID != turns[i] || out.PoolDecision.ParentTurnID != "" || out.PoolDecision.BorrowedSubagent != "" {
+				t.Fatalf("root user turn %d expected clean passthrough RootTurnID==TurnID, got %+v", i, out.PoolDecision)
+			}
+		} else {
+			if !out.PoolDecision.TurnBorrowed || out.PoolDecision.RootTurnID != turns[0] ||
+				out.PoolDecision.ParentTurnID != turns[0] || out.PoolDecision.BorrowedSubagent != "" {
+				t.Fatalf("root user overflow turn %d expected same-thread RootTurnSlot borrow without BorrowedSubagent, got %+v", i, out.PoolDecision)
+			}
 		}
 	}
 
-	rawPoolBeforeProbe, foundPool, _ := host.KV().Get(ctx, Namespace, KeyPool(userAcct))
-	if !foundPool {
-		t.Fatal("expected active cli:pool on userAcct")
-	}
 	peerMgr := NewManager(Config{Host: host, Clock: func() time.Time { return curNow }, NodeID: "node-peer-ro"})
 	defer func() { _ = peerMgr.Shutdown(ctx) }()
+	var userProbeThr string
 	for idx, m := range []*Manager{mgr, peerMgr} {
 		pOut, err := m.PrepareTurnState(ctx, PrepareInput{
 			AccountID: userAcct, LogicalThreadID: fmt.Sprintf("active-probe-%d", idx), IsProbe: true,
@@ -455,14 +492,14 @@ func TestPoolProbeOverflowSubagentAndFailoverParity(t *testing.T) {
 			t.Fatalf("active probe %d: %v", idx, err)
 		}
 		dec := pOut.PoolDecision
-		if dec.ThreadID != uThr || !dec.TurnBorrowed || !activeRoots[dec.RootTurnID] || dec.ParentTurnID == "" ||
-			dec.TurnID == dec.RootTurnID || UUIDv7TimestampMs(dec.TurnID) <= UUIDv7TimestampMs(dec.RootTurnID) {
-			t.Fatalf("active probe %d failed to read-only borrow active SessionSlot/RootTurnSlot: %+v", idx, dec)
+		if dec.ThreadID == uThr || dec.TurnBorrowed || dec.ParentTurnID != "" || dec.RootTurnID != dec.TurnID {
+			t.Fatalf("active probe %d polluted user SessionSlot/RootTurnSlot: %+v (uThr=%q)", idx, dec, uThr)
 		}
-	}
-	rawPoolAfterProbe, _, _ := host.KV().Get(ctx, Namespace, KeyPool(userAcct))
-	if string(rawPoolAfterProbe) != string(rawPoolBeforeProbe) {
-		t.Fatalf("active IsProbe mutated cli:pool!\nbefore: %s\nafter:  %s", rawPoolBeforeProbe, rawPoolAfterProbe)
+		if idx == 0 {
+			userProbeThr = dec.ThreadID
+		} else if dec.ThreadID != userProbeThr {
+			t.Fatalf("peer probe failed to reuse dedicated ProbeThreadID %q, got %q", userProbeThr, dec.ThreadID)
+		}
 	}
 
 	failover, err := mgr.PrepareTurnState(ctx, PrepareInput{

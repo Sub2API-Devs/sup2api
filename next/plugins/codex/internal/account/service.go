@@ -27,6 +27,10 @@ const (
 // onto auxiliary ChatGPT backend requests without coupling account to clientsim.
 type AuxHeaderDecorator func(ctx context.Context, acc *pluginv1.Account, kind, targetURL string, h map[string]string)
 
+// AuxResponseCookieRecorder optionally records Set-Cookie headers observed on
+// synchronous auxiliary ChatGPT backend HTTP responses (wham/usage, rate-limit-reset-credits).
+type AuxResponseCookieRecorder func(ctx context.Context, acc *pluginv1.Account, targetURL string, respHeaders map[string]string)
+
 // ServiceConfig configures an account Service for OAuth login, reset-credit, automation, and agent routes.
 type ServiceConfig struct {
 	Endpoints        Endpoints
@@ -35,6 +39,7 @@ type ServiceConfig struct {
 	Now              func() time.Time
 	Log              func() *slog.Logger
 	DecorateAux      AuxHeaderDecorator
+	RecordAuxCookies AuxResponseCookieRecorder
 	OnSessionReset   func(ctx context.Context, accountID int64)
 	UsageRetryDelays []time.Duration
 	AutoResetDelay   *time.Duration
@@ -50,6 +55,7 @@ type Service struct {
 	nowFn            func() time.Time
 	logFn            func() *slog.Logger
 	decorateAux      AuxHeaderDecorator
+	recordAuxCookies atomic.Pointer[AuxResponseCookieRecorder]
 	onSessionReset   func(ctx context.Context, accountID int64)
 	UsageRetryDelays []time.Duration
 	autoResetDelay   time.Duration
@@ -113,7 +119,38 @@ func NewService(cfg ServiceConfig) *Service {
 	s.subs = newAccountCache(s, KVSubscriptionNamespace, s.readSubscription)
 	s.resets = newAccountCache[ResetCount](s, KVResetCountNamespace, nil)
 	s.credits = newAccountCache[CreditsSnapshot](s, KVCreditsNamespace, nil)
+	if cfg.RecordAuxCookies != nil {
+		s.SetAuxResponseCookieRecorder(cfg.RecordAuxCookies)
+	}
 	return s
+}
+
+// SetAuxResponseCookieRecorder installs or replaces the optional synchronous Set-Cookie callback.
+func (s *Service) SetAuxResponseCookieRecorder(fn AuxResponseCookieRecorder) {
+	if s == nil {
+		return
+	}
+	if fn == nil {
+		s.recordAuxCookies.Store(nil)
+		return
+	}
+	cp := fn
+	s.recordAuxCookies.Store(&cp)
+}
+
+func (s *Service) recordAuxResponseCookies(ctx context.Context, acc *pluginv1.Account, targetURL string, respHeaders map[string]string) {
+	if s == nil || acc == nil || len(respHeaders) == 0 {
+		return
+	}
+	ptr := s.recordAuxCookies.Load()
+	if ptr == nil || *ptr == nil || codexprim.LookupHeaderCI(respHeaders, "set-cookie") == "" {
+		return
+	}
+	(*ptr)(ctx, acc, targetURL, respHeaders)
+}
+
+func agentTLSProfile(agent persona.Agent) string {
+	return persona.ResolvePersona(agent.UserAgent, agent.Originator, persona.OfficialVersion).TLSProfile()
 }
 
 func (s *Service) goBackground(fn func(ctx context.Context)) bool {

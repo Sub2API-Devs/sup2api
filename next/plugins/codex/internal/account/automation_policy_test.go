@@ -44,7 +44,7 @@ func (h *listPolicyHost) Account(ctx context.Context, id int64) (*pluginv1.Accou
 }
 
 func TestValidateAccountSettingsAndNormalization(t *testing.T) {
-	cleanCreds := `{"access_token":"at","installation_id":"489dac31-1e60-4600-a1fa-60a6bfea118e"}`
+	cleanCreds := `{"access_token":"at","installation_id":"550e8400-e29b-41d4-a716-446655440000"}`
 	validate := func(settings string) *pluginv1.ValidateCredentialsResponse {
 		return ValidateCredentials(&pluginv1.ValidateCredentialsRequest{
 			AccountType:     TypeOAuth,

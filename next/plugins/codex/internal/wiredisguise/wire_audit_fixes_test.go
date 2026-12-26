@@ -2,6 +2,7 @@ package wiredisguise
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -281,13 +282,12 @@ func TestF6F7F8ToolsSchemaOrderAndFragments(t *testing.T) {
 		}
 	}
 
-	// F-7: additional_tools.tools order: [0] tool_search, [1] namespace("functions"), [2] web_search.
+	// F-7 (0.180.0 spec_plan.rs:963): RLite strips hosted web_search tools; additional_tools.tools has [0] tool_search, [1] namespace("functions").
 	atTools := g.Get("input.0.tools").Array()
-	if len(atTools) != 3 ||
+	if len(atTools) != 2 ||
 		atTools[0].Get("type").Str != "tool_search" ||
-		atTools[1].Get("type").Str != "namespace" || atTools[1].Get("name").Str != "functions" ||
-		atTools[2].Get("type").Str != "web_search" || !atTools[2].Get("external_web_access").Bool() {
-		t.Fatalf("[F-7] unexpected additional_tools.tools layout: %s", g.Get("input.0.tools").Raw)
+		atTools[1].Get("type").Str != "namespace" || atTools[1].Get("name").Str != "functions" {
+		t.Fatalf("[F-7] unexpected 0.180.0 RLite additional_tools.tools layout: %s", g.Get("input.0.tools").Raw)
 	}
 
 	// F-8a: implicit object schemas normalized to "type":"object" + "properties":{}, while default literal is untouched!
@@ -306,11 +306,18 @@ func TestF6F7F8ToolsSchemaOrderAndFragments(t *testing.T) {
 		t.Fatalf("[F-8] schema sanitizer mutated default data literal: %s", defLit.Raw)
 	}
 
-	// Bare OpenAI hosted {"type":"web_search"} (0 Codex config fields) stays on standard Responses.
+	// 0.180.0 spec_plan.rs:963: Bare hosted {"type":"web_search"} on RLite model enables RLite and strips hosted web_search,
+	// while non-RLite model (gpt-5.5) keeps hosted web_search in top-level tools.
 	bareWS := []byte(`{"model":"gpt-6.2-sol","tools":[{"type":"web_search"}],"input":"search"}`)
-	hdrBare, _, infoBare := shapeTestHTTP(t, 5, 3, "", agent, auth, nil, bareWS, nowMs)
-	if infoBare.ResponsesLite || hdrBare["x-openai-internal-codex-responses-lite"] != "" {
-		t.Fatalf("bare hosted web_search without Codex fields must stay on standard Responses")
+	hdrBare, bodyBare, infoBare := shapeTestHTTP(t, 5, 3, "", agent, auth, nil, bareWS, nowMs)
+	if !infoBare.ResponsesLite || hdrBare["x-openai-internal-codex-responses-lite"] != "true" ||
+		gjson.GetBytes(bodyBare, "tools").Exists() || strings.Contains(string(bodyBare), "web_search") {
+		t.Fatalf("0.180.0 RLite must strip hosted web_search without disabling RLite: %s", bodyBare)
+	}
+	nonRLiteWS := []byte(`{"model":"gpt-5.5","tools":[{"type":"web_search_preview"}],"input":"search"}`)
+	_, bodyNonRLite, infoNonRLite := shapeTestHTTP(t, 5, 3, "", agent, auth, nil, nonRLiteWS, nowMs)
+	if infoNonRLite.ResponsesLite || gjson.GetBytes(bodyNonRLite, "tools.0.type").Str != "web_search" {
+		t.Fatalf("non-RLite model must retain normalized top-level web_search: %s", bodyNonRLite)
 	}
 
 	// F-8b: 4 new synthetic context fragments in user messages: pure fragment does NOT count as user turn,

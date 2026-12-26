@@ -15,6 +15,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/wiredisguise"
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 )
 
@@ -27,12 +29,12 @@ const (
 
 func defaultEnvContextItemForUserAgent(userAgent string) string {
 	switch codexprim.ClassifyOSFamily(userAgent) {
-	case "macos":
-		return defaultMacOSEnvContextItemJSON
 	case "windows":
 		return defaultWindowsEnvContextItemJSON
-	default:
+	case "linux":
 		return defaultLinuxEnvContextItemJSON
+	default:
+		return defaultMacOSEnvContextItemJSON
 	}
 }
 
@@ -148,11 +150,6 @@ func buildPrepareInput(
 	}
 	_, hasRawClientTurnV7 := wiredisguise.CanonicalUUIDv7At(env.ClientTurn, nowMs)
 	threadOnlyPrev := env.WebSocket && env.HasActiveUserTurn && !env.IsToolContinuation && env.PreviousResponseID != ""
-	acctClaim, plan := resolveClaimsWithJWTFallback(req.Credentials)
-	var acctType string
-	if req.Account != nil {
-		acctType = req.Account.GetType()
-	}
 
 	return bgtelemetry.PrepareInput{
 		PrepareInput: simstate.PrepareInput{
@@ -181,41 +178,75 @@ func buildPrepareInput(
 			RequestKind:           env.RequestKind,
 			ThreadSource:          env.ThreadSource,
 			PrepareTurnContext: simstate.PrepareTurnContext{
-				ProxyURL:                  FormatAccountProxyURL(req.Account),
-				TelemetryEnabled:          telemetryOn,
-				SessionTTLMinutes:         sTTL,
-				ThreadOnlyPrev:            threadOnlyPrev,
-				LogicalSessionID:          cmp.Or(ids.HeaderSessionID, ids.SessionID),
-				IsPrewarm:                 env.IsPrewarm,
-				WebSocket:                 env.WebSocket,
-				WSPendingKey:              wsPendingKey,
-				HistoryInit:               env.HistoryInit,
-				ToolOutputs:               env.ToolOutputs,
-				PreviousResponseID:        wsOnlyString(env.WebSocket, env.PreviousResponseID),
-				Model:                     env.Model,
-				ReasoningEffort:           env.ReasoningEffort,
-				ReasoningSummary:          env.ReasoningSummary,
-				ServiceTier:               env.ServiceTier,
-				Subagent:                  ids.Subagent,
-				UserTurnDigests:           env.UserTurnDigests,
-				PresentReasoningEncHashes: env.PresentReasoningEncHashes,
-				TargetURL:                 targetURL,
-				ExistingCookie:            lookupHeaderCI(inboundHeaders, wiredisguise.CookieHeader),
-				ForceSalted:               forceSalted,
-				OwnerPrechecked:           true,
+				ProxyURL:                    FormatAccountProxyURL(req.Account),
+				TelemetryEnabled:            telemetryOn,
+				SessionTTLMinutes:           sTTL,
+				ThreadOnlyPrev:              threadOnlyPrev,
+				LogicalSessionID:            cmp.Or(ids.HeaderSessionID, ids.SessionID),
+				IsPrewarm:                   env.IsPrewarm,
+				WebSocket:                   env.WebSocket,
+				WSPendingKey:                wsPendingKey,
+				HistoryInit:                 env.HistoryInit,
+				ToolOutputs:                 env.ToolOutputs,
+				PreviousResponseID:          wsOnlyString(env.WebSocket, env.PreviousResponseID),
+				Model:                       env.Model,
+				ReasoningEffort:             env.ReasoningEffort,
+				ReasoningSummary:            env.ReasoningSummary,
+				ServiceTier:                 env.ServiceTier,
+				Subagent:                    ids.Subagent,
+				UserTurnDigests:             env.UserTurnDigests,
+				PresentReasoningEncHashes:   env.PresentReasoningEncHashes,
+				ClientPredecessorRespIDs:    env.ClientPredecessorRespIDs,
+				HasClientPredecessorRespIDs: env.HasClientPredecessorRespIDs,
+				RawGuardianParentRespID:     env.RawGuardianParentRespID,
+				TargetURL:                   targetURL,
+				ExistingCookie:              codexprim.LookupHeaderCI(inboundHeaders, wiredisguise.CookieHeader),
+				ForceSalted:                 forceSalted,
+				OwnerPrechecked:             true,
 			},
 		},
-		TurnAuthInput: bgtelemetry.TurnAuthInput{
-			AccountType:      acctType,
-			AccessToken:      req.Credentials.AccessToken,
-			ChatGPTAccountID: acctClaim,
-			InstallationID:   ids.InstallationID,
-			PlanType:         plan,
-			FedRAMP:          account.IsFedRAMP(req.Credentials.IDToken),
-			UserAgent:        agent.UserAgent,
-			Originator:       agent.Originator,
-		},
+		TurnAuthInput: buildTurnAuthInput(req.Account, req.Credentials, agent, ids.InstallationID),
 	}
+}
+
+func buildTurnAuthInput(acc *pluginv1.Account, creds account.Credentials, agent persona.Agent, installID string) bgtelemetry.TurnAuthInput {
+	acctClaim, plan := resolveClaimsWithJWTFallback(creds)
+	var acctType string
+	if acc != nil {
+		acctType = acc.GetType()
+	}
+	return bgtelemetry.TurnAuthInput{
+		AccountType:         acctType,
+		AccessToken:         creds.AccessToken,
+		ChatGPTAccountID:    acctClaim,
+		InstallationID:      installID,
+		PlanType:            plan,
+		FedRAMP:             account.IsFedRAMP(creds.IDToken),
+		UserAgent:           agent.UserAgent,
+		Originator:          agent.Originator,
+		PinUserAgentVersion: creds.PinUserAgentVersion,
+	}
+}
+
+func buildHeaderAuth(creds account.Credentials, routingOverride string) wiredisguise.HeaderAuthInput {
+	acctClaim, _ := resolveClaimsWithJWTFallback(creds)
+	return wiredisguise.HeaderAuthInput{
+		AccessToken:            creds.AccessToken,
+		ChatGPTAccountID:       acctClaim,
+		IsFedRAMP:              account.IsFedRAMP(creds.IDToken),
+		AccountRoutingOverride: routingOverride,
+	}
+}
+
+func newDisguisedUpstream(method, targetURL string, headers map[string]string, body []byte, model string) *pluginsdk.Upstream {
+	u := pluginsdk.NewUpstream(method, targetURL)
+	u.HeaderMap(headers)
+	for _, name := range wiredisguise.PassHeaders {
+		if headers[name] == "" {
+			u.RemoveHeader(name)
+		}
+	}
+	return u.Body(body).Model(model)
 }
 
 func wsOnlyString(ws bool, v string) string {
@@ -236,21 +267,6 @@ func splitPooledSessionID(raw string) (bareUUID, headerVal string) {
 	return trimmed, trimmed
 }
 
-func lookupHeaderCI(headers map[string]string, name string) string {
-	if len(headers) == 0 {
-		return ""
-	}
-	if v, ok := headers[name]; ok {
-		return strings.TrimSpace(v)
-	}
-	for k, v := range headers {
-		if strings.EqualFold(k, name) {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}
-
 func resolveClaimsWithJWTFallback(c account.Credentials) (chatGPTAccountID, planType string) {
 	acctClaim := strings.TrimSpace(c.ChatGPTAccountID)
 	plan := codexprim.NormalizePlanType(c.PlanType)
@@ -268,6 +284,45 @@ func accountUpdateInvalidatesAuth(changed []string) bool {
 		case "credentials", "proxy_id", "proxy_url", "schedulable", "settings", "status":
 			return true
 		}
-		return strings.HasPrefix(f, "proxy.") && f != "proxy.real_ip"
+		return strings.HasPrefix(f, "proxy.")
+	})
+}
+
+func syncDispatchedTurnFields(
+	svc *bgtelemetry.Service,
+	accountID int64,
+	env wiredisguise.InboundEnvelope,
+	ids wiredisguise.TurnIdentity,
+	info wiredisguise.BodyInfo,
+	prepMeta simstate.PreparedMeta,
+) {
+	syncReqKind := cmp.Or(info.RequestKind, prepMeta.EffectiveRequestKind)
+	if prepMeta.AuxHelper && prepMeta.EffectiveRequestKind != "" {
+		syncReqKind = prepMeta.EffectiveRequestKind
+	}
+	if env.IsProbe {
+		syncReqKind = "probe"
+	}
+	autoReview := info.AutoReviewEnabled
+	svc.SyncActiveTurnWire(bgtelemetry.SyncActiveTurnWireInput{
+		AccountID:            accountID,
+		LogicalThreadID:      cmp.Or(ids.LogicalThreadID, ids.ThreadID),
+		FinalThreadID:        ids.ThreadID,
+		FinalTurnID:          ids.TurnID,
+		Model:                info.Model,
+		ServiceTier:          info.ServiceTier,
+		Effort:               info.ReasoningEffort,
+		Summary:              info.ReasoningSummary,
+		RequestKind:          syncReqKind,
+		AuxHelper:            prepMeta.AuxHelper,
+		IncrementalTools:     info.ResponsesLite,
+		NumInputImages:       max(info.NumInputImages, env.NumInputImages),
+		ApprovalPolicy:       info.ApprovalPolicy,
+		SandboxMode:          info.SandboxMode,
+		SandboxNetworkAccess: info.SandboxNetworkAccess,
+		AutoReviewEnabled:    &autoReview,
+		HistoryInit:          info.HistoryInit,
+		ForkedFromThreadID:   info.ForkedFromThreadID,
+		ToolExposures:        info.ToolExposures,
 	})
 }

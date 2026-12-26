@@ -129,9 +129,9 @@ func TestP1F2FirstPartyOriginatorsAndUserAgentAutoUpgrade(t *testing.T) {
 			wantOrig: DefaultOriginator,
 		},
 		{
-			name:     "codex_exec 0.178.0 auto-upgrades to 0.179.0 and keeps Originator codex_exec",
+			name:     "codex_exec 0.178.0 auto-upgrades to 0.180.0 and keeps Originator codex_exec",
 			acctUA:   "codex_exec/0.178.0 (Ubuntu 24.4.0; x86_64) dumb",
-			wantUA:   "codex_exec/0.179.0 (Ubuntu 24.4.0; x86_64) dumb",
+			wantUA:   "codex_exec/0.180.0 (Ubuntu 24.4.0; x86_64) dumb",
 			wantOrig: "codex_exec",
 		},
 		{
@@ -144,31 +144,31 @@ func TestP1F2FirstPartyOriginatorsAndUserAgentAutoUpgrade(t *testing.T) {
 		{
 			name:     "codex_atlas 0.177.3 upgrades both prefix and matching suffix",
 			acctUA:   "codex_atlas/0.177.3 (Mac OS 15.3.0; arm64) unknown (codex_atlas; 0.177.3)",
-			wantUA:   "codex_atlas/0.179.0 (Mac OS 15.3.0; arm64) unknown (codex_atlas; 0.179.0)",
+			wantUA:   "codex_atlas/0.180.0 (Mac OS 15.3.0; arm64) unknown (codex_atlas; 0.180.0)",
 			wantOrig: "codex_atlas",
 		},
 		{
 			name:     "codex_chatgpt_desktop 0.178.0 upgrades and derives originator",
 			acctUA:   "codex_chatgpt_desktop/0.178.0 (Mac OS 15.3.0; arm64) unknown",
-			wantUA:   "codex_chatgpt_desktop/0.179.0 (Mac OS 15.3.0; arm64) unknown",
+			wantUA:   "codex_chatgpt_desktop/0.180.0 (Mac OS 15.3.0; arm64) unknown",
 			wantOrig: "codex_chatgpt_desktop",
 		},
 		{
 			name:     "Codex CLI 0.178.0-alpha.2 prerelease upgrades and derives originator",
 			acctUA:   "Codex CLI/0.178.0-alpha.2 (Ubuntu 24.4.0; x86_64) xterm-256color",
-			wantUA:   "Codex CLI/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color",
+			wantUA:   "Codex CLI/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color",
 			wantOrig: "Codex CLI",
 		},
 		{
 			name:     "Codex Desktop preserves CalVer suffix",
 			acctUA:   "Codex Desktop/0.177.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
-			wantUA:   "Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
+			wantUA:   "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
 			wantOrig: "Codex Desktop",
 		},
 		{
 			name:     "settings codex_exec upgrades and derives originator when account unset",
 			setUA:    "codex_exec/0.176.0 (Debian 13.0.0; x86_64) xterm-256color",
-			wantUA:   "codex_exec/0.179.0 (Debian 13.0.0; x86_64) xterm-256color",
+			wantUA:   "codex_exec/0.180.0 (Debian 13.0.0; x86_64) xterm-256color",
 			wantOrig: "codex_exec",
 		},
 		{
@@ -184,10 +184,10 @@ func TestP1F2FirstPartyOriginatorsAndUserAgentAutoUpgrade(t *testing.T) {
 			wantOrig: DefaultOriginator,
 		},
 		{
-			name:     "explicit codex-tui UA preserves codex-tui originator",
+			name:     "explicit codex-tui UA preserves codex-tui originator and upgrades to 0.180.0",
 			acctUA:   "codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)",
 			acctOrig: "codex-tui",
-			wantUA:   "codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)",
+			wantUA:   "codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)",
 			wantOrig: "codex-tui",
 		},
 	}
@@ -366,7 +366,7 @@ func TestPersonaOSInfoAndPlanCatalog(t *testing.T) {
 	if FormatDesktopUserAgent("Mac OS 15.7.1", "arm64", "unknown") != DefaultUserAgent {
 		t.Fatalf("DefaultUserAgent mismatch: %q", DefaultUserAgent)
 	}
-	if FormatCodexUserAgent(TUIOriginator, "Ubuntu 24.4.0", "x86_64", "xterm-256color") != "codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)" {
+	if FormatCodexUserAgent(TUIOriginator, "Ubuntu 24.4.0", "x86_64", "xterm-256color") != "codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)" {
 		t.Fatalf("FormatCodexUserAgent TUI mismatch")
 	}
 	if IsLegacyDefaultUserAgent(DefaultUserAgent) {
@@ -399,9 +399,18 @@ func TestPersonaOSInfoAndPlanCatalog(t *testing.T) {
 		t.Fatalf("DetectTerminalFrom = %q, want WindowsTerminal", term)
 	}
 
-	desktopP := ResolvePersona("Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)", "", "0.179.0")
-	if desktopP.RuntimeArch() != "aarch64" || desktopP.SubagentOriginatorTag() != "other" || desktopP.OtelOS != "Mac_OS" {
+	desktopP := ResolvePersona("Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)", "", "0.180.0")
+	if desktopP.RuntimeArch() != "aarch64" || desktopP.SubagentOriginatorTag() != "other" || desktopP.OtelOS != "Mac_OS" ||
+		!desktopP.NeedsRustlsHTTP() || desktopP.TLSProfile() != "rustls" || desktopP.StatsigWindowType() != "app-server" || desktopP.StatsigLocale() != "en-US" {
 		t.Fatalf("Desktop Persona = %+v (subagentTag=%q)", desktopP, desktopP.SubagentOriginatorTag())
+	}
+	linuxTuiP := ResolvePersona("codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)", "codex-tui", "0.180.0")
+	if linuxTuiP.NeedsRustlsHTTP() || linuxTuiP.TLSProfile() != "native" || linuxTuiP.StatsigWindowType() != "tui" {
+		t.Fatalf("Linux TUI Persona = %+v", linuxTuiP)
+	}
+	execP := ResolvePersona("codex_exec/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal", "codex_exec", "0.180.0")
+	if !execP.NeedsRustlsHTTP() || execP.TLSProfile() != "rustls" || execP.StatsigWindowType() != "exec" {
+		t.Fatalf("Windows exec Persona = %+v", execP)
 	}
 	if SubagentOriginatorTag("codex_exec") != "codex_exec" {
 		t.Fatalf("SubagentOriginatorTag(codex_exec) = %q", SubagentOriginatorTag("codex_exec"))

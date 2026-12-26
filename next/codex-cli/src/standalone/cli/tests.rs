@@ -3,9 +3,10 @@ use crate::standalone::help::help_text_for;
 #[test]
 fn help_topics_cover_all_subcommands_and_aliases() {
     let top = help_text_for(None).unwrap();
-    assert!(top.contains("0.179.0"));
+    assert!(top.contains("0.180.0"));
+    assert!(!top.contains("0.179.0"));
     assert!(!top.contains("0.177.3"));
-    assert!(help_text_for(Some("test")).unwrap().contains("0.179.0"));
+    assert!(help_text_for(Some("test")).unwrap().contains("0.180.0"));
     assert!(top.contains("quota"));
     assert!(top.contains("reset-credits"));
     assert!(top.contains("help"));

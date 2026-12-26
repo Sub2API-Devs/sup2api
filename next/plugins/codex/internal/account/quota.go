@@ -75,7 +75,7 @@ func UsedUpUntil(quotaHeaders []manifest.QuotaHeader, in *pluginv1.ClassifyError
 	if in.GetStatus() != http.StatusTooManyRequests || len(quotaHeaders) == 0 {
 		return until, false
 	}
-	get := func(name string) string { return lookupHeader(in.GetHeaders(), strings.ToLower(name)) }
+	get := func(name string) string { return codexprim.LookupHeaderCI(in.GetHeaders(), strings.ToLower(name)) }
 	for _, w := range manifest.ReadQuotaHeaders(quotaHeaders, get, now) {
 		if w.Utilization >= 100 && w.ResetsAt != nil && w.ResetsAt.After(now) && w.ResetsAt.After(until) {
 			until = *w.ResetsAt
@@ -84,12 +84,11 @@ func UsedUpUntil(quotaHeaders []manifest.QuotaHeader, in *pluginv1.ClassifyError
 	return until, !until.IsZero()
 }
 
-// BackendHeaders returns the official TUI headers sent to ChatGPT /wham/* endpoints
-// (user-agent, bearer authorization, accept: */*, optional chatgpt-account-id and FedRAMP;
-// no originator).
+// BackendHeaders returns the official client headers sent to ChatGPT /wham/* endpoints.
 func BackendHeaders(c Credentials, settings *persona.Settings) map[string]string {
+	agent := c.ResolveAgent(settings)
 	h := map[string]string{
-		"user-agent":    c.ResolveAgent(settings).UserAgent,
+		"user-agent":    agent.UserAgent,
 		"authorization": "Bearer " + c.AccessToken,
 		"accept":        "*/*",
 	}
@@ -318,6 +317,9 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (
 // checks whether a full 7d window qualifies for automatic reset.
 func (s *Service) ParseAndCacheQuotaResponse(ctx context.Context, in *pluginv1.ParseQuotaResponseRequest) (QuotaOutcome, error) {
 	acc := in.GetAccount()
+	if in.GetStatus() > 0 {
+		s.recordAuxResponseCookies(ctx, acc, s.ep.ChatGPT+UsagePath, in.GetHeaders())
+	}
 	id := acc.GetId()
 	if id > 0 {
 		s.UpsertAccountSettingsJSON(id, acc.GetSettingsJson())

@@ -43,15 +43,22 @@ func (s *AccountPoolState) assignSessionTarget(
 
 	case p.Cfg.SessionPoolSize > 0:
 		decision.SessionPooled = true
-		resolvedID, tNew, tReused, tChanged := s.resolveSessionSlotWithHistory(
-			thrLogical, candThreadUUID, allowThreadUUID, "", p.HistoryInit, p.Cfg.SessionPoolSize, ttlMs, p.NowMs,
+		isPre := p.IsPrewarm || strings.EqualFold(p.RequestKind, "prewarm")
+		markInf := !isPre && !p.isAuxHelper()
+		var turnCapTs int64
+		if !p.SynthesizedTurnUUID && !p.CrossAccountFailover && isTurnPassthroughUUIDv7At(p.TurnID, p.NowMs) {
+			turnCapTs = UUIDv7TimestampMs(p.TurnID)
+		}
+		resolvedID, tNew, tReused, tChanged := s.resolveSessionSlotFull(
+			thrLogical, candThreadUUID, allowThreadUUID, "", p.HistoryInit, p.TurnID,
+			markInf, turnCapTs, p.Cfg.SessionPoolSize, ttlMs, p.NowMs,
 		)
 		*dirty = *dirty || tChanged
 		decision.ThreadID = resolvedID
 		decision.SessionSlotNew, decision.SessionReused = tNew, tReused
 		decision.SessionID = s.resolveSessionIDField(
-			p.LogicalSessionID, thrLogical, decision.ThreadID, "", "", p.HistoryInit,
-			allowThreadUUID, p.Cfg.SessionPoolSize, ttlMs, p.NowMs, dirty, &decision.SessionSlotNew,
+			p.LogicalSessionID, thrLogical, decision.ThreadID, "", "", p.HistoryInit, p.TurnID,
+			markInf, turnCapTs, allowThreadUUID, p.Cfg.SessionPoolSize, ttlMs, p.NowMs, dirty, &decision.SessionSlotNew,
 		)
 
 	default:
@@ -119,8 +126,8 @@ func formatNonSlotSessionID(rawSession, origThread, resolvedThread string) strin
 }
 
 func (s *AccountPoolState) resolveSessionIDField(
-	rawSession, origThread, pooledThread, origParent, pooledParent, histInit string,
-	allowPassthrough bool, poolSize int, ttlMs, nowMs int64, dirty, slotNew *bool,
+	rawSession, origThread, pooledThread, origParent, pooledParent, histInit, activeTurnID string,
+	markInFlight bool, turnCapTs int64, allowPassthrough bool, poolSize int, ttlMs, nowMs int64, dirty, slotNew *bool,
 ) string {
 	rawSession = strings.TrimSpace(rawSession)
 	if rawSession == "" || strings.EqualFold(rawSession, origThread) {
@@ -136,11 +143,11 @@ func (s *AccountPoolState) resolveSessionIDField(
 		if origParent != "" && strings.EqualFold(rhs, origParent) {
 			return pfx + ":" + pooledParent
 		}
-		id, isNew, _, ch := s.resolveSessionSlotWithHistory(rhs, rhs, allowPassthrough, "", histInit, poolSize, ttlMs, nowMs)
+		id, isNew, _, ch := s.resolveSessionSlotFull(rhs, rhs, allowPassthrough, "", histInit, activeTurnID, markInFlight, turnCapTs, poolSize, ttlMs, nowMs)
 		*dirty, *slotNew = *dirty || ch, *slotNew || isNew
 		return pfx + ":" + id
 	}
-	id, isNew, _, ch := s.resolveSessionSlotWithHistory(rawSession, rawSession, allowPassthrough, "", histInit, poolSize, ttlMs, nowMs)
+	id, isNew, _, ch := s.resolveSessionSlotFull(rawSession, rawSession, allowPassthrough, "", histInit, activeTurnID, markInFlight, turnCapTs, poolSize, ttlMs, nowMs)
 	*dirty, *slotNew = *dirty || ch, *slotNew || isNew
 	return id
 }
@@ -158,11 +165,12 @@ func (s *AccountPoolState) ensureSessionSlotsSize(poolSize int) {
 func (s *AccountPoolState) resolveSessionSlot(
 	logicalID, rawCandidate string, allowPassthrough bool, avoidID string, poolSize int, ttlMs, nowMs int64,
 ) (string, bool, bool, bool) {
-	return s.resolveSessionSlotWithHistory(logicalID, rawCandidate, allowPassthrough, avoidID, "", poolSize, ttlMs, nowMs)
+	return s.resolveSessionSlotFull(logicalID, rawCandidate, allowPassthrough, avoidID, "", "", false, 0, poolSize, ttlMs, nowMs)
 }
 
-func (s *AccountPoolState) resolveSessionSlotWithHistory(
-	logicalID, rawCandidate string, allowPassthrough bool, avoidID, histInit string, poolSize int, ttlMs, nowMs int64,
+func (s *AccountPoolState) resolveSessionSlotFull(
+	logicalID, rawCandidate string, allowPassthrough bool, avoidID, histInit, activeTurnID string,
+	markInFlight bool, turnCapTs int64, poolSize int, ttlMs, nowMs int64,
 ) (resolved string, slotNew, reused, changed bool) {
 	if poolSize <= 0 {
 		return logicalID, false, false, false
@@ -173,11 +181,7 @@ func (s *AccountPoolState) resolveSessionSlotWithHistory(
 	}
 	s.SessionSeq++
 	curSeq := s.SessionSeq
-	for i, sl := range s.SessionSlots {
-		if sl != nil && (nowMs >= sl.IdleDeadlineMs || nowMs >= sl.HardDeadlineMs) {
-			s.SessionSlots[i], changed = nil, true
-		}
-	}
+	changed = s.expireDeadSessionSlots(nowMs)
 	if hitID, hit, ch := s.tryHitSessionRoute(logicalID, avoidID, curSeq, ttlMs, nowMs); hit {
 		return hitID, false, true, changed || ch
 	} else if ch {
@@ -185,109 +189,181 @@ func (s *AccountPoolState) resolveSessionSlotWithHistory(
 	}
 	s.pruneSessionRoutesAt(nowMs)
 
+	var initHist, initTurn string
+	var initInf int64
+	if markInFlight {
+		initHist = normalizeHistoryInit(histInit)
+		initTurn = strings.TrimSpace(activeTurnID)
+		initInf = nowMs + SessionSlotInFlightMs
+	}
+
 	for idx := range poolSize {
 		if s.SessionSlots[idx] == nil {
-			return s.allocateFreeSessionSlot(idx, logicalID, rawCandidate, allowPassthrough, avoidID, curSeq, ttlMs, nowMs), true, false, true
+			newID := s.mintSlotOrOverflowThreadID(logicalID, rawCandidate, allowPassthrough, avoidID, turnCapTs, nowMs)
+			s.writeFreshSessionSlot(idx, newID, logicalID, initHist, initTurn, initInf, curSeq, ttlMs, nowMs)
+			return newID, true, false, true
 		}
 	}
-	targetIdx := s.pickEvictableSessionSlot(avoidID, poolSize, nowMs)
-	sl := s.SessionSlots[targetIdx]
-	sl.LastUsedSeq, sl.LastSeenAtMs = curSeq, max(sl.LastSeenAtMs, nowMs)
-	if logicalID != "" && sl.BoundLogical != logicalID {
+
+	// [P0-3]: Evict ONLY an idle slot (nowMs >= sl.InFlightUntilMs), minting a brand-new sl.ID
+	// and resetting WindowNumber = 0, FirstTurnClaimed = false, HistoryInit = normalizedInit!
+	if targetIdx := s.pickIdleSessionSlot(avoidID, poolSize, nowMs); targetIdx >= 0 {
+		oldID := s.SessionSlots[targetIdx].ID
+		newID := s.mintSlotOrOverflowThreadID(logicalID, rawCandidate, allowPassthrough, avoidID, turnCapTs, nowMs)
 		for k, r := range s.SessionRoutes {
-			if k != logicalID && (r.SlotIdx == targetIdx || (r.SlotIdx >= 0 && strings.EqualFold(r.ID, sl.ID))) {
+			if k != logicalID && (r.SlotIdx == targetIdx || strings.EqualFold(r.ID, oldID)) {
 				delete(s.SessionRoutes, k)
 			}
 		}
-		sl.BoundLogical = logicalID
-		sl.IdleDeadlineMs = min(nowMs+ttlMs, sl.HardDeadlineMs)
-		if sl.FirstTurnClaimed {
-			sl.MaxWindowNumber++
-			sl.HistoryInit = cmp.Or(strings.TrimSpace(histInit), "new")
-		} else {
-			sl.HistoryInit = ""
+		s.writeFreshSessionSlot(targetIdx, newID, logicalID, initHist, initTurn, initInf, curSeq, ttlMs, nowMs)
+		return newID, true, false, true
+	}
+
+	// All SessionSlots are actively in-flight for other conversations: never hijack an in-flight slot!
+	overflowID := s.mintSlotOrOverflowThreadID(logicalID, rawCandidate, allowPassthrough, avoidID, turnCapTs, nowMs)
+	if logicalID != "" {
+		s.SessionRoutes[logicalID] = SessionRoute{
+			SlotIdx:     -1,
+			ID:          overflowID,
+			SeenAtMs:    nowMs,
+			ExpiresAtMs: nowMs + max(ttlMs, int64(30*60_000)),
+			HistoryInit: initHist,
 		}
 	}
-	if logicalID != "" {
-		s.SessionRoutes[logicalID] = SessionRoute{SlotIdx: targetIdx, ID: sl.ID, SeenAtMs: nowMs}
+	return overflowID, true, false, true
+}
+
+func (s *AccountPoolState) writeFreshSessionSlot(
+	idx int, newID, logicalID, initHist, initTurn string, initInf int64, curSeq uint64, ttlMs, nowMs int64,
+) {
+	s.SessionSlots[idx] = &SessionSlot{
+		ID:              newID,
+		BoundLogical:    logicalID,
+		CreatedAtMs:     nowMs,
+		LastSeenAtMs:    nowMs,
+		IdleDeadlineMs:  nowMs + ttlMs,
+		HardDeadlineMs:  nowMs + ttlMs*3,
+		LastUsedSeq:     curSeq,
+		InFlightUntilMs: initInf,
+		ActiveTurnID:    initTurn,
+		HistoryInit:     initHist,
 	}
-	return sl.ID, false, false, true
+	if logicalID != "" {
+		s.SessionRoutes[logicalID] = SessionRoute{SlotIdx: idx, ID: newID, SeenAtMs: nowMs}
+	}
+}
+
+func (s *AccountPoolState) mintSlotOrOverflowThreadID(
+	logicalID, rawCandidate string, allowPassthrough bool, avoidID string, turnCapTs, nowMs int64,
+) string {
+	var newID string
+	if allowPassthrough && isNonFutureUUIDv7At(rawCandidate, nowMs) &&
+		(avoidID == "" || !strings.EqualFold(rawCandidate, avoidID)) &&
+		!s.sessionThreadUsesID(rawCandidate) &&
+		(turnCapTs <= 0 || UUIDv7TimestampMs(rawCandidate) <= turnCapTs) {
+		newID = strings.ToLower(strings.TrimSpace(rawCandidate))
+	} else {
+		var logicalTs int64
+		if isNonFutureUUIDv7At(logicalID, nowMs) {
+			logicalTs = UUIDv7TimestampMs(logicalID)
+		}
+		mintFloor := max(logicalTs, nowMs, s.SessionLastTs+1)
+		if turnCapTs >= minPoolUUIDv7Ms && turnCapTs < mintFloor {
+			mintFloor = turnCapTs
+		}
+		newID = s.mintUniqueThreadUUID(avoidID, mintFloor)
+	}
+	s.SessionLastTs = clampTurnLastTs(s.SessionLastTs, UUIDv7TimestampMs(newID), max(nowMs, s.SessionLastTs+1))
+	return newID
+}
+
+func (s *AccountPoolState) expireDeadSessionSlots(nowMs int64) bool {
+	changed := false
+	for i, sl := range s.SessionSlots {
+		if sl == nil || (nowMs < sl.IdleDeadlineMs && nowMs < sl.HardDeadlineMs) {
+			continue
+		}
+		expiredID := sl.ID
+		s.SessionSlots[i], changed = nil, true
+		for k, r := range s.SessionRoutes {
+			if r.SlotIdx == i || (r.SlotIdx >= 0 && strings.EqualFold(r.ID, expiredID)) {
+				delete(s.SessionRoutes, k)
+			}
+		}
+	}
+	return changed
 }
 
 func (s *AccountPoolState) tryHitSessionRoute(logicalID, avoidID string, curSeq uint64, ttlMs, nowMs int64) (string, bool, bool) {
 	if logicalID == "" {
 		return "", false, false
 	}
-	route, ok := s.SessionRoutes[logicalID]
-	if !ok {
-		return "", false, false
+	if route, ok := s.SessionRoutes[logicalID]; ok {
+		if hitID, hit, ch := s.tryHitExistingRouteEntry(logicalID, avoidID, route, curSeq, ttlMs, nowMs); hit {
+			return hitID, true, ch
+		}
+		delete(s.SessionRoutes, logicalID)
 	}
+	for idx, sl := range s.SessionSlots {
+		if sl != nil && sl.BoundLogical == logicalID && (avoidID == "" || !strings.EqualFold(sl.ID, avoidID)) {
+			sl.LastUsedSeq, sl.LastSeenAtMs = curSeq, max(sl.LastSeenAtMs, nowMs)
+			sl.IdleDeadlineMs = min(nowMs+ttlMs, sl.HardDeadlineMs)
+			s.SessionRoutes[logicalID] = SessionRoute{SlotIdx: idx, ID: sl.ID, SeenAtMs: nowMs}
+			return sl.ID, true, true
+		}
+	}
+	return "", false, false
+}
+
+func (s *AccountPoolState) tryHitExistingRouteEntry(
+	logicalID, avoidID string, route SessionRoute, curSeq uint64, ttlMs, nowMs int64,
+) (string, bool, bool) {
 	if route.SlotIdx == -1 && route.ID != "" && (avoidID == "" || !strings.EqualFold(route.ID, avoidID)) && nowMs < route.ExpiresAtMs {
+		nextExp := nowMs + max(ttlMs, int64(30*60_000))
+		if nextExp-route.ExpiresAtMs >= 30_000 {
+			route.SeenAtMs, route.ExpiresAtMs = nowMs, nextExp
+			s.SessionRoutes[logicalID] = route
+			return route.ID, true, true
+		}
 		return route.ID, true, false
 	}
-	if route.SlotIdx >= 0 && route.SlotIdx < len(s.SessionSlots) {
-		sl := s.SessionSlots[route.SlotIdx]
-		if sl != nil && sl.ID == route.ID && (avoidID == "" || !strings.EqualFold(sl.ID, avoidID)) {
-			sl.LastUsedSeq, sl.LastSeenAtMs = curSeq, max(sl.LastSeenAtMs, nowMs)
-			prevIdle := sl.IdleDeadlineMs
-			if sl.BoundLogical != "" && sl.BoundLogical == logicalID {
-				sl.IdleDeadlineMs = min(nowMs+ttlMs, sl.HardDeadlineMs)
-			}
-			route.SeenAtMs = nowMs
-			s.SessionRoutes[logicalID] = route
-			return sl.ID, true, sl.IdleDeadlineMs-prevIdle >= 30_000
-		}
+	if route.SlotIdx < 0 || route.SlotIdx >= len(s.SessionSlots) {
+		return "", false, false
 	}
-	delete(s.SessionRoutes, logicalID)
-	return "", false, true
+	sl := s.SessionSlots[route.SlotIdx]
+	if sl == nil || sl.ID != route.ID || (sl.BoundLogical != "" && sl.BoundLogical != logicalID) ||
+		(avoidID != "" && strings.EqualFold(sl.ID, avoidID)) {
+		return "", false, false
+	}
+	sl.LastUsedSeq, sl.LastSeenAtMs = curSeq, max(sl.LastSeenAtMs, nowMs)
+	prevIdle := sl.IdleDeadlineMs
+	if sl.BoundLogical == logicalID {
+		sl.IdleDeadlineMs = min(nowMs+ttlMs, sl.HardDeadlineMs)
+	}
+	route.SeenAtMs = nowMs
+	s.SessionRoutes[logicalID] = route
+	return sl.ID, true, sl.IdleDeadlineMs-prevIdle >= 30_000
 }
 
-func (s *AccountPoolState) allocateFreeSessionSlot(
-	idx int, logicalID, rawCandidate string, allowPassthrough bool, avoidID string, curSeq uint64, ttlMs, nowMs int64,
-) string {
-	var newID string
-	if allowPassthrough && isNonFutureUUIDv7At(rawCandidate, nowMs) &&
-		(avoidID == "" || !strings.EqualFold(rawCandidate, avoidID)) && !s.sessionSlotUsesID(rawCandidate) {
-		newID = strings.ToLower(strings.TrimSpace(rawCandidate))
-	} else {
-		newID = MintDistinctUUIDv7(avoidID, max(nowMs, s.SessionLastTs+1))
-	}
-	s.SessionLastTs = max(s.SessionLastTs, UUIDv7TimestampMs(newID))
-	s.SessionSlots[idx] = &SessionSlot{
-		ID: newID, BoundLogical: logicalID, CreatedAtMs: nowMs, LastSeenAtMs: nowMs,
-		IdleDeadlineMs: nowMs + ttlMs, HardDeadlineMs: nowMs + ttlMs*3, LastUsedSeq: curSeq,
-	}
-	if logicalID != "" {
-		s.SessionRoutes[logicalID] = SessionRoute{SlotIdx: idx, ID: newID, SeenAtMs: nowMs}
-	}
-	return newID
-}
-
-func (s *AccountPoolState) pickEvictableSessionSlot(avoidID string, poolSize int, nowMs int64) int {
+func (s *AccountPoolState) pickIdleSessionSlot(avoidID string, poolSize int, nowMs int64) int {
 	pick := func(ignoreAvoid bool) int {
-		idleIdx, inFlightIdx := -1, -1
-		var idleSeq, earliestSeq uint64
-		var earliestInf int64
+		idleIdx := -1
+		var idleSeq uint64
 		for idx, sl := range s.SessionSlots {
-			if sl == nil || (!ignoreAvoid && avoidID != "" && strings.EqualFold(sl.ID, avoidID) && poolSize > 1) {
+			if sl == nil || nowMs < sl.InFlightUntilMs {
 				continue
 			}
-			if nowMs >= sl.InFlightUntilMs {
-				if idleIdx < 0 || sl.LastUsedSeq < idleSeq {
-					idleIdx, idleSeq = idx, sl.LastUsedSeq
-				}
-			} else if inFlightIdx < 0 || sl.InFlightUntilMs < earliestInf ||
-				(sl.InFlightUntilMs == earliestInf && sl.LastUsedSeq < earliestSeq) {
-				inFlightIdx, earliestInf, earliestSeq = idx, sl.InFlightUntilMs, sl.LastUsedSeq
+			if !ignoreAvoid && avoidID != "" && strings.EqualFold(sl.ID, avoidID) && poolSize > 1 {
+				continue
+			}
+			if idleIdx < 0 || sl.LastUsedSeq < idleSeq {
+				idleIdx, idleSeq = idx, sl.LastUsedSeq
 			}
 		}
-		if idleIdx >= 0 {
-			return idleIdx
-		}
-		return inFlightIdx
+		return idleIdx
 	}
 	if idx := pick(false); idx >= 0 {
 		return idx
 	}
-	return max(pick(true), 0)
+	return pick(true)
 }

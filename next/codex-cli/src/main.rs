@@ -5,6 +5,7 @@ mod header_order;
 mod http_client;
 mod json_scan;
 mod net_policy;
+mod os_family;
 mod scope;
 mod server;
 mod sse_terminal;

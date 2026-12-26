@@ -14,10 +14,11 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-// EnsureThreadInitializedOnUpstreamStart emits codex_thread_initialized + codex.thread.started once per 73h thr:init.
-func (o *OwnerSupervisor) EnsureThreadInitializedOnUpstreamStart(
+// EnsureThreadInitializedOnUpstreamStartWithMode emits codex_thread_initialized (with initialization_mode and forked_from_thread_id)
+// and dispatches per-thread wham/settings/user fetch once per token generation.
+func (o *OwnerSupervisor) EnsureThreadInitializedOnUpstreamStartWithMode(
 	ctx context.Context, accountID int64,
-	threadID, sessionID, model, threadSource, parentThreadID, subagent string,
+	threadID, sessionID, model, threadSource, parentThreadID, subagent, initMode, forkedFromThreadID string,
 	isSubagent bool, subagentDepth int, auth accountAuthSnapshot, now time.Time,
 ) {
 	threadID = strings.TrimSpace(threadID)
@@ -55,7 +56,7 @@ func (o *OwnerSupervisor) EnsureThreadInitializedOnUpstreamStart(
 	if !needInit && !needSettings {
 		return
 	}
-	dispatchSettings := needSettings && cliState.BootCompleted
+	dispatchSettings := needSettings
 	if needSettings {
 		stInit.SettingsFetched, stInit.SettingsTokenGen = true, curGen
 	}
@@ -70,7 +71,7 @@ func (o *OwnerSupervisor) EnsureThreadInitializedOnUpstreamStart(
 	o.store.PublishState(ctx, simstate.BroadcastEventThreadStateSync, accountID, kInit, encodedInit, TTLThreadInit, 0)
 
 	if needInit {
-		o.emitThreadInitializedTelemetry(accountID, kInit, threadID, sessionID, model, threadSource, parentThreadID, subagent, isSubagent, subagentDepth, stInit.InitializedAtSec, auth, now)
+		o.emitThreadInitializedTelemetry(accountID, kInit, threadID, sessionID, model, threadSource, parentThreadID, subagent, initMode, forkedFromThreadID, isSubagent, subagentDepth, stInit.InitializedAtSec, auth, now)
 	}
 	if dispatchSettings && auth.AccessToken != "" {
 		o.enqueueThreadSettingsFetch(accountID, auth)
@@ -86,7 +87,7 @@ func resolveThreadInitCreatedAtSec(threadID string, now time.Time) uint64 {
 
 func (o *OwnerSupervisor) emitThreadInitializedTelemetry(
 	accountID int64,
-	kInit, threadID, sessionID, model, threadSource, parentThreadID, subagent string,
+	kInit, threadID, sessionID, model, threadSource, parentThreadID, subagent, initMode, forkedFromThreadID string,
 	isSubagent bool,
 	subagentDepth int,
 	initializedAtSec uint64,
@@ -100,7 +101,7 @@ func (o *OwnerSupervisor) emitThreadInitializedTelemetry(
 	if auth.AccessToken == "" {
 		return
 	}
-	payload, err := BuildThreadInitializedPayload(auth.Persona, threadID, sessionID, model, threadSource, parentThreadID, subagent, isSubagent, initializedAtSec)
+	payload, err := BuildThreadInitializedPayloadWithMode(auth.Persona, threadID, sessionID, model, threadSource, parentThreadID, subagent, initMode, forkedFromThreadID, isSubagent, initializedAtSec)
 	if err != nil {
 		return
 	}

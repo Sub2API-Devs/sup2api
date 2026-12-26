@@ -2,6 +2,7 @@ package wiredisguise
 
 import (
 	"cmp"
+	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 )
@@ -23,6 +25,19 @@ type ShapeOptions struct {
 	WSMaxConnsOverride string
 	RectifyEncrypted   bool // HTTP only; set only while the transport bridge is active
 	NowMs              int64
+}
+
+// BodyAnalyticsSpec carries post-rewrite turn configuration and tool registration facts
+// synchronized with outbound wire metadata for OTLP and analytics-events telemetry.
+type BodyAnalyticsSpec struct {
+	NumInputImages       int
+	ApprovalPolicy       string
+	SandboxMode          string
+	SandboxNetworkAccess bool
+	AutoReviewEnabled    bool
+	HistoryInit          string
+	ForkedFromThreadID   string
+	ToolExposures        map[string]int
 }
 
 // BodyInfo reports the finalized wire fields produced by ShapeRequest.
@@ -43,6 +58,7 @@ type BodyInfo struct {
 	ObsCtxHeader       string
 	WSMaxConnsOverride string
 	RectifyEncrypted   bool
+	BodyAnalyticsSpec
 }
 
 // ShapedRequest holds the final upstream JSON body, HTTP/WS headers, and BodyInfo.
@@ -52,7 +68,7 @@ type ShapedRequest struct {
 	BodyInfo BodyInfo
 }
 
-// ShapeRequest shapes body and constructs official codex-rs 0.179.0 HTTP or
+// ShapeRequest shapes body and constructs official codex-rs 0.180.0 HTTP or
 // WebSocket headers in a single stateless jsonedit pass.
 func ShapeRequest(
 	body []byte,
@@ -61,18 +77,7 @@ func ShapeRequest(
 	agent persona.Agent,
 	opts ShapeOptions,
 ) (ShapedRequest, error) {
-	if ids.Originator == "" {
-		ids.Originator = cmp.Or(agent.Originator, persona.DefaultOriginator)
-	}
-	if agent.UserAgent != "" && (ids.Sandbox == "" || ids.ExplicitSandbox == "") {
-		sb, expSB := SandboxForUserAgent(agent.UserAgent)
-		if ids.Sandbox == "" {
-			ids.Sandbox = sb
-		}
-		if ids.ExplicitSandbox == "" {
-			ids.ExplicitSandbox = expSB
-		}
-	}
+	ids = ids.withAgentDefaults(agent)
 	nowMs := cmp.Or(opts.NowMs, ids.NowMs)
 	shapedBody, info, err := shapeBodyMode(body, env, opts.InboundHeaders, ids, nowMs)
 	if err != nil {
@@ -116,54 +121,67 @@ func shapeBodyMode(
 	}
 	profile := ModelProfileFor(model)
 	serviceTier := normalizeServiceTier(d, root.Get("service_tier"), profile)
-	normalizeRequestCountry(d, root.Get("request_country"))
 	sanitizePromptCacheOptions(d, root.Get("prompt_cache_options"))
-	sanitizeAccessPrograms(d, root.Get("access_programs"))
 
 	canonicalTC := normalizeToolChoice(d, root.Get("tool_choice"))
 	cm := root.Get("client_metadata")
 	tm, _, hasCodexTurnMeta := parseInboundTurnMetadata(cm, inboundHeaders)
-	subHint := NormalizeSubagentHeader(firstNonEmpty(cm.Get("x-openai-subagent").Str, inboundHeader(inboundHeaders, "x-openai-subagent")))
+	subHint := NormalizeSubagentHeader(firstNonEmpty(cm.Get("x-openai-subagent").Str, codexprim.LookupHeaderCI(inboundHeaders, "x-openai-subagent")))
 	earlyGuardian := detectGuardian(cm, tm, inboundHeaders, subHint)
 
-	atItem, useRLite, inferredLite := shapeToolsAndRLite(
+	atItem, normTopTools, isRLite, keptTopTools := shapeToolsAndRLite(
 		d, body, root, env, inboundHeaders, ids.ThreadID, canonicalTC, profile, earlyGuardian,
 	)
 	reasoningEffort, reasoningSummary := sanitizeAndApplyReasoningAndText(
-		d, root, profile, env.PopulateDefaults, useRLite, inferredLite, hasCodexTurnMeta,
+		d, root, profile, env.PopulateDefaults, isRLite, hasCodexTurnMeta,
 	)
 
 	ws := env.WebSocket
 	prewarm := ws && root.Get("generate").Type == gjson.False
-	synthesizedTNI := synthesizeToolNamespacesInfo(atItem, root.Get("input"))
-	mergedMeta := mergeClientMetadata(cm, inboundHeaders, ids, model, reasoningEffort, synthesizedTNI, inferredLite || useRLite, nowMs, ws, prewarm)
+	mergedMeta := mergeClientMetadata(cm, inboundHeaders, ids, model, reasoningEffort, isRLite, nowMs, ws, prewarm)
 	if mergedMeta.IsGuardian {
 		d.Delete("service_tier")
 		serviceTier = ""
 	}
 	stripAndApplyTransportFields(d, root, ws, env.EmulateClient, env.PopulateDefaults, reasoningSummary)
 
-	devPrefix := extractBaseInstructionsItem(d, root, ids.ThreadID, mergedMeta.ResponsesLite)
-	finalInput := rewriteAndBuildFinalInput(body, root.Get("input"), atItem, devPrefix, ids, prewarm, mergedMeta.ResponsesLite, env.EmulateClient, profile)
-	if inField := root.Get("input"); inField.Exists() {
+	inField := root.Get("input")
+	devPrefix := extractBaseInstructionsItem(d, body, root, inField, ids, prewarm, isRLite, profile.SupportsReasoningEffortUpdates)
+	finalInput := rewriteAndBuildFinalInput(body, inField, atItem, devPrefix, ids, prewarm, isRLite, env.EmulateClient, profile)
+	if inField.Exists() {
 		d.Replace(inField, []byte("null"))
 	} else {
 		d.Set("input", []byte("null"))
 	}
 
-	isRLite := useRLite || mergedMeta.ResponsesLite
 	d.Set("store", []byte("false"))
 	d.Set("stream", []byte("true"))
 	normalizeParallelToolCalls(d, root.Get("parallel_tool_calls"), isRLite)
-	rewriteInclude(d, root.Get("include"), isRLite)
+	rewriteInclude(d, root.Get("include"))
 	d.Set("prompt_cache_key", []byte(strconv.Quote(ids.PromptCacheKey)))
 	d.Set("client_metadata", mergedMeta.ClientMetaJSON)
+
+	numImages := env.NumInputImages
+	if env.BodyDigest == "" {
+		numImages = scanInboundInputSinglePass(body, root, ids.ApiKeyID).numInputImages
+	}
+	exposures := countOutboundToolExposures(parseBytesReadOnly(finalInput), normTopTools, root.Get("tools"), keptTopTools)
 
 	out, err := finalizeOrderedWireBody(d, body, root, finalInput, ws)
 	if err != nil {
 		return nil, BodyInfo{}, err
 	}
-	return out, BodyInfo{
+	return out, buildShapedBodyInfo(model, serviceTier, reasoningEffort, reasoningSummary, mergedMeta, isRLite, numImages, exposures), nil
+}
+
+func buildShapedBodyInfo(
+	model, serviceTier, reasoningEffort, reasoningSummary string,
+	mergedMeta mergedMetadata,
+	isRLite bool,
+	numImages int,
+	exposures map[string]int,
+) BodyInfo {
+	return BodyInfo{
 		Model:            model,
 		ServiceTier:      serviceTier,
 		ReasoningEffort:  reasoningEffort,
@@ -173,10 +191,20 @@ func shapeBodyMode(
 		Subagent:         mergedMeta.Subagent,
 		ParentThreadID:   mergedMeta.ParentThreadID,
 		TurnState:        mergedMeta.TurnState,
-		ResponsesLite:    mergedMeta.ResponsesLite,
+		ResponsesLite:    isRLite,
 		MemgenRequest:    mergedMeta.MemgenRequest,
 		IsGuardian:       mergedMeta.IsGuardian,
-	}, nil
+		BodyAnalyticsSpec: BodyAnalyticsSpec{
+			NumInputImages:       numImages,
+			ApprovalPolicy:       mergedMeta.ApprovalPolicy,
+			SandboxMode:          mergedMeta.SandboxMode,
+			SandboxNetworkAccess: mergedMeta.SandboxNetwork,
+			AutoReviewEnabled:    mergedMeta.AutoReviewEnabled,
+			HistoryInit:          mergedMeta.HistoryInit,
+			ForkedFromThreadID:   mergedMeta.ForkedFromThreadID,
+			ToolExposures:        exposures,
+		},
+	}
 }
 
 func shapeToolsAndRLite(
@@ -188,7 +216,7 @@ func shapeToolsAndRLite(
 	threadID, canonicalTC string,
 	profile ModelProfile,
 	earlyGuardian bool,
-) (atItem []byte, useRLite, inferredLite bool) {
+) (atItem, normTopTools []byte, isRLite, keptTopTools bool) {
 	toolsField := root.Get("tools")
 	effectiveTools := toolsField
 	if toolsField.Exists() && !toolsField.IsArray() {
@@ -203,29 +231,46 @@ func shapeToolsAndRLite(
 		hasInputFile = inputHasInputFile(in)
 	}
 	explicitLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders)
-	inferredLite = !explicitLiteOff && ((root.Get("reasoning").IsObject() && strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")) || hasAT)
+	explicitLiteOn := !explicitLiteOff && explicitResponsesLiteEnabled(root, inboundHeaders)
+	inferredLite := !explicitLiteOff && (hasAT ||
+		(profile.UseResponsesLite && root.Get("reasoning").IsObject() && strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")))
 
+	useRLite := false
 	if env.PopulateDefaults && !explicitLiteOff {
-		if hasAT {
-			useRLite = true
-			if !earlyGuardian {
-				d.Delete("tools")
-			}
-		} else if canAutoEnableRLitePreScanned(toolsField, canonicalTC, hasInputFile, profile) {
-			if builtAT, ok := buildRLiteAdditionalTools(toolsField, threadID); ok {
-				atItem, useRLite = builtAT, true
-				if !earlyGuardian {
-					d.Delete("tools")
-				}
-			}
-		}
+		atItem, useRLite = maybeEnableAutoRLite(d, toolsField, threadID, canonicalTC, hasAT, hasInputFile, earlyGuardian, profile)
 	}
+	isRLite = !explicitLiteOff && (useRLite || inferredLite || explicitLiteOn)
 	if (!useRLite || earlyGuardian) && effectiveTools.IsArray() {
-		if normTools, ok := normalizeResponsesAPITools(body, effectiveTools); ok {
+		keptTopTools = true
+		if normTools, ok := normalizeResponsesAPITools(body, effectiveTools, isRLite); ok {
 			d.Replace(effectiveTools, normTools)
+			normTopTools = normTools
 		}
 	}
-	return atItem, useRLite, inferredLite
+	return atItem, normTopTools, isRLite, keptTopTools
+}
+
+func maybeEnableAutoRLite(
+	d *jsonedit.Doc, toolsField gjson.Result, threadID, canonicalTC string,
+	hasAT, hasInputFile, earlyGuardian bool, profile ModelProfile,
+) ([]byte, bool) {
+	if hasAT {
+		if !earlyGuardian {
+			d.Delete("tools")
+		}
+		return nil, true
+	}
+	if !canAutoEnableRLitePreScanned(toolsField, canonicalTC, hasInputFile, profile) {
+		return nil, false
+	}
+	builtAT, ok := buildRLiteAdditionalTools(toolsField, threadID)
+	if !ok {
+		return nil, false
+	}
+	if !earlyGuardian {
+		d.Delete("tools")
+	}
+	return builtAT, true
 }
 
 func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulateClient, populateDefaults bool, reasoningSummary string) {
@@ -246,43 +291,37 @@ func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulat
 	applyStreamOptions(d, root, emulateClient, populateDefaults, reasoningSummary)
 }
 
-func extractBaseInstructionsItem(d *jsonedit.Doc, root gjson.Result, threadID string, responsesLite bool) []byte {
+func extractBaseInstructionsItem(
+	d *jsonedit.Doc,
+	src []byte,
+	root, inField gjson.Result,
+	ids TurnIdentity,
+	prewarm, responsesLite, supportsEffortUpdates bool,
+) []byte {
 	instr := root.Get("instructions")
 	if !instr.Exists() {
 		return nil
 	}
-	var devPrefix []byte
-	if instr.Type == gjson.String && instr.Str != "" {
-		cleaned := scrubDeveloperText(instr.Str)
-		if cleaned != "" && (cleaned == instr.Str || strings.TrimSpace(cleaned) != "") {
-			msgID := "msg_" + ThreadContentUUIDv5(threadID, []byte(cleaned))
-			ptRaw := buildPromotedInstructionsPassthroughJSON(cleaned, responsesLite)
-			devPrefix = roleMessageItemWithPassthrough("developer", cleaned, msgID, ptRaw)
-		}
-	}
 	d.Delete("instructions")
-	return devPrefix
-}
-
-func finalizeOrderedWireBody(d *jsonedit.Doc, body []byte, root gjson.Result, finalInput []byte, ws bool) ([]byte, error) {
-	order := &httpFieldOrder
-	if ws {
-		order = &wsFieldOrder
+	if instr.Type != gjson.String || instr.Str == "" {
+		return nil
 	}
-	var unknownTopKeys []string
-	root.ForEach(func(k, _ gjson.Result) bool {
-		if _, ok := order.rank[k.Str]; !ok && !touchedTopLevelKeys[k.Str] {
-			unknownTopKeys = append(unknownTopKeys, k.Str)
-		}
-		return true
-	})
-	for _, uk := range unknownTopKeys {
-		d.Delete(uk)
+	cleaned := scrubDeveloperText(instr.Str)
+	if cleaned == "" || (cleaned != instr.Str && strings.TrimSpace(cleaned) == "") {
+		return nil
 	}
-	stashed := stashLargeUntouchedFields(d, body, root, order)
-	metaOut, err := d.Bytes()
-	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, err.Error())
+	if isOfficialCodexBaseInstructions(cleaned) {
+		msgID := "msg_" + ThreadContentUUIDv5(ids.ThreadID, []byte(cleaned))
+		ptRaw := marshalMessagePassthroughJSON("", 0, false, []string{"model.base_instructions"}, []json.RawMessage{provenanceHarnessJSON}, responsesLite)
+		return roleMessageItemWithPassthrough("developer", cleaned, msgID, ptRaw)
 	}
-	return order.applyWithStashed(metaOut, finalInput, stashed), nil
+	firstTurnID := resolveFirstInputTurnID(src, inField, ids, prewarm, supportsEffortUpdates)
+	effIDs := ids
+	if ts := uuidV7TimestampMs(firstTurnID); ts >= minPlausibleUUIDv7Ms {
+		effIDs.TurnTimestampMs, effIDs.NowMs = ts, ts
+	}
+	itemTsMs := threadItemTimestampMs(effIDs, 0)
+	msgID := "msg_" + SaltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, "msg_instr:"+bodyDigestSeed([]byte(cleaned)), itemTsMs, ids.NowMs)
+	ptRaw := buildDeveloperTextPassthroughJSON(cleaned, firstTurnID, itemTsMs, responsesLite)
+	return roleMessageItemWithPassthrough("developer", cleaned, msgID, ptRaw)
 }

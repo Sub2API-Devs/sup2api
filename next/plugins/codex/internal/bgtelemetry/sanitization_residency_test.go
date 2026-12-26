@@ -249,11 +249,14 @@ func TestP0_1ForeignToolLoopHoldsPendingAndAggregatesSingleTurnEvent(t *testing.
 	if !ok {
 		t.Fatalf("missing folded foreign-tool codex_turn_event for %s (got=%v)", s1.Meta.FinalTurnID, turnByID)
 	}
-	if foreignEP.Get("sampling_request_count").Int() != 1 || foreignEP.Get("tool_blocking_ms").Int() != 0 ||
+	// [P0-8] Foreign-tool multi-step turns MUST report real sampling_request_count=3 and wall-clock tool_blocking_ms=2300
+	// while still suppressing all foreign/private tool counts and tool detail events!
+	if foreignEP.Get("sampling_request_count").Int() != 3 || foreignEP.Get("tool_blocking_ms").Int() != 2300 ||
+		foreignEP.Get("duration_ms").Int() != 2900 ||
 		foreignEP.Get("total_tool_call_count").Int() != 0 || foreignEP.Get("dynamic_tool_call_count").Int() != 0 ||
 		foreignEP.Get("sampling_ms").Int() != 600 || foreignEP.Get("input_tokens").Int() != 450 ||
 		foreignEP.Get("output_tokens").Int() != 100 || foreignEP.Get("total_tokens").Int() != 550 {
-		t.Fatalf("expected folded 1-step self-consistent codex_turn_event with summed sampling_ms/tokens, got %s", foreignEP.Raw)
+		t.Fatalf("expected [P0-8] 3-step self-consistent codex_turn_event with tool_blocking_ms=2300 & 0 leaked foreign tools, got %s", foreignEP.Raw)
 	}
 	officialEP, ok := turnByID[o1.Meta.FinalTurnID]
 	if !ok || officialEP.Get("sampling_request_count").Int() != 2 || officialEP.Get("tool_blocking_ms").Int() != 500 ||
@@ -520,8 +523,28 @@ func TestP1_7IdleParkWarmResumeWithin8hAndColdRestartAfter8hOrPersonaChange(t *t
 		svc.TriggerOwnerTick(ctx)
 	}
 
-	// 1. Initial cold boot at t=0, then 16m idle parks worker & exports 1 codex.process.start.
+	// 1. Initial cold boot at t=0, active turn at +10m (<15m idle): 0 duplicate process.start, 0 accounts/check,
+	// periodic 4m30s models + 10m Statsig /v1/initialize refresh run under the same ProcessSessionID.
 	sendTurn("01970000-0000-7000-8000-000000000301", tuiUA, "codex-tui")
+	rawStatsig1, hasStatsig1 := svc.Store().GetFresh(ctx, KeyStatsigState(7), TTLStatsigState)
+	var stStatsig1 StatsigState
+	if !hasStatsig1 || json.Unmarshal(rawStatsig1, &stStatsig1) != nil || !stStatsig1.Bootstrapped || stStatsig1.ProcessSessionID == "" {
+		t.Fatalf("expected bootstrapped StatsigState after cold boot, got ok=%v raw=%s", hasStatsig1, rawStatsig1)
+	}
+
+	ch.advance(10*time.Minute + 35*time.Second)
+	sendTurn("01970000-0000-7000-8000-000000000302", tuiUA, "codex-tui")
+	if nInit := countRequests(ch, "/v1/initialize"); nInit != 1 {
+		t.Fatalf("expected 10m resident Statsig /v1/initialize refresh while active (<15m), got %d", nInit)
+	}
+	rawStatsig2, _ := svc.Store().GetFresh(ctx, KeyStatsigState(7), TTLStatsigState)
+	var stStatsig2 StatsigState
+	_ = json.Unmarshal(rawStatsig2, &stStatsig2)
+	if stStatsig2.ProcessSessionID != stStatsig1.ProcessSessionID {
+		t.Fatalf("expected resident 10m refresh to keep ProcessSessionID %q, got %q", stStatsig1.ProcessSessionID, stStatsig2.ProcessSessionID)
+	}
+
+	// 2. Idle >= 15m (16m) cleanly parks worker AND resets process residency (0.180.0 realistic process exit).
 	ch.advance(16 * time.Minute)
 	svc.TriggerOwnerTick(ctx)
 	if svc.owners.HasLocalOwner(7) {
@@ -538,55 +561,43 @@ func TestP1_7IdleParkWarmResumeWithin8hAndColdRestartAfter8hOrPersonaChange(t *t
 	rawParked, _ := svc.Store().GetFresh(ctx, simstate.KeyClientState(7), simstate.TTLClientState)
 	var stParked ClientState
 	_ = json.Unmarshal(rawParked, &stParked)
-	if !stParked.BootCompleted || !stParked.ProcessStartRecorded || stParked.LastActiveMs != 0 || stParked.ProcessResidentUntilMs <= ch.clock().UnixMilli() {
-		t.Fatalf("expected daemon residency preserved across 16m idle park, got %+v", stParked)
+	if stParked.BootCompleted || stParked.ProcessStartRecorded || stParked.LastActiveMs != 0 || stParked.ProcessResidentUntilMs != 0 {
+		t.Fatalf("expected >=15m idle shutdown to reset process residency cleanly, got %+v", stParked)
 	}
-	// Verify AccountsCheckDueMs is scheduled for 30..60m periodic re-check (not 1<<60 sentinel).
-	if stParked.AccountsCheckDueMs <= stParked.BootedAtMs || stParked.AccountsCheckDueMs > stParked.BootedAtMs+(61*time.Minute).Milliseconds() {
-		t.Fatalf("expected AccountsCheckDueMs within 30..60m jitter window, got %d (booted=%d)", stParked.AccountsCheckDueMs, stParked.BootedAtMs)
+	if stParked.PlanType != "enterprise" {
+		t.Fatalf("expected durable PlanType preserved across idle shutdown, got %+v", stParked)
+	}
+	if _, hasStatsigParked := svc.Store().GetFresh(ctx, KeyStatsigState(7), TTLStatsigState); hasStatsigParked {
+		t.Fatal("expected tel:statsig:7 to be cleared on >=15m idle shutdown")
 	}
 	p1, ac1, b1, m1 := countCalls()
-	if p1 != 1 || ac1 != 1 || b1 != 1 || m1 != 1 {
-		t.Fatalf("after initial boot+park: proc=%d acct=%d bundle=%d models=%d", p1, ac1, b1, m1)
+	if p1 != 1 || ac1 != 1 || b1 != 1 || m1 < 2 {
+		t.Fatalf("after initial boot + 10m active + 16m park: proc=%d acct=%d bundle=%d models=%d", p1, ac1, b1, m1)
 	}
 
-	// 2a. Warm resume at +10m (total 26m < 30m AccountsCheckDueMs): 0 duplicate process.start, 0 accounts/check, periodic models+bundle run.
-	ch.advance(10 * time.Minute)
-	sendTurn("01970000-0000-7000-8000-000000000302", tuiUA, "codex-tui")
-	p2a, ac2a, b2a, m2a := countCalls()
-	if p2a != 1 || ac2a != 1 || b2a <= b1 || m2a <= m1 {
-		t.Fatalf("warm resume <30m must NOT re-run process.start or accounts/check: proc=%d acct=%d bundle=%d->%d models=%d->%d",
-			p2a, ac2a, b1, b2a, m1, m2a)
-	}
-
-	// 2b. Advance +2h (>60m periodic AccountsCheckDueMs, <8h residency): periodic accounts/check re-runs with 0 duplicate process.start!
+	// 3. Waking up after >=15m idle shutdown triggers a fresh process.start + cold boot + regenerated Statsig sid!
 	ch.advance(2 * time.Hour)
 	sendTurn("01970000-0000-7000-8000-000000000303", tuiUA, "codex-tui")
+	rawStatsig3, _ := svc.Store().GetFresh(ctx, KeyStatsigState(7), TTLStatsigState)
+	var stStatsig3 StatsigState
+	_ = json.Unmarshal(rawStatsig3, &stStatsig3)
+	if !stStatsig3.Bootstrapped || stStatsig3.ProcessSessionID == "" || stStatsig3.ProcessSessionID == stStatsig1.ProcessSessionID {
+		t.Fatalf("expected fresh Statsig ProcessSessionID after idle restart (prev=%q got=%+v)", stStatsig1.ProcessSessionID, stStatsig3)
+	}
 	ch.advance(16 * time.Minute)
 	svc.TriggerOwnerTick(ctx)
-	p2b, ac2b, b2b, m2b := countCalls()
-	if p2b != 1 || ac2b != 2 || b2b <= b2a || m2b <= m2a {
-		t.Fatalf("periodic recheck at +2h (<8h) must refresh accounts/check without process.start: proc=%d acct=%d bundle=%d models=%d",
-			p2b, ac2b, b2b, m2b)
+	p3, ac3, b3, m3 := countCalls()
+	if p3 != 2 || ac3 != 2 || b3 <= b1 || m3 <= m1 {
+		t.Fatalf("wakeup after >=15m idle shutdown must trigger fresh process.start and cold-boot: proc=%d acct=%d bundle=%d models=%d", p3, ac3, b3, m3)
 	}
 
-	// 3. Idle >= 8h expires residency -> fresh codex.process.start + cold boot!
-	ch.advance(8*time.Hour + time.Minute)
-	sendTurn("01970000-0000-7000-8000-000000000304", tuiUA, "codex-tui")
-	ch.advance(16 * time.Minute)
-	svc.TriggerOwnerTick(ctx)
-	p3, ac3, _, _ := countCalls()
-	if p3 != 2 || ac3 != 3 {
-		t.Fatalf("idle >= 8h must trigger fresh process.start and accounts/check: proc=%d acct=%d", p3, ac3)
-	}
-
-	// 4. Persona change while parked (< 8h) also triggers fresh codex.process.start + cold boot!
+	// 4. Persona change also triggers fresh codex.process.start + cold boot!
 	ch.advance(20 * time.Minute)
 	sendTurn("01970000-0000-7000-8000-000000000305", desktopUA, "Codex Desktop")
 	ch.advance(16 * time.Minute)
 	svc.TriggerOwnerTick(ctx)
 	p4, ac4, _, _ := countCalls()
-	if p4 != 3 || ac4 != 4 {
+	if p4 != 3 || ac4 != 3 {
 		t.Fatalf("persona change after idle park must trigger fresh process.start and cold-boot: proc=%d acct=%d", p4, ac4)
 	}
 }
@@ -602,10 +613,10 @@ func TestP2ThreadInitializedCreatedAtMatchesUUIDv7Timestamp(t *testing.T) {
 
 	olderMs := ch.clock().Add(-3 * time.Hour).UnixMilli()
 	olderThr := codexprim.NewUUIDv7At(olderMs)
-	svc.owners.EnsureThreadInitializedOnUpstreamStart(ctx, 7, olderThr, olderThr, "gpt-5.3-codex", "user", "", "", false, 1, auth, ch.clock())
+	svc.owners.EnsureThreadInitializedOnUpstreamStartWithMode(ctx, 7, olderThr, olderThr, "gpt-5.3-codex", "user", "", "", "new", "", false, 1, auth, ch.clock())
 
 	futureThr := codexprim.NewUUIDv7At(ch.clock().Add(10 * time.Minute).UnixMilli())
-	svc.owners.EnsureThreadInitializedOnUpstreamStart(ctx, 7, futureThr, futureThr, "gpt-5.3-codex", "user", "", "", false, 1, auth, ch.clock())
+	svc.owners.EnsureThreadInitializedOnUpstreamStartWithMode(ctx, 7, futureThr, futureThr, "gpt-5.3-codex", "user", "", "", "new", "", false, 1, auth, ch.clock())
 	_ = svc.WaitAsync(ctx)
 
 	createdByThr := map[string]uint64{}

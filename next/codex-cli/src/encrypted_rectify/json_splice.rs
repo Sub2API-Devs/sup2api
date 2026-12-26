@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 
-use crate::json_scan::JsonObjectMember;
+use crate::json_scan::{decode_json_bytes_span, JsonObjectMember};
 use crate::scope::short_sha256_hex;
 
 pub(super) enum SpanAction {
@@ -21,18 +21,7 @@ pub(super) fn extend_unique_digests(dst: &mut Vec<String>, src: impl IntoIterato
 }
 
 pub(super) fn decode_json_string_bytes(body: &[u8], span: (usize, usize)) -> Option<Cow<'_, str>> {
-    let (s, e) = span;
-    if e < s + 2 || body.get(s) != Some(&b'"') || body.get(e - 1) != Some(&b'"') {
-        return None;
-    }
-    if !body[s + 1..e - 1].contains(&b'\\') {
-        return std::str::from_utf8(&body[s + 1..e - 1])
-            .ok()
-            .map(Cow::Borrowed);
-    }
-    serde_json::from_slice::<String>(&body[s..e])
-        .ok()
-        .map(Cow::Owned)
+    decode_json_bytes_span(body, span)
 }
 
 pub(super) fn find_last_member_str<'a>(

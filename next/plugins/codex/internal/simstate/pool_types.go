@@ -112,6 +112,7 @@ type SessionSlot struct {
 	LastUsedSeq      uint64 `json:"last_used_seq"`
 	FirstTurnClaimed bool   `json:"ft,omitempty"`
 	InFlightUntilMs  int64  `json:"inf,omitempty"`
+	ActiveTurnID     string `json:"act_turn,omitempty"`
 	MaxWindowNumber  int    `json:"max_win,omitempty"`
 	HistoryInit      string `json:"hist_init,omitempty"`
 }
@@ -169,10 +170,12 @@ type MappedTurnEntry struct {
 
 // AccountPoolState is the JSON document persisted at cli:pool:<acct_id> (TTL 12h).
 type AccountPoolState struct {
-	SessionSeq    uint64                  `json:"s_seq"`
-	SessionLastTs int64                   `json:"s_last_ts"`
-	SessionSlots  []*SessionSlot          `json:"s_slots"`
-	SessionRoutes map[string]SessionRoute `json:"s_routes,omitempty"`
+	SessionSeq       uint64                  `json:"s_seq"`
+	SessionLastTs    int64                   `json:"s_last_ts"`
+	SessionSlots     []*SessionSlot          `json:"s_slots"`
+	SessionRoutes    map[string]SessionRoute `json:"s_routes,omitempty"`
+	ProbeThreadID    string                  `json:"p_thr,omitempty"`
+	ProbeUpdatedAtMs int64                   `json:"p_ts,omitempty"`
 
 	TurnSeq     uint64                      `json:"t_seq"`
 	TurnLastTs  int64                       `json:"t_last_ts"`
@@ -187,6 +190,7 @@ type AccountPoolState struct {
 func (s AccountPoolState) Clone() AccountPoolState {
 	out := AccountPoolState{
 		SessionSeq: s.SessionSeq, SessionLastTs: s.SessionLastTs,
+		ProbeThreadID: s.ProbeThreadID, ProbeUpdatedAtMs: s.ProbeUpdatedAtMs,
 		TurnSeq: s.TurnSeq, TurnLastTs: s.TurnLastTs,
 	}
 	if len(s.SessionSlots) > 0 {
@@ -251,9 +255,6 @@ func IsCanonicalUUID(raw string) bool {
 	_, _, ok := ParseCanonicalUUID(raw)
 	return ok
 }
-
-// IsPlausibleUUIDv7 reports whether raw is a canonical RFC 9562 UUIDv7.
-func IsPlausibleUUIDv7(raw string) bool { return IsPlausibleUUIDv7At(raw, 0) }
 
 // IsPlausibleUUIDv7At reports whether raw is a canonical RFC 9562 UUIDv7 within 5m future skew.
 func IsPlausibleUUIDv7At(raw string, nowMs int64) bool {
@@ -328,4 +329,13 @@ func AlignUUIDv7MinTs(raw string, minTsMs int64) string {
 		return rewritten
 	}
 	return raw
+}
+
+func normalizeHistoryInit(raw string) string {
+	switch norm := strings.ToLower(strings.TrimSpace(raw)); norm {
+	case "new", "resumed", "forked", "cleared", "cold_resume", "warm_fork", "cold_fork", "supplied_history":
+		return norm
+	default:
+		return ""
+	}
 }

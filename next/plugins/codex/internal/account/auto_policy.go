@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
@@ -218,8 +219,19 @@ func (m credMap) normalizeSubscriptionField() bool {
 	return true
 }
 
+var legacyWeakInstallationIDs = sync.OnceValue(func() map[string]bool {
+	const scanMax = 16384
+	m := make(map[string]bool, scanMax+1)
+	for i := int64(0); i <= scanMax; i++ {
+		m[codexprim.LegacyDeterministicInstallationID(i)] = true
+	}
+	return m
+})
+
 func (m credMap) fillInstallationID() bool {
-	if cur, _ := m.str("installation_id"); cur != "" {
+	cur, _ := m.str("installation_id")
+	trimmed := strings.ToLower(strings.TrimSpace(cur))
+	if trimmed != "" && !legacyWeakInstallationIDs()[trimmed] {
 		return false
 	}
 	m["installation_id"] = codexprim.NewUUIDv4()

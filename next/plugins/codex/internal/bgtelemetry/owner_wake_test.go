@@ -172,7 +172,7 @@ func TestOwnerWakeAfterTakeoverStillSignalsDueWork(t *testing.T) {
 		{"accounts check due", func(st *ClientState) { st.AccountsCheckDueMs = nowMs }, true},
 		{"accounts check due later", func(st *ClientState) { st.AccountsCheckDueMs = nowMs + 1 }, false},
 		{"models never fetched", func(st *ClientState) { st.LastModelsMs = 0 }, true},
-		{"settings never fetched", func(st *ClientState) { st.SettingsFetched = false }, true},
+		{"settings flag moved to thread init", func(st *ClientState) { st.SettingsFetched = false }, false},
 		{"managed plan without bundle", func(st *ClientState) { st.PlanType, st.LastBundleMs = "enterprise", 0 }, true},
 		{"personal plan without bundle", func(st *ClientState) { st.PlanType, st.LastBundleMs = "plus", 0 }, false},
 		{"persona flush pending", func(st *ClientState) { st.PendingFlushPersona = &persona.Persona{UserAgent: "old"} }, true},
@@ -198,9 +198,9 @@ func TestOwnerTakeoverRunsOutstandingColdBoot(t *testing.T) {
 
 	t.Run("step left by the previous owner", func(t *testing.T) {
 		ch := newClusterHarness(t)
-		b, _ := startTakeoverNode(t, ch, tok, func(st *ClientState) { st.SettingsFetched = false })
-		if st := loadClientState(t, b); !st.SettingsFetched {
-			t.Error("node-b did not finish the settings step")
+		b, _ := startTakeoverNode(t, ch, tok, func(st *ClientState) { st.LastModelsMs = 0 })
+		if st := loadClientState(t, b); st.LastModelsMs == 0 {
+			t.Error("node-b did not finish the models step")
 		}
 	})
 

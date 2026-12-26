@@ -16,12 +16,10 @@ func (s *Store) bumpSeqLocked(key string) uint64 {
 		return seq
 	}
 	for k := range s.keySeq {
-		if k != key {
-			if _, inL1 := s.l1[k]; !inL1 {
-				if _, inDirty := s.dirty[k]; !inDirty {
-					delete(s.keySeq, k)
-				}
-			}
+		_, inL1 := s.l1[k]
+		_, inDirty := s.dirty[k]
+		if k != key && !inL1 && !inDirty {
+			delete(s.keySeq, k)
 		}
 	}
 	for len(s.keySeq) > MaxL1Entries {

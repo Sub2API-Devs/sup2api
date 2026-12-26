@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::events::{ObservedRateLimits, StreamEventsSummary, TurnUsage, WsTiming};
+use super::events::{
+    ObservedRateLimits, StreamEventsSummary, StreamKindDurationWire, TurnUsage, WsTiming,
+};
 use super::MILLISECOND_DURATION_BOUNDARIES;
 
 const MAX_STREAM_EVENT_KINDS: usize = 64;
@@ -41,28 +43,60 @@ pub(crate) fn is_structural_event_kind(kind: &str) -> bool {
     )
 }
 
-pub(crate) struct StreamEventsRecorder {
-    counts: BTreeMap<String, u64>,
-    failed_counts: BTreeMap<String, u64>,
-    duration_count: u64,
-    duration_sum_ms: f64,
-    duration_min_ms: f64,
-    duration_max_ms: f64,
-    duration_buckets: [u64; 35],
+struct DurationHistogram {
+    count: u64,
+    sum_ms: f64,
+    min_ms: f64,
+    max_ms: f64,
+    buckets: [u64; 35],
 }
 
-impl Default for StreamEventsRecorder {
+impl Default for DurationHistogram {
     fn default() -> Self {
         Self {
-            counts: BTreeMap::new(),
-            failed_counts: BTreeMap::new(),
-            duration_count: 0,
-            duration_sum_ms: 0.0,
-            duration_min_ms: 0.0,
-            duration_max_ms: 0.0,
-            duration_buckets: [0u64; 35],
+            count: 0,
+            sum_ms: 0.0,
+            min_ms: 0.0,
+            max_ms: 0.0,
+            buckets: [0u64; 35],
         }
     }
+}
+
+impl DurationHistogram {
+    fn observe(&mut self, ms: f64, bucket: usize) {
+        if self.count == 0 {
+            self.min_ms = ms;
+            self.max_ms = ms;
+        } else {
+            if ms < self.min_ms {
+                self.min_ms = ms;
+            }
+            if ms > self.max_ms {
+                self.max_ms = ms;
+            }
+        }
+        self.count += 1;
+        self.sum_ms += ms;
+        self.buckets[bucket] += 1;
+    }
+
+    fn into_wire(self) -> StreamKindDurationWire {
+        StreamKindDurationWire {
+            count: self.count,
+            sum_ms: self.sum_ms,
+            min_ms: self.min_ms,
+            max_ms: self.max_ms,
+            buckets: self.buckets.to_vec(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct StreamEventsRecorder {
+    total: DurationHistogram,
+    kinds: BTreeMap<String, DurationHistogram>,
+    failed_kinds: BTreeMap<String, DurationHistogram>,
 }
 
 impl StreamEventsRecorder {
@@ -72,48 +106,53 @@ impl StreamEventsRecorder {
         } else {
             0.0
         };
-        let map = if success {
-            &mut self.counts
-        } else {
-            &mut self.failed_counts
-        };
-        if let Some(c) = map.get_mut(kind) {
-            *c += 1;
-        } else if map.len() < MAX_STREAM_EVENT_KINDS {
-            map.insert(kind.to_string(), 1);
-        } else {
-            *map.entry("other".to_string()).or_insert(0) += 1;
-        }
-
-        if self.duration_count == 0 {
-            self.duration_min_ms = ms;
-            self.duration_max_ms = ms;
-        } else {
-            if ms < self.duration_min_ms {
-                self.duration_min_ms = ms;
-            }
-            if ms > self.duration_max_ms {
-                self.duration_max_ms = ms;
-            }
-        }
-        self.duration_count += 1;
-        self.duration_sum_ms += ms;
         let bucket = MILLISECOND_DURATION_BOUNDARIES.partition_point(|&b| b < ms);
-        self.duration_buckets[bucket] += 1;
+        self.total.observe(ms, bucket);
+
+        let map = if success {
+            &mut self.kinds
+        } else {
+            &mut self.failed_kinds
+        };
+        if let Some(hist) = map.get_mut(kind) {
+            hist.observe(ms, bucket);
+        } else if map.len() < MAX_STREAM_EVENT_KINDS {
+            let mut hist = DurationHistogram::default();
+            hist.observe(ms, bucket);
+            map.insert(kind.to_string(), hist);
+        } else {
+            map.entry("other".to_string())
+                .or_default()
+                .observe(ms, bucket);
+        }
     }
 
     pub(crate) fn into_summary(self) -> Option<StreamEventsSummary> {
-        if self.duration_count == 0 {
+        if self.total.count == 0 {
             return None;
         }
+        let mut counts = BTreeMap::new();
+        let mut kind_durations = BTreeMap::new();
+        for (k, hist) in self.kinds {
+            counts.insert(k.clone(), hist.count);
+            kind_durations.insert(k, hist.into_wire());
+        }
+        let mut failed_counts = BTreeMap::new();
+        let mut failed_kind_durations = BTreeMap::new();
+        for (k, hist) in self.failed_kinds {
+            failed_counts.insert(k.clone(), hist.count);
+            failed_kind_durations.insert(k, hist.into_wire());
+        }
         Some(StreamEventsSummary {
-            counts: self.counts,
-            failed_counts: self.failed_counts,
-            duration_count: self.duration_count,
-            duration_sum_ms: self.duration_sum_ms,
-            duration_min_ms: self.duration_min_ms,
-            duration_max_ms: self.duration_max_ms,
-            duration_buckets: self.duration_buckets.to_vec(),
+            counts,
+            failed_counts,
+            duration_count: self.total.count,
+            duration_sum_ms: self.total.sum_ms,
+            duration_min_ms: self.total.min_ms,
+            duration_max_ms: self.total.max_ms,
+            duration_buckets: self.total.buckets.to_vec(),
+            kind_durations,
+            failed_kind_durations,
         })
     }
 }

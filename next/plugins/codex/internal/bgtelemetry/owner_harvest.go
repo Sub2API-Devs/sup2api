@@ -84,7 +84,7 @@ func (o *OwnerSupervisor) harvestAndExportShards(ctx context.Context, accountID 
 		if o.shuttingDown.Load() || ctx.Err() != nil {
 			return
 		}
-		resp, perr := o.sender.PostOTLPMetrics(ctx, accountID, body)
+		resp, perr := o.sender.PostOTLPMetrics(ctx, accountID, p, body)
 		if perr != nil || resp == nil || resp.GetStatus() < 200 || resp.GetStatus() >= 300 {
 			return
 		}

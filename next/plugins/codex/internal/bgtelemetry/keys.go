@@ -8,11 +8,12 @@ import (
 )
 
 const (
-	// Distributed KV TTLs exclusive to background client auth, thread-init, and OTLP shards ([P1-1]).
-	TTLClientAuth = 30 * time.Minute
-	TTLThreadInit = 73 * time.Hour
-	TTLOtelNode   = 20 * time.Minute
-	TTLOtelShard  = 15 * time.Minute
+	// Distributed KV TTLs exclusive to background client auth, Statsig state, thread-init, and OTLP shards ([P1-1]).
+	TTLClientAuth   = 30 * time.Minute
+	TTLStatsigState = 24 * time.Hour
+	TTLThreadInit   = 73 * time.Hour
+	TTLOtelNode     = 20 * time.Minute
+	TTLOtelShard    = 15 * time.Minute
 
 	// Distributed lock TTLs exclusive to background client lifecycle tasks.
 	LockTTLThreadInit = 5 * time.Second
@@ -22,16 +23,25 @@ const (
 	// Broadcast event names exclusive to background client owner coordination.
 	BroadcastEventModelsETag     = "models_etag"
 	BroadcastEventOwnerAuthAbort = "owner_auth_abort"
+
+	// KV key prefixes exclusive to background client auth and owner abort coordination.
+	PrefixClientAuth = "cli:auth:"
+	PrefixOwnerAbort = "cli:abort:"
 )
 
 // KeyClientAuth formats `cli:auth:<acct_id>`.
 func KeyClientAuth(accountID int64) string {
-	return "cli:auth:" + strconv.FormatInt(accountID, 10)
+	return PrefixClientAuth + strconv.FormatInt(accountID, 10)
+}
+
+// KeyStatsigState formats `tel:statsig:<acct_id>`.
+func KeyStatsigState(accountID int64) string {
+	return "tel:statsig:" + strconv.FormatInt(accountID, 10)
 }
 
 // KeyOwnerAbort formats the synthetic broadcast key `cli:abort:<acct_id>`.
 func KeyOwnerAbort(accountID int64) string {
-	return "cli:abort:" + strconv.FormatInt(accountID, 10)
+	return PrefixOwnerAbort + strconv.FormatInt(accountID, 10)
 }
 
 // KeyThreadInit formats `thr:init:<acct_id>:<final_thread_id>`.

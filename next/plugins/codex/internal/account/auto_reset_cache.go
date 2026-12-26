@@ -240,23 +240,8 @@ func (s *Service) loadAutoResetStates(ctx context.Context, ids []int64) map[int6
 		return out
 	}
 
-	if kv, err := s.kv(); err == nil && kv != nil {
-		if vals, err := pluginsdk.KVGetMany(ctx, kv, KVAutoResetNamespace, missKeys); err == nil && len(vals) == len(missIDs) {
-			fillNow := s.now()
-			s.resetMu.Lock()
-			sameEpoch := s.resetEpoch == beforeEpoch
-			for i, v := range vals {
-				id := missIDs[i]
-				if rec, present := s.applyFetchedAutoResetLocked(id, v.Value, v.Found, sameEpoch, missSeqs[i], fillNow); present {
-					out[id] = rec
-				}
-			}
-			if len(s.resetCache) > maxAutoResetCacheEntries {
-				s.pruneAutoResetCacheLocked(fillNow, maxAutoResetCacheEntries)
-			}
-			s.resetMu.Unlock()
-			return out
-		}
+	if s.fetchMissingAutoResetStates(ctx, missIDs, missKeys, missSeqs, beforeEpoch, out) {
+		return out
 	}
 	s.resetMu.RLock()
 	for _, id := range missIDs {
@@ -266,4 +251,31 @@ func (s *Service) loadAutoResetStates(ctx context.Context, ids []int64) map[int6
 	}
 	s.resetMu.RUnlock()
 	return out
+}
+
+func (s *Service) fetchMissingAutoResetStates(
+	ctx context.Context, missIDs []int64, missKeys []string, missSeqs []uint64, beforeEpoch uint64, out map[int64]autoResetRecord,
+) bool {
+	kv, err := s.kv()
+	if err != nil || kv == nil {
+		return false
+	}
+	vals, err := pluginsdk.KVGetMany(ctx, kv, KVAutoResetNamespace, missKeys)
+	if err != nil || len(vals) != len(missIDs) {
+		return false
+	}
+	fillNow := s.now()
+	s.resetMu.Lock()
+	defer s.resetMu.Unlock()
+	sameEpoch := s.resetEpoch == beforeEpoch
+	for i, v := range vals {
+		id := missIDs[i]
+		if rec, present := s.applyFetchedAutoResetLocked(id, v.Value, v.Found, sameEpoch, missSeqs[i], fillNow); present {
+			out[id] = rec
+		}
+	}
+	if len(s.resetCache) > maxAutoResetCacheEntries {
+		s.pruneAutoResetCacheLocked(fillNow, maxAutoResetCacheEntries)
+	}
+	return true
 }

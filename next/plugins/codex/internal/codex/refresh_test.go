@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
@@ -101,10 +102,11 @@ func TestParseRefreshResponse(t *testing.T) {
 		}
 		var patch map[string]any
 		mustJSON(t, []byte(r.GetCredentialsPatchJson()), &patch)
+		inst, _ := patch["installation_id"].(string)
 		if patch["access_token"] != "at-new" || patch["refresh_token"] != "rt-new" || patch["id_token"] != tok ||
 			patch["expires_at"] != float64(testNow.Unix()+3600) || patch["email"] != "me@example.com" ||
 			patch["chatgpt_account_id"] != "acct-2" || patch["plan_type"] != "pro" ||
-			patch["installation_id"] != installationID(7) || len(patch) != 9 {
+			!codexprim.IsUUIDv4(inst) || inst == codexprim.LegacyDeterministicInstallationID(7) || len(patch) != 9 {
 			t.Fatalf("%s patch = %v", typ, patch)
 		}
 		// The new id_token carries no billing period: the stored one is removed (null).

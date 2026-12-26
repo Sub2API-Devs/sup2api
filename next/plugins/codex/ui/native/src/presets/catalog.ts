@@ -1,7 +1,7 @@
-// Official Codex Desktop & Codex CLI (`codex-rs` 0.179.0) upstream identity presets:
-// - Desktop: `Codex Desktop/0.179.0 ({os_type} {os_version}; {arch}) {terminal_token} (Codex Desktop; 26.1215.22330)`
+// Official Codex Desktop & Codex CLI (`codex-rs` 0.180.0) upstream identity presets:
+// - Desktop: `Codex Desktop/0.180.0 ({os_type} {os_version}; {arch}) {terminal_token} (Codex Desktop; 26.1215.22330)`
 //   with `Originator: Codex Desktop` and default terminal token `unknown`.
-// - CLI (interactive TUI): `codex-tui/0.179.0 ({os_type} {os_version}; {arch}) {terminal_token} (codex-tui; 0.179.0)`
+// - CLI (interactive TUI): `codex-tui/0.180.0 ({os_type} {os_version}; {arch}) {terminal_token} (codex-tui; 0.180.0)`
 //   with `Originator: codex-tui` and each OS family's default terminal token.
 //
 // OS type, version string (`os_info` 3.14.0 formatting via `osInfoVersion`),
@@ -9,7 +9,7 @@
 // and `codex-rs/terminal-detection/src/lib.rs` (zero shell names such as bash/zsh/pwsh/cmd).
 import type { LocalizedText } from '@sub2api/host'
 
-export const CODEX_CLI_VERSION = '0.179.0'
+export const CODEX_CLI_VERSION = '0.180.0'
 export const CODEX_DESKTOP_SUFFIX_VERSION = '26.1215.22330'
 export const DESKTOP_ORIGINATOR = 'Codex Desktop'
 export const CLI_ORIGINATOR = 'codex-tui'
@@ -270,8 +270,6 @@ export function osInfoVersion(raw: string): string {
   while (nums.length < 3) nums.push('0')
   return nums.join('.')
 }
-
-export const normalizeOsInfoVersion = osInfoVersion
 
 /**
  * Authoritative lower-cased prefix table for Linux distribution labels emitted

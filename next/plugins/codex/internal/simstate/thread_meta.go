@@ -110,6 +110,8 @@ type PendingTurnStats struct {
 	LastStepCompletedMs       int64                   `json:"last_step_completed_ms"`
 	FirstTTFTMs               *int64                  `json:"first_ttft_ms,omitempty"`
 	SamplingRequestCount      uint32                  `json:"sampling_request_count"`
+	SamplingRetryCount        uint32                  `json:"sampling_retry_count,omitempty"`
+	NumInputImages            int                     `json:"num_input_images,omitempty"`
 	SamplingMs                uint64                  `json:"sampling_ms"`
 	CompactionMs              uint64                  `json:"compaction_ms"`
 	OverheadMs                uint64                  `json:"overhead_ms"`
@@ -127,10 +129,23 @@ type PendingTurnStats struct {
 	LastResponseID            string                  `json:"last_response_id,omitempty"`
 }
 
+// PendingTurnWireConfig persists first-step wire configuration across multi-step turns
+// so superseded or idle-drained turns emit consistent sandbox, approval, and initialization modes.
+type PendingTurnWireConfig struct {
+	HistoryInit           string `json:"history_init,omitempty"`
+	ForkedFromThreadID    string `json:"forked_from_thread_id,omitempty"`
+	ApprovalPolicy        string `json:"approval_policy,omitempty"`
+	SandboxMode           string `json:"sandbox_mode,omitempty"`
+	SandboxNetworkAccess  bool   `json:"sandbox_network_access,omitempty"`
+	AutoReviewEnabled     *bool  `json:"auto_review_enabled,omitempty"`
+	BeforeFirstSamplingMs uint64 `json:"before_first_sampling_ms,omitempty"`
+}
+
 // PendingTurnAggregate accumulates multi-step tool-call sampling loops across nodes.
 type PendingTurnAggregate struct {
 	PendingTurnMeta
 	PendingTurnStats
+	WireConfig PendingTurnWireConfig `json:"wire_config,omitempty"`
 }
 
 // Clone returns a deep copy of PendingTurnAggregate.
@@ -139,6 +154,10 @@ func (p PendingTurnAggregate) Clone() PendingTurnAggregate {
 	if p.FirstTTFTMs != nil {
 		v := *p.FirstTTFTMs
 		cp.FirstTTFTMs = &v
+	}
+	if p.WireConfig.AutoReviewEnabled != nil {
+		v := *p.WireConfig.AutoReviewEnabled
+		cp.WireConfig.AutoReviewEnabled = &v
 	}
 	cp.PendingTools = slices.Clone(p.PendingTools)
 	cp.WebSearchCalls = slices.Clone(p.WebSearchCalls)

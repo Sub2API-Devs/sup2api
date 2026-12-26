@@ -1,6 +1,6 @@
-// Package bgtelemetry implements official codex-rs rust-v0.179.0 OTLP metrics,
-// analytics events, 8-way account-sharded wire observation ingestion, and the
-// single-owner cluster background lifecycle daemon on top of internal/simstate.
+// Package bgtelemetry implements official codex-rs rust-v0.180.0 OTLP metrics,
+// analytics events, Statsig evaluations, 8-way account-sharded wire observation
+// ingestion, and the single-owner cluster background lifecycle daemon on top of internal/simstate.
 package bgtelemetry
 
 import (
@@ -74,9 +74,18 @@ var defaultHistogramBoundaries = []float64{
 	2500.0, 5000.0, 7500.0, 10000.0,
 }
 
+// toolRegistrationsBoundaries matches TOOL_REGISTRATIONS_METRIC_BUCKETS (20 bounds) in codex-rs/otel/src/metrics/names.rs:125.
+var toolRegistrationsBoundaries = []float64{
+	0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 500.0, 750.0,
+	1000.0, 2000.0, 5000.0, 10000.0, 20000.0,
+}
+
 func histogramBoundsFor(name string, isDuration bool) []float64 {
 	if name == "codex.turn.critical_path.duration_ms" || name == "codex.turn.critical_path.component_ms" {
 		return turnCriticalPathDurationBoundaries
+	}
+	if name == "codex.tools.registered" {
+		return toolRegistrationsBoundaries
 	}
 	if isDuration {
 		return millisecondDurationBoundaries

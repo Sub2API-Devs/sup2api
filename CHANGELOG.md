@@ -8,6 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### codex 0.8.14（未发布；无迁移，`hostCompat` `>=0.3.21 <0.4.0` 与宿主权限不变）：升级对齐官方 `codex-rs` 0.180.0、原生 Codex 生图/改图端点、按 OS 身份收敛 TLS 指纹与多租户遥测加固
+
+- **`codex` 0.8.13 → 0.8.14**（含 `sub2api-codex-cli` 0.180.0，`PLUGIN-CODEX.md` 第 63 节）：
+  - **对齐官方 `codex-rs` `rust-v0.180.0` 线协议**：出站 `version`、默认 `User-Agent`、随包 `sub2api-codex-cli` 与前端预设目录统一升至 `0.180.0`；请求体 `client_metadata["x-codex-turn-metadata"]` 对齐 `#68594` 新增 `sampling_request_id` 与已校验 `predecessor_response_ids`（请求头与非 `turn` 请求严格省略，默认省略 `tool_namespaces_info`），并对齐 `#68884` 新增 `auto_review_enabled`；同步 `0.180.0` `models.json`、工具 JSON Schema 规范化、`include` 白名单与历史回放条目 `turn_id` passthrough；保持下游原生提示词（不注入官方系统提示词）并保留 `<environment_context>` 中的 `<cwd>`/`<shell>`/`<filesystem>` 工具上下文（仅脱敏 `<shell_version>`、时区/日期及媒体包装标签本地 `path`）。
+  - **官方原生生图与改图端点（纯 `passthrough` + 传输桥流式 SSE 封装）**：废弃借道 `gpt-6-luna` `/responses` 工具转换生图的旧路径，`codex_device` 与 `codex_oauth` 原生声明 `images_generations`、`images_edits` 端点并直连 `POST /backend-api/codex/images/{generations,edits}`（模型 `gpt-image-2`，保持 `answer: "passthrough"` 与原能力集不变，由 `sub2api-codex-cli` 透明封装 `stream: true` SSE，兼容非流式 JSON、流式 SSE、控制台双模型测试及图片/文本分项 token 计费）。
+  - **按 OS 身份收敛 TLS 指纹与连接池加固**：`sub2api-codex-cli` 对 macOS / Windows `User-Agent`（含默认 `MacOS · Desktop`）、无 `User-Agent` 登录请求与自定义 CA 自动启用 `rustls 0.23.46 + aws-lc-rs + X25519MLKEM768`（HTTP/2），Linux `User-Agent` 保持静态 OpenSSL（HTTP/1.1）；HTTP 连接池按 `(account_id, proxy_fp)` 收敛并为同轮连接增加完整 SSE 终态租约门控。
+  - **`0.180.0` Statsig / 分析遥测升级与多租户共享特征收敛**：默认开启 `Feature::StatsigGates`（冷启动 `POST /backend-api/wham/statsig/bootstrap` + 活跃期 10m `POST ab.chatgpt.com/v1/initialize` 对齐 `oai-statsig-rust-client 0.1.1` 请求头白名单与 `(ProxyFP, PersonaHash)` 代理隔离 + 4 项 `codex.statsig.*` OTLP 指标，禁用 `/v1/rgstr`）；`codex_turn_event` 对齐全部 84 字段并补齐 `codex.tools.registered`、生图遥测与多步外部工具 `sampling_request_count` / `tool_blocking_ms` 耗时守恒；锁旧版本账号（`< 0.180.0`）自动门控 `0.180.0` 专属特征，加固 `AccountInstallationID` 随机盐轮换、UUIDv7 非固定抖动、非滑动 `6h..10h` 驻留上限与去同步化周期轮询；`SessionSlotPool` 消除跨租户 `thread-id` 串号，系统探测专用复用 `ProbeThreadID`。
+
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）与 guard 0.5.2 热路径优化（未发布；不随核心内置，核心版本不变）
 
 - **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.2**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。其余 4 个插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.2-test`（e2e `guard.go`）。

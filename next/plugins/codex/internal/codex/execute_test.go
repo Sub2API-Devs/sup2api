@@ -59,7 +59,7 @@ func executeCases() []executeCase {
 	return out
 }
 
-const keptAbove = "official Codex CLI 0.179.0 header written authoritatively above operator settings"
+const keptAbove = "official Codex CLI 0.180.0 header written authoritatively above operator settings"
 
 // authoritativeHeaders lists every header the plugin writes authoritatively on
 // HTTP relays, verified by `TestConformance` (`04_headers`).
@@ -69,7 +69,7 @@ var authoritativeHeaders = map[string]string{
 	"originator":                             keptAbove + "; account/plugin/built-in originator (agent.go)",
 	"user-agent":                             keptAbove + "; account/plugin/built-in User-Agent (agent.go)",
 	"version":                                keptAbove + "; Codex CLI provider version",
-	"accept":                                 keptAbove + "; HTTP SSE accept header",
+	"accept":                                 keptAbove + "; HTTP SSE/JSON accept header",
 	"content-type":                           keptAbove + "; HTTP JSON content-type header",
 	"session-id":                             keptAbove + "; Codex salted session UUID",
 	"thread-id":                              keptAbove + "; Codex salted thread UUID",
@@ -77,6 +77,7 @@ var authoritativeHeaders = map[string]string{
 	"x-codex-installation-id":                keptAbove + "; Codex per-account installation UUID (0.175.0 add_responses_installation_id)",
 	"x-codex-window-id":                      keptAbove + "; Codex salted context window identifier",
 	"x-codex-turn-metadata":                  keptAbove + "; Codex ASCII turn metadata JSON",
+	"x-codex-image-turn-id":                  keptAbove + "; Codex native image generation turn correlation UUID",
 	"x-codex-beta-features":                  keptAbove + "; Codex session beta features",
 	"x-codex-routing-hint":                   keptAbove + "; Codex model/tier routing hint",
 	"x-codex-exclude":                        keptAbove + "; Codex response exclusions",
@@ -238,9 +239,10 @@ func TestExecuteHTTP(t *testing.T) {
 	}
 	turnMeta := gjson.Parse(hd["x-codex-turn-metadata"])
 	bodyTurnMeta := gjson.Parse(doc.Get("client_metadata.x-codex-turn-metadata").Str)
-	if turnMeta.Get("tool_namespaces_info").Exists() ||
-		bodyTurnMeta.Get("tool_namespaces_info.functions.functions.f.source.kind").Str != "harness" {
-		t.Fatalf("RLite tool_namespaces_info split mismatch: hdrTM=%s bodyTM=%s", turnMeta.Raw, bodyTurnMeta.Raw)
+	if turnMeta.Get("tool_namespaces_info").Exists() || bodyTurnMeta.Get("tool_namespaces_info").Exists() ||
+		turnMeta.Get("sampling_request_id").Exists() || turnMeta.Get("predecessor_response_ids").Exists() ||
+		!isUUIDv4(bodyTurnMeta.Get("sampling_request_id").Str) || !bodyTurnMeta.Get("predecessor_response_ids").IsArray() {
+		t.Fatalf("0.180.0 header/body turn_metadata asymmetry mismatch: hdrTM=%s bodyTM=%s", turnMeta.Raw, bodyTurnMeta.Raw)
 	}
 	if turnMeta.Get("request_kind").Str != "turn" || turnMeta.Get("agent_name").Str != "/root" ||
 		turnMeta.Get("root_turn_id").Str != turnMeta.Get("turn_id").Str ||
@@ -254,25 +256,40 @@ func TestExecuteHTTP(t *testing.T) {
 	}
 }
 
-func TestExecuteImagesReportNoModel(t *testing.T) {
+func TestExecuteNativeImagesGenerationsAndEdits(t *testing.T) {
 	h := startExecuting(t, DefaultEndpoints)
-	const body = `{"model":"gpt-6-luna","instructions":"1024x1024","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"a dot"}]}],` +
-		`"tools":[{"type":"image_generation","model":"gpt-image-2","action":"generate"}],"tool_choice":{"type":"image_generation"},"stream":true}`
-	for _, client := range []string{"/v1/images/generations", "/v1/images/edits"} {
-		in := execRequest(TypeDevice, ProtocolResponses, body)
-		in.Meta.ClientProtocol, in.Meta.Endpoint = ProtocolImages, client
-		r := relayed(t, h, in)
-		if r.GetUpstreamModel() != "" {
-			t.Errorf("%s: upstream model = %q", client, r.GetUpstreamModel())
-		}
-		doc := gjson.ParseBytes(r.GetBody())
-		if doc.Get("store").Raw != "false" || doc.Get("instructions").Exists() ||
-			doc.Get("input.0.role").Str != "developer" || doc.Get("input.0.content.0.text").Str != "1024x1024" ||
-			doc.Get("input.1.role").Str != "user" ||
-			doc.Get("tools.0.model").Str != "gpt-image-2" ||
-			doc.Get("tool_choice.type").Str != "image_generation" {
-			t.Errorf("%s: body = %s", client, r.GetBody())
-		}
+	genIn := &pluginv1.ExecuteRequest{
+		Meta:           &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: "images_generations", Model: "gpt-image-2", ApiKeyId: 7},
+		Account:        account(TypeDevice, deviceCreds),
+		Body:           []byte(`{"model":"gpt-image-2","prompt":"a green triangle","size":"1024x1024","quality":"low"}`),
+		InboundHeaders: clientHeaders,
+	}
+	genUp := relayed(t, h, genIn)
+	if genUp.GetUrl() != "https://chatgpt.com/backend-api/codex/images/generations" || genUp.GetUpstreamModel() != "gpt-image-2" {
+		t.Fatalf("images_generations upstream = %v", genUp)
+	}
+	genDoc := gjson.ParseBytes(genUp.GetBody())
+	if genDoc.Get("prompt").Str != "a green triangle" || genDoc.Get("model").Str != "gpt-image-2" ||
+		genDoc.Get("background").Str != "opaque" ||
+		genDoc.Get("size").Str != "1024x1024" || genDoc.Get("quality").Str != "low" ||
+		genUp.GetHeaders()["x-codex-image-turn-id"] == "" || genUp.GetHeaders()["x-codex-turn-metadata"] == "" ||
+		genUp.GetHeaders()["x-sub2api-codex-image-stream"] != "" {
+		t.Fatalf("images_generations body/headers = %s / %v", genUp.GetBody(), genUp.GetHeaders())
+	}
+
+	editIn := &pluginv1.ExecuteRequest{
+		Meta:           &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: "images_edits", Model: "gpt-image-2", Stream: true, ApiKeyId: 7},
+		Account:        account(TypeOAuth, deviceCreds),
+		Body:           []byte(`{"model":"gpt-image-2","prompt":"add a red hat","images":[{"image_url":"data:image/png;base64,Zm9v"},{"file_id":"file-1"}],"stream":true}`),
+		InboundHeaders: clientHeaders,
+	}
+	editUp := relayed(t, h, editIn)
+	editDoc := gjson.ParseBytes(editUp.GetBody())
+	if editUp.GetUrl() != "https://chatgpt.com/backend-api/codex/images/edits" || editUp.GetUpstreamModel() != "gpt-image-2" ||
+		editDoc.Get("stream").Exists() || len(editDoc.Get("images").Array()) != 2 ||
+		editDoc.Get("background").Str != "opaque" || editDoc.Get("quality").Str != "auto" || editDoc.Get("size").Str != "auto" ||
+		editUp.GetHeaders()["x-sub2api-codex-image-stream"] != "" {
+		t.Fatalf("images_edits upstream = %s / %v", editUp.GetBody(), editUp.GetHeaders())
 	}
 }
 

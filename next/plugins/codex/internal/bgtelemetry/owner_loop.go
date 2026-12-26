@@ -31,6 +31,22 @@ type accountWorker struct {
 	wakeCh         chan chan struct{}
 	stopCh         chan struct{}
 	stopped        bool
+	otlpDueMs      atomic.Int64
+	modelsDueMs    atomic.Int64
+	bundleDueMs    atomic.Int64
+}
+
+func ensureWorkerIntervalMs(slot *atomic.Int64, base time.Duration) int64 {
+	if cur := slot.Load(); cur > 0 {
+		return cur
+	}
+	next := max(jitterPeriodicIntervalMs(base), 1)
+	slot.Store(next)
+	return next
+}
+
+func rollWorkerIntervalMs(slot *atomic.Int64, base time.Duration) {
+	slot.Store(max(jitterPeriodicIntervalMs(base), 1))
 }
 
 func (w *accountWorker) isStopped() bool {
@@ -232,8 +248,14 @@ func (o *OwnerSupervisor) UpdateHeldOwnerAuth(accountID int64, snap accountAuthS
 	if w == nil {
 		return
 	}
+	tokenChanged := false
 	w.mu.Lock()
 	if !w.stopped && (!w.holdingOwner || !isTokenSnapshotOlder(snap, w.auth)) {
+		prevTok := w.auth.AccessToken
+		if !w.holdingOwner {
+			prevTok = w.pendingAuth.AccessToken
+		}
+		tokenChanged = prevTok != "" && prevTok != snap.AccessToken
 		w.persona, w.proxyFP, w.installID = snap.Persona, snap.ProxyFP, snap.InstallationID
 		if w.holdingOwner {
 			w.auth = snap
@@ -242,4 +264,7 @@ func (o *OwnerSupervisor) UpdateHeldOwnerAuth(accountID int64, snap accountAuthS
 		}
 	}
 	w.mu.Unlock()
+	if tokenChanged {
+		o.clearPendingStatsigBackoffAndNudge(o.bgCtx, accountID)
+	}
 }

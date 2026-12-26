@@ -98,12 +98,19 @@ func clampItemUUIDv7ToThread(uuidStr string, ids TurnIdentity) string {
 		return uuidStr
 	}
 	thrTs, okThr := codexprim.ExtractUUIDv7UnixMs(ids.ThreadID)
-	if !okThr || thrTs < minPlausibleUUIDv7Ms || curTs >= thrTs {
+	if !okThr || thrTs < minPlausibleUUIDv7Ms {
 		return uuidStr
 	}
-	target := thrTs + 1
-	if ids.TurnTimestampMs >= thrTs && target > ids.TurnTimestampMs {
-		target = thrTs
+	effFloor := thrTs
+	if ids.TurnTimestampMs >= minPlausibleUUIDv7Ms && effFloor > ids.TurnTimestampMs {
+		effFloor = max(minPlausibleUUIDv7Ms, ids.TurnTimestampMs-500)
+	}
+	if curTs >= effFloor {
+		return uuidStr
+	}
+	target := effFloor + 1
+	if ids.TurnTimestampMs >= effFloor && target > ids.TurnTimestampMs {
+		target = effFloor
 	}
 	if rewritten, okRw := codexprim.RewriteUUIDv7Timestamp(uuidStr, target); okRw {
 		return rewritten

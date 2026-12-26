@@ -1,0 +1,160 @@
+package bgtelemetry
+
+import (
+	"cmp"
+	"encoding/json"
+	"strconv"
+	"strings"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
+)
+
+// SyncActiveTurnWireInput carries post-rewrite request and tool configuration for an active turn.
+type SyncActiveTurnWireInput struct {
+	AccountID            int64
+	LogicalThreadID      string
+	FinalThreadID        string
+	FinalTurnID          string
+	Model                string
+	ServiceTier          string
+	Effort               string
+	Summary              string
+	RequestKind          string
+	AuxHelper            bool
+	IncrementalTools     bool
+	NumInputImages       int
+	ApprovalPolicy       string
+	SandboxMode          string
+	SandboxNetworkAccess bool
+	AutoReviewEnabled    *bool
+	HistoryInit          string
+	ForkedFromThreadID   string
+	ToolExposures        map[string]int
+}
+
+// SyncActiveTurnWire updates post-rewrite turn metadata, sandbox/approval/history wire facts,
+// and optionally emits codex.tools.registered histograms once per sampling step.
+func (s *Service) SyncActiveTurnWire(in SyncActiveTurnWireInput) {
+	if s == nil || s.shuttingDown.Load() {
+		return
+	}
+	cleanFinalThr := strings.TrimSpace(in.FinalThreadID)
+	cleanFinalTurn := strings.TrimSpace(in.FinalTurnID)
+	isAux := in.AuxHelper || simstate.IsAuxHelper(in.RequestKind, "", false, false)
+	metaThreadID := cmp.Or(strings.TrimSpace(in.LogicalThreadID), cleanFinalThr)
+	if isAux && cleanFinalThr != "" {
+		metaThreadID = cleanFinalThr
+	}
+	if in.AccountID <= 0 || metaThreadID == "" || isTestRequestKind(in.RequestKind) {
+		return
+	}
+	in.AuxHelper = isAux
+	p, model, sessSrc, recordTools := s.turns.SyncWireFields(in, metaThreadID, cleanFinalThr, cleanFinalTurn)
+	if recordTools && len(in.ToolExposures) > 0 && codexprim.Supports0180WireFeatures(p.AppVersion) {
+		now := s.store.Now()
+		s.shards.Record(in.AccountID, now, func(sh *OtelMinuteShard) {
+			sh.RecordToolsRegistered(p, map[string]string{
+				"model":             cmp.Or(model, "gpt-5"),
+				"session_source":    cmp.Or(sessSrc, "cli"),
+				"incremental_tools": strconv.FormatBool(in.IncrementalTools),
+			}, in.ToolExposures, now.UnixNano())
+		})
+	}
+	if isAux {
+		return
+	}
+	kMeta := simstate.KeyThreadMeta(in.AccountID, metaThreadID)
+	raw, ok := s.store.PeekL1(kMeta)
+	if !ok || len(raw) == 0 {
+		return
+	}
+	var meta simstate.ThreadMeta
+	if json.Unmarshal(raw, &meta) != nil {
+		return
+	}
+	changed := false
+	if m := strings.TrimSpace(in.Model); m != "" {
+		if meta.LastModel != m {
+			meta.LastModel, changed = m, true
+		}
+		if meta.MultiAgentVersion == "" {
+			meta.MultiAgentVersion, changed = simstate.MultiAgentVersionForModel(m), true
+		}
+	}
+	if st := strings.TrimSpace(in.ServiceTier); st != "" && meta.LastServiceTier != st {
+		meta.LastServiceTier, changed = st, true
+	}
+	if ef := strings.TrimSpace(in.Effort); meta.LastEffort != ef {
+		meta.LastEffort, changed = ef, true
+	}
+	if sm := strings.TrimSpace(in.Summary); meta.LastSummary != sm {
+		meta.LastSummary, changed = sm, true
+	}
+	if rk := strings.TrimSpace(in.RequestKind); rk != "" && meta.LastRequestKind != rk {
+		meta.LastRequestKind, changed = rk, true
+	}
+	if hi := strings.TrimSpace(in.HistoryInit); hi != "" && meta.HistoryInit != hi {
+		meta.HistoryInit, changed = hi, true
+	}
+	if meta.PendingTurn != nil && in.NumInputImages > meta.PendingTurn.NumInputImages {
+		meta.PendingTurn.NumInputImages, changed = in.NumInputImages, true
+	}
+	if changed {
+		if b, err := json.Marshal(meta); err == nil {
+			s.store.PutL1(kMeta, b, simstate.TTLThreadMeta)
+		}
+	}
+}
+
+// RecordToolsRegistered records codex.tools.registered (+ .v2) histograms across all 6 ToolExposure buckets.
+func (s *Service) RecordToolsRegistered(accountID int64, auth TurnAuthInput, model, sessionSource string, incrementalTools bool, exposures map[string]int) {
+	if s == nil || accountID <= 0 || len(exposures) == 0 || s.shuttingDown.Load() {
+		return
+	}
+	p := resolveTelemetryPersona(auth.UserAgent, auth.Originator, s.officialVersion, auth.PinUserAgentVersion)
+	if !codexprim.Supports0180WireFeatures(p.AppVersion) {
+		return
+	}
+	effModel, effSrc := strings.TrimSpace(model), strings.TrimSpace(sessionSource)
+	if effModel == "" || effSrc == "" {
+		recModel, recSrc := s.turns.LatestSessionContext(accountID, p)
+		effModel = cmp.Or(effModel, recModel, "gpt-5")
+		effSrc = cmp.Or(effSrc, recSrc, persona.ResolveOTLPSessionSource(p, "user", "", "", false))
+	}
+	now := s.store.Now()
+	s.shards.Record(accountID, now, func(sh *OtelMinuteShard) {
+		sh.RecordToolsRegistered(p, map[string]string{
+			"model":             effModel,
+			"session_source":    effSrc,
+			"incremental_tools": strconv.FormatBool(incrementalTools),
+		}, exposures, now.UnixNano())
+	})
+}
+
+// LatestSessionChatModel returns the latest active chat session model observed for accountID, or "".
+func (s *Service) LatestSessionChatModel(accountID int64, userAgent, originator string, pinVersion bool) string {
+	if s == nil || accountID <= 0 {
+		return ""
+	}
+	p := resolveTelemetryPersona(userAgent, originator, s.officialVersion, pinVersion)
+	recModel, _ := s.turns.LatestSessionContext(accountID, p)
+	return strings.TrimSpace(recModel)
+}
+
+// RecordImageGenEditCall records `codex.image_gen.edit.call` tagged with `reference_source`.
+func (s *Service) RecordImageGenEditCall(accountID int64, auth TurnAuthInput, referenceSource string) {
+	ref := strings.TrimSpace(referenceSource)
+	if s == nil || accountID <= 0 || ref == "" || s.shuttingDown.Load() {
+		return
+	}
+	p := resolveTelemetryPersona(auth.UserAgent, auth.Originator, s.officialVersion, auth.PinUserAgentVersion)
+	effModel, effSrc := s.turns.LatestSessionContext(accountID, p)
+	effModel = cmp.Or(effModel, "gpt-5")
+	effSrc = cmp.Or(effSrc, persona.ResolveOTLPSessionSource(p, "user", "", "", false))
+	now := s.store.Now()
+	s.shards.Record(accountID, now, func(sh *OtelMinuteShard) {
+		sh.RecordImageGenEditCall(p, effModel, effSrc, ref, now.UnixNano())
+	})
+}

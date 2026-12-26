@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -75,6 +78,21 @@ func (s *AsyncSender) ChatGPTURL(path string) string {
 	return s.chatgptBase + path
 }
 
+// StatsigBootstrapURL returns `/api/codex/statsig/bootstrap` on CodexApi hosts and `/backend-api/wham/statsig/bootstrap` on ChatGptApi hosts.
+func (s *AsyncSender) StatsigBootstrapURL() string {
+	if s.codexAPIPathStyle {
+		return s.ChatGPTURL("/api/codex/statsig/bootstrap")
+	}
+	return s.ChatGPTURL("/backend-api/wham/statsig/bootstrap")
+}
+
+// StatsigInitializeURL formats `{StatsigAPI}/v1/initialize?k=...&st=rust-client&sv=0.1.1&t=...&sid=...`.
+func (s *AsyncSender) StatsigInitializeURL(nowMs int64, sessionID string) string {
+	return s.statsigAPI + "/v1/initialize?k=" + url.QueryEscape(codexprim.BundledStatsigClientKey) +
+		"&st=" + StatsigSDKType + "&sv=" + StatsigSDKVersion +
+		"&t=" + strconv.FormatInt(nowMs, 10) + "&sid=" + url.QueryEscape(sessionID)
+}
+
 // SendAccountRequest executes a background HTTP request via pluginsdk.SendAccountRequest
 // under the global 32-request semaphore and merges ChatGPT Set-Cookie responses into simstate.
 func (s *AsyncSender) SendAccountRequest(ctx context.Context, req *pluginv1.SendAccountRequestRequest, timeout time.Duration) (*pluginv1.ExecutionHTTPResponse, error) {
@@ -99,6 +117,12 @@ func (s *AsyncSender) SendAccountRequest(ctx context.Context, req *pluginv1.Send
 	}
 
 	req.Background = true
+	if req.Headers == nil {
+		req.Headers = make(map[string]string, 1)
+	}
+	if req.Headers[codexprim.InternalTLSProfileHeader] == "" {
+		req.Headers[codexprim.InternalTLSProfileHeader] = (persona.Persona{}).TLSProfile()
+	}
 	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
@@ -110,13 +134,7 @@ func (s *AsyncSender) SendAccountRequest(ctx context.Context, req *pluginv1.Send
 	}()
 	resp, err := pluginsdk.SendAccountRequest(rctx, s.host, req)
 	if err == nil && resp != nil && req.GetAccountId() > 0 && simstate.IsChatGPTCookieTarget(req.GetUrl(), s.chatgptHost) {
-		var setCookies []string
-		for k, hv := range resp.GetHeaders() {
-			if strings.EqualFold(k, "set-cookie") && strings.TrimSpace(hv) != "" {
-				setCookies = append(setCookies, hv)
-			}
-		}
-		if len(setCookies) > 0 {
+		if setCookies := codexprim.ExtractSetCookieHeaders(resp.GetHeaders()); len(setCookies) > 0 {
 			proxyFP := "direct"
 			if obsCtx, ok := simstate.ParseObsContext(req.GetHeaders()[ObsHeaderName]); ok && obsCtx.ProxyFP != "" {
 				proxyFP = obsCtx.ProxyFP
@@ -140,10 +158,11 @@ func (s *AsyncSender) BuildWhamHeaders(
 		ua = auth.Persona.WhamUserAgent
 	}
 	h := map[string]string{
-		"user-agent":    ua,
-		"authorization": "Bearer " + auth.AccessToken,
-		"accept":        "*/*",
-		ObsHeaderName:   (simstate.ObsContext{AccountID: accountID, ProxyFP: auth.ProxyFP, RequestKind: reqKind}).Encode(),
+		"user-agent":                       ua,
+		"authorization":                    "Bearer " + auth.AccessToken,
+		"accept":                           "*/*",
+		ObsHeaderName:                      (simstate.ObsContext{AccountID: accountID, ProxyFP: auth.ProxyFP, RequestKind: reqKind}).Encode(),
+		codexprim.InternalTLSProfileHeader: auth.Persona.TLSProfile(),
 	}
 	if withOriginator {
 		h["originator"] = cmp.Or(auth.Persona.Originator, codexprim.DefaultOriginator)
@@ -163,12 +182,14 @@ func (s *AsyncSender) BuildWhamHeaders(
 }
 
 // PostOTLPMetrics sends an OTLP/HTTP JSON payload to Statsig without any OAuth token or ChatGPT cookies.
-func (s *AsyncSender) PostOTLPMetrics(ctx context.Context, accountID int64, body []byte) (*pluginv1.ExecutionHTTPResponse, error) {
+func (s *AsyncSender) PostOTLPMetrics(ctx context.Context, accountID int64, p persona.Persona, body []byte) (*pluginv1.ExecutionHTTPResponse, error) {
 	headers := map[string]string{
-		StatsigOTLPAPIKeyHeader: StatsigOTLPAPIKey,
-		"content-type":          "application/json",
-		"user-agent":            OtelExporterUA,
-		"accept":                "*/*",
+		StatsigOTLPAPIKeyHeader:            StatsigOTLPAPIKey,
+		"content-type":                     "application/json",
+		"user-agent":                       OtelExporterUA,
+		"accept":                           "*/*",
+		ObsHeaderName:                      (simstate.ObsContext{AccountID: accountID, ProxyFP: codexprim.ProxyFingerprint(p.ProxyURL), RequestKind: "otlp_metrics"}).Encode(),
+		codexprim.InternalTLSProfileHeader: p.TLSProfile(),
 	}
 	return s.SendAccountRequest(ctx, &pluginv1.SendAccountRequestRequest{
 		AccountId: accountID, Method: http.MethodPost, Url: s.statsigOTLP,
