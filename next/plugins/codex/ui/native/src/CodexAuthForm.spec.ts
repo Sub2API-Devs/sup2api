@@ -314,8 +314,13 @@ describe('CodexAuthForm: structured upstream identity', () => {
     const id1 = installInput(w)
     expect(UUID_V4.test(id1)).toBe(true)
 
-    // Switch to Dedicated preset -> Linux · CLI
-    await pickMode(w, 'dedicated')
+    // Switch to Dedicated preset -> pin Math.random() = 0 to deterministically select Linux · CLI
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      await pickMode(w, 'dedicated')
+    } finally {
+      randSpy.mockRestore()
+    }
     await w.setProps({ modelValue: lastValue(w) })
 
     await w.get('[data-testid="codex-device-start"]').trigger('click')

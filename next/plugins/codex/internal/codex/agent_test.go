@@ -521,4 +521,13 @@ func TestBuildUpstreamTLSProfileAndKeepAlive(t *testing.T) {
 	if _, has := wsHD["x-sub2api-codex-conn-reuse"]; has {
 		t.Fatalf("ws handshake must not emit x-sub2api-codex-conn-reuse: %v", wsHD)
 	}
+
+	// ValidateSettings normalizes uppercase/hyphen tls_profile consistently with ValidateCredentials.
+	normResp, err := h.ValidateSettings(`{"tls_profile":"WINDOWS-RUSTLS-H1"}`, nil)
+	if err != nil || len(normResp.GetErrors()) != 0 {
+		t.Fatalf("ValidateSettings(WINDOWS-RUSTLS-H1) failed: %v %v", normResp.GetErrors(), err)
+	}
+	if !strings.Contains(normResp.GetNormalizedConfigJson(), `"windows_rustls_h1"`) {
+		t.Fatalf("expected normalized windows_rustls_h1, got %q", normResp.GetNormalizedConfigJson())
+	}
 }

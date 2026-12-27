@@ -94,6 +94,7 @@ func (s *Simulator) Init(ctx context.Context, host pluginsdk.Host) error {
 	})
 	defAgent := (account.Credentials{}).ResolveAgent(s.settings())
 	svc.OnPluginIdentityConfigured(defAgent.UserAgent, defAgent.Originator)
+	svc.SetHTTPKeepAlive(s.settings().EffectiveHTTPKeepAlive())
 	if prev := s.svc.Swap(svc); prev != nil {
 		_ = prev.Shutdown(ctx)
 	}
@@ -112,6 +113,7 @@ func (s *Simulator) Configure(ctx context.Context, settings *persona.Settings) {
 	}
 	defAgent := (account.Credentials{}).ResolveAgent(settings)
 	svc.OnPluginIdentityConfigured(defAgent.UserAgent, defAgent.Originator)
+	svc.SetHTTPKeepAlive(settings.EffectiveHTTPKeepAlive())
 	if !settings.EffectiveTelemetryEnabled() {
 		svc.StopAllOwners(ctx)
 	}

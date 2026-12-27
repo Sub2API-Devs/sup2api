@@ -137,3 +137,45 @@ pub(crate) fn build_bridge_request_spec(
     }
     (spec, obs_ctx)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_bridge_request_spec_parses_and_strips_tls_and_conn_reuse_headers() {
+        let raw = HttpRequestSpec {
+            method: "POST".into(),
+            url: "https://chatgpt.com/backend-api/codex/responses".into(),
+            headers: vec![
+                ("content-type".into(), "application/json".into()),
+                (TLS_PROFILE_HEADER.into(), "MACOS-RUSTLS-H2".into()),
+                (CONN_REUSE_HEADER.into(), "true".into()),
+            ],
+            ..Default::default()
+        };
+        let (spec, _) = build_bridge_request_spec(raw, true);
+        assert_eq!(spec.tls_profile, TlsProfile::MacosRustlsH2);
+        assert!(spec.reuse_connections);
+        assert!(!spec
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(TLS_PROFILE_HEADER)
+                || k.eq_ignore_ascii_case(CONN_REUSE_HEADER)));
+
+        let invalid = HttpRequestSpec {
+            method: "POST".into(),
+            url: "https://chatgpt.com/backend-api/codex/responses".into(),
+            headers: vec![
+                (TLS_PROFILE_HEADER.into(), "bogus_profile".into()),
+                (CONN_REUSE_HEADER.into(), "false".into()),
+            ],
+            tls_profile: TlsProfile::WindowsRustlsH1,
+            reuse_connections: true,
+            ..Default::default()
+        };
+        let (spec2, _) = build_bridge_request_spec(invalid, true);
+        assert_eq!(spec2.tls_profile, TlsProfile::WindowsRustlsH1);
+        assert!(!spec2.reuse_connections);
+    }
+}

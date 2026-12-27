@@ -219,14 +219,12 @@ func (s *Service) credentialsFromToken(tr TokenResponse, call RouteCall) Credent
 	}
 	ua := call.FormUserAgent
 	orig := call.FormOriginator
-	tlsProfile := codexprim.TLSProfileForUserAgent(ua)
-	if ua == "" && orig == "" {
-		if s.settings().EffectiveAutoRandomDevice() {
-			ag, tp := persona.PickRandomWeightedAgent()
-			ua, orig, tlsProfile = ag.UserAgent, ag.Originator, tp
-		} else {
-			tlsProfile = ""
-		}
+	var tlsProfile string
+	if ua != "" {
+		tlsProfile = codexprim.TLSProfileForUserAgent(ua)
+	} else if orig == "" && s.settings().EffectiveAutoRandomDevice() {
+		ag, tp := persona.PickRandomWeightedAgent()
+		ua, orig, tlsProfile = ag.UserAgent, ag.Originator, tp
 	}
 	return Credentials{
 		AccessToken:      strings.TrimSpace(tr.AccessToken),

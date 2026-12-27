@@ -95,6 +95,9 @@ type Service struct {
 	shutdownErr  error
 }
 
+// SetHTTPKeepAlive propagates http_keep_alive into background /wham/* and /codex/models headers.
+func (s *Service) SetHTTPKeepAlive(enabled bool) { s.sender.SetHTTPKeepAlive(enabled) }
+
 // New constructs a bgtelemetry Service without spawning background goroutines until traffic arrives.
 func New(cfg Config) *Service {
 	chatgptBase, chatgptHost := codexprim.NormalizeChatGPTBase(cmp.Or(strings.TrimSpace(cfg.Endpoints.ChatGPT), DefaultChatGPTBase))

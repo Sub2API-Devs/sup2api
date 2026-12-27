@@ -199,6 +199,12 @@ func ValidateCredentials(in *pluginv1.ValidateCredentialsRequest) *pluginv1.Vali
 	if bad := m.checkStrings(); bad != nil {
 		return bad
 	}
+	if tp, _ := m.str("tls_profile"); tp != "" {
+		if norm := codexprim.NormalizeTLSProfile(tp); norm != "" && norm != tp {
+			m["tls_profile"] = norm
+			changed = true
+		}
+	}
 	expChanged, bad := m.normalizeExpiresAt()
 	if bad != nil {
 		return bad

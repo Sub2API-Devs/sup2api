@@ -292,6 +292,12 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 			}
 		}
 	}
+	if tp, ok := m["tls_profile"].(string); ok && tp != "" {
+		if norm := codexprim.NormalizeTLSProfile(tp); norm != "" && norm != tp {
+			m["tls_profile"] = norm
+			trimmed = true
+		}
+	}
 	if err := fieldcheck.Check(SettingsRules, m).Err(); err != nil {
 		return nil, nil, err
 	}

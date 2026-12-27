@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -148,6 +149,7 @@ func (s *AsyncSender) BuildWhamHeaders(
 	if auth.Persona.TLSProfile != "" {
 		h[codexprim.TLSProfileHeader] = auth.Persona.TLSProfile
 	}
+	h[codexprim.ConnReuseHeader] = strconv.FormatBool(s.httpKeepAlive.Load())
 	if withOriginator {
 		h["originator"] = cmp.Or(auth.Persona.Originator, codexprim.DefaultOriginator)
 	}
