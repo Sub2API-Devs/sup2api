@@ -337,21 +337,26 @@ pub(crate) fn scan_top_level_json_object(b: &[u8]) -> Option<TopLevelJsonScan> {
     (skip_json_ws(b, scan.close_brace_pos + 1) == b.len()).then_some(scan)
 }
 
-pub(crate) fn decode_json_str_span<'a>(
-    text: &'a str,
-    span: Option<(usize, usize)>,
-) -> Option<Cow<'a, str>> {
-    let (s, e) = span?;
-    let bytes = text.as_bytes();
+pub(crate) fn decode_json_bytes_span(bytes: &[u8], span: (usize, usize)) -> Option<Cow<'_, str>> {
+    let (s, e) = span;
     if e < s + 2 || bytes.get(s) != Some(&b'"') || bytes.get(e - 1) != Some(&b'"') {
         return None;
     }
     if !bytes[s + 1..e - 1].contains(&b'\\') {
-        return Some(Cow::Borrowed(&text[s + 1..e - 1]));
+        return std::str::from_utf8(&bytes[s + 1..e - 1])
+            .ok()
+            .map(Cow::Borrowed);
     }
-    serde_json::from_str::<String>(&text[s..e])
+    serde_json::from_slice::<String>(&bytes[s..e])
         .ok()
         .map(Cow::Owned)
+}
+
+pub(crate) fn decode_json_str_span<'a>(
+    text: &'a str,
+    span: Option<(usize, usize)>,
+) -> Option<Cow<'a, str>> {
+    decode_json_bytes_span(text.as_bytes(), span?)
 }
 
 /// Extracts the top-level `"type"` string from a JSON object payload in a single

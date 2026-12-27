@@ -2220,12 +2220,12 @@ async fn mid_stream_400_disconnect_and_retry_header_preservation() {
         902,
         vec![
             (RECTIFY_ENCRYPTED_HEADER, "1"),
-            ("version", "0.179.0"),
+            ("version", "0.180.0"),
             ("chatgpt-account-id", "acct-hdr-check"),
             ("originator", "codex-tui"),
             (
                 "user-agent",
-                "codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color",
+                "codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color",
             ),
             ("session-id", "019c0000-0000-7000-8000-000000000001"),
             ("thread-id", "019c0000-0000-7000-8000-000000000001"),
@@ -2257,5 +2257,178 @@ async fn mid_stream_400_disconnect_and_retry_header_preservation() {
     assert_eq!(
         captured_hdrs[0], captured_hdrs[1],
         "retry wire headers (excluding content-length) must match initial attempt identically"
+    );
+}
+
+#[tokio::test]
+async fn rectify_preserves_400_set_cookie_strips_predecessor_response_ids_and_emits_turn_done_metrics(
+) {
+    let seen = Arc::new(Mutex::new(Vec::<CapturedUpstreamReq>::new()));
+    let seen_up = seen.clone();
+
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = upstream.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = upstream.accept().await {
+            let seen_conn = seen_up.clone();
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let seen_req = seen_conn.clone();
+                    async move {
+                        let headers = req.headers().clone();
+                        let raw = req.into_body().collect().await.unwrap().to_bytes();
+                        let decoded = decode_upstream_wire_body(&headers, &raw);
+                        let call_no = {
+                            let mut g = seen_req.lock().unwrap();
+                            g.push(CapturedUpstreamReq {
+                                headers,
+                                decoded_body: decoded.clone(),
+                            });
+                            g.len()
+                        };
+                        if call_no == 1 {
+                            tokio::time::sleep(Duration::from_millis(45)).await;
+                            let mut r = json_error_response(
+                                400,
+                                &json!({ "detail": REAL_ONLINE_ERROR_MSG }),
+                            );
+                            r.headers_mut().append(
+                                header::SET_COOKIE,
+                                HeaderValue::from_static(
+                                    "__cf_bm=rotated_on_400; Path=/; HttpOnly; Secure",
+                                ),
+                            );
+                            Ok::<_, Infallible>(r)
+                        } else {
+                            let sse = concat!(
+                                "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ok_2\"}}\n\n",
+                                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+                                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ok_2\"}}\n\n"
+                            );
+                            let mut r = Response::new(full_body(sse));
+                            r.headers_mut().insert(
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("text/event-stream"),
+                            );
+                            r.headers_mut().append(
+                                header::SET_COOKIE,
+                                HeaderValue::from_static("__oailb=lb_on_200; Path=/"),
+                            );
+                            Ok::<_, Infallible>(r)
+                        }
+                    }
+                });
+                let _ = ServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tcp), svc)
+                    .await;
+            });
+        }
+    });
+
+    let (tap, mut tap_rx) = wire_tap::WireTap::with_channel(16);
+    let bridge_addr = spawn_bridge(BridgeState::new(
+        TEST_BRIDGE_TOKEN.into(),
+        CodexHttpPool::new_bridge(),
+        tap,
+    ))
+    .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let samp_id = "550e8400-e29b-41d4-a716-446655440099";
+    let req_body = serde_json::to_vec(&json!({
+        "model": "gpt-6.3-astra",
+        "stream": true,
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hello"}]},
+            {"id": REAL_ONLINE_ITEM_ID, "type": "agent_message", "content": [
+                {"type": "input_text", "text": "prior"},
+                {"type": "encrypted_content", "encrypted_content": FERNET_A}
+            ]}
+        ],
+        "client_metadata": {
+            "turn_id": "turn-rect-1",
+            "x-codex-turn-metadata": json!({
+                "turn_id": "turn-rect-1",
+                "request_kind": "turn",
+                "sampling_request_id": samp_id,
+                "predecessor_response_ids": ["resp_0123456789abcdef0123456789abcdef"]
+            }).to_string()
+        }
+    }))
+    .unwrap();
+
+    let spec = make_responses_spec(
+        up_addr,
+        933,
+        vec![
+            (RECTIFY_ENCRYPTED_HEADER, "1"),
+            ("cookie", "__cf_bm=old_bm; _cfuvid=keep_uv"),
+        ],
+    );
+    let resp = client
+        .post(format!("http://{bridge_addr}/http"))
+        .header(HEADER_BRIDGE_TOKEN, TEST_BRIDGE_TOKEN)
+        .header(
+            HEADER_BRIDGE_META,
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()),
+        )
+        .body(req_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(decode_bridge_resp_meta(&resp).status, 200);
+    let body_txt = resp.text().await.unwrap();
+    assert!(body_txt.contains("response.completed"));
+
+    // 1. Retry request merged Set-Cookie from 400 AND removed predecessor_response_ids while
+    //    keeping sampling_request_id intact.
+    let captured = seen.lock().unwrap().clone();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(
+        captured[0].headers.get(header::COOKIE).unwrap(),
+        "__cf_bm=old_bm; _cfuvid=keep_uv"
+    );
+    assert_eq!(
+        captured[1].headers.get(header::COOKIE).unwrap(),
+        "__cf_bm=rotated_on_400; _cfuvid=keep_uv"
+    );
+    let retry_doc: Value = serde_json::from_slice(&captured[1].decoded_body).unwrap();
+    let retry_tm: Value = serde_json::from_str(
+        retry_doc["client_metadata"]["x-codex-turn-metadata"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        retry_tm.get("predecessor_response_ids").is_none(),
+        "predecessor_response_ids must be stripped on rectified retry: {retry_tm}"
+    );
+    assert_eq!(retry_tm["sampling_request_id"], samp_id);
+
+    // 2. Emitted `headers` observation includes BOTH the 400 Set-Cookie and the 200 Set-Cookie,
+    //    and `turn_done` includes `retry_count: 1`, `rectified_enc_hashes`, and final-attempt timings.
+    let mut events = Vec::new();
+    while let Ok(line) = tap_rx.try_recv() {
+        events.push(serde_json::from_slice::<Value>(&line[..line.len() - 1]).unwrap());
+    }
+    let hdr_ev = events.iter().find(|e| e["kind"] == "headers").unwrap();
+    assert_eq!(
+        hdr_ev["set_cookies"],
+        json!([
+            "__cf_bm=rotated_on_400; Path=/; HttpOnly; Secure",
+            "__oailb=lb_on_200; Path=/"
+        ])
+    );
+    let done_ev = events.iter().find(|e| e["kind"] == "turn_done").unwrap();
+    assert_eq!(done_ev["retry_count"], 1);
+    let expected_hash = crate::scope::short_sha256_hex(FERNET_A.as_bytes());
+    assert_eq!(expected_hash.len(), 32);
+    assert_eq!(done_ev["rectified_enc_hashes"], json!([expected_hash]));
+    let connect_ms = done_ev["connect_ms"].as_u64().unwrap();
+    let ttft_ms = done_ev["ttft_ms"].as_u64().unwrap();
+    let duration_ms = done_ev["duration_ms"].as_u64().unwrap();
+    assert!(
+        connect_ms < 40 && ttft_ms < 40 && duration_ms >= 40,
+        "connect_ms ({connect_ms}) and ttft_ms ({ttft_ms}) must reflect final retry attempt while duration_ms ({duration_ms}) spans overall request"
     );
 }

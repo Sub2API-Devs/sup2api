@@ -10,6 +10,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
@@ -87,14 +88,17 @@ func classifyWithService(
 	}
 	e := parseUpstreamError(in.GetBodyPrefix())
 	if rule, code, ok := forbiddenRule(in, e); ok {
-		resp := withClientCode(basePolicy.With(rule).Classify(now, in), in)
+		resp := withClientCode(basePolicy.With(rule).Classify(now, in), e)
 		if clientCodeRE.MatchString(code) {
 			resp.ClientErrorCode = code
 		}
 		return resp, nil
 	}
 	if rule, ok := modelNotFoundRule(in, e); ok {
-		return withClientCode(basePolicy.With(rule).Classify(now, in), in), nil
+		return withClientCode(basePolicy.With(rule).Classify(now, in), e), nil
+	}
+	if resp, ok := classifyImageRateLimit429(in, e, quotaHeaders, now); ok {
+		return resp, nil
 	}
 
 	l, ok := terminalLimit(in, e, quotaHeaders, now)
@@ -102,17 +106,17 @@ func classifyWithService(
 		if s != nil && id > 0 && in.GetStatus() == http.StatusTooManyRequests {
 			policy := s.ResolvePolicy(id)
 			if policy.EffectiveAutoCredits && s.hasUsableCreditsFor429(ctx, id, in.GetHeaders()) {
-				return withClientCode(markWSSession(basePolicy.Classify(now, in), in), in), nil
+				return withClientCode(markWSSession(basePolicy.Classify(now, in), in.GetStatus(), e), e), nil
 			}
 		}
 		until, full := UsedUpUntil(quotaHeaders, in, now)
 		if !full {
-			return withClientCode(markWSSession(basePolicy.Classify(now, in), in), in), nil
+			return withClientCode(markWSSession(basePolicy.Classify(now, in), in.GetStatus(), e), e), nil
 		}
 		l = rateLimitWindow{reason: UsageLimitReason, until: until, src: "x-codex window reset"}
 	}
 
-	resp := withClientCode(classifyLimit(in, l, now), in)
+	resp := withClientCode(classifyLimit(in, l, now), e)
 	if s != nil && id > 0 && l.reason == UsageLimitReason {
 		if reset7dUnix, ok7d := s.extractFull7dResetFor429(in, quotaHeaders, l, now); ok7d {
 			if _, suppress := s.triggerOrInspectAutoReset(ctx, id, reset7dUnix, now.Unix()); suppress {
@@ -139,13 +143,13 @@ func parseHeaderBool(v string) (val, ok bool) {
 }
 
 func (s *Service) hasUsableCreditsFor429(ctx context.Context, id int64, headers map[string]string) bool {
-	if unlim, ok := parseHeaderBool(lookupHeader(headers, "x-codex-credits-unlimited")); ok && unlim {
+	if unlim, ok := parseHeaderBool(codexprim.LookupHeaderCI(headers, "x-codex-credits-unlimited")); ok && unlim {
 		return true
 	}
-	hdrBal := strings.TrimSpace(lookupHeader(headers, "x-codex-credits-balance"))
+	hdrBal := strings.TrimSpace(codexprim.LookupHeaderCI(headers, "x-codex-credits-balance"))
 	balKnown := hdrBal != ""
 	balPos := balKnown && parseBalancePositive(hdrBal)
-	if has, ok := parseHeaderBool(lookupHeader(headers, "x-codex-credits-has-credits")); ok {
+	if has, ok := parseHeaderBool(codexprim.LookupHeaderCI(headers, "x-codex-credits-has-credits")); ok {
 		if !has {
 			return false
 		}
@@ -168,7 +172,7 @@ func (s *Service) extractFull7dResetFor429(
 	nowUnix := now.Unix()
 	var readings []manifest.QuotaReading
 	if len(quotaHeaders) > 0 {
-		get := func(name string) string { return lookupHeader(in.GetHeaders(), strings.ToLower(name)) }
+		get := func(name string) string { return codexprim.LookupHeaderCI(in.GetHeaders(), strings.ToLower(name)) }
 		readings = manifest.ReadQuotaHeaders(quotaHeaders, get, now)
 	}
 	for _, r := range readings {
@@ -220,15 +224,14 @@ func (s *Service) observed7dKnownUnder100(id, nowUnix int64) bool {
 	return false
 }
 
-func markWSSession(resp *pluginv1.ClassifyErrorResponse, in *pluginv1.ClassifyErrorRequest) *pluginv1.ClassifyErrorResponse {
-	if in.GetStatus() > 0 && slices.Contains(wsSessionCodes, parseUpstreamError(in.GetBodyPrefix()).Code) {
+func markWSSession(resp *pluginv1.ClassifyErrorResponse, status int32, e classify.Error) *pluginv1.ClassifyErrorResponse {
+	if status > 0 && slices.Contains(wsSessionCodes, e.Code) {
 		resp.LocalFailure = true
 	}
 	return resp
 }
 
-func withClientCode(resp *pluginv1.ClassifyErrorResponse, in *pluginv1.ClassifyErrorRequest) *pluginv1.ClassifyErrorResponse {
-	e := parseUpstreamError(in.GetBodyPrefix())
+func withClientCode(resp *pluginv1.ClassifyErrorResponse, e classify.Error) *pluginv1.ClassifyErrorResponse {
 	code := e.Code
 	if code == "" {
 		switch e.Type {

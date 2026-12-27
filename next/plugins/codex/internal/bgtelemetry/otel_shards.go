@@ -188,19 +188,27 @@ func (b *ShardBuffer) FlushLocalShardsAndDirty(ctx context.Context) error {
 	}
 	var firstShardErr error
 	for acctID, byMin := range drained {
-		for minEpoch, delta := range byMin {
-			if err := b.mergeShardDeltaToKV(ctx, acctID, minEpoch, delta); err != nil {
-				if firstShardErr == nil {
-					firstShardErr = err
-				}
-				b.restoreUnflushed(acctID, minEpoch, delta)
-			}
+		if err := b.flushAccountDrainedShards(ctx, acctID, byMin); err != nil && firstShardErr == nil {
+			firstShardErr = err
 		}
 	}
 	if firstShardErr != nil {
 		return firstShardErr
 	}
 	return dirtyErr
+}
+
+func (b *ShardBuffer) flushAccountDrainedShards(ctx context.Context, acctID int64, byMin map[int64]*OtelMinuteShard) error {
+	var firstErr error
+	for minEpoch, delta := range byMin {
+		if err := b.mergeShardDeltaToKV(ctx, acctID, minEpoch, delta); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			b.restoreUnflushed(acctID, minEpoch, delta)
+		}
+	}
+	return firstErr
 }
 
 // ClaimOrUpdateExportedShard conditionally deletes key or writes back any late SubtractExported delta

@@ -30,33 +30,23 @@ func (s *AccountPoolState) resolveNonSlotThreadWithDepth(
 		s.SessionRoutes = make(map[string]SessionRoute)
 	}
 	parentTs := plausibleUUIDv7TsAt(avoidParentID, nowMs)
-	if routeKey != "" {
-		r, ok := s.SessionRoutes[routeKey]
-		if ok && r.SlotIdx == -1 && r.ID != "" && (avoidParentID == "" || !strings.EqualFold(r.ID, avoidParentID)) && nowMs < r.ExpiresAtMs {
-			if (parentTs == 0 || UUIDv7TimestampMs(r.ID) >= parentTs) && (maxThreadTsMs <= 0 || UUIDv7TimestampMs(r.ID) <= maxThreadTsMs) {
-				if depth > 0 && r.Depth != depth {
-					r.Depth = depth
-					s.SessionRoutes[routeKey] = r
-					return r.ID, false, true, true
-				}
-				return r.ID, false, true, false
-			}
-		}
+	if hitID, hit, ch := s.tryHitNonSlotRoute(routeKey, avoidParentID, parentTs, maxThreadTsMs, depth, nowMs); hit {
+		return hitID, false, true, ch
 	}
 	s.pruneSessionRoutesAt(nowMs)
 
 	var newID string
 	if allowPassthrough && isNonFutureUUIDv7At(rawCandidate, nowMs) &&
 		(avoidParentID == "" || !strings.EqualFold(rawCandidate, avoidParentID)) &&
-		!s.sessionSlotUsesID(rawCandidate) && UUIDv7TimestampMs(rawCandidate) >= parentTs &&
+		!s.sessionThreadUsesID(rawCandidate) && UUIDv7TimestampMs(rawCandidate) >= parentTs &&
 		(maxThreadTsMs <= 0 || UUIDv7TimestampMs(rawCandidate) <= maxThreadTsMs) {
 		newID = strings.ToLower(strings.TrimSpace(rawCandidate))
 	} else if maxThreadTsMs >= minPoolUUIDv7Ms {
-		newID = MintDistinctUUIDv7(avoidParentID, maxThreadTsMs)
+		newID = s.mintUniqueThreadUUID(avoidParentID, maxThreadTsMs)
 	} else {
-		newID = MintDistinctUUIDv7(avoidParentID, max(nowMs, s.SessionLastTs+1, parentTs+1))
+		newID = s.mintUniqueThreadUUID(avoidParentID, max(nowMs, s.SessionLastTs+1, parentTs+1))
 	}
-	s.SessionLastTs = max(s.SessionLastTs, UUIDv7TimestampMs(newID))
+	s.SessionLastTs = clampTurnLastTs(s.SessionLastTs, UUIDv7TimestampMs(newID), max(nowMs, s.SessionLastTs+1, parentTs+1))
 	if routeKey != "" {
 		s.SessionRoutes[routeKey] = SessionRoute{
 			SlotIdx: -1, ID: newID, SeenAtMs: nowMs, ExpiresAtMs: nowMs + max(ttlMs, int64(30*60_000)), Depth: depth,
@@ -65,25 +55,54 @@ func (s *AccountPoolState) resolveNonSlotThreadWithDepth(
 	return newID, true, false, true
 }
 
-func (s *AccountPoolState) canSatisfyWindowAndHistoryL1(threadID string, winNum int, histInit string) bool {
-	if threadID == "" || (winNum <= 0 && histInit == "") {
+func (s *AccountPoolState) tryHitNonSlotRoute(
+	routeKey, avoidParentID string, parentTs, maxThreadTsMs int64, depth int, nowMs int64,
+) (string, bool, bool) {
+	if routeKey == "" {
+		return "", false, false
+	}
+	r, ok := s.SessionRoutes[routeKey]
+	if !ok || r.SlotIdx != -1 || r.ID == "" || (avoidParentID != "" && strings.EqualFold(r.ID, avoidParentID)) || nowMs >= r.ExpiresAtMs {
+		return "", false, false
+	}
+	idTs := UUIDv7TimestampMs(r.ID)
+	if (parentTs > 0 && idTs < parentTs) || (maxThreadTsMs > 0 && idTs > maxThreadTsMs) {
+		return "", false, false
+	}
+	if depth > 0 && r.Depth != depth {
+		r.Depth = depth
+		s.SessionRoutes[routeKey] = r
+		return r.ID, true, true
+	}
+	return r.ID, true, false
+}
+
+func (s *AccountPoolState) canSatisfyWindowAndHistoryL1(threadID string, winNum int, histInit string, isPrewarm bool) bool {
+	hi := normalizeHistoryInit(histInit)
+	if isPrewarm {
+		hi = ""
+	}
+	if threadID == "" || (winNum <= 0 && hi == "") {
 		return true
 	}
 	for _, sl := range s.SessionSlots {
 		if sl != nil && strings.EqualFold(sl.ID, threadID) {
-			return winNum <= sl.MaxWindowNumber && (histInit == "" || sl.HistoryInit != "")
+			return winNum <= sl.MaxWindowNumber && (hi == "" || sl.HistoryInit != "")
 		}
 	}
 	for _, r := range s.SessionRoutes {
 		if r.SlotIdx == -1 && strings.EqualFold(r.ID, threadID) {
-			return winNum <= r.MaxWindowNumber && (histInit == "" || r.HistoryInit != "")
+			return winNum <= r.MaxWindowNumber && (hi == "" || r.HistoryInit != "")
 		}
 	}
 	return true
 }
 
-func (s *AccountPoolState) syncWindowAndHistory(threadID string, winNum int, histInit string) (int, string, bool) {
-	hi := strings.TrimSpace(histInit)
+func (s *AccountPoolState) syncWindowAndHistory(threadID string, winNum int, histInit string, isPrewarm bool) (int, string, bool) {
+	hi := normalizeHistoryInit(histInit)
+	if isPrewarm {
+		hi = ""
+	}
 	if threadID == "" {
 		return max(winNum, 0), hi, false
 	}
@@ -133,26 +152,14 @@ func (s *AccountPoolState) isThreadFirstTurnClaimed(threadID string) bool {
 	return true
 }
 
-func (s *AccountPoolState) touchDispatchedThread(threadID string, nowMs int64, markInFlight, claimFirstTurn bool) (bool, bool) {
+func (s *AccountPoolState) touchDispatchedThread(threadID, activeTurnID string, nowMs int64, markInFlight, claimFirstTurn bool) (bool, bool) {
 	if threadID == "" {
 		return false, false
 	}
-	var claimedFirst, changed bool
+	actTurn := strings.TrimSpace(activeTurnID)
 	for _, sl := range s.SessionSlots {
 		if sl != nil && strings.EqualFold(sl.ID, threadID) {
-			sl.LastSeenAtMs = max(sl.LastSeenAtMs, nowMs)
-			if markInFlight {
-				nextInf := nowMs + SessionSlotInFlightMs
-				if sl.InFlightUntilMs == 0 || nextInf-sl.InFlightUntilMs >= 5_000 {
-					sl.InFlightUntilMs, changed = nextInf, true
-				} else if sl.InFlightUntilMs < nextInf {
-					sl.InFlightUntilMs = nextInf
-				}
-			}
-			if claimFirstTurn && !sl.FirstTurnClaimed {
-				sl.FirstTurnClaimed, claimedFirst, changed = true, true, true
-			}
-			return claimedFirst, changed
+			return touchSessionSlotDispatched(sl, actTurn, nowMs, markInFlight, claimFirstTurn)
 		}
 	}
 	for k, r := range s.SessionRoutes {
@@ -168,15 +175,35 @@ func (s *AccountPoolState) touchDispatchedThread(threadID string, nowMs int64, m
 	return false, false
 }
 
-// RollbackFirstTurnClaimed clears FirstTurnClaimed and InFlightUntilMs on local transport failure (status == 0).
+func touchSessionSlotDispatched(sl *SessionSlot, actTurn string, nowMs int64, markInFlight, claimFirstTurn bool) (bool, bool) {
+	var claimedFirst, changed bool
+	sl.LastSeenAtMs = max(sl.LastSeenAtMs, nowMs)
+	if markInFlight {
+		if actTurn != "" && sl.ActiveTurnID != actTurn {
+			sl.ActiveTurnID, changed = actTurn, true
+		}
+		nextInf := nowMs + SessionSlotInFlightMs
+		if sl.InFlightUntilMs == 0 || nextInf-sl.InFlightUntilMs >= 5_000 {
+			sl.InFlightUntilMs, changed = nextInf, true
+		} else if sl.InFlightUntilMs < nextInf {
+			sl.InFlightUntilMs = nextInf
+		}
+	}
+	if claimFirstTurn && !sl.FirstTurnClaimed {
+		sl.FirstTurnClaimed, claimedFirst, changed = true, true, true
+	}
+	return claimedFirst, changed
+}
+
+// RollbackFirstTurnClaimed clears FirstTurnClaimed, InFlightUntilMs, and ActiveTurnID on local transport failure (status == 0).
 func (s *AccountPoolState) RollbackFirstTurnClaimed(threadID string) bool {
 	if threadID == "" {
 		return false
 	}
 	changed := false
 	for _, sl := range s.SessionSlots {
-		if sl != nil && strings.EqualFold(sl.ID, threadID) && (sl.FirstTurnClaimed || sl.InFlightUntilMs != 0) {
-			sl.FirstTurnClaimed, sl.InFlightUntilMs, changed = false, 0, true
+		if sl != nil && strings.EqualFold(sl.ID, threadID) && (sl.FirstTurnClaimed || sl.InFlightUntilMs != 0 || sl.ActiveTurnID != "") {
+			sl.FirstTurnClaimed, sl.InFlightUntilMs, sl.ActiveTurnID, changed = false, 0, "", true
 		}
 	}
 	for k, r := range s.SessionRoutes {
@@ -188,27 +215,22 @@ func (s *AccountPoolState) RollbackFirstTurnClaimed(threadID string) bool {
 	return changed
 }
 
-// ClearSlotInFlight clears the soft InFlightUntilMs lease on a SessionSlot when turn_done completes.
-func (s *AccountPoolState) ClearSlotInFlight(threadID string) bool {
+// ClearSlotInFlightTurn clears InFlightUntilMs on a SessionSlot only when turnID is empty,
+// sl.ActiveTurnID is empty, or sl.ActiveTurnID matches turnID.
+func (s *AccountPoolState) ClearSlotInFlightTurn(threadID, turnID string) bool {
 	if threadID == "" {
 		return false
 	}
+	tid := strings.TrimSpace(turnID)
 	changed := false
 	for _, sl := range s.SessionSlots {
 		if sl != nil && strings.EqualFold(sl.ID, threadID) && sl.InFlightUntilMs != 0 {
-			sl.InFlightUntilMs, changed = 0, true
+			if tid == "" || sl.ActiveTurnID == "" || strings.EqualFold(sl.ActiveTurnID, tid) {
+				sl.InFlightUntilMs, sl.ActiveTurnID, changed = 0, "", true
+			}
 		}
 	}
 	return changed
-}
-
-func (s *AccountPoolState) sessionSlotUsesID(candidate string) bool {
-	for _, sl := range s.SessionSlots {
-		if sl != nil && strings.EqualFold(sl.ID, candidate) {
-			return true
-		}
-	}
-	return false
 }
 
 func (s *AccountPoolState) pruneSessionRoutesAt(nowMs int64) {

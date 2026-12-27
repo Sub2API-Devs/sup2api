@@ -202,7 +202,7 @@ async fn standalone_pkce_and_device_login_auto_refresh_and_local_gateway_http() 
                             assert_eq!(auth, "Bearer at-refreshed");
                             assert_eq!(
                                 req.headers().get("user-agent").unwrap().to_str().unwrap(),
-                                "custom-codex-ua/0.179.0"
+                                "custom-codex-ua/0.180.0"
                             );
                             assert_eq!(
                                 req.headers()
@@ -259,7 +259,7 @@ async fn standalone_pkce_and_device_login_auto_refresh_and_local_gateway_http() 
 
     let pkce_opts = LoginOptions {
         issuer: issuer.clone(),
-        user_agent: Some("custom-codex-ua/0.179.0".to_string()),
+        user_agent: Some("custom-codex-ua/0.180.0".to_string()),
         installation_id: Some("123e4567-e89b-42d3-a456-426614174000".to_string()),
         port: Some(0),
         no_browser: true,
@@ -299,7 +299,7 @@ async fn standalone_pkce_and_device_login_auto_refresh_and_local_gateway_http() 
         reloaded.installation_id,
         "123e4567-e89b-42d3-a456-426614174000"
     );
-    assert_eq!(reloaded.user_agent, "custom-codex-ua/0.179.0");
+    assert_eq!(reloaded.user_agent, "custom-codex-ua/0.180.0");
 
     let session = Arc::new(AuthSession::new(
         reloaded,
@@ -413,7 +413,7 @@ async fn quota_and_reset_credits_list_and_idempotent_consume_over_cli_and_gatewa
                         );
                         assert_eq!(
                             req.headers().get(header::ACCEPT).unwrap().to_str().unwrap(),
-                            "application/json"
+                            "*/*"
                         );
                         assert_eq!(
                             req.headers()

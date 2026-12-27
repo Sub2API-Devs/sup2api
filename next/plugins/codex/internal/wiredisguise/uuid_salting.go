@@ -1,5 +1,5 @@
 // Package wiredisguise implements pure, stateless single-pass inbound inspection
-// and official codex-rs 0.179.0 wire request/header shaping with zero locks,
+// and official codex-rs 0.180.0 wire request/header shaping with zero locks,
 // zero goroutines, and zero host KV dependencies.
 package wiredisguise
 
@@ -89,23 +89,30 @@ func ResolveEntityUUIDv7(salt string, apiKeyID int64, raw string, explicitTsMs, 
 	return SaltedEntityUUIDv7(salt, apiKeyID, raw, explicitTsMs, nowMs)
 }
 
+func extractPlausibleV7OriginTs(raw string, nowMs int64) (canon string, tsMs int64) {
+	canon = strings.TrimSpace(raw)
+	parsed, ver, ok := codexprim.ParseUUIDBytes(canon)
+	if !ok {
+		return canon, 0
+	}
+	canon = strings.ToLower(canon)
+	if ver != 7 {
+		return canon, 0
+	}
+	origTs := int64(parsed[0])<<40 | int64(parsed[1])<<32 | int64(parsed[2])<<24 |
+		int64(parsed[3])<<16 | int64(parsed[4])<<8 | int64(parsed[5])
+	if !isPlausibleTimestampMs(origTs, nowMs) {
+		return canon, 0
+	}
+	if nowMs >= minPlausibleUUIDv7Ms && origTs > nowMs {
+		return canon, nowMs
+	}
+	return canon, origTs
+}
+
 // SaltedEntityUUIDv7 derives a deterministic account- and key-salted UUIDv7.
 func SaltedEntityUUIDv7(salt string, apiKeyID int64, raw string, explicitTsMs, nowMs int64) string {
-	canon := strings.TrimSpace(raw)
-	var tsMs int64
-	if parsed, ver, ok := codexprim.ParseUUIDBytes(canon); ok {
-		canon = strings.ToLower(canon)
-		if ver == 7 {
-			origTs := int64(parsed[0])<<40 | int64(parsed[1])<<32 | int64(parsed[2])<<24 |
-				int64(parsed[3])<<16 | int64(parsed[4])<<8 | int64(parsed[5])
-			if isPlausibleTimestampMs(origTs, nowMs) {
-				tsMs = origTs
-				if nowMs >= minPlausibleUUIDv7Ms && tsMs > nowMs {
-					tsMs = nowMs
-				}
-			}
-		}
-	}
+	canon, tsMs := extractPlausibleV7OriginTs(raw, nowMs)
 	sum := sha256.Sum256([]byte(salt + ":" + strconv.FormatInt(apiKeyID, 10) + ":entity:" + canon))
 	if tsMs == 0 {
 		if isPlausibleTimestampMs(explicitTsMs, nowMs) {
@@ -125,24 +132,96 @@ func SaltedEntityUUIDv7(salt string, apiKeyID int64, raw string, explicitTsMs, n
 	return codexprim.FormatUUID(out)
 }
 
+func deterministicCtxAndTurnDeltas(salt, seed string) (ctxDelta, turnDelta, turnLead int64) {
+	sum := sha256.Sum256([]byte(salt + ":ts_jitter:" + seed))
+	ctxDelta = int64(binary.BigEndian.Uint16(sum[0:2]) % 3)       // 0..2ms
+	turnDelta = 18 + int64(binary.BigEndian.Uint16(sum[2:4])%623) // 18..640ms
+	turnLead = int64(sum[4] % 5)                                  // 0..4ms
+	return ctxDelta, turnDelta, turnLead
+}
+
+// DeterministicTurnTimestamps derives deterministic pseudo-random UUIDv7 timestamps
+// from SHA256(salt + ":ts_jitter:" + seed) with ctx_ts-thr_ts in 0..2ms and
+// turn_ts-ctx_ts in 18..640ms, guaranteeing thr_ts <= ctx_ts <= turn_ts <= nowMs.
+func DeterministicTurnTimestamps(salt, seed string, turnStartedMs, nowMs int64) (thrTs, ctxTs, turnTs int64) {
+	refStartMs := nowMs
+	if turnStartedMs >= minPlausibleUUIDv7Ms {
+		refStartMs = turnStartedMs
+		if nowMs >= minPlausibleUUIDv7Ms && refStartMs > nowMs {
+			refStartMs = nowMs
+		}
+	}
+	if refStartMs < minPlausibleUUIDv7Ms {
+		return 0, 0, 0
+	}
+	ctxDelta, turnDelta, turnLead := deterministicCtxAndTurnDeltas(salt, seed)
+	if turnStartedMs >= minPlausibleUUIDv7Ms {
+		turnLead = 0
+	}
+	turnTs = max(refStartMs-turnLead, minPlausibleUUIDv7Ms)
+	ctxTs = max(turnTs-turnDelta, minPlausibleUUIDv7Ms)
+	thrTs = max(ctxTs-ctxDelta, minPlausibleUUIDv7Ms)
+	return thrTs, ctxTs, turnTs
+}
+
+func deterministicHistoricalGapMs(salt, seed string) int64 {
+	sum := sha256.Sum256([]byte(salt + ":ts_jitter:" + seed))
+	gap := 3200 + int64(binary.BigEndian.Uint32(sum[0:4])%14801) // 3200..18000ms
+	if gap%100 == 0 {
+		nudge := 1 + int64(sum[4]%99)
+		if gap+nudge <= 18000 {
+			gap += nudge
+		} else {
+			gap -= nudge
+		}
+	}
+	return gap
+}
+
+func historicalWindowTimestampMs(salt, threadID string, thrTs int64, winNum int, turnTsMs, nowMs int64) int64 {
+	ctxDelta, _, _ := deterministicCtxAndTurnDeltas(salt, "thr:"+threadID)
+	ts := thrTs + ctxDelta
+	for w := range winNum {
+		ts += deterministicHistoricalGapMs(salt, threadID+":win:"+strconv.Itoa(w))
+	}
+	if nowMs >= minPlausibleUUIDv7Ms && ts > nowMs {
+		ts = max(thrTs, nowMs)
+	}
+	if turnTsMs >= thrTs && ts > turnTsMs {
+		ts = max(thrTs, turnTsMs)
+	}
+	return ts
+}
+
+func historicalTurnTimestampMs(salt, threadID string, thrTs int64, winNum, turnIdx int, nowMs int64) int64 {
+	ctxDelta, turnDelta, _ := deterministicCtxAndTurnDeltas(salt, "thr:"+threadID)
+	ts := thrTs + ctxDelta + turnDelta
+	for w := range winNum {
+		ts += deterministicHistoricalGapMs(salt, threadID+":win:"+strconv.Itoa(w))
+	}
+	for u := range turnIdx {
+		ts += deterministicHistoricalGapMs(salt, threadID+":step:"+strconv.Itoa(u))
+	}
+	if nowMs >= minPlausibleUUIDv7Ms && ts > nowMs {
+		ts = max(thrTs, nowMs)
+	}
+	return ts
+}
+
 func saltedUUIDv4(salt string, apiKeyID int64, domain, raw string) string {
 	canon := strings.TrimSpace(raw)
 	if codexprim.IsValidUUID(canon) {
 		canon = strings.ToLower(canon)
 	}
-	return hashedUUID(salt+":"+strconv.FormatInt(apiKeyID, 10)+":"+domain+":"+canon, 0x40)
+	return codexprim.DeterministicUUIDv4(salt + ":" + strconv.FormatInt(apiKeyID, 10) + ":" + domain + ":" + canon)
 }
 
 func saltedUUIDv5(salt string, apiKeyID int64, raw string) string {
 	canon := strings.ToLower(strings.TrimSpace(raw))
-	return hashedUUID(salt+":"+strconv.FormatInt(apiKeyID, 10)+":uuid5:"+canon, 0x50)
-}
-
-func hashedUUID(seed string, versionNibble byte) string {
-	sum := sha256.Sum256([]byte(seed))
+	sum := sha256.Sum256([]byte(salt + ":" + strconv.FormatInt(apiKeyID, 10) + ":uuid5:" + canon))
 	var b [16]byte
 	copy(b[:], sum[:16])
-	b[6] = (b[6] & 0x0f) | versionNibble
+	b[6] = (b[6] & 0x0f) | 0x50
 	b[8] = (b[8] & 0x3f) | 0x80
 	return codexprim.FormatUUID(b)
 }
@@ -234,21 +313,6 @@ func toASCIIJSON(b []byte) string {
 		fmt.Fprintf(&sb, `\u%04x\u%04x`, r1, r2)
 	}
 	return sb.String()
-}
-
-func inboundHeader(headers map[string]string, name string) string {
-	if len(headers) == 0 {
-		return ""
-	}
-	if v, ok := headers[name]; ok {
-		return strings.TrimSpace(v)
-	}
-	for k, v := range headers {
-		if strings.EqualFold(k, name) {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
 }
 
 func firstNonEmpty(vals ...string) string {

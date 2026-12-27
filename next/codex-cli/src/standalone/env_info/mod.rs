@@ -1,5 +1,5 @@
 //! Host OS, CPU architecture, terminal environment, and `User-Agent` / `sandbox`
-//! resolution aligned with `codex-rs` `rust-v0.179.0`.
+//! resolution aligned with `codex-rs` `rust-v0.180.0`.
 
 mod os_terminal;
 
@@ -13,61 +13,9 @@ pub use os_terminal::detect_terminal_with;
 pub use os_terminal::{detect_arch, detect_os_type_and_version, detect_terminal};
 
 pub const DEFAULT_ORIGINATOR: &str = "codex_cli_rs";
-pub const CODEX_VERSION: &str = "0.179.0";
+pub const CODEX_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ORIGINATOR_OVERRIDE_ENV: &str = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE";
 pub const USER_AGENT_OVERRIDE_ENV: &str = "SUB2API_CODEX_USER_AGENT";
-
-const LINUX_DISTRO_PREFIXES: &[&str] = &[
-    "ubuntu",
-    "debian",
-    "arch",
-    "fedora",
-    "alpine",
-    "rocky",
-    "alma",
-    "redhat",
-    "red hat",
-    "centos",
-    "nixos",
-    "opensuse",
-    "suse",
-    "manjaro",
-    "mint",
-    "pop",
-    "kali",
-    "gentoo",
-    "endeavouros",
-    "cachyos",
-    "zorin",
-    "elementary",
-    "raspbian",
-    "raspberry",
-    "wolfi",
-    "void",
-    "alpaquita",
-    "aosc",
-    "artix",
-    "bluefin",
-    "garuda",
-    "instantos",
-    "mabox",
-    "mariner",
-    "cbl-mariner",
-    "nobara",
-    "uos",
-    "opencloudos",
-    "openeuler",
-    "euleros",
-    "openkylin",
-    "deepin",
-    "kylin",
-    "pikaos",
-    "solus",
-    "ultramarine",
-    "amazon",
-    "oracle",
-    "bazzite",
-];
 
 pub fn resolve_originator(explicit: Option<&str>) -> String {
     if let Ok(env_val) = env::var(ORIGINATOR_OVERRIDE_ENV) {
@@ -137,7 +85,7 @@ fn default_preset_terminal() -> &'static str {
     }
 }
 
-/// Returns the platform sandbox identifier matching `protocol/src/sandbox.rs` in `codex-rs` 0.179.0.
+/// Returns the platform sandbox identifier matching `protocol/src/sandbox.rs` in `codex-rs` 0.180.0.
 pub fn default_sandbox() -> &'static str {
     #[cfg(target_os = "macos")]
     {
@@ -154,39 +102,11 @@ pub fn default_sandbox() -> &'static str {
 }
 
 pub fn explicit_sandbox_for_user_agent(ua: &str) -> Option<&'static str> {
-    let search = match ua.find('/') {
-        Some(slash) => &ua[slash + 1..],
-        None => ua,
-    };
-    let rest = match search.find('(') {
-        Some(open) => &search[open + 1..],
-        None => {
-            let open = ua.find('(')?;
-            &ua[open + 1..]
-        }
-    };
-    let close = rest.find(')')?;
-    let inside = rest[..close].trim();
-    let os_part = inside
-        .split(';')
-        .next()
-        .unwrap_or(inside)
-        .trim()
-        .to_ascii_lowercase();
-    if os_part.starts_with("mac os")
-        || os_part.starts_with("mac_os")
-        || os_part.starts_with("macos")
-        || os_part.starts_with("darwin")
-    {
-        Some("seatbelt")
-    } else if os_part.starts_with("windows") {
-        Some("windows_sandbox")
-    } else if os_part.contains("linux")
-        || LINUX_DISTRO_PREFIXES.iter().any(|p| os_part.starts_with(p))
-    {
-        Some("seccomp")
-    } else {
-        None
+    use crate::os_family::{classify_ua_os_family, UaOsFamily};
+    match classify_ua_os_family(ua)? {
+        UaOsFamily::Windows => Some("windows_sandbox"),
+        UaOsFamily::Linux => Some("seccomp"),
+        UaOsFamily::MacOs => Some("seatbelt"),
     }
 }
 

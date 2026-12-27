@@ -23,19 +23,21 @@ import (
 const (
 	// DefaultTestModel is used by SimulateTest when no model is supplied.
 	DefaultTestModel = "gpt-6-luna"
-	// ImageChatModel is the chat model driving the image_generation tool.
-	ImageChatModel = "gpt-6-luna"
 )
 
 func buildTestTurnIdentity(accID int64, instID, originator, userAgent string, telemetryDisabled bool, nowMs int64) wiredisguise.TurnIdentity {
+	if strings.TrimSpace(instID) == "" && accID <= 0 {
+		instID = codexprim.NewUUIDv4()
+	}
 	salt, baseInstID := wiredisguise.AccountFixedSalt(accID, instID)
 	sb, expSB := wiredisguise.SandboxForUserAgent(userAgent)
-	testThreadID := codexprim.NewUUIDv7At(nowMs - 9)
-	testCtxWinID := codexprim.NewUUIDv7At(nowMs - 4)
-	testTurnID := codexprim.NewUUIDv7At(nowMs)
+	thrTs, ctxTs, turnTs := wiredisguise.DeterministicTurnTimestamps(salt, "test:"+baseInstID, 0, nowMs)
+	testThreadID := codexprim.NewUUIDv7At(thrTs)
+	testCtxWinID := codexprim.NewUUIDv7At(ctxTs)
+	testTurnID := codexprim.NewUUIDv7At(turnTs)
 	return wiredisguise.TurnIdentity{
 		TurnSaltingSpec: wiredisguise.TurnSaltingSpec{
-			Salt: salt, NowMs: nowMs, TurnTimestampMs: nowMs,
+			Salt: salt, NowMs: nowMs, TurnTimestampMs: turnTs,
 			HasExplicitClientTurn: true, TelemetryDisabled: telemetryDisabled,
 			Originator: originator, LogicalThreadID: testThreadID,
 			Sandbox: sb, ExplicitSandbox: expSB,
@@ -45,12 +47,13 @@ func buildTestTurnIdentity(accID int64, instID, originator, userAgent string, te
 			ThreadID: testThreadID, TurnID: testTurnID, SaltedRootTurn: testTurnID,
 			WindowNumber: 0, WindowID: testThreadID + ":0",
 			ContextWindowID: testCtxWinID, PromptCacheKey: testThreadID,
+			PredecessorResponseIDs: []string{}, HasPredecessorResponseIDs: true,
 		},
 	}
 }
 
-// SimulateTest constructs the official 0.179.0 ephemeral test request (ping or
-// ImageChatModel + image_generation tool) and attaches auxiliary cookies/ObsCtx.
+// SimulateTest constructs the official 0.180.0 ephemeral test request (Responses
+// ping or native /backend-api/codex/images/generations) and attaches auxiliary cookies/ObsCtx.
 func (s *Simulator) SimulateTest(
 	ctx context.Context,
 	acc *pluginv1.Account,
@@ -60,33 +63,29 @@ func (s *Simulator) SimulateTest(
 ) (*pluginv1.BuildTestRequestResponse, error) {
 	settings := s.settings()
 	agent := creds.ResolveAgent(settings)
-	model = cmp.Or(strings.TrimSpace(model), DefaultTestModel)
+	rawModel := strings.TrimSpace(model)
+	hasResponsesOrChat := slices.ContainsFunc(protocols, func(p string) bool {
+		return p == wiredisguise.ProtocolResponses || p == wiredisguise.ProtocolChat
+	})
+	hasImages := slices.Contains(protocols, wiredisguise.ProtocolImages)
+	isImageModel := strings.HasPrefix(strings.ToLower(rawModel), "gpt-image")
+	switch {
+	case len(protocols) == 0:
+	case !hasResponsesOrChat && !hasImages:
+		return nil, status.Errorf(codes.FailedPrecondition, "no test request for protocols %v", protocols)
+	case hasImages && (!hasResponsesOrChat || isImageModel):
+		return s.SimulateImageTest(ctx, acc, creds, cmp.Or(rawModel, DefaultImageModel))
+	}
+	model = cmp.Or(rawModel, DefaultTestModel)
 	seed := map[string]any{
 		"model": model,
 		"input": testInputWithDefaultEnvContext("ping", agent.UserAgent),
 	}
-	i := slices.IndexFunc(protocols, func(p string) bool {
-		return p == wiredisguise.ProtocolResponses || p == wiredisguise.ProtocolChat || p == wiredisguise.ProtocolImages
-	})
-	clientProto := wiredisguise.ProtocolResponses
-	isImage := false
-	switch {
-	case len(protocols) == 0:
-	case i < 0:
-		return nil, status.Errorf(codes.FailedPrecondition, "no test request for protocols %v", protocols)
-	case protocols[i] == wiredisguise.ProtocolImages:
-		isImage = true
-		clientProto = wiredisguise.ProtocolImages
-		seed["model"] = ImageChatModel
-		seed["input"] = testInputWithDefaultEnvContext("a small white dot", agent.UserAgent)
-		seed["tools"] = []map[string]any{{"type": "image_generation", "model": model, "output_format": "png", "quality": "low"}}
-		seed["tool_choice"] = map[string]string{"type": "image_generation"}
-	}
 	rawSeed, _ := json.Marshal(seed)
 	nowMs := s.now().UnixMilli()
 	env, err := wiredisguise.InspectInbound(rawSeed, nil, wiredisguise.InspectOptions{
-		ClientProtocol: clientProto,
-		EmulateClient:  !isImage,
+		ClientProtocol: wiredisguise.ProtocolResponses,
+		EmulateClient:  true,
 		NowMs:          nowMs,
 	})
 	if err != nil {
@@ -99,12 +98,7 @@ func (s *Simulator) SimulateTest(
 		routingOverride = svc.AccountRoutingOverride(acc.GetId())
 	}
 	shaped, err := wiredisguise.ShapeRequest(rawSeed, env, ids, agent, wiredisguise.ShapeOptions{
-		Auth: wiredisguise.HeaderAuthInput{
-			AccessToken:            creds.AccessToken,
-			ChatGPTAccountID:       creds.ChatGPTAccountID,
-			IsFedRAMP:              account.IsFedRAMP(creds.IDToken),
-			AccountRoutingOverride: routingOverride,
-		},
+		Auth:  buildHeaderAuth(creds, routingOverride),
 		NowMs: nowMs,
 	})
 	if err != nil {
@@ -112,7 +106,7 @@ func (s *Simulator) SimulateTest(
 	}
 
 	urlStr := s.responsesURL()
-	s.DecorateAux(ctx, acc, creds, account.AuxKindTest, urlStr, shaped.Headers)
+	s.DecorateAux(ctx, acc, account.AuxKindTest, urlStr, shaped.Headers)
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        http.MethodPost,
 		Url:           urlStr,
@@ -124,17 +118,19 @@ func (s *Simulator) SimulateTest(
 }
 
 // DecorateAux attaches URL-scoped ChatGPT cookies and (when the local transport
-// bridge is active) x-sub2api-codex-obs-ctx to auxiliary ChatGPT requests.
+// bridge is active) x-sub2api-codex-obs-ctx to auxiliary requests.
 func (s *Simulator) DecorateAux(
 	ctx context.Context,
 	acc *pluginv1.Account,
-	_ account.Credentials,
 	kind, targetURL string,
 	headers map[string]string,
 ) {
+	if headers == nil {
+		return
+	}
 	svc := s.svc.Load()
 	accountID := acc.GetId()
-	if svc == nil || s.Host() == nil || accountID <= 0 || headers == nil {
+	if svc == nil || s.Host() == nil || accountID <= 0 {
 		return
 	}
 	proxyURL := FormatAccountProxyURL(acc)
@@ -154,10 +150,28 @@ func (s *Simulator) DecorateAux(
 	}
 }
 
+// AuxCookieRecorder returns a callback recording Set-Cookie response headers into the account's jar.
+func (s *Simulator) AuxCookieRecorder() account.AuxResponseCookieRecorder {
+	return s.RecordAuxResponseCookies
+}
+
+// RecordAuxResponseCookies merges Set-Cookie response headers into the account's URL-scoped cookie jar.
+func (s *Simulator) RecordAuxResponseCookies(ctx context.Context, acc *pluginv1.Account, targetURL string, respHeaders map[string]string) {
+	svc := s.svc.Load()
+	accountID := acc.GetId()
+	if svc == nil || s.Host() == nil || accountID <= 0 || len(respHeaders) == 0 {
+		return
+	}
+	if setCookies := codexprim.ExtractSetCookieHeaders(respHeaders); len(setCookies) > 0 {
+		proxyFP := codexprim.ProxyFingerprint(FormatAccountProxyURL(acc))
+		svc.State().ApplyCookieUpdatesForURL(ctx, accountID, proxyFP, targetURL, setCookies, s.now())
+	}
+}
+
 // AuxDecorator adapts DecorateAux to account.AuxHeaderDecorator.
 func (s *Simulator) AuxDecorator() account.AuxHeaderDecorator {
 	return func(ctx context.Context, acc *pluginv1.Account, kind, targetURL string, h map[string]string) {
-		s.DecorateAux(ctx, acc, account.Credentials{}, kind, targetURL, h)
+		s.DecorateAux(ctx, acc, kind, targetURL, h)
 	}
 }
 

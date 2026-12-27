@@ -163,6 +163,8 @@ impl TurnAccumulator {
             stream_events: self.stream_events.into_summary(),
             reasoning_items: self.reasoning.into_items(),
             rate_limits: self.rate_limits.into_option(),
+            retry_count: self.retry_count,
+            rectified_enc_hashes: self.rectified_enc_hashes,
         }
     }
 }

@@ -1,8 +1,9 @@
 //! Help text definitions and topic router for `sub2api-codex-cli`.
 
-pub const TOP_HELP: &str = "\
-sub2api-codex-cli — Official OpenAI Codex CLI (0.179.0) compatible HTTP client & transport
-
+pub const TOP_HELP: &str = concat!(
+    "sub2api-codex-cli — Official OpenAI Codex CLI (",
+    env!("CARGO_PKG_VERSION"),
+    ") compatible HTTP client & transport\n\n\
 USAGE:
   sub2api-codex-cli <subcommand> [options]
   sub2api-codex-cli help [subcommand]
@@ -13,13 +14,15 @@ SUBCOMMANDS:
   login           Authorize ChatGPT account (browser PKCE or --device-auth) and save locally
   status          Show saved local account status, installation_id, and User-Agent
   logout          Remove saved local credentials (optionally --revoke upstream)
-  test            Run official Codex 0.179.0 account test ('ping') with saved/passed credentials
+  test            Run official Codex ",
+    env!("CARGO_PKG_VERSION"),
+    " account test ('ping') with saved/passed credentials
   quota           Query account quota / rate-limit usage windows (alias: usage)
   reset-credits   List or consume rate-limit reset cards (aliases: resets, reset-cards)
-  responses       Send a direct /responses request over HTTP/1.1 zstd
+  responses       Send a direct /responses request over identity-matched HTTP/2 (rustls) or HTTP/1.1 (Linux OpenSSL) zstd
   gateway         Start local HTTP API gateway (/v1/responses, /v1/chat/completions, /v1/quota, /v1/reset-credits)
   serve           Run internal loopback transport bridge for sub2api Core
-  request         Execute a raw HTTP/1.1 request with Codex TLS/zstd transport
+  request         Execute a raw HTTP request with identity-matched HTTP/2 (rustls) or HTTP/1.1 (Linux OpenSSL) TLS/zstd transport
 
 COMMON ACCOUNT OPTIONS (supported by login, status, logout, test, quota, reset-credits, responses, gateway):
   --auth-file <PATH>          Explicit credentials JSON path (default: ~/.sub2api-codex/auth.json; reads ~/.codex/auth.json if present)
@@ -46,7 +49,8 @@ EXAMPLES:
   sub2api-codex-cli responses \"Explain Rust ownership in one paragraph\"
   sub2api-codex-cli gateway --bind 127.0.0.1:8787 --api-key sk-local
 
-Run `sub2api-codex-cli help <subcommand>` or `sub2api-codex-cli <subcommand> --help` for subcommand details.";
+Run `sub2api-codex-cli help <subcommand>` or `sub2api-codex-cli <subcommand> --help` for subcommand details."
+);
 
 pub const HELP_VERSION: &str = "\
 sub2api-codex-cli version — Print CLI version and host environment details
@@ -107,9 +111,10 @@ OPTIONS:
   -x, --proxy <URL>     Outbound proxy for `--revoke`
   -h, --help            Show this help message";
 
-pub const HELP_TEST: &str = "\
-sub2api-codex-cli test — Run official Codex 0.179.0 account liveness test ('ping')
-
+pub const HELP_TEST: &str = concat!(
+    "sub2api-codex-cli test — Run official Codex ",
+    env!("CARGO_PKG_VERSION"),
+    " account liveness test ('ping')\n\n\
 USAGE:
   sub2api-codex-cli test [--model <SLUG>] [--json] [account options]
 
@@ -123,7 +128,8 @@ OPTIONS:
   --base-url <URL>            Custom ChatGPT backend URL
   --user-agent <UA>           Custom User-Agent override
   --originator <NAME>         Custom originator override
-  -h, --help                  Show this help message";
+  -h, --help                  Show this help message"
+);
 
 pub const HELP_QUOTA: &str = "\
 sub2api-codex-cli quota (alias: usage) — Query ChatGPT Codex quota windows, credits, and reset card count
@@ -175,7 +181,7 @@ EXAMPLES:
   sub2api-codex-cli reset-credits use --credit-id rc_123456 --json";
 
 pub const HELP_RESPONSES: &str = "\
-sub2api-codex-cli responses — Send a direct `/backend-api/codex/responses` request over HTTP/1.1 zstd
+sub2api-codex-cli responses — Send a direct `/backend-api/codex/responses` request over identity-matched HTTP/2 (rustls) or HTTP/1.1 (Linux OpenSSL) zstd
 
 USAGE:
   sub2api-codex-cli responses [options] [PROMPT]
@@ -233,7 +239,7 @@ OPTIONS:
   -h, --help            Show this help message";
 
 pub const HELP_REQUEST: &str = "\
-sub2api-codex-cli request — Execute a raw HTTP/1.1 request through the Codex TLS/zstd transport pool
+sub2api-codex-cli request — Execute a raw HTTP request through the Codex TLS/zstd transport pool (auto-selects HTTP/2 rustls or HTTP/1.1 Linux OpenSSL by identity)
 
 USAGE:
   sub2api-codex-cli request --url <URL> [options]

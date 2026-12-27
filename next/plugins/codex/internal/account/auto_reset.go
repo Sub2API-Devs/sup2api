@@ -82,38 +82,9 @@ func (s *Service) tryClaimAutoReset(ctx context.Context, id, reset7dUnix, nowUni
 		}
 		var cur autoResetRecord
 		validCur := found && len(raw) > 0 && json.Unmarshal(raw, &cur) == nil
-		if !validCur {
-			s.clearLocalResetState(id)
-		}
-		redeemReqID := ""
-		failCount := 0
-		if validCur {
-			s.setLocalResetState(id, cur)
-			if cur.blocksCycleClaim(reset7dUnix, nowUnix) {
-				return cur, false
-			}
-			if sameResetCycle(cur.CycleResetAt, reset7dUnix) {
-				switch cur.State {
-				case autoResetStateInflight:
-					redeemReqID = cur.RedeemRequestID
-					failCount = cur.FailCount
-				case autoResetStateFailed:
-					failCount = cur.effectiveFailCount()
-				}
-			}
-		}
-		if redeemReqID == "" {
-			redeemReqID = codexprim.NewUUIDv4()
-		}
-		attemptID := codexprim.NewUUIDv4()
-		next := autoResetRecord{
-			CycleResetAt:    reset7dUnix,
-			State:           autoResetStateInflight,
-			AttemptID:       attemptID,
-			RedeemRequestID: redeemReqID,
-			LeaseUntil:      nowUnix + autoResetLeaseSec,
-			UpdatedAt:       nowUnix,
-			FailCount:       failCount,
+		next, blocked := s.prepareAutoResetClaimCandidate(id, cur, validCur, reset7dUnix, nowUnix)
+		if blocked {
+			return cur, false
 		}
 		nextBytes, _ := json.Marshal(next)
 		r, casErr := pluginsdk.KVCompareAndSwap(ctx, kv, KVAutoResetNamespace, key, pluginsdk.KVCASRequest{
@@ -122,13 +93,7 @@ func (s *Service) tryClaimAutoReset(ctx context.Context, id, reset7dUnix, nowUni
 			Value:       nextBytes,
 		})
 		if casErr != nil {
-			if chk, ok := s.readAutoResetFromKV(ctx, kv, id); ok && chk.AttemptID == attemptID {
-				s.setLocalResetState(id, chk)
-				s.publishAutoResetBroadcast(ctx, id)
-				return chk, true
-			}
-			s.log().Warn("codex: claim auto_reset lease", "account_id", id, "error", casErr.Error())
-			return autoResetRecord{}, false
+			return s.recoverAutoResetCASClaim(ctx, kv, id, next.AttemptID, casErr)
 		}
 		if r.Swapped {
 			s.setLocalResetState(id, next)
@@ -136,6 +101,50 @@ func (s *Service) tryClaimAutoReset(ctx context.Context, id, reset7dUnix, nowUni
 			return next, true
 		}
 	}
+	return autoResetRecord{}, false
+}
+
+func (s *Service) prepareAutoResetClaimCandidate(id int64, cur autoResetRecord, validCur bool, reset7dUnix, nowUnix int64) (autoResetRecord, bool) {
+	if !validCur {
+		s.clearLocalResetState(id)
+	}
+	redeemReqID := ""
+	failCount := 0
+	if validCur {
+		s.setLocalResetState(id, cur)
+		if cur.blocksCycleClaim(reset7dUnix, nowUnix) {
+			return autoResetRecord{}, true
+		}
+		if sameResetCycle(cur.CycleResetAt, reset7dUnix) {
+			switch cur.State {
+			case autoResetStateInflight:
+				redeemReqID, failCount = cur.RedeemRequestID, cur.FailCount
+			case autoResetStateFailed:
+				failCount = cur.effectiveFailCount()
+			}
+		}
+	}
+	if redeemReqID == "" {
+		redeemReqID = codexprim.NewUUIDv4()
+	}
+	return autoResetRecord{
+		CycleResetAt:    reset7dUnix,
+		State:           autoResetStateInflight,
+		AttemptID:       codexprim.NewUUIDv4(),
+		RedeemRequestID: redeemReqID,
+		LeaseUntil:      nowUnix + autoResetLeaseSec,
+		UpdatedAt:       nowUnix,
+		FailCount:       failCount,
+	}, false
+}
+
+func (s *Service) recoverAutoResetCASClaim(ctx context.Context, kv pluginsdk.KV, id int64, attemptID string, casErr error) (autoResetRecord, bool) {
+	if chk, ok := s.readAutoResetFromKV(ctx, kv, id); ok && chk.AttemptID == attemptID {
+		s.setLocalResetState(id, chk)
+		s.publishAutoResetBroadcast(ctx, id)
+		return chk, true
+	}
+	s.log().Warn("codex: claim auto_reset lease", "account_id", id, "error", casErr.Error())
 	return autoResetRecord{}, false
 }
 

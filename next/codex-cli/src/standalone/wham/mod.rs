@@ -70,7 +70,7 @@ pub fn build_wham_headers(
             "authorization".to_string(),
             format!("Bearer {}", acc.access_token),
         ),
-        ("accept".to_string(), "application/json".to_string()),
+        ("accept".to_string(), "*/*".to_string()),
     ];
     if !acc.chatgpt_account_id.is_empty() {
         headers.push((

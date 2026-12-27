@@ -92,6 +92,11 @@ func TestBgtelemetryArchitectureGuards(t *testing.T) {
 			}
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
+			if ts, isType := n.(*ast.TypeSpec); isType {
+				if st, isStruct := ts.Type.(*ast.StructType); isStruct && st.Fields != nil && len(st.Fields.List) > 32 {
+					t.Errorf("%s struct %s has %d flat fields (must be <= 32)", name, ts.Name.Name, len(st.Fields.List))
+				}
+			}
 			sel, ok := n.(*ast.SelectorExpr)
 			if !ok {
 				return true
@@ -273,12 +278,16 @@ func assertJSONKeysMatchRustStruct(t *testing.T, label string, structs map[strin
 	}
 	for gk := range gotKeys {
 		if !allKeys[gk] {
-			t.Fatalf("%s (%s): extra field %q not in rust-v0.179.0 (Rust=%v)", label, structName, gk, slices.Sorted(maps.Keys(allKeys)))
+			t.Fatalf("%s (%s): extra field %q not in rust-v0.180.0 (Rust=%v)", label, structName, gk, slices.Sorted(maps.Keys(allKeys)))
 		}
 	}
 }
 
 func TestOfficialCodexRs01790SourceParity(t *testing.T) {
+	TestOfficialCodexRs01800SourceParity(t)
+}
+
+func TestOfficialCodexRs01800SourceParity(t *testing.T) {
 	codexRsDir := locateOfficialCodexRs(t)
 	readRust := func(rel string) string {
 		b, err := os.ReadFile(filepath.Join(codexRsDir, filepath.FromSlash(rel)))
@@ -321,6 +330,21 @@ func TestOfficialCodexRs01790SourceParity(t *testing.T) {
 	if !slices.Equal(rustCpBounds, turnCriticalPathDurationBoundaries) {
 		t.Fatalf("TURN_CRITICAL_PATH_DURATION_BOUNDARIES mismatch")
 	}
+	rustToolRegBounds := parseRustF64Slice(regexp.MustCompile(`(?s)TOOL_REGISTRATIONS_METRIC_BUCKETS\s*:\s*&\[f64\]\s*=\s*&\[(.*?)\];`).FindStringSubmatch(namesSrc)[1])
+	if !slices.Equal(rustToolRegBounds, toolRegistrationsBoundaries) {
+		t.Fatalf("TOOL_REGISTRATIONS_METRIC_BUCKETS mismatch: Rust=%v Go=%v", rustToolRegBounds, toolRegistrationsBoundaries)
+	}
+	statsigTelemetrySrc := readRust("statsig/src/telemetry.rs")
+	for _, metricName := range []string{
+		`"codex.statsig.update.count"`,
+		`"codex.statsig.update.duration"`,
+		`"codex.statsig.snapshot.gates"`,
+		`"codex.statsig.snapshot.configs"`,
+	} {
+		if !strings.Contains(statsigTelemetrySrc, metricName) {
+			t.Fatalf("expected statsig/src/telemetry.rs to emit %s", metricName)
+		}
+	}
 
 	// 3. [P0-1] & [P1-4]: Verify validation.rs rejects ',' in tag values, app-server startup suppresses cloud_config_bundle,
 	// and refresh/exec drops fetch_final & load when bundle_shape contains ',' while keeping fetch_attempt & fetch.duration_ms!
@@ -340,8 +364,8 @@ func TestOfficialCodexRs01790SourceParity(t *testing.T) {
 		t.Fatalf("parseCloudConfigBundleShape = %q, want enterprise_config,enterprise_requirements", gotShape)
 	}
 
-	tuiPersona := persona.ResolvePersona("codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)", "codex-tui", "0.179.0")
-	execPersona := persona.ResolvePersona("codex_exec/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color", "codex_exec", "0.179.0")
+	tuiPersona := persona.ResolvePersona("codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)", "codex-tui", "0.180.0")
+	execPersona := persona.ResolvePersona("codex_exec/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color", "codex_exec", "0.180.0")
 
 	shStartupApp := NewOtelMinuteShard(100, "node-1", 1_000_000)
 	shStartupApp.RecordCloudConfigBundleMetrics(tuiPersona, "startup", 200, 42, bothBundleJSON, nil, 1_000_000)
@@ -412,20 +436,20 @@ func TestOfficialCodexRs01790SourceParity(t *testing.T) {
 		t.Fatalf("[P1-4] missing codex.remote_models.lookup.outcome miss/endpoint counter: %+v", shModels.Counters)
 	}
 
-	// 5. Analytics 82-key CodexTurnEventParams & all 10 event structs parity.
+	// 5. Analytics 84-key CodexTurnEventParams & all 10 event structs parity.
 	rustStructs := parseRustSourceStructs(readRust("analytics/src/turn_critical_path.rs"))
 	maps.Copy(rustStructs, parseRustSourceStructs(readRust("analytics/src/events.rs")))
 	reqTurnKeys, allTurnKeys := expandRustStructFields(rustStructs, "CodexTurnEventParams")
-	if len(allTurnKeys) != 82 || len(reqTurnKeys) != 80 {
-		t.Fatalf("expected 82 total / 80 required CodexTurnEventParams keys, got %d / %d", len(allTurnKeys), len(reqTurnKeys))
+	if len(allTurnKeys) != 84 || len(reqTurnKeys) != 81 {
+		t.Fatalf("expected 84 total / 81 required CodexTurnEventParams keys, got %d / %d", len(allTurnKeys), len(reqTurnKeys))
 	}
 
-	initBytes, err := BuildThreadInitializedPayload(
+	initBytes, err := BuildThreadInitializedPayloadWithMode(
 		tuiPersona, "01970000-0000-7000-8000-000000000010", "01970000-0000-7000-8000-000000000010",
-		"gpt-5.3-codex", "user", "", "", false, 1767225600,
+		"gpt-5.3-codex", "user", "", "", "new", "", false, 1767225600,
 	)
 	if err != nil {
-		t.Fatalf("BuildThreadInitializedPayload: %v", err)
+		t.Fatalf("BuildThreadInitializedPayloadWithMode: %v", err)
 	}
 	initParams := gjson.GetBytes(initBytes, "events.0.event_params")
 	assertJSONKeysMatchRustStruct(t, "codex_thread_initialized", rustStructs, "ThreadInitializedEventParams", initParams)

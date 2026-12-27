@@ -8,6 +8,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
@@ -79,21 +80,6 @@ func accountDisableRule(why string) classify.Rule {
 	return classify.Rule{When: classify.Status(http.StatusForbidden), Effect: classify.Disable, Reason: why + ": upstream %d"}
 }
 
-func lookupHeader(headers map[string]string, name string) string {
-	if len(headers) == 0 {
-		return ""
-	}
-	if v, ok := headers[name]; ok {
-		return strings.TrimSpace(v)
-	}
-	for k, v := range headers {
-		if strings.EqualFold(k, name) {
-			return strings.TrimSpace(v)
-		}
-	}
-	return ""
-}
-
 func decodeBase64ErrorJSON(val string) ([]byte, bool) {
 	trimmed := strings.TrimSpace(val)
 	if trimmed == "" {
@@ -118,7 +104,7 @@ func forbiddenRule(in *pluginv1.ClassifyErrorRequest, e classify.Error) (rule cl
 	fromBody := e.Code != ""
 	code = e.Code
 	if !fromBody {
-		if raw, decoded := decodeBase64ErrorJSON(lookupHeader(in.GetHeaders(), errorJSONHeader)); decoded {
+		if raw, decoded := decodeBase64ErrorJSON(codexprim.LookupHeaderCI(in.GetHeaders(), errorJSONHeader)); decoded {
 			code = parseUpstreamError(raw).Code
 		}
 	}

@@ -18,7 +18,6 @@ func TestWireDisguiseStatelessDAGAndLineLimits(t *testing.T) {
 	}
 	allowedExternal := map[string]bool{
 		"github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1":       true,
-		"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride":      true,
 		"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit": true,
 		"github.com/tidwall/gjson":                                    true,
 		"google.golang.org/grpc/codes":                                true,
@@ -86,8 +85,15 @@ func TestWireDisguiseStatelessDAGAndLineLimits(t *testing.T) {
 					t.Errorf("%s:%d: func %s has %d lines (must be <= 94)", name, startLine, x.Name.Name, fnLines)
 				}
 				if x.Body != nil {
-					if depth := maxBlockNesting(x.Body, 0); depth > 4 {
-						t.Errorf("%s:%d: func %s has max nesting %d (must be <= 4)", name, startLine, x.Name.Name, depth)
+					if depth := maxBlockNesting(x.Body, 0); depth > 3 {
+						t.Errorf("%s:%d: func %s has max nesting %d (must be <= 3)", name, startLine, x.Name.Name, depth)
+					}
+				}
+			case *ast.FuncLit:
+				if x.Body != nil {
+					if depth := maxBlockNesting(x.Body, 0); depth > 3 {
+						pos := fset.Position(x.Pos())
+						t.Errorf("%s:%d: closure has max nesting %d (must be <= 3)", name, pos.Line, depth)
 					}
 				}
 			}
@@ -99,8 +105,8 @@ func TestWireDisguiseStatelessDAGAndLineLimits(t *testing.T) {
 	}
 }
 
-func maxBlockNesting(stmt ast.Stmt, cur int) int {
-	if stmt == nil {
+func maxBlockNesting(node ast.Node, cur int) int {
+	if node == nil {
 		return cur
 	}
 	best := cur
@@ -111,14 +117,39 @@ func maxBlockNesting(stmt ast.Stmt, cur int) int {
 			}
 		}
 	}
-	switch s := stmt.(type) {
+	checkExprs := func(next int, exprs ...ast.Node) {
+		for _, root := range exprs {
+			if root == nil {
+				continue
+			}
+			ast.Inspect(root, func(n ast.Node) bool {
+				if fl, ok := n.(*ast.FuncLit); ok {
+					if d := maxBlockNesting(fl, next); d > best {
+						best = d
+					}
+					return false
+				}
+				return true
+			})
+		}
+	}
+	switch s := node.(type) {
 	case *ast.BlockStmt:
 		checkList(s.List, cur)
+	case *ast.FuncLit:
+		next := cur + 1
+		if next > best {
+			best = next
+		}
+		if d := maxBlockNesting(s.Body, next); d > best {
+			best = d
+		}
 	case *ast.IfStmt:
 		next := cur + 1
 		if next > best {
 			best = next
 		}
+		checkExprs(cur, s.Init, s.Cond)
 		if d := maxBlockNesting(s.Body, next); d > best {
 			best = d
 		}
@@ -131,23 +162,32 @@ func maxBlockNesting(stmt ast.Stmt, cur int) int {
 			best = d
 		}
 	case *ast.ForStmt:
+		checkExprs(cur, s.Init, s.Cond, s.Post)
 		if d := maxBlockNesting(s.Body, cur+1); d > best {
 			best = d
 		}
 	case *ast.RangeStmt:
+		checkExprs(cur, s.Key, s.Value, s.X)
 		if d := maxBlockNesting(s.Body, cur+1); d > best {
 			best = d
 		}
 	case *ast.SwitchStmt:
+		checkExprs(cur, s.Init, s.Tag)
 		if s.Body != nil {
 			checkList(s.Body.List, cur+1)
 		}
 	case *ast.TypeSwitchStmt:
+		checkExprs(cur, s.Init, s.Assign)
 		if s.Body != nil {
 			checkList(s.Body.List, cur+1)
 		}
 	case *ast.CaseClause:
+		for _, e := range s.List {
+			checkExprs(cur, e)
+		}
 		checkList(s.Body, cur)
+	default:
+		checkExprs(cur, s)
 	}
 	return best
 }

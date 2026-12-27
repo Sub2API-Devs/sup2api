@@ -222,7 +222,9 @@ func TestNonCodexAutoResponsesLiteAndModelDefaults(t *testing.T) {
 		gLite.Get("reasoning.context").Str != "all_turns" ||
 		gLite.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" ||
 		gLite.Get("text.verbosity").Str != "low" ||
-		gLite.Get("text.format.type").Str != "json_object" {
+		gLite.Get("text.format.type").Str != "json_schema" ||
+		gLite.Get("text.format.name").Str != "codex_output_schema" ||
+		gLite.Get("text.format.strict").Bool() {
 		t.Fatalf("unexpected model defaults on gpt-6.2-sol: %s", bLite)
 	}
 	tmLite := gjson.Parse(hLite["x-codex-turn-metadata"])
@@ -249,8 +251,8 @@ func TestNonCodexAutoResponsesLiteAndModelDefaults(t *testing.T) {
 			wantReplAR: true,
 		},
 		{
-			name:       "hosted web_search tool",
-			body:       `{"model":"gpt-6.2-sol","tools":[{"type":"web_search"}],"input":"search"}`,
+			name:       "input_file disables RLite",
+			body:       `{"model":"gpt-6.2-sol","tools":[{"type":"function","name":"f"}],"input":[{"type":"message","role":"user","content":[{"type":"input_file","file_id":"file-1"},{"type":"input_text","text":"run"}]}]}`,
 			wantEffort: "low",
 			wantReplAR: true,
 		},
@@ -283,19 +285,26 @@ func TestNonCodexAutoResponsesLiteAndModelDefaults(t *testing.T) {
 		}
 	}
 
-	// 3. Explicit `reasoning.effort = "none"` never injects `summary: "auto"` or `stream_options`.
-	_, bNone, err := p.buildResponsesPayloadWithHeaders(acc, 10, 5, nonCodexHeaders, []byte(`{"model":"gpt-6.2-sol","reasoning":{"effort":"none"},"input":"quick"}`))
+	// 3. Explicit `reasoning.effort = "none"` on a model supporting `"none"` (`gpt-6.3-astra`)
+	// never injects `summary: "auto"` or `stream_options`, while models without `"none"` (`gpt-6.2-sol`) clamp `"none"` -> `"low"`.
+	_, bNone, err := p.buildResponsesPayloadWithHeaders(acc, 10, 5, nonCodexHeaders, []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"none"},"input":"quick"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	gNone := gjson.ParseBytes(bNone)
 	if gNone.Get("reasoning.effort").Str != "none" || gNone.Get("reasoning.summary").Exists() || gNone.Get("stream_options").Exists() {
-		t.Fatalf("effort=none must not inject summary or stream_options: %s", bNone)
+		t.Fatalf("effort=none must not inject summary or stream_options on gpt-6.3-astra: %s", bNone)
+	}
+	_, bNoneClamped, err := p.buildResponsesPayloadWithHeaders(acc, 10, 5, nonCodexHeaders, []byte(`{"model":"gpt-6.2-sol","reasoning":{"effort":"none"},"input":"quick"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gjson.GetBytes(bNoneClamped, "reasoning.effort").Str != "low" {
+		t.Fatalf("expected effort=none clamped to low on gpt-6.2-sol: %s", bNoneClamped)
 	}
 
 	// 4. Legacy GPT-5 `effort = "minimal"` (or top-level `reasoning_effort = "minimal"`)
-	// clamps to `"low"` on GPT-6 / GPT-5.6 models (preventing upstream 400), while staying
-	// `"minimal"` on GPT-5.5.
+	// clamps to `"low"` across all 0.180.0 catalog models (including GPT-6 and GPT-5.5, preventing upstream 400).
 	hMin6, bMin6, err := p.buildResponsesPayloadWithHeaders(acc, 10, 5, nonCodexHeaders, []byte(`{"model":"gpt-6.2-sol","reasoning":{"effort":"minimal"},"input":"quick"}`))
 	if err != nil {
 		t.Fatal(err)
@@ -317,8 +326,8 @@ func TestNonCodexAutoResponsesLiteAndModelDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gjson.GetBytes(bMin55, "reasoning.effort").Str != "minimal" {
-		t.Fatalf("expected minimal preserved on gpt-5.5, got %s", bMin55)
+	if gjson.GetBytes(bMin55, "reasoning.effort").Str != "low" {
+		t.Fatalf("expected minimal -> low on gpt-5.5 (0.180.0 models.json), got %s", bMin55)
 	}
 }
 

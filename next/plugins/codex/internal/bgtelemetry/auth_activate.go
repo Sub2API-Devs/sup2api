@@ -12,37 +12,60 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 )
 
+func (a *AuthSync) hasLiveWSLease(ctx context.Context, accountID, nowMs int64) bool {
+	return a.owners != nil && a.owners.stateMgr != nil && a.owners.stateMgr.HasAnyLiveWSLease(ctx, accountID, nowMs)
+}
+
+func (a *AuthSync) isResidencyExpired(ctx context.Context, accountID int64, st ClientState, nowMs int64) bool {
+	return st.ProcessResidentUntilMs > 0 && nowMs >= st.ProcessResidentUntilMs && !a.hasLiveWSLease(ctx, accountID, nowMs)
+}
+
+func (a *AuthSync) canSkipTouchL1(ctx context.Context, accountID int64, rawL1 []byte, nowMs int64) bool {
+	var st ClientState
+	if json.Unmarshal(rawL1, &st) != nil || st.ProcessResidentUntilMs <= 0 {
+		return false
+	}
+	if a.isResidencyExpired(ctx, accountID, st, nowMs) {
+		return false
+	}
+	return st.BootedAtMs == 0 || (st.LastActiveMs > 0 && nowMs-st.LastActiveMs < ActiveWriteStepMs)
+}
+
 func (a *AuthSync) TouchClientLastActive(ctx context.Context, accountID, nowMs int64) {
 	if accountID <= 0 || a.shuttingDown.Load() {
 		return
 	}
 	kState := simstate.KeyClientState(accountID)
 	rawL1, hasL1 := a.store.PeekL1(kState)
-	if hasL1 && len(rawL1) > 0 {
-		var st ClientState
-		if json.Unmarshal(rawL1, &st) == nil {
-			expired := st.ProcessResidentUntilMs > 0 && nowMs >= st.ProcessResidentUntilMs
-			if !expired && (st.BootedAtMs == 0 || (st.LastActiveMs > 0 && nowMs-st.LastActiveMs < ActiveWriteStepMs)) {
-				return
-			}
-		}
+	if hasL1 && len(rawL1) > 0 && a.canSkipTouchL1(ctx, accountID, rawL1, nowMs) {
+		return
 	}
+	residencyReset := false
 	_, updated := a.mutateClientStateWithInitial(ctx, accountID, simstate.BroadcastEventClientStateSync, hasL1 && len(rawL1) > 0, rawL1, func(st *ClientState, exists bool) bool {
 		if !exists {
 			return false
 		}
-		expired := st.expireProcessResidencyIfDue(nowMs)
-		if !expired && (st.BootedAtMs == 0 || (st.LastActiveMs > 0 && nowMs-st.LastActiveMs < ActiveWriteStepMs)) {
+		prevBoot := st.BootedAtMs
+		expired := a.isResidencyExpired(ctx, accountID, *st, nowMs) && st.expireProcessResidencyIfDue(nowMs)
+		if !expired && st.ProcessResidentUntilMs > 0 && (st.BootedAtMs == 0 || (st.LastActiveMs > 0 && nowMs-st.LastActiveMs < ActiveWriteStepMs)) {
 			return false
 		}
-		if st.BootedAtMs == 0 {
+		if expired {
+			residencyReset = true
+			st.BootedAtMs = max(nowMs, prevBoot+1)
+		} else if st.BootedAtMs == 0 {
 			st.BootedAtMs = nowMs
 		}
 		st.LastActiveMs = nowMs
-		st.ProcessResidentUntilMs = nowMs + DefaultProcessResidencyTTL.Milliseconds()
+		if st.ProcessResidentUntilMs <= 0 {
+			st.ProcessResidentUntilMs = nowMs + residencyDurationWithJitter(accountID, nowMs)
+		}
 		return true
 	})
 	if updated {
+		if residencyReset {
+			_ = a.store.DeleteNow(ctx, KeyStatsigState(accountID))
+		}
 		a.TouchClientAuthTTL(ctx, accountID)
 	}
 }
@@ -158,7 +181,9 @@ func (a *AuthSync) activateFrozenWSContinuation(
 				return false
 			}
 			st.LastActiveMs = nowMs
-			st.ProcessResidentUntilMs = nowMs + DefaultProcessResidencyTTL.Milliseconds()
+			if st.ProcessResidentUntilMs <= 0 {
+				st.ProcessResidentUntilMs = nowMs + residencyDurationWithJitter(accountID, nowMs)
+			}
 			return true
 		})
 		if applied {
@@ -206,22 +231,29 @@ func (a *AuthSync) activateFreshRequestAuth(
 	}
 
 	pHash := personaTelemetryHash(authSnap.Persona)
-	residencyExpired := cliState.ProcessResidentUntilMs > 0 && nowMs >= cliState.ProcessResidentUntilMs
-	needStateCAS := cliState.BootedAtMs == 0 || cliState.LastActiveMs == 0 || nowMs-cliState.LastActiveMs >= ActiveWriteStepMs ||
+	residencyDue := cliState.ProcessResidentUntilMs > 0 && nowMs >= cliState.ProcessResidentUntilMs
+	hasLiveWS := residencyDue && a.hasLiveWSLease(ctx, in.AccountID, nowMs)
+	residencyExpired := residencyDue && !hasLiveWS
+	needStateCAS := cliState.BootedAtMs == 0 || cliState.ProcessResidentUntilMs <= 0 || cliState.LastActiveMs == 0 || nowMs-cliState.LastActiveMs >= ActiveWriteStepMs ||
 		residencyExpired || (!isStaleTok && pHash != "" && cliState.PersonaHash != pHash) ||
 		(!isStaleTok && curTokHash != "" && cliState.LastTokenHash != curTokHash) ||
 		(!isStaleTok && inPlan != "" && !hadPlan)
 	stateDirty := false
+	residencyReset := false
 	if needStateCAS {
 		var rejectedByState bool
 		updatedSt, applied := a.mutateClientStateWithInitial(ctx, in.AccountID, simstate.BroadcastEventClientStateSync, len(rawState) > 0, rawState, func(st *ClientState, _ bool) bool {
-			return applyRequestClientStateMutation(st, *cliState, authSnap, &effAuth, curTokHash, pHash, inPlan, isStaleTok, nowMs, &rejectedByState)
+			liveWS := hasLiveWS || (!residencyDue && st.ProcessResidentUntilMs > 0 && nowMs >= st.ProcessResidentUntilMs && a.hasLiveWSLease(ctx, in.AccountID, nowMs))
+			return applyRequestClientStateMutation(in.AccountID, st, *cliState, authSnap, &effAuth, curTokHash, pHash, inPlan, isStaleTok, liveWS, nowMs, &rejectedByState, &residencyReset)
 		})
 		if applied || updatedSt.BootedAtMs != 0 {
 			*cliState = updatedSt
 			out.PlanType = cmp.Or(cliState.PlanType, out.PlanType)
 		}
 		stateDirty = applied
+		if applied && residencyReset {
+			_ = a.store.DeleteNow(ctx, KeyStatsigState(in.AccountID))
+		}
 		if rejectedByState {
 			isStaleTok = true
 		}
@@ -250,16 +282,23 @@ func (a *AuthSync) activateFreshRequestAuth(
 }
 
 func applyRequestClientStateMutation(
-	st *ClientState, base ClientState, authSnap accountAuthSnapshot, effAuth *accountAuthSnapshot,
-	curTokHash, pHash, inPlan string, isStaleTok bool, nowMs int64, rejectedByState *bool,
+	accountID int64, st *ClientState, base ClientState, authSnap accountAuthSnapshot, effAuth *accountAuthSnapshot,
+	curTokHash, pHash, inPlan string, isStaleTok, hasLiveWS bool, nowMs int64, rejectedByState, residencyReset *bool,
 ) bool {
-	changed := st.expireProcessResidencyIfDue(nowMs)
+	*residencyReset = false
+	prevBoot := st.BootedAtMs
+	changed := !hasLiveWS && st.expireProcessResidencyIfDue(nowMs)
+	if changed {
+		*residencyReset = true
+		st.BootedAtMs = max(nowMs, prevBoot+1)
+	}
 	staleInCAS := isStaleTok || (curTokHash != "" && slices.Contains(st.RetiredTokenHashes, curTokHash)) ||
 		isJWTStrictlyOlder(authSnap.IssuedAtSec, authSnap.ExpiresAtSec, st.LastTokenIssuedAtSec, st.LastTokenExpiresAtSec)
 	if !staleInCAS && pHash != "" && st.PersonaHash != pHash {
 		if st.PersonaHash != "" {
 			st.resetProcessResidency()
-			st.BootedAtMs = nowMs
+			st.BootedAtMs = max(nowMs, prevBoot+1)
+			*residencyReset = true
 		}
 		st.PersonaHash, changed = pHash, true
 	}
@@ -276,9 +315,9 @@ func applyRequestClientStateMutation(
 		}
 		return changed
 	}
-	untilMs := nowMs + DefaultProcessResidencyTTL.Milliseconds()
-	if st.ProcessResidentUntilMs != untilMs && (changed || untilMs-st.ProcessResidentUntilMs >= ActiveWriteStepMs) {
-		st.ProcessResidentUntilMs, changed = untilMs, true
+	if st.ProcessResidentUntilMs <= 0 {
+		st.ProcessResidentUntilMs = nowMs + residencyDurationWithJitter(accountID, nowMs)
+		changed = true
 	}
 	if inPlan != "" && st.PlanType != inPlan {
 		st.PlanType, changed = inPlan, true

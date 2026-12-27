@@ -202,11 +202,15 @@ fn apply_other_request_kind_source(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_turn_feature_flags_and_model(
     map: &mut Map<String, Value>,
     req_kind: &str,
+    default_sandbox_mode: &str,
     is_memory: bool,
     is_turn_or_prewarm: bool,
+    is_guardian: bool,
+    is_subagent_turn: bool,
     model: &str,
     reasoning_effort: &str,
     responses_lite: bool,
@@ -231,9 +235,15 @@ fn apply_turn_feature_flags_and_model(
         );
     }
 
+    let eff_sandbox_mode = map
+        .get("sandbox_mode")
+        .and_then(Value::as_str)
+        .unwrap_or(default_sandbox_mode);
+    let default_auto_review =
+        !is_memory && !is_guardian && !is_subagent_turn && eff_sandbox_mode == "workspace-write";
     let repl_req = model_requires_node_repl_auto_review(model);
     for (key, def_bool, require_non_mem) in [
-        ("auto_review_enabled", false, true),
+        ("auto_review_enabled", default_auto_review, true),
         ("node_repl_auto_review_required", repl_req, true),
         ("node_repl_disabled", false, true),
         ("guardian_recorded_items", false, false),
@@ -311,8 +321,11 @@ pub(super) fn apply_turn_source_and_flags(
     apply_turn_feature_flags_and_model(
         map,
         req_kind,
+        default_sandbox_mode,
         is_memory,
         is_turn_or_prewarm,
+        is_guardian,
+        is_subagent_turn,
         model,
         reasoning_effort,
         responses_lite,

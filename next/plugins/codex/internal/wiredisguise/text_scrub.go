@@ -76,29 +76,38 @@ func stripAnthropicBillingHeader(text string) string {
 	return strings.Join(kept, "\n")
 }
 
-func replacePairedTag(s, openTag, closeTag, newOpen, newClose string) string {
+func unwrapPairedTag(s, openTag, closeTag string) string {
 	if !strings.Contains(s, openTag) || !strings.Contains(s, closeTag) {
 		return s
 	}
 	type tagMark struct {
 		pos     int
 		oldLen  int
-		replace string
+		matched bool
 	}
 	var openStack []int
 	var marks []tagMark
 	for i := 0; i < len(s); {
 		if strings.HasPrefix(s[i:], openTag) {
 			openStack = append(openStack, len(marks))
-			marks = append(marks, tagMark{pos: i, oldLen: len(openTag)})
-			i += len(openTag)
+			olen := len(openTag)
+			if i+olen < len(s) && s[i+olen] == '\n' {
+				olen++
+			}
+			marks = append(marks, tagMark{pos: i, oldLen: olen})
+			i += olen
 			continue
 		}
 		if strings.HasPrefix(s[i:], closeTag) && len(openStack) > 0 {
 			openIdx := openStack[len(openStack)-1]
 			openStack = openStack[:len(openStack)-1]
-			marks[openIdx].replace = newOpen
-			marks = append(marks, tagMark{pos: i, oldLen: len(closeTag), replace: newClose})
+			marks[openIdx].matched = true
+			cpos, clen := i, len(closeTag)
+			if cpos > marks[openIdx].pos+marks[openIdx].oldLen && s[cpos-1] == '\n' && i+clen < len(s) && s[i+clen] == '\n' {
+				cpos--
+				clen++
+			}
+			marks = append(marks, tagMark{pos: cpos, oldLen: clen, matched: true})
 			i += len(closeTag)
 			continue
 		}
@@ -106,7 +115,7 @@ func replacePairedTag(s, openTag, closeTag, newOpen, newClose string) string {
 	}
 	hasMatch := false
 	for _, m := range marks {
-		if m.replace != "" {
+		if m.matched {
 			hasMatch = true
 			break
 		}
@@ -118,24 +127,36 @@ func replacePairedTag(s, openTag, closeTag, newOpen, newClose string) string {
 	sb.Grow(len(s))
 	cursor := 0
 	for _, m := range marks {
-		if m.replace == "" {
+		if !m.matched {
 			continue
 		}
 		sb.WriteString(s[cursor:m.pos])
-		sb.WriteString(m.replace)
 		cursor = m.pos + m.oldLen
 	}
 	sb.WriteString(s[cursor:])
 	return sb.String()
 }
 
-func neutralizeThirdPartyPromptFingerprints(text string) string {
-	s := replacePairedTag(text, systemReminderMarker, systemReminderClose, contextNoteOpen, contextNoteClose)
-	s = replacePairedTag(s, localCommandCaveatOpen, localCommandCaveatClose, contextNoteOpen, contextNoteClose)
-	if strings.Contains(s, claudeBrandSentence) {
-		s = strings.ReplaceAll(s, claudeBrandSentence, neutralCodingAgentSentence)
+func scrubClaudeCodeBrand(s string) string {
+	if !strings.Contains(s, "Claude Code") {
+		return s
 	}
-	return s
+	out := strings.ReplaceAll(s, claudeBrandSentence, neutralCodingAgentSentence)
+	out = strings.ReplaceAll(out, "Claude Code, Anthropic's official CLI for Claude", "an interactive CLI coding agent")
+	out = strings.ReplaceAll(out, "You are Claude Code", "You are an interactive CLI coding agent")
+	out = strings.ReplaceAll(out, "for Claude Code", "for the coding agent")
+	out = strings.ReplaceAll(out, "in Claude Code", "in the coding agent")
+	return strings.ReplaceAll(out, "Claude Code", "coding agent")
+}
+
+func scrubToolDescription(desc string) string {
+	return scrubClaudeCodeBrand(desc)
+}
+
+func neutralizeThirdPartyPromptFingerprints(text string) string {
+	s := unwrapPairedTag(text, systemReminderMarker, systemReminderClose)
+	s = unwrapPairedTag(s, localCommandCaveatOpen, localCommandCaveatClose)
+	return scrubClaudeCodeBrand(s)
 }
 
 func scrubDeveloperText(text string) string {
@@ -145,6 +166,7 @@ func scrubDeveloperText(text string) string {
 
 func scrubUserText(text string, nowMs int64) string {
 	s := scrubEnvironmentContextBlocks(text, nowMs)
+	s = stripMediaWrapperPaths(s)
 	return neutralizeThirdPartyPromptFingerprints(s)
 }
 
@@ -154,6 +176,8 @@ func mightNeedInputTextScrub(elemSlice []byte) bool {
 		strings.Contains(raw, "system-reminder") ||
 		strings.Contains(raw, "local-command-caveat") ||
 		strings.Contains(raw, "Claude Code") ||
+		strings.Contains(raw, "<image ") ||
+		strings.Contains(raw, "<audio ") ||
 		containsASCIIFold(raw, "x-anthropic-billing-header:")
 }
 

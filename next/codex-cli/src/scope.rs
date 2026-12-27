@@ -3,6 +3,8 @@
 use ring::digest::{digest, SHA256};
 use url::Url;
 
+use crate::header_order::{find_pair_header_ci, OBS_CTX_HEADER};
+
 pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -18,19 +20,11 @@ pub(crate) fn short_sha256_hex(data: &[u8]) -> String {
     hex_encode(&sum.as_ref()[..16])
 }
 
-fn find_header_value<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.trim())
-        .filter(|v| !v.is_empty())
-}
-
 fn extract_turn_installation_id(headers: &[(String, String)]) -> Option<String> {
-    if let Some(direct) = find_header_value(headers, "x-codex-installation-id") {
+    if let Some(direct) = find_pair_header_ci(headers, "x-codex-installation-id") {
         return Some(direct.to_string());
     }
-    find_header_value(headers, "x-codex-turn-metadata")
+    find_pair_header_ci(headers, "x-codex-turn-metadata")
         .and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok())
         .and_then(|val| {
             val.get("installation_id")
@@ -67,13 +61,13 @@ pub fn resolve_account_scope(
     headers: &[(String, String)],
 ) -> String {
     let inst = extract_turn_installation_id(headers);
-    let acct = find_header_value(headers, "chatgpt-account-id");
+    let acct = find_pair_header_ci(headers, "chatgpt-account-id");
 
     let base = if let Some(trimmed) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         trimmed.to_string()
     } else if let Some(ref i) = inst {
         format!("inst:{i}")
-    } else if let Some(auth) = find_header_value(headers, "authorization") {
+    } else if let Some(auth) = find_pair_header_ci(headers, "authorization") {
         let sum = digest(&SHA256, auth.as_bytes());
         format!("auth:{}", hex_encode(&sum.as_ref()[..16]))
     } else if let Some(a) = acct {
@@ -96,6 +90,89 @@ pub fn resolve_account_scope(
         }
     };
     format!("{base}|proxy:{proxy_fp}|id:{id_fp}")
+}
+
+pub(crate) fn parse_account_id_from_scope(cookie_scope: Option<&str>) -> Option<i64> {
+    let raw = cookie_scope?.trim();
+    let id_str = raw
+        .strip_prefix("account:")
+        .or_else(|| raw.strip_prefix("acct:"))?
+        .trim();
+    id_str.parse::<i64>().ok().filter(|&id| id > 0)
+}
+
+fn canonicalize_explicit_scope(raw: &str) -> String {
+    if let Some(id) = parse_account_id_from_scope(Some(raw)) {
+        return format!("acct:{id}");
+    }
+    raw.trim().to_string()
+}
+
+fn extract_obs_ctx_scope_and_proxy(
+    headers: &[(String, String)],
+) -> (Option<String>, Option<String>) {
+    let Some(raw) = find_pair_header_ci(headers, OBS_CTX_HEADER) else {
+        return (None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return (None, None);
+    };
+    let acct_scope = val
+        .get("account_id")
+        .and_then(serde_json::Value::as_i64)
+        .filter(|&id| id > 0)
+        .map(|id| format!("acct:{id}"));
+    let proxy_fp = val
+        .get("proxy_fp")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    (acct_scope, proxy_fp)
+}
+
+/// Derives the `CodexHttpPool` partition key:
+/// - When an explicit `cookie_scope` (or `account_id > 0` in `x-sub2api-codex-obs-ctx`)
+///   is provided by the Go plugin, keys directly by `(cookie_scope, proxy_fp)` without
+///   splitting pools across `access_token` refreshes, `User-Agent` strings, or auxiliary
+///   endpoints that omit `installation_id` / `chatgpt-account-id`.
+/// - When `cookie_scope` is absent, falls back to isolating by `inst` / `auth` / `acct`
+///   plus `User-Agent` and `proxy_fp`.
+pub fn resolve_http_pool_scope(
+    explicit: Option<&str>,
+    obs_proxy_fp: Option<&str>,
+    proxy: Option<&str>,
+    headers: &[(String, String)],
+) -> String {
+    let (obs_acct_scope, hdr_obs_proxy_fp) = extract_obs_ctx_scope_and_proxy(headers);
+    let proxy_fp = if proxy.is_some_and(|p| !p.trim().is_empty()) {
+        proxy_fingerprint(proxy)
+    } else if let Some(fp) = obs_proxy_fp.map(str::trim).filter(|s| !s.is_empty()) {
+        fp.to_string()
+    } else if let Some(fp) = hdr_obs_proxy_fp {
+        fp
+    } else {
+        "direct".to_string()
+    };
+
+    if let Some(exp) = explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(canonicalize_explicit_scope)
+        .or(obs_acct_scope)
+    {
+        return format!("{exp}|proxy:{proxy_fp}");
+    }
+
+    let base_and_id = resolve_account_scope(None, proxy, headers);
+    let ua_fp = match find_pair_header_ci(headers, "user-agent") {
+        Some(ua) => {
+            let sum = digest(&SHA256, ua.as_bytes());
+            hex_encode(&sum.as_ref()[..8])
+        }
+        None => "none".to_string(),
+    };
+    format!("{base_and_id}|ua:{ua_fp}")
 }
 
 /// Escapes all non-ASCII characters (`> 0x7f`) as lowercase `\uXXXX` UTF-16

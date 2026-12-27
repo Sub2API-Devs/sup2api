@@ -10,7 +10,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 )
 
 var knownTurnMetadataKeys = map[string]bool{
@@ -22,6 +22,8 @@ var knownTurnMetadataKeys = map[string]bool{
 	"turn_id":                        true,
 	"parent_turn_id":                 true,
 	"root_turn_id":                   true,
+	"sampling_request_id":            true,
+	"predecessor_response_ids":       true,
 	"subagent_kind":                  true,
 	"window_id":                      true,
 	"window_number":                  true,
@@ -65,6 +67,8 @@ var turnMetadataFieldOrder = []string{
 	"parent_thread_id",
 	"parent_turn_id",
 	"root_turn_id",
+	"sampling_request_id",
+	"predecessor_response_ids",
 	"subagent_kind",
 	"thread_source",
 	"turn_trigger",
@@ -90,7 +94,7 @@ var turnMetadataFieldRank = func() map[string]bool {
 }()
 
 func prewarmHandshakeTurnMetadata(inboundHeaders map[string]string) map[string]any {
-	raw := inboundHeader(inboundHeaders, "x-codex-turn-metadata")
+	raw := codexprim.LookupHeaderCI(inboundHeaders, "x-codex-turn-metadata")
 	if raw == "" || !gjson.Valid(raw) || !strings.EqualFold(strings.TrimSpace(gjson.Get(raw, "request_kind").Str), "prewarm") {
 		return nil
 	}
@@ -101,23 +105,29 @@ func prewarmHandshakeTurnMetadata(inboundHeaders map[string]string) map[string]a
 	return m
 }
 
-func buildStage1MemoryTurnMetadata(m map[string]any, ids TurnIdentity, saltedRootTurn string) (headerJSON, bodyJSON, effReqKind string) {
-	sm := "read-only"
-	if normSM, ok := normalizeTurnSandboxMode(m["sandbox_mode"]); ok {
-		sm = normSM
-	}
+func isInternalOnlyTurnMetadataKey(k string) bool {
+	return k == "sampling_request_id" || k == "predecessor_response_ids" || k == "tool_namespaces_info"
+}
+
+func buildStage1MemoryTurnMetadata(ids TurnIdentity, saltedRootTurn string) turnMetaResolved {
+	effSandbox := ids.effectiveSandbox()
 	memMeta := map[string]any{
 		"turn_id":       ids.TurnID,
 		"root_turn_id":  cmp.Or(saltedRootTurn, ids.TurnID),
 		"request_kind":  "memory",
 		"thread_source": "memory_consolidation",
 		"turn_trigger":  "memory_consolidation",
-		"sandbox_mode":  sm,
+		"sandbox":       effSandbox,
+		"sandbox_mode":  "read-only",
 	}
-	effSandbox := ids.effectiveSandbox()
-	bodyJSON = fitTurnMetadataASCII(memMeta, true, effSandbox)
-	headerJSON = fitTurnMetadataASCII(memMeta, false, effSandbox)
-	return headerJSON, bodyJSON, "memory"
+	return turnMetaResolved{
+		HeaderJSON:     fitTurnMetadataASCII(memMeta, false, effSandbox),
+		BodyJSON:       fitTurnMetadataASCII(memMeta, true, effSandbox),
+		RequestKind:    "memory",
+		SandboxMode:    "read-only",
+		ApprovalPolicy: "never",
+		HistoryInit:    "new",
+	}
 }
 
 func parseNonNegativeInt64(v any) (int64, bool) {
@@ -165,10 +175,10 @@ func parseValidTurnStartMs(v any, nowMs int64) (int64, bool) {
 	return ts, isPlausibleTimestampMs(ts, nowMs)
 }
 
-func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallbackSandbox string) string {
+func fitTurnMetadataASCII(src map[string]any, includeInternal bool, fallbackSandbox string) string {
 	cp := make(map[string]any, len(src))
 	for k, v := range src {
-		if !includeToolNamespaces && k == "tool_namespaces_info" {
+		if !includeInternal && isInternalOnlyTurnMetadataKey(k) {
 			continue
 		}
 		cp[k] = v
@@ -178,7 +188,7 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 	if len(ascii) <= maxTurnMetadataBytes {
 		return ascii
 	}
-	for _, dropKey := range []string{"tool_namespaces_info", "model", "reasoning_effort"} {
+	for _, dropKey := range []string{"predecessor_response_ids", "sampling_request_id", "tool_namespaces_info", "model", "reasoning_effort"} {
 		if len(ascii) <= maxTurnMetadataBytes {
 			break
 		}
@@ -189,7 +199,7 @@ func fitTurnMetadataASCII(src map[string]any, includeToolNamespaces bool, fallba
 		return ascii
 	}
 	sb, _ := cp["sandbox"].(string)
-	sb = cmp.Or(strings.TrimSpace(sb), fallbackSandbox, persona.HostSandbox())
+	sb = cmp.Or(strings.TrimSpace(sb), fallbackSandbox, "seatbelt")
 	reqKind, _ := cp["request_kind"].(string)
 	reqKind = cmp.Or(strings.TrimSpace(reqKind), "turn")
 	minimal := map[string]any{"turn_id": cp["turn_id"], "request_kind": reqKind, "sandbox": sb}

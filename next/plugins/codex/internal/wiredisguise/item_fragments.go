@@ -38,6 +38,14 @@ func classifyKnownContextFragment(trimmed string) (kind string, meta json.RawMes
 		return "multi_agent.subagent_notification", provenanceHarnessJSON, true
 	case strings.HasPrefix(trimmed, userShellCommandMarker):
 		return "shell.user_command", provenanceHarnessJSON, true
+	case strings.HasPrefix(trimmed, budgetReminderMarker):
+		return "rollout_budget.reminder", provenanceHarnessJSON, true
+	case strings.HasPrefix(trimmed, rolloutBudgetMarker):
+		return "rollout_budget.remaining_tokens", provenanceHarnessJSON, true
+	case strings.HasPrefix(trimmed, contextWindowReminderMarker):
+		return "token_budget.reminder", provenanceHarnessJSON, true
+	case strings.HasPrefix(trimmed, contextWindowMarker):
+		return "token_budget.context_window", provenanceHarnessJSON, true
 	case strings.HasPrefix(trimmed, agentsMDHeaderMarker), strings.HasPrefix(trimmed, instructionsOpenMarker):
 		return "agents_md.instructions", provenanceAgentsMDJSON, true
 	default:
@@ -58,6 +66,17 @@ func classifyUserTextKindAndMeta(text string) (string, json.RawMessage) {
 	if k, m, ok := classifyKnownContextFragment(trimmed); ok {
 		return k, m
 	}
+	if trimmed == "[image unavailable]" {
+		return "images.unavailable", provenanceHarnessJSON
+	}
+	if trimmed == "<image>" || trimmed == "</image>" ||
+		(strings.HasPrefix(trimmed, "<image name=") && strings.HasSuffix(trimmed, ">") && !strings.Contains(trimmed, "\n")) {
+		return "images.wrapper", provenanceHarnessJSON
+	}
+	if trimmed == "<audio>" || trimmed == "</audio>" ||
+		(strings.HasPrefix(trimmed, "<audio name=") && strings.HasSuffix(trimmed, ">") && !strings.Contains(trimmed, "\n")) {
+		return "audio.wrapper", provenanceHarnessJSON
+	}
 	return "user.text", provenanceUserJSON
 }
 
@@ -71,7 +90,9 @@ func classifyForceSaltedMessageParts(item gjson.Result, includeMeta bool) ([]str
 		k, m := classifyUserContentParts(item.Get("content"), includeMeta)
 		return k, m, true
 	case "developer", "system":
-		k, m := classifyDeveloperContentParts(item.Get("content"), includeMeta)
+		allowBase := item.Get("role").Str == "developer" &&
+			item.Get("internal_chat_message_metadata_passthrough.content_item_kinds.0").Str == "model.base_instructions"
+		k, m := classifyDeveloperContentPartsWithBase(item.Get("content"), includeMeta, allowBase)
 		return k, m, true
 	default:
 		return nil, nil, false
@@ -79,8 +100,18 @@ func classifyForceSaltedMessageParts(item gjson.Result, includeMeta bool) ([]str
 }
 
 func classifyDeveloperContentParts(content gjson.Result, includeMeta bool) ([]string, []json.RawMessage) {
+	return classifyDeveloperContentPartsWithBase(content, includeMeta, false)
+}
+
+func classifyDeveloperContentPartsWithBase(content gjson.Result, includeMeta, allowOfficialBase bool) ([]string, []json.RawMessage) {
+	classifyOne := func(raw string) (string, json.RawMessage) {
+		if allowOfficialBase && isOfficialCodexBaseInstructions(trimLeadingASCIIWhitespace(raw)) {
+			return "model.base_instructions", provenanceHarnessJSON
+		}
+		return classifyDeveloperTextKindAndMeta(raw)
+	}
 	if content.Type == gjson.String {
-		k, m := classifyDeveloperTextKindAndMeta(content.Str)
+		k, m := classifyOne(content.Str)
 		if includeMeta {
 			return []string{k}, []json.RawMessage{m}
 		}
@@ -95,7 +126,7 @@ func classifyDeveloperContentParts(content gjson.Result, includeMeta bool) ([]st
 		metas = make([]json.RawMessage, 0, 1)
 	}
 	content.ForEach(func(_, part gjson.Result) bool {
-		k, m := classifyDeveloperTextKindAndMeta(part.Get("text").Str)
+		k, m := classifyOne(part.Get("text").Str)
 		kinds = append(kinds, k)
 		if includeMeta {
 			metas = append(metas, m)

@@ -23,12 +23,22 @@ func mergeStepIntoAggregate(agg *simstate.PendingTurnAggregate, obs BridgeWireOb
 	stepStartMs := effNowMs - int64(stepDur)
 	if agg.SamplingRequestCount == 0 {
 		agg.SamplingRequestCount = 1
-	} else if isCompactionStep || agg.LastStepHadReportableWork {
+	} else {
+		// [P0-8] Every real upstream /responses step in a multi-step tool loop MUST increment
+		// SamplingRequestCount and record wall-clock ToolBlockingMs regardless of reportable tool category.
 		agg.SamplingRequestCount++
 		if agg.LastStepCompletedMs > 0 && stepStartMs > agg.LastStepCompletedMs {
-			agg.ToolBlockingMs += uint64(stepStartMs - agg.LastStepCompletedMs)
+			gap := uint64(stepStartMs - agg.LastStepCompletedMs)
+			if obs.PreSamplingMs != nil && *obs.PreSamplingMs > 0 {
+				stepPre := min(uint64(*obs.PreSamplingMs), gap)
+				agg.OverheadMs += stepPre
+				agg.ToolBlockingMs += gap - stepPre
+			} else {
+				agg.ToolBlockingMs += gap
+			}
 		}
 	}
+	agg.SamplingRetryCount += obs.RetryCount
 	agg.LastStepCompletedMs = max(effNowMs, agg.LastStepCompletedMs)
 	agg.LastStepHadReportableWork = curStepReportable
 
@@ -42,20 +52,11 @@ func mergeStepIntoAggregate(agg *simstate.PendingTurnAggregate, obs BridgeWireOb
 		}
 	}
 
-	var stepOverhead uint64
-	if obs.WSTiming != nil && obs.WSTiming.OverheadMs != nil && *obs.WSTiming.OverheadMs >= 0 {
-		stepOverhead = uint64(*obs.WSTiming.OverheadMs)
-	}
-	agg.OverheadMs += stepOverhead
-	stepNet := stepDur
-	if stepNet > stepOverhead {
-		stepNet -= stepOverhead
-	}
 	if strings.EqualFold(obs.RequestKind, "compaction") || strings.EqualFold(obs.RequestKind, "compact") {
-		agg.CompactionMs += stepNet
+		agg.CompactionMs += stepDur
 		agg.CompactionCompleted = true
 	} else {
-		agg.SamplingMs += stepNet
+		agg.SamplingMs += stepDur
 	}
 	if obs.CompactionCompleted {
 		agg.CompactionCompleted = true
@@ -336,6 +337,18 @@ func buildSupersededTurnAnalytics(accountID int64, threadID string, agg *simstat
 		SamplingRequestCount: agg.SamplingRequestCount, SamplingMs: agg.SamplingMs,
 		CompactionMs: agg.CompactionMs, OverheadMs: agg.OverheadMs, ToolBlockingMs: agg.ToolBlockingMs,
 		ToolRecords: agg.PendingTools, WebSearchCalls: agg.WebSearchCalls, ImageGenCalls: agg.ImageGenCalls,
+		TurnWireConfig: TurnWireConfig{
+			InitializationMode:    agg.WireConfig.HistoryInit,
+			ForkedFromThreadID:    agg.WireConfig.ForkedFromThreadID,
+			ApprovalPolicy:        agg.WireConfig.ApprovalPolicy,
+			SandboxMode:           agg.WireConfig.SandboxMode,
+			SandboxNetworkAccess:  agg.WireConfig.SandboxNetworkAccess,
+			AutoReviewEnabled:     agg.WireConfig.AutoReviewEnabled,
+			NumInputImages:        agg.NumInputImages,
+			BeforeFirstSamplingMs: agg.WireConfig.BeforeFirstSamplingMs,
+			LastStepCompletedMs:   agg.LastStepCompletedMs,
+			SamplingRetryCount:    agg.SamplingRetryCount,
+		},
 	}, obs)
 	return payload, sessionSrc, e2eMs, err
 }

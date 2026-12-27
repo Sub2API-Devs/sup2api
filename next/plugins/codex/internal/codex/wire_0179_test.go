@@ -195,7 +195,7 @@ func TestWire0179FullOfficialCodexTUIRequestAndCaseAPassthrough(t *testing.T) {
 	if hdrs["x-codex-installation-id"] != cred.InstallationID ||
 		hdrs["user-agent"] != UserAgent ||
 		hdrs["originator"] != Originator ||
-		hdrs["version"] != "0.179.0" ||
+		hdrs["version"] != OfficialVersion ||
 		hdrs["thread-id"] != thrID ||
 		hdrs["session-id"] != thrID ||
 		hdrs["x-codex-window-id"] != thrID+":1" {
@@ -226,10 +226,19 @@ func TestWire0179FullOfficialCodexTUIRequestAndCaseAPassthrough(t *testing.T) {
 	hdrTM := gjson.Parse(hdrs["x-codex-turn-metadata"])
 	assertNoDuplicateKeys(t, "body turn_metadata", []byte(bodyTM.Raw))
 	assertNoDuplicateKeys(t, "header turn_metadata", []byte(hdrTM.Raw))
-	for _, forbidden := range []string{"workspaces", "codex_version", "sampling_request_id", "predecessor_response_ids"} {
+	for _, forbidden := range []string{"workspaces", "codex_version"} {
 		if bodyTM.Get(forbidden).Exists() || hdrTM.Get(forbidden).Exists() {
 			t.Fatalf("turn_metadata leaked forbidden field %q: body=%s hdr=%s", forbidden, bodyTM.Raw, hdrTM.Raw)
 		}
+	}
+	for _, hdrForbidden := range []string{"sampling_request_id", "predecessor_response_ids"} {
+		if hdrTM.Get(hdrForbidden).Exists() {
+			t.Fatalf("header turn_metadata leaked body-only field %q: hdr=%s", hdrForbidden, hdrTM.Raw)
+		}
+	}
+	if bodyTM.Get("sampling_request_id").Str == "" || bodyTM.Get("sampling_request_id").Str == "sr_0180" ||
+		bodyTM.Get("predecessor_response_ids").Exists() {
+		t.Fatalf("0.180.0 body turn_metadata must mint fresh sampling_request_id UUID and omit unverified predecessor_response_ids: %s", bodyTM.Raw)
 	}
 	// Downstream tool_namespaces_info is unconditionally discarded; with no additional_tools in reqBody, both body and header omit it.
 	if bodyTM.Get("tool_namespaces_info").Exists() || hdrTM.Get("tool_namespaces_info").Exists() {
@@ -257,8 +266,9 @@ func TestWire0179FullOfficialCodexTUIRequestAndCaseAPassthrough(t *testing.T) {
 			g.Get("input.3.internal_chat_message_metadata_passthrough.turn_id").Str,
 			g.Get("input.4.internal_chat_message_metadata_passthrough.turn_id").Str)
 	}
-	if g.Get("input.2.internal_chat_message_metadata_passthrough").Exists() {
-		t.Fatalf("server function_call must not receive passthrough: %s", g.Get("input.2").Raw)
+	ptFC := g.Get("input.2.internal_chat_message_metadata_passthrough")
+	if ptFC.Get("turn_id").Str == "" || ptFC.Get("create_time").Exists() || ptFC.Get("content_item_kinds").Exists() {
+		t.Fatalf("replayed function_call must carry turn_id-only passthrough: %s", g.Get("input.2").Raw)
 	}
 }
 
@@ -397,10 +407,10 @@ func TestWire0179RelayNonStandardAndChatNonRLitePassthrough(t *testing.T) {
 	}
 
 	// input[0] is promoted non-official custom top-level `instructions` -> `generic.developer_instructions`
-	// (msg_<uuidv5>, NO turn_id, NO create_time, NO content_item_metadata on !RLite), while official
-	// "You are Codex..." top-level `instructions` classifies as `model.base_instructions`.
+	// (msg_<uuidv7>, turn_id, create_time, NO content_item_metadata on !RLite), while official
+	// "You are Codex..." top-level `instructions` classifies as `model.base_instructions` (msg_<uuidv5>, no turn_id/create_time).
 	pt0 := g.Get("input.0.internal_chat_message_metadata_passthrough")
-	if pt0.Get("turn_id").Exists() || pt0.Get("create_time").Exists() ||
+	if pt0.Get("turn_id").Str == "" || pt0.Get("create_time").Type != gjson.Number ||
 		pt0.Get("content_item_kinds").Raw != `["generic.developer_instructions"]` ||
 		pt0.Get("content_item_metadata").Exists() {
 		t.Fatalf("input[0] promoted custom instructions passthrough wrong on !RLite: %s", pt0.Raw)
@@ -435,10 +445,11 @@ func TestWire0179RelayNonStandardAndChatNonRLitePassthrough(t *testing.T) {
 		t.Fatalf("input[2] user message passthrough wrong on !RLite: %s", pt2.Raw)
 	}
 
-	// input[3..6] are server replay items (reasoning, assistant, web_search_call, function_call): NONE may have passthrough!
+	// input[3..6] are server replay items (reasoning, assistant, web_search_call, function_call): stamped with {"turn_id": ...} only!
 	for _, srvIdx := range []string{"3", "4", "5", "6"} {
-		if g.Get("input." + srvIdx + ".internal_chat_message_metadata_passthrough").Exists() {
-			t.Fatalf("server replay item input[%s] must not have passthrough: %s", srvIdx, g.Get("input."+srvIdx).Raw)
+		ptSrv := g.Get("input." + srvIdx + ".internal_chat_message_metadata_passthrough")
+		if ptSrv.Get("turn_id").Str == "" || ptSrv.Get("create_time").Exists() || ptSrv.Get("content_item_kinds").Exists() {
+			t.Fatalf("server replay item input[%s] must carry turn_id-only passthrough: %s", srvIdx, g.Get("input."+srvIdx).Raw)
 		}
 	}
 
@@ -824,7 +835,7 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 	if gSub.Get("reasoning").Raw != `{"effort":"medium","summary":"auto"}` {
 		t.Fatalf("reasoning sanitization mismatch: %s", gSub.Get("reasoning").Raw)
 	}
-	if gSub.Get("include").Raw != `["reasoning.encrypted_content","message.encrypted_content"]` {
+	if gSub.Get("include").Raw != `["reasoning.encrypted_content"]` {
 		t.Fatalf("include sanitization mismatch: %s", gSub.Get("include").Raw)
 	}
 
@@ -851,8 +862,8 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 		tmSub.Get("agent_name").Str != "/root/worker" ||
 		tmSub.Get("subagent_kind").Str != "thread_spawn" ||
 		tmSub.Get("forked_from_ordinal_exclusive").Exists() ||
-		!tmSub.Get("guardian_recorded_items").Bool() ||
-		!tmSub.Get("history_ingest_requested").Bool() ||
+		tmSub.Get("guardian_recorded_items").Exists() ||
+		tmSub.Get("history_ingest_requested").Exists() ||
 		tmSub.Get("subagent_source").Exists() ||
 		tmSub.Get("turn_started_at_unix_ms").Int() > nowMs+maxFutureUUIDv7SkewMs {
 		t.Fatalf("subagent turn_metadata validation/enrichment failed: %s", tmSub.Raw)
@@ -899,7 +910,7 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 	}
 
 	// 3. Guardian turn (`W-04`): sets `x-codex-guardian: reviewer`, `thread_source="guardian_review"`,
-	//    `turn_trigger="guardian_review"`, `agent_name="/root"`, omits `subagent_kind`, preserves
+	//    `turn_trigger="guardian_review"`, `agent_name="/root"`, omits `subagent_kind`, strips unverified
 	//    `client_metadata.parent_response_id`, and strips top-level `service_tier`, `x-codex-routing-hint`,
 	//    and `guardian_credits_requested`.
 	rawGuardian := []byte(`{
@@ -919,7 +930,7 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 	gGuard := gjson.ParseBytes(outGuard)
 	if gGuard.Get("service_tier").Exists() || hdrGuard["x-codex-routing-hint"] != "" ||
 		hdrGuard["x-codex-guardian"] != "reviewer" ||
-		gGuard.Get("client_metadata.parent_response_id").Str != "resp_parent_123" ||
+		gGuard.Get("client_metadata.parent_response_id").Exists() ||
 		gGuard.Get("client_metadata.guardian_credits_requested").Exists() {
 		t.Fatalf("guardian turn header/client_metadata mismatch: hdr=%v body=%s", hdrGuard, outGuard)
 	}
@@ -963,7 +974,7 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 		tmMem1.Get("turn_trigger").Str != "memory_consolidation" ||
 		tmMem1.Get("root_turn_id").Str != tmMem1.Get("turn_id").Str ||
 		tmMem1.Get("turn_started_at_unix_ms").Exists() ||
-		tmMem1.Get("sandbox").Exists() ||
+		tmMem1.Get("sandbox").Str != "seatbelt" ||
 		tmMem1.Get("model").Exists() ||
 		tmMem1.Get("reasoning_effort").Exists() ||
 		tmMem1.Get("agent_name").Exists() ||
@@ -1072,7 +1083,7 @@ func TestWire0179SanitizationSubagentFutureTimestampAndTurnHistory(t *testing.T)
 	if epochTurn0 == "" || epochTurn1 == "" || activeTurn == "" || epochTurn0 == epochTurn1 || epochTurn1 == activeTurn {
 		t.Fatalf("expected 3 distinct epoch turn IDs, got %q, %q, %q", epochTurn0, epochTurn1, activeTurn)
 	}
-	if gMT.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Exists() ||
+	if gMT.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Str != epochTurn0 ||
 		gMT.Get("input.0.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "generic.developer_instructions" ||
 		gMT.Get("input.0.internal_chat_message_metadata_passthrough.content_item_metadata.0.provenance.type").Str != "developer_instructions" ||
 		gMT.Get("input.1.internal_chat_message_metadata_passthrough.turn_id").Str != epochTurn0 ||
@@ -1237,8 +1248,11 @@ func TestWire0179Part1AuditFixes(t *testing.T) {
 							"type": "object",
 							"default": {"$schema": "keep-in-default", "type": "object"},
 							"const": {"$schema": "keep-in-const", "type": "object"},
-							"enum": [{"$schema": "keep-in-enum", "type": "object"}],
-							"examples": [{"$schema": "keep-in-examples", "type": "object"}]
+							"examples": [{"$schema": "drop-examples", "type": "object"}]
+						},
+						"enum_sample": {
+							"type": "object",
+							"enum": [{"$schema": "keep-in-enum", "type": "object"}]
 						}
 					}
 				}
@@ -1260,13 +1274,18 @@ func TestWire0179Part1AuditFixes(t *testing.T) {
 		t.Fatalf("expected top-level $schema stripped and nullable_obj properties:{} injected: %s", params.Raw)
 	}
 	sample := params.Get("properties.sample")
-	if !sample.Get("properties").IsObject() {
-		t.Fatalf("expected sample schema to receive properties:{}: %s", sample.Raw)
+	if !sample.Get("properties").IsObject() || sample.Get("default").Exists() || sample.Get("const").Exists() || sample.Get("examples").Exists() {
+		t.Fatalf("expected sample schema to receive properties:{}, collapse const->enum, and strip default/examples: %s", sample.Raw)
 	}
-	for _, litKey := range []string{"default", "const", "enum.0", "examples.0"} {
-		lit := sample.Get(litKey)
-		if !strings.HasPrefix(lit.Get("$schema").Str, "keep-in-") || lit.Get("properties").Exists() {
-			t.Fatalf("data literal %s was corrupted by schema recursion: %s", litKey, lit.Raw)
+	for _, tc := range []struct {
+		node gjson.Result
+		name string
+	}{
+		{sample.Get("enum.0"), "sample.const->enum.0"},
+		{params.Get("properties.enum_sample.enum.0"), "enum_sample.enum.0"},
+	} {
+		if !strings.HasPrefix(tc.node.Get("$schema").Str, "keep-in-") || tc.node.Get("properties").Exists() {
+			t.Fatalf("data literal %s was corrupted by schema recursion: %s", tc.name, tc.node.Raw)
 		}
 	}
 	customFmt := gTools.Get("tools.1.format")
@@ -1303,13 +1322,16 @@ func TestWire0179Part1AuditFixes(t *testing.T) {
 	}
 	bodyATTM := gjson.Parse(gAT.Get("client_metadata.x-codex-turn-metadata").Str)
 	hdrATTM := gjson.Parse(hdrAT["x-codex-turn-metadata"])
-	if bodyATTM.Get("tool_namespaces_info.functions.functions.ping.source.kind").Str != "harness" ||
-		hdrATTM.Get("tool_namespaces_info").Exists() {
-		t.Fatalf("expected synthesized tool_namespaces_info in body TM only: body=%s hdr=%s", bodyATTM.Raw, hdrATTM.Raw)
+	if bodyATTM.Get("tool_namespaces_info").Exists() || hdrATTM.Get("tool_namespaces_info").Exists() ||
+		bodyATTM.Get("sampling_request_id").Str == "" || !bodyATTM.Get("predecessor_response_ids").IsArray() ||
+		hdrATTM.Get("sampling_request_id").Exists() || hdrATTM.Get("predecessor_response_ids").Exists() {
+		t.Fatalf("expected 0.180.0 default tool_namespaces_info omission and body-only sampling lineage: body=%s hdr=%s", bodyATTM.Raw, hdrATTM.Raw)
 	}
 	normATTools := gAT.Get("input.0.tools").Raw
-	if !gAT.Get("input.0.tools.0.parameters.properties").IsObject() {
-		t.Fatalf("pre-existing additional_tools without $schema was not normalized: %s", normATTools)
+	if gAT.Get("input.0.tools.0.type").Str != "namespace" ||
+		gAT.Get("input.0.tools.0.name").Str != "functions" ||
+		!gAT.Get("input.0.tools.0.tools.0.parameters.properties").IsObject() {
+		t.Fatalf("pre-existing additional_tools without $schema was not folded/normalized: %s", normATTools)
 	}
 	wantATID := "at_" + threadContentUUIDv5(hdrAT["thread-id"], []byte(normATTools))
 	if gotATID := gAT.Get("input.0.id").Str; gotATID != wantATID {
@@ -1391,7 +1413,7 @@ func TestWire0179Part1AuditFixes(t *testing.T) {
 		t.Fatalf("input_file request must NOT auto-upgrade to Responses Lite: %v", probeUp.GetHeaders())
 	}
 	gNonRL := gjson.ParseBytes(probeUp.GetBody())
-	if gNonRL.Get("include").Raw != `["reasoning.encrypted_content","web_search_call.action.sources","output.encrypted_content"]` {
+	if gNonRL.Get("include").Raw != `["reasoning.encrypted_content","output.encrypted_content"]` {
 		t.Fatalf("standard rewriteInclude mismatch: %s", gNonRL.Get("include").Raw)
 	}
 	if gNonRL.Get("prompt_cache_options").Raw != `{"ttl":"12h"}` || gNonRL.Get("access_programs").Exists() {

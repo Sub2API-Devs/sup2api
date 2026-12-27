@@ -281,6 +281,9 @@ func (s *Service) sendBackend(ctx context.Context, acc *pluginv1.Account, c Cred
 		s.log().Warn("codex: send an account request", "account_id", id, "path", path, "error", err.Error())
 		return nil, pluginsdk.Unavailable("the core could not send the request / 核心无法发送请求: " + err.Error())
 	}
+	if r != nil && r.GetStatus() > 0 {
+		s.recordAuxResponseCookies(ctx, acc, urlStr, r.GetHeaders())
+	}
 	return r, backendFailure(r, c.AccessToken, c.RefreshToken, c.IDToken)
 }
 

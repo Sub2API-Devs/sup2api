@@ -11,6 +11,7 @@ import (
 
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/clientsim"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -69,13 +70,14 @@ func NewWithEndpoints(ep Endpoints, manifestJSON []byte) (*Plugin, error) {
 		},
 	})
 	p.acct = acctpkg.NewService(acctpkg.ServiceConfig{
-		Endpoints:      normEP,
-		Host:           p.Host,
-		Settings:       p.Settings,
-		Now:            p.currentTime,
-		Log:            func() *slog.Logger { return p.log },
-		DecorateAux:    p.sim.AuxDecorator(),
-		OnSessionReset: p.sim.RotateSessionSlots,
+		Endpoints:        normEP,
+		Host:             p.Host,
+		Settings:         p.Settings,
+		Now:              p.currentTime,
+		Log:              func() *slog.Logger { return p.log },
+		DecorateAux:      p.sim.AuxDecorator(),
+		RecordAuxCookies: p.sim.AuxCookieRecorder(),
+		OnSessionReset:   p.sim.RotateSessionSlots,
 	})
 	p.registerRoutes()
 	return p, nil
@@ -188,6 +190,9 @@ func (p *Plugin) responsesURL() string {
 
 func (p *Plugin) currentTime() time.Time {
 	if ns := p.fixedNowUnixNano.Load(); ns != math.MinInt64 {
+		if ns > 0 {
+			codexprim.SetDeterministicFallbackSaltForTesting("sub2api-codex-fixed-clock-salt")
+		}
 		return time.Unix(0, ns).UTC()
 	}
 	return p.now()

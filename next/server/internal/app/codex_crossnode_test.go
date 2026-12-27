@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -688,8 +689,10 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 			t.Fatalf("expected codex_thread_initialized is_worktree: null, got %s", matchedThreadInit.Get("is_worktree").Raw)
 		}
 		ep := matchedTurnEvents[0]
-		if ep.Get("sampling_request_count").Int() != 2 || ep.Get("total_tokens").Int() != 126 {
-			t.Fatalf("expected folded sampling_request_count=2 and total_tokens=126 across nodes, got count=%d tokens=%d in %s",
+		if ep.Get("sampling_request_count").Int() != 3 || ep.Get("total_tokens").Int() != 126 ||
+			ep.Get("tool_blocking_ms").Int() < 0 ||
+			ep.Get("sampling_ms").Int()+ep.Get("tool_blocking_ms").Int() != ep.Get("duration_ms").Int() {
+			t.Fatalf("expected folded sampling_request_count=3, total_tokens=126, and sampling_ms+tool_blocking_ms==duration_ms across nodes, got count=%d tokens=%d in %s",
 				ep.Get("sampling_request_count").Int(), ep.Get("total_tokens").Int(), ep.Raw)
 		}
 		if ep.Get("shell_command_count").Int() != 1 || ep.Get("dynamic_tool_call_count").Int() != 0 || ep.Get("total_tool_call_count").Int() != 1 {
@@ -734,7 +737,7 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 		// and exports dual-POST /otlp/v1/metrics immediately!
 		api0.mustOK(http.MethodPut, "/plugins/codex/settings", map[string]any{
 			"values": map[string]any{
-				"user_agent":        "codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)",
+				"user_agent":        "codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)",
 				"originator":        "codex-tui",
 				"native_websocket":  true,
 				"telemetry_enabled": true,
@@ -769,8 +772,8 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 			tSnap := append([]recordedCodexWireCall(nil), up.telemetryCalls...)
 			up.mu.Unlock()
 			for _, tc := range tSnap {
-				if tc.Path == "/v1/rgstr" || tc.Path == "/v1/initialize" || tc.Path == "/backend-api/wham/statsig/bootstrap" {
-					t.Fatalf("forbidden experimental Statsig endpoint called in 0.179.0 default profile: %s%s", tc.Host, tc.Path)
+				if tc.Path == "/v1/rgstr" {
+					t.Fatalf("forbidden Statsig /v1/rgstr event-logging endpoint called: %s%s", tc.Host, tc.Path)
 				}
 				if tc.Path == "/otlp/v1/metrics" {
 					otlpCalls = append(otlpCalls, tc)
@@ -1210,10 +1213,12 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 		}
 
 		// Verify managed business plan cold-boot sequence:
-		// wham/accounts/check -> wham/config/bundle -> codex/models -> wham/settings/user!
+		// deterministic owner order wham/accounts/check -> wham/config/bundle -> codex/models,
+		// plus thread-initialized wham/settings/user!
 		bootDeadline := time.Now().Add(12 * time.Second)
 		for {
-			var order []string
+			var bootOrder []string
+			sawSettingsUser := false
 			up.mu.Lock()
 			tSnap := append([]recordedCodexWireCall(nil), up.telemetryCalls...)
 			up.mu.Unlock()
@@ -1224,27 +1229,27 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 				switch tc.Path {
 				case "/backend-api/wham/accounts/check",
 					"/backend-api/wham/config/bundle",
-					"/backend-api/codex/models",
-					"/backend-api/wham/settings/user":
-					order = append(order, tc.Path)
+					"/backend-api/codex/models":
+					bootOrder = append(bootOrder, tc.Path)
+				case "/backend-api/wham/settings/user":
+					sawSettingsUser = true
 				}
 			}
-			if len(order) >= 4 {
+			if len(bootOrder) >= 3 && sawSettingsUser {
 				wantOrder := []string{
 					"/backend-api/wham/accounts/check",
 					"/backend-api/wham/config/bundle",
 					"/backend-api/codex/models",
-					"/backend-api/wham/settings/user",
 				}
 				for i, wp := range wantOrder {
-					if order[i] != wp {
-						t.Fatalf("managed business cold-boot step %d=%q, want %q (full=%v)", i, order[i], wp, order)
+					if bootOrder[i] != wp {
+						t.Fatalf("managed business cold-boot step %d=%q, want %q (full=%v)", i, bootOrder[i], wp, bootOrder)
 					}
 				}
 				break
 			}
 			if time.Now().After(bootDeadline) {
-				t.Fatalf("timed out waiting for managed business cold-boot sequence; seen=%v", order)
+				t.Fatalf("timed out waiting for managed business cold-boot sequence; bootOrder=%v sawSettingsUser=%v", bootOrder, sawSettingsUser)
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -1347,8 +1352,9 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 			}
 		}
 
-		// Verify all 8 upstream probe calls read-only borrowed the live (Session-Id, root_turn_id)
-		// with distinct real-time UUIDv7 turn_ids, analytics_enabled=true, and injected Linux <environment_context>!
+		// Verify all 8 upstream probe calls share one dedicated ProbeThreadID isolated from all 4
+		// production SessionSlots, with distinct clean root UUIDv7 turn_ids (root_turn_id == turn_id,
+		// parent_turn_id == ""), analytics_enabled=true, and injected <environment_context>!
 		up.mu.Lock()
 		probeCalls := append([]recordedCodexWireCall(nil), up.httpCalls[probeStartIdx:]...)
 		up.mu.Unlock()
@@ -1356,7 +1362,9 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 			t.Fatalf("expected %d upstream probe calls, got %d", nProbes, len(probeCalls))
 		}
 		probeSessionID := probeCalls[0].Headers.Get("Session-Id")
-		probeRootTurnID := gjson.Get(probeCalls[0].Headers.Get("X-Codex-Turn-Metadata"), "root_turn_id").String()
+		if probeSessionID == "" || slices.Contains(prodSessions, probeSessionID) {
+			t.Fatalf("expected dedicated ProbeThreadID distinct from prodSessions %v, got %q", prodSessions, probeSessionID)
+		}
 		seenProbeTurns := make(map[string]bool, nProbes)
 		failedProbeTurns := make(map[string]bool, 2)
 		for i, pc := range probeCalls {
@@ -1367,12 +1375,12 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 				failedProbeTurns[tu] = true
 			}
 			if pc.Headers.Get("Session-Id") != probeSessionID ||
-				tm.Get("root_turn_id").String() != probeRootTurnID ||
-				tm.Get("parent_turn_id").String() == "" ||
-				tu == "" || tu == probeRootTurnID ||
+				tu == "" ||
+				tm.Get("root_turn_id").String() != tu ||
+				tm.Get("parent_turn_id").String() != "" ||
 				!tm.Get("analytics_enabled").Bool() ||
 				!bytes.Contains(pc.Body, []byte("<environment_context>")) {
-				t.Fatalf("probe call %d read-only borrow / env_context lineage mismatch: session=%q (want %q), tm=%s body=%s",
+				t.Fatalf("probe call %d dedicated ProbeThreadID / env_context lineage mismatch: session=%q (want %q), tm=%s body=%s",
 					i, pc.Headers.Get("Session-Id"), probeSessionID, tm.Raw, pc.Body)
 			}
 		}
@@ -1380,13 +1388,15 @@ func TestCodexFullStackMultiNodeTelemetryAndWSParity(t *testing.T) {
 			t.Fatalf("expected %d distinct monotonic UUIDv7 probe turn_ids, got %d: %v", nProbes, len(seenProbeTurns), seenProbeTurns)
 		}
 
-		// Verify 0% cli:pool mutation/eviction!
+		// Verify 0% production SessionSlot / route mutation or eviction in cli:pool!
 		poolAfter, err := mr.Get(poolKey)
 		if err != nil {
 			t.Fatalf("read %s after probes: %v", poolKey, err)
 		}
-		if poolAfter != poolBefore {
-			t.Fatalf("ProbeAccountModel polluted cli:pool!\nbefore: %s\nafter:  %s", poolBefore, poolAfter)
+		if gjson.Get(poolAfter, "p_thr").String() != probeSessionID ||
+			gjson.Get(poolAfter, "slots").Raw != gjson.Get(poolBefore, "slots").Raw ||
+			gjson.Get(poolAfter, "routes").Raw != gjson.Get(poolBefore, "routes").Raw {
+			t.Fatalf("ProbeAccountModel polluted production slots/routes in cli:pool!\nbefore: %s\nafter:  %s", poolBefore, poolAfter)
 		}
 
 		// Verify Account Biz is still active (no cooldown/disable from 529 probes),

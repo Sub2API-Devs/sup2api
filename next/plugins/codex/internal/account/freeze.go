@@ -34,8 +34,8 @@ func (s *Service) HandleDefaultAgent(context.Context, *pluginv1.HTTPRequest) (*p
 	return pluginsdk.DataResponse(DefaultAgent{UserAgent: ua}), nil
 }
 
-// FreezeAgent pins ua and the account's deterministic installation_id onto creds
-// whenever user_agent is unset or a legacy host default and installation_id is empty.
+// FreezeAgent pins ua and a random UUIDv4 installation_id onto creds whenever
+// user_agent is unset/legacy default and installation_id is empty or a historical weak ID.
 func FreezeAgent(id int64, creds map[string]any, ua string) (out map[string]any, changed []string) {
 	m := cloneCredMap(creds)
 	if !m.ownUserAgent() && ua != "" {
@@ -43,8 +43,8 @@ func FreezeAgent(id int64, creds map[string]any, ua string) (out map[string]any,
 		m[FrozenUserAgentField] = ua
 		changed = append(changed, "user_agent")
 	}
-	if m.emptyString("installation_id") && id > 0 {
-		m["installation_id"] = codexprim.AccountInstallationID(id)
+	if id > 0 && m.needsNewInstallationID(id) {
+		m["installation_id"] = codexprim.NewUUIDv4()
 		changed = append(changed, "installation_id")
 	}
 	return m, changed
@@ -77,7 +77,11 @@ func (m credMap) ownUserAgent() bool {
 	return !ok || persona.ExplicitUserAgent(strings.TrimSpace(v)) != ""
 }
 
-func (m credMap) emptyString(k string) bool {
-	v, ok := m.str(k)
-	return ok && strings.TrimSpace(v) == ""
+func (m credMap) needsNewInstallationID(id int64) bool {
+	v, ok := m.str("installation_id")
+	if !ok {
+		return false
+	}
+	trimmed := strings.TrimSpace(v)
+	return trimmed == "" || (id > 0 && strings.EqualFold(trimmed, codexprim.LegacyDeterministicInstallationID(id)))
 }

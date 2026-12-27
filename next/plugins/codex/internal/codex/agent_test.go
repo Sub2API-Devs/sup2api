@@ -43,8 +43,8 @@ var agentCases = []agentCase{
 	{"former 0.177.3 TUI default stored", map[string]string{"user_agent": legacyTUIUAForTest(), "originator": "codex-tui"},
 		`,"user_agent":"` + legacyTUIUAForTest() + `","originator":"codex-tui"`, agent{UserAgent, Originator}},
 	// ... but an operator's codex_cli_rs preset keeps both headers.
-	{"codex_cli_rs preset", nil, `,"user_agent":"codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455","originator":"codex_cli_rs"`,
-		agent{"codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455", LegacyOriginator}},
+	{"codex_cli_rs preset", nil, `,"user_agent":"codex_cli_rs/` + OfficialVersion + ` (Mac OS 15.5; arm64) Apple_Terminal/455","originator":"codex_cli_rs"`,
+		agent{"codex_cli_rs/" + OfficialVersion + " (Mac OS 15.5; arm64) Apple_Terminal/455", LegacyOriginator}},
 	// A saved official User-Agent of an older version (a frozen account's
 	// after an upgrade) is sent with OfficialVersion, in both places.
 	{"older official version", map[string]string{"user_agent": "codex_cli_rs/0.174.0 (Fedora 41.0.0; x86_64) gnome-terminal"},
@@ -87,14 +87,14 @@ func TestDefaultAgentIsMacOSDesktop(t *testing.T) {
 		t.Fatalf("UserAgent %q must resolve seatbelt sandbox", UserAgent)
 	}
 	if got := formatCodexUserAgent("codex-tui", "Debian 13.0.0", "x86_64", "xterm-256color"); got !=
-		"codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)" {
+		"codex-tui/0.180.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.180.0)" {
 		t.Fatalf("formatCodexUserAgent = %q", got)
 	}
 	for in, wantWham := range map[string]string{
-		"": "Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown",
-		"codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)":       "codex_cli_rs/0.179.0 (Debian 13.0.0; x86_64) xterm-256color",
-		"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)": "Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown",
-		"codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                        "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+		"": "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown",
+		"codex-tui/0.180.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.180.0)":       "codex_cli_rs/0.180.0 (Debian 13.0.0; x86_64) xterm-256color",
+		"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)": "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown",
+		"codex_cli_rs/0.180.0 (Mac OS 15.5; arm64) Apple_Terminal/455":                        "codex_cli_rs/0.180.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
 		"sup2api-codex/0.2.0": "sup2api-codex/0.2.0",
 	} {
 		if got := codexprim.WhamUserAgent(in, OfficialVersion); got != wantWham {
@@ -404,36 +404,42 @@ func TestCodexDesktopAndFirstPartyVersionAutoUpgrade(t *testing.T) {
 		credJSON string
 		wantUA   string
 		wantOrig string
+		wantVer  string
 	}{
 		{
 			name:     "Codex Desktop Linux 0.177.3 auto-upgrades version preserving CalVer and derives originator",
 			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"Codex Desktop/0.177.3 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)"}`,
-			wantUA:   "Codex Desktop/0.179.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)",
+			wantUA:   "Codex Desktop/0.180.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)",
 			wantOrig: "Codex Desktop",
+			wantVer:  "0.180.0",
 		},
 		{
 			name:     "Codex Desktop Linux pinned version honors pin_user_agent_version while deriving originator",
 			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"Codex Desktop/0.177.3 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)","pin_user_agent_version":true}`,
 			wantUA:   "Codex Desktop/0.177.3 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)",
 			wantOrig: "Codex Desktop",
+			wantVer:  "0.177.3",
 		},
 		{
 			name:     "custom codex-tui 0.178.2 auto-upgrades both prefix and client suffix versions",
 			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"codex-tui/0.178.2 (Ubuntu 24.04; x86_64) kitty (codex-tui; 0.178.2)"}`,
-			wantUA:   "codex-tui/0.179.0 (Ubuntu 24.04; x86_64) kitty (codex-tui; 0.179.0)",
+			wantUA:   "codex-tui/0.180.0 (Ubuntu 24.04; x86_64) kitty (codex-tui; 0.180.0)",
 			wantOrig: "codex-tui",
+			wantVer:  "0.180.0",
 		},
 		{
-			name:     "codex_vscode Linux 0.179.0-alpha.4 prerelease auto-upgrades to 0.179.0 and derives originator",
+			name:     "codex_vscode Linux 0.179.0-alpha.4 prerelease auto-upgrades to 0.180.0 and derives originator",
 			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"codex_vscode/0.179.0-alpha.4 (Debian 13.0.0; x86_64) xterm-256color (codex_vscode; 0.179.0-alpha.4)"}`,
-			wantUA:   "codex_vscode/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex_vscode; 0.179.0)",
+			wantUA:   "codex_vscode/0.180.0 (Debian 13.0.0; x86_64) xterm-256color (codex_vscode; 0.180.0)",
 			wantOrig: "codex_vscode",
+			wantVer:  "0.180.0",
 		},
 		{
 			name:     "codex_cli_rs Linux 0.174.0 without originator auto-upgrades and derives codex_cli_rs",
 			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1","user_agent":"codex_cli_rs/0.174.0 (Fedora 41.0.0; x86_64) gnome-terminal"}`,
-			wantUA:   "codex_cli_rs/0.179.0 (Fedora 41.0.0; x86_64) gnome-terminal",
+			wantUA:   "codex_cli_rs/0.180.0 (Fedora 41.0.0; x86_64) gnome-terminal",
 			wantOrig: "codex_cli_rs",
+			wantVer:  "0.180.0",
 		},
 		{
 			name: "plugin settings Codex Desktop Linux 0.176.0 auto-upgrades and derives Codex Desktop originator",
@@ -441,8 +447,9 @@ func TestCodexDesktopAndFirstPartyVersionAutoUpgrade(t *testing.T) {
 				"user_agent": "Codex Desktop/0.176.0 (Debian 13.0.0; x86_64) unknown (Codex Desktop; 26.1201.10000)",
 			},
 			credJSON: `{"access_token":"at-1","refresh_token":"rt-1","chatgpt_account_id":"acct-1"}`,
-			wantUA:   "Codex Desktop/0.179.0 (Debian 13.0.0; x86_64) unknown (Codex Desktop; 26.1201.10000)",
+			wantUA:   "Codex Desktop/0.180.0 (Debian 13.0.0; x86_64) unknown (Codex Desktop; 26.1201.10000)",
 			wantOrig: "Codex Desktop",
+			wantVer:  "0.180.0",
 		},
 	}
 
@@ -464,10 +471,35 @@ func TestCodexDesktopAndFirstPartyVersionAutoUpgrade(t *testing.T) {
 		in := execRequest(TypeDevice, ProtocolResponses, `{"model":"gpt-6-sol","input":"hi"}`)
 		in.Account = account(TypeOAuth, tc.credJSON)
 		hd := relayed(t, h, in).GetHeaders()
-		if hd["user-agent"] != tc.wantUA || hd["originator"] != tc.wantOrig {
-			t.Fatalf("%s: got user-agent=%q originator=%q, want (%q, %q)",
-				tc.name, hd["user-agent"], hd["originator"], tc.wantUA, tc.wantOrig)
+		if hd["user-agent"] != tc.wantUA || hd["originator"] != tc.wantOrig || hd["version"] != tc.wantVer {
+			t.Fatalf("%s (/responses): got user-agent=%q originator=%q version=%q, want (%q, %q, %q)",
+				tc.name, hd["user-agent"], hd["originator"], hd["version"], tc.wantUA, tc.wantOrig, tc.wantVer)
 		}
+		inImg := execRequest(TypeDevice, ProtocolImages, `{"prompt":"white dot"}`)
+		inImg.Account = account(TypeOAuth, tc.credJSON)
+		hdImg := relayed(t, h, inImg).GetHeaders()
+		if hdImg["user-agent"] != tc.wantUA || hdImg["originator"] != tc.wantOrig || hdImg["version"] != tc.wantVer {
+			t.Fatalf("%s (/images): got user-agent=%q originator=%q version=%q, want (%q, %q, %q)",
+				tc.name, hdImg["user-agent"], hdImg["originator"], hdImg["version"], tc.wantUA, tc.wantOrig, tc.wantVer)
+		}
+	}
+
+	// [F7.2] Imported account with chatgpt_account_id present only inside JWT sends chatgpt-account-id across /responses, /images, and test requests.
+	jwtOnlyCred := `{"access_token":"eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9hY2NvdW50X2lkIjoiYWNjdC1mcm9tLWp3dCIsImNoYXRncHRfcGxhbl90eXBlIjoicGx1cyJ9fQ.sig","refresh_token":"rt-1"}`
+	jwtAcc := account(TypeOAuth, jwtOnlyCred)
+	inJWTResp := execRequest(TypeDevice, ProtocolResponses, `{"model":"gpt-6-sol","input":"hi"}`)
+	inJWTResp.Account = jwtAcc
+	if got := relayed(t, h, inJWTResp).GetHeaders()["chatgpt-account-id"]; got != "acct-from-jwt" {
+		t.Fatalf("/responses JWT-only chatgpt-account-id = %q, want acct-from-jwt", got)
+	}
+	inJWTImg := execRequest(TypeDevice, ProtocolImages, `{"prompt":"dot"}`)
+	inJWTImg.Account = jwtAcc
+	if got := relayed(t, h, inJWTImg).GetHeaders()["chatgpt-account-id"]; got != "acct-from-jwt" {
+		t.Fatalf("/images JWT-only chatgpt-account-id = %q, want acct-from-jwt", got)
+	}
+	testResp, err := h.Platform.BuildTestRequest(ctx, &pluginv1.BuildTestRequestRequest{Account: jwtAcc})
+	if err != nil || testResp.GetHeaders()["chatgpt-account-id"] != "acct-from-jwt" {
+		t.Fatalf("BuildTestRequest JWT-only chatgpt-account-id = %q (err=%v), want acct-from-jwt", testResp.GetHeaders()["chatgpt-account-id"], err)
 	}
 
 	// Non-boolean pin_user_agent_version must be rejected by ValidateCredentials.

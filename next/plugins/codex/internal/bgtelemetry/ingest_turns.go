@@ -84,7 +84,10 @@ func (p *IngestPool) maybeTriggerThreadInitFromObs(ctx context.Context, accountI
 		subDepth = rec.SubagentDepth
 	}
 	auth.Persona = per
-	p.owners.EnsureThreadInitializedOnUpstreamStart(ctx, accountID, finalThreadID, sessionID, model, threadSrc, parentThreadID, subagent, isSubagent, max(subDepth, 1), auth, now)
+	effTurnID := cmp.Or(strings.TrimSpace(obs.TurnID), recString(rec, func(r *activeTurnRecord) string { return r.TurnID }), meta.LastTurnID)
+	wireSt := p.turns.ResolveWireState(accountID, effTurnID, rec, false)
+	initMode := cmp.Or(wireSt.HistoryInit, meta.HistoryInit)
+	p.owners.EnsureThreadInitializedOnUpstreamStartWithMode(ctx, accountID, finalThreadID, sessionID, model, threadSrc, parentThreadID, subagent, initMode, wireSt.ForkedFromThreadID, isSubagent, max(subDepth, 1), auth, now)
 }
 
 func (p *IngestPool) ingestTurnStarted(ctx context.Context, obs BridgeWireObservation) {
@@ -130,7 +133,7 @@ func (p *IngestPool) ingestHeaders(ctx context.Context, obs BridgeWireObservatio
 	proxyFP := cmp.Or(strings.TrimSpace(obs.ProxyFP), "direct")
 	isChatGPT := obs.URL == "" || simstate.IsChatGPTCookieTarget(obs.URL, p.stateMgr.ChatGPTHost())
 	failed := obs.IsUpstreamFailure()
-	is401 := obs.Status == http.StatusUnauthorized || (obs.HTTPErrorStatus != nil && *obs.HTTPErrorStatus == http.StatusUnauthorized)
+	is401 := obs.IsUnauthorized()
 
 	threadID, turnID := strings.TrimSpace(obs.ThreadID), strings.TrimSpace(obs.TurnID)
 	obsLogicalID := cmp.Or(strings.TrimSpace(obs.LogicalThreadID), threadID)
@@ -167,6 +170,9 @@ func (p *IngestPool) ingestHeaders(ctx context.Context, obs BridgeWireObservatio
 	if isAux {
 		return
 	}
+	if obs.RateLimits != nil {
+		p.turns.StashRateLimits(obs.AccountID, turnID, rec, obs.RateLimits, nowMs)
+	}
 	var meta simstate.ThreadMeta
 	if metaThreadID != "" {
 		if !failed && strings.TrimSpace(obs.TurnState) == "" && strings.TrimSpace(obs.ResponseID) == "" {
@@ -193,7 +199,7 @@ func (p *IngestPool) ingestTurnDone(ctx context.Context, obs BridgeWireObservati
 	proxyFP := cmp.Or(strings.TrimSpace(obs.ProxyFP), "direct")
 	isChatGPT := obs.URL == "" || simstate.IsChatGPTCookieTarget(obs.URL, p.stateMgr.ChatGPTHost())
 	failed := obs.IsUpstreamFailure()
-	is401 := obs.Status == http.StatusUnauthorized || (obs.HTTPErrorStatus != nil && *obs.HTTPErrorStatus == http.StatusUnauthorized)
+	is401 := obs.IsUnauthorized()
 
 	threadID, turnID := strings.TrimSpace(obs.ThreadID), strings.TrimSpace(obs.TurnID)
 	obsLogicalID := cmp.Or(strings.TrimSpace(obs.LogicalThreadID), threadID)
@@ -237,7 +243,7 @@ func (p *IngestPool) ingestTurnDone(ctx context.Context, obs BridgeWireObservati
 			p.stateMgr.RollbackPoolFirstTurn(ctx, obs.AccountID, effectiveThreadID)
 		}
 	} else if !isAux && effectiveThreadID != "" {
-		p.stateMgr.ClearPoolSlotInFlight(ctx, obs.AccountID, effectiveThreadID)
+		p.stateMgr.ClearPoolSlotInFlightTurn(ctx, obs.AccountID, effectiveThreadID, turnID)
 	}
 	if is401 && !isNonTurnObsRequestKind(obs.RequestKind) {
 		return
@@ -273,6 +279,9 @@ func (p *IngestPool) ingestTurnDone(ctx context.Context, obs BridgeWireObservati
 	}
 	if !isAux && len(obs.ReasoningItems) > 0 && metaThreadID != "" {
 		p.stateMgr.MergeReasoningItems(ctx, obs.AccountID, metaThreadID, obs.ReasoningItems, nowMs)
+	}
+	if !isAux && len(obs.RectifiedEncHashes) > 0 && metaThreadID != "" {
+		p.stateMgr.EvictReasoningEncHashes(ctx, obs.AccountID, metaThreadID, obs.RectifiedEncHashes)
 	}
 	if obs.Status == 0 && strings.TrimSpace(obs.ResponseID) == "" && obs.Usage == nil {
 		if hasMeta {

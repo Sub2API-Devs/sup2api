@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/tidwall/gjson"
+
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
 type modelParityExpectation struct {
@@ -78,18 +80,24 @@ func TestEveryManifestModelCoveredInParityMatrix(t *testing.T) {
 	for _, at := range mf.AccountTypes {
 		for _, model := range at.DefaultModels {
 			if model == "gpt-image-2" {
-				// Verify `gpt-image-2` under `openai.images` (generations and edits):
-				// must NOT enable RLite or inject synthetic Codex coding prompts.
+				// Verify `gpt-image-2` under native `openai.images` (`images_generations` and `images_edits`):
+				// hits `/backend-api/codex/images/{generations,edits}` directly without RLite or chat wrapper.
 				p := newTestPlugin(testEndpoints("https://chatgpt.com"))
-				acc := credentials{AccessToken: "at-1", ChatGPTAccountID: "acct-1", InstallationID: "11111111-1111-4111-8111-111111111111"}
-				imgReq := []byte(`{"model":"gpt-6-luna","instructions":"1024x1024","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"draw a cat"}]}],"tools":[{"type":"image_generation","model":"gpt-image-2"}],"tool_choice":{"type":"image_generation"}}`)
-				hd, bd, err := p.buildResponsesPayloadForClient(acc, 10, 5, ProtocolImages, map[string]string{"user-agent": "Go-http-client/2.0"}, imgReq, true)
+				inGen := &pluginv1.ExecuteRequest{
+					Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: "images_generations", Model: "gpt-image-2", ApiKeyId: 5},
+					Account: account(at.ID, deviceCreds),
+					Body:    []byte(`{"model":"gpt-image-2","prompt":"draw a cat","size":"1024x1024"}`),
+				}
+				upGen, err := p.BuildUpstream(t.Context(), inGen)
 				if err != nil {
 					t.Fatalf("%s: %v", at.ID, err)
 				}
-				gd := gjson.ParseBytes(bd)
-				if hd["x-openai-internal-codex-responses-lite"] != "" || gd.Get("tools.0.model").Str != "gpt-image-2" || gd.Get("input.#").Int() != 2 {
-					t.Fatalf("%s unexpected image payload: headers=%v body=%s", at.ID, hd, bd)
+				gd := gjson.ParseBytes(upGen.GetBody())
+				hd := upGen.GetHeaders()
+				if upGen.GetUrl() != "https://chatgpt.com/backend-api/codex/images/generations" ||
+					hd["x-openai-internal-codex-responses-lite"] != "" || hd["x-codex-image-turn-id"] == "" ||
+					gd.Get("model").Str != "gpt-image-2" || gd.Get("prompt").Str != "draw a cat" {
+					t.Fatalf("%s unexpected native image payload: url=%s headers=%v body=%s", at.ID, upGen.GetUrl(), hd, upGen.GetBody())
 				}
 				continue
 			}

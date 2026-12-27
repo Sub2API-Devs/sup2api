@@ -3,6 +3,7 @@
 //! Pure stateless transport bridge: zero dependency on standalone CLI caches.
 
 mod envelope;
+mod images_sse;
 mod proxy;
 
 #[cfg(test)]

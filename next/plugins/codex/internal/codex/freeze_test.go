@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
@@ -96,17 +97,17 @@ func TestFreezeAgent(t *testing.T) {
 	bare := map[string]any{"access_token": "******", "expires_at": float64(1800000000)}
 
 	got, changed := FreezeAgent(id, bare, ua)
+	frozenInst, _ := got["installation_id"].(string)
+	if !isUUIDv4(frozenInst) || frozenInst == installationID(id) || frozenInst == codexprim.LegacyDeterministicInstallationID(id) {
+		t.Fatalf("expected random UUIDv4 installation_id, got %q", frozenInst)
+	}
 	want := map[string]any{"access_token": "******", "expires_at": float64(1800000000),
-		"user_agent": ua, FrozenUserAgentField: ua, "installation_id": installationID(id)}
+		"user_agent": ua, FrozenUserAgentField: ua, "installation_id": frozenInst}
 	if !reflect.DeepEqual(got, want) || !reflect.DeepEqual(changed, []string{"user_agent", "installation_id"}) {
 		t.Fatalf("freeze = %v %v", got, changed)
 	}
 	if _, ok := bare["user_agent"]; ok {
 		t.Fatal("the input was changed")
-	}
-	// The written installation_id is the one the upstream already received.
-	if got["installation_id"] != legacyInstallationID(&pluginv1.Account{Id: id, CredentialsJson: `{"access_token":"x"}`}) {
-		t.Fatal("installation_id differs from legacyInstallationID")
 	}
 	// Idempotent.
 	again, changed := FreezeAgent(id, got, "codex-tui/0.179.0 (Debian 14.0.0; x86_64) xterm (codex-tui; 0.179.0)")
@@ -129,7 +130,7 @@ func TestFreezeAgent(t *testing.T) {
 
 	// Rollback: the written User-Agent and the record go, installation_id stays.
 	back, changed := UnfreezeAgent(got)
-	if !reflect.DeepEqual(back, map[string]any{"access_token": "******", "expires_at": float64(1800000000), "installation_id": installationID(id)}) ||
+	if !reflect.DeepEqual(back, map[string]any{"access_token": "******", "expires_at": float64(1800000000), "installation_id": frozenInst}) ||
 		!reflect.DeepEqual(changed, []string{"user_agent", FrozenUserAgentField}) {
 		t.Fatalf("rollback = %v %v", back, changed)
 	}

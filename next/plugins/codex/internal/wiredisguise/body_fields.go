@@ -44,6 +44,8 @@ var unsupportedFields = []string{
 	"generate",
 	"reasoning_effort",
 	"type",
+	"request_country",
+	"access_programs",
 }
 
 var wsKeptFields = map[string]bool{
@@ -58,35 +60,15 @@ var touchedTopLevelKeys = func() map[string]bool {
 		m[k] = true
 	}
 	for _, k := range []string{
-		"model", "service_tier", "request_country", "tools", "parallel_tool_calls",
-		"reasoning", "text", "type", "previous_response_id", "generate",
-		"stream_options", "instructions", "input", "store", "stream",
-		"tool_choice", "include", "prompt_cache_key", "prompt_cache_options",
-		"client_metadata", "access_programs",
+		"model", "service_tier", "tools", "parallel_tool_calls",
+		"reasoning", "text", "stream_options", "instructions",
+		"input", "store", "stream", "tool_choice", "include",
+		"prompt_cache_key", "prompt_cache_options", "client_metadata",
 	} {
 		m[k] = true
 	}
 	return m
 }()
-
-var rliteIncludeAllowlist = map[string]bool{
-	"reasoning.encrypted_content": true,
-	"output.encrypted_content":    true,
-	"message.encrypted_content":   true,
-}
-
-var standardIncludeAllowlist = map[string]bool{
-	"reasoning.encrypted_content":           true,
-	"output.encrypted_content":              true,
-	"message.encrypted_content":             true,
-	"web_search_call.action.sources":        true,
-	"web_search_call.results":               true,
-	"file_search_call.results":              true,
-	"code_interpreter_call.outputs":         true,
-	"message.output_text.logprobs":          true,
-	"message.input_image.image_url":         true,
-	"computer_call_output.output.image_url": true,
-}
 
 func normalizeToolChoice(d *jsonedit.Doc, tc gjson.Result) string {
 	replacement, canonical := NormalizeToolChoiceSpec(tc)
@@ -100,19 +82,14 @@ func normalizeToolChoice(d *jsonedit.Doc, tc gjson.Result) string {
 	return canonical
 }
 
-func rewriteInclude(d *jsonedit.Doc, inc gjson.Result, isRLite bool) {
-	allow := standardIncludeAllowlist
-	if isRLite {
-		allow = rliteIncludeAllowlist
-	}
+// rewriteInclude restricts include[] to official codex-rs 0.180.0 client.rs:1478-1481
+// (["reasoning.encrypted_content"], plus "output.encrypted_content" only if requested).
+func rewriteInclude(d *jsonedit.Doc, inc gjson.Result) {
 	kept := []string{"reasoning.encrypted_content"}
 	if inc.IsArray() {
 		inc.ForEach(func(_, elem gjson.Result) bool {
-			if elem.Type == gjson.String {
-				s := strings.TrimSpace(elem.Str)
-				if allow[s] && !slices.Contains(kept, s) {
-					kept = append(kept, s)
-				}
+			if elem.Type == gjson.String && strings.TrimSpace(elem.Str) == "output.encrypted_content" && !slices.Contains(kept, "output.encrypted_content") {
+				kept = append(kept, "output.encrypted_content")
 			}
 			return true
 		})
@@ -158,10 +135,6 @@ func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result, profile ModelProfile
 	return norm
 }
 
-func normalizeRequestCountry(d *jsonedit.Doc, _ gjson.Result) {
-	d.Delete("request_country")
-}
-
 func sanitizePromptCacheOptions(d *jsonedit.Doc, pco gjson.Result) {
 	if !pco.Exists() {
 		return
@@ -174,10 +147,6 @@ func sanitizePromptCacheOptions(d *jsonedit.Doc, pco gjson.Result) {
 		}
 	}
 	d.Delete("prompt_cache_options")
-}
-
-func sanitizeAccessPrograms(d *jsonedit.Doc, _ gjson.Result) {
-	d.Delete("access_programs")
 }
 
 func stashLargeUntouchedFields(d *jsonedit.Doc, body []byte, root gjson.Result, order *fieldOrder) map[string][]byte {

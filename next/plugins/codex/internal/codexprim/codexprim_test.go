@@ -290,8 +290,29 @@ func TestIdentityHelpers(t *testing.T) {
 		t.Fatalf("unexpected pool bound constants")
 	}
 
-	if !IsValidHeaderValue("codex-tui/0.179.0\txterm") || IsValidHeaderValue("bad\nval") || IsValidHeaderValue("bad\x7f") {
+	if !IsValidHeaderValue("codex-tui/0.180.0\txterm") || IsValidHeaderValue("bad\nval") || IsValidHeaderValue("bad\x7f") {
 		t.Fatalf("IsValidHeaderValue failed RFC 9110 control char check")
+	}
+
+	if DefaultOfficialVersion != "0.180.0" || BundledStatsigClientKey == "" || InternalTLSProfileHeader != "x-sub2api-codex-tls-profile" {
+		t.Fatalf("unexpected 0.180.0 identity constants")
+	}
+	for _, validResp := range []string{
+		"resp_" + strings.Repeat("a", 32),
+		"resp_" + strings.Repeat("0", 48),
+		"resp_" + strings.Repeat("f", 50),
+	} {
+		if !IsSupportedResponseID(validResp) {
+			t.Fatalf("IsSupportedResponseID(%q) = false, want true", validResp)
+		}
+	}
+	for _, badResp := range []string{
+		"", "resp_", "resp_" + strings.Repeat("a", 31), "resp_" + strings.Repeat("a", 33),
+		"resp_" + strings.Repeat("A", 32), "rs_" + strings.Repeat("a", 50),
+	} {
+		if IsSupportedResponseID(badResp) {
+			t.Fatalf("IsSupportedResponseID(%q) = true, want false", badResp)
+		}
 	}
 }
 
@@ -324,5 +345,45 @@ func TestIsValidOpenAIReasoningID(t *testing.T) {
 		if IsValidOpenAIReasoningID(id) {
 			t.Fatalf("IsValidOpenAIReasoningID(%q) = true, want false", id)
 		}
+	}
+}
+
+func TestSupports0180WireFeaturesAndSaltedInstallationID(t *testing.T) {
+	t.Cleanup(func() { SetDeterministicFallbackSaltForTesting("") })
+
+	for _, ver := range []string{"", "  ", "0.180.0", "v0.180.0", "0.180.0-alpha.1", "0.181.2", "1.0.0", "26.1215.22330"} {
+		if !Supports0180WireFeatures(ver) {
+			t.Fatalf("Supports0180WireFeatures(%q) = false, want true", ver)
+		}
+	}
+	for _, ver := range []string{"0.177.3", "v0.177.3", "0.179.0", "0.179.0-alpha.4", "0.120.1"} {
+		if Supports0180WireFeatures(ver) {
+			t.Fatalf("Supports0180WireFeatures(%q) = true, want false", ver)
+		}
+	}
+
+	SetDeterministicFallbackSaltForTesting("")
+	procID1 := AccountInstallationID(1)
+	procID2 := AccountInstallationID(2)
+	legacyID1 := LegacyDeterministicInstallationID(1)
+	if !IsUUIDv4(procID1) || !IsUUIDv4(legacyID1) {
+		t.Fatalf("expected valid UUIDv4 installation IDs: proc=%q legacy=%q", procID1, legacyID1)
+	}
+	if procID1 == legacyID1 || procID1 == procID2 || procID1 != AccountInstallationID(1) {
+		t.Fatalf("process-salted AccountInstallationID collision or instability: proc1=%q proc2=%q legacy1=%q",
+			procID1, procID2, legacyID1)
+	}
+
+	SetDeterministicFallbackSaltForTesting("conformance-seed-a")
+	detA := AccountInstallationID(1)
+	SetDeterministicFallbackSaltForTesting("conformance-seed-b")
+	detB := AccountInstallationID(1)
+	if !IsUUIDv4(detA) || detA == detB || detA == legacyID1 || detA == procID1 {
+		t.Fatalf("SetDeterministicFallbackSaltForTesting failed isolation: detA=%q detB=%q legacy=%q proc=%q",
+			detA, detB, legacyID1, procID1)
+	}
+	SetDeterministicFallbackSaltForTesting("")
+	if got := AccountInstallationID(1); got != procID1 {
+		t.Fatalf("clearing test fallback salt must restore process-random salt: got=%q want=%q", got, procID1)
 	}
 }

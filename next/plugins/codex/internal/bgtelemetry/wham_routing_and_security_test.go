@@ -88,7 +88,7 @@ func TestRoutingOverridePersistenceIdleParkAndSecuritySetupColdBoot(t *testing.T
 	ctx := context.Background()
 	tok7 := makeJWT(1700000100, 1900000100)
 	tuiUA := "codex-tui/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color (codex-tui; 0.179.0)"
-	svc.TouchAccountOnRequest(ctx, 7, tok7, "org_7", "inst-7", "pro", "", tuiUA, "codex-tui", false, false)
+	svc.TouchAccountOnRequest(ctx, 7, tok7, "org_7", "inst-7", "pro", "", tuiUA, "codex-tui", false, false, false)
 
 	// Wait for cold boot on Account 7 (codex-tui, non-FedRAMP) to finish and populate AccountRoutingOverride.
 	deadline := time.Now().Add(3 * time.Second)
@@ -136,7 +136,7 @@ func TestRoutingOverridePersistenceIdleParkAndSecuritySetupColdBoot(t *testing.T
 	// Cold-boot Account 8 as Codex Desktop: must NOT call /wham/security-setup and NO_CONSTRAINT -> "".
 	tok8 := makeJWT(1700000200, 1900000200)
 	desktopUA := "Codex Desktop/0.179.0 (Mac OS 15.3.0; arm64) unknown (Codex Desktop; 26.1215.22330)"
-	svc.TouchAccountOnRequest(ctx, 8, tok8, "org_8", "inst-8", "pro", "", desktopUA, "Codex Desktop", false, false)
+	svc.TouchAccountOnRequest(ctx, 8, tok8, "org_8", "inst-8", "pro", "", desktopUA, "Codex Desktop", false, false, false)
 	deadline8 := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline8) {
 		if raw, ok := svc.Store().PeekL1(simstate.KeyClientState(8)); ok && strings.Contains(string(raw), `"boot_completed":true`) {

@@ -53,12 +53,22 @@ func threadBaseTimestampID(ids TurnIdentity) string {
 }
 
 func threadItemTimestampMs(ids TurnIdentity, idx int) int64 {
-	ts := ids.TurnTimestampMs
+	turnTs := ids.TurnTimestampMs
+	if turnTs < minPlausibleUUIDv7Ms && ids.NowMs >= minPlausibleUUIDv7Ms {
+		turnTs = ids.NowMs
+	}
+	ts := turnTs
 	if thrTs, ok := codexprim.ExtractUUIDv7UnixMs(threadBaseTimestampID(ids)); ok && thrTs >= minPlausibleUUIDv7Ms {
-		ts = thrTs + 2 + int64(idx)
-		if ids.TurnTimestampMs >= thrTs && ts > ids.TurnTimestampMs {
-			ts = ids.TurnTimestampMs
+		floor := thrTs + 2
+		if turnTs >= minPlausibleUUIDv7Ms && thrTs > turnTs {
+			floor = max(minPlausibleUUIDv7Ms, turnTs-500)
 		}
+		ts = floor + int64(idx)
+	} else if turnTs >= minPlausibleUUIDv7Ms {
+		ts = max(minPlausibleUUIDv7Ms, turnTs-500) + int64(idx)
+	}
+	if turnTs >= minPlausibleUUIDv7Ms && ts > turnTs {
+		ts = turnTs
 	}
 	if ids.NowMs >= minPlausibleUUIDv7Ms && ts > ids.NowMs {
 		ts = ids.NowMs
@@ -72,7 +82,7 @@ func statelessHistoricalUserTurnID(ids TurnIdentity, uIdx int, src []byte, userI
 	turnExplicitTs := ids.StatelessTurnTs
 	if !ids.HasClientTurnStartMs {
 		if thrTs, ok := codexprim.ExtractUUIDv7UnixMs(logicalThr); ok && thrTs >= minPlausibleUUIDv7Ms {
-			turnExplicitTs = thrTs + int64(ids.WindowNumber)*1000 + 100 + int64(uIdx)*1000
+			turnExplicitTs = historicalTurnTimestampMs(ids.Salt, logicalThr, thrTs, ids.WindowNumber, uIdx, ids.NowMs)
 		}
 	}
 	cand := SaltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, "turn:"+logicalThr+":"+seed, turnExplicitTs, ids.NowMs)

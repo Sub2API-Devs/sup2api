@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -18,18 +19,21 @@ import (
 type fakeResetClient struct {
 	pluginv1.HostServiceClient
 	lastAuxHeader string
+	respHeaders   map[string]string
 }
 
 func (c *fakeResetClient) SendAccountRequest(_ context.Context, in *pluginv1.SendAccountRequestRequest, _ ...grpc.CallOption) (*pluginv1.ExecutionHTTPResponse, error) {
 	c.lastAuxHeader = in.GetHeaders()["x-aux-kind"]
 	if strings.HasSuffix(in.GetUrl(), "/consume") {
 		return &pluginv1.ExecutionHTTPResponse{
-			Status: 200,
-			Body:   []byte(`{"code":"reset","windows_reset":2}`),
+			Status:  200,
+			Headers: c.respHeaders,
+			Body:    []byte(`{"code":"reset","windows_reset":2}`),
 		}, nil
 	}
 	return &pluginv1.ExecutionHTTPResponse{
-		Status: 200,
+		Status:  200,
+		Headers: c.respHeaders,
 		Body: []byte(`{
 			"available_count": 2,
 			"credits": [
@@ -80,6 +84,11 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 		qReq.GetHeaders()[LunaReserveHeader] != "1" || qReq.GetHeaders()["originator"] != "" {
 		t.Fatalf("unexpected BuildQuotaRequest headers: %v", qReq.GetHeaders())
 	}
+	linuxAcc := testAccount(TypeDevice, `{"access_token":"at-l","user_agent":"codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)","originator":"codex-tui"}`)
+	linuxQuotaReq, err := BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{Account: linuxAcc}, DefaultChatGPTBase, persona.DefaultSettings(), nil)
+	if err != nil || !strings.Contains(linuxQuotaReq.GetHeaders()["user-agent"], "Ubuntu") || linuxQuotaReq.GetHeaders()[LunaReserveHeader] != "1" {
+		t.Fatalf("unexpected Linux TUI BuildQuotaRequest headers: %v (err=%v)", linuxQuotaReq.GetHeaders(), err)
+	}
 
 	qOut, err := ParseQuotaResponse(&pluginv1.ParseQuotaResponseRequest{
 		Account: acc,
@@ -110,7 +119,35 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 	h := startAccountHarness(t, DefaultEndpoints, func(_ context.Context, _ *pluginv1.Account, kind, _ string, hdr map[string]string) {
 		hdr["x-aux-kind"] = kind
 	})
-	rc := &fakeResetClient{HostServiceClient: h.svc.host().Client()}
+	rc := &fakeResetClient{
+		HostServiceClient: h.svc.host().Client(),
+		respHeaders:       map[string]string{"Set-Cookie": "__cflb=reset-lb; Path=/; Secure"},
+	}
+	var recordedCookieURLs []string
+	var recordedCookies []string
+	h.svc.SetAuxResponseCookieRecorder(func(_ context.Context, _ *pluginv1.Account, targetURL string, respHeaders map[string]string) {
+		recordedCookieURLs = append(recordedCookieURLs, targetURL)
+		recordedCookies = append(recordedCookies, codexprim.LookupHeaderCI(respHeaders, "set-cookie"))
+	})
+	_, err = h.svc.ParseAndCacheQuotaResponse(context.Background(), &pluginv1.ParseQuotaResponseRequest{
+		Account: acc,
+		Status:  200,
+		Headers: map[string]string{"set-cookie": "__cflb=usage-lb; Path=/; Secure"},
+		Body:    []byte(`{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":false}}`),
+	})
+	if err != nil || len(recordedCookieURLs) != 1 || !strings.HasSuffix(recordedCookieURLs[0], UsagePath) || recordedCookies[0] != "__cflb=usage-lb; Path=/; Secure" {
+		t.Fatalf("wham/usage Set-Cookie callback mismatch: urls=%v cookies=%v err=%v", recordedCookieURLs, recordedCookies, err)
+	}
+	// Response without Set-Cookie does NOT invoke callback.
+	_, _ = h.svc.ParseAndCacheQuotaResponse(context.Background(), &pluginv1.ParseQuotaResponseRequest{
+		Account: acc,
+		Status:  200,
+		Headers: map[string]string{"content-type": "application/json"},
+		Body:    []byte(`{"plan_type":"plus"}`),
+	})
+	if len(recordedCookieURLs) != 1 {
+		t.Fatalf("callback invoked without Set-Cookie: %v", recordedCookieURLs)
+	}
 	rh := &fakeResetHost{
 		Host:   h.svc.host(),
 		client: rc,
@@ -130,6 +167,9 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 	if rList.GetStatus() != 200 || rc.lastAuxHeader != AuxKindResetList {
 		t.Fatalf("reset list = %d %s (aux=%q)", rList.GetStatus(), rList.GetBody(), rc.lastAuxHeader)
 	}
+	if len(recordedCookieURLs) != 2 || !strings.HasSuffix(recordedCookieURLs[1], ResetCreditsPath) || recordedCookies[1] != "__cflb=reset-lb; Path=/; Secure" {
+		t.Fatalf("reset-credits/list Set-Cookie callback mismatch: urls=%v cookies=%v", recordedCookieURLs, recordedCookies)
+	}
 	var listResp ResetCreditsResponse
 	mustData(t, rList.GetBody(), &listResp)
 	if listResp.AvailableCount != 2 || len(listResp.Credits) != 2 || listResp.Credits[0].ID != "c-soon" {
@@ -147,8 +187,8 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 	}
 
 	rCon := h.Do("POST", "/reset-credits/consume", nil, ResetConsumeRequest{AccountIDs: []int64{7}, CreditID: "c-soon"})
-	if rCon.GetStatus() != 200 || rc.lastAuxHeader != AuxKindResetConsume {
-		t.Fatalf("reset consume = %d %s (aux=%q)", rCon.GetStatus(), rCon.GetBody(), rc.lastAuxHeader)
+	if rCon.GetStatus() != 200 || rc.lastAuxHeader != AuxKindResetConsume || len(recordedCookieURLs) != 3 || !strings.HasSuffix(recordedCookieURLs[2], ResetConsumePath) {
+		t.Fatalf("reset consume = %d %s (aux=%q urls=%v)", rCon.GetStatus(), rCon.GetBody(), rc.lastAuxHeader, recordedCookieURLs)
 	}
 	var conResp ResetConsumeResponse
 	mustData(t, rCon.GetBody(), &conResp)
@@ -244,6 +284,37 @@ func TestClassifyErrorAllCategories(t *testing.T) {
 			body:        `{"error":{"message":"slow down"}}`,
 			wantAction:  fail,
 			wantEffect:  cool,
+			wantAutoDis: true,
+		},
+		{
+			name:       "429 image_gen active-limit with usage_limit_reached cools down without disabling account",
+			status:     429,
+			headers:    map[string]string{"x-codex-active-limit": "image_gen", "x-codex-primary-window-minutes": "300", "x-codex-primary-used-percent": "25"},
+			body:       `{"error":{"type":"usage_limit_reached","message":"image limit reached","resets_at":1800003600,"plan_type":"plus"}}`,
+			wantAction: fail, wantEffect: cool, wantCode: "usage_limit_reached", wantAutoDis: false,
+		},
+		{
+			name:       "429 imagegen_premium body rate_limit_reached_type cools down without disabling account",
+			status:     429,
+			headers:    map[string]string{"x-imagegen-premium-primary-reset-at": "1800001800"},
+			body:       `{"error":{"type":"usage_limit_reached","rate_limit_reached_type":"imagegen_premium","message":"premium image limit"}}`,
+			wantAction: fail, wantEffect: cool, wantCode: "usage_limit_reached", wantAutoDis: false,
+		},
+		{
+			name:       "429 image_gen body limit_id with Retry-After cools down without disabling account",
+			status:     429,
+			headers:    map[string]string{"retry-after": "45"},
+			body:       `{"error":{"code":"rate_limit_exceeded","limit_id":"image_gen","message":"image_gen throttled"}}`,
+			wantAction: fail, wantEffect: cool, wantCode: "rate_limit_exceeded", wantAutoDis: false,
+		},
+		{
+			name:        "429 image_gen WITH exhausted 5h text quota still disables account",
+			status:      429,
+			headers:     map[string]string{"x-codex-active-limit": "image_gen", "x-codex-primary-window-minutes": "300", "x-codex-primary-used-percent": "100", "x-codex-primary-reset-at": "1800003600"},
+			body:        `{"error":{"type":"usage_limit_reached","limit_id":"image_gen","resets_at":1800003600}}`,
+			wantAction:  fail,
+			wantEffect:  cool,
+			wantCode:    "usage_limit_reached",
 			wantAutoDis: true,
 		},
 		{

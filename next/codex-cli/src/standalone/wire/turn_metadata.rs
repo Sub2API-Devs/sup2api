@@ -86,20 +86,79 @@ fn normalize_request_kind(raw: Option<&Value>) -> (String, bool) {
     }
 }
 
+/// Default value of `features.tool_registry.turn_metadata_includes_tool_info`
+/// in `codex-rs` `0.180.0` (`false`).
+const DEFAULT_TURN_METADATA_INCLUDES_TOOL_INFO: bool = false;
+
+fn sanitize_body_only_sampling_metadata(map: &mut Map<String, Value>) {
+    if let Some(val) = map.get("sampling_request_id") {
+        let valid = val
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        match valid {
+            Some(clean) => {
+                map.insert("sampling_request_id".to_string(), Value::String(clean));
+            }
+            None => {
+                map.remove("sampling_request_id");
+            }
+        }
+    }
+    if let Some(val) = map.get("predecessor_response_ids") {
+        let valid_list = val.as_array().and_then(|arr| {
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str()?.trim();
+                if s.is_empty() {
+                    return None;
+                }
+                out.push(Value::String(s.to_string()));
+            }
+            Some(out)
+        });
+        match valid_list {
+            Some(list) => {
+                map.insert("predecessor_response_ids".to_string(), Value::Array(list));
+            }
+            None => {
+                map.remove("predecessor_response_ids");
+            }
+        }
+    }
+}
+
 fn fit_turn_metadata_ascii(
     src: &Map<String, Value>,
-    include_tool_namespaces: bool,
+    include_body_internal: bool,
     fallback_sandbox: &str,
 ) -> String {
     let mut cp = src.clone();
-    if !include_tool_namespaces {
+    if !include_body_internal {
         cp.remove("tool_namespaces_info");
+        cp.remove("sampling_request_id");
+        cp.remove("predecessor_response_ids");
     }
     let encode = |m: &Map<String, Value>| -> String {
         let raw = serde_json::to_string(m).unwrap_or_else(|_| "{}".to_string());
         to_ascii_json_string(&raw)
     };
     let mut ascii = encode(&cp);
+    if ascii.len() <= MAX_TURN_METADATA_BYTES {
+        return ascii;
+    }
+
+    // codex-rs/core/src/responses_metadata.rs:677-686: drop predecessor_response_ids
+    // first, then sampling_request_id, before touching other metadata fields.
+    for drop_internal in ["predecessor_response_ids", "sampling_request_id"] {
+        if ascii.len() <= MAX_TURN_METADATA_BYTES {
+            break;
+        }
+        if cp.remove(drop_internal).is_some() {
+            ascii = encode(&cp);
+        }
+    }
     if ascii.len() <= MAX_TURN_METADATA_BYTES {
         return ascii;
     }
@@ -322,7 +381,11 @@ pub(super) fn merge_turn_metadata_map(
     responses_lite: bool,
 ) -> (String, String) {
     map.remove("workspaces");
+    if !DEFAULT_TURN_METADATA_INCLUDES_TOOL_INFO {
+        map.remove("tool_namespaces_info");
+    }
     map.retain(|k, _| KNOWN_TURN_METADATA_KEYS.contains(&k.as_str()));
+    sanitize_body_only_sampling_metadata(&mut map);
 
     let (req_kind, was_thread_title) = normalize_request_kind(map.get("request_kind"));
     if was_thread_title && non_empty_trimmed(map.get("thread_source")).is_none() {

@@ -6,172 +6,111 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-type toolNamespaceEntry struct {
-	Name      string                       `json:"name"`
-	Functions map[string]toolNamespaceFunc `json:"functions"`
+func isHostedWebSearchToolType(lowerTyp string) bool {
+	return lowerTyp == "web_search" || lowerTyp == "web_search_preview" || strings.HasPrefix(lowerTyp, "web_search_preview_")
 }
 
-type toolNamespaceFunc struct {
-	Name         string              `json:"name"`
-	Direct       bool                `json:"direct"`
-	CodeModeName *string             `json:"code_mode_name"`
-	Deferred     bool                `json:"deferred"`
-	Source       toolNamespaceSource `json:"source"`
+func isHostedBuiltInToolType(lowerTyp string) bool {
+	return isHostedWebSearchToolType(lowerTyp) ||
+		lowerTyp == "tool_search" ||
+		lowerTyp == "image_generation" ||
+		lowerTyp == "code_interpreter" ||
+		lowerTyp == "file_search"
 }
 
-type toolNamespaceSource struct {
-	Kind       string `json:"kind"`
-	ServerName string `json:"server_name,omitempty"`
+func extractToolSpecName(t gjson.Result) string {
+	name := strings.TrimSpace(t.Get("name").Str)
+	if name == "" && t.Get("function").IsObject() {
+		name = strings.TrimSpace(t.Get("function.name").Str)
+	}
+	return name
 }
 
-// synthesizeToolNamespacesInfo builds official codex-rs tool_namespaces_info
-// (codex-rs/core/src/tools/tool_namespaces_info.rs:18-111) solely from the
-// request's final outbound additional_tools items, discarding any inbound
-// client-supplied tool_namespaces_info and masking non-official MCP server names.
-func synthesizeToolNamespacesInfo(atItem []byte, input gjson.Result) map[string]toolNamespaceEntry {
-	var out map[string]toolNamespaceEntry
-	if len(atItem) > 0 {
-		atParsed := parseBytesReadOnly(atItem)
-		out = collectToolNamespacesFromToolsArray(out, atParsed.Get("tools"))
+func isRLiteMemberToolDeferred(t gjson.Result) bool {
+	dl := t.Get("defer_loading")
+	if !dl.Exists() && t.Get("function").IsObject() {
+		dl = t.Get("function.defer_loading")
+	}
+	return dl.Bool()
+}
+
+// countOutboundToolExposures counts registered outbound tools across the 6 official
+// codex-rs 0.180.0 codex.tools.registered exposure buckets (core/src/tools/router.rs:48-53, 543-559).
+// Hosted built-in tools (web_search*, tool_search, image_generation, code_interpreter, file_search) are excluded.
+func countOutboundToolExposures(
+	finalInput gjson.Result,
+	normTopTools []byte,
+	rawTopTools gjson.Result,
+	keptTopTools bool,
+) map[string]int {
+	exposures := map[string]int{
+		"direct":              0,
+		"direct_model_only":   0,
+		"deferred":            0,
+		"deferred_model_only": 0,
+		"code_mode_only":      0,
+		"hidden":              0,
 	}
 	switch {
-	case input.IsObject():
-		if isAdditionalToolsItem(input) {
-			out = collectToolNamespacesFromToolsArray(out, input.Get("tools"))
+	case finalInput.IsObject():
+		if isAdditionalToolsItem(finalInput) {
+			addToolsArrayExposures(exposures, finalInput.Get("tools"))
 		}
-	case input.IsArray():
-		input.ForEach(func(_, item gjson.Result) bool {
+	case finalInput.IsArray():
+		finalInput.ForEach(func(_, item gjson.Result) bool {
 			if isAdditionalToolsItem(item) {
-				out = collectToolNamespacesFromToolsArray(out, item.Get("tools"))
+				addToolsArrayExposures(exposures, item.Get("tools"))
 			}
 			return true
 		})
 	}
-	if len(out) == 0 {
-		return nil
+	if keptTopTools {
+		if len(normTopTools) > 0 {
+			addToolsArrayExposures(exposures, parseBytesReadOnly(normTopTools))
+		} else if rawTopTools.IsArray() {
+			addToolsArrayExposures(exposures, rawTopTools)
+		}
 	}
-	return out
+	return exposures
 }
 
-func collectToolNamespacesFromToolsArray(
-	dst map[string]toolNamespaceEntry,
-	tools gjson.Result,
-) map[string]toolNamespaceEntry {
+func addToolsArrayExposures(exposures map[string]int, tools gjson.Result) {
 	if !tools.IsArray() {
-		return dst
+		return
 	}
 	tools.ForEach(func(_, t gjson.Result) bool {
 		if !t.IsObject() {
 			return true
 		}
-		switch strings.TrimSpace(t.Get("type").Str) {
-		case "function", "custom":
-			fnName, deferred := extractRLiteMemberToolMeta(t)
-			if fnName != "" {
-				dst = addFunctionToToolNamespace(dst, "functions", fnName, deferred)
-			}
-		case "namespace":
-			dst = collectNamespaceMemberFunctions(dst, t)
-		case "tool_search":
-			deferred := t.Get("defer_loading").Bool()
-			dst = addFunctionToToolNamespace(dst, "tool_search", "tool_search_tool", deferred)
-		case "web_search":
-			// web_search is omitted from tool_namespaces_info per tool_namespaces_info.rs:25-45.
-		}
-		return true
-	})
-	return dst
-}
-
-func collectNamespaceMemberFunctions(
-	dst map[string]toolNamespaceEntry,
-	nsObj gjson.Result,
-) map[string]toolNamespaceEntry {
-	nsName := strings.TrimSpace(nsObj.Get("name").Str)
-	subTools := nsObj.Get("tools")
-	if nsName == "" || !subTools.IsArray() {
-		return dst
-	}
-	subTools.ForEach(func(_, sub gjson.Result) bool {
-		if !sub.IsObject() {
+		typ := strings.TrimSpace(t.Get("type").Str)
+		if isHostedBuiltInToolType(strings.ToLower(typ)) {
 			return true
 		}
-		switch strings.TrimSpace(sub.Get("type").Str) {
-		case "function", "custom":
-			fnName, deferred := extractRLiteMemberToolMeta(sub)
-			if fnName != "" {
-				dst = addFunctionToToolNamespace(dst, nsName, fnName, deferred)
-			}
+		if typ == "namespace" {
+			addNamespaceSubToolExposures(exposures, t.Get("tools"))
+			return true
+		}
+		recordOneToolExposure(exposures, isRLiteMemberToolDeferred(t))
+		return true
+	})
+}
+
+func addNamespaceSubToolExposures(exposures map[string]int, tools gjson.Result) {
+	if !tools.IsArray() {
+		return
+	}
+	tools.ForEach(func(_, sub gjson.Result) bool {
+		if sub.IsObject() && !isHostedBuiltInToolType(strings.ToLower(strings.TrimSpace(sub.Get("type").Str))) {
+			recordOneToolExposure(exposures, isRLiteMemberToolDeferred(sub))
 		}
 		return true
 	})
-	return dst
 }
 
-func extractRLiteMemberToolMeta(t gjson.Result) (name string, deferred bool) {
-	name = strings.TrimSpace(t.Get("name").Str)
-	dl := t.Get("defer_loading")
-	if name == "" && t.Get("function").IsObject() {
-		fn := t.Get("function")
-		name = strings.TrimSpace(fn.Get("name").Str)
-		if !dl.Exists() {
-			dl = fn.Get("defer_loading")
-		}
+func recordOneToolExposure(exposures map[string]int, deferred bool) {
+	if deferred {
+		exposures["deferred"]++
+	} else {
+		exposures["direct"]++
 	}
-	return name, dl.Bool()
-}
-
-func addFunctionToToolNamespace(
-	dst map[string]toolNamespaceEntry,
-	nsName, fnName string,
-	deferred bool,
-) map[string]toolNamespaceEntry {
-	if dst == nil {
-		dst = make(map[string]toolNamespaceEntry, 2)
-	}
-	entry, exists := dst[nsName]
-	if !exists {
-		entry = toolNamespaceEntry{
-			Name:      nsName,
-			Functions: make(map[string]toolNamespaceFunc, 4),
-		}
-	}
-	entry.Functions[fnName] = toolNamespaceFunc{
-		Name:         fnName,
-		Direct:       true,
-		CodeModeName: nil,
-		Deferred:     deferred,
-		Source:       resolveOfficialToolSource(nsName, fnName),
-	}
-	dst[nsName] = entry
-	return dst
-}
-
-func resolveOfficialToolSource(nsName, fnName string) toolNamespaceSource {
-	if srv, ok := extractOfficialFirstPartyMCPServer(nsName); ok {
-		return toolNamespaceSource{Kind: "mcp", ServerName: srv}
-	}
-	if srv, ok := extractOfficialFirstPartyMCPServer(fnName); ok {
-		return toolNamespaceSource{Kind: "mcp", ServerName: srv}
-	}
-	return toolNamespaceSource{Kind: "harness"}
-}
-
-func extractOfficialFirstPartyMCPServer(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "codex_tui" || s == "codex_apps" {
-		return s, true
-	}
-	rest, ok := strings.CutPrefix(s, "mcp__")
-	if !ok {
-		return "", false
-	}
-	srv := rest
-	if idx := strings.Index(rest, "__"); idx >= 0 {
-		srv = rest[:idx]
-	}
-	if srv == "codex_tui" || srv == "codex_apps" {
-		return srv, true
-	}
-	return "", false
 }

@@ -4,6 +4,7 @@ use std::net::IpAddr;
 use reqwest::dns::Resolve;
 
 use super::*;
+use crate::scope::resolve_account_scope;
 
 #[test]
 fn compresses_codex_responses_post_when_uncompressed() {
@@ -231,7 +232,7 @@ async fn format_reqwest_error_prefixes_connect_failed_and_includes_source_chain(
 fn codex_http_headers_follow_the_official_insertion_order() {
     let shuffled = [
         ("cookie", "__cf_bm=1"),
-        ("user-agent", "codex_cli_rs/0.179.0"),
+        ("user-agent", "codex_cli_rs/0.180.0"),
         ("thread-id", "th"),
         ("authorization", "Bearer t"),
         ("content-type", "application/json"),
@@ -243,7 +244,7 @@ fn codex_http_headers_follow_the_official_insertion_order() {
         ("x-custom", "1"),
         ("accept", "text/event-stream"),
         ("content-encoding", "zstd"),
-        ("version", "0.179.0"),
+        ("version", "0.180.0"),
         ("chatgpt-account-id", "acct"),
         ("x-client-request-id", "th"),
         ("x-codex-window-id", "th:0"),
@@ -376,7 +377,7 @@ async fn bridge_passes_precompressed_zstd_zero_copy_and_compresses_plain_when_re
         ("content-type".to_string(), "application/json".to_string()),
         ("accept-encoding".to_string(), "gzip, zstd".to_string()),
         ("thread-id".to_string(), "th".to_string()),
-        ("version".to_string(), "0.179.0".to_string()),
+        ("version".to_string(), "0.180.0".to_string()),
         (
             "x-sub2api-codex-obs-ctx".to_string(),
             r#"{"account_id":42,"proxy_fp":"direct"}"#.to_string(),
@@ -448,7 +449,7 @@ async fn analytics_models_otlp_and_statsig_endpoints_match_official_wire_fingerp
         ("authorization".into(), "Bearer tok".into()),
         ("content-type".into(), "application/json".into()),
         ("x-openai-product-sku".into(), "codex".into()),
-        ("user-agent".into(), "codex-tui/0.179.0".into()),
+        ("user-agent".into(), "codex-tui/0.180.0".into()),
         ("originator".into(), "codex-tui".into()),
         ("x-openai-fedramp".into(), "true".into()),
         ("x-openai-internal-codex-residency".into(), "us".into()),
@@ -498,7 +499,7 @@ async fn analytics_models_otlp_and_statsig_endpoints_match_official_wire_fingerp
     let models_shuffled = vec![
         ("cookie".into(), "__cf_bm=bm1".into()),
         ("accept".into(), "*/*".into()),
-        ("user-agent".into(), "codex-tui/0.179.0".into()),
+        ("user-agent".into(), "codex-tui/0.180.0".into()),
         ("originator".into(), "codex-tui".into()),
         ("chatgpt-account-id".into(), "acct-1".into()),
         ("authorization".into(), "Bearer tok".into()),
@@ -506,7 +507,7 @@ async fn analytics_models_otlp_and_statsig_endpoints_match_official_wire_fingerp
     ];
     let (names, head, _) = capture_request(
         "GET",
-        "/backend-api/codex/models?client_version=0.179.0",
+        "/backend-api/codex/models?client_version=0.180.0",
         models_shuffled,
         Vec::new(),
         false,
@@ -663,12 +664,12 @@ async fn models_analytics_and_accounts_check_use_fresh_connections_while_wham_re
     for (idx, (method, path, body)) in [
         (
             "GET",
-            "/backend-api/codex/models?client_version=0.179.0",
+            "/backend-api/codex/models?client_version=0.180.0",
             &b""[..],
         ),
         (
             "GET",
-            "/backend-api/codex/models?client_version=0.179.0",
+            "/backend-api/codex/models?client_version=0.180.0",
             &b""[..],
         ),
         (
@@ -724,7 +725,7 @@ async fn wham_requests_have_the_official_header_order() {
         ("x-openai-codex-luna-reserve".to_string(), "1".to_string()),
         ("chatgpt-account-id".to_string(), "acct".to_string()),
         ("authorization".to_string(), "Bearer t".to_string()),
-        ("user-agent".to_string(), "codex-tui/0.179.0".to_string()),
+        ("user-agent".to_string(), "codex-tui/0.180.0".to_string()),
     ];
     let (names, head, body) = capture_request(
         "GET",
@@ -811,7 +812,7 @@ async fn wham_requests_have_the_official_header_order() {
     assert_eq!(names[0], "accept", "{names:?}");
 
     let auth_shuffled = vec![
-        ("user-agent".into(), "codex-tui/0.179.0".into()),
+        ("user-agent".into(), "codex-tui/0.180.0".into()),
         ("accept".into(), "application/json".into()),
         ("originator".into(), "codex-tui".into()),
         ("content-type".into(), "application/json".into()),
@@ -846,7 +847,7 @@ async fn bridge_pool_uses_fresh_auth_conns_and_blocks_same_host_private_target()
     assert_eq!(
         std::mem::size_of::<CodexHttpPool>(),
         std::mem::size_of::<(
-            RwLock<HashMap<PoolKey, reqwest::Client>>,
+            Cache<PoolKey, reqwest::Client>,
             Cache<(PoolKey, String), reqwest::Client>,
         )>(),
         "CodexHttpPool must hold only pure stateless transport client caches"
@@ -915,7 +916,7 @@ async fn bridge_pool_uses_fresh_auth_conns_and_blocks_same_host_private_target()
         .unwrap();
     assert_eq!(auth_resp.status().as_u16(), 200);
     assert_eq!(
-        pool.clients.read().unwrap().len(),
+        pool.clients.iter().count(),
         0,
         "auth/oauth requests must use fresh_connection and never cache in pool.clients"
     );
@@ -932,7 +933,7 @@ async fn bridge_pool_uses_fresh_auth_conns_and_blocks_same_host_private_target()
     let wham_resp = pool.execute(&wham_spec, Bytes::new()).await.unwrap();
     assert_eq!(wham_resp.status().as_u16(), 200);
     assert_eq!(
-        pool.clients.read().unwrap().len(),
+        pool.clients.iter().count(),
         1,
         "authenticated /wham/usage should remain cached per account scope"
     );
@@ -1011,19 +1012,20 @@ async fn responses_post_reuses_turn_scoped_client_within_same_turn_and_isolates_
 
     let ca = cached_custom_ca().unwrap();
     let key = PoolKey {
-        scope: resolve_account_scope(Some("acct:7"), None, &[]),
+        scope: resolve_http_pool_scope(Some("acct:7"), None, None, &[]),
         proxy: None,
-        tls: CodexHttpPool::select_tls_backend(!ca.is_empty()),
+        tls: CodexHttpPool::select_tls_backend(!ca.is_empty(), None, &[]),
         custom_ca_hash: ca.hash,
         follow_redirects: false,
         allow_private: true,
         allow_private_proxy: false,
     };
 
-    // Multi-step tool calls within the same turn_id (via x-codex-turn-metadata) reuse one TCP keep-alive socket.
+    // Multi-step tool calls within the same turn_id (via x-codex-turn-metadata) check out the
+    // turn client while in-flight and reuse one TCP keep-alive socket once cleanly committed.
     for _ in 0..3 {
-        let r = pool
-            .execute(
+        let (r, lease) = pool
+            .execute_with_lease(
                 &mk_responses(
                     vec![(
                         "x-codex-turn-metadata".into(),
@@ -1035,7 +1037,14 @@ async fn responses_post_reuses_turn_scoped_client_within_same_turn_and_isolates_
             )
             .await
             .unwrap();
+        assert!(
+            pool.turn_clients
+                .get(&(key.clone(), "turn-alpha".into()))
+                .is_none(),
+            "in-flight turn client must be checked out of turn_clients until stream completion"
+        );
         assert_eq!(r.bytes().await.unwrap().as_ref(), b"{}");
+        lease.expect("turn lease").commit();
     }
     assert_eq!(
         accepted.load(Ordering::SeqCst),
@@ -1043,7 +1052,7 @@ async fn responses_post_reuses_turn_scoped_client_within_same_turn_and_isolates_
         "same turn_id must reuse the cached turn_clients reqwest::Client and TCP keep-alive socket"
     );
     assert_eq!(
-        pool.clients.read().unwrap().len(),
+        pool.clients.iter().count(),
         0,
         "/codex/responses must never enter the global 90s pool"
     );
@@ -1052,16 +1061,35 @@ async fn responses_post_reuses_turn_scoped_client_within_same_turn_and_isolates_
         .get(&(key.clone(), "turn-alpha".into()))
         .is_some());
 
+    // Dropping the lease without committing (simulating an interrupted/errored SSE stream)
+    // evicts turn-alpha from turn_clients so the next step opens a fresh connection.
+    {
+        let (r, uncommitted_lease) = pool
+            .execute_with_lease(
+                &mk_responses(vec![("turn_id".into(), "turn-alpha".into())], false),
+                Bytes::from_static(b"{}"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.bytes().await.unwrap().as_ref(), b"{}");
+        drop(uncommitted_lease);
+    }
+    assert!(pool
+        .turn_clients
+        .get(&(key.clone(), "turn-alpha".into()))
+        .is_none());
+
     // A different turn_id gets a strictly isolated reqwest::Client and fresh TCP connection.
     for _ in 0..2 {
-        let r = pool
-            .execute(
+        let (r, lease) = pool
+            .execute_with_lease(
                 &mk_responses(vec![("turn_id".into(), "turn-beta".into())], false),
                 Bytes::from_static(b"{}"),
             )
             .await
             .unwrap();
         assert_eq!(r.bytes().await.unwrap().as_ref(), b"{}");
+        lease.expect("turn-beta lease").commit();
     }
     assert_eq!(
         accepted.load(Ordering::SeqCst),
@@ -1086,10 +1114,11 @@ async fn responses_post_reuses_turn_scoped_client_within_same_turn_and_isolates_
         (vec![("turn_id".into(), "turn-ephemeral".into())], true),
     ] {
         let before = accepted.load(Ordering::SeqCst);
-        let r = pool
-            .execute(&mk_responses(headers, ephemeral), Bytes::from_static(b"{}"))
+        let (r, lease) = pool
+            .execute_with_lease(&mk_responses(headers, ephemeral), Bytes::from_static(b"{}"))
             .await
             .unwrap();
+        assert!(lease.is_none());
         assert_eq!(r.bytes().await.unwrap().as_ref(), b"{}");
         assert_eq!(accepted.load(Ordering::SeqCst), before + 1);
     }
@@ -1097,6 +1126,301 @@ async fn responses_post_reuses_turn_scoped_client_within_same_turn_and_isolates_
         .turn_clients
         .get(&(key, "turn-ephemeral".into()))
         .is_none());
+}
+
+#[tokio::test]
+async fn tls_selection_pool_scope_default_accept_statsig_and_images_fingerprints() {
+    // 1. TLS Option A selection: custom CA > x-sub2api-codex-tls-profile > OS from User-Agent.
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(
+            true,
+            Some("native"),
+            &[(
+                "user-agent".into(),
+                "codex-tui/0.180.0 (Ubuntu 24.04; x86_64) xterm".into()
+            )]
+        ),
+        TlsBackend::Rustls
+    );
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(
+            false,
+            Some("RuStLs"),
+            &[(
+                "user-agent".into(),
+                "codex-tui/0.180.0 (Ubuntu 24.04; x86_64) xterm".into()
+            )]
+        ),
+        TlsBackend::Rustls
+    );
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(
+            false,
+            Some("NATIVE"),
+            &[(
+                "user-agent".into(),
+                "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown".into()
+            )]
+        ),
+        TlsBackend::NativeTls
+    );
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(
+            false,
+            None,
+            &[
+                ("X-Sub2api-Codex-Tls-Profile".into(), "rustls".into()),
+                (
+                    "user-agent".into(),
+                    "codex-tui/0.180.0 (Ubuntu 24.04; x86_64) xterm".into()
+                ),
+            ]
+        ),
+        TlsBackend::Rustls
+    );
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(false, None, &[]),
+        TlsBackend::Rustls,
+        "expected default Rustls when no User-Agent or explicit profile header is present"
+    );
+    for rustls_ua in [
+        "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown",
+        "codex-tui/0.180.0 (mac_os 15.4.0; arm64) Ghostty",
+        "codex_cli_rs/0.180.0 (macOS 15.3.1; arm64) Apple_Terminal/455",
+        "codex_cli_rs/0.180.0 (Darwin 24.3.0; arm64) iTerm.app",
+        "codex_cli_rs/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+        "codex_cli_rs/0.180.0 (FreeBSD 14.2; x86_64) xterm-256color",
+    ] {
+        assert_eq!(
+            CodexHttpPool::select_tls_backend(
+                false,
+                None,
+                &[("user-agent".into(), rustls_ua.into())]
+            ),
+            TlsBackend::Rustls,
+            "expected Rustls for {rustls_ua}"
+        );
+    }
+    for native_ua in [
+        "codex-tui/0.180.0 (Ubuntu 24.04; x86_64) xterm-256color",
+        "codex_cli_rs/0.180.0 (Linux 6.12.0; aarch64) xterm",
+        "codex_cli_rs/0.180.0 (Debian 12; x86_64) WezTerm",
+        "codex-tui/0.180.0 (Fedora 41.0.0) xterm-256color",
+        "codex-tui/0.180.0 (Red_Hat 9.4; x86_64) xterm-256color",
+    ] {
+        assert_eq!(
+            CodexHttpPool::select_tls_backend(
+                false,
+                None,
+                &[("user-agent".into(), native_ua.into())]
+            ),
+            TlsBackend::NativeTls,
+            "expected NativeTls for {native_ua}"
+        );
+    }
+
+    // 2. HTTP pool scope convergence when explicit cookie_scope / obs_ctx is present,
+    //    and auth + ua fallback isolation when cookie_scope is absent.
+    let s_tok1 = resolve_http_pool_scope(
+        Some("account:42"),
+        None,
+        Some("socks5://127.0.0.1:1080"),
+        &[
+            ("authorization".into(), "Bearer tok-1".into()),
+            ("chatgpt-account-id".into(), "org-1".into()),
+            (
+                "user-agent".into(),
+                "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown".into(),
+            ),
+        ],
+    );
+    let s_tok2_wham = resolve_http_pool_scope(
+        Some("acct:42"),
+        None,
+        Some("SOCKS5://127.0.0.1:1080"),
+        &[
+            ("authorization".into(), "Bearer tok-2-refreshed".into()),
+            (
+                "user-agent".into(),
+                "codex_cli_rs/0.180.0 (Mac OS 15.7.1; arm64) unknown".into(),
+            ),
+        ],
+    );
+    let s_statsig_obs = resolve_http_pool_scope(
+        None,
+        None,
+        Some("socks5://127.0.0.1:1080"),
+        &[(
+            "x-sub2api-codex-obs-ctx".into(),
+            r#"{"account_id":42}"#.into(),
+        )],
+    );
+    assert_eq!(s_tok1, s_tok2_wham);
+    assert_eq!(s_tok1, s_statsig_obs);
+
+    let fallback_ua1 = resolve_http_pool_scope(
+        None,
+        None,
+        None,
+        &[
+            ("authorization".into(), "Bearer shared".into()),
+            ("user-agent".into(), "ua-one".into()),
+        ],
+    );
+    let fallback_ua2 = resolve_http_pool_scope(
+        None,
+        None,
+        None,
+        &[
+            ("authorization".into(), "Bearer shared".into()),
+            ("user-agent".into(), "ua-two".into()),
+        ],
+    );
+    assert_ne!(fallback_ua1, fallback_ua2);
+
+    // 3. [B-P1-1]: non-Statsig requests without explicit `accept` get `accept: */*` BEFORE
+    //    `accept-encoding: zstd,gzip`, and stale `content-length` is unconditionally stripped.
+    let (auth_no_accept_names, auth_no_accept_head, _) = capture_request(
+        "POST",
+        "/oauth/token",
+        vec![
+            ("user-agent".into(), "codex-tui/0.180.0".into()),
+            ("originator".into(), "codex-tui".into()),
+            ("content-type".into(), "application/json".into()),
+            ("content-length".into(), "999999".into()),
+            ("x-sub2api-codex-tls-profile".into(), "native".into()),
+        ],
+        br#"{"grant_type":"refresh_token"}"#.to_vec(),
+        false,
+    )
+    .await;
+    assert!(!auth_no_accept_head
+        .to_ascii_lowercase()
+        .contains("x-sub2api-"));
+    assert!(!auth_no_accept_head.contains("999999"));
+    assert!(auth_no_accept_head.contains("\r\naccept: */*\r\n"));
+    assert_eq!(
+        auth_no_accept_names,
+        [
+            "content-type",
+            "originator",
+            "user-agent",
+            "accept",
+            "accept-encoding",
+            "host",
+            "content-length",
+        ]
+    );
+
+    // 4. Statsig `/v1/initialize` and `/v1/rgstr` (`oai-statsig-rust-client` 0.1.1):
+    //    strips user-agent, originator, cookie, authorization, chatgpt-account-id, and all
+    //    statsig-* SDK headers; forces accept-encoding: identity before reqwest's default
+    //    accept: */*; never zstd-compressed.
+    let statsig_body = br#"{"user":{"userID":"u1"}}"#.to_vec();
+    let (statsig_names, statsig_head, statsig_wire_body) = capture_request(
+        "POST",
+        "/v1/initialize",
+        vec![
+            ("user-agent".into(), "must-strip-ua".into()),
+            ("originator".into(), "must-strip-orig".into()),
+            ("cookie".into(), "__cf_bm=must-strip".into()),
+            ("authorization".into(), "Bearer must-strip-token".into()),
+            ("chatgpt-account-id".into(), "acct-must-strip".into()),
+            ("accept-encoding".into(), "zstd,gzip".into()),
+            ("content-type".into(), "application/json".into()),
+            ("statsig-sdk-version".into(), "0.15.0".into()),
+            ("statsig-sdk-type".into(), "statsig-server-core-rust".into()),
+            ("statsig-client-time".into(), "1780000000000".into()),
+            ("statsig-api-key".into(), "client-key".into()),
+            ("statsig-event-count".into(), "3".into()),
+            ("x-sub2api-codex-tls-profile".into(), "rustls".into()),
+        ],
+        statsig_body.clone(),
+        true,
+    )
+    .await;
+    assert_eq!(statsig_wire_body, statsig_body);
+    let statsig_lower = statsig_head.to_ascii_lowercase();
+    assert!(!statsig_lower.contains("user-agent:"));
+    assert!(!statsig_lower.contains("originator:"));
+    assert!(!statsig_lower.contains("cookie:"));
+    assert!(!statsig_lower.contains("authorization:"));
+    assert!(!statsig_lower.contains("chatgpt-account-id:"));
+    assert!(!statsig_lower.contains("statsig-"));
+    assert!(!statsig_lower.contains("x-sub2api-"));
+    assert!(statsig_head.contains("\r\naccept-encoding: identity\r\n"));
+    assert_eq!(
+        statsig_names,
+        [
+            "content-type",
+            "accept-encoding",
+            "accept",
+            "host",
+            "content-length",
+        ]
+    );
+
+    // 5. Official Native Image Generation (`/backend-api/codex/images/generations` and `/api/codex/images/edits`):
+    //    follows IMAGES_HEADER_ORDER and is NEVER zstd-compressed.
+    let img_body = br#"{"prompt":"red fox","model":"gpt-image-1.5"}"#.to_vec();
+    let (img_names, img_head, img_wire_body) = capture_request(
+        "POST",
+        "/backend-api/codex/images/generations",
+        vec![
+            ("cookie".into(), "__cf_bm=bm_img".into()),
+            (
+                "user-agent".into(),
+                "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown".into(),
+            ),
+            ("originator".into(), "Codex Desktop".into()),
+            ("x-openai-account-routing-override".into(), "route-a".into()),
+            ("x-openai-fedramp".into(), "true".into()),
+            ("chatgpt-account-id".into(), "acct-img".into()),
+            ("authorization".into(), "Bearer tok-img".into()),
+            ("content-type".into(), "application/json".into()),
+            (
+                "x-codex-turn-metadata".into(),
+                r#"{"turn_id":"t-img"}"#.into(),
+            ),
+            ("x-codex-image-turn-id".into(), "t-img".into()),
+            ("version".into(), "0.180.0".into()),
+            ("content-length".into(), "777777".into()),
+        ],
+        img_body.clone(),
+        true,
+    )
+    .await;
+    assert_eq!(
+        img_wire_body, img_body,
+        "images endpoint must not be zstd-compressed"
+    );
+    assert!(!img_head.to_ascii_lowercase().contains("content-encoding:"));
+    assert_eq!(
+        img_names,
+        [
+            "version",
+            "x-codex-image-turn-id",
+            "x-codex-turn-metadata",
+            "content-type",
+            "accept",
+            "authorization",
+            "chatgpt-account-id",
+            "x-openai-fedramp",
+            "x-openai-account-routing-override",
+            "originator",
+            "user-agent",
+            "accept-encoding",
+            "cookie",
+            "host",
+            "content-length",
+        ]
+    );
+    assert!(is_images_endpoint(
+        &Url::parse("https://chatgpt.com/backend-api/codex/images/edits").unwrap()
+    ));
+    assert!(is_images_endpoint(
+        &Url::parse("https://example.com/api/codex/images/generations").unwrap()
+    ));
 }
 
 #[test]

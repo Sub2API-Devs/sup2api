@@ -387,7 +387,7 @@ func TestWebSocketPrewarmMetadata(t *testing.T) {
 	turn := gjson.ParseBytes(relayed(t, h, wsRequest(codexCLIUserTurn)).GetBody())
 	tm = gjson.Parse(turn.Get("client_metadata." + gjson.Escape("x-codex-turn-metadata")).Str)
 	want = []string{"installation_id", "session_id", "thread_id", "agent_name", "turn_id", "window_id", "window_number",
-		"context_window_id", "request_kind", "history_initialization", "root_turn_id", "thread_source",
+		"context_window_id", "request_kind", "history_initialization", "root_turn_id", "sampling_request_id", "predecessor_response_ids", "thread_source",
 		"sandbox", "sandbox_mode", "auto_review_enabled", "node_repl_auto_review_required", "node_repl_disabled",
 		"turn_started_at_unix_ms", "analytics_enabled", "model", "reasoning_effort"}
 	if got := topLevelKeys(t, []byte(tm.Raw)); !slices.Equal(got, want) {

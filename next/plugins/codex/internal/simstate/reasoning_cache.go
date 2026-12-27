@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	MaxReasoningCacheEntries     = 24
-	MaxReasoningCacheBytes       = 56 * 1024
+	MaxReasoningCacheEntries     = 64
+	MaxReasoningCacheBytes       = 192 * 1024
 	maxReasoningSummaryKeepBytes = 8 * 1024
 
 	ReasoningAnchorMsgHash         = "msg_hash"
@@ -90,7 +90,7 @@ func (e ReasoningBindingEntry) callDirectItems() []CachedReasoningItem {
 	return e.Occurrences[0]
 }
 
-// ThreadReasoningCache stores up to 24 (<= 56 KiB) reasoning bindings at thr:rs:<acct>:<logical>.
+// ThreadReasoningCache stores up to 64 (<= 192 KiB) reasoning bindings at thr:rs:<acct>:<logical>.
 type ThreadReasoningCache struct {
 	Entries     []ReasoningBindingEntry `json:"entries"`
 	IDBindings  []ReasoningIDBinding    `json:"id_bindings,omitempty"`
@@ -109,11 +109,6 @@ func (c ThreadReasoningCache) Clone() ThreadReasoningCache {
 	var cp ThreadReasoningCache
 	_ = json.Unmarshal(b, &cp)
 	return cp
-}
-
-// AssistantMessageHash computes the 32-char hex anchor of an assistant message's trimmed text/refusal.
-func AssistantMessageHash(rawItem []byte) (string, bool) {
-	return codexprim.AssistantMessageHash(rawItem)
 }
 
 // SanitizeReasoningItemJSON validates a raw reasoning JSON item, strips any outer "id" ("rs_*"),
@@ -157,7 +152,7 @@ func SanitizeReasoningItemJSON(rawJSON string) (CachedReasoningItem, bool) {
 	}, true
 }
 
-// MergeObserved appends new reasoning items into ThreadReasoningCache enforcing <= 24 entries and <= 56 KiB.
+// MergeObserved appends new reasoning items into ThreadReasoningCache enforcing <= 64 entries and <= 192 KiB.
 func (c *ThreadReasoningCache) MergeObserved(items []ReasoningObservedItem, nowMs int64) ([]byte, bool) {
 	if len(items) == 0 {
 		return nil, false

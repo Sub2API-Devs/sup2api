@@ -8,17 +8,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 )
 
-// RecordTurnMetrics records all non-disabled OTel metrics for one completed single-step turn.
-func (s *OtelMinuteShard) RecordTurnMetrics(p persona.Persona, model string, isPrewarm bool, obs BridgeWireObservation, nowNano int64) {
-	s.RecordTurnMetricsWithE2E(p, model, isPrewarm, obs, nil, nowNano)
-}
-
-// RecordTurnMetricsWithE2E records turn metrics using Persona's default session_source.
-func (s *OtelMinuteShard) RecordTurnMetricsWithE2E(p persona.Persona, model string, isPrewarm bool, obs BridgeWireObservation, e2eOverrideMs *int64, nowNano int64) {
-	totalTools := reportableObsToolTotal(obs)
-	s.RecordTurnMetricsForSession(p, model, "", isPrewarm, obs, e2eOverrideMs, totalTools, nowNano)
-}
-
 // RecordTurnMetricsForSession records per-step sampling metrics and final turn completion histograms.
 func (s *OtelMinuteShard) RecordTurnMetricsForSession(
 	p persona.Persona, model, sessionSource string, isPrewarm bool, obs BridgeWireObservation,
@@ -58,8 +47,15 @@ func (s *OtelMinuteShard) recordFinalTurnCompletionCounters(baseTags map[string]
 	s.AddCounterZeroAllowed("codex.turn.unified_exec.running_processes", 0, baseTags, nowNano)
 }
 
+type streamKindEntry struct {
+	kind  string
+	okStr string
+	count uint64
+}
+
 // RecordStreamEvents records `codex.sse_event` or `codex.websocket.event` counters and pre-bucketed
-// duration histograms, emitting success="true" for Counts AND success="false" for FailedCounts ([P1-4]).
+// duration histograms, attributing `.duration_ms` observations per `(kind, success)` series matching
+// each kind's counter count (`session_telemetry.rs:1080-1081, 1136-1171`).
 func (s *OtelMinuteShard) RecordStreamEvents(
 	baseTags map[string]string, isWS bool, se *StreamEventsObservation, fallbackKind, fallbackSuccess string, nowNano int64,
 ) {
@@ -73,15 +69,15 @@ func (s *OtelMinuteShard) RecordStreamEvents(
 		m["success"] = okStr
 		return m
 	}
-	if se == nil || (len(se.Counts) == 0 && len(se.FailedCounts) == 0) {
+	if se == nil || (len(se.Counts) == 0 && len(se.FailedCounts) == 0 && len(se.KindDurations) == 0 && len(se.FailedKindDurations) == 0) {
 		if fallbackKind != "" {
 			s.AddCounter(evMetric, 1, withTags(fallbackKind, fallbackSuccess), nowNano)
 		}
 		return
 	}
 
-	var domKind, domOK string
-	var domCount uint64
+	entries := make([]streamKindEntry, 0, len(se.Counts)+len(se.FailedCounts))
+	var totalCount uint64
 	hasExplicitFailedMap := len(se.FailedCounts) > 0
 	for _, kind := range sortedMapKeys(se.Counts) {
 		cnt := se.Counts[kind]
@@ -93,9 +89,8 @@ func (s *OtelMinuteShard) RecordStreamEvents(
 			okStr = "false"
 		}
 		s.AddCounter(evMetric, int64(cnt), withTags(kind, okStr), nowNano)
-		if cnt > domCount {
-			domKind, domOK, domCount = kind, okStr, cnt
-		}
+		entries = append(entries, streamKindEntry{kind: kind, okStr: okStr, count: cnt})
+		totalCount += cnt
 	}
 	for _, kind := range sortedMapKeys(se.FailedCounts) {
 		cnt := se.FailedCounts[kind]
@@ -103,12 +98,11 @@ func (s *OtelMinuteShard) RecordStreamEvents(
 			continue
 		}
 		s.AddCounter(evMetric, int64(cnt), withTags(kind, "false"), nowNano)
-		if cnt > domCount {
-			domKind, domOK, domCount = kind, "false", cnt
-		}
+		entries = append(entries, streamKindEntry{kind: kind, okStr: "false", count: cnt})
+		totalCount += cnt
 	}
-	if se.DurationCount > 0 && domKind != "" {
-		s.addPrebucketedStreamDurationMs(evMetric+".duration_ms", se, withTags(domKind, domOK), nowNano)
+	if len(se.KindDurations) > 0 || len(se.FailedKindDurations) > 0 || (se.DurationCount > 0 && totalCount > 0) {
+		s.recordPerKindStreamDurations(evMetric+".duration_ms", se, entries, totalCount, withTags, nowNano)
 	}
 }
 

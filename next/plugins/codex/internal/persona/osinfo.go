@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	// OfficialVersion is CARGO_PKG_VERSION of official codex-rs rust-v0.179.0.
+	// OfficialVersion is CARGO_PKG_VERSION of official codex-rs rust-v0.180.0.
 	OfficialVersion = codexprim.DefaultOfficialVersion
 	// DesktopOriginator is the official Codex Desktop app-server client name.
 	DesktopOriginator = codexprim.DesktopOriginator
@@ -24,7 +24,7 @@ const (
 	// LegacyOriginator is DEFAULT_ORIGINATOR in codex-rs ("codex_cli_rs").
 	LegacyOriginator = codexprim.LegacyOriginator
 	// DefaultUserAgent is the deterministic built-in MacOS · Desktop User-Agent.
-	DefaultUserAgent = "Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)"
+	DefaultUserAgent = DesktopOriginator + "/" + OfficialVersion + " (Mac OS 15.7.1; arm64) unknown (" + DesktopOriginator + "; " + codexprim.DefaultDesktopCalVer + ")"
 )
 
 // FormatDesktopUserAgent formats an official Codex Desktop User-Agent:

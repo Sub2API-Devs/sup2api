@@ -55,7 +55,7 @@ func (p *testHarnessPlugin) ClassifyError(ctx context.Context, in *pluginv1.Clas
 	return p.svc.ClassifyError(ctx, in, qh)
 }
 
-func (p *testHarnessPlugin) Execute(context.Context, *pluginv1.ExecuteRequest) (*pluginv1.ExecuteResponse, error) {
+func (p *testHarnessPlugin) BuildUpstream(context.Context, *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
 	return nil, status.Error(codes.Unimplemented, "unused")
 }
 
@@ -249,6 +249,9 @@ func TestF5AuthHeaderParityAndOAuthFlows(t *testing.T) {
 	if rMac.GetStatus() != 200 {
 		t.Fatalf("expected 200 for macOS Desktop user_agent, got %d %s", rMac.GetStatus(), rMac.GetBody())
 	}
+	if gotTLS := h.lastFetchHeaders("/api/accounts/deviceauth/usercode")[codexprim.InternalTLSProfileHeader]; gotTLS != "" {
+		t.Fatalf("macOS Desktop device/usercode TLS profile = %q, want empty (default rustls)", gotTLS)
+	}
 
 	// 1. Device Start + F-5 header check with explicit Linux user_agent.
 	const explicitLinuxUA = "codex-tui/0.179.0 (Debian 13.0.0; x86_64) tmux-256color (codex-tui; 0.179.0)"
@@ -264,6 +267,9 @@ func TestF5AuthHeaderParityAndOAuthFlows(t *testing.T) {
 	var ds DeviceStartResponse
 	mustData(t, rStart.GetBody(), &ds)
 	assertRawAuthHeaders(t, "device/usercode", h.lastFetchHeaders("/api/accounts/deviceauth/usercode"), "application/json")
+	if gotTLS := h.lastFetchHeaders("/api/accounts/deviceauth/usercode")[codexprim.InternalTLSProfileHeader]; gotTLS != "native" {
+		t.Fatalf("Linux TUI device/usercode TLS profile = %q, want native", gotTLS)
+	}
 
 	// 2. Device Poll pending -> slow_down (+5s) -> approved + exchanged.
 	doPoll := func() DevicePollResponse {
@@ -341,6 +347,9 @@ func TestF5AuthHeaderParityAndOAuthFlows(t *testing.T) {
 			ex.Credentials.UserAgent, ex.Credentials.Originator, resolvedEx)
 	}
 	assertRawAuthHeaders(t, "pkce/oauth-token", h.lastFetchHeaders("/oauth/token"), "application/x-www-form-urlencoded")
+	if gotTLS := h.lastFetchHeaders("/oauth/token")[codexprim.InternalTLSProfileHeader]; gotTLS != "" {
+		t.Fatalf("default MacOS Desktop pkce/oauth-token TLS profile = %q, want empty (default rustls)", gotTLS)
+	}
 
 	mu.Lock()
 	formBody := lastTokenForm
@@ -390,7 +399,8 @@ func TestF5RefreshHeadersAndDecoupledOutcome(t *testing.T) {
 	hdrs := req.GetHeaders()
 	if hdrs["Content-Type"] != "application/json" ||
 		hdrs["Originator"] != persona.DefaultOriginator ||
-		hdrs["User-Agent"] != persona.DefaultUserAgent {
+		hdrs["User-Agent"] != persona.DefaultUserAgent ||
+		hdrs[codexprim.InternalTLSProfileHeader] != "" {
 		t.Fatalf("unexpected refresh headers: %v", hdrs)
 	}
 	for k := range hdrs {
@@ -414,7 +424,10 @@ func TestF5RefreshHeadersAndDecoupledOutcome(t *testing.T) {
 	}
 	if outOK.Sync.PermanentRejected || outOK.Sync.PreviousAccessToken != "at-old" ||
 		outOK.Sync.NewAccessToken != "at-new" || outOK.Sync.NewPlanType != "pro" ||
-		outOK.Sync.NewChatGPTAccountID != "acct-new" || outOK.Sync.InstallationID != codexprim.AccountInstallationID(7) {
+		outOK.Sync.NewChatGPTAccountID != "acct-new" ||
+		!codexprim.IsUUIDv4(outOK.Sync.InstallationID) ||
+		outOK.Sync.InstallationID == codexprim.LegacyDeterministicInstallationID(7) ||
+		outOK.Sync.InstallationID == codexprim.AccountInstallationID(7) {
 		t.Fatalf("unexpected SyncInfo on refresh success: %+v", outOK.Sync)
 	}
 	if strings.Contains(outOK.Result.GetCredentialsPatchJson(), `"user_agent"`) {

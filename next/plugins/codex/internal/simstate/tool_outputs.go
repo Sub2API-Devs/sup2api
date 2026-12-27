@@ -1,10 +1,6 @@
 package simstate
 
-import (
-	"strings"
-
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
-)
+import "strings"
 
 // ApplyObservedToolOutputs marks matching unresolved PendingTools resolved with item counts.
 func ApplyObservedToolOutputs(agg *PendingTurnAggregate, outputs []ObservedToolOutput, nowMs int64) bool {
@@ -29,10 +25,4 @@ func ApplyObservedToolOutputs(agg *PendingTurnAggregate, outputs []ObservedToolO
 		}
 	}
 	return changed
-}
-
-// ExtractToolOutputs scans a Responses API JSON body's input[] items and extracts
-// tool-call output outcomes and content-item counts without retaining any output text.
-func ExtractToolOutputs(rawBody []byte) []ObservedToolOutput {
-	return codexprim.ExtractToolOutputs(rawBody)
 }

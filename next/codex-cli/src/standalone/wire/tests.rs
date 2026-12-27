@@ -54,6 +54,7 @@ fn builds_official_0179_responses_payload_and_ascii_turn_metadata() {
     let tm_val: Value = serde_json::from_str(tm_hdr).unwrap();
     assert_eq!(tm_val["sandbox"], default_sandbox());
     assert_eq!(tm_val["request_kind"], "turn");
+    assert_eq!(tm_val["auto_review_enabled"], Value::Bool(true));
 }
 
 #[test]
@@ -118,7 +119,7 @@ fn preserves_client_metadata_isolates_account_ids_and_strips_workspaces_and_trac
                 "request_kind": "compaction",
                 "agent_name": "planner",
                 "sandbox_mode": "workspace-write",
-                "codex_version": "0.179.0",
+                "codex_version": "0.180.0",
                 "workspaces": { "/repo/测试": { "latest_git_commit_hash": "deadbeef" } },
                 "tool_namespaces_info": { "mcp": 3 }
             }).to_string()
@@ -244,7 +245,10 @@ fn preserves_client_metadata_isolates_account_ids_and_strips_workspaces_and_trac
     assert_eq!(body_tm["sandbox_mode"], "workspace-write");
     assert!(body_tm.get("codex_version").is_none());
     assert!(body_tm.get("workspaces").is_none());
-    assert_eq!(body_tm["tool_namespaces_info"]["mcp"], 3);
+    assert!(
+        body_tm.get("tool_namespaces_info").is_none(),
+        "turn_metadata_includes_tool_info defaults to false in 0.180.0"
+    );
 
     let hdr_tm_str = &built_root
         .headers
@@ -400,73 +404,74 @@ fn parses_profile_email_fallback_and_emits_fedramp_header() {
     assert!(wham_hdrs
         .iter()
         .any(|(k, v)| k == "x-openai-fedramp" && v == "true"));
+    assert!(wham_hdrs.iter().any(|(k, v)| k == "accept" && v == "*/*"));
 }
 
 #[test]
 fn user_agent_os_aligns_turn_metadata_sandbox() {
     for (ua, client_sb, want_sb) in [
         (
-            "codex_cli_rs/0.179.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
+            "codex_cli_rs/0.180.0 (Mac OS 15.5; arm64) Apple_Terminal/455",
             None,
             "seatbelt",
         ),
         (
-            "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+            "codex_cli_rs/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
             None,
             "windows_sandbox",
         ),
         (
-            "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+            "codex_cli_rs/0.180.0 (Ubuntu 24.04; x86_64) xterm-256color",
             None,
             "seccomp",
         ),
         (
-            "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+            "codex_cli_rs/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
             Some("landlock"),
             "windows_sandbox",
         ),
         (
-            "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+            "codex_cli_rs/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
             Some("windows_restricted_token"),
             "windows_sandbox",
         ),
         (
-            "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+            "codex_cli_rs/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
             Some("windows_elevated"),
             "windows_elevated",
         ),
         (
-            "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
+            "codex_cli_rs/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
             Some("windows_mxc"),
             "windows_mxc",
         ),
         (
-            "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+            "codex_cli_rs/0.180.0 (Ubuntu 24.04; x86_64) xterm-256color",
             Some("seatbelt"),
             "seccomp",
         ),
         (
-            "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+            "codex_cli_rs/0.180.0 (Ubuntu 24.04; x86_64) xterm-256color",
             Some("bwrap"),
             "seccomp",
         ),
         (
-            "codex_cli_rs/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color",
+            "codex_cli_rs/0.180.0 (Ubuntu 24.04; x86_64) xterm-256color",
             Some("docker"),
             "seccomp",
         ),
         (
-            "codex_cli_rs/0.179.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+            "codex_cli_rs/0.180.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
             Some("bad"),
             "seatbelt",
         ),
         (
-            "codex_cli_rs/0.179.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+            "codex_cli_rs/0.180.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
             Some("external"),
             "external",
         ),
         (
-            "codex_cli_rs/0.179.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
+            "codex_cli_rs/0.180.0 (Mac OS 15.4.1; arm64) iTerm.app/3.5.11",
             Some("none"),
             "none",
         ),
@@ -599,6 +604,7 @@ fn enforces_0179_field_whitelist_subagent_metadata_and_future_timestamp_guard() 
     assert_eq!(tm["forked_from_ordinal_exclusive"], 7);
     assert_eq!(tm["guardian_recorded_items"], Value::Bool(true));
     assert_eq!(tm["history_ingest_requested"], Value::Bool(true));
+    assert_eq!(tm["auto_review_enabled"], Value::Bool(false));
     assert!(tm.get("subagent_source").is_none());
     assert!(tm["turn_started_at_unix_ms"].as_i64().unwrap() <= now_ms + MAX_FUTURE_UUIDV7_SKEW_MS);
 
@@ -655,6 +661,7 @@ fn enforces_0179_field_whitelist_subagent_metadata_and_future_timestamp_guard() 
     assert_eq!(tm_g["thread_source"], "guardian_review");
     assert_eq!(tm_g["subagent_kind"], "guardian");
     assert_eq!(tm_g["agent_name"], "/root");
+    assert_eq!(tm_g["auto_review_enabled"], Value::Bool(false));
     assert!(tm_g.get("turn_trigger").is_none());
     assert_eq!(tm_g["turn_started_at_unix_ms"], now_ms - 1000);
 
@@ -820,4 +827,127 @@ fn parity_0179_role_message_key_order_persistent_effort_and_enum_normalizations(
         .unwrap();
         assert_eq!(tm["history_initialization"], "warm_fork");
     }
+}
+
+#[test]
+fn sampling_request_id_and_predecessor_response_ids_emit_in_body_only_and_drop_in_order_over_8096()
+{
+    let root_idx = KNOWN_TURN_METADATA_KEYS
+        .iter()
+        .position(|&k| k == "root_turn_id")
+        .unwrap();
+    let samp_idx = KNOWN_TURN_METADATA_KEYS
+        .iter()
+        .position(|&k| k == "sampling_request_id")
+        .unwrap();
+    let pred_idx = KNOWN_TURN_METADATA_KEYS
+        .iter()
+        .position(|&k| k == "predecessor_response_ids")
+        .unwrap();
+    let sub_idx = KNOWN_TURN_METADATA_KEYS
+        .iter()
+        .position(|&k| k == "subagent_kind")
+        .unwrap();
+    assert!(root_idx < samp_idx && samp_idx < pred_idx && pred_idx < sub_idx);
+
+    let mut acc = StoredAccount {
+        access_token: "at".to_string(),
+        installation_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
+        ..Default::default()
+    };
+    acc.normalize(None).unwrap();
+
+    // 1. Under 8096 bytes: both appear in body client_metadata["x-codex-turn-metadata"],
+    //    and NEITHER appears in the HTTP header `x-codex-turn-metadata`.
+    let samp_id = "11111111-2222-4333-8444-555555555555";
+    let preds = vec![
+        "resp_0123456789abcdef0123456789abcdef",
+        "resp_fedcba9876543210fedcba9876543210",
+    ];
+    let raw_fit = serde_json::to_vec(&json!({
+        "model": "gpt-6-sol",
+        "input": "hello",
+        "client_metadata": {
+            "x-codex-turn-metadata": json!({
+                "sampling_request_id": samp_id,
+                "predecessor_response_ids": preds,
+                "tool_namespaces_info": { "functions": { "name": "functions" } }
+            }).to_string()
+        }
+    }))
+    .unwrap();
+    let built_fit = build_codex_responses_request(&acc, None, None, None, &raw_fit).unwrap();
+    let doc_fit: Value = serde_json::from_slice(&built_fit.body).unwrap();
+    let body_tm_fit: Value = serde_json::from_str(
+        doc_fit["client_metadata"]["x-codex-turn-metadata"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body_tm_fit["sampling_request_id"], samp_id);
+    assert_eq!(body_tm_fit["predecessor_response_ids"], json!(preds));
+    assert!(body_tm_fit.get("tool_namespaces_info").is_none());
+
+    let hdr_tm_fit_str = &built_fit
+        .headers
+        .iter()
+        .find(|(k, _)| k == "x-codex-turn-metadata")
+        .unwrap()
+        .1;
+    let hdr_tm_fit: Value = serde_json::from_str(hdr_tm_fit_str).unwrap();
+    assert!(hdr_tm_fit.get("sampling_request_id").is_none());
+    assert!(hdr_tm_fit.get("predecessor_response_ids").is_none());
+
+    // 2. Overflowing 8096 bytes due to predecessor_response_ids drops predecessor_response_ids
+    //    FIRST while preserving sampling_request_id!
+    let huge_preds: Vec<String> = (0..180).map(|i| format!("resp_{i:048x}")).collect();
+    let raw_drop_preds = serde_json::to_vec(&json!({
+        "model": "gpt-6-sol",
+        "input": "hello",
+        "client_metadata": {
+            "x-codex-turn-metadata": json!({
+                "sampling_request_id": samp_id,
+                "predecessor_response_ids": huge_preds,
+            }).to_string()
+        }
+    }))
+    .unwrap();
+    let built_drop_preds =
+        build_codex_responses_request(&acc, None, None, None, &raw_drop_preds).unwrap();
+    let doc_drop_preds: Value = serde_json::from_slice(&built_drop_preds.body).unwrap();
+    let body_tm_str_1 = doc_drop_preds["client_metadata"]["x-codex-turn-metadata"]
+        .as_str()
+        .unwrap();
+    assert!(body_tm_str_1.len() <= MAX_TURN_METADATA_BYTES);
+    let body_tm_1: Value = serde_json::from_str(body_tm_str_1).unwrap();
+    assert!(body_tm_1.get("predecessor_response_ids").is_none());
+    assert_eq!(body_tm_1["sampling_request_id"], samp_id);
+
+    // 3. Still > 8096 bytes even without predecessor_response_ids drops sampling_request_id SECOND
+    //    before touching turn_trigger / other metadata!
+    let padding_trigger = "t".repeat(7200);
+    let oversize_samp_id = "s".repeat(300);
+    let raw_drop_samp = serde_json::to_vec(&json!({
+        "model": "gpt-6-sol",
+        "input": "hello",
+        "client_metadata": {
+            "x-codex-turn-metadata": json!({
+                "turn_trigger": padding_trigger,
+                "sampling_request_id": oversize_samp_id,
+                "predecessor_response_ids": ["resp_0123456789abcdef0123456789abcdef"],
+            }).to_string()
+        }
+    }))
+    .unwrap();
+    let built_drop_samp =
+        build_codex_responses_request(&acc, None, None, None, &raw_drop_samp).unwrap();
+    let doc_drop_samp: Value = serde_json::from_slice(&built_drop_samp.body).unwrap();
+    let body_tm_str_2 = doc_drop_samp["client_metadata"]["x-codex-turn-metadata"]
+        .as_str()
+        .unwrap();
+    assert!(body_tm_str_2.len() <= MAX_TURN_METADATA_BYTES);
+    let body_tm_2: Value = serde_json::from_str(body_tm_str_2).unwrap();
+    assert!(body_tm_2.get("predecessor_response_ids").is_none());
+    assert!(body_tm_2.get("sampling_request_id").is_none());
+    assert_eq!(body_tm_2["turn_trigger"], padding_trigger);
 }

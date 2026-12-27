@@ -96,7 +96,7 @@ type PersonaTelemetrySpec struct {
 }
 
 // ResolvePersonaTelemetrySpec maps an originator and client_name to official
-// codex-rs 0.179.0 OTLP & Analytics attributes with explicit AppServerClient on
+// codex-rs 0.180.0 OTLP & Analytics attributes with explicit AppServerClient on
 // every branch (including codex_cli_rs and codex_mcp_server).
 func ResolvePersonaTelemetrySpec(originator, clientName string) PersonaTelemetrySpec {
 	orig := strings.TrimSpace(originator)

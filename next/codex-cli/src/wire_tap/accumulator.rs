@@ -26,6 +26,7 @@ pub(crate) struct TurnAccumulator {
     pub(super) status: u16,
     pub(super) ctx: ObsCtx,
     pub(super) started_at: Instant,
+    pub(super) attempt_started_at: Instant,
     last_frame_at: Instant,
     pub(super) connect_ms: Option<u64>,
     pub(super) ttft_ms: Option<u64>,
@@ -55,6 +56,8 @@ pub(crate) struct TurnAccumulator {
     pub(super) stream_events: StreamEventsRecorder,
     pub(super) reasoning: ReasoningAnchorExtractor,
     pub(super) rate_limits: ObservedRateLimits,
+    pub(super) retry_count: u32,
+    pub(super) rectified_enc_hashes: Vec<String>,
     pub(crate) interrupt_requested: bool,
 }
 
@@ -76,6 +79,7 @@ impl TurnAccumulator {
             status,
             ctx,
             started_at,
+            attempt_started_at: started_at,
             last_frame_at: first_frame_baseline,
             connect_ms,
             ttft_ms: None,
@@ -109,8 +113,22 @@ impl TurnAccumulator {
             stream_events: StreamEventsRecorder::default(),
             reasoning: ReasoningAnchorExtractor::default(),
             rate_limits: ObservedRateLimits::default(),
+            retry_count: 0,
+            rectified_enc_hashes: Vec::new(),
             interrupt_requested: false,
         }
+    }
+
+    pub(crate) fn with_rectify_observation(
+        mut self,
+        attempt_started_at: Instant,
+        retry_count: u32,
+        rectified_enc_hashes: Vec<String>,
+    ) -> Self {
+        self.attempt_started_at = attempt_started_at;
+        self.retry_count = retry_count;
+        self.rectified_enc_hashes = rectified_enc_hashes;
+        self
     }
 
     fn maybe_emit_turn_started(&mut self, tap: &WireTap) {
@@ -187,7 +205,7 @@ impl TurnAccumulator {
         if !want_ttft && !want_ttfm {
             return;
         }
-        let elapsed = self.started_at.elapsed().as_millis() as u64;
+        let elapsed = self.attempt_started_at.elapsed().as_millis() as u64;
         if want_ttft {
             self.ttft_ms = Some(elapsed);
         }

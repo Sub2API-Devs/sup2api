@@ -59,10 +59,54 @@ func (s *AccountPoolState) threadSubagentDepth(threadID string) int {
 	if threadID == "" {
 		return 0
 	}
-	for _, r := range s.SessionRoutes {
+	for k, r := range s.SessionRoutes {
 		if r.SlotIdx == -1 && strings.EqualFold(r.ID, threadID) {
-			return max(r.Depth, 1)
+			if r.Depth > 0 {
+				return r.Depth
+			}
+			if strings.HasPrefix(k, "sub_thr:") {
+				return 1
+			}
+			return 0
 		}
 	}
 	return 0
+}
+
+func (s *AccountPoolState) sessionSlotOrRouteUsesID(candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	for _, sl := range s.SessionSlots {
+		if sl != nil && strings.EqualFold(sl.ID, candidate) {
+			return true
+		}
+	}
+	for _, r := range s.SessionRoutes {
+		if r.ID != "" && strings.EqualFold(r.ID, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *AccountPoolState) sessionThreadUsesID(candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	if s.ProbeThreadID != "" && strings.EqualFold(s.ProbeThreadID, candidate) {
+		return true
+	}
+	return s.sessionSlotOrRouteUsesID(candidate)
+}
+
+func (s *AccountPoolState) mintUniqueThreadUUID(avoidID string, minTsMs int64) string {
+	ts := max(minTsMs, minPoolUUIDv7Ms)
+	for {
+		id := MintDistinctUUIDv7(avoidID, ts)
+		if !s.sessionThreadUsesID(id) {
+			return id
+		}
+		ts++
+	}
 }

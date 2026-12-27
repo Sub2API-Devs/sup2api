@@ -12,7 +12,7 @@ import (
 
 const (
 	// Version is the Codex plugin package version (manifest.json "version").
-	Version = "0.8.13"
+	Version = "0.8.14"
 	// OfficialVersion is the official codex-rs release version emulated on the wire.
 	OfficialVersion = persona.OfficialVersion
 	// Originator and LegacyOriginator expose default originator values.
@@ -30,7 +30,7 @@ const (
 	ProtocolChat        = wiredisguise.ProtocolChat
 	ProtocolImages      = wiredisguise.ProtocolImages
 
-	// Official codex-rs 0.179.0 wire header constants.
+	// Official codex-rs 0.180.0 wire header constants.
 	WebSocketBeta               = wiredisguise.WebSocketBeta
 	OfficialBetaFeatures        = wiredisguise.OfficialBetaFeatures
 	OfficialExclude             = wiredisguise.OfficialExclude
@@ -42,9 +42,9 @@ const (
 	WSObsCtxMetadataKey = wiredisguise.WSObsCtxMetadataKey
 	CookieHeader        = wiredisguise.CookieHeader
 
-	// Built-in test and image-driving model defaults.
-	ImageChatModel   = clientsim.ImageChatModel
-	DefaultTestModel = clientsim.DefaultTestModel
+	// Built-in test and native image generation model defaults.
+	DefaultImageModel = clientsim.DefaultImageModel
+	DefaultTestModel  = clientsim.DefaultTestModel
 
 	// Default service roots and public Codex OAuth client constants.
 	DefaultAuthBase        = acctpkg.DefaultAuthBase

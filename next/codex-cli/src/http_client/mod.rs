@@ -1,14 +1,15 @@
-//! Pure stateless HTTP client pool aligned with `codex-rs/http-client` (`rust-v0.179.0`).
+//! Pure stateless HTTP client pool aligned with `codex-rs/http-client` (`rust-v0.180.0`).
 //!
-//! Strictly uses static vendored OpenSSL (`TlsBackend::NativeDefault`) unless an
-//! explicit custom CA bundle is configured — never falls back to `rustls` on error.
+//! Selects `TlsBackend::Rustls` (`rustls` 0.23.46 + `aws-lc-rs` + `X25519MLKEM768`, ALPN `h2`/`http/1.1`)
+//! when a custom CA bundle is configured, `x-sub2api-codex-tls-profile: rustls` is requested,
+//! or the outbound `User-Agent` classifies as macOS or Windows; selects static vendored OpenSSL
+//! (`TlsBackend::NativeTls`, HTTP/1.1) for Linux / explicit `"native"` without custom CA.
 //! Contains zero standalone stateful caches (`ChatGptCookieStore`, `TurnStateStore`,
 //! `ReasoningCache`, `SessionPool` live exclusively under `crate::standalone`).
 
 mod codec;
 
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -26,30 +27,32 @@ use crate::client_metadata_shuffle::http_client_metadata_in_hashmap_order;
 use crate::custom_ca::{cached_custom_ca, ensure_rustls_crypto_provider};
 pub use crate::header_order::ACCOUNTS_CHECK_PATH;
 pub(crate) use crate::header_order::{
-    is_analytics_events_request, is_auth_request, is_foreign_client_sdk_header,
-    is_internal_sub2api_header, is_models_request, is_otlp_metrics_endpoint, is_wham_request,
-    order_analytics_headers, order_auth_headers, order_codex_http_headers, order_models_headers,
-    order_otlp_metrics_headers, order_wham_headers, OFFICIAL_ACCEPT_ENCODING,
+    find_pair_header_ci, header_map_trimmed, is_analytics_events_request, is_auth_request,
+    is_foreign_client_sdk_header, is_images_endpoint, is_internal_sub2api_header,
+    is_models_request, is_otlp_metrics_endpoint, is_statsig_api_endpoint, is_wham_request,
+    order_analytics_headers, order_auth_headers, order_codex_http_headers, order_images_headers,
+    order_models_headers, order_otlp_metrics_headers, order_statsig_headers, order_wham_headers,
+    OFFICIAL_ACCEPT_ENCODING, TLS_PROFILE_HEADER,
 };
 pub(crate) use crate::net_policy::normalize_proxy_url;
 use crate::net_policy::{
     build_redirect_policy, ensure_public_resolved_host, extract_private_proxy_domain_host,
     validate_url_policy, GuardedDnsResolver,
 };
-use crate::scope::resolve_account_scope;
+use crate::scope::resolve_http_pool_scope;
 use crate::turn_anchor::is_codex_responses_endpoint;
 
 #[cfg(test)]
 mod tests;
 
-const MAX_POOLED_CLIENTS: usize = 512;
+const MAX_POOLED_CLIENTS: u64 = 512;
 const MAX_TURN_POOLED_CLIENTS: u64 = 512;
 const GLOBAL_CLIENT_IDLE_TTL: Duration = Duration::from_secs(90);
 const TURN_CLIENT_IDLE_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TlsBackend {
-    NativeDefault,
+    NativeTls,
     Rustls,
 }
 
@@ -96,23 +99,58 @@ pub struct HttpResponseMeta {
     pub headers: Vec<(String, String)>,
 }
 
-fn build_outbound_headers(spec: &HttpRequestSpec) -> Result<(HeaderMap, bool), String> {
+/// Checked-out per-turn `reqwest::Client` lease returned when starting a `/responses` POST.
+/// Returned to `turn_clients` only when `commit()` is called after a clean SSE terminal event.
+pub(crate) struct TurnClientLease {
+    turn_clients: Cache<(PoolKey, String), reqwest::Client>,
+    key: (PoolKey, String),
+    client: reqwest::Client,
+}
+
+impl TurnClientLease {
+    pub(crate) fn commit(self) {
+        self.turn_clients.insert(self.key, self.client);
+    }
+}
+
+fn user_agent_prefers_native_tls(ua: &str) -> bool {
+    crate::os_family::classify_ua_os_family(ua) == Some(crate::os_family::UaOsFamily::Linux)
+}
+
+fn is_blocked_statsig_header(hn: &HeaderName) -> bool {
+    let name = hn.as_str();
+    matches!(
+        name,
+        "user-agent" | "cookie" | "originator" | "authorization" | "chatgpt-account-id"
+    ) || name.starts_with("statsig-")
+}
+
+fn build_outbound_headers(
+    spec: &HttpRequestSpec,
+    is_statsig: bool,
+) -> Result<(HeaderMap, bool), String> {
     let mut header_map = HeaderMap::new();
     let mut has_content_encoding = false;
     let mut has_accept_encoding = false;
     let mut existing_cookies: Vec<String> = Vec::new();
     for (name, value) in &spec.headers {
-        if spec.from_bridge
-            && (is_internal_sub2api_header(name) || is_foreign_client_sdk_header(name))
+        if is_internal_sub2api_header(name)
+            || (spec.from_bridge && is_foreign_client_sdk_header(name))
         {
             continue;
         }
         let hn = HeaderName::from_bytes(name.trim().as_bytes())
             .map_err(|e| format!("invalid header name {name:?}: {e}"))?;
+        if is_statsig && is_blocked_statsig_header(&hn) {
+            continue;
+        }
         if hn == header::CONTENT_ENCODING {
             has_content_encoding = true;
         } else if hn == header::ACCEPT_ENCODING {
             has_accept_encoding = true;
+            if is_statsig {
+                continue;
+            }
         } else if hn == header::COOKIE {
             let trimmed = value.trim();
             if !trimmed.is_empty() {
@@ -125,16 +163,26 @@ fn build_outbound_headers(spec: &HttpRequestSpec) -> Result<(HeaderMap, bool), S
         header_map.append(hn, hv);
     }
 
-    if !has_accept_encoding {
+    if is_statsig {
         header_map.insert(
             header::ACCEPT_ENCODING,
-            HeaderValue::from_static(OFFICIAL_ACCEPT_ENCODING),
+            HeaderValue::from_static("identity"),
         );
-    }
-    if !existing_cookies.is_empty() {
-        let joined = existing_cookies.join("; ");
-        if let Ok(cookie_hv) = HeaderValue::from_str(&joined) {
-            header_map.insert(header::COOKIE, cookie_hv);
+    } else {
+        if !header_map.contains_key(header::ACCEPT) {
+            header_map.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
+        }
+        if !has_accept_encoding {
+            header_map.insert(
+                header::ACCEPT_ENCODING,
+                HeaderValue::from_static(OFFICIAL_ACCEPT_ENCODING),
+            );
+        }
+        if !existing_cookies.is_empty() {
+            let joined = existing_cookies.join("; ");
+            if let Ok(cookie_hv) = HeaderValue::from_str(&joined) {
+                header_map.insert(header::COOKIE, cookie_hv);
+            }
         }
     }
     Ok((header_map, has_content_encoding))
@@ -149,13 +197,13 @@ fn prepare_outbound_body(
     header_map: &mut HeaderMap,
     body: Bytes,
 ) -> Bytes {
+    header_map.remove(header::CONTENT_LENGTH);
     let maybe_reordered = if is_responses_post && !has_content_encoding {
         http_client_metadata_in_hashmap_order(&body)
     } else {
         None
     };
     if let Some(reordered) = maybe_reordered {
-        header_map.remove(header::CONTENT_LENGTH);
         if should_compress_zstd(spec, method, parsed_url, false, &reordered) {
             header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
             return Bytes::from(compress_zstd_for_url(parsed_url, &reordered));
@@ -163,7 +211,6 @@ fn prepare_outbound_body(
         return Bytes::from(reordered);
     }
     if should_compress_zstd(spec, method, parsed_url, has_content_encoding, &body) {
-        header_map.remove(header::CONTENT_LENGTH);
         header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
         return Bytes::from(compress_zstd_for_url(parsed_url, body.as_ref()));
     }
@@ -177,6 +224,8 @@ fn apply_endpoint_header_order(
 ) -> HeaderMap {
     if is_responses_post {
         order_codex_http_headers(header_map)
+    } else if is_images_endpoint(parsed_url) {
+        order_images_headers(header_map)
     } else if is_wham_request(parsed_url) {
         order_wham_headers(header_map)
     } else if is_analytics_events_request(parsed_url) {
@@ -185,6 +234,8 @@ fn apply_endpoint_header_order(
         order_models_headers(header_map)
     } else if is_otlp_metrics_endpoint(parsed_url) {
         order_otlp_metrics_headers(header_map)
+    } else if is_statsig_api_endpoint(parsed_url) {
+        order_statsig_headers(header_map)
     } else if is_auth_request(parsed_url) {
         order_auth_headers(header_map)
     } else {
@@ -249,18 +300,12 @@ fn extract_outbound_turn_id(headers: &HeaderMap) -> Option<String> {
             }
         }
     }
-    headers
-        .get("turn_id")
-        .or_else(|| headers.get("turn-id"))
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
+    header_map_trimmed(headers, "turn_id").or_else(|| header_map_trimmed(headers, "turn-id"))
 }
 
 /// Account- and route-aware pure stateless HTTP client pool.
 pub struct CodexHttpPool {
-    clients: RwLock<HashMap<PoolKey, reqwest::Client>>,
+    clients: Cache<PoolKey, reqwest::Client>,
     turn_clients: Cache<(PoolKey, String), reqwest::Client>,
 }
 
@@ -273,7 +318,10 @@ impl Default for CodexHttpPool {
 impl CodexHttpPool {
     pub fn new() -> Self {
         Self {
-            clients: RwLock::new(HashMap::new()),
+            clients: Cache::builder()
+                .max_capacity(MAX_POOLED_CLIENTS)
+                .time_to_idle(GLOBAL_CLIENT_IDLE_TTL)
+                .build(),
             turn_clients: Cache::builder()
                 .max_capacity(MAX_TURN_POOLED_CLIENTS)
                 .time_to_idle(TURN_CLIENT_IDLE_TTL)
@@ -285,28 +333,39 @@ impl CodexHttpPool {
         Self::new()
     }
 
-    fn select_tls_backend(has_custom_ca: bool) -> TlsBackend {
+    pub(crate) fn select_tls_backend(
+        has_custom_ca: bool,
+        explicit_profile: Option<&str>,
+        headers: &[(String, String)],
+    ) -> TlsBackend {
         if has_custom_ca {
-            TlsBackend::Rustls
+            return TlsBackend::Rustls;
+        }
+        let profile = explicit_profile
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| find_pair_header_ci(headers, TLS_PROFILE_HEADER));
+        if let Some(p) = profile {
+            if p.eq_ignore_ascii_case("rustls") {
+                return TlsBackend::Rustls;
+            }
+            if p.eq_ignore_ascii_case("native") {
+                return TlsBackend::NativeTls;
+            }
+        }
+        if find_pair_header_ci(headers, "user-agent").is_some_and(user_agent_prefers_native_tls) {
+            TlsBackend::NativeTls
         } else {
-            TlsBackend::NativeDefault
+            TlsBackend::Rustls
         }
     }
 
     fn lookup_cached_client(&self, key: &PoolKey) -> Option<reqwest::Client> {
-        self.clients.read().ok()?.get(key).cloned()
+        self.clients.get(key)
     }
 
     fn store_cached_client(&self, key: PoolKey, client: reqwest::Client) {
-        let Ok(mut guard) = self.clients.write() else {
-            return;
-        };
-        if !guard.contains_key(&key) && guard.len() >= MAX_POOLED_CLIENTS {
-            if let Some(victim) = guard.keys().next().cloned() {
-                guard.remove(&victim);
-            }
-        }
-        guard.insert(key, client);
+        self.clients.insert(key, client);
     }
 
     fn build_reqwest_client(
@@ -371,37 +430,56 @@ impl CodexHttpPool {
         Ok(client)
     }
 
-    fn get_or_build_turn_client(
+    fn checkout_or_build_turn_client(
         &self,
         key: PoolKey,
         turn_id: String,
         custom_certs: &[reqwest::Certificate],
-    ) -> Result<reqwest::Client, String> {
+    ) -> Result<(reqwest::Client, TurnClientLease), String> {
         let cache_key = (key, turn_id);
-        if let Some(client) = self.turn_clients.get(&cache_key) {
-            return Ok(client);
-        }
-        let client = Self::build_reqwest_client(&cache_key.0, custom_certs, TURN_CLIENT_IDLE_TTL)?;
-        self.turn_clients.insert(cache_key, client.clone());
-        Ok(client)
+        let client = if let Some(existing) = self.turn_clients.get(&cache_key) {
+            self.turn_clients.invalidate(&cache_key);
+            existing
+        } else {
+            Self::build_reqwest_client(&cache_key.0, custom_certs, TURN_CLIENT_IDLE_TTL)?
+        };
+        let lease = TurnClientLease {
+            turn_clients: self.turn_clients.clone(),
+            key: cache_key,
+            client: client.clone(),
+        };
+        Ok((client, lease))
     }
 
-    pub async fn execute(
+    pub(crate) async fn execute_with_lease(
         &self,
         spec: &HttpRequestSpec,
         body: Bytes,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<(reqwest::Response, Option<TurnClientLease>), String> {
+        self.execute_with_lease_and_context(spec, body, None, None)
+            .await
+    }
+
+    pub(crate) async fn execute_with_lease_and_context(
+        &self,
+        spec: &HttpRequestSpec,
+        body: Bytes,
+        explicit_tls_profile: Option<&str>,
+        obs_proxy_fp: Option<&str>,
+    ) -> Result<(reqwest::Response, Option<TurnClientLease>), String> {
         let parsed_url = Url::parse(&spec.url).map_err(|e| format!("invalid URL: {e}"))?;
         let proxy = validate_target_and_proxy(spec, &parsed_url).await?;
         let method = Method::from_bytes(spec.method.trim().as_bytes())
             .map_err(|e| format!("invalid HTTP method: {e}"))?;
-        let scope = resolve_account_scope(
+        let scope = resolve_http_pool_scope(
             spec.cookie_scope.as_deref(),
+            obs_proxy_fp,
             proxy.as_deref(),
             &spec.headers,
         );
 
-        let (mut header_map, has_content_encoding) = build_outbound_headers(spec)?;
+        let is_statsig = is_statsig_api_endpoint(&parsed_url);
+        let (mut header_map, has_content_encoding) = build_outbound_headers(spec, is_statsig)?;
         let is_responses_post = method == Method::POST && is_codex_responses_endpoint(&parsed_url);
         let final_body = prepare_outbound_body(
             spec,
@@ -414,7 +492,8 @@ impl CodexHttpPool {
         );
 
         let custom_ca = cached_custom_ca()?;
-        let tls = Self::select_tls_backend(!custom_ca.is_empty());
+        let tls =
+            Self::select_tls_backend(!custom_ca.is_empty(), explicit_tls_profile, &spec.headers);
         let pool_key = PoolKey {
             scope,
             proxy,
@@ -424,34 +503,48 @@ impl CodexHttpPool {
             allow_private: spec.allow_private,
             allow_private_proxy: spec.allow_private_proxy,
         };
-        let client = if is_responses_post {
-            if !spec.ephemeral {
-                if let Some(turn_id) = extract_outbound_turn_id(&header_map) {
-                    self.get_or_build_turn_client(pool_key, turn_id, &custom_ca.certs)?
-                } else {
-                    self.get_or_build_client(pool_key, &custom_ca.certs, false)?
-                }
-            } else {
-                self.get_or_build_client(pool_key, &custom_ca.certs, false)?
-            }
+        let turn_id = (is_responses_post && !spec.ephemeral)
+            .then(|| extract_outbound_turn_id(&header_map))
+            .flatten();
+        let (client, turn_lease) = if let Some(tid) = turn_id {
+            let (c, lease) = self.checkout_or_build_turn_client(pool_key, tid, &custom_ca.certs)?;
+            (c, Some(lease))
+        } else if is_responses_post {
+            (
+                self.get_or_build_client(pool_key, &custom_ca.certs, false)?,
+                None,
+            )
         } else {
             let fresh_connection = parsed_url.path().trim_end_matches('/') == ACCOUNTS_CHECK_PATH
                 || is_models_request(&parsed_url)
                 || is_analytics_events_request(&parsed_url)
                 || is_auth_request(&parsed_url);
             let cache_client = !spec.ephemeral && !fresh_connection;
-            self.get_or_build_client(pool_key, &custom_ca.certs, cache_client)?
+            (
+                self.get_or_build_client(pool_key, &custom_ca.certs, cache_client)?,
+                None,
+            )
         };
 
         let ordered_headers =
             apply_endpoint_header_order(header_map, &parsed_url, is_responses_post);
 
-        client
+        let resp = client
             .request(method, parsed_url)
             .headers(ordered_headers)
             .body(final_body)
             .send()
             .await
-            .map_err(|err| format_reqwest_error(&err))
+            .map_err(|err| format_reqwest_error(&err))?;
+        Ok((resp, turn_lease))
+    }
+
+    pub async fn execute(
+        &self,
+        spec: &HttpRequestSpec,
+        body: Bytes,
+    ) -> Result<reqwest::Response, String> {
+        let (resp, _lease) = self.execute_with_lease(spec, body).await?;
+        Ok(resp)
     }
 }

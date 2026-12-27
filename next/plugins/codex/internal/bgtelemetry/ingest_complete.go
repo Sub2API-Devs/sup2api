@@ -4,62 +4,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 )
-
-func isMemoryConsolidationTurn(reqKind, threadSrc, subagent string) bool {
-	for _, v := range []string{reqKind, threadSrc, subagent} {
-		s := strings.ToLower(strings.TrimSpace(v))
-		if s == "memory" || s == "memory_consolidation" {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeAnalyticsThreadSource(threadSrc string) string {
-	ts := strings.TrimSpace(threadSrc)
-	if strings.EqualFold(ts, "aux_helper") || strings.EqualFold(ts, "helper") {
-		return "user"
-	}
-	return ts
-}
-
-func wsFallbackMetricTags(obs BridgeWireObservation) (reason, httpStatus string, ok bool) {
-	if !strings.EqualFold(obs.Transport, "ws") || isTestRequestKind(obs.RequestKind) || isNonTurnObsRequestKind(obs.RequestKind) {
-		return "", "", false
-	}
-	if obs.Status == http.StatusUnauthorized || (obs.HTTPErrorStatus != nil && *obs.HTTPErrorStatus == http.StatusUnauthorized) {
-		return "", "", false
-	}
-	code := 0
-	if obs.Status >= 400 {
-		code = obs.Status
-	} else if obs.HTTPErrorStatus != nil && *obs.HTTPErrorStatus >= 400 {
-		code = *obs.HTTPErrorStatus
-	}
-	if code >= 400 {
-		if code == 529 {
-			return "server_overloaded", "529", true
-		}
-		return "unexpected_status", strconv.Itoa(code), true
-	}
-	if obs.Status == 0 && obs.IsUpstreamFailure() {
-		if obs.Kind == ObsKindHeaders {
-			return "connection_failed", "none", true
-		}
-		if obs.Kind == ObsKindTurnDone {
-			return "stream", "none", true
-		}
-	}
-	return "", "", false
-}
 
 func (p *IngestPool) maybeRecordWSFallbackToHTTP(obs BridgeWireObservation, rec *activeTurnRecord, metaThreadID string, now time.Time) {
 	reason, httpStatus, ok := wsFallbackMetricTags(obs)
@@ -134,11 +84,38 @@ func (p *IngestPool) completeTurnTelemetry(
 	}
 
 	holdPending := !isAux && !failed && strings.EqualFold(strings.TrimSpace(obs.CompletedStatus), "completed") && obs.HasPendingToolCalls
-	finalAgg, isFirstStep, emitTTFT, emitTTFM := p.commitTurnAggregateCAS(
-		ctx, obs, rec, meta, hasMeta, metaKnown, rawMeta, metaThreadID, effectiveThreadID, effTurnID,
-		model, multiAgentVer, effThreadSrc, effReqKind, effSub, effParentThr,
-		effIsSub, effSubDepth, failed, rollbackFirst, holdPending, nowMs,
-	)
+	wireSt := p.turns.ResolveWireState(obs.AccountID, effTurnID, rec, false)
+	if obs.RateLimits == nil && wireSt.LastRateLimits != nil {
+		obs.RateLimits = wireSt.LastRateLimits
+	}
+	finalAgg, isFirstStep, emitTTFT, emitTTFM := p.commitTurnAggregateCAS(ctx, obs, turnAggregateCommitInput{
+		rec:               rec,
+		meta:              meta,
+		wireSt:            wireSt,
+		hasMeta:           hasMeta,
+		metaKnown:         metaKnown,
+		rawMeta:           rawMeta,
+		metaThreadID:      metaThreadID,
+		effectiveThreadID: effectiveThreadID,
+		effTurnID:         effTurnID,
+		model:             model,
+		multiAgentVer:     multiAgentVer,
+		effThreadSrc:      effThreadSrc,
+		effReqKind:        effReqKind,
+		effSub:            effSub,
+		effParentThr:      effParentThr,
+		effIsSub:          effIsSub,
+		effSubDepth:       effSubDepth,
+		failed:            failed,
+		rollbackFirst:     rollbackFirst,
+		holdPending:       holdPending,
+		nowMs:             nowMs,
+	})
+	if !holdPending {
+		wireSt = p.turns.ResolveWireState(obs.AccountID, effTurnID, rec, true)
+	} else {
+		wireSt = p.turns.ResolveWireState(obs.AccountID, effTurnID, rec, false)
+	}
 
 	completedMs := max(nowMs, finalAgg.StartedAtMs)
 	if telemetryOn {
@@ -149,6 +126,10 @@ func (p *IngestPool) completeTurnTelemetry(
 		return
 	}
 
+	autoRev := finalAgg.WireConfig.AutoReviewEnabled
+	if autoRev == nil {
+		autoRev = wireSt.AutoReviewEnabled
+	}
 	payload, err := BuildTurnEventsPayload(TurnAnalyticsInput{
 		Persona: per, ThreadID: cmp.Or(effectiveThreadID, finalAgg.ThreadID),
 		SessionID: finalAgg.SessionID, TurnID: finalAgg.TurnID, RootTurnID: finalAgg.RootTurnID,
@@ -160,6 +141,18 @@ func (p *IngestPool) completeTurnTelemetry(
 		SamplingRequestCount: finalAgg.SamplingRequestCount, SamplingMs: finalAgg.SamplingMs,
 		CompactionMs: finalAgg.CompactionMs, OverheadMs: finalAgg.OverheadMs, ToolBlockingMs: finalAgg.ToolBlockingMs,
 		ToolRecords: finalAgg.PendingTools, WebSearchCalls: finalAgg.WebSearchCalls, ImageGenCalls: finalAgg.ImageGenCalls,
+		TurnWireConfig: TurnWireConfig{
+			InitializationMode:    cmp.Or(finalAgg.WireConfig.HistoryInit, wireSt.HistoryInit, meta.HistoryInit),
+			ForkedFromThreadID:    cmp.Or(finalAgg.WireConfig.ForkedFromThreadID, wireSt.ForkedFromThreadID),
+			ApprovalPolicy:        cmp.Or(finalAgg.WireConfig.ApprovalPolicy, wireSt.ApprovalPolicy),
+			SandboxMode:           cmp.Or(finalAgg.WireConfig.SandboxMode, wireSt.SandboxMode),
+			SandboxNetworkAccess:  finalAgg.WireConfig.SandboxNetworkAccess || wireSt.SandboxNetworkAccess,
+			AutoReviewEnabled:     autoRev,
+			NumInputImages:        max(wireSt.NumInputImages, finalAgg.NumInputImages),
+			BeforeFirstSamplingMs: cmp.Or(finalAgg.WireConfig.BeforeFirstSamplingMs, wireSt.BeforeFirstSamplingMs),
+			LastStepCompletedMs:   finalAgg.LastStepCompletedMs,
+			SamplingRetryCount:    finalAgg.SamplingRetryCount,
+		},
 	}, applyAggregateToObs(obs, &finalAgg, completedMs))
 	if err != nil {
 		auth.zero()
@@ -206,83 +199,6 @@ func (p *IngestPool) recordCompletedTurnOTLPMetrics(
 	})
 }
 
-func (p *IngestPool) commitTurnAggregateCAS(
-	ctx context.Context, obs BridgeWireObservation, rec *activeTurnRecord, meta simstate.ThreadMeta,
-	hasMeta, metaKnown bool, rawMeta []byte, metaThreadID, effectiveThreadID, effTurnID, model, multiAgentVer, effThreadSrc, effReqKind, effSub, effParentThr string,
-	effIsSub bool, effSubDepth int, failed, rollbackFirst, holdPending bool, nowMs int64,
-) (finalAgg simstate.PendingTurnAggregate, isFirstStep, emitTTFT, emitTTFM bool) {
-	effSessionID := cmp.Or(recString(rec, func(r *activeTurnRecord) string { return r.SessionID }), meta.LastSessionID, effectiveThreadID)
-	effRootTurnID := cmp.Or(recString(rec, func(r *activeTurnRecord) string { return r.RootTurnID }), meta.LastRootTurnID)
-	effTier := cmp.Or(recString(rec, func(r *activeTurnRecord) string { return r.ServiceTier }), meta.LastServiceTier, "default")
-	effEffort := cmp.Or(recString(rec, func(r *activeTurnRecord) string { return r.Effort }), meta.LastEffort)
-	effSummary := cmp.Or(recString(rec, func(r *activeTurnRecord) string { return r.Summary }), meta.LastSummary)
-	effFirst := rec != nil && rec.IsFirstTurn
-
-	applyAgg := func(base *simstate.PendingTurnAggregate) *simstate.PendingTurnAggregate {
-		var agg simstate.PendingTurnAggregate
-		if base != nil && strings.EqualFold(base.TurnID, effTurnID) {
-			agg = base.Clone()
-			agg.ThreadID = cmp.Or(agg.ThreadID, effectiveThreadID)
-			agg.Model = cmp.Or(model, agg.Model)
-			agg.MultiAgentVersion = cmp.Or(agg.MultiAgentVersion, multiAgentVer)
-			agg.ServiceTier = cmp.Or(effTier, agg.ServiceTier)
-			agg.Effort = cmp.Or(effEffort, agg.Effort)
-			agg.Summary = cmp.Or(effSummary, agg.Summary)
-			agg.Subagent = cmp.Or(effSub, agg.Subagent)
-			if agg.SubagentDepth <= 0 {
-				agg.SubagentDepth = effSubDepth
-			}
-		} else {
-			var stepDur int64
-			if obs.DurationMs != nil && *obs.DurationMs > 0 {
-				stepDur = *obs.DurationMs
-			}
-			agg = simstate.PendingTurnAggregate{
-				PendingTurnMeta: simstate.PendingTurnMeta{
-					TurnID: effTurnID, ThreadID: effectiveThreadID, RootTurnID: effRootTurnID,
-					ParentThreadID: effParentThr, SessionID: effSessionID, Model: model,
-					MultiAgentVersion: multiAgentVer, ServiceTier: effTier, Effort: effEffort,
-					Summary: effSummary, ThreadSource: effThreadSrc, RequestKind: effReqKind,
-					Subagent: effSub, IsSubagent: effIsSub, SubagentDepth: effSubDepth,
-					IsFirstTurn: effFirst,
-				},
-				PendingTurnStats: simstate.PendingTurnStats{
-					StartedAtMs: max(nowMs-stepDur, 0),
-				},
-			}
-		}
-		isFirstStep = agg.SamplingRequestCount == 0
-		emitTTFT = !agg.TTFTRecorded && obs.TTFTMs != nil && *obs.TTFTMs >= 0
-		if emitTTFT {
-			agg.TTFTRecorded = true
-		}
-		emitTTFM = !agg.TTFMRecorded && obs.TTFMMs != nil && *obs.TTFMMs > 0
-		if emitTTFM {
-			agg.TTFMRecorded = true
-		}
-		mergeStepIntoAggregate(&agg, obs, nowMs)
-		finalAgg = agg
-		return &agg
-	}
-	if hasMeta {
-		_, _, _ = p.stateMgr.UpdateThreadMetaCASWithInitial(ctx, obs.AccountID, metaThreadID, nowMs, metaKnown, rawMeta, nil, func(cur *simstate.ThreadMeta, _ bool) bool {
-			simstate.ApplyObsFieldsToMeta(cur, obs.TurnState, obs.ResponseID, failed, rollbackFirst)
-			cur.MultiAgentVersion = cmp.Or(cur.MultiAgentVersion, multiAgentVer)
-			cur.LastTurnFirstClaimed = false
-			built := applyAgg(cur.PendingTurn)
-			if holdPending {
-				cur.PendingTurn = built
-			} else {
-				cur.PendingTurn = nil
-			}
-			return true
-		})
-	} else {
-		_ = applyAgg(meta.PendingTurn)
-	}
-	return
-}
-
 func (p *IngestPool) stageDrainedObservationOnShutdown(ctx context.Context, obs BridgeWireObservation) {
 	if obs.AccountID <= 0 || obs.Kind == ObsKindWSClosed || isTestRequestKind(obs.RequestKind) || obs.IsWSUpgradeRequired() {
 		return
@@ -293,7 +209,7 @@ func (p *IngestPool) stageDrainedObservationOnShutdown(ctx context.Context, obs 
 	now := p.store.Now()
 	nowMs := now.UnixMilli()
 	failed := obs.IsUpstreamFailure()
-	is401 := obs.Status == http.StatusUnauthorized || (obs.HTTPErrorStatus != nil && *obs.HTTPErrorStatus == http.StatusUnauthorized)
+	is401 := obs.IsUnauthorized()
 	threadID, turnID := strings.TrimSpace(obs.ThreadID), strings.TrimSpace(obs.TurnID)
 	obsLogicalID := cmp.Or(strings.TrimSpace(obs.LogicalThreadID), threadID)
 

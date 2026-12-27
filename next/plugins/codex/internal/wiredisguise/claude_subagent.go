@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 )
 
 var claudeCodeSessionUUIDRE = regexp.MustCompile(`(?i)(?:^|_)session_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:$|_)`)
@@ -29,7 +31,7 @@ var auxClassifierSignatures = []string{
 }
 
 func extractClaudeExplicitSessionKey(root gjson.Result, inboundHeaders map[string]string) string {
-	if ccHdr := inboundHeader(inboundHeaders, "x-claude-code-session-id"); ccHdr != "" && !strings.HasPrefix(strings.ToLower(ccHdr), "conformance-client-") {
+	if ccHdr := codexprim.LookupHeaderCI(inboundHeaders, "x-claude-code-session-id"); ccHdr != "" && !strings.HasPrefix(strings.ToLower(ccHdr), "conformance-client-") {
 		return "cc_sess:" + strings.ToLower(ccHdr)
 	}
 	for _, rawCandidate := range []string{
@@ -46,8 +48,8 @@ func extractClaudeExplicitSessionKey(root gjson.Result, inboundHeaders map[strin
 	return ""
 }
 
-func extractExternalClientSessionKey(root gjson.Result, inboundHeaders map[string]string, sessionFingerprint string) string {
-	if ccHdr := inboundHeader(inboundHeaders, "x-claude-code-session-id"); ccHdr != "" && !strings.HasPrefix(strings.ToLower(ccHdr), "conformance-client-") {
+func extractExternalClientSessionKey(root gjson.Result, inboundHeaders map[string]string, clientProtocol, sessionFingerprint, anchorSeed string) string {
+	if ccHdr := codexprim.LookupHeaderCI(inboundHeaders, "x-claude-code-session-id"); ccHdr != "" && !strings.HasPrefix(strings.ToLower(ccHdr), "conformance-client-") {
 		return "cc_sess:" + strings.ToLower(ccHdr)
 	}
 	if convID := firstNonEmpty(
@@ -66,6 +68,9 @@ func extractExternalClientSessionKey(root gjson.Result, inboundHeaders map[strin
 		return "ext_user:" + rawUser
 	}
 	if sfp := strings.TrimSpace(sessionFingerprint); sfp != "" {
+		if clientProtocol != ProtocolResponses && clientProtocol != ProtocolResponsesWS && anchorSeed != "" {
+			return "sfp:" + sfp + ":" + anchorSeed
+		}
 		return "sfp:" + sfp
 	}
 	return ""
@@ -73,8 +78,8 @@ func extractExternalClientSessionKey(root gjson.Result, inboundHeaders map[strin
 
 func extractClaudeParentHeader(inboundHeaders map[string]string) string {
 	return firstNonEmpty(
-		inboundHeader(inboundHeaders, "x-claude-code-parent-agent-id"),
-		inboundHeader(inboundHeaders, "x-claude-code-parent-session-id"),
+		codexprim.LookupHeaderCI(inboundHeaders, "x-claude-code-parent-agent-id"),
+		codexprim.LookupHeaderCI(inboundHeaders, "x-claude-code-parent-session-id"),
 	)
 }
 
@@ -105,7 +110,7 @@ func applyClaudeSubagentCorrelation(
 // isClaudeCodeTaskSubagent detects parallel Claude Code Task/Agent subagent requests
 // sharing the parent session's x-claude-code-session-id or user_..._session_<uuid>.
 func isClaudeCodeTaskSubagent(root gjson.Result, inboundHeaders map[string]string) bool {
-	switch strings.ToLower(inboundHeader(inboundHeaders, "x-claude-code-request-class")) {
+	switch strings.ToLower(codexprim.LookupHeaderCI(inboundHeaders, "x-claude-code-request-class")) {
 	case "subagent":
 		return true
 	case "main", "interactive", "background", "helper", "title":
@@ -114,40 +119,7 @@ func isClaudeCodeTaskSubagent(root gjson.Result, inboundHeaders map[string]strin
 	if extractClaudeParentHeader(inboundHeaders) != "" {
 		return true
 	}
-	tools := root.Get("tools")
-	if !tools.IsArray() {
-		return false
-	}
-	toolCount := 0
-	hasMainOnlyTool := false
-	inspectTool := func(t gjson.Result) {
-		if !t.IsObject() {
-			return
-		}
-		name := strings.TrimSpace(t.Get("name").Str)
-		if name == "" && t.Get("function").IsObject() {
-			name = strings.TrimSpace(t.Get("function.name").Str)
-		}
-		if name == "" {
-			return
-		}
-		toolCount++
-		switch strings.ToLower(name) {
-		case "task", "agent", "todowrite", "taskcreate", "enterplanmode", "exitplanmode", "askuserquestion":
-			hasMainOnlyTool = true
-		}
-	}
-	tools.ForEach(func(_, t gjson.Result) bool {
-		if t.IsObject() && t.Get("type").Str == "namespace" && t.Get("tools").IsArray() {
-			t.Get("tools").ForEach(func(_, sub gjson.Result) bool {
-				inspectTool(sub)
-				return !hasMainOnlyTool
-			})
-			return !hasMainOnlyTool
-		}
-		inspectTool(t)
-		return !hasMainOnlyTool
-	})
+	toolCount, hasMainOnlyTool := inspectClaudeSubagentTools(root.Get("tools"))
 	if toolCount == 0 || hasMainOnlyTool {
 		return false
 	}
@@ -163,6 +135,56 @@ func isClaudeCodeTaskSubagent(root gjson.Result, inboundHeaders map[string]strin
 	return false
 }
 
+func inspectClaudeSubagentTools(tools gjson.Result) (toolCount int, hasMainOnlyTool bool) {
+	if !tools.IsArray() {
+		return 0, false
+	}
+	for _, t := range tools.Array() {
+		cnt, mainOnly := inspectClaudeToolEntry(t)
+		toolCount += cnt
+		if mainOnly {
+			return toolCount, true
+		}
+	}
+	return toolCount, false
+}
+
+func inspectClaudeToolEntry(t gjson.Result) (toolCount int, hasMainOnlyTool bool) {
+	if !t.IsObject() {
+		return 0, false
+	}
+	if t.Get("type").Str == "namespace" && t.Get("tools").IsArray() {
+		for _, sub := range t.Get("tools").Array() {
+			cnt, mainOnly := classifyClaudeToolObject(sub)
+			toolCount += cnt
+			if mainOnly {
+				return toolCount, true
+			}
+		}
+		return toolCount, false
+	}
+	return classifyClaudeToolObject(t)
+}
+
+func classifyClaudeToolObject(t gjson.Result) (toolCount int, hasMainOnlyTool bool) {
+	if !t.IsObject() {
+		return 0, false
+	}
+	name := strings.TrimSpace(t.Get("name").Str)
+	if name == "" && t.Get("function").IsObject() {
+		name = strings.TrimSpace(t.Get("function.name").Str)
+	}
+	if name == "" {
+		return 0, false
+	}
+	switch strings.ToLower(name) {
+	case "task", "agent", "todowrite", "taskcreate", "enterplanmode", "exitplanmode", "askuserquestion":
+		return 1, true
+	default:
+		return 1, false
+	}
+}
+
 // isAuxiliaryHelperCall detects lightweight background classifier, title-generation,
 // or auxiliary helper prompts that should borrow rather than allocate primary thread state.
 func isAuxiliaryHelperCall(
@@ -174,7 +196,7 @@ func isAuxiliaryHelperCall(
 	if strings.EqualFold(reqKind, "thread_title") || strings.EqualFold(threadSrc, "thread_title") {
 		return true
 	}
-	switch strings.ToLower(inboundHeader(inboundHeaders, "x-claude-code-request-class")) {
+	switch strings.ToLower(codexprim.LookupHeaderCI(inboundHeaders, "x-claude-code-request-class")) {
 	case "background", "helper", "title":
 		return true
 	}

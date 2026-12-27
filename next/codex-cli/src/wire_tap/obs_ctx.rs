@@ -4,30 +4,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client_metadata_shuffle::OBS_CTX_METADATA_KEY;
+use crate::header_order::{find_pair_header_ci, OBS_CTX_HEADER};
 use crate::http_client::HttpRequestSpec;
-use crate::scope::proxy_fingerprint;
-
-pub const OBS_CTX_HEADER: &str = "x-sub2api-codex-obs-ctx";
+use crate::scope::{parse_account_id_from_scope, proxy_fingerprint};
 
 fn clean_opt_str(opt: Option<String>) -> Option<String> {
     opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
-fn parse_account_id_from_scope(cookie_scope: Option<&str>) -> Option<i64> {
-    let raw = cookie_scope?.trim();
-    let id_str = raw
-        .strip_prefix("account:")
-        .or_else(|| raw.strip_prefix("acct:"))?
-        .trim();
-    id_str.parse::<i64>().ok().filter(|&id| id > 0)
-}
-
-fn find_spec_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.trim())
-        .filter(|v| !v.is_empty())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -65,7 +47,7 @@ impl ObsCtx {
     /// falling back to `spec.cookie_scope` (`"account:<id>"`) and `spec.proxy`
     /// fingerprint when the header is omitted or partial.
     pub fn from_spec(spec: &HttpRequestSpec) -> Self {
-        let mut ctx = find_spec_header(&spec.headers, OBS_CTX_HEADER)
+        let mut ctx = find_pair_header_ci(&spec.headers, OBS_CTX_HEADER)
             .and_then(|raw| serde_json::from_str::<ObsCtx>(raw).ok())
             .unwrap_or_default();
 
@@ -79,7 +61,7 @@ impl ObsCtx {
             ctx.proxy_fp = proxy_fingerprint(spec.proxy.as_deref());
         }
         ctx.thread_id = clean_opt_str(ctx.thread_id)
-            .or_else(|| find_spec_header(&spec.headers, "thread-id").map(ToString::to_string));
+            .or_else(|| find_pair_header_ci(&spec.headers, "thread-id").map(ToString::to_string));
         ctx.logical_thread_id = clean_opt_str(ctx.logical_thread_id);
         ctx.turn_id = clean_opt_str(ctx.turn_id);
         ctx.request_kind = clean_opt_str(ctx.request_kind);

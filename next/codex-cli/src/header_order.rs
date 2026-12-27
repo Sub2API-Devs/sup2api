@@ -6,6 +6,20 @@ use url::Url;
 pub const ACCOUNTS_CHECK_PATH: &str = "/backend-api/wham/accounts/check";
 const WHAM_PATH_PREFIX: &str = "/backend-api/wham/";
 
+/// Sticky per-turn routing state header shared across HTTP and WebSocket metadata.
+pub(crate) const TURN_STATE_HEADER: &str = "x-codex-turn-state";
+
+/// Internal loopback observation correlation context header (`sub2api-codex-cli serve`).
+pub(crate) const OBS_CTX_HEADER: &str = "x-sub2api-codex-obs-ctx";
+
+/// Internal bridge header selecting the outbound HTTP TLS backend (`"rustls"` or `"native"`).
+pub(crate) const TLS_PROFILE_HEADER: &str = "x-sub2api-codex-tls-profile";
+
+/// Internal bridge header asking `sub2api-codex-cli` to frame a 2xx Codex
+/// `/backend-api/codex/images/{generations,edits}` JSON reply as OpenAI
+/// `image_generation.completed` / `image_edit.completed` SSE.
+pub(crate) const IMAGE_STREAM_HEADER: &str = "x-sub2api-codex-image-stream";
+
 /// What codex-rs' reqwest sends: tower-http `Decompression` with the `gzip`
 /// and `zstd` features (`AcceptEncoding::to_header_value`), added only when the
 /// request has no `accept-encoding`.
@@ -18,6 +32,40 @@ pub(crate) fn is_internal_sub2api_header(name: &str) -> bool {
     name.trim()
         .get(..10)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("x-sub2api-"))
+}
+
+/// Case-insensitively looks up the first `(name, value)` header pair and returns
+/// its trimmed value when non-empty.
+pub(crate) fn find_pair_header_ci<'a>(
+    headers: &'a [(String, String)],
+    name: &str,
+) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim())
+        .filter(|v| !v.is_empty())
+}
+
+/// Case-insensitively removes all occurrences of `name` from `headers`, returning
+/// the first matching trimmed value when non-empty.
+pub(crate) fn take_pair_header_ci(
+    headers: &mut Vec<(String, String)>,
+    name: &str,
+) -> Option<String> {
+    let value = find_pair_header_ci(headers, name).map(ToString::to_string);
+    headers.retain(|(k, _)| !k.trim().eq_ignore_ascii_case(name));
+    value
+}
+
+/// Looks up `name` in `headers` and returns its trimmed UTF-8 value when non-empty.
+pub(crate) fn header_map_trimmed(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
 }
 
 const FOREIGN_CLIENT_SDK_PREFIXES: &[&str] =
@@ -64,6 +112,17 @@ pub(crate) fn is_foreign_client_sdk_header(name: &str) -> bool {
         .any(|h| trimmed.eq_ignore_ascii_case(h))
 }
 
+fn header_rank(order: &[&str], name: &str, unknown_rank: usize) -> usize {
+    let Some(i) = order.iter().position(|n| *n == name) else {
+        return unknown_rank * 2 + 1;
+    };
+    if i < unknown_rank {
+        i * 2
+    } else {
+        i * 2 + 2
+    }
+}
+
 /// Orders `headers` by `order`; names missing from `order` keep their relative
 /// order right after `unknown_after`. Values of one name stay in input order.
 pub(crate) fn order_headers(
@@ -79,17 +138,7 @@ pub(crate) fn order_headers(
         .iter()
         .enumerate()
         .map(|(seq, (name, value))| {
-            let rank =
-                order
-                    .iter()
-                    .position(|n| *n == name.as_str())
-                    .map_or(unknown_rank * 2 + 1, |i| {
-                        if i < unknown_rank {
-                            i * 2
-                        } else {
-                            i * 2 + 2
-                        }
-                    });
+            let rank = header_rank(order, name.as_str(), unknown_rank);
             (rank, seq, name.clone(), value.clone())
         })
         .collect();
@@ -106,7 +155,7 @@ fn rebuild_ordered_map(headers: &HeaderMap, order: &[&str], unknown_after: &str)
 }
 
 /// Insertion order of the official Responses WebSocket handshake headers
-/// (`codex-rs` `rust-v0.179.0`).
+/// (`codex-rs` `rust-v0.180.0`).
 pub(crate) const WS_HEADER_ORDER: &[&str] = &[
     "version",
     "openai-organization",
@@ -141,7 +190,7 @@ pub(crate) const WS_HEADER_ORDER: &[&str] = &[
 pub(crate) const WS_UNKNOWN_AFTER: &str = "tracestate";
 
 /// Insertion order of an official `POST /backend-api/codex/responses` request
-/// (`codex-rs` `rust-v0.179.0`).
+/// (`codex-rs` `rust-v0.180.0`).
 pub(crate) const HTTP_HEADER_ORDER: &[&str] = &[
     "version",
     "openai-organization",
@@ -150,7 +199,7 @@ pub(crate) const HTTP_HEADER_ORDER: &[&str] = &[
     "x-codex-exclude-stream-fields",
     "x-codex-exclude",
     "x-codex-beta-features",
-    "x-codex-turn-state",
+    TURN_STATE_HEADER,
     "x-codex-window-id",
     "x-codex-turn-metadata",
     "x-codex-parent-thread-id",
@@ -280,6 +329,65 @@ pub(crate) fn is_otlp_metrics_endpoint(url: &Url) -> bool {
         .ends_with("/otlp/v1/metrics")
 }
 
+/// Official insertion order for `https://ab.chatgpt.com/v1/*` (`oai-statsig-rust-client` 0.1.1
+/// via `codex-rs/statsig`, which sends only `content-type: application/json` and
+/// `accept-encoding: identity` before `reqwest::Client` merges its default `accept: */*`).
+pub(crate) const STATSIG_HEADER_ORDER: &[&str] = &["content-type", "accept-encoding"];
+
+pub(crate) fn order_statsig_headers(headers: HeaderMap) -> HeaderMap {
+    rebuild_ordered_map(&headers, STATSIG_HEADER_ORDER, "accept-encoding")
+}
+
+pub(crate) fn is_statsig_api_endpoint(url: &Url) -> bool {
+    if is_otlp_metrics_endpoint(url) {
+        return false;
+    }
+    let p = url.path().trim_end_matches('/');
+    if url
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("ab.chatgpt.com"))
+        && (p == "/v1" || p.starts_with("/v1/"))
+    {
+        return true;
+    }
+    matches!(
+        p,
+        "/v1/initialize"
+            | "/v1/rgstr"
+            | "/v1/sdk_exception"
+            | "/v1/get_id_lists"
+            | "/v1/download_config_specs"
+    )
+}
+
+/// Official insertion order for `POST /backend-api/codex/images/{generations,edits}`
+/// and `/api/codex/images/*` (`codex-api/src/endpoint/images.rs` `EndpointSession`).
+pub(crate) const IMAGES_HEADER_ORDER: &[&str] = &[
+    "version",
+    "x-codex-image-turn-id",
+    "x-codex-turn-metadata",
+    "content-type",
+    "accept",
+    "authorization",
+    "chatgpt-account-id",
+    "x-openai-fedramp",
+    "x-openai-account-routing-override",
+    "originator",
+    "user-agent",
+    "accept-encoding",
+    "cookie",
+    "content-length",
+    "host",
+];
+
+pub(crate) fn order_images_headers(headers: HeaderMap) -> HeaderMap {
+    rebuild_ordered_map(&headers, IMAGES_HEADER_ORDER, "user-agent")
+}
+
+pub(crate) fn is_images_endpoint(url: &Url) -> bool {
+    url.path().trim_end_matches('/').contains("/codex/images/")
+}
+
 /// Official insertion order for `auth.openai.com` OAuth and device-auth requests.
 pub(crate) const AUTH_HEADER_ORDER: &[&str] = &[
     "content-type",
@@ -369,6 +477,8 @@ mod tests {
             ANALYTICS_HEADER_ORDER,
             MODELS_HEADER_ORDER,
             OTLP_METRICS_HEADER_ORDER,
+            STATSIG_HEADER_ORDER,
+            IMAGES_HEADER_ORDER,
             AUTH_HEADER_ORDER,
         ] {
             for &hdr in order {
@@ -392,7 +502,7 @@ mod tests {
             ("authorization".to_string(), "Bearer tok".to_string()),
             ("chatgpt-account-id".to_string(), "acct-1".to_string()),
             ("originator".to_string(), "codex-tui".to_string()),
-            ("user-agent".to_string(), "codex-tui/0.179.0".to_string()),
+            ("user-agent".to_string(), "codex-tui/0.180.0".to_string()),
             ("thread-id".to_string(), "th-1".to_string()),
         ];
         for &blocked in BLOCKED_TRACE_AND_CORRELATION_HEADERS {

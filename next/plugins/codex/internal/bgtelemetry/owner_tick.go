@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/kvstore"
@@ -114,7 +115,7 @@ func (o *OwnerSupervisor) maybeDispatchOwnerColdBoot(w *accountWorker, st Client
 	})
 }
 
-func (o *OwnerSupervisor) stepAccountOwner(ctx context.Context, w *accountWorker, lastOTLPMs *int64, forceCheck bool) (stopWorker bool) {
+func (o *OwnerSupervisor) stepAccountOwner(ctx context.Context, w *accountWorker, lastOTLPMs *int64) (stopWorker bool) {
 	if ctx.Err() != nil || o.shuttingDown.Load() {
 		return true
 	}
@@ -168,20 +169,24 @@ func (o *OwnerSupervisor) stepAccountOwner(ctx context.Context, w *accountWorker
 	o.expireStaleOwnerResidency(leaseCtx, w, p, &st, nowMs)
 	o.maybeDispatchOwnerColdBoot(w, st, auth, nowMs)
 
-	crossedMinute := forceCheck && (now.Unix()/60 > (*lastOTLPMs/1000)/60)
-	if crossedMinute || nowMs-*lastOTLPMs >= o.otlpInterval.Milliseconds() {
+	if o.maybeStepStatsigLifecycle(leaseCtx, w, auth, p, st, nowMs) {
+		return true
+	}
+	if nowMs-*lastOTLPMs >= ensureWorkerIntervalMs(&w.otlpDueMs, o.otlpInterval) {
 		if !o.stillHoldingOwner(ctx, w) {
 			return false
 		}
 		*lastOTLPMs = nowMs
+		rollWorkerIntervalMs(&w.otlpDueMs, o.otlpInterval)
 		_ = o.shards.FlushLocalShardsAndDirty(leaseCtx)
 		o.harvestAndExportShards(leaseCtx, w.accountID, p, &st, now, false)
 	}
 
 	etagBackoffReady := st.LastModelsAttemptMs == 0 || nowMs-st.LastModelsAttemptMs >= ModelsETagRetryBackoffMs
 	etagMismatch := st.BootCompleted && st.ModelsETag != "" && st.ModelsETag != st.LastFetchedModelsETag && etagBackoffReady
-	modelsDue := etagMismatch || (st.LastModelsMs > 0 && nowMs-st.LastModelsMs >= o.modelsInterval.Milliseconds())
-	bundleDue := persona.IsManagedConfigPlan(st.PlanType) && st.LastBundleMs > 0 && nowMs-st.LastBundleMs >= o.bundleInterval.Milliseconds()
+	isCodexExec := strings.EqualFold(strings.TrimSpace(p.Originator), "codex_exec")
+	modelsDue := etagMismatch || (!isCodexExec && st.LastModelsMs > 0 && nowMs-st.LastModelsMs >= ensureWorkerIntervalMs(&w.modelsDueMs, o.modelsInterval))
+	bundleDue := persona.IsManagedConfigPlan(st.PlanType) && st.LastBundleMs > 0 && nowMs-st.LastBundleMs >= ensureWorkerIntervalMs(&w.bundleDueMs, o.bundleInterval)
 	if (!modelsDue && !bundleDue) || !o.stillHoldingOwner(ctx, w) {
 		return false
 	}
@@ -190,11 +195,13 @@ func (o *OwnerSupervisor) stepAccountOwner(ctx context.Context, w *accountWorker
 		return false
 	}
 	if modelsDue && o.stillHoldingOwner(ctx, w) {
+		rollWorkerIntervalMs(&w.modelsDueMs, o.modelsInterval)
 		if _, stop := o.fetchModelsWithState(leaseCtx, w.accountID, auth, &st, "maintenance"); stop {
 			return true
 		}
 	}
 	if bundleDue && o.stillHoldingOwner(ctx, w) {
+		rollWorkerIntervalMs(&w.bundleDueMs, o.bundleInterval)
 		if _, stop := o.fetchConfigBundleWithTrigger(leaseCtx, w.accountID, auth, &st, "refresh"); stop {
 			return true
 		}
@@ -204,13 +211,15 @@ func (o *OwnerSupervisor) stepAccountOwner(ctx context.Context, w *accountWorker
 
 func (o *OwnerSupervisor) expireStaleOwnerResidency(ctx context.Context, w *accountWorker, p persona.Persona, st *ClientState, nowMs int64) {
 	pHash := personaTelemetryHash(p)
-	expired := st.ProcessResidentUntilMs > 0 && nowMs >= st.ProcessResidentUntilMs
+	expired := st.ProcessResidentUntilMs > 0 && nowMs >= st.ProcessResidentUntilMs &&
+		!o.stateMgr.HasAnyLiveWSLease(ctx, w.accountID, nowMs)
 	mismatch := pHash != "" && st.PersonaHash != "" && st.PersonaHash != pHash
 	if !expired && !mismatch {
 		return
 	}
 	updated, ok := o.auth.MutateClientState(ctx, w.accountID, simstate.BroadcastEventClientStateSync, func(cur *ClientState, _ bool) bool {
-		curExp := cur.expireProcessResidencyIfDue(nowMs)
+		prevBoot := cur.BootedAtMs
+		curExp := expired && cur.expireProcessResidencyIfDue(nowMs)
 		curMismatch := pHash != "" && cur.PersonaHash != "" && cur.PersonaHash != pHash
 		if !curExp && !curMismatch {
 			return false
@@ -221,11 +230,12 @@ func (o *OwnerSupervisor) expireStaleOwnerResidency(ctx context.Context, w *acco
 		if pHash != "" {
 			cur.PersonaHash = pHash
 		}
-		cur.BootedAtMs = nowMs
+		cur.BootedAtMs = max(nowMs, prevBoot+1)
 		return true
 	})
 	if ok {
 		*st = updated
+		o.resetAccountStatsigState(ctx, w.accountID)
 		o.resetBootDispatched(w.accountID)
 	}
 }
@@ -289,39 +299,26 @@ func (o *OwnerSupervisor) executeSafeIdleShutdown(ctx context.Context, w *accoun
 		for _, h := range st.RetiredTokenHashes {
 			retired = appendRetiredTokenHash(retired, h)
 		}
-		nowMs := now.UnixMilli()
-		pHash := cmp.Or(cur.PersonaHash, st.PersonaHash, personaTelemetryHash(p))
-		residentUntilMs := max(cur.ProcessResidentUntilMs, st.ProcessResidentUntilMs, nowMs+DefaultProcessResidencyTTL.Milliseconds())
 		*cur = ClientState{
-			BootedAtMs:             cmp.Or(cur.BootedAtMs, st.BootedAtMs),
-			BootCompleted:          cur.BootCompleted || st.BootCompleted,
-			ProcessStartRecorded:   cur.ProcessStartRecorded || st.ProcessStartRecorded,
-			ProcessResidentUntilMs: residentUntilMs,
-			PersonaHash:            pHash,
-			LastActiveMs:           0,
-			AccountsCheckDueMs:     max(cur.AccountsCheckDueMs, st.AccountsCheckDueMs),
+			PersonaHash:            cmp.Or(cur.PersonaHash, st.PersonaHash, personaTelemetryHash(p)),
 			PlanType:               cmp.Or(cur.PlanType, st.PlanType),
 			AccountRoutingOverride: cmp.Or(cur.AccountRoutingOverride, st.AccountRoutingOverride),
 			ModelsETag:             cmp.Or(cur.ModelsETag, st.ModelsETag),
 			LastFetchedModelsETag:  cmp.Or(cur.LastFetchedModelsETag, st.LastFetchedModelsETag),
-			LastModelsMs:           max(cur.LastModelsMs, st.LastModelsMs),
-			LastModelsAttemptMs:    max(cur.LastModelsAttemptMs, st.LastModelsAttemptMs),
-			LastBundleMs:           max(cur.LastBundleMs, st.LastBundleMs),
 			LastOTLPExportNano:     max(cur.LastOTLPExportNano, st.LastOTLPExportNano),
-			SettingsFetched:        cur.SettingsFetched || st.SettingsFetched,
-			SettingsFetchedGen:     max(cur.SettingsFetchedGen, st.SettingsFetchedGen),
-			PendingFlushPersona:    nil,
 			TokenGeneration:        max(cur.TokenGeneration, st.TokenGeneration),
 			LastTokenHash:          cmp.Or(cur.LastTokenHash, st.LastTokenHash),
 			LastTokenIssuedAtSec:   max(cur.LastTokenIssuedAtSec, st.LastTokenIssuedAtSec),
 			LastTokenExpiresAtSec:  max(cur.LastTokenExpiresAtSec, st.LastTokenExpiresAtSec),
 			RetiredTokenHashes:     retired,
 		}
+		cur.resetProcessResidency()
 		return true
 	})
 	if aborted || (!casApplied && o.store.Host() != nil && o.store.Host().KV() != nil) {
 		return false
 	}
+	o.resetAccountStatsigState(ctx, w.accountID)
 	o.stateMgr.ClearIdleSessionSlots(ctx, w.accountID, idleCutoffMs, o.store.NowMs())
 	o.auth.DeleteClientAuthIfIdle(ctx, w.accountID, idleCutoffMs)
 	w.mu.Lock()

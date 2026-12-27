@@ -48,11 +48,11 @@ func (m *Manager) prepareThreadMeta(
 	reqKind, obsReqKind string,
 	isAux bool,
 	nowMs int64,
-) PreparedMeta {
+) (PreparedMeta, ThreadMeta) {
 	pm := initBasePreparedMeta(in, out, logicalInput, obsReqKind, isAux)
 	// [P0] F-02 & [P2] F-12: Aux helpers never read, create, overwrite, or clear thr:meta!
 	if isAux || in.AccountID <= 0 || pm.LogicalThreadID == "" {
-		return pm
+		return pm, ThreadMeta{}
 	}
 
 	var initKnown bool
@@ -67,6 +67,7 @@ func (m *Manager) prepareThreadMeta(
 	baseMeta := pm
 	baseDec := out.PoolDecision
 	var broadcastSnap bool
+	var capturedPreMeta ThreadMeta
 
 	_, _, _ = m.UpdateThreadMetaCASWithInitial(ctx, in.AccountID, pm.LogicalThreadID, nowMs, initKnown, initRaw,
 		func(cur *ThreadMeta) []byte {
@@ -83,11 +84,11 @@ func (m *Manager) prepareThreadMeta(
 			pm = baseMeta
 			out.PoolDecision = baseDec
 			out.TurnHistory = nil
-			broadcastSnap = mutatePreparedThreadMeta(in, out, meta, &pm, reqKind, nowMs)
+			broadcastSnap = mutatePreparedThreadMeta(in, out, meta, &pm, &capturedPreMeta, reqKind, nowMs)
 			return true
 		},
 	)
-	return pm
+	return pm, capturedPreMeta
 }
 
 func mutatePreparedThreadMeta(
@@ -95,11 +96,15 @@ func mutatePreparedThreadMeta(
 	out *PrepareOutput,
 	meta *ThreadMeta,
 	pm *PreparedMeta,
+	preMetaOut *ThreadMeta,
 	reqKind string,
 	nowMs int64,
 ) bool {
 	broadcastSnap := false
 	applyMetaContinuationRestore(in, meta, pm, out)
+	if preMetaOut != nil {
+		*preMetaOut = *meta
+	}
 
 	var effPrev *ResponseLineage
 	if out.LookupPrevTurn != nil && !out.LookupPrevTurn.IsPrewarm && out.LookupPrevTurn.TurnID != "" &&
@@ -111,6 +116,10 @@ func mutatePreparedThreadMeta(
 	isCont := in.IsToolContinuation || effPrev != nil
 	isRetry := !in.IsPrewarm && !isCont && pm.FinalTurnID != "" && strings.EqualFold(meta.LastTurnID, pm.FinalTurnID)
 
+	if !in.IsPrewarm && !isCont && !isRetry && meta.LastTurnID != "" &&
+		pm.FinalTurnID != "" && !strings.EqualFold(meta.LastTurnID, pm.FinalTurnID) {
+		meta.LastResponseID, meta.LastStepFailed = "", false
+	}
 	if !isCont && !isRetry && meta.ActiveTurnAnchor != "" && in.ActiveTurnAnchor != "" &&
 		meta.ActiveTurnAnchor != in.ActiveTurnAnchor && meta.TurnState != "" {
 		meta.TurnState, broadcastSnap = "", true
@@ -191,17 +200,29 @@ func applyTurnCountAndMultiAgentKind(in PrepareInput, out *PrepareOutput, meta *
 }
 
 func syncMetaWindowAndFields(in PrepareInput, out *PrepareOutput, meta *ThreadMeta, pm *PreparedMeta, reqKind string, isContOrRetry bool) {
+	normInHist := normalizeHistoryInit(in.HistoryInit)
+	if in.IsPrewarm {
+		normInHist = ""
+	}
+	effHistoryInit := cmp.Or(out.PoolDecision.LockedHistoryInit, normInHist)
 	switchedSlot := meta.LastFinalThreadID != "" && pm.FinalThreadID != "" && !strings.EqualFold(meta.LastFinalThreadID, pm.FinalThreadID)
-	if switchedSlot {
+	if out.PoolDecision.SessionPooled && out.PoolDecision.SessionSlotNew && effHistoryInit == "new" {
+		meta.MaxWindowNumber = 0
+		meta.HistoryInit = "new"
+		out.PoolDecision.MinWindowNumber = 0
+		out.ResetWindowZero = true
+	} else if switchedSlot {
 		meta.MaxWindowNumber = max(in.WindowNumber, out.PoolDecision.MinWindowNumber)
-		meta.HistoryInit = cmp.Or(out.PoolDecision.LockedHistoryInit, strings.TrimSpace(in.HistoryInit))
+		meta.HistoryInit = effHistoryInit
 	} else if out.PoolDecision.MinWindowNumber > meta.MaxWindowNumber {
 		meta.MaxWindowNumber = max(meta.MaxWindowNumber, in.WindowNumber, out.PoolDecision.MinWindowNumber)
-		meta.HistoryInit = cmp.Or(out.PoolDecision.LockedHistoryInit, strings.TrimSpace(in.HistoryInit))
+		if meta.HistoryInit == "" {
+			meta.HistoryInit = effHistoryInit
+		}
 	} else {
 		meta.MaxWindowNumber = max(meta.MaxWindowNumber, in.WindowNumber)
-		if meta.HistoryInit == "" && strings.TrimSpace(in.HistoryInit) != "" {
-			meta.HistoryInit = strings.TrimSpace(in.HistoryInit)
+		if meta.HistoryInit == "" && effHistoryInit != "" {
+			meta.HistoryInit = effHistoryInit
 		}
 	}
 	out.MinWindowNumber = max(out.PoolDecision.MinWindowNumber, meta.MaxWindowNumber)
@@ -307,8 +328,8 @@ func ApplyObsFieldsToMeta(meta *ThreadMeta, turnState, responseID string, failed
 	if ts := strings.TrimSpace(turnState); ts != "" && (meta.TurnState != ts || meta.LastStepFailed) {
 		meta.TurnState, meta.LastStepFailed, changed = ts, false, true
 	}
-	if rid := strings.TrimSpace(responseID); rid != "" && meta.LastResponseID != rid {
-		meta.LastResponseID, changed = rid, true
+	if rid := strings.TrimSpace(responseID); rid != "" && (meta.LastResponseID != rid || meta.LastStepFailed) {
+		meta.LastResponseID, meta.LastStepFailed, changed = rid, false, true
 	}
 	return changed
 }

@@ -80,66 +80,6 @@ func isValidToolSearchSpec(t gjson.Result) bool {
 	return true
 }
 
-// isValidWebSearchFields validates all keys on a "web_search" tool object against
-// codex-rs ToolSpec::WebSearch (codex-rs/tools/src/tool_spec.rs:38-52) and reports
-// whether at least one Codex WebSearch config field is present.
-func isValidWebSearchFields(t gjson.Result) (valid, hasConfigField bool) {
-	if !t.IsObject() || strings.TrimSpace(t.Get("type").Str) != "web_search" {
-		return false, false
-	}
-	valid = true
-	t.ForEach(func(k, v gjson.Result) bool {
-		switch k.Str {
-		case "type":
-		case "external_web_access", "indexed_web_access":
-			if v.Type != gjson.True && v.Type != gjson.False {
-				valid = false
-				return false
-			}
-			hasConfigField = true
-		case "filters", "user_location":
-			if !v.IsObject() {
-				valid = false
-				return false
-			}
-			hasConfigField = true
-		case "search_context_size":
-			if v.Type != gjson.String || strings.TrimSpace(v.Str) == "" {
-				valid = false
-				return false
-			}
-			hasConfigField = true
-		case "search_content_types":
-			if !v.IsArray() {
-				valid = false
-				return false
-			}
-			hasConfigField = true
-		default:
-			valid = false
-			return false
-		}
-		return true
-	})
-	return valid, hasConfigField
-}
-
-// isCodexWebSearchTool reports whether t is a Codex-shaped ToolSpec::WebSearch
-// (carrying at least one ToolSpec::WebSearch config field such as external_web_access,
-// distinguishing Codex's web_search from bare OpenAI hosted {"type":"web_search"}).
-func isCodexWebSearchTool(t gjson.Result) bool {
-	valid, hasConfig := isValidWebSearchFields(t)
-	return valid && hasConfig
-}
-
-// CanAutoEnableResponsesLiteWithChoice reports whether a request can use official
-// Responses Lite (additional_tools, reasoning.context="all_turns", parallel_tool_calls=false),
-// allowing function, custom, namespace, tool_search, and Codex-shaped web_search tools
-// (codex-rs/tools/src/tool_spec.rs:94-139).
-func CanAutoEnableResponsesLiteWithChoice(tools gjson.Result, canonicalToolChoice string, input gjson.Result, profile ModelProfile) bool {
-	return canAutoEnableRLitePreScanned(tools, canonicalToolChoice, inputHasInputFile(input), profile)
-}
-
 func canAutoEnableRLitePreScanned(tools gjson.Result, canonicalToolChoice string, hasInputFile bool, profile ModelProfile) bool {
 	if !profile.UseResponsesLite {
 		return false
@@ -162,36 +102,31 @@ func canAutoEnableRLitePreScanned(tools gjson.Result, canonicalToolChoice string
 			compatible = false
 			return false
 		}
-		switch t.Get("type").Str {
-		case "function":
-			name := strings.TrimSpace(t.Get("name").Str)
-			if name == "" && t.Get("function").IsObject() {
-				name = strings.TrimSpace(t.Get("function.name").Str)
-			}
-			if name == "" {
+		typ := strings.TrimSpace(t.Get("type").Str)
+		lowerTyp := strings.ToLower(typ)
+		switch {
+		case typ == "function":
+			if extractToolSpecName(t) == "" {
 				compatible = false
 				return false
 			}
-		case "custom":
+		case typ == "custom":
 			if strings.TrimSpace(t.Get("name").Str) == "" {
 				compatible = false
 				return false
 			}
-		case "namespace":
+		case typ == "namespace":
 			if strings.TrimSpace(t.Get("name").Str) == "" || !t.Get("tools").IsArray() {
 				compatible = false
 				return false
 			}
-		case "tool_search":
+		case typ == "tool_search":
 			if !isValidToolSearchSpec(t) {
 				compatible = false
 				return false
 			}
-		case "web_search":
-			if !isCodexWebSearchTool(t) {
-				compatible = false
-				return false
-			}
+		case isHostedWebSearchToolType(lowerTyp):
+			// Hosted web_search tools are stripped when Responses Lite is active (spec_plan.rs:963).
 		default:
 			compatible = false
 			return false
@@ -230,41 +165,41 @@ func NormalizeToolChoiceSpec(tc gjson.Result) (replacement []byte, canonicalStr 
 			return []byte(`"none"`), "none"
 		case lower == "tool":
 			if name := strings.TrimSpace(tc.Get("name").Str); name != "" {
-				return []byte(`{"type":"function","name":` + strconv.Quote(name) + `}`), ""
+				return []byte(`{"type":"function","name":` + strconv.Quote(name) + `}`), "object"
 			}
 			return []byte(`"auto"`), "auto"
 		case lower == "function":
-			name := strings.TrimSpace(tc.Get("name").Str)
-			if name == "" && tc.Get("function").IsObject() {
-				name = strings.TrimSpace(tc.Get("function.name").Str)
-			}
-			if name != "" {
-				return []byte(`{"type":"function","name":` + strconv.Quote(name) + `}`), ""
+			if name := extractToolSpecName(tc); name != "" {
+				return []byte(`{"type":"function","name":` + strconv.Quote(name) + `}`), "object"
 			}
 			return []byte(`"auto"`), "auto"
-		case lower == "web_search_preview" || strings.HasPrefix(lower, "web_search_preview_"):
-			return []byte(`{"type":"web_search"}`), ""
+		case isHostedWebSearchToolType(lower):
+			return []byte(`{"type":"web_search"}`), "object"
 		default:
-			return nil, ""
+			return []byte(`"auto"`), "auto"
 		}
 	}
 	return []byte(`"auto"`), "auto"
 }
 
-// NormalizeReasoningEffort aligns effort values with codex-rs 0.179.0
+// NormalizeReasoningEffort aligns effort values with codex-rs 0.180.0
 // protocol/src/openai_models/reasoning_effort.rs (mapping "persistent" -> "disabled"
-// on models with SupportsPersistent).
+// on models with SupportsPersistent, and clamping unsupported "none"/"minimal" to "low").
 func NormalizeReasoningEffort(effort string, profile ModelProfile) string {
 	trimmed := strings.TrimSpace(effort)
 	if trimmed == "" {
 		return ""
 	}
 	lower := strings.ToLower(trimmed)
-	if profile.UseResponsesLite && lower == "minimal" {
-		return "low"
-	}
 	switch lower {
-	case "none", "minimal", "low", "medium", "high", "xhigh":
+	case "minimal":
+		return "low"
+	case "none":
+		if profile.SupportsEffortNone {
+			return "none"
+		}
+		return "low"
+	case "low", "medium", "high", "xhigh":
 		return lower
 	case "max":
 		if profile.DisallowMax {

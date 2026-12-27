@@ -85,28 +85,31 @@ func (m *Manager) RenewLocalWSLeases(ctx context.Context) {
 		if m.shuttingDown.Load() || ctx.Err() != nil {
 			return
 		}
-		activeSet := activeByAcct[acctID]
-		_, _, _ = kvstore.CASUpdateJSON(ctx, m.store, KeyWSLeases(acctID), TTLWSLeases, kvstore.CASOptions[WSLeaseState]{
-			BroadcastEvent:  BroadcastEventWSLeaseSync,
-			BroadcastAcctID: acctID,
-		}, func(ws *WSLeaseState, _ bool) (bool, error) {
-			changed := pruneWSLeases(ws, nowMs)
-			if pruneNodeGhostWSLeases(ws, m.nodeID, activeSet) {
+		m.renewAccountWSLeases(ctx, acctID, conns, activeByAcct[acctID], nowMs)
+	}
+}
+
+func (m *Manager) renewAccountWSLeases(ctx context.Context, acctID int64, conns map[string]int64, activeSet map[string]bool, nowMs int64) {
+	_, _, _ = kvstore.CASUpdateJSON(ctx, m.store, KeyWSLeases(acctID), TTLWSLeases, kvstore.CASOptions[WSLeaseState]{
+		BroadcastEvent:  BroadcastEventWSLeaseSync,
+		BroadcastAcctID: acctID,
+	}, func(ws *WSLeaseState, _ bool) (bool, error) {
+		changed := pruneWSLeases(ws, nowMs)
+		if pruneNodeGhostWSLeases(ws, m.nodeID, activeSet) {
+			changed = true
+		}
+		if ws.Leases == nil {
+			ws.Leases = make(map[string]int64, len(conns))
+		}
+		for connID, expMs := range conns {
+			k := m.nodeID + ":" + connID
+			if ws.Leases[k] != expMs {
+				ws.Leases[k] = expMs
 				changed = true
 			}
-			if ws.Leases == nil {
-				ws.Leases = make(map[string]int64, len(conns))
-			}
-			for connID, expMs := range conns {
-				k := m.nodeID + ":" + connID
-				if ws.Leases[k] != expMs {
-					ws.Leases[k] = expMs
-					changed = true
-				}
-			}
-			return changed, nil
-		})
-	}
+		}
+		return changed, nil
+	})
 }
 
 func (m *Manager) collectActiveWSRenewals(nowMs int64) (map[int64]map[string]int64, map[int64]map[string]bool) {

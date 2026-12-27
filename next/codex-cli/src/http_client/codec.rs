@@ -9,7 +9,7 @@ use http::{header, HeaderMap, HeaderName, Method};
 use url::Url;
 
 use super::HttpRequestSpec;
-use crate::header_order::is_otlp_metrics_endpoint;
+use crate::header_order::{is_images_endpoint, is_otlp_metrics_endpoint, is_statsig_api_endpoint};
 use crate::turn_anchor::is_codex_responses_endpoint;
 
 /// Formats `reqwest::Error` with its full `std::error::Error::source` causal chain,
@@ -143,6 +143,9 @@ pub(crate) fn should_compress_zstd(
     body: &[u8],
 ) -> bool {
     if has_content_encoding || body.is_empty() || *method != Method::POST {
+        return false;
+    }
+    if is_images_endpoint(url) || is_statsig_api_endpoint(url) {
         return false;
     }
     if is_otlp_metrics_endpoint(url) {
