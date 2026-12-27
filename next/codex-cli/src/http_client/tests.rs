@@ -19,6 +19,7 @@ fn compresses_codex_responses_post_when_uncompressed() {
         cookie_scope: None,
         ephemeral: false,
         from_bridge: true,
+        ..Default::default()
     };
     let url = Url::parse(&spec.url).unwrap();
     let body =
@@ -91,6 +92,162 @@ fn compresses_codex_responses_post_when_uncompressed() {
         false,
         &body
     ));
+}
+
+#[test]
+fn tls_profile_parses_and_selects_matching_backend_and_alpn() {
+    assert_eq!(TlsProfile::default(), TlsProfile::LinuxOpensslH1);
+    assert_eq!(
+        TlsProfile::parse("linux_openssl_h1"),
+        Some(TlsProfile::LinuxOpensslH1)
+    );
+    assert_eq!(
+        TlsProfile::parse("macos-rustls-h2"),
+        Some(TlsProfile::MacosRustlsH2)
+    );
+    assert_eq!(
+        TlsProfile::parse("WINDOWS_RUSTLS_H2"),
+        Some(TlsProfile::WindowsRustlsH2)
+    );
+    assert_eq!(
+        TlsProfile::parse("windows_rustls_h1"),
+        Some(TlsProfile::WindowsRustlsH1)
+    );
+    assert_eq!(TlsProfile::parse("bogus"), None);
+
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(false, TlsProfile::LinuxOpensslH1),
+        TlsBackend::NativeDefault
+    );
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(true, TlsProfile::LinuxOpensslH1),
+        TlsBackend::Rustls
+    );
+    assert_eq!(
+        CodexHttpPool::select_tls_backend(false, TlsProfile::MacosRustlsH2),
+        TlsBackend::Rustls
+    );
+    assert_eq!(
+        TlsProfile::MacosRustlsH2.alpn_protocols(),
+        &[b"h2".as_slice(), b"http/1.1".as_slice()]
+    );
+    assert_eq!(
+        TlsProfile::WindowsRustlsH1.alpn_protocols(),
+        &[b"http/1.1".as_slice()]
+    );
+    assert!(TlsProfile::WindowsRustlsH1.http1_only());
+    assert!(!TlsProfile::MacosRustlsH2.http1_only());
+}
+
+#[test]
+fn promotes_bridge_socks5_to_remote_dns_socks5h() {
+    assert_eq!(
+        promote_bridge_socks5_remote_dns("socks5://u:p@proxy.example:1080".into(), true),
+        "socks5h://u:p@proxy.example:1080"
+    );
+    assert_eq!(
+        promote_bridge_socks5_remote_dns("socks5h://u:p@proxy.example:1080".into(), true),
+        "socks5h://u:p@proxy.example:1080"
+    );
+    assert_eq!(
+        promote_bridge_socks5_remote_dns("http://u:p@proxy.example:8080".into(), true),
+        "http://u:p@proxy.example:8080"
+    );
+    assert_eq!(
+        promote_bridge_socks5_remote_dns("socks5://u:p@proxy.example:1080".into(), false),
+        "socks5://u:p@proxy.example:1080"
+    );
+}
+
+#[tokio::test]
+async fn validate_target_and_proxy_promotes_socks5_for_bridge() {
+    let spec = HttpRequestSpec {
+        method: "POST".into(),
+        url: "https://chatgpt.com/backend-api/codex/responses".into(),
+        proxy: Some("SOCKS5://user:pass@1.1.1.1:1080".into()),
+        from_bridge: true,
+        ..Default::default()
+    };
+    let parsed = Url::parse(&spec.url).unwrap();
+    let resolved = validate_target_and_proxy(&spec, &parsed).await.unwrap();
+    assert_eq!(resolved.as_deref(), Some("socks5h://user:pass@1.1.1.1:1080"));
+}
+
+#[tokio::test]
+async fn responses_post_reuses_connection_when_reuse_connections_enabled() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepted_srv = accepted.clone();
+
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            accepted_srv.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let head_end = loop {
+                        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(p + 4);
+                        }
+                        match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]);
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < head_end + len {
+                        match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    buf.drain(..head_end + len);
+                    if sock
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}")
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+
+    let pool = CodexHttpPool::new();
+    let spec = HttpRequestSpec {
+        method: "POST".into(),
+        url: format!("http://{addr}/backend-api/codex/responses"),
+        headers: vec![("content-type".into(), "application/json".into())],
+        allow_private: true,
+        cookie_scope: Some("account:7".into()),
+        from_bridge: true,
+        reuse_connections: true,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let r = pool
+            .execute(&spec, Bytes::from_static(br#"{"input":[]}"#))
+            .await
+            .unwrap();
+        assert_eq!(r.bytes().await.unwrap().as_ref(), b"{}");
+    }
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

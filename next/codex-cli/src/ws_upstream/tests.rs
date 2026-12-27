@@ -58,6 +58,7 @@ fn spec_for(url: &str, headers: Vec<(String, String)>, proxy: Option<String>) ->
         cookie_scope: Some("account:1".into()),
         ephemeral: false,
         from_bridge: true,
+        ..Default::default()
     }
 }
 

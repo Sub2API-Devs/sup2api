@@ -86,6 +86,72 @@ func IsLinuxUserAgent(ua string) bool {
 	return ClassifyOSFamily(ua) == "linux"
 }
 
+// Internal bridge headers consumed by sub2api-codex-cli and stripped before upstream.
+const (
+	TLSProfileHeader = "x-sub2api-codex-tls-profile"
+	ConnReuseHeader  = "x-sub2api-codex-conn-reuse"
+)
+
+// Supported outbound TLS profile identifiers matching sub2api-codex-cli TlsProfile.
+const (
+	TLSProfileLinuxOpensslH1  = "linux_openssl_h1"
+	TLSProfileMacosRustlsH2   = "macos_rustls_h2"
+	TLSProfileWindowsRustlsH2 = "windows_rustls_h2"
+	TLSProfileWindowsRustlsH1 = "windows_rustls_h1"
+)
+
+// NormalizeTLSProfile canonicalizes a TLS profile name or returns "" when unknown.
+func NormalizeTLSProfile(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case TLSProfileLinuxOpensslH1, "linux-openssl-h1":
+		return TLSProfileLinuxOpensslH1
+	case TLSProfileMacosRustlsH2, "macos-rustls-h2":
+		return TLSProfileMacosRustlsH2
+	case TLSProfileWindowsRustlsH2, "windows-rustls-h2":
+		return TLSProfileWindowsRustlsH2
+	case TLSProfileWindowsRustlsH1, "windows-rustls-h1":
+		return TLSProfileWindowsRustlsH1
+	default:
+		return ""
+	}
+}
+
+// IsValidTLSProfile reports whether raw names a supported TLS profile.
+func IsValidTLSProfile(raw string) bool {
+	return NormalizeTLSProfile(raw) != ""
+}
+
+// TLSProfileOSFamily returns the OS family implied by a canonical TLS profile.
+func TLSProfileOSFamily(profile string) string {
+	switch NormalizeTLSProfile(profile) {
+	case TLSProfileMacosRustlsH2:
+		return "macos"
+	case TLSProfileWindowsRustlsH2, TLSProfileWindowsRustlsH1:
+		return "windows"
+	case TLSProfileLinuxOpensslH1:
+		return "linux"
+	default:
+		return ""
+	}
+}
+
+// TLSProfileForOSFamily returns the default TLS profile matching an OS family.
+func TLSProfileForOSFamily(family string) string {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "macos":
+		return TLSProfileMacosRustlsH2
+	case "windows":
+		return TLSProfileWindowsRustlsH2
+	default:
+		return TLSProfileLinuxOpensslH1
+	}
+}
+
+// TLSProfileForUserAgent derives the default TLS profile matching ua's OS family.
+func TLSProfileForUserAgent(ua string) string {
+	return TLSProfileForOSFamily(ClassifyOSFamily(ua))
+}
+
 // DefaultSandboxForOSFamily returns the codex-rs 0.179.0 default sandbox tag
 // for an OS family ("macos" -> "seatbelt", "windows" -> "windows_sandbox",
 // "linux" -> "seccomp", else "").

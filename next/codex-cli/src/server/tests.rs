@@ -212,6 +212,7 @@ async fn bridge_proxies_http_sse_and_rejects_unknown_endpoints() {
         cookie_scope: None,
         ephemeral: false,
         from_bridge: true,
+        ..Default::default()
     };
     let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&http_spec).unwrap());
     let resp = client

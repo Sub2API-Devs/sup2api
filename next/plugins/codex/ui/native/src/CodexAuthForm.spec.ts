@@ -122,17 +122,20 @@ describe('CodexAuthForm: structured upstream identity', () => {
     expect(w.find('[data-testid="codex-agent-global-hint"]').exists()).toBe(true)
     expect(w.find('[data-testid="codex-ua-picker"]').exists()).toBe(false)
 
-    // Switch to Dedicated preset -> auto-populates Linux · CLI (user_agent + originator)
-    await pickMode(w, 'dedicated')
-    expect(lastValue(w)).toEqual({
-      ...loaded,
-      user_agent: LINUX_CLI_UA,
-      originator: 'codex-tui'
-    })
+    // Switch to Dedicated preset -> auto-populates a weighted official Desktop/CLI preset (user_agent + originator)
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.1)
+    try {
+      await pickMode(w, 'dedicated')
+    } finally {
+      randSpy.mockRestore()
+    }
+    const picked = lastValue(w)
+    expect(picked.user_agent).toBe(MAC_DESKTOP_UA)
+    expect(picked.originator).toBe('Codex Desktop')
 
-    await w.setProps({ modelValue: lastValue(w) })
+    await w.setProps({ modelValue: picked })
     expect(w.find('[data-testid="codex-agent-global-hint"]').exists()).toBe(false)
-    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(LINUX_CLI_UA)
+    expect(w.get('[data-testid="codex-ua-preview-ua"]').text()).toBe(picked.user_agent)
     expect(w.get('[data-testid="codex-ua-preview-meta"]').text()).toBe('agent.uaPreviewAuto')
 
     // Switch preset: [0]=linux-cli, [1]=macos-desktop, [2]=macos-cli, [3]=windows-desktop, [4]=windows-cli
@@ -311,8 +314,13 @@ describe('CodexAuthForm: structured upstream identity', () => {
     const id1 = installInput(w)
     expect(UUID_V4.test(id1)).toBe(true)
 
-    // Switch to Dedicated preset -> Linux · CLI
-    await pickMode(w, 'dedicated')
+    // Switch to Dedicated preset -> pin Math.random() = 0 to deterministically select Linux · CLI
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+    try {
+      await pickMode(w, 'dedicated')
+    } finally {
+      randSpy.mockRestore()
+    }
     await w.setProps({ modelValue: lastValue(w) })
 
     await w.get('[data-testid="codex-device-start"]').trigger('click')

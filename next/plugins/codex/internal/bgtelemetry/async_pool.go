@@ -42,7 +42,11 @@ type AsyncSender struct {
 	acctCacheExpMs    int64
 	acctCacheInFlight chan struct{}
 	acctCacheUnimpl   bool
+	httpKeepAlive     atomic.Bool
 }
+
+// SetHTTPKeepAlive toggles whether BuildWhamHeaders requests HTTP keep-alive reuse.
+func (s *AsyncSender) SetHTTPKeepAlive(enabled bool) { s.httpKeepAlive.Store(enabled) }
 
 type asyncSenderConfig struct {
 	host          pluginsdk.Host

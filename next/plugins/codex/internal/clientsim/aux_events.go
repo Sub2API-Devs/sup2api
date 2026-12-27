@@ -150,6 +150,13 @@ func (s *Simulator) DecorateAux(
 		if obs != "" && codexprim.IsValidHeaderValue(obs) {
 			headers[wiredisguise.ObsCtxHeader] = obs
 		}
+		ua := cmp.Or(headers["User-Agent"], headers["user-agent"])
+		headers[wiredisguise.TLSProfileHeader] = codexprim.TLSProfileForUserAgent(ua)
+		if s.settings().EffectiveHTTPKeepAlive() {
+			headers[wiredisguise.ConnReuseHeader] = "true"
+		} else {
+			headers[wiredisguise.ConnReuseHeader] = "false"
+		}
 	}
 }
 

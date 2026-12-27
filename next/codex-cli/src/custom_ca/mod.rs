@@ -299,6 +299,26 @@ pub fn ensure_rustls_crypto_provider() {
     });
 }
 
+/// Builds a `rustls::ClientConfig` (`aws-lc-rs`, native roots + custom CA,
+/// optional ALPN protocols) shared by `ws_upstream` and `http_client`.
+pub fn build_rustls_client_config(alpn_protocols: &[&[u8]]) -> Result<rustls::ClientConfig, String> {
+    ensure_rustls_crypto_provider();
+    let custom_ca = cached_custom_ca()?;
+    let mut roots = rustls::RootCertStore::empty();
+    let native = rustls_native_certs::load_native_certs();
+    let _ = roots.add_parsable_certificates(native.certs);
+    for der in custom_ca.ders.iter() {
+        let _ = roots.add(der.clone());
+    }
+    let mut config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    if !alpn_protocols.is_empty() {
+        config.alpn_protocols = alpn_protocols.iter().map(|p| p.to_vec()).collect();
+    }
+    Ok(config)
+}
+
 pub fn is_system_default_cert_dir(path: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('\\', "/");
     let clean = normalized.trim().trim_end_matches('/');

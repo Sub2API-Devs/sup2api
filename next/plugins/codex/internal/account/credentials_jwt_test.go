@@ -125,11 +125,34 @@ func TestUnifiedCredentialsAndValidation(t *testing.T) {
 		{TypeOAuth, `{"access_token":"x","user_agent":"bad\nua"}`, "user_agent"},
 		{TypeOAuth, `{"access_token":"x","pin_user_agent_version":"yes"}`, "pin_user_agent_version"},
 		{TypeOAuth, `{"access_token":"x","expires_at":-5}`, "expires_at"},
+		{TypeOAuth, `{"access_token":"x","tls_profile":"bad_profile"}`, "tls_profile"},
+		{TypeOAuth, `{"access_token":"x","user_agent":"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)","tls_profile":"linux_openssl_h1"}`, "tls_profile"},
+		{TypeOAuth, `{"access_token":"x","user_agent":"codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)","tls_profile":"macos_rustls_h2"}`, "tls_profile"},
 	} {
 		r := ValidateCredentials(&pluginv1.ValidateCredentialsRequest{AccountType: tc.typ, CredentialsJson: tc.raw})
 		if len(r.GetErrors()) == 0 || r.GetErrors()[0].GetField() != tc.field {
 			t.Fatalf("case %s %s: got errors=%v, want field %q", tc.typ, tc.raw, r.GetErrors(), tc.field)
 		}
+	}
+
+	// Non-canonical tls_profile (uppercase/hyphen) is normalized in place.
+	normTPResp := ValidateCredentials(&pluginv1.ValidateCredentialsRequest{
+		AccountType:     TypeOAuth,
+		CredentialsJson: `{"access_token":"x","user_agent":"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)","tls_profile":"MACOS-RUSTLS-H2"}`,
+	})
+	if len(normTPResp.GetErrors()) != 0 {
+		t.Fatalf("unexpected error normalizing tls_profile: %v", normTPResp.GetErrors())
+	}
+	normCred, err := ParseCredentials(normTPResp.GetNormalizedCredentialsJson())
+	if err != nil || normCred.TLSProfile != codexprim.TLSProfileMacosRustlsH2 {
+		t.Fatalf("normalized tls_profile = %q (err=%v), want %q", normCred.TLSProfile, err, codexprim.TLSProfileMacosRustlsH2)
+	}
+
+	// credentialsFromToken leaves TLSProfile empty when user_agent is omitted and only originator is set.
+	svc := NewService(ServiceConfig{Endpoints: DefaultEndpoints})
+	gotOrigOnly := svc.credentialsFromToken(TokenResponse{AccessToken: "at-1"}, RouteCall{FormOriginator: "Codex Desktop"})
+	if gotOrigOnly.TLSProfile != "" {
+		t.Fatalf("originator-only login must leave TLSProfile empty, got %q", gotOrigOnly.TLSProfile)
 	}
 
 	// AccountCredentials checks type and non-empty access_token.

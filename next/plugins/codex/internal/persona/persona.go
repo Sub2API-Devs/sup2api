@@ -32,6 +32,7 @@ type Persona struct {
 	Arch          string // "x86_64" | "aarch64" | "arm64" | "x86"
 	Terminal      string // e.g. "xterm-256color", "Apple_Terminal/455", "WindowsTerminal"
 	Sandbox       string // "seccomp" | "seatbelt" | "windows_sandbox"
+	TLSProfile    string // "linux_openssl_h1" | "macos_rustls_h2" | "windows_rustls_h2" | "windows_rustls_h1"
 	ProxyURL      string // canonical account proxy URL for persona rotation detection
 	ColsBucket    string // "80-119"
 	RowsBucket    string // "24-39"
@@ -112,6 +113,7 @@ func ResolvePersona(userAgent, originator, officialVersion string) Persona {
 		Arch:          arch,
 		Terminal:      cmp.Or(term, "xterm-256color"),
 		Sandbox:       sandbox,
+		TLSProfile:    codexprim.TLSProfileForOSFamily(runtimeOS),
 		ColsBucket:    DefaultColsBucket,
 		RowsBucket:    DefaultRowsBucket,
 	}
@@ -170,6 +172,7 @@ func fallbackPersona(ua, orig, ver string) Persona {
 		Arch:          arch,
 		Terminal:      term,
 		Sandbox:       sandbox,
+		TLSProfile:    codexprim.TLSProfileForOSFamily(runtimeOS),
 		ColsBucket:    DefaultColsBucket,
 		RowsBucket:    DefaultRowsBucket,
 	}

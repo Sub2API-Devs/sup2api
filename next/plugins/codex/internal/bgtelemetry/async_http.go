@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -145,6 +146,10 @@ func (s *AsyncSender) BuildWhamHeaders(
 		"accept":        "*/*",
 		ObsHeaderName:   (simstate.ObsContext{AccountID: accountID, ProxyFP: auth.ProxyFP, RequestKind: reqKind}).Encode(),
 	}
+	if auth.Persona.TLSProfile != "" {
+		h[codexprim.TLSProfileHeader] = auth.Persona.TLSProfile
+	}
+	h[codexprim.ConnReuseHeader] = strconv.FormatBool(s.httpKeepAlive.Load())
 	if withOriginator {
 		h["originator"] = cmp.Or(auth.Persona.Originator, codexprim.DefaultOriginator)
 	}
