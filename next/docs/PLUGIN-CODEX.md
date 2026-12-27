@@ -1454,7 +1454,7 @@
 
 - 无数据库迁移，能力列表、宿主权限与用户权限与 `0.8.13` 完全一致，`hostCompat`（`>=0.3.21 <0.4.0`）与 `hostUICompat`（`"^4.0"`）不变，无需新增 `answer` 风险批准即可零中断热升级。
 
-## 64. 0.8.15：认证方式改名 `OAuth` 并置为新建账号默认首选项（2026-12-27；无迁移，hostCompat 与宿主权限不变）
+## 64. 0.8.15：认证方式改名 `OAuth` 并置为新建账号默认首选项（2026-12-27；已上线，无迁移，hostCompat 与宿主权限不变）
 
 - **`codex_oauth` 标签与排序调整**（`manifest.json`、`internal/codex/exports.go`、`manifest_test.go`、`web/mock/codex.ts`）：
   - `codex_oauth` 的 `authMethodLabel` 由 `{ "en": "Codex", "zh": "Codex" }` 改为 `{ "en": "OAuth", "zh": "OAuth" }`，`label` 由 `ChatGPT（Codex） · Codex` / `ChatGPT (Codex) · Codex` 改为 `ChatGPT（Codex） · OAuth` / `ChatGPT (Codex) · OAuth`。

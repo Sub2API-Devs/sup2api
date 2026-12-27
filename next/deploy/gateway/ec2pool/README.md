@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-27 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.30；codex 0.8.14（`sub2api-codex-cli` 0.180.0）、modelcheck 0.3.8、moderation 0.16.3、openai 0.7.3、anthropic 0.6.4、gemini 0.6.2、grok_build 0.3.3（另预装 dynweight 0.9.3、newapi 0.3.2、sub2api 0.3.2 等 5 个未启用插件）
+## 现状（2026-12-27 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.30；codex 0.8.15（`sub2api-codex-cli` 0.180.0）、modelcheck 0.3.8、moderation 0.16.3、openai 0.7.3、anthropic 0.6.4、gemini 0.6.2、grok_build 0.3.3（另预装 dynweight 0.9.3、newapi 0.3.2、sub2api 0.3.2 等 5 个未启用插件）
 
 > 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7:/opt/sup2api-gw`。
 >
@@ -15,6 +15,12 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
   - `.env`（0600）：同机 `sup2api-pg-1`（PostgreSQL 16）、`sup2api-redis-1`（Valkey 9）、`SUB2API_MASTER_KEY` 与引导管理员。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
+
+## 2026-12-27 codex 0.8.15 零停机在线热升级（`codex_oauth` 认证方式改名 `OAuth` 并置于 `accountTypes` 首位作为新建账号默认首选项）
+
+- 代码：`main` `d327887afd` / `develop` `f0bbd7db33`（PR #117 `f0bbd7db33`、晋升 PR #118 `d327887afd`，与 server 集群同一提交），在 `ec2pool`（`/opt/sup2api-gw/stage/codex-0.8.15/`）复用 `codex-0.8.14` 随包 `sub2api-codex-cli` `0.180.0`（sha256 `3f010657be6967d210ba8d77f807a8a225c6ac78bb5e18ef083b8ee83ada6075`，`next-check-static-tls.sh` 静态 TLS 校验通过）、原生界面构建与 Go 1.27.5 `gofmt`/`go vet`/`go test`（11 包）/`sub2api-plugin validate` 全部通过；打包双架构 `codex-0.8.15.s2plugin`（sha256 `92eef48dbfcd74d9b6cc12616323a470718314c8fb23358b02205b76de63555d`，内容摘要 `80933bc71374b1632b29ab962cd6978d6186e40e975437f5f6b8fd1e66de664d`，`source.json` 源码摘要 `abb32aacc33d7a43218d790424a6abc3a5a110a629101dd2c68d8007800e9377`、`bin/plugin` amd64 `5f467e0c5a42c2edd7402bfdcf718255211998bc99fc622c6fdedf67662cc645` / arm64 `9d87abc542693bd6be82ae7736ed71b8f2425159af99076bce1988040c73a442` 均嵌 `x/net v0.64.0` 且与 server 集群逐字节一致，由 `sup2api-ec2pool-2026` 签名并通过 `trust.pub` `2214b9b9…03ad` 校验）。
+- 热升级与实证（北京时间 16:07–16:12）：传至 `10.60.1.7:/opt/sup2api-gw/rel0330/codex-0.8.15.s2plugin`，经管理 API 审查上传并执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.15"}`（rollout `#96`，自 `0.8.14` 升至 `0.8.15`，`1.29s` 平滑收敛），`node-a` 核心 `0.3.30` 零停机（**中断 0 秒**，本机 `18080/readyz` 12/12 与公网 `https://sup2api.32.191.20.99.sslip.io/readyz` 12/12 全程 `200`）热切换至 **codex 0.8.15**（7 个启用插件全部 `state: active`、`restarts: 0`）；插件设置原样保持（`DEFAULT-AGENT-OK`），`/api/v1/ui/plugins` 声明 `0.8.15`，`GET /api/v1/account-types` 实测返回 `[codex_oauth (OAuth), codex_device (设备码)]`（`ACCOUNT-TYPES-OAUTH-DEFAULT-OK`），`POST /api/v1/p/codex/{automation,subscription,reset-credits}/summary` 均返回 `200`，`AUTHURL-ORDER-OK`，存量 73 条非空额度窗口、账号状态与系统设置前后逐字节一致（`DB-INVARIANTS-IDENTICAL`）；分组 1 `gpt-6.3-astra` 临时密钥（`#116`，已删 `204`）携带下游 `X-Forwarded-For`/`Accept-Language`/`X-B3-TraceId` 头经双入口流式与非流式 `/v1/responses` 4/4 `200`、`billed`（`codex@0.8.15`，账号 `#76`，使用记录 `#836884`–`#836887`，账本 `#1935305`–`#1935308` 与余额差值 `0.00115200` 精确相等），`audit_logs` 后台刷屏 0 条、新增事件死信 0 条，日志 `ERROR 0`、`panic 0`。记录 `10.60.1.7:/opt/sup2api-gw/rel0330/`、`ec2pool:/opt/sup2api-gw/stage/codex-0.8.15/`。
+- 回退：无迁移、能力集与权限不变；如需回退插件可直接执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.8.14"}`（零停机）。
 
 ## 2026-12-27 codex 0.8.14 与 `sub2api-codex-cli` 0.180.0 零停机在线热升级（升级对齐官方 `codex-rs` `rust-v0.180.0`、官方原生生图/改图端点、按 OS 身份收敛 TLS 指纹与多租户遥测共享特征加固）
 
