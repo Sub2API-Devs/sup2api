@@ -3,10 +3,10 @@
   "key": "codex",
   "name": { "en": "ChatGPT (Codex)", "zh": "ChatGPT（Codex）" },
   "description": {
-    "en": "Serves HTTP and WebSocket /v1/responses, native /v1/images/generations and /v1/images/edits (official ChatGPT Codex /backend-api/codex/images/{generations,edits}; use the image model gpt-image-2), and, through the core's conversion, /v1/chat/completions from your own ChatGPT subscription through the Codex CLI's logins: device code or Sign in with Codex. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms). Outbound traffic aligns with official Codex Desktop and CLI (default originator: Codex Desktop, User-Agent: Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330), version, x-codex-* headers, ResponsesApiRequest / ResponseCreateWsRequest / ImageGenerationRequest wire schemas, zstd HTTP /responses request compression, and the plugin-managed sub2api-codex-cli TLS/HTTP/WebSocket transport); originator and User-Agent can also be overridden per account or in plugin settings.",
-    "zh": "用你自己的 ChatGPT 订阅提供 HTTP 与 WebSocket /v1/responses、原生 /v1/images/generations 和 /v1/images/edits（官方 ChatGPT Codex /backend-api/codex/images/{generations,edits}；生图模型写 gpt-image-2），并经核心转换提供 /v1/chat/completions；通过 Codex CLI 的登录方式授权：设备码登录或 Sign in with Codex。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。出站请求完整对齐官方 Codex Desktop 与 CLI（默认 originator: Codex Desktop、User-Agent: Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)、version、x-codex-* 请求头、ResponsesApiRequest / ResponseCreateWsRequest / ImageGenerationRequest 报文格式、HTTP /responses 的 zstd 压缩，以及插件托管的 sub2api-codex-cli TLS/HTTP/WebSocket 传输栈）；originator 与 User-Agent 也可按账号或在插件设置中覆盖。"
+    "en": "Serves HTTP and WebSocket /v1/responses, native /v1/images/generations and /v1/images/edits (official ChatGPT Codex /backend-api/codex/images/{generations,edits}; use the image model gpt-image-2), and, through the core's conversion, /v1/chat/completions from your own ChatGPT subscription through the Codex CLI's logins: OAuth (Sign in with Codex) or device code. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms). Outbound traffic aligns with official Codex Desktop and CLI (default originator: Codex Desktop, User-Agent: Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330), version, x-codex-* headers, ResponsesApiRequest / ResponseCreateWsRequest / ImageGenerationRequest wire schemas, zstd HTTP /responses request compression, and the plugin-managed sub2api-codex-cli TLS/HTTP/WebSocket transport); originator and User-Agent can also be overridden per account or in plugin settings.",
+    "zh": "用你自己的 ChatGPT 订阅提供 HTTP 与 WebSocket /v1/responses、原生 /v1/images/generations 和 /v1/images/edits（官方 ChatGPT Codex /backend-api/codex/images/{generations,edits}；生图模型写 gpt-image-2），并经核心转换提供 /v1/chat/completions；通过 Codex CLI 的登录方式授权：OAuth（Sign in with Codex）或设备码登录。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。出站请求完整对齐官方 Codex Desktop 与 CLI（默认 originator: Codex Desktop、User-Agent: Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)、version、x-codex-* 请求头、ResponsesApiRequest / ResponseCreateWsRequest / ImageGenerationRequest 报文格式、HTTP /responses 的 zstd 压缩，以及插件托管的 sub2api-codex-cli TLS/HTTP/WebSocket 传输栈）；originator 与 User-Agent 也可按账号或在插件设置中覆盖。"
   },
-  "version": "0.8.14",
+  "version": "0.8.15",
   "publisher": "sub2api",
   "icon": "assets/openai.svg",
   "runtime": "grpc",
@@ -29,16 +29,16 @@
 
   "accountTypes": [
     {
-      "id": "codex_device",
+      "id": "codex_oauth",
       "upstreamFields": [],
-      "label": { "en": "ChatGPT (Codex) · Device Code", "zh": "ChatGPT（Codex） · 设备码" },
+      "label": { "en": "ChatGPT (Codex) · OAuth", "zh": "ChatGPT（Codex） · OAuth" },
       "description": {
-        "en": "Your own ChatGPT subscription, authorized with the Codex device code login. Requests go to the ChatGPT Codex backend and use your plan's Codex usage. Own use only; pooling or reselling accounts is not allowed.",
-        "zh": "你自己的 ChatGPT 订阅，用 Codex 设备码登录授权。请求发往 ChatGPT 的 Codex 后端，消耗你套餐的 Codex 用量。仅限自用，不得做成号池或转售。"
+        "en": "Your own ChatGPT subscription, authorized with the Codex CLI's browser OAuth sign-in (Sign in with Codex). Requests go to the ChatGPT Codex backend and use your plan's Codex usage. Own use only; pooling or reselling accounts is not allowed.",
+        "zh": "你自己的 ChatGPT 订阅，用 Codex CLI 的浏览器 OAuth 登录（Sign in with Codex）授权。请求发往 ChatGPT 的 Codex 后端，消耗你套餐的 Codex 用量。仅限自用，不得做成号池或转售。"
       },
       "form": { "mode": "native", "component": "CodexAuthForm" },
       "creationGroup": "codex",
-      "authMethodLabel": { "en": "Device Code", "zh": "设备码" },
+      "authMethodLabel": { "en": "OAuth", "zh": "OAuth" },
       "sensitiveFields": ["access_token", "refresh_token", "id_token"],
       "settingsFields": ["auto_reset_mode", "auto_reset_threshold_dir", "auto_reset_days", "auto_credits_mode"],
       "modelAvailability": true,
@@ -105,16 +105,16 @@
       ]
     },
     {
-      "id": "codex_oauth",
+      "id": "codex_device",
       "upstreamFields": [],
-      "label": { "en": "ChatGPT (Codex) · Codex", "zh": "ChatGPT（Codex） · Codex" },
+      "label": { "en": "ChatGPT (Codex) · Device Code", "zh": "ChatGPT（Codex） · 设备码" },
       "description": {
-        "en": "Your own ChatGPT subscription, authorized with the Codex CLI's browser sign-in (Sign in with Codex). Requests go to the ChatGPT Codex backend and use your plan's Codex usage. Own use only; pooling or reselling accounts is not allowed.",
-        "zh": "你自己的 ChatGPT 订阅，用 Codex CLI 的浏览器登录（Sign in with Codex）授权。请求发往 ChatGPT 的 Codex 后端，消耗你套餐的 Codex 用量。仅限自用，不得做成号池或转售。"
+        "en": "Your own ChatGPT subscription, authorized with the Codex device code login. Requests go to the ChatGPT Codex backend and use your plan's Codex usage. Own use only; pooling or reselling accounts is not allowed.",
+        "zh": "你自己的 ChatGPT 订阅，用 Codex 设备码登录授权。请求发往 ChatGPT 的 Codex 后端，消耗你套餐的 Codex 用量。仅限自用，不得做成号池或转售。"
       },
       "form": { "mode": "native", "component": "CodexAuthForm" },
       "creationGroup": "codex",
-      "authMethodLabel": { "en": "Codex", "zh": "Codex" },
+      "authMethodLabel": { "en": "Device Code", "zh": "设备码" },
       "sensitiveFields": ["access_token", "refresh_token", "id_token"],
       "settingsFields": ["auto_reset_mode", "auto_reset_threshold_dir", "auto_reset_days", "auto_credits_mode"],
       "modelAvailability": true,
@@ -229,9 +229,9 @@
 
   "ui": {
     "slots": [
-      { "slot": "account.list.quota", "component": "CodexPlanBadge", "permission": "codex:view", "accountTypes": ["codex_device", "codex_oauth"] },
-      { "slot": "account.list.quota", "component": "CodexResetBadge", "permission": "codex:reset", "accountTypes": ["codex_device", "codex_oauth"] },
-      { "slot": "account.detail.tabs", "component": "CodexResetTab", "permission": "codex:reset", "accountTypes": ["codex_device", "codex_oauth"] }
+      { "slot": "account.list.quota", "component": "CodexPlanBadge", "permission": "codex:view", "accountTypes": ["codex_oauth", "codex_device"] },
+      { "slot": "account.list.quota", "component": "CodexResetBadge", "permission": "codex:reset", "accountTypes": ["codex_oauth", "codex_device"] },
+      { "slot": "account.detail.tabs", "component": "CodexResetTab", "permission": "codex:reset", "accountTypes": ["codex_oauth", "codex_device"] }
     ],
     "accountActions": [
       {
@@ -240,7 +240,7 @@
         "icon": "refresh",
         "permission": "codex:reset",
         "route": "POST /reset-credits/consume",
-        "accountTypes": ["codex_device", "codex_oauth"],
+        "accountTypes": ["codex_oauth", "codex_device"],
         "danger": true,
         "confirm": {
           "en": "Spend 1 official ChatGPT (Codex) usage reset of this account (the one that expires first) and clear its current usage at once? It cannot be taken back; nothing is spent when no window can be reset.",

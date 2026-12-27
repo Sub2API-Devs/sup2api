@@ -87,15 +87,22 @@ func TestManifestShape(t *testing.T) {
 		t.Fatalf("events = %+v", m.Events)
 	}
 
-	if len(m.AccountTypes) != 2 || m.AccountTypes[0].ID != codex.TypeDevice || m.AccountTypes[1].ID != codex.TypeOAuth {
+	if len(m.AccountTypes) != 2 || m.AccountTypes[0].ID != codex.TypeOAuth || m.AccountTypes[1].ID != codex.TypeDevice {
 		t.Fatalf("accountTypes = %+v", m.AccountTypes)
 	}
-	labels := map[string]string{codex.TypeDevice: "Device Code", codex.TypeOAuth: "Codex"}
-	zhLabels := map[string]string{codex.TypeDevice: "设备码", codex.TypeOAuth: "Codex"}
+	labels := map[string]string{codex.TypeOAuth: "OAuth", codex.TypeDevice: "Device Code"}
+	zhLabels := map[string]string{codex.TypeOAuth: "OAuth", codex.TypeDevice: "设备码"}
+	typeLabels := map[string][2]string{
+		codex.TypeOAuth:  {"ChatGPT (Codex) · OAuth", "ChatGPT（Codex） · OAuth"},
+		codex.TypeDevice: {"ChatGPT (Codex) · Device Code", "ChatGPT（Codex） · 设备码"},
+	}
 	if m.AccountTypes[0].Label["en"] == m.AccountTypes[1].Label["en"] || m.AccountTypes[0].Label["zh"] == m.AccountTypes[1].Label["zh"] {
 		t.Errorf("account type labels must tell the two logins apart: %v %v", m.AccountTypes[0].Label, m.AccountTypes[1].Label)
 	}
 	for _, at := range m.AccountTypes {
+		if at.Label["en"] != typeLabels[at.ID][0] || at.Label["zh"] != typeLabels[at.ID][1] {
+			t.Errorf("%s label = %v, want %v", at.ID, at.Label, typeLabels[at.ID])
+		}
 		if at.Form.Mode != "native" || at.Form.Component != "CodexAuthForm" {
 			t.Errorf("%s form = %+v", at.ID, at.Form)
 		}
@@ -281,7 +288,7 @@ func TestManifestShape(t *testing.T) {
 }
 
 // accountTypes are the plugin's account types, in manifest order.
-var accountTypes = []string{codex.TypeDevice, codex.TypeOAuth}
+var accountTypes = []string{codex.TypeOAuth, codex.TypeDevice}
 
 // codexQuotaHeaders name the usage windows by the length the Codex backend
 // sends with each answer (CONTRACTS §105).
