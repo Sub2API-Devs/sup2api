@@ -8,6 +8,11 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### codex 0.8.15（未发布；无迁移，核心保持 0.3.30、网关仍 0.1.141、`hostCompat` `>=0.3.21 <0.4.0` 与宿主权限不变）：认证方式改名 OAuth 并设为新建账号默认首选项
+
+- **`codex` 0.8.14 → 0.8.15**（`PLUGIN-CODEX.md` 第 64 节，CONTRACTS §172.3）：
+  - **认证方式改名 `OAuth` 并前置为默认项**：`codex_oauth` 的认证方式标签（`authMethodLabel`）由 `Codex` 改为 `OAuth`，账号类型标签（`label`）同步改为 `ChatGPT（Codex） · OAuth` / `ChatGPT (Codex) · OAuth`；`manifest.json` 中 `accountTypes` 顺序调整为 `[codex_oauth, codex_device]`（控制台开发 mock `web/mock/codex.ts` 同步），新建 ChatGPT（Codex）账号时左侧首项为 `OAuth` 并默认选中，`设备码` 移至右侧第二项；随包 `sub2api-codex-cli 0.180.0`、存量账号类型 ID 与授权接口不变。
+
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）与 guard 0.5.2 热路径优化（未发布；不随核心内置，核心版本不变）
 
 - **插件**：不在内置清单（`build-go.sh` 的 `BUILTIN_PLUGINS`、`BUILTIN_PLUGINS_INSTALL_ONLY`）里的 5 个插件，已发布的商店包（GitHub Release `plugin-<key>-v<版本>`）仍是 `golang.org/x/net` v0.60.0 构建；它们的 `go.mod`/`go.sum` 已是 v0.64.0，升补丁版本以便重新打包、登记：azure_openai 0.3.1 → **0.3.2**、bedrock 0.3.1 → **0.3.2**、guard 0.5.0 → **0.5.2**、relay 0.6.1 → **0.6.2**、vertex 0.3.1 → **0.3.2**（商店 `index-main`、`index-develop` 里最新分别是 azure_openai 0.3.1、bedrock 0.3.1、relay 0.6.1、vertex 0.3.1；guard 不在索引里，只发过 Release，最新 0.5.0）。其余 4 个插件自身代码、迁移、界面与 `hostCompat`（`>=0.3.0 <0.4.0`）都不变；guardtest 构建随之改为 `0.5.2-test`（e2e `guard.go`）。

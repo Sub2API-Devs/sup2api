@@ -28,8 +28,12 @@ func TestManifest080CoreValidationAndPermissions(t *testing.T) {
 		t.Errorf("check.Validate %s: %s (%s)", f.Field, f.Message, f.Code)
 	}
 
-	if m.Version != "0.8.14" || Version != "0.8.14" {
-		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.8.14", m.Version, Version)
+	if m.Version != "0.8.15" || Version != "0.8.15" {
+		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.8.15", m.Version, Version)
+	}
+	if len(m.AccountTypes) != 2 || m.AccountTypes[0].ID != TypeOAuth || m.AccountTypes[1].ID != TypeDevice ||
+		m.AccountTypes[0].AuthMethodLabel["en"] != "OAuth" || m.AccountTypes[0].AuthMethodLabel["zh"] != "OAuth" {
+		t.Fatalf("accountTypes order/authMethodLabel = %+v, want codex_oauth (OAuth) first", m.AccountTypes)
 	}
 	if !strings.Contains(m.Description["en"], "0.180.0") || strings.Contains(m.Description["en"], "0.179.0") ||
 		!strings.Contains(m.Description["zh"], "0.180.0") || strings.Contains(m.Description["zh"], "0.179.0") {
