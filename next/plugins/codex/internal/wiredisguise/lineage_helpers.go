@@ -2,6 +2,7 @@ package wiredisguise
 
 import (
 	"cmp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,18 +23,8 @@ func resolveSessionOrPrefixedID(salt string, apiKeyID int64, raw string, explici
 	return ResolveEntityUUIDv7(salt, apiKeyID, raw, explicitTsMs, nowMs, forceSalted)
 }
 
-func statelessTurnTimestamps(turnStartedMs, nowMs int64) (thrTs, ctxTs, turnTs int64) {
-	refStartMs := nowMs
-	if turnStartedMs >= minPlausibleUUIDv7Ms {
-		refStartMs = turnStartedMs
-		if nowMs >= minPlausibleUUIDv7Ms && refStartMs > nowMs {
-			refStartMs = nowMs
-		}
-	}
-	if refStartMs < minPlausibleUUIDv7Ms {
-		return 0, 0, 0
-	}
-	return refStartMs - 9, refStartMs - 4, refStartMs - 1
+func statelessTurnTimestamps(salt, seed string, turnStartedMs, nowMs int64) (thrTs, ctxTs, turnTs int64) {
+	return DeterministicTurnTimestamps(salt, seed, turnStartedMs, nowMs)
 }
 
 func extractInitialWindowNumber(env InboundEnvelope) int {
@@ -65,7 +56,7 @@ func deriveTurnUUIDv7(
 		turnExplicitTs := statelessTurnTs
 		if env.TurnStartedMs < minPlausibleUUIDv7Ms {
 			if thrTs, ok := codexprim.ExtractUUIDv7UnixMs(threadID); ok && thrTs >= minPlausibleUUIDv7Ms {
-				turnExplicitTs = thrTs + int64(winNum)*1000 + 100 + int64(env.ActiveTurnIdx)*1000
+				turnExplicitTs = historicalTurnTimestampMs(salt, threadID, thrTs, winNum, env.ActiveTurnIdx, nowMs)
 			}
 		}
 		return SaltedEntityUUIDv7(salt, apiKeyID, "turn:"+threadID+":"+env.ActiveTurnSeed, turnExplicitTs, nowMs)
@@ -176,10 +167,7 @@ func deriveWindowAndContextIDs(
 		ctxExplicitTs = statelessCtxTs
 	}
 	if threadTsMs >= minPlausibleUUIDv7Ms && ctxExplicitTs < threadTsMs {
-		ctxExplicitTs = threadTsMs + int64(winNum)*1000
-		if turnTsMs > threadTsMs && ctxExplicitTs >= turnTsMs {
-			ctxExplicitTs = threadTsMs
-		}
+		ctxExplicitTs = historicalWindowTimestampMs(salt, threadID, threadTsMs, winNum, turnTsMs, nowMs)
 	}
 	return winNum, winID, SaltedEntityUUIDv7(salt, apiKeyID, "ctxwin:"+winID, ctxExplicitTs, nowMs)
 }
@@ -248,10 +236,97 @@ func recomputeContextWindowID(ids TurnIdentity) string {
 	winID := cmp.Or(ids.WindowID, ids.ThreadID+":"+strconv.Itoa(ids.WindowNumber))
 	var ctxTs int64
 	if thrTs, ok := codexprim.ExtractUUIDv7UnixMs(ids.ThreadID); ok && thrTs >= minPlausibleUUIDv7Ms {
-		ctxTs = thrTs + int64(ids.WindowNumber)*1000
-		if ids.TurnTimestampMs > thrTs && ctxTs >= ids.TurnTimestampMs {
-			ctxTs = thrTs
-		}
+		ctxTs = historicalWindowTimestampMs(ids.Salt, ids.ThreadID, thrTs, ids.WindowNumber, ids.TurnTimestampMs, ids.NowMs)
 	}
 	return SaltedEntityUUIDv7(ids.Salt, ids.ApiKeyID, "ctxwin:"+winID, ctxTs, ids.NowMs)
+}
+
+func deriveInitialSamplingLineage(
+	salt, threadID, turnID string,
+	env InboundEnvelope,
+	forceSalted bool,
+	restored *LineageOverride,
+) (string, []string, bool, bool) {
+	fallbackID := deriveSamplingRequestID(salt, env.ClientSamplingRequestID, threadID, turnID, env.InputItemCount, env.InputTailDigest)
+	if restored != nil {
+		var preds []string
+		if restored.HasPredecessorResponseIDs {
+			preds = slices.Clone(restored.PredecessorResponseIDs)
+			if preds == nil {
+				preds = []string{}
+			}
+		}
+		return cmp.Or(strings.TrimSpace(restored.SamplingRequestID), fallbackID), preds, restored.HasPredecessorResponseIDs, restored.GuardianParentResponseOK
+	}
+	if !forceSalted && !env.IsToolContinuation && !env.HasClientPredecessorRespIDs {
+		return fallbackID, []string{}, true, false
+	}
+	return fallbackID, nil, false, false
+}
+
+func resolveOverrideHeaderSession(ids TurnIdentity, ovHdrSess, ovSess string) string {
+	if ovHdrSess != "" {
+		if ids.Subagent != "" && !ids.ExplicitPrefixedSession {
+			_, bare := codexprim.SplitPrefixedSessionKey(ovHdrSess)
+			return bare
+		}
+		return ovHdrSess
+	}
+	if ovSess == "" {
+		return ids.HeaderSessionID
+	}
+	if ids.SessionPrefix != "" && (ids.Subagent == "" || ids.ExplicitPrefixedSession) {
+		return ids.SessionPrefix + ":" + ovSess
+	}
+	return ovSess
+}
+
+func resolveOverridePromptCacheKey(ids TurnIdentity) string {
+	if pfx, _ := codexprim.SplitPrefixedSessionKey(ids.PromptCacheKey); pfx != "" {
+		if pfx == "memory_consolidation" && ids.SaltedParentThread != "" {
+			return "memory_consolidation:" + ids.SaltedParentThread
+		}
+		return pfx + ":" + ids.SessionID
+	}
+	if ids.SessionPrefix == "memory_consolidation" && ids.SaltedParentThread != "" {
+		return "memory_consolidation:" + ids.SaltedParentThread
+	}
+	if ids.SessionPrefix != "" && (ids.Subagent == "" || ids.ExplicitPrefixedSession) {
+		return ids.SessionPrefix + ":" + ids.SessionID
+	}
+	return ids.SessionID
+}
+
+func applyOverrideWindowNumbers(ids *TurnIdentity, winNum, minWinNum int, resetZero bool) bool {
+	if resetZero {
+		changed := ids.WindowNumber != 0
+		ids.WindowNumber, ids.MinWindowNumber = 0, 0
+		return changed
+	}
+	changed := false
+	if winNum > ids.WindowNumber {
+		ids.WindowNumber = winNum
+		changed = true
+	}
+	if minWinNum > ids.WindowNumber {
+		ids.MinWindowNumber = minWinNum
+		ids.WindowNumber = minWinNum
+		changed = true
+	} else if minWinNum > ids.MinWindowNumber {
+		ids.MinWindowNumber = minWinNum
+	}
+	return changed
+}
+
+func resolveOverrideWindowID(ids TurnIdentity, ovWinID string, threadChanged, winChanged bool) string {
+	if ovWinID != "" {
+		if _, n, ok := ParseClientWindowID(ovWinID); ok && n < ids.WindowNumber {
+			return ids.ThreadID + ":" + strconv.Itoa(ids.WindowNumber)
+		}
+		return ovWinID
+	}
+	if threadChanged || winChanged || ids.WindowID == "" {
+		return ids.ThreadID + ":" + strconv.Itoa(ids.WindowNumber)
+	}
+	return ids.WindowID
 }

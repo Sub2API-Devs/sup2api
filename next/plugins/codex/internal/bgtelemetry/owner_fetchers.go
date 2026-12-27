@@ -32,6 +32,15 @@ func randomJitterMs(minDur, maxDur time.Duration) int64 {
 	return lo + (int64(binary.LittleEndian.Uint64(b[:])&0x7fffffffffffffff) % (hi - lo + 1))
 }
 
+func jitterPeriodicIntervalMs(d time.Duration) int64 {
+	baseMs := d.Milliseconds()
+	if d < 10*time.Second || baseMs <= 0 {
+		return baseMs
+	}
+	delta := max(baseMs/20, 1)
+	return randomJitterMs(time.Duration(baseMs-delta)*time.Millisecond, time.Duration(baseMs+delta)*time.Millisecond)
+}
+
 func (o *OwnerSupervisor) fetchAccountsCheckBackground(ctx context.Context, accountID int64, auth accountAuthSnapshot, st *ClientState) (abortBoot, stopOwner bool) {
 	freshAuth, okAuth := o.auth.RefreshOutboundClientAuth(ctx, accountID, auth)
 	if !okAuth {

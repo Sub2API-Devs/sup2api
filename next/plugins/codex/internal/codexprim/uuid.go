@@ -6,9 +6,53 @@ package codexprim
 import (
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
+	"strconv"
 	"strings"
+	"sync/atomic"
 )
+
+var (
+	runtimeFallbackSalt               string
+	deterministicFallbackSaltOverride atomic.Pointer[string]
+)
+
+func init() {
+	var b [32]byte
+	_, _ = rand.Read(b[:])
+	runtimeFallbackSalt = hex.EncodeToString(b[:])
+}
+
+// SetDeterministicFallbackSaltForTesting overrides the per-process random salt used by
+// AccountInstallationID when seed is non-empty, or restores runtimeFallbackSalt when empty.
+func SetDeterministicFallbackSaltForTesting(seed string) {
+	if seed == "" {
+		deterministicFallbackSaltOverride.Store(nil)
+		return
+	}
+	s := seed
+	deterministicFallbackSaltOverride.Store(&s)
+}
+
+func currentFallbackSalt() string {
+	if p := deterministicFallbackSaltOverride.Load(); p != nil && *p != "" {
+		return *p
+	}
+	return runtimeFallbackSalt
+}
+
+// LegacyDeterministicInstallationID returns the pre-0.180.0 unsalted deterministic
+// installation ID, retained strictly to detect and rotate historical weak IDs.
+func LegacyDeterministicInstallationID(accountID int64) string {
+	return DeterministicUUIDv4("codex-installation:" + strconv.FormatInt(accountID, 10))
+}
+
+// AccountInstallationID derives a per-process salted UUIDv4 fallback installation ID
+// for accountID, blocking cross-deployment rainbow-table and small-ID collisions.
+func AccountInstallationID(accountID int64) string {
+	return DeterministicUUIDv4("codex-installation:v2", currentFallbackSalt(), strconv.FormatInt(accountID, 10))
+}
 
 // UUIDNamespaceOID is RFC 9562 NameSpace_OID (6ba7b812-9dad-11d1-80b4-00c04fd430c8),
 // used by codex-rs/thread-context-ids to derive deterministic UUIDv5 item IDs.
@@ -71,6 +115,17 @@ func ParseUUIDBytes(s string) (out [16]byte, version byte, ok bool) {
 func NewUUIDv4() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return FormatUUID(b)
+}
+
+// DeterministicUUIDv4 derives a deterministic RFC 9562 UUIDv4 from SHA-256 over
+// NUL-separated parts.
+func DeterministicUUIDv4(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	var b [16]byte
+	copy(b[:], sum[:16])
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return FormatUUID(b)

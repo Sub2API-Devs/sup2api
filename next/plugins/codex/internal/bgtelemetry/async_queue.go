@@ -132,21 +132,29 @@ func (p *asyncHTTPPool) finishJob(accountID int64) {
 	}
 }
 
+func drainAcctJobsLocked(q *acctHTTPQueue, drops []func()) ([]func(), int) {
+	n := len(q.queue)
+	if n == 0 {
+		return drops, 0
+	}
+	for i := range q.queue {
+		if q.queue[i].onDrop != nil {
+			drops = append(drops, q.queue[i].onDrop)
+		}
+		q.queue[i] = asyncHTTPJob{}
+	}
+	q.queue = nil
+	return drops, n
+}
+
 func (p *asyncHTTPPool) drainAndZero() {
 	var drops []func()
 	var waiters []chan struct{}
 	p.mu.Lock()
 	for id, q := range p.accounts {
-		if len(q.queue) > 0 {
-			for i := range q.queue {
-				if q.queue[i].onDrop != nil {
-					drops = append(drops, q.queue[i].onDrop)
-				}
-				q.queue[i] = asyncHTTPJob{}
-			}
-			p.totalActive -= len(q.queue)
-			q.queue = nil
-		}
+		var dropped int
+		drops, dropped = drainAcctJobsLocked(q, drops)
+		p.totalActive -= dropped
 		if q.inFlight <= 0 {
 			delete(p.accounts, id)
 		}

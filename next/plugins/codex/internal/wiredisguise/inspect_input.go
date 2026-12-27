@@ -17,6 +17,9 @@ type singlePassInputScan struct {
 	anchorSeed         string
 	activeTurnIdx      int
 	activeTurnSeed     string
+	numInputImages     int
+	inputItemCount     int
+	inputTailDigest    string
 	userTurnDigests    []string
 	presentEncHashes   []string
 	toolOutputs        []ObservedToolOutput
@@ -30,9 +33,11 @@ type singlePassInputScan struct {
 
 type inputObjectScanner struct {
 	rawBody            []byte
+	apiKeyID           int64
 	hasInputFileSubstr bool
 	anchorDone         bool
 	stepHasEncrypted   bool
+	seenNonUser        bool
 	userOrd            int
 	byCallIdx          map[string]int
 	satisfiedCallIDs   map[string]bool
@@ -54,7 +59,7 @@ func writeInputAnchorSegment(h hash.Hash, hasAnchor *bool, tag, val string) {
 	*hasAnchor = true
 }
 
-func scanInboundInputSinglePass(rawBody []byte, root gjson.Result) singlePassInputScan {
+func scanInboundInputSinglePass(rawBody []byte, root gjson.Result, apiKeyID int64) singlePassInputScan {
 	var res singlePassInputScan
 	in := root.Get("input")
 	anchorH := sha256.New()
@@ -73,21 +78,31 @@ func scanInboundInputSinglePass(rawBody []byte, root gjson.Result) singlePassInp
 		return res
 	}
 	if in.Type == gjson.String {
+		res.inputItemCount = 1
+		res.inputTailDigest = codexprim.ShortSHA256Hex(in.Raw, 16)
 		scanStringInboundInput(rawBody, in, anchorH, &hasAnchor, writeAnchor, &res)
 		return res
 	}
 
 	sc := inputObjectScanner{
 		rawBody:            rawBody,
+		apiKeyID:           apiKeyID,
 		hasInputFileSubstr: strings.Contains(in.Raw, "input_file"),
 		byCallIdx:          make(map[string]int),
 		writeAnchor:        writeAnchor,
 		res:                &res,
 	}
 	if in.IsObject() {
+		res.inputItemCount = 1
+		res.inputTailDigest = codexprim.ShortSHA256Hex(in.Raw, 16)
 		sc.visitObj(in, false)
 	} else if in.IsArray() {
-		for _, item := range in.Array() {
+		items := in.Array()
+		res.inputItemCount = len(items)
+		if len(items) > 0 {
+			res.inputTailDigest = codexprim.ShortSHA256Hex(items[len(items)-1].Raw, 16)
+		}
+		for _, item := range items {
 			sc.visitObj(item, true)
 		}
 	}
@@ -153,6 +168,7 @@ func (sc *inputObjectScanner) visitObj(it gjson.Result, trackReasoning bool) {
 	}
 	sc.recordUserTurnOrContinuation(it, typ, role)
 	if obs, ok := codexprim.ParseObservedToolOutput(it, typ); ok {
+		obs.CallID = canonicalizeInboundCallID(sc.apiKeyID, obs.CallID)
 		if idx, dup := sc.byCallIdx[obs.CallID]; dup {
 			sc.res.toolOutputs[idx] = obs
 		} else {
@@ -161,24 +177,62 @@ func (sc *inputObjectScanner) visitObj(it gjson.Result, trackReasoning bool) {
 		}
 	}
 	if trackReasoning {
-		scanReasoningItem(it, typ, role, &sc.stepHasEncrypted, &sc.satisfiedCallIDs, &sc.res.missingCallIDs, &sc.res.missingMsgHashes, &sc.res.presentEncHashes)
+		scanReasoningItem(it, typ, role, sc.apiKeyID, &sc.stepHasEncrypted, &sc.satisfiedCallIDs, &sc.res.missingCallIDs, &sc.res.missingMsgHashes, &sc.res.presentEncHashes)
 	}
+}
+
+func countContentInputImages(content gjson.Result) int {
+	if !content.IsArray() {
+		return 0
+	}
+	n := 0
+	for _, part := range content.Array() {
+		if part.IsObject() && strings.TrimSpace(part.Get("type").Str) == "input_image" {
+			n++
+		}
+	}
+	return n
+}
+
+func canonicalizeInboundCallID(apiKeyID int64, rawCallID string) string {
+	cid := strings.TrimSpace(rawCallID)
+	if cid == "" || isGenuineOpenAICallID(cid) {
+		return cid
+	}
+	return canonicalForeignCallID(apiKeyID, cid)
 }
 
 func (sc *inputObjectScanner) recordUserTurnOrContinuation(it gjson.Result, typ, role string) {
 	if (typ == "" || typ == "message") && role == "user" {
-		if cleanUser := extractCleanUserContent(sc.rawBody, it.Get("content")); cleanUser != "" {
+		content := it.Get("content")
+		imgCount := countContentInputImages(content)
+		cleanUser := extractCleanUserContent(sc.rawBody, content)
+		if cleanUser != "" {
 			dig := bodyDigestSeed([]byte(cleanUser))
 			sc.res.activeTurnIdx = sc.userOrd
 			sc.res.activeTurnSeed = "uturn:" + strconv.Itoa(sc.userOrd) + ":" + dig
 			sc.res.userTurnDigests = append(sc.res.userTurnDigests, shortHex16(dig))
 			sc.userOrd++
 			sc.res.isToolContinuation = false
+			if sc.seenNonUser {
+				sc.res.numInputImages = imgCount
+				sc.seenNonUser = false
+			} else {
+				sc.res.numInputImages += imgCount
+			}
+		} else if imgCount > 0 {
+			if sc.seenNonUser {
+				sc.res.numInputImages = imgCount
+				sc.seenNonUser = false
+			} else {
+				sc.res.numInputImages += imgCount
+			}
 		}
 		return
 	}
 	isDevOrSys := (typ == "" || typ == "message") && (role == "developer" || role == "system")
 	if typ != "additional_tools" && typ != "configuration_update" && !isDevOrSys {
+		sc.seenNonUser = true
 		sc.res.isToolContinuation = isTurnContinuationItemType(typ)
 	}
 }
@@ -200,6 +254,7 @@ func isTurnContinuationItemType(typ string) bool {
 func scanReasoningItem(
 	it gjson.Result,
 	typ, role string,
+	apiKeyID int64,
 	stepHasEncrypted *bool,
 	satisfiedCallIDs *map[string]bool,
 	missingCallIDs, missingMsgHashes, presentEncHashes *[]string,
@@ -220,22 +275,29 @@ func scanReasoningItem(
 		}
 		*stepHasEncrypted = false
 	case typ == "function_call" || typ == "custom_tool_call":
-		if cid := strings.TrimSpace(it.Get("call_id").Str); cid != "" {
-			if *stepHasEncrypted {
-				if *satisfiedCallIDs == nil {
-					*satisfiedCallIDs = make(map[string]bool, 4)
-				}
-				(*satisfiedCallIDs)[cid] = true
-			} else if !slices.Contains(*missingCallIDs, cid) {
-				*missingCallIDs = append(*missingCallIDs, cid)
-			}
-		}
+		recordCallReasoningScan(canonicalizeInboundCallID(apiKeyID, it.Get("call_id").Str), *stepHasEncrypted, satisfiedCallIDs, missingCallIDs)
 	case typ == "function_call_output" || typ == "custom_tool_call_output":
-		if cid := strings.TrimSpace(it.Get("call_id").Str); cid != "" && !(*satisfiedCallIDs)[cid] && !slices.Contains(*missingCallIDs, cid) {
+		if cid := canonicalizeInboundCallID(apiKeyID, it.Get("call_id").Str); cid != "" && !(*satisfiedCallIDs)[cid] && !slices.Contains(*missingCallIDs, cid) {
 			*missingCallIDs = append(*missingCallIDs, cid)
 		}
 		*stepHasEncrypted = false
 	default:
 		*stepHasEncrypted = false
+	}
+}
+
+func recordCallReasoningScan(cid string, stepHasEncrypted bool, satisfiedCallIDs *map[string]bool, missingCallIDs *[]string) {
+	if cid == "" {
+		return
+	}
+	if stepHasEncrypted {
+		if *satisfiedCallIDs == nil {
+			*satisfiedCallIDs = make(map[string]bool, 4)
+		}
+		(*satisfiedCallIDs)[cid] = true
+		return
+	}
+	if !slices.Contains(*missingCallIDs, cid) {
+		*missingCallIDs = append(*missingCallIDs, cid)
 	}
 }

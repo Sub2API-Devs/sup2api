@@ -45,14 +45,14 @@ fn ready_banner_serializes_network_addr_and_version() {
     let tcp_val: serde_json::Value = serde_json::from_str(&tcp_raw).unwrap();
     assert_eq!(tcp_val["network"], "tcp");
     assert_eq!(tcp_val["addr"], "127.0.0.1:43210");
-    assert_eq!(tcp_val["version"], "0.179.0");
+    assert_eq!(tcp_val["version"], "0.180.0");
     assert_eq!(tcp_val["version"], env!("CARGO_PKG_VERSION"));
 
     let unix_raw = format_ready_banner("unix", "/tmp/sub2api-codex.sock").unwrap();
     let unix_val: serde_json::Value = serde_json::from_str(&unix_raw).unwrap();
     assert_eq!(unix_val["network"], "unix");
     assert_eq!(unix_val["addr"], "/tmp/sub2api-codex.sock");
-    assert_eq!(unix_val["version"], "0.179.0");
+    assert_eq!(unix_val["version"], "0.180.0");
     assert_eq!(unix_val["version"], env!("CARGO_PKG_VERSION"));
 }
 
@@ -386,7 +386,7 @@ async fn bridge_http_is_stateless_strips_sub2api_headers_and_emits_wire_tap_ndjs
             ("cookie".into(), "__cf_bm=caller_a".into()),
             ("Cookie".into(), "__oailb=caller_b".into()),
             ("x-sub2api-codex-pool-size".into(), "1".into()),
-            ("X-Sub2api-Codex-Wham-Ua".into(), "codex_cli_rs/0.179.0".into()),
+            ("X-Sub2api-Codex-Wham-Ua".into(), "codex_cli_rs/0.180.0".into()),
             (
                 "x-sub2api-codex-obs-ctx".into(),
                 r#"{"account_id":42,"proxy_fp":"0123456789abcdef","thread_id":"logical-conv-A","turn_id":"turn-1","request_kind":"turn"}"#.into(),
@@ -1699,5 +1699,312 @@ async fn ws_pending_key_propagates_across_101_rejected_and_capacity_handshake_ob
     assert!(
         turn_done.get("ws_pending_key").is_none(),
         "post-101 turn_done must not repeat handshake ws_pending_key: {turn_done}"
+    );
+}
+
+#[tokio::test]
+async fn bridge_http_turn_clients_commit_only_on_clean_sse_and_strip_tls_profile_header() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepted_srv = accepted.clone();
+    let req_seq = Arc::new(AtomicUsize::new(0));
+    let req_seq_srv = req_seq.clone();
+    let leaked_sub2api = Arc::new(AtomicUsize::new(0));
+    let leaked_srv = leaked_sub2api.clone();
+
+    // Sequence of upstream SSE responses across keep-alive / reconnected TCP sockets:
+    // 1. Clean `response.completed` -> commits turn client!
+    // 2. Clean `response.incomplete` (reusing socket #1) -> commits turn client!
+    // 3. Clean `data: [DONE]` (reusing socket #1) -> commits turn client!
+    // 4. Interrupted mid-stream close (reusing socket #1, no terminal event) -> drops turn client!
+    // 5. Next request on same turn_id MUST open fresh socket #2 (`response.failed` -> drops turn client)!
+    // 6. Next request on same turn_id MUST open fresh socket #3 (clean `response.completed`)!
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            accepted_srv.fetch_add(1, Ordering::SeqCst);
+            let seq_conn = req_seq_srv.clone();
+            let leak_conn = leaked_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let head_end = loop {
+                        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(p + 4);
+                        }
+                        match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => break None,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    };
+                    let Some(head_end) = head_end else {
+                        break;
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+                    if head.contains("x-sub2api-") {
+                        leak_conn.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:")?.trim().parse().ok())
+                        .unwrap_or(0);
+                    while buf.len() < head_end + len {
+                        match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    buf.drain(..head_end + len);
+
+                    let step = seq_conn.fetch_add(1, Ordering::SeqCst) + 1;
+                    match step {
+                        1 | 6 => {
+                            let sse = b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
+                                sse.len()
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                            let _ = sock.write_all(sse).await;
+                        }
+                        2 => {
+                            let sse = b"data: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"r2\"}}\n\n";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
+                                sse.len()
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                            let _ = sock.write_all(sse).await;
+                        }
+                        3 => {
+                            let sse = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: [DONE]\n\n";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
+                                sse.len()
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                            let _ = sock.write_all(sse).await;
+                        }
+                        4 => {
+                            let partial = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"cut\"}\n\n";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
+                                partial.len()
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                            let _ = sock.write_all(partial).await;
+                        }
+                        5 => {
+                            let failed = b"data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r5\"}}\n\n";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n",
+                                failed.len()
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                            let _ = sock.write_all(failed).await;
+                        }
+                        _ => break,
+                    }
+                }
+            });
+        }
+    });
+
+    let token = "bridge-turn-gate-token-0123456789";
+    let bridge_addr = spawn_test_bridge(token).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let spec = HttpRequestSpec {
+        method: "POST".into(),
+        url: format!("http://{up_addr}/backend-api/codex/responses"),
+        headers: vec![
+            ("content-type".into(), "application/json".into()),
+            ("x-sub2api-codex-tls-profile".into(), "rustls".into()),
+            (
+                "x-codex-turn-metadata".into(),
+                r#"{"turn_id":"turn-gated-1","request_kind":"turn"}"#.into(),
+            ),
+        ],
+        allow_private: true,
+        cookie_scope: Some("account:501".into()),
+        ..Default::default()
+    };
+    let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap());
+
+    for expected_conns in [1usize, 1, 1, 1, 2, 3] {
+        let resp = client
+            .post(format!("http://{bridge_addr}/http"))
+            .header(HEADER_BRIDGE_TOKEN, token)
+            .header(HEADER_BRIDGE_META, &meta_b64)
+            .body(r#"{"model":"gpt-6","stream":true,"input":[]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = resp.bytes().await.unwrap();
+        assert_eq!(accepted.load(Ordering::SeqCst), expected_conns);
+    }
+    assert_eq!(
+        leaked_sub2api.load(Ordering::SeqCst),
+        0,
+        "x-sub2api-codex-tls-profile must never reach upstream"
+    );
+}
+
+#[tokio::test]
+async fn bridge_frames_codex_images_json_as_sse_and_passes_errors_through() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up_listener.local_addr().unwrap();
+    let leaked_sub2api = Arc::new(AtomicUsize::new(0));
+    let leaked_cl = Arc::clone(&leaked_sub2api);
+    let call_idx = Arc::new(AtomicUsize::new(0));
+    let call_idx_cl = Arc::clone(&call_idx);
+
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = up_listener.accept().await {
+            let leaked = Arc::clone(&leaked_cl);
+            let idx = call_idx_cl.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                while let Ok(n) = sock.read(&mut tmp).await {
+                    if n == 0 {
+                        return;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head_str = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                if head_str.contains("x-sub2api-") {
+                    leaked.fetch_add(1, Ordering::SeqCst);
+                }
+                let (status_line, body): (&str, &[u8]) = match idx {
+                    0 => (
+                        "HTTP/1.1 200 OK",
+                        br#"{"created":1778832973,"background":"opaque","data":[{"b64_json":"aW1nLTE=","revised_prompt":"refined"},{"b64_json":"aW1nLTI="}],"output_format":"png","quality":"low","size":"1024x1024","usage":{"input_tokens":1474,"input_tokens_details":{"image_tokens":1457,"text_tokens":17},"output_tokens":1372,"output_tokens_details":{"image_tokens":1372,"text_tokens":0},"total_tokens":2846}}"#,
+                    ),
+                    1 => (
+                        "HTTP/1.1 429 Too Many Requests",
+                        br#"{"error":{"message":"Image rate limit","type":"usage_limit_reached"}}"#,
+                    ),
+                    _ => (
+                        "HTTP/1.1 200 OK",
+                        br#"{"created":1778832974,"data":[],"usage":{"input_tokens":52,"output_tokens":0,"total_tokens":52}}"#,
+                    ),
+                };
+                let resp = format!(
+                    "{status_line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            });
+        }
+    });
+
+    let token = "bridge-img-sse-token-0123456789";
+    let bridge_addr = spawn_test_bridge(token).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let spec = HttpRequestSpec {
+        method: "POST".into(),
+        url: format!("http://{up_addr}/backend-api/codex/images/edits"),
+        headers: vec![
+            ("content-type".into(), "application/json".into()),
+            (
+                "x-sub2api-codex-image-stream".into(),
+                "image_edit.completed".into(),
+            ),
+        ],
+        allow_private: true,
+        cookie_scope: Some("account:602".into()),
+        ..Default::default()
+    };
+    let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap());
+
+    // 1. 200 OK JSON -> converted to 200 text/event-stream SSE with two image_edit.completed events.
+    let resp_ok = client
+        .post(format!("http://{bridge_addr}/http"))
+        .header(HEADER_BRIDGE_TOKEN, token)
+        .header(HEADER_BRIDGE_META, &meta_b64)
+        .body(r#"{"model":"gpt-image-2","prompt":"add a hat","images":[]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_ok.status(), StatusCode::OK);
+    let meta_raw = URL_SAFE_NO_PAD
+        .decode(resp_ok.headers()[HEADER_BRIDGE_RESP].to_str().unwrap())
+        .unwrap();
+    let resp_meta: crate::http_client::HttpResponseMeta =
+        serde_json::from_slice(&meta_raw).unwrap();
+    assert_eq!(resp_meta.status, 200);
+    assert!(resp_meta
+        .headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v == "text/event-stream"));
+    let sse_text = String::from_utf8(resp_ok.bytes().await.unwrap().to_vec()).unwrap();
+    assert_eq!(sse_text.matches("event: image_edit.completed\n").count(), 2);
+    assert!(sse_text.contains(r#""b64_json":"aW1nLTE=""#));
+    assert!(sse_text.contains(r#""revised_prompt":"refined""#));
+    assert!(sse_text.contains(r#""b64_json":"aW1nLTI=""#));
+    assert_eq!(sse_text.matches(r#""usage":"#).count(), 1);
+    assert!(sse_text.contains(r#""input_tokens":1474"#));
+
+    // 2. 429 error -> passed straight through as 429 application/json without SSE framing.
+    let resp_err = client
+        .post(format!("http://{bridge_addr}/http"))
+        .header(HEADER_BRIDGE_TOKEN, token)
+        .header(HEADER_BRIDGE_META, &meta_b64)
+        .body(r#"{"model":"gpt-image-2","prompt":"add a hat","images":[]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_err.status(), StatusCode::OK);
+    let err_meta_raw = URL_SAFE_NO_PAD
+        .decode(resp_err.headers()[HEADER_BRIDGE_RESP].to_str().unwrap())
+        .unwrap();
+    let err_meta: crate::http_client::HttpResponseMeta =
+        serde_json::from_slice(&err_meta_raw).unwrap();
+    assert_eq!(err_meta.status, 429);
+    let err_body = String::from_utf8(resp_err.bytes().await.unwrap().to_vec()).unwrap();
+    assert!(err_body.contains("Image rate limit"));
+
+    // 3. 200 OK with empty `data: []` and top-level `usage` -> SSE `error` event preserves `usage`.
+    let resp_empty = client
+        .post(format!("http://{bridge_addr}/http"))
+        .header(HEADER_BRIDGE_TOKEN, token)
+        .header(HEADER_BRIDGE_META, &meta_b64)
+        .body(r#"{"model":"gpt-image-2","prompt":"refused","images":[]}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_empty.status(), StatusCode::OK);
+    let empty_sse = String::from_utf8(resp_empty.bytes().await.unwrap().to_vec()).unwrap();
+    assert!(empty_sse.starts_with("event: error\ndata: "));
+    let empty_json_str = empty_sse
+        .strip_prefix("event: error\ndata: ")
+        .unwrap()
+        .trim();
+    let empty_ev: serde_json::Value = serde_json::from_str(empty_json_str).unwrap();
+    assert_eq!(empty_ev["type"], "error");
+    assert_eq!(
+        empty_ev["error"]["message"],
+        "the model finished without an image"
+    );
+    assert_eq!(empty_ev["usage"]["input_tokens"], 52);
+    assert_eq!(empty_ev["usage"]["total_tokens"], 52);
+
+    assert_eq!(
+        leaked_sub2api.load(Ordering::SeqCst),
+        0,
+        "x-sub2api-codex-image-stream must never reach upstream"
     );
 }

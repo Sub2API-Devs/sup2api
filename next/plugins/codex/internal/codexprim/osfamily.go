@@ -86,7 +86,7 @@ func IsLinuxUserAgent(ua string) bool {
 	return ClassifyOSFamily(ua) == "linux"
 }
 
-// DefaultSandboxForOSFamily returns the codex-rs 0.179.0 default sandbox tag
+// DefaultSandboxForOSFamily returns the codex-rs 0.180.0 default sandbox tag
 // for an OS family ("macos" -> "seatbelt", "windows" -> "windows_sandbox",
 // "linux" -> "seccomp", else "").
 func DefaultSandboxForOSFamily(family string) string {

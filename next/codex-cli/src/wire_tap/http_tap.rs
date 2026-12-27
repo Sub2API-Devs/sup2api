@@ -8,7 +8,8 @@ use http::{header, HeaderMap};
 use super::accumulator::TurnAccumulator;
 use super::obs_ctx::ObsCtx;
 use super::sse_assembler::SseEventAssembler;
-use super::{header_trimmed, WireTap};
+use super::WireTap;
+use crate::header_order::{header_map_trimmed, TURN_STATE_HEADER};
 use crate::stream_decode::{StreamDecoder, MAX_STREAM_LINE_BUFFER_BYTES};
 
 pub struct HttpTurnTap {
@@ -22,6 +23,7 @@ pub struct HttpTurnTap {
 }
 
 impl HttpTurnTap {
+    #[cfg(test)]
     pub fn new(
         tap: WireTap,
         status: u16,
@@ -30,6 +32,33 @@ impl HttpTurnTap {
         headers_received_at: Instant,
         connect_ms: u64,
         resp_headers: &HeaderMap,
+    ) -> Option<Self> {
+        Self::new_with_rectify(
+            tap,
+            status,
+            ctx,
+            started_at,
+            started_at,
+            headers_received_at,
+            connect_ms,
+            resp_headers,
+            0,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_rectify(
+        tap: WireTap,
+        status: u16,
+        ctx: ObsCtx,
+        started_at: Instant,
+        attempt_started_at: Instant,
+        headers_received_at: Instant,
+        connect_ms: u64,
+        resp_headers: &HeaderMap,
+        retry_count: u32,
+        rectified_enc_hashes: Vec<String>,
     ) -> Option<Self> {
         if !tap.is_enabled() {
             return None;
@@ -45,8 +74,8 @@ impl HttpTurnTap {
         let is_json_body = !is_sse
             && (ct.to_ascii_lowercase().contains("application/json")
                 || !(200..300).contains(&status));
-        let turn_state = header_trimmed(resp_headers, "x-codex-turn-state");
-        let models_etag = header_trimmed(resp_headers, "x-models-etag");
+        let turn_state = header_map_trimmed(resp_headers, TURN_STATE_HEADER);
+        let models_etag = header_map_trimmed(resp_headers, "x-models-etag");
 
         Some(Self {
             tap,
@@ -55,16 +84,23 @@ impl HttpTurnTap {
             json_buf: Vec::new(),
             json_overflowed: false,
             sse_assembler: SseEventAssembler::default(),
-            acc: Some(TurnAccumulator::new(
-                "http",
-                status,
-                ctx,
-                started_at,
-                headers_received_at,
-                Some(connect_ms),
-                turn_state,
-                models_etag,
-            )),
+            acc: Some(
+                TurnAccumulator::new(
+                    "http",
+                    status,
+                    ctx,
+                    started_at,
+                    headers_received_at,
+                    Some(connect_ms),
+                    turn_state,
+                    models_etag,
+                )
+                .with_rectify_observation(
+                    attempt_started_at,
+                    retry_count,
+                    rectified_enc_hashes,
+                ),
+            ),
         })
     }
 

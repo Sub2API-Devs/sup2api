@@ -163,26 +163,23 @@ func LegacyDefaultUserAgents() []string {
 }
 
 func legacyLinuxOSRelease(content string) string {
-	var id, name, versionID string
+	var clean strings.Builder
+	clean.Grow(len(content))
 	for _, rawLine := range strings.Split(content, "\n") {
 		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		val := strings.TrimSpace(strings.Trim(strings.TrimSpace(v), `"'`))
-		switch strings.TrimSpace(k) {
-		case "ID":
-			id = strings.ToLower(val)
-		case "NAME":
-			name = val
-		case "VERSION_ID":
-			versionID = val
+		if line != "" && !strings.HasPrefix(line, "#") {
+			clean.WriteString(line)
+			clean.WriteByte('\n')
 		}
 	}
+	norm := clean.String()
+	valOf := func(key string) string {
+		v, _ := osInfoKeyValue(norm, key)
+		return strings.TrimSpace(strings.Trim(v, "'"))
+	}
+	id := strings.ToLower(valOf("ID"))
+	name := valOf("NAME")
+	versionID := valOf("VERSION_ID")
 	distro := legacyDistroLabels[id]
 	if distro == "" && strings.HasPrefix(id, "opensuse") {
 		distro = "openSUSE"

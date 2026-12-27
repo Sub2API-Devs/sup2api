@@ -10,7 +10,6 @@ import {
   DESKTOP_ORIGINATOR,
   findClientPreset,
   LINUX_DISTRO_PREFIXES,
-  normalizeOsInfoVersion,
   osInfoVersion,
   UA_CLIENT_PRESETS
 } from './presets/catalog'
@@ -45,11 +44,11 @@ describe('uaPresets', () => {
 
     expect(defaultPresetIdentity()).toEqual({
       originator: 'Codex Desktop',
-      userAgent: 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
+      userAgent: 'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
     })
     expect(defaultPresetIdentity('linux-cli')).toEqual({
       originator: 'codex-tui',
-      userAgent: 'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
+      userAgent: 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
     })
   })
 
@@ -94,11 +93,35 @@ describe('uaPresets', () => {
     }
 
     expect(formatPresetIdentity('macos-desktop', 'macos-15.5-arm64', '   ').userAgent).toBe(
-      'Codex Desktop/0.179.0 (Mac OS 15.5.0; arm64) unknown (Codex Desktop; 26.1215.22330)'
+      'Codex Desktop/0.180.0 (Mac OS 15.5.0; arm64) unknown (Codex Desktop; 26.1215.22330)'
     )
     expect(formatPresetIdentity('linux-cli', 'debian-13-x86_64', '   ').userAgent).toBe(
-      'codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
+      'codex-tui/0.180.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
     )
+  })
+
+  it('round-trips macos-cli, linux-cli, and windows-cli at 0.180.0 as active presets without falling back to legacy', () => {
+    expect(CODEX_CLI_VERSION).toBe('0.180.0')
+    for (const presetId of ['macos-cli', 'linux-cli', 'windows-cli'] as const) {
+      const preset = findClientPreset(presetId)!
+      expect(preset).toBeDefined()
+      for (const ver of preset.versions) {
+        for (const shell of preset.shells) {
+          const identity = formatPresetIdentity(presetId, ver.id, shell.token)
+          expect(identity.userAgent).toContain(`codex-tui/0.180.0 (`)
+          expect(identity.userAgent.endsWith('(codex-tui; 0.180.0)')).toBe(true)
+          const parsed = parsePresetUserAgent(identity.userAgent, identity.originator)
+          expect(parsed.mode).toBe('preset')
+          expect(parsed).toEqual({
+            mode: 'preset',
+            presetId,
+            versionId: ver.id,
+            shellToken: shell.token
+          })
+          expect(parsed.legacyVersion).toBeUndefined()
+        }
+      }
+    }
   })
 
   it('reverse-parses current and historical Desktop/CLI presets across macOS, Windows, and Linux', () => {
@@ -106,19 +129,19 @@ describe('uaPresets', () => {
     expect(parsePresetUserAgent('   ', '')).toEqual({ mode: 'empty' })
     expect(parsePresetUserAgent('', 'custom-only-originator')).toEqual({ mode: 'legacy' })
     expect(parsePresetUserAgent('my-custom-agent/2.0')).toEqual({ mode: 'legacy' })
-    expect(parsePresetUserAgent('codex_cli_rs/0.179.0 (FreeBSD 14.2; x86_64) xterm')).toEqual({ mode: 'legacy' })
+    expect(parsePresetUserAgent('codex_cli_rs/0.180.0 (FreeBSD 14.2; x86_64) xterm')).toEqual({ mode: 'legacy' })
 
     // Discontinued Linux Desktop User-Agent falls back safely to read-only legacy mode.
     expect(
       parsePresetUserAgent(
-        'Codex Desktop/0.179.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)',
+        'Codex Desktop/0.180.0 (Ubuntu 24.4.0; x86_64) unknown (Codex Desktop; 26.1215.22330)',
         'Codex Desktop'
       )
     ).toEqual({ mode: 'legacy' })
 
     expect(
       parsePresetUserAgent(
-        'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)',
+        'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)',
         'Codex Desktop'
       )
     ).toEqual({
@@ -128,7 +151,7 @@ describe('uaPresets', () => {
       shellToken: 'unknown'
     })
     expect(
-      parsePresetUserAgent('codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)')
+      parsePresetUserAgent('codex-tui/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.180.0)')
     ).toEqual({
       mode: 'preset',
       presetId: 'windows-cli',
@@ -153,8 +176,8 @@ describe('uaPresets', () => {
       legacyVersion: '0.174.0'
     })
 
-    // Historical and current codex-tui across Linux distros
-    for (const ver of ['0.174.0', '0.175.0', '0.177.3']) {
+    // Historical codex-tui across Linux distros (including 0.179.0 and future 0.x lines)
+    for (const ver of ['0.174.0', '0.175.0', '0.177.3', '0.179.0', '0.185.2', '0.210.0']) {
       expect(
         parsePresetUserAgent(`codex-tui/${ver} (Debian 13.0.0; x86_64) xterm-256color (codex-tui; ${ver})`)
       ).toEqual({
@@ -196,27 +219,76 @@ describe('uaPresets', () => {
       ['+7', '7.0.0']
     ] as const) {
       expect(osInfoVersion(raw)).toBe(want)
-      expect(normalizeOsInfoVersion(raw)).toBe(want)
     }
   })
 
-  it('classifies OS families across macOS, Windows, and 47+ Linux distros, and upgrades unpinned first-party UAs to 0.179.0', () => {
+  it('classifies OS families across macOS, Windows, and 47+ Linux distros, and upgrades unpinned first-party UAs to 0.180.0', () => {
     expect(LINUX_DISTRO_PREFIXES.length).toBeGreaterThanOrEqual(47)
-    expect(extractOSFamily('Codex Desktop/0.179.0 (mac_os 15.7.1; arm64) unknown')).toBe('macos')
-    expect(extractOSFamily('Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown')).toBe('macos')
-    expect(extractOSFamily('codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal')).toBe('windows')
-    expect(isLinuxUserAgent('Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown')).toBe(false)
+    expect(extractOSFamily('Codex Desktop/0.180.0 (mac_os 15.7.1; arm64) unknown')).toBe('macos')
+    expect(extractOSFamily('Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown')).toBe('macos')
+    expect(extractOSFamily('codex-tui/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal')).toBe('windows')
+    expect(isLinuxUserAgent('Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown')).toBe(false)
 
     for (const prefix of LINUX_DISTRO_PREFIXES) {
-      expect(isLinuxUserAgent(`codex-tui/0.179.0 (${prefix} 1.0.0; x86_64) xterm-256color`)).toBe(true)
-      expect(isLinuxUserAgent(`codex-tui/0.179.0 (${prefix.replace(/ /g, '_')} 1.0.0; x86_64) xterm-256color`)).toBe(true)
+      expect(isLinuxUserAgent(`codex-tui/0.180.0 (${prefix} 1.0.0; x86_64) xterm-256color`)).toBe(true)
+      expect(isLinuxUserAgent(`codex-tui/0.180.0 (${prefix.replace(/ /g, '_')} 1.0.0; x86_64) xterm-256color`)).toBe(true)
     }
 
-    const legacyDesktop = 'Codex Desktop/0.179.0-alpha.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
-    expect(upgradeFirstPartyUserAgent(legacyDesktop, false)).toBe(
-      'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
+    const prereleaseDesktop = 'Codex Desktop/0.180.0-alpha.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
+    expect(upgradeFirstPartyUserAgent(prereleaseDesktop, false)).toBe(
+      'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1100.1)'
     )
-    expect(upgradeFirstPartyUserAgent(legacyDesktop, true)).toBe(legacyDesktop)
+    expect(upgradeFirstPartyUserAgent(prereleaseDesktop, true)).toBe(prereleaseDesktop)
+
+    // Stored 0.179.0 Codex Desktop auto-upgrades kernel to 0.180.0 while keeping trailing 26.1215.22330 unchanged
+    const storedDesktop0179 =
+      'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
+    expect(parsePresetUserAgent(storedDesktop0179, 'Codex Desktop')).toEqual({
+      mode: 'preset',
+      presetId: 'macos-desktop',
+      versionId: 'macos-15.7.1-arm64',
+      shellToken: 'unknown',
+      legacyVersion: '0.179.0'
+    })
+    expect(upgradeFirstPartyUserAgent(storedDesktop0179, false)).toBe(
+      'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
+    )
+    expect(upgradeFirstPartyUserAgent(storedDesktop0179, true)).toBe(storedDesktop0179)
+
+    // Stored 0.179.0 codex-tui auto-upgrades both leading kernel and trailing suffix versions to 0.180.0
+    for (const [storedCli, expectedUpgraded, expectedPresetId, expectedVersionId, expectedShell] of [
+      [
+        'codex-tui/0.179.0 (Mac OS 15.7.1; arm64) Apple_Terminal/455 (codex-tui; 0.179.0)',
+        'codex-tui/0.180.0 (Mac OS 15.7.1; arm64) Apple_Terminal/455 (codex-tui; 0.180.0)',
+        'macos-cli',
+        'macos-15.7.1-arm64',
+        'Apple_Terminal/455'
+      ],
+      [
+        'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)',
+        'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)',
+        'linux-cli',
+        'ubuntu-24.04-x86_64',
+        'xterm-256color'
+      ],
+      [
+        'codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)',
+        'codex-tui/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.180.0)',
+        'windows-cli',
+        'win-10.0.26100-x86_64',
+        'WindowsTerminal'
+      ]
+    ] as const) {
+      expect(parsePresetUserAgent(storedCli, 'codex-tui')).toEqual({
+        mode: 'preset',
+        presetId: expectedPresetId,
+        versionId: expectedVersionId,
+        shellToken: expectedShell,
+        legacyVersion: '0.179.0'
+      })
+      expect(upgradeFirstPartyUserAgent(storedCli, false)).toBe(expectedUpgraded)
+      expect(upgradeFirstPartyUserAgent(storedCli, true)).toBe(storedCli)
+    }
 
     for (const orig of [
       'codex-tui',
@@ -261,7 +333,7 @@ describe('uaPresets', () => {
     expect(sanitizeShellToken('  My Term (Beta)/1.2  ')).toBe('My_Term__Beta_/1.2')
     const ident = formatPresetIdentity('macos-cli', 'macos-15.7.1-arm64', 'My Term (Beta)/1.2')
     expect(ident.userAgent).toBe(
-      'codex-tui/0.179.0 (Mac OS 15.7.1; arm64) My_Term__Beta_/1.2 (codex-tui; 0.179.0)'
+      'codex-tui/0.180.0 (Mac OS 15.7.1; arm64) My_Term__Beta_/1.2 (codex-tui; 0.180.0)'
     )
     expect(parsePresetUserAgent(ident.userAgent, ident.originator)).toEqual({
       mode: 'preset',

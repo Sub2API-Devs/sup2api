@@ -1,5 +1,5 @@
 //! Stored account credentials, JWT claim parsing, file persistence, and OAuth/PKCE/Device
-//! authentication flows for standalone CLI (`codex-rs/login` `rust-v0.179.0`).
+//! authentication flows for standalone CLI (`codex-rs/login` `rust-v0.180.0`).
 
 mod device;
 mod pkce;
@@ -75,7 +75,7 @@ pub struct StoredAccount {
     /// Persistent UUID v4 per account (never exposes hardware serials).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub installation_id: String,
-    /// Optional per-account `User-Agent` override (empty uses 0.179.0 + real host OS).
+    /// Optional per-account `User-Agent` override (empty uses 0.180.0 + real host OS).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub user_agent: String,
     /// Optional per-account `originator` override (empty uses `codex_cli_rs`).

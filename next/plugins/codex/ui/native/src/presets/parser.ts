@@ -133,7 +133,8 @@ export function sanitizeShellToken(raw?: string): string {
 
 const PRESET_UA_RE = /^(.+?)\/([^\s(/]+)\s+\(([^;()]+);\s*([^;()]+)\)(?:\s+(.+))?$/
 const CLIENT_SUFFIX_RE = /\s+\(([^;()]+);\s*(\d+(?:\.\d+)+[^()]*)\)$/
-const RECOGNIZED_KERNEL_VER_RE = /^0\.17[0-9]\.\d+(?:-(?:alpha|beta|rc)\.[0-9A-Za-z.-]+)?$/
+const RECOGNIZED_KERNEL_VER_RE =
+  /^0\.(?:1[7-9]\d|[2-9]\d\d|[1-9]\d{3,})\.\d+(?:-(?:alpha|beta|rc)\.[0-9A-Za-z.-]+)?$/
 const RECOGNIZED_DESKTOP_SUFFIX_VER_RE = /^26\.\d+(?:\.\d+)*[^()]*$/
 
 interface ParsedKindAndLegacy {
@@ -152,7 +153,10 @@ function parseDesktopOriginatorAndSuffix(
   const suffixClient = suffix[1].trim()
   const suffixVer = suffix[2].trim()
   const validSuffixVer =
-    RECOGNIZED_DESKTOP_SUFFIX_VER_RE.test(suffixVer) || RECOGNIZED_KERNEL_VER_RE.test(suffixVer)
+    suffixVer === CODEX_DESKTOP_SUFFIX_VERSION ||
+    suffixVer === CODEX_CLI_VERSION ||
+    RECOGNIZED_DESKTOP_SUFFIX_VER_RE.test(suffixVer) ||
+    RECOGNIZED_KERNEL_VER_RE.test(suffixVer)
   if (suffixClient !== DESKTOP_ORIGINATOR || !validSuffixVer) return null
 
   let legacyVersion: string | undefined
@@ -175,7 +179,8 @@ function parseCliOriginatorAndSuffix(
   const suffixClient = suffix[1].trim()
   const suffixVer = suffix[2].trim()
   const validClient = suffixClient === CLI_ORIGINATOR || suffixClient === LEGACY_CLI_ORIGINATOR
-  if (!validClient || !RECOGNIZED_KERNEL_VER_RE.test(suffixVer)) return null
+  const validSuffixVer = suffixVer === CODEX_CLI_VERSION || RECOGNIZED_KERNEL_VER_RE.test(suffixVer)
+  if (!validClient || !validSuffixVer) return null
 
   let legacyVersion: string | undefined
   if (verStr !== CODEX_CLI_VERSION) {

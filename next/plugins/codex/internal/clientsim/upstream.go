@@ -100,13 +100,8 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 		routingOverride = svc.AccountRoutingOverride(accountID)
 	}
 	shaped, err := wiredisguise.ShapeRequest(rawBody, env, ids, agent, wiredisguise.ShapeOptions{
-		InboundHeaders: inboundHeaders,
-		Auth: wiredisguise.HeaderAuthInput{
-			AccessToken:            req.Credentials.AccessToken,
-			ChatGPTAccountID:       req.Credentials.ChatGPTAccountID,
-			IsFedRAMP:              account.IsFedRAMP(req.Credentials.IDToken),
-			AccountRoutingOverride: routingOverride,
-		},
+		InboundHeaders:     inboundHeaders,
+		Auth:               buildHeaderAuth(req.Credentials, routingOverride),
 		CookieHeader:       cookieHeader,
 		ObsCtxHeader:       obsHeader,
 		WSMaxConns:         settings.EffectiveWSMaxConnections(),
@@ -216,23 +211,27 @@ func (s *Simulator) prepareAndBackfillUpstream(
 	}
 	bareSess, hdrSess := splitPooledSessionID(prep.PoolDecision.SessionID)
 	ids = wiredisguise.ApplyResolvedLineage(ids, wiredisguise.LineageOverride{
-		LogicalThreadID:       logicalThr,
-		ThreadID:              prep.PoolDecision.ThreadID,
-		SessionID:             bareSess,
-		HeaderSessionID:       hdrSess,
-		MinWindowNumber:       prep.MinWindowNumber,
-		LockedHistoryInit:     prep.LockedHistoryInit,
-		TurnID:                prep.PoolDecision.TurnID,
-		RootTurnID:            prep.PoolDecision.RootTurnID,
-		ParentThreadID:        prep.PoolDecision.ParentThreadID,
-		ParentTurnID:          prep.PoolDecision.ParentTurnID,
-		Subagent:              cmp.Or(prep.PoolDecision.BorrowedSubagent, ids.Subagent),
-		TurnIDMap:             prep.PoolDecision.TurnIDMap,
-		TurnHistory:           prep.TurnHistory,
-		ReplayTurnState:       prep.ReplayTurnState,
-		WSObsCtx:              wsObsMeta,
-		ReasoningCacheChecked: prep.ReasoningCacheChecked,
-		ReasoningIDsByEncHash: prep.ReasoningIDsByEncHash,
+		LogicalThreadID:           logicalThr,
+		ThreadID:                  prep.PoolDecision.ThreadID,
+		SessionID:                 bareSess,
+		HeaderSessionID:           hdrSess,
+		MinWindowNumber:           prep.MinWindowNumber,
+		ResetWindowZero:           prep.ResetWindowZero,
+		LockedHistoryInit:         prep.LockedHistoryInit,
+		TurnID:                    prep.PoolDecision.TurnID,
+		RootTurnID:                prep.PoolDecision.RootTurnID,
+		ParentThreadID:            prep.PoolDecision.ParentThreadID,
+		ParentTurnID:              prep.PoolDecision.ParentTurnID,
+		Subagent:                  cmp.Or(prep.PoolDecision.BorrowedSubagent, ids.Subagent),
+		TurnIDMap:                 prep.PoolDecision.TurnIDMap,
+		TurnHistory:               prep.TurnHistory,
+		ReplayTurnState:           prep.ReplayTurnState,
+		WSObsCtx:                  wsObsMeta,
+		ReasoningCacheChecked:     prep.ReasoningCacheChecked,
+		ReasoningIDsByEncHash:     prep.ReasoningIDsByEncHash,
+		PredecessorResponseIDs:    prep.PredecessorResponseIDs,
+		HasPredecessorResponseIDs: prep.HasPredecessorResponseIDs,
+		GuardianParentResponseOK:  prep.GuardianParentResponseOK,
 	})
 	if !env.IsPrewarm && !env.IsProbe && !prep.Meta.AuxHelper && env.HasMissingReasoningTargets {
 		if patched := svc.BackfillReasoningContext(
@@ -248,52 +247,16 @@ func (s *Simulator) prepareAndBackfillUpstream(
 	return rawBody, ids, prep.CookieHeader, obsHeader, wsMaxConnsOverride, prep.Meta
 }
 
-func syncDispatchedTurnFields(
-	svc *bgtelemetry.Service,
-	accountID int64,
-	env wiredisguise.InboundEnvelope,
-	ids wiredisguise.TurnIdentity,
-	info wiredisguise.BodyInfo,
-	prepMeta simstate.PreparedMeta,
-) {
-	syncReqKind := cmp.Or(info.RequestKind, prepMeta.EffectiveRequestKind)
-	if prepMeta.AuxHelper && prepMeta.EffectiveRequestKind != "" {
-		syncReqKind = prepMeta.EffectiveRequestKind
-	}
-	if env.IsProbe {
-		syncReqKind = "probe"
-	}
-	svc.SyncActiveTurn(
-		accountID,
-		cmp.Or(ids.LogicalThreadID, ids.ThreadID),
-		ids.ThreadID,
-		ids.TurnID,
-		info.Model,
-		info.ServiceTier,
-		info.ReasoningEffort,
-		info.ReasoningSummary,
-		syncReqKind,
-		prepMeta.AuxHelper,
-	)
-}
-
 func buildFinalUpstream(req UpstreamInput, shaped wiredisguise.ShapedRequest, targetURL, clientProto, reqModel string) *pluginsdk.Upstream {
 	method := http.MethodPost
 	if req.WebSocket {
 		method = http.MethodGet
 	}
-	u := pluginsdk.NewUpstream(method, targetURL)
-	u.HeaderMap(shaped.Headers)
-	for _, name := range wiredisguise.PassHeaders {
-		if shaped.Headers[name] == "" {
-			u.RemoveHeader(name)
-		}
-	}
 	var upModel string
 	if clientProto != wiredisguise.ProtocolImages {
 		upModel = cmp.Or(req.UpstreamModel, reqModel)
 	}
-	return u.Body(shaped.Body).Model(upModel)
+	return newDisguisedUpstream(method, targetURL, shaped.Headers, shaped.Body, upModel)
 }
 
 func (s *Simulator) defaultUpstreamURL(ws bool) string {

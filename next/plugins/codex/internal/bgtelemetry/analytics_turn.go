@@ -40,6 +40,7 @@ type TurnAnalyticsInput struct {
 	ToolRecords          []simstate.PendingToolRecord
 	WebSearchCalls       []simstate.ObservedWebSearchCall
 	ImageGenCalls        []simstate.ObservedImageGenCall
+	TurnWireConfig
 }
 
 func buildAppServerClientMeta(p persona.Persona, omitExperimental bool) AppServerClientMetadata {
@@ -73,20 +74,19 @@ func buildRuntimeMeta(p persona.Persona) RuntimeMetadata {
 	}
 }
 
-// BuildThreadInitializedPayload serializes a single codex_thread_initialized TrackEventsRequest.
-func BuildThreadInitializedPayload(
+// BuildThreadInitializedPayloadWithMode serializes a codex_thread_initialized event with initialization_mode and forked_from_thread_id.
+func BuildThreadInitializedPayloadWithMode(
 	p persona.Persona,
-	threadID, sessionID, model, rawThreadSource, parentThreadID, subagent string,
+	threadID, sessionID, model, rawThreadSource, parentThreadID, subagent, rawInitMode, forkedFromThreadID string,
 	isSubagent bool,
 	createdAtSec uint64,
 ) ([]byte, error) {
 	effSub := isSubagent || strings.TrimSpace(subagent) != ""
 	threadSrc := persona.ResolveAnalyticsThreadSource(rawThreadSource, subagent, effSub)
 	subSrc := persona.ResolveAnalyticsSubagentSource(rawThreadSource, subagent, effSub)
-	var parentPtr *string
-	if pt := strings.TrimSpace(parentThreadID); pt != "" {
-		parentPtr = &pt
-	}
+	parentPtr := optionalTrimmedPtr(parentThreadID, false)
+	forkedPtr := optionalTrimmedPtr(forkedFromThreadID, false)
+	initMode := normalizeThreadInitializationMode(rawInitMode, forkedFromThreadID)
 	ev := TrackEventEnvelope{
 		EventType: EventThreadInitialized,
 		EventParams: ThreadInitializedEventParams{
@@ -98,10 +98,10 @@ func BuildThreadInitializedPayload(
 			Ephemeral:          false,
 			IsWorktree:         nil,
 			ThreadSource:       threadSrc,
-			InitializationMode: "new",
+			InitializationMode: initMode,
 			SubagentSource:     subSrc,
 			ParentThreadID:     parentPtr,
-			ForkedFromThreadID: nil,
+			ForkedFromThreadID: forkedPtr,
 			CreatedAt:          createdAtSec,
 		},
 	}
@@ -155,13 +155,14 @@ func BuildTurnEventsPayload(in TurnAnalyticsInput, obs BridgeWireObservation) ([
 
 	startedAtMs, completedAtMs, durMs, durPtr, startedSec, completedSec := computeTurnTimings(in, obs)
 	statusStr, errKindPtr, turnErrVal, httpStatusPtr := resolveAnalyticsTurnOutcome(obs)
+	usageLimitWinPtr := resolveUsageLimitWindowMinutes(in, obs, errKindPtr)
 
 	isStandaloneCompact := !obs.CompactionCompleted &&
 		(strings.EqualFold(obs.RequestKind, "compact") || strings.EqualFold(in.RequestKind, "compact"))
 	isCompaction := obs.CompactionCompleted || isStandaloneCompact ||
 		strings.EqualFold(obs.RequestKind, "compaction") || strings.EqualFold(in.RequestKind, "compaction")
 
-	samplingMs, compactionMs, overheadMs := computeSamplingBreakdown(in, obs, durMs, isCompaction)
+	timingParams := buildConservedTurnTiming(in, obs, completedAtMs, durMs, durPtr, startedSec, completedSec, isCompaction)
 	rawToolRecords := coalesceToolRecords(in, obs, startedAtMs, completedAtMs)
 	sanitizedTools := sanitizeToolsObservation(obs.Tools, obs.ObservedTools, rawToolRecords)
 	toolRecords := filterReportableToolRecords(rawToolRecords)
@@ -170,7 +171,9 @@ func BuildTurnEventsPayload(in TurnAnalyticsInput, obs BridgeWireObservation) ([
 
 	triggerPtr := persona.ResolveAnalyticsTurnTrigger(in.Persona, effSub, in.RequestKind, in.ThreadSource)
 	workspaceKindPtr := persona.ResolveAnalyticsWorkspaceKind(in.Persona, effSub, in.RequestKind, in.ThreadSource)
-	sandboxPolicy, collabMode := "workspace_write", "default"
+	sandboxPolicy, sandboxNet, approvalPolicy, approvalsReviewer, granularCfg := resolveTurnApprovalAndSandbox(in, effSub)
+	collabMode := "default"
+	initMode := normalizeThreadInitializationMode(in.InitializationMode, in.ForkedFromThreadID)
 	multiAgentVer := cmp.Or(strings.TrimSpace(in.MultiAgentVersion), simstate.MultiAgentVersionForModel(in.Model))
 	steerZero := 0
 	emptyPlugins := []string{}
@@ -182,29 +185,32 @@ func BuildTurnEventsPayload(in TurnAnalyticsInput, obs BridgeWireObservation) ([
 			ThreadID: in.ThreadID, SessionID: sessID, TurnID: in.TurnID,
 			ActivePluginIDsAtTurnStart: &emptyPlugins, RootTurnID: rootPtr, TurnTrigger: triggerPtr,
 			AppServerClient: appClient, Runtime: rtMeta, ThreadSource: threadSrc,
-			InitializationMode: "new", SubagentSource: subSrc, ParentThreadID: parentPtr,
+			InitializationMode: initMode, SubagentSource: subSrc, ParentThreadID: parentPtr,
 		},
 		TurnConfigParams: TurnConfigParams{
 			Model: modelPtr, ModelProvider: "openai", SandboxPolicy: &sandboxPolicy,
 			ReasoningEffort: effortPtr, ReasoningSummary: summaryPtr,
-			ServiceTier:    cmp.Or(strings.TrimSpace(in.ServiceTier), "default"),
-			ApprovalPolicy: "on-request", ApprovalsReviewer: "user",
-			MultiAgentVersion: multiAgentVer, CollaborationMode: &collabMode,
-			WorkspaceKind: workspaceKindPtr, ImagePreparations: []ImagePreparationMetadata{},
-			IsFirstTurn: in.IsFirstTurn,
+			ServiceTier:            cmp.Or(strings.TrimSpace(in.ServiceTier), "default"),
+			ApprovalPolicy:         approvalPolicy,
+			GranularApprovalConfig: granularCfg,
+			ApprovalsReviewer:      approvalsReviewer,
+			MultiAgentVersion:      multiAgentVer,
+			SandboxNetworkAccess:   sandboxNet,
+			WindowsMXCOptOut:       in.WindowsMXCOptOut,
+			CollaborationMode:      &collabMode,
+			WorkspaceKind:          workspaceKindPtr,
+			NumInputImages:         max(in.NumInputImages, 0),
+			ImagePreparations:      []ImagePreparationMetadata{},
+			IsFirstTurn:            in.IsFirstTurn,
 		},
 		TurnOutcomeParams: TurnOutcomeParams{
 			Status: &statusStr, TurnError: turnErrVal, CodexErrorKind: errKindPtr,
-			CodexErrorHTTPStatusCode: httpStatusPtr, SteerCount: &steerZero,
+			CodexErrorHTTPStatusCode: httpStatusPtr, UsageLimitWindowMinutes: usageLimitWinPtr,
+			SteerCount: &steerZero,
 		},
 		TurnToolCountsParams: toolCounts,
 		TurnTokenUsageParams: tokCounts,
-		TurnTimingParams: TurnTimingParams{
-			SamplingMs: samplingMs, CompactionMs: compactionMs,
-			BetweenSamplingOverheadMs: overheadMs, ToolBlockingMs: in.ToolBlockingMs,
-			SamplingRequestCount: cmp.Or(in.SamplingRequestCount, uint32(1)),
-			DurationMs:           durPtr, StartedAt: &startedSec, CompletedAt: &completedSec,
-		},
+		TurnTimingParams:     timingParams,
 	}
 
 	ctx := toolBuildContext{
@@ -215,7 +221,7 @@ func BuildTurnEventsPayload(in TurnAnalyticsInput, obs BridgeWireObservation) ([
 	}
 	events := make([]TrackEventEnvelope, 0, 3+len(toolRecords))
 	if isCompaction {
-		events = append(events, buildCompactionEvent(ctx, isStandaloneCompact, errKindPtr, httpStatusPtr, compCachedTok, compWriteTok, startedSec, completedSec))
+		events = append(events, buildCompactionEvent(ctx, isStandaloneCompact, errKindPtr, httpStatusPtr, usageLimitWinPtr, compCachedTok, compWriteTok, startedSec, completedSec))
 	}
 	events = appendToolDetailEvents(events, toolRecords, ctx)
 	events = appendWebSearchEvents(events, ctx)
@@ -233,15 +239,10 @@ func computeSamplingBreakdown(in TurnAnalyticsInput, obs BridgeWireObservation, 
 	if obs.DurationMs != nil && *obs.DurationMs >= 0 {
 		stepDur = uint64(*obs.DurationMs)
 	}
-	samplingMs = stepDur
-	if obs.WSTiming != nil && obs.WSTiming.OverheadMs != nil && *obs.WSTiming.OverheadMs >= 0 {
-		overheadMs = uint64(*obs.WSTiming.OverheadMs)
-		if samplingMs > overheadMs {
-			samplingMs -= overheadMs
-		}
-	}
 	if isCompaction && !obs.CompactionCompleted {
-		compactionMs, samplingMs = samplingMs, 0
+		compactionMs = stepDur
+	} else {
+		samplingMs = stepDur
 	}
 	return
 }
@@ -275,7 +276,7 @@ func buildTurnTokenUsage(u *simstate.UsageObservation) (TurnTokenUsageParams, *i
 }
 
 func buildCompactionEvent(
-	ctx toolBuildContext, isStandalone bool, errKindPtr *string, httpStatusPtr *int,
+	ctx toolBuildContext, isStandalone bool, errKindPtr *string, httpStatusPtr, usageLimitWinPtr *int,
 	compCachedTok, compWriteTok *int64, startedSec, completedSec uint64,
 ) TrackEventEnvelope {
 	compStatus := "completed"
@@ -299,6 +300,7 @@ func buildCompactionEvent(
 			Trigger: compTrigger, Reason: compReason, Implementation: "responses_compaction_v2",
 			Phase: compPhase, Strategy: "memento", Status: compStatus,
 			CodexErrorKind: errKindPtr, CodexErrorHTTPStatusCode: httpStatusPtr,
+			UsageLimitWindowMinutes:   usageLimitWinPtr,
 			ActiveContextTokensBefore: beforeTok, ActiveContextTokensAfter: afterTok,
 			CachedInputTokens: compCachedTok, CacheWriteInputTokens: compWriteTok,
 			StartedAt: startedSec, CompletedAt: completedSec, DurationMs: ctx.durPtr,

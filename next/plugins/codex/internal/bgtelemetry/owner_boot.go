@@ -15,8 +15,9 @@ func (o *OwnerSupervisor) runAccountOwnerLoop(w *accountWorker) {
 	ticker := time.NewTicker(checkInterval)
 	defer ticker.Stop()
 
+	ensureWorkerIntervalMs(&w.otlpDueMs, o.otlpInterval)
 	lastOTLPMs := o.store.NowMs()
-	if w.hasPendingWake() && o.runOwnerStepWithSeq(w, &lastOTLPMs, true) {
+	if w.hasPendingWake() && o.runOwnerStepWithSeq(w, &lastOTLPMs) {
 		return
 	}
 	for {
@@ -27,11 +28,11 @@ func (o *OwnerSupervisor) runAccountOwnerLoop(w *accountWorker) {
 		case <-w.stopCh:
 			return
 		case <-keepDone:
-			if o.runOwnerStepWithSeq(w, &lastOTLPMs, false) {
+			if o.runOwnerStepWithSeq(w, &lastOTLPMs) {
 				return
 			}
 		case ack := <-w.wakeCh:
-			stop := o.runOwnerStepWithSeq(w, &lastOTLPMs, true)
+			stop := o.runOwnerStepWithSeq(w, &lastOTLPMs)
 			if ack != nil {
 				close(ack)
 			}
@@ -39,16 +40,16 @@ func (o *OwnerSupervisor) runAccountOwnerLoop(w *accountWorker) {
 				return
 			}
 		case <-ticker.C:
-			if o.runOwnerStepWithSeq(w, &lastOTLPMs, false) {
+			if o.runOwnerStepWithSeq(w, &lastOTLPMs) {
 				return
 			}
 		}
 	}
 }
 
-func (o *OwnerSupervisor) runOwnerStepWithSeq(w *accountWorker, lastOTLPMs *int64, forceCheck bool) bool {
+func (o *OwnerSupervisor) runOwnerStepWithSeq(w *accountWorker, lastOTLPMs *int64) bool {
 	seq := w.currentWakeSeq()
-	stop := o.stepAccountOwner(o.bgCtx, w, lastOTLPMs, forceCheck)
+	stop := o.stepAccountOwner(o.bgCtx, w, lastOTLPMs)
 	w.markWakeDone(seq)
 	return stop
 }
@@ -170,11 +171,11 @@ func (o *OwnerSupervisor) flushPendingPersonaShards(ctx context.Context, account
 	}
 }
 
-// runColdBootHandshakes executes codex-rs 0.179.0 background boot handshakes under w.keepCtx ([P2] F-13):
+// runColdBootHandshakes executes codex-rs 0.180.0 background boot handshakes under w.keepCtx ([P2] F-13):
 //   - Step 0: wham/accounts/check (WhamUserAgent, no originator)
 //   - Step 1: [if IsManagedConfigPlan] wham/config/bundle (trigger="startup")
 //   - Step 2: codex/models (purpose = ColdBootModelsPurpose(auth.Persona) [P1-4])
-//   - Step 3: wham/settings/user
+//   - Step 3: wham/statsig/bootstrap (default-enabled statsig_gates; 60s retry backoff on failure without blocking boot)
 //   - Step 4: [if codex-tui && !FedRAMP] wham/security-setup (3s non-aborting startup prefetch)
 func (o *OwnerSupervisor) runColdBootHandshakes(ctx context.Context, accountID int64, auth accountAuthSnapshot, st ClientState) {
 	leaseCtx, cancelLease := o.deriveLeaseContext(ctx, o.lookupWorker(accountID))
@@ -232,9 +233,8 @@ func (o *OwnerSupervisor) runColdBootHandshakes(ctx context.Context, accountID i
 			})
 		},
 		func() bool {
-			return st.SettingsFetched || o.runBootStep(bootKeepCtx, accountID, func() bool {
-				abort, _ := o.fetchUserSettingsBackground(bootKeepCtx, accountID, auth, &st)
-				return !abort
+			return o.runBootStep(bootKeepCtx, accountID, func() bool {
+				return !o.ensureStatsigBootstrappedBackground(bootKeepCtx, accountID, auth, &st)
 			})
 		},
 		func() bool {
@@ -252,12 +252,13 @@ func (o *OwnerSupervisor) runColdBootHandshakes(ctx context.Context, accountID i
 	}
 	doneMs := o.store.NowMs()
 	_, _ = o.auth.MutateClientState(bootKeepCtx, accountID, simstate.BroadcastEventClientStateSync, func(cur *ClientState, _ bool) bool {
-		untilMs := doneMs + DefaultProcessResidencyTTL.Milliseconds()
-		if cur.BootCompleted && cur.ProcessResidentUntilMs >= untilMs && (pHash == "" || cur.PersonaHash == pHash) {
+		if cur.BootCompleted && cur.ProcessResidentUntilMs > 0 && (pHash == "" || cur.PersonaHash == pHash) {
 			return false
 		}
 		cur.BootCompleted = true
-		cur.ProcessResidentUntilMs = max(cur.ProcessResidentUntilMs, untilMs)
+		if cur.ProcessResidentUntilMs <= 0 {
+			cur.ProcessResidentUntilMs = doneMs + residencyDurationWithJitter(accountID, doneMs)
+		}
 		if pHash != "" {
 			cur.PersonaHash = pHash
 		}
@@ -280,7 +281,9 @@ func (o *OwnerSupervisor) recordColdBootProcessStart(ctx context.Context, accoun
 		if cur.BootedAtMs == 0 {
 			cur.BootedAtMs = nowMs
 		}
-		cur.ProcessResidentUntilMs = nowMs + DefaultProcessResidencyTTL.Milliseconds()
+		if cur.ProcessResidentUntilMs <= 0 {
+			cur.ProcessResidentUntilMs = nowMs + residencyDurationWithJitter(accountID, nowMs)
+		}
 		if pHash != "" {
 			cur.PersonaHash = pHash
 		}

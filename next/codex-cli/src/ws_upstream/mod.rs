@@ -1,5 +1,5 @@
 //! Upstream Responses WebSocket handshake preparation, per-account connection slots,
-//! and TLS configuration aligned with `codex-rs` `rust-v0.179.0`.
+//! and TLS configuration aligned with `codex-rs` `rust-v0.180.0`.
 
 mod dialer;
 
@@ -25,8 +25,8 @@ pub(crate) use dialer::{connect_happy_eyeballs, tunnel, ProxyEndpoint, HAPPY_EYE
 
 use crate::custom_ca::{cached_custom_ca, ensure_rustls_crypto_provider};
 use crate::header_order::{
-    is_foreign_client_sdk_header, is_internal_sub2api_header, order_headers, WS_HEADER_ORDER,
-    WS_UNKNOWN_AFTER,
+    header_map_trimmed, is_foreign_client_sdk_header, is_internal_sub2api_header, order_headers,
+    TURN_STATE_HEADER, WS_HEADER_ORDER, WS_UNKNOWN_AFTER,
 };
 use crate::http_client::{response_headers_vec, HttpRequestSpec, HttpResponseMeta};
 use crate::net_policy::{normalize_proxy_url, validate_url_policy};
@@ -36,7 +36,6 @@ use crate::scope::resolve_account_scope;
 pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const X_CODEX_WEBSOCKET_MAX_MESSAGE_BYTES_HEADER: &str =
     "x-codex-websocket-max-message-bytes";
-pub(crate) const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
 
 /// Internal handshake header carrying the plugin's per-account connection cap.
 pub(crate) const WS_MAX_CONNS_HEADER: &str = "x-sub2api-codex-ws-max-conns";
@@ -114,7 +113,7 @@ fn is_dropped_ws_header(name: &str) -> bool {
             | "proxy-connection"
             | "proxy-authorization"
             | "cookie"
-            | X_CODEX_TURN_STATE_HEADER
+            | TURN_STATE_HEADER
     ) || name.starts_with("sec-websocket-")
         || is_internal_sub2api_header(name)
         || is_foreign_client_sdk_header(name)
@@ -348,19 +347,9 @@ pub(crate) fn max_message_bytes(headers: &HeaderMap) -> Option<usize> {
 }
 
 pub(crate) fn handshake_turn_state(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(X_CODEX_TURN_STATE_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    header_map_trimmed(headers, TURN_STATE_HEADER)
 }
 
 pub(crate) fn handshake_models_etag(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("x-models-etag")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    header_map_trimmed(headers, "x-models-etag")
 }

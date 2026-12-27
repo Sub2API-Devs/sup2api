@@ -23,17 +23,18 @@ import (
 )
 
 type accountAuthSnapshot struct {
-	AccessToken      string          `json:"access_token"`
-	TokenGeneration  uint64          `json:"token_gen,omitempty"`
-	IssuedAtSec      int64           `json:"iat_sec,omitempty"`
-	ExpiresAtSec     int64           `json:"exp_sec,omitempty"`
-	SavedAtMs        int64           `json:"saved_at_ms,omitempty"`
-	ChatGPTAccountID string          `json:"chatgpt_account_id,omitempty"`
-	InstallationID   string          `json:"installation_id,omitempty"`
-	FedRAMP          bool            `json:"fedramp,omitempty"`
-	ProxyURL         string          `json:"proxy_url,omitempty"`
-	ProxyFP          string          `json:"proxy_fp,omitempty"`
-	Persona          persona.Persona `json:"persona"`
+	AccessToken         string          `json:"access_token"`
+	TokenGeneration     uint64          `json:"token_gen,omitempty"`
+	IssuedAtSec         int64           `json:"iat_sec,omitempty"`
+	ExpiresAtSec        int64           `json:"exp_sec,omitempty"`
+	SavedAtMs           int64           `json:"saved_at_ms,omitempty"`
+	ChatGPTAccountID    string          `json:"chatgpt_account_id,omitempty"`
+	InstallationID      string          `json:"installation_id,omitempty"`
+	FedRAMP             bool            `json:"fedramp,omitempty"`
+	PinUserAgentVersion bool            `json:"pin_ua_ver,omitempty"`
+	ProxyURL            string          `json:"proxy_url,omitempty"`
+	ProxyFP             string          `json:"proxy_fp,omitempty"`
+	Persona             persona.Persona `json:"persona"`
 }
 
 func newAccountAuthSnapshot(
@@ -170,24 +171,19 @@ type AuthSync struct {
 	pluginIdentSet    bool
 }
 
+func resolveTelemetryPersona(userAgent, originator, officialVersion string, pinVersion bool) persona.Persona {
+	targetVer := cmp.Or(strings.TrimSpace(officialVersion), persona.OfficialVersion)
+	return persona.ResolvePersona(persona.UpgradeFirstPartyUserAgentTo(userAgent, targetVer, pinVersion), originator, targetVer)
+}
+
 func newAuthSync(
-	store *kvstore.Store,
-	shards *ShardBuffer,
-	turns *TurnRecordStore,
-	sender *AsyncSender,
-	officialVersion string,
-	shuttingDown *atomic.Bool,
-	ensureStarted func(),
+	store *kvstore.Store, shards *ShardBuffer, turns *TurnRecordStore, sender *AsyncSender,
+	officialVersion string, shuttingDown *atomic.Bool, ensureStarted func(),
 ) *AuthSync {
 	return &AuthSync{
-		store:           store,
-		shards:          shards,
-		turns:           turns,
-		sender:          sender,
-		officialVersion: officialVersion,
-		shuttingDown:    shuttingDown,
-		ensureStarted:   ensureStarted,
-		memo:            make(map[int64]savedAuthDigest),
+		store: store, shards: shards, turns: turns, sender: sender,
+		officialVersion: officialVersion, shuttingDown: shuttingDown,
+		ensureStarted: ensureStarted, memo: make(map[int64]savedAuthDigest),
 	}
 }
 
@@ -274,7 +270,12 @@ func (a *AuthSync) LoadFreshClientAuth(ctx context.Context, accountID int64) (ac
 		return accountAuthSnapshot{}, false
 	}
 	snap.ensureClaims()
-	snap.Persona.ProxyURL = cmp.Or(snap.Persona.ProxyURL, snap.ProxyURL)
+	proxyURL := cmp.Or(snap.Persona.ProxyURL, snap.ProxyURL)
+	targetVer := cmp.Or(strings.TrimSpace(a.officialVersion), persona.OfficialVersion)
+	if !snap.PinUserAgentVersion && snap.Persona.AppVersion != "" && snap.Persona.AppVersion != targetVer {
+		snap.Persona = resolveTelemetryPersona(snap.Persona.UserAgent, snap.Persona.Originator, targetVer, false)
+	}
+	snap.Persona.ProxyURL = proxyURL
 	return snap, true
 }
 

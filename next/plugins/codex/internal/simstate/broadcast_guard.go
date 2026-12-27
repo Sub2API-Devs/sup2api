@@ -3,8 +3,6 @@ package simstate
 import (
 	"encoding/json"
 	"strings"
-
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/kvstore"
 )
 
 type metaRevProbe struct {
@@ -18,12 +16,6 @@ type poolSeqProbe struct {
 
 type stateGenProbe struct {
 	TokenGeneration uint64 `json:"token_gen"`
-}
-
-// MakeBroadcastAcceptor returns the monotonic broadcast validator callback
-// wired into kvstore.Config.AcceptBroadcast ([P1] F-03).
-func MakeBroadcastAcceptor() kvstore.AcceptBroadcastFunc {
-	return AcceptBroadcast
 }
 
 // AcceptBroadcast rejects out-of-order or stale cluster Pub/Sub payloads before

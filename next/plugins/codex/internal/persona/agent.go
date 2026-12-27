@@ -104,17 +104,24 @@ func FirstPartyOriginatorFromUserAgent(ua string) string {
 // UpgradeFirstPartyUserAgent advances older or prerelease first-party Codex
 // User-Agents to OfficialVersion unless pinned is true, preserving CalVer suffixes.
 func UpgradeFirstPartyUserAgent(ua string, pinned bool) string {
+	return UpgradeFirstPartyUserAgentTo(ua, OfficialVersion, pinned)
+}
+
+// UpgradeFirstPartyUserAgentTo advances older or prerelease first-party Codex
+// User-Agents to targetVersion unless pinned is true, preserving CalVer suffixes.
+func UpgradeFirstPartyUserAgentTo(ua, targetVersion string, pinned bool) string {
+	target := cmp.Or(strings.TrimSpace(targetVersion), OfficialVersion)
 	if pinned {
 		return ua
 	}
 	orig, ver, sys, term, suffix, ok := codexprim.ParseOfficialUserAgent(ua)
-	if !ok || !IsFirstPartyOriginator(orig) || !isOlderOrPrereleaseCodexVersion(ver, OfficialVersion) {
+	if !ok || !IsFirstPartyOriginator(orig) || !isOlderOrPrereleaseCodexVersion(ver, target) {
 		return ua
 	}
-	out := orig + "/" + OfficialVersion + " (" + sys + ") " + term
+	out := orig + "/" + target + " (" + sys + ") " + term
 	if suffix != "" {
 		if client, cver, hasSemi := strings.Cut(suffix, ";"); hasSemi && strings.TrimSpace(cver) == ver {
-			out += " (" + strings.TrimSpace(client) + "; " + OfficialVersion + ")"
+			out += " (" + strings.TrimSpace(client) + "; " + target + ")"
 		} else {
 			out += " (" + suffix + ")"
 		}

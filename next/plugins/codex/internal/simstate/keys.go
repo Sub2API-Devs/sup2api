@@ -54,11 +54,14 @@ const (
 	BroadcastEventThreadStateSync  = "thread_state_sync"
 	BroadcastEventClientStateSync  = "client_state_sync"
 	BroadcastEventWSLeaseSync      = "ws_lease_sync"
+
+	// PrefixClientState is the KV key prefix for per-account client runtime state (`cli:state:<acct_id>`).
+	PrefixClientState = "cli:state:"
 )
 
 // KeyClientState formats `cli:state:<acct_id>`.
 func KeyClientState(accountID int64) string {
-	return "cli:state:" + strconv.FormatInt(accountID, 10)
+	return PrefixClientState + strconv.FormatInt(accountID, 10)
 }
 
 // KeyCookiesAccountPrefix formats `cli:cookies:<acct_id>:` for prefix scans ([P1] F-07).
@@ -123,11 +126,6 @@ func KeyThreadOwner(rawKey string) (string, bool) {
 		return "", false
 	}
 	return "thr:owner:" + strings.ToLower(trimmed), true
-}
-
-// KeySessionOwner aliases KeyThreadOwner for UUID and `ck_<32hex>` session keys.
-func KeySessionOwner(rawKey string) (string, bool) {
-	return KeyThreadOwner(rawKey)
 }
 
 // KeyReasoningCache formats `thr:rs:<acct_id>:<logical_thread_id>`.

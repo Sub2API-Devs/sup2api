@@ -220,13 +220,18 @@ func nilIfEmpty(s string) any {
 }
 
 func legacyInstallationID(acc *pluginv1.Account, parsed Credentials) string {
-	if acc.GetId() <= 0 || parsed.InstallationID != "" {
+	accID := acc.GetId()
+	if accID <= 0 {
+		return ""
+	}
+	cur := strings.TrimSpace(parsed.InstallationID)
+	if cur != "" && !strings.EqualFold(cur, codexprim.LegacyDeterministicInstallationID(accID)) {
 		return ""
 	}
 	if _, err := ParseCredentials(acc.GetCredentialsJson()); err != nil {
 		return ""
 	}
-	return codexprim.AccountInstallationID(acc.GetId())
+	return codexprim.NewUUIDv4()
 }
 
 func buildRefreshFailure(st int32, body []byte, secrets ...string) *pluginv1.RefreshResult {

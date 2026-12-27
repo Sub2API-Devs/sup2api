@@ -8,6 +8,7 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
@@ -71,9 +72,9 @@ func TestLegacyCredentialsWork(t *testing.T) {
 	}
 }
 
-// The first refresh of a 0.2.5 account saves the installation_id it is
-// already relayed under (legacyInstallationID), so the upgrade to the new
-// format changes nothing the upstream sees; an account that has one keeps it.
+// The first refresh of a 0.2.5 account (or an account holding a historical
+// weak LegacyDeterministicInstallationID) mints and persists a random UUIDv4
+// installation_id; an account with its own non-legacy UUIDv4 keeps it.
 func TestRefreshSavesLegacyInstallationID(t *testing.T) {
 	ctx := context.Background()
 	h := startPlugin(t, newTestPlugin(DefaultEndpoints))
@@ -89,26 +90,16 @@ func TestRefreshSavesLegacyInstallationID(t *testing.T) {
 		return patch
 	}
 	legacy := account(TypeDevice, legacyCreds(t))
-	saved := parse(legacy)["installation_id"]
-	if saved != installationID(legacy.Id) {
-		t.Fatalf("saved installation_id = %v, want %s", saved, installationID(legacy.Id))
+	saved, _ := parse(legacy)["installation_id"].(string)
+	if !isUUIDv4(saved) || saved == installationID(legacy.Id) || saved == codexprim.LegacyDeterministicInstallationID(legacy.Id) {
+		t.Fatalf("saved installation_id = %q, want random UUIDv4", saved)
 	}
 
-	// Relaying the upgraded credentials is byte for byte what the legacy
-	// ones were relayed as.
-	hx := startExecuting(t, DefaultEndpoints)
-	body := `{"model":"gpt-6-sol","input":"hi","prompt_cache_key":"conv-1"}`
-	before := execRequest(TypeDevice, ProtocolResponses, body)
-	before.Account = legacy
-	var upgraded map[string]any
-	mustJSON(t, []byte(legacy.GetCredentialsJson()), &upgraded)
-	upgraded["installation_id"] = saved
-	ub, _ := json.Marshal(upgraded)
-	after := execRequest(TypeDevice, ProtocolResponses, body)
-	after.Account = account(TypeDevice, string(ub))
-	rb, ra := relayed(t, hx, before), relayed(t, hx, after)
-	if !maps.Equal(rb.GetHeaders(), ra.GetHeaders()) || string(rb.GetBody()) != string(ra.GetBody()) {
-		t.Fatalf("upgrade changed the request:\n%v %s\n%v %s", rb.GetHeaders(), rb.GetBody(), ra.GetHeaders(), ra.GetBody())
+	// Historical weak deterministic installation_id is rotated to a fresh random UUIDv4.
+	weak := account(TypeDevice, `{"access_token":"at","refresh_token":"rt","installation_id":"`+codexprim.LegacyDeterministicInstallationID(legacy.Id)+`"}`)
+	rotated, _ := parse(weak)["installation_id"].(string)
+	if !isUUIDv4(rotated) || rotated == codexprim.LegacyDeterministicInstallationID(legacy.Id) || rotated == saved {
+		t.Fatalf("rotated installation_id = %q, want fresh random UUIDv4", rotated)
 	}
 
 	// Credentials with their own installation_id: the refresh leaves it.

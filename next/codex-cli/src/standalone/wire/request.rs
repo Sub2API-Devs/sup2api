@@ -209,7 +209,7 @@ fn finalize_responses_headers(
 }
 
 /// Rewrites an incoming Responses JSON payload into the exact official `codex-rs`
-/// `0.179.0` HTTP `ResponsesApiRequest` shape and builds matching headers.
+/// `0.180.0` HTTP `ResponsesApiRequest` shape and builds matching headers.
 pub fn build_codex_responses_request(
     acc: &StoredAccount,
     cli_originator: Option<&str>,

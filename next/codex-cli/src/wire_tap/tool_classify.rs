@@ -1,4 +1,4 @@
-//! Official `codex-rs` `rust-v0.179.0` tool classification, standalone extension
+//! Official `codex-rs` `rust-v0.180.0` tool classification, standalone extension
 //! (`web.run` / `image_gen.imagegen`) observation, and built-in control / harness exclusions.
 
 use serde_json::Value;

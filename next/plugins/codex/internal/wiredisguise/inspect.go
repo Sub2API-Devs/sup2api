@@ -55,30 +55,34 @@ type InboundMetaSpec struct {
 
 // InboundClientSpec holds client session, thread, turn, and lineage identifiers.
 type InboundClientSpec struct {
-	ClientPCK              string
-	ExternalSessKey        string
-	AnchorSeed             string
-	ActiveTurnSeed         string
-	ActiveTurnIdx          int
-	HasActiveUserTurn      bool
-	RawClientThreadUUID    string
-	RawClientParentUUID    string
-	RawClientForkedUUID    string
-	ClientOwnerKey         string
-	ClientInst             string
-	ClientThr              string
-	ClientSess             string
-	ClientTurn             string
-	ClientTurnFromHeaderTM bool
-	ClientWin              string
-	ClientCtxWin           string
-	RawParentThread        string
-	RawParentTurn          string
-	RawRootTurn            string
-	TurnStartedMs          int64
-	TMWindowNum            int
-	HasTMWindowNum         bool
-	PreviousResponseID     string
+	ClientPCK                   string
+	ExternalSessKey             string
+	AnchorSeed                  string
+	ActiveTurnSeed              string
+	ActiveTurnIdx               int
+	HasActiveUserTurn           bool
+	RawClientThreadUUID         string
+	RawClientParentUUID         string
+	RawClientForkedUUID         string
+	ClientOwnerKey              string
+	ClientInst                  string
+	ClientThr                   string
+	ClientSess                  string
+	ClientTurn                  string
+	ClientTurnFromHeaderTM      bool
+	ClientWin                   string
+	ClientCtxWin                string
+	RawParentThread             string
+	RawParentTurn               string
+	RawRootTurn                 string
+	TurnStartedMs               int64
+	TMWindowNum                 int
+	HasTMWindowNum              bool
+	PreviousResponseID          string
+	ClientPredecessorRespIDs    []string
+	HasClientPredecessorRespIDs bool
+	RawGuardianParentRespID     string
+	ClientSamplingRequestID     string
 }
 
 // InboundFlags holds transport and emulation execution flags.
@@ -96,6 +100,9 @@ type InboundFlags struct {
 type InboundInputSpec struct {
 	HasInputFile               bool
 	HasAdditionalTools         bool
+	NumInputImages             int
+	InputItemCount             int
+	InputTailDigest            string
 	UserTurnDigests            []string
 	PresentReasoningEncHashes  []string
 	ToolOutputs                []ObservedToolOutput
@@ -136,11 +143,11 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 		rawReqKind = ""
 	}
 
-	scan := scanInboundInputSinglePass(rawBody, root)
+	scan := scanInboundInputSinglePass(rawBody, root, opts.ApiKeyID)
 	isMemgen := isMemgenTurnRequest(root, inboundHeaders, tm)
-	populateDefaults := opts.EmulateClient && shouldCompleteConversationalDefaults(root, inboundHeaders, opts.ClientProtocol, scan.hasTurnInput, isMemgen)
+	populateDefaults := opts.EmulateClient && shouldCompleteConversationalDefaults(root, opts.ClientProtocol, scan.hasTurnInput, isMemgen)
 
-	subagent := NormalizeSubagentHeader(firstNonEmpty(cm.Get("x-openai-subagent").Str, inboundHeader(inboundHeaders, "x-openai-subagent")))
+	subagent := NormalizeSubagentHeader(firstNonEmpty(cm.Get("x-openai-subagent").Str, codexprim.LookupHeaderCI(inboundHeaders, "x-openai-subagent")))
 	isGuardian := detectGuardian(cm, tm, inboundHeaders, subagent)
 	bodyDigest := bodyDigestSeed(rawBody)
 
@@ -178,6 +185,9 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 		InboundInputSpec: InboundInputSpec{
 			HasInputFile:               scan.hasInputFile,
 			HasAdditionalTools:         scan.hasAdditionalTools,
+			NumInputImages:             scan.numInputImages,
+			InputItemCount:             scan.inputItemCount,
+			InputTailDigest:            scan.inputTailDigest,
 			UserTurnDigests:            scan.userTurnDigests,
 			PresentReasoningEncHashes:  scan.presentEncHashes,
 			ToolOutputs:                scan.toolOutputs,
@@ -186,15 +196,6 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 			MissingReasoningMsgHashes:  scan.missingMsgHashes,
 		},
 	}, nil
-}
-
-func isMemgenHeaderFlag(cm gjson.Result, inboundHeaders map[string]string, reqKind, subagent string) bool {
-	if reqKind == "memory" {
-		return false
-	}
-	return strings.EqualFold(subagent, "memory_consolidation") ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-memgen-request"), "true") ||
-		strings.EqualFold(strings.TrimSpace(cm.Get("x-openai-memgen-request").Str), "true")
 }
 
 func inspectModelAndControls(
@@ -214,8 +215,8 @@ func inspectModelAndControls(
 	}
 	_, canonicalTC := NormalizeToolChoiceSpec(root.Get("tool_choice"))
 	explicitLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders)
-	inferredLite := !explicitLiteOff && ((root.Get("reasoning").IsObject() && strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")) ||
-		scan.hasAdditionalTools)
+	inferredLite := !explicitLiteOff && (scan.hasAdditionalTools ||
+		(profile.UseResponsesLite && root.Get("reasoning").IsObject() && strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")))
 	explicitLiteOn := !explicitLiteOff && explicitResponsesLiteEnabled(root, inboundHeaders)
 	rliteCand := !explicitLiteOff && (inferredLite || explicitLiteOn ||
 		(populateDefaults && canAutoEnableRLitePreScanned(root.Get("tools"), canonicalTC, scan.hasInputFile, profile)))
@@ -235,22 +236,18 @@ func inspectModelAndControls(
 }
 
 func inspectClientCorrelation(
-	root, cm, tm gjson.Result,
-	tmFromHeader bool,
-	inboundHeaders map[string]string,
-	opts InspectOptions,
-	scan singlePassInputScan,
-	bodyDigest, subagent string,
+	root, cm, tm gjson.Result, tmFromHeader bool, inboundHeaders map[string]string,
+	opts InspectOptions, scan singlePassInputScan, bodyDigest, subagent string,
 ) (InboundClientSpec, string) {
-	hdrThr := inboundHeader(inboundHeaders, "thread-id")
-	hdrSess := inboundHeader(inboundHeaders, "session-id")
+	hdrThr := codexprim.LookupHeaderCI(inboundHeaders, "thread-id")
+	hdrSess := codexprim.LookupHeaderCI(inboundHeaders, "session-id")
 	clientPCK := strings.TrimSpace(root.Get("prompt_cache_key").Str)
 	clientSess := firstNonEmpty(cm.Get("session_id").Str, tm.Get("session_id").Str)
 	if clientSess == "" && (clientPCK == "" || hdrThr != "") {
 		clientSess = hdrSess
 	}
 	clientThr := firstNonEmpty(cm.Get("thread_id").Str, tm.Get("thread_id").Str, hdrThr)
-	clientWin := firstNonEmpty(cm.Get("x-codex-window-id").Str, tm.Get("window_id").Str, inboundHeader(inboundHeaders, "x-codex-window-id"))
+	clientWin := firstNonEmpty(cm.Get("x-codex-window-id").Str, tm.Get("window_id").Str, codexprim.LookupHeaderCI(inboundHeaders, "x-codex-window-id"))
 	if clientThr == "" && clientSess == "" {
 		if winLHS, _, ok := ParseClientWindowID(clientWin); ok {
 			if _, validV7 := CanonicalUUIDv7At(winLHS, opts.NowMs); validV7 {
@@ -265,7 +262,7 @@ func inspectClientCorrelation(
 	var externalSessKey, anchorSeed string
 	if clientThr == "" && clientSess == "" {
 		if clientPCK == "" {
-			externalSessKey = extractExternalClientSessionKey(root, inboundHeaders, opts.SessionFingerprint)
+			externalSessKey = extractExternalClientSessionKey(root, inboundHeaders, opts.ClientProtocol, opts.SessionFingerprint, scan.anchorSeed)
 			if externalSessKey == "" {
 				anchorSeed = scan.anchorSeed
 			}
@@ -273,15 +270,13 @@ func inspectClientCorrelation(
 			externalSessKey = extractClaudeExplicitSessionKey(root, inboundHeaders)
 		}
 	}
-	rawParentThread := firstNonEmpty(cm.Get("x-codex-parent-thread-id").Str, tm.Get("parent_thread_id").Str, inboundHeader(inboundHeaders, "x-codex-parent-thread-id"))
+	rawParentThread := firstNonEmpty(cm.Get("x-codex-parent-thread-id").Str, tm.Get("parent_thread_id").Str, codexprim.LookupHeaderCI(inboundHeaders, "x-codex-parent-thread-id"))
 	externalSessKey, rawParentThread, subagent = applyClaudeSubagentCorrelation(
 		root, inboundHeaders, scan.anchorSeed, bodyDigest, externalSessKey, rawParentThread, subagent,
 	)
-
 	rawClientThrUUID, rawParentUUID, rawForkedUUID, clientOwnerKey := resolveClientOwnerAndLineageUUIDs(
 		tm, externalSessKey, clientThr, clientSess, clientPCK, rawParentThread, opts.NowMs,
 	)
-
 	activeIdx, activeSeed := 0, ""
 	if clientTurn == "" {
 		activeIdx, activeSeed = scan.activeTurnIdx, scan.activeTurnSeed
@@ -291,31 +286,43 @@ func inspectClientCorrelation(
 		prevRespID = strings.TrimSpace(pr.Str)
 	}
 	turnStartedMs, tmWinNum, hasTMWin := extractTurnMetaNumbers(tm, opts.NowMs)
+	rawGuardianParentResp := firstNonEmpty(cm.Get("parent_response_id").Str, tm.Get("parent_response_id").Str)
+	var clientPredIDs []string
+	var hasClientPredIDs bool
+	var clientSamplingReqID string
+	if !tmFromHeader && tm.Exists() {
+		clientPredIDs, hasClientPredIDs = extractClientPredecessorRespIDs(tm)
+		clientSamplingReqID = strings.TrimSpace(tm.Get("sampling_request_id").Str)
+	}
 
 	return InboundClientSpec{
-		ClientPCK:              clientPCK,
-		ExternalSessKey:        externalSessKey,
-		AnchorSeed:             anchorSeed,
-		ActiveTurnSeed:         activeSeed,
-		ActiveTurnIdx:          activeIdx,
-		HasActiveUserTurn:      scan.activeTurnSeed != "",
-		RawClientThreadUUID:    rawClientThrUUID,
-		RawClientParentUUID:    rawParentUUID,
-		RawClientForkedUUID:    rawForkedUUID,
-		ClientOwnerKey:         clientOwnerKey,
-		ClientInst:             firstNonEmpty(cm.Get("x-codex-installation-id").Str, tm.Get("installation_id").Str),
-		ClientThr:              clientThr,
-		ClientSess:             clientSess,
-		ClientTurn:             clientTurn,
-		ClientTurnFromHeaderTM: turnFromHdrTM,
-		ClientWin:              clientWin,
-		ClientCtxWin:           strings.TrimSpace(tm.Get("context_window_id").Str),
-		RawParentThread:        rawParentThread,
-		RawParentTurn:          firstNonEmpty(cm.Get("parent_turn_id").Str, tm.Get("parent_turn_id").Str),
-		RawRootTurn:            firstNonEmpty(cm.Get("root_turn_id").Str, tm.Get("root_turn_id").Str),
-		TurnStartedMs:          turnStartedMs,
-		TMWindowNum:            tmWinNum,
-		HasTMWindowNum:         hasTMWin,
-		PreviousResponseID:     prevRespID,
+		ClientPCK:                   clientPCK,
+		ExternalSessKey:             externalSessKey,
+		AnchorSeed:                  anchorSeed,
+		ActiveTurnSeed:              activeSeed,
+		ActiveTurnIdx:               activeIdx,
+		HasActiveUserTurn:           scan.activeTurnSeed != "",
+		RawClientThreadUUID:         rawClientThrUUID,
+		RawClientParentUUID:         rawParentUUID,
+		RawClientForkedUUID:         rawForkedUUID,
+		ClientOwnerKey:              clientOwnerKey,
+		ClientInst:                  firstNonEmpty(cm.Get("x-codex-installation-id").Str, tm.Get("installation_id").Str),
+		ClientThr:                   clientThr,
+		ClientSess:                  clientSess,
+		ClientTurn:                  clientTurn,
+		ClientTurnFromHeaderTM:      turnFromHdrTM,
+		ClientWin:                   clientWin,
+		ClientCtxWin:                strings.TrimSpace(tm.Get("context_window_id").Str),
+		RawParentThread:             rawParentThread,
+		RawParentTurn:               firstNonEmpty(cm.Get("parent_turn_id").Str, tm.Get("parent_turn_id").Str),
+		RawRootTurn:                 firstNonEmpty(cm.Get("root_turn_id").Str, tm.Get("root_turn_id").Str),
+		TurnStartedMs:               turnStartedMs,
+		TMWindowNum:                 tmWinNum,
+		HasTMWindowNum:              hasTMWin,
+		PreviousResponseID:          prevRespID,
+		ClientPredecessorRespIDs:    clientPredIDs,
+		HasClientPredecessorRespIDs: hasClientPredIDs,
+		RawGuardianParentRespID:     rawGuardianParentResp,
+		ClientSamplingRequestID:     clientSamplingReqID,
 	}, subagent
 }

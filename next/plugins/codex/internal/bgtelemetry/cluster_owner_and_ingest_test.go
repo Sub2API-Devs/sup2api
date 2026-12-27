@@ -154,6 +154,13 @@ func (c *harnessHostClient) SendAccountRequest(ctx context.Context, req *pluginv
 		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"config_toml":{"enterprise_managed":[{"content":"a=1"}]},"requirements_toml":{"enterprise_managed":[{"content":"b=2"}]}}`)}, nil
 	case strings.Contains(req.GetUrl(), "/codex/models"):
 		return &pluginv1.ExecutionHTTPResponse{Status: 200, Headers: map[string]string{"etag": `"etag-v1"`}, Body: []byte(`{"models":[]}`)}, nil
+	case strings.Contains(req.GetUrl(), "/statsig/bootstrap"):
+		return &pluginv1.ExecutionHTTPResponse{
+			Status: 200,
+			Body:   []byte(`{"statsigPayload":"{\"has_updates\":true,\"time\":1767225600000,\"full_checksum\":\"chk-boot-1\",\"derived_fields\":{\"country\":\"US\"},\"user\":{\"userID\":\"ua-inst\",\"analyticsOnlyMetadata\":{\"secret\":true}},\"feature_gates\":{\"g1\":{\"value\":true},\"g2\":{\"value\":false}},\"dynamic_configs\":{\"c1\":{\"value\":{}}}}"}`),
+		}, nil
+	case strings.Contains(req.GetUrl(), "/v1/initialize"):
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"has_updates":false,"time":1767226200000}`)}, nil
 	default:
 		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{}`)}, nil
 	}
@@ -252,7 +259,7 @@ func TestF06ZeroHotPathOwnerLockAndAsyncColdBoot(t *testing.T) {
 				Originator:       "codex_exec",
 			},
 		})
-		svc.TouchAccountOnRequest(hotCtx, 7, tok, "org_7", "", "enterprise", "", "codex_exec/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color", "codex_exec", false, false)
+		svc.TouchAccountOnRequest(hotCtx, 7, tok, "org_7", "", "enterprise", "", "codex_exec/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color", "codex_exec", false, false, false)
 	}()
 
 	select {
@@ -289,11 +296,11 @@ func TestF06ZeroHotPathOwnerLockAndAsyncColdBoot(t *testing.T) {
 			seenPaths["config_bundle"] = true
 		case strings.Contains(r.URL, "/codex/models"):
 			seenPaths["models"] = true
-		case strings.Contains(r.URL, "/wham/settings/user"):
-			seenPaths["settings_user"] = true
+		case strings.Contains(r.URL, "/statsig/bootstrap"):
+			seenPaths["statsig_bootstrap"] = true
 		}
 	}
-	for _, want := range []string{"accounts_check", "config_bundle", "models", "settings_user"} {
+	for _, want := range []string{"accounts_check", "config_bundle", "models", "statsig_bootstrap"} {
 		if !seenPaths[want] {
 			t.Fatalf("missing async cold-boot step %q (seen=%v)", want, seenPaths)
 		}

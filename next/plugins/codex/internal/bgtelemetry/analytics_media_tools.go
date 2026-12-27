@@ -7,6 +7,35 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 )
 
+func (ctx toolBuildContext) newToolItemBase(
+	itemID, toolName, origRespID, subseqRespID, termStatus string, failKind *string,
+) CodexToolItemEventBase {
+	origPtr, subPtr, toolTypePtr := toolCausalLinks(origRespID, subseqRespID)
+	return CodexToolItemEventBase{
+		TurnTrigger:           ctx.triggerPtr,
+		ThreadID:              ctx.in.ThreadID,
+		SessionID:             ctx.sessID,
+		TurnID:                ctx.in.TurnID,
+		RootTurnID:            ctx.rootPtr,
+		ItemID:                itemID,
+		OriginatingResponseID: origPtr,
+		SubsequentResponseID:  subPtr,
+		AppServerClient:       ctx.appClient,
+		Runtime:               ctx.rtMeta,
+		ThreadSource:          ctx.threadSrc,
+		SubagentSource:        ctx.subSrc,
+		ParentThreadID:        ctx.parentPtr,
+		ToolName:              toolName,
+		ToolEventType:         toolTypePtr,
+		StartedAtMs:           uint64(ctx.startedAtMs),
+		CompletedAtMs:         uint64(ctx.completedAtMs),
+		DurationMs:            ctx.durPtr,
+		FinalApprovalOutcome:  "unknown",
+		TerminalStatus:        termStatus,
+		FailureKind:           failKind,
+	}
+}
+
 // BuildWebSearchEvent constructs one CodexWebSearchEventParams with full causal attribution ([P1-3]).
 func BuildWebSearchEvent(call simstate.ObservedWebSearchCall, ctx toolBuildContext) TrackEventEnvelope {
 	actionVal := "search"
@@ -25,22 +54,14 @@ func BuildWebSearchEvent(call simstate.ObservedWebSearchCall, ctx toolBuildConte
 			queryPresent, queryCountPtr = true, &one
 		}
 	}
-	origPtr, subPtr, toolTypePtr := toolCausalLinks(call.OriginatingResponseID, call.SubsequentResponseID)
+	itemID := cmp.Or(strings.TrimSpace(call.ID), "ws_"+ctx.in.TurnID)
 	return TrackEventEnvelope{
 		EventType: EventWebSearch,
 		EventParams: CodexWebSearchEventParams{
-			CodexToolItemEventBase: CodexToolItemEventBase{
-				TurnTrigger: ctx.triggerPtr, ThreadID: ctx.in.ThreadID, SessionID: ctx.sessID,
-				TurnID: ctx.in.TurnID, RootTurnID: ctx.rootPtr,
-				ItemID:                cmp.Or(strings.TrimSpace(call.ID), "ws_"+ctx.in.TurnID),
-				OriginatingResponseID: origPtr, SubsequentResponseID: subPtr,
-				AppServerClient: ctx.appClient, Runtime: ctx.rtMeta,
-				ThreadSource: ctx.threadSrc, SubagentSource: ctx.subSrc, ParentThreadID: ctx.parentPtr,
-				ToolName: "web_search", ToolEventType: toolTypePtr,
-				StartedAtMs: uint64(ctx.startedAtMs), CompletedAtMs: uint64(ctx.completedAtMs),
-				DurationMs: ctx.durPtr, FinalApprovalOutcome: "unknown", TerminalStatus: "completed",
-			},
-			WebSearchAction: &actionCopy, QueryPresent: queryPresent, QueryCount: queryCountPtr,
+			CodexToolItemEventBase: ctx.newToolItemBase(itemID, "web_search", call.OriginatingResponseID, call.SubsequentResponseID, "completed", nil),
+			WebSearchAction:        &actionCopy,
+			QueryPresent:           queryPresent,
+			QueryCount:             queryCountPtr,
 		},
 	}
 }
@@ -105,23 +126,13 @@ func BuildImageGenerationEvent(call simstate.ObservedImageGenCall, ctx toolBuild
 		failKind = &fk
 	}
 	revised := call.RevisedPromptPresent || (ctx.obs.Tools != nil && ctx.obs.Tools.ImageRevisedPromptPresent)
-	origPtr, subPtr, toolTypePtr := toolCausalLinks(call.OriginatingResponseID, call.SubsequentResponseID)
+	itemID := cmp.Or(strings.TrimSpace(call.CallID), "ig_"+ctx.in.TurnID)
 	return TrackEventEnvelope{
 		EventType: EventImageGeneration,
 		EventParams: CodexImageGenerationEventParams{
-			CodexToolItemEventBase: CodexToolItemEventBase{
-				TurnTrigger: ctx.triggerPtr, ThreadID: ctx.in.ThreadID, SessionID: ctx.sessID,
-				TurnID: ctx.in.TurnID, RootTurnID: ctx.rootPtr,
-				ItemID:                cmp.Or(strings.TrimSpace(call.CallID), "ig_"+ctx.in.TurnID),
-				OriginatingResponseID: origPtr, SubsequentResponseID: subPtr,
-				AppServerClient: ctx.appClient, Runtime: ctx.rtMeta,
-				ThreadSource: ctx.threadSrc, SubagentSource: ctx.subSrc, ParentThreadID: ctx.parentPtr,
-				ToolName: "image_generation", ToolEventType: toolTypePtr,
-				StartedAtMs: uint64(ctx.startedAtMs), CompletedAtMs: uint64(ctx.completedAtMs),
-				DurationMs: ctx.durPtr, FinalApprovalOutcome: "unknown",
-				TerminalStatus: termStatus, FailureKind: failKind,
-			},
-			RevisedPromptPresent: revised, SavedPathPresent: false,
+			CodexToolItemEventBase: ctx.newToolItemBase(itemID, "image_generation", call.OriginatingResponseID, call.SubsequentResponseID, termStatus, failKind),
+			RevisedPromptPresent:   revised,
+			SavedPathPresent:       false,
 		},
 	}
 }

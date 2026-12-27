@@ -1,6 +1,7 @@
 package bgtelemetry
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"sync/atomic"
@@ -14,12 +15,14 @@ import (
 // AsyncSender manages bounded background HTTP and control-plane worker pools
 // plus the 3s node-local account-enabled singleflight cache.
 type AsyncSender struct {
-	host        pluginsdk.Host
-	store       *kvstore.Store
-	stateMgr    *simstate.Manager
-	chatgptBase string
-	chatgptHost string
-	statsigOTLP string
+	host              pluginsdk.Host
+	store             *kvstore.Store
+	stateMgr          *simstate.Manager
+	chatgptBase       string
+	chatgptHost       string
+	codexAPIPathStyle bool
+	statsigOTLP       string
+	statsigAPI        string
 
 	bgCtx             context.Context
 	shuttingDown      *atomic.Bool
@@ -45,36 +48,40 @@ type AsyncSender struct {
 }
 
 type asyncSenderConfig struct {
-	host          pluginsdk.Host
-	store         *kvstore.Store
-	stateMgr      *simstate.Manager
-	chatgptBase   string
-	chatgptHost   string
-	statsigOTLP   string
-	bgCtx         context.Context
-	shuttingDown  *atomic.Bool
-	tryWGAdd      func(int) bool
-	wgDone        func()
-	ensureStarted func()
+	host              pluginsdk.Host
+	store             *kvstore.Store
+	stateMgr          *simstate.Manager
+	chatgptBase       string
+	chatgptHost       string
+	codexAPIPathStyle bool
+	statsigOTLP       string
+	statsigAPI        string
+	bgCtx             context.Context
+	shuttingDown      *atomic.Bool
+	tryWGAdd          func(int) bool
+	wgDone            func()
+	ensureStarted     func()
 }
 
 func newAsyncSender(cfg asyncSenderConfig) *AsyncSender {
 	return &AsyncSender{
-		host:            cfg.host,
-		store:           cfg.store,
-		stateMgr:        cfg.stateMgr,
-		chatgptBase:     cfg.chatgptBase,
-		chatgptHost:     cfg.chatgptHost,
-		statsigOTLP:     cfg.statsigOTLP,
-		bgCtx:           cfg.bgCtx,
-		shuttingDown:    cfg.shuttingDown,
-		tryWGAdd:        cfg.tryWGAdd,
-		wgDone:          cfg.wgDone,
-		ensureStarted:   cfg.ensureStarted,
-		httpPool:        newAsyncHTTPPool(),
-		globalHTTPSem:   make(chan struct{}, maxGlobalBackgroundHTTP),
-		ctrlCh:          make(chan func(context.Context), ctrlQueueCap),
-		ctrlOverflowSem: make(chan struct{}, ctrlOverflowWorkerCap),
+		host:              cfg.host,
+		store:             cfg.store,
+		stateMgr:          cfg.stateMgr,
+		chatgptBase:       cfg.chatgptBase,
+		chatgptHost:       cfg.chatgptHost,
+		codexAPIPathStyle: cfg.codexAPIPathStyle,
+		statsigOTLP:       cfg.statsigOTLP,
+		statsigAPI:        cmp.Or(cfg.statsigAPI, DefaultStatsigAPIBase),
+		bgCtx:             cfg.bgCtx,
+		shuttingDown:      cfg.shuttingDown,
+		tryWGAdd:          cfg.tryWGAdd,
+		wgDone:            cfg.wgDone,
+		ensureStarted:     cfg.ensureStarted,
+		httpPool:          newAsyncHTTPPool(),
+		globalHTTPSem:     make(chan struct{}, maxGlobalBackgroundHTTP),
+		ctrlCh:            make(chan func(context.Context), ctrlQueueCap),
+		ctrlOverflowSem:   make(chan struct{}, ctrlOverflowWorkerCap),
 	}
 }
 

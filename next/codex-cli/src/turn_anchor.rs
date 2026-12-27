@@ -5,9 +5,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
+use crate::header_order::TURN_STATE_HEADER;
 use crate::scope::short_sha256_hex;
 
-pub const X_CODEX_TURN_STATE_HEADER: &str = "x-codex-turn-state";
+pub const X_CODEX_TURN_STATE_HEADER: &str = TURN_STATE_HEADER;
 pub const THREAD_ID_HEADER: &str = "thread-id";
 
 const AGENTS_MD_HEADER_MARKER: &str = "# AGENTS.md instructions";
@@ -126,7 +127,6 @@ fn strip_all_synthetic_spans(raw: &str) -> String {
     s
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn is_synthetic_user_context_text(raw: &str) -> bool {
     let t = raw.trim();
     if t.is_empty() {

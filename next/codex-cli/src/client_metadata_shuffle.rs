@@ -5,10 +5,11 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 
+use crate::header_order::TURN_STATE_HEADER;
 use crate::json_scan::{scan_top_level_json_object, TopLevelJsonScan};
 
 pub const OBS_CTX_METADATA_KEY: &str = "__sub2api_obs_ctx";
-pub(crate) const TURN_STATE_KEY: &str = "x-codex-turn-state";
+pub(crate) const TURN_STATE_KEY: &str = TURN_STATE_HEADER;
 pub(crate) const STREAM_REQUEST_START_MS_KEY: &str = "x-codex-ws-stream-request-start-ms";
 
 /// Keys that follow `client_metadata` in `ResponseCreateWsRequest`.
@@ -31,10 +32,17 @@ fn is_stripped_trace_metadata_key(key: &str) -> bool {
         .any(|blocked| trimmed.eq_ignore_ascii_case(blocked))
 }
 
+fn is_ws_only_client_metadata_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    trimmed.eq_ignore_ascii_case(OBS_CTX_METADATA_KEY)
+        || trimmed.eq_ignore_ascii_case(TURN_STATE_KEY)
+        || trimmed.eq_ignore_ascii_case(STREAM_REQUEST_START_MS_KEY)
+}
+
 fn filter_http_client_metadata(cm: &Map<String, Value>) -> HashMap<String, String> {
     let mut map: HashMap<String, String> = HashMap::with_capacity(cm.len());
     for (k, v) in cm {
-        if k == OBS_CTX_METADATA_KEY || is_stripped_trace_metadata_key(k) {
+        if is_ws_only_client_metadata_key(k) || is_stripped_trace_metadata_key(k) {
             continue;
         }
         let s = match v {
@@ -90,24 +98,10 @@ pub(crate) fn rebuild_client_metadata(
     turn_state: Option<&str>,
     now_ms: u128,
 ) -> HashMap<String, String> {
-    let mut out: HashMap<String, String> = HashMap::new();
-    if let Some(Value::Object(m)) = incoming {
-        for (k, v) in m {
-            if k == TURN_STATE_KEY
-                || k == STREAM_REQUEST_START_MS_KEY
-                || k == OBS_CTX_METADATA_KEY
-                || is_stripped_trace_metadata_key(k)
-            {
-                continue;
-            }
-            let s = match v {
-                Value::String(s) => s.clone(),
-                Value::Null => continue,
-                other => other.to_string(),
-            };
-            out.insert(k.clone(), s);
-        }
-    }
+    let mut out = match incoming {
+        Some(Value::Object(m)) => filter_http_client_metadata(m),
+        _ => HashMap::new(),
+    };
     if let Some(ts) = turn_state {
         out.insert(TURN_STATE_KEY.to_string(), ts.to_string());
     }
@@ -215,7 +209,12 @@ mod tests {
             "WS_REQUEST_HEADER_TRACESTATE": "vendor=ws",
             "Ws_Request_Header_Baggage": "k=v",
             "ws_request_header_oai_client_session": "sess-secret",
-            "__sub2api_obs_ctx": "{\"account_id\":1}"
+            "x-codex-turn-state": "ws-only-turn-state",
+            "X-Codex-Turn-State": "mixed-case-stale-turn-state",
+            "x-codex-ws-stream-request-start-ms": "1799999999999",
+            "X-Codex-Ws-Stream-Request-Start-Ms": "1799999999998",
+            "__sub2api_obs_ctx": "{\"account_id\":1}",
+            "__SUB2API_OBS_CTX": "{\"account_id\":2}"
         });
 
         let rebuilt = rebuild_client_metadata(Some(&incoming), Some("ts-ok"), 1_800_000_000_000);
@@ -225,7 +224,23 @@ mod tests {
                 "rebuild_client_metadata leaked {blocked}: {rebuilt:?}"
             );
         }
-        assert!(!rebuilt.contains_key(OBS_CTX_METADATA_KEY));
+        assert!(!rebuilt
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case(OBS_CTX_METADATA_KEY)));
+        assert_eq!(
+            rebuilt
+                .keys()
+                .filter(|k| k.eq_ignore_ascii_case(TURN_STATE_KEY))
+                .count(),
+            1
+        );
+        assert_eq!(
+            rebuilt
+                .keys()
+                .filter(|k| k.eq_ignore_ascii_case(STREAM_REQUEST_START_MS_KEY))
+                .count(),
+            1
+        );
         assert_eq!(
             rebuilt.get("x-codex-installation-id").map(String::as_str),
             Some("inst-1")
@@ -260,6 +275,9 @@ mod tests {
                 "http_client_metadata_in_hashmap_order leaked {blocked}: {http_cm:?}"
             );
         }
+        assert!(!http_cm.contains_key(OBS_CTX_METADATA_KEY));
+        assert!(!http_cm.contains_key(TURN_STATE_KEY));
+        assert!(!http_cm.contains_key(STREAM_REQUEST_START_MS_KEY));
         assert_eq!(http_cm["x-codex-installation-id"], "inst-1");
         assert_eq!(http_cm["thread_id"], "019bfe9b-0000-7000-8000-000000000001");
     }

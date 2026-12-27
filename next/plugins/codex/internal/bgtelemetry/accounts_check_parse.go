@@ -30,49 +30,58 @@ func ParseAccountsCheckPlanType(body []byte, chatgptAccountID string) string {
 	defaultID := strings.TrimSpace(root.Get("default_account_id").Str)
 	accounts := root.Get("accounts")
 	if accounts.IsArray() {
-		var defPlan, firstPlan string
-		for _, entry := range accounts.Array() {
-			id := cmp.Or(strings.TrimSpace(entry.Get("id").Str), strings.TrimSpace(entry.Get("account_id").Str))
-			pt := strings.ToLower(strings.TrimSpace(entry.Get("plan_type").Str))
-			if pt == "" {
-				continue
-			}
-			if targetID != "" && strings.EqualFold(id, targetID) {
-				return pt
-			}
-			if defaultID != "" && strings.EqualFold(id, defaultID) && defPlan == "" {
-				defPlan = pt
-			}
-			if firstPlan == "" {
-				firstPlan = pt
-			}
-		}
-		return cmp.Or(defPlan, firstPlan)
+		return parseAccountsArrayPlanType(accounts, targetID, defaultID)
 	}
 	if accounts.IsObject() {
-		for _, key := range []string{targetID, defaultID, "default"} {
-			if key != "" {
-				if pt := extractMapAccountPlan(lookupObjectKeyCI(accounts, key)); pt != "" {
-					return pt
-				}
-			}
-		}
-		for _, ord := range root.Get("account_ordering").Array() {
-			if pt := extractMapAccountPlan(lookupObjectKeyCI(accounts, ord.Str)); pt != "" {
-				return pt
-			}
-		}
-		var fallback string
-		accounts.ForEach(func(_, v gjson.Result) bool {
-			if pt := extractMapAccountPlan(v); pt != "" {
-				fallback = pt
-				return false
-			}
-			return true
-		})
-		return fallback
+		return parseAccountsObjectPlanType(root, accounts, targetID, defaultID)
 	}
 	return strings.ToLower(strings.TrimSpace(root.Get("plan_type").Str))
+}
+
+func parseAccountsArrayPlanType(accounts gjson.Result, targetID, defaultID string) string {
+	var defPlan, firstPlan string
+	for _, entry := range accounts.Array() {
+		id := cmp.Or(strings.TrimSpace(entry.Get("id").Str), strings.TrimSpace(entry.Get("account_id").Str))
+		pt := strings.ToLower(strings.TrimSpace(entry.Get("plan_type").Str))
+		if pt == "" {
+			continue
+		}
+		if targetID != "" && strings.EqualFold(id, targetID) {
+			return pt
+		}
+		if defaultID != "" && strings.EqualFold(id, defaultID) && defPlan == "" {
+			defPlan = pt
+		}
+		if firstPlan == "" {
+			firstPlan = pt
+		}
+	}
+	return cmp.Or(defPlan, firstPlan)
+}
+
+func parseAccountsObjectPlanType(root, accounts gjson.Result, targetID, defaultID string) string {
+	for _, key := range []string{targetID, defaultID, "default"} {
+		if key == "" {
+			continue
+		}
+		if pt := extractMapAccountPlan(lookupObjectKeyCI(accounts, key)); pt != "" {
+			return pt
+		}
+	}
+	for _, ord := range root.Get("account_ordering").Array() {
+		if pt := extractMapAccountPlan(lookupObjectKeyCI(accounts, ord.Str)); pt != "" {
+			return pt
+		}
+	}
+	var fallback string
+	accounts.ForEach(func(_, v gjson.Result) bool {
+		if pt := extractMapAccountPlan(v); pt != "" {
+			fallback = pt
+			return false
+		}
+		return true
+	})
+	return fallback
 }
 
 func extractMapAccountPlan(entry gjson.Result) string {

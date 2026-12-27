@@ -22,78 +22,6 @@ type backfillScanStats struct {
 	missingMsgOcc map[string]int
 }
 
-// ScanMissingReasoningTargets inspects rawBody's input[] array and returns any tool
-// call_ids or assistant message hashes that lack an immediately preceding encrypted reasoning item.
-func ScanMissingReasoningTargets(rawBody []byte) (missingCallIDs, missingMsgHashes []string) {
-	if len(rawBody) == 0 {
-		return nil, nil
-	}
-	inputRes := gjson.GetBytes(rawBody, "input")
-	if !inputRes.IsArray() {
-		return nil, nil
-	}
-	rawItems := inputRes.Array()
-	if len(rawItems) == 0 {
-		return nil, nil
-	}
-	stepHasEncrypted := false
-	var satisfiedCallIDs map[string]bool
-	for _, it := range rawItems {
-		scanOneMissingReasoningItem(it, &stepHasEncrypted, &satisfiedCallIDs, &missingCallIDs, &missingMsgHashes)
-	}
-	return missingCallIDs, missingMsgHashes
-}
-
-func appendUniqueTarget(dst []string, v string) []string {
-	if v == "" || slices.Contains(dst, v) {
-		return dst
-	}
-	return append(dst, v)
-}
-
-func scanOneMissingReasoningItem(
-	it gjson.Result,
-	stepHasEncrypted *bool,
-	satisfiedCallIDs *map[string]bool,
-	missingCallIDs, missingMsgHashes *[]string,
-) {
-	typ := strings.TrimSpace(it.Get("type").Str)
-	role := strings.TrimSpace(it.Get("role").Str)
-	switch {
-	case typ == "reasoning":
-		if codexprim.IsValidOpenAIFernet(strings.TrimSpace(it.Get("encrypted_content").Str)) {
-			*stepHasEncrypted = true
-		}
-	case (typ == "" || typ == "message") && strings.EqualFold(role, "assistant"):
-		if !*stepHasEncrypted {
-			if mhash, ok := codexprim.AssistantContentHash(it.Get("content")); ok {
-				*missingMsgHashes = append(*missingMsgHashes, mhash)
-			}
-		}
-		*stepHasEncrypted = false
-	case typ == "function_call" || typ == "custom_tool_call":
-		callID := strings.TrimSpace(it.Get("call_id").Str)
-		if callID == "" {
-			return
-		}
-		if *stepHasEncrypted {
-			if *satisfiedCallIDs == nil {
-				*satisfiedCallIDs = make(map[string]bool)
-			}
-			(*satisfiedCallIDs)[callID] = true
-			return
-		}
-		*missingCallIDs = appendUniqueTarget(*missingCallIDs, callID)
-	case typ == "function_call_output" || typ == "custom_tool_call_output":
-		if callID := strings.TrimSpace(it.Get("call_id").Str); callID != "" && !(*satisfiedCallIDs)[callID] {
-			*missingCallIDs = appendUniqueTarget(*missingCallIDs, callID)
-		}
-		*stepHasEncrypted = false
-	default:
-		*stepHasEncrypted = false
-	}
-}
-
 // HasTargets reports whether the cache holds bindings for every callID and enough
 // occurrence batches for every message hash.
 func (c ThreadReasoningCache) HasTargets(callIDs, msgHashes []string) bool {
@@ -235,12 +163,7 @@ func scanInputOccurrences(rawItems []gjson.Result, byMsg map[string][][]CachedRe
 				scanEnc = true
 			}
 		case (typ == "" || typ == "message") && strings.EqualFold(role, "assistant"):
-			if mh, ok := AssistantMessageHash([]byte(it.Raw)); ok && len(byMsg[mh]) > 0 {
-				st.totalMsgOcc[mh]++
-				if !scanEnc {
-					st.missingMsgOcc[mh]++
-				}
-			}
+			recordScannedAssistantOccurrence([]byte(it.Raw), scanEnc, byMsg, &st)
 			scanEnc = false
 		case typ == "function_call" || typ == "custom_tool_call":
 		default:
@@ -250,6 +173,17 @@ func scanInputOccurrences(rawItems []gjson.Result, byMsg map[string][][]CachedRe
 	return st
 }
 
+func recordScannedAssistantOccurrence(raw []byte, scanEnc bool, byMsg map[string][][]CachedReasoningItem, st *backfillScanStats) {
+	mh, ok := codexprim.AssistantMessageHash(raw)
+	if !ok || len(byMsg[mh]) == 0 {
+		return
+	}
+	st.totalMsgOcc[mh]++
+	if !scanEnc {
+		st.missingMsgOcc[mh]++
+	}
+}
+
 func backfillAssistantMessage(
 	out []json.RawMessage,
 	rawBytes []byte,
@@ -257,7 +191,7 @@ func backfillAssistantMessage(
 	stats backfillScanStats,
 	seenTotal, seenMissing map[string]int,
 ) ([]json.RawMessage, int) {
-	mhash, ok := AssistantMessageHash(rawBytes)
+	mhash, ok := codexprim.AssistantMessageHash(rawBytes)
 	batches := byMsg[mhash]
 	if !ok || len(batches) == 0 {
 		return append(out, json.RawMessage(rawBytes)), 0

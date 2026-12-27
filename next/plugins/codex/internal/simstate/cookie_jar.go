@@ -54,11 +54,6 @@ func (j *CookieJar) EnsureOrderSeed(accountID int64, proxyFP string) {
 	j.OrderSeed = seed
 }
 
-// ApplySetCookies updates the jar using the default ChatGPT Responses URL context.
-func (j *CookieJar) ApplySetCookies(setCookies []string, now time.Time) bool {
-	return j.ApplySetCookiesFromURL(defaultCookieJarURL, setCookies, now)
-}
-
 // ApplySetCookiesFromURL updates the jar from raw Set-Cookie headers received from rawURL,
 // enforcing RFC 6265 Max-Age > Expires, Domain/HostOnly, Path, Secure, and expiry pruning.
 func (j *CookieJar) ApplySetCookiesFromURL(rawURL string, setCookies []string, now time.Time) bool {
@@ -160,18 +155,6 @@ func pickCookieEvictionVictim(m map[string]CookieEntry) string {
 		}
 	}
 	return cmp.Or(chlVictim, anyVictim)
-}
-
-// HeaderValue formats unexpired cookies matching the default ChatGPT Responses URL.
-func (j CookieJar) HeaderValue() string { return j.MergedHeaderValue("") }
-
-// MergedHeaderValue merges jar cookies using the default ChatGPT Responses URL.
-func (j CookieJar) MergedHeaderValue(existing string) string {
-	var refNow time.Time
-	if j.UpdatedAtMs > 0 {
-		refNow = time.UnixMilli(j.UpdatedAtMs)
-	}
-	return j.MergedHeaderValueForURL(defaultCookieJarURL, existing, refNow)
 }
 
 // HeaderValueForURL formats unexpired cookies matching targetURL at now.

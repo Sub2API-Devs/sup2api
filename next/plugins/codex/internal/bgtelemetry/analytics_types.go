@@ -53,7 +53,7 @@ type ImagePreparationMetadata struct {
 	PreparedHeight  uint32  `json:"prepared_height"`
 }
 
-// ThreadInitializedEventParams matches ThreadInitializedEventParams in codex-rs 0.179.0.
+// ThreadInitializedEventParams matches ThreadInitializedEventParams in codex-rs 0.180.0.
 type ThreadInitializedEventParams struct {
 	ThreadID           string                  `json:"thread_id"`
 	SessionID          string                  `json:"session_id"`
@@ -108,25 +108,36 @@ type TurnIdentityParams struct {
 	ParentThreadID             *string                 `json:"parent_thread_id"`
 }
 
+// GranularApprovalConfig matches GranularApprovalConfig in codex-rs/protocol/src/protocol.rs:1193-1208.
+type GranularApprovalConfig struct {
+	SandboxApproval    bool `json:"sandbox_approval"`
+	Rules              bool `json:"rules"`
+	SkillApproval      bool `json:"skill_approval"`
+	RequestPermissions bool `json:"request_permissions"`
+	MCPElicitations    bool `json:"mcp_elicitations"`
+}
+
 // TurnConfigParams holds model, sandbox, approval, and input configuration fields of CodexTurnEventParams.
 type TurnConfigParams struct {
-	Model                *string                    `json:"model"`
-	ModelProvider        string                     `json:"model_provider"`
-	SandboxPolicy        *string                    `json:"sandbox_policy"`
-	ReasoningEffort      *string                    `json:"reasoning_effort"`
-	ReasoningSummary     *string                    `json:"reasoning_summary"`
-	ServiceTier          string                     `json:"service_tier"`
-	ApprovalPolicy       string                     `json:"approval_policy"`
-	ApprovalsReviewer    string                     `json:"approvals_reviewer"`
-	GuardianV2Enabled    bool                       `json:"guardian_v2_enabled"`
-	MultiAgentVersion    string                     `json:"multi_agent_version"`
-	SandboxNetworkAccess bool                       `json:"sandbox_network_access"`
-	CollaborationMode    *string                    `json:"collaboration_mode"`
-	Personality          *string                    `json:"personality"`
-	WorkspaceKind        *string                    `json:"workspace_kind"`
-	NumInputImages       int                        `json:"num_input_images"`
-	ImagePreparations    []ImagePreparationMetadata `json:"image_preparations"`
-	IsFirstTurn          bool                       `json:"is_first_turn"`
+	Model                  *string                    `json:"model"`
+	ModelProvider          string                     `json:"model_provider"`
+	SandboxPolicy          *string                    `json:"sandbox_policy"`
+	ReasoningEffort        *string                    `json:"reasoning_effort"`
+	ReasoningSummary       *string                    `json:"reasoning_summary"`
+	ServiceTier            string                     `json:"service_tier"`
+	ApprovalPolicy         string                     `json:"approval_policy"`
+	GranularApprovalConfig *GranularApprovalConfig    `json:"granular_approval_config,omitempty"`
+	ApprovalsReviewer      string                     `json:"approvals_reviewer"`
+	GuardianV2Enabled      bool                       `json:"guardian_v2_enabled"`
+	MultiAgentVersion      string                     `json:"multi_agent_version"`
+	SandboxNetworkAccess   bool                       `json:"sandbox_network_access"`
+	WindowsMXCOptOut       bool                       `json:"windows_mxc_opt_out"`
+	CollaborationMode      *string                    `json:"collaboration_mode"`
+	Personality            *string                    `json:"personality"`
+	WorkspaceKind          *string                    `json:"workspace_kind"`
+	NumInputImages         int                        `json:"num_input_images"`
+	ImagePreparations      []ImagePreparationMetadata `json:"image_preparations"`
+	IsFirstTurn            bool                       `json:"is_first_turn"`
 }
 
 // TurnOutcomeParams holds status, error, and steer/dictation fields of CodexTurnEventParams.
@@ -180,8 +191,8 @@ type TurnTimingParams struct {
 	CompletedAt               *uint64 `json:"completed_at"`
 }
 
-// CodexTurnEventParams composes the 7 sub-structs above, serializing the exact 82 flat
-// JSON keys of CodexTurnEventParams in codex-rs/analytics/src/events.rs (rust-v0.179.0).
+// CodexTurnEventParams composes the 7 sub-structs above, serializing the exact 84 flat
+// JSON keys of CodexTurnEventParams in codex-rs/analytics/src/events.rs (rust-v0.180.0).
 type CodexTurnEventParams struct {
 	TurnCriticalPathParams
 	TurnIdentityParams

@@ -12,14 +12,14 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/kvstore"
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-// Endpoints configures the upstream ChatGPT and Statsig OTLP roots.
+// Endpoints configures the upstream ChatGPT, Statsig API, and Statsig OTLP roots.
 type Endpoints struct {
 	ChatGPT     string
+	StatsigAPI  string
 	StatsigOTLP string
 }
 
@@ -44,14 +44,15 @@ type Config struct {
 
 // TurnAuthInput carries bgtelemetry-only OAuth credentials and client persona fields ([P1-1]).
 type TurnAuthInput struct {
-	AccountType      string
-	AccessToken      string
-	ChatGPTAccountID string
-	InstallationID   string
-	PlanType         string
-	FedRAMP          bool
-	UserAgent        string
-	Originator       string
+	AccountType         string
+	AccessToken         string
+	ChatGPTAccountID    string
+	InstallationID      string
+	PlanType            string
+	FedRAMP             bool
+	UserAgent           string
+	Originator          string
+	PinUserAgentVersion bool
 }
 
 // PrepareInput composes pure simstate.PrepareInput with bgtelemetry-only TurnAuthInput ([P1-1]).
@@ -97,7 +98,10 @@ type Service struct {
 
 // New constructs a bgtelemetry Service without spawning background goroutines until traffic arrives.
 func New(cfg Config) *Service {
-	chatgptBase, chatgptHost := codexprim.NormalizeChatGPTBase(cmp.Or(strings.TrimSpace(cfg.Endpoints.ChatGPT), DefaultChatGPTBase))
+	rawChatGPT := strings.TrimSpace(cfg.Endpoints.ChatGPT)
+	chatgptBase, chatgptHost := codexprim.NormalizeChatGPTBase(cmp.Or(rawChatGPT, DefaultChatGPTBase))
+	codexAPIPathStyle := !strings.Contains(strings.ToLower(rawChatGPT), "/backend-api") &&
+		(chatgptHost == "api.openai.com" || (strings.HasSuffix(chatgptHost, ".openai.com") && chatgptHost != "chat.openai.com"))
 	stateMgr := cfg.State
 	ownsStateMgr := false
 	if stateMgr == nil {
@@ -128,8 +132,9 @@ func New(cfg Config) *Service {
 	svc.turns = NewTurnRecordStore()
 	svc.sender = newAsyncSender(asyncSenderConfig{
 		host: store.Host(), store: store, stateMgr: stateMgr,
-		chatgptBase: chatgptBase, chatgptHost: chatgptHost,
+		chatgptBase: chatgptBase, chatgptHost: chatgptHost, codexAPIPathStyle: codexAPIPathStyle,
 		statsigOTLP: FormatStatsigOTLPURL(cfg.Endpoints.StatsigOTLP),
+		statsigAPI:  FormatStatsigAPIBase(cfg.Endpoints.StatsigAPI, chatgptBase),
 		bgCtx:       bgCtx, shuttingDown: &svc.shuttingDown,
 		tryWGAdd: tryWGAdd, wgDone: wgDone, ensureStarted: ensureStarted,
 	})
@@ -225,10 +230,6 @@ func (s *Service) RotateSessionSlots(ctx context.Context, accountID int64) {
 	s.stateMgr.ClearIdleSessionSlots(ctx, accountID, math.MaxInt64, math.MaxInt64)
 }
 
-func (s *Service) PrecheckRequest(ctx context.Context, accountID int64, rawClientThreadUUID, previousResponseID string) (bool, *simstate.ResponseLineage) {
-	return s.stateMgr.PrecheckRequest(ctx, accountID, rawClientThreadUUID, previousResponseID)
-}
-
 func (s *Service) PrecheckRequestFull(
 	ctx context.Context,
 	accountID int64,
@@ -273,11 +274,12 @@ func (s *Service) RecordDispatchedTurn(ctx context.Context, in PrepareInput, out
 		return
 	}
 	now := s.store.Now()
-	p := persona.ResolvePersona(in.UserAgent, in.Originator, s.officialVersion)
+	p := resolveTelemetryPersona(in.UserAgent, in.Originator, s.officialVersion, in.PinUserAgentVersion)
 	p.ProxyURL = strings.TrimSpace(in.ProxyURL)
 	proxyFP := codexprim.ProxyFingerprint(in.ProxyURL)
 	installID := cmp.Or(strings.TrimSpace(in.InstallationID), codexprim.AccountInstallationID(in.AccountID))
 	authSnap := newAccountAuthSnapshot(in.AccessToken, in.ChatGPTAccountID, installID, in.ProxyURL, proxyFP, in.FedRAMP, p)
+	authSnap.PinUserAgentVersion = in.PinUserAgentVersion
 
 	pm := out.Meta
 	var rec *activeTurnRecord
@@ -316,7 +318,7 @@ func (s *Service) RecordDispatchedTurn(ctx context.Context, in PrepareInput, out
 func (s *Service) TouchAccountOnRequest(
 	ctx context.Context, accountID int64,
 	accessToken, chatGPTAccountID, installationID, planType, proxyURL, userAgent, originator string,
-	fedRAMP, isWSFrozenCont bool,
+	fedRAMP, pinVersion, isWSFrozenCont bool,
 ) string {
 	if accountID <= 0 || strings.TrimSpace(accessToken) == "" || s.shuttingDown.Load() {
 		return strings.ToLower(strings.TrimSpace(planType))
@@ -331,24 +333,26 @@ func (s *Service) TouchAccountOnRequest(
 			},
 		},
 		TurnAuthInput: TurnAuthInput{
-			AccessToken:      accessToken,
-			ChatGPTAccountID: chatGPTAccountID,
-			InstallationID:   installationID,
-			PlanType:         planType,
-			FedRAMP:          fedRAMP,
-			UserAgent:        userAgent,
-			Originator:       originator,
+			AccessToken:         accessToken,
+			ChatGPTAccountID:    chatGPTAccountID,
+			InstallationID:      installationID,
+			PlanType:            planType,
+			FedRAMP:             fedRAMP,
+			UserAgent:           userAgent,
+			Originator:          originator,
+			PinUserAgentVersion: pinVersion,
 		},
 	}
 	if isWSFrozenCont {
 		in.PreviousResponseID = "ws_frozen_cont"
 	}
 	out := PrepareOutput{PrepareOutput: simstate.PrepareOutput{Meta: simstate.PreparedMeta{AuxHelper: true}}}
-	p := persona.ResolvePersona(userAgent, originator, s.officialVersion)
+	p := resolveTelemetryPersona(userAgent, originator, s.officialVersion, pinVersion)
 	p.ProxyURL = strings.TrimSpace(proxyURL)
 	proxyFP := codexprim.ProxyFingerprint(proxyURL)
 	instID := cmp.Or(strings.TrimSpace(installationID), codexprim.AccountInstallationID(accountID))
 	authSnap := newAccountAuthSnapshot(accessToken, chatGPTAccountID, instID, proxyURL, proxyFP, fedRAMP, p)
+	authSnap.PinUserAgentVersion = pinVersion
 	s.auth.ActivateRequestTelemetry(ctx, in, &out, authSnap, nil, s.store.Now())
 	return out.PlanType
 }

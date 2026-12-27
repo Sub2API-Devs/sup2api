@@ -1,10 +1,8 @@
 package bgtelemetry
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
-	"strings"
 	"sync"
 	"time"
 
@@ -13,64 +11,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/simstate"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
-
-// SyncActiveTurn updates post-rewrite model, service_tier, effort, summary, and request_kind,
-// strictly isolating AuxHelper requests from main conversation L1 thr:meta and fallback TurnRecords ([P1-3]).
-func (s *Service) SyncActiveTurn(
-	accountID int64,
-	logicalThreadID, finalThreadID, finalTurnID, model, serviceTier, effort, summary, reqKind string,
-	auxHelper bool,
-) {
-	cleanFinalThr := strings.TrimSpace(finalThreadID)
-	cleanFinalTurn := strings.TrimSpace(finalTurnID)
-	isAux := auxHelper || simstate.IsAuxHelper(reqKind, "", false, false)
-	metaThreadID := cmp.Or(strings.TrimSpace(logicalThreadID), cleanFinalThr)
-	if isAux && cleanFinalThr != "" {
-		metaThreadID = cleanFinalThr
-	}
-	if accountID <= 0 || metaThreadID == "" || isTestRequestKind(reqKind) {
-		return
-	}
-	s.turns.SyncFields(accountID, metaThreadID, cleanFinalThr, cleanFinalTurn, model, serviceTier, effort, summary, reqKind, isAux)
-	if isAux {
-		return
-	}
-	kMeta := simstate.KeyThreadMeta(accountID, metaThreadID)
-	raw, ok := s.store.PeekL1(kMeta)
-	if !ok || len(raw) == 0 {
-		return
-	}
-	var meta simstate.ThreadMeta
-	if json.Unmarshal(raw, &meta) != nil {
-		return
-	}
-	changed := false
-	if m := strings.TrimSpace(model); m != "" {
-		if meta.LastModel != m {
-			meta.LastModel, changed = m, true
-		}
-		if meta.MultiAgentVersion == "" {
-			meta.MultiAgentVersion, changed = simstate.MultiAgentVersionForModel(m), true
-		}
-	}
-	if st := strings.TrimSpace(serviceTier); st != "" && meta.LastServiceTier != st {
-		meta.LastServiceTier, changed = st, true
-	}
-	if ef := strings.TrimSpace(effort); meta.LastEffort != ef {
-		meta.LastEffort, changed = ef, true
-	}
-	if sm := strings.TrimSpace(summary); meta.LastSummary != sm {
-		meta.LastSummary, changed = sm, true
-	}
-	if rk := strings.TrimSpace(reqKind); rk != "" && meta.LastRequestKind != rk {
-		meta.LastRequestKind, changed = rk, true
-	}
-	if changed {
-		if b, err := json.Marshal(meta); err == nil {
-			s.store.PutL1(kMeta, b, simstate.TTLThreadMeta)
-		}
-	}
-}
 
 // CookieHeaderForAccount returns the URL-scoped ChatGPT Cookie header and ObsHeaderName value.
 func (s *Service) CookieHeaderForAccount(ctx context.Context, accountID int64, proxyURL, targetURL string) (cookieHdr, obsHdr string) {
@@ -119,7 +59,7 @@ func (s *Service) HandleBroadcast(_ context.Context, topic string, payload []byt
 	case simstate.BroadcastEventClientStateSync:
 		s.handleClientStateBroadcast(msg.Key, msg.Value)
 	case BroadcastEventOwnerAuthAbort:
-		if acctID, ok := simstate.ParseAccountKeyWithPrefix(msg.Key, "cli:abort:"); ok {
+		if acctID, ok := simstate.ParseAccountKeyWithPrefix(msg.Key, PrefixOwnerAbort); ok {
 			s.sender.InvalidateAccountEnabledCache(acctID)
 			s.shards.DeleteHarvestLock(acctID)
 			s.owners.AbortFromBroadcast(acctID, msg.Value)
@@ -129,7 +69,7 @@ func (s *Service) HandleBroadcast(_ context.Context, topic string, payload []byt
 }
 
 func (s *Service) handleModelsETagBroadcast(key string, rawVal []byte) {
-	acctID, ok := simstate.ParseAccountKeyWithPrefix(key, "cli:state:")
+	acctID, ok := simstate.ParseAccountKeyWithPrefix(key, simstate.PrefixClientState)
 	if !ok || !s.owners.IsHoldingOwner(acctID) {
 		return
 	}
@@ -153,7 +93,7 @@ func (s *Service) handleModelsETagBroadcast(key string, rawVal []byte) {
 }
 
 func (s *Service) handleClientStateBroadcast(key string, rawVal []byte) {
-	if acctID, ok := simstate.ParseAccountKeyWithPrefix(key, "cli:auth:"); ok {
+	if acctID, ok := simstate.ParseAccountKeyWithPrefix(key, PrefixClientAuth); ok {
 		s.auth.ClearMemo(acctID)
 		if s.owners.IsHoldingOwner(acctID) {
 			s.sender.EnqueueControl(func(cctx context.Context) {
@@ -162,7 +102,7 @@ func (s *Service) handleClientStateBroadcast(key string, rawVal []byte) {
 		}
 		return
 	}
-	acctID, ok := simstate.ParseAccountKeyWithPrefix(key, "cli:state:")
+	acctID, ok := simstate.ParseAccountKeyWithPrefix(key, simstate.PrefixClientState)
 	if !ok {
 		return
 	}
@@ -208,6 +148,7 @@ func (s *Service) NotifyAccountChanged(ctx context.Context, accountID int64, cre
 		oldPersona = snap.Persona
 	}
 	s.stateMgr.PurgeAccountRuntimeState(ctx, accountID)
+	_ = s.store.DeleteNow(ctx, KeyStatsigState(accountID))
 	s.ingest.ResetAccountFallback(accountID)
 	_, _ = s.auth.MutateClientState(ctx, accountID, simstate.BroadcastEventClientStateSync, func(cur *ClientState, exists bool) bool {
 		if !exists {

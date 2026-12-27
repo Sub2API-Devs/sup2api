@@ -46,9 +46,10 @@ pub(crate) fn sanitize_bridge_error_ascii(msg: &str) -> String {
 
 pub(crate) fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
     let clean = sanitize_bridge_error_ascii(msg);
-    let mut resp = Response::new(full_body(clean.clone()));
+    let err_hv = HeaderValue::from_str(&clean).ok();
+    let mut resp = Response::new(full_body(clean));
     *resp.status_mut() = status;
-    if let Ok(hv) = HeaderValue::from_str(&clean) {
+    if let Some(hv) = err_hv {
         resp.headers_mut().insert(HEADER_BRIDGE_ERROR, hv);
     }
     resp

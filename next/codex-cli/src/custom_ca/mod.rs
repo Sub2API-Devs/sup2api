@@ -1,5 +1,5 @@
 //! Custom CA certificate bundle loader and rustls provider initialization aligned with
-//! `codex-rs/http-client/src/custom_ca.rs` (`rust-v0.179.0`).
+//! `codex-rs/http-client/src/custom_ca.rs` (`rust-v0.180.0`).
 
 use std::env;
 use std::fs;

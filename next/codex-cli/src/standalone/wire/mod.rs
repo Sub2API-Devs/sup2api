@@ -1,4 +1,4 @@
-//! Official `codex-rs` `0.179.0` HTTP `/backend-api/codex/responses` request
+//! Official `codex-rs` `0.180.0` HTTP `/backend-api/codex/responses` request
 //! normalization, per-account salted UUIDv7 lineage, and header construction.
 
 mod client_metadata;
@@ -114,6 +114,8 @@ pub(super) const KNOWN_TURN_METADATA_KEYS: &[&str] = &[
     "turn_id",
     "parent_turn_id",
     "root_turn_id",
+    "sampling_request_id",
+    "predecessor_response_ids",
     "subagent_kind",
     "window_id",
     "window_number",

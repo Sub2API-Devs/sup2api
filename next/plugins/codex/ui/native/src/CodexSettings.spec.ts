@@ -7,10 +7,10 @@ import { setHost } from './host'
 
 type M = Record<string, any>
 
-const LINUX_CLI_UA = 'codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
-const DEBIAN_CLI_UA = 'codex-tui/0.179.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.179.0)'
-const MAC_DESKTOP_UA = 'Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
-const WIN_DESKTOP_UA = 'Codex Desktop/0.179.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)'
+const LINUX_CLI_UA = 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
+const DEBIAN_CLI_UA = 'codex-tui/0.180.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
+const MAC_DESKTOP_UA = 'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
+const WIN_DESKTOP_UA = 'Codex Desktop/0.180.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)'
 
 /** CodexSettings over a fake core holding `values` (no secrets: ui.settings.secrets is empty). */
 const mountSettings = (values: M = {}, granted = ['plugin:manage']) => mount(CodexSettings, { plugin: 'codex', setHost, values, granted })
@@ -178,19 +178,19 @@ describe('CodexSettings', () => {
     const shellSelect = w.get('[data-testid="codex-settings-ua-shell"]')
     await shellSelect.setValue('1')
     expect(settings.value().user_agent).toBe(
-      'codex-tui/0.179.0 (Debian 13.0.0; x86_64) tmux-256color (codex-tui; 0.179.0)'
+      'codex-tui/0.180.0 (Debian 13.0.0; x86_64) tmux-256color (codex-tui; 0.180.0)'
     )
     await shellSelect.setValue('12')
     const customShell = w.get('[data-testid="codex-settings-ua-shell-custom"]')
     await customShell.setValue('Tabby/1.0.215')
     expect(settings.value().user_agent).toBe(
-      'codex-tui/0.179.0 (Debian 13.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.179.0)'
+      'codex-tui/0.180.0 (Debian 13.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.180.0)'
     )
     expect(settings.value().originator).toBe('codex-tui')
 
     expect(await settings.save()).toBe(true)
     expect(core.puts.at(-1)).toEqual({
-      user_agent: 'codex-tui/0.179.0 (Debian 13.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.179.0)',
+      user_agent: 'codex-tui/0.180.0 (Debian 13.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.180.0)',
       originator: 'codex-tui',
       session_pool_size: 4,
       session_ttl_minutes: 240,

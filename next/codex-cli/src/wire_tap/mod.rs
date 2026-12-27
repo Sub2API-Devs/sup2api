@@ -27,6 +27,8 @@ use http::{header, HeaderMap};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::header_order::{header_map_trimmed, TURN_STATE_HEADER};
+
 #[cfg(test)]
 pub use events::TurnTools;
 pub use events::{
@@ -34,6 +36,7 @@ pub use events::{
 };
 pub use http_tap::HttpTurnTap;
 pub use obs_ctx::ObsCtx;
+pub(crate) use sse_assembler::SseEventAssembler;
 pub use ws_tap::WsTurnTap;
 
 pub const WIRE_TAP_QUEUE_CAPACITY: usize = 4096;
@@ -121,7 +124,27 @@ impl WireTap {
         ctx: &ObsCtx,
         headers: &HeaderMap,
     ) {
-        self.emit_headers_with_ws_conn(transport, url, status, ctx, headers, None);
+        self.emit_headers_full(transport, url, status, ctx, headers, None, &[]);
+    }
+
+    pub fn emit_headers_with_extra_cookies(
+        &self,
+        transport: &'static str,
+        url: &str,
+        status: u16,
+        ctx: &ObsCtx,
+        headers: &HeaderMap,
+        extra_set_cookies: &[String],
+    ) {
+        self.emit_headers_full(
+            transport,
+            url,
+            status,
+            ctx,
+            headers,
+            None,
+            extra_set_cookies,
+        );
     }
 
     pub fn emit_headers_with_ws_conn(
@@ -133,18 +156,42 @@ impl WireTap {
         headers: &HeaderMap,
         ws_conn_id: Option<String>,
     ) {
+        self.emit_headers_full(transport, url, status, ctx, headers, ws_conn_id, &[]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_headers_full(
+        &self,
+        transport: &'static str,
+        url: &str,
+        status: u16,
+        ctx: &ObsCtx,
+        headers: &HeaderMap,
+        ws_conn_id: Option<String>,
+        extra_set_cookies: &[String],
+    ) {
         let Some(ref tx) = self.tx else {
             return;
         };
-        let set_cookies: Vec<String> = headers
+        let mut set_cookies: Vec<String> = Vec::new();
+        for c in extra_set_cookies {
+            let trimmed = c.trim();
+            if !trimmed.is_empty() && !set_cookies.iter().any(|existing| existing == trimmed) {
+                set_cookies.push(trimmed.to_string());
+            }
+        }
+        for c in headers
             .get_all(header::SET_COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        let turn_state = header_trimmed(headers, "x-codex-turn-state");
+        {
+            if !set_cookies.iter().any(|existing| existing == c) {
+                set_cookies.push(c.to_string());
+            }
+        }
+        let turn_state = header_map_trimmed(headers, TURN_STATE_HEADER);
         let models_etag = extract_models_etag(url, headers);
         let rate_limits = extract_rate_limits_from_headers(headers);
 
@@ -274,7 +321,7 @@ impl WireTap {
                 .and_then(accumulator::extract_error_code)
                 .or_else(|| accumulator::extract_error_code(&doc))
         });
-        let models_etag = header_trimmed(headers, "x-models-etag");
+        let models_etag = header_map_trimmed(headers, "x-models-etag");
         let mut ev = TurnDoneEvent::failed_transport(
             "ws",
             status,
@@ -299,29 +346,15 @@ pub(crate) fn extract_rate_limits_from_headers(headers: &HeaderMap) -> Option<Ob
     })
 }
 
-pub(crate) fn header_trimmed(headers: &HeaderMap, name: &str) -> Option<String> {
-    headers
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
 pub(crate) fn extract_models_etag(url: &str, headers: &HeaderMap) -> Option<String> {
-    if let Some(etag) = header_trimmed(headers, "x-models-etag") {
+    if let Some(etag) = header_map_trimmed(headers, "x-models-etag") {
         return Some(etag);
     }
     let is_models_url = url::Url::parse(url)
         .ok()
         .is_some_and(|u| u.path().trim_end_matches('/').ends_with("/codex/models"));
     if is_models_url {
-        return headers
-            .get(header::ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+        return header_map_trimmed(headers, header::ETAG.as_str());
     }
     None
 }

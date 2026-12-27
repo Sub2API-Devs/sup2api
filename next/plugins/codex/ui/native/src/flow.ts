@@ -64,6 +64,13 @@ export function agentOf(creds: Record<string, unknown> | null | undefined): Form
   }
 }
 
+function applyAutomationFields(out: Record<string, unknown>, src: Record<string, unknown> | null | undefined) {
+  for (const k of AUTOMATION_FIELDS) {
+    if (src && k in src && src[k] !== undefined) out[k] = src[k]
+    else delete out[k]
+  }
+}
+
 /** base with the client headers, pin_user_agent_version, installation_id, and automation overrides of from (where from has them). */
 export function withAgent(base: Record<string, unknown>, from: Record<string, unknown> | null | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = { ...base }
@@ -71,12 +78,7 @@ export function withAgent(base: Record<string, unknown>, from: Record<string, un
   if (from) {
     if (from.pin_user_agent_version === true) out.pin_user_agent_version = true
     else delete out.pin_user_agent_version
-    for (const k of AUTOMATION_FIELDS) {
-      if (k in from) {
-        if (from[k] !== undefined) out[k] = from[k]
-        else delete out[k]
-      }
-    }
+    applyAutomationFields(out, from)
   }
   return out
 }
@@ -100,10 +102,7 @@ export function mergeCredentials(
     if (current && k in current) out[k] = current[k]
     else if (preserveExistingAgent) delete out[k]
   }
-  for (const k of AUTOMATION_FIELDS) {
-    if (current && k in current && current[k] !== undefined) out[k] = current[k]
-    else delete out[k]
-  }
+  applyAutomationFields(out, current)
   return out
 }
 
@@ -114,12 +113,6 @@ export function revertAuthorizedCredentials(
   fresh: CodexCredentials | null
 ): Record<string, unknown> {
   const out = withAgent(original, current)
-  if (current) {
-    for (const k of AUTOMATION_FIELDS) {
-      if (k in current && current[k] !== undefined) out[k] = current[k]
-      else delete out[k]
-    }
-  }
   const origInst = typeof original.installation_id === 'string' ? original.installation_id.trim() : ''
   if (!origInst && fresh?.installation_id && out.installation_id === fresh.installation_id) {
     delete out.installation_id

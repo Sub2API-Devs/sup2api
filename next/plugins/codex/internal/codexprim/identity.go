@@ -12,8 +12,12 @@ import (
 )
 
 const (
-	// DefaultOfficialVersion is CARGO_PKG_VERSION of official codex-rs rust-v0.179.0.
-	DefaultOfficialVersion = "0.179.0"
+	// DefaultOfficialVersion is CARGO_PKG_VERSION of official codex-rs rust-v0.180.0.
+	DefaultOfficialVersion = "0.180.0"
+	// BundledStatsigClientKey is CODEX_BUNDLED_STATSIG_CLIENT_KEY in official codex-rs 0.180.0 releases.
+	BundledStatsigClientKey = "client-5wHYJ17qXREVrMoR3Z6fzqxN3AAm9yPbc3XGmp0eKHc"
+	// InternalTLSProfileHeader selects the HTTP TLS backend ("rustls" vs "native") in sub2api-codex-cli.
+	InternalTLSProfileHeader = "x-sub2api-codex-tls-profile"
 	// DefaultDesktopCalVer is the default Codex Desktop client CalVer suffix.
 	DefaultDesktopCalVer = "26.1215.22330"
 	// DesktopOriginator is the official Codex Desktop app-server client name.
@@ -113,7 +117,7 @@ func WhamUserAgent(ua, version string) string {
 
 // WholeClientVersion ports codex-rs/models-manager/src/lib.rs:client_version_to_whole:
 // strips any "-prerelease" or "+build" suffix and maps Desktop CalVer "26.*"
-// (or unparseable versions) to DefaultOfficialVersion ("0.179.0").
+// (or unparseable versions) to DefaultOfficialVersion ("0.180.0").
 func WholeClientVersion(v string) string {
 	s := strings.TrimSpace(v)
 	if s == "" {
@@ -141,15 +145,33 @@ func WholeClientVersion(v string) string {
 	return strconv.Itoa(maj) + "." + strconv.Itoa(min) + "." + strconv.Itoa(pat)
 }
 
-// AccountInstallationID derives a deterministic UUIDv4 installation ID for
-// accountID without exposing the raw numeric account ID.
-func AccountInstallationID(accountID int64) string {
-	sum := sha256.Sum256([]byte("codex-installation:" + strconv.FormatInt(accountID, 10)))
-	var b [16]byte
-	copy(b[:], sum[:16])
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return FormatUUID(b)
+// Supports0180WireFeatures reports whether version supports 0.180.0-only wire and
+// telemetry features (true when empty, Desktop CalVer 26.*, or semver >= 0.180.0).
+func Supports0180WireFeatures(version string) bool {
+	s := strings.TrimSpace(version)
+	if len(s) > 1 && (s[0] == 'v' || s[0] == 'V') && s[1] >= '0' && s[1] <= '9' {
+		s = s[1:]
+	}
+	if s == "" {
+		return true
+	}
+	if plus := strings.IndexByte(s, '+'); plus >= 0 {
+		s = s[:plus]
+	}
+	if dash := strings.IndexByte(s, '-'); dash >= 0 {
+		s = s[:dash]
+	}
+	parts := strings.Split(strings.TrimSpace(s), ".")
+	if len(parts) != 3 {
+		return true
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	min, err2 := strconv.Atoi(parts[1])
+	pat, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil || maj < 0 || min < 0 || pat < 0 {
+		return true
+	}
+	return maj > 0 || min >= 180
 }
 
 // ShortSHA256Hex returns the lowercase hex encoding of the first byteLen bytes
@@ -198,6 +220,27 @@ func IsValidOpenAIReasoningID(s string) bool {
 	}
 	tsSec, err := strconv.ParseUint(s[21:29], 16, 32)
 	return err == nil && tsSec >= 0x60000000 && tsSec <= 0x90000000
+}
+
+// IsSupportedResponseID mirrors codex-rs/core/src/turn_metadata/sampling_lineage.rs:
+// supported_response_id ("resp_" followed by 32, 48, or 50 lowercase hex digits).
+func IsSupportedResponseID(s string) bool {
+	if !strings.HasPrefix(s, "resp_") {
+		return false
+	}
+	suffix := s[len("resp_"):]
+	switch len(suffix) {
+	case 32, 48, 50:
+	default:
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		c := suffix[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 // CanonicalModelSlug normalizes a model identifier to lowercase and strips any
@@ -269,4 +312,41 @@ func IsValidHeaderValue(s string) bool {
 		}
 	}
 	return true
+}
+
+// LookupHeaderCI returns the trimmed value of name in headers using an exact-key
+// fast path followed by ASCII case-insensitive fallback.
+func LookupHeaderCI(headers map[string]string, name string) string {
+	if len(headers) == 0 {
+		return ""
+	}
+	if v, ok := headers[name]; ok {
+		return strings.TrimSpace(v)
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// ExtractSetCookieHeaders extracts all non-empty Set-Cookie header lines from
+// headers using case-insensitive key matching and newline splitting.
+func ExtractSetCookieHeaders(headers map[string]string) []string {
+	if len(headers) == 0 {
+		return nil
+	}
+	var out []string
+	for k, v := range headers {
+		if !strings.EqualFold(k, "set-cookie") || strings.TrimSpace(v) == "" {
+			continue
+		}
+		for _, line := range strings.Split(v, "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	}
+	return out
 }

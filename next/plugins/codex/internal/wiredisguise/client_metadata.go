@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 )
 
 const (
@@ -81,14 +83,8 @@ func marshalClientMetadata(cm map[string]string) []byte {
 	return buf.Bytes()
 }
 
-func explicitResponsesLite(extra, inboundHeaders map[string]string, value string) bool {
-	return strings.EqualFold(strings.TrimSpace(extra["x-openai-internal-codex-responses-lite"]), value) ||
-		strings.EqualFold(strings.TrimSpace(extra[wsResponsesLiteKey]), value) ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), value)
-}
-
 func explicitResponsesLiteDisabled(root gjson.Result, inboundHeaders map[string]string) bool {
-	if strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "false") {
+	if strings.EqualFold(codexprim.LookupHeaderCI(inboundHeaders, "x-openai-internal-codex-responses-lite"), "false") {
 		return true
 	}
 	for _, key := range []string{"x-openai-internal-codex-responses-lite", wsResponsesLiteKey} {
@@ -101,7 +97,7 @@ func explicitResponsesLiteDisabled(root gjson.Result, inboundHeaders map[string]
 }
 
 func explicitResponsesLiteEnabled(root gjson.Result, inboundHeaders map[string]string) bool {
-	if strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-internal-codex-responses-lite"), "true") {
+	if strings.EqualFold(codexprim.LookupHeaderCI(inboundHeaders, "x-openai-internal-codex-responses-lite"), "true") {
 		return true
 	}
 	for _, key := range []string{"x-openai-internal-codex-responses-lite", wsResponsesLiteKey} {
@@ -114,15 +110,21 @@ func explicitResponsesLiteEnabled(root gjson.Result, inboundHeaders map[string]s
 }
 
 type mergedMetadata struct {
-	HeaderTurnMeta string
-	ClientMetaJSON []byte
-	Subagent       string
-	ParentThreadID string
-	TurnState      string
-	RequestKind    string
-	ResponsesLite  bool
-	MemgenRequest  bool
-	IsGuardian     bool
+	HeaderTurnMeta     string
+	ClientMetaJSON     []byte
+	Subagent           string
+	ParentThreadID     string
+	TurnState          string
+	RequestKind        string
+	ResponsesLite      bool
+	MemgenRequest      bool
+	IsGuardian         bool
+	SandboxMode        string
+	ApprovalPolicy     string
+	SandboxNetwork     bool
+	AutoReviewEnabled  bool
+	HistoryInit        string
+	ForkedFromThreadID string
 }
 
 func extractInboundClientMetaExtras(existing gjson.Result, inboundHeaders map[string]string, prewarm bool) (extra map[string]string, tmMap map[string]any) {
@@ -147,7 +149,7 @@ func extractInboundClientMetaExtras(existing gjson.Result, inboundHeaders map[st
 	}
 	fromHeader := strings.TrimSpace(rawTurnMeta) == ""
 	if fromHeader {
-		rawTurnMeta = inboundHeader(inboundHeaders, "x-codex-turn-metadata")
+		rawTurnMeta = codexprim.LookupHeaderCI(inboundHeaders, "x-codex-turn-metadata")
 	}
 	if trimmed := strings.TrimSpace(rawTurnMeta); trimmed != "" && gjson.Valid(trimmed) {
 		_ = json.Unmarshal([]byte(trimmed), &tmMap)
@@ -162,7 +164,7 @@ func extractInboundClientMetaExtras(existing gjson.Result, inboundHeaders map[st
 
 func classifyTurnMetaFlags(tmMap map[string]any, extra, inboundHeaders map[string]string, subagent string) (isMemKind, isGuardian bool) {
 	isGuardian = subagent == "guardian" ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-codex-guardian"), "reviewer") ||
+		strings.EqualFold(codexprim.LookupHeaderCI(inboundHeaders, "x-codex-guardian"), "reviewer") ||
 		strings.EqualFold(strings.TrimSpace(extra["x-codex-guardian"]), "reviewer")
 	if tmMap == nil {
 		return false, isGuardian
@@ -184,13 +186,18 @@ func mergeClientMetadata(
 	inboundHeaders map[string]string,
 	ids TurnIdentity,
 	model, reasoningEffort string,
-	synthesizedTNI map[string]toolNamespaceEntry,
-	inferredLite bool,
+	responsesLite bool,
 	nowMs int64,
 	ws, prewarm bool,
 ) mergedMetadata {
 	extra, tmMap := extractInboundClientMetaExtras(existing, inboundHeaders, prewarm)
-	subagent := NormalizeSubagentHeader(firstNonEmpty(ids.Subagent, extra["x-openai-subagent"], inboundHeader(inboundHeaders, "x-openai-subagent")))
+	var tmParentResp string
+	if tmMap != nil {
+		if pr, ok := tmMap["parent_response_id"].(string); ok {
+			tmParentResp = strings.TrimSpace(pr)
+		}
+	}
+	subagent := NormalizeSubagentHeader(firstNonEmpty(ids.Subagent, extra["x-openai-subagent"], codexprim.LookupHeaderCI(inboundHeaders, "x-openai-subagent")))
 	isMemKind, isGuardian := classifyTurnMetaFlags(tmMap, extra, inboundHeaders, subagent)
 
 	effRootTurn := ids.SaltedRootTurn
@@ -202,45 +209,50 @@ func mergeClientMetadata(
 
 	var turnState string
 	if !prewarm {
-		turnState = cmp.Or(inboundHeader(inboundHeaders, "x-codex-turn-state"), strings.TrimSpace(ids.ReplayTurnState))
+		turnState = cmp.Or(codexprim.LookupHeaderCI(inboundHeaders, "x-codex-turn-state"), strings.TrimSpace(ids.ReplayTurnState))
 	}
-	explicitLiteOff := explicitResponsesLite(extra, inboundHeaders, "false")
-	responsesLite := !explicitLiteOff && (inferredLite || explicitResponsesLite(extra, inboundHeaders, "true"))
 
-	headerTurnMeta, bodyTurnMeta, effReqKind := mergeTurnMetadataMap(
+	tmRes := mergeTurnMetadataMap(
 		tmMap, ids, ids.SaltedParentThread, ids.SaltedParentTurn, effRootTurn,
-		subagent, model, reasoningEffort, synthesizedTNI, responsesLite, nowMs, prewarm, isGuardian,
+		subagent, model, reasoningEffort, nowMs, prewarm, isGuardian,
 	)
-	memgenRequest := effReqKind != "memory" && (strings.EqualFold(subagent, "memory_consolidation") ||
+	headerTurnMeta := tmRes.HeaderJSON
+	memgenRequest := tmRes.RequestKind != "memory" && (strings.EqualFold(subagent, "memory_consolidation") ||
 		(ids.ExplicitPrefixedSession && ids.SessionPrefix == "memory_consolidation") ||
 		strings.EqualFold(strings.TrimSpace(extra["x-openai-memgen-request"]), "true") ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-openai-memgen-request"), "true"))
+		strings.EqualFold(codexprim.LookupHeaderCI(inboundHeaders, "x-openai-memgen-request"), "true"))
 
 	if ws && !prewarm {
 		if hm := prewarmHandshakeTurnMetadata(inboundHeaders); hm != nil {
-			headerTurnMeta, _, _ = mergeTurnMetadataMap(hm, ids, ids.SaltedParentThread, ids.SaltedParentTurn, "",
-				subagent, model, reasoningEffort, nil, responsesLite, nowMs, true, isGuardian)
+			headerTurnMeta = mergeTurnMetadataMap(hm, ids, ids.SaltedParentThread, ids.SaltedParentTurn, "",
+				subagent, model, reasoningEffort, nowMs, true, isGuardian).HeaderJSON
 		}
 	}
 
-	cm := buildOutboundClientMetaMap(ids, extra, bodyTurnMeta, subagent, effRootTurn, turnState, nowMs, ws, prewarm, isGuardian, responsesLite)
+	parentResp := firstNonEmpty(extra["parent_response_id"], tmParentResp)
+	cm := buildOutboundClientMetaMap(ids, parentResp, tmRes.BodyJSON, subagent, effRootTurn, turnState, nowMs, ws, prewarm, isGuardian, responsesLite)
 	return mergedMetadata{
-		HeaderTurnMeta: headerTurnMeta,
-		ClientMetaJSON: marshalClientMetadata(cm),
-		Subagent:       subagent,
-		ParentThreadID: ids.SaltedParentThread,
-		TurnState:      turnState,
-		RequestKind:    effReqKind,
-		ResponsesLite:  responsesLite,
-		MemgenRequest:  memgenRequest,
-		IsGuardian:     isGuardian,
+		HeaderTurnMeta:     headerTurnMeta,
+		ClientMetaJSON:     marshalClientMetadata(cm),
+		Subagent:           subagent,
+		ParentThreadID:     ids.SaltedParentThread,
+		TurnState:          turnState,
+		RequestKind:        tmRes.RequestKind,
+		ResponsesLite:      responsesLite,
+		MemgenRequest:      memgenRequest,
+		IsGuardian:         isGuardian,
+		SandboxMode:        tmRes.SandboxMode,
+		ApprovalPolicy:     tmRes.ApprovalPolicy,
+		SandboxNetwork:     tmRes.SandboxNetwork,
+		AutoReviewEnabled:  tmRes.AutoReviewEnabled,
+		HistoryInit:        tmRes.HistoryInit,
+		ForkedFromThreadID: tmRes.ForkedFromThreadID,
 	}
 }
 
 func buildOutboundClientMetaMap(
 	ids TurnIdentity,
-	extra map[string]string,
-	bodyTurnMeta, subagent, effRootTurn, turnState string,
+	rawParentResp, bodyTurnMeta, subagent, effRootTurn, turnState string,
 	nowMs int64,
 	ws, prewarm, isGuardian, responsesLite bool,
 ) map[string]string {
@@ -263,10 +275,8 @@ func buildOutboundClientMetaMap(
 		cm["x-openai-subagent"] = subagent
 	}
 	if isGuardian {
-		if !ids.ForceSalted {
-			if parentResp := strings.TrimSpace(extra["parent_response_id"]); parentResp != "" && isValidASCIIHeaderString(parentResp) {
-				cm["parent_response_id"] = parentResp
-			}
+		if !ids.ForceSalted && ids.GuardianParentResponseOK && codexprim.IsSupportedResponseID(rawParentResp) {
+			cm["parent_response_id"] = rawParentResp
 		}
 	} else {
 		cm["guardian_credits_requested"] = "true"

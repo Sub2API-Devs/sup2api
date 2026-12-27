@@ -17,7 +17,7 @@ const (
 )
 
 // Persona describes the deterministic client device and OS profile derived from
-// an account's effective User-Agent and originator, aligned with codex-rs rust-v0.179.0.
+// an account's effective User-Agent and originator, aligned with codex-rs rust-v0.180.0.
 type Persona struct {
 	AppVersion    string
 	Originator    string
@@ -54,6 +54,47 @@ func (p Persona) RuntimeArch() string {
 // tag for p, matching codex-rs/otel/src/subagent.rs:64-158.
 func (p Persona) SubagentOriginatorTag() string {
 	return SubagentOriginatorTag(cmp.Or(p.Originator, DefaultOriginator))
+}
+
+// NeedsRustlsHTTP reports whether outbound HTTP requests for p must use the
+// rustls + aws-lc-rs TLS stack (matching non-Linux official clients with CA/rustls)
+// rather than vendored Linux OpenSSL.
+func (p Persona) NeedsRustlsHTTP() bool {
+	return p.RuntimeOS != "linux"
+}
+
+// TLSProfile returns the internal TLS backend selector for sub2api-codex-cli.
+func (p Persona) TLSProfile() string {
+	if p.NeedsRustlsHTTP() {
+		return "rustls"
+	}
+	return "native"
+}
+
+// StatsigWindowType returns StatsigBootstrapContext.window_type matching
+// codex-rs/core/src/statsig.rs:134-142 for p's client surface.
+func (p Persona) StatsigWindowType() string {
+	for _, candidate := range []string{p.ClientName, p.Originator} {
+		switch strings.ToLower(strings.TrimSpace(candidate)) {
+		case "codex_exec":
+			return "exec"
+		case "codex_cli_rs", "codex cli", "codex-cli":
+			return "cli"
+		case "codex-tui", "codex_tui":
+			return "tui"
+		case "codex desktop", "codex_desktop", "codex_vscode", "codex-app-server", "codex-app-server-sdk", "codex_mcp_server":
+			return "app-server"
+		}
+		if strings.HasPrefix(strings.TrimSpace(candidate), "Codex ") {
+			return "app-server"
+		}
+	}
+	return "app-server"
+}
+
+// StatsigLocale returns the deterministic converged locale for StatsigBootstrapContext.
+func (p Persona) StatsigLocale() string {
+	return "en-US"
 }
 
 // ResolvePersona extracts the complete client telemetry persona from an account's
@@ -137,27 +178,37 @@ func resolveWhamUAPrefix(orig, uaOrig string) string {
 	return trimmedOrig
 }
 
-func fallbackPersona(ua, orig, ver string) Persona {
-	orig = cmp.Or(orig, DefaultOriginator)
-	runtimeOS, otelOS, osVer, arch, term, sandbox := "macos", "Mac_OS", "15.7.1", "arm64", "unknown", "seatbelt"
-	if open := strings.IndexByte(ua, '('); open >= 0 {
-		if end := strings.IndexByte(ua[open+1:], ')'); end >= 0 {
-			osLabel, archRaw := splitSysInside(ua[open+1 : open+1+end])
-			if osLabel != "" {
-				osType, parsedVer := splitOSTypeAndVersion(osLabel)
-				runtimeOS, sandbox = classifyOSFamily(osType)
-				if s := SanitizeMetricTagValue(osType); s != "unspecified" {
-					otelOS = s
-				}
-				if parsedVer != "" {
-					osVer = parsedVer
-				}
-			}
-			if archRaw != "" {
-				arch = normalizePersonaArch(archRaw)
-			}
+func parseFallbackUASysInside(ua string) (runtimeOS, otelOS, osVer, arch, sandbox string) {
+	runtimeOS, otelOS, osVer, arch, sandbox = "macos", "Mac_OS", "15.7.1", "arm64", "seatbelt"
+	open := strings.IndexByte(ua, '(')
+	if open < 0 {
+		return runtimeOS, otelOS, osVer, arch, sandbox
+	}
+	end := strings.IndexByte(ua[open+1:], ')')
+	if end < 0 {
+		return runtimeOS, otelOS, osVer, arch, sandbox
+	}
+	osLabel, archRaw := splitSysInside(ua[open+1 : open+1+end])
+	if osLabel != "" {
+		osType, parsedVer := splitOSTypeAndVersion(osLabel)
+		runtimeOS, sandbox = classifyOSFamily(osType)
+		if s := SanitizeMetricTagValue(osType); s != "unspecified" {
+			otelOS = s
+		}
+		if parsedVer != "" {
+			osVer = parsedVer
 		}
 	}
+	if archRaw != "" {
+		arch = normalizePersonaArch(archRaw)
+	}
+	return runtimeOS, otelOS, osVer, arch, sandbox
+}
+
+func fallbackPersona(ua, orig, ver string) Persona {
+	orig = cmp.Or(orig, DefaultOriginator)
+	term := "unknown"
+	runtimeOS, otelOS, osVer, arch, sandbox := parseFallbackUASysInside(ua)
 	osLabel := strings.ReplaceAll(otelOS, "_", " ") + " " + osVer
 	whamPrefix := resolveWhamUAPrefix(orig, "")
 	whamUA := cmp.Or(ua, fmt.Sprintf("%s/%s (%s; %s) %s", whamPrefix, ver, osLabel, arch, term))
@@ -206,7 +257,7 @@ func splitSysInside(inside string) (osLabel, arch string) {
 func splitOSTypeAndVersion(osLabel string) (osType, osVer string) {
 	s := strings.TrimSpace(osLabel)
 	if s == "" {
-		return "Ubuntu", "24.4.0"
+		return "Mac OS", "15.7.1"
 	}
 	if strings.HasSuffix(s, " Rolling Release") {
 		return strings.TrimSpace(strings.TrimSuffix(s, " Rolling Release")), "Rolling Release"
@@ -221,7 +272,7 @@ func classifyOSFamily(osType string) (runtimeOS, sandbox string) {
 	if fam := codexprim.ClassifyOSFamily(osType); fam != "" {
 		return fam, codexprim.DefaultSandboxForOSFamily(fam)
 	}
-	return "linux", "seccomp"
+	return "macos", "seatbelt"
 }
 
 func defaultOtelOSForRuntime(runtimeOS string) string {

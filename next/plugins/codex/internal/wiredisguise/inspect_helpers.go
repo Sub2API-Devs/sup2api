@@ -16,7 +16,7 @@ func parseInboundTurnMetadata(cm gjson.Result, inboundHeaders map[string]string)
 		}
 		return gjson.Result{}, false, true
 	}
-	if hdrTM := inboundHeader(inboundHeaders, "x-codex-turn-metadata"); hdrTM != "" {
+	if hdrTM := codexprim.LookupHeaderCI(inboundHeaders, "x-codex-turn-metadata"); hdrTM != "" {
 		if gjson.Valid(hdrTM) {
 			return gjson.Parse(hdrTM), true, true
 		}
@@ -27,7 +27,7 @@ func parseInboundTurnMetadata(cm gjson.Result, inboundHeaders map[string]string)
 
 func detectGuardian(cm, tm gjson.Result, inboundHeaders map[string]string, subagent string) bool {
 	if subagent == "guardian" ||
-		strings.EqualFold(inboundHeader(inboundHeaders, "x-codex-guardian"), "reviewer") ||
+		strings.EqualFold(codexprim.LookupHeaderCI(inboundHeaders, "x-codex-guardian"), "reviewer") ||
 		strings.EqualFold(strings.TrimSpace(cm.Get("x-codex-guardian").Str), "reviewer") {
 		return true
 	}
@@ -185,23 +185,56 @@ func anchorMessageContent(body []byte, content gjson.Result) string {
 	if content.IsArray() {
 		var sb strings.Builder
 		content.ForEach(func(_, part gjson.Result) bool {
-			if t := part.Get("text"); t.Type == gjson.String {
-				rem := maxPromptScanItemSample - sb.Len()
-				if rem <= 0 {
-					return false
-				}
-				if len(t.Str) > rem {
-					sb.WriteString(t.Str[:rem])
-					return false
-				}
-				sb.WriteString(t.Str)
-			} else if part.IsObject() {
-				sb.WriteString(part.Get("type").Str)
-			}
-			sb.WriteByte('\n')
-			return sb.Len() < maxPromptScanItemSample
+			return appendAnchorContentPart(&sb, part)
 		})
 		return sb.String()
 	}
 	return bodyDigestSeed(sliceOfResult(body, content))
+}
+
+func appendAnchorContentPart(sb *strings.Builder, part gjson.Result) bool {
+	if t := part.Get("text"); t.Type == gjson.String {
+		rem := maxPromptScanItemSample - sb.Len()
+		if rem <= 0 {
+			return false
+		}
+		if len(t.Str) > rem {
+			sb.WriteString(t.Str[:rem])
+			return false
+		}
+		sb.WriteString(t.Str)
+	} else if part.IsObject() {
+		sb.WriteString(part.Get("type").Str)
+	}
+	sb.WriteByte('\n')
+	return sb.Len() < maxPromptScanItemSample
+}
+
+func isMemgenHeaderFlag(cm gjson.Result, inboundHeaders map[string]string, reqKind, subagent string) bool {
+	if reqKind == "memory" {
+		return false
+	}
+	return strings.EqualFold(subagent, "memory_consolidation") ||
+		strings.EqualFold(codexprim.LookupHeaderCI(inboundHeaders, "x-openai-memgen-request"), "true") ||
+		strings.EqualFold(strings.TrimSpace(cm.Get("x-openai-memgen-request").Str), "true")
+}
+
+func extractClientPredecessorRespIDs(tm gjson.Result) ([]string, bool) {
+	if !tm.Exists() {
+		return nil, false
+	}
+	pred := tm.Get("predecessor_response_ids")
+	if !pred.IsArray() {
+		return nil, false
+	}
+	arr := pred.Array()
+	out := make([]string, 0, len(arr))
+	for _, elem := range arr {
+		if elem.Type != gjson.String {
+			out = append(out, "invalid")
+			continue
+		}
+		out = append(out, strings.TrimSpace(elem.Str))
+	}
+	return out, true
 }

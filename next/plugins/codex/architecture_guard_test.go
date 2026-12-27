@@ -19,6 +19,7 @@ const (
 	internalImportRoot  = codexModulePrefix + "/internal/"
 	maxProdGoFileLines  = 380
 	maxStructFlatFields = 32
+	maxFuncBlockNesting = 3
 )
 
 // allowedInternalDAG defines the 9 isolated internal packages and their strict
@@ -93,17 +94,27 @@ func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
 			t.Fatalf("parse %s: %v", rel, err)
 		}
 		ast.Inspect(af, func(n ast.Node) bool {
-			ts, ok := n.(*ast.TypeSpec)
-			if !ok {
-				return true
-			}
-			st, ok := ts.Type.(*ast.StructType)
-			if !ok || st.Fields == nil {
-				return true
-			}
-			if nFields := len(st.Fields.List); nFields > maxStructFlatFields {
-				pos := fset.Position(ts.Pos())
-				t.Errorf("%s:%d: struct %s has %d flat fields in Fields.List (must be <= %d)", rel, pos.Line, ts.Name.Name, nFields, maxStructFlatFields)
+			switch x := n.(type) {
+			case *ast.TypeSpec:
+				st, ok := x.Type.(*ast.StructType)
+				if ok && st.Fields != nil && len(st.Fields.List) > maxStructFlatFields {
+					pos := fset.Position(x.Pos())
+					t.Errorf("%s:%d: struct %s has %d flat fields in Fields.List (must be <= %d)", rel, pos.Line, x.Name.Name, len(st.Fields.List), maxStructFlatFields)
+				}
+			case *ast.FuncDecl:
+				if x.Body != nil {
+					if depth := maxBlockNesting(x.Body, 0); depth > maxFuncBlockNesting {
+						pos := fset.Position(x.Pos())
+						t.Errorf("%s:%d: func %s has max block nesting %d (must be <= %d)", rel, pos.Line, x.Name.Name, depth, maxFuncBlockNesting)
+					}
+				}
+			case *ast.FuncLit:
+				if x.Body != nil {
+					if depth := maxBlockNesting(x.Body, 0); depth > maxFuncBlockNesting {
+						pos := fset.Position(x.Pos())
+						t.Errorf("%s:%d: closure has max block nesting %d (must be <= %d)", rel, pos.Line, depth, maxFuncBlockNesting)
+					}
+				}
 			}
 			return true
 		})
@@ -112,6 +123,10 @@ func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
 			impPath, err := strconv.Unquote(imp.Path.Value)
 			if err != nil {
 				t.Fatalf("%s: unquote import %s: %v", rel, imp.Path.Value, err)
+			}
+			if impPath == "os/exec" || impPath == "crypto/tls" {
+				t.Errorf("%s imports forbidden package %q", rel, impPath)
+				continue
 			}
 			if !strings.HasPrefix(impPath, codexModulePrefix) {
 				continue
@@ -200,4 +215,90 @@ func verifyAcyclicAllowlist(t *testing.T, dag map[string][]string) {
 	for pkg := range dag {
 		visit(pkg, nil)
 	}
+}
+
+func maxBlockNesting(node ast.Node, cur int) int {
+	if node == nil {
+		return cur
+	}
+	best := cur
+	checkList := func(list []ast.Stmt, next int) {
+		for _, s := range list {
+			if d := maxBlockNesting(s, next); d > best {
+				best = d
+			}
+		}
+	}
+	checkExprs := func(next int, exprs ...ast.Node) {
+		for _, root := range exprs {
+			if root == nil {
+				continue
+			}
+			ast.Inspect(root, func(n ast.Node) bool {
+				if fl, ok := n.(*ast.FuncLit); ok {
+					if d := maxBlockNesting(fl, next); d > best {
+						best = d
+					}
+					return false
+				}
+				return true
+			})
+		}
+	}
+	switch s := node.(type) {
+	case *ast.BlockStmt:
+		checkList(s.List, cur)
+	case *ast.FuncLit:
+		next := cur + 1
+		if next > best {
+			best = next
+		}
+		if d := maxBlockNesting(s.Body, next); d > best {
+			best = d
+		}
+	case *ast.IfStmt:
+		next := cur + 1
+		if next > best {
+			best = next
+		}
+		checkExprs(cur, s.Init, s.Cond)
+		if d := maxBlockNesting(s.Body, next); d > best {
+			best = d
+		}
+		if _, isElseIf := s.Else.(*ast.IfStmt); isElseIf {
+			if d := maxBlockNesting(s.Else, cur); d > best {
+				best = d
+			}
+		} else if d := maxBlockNesting(s.Else, next); d > best {
+			best = d
+		}
+	case *ast.ForStmt:
+		checkExprs(cur, s.Init, s.Cond, s.Post)
+		if d := maxBlockNesting(s.Body, cur+1); d > best {
+			best = d
+		}
+	case *ast.RangeStmt:
+		checkExprs(cur, s.Key, s.Value, s.X)
+		if d := maxBlockNesting(s.Body, cur+1); d > best {
+			best = d
+		}
+	case *ast.SwitchStmt:
+		checkExprs(cur, s.Init, s.Tag)
+		if s.Body != nil {
+			checkList(s.Body.List, cur+1)
+		}
+	case *ast.TypeSwitchStmt:
+		checkExprs(cur, s.Init, s.Assign)
+		if s.Body != nil {
+			checkList(s.Body.List, cur+1)
+		}
+	case *ast.CaseClause:
+		for _, e := range s.List {
+			checkExprs(cur, e)
+		}
+		checkList(s.Body, cur)
+	default:
+		checkExprs(cur, s)
+	}
+	return best
 }

@@ -1138,7 +1138,7 @@ fn web_run_imagegen_incomplete_reason_failed_sse_counts_and_whatwg_flush_eof_par
         "data: {\"type\":\"generic.inner\"}\n\n",
         "event: response.output_text.delta\n",
         "data: {malformed_json_payload\n\n",
-        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_web_1\",\"namespace\":\"web\",\"name\":\"run\",\"arguments\":\"{\\\"search_query\\\":[{\\\"q\\\":\\\"rust 1.85\\\"},{\\\"q\\\":\\\"codex 0.179.0\\\"}]}\"}}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_web_1\",\"namespace\":\"web\",\"name\":\"run\",\"arguments\":\"{\\\"search_query\\\":[{\\\"q\\\":\\\"rust 1.85\\\"},{\\\"q\\\":\\\"codex 0.180.0\\\"}]}\"}}\n\n",
         "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_web_2\",\"namespace\":\"web\",\"name\":\"run\",\"arguments\":\"{\\\"open\\\":[{\\\"ref_id\\\":\\\"https://openai.com\\\"}]}\"}}\n\n",
         "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_img_ext\",\"namespace\":\"image_gen\",\"name\":\"imagegen\",\"arguments\":\"{\\\"prompt\\\":\\\"draw a crab\\\"}\"}}\n\n",
         "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"image_generation_call\",\"id\":\"ig_hosted\",\"status\":\"failed\"}}\n\n",
@@ -1523,4 +1523,59 @@ fn ws_and_sse_streams_merge_codex_rate_limits_and_metadata_headers_into_turn_don
             "reached_type": "weekly_limit",
         })
     );
+}
+
+#[test]
+fn stream_events_recorder_isolates_per_kind_and_failed_kind_histograms() {
+    use super::stream_recorder::StreamEventsRecorder;
+
+    let mut rec = StreamEventsRecorder::default();
+    rec.record("response.created", true, 800.0);
+    rec.record("response.output_text.delta", true, 5.0);
+    rec.record("response.output_text.delta", true, 2.0);
+
+    let ok_only = rec.into_summary().expect("non-empty summary");
+    let ok_json = serde_json::to_value(&ok_only).unwrap();
+    assert!(
+        ok_json.get("failed_kind_durations").is_none(),
+        "empty failed_kind_durations must be omitted on wire: {ok_json}"
+    );
+    assert_eq!(ok_only.duration_count, 3);
+    assert_eq!(ok_only.duration_sum_ms, 807.0);
+    assert_eq!(ok_only.duration_min_ms, 2.0);
+    assert_eq!(ok_only.duration_max_ms, 800.0);
+
+    let created = &ok_only.kind_durations["response.created"];
+    assert_eq!(created.count, 1);
+    assert_eq!(created.sum_ms, 800.0);
+    assert_eq!(created.min_ms, 800.0);
+    assert_eq!(created.max_ms, 800.0);
+    assert_eq!(created.buckets.len(), 35);
+    // 800.0ms falls into (750.0, 1000.0] -> bucket index 10.
+    assert_eq!(created.buckets[10], 1);
+    assert_eq!(created.buckets.iter().sum::<u64>(), 1);
+
+    let delta = &ok_only.kind_durations["response.output_text.delta"];
+    assert_eq!(delta.count, 2);
+    assert_eq!(delta.sum_ms, 7.0);
+    assert_eq!(delta.min_ms, 2.0);
+    assert_eq!(delta.max_ms, 5.0);
+    assert_eq!(delta.buckets.len(), 35);
+    // Both 2.0ms and 5.0ms fall into (0.0, 5.0] -> bucket index 1.
+    assert_eq!(delta.buckets[1], 2);
+    assert_eq!(delta.buckets.iter().sum::<u64>(), 2);
+
+    let mut rec_with_fail = StreamEventsRecorder::default();
+    rec_with_fail.record("response.created", true, 600.0);
+    rec_with_fail.record("response.failed", false, 1200.0);
+    let mixed = rec_with_fail.into_summary().unwrap();
+    assert_eq!(mixed.counts["response.created"], 1);
+    assert_eq!(mixed.failed_counts["response.failed"], 1);
+    assert_eq!(mixed.kind_durations["response.created"].max_ms, 600.0);
+    let failed_hist = &mixed.failed_kind_durations["response.failed"];
+    assert_eq!(failed_hist.count, 1);
+    assert_eq!(failed_hist.min_ms, 1200.0);
+    assert_eq!(failed_hist.max_ms, 1200.0);
+    // 1200.0ms falls into (1000.0, 1250.0] -> bucket index 11.
+    assert_eq!(failed_hist.buckets[11], 1);
 }

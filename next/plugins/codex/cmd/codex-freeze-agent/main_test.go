@@ -171,16 +171,17 @@ func TestFreezeRun(t *testing.T) {
 	}
 
 	// Apply: the tokens stay, the values are written, the others untouched.
-	if n, _ := runLines(t, srv, config{apply: true}); n != 2 || f.patches != 2 {
-		t.Fatalf("apply: %d changes, %d patches", n, f.patches)
+	nApply, applyLines := runLines(t, srv, config{apply: true})
+	if nApply != 2 || f.patches != 2 {
+		t.Fatalf("apply: %d changes, %d patches", nApply, f.patches)
 	}
 	frozen := f.snapshot()
 	a1 := frozen[1]
 	if a1["access_token"] != "at-1" || a1["refresh_token"] != "rt-1" || a1["expires_at"] != json.Number("1800000123") ||
-		a1["user_agent"] != testUA || a1["frozen_user_agent"] != testUA || a1["installation_id"] != lines[0].InstallationID {
+		a1["user_agent"] != testUA || a1["frozen_user_agent"] != testUA || a1["installation_id"] != applyLines[0].InstallationID {
 		t.Fatalf("account 1 = %v", a1)
 	}
-	if frozen[2]["user_agent"] != before[2]["user_agent"] || frozen[2]["frozen_user_agent"] != nil || frozen[2]["installation_id"] != lines[1].InstallationID {
+	if frozen[2]["user_agent"] != before[2]["user_agent"] || frozen[2]["frozen_user_agent"] != nil || frozen[2]["installation_id"] != applyLines[1].InstallationID {
 		t.Fatalf("account 2 = %v", frozen[2])
 	}
 	if !reflect.DeepEqual(frozen[3], before[3]) || !reflect.DeepEqual(frozen[9], before[9]) {

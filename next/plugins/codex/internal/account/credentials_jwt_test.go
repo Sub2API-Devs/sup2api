@@ -102,20 +102,31 @@ func TestUnifiedCredentialsAndValidation(t *testing.T) {
 		t.Fatalf("fallback EffectiveInstallationID = %q, want %q", got, codexprim.AccountInstallationID(99))
 	}
 
-	// Masked id_token does not overwrite or wipe identity.
+	// Masked id_token does not overwrite or wipe identity; historical weak installation_id is rotated to random UUIDv4.
 	respMasked := ValidateCredentials(&pluginv1.ValidateCredentialsRequest{
 		AccountType:     TypeDevice,
-		CredentialsJson: `{"access_token":"at","id_token":"******","installation_id":"489dac31-1e60-4600-a1fa-60a6bfea118e"}`,
+		CredentialsJson: `{"access_token":"at","id_token":"******","installation_id":"550e8400-e29b-41d4-a716-446655440000"}`,
 	})
 	if len(respMasked.GetErrors()) != 0 || respMasked.GetNormalizedCredentialsJson() != "" {
 		t.Fatalf("unexpected change on already-clean masked creds: %+v", respMasked)
 	}
+	respWeakInst := ValidateCredentials(&pluginv1.ValidateCredentialsRequest{
+		AccountType:     TypeDevice,
+		CredentialsJson: `{"access_token":"at","installation_id":"` + codexprim.LegacyDeterministicInstallationID(1) + `"}`,
+	})
+	if len(respWeakInst.GetErrors()) != 0 || respWeakInst.GetNormalizedCredentialsJson() == "" {
+		t.Fatalf("expected weak LegacyDeterministicInstallationID(1) to be rotated: %+v", respWeakInst)
+	}
+	if cRot, err := ParseCredentials(respWeakInst.GetNormalizedCredentialsJson()); err != nil ||
+		!codexprim.IsUUIDv4(cRot.InstallationID) || cRot.InstallationID == codexprim.LegacyDeterministicInstallationID(1) {
+		t.Fatalf("rotated weak installation_id invalid: creds=%+v err=%v", cRot, err)
+	}
 
 	// Valid explicit macOS, Windows, and Linux User-Agents are accepted cleanly.
 	for _, validUA := range []string{
-		`{"access_token":"at","installation_id":"489dac31-1e60-4600-a1fa-60a6bfea118e","user_agent":"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)","originator":"Codex Desktop"}`,
-		`{"access_token":"at","installation_id":"489dac31-1e60-4600-a1fa-60a6bfea118e","user_agent":"codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)","originator":"codex-tui"}`,
-		`{"access_token":"at","installation_id":"489dac31-1e60-4600-a1fa-60a6bfea118e","user_agent":"codex-tui/0.179.0 (Fedora 41.0.0; x86_64) kitty (codex-tui; 0.179.0)","originator":"codex-tui"}`,
+		`{"access_token":"at","installation_id":"550e8400-e29b-41d4-a716-446655440000","user_agent":"Codex Desktop/0.179.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)","originator":"Codex Desktop"}`,
+		`{"access_token":"at","installation_id":"550e8400-e29b-41d4-a716-446655440000","user_agent":"codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)","originator":"codex-tui"}`,
+		`{"access_token":"at","installation_id":"550e8400-e29b-41d4-a716-446655440000","user_agent":"codex-tui/0.179.0 (Fedora 41.0.0; x86_64) kitty (codex-tui; 0.179.0)","originator":"codex-tui"}`,
 	} {
 		respValid := ValidateCredentials(&pluginv1.ValidateCredentialsRequest{
 			AccountType:     TypeOAuth,
@@ -201,18 +212,28 @@ func TestParseJWTIdentityAndRedactSecrets(t *testing.T) {
 
 func TestFreezeUnfreezeAndDefaultAgent(t *testing.T) {
 	frozen, changed := FreezeAgent(42, map[string]any{"access_token": "at"}, persona.DefaultUserAgent)
+	frozenInst, _ := frozen["installation_id"].(string)
 	if len(changed) != 2 || frozen["user_agent"] != persona.DefaultUserAgent ||
 		frozen[FrozenUserAgentField] != persona.DefaultUserAgent ||
-		frozen["installation_id"] != codexprim.AccountInstallationID(42) {
+		!codexprim.IsUUIDv4(frozenInst) ||
+		frozenInst == codexprim.LegacyDeterministicInstallationID(42) ||
+		frozenInst == codexprim.AccountInstallationID(42) {
 		t.Fatalf("FreezeAgent mismatch: frozen=%v changed=%v", frozen, changed)
 	}
 	// Second freeze is a no-op.
 	if _, changed2 := FreezeAgent(42, frozen, "other-ua"); len(changed2) != 0 {
 		t.Fatalf("expected idempotent second FreezeAgent, got changed=%v", changed2)
 	}
+	// Historical weak LegacyDeterministicInstallationID is rotated to a fresh random UUIDv4.
+	weakCreds := map[string]any{"access_token": "at", "user_agent": "my-agent/1 (Linux 6.12.0; x86_64) xterm", "installation_id": codexprim.LegacyDeterministicInstallationID(42)}
+	rotated, rotChanged := FreezeAgent(42, weakCreds, persona.DefaultUserAgent)
+	rotInst, _ := rotated["installation_id"].(string)
+	if len(rotChanged) != 1 || rotChanged[0] != "installation_id" || !codexprim.IsUUIDv4(rotInst) || rotInst == codexprim.LegacyDeterministicInstallationID(42) {
+		t.Fatalf("expected legacy weak installation_id to rotate, got rotated=%v changed=%v", rotated, rotChanged)
+	}
 	unfrozen, uChanged := UnfreezeAgent(frozen)
 	if len(uChanged) != 2 || unfrozen["user_agent"] != nil || unfrozen[FrozenUserAgentField] != nil ||
-		unfrozen["installation_id"] != codexprim.AccountInstallationID(42) {
+		unfrozen["installation_id"] != frozenInst {
 		t.Fatalf("UnfreezeAgent mismatch: unfrozen=%v changed=%v", unfrozen, uChanged)
 	}
 
@@ -229,7 +250,7 @@ func TestFreezeUnfreezeAndDefaultAgent(t *testing.T) {
 	}
 	var da DefaultAgent
 	mustData(t, httpResp.GetBody(), &da)
-	if da.UserAgent != "Codex Desktop/0.179.0 (Mac OS 15.3.0; arm64) Electron" {
+	if da.UserAgent != "Codex Desktop/0.180.0 (Mac OS 15.3.0; arm64) Electron" {
 		t.Fatalf("DefaultAgent = %q", da.UserAgent)
 	}
 }

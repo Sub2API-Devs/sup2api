@@ -1,4 +1,4 @@
-//! Browser PKCE OAuth login server and authorization code exchange (`codex-rs` 0.179.0).
+//! Browser PKCE OAuth login server and authorization code exchange (`codex-rs` 0.180.0).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -29,6 +29,7 @@ use crate::standalone::env_info::resolve_originator;
 use crate::standalone::http_client::StandaloneHttpClient;
 
 const BROWSER_AUTH_TTL: Duration = Duration::from_secs(15 * 60);
+const LIFE_SCIENCES_OAUTH_STATE_SUFFIX: &str = ".onboarding_entrypoint=life_sciences";
 
 #[derive(Debug, Clone)]
 pub struct LoginOptions {
@@ -205,39 +206,44 @@ fn deliver_callback_result(tx_slot: &CallbackSenderSlot, result: Result<String, 
     }
 }
 
-fn handle_oauth_callback_request(
-    req: Request<Incoming>,
-    tx_slot: &CallbackSenderSlot,
+#[derive(Debug, PartialEq, Eq)]
+enum ParsedOAuthCallback {
+    NotFound,
+    StateMismatch,
+    ProviderError { code: String, description: String },
+    MissingCode,
+    Authorized { code: String },
+}
+
+fn parse_oauth_callback_request(
+    method: &Method,
+    raw_path_and_query: &str,
     expected_state: &str,
-) -> Response<Full<Bytes>> {
-    if req.method() != Method::GET || req.uri().path() != "/auth/callback" {
-        let mut r = Response::new(Full::new(Bytes::from_static(b"Not Found")));
-        *r.status_mut() = StatusCode::NOT_FOUND;
-        return r;
+) -> ParsedOAuthCallback {
+    if *method != Method::GET {
+        return ParsedOAuthCallback::NotFound;
+    }
+    let Ok(parsed_url) = Url::parse(&format!("http://127.0.0.1{raw_path_and_query}")) else {
+        return ParsedOAuthCallback::NotFound;
+    };
+    if parsed_url.path() != "/auth/callback" {
+        return ParsedOAuthCallback::NotFound;
     }
 
-    let query = req.uri().query().unwrap_or_default();
-    let params: HashMap<String, String> = url::form_urlencoded::parse(query.as_bytes())
-        .into_owned()
-        .collect();
+    let params: HashMap<String, String> = parsed_url.query_pairs().into_owned().collect();
     let got_state = params.get("state").map(String::as_str).unwrap_or_default();
-    if got_state != expected_state {
-        return html_callback_response(
-            StatusCode::BAD_REQUEST,
-            "State mismatch — please return to the terminal and try again.",
-        );
+    let state_matches = got_state == expected_state
+        || got_state.strip_suffix(LIFE_SCIENCES_OAUTH_STATE_SUFFIX) == Some(expected_state);
+    if !state_matches {
+        return ParsedOAuthCallback::StateMismatch;
     }
 
-    if let Some(err_code) = params.get("error") {
+    if let Some(err_code) = params.get("error").filter(|e| !e.trim().is_empty()) {
         let desc = params.get("error_description").cloned().unwrap_or_default();
-        deliver_callback_result(
-            tx_slot,
-            Err(format!("OAuth authorization refused ({err_code}): {desc}")),
-        );
-        return html_callback_response(
-            StatusCode::BAD_REQUEST,
-            "Authorization was declined. You may close this tab.",
-        );
+        return ParsedOAuthCallback::ProviderError {
+            code: err_code.clone(),
+            description: desc,
+        };
     }
 
     let Some(code) = params
@@ -245,14 +251,57 @@ fn handle_oauth_callback_request(
         .map(|c| c.trim())
         .filter(|c| !c.is_empty())
     else {
-        return html_callback_response(StatusCode::BAD_REQUEST, "Missing authorization code.");
+        return ParsedOAuthCallback::MissingCode;
     };
 
-    deliver_callback_result(tx_slot, Ok(code.to_string()));
-    html_callback_response(
-        StatusCode::OK,
-        "Codex authorization succeeded! You can close this window and return to your terminal.",
-    )
+    ParsedOAuthCallback::Authorized {
+        code: code.to_string(),
+    }
+}
+
+fn handle_oauth_callback_request(
+    req: Request<Incoming>,
+    tx_slot: &CallbackSenderSlot,
+    expected_state: &str,
+) -> Response<Full<Bytes>> {
+    let path_and_query = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or_else(|| req.uri().path());
+    match parse_oauth_callback_request(req.method(), path_and_query, expected_state) {
+        ParsedOAuthCallback::NotFound => {
+            let mut r = Response::new(Full::new(Bytes::from_static(b"Not Found")));
+            *r.status_mut() = StatusCode::NOT_FOUND;
+            r
+        }
+        ParsedOAuthCallback::StateMismatch => html_callback_response(
+            StatusCode::BAD_REQUEST,
+            "State mismatch — please return to the terminal and try again.",
+        ),
+        ParsedOAuthCallback::ProviderError { code, description } => {
+            deliver_callback_result(
+                tx_slot,
+                Err(format!(
+                    "OAuth authorization refused ({code}): {description}"
+                )),
+            );
+            html_callback_response(
+                StatusCode::BAD_REQUEST,
+                "Authorization was declined. You may close this tab.",
+            )
+        }
+        ParsedOAuthCallback::MissingCode => {
+            html_callback_response(StatusCode::BAD_REQUEST, "Missing authorization code.")
+        }
+        ParsedOAuthCallback::Authorized { code } => {
+            deliver_callback_result(tx_slot, Ok(code));
+            html_callback_response(
+                StatusCode::OK,
+                "Codex authorization succeeded! You can close this window and return to your terminal.",
+            )
+        }
+    }
 }
 
 async fn serve_callback_connection(
@@ -309,7 +358,7 @@ async fn bind_callback_listener(port: Option<u16>) -> Result<TcpListener, String
 
 /// Binds the local PKCE callback server (`127.0.0.1:1455`, fallback `1457`) and
 /// prepares the authorization URL with `redirect_uri`
-/// `http://127.0.0.1:<port>/auth/callback`, matching `codex-rs` 0.179.0
+/// `http://127.0.0.1:<port>/auth/callback`, matching `codex-rs` 0.180.0
 /// `login/src/server.rs` (`bind_server`, `run_login_server`).
 pub struct PreparedPkceLogin {
     pub authorize_url: String,
@@ -451,7 +500,7 @@ mod tests {
         let prepared = prepare_browser_pkce_login(&opts).await.unwrap();
         let u = Url::parse(&prepared.authorize_url).unwrap();
         let keys: Vec<String> = u.query_pairs().map(|(k, _)| k.into_owned()).collect();
-        // codex-rs 0.179.0 login/src/oauth/authorization.rs:21-41, server.rs:664-680.
+        // codex-rs 0.180.0 login/src/oauth/authorization.rs:21-41, server.rs:664-680.
         assert_eq!(
             keys,
             [
@@ -467,5 +516,46 @@ mod tests {
                 "originator",
             ]
         );
+    }
+
+    #[test]
+    fn callback_tolerates_extra_query_params_and_life_sciences_state_suffix() {
+        let expected = "test_state_123";
+        assert_eq!(
+            parse_oauth_callback_request(
+                &Method::GET,
+                "/auth/callback?code=pkce_abc&state=test_state_123&onboarding_entrypoint=life_sciences&extra=1",
+                expected,
+            ),
+            ParsedOAuthCallback::Authorized {
+                code: "pkce_abc".to_string(),
+            }
+        );
+        assert_eq!(
+            parse_oauth_callback_request(
+                &Method::GET,
+                "/auth/callback?onboarding_entrypoint=life_sciences&code=pkce_ls&state=test_state_123.onboarding_entrypoint=life_sciences",
+                expected,
+            ),
+            ParsedOAuthCallback::Authorized {
+                code: "pkce_ls".to_string(),
+            }
+        );
+        for bad_state in [
+            "wrong_state.onboarding_entrypoint=life_sciences",
+            "test_state_123.onboarding_entrypoint=unknown",
+            "test_state_123.onboarding_entrypoint=life_sciences.onboarding_entrypoint=life_sciences",
+            "test_state_123.extra=value.onboarding_entrypoint=life_sciences",
+        ] {
+            assert_eq!(
+                parse_oauth_callback_request(
+                    &Method::GET,
+                    &format!("/auth/callback?code=pkce_abc&state={bad_state}"),
+                    expected,
+                ),
+                ParsedOAuthCallback::StateMismatch,
+                "unexpectedly accepted {bad_state}"
+            );
+        }
     }
 }

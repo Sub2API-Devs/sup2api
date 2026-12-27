@@ -13,7 +13,7 @@ fn typical_headers(with_cookie: bool) -> Vec<(String, String)> {
         ("x-codex-turn-metadata", "{\"turn_id\":\"t\"}"),
         (
             "user-agent",
-            "codex_cli_rs/0.179.0 (Linux 6.1; x86_64) xterm",
+            "codex_cli_rs/0.180.0 (Linux 6.1; x86_64) xterm",
         ),
         ("x-codex-installation-id", "inst-1"),
         ("x-codex-routing-hint", "model=gpt-6"),
@@ -23,7 +23,7 @@ fn typical_headers(with_cookie: bool) -> Vec<(String, String)> {
         ("session-id", "se"),
         ("originator", "codex_cli_rs"),
         ("x-codex-beta-features", "remote_compaction_v2"),
-        ("version", "0.179.0"),
+        ("version", "0.180.0"),
         ("x-client-request-id", "th"),
         ("x-codex-window-id", "th:0"),
         (

@@ -13,7 +13,7 @@ import (
 
 const (
 	// MaxReasoningIDBindings bounds the lightweight enc_hash -> genuine rs_* ID FIFO ring.
-	MaxReasoningIDBindings = 128
+	MaxReasoningIDBindings = 256
 	// ReasoningAnchorIDBinding records an enc_hash -> rs_* ID binding without an assistant/call anchor.
 	ReasoningAnchorIDBinding = "id_binding"
 )
@@ -88,18 +88,7 @@ func (c ThreadReasoningCache) IDMap() map[string]string {
 	}
 	out := make(map[string]string, len(c.IDBindings)+len(c.Entries))
 	for _, e := range c.Entries {
-		for _, it := range e.PreMsg {
-			if it.EncHash != "" {
-				out[it.EncHash] = ""
-			}
-		}
-		for _, batch := range e.Occurrences {
-			for _, it := range batch {
-				if it.EncHash != "" {
-					out[it.EncHash] = ""
-				}
-			}
-		}
+		seedReasoningEntryHashes(out, e)
 	}
 	for _, b := range c.IDBindings {
 		if b.EncHash != "" && codexprim.IsValidOpenAIReasoningID(b.ItemID) {
@@ -110,6 +99,21 @@ func (c ThreadReasoningCache) IDMap() map[string]string {
 		return nil
 	}
 	return out
+}
+
+func seedReasoningEntryHashes(out map[string]string, e ReasoningBindingEntry) {
+	for _, it := range e.PreMsg {
+		if it.EncHash != "" {
+			out[it.EncHash] = ""
+		}
+	}
+	for _, batch := range e.Occurrences {
+		for _, it := range batch {
+			if it.EncHash != "" {
+				out[it.EncHash] = ""
+			}
+		}
+	}
 }
 
 // ReasoningIDMapL1 returns the current L1 verified enc_hash -> rs_* ID map for (accountID, logicalThreadID).
@@ -135,7 +139,6 @@ func (m *Manager) resolveTurnReasoningIDs(
 	kReasoning string,
 	prefetchedRaw []byte,
 	presentEncHashes []string,
-	_ bool,
 ) (map[string]string, bool) {
 	if kReasoning == "" || accountID <= 0 {
 		return nil, false

@@ -28,12 +28,12 @@ func TestManifest080CoreValidationAndPermissions(t *testing.T) {
 		t.Errorf("check.Validate %s: %s (%s)", f.Field, f.Message, f.Code)
 	}
 
-	if m.Version != "0.8.13" || Version != "0.8.13" {
-		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.8.13", m.Version, Version)
+	if m.Version != "0.8.14" || Version != "0.8.14" {
+		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.8.14", m.Version, Version)
 	}
-	if !strings.Contains(m.Description["en"], "0.179.0") || strings.Contains(m.Description["en"], "0.177.3") ||
-		!strings.Contains(m.Description["zh"], "0.179.0") || strings.Contains(m.Description["zh"], "0.177.3") {
-		t.Fatalf("manifest descriptions must reference 0.179.0: %v", m.Description)
+	if !strings.Contains(m.Description["en"], "0.180.0") || strings.Contains(m.Description["en"], "0.179.0") ||
+		!strings.Contains(m.Description["zh"], "0.180.0") || strings.Contains(m.Description["zh"], "0.179.0") {
+		t.Fatalf("manifest descriptions must reference 0.180.0: %v", m.Description)
 	}
 
 	wantCaps := []string{

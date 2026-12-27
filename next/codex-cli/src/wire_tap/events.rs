@@ -168,6 +168,15 @@ pub struct ObservedImageGenCall {
     pub revised_prompt_present: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamKindDurationWire {
+    pub count: u64,
+    pub sum_ms: f64,
+    pub min_ms: f64,
+    pub max_ms: f64,
+    pub buckets: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StreamEventsSummary {
     #[serde(default)]
@@ -179,6 +188,10 @@ pub struct StreamEventsSummary {
     pub duration_min_ms: f64,
     pub duration_max_ms: f64,
     pub duration_buckets: Vec<u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kind_durations: BTreeMap<String, StreamKindDurationWire>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed_kind_durations: BTreeMap<String, StreamKindDurationWire>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -213,6 +226,10 @@ pub struct TurnTools {
     pub image_generation: usize,
     pub web_search_query_present: bool,
     pub image_revised_prompt_present: bool,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -273,6 +290,10 @@ pub struct TurnDoneEvent {
     pub reasoning_items: Vec<AnchoredReasoningItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limits: Option<ObservedRateLimits>,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub retry_count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rectified_enc_hashes: Vec<String>,
 }
 
 impl TurnDoneEvent {
@@ -322,6 +343,8 @@ impl TurnDoneEvent {
             stream_events: None,
             reasoning_items: Vec::new(),
             rate_limits: None,
+            retry_count: 0,
+            rectified_enc_hashes: Vec::new(),
         }
     }
 }

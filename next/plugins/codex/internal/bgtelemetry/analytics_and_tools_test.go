@@ -93,7 +93,7 @@ func TestP1_1ResponseIncompleteAnalyticsTurnStatusAndOTLP(t *testing.T) {
 
 			// Verify OTLP codex.sse_event keeps success="true" for response.incomplete.
 			sh := NewOtelMinuteShard(100, "node-1", 1_000_000)
-			sh.RecordTurnMetrics(p, "gpt-5.3-codex", false, obs, 1_000_000)
+			sh.RecordTurnMetricsForSession(p, "gpt-5.3-codex", "", false, obs, nil, reportableObsToolTotal(obs), 1_000_000)
 			foundIncompleteTrue := false
 			for _, c := range sh.Counters {
 				if c.Name == "codex.sse_event" && c.Tags["kind"] == "response.incomplete" && c.Tags["success"] == "true" {
