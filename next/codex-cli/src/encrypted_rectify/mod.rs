@@ -343,19 +343,32 @@ fn strip_turn_metadata_predecessor_response_ids(body: Vec<u8>) -> Vec<u8> {
     out
 }
 
+/// Per-request inputs for [`execute`].
+pub(crate) struct RectifyRequest<'a> {
+    pub spec: &'a HttpRequestSpec,
+    pub body: Bytes,
+    pub enabled: bool,
+    pub account_id: i64,
+    pub tls_profile: Option<&'a str>,
+    pub obs_proxy_fp: Option<&'a str>,
+}
+
 /// Executes an outbound HTTP request through `pool`, transparently pre-stripping
 /// remembered bad ciphertexts and retrying up to `MAX_RECTIFY_RETRIES` times on
-/// encrypted-content verification 400s when `enabled` is true.
+/// encrypted-content verification 400s when `req.enabled` is true.
 pub(crate) async fn execute(
     pool: &CodexHttpPool,
     memory: &RectifyMemory,
-    spec: &HttpRequestSpec,
-    body: Bytes,
-    enabled: bool,
-    account_id: i64,
-    tls_profile: Option<&str>,
-    obs_proxy_fp: Option<&str>,
+    req: RectifyRequest<'_>,
 ) -> Result<RectifyOutcome, String> {
+    let RectifyRequest {
+        spec,
+        body,
+        enabled,
+        account_id,
+        tls_profile,
+        obs_proxy_fp,
+    } = req;
     let mut progress = RectifyProgress::new();
     if !enabled || has_request_content_encoding(&spec.headers) {
         progress.attempt_started_at = Instant::now();

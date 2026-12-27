@@ -518,12 +518,14 @@ async fn proxy_http_inner(
     let outcome = match encrypted_rectify::execute(
         &state.pool,
         &state.rectify_memory,
-        &spec,
-        collected.to_bytes(),
-        rectify_enabled && is_codex_post,
-        obs_ctx.account_id,
-        tls_profile.as_deref(),
-        obs_proxy_fp,
+        encrypted_rectify::RectifyRequest {
+            spec: &spec,
+            body: collected.to_bytes(),
+            enabled: rectify_enabled && is_codex_post,
+            account_id: obs_ctx.account_id,
+            tls_profile: tls_profile.as_deref(),
+            obs_proxy_fp,
+        },
     )
     .await
     {

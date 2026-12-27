@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1938,11 +1939,51 @@ func runCodexWireCore(ctx context.Context, cfg *config.Config, version string, l
 	return b.startHTTP()
 }
 
+var codexWireNextPort atomic.Uint32
+
+func pickCodexWireAddr(t *testing.T) string {
+	t.Helper()
+	// Prefer non-ephemeral loopback ports (< 32768 on Linux) so concurrent test
+	// outbound dials do not grab the port between reservation close and startHTTP.
+	for range 64 {
+		seq := codexWireNextPort.Add(17)
+		p := 19100 + int((time.Now().UnixNano()+int64(seq))%10000)
+		if p < 19100 {
+			p += 10000
+		}
+		addr := fmt.Sprintf("127.0.0.1:%d", p)
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			_ = ln.Close()
+			return addr
+		}
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
 // startCodexWireCore boots a core node on PostgreSQL db and Redis mr with
 // the builtin codex bundle and waits until it is healthy (the bundle
 // installed). Nodes started on the same db and mr form one cluster; each
 // has its own plugin directories but the package store.
 func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, builtinDir, trustKey, nodeID, adminEmail, adminPass string) *codexWireCore {
+	t.Helper()
+	for attempt := range 4 {
+		n, bindBusy := tryStartCodexWireCoreOnce(t, db, mr, builtinDir, trustKey, nodeID, adminEmail, adminPass)
+		if !bindBusy {
+			return n
+		}
+		t.Logf("retrying core %s startup after transient port collision (attempt %d)", nodeID, attempt+1)
+	}
+	n, _ := tryStartCodexWireCoreOnce(t, db, mr, builtinDir, trustKey, nodeID, adminEmail, adminPass)
+	return n
+}
+
+func tryStartCodexWireCoreOnce(t *testing.T, db *store.DB, mr *miniredis.Miniredis, builtinDir, trustKey, nodeID, adminEmail, adminPass string) (*codexWireCore, bool) {
 	t.Helper()
 	// Short: the plugins' unix sockets live under it.
 	workDir, err := os.MkdirTemp("", "s2n-")
@@ -1969,12 +2010,7 @@ func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, bui
 			t.Fatal(err)
 		}
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	coreAddr := ln.Addr().String()
-	_ = ln.Close()
+	coreAddr := pickCodexWireAddr(t)
 
 	cfg := &config.Config{
 		HTTPAddr:               coreAddr,
@@ -1999,12 +2035,14 @@ func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, bui
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
+	exited := make(chan struct{})
+	var runErr error
 	coreLog := &lockedBuffer{}
 	n := &codexWireCore{t: t, baseURL: "http://" + coreAddr, log: coreLog, cli: &http.Client{Timeout: 30 * time.Second},
 		adminEmail: adminEmail, adminPass: adminPass}
 	go func() {
-		done <- runCodexWireCore(ctx, cfg, "0.3.21", slog.New(slog.NewTextHandler(coreLog, nil)), func(b *boot) {
+		defer close(exited)
+		runErr = runCodexWireCore(ctx, cfg, "0.3.21", slog.New(slog.NewTextHandler(coreLog, nil)), func(b *boot) {
 			n.accMu.Lock()
 			n.acc = b.acc
 			n.accMu.Unlock()
@@ -2013,7 +2051,7 @@ func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, bui
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case <-exited:
 		case <-time.After(15 * time.Second):
 			t.Errorf("core node %s did not shut down within 15s", nodeID)
 		}
@@ -2027,15 +2065,19 @@ func startCodexWireCore(t *testing.T, db *store.DB, mr *miniredis.Miniredis, bui
 			t.Fatalf("timed out waiting for core %s /healthz 200 (builtin codex convergence); core log:\n%s", nodeID, coreLog)
 		}
 		select {
-		case err := <-done:
-			t.Fatalf("core %s exited early: %v; core log:\n%s", nodeID, err, coreLog)
+		case <-exited:
+			if runErr != nil && strings.Contains(strings.ToLower(runErr.Error()), "address already in use") {
+				cancel()
+				return nil, true
+			}
+			t.Fatalf("core %s exited early: %v; core log:\n%s", nodeID, runErr, coreLog)
 		default:
 		}
 		resp, err := n.cli.Get(n.baseURL + "/healthz")
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return n
+				return n, false
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
