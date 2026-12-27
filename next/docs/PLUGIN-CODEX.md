@@ -1419,7 +1419,7 @@
 - 无数据库迁移，不新增宿主权限或用户权限，`hostCompat`（`>=0.3.21 <0.4.0`）与 `hostUICompat`（`"^4.0"`）不变。
 - 退回 `0.8.12` / `0.8.11` 前，若账号凭证或插件设置中保存了非 Linux `user_agent`，旧版本的 `ValidateCredentials` / `Configure` 会按 `linux_only` 拒绝保存或加载该设置，需先切回 Linux 预设或清空为全局默认。
 
-## 63. 0.8.14：升级对齐官方 `codex-rs` `rust-v0.180.0`、原生 Codex 生图/改图端点、按 OS 身份收敛 TLS 指纹与多租户单客户端特征加固（2026-12-27；未发布，无迁移，hostCompat 与宿主权限不变）
+## 63. 0.8.14：升级对齐官方 `codex-rs` `rust-v0.180.0`、原生 Codex 生图/改图端点、按 OS 身份收敛 TLS 指纹与多租户单客户端特征加固（2026-12-27；已上线，无迁移，hostCompat 与宿主权限不变）
 
 ### 63.1 `rust-v0.180.0` 线协议、采样关联与请求体清洗收敛（`internal/codexprim`、`internal/persona`、`internal/wiredisguise`、`ui/native`）
 
