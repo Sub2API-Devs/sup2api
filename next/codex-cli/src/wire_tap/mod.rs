@@ -1,7 +1,8 @@
 //! Passive, non-blocking wire observation tap for `sub2api-codex-cli serve`.
 //!
 //! Emits single-line NDJSON records (`"kind": "headers"`, `"kind": "turn_started"`,
-//! `"kind": "turn_done"`, and `"kind": "ws_closed"`) over a bounded `mpsc::channel(4096)`
+//! `"kind": "enc_items"`, `"kind": "turn_done"`, and `"kind": "ws_closed"`) over a
+//! bounded `mpsc::channel(4096)`
 //! via `try_send` to a single dedicated OS writer thread (`BufWriter<Stdout>`),
 //! never blocking Tokio worker threads or WebSocket/SSE data paths.
 
@@ -32,7 +33,8 @@ use crate::header_order::{header_map_trimmed, TURN_STATE_HEADER};
 #[cfg(test)]
 pub use events::TurnTools;
 pub use events::{
-    HeadersEvent, ObservedRateLimits, TurnDoneEvent, TurnStartedEvent, WsClosedEvent,
+    EncItemsEvent, HeadersEvent, ObservedEncBinding, ObservedRateLimits, TurnDoneEvent,
+    TurnStartedEvent, WsClosedEvent,
 };
 pub use http_tap::HttpTurnTap;
 pub use obs_ctx::ObsCtx;
@@ -255,6 +257,58 @@ impl WireTap {
         }
     }
 
+    pub(crate) fn emit_enc_items(&self, ev: EncItemsEvent) {
+        if ev.account_id <= 0 || ev.enc_items.is_empty() {
+            return;
+        }
+        let Some(ref tx) = self.tx else {
+            return;
+        };
+        if let Ok(buf) = serde_json::to_vec(&ev) {
+            if buf.len() <= SOFT_MAX_LINE_BYTES {
+                if let Some(line) = finalize_ndjson_line(buf) {
+                    if tx.try_send(line).is_err() {
+                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                return;
+            }
+        }
+        self.emit_enc_items_slice(tx, ev.account_id, &ev.enc_items);
+    }
+
+    fn emit_enc_items_slice(
+        &self,
+        tx: &mpsc::Sender<Vec<u8>>,
+        account_id: i64,
+        slice: &[ObservedEncBinding],
+    ) {
+        if slice.is_empty() {
+            return;
+        }
+        let part = EncItemsEvent {
+            kind: "enc_items",
+            account_id,
+            enc_items: slice.to_vec(),
+        };
+        if let Ok(buf) = serde_json::to_vec(&part) {
+            if buf.len() <= SOFT_MAX_LINE_BYTES {
+                if let Some(line) = finalize_ndjson_line(buf) {
+                    if tx.try_send(line).is_err() {
+                        self.dropped.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                return;
+            }
+        }
+        if slice.len() <= 1 {
+            return;
+        }
+        let mid = slice.len() / 2;
+        self.emit_enc_items_slice(tx, account_id, &slice[..mid]);
+        self.emit_enc_items_slice(tx, account_id, &slice[mid..]);
+    }
+
     pub fn emit_turn_done(&self, mut ev: TurnDoneEvent) {
         let Some(ref tx) = self.tx else {
             return;
@@ -381,6 +435,20 @@ fn encode_headers_line(ev: &mut HeadersEvent) -> Option<Vec<u8>> {
 
 fn encode_turn_done_line(ev: &mut TurnDoneEvent) -> Option<Vec<u8>> {
     let mut buf = serde_json::to_vec(ev).ok()?;
+    if buf.len() > SOFT_MAX_LINE_BYTES {
+        for idx in 0..ev.reasoning_items.len() {
+            let can_clear = ev.reasoning_items[idx].anchor_kind == "id_binding"
+                && ev.reasoning_items[idx].anchor.len() == 32
+                && !ev.reasoning_items[idx].raw_json.is_empty();
+            if can_clear {
+                ev.reasoning_items[idx].raw_json.clear();
+                buf = serde_json::to_vec(ev).ok()?;
+                if buf.len() <= SOFT_MAX_LINE_BYTES {
+                    break;
+                }
+            }
+        }
+    }
     while buf.len() > SOFT_MAX_LINE_BYTES && !ev.reasoning_items.is_empty() {
         ev.reasoning_items.remove(0);
         buf = serde_json::to_vec(ev).ok()?;

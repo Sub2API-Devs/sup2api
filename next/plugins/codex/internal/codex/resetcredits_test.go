@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	resetToken     = "tok-secret-123"
+	resetToken     = "cxh_ak_reset_secret_123"
 	resetDeviceID  = 7
 	resetOAuthID   = 8
 	resetNoTokenID = 9
@@ -205,7 +205,7 @@ func newResetEnv(t *testing.T) *resetEnv {
 		e.backend(w, r)
 	}))
 	t.Cleanup(srv.Close)
-	p := newTestPlugin(testEndpoints(srv.URL))
+	p := newTestPlugin(srv.URL)
 	// Re-reads after a reset happen at once in tests.
 	p.acct.UsageRetryDelays = []time.Duration{0, 0}
 	e.p = p
@@ -213,9 +213,9 @@ func newResetEnv(t *testing.T) *resetEnv {
 	e.client = &resetClient{HostServiceClient: p.host.Client()}
 	e.client.refresh = e.coreRefresh
 	e.host = &resetHost{Host: p.host, client: e.client, accounts: map[int64]*pluginv1.Account{
-		resetDeviceID:  resetAccountRow(resetDeviceID, TypeDevice, `{"access_token":"`+resetToken+`","chatgpt_account_id":"acc-1"}`),
-		resetOAuthID:   resetAccountRow(resetOAuthID, TypeOAuth, `{"access_token":"`+resetToken+`","chatgpt_account_id":"acc-1"}`),
-		resetNoTokenID: resetAccountRow(resetNoTokenID, TypeDevice, `{"refresh_token":"r"}`),
+		resetDeviceID:  resetAccountRow(resetDeviceID, TypeDevice, `{"account_api_key":"`+resetToken+`","chatgpt_account_id":"acc-1"}`),
+		resetOAuthID:   resetAccountRow(resetOAuthID, TypeOAuth, `{"account_api_key":"`+resetToken+`","chatgpt_account_id":"acc-1"}`),
+		resetNoTokenID: resetAccountRow(resetNoTokenID, TypeDevice, `{"email":"no-key@example.com"}`),
 	}}
 	// Requests reach the plugin over the harness connection after this write.
 	p.host = e.host
@@ -285,14 +285,8 @@ func (e *resetEnv) consumeAnswer(status int, body string) {
 // x-codex-* header is sent.
 func checkHeaders(t *testing.T, h map[string]string) {
 	t.Helper()
-	if h["authorization"] != "Bearer "+resetToken || h["chatgpt-account-id"] != "acc-1" ||
-		h["originator"] != "" || h["user-agent"] != UserAgent || h["accept"] != "*/*" {
+	if h["authorization"] != "Bearer "+resetToken || h["accept"] != "application/json" {
 		t.Errorf("headers = %v", h)
-	}
-	for k := range h {
-		if strings.HasPrefix(strings.ToLower(k), "x-codex-") {
-			t.Errorf("header %s must not be sent to /wham/*", k)
-		}
 	}
 }
 
@@ -398,10 +392,12 @@ func TestResetConsumeOutcomes(t *testing.T) {
 		wantCode   string // error code; "" = success, outcome = name
 		wantClear  bool
 	}{
-		{"reset", 200, `{"code":"reset","windows_reset":2}`, 200, "", true},
-		{"already_redeemed", 200, `{"code":"already_redeemed","windows_reset":1}`, 200, "", true},
-		{"nothing to reset", 200, `{"code":"nothing_to_reset","windows_reset":0}`, 409, "nothing_to_reset", false},
-		{"no credit", 200, `{"code":"no_credit","windows_reset":0}`, 409, "no_credit", false},
+		{"reset", 200, `{"data":{"outcome":"reset","windows_reset":2}}`, 200, "", true},
+		{"already_redeemed", 200, `{"data":{"outcome":"already_redeemed","windows_reset":1}}`, 200, "", true},
+		{"nothing to reset", 409, `{"error":{"code":"nothing_to_reset","message":"no window"}}`, 409, "nothing_to_reset", false},
+		{"no credit", 409, `{"error":{"code":"no_credit","message":"no card"}}`, 409, "no_credit", false},
+		{"hub 409 auth_rejected", 409, `{"error":{"code":"auth_rejected","message":"OpenAI rejected token"}}`, 409, "auth_rejected", false},
+		{"hub 409 busy", 409, `{"error":{"code":"busy","message":"reset already in flight"}}`, 409, "busy", false},
 		{"unknown code", 200, `{"code":"brand_new","windows_reset":0}`, 502, "upstream_error", false},
 		{"not json", 200, `oops`, 502, "upstream_error", false},
 		{"unauthorized", 401, `{"detail":"expired"}`, 409, "auth_rejected", false},
@@ -722,7 +718,7 @@ func TestResetErrorsNeverEchoTheToken(t *testing.T) {
 		e.h.Do("POST", "/reset-credits/list", nil, map[string]any{"account_id": resetDeviceID}),
 	} {
 		msg := decodeError(t, r).Error.Message
-		if r.GetStatus() != 502 || !strings.Contains(msg, "status 502") || !strings.Contains(msg, "[redacted]") || strings.Contains(string(r.GetBody()), resetToken) {
+		if r.GetStatus() != 502 || !strings.Contains(msg, "status 502") || !strings.Contains(strings.ToLower(msg), "[redacted]") || strings.Contains(string(r.GetBody()), resetToken) {
 			t.Errorf("answer = %d %s", r.GetStatus(), r.GetBody())
 		}
 	}

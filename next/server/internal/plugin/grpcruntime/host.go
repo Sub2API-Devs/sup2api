@@ -715,6 +715,26 @@ func (h *hostServer) SendAccountRequest(ctx context.Context, in *pluginv1.SendAc
 	return out, nil
 }
 
+// SendPluginRequest sends one lifecycle-safe HTTP request directly to an
+// upstream address configured in the plugin's own ui.settings.upstreamFields.
+func (h *hostServer) SendPluginRequest(ctx context.Context, in *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	if in.GetUrl() == "" {
+		return nil, status.Error(codes.InvalidArgument, "url is required")
+	}
+	if _, err := httpHost(in.GetUrl()); err != nil {
+		return nil, err
+	}
+	requester, ok := h.i.rt.o.Accounts.(core.PluginRequester)
+	if !ok {
+		return nil, status.Error(codes.Unavailable, "plugin requests unavailable")
+	}
+	out, err := requester.SendPluginRequest(ctx, h.key(), h.i.pkg.Manifest, h.i.ConfigJSON(), in)
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	return out, nil
+}
+
 // RefreshAccountQuota has the account module run the forced active quota
 // query of one account of this plugin's own account types (CONTRACTS §159),
 // as the console's force refresh does: the request comes from this plugin's

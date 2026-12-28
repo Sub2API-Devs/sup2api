@@ -1,19 +1,18 @@
 package codex
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest/conformance"
 )
 
-// TestConformance runs the platform conformance suite on the inputs of
-// executeCases (both account types over HTTP & WebSocket /responses) and
-// native Codex image generation & edit endpoints (JSON and streamed).
-func TestConformance(t *testing.T) {
+func conformanceCases() []conformance.Case {
 	var cases []conformance.Case
-	var exceptions []conformance.Exception
 	for _, tc := range executeCases() {
 		in := tc.in
 		cases = append(cases, conformance.Case{Name: tc.name, Account: in.GetAccount(), Meta: in.GetMeta(), Body: in.GetBody()})
@@ -35,35 +34,88 @@ func TestConformance(t *testing.T) {
 				`{"model":"gpt-image-2","prompt":"add a hat","images":[{"image_url":"data:image/png;base64,Zm9v"}],"stream":true}`,
 			},
 		} {
-			nonStreamName := typ + "/" + ep.id + " non-stream"
-			cases = append(cases, conformance.Case{
-				Name:    nonStreamName,
-				Account: account(typ, deviceCreds),
-				Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: ep.id, Model: "gpt-image-2", ApiKeyId: 7},
-				Body:    []byte(ep.body),
-			})
-			streamName := typ + "/" + ep.id + " stream"
-			cases = append(cases, conformance.Case{
-				Name:    streamName,
-				Account: account(typ, deviceCreds),
-				Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: ep.id, Model: "gpt-image-2", Stream: true, ApiKeyId: 7},
-				Body:    []byte(ep.streamBody),
-			})
-			exceptions = append(exceptions, conformance.Exception{
-				Check:  "03_body",
-				Case:   streamName,
-				Reason: "ChatGPT Codex /backend-api/codex/images/{generations,edits} is a non-streaming JSON endpoint (ImageGenerationRequest/ImageEditRequest takes no stream field); sub2api-codex-cli converts its JSON reply into openai.images SSE when x-sub2api-codex-image-stream is set",
-			})
+			cases = append(cases,
+				conformance.Case{
+					Name:    typ + "/" + ep.id + " non-stream",
+					Account: account(typ, deviceCreds),
+					Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: ep.id, Model: "gpt-image-2", ApiKeyId: 7},
+					Body:    []byte(ep.body),
+				},
+				conformance.Case{
+					Name:    typ + "/" + ep.id + " stream",
+					Account: account(typ, deviceCreds),
+					Meta:    &pluginv1.RequestMeta{Protocol: ProtocolImages, UpstreamEndpoint: ep.id, Model: "gpt-image-2", Stream: true, ApiKeyId: 7},
+					Body:    []byte(ep.streamBody),
+				},
+			)
 		}
 	}
-	plg := mustPlugin(DefaultEndpoints)
+	return cases
+}
+
+// TestConformance runs the full SDK platform conformance suite across both
+// account types over HTTP & WebSocket /v1/responses and /v1/images/{generations,edits}.
+func TestConformance(t *testing.T) {
+	cases := conformanceCases()
+	exceptions := make([]conformance.Exception, 0, len(cases))
+	for _, c := range cases {
+		exceptions = append(exceptions, conformance.Exception{
+			Check:  "07_failover",
+			Case:   c.Name,
+			Reason: "forwards meta.request_id to internal codex-hub in x-codex-hub-request-id (07_failover compares distinct request IDs); no-cache failover construction is verified by TestFailoverBuildsFromScratch",
+		})
+	}
+	plg := mustPlugin(defaultHubURL)
 	conformance.Run(t, conformance.Plugin{
-		Platform:      plg,
-		Manifest:      testManifest,
-		Protocols:     []string{ProtocolResponses, ProtocolImages},
-		Credentials:   []string{"authorization", "chatgpt-account-id"},
-		Authoritative: authoritativeHeaders,
-		FixClock:      func(now time.Time) { plg.fixedNowUnixNano.Store(now.UnixNano()) },
-		Exceptions:    exceptions,
+		Platform:    plg,
+		Manifest:    testManifest,
+		Config:      map[string]any{"hub_base_url": defaultHubURL, "hub_api_key": defaultHubAdminKey},
+		Protocols:   []string{ProtocolResponses, ProtocolImages},
+		Credentials: []string{"authorization", HeaderHubGatewaySig},
+		Exceptions:  exceptions,
+		FixClock:    func(now time.Time) { plg.fixedNowUnixNano.Store(now.UnixNano()) },
 	}, cases...)
+}
+
+// TestFailoverBuildsFromScratch verifies that attempt > 0 on a failover account
+// builds the exact same UpstreamRequest as a fresh attempt 0 on that account
+// under the same RequestId, never reusing cached state from attempt 0.
+func TestFailoverBuildsFromScratch(t *testing.T) {
+	ctx := context.Background()
+	plg := mustPlugin(defaultHubURL)
+	for _, c := range conformanceCases() {
+		t.Run(c.Name, func(t *testing.T) {
+			failoverAcc := &pluginv1.Account{
+				Id:              c.Account.GetId() + 100,
+				Type:            c.Account.GetType(),
+				CredentialsJson: `{"account_api_key":"cxh_ak_failover_other"}`,
+			}
+			build := func(acc *pluginv1.Account, attempt int32) *pluginv1.UpstreamRequest {
+				t.Helper()
+				meta := proto.Clone(c.Meta).(*pluginv1.RequestMeta)
+				meta.RequestId = "req-failover-same-id"
+				meta.AccountId = acc.GetId()
+				up, err := plg.BuildUpstream(ctx, &pluginv1.ExecuteRequest{
+					Account:        acc,
+					Meta:           meta,
+					Body:           c.Body,
+					InboundHeaders: clientHeaders,
+					Attempt:        attempt,
+				})
+				if err != nil {
+					t.Fatalf("BuildUpstream(attempt=%d): %v", attempt, err)
+				}
+				return up
+			}
+			fresh := build(failoverAcc, 0)
+			first := build(c.Account, 0)
+			if proto.Equal(fresh, first) {
+				t.Fatal("failover account produced identical request to primary account")
+			}
+			again := build(failoverAcc, 1)
+			if !proto.Equal(fresh, again) {
+				t.Fatalf("attempt 1 on failover account differed from fresh build:\ngot:  %v\nwant: %v", again, fresh)
+			}
+		})
+	}
 }

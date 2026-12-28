@@ -314,39 +314,122 @@ impl Drop for UnixSocketGuard {
 }
 
 #[cfg(unix)]
-fn ensure_private_parent_dir(parent: &std::path::Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+fn current_euid() -> u32 {
+    extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: `geteuid` has no parameters or preconditions on POSIX platforms.
+    unsafe { geteuid() }
+}
 
-    if parent.as_os_str().is_empty() || parent.exists() {
+#[cfg(unix)]
+fn ensure_private_parent_dir(parent: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    if parent.as_os_str().is_empty() {
         return Ok(());
     }
-    let mut missing = Vec::new();
-    let mut cur = Some(parent);
-    while let Some(dir) = cur {
-        if dir.as_os_str().is_empty() || dir.exists() {
-            break;
+    if std::fs::symlink_metadata(parent).is_err() {
+        let mut missing = Vec::new();
+        let mut cur = Some(parent);
+        while let Some(dir) = cur {
+            if dir.as_os_str().is_empty() || std::fs::symlink_metadata(dir).is_ok() {
+                break;
+            }
+            missing.push(dir.to_path_buf());
+            cur = dir.parent();
         }
-        missing.push(dir.to_path_buf());
-        cur = dir.parent();
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(parent)
+            .map_err(|e| format!("create socket parent dir {}: {e}", parent.display()))?;
+        for dir in missing {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod 0700 {}: {e}", dir.display()))?;
+        }
     }
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(parent)
-        .map_err(|e| format!("create socket parent dir {}: {e}", parent.display()))?;
-    for dir in missing {
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("chmod 0700 {}: {e}", dir.display()))?;
+
+    let meta = std::fs::symlink_metadata(parent)
+        .map_err(|e| format!("inspect socket parent dir {}: {e}", parent.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlinked socket parent dir {}",
+            parent.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!(
+            "socket parent {} is not a directory",
+            parent.display()
+        ));
+    }
+    let mode = meta.mode() & 0o7777;
+    let is_sticky = (mode & 0o1000) != 0;
+    if meta.uid() == current_euid() {
+        if !is_sticky && (mode & 0o077) != 0 {
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                .map_err(|e| format!("chmod 0700 {}: {e}", parent.display()))?;
+        }
+    } else if !is_sticky && (mode & 0o022) != 0 {
+        return Err(format!(
+            "refusing insecure writable socket parent dir {} (mode {:04o})",
+            parent.display(),
+            mode
+        ));
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn bind_unix_listener_private(path: &std::path::Path) -> Result<tokio::net::UnixListener, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "dragonfly"
+    ))]
+    type ModeT = u16;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "dragonfly"
+    )))]
+    type ModeT = u32;
+
+    extern "C" {
+        fn umask(mask: ModeT) -> ModeT;
+    }
+    struct UmaskRestore(ModeT);
+    impl Drop for UmaskRestore {
+        fn drop(&mut self) {
+            // SAFETY: restores prior process umask under `UMASK_MU`.
+            unsafe {
+                umask(self.0);
+            }
+        }
+    }
+
+    static UMASK_MU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = UMASK_MU.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: sets restrictive 0o177 umask while serialized by `UMASK_MU` so the socket inode
+    // is created 0o600 atomically with zero permissive window.
+    let prev = unsafe { umask(0o177) };
+    let _restore = UmaskRestore(prev);
+    let listener = tokio::net::UnixListener::bind(path)
+        .map_err(|e| format!("bind unix socket {}: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| format!("chmod 0600 {}: {e}", path.display()))?;
+    Ok(listener)
 }
 
 #[cfg(unix)]
 pub(crate) fn prepare_unix_listener(
     path: &std::path::Path,
 ) -> Result<(tokio::net::UnixListener, UnixSocketGuard), String> {
-    use std::os::unix::fs::PermissionsExt;
-
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         ensure_private_parent_dir(parent)?;
     }
@@ -362,11 +445,8 @@ pub(crate) fn prepare_unix_listener(
         Err(e) => return Err(format!("inspect socket path {}: {e}", path.display())),
     }
 
-    let listener = tokio::net::UnixListener::bind(path)
-        .map_err(|e| format!("bind unix socket {}: {e}", path.display()))?;
+    let listener = bind_unix_listener_private(path)?;
     let guard = UnixSocketGuard(path.to_path_buf());
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("chmod 0600 {}: {e}", path.display()))?;
     Ok((listener, guard))
 }
 

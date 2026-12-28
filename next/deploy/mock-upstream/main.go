@@ -43,6 +43,8 @@
 //	GET  /backend-api/wham/accounts/check  workspace routing discovery of the official client (codexws.go)
 //	POST /api/accounts/deviceauth/{usercode,token}, POST /oauth/token
 //	                                the OpenAI authorization server of the codex logins (openaiauth.go)
+//	POST /api/v1/oauth/{device,codex}/*, GET/POST /api/v1/account/{info,usage,reset-credits*},
+//	POST /api/v1/accounts/summaries the codex-hub management & account endpoints for codex 0.9.0 (codex.go)
 //	CONNECT host:port               HTTPS through the mock as a forward proxy (connect.go)
 //	GET  /v1/models                 Anthropic/OpenAI style list {"data":[{"id":...}]}
 //	GET  /v1beta/models             Gemini style list {"models":[{"name":"models/..."}]}

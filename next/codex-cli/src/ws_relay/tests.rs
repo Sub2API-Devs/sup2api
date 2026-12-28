@@ -342,7 +342,8 @@ fn strips_sub2api_obs_ctx_and_emits_per_frame_ws_turn_done_without_rewriting_ids
         None,
         Some("ts-101".into()),
         Some("\"etag-hs\"".into()),
-    );
+    )
+    .with_bridge_conn("wsc-777".into());
 
     let thread = "0193f2a0-0000-7000-8000-000000000101";
     let pw_msg = serde_json::json!({
@@ -367,17 +368,22 @@ fn strips_sub2api_obs_ctx_and_emits_per_frame_ws_turn_done_without_rewriting_ids
     assert_eq!(pw_out["prompt_cache_key"], thread);
 
     st.observe_upstream(r#"{"type":"response.created","response":{"id":"warm_1"}}"#);
-    let _ = rx.try_recv().expect("prewarm turn_started on created");
+    let pw_started_1: Value =
+        serde_json::from_slice(&rx.try_recv().expect("prewarm turn_started on created")).unwrap();
+    assert_eq!(pw_started_1["ws_conn_id"], "wsc-777");
 
     st.observe_upstream(
         r#"{"type":"response.metadata","headers":{"x-codex-turn-state":"ts-warm"}}"#,
     );
-    let _ = rx.try_recv().expect("prewarm turn_started on metadata");
+    let pw_started_2: Value =
+        serde_json::from_slice(&rx.try_recv().expect("prewarm turn_started on metadata")).unwrap();
+    assert_eq!(pw_started_2["ws_conn_id"], "wsc-777");
     st.observe_upstream(r#"{"type":"response.completed","response":{"id":"warm_1"}}"#);
 
     let pw_ev: Value = serde_json::from_slice(&rx.try_recv().expect("prewarm turn_done")).unwrap();
     assert_eq!(pw_ev["kind"], "turn_done");
     assert_eq!(pw_ev["transport"], "ws");
+    assert_eq!(pw_ev["ws_conn_id"], "wsc-777");
     assert_eq!(pw_ev["turn_state"], "ts-warm");
 
     let t1 = "0193f2a0-0000-7000-8000-000000000201";
@@ -402,12 +408,15 @@ fn strips_sub2api_obs_ctx_and_emits_per_frame_ws_turn_done_without_rewriting_ids
     assert_eq!(t1_out["client_metadata"][TURN_STATE_KEY], "ts-warm");
 
     st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_t1"}}"#);
-    let _ = rx.try_recv().expect("turn 1 turn_started");
+    let t1_started: Value =
+        serde_json::from_slice(&rx.try_recv().expect("turn 1 turn_started")).unwrap();
+    assert_eq!(t1_started["ws_conn_id"], "wsc-777");
     st.observe_upstream(
         r#"{"type":"response.completed","response":{"id":"resp_t1","usage":{"input_tokens":50,"output_tokens":10,"total_tokens":60}}}"#,
     );
     let t1_ev: Value = serde_json::from_slice(&rx.try_recv().expect("turn 1 turn_done")).unwrap();
     assert_eq!(t1_ev["turn_id"], t1);
+    assert_eq!(t1_ev["ws_conn_id"], "wsc-777");
     assert_eq!(t1_ev["usage"]["input_tokens"], 50);
 }
 
@@ -828,4 +837,61 @@ fn incremental_tool_followup_ignores_all_0179_synthetic_context_blocks() {
             .is_none(),
         "genuine new user message must advance turn anchor and clear sticky turn_state"
     );
+}
+
+#[test]
+fn bridge_conn_enforces_default_deny_client_frame_whitelist() {
+    let mut st = state(None, Some("ts-hs")).with_bridge_conn("wsc-99".into());
+
+    // Whitelisted `response.create`, `response.interrupt`, and `response.cancel` continue working identically.
+    let created = sent(st.prepare_outbound(&create("t1", "")));
+    assert_eq!(created["type"], "response.create");
+    st.observe_upstream(r#"{"type":"response.created","response":{"id":"resp_ok"}}"#);
+
+    assert_eq!(
+        st.prepare_outbound(r#"{"type":"response.interrupt","response_id":"resp_ok"}"#),
+        Outbound::Send(
+            r#"{"type":"response.interrupt","response_id":"resp_ok","mode":"discard_partial_items"}"#
+                .into()
+        )
+    );
+    assert_eq!(
+        st.prepare_outbound(r#"{"type":"response.cancel","response_id":"resp_ok"}"#),
+        Outbound::Send(
+            r#"{"type":"response.interrupt","response_id":"resp_ok","mode":"discard_partial_items"}"#
+                .into()
+        )
+    );
+
+    // Every non-whitelisted frame on a bridge WS connection is rejected locally (`Outbound::Reply`).
+    for (bad_frame, want_stream_id) in [
+        (r#"{"type":"session.update","x":1}"#, None),
+        (
+            r#"{"type":"conversation.item.create","stream_id":"st-42","item":{}}"#,
+            Some("st-42"),
+        ),
+        (
+            r#"{"model":"gpt-6","stream_id":"st-missing"}"#,
+            Some("st-missing"),
+        ),
+        (r#"{"type":123,"stream_id":"st-num"}"#, Some("st-num")),
+        (
+            r#"{"type":"response.create","previous_response_id":"resp_ok","type":"session.update","stream_id":"st-dup"}"#,
+            Some("st-dup"),
+        ),
+        (r#"["response.create"]"#, None),
+        ("not json", None),
+    ] {
+        let Outbound::Reply(reply) = st.prepare_outbound(bad_frame) else {
+            panic!("expected bridge default-deny reply for: {bad_frame}");
+        };
+        let v: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(v["type"], "error", "{bad_frame} -> {v}");
+        assert_eq!(v["status"], 400, "{bad_frame} -> {v}");
+        assert_eq!(
+            v["error"]["code"], "unsupported_event_type",
+            "{bad_frame} -> {v}"
+        );
+        assert_eq!(v.get("stream_id").and_then(Value::as_str), want_stream_id);
+    }
 }

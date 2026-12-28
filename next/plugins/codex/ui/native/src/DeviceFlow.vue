@@ -1,21 +1,30 @@
 <script setup lang="ts">
-// Codex device code login (codex_device): Start → POST /auth/device/start →
-// the verification page and the code, a countdown, and POST
-// /auth/device/poll every `interval` seconds until done / expired / error.
-// A poll that could not ask OpenAI (the form's proxy refused or unusable, the
-// network) shows why and polls on. Polling stops when the code expires, the
-// operator cancels or the component unmounts.
+// Codex device code login via Codex Hub (codex_device): Start →
+// POST /auth/device/start (with X-Sub2API-Proxy-Ticket when outer proxy is set)
+// → verification page & code + countdown →
+// POST /auth/device/poll every `interval` seconds until done / expired / error.
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { SAlert, SButton, SCopyButton, SHint, SIcon, SLink, SSpinner, SSteps, useNow } from '@sub2api/ui'
 import type { ProxyTicketSource } from '@sub2api/host'
+import { SAlert, SButton, SCopyButton, SHint, SIcon, SLink, SSpinner, SSteps, useNow } from '@sub2api/ui'
 import { errorMessage, pollDevice, startDevice, useCodexHost, type CodexCredentials, type DeviceStart } from './host'
-import { CHATGPT_SECURITY_URL, COUNTDOWN_TICK_MS, DEFAULT_CODE_TTL_SECONDS, DEFAULT_POLL_MS, formatCountdown, MAX_POLL_FAILURES, pollDelay, type FormAgent } from './flow'
+import {
+  CHATGPT_SECURITY_URL,
+  COUNTDOWN_TICK_MS,
+  DEFAULT_CODE_TTL_SECONDS,
+  DEFAULT_POLL_MS,
+  formatCountdown,
+  MAX_POLL_FAILURES,
+  pollDelay,
+  type HubAuthPayload
+} from './flow'
 
 const props = defineProps<{
   /** A proxy ticket of the account form's current proxy choice, taken afresh for every call of the login. */
-  proxyTicket: ProxyTicketSource
-  /** The account form's current User-Agent and originator, sent with every call of the login. */
-  agent: FormAgent
+  proxyTicket?: ProxyTicketSource
+  /** Metadata forwarded to Codex Hub (client identity, optional re-auth account_id / account_api_key). */
+  auth: HubAuthPayload
+  /** Optional synchronous check run before starting (e.g. installation_id format). */
+  beforeStart?: () => boolean
 }>()
 const emit = defineEmits<{ (e: 'authorized', creds: CodexCredentials): void; (e: 'busy', busy: boolean): void }>()
 const host = useCodexHost()
@@ -26,13 +35,10 @@ const phase = ref<Phase>('idle')
 const session = ref<DeviceStart | null>(null)
 const expiresAt = ref(0)
 const failure = ref('')
-/** Why the last poll could not ask OpenAI (the form's proxy, the network); polling goes on. */
 const notice = ref('')
 const now = useNow(() => (phase.value === 'waiting' ? COUNTDOWN_TICK_MS : 0))
 const left = computed(() => Math.max(0, Math.round((expiresAt.value - now.value) / 1000)))
 
-// Each start gets a generation; a reply of an older one (after cancel,
-// restart or unmount) is dropped.
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | null = null
 let delay = DEFAULT_POLL_MS
@@ -50,6 +56,7 @@ function stop() {
 }
 
 async function start() {
+  if (props.beforeStart && !props.beforeStart()) return
   stop()
   const gen = generation
   failure.value = ''
@@ -57,7 +64,8 @@ async function start() {
   session.value = null
   setPhase('starting')
   try {
-    const s = await startDevice(await props.proxyTicket(), props.agent)
+    const ticket = props.proxyTicket ? await props.proxyTicket() : ''
+    const s = await startDevice(props.auth, ticket)
     if (gen !== generation) return
     session.value = s
     expiresAt.value = Date.now() + (Number(s.expires_in) > 0 ? Number(s.expires_in) : DEFAULT_CODE_TTL_SECONDS) * 1000
@@ -85,18 +93,18 @@ async function poll(gen: number) {
     return
   }
   const id = session.value.session_id
-  let ticket: string
-  try {
-    ticket = await props.proxyTicket()
-  } catch (e) {
-    if (gen !== generation) return
-    // The form's proxy cannot be used, not a dropped request: say so and
-    // poll on, so the login continues once the operator fixes the proxy.
-    notice.value = errorMessage(e, t('actionFailed'))
-    return schedule(gen)
+  let ticket = ''
+  if (props.proxyTicket) {
+    try {
+      ticket = await props.proxyTicket()
+    } catch (e) {
+      if (gen !== generation) return
+      notice.value = errorMessage(e, t('actionFailed'))
+      return schedule(gen)
+    }
   }
   try {
-    const r = await pollDevice(id, ticket, props.agent)
+    const r = await pollDevice(id, props.auth, ticket)
     if (gen !== generation) return
     failures = 0
     if (r.interval) delay = pollDelay(r.interval)
@@ -118,7 +126,6 @@ async function poll(gen: number) {
   } catch (e) {
     if (gen !== generation) return
     notice.value = ''
-    // A dropped request or a restarting node: try again a few times before giving up.
     if (++failures < MAX_POLL_FAILURES) return schedule(gen)
     stop()
     failure.value = errorMessage(e, t('actionFailed'))

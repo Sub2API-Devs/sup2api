@@ -2,10 +2,11 @@ package persona
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -13,170 +14,24 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
 )
 
-// Agent holds the resolved outbound User-Agent and Originator client headers.
-type Agent struct {
-	UserAgent  string
-	Originator string
-}
+const (
+	// MaxHubURLChars and MaxHubKeyChars bound operator-configured Hub connection fields.
+	MaxHubURLChars = 512
+	MaxHubKeyChars = 512
+)
 
-// SetHeaders writes a's User-Agent and Originator headers into h and returns h.
-func (a Agent) SetHeaders(h map[string]string) map[string]string {
-	if h == nil {
-		h = make(map[string]string, 2)
-	}
-	h["User-Agent"] = a.UserAgent
-	h["Originator"] = a.Originator
-	return h
-}
-
-// ResolveAgent resolves an account's outbound (User-Agent, Originator) pair
-// from account credentials, version-pin flag, plugin settings, and built-in defaults.
-func ResolveAgent(acctUA, acctOrig string, pinVersion bool, settingsUA, settingsOrig string) Agent {
-	resolvedAcctUA := ExplicitUserAgentWithPin(acctUA, pinVersion)
-	ua := cmp.Or(resolvedAcctUA, ExplicitUserAgentWithPin(settingsUA, false), DefaultUserAgent)
-	orig := cmp.Or(
-		ExplicitOriginator(acctOrig, ua),
-		FirstPartyOriginatorFromUserAgent(resolvedAcctUA),
-		ExplicitOriginator(settingsOrig, ua),
-		FirstPartyOriginatorFromUserAgent(ua),
-		DefaultOriginator,
-	)
-	return Agent{
-		UserAgent:  ua,
-		Originator: orig,
-	}
-}
-
-// ExplicitUserAgent resolves a stored User-Agent without version pinning.
-func ExplicitUserAgent(v string) string {
-	return ExplicitUserAgentWithPin(v, false)
-}
-
-// ExplicitUserAgentWithPin resolves a stored User-Agent, treating former host
-// defaults as unset and auto-upgrading unpinned first-party versions to OfficialVersion.
-func ExplicitUserAgentWithPin(v string, pinned bool) string {
-	trimmed := strings.TrimSpace(v)
-	if trimmed == "" || IsLegacyDefaultUserAgent(trimmed) {
-		return ""
-	}
-	return UpgradeFirstPartyUserAgent(trimmed, pinned)
-}
-
-// ExplicitOriginator resolves a stored originator, treating former defaults
-// ("codex_cli_rs" and "codex-tui") as unset unless userAgent still explicitly names them.
-func ExplicitOriginator(v, userAgent string) string {
-	trimmed := strings.TrimSpace(v)
-	if (trimmed == LegacyOriginator || trimmed == TUIOriginator) && !strings.HasPrefix(userAgent, trimmed+"/") {
-		return ""
-	}
-	return trimmed
-}
-
-// IsFirstPartyOriginator reports whether orig is an official OpenAI first-party
-// Codex originator, matching codex-rs/login/src/auth/default_client.rs:143-152
-// and codex-rs/exec/src/lib.rs:308 ("codex_exec").
-func IsFirstPartyOriginator(orig string) bool {
-	switch orig {
-	case "codex-tui",
-		"Codex Desktop",
-		"Codex CLI",
-		"codex_cli_rs",
-		"codex_vscode",
-		"codex_exec",
-		"codex_atlas",
-		"codex_chatgpt_desktop":
-		return true
-	default:
-		return strings.HasPrefix(orig, "Codex ") && strings.TrimSpace(orig[len("Codex "):]) != ""
-	}
-}
-
-// FirstPartyOriginatorFromUserAgent extracts the leading originator from ua
-// when ua matches the official User-Agent grammar and names a first-party client.
-func FirstPartyOriginatorFromUserAgent(ua string) string {
-	orig, _, _, _, _, ok := codexprim.ParseOfficialUserAgent(ua)
-	if !ok || !IsFirstPartyOriginator(orig) {
-		return ""
-	}
-	return orig
-}
-
-// UpgradeFirstPartyUserAgent advances older or prerelease first-party Codex
-// User-Agents to OfficialVersion unless pinned is true, preserving CalVer suffixes.
-func UpgradeFirstPartyUserAgent(ua string, pinned bool) string {
-	return UpgradeFirstPartyUserAgentTo(ua, OfficialVersion, pinned)
-}
-
-// UpgradeFirstPartyUserAgentTo advances older or prerelease first-party Codex
-// User-Agents to targetVersion unless pinned is true, preserving CalVer suffixes.
-func UpgradeFirstPartyUserAgentTo(ua, targetVersion string, pinned bool) string {
-	target := cmp.Or(strings.TrimSpace(targetVersion), OfficialVersion)
-	if pinned {
-		return ua
-	}
-	orig, ver, sys, term, suffix, ok := codexprim.ParseOfficialUserAgent(ua)
-	if !ok || !IsFirstPartyOriginator(orig) || !isOlderOrPrereleaseCodexVersion(ver, target) {
-		return ua
-	}
-	out := orig + "/" + target + " (" + sys + ") " + term
-	if suffix != "" {
-		if client, cver, hasSemi := strings.Cut(suffix, ";"); hasSemi && strings.TrimSpace(cver) == ver {
-			out += " (" + strings.TrimSpace(client) + "; " + target + ")"
-		} else {
-			out += " (" + suffix + ")"
-		}
-	}
-	return out
-}
-
-func isOlderOrPrereleaseCodexVersion(ver, target string) bool {
-	maj, minVer, pat, hasPre, ok := parseCodexSemver(ver)
-	if !ok {
-		return false
-	}
-	tMaj, tMin, tPat, tHasPre, ok := parseCodexSemver(target)
-	if !ok {
-		return false
-	}
-	if maj != tMaj {
-		return maj < tMaj
-	}
-	if minVer != tMin {
-		return minVer < tMin
-	}
-	if pat != tPat {
-		return pat < tPat
-	}
-	return hasPre && !tHasPre
-}
-
-func parseCodexSemver(v string) (major, minor, patch int, hasPrerelease, ok bool) {
-	coreVer, pre, hasPre := strings.Cut(strings.TrimSpace(v), "-")
-	if hasPre && pre == "" {
-		return 0, 0, 0, false, false
-	}
-	parts := strings.Split(coreVer, ".")
-	if len(parts) != 3 {
-		return 0, 0, 0, false, false
-	}
-	maj, err1 := strconv.Atoi(parts[0])
-	minVer, err2 := strconv.Atoi(parts[1])
-	pat, err3 := strconv.Atoi(parts[2])
-	if err1 != nil || err2 != nil || err3 != nil || maj < 0 || minVer < 0 || pat < 0 {
-		return 0, 0, 0, false, false
-	}
-	return maj, minVer, pat, hasPre, true
-}
-
-// Settings holds validated Codex plugin settings.
+// Settings holds validated Codex 0.9.1 plugin settings (Hub connection plus full
+// 0.8.15 wire-simulation, pool, WebSocket, telemetry, rectification, and automation fields).
 type Settings struct {
+	HubBaseURL              string  `json:"hub_base_url"`
+	HubAPIKey               string  `json:"hub_api_key"`
 	UserAgent               string  `json:"user_agent"`
 	Originator              string  `json:"originator"`
 	SessionPoolSize         int     `json:"session_pool_size"`
 	SessionTTLMinutes       int     `json:"session_ttl_minutes"`
 	TurnPoolSize            int     `json:"turn_pool_size"`
 	TurnTTLMinutes          int     `json:"turn_ttl_minutes"`
-	NativeWebSocket         bool    `json:"native_websocket"`
+	NativeWebSocketEnabled  *bool   `json:"native_websocket_enabled,omitempty"`
 	WSMaxConnections        int     `json:"ws_max_connections"`
 	TelemetryEnabled        bool    `json:"telemetry_enabled"`
 	EncryptedRectifyEnabled bool    `json:"encrypted_rectify_enabled"`
@@ -186,14 +41,15 @@ type Settings struct {
 	AutoCreditsEnabled      bool    `json:"auto_credits_enabled"`
 }
 
-// DefaultSettings returns a new Settings populated with official defaults.
+// DefaultSettings returns a new Settings populated with built-in 0.8.15 / 0.9.1 defaults.
 func DefaultSettings() *Settings {
+	wsOn := true
 	return &Settings{
 		SessionPoolSize:         codexprim.DefaultSessionPoolSize,
 		SessionTTLMinutes:       codexprim.DefaultSessionTTLMinutes,
 		TurnPoolSize:            codexprim.DefaultTurnPoolSize,
 		TurnTTLMinutes:          codexprim.DefaultTurnTTLMinutes,
-		NativeWebSocket:         true,
+		NativeWebSocketEnabled:  &wsOn,
 		WSMaxConnections:        codexprim.DefaultWSMaxConnections,
 		TelemetryEnabled:        true,
 		EncryptedRectifyEnabled: true,
@@ -202,14 +58,17 @@ func DefaultSettings() *Settings {
 	}
 }
 
-// EffectiveNativeWebSocket reports whether native Responses WebSocket is enabled.
-func (s *Settings) EffectiveNativeWebSocket() bool { return s == nil || s.NativeWebSocket }
+// EffectiveNativeWebSocket reports whether native Responses WebSocket forwarding is enabled.
+func (s *Settings) EffectiveNativeWebSocket() bool {
+	return s == nil || s.NativeWebSocketEnabled == nil || *s.NativeWebSocketEnabled
+}
 
-// EffectiveTelemetryEnabled reports whether telemetry and multi-node state sync are enabled.
-func (s *Settings) EffectiveTelemetryEnabled() bool { return s == nil || s.TelemetryEnabled }
+// EffectiveTelemetryEnabled reports whether client telemetry simulation is enabled.
+func (s *Settings) EffectiveTelemetryEnabled() bool {
+	return s == nil || s.TelemetryEnabled
+}
 
-// EffectiveEncryptedRectifyEnabled reports whether the transport bridge may strip
-// encrypted content the account cannot decrypt and resend the request.
+// EffectiveEncryptedRectifyEnabled reports whether encrypted content rectification is enabled.
 func (s *Settings) EffectiveEncryptedRectifyEnabled() bool {
 	return s == nil || s.EncryptedRectifyEnabled
 }
@@ -219,7 +78,7 @@ func (s *Settings) EffectiveWSMaxConnections() int {
 	if s == nil || s.WSMaxConnections < 1 {
 		return codexprim.DefaultWSMaxConnections
 	}
-	return s.WSMaxConnections
+	return min(s.WSMaxConnections, codexprim.MaxWSMaxConnections)
 }
 
 // SessionPoolValues returns the effective session pool size and TTL in minutes.
@@ -231,7 +90,7 @@ func (s *Settings) SessionPoolValues() (poolSize, ttlMinutes int) {
 	if ttl < codexprim.MinSessionTTLMinutes {
 		ttl = codexprim.DefaultSessionTTLMinutes
 	}
-	return s.SessionPoolSize, ttl
+	return max(min(s.SessionPoolSize, codexprim.MaxSessionPoolSize), 0), min(ttl, codexprim.MaxSessionTTLMinutes)
 }
 
 // TurnPoolValues returns the effective root-turn pool size and TTL in minutes.
@@ -243,17 +102,108 @@ func (s *Settings) TurnPoolValues() (poolSize, ttlMinutes int) {
 	if ttl < codexprim.MinTurnTTLMinutes {
 		ttl = codexprim.DefaultTurnTTLMinutes
 	}
-	return s.TurnPoolSize, ttl
+	return max(min(s.TurnPoolSize, codexprim.MaxTurnPoolSize), 0), min(ttl, codexprim.MaxTurnTTLMinutes)
 }
 
-// SettingsRules defines the server-side fieldcheck schema for Codex plugin settings.
+// ResolveDefaultAgent returns the effective default (User-Agent, Originator) pair for accounts without overrides.
+func (s *Settings) ResolveDefaultAgent() Agent {
+	var ua, orig string
+	if s != nil {
+		ua, orig = s.UserAgent, s.Originator
+	}
+	return ResolveAgent("", "", false, ua, orig)
+}
+
+// HubSettingsPayload builds the JSON body sent to PUT <hub>/api/v1/settings.
+func (s *Settings) HubSettingsPayload() map[string]any {
+	cur := s
+	if cur == nil {
+		cur = DefaultSettings()
+	}
+	sSize, sTTL := cur.SessionPoolValues()
+	tSize, tTTL := cur.TurnPoolValues()
+	wsOn := cur.EffectiveNativeWebSocket()
+	return map[string]any{
+		"user_agent":                cur.UserAgent,
+		"originator":                cur.Originator,
+		"session_pool_size":         sSize,
+		"session_ttl_minutes":       sTTL,
+		"turn_pool_size":            tSize,
+		"turn_ttl_minutes":          tTTL,
+		"native_websocket_enabled":  wsOn,
+		"native_websocket":          wsOn,
+		"ws_max_connections":        cur.EffectiveWSMaxConnections(),
+		"telemetry_enabled":         cur.EffectiveTelemetryEnabled(),
+		"encrypted_rectify_enabled": cur.EffectiveEncryptedRectifyEnabled(),
+		"auto_reset_enabled":        cur.EffectiveAutoResetEnabled(),
+		"auto_reset_threshold_dir":  cur.EffectiveAutoResetThresholdDir(),
+		"auto_reset_days":           cur.EffectiveAutoResetDays(),
+		"auto_credits_enabled":      cur.EffectiveAutoCreditsEnabled(),
+	}
+}
+
+// NormalizeBaseURL validates and normalizes a Codex Hub base URL.
+func NormalizeBaseURL(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if !codexprim.IsValidHeaderValue(s) || strings.ContainsAny(s, " \t\r\n") {
+		return "", errors.New("base URL must not contain spaces or control characters / 服务地址不能包含空格或控制字符")
+	}
+	if !strings.Contains(s, "://") {
+		s = defaultBaseURLScheme(s) + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "", errors.New("base URL must be a valid http(s) URL or host:port / 服务地址必须是合法的 http(s) URL 或 IP:端口")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("base URL scheme must be http or https / 服务地址协议必须是 http 或 https")
+	}
+	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("base URL must contain only scheme, host[:port], and optional base path / 服务地址只能包含协议、主机[:端口]及可选前缀路径")
+	}
+	if port := u.Port(); port != "" {
+		p, pErr := strconv.Atoi(port)
+		if pErr != nil || p < 1 || p > 65535 {
+			return "", errors.New("base URL port must be between 1 and 65535 / 服务地址端口必须在 1 到 65535 之间")
+		}
+	}
+	cleanPath := strings.TrimRight(u.EscapedPath(), "/")
+	return scheme + "://" + u.Host + cleanPath, nil
+}
+
+func defaultBaseURLScheme(noScheme string) string {
+	hostPort := noScheme
+	if slash := strings.IndexByte(hostPort, '/'); slash >= 0 {
+		hostPort = hostPort[:slash]
+	}
+	if strings.Contains(hostPort, ":") || strings.HasPrefix(hostPort, "[") {
+		return "http://"
+	}
+	if _, err := netip.ParseAddr(hostPort); err == nil {
+		return "http://"
+	}
+	lower := strings.ToLower(strings.TrimSuffix(hostPort, "."))
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
+		return "http://"
+	}
+	return "https://"
+}
+
+// SettingsRules defines the server-side fieldcheck schema for Codex 0.9.1 plugin settings.
 var SettingsRules = fieldcheck.Fields{
+	"hub_base_url":              fieldcheck.String().MaxLen(MaxHubURLChars),
+	"hub_api_key":               fieldcheck.String().MaxLen(MaxHubKeyChars),
 	"user_agent":                fieldcheck.String(),
 	"originator":                fieldcheck.String(),
 	"session_pool_size":         fieldcheck.Integer().Range(0, codexprim.MaxSessionPoolSize),
 	"session_ttl_minutes":       fieldcheck.Integer().Range(codexprim.MinSessionTTLMinutes, codexprim.MaxSessionTTLMinutes),
-	"turn_pool_size":            fieldcheck.Integer().Range(0, codexprim.MaxSessionPoolSize),
-	"turn_ttl_minutes":          fieldcheck.Integer().Range(codexprim.MinTurnTTLMinutes, codexprim.MaxSessionTTLMinutes),
+	"turn_pool_size":            fieldcheck.Integer().Range(0, codexprim.MaxTurnPoolSize),
+	"turn_ttl_minutes":          fieldcheck.Integer().Range(codexprim.MinTurnTTLMinutes, codexprim.MaxTurnTTLMinutes),
+	"native_websocket_enabled":  fieldcheck.Bool(),
 	"native_websocket":          fieldcheck.Bool(),
 	"ws_max_connections":        fieldcheck.Integer().Range(1, codexprim.MaxWSMaxConnections),
 	"telemetry_enabled":         fieldcheck.Bool(),
@@ -264,9 +214,21 @@ var SettingsRules = fieldcheck.Fields{
 	"auto_credits_enabled":      fieldcheck.Bool(),
 }
 
-// ParseAndValidateSettings validates rawJSON against SettingsRules, trims outer
-// whitespace on string fields, verifies RFC 9110 header safety, and returns the
-// resolved Settings plus normalized JSON (non-nil only when trimming modified input).
+func migrateLegacy08Settings(m map[string]any) bool {
+	legacyWS, ok := m["native_websocket"]
+	if !ok {
+		return false
+	}
+	if _, hasNew := m["native_websocket_enabled"]; !hasNew {
+		m["native_websocket_enabled"] = legacyWS
+	}
+	delete(m, "native_websocket")
+	return true
+}
+
+// ParseAndValidateSettings validates rawJSON against SettingsRules, normalizes
+// hub_base_url, maps legacy native_websocket -> native_websocket_enabled while
+// preserving all 0.8.15 settings fields, trims strings, and returns normalized JSON when modified.
 func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error) {
 	invalidJSON := func() error {
 		return fieldcheck.Check(nil).Add("", "invalid_json", "settings must be a JSON object / 设置必须是 JSON 对象").Err()
@@ -279,45 +241,30 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return nil, nil, invalidJSON()
 	}
-	trimmed := false
-	for k, v := range m {
-		if str, ok := v.(string); ok {
-			if clean := strings.TrimSpace(str); clean != str {
-				m[k] = clean
-				trimmed = true
-			}
-		}
-	}
+	migrated := migrateLegacy08Settings(m)
+	changed := trimMapStrings(m) || migrated
 	if err := fieldcheck.Check(SettingsRules, m).Err(); err != nil {
 		return nil, nil, err
 	}
-	for _, k := range []string{"user_agent", "originator"} {
-		if str, ok := m[k].(string); ok && !codexprim.IsValidHeaderValue(str) {
-			msg := k + " must not contain control characters / " + k + " 不能包含控制字符"
-			return nil, nil, fieldcheck.Check(nil).Add(k, "pattern", msg).Err()
-		}
+	urlChanged, err := validateAndNormalizeHubAndAgentFields(m)
+	if err != nil {
+		return nil, nil, err
+	}
+	changed = changed || urlChanged
+
+	marshaled, err := json.Marshal(m)
+	if err != nil {
+		return nil, nil, err
 	}
 	s := DefaultSettings()
-	if err := json.Unmarshal(raw, s); err != nil {
-		var te *json.UnmarshalTypeError
-		if errors.As(err, &te) && te.Field != "" {
-			p := strings.ReplaceAll(te.Field, ".", "/")
-			msg := fmt.Sprintf("%s cannot be stored as %s (%s) / %s 的值无法存为 %s", p, te.Type, te.Value, p, te.Type)
-			return nil, nil, fieldcheck.Check(nil).Add(p, "type", msg).Err()
-		}
-		return nil, nil, invalidJSON()
-	}
-	if ua, ok := m["user_agent"].(string); ok {
-		s.UserAgent = ua
-	}
-	if orig, ok := m["originator"].(string); ok {
-		s.Originator = orig
+	if err := decodeSettingsStruct(marshaled, s, invalidJSON); err != nil {
+		return nil, nil, err
 	}
 	autoChanged, err := applyAutomationSettings(s, m)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !trimmed && !autoChanged {
+	if !changed && !autoChanged {
 		return s, nil, nil
 	}
 	norm, err := json.Marshal(m)
@@ -325,4 +272,58 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 		return nil, nil, err
 	}
 	return s, norm, nil
+}
+
+func trimMapStrings(m map[string]any) bool {
+	changed := false
+	for k, v := range m {
+		if str, ok := v.(string); ok {
+			if clean := strings.TrimSpace(str); clean != str {
+				m[k] = clean
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func validateAndNormalizeHubAndAgentFields(m map[string]any) (bool, error) {
+	changed := false
+	if rawURL, ok := m["hub_base_url"].(string); ok {
+		normURL, err := NormalizeBaseURL(rawURL)
+		if err != nil {
+			return false, fieldcheck.Check(nil).Add("hub_base_url", "invalid_url", err.Error()).Err()
+		}
+		if normURL != rawURL {
+			m["hub_base_url"] = normURL
+			changed = true
+		}
+	}
+	if key, ok := m["hub_api_key"].(string); ok {
+		if !codexprim.IsValidHeaderValue(key) || strings.ContainsAny(key, " \t\r\n") {
+			msg := "hub_api_key must not contain spaces or control characters / hub_api_key 不能包含空格或控制字符"
+			return false, fieldcheck.Check(nil).Add("hub_api_key", "pattern", msg).Err()
+		}
+	}
+	for _, k := range []string{"user_agent", "originator"} {
+		if str, ok := m[k].(string); ok && !codexprim.IsValidHeaderValue(str) {
+			msg := k + " must not contain control characters / " + k + " 不能包含控制字符"
+			return false, fieldcheck.Check(nil).Add(k, "pattern", msg).Err()
+		}
+	}
+	return changed, nil
+}
+
+func decodeSettingsStruct(raw []byte, s *Settings, invalidJSON func() error) error {
+	err := json.Unmarshal(raw, s)
+	if err == nil {
+		return nil
+	}
+	var te *json.UnmarshalTypeError
+	if errors.As(err, &te) && te.Field != "" {
+		p := strings.ReplaceAll(te.Field, ".", "/")
+		msg := fmt.Sprintf("%s cannot be stored as %s (%s) / %s 的值无法存为 %s", p, te.Type, te.Value, p, te.Type)
+		return fieldcheck.Check(nil).Add(p, "type", msg).Err()
+	}
+	return invalidJSON()
 }

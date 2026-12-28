@@ -93,6 +93,8 @@ temp/
 # 构建产物
 # ===================
 dist/
+!next/plugins/codex/codex-hub/internal/webui/dist/
+!next/plugins/codex/codex-hub/internal/webui/dist/index.html
 build/
 release/
 !next/gateway/internal/release/
@@ -138,6 +140,7 @@ AGENTS.md
 # The repository root's AGENTS.md is the shared rulebook and is tracked;
 # nested ones stay ignored unless their directory re-includes them.
 !/AGENTS.md
+!next/plugins/codex/AGENTS.md
 backend/cmd/server/server
 deploy/docker-compose.override.yml
 .gocache/

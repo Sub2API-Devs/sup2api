@@ -170,6 +170,15 @@ fn http_turn_tap_decodes_zstd_and_gzip_sse_extracting_usage_tools_and_reasoning(
         assert_eq!(started_val["response_id"], "resp_z1");
         assert_eq!(started_val["turn_state"], "ts-sse");
 
+        let enc_raw = rx.try_recv().expect("enc_items emitted");
+        let enc_val: Value = serde_json::from_slice(&enc_raw[..enc_raw.len() - 1]).unwrap();
+        assert_eq!(enc_val["kind"], "enc_items", "{enc_kind}");
+        assert_eq!(enc_val["account_id"], 42, "{enc_kind}");
+        assert_eq!(
+            enc_val["enc_items"],
+            json!([{"h": crate::scope::short_sha256_hex(fernet.as_bytes()), "id": "rs_1"}])
+        );
+
         let raw = rx.try_recv().expect("turn_done emitted");
         let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
         assert_eq!(val["kind"], "turn_done", "{enc_kind}");
@@ -262,6 +271,10 @@ fn unanchored_reasoning_emits_id_binding_without_duplicating_ciphertext() {
     drop(turn_tap);
 
     let _ = rx.try_recv().expect("turn_started");
+    let enc_raw = rx.try_recv().expect("enc_items");
+    let enc_val: Value = serde_json::from_slice(&enc_raw[..enc_raw.len() - 1]).unwrap();
+    assert_eq!(enc_val["kind"], "enc_items");
+    assert_eq!(enc_val["enc_items"][0]["id"], real_rs_id);
     let raw = rx.try_recv().expect("turn_done");
     let val: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
     assert_eq!(val["reasoning_items"].as_array().unwrap().len(), 1);
@@ -339,6 +352,12 @@ fn ws_turn_tap_extracts_websocket_timing_and_trims_oversize_reasoning_items() {
             }
         });
         assert!(!ws_tap.observe_message(&rs_ev.to_string()));
+        let ws_enc_raw = rx
+            .try_recv()
+            .expect("ws enc_items emitted immediately on output_item.done");
+        let ws_enc: Value = serde_json::from_slice(&ws_enc_raw[..ws_enc_raw.len() - 1]).unwrap();
+        assert_eq!(ws_enc["kind"], "enc_items");
+        assert_eq!(ws_enc["enc_items"][0]["id"], format!("rs_{idx}"));
         assert!(!ws_tap.observe_message(&fc_ev.to_string()));
     }
 
@@ -561,6 +580,10 @@ fn non_terminal_error_guard_preserves_trailing_reasoning_and_records_real_errors
     let started: Value = serde_json::from_slice(&started_raw[..started_raw.len() - 1]).unwrap();
     assert_eq!(started["kind"], "turn_started");
 
+    let enc_raw = rx.try_recv().expect("enc_items");
+    let enc: Value = serde_json::from_slice(&enc_raw[..enc_raw.len() - 1]).unwrap();
+    assert_eq!(enc["kind"], "enc_items");
+
     let done_raw = rx.try_recv().expect("turn_done");
     let done: Value = serde_json::from_slice(&done_raw[..done_raw.len() - 1]).unwrap();
     assert_eq!(done["kind"], "turn_done");
@@ -767,6 +790,10 @@ fn turn_done_with_1_2_mib_encrypted_content_evicts_oversize_reasoning_below_192_
     drop(turn_tap);
 
     let _ = rx.try_recv().expect("turn_started");
+    let enc_raw = rx.try_recv().expect("enc_items");
+    let enc: Value = serde_json::from_slice(&enc_raw[..enc_raw.len() - 1]).unwrap();
+    assert_eq!(enc["kind"], "enc_items");
+    assert_eq!(enc["enc_items"][0]["id"], "rs_big");
     let done_raw = rx
         .try_recv()
         .expect("turn_done must not be dropped on 1.2 MiB encrypted_content");
@@ -1578,4 +1605,519 @@ fn stream_events_recorder_isolates_per_kind_and_failed_kind_histograms() {
     assert_eq!(failed_hist.max_ms, 1200.0);
     // 1200.0ms falls into (1000.0, 1250.0] -> bucket index 11.
     assert_eq!(failed_hist.buckets[11], 1);
+}
+
+#[test]
+fn ws_conn_id_propagates_to_ws_turn_started_and_turn_done_and_omitted_on_http() {
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let ctx = ObsCtx {
+        account_id: 77,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-wsc".into()),
+        logical_thread_id: Some("lthr-wsc".into()),
+        turn_id: Some("tu-wsc".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+
+    // 1. Upgraded WS turn carries `ws_conn_id` on both `turn_started` and `turn_done`.
+    let mut ws_tap = WsTurnTap::new(tap.clone(), ctx.clone(), Some(8), None, None)
+        .unwrap()
+        .with_ws_conn_id(Some("wsc-4242".into()));
+    assert!(
+        !ws_tap.observe_message(r#"{"type":"response.created","response":{"id":"resp_wsc_1"}}"#)
+    );
+    let started: Value = {
+        let raw = rx.try_recv().expect("ws turn_started");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(started["kind"], "turn_started");
+    assert_eq!(started["ws_conn_id"], "wsc-4242");
+
+    assert!(ws_tap.observe_message(
+        r#"{"type":"response.completed","response":{"id":"resp_wsc_1","usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}"#
+    ));
+    let done: Value = {
+        let raw = rx.try_recv().expect("ws turn_done");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(done["kind"], "turn_done");
+    assert_eq!(done["ws_conn_id"], "wsc-4242");
+
+    // 2. Aborted WS turn also preserves `ws_conn_id` on `turn_done`.
+    let mut ws_aborted = WsTurnTap::new(tap.clone(), ctx.clone(), None, None, None)
+        .unwrap()
+        .with_ws_conn_id(Some("wsc-abort".into()));
+    ws_aborted.finish_aborted(true);
+    let aborted_done: Value = {
+        let raw = rx.try_recv().expect("aborted ws turn_done");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(aborted_done["kind"], "turn_done");
+    assert_eq!(aborted_done["completed_status"], "failed");
+    assert_eq!(aborted_done["ws_conn_id"], "wsc-abort");
+
+    // 3. HTTP turn omits `ws_conn_id` on both `turn_started` and `turn_done`.
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let now = Instant::now();
+    let mut http_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 4, &hm).unwrap();
+    http_tap.observe_chunk(
+        b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_http_1\"}}\n\n\
+          data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_http_1\"}}\n\n",
+    );
+    let http_started: Value = {
+        let raw = rx.try_recv().expect("http turn_started");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert!(http_started.get("ws_conn_id").is_none());
+    let http_done: Value = {
+        let raw = rx.try_recv().expect("http turn_done");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert!(http_done.get("ws_conn_id").is_none());
+}
+
+#[test]
+fn non_reasoning_encrypted_items_emit_id_binding_with_enc_hash_and_minimal_raw_json() {
+    use crate::scope::short_sha256_hex;
+
+    let fernet_cmp =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6A";
+    let fernet_no_id =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6B";
+    let fernet_msg_part =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6C";
+    let fernet_rs =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6D";
+    let fernet_fc_arg =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq6E";
+
+    let sse = format!(
+        concat!(
+            "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_cmp_1\"}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"cmp_acct_01\",\"type\":\"compaction\",\"encrypted_content\":\"{fernet_cmp}\"}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"   \",\"type\":\"compaction_summary\",\"encrypted_content\":\"{fernet_no_id}\"}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"context_compaction\",\"encrypted_content\":\"{fernet_no_id}\"}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"amsg_01\",\"type\":\"agent_message\",\"content\":[{{\"type\":\"encrypted_content\",\"encrypted_content\":\"{fernet_msg_part}\"}}]}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_0cb8b0d8b354524f016b29c38d9b30dc9376f5406d1f4caff4\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{fernet_rs}\"}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"fc_enc_01\",\"type\":\"function_call\",\"call_id\":\"call_enc_01\",\"name\":\"secret_op\",\"arguments\":\"{{\\\"secret\\\":\\\"{fernet_fc_arg}\\\",\\\"plain\\\":\\\"keep_out_of_kv\\\"}}\",\"encrypted_function_args\":[\"secret\",\"plain\"]}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"cmp_bad\",\"type\":\"compaction\",\"encrypted_content\":\"not_a_fernet_token\"}}}}\n\n",
+            "data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_cmp_1\"}}}}\n\n"
+        ),
+        fernet_cmp = fernet_cmp,
+        fernet_no_id = fernet_no_id,
+        fernet_msg_part = fernet_msg_part,
+        fernet_rs = fernet_rs,
+        fernet_fc_arg = fernet_fc_arg,
+    );
+
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let ctx = ObsCtx {
+        account_id: 19,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-cmp".into()),
+        logical_thread_id: Some("lthr-cmp".into()),
+        turn_id: Some("tu-cmp".into()),
+        request_kind: Some("compaction".into()),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut turn_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 3, &hm).unwrap();
+    turn_tap.observe_chunk(sse.as_bytes());
+    drop(turn_tap);
+
+    let _ = rx.try_recv().expect("turn_started");
+    let mut incremental_enc = Vec::new();
+    for _ in 0..5 {
+        let enc_raw = rx.try_recv().expect("incremental enc_items");
+        let ev: Value = serde_json::from_slice(&enc_raw[..enc_raw.len() - 1]).unwrap();
+        assert_eq!(ev["kind"], "enc_items");
+        assert_eq!(ev["account_id"], 19);
+        incremental_enc.push(ev["enc_items"].clone());
+    }
+    assert_eq!(
+        incremental_enc,
+        vec![
+            json!([{"h": short_sha256_hex(fernet_cmp.as_bytes())}]),
+            json!([{"h": short_sha256_hex(fernet_no_id.as_bytes())}]),
+            json!([{"h": short_sha256_hex(fernet_msg_part.as_bytes())}]),
+            json!([{
+                "h": short_sha256_hex(fernet_rs.as_bytes()),
+                "id": "rs_0cb8b0d8b354524f016b29c38d9b30dc9376f5406d1f4caff4"
+            }]),
+            json!([{"h": short_sha256_hex(fernet_fc_arg.as_bytes())}]),
+        ]
+    );
+    let raw = rx.try_recv().expect("turn_done");
+    let done: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+    assert_eq!(done["compaction_completed"], true);
+
+    let items = done["reasoning_items"].as_array().expect("reasoning_items");
+    // Expected 5 items:
+    //   [0] compaction id_binding ("cmp_acct_01")
+    //   [1] compaction_summary id_binding (fallback "1", deduplicated across context_compaction)
+    //   [2] agent_message content[] id_binding ("amsg_01")
+    //   [3] function_call encrypted_function_args id_binding ("fc_enc_01")
+    //   [4] preceding reasoning -> function_call call_id binding ("call_enc_01")
+    assert_eq!(items.len(), 5, "unexpected reasoning_items: {items:?}");
+
+    let check_id_binding = |entry: &Value, want_enc: &str, want_id: &str| {
+        assert_eq!(entry["anchor_kind"], "id_binding");
+        assert_eq!(entry["item_id"], want_id);
+        assert_eq!(entry["anchor"], short_sha256_hex(want_enc.as_bytes()));
+        let raw_inner: Value = serde_json::from_str(entry["raw_json"].as_str().unwrap()).unwrap();
+        assert_eq!(raw_inner, json!({ "encrypted_content": want_enc }));
+    };
+
+    check_id_binding(&items[0], fernet_cmp, "cmp_acct_01");
+    check_id_binding(&items[1], fernet_no_id, "1");
+    check_id_binding(&items[2], fernet_msg_part, "amsg_01");
+    check_id_binding(&items[3], fernet_fc_arg, "fc_enc_01");
+    assert!(
+        !items[3]["raw_json"]
+            .as_str()
+            .unwrap()
+            .contains("keep_out_of_kv"),
+        "raw_json must contain only minimal encrypted_content: {}",
+        items[3]["raw_json"]
+    );
+
+    assert_eq!(items[4]["anchor_kind"], "call_id");
+    assert_eq!(items[4]["anchor"], "call_enc_01");
+}
+
+#[test]
+fn enc_items_emitted_immediately_on_output_item_done_before_response_completed_http_and_ws() {
+    use crate::scope::short_sha256_hex;
+
+    let fernet_spawn_msg =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq7A";
+    let fernet_direct_efa =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq7B";
+    let fernet_obj_efa =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq7C";
+    let fernet_rs =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq7D";
+    let rs_id = "rs_0cb8b0d8b354524f016b29c38d9b30dc9376f5406d1f4caff9";
+
+    let spawn_item = json!({
+        "id": "fc_spawn_01",
+        "type": "function_call",
+        "call_id": "call_spawn_01",
+        "namespace": "collaboration",
+        "name": "spawn_agent",
+        "arguments": json!({"target": "worker-1", "message": fernet_spawn_msg}).to_string(),
+        "encrypted_function_args": ["message"]
+    });
+
+    // 1. HTTP SSE: `enc_items` MUST be emitted as soon as `response.output_item.done` arrives,
+    //    BEFORE any subsequent tool deltas or `response.completed`.
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let ctx = ObsCtx {
+        account_id: 301,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-parent".into()),
+        logical_thread_id: Some("lthr-parent".into()),
+        turn_id: Some("tu-parent".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut http_tap = HttpTurnTap::new(tap.clone(), 200, ctx.clone(), now, now, 4, &hm).unwrap();
+
+    http_tap.observe_chunk(
+        b"data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_stream_1\"}}\n\n",
+    );
+    let started: Value = {
+        let raw = rx.try_recv().expect("http turn_started");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(started["kind"], "turn_started");
+
+    let sse_spawn_done = format!(
+        "data: {}\n\n",
+        json!({"type": "response.output_item.done", "item": spawn_item})
+    );
+    http_tap.observe_chunk(sse_spawn_done.as_bytes());
+
+    // Stream is STILL open (no `response.completed` yet), and `enc_items` is already queued!
+    let http_enc: Value = {
+        let raw = rx
+            .try_recv()
+            .expect("http enc_items must emit immediately before response.completed");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(
+        http_enc,
+        json!({
+            "kind": "enc_items",
+            "account_id": 301,
+            "enc_items": [{"h": short_sha256_hex(fernet_spawn_msg.as_bytes())}]
+        }),
+        "non-rs_* function_call ID must be omitted from enc_items"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "turn_done must not have emitted yet"
+    );
+
+    // Duplicate `output_item.done` carrying the same `(h, None)` within the turn is deduplicated,
+    // while direct-string and object-form `encrypted_function_args` plus `rs_*` reasoning emit once.
+    let extra_sse = format!(
+        "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: {}\n\n",
+        json!({"type": "response.output_item.done", "item": spawn_item}),
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "id": "fc_direct_efa",
+                "type": "function_call",
+                "call_id": "call_direct_efa",
+                "name": "send_message",
+                "arguments": "{}",
+                "encrypted_function_args": fernet_direct_efa
+            }
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "id": "fc_obj_efa",
+                "type": "function_call",
+                "call_id": "call_obj_efa",
+                "name": "followup_task",
+                "arguments": "{}",
+                "encrypted_function_args": {"prompt": fernet_obj_efa}
+            }
+        }),
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "id": rs_id,
+                "type": "reasoning",
+                "summary": [],
+                "encrypted_content": fernet_rs
+            }
+        }),
+    );
+    http_tap.observe_chunk(extra_sse.as_bytes());
+
+    let enc_direct: Value = {
+        let raw = rx.try_recv().expect("direct string efa enc_items");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(
+        enc_direct["enc_items"],
+        json!([{"h": short_sha256_hex(fernet_direct_efa.as_bytes())}])
+    );
+    let enc_obj: Value = {
+        let raw = rx.try_recv().expect("object efa enc_items");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(
+        enc_obj["enc_items"],
+        json!([{"h": short_sha256_hex(fernet_obj_efa.as_bytes())}])
+    );
+    let enc_rs: Value = {
+        let raw = rx.try_recv().expect("reasoning enc_items");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(
+        enc_rs["enc_items"],
+        json!([{"h": short_sha256_hex(fernet_rs.as_bytes()), "id": rs_id}])
+    );
+    assert!(rx.try_recv().is_err());
+
+    // Now finish the HTTP stream; `response.completed` carries `output` fallback array, which must NOT
+    // re-emit `enc_items` because `saw_output_item_done` is already true.
+    let completed_sse = format!(
+        "data: {}\n\n",
+        json!({
+            "type": "response.completed",
+            "response": {"id": "resp_stream_1", "output": [spawn_item]}
+        })
+    );
+    http_tap.observe_chunk(completed_sse.as_bytes());
+    let http_done: Value = {
+        let raw = rx.try_recv().expect("http turn_done");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(http_done["kind"], "turn_done");
+    assert!(rx.try_recv().is_err());
+
+    // 2. WebSocket: `observe_message` on `response.output_item.done` immediately emits `enc_items`
+    //    BEFORE `response.completed` arrives!
+    let mut ws_tap = WsTurnTap::new(tap, ctx, Some(5), None, None).unwrap();
+    assert!(!ws_tap
+        .observe_message(r#"{"type":"response.created","response":{"id":"resp_ws_stream_1"}}"#));
+    let _ = rx.try_recv().expect("ws turn_started");
+
+    assert!(!ws_tap.observe_message(
+        &json!({"type": "response.output_item.done", "item": spawn_item}).to_string()
+    ));
+    let ws_enc: Value = {
+        let raw = rx
+            .try_recv()
+            .expect("ws enc_items must emit immediately before response.completed");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(
+        ws_enc,
+        json!({
+            "kind": "enc_items",
+            "account_id": 301,
+            "enc_items": [{"h": short_sha256_hex(fernet_spawn_msg.as_bytes())}]
+        })
+    );
+    assert!(rx.try_recv().is_err(), "ws turn_done must not emit early");
+
+    assert!(ws_tap
+        .observe_message(r#"{"type":"response.completed","response":{"id":"resp_ws_stream_1"}}"#));
+    let ws_done: Value = {
+        let raw = rx.try_recv().expect("ws turn_done");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(ws_done["kind"], "turn_done");
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn unanchored_reasoning_without_rs_id_is_preserved_in_into_items() {
+    use crate::scope::short_sha256_hex;
+
+    let fernet_no_id =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq8A";
+    let fernet_short_rs =
+        "gAAAAABoIPOHuJ0yzmX7oYaXjo2r8x0ZuGSiSMqoN6ZkdjjSC7MSHNBDO5BMUI1KrIAr2E-yEsigBlwXF0rhgq8B";
+
+    let sse = format!(
+        concat!(
+            "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_unanch_noid\"}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{fernet_no_id}\"}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"rs_\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{fernet_short_rs}\"}}}}\n\n",
+            "data: {{\"type\":\"response.output_item.done\",\"item\":{{\"id\":\"ws_search_1\",\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":{{\"type\":\"search\",\"query\":\"parity\"}}}}}}\n\n",
+            "data: {{\"type\":\"response.incomplete\",\"response\":{{\"id\":\"resp_unanch_noid\",\"incomplete_details\":{{\"reason\":\"max_output_tokens\"}}}}}}\n\n"
+        ),
+        fernet_no_id = fernet_no_id,
+        fernet_short_rs = fernet_short_rs,
+    );
+
+    let (tap, mut rx) = WireTap::with_channel(16);
+    let mut hm = HeaderMap::new();
+    hm.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream"),
+    );
+    let ctx = ObsCtx {
+        account_id: 55,
+        proxy_fp: "direct".into(),
+        thread_id: Some("thr-p2-4".into()),
+        logical_thread_id: Some("lthr-p2-4".into()),
+        turn_id: Some("tu-p2-4".into()),
+        request_kind: Some("turn".into()),
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut turn_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 3, &hm).unwrap();
+    turn_tap.observe_chunk(sse.as_bytes());
+    drop(turn_tap);
+
+    let _ = rx.try_recv().expect("turn_started");
+    let enc1: Value = {
+        let raw = rx.try_recv().expect("enc_items 1");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(
+        enc1["enc_items"],
+        json!([{"h": short_sha256_hex(fernet_no_id.as_bytes())}])
+    );
+    let enc2: Value = {
+        let raw = rx.try_recv().expect("enc_items 2");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(
+        enc2["enc_items"],
+        json!([{"h": short_sha256_hex(fernet_short_rs.as_bytes())}])
+    );
+
+    let done: Value = {
+        let raw = rx.try_recv().expect("turn_done");
+        serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
+    };
+    assert_eq!(done["completed_status"], "incomplete");
+    let items = done["reasoning_items"].as_array().expect("reasoning_items");
+    assert_eq!(
+        items.len(),
+        2,
+        "un-anchored reasoning hashes must not be dropped: {items:?}"
+    );
+    assert_eq!(
+        items[0],
+        json!({
+            "anchor_kind": "id_binding",
+            "anchor": short_sha256_hex(fernet_no_id.as_bytes()),
+            "raw_json": ""
+        })
+    );
+    assert_eq!(
+        items[1],
+        json!({
+            "anchor_kind": "id_binding",
+            "anchor": short_sha256_hex(fernet_short_rs.as_bytes()),
+            "raw_json": ""
+        })
+    );
+}
+
+#[test]
+fn observe_error_event_accepts_status_code_429_aliases_across_nesting() {
+    let cases = [
+        r#"{"type":"error","status_code":429,"code":"rate_limit_exceeded","message":"Slow down"}"#,
+        r#"{"type":"error","error":{"status_code":429,"code":"usage_limit_reached","message":"Quota reached"}}"#,
+        r#"{"type":"error","response":{"error":{"status_code":429,"code":"too_many_requests"}}}"#,
+        r#"{"type":"response.failed","response":{"id":"resp_429","error":{"status_code":429,"code":"rate_limit_exceeded"}}}"#,
+    ];
+
+    for (idx, payload) in cases.into_iter().enumerate() {
+        let (tap, mut rx) = WireTap::with_channel(8);
+        let mut hm = HeaderMap::new();
+        hm.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream"),
+        );
+        let ctx = ObsCtx {
+            account_id: 91,
+            proxy_fp: "direct".into(),
+            thread_id: Some(format!("thr-sc-{idx}")),
+            turn_id: Some(format!("tu-sc-{idx}")),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let mut turn_tap = HttpTurnTap::new(tap, 200, ctx, now, now, 2, &hm).unwrap();
+        let frame = format!("data: {payload}\n\n");
+        turn_tap.observe_chunk(frame.as_bytes());
+        turn_tap.finish(turn_tap.is_sse());
+
+        let raw = rx.try_recv().expect("turn_done");
+        let done: Value = serde_json::from_slice(&raw[..raw.len() - 1]).unwrap();
+        assert_eq!(done["kind"], "turn_done", "case {idx}: {done}");
+        assert_eq!(done["completed_status"], "failed", "case {idx}: {done}");
+        assert_eq!(done["http_error_status"], 429, "case {idx}: {done}");
+        assert!(
+            done["error_code"].as_str().is_some_and(|s| !s.is_empty()),
+            "case {idx}: {done}"
+        );
+    }
 }

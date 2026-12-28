@@ -430,7 +430,10 @@ func TestWaitedRelayLargeAnswerIsDeliveredWhole(t *testing.T) {
 // before the commit: the execution is closed unreported, the client gets
 // 503 and nothing is billed, whatever the plugin reported.
 func TestWaitedRelaySpoolFailureIsUnreported(t *testing.T) {
-	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	missingTmp := filepath.Join(t.TempDir(), "missing")
+	t.Setenv("TMPDIR", missingTmp)
+	t.Setenv("TMP", missingTmp)
+	t.Setenv("TEMP", missingTmp)
 	e, _ := scriptedUsageEnv(t, relayThen(func(*pluginv1.RelayUpstreamResponse) (*pluginv1.ExecuteResponse, error) {
 		return &pluginv1.ExecuteResponse{Report: &pluginv1.ExecuteResponse_Usage{Usage: report(100, 50)}}, nil
 	}))

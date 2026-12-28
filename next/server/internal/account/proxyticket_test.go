@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
@@ -195,6 +196,225 @@ func TestProxyChoiceCheck(t *testing.T) {
 		if err != nil || got.proxied() || got.choice().ProxyURL != nil || got.choice().ProxyID != nil {
 			t.Errorf("%s: %+v %v", name, got, err)
 		}
+	}
+}
+
+func TestFetchDirectPluginRoute(t *testing.T) {
+	e := setup(t)
+	var hits atomic.Int64
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/other", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("direct-ok"))
+	}))
+	defer hub.Close()
+
+	// Defense-in-depth: FetchDirectPluginRoute requires an authenticated console user.
+	for name, unauthCtx := range map[string]context.Context{
+		"without user": context.Background(),
+		"zero user":    core.WithUserID(context.Background(), 0),
+	} {
+		out, err := e.svc.FetchDirectPluginRoute(unauthCtx, "codex", &pluginv1.ExecutionHTTPRequest{
+			Method: "GET",
+			Url:    hub.URL + "/api/accounts",
+		})
+		if !denied(err) || out != nil || hits.Load() != 0 {
+			t.Fatalf("%s: expected ErrPermissionDenied without hitting upstream, got out=%v err=%v hits=%d", name, out, err, hits.Load())
+		}
+	}
+
+	ctx := core.WithUserID(context.Background(), 1)
+	out, err := e.svc.FetchDirectPluginRoute(ctx, "codex", &pluginv1.ExecutionHTTPRequest{
+		Method: "GET",
+		Url:    hub.URL + "/api/accounts",
+	})
+	if err != nil || out.GetStatus() != 200 || string(out.GetBody()) != "direct-ok" {
+		t.Fatalf("direct route fetch: out=%v err=%v", out, err)
+	}
+
+	redir, err := e.svc.FetchDirectPluginRoute(ctx, "codex", &pluginv1.ExecutionHTTPRequest{
+		Method: "GET",
+		Url:    hub.URL + "/redirect",
+	})
+	if err != nil || redir.GetStatus() != http.StatusFound {
+		t.Fatalf("direct route fetch should not follow redirects: out=%v err=%v", redir, err)
+	}
+
+	// Defense-in-depth: direct callers of FetchDirectPluginRoute enforce PluginNetworkAccess.
+	netBlocked := &blockedHosts{hosts: []string{"127.0.0.1"}}
+	e.svc.d.NetworkAccess = netBlocked
+	hitsBefore := hits.Load()
+	netOut, err := e.svc.FetchDirectPluginRoute(ctx, "codex", &pluginv1.ExecutionHTTPRequest{
+		Method: "GET",
+		Url:    hub.URL + "/api/accounts",
+	})
+	if (err == nil && (netOut == nil || netOut.GetTransportError() == "")) || hits.Load() != hitsBefore {
+		t.Fatalf("expected PluginNetworkAccess rejection on FetchDirectPluginRoute: out=%v err=%v hits=%d->%d", netOut, err, hitsBefore, hits.Load())
+	}
+	e.svc.d.NetworkAccess = nil
+
+	// With private upstreams disallowed, the SSRF guard rejects loopback targets.
+	e.svc.d.AllowPrivateUpstream = false
+	blocked, err := e.svc.FetchDirectPluginRoute(ctx, "codex", &pluginv1.ExecutionHTTPRequest{
+		Method: "GET",
+		Url:    hub.URL + "/api/accounts",
+	})
+	if err == nil && (blocked == nil || blocked.GetTransportError() == "") {
+		t.Fatalf("expected SSRF guard rejection when AllowPrivateUpstream=false: out=%v err=%v", blocked, err)
+	}
+}
+
+func TestResolveProxyTicket(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	az := fakeAuthz{keys: map[int64][]string{}}
+	e := setupWith(t, az)
+	ctx := context.Background()
+	admin := e.uid
+	alice := e.addUser("alice@x.com")
+	az.keys[admin], az.keys[alice] = adminKeys, supplierKeys
+
+	savedHost, savedPort, _ := forwardProxy(t)
+	pastedHost, pastedPort, _ := forwardProxy(t)
+	const password = "res-ticket-secret-pw"
+	pasted := fmt.Sprintf("socks5://agent:%s@%s:%d", password, pastedHost, pastedPort)
+
+	saved := e.createAs(admin, "saved-res", map[string]any{"proxy_url": fmt.Sprintf("http://%s:%d", savedHost, savedPort)})
+	savedID := int64(saved["proxy_id"].(float64))
+
+	issue := func(uid int64, body map[string]any) string {
+		t.Helper()
+		code, out := e.doAs(uid, "POST", "/account-types/anthropic/apikey/proxy-ticket", body)
+		if code != 200 {
+			t.Fatalf("issue ticket: %d %v", code, out)
+		}
+		tk, _ := data(out)["ticket"].(string)
+		return tk
+	}
+	byID := issue(admin, map[string]any{"proxy_id": savedID})
+	byURL := issue(admin, map[string]any{"proxy_url": pasted})
+	direct := issue(admin, map[string]any{"proxy_id": nil})
+
+	resolve := func(uid int64, plugin, ticket string) (*pluginv1.AccountProxy, error) {
+		c := ctx
+		if uid > 0 {
+			c = core.WithUserID(ctx, uid)
+		}
+		return e.svc.ResolveProxyTicket(c, plugin, ticket)
+	}
+
+	// Empty ticket requires authenticated user and returns nil without auditing.
+	if _, err := resolve(0, "anthropic", ""); !denied(err) {
+		t.Fatalf("empty ticket without user: %v", err)
+	}
+	if got, err := resolve(admin, "anthropic", ""); err != nil || got != nil {
+		t.Fatalf("empty ticket with user: got=%v err=%v", got, err)
+	}
+	// Direct ticket returns nil without auditing.
+	if got, err := resolve(admin, "anthropic", direct); err != nil || got != nil {
+		t.Fatalf("direct ticket: got=%v err=%v", got, err)
+	}
+	if rows := e.auditRows(AuditPluginProxyTicketResolve); len(rows) != 0 {
+		t.Fatalf("empty/direct tickets must not write proxy disclosure audit rows: %v", rows)
+	}
+
+	// Saved proxy_id ticket resolves and commits audit row.
+	gotID, err := resolve(admin, "anthropic", byID)
+	if err != nil || gotID.GetId() != savedID || gotID.GetHost() != savedHost || gotID.GetPort() != int32(savedPort) {
+		t.Fatalf("saved proxy ticket: got=%v err=%v", gotID, err)
+	}
+
+	// Pasted proxy_url ticket resolves (id 0, password intact) and audits target "url" without leaking URL/password.
+	gotURL, err := resolve(admin, "anthropic", byURL)
+	if err != nil || gotURL.GetId() != 0 || gotURL.GetProtocol() != "socks5" || gotURL.GetHost() != pastedHost ||
+		gotURL.GetPort() != int32(pastedPort) || gotURL.GetUsername() != "agent" || gotURL.GetPassword() != password {
+		t.Fatalf("pasted proxy ticket: got=%v err=%v", gotURL, err)
+	}
+
+	rows := e.auditRows(AuditPluginProxyTicketResolve)
+	if len(rows) != 2 {
+		t.Fatalf("audit rows = %d, want 2", len(rows))
+	}
+	if rows[0]["target_type"] != "proxy" || rows[0]["target_id"] != itoa(savedID) ||
+		rows[0]["detail"].(map[string]any)["via"] != "host.ResolveProxyTicket" ||
+		rows[1]["target_type"] != "proxy" || rows[1]["target_id"] != "url" {
+		t.Fatalf("unexpected audit rows: %v", rows)
+	}
+
+	// Ownership, plugin binding, tampering, and live permission revocation all fail closed without auditing.
+	for name, fn := range map[string]func() error{
+		"wrong user":   func() error { _, err := resolve(alice, "anthropic", byID); return err },
+		"no user":      func() error { _, err := resolve(0, "anthropic", byID); return err },
+		"wrong plugin": func() error { _, err := resolve(admin, "relay", byID); return err },
+		"tampered":     func() error { _, err := resolve(admin, "anthropic", tamper(byID)); return err },
+	} {
+		if err := fn(); !denied(err) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	az.keys[admin] = []string{"account:create", "proxy:read"}
+	if _, err := resolve(admin, "anthropic", byURL); !denied(err) {
+		t.Fatalf("revoked proxy:manage must refuse pasted proxy_url: %v", err)
+	}
+	az.keys[admin] = adminKeys
+
+	// Disabled proxy row fails closed with ErrUnavailable and no extra audit row.
+	if _, err := e.db.SQL.ExecContext(ctx, `UPDATE proxies SET status = 'disabled', updated_at = clock_timestamp() WHERE id = $1`, savedID); err != nil {
+		t.Fatal(err)
+	}
+	e.prx.Invalidate(savedID)
+	if _, err := resolve(admin, "anthropic", byID); core.AsError(err).Code != core.ErrUnavailable.Code {
+		t.Fatalf("disabled proxy must fail closed with unavailable, got %v", err)
+	}
+	if got := len(e.auditRows(AuditPluginProxyTicketResolve)); got != 2 {
+		t.Fatalf("audit rows after refusals = %d, want 2", got)
+	}
+
+	var leaked int
+	if err := e.db.SQL.QueryRowContext(ctx, `SELECT count(*) FROM audit_logs WHERE detail::text LIKE '%' || $1 || '%'`, password).Scan(&leaked); err != nil || leaked != 0 {
+		t.Fatalf("audit leaked proxy password: %d %v", leaked, err)
+	}
+	if strings.Contains(logs.String(), password) {
+		t.Fatalf("logs leaked proxy password:\n%s", logs.String())
+	}
+
+	// [S4-08] Tickets carry a 30-minute Exp and are rejected once expired.
+	baseNow := time.Unix(1_800_000_000, 0)
+	prevTicketNow := proxyTicketNow
+	proxyTicketNow = func() time.Time { return baseNow }
+	t.Cleanup(func() { proxyTicketNow = prevTicketNow })
+
+	ttlTicket := issue(admin, map[string]any{"proxy_url": pasted})
+	opened, err := e.svc.openTicket("anthropic", ttlTicket)
+	if err != nil || opened.Exp != baseNow.Add(30*time.Minute).Unix() {
+		t.Fatalf("expected Exp = now+30m, got tk=%+v err=%v", opened, err)
+	}
+
+	// Valid at 29m59s.
+	proxyTicketNow = func() time.Time { return baseNow.Add(30*time.Minute - time.Second) }
+	if got, err := resolve(admin, "anthropic", ttlTicket); err != nil || got.GetPassword() != password {
+		t.Fatalf("ticket should still resolve at 29m59s: got=%v err=%v", got, err)
+	}
+
+	// Expired at 30m01s: both ResolveProxyTicket and FetchWithProxyTicket reject with ErrPermissionDenied.
+	proxyTicketNow = func() time.Time { return baseNow.Add(30*time.Minute + time.Second) }
+	auditBefore := len(e.auditRows(AuditPluginProxyTicketResolve))
+	if got, err := resolve(admin, "anthropic", ttlTicket); !denied(err) || got != nil {
+		t.Fatalf("expired ticket must fail ResolveProxyTicket with permission_denied, got=%v err=%v", got, err)
+	}
+	if len(e.auditRows(AuditPluginProxyTicketResolve)) != auditBefore {
+		t.Fatal("expired ticket must not emit proxy disclosure audit row")
+	}
+	if out, err := e.svc.FetchWithProxyTicket(core.WithUserID(ctx, admin), "anthropic", &pluginv1.ExecutionHTTPRequest{
+		Method: "GET", Url: "https://example.com", ProxyTicket: ttlTicket,
+	}); !denied(err) || out != nil {
+		t.Fatalf("expired ticket must fail FetchWithProxyTicket with permission_denied, out=%v err=%v", out, err)
 	}
 }
 

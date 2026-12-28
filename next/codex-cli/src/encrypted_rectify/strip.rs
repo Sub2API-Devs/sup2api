@@ -215,10 +215,11 @@ fn strip_item_object(
 
     let raw_type = find_last_member_str(body, &members, "type");
     let item_type = raw_type.as_deref().map(str::trim).unwrap_or("");
+    let is_untyped_message = item_type.is_empty() && members.iter().any(|m| m.key == "role");
 
     if item_type == "reasoning" {
         strip_reasoning_item(body, item_start, item_end, &members, scope)
-    } else if item_type == "agent_message" {
+    } else if item_type == "agent_message" || item_type == "message" || is_untyped_message {
         strip_agent_message_item(body, item_start, item_end, &members, scope)
     } else if TOOL_OUTPUT_TYPES.contains(&item_type) {
         strip_tool_output_item(body, item_start, item_end, &members, scope)
@@ -273,6 +274,19 @@ impl ItemEditPlan {
         scope: StripScope<'_>,
         empty_replacement: &[u8],
     ) -> (bool, bool) {
+        let (stripped, has_remaining, _) =
+            self.strip_part_array_member_with_mask(body, idx, m, scope, empty_replacement);
+        (stripped, has_remaining)
+    }
+
+    fn strip_part_array_member_with_mask(
+        &mut self,
+        body: &[u8],
+        idx: usize,
+        m: &JsonObjectMember<'_>,
+        scope: StripScope<'_>,
+        empty_replacement: &[u8],
+    ) -> (bool, bool, Option<Vec<bool>>) {
         if let Some(res) = strip_encrypted_parts_from_array(body, m.val_span, scope) {
             extend_unique_digests(&mut self.digests, res.digests);
             let (rep, has_remaining) = if res.kept_count > 0 {
@@ -281,9 +295,18 @@ impl ItemEditPlan {
                 (empty_replacement, false)
             };
             self.actions[idx] = SpanAction::Replace(replace_member_val(body, m, rep));
-            (true, has_remaining)
+            (true, has_remaining, Some(res.keep_mask))
         } else {
-            (false, !is_json_value_empty_or_null(body, m.val_span))
+            let keep_mask = (body.get(m.val_span.0) == Some(&b'['))
+                .then(|| scan_json_array_elements(body, m.val_span.0))
+                .flatten()
+                .filter(|(end, _)| *end == m.val_span.1)
+                .map(|(_, elems)| vec![true; elems.len()]);
+            (
+                false,
+                !is_json_value_empty_or_null(body, m.val_span),
+                keep_mask,
+            )
         }
     }
 
@@ -426,8 +449,11 @@ fn is_empty_reasoning_summary_and_content(body: &[u8], members: &[JsonObjectMemb
     }
 }
 
-/// Rule 2 (`agent_message`): strips top-level `encrypted_content` and encrypted
-/// fragments inside `content[]`; deletes the entire item when no content remains.
+/// Rule 2 (`agent_message` and `message`): strips top-level `encrypted_content` and
+/// encrypted fragments inside `content[]`; deletes outer `id` and slices
+/// `internal_chat_message_metadata_passthrough.{content_item_kinds, content_item_metadata}`
+/// when modified and kept; deletes the entire item when no content or top-level
+/// encrypted content remains.
 fn strip_agent_message_item(
     body: &[u8],
     item_start: usize,
@@ -436,27 +462,144 @@ fn strip_agent_message_item(
     scope: StripScope<'_>,
 ) -> ItemAction {
     let mut plan = ItemEditPlan::new(members.len());
-    let stripped_top = plan.strip_top_level_encrypted_content(body, members, scope);
+    let mut stripped_top = false;
+    let mut has_remaining_top_enc = false;
+    for (idx, m) in members.iter().enumerate() {
+        if m.key == "encrypted_content" {
+            if let Some(d) = extract_ciphertext_digest(body, m.val_span) {
+                if scope.allows_digest(&d) {
+                    plan.actions[idx] = SpanAction::Delete;
+                    extend_unique_digests(&mut plan.digests, [d]);
+                    stripped_top = true;
+                } else {
+                    has_remaining_top_enc = true;
+                }
+            }
+        }
+    }
 
     let mut stripped_parts = false;
     let mut has_remaining_content = false;
+    let mut last_content_keep_mask: Option<Vec<bool>> = None;
     for (idx, m) in members.iter().enumerate() {
         if m.key == "content" {
-            let (s, r) = plan.strip_part_array_member(body, idx, m, scope, b"[]");
+            let (s, r, mask) = plan.strip_part_array_member_with_mask(body, idx, m, scope, b"[]");
             stripped_parts |= s;
             has_remaining_content |= r;
+            last_content_keep_mask = mask;
         }
     }
 
     if !stripped_top && !stripped_parts {
         return ItemAction::Unchanged;
     }
-    if !has_remaining_content {
+    if !has_remaining_content && !has_remaining_top_enc {
         return ItemAction::Delete {
             digests: plan.digests,
         };
     }
+
+    for (idx, m) in members.iter().enumerate() {
+        if m.key == "id" {
+            plan.actions[idx] = SpanAction::Delete;
+        } else if m.key == "internal_chat_message_metadata_passthrough" {
+            if let Some(ref mask) = last_content_keep_mask {
+                if let Some(action) = slice_passthrough_member(body, m, mask) {
+                    plan.actions[idx] = action;
+                }
+            }
+        }
+    }
+
     plan.finish_replace(body, item_start, item_end, members, &[])
+}
+
+fn slice_passthrough_member(
+    body: &[u8],
+    pt_member: &JsonObjectMember<'_>,
+    keep_mask: &[bool],
+) -> Option<SpanAction> {
+    if body.get(pt_member.val_span.0) != Some(&b'{') {
+        return None;
+    }
+    let (pt_end, pt_fields) = scan_json_object_members(body, pt_member.val_span.0)?;
+    if pt_end != pt_member.val_span.1 || pt_fields.is_empty() {
+        return None;
+    }
+
+    let any_removed = keep_mask.iter().any(|&keep| !keep);
+    let kept_count = keep_mask.iter().filter(|&&keep| keep).count();
+    let mut pt_actions = Vec::with_capacity(pt_fields.len());
+    let mut pt_changed = false;
+
+    for f in &pt_fields {
+        if f.key != "content_item_kinds" && f.key != "content_item_metadata" {
+            pt_actions.push(SpanAction::Keep);
+            continue;
+        }
+        let arr_elems = (body.get(f.val_span.0) == Some(&b'['))
+            .then(|| scan_json_array_elements(body, f.val_span.0))
+            .flatten()
+            .filter(|(end, _)| *end == f.val_span.1)
+            .map(|(_, elems)| elems);
+
+        match arr_elems {
+            Some(elems) if elems.len() == keep_mask.len() => {
+                if !any_removed {
+                    pt_actions.push(SpanAction::Keep);
+                } else if kept_count == 0 && f.key == "content_item_metadata" {
+                    pt_changed = true;
+                    pt_actions.push(SpanAction::Delete);
+                } else {
+                    pt_changed = true;
+                    let elem_actions: Vec<SpanAction> = keep_mask
+                        .iter()
+                        .map(|&keep| {
+                            if keep {
+                                SpanAction::Keep
+                            } else {
+                                SpanAction::Delete
+                            }
+                        })
+                        .collect();
+                    let sliced = rebuild_compound_spans(
+                        body,
+                        f.val_span.0,
+                        f.val_span.1,
+                        &elems,
+                        &elem_actions,
+                        &[],
+                        b"[]",
+                    );
+                    pt_actions.push(SpanAction::Replace(replace_member_val(body, f, &sliced)));
+                }
+            }
+            _ => {
+                pt_changed = true;
+                pt_actions.push(SpanAction::Delete);
+            }
+        }
+    }
+
+    if !pt_changed {
+        return None;
+    }
+    if pt_actions.iter().all(|a| matches!(a, SpanAction::Delete)) {
+        return Some(SpanAction::Delete);
+    }
+    let rebuilt_pt = rebuild_object_members(
+        body,
+        pt_member.val_span.0,
+        pt_member.val_span.1,
+        &pt_fields,
+        &pt_actions,
+        &[],
+    );
+    Some(SpanAction::Replace(replace_member_val(
+        body,
+        pt_member,
+        &rebuilt_pt,
+    )))
 }
 
 /// Rule 3 (tool outputs): strips top-level `encrypted_content` and encrypted fragments
@@ -680,6 +823,7 @@ struct PartArrayStripResult {
     rebuilt_array: Vec<u8>,
     kept_count: usize,
     digests: Vec<String>,
+    keep_mask: Vec<bool>,
 }
 
 fn strip_encrypted_parts_from_array(
@@ -696,6 +840,7 @@ fn strip_encrypted_parts_from_array(
     }
 
     let mut actions = Vec::with_capacity(part_spans.len());
+    let mut keep_mask = Vec::with_capacity(part_spans.len());
     let mut kept_count = 0usize;
     let mut changed = false;
     let mut digests = Vec::new();
@@ -704,11 +849,13 @@ fn strip_encrypted_parts_from_array(
         let part_digests = match_encrypted_array_part(body, ps, pe, scope);
         if part_digests.is_empty() {
             actions.push(SpanAction::Keep);
+            keep_mask.push(true);
             kept_count += 1;
         } else {
             changed = true;
             extend_unique_digests(&mut digests, part_digests);
             actions.push(SpanAction::Delete);
+            keep_mask.push(false);
         }
     }
 
@@ -728,6 +875,7 @@ fn strip_encrypted_parts_from_array(
         rebuilt_array,
         kept_count,
         digests,
+        keep_mask,
     })
 }
 

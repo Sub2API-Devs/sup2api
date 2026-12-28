@@ -1,12 +1,17 @@
 <script setup lang="ts">
-// The codex plugin settings (manifest ui.settings.component), shown in the
-// plugin's settings tab: the default upstream identity (`user_agent` and
-// `originator`) of accounts that follow global settings, plus session/turn
-// pools, WebSocket, telemetry and encrypted content controls (GET / PUT /plugins/codex/settings).
-import { computed, onScopeDispose, watch } from 'vue'
+// Codex plugin settings (manifest ui.settings.component):
+// Group 1 — External Codex Hub service connection (`hub_base_url`, `hub_api_key`, `POST /hub/test`).
+// Group 2 — Client emulation & session pools (default `user_agent` / `originator`,
+//   session/turn pools, native WebSocket, `ws_max_connections`, telemetry, encrypted rectify).
+// Group 3 — Quota & credits automation defaults.
+import { computed, onScopeDispose, ref, watch } from 'vue'
+import { isApiError, type ApiClient } from '@sub2api/host'
 import {
+  SAlert,
+  SButton,
   SHint,
   SInput,
+  SSecretInput,
   SSegmented,
   SSettingRow,
   SSettingsGroup,
@@ -15,8 +20,25 @@ import {
   usePluginSettings,
   type SelectOption
 } from '@sub2api/ui'
-import { useCodexHost, type ThresholdDir } from './host'
-import { DEFAULT_AUTOMATION, HEADER_VALUE, SETTINGS_DEFAULTS, SETTINGS_RULES, type CodexSettingsValue } from './settings'
+import {
+  errorMessage,
+  fetchHubRemoteSettings,
+  saveHubRemoteSettings,
+  testHubConnection,
+  useCodexHost,
+  type HubTestResponse,
+  type ThresholdDir
+} from './host'
+import {
+  DEFAULT_AUTOMATION,
+  HEADER_VALUE,
+  isValidHubApiKey,
+  isValidHubBaseUrl,
+  pickRemoteSettings,
+  SETTINGS_DEFAULTS,
+  SETTINGS_RULES,
+  type CodexSettingsValue
+} from './settings'
 import { formatDays, invalidateAutomation, setAutomationDefaults } from './automation'
 import {
   CODEX_CLI_VERSION,
@@ -29,11 +51,99 @@ import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
 
 const host = useCodexHost()
 const t = host.t
+
+const remoteStatus = ref<{ configured: boolean; reachable: boolean; warning: string }>({
+  configured: false,
+  reachable: true,
+  warning: ''
+})
+let loadedRemoteBaseline = JSON.stringify(pickRemoteSettings(SETTINGS_DEFAULTS))
+
+const settingsApi: ApiClient = {
+  ...(host.api as ApiClient),
+  get: (async (path: string) => {
+    const localView = await host.api.get<{ values: Record<string, unknown> | null; permission?: string }>(path)
+    const mergedValues: Record<string, unknown> = { ...(localView?.values ?? {}) }
+    const hubUrl = typeof mergedValues.hub_base_url === 'string' ? mergedValues.hub_base_url.trim() : ''
+    if (hubUrl && typeof host.pluginApi?.get === 'function') {
+      try {
+        const res = await fetchHubRemoteSettings()
+        remoteStatus.value = {
+          configured: Boolean(res?.configured ?? true),
+          reachable: Boolean(res?.reachable),
+          warning: res?.warning?.trim() ?? ''
+        }
+        if (res?.reachable && res.settings) {
+          const remote = pickRemoteSettings(res.settings)
+          Object.assign(mergedValues, remote)
+          setAutomationDefaults({
+            auto_reset_enabled: remote.auto_reset_enabled,
+            auto_reset_threshold_dir: remote.auto_reset_threshold_dir,
+            auto_reset_days: remote.auto_reset_days,
+            auto_credits_enabled: remote.auto_credits_enabled
+          })
+        }
+      } catch (e) {
+        remoteStatus.value = {
+          configured: true,
+          reachable: false,
+          warning: isApiError(e) ? errorMessage(e, '') : ''
+        }
+      }
+    } else {
+      remoteStatus.value = { configured: Boolean(hubUrl), reachable: true, warning: '' }
+    }
+    loadedRemoteBaseline = JSON.stringify(pickRemoteSettings(mergedValues as CodexSettingsValue))
+    return { ...localView, values: mergedValues }
+  }) as ApiClient['get'],
+  put: (async (path: string, body?: unknown) => {
+    const values = ((body as { values?: CodexSettingsValue })?.values ?? {}) as CodexSettingsValue
+    const hubBaseUrl = typeof values.hub_base_url === 'string' ? values.hub_base_url : ''
+    const hubApiKey = typeof values.hub_api_key === 'string' ? values.hub_api_key : ''
+    const putRes = await host.api.put(path, {
+      values: { hub_base_url: hubBaseUrl, hub_api_key: hubApiKey }
+    })
+    const currentRemote = pickRemoteSettings(values)
+    if (
+      hubBaseUrl.trim() !== '' &&
+      JSON.stringify(currentRemote) !== loadedRemoteBaseline &&
+      typeof host.pluginApi?.put === 'function'
+    ) {
+      const remoteRes = await saveHubRemoteSettings(currentRemote)
+      if (remoteRes?.reachable && remoteRes.settings) {
+        loadedRemoteBaseline = JSON.stringify(pickRemoteSettings(remoteRes.settings))
+        remoteStatus.value = {
+          configured: Boolean(remoteRes.configured ?? true),
+          reachable: true,
+          warning: ''
+        }
+      } else if (remoteRes && !remoteRes.reachable) {
+        remoteStatus.value = {
+          configured: Boolean(remoteRes.configured ?? true),
+          reachable: false,
+          warning: remoteRes.warning?.trim() ?? ''
+        }
+      }
+    }
+    return putRes
+  }) as ApiClient['put']
+}
+
 const settings = usePluginSettings<CodexSettingsValue>({
   pluginKey: host.plugin.key,
-  api: host.api,
+  api: settingsApi,
   rules: {
     ...SETTINGS_RULES,
+    hub_base_url: {
+      type: 'string',
+      max: 512,
+      validator: (v) => isValidHubBaseUrl(v) || t('settings.hubBaseUrlInvalid')
+    },
+    hub_api_key: {
+      type: 'string',
+      max: 512,
+      validator: (v) => isValidHubApiKey(v) || t('settings.hubApiKeyInvalid')
+    },
     user_agent: { type: 'string', pattern: HEADER_VALUE, message: () => t('agent.invalid') },
     originator: { type: 'string', pattern: HEADER_VALUE, message: () => t('agent.invalid') }
   },
@@ -46,50 +156,14 @@ onScopeDispose(() => {
   releaseAutoDir()
 })
 
+const testingHub = ref(false)
+const testResult = ref<HubTestResponse | null>(null)
+const testError = ref('')
+
+const hubBaseUrlTrimmed = computed(() => String(settings.get('hub_base_url') ?? '').trim())
 const uaValue = computed(() => String(settings.get('user_agent') ?? ''))
 const originatorValue = computed(() => String(settings.get('originator') ?? ''))
 const identityError = computed(() => settings.error('user_agent') || settings.error('originator'))
-
-const autoResetEnabled = computed(() => Boolean(settings.get('auto_reset_enabled')))
-const autoResetDir = computed<ThresholdDir>(() => (settings.get('auto_reset_threshold_dir') === 'lte' ? 'lte' : 'gte'))
-const autoResetDaysDisplay = computed(() => {
-  const raw = settings.get('auto_reset_days')
-  const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : DEFAULT_AUTOMATION.auto_reset_days
-  return formatDays(n)
-})
-const autoResetThresholdError = computed(
-  () => settings.error('auto_reset_days') || settings.error('auto_reset_threshold_dir')
-)
-const thresholdDirOptions = computed<SelectOption[]>(() => [
-  { value: 'gte', label: t('automation.dirGte') },
-  { value: 'lte', label: t('automation.dirLte') }
-])
-const autoResetExplainText = computed(() => {
-  const base = t(
-    autoResetDir.value === 'lte' ? 'settings.autoResetExplainLte' : 'settings.autoResetExplainGte',
-    { days: autoResetDaysDisplay.value }
-  )
-  return autoResetEnabled.value ? base : `${base} ${t('settings.autoResetSavedAsDefault')}`
-})
-
-function onSelectAutoResetDir(raw: SelectOption['value']) {
-  settings.set('auto_reset_threshold_dir', raw === 'lte' ? 'lte' : 'gte')
-}
-
-watch(
-  () => settings.saving.value,
-  (isSaving, wasSaving) => {
-    if (wasSaving && !isSaving && !settings.dirty.value) {
-      invalidateAutomation()
-      setAutomationDefaults({
-        auto_reset_enabled: autoResetEnabled.value,
-        auto_reset_threshold_dir: autoResetDir.value,
-        auto_reset_days: Number(autoResetDaysDisplay.value),
-        auto_credits_enabled: Boolean(settings.get('auto_credits_enabled'))
-      })
-    }
-  }
-)
 
 type SettingsIdentityMode = 'host' | 'preset'
 const identityMode = computed<SettingsIdentityMode>(() =>
@@ -115,11 +189,169 @@ function onSelectIdentityMode(raw: SelectOption['value']) {
     onIdentityChange(defaultPresetIdentity())
   }
 }
+
+const autoResetEnabled = computed(() => Boolean(settings.get('auto_reset_enabled')))
+const autoResetDir = computed<ThresholdDir>(() => (settings.get('auto_reset_threshold_dir') === 'lte' ? 'lte' : 'gte'))
+const autoResetDaysDisplay = computed(() => {
+  const raw = settings.get('auto_reset_days')
+  const n = typeof raw === 'number' && Number.isFinite(raw) ? raw : DEFAULT_AUTOMATION.auto_reset_days
+  return formatDays(n)
+})
+const autoResetThresholdError = computed(
+  () => settings.error('auto_reset_days') || settings.error('auto_reset_threshold_dir')
+)
+const thresholdDirOptions = computed<SelectOption[]>(() => [
+  { value: 'gte', label: t('automation.dirGte') },
+  { value: 'lte', label: t('automation.dirLte') }
+])
+const autoResetExplainText = computed(() => {
+  const base = t(
+    autoResetDir.value === 'lte' ? 'settings.autoResetExplainLte' : 'settings.autoResetExplainGte',
+    { days: autoResetDaysDisplay.value }
+  )
+  return autoResetEnabled.value ? base : `${base} ${t('settings.autoResetSavedAsDefault')}`
+})
+
+const testSuccessDetail = computed(() => {
+  const r = testResult.value
+  if (!r) return ''
+  const counts =
+    typeof r.total_accounts === 'number' && typeof r.active_accounts === 'number'
+      ? t('settings.testAccountsSummary', { total: r.total_accounts, active: r.active_accounts })
+      : ''
+  return `${r.normalized_url} — ${r.message}${counts}`
+})
+
+function onSelectAutoResetDir(raw: SelectOption['value']) {
+  settings.set('auto_reset_threshold_dir', raw === 'lte' ? 'lte' : 'gte')
+}
+
+async function onTestConnection() {
+  testResult.value = null
+  testError.value = ''
+  if (!(await settings.validate())) return
+  testingHub.value = true
+  try {
+    if (settings.dirty.value && settings.canEdit.value) {
+      const saved = await settings.save()
+      if (!saved) return
+    }
+    testResult.value = await testHubConnection({
+      hub_base_url: String(settings.get('hub_base_url') ?? ''),
+      hub_api_key: String(settings.get('hub_api_key') ?? '')
+    })
+  } catch (e) {
+    testError.value = errorMessage(e, t('actionFailed'))
+  } finally {
+    testingHub.value = false
+  }
+}
+
+watch(
+  () => [settings.get('hub_base_url'), settings.get('hub_api_key')] as const,
+  () => {
+    if (!testingHub.value) {
+      testResult.value = null
+      testError.value = ''
+    }
+  }
+)
+
+watch(
+  () => settings.saving.value,
+  (isSaving, wasSaving) => {
+    if (wasSaving && !isSaving && !settings.dirty.value) {
+      invalidateAutomation()
+      setAutomationDefaults({
+        auto_reset_enabled: autoResetEnabled.value,
+        auto_reset_threshold_dir: autoResetDir.value,
+        auto_reset_days: Number(autoResetDaysDisplay.value),
+        auto_credits_enabled: Boolean(settings.get('auto_credits_enabled'))
+      })
+    }
+  }
+)
 </script>
 
 <template>
   <SSettingsPage :settings="settings">
-    <SSettingsGroup>
+    <SSettingsGroup :title="t('settings.hubGroup')" :description="t('settings.hubGroupHint')">
+      <div
+        v-if="remoteStatus.configured && !remoteStatus.reachable && remoteStatus.warning"
+        class="cx-group-alert"
+      >
+        <SAlert
+          tone="warning"
+          dense
+          :title="t('settings.remoteWarningTitle')"
+          data-testid="codex-settings-remote-warning"
+        >
+          <span class="cx-break">{{ remoteStatus.warning }}</span>
+        </SAlert>
+      </div>
+      <SSettingRow prop="hub_base_url" :label="t('settings.hubBaseUrl')" :description="t('settings.hubBaseUrlHint')">
+        <div class="cx-auto-threshold">
+          <SInput
+            v-bind="settings.bind('hub_base_url')"
+            mono
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="51.81.184.226:18900"
+            data-testid="codex-settings-hub-base-url"
+          />
+          <SHint size="xs" data-testid="codex-settings-private-ip-hint">{{ t('settings.hubPrivateIpHint') }}</SHint>
+        </div>
+      </SSettingRow>
+      <SSettingRow prop="hub_api_key" :label="t('settings.hubApiKey')" :description="t('settings.hubApiKeyHint')">
+        <SSecretInput
+          v-bind="settings.bind('hub_api_key')"
+          clearable
+          placeholder="cxh_adm_..."
+          data-testid="codex-settings-hub-api-key"
+        />
+      </SSettingRow>
+      <SSettingRow
+        stacked
+        :label="t('settings.testConnection')"
+        :description="t('settings.testConnectionHint')"
+      >
+        <div class="cx-auto-threshold">
+          <div class="cx-actions">
+            <SButton
+              size="sm"
+              variant="secondary"
+              icon="refresh"
+              :loading="testingHub"
+              :disabled="!hubBaseUrlTrimmed || testingHub"
+              data-testid="codex-settings-test-btn"
+              @click="onTestConnection"
+            >
+              {{ t('settings.testConnection') }}
+            </SButton>
+          </div>
+          <SAlert
+            v-if="testResult"
+            tone="success"
+            dense
+            :title="t('settings.testSuccessTitle')"
+            data-testid="codex-settings-test-ok"
+          >
+            <span class="cx-break">{{ testSuccessDetail }}</span>
+          </SAlert>
+          <SAlert
+            v-if="testError"
+            tone="danger"
+            dense
+            :title="t('settings.testFailedTitle')"
+            data-testid="codex-settings-test-error"
+          >
+            <span class="cx-break">{{ testError }}</span>
+          </SAlert>
+        </div>
+      </SSettingRow>
+    </SSettingsGroup>
+
+    <SSettingsGroup :title="t('settings.clientGroup')" :description="t('settings.clientGroupHint')">
       <SSettingRow
         stacked
         prop="user_agent"
@@ -183,7 +415,7 @@ function onSelectIdentityMode(raw: SelectOption['value']) {
           v-bind="settings.bindNumber('turn_pool_size')"
           type="number"
           :min="0"
-          :max="64"
+          :max="128"
           placeholder="5"
           data-testid="codex-settings-turn-pool-size"
         />
@@ -198,8 +430,12 @@ function onSelectIdentityMode(raw: SelectOption['value']) {
           data-testid="codex-settings-turn-ttl-minutes"
         />
       </SSettingRow>
-      <SSettingRow prop="native_websocket" :label="t('settings.nativeWebSocket')" :description="t('settings.nativeWebSocketHint')">
-        <SSwitch v-bind="settings.bind('native_websocket')" data-testid="codex-settings-native-websocket" />
+      <SSettingRow
+        prop="native_websocket_enabled"
+        :label="t('settings.nativeWebSocket')"
+        :description="t('settings.nativeWebSocketHint')"
+      >
+        <SSwitch v-bind="settings.bind('native_websocket_enabled')" data-testid="codex-settings-native-websocket" />
       </SSettingRow>
       <SSettingRow prop="ws_max_connections" :label="t('settings.wsMaxConnections')" :description="t('settings.wsMaxConnectionsHint')">
         <SInput

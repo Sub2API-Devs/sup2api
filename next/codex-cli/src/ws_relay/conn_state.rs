@@ -8,8 +8,8 @@ use serde_json::{Map, Value};
 use super::{
     body_has_continuation_items, cm_is_prewarm, explicit_turn_key_from_cm,
     input_span_has_continuation_items, interrupt_failed, is_prewarm_request, message_too_large,
-    previous_response_not_found, ws_error_event_is_failure, Outbound, TurnTracker, CANCEL_TYPE,
-    INTERRUPT_MODE, INTERRUPT_TYPE, TURN_STATE_KEY,
+    previous_response_not_found, unsupported_client_event, ws_error_event_is_failure, Outbound,
+    TurnTracker, CANCEL_TYPE, INTERRUPT_MODE, INTERRUPT_TYPE, TURN_STATE_KEY,
 };
 pub(crate) use super::{now_unix_ms, turn_key};
 use crate::client_metadata_shuffle::{
@@ -31,6 +31,8 @@ pub(crate) struct ConnState {
     pub turn: TurnTracker,
     wire_tap: WireTap,
     base_obs: ObsCtx,
+    ws_conn_id: Option<String>,
+    from_bridge: bool,
     first_frame_pending: bool,
     pending_connect_ms: Option<u64>,
     handshake_models_etag: Option<String>,
@@ -55,11 +57,19 @@ impl ConnState {
             turn: TurnTracker::with_handshake(handshake_turn_state),
             wire_tap,
             base_obs,
+            ws_conn_id: None,
+            from_bridge: false,
             first_frame_pending: true,
             pending_connect_ms: connect_ms,
             handshake_models_etag,
             active_ws_turn: None,
         }
+    }
+
+    pub(crate) fn with_bridge_conn(mut self, ws_conn_id: String) -> Self {
+        self.ws_conn_id = Some(ws_conn_id);
+        self.from_bridge = true;
+        self
     }
 
     pub(crate) fn finish_on_disconnect(&mut self, upstream_gone: bool) {
@@ -153,6 +163,10 @@ impl ConnState {
             return self.prepare_outbound_dom_fallback(text);
         };
         let Some(msg_type) = decode_json_str_span(text, scan.type_span) else {
+            if self.from_bridge {
+                let stream_id = decode_json_str_span(text, scan.stream_id_span);
+                return Outbound::Reply(unsupported_client_event(None, stream_id.as_deref()));
+            }
             return self.limit(text.to_string());
         };
         match msg_type.as_ref() {
@@ -160,6 +174,13 @@ impl ConnState {
             kind @ (INTERRUPT_TYPE | CANCEL_TYPE) => {
                 let id = decode_json_str_span(text, scan.response_id_span);
                 return self.prepare_interrupt_id(kind, id.as_deref().unwrap_or_default());
+            }
+            other if self.from_bridge => {
+                let stream_id = decode_json_str_span(text, scan.stream_id_span);
+                return Outbound::Reply(unsupported_client_event(
+                    Some(other),
+                    stream_id.as_deref(),
+                ));
             }
             _ => return self.limit(text.to_string()),
         }
@@ -243,6 +264,9 @@ impl ConnState {
 
     fn prepare_outbound_dom_fallback(&mut self, text: &str) -> Outbound {
         let Ok(Value::Object(mut body)) = serde_json::from_str::<Value>(text) else {
+            if self.from_bridge {
+                return Outbound::Reply(unsupported_client_event(None, None));
+            }
             return self.limit(text.to_string());
         };
         match body.get("type").and_then(Value::as_str) {
@@ -253,6 +277,12 @@ impl ConnState {
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 return self.prepare_interrupt_id(kind, id);
+            }
+            other if self.from_bridge => {
+                return Outbound::Reply(unsupported_client_event(
+                    other,
+                    body.get("stream_id").and_then(Value::as_str),
+                ));
             }
             _ => {
                 let deduped = serde_json::to_string(&Value::Object(body))
@@ -342,13 +372,15 @@ impl ConnState {
         }
         let connect_ms = self.pending_connect_ms.take();
         let hs_etag = self.handshake_models_etag.take();
+        let ws_conn_id = self.ws_conn_id.clone();
         self.active_ws_turn = WsTurnTap::new(
             self.wire_tap.clone(),
             frame_obs,
             connect_ms,
             effective_turn_state,
             hs_etag,
-        );
+        )
+        .map(|tap| tap.with_ws_conn_id(ws_conn_id));
     }
 
     fn prepare_interrupt_id(&mut self, kind: &str, id: &str) -> Outbound {

@@ -12,6 +12,7 @@ import (
 func TestLeaveStopsAfterLastUser(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("LocalAppData", t.TempDir())
 	dir, err := Dir()
 	if err != nil {
 		t.Fatal(err)

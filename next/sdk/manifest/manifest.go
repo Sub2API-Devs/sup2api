@@ -808,6 +808,10 @@ type Form struct {
 	// are secret, so the core masks every one; empty ([]) says none is.
 	// omitzero keeps an empty list when a manifest is built in Go.
 	Secrets []SettingsSecret `json:"secrets,omitzero"`
+	// UpstreamFields (ui.settings only) are the top-level setting keys that
+	// hold operator-configured upstream addresses (URL or host[:port]) the
+	// plugin may reach across executions, account requests and console routes.
+	UpstreamFields []string `json:"upstreamFields,omitempty"`
 }
 
 // UsageRules tell the host how to read token usage from upstream responses.

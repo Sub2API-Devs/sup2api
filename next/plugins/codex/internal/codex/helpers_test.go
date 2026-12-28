@@ -3,260 +3,108 @@ package codex
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/tidwall/gjson"
+
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/clientsim"
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/wiredisguise"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
 )
 
 const (
-	authClaim               = "https://api.openai.com/auth"
-	codeStrongSession       = "daybreak_red_strong_session_required"
-	usageLimitReason        = acctpkg.UsageLimitReason
-	usagePath               = acctpkg.UsagePath
-	resetCreditsPath        = acctpkg.ResetCreditsPath
-	resetConsumePath        = acctpkg.ResetConsumePath
-	kvDevice                = acctpkg.KVDeviceNamespace
-	kvCodex                 = acctpkg.KVCodexNamespace
-	kvResetCount            = acctpkg.KVResetCountNamespace
-	pollDone                = "done"
-	pollPending             = "pending"
-	pollExpired             = "expired"
-	pollError               = "error"
-	maxInterval             = 60
-	deviceTTL               = 15 * time.Minute
-	outcomeReset            = "reset"
-	outcomeAlreadyRedeemed  = "already_redeemed"
-	maxFutureUUIDv7SkewMs   = codexprim.MaxFutureUUIDv7SkewMs
-	wsResponsesLiteKey      = "ws_request_header_x_openai_internal_codex_responses_lite"
-	wsStreamRequestStartKey = "x-codex-ws-stream-request-start-ms"
+	defaultHubURL        = "https://hub.codex.test"
+	defaultHubAdminKey   = "cxh_adm_test_secret_key"
+	deviceCreds          = `{"account_api_key":"cxh_ak_device_test_key","remote_account_id":101,"email":"dev@example.com","plan_type":"pro","chatgpt_account_id":"acct-1"}`
+	codeStrongSession    = "daybreak_red_strong_session_required"
+	usageLimitReason     = acctpkg.UsageLimitReason
+	usagePath            = acctpkg.HubAccountUsagePath
+	resetCreditsPath     = acctpkg.HubResetCreditsPath
+	resetConsumePath     = acctpkg.HubResetConsumePath
+	kvResetCount         = acctpkg.KVResetCountNamespace
+	pollDone             = "done"
+	pollPending          = "pending"
+	pollExpired          = "expired"
+	pollError            = "error"
+	maxInterval          = 60
+	outcomeReset         = "reset"
+	outcomeAlreadyRedeem = "already_redeemed"
 )
 
-type (
-	Credentials = acctpkg.Credentials
-	credentials = acctpkg.Credentials
-	identity    = acctpkg.JWTIdentity
+var (
+	accountTypes = []string{TypeOAuth, TypeDevice}
+	testNow      = time.Unix(1_800_000_000, 0)
+
+	parseCallback     = acctpkg.ParseCallback
+	pollLockName      = acctpkg.PollLockName
+	resetLockName     = acctpkg.ResetLockName
+	parseResetCredits = acctpkg.ParseResetCredits
+	liftUsageLimit    = acctpkg.LiftUsageLimit
 )
-
-type agent struct {
-	UserAgent  string
-	Originator string
-}
-
-type formPair struct {
-	key, val string
-}
-
-type codexSession struct {
-	State    string `json:"state"`
-	Verifier string `json:"code_verifier"`
-}
 
 type consumeBody struct {
 	RedeemRequestID string `json:"redeem_request_id"`
 	CreditID        string `json:"credit_id,omitempty"`
 }
 
-var (
-	// testNow is the fixed clock of the tests.
-	testNow = time.Unix(1_800_000_000, 0)
-
-	isUUIDv4                   = codexprim.IsUUIDv4
-	installationID             = codexprim.AccountInstallationID
-	parseUUIDBytes             = codexprim.ParseUUIDBytes
-	formatUUIDBytes            = codexprim.FormatUUID
-	putUUIDv7TimestampMs       = codexprim.PutUUIDv7UnixMs
-	threadContentUUIDv5        = wiredisguise.ThreadContentUUIDv5
-	formatCodexUserAgent       = persona.FormatCodexUserAgent
-	isLegacyDefaultUserAgent   = persona.IsLegacyDefaultUserAgent
-	upgradeFirstPartyUserAgent = persona.UpgradeFirstPartyUserAgent
-	pkceChallenge              = acctpkg.PKCEChallenge
-	parseCallback              = acctpkg.ParseCallback
-	pollLockName               = acctpkg.PollLockName
-	resetLockName              = acctpkg.ResetLockName
-	parseResetCredits          = acctpkg.ParseResetCredits
-	liftUsageLimit             = acctpkg.LiftUsageLimit
-	parseIdentity              = acctpkg.ParseJWTIdentity
-	tokenExpiry                = acctpkg.TokenExpiry
-)
-
-var legacyDefaultUserAgents = func() map[string]bool {
-	m := make(map[string]bool)
-	for _, ua := range persona.LegacyDefaultUserAgents() {
-		m[ua] = true
+var testManifest = func() []byte {
+	b, err := os.ReadFile("../../manifest.json")
+	if err != nil {
+		panic(err)
 	}
-	return m
+	return b
 }()
 
-func defaultUserAgent() string { return persona.DefaultUserAgent }
-
-func isLinuxUserAgent(ua string) bool { return codexprim.IsLinuxUserAgent(ua) }
-
-func encodeOrderedForm(pairs []formPair) []byte {
-	conv := make([]acctpkg.FormPair, len(pairs))
-	for i, p := range pairs {
-		conv[i] = acctpkg.FormPair{Key: p.key, Val: p.val}
-	}
-	return acctpkg.EncodeOrderedForm(conv)
-}
-
-func explicitSandboxForUserAgent(ua string) string {
-	_, exp := wiredisguise.SandboxForUserAgent(ua)
-	return exp
-}
-
-func legacyInstallationID(acc *pluginv1.Account) string {
-	c, _ := acctpkg.ParseCredentials(acc.GetCredentialsJson())
-	return c.EffectiveInstallationID(acc.GetId())
-}
-
-func extractUUIDv7TimestampMs(b [16]byte) int64 {
-	return int64(b[0])<<40 | int64(b[1])<<32 | int64(b[2])<<24 |
-		int64(b[3])<<16 | int64(b[4])<<8 | int64(b[5])
-}
-
-func canonicalUUIDv7(s string) (string, bool) {
-	b, ver, ok := codexprim.ParseUUIDBytes(s)
-	if !ok || ver != 7 || extractUUIDv7TimestampMs(b) < codexprim.MinPlausibleUUIDv7Ms {
-		return "", false
-	}
-	return codexprim.FormatUUID(b), true
-}
-
-func splitClientItemID(raw string) (string, string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	for _, pfx := range []string{"msg_input_", "msg_subagent_", "msg_", "fco_", "ctco_", "mtco_", "lsco_", "tso_", "lsh_", "at_"} {
-		if after, ok := strings.CutPrefix(trimmed, pfx); ok {
-			if _, ver, valid := codexprim.ParseUUIDBytes(after); valid && (ver == 5 || ver == 7) {
-				return pfx, strings.ToLower(after), true
-			}
-		}
-	}
-	return "", "", false
-}
-
-func resetCountKey(id int64) string { return strconv.FormatInt(id, 10) }
-
-func (p *Plugin) agent(c credentials) agent {
-	a := c.ResolveAgent(p.Settings())
-	return agent{UserAgent: a.UserAgent, Originator: a.Originator}
-}
-
-func (p *Plugin) usedUpUntil(in *pluginv1.ClassifyErrorRequest, now time.Time) (time.Time, bool) {
-	return acctpkg.UsedUpUntil(p.quota, in, now)
-}
-
-func (p *Plugin) loadResetCounts(ctx context.Context, ids []int64) map[string]ResetCount {
-	counts, _ := p.acct.LoadResetCounts(ctx, ids)
-	return counts
-}
-
-func (p *Plugin) storeResetCount(ctx context.Context, id int64, n int) {
-	p.acct.StoreResetCount(ctx, id, n)
-}
-
-func (p *Plugin) buildResponsesPayload(c credentials, accountID, apiKeyID int64, rawBody []byte) (map[string]string, []byte, error) {
-	return p.buildResponsesPayloadWithHeaders(c, accountID, apiKeyID, nil, rawBody)
-}
-
-func (p *Plugin) buildResponsesPayloadWithHeaders(
-	c credentials,
-	accountID, apiKeyID int64,
-	inboundHeaders map[string]string,
-	rawBody []byte,
-) (map[string]string, []byte, error) {
-	return p.buildResponsesPayloadForClient(c, accountID, apiKeyID, "", inboundHeaders, rawBody, true)
-}
-
-func (p *Plugin) buildResponsesPayloadForClient(
-	c credentials,
-	accountID, apiKeyID int64,
-	clientProtocol string,
-	inboundHeaders map[string]string,
-	rawBody []byte,
-	emulateClient bool,
-) (map[string]string, []byte, error) {
-	return p.buildPayloadWithForceSalted(c, accountID, apiKeyID, clientProtocol, inboundHeaders, rawBody, emulateClient, false, false)
-}
-
-func (p *Plugin) buildPayloadWithForceSalted(
-	c credentials,
-	accountID, apiKeyID int64,
-	clientProtocol string,
-	inboundHeaders map[string]string,
-	rawBody []byte,
-	emulateClient, ws, forceSalted bool,
-) (map[string]string, []byte, error) {
-	u, err := p.sim.SimulateUpstream(context.Background(), clientsim.UpstreamInput{
-		Credentials:    c,
-		AccountID:      accountID,
-		ApiKeyID:       apiKeyID,
-		ClientProtocol: clientProtocol,
-		InboundHeaders: inboundHeaders,
-		RawBody:        rawBody,
-		EmulateClient:  emulateClient,
-		WebSocket:      ws,
-		ForceSalted:    forceSalted,
-	})
+func mustPlugin(hubBase string) *Plugin {
+	p, err := New(testManifest)
 	if err != nil {
-		return nil, nil, err
+		panic(err)
 	}
-	built, err := u.Build()
-	if err != nil {
-		return nil, nil, err
-	}
-	hdrs := make(map[string]string, len(built.GetHeaders()))
-	for k, v := range built.GetHeaders() {
-		if v != "" {
-			hdrs[k] = v
-		}
-	}
-	return hdrs, built.GetBody(), nil
+	st := persona.DefaultSettings()
+	st.HubBaseURL = hubBase
+	st.HubAPIKey = defaultHubAdminKey
+	p.settings.Store(st)
+	return p
 }
 
-// fakeJWT builds an unsigned JWT with the given claims (the plugin never
-// verifies signatures).
-func fakeJWT(claims map[string]any) string {
-	b, _ := json.Marshal(claims)
-	enc := base64.RawURLEncoding
-	return enc.EncodeToString([]byte(`{"alg":"none"}`)) + "." + enc.EncodeToString(b) + ".sig"
+func newTestPlugin(hubBase string) *Plugin {
+	p := mustPlugin(hubBase)
+	p.now = func() time.Time { return testNow }
+	return p
 }
 
-// idToken is an id_token with email, account id and plan.
-func idToken(email, accountID, plan string) string {
-	return fakeJWT(map[string]any{
-		"email": email,
-		authClaim: map[string]any{
-			"chatgpt_account_id": accountID,
-			"chatgpt_plan_type":  plan,
-		},
-	})
-}
-
-// testEndpoints point every service root at base.
-func testEndpoints(base string) Endpoints { return Endpoints{Auth: base, ChatGPT: base} }
-
-// startPlugin runs p in the SDK harness with a fake host (in-memory KV)
-// that knows the plugin's manifest.
 func startPlugin(t *testing.T, p *Plugin) *pluginsdktest.Harness {
 	t.Helper()
-	h := pluginsdktest.Start(t, p, pluginsdktest.Options{Manifest: testManifest, SDK: []pluginsdk.Option{pluginsdk.WithInfo("codex", Version)}})
-	h.Host.ExternalServices = []string{"auth.openai.com", "chatgpt.com", "ab.chatgpt.com", "127.0.0.1", "auth.example"}
+	st := p.Settings()
+	cfg := map[string]any{}
+	if st.HubBaseURL != "" {
+		cfg["hub_base_url"] = st.HubBaseURL
+	}
+	if st.HubAPIKey != "" {
+		cfg["hub_api_key"] = st.HubAPIKey
+	}
+	h := pluginsdktest.Start(t, p, pluginsdktest.Options{
+		Manifest: testManifest,
+		Config:   cfg,
+		SDK:      []pluginsdk.Option{pluginsdk.WithInfo("codex", Version)},
+	})
 	h.Host.ExecuteHTTPFunc = sendFetch
+	h.Host.SendPluginRequestFunc = func(ctx context.Context, in *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		return sendFetch(ctx, &pluginv1.ExecutionHTTPRequest{
+			Method:  in.GetMethod(),
+			Url:     in.GetUrl(),
+			Headers: in.GetHeaders(),
+			Body:    in.GetBody(),
+		})
+	}
 	return h
 }
 
@@ -278,30 +126,33 @@ func sendFetch(ctx context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv
 	return &pluginv1.ExecutionHTTPResponse{Status: int32(resp.StatusCode), Body: body}, nil
 }
 
-const testTicket = "sealed-proxy-ticket"
-
-var startBody = map[string]string{"proxy_ticket": testTicket}
-
-var testManifest = func() []byte {
-	b, err := os.ReadFile("../../manifest.json")
-	if err != nil {
-		panic(err)
+func wsTurn(rawBody []byte) []byte {
+	model := gjson.GetBytes(rawBody, "model").Str
+	if model == "" {
+		model = "gpt-6-sol"
 	}
+	b, _ := json.Marshal(map[string]any{
+		"type":             "response.create",
+		"model":            model,
+		"prompt_cache_key": "ws-conv-1",
+		"input":            []map[string]any{{"type": "message", "role": "user", "content": []map[string]any{{"type": "input_text", "text": "hello"}}}},
+	})
 	return b
-}()
-
-func mustPlugin(ep Endpoints) *Plugin {
-	p, err := NewWithEndpoints(ep, testManifest)
-	if err != nil {
-		panic(err)
-	}
-	return p
 }
 
-func newTestPlugin(ep Endpoints) *Plugin {
-	p := mustPlugin(ep)
-	p.now = func() time.Time { return testNow }
-	return p
+func resetCountKey(id int64) string { return strconv.FormatInt(id, 10) }
+
+func (p *Plugin) usedUpUntil(in *pluginv1.ClassifyErrorRequest, now time.Time) (time.Time, bool) {
+	return acctpkg.UsedUpUntil(p.quota, in, now)
+}
+
+func (p *Plugin) loadResetCounts(ctx context.Context, ids []int64) map[string]ResetCount {
+	counts, _ := p.acct.LoadResetCounts(ctx, ids)
+	return counts
+}
+
+func (p *Plugin) storeResetCount(ctx context.Context, id int64, n int) {
+	p.acct.StoreResetCount(ctx, id, n)
 }
 
 func account(typ, creds string) *pluginv1.Account {

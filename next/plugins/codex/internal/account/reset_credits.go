@@ -23,10 +23,6 @@ import (
 )
 
 const (
-	// ResetCreditsPath and ResetConsumePath are the ChatGPT wham reset-credit endpoints.
-	ResetCreditsPath = "/backend-api/wham/rate-limit-reset-credits"
-	ResetConsumePath = ResetCreditsPath + "/consume"
-
 	accountRequestTimeout = 30 * time.Second
 	resetLockTTL          = 2*accountRequestTimeout + 30*time.Second
 	usageRetryMargin      = 8 * time.Second
@@ -83,7 +79,7 @@ func ResetLockName(id int64) string {
 	return "codex-reset:" + strconv.FormatInt(id, 10)
 }
 
-// HandleResetList fetches and caches an account's official rate-limit reset credits.
+// HandleResetList fetches and caches an account's official rate-limit reset credits via codex-hub.
 func (s *Service) HandleResetList(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	var in ResetCreditsRequest
 	if err := decodeOptionalJSON(req, &in); err != nil {
@@ -96,7 +92,7 @@ func (s *Service) HandleResetList(ctx context.Context, req *pluginv1.HTTPRequest
 	if bad != nil {
 		return bad, nil
 	}
-	r, bad := s.sendBackend(ctx, acc, c, http.MethodGet, ResetCreditsPath, nil)
+	r, bad := s.sendHubAccountRequest(ctx, acc, c, http.MethodGet, HubResetCreditsPath, nil)
 	if bad != nil {
 		return bad, nil
 	}
@@ -108,7 +104,7 @@ func (s *Service) HandleResetList(ctx context.Context, req *pluginv1.HTTPRequest
 	return pluginsdk.DataResponse(list), nil
 }
 
-// HandleResetConsume spends one reset credit under a per-account cluster lock.
+// HandleResetConsume spends one reset credit under a per-account cluster lock via codex-hub.
 func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	var in ResetConsumeRequest
 	if err := decodeOptionalJSON(req, &in); err != nil {
@@ -132,7 +128,7 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	}
 	defer s.releaseLock(ctx, lock)
 
-	outcome, windows, bad := s.consumeReset(ctx, acc, c, strings.TrimSpace(in.CreditID))
+	outcome, windows, availCount, bad := s.consumeReset(ctx, acc, c, strings.TrimSpace(in.CreditID))
 	if bad != nil {
 		return bad, nil
 	}
@@ -142,11 +138,16 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	case outcomeNoCredit:
 		return pluginsdk.ErrorResponse(http.StatusConflict, outcomeNoCredit, "The account has no reset left / 账号没有剩余重置次数"), nil
 	}
-	s.DeleteResetCount(ctx, id)
 	if outcome != outcomeReset && outcome != outcomeAlreadyRedeemed {
+		s.DeleteResetCount(ctx, id)
 		return upstreamError("upstream_error", "unknown reset outcome / 未知的重置结果: "+strconv.Quote(textutil.Clip(outcome, 64))), nil
 	}
-	s.onResetConsumed(ctx, id)
+	if availCount != nil {
+		s.StoreResetCount(ctx, id, *availCount)
+	} else {
+		s.DeleteResetCount(ctx, id)
+	}
+	s.clearObservedWindows(id)
 	out := ResetConsumeResponse{Outcome: outcome, WindowsReset: windows}
 	out.UsageError = s.RefreshUsage(ctx, id)
 	out.UsageRefreshed = out.UsageError == ""
@@ -155,7 +156,6 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	} else {
 		out.AccountRestored = s.restoreAccount(ctx, id)
 	}
-	s.deleteAutoResetRecord(ctx, id)
 	return pluginsdk.DataResponse(out), nil
 }
 
@@ -180,20 +180,6 @@ func (s *Service) activeAfterReset(ctx context.Context, id int64) bool {
 	return active
 }
 
-func sleepWithCtx(ctx context.Context, d time.Duration) bool {
-	if d <= 0 {
-		return ctx.Err() == nil
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
-}
-
 func (s *Service) accountActive(ctx context.Context, id int64) bool {
 	a, err := s.host().Account(ctx, id)
 	if err != nil {
@@ -203,25 +189,37 @@ func (s *Service) accountActive(ctx context.Context, id int64) bool {
 	return a.GetProperties().GetStatus() == "active"
 }
 
-func (s *Service) consumeReset(ctx context.Context, acc *pluginv1.Account, c Credentials, creditID string) (outcome string, windows int, bad *pluginv1.HTTPResponse) {
-	return s.consumeResetWithID(ctx, acc, c, creditID, codexprim.NewUUIDv4())
-}
-
-func (s *Service) consumeResetWithID(ctx context.Context, acc *pluginv1.Account, c Credentials, creditID, redeemReqID string) (outcome string, windows int, bad *pluginv1.HTTPResponse) {
-	if redeemReqID == "" {
-		redeemReqID = codexprim.NewUUIDv4()
-	}
-	body, _ := json.Marshal(consumeBody{RedeemRequestID: redeemReqID, CreditID: creditID})
-	r, bad := s.sendBackend(ctx, acc, c, http.MethodPost, ResetConsumePath, body)
+func (s *Service) consumeReset(ctx context.Context, acc *pluginv1.Account, c Credentials, creditID string) (outcome string, windows int, availCount *int, bad *pluginv1.HTTPResponse) {
+	body, _ := json.Marshal(consumeBody{RedeemRequestID: codexprim.NewUUIDv4(), CreditID: creditID})
+	r, bad := s.sendHubAccountRequest(ctx, acc, c, http.MethodPost, HubResetConsumePath, body)
 	if r != nil && r.GetStatus() == 0 {
 		s.log().Warn("codex: reset consume transport failure, retrying once", "account_id", acc.GetId(), "error", r.GetTransportError())
-		r, bad = s.sendBackend(ctx, acc, c, http.MethodPost, ResetConsumePath, body)
+		r, bad = s.sendHubAccountRequest(ctx, acc, c, http.MethodPost, HubResetConsumePath, body)
+	}
+	if conflictOutcome := extractConsumeConflictOutcome(r); conflictOutcome != "" {
+		return conflictOutcome, 0, nil, nil
 	}
 	if bad != nil {
-		return "", 0, bad
+		return "", 0, nil, bad
 	}
-	res := gjson.ParseBytes(r.GetBody())
-	return res.Get("code").String(), int(res.Get("windows_reset").Int()), nil
+	res := unwrapHubData(r.GetBody())
+	outCode := cmp.Or(strings.TrimSpace(res.Get("outcome").Str), strings.TrimSpace(res.Get("code").Str))
+	if rca := res.Get("reset_credits_available"); rca.Exists() && rca.Type == gjson.Number {
+		n := int(rca.Int())
+		availCount = &n
+	}
+	return outCode, int(res.Get("windows_reset").Int()), availCount, nil
+}
+
+func extractConsumeConflictOutcome(r *pluginv1.ExecutionHTTPResponse) string {
+	if r == nil || r.GetStatus() != http.StatusConflict {
+		return ""
+	}
+	code, _ := extractHubError(r.GetBody())
+	if code == outcomeNothingToReset || code == outcomeNoCredit {
+		return code
+	}
+	return ""
 }
 
 func (s *Service) restoreAccount(ctx context.Context, id int64) bool {
@@ -249,30 +247,29 @@ func (s *Service) resetAccount(ctx context.Context, id int64) (*pluginv1.Account
 		return nil, Credentials{}, pluginsdk.Unavailable("read the account / 读取账号失败: " + err.Error())
 	}
 	c, err := ParseCredentials(acc.GetCredentialsJson())
-	if err != nil || c.AccessToken == "" {
-		return nil, Credentials{}, pluginsdk.ErrorResponse(http.StatusConflict, "not_authorized", "the account has no usable access_token; authorize it again / 账号没有可用的 access_token，请重新授权")
+	if err != nil || c.AccountAPIKey == "" {
+		return nil, Credentials{}, pluginsdk.ErrorResponse(http.StatusConflict, "not_authorized", "the account has no usable account_api_key; authorize or bind a Codex Hub key first / 账号没有可用的 account_api_key，请先完成授权或绑定密钥")
 	}
 	return acc, c, nil
 }
 
-func (s *Service) sendBackend(ctx context.Context, acc *pluginv1.Account, c Credentials, method, path string, body []byte) (*pluginv1.ExecutionHTTPResponse, *pluginv1.HTTPResponse) {
+func (s *Service) sendHubAccountRequest(ctx context.Context, acc *pluginv1.Account, c Credentials, method, path string, body []byte) (*pluginv1.ExecutionHTTPResponse, *pluginv1.HTTPResponse) {
+	hubBase, err := ResolveHubBaseURL(s.settings())
+	if err != nil {
+		return nil, flowError("hub_not_configured", status.Convert(err).Message())
+	}
 	id := acc.GetId()
-	urlStr := s.ep.ChatGPT + path
-	h := BackendHeaders(c, s.settings())
+	h := map[string]string{
+		"authorization": "Bearer " + c.AccountAPIKey,
+		"accept":        "application/json",
+	}
 	if body != nil {
 		h["content-type"] = "application/json"
-	}
-	auxKind := AuxKindResetList
-	if path == ResetConsumePath {
-		auxKind = AuxKindResetConsume
-	}
-	if s.decorateAux != nil {
-		s.decorateAux(ctx, acc, auxKind, urlStr, h)
 	}
 	r, err := pluginsdk.SendAccountRequest(ctx, s.host(), &pluginv1.SendAccountRequestRequest{
 		AccountId:  id,
 		Method:     method,
-		Url:        urlStr,
+		Url:        hubBase + path,
 		Headers:    h,
 		Body:       body,
 		Background: false,
@@ -281,35 +278,36 @@ func (s *Service) sendBackend(ctx context.Context, acc *pluginv1.Account, c Cred
 		s.log().Warn("codex: send an account request", "account_id", id, "path", path, "error", err.Error())
 		return nil, pluginsdk.Unavailable("the core could not send the request / 核心无法发送请求: " + err.Error())
 	}
-	if r != nil && r.GetStatus() > 0 {
-		s.recordAuxResponseCookies(ctx, acc, urlStr, r.GetHeaders())
-	}
-	return r, backendFailure(r, c.AccessToken, c.RefreshToken, c.IDToken)
+	return r, hubAccountFailure(r, c.AccountAPIKey)
 }
 
-func backendFailure(r *pluginv1.ExecutionHTTPResponse, secrets ...string) *pluginv1.HTTPResponse {
+func hubAccountFailure(r *pluginv1.ExecutionHTTPResponse, secrets ...string) *pluginv1.HTTPResponse {
 	st := r.GetStatus()
 	switch {
 	case st == 0:
-		return upstreamError("upstream_error", "cannot reach ChatGPT / 无法连接 ChatGPT: "+snippetText(r.GetTransportError(), secrets...))
+		return upstreamError("upstream_error", "cannot reach Codex Hub / 无法连接 Codex Hub: "+snippetText(r.GetTransportError(), secrets...))
 	case st == http.StatusUnauthorized || st == http.StatusForbidden:
-		return pluginsdk.ErrorResponse(http.StatusConflict, "auth_rejected", fmt.Sprintf("ChatGPT rejected the account's token (status %d); authorize the account again / ChatGPT 拒绝了账号令牌（状态 %d），请重新授权", st, st))
+		return pluginsdk.ErrorResponse(http.StatusConflict, "auth_rejected", fmt.Sprintf("Codex Hub rejected the account API key (status %d); re-authorize or re-bind the account / Codex Hub 拒绝了账号密钥（状态 %d），请重新授权或绑定密钥", st, st))
+	case st == http.StatusConflict:
+		code, msg := extractHubError(r.GetBody())
+		msg = cmp.Or(RedactSecrets(msg, secrets...), fmt.Sprintf("Codex Hub reported a conflict (status %d) / Codex Hub 返回冲突（状态 %d）", st, st))
+		return pluginsdk.ErrorResponse(http.StatusConflict, cmp.Or(code, "conflict"), msg)
 	case st < 200 || st > 299:
-		return upstreamError("upstream_error", fmt.Sprintf("ChatGPT answered status %d / ChatGPT 返回状态 %d: %s", st, st, snippetText(string(r.GetBody()), secrets...)))
+		return upstreamError("upstream_error", fmt.Sprintf("Codex Hub answered status %d / Codex Hub 返回状态 %d: %s", st, st, snippetText(string(r.GetBody()), secrets...)))
 	}
 	return nil
 }
 
-// ParseResetCredits leniently decodes a GET /wham/rate-limit-reset-credits JSON body,
+// ParseResetCredits leniently decodes a GET <hub>/api/v1/account/reset-credits JSON body,
 // sorting credits soonest-expiry-first with open-ended credits last.
 func ParseResetCredits(body []byte) (ResetCreditsResponse, error) {
-	if !gjson.ValidBytes(body) {
-		return ResetCreditsResponse{}, errors.New("not JSON / 不是 JSON")
+	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
+		return ResetCreditsResponse{}, errors.New("not a JSON object / 不是 JSON 对象")
 	}
-	res := gjson.ParseBytes(body)
+	res := unwrapHubData(body)
 	out := ResetCreditsResponse{Credits: []ResetCredit{}}
 	res.Get("credits").ForEach(func(_, c gjson.Result) bool {
-		granted, _ := parseRFC3339Unix(c.Get("granted_at").String())
+		granted, _ := parseCreditUnix(c.Get("granted_at"))
 		cr := ResetCredit{
 			ID:          c.Get("id").String(),
 			Title:       c.Get("title").String(),
@@ -317,7 +315,7 @@ func ParseResetCredits(body []byte) (ResetCreditsResponse, error) {
 			Status:      c.Get("status").String(),
 			GrantedAt:   granted,
 		}
-		if exp, ok := parseRFC3339Unix(c.Get("expires_at").String()); ok {
+		if exp, ok := parseCreditUnix(c.Get("expires_at")); ok {
 			cr.ExpiresAt = &exp
 		}
 		out.Credits = append(out.Credits, cr)
@@ -336,22 +334,31 @@ func ParseResetCredits(body []byte) (ResetCreditsResponse, error) {
 	return out, nil
 }
 
+func parseCreditUnix(v gjson.Result) (int64, bool) {
+	if v.Type == gjson.Number {
+		n := v.Int()
+		if n > 1e11 {
+			n /= 1000
+		}
+		return n, n > 0
+	}
+	if v.Type == gjson.String {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(v.Str)); err == nil {
+			return t.Unix(), true
+		}
+	}
+	return 0, false
+}
+
 func compareCreditExpiry(a, b ResetCredit) int {
-	switch {
-	case a.ExpiresAt == nil && b.ExpiresAt == nil:
-		return 0
-	case a.ExpiresAt == nil:
-		return 1
-	case b.ExpiresAt == nil:
+	if a.ExpiresAt == nil || b.ExpiresAt == nil {
+		if a.ExpiresAt == b.ExpiresAt {
+			return 0
+		}
+		if a.ExpiresAt == nil {
+			return 1
+		}
 		return -1
 	}
 	return cmp.Compare(*a.ExpiresAt, *b.ExpiresAt)
-}
-
-func parseRFC3339Unix(s string) (int64, bool) {
-	t, err := time.Parse(time.RFC3339, strings.TrimSpace(s))
-	if err != nil {
-		return 0, false
-	}
-	return t.Unix(), true
 }

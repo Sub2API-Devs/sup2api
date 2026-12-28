@@ -311,12 +311,21 @@ func (v *validator) upstreamFields(f string, at manifest.AccountType) {
 	if at.UpstreamFields == nil {
 		v.add(f+".upstreamFields", "required", "upstreamFields is required: the fields that say where requests go, [] when there are none")
 	}
+	v.upstreamFieldNames(f+".upstreamFields", at.UpstreamFields)
+}
+
+// upstreamFieldNames validates a list of upstream address keys: non-empty
+// trimmed top-level keys with no duplicates.
+func (v *validator) upstreamFieldNames(field string, names []string) {
 	seen := map[string]bool{}
-	for i, name := range at.UpstreamFields {
-		uf := fmt.Sprintf("%s.upstreamFields[%d]", f, i)
+	for i, name := range names {
+		uf := fmt.Sprintf("%s[%d]", field, i)
+		trimmed := strings.TrimSpace(name)
 		switch {
-		case strings.TrimSpace(name) == "":
+		case trimmed == "":
 			v.add(uf, "required", "field name is required")
+		case trimmed != name || strings.Contains(name, "/"):
+			v.add(uf, "invalid", "field %q must be a trimmed top-level key", name)
 		case seen[name]:
 			v.add(uf, "duplicate", "field %q is listed twice", name)
 		}

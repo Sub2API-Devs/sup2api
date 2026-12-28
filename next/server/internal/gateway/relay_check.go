@@ -65,8 +65,8 @@ func (x *execution) validate(ctx context.Context, req *pluginv1.UpstreamRequest)
 // sent.
 func (x *execution) allowHost(ctx context.Context, raw string) *gwError {
 	key, acct := x.rt.binding.Plugin.Key, x.acct
-	ce := core.CheckPluginUpstream(ctx, x.c.g.d.NetworkAccess, key, x.rt.binding.Plugin.Manifest, raw,
-		acct.GetType(), acct.GetSettingsJson(), acct.GetCredentialsJson())
+	ce := core.CheckPluginUpstreamWithSettings(ctx, x.c.g.d.NetworkAccess, key, x.rt.binding.Plugin.Manifest,
+		core.PluginConfigJSON(x.c.gen, key), raw, acct.GetType(), acct.GetSettingsJson(), acct.GetCredentialsJson())
 	if ce == nil {
 		return nil
 	}

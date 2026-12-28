@@ -1,0 +1,3 @@
+ALTER TABLE gpt_accounts
+    ADD COLUMN IF NOT EXISTS pin_user_agent_version BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS token_expires_at TIMESTAMPTZ;

@@ -88,9 +88,21 @@ async fn prepare_unix_listener_replaces_stale_socket_and_cleans_up_on_drop() {
     drop(guard);
     assert!(!sock_path.exists());
 
-    // Stale regular file at socket path is also replaced cleanly.
+    // Stale regular file at socket path is also replaced cleanly, and an existing
+    // overly-permissive (0o755) user-owned parent dir is tightened back to 0o700.
+    std::fs::set_permissions(
+        sock_path.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     std::fs::write(&sock_path, b"stale").unwrap();
     let (listener2, guard2) = prepare_unix_listener(&sock_path).unwrap();
+    let tightened_mode = std::fs::metadata(sock_path.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(tightened_mode, 0o700);
     drop(listener2);
     drop(guard2);
     assert!(!sock_path.exists());
@@ -440,6 +452,13 @@ async fn bridge_http_is_stateless_strips_sub2api_headers_and_emits_wire_tap_ndjs
     assert_eq!(started_ev1["response_id"], "resp_b1");
     assert_eq!(started_ev1["turn_state"], "ts-step-1");
     assert_eq!(started_ev1["models_etag"], "\"etag-step-1\"");
+
+    let enc_line1 = tap_rx.recv().await.expect("enc_items event for step 1");
+    let enc_ev1: Value = serde_json::from_slice(&enc_line1[..enc_line1.len() - 1]).unwrap();
+    assert_eq!(enc_ev1["kind"], "enc_items");
+    assert_eq!(enc_ev1["account_id"], 42);
+    assert_eq!(enc_ev1["enc_items"][0]["id"], "rs_1");
+    assert_eq!(enc_ev1["enc_items"][0]["h"].as_str().unwrap().len(), 32);
 
     let done_line1 = tap_rx.recv().await.expect("turn_done event for step 1");
     let done_ev1: Value = serde_json::from_slice(&done_line1[..done_line1.len() - 1]).unwrap();
@@ -845,6 +864,7 @@ async fn ws_bridge_relays_with_the_official_frame_layer() {
         serde_json::from_slice(&ws_started_raw[..ws_started_raw.len() - 1]).unwrap();
     assert_eq!(ws_started["kind"], "turn_started");
     assert_eq!(ws_started["transport"], "ws");
+    assert_eq!(ws_started["ws_conn_id"], ws_conn_id);
     assert_eq!(ws_started["account_id"], 9);
     assert_eq!(ws_started["turn_id"], "t1");
     assert_eq!(ws_started["response_id"], "resp_1");
@@ -855,6 +875,7 @@ async fn ws_bridge_relays_with_the_official_frame_layer() {
         serde_json::from_slice(&ws_done_raw[..ws_done_raw.len() - 1]).unwrap();
     assert_eq!(ws_done["kind"], "turn_done");
     assert_eq!(ws_done["transport"], "ws");
+    assert_eq!(ws_done["ws_conn_id"], ws_conn_id);
     assert_eq!(ws_done["account_id"], 9);
     assert_eq!(ws_done["thread_id"], "th-1");
     assert_eq!(ws_done["turn_id"], "t1");
@@ -889,6 +910,22 @@ async fn ws_bridge_relays_with_the_official_frame_layer() {
     let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
     assert_eq!(reply["status"], 400);
     assert_eq!(reply["error"]["code"], "previous_response_not_found");
+
+    // Non-whitelisted WS client event types are rejected locally at the bridge boundary.
+    core.send(Message::text(
+        r#"{"type":"session.update","stream_id":"s-bad","traceparent":"00-leak"}"#,
+    ))
+    .await
+    .unwrap();
+    let bad_type_reply = loop {
+        if let Message::Text(t) = core.next().await.unwrap().unwrap() {
+            break t.to_string();
+        }
+    };
+    let bad_type_reply: serde_json::Value = serde_json::from_str(&bad_type_reply).unwrap();
+    assert_eq!(bad_type_reply["status"], 400);
+    assert_eq!(bad_type_reply["stream_id"], "s-bad");
+    assert_eq!(bad_type_reply["error"]["code"], "unsupported_event_type");
 
     // Control messages pass through byte for byte.
     let interrupt =
@@ -1653,6 +1690,7 @@ async fn ws_pending_key_propagates_across_101_rejected_and_capacity_handshake_ob
     };
     assert_eq!(rej_done["kind"], "turn_done");
     assert_eq!(rej_done["ws_pending_key"], "wspk-429");
+    assert!(rej_done.get("ws_conn_id").is_none());
 
     // 2b. 101 upgraded handshake + turn
     let ok_spec = HttpRequestSpec {
@@ -1696,6 +1734,7 @@ async fn ws_pending_key_propagates_across_101_rejected_and_capacity_handshake_ob
         serde_json::from_slice(&raw[..raw.len() - 1]).unwrap()
     };
     assert_eq!(turn_done["kind"], "turn_done");
+    assert_eq!(turn_done["ws_conn_id"], ok_hdr["ws_conn_id"]);
     assert!(
         turn_done.get("ws_pending_key").is_none(),
         "post-101 turn_done must not repeat handshake ws_pending_key: {turn_done}"
@@ -2007,4 +2046,147 @@ async fn bridge_frames_codex_images_json_as_sse_and_passes_errors_through() {
         0,
         "x-sub2api-codex-image-stream must never reach upstream"
     );
+}
+
+#[tokio::test]
+async fn premature_sse_eof_marks_turn_done_failed_without_affecting_json_and_ws_conn_id_has_boot_hex(
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. Verify ws_conn_id uses `wsc-<16-char boot hex>-<seq>` and is monotonic within a process.
+    let id1 = proxy::next_ws_conn_id();
+    let id2 = proxy::next_ws_conn_id();
+    let parts1: Vec<&str> = id1.split('-').collect();
+    let parts2: Vec<&str> = id2.split('-').collect();
+    assert_eq!(parts1.len(), 3, "unexpected ws_conn_id format: {id1}");
+    assert_eq!(parts2.len(), 3, "unexpected ws_conn_id format: {id2}");
+    assert_eq!(parts1[0], "wsc");
+    assert_eq!(parts1[1], proxy::ws_boot_hex());
+    assert_eq!(parts1[1], parts2[1]);
+    assert_eq!(parts1[1].len(), 16);
+    assert!(parts1[1].chars().all(|c| c.is_ascii_hexdigit()));
+    let seq1: u64 = parts1[2].parse().unwrap();
+    let seq2: u64 = parts2[2].parse().unwrap();
+    assert!(seq2 > seq1, "{id1} vs {id2}");
+
+    // 2. Verify premature HTTP SSE EOF marks turn_done as "failed" (not "interrupted"),
+    //    while non-SSE JSON responses remain unaffected.
+    let req_idx = Arc::new(AtomicUsize::new(0));
+    let req_idx_srv = req_idx.clone();
+    let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = up_listener.accept().await {
+            let idx_ref = req_idx_srv.clone();
+            tokio::spawn(async move {
+                let io = TokioIo::new(tcp);
+                let svc = service_fn(move |_req: Request<Incoming>| {
+                    let n = idx_ref.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if n == 0 {
+                            let mut r = Response::new(full_body(concat!(
+                                "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_trunc_1\"}}\n\n",
+                                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"cut off early\"}\n\n"
+                            )));
+                            r.headers_mut().insert(
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("text/event-stream"),
+                            );
+                            r.headers_mut().insert(
+                                "x-codex-turn-state",
+                                HeaderValue::from_static("ts-should-clear-on-fail"),
+                            );
+                            Ok::<_, Infallible>(r)
+                        } else {
+                            let mut r = Response::new(full_body(
+                                r#"{"id":"resp_json_200","status":"completed","output":[]}"#,
+                            ));
+                            r.headers_mut().insert(
+                                header::CONTENT_TYPE,
+                                HeaderValue::from_static("application/json"),
+                            );
+                            Ok::<_, Infallible>(r)
+                        }
+                    }
+                });
+                let _ = ServerBuilder::new(TokioExecutor::new())
+                    .serve_connection(io, svc)
+                    .await;
+            });
+        }
+    });
+
+    let token = "test-b4-premature-sse-token";
+    let (tap, mut tap_rx) = wire_tap::WireTap::with_channel(32);
+    let bridge_addr = spawn_test_bridge_with(BridgeState::new(
+        token.to_string(),
+        CodexHttpPool::new_bridge(),
+        tap,
+    ))
+    .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let make_spec = |turn_id: &str| HttpRequestSpec {
+        method: "POST".into(),
+        url: format!("http://{up_addr}/backend-api/codex/responses"),
+        headers: vec![
+            ("content-type".into(), "application/json".into()),
+            (
+                "x-sub2api-codex-obs-ctx".into(),
+                format!(
+                    r#"{{"account_id":77,"proxy_fp":"direct","thread_id":"thr-b4","turn_id":"{turn_id}"}}"#
+                ),
+            ),
+        ],
+        allow_private: true,
+        from_bridge: true,
+        ..Default::default()
+    };
+
+    // Request 0: Premature SSE EOF without response.completed -> completed_status == "failed"!
+    let meta0 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&make_spec("tu-sse-eof")).unwrap());
+    let resp0 = client
+        .post(format!("http://{bridge_addr}/http"))
+        .header(HEADER_BRIDGE_TOKEN, token)
+        .header(HEADER_BRIDGE_META, meta0)
+        .body(r#"{"model":"gpt-5.3-codex","stream":true,"input":[]}"#)
+        .send()
+        .await
+        .unwrap();
+    let body0 = resp0.text().await.unwrap();
+    assert!(body0.contains("cut off early"));
+
+    let mut saw_trunc_done = None;
+    while let Ok(line) = tap_rx.try_recv() {
+        let ev: serde_json::Value = serde_json::from_slice(&line[..line.len() - 1]).unwrap();
+        if ev["kind"] == "turn_done" && ev["turn_id"] == "tu-sse-eof" {
+            saw_trunc_done = Some(ev);
+        }
+    }
+    let trunc_done = saw_trunc_done.expect("turn_done for premature SSE EOF");
+    assert_eq!(trunc_done["completed_status"], "failed", "{trunc_done}");
+    assert!(trunc_done["turn_state"].is_null(), "{trunc_done}");
+
+    // Request 1: Non-SSE application/json 200 response -> completed_status == "completed" (unaffected).
+    let meta1 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&make_spec("tu-json-ok")).unwrap());
+    let resp1 = client
+        .post(format!("http://{bridge_addr}/http"))
+        .header(HEADER_BRIDGE_TOKEN, token)
+        .header(HEADER_BRIDGE_META, meta1)
+        .body(r#"{"model":"gpt-5.3-codex","stream":false,"input":[]}"#)
+        .send()
+        .await
+        .unwrap();
+    let _ = resp1.text().await.unwrap();
+
+    let mut saw_json_done = None;
+    while let Ok(line) = tap_rx.try_recv() {
+        let ev: serde_json::Value = serde_json::from_slice(&line[..line.len() - 1]).unwrap();
+        if ev["kind"] == "turn_done" && ev["turn_id"] == "tu-json-ok" {
+            saw_json_done = Some(ev);
+        }
+    }
+    let json_done = saw_json_done.expect("turn_done for JSON response");
+    assert_eq!(json_done["completed_status"], "completed", "{json_done}");
+    assert_eq!(json_done["response_id"], "resp_json_200", "{json_done}");
 }

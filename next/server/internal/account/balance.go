@@ -174,8 +174,8 @@ func (s *Service) runBalanceQuery(ctx context.Context, bt core.AccountTypeBindin
 		return nil, queryFailure(false, "the plugin built no balance request", "")
 	}
 	for _, r := range reqs {
-		if ce := core.CheckPluginUpstream(ctx, s.d.NetworkAccess, bt.Plugin.Key, bt.Plugin.Manifest, r.GetUrl(), a.Type,
-			string(a.Settings), string(plain)); ce != nil {
+		if ce := core.CheckPluginUpstreamWithSettings(ctx, s.d.NetworkAccess, bt.Plugin.Key, bt.Plugin.Manifest,
+			s.pluginConfigJSON(bt.Plugin.Key), r.GetUrl(), a.Type, string(a.Settings), string(plain)); ce != nil {
 			return nil, queryFailure(false, ce.Message, "")
 		}
 	}

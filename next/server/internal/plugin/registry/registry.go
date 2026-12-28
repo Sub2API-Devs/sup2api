@@ -151,6 +151,7 @@ type generation struct {
 	jobs      []core.JobBinding
 	runners   map[string]core.AppPlugin
 	settings  map[string]core.SettingsValidator
+	configs   map[string]func() string
 	subs      []core.SubscriptionBinding
 	observers []core.ObservationBinding
 	channels  []core.NotificationChannelBinding
@@ -162,6 +163,13 @@ type generation struct {
 func (g *generation) Observers() []core.ObservationBinding { return g.observers }
 
 func (g *generation) NotificationChannels() []core.NotificationChannelBinding { return g.channels }
+
+func (g *generation) PluginConfigJSON(pluginKey string) string {
+	if fn := g.configs[pluginKey]; fn != nil {
+		return fn()
+	}
+	return ""
+}
 
 type asset struct {
 	data []byte
@@ -269,6 +277,7 @@ func build(number uint64, exts []Extension) *generation {
 		scheds:   map[string]core.SchedulerPlugin{},
 		routes:   map[string][]core.RouteBinding{},
 		settings: map[string]core.SettingsValidator{},
+		configs:  map[string]func() string{},
 	}
 	// Built-in platforms always exist (ARCHITECTURE 6.6).
 	for _, p := range platforms.Builtin() {
@@ -312,6 +321,9 @@ func (g *generation) registerPlugin(ext Extension, pkg *Package) {
 	info := Info(pkg)
 	if source, ok := ext.(interface{ SDKVersion() string }); ok {
 		info.SDKVersion = source.SDKVersion()
+	}
+	if source, ok := ext.(interface{ ConfigJSON() string }); ok {
+		g.configs[pkg.Key] = source.ConfigJSON
 	}
 	m := pkg.Manifest
 	grants := ext.Grants()
@@ -800,6 +812,7 @@ func eventAllowed(allowed []string, s string) bool {
 
 // Ensure the generation satisfies the contract.
 var _ core.Generation = (*generation)(nil)
+var _ core.PluginConfigGeneration = (*generation)(nil)
 var _ core.PluginRegistry = (*Registry)(nil)
 
 // HookByID finds a manifest hook by id or by its index (as a string).

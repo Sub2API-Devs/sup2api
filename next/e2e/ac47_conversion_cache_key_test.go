@@ -19,11 +19,11 @@ import (
 //     of the type): the upstream sees prompt_cache_key = metadata.user_id,
 //     its SHA-256 when longer than 64 characters, the same on every turn;
 //     none without user_id.
-//   - /v1/messages to a codex account (converted to Responses): the codex
-//     plugin derives its own prompt_cache_key from the one it receives
-//     ("pck:" branch), so the upstream key is stable across turns, follows
-//     the user_id and not the content, and equals the key a chat client's
-//     own prompt_cache_key of the same value gets (kept by the conversion).
+//   - /v1/messages to a codex 0.9.0 account (converted to Responses): the
+//     thin codex adapter forwards the core conversion's prompt_cache_key to
+//     codex-hub unchanged (long user_id hashed as its SHA-256, short user_id
+//     kept as-is, none without user_id, and a chat client's own
+//     prompt_cache_key preserved).
 //   - The x-anthropic-billing-header system block is left out, the rest of
 //     the system prompt kept.
 //   - The turns of one session stay on one account.
@@ -90,32 +90,18 @@ func TestConversionCacheKey(t *testing.T) {
 		turns := func(t *testing.T, session string, system func() any, prompt ...string) []MockRequest {
 			return e.With(t).cacheKeyTurns(m, tn, session, system, codexResponsesPath, prompt...)
 		}
-		same := e.Name("same")
-		var longKey string
-		t.Run("long user_id: one key every turn", func(t *testing.T) {
-			longKey = stableCacheKey(t, turns(t, long, nil, same))
+		sum := sha256.Sum256([]byte(long))
+		wantLong := hex.EncodeToString(sum[:])
+		t.Run("long user_id as its sha256, the same every turn", func(t *testing.T) {
+			expectCacheKey(t, turns(t, long, nil), wantLong)
 		})
-		t.Run("the key follows the user_id, not the content", func(t *testing.T) {
-			// Another conversation (other prompts) of the same user_id ...
-			if got := stableCacheKey(t, turns(t, long, nil)); got != longKey {
-				t.Fatalf("same user_id, other content: key %s, want %s", got, longKey)
-			}
-			// ... and the same prompts under another user_id.
-			if got := stableCacheKey(t, turns(t, long+"-other", nil, same)); got == longKey {
-				t.Fatalf("another user_id got the same key %s", got)
-			}
+		t.Run("short user_id as it is", func(t *testing.T) {
+			expectCacheKey(t, turns(t, short, nil), short)
 		})
-		var shortKey string
-		t.Run("short user_id: one key every turn", func(t *testing.T) {
-			shortKey = stableCacheKey(t, turns(t, short, nil))
-			if shortKey == longKey {
-				t.Fatalf("two user_ids share key %s", shortKey)
-			}
+		t.Run("no user_id, no key", func(t *testing.T) {
+			expectCacheKey(t, turns(t, "", nil), "")
 		})
 		t.Run("chat client's own prompt_cache_key is kept", func(t *testing.T) {
-			// The plugin derives its key from the prompt_cache_key it gets:
-			// a chat request with prompt_cache_key = short reaches the
-			// upstream with the key of /v1/messages user_id = short.
 			mark := m.Mark(t)
 			body := ChatBody(tn.Model, "own key "+e.Name("p"), false)
 			body["prompt_cache_key"] = short
@@ -126,24 +112,14 @@ func TestConversionCacheKey(t *testing.T) {
 			if len(calls) != 1 {
 				t.Fatalf("upstream calls %+v, want one", calls)
 			}
-			if got := gjson.Get(calls[0].Body, "prompt_cache_key").String(); got != shortKey {
-				t.Fatalf("chat with prompt_cache_key %q reached the upstream with %q, want %q", short, got, shortKey)
-			}
-			t.Logf("chat prompt_cache_key=%s -> upstream %s", short, shortKey)
-		})
-		t.Run("no user_id: the plugin's content anchor, stable though cch changes", func(t *testing.T) {
-			key := stableCacheKey(t, turns(t, "", billingSystem))
-			if key == longKey || key == shortKey {
-				t.Fatalf("a request without user_id got a session's key %s", key)
+			if got := gjson.Get(calls[0].Body, "prompt_cache_key").String(); got != short {
+				t.Fatalf("chat with prompt_cache_key %q reached the upstream with %q, want %q", short, got, short)
 			}
 		})
 		t.Run("billing header left out", func(t *testing.T) {
 			calls := turns(t, short, billingSystem)
 			expectNoBillingHeader(t, calls)
-			if got := stableCacheKey(t, calls); got != shortKey {
-				t.Fatalf("billing header changed the key: %s, want %s", got, shortKey)
-			}
-			t.Logf("instructions to the upstream: %s", gjson.Get(calls[0].Body, "instructions").Raw)
+			expectCacheKey(t, calls, short)
 		})
 	})
 
@@ -166,18 +142,19 @@ func TestConversionCacheKey(t *testing.T) {
 	})
 }
 
-// codexResponsesPath is the Codex backend's Responses endpoint.
-const codexResponsesPath = "/backend-api/codex/responses"
+// codexResponsesPath is codex-hub's OpenAI Responses endpoint.
+const codexResponsesPath = "/v1/responses"
 
 // codexCacheKeyTenant is a group of n codex_oauth accounts behind the mock
 // as their proxy, taking /v1/messages and /v1/chat/completions converted.
 func (e *Env) codexCacheKeyTenant(admin *Session, name string, n int) *Tenant {
 	e.T.Helper()
 	e.EnsurePlugin(admin, "codex", "")
+	e.ensureCodexHubSettings(admin)
 	tn := e.newTenantShell(admin, e.Name(name), 1, "20")
 	tn.Model = e.RunModelOf(admin, "gpt", "cachekey")
 	for i := 0; i < n; i++ {
-		k := fmt.Sprintf("at-cachekey-%s-%d", e.RunID, nextSeq())
+		k := fmt.Sprintf("cxh_ak_cachekey_%s_%d", e.RunID, nextSeq())
 		a := tn.addAccount(e, admin, AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(k),
 			Extra: map[string]any{"proxy_url": e.MockInternalURL}}, k)
 		e.enableProtocols(admin, a.ID, tn.Model, "openai.responses", "anthropic.messages", "openai.chat")

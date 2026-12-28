@@ -284,6 +284,21 @@ type PluginRegistry interface {
 	OnChange(fn func(Generation)) (cancel func())
 }
 
+// PluginConfigGeneration is implemented by a Generation that provides the
+// active settings JSON of its running plugins.
+type PluginConfigGeneration interface {
+	PluginConfigJSON(pluginKey string) string
+}
+
+// PluginConfigJSON returns the active settings JSON of pluginKey in g (""
+// when g is nil, does not provide plugin configs, or pluginKey is absent).
+func PluginConfigJSON(g Generation, pluginKey string) string {
+	if cg, ok := g.(PluginConfigGeneration); ok {
+		return cg.PluginConfigJSON(pluginKey)
+	}
+	return ""
+}
+
 // ActivePluginKeys lists the plugins of the current generation, for SQL
 // filters that hide accounts of disabled or uninstalled plugins
 // (`plugin_key = ANY($n)`). It is nil — meaning "do not filter" — when reg is

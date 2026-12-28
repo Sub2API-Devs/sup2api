@@ -1,6 +1,9 @@
 package manifest
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestUpstreamHostAllowed(t *testing.T) {
 	m := &Manifest{
@@ -37,5 +40,61 @@ func TestUpstreamHostAllowed(t *testing.T) {
 	var none *Manifest
 	if none.UpstreamHostAllowed("api.example.com", "relay") {
 		t.Error("no manifest allows a host")
+	}
+}
+
+func TestUpstreamHostAllowedWithSettings(t *testing.T) {
+	m := &Manifest{
+		ExternalServices: []string{"api.example.com"},
+		AccountTypes: []AccountType{
+			{ID: "relay", UpstreamFields: []string{"base_url"}},
+			{ID: "oauth", UpstreamFields: []string{}},
+		},
+		UI: &UI{
+			Settings: &Form{
+				Mode:           "native",
+				Component:      "Settings",
+				UpstreamFields: []string{"hub_base_url", "hub_addr", "ipv6_hub", "bare_ipv6_hub"},
+			},
+		},
+	}
+	pluginSettings := `{"hub_base_url":"https://Hub.Example.COM:18900/api","hub_addr":"10.20.30.40:18900","ipv6_hub":"http://[2001:db8::1]:18900","bare_ipv6_hub":"[::1]:18900","unlisted":"https://evil.test"}`
+	accountSettings := `{"base_url":"https://acct.test:8443"}`
+
+	wantHosts := []string{"hub.example.com", "10.20.30.40", "2001:db8::1", "::1"}
+	gotHosts := m.SettingsAddressHosts(pluginSettings, "not json", `{"hub_base_url":"   "}`)
+	if !slices.Equal(gotHosts, wantHosts) {
+		t.Fatalf("SettingsAddressHosts = %v, want %v", gotHosts, wantHosts)
+	}
+
+	for _, tc := range []struct {
+		host, settingsJSON, accountType string
+		want                            bool
+	}{
+		{"hub.example.com", pluginSettings, "", true},
+		{"HUB.example.com", pluginSettings, "oauth", true},
+		{"10.20.30.40", pluginSettings, "", true},
+		{"2001:db8::1", pluginSettings, "", true},
+		{"::1", pluginSettings, "", true},
+		{"sub.hub.example.com", pluginSettings, "oauth", false},
+		{"evil.test", pluginSettings, "oauth", false},
+		{"hub.example.com", `{}`, "oauth", false},
+		{"hub.example.com", "", "oauth", false},
+		{"api.example.com", "", "", true},
+		{"acct.test", "", "relay", true},
+		{"", pluginSettings, "relay", false},
+	} {
+		if got := m.UpstreamHostAllowedWithSettings(tc.host, tc.settingsJSON, tc.accountType, accountSettings); got != tc.want {
+			t.Errorf("UpstreamHostAllowedWithSettings(%q, %q, %q) = %v, want %v", tc.host, tc.settingsJSON, tc.accountType, got, tc.want)
+		}
+	}
+
+	var none *Manifest
+	if none.SettingsAddressHosts(pluginSettings) != nil || none.UpstreamHostAllowedWithSettings("hub.example.com", pluginSettings, "") {
+		t.Error("nil manifest should allow no settings hosts")
+	}
+	noUI := &Manifest{}
+	if noUI.SettingsAddressHosts(pluginSettings) != nil {
+		t.Error("manifest without ui.settings should return nil SettingsAddressHosts")
 	}
 }

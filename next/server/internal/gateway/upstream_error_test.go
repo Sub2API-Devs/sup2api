@@ -23,7 +23,7 @@ func TestUpstreamHTTPErrorVerbatim(t *testing.T) {
 		body     []byte
 	}{
 		{"json", "application/problem+json", []byte("{ \"error\": {\"type\":\"invalid_request_error\",\"message\":\"actual upstream reason\"} }\n")},
-		{"html", "text/html; charset=utf-8", []byte("<h1>bad request</h1>\n")},
+		{"text", "text/plain; charset=utf-8", []byte("plain bad request\n")},
 		{"empty", "", []byte{}},
 		{"binary", "application/octet-stream", []byte{0xff, 0x00, 0x80, 0x0a}},
 		{"large", "text/plain", bytes.Repeat([]byte("original\x00\xff"), 20000)},
@@ -82,7 +82,7 @@ func TestUpstreamHTTPErrorPipelinePreservesBodyAndLogMessage(t *testing.T) {
 				p.RetryEnabled = false
 				e.setFailurePolicy(p)
 			}
-			for _, raw := range []string{`{ "error":{"type":"invalid_request_error","message":"actual upstream reason"},"extra":true }`, "<h1>bad request</h1>", string(bytes.Repeat([]byte("original\xff"), 20000))} {
+			for _, raw := range []string{`{ "error":{"type":"invalid_request_error","message":"actual upstream reason"},"extra":true }`, "plain bad request", string(bytes.Repeat([]byte("original\xff"), 20000))} {
 				e.up.set("acc-1", &upstreamRule{status: 400, body: raw})
 				r := e.messages(body(testModel, false))
 				require.Equal(t, 400, r.status)
@@ -158,16 +158,16 @@ func TestUpstreamHTTPErrorGoogleRetryInfoBecomesRetryAfter(t *testing.T) {
 
 func TestUpstreamHTTPErrorNonJSONWrappedForAnthropic(t *testing.T) {
 	for _, tc := range []struct {
-		name, raw, msg, typ string
-		status              int
+		name, ct, raw, msg, typ string
+		status                  int
 	}{
-		{"html", "\n<h1>502 Bad Gateway</h1>\n", "<h1>502 Bad Gateway</h1>", "api_error", 502},
-		{"text", "Request payload size exceeds the limit", "Request payload size exceeds the limit", "request_too_large", 413},
-		{"unknown json", `{"q_error":"boom"}`, `{"q_error":"boom"}`, "invalid_request_error", 400},
-		{"empty", "", "upstream returned HTTP 503", "overloaded_error", 503},
+		{"html", "text/html", "\n<h1>502 Bad Gateway</h1>\n", "upstream bad gateway", "api_error", 502},
+		{"text", "text/plain", "Request payload size exceeds the limit", "Request payload size exceeds the limit", "request_too_large", 413},
+		{"unknown json", "text/html", `{"q_error":"boom"}`, `{"q_error":"boom"}`, "invalid_request_error", 400},
+		{"empty", "text/html", "", "upstream returned HTTP 503", "overloaded_error", 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := wrappedHTTPError(t, FormatAnthropic, tc.status, http.Header{"Content-Type": {"text/html"}}, tc.raw)
+			w := wrappedHTTPError(t, FormatAnthropic, tc.status, http.Header{"Content-Type": {tc.ct}}, tc.raw)
 			require.Equal(t, tc.status, w.Code)
 			j := gjson.ParseBytes(w.Body.Bytes())
 			require.Equal(t, tc.typ, j.Get("error.type").String(), w.Body.String())
@@ -255,7 +255,7 @@ func TestUpstreamHTTPErrorRenderedInTheClientFormat(t *testing.T) {
 			require.Equal(t, "no such model", j.Get("error.message").String())
 		}},
 		{"openai client, not JSON", FormatOpenAI, FormatGemini, "<h1>502 Bad Gateway</h1>", 502, func(t *testing.T, j gjson.Result, _ http.Header) {
-			require.Equal(t, "<h1>502 Bad Gateway</h1>", j.Get("error.message").String())
+			require.Equal(t, "upstream bad gateway", j.Get("error.message").String())
 			require.Equal(t, "server_error", j.Get("error.type").String())
 		}},
 	} {
@@ -271,6 +271,58 @@ func TestUpstreamHTTPErrorRenderedInTheClientFormat(t *testing.T) {
 			require.Equal(t, tc.status, w.Code)
 			require.True(t, strings.HasPrefix(w.Header().Get("Content-Type"), "application/json"), w.Header().Get("Content-Type"))
 			tc.check(t, gjson.ParseBytes(w.Body.Bytes()), w.Header())
+		})
+	}
+}
+
+// [S4-02] Reverse-proxy HTML error pages (Cloudflare / Nginx / Caddy in front
+// of private backend hostnames such as chagpt-backend.prophey.ai) must never
+// pass through raw HTML or leak the backend hostname in JSON error envelopes.
+func TestUpstreamHTMLProxyErrorsNeverLeakBackendHostname(t *testing.T) {
+	cfPage := `<!DOCTYPE html><html><head><title>chagpt-backend.prophey.ai | 502: Bad gateway</title></head><body><h1>Bad gateway</h1><p>Host: chagpt-backend.prophey.ai</p></body></html>`
+	nginxPage := "<html>\r\n<head><title>504 Gateway Time-out</title></head>\r\n<body><center><h1>504 Gateway Time-out</h1></center><hr><center>nginx / chagpt-backend.prophey.ai</center></body></html>"
+	plainCTButHTML := "<title>522 Connection timed out | chagpt-backend.prophey.ai</title>"
+	htmlCTNoAngle := "Error 503 Service Unavailable at chagpt-backend.prophey.ai"
+
+	for _, tc := range []struct {
+		name, format, ct, raw, wantMsg string
+		status                         int
+		converting                     bool
+	}{
+		{"passthrough 502 cf html", FormatOpenAI, "text/html; charset=UTF-8", cfPage, "upstream bad gateway", 502, false},
+		{"passthrough 504 nginx html", FormatAnthropic, "text/html", nginxPage, "upstream gateway timeout", 504, false},
+		{"passthrough 522 html body with text/plain", FormatOpenAI, "text/plain", plainCTButHTML, "upstream server error", 522, false},
+		{"passthrough 503 text/html without angle", FormatOpenAI, "text/html; charset=utf-8", htmlCTNoAngle, "upstream service unavailable", 503, false},
+		{"passthrough 403 waf html", FormatOpenAI, "text/html", "<html><body>403 Forbidden chagpt-backend.prophey.ai</body></html>", "upstream returned HTTP 403", 403, false},
+		{"converted 502 cf html to anthropic", FormatAnthropic, "text/html; charset=UTF-8", cfPage, "upstream bad gateway", 502, true},
+		{"converted 503 html to gemini", FormatGemini, "text/html", htmlCTNoAngle, "upstream service unavailable", 503, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			c := &call{c: ctx, format: tc.format, rec: &core.UsageRecord{}}
+			defer c.closeErrorBodies()
+			body, err := c.readUpstreamError(strings.NewReader(tc.raw))
+			require.NoError(t, err)
+			e := &gwError{Status: 502, Code: codeUpstreamError, Raw: []byte(tc.raw)}
+			rt := &typeRoute{errorFormat: tc.format}
+			if tc.converting {
+				rt = &typeRoute{conv: &fakeConv{}, errorFormat: FormatOpenAI}
+				if tc.format == FormatOpenAI {
+					rt.errorFormat = FormatGemini
+				}
+			}
+			c.preserveHTTPError(e, tc.status, http.Header{"Content-Type": {tc.ct}}, body, rt)
+			require.False(t, e.RawResponse)
+			require.Empty(t, e.Raw)
+			writeError(ctx, tc.format, e)
+			require.Equal(t, tc.status, w.Code)
+			require.True(t, strings.HasPrefix(w.Header().Get("Content-Type"), "application/json"), w.Header().Get("Content-Type"))
+			require.NotContains(t, w.Body.String(), "chagpt-backend.prophey.ai")
+			require.NotContains(t, w.Body.String(), "<html")
+			require.Equal(t, tc.wantMsg, gjson.GetBytes(w.Body.Bytes(), "error.message").String())
+			// Internal admin usage log retains diagnostic text.
+			require.Contains(t, c.rec.ErrorMessage, "chagpt-backend.prophey.ai")
 		})
 	}
 }

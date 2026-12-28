@@ -68,8 +68,14 @@ pub(crate) fn header_map_trimmed(headers: &HeaderMap, name: &str) -> Option<Stri
         .map(ToString::to_string)
 }
 
-const FOREIGN_CLIENT_SDK_PREFIXES: &[&str] =
-    &["x-claude-", "anthropic-", "x-stainless-", "x-goog-"];
+const FOREIGN_CLIENT_SDK_PREFIXES: &[&str] = &[
+    "x-claude-",
+    "anthropic-",
+    "x-stainless-",
+    "x-goog-",
+    "cf-",
+    "x-forwarded-",
+];
 
 const BLOCKED_TRACE_AND_CORRELATION_HEADERS: &[&str] = &[
     "traceparent",
@@ -95,12 +101,13 @@ const BLOCKED_TRACE_AND_CORRELATION_HEADERS: &[&str] = &[
     "x-amzn-trace-id",
 ];
 
-/// True when `name` is a non-Codex foreign client SDK header (`x-claude-*`,
-/// `anthropic-*`, `x-stainless-*`, `x-goog-*`) or a downstream tracing,
-/// reverse-proxy IP, browser-language, or client/edge-correlation header
-/// (`BLOCKED_TRACE_AND_CORRELATION_HEADERS`). Bridge HTTP and WebSocket
-/// requests strip these before wire serialization so cross-protocol or failover
-/// sessions never leak downstream correlation headers to `chatgpt.com`.
+/// True when `name` is a non-Codex foreign client SDK or edge/proxy header
+/// (`x-claude-*`, `anthropic-*`, `x-stainless-*`, `x-goog-*`, `cf-*`,
+/// `x-forwarded-*`) or a downstream tracing, reverse-proxy IP, browser-language,
+/// or client/edge-correlation header (`BLOCKED_TRACE_AND_CORRELATION_HEADERS`).
+/// Bridge HTTP and WebSocket requests strip these before wire serialization so
+/// cross-protocol or failover sessions never leak downstream correlation headers
+/// to `chatgpt.com`.
 pub(crate) fn is_foreign_client_sdk_header(name: &str) -> bool {
     let trimmed = name.trim();
     FOREIGN_CLIENT_SDK_PREFIXES.iter().any(|p| {
@@ -448,8 +455,12 @@ mod tests {
             "cf-visitor",
             "CF-Visitor",
             "CF-Connecting-IP",
+            "cf-worker",
+            "CF-EW-Via",
             "Accept-Language",
             "X-Forwarded-For",
+            "x-forwarded-host",
+            "X-Forwarded-Proto",
             "X-Real-IP",
             "X-Client-IP",
             "True-Client-IP",
@@ -508,6 +519,15 @@ mod tests {
         for &blocked in BLOCKED_TRACE_AND_CORRELATION_HEADERS {
             headers.push((blocked.to_ascii_uppercase(), "leak-val".to_string()));
         }
+        let extra_prefix_blocked = [
+            "x-forwarded-host",
+            "x-forwarded-proto",
+            "cf-worker",
+            "cf-ew-via",
+        ];
+        for &blocked in &extra_prefix_blocked {
+            headers.push((blocked.to_ascii_uppercase(), "leak-val".to_string()));
+        }
 
         // 1. WebSocket bridge prepare() and build_handshake_headers().
         let ws_spec = HttpRequestSpec {
@@ -520,7 +540,10 @@ mod tests {
         };
         let prepared = prepare(&ws_spec).unwrap();
         let mut raw_map = HeaderMap::new();
-        for &blocked in BLOCKED_TRACE_AND_CORRELATION_HEADERS {
+        for &blocked in BLOCKED_TRACE_AND_CORRELATION_HEADERS
+            .iter()
+            .chain(extra_prefix_blocked.iter())
+        {
             assert!(!prepared.logical_headers.contains_key(blocked));
             raw_map.insert(
                 HeaderName::from_static(blocked),
@@ -532,7 +555,10 @@ mod tests {
             HeaderValue::from_static("th-1"),
         );
         let hs = build_handshake_headers(&raw_map, None);
-        for &blocked in BLOCKED_TRACE_AND_CORRELATION_HEADERS {
+        for &blocked in BLOCKED_TRACE_AND_CORRELATION_HEADERS
+            .iter()
+            .chain(extra_prefix_blocked.iter())
+        {
             assert!(!hs.contains_key(blocked));
         }
         assert_eq!(hs.get("thread-id").unwrap(), "th-1");
@@ -570,7 +596,10 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), 200);
         let wire_head = srv.await.unwrap().to_ascii_lowercase();
-        for &blocked in BLOCKED_TRACE_AND_CORRELATION_HEADERS {
+        for &blocked in BLOCKED_TRACE_AND_CORRELATION_HEADERS
+            .iter()
+            .chain(extra_prefix_blocked.iter())
+        {
             assert!(
                 !wire_head.contains(&format!("\r\n{blocked}:")),
                 "HTTP bridge leaked {blocked} on wire: {wire_head}"

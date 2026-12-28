@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -47,10 +46,10 @@ func TestManifestShape(t *testing.T) {
 	if m.Key != "codex" || m.Version != codex.Version || m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/runtime = %s %s %s (plugin version %s)", m.Key, m.Version, m.Runtime, codex.Version)
 	}
-	// Plugin protocol 4; the Go telemetry engine and shared KV state need
-	// HostService.SendPluginAccountRequest + ReadPluginAccount + KVCompareAndSwap,
-	// core >= 0.3.21.
-	if m.HostCompat != ">=0.3.21 <0.4.0" {
+	// Plugin protocol 4; the thin codex-hub adapter needs ticketless route fetches
+	// via ui.settings.upstreamFields + SendAccountRequest + ReadPluginAccount +
+	// KVCompareAndSwap, core >= 0.3.31.
+	if m.HostCompat != ">=0.3.31 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -70,12 +69,12 @@ func TestManifestShape(t *testing.T) {
 	if m.UI == nil || m.UI.Native == nil || m.UI.Native.Entry != "ui/native/entry.js" {
 		t.Fatalf("ui.native = %+v", m.UI)
 	}
-	// The settings (user_agent, originator) hold no secret: ui.settings.secrets masks nothing.
-	pluginsdktest.SettingsSecrets(t, manifestJSON)
-	if st := m.UI.Settings; st == nil || st.Mode != "native" || st.Component != "CodexSettings" || st.Page != "" {
+	pluginsdktest.SettingsSecrets(t, manifestJSON, manifest.SecretField{Path: []string{"hub_api_key"}, Credential: true})
+	if st := m.UI.Settings; st == nil || st.Mode != "native" || st.Component != "CodexSettings" || st.Page != "" ||
+		!slices.Equal(st.UpstreamFields, []string{"hub_base_url"}) {
 		t.Fatalf("ui.settings = %+v", st)
 	}
-	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppBroadcast, manifest.CapAppEvents}
+	wantCaps := []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppEvents}
 	var caps []string
 	for _, c := range m.Capabilities {
 		caps = append(caps, c.ID)
@@ -83,7 +82,8 @@ func TestManifestShape(t *testing.T) {
 	if !slices.Equal(caps, wantCaps) {
 		t.Fatalf("capabilities = %v, want %v", caps, wantCaps)
 	}
-	if m.Events == nil || !slices.Equal(m.Events.Subscribe, []string{"account.updated", "account.status_changed", "account.deleted"}) {
+	wantEvents := []string{"account.created", "account.updated", "account.status_changed", "account.deleted"}
+	if m.Events == nil || !slices.Equal(m.Events.Subscribe, wantEvents) {
 		t.Fatalf("events = %+v", m.Events)
 	}
 
@@ -110,11 +110,14 @@ func TestManifestShape(t *testing.T) {
 			t.Errorf("%s creationGroup/authMethodLabel = %q %v", at.ID, at.CreationGroup, at.AuthMethodLabel)
 		}
 		wantSettings := []string{"auto_reset_mode", "auto_reset_threshold_dir", "auto_reset_days", "auto_credits_mode"}
-		if !slices.Equal(at.SensitiveFields, []string{"access_token", "refresh_token", "id_token"}) || !slices.Equal(at.SettingsFields, wantSettings) {
-			t.Errorf("%s sensitive/settings = %v %v", at.ID, at.SensitiveFields, at.SettingsFields)
+		wantSensitive := []string{"account_api_key", "access_token", "refresh_token", "id_token"}
+		if len(at.UpstreamFields) != 0 ||
+			!slices.Equal(at.SensitiveFields, wantSensitive) ||
+			!slices.Equal(at.SettingsFields, wantSettings) {
+			t.Errorf("%s upstream/sensitive/settings = %v %v %v", at.ID, at.UpstreamFields, at.SensitiveFields, at.SettingsFields)
 		}
-		if at.Refresh == nil {
-			t.Errorf("%s must declare refresh", at.ID)
+		if at.Refresh != nil {
+			t.Errorf("%s must not declare core refresh in 0.9.0: %+v", at.ID, at.Refresh)
 		}
 		if len(at.DefaultModels) == 0 || !slices.Equal(at.DefaultModels, m.AccountTypes[0].DefaultModels) {
 			t.Errorf("%s default models = %v, want the same non-empty list for both types", at.ID, at.DefaultModels)
@@ -142,9 +145,8 @@ func TestManifestShape(t *testing.T) {
 			t.Fatalf("%s platforms = %+v", at.ID, at.Platforms)
 		}
 		ap := at.Platforms[0]
-		// PassHeaders lists the official Codex inbound headers the plugin salts,
-		// validates, or explicitly clears via Upstream.RemoveHeader; x-codex-turn-state
-		// is account-bound so failover drops it on another account (CONTRACTS §141.4).
+		// PassHeaders lists the inbound client headers forwarded to codex-hub;
+		// x-codex-turn-state is account-bound so failover drops it on another account (CONTRACTS §141.4).
 		wantEndpoints := []string{"responses", "responses_websocket", "images_generations", "images_edits"}
 		if ap.Platform != codex.PlatformID || !slices.Equal(ap.Endpoints, wantEndpoints) ||
 			ap.Answer != manifest.AnswerPassthrough || len(ap.AnswerByEndpoint) != 0 ||
@@ -155,7 +157,7 @@ func TestManifestShape(t *testing.T) {
 		// Messages, Gemini and chat completions are served through a
 		// conversion to Responses on a new account by default; images
 		// (generations and edits, one protocol) are served natively on
-		// /backend-api/codex/images/{generations,edits} for gpt-image-2.
+		// /v1/images/{generations,edits} via codex-hub for gpt-image-2.
 		if !slices.Equal(at.SuggestedProtocols, []string{"anthropic.messages", "gemini.generate", "openai.chat"}) ||
 			!reflect.DeepEqual(at.SuggestedModelProtocols, []manifest.ModelProtocolRule{{Models: []string{"gpt-image-2"}, Protocols: []string{"openai.images"}}}) ||
 			len(at.ConversionOptions) != 0 {
@@ -179,59 +181,55 @@ func TestManifestShape(t *testing.T) {
 		perms[perm.ID] = perm
 	}
 	// No account grant: the plugin receives its own accounts (CONTRACTS §124).
-	for _, id := range []string{"platform.register", "accounts.auto_state", "kv", "lock", "broadcast", "events", "routes.admin", "ui.native", "exec", "net.direct"} {
+	wantPermIDs := []string{"platform.register", "accounts.auto_state", "kv", "lock", "events", "routes.admin", "ui.native"}
+	for _, id := range wantPermIDs {
 		if _, ok := perms[id]; !ok {
 			t.Errorf("host permission %s missing", id)
 		}
 	}
-	if _, ok := perms["net"]; ok {
-		t.Errorf("platform plugin must not declare plain net: %+v", perms["net"])
+	for _, forbidden := range []string{"net", "net.direct", "exec", "broadcast"} {
+		if _, ok := perms[forbidden]; ok {
+			t.Errorf("forbidden host permission %s declared: %+v", forbidden, perms[forbidden])
+		}
 	}
-	if len(perms) != 10 {
+	if len(perms) != len(wantPermIDs) {
 		t.Errorf("host permissions = %v", perms)
 	}
-	if evSub, ok := check.StringList(perms["events"].Scope, "subscribe"); !ok || !slices.Equal(evSub, []string{"account.updated", "account.status_changed", "account.deleted"}) {
+	if evSub, ok := check.StringList(perms["events"].Scope, "subscribe"); !ok || !slices.Equal(evSub, wantEvents) {
 		t.Errorf("events scope = %v", perms["events"].Scope)
 	}
 	if c := perms["accounts.auto_state"]; c.Scope["types"] != "own" || len(c.Scope) != 1 {
 		t.Errorf("accounts.auto_state scope = %v", c.Scope)
 	}
-	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-codex-cli"}) {
-		t.Errorf("exec scope = %v", perms["exec"].Scope)
-	}
-	if len(perms["net.direct"].Scope) != 0 {
-		t.Errorf("net.direct scope = %v, want none", perms["net.direct"].Scope)
-	}
-	if !slices.Equal(m.ExternalServices, []string{"auth.openai.com", "chatgpt.com", "ab.chatgpt.com"}) {
-		t.Errorf("externalServices = %v", m.ExternalServices)
+	if len(m.ExternalServices) != 0 {
+		t.Errorf("externalServices = %v, want empty", m.ExternalServices)
 	}
 
-	// Route path -> permission: authorization routes, then the usage reset
-	// routes (docs/PLUGIN-CODEX.md §10), then the default User-Agent the
-	// agent freeze reads (§47.4). The reset routes act on accounts the
-	// core checks the caller may act on (consume through its account action);
-	// the subscription summary (§54) only reads accounts the caller may read.
 	wantRoutes := []struct {
 		method, path, permission string
 		accounts                 *manifest.RouteAccounts
 	}{
-		{http.MethodPost, "/auth/device/start", "codex:manage", nil}, {http.MethodPost, "/auth/device/poll", "codex:manage", nil},
-		{http.MethodPost, "/auth/codex/start", "codex:manage", nil}, {http.MethodPost, "/auth/codex/exchange", "codex:manage", nil},
+		{http.MethodPost, codex.HubTestPath, "codex:manage", nil},
+		{http.MethodGet, codex.HubSettingsRoutePath, "codex:view", nil},
+		{http.MethodPut, codex.HubSettingsRoutePath, "codex:manage", nil},
+		{http.MethodGet, codex.DefaultAgentPath, "codex:manage", nil},
+		{http.MethodPost, codex.AccountRemotePath, "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_id"}}},
+		{http.MethodPost, "/auth/device/start", "codex:manage", nil},
+		{http.MethodPost, "/auth/device/poll", "codex:manage", nil},
+		{http.MethodPost, "/auth/codex/start", "codex:manage", nil},
+		{http.MethodPost, "/auth/codex/exchange", "codex:manage", nil},
+		{http.MethodPost, codex.KeyVerifyPath, "codex:manage", nil},
 		{http.MethodPost, "/reset-credits/list", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{"body:account_id"}}},
 		{http.MethodPost, "/reset-credits/consume", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{manifest.AccountActionIDs}}},
 		{http.MethodPost, "/reset-credits/summary", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodPost, "/subscription/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodGet, "/automation/defaults", "codex:view", nil},
 		{http.MethodPost, "/automation/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
-		{http.MethodGet, codex.DefaultAgentPath, "codex:manage", nil},
 	}
 	if len(m.Routes) != len(wantRoutes) {
 		t.Fatalf("routes = %+v", m.Routes)
 	}
-	// A fake issuer: no route may reach the real one.
-	issuer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
-	defer issuer.Close()
-	p, err := codex.NewWithEndpoints(codex.Endpoints{Auth: issuer.URL, ChatGPT: issuer.URL}, manifestJSON)
+	p, err := codex.New(manifestJSON)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,8 +304,6 @@ var codexQuotaEvents = []manifest.QuotaEvent{{Type: "codex.rate_limits", Windows
 
 // TestManifestServes runs the plugin with its embedded manifest.
 func TestManifestServes(t *testing.T) {
-	t.Setenv("SUB2API_PLUGIN_BIN_DIR", "")
-	t.Setenv("SUB2API_CODEX_CLI", "")
 	p, err := codex.New(manifestJSON)
 	if err != nil {
 		t.Fatal(err)
@@ -316,13 +312,10 @@ func TestManifestServes(t *testing.T) {
 	if h.Info.GetPluginKey() != "codex" {
 		t.Fatalf("info = %v", h.Info)
 	}
-	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppBroadcast, manifest.CapAppEvents} {
+	for _, c := range []string{manifest.CapPlatformAdapter, manifest.CapPlatformWebSocket, manifest.CapHTTPRoutes, manifest.CapAppEvents} {
 		if !slices.Contains(h.Info.GetCapabilities(), c) {
 			t.Errorf("capability %s missing from %v", c, h.Info.GetCapabilities())
 		}
-	}
-	if got := p.UpstreamTransport(); got != nil {
-		t.Fatalf("UpstreamTransport() = %v, want nil without exec env", got)
 	}
 	if health, err := p.Health(context.Background()); err != nil || !health.GetHealthy() {
 		t.Fatalf("Health() = %v, %v; want healthy", health, err)
@@ -340,7 +333,7 @@ func packageFiles(t *testing.T) map[string][]byte {
 			return err
 		case p == ".":
 			return nil
-		case strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules":
+		case strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" || d.Name() == "codex-hub":
 			if d.IsDir() {
 				return filepath.SkipDir
 			}

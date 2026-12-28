@@ -90,9 +90,9 @@ describe('extra_protocols in the mock', () => {
   })
 
   it('opens none on an account created without the field', async () => {
-    const created = await call('POST', '/accounts', { name: 'conv-new', plugin_key: 'codex', type: 'codex_oauth', credentials: { access_token: 'a', refresh_token: 'r', id_token: 'i' } }, admin)
-    if (created.status === 200) expect(created.body.data.extra_protocols).toEqual([])
-    else expect(fields(created)?.some(f => f.startsWith('extra_protocols'))).toBe(false)
+    const created = await call('POST', '/accounts', { name: 'conv-new', plugin_key: 'codex', type: 'codex_oauth', credentials: { account_api_key: 'cxh_ak_test' } }, admin)
+    expect(created.status).toBe(200)
+    expect(created.body.data.extra_protocols).toEqual([])
   })
 })
 

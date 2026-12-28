@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
@@ -49,426 +48,115 @@ func TestPersonaPackageStrictDependencyDAG(t *testing.T) {
 	}
 }
 
-func TestP01StrictOTelTagValidationRejectsCommas(t *testing.T) {
-	if !IsValidOTelMetricName("codex.cloud_config_bundle.fetch_final") {
-		t.Fatal("expected valid metric name")
-	}
-	for _, badMetric := range []string{"", "codex/metric", "codex:metric", "codex,metric"} {
-		if IsValidOTelMetricName(badMetric) {
-			t.Fatalf("IsValidOTelMetricName(%q) must be false", badMetric)
-		}
-	}
-
-	validKeys := []string{"app.version", "bundle_shape", "path/segment+v1", "a_b-c.1"}
-	for _, k := range validKeys {
-		if !IsValidOTelTagKey(k) {
-			t.Fatalf("IsValidOTelTagKey(%q) = false, want true", k)
-		}
-	}
-	invalidKeys := []string{"", "tag:key", "tag,key", "tag key", "非ASCII"}
-	for _, k := range invalidKeys {
-		if IsValidOTelTagKey(k) {
-			t.Fatalf("IsValidOTelTagKey(%q) = true, want false", k)
-		}
-	}
-
-	validValues := []string{
-		"0.179.0-alpha.1+internal",
-		"subagent_thread_spawn_abc_d1",
-		"https://chatgpt.com/backend-api",
-		"enterprise_config",
-		"80-119",
-	}
-	for _, v := range validValues {
-		if !IsValidOTelTagValue(v) {
-			t.Fatalf("IsValidOTelTagValue(%q) = false, want true", v)
-		}
-	}
-
-	// [P0-1] Comma ',' backdoor MUST be strictly rejected!
-	invalidValues := []string{
-		"", ",", "enterprise_config,enterprise_requirements", "a,b",
-		"Codex Desktop", "val\n", "val;other", "中文",
-	}
-	for _, v := range invalidValues {
-		if IsValidOTelTagValue(v) {
-			t.Fatalf("IsValidOTelTagValue(%q) = true, want strict false ([P0-1])", v)
-		}
-	}
-}
-
-func TestP1F2FirstPartyOriginatorsAndUserAgentAutoUpgrade(t *testing.T) {
-	firstParty := []string{
-		"codex-tui", "Codex Desktop", "codex_cli_rs", "codex_vscode",
-		"codex_exec", "codex_atlas", "codex_chatgpt_desktop", "Codex CLI",
-	}
-	for _, orig := range firstParty {
-		if !IsFirstPartyOriginator(orig) {
-			t.Fatalf("IsFirstPartyOriginator(%q) = false, want true ([P1] F-2)", orig)
-		}
-	}
-	for _, nonFP := range []string{"", "sup2api-codex", "curl", "codex_custom_fork", "Codex "} {
-		if IsFirstPartyOriginator(nonFP) {
-			t.Fatalf("IsFirstPartyOriginator(%q) = true, want false", nonFP)
-		}
-	}
-
-	cases := []struct {
-		name     string
-		acctUA   string
-		acctOrig string
-		pinned   bool
-		setUA    string
-		setOrig  string
-		wantUA   string
-		wantOrig string
+func TestNormalizeBaseURLAndParseSettings(t *testing.T) {
+	urlCases := []struct {
+		in, want string
+		wantErr  bool
 	}{
-		{
-			name:     "built-in deterministic default",
-			wantUA:   DefaultUserAgent,
-			wantOrig: DefaultOriginator,
-		},
-		{
-			name:     "codex_exec 0.178.0 auto-upgrades to 0.180.0 and keeps Originator codex_exec",
-			acctUA:   "codex_exec/0.178.0 (Ubuntu 24.4.0; x86_64) dumb",
-			wantUA:   "codex_exec/0.180.0 (Ubuntu 24.4.0; x86_64) dumb",
-			wantOrig: "codex_exec",
-		},
-		{
-			name:     "codex_exec pinned keeps 0.178.0 and still resolves Originator codex_exec",
-			acctUA:   "codex_exec/0.178.0 (Ubuntu 24.4.0; x86_64) dumb",
-			pinned:   true,
-			wantUA:   "codex_exec/0.178.0 (Ubuntu 24.4.0; x86_64) dumb",
-			wantOrig: "codex_exec",
-		},
-		{
-			name:     "codex_atlas 0.177.3 upgrades both prefix and matching suffix",
-			acctUA:   "codex_atlas/0.177.3 (Mac OS 15.3.0; arm64) unknown (codex_atlas; 0.177.3)",
-			wantUA:   "codex_atlas/0.180.0 (Mac OS 15.3.0; arm64) unknown (codex_atlas; 0.180.0)",
-			wantOrig: "codex_atlas",
-		},
-		{
-			name:     "codex_chatgpt_desktop 0.178.0 upgrades and derives originator",
-			acctUA:   "codex_chatgpt_desktop/0.178.0 (Mac OS 15.3.0; arm64) unknown",
-			wantUA:   "codex_chatgpt_desktop/0.180.0 (Mac OS 15.3.0; arm64) unknown",
-			wantOrig: "codex_chatgpt_desktop",
-		},
-		{
-			name:     "Codex CLI 0.178.0-alpha.2 prerelease upgrades and derives originator",
-			acctUA:   "Codex CLI/0.178.0-alpha.2 (Ubuntu 24.4.0; x86_64) xterm-256color",
-			wantUA:   "Codex CLI/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color",
-			wantOrig: "Codex CLI",
-		},
-		{
-			name:     "Codex Desktop preserves CalVer suffix",
-			acctUA:   "Codex Desktop/0.177.3 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
-			wantUA:   "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
-			wantOrig: "Codex Desktop",
-		},
-		{
-			name:     "settings codex_exec upgrades and derives originator when account unset",
-			setUA:    "codex_exec/0.176.0 (Debian 13.0.0; x86_64) xterm-256color",
-			wantUA:   "codex_exec/0.180.0 (Debian 13.0.0; x86_64) xterm-256color",
-			wantOrig: "codex_exec",
-		},
-		{
-			name:     "legacy codex_cli_rs originator ignored when UA moved to default Desktop",
-			acctOrig: "codex_cli_rs",
-			wantUA:   DefaultUserAgent,
-			wantOrig: DefaultOriginator,
-		},
-		{
-			name:     "legacy codex-tui originator ignored when UA moved to default Desktop",
-			acctOrig: "codex-tui",
-			wantUA:   DefaultUserAgent,
-			wantOrig: DefaultOriginator,
-		},
-		{
-			name:     "explicit codex-tui UA preserves codex-tui originator and upgrades to 0.180.0",
-			acctUA:   "codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)",
-			acctOrig: "codex-tui",
-			wantUA:   "codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)",
-			wantOrig: "codex-tui",
-		},
+		{"", "", false},
+		{"   ", "", false},
+		{"51.81.184.226:18900", "http://51.81.184.226:18900", false},
+		{" 127.0.0.1:18900/ ", "http://127.0.0.1:18900", false},
+		{"[::1]:18900", "http://[::1]:18900", false},
+		{"127.0.0.1", "http://127.0.0.1", false},
+		{"localhost", "http://localhost", false},
+		{"hub.localhost", "http://hub.localhost", false},
+		{"codex-hub.internal:18900", "http://codex-hub.internal:18900", false},
+		{"chagpt-backend.prophey.ai", "https://chagpt-backend.prophey.ai", false},
+		{" chagpt-backend.prophey.ai/sub/ ", "https://chagpt-backend.prophey.ai/sub", false},
+		{"HTTPS://Codex-Hub.Example.COM:8443/sub/", "https://Codex-Hub.Example.COM:8443/sub", false},
+		{"ftp://127.0.0.1:18900", "", true},
+		{"http://user:pass@127.0.0.1:18900", "", true},
+		{"http://127.0.0.1:99999", "", true},
+		{"http://127.0.0.1:18900?x=1", "", true},
+		{"http://127.0.0.1:18900#frag", "", true},
+		{"127.0.0.1 :18900", "", true},
 	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := ResolveAgent(tc.acctUA, tc.acctOrig, tc.pinned, tc.setUA, tc.setOrig)
-			if got.UserAgent != tc.wantUA || got.Originator != tc.wantOrig {
-				t.Fatalf("ResolveAgent() = %+v, want UA=%q Orig=%q", got, tc.wantUA, tc.wantOrig)
+	for _, tc := range urlCases {
+		got, err := NormalizeBaseURL(tc.in)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("NormalizeBaseURL(%q) = %q, expected error", tc.in, got)
 			}
-			hdrs := got.SetHeaders(nil)
-			if hdrs["User-Agent"] != tc.wantUA || hdrs["Originator"] != tc.wantOrig {
-				t.Fatalf("SetHeaders() = %v", hdrs)
-			}
-		})
-	}
-}
-
-func TestP22TelemetrySpecExplicitAppServerClientAndSources(t *testing.T) {
-	specs := []struct {
-		orig       string
-		client     string
-		wantSvc    string
-		wantProc   string
-		wantClient string
-		wantRPC    string
-		wantBase   string
-		wantOTLP   string
-	}{
-		{"codex-tui", "codex-tui", "codex-app-server", "codex-app-server", "codex-tui", "websocket", "cli", "vscode"},
-		{"Codex Desktop", "Codex Desktop", "codex-app-server", "codex-app-server", "Codex Desktop", "stdio", "vscode", "vscode"},
-		{"codex_vscode", "", "codex-app-server", "codex-app-server", "codex_vscode", "stdio", "vscode", "vscode"},
-		{"codex_exec", "", "codex_exec", "codex_exec", "codex_exec", "in_process", "exec", "exec"},
-		{"codex_cli_rs", "", "codex_cli_rs", "codex_cli_rs", "codex_cli_rs", "in_process", "exec", "exec"},
-		{"codex_mcp_server", "", "codex_cli_rs", "codex_mcp_server", "codex_mcp_server", "in_process", "mcp", "mcp"},
-		{"", "", "codex-app-server", "codex-app-server", "codex-tui", "websocket", "cli", "vscode"},
-	}
-	for _, tc := range specs {
-		sp := ResolvePersonaTelemetrySpec(tc.orig, tc.client)
-		if sp.AppServerClient == "" {
-			t.Fatalf("ResolvePersonaTelemetrySpec(%q, %q) returned empty AppServerClient ([P2-2])", tc.orig, tc.client)
+			continue
 		}
-		if sp.OTLPServiceName != tc.wantSvc || sp.ProcessStartOriginator != tc.wantProc ||
-			sp.AppServerClient != tc.wantClient || sp.RPCTransport != tc.wantRPC ||
-			sp.BaseSessionSource != tc.wantBase || sp.OTLPSessionSource != tc.wantOTLP {
-			t.Fatalf("ResolvePersonaTelemetrySpec(%q, %q) = %+v", tc.orig, tc.client, sp)
+		if err != nil || got != tc.want {
+			t.Fatalf("NormalizeBaseURL(%q) = (%q, %v), want (%q, nil)", tc.in, got, err, tc.want)
 		}
 	}
 
-	desktopDefaultPersona := ResolvePersona(DefaultUserAgent, DefaultOriginator, OfficialVersion)
-	if desktopDefaultPersona.RuntimeOS != "macos" || desktopDefaultPersona.Sandbox != "seatbelt" || desktopDefaultPersona.RPCTransport != "stdio" {
-		t.Fatalf("default MacOS Desktop Persona = %+v", desktopDefaultPersona)
-	}
-	tuiPersona := ResolvePersona(FormatCodexUserAgent(TUIOriginator, "Ubuntu 24.4.0", "x86_64", "xterm-256color"), TUIOriginator, OfficialVersion)
-	execPersona := ResolvePersona("codex_exec/0.179.0 (Ubuntu 24.4.0; x86_64) dumb", "codex_exec", OfficialVersion)
-	mcpPersona := ResolvePersona("codex_mcp_server/0.179.0 (Ubuntu 24.4.0; x86_64) dumb", "codex_mcp_server", OfficialVersion)
-	for _, inboundSrc := range []string{"", "user", "cli", "exec", "vscode", "mcp"} {
-		if got := ResolveOTLPSessionSourceWithDepth(tuiPersona, inboundSrc, "", "", false, 1); got != "vscode" {
-			t.Fatalf("TUI root OTLP session_source(%q) = %q, want locked vscode", inboundSrc, got)
-		}
-		if got := ResolveOTLPSessionSourceWithDepth(execPersona, inboundSrc, "", "", false, 1); got != "exec" {
-			t.Fatalf("exec root OTLP session_source(%q) = %q, want locked exec", inboundSrc, got)
-		}
-		if got := ResolveOTLPSessionSourceWithDepth(mcpPersona, inboundSrc, "", "", false, 1); got != "mcp" {
-			t.Fatalf("mcp root OTLP session_source(%q) = %q, want locked mcp", inboundSrc, got)
-		}
-	}
-	if got := ResolveOTLPSessionSourceWithDepth(tuiPersona, "subagent", "thread_spawn", "019c0000-0000-7000-8000-000000000001", true, 2); got != "subagent_thread_spawn_019c0000-0000-7000-8000-000000000001_d2" {
-		t.Fatalf("nested subagent session_source = %q", got)
-	}
-	if got := ResolveOTLPSessionSource(tuiPersona, "", "guardian", "", false); got != "internal_guardian" {
-		t.Fatalf("guardian session_source = %q", got)
+	s, norm, err := ParseAndValidateSettings([]byte(`{}`))
+	if err != nil || norm != nil || !s.EffectiveNativeWebSocket() {
+		t.Fatalf("empty settings: s=%+v norm=%s err=%v", s, norm, err)
 	}
 
-	if ts := ResolveAnalyticsThreadSource("", "", false); ts == nil || *ts != "user" {
-		t.Fatalf("root thread_source = %v, want user", ts)
+	// Bare host:port normalizes to http://host:port so SettingsAddressHosts and URL building both succeed.
+	sNorm, normJSON, err := ParseAndValidateSettings([]byte(`{
+		"hub_base_url": " 51.81.184.226:18900/ ",
+		"hub_api_key": " cxh_adm_123456 ",
+		"native_websocket_enabled": false
+	}`))
+	if err != nil {
+		t.Fatalf("ParseAndValidateSettings: %v", err)
 	}
-	if sub := ResolveAnalyticsSubagentSource("", "", false); sub != nil {
-		t.Fatalf("root subagent_source = %v, want nil", *sub)
+	if sNorm.HubBaseURL != "http://51.81.184.226:18900" || sNorm.HubAPIKey != "cxh_adm_123456" || sNorm.EffectiveNativeWebSocket() {
+		t.Fatalf("normalized settings mismatch: %+v", sNorm)
 	}
-	if ts := ResolveAnalyticsThreadSource("", "review", true); ts == nil || *ts != "subagent" {
-		t.Fatalf("review thread_source = %v, want subagent", ts)
+	if !strings.Contains(string(normJSON), `"hub_base_url":"http://51.81.184.226:18900"`) {
+		t.Fatalf("expected normalized JSON with http:// scheme, got %s", normJSON)
 	}
-	if sub := ResolveAnalyticsSubagentSource("", "review", true); sub == nil || *sub != "review" {
-		t.Fatalf("review subagent_source = %v, want review", sub)
-	}
-	if sub := ResolveAnalyticsSubagentSource("", "memory_consolidation", false); sub != nil {
-		t.Fatalf("internal memory_consolidation subagent_source = %v, want nil", *sub)
-	}
-	if trig := ResolveAnalyticsTurnTrigger(tuiPersona, false, "", "user"); trig == nil || *trig != "user" {
-		t.Fatalf("TUI turn_trigger = %v, want user", trig)
-	}
-	if wk := ResolveAnalyticsWorkspaceKind(tuiPersona, false, "", "user"); wk == nil || *wk != "projectless" {
-		t.Fatalf("TUI workspace_kind = %v, want projectless", wk)
-	}
-}
 
-func TestParseAndValidateSettings(t *testing.T) {
+	// Legacy 0.8.x settings stored in plugins.config_enc (e.g. {"native_websocket": false, "user_agent": "..."})
+	// map native_websocket -> native_websocket_enabled while preserving all 0.8.15 wire/pool settings!
+	sLegacy, legacyNorm, err := ParseAndValidateSettings([]byte(`{
+		"native_websocket": false,
+		"user_agent": "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)",
+		"originator": "Codex Desktop",
+		"session_pool_size": 12,
+		"session_ttl_minutes": 180,
+		"turn_pool_size": 128,
+		"turn_ttl_minutes": 30,
+		"ws_max_connections": 64,
+		"telemetry_enabled": false,
+		"encrypted_rectify_enabled": false
+	}`))
+	if err != nil {
+		t.Fatalf("legacy 0.8.x settings failed validation: %v", err)
+	}
+	if sLegacy.EffectiveNativeWebSocket() ||
+		sLegacy.SessionPoolSize != 12 || sLegacy.SessionTTLMinutes != 180 ||
+		sLegacy.TurnPoolSize != 128 || sLegacy.TurnTTLMinutes != 30 ||
+		sLegacy.WSMaxConnections != 64 ||
+		sLegacy.EffectiveTelemetryEnabled() || sLegacy.EffectiveEncryptedRectifyEnabled() ||
+		!strings.Contains(string(legacyNorm), `"user_agent"`) ||
+		strings.Contains(string(legacyNorm), `"native_websocket":`) {
+		t.Fatalf("legacy settings migration mismatch: s=%+v norm=%s", sLegacy, legacyNorm)
+	}
+	defAg := DefaultSettings().ResolveDefaultAgent()
+	if defAg.UserAgent != DefaultUserAgent || defAg.Originator != DefaultOriginator {
+		t.Fatalf("ResolveDefaultAgent() = %+v, want (%q, %q)", defAg, DefaultUserAgent, DefaultOriginator)
+	}
+	hubPayload := sLegacy.HubSettingsPayload()
+	if hubPayload["turn_pool_size"] != 128 || hubPayload["native_websocket_enabled"] != false || hubPayload["telemetry_enabled"] != false {
+		t.Fatalf("HubSettingsPayload() mismatch: %+v", hubPayload)
+	}
+
 	refused := []struct{ raw, field, code string }{
-		{`{"user_agent":"a\nb"}`, "user_agent", "pattern"},
-		{`{"user_agent":"a\u0000"}`, "user_agent", "pattern"},
-		{`{"originator":"x\u007f"}`, "originator", "pattern"},
-		{`{"originator":"x\u001f"}`, "originator", "pattern"},
-		{`{"user_agent":1}`, "user_agent", "type"},
-		{`{"originator":null}`, "originator", "type"},
-		{`{"user-agent":"x"}`, "user-agent", "unknown"},
 		{`[1]`, "", "invalid_json"},
 		{`null`, "", "invalid_json"},
-		{`{"session_pool_size":-1}`, "session_pool_size", "minimum"},
-		{`{"session_pool_size":65}`, "session_pool_size", "maximum"},
-		{`{"session_pool_size":1.5}`, "session_pool_size", "type"},
-		{`{"session_ttl_minutes":4}`, "session_ttl_minutes", "minimum"},
-		{`{"turn_ttl_minutes":0}`, "turn_ttl_minutes", "minimum"},
-		{`{"ws_max_connections":0}`, "ws_max_connections", "minimum"},
-		{`{"ws_max_connections":1025}`, "ws_max_connections", "maximum"},
-		{`{"telemetry_enabled":"true"}`, "telemetry_enabled", "type"},
-		{`{"encrypted_rectify_enabled":"true"}`, "encrypted_rectify_enabled", "type"},
-		{`{"encrypted_rectify_enabled":1}`, "encrypted_rectify_enabled", "type"},
-		{`{"encrypted_rectify_enabled":null}`, "encrypted_rectify_enabled", "type"},
+		{`{"unknown_key":"x"}`, "unknown_key", "unknown"},
+		{`{"hub_base_url":"ftp://hub.local"}`, "hub_base_url", "invalid_url"},
+		{`{"hub_api_key":"bad key"}`, "hub_api_key", "pattern"},
+		{`{"hub_api_key":"bad\nkey"}`, "hub_api_key", "pattern"},
+		{`{"native_websocket_enabled":"true"}`, "native_websocket_enabled", "type"},
+		{`{"turn_pool_size":129}`, "turn_pool_size", "maximum"},
+		{`{"user_agent":"bad\nua"}`, "user_agent", "pattern"},
 	}
 	for _, tc := range refused {
 		_, _, err := ParseAndValidateSettings([]byte(tc.raw))
 		fe, ok := pluginsdk.AsFieldErrors(err)
 		if !ok || len(fe) != 1 || fe[0].GetField() != tc.field || fe[0].GetCode() != tc.code {
 			t.Fatalf("%s: got err=%v (fe=%v), want field=%q code=%q", tc.raw, err, fe, tc.field, tc.code)
-		}
-	}
-
-	s, norm, err := ParseAndValidateSettings([]byte(`{}`))
-	if err != nil || norm != nil {
-		t.Fatalf("empty settings: err=%v norm=%s", err, norm)
-	}
-	if !s.EffectiveNativeWebSocket() || !s.EffectiveTelemetryEnabled() || s.EffectiveWSMaxConnections() != codexprim.DefaultWSMaxConnections {
-		t.Fatalf("default settings mismatch: %+v", s)
-	}
-
-	sTrim, normTrim, err := ParseAndValidateSettings([]byte(`{"user_agent":"UA/1 (Debian 13.0.0; x86_64) xterm\n","originator":" o\r\n"}`))
-	if err != nil {
-		t.Fatalf("trimmed settings err: %v", err)
-	}
-	if string(normTrim) != `{"originator":"o","user_agent":"UA/1 (Debian 13.0.0; x86_64) xterm"}` {
-		t.Fatalf("normalized JSON = %s", normTrim)
-	}
-	if sTrim.UserAgent != "UA/1 (Debian 13.0.0; x86_64) xterm" || sTrim.Originator != "o" {
-		t.Fatalf("trimmed Settings = %+v", sTrim)
-	}
-}
-
-func TestEncryptedRectifySetting(t *testing.T) {
-	if !(*Settings)(nil).EffectiveEncryptedRectifyEnabled() || !DefaultSettings().EffectiveEncryptedRectifyEnabled() {
-		t.Fatal("encrypted rectify must default to on")
-	}
-	for _, tc := range []struct {
-		raw, norm string
-		want      bool
-	}{
-		{`{}`, "", true},
-		{`{"telemetry_enabled":false}`, "", true},
-		{`{"encrypted_rectify_enabled":true}`, "", true},
-		{`{"encrypted_rectify_enabled":false}`, "", false},
-		// Normalizing other settings neither adds the key nor changes its value.
-		{`{"originator":" o "}`, `{"originator":"o"}`, true},
-		{`{"originator":" o ","encrypted_rectify_enabled":false}`, `{"encrypted_rectify_enabled":false,"originator":"o"}`, false},
-	} {
-		s, norm, err := ParseAndValidateSettings([]byte(tc.raw))
-		if err != nil {
-			t.Fatalf("%s: %v", tc.raw, err)
-		}
-		if got := s.EffectiveEncryptedRectifyEnabled(); got != tc.want || string(norm) != tc.norm {
-			t.Errorf("%s: enabled=%v norm=%s, want %v %s", tc.raw, got, norm, tc.want, tc.norm)
-		}
-	}
-}
-
-func TestPersonaOSInfoAndPlanCatalog(t *testing.T) {
-	if FormatDesktopUserAgent("Mac OS 15.7.1", "arm64", "unknown") != DefaultUserAgent {
-		t.Fatalf("DefaultUserAgent mismatch: %q", DefaultUserAgent)
-	}
-	if FormatCodexUserAgent(TUIOriginator, "Ubuntu 24.4.0", "x86_64", "xterm-256color") != "codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)" {
-		t.Fatalf("FormatCodexUserAgent TUI mismatch")
-	}
-	if IsLegacyDefaultUserAgent(DefaultUserAgent) {
-		t.Fatal("DefaultUserAgent must not be treated as legacy")
-	}
-	legacies := LegacyDefaultUserAgents()
-	if len(legacies) == 0 || !IsLegacyDefaultUserAgent(legacies[0]) {
-		t.Fatalf("expected legacy default User-Agents to be detected")
-	}
-
-	if got := OSInfoVersion("24.04"); got != "24.4.0" {
-		t.Fatalf("OSInfoVersion(24.04) = %q", got)
-	}
-	lbl, ok := OSInfoFromReleaseFiles(func(p string) (string, bool) {
-		if p == "/etc/os-release" {
-			return "ID=debian\nVERSION_ID=\"13\"\n", true
-		}
-		return "", false
-	}, false)
-	if !ok || lbl != "Debian 13.0.0" {
-		t.Fatalf("OSInfoFromReleaseFiles = (%q, %v)", lbl, ok)
-	}
-
-	term := DetectTerminalFrom(func(k string) (string, bool) {
-		m := map[string]string{"TERM_PROGRAM": "tmux", "WT_SESSION": "1"}
-		v, exists := m[k]
-		return v, exists
-	})
-	if term != "WindowsTerminal" {
-		t.Fatalf("DetectTerminalFrom = %q, want WindowsTerminal", term)
-	}
-
-	desktopP := ResolvePersona("Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)", "", "0.180.0")
-	if desktopP.RuntimeArch() != "aarch64" || desktopP.SubagentOriginatorTag() != "other" || desktopP.OtelOS != "Mac_OS" ||
-		!desktopP.NeedsRustlsHTTP() || desktopP.TLSProfile() != "rustls" || desktopP.StatsigWindowType() != "app-server" || desktopP.StatsigLocale() != "en-US" {
-		t.Fatalf("Desktop Persona = %+v (subagentTag=%q)", desktopP, desktopP.SubagentOriginatorTag())
-	}
-	linuxTuiP := ResolvePersona("codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)", "codex-tui", "0.180.0")
-	if linuxTuiP.NeedsRustlsHTTP() || linuxTuiP.TLSProfile() != "native" || linuxTuiP.StatsigWindowType() != "tui" {
-		t.Fatalf("Linux TUI Persona = %+v", linuxTuiP)
-	}
-	execP := ResolvePersona("codex_exec/0.180.0 (Windows 10.0.26100; x86_64) WindowsTerminal", "codex_exec", "0.180.0")
-	if !execP.NeedsRustlsHTTP() || execP.TLSProfile() != "rustls" || execP.StatsigWindowType() != "exec" {
-		t.Fatalf("Windows exec Persona = %+v", execP)
-	}
-	if SubagentOriginatorTag("codex_exec") != "codex_exec" {
-		t.Fatalf("SubagentOriginatorTag(codex_exec) = %q", SubagentOriginatorTag("codex_exec"))
-	}
-
-	managed := []string{
-		"business", "ent26", "hc_consumption", "law", "finserv",
-		"enterprise_cbp_automation", "enterprise_cbp_usage_based",
-		"enterprise", "HC", "edu", "Education", "edu_plus", "edu_pro", "sci", "sci_plus",
-	}
-	for _, pl := range managed {
-		if !IsManagedConfigPlan(pl) {
-			t.Fatalf("IsManagedConfigPlan(%q) = false, want true", pl)
-		}
-	}
-	for _, pl := range []string{"", "free", "go", "plus", "pro", "prolite", "promax", "team", "self_serve_business_prolite", "self_serve_business_usage_based"} {
-		if IsManagedConfigPlan(pl) {
-			t.Fatalf("IsManagedConfigPlan(%q) = true, want false", pl)
-		}
-	}
-}
-
-func TestMacOSDesktopDefaultAndMultiOSPresets(t *testing.T) {
-	resolved := ResolveAgent("", "", false, "", "")
-	if resolved.UserAgent != DefaultUserAgent || resolved.Originator != DefaultOriginator {
-		t.Fatalf("empty-UA ResolveAgent mismatch: %+v", resolved)
-	}
-	for _, tc := range []struct {
-		ua, orig, wantOS, wantSB, wantRPC string
-	}{
-		{DefaultUserAgent, DefaultOriginator, "macos", "seatbelt", "stdio"},
-		{"codex-tui/0.179.0 (Mac OS 15.7.1; arm64) Apple_Terminal/455 (codex-tui; 0.179.0)", TUIOriginator, "macos", "seatbelt", "websocket"},
-		{"Codex Desktop/0.179.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)", DesktopOriginator, "windows", "windows_sandbox", "stdio"},
-		{"codex-tui/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal (codex-tui; 0.179.0)", TUIOriginator, "windows", "windows_sandbox", "websocket"},
-		{"codex-tui/0.179.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.179.0)", TUIOriginator, "linux", "seccomp", "websocket"},
-	} {
-		p := ResolvePersona(tc.ua, tc.orig, OfficialVersion)
-		if p.RuntimeOS != tc.wantOS || p.Sandbox != tc.wantSB || p.RPCTransport != tc.wantRPC {
-			t.Fatalf("ResolvePersona(%q) = %+v, want os=%s sb=%s rpc=%s", tc.ua, p, tc.wantOS, tc.wantSB, tc.wantRPC)
-		}
-		for tagName, tagVal := range map[string]string{
-			"app.version":    p.AppVersion,
-			"originator":     SanitizeMetricTagValue(p.Originator),
-			"client_name":    SanitizeMetricTagValue(p.ClientName),
-			"client_version": p.ClientVersion,
-			"rpc_transport":  p.RPCTransport,
-			"runtime_os":     p.RuntimeOS,
-			"otel_os":        p.OtelOS,
-			"os_version":     p.OSVersion,
-			"arch":           p.Arch,
-			"terminal":       p.Terminal,
-			"sandbox":        p.Sandbox,
-			"cols_bucket":    p.ColsBucket,
-			"rows_bucket":    p.RowsBucket,
-		} {
-			if !IsValidOTelTagValue(tagVal) {
-				t.Fatalf("preset %q produced invalid OTel tag %s=%q", tc.ua, tagName, tagVal)
-			}
 		}
 	}
 }

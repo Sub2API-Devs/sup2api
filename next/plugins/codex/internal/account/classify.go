@@ -1,6 +1,7 @@
 package account
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"regexp"
@@ -21,7 +22,15 @@ const (
 	serverErrorCooldown   = 10 * time.Second
 	autoResetFailoverCool = 15 * time.Second
 
-	codeCodexUsageLimit = "usage_limit_reached"
+	codeCodexUsageLimit   = "usage_limit_reached"
+	codeLocalWSCapacity   = "local_ws_capacity"
+	codeWebSocketDisabled = "websocket_disabled"
+	// HeaderHubRateLimitShield, BodyFieldRateLimitShield, and RateLimitShieldAutoReset
+	// signal that codex-hub is actively consuming an official reset credit for this account.
+	HeaderHubRateLimitShield = "X-Codex-Hub-Rate-Limit-Shield"
+	BodyFieldRateLimitShield = "codex_hub_rate_limit_shield"
+	RateLimitShieldAutoReset = "auto_reset_inflight"
+
 	// UsageLimitReason is the automatic-disable reason for used-up free quota windows.
 	UsageLimitReason = "Codex usage limit reached"
 	reauthorizeHint  = "; refresh the token or authorize the account again"
@@ -47,6 +56,7 @@ var basePolicy = classify.Policy{
 	Detail:    classify.DetailCodeMessage,
 	Rules: []classify.Rule{
 		{When: classify.CodeIn(wsSessionCodes...), Return: true, Reason: "upstream WebSocket session error (%d)"},
+		{When: classify.Any(classify.Status(http.StatusUpgradeRequired), classify.CodeIn(codeLocalWSCapacity, codeWebSocketDisabled)), Reason: "upstream WebSocket unavailable on this account (%d)"},
 		classify.EdgeBlock(),
 		{When: classify.Status(http.StatusUnauthorized), Effect: classify.Cooldown, Cooldown: authCooldown, Reason: "upstream rejected the access token (%d)" + reauthorizeHint},
 		{When: classify.Status(http.StatusForbidden), Reason: "upstream refused the account (%d), unknown reason / 上游拒绝了账号，原因未知"},
@@ -83,10 +93,21 @@ func classifyWithService(
 	now time.Time,
 ) (*pluginv1.ClassifyErrorResponse, error) {
 	id := in.GetAccount().GetId()
-	if s != nil && id > 0 {
-		s.UpsertAccountSettingsJSON(id, in.GetAccount().GetSettingsJson())
-	}
 	e := parseUpstreamError(in.GetBodyPrefix())
+	if in.GetStatus() > 0 && slices.Contains(wsSessionCodes, e.Code) {
+		return withClientCode(markWSSession(basePolicy.Classify(now, in), in.GetStatus(), e), e), nil
+	}
+	if in.GetStatus() > 0 && (in.GetStatus() == http.StatusUpgradeRequired || e.Code == codeLocalWSCapacity || (in.GetStatus() == http.StatusServiceUnavailable && e.Code == codeWebSocketDisabled)) {
+		return withClientCode(basePolicy.Classify(now, in), e), nil
+	}
+	if rule, code, ok := hubSpecificRule(in, e); ok {
+		resp := withClientCode(basePolicy.With(rule).Classify(now, in), e)
+		if clientCodeRE.MatchString(code) {
+			resp.ClientErrorCode = code
+		}
+		sanitizeHubClassifyResponse(resp, code)
+		return resp, nil
+	}
 	if rule, code, ok := forbiddenRule(in, e); ok {
 		resp := withClientCode(basePolicy.With(rule).Classify(now, in), e)
 		if clientCodeRE.MatchString(code) {
@@ -97,6 +118,9 @@ func classifyWithService(
 	if rule, ok := modelNotFoundRule(in, e); ok {
 		return withClientCode(basePolicy.With(rule).Classify(now, in), e), nil
 	}
+	if resp, ok := s.classifyHubRateLimitShield429(in, e, id, now); ok {
+		return resp, nil
+	}
 	if resp, ok := classifyImageRateLimit429(in, e, quotaHeaders, now); ok {
 		return resp, nil
 	}
@@ -104,6 +128,9 @@ func classifyWithService(
 	l, ok := terminalLimit(in, e, quotaHeaders, now)
 	if !ok {
 		if s != nil && id > 0 && in.GetStatus() == http.StatusTooManyRequests {
+			if s.needsPolicySync([]int64{id}, now) {
+				s.SyncAccountPolicies(ctx)
+			}
 			policy := s.ResolvePolicy(id)
 			if policy.EffectiveAutoCredits && s.hasUsableCreditsFor429(ctx, id, in.GetHeaders()) {
 				return withClientCode(markWSSession(basePolicy.Classify(now, in), in.GetStatus(), e), e), nil
@@ -116,18 +143,101 @@ func classifyWithService(
 		l = rateLimitWindow{reason: UsageLimitReason, until: until, src: "x-codex window reset"}
 	}
 
-	resp := withClientCode(classifyLimit(in, l, now), e)
-	if s != nil && id > 0 && l.reason == UsageLimitReason {
-		if reset7dUnix, ok7d := s.extractFull7dResetFor429(in, quotaHeaders, l, now); ok7d {
-			if _, suppress := s.triggerOrInspectAutoReset(ctx, id, reset7dUnix, now.Unix()); suppress {
-				resp.Action = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
-				resp.AccountEffect = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
-				resp.CooldownUntilUnix = now.Add(autoResetFailoverCool).Unix()
-				resp.AutomaticState = nil
-			}
+	if s != nil && id > 0 && isCreditsExhausted429(e) {
+		s.MarkCreditsExhausted(ctx, id)
+	}
+	return withClientCode(classifyLimit(in, l, now), e), nil
+}
+
+func isCreditsExhausted429(e classify.Error) bool {
+	return e.Type == codeCodexUsageLimit || e.Code == codeCodexUsageLimit ||
+		e.Type == codeInsufficientQuota || e.Code == "credit_balance_exhausted"
+}
+
+func (s *Service) classifyHubRateLimitShield429(
+	in *pluginv1.ClassifyErrorRequest,
+	e classify.Error,
+	accountID int64,
+	now time.Time,
+) (*pluginv1.ClassifyErrorResponse, bool) {
+	hdrShield := strings.EqualFold(codexprim.LookupHeaderCI(in.GetHeaders(), HeaderHubRateLimitShield), RateLimitShieldAutoReset)
+	bodyShield := hasBodyAutoResetShield(in.GetBodyPrefix())
+	if !hdrShield && !bodyShield {
+		return nil, false
+	}
+	if in.GetStatus() != http.StatusTooManyRequests && !bodyShield {
+		return nil, false
+	}
+	rule := classify.Rule{
+		When:     func(*classify.Input) bool { return true },
+		Effect:   classify.Cooldown,
+		Cooldown: autoResetFailoverCool,
+		Reason:   "codex-hub automatic reset in flight; failing over temporarily (%d)",
+	}
+	resp := withClientCode(basePolicy.With(rule).Classify(now, in), e)
+	if in.GetStatus() == 0 {
+		resp.Action = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
+		resp.AccountEffect = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
+		resp.CooldownUntilUnix = now.Add(autoResetFailoverCool).Unix()
+		resp.Reason = "codex-hub automatic reset in flight; failing over temporarily"
+	}
+	resp.AutomaticState = nil
+	if s != nil && accountID > 0 {
+		s.triggerShieldQuotaRefreshAsync(accountID)
+	}
+	return resp, true
+}
+
+func hasBodyAutoResetShield(body []byte) bool {
+	if !bytes.Contains(body, []byte(BodyFieldRateLimitShield)) || !gjson.ValidBytes(body) {
+		return false
+	}
+	root := gjson.ParseBytes(body)
+	for _, path := range []string{
+		BodyFieldRateLimitShield,
+		"error." + BodyFieldRateLimitShield,
+		"response.error." + BodyFieldRateLimitShield,
+	} {
+		if strings.EqualFold(strings.TrimSpace(root.Get(path).Str), RateLimitShieldAutoReset) {
+			return true
 		}
 	}
-	return resp, nil
+	return false
+}
+
+func (s *Service) triggerShieldQuotaRefreshAsync(id int64) {
+	if s == nil || id <= 0 || s.host() == nil {
+		return
+	}
+	s.shieldMu.Lock()
+	if s.shieldRefreshInflight[id] {
+		s.shieldMu.Unlock()
+		return
+	}
+	s.shieldRefreshInflight[id] = true
+	s.shieldMu.Unlock()
+
+	if !s.goBackground(func(bctx context.Context) {
+		s.runShieldQuotaRefresh(bctx, id)
+	}) {
+		s.clearShieldRefreshFlight(id)
+	}
+}
+
+func (s *Service) runShieldQuotaRefresh(ctx context.Context, id int64) {
+	defer s.clearShieldRefreshFlight(id)
+	if !sleepWithCtx(ctx, s.shieldRefreshDelay) {
+		return
+	}
+	s.clearObservedWindows(id)
+	_ = s.RefreshUsage(ctx, id)
+	_ = s.restoreAccount(ctx, id)
+}
+
+func (s *Service) clearShieldRefreshFlight(id int64) {
+	s.shieldMu.Lock()
+	delete(s.shieldRefreshInflight, id)
+	s.shieldMu.Unlock()
 }
 
 func parseHeaderBool(v string) (val, ok bool) {
@@ -162,68 +272,6 @@ func (s *Service) hasUsableCreditsFor429(ctx context.Context, id int64, headers 
 	return ok && snap.Usable()
 }
 
-func (s *Service) extractFull7dResetFor429(
-	in *pluginv1.ClassifyErrorRequest,
-	quotaHeaders []manifest.QuotaHeader,
-	l rateLimitWindow,
-	now time.Time,
-) (int64, bool) {
-	id := in.GetAccount().GetId()
-	nowUnix := now.Unix()
-	var readings []manifest.QuotaReading
-	if len(quotaHeaders) > 0 {
-		get := func(name string) string { return codexprim.LookupHeaderCI(in.GetHeaders(), strings.ToLower(name)) }
-		readings = manifest.ReadQuotaHeaders(quotaHeaders, get, now)
-	}
-	for _, r := range readings {
-		if r.Key != "7d" {
-			continue
-		}
-		if r.Utilization < 100 {
-			return 0, false
-		}
-		if r.ResetsAt != nil && r.ResetsAt.After(now) {
-			return r.ResetsAt.Unix(), true
-		}
-		if obsReset, ok := s.observedFull7dResetUnix(id, nowUnix); ok {
-			return obsReset, true
-		}
-		if l.until.After(now) {
-			return l.until.Unix(), true
-		}
-		return 0, false
-	}
-	if obsReset, ok := s.observedFull7dResetUnix(id, nowUnix); ok {
-		return obsReset, true
-	}
-	if len(readings) == 0 && !s.observed7dKnownUnder100(id, nowUnix) && l.src != "default" && l.until.After(now) {
-		return l.until.Unix(), true
-	}
-	return 0, false
-}
-
-func (s *Service) observedFull7dResetUnix(id, nowUnix int64) (int64, bool) {
-	s.obsMu.RLock()
-	defer s.obsMu.RUnlock()
-	if wm := s.observedWindows[id]; wm != nil {
-		if w, ok := wm["7d"]; ok && !w.UtilizationUnknown && w.Utilization >= 100 && w.ResetsAtUnix > nowUnix {
-			return w.ResetsAtUnix, true
-		}
-	}
-	return 0, false
-}
-
-func (s *Service) observed7dKnownUnder100(id, nowUnix int64) bool {
-	s.obsMu.RLock()
-	defer s.obsMu.RUnlock()
-	if wm := s.observedWindows[id]; wm != nil {
-		if w, ok := wm["7d"]; ok && !w.UtilizationUnknown && w.Utilization < 100 && (w.ResetsAtUnix == 0 || w.ResetsAtUnix > nowUnix) {
-			return true
-		}
-	}
-	return false
-}
-
 func markWSSession(resp *pluginv1.ClassifyErrorResponse, status int32, e classify.Error) *pluginv1.ClassifyErrorResponse {
 	if status > 0 && slices.Contains(wsSessionCodes, e.Code) {
 		resp.LocalFailure = true
@@ -253,6 +301,9 @@ func parseUpstreamError(body []byte) classify.Error {
 		return classify.Error{}
 	}
 	e := gjson.GetBytes(body, "error")
+	if !e.Exists() {
+		e = gjson.GetBytes(body, "response.error")
+	}
 	switch {
 	case e.IsObject():
 		return classify.Error{Message: e.Get("message").String(), Type: e.Get("type").String(), Code: e.Get("code").String()}

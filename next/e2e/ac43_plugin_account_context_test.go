@@ -13,10 +13,10 @@ import (
 // AC 43: a plugin receives the accounts of its own account types without a
 // grant (CONTRACTS §124). A codex account behind the mock's proxy: the reset
 // credit list route reads it with HostService.GetAccount, which writes a
-// plugin.account.read audit row naming no value, and the Codex backend
-// request the plugin describes is sent by the core through the account's
-// proxy. A package still asking for accounts.credentials or accounts.read is
-// refused at upload with the outdated-contract message.
+// plugin.account.read audit row naming no value, and the codex-hub request
+// the plugin describes is sent by the core through the account's proxy. A
+// package still asking for accounts.credentials or accounts.read is refused
+// at upload with the outdated-contract message.
 func TestAC43_PluginAccountContext(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
@@ -26,9 +26,10 @@ func TestAC43_PluginAccountContext(t *testing.T) {
 		e := e.With(t)
 		e.RequireDocker()
 		e.EnsurePlugin(admin, "codex", "")
+		e.ensureCodexHubSettings(admin)
 		proxyID := createMockProxy(t, e, admin)
 		t.Cleanup(func() { admin.API(t, http.MethodDelete, fmt.Sprintf("/proxies/%d", proxyID), nil) })
-		token := e.Name("codex-token")
+		token := "cxh_ak_" + e.Name("codex-token")
 		id := e.CreateAccount(admin, AccountSpec{PluginKey: "codex", Type: "codex_oauth", Credentials: codexCreds(token),
 			Extra: map[string]any{"proxy_id": proxyID}})
 		t.Cleanup(func() { admin.API(t, http.MethodDelete, fmt.Sprintf("/accounts/%d", id), nil) })
@@ -38,9 +39,9 @@ func TestAC43_PluginAccountContext(t *testing.T) {
 		if r.Status != http.StatusOK {
 			t.Fatalf("reset credits: %s", r)
 		}
-		calls := callsTo(t, m, mark, "/backend-api/wham/rate-limit-reset-credits")
-		if len(calls) != 1 || !calls[0].Proxied || calls[0].Host != "chatgpt.com" || calls[0].APIKey != token {
-			t.Fatalf("Codex backend requests through the proxy: %+v", calls)
+		calls := callsTo(t, m, mark, "/api/v1/account/reset-credits")
+		if len(calls) != 1 || !calls[0].Proxied || calls[0].APIKey != token {
+			t.Fatalf("codex-hub requests through the proxy: %+v", calls)
 		}
 
 		rows := e.SQL(fmt.Sprintf(`SELECT user_id IS NULL, detail::text FROM audit_logs WHERE action = 'plugin.account.read' AND target_type = 'account' AND target_id = %s ORDER BY id`, sqlText(itoa(id))))

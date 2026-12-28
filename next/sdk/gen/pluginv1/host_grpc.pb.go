@@ -265,6 +265,12 @@ type HostServiceClient interface {
 	// ticket the console issued (ExecutionHTTPRequest.proxy_ticket, CONTRACTS
 	// §117).
 	ExecuteHTTP(ctx context.Context, in *ExecutionHTTPRequest, opts ...grpc.CallOption) (*ExecutionHTTPResponse, error)
+	// Resolves a console route call's proxy ticket into the selected proxy (or
+	// unset when direct or empty), for plugins declaring
+	// ui.settings.upstreamFields that forward the account form's proxy choice as
+	// data to their own configured upstream service. Refused outside a console
+	// route call and for plugins without ui.settings.upstreamFields.
+	ResolveProxyTicket(ctx context.Context, in *ResolveProxyTicketRequest, opts ...grpc.CallOption) (*ResolveProxyTicketResponse, error)
 	// One HTTP request for ONE account of this plugin's account types, sent
 	// by the host through that account's proxy (behind netguard for a direct
 	// connection), the same way as the quota and refresh requests the plugin
@@ -277,6 +283,14 @@ type HostServiceClient interface {
 	// Audited on every call (account, method, host and path; never headers or
 	// bodies).
 	SendAccountRequest(ctx context.Context, in *SendAccountRequestRequest, opts ...grpc.CallOption) (*ExecutionHTTPResponse, error)
+	// One HTTP request sent directly by the host (behind netguard, without
+	// redirects) to an upstream address configured in the plugin's own
+	// ui.settings.upstreamFields, for lifecycle hooks (Init, Configure,
+	// OnEvents) that run outside an account or route execution token. A
+	// transport failure comes back in transport_error with status 0. Audited
+	// when background is false (method, host, path and status; never query,
+	// headers or bodies).
+	SendPluginRequest(ctx context.Context, in *SendPluginRequestRequest, opts ...grpc.CallOption) (*ExecutionHTTPResponse, error)
 	// The state of every converter side the calling plugin declares
 	// (manifest converters), for the plugin's own settings page. Read only.
 	// Requires capability platform.converter.v1. Since host API 11.
@@ -674,9 +688,27 @@ func (c *hostServiceClient) ExecuteHTTP(ctx context.Context, in *ExecutionHTTPRe
 	return out, nil
 }
 
+func (c *hostServiceClient) ResolveProxyTicket(ctx context.Context, in *ResolveProxyTicketRequest, opts ...grpc.CallOption) (*ResolveProxyTicketResponse, error) {
+	out := new(ResolveProxyTicketResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/ResolveProxyTicket", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *hostServiceClient) SendAccountRequest(ctx context.Context, in *SendAccountRequestRequest, opts ...grpc.CallOption) (*ExecutionHTTPResponse, error) {
 	out := new(ExecutionHTTPResponse)
 	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/SendAccountRequest", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *hostServiceClient) SendPluginRequest(ctx context.Context, in *SendPluginRequestRequest, opts ...grpc.CallOption) (*ExecutionHTTPResponse, error) {
+	out := new(ExecutionHTTPResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.HostService/SendPluginRequest", in, out, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -975,6 +1007,12 @@ type HostServiceServer interface {
 	// ticket the console issued (ExecutionHTTPRequest.proxy_ticket, CONTRACTS
 	// §117).
 	ExecuteHTTP(context.Context, *ExecutionHTTPRequest) (*ExecutionHTTPResponse, error)
+	// Resolves a console route call's proxy ticket into the selected proxy (or
+	// unset when direct or empty), for plugins declaring
+	// ui.settings.upstreamFields that forward the account form's proxy choice as
+	// data to their own configured upstream service. Refused outside a console
+	// route call and for plugins without ui.settings.upstreamFields.
+	ResolveProxyTicket(context.Context, *ResolveProxyTicketRequest) (*ResolveProxyTicketResponse, error)
 	// One HTTP request for ONE account of this plugin's account types, sent
 	// by the host through that account's proxy (behind netguard for a direct
 	// connection), the same way as the quota and refresh requests the plugin
@@ -987,6 +1025,14 @@ type HostServiceServer interface {
 	// Audited on every call (account, method, host and path; never headers or
 	// bodies).
 	SendAccountRequest(context.Context, *SendAccountRequestRequest) (*ExecutionHTTPResponse, error)
+	// One HTTP request sent directly by the host (behind netguard, without
+	// redirects) to an upstream address configured in the plugin's own
+	// ui.settings.upstreamFields, for lifecycle hooks (Init, Configure,
+	// OnEvents) that run outside an account or route execution token. A
+	// transport failure comes back in transport_error with status 0. Audited
+	// when background is false (method, host, path and status; never query,
+	// headers or bodies).
+	SendPluginRequest(context.Context, *SendPluginRequestRequest) (*ExecutionHTTPResponse, error)
 	// The state of every converter side the calling plugin declares
 	// (manifest converters), for the plugin's own settings page. Read only.
 	// Requires capability platform.converter.v1. Since host API 11.
@@ -1147,8 +1193,14 @@ func (UnimplementedHostServiceServer) GetAccount(context.Context, *GetAccountReq
 func (UnimplementedHostServiceServer) ExecuteHTTP(context.Context, *ExecutionHTTPRequest) (*ExecutionHTTPResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ExecuteHTTP not implemented")
 }
+func (UnimplementedHostServiceServer) ResolveProxyTicket(context.Context, *ResolveProxyTicketRequest) (*ResolveProxyTicketResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ResolveProxyTicket not implemented")
+}
 func (UnimplementedHostServiceServer) SendAccountRequest(context.Context, *SendAccountRequestRequest) (*ExecutionHTTPResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SendAccountRequest not implemented")
+}
+func (UnimplementedHostServiceServer) SendPluginRequest(context.Context, *SendPluginRequestRequest) (*ExecutionHTTPResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SendPluginRequest not implemented")
 }
 func (UnimplementedHostServiceServer) ListConverterStatus(context.Context, *ListConverterStatusRequest) (*ListConverterStatusResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListConverterStatus not implemented")
@@ -1880,6 +1932,24 @@ func _HostService_ExecuteHTTP_Handler(srv interface{}, ctx context.Context, dec 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _HostService_ResolveProxyTicket_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResolveProxyTicketRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).ResolveProxyTicket(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/ResolveProxyTicket",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).ResolveProxyTicket(ctx, req.(*ResolveProxyTicketRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _HostService_SendAccountRequest_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(SendAccountRequestRequest)
 	if err := dec(in); err != nil {
@@ -1894,6 +1964,24 @@ func _HostService_SendAccountRequest_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(HostServiceServer).SendAccountRequest(ctx, req.(*SendAccountRequestRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _HostService_SendPluginRequest_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SendPluginRequestRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(HostServiceServer).SendPluginRequest(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.HostService/SendPluginRequest",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(HostServiceServer).SendPluginRequest(ctx, req.(*SendPluginRequestRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2152,8 +2240,16 @@ var HostService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _HostService_ExecuteHTTP_Handler,
 		},
 		{
+			MethodName: "ResolveProxyTicket",
+			Handler:    _HostService_ResolveProxyTicket_Handler,
+		},
+		{
 			MethodName: "SendAccountRequest",
 			Handler:    _HostService_SendAccountRequest_Handler,
+		},
+		{
+			MethodName: "SendPluginRequest",
+			Handler:    _HostService_SendPluginRequest_Handler,
 		},
 		{
 			MethodName: "ListConverterStatus",

@@ -10,7 +10,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -18,29 +17,31 @@ import (
 
 type fakeResetClient struct {
 	pluginv1.HostServiceClient
-	lastAuxHeader string
-	respHeaders   map[string]string
+	lastURL     string
+	consumeBody string
 }
 
 func (c *fakeResetClient) SendAccountRequest(_ context.Context, in *pluginv1.SendAccountRequestRequest, _ ...grpc.CallOption) (*pluginv1.ExecutionHTTPResponse, error) {
-	c.lastAuxHeader = in.GetHeaders()["x-aux-kind"]
+	c.lastURL = in.GetUrl()
 	if strings.HasSuffix(in.GetUrl(), "/consume") {
+		body := c.consumeBody
+		if body == "" {
+			body = `{"data":{"outcome":"reset","windows_reset":2}}`
+		}
 		return &pluginv1.ExecutionHTTPResponse{
-			Status:  200,
-			Headers: c.respHeaders,
-			Body:    []byte(`{"code":"reset","windows_reset":2}`),
+			Status: 200,
+			Body:   []byte(body),
 		}, nil
 	}
 	return &pluginv1.ExecutionHTTPResponse{
-		Status:  200,
-		Headers: c.respHeaders,
-		Body: []byte(`{
+		Status: 200,
+		Body: []byte(`{"data":{
 			"available_count": 2,
 			"credits": [
-				{"id":"c-open","title":"Bonus","status":"available","granted_at":"2026-06-01T00:00:00Z"},
+				{"id":"c-open","title":"Bonus","status":"available","granted_at":1780272000},
 				{"id":"c-soon","title":"Monthly","status":"available","granted_at":"2026-06-01T00:00:00Z","expires_at":"2026-07-01T00:00:00Z"}
 			]
-		}`),
+		}}`),
 	}, nil
 }
 
@@ -65,29 +66,17 @@ func (h *fakeResetHost) Account(_ context.Context, id int64) (*pluginv1.Account,
 }
 
 func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
-	acc := testAccount(TypeOAuth, `{"access_token":"at-q","chatgpt_account_id":"acct-q"}`)
-	var decoratedKind string
-	qReq, err := BuildQuotaRequest(
-		context.Background(),
-		&pluginv1.BuildQuotaRequestRequest{Account: acc},
-		DefaultChatGPTBase,
-		persona.DefaultSettings(),
-		func(_ context.Context, _ *pluginv1.Account, kind, _ string, h map[string]string) {
-			decoratedKind = kind
-			h["cookie"] = "cf_clearance=ok"
-		},
-	)
+	st := persona.DefaultSettings()
+	st.HubBaseURL = "https://hub.codex.test"
+	acc := testAccount(TypeOAuth, `{"account_api_key":"cxh_ak_q"}`)
+	qReq, err := BuildQuotaRequest(&pluginv1.BuildQuotaRequestRequest{Account: acc}, st)
 	if err != nil {
 		t.Fatalf("BuildQuotaRequest: %v", err)
 	}
-	if decoratedKind != AuxKindQuota || qReq.GetHeaders()["cookie"] != "cf_clearance=ok" ||
-		qReq.GetHeaders()[LunaReserveHeader] != "1" || qReq.GetHeaders()["originator"] != "" {
-		t.Fatalf("unexpected BuildQuotaRequest headers: %v", qReq.GetHeaders())
-	}
-	linuxAcc := testAccount(TypeDevice, `{"access_token":"at-l","user_agent":"codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)","originator":"codex-tui"}`)
-	linuxQuotaReq, err := BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{Account: linuxAcc}, DefaultChatGPTBase, persona.DefaultSettings(), nil)
-	if err != nil || !strings.Contains(linuxQuotaReq.GetHeaders()["user-agent"], "Ubuntu") || linuxQuotaReq.GetHeaders()[LunaReserveHeader] != "1" {
-		t.Fatalf("unexpected Linux TUI BuildQuotaRequest headers: %v (err=%v)", linuxQuotaReq.GetHeaders(), err)
+	if qReq.GetUrl() != "https://hub.codex.test/api/v1/account/usage" ||
+		qReq.GetHeaders()["authorization"] != "Bearer cxh_ak_q" ||
+		qReq.GetHeaders()["accept"] != "application/json" {
+		t.Fatalf("unexpected BuildQuotaRequest: %s %v", qReq.GetUrl(), qReq.GetHeaders())
 	}
 
 	qOut, err := ParseQuotaResponse(&pluginv1.ParseQuotaResponseRequest{
@@ -116,38 +105,8 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 	}
 
 	// Reset-credits list, summary cache, and consume via SDK harness.
-	h := startAccountHarness(t, DefaultEndpoints, func(_ context.Context, _ *pluginv1.Account, kind, _ string, hdr map[string]string) {
-		hdr["x-aux-kind"] = kind
-	})
-	rc := &fakeResetClient{
-		HostServiceClient: h.svc.host().Client(),
-		respHeaders:       map[string]string{"Set-Cookie": "__cflb=reset-lb; Path=/; Secure"},
-	}
-	var recordedCookieURLs []string
-	var recordedCookies []string
-	h.svc.SetAuxResponseCookieRecorder(func(_ context.Context, _ *pluginv1.Account, targetURL string, respHeaders map[string]string) {
-		recordedCookieURLs = append(recordedCookieURLs, targetURL)
-		recordedCookies = append(recordedCookies, codexprim.LookupHeaderCI(respHeaders, "set-cookie"))
-	})
-	_, err = h.svc.ParseAndCacheQuotaResponse(context.Background(), &pluginv1.ParseQuotaResponseRequest{
-		Account: acc,
-		Status:  200,
-		Headers: map[string]string{"set-cookie": "__cflb=usage-lb; Path=/; Secure"},
-		Body:    []byte(`{"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":false}}`),
-	})
-	if err != nil || len(recordedCookieURLs) != 1 || !strings.HasSuffix(recordedCookieURLs[0], UsagePath) || recordedCookies[0] != "__cflb=usage-lb; Path=/; Secure" {
-		t.Fatalf("wham/usage Set-Cookie callback mismatch: urls=%v cookies=%v err=%v", recordedCookieURLs, recordedCookies, err)
-	}
-	// Response without Set-Cookie does NOT invoke callback.
-	_, _ = h.svc.ParseAndCacheQuotaResponse(context.Background(), &pluginv1.ParseQuotaResponseRequest{
-		Account: acc,
-		Status:  200,
-		Headers: map[string]string{"content-type": "application/json"},
-		Body:    []byte(`{"plan_type":"plus"}`),
-	})
-	if len(recordedCookieURLs) != 1 {
-		t.Fatalf("callback invoked without Set-Cookie: %v", recordedCookieURLs)
-	}
+	h := startAccountHarness(t)
+	rc := &fakeResetClient{HostServiceClient: h.svc.host().Client()}
 	rh := &fakeResetHost{
 		Host:   h.svc.host(),
 		client: rc,
@@ -156,7 +115,7 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 				Id:              7,
 				Platform:        "openai",
 				Type:            TypeOAuth,
-				CredentialsJson: `{"access_token":"at-r","chatgpt_account_id":"acct-r"}`,
+				CredentialsJson: `{"account_api_key":"cxh_ak_r"}`,
 				Properties:      &pluginv1.AccountProperties{Status: "active"},
 			},
 		},
@@ -164,11 +123,8 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 	h.svc.hostFn = func() pluginsdk.Host { return rh }
 
 	rList := h.Do("POST", "/reset-credits/list", nil, ResetCreditsRequest{AccountID: 7})
-	if rList.GetStatus() != 200 || rc.lastAuxHeader != AuxKindResetList {
-		t.Fatalf("reset list = %d %s (aux=%q)", rList.GetStatus(), rList.GetBody(), rc.lastAuxHeader)
-	}
-	if len(recordedCookieURLs) != 2 || !strings.HasSuffix(recordedCookieURLs[1], ResetCreditsPath) || recordedCookies[1] != "__cflb=reset-lb; Path=/; Secure" {
-		t.Fatalf("reset-credits/list Set-Cookie callback mismatch: urls=%v cookies=%v", recordedCookieURLs, recordedCookies)
+	if rList.GetStatus() != 200 || rc.lastURL != "https://hub.codex.test/api/v1/account/reset-credits" {
+		t.Fatalf("reset list = %d %s (url=%q)", rList.GetStatus(), rList.GetBody(), rc.lastURL)
 	}
 	var listResp ResetCreditsResponse
 	mustData(t, rList.GetBody(), &listResp)
@@ -187,20 +143,32 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 	}
 
 	rCon := h.Do("POST", "/reset-credits/consume", nil, ResetConsumeRequest{AccountIDs: []int64{7}, CreditID: "c-soon"})
-	if rCon.GetStatus() != 200 || rc.lastAuxHeader != AuxKindResetConsume || len(recordedCookieURLs) != 3 || !strings.HasSuffix(recordedCookieURLs[2], ResetConsumePath) {
-		t.Fatalf("reset consume = %d %s (aux=%q urls=%v)", rCon.GetStatus(), rCon.GetBody(), rc.lastAuxHeader, recordedCookieURLs)
+	if rCon.GetStatus() != 200 || rc.lastURL != "https://hub.codex.test/api/v1/account/reset-credits/consume" {
+		t.Fatalf("reset consume = %d %s (url=%q)", rCon.GetStatus(), rCon.GetBody(), rc.lastURL)
 	}
 	var conResp ResetConsumeResponse
 	mustData(t, rCon.GetBody(), &conResp)
 	if conResp.Outcome != "reset" || conResp.WindowsReset != 2 || !conResp.UsageRefreshed || !conResp.AccountRestored {
 		t.Fatalf("unexpected consume response: %+v", conResp)
 	}
-	// Cache evicted after consume.
+	// Cache evicted after consume when reset_credits_available is omitted,
+	// or updated directly via StoreResetCount when reset_credits_available is returned.
 	rSumAfter := h.Do("POST", "/reset-credits/summary", nil, ResetSummaryRequest{AccountIDs: []int64{7}})
 	var sumRespAfter ResetSummaryResponse
 	mustData(t, rSumAfter.GetBody(), &sumRespAfter)
 	if _, exists := sumRespAfter.Accounts["7"]; exists {
-		t.Fatalf("expected reset count cache evicted after consume, got %+v", sumRespAfter)
+		t.Fatalf("expected reset count cache evicted after consume without reset_credits_available, got %+v", sumRespAfter)
+	}
+
+	rc.consumeBody = `{"data":{"outcome":"reset","windows_reset":2,"reset_credits_available":1}}`
+	if rCon2 := h.Do("POST", "/reset-credits/consume", nil, ResetConsumeRequest{AccountIDs: []int64{7}}); rCon2.GetStatus() != 200 {
+		t.Fatalf("reset consume with reset_credits_available = %d %s", rCon2.GetStatus(), rCon2.GetBody())
+	}
+	rSumDirect := h.Do("POST", "/reset-credits/summary", nil, ResetSummaryRequest{AccountIDs: []int64{7}})
+	var sumDirect ResetSummaryResponse
+	mustData(t, rSumDirect.GetBody(), &sumDirect)
+	if sumDirect.Accounts["7"].AvailableCount != 1 || sumDirect.Accounts["7"].UpdatedAt == 0 {
+		t.Fatalf("expected StoreResetCount(1) when Hub consume returns reset_credits_available, got %+v", sumDirect)
 	}
 }
 
@@ -243,10 +211,46 @@ func TestClassifyErrorAllCategories(t *testing.T) {
 			wantAction: fail, wantEffect: none, wantCode: "model_not_found",
 		},
 		{
-			name:       "401 access token rejected cools down 5m",
+			name:       "401 codex-hub invalid_api_key disables shadow account",
 			status:     401,
-			body:       `{"error":{"code":"invalid_api_key","message":"expired"}}`,
-			wantAction: fail, wantEffect: cool, wantCode: "invalid_api_key",
+			body:       `{"error":{"code":"invalid_api_key","message":"revoked cxh_ak"}}`,
+			wantAction: fail, wantEffect: dis, wantCode: "invalid_api_key",
+		},
+		{
+			name:       "401 upstream token_expired cools down 5m",
+			status:     401,
+			body:       `{"error":{"code":"token_expired","message":"expired"}}`,
+			wantAction: fail, wantEffect: cool, wantCode: "token_expired",
+		},
+		{
+			name:       "404 codex-hub account_not_found fails over and disables shadow account",
+			status:     404,
+			body:       `{"error":{"code":"account_not_found","message":"deleted in hub"}}`,
+			wantAction: fail, wantEffect: dis, wantCode: "account_not_found",
+		},
+		{
+			name:       "403 codex-hub account_disabled fails over with 5m cooldown",
+			status:     403,
+			body:       `{"error":{"code":"account_disabled","message":"disabled in hub"}}`,
+			wantAction: fail, wantEffect: cool, wantCode: "account_disabled",
+		},
+		{
+			name:       "403 codex-hub cross_account_denied disables shadow account",
+			status:     403,
+			body:       `{"error":{"code":"cross_account_denied","message":"wrong account"}}`,
+			wantAction: fail, wantEffect: dis, wantCode: "cross_account_denied",
+		},
+		{
+			name:       "503 codex-hub websocket_disabled fails over with 0s cooldown",
+			status:     503,
+			body:       `{"error":{"code":"websocket_disabled","message":"ws disabled"}}`,
+			wantAction: fail, wantEffect: none, wantCode: "websocket_disabled",
+		},
+		{
+			name:       "503 codex-hub local_bridge_unavailable fails over with 10s cooldown",
+			status:     503,
+			body:       `{"error":{"code":"local_bridge_unavailable","message":"bridge restarting"}}`,
+			wantAction: fail, wantEffect: cool, wantCode: "local_bridge_unavailable",
 		},
 		{
 			name:       "403 W-16 workspace denied via x-error-json detail.code permanently disables",

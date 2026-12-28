@@ -157,7 +157,7 @@ func TestResetCacheFollowsListAndConsume(t *testing.T) {
 	}
 	// A spent (or, for an unknown code, possibly spent) reset drops the
 	// stale count.
-	for code, want := range map[string]int32{outcomeReset: 200, outcomeAlreadyRedeemed: 200, "brand_new": 502} {
+	for code, want := range map[string]int32{outcomeReset: 200, outcomeAlreadyRedeem: 200, "brand_new": 502} {
 		list()
 		consumeCode = code
 		if r := e.consume(map[string]any{"account_ids": []int64{resetDeviceID}}); r.GetStatus() != want {

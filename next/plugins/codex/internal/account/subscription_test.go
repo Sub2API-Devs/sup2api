@@ -2,132 +2,73 @@ package account
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tidwall/gjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-const (
-	untilClaim = "chatgpt_subscription_active_until"
-	untilUTC   = "2026-12-02T10:30:52Z"
-)
+const untilUTC = "2026-12-02T10:30:52Z"
 
-// subIDToken is an id_token whose auth claim carries plan and, when until is
-// not nil, chatgpt_subscription_active_until.
-func subIDToken(plan string, until any) string {
-	auth := map[string]any{"chatgpt_plan_type": plan, "chatgpt_account_id": "acct-s"}
-	if until != nil {
-		auth[untilClaim] = until
-	}
-	return fakeJWT(map[string]any{"email": "s@example.com", openAIAuthClaim: auth})
-}
-
-func TestParseJWTSubscriptionUntil(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		until any
-		want  string
-	}{
-		{"offset", "2026-12-02T10:30:52+00:00", untilUTC},
-		{"other zone", "2026-12-02T18:30:52+08:00", untilUTC},
-		{"absent", nil, ""},
-		{"malformed", "next week", ""},
-		{"not a string", 1764671452, ""},
-	} {
-		if got := ParseJWTIdentity(subIDToken("plus", tc.until), "").SubscriptionActiveUntil; got != tc.want {
-			t.Errorf("%s: until = %q, want %q", tc.name, got, tc.want)
-		}
-	}
-	// Both id_token and access_token auth claims are checked; when both carry
-	// valid timestamps, the newer one wins.
-	at := fakeJWT(map[string]any{openAIAuthClaim: map[string]any{untilClaim: untilUTC}})
-	if got := ParseJWTIdentity("", at).SubscriptionActiveUntil; got != untilUTC {
-		t.Errorf("until from the access token = %q, want %q", got, untilUTC)
-	}
-	newerUTC := "2027-01-02T10:30:52Z"
-	atNewer := fakeJWT(map[string]any{openAIAuthClaim: map[string]any{untilClaim: newerUTC}})
-	if got := ParseJWTIdentity(subIDToken("pro", untilUTC), atNewer).SubscriptionActiveUntil; got != newerUTC {
-		t.Errorf("newer until across id_token and access_token = %q, want %q", got, newerUTC)
-	}
-}
-
-func TestLoginAndValidateWriteSubscription(t *testing.T) {
-	s := NewService(ServiceConfig{Now: func() time.Time { return testNow }})
-	c := s.credentialsFromToken(TokenResponse{AccessToken: "at", IDToken: subIDToken("pro", "2026-12-02T10:30:52+00:00")}, RouteCall{})
-	if c.PlanType != "pro" || c.SubscriptionActiveUntil != untilUTC {
-		t.Fatalf("login credentials plan/until = %q %q", c.PlanType, c.SubscriptionActiveUntil)
-	}
-	if sub := c.Subscription(); sub.Plan != "pro" || sub.ActiveUntil != untilUTC {
-		t.Fatalf("subscription = %+v", sub)
-	}
-
+func TestCredentialsValidationAndSubscription(t *testing.T) {
 	validate := func(creds string) *pluginv1.ValidateCredentialsResponse {
 		return ValidateCredentials(&pluginv1.ValidateCredentialsRequest{AccountType: TypeOAuth, CredentialsJson: creds})
 	}
-	// A pasted id_token fills the period, replacing a stale stored one.
-	r := validate(`{"access_token":"at","id_token":"` + subIDToken("plus", untilUTC) + `","subscription_active_until":"2020-01-01T00:00:00Z"}`)
+
+	// Validates plan_type, subscription_active_until, remote_account_id, and subscription_verified_at,
+	// and strips local storage down to thin binding {"account_api_key","remote_account_id"}.
+	r := validate(`{
+		"account_api_key": "  cxh_ak_12345678  ",
+		"remote_account_id": "42",
+		"email": "  s@example.com ",
+		"plan_type": "hc",
+		"subscription_active_until": "2026-12-02T18:30:52+08:00",
+		"subscription_verified_at": "2026-12-01T00:00:00Z",
+		"chatgpt_account_id": " acct-s "
+	}`)
+	if len(r.GetErrors()) != 0 {
+		t.Fatalf("unexpected validation errors: %v", r.GetErrors())
+	}
 	var m map[string]any
 	mustJSON(t, []byte(r.GetNormalizedCredentialsJson()), &m)
-	if m[subscriptionUntilField] != untilUTC {
-		t.Fatalf("validated until = %v", m[subscriptionUntilField])
+	if len(m) != 2 || m["account_api_key"] != "cxh_ak_12345678" || m[remoteAccountIDField] != float64(42) {
+		t.Fatalf("expected thin normalized credentials {account_api_key, remote_account_id}, got %v", m)
 	}
-	// A masked id_token keeps the stored value, canonicalized to UTC.
-	r = validate(`{"access_token":"at","id_token":"******","installation_id":"5f0c3b6e-1c1a-4b8e-9d2f-0a1b2c3d4e5f","subscription_active_until":"2026-12-02T18:30:52+08:00"}`)
-	m = nil
-	mustJSON(t, []byte(r.GetNormalizedCredentialsJson()), &m)
-	if m[subscriptionUntilField] != untilUTC {
-		t.Fatalf("normalized until = %v", m[subscriptionUntilField])
+	if rClean := validate(`{"account_api_key":"cxh_ak_12345678","remote_account_id":42}`); len(rClean.GetErrors()) != 0 || rClean.GetNormalizedCredentialsJson() != "" {
+		t.Fatalf("expected already-thin credentials to need no rewrite, got %+v", rClean)
 	}
+
 	for _, bad := range []string{`"soon"`, `42`} {
-		r = validate(`{"access_token":"at","subscription_active_until":` + bad + `}`)
+		r = validate(`{"account_api_key":"cxh_ak_12345678","subscription_active_until":` + bad + `}`)
 		if len(r.GetErrors()) == 0 || r.GetErrors()[0].GetField() != subscriptionUntilField {
 			t.Errorf("until %s: %v", bad, r)
 		}
 	}
-	// Stored credentials parse it; a masked id_token falls back to the stored fields.
-	pc, _ := ParseCredentials(`{"access_token":"at","id_token":"******","plan_type":"plus","subscription_active_until":"2026-12-02T10:30:52+00:00"}`)
-	if sub := pc.Subscription(); sub.Plan != "plus" || sub.ActiveUntil != untilUTC {
+	for _, badKey := range []string{`""`, `"has space"`, `"ctrl\u0007"`} {
+		r = validate(`{"account_api_key":` + badKey + `}`)
+		if len(r.GetErrors()) == 0 || r.GetErrors()[0].GetField() != "account_api_key" {
+			t.Errorf("account_api_key %s: %v", badKey, r)
+		}
+	}
+
+	pc, err := ParseCredentials(`{"account_api_key":"cxh_ak_12345678","remote_account_id":9,"plan_type":"plus","subscription_active_until":"2026-12-02T10:30:52+00:00","subscription_verified_at":1800000000}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sub := pc.Subscription(); sub.Plan != "plus" || sub.ActiveUntil != untilUTC || sub.VerifiedAt != 1800000000 {
 		t.Fatalf("stored subscription = %+v", sub)
 	}
 }
 
-func TestRefreshWritesOrKeepsSubscription(t *testing.T) {
-	old := `{"access_token":"at-old","refresh_token":"rt","id_token":"` + subIDToken("plus", "2026-11-02T10:30:52Z") +
-		`","plan_type":"plus","subscription_active_until":"2026-11-02T10:30:52Z","installation_id":"5f0c3b6e-1c1a-4b8e-9d2f-0a1b2c3d4e5f"}`
-	refresh := func(body string) (RefreshOutcome, map[string]any) {
-		t.Helper()
-		out, err := ParseRefreshResponse(&pluginv1.ParseRefreshResponseRequest{Account: testAccount(TypeOAuth, old), Status: 200, Body: []byte(body)}, testNow)
-		if err != nil || out.Result.GetErrorType() != pluginv1.RefreshResult_ERROR_TYPE_UNSPECIFIED {
-			t.Fatalf("refresh = %+v %v", out.Result, err)
-		}
-		var patch map[string]any
-		mustJSON(t, []byte(out.Result.GetCredentialsPatchJson()), &patch)
-		return out, patch
-	}
-	// A new id_token: plan and period both from it, and VerifiedAt is updated.
-	out, patch := refresh(`{"access_token":"at-new","id_token":"` + subIDToken("pro", untilUTC) + `"}`)
-	if patch[subscriptionUntilField] != untilUTC || patch["plan_type"] != "pro" || out.Subscription != (Subscription{Plan: "pro", ActiveUntil: untilUTC, VerifiedAt: testNow.Unix()}) {
-		t.Fatalf("new id_token: patch %v, subscription %+v", patch, out.Subscription)
-	}
-	// No id_token: the stored period stays (not in the patch), VerifiedAt is updated.
-	out, patch = refresh(`{"access_token":"at-new"}`)
-	if _, ok := patch[subscriptionUntilField]; ok || out.Subscription != (Subscription{Plan: "plus", ActiveUntil: "2026-11-02T10:30:52Z", VerifiedAt: testNow.Unix()}) {
-		t.Fatalf("no id_token: patch %v, subscription %+v", patch, out.Subscription)
-	}
-	// A failed refresh reports no snapshot.
-	fail, _ := ParseRefreshResponse(&pluginv1.ParseRefreshResponseRequest{Account: testAccount(TypeOAuth, old), Status: 401, Body: []byte(`{"error":"invalid_grant"}`)}, testNow)
-	if fail.Subscription.known() {
-		t.Fatalf("failed refresh subscription = %+v", fail.Subscription)
-	}
-}
-
-func TestSubscriptionSummaryRoute(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+func TestSubscriptionSummaryRouteAndHubSummariesBackfill(t *testing.T) {
+	h := startAccountHarness(t)
 	ctx := context.Background()
 	summary := func(body any) (*pluginv1.HTTPResponse, SubscriptionSummaryResponse) {
 		t.Helper()
@@ -144,8 +85,8 @@ func TestSubscriptionSummaryRoute(t *testing.T) {
 		t.Fatalf("empty summary = %d %s", r.GetStatus(), r.GetBody())
 	}
 
-	// A usage answer caches the credentials' snapshot; its own plan_type wins.
-	creds := `{"access_token":"at","id_token":"` + subIDToken("plus", untilUTC) + `"}`
+	// A usage answer caches the credentials' snapshot; plan == "free" clears stale ActiveUntil!
+	creds := `{"account_api_key":"cxh_ak_78","plan_type":"plus","subscription_active_until":"` + untilUTC + `"}`
 	quota := func(id int64, body string) {
 		t.Helper()
 		acc := testAccount(TypeOAuth, creds)
@@ -159,18 +100,92 @@ func TestSubscriptionSummaryRoute(t *testing.T) {
 	fetches := len(h.fetches)
 	r, out := summary(map[string]any{"account_ids": []int64{7, 8, 8, 9, -1}})
 	if r.GetStatus() != http.StatusOK || len(out.Accounts) != 2 ||
-		out.Accounts["7"].Plan != "free" || out.Accounts["7"].ActiveUntil != untilUTC ||
+		out.Accounts["7"].Plan != "free" || out.Accounts["7"].ActiveUntil != "" ||
 		out.Accounts["8"].Plan != "plus" || out.Accounts["8"].ActiveUntil != untilUTC || out.Accounts["8"].UpdatedAt != testNow.Unix() {
 		t.Fatalf("summary = %d %+v", r.GetStatus(), out)
 	}
 	if len(h.fetches) != fetches {
-		t.Fatal("the summary must not reach the upstream")
+		t.Fatal("cached summary must not reach codex-hub")
 	}
 
-	// A refresh snapshot replaces the cached one.
-	h.svc.StoreSubscription(ctx, 7, Subscription{Plan: "pro", ActiveUntil: "2027-01-02T00:00:00Z"})
-	if _, out := summary(map[string]any{"account_ids": []int64{7}}); out.Accounts["7"].Plan != "pro" || out.Accounts["7"].ActiveUntil != "2027-01-02T00:00:00Z" {
-		t.Fatalf("after refresh = %+v", out)
+	// Optional batched backfill via POST <hub>/api/v1/accounts/summaries when stored credentials have only account_api_key
+	// AND hub_base_url + hub_api_key are configured: 3 cold misses issue ONE single HTTP request, and unknown accounts
+	// are NOT persisted to KV with TTL=0 (retrying cleanly after 30s negative memo expires).
+	spy := spyHost(t, h)
+	rawKey99 := "cxh_ak_bare_99"
+	rawKey100 := "cxh_ak_bare_100"
+	rawKey101 := "cxh_ak_unknown_101"
+	kh99 := hashAccountKey(rawKey99)
+	kh100 := hashAccountKey(rawKey100)
+	kh101 := hashAccountKey(rawKey101)
+	spy.addAccount(99, `{"account_api_key":"`+rawKey99+`"}`)
+	spy.addAccount(100, `{"account_api_key":"`+rawKey100+`"}`)
+	spy.addAccount(101, `{"account_api_key":"`+rawKey101+`"}`)
+	h.settings.HubAPIKey = "cxh_adm_secret"
+
+	summaryCalls := 0
+	allow101 := false
+	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		summaryCalls++
+		if in.GetUrl() != "https://hub.codex.test/api/v1/accounts/summaries" ||
+			in.GetHeaders()["Authorization"] != "Bearer cxh_adm_secret" {
+			t.Fatalf("unexpected summaries request: %s %v", in.GetUrl(), in.GetHeaders())
+		}
+		if summaryCalls == 1 && len(gjson.GetBytes(in.GetBody(), "key_hashes").Array()) != 3 {
+			t.Fatalf("expected 1 batched request with 3 key_hashes, got %s", in.GetBody())
+		}
+		byKey := map[string]any{
+			kh99: map[string]any{
+				"account_id":              99,
+				"email":                   "bare@example.com",
+				"plan":                    "team",
+				"active_until":            untilUTC,
+				"verified_at":             testNow.Unix(),
+				"reset_credits_available": 2,
+				"credits":                 map[string]any{"has_credits": true, "balance": "12.50"},
+			},
+			kh100: map[string]any{
+				"account_id":               100,
+				"plan":                     "pro",
+				"reset_credits_available":  0,
+				"reset_credits_updated_at": nil,
+			},
+		}
+		if allow101 {
+			byKey[kh101] = map[string]any{
+				"account_id":               101,
+				"plan":                     "plus",
+				"reset_credits_available":  0,
+				"reset_credits_updated_at": "2026-12-27T00:00:00Z",
+			}
+		}
+		respBody, _ := json.Marshal(map[string]any{"data": map[string]any{"by_key": byKey}})
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: respBody}, nil
+	}
+	rBatch, outBatch := summary(map[string]any{"account_ids": []int64{99, 100, 101}})
+	if rBatch.GetStatus() != http.StatusOK || summaryCalls != 1 ||
+		outBatch.Accounts["99"].Plan != "team" || outBatch.Accounts["100"].Plan != "pro" {
+		t.Fatalf("hub batched summaries backfill failed: calls=%d status=%d %+v", summaryCalls, rBatch.GetStatus(), outBatch)
+	}
+	if _, foundKV, _ := spy.kv.KV.Get(ctx, KVSubscriptionNamespace, "101"); foundKV {
+		t.Fatalf("unknown subscription 101 must never be persisted to KV with TTL=0")
+	}
+	// Null reset_credits_updated_at on 100 must NOT cache a fake 0 reset count.
+	if counts, _ := h.svc.LoadResetCounts(ctx, []int64{99, 100}); counts["99"].AvailableCount != 2 || counts["100"].UpdatedAt != 0 {
+		t.Fatalf("unexpected reset counts from batch summaries: %+v", counts)
+	}
+	// Within 30s negative memo window, 101 does not hammer Hub; after 31s it retries and fills!
+	allow101 = true
+	_, _ = summary(map[string]any{"account_ids": []int64{99, 100, 101}})
+	if summaryCalls != 1 {
+		t.Fatalf("expected 30s negative memo to suppress immediate re-fetch, calls=%d", summaryCalls)
+	}
+	h.now = h.now.Add(31 * time.Second)
+	if _, outRetry := summary(map[string]any{"account_ids": []int64{101}}); summaryCalls != 2 || outRetry.Accounts["101"].Plan != "plus" {
+		t.Fatalf("expected 101 backfilled after 31s negative memo expiry: calls=%d %+v", summaryCalls, outRetry)
+	}
+	if counts, _ := h.svc.LoadResetCounts(ctx, []int64{101}); counts["101"].UpdatedAt == 0 || counts["101"].AvailableCount != 0 {
+		t.Fatalf("expected valid RFC3339 reset_credits_updated_at to cache 0 reset count: %+v", counts)
 	}
 
 	// Malformed and oversized requests are refused.
@@ -184,13 +199,9 @@ func TestSubscriptionSummaryRoute(t *testing.T) {
 	if r, _ := summary(map[string]any{"account_ids": many}); r.GetStatus() != http.StatusBadRequest || !strings.Contains(string(r.GetBody()), "account_ids") {
 		t.Errorf("oversized batch = %d %s", r.GetStatus(), r.GetBody())
 	}
-
-	// The core forwards only console callers; anything else is refused.
 	if r := h.DoAs(0, http.MethodPost, "/subscription/summary", nil, map[string]any{"account_ids": []int64{7}}); r.GetStatus() != http.StatusUnauthorized {
 		t.Errorf("no caller = %d", r.GetStatus())
 	}
-
-	// Without a host the route answers 503 instead of reading anything.
 	h.svc.hostFn = func() pluginsdk.Host { return nil }
 	if r, _ := summary(map[string]any{"account_ids": []int64{7}}); r.GetStatus() != http.StatusServiceUnavailable {
 		t.Errorf("no host = %d", r.GetStatus())

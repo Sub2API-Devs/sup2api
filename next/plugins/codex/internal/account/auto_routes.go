@@ -1,8 +1,15 @@
 package account
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
 	"strconv"
+	"time"
+
+	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -30,9 +37,9 @@ type AutomationSummaryResponse struct {
 	Accounts map[string]AccountAutomationSummary `json:"accounts"`
 }
 
-// AutomationDefaults returns the active global automation settings snapshot.
+// AutomationDefaults returns the active global automation settings snapshot from codex-hub.
 func (s *Service) AutomationDefaults() AutomationDefaults {
-	st := s.settings()
+	st := s.EffectiveRemoteSettings()
 	return AutomationDefaults{
 		AutoResetEnabled:      st.EffectiveAutoResetEnabled(),
 		AutoResetThresholdDir: st.EffectiveAutoResetThresholdDir(),
@@ -41,48 +48,51 @@ func (s *Service) AutomationDefaults() AutomationDefaults {
 	}
 }
 
-// UpsertAccountSettingsJSON updates the in-memory automation override for account id.
-func (s *Service) UpsertAccountSettingsJSON(id int64, raw string) {
+// SetAccountOverride updates the L1 automation override for account id with a 5s TTL.
+func (s *Service) SetAccountOverride(id int64, ov AccountOverride) {
 	if s == nil || id <= 0 {
 		return
 	}
-	ov := ParseAccountOverride(raw)
+	exp := s.now().Add(l1CacheTTL)
 	s.policyMu.Lock()
-	s.policies[id] = ov
+	s.policies[id] = policyEntry{override: ov, expiresAt: exp}
 	s.policyMu.Unlock()
 }
 
-// SyncAccountPolicies refreshes all account settings overrides via Host.ListAccounts
-// (never calling Host.Account so zero credential-read audit_logs are written).
+// UpsertAccountSettingsJSON updates the L1 automation override for account id with a 5s TTL.
+func (s *Service) UpsertAccountSettingsJSON(id int64, raw string) {
+	s.SetAccountOverride(id, ParseAccountOverride(raw))
+}
+
+// SyncAccountPolicies refreshes remote global settings (if stale) and per-account automation
+// overrides from codex-hub POST /api/v1/accounts/summaries (falling back to default inherit
+// overrides when Hub management settings are not configured).
 func (s *Service) SyncAccountPolicies(ctx context.Context) {
 	h := s.host()
 	if h == nil {
 		return
 	}
-	fresh := make(map[int64]AccountOverride)
-	cursor := ""
-	for {
-		list, next, err := h.ListAccounts(ctx, pluginsdk.AccountQuery{
-			Cursor:          cursor,
-			Limit:           200,
-			IncludeInactive: true,
-		})
-		if err != nil {
-			s.log().Debug("codex: list accounts for automation policies", "error", err.Error())
-			return
+	s.refreshRemoteSettingsIfStale(ctx)
+	localIDs, okList := s.listAllLocalAccountIDs(ctx, h)
+	if !okList {
+		return
+	}
+	exp := s.now().Add(l1CacheTTL)
+	defaultOv := AccountOverride{AutoResetMode: AutoModeInherit, AutoCreditsMode: AutoModeInherit}
+	fresh := make(map[int64]policyEntry, len(localIDs))
+	for _, id := range localIDs {
+		fresh[id] = policyEntry{override: defaultOv, expiresAt: exp}
+	}
+	if hubBase, hubKey, okHub := validHubAdminConfig(s.settings()); okHub && len(localIDs) > 0 {
+		targets := s.resolveSummaryTargets(ctx, localIDs)
+		for start := 0; start < len(targets); start += 200 {
+			end := min(start+200, len(targets))
+			s.syncSummaryChunkPolicies(ctx, hubBase, hubKey, targets[start:end], exp, fresh)
 		}
-		for _, a := range list {
-			if a.ID > 0 {
-				fresh[a.ID] = ParseAccountOverride(a.SettingsJSON)
-			}
-		}
-		if next == "" || next == cursor {
-			break
-		}
-		cursor = next
 	}
 	s.policyMu.Lock()
 	s.policies = fresh
+	s.policiesSyncedUntil = exp
 	s.policyMu.Unlock()
 }
 
@@ -93,7 +103,7 @@ func (s *Service) ResolvePolicy(id int64) AccountAutomationPolicy {
 	if s != nil && id > 0 {
 		s.policyMu.RLock()
 		if cur, ok := s.policies[id]; ok {
-			ov = cur
+			ov = cur.override
 		}
 		s.policyMu.RUnlock()
 	}
@@ -135,14 +145,16 @@ func (s *Service) ResolvePolicy(id int64) AccountAutomationPolicy {
 }
 
 // HandleAutomationDefaults serves GET /automation/defaults without writing audit_logs.
-func (s *Service) HandleAutomationDefaults(_ context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
+func (s *Service) HandleAutomationDefaults(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	if req.GetCaller().GetUserId() <= 0 {
 		return pluginsdk.Unauthenticated(), nil
 	}
+	s.refreshRemoteSettingsIfStale(ctx)
 	return pluginsdk.DataResponse(s.AutomationDefaults()), nil
 }
 
-// HandleAutomationSummary serves POST /automation/summary for up to manifest.MaxAccountBatch accounts.
+// HandleAutomationSummary serves POST /automation/summary, merging local Credits shield
+// history with codex-hub's auto_history when Hub management settings are configured.
 func (s *Service) HandleAutomationSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	if req.GetCaller().GetUserId() <= 0 {
 		return pluginsdk.Unauthenticated(), nil
@@ -158,7 +170,7 @@ func (s *Service) HandleAutomationSummary(ctx context.Context, req *pluginv1.HTT
 	if s.host() == nil {
 		return errNotReady(), nil
 	}
-	if s.hasMissingPolicy(ids) {
+	if s.needsPolicySync(ids, s.now()) {
 		s.SyncAccountPolicies(ctx)
 	}
 	creditsMap, err := s.credits.LoadMany(ctx, ids)
@@ -169,6 +181,8 @@ func (s *Service) HandleAutomationSummary(ctx context.Context, req *pluginv1.HTT
 	if err != nil {
 		return pluginsdk.Unavailable("read the cache / 读取缓存失败: " + err.Error()), nil
 	}
+	hubHistories, hubCredits := s.fetchHubAutoHistories(ctx, ids)
+
 	accounts := make(map[string]AccountAutomationSummary, len(ids))
 	for _, id := range ids {
 		k := accountKey(id)
@@ -176,12 +190,16 @@ func (s *Service) HandleAutomationSummary(ctx context.Context, req *pluginv1.HTT
 		if cr, ok := creditsMap[k]; ok {
 			cp := cr
 			sum.Credits = &cp
+		} else if hcr, okHub := hubCredits[id]; okHub {
+			cp := hcr
+			sum.Credits = &cp
 		}
-		if h, ok := histMap[k]; ok && len(h) > 0 {
-			first := h[0]
+		merged := mergeAutoHistories(histMap[k], hubHistories[id])
+		if len(merged) > 0 {
+			first := merged[0]
 			sum.LastEvent = &first
 			if in.IncludeHistory {
-				sum.History = h
+				sum.History = merged
 			}
 		}
 		accounts[k] = sum
@@ -192,13 +210,115 @@ func (s *Service) HandleAutomationSummary(ctx context.Context, req *pluginv1.HTT
 	}), nil
 }
 
-func (s *Service) hasMissingPolicy(ids []int64) bool {
+func (s *Service) needsPolicySync(ids []int64, now time.Time) bool {
 	s.policyMu.RLock()
 	defer s.policyMu.RUnlock()
+	if now.Before(s.policiesSyncedUntil) {
+		for _, id := range ids {
+			if _, ok := s.policies[id]; !ok {
+				return true
+			}
+		}
+		return false
+	}
 	for _, id := range ids {
-		if _, ok := s.policies[id]; !ok {
+		e, ok := s.policies[id]
+		if !ok || !now.Before(e.expiresAt) {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Service) fetchHubAutoHistories(
+	ctx context.Context,
+	ids []int64,
+) (map[int64][]AutoHistoryEntry, map[int64]CreditsSnapshot) {
+	hubBase, hubKey, ok := validHubAdminConfig(s.settings())
+	if !ok || len(ids) == 0 || s.host() == nil {
+		return nil, nil
+	}
+	targets := s.resolveSummaryTargets(ctx, ids)
+	reqPayload, hasKeys := buildSummariesQueryPayload(targets, true)
+	if !hasKeys {
+		return nil, nil
+	}
+	r, err := s.sendHubJSON(ctx, http.MethodPost, hubBase+HubAccountsSummariesPath, hubKey, reqPayload, true)
+	if err != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
+		return nil, nil
+	}
+	return s.extractHubAutoHistories(ctx, targets, unwrapHubData(r.GetBody()))
+}
+
+func (s *Service) extractHubAutoHistories(
+	ctx context.Context,
+	targets []subBatchTarget,
+	data gjson.Result,
+) (map[int64][]AutoHistoryEntry, map[int64]CreditsSnapshot) {
+	byID := data.Get("by_id")
+	byKey := data.Get("by_key")
+	histOut := make(map[int64][]AutoHistoryEntry, len(targets))
+	credOut := make(map[int64]CreditsSnapshot, len(targets))
+	nowUnix := s.now().Unix()
+
+	for _, t := range targets {
+		item := lookupSummaryItem(byID, byKey, t.remoteID, t.keyHash)
+		if !item.IsObject() {
+			continue
+		}
+		if itemID := item.Get("account_id").Int(); itemID > 0 {
+			s.StoreHubBinding(ctx, t.localID, itemID, t.rawKey)
+		}
+		s.SetAccountOverride(t.localID, parseSummaryAccountOverride(item))
+		if snap, okSnap := extractHubCreditsSnapshot(item, nowUnix); okSnap {
+			credOut[t.localID] = snap
+		}
+		if ah := item.Get("auto_history"); ah.IsArray() {
+			var entries []AutoHistoryEntry
+			if json.Unmarshal([]byte(ah.Raw), &entries) == nil && len(entries) > 0 {
+				histOut[t.localID] = entries
+			}
+		} else if le := item.Get("auto_last_event"); le.IsObject() {
+			var single AutoHistoryEntry
+			if json.Unmarshal([]byte(le.Raw), &single) == nil && single.Kind != "" {
+				histOut[t.localID] = []AutoHistoryEntry{single}
+			}
+		}
+	}
+	return histOut, credOut
+}
+
+type autoHistDedupKey struct {
+	kind   string
+	ts     int64
+	detail string
+}
+
+func mergeAutoHistories(local, remote []AutoHistoryEntry) []AutoHistoryEntry {
+	if len(local) == 0 && len(remote) == 0 {
+		return nil
+	}
+	combined := make([]AutoHistoryEntry, 0, len(local)+len(remote))
+	combined = append(combined, local...)
+	combined = append(combined, remote...)
+	slices.SortStableFunc(combined, func(a, b AutoHistoryEntry) int {
+		return cmp.Compare(b.TS, a.TS)
+	})
+	seen := make(map[autoHistDedupKey]bool, len(combined))
+	out := make([]AutoHistoryEntry, 0, min(len(combined), maxAutoHistoryEntries))
+	for _, e := range combined {
+		if e.Kind == "" {
+			continue
+		}
+		k := autoHistDedupKey{kind: e.Kind, ts: e.TS, detail: e.Detail}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, e)
+		if len(out) >= maxAutoHistoryEntries {
+			break
+		}
+	}
+	return out
 }

@@ -3,27 +3,26 @@
   "key": "codex",
   "name": { "en": "ChatGPT (Codex)", "zh": "ChatGPT（Codex）" },
   "description": {
-    "en": "Serves HTTP and WebSocket /v1/responses, native /v1/images/generations and /v1/images/edits (official ChatGPT Codex /backend-api/codex/images/{generations,edits}; use the image model gpt-image-2), and, through the core's conversion, /v1/chat/completions from your own ChatGPT subscription through the Codex CLI's logins: OAuth (Sign in with Codex) or device code. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms). Outbound traffic aligns with official Codex Desktop and CLI (default originator: Codex Desktop, User-Agent: Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330), version, x-codex-* headers, ResponsesApiRequest / ResponseCreateWsRequest / ImageGenerationRequest wire schemas, zstd HTTP /responses request compression, and the plugin-managed sub2api-codex-cli TLS/HTTP/WebSocket transport); originator and User-Agent can also be overridden per account or in plugin settings.",
-    "zh": "用你自己的 ChatGPT 订阅提供 HTTP 与 WebSocket /v1/responses、原生 /v1/images/generations 和 /v1/images/edits（官方 ChatGPT Codex /backend-api/codex/images/{generations,edits}；生图模型写 gpt-image-2），并经核心转换提供 /v1/chat/completions；通过 Codex CLI 的登录方式授权：OAuth（Sign in with Codex）或设备码登录。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。出站请求完整对齐官方 Codex Desktop 与 CLI（默认 originator: Codex Desktop、User-Agent: Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)、version、x-codex-* 请求头、ResponsesApiRequest / ResponseCreateWsRequest / ImageGenerationRequest 报文格式、HTTP /responses 的 zstd 压缩，以及插件托管的 sub2api-codex-cli TLS/HTTP/WebSocket 传输栈）；originator 与 User-Agent 也可按账号或在插件设置中覆盖。"
+    "en": "Forwards HTTP and WebSocket /v1/responses, native /v1/images/generations and /v1/images/edits (model gpt-image-2), and core-converted /v1/chat/completions, /v1/messages, and Gemini protocols to a dedicated codex-hub single-client reverse-proxy service using per-account codex-hub API keys (cxh_ak_...). Real OpenAI OAuth tokens, residential proxies, single-flight token refresh, and official Codex client wire simulation stay isolated inside codex-hub. Only for the account owner's own use with their own ChatGPT subscription; do not pool several people's accounts or resell access (this violates OpenAI's terms).",
+    "zh": "通过单账号专属密钥（cxh_ak_...）将 HTTP 与 WebSocket /v1/responses、原生 /v1/images/generations 和 /v1/images/edits（生图模型 gpt-image-2），以及经核心转换的 /v1/chat/completions、/v1/messages 与 Gemini 协议转发至独立的 codex-hub 单机单客户端反代服务。真实 OpenAI OAuth 令牌、住宅代理、单飞令牌刷新与官方 Codex 客户端报文仿真统一收敛在 codex-hub 内隔离运行。仅用于账号所有者用自己的 ChatGPT 订阅自用；不得把多人账号做成号池对外出售（违反 OpenAI 条款）。"
   },
-  "version": "0.8.15",
+  "version": "0.9.5",
   "publisher": "sub2api",
   "icon": "assets/openai.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.3.21 <0.4.0",
+  "hostCompat": ">=0.3.31 <0.4.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
     { "id": "platform.adapter.v1" },
     { "id": "platform.websocket.v1" },
     { "id": "http.routes.v1" },
-    { "id": "app.broadcast.v1" },
     { "id": "app.events.v1" }
   ],
 
   "events": {
-    "subscribe": ["account.updated", "account.status_changed", "account.deleted"],
+    "subscribe": ["account.created", "account.updated", "account.status_changed", "account.deleted"],
     "batchSize": 100
   },
 
@@ -33,16 +32,15 @@
       "upstreamFields": [],
       "label": { "en": "ChatGPT (Codex) · OAuth", "zh": "ChatGPT（Codex） · OAuth" },
       "description": {
-        "en": "Your own ChatGPT subscription, authorized with the Codex CLI's browser OAuth sign-in (Sign in with Codex). Requests go to the ChatGPT Codex backend and use your plan's Codex usage. Own use only; pooling or reselling accounts is not allowed.",
-        "zh": "你自己的 ChatGPT 订阅，用 Codex CLI 的浏览器 OAuth 登录（Sign in with Codex）授权。请求发往 ChatGPT 的 Codex 后端，消耗你套餐的 Codex 用量。仅限自用，不得做成号池或转售。"
+        "en": "Your own ChatGPT subscription authorized through codex-hub's Sign in with Codex OAuth flow or bound directly via an existing codex-hub account key (cxh_ak_...). Own use only; pooling or reselling accounts is not allowed.",
+        "zh": "通过 codex-hub 执行 Sign in with Codex 浏览器 OAuth 登录授权，或直接绑定 codex-hub 已有的单号密钥（cxh_ak_...）。仅限自用，不得做成号池或转售。"
       },
       "form": { "mode": "native", "component": "CodexAuthForm" },
       "creationGroup": "codex",
       "authMethodLabel": { "en": "OAuth", "zh": "OAuth" },
-      "sensitiveFields": ["access_token", "refresh_token", "id_token"],
+      "sensitiveFields": ["account_api_key", "access_token", "refresh_token", "id_token"],
       "settingsFields": ["auto_reset_mode", "auto_reset_threshold_dir", "auto_reset_days", "auto_credits_mode"],
       "modelAvailability": true,
-      "refresh": {},
       "quota": {
         "query": true,
         "headers": [
@@ -95,6 +93,7 @@
             "x-codex-guardian",
             "x-claude-code-session-id",
             "x-claude-code-parent-session-id",
+            "x-claude-code-parent-agent-id",
             "x-claude-code-request-class",
             "x-client-request-id",
             "x-codex-routing-hint"
@@ -109,16 +108,15 @@
       "upstreamFields": [],
       "label": { "en": "ChatGPT (Codex) · Device Code", "zh": "ChatGPT（Codex） · 设备码" },
       "description": {
-        "en": "Your own ChatGPT subscription, authorized with the Codex device code login. Requests go to the ChatGPT Codex backend and use your plan's Codex usage. Own use only; pooling or reselling accounts is not allowed.",
-        "zh": "你自己的 ChatGPT 订阅，用 Codex 设备码登录授权。请求发往 ChatGPT 的 Codex 后端，消耗你套餐的 Codex 用量。仅限自用，不得做成号池或转售。"
+        "en": "Your own ChatGPT subscription authorized through codex-hub's Codex device code flow or bound directly via an existing codex-hub account key (cxh_ak_...). Own use only; pooling or reselling accounts is not allowed.",
+        "zh": "通过 codex-hub 执行 Codex 设备码登录授权，或直接绑定 codex-hub 已有的单号密钥（cxh_ak_...）。仅限自用，不得做成号池或转售。"
       },
       "form": { "mode": "native", "component": "CodexAuthForm" },
       "creationGroup": "codex",
       "authMethodLabel": { "en": "Device Code", "zh": "设备码" },
-      "sensitiveFields": ["access_token", "refresh_token", "id_token"],
+      "sensitiveFields": ["account_api_key", "access_token", "refresh_token", "id_token"],
       "settingsFields": ["auto_reset_mode", "auto_reset_threshold_dir", "auto_reset_days", "auto_credits_mode"],
       "modelAvailability": true,
-      "refresh": {},
       "quota": {
         "query": true,
         "headers": [
@@ -171,6 +169,7 @@
             "x-codex-guardian",
             "x-claude-code-session-id",
             "x-claude-code-parent-session-id",
+            "x-claude-code-parent-agent-id",
             "x-claude-code-request-class",
             "x-client-request-id",
             "x-codex-routing-hint"
@@ -189,8 +188,8 @@
       "defaults": { "admin": true, "operator": true },
       "label": { "en": "Authorize ChatGPT (Codex) accounts", "zh": "授权 ChatGPT（Codex）账号" },
       "description": {
-        "en": "Run the device code and Sign in with Codex authorizations that create or re-authorize ChatGPT (Codex) accounts",
-        "zh": "执行设备码登录与 Sign in with Codex 授权，用于新建或重新授权 ChatGPT（Codex）账号"
+        "en": "Run Sign in with Codex, device code authorizations, or verify existing codex-hub account keys (cxh_ak_...) to create or re-authorize ChatGPT (Codex) accounts",
+        "zh": "通过 codex-hub 执行 Sign in with Codex、设备码登录授权或校验已有单号密钥（cxh_ak_...），用于新建或重新授权 ChatGPT（Codex）账号"
       }
     },
     {
@@ -198,8 +197,8 @@
       "defaults": { "admin": true, "operator": true },
       "label": { "en": "Use the official ChatGPT (Codex) usage resets", "zh": "使用 ChatGPT（Codex）官方用量重置次数" },
       "description": {
-        "en": "List a ChatGPT (Codex) account's official usage resets and spend one to reset its used-up usage windows. Spending a reset uses up one of the account's resets granted by OpenAI and cannot be undone",
-        "zh": "查看 ChatGPT（Codex）账号的官方用量重置次数，并使用一次来重置已用满的用量窗口。使用会消耗该账号由 OpenAI 发放的一次重置次数，且不可撤回"
+        "en": "List a ChatGPT (Codex) account's official usage resets and spend one through codex-hub to reset its used-up usage windows. Spending a reset uses up one of the account's resets granted by OpenAI and cannot be undone",
+        "zh": "查看 ChatGPT（Codex）账号的官方用量重置次数，并通过 codex-hub 使用一次来重置已用满的用量窗口。使用会消耗该账号由 OpenAI 发放的一次重置次数，且不可撤回"
       }
     },
     {
@@ -207,24 +206,29 @@
       "defaults": { "admin": true, "operator": true },
       "label": { "en": "View ChatGPT (Codex) subscriptions", "zh": "查看 ChatGPT（Codex）订阅" },
       "description": {
-        "en": "See the ChatGPT plan and the end of the current billing period of the ChatGPT (Codex) accounts the caller may read, as last read from the account's tokens (no request to OpenAI)",
-        "zh": "查看可读的 ChatGPT（Codex）账号的 ChatGPT 套餐与本期订阅到期时间（取自账号令牌的最近一次快照，不向 OpenAI 发请求）"
+        "en": "See the ChatGPT plan, billing-period end, and automation policy summary of readable ChatGPT (Codex) accounts",
+        "zh": "查看可读的 ChatGPT（Codex）账号的 ChatGPT 套餐、本期订阅到期时间与自动化策略概要"
       }
     }
   ],
 
   "routes": [
+    { "method": "POST", "path": "/hub/test", "scope": "admin", "permission": "codex:manage" },
+    { "method": "GET", "path": "/hub/settings", "scope": "admin", "permission": "codex:view" },
+    { "method": "PUT", "path": "/hub/settings", "scope": "admin", "permission": "codex:manage" },
+    { "method": "GET", "path": "/agent/default", "scope": "admin", "permission": "codex:manage" },
+    { "method": "POST", "path": "/account/remote", "scope": "admin", "permission": "codex:view", "accounts": { "action": "read", "from": ["body:account_id"] } },
     { "method": "POST", "path": "/auth/device/start", "scope": "admin", "permission": "codex:manage" },
     { "method": "POST", "path": "/auth/device/poll", "scope": "admin", "permission": "codex:manage" },
     { "method": "POST", "path": "/auth/codex/start", "scope": "admin", "permission": "codex:manage" },
     { "method": "POST", "path": "/auth/codex/exchange", "scope": "admin", "permission": "codex:manage" },
+    { "method": "POST", "path": "/auth/key/verify", "scope": "admin", "permission": "codex:manage" },
     { "method": "POST", "path": "/reset-credits/list", "scope": "admin", "permission": "codex:reset", "accounts": { "action": "update", "from": ["body:account_id"] } },
     { "method": "POST", "path": "/reset-credits/consume", "scope": "admin", "permission": "codex:reset" },
     { "method": "POST", "path": "/reset-credits/summary", "scope": "admin", "permission": "codex:reset", "accounts": { "action": "read", "from": ["body:account_ids"] } },
     { "method": "POST", "path": "/subscription/summary", "scope": "admin", "permission": "codex:view", "accounts": { "action": "read", "from": ["body:account_ids"] } },
     { "method": "GET", "path": "/automation/defaults", "scope": "admin", "permission": "codex:view" },
-    { "method": "POST", "path": "/automation/summary", "scope": "admin", "permission": "codex:view", "accounts": { "action": "read", "from": ["body:account_ids"] } },
-    { "method": "GET", "path": "/agent/default", "scope": "admin", "permission": "codex:manage" }
+    { "method": "POST", "path": "/automation/summary", "scope": "admin", "permission": "codex:view", "accounts": { "action": "read", "from": ["body:account_ids"] } }
   ],
 
   "ui": {
@@ -249,33 +253,30 @@
       }
     ],
     "native": { "entry": "ui/native/entry.js" },
-    "settings": { "mode": "native", "component": "CodexSettings", "secrets": [] }
+    "settings": {
+      "mode": "native",
+      "component": "CodexSettings",
+      "secrets": [{ "path": "hub_api_key" }],
+      "upstreamFields": ["hub_base_url"]
+    }
   },
 
   "resources": { "memoryMB": 128, "cpu": 0.5, "maxThreads": 128, "maxOpenFiles": 4096 },
 
   "hostPermissions": [
     { "id": "platform.register",
-      "reason": { "en": "Register the ChatGPT (Codex) account types (device code, Sign in with Codex) for the built-in openai platform", "zh": "为内置 openai 平台注册 ChatGPT（Codex）账号类型（设备码登录、Sign in with Codex）" } },
+      "reason": { "en": "Register the ChatGPT (Codex) account types (OAuth, Device Code) for the built-in openai platform", "zh": "为内置 openai 平台注册 ChatGPT（Codex）账号类型（OAuth、设备码登录）" } },
     { "id": "accounts.auto_state", "scope": { "types": "own" },
       "reason": { "en": "After an official usage reset succeeds, clear the automatic disable and cool-down this plugin set on the account because a usage window was used up", "zh": "官方用量重置成功后，清除本插件因用量窗口用满而对账号设置的自动停用与冷却" } },
     { "id": "kv",
-      "reason": { "en": "Keep the short-lived authorization sessions (device code; Sign in with Codex's PKCE verifier and state) between the console's calls, cache each account's remaining official usage resets and its ChatGPT plan and billing-period end (read from its tokens) so the account list does not ask ChatGPT on every refresh, and share per-account client session slots, cookies, turn lineage, and client telemetry state across cluster nodes", "zh": "在控制台的多次调用之间保存短期授权会话（设备码；Sign in with Codex 的 PKCE verifier 与 state），缓存每个账号剩余的官方用量重置次数以及取自其令牌的 ChatGPT 套餐与订阅到期时间，使账号列表刷新时不必每次询问 ChatGPT，并在集群多节点之间共享每账号的客户端会话槽位、Cookie、轮次谱系与客户端遥测状态" } },
+      "reason": { "en": "Cache each account's remaining official usage resets, ChatGPT plan and billing-period end, Credits snapshots, and automation history so console account views do not query codex-hub on every refresh", "zh": "缓存每个账号剩余的官方用量重置次数、ChatGPT 套餐与订阅到期时间、积分快照及自动化历史记录，使控制台账号列表刷新时不必每次请求 codex-hub" } },
     { "id": "lock",
-      "reason": { "en": "Let only one device code poll at a time read and update an authorization session, so two concurrent polls (two tabs or two nodes) never both spend the single-use code; let only one usage reset of an account run at a time, so a double click never spends two resets; and coordinate per-account session slot allocation and single-owner client telemetry heartbeats across cluster nodes", "zh": "同一时间只允许一次设备码轮询读写授权会话，避免两次并发轮询（两个标签页或两个节点）都去使用一次性授权码；同一账号同一时间只允许一次用量重置，避免重复点击消耗两次；并在集群多节点之间协调每账号的会话槽位分配与单节点值班的客户端遥测心跳" } },
-    { "id": "broadcast",
-      "reason": { "en": "Broadcast per-account ChatGPT cookie updates, load-balancer affinity evictions, and client session slot state in real time across cluster nodes", "zh": "在集群多节点之间实时广播每个账号的 ChatGPT Cookie 变更、负载均衡粘性淘汰与客户端会话槽位状态" } },
-    { "id": "events", "scope": { "subscribe": ["account.updated", "account.status_changed", "account.deleted"] },
-      "reason": { "en": "Stop background client telemetry heartbeats and evict cached session, cookie, and turn state when an account is disabled, deleted, or its credentials or proxy change", "zh": "在账号停用、删除或凭证、代理变更时停止后台客户端遥测心跳并清理缓存的会话、Cookie 与轮次状态" } },
+      "reason": { "en": "Coordinate single-flight device code polls and official usage reset redemptions across cluster nodes so concurrent clicks never spend two resets", "zh": "在集群多节点间协调设备码轮询与官方用量重置单飞互斥，避免并发点击重复消耗重置次数" } },
+    { "id": "events", "scope": { "subscribe": ["account.created", "account.updated", "account.status_changed", "account.deleted"] },
+      "reason": { "en": "Synchronize account creation, metadata, proxy, status, automation policy, and deletion with codex-hub and evict cached subscription, reset-credit, and Credits state", "zh": "在账号新建、更新、启停或删除时向 codex-hub 同步名称、代理、身份、状态与自动化策略，并清理缓存的订阅、重置次数与积分状态" } },
     { "id": "routes.admin",
-      "reason": { "en": "Authorization endpoints the account form calls (device code start/poll, Sign in with Codex start/exchange; the core sends their requests to OpenAI through the proxy chosen in the account form), the official usage reset endpoints (list, spend, cached counts), the cached subscription summary of the account list and the User-Agent of the accounts without their own, read by the operator-run User-Agent freeze", "zh": "账号表单调用的授权端点（设备码开始/轮询、Sign in with Codex 开始/换取；它们发往 OpenAI 的请求由核心经账号表单选择的代理发送）、官方用量重置端点（查询、使用、缓存次数）、账号列表读取的缓存订阅概要，以及管理员手动执行的 User-Agent 冻结读取的“未自定义账号当前 User-Agent”" } },
+      "reason": { "en": "Admin endpoints for codex-hub OAuth / device code authorization, direct cxh_ak_... key verification, official usage resets, and subscription / automation summaries", "zh": "供账号表单与列表调用的 codex-hub OAuth/设备码授权、单号密钥（cxh_ak_...）校验、官方用量重置以及订阅与自动化概要管理接口" } },
     { "id": "ui.native",
-      "reason": { "en": "The account form (CodexAuthForm) that runs the device code and Sign in with Codex flows, the subscription and official usage reset decorations and detail tab of the accounts (CodexPlanBadge, CodexResetBadge, CodexResetTab), and the settings form (CodexSettings)", "zh": "执行设备码登录与 Sign in with Codex 流程的账号表单（CodexAuthForm），账号的订阅与官方重置次数装饰、详情标签页（CodexPlanBadge、CodexResetBadge、CodexResetTab），以及设置表单（CodexSettings）" } },
-    { "id": "exec", "scope": { "binaries": ["runtimes/{os}-{arch}/sub2api-codex-cli"] },
-      "reason": { "en": "Start the bundled sub2api-codex-cli helper process to align TLS and HTTP transport fingerprints with the official Codex CLI", "zh": "启动随包附带的 sub2api-codex-cli 辅助进程，使出站 TLS 与 HTTP 传输指纹对齐官方 Codex CLI" } },
-    { "id": "net.direct",
-      "reason": { "en": "Allow the bundled sub2api-codex-cli helper to open direct outbound connections to OpenAI authorization and ChatGPT Codex upstream endpoints (automatically applying the account's configured proxy) so native TLS and HTTP/1.1 fingerprints are preserved", "zh": "允许随包附带的 sub2api-codex-cli 辅助进程直接建立发往 OpenAI 授权与 ChatGPT Codex 上游端点的外部连接（自动应用账号配置的代理），以保持官方原生 TLS 与 HTTP/1.1 指纹" } }
-  ],
-
-  "externalServices": ["auth.openai.com", "chatgpt.com", "ab.chatgpt.com"]
+      "reason": { "en": "The account form (CodexAuthForm) supporting codex-hub OAuth, device code, and direct key binding, the subscription and official usage reset badges and detail tab (CodexPlanBadge, CodexResetBadge, CodexResetTab), and the plugin settings form (CodexSettings)", "zh": "支持 codex-hub OAuth、设备码授权与直接绑定单号密钥的账号表单（CodexAuthForm），订阅与官方重置装饰、详情标签页（CodexPlanBadge、CodexResetBadge、CodexResetTab），以及插件设置表单（CodexSettings）" } }
+  ]
 }

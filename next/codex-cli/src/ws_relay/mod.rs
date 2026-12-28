@@ -180,6 +180,29 @@ pub(crate) fn interrupt_failed(kind: &str, response_id: &str) -> String {
     Value::Object(event).to_string()
 }
 
+pub(crate) fn unsupported_client_event(
+    event_type: Option<&str>,
+    stream_id: Option<&str>,
+) -> String {
+    let mut event = Map::new();
+    event.insert("type".into(), "error".into());
+    event.insert("status".into(), 400.into());
+    if let Some(s) = stream_id {
+        event.insert("stream_id".into(), s.into());
+    }
+    let msg = match event_type.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(t) => format!("Unsupported WebSocket client event type '{t}'."),
+        None => "WebSocket client frame must be a JSON object with a supported 'type'.".into(),
+    };
+    let mut error = Map::new();
+    error.insert("type".into(), "invalid_request_error".into());
+    error.insert("code".into(), "unsupported_event_type".into());
+    error.insert("message".into(), msg.into());
+    error.insert("param".into(), "type".into());
+    event.insert("error".into(), Value::Object(error));
+    Value::Object(event).to_string()
+}
+
 pub(crate) fn message_too_large(size: usize, limit: usize) -> String {
     serde_json::json!({
         "type": "error",

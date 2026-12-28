@@ -4,6 +4,10 @@ import (
 	"context"
 	"slices"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 )
@@ -101,6 +105,20 @@ func SendAccountRequest(ctx context.Context, h Host, in *pluginv1.SendAccountReq
 		return nil, err
 	}
 	return h.Client().SendAccountRequest(ctx, in)
+}
+
+// SendPluginRequest has the host send one HTTP request directly to an
+// upstream address configured in the plugin's own ui.settings.upstreamFields
+// (behind netguard and plugin network access, without redirects). A
+// transport failure comes back in transport_error with status 0.
+func SendPluginRequest(ctx context.Context, h Host, in *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	if err := requireHost(h); err != nil {
+		return nil, err
+	}
+	if in == nil {
+		return nil, status.Error(codes.InvalidArgument, "plugin HTTP request is required")
+	}
+	return h.Client().SendPluginRequest(ctx, in, grpc.MaxCallRecvMsgSize(maxMessageBytes))
 }
 
 // RefreshAccountQuota has the host run the active quota query of one of this

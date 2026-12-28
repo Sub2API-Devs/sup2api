@@ -1436,3 +1436,154 @@ fn proxy_scheme_is_preserved_verbatim_without_auto_upgrading_socks5_to_socks5h()
     let scope_socks5h = resolve_account_scope(None, Some(&raw_socks5h), &auth_headers);
     assert_ne!(scope_socks5, scope_socks5h);
 }
+
+#[tokio::test]
+async fn read_decoded_body_rejects_zstd_and_gzip_bombs_over_64_mib() {
+    use super::codec::{decode_response_bytes_bounded, MAX_DECODED_IMAGE_BYTES};
+    use std::io::Write;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let oversized_len = MAX_DECODED_IMAGE_BYTES + 1024;
+    let zeros = vec![0u8; oversized_len];
+
+    let zstd_bomb = zstd::stream::encode_all(Cursor::new(&zeros), 1).unwrap();
+    assert!(
+        zstd_bomb.len() < 128 * 1024,
+        "zstd bomb should compress to <128 KiB"
+    );
+    let zstd_err = decode_response_bytes_bounded(Some("zstd"), &zstd_bomb, MAX_DECODED_IMAGE_BYTES)
+        .unwrap_err();
+    assert!(zstd_err.contains("exceeds"), "{zstd_err}");
+
+    let mut gz_enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz_enc.write_all(&zeros).unwrap();
+    let gzip_bomb = gz_enc.finish().unwrap();
+    let gzip_err = decode_response_bytes_bounded(Some("gzip"), &gzip_bomb, MAX_DECODED_IMAGE_BYTES)
+        .unwrap_err();
+    assert!(gzip_err.contains("exceeds"), "{gzip_err}");
+
+    let raw_err = decode_response_bytes_bounded(None, &zeros, MAX_DECODED_IMAGE_BYTES).unwrap_err();
+    assert!(raw_err.contains("exceeds"), "{raw_err}");
+
+    // End-to-end via `read_decoded_body` over a real local HTTP response with zstd bomb.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let zstd_wire = zstd_bomb.clone();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut req_buf = [0u8; 1024];
+        let _ = sock.read(&mut req_buf).await;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: zstd\r\ncontent-length: {}\r\n\r\n",
+            zstd_wire.len()
+        );
+        sock.write_all(head.as_bytes()).await.unwrap();
+        sock.write_all(&zstd_wire).await.unwrap();
+    });
+
+    let pool = CodexHttpPool::new_bridge();
+    let resp = pool
+        .execute(
+            &HttpRequestSpec {
+                method: "GET".into(),
+                url: format!("http://{addr}/images"),
+                allow_private: true,
+                from_bridge: true,
+                ..Default::default()
+            },
+            Bytes::new(),
+        )
+        .await
+        .unwrap();
+    let http_err = read_decoded_body(resp).await.unwrap_err();
+    assert!(http_err.contains("exceeds"), "{http_err}");
+}
+
+#[tokio::test]
+async fn private_proxy_enforces_public_target_dns_and_blocks_cloud_metadata_and_single_label_redirects(
+) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&proxy_hits);
+    tokio::spawn(async move {
+        while let Ok((_sock, _)) = proxy_listener.accept().await {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let pool = CodexHttpPool::new_bridge();
+    for blocked_target in [
+        "http://valkey:6379/secret",
+        "http://sup2api-1:8080/internal",
+        "http://localhost:8080/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://100.100.100.200/latest/meta-data/",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+    ] {
+        let err = pool
+            .execute(
+                &HttpRequestSpec {
+                    method: "GET".into(),
+                    url: blocked_target.into(),
+                    proxy: Some(format!("http://{proxy_addr}")),
+                    allow_private: false,
+                    allow_private_proxy: true,
+                    from_bridge: true,
+                    ..Default::default()
+                },
+                Bytes::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("not allowed"),
+            "target {blocked_target} expected SSRF block, got: {err}"
+        );
+    }
+    assert_eq!(
+        proxy_hits.load(Ordering::SeqCst),
+        0,
+        "private proxy must never be dialed when target host fails public DNS / SSRF guard"
+    );
+
+    // Cloud metadata IPs and hostnames must be blocked EVEN when allow_private & allow_private_proxy are true.
+    for meta_url in [
+        "http://169.254.169.254/latest/meta-data/",
+        "http://100.100.100.200/latest/meta-data/",
+        "http://[fd00:ec2::254]/latest/meta-data/",
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+    ] {
+        let parsed = Url::parse(meta_url).unwrap();
+        assert!(
+            validate_url_policy(&parsed, true, false).is_err(),
+            "cloud metadata {meta_url} must be blocked even when allow_private=true"
+        );
+    }
+    assert!(normalize_proxy_url("http://169.254.169.254:8080", true, true).is_err());
+
+    // Redirect target policy rejects single-label internal container hosts when !allow_private,
+    // and rejects cloud metadata IPs even when allow_private=true.
+    assert!(crate::net_policy::is_redirect_target_allowed(
+        &Url::parse("http://valkey:6379/pwn").unwrap(),
+        false,
+        None,
+    )
+    .is_err());
+    assert!(crate::net_policy::is_redirect_target_allowed(
+        &Url::parse("https://api.openai.com/v1/responses").unwrap(),
+        false,
+        None,
+    )
+    .is_ok());
+    assert!(crate::net_policy::is_redirect_target_allowed(
+        &Url::parse("http://169.254.169.254/latest/meta-data/").unwrap(),
+        true,
+        None,
+    )
+    .is_err());
+}

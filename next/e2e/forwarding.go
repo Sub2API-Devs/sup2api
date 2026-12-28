@@ -98,9 +98,9 @@ func mockCallsOf(t testing.TB, m *Mock, mark int64, key string) []MockRequest {
 	return out
 }
 
-// balancePaths are the paths of the upstream sites' balance reads
-// (newapi, sub2api).
-var balancePaths = map[string]bool{"/api/usage/token/": true, "/v1/usage": true}
+// balancePaths are the paths of the upstream sites' background balance and
+// quota reads (newapi, sub2api, codex).
+var balancePaths = map[string]bool{"/api/usage/token/": true, "/v1/usage": true, "/api/v1/account/usage": true}
 
 // oneMockCall requires exactly one mock request with key since mark.
 func oneMockCall(t testing.TB, m *Mock, mark int64, key, what string) MockRequest {
@@ -138,6 +138,9 @@ func (e *Env) singleAccount(admin *Session, name string, spec AccountSpec, key, 
 		plugin = AnthropicPlugin
 	}
 	e.EnsurePlugin(admin, plugin, "")
+	if plugin == "codex" {
+		e.ensureCodexHubSettings(admin)
+	}
 	tn := e.newTenantShell(admin, e.Name(name), 1, "20")
 	tn.addAccount(e, admin, spec, key)
 	tn.Model = e.RunModelOf(admin, family, suffix)
@@ -162,10 +165,33 @@ func bedrockCreds(k string) map[string]any {
 	return map[string]any{"access_key_id": k, "secret_access_key": "mock-secret-" + k, "region": "us-east-1", "inference_profile_prefix": "none"}
 }
 
-// codexCreds are the credentials of a codex_oauth account with access
-// token k.
+// codexHubAdminKey is the mock codex-hub management key configured on the
+// codex plugin in E2E runs.
+const codexHubAdminKey = "cxh_adm_e2e"
+
+// ensureCodexHubSettings points the codex plugin's single-hub settings
+// (hub_base_url, hub_api_key) at mock-upstream when not already set there.
+func (e *Env) ensureCodexHubSettings(admin *Session) {
+	e.T.Helper()
+	cur := admin.OK(e.T, http.MethodGet, "/plugins/codex/settings", nil).Get("values")
+	if cur.Get("hub_base_url").String() == e.MockInternalURL && cur.Get("hub_api_key").String() != "" {
+		return
+	}
+	values := map[string]any{}
+	if cur.IsObject() {
+		_ = json.Unmarshal([]byte(cur.Raw), &values)
+	}
+	values["hub_base_url"] = e.MockInternalURL
+	if rawKey, _ := values["hub_api_key"].(string); strings.TrimSpace(rawKey) == "" {
+		values["hub_api_key"] = codexHubAdminKey
+	}
+	admin.OK(e.T, http.MethodPut, "/plugins/codex/settings", map[string]any{"values": values})
+}
+
+// codexCreds are the credentials of a codex account bound to codex-hub
+// account API key k.
 func codexCreds(k string) map[string]any {
-	return map[string]any{"access_token": k, "chatgpt_account_id": "acct-e2e"}
+	return map[string]any{"account_api_key": k, "chatgpt_account_id": "acct-e2e"}
 }
 
 // wsCalls splits recorded WebSocket traffic into the handshakes (GET) and

@@ -351,6 +351,31 @@ func (s *Service) pluginEgress(ctx context.Context, pluginKey string, proxyID *i
 	return s.accountEgress(ctx, 0, pluginKey, proxyID)
 }
 
+// pluginUsesDirectSettingsEgress reports whether pluginKey declares
+// ui.settings.upstreamFields with neither externalServices nor account-level
+// upstreamFields, so all core outbound calls target the plugin's configured
+// upstream service directly while Account.Proxy remains data for the plugin.
+func (s *Service) pluginUsesDirectSettingsEgress(pluginKey string) bool {
+	g := s.gen()
+	if g == nil {
+		return false
+	}
+	info, ok := g.Plugin(pluginKey)
+	if !ok {
+		return false
+	}
+	m := info.Manifest
+	if m == nil || m.UI == nil || m.UI.Settings == nil || len(m.UI.Settings.UpstreamFields) == 0 || len(m.ExternalServices) > 0 {
+		return false
+	}
+	for _, at := range m.AccountTypes {
+		if len(at.UpstreamFields) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // accountEgress resolves proxyEgress for accountID and applies any
 // plugin-specific transport wrapper with per-account connection/cookie scope.
 func (s *Service) accountEgress(ctx context.Context, accountID int64, pluginKey string, proxyID *int64) (core.Egress, error) {
@@ -358,6 +383,15 @@ func (s *Service) accountEgress(ctx context.Context, accountID int64, pluginKey 
 	eg.AccountID = accountID
 	if err != nil {
 		return eg, err
+	}
+	if proxyID != nil && s.pluginUsesDirectSettingsEgress(pluginKey) {
+		direct, derr := s.proxyEgress(ctx, nil)
+		if derr != nil {
+			direct.AccountID = accountID
+			return direct, derr
+		}
+		eg.Client = direct.Client
+		eg.Proxied = false
 	}
 	return s.wrapEgress(pluginKey, eg), nil
 }

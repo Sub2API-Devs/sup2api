@@ -35,6 +35,7 @@ func TestNoPgxImports(t *testing.T) {
 	}
 	fset := token.NewFileSet()
 	seen, roots := 0, 0
+	pluginsSeen := map[string]bool{}
 	for _, dir := range []string{"sdk", "plugins", "gateway", "tools", "e2e", "protocol-codec", "runtime-contract"} {
 		root := filepath.Join(next, dir)
 		if _, err := os.Stat(root); err != nil {
@@ -47,6 +48,8 @@ func TestNoPgxImports(t *testing.T) {
 				return err
 			case d.IsDir() && (d.Name() == "node_modules" || d.Name() == "vendor"):
 				return filepath.SkipDir
+			case d.IsDir() && dir == "plugins" && isNestedPluginModule(root, path):
+				return filepath.SkipDir
 			case d.IsDir() || !strings.HasSuffix(path, ".go"):
 				return nil
 			}
@@ -57,6 +60,13 @@ func TestNoPgxImports(t *testing.T) {
 			rel, _ := filepath.Rel(next, path)
 			rel = filepath.ToSlash(rel)
 			seen++
+			if dir == "plugins" {
+				if relPlugin, err := filepath.Rel(root, path); err == nil {
+					if plugin, _, _ := strings.Cut(filepath.ToSlash(relPlugin), "/"); plugin != "" && plugin != "." {
+						pluginsSeen[plugin] = true
+					}
+				}
+			}
 			for _, imp := range f.Imports {
 				p, _ := strconv.Unquote(imp.Path.Value)
 				if (p == pgxModule || strings.HasPrefix(p, pgxModule+"/")) && !strings.HasPrefix(rel, pgxDir) {
@@ -74,5 +84,57 @@ func TestNoPgxImports(t *testing.T) {
 		t.Fatal("no Go file found")
 	case roots > 1 && seen < 100:
 		t.Fatalf("only %d Go files under next: the walk missed the tree", seen)
+	case roots > 1 && len(pluginsSeen) < 17:
+		t.Fatalf("only %d plugins scanned under next/plugins, want at least 17", len(pluginsSeen))
+	}
+}
+
+// isNestedPluginModule reports whether path is a standalone Go module nested
+// below a top-level plugin directory (next/plugins/<plugin>/<sub...>/go.mod).
+func isNestedPluginModule(pluginsRoot, path string) bool {
+	rel, err := filepath.Rel(pluginsRoot, path)
+	if err != nil {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	if rel == "." || !strings.Contains(rel, "/") {
+		return false
+	}
+	st, err := os.Stat(filepath.Join(path, "go.mod"))
+	return err == nil && st.Mode().IsRegular()
+}
+
+func TestIsNestedPluginModule(t *testing.T) {
+	pluginsRoot := t.TempDir()
+	mustWrite := func(rel string) {
+		t.Helper()
+		full := filepath.Join(pluginsRoot, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("module test\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("codex/go.mod")
+	mustWrite("codex/internal/svc.go")
+	mustWrite("codex/codex-hub/go.mod")
+	mustWrite("codex/companions/worker/go.mod")
+
+	for _, tc := range []struct {
+		rel  string
+		want bool
+	}{
+		{".", false},
+		{"codex", false},
+		{"codex/internal", false},
+		{"codex/codex-hub", true},
+		{"codex/companions", false},
+		{"codex/companions/worker", true},
+	} {
+		got := isNestedPluginModule(pluginsRoot, filepath.Join(pluginsRoot, filepath.FromSlash(tc.rel)))
+		if got != tc.want {
+			t.Errorf("isNestedPluginModule(%q) = %v, want %v", tc.rel, got, tc.want)
+		}
 	}
 }

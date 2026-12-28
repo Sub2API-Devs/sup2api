@@ -118,6 +118,44 @@ func TestCheckURLAndHost(t *testing.T) {
 	if _, err := CheckURL(ctx, "http://127.0.0.1/", true, look); err != nil {
 		t.Errorf("allowPrivate: %v", err)
 	}
+	// [S4-07] Cloud metadata addresses remain unconditionally blocked even when allowPrivate == true.
+	imdsLook := staticLookup(map[string][]string{
+		"imds-aws.example":    {"169.254.169.254"},
+		"imds-aliyun.example": {"100.100.100.200"},
+		"imds-aws-v6.example": {"fd00:ec2::254"},
+		"imds-ecs.example":    {"169.254.170.2"},
+		"private-lan.example": {"10.20.30.40"},
+	})
+	for _, raw := range []string{
+		"http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+		"http://[::ffff:169.254.169.254]/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://169.254.170.2/v2/credentials/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"http://imds-aws.example/latest/meta-data/",
+		"http://imds-aliyun.example/latest/meta-data/",
+		"http://imds-aws-v6.example/latest/meta-data/",
+		"http://imds-ecs.example/v2/credentials/",
+	} {
+		if _, err := CheckURL(ctx, raw, true, imdsLook); !errors.Is(err, ErrPrivate) {
+			t.Errorf("allowPrivate=true direct %s: got %v, want ErrPrivate", raw, err)
+		}
+	}
+	for _, raw := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://169.254.170.2/v2/credentials/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+	} {
+		if _, err := CheckURLVia(ctx, raw, true, true, imdsLook); !errors.Is(err, ErrPrivate) {
+			t.Errorf("allowPrivate=true proxied %s: got %v, want ErrPrivate", raw, err)
+		}
+	}
+	if _, err := CheckURL(ctx, "http://private-lan.example:18900/healthz", true, imdsLook); err != nil {
+		t.Errorf("allowPrivate=true non-IMDS LAN host should be allowed: %v", err)
+	}
 	for host, want := range map[string]bool{
 		"127.0.0.1": true, "[::1]": true, "LOCALHOST.": true, "x.localhost": true, "": true, "10.0.0.1": true,
 		"8.8.8.8": false, "proxy.example": false, "2606:4700::1111": false,

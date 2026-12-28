@@ -96,6 +96,9 @@ func Start(t testing.TB, p any, opts Options) *Harness {
 	if opts.SkipHandshake {
 		return h
 	}
+	if h.Host.pluginConfigJSON() == "" {
+		h.Host.SetPluginConfigJSON(h.configJSON(opts.Config))
+	}
 	init, err := h.Plugin.InitHost(ctx, &pluginv1.InitHostRequest{
 		HostBrokerId: HostBrokerID, HostApiVersion: protocol.HostAPIVersion, NodeId: "test-node", BootId: "test-boot", HostVersion: "0.1.0-test",
 	})
@@ -185,9 +188,16 @@ func newHarness(t testing.TB, fh *FakeHost, conn *grpc.ClientConn) *Harness {
 // Configure sends a Configure call and returns the field errors.
 func (h *Harness) Configure(config any, grants []*pluginv1.Grant) []*pluginv1.FieldError {
 	h.T.Helper()
-	resp, err := h.Plugin.Configure(context.Background(), &pluginv1.ConfigureRequest{ConfigJson: h.configJSON(config), Grants: grants})
+	raw := h.configJSON(config)
+	prev := h.Host.pluginConfigJSON()
+	h.Host.SetPluginConfigJSON(raw)
+	resp, err := h.Plugin.Configure(context.Background(), &pluginv1.ConfigureRequest{ConfigJson: raw, Grants: grants})
 	if err != nil {
+		h.Host.SetPluginConfigJSON(prev)
 		h.T.Fatalf("pluginsdktest: Configure: %v", err)
+	}
+	if len(resp.GetErrors()) > 0 {
+		h.Host.SetPluginConfigJSON(prev)
 	}
 	return resp.GetErrors()
 }

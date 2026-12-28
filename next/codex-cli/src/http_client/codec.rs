@@ -12,6 +12,10 @@ use super::HttpRequestSpec;
 use crate::header_order::{is_images_endpoint, is_otlp_metrics_endpoint, is_statsig_api_endpoint};
 use crate::turn_anchor::is_codex_responses_endpoint;
 
+/// Hard upper bound (64 MiB) on decoded image / auxiliary HTTP response bodies.
+pub const MAX_DECODED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+const COMPRESSED_RAW_SLACK_BYTES: usize = 64 * 1024;
+
 /// Formats `reqwest::Error` with its full `std::error::Error::source` causal chain,
 /// prefixing `"connect failed: "` when `err.is_connect()` so Go `clitransport`'s
 /// `isPreWriteBridgeError` reliably classifies pre-write connection/proxy failures.
@@ -83,29 +87,93 @@ fn read_bounded_stream<R: Read>(
     (out.len() <= max_decoded_bytes).then_some(out)
 }
 
-/// Reads an HTTP response body, transparently decoding `Content-Encoding: zstd` or `gzip`.
-pub async fn read_decoded_body(resp: reqwest::Response) -> Result<Vec<u8>, String> {
+pub(crate) fn decode_response_bytes_bounded(
+    encoding: Option<&str>,
+    raw: &[u8],
+    max_decoded_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let limit = (max_decoded_bytes as u64).saturating_add(1);
+    match encoding {
+        Some("zstd") => {
+            let dec = zstd::stream::read::Decoder::new(Cursor::new(raw))
+                .map_err(|e| format!("zstd decode upstream response: {e}"))?;
+            let mut out = Vec::new();
+            dec.take(limit)
+                .read_to_end(&mut out)
+                .map_err(|e| format!("zstd decode upstream response: {e}"))?;
+            if out.len() > max_decoded_bytes {
+                return Err(format!(
+                    "decoded upstream response exceeds {max_decoded_bytes} bytes limit"
+                ));
+            }
+            Ok(out)
+        }
+        Some("gzip") | Some("x-gzip") => {
+            let dec = MultiGzDecoder::new(Cursor::new(raw));
+            let mut out = Vec::new();
+            dec.take(limit)
+                .read_to_end(&mut out)
+                .map_err(|e| format!("gunzip upstream response: {e}"))?;
+            if out.len() > max_decoded_bytes {
+                return Err(format!(
+                    "decoded upstream response exceeds {max_decoded_bytes} bytes limit"
+                ));
+            }
+            Ok(out)
+        }
+        _ => {
+            let mut out = Vec::with_capacity(raw.len().min(max_decoded_bytes.saturating_add(1)));
+            Cursor::new(raw)
+                .take(limit)
+                .read_to_end(&mut out)
+                .map_err(|e| format!("read upstream response body: {e}"))?;
+            if out.len() > max_decoded_bytes {
+                return Err(format!(
+                    "decoded upstream response exceeds {max_decoded_bytes} bytes limit"
+                ));
+            }
+            Ok(out)
+        }
+    }
+}
+
+/// Reads an HTTP response body, transparently decoding `Content-Encoding: zstd` or `gzip`
+/// under a strict 64 MiB (`MAX_DECODED_IMAGE_BYTES`) decoded output cap.
+pub async fn read_decoded_body(mut resp: reqwest::Response) -> Result<Vec<u8>, String> {
     let encoding = resp
         .headers()
         .get(header::CONTENT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_ascii_lowercase());
-    let raw = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("read upstream response body: {}", format_reqwest_error(&e)))?;
-    match encoding.as_deref() {
-        Some("zstd") => zstd::stream::decode_all(Cursor::new(raw))
-            .map_err(|e| format!("zstd decode upstream response: {e}")),
-        Some("gzip") => {
-            let mut dec = MultiGzDecoder::new(Cursor::new(raw));
-            let mut out = Vec::new();
-            dec.read_to_end(&mut out)
-                .map_err(|e| format!("gunzip upstream response: {e}"))?;
-            Ok(out)
-        }
-        _ => Ok(raw.to_vec()),
+    let is_compressed = matches!(encoding.as_deref(), Some("zstd" | "gzip" | "x-gzip"));
+    let max_raw_bytes = if is_compressed {
+        MAX_DECODED_IMAGE_BYTES.saturating_add(COMPRESSED_RAW_SLACK_BYTES)
+    } else {
+        MAX_DECODED_IMAGE_BYTES
+    };
+    if !is_compressed
+        && resp
+            .content_length()
+            .is_some_and(|cl| cl > MAX_DECODED_IMAGE_BYTES as u64)
+    {
+        return Err(format!(
+            "decoded upstream response exceeds {MAX_DECODED_IMAGE_BYTES} bytes limit"
+        ));
     }
+    let mut raw = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("read upstream response body: {}", format_reqwest_error(&e)))?
+    {
+        if raw.len().saturating_add(chunk.len()) > max_raw_bytes {
+            return Err(format!(
+                "decoded upstream response exceeds {MAX_DECODED_IMAGE_BYTES} bytes limit"
+            ));
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    decode_response_bytes_bounded(encoding.as_deref(), &raw, MAX_DECODED_IMAGE_BYTES)
 }
 
 pub(crate) fn has_json_content_type(spec: &HttpRequestSpec) -> bool {
