@@ -88,7 +88,7 @@ func ResolveServiceTier(raw gjson.Result, model string, profile ModelProfile, gu
 	}
 	return "", &RequestParamError{
 		Param: "service_tier",
-		Code:  "unsupported_value",
+		Code:  "unsupported_service_tier",
 		Message: fmt.Sprintf("Model '%s' does not support service_tier '%s'. Supported service tiers: %s.",
 			clipEchoedParam(model), clipEchoedParam(requested), describeServiceTiers(profile)),
 	}

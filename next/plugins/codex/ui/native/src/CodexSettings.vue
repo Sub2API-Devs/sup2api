@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // Codex plugin settings (manifest ui.settings.component):
 // Group 1 — External Codex Hub service connection (`hub_base_url`, `hub_api_key`, `POST /hub/test`).
-// Group 2 — Client emulation & session pools (default `user_agent` / `originator`,
-//   session/turn pools, native WebSocket, `ws_max_connections`, telemetry, encrypted rectify).
+// Group 2 — Client & session pools (default `user_agent` / `originator`,
+//   session/turn pools, native WebSocket, `ws_max_connections`, online session, encrypted rectify).
 // Group 3 — Quota & credits automation defaults.
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { isApiError, type ApiClient } from '@sub2api/host'

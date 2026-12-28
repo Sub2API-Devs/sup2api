@@ -120,11 +120,12 @@ var (
 		ServiceTiers: priorityTiers, SupportsUltra: false, NodeReplAutoReviewRequired: false,
 		UltraEffort: "xhigh", DisallowMax: true, SupportsImageDetailOriginal: true,
 	}
+	// Models the official catalog no longer lists: no paid tier.
 	profLegacyReasoning = ModelProfile{
 		UseResponsesLite: false, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		ServiceTiers: priorityTiers, NodeReplAutoReviewRequired: false,
-		UltraEffort: "xhigh", DisallowMax: true,
+		NodeReplAutoReviewRequired: false,
+		UltraEffort:                "xhigh", DisallowMax: true,
 	}
 )
 

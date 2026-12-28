@@ -3,6 +3,7 @@ package wiredisguise
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,6 +58,9 @@ func checkSentTier(t *testing.T, env InboundEnvelope, shaped ShapedRequest, mode
 	if field.Exists() != (want != "") || field.String() != want || env.ServiceTier != want || shaped.BodyInfo.ServiceTier != want {
 		t.Fatalf("tier body=%s env=%q info=%q, want %q", field.Raw, env.ServiceTier, shaped.BodyInfo.ServiceTier, want)
 	}
+	if at := strings.Index(string(shaped.Body), `"service_tier"`); want != "" && at > strings.Index(string(shaped.Body), `"input"`) {
+		t.Fatalf("service_tier must precede input: %s", shaped.Body)
+	}
 	wantHint := "model=" + model
 	if want != "" {
 		wantHint += ";tier=" + want
@@ -91,7 +95,7 @@ func TestServiceTierMatrixOverOfficialCatalog(t *testing.T) {
 			for _, ws := range []bool{false, true} {
 				wantCode := tc.code
 				if tc.tier != "" && tc.tier != "flex" && !slices.Contains(tiers, tc.tier) {
-					wantCode = "unsupported_value"
+					wantCode = "unsupported_service_tier"
 				}
 				env, shaped, err := inspectAndShape(t, model, tc.raw, ws, nil)
 				if wantCode == "" {
@@ -128,19 +132,23 @@ func TestServiceTierErrorMessages(t *testing.T) {
 }
 
 func TestServiceTierModelsOutsideTheCatalog(t *testing.T) {
-	for _, tc := range []struct {
-		model    string
-		priority bool
-	}{
-		{"gpt-5.4-codex", true}, {"gpt-5.1", true}, {"o3", true}, {"gpt-9-unknown", true}, {"gpt-4o", false},
-	} {
-		if _, _, err := inspectAndShape(t, tc.model, `"priority"`, false, nil); (err == nil) != tc.priority {
-			t.Fatalf("%s priority: %v", tc.model, err)
-		}
-		if _, _, err := inspectAndShape(t, tc.model, `"ultrafast"`, false, nil); err == nil {
-			t.Fatalf("%s accepted ultrafast", tc.model)
+	accepts := func(model, tier string) bool {
+		_, _, err := inspectAndShape(t, model, strconv.Quote(tier), false, nil)
+		return err == nil
+	}
+	check := func(models []string, priority bool) {
+		for _, model := range models {
+			if accepts(model, "fast") != priority || accepts(model, "priority") != priority || accepts(model, "ultrafast") || !accepts(model, "flex") {
+				t.Fatalf("%s: want priority=%v, no ultrafast, flex", model, priority)
+			}
 		}
 	}
+	// Retired models get no paid tier; future ones may have priority.
+	check([]string{
+		"gpt-5", "gpt-5-codex", "gpt-5.1", "gpt-5.2-codex", "gpt-5.3-codex", "gpt-5.4", "gpt-5.4-codex",
+		"o1", "o3", "o3-pro", "o4-mini", "gpt-4", "gpt-4o", "gpt-4.1", "gpt-3.5-turbo",
+	}, false)
+	check([]string{"gpt-7-preview", "gpt-9-unknown", "gpt-6.2-luna", "gpt-6.4-sol"}, true)
 }
 
 func TestServiceTierGuardianIsDroppedSilently(t *testing.T) {

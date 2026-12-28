@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   LOCALE_STORAGE_KEY,
   THEME_STORAGE_KEY,
@@ -12,55 +12,8 @@ import {
   usePreferences
 } from './usePreferences'
 
-function ensureDomAndStorage(): void {
-  if (typeof globalThis.localStorage === 'undefined' || typeof globalThis.localStorage.getItem !== 'function') {
-    const store = new Map<string, string>()
-    Object.defineProperty(globalThis, 'localStorage', {
-      configurable: true,
-      value: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => {
-          store.set(k, String(v))
-        },
-        removeItem: (k: string) => {
-          store.delete(k)
-        },
-        clear: () => {
-          store.clear()
-        }
-      }
-    })
-  }
-  if (typeof globalThis.document === 'undefined') {
-    const classes = new Set<string>()
-    Object.defineProperty(globalThis, 'document', {
-      configurable: true,
-      value: {
-        documentElement: {
-          lang: '',
-          dataset: {} as Record<string, string>,
-          style: { colorScheme: '' },
-          classList: {
-            toggle: (cls: string, force?: boolean) => {
-              const shouldAdd = force === undefined ? !classes.has(cls) : force
-              if (shouldAdd) classes.add(cls)
-              else classes.delete(cls)
-              return shouldAdd
-            },
-            contains: (cls: string) => classes.has(cls),
-            remove: (cls: string) => {
-              classes.delete(cls)
-            }
-          }
-        }
-      }
-    })
-  }
-}
-
 describe('usePreferences composable', () => {
   beforeEach(() => {
-    ensureDomAndStorage()
     localStorage.removeItem(LOCALE_STORAGE_KEY)
     localStorage.removeItem(THEME_STORAGE_KEY)
     document.documentElement.lang = ''
@@ -136,23 +89,86 @@ describe('usePreferences composable', () => {
     )
   })
 
-  it('formats bilingual backend error messages via localizeBilingualMessage()', () => {
-    const rawSimple = 'settings must be a JSON object / 设置必须是 JSON 对象'
-    const rawMulti =
-      'invalid configuration: originator: must not contain control characters / 不能包含控制字符; ws_max_connections: out of range / 超出范围'
+  it('follows the browser language and colour scheme until a choice is stored', () => {
+    const prefs = usePreferences()
+    const language = vi.spyOn(navigator, 'language', 'get')
+    const matchMedia = vi.spyOn(window, 'matchMedia')
+    const mockScheme = (dark: boolean) =>
+      matchMedia.mockReturnValue({ matches: dark } as ReturnType<typeof window.matchMedia>)
 
-    setLocale('zh')
-    expect(localizeBilingualMessage('plain single-language error')).toBe('plain single-language error')
-    expect(localizeBilingualMessage(rawSimple)).toBe('设置必须是 JSON 对象')
-    expect(localizeBilingualMessage(rawMulti)).toBe(
-      '配置参数无效：originator: 不能包含控制字符；ws_max_connections: 超出范围'
-    )
+    language.mockReturnValue('zh-TW')
+    mockScheme(true)
+    localStorage.clear()
+    initPreferences()
+    expect([prefs.locale.value, prefs.theme.value]).toEqual(['zh', 'dark'])
+    expect(document.documentElement.lang).toBe('zh-CN')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(localStorage.getItem(LOCALE_STORAGE_KEY)).toBeNull()
 
-    setLocale('en')
-    expect(localizeBilingualMessage('plain single-language error')).toBe('plain single-language error')
-    expect(localizeBilingualMessage(rawSimple)).toBe('settings must be a JSON object')
-    expect(localizeBilingualMessage(rawMulti)).toBe(
+    language.mockReturnValue('fr-FR')
+    mockScheme(false)
+    initPreferences()
+    expect([prefs.locale.value, prefs.theme.value]).toEqual(['en', 'light'])
+
+    localStorage.setItem(LOCALE_STORAGE_KEY, 'zh')
+    localStorage.setItem(THEME_STORAGE_KEY, 'dark')
+    initPreferences()
+    expect([prefs.locale.value, prefs.theme.value]).toEqual(['zh', 'dark'])
+  })
+
+  // [raw backend message, Chinese, English]
+  it.each([
+    ['plain single-language error', 'plain single-language error', 'plain single-language error'],
+    ['settings must be a JSON object / 设置必须是 JSON 对象', '设置必须是 JSON 对象', 'settings must be a JSON object'],
+    // Slashes in paths, URLs and "a / b" lists are not the language separator.
+    [
+      'POST /v1/responses requires stream=true / /v1/responses 仅支持流式请求 (stream=true)',
+      '/v1/responses 仅支持流式请求 (stream=true)',
+      'POST /v1/responses requires stream=true'
+    ],
+    [
+      'mode must be a / b, see https://x.test/a/b / 模式必须是 a / b',
+      '模式必须是 a / b',
+      'mode must be a / b, see https://x.test/a/b'
+    ],
+    ['dial https://x.test/a / b failed', 'dial https://x.test/a / b failed', 'dial https://x.test/a / b failed'],
+    ['名称 / 邮箱 不能为空', '名称 / 邮箱 不能为空', '名称 / 邮箱 不能为空'],
+    // Details appended after the Chinese half belong to both languages.
+    [
+      'token endpoint status 401 / 令牌端点返回状态 401: invalid_grant',
+      '令牌端点返回状态 401: invalid_grant',
+      'token endpoint status 401: invalid_grant'
+    ],
+    [
+      'refresh token refused; authorize the account again / 刷新令牌被拒绝，需重新授权: expired; code: x',
+      '刷新令牌被拒绝，需重新授权: expired; code: x',
+      'refresh token refused; authorize the account again: expired; code: x'
+    ],
+    // fieldcheck lists, with and without the SDK prefix.
+    [
+      'invalid configuration: ws_max_connections: ws_max_connections must be at least 1 / ws_max_connections 不能小于 1',
+      '配置参数无效：ws_max_connections 不能小于 1',
+      'Invalid configuration: ws_max_connections must be at least 1'
+    ],
+    [
+      'invalid configuration: originator: must not contain control characters / 不能包含控制字符; ws_max_connections: out of range / 超出范围',
+      '配置参数无效：originator: 不能包含控制字符；ws_max_connections: 超出范围',
       'Invalid configuration: originator: must not contain control characters; ws_max_connections: out of range'
-    )
+    ],
+    [
+      'originator: bad value / 取值无效; a/b: needs a / b / 需要 a / b 两项; note: raw only',
+      'originator: 取值无效；a/b: 需要 a / b 两项；note: raw only',
+      'originator: bad value; a/b: needs a / b; note: raw only'
+    ],
+    [
+      'invalid configuration: : settings must be a JSON object / 设置必须是 JSON 对象',
+      '配置参数无效：设置必须是 JSON 对象',
+      'Invalid configuration: settings must be a JSON object'
+    ]
+  ])('localizes backend message %s', (raw, zh, en) => {
+    setLocale('zh')
+    expect(localizeBilingualMessage(raw)).toBe(zh)
+    setLocale('en')
+    expect(localizeBilingualMessage(raw)).toBe(en)
   })
 })

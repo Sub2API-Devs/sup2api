@@ -65,8 +65,6 @@ export function getModelPresetGroups(): ModelPresetGroup[] {
   ]
 }
 
-export const MODEL_PRESET_GROUPS: readonly ModelPresetGroup[] = getModelPresetGroups()
-
 export function getNativeTransportOptions(): { value: NativeTestTransport; label: string }[] {
   return [
     { value: 'auto', label: t('modelTest.transportAuto') },
@@ -74,9 +72,6 @@ export function getNativeTransportOptions(): { value: NativeTestTransport; label
     { value: 'http', label: t('modelTest.transportHttp') }
   ]
 }
-
-export const NATIVE_TRANSPORT_OPTIONS: readonly { value: NativeTestTransport; label: string }[] =
-  getNativeTransportOptions()
 
 export function normalizeModelSelection(models: readonly string[]): string[] {
   const seen = new Set<string>()

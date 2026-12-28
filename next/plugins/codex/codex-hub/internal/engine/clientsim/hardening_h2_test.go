@@ -23,13 +23,13 @@ import (
 func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testing.T) {
 	ctx := context.Background()
 	host, _ := newUnitHost(t, "node-e2e-h2")
-	// Background workers read the clock while the test advances it.
-	var curMs atomic.Int64
-	curMs.Store(time.Date(2026, 12, 28, 14, 0, 0, 0, time.UTC).UnixMilli())
+	// Background goroutines read the clock too.
+	var curNowNs atomic.Int64
+	curNowNs.Store(time.Date(2026, 12, 28, 14, 0, 0, 0, time.UTC).UnixNano())
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:        func() time.Time { return time.UnixMilli(curMs.Load()).UTC() },
+		Clock:        func() time.Time { return time.Unix(0, curNowNs.Load()).UTC() },
 		Settings:     func() *persona.Settings { return settings },
 		BridgeActive: func() bool { return true },
 	})
@@ -70,7 +70,7 @@ func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testin
 	}
 	b1, _ := up1.Build()
 
-	curMs.Add(5)
+	curNowNs.Add(int64(5 * time.Millisecond))
 	up2, err := sim.SimulateUpstream(ctx, UpstreamInput{
 		Request: mkReq(sameTurn1), Account: acc, Credentials: creds, AccountID: 91, EmulateClient: true,
 	})
@@ -122,7 +122,7 @@ func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testin
 	// 2. Step 2 tool continuation of Stream 1 carries verifiedCmpFernet + unverified foreignCmpFernet & foreignArgFernet (without ForceSalted!):
 	//    - Must hit Stream 1's thr1, preserve turn1, and replay x-codex-turn-state="ts-stream1-done";
 	//    - Must keep verifiedCmpFernet while 100% stripping foreignCmpFernet and foreignArgFernet!
-	curMs.Add(50)
+	curNowNs.Add(int64(50 * time.Millisecond))
 	step2ContBody := []byte(fmt.Sprintf(`{
 		"model": "gpt-6.3-astra",
 		"input": [
@@ -155,7 +155,7 @@ func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testin
 	}
 
 	// 3. Turn 2 follow-up user message ALSO hits Stream 1's thr1!
-	curMs.Add(50)
+	curNowNs.Add(int64(50 * time.Millisecond))
 	turn2FollowupBody := []byte(`{
 		"model": "gpt-6.3-astra",
 		"input": [

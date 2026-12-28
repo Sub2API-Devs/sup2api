@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { HubApiError } from '@/api/client'
+import { HubApiError, describeError } from '@/api/client'
 import { testAccountLiveness } from '@/api/hub'
 import type {
   GptAccount,
@@ -10,7 +10,7 @@ import type {
   TestAccountResult
 } from '@/api/types'
 import { formatPlanLabel, formatStatusMeta, planTagType } from '@/utils/format'
-import { usePreferences } from '@/composables/usePreferences'
+import { localizeBilingualMessage, usePreferences } from '@/composables/usePreferences'
 import {
   DEFAULT_TEST_MODEL,
   DEFAULT_TEST_PROMPT,
@@ -32,6 +32,7 @@ export interface ProbeRow {
   requestedModel: string
   state: ProbeRowState
   result: TestAccountResult | null
+  error?: unknown
 }
 
 const BATCH_ACCOUNT_CONCURRENCY = 3
@@ -196,6 +197,12 @@ function formatLatencyAndTokens(res: TestAccountResult | null): {
   return { latency, tokens }
 }
 
+// Evaluated at render time so error details follow a language switch.
+function formatFailedDetail(row: ProbeRow): string {
+  if (row.error !== undefined) return describeError(row.error, 'modelTest.requestExceptionFallback')
+  return localizeBilingualMessage(row.result?.message ?? '') || t('modelTest.probeFailedFallback')
+}
+
 async function executeSingleProbe(
   row: ProbeRow,
   reqTransport: NativeTestTransport,
@@ -223,9 +230,9 @@ async function executeSingleProbe(
       status: 'error',
       status_code: isApiErr && err.status > 0 ? err.status : undefined,
       model: row.requestedModel,
-      error_code: isApiErr ? err.code : 'request_failed',
-      message: err instanceof Error ? err.message : t('modelTest.requestExceptionFallback')
+      error_code: isApiErr ? err.code : 'request_failed'
     }
+    row.error = err
     row.state = 'failed'
   }
 }
@@ -251,7 +258,7 @@ async function startProbeRun() {
 
   const initialRows: ProbeRow[] = []
   for (const acc of targets) {
-    const label = acc.email || acc.name || acc.chatgpt_account_id || t('common.unnamedAccount')
+    const label = acc.email || acc.name || acc.chatgpt_account_id
     for (const model of models) {
       initialRows.push({
         key: `${acc.id}:${model}`,
@@ -325,7 +332,7 @@ function handleClose() {
   <el-dialog
     :model-value="visible"
     :title="dialogTitle"
-    width="940px"
+    width="min(1080px, 94vw)"
     destroy-on-close
     @update:model-value="(v: boolean) => emit('update:visible', v)"
   >
@@ -511,16 +518,16 @@ function handleClose() {
         max-height="360"
         class="cxh-probe-table"
       >
-        <el-table-column :label="t('modelTest.colAccount')" min-width="155">
+        <el-table-column :label="t('modelTest.colAccount')" min-width="150">
           <template #default="{ row }">
             <div class="cxh-probe-acc">
               <span class="cxh-mono cxh-id-chip">#{{ asProbe(row).accountId }}</span>
-              <span class="cxh-acc-email">{{ asProbe(row).accountLabel }}</span>
+              <span class="cxh-acc-email">{{ asProbe(row).accountLabel || t('common.unnamedAccount') }}</span>
             </div>
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colModel')" min-width="205">
+        <el-table-column :label="t('modelTest.colModel')" min-width="180">
           <template #default="{ row }">
             <div class="cxh-model-cell">
               <span class="cxh-mono cxh-req-model">{{ asProbe(row).requestedModel }}</span>
@@ -537,7 +544,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colTransport')" width="120">
+        <el-table-column :label="t('modelTest.colTransport')" width="110">
           <template #default="{ row }">
             <el-tag
               v-if="formatTransportMeta(asProbe(row).result?.transport)"
@@ -552,7 +559,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colResult')" width="150">
+        <el-table-column :label="t('modelTest.colResult')" width="190">
           <template #default="{ row }">
             <el-tag v-if="asProbe(row).state === 'queued'" size="small" type="info" effect="plain">
               {{ t('modelTest.stateQueued') }}
@@ -612,7 +619,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colDetail')" min-width="225">
+        <el-table-column :label="t('modelTest.colDetail')" min-width="200">
           <template #default="{ row }">
             <div v-if="asProbe(row).state === 'success'" class="cxh-output-ok cxh-mono">
               {{ asProbe(row).result?.output_text || asProbe(row).result?.message || 'OK' }}
@@ -621,7 +628,7 @@ function handleClose() {
               <code v-if="asProbe(row).result?.error_code" class="cxh-err-code cxh-mono">
                 [{{ asProbe(row).result?.error_code }}]
               </code>
-              <span>{{ asProbe(row).result?.message || t('modelTest.probeFailedFallback') }}</span>
+              <span>{{ formatFailedDetail(asProbe(row)) }}</span>
             </div>
             <span v-else class="cxh-muted-text">
               {{ asProbe(row).state === 'running' ? t('modelTest.probeRunningDetail') : '—' }}

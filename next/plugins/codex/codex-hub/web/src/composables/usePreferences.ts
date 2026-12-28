@@ -1,6 +1,7 @@
 import { computed, readonly, ref } from 'vue'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import enUs from 'element-plus/es/locale/lang/en'
+import { pickBilingualClauses } from '@/i18n/bilingual'
 import { messages, type MessageSchema } from '@/i18n/messages'
 
 export type Locale = 'zh' | 'en'
@@ -36,7 +37,6 @@ function readStoredLocale(): Locale | null {
 export function detectInitialLocale(): Locale {
   const stored = readStoredLocale()
   if (stored) return stored
-  if (import.meta.env.MODE === 'test') return 'zh'
   if (typeof navigator !== 'undefined' && typeof navigator.language === 'string') {
     return navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'
   }
@@ -146,33 +146,18 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
   )
 }
 
+const INVALID_CONFIG_PREFIX = 'invalid configuration: '
+
 /**
- * Formats bilingual backend messages ("English / 中文") according to the active locale
- * while leaving single-language messages untouched.
+ * Formats bilingual backend messages ("English / Chinese", or several "field: English / Chinese"
+ * clauses) in the active locale while leaving single-language messages untouched.
  */
 export function localizeBilingualMessage(raw: string): string {
-  if (!raw || !raw.includes(' / ')) return raw
-  const loc = localeState.value
-  let prefix = ''
-  let body = raw
-  if (raw.startsWith('invalid configuration: ')) {
-    prefix = loc === 'zh' ? '配置参数无效：' : 'Invalid configuration: '
-    body = raw.slice('invalid configuration: '.length)
-  }
-  const clauses = body.split('; ').map((clause) => {
-    const slashIdx = clause.indexOf(' / ')
-    if (slashIdx < 0) return clause
-    const left = clause.slice(0, slashIdx).trim()
-    const right = clause.slice(slashIdx + 3).trim()
-    if (!left || !right) return clause
-    if (loc === 'en') return left
-    const colonIdx = left.indexOf(': ')
-    if (colonIdx > 0 && !right.startsWith(left.slice(0, colonIdx + 1))) {
-      return `${left.slice(0, colonIdx)}: ${right}`
-    }
-    return right
-  })
-  return prefix + clauses.join(loc === 'zh' ? '；' : '; ')
+  const isConfigError = raw.startsWith(INVALID_CONFIG_PREFIX)
+  const body = isConfigError ? raw.slice(INVALID_CONFIG_PREFIX.length) : raw
+  const clauses = pickBilingualClauses(body, localeState.value)
+  if (!clauses) return raw
+  return (isConfigError ? t('common.invalidConfigPrefix') : '') + clauses.join(t('common.clauseSeparator'))
 }
 
 export const elementPlusLocale = computed(() => (localeState.value === 'zh' ? zhCn : enUs))

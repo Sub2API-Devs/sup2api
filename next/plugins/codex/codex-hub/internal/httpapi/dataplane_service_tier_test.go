@@ -64,7 +64,7 @@ func TestServiceTierHTTPRefusedBeforeUpstream(t *testing.T) {
 
 	for i := range 8 {
 		for _, tc := range []struct{ tier, code, msg string }{
-			{`"ultrafast"`, "unsupported_value", ultrafastRefusal},
+			{`"ultrafast"`, "unsupported_service_tier", ultrafastRefusal},
 			{`["fast"]`, "invalid_type", tierTypeRefusal},
 		} {
 			body := fmt.Sprintf(`{"model":"gpt-6-sol","input":"refused %d","prompt_cache_key":"refused-%d","service_tier":%s}`, i, i, tc.tier)
@@ -224,7 +224,7 @@ func TestServiceTierWSFirstTurnRefusedKeepsConnection(t *testing.T) {
 			before := seedLastError(t, env, accID, ak)
 			c := dialTierWS(t, env, ak, seed)
 			c.turn("gpt-6-sol", `"ultrafast"`, `"hi"`)
-			c.refused("unsupported_value", ultrafastRefusal)
+			c.refused("unsupported_service_tier", ultrafastRefusal)
 			c.send(`{"type":"response.interrupt","response_id":"none"}`) // nothing to interrupt
 			c.turn("gpt-6-sol", `5`, `"hi"`)
 			c.refused("invalid_type", tierTypeRefusal)
@@ -247,7 +247,7 @@ func TestServiceTierWSRefusedConnectionsReleaseTheirSlot(t *testing.T) {
 	for _, s := range []string{"", seed, "", seed} {
 		c := dialTierWS(t, env, ak, s)
 		c.turn("gpt-6-sol", `"ultrafast"`, `"hi"`)
-		c.refused("unsupported_value", ultrafastRefusal)
+		c.refused("unsupported_service_tier", ultrafastRefusal)
 		_ = c.conn.Close(websocket.StatusNormalClosure, "")
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -273,7 +273,7 @@ func TestServiceTierWSChangesBetweenTurns(t *testing.T) {
 			c.turn("gpt-6-sol", `"fast"`, user)
 			c.until("response.completed")
 			c.turn("gpt-6-sol", `"ultrafast"`, `"refused new turn"`)
-			c.refused("unsupported_value", ultrafastRefusal)
+			c.refused("unsupported_service_tier", ultrafastRefusal)
 			// The refused turn did not end the first one: its tool output still
 			// carries the handshake's turn state.
 			c.turn("gpt-6-sol", "", tool)
@@ -281,7 +281,7 @@ func TestServiceTierWSChangesBetweenTurns(t *testing.T) {
 			c.turn("gpt-6-sol", `"default"`, `"two"`)
 			c.until("response.completed")
 			c.turn("gpt-6-sol", `"ultrafast"`, `"three"`)
-			c.refused("unsupported_value", ultrafastRefusal)
+			c.refused("unsupported_service_tier", ultrafastRefusal)
 			c.turn("gpt-6-sol", `"flex"`, `"four"`)
 			c.until("response.completed")
 
@@ -334,7 +334,7 @@ func TestServiceTierUltrafastReachesUpstream(t *testing.T) {
 			c.turn(model, "", `"two"`)
 			c.until("response.completed")
 			c.turn("gpt-6.1-terra", `"ultrafast"`, `"three"`)
-			c.refused("unsupported_value", strings.Replace(ultrafastRefusal, "gpt-6-sol", "gpt-6.1-terra", 1))
+			c.refused("unsupported_service_tier", strings.Replace(ultrafastRefusal, "gpt-6-sol", "gpt-6.1-terra", 1))
 			c.turn(model, `"ultrafast"`, `"four"`)
 			c.until("response.completed")
 			_ = c.conn.Close(websocket.StatusNormalClosure, "")
@@ -482,4 +482,77 @@ func TestServiceTierUltrafastIsPerResponseCreate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The mapped upstream model decides, and a token refresh keeps the tier.
+func TestServiceTierMappedModelAndTokenRefresh(t *testing.T) {
+	env := bootHubTestEnv(t)
+	_, ak := enableTierWS(t, env)
+	mapped := func(upstream string) (int, []byte) {
+		st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, map[string]string{"X-Codex-Hub-Upstream-Model": upstream},
+			`{"model":"gpt-6.2-sol","input":"hi","service_tier":"ultrafast"}`)
+		return st, raw
+	}
+	st, raw := mapped("gpt-6-sol")
+	if st != http.StatusBadRequest {
+		t.Fatalf("mapped to gpt-6-sol: %d %s", st, raw)
+	}
+	assertTierError(t, raw, "unsupported_service_tier", ultrafastRefusal)
+
+	rejectCurrentToken := func() int32 {
+		if st, raw := mapped("gpt-6.1-sol"); st != http.StatusOK {
+			t.Fatalf("mapped to gpt-6.1-sol: %d %s", st, raw)
+		}
+		last, _ := env.upstream.lastRequestForPath("/backend-api/codex/responses")
+		env.upstream.rejectTokenOnce.Store(strings.TrimPrefix(last.Headers.Get("Authorization"), "Bearer "))
+		return env.upstream.refreshCalls.Load()
+	}
+	before := rejectCurrentToken()
+	if st, raw := mapped("gpt-6.1-sol"); st != http.StatusOK || env.upstream.refreshCalls.Load() != before+1 {
+		t.Fatalf("HTTP retry: %d %s, refreshes %d -> %d", st, raw, before, env.upstream.refreshCalls.Load())
+	}
+	last, _ := env.upstream.lastRequestForPath("/backend-api/codex/responses")
+	if gjson.GetBytes(last.Body, "service_tier").Str != "ultrafast" || last.Headers.Get("x-codex-routing-hint") != "model=gpt-6.1-sol;tier=ultrafast" {
+		t.Fatalf("HTTP retry lost the tier: %s %v", last.Body, last.Headers)
+	}
+
+	before = rejectCurrentToken()
+	c := dialTierWSModel(t, env, ak, "", "gpt-6.2-sol")
+	c.turn("gpt-6.2-sol", `"ultrafast"`, `"hi"`)
+	c.until("response.completed")
+	if env.upstream.refreshCalls.Load() != before+1 {
+		t.Fatal("the WebSocket handshake was not retried")
+	}
+	assertUpstreamTiers(t, env, "gpt-6.2-sol/ultrafast", "model=gpt-6.2-sol;tier=ultrafast")
+}
+
+func TestServiceTierUnaffectedRequestKinds(t *testing.T) {
+	env := bootHubTestEnv(t)
+	_, ak := enableTierWS(t, env)
+
+	// Images have no tier upstream; the field is ignored.
+	if st, _, raw := env.doJSON(t, http.MethodPost, "/v1/images/generations", ak, nil,
+		`{"model":"gpt-image-2","prompt":"dot","service_tier":"ultrafast"}`); st != http.StatusOK {
+		t.Fatalf("image = %d %s", st, raw)
+	}
+	img, ok := env.upstream.lastRequestForPath("/backend-api/codex/images/generations")
+	if !ok || gjson.GetBytes(img.Body, "service_tier").Exists() || img.Headers.Get("x-codex-routing-hint") != "" {
+		t.Fatalf("image request carries a tier: %s %v", img.Body, img.Headers)
+	}
+
+	// Compaction and prewarm follow the same rules as any other request.
+	compact := `{"model":%q,"input":[{"role":"user","content":"hi"},{"type":"compaction_trigger"}],"service_tier":"ultrafast"}`
+	if st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, fmt.Sprintf(compact, "gpt-6.2-sol")); st != http.StatusOK {
+		t.Fatalf("compaction = %d %s", st, raw)
+	}
+	last, _ := env.upstream.lastRequestForPath("/backend-api/codex/responses")
+	if gjson.GetBytes(last.Body, "service_tier").Str != "ultrafast" {
+		t.Fatalf("compaction lost the tier: %s", last.Body)
+	}
+	if st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, fmt.Sprintf(compact, "gpt-6-sol")); st != http.StatusBadRequest {
+		t.Fatalf("compaction on gpt-6-sol = %d %s", st, raw)
+	}
+	c := dialTierWS(t, env, ak, `{"model":"gpt-6-sol","service_tier":"ultrafast","generate":false,"has_turn_input":false}`)
+	c.send(`{"type":"response.create","model":"gpt-6-sol","generate":false,"input":[],"service_tier":"ultrafast"}`)
+	c.refused("unsupported_service_tier", ultrafastRefusal)
 }

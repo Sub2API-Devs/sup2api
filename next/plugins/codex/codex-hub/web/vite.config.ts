@@ -39,6 +39,8 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     include: ['src/**/*.spec.ts'],
+    server: { deps: { inline: ['element-plus'] } },
+    setupFiles: ['./src/testing/setup.ts'],
     restoreMocks: true
   }
 })

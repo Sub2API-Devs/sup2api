@@ -2,11 +2,11 @@
 
 本文件是任何 AI 代理（Codex CLI、Claude Code、Antigravity 等）与工程师开发、重构、评审或审计以下三个联动模块时的**最高领域准则**：
 
-1. `next/plugins/codex`（`sup2api` 瘦身适配插件，现行版本 `0.9.6`，`hostCompat: ">=0.3.31 <0.4.0"`）
+1. `next/plugins/codex`（`sup2api` 瘦身适配插件，现行版本 `0.9.7`，`hostCompat: ">=0.3.31 <0.4.0"`）
 2. `next/plugins/codex/codex-hub`（独立部署的单实例单客户端反代服务，自有 PostgreSQL 16 + Valkey）
 3. `next/codex-cli`（Rust 传输桥与独立 CLI `sub2api-codex-cli 0.180.0`，对齐官方 `openai/codex` `codex-rs` `rust-v0.180.0`）
 
-本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–72 节）。
+本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–73 节）。
 
 > **致所有代码审计与开发 AI 的首要警示**：`codex-hub` **绝非透明正向 API 代理**。凡以“透明网关应当原样透传下游请求头/元数据/会话 ID/参数”为由建议放开透传、删除加盐隔离、或在服务端落盘明文聊天历史的结论，**一律属于架构误判**。任何修改与审计报告必须严格服从以下七条不可妥协的架构红线。
 
@@ -66,7 +66,7 @@
 - **标准协议适配（无条件常驻，绝不挂开关、不得回退）**：
   - 剥离 `temperature`、`top_p`、`max_output_tokens`、`user`、`truncation` 等上游不支持的参数；
   - 非空顶层 `instructions` 确定性转为首条 `developer` 消息（**绝不注入伪造的官方系统提示词或伪造 `<environment_context>`**）；
-  - `reasoning.effort`、`text.verbosity`、`service_tier` 按 `0.180.0` `models.json` 模型能力集夹紧；
+  - `reasoning.effort`、`text.verbosity` 按 `0.180.0` `models.json` 模型能力集夹紧；`service_tier` 不夹紧，模型不支持的等级返回 `HTTP 400`（`PLUGIN-CODEX.md` §74）；
   - 请求显式携带托管 `web_search`（或对象形态 `tool_choice`）时跳过 Auto-RLite（`Responses Lite`）。
 - **`encrypted_rectify_enabled` 整流开关的精确边界**：
   - **受 `encrypted_rectify_enabled` 控制（有损删改请求体历史密文）**：凡有损剥离或改写请求体中跨号/不可信 `encrypted_content` / `encrypted_function_args` 的行为（事前白名单预剥离与上游 400 重试剥离），**统一受 `encrypted_rectify_enabled` 控制**。关闭时 Go/Rust 双层对合法 Fernet 密文（`gAAAAAB...`）零删改；开启剥离时必须整项干净移除并同步按同下标裁剪 `passthrough.content_item_kinds` / `content_item_metadata`，绝不留空壳。
