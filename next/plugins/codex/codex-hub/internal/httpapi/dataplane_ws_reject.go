@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -27,20 +26,13 @@ func rejectWSTurn(ctx context.Context, conn *websocket.Conn, err error) bool {
 	if !ok {
 		return false
 	}
-	frame, _ := json.Marshal(map[string]any{
-		"type":   "error",
-		"status": http.StatusBadRequest,
-		"error": map[string]any{
-			"type":    "invalid_request_error",
-			"code":    paramErr.Code,
-			"message": paramErr.Message,
-			"param":   paramErr.Param,
-		},
+	writeWSErrorEvent(ctx, conn, wsErrorEvent{
+		status:  http.StatusBadRequest,
+		errType: "invalid_request_error",
+		code:    paramErr.Code,
+		message: paramErr.Message,
+		param:   paramErr.Param,
 	})
-	writeCtx, cancel := context.WithTimeout(ctx, wsDownstreamWriteTimeout)
-	defer cancel()
-	// A failed write closes the connection; the next read reports it.
-	_ = conn.Write(writeCtx, websocket.MessageText, frame)
 	return true
 }
 
@@ -71,7 +63,8 @@ func (s *Server) openDirectClientWS(
 			_ = writeWSErrorAndClose(ctx, downConn, http.StatusBadRequest, "invalid_frame", ensureBilingual(frameErr.Error(), "WebSocket 消息帧格式无效"))
 			return nil, nil, nil, false
 		}
-		sess, refusal, err := s.eng.OpenResponsesWS(ctx, acc, meta, cleanHeaders, cleanFrame)
+		var err error
+		sess, refusal, err = s.eng.OpenResponsesWS(ctx, acc, meta, cleanHeaders, cleanFrame)
 		if err == nil {
 			return sess, refusal, frame, true
 		}
