@@ -155,7 +155,7 @@ func TestR3ActiveWSRevocationWSInitFullSeedReauthAndValkeyPTTL(t *testing.T) {
 	genTrue := true
 	seedBytes, _ := json.Marshal(map[string]any{
 		"type":                 "response.create",
-		"model":                "gpt-5.4-codex",
+		"model":                "gpt-6.3-astra",
 		"service_tier":         "priority",
 		"metadata_user_id":     "user_test_account_session_550e8400-e29b-41d4-a716-446655440000",
 		"generate":             genTrue,

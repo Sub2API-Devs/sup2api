@@ -433,7 +433,7 @@
 
 - 顶层**不保留** `instructions`：非空字符串 `instructions` 转为 `input[0]` 的 `{"id":"msg_<uuidv5>","type":"message","role":"developer","content":[{"type":"input_text","text":...}]}`，空或空白 `instructions` 直接移除。
 - `input` 归一化：字符串 `input` 转为一条 `role: "user"` 消息数组（空白字符串转 `[]`）；数组项里 `role: "system"` 全部改为 `role: "developer"`，客户端自建的条目 `id` 同步重算/加盐。
-- `service_tier`：`"fast"` 映射为 `"priority"`，仅保留 `"auto"`、`"default"`、`"flex"`、`"priority"`，其余值删除；同步写入 `x-codex-routing-hint` 的 `;tier=<tier>`。
+- `service_tier`：按官方模型目录判断，不支持的等级返回 HTTP 400，不静默删除、不降级，规则见 §74。
 - `stream_options`：剥离 Codex 后端拒绝的 `include_usage` 等键，仅保留合法的 `reasoning_summary_delivery`（为空对象时整个删除）。
 - 不支持字段剥离：删除 `previous_response_id`、`generate`、`max_output_tokens`、`max_completion_tokens`、`temperature`、`top_p`、`frequency_penalty`、`presence_penalty`、`user`、`metadata`、`safety_identifier`、`truncation`、`prompt_cache_retention`、`stop_sequences`、`modalities`、`audio`、`prediction`、`logprobs`、`top_logprobs`、`n`、`response_format`、`seed`、`web_search_options`、`conversation`、`conversation_id`、`moderation`、`context_management`，并从 `client_metadata` 中剥离 `ws_request_header_*`、`x-codex-turn-state`（且绝不提升为请求头）、`x-openai-internal-codex-responses-lite`、`x-codex-ws-stream-request-start-ms`。
 - 固定、补齐与白名单安全的客户端元数据合并：写 `store: false`、`stream: true`、`tool_choice`（缺省 `"auto"`）、`parallel_tool_calls`（缺省 `false`）、`include`（确保包含 `"reasoning.encrypted_content"`）、`prompt_cache_key`（对齐官方 `PromptCacheKey::SessionDerived`）与 `client_metadata`：
@@ -1626,3 +1626,42 @@
 - **界面文案**：插件设置页（`ui/native/src/messages.ts`）和 `manifest.json` 的说明不再出现底层实现用语和请求头、字段名，统一用“会话”表述：分组名“客户端与会话池”，`telemetry_enabled` 开关显示为“客户端在线会话保持”，说明写明开、关后的效果（包括开启时会在后台向上游上报客户端活动）。`messages.spec.ts` 检查两种语言的全部文案。JSON 字段名、i18n 键名、`data-testid` 和行为都不变。
 - **`PUT /api/v1/settings` 的别名规则**：`persona.ParseAndValidateSettings` 是唯一做归一化的地方（引擎与 HTTP 层的同名转发函数已删除，启动、`PUT`、从库里重新加载都直接走它）。`configured_*`、`default_*` 和 `native_websocket_enabled` 只在请求里没有对应的正式字段时才取用，随后一律删除；正式字段显式为空串 `""` 表示恢复内置默认身份，不会被同一请求里回显的值覆盖。因此 `GET` 的响应可以整份 `PUT` 回去。
 - **注意**：`GET` 的 `originator`、`user_agent` 是生效值，把未自定义过的响应原样 `PUT` 回去会把当时的默认身份存成自定义值；要保持“跟随内置默认”，客户端应以 `configured_*` 为准提交（外层插件 `parseRemoteSettingsFromHubData` 就是这样读的），或把这两项提交为空串。
+
+## 74. `codex-hub` 服务等级按官方模型目录校验（2026-12-28；只改 `codex-hub`，核心与 `codex` 插件代码不变）
+
+**依据**：官方 `rust-v0.180.0` 的 `ModelInfo::supports_service_tier`（`codex-rs/protocol/src/openai_models.rs`）：`flex` 总是支持，其他等级必须出现在该模型的 `service_tiers`（`codex-rs/models-manager/models.json`）。目录里 `gpt-daybreak-blue-latest`、`gpt-daybreak-red-latest` 没有声明任何等级，其余 13 个模型只声明 `priority`。
+
+这份 `models.json` 只是客户端自带的目录；登录后的官方客户端还会使用服务端下发的目录。OpenAI 官方文档（2026-12-28 核对）写明支持 `ultrafast` 的是 4 个模型：`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6-astra`、`gpt-6.1-sol`；`gpt-6.3-astra` 明确不支持。来源：[API 指南](https://developers.openai.com/api/docs/guides/ultrafast-mode)、[ChatGPT/Codex 速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed)、[帮助中心](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-chatgpt-and-codex)。
+
+**数据与判断函数**：自带目录的等级写在各 profile 的 `ServiceTiers`（`wiredisguise/model_catalog.go`），服务端目录多出的等级只写在 `serverCatalogTiers`（`wiredisguise/service_tier.go`，按归一后的模型名精确匹配），由 `ModelProfileFor` 合并。预检查（`InspectInbound`）和整形（`ShapeRequest`）都调用 `ResolveServiceTier`（`wiredisguise/service_tier.go`）。以后官方再给某个模型开放 `ultrafast`，只改 `serverCatalogTiers`。源码对照测试要求每个模型的等级恰好等于自带目录加 `serverCatalogTiers`。
+
+| 请求里的 `service_tier` | 处理 |
+|---|---|
+| 缺省、`null`、空串、`default`、`auto` | 不发送 |
+| `flex` | 原样发送 |
+| `fast`、`priority` | 模型支持时发送 `priority`，否则 400 |
+| `ultrafast` | 上述 4 个模型发送 `ultrafast`，其他模型 400 |
+| 其他字符串 | 400 |
+| 非字符串 | 400 |
+
+- 比较时忽略大小写和首尾空白。发送的等级同时写进请求体和 `x-codex-routing-hint`（`model=<model>;tier=<tier>`）。
+- Guardian 审查请求保持官方行为：不带等级，也不报错。
+- 目录外的明确旧模型（`gpt-5`、`gpt-5-*`、`gpt-5.1`–`gpt-5.4`、`o1`/`o3`/`o4`、`gpt-4`、`gpt-3.5` 等）：`fast`、`priority`、`ultrafast` 都返回 400。
+- 未知的新模型，以及只命中前缀规则的新系列变体（如 `gpt-6.2-xxx`）：放行 `priority`，`ultrafast` 返回 400。
+- 套餐限制（例如 Pro $200 只能在 `gpt-6.2-sol` 上用 `ultrafast`）不在本地判断，请求照常发给上游，由上游答复。
+- 入站 `x-codex-routing-hint` 里的等级一律忽略。没有首帧可用的 WebSocket 握手只从这个头里取 `model` 段（`engine/ws_handshake_seed.go`）。
+
+**HTTP 400**：错误类型是 `RequestParamError`（gRPC `InvalidArgument`），消息只有英文，不经 `ensureBilingual`：
+
+```json
+{"error":{"message":"Model 'gpt-6-sol' does not support service_tier 'ultrafast'. Supported service tiers: priority (fast), flex.","type":"invalid_request_error","param":"service_tier","code":"unsupported_service_tier"}}
+```
+
+类型不对时 `code` 是 `invalid_type`。支持与否按映射后的上游模型判断。判断在分配会话槽位和访问 Responses 上游之前完成，不写 `last_error`，不改账号状态。
+
+**WebSocket**：不支持的等级只拒绝这一轮，回一条 `{"type":"error","status":400,"error":{…}}` 事件（`error` 内容同上），连接保持打开，下一条 `response.create` 照常处理。
+
+- 等级由每一条 `response.create` 自己的 `service_tier` 决定，不从握手或上一条继承：没带就按标准速度，再带就恢复。`generate: false` 的预热帧同样保留等级。
+- 上游已连接（后续轮次，或种子里看不出问题的首帧）：这一帧不发往上游，上一轮的 `x-codex-turn-state` 不受影响。
+- 上游未连接（直连首帧，或 `X-Codex-Hub-WS-Init` 里的等级不支持）：先完成与下游的升级，不连上游，由首个可以执行的轮次再建立上游连接。等待每一帧的时间受首帧超时限制。
+- `X-Codex-Hub-WS-Init` 的等级不支持时不以 HTTP 400 拒绝握手：核心启用失败策略后，握手被拒只会告诉客户端 `upstream returned HTTP 400`，原因会丢；`error` 事件则原样转给客户端，不换号、不冷却账号。

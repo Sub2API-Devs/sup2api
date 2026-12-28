@@ -291,14 +291,16 @@ func TestPreExecAuthRejectedReactive401TransientAndFreeDowngrade(t *testing.T) {
 }
 
 func TestSingleOwnerAutoResetFiveSecondUsageCacheAndShield(t *testing.T) {
-	curNow := time.Unix(1_770_600_000, 0).UTC()
+	// Background workers read the clock while the test advances it.
+	var clock atomic.Int64
+	clock.Store(time.Unix(1_770_600_000, 0).UnixNano())
 	var consumeCalls, usageCalls atomic.Int32
 	var resetDone atomic.Bool
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/backend-api/codex/responses":
-			reset7d := curNow.Add(5 * 24 * time.Hour).Unix()
+			reset7d := time.Unix(0, clock.Load()).Add(5 * 24 * time.Hour).Unix()
 			w.Header().Set("x-codex-secondary-window-minutes", "10080")
 			w.Header().Set("x-codex-secondary-used-percent", "100")
 			w.Header().Set("x-codex-secondary-reset-at", fmt.Sprintf("%d", reset7d))
@@ -324,7 +326,7 @@ func TestSingleOwnerAutoResetFiveSecondUsageCacheAndShield(t *testing.T) {
 					"secondary_window": map[string]any{
 						"used_percent":         used,
 						"limit_window_seconds": 604800,
-						"reset_at":             curNow.Add(5 * 24 * time.Hour).Unix(),
+						"reset_at":             time.Unix(0, clock.Load()).Add(5 * 24 * time.Hour).Unix(),
 					},
 				},
 				"rate_limit_reset_credits": map[string]any{"available_count": 1},
@@ -355,7 +357,7 @@ func TestSingleOwnerAutoResetFiveSecondUsageCacheAndShield(t *testing.T) {
 		Persistence:          persist,
 		DisableProactiveLoop: true,
 		AutoResetDelay:       &zeroDelay,
-		Clock:                func() time.Time { return curNow },
+		Clock:                func() time.Time { return time.Unix(0, clock.Load()).UTC() },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -394,18 +396,18 @@ func TestSingleOwnerAutoResetFiveSecondUsageCacheAndShield(t *testing.T) {
 	}
 
 	// Follow-up QueryUsage within 5s serves cached snapshot with ZERO extra /wham/usage upstream calls!
-	curNow = curNow.Add(3 * time.Second)
+	clock.Add(int64(3 * time.Second))
 	uCached, err := eng.QueryUsage(context.Background(), *updatedAcc)
 	if err != nil || uCached.Quota7dPercent == nil || *uCached.Quota7dPercent != 0.0 || usageCalls.Load() != 1 {
 		t.Fatalf("expected 5s cached QueryUsage hit (usageCalls=1), got calls=%d res=%+v err=%v", usageCalls.Load(), uCached, err)
 	}
 
 	// After 5s cache TTL expires (at +6s), QueryUsage hits upstream again; after +16s shield expires.
-	curNow = curNow.Add(3 * time.Second)
+	clock.Add(int64(3 * time.Second))
 	if _, err := eng.QueryUsage(context.Background(), *updatedAcc); err != nil || usageCalls.Load() != 2 {
 		t.Fatalf("expected QueryUsage after 5s TTL to hit upstream (usageCalls=2), got calls=%d err=%v", usageCalls.Load(), err)
 	}
-	curNow = curNow.Add(11 * time.Second)
+	clock.Add(int64(11 * time.Second))
 	if eng.ShouldShieldRateLimit429(context.Background(), 707) {
 		t.Fatal("expected ShouldShieldRateLimit429=false after 15s grace window")
 	}

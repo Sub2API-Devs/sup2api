@@ -90,14 +90,20 @@ func (s *Server) maybeShapeClientWSFrame(
 	case "response.create":
 		isPrewarmFrame := root.Get("generate").Type == gjson.False
 		matchTurn1 := turn1Pending && !isPrewarmFrame
-		if !turn1Pending && !isPrewarmFrame && !isWSToolContinuationFrame(root) {
-			delete(turnHeaders, "x-codex-turn-state")
+		startsNewTurn := !turn1Pending && !isPrewarmFrame && !isWSToolContinuationFrame(root)
+		frameHeaders := turnHeaders
+		if startsNewTurn {
+			frameHeaders = cloneWithTurnStateHeader(turnHeaders, "")
 		}
 		frameMeta := meta
 		if !matchTurn1 && !turn1Pending {
 			frameMeta.UpstreamModel = ""
 		}
-		shaped, err := s.eng.ShapeWSTurnFrameWithLineage(ctx, acc, frameMeta, turnHeaders, trimmed, handshake, matchTurn1)
+		shaped, err := s.eng.ShapeWSTurnFrameWithLineage(ctx, acc, frameMeta, frameHeaders, trimmed, handshake, matchTurn1)
+		if err == nil && startsNewTurn {
+			// Only a turn that runs ends the previous one's turn state.
+			delete(turnHeaders, "x-codex-turn-state")
+		}
 		return shaped, matchTurn1, err
 	case "response.interrupt", "response.cancel":
 		respID := strings.TrimSpace(root.Get("response_id").Str)

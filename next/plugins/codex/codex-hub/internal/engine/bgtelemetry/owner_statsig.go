@@ -180,11 +180,14 @@ func (o *OwnerSupervisor) maybeStepStatsigLifecycle(
 	if !codexprim.Supports0180WireFeatures(p.AppVersion) || !cliSt.BootCompleted || !o.stillHoldingOwner(ctx, w) {
 		return false
 	}
-	proxyFP := cmp.Or(auth.ProxyFP, w.proxyFP, codexprim.ProxyFingerprint(p.ProxyURL))
+	w.mu.Lock()
+	workerProxyFP, workerInstallID := w.proxyFP, w.installID // a request may update them meanwhile
+	w.mu.Unlock()
+	proxyFP := cmp.Or(auth.ProxyFP, workerProxyFP, codexprim.ProxyFingerprint(p.ProxyURL))
 	st := o.loadStatsigState(ctx, w.accountID, cliSt.BootedAtMs, proxyFP, personaTelemetryHash(p))
 	if st.Bootstrapped {
 		if st.NextDueMs > 0 && nowMs >= st.NextDueMs {
-			installID := cmp.Or(strings.TrimSpace(auth.InstallationID), strings.TrimSpace(w.installID), codexprim.AccountInstallationID(w.accountID))
+			installID := cmp.Or(strings.TrimSpace(auth.InstallationID), strings.TrimSpace(workerInstallID), codexprim.AccountInstallationID(w.accountID))
 			o.refreshStatsigInitialize(ctx, w.accountID, p, proxyFP, installID, &st)
 		}
 		return false

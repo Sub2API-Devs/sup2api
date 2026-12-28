@@ -116,23 +116,14 @@ func normalizeParallelToolCalls(d *jsonedit.Doc, ptc gjson.Result, isRLite bool)
 	}
 }
 
-func normalizeServiceTier(d *jsonedit.Doc, st gjson.Result, profile ModelProfile) string {
-	if !st.Exists() {
-		return ""
-	}
-	if st.Type != gjson.String {
+// applyServiceTier writes the resolved tier. It always goes through Set so that
+// a duplicated service_tier key fails the edit instead of reaching upstream.
+func applyServiceTier(d *jsonedit.Doc, tier string) {
+	if tier == "" {
 		d.Delete("service_tier")
-		return ""
+		return
 	}
-	norm := NormalizeServiceTierValue(st.Str, profile)
-	if norm == "" {
-		d.Delete("service_tier")
-		return ""
-	}
-	if st.Str != norm {
-		d.Set("service_tier", []byte(strconv.Quote(norm)))
-	}
-	return norm
+	d.Set("service_tier", []byte(strconv.Quote(tier)))
 }
 
 func sanitizePromptCacheOptions(d *jsonedit.Doc, pco gjson.Result) {
