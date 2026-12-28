@@ -1,10 +1,21 @@
+import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { getAuthToken, setUnauthorizedHandler } from '@/api/client'
+import { usePreferences, type MessageKey } from '@/composables/usePreferences'
 import AppLayout from '@/components/AppLayout.vue'
 import LoginView from '@/views/LoginView.vue'
 import AccountsView from '@/views/AccountsView.vue'
 import ApiKeysView from '@/views/ApiKeysView.vue'
 import SettingsView from '@/views/SettingsView.vue'
+
+declare module 'vue-router' {
+  interface RouteMeta {
+    public?: boolean
+    titleKey?: MessageKey
+  }
+}
+
+const { locale, t } = usePreferences()
 
 const router = createRouter({
   history: createWebHistory(),
@@ -13,7 +24,7 @@ const router = createRouter({
       path: '/login',
       name: 'login',
       component: LoginView,
-      meta: { public: true, title: '管理员登录' }
+      meta: { public: true, titleKey: 'nav.login' }
     },
     {
       path: '/',
@@ -24,19 +35,19 @@ const router = createRouter({
           path: 'accounts',
           name: 'accounts',
           component: AccountsView,
-          meta: { title: '账号状态大盘' }
+          meta: { titleKey: 'nav.accounts' }
         },
         {
           path: 'api-keys',
           name: 'api-keys',
           component: ApiKeysView,
-          meta: { title: '管理 API Key' }
+          meta: { titleKey: 'nav.apiKeys' }
         },
         {
           path: 'settings',
           name: 'settings',
           component: SettingsView,
-          meta: { title: '全局客户端与遥测设置' }
+          meta: { titleKey: 'nav.settings' }
         }
       ]
     },
@@ -46,6 +57,14 @@ const router = createRouter({
     }
   ]
 })
+
+function syncDocumentTitle(route: { meta?: { titleKey?: MessageKey } }): void {
+  if (typeof document === 'undefined') return
+  const serviceBadge = t('app.serviceBadge')
+  const titleKey = route?.meta?.titleKey
+  const pageTitle = typeof titleKey === 'string' ? t(titleKey) : ''
+  document.title = pageTitle ? `${pageTitle} · ${serviceBadge}` : serviceBadge
+}
 
 router.beforeEach((to) => {
   const hasToken = Boolean(getAuthToken())
@@ -59,10 +78,11 @@ router.beforeEach((to) => {
 })
 
 router.afterEach((to) => {
-  const pageTitle = typeof to.meta.title === 'string' ? to.meta.title : ''
-  document.title = pageTitle
-    ? `${pageTitle} · Codex Hub 单客户端反代中心`
-    : 'Codex Hub · 单客户端反代中心'
+  syncDocumentTitle(to)
+})
+
+watch(locale, () => {
+  syncDocumentTitle(router.currentRoute.value)
 })
 
 setUnauthorizedHandler(() => {

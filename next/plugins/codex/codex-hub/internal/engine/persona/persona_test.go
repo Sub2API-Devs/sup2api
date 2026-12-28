@@ -353,6 +353,100 @@ func TestParseAndValidateSettings(t *testing.T) {
 	}
 }
 
+func TestNormalizeAndParseSettingsConfiguredOriginatorAndUserAgent(t *testing.T) {
+	t.Run("round-trip GET payload with modified originator and user_agent strips configured_*", func(t *testing.T) {
+		raw := []byte(`{
+			"originator":"Codex Desktop",
+			"default_originator":"Codex CLI",
+			"configured_originator":"Codex CLI",
+			"user_agent":"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown",
+			"default_user_agent":"Codex CLI/0.180.0 (Linux; x86_64) xterm",
+			"configured_user_agent":"Codex CLI/0.180.0 (Linux; x86_64) xterm",
+			"native_websocket":true,
+			"native_websocket_enabled":false,
+			"auto_reset_enabled":true,
+			"auto_reset_days":4
+		}`)
+		normBytes := NormalizeSettingsJSON(raw)
+		var normMap map[string]any
+		if err := json.Unmarshal(normBytes, &normMap); err != nil {
+			t.Fatalf("Unmarshal(NormalizeSettingsJSON): %v", err)
+		}
+		for _, forbidden := range []string{
+			"configured_originator",
+			"configured_user_agent",
+			"default_originator",
+			"default_user_agent",
+			"native_websocket_enabled",
+		} {
+			if _, exists := normMap[forbidden]; exists {
+				t.Fatalf("NormalizeSettingsJSON leaked %q in %s", forbidden, normBytes)
+			}
+		}
+		if normMap["originator"] != "Codex Desktop" ||
+			normMap["user_agent"] != "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown" ||
+			normMap["native_websocket"] != true {
+			t.Fatalf("unexpected NormalizeSettingsJSON result: %s", normBytes)
+		}
+
+		s, norm, err := ParseAndValidateSettings(raw)
+		if err != nil {
+			t.Fatalf("ParseAndValidateSettings round-trip failed: %v", err)
+		}
+		if s.Originator != "Codex Desktop" ||
+			s.UserAgent != "Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown" ||
+			!s.EffectiveNativeWebSocket() ||
+			!s.AutoResetEnabled ||
+			s.AutoResetDays != 4 {
+			t.Fatalf("unexpected parsed Settings: %+v", s)
+		}
+		if strings.Contains(string(norm), "configured_") || strings.Contains(string(norm), "default_") {
+			t.Fatalf("ParseAndValidateSettings normalized JSON still contains alias keys: %s", norm)
+		}
+	})
+
+	t.Run("explicit empty originator and user_agent preserved alongside stale configured_*", func(t *testing.T) {
+		raw := []byte(`{
+			"originator":"",
+			"user_agent":"",
+			"configured_originator":"Codex CLI",
+			"configured_user_agent":"Codex CLI/0.180.0 (Linux; x86_64) xterm"
+		}`)
+		normBytes := NormalizeSettingsJSON(raw)
+		if string(normBytes) != `{"originator":"","user_agent":""}` {
+			t.Fatalf("NormalizeSettingsJSON = %s, want empty canonical originator and user_agent", normBytes)
+		}
+		s, norm, err := ParseAndValidateSettings(raw)
+		if err != nil {
+			t.Fatalf("ParseAndValidateSettings with empty originator: %v", err)
+		}
+		if s.Originator != "" || s.UserAgent != "" {
+			t.Fatalf("stale configured_* overwrote empty canonical fields: %+v", s)
+		}
+		if string(norm) != `{"originator":"","user_agent":""}` {
+			t.Fatalf("ParseAndValidateSettings norm = %s", norm)
+		}
+	})
+
+	t.Run("standalone configured_originator and configured_user_agent map when canonical absent", func(t *testing.T) {
+		raw := []byte(`{
+			"configured_originator":"Codex CLI",
+			"configured_user_agent":"Codex CLI/0.180.0 (Linux; x86_64) xterm"
+		}`)
+		normBytes := NormalizeSettingsJSON(raw)
+		if string(normBytes) != `{"originator":"Codex CLI","user_agent":"Codex CLI/0.180.0 (Linux; x86_64) xterm"}` {
+			t.Fatalf("NormalizeSettingsJSON standalone configured_* = %s", normBytes)
+		}
+		s, norm, err := ParseAndValidateSettings(raw)
+		if err != nil {
+			t.Fatalf("ParseAndValidateSettings standalone configured_*: %v", err)
+		}
+		if s.Originator != "Codex CLI" || s.UserAgent != "Codex CLI/0.180.0 (Linux; x86_64) xterm" || len(norm) == 0 {
+			t.Fatalf("unexpected standalone configured_* Settings = %+v norm=%s", s, norm)
+		}
+	})
+}
+
 func TestEncryptedRectifySetting(t *testing.T) {
 	if !(*Settings)(nil).EffectiveEncryptedRectifyEnabled() || !DefaultSettings().EffectiveEncryptedRectifyEnabled() {
 		t.Fatal("encrypted rectify must default to on")

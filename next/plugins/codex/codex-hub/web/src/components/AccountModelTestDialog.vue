@@ -10,13 +10,14 @@ import type {
   TestAccountResult
 } from '@/api/types'
 import { formatPlanLabel, formatStatusMeta, planTagType } from '@/utils/format'
+import { usePreferences } from '@/composables/usePreferences'
 import {
   DEFAULT_TEST_MODEL,
   DEFAULT_TEST_PROMPT,
-  MODEL_PRESET_GROUPS,
-  NATIVE_TRANSPORT_OPTIONS,
   OFFICIAL_CODEX_MODELS,
   formatTransportMeta,
+  getModelPresetGroups,
+  getNativeTransportOptions,
   matchesModelPreset,
   normalizeModelSelection
 } from '@/utils/models'
@@ -62,15 +63,19 @@ const probeRows = ref<ProbeRow[]>([])
 
 let activeRunToken = 0
 
+const { t } = usePreferences()
+
 const isBatchMode = computed(() => props.account === null)
 const availableAccounts = computed(() => props.accounts ?? [])
+const modelPresetGroups = computed(() => getModelPresetGroups())
+const nativeTransportOptions = computed(() => getNativeTransportOptions())
 
 const dialogTitle = computed(() => {
   if (props.account) {
     const label = props.account.email || props.account.name || `#${props.account.id}`
-    return `原生模型可用性测试 · #${props.account.id} (${label})`
+    return t('modelTest.singleTitle', { id: props.account.id, name: label })
   }
-  return '批量原生模型可用性测试'
+  return t('modelTest.batchTitle')
 })
 
 const modelOptions = computed(() =>
@@ -137,7 +142,7 @@ onBeforeUnmount(() => {
 const asProbe = (row: unknown): ProbeRow => row as ProbeRow
 
 function formatAccountOptionLabel(acc: GptAccount): string {
-  const title = acc.email || acc.name || acc.chatgpt_account_id || '未命名账号'
+  const title = acc.email || acc.name || acc.chatgpt_account_id || t('common.unnamedAccount')
   const plan = formatPlanLabel(acc.plan_type)
   const status = formatStatusMeta(acc.status).label
   return `#${acc.id} ${title} (${plan} · ${status})`
@@ -170,8 +175,8 @@ function hasModelMismatch(row: ProbeRow): boolean {
 
 function formatFailedLabel(res: TestAccountResult | null): string {
   return typeof res?.status_code === 'number' && res.status_code > 0
-    ? `✗ 不可用 (HTTP ${res.status_code})`
-    : '✗ 不可用'
+    ? t('modelTest.stateFailedHttp', { status: res.status_code })
+    : t('modelTest.stateFailed')
 }
 
 function formatLatencyAndTokens(res: TestAccountResult | null): {
@@ -219,7 +224,7 @@ async function executeSingleProbe(
       status_code: isApiErr && err.status > 0 ? err.status : undefined,
       model: row.requestedModel,
       error_code: isApiErr ? err.code : 'request_failed',
-      message: err instanceof Error ? err.message : '测试请求异常'
+      message: err instanceof Error ? err.message : t('modelTest.requestExceptionFallback')
     }
     row.state = 'failed'
   }
@@ -230,13 +235,13 @@ async function startProbeRun() {
 
   const targets = resolveTargetAccounts()
   if (targets.length === 0) {
-    ElMessage.warning('请至少选择 1 个待测账号')
+    ElMessage.warning(t('modelTest.selectAccountWarn'))
     return
   }
 
   const models = normalizeModelSelection(selectedModels.value)
   if (models.length === 0) {
-    ElMessage.warning('请至少选择或输入 1 个测试模型')
+    ElMessage.warning(t('modelTest.selectModelWarn'))
     return
   }
 
@@ -246,7 +251,7 @@ async function startProbeRun() {
 
   const initialRows: ProbeRow[] = []
   for (const acc of targets) {
-    const label = acc.email || acc.name || acc.chatgpt_account_id || '未命名账号'
+    const label = acc.email || acc.name || acc.chatgpt_account_id || t('common.unnamedAccount')
     for (const model of models) {
       initialRows.push({
         key: `${acc.id}:${model}`,
@@ -328,7 +333,7 @@ function handleClose() {
       <div class="cxh-banner-primary">
         <span class="cxh-mono cxh-banner-id">#{{ account.id }}</span>
         <span class="cxh-banner-email">
-          {{ account.email || account.name || account.chatgpt_account_id || '未命名账号' }}
+          {{ account.email || account.name || account.chatgpt_account_id || t('common.unnamedAccount') }}
         </span>
         <el-tag size="small" :type="planTagType(account.plan_type)" effect="light">
           {{ formatPlanLabel(account.plan_type) }}
@@ -339,11 +344,11 @@ function handleClose() {
       </div>
       <div class="cxh-banner-meta">
         <span>
-          代理：<code class="cxh-mono">{{ account.proxy_display || '直连' }}</code>
+          {{ t('modelTest.proxyPrefix') }}<code class="cxh-mono">{{ account.proxy_display || t('common.direct') }}</code>
         </span>
         <span class="cxh-sep"> · </span>
         <span>
-          客户端身份：<strong>{{
+          {{ t('modelTest.identityPrefix') }}<strong>{{
             summarizeClientIdentity(account.originator, account.user_agent).badge
           }}</strong>
         </span>
@@ -353,7 +358,13 @@ function handleClose() {
     <div v-else-if="isBatchMode" class="cxh-batch-accounts-box" data-testid="batch-accounts-box">
       <div class="cxh-batch-header">
         <span class="cxh-field-title">
-          目标测试账号（已选 {{ selectedAccountIds.length }} / {{ availableAccounts.length }} 个，跨账号最多 3 并发，单账号内严格串行）
+          {{
+            t('modelTest.batchTargetTitle', {
+              selected: selectedAccountIds.length,
+              total: availableAccounts.length,
+              concurrency: BATCH_ACCOUNT_CONCURRENCY
+            })
+          }}
         </span>
         <div class="cxh-batch-quick-btns">
           <el-button
@@ -364,7 +375,7 @@ function handleClose() {
             data-testid="btn-select-all-accounts"
             @click="selectAllAccounts"
           >
-            全选当前页
+            {{ t('modelTest.selectAllPage') }}
           </el-button>
           <el-button
             size="small"
@@ -374,7 +385,7 @@ function handleClose() {
             data-testid="btn-select-active-accounts"
             @click="selectActiveAccounts"
           >
-            仅选启用账号
+            {{ t('modelTest.selectActiveOnly') }}
           </el-button>
           <el-button
             size="small"
@@ -384,7 +395,7 @@ function handleClose() {
             data-testid="btn-clear-accounts"
             @click="selectedAccountIds = []"
           >
-            清空
+            {{ t('common.clear') }}
           </el-button>
         </div>
       </div>
@@ -397,7 +408,7 @@ function handleClose() {
         collapse-tags-tooltip
         :max-collapse-tags="4"
         :disabled="running"
-        placeholder="请选择当前页待测试账号"
+        :placeholder="t('modelTest.selectPlaceholder')"
         style="width: 100%"
         data-testid="batch-account-select"
       >
@@ -411,7 +422,7 @@ function handleClose() {
     </div>
 
     <el-form label-position="top" class="cxh-test-config-form">
-      <el-form-item label="测试模型（可多选，支持输入自定义模型名后按回车添加）">
+      <el-form-item :label="t('modelTest.modelsFormLabel')">
         <el-select
           v-model="selectedModels"
           multiple
@@ -420,7 +431,7 @@ function handleClose() {
           default-first-option
           collapse-tags-tooltip
           :disabled="running"
-          placeholder="选择官方模型或输入自定义模型名按回车"
+          :placeholder="t('modelTest.modelsPlaceholder')"
           style="width: 100%"
           data-testid="model-select"
         >
@@ -428,9 +439,9 @@ function handleClose() {
         </el-select>
 
         <div class="cxh-preset-row">
-          <span class="cxh-preset-label">快捷预设：</span>
+          <span class="cxh-preset-label">{{ t('modelTest.quickPresetLabel') }}</span>
           <el-button
-            v-for="group in MODEL_PRESET_GROUPS"
+            v-for="group in modelPresetGroups"
             :key="group.key"
             size="small"
             :type="matchesModelPreset(selectedModels, group.models) ? 'primary' : ''"
@@ -445,7 +456,7 @@ function handleClose() {
       </el-form-item>
 
       <div class="cxh-config-grid">
-        <el-form-item label="原生调用通道 (transport)">
+        <el-form-item :label="t('modelTest.transportLabel')">
           <el-radio-group
             v-model="transport"
             size="small"
@@ -453,7 +464,7 @@ function handleClose() {
             data-testid="transport-group"
           >
             <el-radio-button
-              v-for="opt in NATIVE_TRANSPORT_OPTIONS"
+              v-for="opt in nativeTransportOptions"
               :key="opt.value"
               :value="opt.value"
             >
@@ -461,16 +472,16 @@ function handleClose() {
             </el-radio-button>
           </el-radio-group>
           <div class="cxh-transport-note">
-            与 Codex 0.180.0 官方客户端实际请求链路 100% 一致（真实会话池、住宅代理、OS 匹配 TLS/zstd 压缩、&lt;environment_context&gt; 与遥测上报）
+            {{ t('modelTest.transportNote') }}
           </div>
         </el-form-item>
 
-        <el-form-item label="测试提示词 (prompt)">
+        <el-form-item :label="t('modelTest.promptLabel')">
           <el-input
             v-model="prompt"
             :disabled="running"
             clearable
-            placeholder="留空使用默认提示词"
+            :placeholder="t('modelTest.promptPlaceholder')"
             data-testid="prompt-input"
           />
         </el-form-item>
@@ -479,16 +490,16 @@ function handleClose() {
 
     <div v-if="probeRows.length > 0" class="cxh-probe-section" data-testid="probe-section">
       <div class="cxh-summary-bar" data-testid="probe-summary">
-        <span>总计 <strong>{{ summary.total }}</strong> 项</span>
+        <span>{{ t('modelTest.summaryTotal') }} <strong>{{ summary.total }}</strong>{{ t('modelTest.summaryTotalUnit') ? ` ${t('modelTest.summaryTotalUnit')}` : '' }}</span>
         <span class="cxh-sep"> · </span>
-        <span class="is-running">进行中 <strong>{{ summary.running }}</strong></span>
+        <span class="is-running">{{ t('modelTest.summaryRunning') }} <strong>{{ summary.running }}</strong></span>
         <span class="cxh-sep"> · </span>
-        <span class="is-ok">可用 <strong>{{ summary.available }}</strong></span>
+        <span class="is-ok">{{ t('modelTest.summaryAvailable') }} <strong>{{ summary.available }}</strong></span>
         <span class="cxh-sep"> · </span>
-        <span class="is-fail">不可用 <strong>{{ summary.unavailable }}</strong></span>
+        <span class="is-fail">{{ t('modelTest.summaryUnavailable') }} <strong>{{ summary.unavailable }}</strong></span>
         <template v-if="summary.cancelled > 0">
           <span class="cxh-sep"> · </span>
-          <span class="is-muted">已停止 <strong>{{ summary.cancelled }}</strong></span>
+          <span class="is-muted">{{ t('modelTest.summaryStopped') }} <strong>{{ summary.cancelled }}</strong></span>
         </template>
       </div>
 
@@ -500,7 +511,7 @@ function handleClose() {
         max-height="360"
         class="cxh-probe-table"
       >
-        <el-table-column label="账号" min-width="155">
+        <el-table-column :label="t('modelTest.colAccount')" min-width="155">
           <template #default="{ row }">
             <div class="cxh-probe-acc">
               <span class="cxh-mono cxh-id-chip">#{{ asProbe(row).accountId }}</span>
@@ -509,7 +520,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column label="请求模型 / 实际响应模型" min-width="205">
+        <el-table-column :label="t('modelTest.colModel')" min-width="205">
           <template #default="{ row }">
             <div class="cxh-model-cell">
               <span class="cxh-mono cxh-req-model">{{ asProbe(row).requestedModel }}</span>
@@ -526,7 +537,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column label="原生通道" width="120">
+        <el-table-column :label="t('modelTest.colTransport')" width="120">
           <template #default="{ row }">
             <el-tag
               v-if="formatTransportMeta(asProbe(row).result?.transport)"
@@ -541,10 +552,10 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column label="检测结果" width="150">
+        <el-table-column :label="t('modelTest.colResult')" width="150">
           <template #default="{ row }">
             <el-tag v-if="asProbe(row).state === 'queued'" size="small" type="info" effect="plain">
-              待检测
+              {{ t('modelTest.stateQueued') }}
             </el-tag>
             <el-tag
               v-else-if="asProbe(row).state === 'running'"
@@ -552,7 +563,7 @@ function handleClose() {
               type="primary"
               effect="light"
             >
-              检测中...
+              {{ t('modelTest.stateRunning') }}
             </el-tag>
             <el-tag
               v-else-if="asProbe(row).state === 'cancelled'"
@@ -560,10 +571,10 @@ function handleClose() {
               type="info"
               effect="plain"
             >
-              已停止
+              {{ t('modelTest.stateCancelled') }}
             </el-tag>
             <el-tag v-else-if="asProbe(row).state === 'success'" size="small" type="success">
-              ✓ 可用
+              {{ t('modelTest.stateSuccess') }}
             </el-tag>
             <el-tag v-else size="small" type="danger">
               {{ formatFailedLabel(asProbe(row).result) }}
@@ -571,7 +582,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column label="耗时 / Token" min-width="195">
+        <el-table-column :label="t('modelTest.colMetrics')" min-width="195">
           <template #default="{ row }">
             <div
               v-if="
@@ -601,7 +612,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column label="模型回复 / 错误详情" min-width="225">
+        <el-table-column :label="t('modelTest.colDetail')" min-width="225">
           <template #default="{ row }">
             <div v-if="asProbe(row).state === 'success'" class="cxh-output-ok cxh-mono">
               {{ asProbe(row).result?.output_text || asProbe(row).result?.message || 'OK' }}
@@ -610,10 +621,10 @@ function handleClose() {
               <code v-if="asProbe(row).result?.error_code" class="cxh-err-code cxh-mono">
                 [{{ asProbe(row).result?.error_code }}]
               </code>
-              <span>{{ asProbe(row).result?.message || '检测失败' }}</span>
+              <span>{{ asProbe(row).result?.message || t('modelTest.probeFailedFallback') }}</span>
             </div>
             <span v-else class="cxh-muted-text">
-              {{ asProbe(row).state === 'running' ? '正在经真实客户端链路请求...' : '—' }}
+              {{ asProbe(row).state === 'running' ? t('modelTest.probeRunningDetail') : '—' }}
             </span>
           </template>
         </el-table-column>
@@ -622,7 +633,7 @@ function handleClose() {
 
     <template #footer>
       <div class="cxh-dialog-footer">
-        <el-button @click="handleClose">关闭</el-button>
+        <el-button @click="handleClose">{{ t('common.close') }}</el-button>
         <el-button
           v-if="running"
           type="danger"
@@ -631,7 +642,7 @@ function handleClose() {
           data-testid="btn-stop-test"
           @click="handleStopRun"
         >
-          {{ stopRequested ? '正在停止...' : '停止测试' }}
+          {{ stopRequested ? t('modelTest.stoppingBtn') : t('modelTest.stopBtn') }}
         </el-button>
         <el-button
           type="primary"
@@ -640,7 +651,7 @@ function handleClose() {
           data-testid="btn-start-test"
           @click="startProbeRun"
         >
-          {{ running ? '测试进行中...' : '开始测试' }}
+          {{ running ? t('modelTest.runningBtn') : t('modelTest.startBtn') }}
         </el-button>
       </div>
     </template>
@@ -652,8 +663,8 @@ function handleClose() {
 .cxh-batch-accounts-box {
   padding: 10px 14px;
   border-radius: 8px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--cxh-surface-soft);
+  border: 1px solid var(--cxh-border);
   margin-bottom: 14px;
 }
 
@@ -666,12 +677,12 @@ function handleClose() {
 
 .cxh-banner-id {
   font-size: 12.5px;
-  color: #64748b;
+  color: var(--cxh-muted);
 }
 
 .cxh-banner-email {
   font-weight: 600;
-  color: #0f172a;
+  color: var(--cxh-text);
   font-size: 13.5px;
 }
 
@@ -682,7 +693,7 @@ function handleClose() {
   gap: 8px;
   flex-wrap: wrap;
   font-size: 12px;
-  color: #475569;
+  color: var(--cxh-text-secondary);
 }
 
 .cxh-batch-header {
@@ -697,7 +708,7 @@ function handleClose() {
 .cxh-field-title {
   font-size: 12.5px;
   font-weight: 600;
-  color: #334155;
+  color: var(--cxh-text-secondary);
 }
 
 .cxh-batch-quick-btns {
@@ -720,7 +731,7 @@ function handleClose() {
 
 .cxh-preset-label {
   font-size: 12px;
-  color: #64748b;
+  color: var(--cxh-muted);
 }
 
 .cxh-config-grid {
@@ -733,12 +744,12 @@ function handleClose() {
   margin-top: 6px;
   font-size: 11.5px;
   line-height: 1.45;
-  color: #64748b;
+  color: var(--cxh-muted);
 }
 
 .cxh-probe-section {
   margin-top: 8px;
-  border-top: 1px solid #e2e8f0;
+  border-top: 1px solid var(--cxh-border);
   padding-top: 12px;
 }
 
@@ -750,29 +761,29 @@ function handleClose() {
   font-size: 13px;
   padding: 8px 12px;
   border-radius: 6px;
-  background: #f1f5f9;
-  color: #334155;
+  background: var(--cxh-surface-muted);
+  color: var(--cxh-text-secondary);
   margin-bottom: 10px;
 }
 
 .cxh-summary-bar .is-running {
-  color: #2563eb;
+  color: var(--cxh-accent-text);
 }
 
 .cxh-summary-bar .is-ok {
-  color: #15803d;
+  color: var(--cxh-success-text);
 }
 
 .cxh-summary-bar .is-fail {
-  color: #dc2626;
+  color: var(--cxh-danger-text);
 }
 
 .cxh-summary-bar .is-muted {
-  color: #64748b;
+  color: var(--cxh-muted);
 }
 
 .cxh-sep {
-  color: #cbd5e1;
+  color: var(--cxh-subtle);
 }
 
 .cxh-probe-acc {
@@ -783,12 +794,12 @@ function handleClose() {
 
 .cxh-id-chip {
   font-size: 12px;
-  color: #64748b;
+  color: var(--cxh-muted);
 }
 
 .cxh-acc-email {
   font-size: 12.5px;
-  color: #0f172a;
+  color: var(--cxh-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -804,12 +815,12 @@ function handleClose() {
 .cxh-req-model {
   font-size: 12.5px;
   font-weight: 600;
-  color: #0f172a;
+  color: var(--cxh-text);
 }
 
 .cxh-metrics-cell {
   font-size: 12px;
-  color: #334155;
+  color: var(--cxh-text-secondary);
   display: flex;
   align-items: center;
   gap: 5px;
@@ -817,24 +828,24 @@ function handleClose() {
 }
 
 .cxh-token-text {
-  color: #64748b;
+  color: var(--cxh-muted);
 }
 
 .cxh-output-ok {
   font-size: 12px;
-  color: #15803d;
+  color: var(--cxh-success-text);
   word-break: break-word;
 }
 
 .cxh-output-err {
   font-size: 12px;
-  color: #dc2626;
+  color: var(--cxh-danger-text);
   word-break: break-word;
 }
 
 .cxh-err-code {
   margin-right: 4px;
-  color: #b91c1c;
+  color: var(--cxh-danger-text);
 }
 
 .cxh-dialog-footer {

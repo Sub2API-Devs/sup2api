@@ -1,4 +1,5 @@
 import type { NativeTestTransport } from '@/api/types'
+import { t } from '@/composables/usePreferences'
 import type { ElTagType } from './format'
 
 export const DEFAULT_TEST_MODEL = 'gpt-6.3-astra'
@@ -39,34 +40,43 @@ export interface ModelPresetGroup {
   models: readonly string[]
 }
 
-export const MODEL_PRESET_GROUPS: readonly ModelPresetGroup[] = [
-  {
-    key: 'primary',
-    label: '主力模型 (gpt-6.3-astra)',
-    models: [DEFAULT_TEST_MODEL]
-  },
-  {
-    key: 'flagship',
-    label: '核心旗舰组',
-    models: FLAGSHIP_CODEX_MODELS
-  },
-  {
-    key: 'all_chat',
-    label: `全量对话模型 (${OFFICIAL_CHAT_MODELS.length})`,
-    models: OFFICIAL_CHAT_MODELS
-  },
-  {
-    key: 'image',
-    label: '原生生图 (gpt-image-2)',
-    models: ['gpt-image-2']
-  }
-] as const
+export function getModelPresetGroups(): ModelPresetGroup[] {
+  return [
+    {
+      key: 'primary',
+      label: t('modelTest.presetPrimary', { model: DEFAULT_TEST_MODEL }),
+      models: [DEFAULT_TEST_MODEL]
+    },
+    {
+      key: 'flagship',
+      label: t('modelTest.presetFlagship'),
+      models: FLAGSHIP_CODEX_MODELS
+    },
+    {
+      key: 'all_chat',
+      label: t('modelTest.presetAllChat', { count: OFFICIAL_CHAT_MODELS.length }),
+      models: OFFICIAL_CHAT_MODELS
+    },
+    {
+      key: 'image',
+      label: t('modelTest.presetImage'),
+      models: ['gpt-image-2']
+    }
+  ]
+}
 
-export const NATIVE_TRANSPORT_OPTIONS: readonly { value: NativeTestTransport; label: string }[] = [
-  { value: 'auto', label: '自动（对齐客户端默认：优先原生 WS）' },
-  { value: 'ws', label: '原生 Responses WebSocket' },
-  { value: 'http', label: '原生 HTTP SSE' }
-] as const
+export const MODEL_PRESET_GROUPS: readonly ModelPresetGroup[] = getModelPresetGroups()
+
+export function getNativeTransportOptions(): { value: NativeTestTransport; label: string }[] {
+  return [
+    { value: 'auto', label: t('modelTest.transportAuto') },
+    { value: 'ws', label: t('modelTest.transportWs') },
+    { value: 'http', label: t('modelTest.transportHttp') }
+  ]
+}
+
+export const NATIVE_TRANSPORT_OPTIONS: readonly { value: NativeTestTransport; label: string }[] =
+  getNativeTransportOptions()
 
 export function normalizeModelSelection(models: readonly string[]): string[] {
   const seen = new Set<string>()

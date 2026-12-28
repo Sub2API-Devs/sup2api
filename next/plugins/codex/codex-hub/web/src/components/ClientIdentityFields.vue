@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { usePreferences } from '@/composables/usePreferences'
 import {
   CODEX_OFFICIAL_VERSION,
   OFFICIAL_CLIENT_PRESETS,
@@ -7,6 +8,8 @@ import {
   findOfficialPreset,
   type ClientPresetKey
 } from '@/utils/presets'
+
+const { t } = usePreferences()
 
 const props = withDefaults(
   defineProps<{
@@ -41,12 +44,12 @@ watch(
 const presetOptions = computed(() => {
   const list: { key: ClientPresetKey; label: string; desc?: string }[] = []
   if (props.allowInherit) {
-    list.push({ key: 'inherit', label: '跟随全局' })
+    list.push({ key: 'inherit', label: t('common.followGlobal') })
   }
   for (const p of OFFICIAL_CLIENT_PRESETS) {
     list.push({ key: p.key, label: p.label, desc: p.description })
   }
-  list.push({ key: 'custom', label: '自定义' })
+  list.push({ key: 'custom', label: t('common.custom') })
   return list
 })
 
@@ -87,13 +90,13 @@ function onSelectPreset(val: ClientPresetKey) {
     </el-radio-group>
 
     <div v-if="selectedPreset === 'inherit'" class="cxh-identity-hint">
-      当前跟随 Codex Hub 全局客户端身份（默认官方 {{ CODEX_OFFICIAL_VERSION }} 预设），授权、请求转发、测活与配额查询保持一致。
+      {{ t('identity.inheritHint', { version: CODEX_OFFICIAL_VERSION }) }}
     </div>
 
     <div v-else-if="selectedPreset !== 'custom'" class="cxh-identity-preview">
       <div class="cxh-preview-row">
         <span class="cxh-preview-label">Originator:</span>
-        <code class="cxh-mono">{{ originator }}</code>
+        <code class="cxh-mono cxh-preview-code">{{ originator }}</code>
       </div>
       <div class="cxh-preview-row">
         <span class="cxh-preview-label">User-Agent:</span>
@@ -106,7 +109,7 @@ function onSelectPreset(val: ClientPresetKey) {
         <span class="cxh-custom-label">Originator</span>
         <el-input
           :model-value="originator"
-          placeholder="例如 Codex Desktop 或 codex-tui"
+          :placeholder="t('identity.originatorPlaceholder')"
           clearable
           @update:model-value="(v) => emit('update:originator', v)"
         />
@@ -115,7 +118,7 @@ function onSelectPreset(val: ClientPresetKey) {
         <span class="cxh-custom-label">User-Agent</span>
         <el-input
           :model-value="userAgent"
-          placeholder="官方 Codex 0.180.0 User-Agent 字符串"
+          :placeholder="t('identity.userAgentPlaceholder')"
           clearable
           @update:model-value="(v) => emit('update:userAgent', v)"
         />
@@ -145,8 +148,8 @@ function onSelectPreset(val: ClientPresetKey) {
   margin-top: 10px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--cxh-code-bg);
+  border: 1px solid var(--cxh-code-border);
   font-size: 12px;
   display: flex;
   flex-direction: column;
@@ -161,14 +164,18 @@ function onSelectPreset(val: ClientPresetKey) {
 }
 
 .cxh-preview-label {
-  color: #64748b;
+  color: var(--cxh-muted);
   flex-shrink: 0;
   min-width: 74px;
 }
 
+.cxh-preview-code {
+  color: var(--cxh-text);
+}
+
 .cxh-ua-code {
   word-break: break-all;
-  color: #0f172a;
+  color: var(--cxh-text);
 }
 
 .cxh-custom-inputs {
@@ -186,7 +193,7 @@ function onSelectPreset(val: ClientPresetKey) {
 
 .cxh-custom-label {
   font-size: 12px;
-  color: #475569;
+  color: var(--cxh-text-secondary);
   font-weight: 500;
 }
 </style>

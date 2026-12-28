@@ -4,9 +4,7 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -313,41 +311,9 @@ func (a *ValkeyEngineAdapter) DeleteOAuthSession(ctx context.Context, kind, sess
 }
 
 // NormalizeSettingsJSON canonicalizes incoming settings JSON (mapping sup2api and UI
-// aliases default_user_agent, default_originator, and native_websocket_enabled onto
-// user_agent, originator, and native_websocket) before persona validation.
+// aliases and stripping read-only configured_* fields) before persona validation.
 func NormalizeSettingsJSON(raw []byte) []byte {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return []byte("{}")
-	}
-	var m map[string]any
-	if err := json.Unmarshal(trimmed, &m); err != nil || m == nil {
-		return trimmed
-	}
-	changed := false
-	for _, pair := range [][2]string{
-		{"default_user_agent", "user_agent"},
-		{"default_originator", "originator"},
-		{"native_websocket_enabled", "native_websocket"},
-	} {
-		aliasVal, hasAlias := m[pair[0]]
-		if !hasAlias {
-			continue
-		}
-		curVal, hasCanonical := m[pair[1]]
-		curStr, isStr := curVal.(string)
-		if !hasCanonical || (isStr && strings.TrimSpace(curStr) == "") {
-			m[pair[1]] = aliasVal
-		}
-		delete(m, pair[0])
-		changed = true
-	}
-	if changed {
-		if out, mErr := json.Marshal(m); mErr == nil {
-			return out
-		}
-	}
-	return trimmed
+	return engine.NormalizeSettingsJSON(raw)
 }
 
 // SyncSettingsFromStore loads persisted HubSettings from PostgreSQL and applies them to eng.

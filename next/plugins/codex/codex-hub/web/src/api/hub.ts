@@ -1,3 +1,4 @@
+import { t } from '@/composables/usePreferences'
 import { apiRequest } from './client'
 import type {
   AccountsPage,
@@ -283,7 +284,7 @@ export async function fetchManagementApiKeys(): Promise<ManagementApiKey[]> {
     const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
     return {
       id: num(r.id),
-      name: str(r.name, '未命名密钥'),
+      name: typeof r.name === 'string' && r.name.trim() ? r.name : t('common.unnamedKey'),
       kind: str(r.kind, 'admin'),
       key_prefix: str(r.key_prefix),
       api_key: str(r.api_key || r.key),
@@ -329,6 +330,13 @@ export const DEFAULT_HUB_SETTINGS: HubSettings = {
   auto_credits_enabled: false
 }
 
+const POOL_SETTING_KEYS = [
+  'session_pool_size',
+  'session_ttl_minutes',
+  'turn_pool_size',
+  'turn_ttl_minutes'
+] as const
+
 export function normalizeHubSettings(raw: unknown): HubSettings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const wsEnabled =
@@ -338,8 +346,7 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
         ? r.native_websocket
         : DEFAULT_HUB_SETTINGS.native_websocket_enabled
 
-  return {
-    ...r,
+  const out: HubSettings = {
     originator: typeof r.originator === 'string' ? r.originator : DEFAULT_HUB_SETTINGS.originator,
     user_agent: typeof r.user_agent === 'string' ? r.user_agent : DEFAULT_HUB_SETTINGS.user_agent,
     telemetry_enabled:
@@ -355,6 +362,15 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
     auto_reset_days: Math.min(7, Math.max(0, num(r.auto_reset_days, DEFAULT_HUB_SETTINGS.auto_reset_days))),
     auto_credits_enabled: Boolean(r.auto_credits_enabled)
   }
+
+  for (const key of POOL_SETTING_KEYS) {
+    const val = r[key]
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      out[key] = val
+    }
+  }
+
+  return out
 }
 
 export async function fetchHubSettings(): Promise<HubSettings> {
@@ -363,9 +379,23 @@ export async function fetchHubSettings(): Promise<HubSettings> {
 }
 
 export async function saveHubSettings(settings: HubSettings): Promise<HubSettings> {
-  const payload = {
-    ...settings,
-    native_websocket: settings.native_websocket_enabled
+  const payload: Record<string, unknown> = {
+    originator: settings.originator,
+    user_agent: settings.user_agent,
+    telemetry_enabled: settings.telemetry_enabled,
+    native_websocket: settings.native_websocket_enabled,
+    ws_max_connections: settings.ws_max_connections,
+    encrypted_rectify_enabled: settings.encrypted_rectify_enabled,
+    auto_reset_enabled: settings.auto_reset_enabled,
+    auto_reset_threshold_dir: settings.auto_reset_threshold_dir,
+    auto_reset_days: settings.auto_reset_days,
+    auto_credits_enabled: settings.auto_credits_enabled
+  }
+  for (const key of POOL_SETTING_KEYS) {
+    const val = settings[key]
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      payload[key] = val
+    }
   }
   const raw = await apiRequest<unknown>('/api/v1/settings', {
     method: 'PUT',

@@ -1,5 +1,6 @@
 import { computed, readonly, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { localizeBilingualMessage, t } from '@/composables/usePreferences'
 import type { AdminUser } from './types'
 
 export const TOKEN_STORAGE_KEY = 'codex_hub_token'
@@ -118,18 +119,21 @@ function extractError(payload: unknown, status: number): { code: string; message
       const code = typeof errObj.code === 'string' ? errObj.code : `http_${status}`
       const msg =
         typeof errObj.message === 'string' && errObj.message.trim()
-          ? errObj.message.trim()
-          : `请求失败 (HTTP ${status})`
+          ? localizeBilingualMessage(errObj.message.trim())
+          : t('common.requestFailedHttp', { status })
       return { code, message: msg }
     }
     if (typeof rec.message === 'string' && rec.message.trim()) {
       const code = typeof rec.code === 'string' ? rec.code : `http_${status}`
-      return { code, message: rec.message.trim() }
+      return { code, message: localizeBilingualMessage(rec.message.trim()) }
     }
   }
   return {
     code: `http_${status}`,
-    message: status === 401 ? '登录状态已过期，请重新登录' : `请求失败 (HTTP ${status})`
+    message:
+      status === 401
+        ? t('common.sessionExpired')
+        : t('common.requestFailedHttp', { status })
   }
 }
 
@@ -154,7 +158,10 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       body: body !== undefined ? JSON.stringify(body) : undefined
     })
   } catch (err) {
-    const msg = err instanceof Error && err.message ? `网络请求异常：${err.message}` : '网络连接异常'
+    const msg =
+      err instanceof Error && err.message
+        ? t('common.networkErrorWithDetail', { detail: err.message })
+        : t('common.networkError')
     if (!silent) ElMessage.error(msg)
     throw new HubApiError('network_error', msg, 0)
   }

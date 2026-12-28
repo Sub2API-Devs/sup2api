@@ -1,3 +1,5 @@
+import { t } from '@/composables/usePreferences'
+
 export type ClientPresetKey =
   | 'inherit'
   | 'macos-desktop'
@@ -75,7 +77,11 @@ export function summarizeClientIdentity(originator?: string | null, userAgent?: 
   const orig = (originator ?? '').trim()
   const ua = (userAgent ?? '').trim()
   if (!orig && !ua) {
-    return { badge: '跟随全局', detail: '使用全局默认客户端身份', isGlobal: true }
+    return {
+      badge: t('common.followGlobal'),
+      detail: t('identity.followGlobalDetail'),
+      isGlobal: true
+    }
   }
   const matched = OFFICIAL_CLIENT_PRESETS.find((p) => p.originator === orig && p.userAgent === ua)
   if (matched) {
@@ -87,7 +93,7 @@ export function summarizeClientIdentity(originator?: string | null, userAgent?: 
   if (parenMatch) {
     osSummary = `${parenMatch[1].trim()} · ${parenMatch[2].trim()}`
   }
-  const prefix = orig || ua.split('/')[0] || '自定义'
+  const prefix = orig || ua.split('/')[0] || t('common.custom')
   return {
     badge: osSummary ? `${prefix} (${osSummary})` : prefix,
     detail: ua || orig,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -186,6 +187,43 @@ func TestParityAccountSelfSettingsSummariesAndUsageHeaders(t *testing.T) {
 	_, _, _ = env.doJSON(t, http.MethodPut, "/api/v1/settings", adminTok, nil, map[string]any{
 		"native_websocket": true,
 	})
+
+	// 5b. Full GET /api/v1/settings -> modify fields while keeping configured_originator & configured_user_agent -> PUT /api/v1/settings round-trip!
+	rtGetSt, _, rtGetBody := env.doJSON(t, http.MethodGet, "/api/v1/settings", adminTok, nil, nil)
+	if rtGetSt != http.StatusOK {
+		t.Fatalf("round-trip GET /api/v1/settings = %d %s", rtGetSt, rtGetBody)
+	}
+	var rtEnvelope struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(rtGetBody, &rtEnvelope); err != nil || rtEnvelope.Data == nil {
+		t.Fatalf("unmarshal GET /api/v1/settings data: %v (%s)", err, rtGetBody)
+	}
+	if _, ok := rtEnvelope.Data["configured_originator"]; !ok {
+		t.Fatalf("expected configured_originator in GET /api/v1/settings response: %v", rtEnvelope.Data)
+	}
+	if _, ok := rtEnvelope.Data["configured_user_agent"]; !ok {
+		t.Fatalf("expected configured_user_agent in GET /api/v1/settings response: %v", rtEnvelope.Data)
+	}
+	rtEnvelope.Data["auto_reset_enabled"] = true
+	rtEnvelope.Data["auto_reset_days"] = 4.0
+	rtEnvelope.Data["originator"] = "Codex Desktop"
+	rtPutSt, _, rtPutBody := env.doJSON(t, http.MethodPut, "/api/v1/settings", adminTok, nil, rtEnvelope.Data)
+	if rtPutSt != http.StatusOK ||
+		!gjson.GetBytes(rtPutBody, "data.auto_reset_enabled").Bool() ||
+		gjson.GetBytes(rtPutBody, "data.auto_reset_days").Float() != 4.0 ||
+		gjson.GetBytes(rtPutBody, "data.originator").Str != "Codex Desktop" ||
+		gjson.GetBytes(rtPutBody, "data.configured_originator").Str != "Codex Desktop" {
+		t.Fatalf("round-trip PUT /api/v1/settings with configured_* = %d %s", rtPutSt, rtPutBody)
+	}
+	rtVerifySt, _, rtVerifyBody := env.doJSON(t, http.MethodGet, "/api/v1/settings", adminTok, nil, nil)
+	if rtVerifySt != http.StatusOK ||
+		!gjson.GetBytes(rtVerifyBody, "data.auto_reset_enabled").Bool() ||
+		gjson.GetBytes(rtVerifyBody, "data.auto_reset_days").Float() != 4.0 ||
+		gjson.GetBytes(rtVerifyBody, "data.originator").Str != "Codex Desktop" ||
+		gjson.GetBytes(rtVerifyBody, "data.configured_originator").Str != "Codex Desktop" {
+		t.Fatalf("persisted GET /api/v1/settings after round-trip = %d %s", rtVerifySt, rtVerifyBody)
+	}
 
 	// 6. POST /api/v1/accounts/summaries with account_ids & auto_history!
 	// Trigger an auto_reset via pure-body 429 first so auto_history is populated!

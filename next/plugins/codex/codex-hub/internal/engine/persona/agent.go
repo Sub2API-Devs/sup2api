@@ -41,10 +41,7 @@ func ResolveAgent(acctUA, acctOrig string, pinVersion bool, settingsUA, settings
 		FirstPartyOriginatorFromUserAgent(ua),
 		DefaultOriginator,
 	)
-	return Agent{
-		UserAgent:  ua,
-		Originator: orig,
-	}
+	return Agent{UserAgent: ua, Originator: orig}
 }
 
 // ExplicitUserAgent resolves a stored User-Agent without version pinning.
@@ -77,14 +74,8 @@ func ExplicitOriginator(v, userAgent string) string {
 // and codex-rs/exec/src/lib.rs:308 ("codex_exec").
 func IsFirstPartyOriginator(orig string) bool {
 	switch orig {
-	case "codex-tui",
-		"Codex Desktop",
-		"Codex CLI",
-		"codex_cli_rs",
-		"codex_vscode",
-		"codex_exec",
-		"codex_atlas",
-		"codex_chatgpt_desktop":
+	case "codex-tui", "Codex Desktop", "Codex CLI", "codex_cli_rs",
+		"codex_vscode", "codex_exec", "codex_atlas", "codex_chatgpt_desktop":
 		return true
 	default:
 		return strings.HasPrefix(orig, "Codex ") && strings.TrimSpace(orig[len("Codex "):]) != ""
@@ -130,12 +121,9 @@ func UpgradeFirstPartyUserAgentTo(ua, targetVersion string, pinned bool) string 
 }
 
 func isOlderOrPrereleaseCodexVersion(ver, target string) bool {
-	maj, minVer, pat, hasPre, ok := parseCodexSemver(ver)
-	if !ok {
-		return false
-	}
-	tMaj, tMin, tPat, tHasPre, ok := parseCodexSemver(target)
-	if !ok {
+	maj, minVer, pat, hasPre, ok1 := parseCodexSemver(ver)
+	tMaj, tMin, tPat, tHasPre, ok2 := parseCodexSemver(target)
+	if !ok1 || !ok2 {
 		return false
 	}
 	if maj != tMaj {
@@ -334,23 +322,45 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 	return s, norm, nil
 }
 
+// NormalizeSettingsJSON canonicalizes incoming settings JSON aliases and strips read-only
+// response keys (default_*, configured_*, native_websocket_enabled) before validation.
+func NormalizeSettingsJSON(raw []byte) []byte {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return []byte("{}")
+	}
+	var m map[string]any
+	if err := json.Unmarshal(trimmed, &m); err != nil || m == nil {
+		return trimmed
+	}
+	if !normalizeSettingsFieldAliases(m) {
+		return trimmed
+	}
+	if out, err := json.Marshal(m); err == nil {
+		return out
+	}
+	return trimmed
+}
+
 func normalizeSettingsFieldAliases(m map[string]any) bool {
 	changed := false
-	for _, pair := range [][2]string{
-		{"default_user_agent", "user_agent"},
-		{"default_originator", "originator"},
-		{"native_websocket_enabled", "native_websocket"},
+	for _, r := range [...][3]string{
+		{"default_user_agent", "user_agent", "blank"},
+		{"default_originator", "originator", "blank"},
+		{"configured_user_agent", "user_agent", ""},
+		{"configured_originator", "originator", ""},
+		{"native_websocket_enabled", "native_websocket", ""},
 	} {
-		aliasVal, hasAlias := m[pair[0]]
+		aliasVal, hasAlias := m[r[0]]
 		if !hasAlias {
 			continue
 		}
-		curVal, hasCanonical := m[pair[1]]
+		curVal, hasCanonical := m[r[1]]
 		curStr, isStr := curVal.(string)
-		if !hasCanonical || (isStr && strings.TrimSpace(curStr) == "") {
-			m[pair[1]] = aliasVal
+		if !hasCanonical || (r[2] == "blank" && isStr && strings.TrimSpace(curStr) == "") {
+			m[r[1]] = aliasVal
 		}
-		delete(m, pair[0])
+		delete(m, r[0])
 		changed = true
 	}
 	return changed

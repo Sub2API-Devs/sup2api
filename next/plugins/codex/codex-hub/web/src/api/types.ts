@@ -195,7 +195,7 @@ export interface CreateApiKeyResult {
   created_at: string
 }
 
-export interface HubSettings extends Record<string, unknown> {
+export interface HubSettings {
   originator: string
   user_agent: string
   telemetry_enabled: boolean
@@ -206,4 +206,8 @@ export interface HubSettings extends Record<string, unknown> {
   auto_reset_threshold_dir: ThresholdDir
   auto_reset_days: number
   auto_credits_enabled: boolean
+  session_pool_size?: number
+  session_ttl_minutes?: number
+  turn_pool_size?: number
+  turn_ttl_minutes?: number
 }

@@ -2,16 +2,27 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Key, Monitor, Refresh, Setting, SwitchButton, UserFilled } from '@element-plus/icons-vue'
+import {
+  Key,
+  Monitor,
+  Moon,
+  Refresh,
+  Setting,
+  Sunny,
+  SwitchButton,
+  UserFilled
+} from '@element-plus/icons-vue'
 import { clearAuthSession, getAuthToken, setAuthSession, useCurrentUser } from '@/api/client'
 import { adminLogout, fetchAdminMe } from '@/api/hub'
 import type { AdminUser } from '@/api/types'
 import { useAutoRefreshState, type RefreshIntervalSec } from '@/composables/useAutoRefresh'
+import { usePreferences, type MessageKey } from '@/composables/usePreferences'
 
 const route = useRoute()
 const router = useRouter()
 const { refreshIntervalSec, triggerManualRefresh } = useAutoRefreshState()
 const { currentUser: sessionUser } = useCurrentUser()
+const { isDark, t, toggleLocale, toggleTheme } = usePreferences()
 
 const currentUser = computed<AdminUser>(
   () => sessionUser.value ?? { id: 0, username: 'admin', role: 'admin' }
@@ -19,15 +30,16 @@ const currentUser = computed<AdminUser>(
 const loggingOut = ref(false)
 
 const activePath = computed(() => route.path)
-const currentPageTitle = computed(() =>
-  typeof route.meta.title === 'string' ? route.meta.title : '控制台'
-)
+const currentPageTitle = computed(() => {
+  const titleKey = route.meta.titleKey
+  return typeof titleKey === 'string' ? t(titleKey as MessageKey) : t('app.consoleFallback')
+})
 
-const refreshOptions: { label: string; value: RefreshIntervalSec }[] = [
-  { label: '自动刷新：关', value: 0 },
-  { label: '每 10 秒', value: 10 },
-  { label: '每 30 秒', value: 30 }
-]
+const refreshOptions = computed<{ label: string; value: RefreshIntervalSec }[]>(() => [
+  { label: t('app.autoRefreshOff'), value: 0 },
+  { label: t('app.autoRefresh10s'), value: 10 },
+  { label: t('app.autoRefresh30s'), value: 30 }
+])
 
 onMounted(async () => {
   try {
@@ -47,7 +59,7 @@ async function handleLogout() {
   } finally {
     clearAuthSession()
     loggingOut.value = false
-    ElMessage.success('已退出登录')
+    ElMessage.success(t('app.loggedOutToast'))
     await router.replace('/login')
   }
 }
@@ -59,8 +71,8 @@ async function handleLogout() {
       <div class="cxh-brand">
         <div class="cxh-brand-logo">CH</div>
         <div class="cxh-brand-meta">
-          <div class="cxh-brand-name">Codex Hub</div>
-          <div class="cxh-brand-sub">单客户端反代中心 · v0.180.0</div>
+          <div class="cxh-brand-name">{{ t('app.brandName') }}</div>
+          <div class="cxh-brand-sub">{{ t('app.brandSub') }}</div>
         </div>
       </div>
 
@@ -74,21 +86,21 @@ async function handleLogout() {
       >
         <el-menu-item index="/accounts">
           <el-icon><Monitor /></el-icon>
-          <span>账号状态大盘</span>
+          <span>{{ t('nav.accounts') }}</span>
         </el-menu-item>
         <el-menu-item index="/api-keys">
           <el-icon><Key /></el-icon>
-          <span>管理 API Key</span>
+          <span>{{ t('nav.apiKeys') }}</span>
         </el-menu-item>
         <el-menu-item index="/settings">
           <el-icon><Setting /></el-icon>
-          <span>全局客户端与遥测设置</span>
+          <span>{{ t('nav.settings') }}</span>
         </el-menu-item>
       </el-menu>
 
       <div class="cxh-sidebar-footer">
         <div class="cxh-arch-note">
-          纯净数据面 · 单实例双 TLS 栈
+          {{ t('app.footerNote') }}
         </div>
       </div>
     </el-aside>
@@ -96,14 +108,14 @@ async function handleLogout() {
     <el-container class="cxh-main-wrap">
       <el-header height="60px" class="cxh-topbar">
         <div class="cxh-topbar-left">
-          <span class="cxh-service-badge">Codex Hub · 单客户端反代中心</span>
+          <span class="cxh-service-badge">{{ t('app.serviceBadge') }}</span>
           <span class="cxh-divider">/</span>
           <span class="cxh-current-route">{{ currentPageTitle }}</span>
         </div>
 
         <div class="cxh-topbar-right">
           <div class="cxh-refresh-group">
-            <el-select v-model="refreshIntervalSec" size="small" style="width: 132px">
+            <el-select v-model="refreshIntervalSec" size="small" style="width: 148px">
               <el-option
                 v-for="opt in refreshOptions"
                 :key="opt.value"
@@ -111,8 +123,31 @@ async function handleLogout() {
                 :value="opt.value"
               />
             </el-select>
-            <el-tooltip content="立即刷新当前页面数据" placement="bottom">
+            <el-tooltip :content="t('app.refreshNowTip')" placement="bottom">
               <el-button size="small" :icon="Refresh" @click="triggerManualRefresh" />
+            </el-tooltip>
+          </div>
+
+          <div class="cxh-pref-group">
+            <el-tooltip :content="isDark ? t('app.themeToLight') : t('app.themeToDark')" placement="bottom">
+              <el-button
+                size="small"
+                :icon="isDark ? Sunny : Moon"
+                :aria-label="isDark ? t('app.themeToLight') : t('app.themeToDark')"
+                data-testid="btn-toggle-theme"
+                @click="toggleTheme"
+              />
+            </el-tooltip>
+            <el-tooltip :content="t('app.langToggleTip')" placement="bottom">
+              <el-button
+                size="small"
+                class="cxh-lang-btn"
+                :aria-label="t('app.langToggleTip')"
+                data-testid="btn-toggle-locale"
+                @click="toggleLocale"
+              >
+                {{ t('app.langToggleLabel') }}
+              </el-button>
             </el-tooltip>
           </div>
 
@@ -132,7 +167,7 @@ async function handleLogout() {
             :loading="loggingOut"
             @click="handleLogout"
           >
-            退出
+            {{ t('app.logout') }}
           </el-button>
         </div>
       </el-header>
@@ -151,10 +186,10 @@ async function handleLogout() {
 
 .cxh-sidebar {
   background: var(--cxh-sidebar-bg);
-  color: #f8fafc;
+  color: rgba(248, 250, 252, 0.96);
   display: flex;
   flex-direction: column;
-  border-right: 1px solid #1e293b;
+  border-right: 1px solid var(--cxh-sidebar-border);
 }
 
 .cxh-brand {
@@ -169,8 +204,8 @@ async function handleLogout() {
   width: 36px;
   height: 36px;
   border-radius: 9px;
-  background: linear-gradient(135deg, #2563eb, #38bdf8);
-  color: #ffffff;
+  background: linear-gradient(135deg, var(--cxh-accent), #38bdf8);
+  color: #fff;
   font-weight: 700;
   font-size: 14px;
   display: flex;
@@ -183,13 +218,13 @@ async function handleLogout() {
 .cxh-brand-name {
   font-size: 15px;
   font-weight: 600;
-  color: #ffffff;
+  color: #fff;
   line-height: 1.25;
 }
 
 .cxh-brand-sub {
   font-size: 11px;
-  color: #94a3b8;
+  color: rgba(148, 163, 184, 0.9);
   margin-top: 2px;
 }
 
@@ -212,7 +247,7 @@ async function handleLogout() {
 }
 
 .cxh-menu :deep(.el-menu-item.is-active) {
-  background-color: #2563eb !important;
+  background-color: var(--cxh-accent) !important;
   font-weight: 600;
 }
 
@@ -223,7 +258,7 @@ async function handleLogout() {
 
 .cxh-arch-note {
   font-size: 11.5px;
-  color: #64748b;
+  color: rgba(148, 163, 184, 0.78);
   text-align: center;
 }
 
@@ -253,11 +288,11 @@ async function handleLogout() {
 .cxh-service-badge {
   font-size: 13px;
   font-weight: 600;
-  color: #334155;
+  color: var(--cxh-text-secondary);
 }
 
 .cxh-divider {
-  color: #cbd5e1;
+  color: var(--cxh-subtle);
 }
 
 .cxh-current-route {
@@ -269,13 +304,19 @@ async function handleLogout() {
 .cxh-topbar-right {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 
-.cxh-refresh-group {
+.cxh-refresh-group,
+.cxh-pref-group {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.cxh-lang-btn {
+  font-weight: 600;
+  min-width: 42px;
 }
 
 .cxh-user-pill {
@@ -283,11 +324,11 @@ async function handleLogout() {
   align-items: center;
   gap: 6px;
   font-size: 13px;
-  color: #334155;
+  color: var(--cxh-text-secondary);
   padding: 4px 10px;
   border-radius: 6px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--cxh-surface-soft);
+  border: 1px solid var(--cxh-border);
 }
 
 .cxh-content {

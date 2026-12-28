@@ -1,4 +1,5 @@
 import { ElMessage } from 'element-plus'
+import { t } from '@/composables/usePreferences'
 
 export type ElTagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
 
@@ -25,6 +26,19 @@ const PLAN_LABELS: Record<string, string> = {
   guest: 'Guest'
 }
 
+export function getPlanFilterOptions() {
+  return [
+    { value: 'all', label: t('plan.all') },
+    { value: 'promax', label: 'Pro Max' },
+    { value: 'prolite', label: 'Pro 5x' },
+    { value: 'pro', label: 'Pro' },
+    { value: 'plus', label: 'Plus' },
+    { value: 'team', label: 'Team' },
+    { value: 'enterprise', label: 'Enterprise' },
+    { value: 'free', label: 'Free' }
+  ] as const
+}
+
 export const PLAN_FILTER_OPTIONS = [
   { value: 'all', label: '全部套餐' },
   { value: 'promax', label: 'Pro Max' },
@@ -38,7 +52,7 @@ export const PLAN_FILTER_OPTIONS = [
 
 export function formatPlanLabel(plan?: string | null): string {
   const norm = (plan ?? '').trim().toLowerCase()
-  if (!norm) return '未知'
+  if (!norm) return t('common.unknown')
   if (PLAN_LABELS[norm]) return PLAN_LABELS[norm]
   return norm
     .split(/[_-\s]+/)
@@ -57,26 +71,26 @@ export function planTagType(plan?: string | null): ElTagType {
 
 export function formatAuthType(authType?: string | null): { label: string; type: ElTagType } {
   const norm = (authType ?? '').trim().toLowerCase()
-  if (norm.includes('device')) return { label: '设备码', type: 'warning' }
-  if (norm.includes('import')) return { label: '导入', type: 'info' }
-  return { label: 'OAuth', type: 'primary' }
+  if (norm.includes('device')) return { label: t('authType.device'), type: 'warning' }
+  if (norm.includes('import')) return { label: t('authType.import'), type: 'info' }
+  return { label: t('authType.oauth'), type: 'primary' }
 }
 
 export function formatStatusMeta(status?: string | null): { label: string; type: ElTagType } {
   const norm = (status ?? '').trim().toLowerCase()
   switch (norm) {
     case 'active':
-      return { label: '启用', type: 'success' }
+      return { label: t('status.active'), type: 'success' }
     case 'rate_limited':
-      return { label: '限流中', type: 'warning' }
+      return { label: t('status.rateLimited'), type: 'warning' }
     case 'auth_expired':
-      return { label: '凭证失效', type: 'danger' }
+      return { label: t('status.authExpired'), type: 'danger' }
     case 'error':
-      return { label: '异常', type: 'danger' }
+      return { label: t('status.error'), type: 'danger' }
     case 'disabled':
-      return { label: '已禁用', type: 'info' }
+      return { label: t('status.disabled'), type: 'info' }
     default:
-      return { label: status || '未知', type: 'info' }
+      return { label: status || t('common.unknown'), type: 'info' }
   }
 }
 
@@ -121,20 +135,20 @@ export function formatSubscriptionExpiry(until?: string | null): {
   const diff = ms - Date.now()
   const dateStr = formatDateShort(ms)
   if (diff <= 0) {
-    return { text: `${dateStr} (待续期核验)`, tone: 'soon' }
+    return { text: t('plan.expiryPendingVerify', { date: dateStr }), tone: 'soon' }
   }
   const days = Math.ceil(diff / 86_400_000)
   if (days <= 7) {
-    return { text: `${dateStr} (剩 ${days} 天)`, tone: 'soon' }
+    return { text: t('plan.expiryDaysLeft', { date: dateStr, days }), tone: 'soon' }
   }
-  return { text: `至 ${dateStr}`, tone: 'ok' }
+  return { text: t('plan.expiryUntil', { date: dateStr }), tone: 'ok' }
 }
 
 export function formatResetCountdown(raw?: string | number | null): string {
   const ms = parseTimestampMs(raw)
   if (!ms) return '—'
   const diffSec = Math.floor((ms - Date.now()) / 1000)
-  if (diffSec <= 0) return '即将重置'
+  if (diffSec <= 0) return t('plan.resetSoon')
   const days = Math.floor(diffSec / 86400)
   const hours = Math.floor((diffSec % 86400) / 3600)
   const mins = Math.floor((diffSec % 3600) / 60)
@@ -167,19 +181,22 @@ export function maskApiKey(fullKey?: string | null, prefix?: string | null): str
   if (p) {
     return p.endsWith('...') || p.includes('•') ? p : `${p}••••`
   }
-  return '未签发'
+  return t('common.unissued')
 }
 
-export async function copyToClipboard(text: string, label = '内容'): Promise<boolean> {
+export async function copyToClipboard(
+  text: string,
+  label = t('common.defaultContentLabel')
+): Promise<boolean> {
   const val = text.trim()
   if (!val) {
-    ElMessage.warning(`暂无可复制的${label}`)
+    ElMessage.warning(t('common.copyEmpty', { label }))
     return false
   }
   try {
     if (navigator.clipboard && window.isSecureContext) {
       await navigator.clipboard.writeText(val)
-      ElMessage.success(`已复制${label}`)
+      ElMessage.success(t('common.copied', { label }))
       return true
     }
   } catch {
@@ -198,13 +215,13 @@ export async function copyToClipboard(text: string, label = '内容'): Promise<b
     const ok = document.execCommand('copy')
     document.body.removeChild(ta)
     if (ok) {
-      ElMessage.success(`已复制${label}`)
+      ElMessage.success(t('common.copied', { label }))
       return true
     }
   } catch {
     // Fall through
   }
-  ElMessage.error(`复制${label}失败，请手动选中复制`)
+  ElMessage.error(t('common.copyFailed', { label }))
   return false
 }
 
