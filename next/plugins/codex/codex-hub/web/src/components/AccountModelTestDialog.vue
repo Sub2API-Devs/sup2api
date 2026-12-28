@@ -332,7 +332,7 @@ function handleClose() {
   <el-dialog
     :model-value="visible"
     :title="dialogTitle"
-    width="940px"
+    width="min(1080px, 94vw)"
     destroy-on-close
     @update:model-value="(v: boolean) => emit('update:visible', v)"
   >
@@ -518,7 +518,7 @@ function handleClose() {
         max-height="360"
         class="cxh-probe-table"
       >
-        <el-table-column :label="t('modelTest.colAccount')" min-width="155">
+        <el-table-column :label="t('modelTest.colAccount')" min-width="150">
           <template #default="{ row }">
             <div class="cxh-probe-acc">
               <span class="cxh-mono cxh-id-chip">#{{ asProbe(row).accountId }}</span>
@@ -527,7 +527,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colModel')" min-width="205">
+        <el-table-column :label="t('modelTest.colModel')" min-width="180">
           <template #default="{ row }">
             <div class="cxh-model-cell">
               <span class="cxh-mono cxh-req-model">{{ asProbe(row).requestedModel }}</span>
@@ -544,7 +544,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colTransport')" width="120">
+        <el-table-column :label="t('modelTest.colTransport')" width="110">
           <template #default="{ row }">
             <el-tag
               v-if="formatTransportMeta(asProbe(row).result?.transport)"
@@ -559,7 +559,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colResult')" width="150">
+        <el-table-column :label="t('modelTest.colResult')" width="190">
           <template #default="{ row }">
             <el-tag v-if="asProbe(row).state === 'queued'" size="small" type="info" effect="plain">
               {{ t('modelTest.stateQueued') }}
@@ -619,7 +619,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colDetail')" min-width="225">
+        <el-table-column :label="t('modelTest.colDetail')" min-width="200">
           <template #default="{ row }">
             <div v-if="asProbe(row).state === 'success'" class="cxh-output-ok cxh-mono">
               {{ asProbe(row).result?.output_text || asProbe(row).result?.message || 'OK' }}

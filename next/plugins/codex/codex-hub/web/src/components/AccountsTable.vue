@@ -175,7 +175,7 @@ function handleMoreCommand(cmd: string, row: unknown) {
       </template>
     </el-table-column>
 
-    <el-table-column :label="t('accounts.colActions')" width="290" fixed="right">
+    <el-table-column :label="t('accounts.colActions')" width="250" fixed="right">
       <template #default="{ row }">
         <div class="cxh-row-ops">
           <el-button
@@ -252,6 +252,7 @@ function handleMoreCommand(cmd: string, row: unknown) {
 }
 .cxh-ak-code { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--cxh-text-secondary); }
 .cxh-ak-actions { margin-top: 3px; display: flex; align-items: center; gap: 8px; }
-.cxh-row-ops { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
+.cxh-row-ops { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; }
+.cxh-row-ops .el-button + .el-button { margin-left: 0; }
 :deep(.cxh-danger-item) { color: var(--cxh-danger-text) !important; }
 </style>

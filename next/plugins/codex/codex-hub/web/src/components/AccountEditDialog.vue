@@ -194,7 +194,7 @@ async function handleSave() {
           <el-select
             v-model="form.auto_reset_threshold_dir"
             :placeholder="t('accountEdit.dirFollowPlaceholder')"
-            style="width: 155px"
+            style="width: 190px"
           >
             <el-option :label="t('accountEdit.dirFollowOption')" value="" />
             <el-option :label="t('settings.dirGteOption')" value="gte" />
@@ -207,6 +207,7 @@ async function handleSave() {
             :step="0.5"
             :precision="1"
             :placeholder="t('common.followGlobal')"
+            style="width: 180px"
           />
           <span class="cxh-override-unit">{{ t('accountEdit.daysUnitRange') }}</span>
           <el-button

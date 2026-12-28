@@ -217,6 +217,7 @@ async function handleLogout() {
 }
 
 .cxh-menu {
+  --el-menu-base-level-padding: 10px;
   border-right: none;
   padding: 10px 8px;
   flex: 1;

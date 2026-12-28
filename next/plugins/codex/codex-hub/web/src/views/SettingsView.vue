@@ -151,7 +151,7 @@ async function handleSave() {
           <div class="cxh-threshold-box">
             <div class="cxh-threshold-controls">
               <span class="cxh-sub-label">{{ t('settings.thresholdLabel') }}</span>
-              <el-select v-model="form.auto_reset_threshold_dir" style="width: 130px">
+              <el-select v-model="form.auto_reset_threshold_dir" style="width: 160px">
                 <el-option :label="t('settings.dirGteOption')" value="gte" />
                 <el-option :label="t('settings.dirLteOption')" value="lte" />
               </el-select>

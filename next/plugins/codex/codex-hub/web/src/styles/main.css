@@ -300,6 +300,11 @@ body,
   flex-wrap: wrap;
 }
 
+.cxh-page-header > :first-child {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
 .cxh-page-title {
   margin: 0;
   font-size: 20px;
