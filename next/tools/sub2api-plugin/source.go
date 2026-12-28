@@ -8,9 +8,12 @@ import (
 	"hash"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"golang.org/x/mod/modfile"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pkgsig"
 )
@@ -73,8 +76,12 @@ var (
 // manifest.json, the directories pack copies, ui/ and every Go file of the
 // plugin's binaries; see unpackedDirs and unpackedFiles for what is left out.
 func pluginDigest(dir string) (string, error) {
+	vendored, err := localReplaceDirs(dir)
+	if err != nil {
+		return "", err
+	}
 	h := sha256.New()
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -84,7 +91,7 @@ func pluginDigest(dir string) (string, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			return skipUnpackedDir(p, rel, d.Name())
+			return skipUnpackedDir(p, rel, d.Name(), vendored)
 		}
 		if !packedSource(rel, d) {
 			return nil
@@ -95,12 +102,37 @@ func pluginDigest(dir string) (string, error) {
 }
 
 // skipUnpackedDir skips a directory that holds no package input, including a
-// nested standalone Go module (a companion service with its own go.mod).
-func skipUnpackedDir(p, rel, name string) error {
-	if rel != "." && (unpackedDirs[name] || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || hasRegularGoMod(p)) {
+// nested standalone Go module (a companion service with its own go.mod). A
+// nested module in vendored is compiled into the plugin and stays.
+func skipUnpackedDir(p, rel, name string, vendored map[string]bool) error {
+	if rel != "." && (unpackedDirs[name] || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || hasRegularGoMod(p) && !vendored[rel]) {
 		return filepath.SkipDir
 	}
 	return nil
+}
+
+// localReplaceDirs lists, relative to dir and slash-separated, the directories
+// the plugin's go.mod replaces modules with (none without a go.mod).
+func localReplaceDirs(dir string) (map[string]bool, error) {
+	name := filepath.Join(dir, "go.mod")
+	raw, err := os.ReadFile(name)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	mod, err := modfile.Parse(name, raw, nil)
+	if err != nil {
+		return nil, err
+	}
+	dirs := map[string]bool{}
+	for _, r := range mod.Replace {
+		if r.New.Version == "" {
+			dirs[path.Clean(r.New.Path)] = true
+		}
+	}
+	return dirs, nil
 }
 
 func hasRegularGoMod(dir string) bool {
