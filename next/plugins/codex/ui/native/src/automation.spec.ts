@@ -140,6 +140,10 @@ describe('automation formatting helpers', () => {
   })
 
   it('formats history entries and multi-line badge tooltip', () => {
+    setHost({ i18n: { locale: { value: 'zh' } }, t } as unknown as PluginHost)
+    expect(historyEntryMeta(t, { ts: 99, kind: 'reset_failed', detail: 'upstream_error: no answer / 没有响应: status 500' }).summary).toBe(
+      'upstream_error: 没有响应: status 500'
+    )
     expect(historyEntryMeta(t, { ts: 100, kind: 'reset_ok', windows_reset: 2, remaining_days: 4.5, detail: 'rc_1' })).toEqual({
       tone: 'success',
       label: 'automation.historyKindResetOk',

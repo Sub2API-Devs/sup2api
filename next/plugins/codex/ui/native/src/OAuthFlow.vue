@@ -24,7 +24,9 @@ const t = host.t
 const session = ref<OAuthStart | null>(null)
 const callback = ref('')
 const busy = ref<'' | 'start' | 'exchange'>('')
-const failure = ref('')
+// Raw failure: localized where it is shown, so it follows a language switch.
+const failure = ref<unknown>(null)
+const failureText = computed(() => (failure.value ? errorMessage(failure.value, t('actionFailed')) : ''))
 const failedStep = ref<'' | 'start' | 'exchange' | 'session'>('')
 const SESSION_GONE = new Set(['session_expired', 'access_denied'])
 const shape = computed(() => callbackShape(callback.value))
@@ -33,7 +35,7 @@ const shapeHint = computed(() =>
 )
 watch(callback, () => {
   if (failedStep.value === 'exchange') {
-    failure.value = ''
+    failure.value = null
     failedStep.value = ''
   }
 })
@@ -49,7 +51,7 @@ function setBusy(b: '' | 'start' | 'exchange') {
 async function generate() {
   if (props.beforeStart && !props.beforeStart()) return
   const gen = ++generation
-  failure.value = ''
+  failure.value = null
   failedStep.value = ''
   setBusy('start')
   try {
@@ -60,7 +62,7 @@ async function generate() {
     callback.value = ''
   } catch (e) {
     if (gen !== generation) return
-    failure.value = errorMessage(e, t('actionFailed'))
+    failure.value = e
     failedStep.value = 'start'
   } finally {
     if (gen === generation) setBusy('')
@@ -71,7 +73,7 @@ async function complete() {
   if (!session.value || !callback.value.trim() || busy.value) return
   if (props.beforeStart && !props.beforeStart()) return
   const gen = ++generation
-  failure.value = ''
+  failure.value = null
   failedStep.value = ''
   setBusy('exchange')
   try {
@@ -84,7 +86,7 @@ async function complete() {
     emit('authorized', r.credentials)
   } catch (e) {
     if (gen !== generation) return
-    failure.value = errorMessage(e, t('actionFailed'))
+    failure.value = e
     failedStep.value = isApiError(e) && SESSION_GONE.has(e.code) ? 'session' : 'exchange'
     setBusy('')
   }
@@ -152,8 +154,8 @@ const steps = computed(() => [
       </template>
     </SSteps>
 
-    <SAlert v-if="failure" tone="danger" dense :title="t('oauth.failed')" data-testid="codex-oauth-error">
-      <span class="cx-break">{{ failure }}</span>
+    <SAlert v-if="failureText" tone="danger" dense :title="t('oauth.failed')" data-testid="codex-oauth-error">
+      <span class="cx-break">{{ failureText }}</span>
       <template v-if="failedStep === 'start' || failedStep === 'session'" #actions>
         <SButton size="sm" icon="refresh" :loading="busy === 'start'" data-testid="codex-oauth-retry" @click="generate">{{
           t(failedStep === 'session' ? 'oauth.regenerate' : 'oauth.generate')

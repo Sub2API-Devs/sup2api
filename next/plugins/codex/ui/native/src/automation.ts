@@ -3,6 +3,7 @@ import type { Tone } from '@sub2api/ui'
 import {
   summarizeAutomation,
   type AccountAutomationPolicy,
+  localizeMessage,
   type AccountAutomationSummary,
   type AutoHistoryEntry,
   type AutomationDefaults,
@@ -219,7 +220,7 @@ export function historyEntryMeta(t: T, entry: AutoHistoryEntry): HistoryEntryMet
     parts.push(t('automation.historyCreditsBalance', { balance: entry.credits_balance.trim() }))
   }
   if (entry.detail?.trim()) {
-    parts.push(entry.detail.trim())
+    parts.push(localizeMessage(entry.detail.trim()))
   } else if (entry.outcome?.trim()) {
     parts.push(entry.outcome.trim())
   }

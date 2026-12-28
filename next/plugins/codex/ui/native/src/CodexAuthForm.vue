@@ -10,7 +10,6 @@
 //   `pin_user_agent_version`, `installation_id`) and Quota & Credits Automation
 //   directly on `v-model` without requiring re-authorization.
 import { computed, nextTick, ref, watch } from 'vue'
-import { isApiError } from '@sub2api/host'
 import {
   nativeAccountFormProps,
   SAlert,
@@ -127,14 +126,20 @@ const fresh = ref<CodexCredentials | null>(null)
 const pendingCreatedTarget = ref<{ remoteAccountId?: number; accountApiKey?: string } | null>(null)
 const reauthOpen = ref(false)
 const flowBusy = ref(false)
-const localError = ref('')
-const localAgentError = ref('')
-const localInstallationError = ref('')
+// Which message to show, translated in the template so it follows a language switch.
+type LocalErrorKey = '' | 'validate.inProgress' | 'validate.required' | 'agent.invalid' | 'agent.invalidUuid'
+const localError = ref<LocalErrorKey>('')
+const localAgentError = ref<LocalErrorKey>('')
+const localInstallationError = ref<LocalErrorKey>('')
 const root = ref<HTMLElement>()
 const keyPanel = ref<InstanceType<typeof CodexKeyVerifyPanel>>()
 
 const remoteAccount = ref<RemoteAccountView | null>(null)
-const remoteWarning = ref('')
+/** The raw failure, null while there is none: localized below, so it follows a language switch. */
+const remoteFailure = ref<unknown>(null)
+const remoteWarning = computed(() =>
+  remoteFailure.value === null ? '' : errorMessage(remoteFailure.value, t('settings.remoteUnknownReason'))
+)
 const identityTouched = ref(false)
 const automationTouched = ref(false)
 let remoteReqSeq = 0
@@ -142,14 +147,14 @@ let remoteReqSeq = 0
 async function loadRemoteAccount(id: number | undefined) {
   const seq = ++remoteReqSeq
   remoteAccount.value = null
-  remoteWarning.value = ''
+  remoteFailure.value = null
   if (!editing.value || !id || typeof host.pluginApi?.post !== 'function') return
   try {
     const res = await fetchRemoteAccount(id)
     if (seq !== remoteReqSeq) return
     if (res?.reachable && res.account) {
       remoteAccount.value = res.account
-      remoteWarning.value = ''
+      remoteFailure.value = null
       if (res.account.plan_type || res.account.subscription_active_until || res.account.expires_at) {
         setSubscription(id, {
           plan: res.account.plan_type,
@@ -164,12 +169,12 @@ async function loadRemoteAccount(id: number | undefined) {
       }
     } else {
       remoteAccount.value = null
-      remoteWarning.value = !res?.reachable && res?.warning ? res.warning.trim() : ''
+      remoteFailure.value = res && !res.reachable && res.warning ? res.warning : null
     }
   } catch (e) {
     if (seq !== remoteReqSeq) return
     remoteAccount.value = null
-    remoteWarning.value = isApiError(e) ? errorMessage(e, '') : ''
+    remoteFailure.value = e
   }
 }
 
@@ -306,18 +311,18 @@ function validateClientDraft(model: Record<string, unknown>): boolean {
   for (const k of AGENT_FIELDS) {
     const val = typeof model[k] === 'string' ? (model[k] as string) : ''
     if (val && !HEADER_VALUE.test(val)) {
-      localAgentError.value = t('agent.invalid')
+      localAgentError.value = 'agent.invalid'
       return false
     }
   }
   const inst = typeof model.installation_id === 'string' ? model.installation_id : ''
   if (inst.trim()) {
     if (!HEADER_VALUE.test(inst)) {
-      localInstallationError.value = t('agent.invalid')
+      localInstallationError.value = 'agent.invalid'
       return false
     }
     if (!UUID_V4.test(inst.trim())) {
-      localInstallationError.value = t('agent.invalidUuid')
+      localInstallationError.value = 'agent.invalidUuid'
       return false
     }
   }
@@ -473,7 +478,7 @@ async function validate(): Promise<boolean> {
     }
     return true
   }
-  localError.value = t(flowBusy.value ? 'validate.inProgress' : 'validate.required')
+  localError.value = flowBusy.value ? 'validate.inProgress' : 'validate.required'
   await nextTick()
   root.value?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
   return false
@@ -607,8 +612,8 @@ defineExpose({ validate })
         :account-type="type"
         :model-value="displayModel"
         :form="form"
-        :local-agent-error="localAgentError"
-        :local-installation-error="localInstallationError"
+        :local-agent-error="localAgentError && t(localAgentError)"
+        :local-installation-error="localInstallationError && t(localInstallationError)"
         @patch-model="onPatchIdentity"
         @clear-local-error="onClearLocalError"
       />
@@ -621,7 +626,7 @@ defineExpose({ validate })
         @patch-model="onPatchAutomation"
       />
 
-      <SAlert v-if="localError" tone="danger" dense data-testid="codex-validate-error">{{ localError }}</SAlert>
+      <SAlert v-if="localError" tone="danger" dense data-testid="codex-validate-error">{{ t(localError) }}</SAlert>
     </SCredentialForm>
   </div>
 </template>

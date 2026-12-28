@@ -175,6 +175,16 @@
   width: 100%;
   max-width: 44rem;
 }
+/* Locks every remote setting at once; laid out like the page around it. */
+.cx-remote-groups {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
 .cx-group-alert {
   padding: 0.75rem 0;
 }

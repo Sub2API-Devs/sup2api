@@ -166,7 +166,13 @@ func (s *Service) fetchAndCacheRemoteSettings(ctx context.Context) (*persona.Set
 		s.markRemoteSettingsRetryBackoff()
 		return nil, formatHubWarning(r, err, hubKey), false
 	}
-	parsed := parseRemoteSettingsFromHubData(unwrapHubData(r.GetBody()))
+	data := unwrapHubData(r.GetBody())
+	if !hasHubSettingsFields(data) {
+		// Another service answered: its defaults-filled form must not be taken for the hub's settings.
+		s.markRemoteSettingsRetryBackoff()
+		return nil, "the answer has no Codex Hub settings; check the service URL / 响应中没有 Codex Hub 的设置，请检查服务地址", false
+	}
+	parsed := parseRemoteSettingsFromHubData(data)
 	s.StoreRemoteSettings(parsed)
 	return parsed, "", true
 }
