@@ -85,6 +85,11 @@ func TestCodexOAuthErrorsNameTheReasonInBothLanguages(t *testing.T) {
 		t.Errorf("upstream 500 code = %s", code)
 	}
 	checkMessage(t, "upstream 500", msg, "token exchange failed / 换取令牌失败: status 500: ", "server_error")
+
+	session, state = start()
+	env.upstream.oauthOverride.Store(upstreamAnswer(http.StatusInternalServerError, `{"error":{"message":"stub failure"}}`))
+	_, _, msg = exchange(session, "code=pkce_secret_code&state="+url.QueryEscape(state))
+	checkMessage(t, "upstream error without a code", msg, "token exchange failed / 换取令牌失败: status 500: stub failure")
 }
 
 func TestDeviceOAuthErrorsNameTheReasonInBothLanguages(t *testing.T) {

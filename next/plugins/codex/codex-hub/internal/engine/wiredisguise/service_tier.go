@@ -1,6 +1,7 @@
 package wiredisguise
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -8,6 +9,8 @@ import (
 	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 )
 
 // Service tier request values of codex-rs protocol/src/config_types.rs.
@@ -91,6 +94,24 @@ func ResolveServiceTier(raw gjson.Result, model string, profile ModelProfile, gu
 		Code:  "unsupported_service_tier",
 		Message: fmt.Sprintf("Model '%s' does not support service_tier '%s'. Supported service tiers: %s.",
 			clipEchoedParam(model), clipEchoedParam(requested), describeServiceTiers(profile)),
+	}
+}
+
+// rejectDuplicateServiceTier refuses a body naming the tier twice: only the first
+// one is judged, so the other must not be dropped or sent unseen.
+func rejectDuplicateServiceTier(body []byte, tier gjson.Result) error {
+	if !tier.Exists() {
+		return nil
+	}
+	// Setting the value it has changes nothing; Set only reports a second key.
+	_, err := jsonedit.Edit(body, func(d *jsonedit.Doc) { d.Set("service_tier", []byte(tier.Raw)) })
+	if !errors.Is(err, jsonedit.ErrDuplicateKey) {
+		return nil
+	}
+	return &RequestParamError{
+		Param:   "service_tier",
+		Code:    "duplicate_parameter",
+		Message: "Duplicate parameter 'service_tier' in the request body.",
 	}
 }
 

@@ -38,3 +38,13 @@ func routingHintModel(hint string) string {
 	}
 	return ""
 }
+
+// DiscardHandshakeTurn drops the turn the handshake reserved when its first frame
+// was refused; the connection stays usable for new turns.
+func (s *UpstreamWSSession) DiscardHandshakeTurn() {
+	if s == nil || s.engine == nil || s.engine.sim == nil || s.HandshakeLineage == nil || s.HandshakeLineage.TurnID == "" {
+		return
+	}
+	l := s.HandshakeLineage
+	s.engine.sim.DiscardAbortedTurn(s.accountID, l.LogicalThreadID, l.ThreadID, l.TurnID)
+}

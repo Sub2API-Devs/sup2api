@@ -262,10 +262,12 @@ func mergeOAuthInputMeta(in OAuthStartInput) OAuthStartInput {
 
 func describeOAuthErrorBody(status int, body []byte, secrets ...string) string {
 	detail := account.OAuthErrorCode(body)
-	if desc := gjson.GetBytes(body, "error_description").String(); desc != "" {
+	desc := cmp.Or(gjson.GetBytes(body, "error_description").String(), gjson.GetBytes(body, "error.message").String())
+	switch {
+	case detail == "":
+		detail = desc
+	case desc != "":
 		detail += ": " + desc
-	} else if msg := gjson.GetBytes(body, "error.message").String(); msg != "" {
-		detail += ": " + msg
 	}
 	detail = account.RedactSecrets(detail, secrets...)
 	if strings.TrimSpace(detail) == "" {

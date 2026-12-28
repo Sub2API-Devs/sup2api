@@ -116,8 +116,8 @@ func normalizeParallelToolCalls(d *jsonedit.Doc, ptc gjson.Result, isRLite bool)
 	}
 }
 
-// applyServiceTier writes the resolved tier. It always goes through Set so that
-// a duplicated service_tier key fails the edit instead of reaching upstream.
+// applyServiceTier writes the resolved tier, or removes the field. InspectInbound
+// has refused a duplicated service_tier key; Delete would drop every one of them.
 func applyServiceTier(d *jsonedit.Doc, tier string) {
 	if tier == "" {
 		d.Delete("service_tier")

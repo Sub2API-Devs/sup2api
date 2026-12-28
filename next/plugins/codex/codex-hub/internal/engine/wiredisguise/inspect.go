@@ -160,6 +160,11 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 	if hi, ok := NormalizeHistoryInitialization(tm.Get("history_initialization").Str); ok {
 		historyInit = hi
 	}
+	if !isGuardian {
+		if err := rejectDuplicateServiceTier(rawBody, root.Get("service_tier")); err != nil {
+			return InboundEnvelope{}, err
+		}
+	}
 	modelSpec, err := inspectModelAndControls(root, inboundHeaders, opts, scan, bodyDigest, hasCodexTM, isGuardian, populateDefaults)
 	if err != nil {
 		return InboundEnvelope{}, err

@@ -210,9 +210,9 @@ type wsErrorEvent struct {
 	shield429 bool
 }
 
-// writeWSErrorEvent sends an error event and leaves the connection open. A failed
-// write closes the connection; the next read reports it.
-func writeWSErrorEvent(ctx context.Context, conn *websocket.Conn, ev wsErrorEvent) {
+// writeWSErrorEvent sends an error event and leaves the connection open; after a
+// failed write the connection is unusable.
+func writeWSErrorEvent(ctx context.Context, conn *websocket.Conn, ev wsErrorEvent) error {
 	errObj := map[string]any{
 		"type":    ev.errType,
 		"code":    ev.code,
@@ -233,11 +233,11 @@ func writeWSErrorEvent(ctx context.Context, conn *websocket.Conn, ev wsErrorEven
 	frame, _ := json.Marshal(doc)
 	writeCtx, cancel := context.WithTimeout(ctx, wsDownstreamWriteTimeout)
 	defer cancel()
-	_ = conn.Write(writeCtx, websocket.MessageText, frame)
+	return conn.Write(writeCtx, websocket.MessageText, frame)
 }
 
 func writeWSErrorShieldedAndClose(ctx context.Context, conn *websocket.Conn, httpStatus int, errType, code, message string, shield429 bool) error {
-	writeWSErrorEvent(ctx, conn, wsErrorEvent{status: httpStatus, errType: errType, code: code, message: message, shield429: shield429})
+	_ = writeWSErrorEvent(ctx, conn, wsErrorEvent{status: httpStatus, errType: errType, code: code, message: message, shield429: shield429})
 	return conn.Close(websocket.StatusPolicyViolation, "")
 }
 

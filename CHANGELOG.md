@@ -12,6 +12,7 @@
 
 - **核心 0.3.31 → 0.3.32**（CONTRACTS §178）：
   - **Anthropic `speed` 入站协议转换映射**：`sdk/irconv/canon` 解析 Anthropic `/v1/messages` 请求体时将 `"speed": "fast"` 映射为 IR `service_tier` 参数 `"priority"`，转换到所有 OpenAI 协议上游（`openai.chat`、`openai.responses`，含 `codex`、`openai` API Key、`newapi`/`sub2api` 等；`azure_openai` 照旧由插件侧过滤 `service_tier`，`codex-hub` 按模型能力表门控 `"priority"` 并在模型不支持时返回 400 英文错误）时出站写 `"service_tier": "priority"`；`"speed": "standard"` 或 `null` 不产生参数、不记损失，其他字符串记 `other:speed` 损失，非字符串按标量参数错误拒绝，单独携带 `anthropic-beta: fast-mode-*` 头不触发；同时携带 `service_tier`（`auto` / `standard_only`）时 `"speed": "fast"` 优先且与 JSON 键顺序无关；转往 `gemini.generate` 等非 OpenAI 协议按 `other:speed` 记损失，Anthropic 原生直通不经 IR 不受影响；价格表达式 `param()` 在转换前读客户端原始请求体，`/v1/messages` 快速模式加价可配 `param("speed") == "fast"`。
+- **插件打包工具 `released-check` 修复**：计算源码摘要时重新计入插件通过本地 `replace` 编译进来的嵌套模块（如 modelcheck 的 `third_party/lmfpd`），不再把没有改动的插件误报为已改动；`codex-hub` 这类独立模块仍不计入。
 
 ### codex 0.9.7 与 codex-hub 管理台（未发布；无迁移，不要求升级核心（`hostCompat` `>=0.3.31 <0.4.0` 不变），宿主权限不变）：设置文案改用“会话”表述、管理台设置保存修复、双语与亮暗主题、Fast / Ultra Fast 服务等级校验
 
@@ -25,6 +26,11 @@
   - 模型不支持的等级、未知等级和非字符串的值，一律返回 HTTP 400 和英文错误说明（`param` 为 `service_tier`），不再静默删除后按标准速度执行。这类错误不会停用或冷却账号。
   - WebSocket 上每一轮单独判断：等级不支持时只拒绝这一轮（返回 `status` 为 400 的 `error` 事件），连接不断开，下一轮可以继续使用。
 - **`codex-hub` WebSocket 握手模型名修复**：握手时还没有首帧、只能从 `x-codex-routing-hint` 取模型的连接，不再把后面的 `;tier=…` 一起当成模型名。
+- **`codex-hub` WebSocket 被拒后的处理更稳妥**：
+  - 首轮被拒后，同一连接上的下一轮按新轮次处理，不再混用被拒那一轮的会话标识；预热帧被拒也不会丢掉模型映射。
+  - 首轮一直没有成功的连接最多等待 1 分钟（默认配置），到时以关闭码 1013 断开并释放账号的 WebSocket 名额；核心会在下一轮重新连接，账号不会被冷却或停用。
+  - 非字符串的 `service_tier` 在连接上游之前就被拒绝；请求体里重复写 `service_tier` 返回 HTTP 400。
+- **`codex-hub` 授权报错格式修复**：上游错误没有错误码时，提示里不再出现连续冒号（如 `status 500: : …`）。
 - **`codex-hub` 遥测数据竞争修复**：后台遥测读取账号的代理指纹和安装 ID 时加锁，不再与账号信息更新同时读写。
 
 ### 核心 0.3.31 与 codex 0.9.6 / codex-hub（未发布；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：插件设置级上游白名单、生命周期直连请求、代理票据解析与外部单客户端反代服务 codex-hub Remote-SSOT 解耦
