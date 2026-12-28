@@ -26,7 +26,9 @@ func TestParityAccountSelfSettingsSummariesAndUsageHeaders(t *testing.T) {
 	nowUnix := env.upstream.now.Unix()
 
 	// 1. Import account with pin_user_agent_version=true + older 0.175.0 first-party UA.
-	pinnedUA := "codex-tui/0.175.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.175.0)"
+	// The OS must not be one tests run on: the host's own 0.175.0 TUI User-Agent is a legacy
+	// default and counts as unset (Ubuntu 24.04 CI runners produce "Ubuntu 24.4.0").
+	pinnedUA := "codex-tui/0.175.0 (Ubuntu 22.4.0; x86_64) xterm-256color (codex-tui; 0.175.0)"
 	jwtTok := makeSyntheticJWT("pin@example.com", "org-pin-1", "plus", "2027-08-01T00:00:00Z", "p1", nowUnix, nowUnix+7200)
 	accID, ak := importTestAccount(t, env, adminTok, map[string]any{
 		"name":                   "pinned-account",
@@ -37,7 +39,7 @@ func TestParityAccountSelfSettingsSummariesAndUsageHeaders(t *testing.T) {
 		"pin_user_agent_version": true,
 	})
 
-	// Outbound /v1/responses MUST preserve 0.175.0 (RuntimeToEngineInfo copies PinUserAgentVersion=true!).
+	// Outbound /v1/responses MUST send the pinned User-Agent verbatim (RuntimeToEngineInfo copies PinUserAgentVersion=true!).
 	stResp, _, _ := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, map[string]any{
 		"model": "gpt-5.4-codex",
 		"input": "check pinned ua",
@@ -46,8 +48,8 @@ func TestParityAccountSelfSettingsSummariesAndUsageHeaders(t *testing.T) {
 		t.Fatalf("POST /v1/responses = %d", stResp)
 	}
 	upReq, ok := env.upstream.lastRequestForPath("/backend-api/codex/responses")
-	if !ok || !strings.Contains(upReq.Headers.Get("User-Agent"), "0.175.0") {
-		t.Fatalf("expected pinned 0.175.0 User-Agent on upstream request, got %q", upReq.Headers.Get("User-Agent"))
+	if !ok || upReq.Headers.Get("User-Agent") != pinnedUA {
+		t.Fatalf("upstream User-Agent = %q, want the pinned %q", upReq.Headers.Get("User-Agent"), pinnedUA)
 	}
 
 	// 2. PATCH /api/v1/accounts/:id supports installation_id (UUIDv4 validated) & pin_user_agent_version.
