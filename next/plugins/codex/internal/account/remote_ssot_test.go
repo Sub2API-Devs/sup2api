@@ -666,7 +666,6 @@ func TestRedactSecretsAndHubSyncProxyURLUserinfoScrubbing(t *testing.T) {
 // originator / user_agent that GET /api/v1/settings reports as the effective values.
 func TestHubSettingsRoundTripKeepsFollowingDefaultIdentity(t *testing.T) {
 	h := startAccountHarness(t)
-	h.settings.HubBaseURL = "http://127.0.0.1:18900"
 	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
 	const hubAnswer = `{"data":{
 		"originator":"Codex Desktop","default_originator":"Codex Desktop","configured_originator":"",
