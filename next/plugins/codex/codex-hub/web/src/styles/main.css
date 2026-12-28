@@ -4,6 +4,10 @@
  * least 4.5:1 on every surface they are used on (src/styles/theme.spec.ts).
  */
 :root {
+  /* Shared by the dark theme and the first paint, before main.ts applies a theme. */
+  --cxh-dark-bg: #0b1120;
+  --cxh-dark-text: #f1f5f9;
+
   --cxh-bg: #f4f6f9;
   --cxh-surface: #ffffff;
   --cxh-surface-soft: #f8fafc;
@@ -74,7 +78,7 @@
 }
 
 html.dark {
-  --cxh-bg: #0b1120;
+  --cxh-bg: var(--cxh-dark-bg);
   --cxh-surface: #111827;
   --cxh-surface-soft: #172033;
   --cxh-surface-muted: #1f2b40;
@@ -82,7 +86,7 @@ html.dark {
   --cxh-border: #2b394e;
   --cxh-border-strong: #41516a;
   --cxh-border-soft: #1f2b3d;
-  --cxh-text: #f1f5f9;
+  --cxh-text: var(--cxh-dark-text);
   --cxh-text-secondary: #cbd5e1;
   --cxh-muted: #9fb0c6;
   --cxh-subtle: #64748b;
@@ -129,6 +133,14 @@ html.dark {
   --cxh-login-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
 
   color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme]) {
+    --cxh-bg: var(--cxh-dark-bg);
+    --cxh-text: var(--cxh-dark-text);
+    color-scheme: dark;
+  }
 }
 
 /*
@@ -316,6 +328,24 @@ body,
   margin: 4px 0 0;
   font-size: 13px;
   color: var(--cxh-muted);
+}
+
+.cxh-tooltip {
+  max-width: 420px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.cxh-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1360px) {
+  .cxh-card {
+    --el-card-padding: 16px;
+  }
 }
 
 .cxh-card {

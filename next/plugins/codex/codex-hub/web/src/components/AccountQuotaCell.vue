@@ -72,17 +72,17 @@ function clampPct(v: number | null): number {
 
 .cxh-quota-bar {
   flex: 1;
-  min-width: 56px;
+  min-width: 30px;
 }
 
 .cxh-quota-pct {
-  width: 34px;
+  width: 31px;
   text-align: right;
   color: var(--cxh-text);
 }
 
 .cxh-quota-rst {
-  min-width: 52px;
+  min-width: 44px;
   white-space: nowrap;
   color: var(--cxh-muted);
   text-align: right;

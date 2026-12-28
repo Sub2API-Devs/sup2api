@@ -228,7 +228,7 @@ async function handleLogout() {
   line-height: 44px;
   border-radius: 8px;
   margin-bottom: 4px;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 .cxh-menu :deep(.el-menu-item:hover) {
@@ -237,7 +237,7 @@ async function handleLogout() {
 
 .cxh-menu :deep(.el-menu-item.is-active) {
   background-color: var(--cxh-accent) !important;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .cxh-sidebar-footer {
@@ -317,5 +317,11 @@ async function handleLogout() {
 .cxh-content {
   padding: 22px 24px 32px;
   overflow-x: auto;
+}
+
+@media (max-width: 1360px) {
+  .cxh-content {
+    padding: 18px 16px 28px;
+  }
 }
 </style>

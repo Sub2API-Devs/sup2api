@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowDown, CopyDocument, Key, RefreshRight } from '@element-plus/icons-vue'
+import { ArrowDown, CopyDocument, RefreshRight } from '@element-plus/icons-vue'
 import type { GptAccount } from '@/api/types'
 import { localizeBilingualMessage, usePreferences } from '@/composables/usePreferences'
 import {
@@ -19,6 +19,8 @@ defineProps<{
   loading?: boolean
   busyMap: Record<string, boolean>
   readonly?: boolean
+  /** The rows are the result of a search or filter. */
+  filtered?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -35,6 +37,9 @@ const emit = defineEmits<{
 const { t } = usePreferences()
 
 const asAcc = (row: unknown): GptAccount => row as GptAccount
+
+const accountName = (acc: GptAccount): string => acc.name || acc.email || t('common.unnamedAccount')
+const accountContact = (acc: GptAccount): string => acc.email || acc.chatgpt_account_id
 
 function statusTooltip(row: unknown): string {
   const acc = asAcc(row)
@@ -60,22 +65,24 @@ function handleMoreCommand(cmd: string, row: unknown) {
     row-key="id"
     stripe
     class="cxh-accounts-table"
-    :empty-text="t('accounts.emptyText')"
+    :empty-text="filtered ? t('accounts.emptyFilteredText') : t('accounts.emptyText')"
   >
-    <el-table-column :label="t('accounts.colAccount')" min-width="215">
+    <el-table-column :label="t('accounts.colAccount')" min-width="150">
       <template #default="{ row }">
         <div class="cxh-cell-main">
           <span class="cxh-id-tag cxh-mono">#{{ asAcc(row).id }}</span>
-          <span class="cxh-acc-name">{{ asAcc(row).name || asAcc(row).email || t('common.unnamedAccount') }}</span>
+          <span class="cxh-acc-name cxh-ellipsis" :title="accountName(asAcc(row))">{{ accountName(asAcc(row)) }}</span>
           <el-tag size="small" :type="formatAuthType(asAcc(row).auth_type).type" effect="plain">
             {{ formatAuthType(asAcc(row).auth_type).label }}
           </el-tag>
         </div>
-        <div class="cxh-cell-sub cxh-mono">{{ asAcc(row).email || asAcc(row).chatgpt_account_id || '—' }}</div>
+        <div class="cxh-cell-sub cxh-mono cxh-ellipsis" :title="accountContact(asAcc(row))">
+          {{ accountContact(asAcc(row)) || '—' }}
+        </div>
       </template>
     </el-table-column>
 
-    <el-table-column :label="t('accounts.colPlan')" min-width="155">
+    <el-table-column :label="t('accounts.colPlan')" min-width="122">
       <template #default="{ row }">
         <div class="cxh-cell-main">
           <el-tag size="small" :type="planTagType(asAcc(row).plan_type)" effect="light">
@@ -99,10 +106,10 @@ function handleMoreCommand(cmd: string, row: unknown) {
       </template>
     </el-table-column>
 
-    <el-table-column :label="t('accounts.colStatusSession')" min-width="165">
+    <el-table-column :label="t('accounts.colStatusSession')" min-width="142">
       <template #default="{ row }">
         <div class="cxh-cell-main">
-          <el-tooltip :disabled="!statusTooltip(row)" :content="statusTooltip(row)" placement="top">
+          <el-tooltip :disabled="!statusTooltip(row)" :content="statusTooltip(row)" placement="top" popper-class="cxh-tooltip">
             <el-tag size="small" :type="formatStatusMeta(asAcc(row).status).type">
               {{ formatStatusMeta(asAcc(row).status).label }}
             </el-tag>
@@ -118,36 +125,16 @@ function handleMoreCommand(cmd: string, row: unknown) {
       </template>
     </el-table-column>
 
-    <el-table-column :label="t('accounts.colQuota')" min-width="215">
+    <el-table-column :label="t('accounts.colQuota')" min-width="158">
       <template #default="{ row }">
         <AccountQuotaCell :account="asAcc(row)" />
       </template>
     </el-table-column>
 
-    <el-table-column :label="t('accounts.colProxyIdentity')" min-width="195">
-      <template #default="{ row }">
-        <div class="cxh-cell-main">
-          <span v-if="asAcc(row).proxy_display" class="cxh-proxy-badge cxh-mono">
-            {{ asAcc(row).proxy_display }}
-          </span>
-          <el-tag v-else size="small" type="info" effect="plain">{{ t('common.direct') }}</el-tag>
-        </div>
-        <el-tooltip
-          :content="summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).detail"
-          placement="top"
-        >
-          <div class="cxh-cell-sub cxh-ellipsis">
-            {{ summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).badge }}
-          </div>
-        </el-tooltip>
-      </template>
-    </el-table-column>
-
-    <el-table-column :label="t('accounts.colAccountKey')" min-width="205">
+    <el-table-column :label="t('accounts.colAccountKey')" min-width="160">
       <template #default="{ row }">
         <div class="cxh-ak-code cxh-mono">
-          <el-icon><Key /></el-icon>
-          <span>{{ maskApiKey(asAcc(row).account_api_key, asAcc(row).account_api_key_prefix) }}</span>
+          {{ maskApiKey(asAcc(row).account_api_key, asAcc(row).account_api_key_prefix) }}
         </div>
         <div class="cxh-ak-actions">
           <el-button
@@ -175,7 +162,32 @@ function handleMoreCommand(cmd: string, row: unknown) {
       </template>
     </el-table-column>
 
-    <el-table-column :label="t('accounts.colActions')" width="250" fixed="right">
+    <el-table-column :label="t('accounts.colProxyIdentity')" min-width="111">
+      <template #default="{ row }">
+        <div class="cxh-cell-main">
+          <el-tooltip
+            v-if="asAcc(row).proxy_display"
+            :content="asAcc(row).proxy_display"
+            placement="top"
+            popper-class="cxh-tooltip"
+          >
+            <span class="cxh-proxy-badge cxh-mono cxh-ellipsis">{{ asAcc(row).proxy_display }}</span>
+          </el-tooltip>
+          <el-tag v-else size="small" type="info" effect="plain">{{ t('common.direct') }}</el-tag>
+        </div>
+        <el-tooltip
+          :content="summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).detail"
+          placement="top"
+          popper-class="cxh-tooltip"
+        >
+          <div class="cxh-cell-sub cxh-ellipsis">
+            {{ summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).badge }}
+          </div>
+        </el-tooltip>
+      </template>
+    </el-table-column>
+
+    <el-table-column :label="t('accounts.colActions')" width="112" fixed="right">
       <template #default="{ row }">
         <div class="cxh-row-ops">
           <el-button
@@ -231,18 +243,19 @@ function handleMoreCommand(cmd: string, row: unknown) {
 
 <style scoped>
 .cxh-accounts-table { width: 100%; }
+.cxh-accounts-table :deep(.cell) { padding: 0 6px; }
 .cxh-cell-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .cxh-id-tag { font-size: 12px; color: var(--cxh-muted); }
-.cxh-acc-name { font-weight: 600; color: var(--cxh-text); font-size: 13.5px; }
+.cxh-acc-name { max-width: 100%; font-weight: 600; color: var(--cxh-text); font-size: 13.5px; }
 .cxh-cell-sub { margin-top: 4px; font-size: 12px; color: var(--cxh-muted); }
 .cxh-cell-sub.is-warn { color: var(--cxh-warn-text); }
-.cxh-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
-.cxh-session-line { margin-top: 5px; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.cxh-session-line { margin-top: 5px; white-space: nowrap; display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .cxh-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .cxh-dot.is-online { background: var(--cxh-dot-online); box-shadow: 0 0 0 3px var(--cxh-dot-online-ring); }
 .cxh-dot.is-idle { background: var(--cxh-subtle); }
 .cxh-session-online { color: var(--cxh-success-text); font-weight: 500; }
 .cxh-proxy-badge {
+  max-width: 100%;
   font-size: 12px;
   padding: 1px 6px;
   border-radius: 4px;
@@ -250,9 +263,10 @@ function handleMoreCommand(cmd: string, row: unknown) {
   color: var(--cxh-text-secondary);
   border: 1px solid var(--cxh-border);
 }
-.cxh-ak-code { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--cxh-text-secondary); }
+.cxh-ak-code { font-size: 11.5px; white-space: nowrap; color: var(--cxh-text-secondary); }
 .cxh-ak-actions { margin-top: 3px; display: flex; align-items: center; gap: 8px; }
-.cxh-row-ops { display: flex; align-items: center; gap: 12px; flex-wrap: nowrap; }
-.cxh-row-ops .el-button + .el-button { margin-left: 0; }
+.cxh-row-ops { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.cxh-row-ops .el-button + .el-button,
+.cxh-ak-actions .el-button + .el-button { margin-left: 0; }
 :deep(.cxh-danger-item) { color: var(--cxh-danger-text) !important; }
 </style>

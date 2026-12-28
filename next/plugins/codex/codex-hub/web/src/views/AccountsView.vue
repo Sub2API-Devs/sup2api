@@ -30,6 +30,7 @@ const {
   filters,
   accounts,
   total,
+  filtered,
   busyMap,
   rotatedKeyDialog,
   loadDashboard,
@@ -224,7 +225,7 @@ async function handleDeleteAccount(row: GptAccount) {
           :placeholder="t('accounts.searchPlaceholder')"
           :prefix-icon="Search"
           clearable
-          style="width: 280px"
+          style="width: 310px"
           @clear="handleFilterChange"
           @keyup.enter="handleFilterChange"
         />
@@ -255,6 +256,7 @@ async function handleDeleteAccount(row: GptAccount) {
         :loading="loading"
         :busy-map="busyMap"
         :readonly="isViewer"
+        :filtered="filtered"
         @test="handleTestAccount"
         @test-model="openSingleModelTestDialog"
         @refresh-usage="handleRefreshUsage"

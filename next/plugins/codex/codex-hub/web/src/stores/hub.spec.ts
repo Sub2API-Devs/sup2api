@@ -234,4 +234,18 @@ describe('stores/hub', () => {
     expect(store.rotatedKeyDialog.apiKey).toBe('')
     expect(store.rotatedKeyDialog.account).toBeNull()
   })
+
+  it('marks rows as filtered only once the search or filter was applied', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(jsonResponse({ data: { items: [], total: 0 } }))
+    )
+    const store = createHubStore()
+    await store.loadDashboard(false)
+    expect(store.filtered.value).toBe(false)
+
+    store.filters.search = 'nobody'
+    expect(store.filtered.value).toBe(false)
+    await store.applyFilterChange()
+    expect(store.filtered.value).toBe(true)
+  })
 })
