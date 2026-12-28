@@ -3,6 +3,7 @@ package account
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -42,7 +43,7 @@ func (s *Service) pushSettingsWithHost(ctx context.Context, h pluginsdk.Host, hu
 		return fmt.Errorf("codex-hub unreachable: %s", snippetText(tErr, hubKey))
 	}
 	if r.GetStatus() < 200 || r.GetStatus() > 299 {
-		return fmt.Errorf("HTTP %d: %s", r.GetStatus(), snippetText(string(r.GetBody()), hubKey))
+		return errors.New(formatHubWarning(r, nil, hubKey))
 	}
 	return nil
 }

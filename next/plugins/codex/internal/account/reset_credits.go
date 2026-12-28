@@ -293,7 +293,7 @@ func hubAccountFailure(r *pluginv1.ExecutionHTTPResponse, secrets ...string) *pl
 		msg = cmp.Or(RedactSecrets(msg, secrets...), fmt.Sprintf("Codex Hub reported a conflict (status %d) / Codex Hub 返回冲突（状态 %d）", st, st))
 		return pluginsdk.ErrorResponse(http.StatusConflict, cmp.Or(code, "conflict"), msg)
 	case st < 200 || st > 299:
-		return upstreamError("upstream_error", fmt.Sprintf("Codex Hub answered status %d / Codex Hub 返回状态 %d: %s", st, st, snippetText(string(r.GetBody()), secrets...)))
+		return upstreamError("upstream_error", fmt.Sprintf("Codex Hub answered status %d / Codex Hub 返回状态 %d: %s", st, st, hubFailureText(r.GetBody(), secrets...)))
 	}
 	return nil
 }

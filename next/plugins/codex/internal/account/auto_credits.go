@@ -206,7 +206,7 @@ func (s *Service) evictLocalCreditsAndWindows(id int64) {
 }
 
 func usageStatusMessage(st int32, body []byte, secrets ...string) string {
-	return fmt.Sprintf("usage endpoint status %d / 用量接口返回状态 %d: %s", st, st, snippetText(string(body), secrets...))
+	return fmt.Sprintf("usage endpoint status %d / 用量接口返回状态 %d: %s", st, st, hubFailureText(body, secrets...))
 }
 
 func quotaError(t pluginv1.QuotaResult_ErrorType, msg string) *pluginv1.QuotaResult {

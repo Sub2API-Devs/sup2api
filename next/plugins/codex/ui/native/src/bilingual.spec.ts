@@ -51,6 +51,11 @@ describe('localizeMessage', () => {
       'token endpoint status 401: invalid_grant'
     ],
     [
+      'Codex Hub answered status 502 / Codex Hub 返回状态 502: usage query failed / 查询上游用量失败: EOF',
+      'Codex Hub 返回状态 502: 查询上游用量失败: EOF',
+      'Codex Hub answered status 502: usage query failed: EOF'
+    ],
+    [
       'refresh token refused; authorize the account again / 刷新令牌被拒绝，需重新授权: expired; code: x',
       '刷新令牌被拒绝，需重新授权: expired; code: x',
       'refresh token refused; authorize the account again: expired; code: x'
