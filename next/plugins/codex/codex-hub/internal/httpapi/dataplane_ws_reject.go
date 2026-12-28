@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/tidwall/gjson"
@@ -20,25 +22,30 @@ func asRequestParamError(err error) (*engine.RequestParamError, bool) {
 
 // rejectWSTurn answers a turn refused for one of its parameters with a status 400
 // error event and leaves the connection open: nothing of the turn was sent or
-// reserved, so the next response.create can run. False for any other error.
-func rejectWSTurn(ctx context.Context, conn *websocket.Conn, err error) bool {
+// reserved, so the next response.create can run. False for any other error, nil
+// included; writeErr means the client is gone.
+func rejectWSTurn(ctx context.Context, conn *websocket.Conn, err error) (rejected bool, writeErr error) {
 	paramErr, ok := asRequestParamError(err)
 	if !ok {
-		return false
+		return false, nil
 	}
-	writeWSErrorEvent(ctx, conn, wsErrorEvent{
+	return true, writeWSErrorEvent(ctx, conn, wsErrorEvent{
 		status:  http.StatusBadRequest,
 		errType: "invalid_request_error",
 		code:    paramErr.Code,
 		message: paramErr.Message,
 		param:   paramErr.Param,
 	})
-	return true
 }
+
+// wsRefusedTurnsWaitFactor bounds, in first-frame timeouts, how long a connection
+// may go on without a turn that can run: it holds one of the account's slots.
+const wsRefusedTurnsWaitFactor = 4
 
 // openDirectClientWS reads the client's first turn and opens the upstream with
 // it. Turns refused for a parameter are answered one by one until a turn can
-// run. False means the connection has been closed.
+// run, each giving the client the first-frame timeout again within a fixed total.
+// False means the connection has been closed.
 func (s *Server) openDirectClientWS(
 	ctx context.Context,
 	downConn *websocket.Conn,
@@ -48,10 +55,16 @@ func (s *Server) openDirectClientWS(
 	cleanHeaders map[string]string,
 	isProbe bool,
 ) (sess *engine.UpstreamWSSession, refusal *engine.UpstreamHTTPResult, firstFrame []byte, ok bool) {
+	start := time.Now()
+	deadline, last := start.Add(s.wsFirstFrameTimeout), start.Add(wsRefusedTurnsWaitFactor*s.wsFirstFrameTimeout)
+	touchKey := sync.OnceFunc(func() { s.touchPrincipalKey(p) }) // a database write: not per refused turn
 	rejected := false
 	for {
-		frame, readOK := s.readDirectClientWSFrame(ctx, downConn, p)
+		frame, gotFrame, readOK := readDirectClientWSFrame(ctx, downConn, deadline)
 		if !readOK {
+			if gotFrame {
+				touchKey()
+			}
 			return nil, nil, nil, false
 		}
 		if rejected && isWSInterruptFrame(frame) {
@@ -59,7 +72,7 @@ func (s *Server) openDirectClientWS(
 		}
 		cleanFrame, frameErr := validateInitialClientWSFrame(frame)
 		if frameErr != nil {
-			s.touchPrincipalKey(p)
+			touchKey()
 			_ = writeWSErrorAndClose(ctx, downConn, http.StatusBadRequest, "invalid_frame", ensureBilingual(frameErr.Error(), "WebSocket 消息帧格式无效"))
 			return nil, nil, nil, false
 		}
@@ -68,33 +81,50 @@ func (s *Server) openDirectClientWS(
 		if err == nil {
 			return sess, refusal, frame, true
 		}
-		if !rejectWSTurn(ctx, downConn, err) {
-			s.handleDirectWSDialFailure(ctx, downConn, p, acc, err, isProbe)
+		isRefusal, writeErr := rejectWSTurn(ctx, downConn, err)
+		if !isRefusal {
+			s.handleDirectWSDialFailure(ctx, downConn, p, touchKey, acc, err, isProbe)
 			return nil, nil, nil, false
 		}
-		s.touchPrincipalKey(p)
-		// The handshake's model header described the refused turn only.
-		rejected, meta.UpstreamModel = true, ""
+		touchKey()
+		if writeErr != nil {
+			return nil, nil, nil, false
+		}
+		rejected = true
+		if gjson.GetBytes(cleanFrame, "generate").Type != gjson.False {
+			// The handshake's model header described the refused turn only; a
+			// refused prewarm leaves it to the turn.
+			meta.UpstreamModel = ""
+		}
+		if deadline = time.Now().Add(s.wsFirstFrameTimeout); deadline.After(last) {
+			deadline = last
+		}
 	}
 }
 
-func (s *Server) readDirectClientWSFrame(ctx context.Context, downConn *websocket.Conn, p *authz.Principal) ([]byte, bool) {
-	readCtx, cancel := context.WithTimeout(ctx, s.wsFirstFrameTimeout)
-	defer cancel()
-	msgType, frame, err := downConn.Read(readCtx)
-	if err != nil {
+// readDirectClientWSFrame reads one text frame. At the deadline it closes the
+// connection with a close code, which a canceled read context would not send.
+func readDirectClientWSFrame(ctx context.Context, downConn *websocket.Conn, deadline time.Time) (frame []byte, got, ok bool) {
+	timer := time.AfterFunc(time.Until(deadline), func() {
+		_ = downConn.Close(websocket.StatusTryAgainLater, "no turn started in time; reconnect")
+	})
+	msgType, frame, err := downConn.Read(ctx)
+	expired := !timer.Stop()
+	if err != nil || expired {
 		_ = downConn.Close(sanitizeWSCloseCode(websocket.CloseStatus(err)), "")
-		return nil, false
+		return nil, false, false
 	}
 	if msgType != websocket.MessageText {
-		s.touchPrincipalKey(p)
 		_ = downConn.Close(websocket.StatusUnsupportedData, "binary frames not supported")
-		return nil, false
+		return nil, true, false
 	}
-	return frame, true
+	return frame, true, true
 }
 
 func isWSInterruptFrame(frame []byte) bool {
+	if !gjson.ValidBytes(frame) {
+		return false
+	}
 	switch strings.TrimSpace(gjson.GetBytes(frame, "type").Str) {
 	case "response.interrupt", "response.cancel":
 		return true

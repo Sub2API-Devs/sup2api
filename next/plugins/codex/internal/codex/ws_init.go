@@ -29,7 +29,7 @@ type wsAnchorItem struct {
 type wsInitSeed struct {
 	Type               string            `json:"type,omitempty"`
 	Model              string            `json:"model,omitempty"`
-	ServiceTier        string            `json:"service_tier,omitempty"`
+	ServiceTier        json.RawMessage   `json:"service_tier,omitempty"` // any type: the hub judges it
 	PromptCacheKey     string            `json:"prompt_cache_key,omitempty"`
 	PreviousResponseID string            `json:"previous_response_id,omitempty"`
 	ConversationID     string            `json:"conversation_id,omitempty"`
@@ -122,6 +122,7 @@ func marshalBoundedWSInitSeed(seed *wsInitSeed, effModel string) []byte {
 	raw, _ := json.Marshal(wsInitSeed{
 		Type:               "response.create",
 		Model:              utf8Prefix(strings.TrimSpace(effModel), maxWSScalarIDBytes),
+		ServiceTier:        seed.ServiceTier,
 		HasTurnInput:       seed.HasTurnInput,
 		HasTools:           seed.HasTools,
 		ClaudeTaskSubagent: seed.ClaudeTaskSubagent,
@@ -131,7 +132,7 @@ func marshalBoundedWSInitSeed(seed *wsInitSeed, effModel string) []byte {
 
 func populateWSInitSeed(seed *wsInitSeed, bodyBytes []byte, root gjson.Result) {
 	seed.Type = utf8Prefix(cmp.Or(strings.TrimSpace(root.Get("type").Str), "response.create"), maxWSShortTokenBytes)
-	seed.ServiceTier = utf8Prefix(strings.TrimSpace(root.Get("service_tier").Str), maxWSShortTokenBytes)
+	seed.ServiceTier = wsServiceTierSeed(root.Get("service_tier"))
 	seed.PromptCacheKey = utf8Prefix(strings.TrimSpace(root.Get("prompt_cache_key").Str), maxWSScalarIDBytes)
 	seed.PreviousResponseID = utf8Prefix(strings.TrimSpace(root.Get("previous_response_id").Str), maxWSScalarIDBytes)
 	seed.ConversationID = utf8Prefix(strings.TrimSpace(root.Get("conversation_id").Str), maxWSScalarIDBytes)
@@ -158,6 +159,27 @@ func populateWSInitSeed(seed *wsInitSeed, bodyBytes []byte, root gjson.Result) {
 		extractWSTurnInputSamples(root.Get("input"), bodyBytes)
 	seed.ClaudeTaskSubagent = detectWSClaudeTaskSubagent(root)
 	seed.ClientMetadata = scrubWSClientMetadata(root.Get("client_metadata"))
+}
+
+// wsServiceTierSeed carries the turn's tier to the hub, which refuses a bad one
+// before it dials the upstream. A value too big for the seed is replaced by one
+// the hub refuses for the same reason (not a string).
+func wsServiceTierSeed(tier gjson.Result) json.RawMessage {
+	switch {
+	case !tier.Exists() || tier.Type == gjson.Null:
+		return nil
+	case tier.Type == gjson.String:
+		text := utf8Prefix(strings.TrimSpace(tier.Str), maxWSShortTokenBytes)
+		if text == "" {
+			return nil
+		}
+		raw, _ := json.Marshal(text)
+		return raw
+	case tier.Type == gjson.JSON || len(tier.Raw) > maxWSShortTokenBytes:
+		return json.RawMessage("0")
+	default:
+		return json.RawMessage(tier.Raw)
+	}
 }
 
 func extractPreservedWSMetadata(meta gjson.Result) map[string]string {

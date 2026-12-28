@@ -200,17 +200,18 @@ func (s *Server) handleDirectWSDialFailure(
 	ctx context.Context,
 	downConn *websocket.Conn,
 	p *authz.Principal,
+	touchKey func(),
 	acc engine.AccountRuntimeInfo,
 	dialErr error,
 	isProbe bool,
 ) {
 	if isClientCanceled(ctx, dialErr) {
-		s.touchPrincipalKey(p)
+		touchKey()
 		_ = downConn.Close(websocket.StatusGoingAway, "")
 		return
 	}
 	if st, ok := status.FromError(dialErr); ok && st.Code() == codes.InvalidArgument {
-		s.touchPrincipalKey(p)
+		touchKey()
 		_ = writeWSErrorWithTypeAndClose(ctx, downConn, http.StatusBadRequest, "invalid_request_error", "invalid_request", ensureBilingual(st.Message(), "请求参数无效"))
 		return
 	}
@@ -226,12 +227,12 @@ func (s *Server) handleDirectWSDialFailure(
 		return
 	}
 	if errors.Is(dialErr, bridge.ErrLocalWSCapacity) {
-		s.touchPrincipalKey(p)
+		touchKey()
 		_ = writeWSErrorAndClose(ctx, downConn, http.StatusUpgradeRequired, "local_ws_capacity", "Local WebSocket connection capacity reached / 本地 WebSocket 并发连接数已满")
 		return
 	}
 	if errors.Is(dialErr, bridge.ErrLocalTransport) {
-		s.touchPrincipalKey(p)
+		touchKey()
 		_ = writeWSErrorAndClose(ctx, downConn, http.StatusServiceUnavailable, "local_bridge_unavailable", "Local transport bridge is unavailable / 本地传输桥暂不可用")
 		return
 	}
@@ -313,18 +314,26 @@ func (s *Server) pumpClientToUpstreamWS(
 			return
 		}
 		toSend, consumedTurn1, shapeErr := s.maybeShapeClientWSFrame(pumpCtx, acc, meta, turnHeaders, msg, sess.HandshakeLineage, turn1Pending)
-		if shapeErr != nil && rejectWSTurn(pumpCtx, downConn, shapeErr) {
-			// The handshake's model header described the refused turn only.
-			meta.UpstreamModel = ""
+		if consumedTurn1 {
+			turn1Pending = false
+		}
+		if rejected, writeErr := rejectWSTurn(pumpCtx, downConn, shapeErr); rejected {
+			if writeErr != nil {
+				_ = sess.Close(websocket.StatusNormalClosure, "")
+				return
+			}
+			if consumedTurn1 {
+				// The handshake was made for the refused turn: what follows is a
+				// new turn, maybe of another conversation.
+				delete(turnHeaders, "x-codex-turn-state")
+				sess.DiscardHandshakeTurn()
+			}
 			continue
 		}
 		if shapeErr != nil {
 			_ = writeWSErrorAndClose(pumpCtx, downConn, http.StatusBadRequest, "invalid_frame", ensureBilingual(shapeErr.Error(), "WebSocket 消息帧格式无效"))
 			_ = sess.Close(websocket.StatusNormalClosure, "")
 			return
-		}
-		if consumedTurn1 {
-			turn1Pending = false
 		}
 		if wErr := sess.WriteTextFrame(pumpCtx, toSend); wErr != nil {
 			_ = downConn.Close(upstreamErrToDownstreamCloseCode(wErr, pumpCtx), "")

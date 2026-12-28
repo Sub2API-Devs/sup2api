@@ -1628,7 +1628,7 @@
 - **接口说明（直接调用 `/api/v1/settings` 的程序请注意）**：`GET` 返回的 `originator`、`user_agent`（以及 `default_*`）是**生效值**，`configured_originator`、`configured_user_agent` 才是管理员配置的值，没有自定义时是空串 `""`，表示“跟随默认”。要保留“跟随默认”，`PUT` 时应把 `configured_*` 的值填进 `originator`、`user_agent` 提交；把 `GET` 的响应原样 `PUT` 回去会成功，但会把当时的默认身份存成自定义值，以后内置默认变化时不再跟随。外层插件（`parseRemoteSettingsFromHubData`，`GET`/`PUT /hub/settings`）和 `codex-hub` 管理台都按 `configured_*` 读取，不受影响。
 - **授权与代理报错**：`codex-hub` 授权流程（浏览器登录、设备码，含轮询失败的 `message`）、用量重置和代理地址校验的错误都写成 `English / 中文`，中文写明具体原因；上游的状态码和细节接在后面（`English / 中文: status 500: …`），已去除令牌、授权码和代理密码。
 
-## 74. `codex-hub` 服务等级按官方模型目录校验（2026-12-28；只改 `codex-hub`，核心与 `codex` 插件代码不变）
+## 74. `codex-hub` 服务等级按官方模型目录校验（2026-12-28；改 `codex-hub`，`codex` 插件 0.9.7 只改 `X-Codex-Hub-WS-Init` 种子里 `service_tier` 的写法，核心不变）
 
 **依据**：官方 `rust-v0.180.0` 的 `ModelInfo::supports_service_tier`（`codex-rs/protocol/src/openai_models.rs`）：`flex` 总是支持，其他等级必须出现在该模型的 `service_tiers`（`codex-rs/models-manager/models.json`）。目录里 `gpt-daybreak-blue-latest`、`gpt-daybreak-red-latest` 没有声明任何等级，其余 13 个模型只声明 `priority`。
 
@@ -1658,11 +1658,13 @@
 {"error":{"message":"Model 'gpt-6-sol' does not support service_tier 'ultrafast'. Supported service tiers: priority (fast), flex.","type":"invalid_request_error","param":"service_tier","code":"unsupported_service_tier"}}
 ```
 
-类型不对时 `code` 是 `invalid_type`。支持与否按映射后的上游模型判断。判断在分配会话槽位和访问 Responses 上游之前完成，不写 `last_error`，不改账号状态。
+类型不对时 `code` 是 `invalid_type`；请求体里重复出现 `service_tier` 时是 `duplicate_parameter`。支持与否按映射后的上游模型判断。判断在分配会话槽位和访问 Responses 上游之前完成，不写 `last_error`，不改账号状态。
 
 **WebSocket**：不支持的等级只拒绝这一轮，回一条 `{"type":"error","status":400,"error":{…}}` 事件（`error` 内容同上），连接保持打开，下一条 `response.create` 照常处理。
 
 - 等级由每一条 `response.create` 自己的 `service_tier` 决定，不从握手或上一条继承：没带就按标准速度，再带就恢复。`generate: false` 的预热帧同样保留等级。
 - 上游已连接（后续轮次，或种子里看不出问题的首帧）：这一帧不发往上游，上一轮的 `x-codex-turn-state` 不受影响。
-- 上游未连接（直连首帧，或 `X-Codex-Hub-WS-Init` 里的等级不支持）：先完成与下游的升级，不连上游，由首个可以执行的轮次再建立上游连接。等待每一帧的时间受首帧超时限制。
+- 上游未连接（直连首帧，或 `X-Codex-Hub-WS-Init` 里的等级不支持）：先完成与下游的升级，不连上游，由首个可以执行的轮次再建立上游连接。等待有截止时间：首帧超时（默认 15 秒）内要有首帧，每拒绝一轮重新给一个首帧超时，从升级起总共不超过 4 个首帧超时；取消事件不延长。到时以关闭码 1013 结束，核心在下一轮重新连接，不影响账号。
+- 预初始化握手成功后首个真实轮次被拒：握手预留的轮次、`x-codex-turn-state` 和握手头里的模型映射随之作废，后面的帧按普通新轮处理。只有预热帧被拒时，模型映射留给真实首轮。
+- 插件的种子保留 `service_tier` 的原始类型；过长的值、对象和数组写成 `0`，hub 照样在连接上游前判为无效。
 - `X-Codex-Hub-WS-Init` 的等级不支持时不以 HTTP 400 拒绝握手：核心启用失败策略后，握手被拒只会告诉客户端 `upstream returned HTTP 400`，原因会丢；`error` 事件则原样转给客户端，不换号、不冷却账号。
