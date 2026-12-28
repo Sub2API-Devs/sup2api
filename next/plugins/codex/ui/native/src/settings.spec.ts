@@ -13,7 +13,7 @@ import {
 } from './settings'
 
 describe('settings schema, hub validators & restored 0.8.15 defaults', () => {
-  it('defines Hub connection, client emulation/pool defaults, and safe off-by-default automation defaults', () => {
+  it('defines Hub connection, client session/pool defaults, and safe off-by-default automation defaults', () => {
     expect(DEFAULT_AUTOMATION).toEqual({
       auto_reset_enabled: false,
       auto_reset_threshold_dir: 'gte',
@@ -62,7 +62,7 @@ describe('settings schema, hub validators & restored 0.8.15 defaults', () => {
     expect(isValidHubApiKey('cxh_adm_bad\nline')).toBe(false)
   })
 
-  it('declares validation rules for connection, client emulation, pools, websocket, telemetry, rectify, and automation', () => {
+  it('declares validation rules for connection, client identity, pools, websocket, online session, rectify, and automation', () => {
     expect(SETTINGS_RULES.user_agent).toEqual({ type: 'string', pattern: HEADER_VALUE })
     expect(SETTINGS_RULES.originator).toEqual({ type: 'string', pattern: HEADER_VALUE })
     expect(SETTINGS_RULES.session_pool_size).toEqual({ type: 'integer', min: 0, max: 64 })
