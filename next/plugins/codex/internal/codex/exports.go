@@ -11,7 +11,7 @@ import (
 
 const (
 	// Version is the Codex plugin package version (manifest.json "version").
-	Version = "0.9.5"
+	Version = "0.9.6"
 	// OfficialVersion is the official codex-rs release version emulated by codex-hub.
 	OfficialVersion = "0.180.0"
 

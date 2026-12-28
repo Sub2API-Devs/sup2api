@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-29 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.31；codex 0.9.5（纯内网 HTTP 对接同机独立 `codex-hub` `http://codex-hub:18900` + `sub2api-codex-cli` 0.180.0）、modelcheck 0.3.8、moderation 0.16.3、openai 0.7.3、anthropic 0.6.4、gemini 0.6.2、grok_build 0.3.3（另预装 dynweight 0.9.3、newapi 0.3.2、sub2api 0.3.2 等 5 个未启用插件）
+## 现状（2026-12-29 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.31；codex 0.9.6（纯内网 HTTP 对接同机独立 `codex-hub` `http://codex-hub:18900` + `sub2api-codex-cli` 0.180.0）、modelcheck 0.3.8、moderation 0.16.3、openai 0.7.3、anthropic 0.6.4、gemini 0.6.2、grok_build 0.3.3（另预装 dynweight 0.9.3、newapi 0.3.2、sub2api 0.3.2 等 5 个未启用插件）
 
 > 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`codex-hub`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7`。
 >
@@ -18,6 +18,12 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
   - 存储隔离：复用 `sup2api-pg-1` 的独立 schema `codex_hub` 与 `sup2api-redis-1` 的独立 `DB 1`（键前缀 `cxh:`），随包挂载 `/opt/codex-hub/bin/codex-hub` 与 `/opt/codex-hub/bin/sub2api-codex-cli`。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
+
+## 2026-12-29 codex 0.9.6 零停机热升级、`codex-hub` 控制台模型目录同步与 96 个账号下线模型 `gpt-5.6-sol` 清理
+
+- 背景：OpenAI 上游在 ChatGPT 订阅账号的 Codex 通道下线 `gpt-5.6-sol`（返回 `HTTP 400: The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.`）。
+- 产物与热升级（北京时间 02:23–02:36）：先经管理 API 将存量全部 **96 个 Codex 账号**的 `models` 移除 `gpt-5.6-sol`（账号状态分布 `1 active` `#76` / `32 auto_disabled` / `63 disabled` 保持不变）；在 `ec2pool:/opt/sup2api-gw/stage/codex-0.9.6/` 用 `sup2api-ec2pool-2026` 签名双架构 `codex-0.9.6.s2plugin`（sha256 `22391d93590399fbfa13842d6cb581e2ceedcda6021cd2dcc6aa77cdb3cf2abe`，内容摘要 `723d27a76c4eaa59f6d124adc895eee83c5b844ffd3e4bb8a14ede41f588213c` 与 server 集群逐字节一致），同步更新 `10.60.1.7:/opt/codex-hub/bin/codex-hub`（sha256 `bb4ef30857b923884990bfa6b2432d3af3765cc9a6bca7c62bb7a732a7c1a270`，保留 `.pre096` 备份，`http://127.0.0.1:18900/healthz` 返回 `200` `bridge_healthy: true`）；经 `POST /api/v1/plugins/codex/upgrade {"version":"0.9.6"}`（rollout `#98`，`1.23s` 零停机收敛）将 `node-a` 自 `0.9.5` 热切换至 **codex 0.9.6**（`state: active`、`restarts: 0`）。`GET /api/v1/account-types` 实测 `codex_oauth` 与 `codex_device` `default_models` 均为 12 个模型（不含 `gpt-5.6-sol`），`GET /api/v1/p/codex/hub/settings` `reachable: true`，`GET /api/v1/ui/plugins` 声明 `0.9.6`，96 个账号 `has_56_sol = 0`，日志零 `panic`/`fatal`。记录 `10.60.1.7:/opt/sup2api-gw/rel0331/codex-0.9.6.s2plugin`、`ec2pool:/opt/sup2api-gw/stage/codex-0.9.6/`。
+- 回退：无迁移；如需回退插件可执行 `POST /api/v1/plugins/codex/upgrade {"version":"0.9.5"}`（零停机）。
 
 ## 2026-12-29 核心 0.3.31、codex 0.9.5 与内网 HTTP `codex-hub` 单实例部署及 96 个存量 Codex 账号全量迁移
 

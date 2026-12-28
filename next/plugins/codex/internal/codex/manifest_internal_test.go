@@ -31,8 +31,8 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 		t.Errorf("check.Validate %s: %s (%s)", f.Field, f.Message, f.Code)
 	}
 
-	if m.Version != "0.9.5" || Version != "0.9.5" {
-		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.9.5", m.Version, Version)
+	if m.Version != "0.9.6" || Version != "0.9.6" {
+		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.9.6", m.Version, Version)
 	}
 	wantEvents := []string{"account.created", "account.updated", "account.status_changed", "account.deleted"}
 	if m.Events == nil || !slices.Equal(m.Events.Subscribe, wantEvents) {
@@ -70,6 +70,9 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 		wantSensitive := []string{"account_api_key", "access_token", "refresh_token", "id_token"}
 		if !slices.Equal(at.SensitiveFields, wantSensitive) {
 			t.Errorf("accountType %s sensitiveFields = %v, want %v", at.ID, at.SensitiveFields, wantSensitive)
+		}
+		if slices.Contains(at.DefaultModels, "gpt-5.6-sol") {
+			t.Errorf("accountType %s defaultModels must not contain retired gpt-5.6-sol: %v", at.ID, at.DefaultModels)
 		}
 		if len(at.Platforms) != 1 || !slices.Equal(at.Platforms[0].PassHeaders, PassHeaders) {
 			t.Errorf("accountType %s passHeaders mismatch: %+v", at.ID, at.Platforms)
