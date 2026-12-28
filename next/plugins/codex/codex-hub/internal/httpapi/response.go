@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/codes"
@@ -52,16 +53,19 @@ func respondOpenAIParamError(c *gin.Context, httpStatus int, errType, param, cod
 	})
 }
 
+// ensureBilingual appends zhFallback to a message that carries no Chinese half of its own.
 func ensureBilingual(msg, zhFallback string) string {
 	clean := strings.TrimSpace(msg)
 	if clean == "" {
 		return zhFallback
 	}
-	if strings.Contains(clean, " / ") {
+	if strings.Contains(clean, " / ") && strings.IndexFunc(clean, isHan) >= 0 {
 		return clean
 	}
 	return clean + " / " + zhFallback
 }
+
+func isHan(r rune) bool { return unicode.Is(unicode.Han, r) }
 
 func sanitizeStoreInvalidInputMessage(err error) string {
 	raw := strings.TrimSpace(err.Error())
