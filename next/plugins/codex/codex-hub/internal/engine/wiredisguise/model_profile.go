@@ -243,19 +243,3 @@ func NormalizeReasoningEffort(effort string, profile ModelProfile) string {
 		return "medium"
 	}
 }
-
-// NormalizeServiceTierValue maps "fast"/"priority" to "priority" when supported
-// by profile, preserves "flex", and strips "default"/"auto"/unknown tiers.
-func NormalizeServiceTierValue(raw string, profile ModelProfile) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "fast", "priority":
-		if profile.SupportsPriorityTier {
-			return "priority"
-		}
-		return ""
-	case "flex":
-		return "flex"
-	default:
-		return ""
-	}
-}

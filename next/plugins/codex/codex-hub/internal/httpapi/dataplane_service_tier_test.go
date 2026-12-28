@@ -1,0 +1,306 @@
+package httpapi_test
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/tidwall/gjson"
+
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/store"
+)
+
+const (
+	ultrafastRefusal = "Model 'gpt-6-sol' does not support service_tier 'ultrafast'. Supported service tiers: priority (fast), flex."
+	tierTypeRefusal  = "Invalid type for 'service_tier': expected a string."
+)
+
+func assertTierError(t *testing.T, raw []byte, code, message string) {
+	t.Helper()
+	e := gjson.GetBytes(raw, "error")
+	if e.Get("type").Str != "invalid_request_error" || e.Get("param").Str != "service_tier" ||
+		e.Get("code").Str != code || e.Get("message").Str != message {
+		t.Fatalf("error body = %s, want code %q message %q", raw, code, message)
+	}
+}
+
+// seedLastError makes the upstream fail once so that a later overwrite or reset
+// of last_error is visible.
+func seedLastError(t *testing.T, env *hubTestEnv, accID int64, ak string) *store.AccountView {
+	t.Helper()
+	bad := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	env.upstream.responsesOverride.Store(&bad)
+	defer env.upstream.responsesOverride.Store(nil)
+	if st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, `{"model":"gpt-6-sol","input":"seed"}`); st != http.StatusBadGateway {
+		t.Fatalf("seed failure = %d %s", st, raw)
+	}
+	return waitForAccountLastError(t, env, accID, false)
+}
+
+func assertAccountUntouched(t *testing.T, env *hubTestEnv, before *store.AccountView) {
+	t.Helper()
+	time.Sleep(100 * time.Millisecond) // outcomes are recorded in the background
+	after, err := env.st.GetAccountViewByID(context.Background(), before.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastError != before.LastError || after.Status != before.Status || after.TotalRequests != before.TotalRequests ||
+		after.LastErrorAt == nil || !after.LastErrorAt.Equal(*before.LastErrorAt) {
+		t.Fatalf("a refused tier changed the account: before %+v after %+v", before, after)
+	}
+}
+
+func TestServiceTierHTTPRefusedBeforeUpstream(t *testing.T) {
+	env := bootHubTestEnv(t)
+	accID, ak := importTestAccount(t, env, loginTestAdmin(t, env), nil)
+	before := seedLastError(t, env, accID, ak)
+	seen, _ := env.upstream.lastRequestForPath("/backend-api/codex/responses")
+	threads := threadStateKeys(env)
+
+	for i := range 8 {
+		for _, tc := range []struct{ tier, code, msg string }{
+			{`"ultrafast"`, "unsupported_value", ultrafastRefusal},
+			{`["fast"]`, "invalid_type", tierTypeRefusal},
+		} {
+			body := fmt.Sprintf(`{"model":"gpt-6-sol","input":"refused %d","prompt_cache_key":"refused-%d","service_tier":%s}`, i, i, tc.tier)
+			st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, body)
+			if st != http.StatusBadRequest {
+				t.Fatalf("status = %d %s", st, raw)
+			}
+			assertTierError(t, raw, tc.code, tc.msg)
+		}
+	}
+	assertAccountUntouched(t, env, before)
+	if last, _ := env.upstream.lastRequestForPath("/backend-api/codex/responses"); string(last.Body) != string(seen.Body) {
+		t.Fatalf("a refused request reached the upstream: %s", last.Body)
+	}
+	if got := threadStateKeys(env); got != threads {
+		t.Fatalf("refused requests left session state: %s, want %s", got, threads)
+	}
+
+	// The inbound routing hint never selects a tier.
+	st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, map[string]string{"x-codex-routing-hint": "model=gpt-6-sol;tier=ultrafast"},
+		`{"model":"gpt-6-sol","input":"accepted","service_tier":"fast"}`)
+	if st != http.StatusOK {
+		t.Fatalf("accepted tier = %d %s", st, raw)
+	}
+	last, _ := env.upstream.lastRequestForPath("/backend-api/codex/responses")
+	if gjson.GetBytes(last.Body, "service_tier").Str != "priority" || last.Headers.Get("x-codex-routing-hint") != "model=gpt-6-sol;tier=priority" {
+		t.Fatalf("upstream got %s / %v", last.Body, last.Headers)
+	}
+	if threadStateKeys(env) == threads {
+		t.Fatal("the session state probe sees nothing of an accepted request")
+	}
+}
+
+// threadStateKeys lists the per-conversation runtime state kept in Valkey.
+func threadStateKeys(env *hubTestEnv) string {
+	var out []string
+	for _, k := range env.mr.DB(1).Keys() {
+		if strings.Contains(k, "thr:") || strings.Contains(k, "pool") {
+			out = append(out, k)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+type tierWSClient struct {
+	t    *testing.T
+	ctx  context.Context
+	conn *websocket.Conn
+}
+
+// dialTierWS opens a hub WebSocket with one connection allowed per account; seed
+// is the X-Codex-Hub-WS-Init payload, "" for a direct client.
+func dialTierWS(t *testing.T, env *hubTestEnv, ak, seed string) *tierWSClient {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Cleanup(cancel)
+	h := http.Header{"Authorization": []string{"Bearer " + ak}, "X-Codex-Hub-Upstream-Model": []string{"gpt-6-sol"}}
+	if seed != "" {
+		h.Set("X-Codex-Hub-WS-Init", base64.RawURLEncoding.EncodeToString([]byte(seed)))
+	}
+	conn, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(env.httpSrv.URL, "http")+"/v1/responses", &websocket.DialOptions{HTTPHeader: h})
+	if err != nil {
+		t.Fatalf("dial: %v (%v)", err, resp)
+	}
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	return &tierWSClient{t: t, ctx: ctx, conn: conn}
+}
+
+func (c *tierWSClient) send(frame string) {
+	c.t.Helper()
+	if err := c.conn.Write(c.ctx, websocket.MessageText, []byte(frame)); err != nil {
+		c.t.Fatalf("write: %v", err)
+	}
+}
+
+func (c *tierWSClient) turn(model, tier, input string) {
+	c.t.Helper()
+	extra := ""
+	if tier != "" {
+		extra = `,"service_tier":` + tier
+	}
+	c.send(fmt.Sprintf(`{"type":"response.create","model":%q,"input":%s%s}`, model, input, extra))
+}
+
+func (c *tierWSClient) until(typ string) []byte {
+	c.t.Helper()
+	for {
+		_, raw, err := c.conn.Read(c.ctx)
+		if err != nil {
+			c.t.Fatalf("waiting for %s: %v", typ, err)
+		}
+		switch got := gjson.GetBytes(raw, "type").Str; got {
+		case typ:
+			return raw
+		case "error", "response.completed":
+			c.t.Fatalf("got %s, want %s", raw, typ)
+		}
+	}
+}
+
+func (c *tierWSClient) refused(code, message string) {
+	c.t.Helper()
+	raw := c.until("error")
+	if gjson.GetBytes(raw, "status").Int() != http.StatusBadRequest {
+		c.t.Fatalf("error event without status 400: %s", raw)
+	}
+	assertTierError(c.t, raw, code, message)
+}
+
+func enableTierWS(t *testing.T, env *hubTestEnv) (int64, string) {
+	t.Helper()
+	admin := loginTestAdmin(t, env)
+	accID, ak := importTestAccount(t, env, admin, nil)
+	if st, _, raw := env.doJSON(t, http.MethodPut, "/api/v1/settings", admin, nil, map[string]any{
+		"native_websocket_enabled": true, "ws_max_connections": 1,
+	}); st != http.StatusOK {
+		t.Fatalf("settings: %d %s", st, raw)
+	}
+	return accID, ak
+}
+
+func upstreamTiers(env *hubTestEnv) (tiers []string, handshakes []string) {
+	frames, headers := env.upstream.recordedWSFrames()
+	for _, f := range frames {
+		tiers = append(tiers, gjson.GetBytes(f, "model").Str+"/"+gjson.GetBytes(f, "service_tier").Str)
+	}
+	for _, h := range headers {
+		handshakes = append(handshakes, h.Get("x-codex-routing-hint"))
+	}
+	return tiers, handshakes
+}
+
+func assertUpstreamTiers(t *testing.T, env *hubTestEnv, wantTurns, wantHandshakes string) {
+	t.Helper()
+	turns, handshakes := upstreamTiers(env)
+	if got := strings.Join(turns, " "); got != wantTurns {
+		t.Fatalf("upstream turns = %q, want %q", got, wantTurns)
+	}
+	if got := strings.Join(handshakes, " "); got != wantHandshakes {
+		t.Fatalf("upstream handshakes = %q, want %q", got, wantHandshakes)
+	}
+}
+
+func TestServiceTierWSFirstTurnRefusedKeepsConnection(t *testing.T) {
+	for name, seed := range map[string]string{
+		"direct":   "",
+		"pre-init": `{"type":"response.create","model":"gpt-6-sol","service_tier":"ultrafast","has_turn_input":true,"first_user_sample":"hi"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := bootHubTestEnv(t)
+			accID, ak := enableTierWS(t, env)
+			before := seedLastError(t, env, accID, ak)
+			c := dialTierWS(t, env, ak, seed)
+			c.turn("gpt-6-sol", `"ultrafast"`, `"hi"`)
+			c.refused("unsupported_value", ultrafastRefusal)
+			c.send(`{"type":"response.interrupt","response_id":"none"}`) // nothing to interrupt
+			c.turn("gpt-6-sol", `5`, `"hi"`)
+			c.refused("invalid_type", tierTypeRefusal)
+			assertAccountUntouched(t, env, before)
+			assertUpstreamTiers(t, env, "", "")
+
+			// The same connection runs the next valid turn, under its own model.
+			c.turn("gpt-6.3-astra", `"fast"`, `"hi"`)
+			c.until("response.completed")
+			assertUpstreamTiers(t, env, "gpt-6.3-astra/priority", "model=gpt-6.3-astra;tier=priority")
+			waitForAccountLastError(t, env, accID, true)
+		})
+	}
+}
+
+func TestServiceTierWSRefusedConnectionsReleaseTheirSlot(t *testing.T) {
+	env := bootHubTestEnv(t)
+	_, ak := enableTierWS(t, env) // one WebSocket per account
+	seed := `{"model":"gpt-6-sol","service_tier":"ultrafast","has_turn_input":true,"first_user_sample":"hi"}`
+	for _, s := range []string{"", seed, "", seed} {
+		c := dialTierWS(t, env, ak, s)
+		c.turn("gpt-6-sol", `"ultrafast"`, `"hi"`)
+		c.refused("unsupported_value", ultrafastRefusal)
+		_ = c.conn.Close(websocket.StatusNormalClosure, "")
+		time.Sleep(50 * time.Millisecond)
+	}
+	c := dialTierWS(t, env, ak, "")
+	c.turn("gpt-6-sol", `"flex"`, `"hi"`)
+	c.until("response.completed")
+	assertUpstreamTiers(t, env, "gpt-6-sol/flex", "model=gpt-6-sol;tier=flex")
+}
+
+func TestServiceTierWSChangesBetweenTurns(t *testing.T) {
+	const (
+		user = `[{"type":"message","role":"user","content":[{"type":"input_text","text":"one"}]}]`
+		tool = `[{"type":"function_call_output","call_id":"call_1","output":"ok"}]`
+	)
+	for name, seed := range map[string]string{
+		"direct":   "",
+		"pre-init": `{"type":"response.create","model":"gpt-6-sol","service_tier":"fast","has_turn_input":true,"first_user_sample":"one"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := bootHubTestEnv(t)
+			_, ak := enableTierWS(t, env)
+			c := dialTierWS(t, env, ak, seed)
+			c.turn("gpt-6-sol", `"fast"`, user)
+			c.until("response.completed")
+			c.turn("gpt-6-sol", `"ultrafast"`, `"refused new turn"`)
+			c.refused("unsupported_value", ultrafastRefusal)
+			// The refused turn did not end the first one: its tool output still
+			// carries the handshake's turn state.
+			c.turn("gpt-6-sol", "", tool)
+			c.until("response.completed")
+			c.turn("gpt-6-sol", `"default"`, `"two"`)
+			c.until("response.completed")
+			c.turn("gpt-6-sol", `"ultrafast"`, `"three"`)
+			c.refused("unsupported_value", ultrafastRefusal)
+			c.turn("gpt-6-sol", `"flex"`, `"four"`)
+			c.until("response.completed")
+
+			assertUpstreamTiers(t, env, "gpt-6-sol/priority gpt-6-sol/ gpt-6-sol/ gpt-6-sol/flex", "model=gpt-6-sol;tier=priority")
+			frames, _ := env.upstream.recordedWSFrames()
+			for i, want := range []string{"ts-ws-upstream-01", "ts-ws-upstream-01", "", ""} {
+				if got := gjson.GetBytes(frames[i], "client_metadata.x-codex-turn-state").Str; got != want {
+					t.Fatalf("turn state of frame %d = %q, want %q", i+1, got, want)
+				}
+			}
+		})
+	}
+}
+
+// A seed cannot carry a non-string tier faithfully in every case; when only the
+// real frame shows it, the turn is refused and the opened upstream stays usable
+// for a turn of another model.
+func TestServiceTierWSFirstFrameRefusedAfterUpstreamHandshake(t *testing.T) {
+	env := bootHubTestEnv(t)
+	_, ak := enableTierWS(t, env)
+	c := dialTierWS(t, env, ak, `{"model":"gpt-6-sol","has_turn_input":true,"first_user_sample":"hi"}`)
+	c.turn("gpt-6-sol", `{"tier":"fast"}`, `"hi"`)
+	c.refused("invalid_type", tierTypeRefusal)
+	c.turn("gpt-6.3-astra", `"priority"`, `"hi"`)
+	c.until("response.completed")
+	assertUpstreamTiers(t, env, "gpt-6.3-astra/priority", "model=gpt-6-sol")
+}

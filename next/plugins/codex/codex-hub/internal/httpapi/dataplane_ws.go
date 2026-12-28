@@ -72,6 +72,14 @@ func (s *Server) handlePreInitializedResponsesWS(
 
 	reqCtx := c.Request.Context()
 	sess, refusal, err := s.eng.OpenResponsesWS(reqCtx, acc, meta, cleanHeaders, synthInit)
+	if _, badParam := asRequestParamError(err); badParam {
+		// Refusing the upgrade would hide the reason: under a failure policy the
+		// sup2api core reports a refused handshake only as "upstream returned
+		// HTTP 400", while an error event reaches its client unchanged. Upgrade
+		// without an upstream and let the turn itself be judged and answered.
+		s.serveDirectClientWS(c, wsHandle, p, acc, meta, cleanHeaders, isProbe)
+		return
+	}
 	if err != nil {
 		if isClientCanceled(reqCtx, err) || isLocalPreSendError(err) {
 			s.touchPrincipalKey(p)
@@ -129,7 +137,20 @@ func (s *Server) handleDirectClientResponsesWS(
 		return
 	}
 	defer wsHandle.unregister()
+	s.serveDirectClientWS(c, wsHandle, p, acc, meta, cleanHeaders, isProbe)
+}
 
+// serveDirectClientWS upgrades the client first and opens the upstream with the
+// first turn that can run. The caller owns wsHandle.
+func (s *Server) serveDirectClientWS(
+	c *gin.Context,
+	wsHandle *wsSessionHandle,
+	p *authz.Principal,
+	acc engine.AccountRuntimeInfo,
+	meta engine.RelayMeta,
+	cleanHeaders map[string]string,
+	isProbe bool,
+) {
 	downConn, err := s.acceptDownstreamWS(c)
 	if err != nil {
 		return
@@ -140,28 +161,8 @@ func (s *Server) handleDirectClientResponsesWS(
 		return
 	}
 
-	firstReadCtx, firstReadCancel := context.WithTimeout(wsCtx, s.wsFirstFrameTimeout)
-	msgType, firstFrame, readErr := downConn.Read(firstReadCtx)
-	firstReadCancel()
-	if readErr != nil {
-		_ = downConn.Close(sanitizeWSCloseCode(websocket.CloseStatus(readErr)), "")
-		return
-	}
-	if msgType != websocket.MessageText {
-		s.touchPrincipalKey(p)
-		_ = downConn.Close(websocket.StatusUnsupportedData, "binary frames not supported")
-		return
-	}
-	cleanFirstFrame, frameErr := validateInitialClientWSFrame(firstFrame)
-	if frameErr != nil {
-		s.touchPrincipalKey(p)
-		_ = writeWSErrorAndClose(wsCtx, downConn, http.StatusBadRequest, "invalid_frame", ensureBilingual(frameErr.Error(), "WebSocket 消息帧格式无效"))
-		return
-	}
-
-	sess, refusal, dialErr := s.eng.OpenResponsesWS(wsCtx, acc, meta, cleanHeaders, cleanFirstFrame)
-	if dialErr != nil {
-		s.handleDirectWSDialFailure(wsCtx, downConn, p, acc, dialErr, isProbe)
+	sess, refusal, firstFrame, opened := s.openDirectClientWS(wsCtx, downConn, p, acc, meta, cleanHeaders, isProbe)
+	if !opened {
 		return
 	}
 	if refusal != nil {
@@ -312,6 +313,11 @@ func (s *Server) pumpClientToUpstreamWS(
 			return
 		}
 		toSend, consumedTurn1, shapeErr := s.maybeShapeClientWSFrame(pumpCtx, acc, meta, turnHeaders, msg, sess.HandshakeLineage, turn1Pending)
+		if shapeErr != nil && rejectWSTurn(pumpCtx, downConn, shapeErr) {
+			// The handshake's model header described the refused turn only.
+			meta.UpstreamModel = ""
+			continue
+		}
 		if shapeErr != nil {
 			_ = writeWSErrorAndClose(pumpCtx, downConn, http.StatusBadRequest, "invalid_frame", ensureBilingual(shapeErr.Error(), "WebSocket 消息帧格式无效"))
 			_ = sess.Close(websocket.StatusNormalClosure, "")

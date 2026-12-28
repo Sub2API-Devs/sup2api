@@ -123,7 +123,6 @@ func shapeBodyMode(
 		d.Set("model", []byte(strconv.Quote(model)))
 	}
 	profile := ModelProfileFor(model)
-	serviceTier := normalizeServiceTier(d, root.Get("service_tier"), profile)
 	sanitizePromptCacheOptions(d, root.Get("prompt_cache_options"))
 
 	canonicalTC := normalizeToolChoice(d, root.Get("tool_choice"))
@@ -131,6 +130,11 @@ func shapeBodyMode(
 	tm, _, hasCodexTurnMeta := parseInboundTurnMetadata(cm, inboundHeaders)
 	subHint := NormalizeSubagentHeader(firstNonEmpty(cm.Get("x-openai-subagent").Str, codexprim.LookupHeaderCI(inboundHeaders, "x-openai-subagent")))
 	earlyGuardian := detectGuardian(cm, tm, inboundHeaders, subHint)
+	serviceTier, err := ResolveServiceTier(root.Get("service_tier"), model, profile, earlyGuardian || env.IsGuardian)
+	if err != nil {
+		return nil, BodyInfo{}, err
+	}
+	applyServiceTier(d, serviceTier)
 
 	atItem, normTopTools, isRLite, keptTopTools := shapeToolsAndRLite(
 		d, body, root, env, inboundHeaders, ids.ThreadID, canonicalTC, profile, earlyGuardian,

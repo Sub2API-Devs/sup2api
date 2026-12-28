@@ -155,6 +155,10 @@ func respondDataplaneError(c *gin.Context, err error) {
 		respondOpenAIError(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Request body exceeds maximum allowed size / 请求体超出大小上限")
 		return
 	}
+	if paramErr, ok := asRequestParamError(err); ok {
+		respondOpenAIParamError(c, http.StatusBadRequest, "invalid_request_error", paramErr.Param, paramErr.Code, paramErr.Message)
+		return
+	}
 	if st, ok := status.FromError(err); ok && st.Code() == codes.InvalidArgument {
 		respondOpenAIError(c, http.StatusBadRequest, "invalid_request_error", "invalid_request", ensureBilingual(st.Message(), "请求参数无效"))
 		return

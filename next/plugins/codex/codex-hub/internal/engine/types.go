@@ -55,6 +55,7 @@ type (
 	AutomationDefaults      = account.AutomationDefaults
 	AccountAutomationPolicy = account.AccountAutomationPolicy
 	WSHandshakeLineage      = clientsim.WSHandshakeLineage
+	RequestParamError       = wiredisguise.RequestParamError
 )
 
 // IsFedRAMP reports whether idToken marks a FedRAMP ChatGPT account.
