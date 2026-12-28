@@ -141,6 +141,7 @@ type Manager struct {
 	stopOnce     sync.Once
 	shuttingDown atomic.Bool
 	hbOnce       sync.Once
+	wgMu         sync.Mutex // orders wg.Add against setting shuttingDown, so no Add races wg.Wait
 	wg           sync.WaitGroup
 
 	wsMu           sync.Mutex
@@ -203,6 +204,11 @@ func (m *Manager) StartHeartbeat() {
 		return
 	}
 	m.hbOnce.Do(func() {
+		m.wgMu.Lock()
+		defer m.wgMu.Unlock()
+		if m.shuttingDown.Load() {
+			return
+		}
 		m.wg.Add(1)
 		go m.wsLeaseHeartbeatLoop()
 	})
@@ -210,7 +216,9 @@ func (m *Manager) StartHeartbeat() {
 
 // StopBackground stops the WebSocket lease renewal loop without waiting for KV cleanup.
 func (m *Manager) StopBackground() {
+	m.wgMu.Lock()
 	m.shuttingDown.Store(true)
+	m.wgMu.Unlock()
 	m.stopOnce.Do(func() { close(m.stopCh) })
 	m.bgCancel()
 }

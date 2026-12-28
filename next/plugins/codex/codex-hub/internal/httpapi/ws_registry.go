@@ -31,6 +31,7 @@ type wsSessionRegistry struct {
 	mu      sync.Mutex
 	nextID  uint64
 	entries map[uint64]*wsSessionEntry
+	closed  bool // set by shutdown: later sessions are born revoked
 }
 
 func newWSSessionRegistry() *wsSessionRegistry {
@@ -72,6 +73,7 @@ func (r *wsSessionRegistry) tryReserve(accountID, apiKeyID int64, maxPerAccount 
 	entry := &wsSessionEntry{
 		accountID: accountID,
 		apiKeyID:  apiKeyID,
+		revoked:   r.closed,
 	}
 	r.entries[id] = entry
 	r.mu.Unlock()
@@ -198,7 +200,16 @@ func (r *wsSessionRegistry) revokeAPIKey(apiKeyID int64) {
 	r.revokeWhere(func(e *wsSessionEntry) bool { return e.apiKeyID == apiKeyID })
 }
 
-func (r *wsSessionRegistry) revokeAll() {
+// shutdown revokes every session, including those reserved from now on: a request
+// already inside its handler can reserve one after this sweep, and nothing would
+// close it otherwise.
+func (r *wsSessionRegistry) shutdown() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
 	r.revokeWhere(func(*wsSessionEntry) bool { return true })
 }
 

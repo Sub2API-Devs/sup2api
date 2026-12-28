@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -67,7 +66,10 @@ type Server struct {
 	wsSessions          *wsSessionRegistry
 	gwSig               *gatewaySigVerifier
 
-	closing atomic.Bool
+	// bgMu makes "not closing, so bgWG.Add" and "closing" exclusive: once Shutdown
+	// waits on bgWG, no task can be added to it.
+	bgMu    sync.Mutex
+	closing bool
 	bgSem   chan struct{}
 	bgWG    sync.WaitGroup
 }
@@ -194,9 +196,11 @@ func (s *Server) maxBodyBytes() int64 {
 
 // Shutdown revokes active WebSocket sessions and waits for in-flight asynchronous updates to drain.
 func (s *Server) Shutdown(ctx context.Context) error {
-	s.closing.Store(true)
+	s.bgMu.Lock()
+	s.closing = true
+	s.bgMu.Unlock()
 	if s.wsSessions != nil {
-		s.wsSessions.revokeAll()
+		s.wsSessions.shutdown()
 	}
 	done := make(chan struct{})
 	go func() {
@@ -211,20 +215,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 }
 
+// runAsync runs fn in the background. It never blocks: fn is dropped when every
+// slot is taken or the server is shutting down.
 func (s *Server) runAsync(fn func(ctx context.Context)) {
-	if s.closing.Load() {
+	if !s.beginAsync() {
 		return
 	}
-	select {
-	case s.bgSem <- struct{}{}:
-	default:
-		return
-	}
-	if s.closing.Load() {
-		<-s.bgSem
-		return
-	}
-	s.bgWG.Add(1)
 	go func() {
 		defer s.bgWG.Done()
 		defer func() { <-s.bgSem }()
@@ -232,6 +228,22 @@ func (s *Server) runAsync(fn func(ctx context.Context)) {
 		defer cancel()
 		fn(ctx)
 	}()
+}
+
+// beginAsync takes a background slot and registers the task with bgWG.
+func (s *Server) beginAsync() bool {
+	s.bgMu.Lock()
+	defer s.bgMu.Unlock()
+	if s.closing {
+		return false
+	}
+	select {
+	case s.bgSem <- struct{}{}:
+		s.bgWG.Add(1)
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) registerRoutes() {
