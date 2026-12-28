@@ -697,3 +697,20 @@ func TestHubSettingsRoundTripKeepsFollowingDefaultIdentity(t *testing.T) {
 		t.Errorf("body sent to the hub = %s", putBody.Raw)
 	}
 }
+
+// A 200 that is not the hub's settings (a wrong address behind a proxy page) is a failed load: answering
+// reachable with defaults would let the console save them over the real settings.
+func TestHubSettingsRejectsAnswerWithoutSettings(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
+	for _, body := range []string{`<html>welcome</html>`, `{"data":{}}`, `{"status":"ok"}`} {
+		h.fetchFn = func(_ context.Context, _ *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(body)}, nil
+		}
+		var out HubSettingsRouteResponse
+		mustData(t, h.Do(http.MethodGet, HubSettingsRoutePath, nil, nil).GetBody(), &out)
+		if !out.Configured || out.Reachable || out.Settings != nil || !strings.Contains(out.Warning, " / ") {
+			t.Errorf("GET /hub/settings over %s = %+v, want unreachable with a bilingual warning", body, out)
+		}
+	}
+}

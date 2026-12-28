@@ -10,6 +10,7 @@ import { invalidateSubscriptions, setSubscription } from './subscription'
 
 type Answer = (path: string, body: any, opts?: RequestOptions) => unknown
 let answer: Answer
+const locale = ref('en')
 let calls: Array<{ path: string; body: any; headers?: Record<string, string> }>
 
 function fakeHost(): PluginHost {
@@ -25,7 +26,7 @@ function fakeHost(): PluginHost {
   return {
     t: (key: string) => key,
     i18n: {
-      locale: ref('en'),
+      locale,
       formatDateTime: (v: unknown) => `T(${Number(v)})`,
       t: (k: string) => k,
       text: (v: unknown) => String(v ?? '')
@@ -91,6 +92,7 @@ const pickAuthMethod = (w: VueWrapper, method: 'hub' | 'key') =>
 
 beforeEach(() => {
   vi.useFakeTimers()
+  locale.value = 'en'
   proxyTicket = vi.fn(async () => 'sealed-ticket')
   calls = []
   answer = () => {
@@ -915,5 +917,78 @@ describe('CodexAuthForm: Remote-SSOT live account read via POST /account/remote 
       auto_credits_mode: 'inherit'
     })
     wAutoOnly.unmount()
+  })
+})
+
+describe('CodexAuthForm: errors that stay on screen follow the language', () => {
+  const MESSAGE = 'upstream refused / 上游拒绝: status 500'
+  const fail = () => new ApiError(502, { code: 'upstream_error', message: MESSAGE })
+  async function expectBothLanguages(w: VueWrapper, testid: string) {
+    const text = () => w.get(`[data-testid="${testid}"]`).text()
+    expect(text()).toContain('upstream refused: status 500')
+    expect(text()).not.toContain('上游拒绝')
+    locale.value = 'zh'
+    await flushPromises()
+    expect(text()).toContain('上游拒绝: status 500')
+    expect(text()).not.toContain('upstream refused')
+  }
+
+  it('browser sign-in', async () => {
+    answer = fail
+    const w = mountForm({ accountType: { type: 'codex_oauth' } })
+    await w.get('[data-testid="codex-oauth-start"]').trigger('click')
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-oauth-error')
+  })
+
+  it('device code: the start, a pending notice and a failed poll', async () => {
+    answer = fail
+    const w = mountForm({ accountType: { type: 'codex_device' } })
+    await w.get('[data-testid="codex-device-start"]').trigger('click')
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-device-error')
+
+    locale.value = 'en'
+    let status = 'pending'
+    answer = (path) =>
+      path === '/auth/device/start'
+        ? { session_id: 'd1', user_code: 'ABCD-1234', verification_url: 'https://auth.openai.com/codex/device', interval: 5, expires_in: 900 }
+        : { status, message: MESSAGE }
+    await w.get('[data-testid="codex-device-retry"]').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-device-notice')
+
+    locale.value = 'en'
+    status = 'error'
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-device-error')
+  })
+
+  it('account key verification', async () => {
+    answer = fail
+    const w = mountForm({ accountType: { type: 'codex_oauth' } })
+    await pickAuthMethod(w, 'key')
+    await w.get('[data-testid="codex-key-input"]').setValue('cxh_ak_bad')
+    await w.get('[data-testid="codex-key-verify"]').trigger('click')
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-key-error')
+  })
+
+  it.each<[string, Answer]>([
+    ['answered unreachable', () => ({ reachable: false, warning: MESSAGE })],
+    ['failed', fail]
+  ])('remote account settings: %s', async (_name, remote) => {
+    answer = remote
+    const w = mountForm({
+      mode: 'edit',
+      account: { id: 26, type: 'codex_oauth' },
+      accountType: { type: 'codex_oauth' },
+      modelValue: { account_api_key: '******' }
+    })
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-remote-warning')
   })
 })

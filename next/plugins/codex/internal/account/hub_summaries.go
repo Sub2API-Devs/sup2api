@@ -282,7 +282,7 @@ func formatHubWarning(r *pluginv1.ExecutionHTTPResponse, err error, secrets ...s
 	if msg == "" {
 		msg = snippetText(string(r.GetBody()), secrets...)
 	}
-	return fmt.Sprintf("Codex Hub HTTP %d: %s", r.GetStatus(), msg)
+	return fmt.Sprintf("Codex Hub returned HTTP %d / Codex Hub 返回 HTTP %d: %s", r.GetStatus(), r.GetStatus(), msg)
 }
 
 func (s *Service) listAllLocalAccountIDs(ctx context.Context, h pluginsdk.Host) ([]int64, bool) {

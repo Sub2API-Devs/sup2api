@@ -34,8 +34,11 @@ type Phase = 'idle' | 'starting' | 'waiting' | 'expired' | 'error'
 const phase = ref<Phase>('idle')
 const session = ref<DeviceStart | null>(null)
 const expiresAt = ref(0)
-const failure = ref('')
-const notice = ref('')
+// Raw failures: localized where they are shown, so they follow a language switch.
+const failure = ref<unknown>(null)
+const notice = ref<unknown>(null)
+const failureText = computed(() => errorMessage(failure.value, t('actionFailed')))
+const noticeText = computed(() => (notice.value ? errorMessage(notice.value, t('actionFailed')) : ''))
 const now = useNow(() => (phase.value === 'waiting' ? COUNTDOWN_TICK_MS : 0))
 const left = computed(() => Math.max(0, Math.round((expiresAt.value - now.value) / 1000)))
 
@@ -59,8 +62,8 @@ async function start() {
   if (props.beforeStart && !props.beforeStart()) return
   stop()
   const gen = generation
-  failure.value = ''
-  notice.value = ''
+  failure.value = null
+  notice.value = null
   session.value = null
   setPhase('starting')
   try {
@@ -75,7 +78,7 @@ async function start() {
     schedule(gen)
   } catch (e) {
     if (gen !== generation) return
-    failure.value = errorMessage(e, t('actionFailed'))
+    failure.value = e
     setPhase('error')
   }
 }
@@ -99,7 +102,7 @@ async function poll(gen: number) {
       ticket = await props.proxyTicket()
     } catch (e) {
       if (gen !== generation) return
-      notice.value = errorMessage(e, t('actionFailed'))
+      notice.value = e
       return schedule(gen)
     }
   }
@@ -109,7 +112,7 @@ async function poll(gen: number) {
     failures = 0
     if (r.interval) delay = pollDelay(r.interval)
     if (r.status === 'pending') {
-      notice.value = r.message || ''
+      notice.value = r.message
       return schedule(gen)
     }
     stop()
@@ -120,15 +123,15 @@ async function poll(gen: number) {
     } else if (r.status === 'expired') {
       setPhase('expired')
     } else {
-      failure.value = r.message || t('actionFailed')
+      failure.value = r.message
       setPhase('error')
     }
   } catch (e) {
     if (gen !== generation) return
-    notice.value = ''
+    notice.value = null
     if (++failures < MAX_POLL_FAILURES) return schedule(gen)
     stop()
-    failure.value = errorMessage(e, t('actionFailed'))
+    failure.value = e
     setPhase('error')
   }
 }
@@ -136,8 +139,8 @@ async function poll(gen: number) {
 function cancel() {
   stop()
   session.value = null
-  failure.value = ''
-  notice.value = ''
+  failure.value = null
+  notice.value = null
   setPhase('idle')
 }
 
@@ -186,7 +189,7 @@ const steps = computed(() => [
           </div>
         </template>
       </SSteps>
-      <SAlert v-if="notice" tone="warning" dense data-testid="codex-device-notice"><span class="cx-break">{{ notice }}</span></SAlert>
+      <SAlert v-if="noticeText" tone="warning" dense data-testid="codex-device-notice"><span class="cx-break">{{ noticeText }}</span></SAlert>
       <div class="cx-status" role="status">
         <SSpinner size="sm" decorative />
         <span>{{ t('device.waiting') }}</span>
@@ -203,7 +206,7 @@ const steps = computed(() => [
     </SAlert>
 
     <SAlert v-else-if="phase === 'error'" tone="danger" dense :title="t('device.failed')" data-testid="codex-device-error">
-      <span class="cx-break">{{ failure }}</span>
+      <span class="cx-break">{{ failureText }}</span>
       <template #actions>
         <SButton size="sm" icon="refresh" data-testid="codex-device-retry" @click="start">{{ t('device.retry') }}</SButton>
       </template>
