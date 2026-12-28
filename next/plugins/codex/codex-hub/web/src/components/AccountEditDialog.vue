@@ -164,7 +164,7 @@ async function handleSave() {
         <ClientIdentityFields
           v-model:originator="form.originator"
           v-model:user-agent="form.user_agent"
-          :allow-inherit="true"
+          inherit-from="global"
         />
       </el-form-item>
 

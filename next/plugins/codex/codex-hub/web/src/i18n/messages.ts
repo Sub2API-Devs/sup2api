@@ -149,6 +149,8 @@ export const zh = {
   },
   identity: {
     followGlobalDetail: '使用全局默认客户端身份',
+    followDefault: '跟随默认',
+    followDefaultHint: '未自定义身份：使用内置默认身份，默认版本升级后自动跟随。',
     inheritHint: '当前跟随全局客户端身份，授权、请求转发、测活与配额查询均使用该身份。',
     originatorPlaceholder: '例如 Codex Desktop 或 codex-tui',
     userAgentPlaceholder: '完整的 User-Agent 字符串',
@@ -514,6 +516,8 @@ export const en: MessageSchema = {
   },
   identity: {
     followGlobalDetail: 'Following global default client identity',
+    followDefault: 'Follow Default',
+    followDefaultHint: 'No custom identity: uses the built-in default and follows it when the default version is upgraded.',
     inheritHint: 'Follows the global client identity for authorization, request forwarding, liveness checks and quota queries.',
     originatorPlaceholder: 'e.g. Codex Desktop or codex-tui',
     userAgentPlaceholder: 'Full User-Agent string',

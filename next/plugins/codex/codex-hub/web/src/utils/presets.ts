@@ -56,14 +56,11 @@ export function findOfficialPreset(key: string): OfficialClientPreset | undefine
 
 export function detectClientPreset(
   originator: string | undefined | null,
-  userAgent: string | undefined | null,
-  allowInherit: boolean
+  userAgent: string | undefined | null
 ): ClientPresetKey {
   const orig = (originator ?? '').trim()
   const ua = (userAgent ?? '').trim()
-  if (!orig && !ua) {
-    return allowInherit ? 'inherit' : 'macos-desktop'
-  }
+  if (!orig && !ua) return 'inherit'
   const exact = OFFICIAL_CLIENT_PRESETS.find((p) => p.originator === orig && p.userAgent === ua)
   if (exact) return exact.key
   return 'custom'

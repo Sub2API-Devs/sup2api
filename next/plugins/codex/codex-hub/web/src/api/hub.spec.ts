@@ -93,10 +93,10 @@ describe('hub settings normalization and serialization', () => {
     const rawGetResponse = {
       originator: 'Codex CLI',
       default_originator: 'Codex CLI',
-      configured_originator: '',
+      configured_originator: 'Codex CLI',
       user_agent: 'Codex CLI/0.180.0 (Linux; x86_64) xterm',
       default_user_agent: 'Codex CLI/0.180.0 (Linux; x86_64) xterm',
-      configured_user_agent: '',
+      configured_user_agent: 'Codex CLI/0.180.0 (Linux; x86_64) xterm',
       telemetry_enabled: true,
       native_websocket: true,
       native_websocket_enabled: true,
@@ -205,6 +205,30 @@ describe('hub settings normalization and serialization', () => {
       originator: '',
       user_agent: ''
     })
+  })
+
+  it.each([
+    ['an untouched identity unset', '', ''],
+    ['a customized identity', 'codex-tui', 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color'],
+    ['a partly customized identity', '', 'custom-agent/1.0']
+  ])('keeps %s across load and save', async (_name, originator, userAgent) => {
+    mockedApiRequest.mockResolvedValue({
+      originator: originator || 'Codex Desktop',
+      default_originator: originator || 'Codex Desktop',
+      configured_originator: originator,
+      user_agent: userAgent || 'Codex Desktop/0.180.0 (default)',
+      default_user_agent: userAgent || 'Codex Desktop/0.180.0 (default)',
+      configured_user_agent: userAgent
+    })
+    const loaded = await fetchHubSettings()
+    expect(loaded.fallback_originator).toBe(originator ? undefined : 'Codex Desktop')
+    expect(loaded.fallback_user_agent).toBe(userAgent ? undefined : 'Codex Desktop/0.180.0 (default)')
+
+    const saved = await saveHubSettings(loaded)
+    const { body } = mockedApiRequest.mock.calls[1][1] as { body: Record<string, unknown> }
+    expect(body).toMatchObject({ originator, user_agent: userAgent })
+    expect(Object.keys(body).filter((key) => /^(fallback|configured|default)_/.test(key))).toEqual([])
+    expect(saved).toEqual(loaded)
   })
 
   it('leaves unnamed management API keys empty so views can localize the fallback', async () => {

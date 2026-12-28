@@ -85,7 +85,9 @@ async function handleSave() {
         <ClientIdentityFields
           v-model:originator="form.originator"
           v-model:user-agent="form.user_agent"
-          :allow-inherit="false"
+          inherit-from="default"
+          :fallback-originator="form.fallback_originator"
+          :fallback-user-agent="form.fallback_user_agent"
         />
       </el-card>
 
