@@ -535,19 +535,21 @@ func TestAnthropicSpeedMapping(t *testing.T) {
 		{"unknown", `"speed":"turbo"`, "", []string{"other:speed"}, []string{"other:speed"}},
 		{"empty", `"speed":""`, "", []string{"other:speed"}, []string{"other:speed"}},
 	} {
-		body := `{` + msgs + `,` + tc.extra + `}`
-		for _, to := range []string{pResponses, pChat} {
-			j, _, lost := mustConvert(t, pAnthropic, to, body, Options{})
-			if tc.openTier == "" {
-				expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
-			} else {
-				expectJSON(t, j, map[string]string{"service_tier": tc.openTier, "!speed": ""})
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{` + msgs + `,` + tc.extra + `}`
+			for _, to := range []string{pResponses, pChat} {
+				j, _, lost := mustConvert(t, pAnthropic, to, body, Options{})
+				if tc.openTier == "" {
+					expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
+				} else {
+					expectJSON(t, j, map[string]string{"service_tier": tc.openTier, "!speed": ""})
+				}
+				expectLosses(t, lost, tc.openLost...)
 			}
-			expectLosses(t, lost, tc.openLost...)
-		}
-		j, _, lost := mustConvert(t, pAnthropic, pGemini, body, Options{})
-		expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
-		expectLosses(t, lost, tc.gemLost...)
+			j, _, lost := mustConvert(t, pAnthropic, pGemini, body, Options{})
+			expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
+			expectLosses(t, lost, tc.gemLost...)
+		})
 	}
 
 	// Non-string speed values fail with a RequestError on "speed".
@@ -607,21 +609,22 @@ func TestAnthropicSpeedMapping(t *testing.T) {
 		{"unknown speed keeps standard_only", `"standard_only"`, `"turbo"`, "default", []string{"other:speed"}, []string{"other:service_tier", "other:speed"}},
 		{"fast over unknown service_tier", `"unknown"`, `"fast"`, "priority", []string{"other:service_tier"}, []string{"other:service_tier", "other:speed"}},
 	} {
-		bodies := []string{
-			`{` + msgs + `,"service_tier":` + tc.tier + `,"speed":` + tc.speed + `}`,
-			`{` + msgs + `,"speed":` + tc.speed + `,"service_tier":` + tc.tier + `}`,
-		}
-		for i, body := range bodies {
-			for _, to := range []string{pResponses, pChat} {
-				j, _, lost := mustConvert(t, pAnthropic, to, body, Options{})
-				expectJSON(t, j, map[string]string{"service_tier": tc.wantTier, "!speed": ""})
-				expectLosses(t, lost, tc.openLost...)
+		t.Run(tc.name, func(t *testing.T) {
+			bodies := []string{
+				`{` + msgs + `,"service_tier":` + tc.tier + `,"speed":` + tc.speed + `}`,
+				`{` + msgs + `,"speed":` + tc.speed + `,"service_tier":` + tc.tier + `}`,
 			}
-			j, _, lost := mustConvert(t, pAnthropic, pGemini, body, Options{})
-			expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
-			expectLosses(t, lost, tc.gemLost...)
-			_ = i
-		}
+			for _, body := range bodies {
+				for _, to := range []string{pResponses, pChat} {
+					j, _, lost := mustConvert(t, pAnthropic, to, body, Options{})
+					expectJSON(t, j, map[string]string{"service_tier": tc.wantTier, "!speed": ""})
+					expectLosses(t, lost, tc.openLost...)
+				}
+				j, _, lost := mustConvert(t, pAnthropic, pGemini, body, Options{})
+				expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
+				expectLosses(t, lost, tc.gemLost...)
+			}
+		})
 	}
 
 	// Direct member() invocation in both orders proves independence even
