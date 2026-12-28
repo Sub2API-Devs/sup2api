@@ -2,7 +2,6 @@
 import { computed, ref, watch } from 'vue'
 import { usePreferences } from '@/composables/usePreferences'
 import {
-  CODEX_OFFICIAL_VERSION,
   OFFICIAL_CLIENT_PRESETS,
   detectClientPreset,
   findOfficialPreset,
@@ -11,41 +10,48 @@ import {
 
 const { t } = usePreferences()
 
-const props = withDefaults(
-  defineProps<{
-    originator: string
-    userAgent: string
-    allowInherit?: boolean
-  }>(),
-  {
-    allowInherit: true
-  }
-)
+const props = defineProps<{
+  originator: string
+  userAgent: string
+  /** What empty fields fall back to: the global settings, or the built-in default. */
+  inheritFrom: 'global' | 'default'
+  /** Values in effect while the fields are empty, when known. */
+  fallbackOriginator?: string
+  fallbackUserAgent?: string
+}>()
 
 const emit = defineEmits<{
   (e: 'update:originator', val: string): void
   (e: 'update:userAgent', val: string): void
 }>()
 
-const selectedPreset = ref<ClientPresetKey>(
-  detectClientPreset(props.originator, props.userAgent, props.allowInherit)
-)
+const selectedPreset = ref<ClientPresetKey>(detectClientPreset(props.originator, props.userAgent))
 
 watch(
-  () => [props.originator, props.userAgent, props.allowInherit] as const,
-  ([orig, ua, allowInherit]) => {
-    const detected = detectClientPreset(orig, ua, allowInherit)
+  () => [props.originator, props.userAgent] as const,
+  ([orig, ua]) => {
+    const detected = detectClientPreset(orig, ua)
     if (selectedPreset.value !== 'custom' || detected !== 'custom') {
       selectedPreset.value = detected
     }
   }
 )
 
+const inheritCopy = computed(() =>
+  props.inheritFrom === 'global'
+    ? { label: t('common.followGlobal'), hint: t('identity.inheritHint') }
+    : { label: t('identity.followDefault'), hint: t('identity.followDefaultHint') }
+)
+
+const preview = computed(() => ({
+  originator: props.originator || props.fallbackOriginator,
+  userAgent: props.userAgent || props.fallbackUserAgent
+}))
+
 const presetOptions = computed(() => {
-  const list: { key: ClientPresetKey; label: string; desc?: string }[] = []
-  if (props.allowInherit) {
-    list.push({ key: 'inherit', label: t('common.followGlobal') })
-  }
+  const list: { key: ClientPresetKey; label: string; desc?: string }[] = [
+    { key: 'inherit', label: inheritCopy.value.label }
+  ]
   for (const p of OFFICIAL_CLIENT_PRESETS) {
     list.push({ key: p.key, label: p.label, desc: p.description })
   }
@@ -90,26 +96,29 @@ function onSelectPreset(val: ClientPresetKey) {
     </el-radio-group>
 
     <div v-if="selectedPreset === 'inherit'" class="cxh-identity-hint">
-      {{ t('identity.inheritHint', { version: CODEX_OFFICIAL_VERSION }) }}
+      {{ inheritCopy.hint }}
     </div>
 
-    <div v-else-if="selectedPreset !== 'custom'" class="cxh-identity-preview">
+    <div
+      v-if="selectedPreset !== 'custom' && preview.originator && preview.userAgent"
+      class="cxh-identity-preview"
+    >
       <div class="cxh-preview-row">
         <span class="cxh-preview-label">Originator:</span>
-        <code class="cxh-mono cxh-preview-code">{{ originator }}</code>
+        <code class="cxh-mono cxh-preview-code">{{ preview.originator }}</code>
       </div>
       <div class="cxh-preview-row">
         <span class="cxh-preview-label">User-Agent:</span>
-        <code class="cxh-mono cxh-ua-code">{{ userAgent }}</code>
+        <code class="cxh-mono cxh-ua-code">{{ preview.userAgent }}</code>
       </div>
     </div>
 
-    <div v-else class="cxh-custom-inputs">
+    <div v-if="selectedPreset === 'custom'" class="cxh-custom-inputs">
       <div class="cxh-custom-item">
         <span class="cxh-custom-label">Originator</span>
         <el-input
           :model-value="originator"
-          :placeholder="t('identity.originatorPlaceholder')"
+          :placeholder="fallbackOriginator || t('identity.originatorPlaceholder')"
           clearable
           @update:model-value="(v) => emit('update:originator', v)"
         />
@@ -118,7 +127,7 @@ function onSelectPreset(val: ClientPresetKey) {
         <span class="cxh-custom-label">User-Agent</span>
         <el-input
           :model-value="userAgent"
-          :placeholder="t('identity.userAgentPlaceholder')"
+          :placeholder="fallbackUserAgent || t('identity.userAgentPlaceholder')"
           clearable
           @update:model-value="(v) => emit('update:userAgent', v)"
         />

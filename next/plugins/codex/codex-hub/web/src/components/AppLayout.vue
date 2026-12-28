@@ -5,10 +5,8 @@ import { ElMessage } from 'element-plus'
 import {
   Key,
   Monitor,
-  Moon,
   Refresh,
   Setting,
-  Sunny,
   SwitchButton,
   UserFilled
 } from '@element-plus/icons-vue'
@@ -16,13 +14,14 @@ import { clearAuthSession, getAuthToken, setAuthSession, useCurrentUser } from '
 import { adminLogout, fetchAdminMe } from '@/api/hub'
 import type { AdminUser } from '@/api/types'
 import { useAutoRefreshState, type RefreshIntervalSec } from '@/composables/useAutoRefresh'
-import { usePreferences, type MessageKey } from '@/composables/usePreferences'
+import { usePreferences } from '@/composables/usePreferences'
+import PreferenceToggles from '@/components/PreferenceToggles.vue'
 
 const route = useRoute()
 const router = useRouter()
 const { refreshIntervalSec, triggerManualRefresh } = useAutoRefreshState()
 const { currentUser: sessionUser } = useCurrentUser()
-const { isDark, t, toggleLocale, toggleTheme } = usePreferences()
+const { t } = usePreferences()
 
 const currentUser = computed<AdminUser>(
   () => sessionUser.value ?? { id: 0, username: 'admin', role: 'admin' }
@@ -32,7 +31,7 @@ const loggingOut = ref(false)
 const activePath = computed(() => route.path)
 const currentPageTitle = computed(() => {
   const titleKey = route.meta.titleKey
-  return typeof titleKey === 'string' ? t(titleKey as MessageKey) : t('app.consoleFallback')
+  return titleKey ? t(titleKey) : t('app.consoleFallback')
 })
 
 const refreshOptions = computed<{ label: string; value: RefreshIntervalSec }[]>(() => [
@@ -81,8 +80,8 @@ async function handleLogout() {
         router
         class="cxh-menu"
         background-color="transparent"
-        text-color="#cbd5e1"
-        active-text-color="#ffffff"
+        text-color="var(--cxh-sidebar-text)"
+        active-text-color="var(--cxh-on-accent)"
       >
         <el-menu-item index="/accounts">
           <el-icon><Monitor /></el-icon>
@@ -115,7 +114,12 @@ async function handleLogout() {
 
         <div class="cxh-topbar-right">
           <div class="cxh-refresh-group">
-            <el-select v-model="refreshIntervalSec" size="small" style="width: 148px">
+            <el-select
+              v-model="refreshIntervalSec"
+              size="small"
+              style="width: 148px"
+              :aria-label="t('app.autoRefreshLabel')"
+            >
               <el-option
                 v-for="opt in refreshOptions"
                 :key="opt.value"
@@ -124,32 +128,16 @@ async function handleLogout() {
               />
             </el-select>
             <el-tooltip :content="t('app.refreshNowTip')" placement="bottom">
-              <el-button size="small" :icon="Refresh" @click="triggerManualRefresh" />
+              <el-button
+                size="small"
+                :icon="Refresh"
+                :aria-label="t('app.refreshNowTip')"
+                @click="triggerManualRefresh"
+              />
             </el-tooltip>
           </div>
 
-          <div class="cxh-pref-group">
-            <el-tooltip :content="isDark ? t('app.themeToLight') : t('app.themeToDark')" placement="bottom">
-              <el-button
-                size="small"
-                :icon="isDark ? Sunny : Moon"
-                :aria-label="isDark ? t('app.themeToLight') : t('app.themeToDark')"
-                data-testid="btn-toggle-theme"
-                @click="toggleTheme"
-              />
-            </el-tooltip>
-            <el-tooltip :content="t('app.langToggleTip')" placement="bottom">
-              <el-button
-                size="small"
-                class="cxh-lang-btn"
-                :aria-label="t('app.langToggleTip')"
-                data-testid="btn-toggle-locale"
-                @click="toggleLocale"
-              >
-                {{ t('app.langToggleLabel') }}
-              </el-button>
-            </el-tooltip>
-          </div>
+          <PreferenceToggles />
 
           <div class="cxh-user-pill">
             <el-icon><UserFilled /></el-icon>
@@ -186,7 +174,7 @@ async function handleLogout() {
 
 .cxh-sidebar {
   background: var(--cxh-sidebar-bg);
-  color: rgba(248, 250, 252, 0.96);
+  color: var(--cxh-sidebar-text);
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--cxh-sidebar-border);
@@ -197,15 +185,15 @@ async function handleLogout() {
   align-items: center;
   gap: 12px;
   padding: 18px 18px 16px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  border-bottom: 1px solid var(--cxh-sidebar-divider);
 }
 
 .cxh-brand-logo {
   width: 36px;
   height: 36px;
   border-radius: 9px;
-  background: linear-gradient(135deg, var(--cxh-accent), #38bdf8);
-  color: #fff;
+  background: linear-gradient(135deg, var(--cxh-accent), var(--cxh-accent-glow));
+  color: var(--cxh-on-accent);
   font-weight: 700;
   font-size: 14px;
   display: flex;
@@ -218,17 +206,18 @@ async function handleLogout() {
 .cxh-brand-name {
   font-size: 15px;
   font-weight: 600;
-  color: #fff;
+  color: var(--cxh-sidebar-text-strong);
   line-height: 1.25;
 }
 
 .cxh-brand-sub {
   font-size: 11px;
-  color: rgba(148, 163, 184, 0.9);
+  color: var(--cxh-sidebar-muted);
   margin-top: 2px;
 }
 
 .cxh-menu {
+  --el-menu-base-level-padding: 10px;
   border-right: none;
   padding: 10px 8px;
   flex: 1;
@@ -253,12 +242,12 @@ async function handleLogout() {
 
 .cxh-sidebar-footer {
   padding: 14px 16px;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  border-top: 1px solid var(--cxh-sidebar-divider);
 }
 
 .cxh-arch-note {
   font-size: 11.5px;
-  color: rgba(148, 163, 184, 0.78);
+  color: var(--cxh-sidebar-muted);
   text-align: center;
 }
 
@@ -307,16 +296,10 @@ async function handleLogout() {
   gap: 12px;
 }
 
-.cxh-refresh-group,
-.cxh-pref-group {
+.cxh-refresh-group {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.cxh-lang-btn {
-  font-weight: 600;
-  min-width: 42px;
 }
 
 .cxh-user-pill {

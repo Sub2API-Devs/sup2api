@@ -39,17 +39,6 @@ export function getPlanFilterOptions() {
   ] as const
 }
 
-export const PLAN_FILTER_OPTIONS = [
-  { value: 'all', label: '全部套餐' },
-  { value: 'promax', label: 'Pro Max' },
-  { value: 'prolite', label: 'Pro 5x' },
-  { value: 'pro', label: 'Pro' },
-  { value: 'plus', label: 'Plus' },
-  { value: 'team', label: 'Team' },
-  { value: 'enterprise', label: 'Enterprise' },
-  { value: 'free', label: 'Free' }
-] as const
-
 export function formatPlanLabel(plan?: string | null): string {
   const norm = (plan ?? '').trim().toLowerCase()
   if (!norm) return t('common.unknown')
@@ -75,6 +64,8 @@ export function formatAuthType(authType?: string | null): { label: string; type:
   if (norm.includes('import')) return { label: t('authType.import'), type: 'info' }
   return { label: t('authType.oauth'), type: 'primary' }
 }
+
+export const ACCOUNT_STATUSES = ['active', 'rate_limited', 'auth_expired', 'error', 'disabled'] as const
 
 export function formatStatusMeta(status?: string | null): { label: string; type: ElTagType } {
   const norm = (status ?? '').trim().toLowerCase()
@@ -166,9 +157,9 @@ export function formatSecondsClock(seconds: number): string {
 
 export function quotaColor(percent: number | null | undefined): string {
   const p = Number(percent ?? 0)
-  if (p >= 95) return '#ef4444'
-  if (p >= 80) return '#f59e0b'
-  return '#10b981'
+  if (p >= 95) return 'var(--cxh-quota-danger)'
+  if (p >= 80) return 'var(--cxh-quota-warn)'
+  return 'var(--cxh-quota-ok)'
 }
 
 export function maskApiKey(fullKey?: string | null, prefix?: string | null): string {

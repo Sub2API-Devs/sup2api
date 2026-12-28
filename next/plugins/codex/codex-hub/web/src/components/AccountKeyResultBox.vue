@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { CircleCheckFilled, CopyDocument } from '@element-plus/icons-vue'
 import type { GptAccount } from '@/api/types'
+import { usePreferences } from '@/composables/usePreferences'
 import { copyToClipboard, formatPlanLabel, planTagType } from '@/utils/format'
+
+const { t } = usePreferences()
 
 defineProps<{
   title?: string
@@ -17,7 +20,7 @@ defineProps<{
       <el-icon class="cxh-key-icon" :size="22"><CircleCheckFilled /></el-icon>
       <div>
         <div class="cxh-key-title">
-          {{ title || (isReauth ? '账号重新授权成功（单号 API Key 保持不变）' : '账号授权并入库成功') }}
+          {{ title || (isReauth ? t('authDialog.resultReauthTitle') : t('authDialog.resultCreateTitle')) }}
         </div>
         <div v-if="account?.email || account?.plan_type" class="cxh-key-meta">
           <span v-if="account?.email" class="cxh-mono">{{ account.email }}</span>
@@ -34,19 +37,19 @@ defineProps<{
     </div>
 
     <div v-if="accountApiKey" class="cxh-key-box">
-      <div class="cxh-key-label">单账号调用 API Key（绑定 sup2api 账号使用）</div>
+      <div class="cxh-key-label">{{ t('authDialog.accountKeyBoxLabel') }}</div>
       <div class="cxh-key-row">
         <code class="cxh-mono cxh-key-value">{{ accountApiKey }}</code>
         <el-button
           type="primary"
           :icon="CopyDocument"
-          @click="copyToClipboard(accountApiKey, '单号 API Key')"
+          @click="copyToClipboard(accountApiKey, t('authDialog.copyAccountKeyToastLabel'))"
         >
-          复制单号 Key
+          {{ t('authDialog.copyAccountKeyBtn') }}
         </el-button>
       </div>
       <div class="cxh-key-tip">
-        请复制上方 <code>cxh_ak_...</code> 密钥并粘贴至 <code>sup2api</code> Codex 账号凭证。真实 OAuth Token 与住宅代理仅加密保存在 Codex Hub。
+        {{ t('authDialog.accountKeyTipPrefix') }}<code>cxh_ak_...</code>{{ t('authDialog.accountKeyTipMid') }}<code>sup2api</code>{{ t('authDialog.accountKeyTipSuffix') }}
       </div>
     </div>
   </div>
@@ -56,8 +59,8 @@ defineProps<{
 .cxh-key-result {
   padding: 16px;
   border-radius: 10px;
-  background: #f0fdf4;
-  border: 1px solid #bbf7d0;
+  background: var(--cxh-success-bg);
+  border: 1px solid var(--cxh-success-border);
 }
 
 .cxh-key-header {
@@ -67,14 +70,14 @@ defineProps<{
 }
 
 .cxh-key-icon {
-  color: #16a34a;
+  color: var(--cxh-success-text);
   flex-shrink: 0;
 }
 
 .cxh-key-title {
   font-size: 15px;
   font-weight: 600;
-  color: #14532d;
+  color: var(--cxh-success-strong);
 }
 
 .cxh-key-meta {
@@ -83,21 +86,21 @@ defineProps<{
   align-items: center;
   gap: 8px;
   font-size: 13px;
-  color: #166534;
+  color: var(--cxh-success-text);
 }
 
 .cxh-key-box {
   margin-top: 14px;
   padding: 12px 14px;
   border-radius: 8px;
-  background: #ffffff;
-  border: 1px solid #dcfce7;
+  background: var(--cxh-surface);
+  border: 1px solid var(--cxh-success-border);
 }
 
 .cxh-key-label {
   font-size: 12px;
   font-weight: 600;
-  color: #475569;
+  color: var(--cxh-text-secondary);
   margin-bottom: 8px;
 }
 
@@ -110,11 +113,11 @@ defineProps<{
 .cxh-key-value {
   flex: 1;
   padding: 8px 10px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--cxh-code-bg);
+  border: 1px solid var(--cxh-code-border);
   border-radius: 6px;
   font-size: 13px;
-  color: #0f172a;
+  color: var(--cxh-text);
   word-break: break-all;
   user-select: all;
 }
@@ -122,7 +125,7 @@ defineProps<{
 .cxh-key-tip {
   margin-top: 8px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--cxh-muted);
   line-height: 1.5;
 }
 </style>

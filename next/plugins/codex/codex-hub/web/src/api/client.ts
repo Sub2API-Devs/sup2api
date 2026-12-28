@@ -1,6 +1,6 @@
 import { computed, readonly, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { localizeBilingualMessage, t } from '@/composables/usePreferences'
+import { localizeBilingualMessage, t, type MessageKey } from '@/composables/usePreferences'
 import type { AdminUser } from './types'
 
 export const TOKEN_STORAGE_KEY = 'codex_hub_token'
@@ -10,12 +10,23 @@ export class HubApiError extends Error {
   readonly code: string
   readonly status: number
 
-  constructor(code: string, message: string, status: number) {
-    super(message)
+  /** Re-evaluates the message in the active locale, for errors that stay on screen. */
+  readonly localize: () => string
+
+  constructor(code: string, message: string | (() => string), status: number) {
+    const localize = typeof message === 'function' ? message : () => message
+    super(localize())
     this.name = 'HubApiError'
     this.code = code
     this.status = status
+    this.localize = localize
   }
+}
+
+/** Describes a caught error in the active locale; call it from a computed or template. */
+export function describeError(err: unknown, fallbackKey: MessageKey): string {
+  if (err instanceof HubApiError) return err.localize()
+  return (err instanceof Error && err.message) || t(fallbackKey)
 }
 
 let unauthorizedHandler: (() => void) | null = null
@@ -111,29 +122,22 @@ function buildUrl(path: string, query?: RequestOptions['query']): string {
   return qs ? `${path}?${qs}` : path
 }
 
-function extractError(payload: unknown, status: number): { code: string; message: string } {
-  if (payload && typeof payload === 'object') {
-    const rec = payload as Record<string, unknown>
-    if (rec.error && typeof rec.error === 'object') {
-      const errObj = rec.error as Record<string, unknown>
-      const code = typeof errObj.code === 'string' ? errObj.code : `http_${status}`
-      const msg =
-        typeof errObj.message === 'string' && errObj.message.trim()
-          ? localizeBilingualMessage(errObj.message.trim())
-          : t('common.requestFailedHttp', { status })
-      return { code, message: msg }
-    }
-    if (typeof rec.message === 'string' && rec.message.trim()) {
-      const code = typeof rec.code === 'string' ? rec.code : `http_${status}`
-      return { code, message: localizeBilingualMessage(rec.message.trim()) }
-    }
-  }
-  return {
-    code: `http_${status}`,
-    message:
-      status === 401
-        ? t('common.sessionExpired')
-        : t('common.requestFailedHttp', { status })
+function buildApiError(payload: unknown, status: number): HubApiError {
+  const rec = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>
+  const source = (rec.error && typeof rec.error === 'object' ? rec.error : rec) as Record<string, unknown>
+  const code = typeof source.code === 'string' ? source.code : `http_${status}`
+  const raw = typeof source.message === 'string' ? source.message.trim() : ''
+  if (raw) return new HubApiError(code, () => localizeBilingualMessage(raw), status)
+  const fallback = () =>
+    status === 401 ? t('common.sessionExpired') : t('common.requestFailedHttp', { status })
+  return new HubApiError(code, fallback, status)
+}
+
+function redirectToLogin(): void {
+  if (unauthorizedHandler) {
+    unauthorizedHandler()
+  } else if (window.location.pathname !== '/login') {
+    window.location.assign('/login')
   }
 }
 
@@ -158,12 +162,14 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
       body: body !== undefined ? JSON.stringify(body) : undefined
     })
   } catch (err) {
-    const msg =
-      err instanceof Error && err.message
-        ? t('common.networkErrorWithDetail', { detail: err.message })
-        : t('common.networkError')
-    if (!silent) ElMessage.error(msg)
-    throw new HubApiError('network_error', msg, 0)
+    const detail = err instanceof Error ? err.message : ''
+    const networkError = new HubApiError(
+      'network_error',
+      () => (detail ? t('common.networkErrorWithDetail', { detail }) : t('common.networkError')),
+      0
+    )
+    if (!silent) ElMessage.error(networkError.message)
+    throw networkError
   }
 
   const text = await res.text()
@@ -177,19 +183,14 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   }
 
   if (!res.ok) {
-    const { code, message } = extractError(parsed, res.status)
-    if ((res.status === 401 || (res.status === 403 && code === 'user_disabled')) && !skipAuthRedirect) {
+    const apiError = buildApiError(parsed, res.status)
+    if (!silent) ElMessage.error(apiError.message)
+    const sessionLost = res.status === 401 || (res.status === 403 && apiError.code === 'user_disabled')
+    if (sessionLost && !skipAuthRedirect) {
       clearAuthSession()
-      if (!silent) ElMessage.error(message)
-      if (unauthorizedHandler) {
-        unauthorizedHandler()
-      } else if (window.location.pathname !== '/login') {
-        window.location.assign('/login')
-      }
-      throw new HubApiError(code, message, res.status)
+      redirectToLogin()
     }
-    if (!silent) ElMessage.error(message)
-    throw new HubApiError(code, message, res.status)
+    throw apiError
   }
 
   if (parsed && typeof parsed === 'object' && 'data' in (parsed as Record<string, unknown>)) {

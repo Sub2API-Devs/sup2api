@@ -1,4 +1,3 @@
-import { t } from '@/composables/usePreferences'
 import { apiRequest } from './client'
 import type {
   AccountsPage,
@@ -284,7 +283,7 @@ export async function fetchManagementApiKeys(): Promise<ManagementApiKey[]> {
     const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
     return {
       id: num(r.id),
-      name: typeof r.name === 'string' && r.name.trim() ? r.name : t('common.unnamedKey'),
+      name: str(r.name).trim(),
       kind: str(r.kind, 'admin'),
       key_prefix: str(r.key_prefix),
       api_key: str(r.api_key || r.key),
@@ -318,8 +317,8 @@ export async function deleteManagementApiKey(id: number): Promise<void> {
 }
 
 export const DEFAULT_HUB_SETTINGS: HubSettings = {
-  originator: 'Codex Desktop',
-  user_agent: 'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)',
+  originator: '',
+  user_agent: '',
   telemetry_enabled: true,
   native_websocket_enabled: true,
   ws_max_connections: 8,
@@ -337,6 +336,17 @@ const POOL_SETTING_KEYS = [
   'turn_ttl_minutes'
 ] as const
 
+/**
+ * GET returns the effective identity in `originator` / `user_agent` and the saved one in
+ * `configured_*`. Editing the saved value keeps an untouched identity following the default.
+ */
+function readIdentityField(r: Record<string, unknown>, key: 'originator' | 'user_agent') {
+  const effective = str(r[key])
+  const configured = r[`configured_${key}`]
+  if (typeof configured !== 'string') return { value: effective, fallback: '' }
+  return { value: configured, fallback: configured ? '' : effective }
+}
+
 export function normalizeHubSettings(raw: unknown): HubSettings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const wsEnabled =
@@ -346,9 +356,12 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
         ? r.native_websocket
         : DEFAULT_HUB_SETTINGS.native_websocket_enabled
 
+  const originator = readIdentityField(r, 'originator')
+  const userAgent = readIdentityField(r, 'user_agent')
+
   const out: HubSettings = {
-    originator: typeof r.originator === 'string' ? r.originator : DEFAULT_HUB_SETTINGS.originator,
-    user_agent: typeof r.user_agent === 'string' ? r.user_agent : DEFAULT_HUB_SETTINGS.user_agent,
+    originator: originator.value,
+    user_agent: userAgent.value,
     telemetry_enabled:
       typeof r.telemetry_enabled === 'boolean' ? r.telemetry_enabled : DEFAULT_HUB_SETTINGS.telemetry_enabled,
     native_websocket_enabled: wsEnabled,
@@ -362,6 +375,9 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
     auto_reset_days: Math.min(7, Math.max(0, num(r.auto_reset_days, DEFAULT_HUB_SETTINGS.auto_reset_days))),
     auto_credits_enabled: Boolean(r.auto_credits_enabled)
   }
+
+  if (originator.fallback) out.fallback_originator = originator.fallback
+  if (userAgent.fallback) out.fallback_user_agent = userAgent.fallback
 
   for (const key of POOL_SETTING_KEYS) {
     const val = r[key]

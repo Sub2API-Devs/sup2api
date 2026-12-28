@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ElMessage } from 'element-plus'
+import { setLocale } from '@/composables/usePreferences'
 import {
   HubApiError,
   TOKEN_STORAGE_KEY,
   USER_STORAGE_KEY,
   apiRequest,
   clearAuthSession,
+  describeError,
   getAuthToken,
   getStoredUser,
   setAuthSession,
@@ -261,5 +263,18 @@ describe('api/client', () => {
       status: 403
     })
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('shows bilingual errors in the active locale and re-localizes them after a switch', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ error: { code: 'not_found', message: 'Account not found / 账号不存在' } }, 404)
+    )
+    const err = await apiRequest('/api/v1/accounts/9').catch((e: unknown) => e)
+    expect(ElMessage.error).toHaveBeenCalledWith('账号不存在')
+    expect((err as HubApiError).message).toBe('账号不存在')
+
+    setLocale('en')
+    expect(describeError(err, 'common.networkError')).toBe('Account not found')
+    expect(describeError('unexpected', 'common.networkError')).toBe('Network connection error')
   })
 })

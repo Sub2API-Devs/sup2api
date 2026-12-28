@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
 import { Lock, User } from '@element-plus/icons-vue'
 import { setAuthSession } from '@/api/client'
 import { adminLogin } from '@/api/hub'
+import PreferenceToggles from '@/components/PreferenceToggles.vue'
+import { usePreferences } from '@/composables/usePreferences'
 
+const { locale, t } = usePreferences()
 const router = useRouter()
 const formRef = ref<FormInstance>()
 const submitting = ref(false)
@@ -15,10 +18,17 @@ const form = reactive({
   password: ''
 })
 
-const rules: FormRules<typeof form> = {
-  username: [{ required: true, message: '请输入管理员账号', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入登录密码', trigger: 'blur' }]
-}
+const rules = computed<FormRules<typeof form>>(() => ({
+  username: [{ required: true, message: t('login.usernameRequired'), trigger: 'blur' }],
+  password: [{ required: true, message: t('login.passwordRequired'), trigger: 'blur' }]
+}))
+
+// Re-run only the fields already showing an error so their messages follow the new language.
+watch(locale, async () => {
+  await nextTick()
+  const failing = formRef.value?.fields.filter((field) => field.validateState === 'error') ?? []
+  await Promise.allSettled(failing.map((field) => field.validate('')))
+})
 
 async function handleLogin() {
   if (!formRef.value) return
@@ -29,14 +39,14 @@ async function handleLogin() {
   try {
     const res = await adminLogin(form.username.trim(), form.password)
     if (!res?.token) {
-      ElMessage.error('服务端未返回有效登录令牌')
+      ElMessage.error(t('login.invalidTokenToast'))
       return
     }
     setAuthSession(
       res.token,
       res.user ?? { id: 0, username: form.username.trim(), role: 'admin' }
     )
-    ElMessage.success('登录成功')
+    ElMessage.success(t('login.successToast'))
     await router.replace('/accounts')
   } catch {
     // Error toast already handled by apiRequest
@@ -48,12 +58,13 @@ async function handleLogin() {
 
 <template>
   <div class="cxh-login-page">
+    <PreferenceToggles class="cxh-login-prefs" />
     <div class="cxh-login-card">
       <div class="cxh-login-brand">
         <div class="cxh-login-logo">CH</div>
         <div>
-          <h1 class="cxh-login-title">Codex Hub · 单客户端反代中心</h1>
-          <p class="cxh-login-sub">单实例客户端仿真 · 独立住宅代理 · 双层密钥隔离</p>
+          <h1 class="cxh-login-title">{{ t('app.serviceBadge') }}</h1>
+          <p class="cxh-login-sub">{{ t('login.subtitle') }}</p>
         </div>
       </div>
 
@@ -61,25 +72,26 @@ async function handleLogin() {
         ref="formRef"
         :model="form"
         :rules="rules"
+        :validate-on-rule-change="false"
         label-position="top"
         size="large"
         @submit.prevent="handleLogin"
       >
-        <el-form-item label="管理员用户名" prop="username">
+        <el-form-item :label="t('login.usernameLabel')" prop="username">
           <el-input
             v-model="form.username"
-            placeholder="请输入管理员用户名"
+            :placeholder="t('login.usernamePlaceholder')"
             :prefix-icon="User"
             autocomplete="username"
           />
         </el-form-item>
 
-        <el-form-item label="管理员密码" prop="password">
+        <el-form-item :label="t('login.passwordLabel')" prop="password">
           <el-input
             v-model="form.password"
             type="password"
             show-password
-            placeholder="请输入登录密码"
+            :placeholder="t('login.passwordPlaceholder')"
             :prefix-icon="Lock"
             autocomplete="current-password"
             @keyup.enter="handleLogin"
@@ -93,7 +105,7 @@ async function handleLogin() {
           :loading="submitting"
           @click="handleLogin"
         >
-          登录管理控制台
+          {{ t('login.submitButton') }}
         </el-button>
       </el-form>
     </div>
@@ -102,21 +114,29 @@ async function handleLogin() {
 
 <style scoped>
 .cxh-login-page {
+  position: relative;
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: radial-gradient(circle at 20% 20%, #1e293b 0%, #0f172a 75%);
+  background: var(--cxh-login-bg);
+}
+
+.cxh-login-prefs {
+  position: absolute;
+  top: 20px;
+  right: 24px;
 }
 
 .cxh-login-card {
   width: 100%;
   max-width: 430px;
-  background: #ffffff;
+  background: var(--cxh-surface);
+  border: 1px solid var(--cxh-border);
   border-radius: 14px;
   padding: 34px 32px 30px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.36);
+  box-shadow: var(--cxh-login-shadow);
 }
 
 .cxh-login-brand {
@@ -130,8 +150,8 @@ async function handleLogin() {
   width: 44px;
   height: 44px;
   border-radius: 11px;
-  background: linear-gradient(135deg, #2563eb, #38bdf8);
-  color: #ffffff;
+  background: linear-gradient(135deg, var(--cxh-accent), var(--cxh-accent-glow));
+  color: var(--cxh-on-accent);
   font-weight: 700;
   font-size: 16px;
   display: flex;
@@ -144,13 +164,13 @@ async function handleLogin() {
   margin: 0;
   font-size: 18px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--cxh-text);
 }
 
 .cxh-login-sub {
   margin: 4px 0 0;
   font-size: 12px;
-  color: #64748b;
+  color: var(--cxh-muted);
 }
 
 .cxh-login-btn {

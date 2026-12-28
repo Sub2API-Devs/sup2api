@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { setLocale } from '@/composables/usePreferences'
 import { apiRequest } from './client'
 import {
   DEFAULT_HUB_SETTINGS,
@@ -19,7 +20,6 @@ const mockedApiRequest = vi.mocked(apiRequest)
 describe('hub settings normalization and serialization', () => {
   beforeEach(() => {
     mockedApiRequest.mockReset()
-    setLocale('zh')
   })
 
   it('strips read-only configured_*, default_*, and native_websocket keys in normalizeHubSettings', () => {
@@ -93,10 +93,10 @@ describe('hub settings normalization and serialization', () => {
     const rawGetResponse = {
       originator: 'Codex CLI',
       default_originator: 'Codex CLI',
-      configured_originator: '',
+      configured_originator: 'Codex CLI',
       user_agent: 'Codex CLI/0.180.0 (Linux; x86_64) xterm',
       default_user_agent: 'Codex CLI/0.180.0 (Linux; x86_64) xterm',
-      configured_user_agent: '',
+      configured_user_agent: 'Codex CLI/0.180.0 (Linux; x86_64) xterm',
       telemetry_enabled: true,
       native_websocket: true,
       native_websocket_enabled: true,
@@ -175,15 +175,64 @@ describe('hub settings normalization and serialization', () => {
     expect(saved).not.toHaveProperty('configured_originator')
   })
 
-  it('localizes unnamed management API key fallback according to active locale', async () => {
-    mockedApiRequest.mockResolvedValue([{ id: 1, key_prefix: 'cxh_adm_1' }, { id: 2, name: '' }])
+  it('covers exactly the fields of the server SettingsRules', async () => {
+    const goSource = readFileSync(resolve(process.cwd(), '../internal/engine/persona/agent.go'), 'utf8')
+    const rules = /var SettingsRules = fieldcheck\.Fields\{\n([\s\S]*?)\n\}/.exec(goSource)?.[1] ?? ''
+    const serverFields = [...rules.matchAll(/^\s*"(\w+)":/gm)].map((m) => m[1]).sort()
+    expect(serverFields).toHaveLength(14)
 
-    setLocale('zh')
-    const zhKeys = await fetchManagementApiKeys()
-    expect(zhKeys.map((k) => k.name)).toEqual(['未命名密钥', '未命名密钥'])
+    mockedApiRequest.mockResolvedValueOnce({})
+    await saveHubSettings({
+      ...DEFAULT_HUB_SETTINGS,
+      session_pool_size: 0,
+      session_ttl_minutes: 600,
+      turn_pool_size: 0,
+      turn_ttl_minutes: 300
+    })
+    const sent = (mockedApiRequest.mock.calls[0][1] as { body: Record<string, unknown> }).body
+    expect(Object.keys(sent).sort()).toEqual(serverFields)
+    expect(sent.session_pool_size).toBe(0)
+    expect(sent.turn_pool_size).toBe(0)
+  })
 
-    setLocale('en')
-    const enKeys = await fetchManagementApiKeys()
-    expect(enKeys.map((k) => k.name)).toEqual(['Unnamed Key', 'Unnamed Key'])
+  it('sends deliberately cleared identity fields as empty strings', async () => {
+    mockedApiRequest.mockResolvedValueOnce({})
+    await saveHubSettings({ ...DEFAULT_HUB_SETTINGS, originator: '', user_agent: '' })
+    expect(mockedApiRequest.mock.calls[0][1]).toMatchObject({
+      body: { originator: '', user_agent: '' }
+    })
+    expect(normalizeHubSettings({ originator: '', user_agent: '' })).toMatchObject({
+      originator: '',
+      user_agent: ''
+    })
+  })
+
+  it.each([
+    ['an untouched identity unset', '', ''],
+    ['a customized identity', 'codex-tui', 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color'],
+    ['a partly customized identity', '', 'custom-agent/1.0']
+  ])('keeps %s across load and save', async (_name, originator, userAgent) => {
+    mockedApiRequest.mockResolvedValue({
+      originator: originator || 'Codex Desktop',
+      default_originator: originator || 'Codex Desktop',
+      configured_originator: originator,
+      user_agent: userAgent || 'Codex Desktop/0.180.0 (default)',
+      default_user_agent: userAgent || 'Codex Desktop/0.180.0 (default)',
+      configured_user_agent: userAgent
+    })
+    const loaded = await fetchHubSettings()
+    expect(loaded.fallback_originator).toBe(originator ? undefined : 'Codex Desktop')
+    expect(loaded.fallback_user_agent).toBe(userAgent ? undefined : 'Codex Desktop/0.180.0 (default)')
+
+    const saved = await saveHubSettings(loaded)
+    const { body } = mockedApiRequest.mock.calls[1][1] as { body: Record<string, unknown> }
+    expect(body).toMatchObject({ originator, user_agent: userAgent })
+    expect(Object.keys(body).filter((key) => /^(fallback|configured|default)_/.test(key))).toEqual([])
+    expect(saved).toEqual(loaded)
+  })
+
+  it('leaves unnamed management API keys empty so views can localize the fallback', async () => {
+    mockedApiRequest.mockResolvedValue([{ id: 1, key_prefix: 'cxh_adm_1' }, { id: 2, name: ' ' }])
+    expect((await fetchManagementApiKeys()).map((k) => k.name)).toEqual(['', ''])
   })
 })

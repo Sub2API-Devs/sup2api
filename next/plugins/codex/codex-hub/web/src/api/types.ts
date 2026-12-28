@@ -196,8 +196,12 @@ export interface CreateApiKeyResult {
 }
 
 export interface HubSettings {
+  /** Identity the user configured; empty follows the built-in default. */
   originator: string
   user_agent: string
+  /** Display only: values in effect while the matching field above is empty. */
+  fallback_originator?: string
+  fallback_user_agent?: string
   telemetry_enabled: boolean
   native_websocket_enabled: boolean
   ws_max_connections: number

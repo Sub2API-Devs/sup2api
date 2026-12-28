@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import {
@@ -12,7 +12,8 @@ import { useCurrentUser } from '@/api/client'
 import type { GptAccount } from '@/api/types'
 import { useAutoRefreshSubscription } from '@/composables/useAutoRefresh'
 import { createHubStore } from '@/stores/hub'
-import { PLAN_FILTER_OPTIONS } from '@/utils/format'
+import { localizeBilingualMessage, usePreferences } from '@/composables/usePreferences'
+import { ACCOUNT_STATUSES, formatStatusMeta, getPlanFilterOptions } from '@/utils/format'
 import AccountOverviewCards from '@/components/AccountOverviewCards.vue'
 import AccountsTable from '@/components/AccountsTable.vue'
 import AccountAuthDialog from '@/components/AccountAuthDialog.vue'
@@ -20,6 +21,7 @@ import AccountEditDialog from '@/components/AccountEditDialog.vue'
 import AccountModelTestDialog from '@/components/AccountModelTestDialog.vue'
 import AccountKeyResultBox from '@/components/AccountKeyResultBox.vue'
 
+const { t } = usePreferences()
 const { isViewer } = useCurrentUser()
 const {
   loading,
@@ -36,6 +38,12 @@ const {
   rotateKey
 } = createHubStore()
 const batchRefreshing = ref(false)
+
+const planFilterOptions = computed(() => getPlanFilterOptions())
+const statusFilterOptions = computed(() => [
+  { value: 'all', label: t('status.all') },
+  ...ACCOUNT_STATUSES.map((value) => ({ value, label: formatStatusMeta(value).label }))
+])
 
 const authDialogVisible = ref(false)
 const reauthTarget = ref<GptAccount | null>(null)
@@ -83,7 +91,7 @@ async function handleBatchRefresh() {
       await Promise.allSettled(accounts.value.map((acc) => refreshAccountUsage(acc.id, true)))
     }
     await loadDashboard(true)
-    ElMessage.success(`已完成 ${accounts.value.length} 个账号状态与配额刷新`)
+    ElMessage.success(t('accounts.batchRefreshedToast', { count: accounts.value.length }))
   } finally {
     batchRefreshing.value = false
   }
@@ -94,13 +102,18 @@ async function handleTestAccount(row: GptAccount) {
   busyMap[key] = true
   try {
     const res = await testAccountLiveness(row.id)
-    const modelTag = res.response_model || res.model ? ` [${res.response_model || res.model}]` : ''
-    const latency = typeof res.latency_ms === 'number' ? ` · ${res.latency_ms} ms` : ''
-    const detail = res.output_text || res.message
+    const model = res.response_model || res.model
+    const detail = res.output_text || localizeBilingualMessage(res.message ?? '')
+    const params = {
+      id: row.id,
+      model: model ? ` [${model}]` : '',
+      latency: typeof res.latency_ms === 'number' ? ` · ${res.latency_ms} ms` : '',
+      detail: detail ? ` (${detail})` : ''
+    }
     if (res.ok) {
-      ElMessage.success(`账号 #${row.id} 快速测活正常${modelTag}${latency}${detail ? ` (${detail})` : ''}`)
+      ElMessage.success(t('accounts.quickTestOkToast', params))
     } else {
-      ElMessage.warning(`账号 #${row.id} 快速测活异常${modelTag}${latency}${detail ? `：${detail}` : ''}`)
+      ElMessage.warning(t('accounts.quickTestWarnToast', params))
     }
     await loadDashboard(true)
   } catch {
@@ -115,7 +128,7 @@ async function handleRefreshUsage(row: GptAccount) {
   busyMap[key] = true
   try {
     await refreshAccountUsage(row.id)
-    ElMessage.success(`已刷新账号 #${row.id} 配额与重置卡快照`)
+    ElMessage.success(t('accounts.usageRefreshedToast', { id: row.id }))
     await loadDashboard(true)
   } catch {
     // Handled by apiRequest
@@ -126,9 +139,9 @@ async function handleRefreshUsage(row: GptAccount) {
 
 async function handleRotateKey(row: GptAccount) {
   const confirmed = await ElMessageBox.confirm(
-    `轮换账号 #${row.id} (${row.email || row.name}) 的单号 API Key 后，旧的 cxh_ak_... 将立即失效，需同步更新到 sup2api 账号凭证。确认继续？`,
-    '轮换单账号 API Key',
-    { type: 'warning', confirmButtonText: '确认轮换', cancelButtonText: '取消' }
+    t('accounts.rotateConfirmBody', { id: row.id, name: row.email || row.name }),
+    t('accounts.rotateConfirmTitle'),
+    { type: 'warning', confirmButtonText: t('accounts.rotateConfirmOk'), cancelButtonText: t('common.cancel') }
   ).catch(() => false)
   if (!confirmed) return
 
@@ -142,15 +155,20 @@ async function handleRotateKey(row: GptAccount) {
 async function handleConsumeReset(row: GptAccount) {
   const usageDesc = `5h: ${row.quota_5h_percent ?? '—'}% / 7d: ${row.quota_7d_percent ?? '—'}%`
   const confirmed = await ElMessageBox.confirm(
-    `将核销账号 #${row.id} (${row.email || row.name}) 的 1 张官方重置卡（当前剩余 ${row.reset_credits_available} 张，用量 ${usageDesc}），立即清零用量窗口并轮换本地会话槽。操作不可撤销，是否继续？`,
-    '使用官方重置卡',
-    { type: 'warning', confirmButtonText: '立即核销重置', cancelButtonText: '取消' }
+    t('accounts.resetConfirmBody', {
+      id: row.id,
+      name: row.email || row.name,
+      remaining: row.reset_credits_available,
+      usage: usageDesc
+    }),
+    t('accounts.resetConfirmTitle'),
+    { type: 'warning', confirmButtonText: t('accounts.resetConfirmOk'), cancelButtonText: t('common.cancel') }
   ).catch(() => false)
   if (!confirmed) return
 
   try {
     const res = await consumeAccountResetCredit(row.id)
-    ElMessage.success(res.message || `已核销重置卡，清零 ${res.windows_reset} 个用量窗口`)
+    ElMessage.success(t('accounts.resetSuccessToast', { count: res.windows_reset }))
     await loadDashboard(true)
   } catch {
     // Handled by apiRequest
@@ -159,15 +177,15 @@ async function handleConsumeReset(row: GptAccount) {
 
 async function handleDeleteAccount(row: GptAccount) {
   const confirmed = await ElMessageBox.confirm(
-    `确定永久删除账号 #${row.id} (${row.email || row.name}) 及其绑定的单号 API Key 吗？`,
-    '删除账号确认',
-    { type: 'error', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    t('accounts.deleteConfirmBody', { id: row.id, name: row.email || row.name }),
+    t('accounts.deleteConfirmTitle'),
+    { type: 'error', confirmButtonText: t('accounts.deleteConfirmOk'), cancelButtonText: t('common.cancel') }
   ).catch(() => false)
   if (!confirmed) return
 
   try {
     await deleteAccount(row.id)
-    ElMessage.success(`账号 #${row.id} 已删除`)
+    ElMessage.success(t('accounts.deletedToast', { id: row.id }))
     await loadDashboard(true)
   } catch {
     // Handled by apiRequest
@@ -179,20 +197,20 @@ async function handleDeleteAccount(row: GptAccount) {
   <div>
     <div class="cxh-page-header">
       <div>
-        <h2 class="cxh-page-title">账号状态大盘</h2>
+        <h2 class="cxh-page-title">{{ t('accounts.title') }}</h2>
         <p class="cxh-page-subtitle">
-          集中托管 GPT 真实凭证、独立住宅代理与 0.180.0 遥测驻留会话，向 sup2api 签发单账号隔离密钥
+          {{ t('accounts.subtitle') }}
         </p>
       </div>
       <div class="cxh-header-actions">
         <el-button :icon="Connection" :disabled="isViewer" @click="openBatchModelTestDialog">
-          批量测模型
+          {{ t('accounts.batchTestBtn') }}
         </el-button>
         <el-button :icon="Refresh" :loading="batchRefreshing" :disabled="isViewer" @click="handleBatchRefresh">
-          批量刷新
+          {{ t('accounts.batchRefreshBtn') }}
         </el-button>
         <el-button type="primary" :icon="Plus" :disabled="isViewer" @click="openCreateDialog">
-          + 新建 / 授权账号
+          {{ t('accounts.createBtn') }}
         </el-button>
       </div>
     </div>
@@ -203,7 +221,7 @@ async function handleDeleteAccount(row: GptAccount) {
       <div class="cxh-toolbar">
         <el-input
           v-model="filters.search"
-          placeholder="搜索名称 / 邮箱 / ChatGPT Account ID"
+          :placeholder="t('accounts.searchPlaceholder')"
           :prefix-icon="Search"
           clearable
           style="width: 280px"
@@ -212,24 +230,24 @@ async function handleDeleteAccount(row: GptAccount) {
         />
 
         <el-select v-model="filters.status" style="width: 155px" @change="handleFilterChange">
-          <el-option label="全部状态" value="all" />
-          <el-option label="启用 (active)" value="active" />
-          <el-option label="限流中 (rate_limited)" value="rate_limited" />
-          <el-option label="凭证失效 (auth_expired)" value="auth_expired" />
-          <el-option label="异常 (error)" value="error" />
-          <el-option label="已禁用 (disabled)" value="disabled" />
-        </el-select>
-
-        <el-select v-model="filters.plan_type" style="width: 150px" @change="handleFilterChange">
           <el-option
-            v-for="opt in PLAN_FILTER_OPTIONS"
+            v-for="opt in statusFilterOptions"
             :key="opt.value"
             :label="opt.label"
             :value="opt.value"
           />
         </el-select>
 
-        <el-button type="primary" plain @click="handleFilterChange">查询</el-button>
+        <el-select v-model="filters.plan_type" style="width: 150px" @change="handleFilterChange">
+          <el-option
+            v-for="opt in planFilterOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+
+        <el-button type="primary" plain @click="handleFilterChange">{{ t('common.search') }}</el-button>
       </div>
 
       <AccountsTable
@@ -279,14 +297,14 @@ async function handleDeleteAccount(row: GptAccount) {
       @completed="() => loadDashboard(true)"
     />
 
-    <el-dialog v-model="rotatedKeyDialog.visible" title="单账号 API Key 已轮换" width="560px">
+    <el-dialog v-model="rotatedKeyDialog.visible" :title="t('accounts.rotatedDialogTitle')" width="560px">
       <AccountKeyResultBox
-        title="已签发新的单账号 API Key（旧密钥已作废）"
+        :title="t('accounts.rotatedBoxTitle')"
         :account="rotatedKeyDialog.account"
         :account-api-key="rotatedKeyDialog.apiKey"
       />
       <template #footer>
-        <el-button type="primary" @click="closeRotatedKeyDialog">我已复制，关闭</el-button>
+        <el-button type="primary" @click="closeRotatedKeyDialog">{{ t('common.copiedCloseBtn') }}</el-button>
       </template>
     </el-dialog>
   </div>
