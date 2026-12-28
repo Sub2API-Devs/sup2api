@@ -518,7 +518,7 @@ func TestCodexRealHubZeroMiddleMockE2E(t *testing.T) {
 	}
 
 	api.mustOK(http.MethodPost, "/prices", map[string]any{
-		"model": "gpt-5.4", "mode": "expression", "expression": "p*2 + c*10", "note": "real hub e2e",
+		"model": "gpt-6-sol", "mode": "expression", "expression": "p*2 + c*10", "note": "real hub e2e",
 	})
 	api.mustOK(http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", adminID), map[string]any{
 		"amount": "100", "credit": true, "note": "seed",
@@ -544,7 +544,7 @@ func TestCodexRealHubZeroMiddleMockE2E(t *testing.T) {
 
 	// 2. Bare /v1/chat/completions (stream: false) -> sup2api converter -> codex 0.9.0 -> real codex-hub -> Mock OpenAI.
 	ccCode, _, ccBody := gwPost("/v1/chat/completions", map[string]any{
-		"model":  "gpt-5.4",
+		"model":  "gpt-6-sol",
 		"stream": false,
 		"messages": []map[string]any{
 			{"role": "user", "content": "hello real 4-process pipeline"},
@@ -574,7 +574,7 @@ func TestCodexRealHubZeroMiddleMockE2E(t *testing.T) {
 	//    X-Codex-Hub-WS-Init pre-101 handshake -> real codex-hub -> Mock OpenAI WS.
 	wsCompleted := runResponsesWSTurn(t, node.baseURL, gwKey, map[string]any{
 		"type":         "response.create",
-		"model":        "gpt-5.4",
+		"model":        "gpt-6-sol",
 		"service_tier": "fast",
 		"reasoning":    map[string]any{"effort": "high"},
 		"input": []map[string]any{
@@ -611,7 +611,7 @@ func TestCodexRealHubZeroMiddleMockE2E(t *testing.T) {
 		t.Errorf("expected reasoning_effort=high on both 101 handshake (%s) and Frame #1 (%s)",
 			hsTurnMeta.Raw, f1TurnMeta.Raw)
 	}
-	// codex-rs 0.180.0 canonicalizes client service_tier="fast" to "priority" (model=gpt-5.4;tier=priority).
+	// codex-rs 0.180.0 canonicalizes client service_tier="fast" to "priority" (model=gpt-6-sol;tier=priority).
 	if !strings.Contains(hsRoutingHint, ";tier=priority") && !strings.Contains(hsRoutingHint, ";tier=fast") {
 		t.Errorf("expected x-codex-routing-hint to carry fast/priority tier suffix, got %q", hsRoutingHint)
 	}
@@ -635,7 +635,7 @@ func TestCodexRealHubZeroMiddleMockE2E(t *testing.T) {
 
 	// Confirm codex-hub directly rejects deleted account's cxh_ak_ key with 401 invalid_api_key
 	// (cascade-deleted api_keys + evicted key cache) or 404 account_not_found, and admin key + X-Codex-Hub-Account-Id returns 404 account_not_found.
-	probeDelReq, _ := http.NewRequest(http.MethodPost, realHub.baseURL+"/v1/responses", strings.NewReader(`{"model":"gpt-5.4","input":"ping"}`))
+	probeDelReq, _ := http.NewRequest(http.MethodPost, realHub.baseURL+"/v1/responses", strings.NewReader(`{"model":"gpt-6-sol","input":"ping"}`))
 	probeDelReq.Header.Set("Authorization", "Bearer "+akPrimary)
 	probeDelReq.Header.Set("Content-Type", "application/json")
 	probeDelResp, err := node.cli.Do(probeDelReq)
@@ -651,7 +651,7 @@ func TestCodexRealHubZeroMiddleMockE2E(t *testing.T) {
 		t.Fatalf("expected codex-hub 401 invalid_api_key or 404 account_not_found for deleted key, got HTTP %d: %s", probeDelResp.StatusCode, probeDelBody)
 	}
 
-	probeAdmDelReq, _ := http.NewRequest(http.MethodPost, realHub.baseURL+"/v1/responses", strings.NewReader(`{"model":"gpt-5.4","input":"ping"}`))
+	probeAdmDelReq, _ := http.NewRequest(http.MethodPost, realHub.baseURL+"/v1/responses", strings.NewReader(`{"model":"gpt-6-sol","input":"ping"}`))
 	probeAdmDelReq.Header.Set("Authorization", "Bearer "+realHub.adminKey)
 	probeAdmDelReq.Header.Set("X-Codex-Hub-Account-Id", strconv.FormatInt(remotePrimaryID, 10))
 	probeAdmDelReq.Header.Set("Content-Type", "application/json")
@@ -666,7 +666,7 @@ func TestCodexRealHubZeroMiddleMockE2E(t *testing.T) {
 	}
 
 	foCode, _, foBody := gwPost("/v1/responses", map[string]any{
-		"model":  "gpt-5.4",
+		"model":  "gpt-6-sol",
 		"input":  "seamless failover after hub deletion",
 		"stream": false,
 	})
