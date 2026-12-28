@@ -201,25 +201,43 @@ func writeWSErrorWithTypeAndClose(ctx context.Context, conn *websocket.Conn, htt
 	return writeWSErrorShieldedAndClose(ctx, conn, httpStatus, errType, code, message, false)
 }
 
-func writeWSErrorShieldedAndClose(ctx context.Context, conn *websocket.Conn, httpStatus int, errType, code, message string, shield429 bool) error {
+type wsErrorEvent struct {
+	status    int
+	errType   string
+	code      string
+	message   string
+	param     string // omitted when empty
+	shield429 bool
+}
+
+// writeWSErrorEvent sends an error event and leaves the connection open. A failed
+// write closes the connection; the next read reports it.
+func writeWSErrorEvent(ctx context.Context, conn *websocket.Conn, ev wsErrorEvent) {
 	errObj := map[string]any{
-		"type":    errType,
-		"code":    code,
-		"message": message,
+		"type":    ev.errType,
+		"code":    ev.code,
+		"message": ev.message,
+	}
+	if ev.param != "" {
+		errObj["param"] = ev.param
 	}
 	doc := map[string]any{
 		"type":   "error",
-		"status": httpStatus,
+		"status": ev.status,
 		"error":  errObj,
 	}
-	if shield429 {
+	if ev.shield429 {
 		doc[wsRateLimitShieldField] = engine.RateLimitShieldAutoReset
 		errObj[wsRateLimitShieldField] = engine.RateLimitShieldAutoReset
 	}
 	frame, _ := json.Marshal(doc)
-	writeCtx, writeCancel := context.WithTimeout(ctx, wsDownstreamWriteTimeout)
+	writeCtx, cancel := context.WithTimeout(ctx, wsDownstreamWriteTimeout)
+	defer cancel()
 	_ = conn.Write(writeCtx, websocket.MessageText, frame)
-	writeCancel()
+}
+
+func writeWSErrorShieldedAndClose(ctx context.Context, conn *websocket.Conn, httpStatus int, errType, code, message string, shield429 bool) error {
+	writeWSErrorEvent(ctx, conn, wsErrorEvent{status: httpStatus, errType: errType, code: code, message: message, shield429: shield429})
 	return conn.Close(websocket.StatusPolicyViolation, "")
 }
 
