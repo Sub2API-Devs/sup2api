@@ -1,4 +1,3 @@
-import { t } from '@/composables/usePreferences'
 import { apiRequest } from './client'
 import type {
   AccountsPage,
@@ -284,7 +283,7 @@ export async function fetchManagementApiKeys(): Promise<ManagementApiKey[]> {
     const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
     return {
       id: num(r.id),
-      name: typeof r.name === 'string' && r.name.trim() ? r.name : t('common.unnamedKey'),
+      name: str(r.name).trim(),
       kind: str(r.kind, 'admin'),
       key_prefix: str(r.key_prefix),
       api_key: str(r.api_key || r.key),

@@ -2,7 +2,6 @@
 import { computed, ref, watch } from 'vue'
 import { usePreferences } from '@/composables/usePreferences'
 import {
-  CODEX_OFFICIAL_VERSION,
   OFFICIAL_CLIENT_PRESETS,
   detectClientPreset,
   findOfficialPreset,
@@ -35,7 +34,10 @@ watch(
   () => [props.originator, props.userAgent, props.allowInherit] as const,
   ([orig, ua, allowInherit]) => {
     const detected = detectClientPreset(orig, ua, allowInherit)
-    if (selectedPreset.value !== 'custom' || detected !== 'custom') {
+    // Without an "inherit" option, cleared custom inputs stay editable instead of
+    // jumping to a preset whose values were never applied.
+    const clearedCustom = selectedPreset.value === 'custom' && !allowInherit && !orig && !ua
+    if (!clearedCustom) {
       selectedPreset.value = detected
     }
   }
@@ -90,7 +92,7 @@ function onSelectPreset(val: ClientPresetKey) {
     </el-radio-group>
 
     <div v-if="selectedPreset === 'inherit'" class="cxh-identity-hint">
-      {{ t('identity.inheritHint', { version: CODEX_OFFICIAL_VERSION }) }}
+      {{ t('identity.inheritHint') }}
     </div>
 
     <div v-else-if="selectedPreset !== 'custom'" class="cxh-identity-preview">
