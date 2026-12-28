@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,11 +23,13 @@ import (
 func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testing.T) {
 	ctx := context.Background()
 	host, _ := newUnitHost(t, "node-e2e-h2")
-	curNow := time.Date(2026, 12, 28, 14, 0, 0, 0, time.UTC)
+	// Background workers read the clock while the test advances it.
+	var curMs atomic.Int64
+	curMs.Store(time.Date(2026, 12, 28, 14, 0, 0, 0, time.UTC).UnixMilli())
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:        func() time.Time { return curNow },
+		Clock:        func() time.Time { return time.UnixMilli(curMs.Load()).UTC() },
 		Settings:     func() *persona.Settings { return settings },
 		BridgeActive: func() bool { return true },
 	})
@@ -67,7 +70,7 @@ func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testin
 	}
 	b1, _ := up1.Build()
 
-	curNow = curNow.Add(5 * time.Millisecond)
+	curMs.Add(5)
 	up2, err := sim.SimulateUpstream(ctx, UpstreamInput{
 		Request: mkReq(sameTurn1), Account: acc, Credentials: creds, AccountID: 91, EmulateClient: true,
 	})
@@ -119,7 +122,7 @@ func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testin
 	// 2. Step 2 tool continuation of Stream 1 carries verifiedCmpFernet + unverified foreignCmpFernet & foreignArgFernet (without ForceSalted!):
 	//    - Must hit Stream 1's thr1, preserve turn1, and replay x-codex-turn-state="ts-stream1-done";
 	//    - Must keep verifiedCmpFernet while 100% stripping foreignCmpFernet and foreignArgFernet!
-	curNow = curNow.Add(50 * time.Millisecond)
+	curMs.Add(50)
 	step2ContBody := []byte(fmt.Sprintf(`{
 		"model": "gpt-6.3-astra",
 		"input": [
@@ -152,7 +155,7 @@ func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testin
 	}
 
 	// 3. Turn 2 follow-up user message ALSO hits Stream 1's thr1!
-	curNow = curNow.Add(50 * time.Millisecond)
+	curMs.Add(50)
 	turn2FollowupBody := []byte(`{
 		"model": "gpt-6.3-astra",
 		"input": [

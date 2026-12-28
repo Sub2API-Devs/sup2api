@@ -433,7 +433,7 @@
 
 - 顶层**不保留** `instructions`：非空字符串 `instructions` 转为 `input[0]` 的 `{"id":"msg_<uuidv5>","type":"message","role":"developer","content":[{"type":"input_text","text":...}]}`，空或空白 `instructions` 直接移除。
 - `input` 归一化：字符串 `input` 转为一条 `role: "user"` 消息数组（空白字符串转 `[]`）；数组项里 `role: "system"` 全部改为 `role: "developer"`，客户端自建的条目 `id` 同步重算/加盐。
-- `service_tier`：`"fast"` 映射为 `"priority"`，仅保留 `"auto"`、`"default"`、`"flex"`、`"priority"`，其余值删除；同步写入 `x-codex-routing-hint` 的 `;tier=<tier>`。
+- `service_tier`：按官方模型目录判断，不支持的等级返回 HTTP 400，不静默删除、不降级，规则见 §73。
 - `stream_options`：剥离 Codex 后端拒绝的 `include_usage` 等键，仅保留合法的 `reasoning_summary_delivery`（为空对象时整个删除）。
 - 不支持字段剥离：删除 `previous_response_id`、`generate`、`max_output_tokens`、`max_completion_tokens`、`temperature`、`top_p`、`frequency_penalty`、`presence_penalty`、`user`、`metadata`、`safety_identifier`、`truncation`、`prompt_cache_retention`、`stop_sequences`、`modalities`、`audio`、`prediction`、`logprobs`、`top_logprobs`、`n`、`response_format`、`seed`、`web_search_options`、`conversation`、`conversation_id`、`moderation`、`context_management`，并从 `client_metadata` 中剥离 `ws_request_header_*`、`x-codex-turn-state`（且绝不提升为请求头）、`x-openai-internal-codex-responses-lite`、`x-codex-ws-stream-request-start-ms`。
 - 固定、补齐与白名单安全的客户端元数据合并：写 `store: false`、`stream: true`、`tool_choice`（缺省 `"auto"`）、`parallel_tool_calls`（缺省 `false`）、`include`（确保包含 `"reasoning.encrypted_content"`）、`prompt_cache_key`（对齐官方 `PromptCacheKey::SessionDerived`）与 `client_metadata`：
@@ -1620,3 +1620,36 @@
 
 - OpenAI 上游在 ChatGPT 订阅账号的 Codex 通道下线 `gpt-5.6-sol`（返回 `HTTP 400: The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.`）。
 - `next/plugins/codex/manifest.json`（升至 `0.9.6`）将 `gpt-5.6-sol` 从 `codex_oauth` 与 `codex_device` 的 `defaultModels` 中移除（保留其余 12 个可用默认模型：`gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.5`、`gpt-image-2`），避免新建账号或按默认模型路由时将该模型分发至健康账号触发 `codex-model-unsupported` 失败策略；`codex-hub` Web 控制台测模型预设目录（`codex-hub/web/src/utils/models.ts` `OFFICIAL_CHAT_MODELS`）同步移除 `gpt-5.6-sol`。
+
+## 73. `codex-hub` 服务等级按官方模型目录校验（2026-12-28；只改 `codex-hub`，核心与 `codex` 插件代码不变）
+
+**依据**：官方 `rust-v0.180.0` 的 `ModelInfo::supports_service_tier`（`codex-rs/protocol/src/openai_models.rs`）：`flex` 总是支持，其他等级必须出现在该模型的 `service_tiers`（`codex-rs/models-manager/models.json`）。目录里 `gpt-daybreak-blue-latest`、`gpt-daybreak-red-latest` 没有声明任何等级，其余 13 个模型只声明 `priority`，没有模型声明 `ultrafast`。
+
+**唯一的数据源与判断函数**：每个模型支持的等级写在 `ModelProfile.ServiceTiers`（`wiredisguise/model_catalog.go`），预检查（`InspectInbound`）和整形（`ShapeRequest`）都调用 `ResolveServiceTier`（`wiredisguise/service_tier.go`）。以后官方目录给某个模型加了 `ultrafast`，只改该模型的 `ServiceTiers` 就会放行。
+
+| 请求里的 `service_tier` | 处理 |
+|---|---|
+| 缺省、`null`、空串、`default`、`auto` | 不发送 |
+| `flex` | 原样发送 |
+| `fast`、`priority` | 模型支持时发送 `priority`，否则 400 |
+| `ultrafast` 和其他字符串 | 目录声明了才发送，否则 400 |
+| 非字符串 | 400 |
+
+- 比较时忽略大小写和首尾空白。发送的等级同时写进请求体和 `x-codex-routing-hint`（`model=<model>;tier=<tier>`）。
+- Guardian 审查请求保持官方行为：不带等级，也不报错。
+- 目录外的旧模型和未知模型沿用各自 `ModelProfile` 的等级，`ultrafast` 一律 400。
+- 入站 `x-codex-routing-hint` 里的等级一律忽略。没有首帧可用的 WebSocket 握手只从这个头里取 `model` 段（`engine/ws_handshake_seed.go`）。
+
+**HTTP 400**：错误类型是 `RequestParamError`（gRPC `InvalidArgument`），消息只有英文，不经 `ensureBilingual`：
+
+```json
+{"error":{"message":"Model 'gpt-6-sol' does not support service_tier 'ultrafast'. Supported service tiers: priority (fast), flex.","type":"invalid_request_error","param":"service_tier","code":"unsupported_value"}}
+```
+
+类型不对时 `code` 是 `invalid_type`。判断在分配会话槽位和访问 Responses 上游之前完成，不写 `last_error`，不改账号状态。
+
+**WebSocket**：不支持的等级只拒绝这一轮，回一条 `{"type":"error","status":400,"error":{…}}` 事件（`error` 内容同上），连接保持打开，下一条 `response.create` 照常处理。
+
+- 上游已连接（后续轮次，或种子里看不出问题的首帧）：这一帧不发往上游，上一轮的 `x-codex-turn-state` 不受影响。
+- 上游未连接（直连首帧，或 `X-Codex-Hub-WS-Init` 里的等级不支持）：先完成与下游的升级，不连上游，由首个可以执行的轮次再建立上游连接。等待每一帧的时间受首帧超时限制。
+- `X-Codex-Hub-WS-Init` 的等级不支持时不以 HTTP 400 拒绝握手：核心启用失败策略后，握手被拒只会告诉客户端 `upstream returned HTTP 400`，原因会丢；`error` 事件则原样转给客户端，不换号、不冷却账号。
