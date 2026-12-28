@@ -144,6 +144,26 @@ describe('usePreferences composable', () => {
       '刷新令牌被拒绝，需重新授权: expired; code: x',
       'refresh token refused; authorize the account again: expired; code: x'
     ],
+    [
+      'refresh token refused (invalid_grant); authorize the account again / 刷新令牌被拒绝，需重新授权: token endpoint status 401 / 令牌端点返回状态 401: {"error": "invalid_grant"}',
+      '刷新令牌被拒绝，需重新授权: 令牌端点返回状态 401: {"error": "invalid_grant"}',
+      'refresh token refused (invalid_grant); authorize the account again: token endpoint status 401: {"error": "invalid_grant"}'
+    ],
+    [
+      'usage endpoint status 502 / 用量接口返回状态 502: 网关错误',
+      '用量接口返回状态 502: 网关错误',
+      'usage endpoint status 502: 网关错误'
+    ],
+    [
+      'model not available to this account / 账号无权使用该模型 (403)',
+      '账号无权使用该模型 (403)',
+      'model not available to this account (403)'
+    ],
+    [
+      're-login required (passkey/SSO strong session) / 需要重新登录（passkey/SSO 强会话）: upstream 403',
+      '需要重新登录（passkey/SSO 强会话）: upstream 403',
+      're-login required (passkey/SSO strong session): upstream 403'
+    ],
     // fieldcheck lists, with and without the SDK prefix.
     [
       'invalid configuration: ws_max_connections: ws_max_connections must be at least 1 / ws_max_connections 不能小于 1',
