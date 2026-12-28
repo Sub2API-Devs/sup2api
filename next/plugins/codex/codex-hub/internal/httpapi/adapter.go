@@ -310,12 +310,6 @@ func (a *ValkeyEngineAdapter) DeleteOAuthSession(ctx context.Context, kind, sess
 	return a.vk.DeleteOAuthSession(ctx, kind, sessionID)
 }
 
-// NormalizeSettingsJSON canonicalizes incoming settings JSON (mapping sup2api and UI
-// aliases and stripping read-only configured_* fields) before persona validation.
-func NormalizeSettingsJSON(raw []byte) []byte {
-	return engine.NormalizeSettingsJSON(raw)
-}
-
 // SyncSettingsFromStore loads persisted HubSettings from PostgreSQL and applies them to eng.
 func SyncSettingsFromStore(ctx context.Context, st *store.Store, eng *engine.Engine) error {
 	if st == nil || eng == nil {
@@ -325,5 +319,5 @@ func SyncSettingsFromStore(ctx context.Context, st *store.Store, eng *engine.Eng
 	if err != nil {
 		return err
 	}
-	return eng.UpdateSettings(ctx, NormalizeSettingsJSON(raw))
+	return eng.UpdateSettings(ctx, raw)
 }
