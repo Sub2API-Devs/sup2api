@@ -13,11 +13,18 @@
 - **核心 0.3.31 → 0.3.32**（CONTRACTS §178）：
   - **Anthropic `speed` 入站协议转换映射**：`sdk/irconv/canon` 解析 Anthropic `/v1/messages` 请求体时将 `"speed": "fast"` 映射为 IR `service_tier` 参数 `"priority"`，转换到所有 OpenAI 协议上游（`openai.chat`、`openai.responses`，含 `codex`、`openai` API Key、`newapi`/`sub2api` 等；`azure_openai` 照旧由插件侧过滤 `service_tier`，`codex-hub` 按模型能力表门控 `"priority"` 并在模型不支持时返回 400 英文错误）时出站写 `"service_tier": "priority"`；`"speed": "standard"` 或 `null` 不产生参数、不记损失，其他字符串记 `other:speed` 损失，非字符串按标量参数错误拒绝，单独携带 `anthropic-beta: fast-mode-*` 头不触发；同时携带 `service_tier`（`auto` / `standard_only`）时 `"speed": "fast"` 优先且与 JSON 键顺序无关；转往 `gemini.generate` 等非 OpenAI 协议按 `other:speed` 记损失，Anthropic 原生直通不经 IR 不受影响；价格表达式 `param()` 在转换前读客户端原始请求体，`/v1/messages` 快速模式加价可配 `param("speed") == "fast"`。
 
-### codex 0.9.7 与 codex-hub 管理台（未发布；无迁移，核心仍 0.3.31、`hostCompat` `>=0.3.31 <0.4.0` 与宿主权限不变）：设置文案改用“会话”表述、管理台设置保存修复、双语与亮暗主题
+### codex 0.9.7 与 codex-hub 管理台（未发布；无迁移，核心仍 0.3.31、`hostCompat` `>=0.3.31 <0.4.0` 与宿主权限不变）：设置文案改用“会话”表述、管理台设置保存修复、双语与亮暗主题、Fast / Ultra Fast 服务等级校验
 
 - **`codex` 0.9.6 → 0.9.7**（`PLUGIN-CODEX.md` 第 73 节）：插件设置页与插件说明改用“会话”表述：“客户端与会话池”、“客户端在线会话保持”，开关说明写明开启后账号在请求之间保持在线会话并在后台向上游上报客户端活动，关闭后立即停止后台上报，令牌续期等必要请求和正常转发不受影响。设置字段名、默认值和行为都不变。
 - **`codex-hub` 设置保存 400 修复**：把 `GET /api/v1/settings` 的响应改一项后整份 `PUT` 回去，不再因只读字段 `configured_originator` / `configured_user_agent` 返回 400；把 `originator`、`user_agent` 清空（恢复内置默认身份）时，请求里一并带回的 `default_*`、`configured_*` 不会再把旧值写回去。
 - **`codex-hub` 管理台双语与亮暗主题**：管理台支持中文、英文切换和亮色、暗色主题。
+- **⚠️ 行为变化：旧模型带 Fast 会从放行变为 400**：`gpt-5`、`gpt-5-*`、`gpt-5.1`–`gpt-5.4`、`o1`/`o3`/`o4`、`gpt-4`、`gpt-3.5` 等官方目录外的旧模型，请求里带 `service_tier: "fast"` 或 `"priority"` 以前会放行，现在返回 HTTP 400。升级前请检查客户端配置和参数覆盖：对这些模型去掉 `service_tier`，或换用支持 Fast 的模型。不带 `service_tier`，或值为 `auto`、`default`、`flex` 的请求不受影响。
+- **`codex-hub` 支持 Ultra Fast，并按模型校验服务等级**（`PLUGIN-CODEX.md` 第 74 节）：
+  - `gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6-astra`、`gpt-6.1-sol` 这 4 个模型可以使用 `service_tier: "ultrafast"`，其他模型返回 400。账号套餐能否使用由上游判断，本地不拦截。
+  - 模型不支持的等级、未知等级和非字符串的值，一律返回 HTTP 400 和英文错误说明（`param` 为 `service_tier`），不再静默删除后按标准速度执行。这类错误不会停用或冷却账号。
+  - WebSocket 上每一轮单独判断：等级不支持时只拒绝这一轮（返回 `status` 为 400 的 `error` 事件），连接不断开，下一轮可以继续使用。
+- **`codex-hub` WebSocket 握手模型名修复**：握手时还没有首帧、只能从 `x-codex-routing-hint` 取模型的连接，不再把后面的 `;tier=…` 一起当成模型名。
+- **`codex-hub` 遥测数据竞争修复**：后台遥测读取账号的代理指纹和安装 ID 时加锁，不再与账号信息更新同时读写。
 
 ### 核心 0.3.31 与 codex 0.9.6 / codex-hub（未发布；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：插件设置级上游白名单、生命周期直连请求、代理票据解析与外部单客户端反代服务 codex-hub Remote-SSOT 解耦
 
