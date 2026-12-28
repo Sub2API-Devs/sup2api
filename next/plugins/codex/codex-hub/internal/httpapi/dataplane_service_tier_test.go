@@ -405,3 +405,81 @@ func TestServiceTierUpstreamPlanRefusalLeavesAccountAlone(t *testing.T) {
 		})
 	}
 }
+
+// OpenAI's Ultrafast guide sets service_tier in each response.create event: every
+// frame is judged by its own body, never by the handshake or the frame before.
+func TestServiceTierUltrafastIsPerResponseCreate(t *testing.T) {
+	const (
+		user    = `[{"type":"message","role":"user","content":[{"type":"input_text","text":"one"}]}]`
+		tool    = `[{"type":"function_call_output","call_id":"call_1","output":"ok"}]`
+		next    = `[{"type":"message","role":"user","content":[{"type":"input_text","text":"two"}]}]`
+		ultra   = `,"service_tier":"ultrafast"`
+		prewarm = `,"generate":false`
+	)
+	steps := []struct{ name, input, extra, want string }{
+		{"prewarm", `[]`, prewarm + ultra, "ultrafast"},
+		{"first turn", user, ultra, "ultrafast"},
+		{"tool continuation", tool, ultra, "ultrafast"},
+		{"new turn", next, ultra, "ultrafast"},
+		{"turn without tier", next, "", ""},
+		{"tool continuation without tier", tool, "", ""},
+		{"prewarm without tier", `[]`, prewarm, ""},
+		{"tier again", next, ultra, "ultrafast"},
+		{"tool continuation again", tool, ultra, "ultrafast"},
+		{"standard speed", next, `,"service_tier":"default"`, ""},
+		{"prewarm again", `[]`, prewarm + ultra, "ultrafast"},
+	}
+	seeds := map[string]string{
+		"direct":           "",
+		"pre-init prewarm": `{"type":"response.create","model":%q,"service_tier":"ultrafast","generate":false,"has_turn_input":false}`,
+		"pre-init turn":    `{"type":"response.create","model":%q,"service_tier":"ultrafast","has_turn_input":true,"first_user_sample":"one"}`,
+	}
+	for entry, seed := range seeds {
+		t.Run(entry, func(t *testing.T) {
+			env := bootHubTestEnv(t)
+			_, ak := enableTierWS(t, env)
+			for n, model := range ultrafastModels {
+				encoded := seed
+				if seed != "" {
+					encoded = fmt.Sprintf(seed, model)
+				}
+				run := steps
+				if entry == "pre-init turn" {
+					run = steps[1:] // this handshake announces a turn, not a prewarm
+				}
+				c := dialTierWSModel(t, env, ak, encoded, model)
+				for _, step := range run {
+					c.send(fmt.Sprintf(`{"type":"response.create","model":%q,"input":%s%s}`, model, step.input, step.extra))
+					c.until("response.completed")
+				}
+				_ = c.conn.Close(websocket.StatusNormalClosure, "")
+				time.Sleep(50 * time.Millisecond)
+
+				frames, headers := env.upstream.recordedWSFrames()
+				if len(headers) != n+1 || headers[n].Get("x-codex-routing-hint") != "model="+model+";tier=ultrafast" {
+					t.Fatalf("%s: handshakes %d, last %v", model, len(headers), headers[len(headers)-1])
+				}
+				frames = frames[len(frames)-len(run):]
+				for i, step := range run {
+					root := gjson.ParseBytes(frames[i])
+					tier := root.Get("service_tier")
+					if root.Get("type").Str != "response.create" || root.Get("model").Str != model || tier.Str != step.want || tier.Exists() != (step.want != "") {
+						t.Fatalf("%s, %s: upstream frame %s", model, step.name, frames[i])
+					}
+					if root.Get("generate").Exists() != strings.Contains(step.extra, prewarm) {
+						t.Fatalf("%s, %s: generate changed: %s", model, step.name, frames[i])
+					}
+				}
+				if n == 0 {
+					for i := range min(4, len(run)) {
+						t.Logf("%s: %.420s", run[i].name, frames[i])
+					}
+				}
+			}
+			frames, _ := env.upstream.recordedWSFrames()
+			if want := len(ultrafastModels) * len(steps); entry != "pre-init turn" && len(frames) != want {
+				t.Fatalf("upstream frames = %d, want %d", len(frames), want)
+			}
+		})
+	}
+}

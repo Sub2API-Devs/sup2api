@@ -1654,6 +1654,7 @@
 
 **WebSocket**：不支持的等级只拒绝这一轮，回一条 `{"type":"error","status":400,"error":{…}}` 事件（`error` 内容同上），连接保持打开，下一条 `response.create` 照常处理。
 
+- 等级由每一条 `response.create` 自己的 `service_tier` 决定，不从握手或上一条继承：没带就按标准速度，再带就恢复。`generate: false` 的预热帧同样保留等级。
 - 上游已连接（后续轮次，或种子里看不出问题的首帧）：这一帧不发往上游，上一轮的 `x-codex-turn-state` 不受影响。
 - 上游未连接（直连首帧，或 `X-Codex-Hub-WS-Init` 里的等级不支持）：先完成与下游的升级，不连上游，由首个可以执行的轮次再建立上游连接。等待每一帧的时间受首帧超时限制。
 - `X-Codex-Hub-WS-Init` 的等级不支持时不以 HTTP 400 拒绝握手：核心启用失败策略后，握手被拒只会告诉客户端 `upstream returned HTTP 400`，原因会丢；`error` 事件则原样转给客户端，不换号、不冷却账号。
