@@ -85,6 +85,8 @@ export interface AuthCommonFields {
   originator?: string
   user_agent?: string
   account_id?: number
+  /** Re-authorization only: drop the saved identity; empty fields alone keep it. */
+  clear_client_identity?: boolean
 }
 
 export interface OAuthStartResponse {

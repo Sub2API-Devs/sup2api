@@ -9,7 +9,7 @@ import type {
   TestAccountPayload,
   TestAccountResult
 } from '@/api/types'
-import { formatPlanLabel, formatStatusMeta, planTagType } from '@/utils/format'
+import { formatAccountLabel, formatPlanLabel, formatStatusMeta, planTagType } from '@/utils/format'
 import { localizeBilingualMessage, usePreferences } from '@/composables/usePreferences'
 import {
   DEFAULT_TEST_MODEL,
@@ -73,8 +73,7 @@ const nativeTransportOptions = computed(() => getNativeTransportOptions())
 
 const dialogTitle = computed(() => {
   if (props.account) {
-    const label = props.account.email || props.account.name || `#${props.account.id}`
-    return t('modelTest.singleTitle', { id: props.account.id, name: label })
+    return t('modelTest.singleTitle', { id: props.account.id, name: formatAccountLabel(props.account) })
   }
   return t('modelTest.batchTitle')
 })
@@ -143,10 +142,9 @@ onBeforeUnmount(() => {
 const asProbe = (row: unknown): ProbeRow => row as ProbeRow
 
 function formatAccountOptionLabel(acc: GptAccount): string {
-  const title = acc.email || acc.name || acc.chatgpt_account_id || t('common.unnamedAccount')
   const plan = formatPlanLabel(acc.plan_type)
   const status = formatStatusMeta(acc.status).label
-  return `#${acc.id} ${title} (${plan} · ${status})`
+  return `#${acc.id} ${formatAccountLabel(acc)} (${plan} · ${status})`
 }
 
 function selectAllAccounts() {
@@ -340,7 +338,7 @@ function handleClose() {
       <div class="cxh-banner-primary">
         <span class="cxh-mono cxh-banner-id">#{{ account.id }}</span>
         <span class="cxh-banner-email">
-          {{ account.email || account.name || account.chatgpt_account_id || t('common.unnamedAccount') }}
+          {{ formatAccountLabel(account) }}
         </span>
         <el-tag size="small" :type="planTagType(account.plan_type)" effect="light">
           {{ formatPlanLabel(account.plan_type) }}

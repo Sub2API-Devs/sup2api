@@ -13,7 +13,7 @@ import type { GptAccount } from '@/api/types'
 import { useAutoRefreshSubscription } from '@/composables/useAutoRefresh'
 import { createHubStore } from '@/stores/hub'
 import { localizeBilingualMessage, usePreferences } from '@/composables/usePreferences'
-import { ACCOUNT_STATUSES, formatStatusMeta, getPlanFilterOptions } from '@/utils/format'
+import { ACCOUNT_STATUSES, formatAccountLabel, formatStatusMeta, getPlanFilterOptions } from '@/utils/format'
 import AccountOverviewCards from '@/components/AccountOverviewCards.vue'
 import AccountsTable from '@/components/AccountsTable.vue'
 import AccountAuthDialog from '@/components/AccountAuthDialog.vue'
@@ -88,11 +88,17 @@ function openBatchModelTestDialog() {
 async function handleBatchRefresh() {
   batchRefreshing.value = true
   try {
-    if (accounts.value.length > 0) {
-      await Promise.allSettled(accounts.value.map((acc) => refreshAccountUsage(acc.id, true)))
-    }
+    const results = await Promise.allSettled(
+      accounts.value.map((acc) => refreshAccountUsage(acc.id, true))
+    )
     await loadDashboard(true)
-    ElMessage.success(t('accounts.batchRefreshedToast', { count: accounts.value.length }))
+    const failed = results.filter((res) => res.status === 'rejected').length
+    const count = results.length - failed
+    if (failed > 0) {
+      ElMessage.warning(t('accounts.batchRefreshedPartialToast', { count, failed }))
+    } else {
+      ElMessage.success(t('accounts.batchRefreshedToast', { count }))
+    }
   } finally {
     batchRefreshing.value = false
   }
@@ -116,11 +122,11 @@ async function handleTestAccount(row: GptAccount) {
     } else {
       ElMessage.warning(t('accounts.quickTestWarnToast', params))
     }
-    await loadDashboard(true)
   } catch {
     // Handled by apiRequest
   } finally {
     busyMap[key] = false
+    await loadDashboard(true)
   }
 }
 
@@ -130,17 +136,18 @@ async function handleRefreshUsage(row: GptAccount) {
   try {
     await refreshAccountUsage(row.id)
     ElMessage.success(t('accounts.usageRefreshedToast', { id: row.id }))
-    await loadDashboard(true)
   } catch {
     // Handled by apiRequest
   } finally {
     busyMap[key] = false
+    // A failure can change the account status too (e.g. rejected upstream token).
+    await loadDashboard(true)
   }
 }
 
 async function handleRotateKey(row: GptAccount) {
   const confirmed = await ElMessageBox.confirm(
-    t('accounts.rotateConfirmBody', { id: row.id, name: row.email || row.name }),
+    t('accounts.rotateConfirmBody', { id: row.id, name: formatAccountLabel(row) }),
     t('accounts.rotateConfirmTitle'),
     { type: 'warning', confirmButtonText: t('accounts.rotateConfirmOk'), cancelButtonText: t('common.cancel') }
   ).catch(() => false)
@@ -158,7 +165,7 @@ async function handleConsumeReset(row: GptAccount) {
   const confirmed = await ElMessageBox.confirm(
     t('accounts.resetConfirmBody', {
       id: row.id,
-      name: row.email || row.name,
+      name: formatAccountLabel(row),
       remaining: row.reset_credits_available,
       usage: usageDesc
     }),
@@ -170,15 +177,16 @@ async function handleConsumeReset(row: GptAccount) {
   try {
     const res = await consumeAccountResetCredit(row.id)
     ElMessage.success(t('accounts.resetSuccessToast', { count: res.windows_reset }))
-    await loadDashboard(true)
   } catch {
     // Handled by apiRequest
+  } finally {
+    await loadDashboard(true)
   }
 }
 
 async function handleDeleteAccount(row: GptAccount) {
   const confirmed = await ElMessageBox.confirm(
-    t('accounts.deleteConfirmBody', { id: row.id, name: row.email || row.name }),
+    t('accounts.deleteConfirmBody', { id: row.id, name: formatAccountLabel(row) }),
     t('accounts.deleteConfirmTitle'),
     { type: 'error', confirmButtonText: t('accounts.deleteConfirmOk'), cancelButtonText: t('common.cancel') }
   ).catch(() => false)

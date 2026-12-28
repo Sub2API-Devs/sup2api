@@ -53,7 +53,11 @@ export function createHubStore() {
     apiKey: ''
   })
 
+  let latestRequest = 0
+
+  /** Loads the current page; a response superseded by a newer request is dropped. */
   async function loadDashboard(silent = false): Promise<void> {
+    const request = ++latestRequest
     if (!silent) {
       loading.value = true
       overviewLoading.value = true
@@ -65,6 +69,13 @@ export function createHubStore() {
         fetchOverview(silent),
         fetchAccounts(filters, silent)
       ])
+      if (request !== latestRequest) return
+      const lastPage = Math.max(1, Math.ceil(pageRes.total / filters.page_size))
+      if (pageRes.items.length === 0 && filters.page > lastPage) {
+        filters.page = lastPage
+        await loadDashboard(silent)
+        return
+      }
       stats.value = ov
       accounts.value = pageRes.items
       total.value = pageRes.total
@@ -72,8 +83,10 @@ export function createHubStore() {
     } catch {
       // Errors surfaced by apiRequest
     } finally {
-      loading.value = false
-      overviewLoading.value = false
+      if (request === latestRequest) {
+        loading.value = false
+        overviewLoading.value = false
+      }
     }
   }
 

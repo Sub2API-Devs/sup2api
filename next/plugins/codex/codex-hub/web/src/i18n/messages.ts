@@ -131,6 +131,7 @@ export const zh = {
     editCmd: '编辑配置',
     deleteCmd: '删除账号',
     batchRefreshedToast: '已完成 {count} 个账号状态与配额刷新',
+    batchRefreshedPartialToast: '已刷新 {count} 个账号，{failed} 个失败，请查看列表中的账号状态',
     quickTestOkToast: '账号 #{id} 快速测活正常{model}{latency}{detail}',
     quickTestWarnToast: '账号 #{id} 快速测活异常{model}{latency}{detail}',
     usageRefreshedToast: '已刷新账号 #{id} 配额与重置卡快照',
@@ -240,7 +241,7 @@ export const zh = {
     importRefreshLabel: 'Refresh Token（建议提供，用于自动续期）',
     importIdTokenLabel: 'ID Token（用于解析邮箱、ChatGPT 套餐与账单到期时间）',
     importSubmitBtn: '导入凭证并签发单号 Key',
-    importRequiredWarn: '请填写 access_token 或粘贴完整的 auth.json JSON 对象',
+    importRequiredWarn: '请填写 Access Token，或粘贴完整的 auth.json 内容',
     importSuccessToast: '凭证导入成功'
   },
   apiKeys: {
@@ -295,7 +296,7 @@ export const zh = {
     sec1Desc: '未单独覆盖身份的账号在发起 OAuth / 设备码授权、Responses 请求、测活、Token 刷新与用量查询时统一使用此身份。',
     sec2Title: '2. 客户端会话与连接',
     sessionKeepaliveTitle: '客户端在线会话保持',
-    sessionKeepaliveDesc: '开启（默认）后，账号在请求之间保持客户端在线会话，并在后台向上游上报客户端活动（使用事件与指标）；关闭后停止后台上报，令牌续期等必要请求和正常转发不受影响。',
+    sessionKeepaliveDesc: '开启（默认）后，账号在请求之间保持客户端在线会话，并在后台向上游上报客户端活动（使用事件与指标）；关闭后停止在线会话保持和后台上报，令牌续期等必要请求和正常转发不受影响。',
     nativeWsTitle: '原生 WebSocket 会话连接',
     nativeWsDesc: '开启后，/v1/responses 接受 WebSocket 连接，并以 WebSocket 连接上游，同一连接内可连续多轮对话。关闭后 WebSocket 连接会被拒绝，仅可使用 HTTP 流式请求。',
     wsMaxConnsLabel: '每账号上游 WebSocket 最大并发连接数',
@@ -501,6 +502,7 @@ export const en: MessageSchema = {
     editCmd: 'Edit Settings',
     deleteCmd: 'Delete Account',
     batchRefreshedToast: 'Refreshed status and quota for {count} account(s)',
+    batchRefreshedPartialToast: 'Refreshed {count} account(s); {failed} failed. Check their status in the list.',
     quickTestOkToast: 'Account #{id} liveness check passed{model}{latency}{detail}',
     quickTestWarnToast: 'Account #{id} liveness check failed{model}{latency}{detail}',
     usageRefreshedToast: 'Refreshed quota and reset snapshot for account #{id}',
@@ -610,7 +612,7 @@ export const en: MessageSchema = {
     importRefreshLabel: 'Refresh Token (recommended, enables automatic renewal)',
     importIdTokenLabel: 'ID Token (used to parse email, ChatGPT plan, and billing expiry)',
     importSubmitBtn: 'Import Credentials & Issue Key',
-    importRequiredWarn: 'Please provide an access_token or paste a complete auth.json object',
+    importRequiredWarn: 'Please enter an Access Token, or paste the full auth.json content',
     importSuccessToast: 'Credentials imported successfully'
   },
   apiKeys: {
@@ -665,7 +667,7 @@ export const en: MessageSchema = {
     sec1Desc: 'Accounts without a custom identity override use this preset across OAuth / device sign-in, Responses requests, liveness checks, token refresh, and quota queries.',
     sec2Title: '2. Client Sessions & Connections',
     sessionKeepaliveTitle: 'Keep Client Session Online',
-    sessionKeepaliveDesc: 'On (the default), each account keeps its client session online between requests and reports client activity (usage events and metrics) to the upstream in the background. Off, background reporting stops; essential requests such as token renewal and normal forwarding are not affected.',
+    sessionKeepaliveDesc: 'On (the default), each account keeps its client session online between requests and reports client activity (usage events and metrics) to the upstream in the background. Off, both the online session and background reporting stop; essential requests such as token renewal and normal forwarding are not affected.',
     nativeWsTitle: 'Native WebSocket Session Connections',
     nativeWsDesc: 'When on, /v1/responses accepts WebSocket connections and connects upstream over WebSocket, so multiple turns can share one connection. When off, WebSocket connections are rejected and only HTTP streaming requests work.',
     wsMaxConnsLabel: 'Max concurrent upstream WebSocket connections per account',

@@ -63,4 +63,9 @@ describe('i18n/messages', () => {
       )
     expect(offenders).toEqual([])
   })
+
+  it('names import fields the way their labels do', () => {
+    expect(zh.get('authDialog.importRequiredWarn')).not.toMatch(/[a-z]_[a-z]/)
+    expect(en.get('authDialog.importRequiredWarn')).not.toMatch(/[a-z]_[a-z]/)
+  })
 })
