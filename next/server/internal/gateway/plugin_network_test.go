@@ -145,3 +145,42 @@ func TestWebSocketHandshakeToBlockedHostFailsOver(t *testing.T) {
 		t.Fatalf("cooldowns %v disabled %v", e.accounts.cooldowns, e.accounts.disabled)
 	}
 }
+
+func TestRelayToSettingsUpstreamFieldsHost(t *testing.T) {
+	toLocalhost := func(raw string) string { return strings.Replace(raw, "127.0.0.1", "localhost", 1) }
+	x := newExtEnv(t)
+	blocked := &blockedHosts{}
+	x.gw.d.NetworkAccess = blocked
+
+	// Neither externalServices nor account upstreamFields declares localhost;
+	// only ui.settings.upstreamFields ("hub_base_url") does.
+	x.man.UI = &manifest.UI{
+		Settings: &manifest.Form{
+			Mode:           "native",
+			Component:      "Settings",
+			UpstreamFields: []string{"hub_base_url"},
+		},
+	}
+	x.env.gen.configs = map[string]string{
+		"anthropic": `{"hub_base_url":` + strconvQuote(toLocalhost(x.up.srv.URL)) + `}`,
+	}
+	x.plat.amend = func(_ *pluginv1.ExecuteRequest, out *pluginv1.UpstreamRequest) {
+		out.Url = toLocalhost(out.Url)
+	}
+
+	r := x.messages(body(testModel, false))
+	require.Equal(t, 200, r.status, string(r.body))
+	require.Len(t, x.up.all(), 1)
+
+	// Also verify host allowance for hub.example.com:18900 via allowHost directly.
+	x.env.gen.configs["anthropic"] = `{"hub_base_url":"https://hub.example.com:18900"}`
+	ce := core.CheckPluginUpstreamWithSettings(context.Background(), blocked, "anthropic", x.man,
+		core.PluginConfigJSON(x.env.gen, "anthropic"), "https://hub.example.com:18900/v1/messages", "apikey")
+	require.Nil(t, ce)
+
+	// Without the setting configured, localhost is refused as not allowed.
+	x.env.gen.configs["anthropic"] = `{}`
+	r = x.messages(body(testModel, false))
+	assert.GreaterOrEqual(t, r.status, 500, string(r.body))
+	assert.Len(t, x.up.all(), 1)
+}

@@ -3,36 +3,51 @@ package account
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-// cacheFillConcurrency bounds the read-through fills (and legacy renewals)
-// one LoadMany runs at a time.
-const cacheFillConcurrency = 8
+const (
+	// cacheFillConcurrency bounds legacy TTL-0 renewal swaps one LoadMany runs at a time.
+	cacheFillConcurrency = 8
+	// negativeMemoTTL bounds in-memory negative caching for unknown entries so
+	// empty records are never persisted to KV with TTL=0 while avoiding Hub storms.
+	negativeMemoTTL = 30 * time.Second
+)
+
+type cacheFillResult[T any] struct {
+	val     T
+	persist bool
+	negMemo bool
+}
 
 // accountCache is one plugin KV namespace holding one JSON value per account,
-// keyed by the account id. It is the only reader and writer of the codex
-// per-account caches (subscription, reset_count):
-//   - an entry never expires (TTL 0); it is replaced only by a newer value
-//     (Store) and removed with the account or its credentials (Delete);
-//   - LoadMany reads all ids in one batch call and returns a KV error to the
-//     caller instead of an empty answer; an entry that does not decode counts
-//     as missing and is logged;
-//   - with a fill function, LoadMany reads missing entries through it (at
-//     most cacheFillConcurrency at a time, one flight per account on this
-//     node) and writes them back with a compare-and-swap against what it
-//     read, so a concurrent Store is never overwritten;
-//   - entries written before codex 0.8.7 carried a TTL; LoadMany rewrites
-//     each once without one, under the same compare-and-swap rule.
+// keyed by the account id:
+//   - persisted entries never expire (TTL 0); empty/unknown fill results are
+//     kept only in a 30s in-memory negative memo instead of KV;
+//   - LoadMany reads all ids in one batch KV call and fills cold misses via a
+//     single batch fillMany function with per-account single-flight coalescing
+//     and compare-and-swap writes so concurrent Store calls are never clobbered.
 type accountCache[T any] struct {
-	svc  *Service
-	ns   string
-	fill func(ctx context.Context, id int64) (T, error)
+	svc      *Service
+	ns       string
+	ttl      time.Duration
+	isEmpty  func(T) bool
+	fillMany func(ctx context.Context, ids []int64) map[int64]cacheFillResult[T]
 
 	mu      sync.Mutex
 	flights map[int64]*cacheFlight[T]
+
+	negMu    sync.RWMutex
+	negUntil map[int64]time.Time
+}
+
+func (c *accountCache[T]) withTTL(d time.Duration) *accountCache[T] {
+	c.ttl = max(d, 0)
+	return c
 }
 
 type cacheFlight[T any] struct {
@@ -41,9 +56,6 @@ type cacheFlight[T any] struct {
 	ok   bool
 }
 
-// cacheJob is an entry LoadMany completes: a missing one to fill (prev is
-// nil when the key is absent, else the bytes that did not decode) or a legacy
-// one to rewrite without a TTL (have is set).
 type cacheJob[T any] struct {
 	id   int64
 	prev []byte
@@ -51,32 +63,115 @@ type cacheJob[T any] struct {
 	have bool
 }
 
-func newAccountCache[T any](svc *Service, ns string, fill func(context.Context, int64) (T, error)) *accountCache[T] {
-	return &accountCache[T]{svc: svc, ns: ns, fill: fill, flights: map[int64]*cacheFlight[T]{}}
+type flightWaiter[T any] struct {
+	id int64
+	fl *cacheFlight[T]
 }
 
-// Store replaces account id's entry with v, without expiry; a failure is logged.
+func newAccountCache[T any](svc *Service, ns string, fill func(context.Context, int64) (T, error)) *accountCache[T] {
+	return newAccountCacheWithBatchFill(svc, ns, nil, wrapSingleCacheFill(svc, ns, fill))
+}
+
+func wrapSingleCacheFill[T any](
+	svc *Service,
+	ns string,
+	fill func(context.Context, int64) (T, error),
+) func(context.Context, []int64) map[int64]cacheFillResult[T] {
+	if fill == nil {
+		return nil
+	}
+	return func(ctx context.Context, ids []int64) map[int64]cacheFillResult[T] {
+		return runSingleCacheFills(ctx, svc, ns, ids, fill)
+	}
+}
+
+func runSingleCacheFills[T any](
+	ctx context.Context,
+	svc *Service,
+	ns string,
+	ids []int64,
+	fill func(context.Context, int64) (T, error),
+) map[int64]cacheFillResult[T] {
+	res := make(map[int64]cacheFillResult[T], len(ids))
+	for _, id := range ids {
+		v, err := fill(ctx, id)
+		if err != nil {
+			svc.log().Warn("codex: fill the account cache", "namespace", ns, "account_id", id, "error", err.Error())
+			continue
+		}
+		res[id] = cacheFillResult[T]{val: v, persist: true}
+	}
+	return res
+}
+
+func newAccountCacheWithBatchFill[T any](
+	svc *Service,
+	ns string,
+	isEmpty func(T) bool,
+	fillMany func(context.Context, []int64) map[int64]cacheFillResult[T],
+) *accountCache[T] {
+	return &accountCache[T]{
+		svc:      svc,
+		ns:       ns,
+		isEmpty:  isEmpty,
+		fillMany: fillMany,
+		flights:  make(map[int64]*cacheFlight[T]),
+		negUntil: make(map[int64]time.Time),
+	}
+}
+
+// Store replaces account id's entry with v using c.ttl; a failure is logged.
 func (c *accountCache[T]) Store(ctx context.Context, id int64, v T) {
 	if id <= 0 {
 		return
 	}
+	c.clearNegMemo(id)
 	kv, err := c.svc.kv()
 	if err == nil {
-		err = kv.Set(ctx, c.ns, accountKey(id), encodeCacheEntry(v), 0)
+		err = kv.Set(ctx, c.ns, accountKey(id), encodeCacheEntry(v, c.ttl), c.ttl)
 	}
 	if err != nil {
 		c.svc.log().Warn("codex: write the account cache", "namespace", c.ns, "account_id", id, "error", err.Error())
 	}
 }
 
-// Delete removes account id's entry; a failure is logged.
+// Delete removes account id's entry and clears any negative memo.
 func (c *accountCache[T]) Delete(ctx context.Context, id int64) {
+	c.clearNegMemo(id)
 	c.svc.deleteEntry(ctx, c.ns, accountKey(id))
 }
 
+// ClearNegativeMemos drops all in-memory negative memos (e.g. after settings updates).
+func (c *accountCache[T]) ClearNegativeMemos() {
+	if c == nil {
+		return
+	}
+	c.negMu.Lock()
+	clear(c.negUntil)
+	c.negMu.Unlock()
+}
+
+func (c *accountCache[T]) isNegMemo(id int64, now time.Time) bool {
+	c.negMu.RLock()
+	until, ok := c.negUntil[id]
+	c.negMu.RUnlock()
+	return ok && now.Before(until)
+}
+
+func (c *accountCache[T]) setNegMemo(id int64, until time.Time) {
+	c.negMu.Lock()
+	c.negUntil[id] = until
+	c.negMu.Unlock()
+}
+
+func (c *accountCache[T]) clearNegMemo(id int64) {
+	c.negMu.Lock()
+	delete(c.negUntil, id)
+	c.negMu.Unlock()
+}
+
 // LoadMany returns the entries of ids keyed by account id string, filling
-// the missing ones when the cache has a fill function. Only reading the KV
-// fails it; a failed fill leaves its account out and is retried next time.
+// cold misses in one batched fillMany invocation.
 func (c *accountCache[T]) LoadMany(ctx context.Context, ids []int64) (map[string]T, error) {
 	out := make(map[string]T, len(ids))
 	if len(ids) == 0 {
@@ -95,95 +190,145 @@ func (c *accountCache[T]) LoadMany(ctx context.Context, ids []int64) (map[string
 		c.svc.log().Warn("codex: read the account cache", "namespace", c.ns, "accounts", len(ids), "error", err.Error())
 		return nil, err
 	}
-	var jobs []cacheJob[T]
+	now := c.svc.now()
+	var renewJobs, missJobs []cacheJob[T]
 	for i, v := range values {
-		if !v.Found {
-			jobs = append(jobs, cacheJob[T]{id: ids[i]})
-			continue
-		}
-		e, permanent, ok := c.decode(ids[i], v.Value)
-		switch {
-		case !ok:
-			jobs = append(jobs, cacheJob[T]{id: ids[i], prev: v.Value})
-		case !permanent:
-			jobs = append(jobs, cacheJob[T]{id: ids[i], prev: v.Value, v: e, have: true})
-			out[keys[i]] = e
-		default:
-			out[keys[i]] = e
-		}
+		c.classifyValue(ids[i], keys[i], v, now, out, &renewJobs, &missJobs)
 	}
-	c.complete(ctx, kv, jobs, out)
+	if len(renewJobs) > 0 {
+		c.completeRenewals(ctx, kv, renewJobs, out)
+	}
+	if len(missJobs) > 0 && c.fillMany != nil {
+		c.completeBatchFills(ctx, kv, missJobs, out)
+	}
 	return out, nil
 }
 
-// complete runs jobs with bounded concurrency and records their results in out.
-func (c *accountCache[T]) complete(ctx context.Context, kv pluginsdk.KV, jobs []cacheJob[T], out map[string]T) {
+func (c *accountCache[T]) classifyValue(
+	id int64,
+	key string,
+	v pluginsdk.KVValue,
+	now time.Time,
+	out map[string]T,
+	renewJobs, missJobs *[]cacheJob[T],
+) {
+	if !v.Found {
+		if !c.isNegMemo(id, now) {
+			*missJobs = append(*missJobs, cacheJob[T]{id: id})
+		}
+		return
+	}
+	e, permanent, ok := c.decode(id, v.Value)
+	switch {
+	case !ok || (c.isEmpty != nil && c.isEmpty(e)):
+		if !c.isNegMemo(id, now) {
+			*missJobs = append(*missJobs, cacheJob[T]{id: id, prev: v.Value})
+		}
+	case !permanent:
+		*renewJobs = append(*renewJobs, cacheJob[T]{id: id, prev: v.Value, v: e, have: true})
+		out[key] = e
+	default:
+		out[key] = e
+	}
+}
+
+func (c *accountCache[T]) completeRenewals(ctx context.Context, kv pluginsdk.KV, jobs []cacheJob[T], out map[string]T) {
 	var (
 		mu  sync.Mutex
 		wg  sync.WaitGroup
 		sem = make(chan struct{}, cacheFillConcurrency)
 	)
 	for _, j := range jobs {
-		if !j.have && c.fill == nil {
-			continue
-		}
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			var v T
-			var ok bool
-			if j.have {
-				v, ok = c.swap(ctx, kv, j.id, j.prev, j.v)
-			} else {
-				v, ok = c.fillOnce(ctx, kv, j)
-			}
+			v, ok := c.swap(ctx, kv, j.id, j.prev, j.v)
 			mu.Lock()
-			defer mu.Unlock()
 			if ok {
 				out[accountKey(j.id)] = v
 			} else {
 				delete(out, accountKey(j.id))
 			}
+			mu.Unlock()
 		})
 	}
 	wg.Wait()
 }
 
-// fillOnce fills j through c.fill, sharing one flight between the concurrent
-// loads of the same account on this node.
-func (c *accountCache[T]) fillOnce(ctx context.Context, kv pluginsdk.KV, j cacheJob[T]) (T, bool) {
-	c.mu.Lock()
-	if f := c.flights[j.id]; f != nil {
-		c.mu.Unlock()
-		<-f.done
-		return f.v, f.ok
+func (c *accountCache[T]) completeBatchFills(ctx context.Context, kv pluginsdk.KV, jobs []cacheJob[T], out map[string]T) {
+	leaders, leaderFlights, waiters := c.claimFlights(jobs)
+	if len(leaders) > 0 {
+		c.runLeaderBatch(ctx, kv, leaders, leaderFlights, out)
 	}
-	f := &cacheFlight[T]{done: make(chan struct{})}
-	c.flights[j.id] = f
-	c.mu.Unlock()
-	defer func() {
-		c.mu.Lock()
-		delete(c.flights, j.id)
-		c.mu.Unlock()
-		close(f.done)
-	}()
-	v, err := c.fill(ctx, j.id)
-	if err != nil {
-		c.svc.log().Warn("codex: fill the account cache", "namespace", c.ns, "account_id", j.id, "error", err.Error())
-		return f.v, false
+	for _, w := range waiters {
+		<-w.fl.done
+		if w.fl.ok {
+			out[accountKey(w.id)] = w.fl.v
+		}
 	}
-	f.v, f.ok = c.swap(ctx, kv, j.id, j.prev, v)
-	return f.v, f.ok
 }
 
-// swap writes v for account id, without expiry, only if the key still holds
-// prev (nil: absent). It returns the entry after the call: v, or the newer
-// value that made the condition fail; false when the key was deleted
-// meanwhile. When the write itself fails, v is returned and the next load
-// tries again.
+func (c *accountCache[T]) claimFlights(jobs []cacheJob[T]) ([]cacheJob[T], []*cacheFlight[T], []flightWaiter[T]) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var leaders []cacheJob[T]
+	var leaderFlights []*cacheFlight[T]
+	var waiters []flightWaiter[T]
+	for _, j := range jobs {
+		if existing := c.flights[j.id]; existing != nil {
+			waiters = append(waiters, flightWaiter[T]{id: j.id, fl: existing})
+			continue
+		}
+		fl := &cacheFlight[T]{done: make(chan struct{})}
+		c.flights[j.id] = fl
+		leaders = append(leaders, j)
+		leaderFlights = append(leaderFlights, fl)
+	}
+	return leaders, leaderFlights, waiters
+}
+
+func (c *accountCache[T]) runLeaderBatch(
+	ctx context.Context,
+	kv pluginsdk.KV,
+	leaders []cacheJob[T],
+	flights []*cacheFlight[T],
+	out map[string]T,
+) {
+	defer func() {
+		c.mu.Lock()
+		for i, j := range leaders {
+			delete(c.flights, j.id)
+			close(flights[i].done)
+		}
+		c.mu.Unlock()
+	}()
+
+	ids := make([]int64, len(leaders))
+	for i, j := range leaders {
+		ids[i] = j.id
+	}
+	filled := c.fillMany(ctx, ids)
+	negExpiry := c.svc.now().Add(negativeMemoTTL)
+	for i, j := range leaders {
+		res, ok := filled[j.id]
+		if !ok {
+			continue
+		}
+		if res.persist {
+			v, swapped := c.swap(ctx, kv, j.id, j.prev, res.val)
+			flights[i].v, flights[i].ok = v, swapped
+			if swapped {
+				out[accountKey(j.id)] = v
+			}
+		} else if res.negMemo {
+			c.setNegMemo(j.id, negExpiry)
+		}
+	}
+}
+
 func (c *accountCache[T]) swap(ctx context.Context, kv pluginsdk.KV, id int64, prev []byte, v T) (T, bool) {
 	r, err := pluginsdk.KVCompareAndSwap(ctx, kv, c.ns, accountKey(id), pluginsdk.KVCASRequest{
-		ExpectFound: prev != nil, Expect: prev, Value: encodeCacheEntry(v),
+		ExpectFound: prev != nil, Expect: prev, Value: encodeCacheEntry(v, c.ttl), TTL: c.ttl,
 	})
 	if err != nil {
 		c.svc.log().Warn("codex: write the account cache", "namespace", c.ns, "account_id", id, "error", err.Error())
@@ -196,14 +341,12 @@ func (c *accountCache[T]) swap(ctx context.Context, kv pluginsdk.KV, id int64, p
 		var zero T
 		return zero, false
 	}
-	if cur, _, ok := c.decode(id, r.Current); ok {
+	if cur, _, ok := c.decode(id, r.Current); ok && (c.isEmpty == nil || !c.isEmpty(cur)) {
 		return cur, true
 	}
 	return v, true
 }
 
-// decode reads one entry; permanent reports that it was written without a
-// TTL (codex 0.8.7 or later). A failure is logged and the entry is missing.
 func (c *accountCache[T]) decode(id int64, raw []byte) (v T, permanent, ok bool) {
 	if err := json.Unmarshal(raw, &v); err != nil {
 		c.svc.log().Warn("codex: decode the account cache", "namespace", c.ns, "account_id", id, "error", err.Error())
@@ -213,12 +356,11 @@ func (c *accountCache[T]) decode(id int64, raw []byte) (v T, permanent, ok bool)
 		TTL *int `json:"ttl"`
 	}
 	_ = json.Unmarshal(raw, &mark)
-	return v, mark.TTL != nil, true
+	wantSec := int(c.ttl / time.Second)
+	return v, mark.TTL != nil && *mark.TTL == wantSec, true
 }
 
-// encodeCacheEntry is v's JSON object with "ttl":0 added, which tells an
-// entry written without expiry from one written by codex 0.8.4–0.8.6.
-func encodeCacheEntry(v any) []byte {
+func encodeCacheEntry(v any, ttl time.Duration) []byte {
 	b, _ := json.Marshal(v)
 	if len(b) < 2 || b[len(b)-1] != '}' {
 		return b
@@ -227,5 +369,6 @@ func encodeCacheEntry(v any) []byte {
 	if len(b) == 2 {
 		sep = ""
 	}
-	return append(b[:len(b)-1:len(b)-1], sep+`"ttl":0}`...)
+	sec := strconv.Itoa(int(max(ttl, 0) / time.Second))
+	return append(b[:len(b)-1:len(b)-1], sep+`"ttl":`+sec+`}`...)
 }

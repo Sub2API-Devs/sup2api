@@ -161,3 +161,22 @@ func Fetch(ctx context.Context, request *pluginv1.ExecutionHTTPRequest) (*plugin
 		ProxyTicket:    request.GetProxyTicket(),
 	}, grpc.MaxCallRecvMsgSize(maxMessageBytes))
 }
+
+// ResolveProxyTicket opens a proxy ticket issued for this plugin to the
+// caller of the active console route call (HandleHTTP), returning the
+// selected proxy (or nil when direct or proxyTicket is empty). Only allowed
+// for plugins declaring ui.settings.upstreamFields.
+func ResolveProxyTicket(ctx context.Context, proxyTicket string) (*pluginv1.AccountProxy, error) {
+	ex, err := scopedExecution(ctx, "ResolveProxyTicket", kindHTTP)
+	if err != nil {
+		return nil, err
+	}
+	r, err := ex.client.ResolveProxyTicket(ctx, &pluginv1.ResolveProxyTicketRequest{
+		ExecutionToken: ex.token,
+		ProxyTicket:    proxyTicket,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.GetProxy(), nil
+}

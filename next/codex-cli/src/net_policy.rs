@@ -8,8 +8,47 @@ use reqwest::redirect::Policy;
 use tokio::net::lookup_host;
 use url::Url;
 
+/// Reports whether `ip` is a cloud instance metadata address (`169.254.169.254`,
+/// `100.100.100.200`, `fd00:ec2::254`, or IPv4-mapped/compatible equivalents).
+/// Cloud metadata IPs are unconditionally blocked even when `allow_private` is true.
+pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4 == Ipv4Addr::new(169, 254, 169, 254) || v4 == Ipv4Addr::new(100, 100, 100, 200)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_cloud_metadata_ip(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            if s[0..6] == [0, 0, 0, 0, 0, 0] {
+                let v4 =
+                    Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+                return is_cloud_metadata_ip(IpAddr::V4(v4));
+            }
+            s == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+        }
+    }
+}
+
+pub fn is_metadata_hostname(clean_host: &str) -> bool {
+    let lower = clean_host.trim_end_matches('.').to_ascii_lowercase();
+    lower == "metadata.google.internal" || lower == "metadata"
+}
+
+pub fn is_single_label_hostname(clean_host: &str) -> bool {
+    let trimmed = clean_host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    !trimmed.is_empty() && trimmed.parse::<IpAddr>().is_err() && !trimmed.contains('.')
+}
+
 /// Checks whether an IP address is publicly routable (1:1 parity with Go `netguard`).
 pub fn is_public_ip(ip: IpAddr) -> bool {
+    if is_cloud_metadata_ip(ip) {
+        return false;
+    }
     match ip {
         IpAddr::V4(v4) => {
             let octets = v4.octets();
@@ -100,11 +139,14 @@ pub fn validate_url_policy(
     if effective_url_port(url).is_none() {
         return Err("target URL has no valid port".to_string());
     }
+    if is_metadata_hostname(clean_host) {
+        return Err("private or non-public upstream address is not allowed".to_string());
+    }
     if !allow_private && is_blocked_hostname(clean_host) {
         return Err("private or non-public upstream address is not allowed".to_string());
     }
     if let Ok(ip) = clean_host.parse::<IpAddr>() {
-        if !allow_private && !is_public_ip(ip) {
+        if is_cloud_metadata_ip(ip) || (!allow_private && !is_public_ip(ip)) {
             return Err("private or non-public upstream address is not allowed".to_string());
         }
     }
@@ -166,8 +208,15 @@ impl Resolve for GuardedDnsResolver {
         let allow_private = self.allow_private_upstream
             || self.allowed_private_proxy_host.as_deref() == Some(host_lower.as_str());
         Box::pin(async move {
+            if is_metadata_hostname(&host_lower) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "private or non-public upstream address is not allowed",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
             if let Ok(ip) = host.parse::<IpAddr>() {
-                if !allow_private && !is_public_ip(ip) {
+                if is_cloud_metadata_ip(ip) || (!allow_private && !is_public_ip(ip)) {
                     return Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "private or non-public upstream address is not allowed",
@@ -190,7 +239,9 @@ impl Resolve for GuardedDnsResolver {
                     "resolve {host}: no addresses"
                 ))));
             }
-            if !allow_private && addrs.iter().any(|sa| !is_public_ip(sa.ip())) {
+            if addrs.iter().any(|sa| {
+                is_cloud_metadata_ip(sa.ip()) || (!allow_private && !is_public_ip(sa.ip()))
+            }) {
                 return Err(Box::new(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "private or non-public upstream address is not allowed",
@@ -203,13 +254,16 @@ impl Resolve for GuardedDnsResolver {
 }
 
 pub(crate) async fn ensure_public_resolved_host(clean_host: &str) -> Result<(), String> {
+    if is_metadata_hostname(clean_host) {
+        return Err("private or non-public upstream address is not allowed".to_string());
+    }
     if let Ok(ip) = clean_host.parse::<IpAddr>() {
         if !is_public_ip(ip) {
             return Err("private or non-public upstream address is not allowed".to_string());
         }
         return Ok(());
     }
-    if is_blocked_hostname(clean_host) {
+    if is_blocked_hostname(clean_host) || is_single_label_hostname(clean_host) {
         return Err("private or non-public upstream address is not allowed".to_string());
     }
     let addrs: Vec<_> = lookup_host((clean_host, 0))
@@ -227,6 +281,40 @@ pub(crate) async fn ensure_public_resolved_host(clean_host: &str) -> Result<(), 
     Ok(())
 }
 
+pub(crate) fn is_redirect_target_allowed(
+    u: &Url,
+    allow_private: bool,
+    allowed_private_proxy_host: Option<&str>,
+) -> Result<(), &'static str> {
+    if !matches!(u.scheme(), "http" | "https") {
+        return Err("unsupported redirect scheme");
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err("invalid URL: embedded credentials are not allowed");
+    }
+    let host = u
+        .host_str()
+        .unwrap_or_default()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if host.is_empty()
+        || is_metadata_hostname(host)
+        || host.parse::<IpAddr>().is_ok_and(is_cloud_metadata_ip)
+    {
+        return Err("private or non-public upstream address is not allowed");
+    }
+    if !allow_private
+        && (is_blocked_hostname(host)
+            || is_single_label_hostname(host)
+            || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
+            || allowed_private_proxy_host.is_some_and(|ph| host.eq_ignore_ascii_case(ph)))
+    {
+        return Err("private or non-public upstream address is not allowed");
+    }
+    Ok(())
+}
+
 pub(crate) fn build_redirect_policy(
     follow_redirects: bool,
     allow_private: bool,
@@ -239,28 +327,12 @@ pub(crate) fn build_redirect_policy(
         if attempt.previous().len() >= 10 {
             return attempt.error("too many redirects");
         }
-        let u = attempt.url();
-        if !matches!(u.scheme(), "http" | "https") {
-            return attempt.error("unsupported redirect scheme");
-        }
-        if !u.username().is_empty() || u.password().is_some() {
-            return attempt.error("invalid URL: embedded credentials are not allowed");
-        }
-        if !allow_private {
-            let host = u
-                .host_str()
-                .unwrap_or_default()
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim_end_matches('.');
-            if is_blocked_hostname(host)
-                || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
-                || allowed_private_proxy_host
-                    .as_deref()
-                    .is_some_and(|ph| host.eq_ignore_ascii_case(ph))
-            {
-                return attempt.error("private or non-public upstream address is not allowed");
-            }
+        if let Err(msg) = is_redirect_target_allowed(
+            attempt.url(),
+            allow_private,
+            allowed_private_proxy_host.as_deref(),
+        ) {
+            return attempt.error(msg);
         }
         attempt.follow()
     })

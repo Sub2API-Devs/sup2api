@@ -265,18 +265,14 @@ async fn validate_target_and_proxy(
     };
     if !spec.allow_private {
         validate_url_policy(parsed_url, false, false)?;
-        if let Some(proxy_host) =
-            extract_private_proxy_domain_host(proxy.as_deref(), spec.allow_private_proxy)
-        {
+        if proxy.is_some() {
             let target_host = parsed_url
                 .host_str()
                 .unwrap_or_default()
                 .trim_start_matches('[')
                 .trim_end_matches(']')
                 .trim_end_matches('.');
-            if target_host.eq_ignore_ascii_case(&proxy_host) {
-                ensure_public_resolved_host(target_host).await?;
-            }
+            ensure_public_resolved_host(target_host).await?;
         }
     } else {
         validate_url_policy(parsed_url, true, false)?;

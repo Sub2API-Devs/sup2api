@@ -18,6 +18,10 @@ export const subscriptionOf = (id: number) => subs.get(id)
 export const subscriptionAnswered = (id: number) => subs.answered(id)
 /** Asks for an account's snapshot; the ids asked for in the same tick share one request. */
 export const requestSubscription = (id: number) => subs.request(id)
+/** Updates an account's cached subscription snapshot in-memory. */
+export const setSubscription = (id: number, value: Subscription) => subs.set(id, value)
+/** Clears one account's cached subscription snapshot, or the entire cache when `id` is omitted. */
+export const invalidateSubscriptions = (id?: number) => subs.invalidate(id)
 
 const DAY_MS = 86_400_000
 const SOON_DAYS = 7

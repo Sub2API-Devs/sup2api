@@ -83,12 +83,81 @@ func CheckURLVia(ctx context.Context, raw string, allowPrivate, proxied bool, lo
 		return nil, fmt.Errorf("%w: credentials in url", ErrBadURL)
 	}
 	if allowPrivate {
+		if err := checkAlwaysBlockedVia(ctx, u.Hostname(), proxied, lookup); err != nil {
+			return nil, err
+		}
 		return u, nil
 	}
 	if err := CheckHostVia(ctx, u.Hostname(), proxied, lookup); err != nil {
 		return nil, err
 	}
 	return u, nil
+}
+
+// alwaysBlockedAddrs are cloud instance metadata and container credential
+// link-local endpoints (AWS/GCP/Azure/OpenStack 169.254.169.254, Alibaba Cloud
+// 100.100.100.200, AWS IPv6 IMDS fd00:ec2::254, AWS ECS task credentials
+// 169.254.170.2). They are unconditionally denied even when allowPrivate is true.
+var alwaysBlockedAddrs = []netip.Addr{
+	netip.MustParseAddr("169.254.169.254"),
+	netip.MustParseAddr("100.100.100.200"),
+	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("169.254.170.2"),
+}
+
+// AlwaysBlockedAddr reports whether a is a cloud metadata / credential
+// address that must be refused even when private upstreams are enabled.
+func AlwaysBlockedAddr(a netip.Addr) bool {
+	a = a.Unmap().WithZone("")
+	if !a.IsValid() {
+		return true
+	}
+	for _, blocked := range alwaysBlockedAddrs {
+		if a == blocked {
+			return true
+		}
+	}
+	return false
+}
+
+// LiteralAlwaysBlocked reports whether host is a cloud metadata IP literal or
+// well-known metadata hostname that is refused even when allowPrivate is true.
+func LiteralAlwaysBlocked(host string) bool {
+	host = normalizeHost(host)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return AlwaysBlockedAddr(ip)
+	}
+	switch strings.ToLower(host) {
+	case "metadata.google.internal", "metadata.goog", "instance-data", "instance-data.ec2.internal":
+		return true
+	}
+	return false
+}
+
+func checkAlwaysBlockedVia(ctx context.Context, host string, proxied bool, lookup Lookup) error {
+	host = normalizeHost(host)
+	if LiteralAlwaysBlocked(host) {
+		return ErrPrivate
+	}
+	if proxied {
+		return nil
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+	if lookup == nil {
+		lookup = DefaultLookup
+	}
+	ips, err := lookup(ctx, host)
+	if err != nil {
+		return nil
+	}
+	for _, ip := range ips {
+		if a, ok := netip.AddrFromSlice(ip); ok && AlwaysBlockedAddr(a) {
+			return ErrPrivate
+		}
+	}
+	return nil
 }
 
 // CheckHostVia is the one rule for an upstream host: a direct connection
@@ -192,7 +261,7 @@ func mustPrefixes(ss ...string) []netip.Prefix {
 // addresses are blocked.
 func BlockedAddr(a netip.Addr) bool {
 	a = a.Unmap().WithZone("")
-	if !a.IsValid() || a.IsLoopback() || a.IsPrivate() || a.IsUnspecified() || a.IsLinkLocalUnicast() ||
+	if AlwaysBlockedAddr(a) || a.IsLoopback() || a.IsPrivate() || a.IsUnspecified() || a.IsLinkLocalUnicast() ||
 		a.IsLinkLocalMulticast() || a.IsInterfaceLocalMulticast() || a.IsMulticast() {
 		return true
 	}

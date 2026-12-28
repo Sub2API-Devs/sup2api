@@ -6,19 +6,38 @@ use serde_json::Value;
 use super::accumulator::TurnAccumulator;
 use super::events::TurnDoneEvent;
 use super::stream_recorder::{extract_error_code, extract_usage};
+use super::WireTap;
+
+fn status_field_u16(obj: &Value, key: &str) -> Option<u16> {
+    obj.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok())
+        .filter(|&st| st >= 400)
+}
+
+fn status_or_status_code_u16(obj: &Value) -> Option<u16> {
+    status_field_u16(obj, "status").or_else(|| status_field_u16(obj, "status_code"))
+}
 
 impl TurnAccumulator {
+    pub(super) fn extract_error_status_u16(ev: &Value) -> Option<u16> {
+        status_or_status_code_u16(ev)
+            .or_else(|| ev.get("error").and_then(status_or_status_code_u16))
+            .or_else(|| {
+                ev.get("response")
+                    .and_then(|r| r.get("error"))
+                    .and_then(status_or_status_code_u16)
+            })
+    }
+
     pub(super) fn observe_error_event(&mut self, ev: &Value) {
-        let err_status = ev
-            .get("status")
-            .or_else(|| ev.get("error").and_then(|e| e.get("status")))
-            .and_then(Value::as_u64)
-            .and_then(|n| u16::try_from(n).ok())
-            .filter(|&st| st >= 400);
+        let err_status = Self::extract_error_status_u16(ev);
         if let Some(st) = err_status {
             self.http_error_status = Some(st);
         }
-        let err_obj = ev.get("error");
+        let err_obj = ev
+            .get("error")
+            .or_else(|| ev.get("response").and_then(|r| r.get("error")));
         let non_empty_code = err_obj
             .and_then(|e| e.get("code"))
             .or_else(|| ev.get("code"))
@@ -42,7 +61,7 @@ impl TurnAccumulator {
         }
     }
 
-    pub(super) fn apply_response_object(&mut self, resp: &Value) {
+    pub(super) fn apply_response_object(&mut self, resp: &Value, tap: Option<&WireTap>) {
         if let Some(id) = resp
             .get("id")
             .and_then(Value::as_str)
@@ -58,14 +77,14 @@ impl TurnAccumulator {
         if !self.saw_output_item_done {
             if let Some(arr) = resp.get("output").and_then(Value::as_array) {
                 for item in arr {
-                    self.observe_completed_item(item);
+                    self.observe_completed_item(item, tap);
                 }
                 self.saw_output_item_done = true;
             }
         }
     }
 
-    pub(crate) fn observe_json_document(&mut self, raw: &[u8]) {
+    pub(crate) fn observe_json_document(&mut self, raw: &[u8], tap: Option<&WireTap>) {
         let Ok(doc) = serde_json::from_slice::<Value>(raw) else {
             return;
         };
@@ -81,7 +100,7 @@ impl TurnAccumulator {
             self.completed_status = Some("failed".to_string());
             return;
         }
-        self.apply_response_object(&doc);
+        self.apply_response_object(&doc, tap);
         let status_str = doc
             .get("status")
             .and_then(Value::as_str)
@@ -149,6 +168,7 @@ impl TurnAccumulator {
             ttfm_ms: self.ttfm_ms,
             duration_ms,
             connect_ms: self.connect_ms,
+            ws_conn_id: self.ws_conn_id,
             ws_pending_key: String::new(),
             ws_timing: self.ws_timing,
             usage: self.saw_usage.then_some(self.usage),

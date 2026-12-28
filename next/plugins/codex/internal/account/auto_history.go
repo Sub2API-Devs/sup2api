@@ -12,6 +12,7 @@ const (
 	KVAutoHistoryNamespace = "auto_history"
 
 	maxAutoHistoryEntries = 10
+	resetCycleJitterSec   = 240
 
 	HistoryKindResetOK         = "reset_ok"
 	HistoryKindResetNoCredit   = "reset_no_credit"
@@ -90,6 +91,17 @@ func (s *Service) appendAutoHistoryCond(ctx context.Context, id int64, entry Aut
 			return
 		}
 	}
+}
+
+func sameResetCycle(a, b int64) bool {
+	if a <= 0 || b <= 0 {
+		return false
+	}
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return d <= resetCycleJitterSec
 }
 
 func hasMatchingRecentCreditsEvent(list []AutoHistoryEntry, kind string, cycleResetAt int64) bool {

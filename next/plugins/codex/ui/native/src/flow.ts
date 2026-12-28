@@ -1,38 +1,70 @@
 // Pure helpers of the codex account form (no host, no DOM): the flow of each
-// account type, how fresh credentials replace the old ones, and the checks
-// on what the operator pastes. Covered by flow.spec.ts.
-import type { CodexCredentials } from './host'
+// account type, how fresh Codex Hub credentials replace old ones while keeping
+// per-account upstream identity & automation overrides, live subscription
+// summary merging, and checks on pasted OAuth callbacks.
+import { SECRET_MASK } from '@sub2api/ui'
+import type { CodexCredentials, RemoteAccountView, Subscription } from './host'
 import { UUID_V4 } from './settings'
 
 export type Flow = 'device' | 'oauth'
 
-/** The login flow of each account type (manifest accountTypes[].id); the editor always passes the type (CONTRACTS §23.5). */
+/** The login flow of each account type (manifest accountTypes[].id). */
 export const FLOW_OF: Record<string, Flow> = { codex_device: 'device', codex_oauth: 'oauth' }
 
 /**
- * Credential keys the flows write. A fresh authorization replaces all of
- * them, so a key the new login does not return (an id_token the issuer left
- * out) does not survive as a stale or masked value; any other key is kept.
+ * Credential keys returned by Codex Hub OAuth / device-code / key-verify flows
+ * (Go: account.Credentials). A fresh authorization replaces all of them.
  */
-export const CODEX_FIELDS = ['access_token', 'refresh_token', 'id_token', 'expires_at', 'email', 'chatgpt_account_id', 'plan_type'] as const
+export const CODEX_FIELDS = [
+  'account_api_key',
+  'remote_account_id',
+  'email',
+  'plan_type',
+  'expires_at',
+  'subscription_active_until',
+  'subscription_verified_at',
+  'chatgpt_account_id'
+] as const
 
-/**
- * Credential keys of the account's own client headers (User-Agent,
- * originator); "" or absent means the plugin settings' value, else the
- * built-in one. A re-authorization keeps them.
- */
+/** Per-account upstream client identity header keys. */
 export const AGENT_FIELDS = ['user_agent', 'originator'] as const
 export type AgentField = (typeof AGENT_FIELDS)[number]
-export const CLIENT_FIELDS = [...AGENT_FIELDS, 'installation_id'] as const
+
+/** Per-account client emulation keys bound directly to v-model. */
+export const CLIENT_FIELDS = [...AGENT_FIELDS, 'pin_user_agent_version', 'installation_id'] as const
 export type ClientField = (typeof CLIENT_FIELDS)[number]
+
 /** Per-account quota & credits automation override keys (manifest accountTypes[].settingsFields). */
-export const AUTOMATION_FIELDS = ['auto_reset_mode', 'auto_reset_threshold_dir', 'auto_reset_days', 'auto_credits_mode'] as const
+export const AUTOMATION_FIELDS = [
+  'auto_reset_mode',
+  'auto_reset_threshold_dir',
+  'auto_reset_days',
+  'auto_credits_mode'
+] as const
 export type AutomationField = (typeof AUTOMATION_FIELDS)[number]
-/** The account's own client headers and valid UUIDv4 installation_id, "" for none. */
+
+/** All per-account client & automation settings override keys preserved across re-authorization. */
+export const ACCOUNT_SETTINGS_FIELDS = [...CLIENT_FIELDS, ...AUTOMATION_FIELDS] as const
+export type AccountSettingsField = (typeof ACCOUNT_SETTINGS_FIELDS)[number]
+
+/** The account's own client headers, version pin flag, and valid UUIDv4 installation_id. */
 export interface FormAgent {
   user_agent: string
   originator: string
+  pin_user_agent_version?: boolean
   installation_id?: string
+}
+
+/** Metadata forwarded to Codex Hub OAuth / device-code endpoints. */
+export interface HubAuthPayload {
+  user_agent?: string
+  originator?: string
+  pin_user_agent_version?: boolean
+  installation_id?: string
+  clear_client_identity?: boolean
+  account_id?: number
+  remote_account_id?: number
+  account_api_key?: string
 }
 
 /** Generates a cryptographically random RFC 9562 UUID v4 (with non-secure context fallback). */
@@ -53,105 +85,309 @@ export function generateUUIDv4(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-/** The client headers of creds ("" where it has none or not a string) plus valid UUIDv4 installation_id. */
+/** Extracts the account's client headers, version pin flag, and valid UUIDv4 installation_id. */
 export function agentOf(creds: Record<string, unknown> | null | undefined): FormAgent {
   const v = (k: string) => (typeof creds?.[k] === 'string' ? (creds[k] as string) : '')
   const inst = v('installation_id').trim()
   return {
     user_agent: v('user_agent'),
     originator: v('originator'),
+    ...(creds?.pin_user_agent_version === true ? { pin_user_agent_version: true } : {}),
     ...(UUID_V4.test(inst) ? { installation_id: inst } : {})
+  }
+}
+
+/** Reads `account_api_key` or legacy alias `hub_api_key` from credentials. */
+export function accountKeyOf(creds: Record<string, unknown> | null | undefined): string {
+  const primary = typeof creds?.account_api_key === 'string' ? creds.account_api_key.trim() : ''
+  if (primary) return primary
+  const legacy = typeof creds?.hub_api_key === 'string' ? creds.hub_api_key.trim() : ''
+  return legacy
+}
+
+/** Whether credentials hold an account API key (or legacy `hub_api_key`), including core's SECRET_MASK "******". */
+export function hasAccountKey(creds: Record<string, unknown> | null | undefined): boolean {
+  return accountKeyOf(creds) !== ''
+}
+
+/** Normalizes legacy `hub_api_key` into `account_api_key` without mutating the input object. */
+export function normalizeLegacyCredentials(
+  creds: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(creds || {}) }
+  const primary = typeof out.account_api_key === 'string' ? out.account_api_key.trim() : ''
+  const legacy = typeof out.hub_api_key === 'string' ? out.hub_api_key.trim() : ''
+  if (!primary && legacy) {
+    out.account_api_key = legacy
+  }
+  delete out.hub_api_key
+  return out
+}
+
+/** Builds a clean HubAuthPayload omitting blank fields and masked secrets. */
+export function buildHubAuthPayload(opts: {
+  userAgent?: string
+  originator?: string
+  pinUserAgentVersion?: boolean
+  installationId?: string
+  clearClientIdentity?: boolean
+  accountId?: number
+  remoteAccountId?: number
+  accountApiKey?: string
+}): HubAuthPayload {
+  const out: HubAuthPayload = {}
+  const ua = (opts.userAgent ?? '').trim()
+  if (ua) out.user_agent = ua
+  const orig = (opts.originator ?? '').trim()
+  if (orig) out.originator = orig
+  if (opts.pinUserAgentVersion === true) {
+    out.pin_user_agent_version = true
+  } else if ((ua || orig) && opts.pinUserAgentVersion === false) {
+    out.pin_user_agent_version = false
+  }
+  const inst = (opts.installationId ?? '').trim()
+  if (UUID_V4.test(inst)) out.installation_id = inst
+  if (opts.clearClientIdentity) out.clear_client_identity = true
+  if (typeof opts.accountId === 'number' && Number.isInteger(opts.accountId) && opts.accountId > 0) {
+    out.account_id = opts.accountId
+  } else if (typeof opts.remoteAccountId === 'number' && Number.isInteger(opts.remoteAccountId) && opts.remoteAccountId > 0) {
+    out.remote_account_id = opts.remoteAccountId
+  }
+  const key = (opts.accountApiKey ?? '').trim()
+  if (key && key !== SECRET_MASK) {
+    out.account_api_key = key
+  }
+  return out
+}
+
+function applyClientFields(out: Record<string, unknown>, src: Record<string, unknown> | null | undefined) {
+  for (const k of AGENT_FIELDS) {
+    if (src && k in src && typeof src[k] === 'string') out[k] = src[k]
+    else delete out[k]
+  }
+  if (src && typeof src.pin_user_agent_version === 'boolean') {
+    out.pin_user_agent_version = src.pin_user_agent_version
+  } else {
+    delete out.pin_user_agent_version
+  }
+  if (src && 'installation_id' in src && typeof src.installation_id === 'string') {
+    out.installation_id = src.installation_id
+  } else {
+    delete out.installation_id
   }
 }
 
 function applyAutomationFields(out: Record<string, unknown>, src: Record<string, unknown> | null | undefined) {
   for (const k of AUTOMATION_FIELDS) {
-    if (src && k in src && src[k] !== undefined) out[k] = src[k]
-    else delete out[k]
+    const val = src?.[k]
+    if (src && k in src && val !== undefined && val !== null && !(typeof val === 'string' && !val.trim())) {
+      out[k] = typeof val === 'string' ? val.trim() : val
+    } else {
+      delete out[k]
+    }
   }
 }
 
-/** base with the client headers, pin_user_agent_version, installation_id, and automation overrides of from (where from has them). */
-export function withAgent(base: Record<string, unknown>, from: Record<string, unknown> | null | undefined): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...base }
-  for (const k of CLIENT_FIELDS) if (from && k in from) out[k] = from[k]
-  if (from) {
-    if (from.pin_user_agent_version === true) out.pin_user_agent_version = true
-    else delete out.pin_user_agent_version
-    applyAutomationFields(out, from)
+/** Copies base credentials and applies per-account client & automation settings overrides from `from`. */
+export function withAccountSettings(
+  base: Record<string, unknown>,
+  from: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  const normBase = normalizeLegacyCredentials(base)
+  const out: Record<string, unknown> = {}
+  for (const k of CODEX_FIELDS) {
+    if (k in normBase && normBase[k] !== undefined && normBase[k] !== null) {
+      out[k] = normBase[k]
+    }
   }
+  const settingsSrc = from ? normalizeLegacyCredentials(from) : normBase
+  applyClientFields(out, settingsSrc)
+  applyAutomationFields(out, settingsSrc)
   return out
 }
 
+export const withAgent = withAccountSettings
+
+/** Replaces CODEX_FIELDS with `fresh` while keeping per-account client & automation settings overrides from `current`. */
 export function mergeCredentials(
   current: Record<string, unknown> | null | undefined,
   fresh: CodexCredentials,
   options?: { keepExistingAgent?: boolean }
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...(current || {}) }
-  const existingInstallId = typeof current?.installation_id === 'string' ? current.installation_id.trim() : ''
-  for (const k of CODEX_FIELDS) delete out[k]
-  for (const [k, v] of Object.entries(fresh)) if (v !== undefined && v !== null) out[k] = v
-  // Keep an existing account's installation_id across re-authorizations (or an operator-typed override);
-  // keep the form's user_agent / originator and automation overrides authoritative. On re-authorization
-  // of an existing account whose stored JSON omitted empty user_agent/originator (`omitempty`), keep them
-  // absent rather than adopting a fresh preset so existing accounts never jump longitudinally.
-  if (existingInstallId) out.installation_id = existingInstallId
-  const preserveExistingAgent = options?.keepExistingAgent === true || hasAccessToken(current)
-  for (const k of AGENT_FIELDS) {
-    if (current && k in current) out[k] = current[k]
-    else if (preserveExistingAgent) delete out[k]
+  const normCurrent = current ? normalizeLegacyCredentials(current) : undefined
+  const normFresh = normalizeLegacyCredentials(fresh as unknown as Record<string, unknown>)
+  const out: Record<string, unknown> = {}
+  for (const k of CODEX_FIELDS) {
+    const v = normFresh[k]
+    if (v !== undefined && v !== null && !(typeof v === 'string' && !v.trim())) {
+      out[k] = v
+    }
   }
-  applyAutomationFields(out, current)
+
+  const existingInstallId =
+    typeof normCurrent?.installation_id === 'string' ? normCurrent.installation_id.trim() : ''
+  const freshInstallId =
+    typeof normFresh.installation_id === 'string' ? normFresh.installation_id.trim() : ''
+  if (existingInstallId) {
+    out.installation_id = existingInstallId
+  } else if (freshInstallId) {
+    out.installation_id = freshInstallId
+  } else if (normCurrent && 'installation_id' in normCurrent && typeof normCurrent.installation_id === 'string') {
+    out.installation_id = normCurrent.installation_id
+  }
+
+  const preserveExistingAgent = options?.keepExistingAgent === true || hasAccountKey(normCurrent)
+  for (const k of AGENT_FIELDS) {
+    if (normCurrent && k in normCurrent && typeof normCurrent[k] === 'string') {
+      out[k] = normCurrent[k]
+    } else if (!preserveExistingAgent && typeof normFresh[k] === 'string' && normFresh[k].trim()) {
+      out[k] = normFresh[k]
+    }
+  }
+  if (normCurrent && typeof normCurrent.pin_user_agent_version === 'boolean') {
+    out.pin_user_agent_version = normCurrent.pin_user_agent_version
+  } else if (!preserveExistingAgent && normFresh.pin_user_agent_version === true) {
+    out.pin_user_agent_version = true
+  }
+
+  applyAutomationFields(out, normCurrent)
   return out
 }
 
-/** Restores `original` when "Authorize again" discards `fresh`, keeping operator edits in `current` without leaking a discarded flow's auto-generated `installation_id` or server-assigned `user_agent`/`originator`. */
+/** Restores `original` when "Authorize again" discards `fresh`, keeping operator edits in `current`. */
 export function revertAuthorizedCredentials(
   original: Record<string, unknown>,
   current: Record<string, unknown> | null | undefined,
-  fresh: CodexCredentials | null
+  fresh?: CodexCredentials | null
 ): Record<string, unknown> {
-  const out = withAgent(original, current)
-  const origInst = typeof original.installation_id === 'string' ? original.installation_id.trim() : ''
+  const normOrig = normalizeLegacyCredentials(original)
+  const out = withAccountSettings(normOrig, current)
+  const origInst = typeof normOrig.installation_id === 'string' ? normOrig.installation_id.trim() : ''
   if (!origInst && fresh?.installation_id && out.installation_id === fresh.installation_id) {
     delete out.installation_id
   }
   for (const k of AGENT_FIELDS) {
-    if (!(k in original) && fresh?.[k] && out[k] === fresh[k]) {
+    if (!(k in normOrig) && fresh?.[k] && out[k] === fresh[k]) {
       delete out[k]
     }
   }
+  if (
+    !('pin_user_agent_version' in normOrig) &&
+    fresh?.pin_user_agent_version !== undefined &&
+    out.pin_user_agent_version === fresh.pin_user_agent_version
+  ) {
+    delete out.pin_user_agent_version
+  }
   return out
-}
-
-/** Whether the credentials hold an access token (the core's mask "******" counts: it keeps the stored one). */
-export function hasAccessToken(creds: Record<string, unknown> | null | undefined): boolean {
-  const v = creds?.access_token
-  return typeof v === 'string' && v.trim() !== ''
 }
 
 export interface CredentialSummary {
   email: string
   plan: string
-  /** ms since the epoch, or null when unknown. */
+  /** ms since the epoch when the access token expires, or null when unknown. */
   expiresAt: number | null
   accountId: string
+  remoteAccountId: number | null
   /** End of the ChatGPT billing period (RFC 3339), '' when unknown. */
   activeUntil: string
+  /** Unix seconds when upstream verified the plan, or null when unknown. */
+  verifiedAt: number | null
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
 
+/** Parses Unix seconds, Unix milliseconds, or RFC 3339 strings into epoch milliseconds. */
+export function parseTimestampMs(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e11 ? Math.floor(raw) : Math.floor(raw * 1000)
+  }
+  if (typeof raw === 'string') {
+    const s = raw.trim()
+    if (!s) return null
+    const n = Number(s)
+    if (Number.isFinite(n) && n > 0) {
+      return n > 1e11 ? Math.floor(n) : Math.floor(n * 1000)
+    }
+    const parsed = Date.parse(s)
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
 export function summarize(creds: Record<string, unknown> | null | undefined): CredentialSummary {
   const c = creds || {}
-  const exp = Number(c.expires_at)
+  const rem = Number(c.remote_account_id)
+  const ver = Number(c.subscription_verified_at)
   return {
     email: str(c.email),
-    plan: str(c.plan_type),
-    expiresAt: Number.isFinite(exp) && exp > 0 ? exp * 1000 : null,
+    plan: normalizePlanType(str(c.plan_type)),
+    expiresAt: parseTimestampMs(c.expires_at),
     accountId: str(c.chatgpt_account_id),
-    activeUntil: str(c.subscription_active_until)
+    remoteAccountId: Number.isInteger(rem) && rem > 0 ? rem : null,
+    activeUntil: str(c.subscription_active_until),
+    verifiedAt: Number.isFinite(ver) && ver > 0 ? Math.floor(ver) : null
+  }
+}
+
+/**
+ * Merges a live RemoteAccountView (from `POST /account/remote`) over the stored
+ * local credential summary, filling or overriding metadata from `codex-hub`.
+ */
+export function mergeRemoteAccountSummary(
+  base: CredentialSummary,
+  remote: RemoteAccountView | null | undefined
+): CredentialSummary {
+  if (!remote) return base
+  const rem = summarize(remote as unknown as Record<string, unknown>)
+  let activeUntil = base.activeUntil
+  if ('subscription_active_until' in remote) {
+    activeUntil = rem.activeUntil
+  } else if (rem.plan) {
+    activeUntil = ''
+  }
+  return {
+    email: rem.email || base.email,
+    plan: rem.plan || base.plan,
+    expiresAt: rem.expiresAt ?? base.expiresAt,
+    accountId: rem.accountId || base.accountId,
+    remoteAccountId: rem.remoteAccountId ?? base.remoteAccountId,
+    activeUntil,
+    verifiedAt: rem.verifiedAt ?? base.verifiedAt
+  }
+}
+
+/**
+ * Merges a live cached Subscription snapshot (from `subscriptionOf(accountId)`)
+ * over the static stored `original` credential summary, preferring fresher
+ * `plan`, `active_until` (including cleared `""` / omitted `active_until` on
+ * downgrade to `free`), `verified_at`, and `expires_at`.
+ */
+export function mergeLiveSubscription(
+  base: CredentialSummary,
+  live: Subscription | undefined
+): CredentialSummary {
+  if (!live) return base
+  const hasLivePlan = typeof live.plan === 'string' && live.plan.trim() !== ''
+  const hasExplicitUntil = 'active_until' in live
+  const plan = hasLivePlan ? normalizePlanType(live.plan) : base.plan
+  let activeUntil = base.activeUntil
+  if (hasExplicitUntil) {
+    activeUntil = typeof live.active_until === 'string' ? live.active_until.trim() : ''
+  } else if (hasLivePlan) {
+    activeUntil = ''
+  }
+  const liveVer =
+    typeof live.verified_at === 'number' && Number.isFinite(live.verified_at) && live.verified_at > 0
+      ? Math.floor(live.verified_at)
+      : null
+  const verifiedAt = liveVer ?? base.verifiedAt
+  const expiresAt = parseTimestampMs(live.expires_at) ?? base.expiresAt
+  return {
+    ...base,
+    plan,
+    activeUntil,
+    verifiedAt,
+    expiresAt
   }
 }
 
@@ -164,25 +400,10 @@ export function formatCountdown(seconds: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
 }
 
-/**
- * Shape of the callback address pasted back after Sign in with Codex (only
- * a hint: the plugin parses and checks it). It reads what the plugin's
- * parseCallback reads: the whole address, the address without its scheme, or
- * only the query ("?code=..." or "code=..."), with parameters in the fragment
- * when the query has none; surrounding quotes or angle brackets and
- * HTML-escaped ampersands are tolerated.
- *   empty    nothing pasted yet
- *   invalid  the plugin cannot read it (a malformed %-escape or a ";")
- *   denied   it carries error= (consent refused or failed)
- *   no_code  no code= parameter
- *   ok       looks like the callback
- */
 export type CallbackShape = 'empty' | 'invalid' | 'denied' | 'no_code' | 'ok'
 
-/** Characters parseCallback trims around the pasted text. */
 const CALLBACK_TRIM = /^["'<>`\s]+|["'<>`\s]+$/g
 
-/** The query parameters of a pasted callback, or null when the plugin could not read them (Go url.ParseQuery). */
 function callbackParams(query: string): URLSearchParams | null {
   if (query.includes(';') || /%(?![0-9a-fA-F]{2})/.test(query)) return null
   return new URLSearchParams(query)
@@ -200,7 +421,7 @@ export function callbackShape(raw: string): CallbackShape {
   const q = text.indexOf('?')
   let query: string
   if (q >= 0) query = text.slice(q + 1)
-  else if (text.includes('://') || (!text.includes('=') && text.includes('/'))) query = '' // an address without a query
+  else if (text.includes('://') || (!text.includes('=') && text.includes('/'))) query = ''
   else query = text
   let params = callbackParams(query)
   if (!params) return 'invalid'
@@ -209,40 +430,24 @@ export function callbackShape(raw: string): CallbackShape {
   return params.get('code')?.trim() ? 'ok' : 'no_code'
 }
 
-/** ChatGPT's security settings, where the account owner turns on device code sign-in (Security and login → App security) before a device code works. */
 export const CHATGPT_SECURITY_URL = 'https://chatgpt.com/settings/security'
 
-/**
- * OpenAI's own statements behind the personal-use notice: the Terms of Use
- * ("You may not share your account credentials or make your account
- * available to anyone else", and no selling or distributing the services)
- * and the help center's account sharing policy.
- */
 export const USAGE_POLICY_LINKS = [
   { key: 'terms', href: 'https://openai.com/policies/row-terms-of-use/' },
   { key: 'sharing', href: 'https://help.openai.com/en/articles/10471989-openai-account-sharing-policy' }
 ] as const
 
-/** Device code polling: the delay when the plugin gives no usable interval, and the shortest one. */
 export const DEFAULT_POLL_MS = 5000
 export const MIN_POLL_SECONDS = 2
-/** Lifetime of a device code when the start answer has none (Codex: 15 minutes). */
 export const DEFAULT_CODE_TTL_SECONDS = 900
-/** Failed poll requests in a row (a dropped request, a restarting node) before the flow gives up. */
 export const MAX_POLL_FAILURES = 3
-/** How often the countdown ticks. */
 export const COUNTDOWN_TICK_MS = 1000
 
-/** Poll delay in ms for an interval in seconds: at least MIN_POLL_SECONDS, DEFAULT_POLL_MS when unusable. */
 export function pollDelay(interval: unknown): number {
   const n = Number(interval)
   return Number.isFinite(n) && n > 0 ? Math.max(MIN_POLL_SECONDS, n) * 1000 : DEFAULT_POLL_MS
 }
 
-/**
- * Official `KnownPlan` SKUs (`codex-rs/protocol/src/auth.rs`) and `wham/usage`
- * `PlanType` SKUs (`rate_limit_status_payload.rs`) with localized labels (`plan.<id>`).
- */
 export const KNOWN_PLANS = [
   'free',
   'go',
@@ -272,21 +477,27 @@ export const KNOWN_PLANS = [
   'k12'
 ] as const
 
-/** Normalizes raw OpenAI JWT / `wham/usage` plan strings (`hc` -> `enterprise`, `education` -> `edu`). */
-export function normalizePlanType(raw: string | null | undefined): string {
-  const p = (raw ?? '').trim().toLowerCase()
-  if (p === 'hc') return 'enterprise'
-  if (p === 'education') return 'edu'
-  return p
+const KNOWN_PLAN_SET = new Set<string>(KNOWN_PLANS)
+const PLAN_ALIASES: Record<string, string> = {
+  hc: 'enterprise',
+  education: 'edu'
 }
 
-/** Gracefully formats unknown future SKU slugs (e.g. `custom_tier_v2` -> `Custom Tier V2`). */
-export function formatUnknownPlanLabel(raw: string | null | undefined): string {
-  const norm = (raw ?? '').trim()
-  if (!norm) return ''
-  return norm
-    .split(/[_-\s]+/)
+export function normalizePlanType(raw?: string | null): string {
+  const s = (raw ?? '').trim().toLowerCase()
+  return PLAN_ALIASES[s] ?? s
+}
+
+export function isKnownPlan(plan: string): boolean {
+  return KNOWN_PLAN_SET.has(plan)
+}
+
+export function formatUnknownPlanLabel(raw?: string | null): string {
+  const s = (raw ?? '').trim()
+  if (!s) return ''
+  return s
+    .split(/[_\s-]+/)
     .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
     .join(' ')
 }

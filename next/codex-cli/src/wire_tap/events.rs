@@ -116,6 +116,20 @@ pub struct WsClosedEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObservedEncBinding {
+    pub h: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EncItemsEvent {
+    pub kind: &'static str,
+    pub account_id: i64,
+    pub enc_items: Vec<ObservedEncBinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TurnStartedEvent {
     pub kind: &'static str,
     pub transport: &'static str,
@@ -136,6 +150,8 @@ pub struct TurnStartedEvent {
     pub turn_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models_etag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws_conn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -263,6 +279,8 @@ pub struct TurnDoneEvent {
     pub ttfm_ms: Option<u64>,
     pub duration_ms: u64,
     pub connect_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws_conn_id: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ws_pending_key: String,
     pub ws_timing: WsTiming,
@@ -329,6 +347,7 @@ impl TurnDoneEvent {
             ttfm_ms: None,
             duration_ms: connect_ms.unwrap_or(0),
             connect_ms,
+            ws_conn_id: None,
             ws_pending_key,
             ws_timing: WsTiming::default(),
             usage: None,

@@ -197,6 +197,73 @@ func TestConfigureRefreshesTheTransportWebSocket(t *testing.T) {
 	if got, want := reg.last.sets, []bool{false, true, false, true}; !slices.Equal(got, want) {
 		t.Fatalf("websocket bits set %v, want %v", got, want)
 	}
-	// A process without a bridge has nothing to switch.
-	(&proc{}).applyUpstreamWebSocket(&pluginv1.ConfigureResponse{UpstreamWebsocket: &on})
+	// A process without a bridge still updates its own upstreamWS switch.
+	noBridge := &proc{}
+	noBridge.applyUpstreamWebSocket(&pluginv1.ConfigureResponse{UpstreamWebsocket: &off})
+	if noBridge.upstreamWS.Load() {
+		t.Fatal("expected non-bridge proc upstreamWS to turn false")
+	}
+	noBridge.applyUpstreamWebSocket(&pluginv1.ConfigureResponse{UpstreamWebsocket: &on})
+	if !noBridge.upstreamWS.Load() {
+		t.Fatal("expected non-bridge proc upstreamWS to turn true")
+	}
+}
+
+func TestNonCLIConfigureTogglesPlatformUpstreamWebSocket(t *testing.T) {
+	reg := &fakeUpstreamRegistry{}
+	rt := &Runtime{o: Options{UpstreamTransports: reg, Node: fakeNodeInfo{}}, log: slog.Default()}
+	man := &manifest.Manifest{
+		Key: "codex",
+		Capabilities: []manifest.Capability{
+			{ID: manifest.CapPlatformAdapter},
+			{ID: manifest.CapPlatformWebSocket},
+		},
+	}
+	pkg := &registry.Package{Key: "codex", Version: "0.9.0", Manifest: man}
+	st := &settings{configJSON: `{"native_websocket_enabled":true}`, grants: registry.Grants{}}
+	inst := newInstance(rt, pkg, "/bin/fake", "sum", st)
+	inst.caps[manifest.CapPlatformAdapter] = true
+	inst.caps[manifest.CapPlatformWebSocket] = true
+
+	client := &fakeConfigureClient{
+		fakePluginInitClient: fakePluginInitClient{resp: &pluginv1.InitHostResponse{Ready: true}},
+	}
+	p := &proc{plugin: client}
+	if err := inst.serveHostBroker(context.Background(), p); err != nil {
+		t.Fatalf("serveHostBroker: %v", err)
+	}
+	if reg.registered != 0 {
+		t.Fatalf("non-CLI plugin must not register a CLI transport bridge, got %d", reg.registered)
+	}
+	inst.proc.Store(p)
+
+	ws, ok := inst.Platform().(core.UpstreamWebSocketer)
+	if !ok {
+		t.Fatal("expected Platform() to implement core.UpstreamWebSocketer")
+	}
+	if !ws.UpstreamWebSocket() {
+		t.Fatal("expected UpstreamWebSocket() to default to true after InitHost")
+	}
+
+	off, on := false, true
+	for _, tc := range []struct {
+		name string
+		resp *pluginv1.ConfigureResponse
+		want bool
+	}{
+		{"turn off", &pluginv1.ConfigureResponse{UpstreamWebsocket: &off}, false},
+		{"rejected configure leaves false", &pluginv1.ConfigureResponse{
+			Errors:            []*pluginv1.FieldError{{Field: "native_websocket_enabled", Message: "bad"}},
+			UpstreamWebsocket: &on,
+		}, false},
+		{"turn on", &pluginv1.ConfigureResponse{UpstreamWebsocket: &on}, true},
+		{"turn off again", &pluginv1.ConfigureResponse{UpstreamWebsocket: &off}, false},
+		{"unset reverts to true for non-CLI", &pluginv1.ConfigureResponse{}, true},
+	} {
+		client.resp = tc.resp
+		_ = inst.configure(context.Background(), p, st)
+		if got := ws.UpstreamWebSocket(); got != tc.want {
+			t.Fatalf("%s: UpstreamWebSocket() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }

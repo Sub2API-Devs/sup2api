@@ -1,6 +1,6 @@
 # codex 插件：ChatGPT 账号（Codex 设备码 / Sign in with Codex）
 
-日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01，非 Codex 客户端 `Responses Lite` 快车道、模型推理默认值、无状态会话首轮缓存锚点与 `turn_state` 同轮自动回放 2026-12-02）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）；0.3.2 增加非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（第 27 节）。当前版本为 0.6.0（未发布，清单 `hostCompat: ">=0.3.2 <0.4.0"`，插件协议 4：原生 Responses WebSocket 经随包辅助进程完整对齐官方 Codex 指纹、HTTP 指纹补齐，第 36 节）；它之前的 0.4.0（插件协议 3，第 35 节）；它之前的 0.3.3（未发布，`hostCompat: ">=0.1.321 <0.2.0"`）：为非 Codex 客户端自动接入官方 `Responses Lite`（`RLite`）快车道、按 `models.json` 补齐 `reasoning`（默认 `effort`、`summary: "auto"`，与真实 CLI 一致默认不注入 `stream_options`）与 `text.verbosity`、为不传 `prompt_cache_key` 的 `/v1/chat/completions` 等无状态多轮会话派生首轮会话锚点并稳定同轮工具续接 `turn_id` 及历史 `msg_input_<uuidv7>` / `fco_<uuidv7>` / `ctco_<uuidv7>`、加盐重写 `internal_chat_message_metadata_passthrough.turn_id`、按 `ResponsesApiRequest` 顶层声明顺序输出字段并对齐根轮次 `x-codex-turn-metadata`（`root_turn_id`、`agent_name`、`model`、`reasoning_effort`、`node_repl_auto_review_required`），同时在 `sub2api-codex-cli` 内按 `(account_scope, thread_id, active_user_turn_anchor)` 自动回放同一用户轮次工具续接的 `x-codex-turn-state`（第 28 节）。核心契约见 CONTRACTS §83、§112、§141、§143，额度见 §44、§69。第 4 节按演进主线写；第 6–25 节是各版本当时的记录，现状以第 26–28 节、第 35–38 节及第 53–64 节（当前开发版本 **0.8.15**，`hostCompat: ">=0.3.21 <0.4.0"`）为准。
+日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01，非 Codex 客户端 `Responses Lite` 快车道、模型推理默认值、无状态会话首轮缓存锚点与 `turn_state` 同轮自动回放 2026-12-02）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）；0.3.2 增加非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（第 27 节）。当前版本为 0.6.0（未发布，清单 `hostCompat: ">=0.3.2 <0.4.0"`，插件协议 4：原生 Responses WebSocket 经随包辅助进程完整对齐官方 Codex 指纹、HTTP 指纹补齐，第 36 节）；它之前的 0.4.0（插件协议 3，第 35 节）；它之前的 0.3.3（未发布，`hostCompat: ">=0.1.321 <0.2.0"`）：为非 Codex 客户端自动接入官方 `Responses Lite`（`RLite`）快车道、按 `models.json` 补齐 `reasoning`（默认 `effort`、`summary: "auto"`，与真实 CLI 一致默认不注入 `stream_options`）与 `text.verbosity`、为不传 `prompt_cache_key` 的 `/v1/chat/completions` 等无状态多轮会话派生首轮会话锚点并稳定同轮工具续接 `turn_id` 及历史 `msg_input_<uuidv7>` / `fco_<uuidv7>` / `ctco_<uuidv7>`、加盐重写 `internal_chat_message_metadata_passthrough.turn_id`、按 `ResponsesApiRequest` 顶层声明顺序输出字段并对齐根轮次 `x-codex-turn-metadata`（`root_turn_id`、`agent_name`、`model`、`reasoning_effort`、`node_repl_auto_review_required`），同时在 `sub2api-codex-cli` 内按 `(account_scope, thread_id, active_user_turn_anchor)` 自动回放同一用户轮次工具续接的 `x-codex-turn-state`（第 28 节）。核心契约见 CONTRACTS §83、§112、§141、§143、§177，额度见 §44、§69。第 4 节按演进主线写；第 6–64 节是 `0.1.x`–`0.8.15` 内置传输桥与客户端模拟时期的历史记录，**现行架构以第 65–72 节（当前版本 `0.9.6`，`hostCompat: ">=0.3.31 <0.4.0"`：外部独立单实例单客户端反代服务 `codex-hub` 唯一权威配置源 Remote-SSOT + 瘦身适配插件，开发与审计红线见 [`next/plugins/codex/AGENTS.md`](../plugins/codex/AGENTS.md)）为准**。
 
 ## 1. 目标与边界
 
@@ -1454,9 +1454,169 @@
 
 - 无数据库迁移，能力列表、宿主权限与用户权限与 `0.8.13` 完全一致，`hostCompat`（`>=0.3.21 <0.4.0`）与 `hostUICompat`（`"^4.0"`）不变，无需新增 `answer` 风险批准即可零中断热升级。
 
-## 64. 0.8.15：认证方式改名 `OAuth` 并置为新建账号默认首选项（2026-12-27；无迁移，hostCompat 与宿主权限不变）
+## 64. 0.8.15：认证方式改名 `OAuth` 并置为新建账号默认首选项（2026-12-27；已上线，无迁移，hostCompat 与宿主权限不变）
 
 - **`codex_oauth` 标签与排序调整**（`manifest.json`、`internal/codex/exports.go`、`manifest_test.go`、`web/mock/codex.ts`）：
   - `codex_oauth` 的 `authMethodLabel` 由 `{ "en": "Codex", "zh": "Codex" }` 改为 `{ "en": "OAuth", "zh": "OAuth" }`，`label` 由 `ChatGPT（Codex） · Codex` / `ChatGPT (Codex) · Codex` 改为 `ChatGPT（Codex） · OAuth` / `ChatGPT (Codex) · OAuth`。
   - `manifest.json` 中 `accountTypes` 顺序改为 `[codex_oauth, codex_device]`（`ui.slots` 与 `ui.accountActions` 的 `accountTypes` 同步对齐声明顺序）：服务端 `GET /api/v1/account-types` 按清单顺序返回，控制台“新建账号 → ChatGPT（Codex）”卡片与编辑弹窗默认选中左侧首项 `OAuth` 授权，`设备码`（`codex_device`）移至第二项。
   - 账号类型 ID（`codex_oauth`、`codex_device`）、授权路由（`/auth/codex/*`、`/auth/device/*`）、凭证结构、随包 `sub2api-codex-cli 0.180.0`、`hostCompat`（`>=0.3.21 <0.4.0`）与宿主权限均不变，存量账号零迁移、零中断热升级。
+
+## 65. 0.9.0：解耦外部单客户端反代服务 codex-hub 与瘦身适配插件（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+### 65.1 架构切分与职责边界
+
+- **外部独立单实例服务 `codex-hub`（`next/plugins/codex/codex-hub`）**：
+  - 将原 `0.8.x` 插件内的官方 `codex-rs` `rust-v0.180.0` 线协议伪装（`wiredisguise`）、会话槽与根轮次槽池（`simstate`）、RFC 6265 Cookie 罐、推理密文缓存、Statsig / OTLP / Analytics 后台值班遥测（`bgtelemetry`）、OpenAI OAuth PKCE / 设备码登录与单飞令牌自动续期、周配额 `auto_reset` 自动重置执行，以及 `sub2api-codex-cli 0.180.0` 双栈 TLS/HTTP2/WebSocket 传输桥进程监管整体迁移为独立部署的**单实例（single-instance）**Go 服务 `codex-hub`：`codex-hub` 使用自有 PostgreSQL 16 存储加密上游令牌与账号身份，并使用 Valkey（默认 DB 1）持久化 KV 及刷新/重置分布式锁在进程重启之间保持会话槽位、Cookie 与状态连续性（**严禁多实例双活共享同一客户端身份**）。
+  - 对外暴露两类接口：① 管理接口（`Authorization: Bearer cxh_adm_...`）：`/api/v1/oauth/codex/{start,exchange}`、`/api/v1/oauth/device/{start,poll}`、`/api/v1/accounts/summaries` 及账号/设置 CRUD；② 账号接口（`Authorization: Bearer cxh_ak_...`）：OpenAI 兼容转发 `/v1/responses`（HTTP SSE 与原生 WebSocket）、`/v1/images/{generations,edits}` 以及自省端点 `/api/v1/account/{info,usage,reset-credits,reset-credits/consume}`。
+- **瘦身适配插件 `codex` 0.9.0（`next/plugins/codex`）**：
+  - 移除极高风险宿主权限 `exec`、`net.direct` 以及 `broadcast`、`externalServices`、账号级 `refresh` 声明，不再随 `.s2plugin` 分发 `sub2api-codex-cli`；生产代码精简为 4 包无环 DAG（`codexprim` → `persona` → `account` → `codex`），单文件 `< 380` 行、AST 最大块嵌套 `<= 3`。
+  - **单一 Hub 地址模型**：`codex-hub` 服务地址与管理密钥只在插件全局设置配置一次（`ui.settings.upstreamFields: ["hub_base_url"]`，支持完整 URL 与裸 `IP:端口` / `[IPv6]:端口` 自动规范化为 `http://...`；`ui.settings.secrets: ["hub_api_key"]`，两者经清单校验互不重叠且强制 `hostCompat >= 0.3.31`），账号类型 `upstreamFields: []`、`settingsFields` 仅保留单账号自动重置与自动 Credits 策略覆盖（不再设逐账号 `base_url`）；账号凭证只存 `account_api_key`（`cxh_ak_...`）与只读订阅快照字段，上游 ChatGPT OAuth 令牌绝不进入 `sup2api` 数据库。
+
+### 65.2 网关转发、自动重置执行边界、控制台授权安全与部署拓扑
+
+- **网关请求、上下文头与原生 WebSocket 动态开关**：`BuildUpstream` 将 HTTP/WS `/v1/responses` 与 `/v1/images/{generations,edits}` 直接发往 `hub_base_url`（由核心常规 HTTP/WS 客户端发出），完成请求体 `model` 映射改写并附带 `Authorization: Bearer <cxh_ak_...>`、`X-Codex-Hub-Request-Id`（`meta.request_id`）、`X-Codex-Hub-Client-Protocol`、`X-Codex-Hub-Session-Fingerprint`、`X-Codex-Hub-Upstream-Model`、`X-Codex-Hub-Endpoint` 及原生 WebSocket 握手种子 `X-Codex-Hub-WS-Init`（base64url JSON，携带首轮 `model`、`prompt_cache_key`、`previous_response_id`、`generate`、`client_metadata`）。插件实现 `pluginsdk.UpstreamWebSocketReporter`（`UpstreamWebSocket() bool`），通过 `ConfigureResponse.upstream_websocket` 将插件设置 `native_websocket_enabled`（默认开启）实时同步至宿主 `grpcruntime`（关闭时网关自动回退至核心 HTTP SSE 桥，CONTRACTS §157.5、§177.2）。
+- **`auto_reset` 唯一执行方与限流护盾头**：`codex-hub` 是周配额满额自动使用官方重置卡（`auto_reset`）的**唯一执行者**（`codex` 0.9.0 仅将全局及单账号策略同步至 `codex-hub`，不在 `sup2api` 插件内重复执行重置）；在自动重置执行在途期间，`codex-hub` 返回响应头 `X-Codex-Hub-Rate-Limit-Shield: auto_reset_inflight`，使 `sup2api` 识别在途重置并避免将账号误判入长周期限流自动停用。
+- **私网部署与代理拓扑要求**：
+  - 当 `codex-hub` 部署在私网 IP、Docker 网桥、本机回环或 Tailscale 地址而 `sup2api` 以生产模式运行时，`sup2api` **必须**设置环境变量 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`，以允许核心直连 SSRF 守卫放行发往 `hub_base_url` 的网关转发、配额/测试请求与无票据管理路由直连取回。
+  - **注意（`0.9.0` 初始代理限制，已在 `0.9.1` 第 66 节解除）**：`0.9.0` 首版曾要求影子账号不绑定 `sup2api` 侧 `ProxyID`；**`0.9.1` 起配合核心 `0.3.31` `pluginUsesDirectSettingsEgress`、`SendPluginRequest` 与 `ResolveProxyTicket`，`sup2api` 账号可直接绑定 `ProxyID`——`sup2api -> codex-hub` 始终直连，同时账号代理与授权表单代理自动双向同步至 `codex-hub` 用于访问 OpenAI 上游（以第 66 节为准）**。
+- **控制台 `/auth/*` 权限范围与会话绑定**：
+  - 凡请求携带 `account_id > 0`（重新授权或绑定已有账号），无论是否同时传入明文 `account_api_key`，均**无条件先执行 `checkAccountUpdateScope`** 校验当前登录用户对该账号的更新权限范围，阻断跨归属 IDOR。
+  - `/auth/codex/start` 与 `/auth/device/start` 走核心 0.3.31 无票据直连路由取回（`core.PluginRouteFetcher.FetchDirectPluginRoute`，仅放行 `ui.settings.upstreamFields` 主机并校验登录控制台用户 `core.UserID(ctx) > 0`），将生成的 `session_id` 在插件 KV `auth_session` 命名空间绑定至 `{caller_user_id, account_id}`（OAuth 30 分钟、设备码 15 分钟 TTL），`/auth/codex/exchange` 与 `/auth/device/poll` 在获取轮询锁或发上游请求前强制核对调用者与 `account_id` 匹配，完成后即刻清理会话键。
+  - 重新授权已有账号时，若从本地账号自动读取的旧 `account_api_key` 在 `codex-hub` 侧已被轮换或删除导致 `/start` 返回 `404`（`account_not_found`），插件自动不带旧 key 重试一次 `/start` 并在会话绑定中标记跳过旧 key，自动签发新 `cxh_ak_...` 自愈。
+  - `POST /auth/key/verify`（支持新建与编辑页直接粘贴已有 `cxh_ak_...` 校验并拉取账号摘要）严格要求输入非空且非掩码 `"******"`（否则立即返回 `400 invalid_argument`），绝不读取 `Host.Account` 或回显已存明文密钥。
+- **错误分类、重置次数与配额缓存**：
+  - `ClassifyError`：匹配 `HTTP 426` 或错误码 `local_ws_capacity`（`codex-hub` 单账号并发 WebSocket 达上限）时返回 `ACTION_FAILOVER` + `ACCOUNT_EFFECT_NONE`（0 秒冷却，仅将当前 WebSocket 会话切换至其他账号，不冷却该账号的 HTTP 请求）；`429` 用量窗口耗尽、`401`/`403` 与 `5xx`/`server_is_overloaded` 分类保持不变。
+  - `/reset-credits/*`：对 `codex-hub` 返回的 `HTTP 409` 原样透传 409 状态码与业务错误码（`auth_rejected`、`busy`、`nothing_to_reset`、`no_credit`），不误包装为 `502`；缓存账号摘要时检查 `reset_credits_updated_at` 非 `null` / 非零才写入 `0` 次重置缓存，避免新账号未查询前被误标为 `0`。
+
+## 66. 0.9.1：恢复 `0.8.15` 全量控制面对等、直连 Hub 出口、代理票据透传与账号双向生命周期同步（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+### 66.1 全量 `0.8.15` 全局设置下推与 `GET /agent/default` 恢复（`manifest.json`、`internal/persona`、`internal/account`、`internal/codex`）
+
+- **恢复 `GET /agent/default` 与 `0.8.15` 完整设置模型**：
+  - `manifest.json` 版本升至 `0.9.1`（`EnsureBuiltin` 自动平滑滚动覆盖 `0.9.0`），恢复管理路由 `GET /agent/default`（`scope: "admin"`，`permission: "codex:manage"`），按当前插件设置 + `persona.DefaultUserAgent` / `persona.DefaultOriginator`（旧版官方形状 UA 自动升至 `0.180.0`）返回 `{"user_agent": resolvedUA, "originator": resolvedOrig}`。
+  - `persona.Settings` 与 `SettingsRules` 在 `hub_base_url`、`hub_api_key` 旁完整恢复 `0.8.15` 全部全局设置字段：`user_agent`、`originator`、`session_pool_size`（`0..64`，默认 `4`）、`session_ttl_minutes`（`5..1440`，默认 `60`）、`turn_pool_size`（`0..128`，默认 `5`）、`turn_ttl_minutes`（`1..1440`，默认 `30`）、`native_websocket_enabled`（默认 `true`，同时兼容旧键 `native_websocket` 自动映射）、`ws_max_connections`（`1..1024`，默认 `8`）、`telemetry_enabled`（默认 `true`）、`encrypted_rectify_enabled`（默认 `true`）及 `auto_reset_enabled`、`auto_reset_threshold_dir`、`auto_reset_days`、`auto_credits_enabled`（不再在 `migrateLegacy08Settings` 中删除 `0.8.15` 槽池/遥测/整流字段）。
+  - `Plugin.Configure` 传入合法 `hub_base_url` + `hub_api_key` 时（以及 `POST /hub/test` 连通性探测成功时），经 `pluginsdk.SendPluginRequest` 直连调用 `PUT <hub_base_url>/api/v1/settings` 下推全量设置；启动期若 `codex-hub` 暂时未就绪仅记警告日志并调度后台短时重试（`250ms`、`1s`），绝不使宿主 `Configure` 失败。
+
+### 66.2 授权表单外层代理票据透传、凭证兼容与双向账号生命周期同步（`internal/account`）
+
+- **外层表单 `X-Sub2API-Proxy-Ticket` 解析与身份透传**：
+  - 插件所有对 `codex-hub` 的管理与自省请求统一改用 `pluginsdk.SendPluginRequest`（始终直连 `hub_base_url`，不经住宅代理）。
+  - `/auth/codex/{start,exchange}` 与 `/auth/device/{start,poll}` 读取请求头 `X-Sub2API-Proxy-Ticket`（大小写无关），非空且请求体未显式传 `proxy_url` 时调用 `pluginsdk.ResolveProxyTicket(ctx, ticket)`，将宿主返回的 `*pluginv1.AccountProxy` 格式化为 `scheme://[user:pass@]host:port` 写入发往 `codex-hub` 的 `proxy_url`，并支持转发 `pin_user_agent_version`、`installation_id`、`user_agent`、`originator`、`clear_client_identity`、`name`；`/auth/codex/exchange`、`/auth/device/poll` 与 `/auth/key/verify` 返回的 `credentials` 完整回填 `installation_id`、`user_agent`、`originator`、`pin_user_agent_version` 与 `expires_at`（Unix 毫秒）。
+- **`ValidateCredentials` 历史兼容与客户端身份校验**：
+  - 自动将旧键 `hub_api_key` 迁移为 `account_api_key`，并静默剥离 `0.8.x` 遗留的 `access_token`、`refresh_token`、`id_token`、`frozen_user_agent`（不报 400 `unknown`），校验并规范化 `expires_at`（兼容秒/毫秒/RFC3339 字符串并统一存为 Unix 毫秒）、`installation_id`（UUIDv4 小写规范化）、`user_agent` / `originator`（RFC 9110 请求头安全）与 `pin_user_agent_version`。
+- **双向 `OnEvents` 与单节点启动期对账（`hub_binding` + `"hub-startup-reconcile"`）**：
+  - 清单 `events.subscribe` 与 `hostPermissions`（`events`）扩展为 `["account.created", "account.updated", "account.status_changed", "account.deleted"]`，插件在 KV `hub_binding/<account_id>` 持久化 `{"remote_account_id": int64, "key_hash": sha256(account_api_key)}`（操作人将 `sup2api` 账号换绑至新 `cxh_ak_...` 时比对 `key_hash` 安全切换绑定，不误删原远端账号）。
+  - `account.created` / `account.updated`：读取 `Host.Account(ctx, id)`，同步本地策略/订阅缓存，向 `PATCH <hub>/api/v1/accounts/<remote_id>`（未知 `remote_id` 时走 `PATCH <hub>/api/v1/account/self` `Bearer <cxh_ak_...>` 并将返回的 `account_id` 写入 `hub_binding`）推送 `name`、`status`（仅 `active` / `disabled`，临时冷却或自动限流不禁用远端账号）、`proxy_url`（或 `ev.Changed("proxy_id")` 且 `proxy == nil` 时发 `clear_proxy: true`）、客户端身份（`user_agent` 与 `originator` 均为空时发 `clear_client_identity: true`，否则发 `user_agent`/`originator`/`pin_user_agent_version` 及非空 `installation_id`）和 `auto_reset_*`/`auto_credits_mode` 策略。
+  - `account.status_changed`：在 `active` / `disabled` 之间转换时即时同步远端 `status`。
+  - `account.deleted`：按 `hub_binding` 调用 `DELETE <hub>/api/v1/accounts/<remote_id>` 删除 `codex-hub` 对应账号，并清理本地全部 KV 与内存缓存。
+  - 启动期对账：`Configure` 配置有效 Hub 后，后台单飞获取集群锁 `"hub-startup-reconcile"` 遍历 `Host.ListAccounts(IncludeInactive: true)`，回填 `hub_binding` 并向 `codex-hub` 同步 `name`、`status`（`active`/`disabled`）、非空 `proxy`（`proxy == nil` 时在启动对账中**不发** `clear_proxy`，保留迁移账号在 Hub 侧原有的代理）、显式客户端身份与自动化策略。
+
+### 66.3 跨月订阅续期刷新、`auto_history` 合并与数据面/多节点一致性加固
+
+- **跨月订阅与令牌过期时间实时传播**：
+  - `ParseAndCacheQuotaResponse` 解析 `/api/v1/account/usage` 返回的 `X-Codex-Hub-Remote-Account-Id`、`X-Codex-Hub-Plan-Type`、`X-Codex-Hub-Subscription-Active-Until`、`X-Codex-Hub-Subscription-Cleared`、`X-Codex-Hub-Token-Expires-At` 头，写入 `KVSubscriptionNamespace`（TTL 由无上限缩短为 **15 分钟**；`plan == "free"` 或 `Subscription-Cleared == "1"` 时清空 `ActiveUntil`）并回填 `hub_binding`。
+  - `Subscription` 新增 `expires_at`（Unix 毫秒）；`fillSubscriptionsBatch` 移除 `if creds.Subscription().known() { continue }` 短路，KV 未命中时批量请求 `POST <hub>/api/v1/accounts/summaries`，使跨月自动续期与刷新后的 `token_expires_at` 自动同步至 `CodexPlanBadge` 与 `CodexAuthForm`。
+- **`auto_history` 合并去重与手动重置隔离**：
+  - `POST /automation/summary` 通过 `POST <hub>/api/v1/accounts/summaries`（`include_auto_history: true`）拉取 `codex-hub` 的自动重置历史并与 `sup2api` 本地 `auto_history` 合并（按 `(kind, ts, detail)` 去重、时间倒序排列、截断保留最新 10 条并取首条为 `last_event`）。
+  - 手动执行 `POST /reset-credits/consume` 移除 `AppendAutoHistory(..., Detail: "manual")`，避免手动用卡在控制台显示为“自动重置成功 · manual”。
+- **数据面错误分类、满周窗口解封、L1 5s TTL 与无损 `X-Codex-Hub-WS-Init`**：
+  - `401` `error.code == "upstream_auth_rejected"`（及 `409 auth_rejected`）在 `ClassifyError` 中返回 `classify.Disable`（`ClearReasonPrefix: "Codex "`，原因 `"Codex OAuth token expired or revoked"`），在 `ParseQuotaResponse` 中返回 `QuotaResult_ERROR_TYPE_AUTH_REJECTED`。
+  - `ClassifyError` 同时识别 HTTP 头 `X-Codex-Hub-Rate-Limit-Shield == "auto_reset_inflight"` 与 WebSocket 流内 429 错误帧 JSON `codex_hub_rate_limit_shield == "auto_reset_inflight"`（顶层、`error.` 或 `response.error.`），统一执行 15 秒短冷却换号 + 异步 `RefreshAccountQuota`。
+  - `CheckModelAvailability` 在 `7d` 窗口满额且 `EffectiveAutoReset == true`（即使 `EffectiveAutoCredits == false`）时，按每账号 15 秒去抖触发延迟 3 秒的异步 `Host.RefreshAccountQuota`，使 `200 OK` 响应头触发的后台自动重置在数秒内解除 `sup2api` 的 `full7d` 阻断。
+  - `Service` 的 `creditsMemo` 与 `policies` 内存 L1 缓存增加 `5s` TTL，多节点集群无需广播即可在 5 秒内收敛最新 KV 与账号设置；`buildImageTestRequest` 增加 `"quality": "low"`；`BuildUpstream` 仅在请求体为 JSON 对象时附带 `X-Codex-Hub-WS-Init`，`wsInitSeed` 无损提取 `leading_anchor_items`、`user_turn_texts`（过滤 7 类合成上下文块并剥离 `<system-reminder>`）、`has_tools`、`metadata` 与 `reasoning_effort`。
+  - 真实双节点 `sup2api` + 真实编译 `codex-hub` 四进程集成测试（`server/internal/app/codex_real_hub_e2e_test.go`）覆盖双节点交替 HTTP/WS 多轮 `session-id`、`x-codex-window-id`、`Cookie`、`x-codex-turn-state` 收敛，以及 `proxy_id != NULL` 直连 Hub + 双向设置/账号/代理/状态/删除同步。
+
+## 67. 0.9.2：默认原生探测模型/提示词对齐、`codex-hub` 原生路径模型测试与 `0.180.0` 防共享/防降智深度加固（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+- **外层 `codex` 插件（`0.9.2`）**：
+  - `DefaultTestModel` 由 `"gpt-6-luna"` 对齐为 `"gpt-6.3-astra"`，`DefaultTestPrompt` 对齐为 `"Reply with OK only."`，与 `codex-hub` 原生客户端探测保持一致。
+- **`codex-hub` 与 `sub2api-codex-cli`（`0.180.0`）单客户端模拟与防共享加固**：
+  - **原生路径模型与账号可用性测试**：`POST /api/v1/accounts/:id/test` 与管理台“测模型 / 批量测模型”弹窗 100% 走原生客户端链路（`IsProbe: false`，支持 `auto` WS->HTTP 426 回退、ChatGPT `text/plain` SSE 流解析、`gpt-image*` 原生生图端点探测及 200/401/429 状态自动流转）。
+  - **防串线降智与全类型跨号密文 Fail-Closed 剥离**：为 `/v1/responses` 的 `ext_user:`、`sfp:` 与非 UUID 静态 `prompt_cache_key`（`pck:`）统一混入首轮锚点 `anchorSeed` 与 `uid:<UserID>`，并在并发合成首轮命中在途槽位时触发 `CollisionForked` 隔离；Rust `wire_tap` 与 Go `simstate`/`wiredisguise` 对 `reasoning`、`compaction`（`remote_compaction_v2`）、`message`、`encrypted_function_args` 全类型 `gAAAA...` 密文执行账号级白名单校验，未经当前账号验证的跨号密文一律剥离；根用户线程满载时淘汰最旧 `RootTurnPool` 槽位，不再跨线程借用 `parent_turn_id`；客户端工具调用间隙保留 45s `InFlightUntilMs` 槽位软租约并在进池前恢复 `LastFinalThreadID`。
+  - **`0.180.0` 遥测闭环、单实例围栏与 WS 帧白名单**：`SingletonLeaseGuard` 增加失主自围栏退出与停机独立 `3s` 释放超时；分布式锁 `RenewLock` 改为原子 Lua `PEXPIRE`，401 自中止使用 `context.WithoutCancel` 释放 `telemetry:owner` 锁；`otel:` 分片纳入 Valkey 持久化；`probe` 请求抑制孤儿 `codex_turn_event`；`/wham/settings/user` 按账号令牌代次单飞节流；补齐 WS 观测 `ws_conn_id`、工具事件因果防自环归因、动态 `guardianv2`、Statsig Bootstrap `WhamUserAgent`、`codex-tui` `window_type="app-server"`、`/wham/usage` Cookie Jar 同步，以及 Go/Rust 双层 WS 客户端上行帧默认拒绝白名单（仅放行 `response.create` 与纯净 3 字段 `response.interrupt`/`response.cancel`）和 `cf-*`/`x-forwarded-*` 请求头拦截。
+
+## 68. 0.9.3：`sup2api <-> codex-hub` 跨跳 API 安全与密钥防泄漏纵深加固（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+- **跨跳网关鉴权与下游防信息泄漏（`server/internal/{gateway,netguard,account}`、`plugins/codex` `0.9.3`）**：
+  - `sup2api -> codex-hub` 数据面与探针请求由 `plugins/codex` 附加 `X-Codex-Hub-Gateway-Sig`（`HMAC-SHA256(sha256(hub_api_key), "codex-hub-gw-v1|"+sha256(account_api_key)+"|<is_probe>")`），防止外部直连 `cxh_ak_...` 调用方伪造 `X-Codex-Hub-Is-Probe` 或 `probe-*` 指纹逃避计次与限流观测。
+  - 核心网关 WebSocket 转发前剥离内部 `codex_hub_rate_limit_shield` 字段并对 `response.failed` 执行 `ClassifyError`；HTTP 错误处理对上游非 JSON / HTML 边缘代理错误页（如 502/503 HTML）统一净化为标准 JSON 错误信封，阻断反向代理私有域名与内部 `codex-hub`/`cxh_ak_` 术语外泄。
+  - 封堵 `account_id=0` + 任意 `remote_account_id` 越权覆写（IDOR）、真实宿主控制台 JSON 明文 `proxy_url` 绕过 `X-Sub2API-Proxy-Ticket`、以及 `POST /hub/test` 同主机 `https:// -> http://` 密钥降级重放（并移除 `/hub/test` 写入副作用）；`netguard` 永久封锁云厂商 IMDS 地址，`proxyTicket` 增加 30 分钟有效期。
+- **`codex-hub` 与 `sub2api-codex-cli` API 安全加固**：
+  - PostgreSQL 凭证与单号密钥升级为绑定行主键的 AES-256-GCM AAD（启动迁移自动平滑重加密旧数据），管理密钥 `cxh_adm_...` 清空可逆 `key_enc`，轮换 `CODEX_HUB_BOOTSTRAP_ADMIN_API_KEY` 自动吊销旧键；Valkey OAuth 临时会话采用 AES-256-GCM 加密存储且 PKCE `exchange` 加会话锁单次原子销毁。
+  - 管理端登录增加按 `(ip, username)` 与 `ip` 的 Valkey 原子防爆破锁定、恒定耗时 Dummy Bcrypt 与显式 `TrustedProxies`；API Key 吊销写入 30s Valkey 墓碑配合 `SET NX` 与数据面活跃 Key ID 核对（0ms 轮换失效），控制台会话实时复核管理员启用状态与 7 天绝对寿命。
+  - 全入口 `proxy_url` 公网 IP / IMDS SSRF 校验、`DirectHTTPClient` 与私网代理目标域名公网 DNS 守卫、管理员禁用锁防自助越权解封、全站安全响应头（`nosniff`、`DENY`、`no-referrer`、`no-store`、WebUI `CSP`）、直连 WS 101 前并发槽位检查与首帧/写出超时、有界 `gzip`/`zstd` 解压防炸弹及正则兜底日志/错误密钥脱敏。
+
+## 69. 0.9.4：远端 `codex-hub` 唯一权威配置源（Remote-SSOT）、本地精简绑定与按变更字段增量同步（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+### 69.1 架构调整：移除启动期反向覆写，确立 `codex-hub` 为唯一权威配置源（SSOT）
+
+- **移除启动期全量反向推送与对账覆写**：
+  - 删除 `0.9.1` 引入的启动期 `PushSettingsToHub`（含后台重试）及 `"hub-startup-reconcile"` 单节点遍历全量账号 `PATCH` 对账（`runStartupReconcile`、`reconcileAllAccounts`、`computeHubConfigDigest`）。
+  - `Plugin.Init` 与 `Plugin.Configure` 改为**只读拉取**：同步调用 `GET <hub_base_url>/api/v1/settings` 刷新内存 `remoteSettings` 缓存（15 秒 TTL，超期单飞刷新；不派生睡眠重试协程），并标记单账号策略缓存待同步，由 `SyncAccountPolicies` 从 `POST <hub_base_url>/api/v1/accounts/summaries`（`include_auto_history: false`）拉取远端单号自动化策略与积分快照，彻底杜绝 `sup2api` 重启或升级时用本地旧库覆盖在 `codex-hub` 管理台直接修改的全局设置、客户端身份、住宅代理与单号自动化策略。
+  - `Plugin.UpstreamWebSocket()`、`GET /agent/default` 与 `GET /automation/defaults` 统一读取 `Service.EffectiveRemoteSettings()`。
+
+### 69.2 新增远端配置管理路由与 `codex-hub` 只读 DTO 增强（100% 向后兼容）
+
+- **`codex-hub` 只读字段补充（`codex-hub/internal/httpapi`）**：
+  - `GET /api/v1/settings` 与 `PUT /api/v1/settings`（`formatSettingsResponse`）在保留既有 `originator` / `default_originator` / `user_agent` / `default_user_agent` 等全部字段不变的前提下，新增 `"configured_originator"` 与 `"configured_user_agent"`（未显式自定义、处于宿主默认模式时返回空串 `""`，避免拉取回显时把服务端解析后的默认 UA 误固化为自定义值）。
+  - `POST /api/v1/accounts/summaries`（`accountSummaryItemDTO`）新增单号自动化策略字段：`auto_reset_mode`、`auto_reset_threshold_dir`、`auto_reset_days`（`omitempty`）与 `auto_credits_mode`。
+- **插件新增 3 条管理路由（`manifest.json` `0.9.4`、`internal/codex/routes.go`、`internal/account`）**：
+  - `GET /hub/settings`（`permission: "codex:view"`）：未配置连接信息时返回 `200 {"configured": false, "reachable": false}`；已配置时直连读取 `GET <hub>/api/v1/settings`（优先取 `configured_user_agent` / `configured_originator`）并刷新 `remoteSettings`；远端不可达或鉴权失败时降级返回 `200 {"configured": true, "reachable": false, "warning": "<脱敏错误>"}`，不阻塞设置页加载与连接修复。
+  - `PUT /hub/settings`（`permission: "codex:manage"`）：使用 `persona.ParseAndValidateSettings` 校验 14 项远端运行参数并同步推送至 `PUT <hub>/api/v1/settings`，刷新内存 `remoteSettings` 后返回最新 `HubSettingsRouteResponse`。
+  - `POST /account/remote`（`permission: "codex:view"`，`accounts: { action: "read", from: ["body:account_id"] }`）：优先用管理密钥请求 `GET <hub>/api/v1/accounts/<remote_id>`（支持已停用账号），无管理密钥、`remote_id <= 0` 或返回 `404` 时自动回退至单号密钥 `GET <hub>/api/v1/account/info`；成功时返回 `RemoteAccountView` 并同步刷新 `hub_binding`、订阅缓存、重置次数、积分快照与内存自动化策略；远端不可达时降级返回 `200 {"reachable": false, "warning": "<脱敏错误>"}`。
+
+### 69.3 本地数据库精简存储与 `AccountEvents` 按变更字段增量同步
+
+- **插件设置精简存储（`Plugin.ValidateSettings`）**：
+  - `sup2api` 本地插件设置仅持久化连接凭证 `{"hub_base_url", "hub_api_key"}`（空键自动省略）。若历史调用方或 CLI 在 `ValidateSettings` 请求体中显式携带了 14 项远端设置字段且连接已配置，插件先同步将其推送至 `PUT <hub>/api/v1/settings`（失败即返回脱敏字段校验错误），随后仍返回仅含连接字段的规范化 JSON 落库。
+- **单账号凭证精简绑定与显式远端编辑推送（`Service.ValidateAndPushCredentials`）**：
+  - 保存账号时仅提取请求 JSON 中显式提交的远端归属字段（非空 `installation_id`、`user_agent`/`originator`/`pin_user_agent_version`——显式传空串切回全局默认时发送 `clear_client_identity: true`，以及 `auto_reset_*`/`auto_credits_mode`）同步 `PATCH` 至 `codex-hub`（优先 `/api/v1/accounts/<remote_id>`，回退 `/api/v1/account/self`；失败返回 `hub_sync_failed` 脱敏字段错误），并将本地数据库存储收敛为极简绑定：`NormalizedCredentialsJson` 仅保留 `{"account_api_key", "remote_account_id"}`（`remote_account_id <= 0` 时省略），非空 `SettingsJson` 统一归零为 `"{}"`。
+- **`AccountEvents` 纯宿主字段增量同步（`hub_sync.go`、`events.go`）**：
+  - `account.created`：仅向 `codex-hub` 推送宿主侧非空 `name`、`status`（`active`/`disabled`）以及非空 `proxy_url`（未选宿主代理时绝不发送 `clear_proxy`），回填 `hub_binding` 并触发远端策略刷新。
+  - `account.updated`：**严格仅按 `ev.ChangedFields` 构造增量补丁**——仅处理 `name`、`status`、`proxy_id`/`proxy`（`proxy_url` 非空则设新代理，否则发 `clear_proxy: true`）；绝不再从本地 `CredentialsJson` / `SettingsJson` 推送 `installation_id`、客户端身份或自动化策略；当 `changed_fields` 不含上述宿主同步字段（如仅修改 `priority`、`concurrency`）时发送 **0** 次 `PATCH` 请求。
+
+## 70. `codex-hub` 与 `sub2api-codex-cli` HTTP 400 修复与请求体密文整流统一归口（2026-12-28；无需升级核心或 `codex` 插件版本）
+
+- **反代自身 Bug 无条件修复（不受 `encrypted_rectify_enabled` 开关门控）**：
+  - **`codex_output_schema` 保留客户端显式 `strict` 布尔值**（`codex-hub/internal/engine/wiredisguise/model_controls.go`）：对齐官方 `codex-rs` `0.180.0`（`codex-api/src/common.rs` 与 Guardian `auto_review`），客户端在 `text.format` / `response_format` 显式传入布尔 `strict`（如 Guardian 审查请求携带 `"strict": false` 且可选属性 `risk_level` / `rationale` 不在 `required` 中）时原样保留，仅在未传布尔 `strict` 时默认回退 `true`。
+  - **同账号跨子线程密文归属哈希环与流中 0ms 即时可见性**（`sub2api-codex-cli` `wire_tap` + `codex-hub/internal/engine/{simstate,bgtelemetry,clientsim,codexprim}`）：针对官方 `ResponseProcessMode::Streaming` 在父流 `response.output_item.done`（如 `spawn_agent` / `send_message` 携带 `"encrypted_function_args": ["message"]`）到达瞬间即并发拉起子代理发送 `agent_message.content[1].encrypted_content` 的时序，`sub2api-codex-cli` 在 HTTP SSE 与 WebSocket 的 `response.output_item.done` 即刻增量发射 `"kind": "enc_items"`，`codex-hub` 在 `OnStdoutLine` 同步 0ms 写入进程内热覆盖层 `hotEnc` 并异步 CAS 落盘 7 天账号级哈希环 `cli:enc:<accountID>`（容量 2048，混合明文/紧凑二进制打包 `< 56 KiB`，账号换绑/删除时随 `PurgeAccountRuntimeState` 同步清理），使同一 GPT 账号下主线程、子代理与辅助请求产出的全部合法 Fernet 密文完整保留。
+  - **非账号故障客户端 `4xx` 不再污染 `gpt_accounts.last_error`**（`codex-hub/internal/{httpapi,store}`）：仅传输错误、`401`、`403`、未屏蔽 `429`、`>= 500` 或带账号级降级动作的错误才写入 `last_error`；客户端参数校验类 `400/404/405/413/415/422` 不再写入 `"HTTP 400"`，且完整成功的 HTTP `2xx`、WebSocket `response.completed` 与手动测号成功时自动原子清零残留 `last_error`。
+- **请求体跨号密文删改统一归口 `encrypted_rectify_enabled` 整流开关**：
+  - 开关关闭（`encrypted_rectify_enabled = false`）：Go 层 `wiredisguise`（HTTP + WS）与 Rust 层 `sub2api-codex-cli` 均不剥离、不置空请求体中任何合法 OpenAI Fernet 密文（`gAAAAAB...`）。
+  - 开关开启（`encrypted_rectify_enabled = true`，默认开启）：仅对未命中当前账号热环 / `cli:enc:<acct>` / `thr:rs` 的跨号不可信密文执行事前干净剥离（与 Rust `encrypted_rectify/strip.rs` 完全对齐：`content[]`/`output[]`/`content_items[]` 加密分片整项从数组移除，绝不留下 `{"type":"encrypted_content"}` 残缺空壳；同步按相同下标裁剪 `passthrough.content_item_kinds` 与 `content_item_metadata`；被清空的 `agent_message`/`message` 整条移除，被清空的工具输出 `output` 回退 `""`；部分可信的 `encrypted_function_args` 仅清空不可信参数并保留剩余可信参数名列表）。
+
+## 71. 0.9.5：全链路单客户端反关联审计加固、单号密钥归属核验、无状态 HTTP 边界与七大架构红线固化（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+### 71.1 外层 `codex` `0.9.5` 单号密钥归属核验、弹窗防提前写绑定与遗留字段遮蔽
+
+- **单号密钥归属强制核验（防跨号越权篡改/误删）**：
+  - 任何携带 `remote_account_id` 的管理修改、绑定或删除路径（`ValidateAndPushCredentials`、`OnEvents` `account.updated` / `account.deleted` 等），均强制核验该 `remote_account_id` 确实归属于当前账号的 `account_api_key`（经 `GET <hub>/api/v1/account/self` 比对返回 ID，或在管理接口附带 `X-Codex-Hub-Verify-Key-Hash: <sha256(account_api_key)>` 由 `codex-hub` 服务端原子比对绑定密钥哈希），彻底阻断陈旧或伪造 `remote_account_id` 篡改、删除 `codex-hub` 上其他账号。
+  - 控制台新建/编辑弹窗在点击“校验密钥 / 测试连接 / OAuth 预授权”等中间步骤、**尚未点击最终“保存”前，严禁提前改写持久化 KV `hub_binding/<account_id>`**，避免用户取消编辑后留下错位绑定。
+- **清单 `sensitiveFields` 历史行遮蔽兜底**：
+  - `manifest.json` 版本升至 `0.9.5`；`codex_oauth` 与 `codex_device` 的 `sensitiveFields` 设为 `["account_api_key", "access_token", "refresh_token", "id_token"]`，确保从 `0.8.x` 升级后尚未重新触发保存瘦身的存量数据库凭证行在宿主任何序列化/审计视图中仍被完整脱敏。
+
+### 71.2 `codex-hub` 与 `sub2api-codex-cli` 遥测一致性、多调用方强隔离与传输状态机硬化
+
+- **遥测言行一致（`telemetry_enabled` 唯一决定 `analytics_enabled`）**：
+  - 出站请求头 `x-codex-turn-metadata` 与请求体 `client_metadata`（及其内嵌 `x-codex-turn-metadata`）中的 `analytics_enabled` **100% 由 `codex-hub` 自身的 `telemetry_enabled` 决定（默认 `true`）**，严禁透传下游调用方传入的 `analytics_enabled`（对齐官方 `codex-rs` `RESERVED_METADATA_KEYS`，杜绝同一 `installation_id` 相邻轮次 `true/false` 翻转或与后台 OTLP 心跳自相矛盾）。
+  - `telemetry_enabled = false` 时：**保留官方元数据骨架**（仅写 `"analytics_enabled": false`，绝不整块删除 `x-codex-turn-metadata` 或 `client_metadata`），后台立即停发 Analytics / Statsig OTLP、阻断并排空待发队列、**不暂存 `PendingTurn`**，并将遥测截止水位（cutoff）持久化至 Valkey（防止进程重启或重新开启开关后补发关停前旧事件）。
+  - 下游脏特征（真实工作区路径 `workspaces`、本地 Git 信息、`traceparent` / `baggage`、第三方客户端 UA、非官方动态工具与私有 MCP 服务名）**无论遥测开关开闭，永远无条件剔除/脱敏**。
+- **同上游账号内多调用方强隔离（Caller-Scoped Salting）与 `x-codex-turn-state` 单轮边界**：
+  - 经网关签名核验的下游调用方 `(UserID, APIKeyID)` `CallerScope` 对**所有外部会话/线程标识**（含客户端自带的合法 UUIDv7、`session-id`、`thread-id`、`x-codex-window-id`、`prompt_cache_key`、`cc_sess:` 等）一律执行确定性调用方加盐隔离，并在 `ResponseLineage`（`resp:<acct>:<resp_id>`）记录和校验 `CallerScope`，严防跨用户推理密文回填（`thr:rs`）串线与单线程历史跳变。
+  - `x-codex-turn-state` 严格遵循官方 `ModelClientSession` 单轮（single-turn tool continuation / retry）契约：**仅限同一用户轮次内的工具续步回放；进入新用户轮次时立即清空并屏蔽入站请求或 WebSocket 握手携带的旧头，严禁跨用户轮次重放**。
+- **无状态 HTTP `previous_response_id` 400、SSE 终态完成门控与 `X-Codex-Hub-WS-Init` 硬上限**：
+  - ChatGPT HTTP `/backend-api/codex/responses` 强制 `store: false` 且无 `previous_response_id`：严禁在 Hub 服务端持久化全量明文聊天记录去为 HTTP 重建历史；HTTP 直调携带非空 `previous_response_id` 直接返回 `HTTP 400 invalid_request_error`（有状态续接仅限原生 WebSocket 连接内与核心 `wsBridge`）。
+  - `X-Codex-Hub-WS-Init` 原始 JSON 严格封顶 `<= 2500B`，仅用于 `sup2api -> codex-hub` 内网 HTTP 101 握手选槽与推导上游握手头，入口即剥离，绝不发往上游，亦绝不替代握手后的完整无损首帧 `response.create` JSON。
+  - HTTP `200 text/event-stream` 按完整 SSE 事件帧（空行 `\n\n` / `\r\n\r\n` 分界、对齐 `sub2api-codex-cli` `32 MiB` `maxSSEEventBytes` 帧上限）流式检测：**必须实际收到携带完整合法 JSON 对象载荷的 `response.completed` 或 `response.incomplete`（含兼容 `response.done` 及流式生图 `image_generation.completed` / `image_edit.completed`）终态事件**才判定流式响应成功（归还 `TurnClientLease` 连接复用、清零残留 `last_error`、记成功完成；仅收到 `event:` 头无 `data:`、JSON 截断、中途 `response.failed` 或未见终态断流一律按失败处理并销毁连接，同时完整放行百 KB 至数 MB 的单行大载荷终态帧）。核心网关 `wsSession.observe` 同步统一提取 WebSocket `response.failed` 与 `error` 事件的 `status`/`status_code` 别名（含 `error.*` / `response.error.*` 与限流 `code`/`type` 兜底）及 `headers`/`error.headers`/`response.headers` 嵌套响应头。
+  - `codex_output_schema` 完整保留 `text.format.schema` 全部 JSON Schema 关键字，且 `strict` 保留显式布尔值 / 缺省 `false` 对齐。
+- **Valkey 零明文凭据/代理与换绑全量清场**：
+  - `Persona.ProxyURL` 标记 `json:"-"`，Valkey 持久化状态（如 `cli:state:<acct>`）严禁序列化明文 `ProxyURL`（仅存单向不可逆 `ProxyFP`）或明文 OAuth 令牌；同一账号重新授权换绑至不同 `ChatGPTAccountID` 时，全量清理 `thr:meta / thr:rs / thr:init / resp: / cli:enc / cli:ws:` 等全部旧运行时状态，并清空单号在途轮次记录与发送队列、按 `ChatGPTAccountID` 身份核验拒绝旧在途遥测事件借新身份 Token 发出。
+
+### 71.3 权威开发与审计七大架构红线（`next/plugins/codex/AGENTS.md`）
+
+为防止后续任何 AI 代理或工程师将 `codex-hub` 单客户端特征收敛反代误判为透明正向代理，[`next/plugins/codex/AGENTS.md`](../plugins/codex/AGENTS.md) 正式固化了 `next/plugins/codex`、`next/plugins/codex/codex-hub` 与 `next/codex-cli` 的七大不可妥协架构红线：① 单实例单客户端特征收敛定位；② `telemetry_enabled` / `analytics_enabled` 遥测言行一致与脏特征无条件清洗；③ 同号多调用方 `CallerScope` 确定性加盐与 `x-codex-turn-state` 单轮边界；④ 无状态 HTTP `previous_response_id` 400 与 `<= 2500B` `X-Codex-Hub-WS-Init` 握手种子准则；⑤ 标准防 400 参数整形与 `encrypted_rectify_enabled` 整流开关精确边界（及 SSE 终态完成门控）；⑥ Remote-SSOT、单号密钥归属核验与零明文持久化/换绑清场；⑦ AST/行数/无状态 DAG/纯 GORM 代码门禁与真实 PostgreSQL 16 + Valkey `0 SKIP` 测试门禁。
+
+## 72. 0.9.6：移除上游 ChatGPT Codex 账号已下线的默认模型 `gpt-5.6-sol`（2026-12-29；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+- OpenAI 上游在 ChatGPT 订阅账号的 Codex 通道下线 `gpt-5.6-sol`（返回 `HTTP 400: The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.`）。
+- `next/plugins/codex/manifest.json`（升至 `0.9.6`）将 `gpt-5.6-sol` 从 `codex_oauth` 与 `codex_device` 的 `defaultModels` 中移除（保留其余 12 个可用默认模型：`gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.5`、`gpt-image-2`），避免新建账号或按默认模型路由时将该模型分发至健康账号触发 `codex-model-unsupported` 失败策略；`codex-hub` Web 控制台测模型预设目录（`codex-hub/web/src/utils/models.ts` `OFFICIAL_CHAT_MODELS`）同步移除 `gpt-5.6-sol`。

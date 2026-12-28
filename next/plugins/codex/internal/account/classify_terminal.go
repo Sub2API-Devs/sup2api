@@ -20,8 +20,9 @@ const (
 	codeUsageNotIncluded  = "usage_not_included"
 	codeStrongSession     = "daybreak_red_strong_session_required"
 
-	spendLimitReason = "Codex spend limit reached"
-	quotaLimitReason = "Codex quota or plan limit reached"
+	spendLimitReason   = "Codex spend limit reached"
+	quotaLimitReason   = "Codex quota or plan limit reached"
+	AuthRejectedReason = "Codex OAuth token expired or revoked"
 
 	usageLimitDefault = time.Hour
 	spendLimitDefault = 24 * time.Hour
@@ -91,6 +92,99 @@ func decodeBase64ErrorJSON(val string) ([]byte, bool) {
 		}
 	}
 	return nil, false
+}
+
+// hubSpecificRule maps codex-hub control-plane and transport error codes so
+// deleted, rotated, disabled, or mis-scoped Hub keys fail over cleanly across
+// healthy accounts without leaking raw 404/401/403 or hammering disabled keys.
+func hubSpecificRule(in *pluginv1.ClassifyErrorRequest, e classify.Error) (rule classify.Rule, code string, ok bool) {
+	code = e.Code
+	if code == "" && in.GetStatus() == http.StatusForbidden {
+		if raw, decoded := decodeBase64ErrorJSON(codexprim.LookupHeaderCI(in.GetHeaders(), errorJSONHeader)); decoded {
+			code = parseUpstreamError(raw).Code
+		}
+	}
+	switch in.GetStatus() {
+	case http.StatusNotFound:
+		if code == "account_not_found" {
+			return classify.Rule{
+				When:     classify.Status(http.StatusNotFound),
+				Effect:   classify.Disable,
+				NoDetail: true,
+				Reason:   "upstream account credential not found; re-authorize or disable account / 上游账号凭证不存在，请重新授权或停用账号: upstream %d",
+			}, code, true
+		}
+	case http.StatusUnauthorized:
+		switch code {
+		case "invalid_api_key":
+			return classify.Rule{
+				When:     classify.Status(http.StatusUnauthorized),
+				Effect:   classify.Disable,
+				NoDetail: true,
+				Reason:   "upstream rejected account credential; re-authorize account / 上游拒绝了账号凭证，请重新授权: upstream %d",
+			}, code, true
+		case "upstream_auth_rejected":
+			return classify.Rule{
+				When:   classify.Status(http.StatusUnauthorized),
+				Effect: classify.Disable,
+				Reason: AuthRejectedReason,
+			}, code, true
+		}
+	case http.StatusConflict:
+		if code == "auth_rejected" || code == "upstream_auth_rejected" {
+			return classify.Rule{
+				When:   classify.Status(http.StatusConflict),
+				Effect: classify.Disable,
+				Reason: AuthRejectedReason,
+			}, code, true
+		}
+	case http.StatusForbidden:
+		switch code {
+		case "account_disabled":
+			return classify.Rule{
+				When:     classify.Status(http.StatusForbidden),
+				Effect:   classify.Cooldown,
+				Cooldown: authCooldown,
+				NoDetail: true,
+				Reason:   "upstream account is disabled / 上游账号已停用: upstream %d",
+			}, code, true
+		case "account_key_required", "cross_account_denied", "forbidden":
+			return classify.Rule{
+				When:     classify.Status(http.StatusForbidden),
+				Effect:   classify.Disable,
+				NoDetail: true,
+				Reason:   "upstream rejected account credential permission / 上游拒绝了账号凭证权限: upstream %d",
+			}, code, true
+		}
+	case http.StatusServiceUnavailable:
+		if code == "local_bridge_unavailable" || code == "upstream_refresh_transient" {
+			return classify.Rule{
+				When:     classify.Status(http.StatusServiceUnavailable),
+				Effect:   classify.Cooldown,
+				Cooldown: serverErrorCooldown,
+				NoDetail: true,
+				Reason:   "upstream transient transport or refresh error / 上游传输或刷新暂时不可用 (%d)",
+			}, code, true
+		}
+	}
+	return classify.Rule{}, "", false
+}
+
+func sanitizeHubClassifyResponse(resp *pluginv1.ClassifyErrorResponse, code string) {
+	if resp == nil {
+		return
+	}
+	switch code {
+	case "account_not_found", "invalid_api_key", "account_disabled", "account_key_required", "cross_account_denied", "forbidden":
+		resp.ClientMessage = "upstream account temporarily unavailable"
+	case "local_bridge_unavailable", "upstream_refresh_transient":
+		resp.ClientMessage = "upstream service temporarily unavailable"
+	default:
+		lower := strings.ToLower(resp.ClientMessage)
+		if strings.Contains(lower, "codex-hub") || strings.Contains(lower, "codex hub") || strings.Contains(lower, "cxh_") {
+			resp.ClientMessage = "upstream request failed"
+		}
+	}
 }
 
 // forbiddenRule resolves HTTP 403 error codes from body or x-error-json header.
@@ -216,6 +310,9 @@ func parseBodyReset(body []byte, now time.Time) (time.Time, string, bool) {
 		return time.Time{}, "", false
 	}
 	e := gjson.GetBytes(body, "error")
+	if !e.IsObject() {
+		e = gjson.GetBytes(body, "response.error")
+	}
 	if v := e.Get("resets_at"); v.Type == gjson.Number {
 		if t := time.Unix(v.Int(), 0); t.After(now) && !t.After(now.Add(maxBodyReset)) {
 			return t, "resets_at", true

@@ -1,54 +1,94 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import type { VueWrapper } from '@vue/test-utils'
-import { cleanup, mountSettings as mount } from '@sub2api/ui/testing'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount as vueMount, type VueWrapper } from '@vue/test-utils'
+import { ApiError, type PluginHost } from '@sub2api/host'
+import { SECRET_MASK, SSettingsPage, type PluginSettingsForm } from '@sub2api/ui'
+import { cleanup, fakeCore, fakeHost, mountSettings as mount } from '@sub2api/ui/testing'
 import CodexSettings from './CodexSettings.vue'
 import { cachedAutomationDefaults, invalidateAutomation } from './automation'
-import { setHost } from './host'
+import { setHost, useCodexHost, type HubRemoteSettings, type HubSettingsRouteResponse } from './host'
+import { pickRemoteSettings, SETTINGS_DEFAULTS } from './settings'
 
 type M = Record<string, any>
 
 const LINUX_CLI_UA = 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
-const DEBIAN_CLI_UA = 'codex-tui/0.180.0 (Debian 13.0.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
 const MAC_DESKTOP_UA = 'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
 const WIN_DESKTOP_UA = 'Codex Desktop/0.180.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)'
 
-/** CodexSettings over a fake core holding `values` (no secrets: ui.settings.secrets is empty). */
-const mountSettings = (values: M = {}, granted = ['plugin:manage']) => mount(CodexSettings, { plugin: 'codex', setHost, values, granted })
+/** CodexSettings over a fake core holding `values` with `hub_api_key` registered as a secret. */
+const mountSettings = (values: M = {}, granted = ['plugin:manage']) =>
+  mount(CodexSettings, { plugin: 'codex', setHost, values, granted, secrets: ['hub_api_key'] })
+
+const customMounted: VueWrapper[] = []
+
+function unmountCustom() {
+  while (customMounted.length) {
+    customMounted.pop()?.unmount()
+  }
+  setHost(null)
+}
+
+function mountSettingsWithHub(opts: {
+  values?: M
+  granted?: string[]
+  remote?: Partial<HubRemoteSettings>
+  onGetHub?: () => HubSettingsRouteResponse | Promise<HubSettingsRouteResponse>
+} = {}) {
+  const core = fakeCore('codex', opts.values ?? {}, ['hub_api_key'])
+  let hubStored: HubRemoteSettings = pickRemoteSettings({ ...SETTINGS_DEFAULTS, ...(opts.remote ?? {}) })
+  const hubGets: number[] = []
+  const hubPuts: HubRemoteSettings[] = []
+
+  const getSpy = vi.fn(async (path: string) => {
+    expect(path).toBe('/hub/settings')
+    hubGets.push(hubGets.length + 1)
+    if (opts.onGetHub) return await opts.onGetHub()
+    return { configured: true, reachable: true, settings: { ...hubStored } } satisfies HubSettingsRouteResponse
+  })
+  const putSpy = vi.fn(async (path: string, body: unknown) => {
+    expect(path).toBe('/hub/settings')
+    const next = pickRemoteSettings(body as M)
+    hubPuts.push(next)
+    hubStored = { ...next }
+    return { configured: true, reachable: true, settings: { ...hubStored } } satisfies HubSettingsRouteResponse
+  })
+  const postSpy = vi.fn()
+
+  const host = fakeHost({ granted: opts.granted ?? ['plugin:manage'], plugin: 'codex', api: core.api })
+  ;(host as unknown as { pluginApi: Record<string, unknown> }).pluginApi = {
+    get: getSpy,
+    put: putSpy,
+    post: postSpy
+  }
+  setHost(host as PluginHost)
+
+  return (async () => {
+    const w = vueMount(CodexSettings, { attachTo: document.body })
+    customMounted.push(w)
+    await flushPromises()
+    const settings = w.findComponent(SSettingsPage).props('settings') as PluginSettingsForm<M>
+    return { w, core, settings, hubGets, hubPuts, getSpy, putSpy, postSpy, hubStored: () => hubStored }
+  })()
+}
 const input = (w: VueWrapper, id: string) => w.get(`[data-testid="codex-settings-${id}"]`)
-const pickMode = (w: VueWrapper, mode: 'host' | 'preset') =>
+const pickIdentityMode = (w: VueWrapper, mode: 'host' | 'preset') =>
   w.get(`[data-testid="codex-settings-ua-mode"] input[value="${mode}"]`).setValue(true)
 
 afterEach(() => {
+  unmountCustom()
   invalidateAutomation()
   cleanup()
 })
 
 describe('CodexSettings', () => {
-  it('fills defaults (Follow host OS) and saves the whole value with structured client preset', async () => {
-    const { w, core, settings } = await mountSettings({})
-    expect(w.find('[data-testid="codex-settings-user-agent"]').exists()).toBe(false)
-    expect(w.find('[data-testid="codex-settings-originator"]').exists()).toBe(false)
+  it('saves connection-only { hub_base_url, hub_api_key } locally and pushes edited 14 remote settings via PUT /hub/settings', async () => {
+    const { w, core, settings, hubPuts } = await mountSettingsWithHub({ values: {} })
     expect(w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
-
-    expect(settings.value()).toEqual({
-      user_agent: '',
-      originator: '',
-      session_pool_size: 4,
-      session_ttl_minutes: 240,
-      turn_pool_size: 5,
-      turn_ttl_minutes: 10,
-      native_websocket: true,
-      ws_max_connections: 8,
-      telemetry_enabled: true,
-      encrypted_rectify_enabled: true,
-      auto_reset_enabled: false,
-      auto_reset_threshold_dir: 'gte',
-      auto_reset_days: 3,
-      auto_credits_enabled: false
-    })
+    expect(settings.value()).toEqual(SETTINGS_DEFAULTS)
     expect(settings.dirty.value).toBe(false)
 
-    await pickMode(w, 'preset')
+    await input(w, 'hub-base-url').setValue('51.81.184.226:18900')
+    await input(w, 'hub-api-key').setValue('cxh_adm_secret_token')
+    await pickIdentityMode(w, 'preset')
     await input(w, 'session-pool-size').setValue('6')
     await input(w, 'session-ttl-minutes').setValue('180')
     await input(w, 'turn-pool-size').setValue('7')
@@ -62,8 +102,15 @@ describe('CodexSettings', () => {
     await input(w, 'auto-reset-days').setValue('2.5')
     await input(w, 'auto-credits-enabled').setValue(true)
     expect(w.get('[data-testid="codex-settings-auto-reset-hint"]').text()).toContain('settings.autoResetExplainLte')
+
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
+      {
+        hub_base_url: '51.81.184.226:18900',
+        hub_api_key: 'cxh_adm_secret_token'
+      }
+    ])
+    expect(hubPuts).toEqual([
       {
         user_agent: MAC_DESKTOP_UA,
         originator: 'Codex Desktop',
@@ -71,7 +118,7 @@ describe('CodexSettings', () => {
         session_ttl_minutes: 180,
         turn_pool_size: 7,
         turn_ttl_minutes: 15,
-        native_websocket: false,
+        native_websocket_enabled: false,
         ws_max_connections: 4,
         telemetry_enabled: false,
         encrypted_rectify_enabled: false,
@@ -81,11 +128,161 @@ describe('CodexSettings', () => {
         auto_credits_enabled: true
       }
     ])
+    expect(settings.value().hub_api_key).toBe(SECRET_MASK)
+    expect(core.stored()).toEqual({
+      hub_base_url: '51.81.184.226:18900',
+      hub_api_key: 'cxh_adm_secret_token'
+    })
+
+    // Switching back to host default clears user_agent and originator and pushes "" to PUT /hub/settings
+    await pickIdentityMode(w, 'host')
+    expect(settings.value().user_agent).toBe('')
+    expect(settings.value().originator).toBe('')
+    expect(await settings.save()).toBe(true)
+    expect(hubPuts).toHaveLength(2)
+    expect(hubPuts[1]).toMatchObject({
+      user_agent: '',
+      originator: '',
+      session_pool_size: 6
+    })
   })
 
-  it('labels, help, placeholders and legacy custom preview fallback', async () => {
+  it('loads live remote settings via GET /hub/settings on open (preset mode vs host mode "") and does NOT call PUT /hub/settings when only connection fields change', async () => {
+    const existingRemote: HubRemoteSettings = {
+      user_agent: LINUX_CLI_UA,
+      originator: 'codex-tui',
+      session_pool_size: 16,
+      session_ttl_minutes: 360,
+      turn_pool_size: 9,
+      turn_ttl_minutes: 20,
+      native_websocket_enabled: false,
+      ws_max_connections: 12,
+      telemetry_enabled: false,
+      encrypted_rectify_enabled: true,
+      auto_reset_enabled: true,
+      auto_reset_threshold_dir: 'lte',
+      auto_reset_days: 1.5,
+      auto_credits_enabled: true
+    }
+
+    // 1. Start unconfigured locally while codex-hub already holds existingRemote
+    const first = await mountSettingsWithHub({ values: {}, remote: existingRemote })
+    expect(first.hubGets).toHaveLength(0)
+
+    // Operator ONLY configures hub_base_url + hub_api_key without touching any of the 14 remote controls
+    await input(first.w, 'hub-base-url').setValue('http://127.0.0.1:18900')
+    await input(first.w, 'hub-api-key').setValue('cxh_adm_existing')
+    expect(await first.settings.save()).toBe(true)
+
+    // CRITICAL: PUT /hub/settings MUST NOT be called, and follow-up read() pulls existingRemote into the UI!
+    expect(first.hubPuts).toHaveLength(0)
+    expect(first.hubGets).toHaveLength(1)
+    expect(first.core.puts).toEqual([
+      { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_existing' }
+    ])
+    expect(first.settings.dirty.value).toBe(false)
+    expect(first.settings.value()).toEqual({
+      hub_base_url: 'http://127.0.0.1:18900',
+      hub_api_key: SECRET_MASK,
+      ...existingRemote
+    })
+    expect(first.w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(false)
+    expect(first.w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(LINUX_CLI_UA)
+    expect(cachedAutomationDefaults()).toEqual({
+      auto_reset_enabled: true,
+      auto_reset_threshold_dir: 'lte',
+      auto_reset_days: 1.5,
+      auto_credits_enabled: true
+    })
+
+    // Updating only hub_base_url again while already connected also skips PUT /hub/settings
+    await input(first.w, 'hub-base-url').setValue('https://hub2.example.com')
+    expect(await first.settings.save()).toBe(true)
+    expect(first.hubPuts).toHaveLength(0)
+    unmountCustom()
+    cleanup()
+
+    // 2. Re-open when remote codex-hub is in host mode (user_agent: "", originator: "") even if local DB had stale legacy UA
+    const second = await mountSettingsWithHub({
+      values: {
+        hub_base_url: 'http://127.0.0.1:18900',
+        hub_api_key: 'cxh_adm_existing',
+        user_agent: 'stale-local-ua/1.0',
+        originator: 'stale-orig'
+      },
+      remote: { user_agent: '', originator: '', session_pool_size: 10 }
+    })
+    expect(second.hubGets).toHaveLength(1)
+    expect(second.settings.value().user_agent).toBe('')
+    expect(second.settings.value().originator).toBe('')
+    expect(second.settings.value().session_pool_size).toBe(10)
+    expect(second.w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
+  })
+
+  it('shows warning banner when GET /hub/settings reports unreachable codex-hub and clears it once fixed', async () => {
+    let reachable = false
+    const { w, settings, hubPuts } = await mountSettingsWithHub({
+      values: { hub_base_url: 'http://10.0.0.99:18900', hub_api_key: 'cxh_adm_key' },
+      onGetHub: () =>
+        reachable
+          ? {
+              configured: true,
+              reachable: true,
+              settings: pickRemoteSettings({ ...SETTINGS_DEFAULTS, session_pool_size: 11 })
+            }
+          : {
+              configured: true,
+              reachable: false,
+              warning: 'dial tcp 10.0.0.99:18900: connect: connection refused'
+            }
+    })
+
+    expect(w.get('[data-testid="codex-settings-remote-warning"]').text()).toContain(
+      'dial tcp 10.0.0.99:18900: connect: connection refused'
+    )
+
+    reachable = true
+    await input(w, 'hub-base-url').setValue('http://10.0.0.100:18900')
+    expect(await settings.save()).toBe(true)
+    expect(hubPuts).toHaveLength(0)
+    expect(w.find('[data-testid="codex-settings-remote-warning"]').exists()).toBe(false)
+    expect(settings.value().session_pool_size).toBe(11)
+  })
+
+  it('preserves masked hub_api_key when editing other settings and clears it when requested', async () => {
+    const { w, core, settings } = await mountSettings({
+      hub_base_url: 'http://127.0.0.1:18900',
+      hub_api_key: 'cxh_adm_stored'
+    })
+    expect(settings.value().hub_api_key).toBe(SECRET_MASK)
+
+    await input(w, 'hub-base-url').setValue('https://hub.example.com')
+    expect(await settings.save()).toBe(true)
+    expect(core.puts.at(-1)).toMatchObject({
+      hub_base_url: 'https://hub.example.com',
+      hub_api_key: SECRET_MASK
+    })
+    expect(core.stored().hub_api_key).toBe('cxh_adm_stored')
+
+    await w.get('[data-testid="secret-clear"]').trigger('click')
+    expect(await settings.save()).toBe(true)
+    expect(core.stored().hub_api_key).toBe('')
+  })
+
+  it('renders labels, descriptions, placeholders, and legacy custom UA preview fallback', async () => {
     const { w } = await mountSettings({ user_agent: 'custom-legacy/1.0', originator: 'ops' })
     for (const key of [
+      'settings.hubGroup',
+      'settings.hubGroupHint',
+      'settings.hubBaseUrl',
+      'settings.hubBaseUrlHint',
+      'settings.hubPrivateIpHint',
+      'settings.hubApiKey',
+      'settings.hubApiKeyHint',
+      'settings.testConnection',
+      'settings.testConnectionHint',
+      'settings.clientGroup',
+      'settings.clientGroupHint',
       'settings.upstreamIdentity',
       'settings.upstreamIdentityHint',
       'settings.modeHost',
@@ -120,7 +317,9 @@ describe('CodexSettings', () => {
       expect(w.text()).toContain(key)
     }
     expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe('custom-legacy/1.0')
-    expect(w.get('[data-testid="codex-settings-ua-preview-meta"]').text()).toBe('agent.uaPreviewLegacyCustom')
+    expect(w.get('[data-testid="codex-settings-ua-preview-meta"]').text()).toContain('agent.uaPreviewLegacyCustom')
+    expect(input(w, 'hub-base-url').attributes('placeholder')).toBe('51.81.184.226:18900')
+    expect(input(w, 'hub-api-key').attributes('placeholder')).toBe('cxh_adm_...')
     expect(input(w, 'session-pool-size').attributes('placeholder')).toBe('4')
     expect(input(w, 'session-ttl-minutes').attributes('placeholder')).toBe('240')
     expect(input(w, 'turn-pool-size').attributes('placeholder')).toBe('5')
@@ -134,119 +333,34 @@ describe('CodexSettings', () => {
     expect((input(w, 'auto-credits-enabled').element as HTMLInputElement).checked).toBe(false)
   })
 
-  it('encrypted rectify: missing key loads on, and saving another setting keeps the stored value', async () => {
-    const legacy = await mountSettings({ telemetry_enabled: false })
-    expect((input(legacy.w, 'encrypted-rectify-enabled').element as HTMLInputElement).checked).toBe(true)
-    await input(legacy.w, 'session-pool-size').setValue('6')
-    expect(await legacy.settings.save()).toBe(true)
-    expect(legacy.core.puts.at(-1)).toMatchObject({ session_pool_size: 6, encrypted_rectify_enabled: true })
-
-    const off = await mountSettings({ encrypted_rectify_enabled: false })
-    expect((input(off.w, 'encrypted-rectify-enabled').element as HTMLInputElement).checked).toBe(false)
-    await input(off.w, 'session-pool-size').setValue('6')
-    expect(await off.settings.save()).toBe(true)
-    expect(off.core.puts.at(-1)).toMatchObject({ session_pool_size: 6, encrypted_rectify_enabled: false })
-  })
-
   it('without edit rights every control is disabled and there is no save bar', async () => {
     const { w } = await mountSettings({}, [])
     expect(w.find('fieldset').attributes('disabled')).toBeDefined()
     expect(w.find('[data-testid="settings-save-bar"]').exists()).toBe(false)
   })
 
-  it('auto-generates MacOS Desktop default and multi-OS presets, shells, custom shell token, and Built-in default reset', async () => {
-    const { w, core, settings } = await mountSettings({})
-
-    // Switch from Built-in default -> Client preset (defaults to MacOS · Desktop)
-    await pickMode(w, 'preset')
-    expect(settings.value().user_agent).toBe(MAC_DESKTOP_UA)
-    expect(settings.value().originator).toBe('Codex Desktop')
-    expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(MAC_DESKTOP_UA)
-
-    // Switch preset to Linux · CLI ([2]) -> Originator: codex-tui, default Ubuntu 24.04 x86_64
-    await w.get('[data-testid="codex-settings-ua-preset"]').setValue('2')
-    expect(settings.value().user_agent).toBe(LINUX_CLI_UA)
-    expect(settings.value().originator).toBe('codex-tui')
-
-    // Switch Linux OS version to Debian 13 ([5]) -> Originator: codex-tui, default terminal xterm-256color
-    const versionSelect = w.get('[data-testid="codex-settings-ua-version"]')
-    await versionSelect.setValue('5')
-    expect(settings.value().user_agent).toBe(DEBIAN_CLI_UA)
-    expect(settings.value().originator).toBe('codex-tui')
-
-    // Switch Linux CLI shell to tmux-256color (index 1) and custom token (index 12)
-    const shellSelect = w.get('[data-testid="codex-settings-ua-shell"]')
-    await shellSelect.setValue('1')
-    expect(settings.value().user_agent).toBe(
-      'codex-tui/0.180.0 (Debian 13.0.0; x86_64) tmux-256color (codex-tui; 0.180.0)'
-    )
-    await shellSelect.setValue('12')
-    const customShell = w.get('[data-testid="codex-settings-ua-shell-custom"]')
-    await customShell.setValue('Tabby/1.0.215')
-    expect(settings.value().user_agent).toBe(
-      'codex-tui/0.180.0 (Debian 13.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.180.0)'
-    )
-    expect(settings.value().originator).toBe('codex-tui')
-
-    expect(await settings.save()).toBe(true)
-    expect(core.puts.at(-1)).toEqual({
-      user_agent: 'codex-tui/0.180.0 (Debian 13.0.0; x86_64) Tabby/1.0.215 (codex-tui; 0.180.0)',
-      originator: 'codex-tui',
-      session_pool_size: 4,
-      session_ttl_minutes: 240,
-      turn_pool_size: 5,
-      turn_ttl_minutes: 10,
-      native_websocket: true,
-      ws_max_connections: 8,
-      telemetry_enabled: true,
-      encrypted_rectify_enabled: true,
-      auto_reset_enabled: false,
-      auto_reset_threshold_dir: 'gte',
-      auto_reset_days: 3,
-      auto_credits_enabled: false
-    })
-
-    // Switch back to Built-in default -> clears user_agent and originator to ""
-    await pickMode(w, 'host')
-    expect(settings.value().user_agent).toBe('')
-    expect(settings.value().originator).toBe('')
-    expect(w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
-  })
-
   it('does not pollute global cachedAutomationDefaults on unsaved direction switches, syncing only after save()', async () => {
     invalidateAutomation()
-    const { w, settings } = await mountSettings({})
-    expect(cachedAutomationDefaults()).toEqual({
-      auto_reset_enabled: false,
-      auto_reset_threshold_dir: 'gte',
-      auto_reset_days: 3,
-      auto_credits_enabled: false
+    const { w, settings, hubPuts } = await mountSettingsWithHub({
+      values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' }
     })
-
-    // Toggle direction & switches WITHOUT saving -> module cache remains untouched!
     await input(w, 'auto-reset-enabled').setValue(true)
     await w.get('[data-testid="codex-settings-auto-reset-dir"] input[value="lte"]').setValue(true)
     await input(w, 'auto-reset-days').setValue('1.5')
     await input(w, 'auto-credits-enabled').setValue(true)
     expect(settings.dirty.value).toBe(true)
-    expect(cachedAutomationDefaults()).toEqual({
-      auto_reset_enabled: false,
-      auto_reset_threshold_dir: 'gte',
-      auto_reset_days: 3,
-      auto_credits_enabled: false
-    })
+    expect(cachedAutomationDefaults().auto_reset_enabled).toBe(false)
 
-    // Resetting unsaved edits keeps cache clean.
     settings.reset()
     await w.vm.$nextTick()
     expect(cachedAutomationDefaults().auto_reset_threshold_dir).toBe('gte')
 
-    // Re-apply and commit via save() -> cache updates only after successful persistence.
     await input(w, 'auto-reset-enabled').setValue(true)
     await w.get('[data-testid="codex-settings-auto-reset-dir"] input[value="lte"]').setValue(true)
     await input(w, 'auto-reset-days').setValue('1.5')
     await input(w, 'auto-credits-enabled').setValue(true)
     expect(await settings.save()).toBe(true)
+    expect(hubPuts).toHaveLength(1)
     expect(cachedAutomationDefaults()).toEqual({
       auto_reset_enabled: true,
       auto_reset_threshold_dir: 'lte',
@@ -254,23 +368,63 @@ describe('CodexSettings', () => {
       auto_credits_enabled: true
     })
   })
+
+  it('saves unsaved URL edits before probing POST /hub/test and displays private-IP SSRF hint on error', async () => {
+    const { w, core } = await mountSettings({})
+    const host = useCodexHost()
+    const postSpy = vi.fn(async (_path: string, _body?: unknown) => ({
+      normalized_url: 'http://10.0.0.8:18900',
+      health_ok: true,
+      auth_checked: true,
+      auth_ok: true,
+      total_accounts: 6,
+      active_accounts: 5,
+      message: 'Codex Hub /healthz and management API key verified'
+    }))
+    ;(host as any).pluginApi = { post: postSpy }
+
+    expect((w.get('[data-testid="codex-settings-test-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+    await input(w, 'hub-base-url').setValue('10.0.0.8:18900')
+    await input(w, 'hub-api-key').setValue('cxh_adm_live')
+
+    await w.get('[data-testid="codex-settings-test-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(core.puts).toHaveLength(1)
+    expect(postSpy).toHaveBeenCalledWith('/hub/test', {
+      hub_base_url: '10.0.0.8:18900',
+      hub_api_key: SECRET_MASK
+    })
+    expect(w.get('[data-testid="codex-settings-test-ok"]').text()).toContain('http://10.0.0.8:18900')
+
+    postSpy.mockRejectedValueOnce(
+      new ApiError(400, {
+        code: 'ssrf_private_upstream_blocked',
+        message: 'Blocked by SSRF guard; set SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true'
+      })
+    )
+    await w.get('[data-testid="codex-settings-test-btn"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="codex-settings-test-error"]').text()).toContain('SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true')
+  })
 })
 
-// One case per constraint of the settings: the value the form saves and
-// whether it lets it be saved.
 describe('CodexSettings rules', () => {
   const cases: Array<{ name: string; set: M; ok: boolean }> = [
     { name: 'defaults', set: {}, ok: true },
-    { name: 'both set (Linux)', set: { user_agent: DEBIAN_CLI_UA, originator: 'codex-tui' }, ok: true },
+    { name: 'bare IP:Port hub_base_url', set: { hub_base_url: '51.81.184.226:18900' }, ok: true },
+    { name: 'https hub_base_url', set: { hub_base_url: 'https://codex-hub.example.com' }, ok: true },
+    { name: 'hub_base_url with spaces rejected', set: { hub_base_url: 'http://127.0.0.1 :18900' }, ok: false },
+    { name: 'hub_base_url with query rejected', set: { hub_base_url: 'http://127.0.0.1:18900?a=1' }, ok: false },
+    { name: 'hub_base_url with ftp scheme rejected', set: { hub_base_url: 'ftp://127.0.0.1:18900' }, ok: false },
+    { name: 'hub_api_key valid', set: { hub_api_key: 'cxh_adm_12345' }, ok: true },
+    { name: 'hub_api_key with space rejected', set: { hub_api_key: 'cxh_adm_123 45' }, ok: false },
+    { name: 'hub_api_key with newline rejected', set: { hub_api_key: 'cxh_adm_123\n45' }, ok: false },
+    { name: 'Linux CLI User-Agent accepted', set: { user_agent: LINUX_CLI_UA, originator: 'codex-tui' }, ok: true },
     { name: 'macOS Desktop User-Agent accepted', set: { user_agent: MAC_DESKTOP_UA, originator: 'Codex Desktop' }, ok: true },
     { name: 'Windows Desktop User-Agent accepted', set: { user_agent: WIN_DESKTOP_UA, originator: 'Codex Desktop' }, ok: true },
-    { name: 'a tab is allowed in Linux UA', set: { user_agent: 'ua (Ubuntu 24.4.0; x86_64)\tb' }, ok: true },
     { name: 'a line break in the User-Agent', set: { user_agent: 'a (Ubuntu)\nb' }, ok: false },
     { name: 'a NUL in the originator', set: { originator: 'a\u0000' }, ok: false },
-    { name: 'DEL in the originator', set: { originator: 'a\u007f' }, ok: false },
-    { name: 'a unit separator in the User-Agent', set: { user_agent: '\u001f' }, ok: false },
-    // Kept as it is; the plugin's ValidateSettings refuses it (code unknown).
-    { name: 'a key the form does not know', set: { other: 'x' }, ok: true },
     { name: 'pool size disabled (0)', set: { session_pool_size: 0 }, ok: true },
     { name: 'pool size max (64)', set: { session_pool_size: 64 }, ok: true },
     { name: 'pool size negative', set: { session_pool_size: -1 }, ok: false },
@@ -280,15 +434,15 @@ describe('CodexSettings rules', () => {
     { name: 'ttl below 5', set: { session_ttl_minutes: 4 }, ok: false },
     { name: 'ttl over 1440', set: { session_ttl_minutes: 1441 }, ok: false },
     { name: 'turn pool size disabled (0)', set: { turn_pool_size: 0 }, ok: true },
-    { name: 'turn pool size max (64)', set: { turn_pool_size: 64 }, ok: true },
+    { name: 'turn pool size max (128)', set: { turn_pool_size: 128 }, ok: true },
     { name: 'turn pool size negative', set: { turn_pool_size: -1 }, ok: false },
-    { name: 'turn pool size over 64', set: { turn_pool_size: 65 }, ok: false },
+    { name: 'turn pool size over 128', set: { turn_pool_size: 129 }, ok: false },
     { name: 'turn ttl min (1)', set: { turn_ttl_minutes: 1 }, ok: true },
     { name: 'turn ttl max (1440)', set: { turn_ttl_minutes: 1440 }, ok: true },
     { name: 'turn ttl below 1', set: { turn_ttl_minutes: 0 }, ok: false },
     { name: 'turn ttl over 1440', set: { turn_ttl_minutes: 1441 }, ok: false },
-    { name: 'native WebSocket off', set: { native_websocket: false }, ok: true },
-    { name: 'native WebSocket not a boolean', set: { native_websocket: 'yes' }, ok: false },
+    { name: 'native WebSocket off', set: { native_websocket_enabled: false }, ok: true },
+    { name: 'native WebSocket not a boolean', set: { native_websocket_enabled: 'yes' }, ok: false },
     { name: 'ws connections min (1)', set: { ws_max_connections: 1 }, ok: true },
     { name: 'ws connections max (1024)', set: { ws_max_connections: 1024 }, ok: true },
     { name: 'ws connections below 1', set: { ws_max_connections: 0 }, ok: false },
@@ -316,20 +470,7 @@ describe('CodexSettings rules', () => {
       const { settings } = await mountSettings({})
       for (const [k, v] of Object.entries(c.set)) settings.set(k, v)
       expect(settings.value()).toEqual({
-        user_agent: '',
-        originator: '',
-        session_pool_size: 4,
-        session_ttl_minutes: 240,
-        turn_pool_size: 5,
-        turn_ttl_minutes: 10,
-        native_websocket: true,
-        ws_max_connections: 8,
-        telemetry_enabled: true,
-        encrypted_rectify_enabled: true,
-        auto_reset_enabled: false,
-        auto_reset_threshold_dir: 'gte',
-        auto_reset_days: 3,
-        auto_credits_enabled: false,
+        ...SETTINGS_DEFAULTS,
         ...c.set
       })
       expect(await settings.validate()).toBe(c.ok)

@@ -175,6 +175,9 @@
   width: 100%;
   max-width: 44rem;
 }
+.cx-group-alert {
+  padding: 0.75rem 0;
+}
 
 /* ---- official usage resets (CodexResetTab) */
 .cx-reset {

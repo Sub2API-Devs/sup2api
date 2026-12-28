@@ -683,3 +683,89 @@ func TestSettingsSecretsRequired(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsUpstreamFieldsCheck(t *testing.T) {
+	m := uiManifest()
+	m.HostCompat = ">=0.3.31 <0.4.0"
+	files := map[string][]byte{"ui/native/entry.js": []byte(""), "runtimes/linux-amd64/plugin": []byte("bin")}
+	validate := func() map[string]string { return codes(Validate(m, files, ValidateOptions{Tooling: true})) }
+
+	m.UI.Settings = &manifest.Form{
+		Mode:           "native",
+		Component:      "Settings",
+		Secrets:        []manifest.SettingsSecret{{Path: "hub_api_key"}},
+		UpstreamFields: []string{"hub_base_url", "backup_hub"},
+	}
+	if c := validate(); len(c) > 0 {
+		t.Fatalf("valid ui.settings.upstreamFields: %v", c)
+	}
+
+	// HostCompat must require >= 0.3.31 whenever ui.settings.upstreamFields is non-empty.
+	for _, badCompat := range []string{
+		">=0.1.0 <0.2.0",
+		">=0.3.0 <0.4.0",
+		">=0.3.30 <0.4.0",
+		"^0.3.0",
+		">=0.1.0 <0.2.0 || >=0.3.31 <0.4.0",
+	} {
+		m.HostCompat = badCompat
+		if c := validate(); c["hostCompat"] != "incompatible" {
+			t.Fatalf("hostCompat %q must be rejected as incompatible: %v", badCompat, c)
+		}
+	}
+	// Install-time validation on a 0.3.31 host must also reject a manifest whose
+	// hostCompat allows older cores (< 0.3.31).
+	m.HostCompat = ">=0.3.30 <0.4.0"
+	if c := codes(Validate(m, files, ValidateOptions{HostVersion: "0.3.31", GOOS: "linux", GOARCH: "amd64"})); c["hostCompat"] != "incompatible" {
+		t.Fatalf("install-time hostCompat >=0.3.30 must be rejected: %v", c)
+	}
+	for _, goodCompat := range []string{">=0.3.31 <0.4.0", ">=0.3.32 <0.4.0", "^0.3.31"} {
+		m.HostCompat = goodCompat
+		if c := validate(); len(c) > 0 {
+			t.Fatalf("hostCompat %q must be accepted: %v", goodCompat, c)
+		}
+	}
+	m.HostCompat = ">=0.3.31 <0.4.0"
+
+	// Overlap with ui.settings.secrets (exact key, nested pointer, or escaped pointer) is rejected.
+	m.UI.Settings.Secrets = []manifest.SettingsSecret{{Path: "hub_api_key"}, {Path: "backup_hub"}, {Path: "nested_hub/token"}, {Path: "esc~0hub"}}
+	m.UI.Settings.UpstreamFields = []string{"hub_base_url", "backup_hub", "nested_hub", "esc~hub"}
+	c := validate()
+	if c["ui.settings.upstreamFields[0]"] != "" ||
+		c["ui.settings.upstreamFields[1]"] != "conflict" ||
+		c["ui.settings.upstreamFields[2]"] != "conflict" ||
+		c["ui.settings.upstreamFields[3]"] != "conflict" {
+		t.Fatalf("overlap with ui.settings.secrets must be rejected on offending entries: %v", c)
+	}
+	m.UI.Settings.Secrets = []manifest.SettingsSecret{}
+
+	// Empty upstreamFields [] does not require hostCompat >= 0.3.31.
+	m.HostCompat = ">=0.3.0 <0.4.0"
+	m.UI.Settings.UpstreamFields = []string{}
+	if c := validate(); len(c) > 0 {
+		t.Fatalf("empty ui.settings.upstreamFields: %v", c)
+	}
+
+	m.HostCompat = ">=0.3.31 <0.4.0"
+	m.UI.Settings.UpstreamFields = []string{"hub_base_url", " ", " hub_base_url", "nested/url", "hub_base_url"}
+	c = validate()
+	if c["ui.settings.upstreamFields[1]"] != "required" ||
+		c["ui.settings.upstreamFields[2]"] != "invalid" ||
+		c["ui.settings.upstreamFields[3]"] != "invalid" ||
+		c["ui.settings.upstreamFields[4]"] != "duplicate" {
+		t.Fatalf("invalid ui.settings.upstreamFields codes: %v", c)
+	}
+
+	m.UI.Settings = nil
+	for _, fields := range [][]string{{"base_url"}, {}} {
+		m.AccountTypes = []manifest.AccountType{{
+			ID:             "key",
+			Label:          manifest.LocalizedText{"en": "Key"},
+			UpstreamFields: []string{},
+			Form:           manifest.Form{Mode: "native", Component: "X", UpstreamFields: fields},
+		}}
+		if c := validate(); c["accountTypes[0].form.upstreamFields"] != "unsupported" {
+			t.Fatalf("accountTypes[0].form.upstreamFields (%v): %v", fields, c)
+		}
+	}
+}

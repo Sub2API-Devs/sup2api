@@ -81,6 +81,13 @@ func codexWSDefaults() (limit time.Duration, maxBytes int) {
 	return limit, maxBytes
 }
 
+func (s *server) hasCodexWSRule(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.rules[key]
+	return r != nil && r.CodexWS != nil
+}
+
 func (s *server) codexWSRule(key string) codexWSRule {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -105,7 +112,10 @@ func codexHandshakeError(w http.ResponseWriter, status int) {
 		return
 	}
 	if status == http.StatusUpgradeRequired {
-		writeJSON(w, status, map[string]any{"detail": "mock: websockets are not available"})
+		writeJSON(w, status, map[string]any{
+			"detail": "mock: websockets are not available",
+			"error":  map[string]any{"code": "local_ws_capacity", "message": "mock: websockets are not available"},
+		})
 		return
 	}
 	writeOpenAIMockError(w, status)

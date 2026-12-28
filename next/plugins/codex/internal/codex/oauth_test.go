@@ -3,23 +3,23 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/tidwall/gjson"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-// fakeIssuer is a scripted auth.openai.com. Each handler answers one
-// endpoint; requests are recorded.
-type fakeIssuer struct {
+type fakeHubServer struct {
 	t   *testing.T
 	srv *httptest.Server
 
@@ -27,12 +27,17 @@ type fakeIssuer struct {
 	calls    map[string]int
 	bodies   map[string][]string
 	headers  map[string]http.Header
-	handlers map[string]func(w http.ResponseWriter, body []byte)
+	handlers map[string]func(w http.ResponseWriter, r *http.Request, body []byte)
 }
 
-func newFakeIssuer(t *testing.T) *fakeIssuer {
-	f := &fakeIssuer{t: t, calls: map[string]int{}, bodies: map[string][]string{}, headers: map[string]http.Header{},
-		handlers: map[string]func(http.ResponseWriter, []byte){}}
+func newFakeHubServer(t *testing.T) *fakeHubServer {
+	f := &fakeHubServer{
+		t:        t,
+		calls:    map[string]int{},
+		bodies:   map[string][]string{},
+		headers:  map[string]http.Header{},
+		handlers: map[string]func(http.ResponseWriter, *http.Request, []byte){},
+	}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
@@ -41,29 +46,29 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 		f.headers[r.URL.Path] = r.Header.Clone()
 		h := f.handlers[r.URL.Path]
 		f.mu.Unlock()
-		if r.Method != http.MethodPost || h == nil {
+		if h == nil {
 			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
 			return
 		}
-		h(w, body)
+		h(w, r, body)
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
 }
 
-func (f *fakeIssuer) on(path string, h func(w http.ResponseWriter, body []byte)) {
+func (f *fakeHubServer) on(path string, h func(w http.ResponseWriter, r *http.Request, body []byte)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.handlers[path] = h
 }
 
-func (f *fakeIssuer) count(path string) int {
+func (f *fakeHubServer) count(path string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[path]
 }
 
-func (f *fakeIssuer) lastBody(path string) string {
+func (f *fakeHubServer) lastBody(path string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b := f.bodies[path]
@@ -73,31 +78,18 @@ func (f *fakeIssuer) lastBody(path string) string {
 	return b[len(b)-1]
 }
 
-func reply(status int, body string) func(http.ResponseWriter, []byte) {
-	return func(w http.ResponseWriter, _ []byte) {
+func (f *fakeHubServer) lastHeader(path string) http.Header {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.headers[path]
+}
+
+func replyHub(statusCode int, body string) func(http.ResponseWriter, *http.Request, []byte) {
+	return func(w http.ResponseWriter, _ *http.Request, _ []byte) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
+		w.WriteHeader(statusCode)
 		_, _ = io.WriteString(w, body)
 	}
-}
-
-const (
-	pathUserCode    = "/api/accounts/deviceauth/usercode"
-	pathDeviceToken = "/api/accounts/deviceauth/token"
-	pathOAuthToken  = "/oauth/token"
-)
-
-// clock is a settable test clock.
-type clock struct {
-	mu sync.Mutex
-	t  time.Time
-}
-
-func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
-func (c *clock) add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.t = c.t.Add(d)
 }
 
 type errorBody struct {
@@ -121,227 +113,351 @@ func decodeError(t *testing.T, r *pluginv1.HTTPResponse) errorBody {
 	return e
 }
 
-func TestDeviceFlow(t *testing.T) {
-	iss := newFakeIssuer(t)
-	clk := &clock{t: testNow}
-	p := mustPlugin(testEndpoints(iss.srv.URL))
-	p.now = clk.now
-	h := startPlugin(t, p)
-
-	iss.on(pathUserCode, func(w http.ResponseWriter, body []byte) {
-		if string(body) != `{"client_id":"`+CodexClientID+`"}` {
-			t.Errorf("usercode body = %s", body)
-		}
-		reply(200, `{"device_auth_id":"dev-1","usercode":"ABCD-1234","interval":"5"}`)(w, body)
-	})
-	r := h.Do("POST", "/auth/device/start", nil, startBody)
-	if r.GetStatus() != 200 {
-		t.Fatalf("start = %d %s", r.GetStatus(), r.GetBody())
-	}
-	var start DeviceStartResponse
-	mustData(t, r.GetBody(), &start)
-	if start.SessionID == "" || start.UserCode != "ABCD-1234" || start.Interval != 5 || start.ExpiresIn != 900 ||
-		start.VerificationURL != iss.srv.URL+"/codex/device" {
-		t.Fatalf("start = %+v", start)
-	}
-	if orig := iss.headers[pathUserCode].Get("Originator"); orig != "" || iss.headers[pathUserCode].Get("Accept") != "" {
-		t.Fatalf("unauthenticated deviceauth/usercode leaked Originator=%q Accept=%q ([P2] F-5)", orig, iss.headers[pathUserCode].Get("Accept"))
-	}
-	poll := func() DevicePollResponse {
-		t.Helper()
-		r := h.Do("POST", "/auth/device/poll", nil, map[string]string{"proxy_ticket": testTicket, "session_id": start.SessionID})
-		if r.GetStatus() != 200 {
-			t.Fatalf("poll = %d %s", r.GetStatus(), r.GetBody())
-		}
-		var out DevicePollResponse
-		mustData(t, r.GetBody(), &out)
-		return out
-	}
-
-	// Not approved yet: 403 and 404 both mean pending.
-	iss.on(pathDeviceToken, reply(403, `{"error":"authorization_pending"}`))
-	if got := poll(); got.Status != "pending" || got.Interval != 5 {
-		t.Fatalf("poll 1 = %+v", got)
-	}
-	if b := iss.lastBody(pathDeviceToken); b != `{"device_auth_id":"dev-1","user_code":"ABCD-1234"}` {
-		t.Fatalf("token poll body = %s", b)
-	}
-	// Too soon after the previous poll: answered without asking OpenAI.
-	clk.add(2 * time.Second)
-	if got := poll(); got.Status != "pending" || iss.count(pathDeviceToken) != 1 {
-		t.Fatalf("early poll = %+v, issuer calls %d", got, iss.count(pathDeviceToken))
-	}
-	clk.add(3 * time.Second)
-	iss.on(pathDeviceToken, reply(404, ``))
-	if got := poll(); got.Status != "pending" || iss.count(pathDeviceToken) != 2 {
-		t.Fatalf("poll 404 = %+v (%d calls)", got, iss.count(pathDeviceToken))
-	}
-	// 429 slows the polling down.
-	clk.add(5 * time.Second)
-	iss.on(pathDeviceToken, reply(429, `{"error":"slow_down"}`))
-	if got := poll(); got.Status != "pending" || got.Interval != 10 {
-		t.Fatalf("poll 429 = %+v", got)
-	}
-	clk.add(5 * time.Second)
-	iss.on(pathDeviceToken, reply(403, ``))
-	if got := poll(); got.Status != "pending" || got.Interval != 10 || iss.count(pathDeviceToken) != 3 {
-		t.Fatalf("poll before the new interval = %+v (%d calls)", got, iss.count(pathDeviceToken))
-	}
-	clk.add(5 * time.Second)
-	if got := poll(); got.Status != "pending" || got.Interval != 10 || iss.count(pathDeviceToken) != 4 {
-		t.Fatalf("poll after slow down = %+v (%d calls)", got, iss.count(pathDeviceToken))
-	}
-
-	// Approved: the code is exchanged once and the session ends.
-	clk.add(10 * time.Second)
-	iss.on(pathDeviceToken, reply(200, `{"authorization_code":"code-1","code_challenge":"ch","code_verifier":"ver-1"}`))
-	tok := idToken("me@example.com", "acct-1", "plus")
-	iss.on(pathOAuthToken, func(w http.ResponseWriter, body []byte) {
-		form, _ := url.ParseQuery(string(body))
-		if form.Get("grant_type") != "authorization_code" || form.Get("code") != "code-1" || form.Get("code_verifier") != "ver-1" ||
-			form.Get("client_id") != CodexClientID || form.Get("redirect_uri") != iss.srv.URL+"/deviceauth/callback" {
-			t.Errorf("token form = %v", form)
-		}
-		reply(200, `{"access_token":"at-1","refresh_token":"rt-1","id_token":"`+tok+`","expires_in":864000}`)(w, body)
-	})
-	got := poll()
-	if got.Status != "done" || got.Credentials == nil {
-		t.Fatalf("done = %+v", got)
-	}
-	c := got.Credentials
-	if c.AccessToken != "at-1" || c.RefreshToken != "rt-1" || c.IDToken != tok || c.ExpiresAt != clk.now().Unix()+864000 ||
-		c.Email != "me@example.com" || c.ChatGPTAccountID != "acct-1" || c.PlanType != "plus" ||
-		len(c.InstallationID) != 36 || c.InstallationID[14] != '4' {
-		t.Fatalf("credentials = %+v", c)
-	}
-	if ct := iss.headers[pathOAuthToken].Get("Content-Type"); ct != "application/x-www-form-urlencoded" {
-		t.Fatalf("token content type = %q", ct)
-	}
-	// The session is gone.
-	clk.add(10 * time.Second)
-	if got := poll(); got.Status != "expired" {
-		t.Fatalf("after done = %+v", got)
-	}
+type reauthHost struct {
+	pluginsdk.Host
+	accounts map[int64]*pluginv1.Account
 }
 
-func TestDeviceStartErrors(t *testing.T) {
-	iss := newFakeIssuer(t)
-	h := startPlugin(t, newTestPlugin(testEndpoints(iss.srv.URL)))
-	iss.on(pathUserCode, reply(404, `{"detail":"Not Found"}`))
-	r := h.Do("POST", "/auth/device/start", nil, startBody)
-	if r.GetStatus() != 400 || decodeError(t, r).Error.Code != "device_auth_disabled" || !strings.Contains(string(r.GetBody()), "Device code authorization") {
-		t.Fatalf("404 = %d %s", r.GetStatus(), r.GetBody())
+func (h *reauthHost) Account(_ context.Context, id int64) (*pluginv1.Account, error) {
+	acc, ok := h.accounts[id]
+	if !ok {
+		return nil, status.Error(codes.NotFound, "not found")
 	}
-	iss.on(pathUserCode, reply(500, `{"error":{"message":"boom"}}`))
-	if r := h.Do("POST", "/auth/device/start", nil, startBody); r.GetStatus() != 502 || decodeError(t, r).Error.Code != "upstream_error" {
-		t.Fatalf("500 = %d %s", r.GetStatus(), r.GetBody())
-	}
-	iss.on(pathUserCode, reply(200, `{"interval":"5"}`))
-	if r := h.Do("POST", "/auth/device/start", nil, startBody); r.GetStatus() != 502 {
-		t.Fatalf("incomplete = %d %s", r.GetStatus(), r.GetBody())
-	}
-	// A user_code with a control character is rejected (codex-rs 0.177.3).
-	iss.on(pathUserCode, reply(200, `{"device_auth_id":"d","user_code":"AB\u001b[2JCD","interval":"5"}`))
-	if r := h.Do("POST", "/auth/device/start", nil, startBody); r.GetStatus() != 502 || decodeError(t, r).Error.Code != "upstream_error" {
-		t.Fatalf("control char user_code = %d %s", r.GetStatus(), r.GetBody())
-	}
-	// A numeric interval and user_code are read too, and clamped.
-	iss.on(pathUserCode, reply(200, `{"device_auth_id":"d","user_code":"WXYZ","interval":600}`))
-	r = h.Do("POST", "/auth/device/start", nil, startBody)
-	var start DeviceStartResponse
-	mustData(t, r.GetBody(), &start)
-	if start.UserCode != "WXYZ" || start.Interval != maxInterval {
-		t.Fatalf("start = %+v", start)
-	}
-	// The issuer cannot be reached.
-	iss.srv.Close()
-	if r := h.Do("POST", "/auth/device/start", nil, startBody); r.GetStatus() != 502 || decodeError(t, r).Error.Code != "upstream_unavailable" {
-		t.Fatalf("down = %d %s", r.GetStatus(), r.GetBody())
-	}
+	return acc, nil
 }
 
-func TestDevicePollStates(t *testing.T) {
-	iss := newFakeIssuer(t)
-	clk := &clock{t: testNow}
-	p := mustPlugin(testEndpoints(iss.srv.URL))
-	p.now = clk.now
+func TestDeviceFlowAndPollLockThroughCodexHub(t *testing.T) {
+	hub := newFakeHubServer(t)
+	p := newTestPlugin(hub.srv.URL)
 	h := startPlugin(t, p)
-	iss.on(pathUserCode, reply(200, `{"device_auth_id":"dev-1","user_code":"ABCD","interval":"5"}`))
-	start := func() string {
-		r := h.Do("POST", "/auth/device/start", nil, startBody)
-		var s DeviceStartResponse
-		mustData(t, r.GetBody(), &s)
-		return s.SessionID
-	}
-	poll := func(id string) DevicePollResponse {
-		t.Helper()
-		var out DevicePollResponse
-		mustData(t, h.Do("POST", "/auth/device/poll", nil, map[string]string{"proxy_ticket": testTicket, "session_id": id}).GetBody(), &out)
-		return out
+	p.host = &reauthHost{
+		Host: p.host,
+		accounts: map[int64]*pluginv1.Account{
+			7: {Id: 7, Platform: "openai", Type: TypeDevice, CredentialsJson: `{"account_api_key":"cxh_ak_prev_7"}`},
+		},
 	}
 
-	if r := h.Do("POST", "/auth/device/poll", nil, map[string]string{}); r.GetStatus() != 400 || decodeError(t, r).Error.Code != "invalid_argument" {
-		t.Fatalf("no session id = %d %s", r.GetStatus(), r.GetBody())
+	hub.on(acctpkg.HubOAuthDeviceStartPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if r.Header.Get("Authorization") != "Bearer "+defaultHubAdminKey {
+			http.Error(w, `{"error":{"code":"unauthorized"}}`, http.StatusUnauthorized)
+			return
+		}
+		if gjson.GetBytes(body, "proxy_url").Str != "http://127.0.0.1:8899" {
+			t.Errorf("expected proxy_url forwarded, got %s", body)
+		}
+		replyHub(200, `{"data":{"session_id":"hub-dev-1","verification_url":"https://auth.openai.com/codex/device","user_code":"ABCD-1234","interval":5,"expires_in":900}}`)(w, r, body)
+	})
+
+	rStart := h.Do("POST", "/auth/device/start", nil, map[string]any{
+		"proxy_url":  "http://127.0.0.1:8899",
+		"account_id": 7,
+	})
+	if rStart.GetStatus() != 200 {
+		t.Fatalf("device start = %d %s", rStart.GetStatus(), rStart.GetBody())
 	}
-	if got := poll("unknown"); got.Status != "expired" {
-		t.Fatalf("unknown = %+v", got)
-	}
-	// Past the 15 minutes: expired without asking OpenAI.
-	id := start()
-	clk.add(deviceTTL)
-	if got := poll(id); got.Status != "expired" || iss.count(pathDeviceToken) != 0 {
-		t.Fatalf("expired = %+v", got)
-	}
-	// Any other status ends the login.
-	id = start()
-	iss.on(pathDeviceToken, reply(400, `{"error":{"message":"device code declined"}}`))
-	if got := poll(id); got.Status != "error" || !strings.Contains(got.Message, "device code declined") {
-		t.Fatalf("error = %+v", got)
-	}
-	clk.add(10 * time.Second)
-	if got := poll(id); got.Status != "expired" {
-		t.Fatalf("after error = %+v", got)
-	}
-	// Approved but the exchange fails: error, and the session is gone.
-	id = start()
-	sessions := []string{id}
-	iss.on(pathDeviceToken, reply(200, `{"authorization_code":"secret-code-1","code_verifier":"secret-verifier-1"}`))
-	iss.on(pathOAuthToken, reply(400, `{"error":"invalid_grant","error_description":"code expired"}`))
-	if got := poll(id); got.Status != "error" || !strings.Contains(got.Message, "invalid_grant: code expired") {
-		t.Fatalf("exchange failure = %+v", got)
-	}
-	// Approval answer without a code.
-	id = start()
-	iss.on(pathDeviceToken, reply(200, `{}`))
-	if got := poll(id); got.Status != "error" {
-		t.Fatalf("no code = %+v", got)
-	}
-	// The issuer is unreachable: still pending, the next poll retries.
-	id = start()
-	sessions = append(sessions, id)
-	iss.srv.Close()
-	if got := poll(id); got.Status != "pending" || got.Message == "" {
-		t.Fatalf("unreachable = %+v", got)
+	var start DeviceStartResponse
+	mustData(t, rStart.GetBody(), &start)
+	if start.SessionID != "hub-dev-1" || start.UserCode != "ABCD-1234" || start.Interval != 5 || start.ExpiresIn != 900 {
+		t.Fatalf("start = %+v", start)
 	}
 
-	// The failures were logged as warnings, without codes, verifiers or
-	// session ids.
-	logs := h.Host.Logs()
-	if len(logs) == 0 {
-		t.Fatal("no warning logged")
+	// Lock contention returns pending without hitting codex-hub.
+	ctx := context.Background()
+	lockName := pollLockName(start.SessionID)
+	if !pluginsdk.ValidLockName(lockName) {
+		t.Fatalf("invalid lock name %q", lockName)
 	}
-	for _, l := range logs {
-		line := l.Message + fmt.Sprint(l.Attrs)
-		for _, secret := range append(sessions, "secret-") {
-			if strings.Contains(line, secret) {
-				t.Errorf("log %q leaks %q", line, secret)
+	if acq, err := h.Host.LockAcquire(ctx, &pluginv1.LockAcquireRequest{Name: lockName, TtlMs: 60_000, Token: "another-poll-holds-it"}); err != nil || !acq.GetAcquired() {
+		t.Fatalf("acquire poll lock: %v %v", acq, err)
+	}
+	var lockedPoll DevicePollResponse
+	mustData(t, h.Do("POST", "/auth/device/poll", nil, map[string]any{"session_id": start.SessionID, "account_id": 7}).GetBody(), &lockedPoll)
+	if lockedPoll.Status != pollPending || hub.count(acctpkg.HubOAuthDevicePollPath) != 0 {
+		t.Fatalf("locked poll = %+v calls=%d", lockedPoll, hub.count(acctpkg.HubOAuthDevicePollPath))
+	}
+	_, _ = h.Host.LockRelease(ctx, &pluginv1.LockReleaseRequest{Name: lockName, Token: "another-poll-holds-it"})
+
+	// Pending -> Done with populated cxh_ak_... credentials and KV cache warm-up.
+	hub.on(acctpkg.HubOAuthDevicePollPath, replyHub(200, `{"data":{"status":"pending","interval":10}}`))
+	var pendPoll DevicePollResponse
+	mustData(t, h.Do("POST", "/auth/device/poll", nil, map[string]any{"session_id": start.SessionID, "account_id": 7}).GetBody(), &pendPoll)
+	if pendPoll.Status != pollPending || pendPoll.Interval != 10 {
+		t.Fatalf("pending poll = %+v", pendPoll)
+	}
+
+	hub.on(acctpkg.HubOAuthDevicePollPath, replyHub(200, `{
+		"data":{
+			"status":"done",
+			"account_api_key":"cxh_ak_dev_bound_1",
+			"account":{
+				"id":31,
+				"email":"dev@example.com",
+				"plan_type":"pro",
+				"subscription_active_until":"2026-12-31T00:00:00Z",
+				"chatgpt_account_id":"org-dev-1",
+				"reset_credits_available":2,
+				"credits_has_credits":true,
+				"credits_balance":"18.00"
 			}
 		}
+	}`))
+	var donePoll DevicePollResponse
+	mustData(t, h.Do("POST", "/auth/device/poll", nil, map[string]any{
+		"session_id": start.SessionID,
+		"account_id": 7,
+	}).GetBody(), &donePoll)
+	if donePoll.Status != pollDone || donePoll.Credentials == nil ||
+		donePoll.Credentials.AccountAPIKey != "cxh_ak_dev_bound_1" ||
+		donePoll.Credentials.RemoteAccountID != 31 ||
+		donePoll.Credentials.Email != "dev@example.com" ||
+		donePoll.Credentials.PlanType != "pro" ||
+		donePoll.Credentials.SubscriptionActiveUntil != "2026-12-31T00:00:00Z" ||
+		donePoll.Credentials.ChatGPTAccountID != "org-dev-1" {
+		t.Fatalf("done poll credentials = %+v", donePoll)
+	}
+	if h.Host.Locks.Held(lockName) {
+		t.Fatal("device poll lock still held")
+	}
+
+	// Control-char user_code is rejected with 502.
+	hub.on(acctpkg.HubOAuthDeviceStartPath, replyHub(200, `{"data":{"session_id":"s","verification_url":"https://auth.openai.com/codex/device","user_code":"AB\u001b[2JCD"}}`))
+	if rCtrl := h.Do("POST", "/auth/device/start", nil, nil); rCtrl.GetStatus() != 502 {
+		t.Fatalf("control-char user_code = %d %s", rCtrl.GetStatus(), rCtrl.GetBody())
 	}
 }
 
-func TestRouteRequestErrors(t *testing.T) {
-	h := startPlugin(t, newTestPlugin(testEndpoints("https://auth.example")))
+func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
+	hub := newFakeHubServer(t)
+	p := newTestPlugin(hub.srv.URL)
+	h := startPlugin(t, p)
+
+	p.host = &reauthHost{
+		Host: p.host,
+		accounts: map[int64]*pluginv1.Account{
+			15: {
+				Id:              15,
+				Platform:        "openai",
+				Type:            TypeOAuth,
+				CredentialsJson: `{"account_api_key":"cxh_ak_stored_15"}`,
+			},
+		},
+	}
+
+	hub.on(acctpkg.HubAccountInfoPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		auth := r.Header.Get("Authorization")
+		if auth != "Bearer cxh_ak_direct_9" && auth != "Bearer cxh_ak_stored_15" {
+			replyHub(401, `{"error":{"code":"invalid_api_key","message":"invalid key"}}`)(w, r, body)
+			return
+		}
+		replyHub(200, `{
+			"data":{
+				"account_id":55,
+				"email":"key@example.com",
+				"plan_type":"team",
+				"subscription_active_until":"2027-02-01T00:00:00Z",
+				"subscription_verified_at":"2026-12-25T00:00:00Z",
+				"chatgpt_account_id":"ws-team-55",
+				"reset_credits_available":3,
+				"credits":{"has_credits":true,"unlimited":false,"balance":"50.00"}
+			}
+		}`)(w, r, body)
+	})
+
+	// 1. Verify pasted cxh_ak_... key directly (without needing hub_api_key!).
+	stNoAdmin := *p.Settings()
+	stNoAdmin.HubAPIKey = ""
+	p.settings.Store(&stNoAdmin)
+
+	rOk := h.Do("POST", KeyVerifyPath, nil, map[string]any{
+		"account_api_key": "  cxh_ak_direct_9  ",
+	})
+	if rOk.GetStatus() != 200 {
+		t.Fatalf("key verify = %d %s", rOk.GetStatus(), rOk.GetBody())
+	}
+	var out KeyVerifyResponse
+	mustData(t, rOk.GetBody(), &out)
+	if out.Credentials.AccountAPIKey != "cxh_ak_direct_9" ||
+		out.Credentials.RemoteAccountID != 55 ||
+		out.Credentials.Email != "key@example.com" ||
+		out.Credentials.PlanType != "team" ||
+		out.Credentials.SubscriptionActiveUntil != "2027-02-01T00:00:00Z" ||
+		out.Credentials.ChatGPTAccountID != "ws-team-55" {
+		t.Fatalf("key verify credentials = %+v", out.Credentials)
+	}
+
+	// 2. Masked "******" on /auth/key/verify is rejected with 400 invalid_argument (never reads Host.Account or discloses stored key!).
+	infoCallsBefore := hub.count(acctpkg.HubAccountInfoPath)
+	rMasked := h.Do("POST", KeyVerifyPath, nil, map[string]any{
+		"account_api_key": "******",
+		"account_id":      15,
+	})
+	eMasked := decodeError(t, rMasked)
+	if rMasked.GetStatus() != 400 || eMasked.Error.Code != "invalid_argument" ||
+		len(eMasked.Error.Details.Fields) != 1 || eMasked.Error.Details.Fields[0].Field != "account_api_key" ||
+		eMasked.Error.Details.Fields[0].Code != "required" || strings.Contains(string(rMasked.GetBody()), "cxh_ak_stored_15") ||
+		hub.count(acctpkg.HubAccountInfoPath) != infoCallsBefore {
+		t.Fatalf("masked key verify must be rejected with 400 required without reading stored key: %d %s", rMasked.GetStatus(), rMasked.GetBody())
+	}
+
+	// 3. Invalid key returns 400 invalid_account_key without echoing secret in logs.
+	rBad := h.Do("POST", KeyVerifyPath, nil, map[string]any{
+		"account_api_key": "cxh_ak_revoked_secret",
+	})
+	if rBad.GetStatus() != 400 || decodeError(t, rBad).Error.Code != "invalid_account_key" {
+		t.Fatalf("bad key verify = %d %s", rBad.GetStatus(), rBad.GetBody())
+	}
+
+	// 4. [Dim5 P2-2] Disabled Hub account on /auth/key/verify returns 403 account_disabled with Hub message instead of invalid_account_key,
+	// and [BIZ-12] successful pre-save /auth/key/verify never writes AccountID-keyed KV caches!
+	if counts := p.loadResetCounts(context.Background(), []int64{15}); len(counts) != 0 {
+		t.Fatalf("expected NO pre-save reset_count KV write on key verify, got %+v", counts)
+	}
+	hub.on(acctpkg.HubAccountInfoPath, replyHub(403, `{"error":{"code":"account_disabled","message":"account #55 is disabled in Codex Hub / 该账号已停用"}}`))
+	rDisabled := h.Do("POST", KeyVerifyPath, nil, map[string]any{"account_api_key": "cxh_ak_direct_9", "account_id": 15})
+	eDis := decodeError(t, rDisabled)
+	if rDisabled.GetStatus() != http.StatusForbidden || eDis.Error.Code != "account_disabled" || !strings.Contains(eDis.Error.Message, "account #55 is disabled") {
+		t.Fatalf("expected 403 account_disabled, got %d %s", rDisabled.GetStatus(), rDisabled.GetBody())
+	}
+}
+
+func TestAuthScopeIDORSessionBindingAndStaleReauthRecovery(t *testing.T) {
+	hub := newFakeHubServer(t)
+	p := newTestPlugin(hub.srv.URL)
+	h := startPlugin(t, p)
+
+	// User 1 owns account 21; user 2 only owns account 22 (cannot update account 21).
+	h.Host.AccountScope = func(userID int64, action string, ids []int64) (bool, []int64, error) {
+		switch userID {
+		case 1:
+			return false, []int64{21}, nil
+		case 2:
+			return false, []int64{22}, nil
+		default:
+			return false, nil, status.Error(codes.PermissionDenied, "denied")
+		}
+	}
+	p.host = &reauthHost{
+		Host: p.host,
+		accounts: map[int64]*pluginv1.Account{
+			21: {Id: 21, Platform: "openai", Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_stale_deleted_21","remote_account_id":210}`},
+			22: {Id: 22, Platform: "openai", Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_user2_22"}`},
+		},
+	}
+
+	// 1. [P0-1] Out-of-scope account_id is rejected BEFORE hitting codex-hub EVEN when unmasked account_api_key is supplied!
+	for _, path := range []string{"/auth/codex/start", "/auth/device/start", KeyVerifyPath} {
+		rDenied := h.DoAs(2, "POST", path, nil, map[string]any{
+			"account_id":      21,
+			"account_api_key": "cxh_ak_attacker_own_key",
+		})
+		if rDenied.GetStatus() != http.StatusNotFound {
+			t.Fatalf("%s out-of-scope account_id with unmasked key = %d %s, want 404", path, rDenied.GetStatus(), rDenied.GetBody())
+		}
+	}
+	if hub.count(acctpkg.HubOAuthCodexStartPath) != 0 || hub.count(acctpkg.HubOAuthDeviceStartPath) != 0 || hub.count(acctpkg.HubAccountInfoPath) != 0 {
+		t.Fatalf("out-of-scope requests must never reach codex-hub")
+	}
+
+	// 2. [P1-4] Stale re-auth key 404 auto-recovery on Codex OAuth start + exchange, and [P0-1] session binding enforcement.
+	var codexStartBodies []string
+	hub.on(acctpkg.HubOAuthCodexStartPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		codexStartBodies = append(codexStartBodies, string(body))
+		if gjson.GetBytes(body, "account_api_key").Str == "cxh_ak_stale_deleted_21" {
+			replyHub(404, `{"error":{"code":"account_not_found","message":"Account API key not found"}}`)(w, r, body)
+			return
+		}
+		replyHub(200, `{"data":{"session_id":"sess-recover-oauth","authorize_url":"https://auth.openai.com/oauth/authorize?state=st-rec"}}`)(w, r, body)
+	})
+	hub.on(acctpkg.HubOAuthCodexExchangePath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if gjson.GetBytes(body, "account_api_key").Exists() || gjson.GetBytes(body, "account_id").Int() != 210 {
+			t.Errorf("expected stale account_api_key omitted while preserving remote account_id=210 on rotated-key exchange, got %s", body)
+		}
+		replyHub(200, `{"data":{"account_api_key":"cxh_ak_fresh_minted_21","account":{"id":210,"email":"fresh@example.com","plan_type":"pro"}}}`)(w, r, body)
+	})
+
+	rStart := h.DoAs(1, "POST", "/auth/codex/start", nil, map[string]any{"account_id": 21})
+	if rStart.GetStatus() != 200 || len(codexStartBodies) != 2 ||
+		gjson.Get(codexStartBodies[0], "account_api_key").Str != "cxh_ak_stale_deleted_21" ||
+		gjson.Get(codexStartBodies[0], "account_id").Int() != 210 ||
+		gjson.Get(codexStartBodies[1], "account_api_key").Exists() ||
+		gjson.Get(codexStartBodies[1], "account_id").Int() != 210 {
+		t.Fatalf("expected 404 rotated-key reauth retry keeping remote account_id=210: status=%d bodies=%v", rStart.GetStatus(), codexStartBodies)
+	}
+
+	// Wrong caller user (user 2) or mismatched account_id (0 instead of 21) is rejected with 403 forbidden!
+	if rWrongUser := h.DoAs(2, "POST", "/auth/codex/exchange", nil, map[string]any{
+		"session_id":   "sess-recover-oauth",
+		"callback_url": "http://127.0.0.1:1455/auth/callback?code=c1&state=st-rec",
+		"account_id":   21,
+	}); rWrongUser.GetStatus() != http.StatusForbidden {
+		t.Fatalf("cross-user session exchange = %d %s, want 403", rWrongUser.GetStatus(), rWrongUser.GetBody())
+	}
+	if rWrongAcct := h.DoAs(1, "POST", "/auth/codex/exchange", nil, map[string]any{
+		"session_id":   "sess-recover-oauth",
+		"callback_url": "http://127.0.0.1:1455/auth/callback?code=c1&state=st-rec",
+	}); rWrongAcct.GetStatus() != http.StatusForbidden {
+		t.Fatalf("mismatched account_id session exchange = %d %s, want 403", rWrongAcct.GetStatus(), rWrongAcct.GetBody())
+	}
+	if rUnknownSess := h.DoAs(1, "POST", "/auth/codex/exchange", nil, map[string]any{
+		"session_id":   "non-existent-session",
+		"callback_url": "http://127.0.0.1:1455/auth/callback?code=c1&state=st-rec",
+		"account_id":   21,
+	}); rUnknownSess.GetStatus() != http.StatusNotFound {
+		t.Fatalf("unknown session exchange = %d %s, want 404", rUnknownSess.GetStatus(), rUnknownSess.GetBody())
+	}
+
+	// Legitimate caller (user 1, account_id 21) succeeds and receives fresh cxh_ak_... key.
+	rEx := h.DoAs(1, "POST", "/auth/codex/exchange", nil, map[string]any{
+		"session_id":   "sess-recover-oauth",
+		"callback_url": "http://127.0.0.1:1455/auth/callback?code=c1&state=st-rec",
+		"account_id":   21,
+	})
+	if rEx.GetStatus() != 200 {
+		t.Fatalf("recovered exchange = %d %s", rEx.GetStatus(), rEx.GetBody())
+	}
+	var exOut CodexExchangeResponse
+	mustData(t, rEx.GetBody(), &exOut)
+	if exOut.Credentials.AccountAPIKey != "cxh_ak_fresh_minted_21" {
+		t.Fatalf("recovered credentials = %+v", exOut.Credentials)
+	}
+
+	// 3. [P1-4] Stale re-auth key 404 auto-recovery on Device Code start + poll, and [P0-1] session binding on poll.
+	var devStartBodies []string
+	hub.on(acctpkg.HubOAuthDeviceStartPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		devStartBodies = append(devStartBodies, string(body))
+		if gjson.GetBytes(body, "account_api_key").Str == "cxh_ak_stale_deleted_21" {
+			replyHub(404, `{"error":{"code":"account_not_found"}}`)(w, r, body)
+			return
+		}
+		replyHub(200, `{"data":{"session_id":"sess-recover-dev","verification_url":"https://auth.openai.com/codex/device","user_code":"WXYZ-1234","interval":5,"expires_in":900}}`)(w, r, body)
+	})
+	hub.on(acctpkg.HubOAuthDevicePollPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if gjson.GetBytes(body, "account_api_key").Exists() {
+			t.Errorf("expected stale account_api_key omitted on recovered device poll, got %s", body)
+		}
+		replyHub(200, `{"data":{"status":"done","account_api_key":"cxh_ak_fresh_dev_21","account":{"id":100,"email":"devfresh@example.com","plan_type":"plus"}}}`)(w, r, body)
+	})
+
+	rDevStart := h.DoAs(1, "POST", "/auth/device/start", nil, map[string]any{"account_id": 21})
+	if rDevStart.GetStatus() != 200 || len(devStartBodies) != 2 {
+		t.Fatalf("device 404 recovery start = %d bodies=%v", rDevStart.GetStatus(), devStartBodies)
+	}
+	if rWrongPoll := h.DoAs(2, "POST", "/auth/device/poll", nil, map[string]any{"session_id": "sess-recover-dev", "account_id": 21}); rWrongPoll.GetStatus() != http.StatusForbidden {
+		t.Fatalf("cross-user device poll = %d %s, want 403", rWrongPoll.GetStatus(), rWrongPoll.GetBody())
+	}
+	rDevPoll := h.DoAs(1, "POST", "/auth/device/poll", nil, map[string]any{"session_id": "sess-recover-dev", "account_id": 21})
+	if rDevPoll.GetStatus() != 200 {
+		t.Fatalf("recovered device poll = %d %s", rDevPoll.GetStatus(), rDevPoll.GetBody())
+	}
+	var pollOut DevicePollResponse
+	mustData(t, rDevPoll.GetBody(), &pollOut)
+	if pollOut.Status != pollDone || pollOut.Credentials == nil || pollOut.Credentials.AccountAPIKey != "cxh_ak_fresh_dev_21" {
+		t.Fatalf("recovered device poll credentials = %+v", pollOut)
+	}
+}
+
+func TestRouteRequestErrorsAndJSONNames(t *testing.T) {
+	h := startPlugin(t, newTestPlugin(defaultHubURL))
 	for _, tc := range []struct {
 		path  string
 		body  any
@@ -349,10 +465,12 @@ func TestRouteRequestErrors(t *testing.T) {
 		code  string
 	}{
 		{"/auth/device/poll", map[string]string{}, "session_id", "required"},
-		{"/auth/device/poll", map[string]string{"proxy_ticket": testTicket, "session_id": "  "}, "session_id", "required"},
+		{"/auth/device/poll", map[string]string{"session_id": "  "}, "session_id", "required"},
 		{"/auth/device/poll", "{not json", "body", "invalid_json"},
 		{"/auth/codex/exchange", map[string]string{"callback_url": "?code=x"}, "session_id", "required"},
 		{"/auth/codex/exchange", "{not json", "body", "invalid_json"},
+		{KeyVerifyPath, map[string]string{}, "account_api_key", "required"},
+		{KeyVerifyPath, map[string]string{"account_api_key": "has space"}, "account_api_key", "pattern"},
 	} {
 		r := h.Do("POST", tc.path, nil, tc.body)
 		e := decodeError(t, r)
@@ -362,136 +480,27 @@ func TestRouteRequestErrors(t *testing.T) {
 			t.Errorf("%s %v = %d %s, want invalid_argument on %s (%s)", tc.path, tc.body, r.GetStatus(), r.GetBody(), tc.field, tc.code)
 		}
 	}
-}
 
-// Two polls racing must not both spend the code: a poll that finds the
-// session locked answers pending without asking OpenAI.
-func TestDevicePollLocked(t *testing.T) {
-	iss := newFakeIssuer(t)
-	p := newTestPlugin(testEndpoints(iss.srv.URL))
-	h := startPlugin(t, p)
-	iss.on(pathUserCode, reply(200, `{"device_auth_id":"dev-1","user_code":"ABCD","interval":"5"}`))
-	iss.on(pathDeviceToken, reply(200, `{"authorization_code":"code-1","code_verifier":"ver-1"}`))
-	iss.on(pathOAuthToken, reply(200, `{"access_token":"at-1","refresh_token":"rt-1","expires_in":60}`))
-	var start DeviceStartResponse
-	mustData(t, h.Do("POST", "/auth/device/start", nil, startBody).GetBody(), &start)
-	poll := func() DevicePollResponse {
-		t.Helper()
-		var out DevicePollResponse
-		mustData(t, h.Do("POST", "/auth/device/poll", nil, map[string]string{"proxy_ticket": testTicket, "session_id": start.SessionID}).GetBody(), &out)
-		return out
+	// Unauthenticated callers are rejected with 401.
+	for _, path := range []string{"/auth/device/start", "/auth/codex/start", KeyVerifyPath} {
+		if r := h.DoAs(0, "POST", path, nil, map[string]string{"account_api_key": "cxh_ak_1"}); r.GetStatus() != 401 {
+			t.Fatalf("%s without caller = %d %s", path, r.GetStatus(), r.GetBody())
+		}
 	}
 
-	ctx := context.Background()
-	name := pollLockName(start.SessionID)
-	if !pluginsdk.ValidLockName(name) {
-		t.Fatalf("lock name %q is not valid", name)
-	}
-	const other = "another-poll-holds-it"
-	if r, err := h.Host.LockAcquire(ctx, &pluginv1.LockAcquireRequest{Name: name, TtlMs: 60_000, Token: other}); err != nil || !r.GetAcquired() {
-		t.Fatalf("hold the lock: %v %v", r, err)
-	}
-	if got := poll(); got.Status != "pending" || iss.count(pathDeviceToken) != 0 || iss.count(pathOAuthToken) != 0 {
-		t.Fatalf("locked poll = %+v (status calls %d, token calls %d)", got, iss.count(pathDeviceToken), iss.count(pathOAuthToken))
-	}
-	if _, err := h.Host.LockRelease(ctx, &pluginv1.LockReleaseRequest{Name: name, Token: other}); err != nil {
-		t.Fatal(err)
-	}
-	if got := poll(); got.Status != "done" || got.Credentials == nil || got.Credentials.AccessToken != "at-1" || iss.count(pathOAuthToken) != 1 {
-		t.Fatalf("poll after release = %+v", got)
-	}
-	// The poll gave its lock back.
-	if h.Host.Locks.Held(name) {
-		t.Fatal("the poll lock is still held")
-	}
-}
-
-// Keep the JSON field names the console relies on (CodexAuthForm).
-func TestRouteJSONNames(t *testing.T) {
-	b, _ := json.Marshal(DevicePollResponse{Status: "done", Credentials: &Credentials{AccessToken: "a", RefreshToken: "r", IDToken: "i", ExpiresAt: 1,
-		Email: "e", PlanType: "p", ChatGPTAccountID: "acc"}, Interval: 5})
-	want := `{"status":"done","credentials":{"access_token":"a","refresh_token":"r","id_token":"i","expires_at":1,"email":"e","plan_type":"p","chatgpt_account_id":"acc"},"interval":5}`
-	if string(b) != want {
-		t.Fatalf("poll JSON = %s", b)
-	}
-	b, _ = json.Marshal(DeviceStartResponse{SessionID: "s", VerificationURL: "u", UserCode: "c", Interval: 5, ExpiresIn: 900})
-	if string(b) != `{"session_id":"s","verification_url":"u","user_code":"c","interval":5,"expires_in":900}` {
-		t.Fatalf("start JSON = %s", b)
-	}
-	b, _ = json.Marshal(CodexStartResponse{SessionID: "s", AuthorizeURL: "u"})
-	if string(b) != `{"session_id":"s","authorize_url":"u"}` {
-		t.Fatalf("codex start JSON = %s", b)
-	}
-}
-
-// A session belongs to the user who started it: to anyone else it looks
-// expired, is not touched, and nothing is asked of OpenAI.
-func TestSessionsBelongToTheirCaller(t *testing.T) {
-	iss := newFakeIssuer(t)
-	h := startPlugin(t, newTestPlugin(testEndpoints(iss.srv.URL)))
-	iss.on(pathUserCode, reply(200, `{"device_auth_id":"dev-1","usercode":"ABCD-1234","interval":"5"}`))
-	iss.on(pathDeviceToken, func(w http.ResponseWriter, body []byte) {
-		t.Error("another user's poll reached the issuer")
-		reply(403, `{}`)(w, body)
+	b, _ := json.Marshal(DevicePollResponse{
+		Status: "done",
+		Credentials: &Credentials{
+			AccountAPIKey:    "cxh_ak_1",
+			RemoteAccountID:  9,
+			Email:            "e@x.com",
+			PlanType:         "pro",
+			ChatGPTAccountID: "acc",
+		},
+		Interval: 5,
 	})
-	var device DeviceStartResponse
-	mustData(t, h.Do("POST", "/auth/device/start", nil, startBody).GetBody(), &device)
-	var codex CodexStartResponse
-	mustData(t, h.Do("POST", "/auth/codex/start", nil, startBody).GetBody(), &codex)
-	stored := func(ns, id string) bool {
-		kv, _ := h.Host.KVGet(context.Background(), &pluginv1.KVGetRequest{Namespace: ns, Key: id})
-		return kv.GetFound()
-	}
-
-	for _, uid := range []int64{2, 0} {
-		for _, id := range []string{device.SessionID, "no-such-session"} {
-			var out DevicePollResponse
-			r := h.DoAs(uid, "POST", "/auth/device/poll", nil, map[string]string{"proxy_ticket": testTicket, "session_id": id})
-			mustData(t, r.GetBody(), &out)
-			if r.GetStatus() != 200 || out.Status != pollExpired {
-				t.Fatalf("user %d poll of %q = %d %s, want expired", uid, id, r.GetStatus(), r.GetBody())
-			}
-		}
-		u, _ := url.Parse(codex.AuthorizeURL)
-		cb := "?code=code-1&state=" + u.Query().Get("state")
-		for _, id := range []string{codex.SessionID, "no-such-session"} {
-			r := h.DoAs(uid, "POST", "/auth/codex/exchange", nil, map[string]string{"proxy_ticket": testTicket, "session_id": id, "callback_url": cb})
-			if r.GetStatus() != 404 || decodeError(t, r).Error.Code != "session_expired" {
-				t.Fatalf("user %d exchange of %q = %d %s, want 404 session_expired", uid, id, r.GetStatus(), r.GetBody())
-			}
-		}
-	}
-	if !stored(kvDevice, device.SessionID) || !stored(kvCodex, codex.SessionID) {
-		t.Fatal("another user's attempt removed a session")
-	}
-
-	// While the owner's poll holds the session lock, someone else's poll
-	// still reads expired, not pending.
-	ctx, name := context.Background(), pollLockName(device.SessionID)
-	if r, err := h.Host.LockAcquire(ctx, &pluginv1.LockAcquireRequest{Name: name, TtlMs: 60_000, Token: "the-owner-is-polling"}); err != nil || !r.GetAcquired() {
-		t.Fatalf("hold the lock: %v %v", r, err)
-	}
-	var locked DevicePollResponse
-	mustData(t, h.DoAs(2, "POST", "/auth/device/poll", nil, map[string]string{"proxy_ticket": testTicket, "session_id": device.SessionID}).GetBody(), &locked)
-	if locked.Status != pollExpired {
-		t.Fatalf("another user's poll of a locked session = %+v, want expired", locked)
-	}
-	if _, err := h.Host.LockRelease(ctx, &pluginv1.LockReleaseRequest{Name: name, Token: "the-owner-is-polling"}); err != nil {
-		t.Fatal(err)
-	}
-
-	// A flow cannot be started without a caller.
-	for _, path := range []string{"/auth/device/start", "/auth/codex/start"} {
-		if r := h.DoAs(0, "POST", path, nil, startBody); r.GetStatus() != 401 {
-			t.Fatalf("%s without a caller = %d %s", path, r.GetStatus(), r.GetBody())
-		}
-	}
-
-	// The owner goes on as if nothing happened.
-	iss.on(pathDeviceToken, reply(403, `{"error":"authorization_pending"}`))
-	var out DevicePollResponse
-	mustData(t, h.Do("POST", "/auth/device/poll", nil, map[string]string{"proxy_ticket": testTicket, "session_id": device.SessionID}).GetBody(), &out)
-	if out.Status != pollPending {
-		t.Fatalf("owner poll after foreign attempts = %+v", out)
+	want := `{"status":"done","credentials":{"account_api_key":"cxh_ak_1","remote_account_id":9,"email":"e@x.com","plan_type":"pro","chatgpt_account_id":"acc"},"interval":5}`
+	if string(b) != want {
+		t.Fatalf("poll JSON = %s, want %s", b, want)
 	}
 }

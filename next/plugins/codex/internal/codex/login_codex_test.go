@@ -3,214 +3,130 @@ package codex
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/tidwall/gjson"
+
+	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
-// The authorize URL carries the originator the account form sets.
-func TestCodexStartOriginator(t *testing.T) {
-	h := startPlugin(t, newTestPlugin(testEndpoints("https://auth.example")))
-	r := h.Do("POST", "/auth/codex/start", nil, `{"proxy_ticket":"`+testTicket+`","originator":"my-app"}`)
-	var s CodexStartResponse
-	mustData(t, r.GetBody(), &s)
-	if u, err := url.Parse(s.AuthorizeURL); err != nil || u.Query().Get("originator") != "my-app" {
-		t.Fatalf("authorize url = %s", s.AuthorizeURL)
-	}
-}
+func TestCodexStartAndExchangeThroughCodexHub(t *testing.T) {
+	hub := newFakeHubServer(t)
+	p := newTestPlugin(hub.srv.URL)
+	h := startPlugin(t, p)
 
-func TestCodexStart(t *testing.T) {
-	h := startPlugin(t, newTestPlugin(testEndpoints("https://auth.example")))
-	r := h.Do("POST", "/auth/codex/start", nil, startBody)
-	if r.GetStatus() != 200 {
-		t.Fatalf("start = %d %s", r.GetStatus(), r.GetBody())
+	p.host = &reauthHost{
+		Host: p.host,
+		accounts: map[int64]*pluginv1.Account{
+			21: {
+				Id:              21,
+				Platform:        "openai",
+				Type:            TypeOAuth,
+				CredentialsJson: `{"account_api_key":"cxh_ak_reauth_21","remote_account_id":210}`,
+			},
+		},
 	}
-	var s CodexStartResponse
-	mustData(t, r.GetBody(), &s)
-	u, err := url.Parse(s.AuthorizeURL)
-	if err != nil || s.SessionID == "" || u.Scheme+"://"+u.Host+u.Path != "https://auth.example/oauth/authorize" {
-		t.Fatalf("start = %+v", s)
-	}
-	// The Codex CLI's own browser login.
-	q := u.Query()
-	want := map[string]string{
-		"client_id": CodexClientID, "response_type": "code", "redirect_uri": "http://127.0.0.1:1455/auth/callback",
-		"scope": "openid profile email offline_access api.connectors.read api.connectors.invoke", "code_challenge_method": "S256",
-		"id_token_add_organizations": "true", "codex_cli_simplified_flow": "true", "originator": Originator,
-	}
-	for k, v := range want {
-		if q.Get(k) != v {
-			t.Errorf("%s = %q, want %q", k, q.Get(k), v)
-		}
-	}
-	if len(q) != len(want)+2 || len(q.Get("state")) != 43 || len(q.Get("code_challenge")) != 43 {
-		t.Errorf("query = %v", q)
-	}
-	// The parameters keep the official insertion order
-	// (codex-rs login/src/oauth/authorization.rs:21-41, server.rs:664-680).
-	if got, wantOrder := queryKeys(u.RawQuery), []string{"response_type", "client_id", "redirect_uri", "code_challenge",
-		"code_challenge_method", "state", "scope", "id_token_add_organizations", "codex_cli_simplified_flow", "originator"}; strings.Join(got, ",") != strings.Join(wantOrder, ",") {
-		t.Errorf("query order = %v, want %v", got, wantOrder)
-	}
-	// The stored verifier matches the challenge; the session is bound to
-	// its caller (Harness.Do is user 1).
-	kv, _ := h.Host.KVGet(context.Background(), &pluginv1.KVGetRequest{Namespace: kvCodex, Key: s.SessionID})
-	if !kv.GetFound() {
-		t.Fatal("no session stored")
-	}
-	var sess codexSession
-	stored := struct {
-		UserID  int64         `json:"uid"`
-		Session *codexSession `json:"v"`
-	}{Session: &sess}
-	mustJSON(t, kv.GetValue(), &stored)
-	if stored.UserID != 1 || pkceChallenge(sess.Verifier) != q.Get("code_challenge") || sess.State != q.Get("state") || len(sess.Verifier) != 86 {
-		t.Fatalf("session = %d %+v", stored.UserID, sess)
-	}
-}
 
-func TestCodexExchange(t *testing.T) {
-	iss := newFakeIssuer(t)
-	h := startPlugin(t, newTestPlugin(testEndpoints(iss.srv.URL)))
-	start := func() (string, url.Values) {
-		t.Helper()
-		var s CodexStartResponse
-		mustData(t, h.Do("POST", "/auth/codex/start", nil, startBody).GetBody(), &s)
-		u, _ := url.Parse(s.AuthorizeURL)
-		return s.SessionID, u.Query()
-	}
-	exchange := func(id, cb string) *pluginv1.HTTPResponse {
-		return h.Do("POST", "/auth/codex/exchange", nil, map[string]string{"proxy_ticket": testTicket, "session_id": id, "callback_url": cb})
-	}
-	tok := idToken("me@example.com", "acct-1", "plus")
-	iss.on(pathOAuthToken, func(w http.ResponseWriter, body []byte) {
-		form, _ := url.ParseQuery(string(body))
-		if form.Get("grant_type") != "authorization_code" || form.Get("client_id") != CodexClientID || form.Get("code") != "code-1" ||
-			form.Get("redirect_uri") != CodexRedirectURI || form.Get("code_verifier") == "" || len(form) != 5 {
-			t.Errorf("token form = %v", form)
+	hub.on(acctpkg.HubOAuthCodexStartPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if r.Header.Get("Authorization") != "Bearer "+defaultHubAdminKey {
+			replyHub(401, `{"error":{"code":"unauthorized"}}`)(w, r, body)
+			return
 		}
-		reply(200, `{"access_token":"at-1","refresh_token":"rt-1","id_token":"`+tok+`","expires_in":3600,"scope":"openid profile email offline_access"}`)(w, body)
+		replyHub(200, `{"data":{"session_id":"cxh-sess-1","authorize_url":"https://auth.openai.com/oauth/authorize?state=st-1&client_id=test"}}`)(w, r, body)
 	})
 
-	// The whole address pasted: the same credentials as a device code login.
-	id, q := start()
-	cb := CodexRedirectURI + "?code=code-1&scope=openid+profile+email+offline_access&state=" + q.Get("state")
-	r := exchange(id, cb)
-	if r.GetStatus() != 200 {
-		t.Fatalf("exchange = %d %s", r.GetStatus(), r.GetBody())
-	}
-	var out CodexExchangeResponse
-	mustData(t, r.GetBody(), &out)
-	if len(out.Credentials.InstallationID) != 36 || out.Credentials.InstallationID[14] != '4' {
-		t.Fatalf("expected UUIDv4 installation_id on authorization, got %+v", out.Credentials)
-	}
-	want := Credentials{AccessToken: "at-1", RefreshToken: "rt-1", IDToken: tok, ExpiresAt: testNow.Unix() + 3600,
-		Email: "me@example.com", PlanType: "plus", ChatGPTAccountID: "acct-1", InstallationID: out.Credentials.InstallationID}
-	if out.Credentials != want {
-		t.Fatalf("credentials = %+v, want %+v", out.Credentials, want)
-	}
-	// The verifier sent is the one behind the challenge.
-	form, _ := url.ParseQuery(iss.lastBody(pathOAuthToken))
-	if pkceChallenge(form.Get("code_verifier")) != q.Get("code_challenge") {
-		t.Fatal("code_verifier does not match the challenge")
-	}
-	// The session is used up.
-	if r := exchange(id, cb); r.GetStatus() != 404 || decodeError(t, r).Error.Code != "session_expired" {
-		t.Fatalf("reused session = %d %s", r.GetStatus(), r.GetBody())
-	}
-
-	// Only the query pasted works as well, and an operator/form-supplied UUIDv4 installation_id is preserved!
-	id, q = start()
 	const customInst = "550e8400-e29b-41d4-a716-446655440000"
-	rInst := h.Do("POST", "/auth/codex/exchange", nil, map[string]string{
-		"proxy_ticket":    testTicket,
-		"session_id":      id,
-		"callback_url":    "code=code-1&state=" + q.Get("state"),
-		"installation_id": customInst,
+	rStart := h.Do("POST", "/auth/codex/start", nil, map[string]any{
+		"proxy_url":             "socks5://user:pass@10.0.0.2:1080",
+		"originator":            "codex-tui",
+		"user_agent":            "codex-tui/0.180.0",
+		"installation_id":       customInst,
+		"clear_client_identity": true,
+		"account_id":            21,
 	})
-	if rInst.GetStatus() != 200 {
-		t.Fatalf("query only = %d %s", rInst.GetStatus(), rInst.GetBody())
+	if rStart.GetStatus() != 200 {
+		t.Fatalf("codex start = %d %s", rStart.GetStatus(), rStart.GetBody())
 	}
-	var outInst CodexExchangeResponse
-	mustData(t, rInst.GetBody(), &outInst)
-	if outInst.Credentials.InstallationID != customInst ||
-		outInst.Credentials.UserAgent != "" || outInst.Credentials.Originator != "" {
-		t.Fatalf("expected custom installation_id %q and empty global-following UA preserved, got %+v", customInst, outInst.Credentials)
+	startSent := hub.lastBody(acctpkg.HubOAuthCodexStartPath)
+	if gjson.Get(startSent, "proxy_url").Str != "socks5://user:pass@10.0.0.2:1080" ||
+		gjson.Get(startSent, "originator").Str != "codex-tui" ||
+		gjson.Get(startSent, "installation_id").Str != customInst ||
+		!gjson.Get(startSent, "clear_client_identity").Bool() ||
+		gjson.Get(startSent, "account_id").Int() != 210 ||
+		gjson.Get(startSent, "account_api_key").Str != "cxh_ak_reauth_21" {
+		t.Fatalf("unexpected forwarded start payload: %s", startSent)
 	}
-	if rBadInst := h.Do("POST", "/auth/codex/exchange", nil, map[string]string{
-		"proxy_ticket":    testTicket,
-		"session_id":      id,
-		"callback_url":    "code=code-1&state=" + q.Get("state"),
-		"installation_id": "not-a-uuid",
-	}); rBadInst.GetStatus() != 400 || decodeError(t, rBadInst).Error.Code != "invalid_argument" {
-		t.Fatalf("invalid installation_id = %d %s", rBadInst.GetStatus(), rBadInst.GetBody())
-	}
-
-	for _, tc := range []struct {
-		name, cb, code string
-		status         int32
-	}{
-		{"state mismatch", "?code=code-1&state=other", "state_mismatch", 400},
-		{"access denied", "?error=access_denied&error_description=user+said+no&state=%s", "access_denied", 400},
-		{"other error", "?error=server_error&state=%s", "authorization_failed", 400},
-		{"error of another authorization", "?error=access_denied&state=other", "state_mismatch", 400},
-		{"no code", "http://127.0.0.1:1455/auth/callback", "invalid_callback", 400},
-		{"empty", "  ", "invalid_callback", 400},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			id, q := start()
-			r := exchange(id, strings.Replace(tc.cb, "%s", q.Get("state"), 1))
-			if r.GetStatus() != tc.status || decodeError(t, r).Error.Code != tc.code {
-				t.Fatalf("%d %s, want %d %s", r.GetStatus(), r.GetBody(), tc.status, tc.code)
-			}
-		})
+	var started CodexStartResponse
+	mustData(t, rStart.GetBody(), &started)
+	if started.SessionID != "cxh-sess-1" || !strings.Contains(started.AuthorizeURL, "auth.openai.com/oauth/authorize") {
+		t.Fatalf("started = %+v", started)
 	}
 
-	// A wrong state (even on a denial) or another OAuth error keeps the
-	// session: the right address still works. A denied consent ends it.
-	id, q = start()
-	for _, cb := range []string{"?code=code-1&state=wrong", "?error=access_denied&state=wrong", "?error=server_error&state=" + q.Get("state")} {
-		if r := exchange(id, cb); r.GetStatus() != 400 {
-			t.Fatalf("%s accepted", cb)
+	hub.on(acctpkg.HubOAuthCodexExchangePath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if gjson.GetBytes(body, "session_id").Str != "cxh-sess-1" ||
+			!strings.Contains(gjson.GetBytes(body, "callback_url").Str, "code=code-1") {
+			replyHub(400, `{"error":{"code":"state_mismatch","message":"state mismatch / 状态不匹配"}}`)(w, r, body)
+			return
 		}
+		replyHub(200, `{
+			"data":{
+				"account_api_key":"cxh_ak_reauth_21",
+				"account":{
+					"id":210,
+					"email":"plus@example.com",
+					"plan_type":"plus",
+					"subscription_active_until":"2027-01-15T00:00:00Z",
+					"chatgpt_account_id":"acct-plus-210",
+					"reset_credits_available":1
+				}
+			}
+		}`)(w, r, body)
+	})
+
+	rEx := h.Do("POST", "/auth/codex/exchange", nil, map[string]any{
+		"session_id":   "cxh-sess-1",
+		"callback_url": "http://127.0.0.1:1455/auth/callback?code=code-1&state=st-1.onboarding_entrypoint=life_sciences",
+		"account_id":   21,
+	})
+	if rEx.GetStatus() != 200 {
+		t.Fatalf("codex exchange = %d %s", rEx.GetStatus(), rEx.GetBody())
 	}
-	if r := exchange(id, "?code=code-1&state="+q.Get("state")); r.GetStatus() != 200 {
-		t.Fatalf("retry = %d %s", r.GetStatus(), r.GetBody())
+	var exOut CodexExchangeResponse
+	mustData(t, rEx.GetBody(), &exOut)
+	if exOut.Credentials.AccountAPIKey != "cxh_ak_reauth_21" ||
+		exOut.Credentials.RemoteAccountID != 210 ||
+		exOut.Credentials.Email != "plus@example.com" ||
+		exOut.Credentials.PlanType != "plus" ||
+		exOut.Credentials.SubscriptionActiveUntil != "2027-01-15T00:00:00Z" ||
+		exOut.Credentials.ChatGPTAccountID != "acct-plus-210" {
+		t.Fatalf("exchange credentials = %+v", exOut.Credentials)
 	}
-	id, q = start()
-	exchange(id, "?error=access_denied&state="+q.Get("state"))
-	if r := exchange(id, "?code=code-1&state="+q.Get("state")); r.GetStatus() != 404 {
-		t.Fatalf("after denial = %d %s", r.GetStatus(), r.GetBody())
+	// [BIZ-12] Pre-save /auth/codex/exchange MUST NOT write AccountID-keyed KV caches before Save!
+	if counts := p.loadResetCounts(context.Background(), []int64{21}); len(counts) != 0 {
+		t.Fatalf("expected NO pre-save reset_count KV write on exchange, got %+v", counts)
 	}
 
-	// Callback state with .onboarding_entrypoint=life_sciences suffix is accepted cleanly.
-	iss.on(pathOAuthToken, reply(200, `{"access_token":"at-ls","refresh_token":"rt-ls","expires_in":3600}`))
-	id, q = start()
-	r = exchange(id, "http://127.0.0.1:1455/auth/callback?code=c&state="+url.QueryEscape(q.Get("state")+".onboarding_entrypoint=life_sciences"))
-	if r.GetStatus() != 200 {
-		t.Fatalf("life_sciences state suffix rejected = %d %s", r.GetStatus(), r.GetBody())
+	// Invalid installation_id and OAuth callback error pre-checks fail locally with 400 before hitting codex-hub.
+	if rBadInst := h.Do("POST", "/auth/codex/start", nil, map[string]any{"installation_id": "not-a-uuid"}); rBadInst.GetStatus() != 400 {
+		t.Fatalf("bad installation_id = %d %s", rBadInst.GetStatus(), rBadInst.GetBody())
+	}
+	rDenied := h.Do("POST", "/auth/codex/exchange", nil, map[string]any{
+		"session_id":   "cxh-sess-1",
+		"callback_url": "?error=access_denied&error_description=user+declined&state=st-1",
+	})
+	if rDenied.GetStatus() != 400 || decodeError(t, rDenied).Error.Code != "access_denied" {
+		t.Fatalf("access_denied callback = %d %s", rDenied.GetStatus(), rDenied.GetBody())
 	}
 
-	// The token endpoint refuses the code: the answer says why.
-	iss.on(pathOAuthToken, reply(400, `{"error":"invalid_grant","error_description":"code already used"}`))
-	id, q = start()
-	r = exchange(id, "?code=c&state="+q.Get("state"))
-	if r.GetStatus() != 502 || decodeError(t, r).Error.Code != "token_exchange_failed" || !strings.Contains(string(r.GetBody()), "code already used") {
-		t.Fatalf("token refused = %d %s", r.GetStatus(), r.GetBody())
-	}
-	// An answer without an access token.
-	iss.on(pathOAuthToken, reply(200, `{"refresh_token":"r"}`))
-	id, q = start()
-	if r := exchange(id, "?code=c&state="+q.Get("state")); r.GetStatus() != 502 || decodeError(t, r).Error.Code != "token_exchange_failed" {
-		t.Fatalf("no access token = %d %s", r.GetStatus(), r.GetBody())
-	}
-	// The issuer cannot be reached.
-	id, q = start()
-	iss.srv.Close()
-	if r := exchange(id, "?code=c&state="+q.Get("state")); r.GetStatus() != 502 || decodeError(t, r).Error.Code != "upstream_unavailable" {
-		t.Fatalf("down = %d %s", r.GetStatus(), r.GetBody())
+	// Unconfigured hub_base_url or hub_api_key returns clear 400 flowError.
+	stMissingKey := *p.Settings()
+	stMissingKey.HubAPIKey = ""
+	p.settings.Store(&stMissingKey)
+	rNoKey := h.Do("POST", "/auth/codex/start", nil, nil)
+	if rNoKey.GetStatus() != 400 || decodeError(t, rNoKey).Error.Code != "hub_key_not_configured" {
+		t.Fatalf("missing hub_api_key = %d %s", rNoKey.GetStatus(), rNoKey.GetBody())
 	}
 }
 
@@ -241,14 +157,4 @@ func TestParseCallback(t *testing.T) {
 			t.Errorf("%q: want an error", in)
 		}
 	}
-}
-
-// queryKeys lists the parameter names of a raw query or form in sent order.
-func queryKeys(raw string) []string {
-	var keys []string
-	for _, kv := range strings.Split(raw, "&") {
-		k, _, _ := strings.Cut(kv, "=")
-		keys = append(keys, k)
-	}
-	return keys
 }

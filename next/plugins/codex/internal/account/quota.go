@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -23,21 +24,15 @@ import (
 )
 
 const (
-	// UsagePath is the ChatGPT Codex usage endpoint under the ChatGPT root.
-	UsagePath = "/backend-api/wham/usage"
-	// LunaReserveHeader is sent by the official TUI on non-FedRAMP usage queries.
-	LunaReserveHeader = "x-openai-codex-luna-reserve"
-
-	// AutoLimitClearPrefix matches all automatic rate/spend/quota disables set by this plugin
-	// ("Codex usage limit reached", "Codex spend limit reached", "Codex quota or plan limit reached")
-	// while leaving administrative disables and 401/403 blocks untouched.
+	// AutoLimitClearPrefix matches all automatic rate/spend/quota/token disables set by this plugin
+	// while leaving administrative disables and 403 workspace blocks untouched.
 	AutoLimitClearPrefix = "Codex "
 
-	// Auxiliary request kind identifiers passed to AuxHeaderDecorator.
-	AuxKindQuota        = "quota"
-	AuxKindResetList    = "reset_list"
-	AuxKindResetConsume = "reset_consume"
-	AuxKindTest         = "test"
+	HeaderHubRemoteAccountID   = "X-Codex-Hub-Remote-Account-Id"
+	HeaderHubPlanType          = "X-Codex-Hub-Plan-Type"
+	HeaderHubSubscriptionUntil = "X-Codex-Hub-Subscription-Active-Until"
+	HeaderHubSubscriptionClear = "X-Codex-Hub-Subscription-Cleared"
+	HeaderHubTokenExpiresAt    = "X-Codex-Hub-Token-Expires-At"
 
 	maxResetUnix  = 253402300799
 	maxResetAfter = 400 * 24 * 3600
@@ -55,18 +50,18 @@ type QuotaOutcome struct {
 	Credits           *CreditsSnapshot
 }
 
-// QuotaHeadersFromManifest extracts codex_device quota headers from manifest.json.
+// QuotaHeadersFromManifest extracts Codex quota headers from manifest.json.
 func QuotaHeadersFromManifest(manifestJSON []byte) ([]manifest.QuotaHeader, error) {
 	var m manifest.Manifest
 	if err := json.Unmarshal(manifestJSON, &m); err != nil {
 		return nil, fmt.Errorf("codex: read the manifest: %w", err)
 	}
 	for _, t := range m.AccountTypes {
-		if t.ID == TypeDevice && t.Quota != nil && len(t.Quota.Headers) > 0 {
+		if KnownAccountType(t.ID) && t.Quota != nil && len(t.Quota.Headers) > 0 {
 			return t.Quota.Headers, nil
 		}
 	}
-	return nil, errors.New("codex: the manifest declares no codex_device quota headers")
+	return nil, errors.New("codex: the manifest declares no codex quota headers")
 }
 
 // UsedUpUntil returns the latest reset timestamp among any 100%-utilized usage
@@ -84,23 +79,6 @@ func UsedUpUntil(quotaHeaders []manifest.QuotaHeader, in *pluginv1.ClassifyError
 	return until, !until.IsZero()
 }
 
-// BackendHeaders returns the official client headers sent to ChatGPT /wham/* endpoints.
-func BackendHeaders(c Credentials, settings *persona.Settings) map[string]string {
-	agent := c.ResolveAgent(settings)
-	h := map[string]string{
-		"user-agent":    agent.UserAgent,
-		"authorization": "Bearer " + c.AccessToken,
-		"accept":        "*/*",
-	}
-	if c.ChatGPTAccountID != "" {
-		h["chatgpt-account-id"] = c.ChatGPTAccountID
-	}
-	if IsFedRAMP(c.IDToken) {
-		h[FedRAMPHeader] = "true"
-	}
-	return h
-}
-
 // LiftUsageLimit constructs the AccountAutomaticState clear action scoped to
 // AutoLimitClearPrefix ("Codex ") so usage, spend, and quota limits clear on recovery
 // while administrative disables and 401/403 blocks remain intact.
@@ -111,39 +89,30 @@ func LiftUsageLimit() *pluginv1.AccountAutomaticState {
 	}
 }
 
-// BuildQuotaRequest builds GET <chatGPTBase>/backend-api/wham/usage and invokes
-// the optional decorate callback if non-nil.
+// BuildQuotaRequest builds GET <hubBase>/api/v1/account/usage for acc.
 func BuildQuotaRequest(
-	ctx context.Context,
 	in *pluginv1.BuildQuotaRequestRequest,
-	chatGPTBase string,
 	settings *persona.Settings,
-	decorate AuxHeaderDecorator,
 ) (*pluginv1.BuildQuotaRequestResponse, error) {
 	acc := in.GetAccount()
 	if !KnownAccountType(acc.GetType()) {
 		return nil, status.Errorf(codes.InvalidArgument, "unknown account type %q", acc.GetType())
 	}
-	c, err := ParseCredentials(acc.GetCredentialsJson())
+	c, err := AccountCredentials(acc)
 	if err != nil {
-		return nil, status.Error(codes.InvalidArgument, "cannot read the credentials / 无法解析凭证: "+err.Error())
+		return nil, err
 	}
-	if c.AccessToken == "" {
-		return nil, status.Error(codes.FailedPrecondition, "the account has no access_token; authorize it again / 账号没有 access_token，请重新授权")
-	}
-	base := strings.TrimRight(cmp.Or(strings.TrimSpace(chatGPTBase), DefaultChatGPTBase), "/")
-	urlStr := base + UsagePath
-	h := BackendHeaders(c, settings)
-	if !IsFedRAMP(c.IDToken) {
-		h[LunaReserveHeader] = "1"
-	}
-	if decorate != nil {
-		decorate(ctx, acc, AuxKindQuota, urlStr, h)
+	hubBase, err := ResolveHubBaseURL(settings)
+	if err != nil {
+		return nil, err
 	}
 	return &pluginv1.BuildQuotaRequestResponse{
-		Method:  http.MethodGet,
-		Url:     urlStr,
-		Headers: h,
+		Method: http.MethodGet,
+		Url:    hubBase + HubAccountUsagePath,
+		Headers: map[string]string{
+			"authorization": "Bearer " + c.AccountAPIKey,
+			"accept":        "application/json",
+		},
 	}, nil
 }
 
@@ -268,28 +237,29 @@ func (r usageResponse) recovered() bool {
 	return seen
 }
 
-// ParseQuotaResponse parses GET /backend-api/wham/usage into a pure QuotaOutcome.
+// ParseQuotaResponse parses GET <hub>/api/v1/account/usage into a pure QuotaOutcome.
 func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (QuotaOutcome, error) {
 	c, _ := ParseCredentials(in.GetAccount().GetCredentialsJson())
 	st := in.GetStatus()
 	switch {
 	case st == 0:
 		return QuotaOutcome{
-			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "cannot reach the usage endpoint / 无法连接用量接口: "+snippetText(in.GetTransportError(), c.AccessToken, c.RefreshToken, c.IDToken)),
+			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "cannot reach the usage endpoint / 无法连接用量接口: "+snippetText(in.GetTransportError(), c.AccountAPIKey)),
 		}, nil
-	case st == http.StatusUnauthorized || st == http.StatusForbidden:
+	case st == http.StatusUnauthorized || st == http.StatusForbidden || (st == http.StatusConflict && isQuotaConflictAuthRejected(in.GetBody())):
 		return QuotaOutcome{
-			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, usageStatusMessage(st, in.GetBody(), c.AccessToken, c.RefreshToken, c.IDToken)),
+			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, usageStatusMessage(st, in.GetBody(), c.AccountAPIKey)),
 		}, nil
 	case st < 200 || st > 299:
 		return QuotaOutcome{
-			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, usageStatusMessage(st, in.GetBody(), c.AccessToken, c.RefreshToken, c.IDToken)),
+			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, usageStatusMessage(st, in.GetBody(), c.AccountAPIKey)),
 		}, nil
 	}
 
+	rawBody := unwrapUsageBytes(in.GetBody())
 	var u usageResponse
-	if err := json.Unmarshal(in.GetBody(), &u); err != nil {
-		msg := RedactSecrets(err.Error(), c.AccessToken, c.RefreshToken, c.IDToken)
+	if err := json.Unmarshal(rawBody, &u); err != nil {
+		msg := RedactSecrets(err.Error(), c.AccountAPIKey)
 		return QuotaOutcome{
 			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "unreadable usage response / 无法解析用量响应: "+msg),
 		}, nil
@@ -312,18 +282,25 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (
 	}, nil
 }
 
+func unwrapUsageBytes(body []byte) []byte {
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return body
+	}
+	root := gjson.ParseBytes(body)
+	if !root.Get("rate_limit").Exists() && !root.Get("plan_type").Exists() {
+		if d := root.Get("data"); d.IsObject() {
+			return []byte(d.Raw)
+		}
+	}
+	return body
+}
+
 // ParseAndCacheQuotaResponse parses a quota response and, on 2xx success, caches
 // reset-credit counts, Credits balance snapshots, verified plan metadata, and
 // checks whether a full 7d window qualifies for automatic reset.
 func (s *Service) ParseAndCacheQuotaResponse(ctx context.Context, in *pluginv1.ParseQuotaResponseRequest) (QuotaOutcome, error) {
 	acc := in.GetAccount()
-	if in.GetStatus() > 0 {
-		s.recordAuxResponseCookies(ctx, acc, s.ep.ChatGPT+UsagePath, in.GetHeaders())
-	}
 	id := acc.GetId()
-	if id > 0 {
-		s.UpsertAccountSettingsJSON(id, acc.GetSettingsJson())
-	}
 	now := s.now()
 	out, err := ParseQuotaResponse(in, now)
 	if err != nil || out.Result.GetErrorType() != pluginv1.QuotaResult_ERROR_TYPE_UNSPECIFIED {
@@ -337,17 +314,45 @@ func (s *Service) ParseAndCacheQuotaResponse(ctx context.Context, in *pluginv1.P
 	}
 	cached, _ := s.peekCachedSubscription(ctx, id)
 	creds, _ := ParseCredentials(acc.GetCredentialsJson())
-	credsSub := creds.Subscription()
-	sub := Subscription{
-		Plan:        cmp.Or(out.ObservedPlanType, credsSub.Plan, cached.Plan),
-		ActiveUntil: newerSubscriptionTime(cached.ActiveUntil, credsSub.ActiveUntil),
+	hdrs := in.GetHeaders()
+	if remID, errRem := strconv.ParseInt(codexprim.LookupHeaderCI(hdrs, HeaderHubRemoteAccountID), 10, 64); errRem == nil && remID > 0 {
+		s.StoreHubBinding(ctx, id, remID, creds.AccountAPIKey)
 	}
+	sub := mergeQuotaSubscription(hdrs, out.ObservedPlanType, creds.Subscription(), cached, now)
+	s.StoreSubscription(ctx, id, sub)
+	s.recordQuotaWindows(id, out.Result.GetWindows(), now.Unix())
+	return out, nil
+}
+
+func isQuotaConflictAuthRejected(body []byte) bool {
+	code, _ := extractHubError(body)
+	return code == "auth_rejected" || code == "upstream_auth_rejected"
+}
+
+func mergeQuotaSubscription(hdrs map[string]string, observedPlan string, credsSub, cached Subscription, now time.Time) Subscription {
+	hdrPlan := codexprim.NormalizePlanType(codexprim.LookupHeaderCI(hdrs, HeaderHubPlanType))
+	hdrUntil := NormalizeSubscriptionTime(codexprim.LookupHeaderCI(hdrs, HeaderHubSubscriptionUntil))
+	hdrCleared := codexprim.LookupHeaderCI(hdrs, HeaderHubSubscriptionClear)
+	subCleared := hdrCleared == "1" || strings.EqualFold(hdrCleared, "true")
+	hdrExpMs, hasHdrExp := parseTimestampStringMillis(codexprim.LookupHeaderCI(hdrs, HeaderHubTokenExpiresAt))
+
+	plan := cmp.Or(hdrPlan, observedPlan, credsSub.Plan, cached.Plan)
+	activeUntil := newerSubscriptionTime(cached.ActiveUntil, credsSub.ActiveUntil)
+	if hdrUntil != "" {
+		activeUntil = hdrUntil
+	}
+	if plan == "free" || subCleared {
+		activeUntil = ""
+	}
+	expAt := max(cached.ExpiresAt, credsSub.ExpiresAt)
+	if hasHdrExp {
+		expAt = hdrExpMs
+	}
+	sub := Subscription{Plan: plan, ActiveUntil: activeUntil, ExpiresAt: expAt}
 	if sub.known() {
 		sub.VerifiedAt = max(cached.VerifiedAt, credsSub.VerifiedAt, now.Unix())
 	}
-	s.StoreSubscription(ctx, id, sub)
-	s.recordQuotaWindowsAndMaybeReset(ctx, id, out.Result.GetWindows(), now.Unix())
-	return out, nil
+	return sub
 }
 
 // RefreshUsage asks core to query the account's usage snapshot after a spent reset.

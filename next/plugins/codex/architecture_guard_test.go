@@ -22,19 +22,14 @@ const (
 	maxFuncBlockNesting = 3
 )
 
-// allowedInternalDAG defines the 9 isolated internal packages and their strict
+// allowedInternalDAG defines the 4 isolated internal packages and their strict
 // acyclic dependency allowlist. Any unexpected internal package or unlisted
 // cross-package import fails the build guard.
 var allowedInternalDAG = map[string][]string{
-	"codexprim":    {},
-	"persona":      {"codexprim"},
-	"kvstore":      {"codexprim"},
-	"account":      {"codexprim", "persona"},
-	"wiredisguise": {"codexprim", "persona"},
-	"simstate":     {"codexprim", "kvstore"},
-	"bgtelemetry":  {"codexprim", "persona", "kvstore", "simstate"},
-	"clientsim":    {"codexprim", "persona", "account", "wiredisguise", "simstate", "bgtelemetry"},
-	"codex":        {"codexprim", "persona", "account", "wiredisguise", "clientsim"},
+	"codexprim": {},
+	"persona":   {"codexprim"},
+	"account":   {"codexprim", "persona"},
+	"codex":     {"codexprim", "persona", "account"},
 }
 
 func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
@@ -52,7 +47,7 @@ func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
 		}
 		gotPkgs = append(gotPkgs, e.Name())
 		if _, ok := allowedInternalDAG[e.Name()]; !ok {
-			t.Errorf("unexpected internal package %q (must be one of the 9 isolated packages)", e.Name())
+			t.Errorf("unexpected internal package %q (must be one of the 4 isolated packages)", e.Name())
 		}
 	}
 	if len(gotPkgs) != len(allowedInternalDAG) {
@@ -67,7 +62,7 @@ func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case "node_modules", "ui", "assets", "i18n", "runtimes":
+			case "node_modules", "ui", "assets", "i18n", "runtimes", "codex-hub":
 				return filepath.SkipDir
 			}
 			if strings.HasPrefix(d.Name(), ".") && d.Name() != "." {
@@ -292,6 +287,17 @@ func maxBlockNesting(node ast.Node, cur int) int {
 		if s.Body != nil {
 			checkList(s.Body.List, cur+1)
 		}
+	case *ast.SelectStmt:
+		if s.Body != nil {
+			checkList(s.Body.List, cur+1)
+		}
+	case *ast.CommClause:
+		if s.Comm != nil {
+			if d := maxBlockNesting(s.Comm, cur); d > best {
+				best = d
+			}
+		}
+		checkList(s.Body, cur)
 	case *ast.CaseClause:
 		for _, e := range s.List {
 			checkExprs(cur, e)

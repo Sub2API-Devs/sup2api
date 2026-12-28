@@ -23,7 +23,7 @@ const overloadedBody = `{"error":{"message":"Our servers are currently overloade
 	`"headers":{"retry-after":"309","retry-after-ms":"309000"}}}`
 
 func TestClassifyError(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	now := testNow.Unix()
 	const (
 		ret  = pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT
@@ -156,6 +156,15 @@ func TestClassifyError(t *testing.T) {
 		{name: "websocket connection limit on a 429 goes back", status: 429,
 			body:   `{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached"}}`,
 			action: ret, effect: none, code: "websocket_connection_limit_reached", local: true},
+		{name: "426 Upgrade Required fails over without cooldown", status: 426,
+			headers: full5h, body: `{"error":{"message":"Upgrade Required"}}`,
+			action: fail, effect: none, reason: "WebSocket unavailable"},
+		{name: "503 local_ws_capacity fails over without cooldown", status: 503,
+			headers: full5h, body: `{"error":{"code":"local_ws_capacity","message":"account websocket cap reached"}}`,
+			action: fail, effect: none, code: "local_ws_capacity", reason: "WebSocket unavailable"},
+		{name: "429 local_ws_capacity fails over without cooldown", status: 429,
+			headers: full5h, body: `{"error":{"code":"local_ws_capacity","message":"account websocket cap reached"}}`,
+			action: fail, effect: none, code: "local_ws_capacity", reason: "WebSocket unavailable"},
 		{name: "usage_limit_reached on another status goes back", status: 400,
 			body:   `{"error":{"type":"usage_limit_reached"}}`,
 			action: ret, effect: none, code: "usage_limit_reached"},
@@ -190,6 +199,30 @@ func TestClassifyError(t *testing.T) {
 			headers: map[string]string{"x-error-json": xErrorJSON("request_authorization_denied")},
 			body:    `{"error":{"message":"forbidden"}}`,
 			action:  fail, effect: none, code: "request_authorization_denied", reason: "request authorization denied on this account"},
+		{name: "401 codex-hub invalid_api_key disables account", status: 401,
+			body:   `{"error":{"code":"invalid_api_key","message":"codex-hub rejected cxh_ak_secret123"}}`,
+			action: fail, effect: dis, code: "invalid_api_key", reason: "upstream rejected account credential"},
+		{name: "404 codex-hub account_not_found disables account", status: 404,
+			body:   `{"error":{"code":"account_not_found","message":"deleted in codex-hub (cxh_ak_secret123)"}}`,
+			action: fail, effect: dis, code: "account_not_found", reason: "upstream account credential not found"},
+		{name: "403 codex-hub account_disabled cools down 5m", status: 403,
+			body:   `{"error":{"code":"account_disabled","message":"disabled in Codex Hub"}}`,
+			action: fail, effect: cool, code: "account_disabled", reason: "upstream account is disabled"},
+		{name: "403 codex-hub account_key_required disables account", status: 403,
+			body:   `{"error":{"code":"account_key_required","message":"codex-hub admin key used on dataplane"}}`,
+			action: fail, effect: dis, code: "account_key_required", reason: "upstream rejected account credential permission"},
+		{name: "403 codex-hub forbidden disables account", status: 403,
+			body:   `{"error":{"code":"forbidden","message":"codex-hub scope denied"}}`,
+			action: fail, effect: dis, code: "forbidden", reason: "upstream rejected account credential permission"},
+		{name: "503 codex-hub websocket_disabled fails over 0s", status: 503,
+			body:   `{"error":{"code":"websocket_disabled","message":"ws disabled"}}`,
+			action: fail, effect: none, code: "websocket_disabled", reason: "WebSocket unavailable"},
+		{name: "503 codex-hub local_bridge_unavailable cools down 10s", status: 503,
+			body:   `{"error":{"code":"local_bridge_unavailable","message":"codex-hub local bridge unavailable"}}`,
+			action: fail, effect: cool, code: "local_bridge_unavailable", reason: "upstream transient transport or refresh error"},
+		{name: "503 codex-hub upstream_refresh_transient cools down 10s", status: 503,
+			body:   `{"error":{"code":"upstream_refresh_transient","message":"codex-hub refresh failed"}}`,
+			action: fail, effect: cool, code: "upstream_refresh_transient", reason: "upstream transient transport or refresh error"},
 		{name: "404 model_not_found fails over", status: 404,
 			body:   `{"error":{"code":"model_not_found","message":"The model does not exist"}}`,
 			action: fail, effect: none, code: "model_not_found", reason: "model not available to this account"},
@@ -274,11 +307,18 @@ func TestClassifyError(t *testing.T) {
 			if !strings.Contains(r.GetReason(), tc.reason) {
 				t.Fatalf("reason = %q, want %q", r.GetReason(), tc.reason)
 			}
+			// [S4-02] Internal codex-hub / cxh_ak_ terminology must never leak via ClassifyError outputs.
+			for _, field := range []string{r.GetReason(), r.GetClientMessage()} {
+				lower := strings.ToLower(field)
+				if strings.Contains(lower, "codex-hub") || strings.Contains(lower, "codex hub") || strings.Contains(lower, "cxh_ak_") {
+					t.Fatalf("ClassifyError leaked internal hub terminology in %q", field)
+				}
+			}
 			if r.GetQuota() != nil {
 				t.Fatalf("quota = %+v, want none (the core samples the headers)", r.GetQuota())
 			}
-			// A 403 never sets a timed cooldown (W-16 uses ACCOUNT_EFFECT_DISABLE without cooldown or AutomaticState).
-			if tc.status == 403 && r.GetCooldownUntilUnix() != 0 {
+			// Non-cooldown 403s never set a timed cooldown (W-16 uses ACCOUNT_EFFECT_DISABLE without cooldown or AutomaticState).
+			if tc.status == 403 && tc.effect != cool && r.GetCooldownUntilUnix() != 0 {
 				t.Fatalf("403 cooldown until %d, want none", r.GetCooldownUntilUnix())
 			}
 			st := r.GetAutomaticState()
@@ -305,7 +345,7 @@ func TestClassifyError(t *testing.T) {
 // request to another account and permanently disables this account until an
 // administrator re-authorizes it (`W-16`), without setting a timed cooldown.
 func TestClassifyErrorRelogin(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	for _, tc := range []struct {
 		name    string
 		headers map[string]string
@@ -353,7 +393,7 @@ func TestClassifyErrorRelogin(t *testing.T) {
 // LiftUsageLimit ("Codex ") lifts usage, spend, and quota 429 disables once
 // usage recovers, while 401/403 disables are never matched by the clear prefix.
 func TestSpendLimitNotLiftedByUsage(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	prefix := liftUsageLimit().GetClearReasonPrefix()
 	if prefix != AutoLimitClearPrefix {
 		t.Fatalf("ClearReasonPrefix = %q, want %q", prefix, AutoLimitClearPrefix)

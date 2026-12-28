@@ -7,17 +7,30 @@ const zh = {
     device: '在任意设备的浏览器里打开 OpenAI 验证页并输入验证码，授权后自动完成。与 Codex CLI 设备码登录相同。',
     oauth: '与 Codex CLI 的浏览器登录相同。在浏览器里登录 ChatGPT 并同意后，把跳转后的网址粘回这里。'
   },
+  auth: {
+    modeTitle: '授权方式',
+    modeHub: '通过 OAuth / 设备码授权',
+    modeKey: '直接绑定已有账号 Key',
+    keyIntro: '粘贴从 Codex Hub 管理面板复制的单号专属密钥（cxh_ak_...），点击验证即可自动拉取邮箱、套餐与订阅周期。',
+    accountApiKey: '账号专属密钥',
+    accountApiKeyHint: '以 cxh_ak_ 开头的单号调用密钥；保存后加密存储并以掩码显示。',
+    verifyKey: '验证并获取账号信息',
+    verifyFailed: '密钥验证失败'
+  },
   current: {
     title: '当前授权',
     email: '邮箱',
     expires: '令牌过期',
     expired: '已过期（会自动刷新）',
+    managedAutoRefresh: '由外部服务自动续期',
+    remoteAccountId: 'Hub 账号 ID',
     accountId: 'ChatGPT 账号 ID',
     unknown: '—',
     reauth: '重新授权',
     cancelReauth: '取消重新授权',
-    reauthHint: '重新授权成功后保存账号才会替换令牌；未完成时保存，保留原有凭证。',
-    kept: '未重新授权，保存时保留原有凭证。'
+    reauthHint: '重新授权成功后保存账号才会替换凭证；未完成时保存，保留原有凭证。',
+    kept: '未重新授权，保存时保留原有凭证。',
+    remoteWarningTitle: '无法从 Codex Hub 读取账号远程配置'
   },
   agent: {
     title: '上游身份',
@@ -48,28 +61,45 @@ const zh = {
     invalidUuid: '必须是合法的 UUID v4 格式（例如 550e8400-e29b-41d4-a716-446655440000）'
   },
   settings: {
+    hubGroup: '外部 Codex 服务连接',
+    hubGroupHint: '配置外部 Codex Hub 服务的地址与管理密钥。流量路径：客户端 → Sup2API → Codex Hub → 账号专属代理 → OpenAI。',
+    hubBaseUrl: '服务地址',
+    hubBaseUrlHint: '支持直接填写 IP:端口（如 51.81.184.226:18900，自动补全 http://）或完整 http(s):// 地址。',
+    hubBaseUrlInvalid: '服务地址必须是合法的 IP:端口 或 http(s):// 地址，且不能包含空格、查询参数或认证信息',
+    hubApiKey: '管理密钥',
+    hubApiKeyHint: 'Codex Hub 的管理密钥（cxh_adm_...），供控制台发起授权、同步客户端仿真设置及读取订阅摘要使用；加密保存，回显为掩码。',
+    hubApiKeyInvalid: '密钥不能包含空格或控制字符',
+    hubPrivateIpHint: '内网部署提示：若 Codex Hub 使用内网、局域网或本机回环地址（如 127.0.0.1、10.x、172.16-31.x、192.168.x），需在所有 Sup2API 节点设置环境变量 SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true。',
+    testConnection: '测试连接',
+    testConnectionHint: '检测 Codex Hub 健康状态（/healthz）及可选的管理密钥鉴权（/api/v1/overview）；如有未保存修改会先自动保存以放行目标地址。',
+    testSuccessTitle: 'Codex Hub 连接测试通过',
+    testFailedTitle: 'Codex Hub 连接测试失败',
+    testAccountsSummary: '（账号总数 {total}，可用 {active}）',
+    remoteWarningTitle: '无法从 Codex Hub 读取远程配置（当前显示本地默认值）',
+    clientGroup: '客户端仿真与会话池',
+    clientGroupHint: '控制全局默认上游客户端身份、会话与根轮次槽位池、原生 WebSocket、遥测与加密内容整流策略（保存后自动同步至外部 Codex 服务）。',
     upstreamIdentity: '上游身份',
     upstreamIdentityHint: '未单独指定独立配置的账号发往 OpenAI 的全部请求（授权、上游、账号测试、令牌刷新、用量重置）使用的默认客户端 User-Agent 与 Originator 身份。',
     modeHost: '内置默认（MacOS · Desktop）',
     modePreset: '指定客户端预设',
     hostModeHint: '使用跨节点一致的官方桌面客户端默认身份 Codex Desktop/{version} (Mac OS 15.7.1; arm64) unknown (Codex Desktop; {desktopVersion}) 发送请求（Originator: {originator}）。',
     sessionPoolSize: '每账号会话槽位数',
-    sessionPoolSizeHint: '插件通过 Valkey 在多节点集群间同步维护的每账号懒过期会话槽位数量（默认 4，0 表示禁用收敛直接透传；范围 0-64）。当并发逻辑会话超过上限时，复用最近最少使用的活跃槽位并按逻辑 thread_id 独立隔离轮次与推理缓存状态。',
+    sessionPoolSizeHint: '多节点间同步维护的每账号懒过期会话槽位数量（默认 4，0 表示禁用收敛直接透传；范围 0-64）。当并发逻辑会话超过上限时，复用最近最少使用的活跃槽位并按逻辑 thread_id 独立隔离轮次与推理缓存状态。',
     sessionTtlMinutes: '会话空闲 TTL（分钟）',
-    sessionTtlMinutesHint: '集群共享会话槽位的滑动空闲过期时间（默认 240 分钟，范围 5-1440 分钟）。每次命中请求自动续期；有空槽位或槽位空闲超时过期后，新请求自动生成新的 UUIDv7 会话 ID。',
+    sessionTtlMinutesHint: '共享会话槽位的滑动空闲过期时间（默认 240 分钟，范围 5-1440 分钟）。每次命中请求自动续期；有空槽位或槽位空闲超时过期后，新请求自动生成新的 UUIDv7 会话 ID。',
     turnPoolSize: '每账号根轮次槽位数',
-    turnPoolSizeHint: '插件通过 Valkey 在多节点集群间同步维护的固定窗口 root_turn_id 配额槽位数（默认 5 对应上游 10 分钟 5 个根轮次限额，0 表示禁用收敛；范围 0-64）。配额内的真实根用户轮次保持官方 root_turn_id == turn_id，仅在固定窗口内超额突发时借用活跃槽位且不延长窗口。',
+    turnPoolSizeHint: '多节点间同步维护的固定窗口 root_turn_id 配额槽位数（默认 5 对应上游 10 分钟 5 个根轮次限额，0 表示禁用收敛；范围 0-128）。配额内的真实根用户轮次保持官方 root_turn_id == turn_id，仅在固定窗口内超额突发时借用活跃槽位且不延长窗口。',
     turnTtlMinutes: '根轮次窗口时长（分钟）',
-    turnTtlMinutesHint: '集群共享根轮次槽位的固定配额窗口时长（默认 10 分钟，范围 1-1440 分钟）。槽位按首次分配起的固定窗口到期轮换（突发借用不续期），有空槽位或窗口到期后自动放行新的真实根用户轮次。',
+    turnTtlMinutesHint: '共享根轮次槽位的固定配额窗口时长（默认 10 分钟，范围 1-1440 分钟）。槽位按首次分配起的固定窗口到期轮换（突发借用不续期），有空槽位或窗口到期后自动放行新的真实根用户轮次。',
     nativeWebSocket: '原生 WebSocket',
-    nativeWebSocketHint: '开启（默认）时，WebSocket /v1/responses 由随包 Rust CLI 直接连到 ChatGPT 的 WebSocket，握手、帧与消息都对齐官方 Codex CLI。关闭后改由核心的 HTTP 桥服务（只有勾选了 WebSocket 转换的账号能接）。需要核心 0.3.2 起。',
+    nativeWebSocketHint: '开启（默认）时，WebSocket /v1/responses 直通转发并由上游客户端传输层直接建立官方 Codex WebSocket 会话；关闭后改由核心的 HTTP 桥处理。',
     wsMaxConnections: '每账号 WebSocket 连接上限',
-    wsMaxConnectionsHint: '每个账号在集群内同时连到上游的 WebSocket 连接数上限（默认 8，范围 1-1024），由插件通过 Valkey 租约在多节点间同步预算并下发给本机传输桥执行。',
+    wsMaxConnectionsHint: '每个账号同时连到上游的 WebSocket 连接数上限（默认 8，范围 1-1024）。',
     telemetryEnabled: '客户端遥测与多节点状态同步',
-    telemetryEnabledHint: '开启（默认）后，模拟官方 Codex 客户端遥测并在多节点之间同步客户端会话、Cookie 与轮次状态；关闭后停止发送客户端遥测并将 x-codex-turn-metadata 中的 analytics_enabled 设为 false。',
+    telemetryEnabledHint: '开启（默认）后，模拟官方 Codex 客户端遥测并同步客户端会话、Cookie 与轮次状态；关闭后停止发送客户端遥测并将 x-codex-turn-metadata 中的 analytics_enabled 设为 false。',
     encryptedRectifyEnabled: '加密内容整流',
     encryptedRectifyEnabledHint: '会话换账号后，上游可能无法解密历史里的加密内容并返回 400。开启后自动去除这些内容，用同一账号重发；去除的内容无法恢复，模型可能忘记部分早期内容。关闭后直接返回 400。',
-    automationGroup: '额度耗尽自动化',
+    automationGroup: '额度与积分自动化',
     automationGroupHint: '控制套餐用量用满 100% 时的官方重置卡自动核销与积分（Credits）消耗默认策略；单个账号可在编辑页独立覆盖。',
     autoResetEnabled: '自动使用官方重置卡',
     autoResetEnabledHint: '默认关闭。开启后，仅当 7d 周用量达 100% 且满足下方周线剩余时间阈值时自动核销 1 张最早过期的重置卡；自动重置期间抑制自动禁用，保持账号在线。5h 短窗口满但 7d 未满时不消耗重置卡。',
@@ -86,7 +116,7 @@ const zh = {
     titleReauth: '已重新授权，保存账号后生效',
     detail: '{email} · {plan}',
     noEmail: '已获取令牌',
-    again: '重新授权'
+    again: '重新选择或授权'
   },
   notice: {
     title: '仅限本人使用',
@@ -158,7 +188,7 @@ const zh = {
     k12: 'K-12'
   },
   validate: {
-    required: '请先完成授权，拿到令牌后再保存。',
+    required: '请先完成授权，或验证并绑定已有的账号 Key（cxh_ak_...）后再保存。',
     inProgress: '授权还没完成：完成后再保存。'
   },
   reset: {
@@ -279,7 +309,7 @@ const zh = {
     undatedDetail: '— 刷新令牌后显示',
     endedPrefix: '上一周期于',
     endedSuffix: '结束',
-    hint: '取自账号令牌（id_token）的最近一次快照，随令牌刷新更新，不向 OpenAI 另发请求；是否自动续费、是否试用期，令牌里没有，不展示。'
+    hint: '由外部服务在令牌刷新与用量采样时同步的订阅快照，展示时不向 OpenAI 另发请求。'
   },
   actionFailed: '操作失败'
 }
@@ -292,17 +322,30 @@ const en: Messages = {
     device: 'Open the OpenAI verification page in a browser on any device and enter the code; this form finishes by itself once you approve. Same as the Codex CLI device code login.',
     oauth: "Same as the Codex CLI's browser sign-in. Sign in to ChatGPT and consent in your browser, then paste the address you land on back here."
   },
+  auth: {
+    modeTitle: 'Authorization method',
+    modeHub: 'OAuth / Device code',
+    modeKey: 'Bind existing account key',
+    keyIntro: 'Paste an account API key (cxh_ak_...) copied from the Codex Hub dashboard and verify it to populate email, plan, and billing period.',
+    accountApiKey: 'Account API key',
+    accountApiKeyHint: 'Per-account API key starting with cxh_ak_; stored encrypted and masked after saving.',
+    verifyKey: 'Verify key',
+    verifyFailed: 'Key verification failed'
+  },
   current: {
     title: 'Current authorization',
     email: 'Email',
     expires: 'Token expires',
     expired: 'Expired (refreshed automatically)',
+    managedAutoRefresh: 'Auto-renewed by external service',
+    remoteAccountId: 'Hub Account ID',
     accountId: 'Account ID',
     unknown: '—',
     reauth: 'Re-authorize',
     cancelReauth: 'Cancel re-authorization',
-    reauthHint: 'The tokens are replaced when you save the account after re-authorizing; saving before that keeps the current credentials.',
-    kept: 'Not re-authorized: saving keeps the current credentials.'
+    reauthHint: 'Credentials are replaced when you save the account after re-authorizing; saving before that keeps the current credentials.',
+    kept: 'Not re-authorized: saving keeps the current credentials.',
+    remoteWarningTitle: 'Could not read live account state from Codex Hub'
   },
   agent: {
     title: 'Upstream identity',
@@ -333,28 +376,45 @@ const en: Messages = {
     invalidUuid: 'Must be a valid UUID v4 (e.g. 550e8400-e29b-41d4-a716-446655440000)'
   },
   settings: {
+    hubGroup: 'External Codex Service Connection',
+    hubGroupHint: 'Configure the external Codex Hub service URL and management API key. Traffic flows: Client → Sup2API → Codex Hub → per-account proxy → OpenAI.',
+    hubBaseUrl: 'Service URL',
+    hubBaseUrlHint: 'Enter IP:Port (e.g. 51.81.184.226:18900, normalized to http://) or an http(s):// URL.',
+    hubBaseUrlInvalid: 'Must be a valid IP:Port or http(s):// URL without spaces, query parameters, or credentials',
+    hubApiKey: 'Management API key',
+    hubApiKeyHint: 'Codex Hub management API key (cxh_adm_...), used to run authorization flows, sync client emulation settings, and fetch account summaries; stored encrypted.',
+    hubApiKeyInvalid: 'API key must not contain spaces or control characters',
+    hubPrivateIpHint: 'Private-IP deployment note: if Codex Hub runs on a private, LAN, or loopback address (127.0.0.1, 10.x, 172.16-31.x, 192.168.x), set SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true on all Sup2API nodes.',
+    testConnection: 'Test connection',
+    testConnectionHint: 'Probes Codex Hub /healthz and optional management API key (/api/v1/overview); unsaved changes are saved first so Sup2API allowlists the host.',
+    testSuccessTitle: 'Codex Hub connection verified',
+    testFailedTitle: 'Codex Hub connection test failed',
+    testAccountsSummary: ' ({active} active / {total} total accounts)',
+    remoteWarningTitle: 'Could not read remote settings from Codex Hub (showing defaults)',
+    clientGroup: 'Client emulation & session pools',
+    clientGroupHint: 'Default upstream client identity, session and root-turn pools, native WebSocket, telemetry, and encrypted content rectification (synced automatically to the external Codex service on save).',
     upstreamIdentity: 'Upstream identity',
     upstreamIdentityHint: 'Default client User-Agent and Originator identity sent on every OpenAI request (authorization, upstream, account test, token refresh, usage resets) for accounts following global settings.',
     modeHost: 'Built-in default (MacOS · Desktop)',
     modePreset: 'Client preset',
     hostModeHint: 'Uses the deterministic multi-node official desktop client identity Codex Desktop/{version} (Mac OS 15.7.1; arm64) unknown (Codex Desktop; {desktopVersion}) (Originator: {originator}).',
     sessionPoolSize: 'Session slots per account',
-    sessionPoolSizeHint: 'Maximum lazy-expiring outbound session slots per account synchronized across cluster nodes via Valkey by the plugin (default 4, 0 disables pooling; range 0-64). Excess logical conversations share the LRU active slot while turn-state and reasoning caches stay isolated per logical thread.',
+    sessionPoolSizeHint: 'Maximum lazy-expiring outbound session slots per account synchronized across nodes (default 4, 0 disables pooling; range 0-64). Excess logical conversations share the LRU active slot while turn-state and reasoning caches stay isolated per logical thread.',
     sessionTtlMinutes: 'Session idle TTL (minutes)',
-    sessionTtlMinutesHint: 'Sliding idle expiration TTL for cluster-shared session pool slots (default 240 minutes, range 5-1440). Each request hitting a slot resets its idle timer; once a slot is free or expires after idle, a fresh UUIDv7 session ID is minted.',
+    sessionTtlMinutesHint: 'Sliding idle expiration TTL for shared session pool slots (default 240 minutes, range 5-1440). Each request hitting a slot resets its idle timer; once a slot is free or expires after idle, a fresh UUIDv7 session ID is minted.',
     turnPoolSize: 'Root-turn slots per account',
-    turnPoolSizeHint: 'Fixed-window root_turn_id quota slots per account synchronized across cluster nodes via Valkey by the plugin (default 5 matching upstream 10-minute turn rate limit, 0 disables pooling; range 0-64). Genuine root user turns within quota preserve official root_turn_id == turn_id; burst excess turns borrow active slots without extending the fixed window.',
+    turnPoolSizeHint: 'Fixed-window root_turn_id quota slots per account synchronized across nodes (default 5 matching upstream 10-minute turn rate limit, 0 disables pooling; range 0-128). Genuine root user turns within quota preserve official root_turn_id == turn_id; burst excess turns borrow active slots without extending the fixed window.',
     turnTtlMinutes: 'Root-turn window (minutes)',
-    turnTtlMinutesHint: 'Fixed quota window duration for cluster-shared root_turn_id slots (default 10 minutes, range 1-1440). Slots rotate strictly at created_at + window so continuous burst traffic never pins old root turns.',
+    turnTtlMinutesHint: 'Fixed quota window duration for shared root_turn_id slots (default 10 minutes, range 1-1440). Slots rotate strictly at created_at + window so continuous burst traffic never pins old root turns.',
     nativeWebSocket: 'Native WebSocket',
-    nativeWebSocketHint: 'On (the default), WebSocket /v1/responses goes straight to the ChatGPT WebSocket through the bundled Rust CLI, with the handshake, frames and messages of the official Codex CLI. Off, the core serves it through its HTTP bridge (only accounts that opened the WebSocket conversion). Needs core 0.3.2 or later.',
+    nativeWebSocketHint: 'On (the default), forwards WebSocket /v1/responses directly so the upstream client transport maintains an official Codex WebSocket session; off, core serves it through its HTTP bridge.',
     wsMaxConnections: 'WebSocket connections per account',
-    wsMaxConnectionsHint: 'Maximum concurrent upstream WebSocket connections per account across the cluster (default 8, range 1-1024), budgeted via Valkey leases by the plugin and enforced per handshake by the local transport bridge.',
+    wsMaxConnectionsHint: 'Maximum concurrent upstream WebSocket connections per account (default 8, range 1-1024).',
     telemetryEnabled: 'Client telemetry & multi-node state sync',
-    telemetryEnabledHint: 'On (the default), emulates official Codex client telemetry and synchronizes client sessions, cookies, and turn state across cluster nodes; off, stops outbound client telemetry and sets analytics_enabled to false in x-codex-turn-metadata.',
+    telemetryEnabledHint: 'On (the default), emulates official Codex client telemetry and synchronizes client sessions, cookies, and turn state; off, stops outbound client telemetry and sets analytics_enabled to false in x-codex-turn-metadata.',
     encryptedRectifyEnabled: 'Encrypted content rectification',
     encryptedRectifyEnabledHint: 'After a conversation moves to another account, the upstream may fail to decrypt encrypted content in its history and return 400. On, that content is removed automatically and the request is resent with the same account; removed content cannot be recovered, and the model may forget some earlier content. Off, the 400 is returned as is.',
-    automationGroup: 'Quota exhaustion automation',
+    automationGroup: 'Quota & credits automation',
     automationGroupHint: 'Default policies for automatic official reset redemption and Credits spending when plan usage hits 100%; individual accounts may override them.',
     autoResetEnabled: 'Auto-use official resets',
     autoResetEnabledHint: 'Off by default. When enabled, automatically redeems the soonest-expiring official reset only when 7d weekly usage hits 100% and meets the remaining-days threshold below, suppressing auto-disable while resetting (5h full alone never spends a reset).',
@@ -443,7 +503,7 @@ const en: Messages = {
     k12: 'K-12'
   },
   validate: {
-    required: 'Finish the authorization first: save once the tokens are in.',
+    required: 'Finish the authorization or verify an existing account key (cxh_ak_...) before saving.',
     inProgress: 'The authorization is not finished yet: save once it is.'
   },
   reset: {
@@ -564,7 +624,7 @@ const en: Messages = {
     undatedDetail: '— shown after the next token refresh',
     endedPrefix: 'The last period ended on',
     endedSuffix: '',
-    hint: 'The last snapshot read from the account\'s id_token, updated with each token refresh; nothing extra is asked from OpenAI. Auto-renewal and trial status are not in the token and are not shown.'
+    hint: 'Subscription snapshot synchronized from the external service on token refresh and usage reads without extra requests to OpenAI.'
   },
   actionFailed: 'Operation failed'
 }

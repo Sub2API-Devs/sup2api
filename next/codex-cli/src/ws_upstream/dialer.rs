@@ -21,7 +21,10 @@ use tokio_tungstenite::{client_async_tls_with_config, Connector, MaybeTlsStream,
 use url::Url;
 
 use super::{build_rustls_client_config, websocket_config};
-use crate::net_policy::{is_blocked_hostname, is_public_ip};
+use crate::net_policy::{
+    ensure_public_resolved_host, is_blocked_hostname, is_cloud_metadata_ip, is_metadata_hostname,
+    is_public_ip,
+};
 
 /// `websocket-client/src/dialer.rs` `HAPPY_EYEBALLS_DELAY`.
 pub(crate) const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(250);
@@ -77,6 +80,27 @@ pub(crate) async fn dial(
             Box::new(connect_happy_eyeballs(addrs, TcpStream::connect).await?)
         }
         Some(raw) => {
+            let clean_target = host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .trim_end_matches('.');
+            if is_metadata_hostname(clean_target)
+                || clean_target
+                    .parse::<IpAddr>()
+                    .is_ok_and(is_cloud_metadata_ip)
+            {
+                return Err(WsError::Io(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "private or non-public upstream address is not allowed",
+                )));
+            }
+            if !allow_private {
+                ensure_public_resolved_host(clean_target)
+                    .await
+                    .map_err(|msg| {
+                        WsError::Io(io::Error::new(io::ErrorKind::PermissionDenied, msg))
+                    })?;
+            }
             let endpoint = ProxyEndpoint::parse(raw)?;
             let addrs = resolve_guarded(
                 &endpoint.config.host,
@@ -184,8 +208,11 @@ async fn resolve_guarded(
             "private or non-public upstream address is not allowed",
         ))
     };
+    if is_metadata_hostname(clean) {
+        return Err(denied());
+    }
     if let Ok(ip) = clean.parse::<IpAddr>() {
-        if !allow_private && !is_public_ip(ip) {
+        if is_cloud_metadata_ip(ip) || (!allow_private && !is_public_ip(ip)) {
             return Err(denied());
         }
         return Ok(vec![SocketAddr::new(ip, port)]);
@@ -197,7 +224,10 @@ async fn resolve_guarded(
         .await
         .map_err(WsError::Io)?
         .collect();
-    if !allow_private && addrs.iter().any(|sa| !is_public_ip(sa.ip())) {
+    if addrs
+        .iter()
+        .any(|sa| is_cloud_metadata_ip(sa.ip()) || (!allow_private && !is_public_ip(sa.ip())))
+    {
         return Err(denied());
     }
     Ok(addrs)

@@ -219,11 +219,11 @@ type platformAdapter struct{ i *Instance }
 
 var _ core.UpstreamWebSocketer = platformAdapter{}
 
-// UpstreamWebSocket implements core.UpstreamWebSocketer from the transport
-// bridge the plugin registered, if any (CONTRACTS §157.5).
+// UpstreamWebSocket implements core.UpstreamWebSocketer from the active
+// process's reported websocket switch and any registered CLI transport bridge
+// (CONTRACTS §157.5, §177.2).
 func (a platformAdapter) UpstreamWebSocket() bool {
-	reg := a.i.rt.o.UpstreamTransports
-	return reg == nil || reg.UpstreamWebSocket(a.i.pkg.Key)
+	return a.i.upstreamWebSocket()
 }
 
 func (a platformAdapter) ValidateCredentials(ctx context.Context, in *pluginv1.ValidateCredentialsRequest) (*pluginv1.ValidateCredentialsResponse, error) {
@@ -341,7 +341,7 @@ func (a httpAdapter) HandleHTTP(ctx context.Context, in *pluginv1.HTTPRequest) (
 	}
 	var out *pluginv1.HTTPResponse
 	err := a.i.call(ctx, classConsole, TimeoutHTTP, func(ctx context.Context, p *proc) (err error) {
-		sc := &callScope{client: core.ExecutionClient{Fetch: a.fetchWithProxyTicket}, route: true}
+		sc := &callScope{client: core.ExecutionClient{Fetch: a.fetchRoute}, route: true}
 		out, err = withScope(ctx, p, sc, func(ctx context.Context, token string) (*pluginv1.HTTPResponse, error) {
 			req := shallowClone(in)
 			req.ExecutionToken = token
@@ -352,9 +352,18 @@ func (a httpAdapter) HandleHTTP(ctx context.Context, in *pluginv1.HTTPRequest) (
 	return out, err
 }
 
-// fetchWithProxyTicket is the fetch of a route call: the account module
-// opens the ticket for the call's user (ctx) and sends through its proxy.
-func (a httpAdapter) fetchWithProxyTicket(ctx context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+// fetchRoute is the fetch of a route call: with a proxy ticket, the account
+// module opens the ticket for the call's user (ctx) and sends through its
+// proxy; without one (admitted only for hosts in ui.settings.upstreamFields),
+// it sends directly behind the SSRF guard.
+func (a httpAdapter) fetchRoute(ctx context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	if in.GetProxyTicket() == "" {
+		f, ok := a.i.rt.o.Accounts.(core.PluginRouteFetcher)
+		if !ok {
+			return nil, core.ErrUnavailable.WithMessage("direct route fetches are unavailable")
+		}
+		return f.FetchDirectPluginRoute(ctx, a.i.pkg.Key, in)
+	}
 	f, ok := a.i.rt.o.Accounts.(core.ProxyTicketFetcher)
 	if !ok {
 		return nil, core.ErrUnavailable.WithMessage("proxy tickets are unavailable")

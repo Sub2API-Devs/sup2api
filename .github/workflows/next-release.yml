@@ -165,13 +165,6 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Codex transport CLI (linux/amd64 and linux/arm64)
-        run: |
-          docker buildx build --platform linux/amd64,linux/arm64 \
-            --target codex-cli-bins --output "type=local,dest=$RUNNER_TEMP/codex-cli" -f next/Dockerfile next
-          sh .github/next-ci/next-check-static-tls.sh \
-            "$RUNNER_TEMP/codex-cli/linux_amd64/sub2api-codex-cli" \
-            "$RUNNER_TEMP/codex-cli/linux_arm64/sub2api-codex-cli"
       - name: Grok transport CLI (linux/amd64 and linux/arm64)
         run: |
           docker buildx build --platform linux/amd64,linux/arm64 \
@@ -186,7 +179,6 @@ jobs:
       - name: Core, plugin CLI and plugins (linux/amd64)
         env:
           SKIP_DB_CHECK: '0'
-          CODEX_CLI_BINS_DIR: ${{ runner.temp }}/codex-cli
           GROK_CLI_BINS_DIR: ${{ runner.temp }}/grok-cli
         run: sh next/deploy/docker/build-go.sh "$PWD/next" "$RUNNER_TEMP/out/amd64" "$RUNNER_TEMP/throwaway-key"
       - name: Core and plugin CLI (linux/arm64)

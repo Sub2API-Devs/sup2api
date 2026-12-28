@@ -44,7 +44,7 @@ func (h *listPolicyHost) Account(ctx context.Context, id int64) (*pluginv1.Accou
 }
 
 func TestValidateAccountSettingsAndNormalization(t *testing.T) {
-	cleanCreds := `{"access_token":"at","installation_id":"550e8400-e29b-41d4-a716-446655440000"}`
+	cleanCreds := `{"account_api_key":"cxh_ak_12345678"}`
 	validate := func(settings string) *pluginv1.ValidateCredentialsResponse {
 		return ValidateCredentials(&pluginv1.ValidateCredentialsRequest{
 			AccountType:     TypeOAuth,
@@ -53,37 +53,24 @@ func TestValidateAccountSettingsAndNormalization(t *testing.T) {
 		})
 	}
 
-	// Empty or clean settings yield empty NormalizedSettingsJson.
-	for _, raw := range []string{"", `{}`, `{"auto_reset_mode":"inherit","auto_credits_mode":"on"}`} {
+	// Empty or "{}" settings yield empty NormalizedSettingsJson.
+	for _, raw := range []string{"", `{}`} {
 		r := validate(raw)
 		if len(r.GetErrors()) != 0 || r.GetNormalizedSettingsJson() != "" || r.GetNormalizedCredentialsJson() != "" {
-			t.Fatalf("clean settings %q changed unexpectedly: %+v", raw, r)
+			t.Fatalf("clean empty settings %q changed unexpectedly: %+v", raw, r)
 		}
 	}
 
-	// Whitespace trimming and redundant empty/null cleanup produce NormalizedSettingsJson.
-	r := validate(`{
-		"auto_reset_mode": "  on  ",
-		"auto_reset_threshold_dir": " lte ",
-		"auto_reset_days": 2.5,
-		"auto_credits_mode": "   "
-	}`)
-	if len(r.GetErrors()) != 0 {
-		t.Fatalf("unexpected errors: %v", r.GetErrors())
-	}
-	var norm map[string]any
-	mustJSON(t, []byte(r.GetNormalizedSettingsJson()), &norm)
-	if norm["auto_reset_mode"] != "on" || norm["auto_reset_threshold_dir"] != "lte" || norm["auto_reset_days"] != 2.5 {
-		t.Fatalf("unexpected normalized settings: %v", norm)
-	}
-	if _, present := norm["auto_credits_mode"]; present {
-		t.Fatalf("expected empty auto_credits_mode to be omitted: %v", norm)
-	}
-
-	// Null and blank-string auto_reset_days are stripped cleanly.
-	rNull := validate(`{"auto_reset_days": null, "auto_reset_threshold_dir": ""}`)
-	if len(rNull.GetErrors()) != 0 || rNull.GetNormalizedSettingsJson() != "{}" {
-		t.Fatalf("expected {}, got %+v", rNull)
+	// Valid non-empty account settings pass validation and strip local storage down to "{}".
+	for _, raw := range []string{
+		`{"auto_reset_mode":"inherit","auto_credits_mode":"on"}`,
+		`{"auto_reset_mode":"  on  ","auto_reset_threshold_dir":" lte ","auto_reset_days":2.5,"auto_credits_mode":"   "}`,
+		`{"auto_reset_days": null, "auto_reset_threshold_dir": ""}`,
+	} {
+		r := validate(raw)
+		if len(r.GetErrors()) != 0 || r.GetNormalizedSettingsJson() != "{}" {
+			t.Fatalf("expected valid settings %q to normalize to {}, got %+v", raw, r)
+		}
 	}
 
 	// Reject malformed JSON, unknown keys, bad enums, and out-of-range days.
@@ -93,6 +80,7 @@ func TestValidateAccountSettingsAndNormalization(t *testing.T) {
 		{"non-object", `[]`, ""},
 		{"malformed", `{bad`, ""},
 		{"unknown key", `{"extra_key":true}`, "extra_key"},
+		{"per-account base_url rejected", `{"base_url":"51.81.184.226:18900"}`, "base_url"},
 		{"bad reset mode", `{"auto_reset_mode":"always"}`, "auto_reset_mode"},
 		{"reset mode non-string", `{"auto_reset_mode":true}`, "auto_reset_mode"},
 		{"bad credits mode", `{"auto_credits_mode":"never"}`, "auto_credits_mode"},
@@ -112,29 +100,58 @@ func TestValidateAccountSettingsAndNormalization(t *testing.T) {
 }
 
 func TestPolicySyncZeroAuditAndAutomationRoutes(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	ctx := context.Background()
 
 	globalSettings := persona.DefaultSettings()
-	globalSettings.AutoResetEnabled = true
-	globalSettings.AutoResetThresholdDir = "gte"
-	globalSettings.AutoResetDays = 4
-	globalSettings.AutoCreditsEnabled = false
+	globalSettings.HubBaseURL = "https://hub.codex.test"
+	globalSettings.HubAPIKey = "cxh_adm_policy"
 	h.svc.settingsFn = func() *persona.Settings { return globalSettings }
 
 	lh := &listPolicyHost{
 		Host: h.svc.host(),
 		pages: [][]pluginsdk.AccountSummary{
 			{
-				{ID: 11, SettingsJSON: `{"auto_reset_mode":"inherit","auto_credits_mode":"on"}`},
-				{ID: 12, SettingsJSON: `{"auto_reset_mode":"off","auto_reset_threshold_dir":"lte","auto_reset_days":1.5}`},
+				{ID: 11, SettingsJSON: `{}`},
+				{ID: 12, SettingsJSON: `{}`},
 			},
 			{
-				{ID: 13, SettingsJSON: `{"auto_reset_mode":"on","auto_reset_threshold_dir":"lte","auto_reset_days":0,"auto_credits_mode":"off"}`},
+				{ID: 13, SettingsJSON: `{}`},
 			},
 		},
 	}
 	h.svc.hostFn = func() pluginsdk.Host { return lh }
+
+	// Pre-bind hub_binding entries in KV so SyncAccountPolicies resolves remote summaries with 0 Host.Account calls!
+	h.svc.StoreHubBinding(ctx, 11, 1011, "cxh_ak_11")
+	h.svc.StoreHubBinding(ctx, 12, 1012, "cxh_ak_12")
+	h.svc.StoreHubBinding(ctx, 13, 1013, "cxh_ak_13")
+
+	mode11Reset := "inherit"
+	mode11Credits := "on"
+	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		switch {
+		case strings.HasSuffix(in.GetUrl(), HubSettingsPath) && in.GetMethod() == http.MethodGet:
+			return &pluginv1.ExecutionHTTPResponse{
+				Status: 200,
+				Body: []byte(`{"data":{
+					"auto_reset_enabled": true,
+					"auto_reset_threshold_dir": "gte",
+					"auto_reset_days": 4,
+					"auto_credits_enabled": false
+				}}`),
+			}, nil
+		case strings.HasSuffix(in.GetUrl(), HubAccountsSummariesPath) && in.GetMethod() == http.MethodPost:
+			body := `{"data":{"by_id":{
+				"1011":{"account_id":1011,"auto_reset_mode":"` + mode11Reset + `","auto_credits_mode":"` + mode11Credits + `"},
+				"1012":{"account_id":1012,"auto_reset_mode":"off","auto_reset_threshold_dir":"lte","auto_reset_days":1.5,"auto_credits_mode":"inherit"},
+				"1013":{"account_id":1013,"auto_reset_mode":"on","auto_reset_threshold_dir":"lte","auto_reset_days":0,"auto_credits_mode":"off"}
+			}}}`
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(body)}, nil
+		default:
+			return &pluginv1.ExecutionHTTPResponse{Status: 404, Body: []byte(`{}`)}, nil
+		}
+	}
 
 	// 1. GET /automation/defaults
 	if unauth := h.DoAs(0, http.MethodGet, AutomationDefaultsPath, nil, nil); unauth.GetStatus() != http.StatusUnauthorized {
@@ -209,11 +226,12 @@ func TestPolicySyncZeroAuditAndAutomationRoutes(t *testing.T) {
 		t.Fatalf("history cap/order mismatch: len=%d hist=%+v", len(hist), hist)
 	}
 
-	// EventAccountUpdated with "settings" refreshes policies; EventAccountDeleted cleans KV & memory.
-	lh.pages[0][0].SettingsJSON = `{"auto_reset_mode":"off","auto_credits_mode":"off"}`
+	// EventAccountUpdated with "settings" refreshes policies from codex-hub; EventAccountDeleted cleans KV & memory.
+	mode11Reset = "off"
+	mode11Credits = "off"
 	h.svc.HandleAccountEvents(ctx, []AccountEvent{{Type: EventAccountUpdated, AccountID: 11, ChangedFields: []string{"settings"}}})
 	if pol := h.svc.ResolvePolicy(11); pol.EffectiveAutoReset || pol.EffectiveAutoCredits {
-		t.Fatalf("policy not refreshed on account.updated(settings): %+v", pol)
+		t.Fatalf("policy not refreshed from codex-hub on account.updated(settings): %+v", pol)
 	}
 
 	h.svc.HandleAccountEvents(ctx, []AccountEvent{{Type: EventAccountDeleted, AccountID: 11}})

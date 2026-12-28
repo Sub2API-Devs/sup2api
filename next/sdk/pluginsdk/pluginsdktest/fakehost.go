@@ -123,6 +123,16 @@ type FakeHost struct {
 	// UNIMPLEMENTED. Every call is recorded in AccountRequests.
 	SendAccountRequestFunc func(context.Context, *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
 	AccountRequests        []*pluginv1.SendAccountRequestRequest
+	// SendPluginRequestFunc answers SendPluginRequest after checking the URL's
+	// host against Manifest.SettingsAddressHosts(pluginConfigJSON()); nil
+	// returns UNIMPLEMENTED. Every accepted call is recorded in PluginRequests.
+	SendPluginRequestFunc func(context.Context, *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
+	PluginRequests        []*pluginv1.SendPluginRequestRequest
+	// ResolveProxyTicketFunc answers ResolveProxyTicket during a console route
+	// call (BeginRoute / DoAs); when nil, ProxyTickets answers by ticket (and
+	// "" answers a nil proxy).
+	ResolveProxyTicketFunc func(ctx context.Context, proxyTicket string) (*pluginv1.AccountProxy, error)
+	ProxyTickets           map[string]*pluginv1.AccountProxy
 	// ListInspectableAccountsFunc, ProbeAccountModelFunc and
 	// SetInspectedAccountAutoStateFunc answer the account probe calls
 	// (CONTRACTS §163); nil returns UNIMPLEMENTED. The fake has no grants;
@@ -175,6 +185,7 @@ type FakeHost struct {
 	// settings: section -> values JSON (SetSettings).
 	settings      map[string]string
 	settingsReads int
+	pluginConfig  string
 	// executions: token -> the call it was issued for (execution.go).
 	executions map[string]*Execution
 }
@@ -193,6 +204,20 @@ type kvItem struct {
 // NewFakeHost returns an empty fake host.
 func NewFakeHost() *FakeHost {
 	return &FakeHost{kv: map[string]kvItem{}, kvCalls: map[string]int{}, ledgerBy: map[string]LedgerEntry{}, Locks: NewLockTable()}
+}
+
+// SetPluginConfigJSON records the active plugin settings JSON on the fake host
+// so upstream host checks honor ui.settings.upstreamFields.
+func (f *FakeHost) SetPluginConfigJSON(raw string) {
+	f.mu.Lock()
+	f.pluginConfig = raw
+	f.mu.Unlock()
+}
+
+func (f *FakeHost) pluginConfigJSON() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pluginConfig
 }
 
 // Logs returns a copy of the received log records.

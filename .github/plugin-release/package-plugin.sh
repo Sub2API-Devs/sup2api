@@ -28,11 +28,10 @@
 # build; next/web must be installed). pack --shared-only compares the GORM
 # models with migrations/ on TEST_DATABASE_URL.
 #
-# Exec helpers (hostPermissions exec, scope.binaries): codex and grok_build
-# build theirs with docker buildx for the platform packed, unless
-# CODEX_CLI_BINS_DIR / GROK_CLI_BINS_DIR hold them prebuilt; any other plugin
-# takes them from EXEC_HELPERS_DIR. A bins directory holds
-# <os>_<arch>/<binary> (buildx's multi-platform layout).
+# Exec helpers (hostPermissions exec, scope.binaries): grok_build builds its
+# helper with docker buildx for the platform packed, unless GROK_CLI_BINS_DIR
+# holds it prebuilt; any other plugin takes them from EXEC_HELPERS_DIR. A bins
+# directory holds <os>_<arch>/<binary> (buildx's multi-platform layout).
 # Run from the repository root.
 set -eu
 SHARED_ONLY=${SHARED_ONLY:-}
@@ -133,12 +132,8 @@ buildx_helper() {
 stage_helpers() {
   stage_dir=$1; plat=$2
   case "$key" in
-    codex|grok_build)
-      if [ "$key" = codex ]; then
-        bin=sub2api-codex-cli; target=codex-cli-bins; bins_dir=${CODEX_CLI_BINS_DIR:-}
-      else
-        bin=sub2api-grok-cli; target=grok-cli-bins; bins_dir=${GROK_CLI_BINS_DIR:-}
-      fi
+    grok_build)
+      bin=sub2api-grok-cli; target=grok-cli-bins; bins_dir=${GROK_CLI_BINS_DIR:-}
       if [ -z "$bins_dir" ]; then
         bins_dir=$(buildx_helper "$target" "$plat") || exit 1
       fi

@@ -5,7 +5,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
@@ -177,16 +176,7 @@ func ParseAccountOverride(raw string) AccountOverride {
 		ov.OverrideThresholdDir = d
 	}
 	if rawDays, ok := obj["auto_reset_days"]; ok && rawDays != nil {
-		var f float64
-		var okNum bool
-		switch n := rawDays.(type) {
-		case json.Number:
-			v, err := n.Float64()
-			f, okNum = v, err == nil
-		case float64:
-			f, okNum = n, true
-		}
-		if okNum && !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 && f <= persona.MaxAutoResetDays {
+		if f, okNum := parseSettingFloat(rawDays); okNum && f >= 0 && f <= persona.MaxAutoResetDays {
 			ov.OverrideDays = &f
 		}
 	}
@@ -194,6 +184,23 @@ func ParseAccountOverride(raw string) AccountOverride {
 		ov.AutoCreditsMode = m
 	}
 	return ov
+}
+
+func parseSettingFloat(raw any) (float64, bool) {
+	var f float64
+	switch n := raw.(type) {
+	case json.Number:
+		v, err := n.Float64()
+		if err != nil {
+			return 0, false
+		}
+		f = v
+	case float64:
+		f = n
+	default:
+		return 0, false
+	}
+	return f, !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
 func (m credMap) normalizePlanField() bool {
@@ -216,25 +223,6 @@ func (m credMap) normalizeSubscriptionField() bool {
 		return false
 	}
 	m[subscriptionUntilField] = norm
-	return true
-}
-
-var legacyWeakInstallationIDs = sync.OnceValue(func() map[string]bool {
-	const scanMax = 16384
-	m := make(map[string]bool, scanMax+1)
-	for i := int64(0); i <= scanMax; i++ {
-		m[codexprim.LegacyDeterministicInstallationID(i)] = true
-	}
-	return m
-})
-
-func (m credMap) fillInstallationID() bool {
-	cur, _ := m.str("installation_id")
-	trimmed := strings.ToLower(strings.TrimSpace(cur))
-	if trimmed != "" && !legacyWeakInstallationIDs()[trimmed] {
-		return false
-	}
-	m["installation_id"] = codexprim.NewUUIDv4()
 	return true
 }
 

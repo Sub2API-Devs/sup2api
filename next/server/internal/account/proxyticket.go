@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/execfetch"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
@@ -86,19 +89,43 @@ func (s *Service) egressClient(ctx context.Context, pluginKey string, e egress) 
 	if err != nil {
 		return eg, nil, err
 	}
+	ref := &core.ProxyRef{AllowPrivate: s.d.AllowPrivateUpstream, ProxySpec: *e.spec}
+	if s.pluginUsesDirectSettingsEgress(pluginKey) {
+		baseClient.CloseIdleConnections()
+		eg, err = s.pluginEgress(ctx, pluginKey, nil)
+		if err != nil {
+			return eg, nil, err
+		}
+		eg.Proxy = ref
+		return eg, func() {}, nil
+	}
 	eg.Client = baseClient
-	eg.Proxy = &core.ProxyRef{AllowPrivate: s.d.AllowPrivateUpstream, ProxySpec: *e.spec}
+	eg.Proxy = ref
 	eg = s.wrapEgress(pluginKey, eg)
 	return eg, baseClient.CloseIdleConnections, nil
 }
 
 // ---------------------------------------------------------------- proxy tickets (CONTRACTS §117)
 
-// proxyTicket is what a proxy ticket seals: the user it was issued to and
-// the proxy choice.
+// AuditPluginProxyTicketResolve is the audit_logs action of one
+// ResolveProxyTicket call that hands a proxy to a plugin.
+const (
+	AuditPluginProxyTicketResolve = "plugin.proxy_ticket.resolve"
+	proxyTicketTTL                = 30 * time.Minute
+)
+
+var proxyTicketNow = time.Now
+
+// proxyTicket is what a proxy ticket seals: the user it was issued to, its
+// Unix expiration timestamp, and the proxy choice.
 type proxyTicket struct {
 	UserID int64 `json:"u"`
+	Exp    int64 `json:"exp,omitempty"`
 	ProxyChoice
+}
+
+func (tk proxyTicket) expired(now time.Time) bool {
+	return tk.Exp > 0 && now.Unix() > tk.Exp
 }
 
 // ticketAAD binds a ticket to its plugin: another plugin's cannot be opened.
@@ -169,7 +196,8 @@ func (s *Service) issueProxyTicket(c *gin.Context) {
 	uid, _ := core.UserID(ctx)
 	var ticket string
 	if err == nil {
-		ticket, err = s.sealTicket(bt.Plugin.Key, proxyTicket{UserID: uid, ProxyChoice: e.choice()})
+		exp := proxyTicketNow().Add(proxyTicketTTL).Unix()
+		ticket, err = s.sealTicket(bt.Plugin.Key, proxyTicket{UserID: uid, Exp: exp, ProxyChoice: e.choice()})
 	}
 	if err != nil {
 		httpapi.Fail(c, err)
@@ -185,7 +213,7 @@ func (s *Service) issueProxyTicket(c *gin.Context) {
 // of its own (the route call bounds it).
 func (s *Service) FetchWithProxyTicket(ctx context.Context, pluginKey string, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 	tk, err := s.openTicket(pluginKey, in.GetProxyTicket())
-	if uid, _ := core.UserID(ctx); err != nil || uid <= 0 || tk.UserID != uid {
+	if uid, _ := core.UserID(ctx); err != nil || uid <= 0 || tk.UserID != uid || tk.expired(proxyTicketNow()) {
 		return nil, core.ErrPermissionDenied.WithMessage("the proxy ticket was not issued to the caller of this route for this plugin")
 	}
 	action, err := s.ticketAction(ctx)
@@ -198,6 +226,21 @@ func (s *Service) FetchWithProxyTicket(ctx context.Context, pluginKey string, in
 	}
 	// A proxy that cannot be used (disabled since the ticket was issued) is
 	// a refusal like the checks above: nothing was sent.
+	return s.execRouteFetch(ctx, pluginKey, in, e)
+}
+
+// FetchDirectPluginRoute implements core.PluginRouteFetcher: a console route
+// fetch without a proxy ticket to an upstream address configured in the
+// plugin's own ui.settings.upstreamFields, sent directly behind the SSRF
+// guard without redirects and without a timeout of its own.
+func (s *Service) FetchDirectPluginRoute(ctx context.Context, pluginKey string, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	if uid, _ := core.UserID(ctx); uid <= 0 {
+		return nil, core.ErrPermissionDenied.WithMessage("direct plugin route fetch requires an authenticated console user")
+	}
+	return s.execRouteFetch(ctx, pluginKey, in, egress{})
+}
+
+func (s *Service) execRouteFetch(ctx context.Context, pluginKey string, in *pluginv1.ExecutionHTTPRequest, e egress) (*pluginv1.ExecutionHTTPResponse, error) {
 	eg, release, err := s.egressClient(ctx, pluginKey, e)
 	if err != nil {
 		return nil, err
@@ -205,10 +248,85 @@ func (s *Service) FetchWithProxyTicket(ctx context.Context, pluginKey string, in
 	defer release()
 	return execfetch.Do(ctx, in, execfetch.Binding{
 		CheckURL: func(ctx context.Context, raw string) (*url.URL, error) {
-			return netguard.CheckURLVia(ctx, raw, s.d.AllowPrivateUpstream, eg.Proxied, netguard.DefaultLookup)
+			u, err := netguard.CheckURLVia(ctx, raw, s.d.AllowPrivateUpstream, eg.Proxied, netguard.DefaultLookup)
+			if err != nil {
+				return nil, err
+			}
+			if ce := core.CheckPluginNetwork(ctx, s.d.NetworkAccess, pluginKey, u); ce != nil {
+				return nil, ce
+			}
+			return u, nil
 		},
 		Client: func(context.Context) (*http.Client, error) { return eg.Client, nil },
 	})
 }
 
-var _ core.ProxyTicketFetcher = (*Service)(nil)
+var (
+	_ core.ProxyTicketFetcher  = (*Service)(nil)
+	_ core.ProxyTicketResolver = (*Service)(nil)
+	_ core.PluginRouteFetcher  = (*Service)(nil)
+)
+
+// ResolveProxyTicket implements core.ProxyTicketResolver: opens a proxy ticket
+// issued to the console caller of ctx for pluginKey, verifies the caller's
+// live permissions and proxy status, commits an audit row before returning any
+// proxy secret, and returns nil when no proxy is selected or rawTicket is
+// empty.
+func (s *Service) ResolveProxyTicket(ctx context.Context, pluginKey string, rawTicket string) (*pluginv1.AccountProxy, error) {
+	if pluginKey == "" {
+		return nil, core.ErrInvalidArgument.WithMessage("plugin key is required")
+	}
+	uid, _ := core.UserID(ctx)
+	if uid <= 0 {
+		return nil, core.ErrPermissionDenied.WithMessage("resolving a proxy ticket requires an authenticated console user")
+	}
+	if rawTicket == "" {
+		return nil, nil
+	}
+	tk, err := s.openTicket(pluginKey, rawTicket)
+	if err != nil || tk.UserID != uid || tk.expired(proxyTicketNow()) {
+		return nil, core.ErrPermissionDenied.WithMessage("the proxy ticket was not issued to the caller of this route for this plugin")
+	}
+	action, err := s.ticketAction(ctx)
+	if err != nil {
+		return nil, err
+	}
+	e, err := s.checkChoice(ctx, tk.ProxyChoice, action)
+	if err != nil {
+		return nil, err
+	}
+	if !e.proxied() {
+		return nil, nil
+	}
+	var (
+		ref    *core.ProxyRef
+		target string
+	)
+	if e.spec != nil {
+		if s.d.Proxies != nil {
+			c, err := s.d.Proxies.HTTPClientFor(ctx, *e.spec)
+			if err != nil {
+				return nil, err
+			}
+			if c != nil {
+				c.CloseIdleConnections()
+			}
+		}
+		ref = &core.ProxyRef{AllowPrivate: s.d.AllowPrivateUpstream, ProxySpec: *e.spec}
+		target = "url"
+	} else {
+		eg, err := s.proxyEgress(ctx, e.proxyID)
+		if err != nil {
+			return nil, err
+		}
+		ref = eg.Proxy
+		target = itoa(*e.proxyID)
+	}
+	if err := audit.Audit(ctx, s.d.DB.Gorm, uid, AuditPluginProxyTicketResolve, "proxy", target, map[string]any{
+		"plugin_key": pluginKey,
+		"via":        "host.ResolveProxyTicket",
+	}); err != nil {
+		return nil, fmt.Errorf("audit plugin proxy ticket resolve: %w", err)
+	}
+	return core.PluginProxy(ref), nil
+}

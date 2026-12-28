@@ -204,6 +204,56 @@ func TestSendPluginAccountRequestHosts(t *testing.T) {
 	}
 }
 
+func TestSendPluginAccountRequestSettingsUpstreamFields(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("hub-ok"))
+	}))
+	defer srv.Close()
+	local := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+
+	m := &manifest.Manifest{
+		Key:          "codex",
+		AccountTypes: []manifest.AccountType{{ID: "oauth", UpstreamFields: []string{}}},
+		UI: &manifest.UI{
+			Settings: &manifest.Form{
+				Mode:           "native",
+				Component:      "Settings",
+				UpstreamFields: []string{"hub_base_url"},
+			},
+		},
+	}
+	id := e.mkRawAccount("codex", "oauth", "codex-acct", "tok", true)
+	send := func(u string) (*pluginv1.ExecutionHTTPResponse, error) {
+		return e.svc.SendPluginAccountRequest(ctx, "codex", m, &pluginv1.SendAccountRequestRequest{
+			AccountId: id,
+			Method:    "GET",
+			Url:       u,
+		})
+	}
+
+	// Unconfigured settings: refused before sending.
+	if _, err := send("https://hub.example.com:18900/api/quota"); core.AsError(err).Code != "permission_denied" {
+		t.Fatalf("unconfigured hub_base_url should be refused: %v", err)
+	}
+
+	// Configured with hub.example.com:18900: passes host check (fails only in DNS/transport).
+	e.gen.configs = map[string]string{"codex": `{"hub_base_url":"https://hub.example.com:18900"}`}
+	if out, err := send("https://hub.example.com:18900/api/quota"); err != nil || out.GetStatus() != 0 || out.GetTransportError() == "" {
+		t.Fatalf("hub.example.com:18900 expected transport failure after passing host check: out=%v err=%v", out, err)
+	}
+	if _, err := send("https://sub.hub.example.com:18900/api/quota"); core.AsError(err).Code != "permission_denied" {
+		t.Fatalf("subdomain of settings upstream host must be refused: %v", err)
+	}
+
+	// Configured with local hub server: succeeds end-to-end with 200.
+	e.gen.configs["codex"] = `{"hub_base_url":"` + local + `"}`
+	if out, err := send(local + "/api/quota"); err != nil || out.GetStatus() != 200 || string(out.GetBody()) != "hub-ok" {
+		t.Fatalf("configured local hub_base_url: out=%v err=%v", out, err)
+	}
+}
+
 // SendPluginAccountRequest sends through the proxy the account holds when
 // the request is made, read with its credentials (CONTRACTS §123): a proxy
 // set straight in the table carries the next request, and a disabled one is
@@ -250,5 +300,135 @@ func TestSendPluginAccountRequestThroughAccountProxy(t *testing.T) {
 	defer mu.Unlock()
 	if len(via) != 1 || via[0] != "POST "+srv.URL+"/reset" || direct.Load() != 0 {
 		t.Fatalf("proxy saw %v, %d sent directly", via, direct.Load())
+	}
+}
+
+func TestSendPluginRequest(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+
+	var (
+		hits                        atomic.Int32
+		gotMethod, gotAuth, gotType string
+		gotBody                     string
+	)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path == "/moved" {
+			http.Redirect(w, r, "/api/v1/settings", http.StatusFound)
+			return
+		}
+		b, _ := io.ReadAll(r.Body)
+		gotMethod, gotAuth, gotType, gotBody = r.Method, r.Header.Get("Authorization"), r.Header.Get("Content-Type"), string(b)
+		w.Header().Set("X-Hub", "ok")
+		_, _ = w.Write([]byte(`{"synced":true,"secret":"hub-resp-secret"}`))
+	}))
+	defer hub.Close()
+	localHub := strings.Replace(hub.URL, "127.0.0.1", "localhost", 1)
+
+	m := &manifest.Manifest{
+		Key:              "codex",
+		ExternalServices: []string{"ext.example.com"},
+		AccountTypes:     []manifest.AccountType{{ID: "oauth"}},
+		UI: &manifest.UI{
+			Settings: &manifest.Form{
+				Mode:           "native",
+				Component:      "Settings",
+				UpstreamFields: []string{"hub_base_url"},
+			},
+		},
+	}
+	cfg := `{"hub_base_url":"` + localHub + `"}`
+
+	// Unconfigured settings, externalServices hosts, and subdomains are refused before sending or auditing.
+	for name, tc := range map[string]struct {
+		cfg string
+		url string
+	}{
+		"unconfigured":     {`{}`, localHub + "/api/v1/settings"},
+		"external service": {cfg, "https://ext.example.com/v1/models"},
+		"subdomain":        {cfg, "https://sub." + strings.TrimPrefix(localHub, "http://") + "/api/v1/settings"},
+	} {
+		_, err := e.svc.SendPluginRequest(ctx, "codex", m, tc.cfg, &pluginv1.SendPluginRequestRequest{Url: tc.url})
+		if ce := core.AsError(err); ce.Code != core.ErrPermissionDenied.Code || ce.Details["reason"] != core.ReasonUpstreamHostNotAllowed {
+			t.Fatalf("%s: got %v, want permission_denied(%s)", name, err, core.ReasonUpstreamHostNotAllowed)
+		}
+	}
+	if hits.Load() != 0 || len(e.auditRows(AuditPluginSettingsRequest)) != 0 {
+		t.Fatalf("refused requests sent=%d audited=%d", hits.Load(), len(e.auditRows(AuditPluginSettingsRequest)))
+	}
+
+	// NetworkAccess blocks settings upstream host when configured by admin.
+	e.svc.d.NetworkAccess = &blockedHosts{hosts: []string{"localhost"}}
+	if _, err := e.svc.SendPluginRequest(ctx, "codex", m, cfg, &pluginv1.SendPluginRequestRequest{Url: localHub + "/api/v1/settings"}); core.AsError(err).Details["reason"] != core.ReasonUpstreamHostBlocked {
+		t.Fatalf("expected network access block, got %v", err)
+	}
+	e.svc.d.NetworkAccess = nil
+
+	// Foreground request succeeds directly, defaults Content-Type, and writes redacted audit row.
+	out, err := e.svc.SendPluginRequest(ctx, "codex", m, cfg, &pluginv1.SendPluginRequestRequest{
+		Method:  "put",
+		Url:     localHub + "/api/v1/settings?tok=query-secret",
+		Headers: map[string]string{"Authorization": "Bearer hdr-secret"},
+		Body:    []byte(`{"api_key":"body-secret"}`),
+	})
+	if err != nil || out.GetStatus() != 200 || out.GetHeaders()["x-hub"] != "ok" || out.GetTransportError() != "" {
+		t.Fatalf("SendPluginRequest: out=%v err=%v", out, err)
+	}
+	if gotMethod != http.MethodPut || gotAuth != "Bearer hdr-secret" || gotType != "application/json" || gotBody != `{"api_key":"body-secret"}` {
+		t.Fatalf("hub saw %s %q %q %q", gotMethod, gotAuth, gotType, gotBody)
+	}
+
+	// Redirect is returned as-is (noRedirects: true) and empty method defaults to GET.
+	redir, err := e.svc.SendPluginRequest(ctx, "codex", m, cfg, &pluginv1.SendPluginRequestRequest{
+		Url: localHub + "/moved",
+	})
+	if err != nil || redir.GetStatus() != http.StatusFound {
+		t.Fatalf("redirect: out=%v err=%v", redir, err)
+	}
+
+	// Escaped path in audit row, and background=true skips audit insert.
+	if _, err := e.svc.SendPluginRequest(ctx, "codex", m, cfg, &pluginv1.SendPluginRequestRequest{
+		Url: localHub + "/accounts/1%00x",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if bgOut, err := e.svc.SendPluginRequest(ctx, "codex", m, cfg, &pluginv1.SendPluginRequestRequest{
+		Method:     "DELETE",
+		Url:        localHub + "/api/v1/accounts/9",
+		Background: true,
+	}); err != nil || bgOut.GetStatus() != 200 {
+		t.Fatalf("background request: out=%v err=%v", bgOut, err)
+	}
+
+	rows := e.auditRows(AuditPluginSettingsRequest)
+	if len(rows) != 3 {
+		t.Fatalf("audit rows = %d, want 3 (background skipped)", len(rows))
+	}
+	d0 := rows[0]["detail"].(map[string]any)
+	if rows[0]["target_type"] != "plugin" || rows[0]["target_id"] != "codex" || rows[0]["user_id"] != nil ||
+		d0["plugin_key"] != "codex" || d0["method"] != "PUT" || d0["path"] != "/api/v1/settings" ||
+		d0["status"] != float64(200) || d0["via"] != "host.SendPluginRequest" {
+		t.Fatalf("audit row[0] = %v", rows[0])
+	}
+	if rows[2]["detail"].(map[string]any)["path"] != "/accounts/1%00x" {
+		t.Fatalf("escaped path audit = %v", rows[2])
+	}
+	rawAudit, _ := json.Marshal(rows)
+	for _, secret := range []string{"query-secret", "hdr-secret", "body-secret", "hub-resp-secret"} {
+		if strings.Contains(string(rawAudit), secret) {
+			t.Fatalf("audit leaked %q: %s", secret, rawAudit)
+		}
+	}
+
+	// SSRF guard (Proxied: false) blocks loopback when AllowPrivateUpstream is false.
+	e.svc.d.AllowPrivateUpstream = false
+	hitsBefore := hits.Load()
+	blocked, err := e.svc.SendPluginRequest(ctx, "codex", m, cfg, &pluginv1.SendPluginRequestRequest{
+		Url:        localHub + "/api/v1/settings",
+		Background: true,
+	})
+	if err != nil || blocked.GetStatus() != 0 || blocked.GetTransportError() == "" || hits.Load() != hitsBefore {
+		t.Fatalf("expected SSRF transport error with 0 hits: out=%v err=%v hits=%d->%d", blocked, err, hitsBefore, hits.Load())
 	}
 }

@@ -1,39 +1,43 @@
 import { definePluginHost, isApiError } from '@sub2api/host'
-import type { FormAgent } from './flow'
+import type { HubAuthPayload } from './flow'
 
 // Plugin-scoped host handed to register(); shared by the codex components.
-// All plugin route shapes (docs/PLUGIN-CODEX.md §4) live in this file.
-//
-// The routes answer CONTRACTS §3.1: a success is {"data": ...}, which
-// pluginApi unwraps (the shapes below are the data member); a failure is
-// {"error": {code, message, details}}, thrown as an ApiError. A malformed
-// request is 400 invalid_argument with details.fields; a refusal of the flow
-// keeps its own code (device_auth_disabled, state_mismatch, ...). Every
-// message is "English / 中文", so the form shows it as given.
+// All plugin route shapes answer CONTRACTS §3.1: a success is {"data": ...},
+// which pluginApi unwraps; a failure is {"error": {code, message, details}},
+// thrown as an ApiError with bilingual "English / 中文" messages.
 export const { setHost, useHost: useCodexHost } = definePluginHost('codex')
 
 const api = () => useCodexHost().pluginApi
 
+/** Core proxy ticket request header (CONTRACTS §117) resolved by Sup2API Core for plugin routes. */
+export const PROXY_TICKET_HEADER = 'X-Sub2API-Proxy-Ticket'
+
+function withProxyTicket(proxyTicket?: string) {
+  const ticket = (proxyTicket ?? '').trim()
+  return ticket ? { headers: { [PROXY_TICKET_HEADER]: ticket } } : undefined
+}
+
 // ------------------------------------------------------------------ credentials
 
-/** The credential object both flows return (the account's credentials; Go: codex.Credentials). */
+/** Bound Codex Hub account credentials persisted in Sup2API (Go: account.Credentials). */
 export interface CodexCredentials {
-  access_token: string
-  /** Left out when the issuer sent none. */
-  refresh_token?: string
-  id_token?: string
-  /** Unix seconds. */
-  expires_at?: number
+  account_api_key: string
+  /** Legacy alias normalized into account_api_key when present. */
+  hub_api_key?: string
+  remote_account_id?: number
   email?: string
-  /** ChatGPT plan, read from the tokens. */
   plan_type?: string
+  /** Unix seconds when the upstream access token expires (when available). */
+  expires_at?: number
+  /** End of the ChatGPT billing period (RFC 3339 UTC). */
+  subscription_active_until?: string
+  /** Unix seconds when Codex Hub verified the active plan. */
+  subscription_verified_at?: number
   chatgpt_account_id?: string
-  /** Dedicated per-account UUIDv4 generated on authorization. */
   installation_id?: string
   user_agent?: string
   originator?: string
-  /** End of the ChatGPT billing period (RFC 3339 UTC), read from the same id_token as plan_type. */
-  subscription_active_until?: string
+  pin_user_agent_version?: boolean
 }
 
 // ------------------------------------------------------------------ device code (codex_device)
@@ -54,20 +58,23 @@ export interface DevicePoll {
   status: PollStatus
   credentials?: CodexCredentials
   message?: string
-  /** The poll interval (seconds) on pending answers; it grows when OpenAI asks to slow down. */
+  /** The poll interval (seconds) on pending answers. */
   interval?: number
 }
 
-/**
- * Every call of both logins carries a fresh proxy ticket of the account
- * form's current proxy choice (CONTRACTS §117) and the form's current client
- * headers: the requests of that call leave through the proxy the form names
- * at that moment and send its User-Agent and originator ("" for the plugin
- * settings' or built-in ones).
- */
-export const startDevice = (proxyTicket: string, agent: FormAgent) => api().post<DeviceStart>('/auth/device/start', { proxy_ticket: proxyTicket, ...agent })
-export const pollDevice = (sessionId: string, proxyTicket: string, agent: FormAgent) =>
-  api().post<DevicePoll>('/auth/device/poll', { session_id: sessionId, proxy_ticket: proxyTicket, ...agent })
+export const startDevice = (auth: HubAuthPayload, proxyTicket?: string) => {
+  const opts = withProxyTicket(proxyTicket)
+  return opts
+    ? api().post<DeviceStart>('/auth/device/start', auth, opts)
+    : api().post<DeviceStart>('/auth/device/start', auth)
+}
+export const pollDevice = (sessionId: string, auth: HubAuthPayload, proxyTicket?: string) => {
+  const opts = withProxyTicket(proxyTicket)
+  const body = { session_id: sessionId, ...auth }
+  return opts
+    ? api().post<DevicePoll>('/auth/device/poll', body, opts)
+    : api().post<DevicePoll>('/auth/device/poll', body)
+}
 
 // ------------------------------------------------------------------ Sign in with Codex (codex_oauth)
 
@@ -76,16 +83,121 @@ export interface OAuthStart {
   authorize_url: string
 }
 
-export const startOAuth = (proxyTicket: string, agent: FormAgent) => api().post<OAuthStart>('/auth/codex/start', { proxy_ticket: proxyTicket, ...agent })
-export const exchangeOAuth = (sessionId: string, callbackUrl: string, proxyTicket: string, agent: FormAgent) =>
-  api().post<{ credentials: CodexCredentials }>('/auth/codex/exchange', { session_id: sessionId, callback_url: callbackUrl, proxy_ticket: proxyTicket, ...agent })
+export const startOAuth = (auth: HubAuthPayload, proxyTicket?: string) => {
+  const opts = withProxyTicket(proxyTicket)
+  return opts
+    ? api().post<OAuthStart>('/auth/codex/start', auth, opts)
+    : api().post<OAuthStart>('/auth/codex/start', auth)
+}
+export const exchangeOAuth = (
+  sessionId: string,
+  callbackUrl: string,
+  auth: HubAuthPayload,
+  proxyTicket?: string
+) => {
+  const opts = withProxyTicket(proxyTicket)
+  const body = {
+    session_id: sessionId,
+    callback_url: callbackUrl,
+    ...auth
+  }
+  return opts
+    ? api().post<{ credentials: CodexCredentials }>('/auth/codex/exchange', body, opts)
+    : api().post<{ credentials: CodexCredentials }>('/auth/codex/exchange', body)
+}
+
+// ------------------------------------------------------------------ Direct cxh_ak_... key verification
+
+export interface VerifyKeyRequest {
+  account_api_key: string
+  account_id?: number
+}
+
+export const verifyAccountKey = (payload: VerifyKeyRequest) =>
+  api().post<{ credentials: CodexCredentials }>('/auth/key/verify', payload)
+
+// ------------------------------------------------------------------ Codex Hub connectivity test
+
+export interface HubTestRequest {
+  hub_base_url?: string
+  hub_api_key?: string
+}
+
+export interface HubTestResponse {
+  normalized_url: string
+  health_ok: boolean
+  auth_checked: boolean
+  auth_ok: boolean
+  total_accounts?: number
+  active_accounts?: number
+  message: string
+}
+
+export const testHubConnection = (payload: HubTestRequest = {}) =>
+  api().post<HubTestResponse>('/hub/test', payload)
+
+// ------------------------------------------------------------------ Codex Hub remote SSOT settings & account state
+
+export interface HubRemoteSettings {
+  user_agent: string
+  originator: string
+  session_pool_size: number
+  session_ttl_minutes: number
+  turn_pool_size: number
+  turn_ttl_minutes: number
+  native_websocket_enabled: boolean
+  ws_max_connections: number
+  telemetry_enabled: boolean
+  encrypted_rectify_enabled: boolean
+  auto_reset_enabled: boolean
+  auto_reset_threshold_dir: ThresholdDir
+  auto_reset_days: number
+  auto_credits_enabled: boolean
+}
+
+export interface HubSettingsRouteResponse {
+  configured: boolean
+  reachable: boolean
+  warning?: string
+  settings?: HubRemoteSettings
+}
+
+export interface RemoteAccountView {
+  remote_account_id?: number
+  email?: string
+  plan_type?: string
+  chatgpt_account_id?: string
+  expires_at?: number
+  subscription_active_until?: string
+  subscription_verified_at?: number
+  installation_id?: string
+  user_agent: string
+  originator: string
+  pin_user_agent_version: boolean
+  auto_reset_mode: AutoMode
+  auto_reset_threshold_dir?: ThresholdDir | ''
+  auto_reset_days: number | null
+  auto_credits_mode: AutoMode
+  credits?: CreditsSnapshot
+}
+
+export interface AccountRemoteResponse {
+  reachable: boolean
+  warning?: string
+  account?: RemoteAccountView
+}
+
+export const fetchHubRemoteSettings = () => api().get<HubSettingsRouteResponse>('/hub/settings')
+export const saveHubRemoteSettings = (payload: HubRemoteSettings) =>
+  api().put<HubSettingsRouteResponse>('/hub/settings', payload)
+export const fetchRemoteAccount = (accountId: number) =>
+  api().post<AccountRemoteResponse>('/account/remote', { account_id: accountId })
 
 // ------------------------------------------------------------------ official usage resets
 
 /** One reset credit of the account (POST /reset-credits/list); times are Unix seconds. */
 export interface ResetCredit {
   id: string
-  /** OpenAI's own wording; empty when it sent none. */
   title: string
   description: string
   /** "available", "redeeming", "redeemed" or a newer state. */
@@ -97,7 +209,6 @@ export interface ResetCredit {
 
 export interface ResetCredits {
   available_count: number
-  /** Sorted by expiry, the soonest first; a credit that does not expire last. */
   credits: ResetCredit[]
 }
 
@@ -105,43 +216,45 @@ export interface ResetCredits {
 export interface ResetOutcome {
   outcome: 'reset' | 'already_redeemed'
   windows_reset: number
-  /** false: the reset was used but the account's automatic disable could not be lifted. */
   account_restored: boolean
-  /** true: the core read the usage again after the reset and the account's quota snapshot shows it. */
   usage_refreshed: boolean
-  /** Why the usage could not be refreshed (only when usage_refreshed is false). */
   usage_error?: string
 }
 
-/** Cached counts (POST /reset-credits/summary): written by /reset-credits/list, never read from OpenAI on the call; accounts without one are left out. */
 export interface ResetSummary {
   accounts: Record<string, { available_count: number; updated_at: number }>
 }
 
-export const listResetCredits = (accountId: number) => api().post<ResetCredits>('/reset-credits/list', { account_id: accountId })
-export const summarizeResetCredits = (accountIds: number[]) => api().post<ResetSummary>('/reset-credits/summary', { account_ids: accountIds })
+export const listResetCredits = (accountId: number) =>
+  api().post<ResetCredits>('/reset-credits/list', { account_id: accountId })
+export const summarizeResetCredits = (accountIds: number[]) =>
+  api().post<ResetSummary>('/reset-credits/summary', { account_ids: accountIds })
 export const redeemResetCredit = (accountId: number, creditId?: string) =>
-  api().post<ResetOutcome>('/reset-credits/consume', { account_ids: [accountId], ...(creditId ? { credit_id: creditId } : {}) })
+  api().post<ResetOutcome>('/reset-credits/consume', {
+    account_ids: [accountId],
+    ...(creditId ? { credit_id: creditId } : {})
+  })
 
 // ------------------------------------------------------------------ subscription
 
-/** An account's cached plan snapshot; a field the plugin has not seen is left out. */
 export interface Subscription {
   plan?: string
   /** End of the current billing period, RFC 3339 UTC. */
   active_until?: string
   /** Unix seconds when upstream / fresh JWT verified this plan snapshot. */
   verified_at?: number
+  /** Unix seconds (or RFC 3339) when the upstream access token expires. */
+  expires_at?: number | string
   /** Unix seconds of the snapshot. */
   updated_at?: number
 }
 
-/** Cached plan snapshots (POST /subscription/summary): written on token refreshes and usage reads, never read from OpenAI on the call; accounts without one are left out. */
 export interface SubscriptionSummary {
   accounts: Record<string, Subscription>
 }
 
-export const summarizeSubscriptions = (accountIds: number[]) => api().post<SubscriptionSummary>('/subscription/summary', { account_ids: accountIds })
+export const summarizeSubscriptions = (accountIds: number[]) =>
+  api().post<SubscriptionSummary>('/subscription/summary', { account_ids: accountIds })
 
 // ------------------------------------------------------------------ quota & credits automation
 

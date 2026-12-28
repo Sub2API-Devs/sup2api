@@ -814,3 +814,54 @@ fn max_conns_header_is_read_and_removed() {
     spec.headers.remove(0);
     assert_eq!(prepare(&spec).unwrap().max_conns, None);
 }
+
+#[tokio::test]
+async fn ws_private_proxy_enforces_public_target_host_and_blocks_cloud_metadata() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Cloud metadata targets are blocked even when allow_private=true.
+    for meta_ws in [
+        "ws://169.254.169.254/ws",
+        "ws://100.100.100.200/ws",
+        "ws://[fd00:ec2::254]/ws",
+        "ws://metadata.google.internal/ws",
+    ] {
+        let spec = spec_for(meta_ws, vec![], None);
+        assert!(
+            prepare(&spec).is_err(),
+            "expected cloud metadata WS target {meta_ws} to be rejected even when allow_private=true"
+        );
+    }
+
+    // With allow_private=false and allow_private_proxy=true, single-label internal hosts
+    // must be rejected before connecting to the private proxy.
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let proxy_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&proxy_hits);
+    tokio::spawn(async move {
+        while let Ok((_sock, _)) = proxy_listener.accept().await {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let mut spec = spec_for(
+        "wss://valkey:6379/backend-api/codex/responses",
+        vec![("authorization".into(), "Bearer tok".into())],
+        Some(format!("http://{proxy_addr}")),
+    );
+    spec.allow_private = false;
+    spec.allow_private_proxy = true;
+
+    let prepared = prepare(&spec).unwrap();
+    let err = match connect(&prepared, &prepared.logical_headers, &spec).await {
+        Ok(_) => panic!("expected wss://valkey:6379 via private proxy to be blocked"),
+        Err(e) => e,
+    };
+    assert!(err.contains("not allowed"), "{err}");
+    assert_eq!(
+        proxy_hits.load(Ordering::SeqCst),
+        0,
+        "private proxy must not be dialed when WS target host fails public DNS check"
+    );
+}

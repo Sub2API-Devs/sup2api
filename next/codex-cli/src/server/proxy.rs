@@ -1,7 +1,8 @@
 //! `/healthz`, `/http`, and `/ws` request handlers for the bridge server.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
@@ -29,7 +30,25 @@ use crate::stream_decode::{StreamDecoder, MAX_STREAM_LINE_BUFFER_BYTES};
 use crate::turn_anchor::is_codex_responses_endpoint;
 use crate::{wire_tap, ws_relay, ws_upstream};
 
+static WS_BOOT_HEX: OnceLock<String> = OnceLock::new();
 static NEXT_WS_CONN_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn ws_boot_hex() -> &'static str {
+    WS_BOOT_HEX.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let pid = u64::from(std::process::id());
+        let mixed = nanos.rotate_left(17) ^ pid.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        format!("{mixed:016x}")
+    })
+}
+
+pub(crate) fn next_ws_conn_id() -> String {
+    let seq = NEXT_WS_CONN_ID.fetch_add(1, Ordering::Relaxed);
+    format!("wsc-{}-{seq}", ws_boot_hex())
+}
 
 struct WsCloseGuard {
     wire_tap: wire_tap::WireTap,
@@ -165,7 +184,7 @@ fn spawn_and_ack_ws_upgrade(
         Ok(hv) => hv,
         Err(e) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, &e),
     };
-    let ws_conn_id = format!("wsc-{}", NEXT_WS_CONN_ID.fetch_add(1, Ordering::Relaxed));
+    let ws_conn_id = next_ws_conn_id();
     state.wire_tap.emit_headers_with_ws_conn(
         "ws",
         spec_url,
@@ -177,7 +196,7 @@ fn spawn_and_ack_ws_upgrade(
     let close_guard = WsCloseGuard {
         wire_tap: state.wire_tap.clone(),
         account_id: obs_ctx.account_id,
-        ws_conn_id,
+        ws_conn_id: ws_conn_id.clone(),
     };
     let handshake_ts = ws_upstream::handshake_turn_state(&headers)
         .filter(|_| !ws_relay::opened_by_prewarm(logical_headers));
@@ -188,7 +207,8 @@ fn spawn_and_ack_ws_upgrade(
         ws_upstream::max_message_bytes(&headers),
         handshake_ts,
         ws_upstream::handshake_models_etag(&headers),
-    );
+    )
+    .with_bridge_conn(ws_conn_id);
     let on_upgrade = hyper::upgrade::on(req);
     tokio::spawn(async move {
         let (_permit, _account_slot, _close_guard) = (permit, account_slot, close_guard);
@@ -471,7 +491,7 @@ where
                 gate.finish_eof();
             }
             if let Some(ref mut tap) = turn_tap {
-                tap.finish(false);
+                tap.finish(tap.is_sse());
             }
             None
         }

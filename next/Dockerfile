@@ -5,8 +5,8 @@
 #   docker build -f next/Dockerfile next/ --build-arg VERSION=0.3.4
 #
 # Stages:
-#   codex-cli, grok-cli - build the Rust CLI transport helpers bundled into
-#            the codex and grok_build plugin packages
+#   codex-cli - builds sub2api-codex-cli for standalone codex-hub (--target codex-cli-bins)
+#   grok-cli  - builds the Rust CLI transport helper bundled into the grok_build plugin package
 #   uisrc  - collects only the frontend sources (web/, plugins/*/ui/) so the
 #            npm stage is cached independently of Go changes
 #   ui     - builds web/ -> server/web/dist and plugins/*/ui/native -> dist
@@ -81,7 +81,7 @@ RUN --mount=type=cache,id=sub2api-next-npm,target=/root/.npm \
 FROM ${GO_IMAGE} AS build
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG VERSION=0.3.30
+ARG VERSION=0.3.31
 ARG GOPROXY=
 ARG REQUIRE_EXISTING_DEV_KEY=0
 ARG BUILD_MAX_PROCS=
@@ -89,17 +89,16 @@ ENV CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 WORKDIR /src
 COPY . .
 COPY --from=ui /out/ /src/
-COPY --from=codex-cli /out/sub2api-codex-cli /tmp/sub2api-codex-cli
 COPY --from=grok-cli /out/sub2api-grok-cli /tmp/sub2api-grok-cli
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
     --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" CODEX_CLI_BIN=/tmp/sub2api-codex-cli GROK_CLI_BIN=/tmp/sub2api-grok-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" GROK_CLI_BIN=/tmp/sub2api-grok-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
-ARG VERSION=0.3.30
+ARG VERSION=0.3.31
 LABEL org.opencontainers.image.title="sub2api-next" \
       org.opencontainers.image.version="${VERSION}"
 

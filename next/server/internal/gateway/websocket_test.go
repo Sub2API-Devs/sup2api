@@ -138,6 +138,35 @@ func (u *wsUpstream) handle(w http.ResponseWriter, r *http.Request) {
 			send(map[string]any{"type": "response.failed", "response": map[string]any{"id": id, "model": model, "status": "failed",
 				"error": map[string]any{"code": "server_error", "message": "boom"}}})
 			continue
+		case "shield-failed":
+			send(map[string]any{"type": "response.failed", "codex_hub_rate_limit_shield": "auto_reset_inflight",
+				"response": map[string]any{"id": id, "model": model, "status": "failed",
+					"error": map[string]any{"code": "usage_limit_reached", "message": "limit", "codex_hub_rate_limit_shield": "auto_reset_inflight"}}})
+			continue
+		case "shield-error":
+			send(map[string]any{"type": "error", "status": 429, "codex_hub_rate_limit_shield": "auto_reset_inflight",
+				"error": map[string]any{"type": "usage_limit_reached", "message": "limit", "codex_hub_rate_limit_shield": "auto_reset_inflight"}})
+			continue
+		case "failed-status-code-nested":
+			send(map[string]any{"type": "response.failed",
+				"response": map[string]any{"id": id, "model": model, "status": "failed",
+					"headers": map[string]any{"X-Codex-Primary-Used-Percent": "95.0", "x-codex-primary-window-minutes": 300},
+					"error":   map[string]any{"status_code": 429, "type": "upstream_error", "code": "generic_429", "message": "Too Many Requests"}}})
+			continue
+		case "failed-status-code-top":
+			send(map[string]any{"type": "response.failed", "status_code": 429,
+				"response": map[string]any{"id": id, "model": model, "status": "failed",
+					"error": map[string]any{"type": "upstream_error", "code": "generic_429", "message": "Too Many Requests"}}})
+			continue
+		case "error-status-code-top":
+			send(map[string]any{"type": "error", "status_code": 429,
+				"error": map[string]any{"type": "upstream_error", "code": "generic_429", "message": "Too Many Requests"}})
+			continue
+		case "error-status-code-nested":
+			send(map[string]any{"type": "error",
+				"error": map[string]any{"status_code": 429, "type": "upstream_error", "code": "generic_429", "message": "Too Many Requests",
+					"headers": map[string]any{"X-Codex-Primary-Used-Percent": "100.0", "x-codex-primary-window-minutes": 300}}})
+			continue
 		case "hold":
 			send(map[string]any{"type": "response.created", "response": map[string]any{"id": id, "model": model}})
 			<-hold
@@ -1599,4 +1628,122 @@ func TestWebSocketGroupWithoutTheEndpoint(t *testing.T) {
 		t.Fatalf("%v", ev)
 	}
 	e.record()
+}
+
+// [S4-01] Outbound WebSocket frames strip internal codex_hub_rate_limit_shield
+// markers before reaching external sk-... clients while observe still passes
+// the unstripped frame to ClassifyError with synthetic status 429 on response.failed.
+func TestWebSocketStripsRateLimitShieldAndClassifiesResponseFailed(t *testing.T) {
+	e := newWSEnv(t)
+	c := e.mustDial()
+
+	c.send(create(wsModel, "shield-failed"))
+	evs := c.until("response.failed")
+	last := evs[len(evs)-1]
+	if strings.Contains(last.Raw, "codex_hub_rate_limit_shield") || strings.Contains(last.Raw, "auto_reset_inflight") {
+		t.Fatalf("downstream response.failed frame leaked rate-limit shield marker: %s", last.Raw)
+	}
+	r := e.record()
+	if r.Success || r.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("shielded response.failed record = %+v, want failed 429", r)
+	}
+	e.wsPlat.mu.Lock()
+	if len(e.wsPlat.classify) == 0 {
+		e.wsPlat.mu.Unlock()
+		t.Fatal("expected ClassifyError called on response.failed")
+	}
+	clsReq := e.wsPlat.classify[len(e.wsPlat.classify)-1]
+	e.wsPlat.mu.Unlock()
+	if clsReq.GetStatus() != http.StatusTooManyRequests || !strings.Contains(string(clsReq.GetBodyPrefix()), "codex_hub_rate_limit_shield") {
+		t.Fatalf("ClassifyError request missing status 429 or unstripped shield body: status=%d body=%s", clsReq.GetStatus(), clsReq.GetBodyPrefix())
+	}
+
+	c.send(create(wsModel, "shield-error"))
+	errEvs := c.until("error")
+	errFrame := errEvs[len(errEvs)-1]
+	if strings.Contains(errFrame.Raw, "codex_hub_rate_limit_shield") || strings.Contains(errFrame.Raw, "auto_reset_inflight") {
+		t.Fatalf("downstream error frame leaked rate-limit shield marker: %s", errFrame.Raw)
+	}
+	r2 := e.record()
+	if r2.Success || r2.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("shielded error record = %+v, want failed 429", r2)
+	}
+}
+
+func TestWebSocketStatusCodeAliasesAndNestedErrorHeaders(t *testing.T) {
+	e := newWSEnv(t)
+	obs := &fakeQuotaObserver{}
+	e.gw.d.Quota = obs
+	e.gen.accountTypes[len(e.gen.accountTypes)-1].Type.Quota = &manifest.AccountQuota{Headers: []manifest.QuotaHeader{{
+		WindowMinutes: "x-codex-primary-window-minutes", Utilization: "x-codex-primary-used-percent"}}}
+	c := e.mustDial()
+	c.send(create(wsModel, "ok"))
+	c.until("response.completed")
+	e.record()
+
+	cases := []struct {
+		input       string
+		terminal    string
+		wantHeaders map[string]string
+	}{
+		{
+			input:    "failed-status-code-nested",
+			terminal: "response.failed",
+			wantHeaders: map[string]string{
+				"x-codex-primary-used-percent":   "95.0",
+				"x-codex-primary-window-minutes": "300",
+			},
+		},
+		{
+			input:    "failed-status-code-top",
+			terminal: "response.failed",
+		},
+		{
+			input:    "error-status-code-top",
+			terminal: "error",
+		},
+		{
+			input:    "error-status-code-nested",
+			terminal: "error",
+			wantHeaders: map[string]string{
+				"x-codex-primary-used-percent":   "100.0",
+				"x-codex-primary-window-minutes": "300",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		e.wsPlat.mu.Lock()
+		prevClassifyCount := len(e.wsPlat.classify)
+		e.wsPlat.mu.Unlock()
+		prevQuotaCount := len(obs.calls)
+
+		c.send(create(wsModel, tc.input))
+		c.until(tc.terminal)
+		r := e.record()
+		if r.Success || r.StatusCode != http.StatusTooManyRequests {
+			t.Fatalf("%s: record = %+v, want failed StatusCode=429 (not 502)", tc.input, r)
+		}
+
+		e.wsPlat.mu.Lock()
+		if len(e.wsPlat.classify) != prevClassifyCount+1 {
+			n := len(e.wsPlat.classify)
+			e.wsPlat.mu.Unlock()
+			t.Fatalf("%s: ClassifyError call count = %d, want %d", tc.input, n, prevClassifyCount+1)
+		}
+		clsReq := e.wsPlat.classify[len(e.wsPlat.classify)-1]
+		e.wsPlat.mu.Unlock()
+
+		if clsReq.GetStatus() != http.StatusTooManyRequests {
+			t.Fatalf("%s: ClassifyError status = %d, want 429", tc.input, clsReq.GetStatus())
+		}
+		if len(tc.wantHeaders) > 0 {
+			if !reflect.DeepEqual(clsReq.GetHeaders(), tc.wantHeaders) {
+				t.Fatalf("%s: ClassifyError headers = %v, want %v", tc.input, clsReq.GetHeaders(), tc.wantHeaders)
+			}
+			if len(obs.calls) != prevQuotaCount+1 || obs.calls[prevQuotaCount] != (quotaCall{11, 1, http.StatusTooManyRequests}) {
+				t.Fatalf("%s: quota observer calls = %+v, want new 429 call", tc.input, obs.calls)
+			}
+		}
+	}
 }

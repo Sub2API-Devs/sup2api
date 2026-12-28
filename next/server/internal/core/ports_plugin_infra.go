@@ -350,6 +350,16 @@ type PluginAccountRequester interface {
 	SendPluginAccountRequest(ctx context.Context, pluginKey string, m *manifest.Manifest, in *pluginv1.SendAccountRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
 }
 
+// PluginRequester (owner: account, optional on the PluginAccountReader)
+// serves HostService.SendPluginRequest: one HTTP request a plugin sends
+// directly (behind netguard, without redirects) to an upstream address
+// configured in its own ui.settings.upstreamFields (configJSON), without an
+// account or execution token. A transport failure comes back in
+// transport_error with status 0. Audited when background is false.
+type PluginRequester interface {
+	SendPluginRequest(ctx context.Context, pluginKey string, m *manifest.Manifest, configJSON string, in *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
+}
+
 // AccountProber (owner: account, optional on the PluginAccountReader) serves
 // the account probe calls of HostService for a plugin holding the
 // "accounts.probe" grant, which the caller has checked (CONTRACTS §163). It
@@ -402,6 +412,28 @@ type PluginQuotaRefresher interface {
 // not an error: it is the answer's transport_error with status 0.
 type ProxyTicketFetcher interface {
 	FetchWithProxyTicket(ctx context.Context, pluginKey string, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error)
+}
+
+// ProxyTicketResolver (owner: account, optional on the PluginAccountReader)
+// serves HostService.ResolveProxyTicket for a console route call of a plugin
+// declaring ui.settings.upstreamFields: opens the proxy ticket issued to the
+// caller of ctx for pluginKey, verifies live permissions and proxy status,
+// audits the resolution when a proxy is handed out, and returns the resolved
+// AccountProxy (nil when direct or proxyTicket is empty).
+type ProxyTicketResolver interface {
+	ResolveProxyTicket(ctx context.Context, pluginKey string, proxyTicket string) (*pluginv1.AccountProxy, error)
+}
+
+// PluginRouteFetcher (owner: account, optional on the PluginAccountReader)
+// serves direct fetches of a plugin's console route calls (HostService.
+// ExecuteHTTP without a proxy ticket) when the target host is one of the
+// plugin's configured ui.settings.upstreamFields addresses. The caller has
+// checked the execution token, the URL's host and plugin network access; the
+// fetch goes out directly behind the SSRF guard, without redirects and without
+// a timeout of its own (the route call bounds it). A transport failure is not
+// an error: it is the answer's transport_error with status 0.
+type PluginRouteFetcher interface {
+	FetchDirectPluginRoute(ctx context.Context, pluginKey string, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error)
 }
 
 // StickyClearRequest selects the sticky session bindings HostService.

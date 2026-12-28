@@ -133,7 +133,7 @@ func TestAC40_ImageGeneration(t *testing.T) {
 	// A type with an endpoint subset on openai without the image endpoints,
 	// which no conversion reaches from its protocols either, does not serve
 	// them: an Azure deployment (chat, embeddings). Codex accounts serve
-	// them through the conversion to Responses (AC42).
+	// them natively through codex-hub (AC42).
 	t.Run("azure_deployment not served", func(t *testing.T) {
 		e := e.With(t)
 		tn, k := e.imageTenant(admin, "azure_deployment", AccountSpec{PluginKey: AzurePlugin, Type: AzureDeploymentType, Settings: map[string]any{"api_version": azureAPIVersion}})
@@ -167,6 +167,7 @@ func (e *Env) imageTenant(admin *Session, name string, spec AccountSpec) (*Tenan
 	k := fmt.Sprintf("sk-img-%s-%d", e.RunID, nextSeq())
 	switch spec.PluginKey {
 	case "codex":
+		e.ensureCodexHubSettings(admin)
 		spec.Credentials = codexCreds(k)
 	default:
 		spec.APIKey = k

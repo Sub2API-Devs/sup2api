@@ -340,7 +340,7 @@ fn strip_rules_cover_all_item_categories_accurately() {
     let doc_amsg: Value = serde_json::from_slice(&out_amsg).unwrap();
     let arr_amsg = doc_amsg["input"].as_array().unwrap();
     assert_eq!(arr_amsg.len(), 1);
-    assert_eq!(arr_amsg[0]["id"], "amsg_with_env");
+    assert!(arr_amsg[0].get("id").is_none());
     assert_eq!(arr_amsg[0]["author"], "/root");
     assert_eq!(arr_amsg[0]["content"].as_array().unwrap().len(), 1);
     assert_eq!(arr_amsg[0]["content"][0]["type"], "input_text");
@@ -489,7 +489,7 @@ fn strip_rules_cover_all_item_categories_accurately() {
     let arr_misc = doc_misc["input"].as_array().unwrap();
     assert_eq!(arr_misc.len(), 3);
     assert_eq!(arr_misc[0]["id"], "cmp_plain");
-    assert_eq!(arr_misc[1]["id"], "msg_asst");
+    assert!(arr_misc[1].get("id").is_none());
     assert!(arr_misc[1].get("encrypted_content").is_none());
     assert_eq!(arr_misc[1]["content"][0]["text"], "hi");
     assert_eq!(arr_misc[2]["id"], "ws_1");
@@ -514,7 +514,7 @@ fn strip_preserves_untouched_bytes_big_integers_and_floats_verbatim() {
     assert_eq!(stripped_items, 1);
     let targeted_str = std::str::from_utf8(&targeted_bytes).unwrap();
     let expected_targeted = format!(
-        "{{\n  \"model\" : \"gpt-6.2-sol\",\n  \"temperature\": 0.7000,\n  \"huge_int\": 12345678901234567890123456789012345678901234567890,\n  \"sci_float\": 1.250e+20,\n  \"escaped\": \"\\u4e2d\\u6587\",\n  \"input\": [\n    {{\"type\":\"message\",\"id\":\"msg_u1\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"hello \\u4e16\\u754c\"}}],\"passthrough\":{{\"create_time\":1782907170.0,\"seq\":99999999999999999999999999999}}}},\n    {{\"type\":\"agent_message\",\"id\":\"amsg_target\",\"meta_float\":1782907199.500,\"content\":[{{\"type\":\"input_text\",\"text\":\"envelope\\n\"}}]}},\n    {{\"type\":\"function_call\",\"id\":\"fc_target\",\"call_id\":\"call_1\",\"name\":\"calc\",\"arguments\":\"{{\\\"cipher\\\":\\\"{FERNET_B}\\\",\\\"price\\\":19.900,\\\"big\\\":888888888888888888888888888888}}\",\"encrypted_function_args\":[\"cipher\"]}},\n    {{\"type\":\"agent_message\",\"id\":\"amsg_untouched\",\"content\":[{{\"type\":\"encrypted_content\",\"encrypted_content\":\"{FERNET_C}\"}}]}}\n  ],\n  \"store\" : false\n}}"
+        "{{\n  \"model\" : \"gpt-6.2-sol\",\n  \"temperature\": 0.7000,\n  \"huge_int\": 12345678901234567890123456789012345678901234567890,\n  \"sci_float\": 1.250e+20,\n  \"escaped\": \"\\u4e2d\\u6587\",\n  \"input\": [\n    {{\"type\":\"message\",\"id\":\"msg_u1\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"hello \\u4e16\\u754c\"}}],\"passthrough\":{{\"create_time\":1782907170.0,\"seq\":99999999999999999999999999999}}}},\n    {{\"type\":\"agent_message\",\"meta_float\":1782907199.500,\"content\":[{{\"type\":\"input_text\",\"text\":\"envelope\\n\"}}]}},\n    {{\"type\":\"function_call\",\"id\":\"fc_target\",\"call_id\":\"call_1\",\"name\":\"calc\",\"arguments\":\"{{\\\"cipher\\\":\\\"{FERNET_B}\\\",\\\"price\\\":19.900,\\\"big\\\":888888888888888888888888888888}}\",\"encrypted_function_args\":[\"cipher\"]}},\n    {{\"type\":\"agent_message\",\"id\":\"amsg_untouched\",\"content\":[{{\"type\":\"encrypted_content\",\"encrypted_content\":\"{FERNET_C}\"}}]}}\n  ],\n  \"store\" : false\n}}"
     );
     assert_eq!(targeted_str, expected_targeted);
 
@@ -1831,7 +1831,8 @@ fn function_call_agent_message_and_tool_output_strip_top_level_encrypted_content
     assert!(full_arr[1].get("encrypted_content").is_none());
     assert_eq!(full_arr[1]["arguments"], "{unparseable");
     assert_eq!(full_arr[1]["encrypted_function_args"], json!(["secret"]));
-    assert_eq!(full_arr[2]["id"], "amsg_top_with_plain");
+    assert!(full_arr[2].get("id").is_none());
+    assert_eq!(full_arr[2]["type"], "agent_message");
     assert!(full_arr[2].get("encrypted_content").is_none());
     assert_eq!(full_arr[3]["id"], "fco_top_only");
     assert!(full_arr[3].get("encrypted_content").is_none());
@@ -2431,4 +2432,194 @@ async fn rectify_preserves_400_set_cookie_strips_predecessor_response_ids_and_em
         connect_ms < 40 && ttft_ms < 40 && duration_ms >= 40,
         "connect_ms ({connect_ms}) and ttft_ms ({ttft_ms}) must reflect final retry attempt while duration_ms ({duration_ms}) spans overall request"
     );
+}
+
+#[test]
+fn agent_message_and_message_partial_content_strip_removes_id_and_slices_passthrough_arrays() {
+    use crate::scope::short_sha256_hex;
+
+    let digest_a = short_sha256_hex(FERNET_A.as_bytes());
+    let remembered_a: std::collections::HashSet<String> = [digest_a.clone()].into_iter().collect();
+
+    let req = json!({
+        "model": "gpt-6.3-astra",
+        "input": [
+            {
+                "type": "agent_message",
+                "id": "amsg_trusted_untouched",
+                "content": [
+                    {"type": "input_text", "text": "trusted plain"},
+                    {"type": "encrypted_content", "encrypted_content": FERNET_B}
+                ],
+                "internal_chat_message_metadata_passthrough": {
+                    "turn_id": "0196ed00-0000-7000-8000-000000000001",
+                    "content_item_kinds": ["multi_agent.inter_agent_message", "unknown"],
+                    "content_item_metadata": [{"seq": 0}, {"seq": 1}]
+                }
+            },
+            {
+                "type": "agent_message",
+                "id": "amsg_partial_aligned",
+                "content": [
+                    {"type": "input_text", "text": "head"},
+                    {"type": "encrypted_content", "encrypted_content": FERNET_A},
+                    {"type": "input_text", "text": "tail"}
+                ],
+                "internal_chat_message_metadata_passthrough": {
+                    "turn_id": "0196ed00-0000-7000-8000-000000000002",
+                    "content_item_kinds": ["multi_agent.inter_agent_message", "unknown", "user.text"],
+                    "content_item_metadata": [{"seq": 0}, {"seq": 1}, {"seq": 2}]
+                }
+            },
+            {
+                "type": "agent_message",
+                "id": "amsg_partial_mismatched",
+                "content": [
+                    {"type": "input_text", "text": "keep"},
+                    {"type": "encrypted_content", "encrypted_content": FERNET_A}
+                ],
+                "internal_chat_message_metadata_passthrough": {
+                    "turn_id": "0196ed00-0000-7000-8000-000000000003",
+                    "content_item_kinds": ["k0", "k1", "k2"],
+                    "content_item_metadata": [{"only": 0}]
+                }
+            },
+            {
+                "type": "message",
+                "id": "msg_user_partial",
+                "role": "user",
+                "content": [
+                    {"type": "encrypted_content", "encrypted_content": FERNET_A},
+                    {"type": "input_text", "text": "surviving user text"}
+                ],
+                "internal_chat_message_metadata_passthrough": {
+                    "turn_id": "0196ed00-0000-7000-8000-000000000004",
+                    "content_item_kinds": ["unknown", "user.text"],
+                    "content_item_metadata": [{"drop": true}, {"keep": true}]
+                }
+            },
+            {
+                "id": "msg_untyped_partial",
+                "role": "assistant",
+                "content": [
+                    {"type": "output_text", "text": "assistant reply"},
+                    {"type": "encrypted_content", "encrypted_content": FERNET_A}
+                ],
+                "internal_chat_message_metadata_passthrough": {
+                    "content_item_kinds": ["assistant.text", "unknown", "extra_mismatch"]
+                }
+            },
+            {
+                "type": "message",
+                "id": "msg_emptied_delete",
+                "role": "assistant",
+                "content": [
+                    {"type": "encrypted_content", "encrypted_content": FERNET_A}
+                ]
+            },
+            {
+                "id": "msg_untyped_emptied_delete",
+                "role": "assistant",
+                "content": [
+                    {"type": "encrypted_content", "encrypted_content": FERNET_A}
+                ]
+            },
+            {
+                "type": "message",
+                "id": "msg_kept_via_trusted_top_enc",
+                "role": "assistant",
+                "encrypted_content": FERNET_B,
+                "content": [
+                    {"type": "encrypted_content", "encrypted_content": FERNET_A}
+                ]
+            }
+        ]
+    });
+
+    let raw = serde_json::to_vec(&req).unwrap();
+    let StripOutcome::Stripped {
+        body: out,
+        stripped_items,
+        digests,
+    } = strip_encrypted_content(&raw, StripScope::Remembered(&remembered_a))
+    else {
+        panic!("expected Remembered strip");
+    };
+    assert_eq!(stripped_items, 7);
+    assert_eq!(digests, vec![digest_a]);
+
+    let doc: Value = serde_json::from_slice(&out).unwrap();
+    let items = doc["input"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        6,
+        "2 emptied message items must be deleted: {items:?}"
+    );
+
+    // [0] Trusted `agent_message` kept intact including outer `id` and 2-element passthrough arrays.
+    assert_eq!(items[0]["id"], "amsg_trusted_untouched");
+    assert_eq!(items[0]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        items[0]["internal_chat_message_metadata_passthrough"]["content_item_kinds"],
+        json!(["multi_agent.inter_agent_message", "unknown"])
+    );
+
+    // [1] Partially stripped `agent_message`: outer `id` deleted, middle index 1 sliced out of both passthrough arrays.
+    assert!(items[1].get("id").is_none());
+    assert_eq!(
+        items[1]["content"],
+        json!([
+            {"type": "input_text", "text": "head"},
+            {"type": "input_text", "text": "tail"}
+        ])
+    );
+    assert_eq!(
+        items[1]["internal_chat_message_metadata_passthrough"],
+        json!({
+            "turn_id": "0196ed00-0000-7000-8000-000000000002",
+            "content_item_kinds": ["multi_agent.inter_agent_message", "user.text"],
+            "content_item_metadata": [{"seq": 0}, {"seq": 2}]
+        })
+    );
+
+    // [2] Mismatched passthrough array lengths removed while `turn_id` is preserved.
+    assert!(items[2].get("id").is_none());
+    assert_eq!(
+        items[2]["internal_chat_message_metadata_passthrough"],
+        json!({
+            "turn_id": "0196ed00-0000-7000-8000-000000000003"
+        })
+    );
+
+    // [3] `type == "message"` partial strip: outer `id` deleted, index 0 sliced out of passthrough arrays.
+    assert!(items[3].get("id").is_none());
+    assert_eq!(
+        items[3]["content"],
+        json!([{"type": "input_text", "text": "surviving user text"}])
+    );
+    assert_eq!(
+        items[3]["internal_chat_message_metadata_passthrough"],
+        json!({
+            "turn_id": "0196ed00-0000-7000-8000-000000000004",
+            "content_item_kinds": ["user.text"],
+            "content_item_metadata": [{"keep": true}]
+        })
+    );
+
+    // [4] Untyped message (`role` present, `type` omitted) with only a mismatched `content_item_kinds`:
+    //     outer `id` deleted, encrypted part stripped, and emptied passthrough object removed.
+    assert!(items[4].get("id").is_none());
+    assert_eq!(
+        items[4]["content"],
+        json!([{"type": "output_text", "text": "assistant reply"}])
+    );
+    assert!(items[4]
+        .get("internal_chat_message_metadata_passthrough")
+        .is_none());
+
+    // [5] `message` with emptied `content[]` BUT remaining trusted top-level `encrypted_content`:
+    //     kept alive with `content: []`, outer `id` deleted, and trusted `encrypted_content` intact.
+    assert!(items[5].get("id").is_none());
+    assert_eq!(items[5]["encrypted_content"], FERNET_B);
+    assert_eq!(items[5]["content"], json!([]));
 }

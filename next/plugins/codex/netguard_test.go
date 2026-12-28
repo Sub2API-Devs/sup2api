@@ -14,7 +14,7 @@ import (
 // TestNoDirectNetworkOrTLS verifies via Go AST inspection that non-test plugin
 // source files never import crypto/tls, websocket libraries, or construct
 // direct net/http clients/transports or net dialers/listeners/resolvers.
-// All outbound traffic must traverse HostService + sub2api-codex-cli UDS.
+// All outbound traffic must traverse HostService (RelayUpstream, ExecuteHTTP, SendAccountRequest).
 func TestNoDirectNetworkOrTLS(t *testing.T) {
 	forbiddenImports := map[string]bool{
 		"os/exec":                      true,
@@ -62,10 +62,7 @@ func TestNoDirectNetworkOrTLS(t *testing.T) {
 		rel := filepath.ToSlash(path)
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "node_modules", "ui", "runtimes":
-				return filepath.SkipDir
-			}
-			if rel == "cmd/codex-freeze-agent" || strings.HasPrefix(rel, "cmd/codex-freeze-agent/") {
+			case ".git", "node_modules", "ui", "runtimes", "codex-hub":
 				return filepath.SkipDir
 			}
 			return nil
@@ -89,7 +86,7 @@ func TestNoDirectNetworkOrTLS(t *testing.T) {
 			}
 			if forbiddenImports[impPath] {
 				pos := fset.Position(imp.Pos())
-				t.Errorf("%s:%d: forbidden import %q (all outbound traffic must use sub2api-codex-cli)", rel, pos.Line, impPath)
+				t.Errorf("%s:%d: forbidden import %q (all outbound traffic must traverse HostService)", rel, pos.Line, impPath)
 			}
 			alias := ""
 			if imp.Name != nil {

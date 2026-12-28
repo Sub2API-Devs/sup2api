@@ -8668,8 +8668,8 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 ### 117.2 交给插件：路由调用的取回
 
 - `HTTPRequest.execution_token`（字段 10）：核心给每个**有登录用户**的插件路由调用（`scope` 为 `admin` / `user`）登记一个调用范围（与 `Execute`、`Monitor` 的执行令牌同一套），调用返回即失效。公开路由和 Webhook 没有。SDK 把它绑在路由处理函数的 context 上，`pluginsdk.Fetch` 在路由里可用。
-- `ExecutionHTTPRequest.proxy_ticket`（字段 7）：路由调用里的取回**必须**带票据，`Execute`、`Monitor` 里的取回**不能**带（它们走账号自己的代理）；不符 `PERMISSION_DENIED`。路由调用里不能中继（`RelayUpstream` 仍只属于 `Execute`）。
-- 主机：与取回相同的规则 `core.CheckPluginUpstream`（§112.17）（`grpcruntime.requireFetchHost`）。路由调用没有账号，所以只能到清单 `externalServices` 之一或其子域，还要过管理员的插件联网设置（§113.3），否则 `PERMISSION_DENIED`。
+- `ExecutionHTTPRequest.proxy_ticket`（字段 7）：需要经账号表单所选代理发出的路由取回必须携带票据；核心 0.3.31 起，已登录路由调用里的取回若不带 `proxy_ticket`，**仅允许**访问清单 `ui.settings.upstreamFields` 解析出的插件设置上游主机（**不放行 `externalServices`**；访问 `externalServices` 主机的路由取回仍必须带 `proxy_ticket`，否则 `PERMISSION_DENIED`），由核心按直连发出（`core.PluginRouteFetcher.FetchDirectPluginRoute`，见 §177.2）。`Execute`、`Monitor` 里的取回**不能**带票据（它们走账号自己的代理）；不符 `PERMISSION_DENIED`。路由调用里不能中继（`RelayUpstream` 仍只属于 `Execute`）。
+- 主机：先经与取回相同的规则 `core.CheckPluginUpstreamWithSettings`（§112.17、§177.1）（`grpcruntime.requireFetchHost`）及管理员插件联网设置（§113.3）校验，再由 `grpcruntime.requireFetchTicket` 区分票据：带 `proxy_ticket` 的路由取回可访问清单 `externalServices` 之一（含子域）或 `ui.settings.upstreamFields` 主机（只比主机名，不含子域）；不带 `proxy_ticket` 的路由取回仅可访问 `ui.settings.upstreamFields` 主机（只比主机名，不含子域），否则一律 `PERMISSION_DENIED`。
 - 控制台把票据来源交给插件的原生界面（§23.5 的 `proxyTicket`）。插件界面**每次**调用自己的授权路由（开始、每次轮询、换令牌、粘贴回调）之前都按表单当前的代理选择现取一张票据，放进请求体（约定字段名 `proxy_ticket`）；插件用**这次调用**带来的票据发这次调用里的取回（`pluginsdk.RouteProxyTicket` 读字段，缺了 400 `fields[{proxy_ticket, required}]`），不把票据存进授权会话沿用。所以授权开始后管理员改了代理，不用重新授权，后续每个请求都从新选的代理发出（2026-11-19，所有者：“代理修改了，后面的请求都用新的代理走就行了呀，重新授权干嘛呢？”）。界面不监听代理是否变化，每次都取新的。界面取了票据之后、这次调用的请求发出之前管理员又改了选择，这一次仍按取票据时的选择发出，下一次调用才用新的。
 - 核心拒绝发送（117.3 的 `PERMISSION_DENIED`、`INVALID_ARGUMENT` 等 RPC 错误）时请求没有发出，插件**不结束**授权会话（设备码、授权码都没用掉）：管理员把表单的代理改好后，下一次调用带着新票据就能继续。上游的回答（设备码过期、授权码无效等）照插件原来的规则处理。codex 回 400 `proxy_refused`（开始、换令牌）或轮询 `pending` 带拒绝原因，会话保留；设备码界面把原因显示为提示并照常轮询，表单代理要不到票据时同样显示原因、继续轮询（PLUGIN-CODEX.md 第 19 节）。
 
@@ -10142,7 +10142,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 核心：`account/quota_event_test.go`（事件窗口进入写入器、无可用窗口不写）；`gateway/quota_event_test.go`（只有匹配的类型交给观察者；WebSocket 轮内的用量事件被采样、原样转给客户端、不冷却不禁用，没有事件的轮不采样）；`gateway/websocket_reconnect_test.go`（上游发 `websocket_connection_limit_reached` 后关闭：错误事件原样到达客户端，客户端连接不断，下一轮新握手，没有重发；轮内上游断开：502 错误事件，下一轮重新建连）。
 - codex：`manifest_test.go`（两个类型声明相同的 `events`；声明读官方事件得到 `7d` / `5h`）。
 
-## 143. 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`）与 `codex` 0.3.1 全链路对齐及反关联加固（2026-11-30；核心 0.1.321 + codex 0.3.1 + sub2api-codex-cli，0.3.0 为中间包不上线；无迁移，可滚动；清单 `hostCompat: ">=0.1.321 <0.2.0"`；改契约：`plugin.proto` 加 `InitHostResponse.upstream_transport`，宿主权限加 `exec` 与 `net.direct`，`internal/core` 加 `core.PluginEgress`、`core.UpstreamTransportRegistry`、`Egress.AccountID`、`ProxyRef.AllowPrivate`，代理协议加一等 `socks5h`）
+## 143. 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`）与 `codex` 0.3.1 全链路对齐及反关联加固（2026-11-30；核心 0.1.321 + codex 0.3.1 + sub2api-codex-cli，0.3.0 为中间包不上线；无迁移，可滚动；清单 `hostCompat: ">=0.1.321 <0.2.0"`；改契约：`plugin.proto` 加 `InitHostResponse.upstream_transport`，宿主权限加 `exec` 与 `net.direct`，`internal/core` 加 `core.PluginEgress`、`core.UpstreamTransportRegistry`、`Egress.AccountID`、`ProxyRef.AllowPrivate`，代理协议加一等 `socks5h`；**注：`codex` 0.9.0 起已解耦为外部独立服务 `codex-hub` + 瘦身适配插件，不再在 `codex` 插件包内携带 `sub2api-codex-cli` 或申请 `exec` / `net.direct`，见 §177.3；本节通用传输桥机制对 `grok_build` 等插件保持现行有效**）
 
 ### 143.1 通用插件自定义上游传输机制与一等 `socks5h` 代理协议（核心与厂商完全解耦）
 
@@ -10959,9 +10959,9 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 ### 157.1 能力位
 
 - `UpstreamTransport.websocket = 5`（`bool`）：辅助进程实现了下面的 `GET /ws`，InitHost 时上报的初值。SDK：`clibridge.Config{WebSocket: true}`，或 `cfg.WithWebSocket()`（返回打开它的副本）；`Start` 把它原样写进上报的 `UpstreamTransport`。辅助进程与插件同包发布，没有单独的版本协商。
-- **运行时开关 `ConfigureResponse.upstream_websocket`**（`optional bool`）：插件设置在 InitHost 之后才经 `Configure` 下发，运行时改设置也只触发 `Configure`，所以“原生 WebSocket”这类开关在这里生效。规则：核心每次**接受**的 `Configure`（启动时的和改设置触发的都算；被拒的不算）之后刷新这个插件进程所注册传输桥的位：填了就以它为准，没填就回到 InitHost 时 `UpstreamTransport.websocket` 的值。
-  - SDK：插件在 `Configurer.Configure` 里调 `(*clibridge.Bridge).SetWebSocket(on bool)`；SDK 运行时在每次接受的 `Configure` 回答里自动带上插件 `UpstreamTransport()` 当时的 `websocket` 位（任何实现 `pluginsdk.UpstreamTransportProvider` 的插件都一样）。没有传输桥的插件不带这个字段。
-  - 核心：`RegisterUpstreamTransport` 返回 `core.UpstreamTransportHandle`（`SetWebSocket`、`Unregister`），`grpcruntime` 在 `configure` 成功后调 `SetWebSocket`。
+- **运行时开关 `ConfigureResponse.upstream_websocket`**（`optional bool`）：插件设置在 InitHost 之后才经 `Configure` 下发，运行时改设置也只触发 `Configure`，所以“原生 WebSocket”这类开关在这里生效。规则：核心每次**接受**的 `Configure`（启动时的和改设置触发的都算；被拒的不算）之后刷新这个插件进程（及所注册传输桥，若有）的位：填了就以它为准，没填时有传输桥的进程回到 InitHost 时 `UpstreamTransport.websocket` 的值、无传输桥的进程回到 `true`。
+  - SDK：有本地传输桥的插件在 `Configurer.Configure` 里调 `(*clibridge.Bridge).SetWebSocket(on bool)`，SDK 运行时在每次接受的 `Configure` 回答里自动带上插件 `UpstreamTransport()` 当时的 `websocket` 位（任何实现 `pluginsdk.UpstreamTransportProvider` 的插件都一样）；核心 0.3.31 起（§177.2），无本地传输桥但需动态开关原生 WebSocket 的平台插件可实现 `pluginsdk.UpstreamWebSocketReporter`（`UpstreamWebSocket() bool`），SDK 同样在每次接受的 `Configure` 回答里带上该布尔值。两者都未实现的插件不带这个字段。
+  - 核心：`RegisterUpstreamTransport` 返回 `core.UpstreamTransportHandle`（`SetWebSocket`、`Unregister`）；`grpcruntime` 在每个插件进程 `proc` 上维护原子开关 `upstreamWS`，在 `configure` 成功后始终更新 `proc.upstreamWS`（若注册了传输桥，同时调 `transport.SetWebSocket`）。
 - 核心按插件 id 记住当前生效的端点（§143.1 的栈顶）是否带这个位（初值来自 InitHost，之后按上一条刷新）。
 - 没有带这个位的传输桥收到 WebSocket 升级请求时，`RoundTrip` 直接报错（`does not serve websocket upgrades`），不会改走直连，也不会发给 `/http`。
 
@@ -11002,7 +11002,7 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 
 ### 157.5 原生 WebSocket 的运行时判断
 
-- `core.ServesNatively(b, ep)` 对 WebSocket 端点的判断从“清单有 `platform.websocket.v1`”改为“有这个能力**并且**此刻能拨出上游 WebSocket”：`b.Client` 实现了 `core.UpstreamWebSocketer` 时问它的 `UpstreamWebSocket()`。`grpcruntime` 的平台适配器实现它：插件没有、也不要求传输桥时为真（核心直连拨号，openai、sub2api、newapi 等照旧）；有或要求传输桥时，只有当前生效的端点带 `websocket` 位才为真。
+- `core.ServesNatively(b, ep)` 对 WebSocket 端点的判断从“清单有 `platform.websocket.v1`”改为“有这个能力**并且**此刻能拨出上游 WebSocket”：`b.Client` 实现了 `core.UpstreamWebSocketer` 时问它的 `UpstreamWebSocket()`。`grpcruntime` 的平台适配器通过 `Instance.upstreamWebSocket()` 实现它：若当前活跃进程通过 `ConfigureResponse.upstream_websocket` 上报了 `false`（含无传输桥但实现 `pluginsdk.UpstreamWebSocketReporter` 的插件，§177.2），直接为否；否则插件没有、也不要求传输桥时为真（核心直连拨号，openai、sub2api、newapi 等照旧），有或要求传输桥时只有当前生效的端点带 `websocket` 位才为真。
 - 判断为否时，这个账号类型的 WS 端点按 §154.3 经 HTTP 桥服务。所以辅助进程不支持、插件开关关掉、插件重启期间都自动回到 HTTP 桥；路由和 `GET /account-types` 端点的 `via` 按同一判断随时变化。
 - **“声明”是静态的**：类型是否声明这个协议只看清单（`core.DeclaresProtocol`，加上插件有 `platform.websocket.v1`，`core.BuildsNatively`），与此刻能否拨号无关。所以 `core.CrossProtocol` 对它为否：
   - 保存账号时 `protocols` 照常可以含 WS（不报 `cross_platform`），`extra_protocols` 里新加它照旧报 `native`；
@@ -11019,9 +11019,10 @@ Unix 套接字连不上（辅助进程正在重启）时，核心按 `/http` 的
 - 原生会话（不是 HTTP 桥）有打开的上游连接时，客户端发来的这类消息（合法 JSON 对象、`type` 在列表里）**原样**写进上游连接：不过钩子、不计费、不记使用记录，一轮进行中也照写（不再回 409 `response_in_progress`）。上游对它的回答（如 `response.interrupt.accepted`）和别的事件一样转给客户端，一轮照常以终止事件结束。
 - 没有上游连接、或是 HTTP 桥会话时，行为不变（不是 `response.create` 的消息回 400；轮中回 409）。
 
-### 157.7 401 后丢弃上游连接
+### 157.7 401 后丢弃上游连接与流内错误事件状态码/头提取
 
-原生会话一轮里收到带 `status: 401` 的 `error` 事件时，这一轮照常结束、记录、交给 `ClassifyError`，然后丢掉上游连接（`dropUpstream`）；下一轮像首轮一样重新连接（凭证续期后重试，§141.2），不再在旧令牌的连接上继续发。
+- 原生会话一轮里收到 401 的 `error` 或 `response.failed` 事件时，这一轮照常结束、记录、交给 `ClassifyError`，然后丢掉上游连接（`dropUpstream`）；下一轮像首轮一样重新连接（凭证续期后重试，§141.2），不再在旧令牌的连接上继续发。
+- 核心网关 `wsSession.observe` 统一按 `status`、`status_code`、`error.status`、`error.status_code`、`response.error.status`、`response.error.status_code` 提取 `response.failed`（`responseFailedClassifyStatus`）与 `error`（`errorEventClassifyStatus`）事件的状态码（数值状态码缺失或 `< 400` 时，命中 `codex_hub_rate_limit_shield` 或限流 `code`/`type` 统一归为 `429`；两条分支均尊重 `ClassifyErrorResponse.PluginStatus >= 400` 覆盖），并按 `"headers"`、`"error.headers"`、`"response.headers"` 依次提取错误响应头用于 `observeQuota` 与 `ClassifyError`。
 
 ### 157.8 账号协议规则放宽两处（老账号不迁移数据）
 
@@ -11783,7 +11784,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 `internal/site`：`site.go`（设置行、缓存、路由、名称、保存）、`logo.go`（上传、类型识别、图片接口）、`svg.go`（SVG 检查）。测试 `validate_test.go`（名称各情形、各图片类型的识别、SVG 的合法与各类拒绝用例、ETag 匹配）、`site_test.go`（数据库测试，`testutil.DB`：默认值、权限（未登录可读 `/site`、不能写，`settings:read` 只读）、保存名称与审计行、上传 PNG 与 SVG 及各响应头、304、旧 `v`、删除后 404、超过 1 MB 与请求体超限 413、两个节点共用数据库与内存总线时保存后缓存立即失效、别的 key 不失效、`settings.site` 失效）。
 
-## 172. `codex` 0.8.0 与 `sub2api-codex-cli` 0.179.0：全量官方客户端遥测复刻、多节点 Redis 状态同步与插件/CLI 职责解耦（2026-12-19，随核心 0.3.21 上线；无数据库迁移，可滚动；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.21 <0.4.0"`；改契约：`SendAccountRequestRequest.background`、`clibridge.Config.OnStdoutLine`）
+## 172. `codex` 0.8.0 与 `sub2api-codex-cli` 0.179.0：全量官方客户端遥测复刻、多节点 Redis 状态同步与插件/CLI 职责解耦（2026-12-19，随核心 0.3.21 上线；无数据库迁移，可滚动；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.21 <0.4.0"`；改契约：`SendAccountRequestRequest.background`、`clibridge.Config.OnStdoutLine`；**注：`codex` 0.9.0 起客户端模拟、令牌刷新与 `sub2api-codex-cli` 已整体迁入独立反代服务 `codex-hub`，见 §177.3**）
 
 ### 172.1 宿主与 SDK 增量扩展
 
@@ -11963,3 +11964,54 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - `account/protocols_test.go`：`TestAccountProtocolSwitch`（两个插件、两个字段名，快照、单账号、视图、统计一致）、`TestProtocolSwitchFollowsGeneration`（插件代际切换后快照立即按新声明判断）。
 - `gateway/protocol_switch_test.go`：读四个插件的真实清单，断言计数跳过、全关时 404、Messages 不变、Gemini 计数的去向。
 - 四个插件的 `credentials_test.go`（`apikeytest.Form.Switches`）、`conformance_test.go`（账号带 `count_tokens: false`）、`forms.spec.ts`。
+
+## 177. 插件设置级上游主机白名单（`ui.settings.upstreamFields`）、生命周期直连请求、代理票据解析与 `codex` 0.9.5 / `codex-hub` Remote-SSOT 解耦（2026-12-28；核心 0.3.31 + `codex` 0.9.5 + `codex-hub`；无核心数据库迁移，可滚动；插件协议 4、Host API 11 不变，`codex` `hostCompat: ">=0.3.31 <0.4.0"`）
+
+### 177.1 清单 `ui.settings.upstreamFields` 与 `CheckPluginUpstreamWithSettings`
+
+- **清单字段**：`manifest.Form.UpstreamFields []string`（仅用于 `manifest.UI.Settings *Form`，JSON `ui.settings.upstreamFields`），声明插件全局设置（`plugins.config_enc` / 运行时 `config_json`）中由管理员填写的上游服务地址顶层字段名列表。
+- **清单校验**（`sdk/manifest/check/validate.go` 的 `(*validator).formUpstreamFields` 与 `(*validator).upstreamFieldNames`）：
+  1. 仅允许声明在 `ui.settings` 上，出现在账号类型表单等其他 `Form` 上报 `unsupported`；
+  2. 每项必须是非空、去首尾空白且不含 `/` 的顶层键名（空白报 `required`，带首尾空白或 `/` 报 `invalid`），不得重复（`duplicate`）；
+  3. 当 `len(ui.settings.upstreamFields) > 0` 时，任一项**不得与 `ui.settings.secrets` 重叠**（按 `manifest.SecretPath` 提取顶层键名比对，覆盖同键、嵌套 JSON Pointer 与 `~0`/`~1` 转义键；重叠项在 `ui.settings.upstreamFields[i]` 上报 `conflict`：密钥字段不得声明为明文上游 URL 字段）；
+  4. 当 `len(ui.settings.upstreamFields) > 0` 时，清单 `hostCompat` **必须要求核心版本 `>= 0.3.31`**（允许任意 `< 0.3.31` 正式版核心的约束在 `hostCompat` 上报 `incompatible`，离线打包 `Tooling: true` 与宿主安装期校验一致生效；空切片 `[]` 不受此下限限制）。
+- **主机匹配规则**（`manifest.Manifest.UpstreamHostAllowedWithSettings`、`manifest.Manifest.SettingsAddressHosts`、`core.CheckPluginUpstreamWithSettings`）：
+  - 与账号类型 `upstreamFields` 同一套主机提取逻辑：支持完整 `http(s)://host[:port][/path]` URL 以及裸 `host[:port]`、`IPv4:port`、`[IPv6]:port`（仅比较规范化主机名，不比较端口、**不含子域**）。
+  - 核心所有替插件发出的请求路径——网关中继（`RelayUpstream` / WebSocket `Dial`）、执行期与路由期取回（`Fetch`）、账号外请求（`SendAccountRequest`）、配额查询（`Quota`）、凭证续期（`Refresh`）、余额查询（`Balance`）、账号测试（`Test`）与拉取模型列表（`Models`）——统一读取当前插件已保存的设置快照并调用 `core.CheckPluginUpstreamWithSettings`，允许目标主机命中 `externalServices`（含子域）、账号 `upstreamFields`（精确主机）或插件设置 `ui.settings.upstreamFields`（精确主机），随后继续执行管理员插件联网名单 `core.CheckPluginNetwork`（§113.3）与 SSRF 检查（§43.4）。
+
+### 177.2 `SendPluginRequest`、`ResolveProxyTicket`、无票据直连路由取回、纯设置级上游直连出口与 `UpstreamWebSocketReporter`
+
+- **插件生命周期直连设置级上游请求（`HostService.SendPluginRequest` / `pluginsdk.SendPluginRequest`）**：
+  - 声明了 `ui.settings.upstreamFields` 的插件可在**任意生命周期钩子与请求上下文**（`Init`、`Configure`、`OnEvents`、`HandleHTTP` 等，无需路由 `execution_token` 或关联单个账号）调用 `pluginsdk.SendPluginRequest(ctx, h, &pluginv1.SendPluginRequestRequest{Method, Url, Headers, Body, Background})`。
+  - 核心 `grpcruntime` 在调用插件 `Configure` RPC 前先将新 `configJSON` 原子更新至实例运行时快照，使插件在 `Configure` 内调用 `SendPluginRequest` 时立即可见最新 `ui.settings.upstreamFields` 地址；`core.PluginSettingsRequester.SendPluginRequest`（`server/internal/account/plugins.go`）强制执行 `core.CheckPluginSettingsUpstream`（**仅放行 `ui.settings.upstreamFields` 解析出的精确主机，绝不放行 `externalServices` 或账号 `upstreamFields`**）与直连 SSRF 检查 `netguard.CheckURLVia`，**始终直连发出（不走任何账号代理、不跟随重定向、受 `refreshTimeout` 约束）**；`in.Background == false` 时写审计 `AuditPluginSettingsRequest`（`via: "host.SendPluginRequest"`），后台定时/轮询同步设 `Background: true` 免写高频审计日志。
+- **控制台路由代理票据解析（`HostService.ResolveProxyTicket` / `pluginsdk.ResolveProxyTicket`）**：
+  - 声明了 `ui.settings.upstreamFields` 的插件在已登录控制台路由（`HandleHTTP`，持有存活的路由 `execution_token`）中可调用 `pluginsdk.ResolveProxyTicket(ctx, proxyTicket)`（`core.ProxyTicketResolver.ResolveProxyTicket`，`server/internal/account/proxyticket.go`）：校验调用者为在途登录控制台用户且票据属于本插件后，解封表单外层代理选择并返回 `*pluginv1.AccountProxy`（票据为空或选择“直连”时返回 `nil, nil`；非路由调用或未声明 `ui.settings.upstreamFields` 返回 `PERMISSION_DENIED`；解析非空代理时写审计 `via: "host.ResolveProxyTicket"`），供插件将外层表单代理格式化为 `proxy_url` 下发给外部 Hub 用于其对公网 OAuth 上游的请求，而插件自身发往外部 Hub 的管理调用走 `SendPluginRequest` 直连。
+- **纯 `ui.settings.upstreamFields` 平台插件的直连出口（`pluginUsesDirectSettingsEgress`）**：
+  - 当插件声明了非空 `ui.settings.upstreamFields`、且 `externalServices` 与所有 `accountTypes[].upstreamFields` 均为空时（即插件自身的所有网关转发、配额查询、账号测试均只发往插件设置级上游 `hub_base_url`），`account.Service.accountEgress` 即使在 `accounts.proxy_id != NULL` 时也强制使用直连 `core.Egress` 客户端（`Proxied: false`）连接 `hub_base_url`，避免 `sup2api -> hub_base_url` 的内网/回环流量被误送入账号住宅代理；同时传给插件的 gRPC `Account.Proxy` 仍原样填充该账号绑定的代理元数据，供插件通过事件同步给外部 Hub。
+- **无票据直连路由取回（`core.PluginRouteFetcher.FetchDirectPluginRoute`）**：
+  - 在 §117 代理票据机制之上，当已登录控制台路由（`scope` 为 `admin` 或 `user`，持有核心签发的路由 `execution_token`）调用 `pluginsdk.Fetch` 且 `proxy_ticket` 为空时：
+    1. `grpcruntime` 在 `ExecuteHTTP` 中先经 `requireFetchHost` 执行 `core.CheckPluginUpstreamWithSettings`，再由 `requireFetchTicket` 强制校验 `h.i.settingsAddressHost(host)` 为真——无票据路由取回**仅放行 `ui.settings.upstreamFields` 解析出的主机，绝不放行 `externalServices`**（访问 `externalServices` 的路由取回仍必须携带 `proxy_ticket`，否则返回 `PERMISSION_DENIED`），通过后由 `httpAdapter.fetchRoute` 调用 `core.PluginRouteFetcher.FetchDirectPluginRoute(ctx, pluginKey, in)`（由 `server/internal/account/proxyticket.go` 的 `(*account.Service).FetchDirectPluginRoute` 实现）；
+    2. `FetchDirectPluginRoute` 入口强制执行纵深防御校验 `uid, _ := core.UserID(ctx); uid > 0`（缺失或 `<= 0` 直接返回 `core.ErrPermissionDenied`，对齐 `FetchWithProxyTicket`；公开路由和 Webhook 无执行令牌亦不可调用）；
+    3. 经 `execRouteFetch` 在 `CheckURL` 内依次执行直连 SSRF 防护 `netguard.CheckURLVia`（遵循 `AllowPrivateUpstream`）与管理员插件联网黑/白名单 `core.CheckPluginNetwork`（纵深防御），不经账号表单代理、不跟随重定向、无独立超时地直接由核心 HTTP 客户端发出请求，原样返回状态码、响应头与响应体（传输错误写入 `transport_error`）。传入了非空 `proxy_ticket` 的调用仍完全走 §117.3 `FetchWithProxyTicket` 原路径。
+- **非传输桥平台插件的运行时 WebSocket 开关（`pluginsdk.UpstreamWebSocketReporter`）**：
+  - 声明了 `platform.websocket.v1` 但不带本地 CLI 传输桥（未实现 `UpstreamTransportProvider`）的平台插件（如 `codex` 0.9.5）可实现可选接口 `pluginsdk.UpstreamWebSocketReporter`（`UpstreamWebSocket() bool`，`sdk/pluginsdk/host.go`）；`pluginsdk` 在每次接受的 `Configure` 响应中将 `UpstreamWebSocket()` 写入 `ConfigureResponse.upstream_websocket`（`sdk/pluginsdk/serve.go`）。
+  - `grpcruntime` 在每个插件进程 `proc` 上维护 `upstreamWS atomic.Bool`（新进程与无桥 `InitHost` 默认 `true`，有桥进程默认 `InitHost` 的 `transportWS`），每次接受的 `Configure` 均刷新 `proc.upstreamWS`（有桥时同步调用 `transport.SetWebSocket`）；`platformAdapter.UpstreamWebSocket()` 调用 `Instance.upstreamWebSocket()`，先检查活跃进程的 `proc.upstreamWS`（为 `false` 时立即返回 `false`，网关 `core.ServesNatively` 按 §157.5 自动回退至 §154.3 核心 HTTP SSE 桥），再检查 `UpstreamTransports.UpstreamWebSocket(key)`。
+
+### 177.3 `codex` 0.9.5 瘦身适配插件与独立单实例服务 `codex-hub`（远端唯一权威配置源 Remote-SSOT、单客户端特征收敛与安全边界）
+
+- **架构解耦与单实例单客户端收敛定位**：原 `codex` 0.8.x 内置的 `codex-rs` `rust-v0.180.0` 线级协议伪装、双栈 TLS/HTTP2/HTTP1.1/WebSocket 传输桥监管（`sub2api-codex-cli 0.180.0`）、OpenAI OAuth/设备码换令牌与单飞续期、有界会话槽池（`SessionPoolSize`）/ 根轮次池（`TurnPoolSize`）、RFC 6265 Cookie 罐、同号实时密文归属环（`hotEnc` + `cli:enc:<acct>`）、周配额 `auto_reset` 唯一执行及后台 Statsig / OTLP / Analytics 遥测（含 `6h..10h` 非滑动驻留窗口）全部下沉至独立部署的**单实例（single-instance）**单客户端特征收敛反代服务 **`codex-hub`**（源码位于独立 Go 模块 `next/plugins/codex/codex-hub`，使用自有 PostgreSQL 16 行主键绑定 AES-256-GCM AAD 存储上游令牌与账号身份，使用 Valkey 默认 DB 1 持久化 KV、刷新/重置锁与 `SingletonLeaseGuard` 失主自围栏，**严禁多实例双活共享同一客户端身份**；CI `plugins` 任务通过 `GOWORK=off` 在真实 PostgreSQL 16 上门禁验证）。
+- **远端唯一权威配置源（Remote-SSOT）与本地极简配置存储**：
+  - `codex` 0.9.5 移除宿主权限 `exec`、`net.direct`、`broadcast` 以及 `externalServices`、账号级 `refresh` 声明与逐账号 `base_url` 覆盖（`accountTypes[].upstreamFields` 为 `[]`，订阅事件为 `["account.created", "account.updated", "account.status_changed", "account.deleted"]`）。
+  - **`codex-hub` 为全局 14 项运行参数、客户端身份、代理与单号自动化策略的唯一权威配置源（SSOT）**：**无启动期设置反向推送与全量账号对账覆写**——`Plugin.Init` 与 `Plugin.Configure` 仅执行**只读拉取**（同步调用 `GET <hub_base_url>/api/v1/settings` 刷新 15s TTL 单飞内存缓存 `remoteSettings`，并按需由 `POST <hub_base_url>/api/v1/accounts/summaries` 同步单号自动化策略快照；`UpstreamWebSocket()`、`GET /agent/default`、`GET /automation/defaults` 统一读取 `EffectiveRemoteSettings()`）；`POST /hub/test` 仅做只读连通性校验且禁止同主机 `https:// -> http://` 密钥降级重放。
+  - `sup2api` 本地插件设置（`ui.settings.upstreamFields: ["hub_base_url"]`、`ui.settings.secrets: ["hub_api_key"]`）**仅持久化连接凭证 `{"hub_base_url", "hub_api_key"}`**（历史调用方若在 `ValidateSettings` 显式携带远端 14 项设置字段且已配置连接，插件先同步推送至 `PUT <hub>/api/v1/settings`，随后仍仅返回连接字段落库），并提供管理路由 `GET /hub/settings`（`codex:view`，返回 `configured_user_agent`/`configured_originator`，不可达时降级 `200 {"reachable": false, "warning": ...}`）、`PUT /hub/settings`（`codex:manage`）与 `POST /account/remote`（`codex:view`，优先管理密钥读 `/api/v1/accounts/<remote_id>`，回退单号密钥 `/api/v1/account/info`）。
+  - **私网部署与账号代理直连+同步模型**：私网/回环部署 `codex-hub` 时 `sup2api` 开启 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`。`sup2api` 侧 `codex_oauth` / `codex_device` 账号可直接绑定 `accounts.proxy_id`：核心经 `pluginUsesDirectSettingsEgress` 保证 `sup2api -> codex-hub` 始终直连；`/auth/{codex,device}/{start,exchange,poll}` 通过 `X-Sub2API-Proxy-Ticket` + `ResolveProxyTicket` 将表单外层代理传给 `codex-hub` 发起 OAuth（拒绝绕过票据的未授信明文 JSON `proxy_url` 并校验公网/IMDS SSRF）。
+- **精简凭据落库、单号密钥归属强核验与按变更字段增量同步**：
+  - **精简凭据与遗留脱敏兜底**：保存账号时（`ValidateAndPushCredentials`），仅提取请求中显式提交的远端归属字段（`installation_id`、客户端身份/`clear_client_identity`、`auto_reset_*`/`auto_credits_mode`）同步 `PATCH` 至 `codex-hub`，本地数据库收敛为**极简绑定 `NormalizedCredentialsJson: {"account_api_key", "remote_account_id"}`**（兼容迁移 `hub_api_key -> account_api_key` 并静默剥离 `0.8.x` 旧令牌字段）且 `SettingsJson` 统一归零为 `"{}"`；`manifest.json` 的 `sensitiveFields` 保留 `["account_api_key", "access_token", "refresh_token", "id_token"]` 以遮蔽升级前尚未重新保存的旧行。
+  - **单号密钥归属强制核验与未保存防提前改写**：任何携带 `remote_account_id` 的管理修改、绑定或删除请求，**必须核验该 `remote_account_id` 归属对应的 `account_api_key`**（经 `GET /api/v1/account/self` 或管理请求头 `X-Codex-Hub-Verify-Key-Hash: <sha256(account_api_key)>` 原子核验归属），严防跨号 IDOR 篡改或误删；控制台弹窗在校验/测试/预授权阶段且**尚未点击保存前，严禁提前改写持久化 KV `hub_binding/<id>`**。
+  - **按变更字段增量同步与零明文运行时状态**：`account.created` 仅向 `codex-hub` 推送非空宿主 `name`、`status`（`active`/`disabled`）及非空 `proxy_url`；`account.updated` **严格仅按 `ev.ChangedFields` 增量同步** `name`、`status`、`proxy_id`/`proxy`（`proxy_url` 非空设新代理，清空时发 `clear_proxy: true`；仅改 `priority`/`concurrency` 等非同步字段时发送 **0** 次 `PATCH`）；`account.status_changed` 同步 `active`/`disabled`（临时冷却或限流绝不置禁用）；`account.deleted` 经归属核验后 `DELETE /api/v1/accounts/<remote_id>` 并清理本地缓存。`codex-hub` 的 Valkey 持久化状态（如 `cli:state:<acct>`）严禁序列化明文 `ProxyURL`（`Persona.ProxyURL` 标记 `json:"-"`，仅存不可逆 `ProxyFP`）或明文 OAuth 令牌；账号重新授权换绑至不同 `ChatGPTAccountID` 时全量清理 `thr:meta / thr:rs / thr:init / resp: / cli:enc / cli:ws:` 等全部旧运行时状态，并清空单号在途轮次记录与发送队列、按 `ChatGPTAccountID` 核验阻断旧在途遥测事件借新 Token 发出。
+  - **跨月订阅与自动历史**：`ParseAndCacheQuotaResponse` 解析 `/api/v1/account/usage` 返回的 `X-Codex-Hub-{Remote-Account-Id,Plan-Type,Subscription-Active-Until,Subscription-Cleared,Token-Expires-At}` 响应头写入 15 分钟 TTL `KVSubscriptionNamespace`，过期后经 `POST /api/v1/accounts/summaries` 实时传播跨月续期与令牌过期时间；`POST /automation/summary` 合并去重远端与本地 `auto_history`（上限 10 条），手动 `POST /reset-credits/consume` 不写 `"manual"` 记录。
+- **数据面强隔离、遥测一致性、无状态 HTTP 边界、SSE 终态门控与错误分类**：
+  - **跨跳签名与多调用方确定性加盐隔离（Caller-Scoped Salting）**：`sup2api -> codex-hub` 附带 `X-Codex-Hub-Gateway-Sig`（`HMAC-SHA256` 绑定 `hub_api_key`、`account_api_key` 与探针/调用方元数据）；同一上游账号下按已核验的 `(UserID, APIKeyID)` `CallerScope` 对**所有外部会话/线程标识（含客户端自带的合法 UUIDv7、`session-id`、`thread-id`、`prompt_cache_key`、`cc_sess:` 等）一律做确定性调用方加盐隔离**，并在 `ResponseLineage`（`resp:<acct>:<resp_id>`）校验 `CallerScope` 防跨用户 `thr:rs` 推理密文串线；`x-codex-turn-state` 严格限制在同一用户轮次内的工具续步/重试回放，进入新用户轮次时清空并屏蔽入站/WS 握手旧头。
+  - **遥测言行一致**：出站 `x-codex-turn-metadata` 与 `client_metadata` 中的 `analytics_enabled` 100% 由 `codex-hub` 自身的 `telemetry_enabled` 决定（严禁透传下游调用方值；`false` 时保留官方骨架写 `"analytics_enabled": false`、立即停发 OTLP、不暂存 `PendingTurn`，并将遥测截止水位持久化至 Valkey 以防重启或重开后补发关停前旧事件）；下游 `workspaces`、Git 信息、`traceparent`/`baggage`、第三方 UA、私有动态工具与 MCP 服务名无论遥测开闭永远无条件剔除/脱敏。
+  - **无状态 HTTP `previous_response_id` 400 与有界 `X-Codex-Hub-WS-Init`（`<= 2500B`）**：严禁在 Hub 服务端持久化明文聊天历史为无状态 HTTP 拼接上下文，HTTP 直调 `/v1/responses` 携带非空 `previous_response_id` 直接返回 `HTTP 400 invalid_request_error`（仅原生 WebSocket 连接内与核心 `wsBridge` 支持续接）；`X-Codex-Hub-WS-Init` 原始 JSON 严格封顶 `<= 2500B`，仅用于内网 WS 101 握手预选槽位和推导上游握手头，入口即剥离，绝不发往上游亦绝不替代握手后的完整无损首帧 `response.create` JSON。
+  - **SSE 终态完成门控、`encrypted_rectify_enabled` 边界与错误净化**：HTTP `200 text/event-stream` 按完整 SSE 事件帧（空行 `\n\n` / `\r\n\r\n` 分界、对齐 `sub2api-codex-cli` `32 MiB` `maxSSEEventBytes` 帧上限）流式校验，**必须收到携带完整合法 JSON 对象载荷的 `response.completed` 或 `response.incomplete`（含兼容 `response.done` 及流式生图 `image_generation.completed` / `image_edit.completed`）终态事件**才算成功完成（仅见 `event:` 行无 `data:` 或 JSON 截断一律判失败，防止残缺流误归还 `TurnClientLease` 连接复用或误清零 `last_error`，同时完整支持百 KB 至数 MB 的单行大载荷终态帧）；`codex_output_schema` 无条件保留 `text.format.schema` 完整 JSON Schema 关键字与显式/缺省 `strict: false`，同号实时密文环 `hotEnc`/`cli:enc:<acct>` 无条件生效，客户端参数 `4xx` 不污染 `gpt_accounts.last_error`，而有损剥离/重试跨号不可信 `encrypted_content` 统一受 `encrypted_rectify_enabled` 控制。核心网关剥离内部 `codex_hub_rate_limit_shield`、统一提取 WebSocket `response.failed` 与 `error` 事件的 `status`/`status_code` 别名及 `headers`/`error.headers`/`response.headers` 嵌套响应头（§157.7），并净化上游非 JSON/HTML 错误页；`401 upstream_auth_rejected`（及 `409 auth_rejected`）触发自动禁用，`auto_reset_inflight` 护盾执行 15 秒短冷却换号 + 异步刷配额，`7d` 满额且开启 `auto_reset` 时 15 秒去抖异步刷配额，L1 缓存 5 秒 TTL，`HTTP 426` / `local_ws_capacity` 保持 0 秒冷却 WebSocket 换号。详见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) 第 65–71 节与 [`next/plugins/codex/AGENTS.md`](../plugins/codex/AGENTS.md)。

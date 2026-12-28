@@ -2,26 +2,18 @@ package account
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 )
 
-// LifeSciencesOAuthStateSuffix is appended by OpenAI's Life Sciences onboarding
-// redirect to the OAuth state parameter (codex-rs/login/src/server.rs:450-458).
-const LifeSciencesOAuthStateSuffix = ".onboarding_entrypoint=life_sciences"
-
-type codexSession struct {
-	State    string `json:"state"`
-	Verifier string `json:"code_verifier"`
+// CodexStartRequest is the body of POST /auth/codex/start.
+type CodexStartRequest struct {
+	HubAuthOptions
 }
 
 // CodexStartResponse answers POST /auth/codex/start.
@@ -32,6 +24,7 @@ type CodexStartResponse struct {
 
 // CodexExchangeRequest is the body of POST /auth/codex/exchange.
 type CodexExchangeRequest struct {
+	HubAuthOptions
 	SessionID   string `json:"session_id"`
 	CallbackURL string `json:"callback_url"`
 }
@@ -47,31 +40,6 @@ type CallbackParams struct {
 	State            string
 	Error            string
 	ErrorDescription string
-}
-
-// PKCEChallenge computes the S256 PKCE code challenge for verifier.
-func PKCEChallenge(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-// AuthorizeURL builds the official Sign in with Codex browser authorization URL
-// matching codex-rs/login/src/server.rs:build_authorize_url, keeping the official
-// parameter insertion order (authorization.rs:21-41, server.rs:664-680).
-func AuthorizeURL(authBase, state, verifier, originator string) string {
-	q := EncodeOrderedForm([]FormPair{
-		{Key: "response_type", Val: "code"},
-		{Key: "client_id", Val: CodexClientID},
-		{Key: "redirect_uri", Val: CodexRedirectURI},
-		{Key: "code_challenge", Val: PKCEChallenge(verifier)},
-		{Key: "code_challenge_method", Val: "S256"},
-		{Key: "state", Val: state},
-		{Key: "scope", Val: CodexScope},
-		{Key: "id_token_add_organizations", Val: "true"},
-		{Key: "codex_cli_simplified_flow", Val: "true"},
-		{Key: "originator", Val: originator},
-	})
-	return strings.TrimRight(authBase, "/") + "/oauth/authorize?" + string(q)
 }
 
 // ParseCallback extracts code/state/error from a pasted callback URL, query string, or fragment.
@@ -115,83 +83,93 @@ func ParseCallback(raw string) (CallbackParams, error) {
 	return cb, nil
 }
 
-// HandleCodexStart creates a PKCE authorization session and returns the authorize URL.
+// HandleCodexStart delegates PKCE authorization session creation to codex-hub.
 func (s *Service) HandleCodexStart(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	call, refused := s.StartCall(req)
-	if refused != nil {
-		return refused, nil
+	hubBase, hubKey, bad := s.requireAdminCallerAndHub(req)
+	if bad != nil {
+		return bad, nil
 	}
-	sess := codexSession{
-		State:    randomToken(32),
-		Verifier: randomToken(64),
+	var in CodexStartRequest
+	if err := decodeOptionalJSON(req, &in); err != nil {
+		return errInvalidJSON(), nil
 	}
-	sessionID, err := s.newSession(ctx, KVCodexNamespace, req, sess, codexSessionTTL)
-	if err != nil {
-		return sessionNotStored(err), nil
+	if bad := s.resolveOuterProxyTicket(ctx, req, &in.HubAuthOptions); bad != nil {
+		return bad, nil
+	}
+	r, skipMode, bad := s.postHubAuthStart(ctx, req, hubBase, hubKey, HubOAuthCodexStartPath, in.HubAuthOptions)
+	if bad != nil {
+		return bad, nil
+	}
+	data := unwrapHubData(r.GetBody())
+	sessionID := strings.TrimSpace(data.Get("session_id").Str)
+	authURL := strings.TrimSpace(data.Get("authorize_url").Str)
+	if sessionID == "" || authURL == "" {
+		return upstreamError("upstream_error", "Codex Hub returned incomplete OAuth start response / Codex Hub 返回的授权启动信息不完整"), nil
+	}
+	if bad := s.storeAuthSession(ctx, authFlowCodex, sessionID, req.GetCaller().GetUserId(), in.AccountID, skipMode, codexAuthSessionTTL); bad != nil {
+		return bad, nil
 	}
 	return pluginsdk.DataResponse(CodexStartResponse{
 		SessionID:    sessionID,
-		AuthorizeURL: AuthorizeURL(s.ep.Auth, sess.State, sess.Verifier, call.Agent.Originator),
+		AuthorizeURL: authURL,
 	}), nil
 }
 
-// HandleCodexExchange verifies the pasted callback state (including Life Sciences suffix)
-// and exchanges the authorization code for Codex credentials using raw auth headers.
+// HandleCodexExchange delegates OAuth callback code exchange to codex-hub and returns bound cxh_ak_... credentials.
 func (s *Service) HandleCodexExchange(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
+	hubBase, hubKey, bad := s.requireAdminCallerAndHub(req)
+	if bad != nil {
+		return bad, nil
+	}
 	var in CodexExchangeRequest
 	if err := decodeOptionalJSON(req, &in); err != nil {
 		return errInvalidJSON(), nil
 	}
-	id := strings.TrimSpace(in.SessionID)
-	if id == "" {
+	sessionID := strings.TrimSpace(in.SessionID)
+	if sessionID == "" {
 		return errNoSession(), nil
-	}
-	call, refused := s.ReadCall(req)
-	if refused != nil {
-		return refused, nil
 	}
 	cb, err := ParseCallback(in.CallbackURL)
 	if err != nil {
 		return flowError("invalid_callback", err.Error()), nil
 	}
-	var sess codexSession
-	found, err := s.loadSession(ctx, KVCodexNamespace, id, req, &sess)
-	if err != nil {
-		return sessionUnreadable(err), nil
-	}
-	if !found {
-		return pluginsdk.ErrorResponse(http.StatusNotFound, "session_expired", "the authorization session expired; generate a new link / 授权会话已过期，请重新生成链接"), nil
-	}
-	cbState := cb.State
-	if cbState != sess.State && strings.TrimSuffix(cbState, LifeSciencesOAuthStateSuffix) == sess.State {
-		cbState = sess.State
-	}
-	if cbState != sess.State {
-		return flowError("state_mismatch", "the callback does not belong to this authorization (state mismatch); paste the address from the latest link / 回调与本次授权不匹配（state 不一致），请粘贴最新链接的回调地址"), nil
-	}
 	if cb.Error != "" {
-		return s.callbackRefused(ctx, id, cb), nil
+		return callbackErrorResponse(cb), nil
 	}
-	c, f := s.redeemCode(ctx, "Sign in with Codex", call, cb.Code, sess.Verifier, CodexRedirectURI)
-	if f != nil && f.code == codeProxyRefused {
-		return flowError(f.code, refusedMessage(f.msg)), nil
+	binding, bad := s.verifyAuthSession(ctx, req, authFlowCodex, sessionID, in.AccountID)
+	if bad != nil {
+		return bad, nil
 	}
-	if f != nil {
-		return upstreamError(f.code, f.msg), nil
+	if bad := s.resolveOuterProxyTicket(ctx, req, &in.HubAuthOptions); bad != nil {
+		return bad, nil
 	}
-	s.deleteEntry(ctx, KVCodexNamespace, id)
-	return pluginsdk.DataResponse(CodexExchangeResponse{Credentials: c}), nil
+	payload, _, bad := s.prepareHubAuthPayload(ctx, req, in.HubAuthOptions, map[string]any{
+		"session_id":   sessionID,
+		"callback_url": strings.TrimSpace(in.CallbackURL),
+	}, binding.skipMode())
+	if bad != nil {
+		return bad, nil
+	}
+	r, err := s.fetchHubJSON(ctx, "POST", hubBase+HubOAuthCodexExchangePath, hubKey, payload)
+	if failResp := mapHubHTTPFailure(r, err, hubKey, in.ProxyURL, cb.Code); failResp != nil {
+		return failResp, nil
+	}
+	data := unwrapHubData(r.GetBody())
+	creds, bad := s.credentialsFromHubPayload(data, "")
+	if bad != nil {
+		return bad, nil
+	}
+	s.deleteAuthSession(ctx, authFlowCodex, sessionID)
+	return pluginsdk.DataResponse(CodexExchangeResponse{Credentials: creds}), nil
 }
 
-func (s *Service) callbackRefused(ctx context.Context, id string, cb CallbackParams) *pluginv1.HTTPResponse {
+func callbackErrorResponse(cb CallbackParams) *pluginv1.HTTPResponse {
 	msg := cb.Error
 	if cb.ErrorDescription != "" {
 		msg += ": " + cb.ErrorDescription
 	}
 	msg = RedactSecrets(msg, cb.Code)
-	s.log().Warn("codex: Sign in with Codex authorization failed", "oauth_error", textutil.Clip(cb.Error, 64))
 	if cb.Error == "access_denied" {
-		s.deleteEntry(ctx, KVCodexNamespace, id)
 		return flowError("access_denied", "authorization was denied / 授权被拒绝 ("+msg+")")
 	}
 	return flowError("authorization_failed", "authorization failed / 授权失败 ("+msg+")")

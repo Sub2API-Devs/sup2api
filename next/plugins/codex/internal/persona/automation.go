@@ -1,7 +1,10 @@
 package persona
 
 import (
+	"bytes"
+	"encoding/json"
 	"math"
+	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
 )
@@ -73,4 +76,71 @@ func applyAutomationSettings(s *Settings, m map[string]any) (bool, error) {
 		s.AutoResetThresholdDir = ThresholdDirGTE
 	}
 	return changed, nil
+}
+
+var remoteOwnedSettingKeys = []string{
+	"user_agent",
+	"originator",
+	"session_pool_size",
+	"session_ttl_minutes",
+	"turn_pool_size",
+	"turn_ttl_minutes",
+	"native_websocket_enabled",
+	"native_websocket",
+	"ws_max_connections",
+	"telemetry_enabled",
+	"encrypted_rectify_enabled",
+	"auto_reset_enabled",
+	"auto_reset_threshold_dir",
+	"auto_reset_days",
+	"auto_credits_enabled",
+}
+
+// HasRemoteOwnedSettingsKeys reports whether rawJSON explicitly includes any
+// codex-hub remote-owned global setting fields.
+func HasRemoteOwnedSettingsKeys(rawJSON []byte) bool {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(rawJSON), &m); err != nil || len(m) == 0 {
+		return false
+	}
+	for _, k := range remoteOwnedSettingKeys {
+		if _, ok := m[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsConnectionOnlyNormalization reports whether rawJSON contains non-connection keys,
+// required value normalization, or explicit empty connection keys that should be omitted.
+func NeedsConnectionOnlyNormalization(rawJSON []byte, norm json.RawMessage) bool {
+	if norm != nil || HasRemoteOwnedSettingsKeys(rawJSON) {
+		return true
+	}
+	var m map[string]string
+	if err := json.Unmarshal(bytes.TrimSpace(rawJSON), &m); err != nil {
+		return false
+	}
+	for _, k := range []string{"hub_base_url", "hub_api_key"} {
+		if v, ok := m[k]; ok && strings.TrimSpace(v) == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// ConnectionOnlyJSON serializes only the local Codex Hub connection fields
+// ("hub_base_url", "hub_api_key"), omitting empty keys so local DB stays minimal.
+func ConnectionOnlyJSON(s *Settings) json.RawMessage {
+	out := make(map[string]string, 2)
+	if s != nil {
+		if s.HubBaseURL != "" {
+			out["hub_base_url"] = s.HubBaseURL
+		}
+		if s.HubAPIKey != "" {
+			out["hub_api_key"] = s.HubAPIKey
+		}
+	}
+	b, _ := json.Marshal(out)
+	return b
 }

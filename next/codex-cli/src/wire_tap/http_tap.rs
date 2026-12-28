@@ -14,6 +14,7 @@ use crate::stream_decode::{StreamDecoder, MAX_STREAM_LINE_BUFFER_BYTES};
 
 pub struct HttpTurnTap {
     tap: WireTap,
+    is_sse: bool,
     is_json_body: bool,
     decoder: StreamDecoder,
     json_buf: Vec<u8>,
@@ -79,6 +80,7 @@ impl HttpTurnTap {
 
         Some(Self {
             tap,
+            is_sse,
             is_json_body,
             decoder: StreamDecoder::new(ce),
             json_buf: Vec::new(),
@@ -102,6 +104,10 @@ impl HttpTurnTap {
                 ),
             ),
         })
+    }
+
+    pub fn is_sse(&self) -> bool {
+        self.is_sse
     }
 
     pub fn observe_chunk(&mut self, raw_chunk: &[u8]) {
@@ -175,7 +181,7 @@ impl HttpTurnTap {
             };
             if !self.json_overflowed && !self.json_buf.is_empty() {
                 let rem = std::mem::take(&mut self.json_buf);
-                acc.observe_json_document(&rem);
+                acc.observe_json_document(&rem, Some(&self.tap));
             } else {
                 self.json_buf.clear();
             }

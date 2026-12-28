@@ -38,6 +38,13 @@ impl WsTurnTap {
         })
     }
 
+    pub fn with_ws_conn_id(mut self, ws_conn_id: Option<String>) -> Self {
+        if let Some(ref mut acc) = self.acc {
+            acc.ws_conn_id = ws_conn_id;
+        }
+        self
+    }
+
     pub fn mark_interrupt_requested(&mut self, response_id: &str) {
         if let Some(ref mut acc) = self.acc {
             if acc.response_id.as_deref() == Some(response_id) || acc.response_id.is_none() {

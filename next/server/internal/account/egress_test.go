@@ -3,7 +3,11 @@ package account
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
 // Egress follows the account through the real service: a proxy changed with
@@ -77,5 +81,125 @@ func TestEgressFollowsTheAccountsSavedProxy(t *testing.T) {
 	setProxy(nil)
 	if via := send(e.svc); via != "direct" {
 		t.Fatalf("request without a proxy went %q, want direct", via)
+	}
+}
+
+// A plugin declaring ui.settings.upstreamFields with neither externalServices
+// nor account-level upstreamFields sends all core outbound traffic directly to
+// its configured service (never through the account's residential proxy),
+// while preserving Account.Proxy metadata and failing closed on disabled proxies.
+func TestPureSettingsUpstreamPluginDirectEgressPreservesAccountProxy(t *testing.T) {
+	e := setup(t)
+	ctx := t.Context()
+
+	codexManifest := &manifest.Manifest{
+		Key: "codex",
+		AccountTypes: []manifest.AccountType{
+			{
+				ID:        "apikey",
+				Platforms: []manifest.AccountPlatform{{Platform: "anthropic"}},
+			},
+		},
+		UI: &manifest.UI{
+			Settings: &manifest.Form{
+				Mode:           "native",
+				Component:      "Settings",
+				UpstreamFields: []string{"hub_base_url"},
+			},
+		},
+	}
+	pInfo := core.PluginInfo{Key: "codex", Version: "0.8.14", Manifest: codexManifest}
+	e.gen.plugins = append(e.gen.plugins, pInfo)
+	e.gen.types = append(e.gen.types, core.AccountTypeBinding{
+		Plugin: pInfo,
+		Type:   codexManifest.AccountTypes[0],
+		Client: e.plat,
+	})
+	if e.gen.configs == nil {
+		e.gen.configs = map[string]string{}
+	}
+	e.gen.configs["codex"] = `{"hub_base_url":"` + e.upstream.URL + `"}`
+
+	pHost, pPort, pHits := forwardProxy(t)
+	on := e.exec1(`INSERT INTO proxies (name, protocol, host, port) VALUES ('res-on', 'http', $1, $2) RETURNING id`, pHost, pPort)
+	off := e.exec1(`INSERT INTO proxies (name, protocol, host, port, status) VALUES ('res-off', 'http', $1, $2, 'disabled') RETURNING id`, pHost, pPort)
+
+	id := e.mkRawAccount("codex", "apikey", "codex-acc", "sk-good-key-123", true)
+	e.exec1(`UPDATE accounts SET proxy_id = $1 WHERE id = $2 RETURNING id`, on, id)
+	e.svc.invalidate()
+
+	// 1. Egress returns a direct HTTP client (Proxied == false) while keeping Proxy metadata.
+	eg, err := e.svc.Egress(ctx, id)
+	if err != nil {
+		t.Fatalf("Egress: %v", err)
+	}
+	if eg.Proxied {
+		t.Fatalf("expected eg.Proxied = false for pure settings upstream plugin, got true")
+	}
+	if eg.Proxy == nil || eg.Proxy.ID != on || eg.Proxy.Host != pHost || eg.Proxy.Port != pPort {
+		t.Fatalf("expected eg.Proxy preserved with id=%d %s:%d, got %+v", on, pHost, pPort, eg.Proxy)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.upstream.URL+"/v1/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", "sk-good-key-123")
+	resp, err := eg.Client.Do(req)
+	if err != nil {
+		t.Fatalf("direct client request: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || pHits.Load() != 0 {
+		t.Fatalf("expected direct request (0 proxy hits, 200), got status=%d proxyHits=%d", resp.StatusCode, pHits.Load())
+	}
+
+	// 2. ReadPluginAccount still hands the residential proxy metadata to the plugin.
+	pacct, err := e.svc.ReadPluginAccount(ctx, "codex", id)
+	if err != nil {
+		t.Fatalf("ReadPluginAccount: %v", err)
+	}
+	if pacct.GetProxy().GetId() != on || pacct.GetProxy().GetPort() != int32(pPort) {
+		t.Fatalf("ReadPluginAccount lost proxy metadata: %v", pacct.GetProxy())
+	}
+
+	// 3. Account test and type models/fetch (both proxy_id and pasted proxy_url) go direct while passing Account.Proxy.
+	if code, out := e.do("POST", fmt.Sprintf("/accounts/%d/test", id), map[string]any{}); code != http.StatusOK || pHits.Load() != 0 {
+		t.Fatalf("account test should bypass residential proxy: code=%d hits=%d out=%v", code, pHits.Load(), out)
+	}
+	e.plat.mu.Lock()
+	lastTest := e.plat.tests[len(e.plat.tests)-1]
+	e.plat.mu.Unlock()
+	if lastTest.GetAccount().GetProxy().GetId() != on {
+		t.Fatalf("BuildTestRequest did not receive residential proxy metadata: %v", lastTest.GetAccount().GetProxy())
+	}
+
+	pastedURL := fmt.Sprintf("http://%s:%d", pHost, pPort)
+	if code, out := e.do("POST", "/account-types/codex/apikey/models/fetch", map[string]any{
+		"credentials": map[string]any{"api_key": "sk-good-key-123"},
+		"proxy_url":   pastedURL,
+	}); code != http.StatusOK || pHits.Load() != 0 {
+		t.Fatalf("models/fetch with pasted proxy_url should go direct to hub: code=%d hits=%d out=%v", code, pHits.Load(), out)
+	}
+	e.plat.mu.Lock()
+	lastModels := e.plat.models[len(e.plat.models)-1]
+	e.plat.mu.Unlock()
+	if lastModels.GetAccount().GetProxy().GetPort() != int32(pPort) {
+		t.Fatalf("BuildModelsRequest did not receive pasted proxy metadata: %v", lastModels.GetAccount().GetProxy())
+	}
+
+	// 4. Disabled proxy_id still fails closed instead of silently bypassing validation.
+	e.exec1(`UPDATE accounts SET proxy_id = $1 WHERE id = $2 RETURNING id`, off, id)
+	e.svc.invalidate()
+	if _, err := e.svc.Egress(ctx, id); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("disabled proxy must fail closed in Egress, got %v", err)
+	}
+
+	// 5. Contrast: if externalServices is non-empty, pluginUsesDirectSettingsEgress is false.
+	codexManifest.ExternalServices = []string{"api.openai.com"}
+	e.exec1(`UPDATE accounts SET proxy_id = $1 WHERE id = $2 RETURNING id`, on, id)
+	e.svc.invalidate()
+	egHybrid, err := e.svc.Egress(ctx, id)
+	if err != nil || !egHybrid.Proxied {
+		t.Fatalf("hybrid plugin with externalServices must remain proxied: eg=%+v err=%v", egHybrid, err)
 	}
 }

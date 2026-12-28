@@ -57,8 +57,8 @@ func wsTurn(ctx context.Context, t testing.TB, conn *websocket.Conn, msg map[str
 // Execute: the plugin's first turn opens the upstream connection (one
 // handshake, with the account's credential), every turn's message is the
 // one the plugin built, and every turn is billed: on openai/apikey, and on
-// codex/codex_oauth, whose upstream WebSocket the codex helper opens to the
-// Codex backend (AC45 has the codex specifics).
+// codex/codex_oauth, whose upstream WebSocket is forwarded to codex-hub
+// GET /v1/responses (AC45 has the codex specifics).
 func TestAC34_ResponsesWebSocketTurns(t *testing.T) {
 	e := Setup(t)
 	admin := e.Admin()
@@ -67,9 +67,7 @@ func TestAC34_ResponsesWebSocketTurns(t *testing.T) {
 		name, path string
 	}{
 		{name: "openai", path: "/v1/responses"},
-		// Native through the codex helper's WebSocket (thread #27): the
-		// Codex backend's WebSocket mode, the account's access token.
-		{name: "codex", path: "/backend-api/codex/responses"},
+		{name: "codex", path: "/v1/responses"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := e.With(t)

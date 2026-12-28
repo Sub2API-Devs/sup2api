@@ -64,13 +64,13 @@ env:
   # workspace like the image and like a developer, not through the module cache.
 
 jobs:
-  # Layout (sized to fit the 24 vCPU Namespace concurrency budget: 6 x 4x16 =
-  # 24 vCPU in the first wave, then server and server-race take the slots freed
-  # by rust-release and plugin-ui):
+  # Layout (all jobs run independently in parallel; next-ci-result gates all):
   #
-  #   sdk-tools (includes windows/darwin server cross-build), plugins,
-  #   web, plugin-ui, rust-check (includes grok-cli release + TLS check)
-  #   rust-release (codex-cli only) -> server, server-race (includes gateway)
+  #   sdk-tools (includes windows/darwin server cross-build),
+  #   plugins (includes standalone codex-hub against PostgreSQL 16),
+  #   web, plugin-ui, rust-check (includes grok-cli release + TLS check),
+  #   rust-release (codex-cli release + static TLS check),
+  #   server, server-race (includes gateway)
   #   next-ci-result (2x4): needs all of them; the one check to require.
   #
   # Go caches are split into two layers and saved on both develop and main
@@ -273,6 +273,28 @@ jobs:
         run: sh .github/next-ci/next-trim-gocache.sh mark "$RUNNER_TEMP/gocache.mark"
       - name: Check every plugin module
         run: sh .github/next-ci/next-check-plugins.sh
+      - name: codex-hub (gofmt, vet, build)
+        run: GOWORK=off sh .github/next-ci/next-check-module.sh --no-test next/plugins/codex/codex-hub
+      - name: codex-hub (race and database tests)
+        working-directory: next/plugins/codex/codex-hub
+        env:
+          GOWORK: "off"
+        run: |
+          set -eu
+          db_out=$(go test -race -count=1 -timeout 15m -v ./internal/store ./internal/httpapi 2>&1) || {
+            printf '%s\n' "$db_out"
+            exit 1
+          }
+          printf '%s\n' "$db_out"
+          if grep -q -- '--- SKIP' <<<"$db_out"; then
+            echo "::error::codex-hub database tests in internal/store or internal/httpapi skipped; check TEST_DATABASE_URL"
+            exit 1
+          fi
+          if ! grep -q -- '--- PASS: TestStore' <<<"$db_out" || ! grep -q -- '--- PASS' <<<"$db_out"; then
+            echo "::error::codex-hub database tests in internal/store or internal/httpapi did not report PASS"
+            exit 1
+          fi
+          go test -race -count=1 -timeout 30m ./...
       - name: go.sum / go.work.sum unchanged
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Trim stale Go build cache entries
@@ -286,10 +308,9 @@ jobs:
           key: ${{ steps.gobuild-cache.outputs.cache-primary-key }}
 
   # ------------------------------------------------------------ Rust bridges
-  # Only sub2api-codex-cli is needed by server / server-race (codex_wire_test),
-  # so rust-release builds codex-cli alone and unblocks the Go server jobs as
-  # early as possible. rust-check runs fmt/clippy/test for both bridges plus
-  # grok-cli's release build and static-TLS check in parallel.
+  # rust-check runs fmt/clippy/test for both bridges plus grok-cli's release
+  # build and static-TLS check; rust-release builds sub2api-codex-cli (for
+  # codex-hub) in release mode and verifies static TLS linkage in parallel.
   rust-check:
     name: Rust bridges (fmt, clippy, test)
     runs-on: namespace-profile-linux-amd64
@@ -343,17 +364,6 @@ jobs:
         run: |
           cargo build --release --locked
           sh ../../.github/next-ci/next-check-static-tls.sh target/release/sub2api-codex-cli
-      - name: Collect the binary
-        run: |
-          set -eu
-          mkdir -p "$RUNNER_TEMP/rust-bridges"
-          cp next/codex-cli/target/release/sub2api-codex-cli "$RUNNER_TEMP/rust-bridges/"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: next-ci-rust-bridges
-          path: ${{ runner.temp }}/rust-bridges/
-          if-no-files-found: error
-          retention-days: 1
 
   # ----------------------------------------------------------------- server
   # gofmt, vet, build and the full test suite of next/server against PostgreSQL
@@ -361,7 +371,6 @@ jobs:
   # does not extend this critical-path job.
   server:
     name: server (with PostgreSQL and Redis)
-    needs: rust-release
     runs-on: namespace-profile-linux-amd64
     services:
       postgres:
@@ -426,20 +435,6 @@ jobs:
       - name: Mark Go build cache before compilation
         if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
         run: sh .github/next-ci/next-trim-gocache.sh mark "$RUNNER_TEMP/gocache.mark"
-      - name: Rust bridge from rust-release
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: next-ci-rust-bridges
-          path: ${{ runner.temp }}/rust-bridges
-      - name: Point the tests at sub2api-codex-cli
-        run: |
-          set -eu
-          dir=$RUNNER_TEMP/rust-bridges
-          chmod +x "$dir/sub2api-codex-cli"
-          {
-            echo "CODEX_CLI_BIN=$dir/sub2api-codex-cli"
-            echo "SUB2API_CODEX_CLI=$dir/sub2api-codex-cli"
-          } >> "$GITHUB_ENV"
       - name: Database tests really run
         working-directory: next/server
         run: |
@@ -475,7 +470,6 @@ jobs:
   # with the same services and DSNs as the server job.
   server-race:
     name: update coordination race checks (with PostgreSQL and Redis)
-    needs: rust-release
     runs-on: namespace-profile-linux-amd64
     services:
       postgres:
@@ -540,20 +534,6 @@ jobs:
       - name: Mark Go build cache before compilation
         if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
         run: sh .github/next-ci/next-trim-gocache.sh mark "$RUNNER_TEMP/gocache.mark"
-      - name: Rust bridge from rust-release
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: next-ci-rust-bridges
-          path: ${{ runner.temp }}/rust-bridges
-      - name: Point the tests at sub2api-codex-cli
-        run: |
-          set -eu
-          dir=$RUNNER_TEMP/rust-bridges
-          chmod +x "$dir/sub2api-codex-cli"
-          {
-            echo "CODEX_CLI_BIN=$dir/sub2api-codex-cli"
-            echo "SUB2API_CODEX_CLI=$dir/sub2api-codex-cli"
-          } >> "$GITHUB_ENV"
       - name: Database tests really run
         working-directory: next/server
         run: |
@@ -603,7 +583,9 @@ jobs:
           # The image builds the console with node:24 (next/Dockerfile NODE_IMAGE).
           node-version: '24'
           cache: npm
-          cache-dependency-path: next/web/package-lock.json
+          cache-dependency-path: |
+            next/web/package-lock.json
+            next/plugins/codex/codex-hub/web/package-lock.json
       - name: Install
         working-directory: next/web
         run: npm ci --no-audit --no-fund
@@ -613,6 +595,13 @@ jobs:
       - name: Unit tests
         working-directory: next/web
         run: npm test
+      - name: codex-hub web (install, typecheck, test, build)
+        working-directory: next/plugins/codex/codex-hub/web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+          npm run build
 
   # -------------------------------------------------------------- plugin UIs
   # Each plugin's native UI (its account forms and settings pages): types,

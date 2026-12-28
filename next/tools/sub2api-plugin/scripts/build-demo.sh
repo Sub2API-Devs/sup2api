@@ -36,10 +36,6 @@
 #                       plugins/*/manifest.json (debugging / partial rebuilds).
 #   PLATFORMS=...       override target platforms (default: the store platforms,
 #                       `sub2api-plugin platforms`: linux/amd64,linux/arm64).
-#   CODEX_CLI_BINS_DIR  multi-arch directory (<os>_<arch>/sub2api-codex-cli) to
-#                       stage into the codex plugin's runtimes/<os>-<arch>/.
-#   CODEX_CLI_BIN       single-arch sub2api-codex-cli binary to stage into the
-#                       codex plugin's runtimes/${TARGETOS}-${TARGETARCH}/.
 #   GROK_CLI_BINS_DIR   multi-arch directory (<os>_<arch>/sub2api-grok-cli) to
 #                       stage into the grok-build plugin's runtimes/<os>-<arch>/.
 #   GROK_CLI_BIN        single-arch sub2api-grok-cli binary to stage into the
@@ -177,9 +173,6 @@ package() {
   "$BIN" "$@" >/dev/null
 
   case "$plugin" in
-    codex)
-      stage_helper "$stage" "sub2api-codex-cli" "${CODEX_CLI_BINS_DIR:-}" "${CODEX_CLI_BIN:-}"
-      ;;
     grok-build)
       stage_helper "$stage" "sub2api-grok-cli" "${GROK_CLI_BINS_DIR:-}" "${GROK_CLI_BIN:-}"
       ;;

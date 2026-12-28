@@ -4,79 +4,74 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
 const (
-	lockReleaseTimeout    = 5 * time.Second
-	defaultAutoResetDelay = 100 * time.Millisecond
-	serviceShutdownBudget = 1500 * time.Millisecond
+	lockReleaseTimeout        = 5 * time.Second
+	defaultShieldRefreshDelay = 3 * time.Second
+	serviceShutdownBudget     = 1500 * time.Millisecond
+	l1CacheTTL                = 5 * time.Second
+	SubscriptionCacheTTL      = 15 * time.Minute
+	autoResetRefreshDebounce  = 15 // seconds
 )
 
-// AuxHeaderDecorator optionally injects Cookie and bridge observation headers
-// onto auxiliary ChatGPT backend requests without coupling account to clientsim.
-type AuxHeaderDecorator func(ctx context.Context, acc *pluginv1.Account, kind, targetURL string, h map[string]string)
-
-// AuxResponseCookieRecorder optionally records Set-Cookie headers observed on
-// synchronous auxiliary ChatGPT backend HTTP responses (wham/usage, rate-limit-reset-credits).
-type AuxResponseCookieRecorder func(ctx context.Context, acc *pluginv1.Account, targetURL string, respHeaders map[string]string)
-
-// ServiceConfig configures an account Service for OAuth login, reset-credit, automation, and agent routes.
-type ServiceConfig struct {
-	Endpoints        Endpoints
-	Host             func() pluginsdk.Host
-	Settings         func() *persona.Settings
-	Now              func() time.Time
-	Log              func() *slog.Logger
-	DecorateAux      AuxHeaderDecorator
-	RecordAuxCookies AuxResponseCookieRecorder
-	OnSessionReset   func(ctx context.Context, accountID int64)
-	UsageRetryDelays []time.Duration
-	AutoResetDelay   *time.Duration
+type policyEntry struct {
+	override  AccountOverride
+	expiresAt time.Time
 }
 
-// Service handles Device Code login, PKCE Sign in with Codex, reset-credits,
-// automation policies/shields, and default-agent routes.
+// ServiceConfig configures an account Service for Codex Hub OAuth/device/key routes,
+// quota parsing, rate-limit reset credits, and automation policies/shields.
+type ServiceConfig struct {
+	Host               func() pluginsdk.Host
+	Settings           func() *persona.Settings
+	Now                func() time.Time
+	Log                func() *slog.Logger
+	UsageRetryDelays   []time.Duration
+	ShieldRefreshDelay *time.Duration
+}
+
+// Service handles Codex Hub authorization proxy routes, quota/reset-credit operations,
+// and per-account automation policies and shields.
 type Service struct {
-	ep               Endpoints
-	instanceID       string
-	hostFn           func() pluginsdk.Host
-	settingsFn       func() *persona.Settings
-	nowFn            func() time.Time
-	logFn            func() *slog.Logger
-	decorateAux      AuxHeaderDecorator
-	recordAuxCookies atomic.Pointer[AuxResponseCookieRecorder]
-	onSessionReset   func(ctx context.Context, accountID int64)
-	UsageRetryDelays []time.Duration
-	autoResetDelay   time.Duration
+	hostFn             func() pluginsdk.Host
+	settingsFn         func() *persona.Settings
+	nowFn              func() time.Time
+	logFn              func() *slog.Logger
+	UsageRetryDelays   []time.Duration
+	shieldRefreshDelay time.Duration
 
 	subs    *accountCache[Subscription]
 	resets  *accountCache[ResetCount]
 	credits *accountCache[CreditsSnapshot]
 
-	policyMu sync.RWMutex
-	policies map[int64]AccountOverride
+	policyMu            sync.RWMutex
+	policies            map[int64]policyEntry
+	policiesSyncedUntil time.Time
+
+	remoteMu                sync.RWMutex
+	remoteSettings          *persona.Settings
+	remoteSettingsExpiresAt time.Time
+	pendingRemotePush       *pendingSettingsPush
+	remoteRefreshInflight   atomic.Bool
 
 	obsMu           sync.RWMutex
 	observedWindows map[int64]map[string]observedWindow
 	creditsMemo     map[int64]creditsMemoEntry
 	shieldLogged    map[int64]shieldLogMemo
 
-	resetMu      sync.RWMutex
-	resetSeq     uint64
-	resetEpoch   uint64
-	resetCache   map[int64]autoResetCacheEntry
-	resetFlights map[int64]chan struct{}
+	shieldMu              sync.Mutex
+	shieldRefreshInflight map[int64]bool
+	autoResetRefreshAt    map[int64]int64
 
 	bgCtx        context.Context
 	bgCancel     context.CancelFunc
@@ -91,66 +86,36 @@ func NewService(cfg ServiceConfig) *Service {
 	if delays == nil {
 		delays = []time.Duration{1500 * time.Millisecond, 3 * time.Second}
 	}
-	resetDelay := defaultAutoResetDelay
-	if cfg.AutoResetDelay != nil {
-		resetDelay = max(*cfg.AutoResetDelay, 0)
+	shieldDelay := defaultShieldRefreshDelay
+	if cfg.ShieldRefreshDelay != nil {
+		shieldDelay = max(*cfg.ShieldRefreshDelay, 0)
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Service{
-		ep:               cfg.Endpoints.Normalized(),
-		instanceID:       codexprim.NewUUIDv4()[:8],
-		hostFn:           cfg.Host,
-		settingsFn:       cfg.Settings,
-		nowFn:            cfg.Now,
-		logFn:            cfg.Log,
-		decorateAux:      cfg.DecorateAux,
-		onSessionReset:   cfg.OnSessionReset,
-		UsageRetryDelays: delays,
-		autoResetDelay:   resetDelay,
-		policies:         make(map[int64]AccountOverride),
-		observedWindows:  make(map[int64]map[string]observedWindow),
-		creditsMemo:      make(map[int64]creditsMemoEntry),
-		shieldLogged:     make(map[int64]shieldLogMemo),
-		resetCache:       make(map[int64]autoResetCacheEntry),
-		resetFlights:     make(map[int64]chan struct{}),
-		bgCtx:            bgCtx,
-		bgCancel:         bgCancel,
+		hostFn:                cfg.Host,
+		settingsFn:            cfg.Settings,
+		nowFn:                 cfg.Now,
+		logFn:                 cfg.Log,
+		UsageRetryDelays:      delays,
+		shieldRefreshDelay:    shieldDelay,
+		policies:              make(map[int64]policyEntry),
+		observedWindows:       make(map[int64]map[string]observedWindow),
+		creditsMemo:           make(map[int64]creditsMemoEntry),
+		shieldLogged:          make(map[int64]shieldLogMemo),
+		shieldRefreshInflight: make(map[int64]bool),
+		autoResetRefreshAt:    make(map[int64]int64),
+		bgCtx:                 bgCtx,
+		bgCancel:              bgCancel,
 	}
-	s.subs = newAccountCache(s, KVSubscriptionNamespace, s.readSubscription)
+	s.subs = newAccountCacheWithBatchFill(
+		s,
+		KVSubscriptionNamespace,
+		func(sub Subscription) bool { return !sub.known() },
+		s.fillSubscriptionsBatch,
+	).withTTL(SubscriptionCacheTTL)
 	s.resets = newAccountCache[ResetCount](s, KVResetCountNamespace, nil)
 	s.credits = newAccountCache[CreditsSnapshot](s, KVCreditsNamespace, nil)
-	if cfg.RecordAuxCookies != nil {
-		s.SetAuxResponseCookieRecorder(cfg.RecordAuxCookies)
-	}
 	return s
-}
-
-// SetAuxResponseCookieRecorder installs or replaces the optional synchronous Set-Cookie callback.
-func (s *Service) SetAuxResponseCookieRecorder(fn AuxResponseCookieRecorder) {
-	if s == nil {
-		return
-	}
-	if fn == nil {
-		s.recordAuxCookies.Store(nil)
-		return
-	}
-	cp := fn
-	s.recordAuxCookies.Store(&cp)
-}
-
-func (s *Service) recordAuxResponseCookies(ctx context.Context, acc *pluginv1.Account, targetURL string, respHeaders map[string]string) {
-	if s == nil || acc == nil || len(respHeaders) == 0 {
-		return
-	}
-	ptr := s.recordAuxCookies.Load()
-	if ptr == nil || *ptr == nil || codexprim.LookupHeaderCI(respHeaders, "set-cookie") == "" {
-		return
-	}
-	(*ptr)(ctx, acc, targetURL, respHeaders)
-}
-
-func agentTLSProfile(agent persona.Agent) string {
-	return persona.ResolvePersona(agent.UserAgent, agent.Originator, persona.OfficialVersion).TLSProfile()
 }
 
 func (s *Service) goBackground(fn func(ctx context.Context)) bool {
@@ -248,30 +213,6 @@ func (s *Service) kv() (pluginsdk.KV, error) {
 	return h.KV(), nil
 }
 
-func (s *Service) loadSession(ctx context.Context, ns, id string, req *pluginv1.HTTPRequest, v any) (bool, error) {
-	kv, err := s.kv()
-	if err != nil {
-		return false, err
-	}
-	return pluginsdk.LoadCallerSession(ctx, kv, ns, id, req, v)
-}
-
-func (s *Service) newSession(ctx context.Context, ns string, req *pluginv1.HTTPRequest, v any, ttl time.Duration) (string, error) {
-	kv, err := s.kv()
-	if err != nil {
-		return "", err
-	}
-	return pluginsdk.SaveCallerSession(ctx, kv, ns, req, v, ttl)
-}
-
-func (s *Service) saveSession(ctx context.Context, ns, id string, req *pluginv1.HTTPRequest, v any, ttl time.Duration) error {
-	kv, err := s.kv()
-	if err != nil {
-		return err
-	}
-	return pluginsdk.UpdateCallerSession(ctx, kv, ns, id, req, v, ttl)
-}
-
 func (s *Service) deleteEntry(ctx context.Context, ns, id string) {
 	kv, err := s.kv()
 	if err == nil {
@@ -309,21 +250,24 @@ func errNotReady() *pluginv1.HTTPResponse {
 	return pluginsdk.Unavailable("the plugin is not ready / 插件尚未就绪: " + pluginsdk.ErrHostNotReady.Error())
 }
 
-func sessionNotStored(err error) *pluginv1.HTTPResponse {
-	if errors.Is(err, pluginsdk.ErrNoCaller) {
-		return pluginsdk.Unauthenticated()
-	}
-	return pluginsdk.Unavailable("store the session / 保存会话失败: " + err.Error())
-}
-
-func sessionUnreadable(err error) *pluginv1.HTTPResponse {
-	return pluginsdk.Unavailable("read the session / 读取会话失败: " + err.Error())
-}
-
 func flowError(code, msg string) *pluginv1.HTTPResponse {
 	return pluginsdk.ErrorResponse(http.StatusBadRequest, code, msg)
 }
 
 func upstreamError(code, msg string) *pluginv1.HTTPResponse {
 	return pluginsdk.ErrorResponse(http.StatusBadGateway, code, msg)
+}
+
+func sleepWithCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }

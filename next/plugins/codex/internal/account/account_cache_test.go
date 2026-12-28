@@ -114,7 +114,7 @@ func spyHost(t *testing.T, h *accountTestHarness) *hostSpy {
 }
 
 func subCreds(plan string) string {
-	return `{"access_token":"at","id_token":"` + subIDToken(plan, untilUTC) + `"}`
+	return `{"account_api_key":"cxh_ak_test","plan_type":"` + plan + `","subscription_active_until":"` + untilUTC + `"}`
 }
 
 func subSummary(t *testing.T, h *accountTestHarness, ids ...int64) (int32, map[string]Subscription) {
@@ -128,7 +128,7 @@ func subSummary(t *testing.T, h *accountTestHarness, ids ...int64) (int32, map[s
 }
 
 func TestSummaryRoutesAnswer503WhenKVReadFails(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	spy.kv.getManyErr = status.Error(codes.Unavailable, "redis is down")
 	for _, path := range []string{"/subscription/summary", "/reset-credits/summary"} {
@@ -143,7 +143,7 @@ func TestSummaryRoutesAnswer503WhenKVReadFails(t *testing.T) {
 }
 
 func TestFailedUsageQueryKeepsCachedPlan(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	ctx := context.Background()
 	h.svc.StoreSubscription(ctx, 7, Subscription{Plan: "free", ActiveUntil: untilUTC})
 	acc := testAccount(TypeOAuth, subCreds("pro"))
@@ -158,8 +158,8 @@ func TestFailedUsageQueryKeepsCachedPlan(t *testing.T) {
 	}
 }
 
-func TestCacheWritesNeverExpire(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+func TestCacheWritesUseConfiguredTTLs(t *testing.T) {
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	ctx := context.Background()
 	h.svc.StoreSubscription(ctx, 7, Subscription{Plan: "plus"})
@@ -174,21 +174,22 @@ func TestCacheWritesNeverExpire(t *testing.T) {
 	subSummary(t, h, 9)
 	spy.kv.mu.Lock()
 	defer spy.kv.mu.Unlock()
-	if len(spy.kv.ttls) < 5 {
-		t.Fatalf("writes = %v, want at least five", spy.kv.ttls)
-	}
-	for _, ttl := range spy.kv.ttls {
-		if ttl != 0 {
-			t.Fatalf("write TTLs = %v, want all 0 (no expiry)", spy.kv.ttls)
-		}
+	if !slices.Equal(spy.kv.ttls, []time.Duration{
+		SubscriptionCacheTTL,
+		0,
+		0,
+		SubscriptionCacheTTL,
+		SubscriptionCacheTTL,
+	}) {
+		t.Fatalf("write TTLs = %v, want [15m 0 0 15m 15m]", spy.kv.ttls)
 	}
 }
 
 func TestSubscriptionBackfillReadsCredentialsOnce(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	spy.addAccount(7, subCreds("plus"))
-	spy.addAccount(8, `{"access_token":"at"}`) // no plan anywhere
+	spy.addAccount(8, `{"account_api_key":"cxh_ak_noplan"}`) // no plan anywhere, hub_api_key unset
 	for range 2 {
 		st, got := subSummary(t, h, 7, 8)
 		if st != http.StatusOK || got["7"].Plan != "plus" || got["7"].ActiveUntil != untilUTC {
@@ -207,7 +208,7 @@ func TestSubscriptionBackfillReadsCredentialsOnce(t *testing.T) {
 }
 
 func TestSubscriptionBackfillFailureIsPerAccount(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	spy.addAccount(7, subCreds("plus"))
 	spy.addAccount(10, subCreds("pro"))
@@ -228,7 +229,7 @@ func TestSubscriptionBackfillFailureIsPerAccount(t *testing.T) {
 }
 
 func TestSubscriptionBackfillKeepsConcurrentRefresh(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	ctx := context.Background()
 	spy.addAccount(7, subCreds("plus"))
@@ -246,7 +247,7 @@ func TestSubscriptionBackfillKeepsConcurrentRefresh(t *testing.T) {
 }
 
 func TestSubscriptionBackfillCoalescesConcurrentReads(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	spy.addAccount(7, subCreds("plus"))
 	release := make(chan struct{})
@@ -278,7 +279,7 @@ func TestSubscriptionBackfillCoalescesConcurrentReads(t *testing.T) {
 }
 
 func TestResetCountIsNeverBackfilled(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	spy.addAccount(7, subCreds("plus"))
 	r := h.Do(http.MethodPost, "/reset-credits/summary", nil, map[string]any{"account_ids": []int64{7}})
@@ -290,7 +291,7 @@ func TestResetCountIsNeverBackfilled(t *testing.T) {
 }
 
 func TestUndecodableEntryCountsAsMissing(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	ctx := context.Background()
 	if err := spy.kv.KV.Set(ctx, KVSubscriptionNamespace, "7", []byte(`"garbage"`), 0); err != nil {
@@ -306,7 +307,7 @@ func TestUndecodableEntryCountsAsMissing(t *testing.T) {
 }
 
 func TestLegacyEntriesBecomePermanentOnce(t *testing.T) {
-	h := startAccountHarness(t, DefaultEndpoints, nil)
+	h := startAccountHarness(t)
 	spy := spyHost(t, h)
 	ctx := context.Background()
 	// Values written by codex 0.8.4–0.8.6, with their 30-day and 7-day TTLs.
@@ -329,7 +330,7 @@ func TestLegacyEntriesBecomePermanentOnce(t *testing.T) {
 	}
 	spy.kv.mu.Lock()
 	defer spy.kv.mu.Unlock()
-	if !slices.Equal(spy.kv.ttls, []time.Duration{0, 0}) || spy.readsOf(7) != 0 {
-		t.Fatalf("renewals = %v reads %d, want one TTL-0 rewrite per legacy entry and no credential read", spy.kv.ttls, spy.readsOf(7))
+	if !slices.Equal(spy.kv.ttls, []time.Duration{SubscriptionCacheTTL, 0}) || spy.readsOf(7) != 0 {
+		t.Fatalf("renewals = %v reads %d, want [15m 0] rewrite per legacy entry and no credential read", spy.kv.ttls, spy.readsOf(7))
 	}
 }

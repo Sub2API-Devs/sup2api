@@ -6,8 +6,8 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 
 use super::events::{
-    ObservedImageGenCall, ObservedRateLimits, ObservedToolCall, ObservedWebSearchCall,
-    TurnStartedEvent, TurnTools, TurnUsage, WsTiming,
+    EncItemsEvent, ObservedEncBinding, ObservedImageGenCall, ObservedRateLimits, ObservedToolCall,
+    ObservedWebSearchCall, TurnStartedEvent, TurnTools, TurnUsage, WsTiming,
 };
 use super::obs_ctx::ObsCtx;
 pub(crate) use super::stream_recorder::extract_error_code;
@@ -25,6 +25,7 @@ pub(crate) struct TurnAccumulator {
     pub(super) transport: &'static str,
     pub(super) status: u16,
     pub(super) ctx: ObsCtx,
+    pub(super) ws_conn_id: Option<String>,
     pub(super) started_at: Instant,
     pub(super) attempt_started_at: Instant,
     last_frame_at: Instant,
@@ -78,6 +79,7 @@ impl TurnAccumulator {
             transport,
             status,
             ctx,
+            ws_conn_id: None,
             started_at,
             attempt_started_at: started_at,
             last_frame_at: first_frame_baseline,
@@ -165,10 +167,11 @@ impl TurnAccumulator {
             response_id: self.response_id.clone(),
             turn_state: self.turn_state.clone(),
             models_etag: self.models_etag.clone(),
+            ws_conn_id: self.ws_conn_id.clone(),
         });
     }
 
-    pub(super) fn observe_completed_item(&mut self, item: &Value) {
+    pub(super) fn observe_completed_item(&mut self, item: &Value, tap: Option<&WireTap>) {
         let records_ttft = self.ttft_ms.is_none() && item_records_ttft(item);
         let records_ttfm = self.ttfm_ms.is_none() && item_is_assistant_message(item);
         self.record_milestones_if_vacant(records_ttft, records_ttfm);
@@ -196,7 +199,20 @@ impl TurnAccumulator {
             &mut self.image_generation_ids,
             item,
         );
-        let _ = self.reasoning.observe_output_item(item);
+        let (_, new_bindings) = self.reasoning.observe_output_item_with_bindings(item);
+        if self.ctx.account_id > 0 && !new_bindings.is_empty() {
+            if let Some(tap) = tap {
+                let enc_items = new_bindings
+                    .into_iter()
+                    .map(|(h, id)| ObservedEncBinding { h, id })
+                    .collect();
+                tap.emit_enc_items(EncItemsEvent {
+                    kind: "enc_items",
+                    account_id: self.ctx.account_id,
+                    enc_items,
+                });
+            }
+        }
     }
 
     fn record_milestones_if_vacant(&mut self, record_ttft: bool, record_ttfm: bool) {
@@ -278,10 +294,10 @@ impl TurnAccumulator {
         self.maybe_emit_turn_started(tap);
     }
 
-    fn observe_response_incomplete(&mut self, ev: &Value) {
+    fn observe_response_incomplete(&mut self, ev: &Value, tap: &WireTap) {
         let mut reason = None;
         if let Some(resp) = ev.get("response") {
-            self.apply_response_object(resp);
+            self.apply_response_object(resp, Some(tap));
             reason = resp
                 .get("incomplete_details")
                 .and_then(|d| d.get("reason"))
@@ -314,7 +330,7 @@ impl TurnAccumulator {
             "response.output_item.done" => {
                 if let Some(item) = ev.get("item") {
                     self.saw_output_item_done = true;
-                    self.observe_completed_item(item);
+                    self.observe_completed_item(item, Some(tap));
                 }
                 false
             }
@@ -348,7 +364,7 @@ impl TurnAccumulator {
             }
             "response.completed" | "response.done" => {
                 if let Some(resp) = ev.get("response") {
-                    self.apply_response_object(resp);
+                    self.apply_response_object(resp, Some(tap));
                 }
                 if (200..300).contains(&self.status) || self.status == 101 {
                     self.error_code = None;
@@ -358,12 +374,15 @@ impl TurnAccumulator {
                 true
             }
             "response.incomplete" => {
-                self.observe_response_incomplete(ev);
+                self.observe_response_incomplete(ev, tap);
                 true
             }
             "response.failed" => {
+                if self.http_error_status.is_none() {
+                    self.http_error_status = Self::extract_error_status_u16(ev);
+                }
                 if let Some(resp) = ev.get("response") {
-                    self.apply_response_object(resp);
+                    self.apply_response_object(resp, Some(tap));
                     if let Some(err) = resp.get("error") {
                         self.error_code = extract_error_code(err).or(self.error_code.take());
                     }

@@ -433,20 +433,22 @@ func (rt *runtime) Configure(ctx context.Context, in *pluginv1.ConfigureRequest)
 	return &pluginv1.ConfigureResponse{UpstreamWebsocket: rt.upstreamWebSocket()}, nil
 }
 
-// upstreamWebSocket is the websocket bit of the plugin's transport as it
-// stands after Configure (clibridge.Bridge.SetWebSocket), reported in
-// ConfigureResponse.upstream_websocket; nil without a transport.
+// upstreamWebSocket is the websocket bit as it stands after Configure: from
+// the plugin's local transport bridge when UpstreamTransportProvider returns a
+// non-nil transport (clibridge.Bridge.SetWebSocket), otherwise from
+// UpstreamWebSocketReporter when implemented; nil when neither applies.
 func (rt *runtime) upstreamWebSocket() *bool {
-	tp, ok := rt.p.(UpstreamTransportProvider)
-	if !ok {
-		return nil
+	if tp, ok := rt.p.(UpstreamTransportProvider); ok {
+		if ut := tp.UpstreamTransport(); ut != nil {
+			ws := ut.GetWebsocket()
+			return &ws
+		}
 	}
-	ut := tp.UpstreamTransport()
-	if ut == nil {
-		return nil
+	if r, ok := rt.p.(UpstreamWebSocketReporter); ok {
+		ws := r.UpstreamWebSocket()
+		return &ws
 	}
-	ws := ut.GetWebsocket()
-	return &ws
+	return nil
 }
 
 func (rt *runtime) ValidateSettings(ctx context.Context, in *pluginv1.ValidateSettingsRequest) (*pluginv1.ValidateSettingsResponse, error) {

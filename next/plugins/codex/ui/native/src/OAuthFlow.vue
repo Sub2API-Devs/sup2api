@@ -1,20 +1,21 @@
 <script setup lang="ts">
-// Sign in with Codex (codex_oauth), the Codex CLI's browser login: Generate →
-// POST /auth/codex/start → the link, opened in a new window → the operator
-// pastes the 127.0.0.1 callback address the browser could not open → POST
-// /auth/codex/exchange → credentials. Re-authorizing runs the same flow.
-// Not a <form>: the panel sits inside the account editor's form.
+// Sign in with Codex via Codex Hub (codex_oauth): Generate →
+// POST /auth/codex/start (with X-Sub2API-Proxy-Ticket when outer proxy is set)
+// → open link in browser → paste 127.0.0.1 callback URL →
+// POST /auth/codex/exchange → bound cxh_ak_... credentials.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { isApiError, type ProxyTicketSource } from '@sub2api/host'
 import { SAlert, SButton, SCopyButton, SField, SHint, SIcon, SInput, SLink, SSteps } from '@sub2api/ui'
 import { errorMessage, exchangeOAuth, startOAuth, useCodexHost, type CodexCredentials, type OAuthStart } from './host'
-import { callbackShape, type FormAgent } from './flow'
+import { callbackShape, type HubAuthPayload } from './flow'
 
 const props = defineProps<{
   /** A proxy ticket of the account form's current proxy choice, taken afresh for every call of the login. */
-  proxyTicket: ProxyTicketSource
-  /** The account form's current User-Agent and originator, sent with every call of the login. */
-  agent: FormAgent
+  proxyTicket?: ProxyTicketSource
+  /** Metadata forwarded to Codex Hub (client identity, optional re-auth account_id / account_api_key). */
+  auth: HubAuthPayload
+  /** Optional synchronous check run before starting or exchanging (e.g. installation_id format). */
+  beforeStart?: () => boolean
 }>()
 const emit = defineEmits<{ (e: 'authorized', creds: CodexCredentials): void; (e: 'busy', busy: boolean): void }>()
 const host = useCodexHost()
@@ -24,18 +25,12 @@ const session = ref<OAuthStart | null>(null)
 const callback = ref('')
 const busy = ref<'' | 'start' | 'exchange'>('')
 const failure = ref('')
-// 'session': the exchange failed because the session is gone (expired, or
-// the consent was denied); only a new link helps.
 const failedStep = ref<'' | 'start' | 'exchange' | 'session'>('')
-/**
- * Exchange refusals that end the session (the plugin's error codes). A
- * proxy_refused keeps it: completing again sends the next call with a fresh
- * ticket of the form's proxy.
- */
 const SESSION_GONE = new Set(['session_expired', 'access_denied'])
 const shape = computed(() => callbackShape(callback.value))
-const shapeHint = computed(() => (shape.value === 'invalid' || shape.value === 'denied' || shape.value === 'no_code' ? t(`oauth.shape.${shape.value}`) : ''))
-// A failed exchange is stale once the operator pastes another address.
+const shapeHint = computed(() =>
+  shape.value === 'invalid' || shape.value === 'denied' || shape.value === 'no_code' ? t(`oauth.shape.${shape.value}`) : ''
+)
 watch(callback, () => {
   if (failedStep.value === 'exchange') {
     failure.value = ''
@@ -43,8 +38,6 @@ watch(callback, () => {
   }
 })
 
-// Each call gets a generation; a reply of an older one (after another call
-// or unmount) is dropped.
 let generation = 0
 onBeforeUnmount(() => generation++)
 
@@ -54,12 +47,14 @@ function setBusy(b: '' | 'start' | 'exchange') {
 }
 
 async function generate() {
+  if (props.beforeStart && !props.beforeStart()) return
   const gen = ++generation
   failure.value = ''
   failedStep.value = ''
   setBusy('start')
   try {
-    const s = await startOAuth(await props.proxyTicket(), props.agent)
+    const ticket = props.proxyTicket ? await props.proxyTicket() : ''
+    const s = await startOAuth(props.auth, ticket)
     if (gen !== generation) return
     session.value = s
     callback.value = ''
@@ -74,12 +69,14 @@ async function generate() {
 
 async function complete() {
   if (!session.value || !callback.value.trim() || busy.value) return
+  if (props.beforeStart && !props.beforeStart()) return
   const gen = ++generation
   failure.value = ''
   failedStep.value = ''
   setBusy('exchange')
   try {
-    const r = await exchangeOAuth(session.value.session_id, callback.value.trim(), await props.proxyTicket(), props.agent)
+    const ticket = props.proxyTicket ? await props.proxyTicket() : ''
+    const r = await exchangeOAuth(session.value.session_id, callback.value.trim(), props.auth, ticket)
     if (gen !== generation) return
     session.value = null
     callback.value = ''

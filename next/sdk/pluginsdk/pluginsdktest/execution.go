@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -276,6 +277,47 @@ func (f *FakeHost) ExecuteHTTP(ctx context.Context, in *pluginv1.ExecutionHTTPRe
 	return out, nil
 }
 
+func (f *FakeHost) ResolveProxyTicket(ctx context.Context, in *pluginv1.ResolveProxyTicketRequest) (*pluginv1.ResolveProxyTicketResponse, error) {
+	e, err := f.live(in.GetExecutionToken())
+	if err != nil {
+		return nil, err
+	}
+	if !e.route {
+		return nil, status.Error(codes.PermissionDenied, "ResolveProxyTicket is only for console route calls")
+	}
+	if f.Manifest != nil {
+		m := f.effectiveManifest()
+		if m.UI == nil || m.UI.Settings == nil || len(m.UI.Settings.UpstreamFields) == 0 {
+			return nil, status.Error(codes.PermissionDenied, "ResolveProxyTicket requires manifest ui.settings.upstreamFields")
+		}
+	}
+	f.mu.Lock()
+	fn := f.ResolveProxyTicketFunc
+	tickets := f.ProxyTickets
+	f.mu.Unlock()
+	if fn != nil {
+		p, err := fn(ctx, in.GetProxyTicket())
+		if err != nil {
+			return nil, err
+		}
+		return &pluginv1.ResolveProxyTicketResponse{Proxy: p}, nil
+	}
+	if in.GetProxyTicket() == "" {
+		return &pluginv1.ResolveProxyTicketResponse{}, nil
+	}
+	if tickets != nil {
+		p, ok := tickets[in.GetProxyTicket()]
+		if !ok {
+			return nil, status.Error(codes.PermissionDenied, "unknown proxy ticket")
+		}
+		if p == nil {
+			return &pluginv1.ResolveProxyTicketResponse{}, nil
+		}
+		return &pluginv1.ResolveProxyTicketResponse{Proxy: proto.Clone(p).(*pluginv1.AccountProxy)}, nil
+	}
+	return nil, status.Error(codes.Unimplemented, "set FakeHost.ResolveProxyTicketFunc or FakeHost.ProxyTickets to resolve a proxy ticket")
+}
+
 // admitFetch applies the host's checks of a fetch and records it.
 func (f *FakeHost) admitFetch(e *Execution, in *pluginv1.ExecutionHTTPRequest) error {
 	u, err := url.Parse(in.GetUrl())
@@ -286,7 +328,7 @@ func (f *FakeHost) admitFetch(e *Execution, in *pluginv1.ExecutionHTTPRequest) e
 		return status.Errorf(codes.PermissionDenied, "fetch url %q is not an http(s) URL with a host", in.GetUrl())
 	case !f.upstreamHostAllowed(strings.ToLower(u.Hostname()), e.account):
 		return status.Errorf(codes.PermissionDenied, "fetch host %q is neither one of the manifest's externalServices nor of the account's upstream addresses", u.Hostname())
-	case e.route && in.GetProxyTicket() == "":
+	case e.route && in.GetProxyTicket() == "" && !f.settingsAddressHost(strings.ToLower(u.Hostname())):
 		return status.Error(codes.PermissionDenied, "a fetch of a console route call needs the proxy ticket of the account being authorized")
 	case !e.route && in.GetProxyTicket() != "":
 		return status.Error(codes.PermissionDenied, "a proxy ticket is only for the fetches of a console route call")
@@ -297,10 +339,20 @@ func (f *FakeHost) admitFetch(e *Execution, in *pluginv1.ExecutionHTTPRequest) e
 	return nil
 }
 
-// upstreamHostAllowed is the host's decision (manifest.UpstreamHostAllowed)
+// upstreamHostAllowed is the host's decision (manifest.UpstreamHostAllowedWithSettings)
 // on a relay's or a fetch's host, with the manifest the fake knows and
 // ExternalServices in place of its externalServices when set.
 func (f *FakeHost) upstreamHostAllowed(host string, account *pluginv1.Account) bool {
+	m := f.effectiveManifest()
+	return m.UpstreamHostAllowedWithSettings(host, f.pluginConfigJSON(), account.GetType(), account.GetSettingsJson(), account.GetCredentialsJson())
+}
+
+func (f *FakeHost) settingsAddressHost(host string) bool {
+	m := f.effectiveManifest()
+	return slices.Contains(m.SettingsAddressHosts(f.pluginConfigJSON()), strings.ToLower(host))
+}
+
+func (f *FakeHost) effectiveManifest() manifest.Manifest {
 	var m manifest.Manifest
 	if f.Manifest != nil {
 		m = *f.Manifest
@@ -308,7 +360,7 @@ func (f *FakeHost) upstreamHostAllowed(host string, account *pluginv1.Account) b
 	if f.ExternalServices != nil {
 		m.ExternalServices = f.ExternalServices
 	}
-	return m.UpstreamHostAllowed(host, account.GetType(), account.GetSettingsJson(), account.GetCredentialsJson())
+	return m
 }
 
 // webSocketURL reports a ws(s) URL.

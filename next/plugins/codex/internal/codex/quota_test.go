@@ -63,7 +63,7 @@ func TestManifestQuotaHeaders(t *testing.T) {
 }
 
 func TestUsedUpUntil(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	future, later, past := "1800003600", "1800500000", "1799990000"
 	for _, tc := range []struct {
 		name    string
@@ -94,67 +94,59 @@ func TestUsedUpUntil(t *testing.T) {
 	}
 }
 
-func TestNewWithEndpointsReadsTheQuotaHeaders(t *testing.T) {
-	p, err := NewWithEndpoints(DefaultEndpoints, testManifest)
+func TestNewReadsTheQuotaHeaders(t *testing.T) {
+	p, err := New(testManifest)
 	if err != nil || len(p.quota) != len(deviceQuota(t).Headers) {
 		t.Fatalf("manifest.json: %v %+v", err, p)
 	}
 	noQuota, _ := json.Marshal(manifest.Manifest{AccountTypes: []manifest.AccountType{{ID: TypeDevice}}})
 	for name, raw := range map[string][]byte{"not json": []byte("{"), "no quota headers": noQuota} {
-		if _, err := NewWithEndpoints(DefaultEndpoints, raw); err == nil {
+		if _, err := New(raw); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 }
 
-// usageAccount is a codex_device account with token and ChatGPT account.
+// usageAccount is a codex_device account with a Codex Hub account_api_key.
 func usageAccount(creds string) *pluginv1.Account {
 	if creds == "" {
-		creds = `{"access_token":"tok-usage","chatgpt_account_id":"acct-u"}`
+		creds = `{"account_api_key":"cxh_ak_tok_usage","chatgpt_account_id":"acct-u"}`
 	}
 	return account(TypeDevice, creds)
 }
 
-// The usage query has the official TUI's headers (golden-0.174.0
-// codex-tui/ws-limit: user-agent, authorization, chatgpt-account-id,
-// x-openai-codex-luna-reserve, accept; the bridge adds accept-encoding) and
-// nothing the plugin's other requests add (originator, x-codex-*).
 func TestBuildQuotaRequest(t *testing.T) {
-	p := newTestPlugin(testEndpoints("https://chatgpt.test"))
+	p := newTestPlugin("https://hub.chatgpt.test")
 	for _, typ := range []string{TypeDevice, TypeOAuth} {
 		r, err := p.BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{
-			Account: account(typ, `{"access_token":"tok-usage","chatgpt_account_id":"acct-u"}`)})
+			Account: account(typ, `{"account_api_key":"cxh_ak_tok_usage"}`),
+		})
 		if err != nil {
 			t.Fatalf("%s: %v", typ, err)
 		}
 		want := map[string]string{
-			"user-agent": UserAgent, "authorization": "Bearer tok-usage", "chatgpt-account-id": "acct-u",
-			"x-openai-codex-luna-reserve": "1", "accept": "*/*",
+			"authorization": "Bearer cxh_ak_tok_usage",
+			"accept":        "application/json",
 		}
-		if r.GetMethod() != http.MethodGet || r.GetUrl() != "https://chatgpt.test/backend-api/wham/usage" || r.GetBodyJson() != "" ||
-			!maps.Equal(r.GetHeaders(), want) {
+		if r.GetMethod() != http.MethodGet || r.GetUrl() != "https://hub.chatgpt.test/api/v1/account/usage" ||
+			r.GetBodyJson() != "" || !maps.Equal(r.GetHeaders(), want) {
 			t.Errorf("%s: request = %s %s %v", typ, r.GetMethod(), r.GetUrl(), r.GetHeaders())
 		}
 	}
-	// The account's own User-Agent; a FedRAMP account's marker; no
-	// chatgpt-account-id without one.
-	fed := fakeJWT(map[string]any{authClaim: map[string]any{"chatgpt_account_is_fedramp": true}})
-	r, err := p.BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{
-		Account: usageAccount(`{"access_token":"t","id_token":"` + fed + `","user_agent":"my-agent/1.0"}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := r.GetHeaders()
-	if h["user-agent"] != "my-agent/1.0" || h["x-openai-fedramp"] != "true" || h["x-openai-codex-luna-reserve"] != "" || h["chatgpt-account-id"] != "" || h["originator"] != "" {
-		t.Errorf("headers = %v", h)
+	// Bare IP:Port hub_base_url in plugin settings normalizes to http://...
+	pBare := newTestPlugin("10.0.0.8:18900")
+	ovAcc := account(TypeOAuth, `{"account_api_key":"cxh_ak_ov"}`)
+	rOv, err := pBare.BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{Account: ovAcc})
+	if err != nil || rOv.GetUrl() != "http://10.0.0.8:18900/api/v1/account/usage" {
+		t.Fatalf("plugin settings quota hub_base_url = %v %v", rOv, err)
 	}
 	for _, tc := range []struct {
 		creds, typ string
 		code       codes.Code
 	}{
-		{`{"refresh_token":"r"}`, TypeDevice, codes.FailedPrecondition},
+		{`{"email":"a@b.com"}`, TypeDevice, codes.FailedPrecondition},
 		{`not json`, TypeDevice, codes.InvalidArgument},
-		{`{"access_token":"t"}`, "other", codes.InvalidArgument},
+		{`{"account_api_key":"cxh_ak_t"}`, "other", codes.InvalidArgument},
 	} {
 		_, err := p.BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{Account: account(tc.typ, tc.creds)})
 		if status.Code(err) != tc.code {
@@ -192,7 +184,7 @@ func windowsByKey(t *testing.T, res *pluginv1.QuotaResult) map[string]*pluginv1.
 // Windows are named by their length whichever slot carries them, with the
 // keys the response headers give (5h, 7d).
 func TestParseQuotaResponseWindowOrder(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	five := `{"used_percent":42.5,"limit_window_seconds":18000,"reset_after_seconds":100,"reset_at":1800003600}`
 	week := `{"used_percent":100,"limit_window_seconds":604800,"reset_after_seconds":5000,"reset_at":1800500000}`
 	for _, order := range [][2]string{{five, week}, {week, five}} {
@@ -216,7 +208,7 @@ func TestParseQuotaResponseWindowOrder(t *testing.T) {
 // reset_at wins (milliseconds are read as such); without it
 // reset_after_seconds counts from now; without both the reset is unknown.
 func TestParseQuotaResponseResets(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	for _, tc := range []struct {
 		window string
 		want   int64
@@ -239,7 +231,7 @@ func TestParseQuotaResponseResets(t *testing.T) {
 // value: the 5h / 7d windows it would have carried come back unknown, so the
 // force refresh replaces a stale 100 %.
 func TestParseQuotaResponseNullWindows(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	unknown := func(w *pluginv1.QuotaWindow) bool {
 		return w != nil && w.GetUtilizationUnknown() && w.GetUtilization() == 0 && w.GetResetsAtUnix() == 0
 	}
@@ -270,14 +262,14 @@ func TestParseQuotaResponseNullWindows(t *testing.T) {
 // Failures are recorded on the snapshot only: 401/403 AUTH_REJECTED, the
 // rest TRANSIENT, never quoting the account's token.
 func TestParseQuotaResponseErrors(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	for _, tc := range []struct {
 		in   *pluginv1.ParseQuotaResponseRequest
 		want pluginv1.QuotaResult_ErrorType
 		text string
 	}{
 		{&pluginv1.ParseQuotaResponseRequest{TransportError: "dial tcp: connection refused"}, pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "connection refused"},
-		{&pluginv1.ParseQuotaResponseRequest{Status: 401, Body: []byte(`{"detail":"bad token tok-usage"}`)}, pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, "status 401"},
+		{&pluginv1.ParseQuotaResponseRequest{Status: 401, Body: []byte(`{"detail":"bad token cxh_ak_tok_usage"}`)}, pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, "status 401"},
 		{&pluginv1.ParseQuotaResponseRequest{Status: 403, Body: []byte(`forbidden`)}, pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, "status 403"},
 		{&pluginv1.ParseQuotaResponseRequest{Status: 500, Body: []byte(`boom`)}, pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "status 500"},
 		{&pluginv1.ParseQuotaResponseRequest{Status: 429, Body: []byte(`slow down`)}, pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "status 429"},
@@ -288,7 +280,7 @@ func TestParseQuotaResponseErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.GetErrorType() != tc.want || !strings.Contains(res.GetErrorMessage(), tc.text) || strings.Contains(res.GetErrorMessage(), "tok-usage") ||
+		if res.GetErrorType() != tc.want || !strings.Contains(res.GetErrorMessage(), tc.text) || strings.Contains(res.GetErrorMessage(), "cxh_ak_tok_usage") ||
 			len(res.GetWindows()) != 0 {
 			t.Errorf("%+v: %v %q %v", tc.in, res.GetErrorType(), res.GetErrorMessage(), res.GetWindows())
 		}
@@ -297,7 +289,7 @@ func TestParseQuotaResponseErrors(t *testing.T) {
 
 // The usage answer's reset count refreshes the account list's cached count.
 func TestParseQuotaResponseCachesResetCount(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	startPlugin(t, p)
 	parseUsage(t, p, `{"rate_limit":null,"rate_limit_reset_credits":{"available_count":3}}`)
 	counts := p.loadResetCounts(context.Background(), []int64{7})
@@ -314,10 +306,10 @@ func TestParseQuotaResponseCachesResetCount(t *testing.T) {
 
 // The core reaches the query through the SDK's PlatformService.
 func TestQuotaQueryThroughSDK(t *testing.T) {
-	p := newTestPlugin(testEndpoints("https://chatgpt.test"))
+	p := newTestPlugin("https://hub.chatgpt.test")
 	h := startPlugin(t, p)
 	built, err := h.Platform.BuildQuotaRequest(context.Background(), &pluginv1.BuildQuotaRequestRequest{Account: usageAccount("")})
-	if err != nil || built.GetUrl() != "https://chatgpt.test"+usagePath || built.GetHeaders()["x-openai-codex-luna-reserve"] != "1" {
+	if err != nil || built.GetUrl() != "https://hub.chatgpt.test"+usagePath || built.GetHeaders()["authorization"] != "Bearer cxh_ak_tok_usage" {
 		t.Fatalf("build = %v %v", built, err)
 	}
 	res, err := h.Platform.ParseQuotaResponse(context.Background(), &pluginv1.ParseQuotaResponseRequest{Account: usageAccount(""), Status: 200,
@@ -336,7 +328,7 @@ func TestQuotaQueryThroughSDK(t *testing.T) {
 // (QuotaResult.automatic_state with clear_reason_prefix); anything less
 // certain, or a failed query, asks nothing.
 func TestParseQuotaResponseLiftsUsageLimit(t *testing.T) {
-	p := newTestPlugin(DefaultEndpoints)
+	p := newTestPlugin(defaultHubURL)
 	win := func(used string) string {
 		return `{"used_percent":` + used + `,"limit_window_seconds":18000,"reset_at":1800018000}`
 	}

@@ -2,7 +2,9 @@ package pluginsdktest
 
 import (
 	"context"
+	"net/url"
 	"slices"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -41,6 +43,31 @@ func (f *FakeHost) SendAccountRequest(ctx context.Context, in *pluginv1.SendAcco
 	f.mu.Unlock()
 	if fn == nil {
 		return nil, status.Error(codes.Unimplemented, "no SendAccountRequest handler")
+	}
+	return fn(ctx, in)
+}
+
+func (f *FakeHost) SendPluginRequest(ctx context.Context, in *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	if in == nil || in.GetUrl() == "" {
+		return nil, status.Error(codes.InvalidArgument, "url is required")
+	}
+	u, err := url.Parse(in.GetUrl())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, "invalid url")
+	}
+	host := strings.ToLower(u.Hostname())
+	if (u.Scheme != "http" && u.Scheme != "https") || host == "" {
+		return nil, status.Error(codes.PermissionDenied, "url must be http(s) with a host")
+	}
+	if f.Manifest != nil && !f.settingsAddressHost(host) {
+		return nil, status.Errorf(codes.PermissionDenied, "plugin request host %q is not an upstream address of ui.settings.upstreamFields", u.Hostname())
+	}
+	f.mu.Lock()
+	f.PluginRequests = append(f.PluginRequests, proto.Clone(in).(*pluginv1.SendPluginRequestRequest))
+	fn := f.SendPluginRequestFunc
+	f.mu.Unlock()
+	if fn == nil {
+		return nil, status.Error(codes.Unimplemented, "no SendPluginRequest handler")
 	}
 	return fn(ctx, in)
 }

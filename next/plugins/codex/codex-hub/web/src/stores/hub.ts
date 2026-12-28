@@ -1,0 +1,133 @@
+import { reactive, ref } from 'vue'
+import { fetchAccounts, fetchOverview, rotateAccountKey } from '@/api/hub'
+import type { GptAccount, OverviewStats } from '@/api/types'
+
+export interface HubAccountFilters {
+  search: string
+  status: string
+  plan_type: string
+  page: number
+  page_size: number
+}
+
+export interface RotatedKeyDialogState {
+  visible: boolean
+  account: GptAccount | null
+  apiKey: string
+}
+
+export function createEmptyOverviewStats(): OverviewStats {
+  return {
+    total_accounts: 0,
+    active: 0,
+    telemetry_online: 0,
+    rate_limited: 0,
+    auth_expired: 0,
+    error: 0,
+    disabled: 0
+  }
+}
+
+export function createHubStore() {
+  const loading = ref(false)
+  const overviewLoading = ref(false)
+  const stats = ref<OverviewStats>(createEmptyOverviewStats())
+
+  const filters = reactive<HubAccountFilters>({
+    search: '',
+    status: 'all',
+    plan_type: 'all',
+    page: 1,
+    page_size: 20
+  })
+
+  const accounts = ref<GptAccount[]>([])
+  const total = ref(0)
+  const busyMap = reactive<Record<string, boolean>>({})
+
+  const rotatedKeyDialog = reactive<RotatedKeyDialogState>({
+    visible: false,
+    account: null,
+    apiKey: ''
+  })
+
+  async function loadDashboard(silent = false): Promise<void> {
+    if (!silent) {
+      loading.value = true
+      overviewLoading.value = true
+    }
+    try {
+      const [ov, pageRes] = await Promise.all([
+        fetchOverview(silent),
+        fetchAccounts(filters, silent)
+      ])
+      stats.value = ov
+      accounts.value = pageRes.items
+      total.value = pageRes.total
+    } catch {
+      // Errors surfaced by apiRequest
+    } finally {
+      loading.value = false
+      overviewLoading.value = false
+    }
+  }
+
+  async function applyFilterChange(): Promise<void> {
+    filters.page = 1
+    await loadDashboard(false)
+  }
+
+  async function setPage(page: number): Promise<void> {
+    filters.page = Math.max(1, page)
+    await loadDashboard(false)
+  }
+
+  async function setPageSize(pageSize: number): Promise<void> {
+    filters.page_size = pageSize
+    filters.page = 1
+    await loadDashboard(false)
+  }
+
+  function revealKey(account: GptAccount | null, apiKey: string): void {
+    rotatedKeyDialog.account = account
+    rotatedKeyDialog.apiKey = apiKey
+    rotatedKeyDialog.visible = Boolean(apiKey)
+  }
+
+  function closeRotatedKeyDialog(): void {
+    rotatedKeyDialog.visible = false
+    rotatedKeyDialog.apiKey = ''
+    rotatedKeyDialog.account = null
+  }
+
+  async function rotateKey(row: GptAccount): Promise<string> {
+    const busyKey = `rotate:${row.id}`
+    busyMap[busyKey] = true
+    try {
+      const res = await rotateAccountKey(row.id)
+      revealKey(row, res.account_api_key)
+      await loadDashboard(true)
+      return res.account_api_key
+    } finally {
+      busyMap[busyKey] = false
+    }
+  }
+
+  return {
+    loading,
+    overviewLoading,
+    stats,
+    filters,
+    accounts,
+    total,
+    busyMap,
+    rotatedKeyDialog,
+    loadDashboard,
+    applyFilterChange,
+    setPage,
+    setPageSize,
+    revealKey,
+    closeRotatedKeyDialog,
+    rotateKey
+  }
+}

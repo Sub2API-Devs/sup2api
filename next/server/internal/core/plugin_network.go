@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -43,14 +44,41 @@ const (
 // ReasonUpstreamHostBlocked.
 func CheckPluginUpstream(ctx context.Context, access PluginNetworkAccess, pluginKey string, m *manifest.Manifest,
 	raw, accountType string, accountDocs ...string) *Error {
+	return CheckPluginUpstreamWithSettings(ctx, access, pluginKey, m, "", raw, accountType, accountDocs...)
+}
+
+// CheckPluginUpstreamWithSettings is CheckPluginUpstream with the plugin's
+// active settings JSON, allowing hosts configured in ui.settings.upstreamFields
+// in addition to externalServices and the account's upstreamFields.
+func CheckPluginUpstreamWithSettings(ctx context.Context, access PluginNetworkAccess, pluginKey string, m *manifest.Manifest,
+	pluginSettingsJSON, raw, accountType string, accountDocs ...string) *Error {
 	u, err := url.Parse(raw)
 	host := ""
 	if err == nil {
 		host = strings.ToLower(u.Hostname())
 	}
-	if !m.UpstreamHostAllowed(host, accountType, accountDocs...) {
+	if !m.UpstreamHostAllowedWithSettings(host, pluginSettingsJSON, accountType, accountDocs...) {
 		return refusedUpstream(ReasonUpstreamHostNotAllowed, "plugin "+pluginKey+": host "+strconv.Quote(host)+
-			" is neither in the manifest's externalServices nor an upstream address of the account")
+			" is neither in the manifest's externalServices nor an upstream address of the account or plugin settings")
+	}
+	return CheckPluginNetwork(ctx, access, pluginKey, u)
+}
+
+// CheckPluginSettingsUpstream decides a lifecycle-safe request the core sends
+// for plugin pluginKey (manifest m, active settings pluginSettingsJSON) to an
+// upstream address configured in ui.settings.upstreamFields
+// (HostService.SendPluginRequest): the URL's host must be in
+// m.SettingsAddressHosts(pluginSettingsJSON) and pass CheckPluginNetwork.
+func CheckPluginSettingsUpstream(ctx context.Context, access PluginNetworkAccess, pluginKey string, m *manifest.Manifest,
+	pluginSettingsJSON, raw string) *Error {
+	u, err := url.Parse(raw)
+	host := ""
+	if err == nil {
+		host = strings.ToLower(u.Hostname())
+	}
+	if host == "" || !slices.Contains(m.SettingsAddressHosts(pluginSettingsJSON), host) {
+		return refusedUpstream(ReasonUpstreamHostNotAllowed, "plugin "+pluginKey+": host "+strconv.Quote(host)+
+			" is not an upstream address configured in the plugin's ui.settings.upstreamFields")
 	}
 	return CheckPluginNetwork(ctx, access, pluginKey, u)
 }

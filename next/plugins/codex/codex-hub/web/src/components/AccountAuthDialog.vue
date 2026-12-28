@@ -1,0 +1,190 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import type { AuthCommonFields, AuthCompleteResult, GptAccount } from '@/api/types'
+import ClientIdentityFields from './ClientIdentityFields.vue'
+import AccountKeyResultBox from './AccountKeyResultBox.vue'
+import AuthOAuthTab from './auth/AuthOAuthTab.vue'
+import AuthDeviceTab from './auth/AuthDeviceTab.vue'
+import AuthImportTab from './auth/AuthImportTab.vue'
+
+const props = defineProps<{
+  visible: boolean
+  reauthAccount?: GptAccount | null
+}>()
+
+const emit = defineEmits<{
+  (e: 'update:visible', val: boolean): void
+  (e: 'completed', res: AuthCompleteResult): void
+}>()
+
+type AuthTabKey = 'oauth' | 'device' | 'import'
+
+const activeTab = ref<AuthTabKey>('oauth')
+const completedResult = ref<AuthCompleteResult | null>(null)
+const flowResetNonce = ref(0)
+
+const form = reactive({
+  name: '',
+  proxy_url: '',
+  originator: '',
+  user_agent: ''
+})
+
+const isReauth = computed(() => Boolean(props.reauthAccount))
+
+const dialogTitle = computed(() => {
+  if (props.reauthAccount) {
+    const label = props.reauthAccount.email || props.reauthAccount.name || `#${props.reauthAccount.id}`
+    return `重新授权账号 · ${label}（单号 Key 保持不变）`
+  }
+  return '新建 / 授权 GPT 账号'
+})
+
+const commonFields = computed<AuthCommonFields>(() => {
+  const fields: AuthCommonFields = {
+    originator: form.originator.trim(),
+    user_agent: form.user_agent.trim()
+  }
+  if (form.name.trim()) fields.name = form.name.trim()
+  if (form.proxy_url.trim()) fields.proxy_url = form.proxy_url.trim()
+  if (props.reauthAccount) fields.account_id = props.reauthAccount.id
+  return fields
+})
+
+function initForm() {
+  completedResult.value = null
+  flowResetNonce.value += 1
+  if (props.reauthAccount) {
+    form.name = props.reauthAccount.name || ''
+    form.proxy_url = ''
+    form.originator = props.reauthAccount.originator || ''
+    form.user_agent = props.reauthAccount.user_agent || ''
+    activeTab.value = props.reauthAccount.auth_type?.includes('device') ? 'device' : 'oauth'
+  } else {
+    form.name = ''
+    form.proxy_url = ''
+    form.originator = ''
+    form.user_agent = ''
+    activeTab.value = 'oauth'
+  }
+}
+
+watch(
+  () => props.visible,
+  (vis) => {
+    if (vis) initForm()
+  }
+)
+
+function handleAuthCompleted(res: AuthCompleteResult) {
+  const fallbackKey = props.reauthAccount?.account_api_key ?? ''
+  const merged: AuthCompleteResult = {
+    account: res.account ?? props.reauthAccount ?? null,
+    account_api_key: res.account_api_key || fallbackKey
+  }
+  completedResult.value = merged
+  emit('completed', merged)
+}
+
+function handleAddAnother() {
+  initForm()
+}
+</script>
+
+<template>
+  <el-dialog
+    :model-value="visible"
+    :title="dialogTitle"
+    width="680px"
+    destroy-on-close
+    @update:model-value="(v: boolean) => emit('update:visible', v)"
+  >
+    <div v-if="completedResult" class="cxh-done-wrap">
+      <AccountKeyResultBox
+        :account="completedResult.account"
+        :account-api-key="completedResult.account_api_key"
+        :is-reauth="isReauth"
+      />
+    </div>
+
+    <div v-else :key="flowResetNonce">
+      <el-form label-position="top" :model="form" class="cxh-auth-common-form">
+        <div class="cxh-two-col">
+          <el-form-item label="账号名称（可选，默认取邮箱）">
+            <el-input v-model="form.name" placeholder="例如 us-pro-01" clearable />
+          </el-form-item>
+
+          <el-form-item label="专属住宅代理串 (proxy_url)">
+            <el-input
+              v-model="form.proxy_url"
+              :placeholder="
+                reauthAccount?.proxy_display
+                  ? `留空沿用当前代理 (${reauthAccount.proxy_display})`
+                  : 'https://user:pass@ip:port 或 socks5://...'
+              "
+              clearable
+            />
+          </el-form-item>
+        </div>
+
+        <el-form-item label="客户端身份预设 (0.180.0)">
+          <ClientIdentityFields
+            v-model:originator="form.originator"
+            v-model:user-agent="form.user_agent"
+            :allow-inherit="true"
+          />
+        </el-form-item>
+      </el-form>
+
+      <el-divider class="cxh-auth-divider" />
+
+      <el-tabs v-model="activeTab" type="card">
+        <el-tab-pane label="OAuth 浏览器授权" name="oauth">
+          <AuthOAuthTab :common-fields="commonFields" @completed="handleAuthCompleted" />
+        </el-tab-pane>
+
+        <el-tab-pane label="设备码授权" name="device">
+          <AuthDeviceTab
+            :common-fields="commonFields"
+            :active="visible && activeTab === 'device'"
+            @completed="handleAuthCompleted"
+          />
+        </el-tab-pane>
+
+        <el-tab-pane label="导入 Token" name="import">
+          <AuthImportTab :common-fields="commonFields" @completed="handleAuthCompleted" />
+        </el-tab-pane>
+      </el-tabs>
+    </div>
+
+    <template #footer>
+      <template v-if="completedResult">
+        <el-button v-if="!isReauth" @click="handleAddAnother">继续添加下一个账号</el-button>
+        <el-button type="primary" @click="emit('update:visible', false)">完成并关闭</el-button>
+      </template>
+      <template v-else>
+        <el-button @click="emit('update:visible', false)">关闭</el-button>
+      </template>
+    </template>
+  </el-dialog>
+</template>
+
+<style scoped>
+.cxh-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 14px;
+}
+
+.cxh-auth-common-form :deep(.el-form-item) {
+  margin-bottom: 12px;
+}
+
+.cxh-auth-divider {
+  margin: 8px 0 14px;
+}
+
+.cxh-done-wrap {
+  padding: 6px 0;
+}
+</style>

@@ -107,9 +107,9 @@ func TestAC41_ResponsesImageTool(t *testing.T) {
 			}
 			if c.tn == codex {
 				r := oneMockCall(t, m, mark, codexKey, c.name)
-				if r.Path != "/backend-api/codex/responses" || gjson.Get(r.Body, "stream").Raw != "true" || gjson.Get(r.Body, "store").Raw != "false" ||
+				if r.Path != "/v1/responses" || gjson.Get(r.Body, "stream").Raw != "true" ||
 					gjson.Get(r.Body, "tools.0.type").String() != "image_generation" {
-					t.Fatalf("Codex backend request %s: %s", r.Path, r.Body)
+					t.Fatalf("codex-hub request %s: %s", r.Path, r.Body)
 				}
 			}
 			if c.tool != nil && !c.stream && !g.JSON().Get(`output.#(type=="image_generation_call").result`).Exists() {

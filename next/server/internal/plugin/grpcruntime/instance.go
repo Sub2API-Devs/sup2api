@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,10 +52,11 @@ type Instance struct {
 	idle     chan struct{} // closed once draining and no call in flight
 	idleOnce sync.Once
 
-	settings atomic.Pointer[settings]
-	proc     atomic.Pointer[proc]
-	grantsMu sync.Mutex // serializes snapshot reads (RefreshGrants)
-	configMu sync.Mutex // serializes Configure acknowledgements (Reconfigure)
+	settings    atomic.Pointer[settings]
+	configuring atomic.Pointer[settings]
+	proc        atomic.Pointer[proc]
+	grantsMu    sync.Mutex // serializes snapshot reads (RefreshGrants)
+	configMu    sync.Mutex // serializes Configure acknowledgements (Reconfigure)
 	// reported are the capabilities the last handshake (GetInfo) reported:
 	// the services the process serves (served).
 	reported atomic.Pointer[map[string]bool]
@@ -96,8 +98,11 @@ type proc struct {
 	// transport is the bridge registered at InitHost, nil without one;
 	// transportWS its websocket bit as InitHost reported it, which a
 	// Configure leaving upstream_websocket unset goes back to.
+	// upstreamWS is the process's live native WebSocket switch across both
+	// CLI-bridge and non-CLI platform plugins (UpstreamWebSocketReporter).
 	transport         core.UpstreamTransportHandle
 	transportWS       bool
+	upstreamWS        atomic.Bool
 	stopTransportOnce sync.Once
 	limits            specLimits               // resource limits the process was started with
 	failures          int                      // consecutive health failures
@@ -174,6 +179,28 @@ func (i *Instance) Version() string            { return i.pkg.Version }
 func (i *Instance) Package() *registry.Package { return i.pkg }
 func (i *Instance) Info() core.PluginInfo      { return registry.Info(i.pkg) }
 func (i *Instance) Grants() registry.Grants    { return i.settings.Load().grants }
+
+// ConfigJSON returns the decrypted plugin settings JSON of the current
+// snapshot (or an active Configure in flight; "" when no snapshot is loaded).
+func (i *Instance) ConfigJSON() string {
+	if i == nil {
+		return ""
+	}
+	if st := i.configuring.Load(); st != nil {
+		return st.configJSON
+	}
+	if st := i.settings.Load(); st != nil {
+		return st.configJSON
+	}
+	return ""
+}
+
+func (i *Instance) settingsAddressHost(host string) bool {
+	if i == nil || i.pkg == nil || i.pkg.Manifest == nil || host == "" {
+		return false
+	}
+	return slices.Contains(i.pkg.Manifest.SettingsAddressHosts(i.ConfigJSON()), strings.ToLower(host))
+}
 
 // State returns the lifecycle state and the last error message.
 func (i *Instance) State() (state, lastErr string) {
@@ -426,6 +453,7 @@ func (i *Instance) newPluginClient(ctx context.Context, spec core.LaunchSpec, ru
 	}
 	client := plugin.NewClient(cfg)
 	p := &proc{client: client, limits: limitsOf(spec), runDir: runDir}
+	p.upstreamWS.Store(true)
 	defer func() {
 		if err != nil {
 			i.killProc(p, false)
@@ -534,6 +562,7 @@ func (i *Instance) serveHostBroker(ctx context.Context, p *proc) error {
 	if !initResp.GetReady() {
 		return fmt.Errorf("InitHost: plugin not ready: %s", initResp.GetMessage())
 	}
+	p.upstreamWS.Store(true)
 	ut := initResp.GetUpstreamTransport()
 	if requiresDirectBridge(i.pkg.Manifest) {
 		st := i.settings.Load()
@@ -573,6 +602,8 @@ func (i *Instance) registerUpstreamTransport(p *proc, ut *pluginv1.UpstreamTrans
 	default:
 		return fmt.Errorf("InitHost: unsupported upstream_transport network %q", ut.GetNetwork())
 	}
+	p.transportWS = ut.GetWebsocket()
+	p.upstreamWS.Store(p.transportWS)
 	if i.rt.o.UpstreamTransports == nil {
 		return nil
 	}
@@ -580,7 +611,7 @@ func (i *Instance) registerUpstreamTransport(p *proc, ut *pluginv1.UpstreamTrans
 	if err != nil {
 		return fmt.Errorf("InitHost: register upstream_transport: %w", err)
 	}
-	p.transport, p.transportWS = h, ut.GetWebsocket()
+	p.transport = h
 	p.stopTransport = h.Unregister
 	return nil
 }
@@ -642,6 +673,8 @@ func (st *settings) protoGrants() []*pluginv1.Grant {
 }
 
 func (i *Instance) configure(ctx context.Context, p *proc, st *settings) error {
+	prev := i.configuring.Swap(st)
+	defer i.configuring.Store(prev)
 	req := &pluginv1.ConfigureRequest{ConfigJson: st.configJSON, Grants: st.protoGrants()}
 	resp, err := p.plugin.Configure(ctx, req)
 	if err != nil {
@@ -655,19 +688,31 @@ func (i *Instance) configure(ctx context.Context, p *proc, st *settings) error {
 	return nil
 }
 
-// applyUpstreamWebSocket refreshes the websocket bit of the process's
-// transport bridge from an accepted Configure: upstream_websocket when set,
-// else what InitHost reported (CONTRACTS §157.1). core.ServesNatively reads
-// it from the next judgement on.
+// applyUpstreamWebSocket refreshes the process's live websocket bit (and its
+// registered CLI transport bridge, when present) from an accepted Configure:
+// upstream_websocket when set, else InitHost's transportWS for a CLI bridge or
+// true for a non-CLI plugin (CONTRACTS §157.1, §177.2). core.ServesNatively
+// reads it from the next judgement on.
 func (p *proc) applyUpstreamWebSocket(resp *pluginv1.ConfigureResponse) {
-	if p.transport == nil {
-		return
+	on := true
+	if p.transport != nil {
+		on = p.transportWS
 	}
-	on := p.transportWS
 	if resp.UpstreamWebsocket != nil {
 		on = resp.GetUpstreamWebsocket()
 	}
-	p.transport.SetWebSocket(on)
+	p.upstreamWS.Store(on)
+	if p.transport != nil {
+		p.transport.SetWebSocket(on)
+	}
+}
+
+func (i *Instance) upstreamWebSocket() bool {
+	if p := i.proc.Load(); p != nil && !p.upstreamWS.Load() {
+		return false
+	}
+	reg := i.rt.o.UpstreamTransports
+	return reg == nil || reg.UpstreamWebSocket(i.pkg.Key)
 }
 
 func (i *Instance) egressPolicy() core.EgressPolicy {
