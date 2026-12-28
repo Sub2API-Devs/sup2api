@@ -15,11 +15,12 @@ import (
 
 const tierTestNowMs = int64(1_798_000_000_000)
 
-// officialServiceTiers is service_tiers of rust-v0.180.0 models.json, spelled out
-// so that the check also runs without a checkout of the official source.
+// officialServiceTiers is service_tiers of rust-v0.180.0 models.json plus the
+// ultrafast models of OpenAI's documentation, spelled out so that the check does
+// not depend on the data it verifies nor on a checkout of the official source.
 var officialServiceTiers = map[string][]string{
-	"gpt-6.3-astra": {"priority"}, "gpt-6.2-sol": {"priority"}, "gpt-6.2-astra": {"priority"},
-	"gpt-6-astra": {"priority"}, "gpt-6.1-sol": {"priority"}, "gpt-6.1-terra": {"priority"},
+	"gpt-6.3-astra": {"priority"}, "gpt-6.2-sol": {"priority", "ultrafast"}, "gpt-6.2-astra": {"priority", "ultrafast"},
+	"gpt-6-astra": {"priority", "ultrafast"}, "gpt-6.1-sol": {"priority", "ultrafast"}, "gpt-6.1-terra": {"priority"},
 	"gpt-6-sol": {"priority"}, "gpt-6-luna": {"priority"}, "gpt-5.6-sol": {"priority"},
 	"gpt-5.6-terra": {"priority"}, "gpt-5.6-luna": {"priority"}, "gpt-5.5": {"priority"},
 	"codex-auto-review":        {"priority"},
@@ -113,6 +114,7 @@ func TestServiceTierErrorMessages(t *testing.T) {
 	for _, tc := range []struct{ model, raw, want string }{
 		{"gpt-6-sol", `"ultrafast"`, "Model 'gpt-6-sol' does not support service_tier 'ultrafast'. Supported service tiers: priority (fast), flex."},
 		{"gpt-daybreak-red-latest", `"fast"`, "Model 'gpt-daybreak-red-latest' does not support service_tier 'fast'. Supported service tiers: flex."},
+		{"gpt-6.2-sol", `"scale"`, "Model 'gpt-6.2-sol' does not support service_tier 'scale'. Supported service tiers: priority (fast), ultrafast, flex."},
 		{"gpt-6-sol", `7`, "Invalid type for 'service_tier': expected a string."},
 	} {
 		if _, _, err := inspectAndShape(t, tc.model, tc.raw, false, nil); err == nil || err.Error() != tc.want {
@@ -153,23 +155,33 @@ func TestServiceTierGuardianIsDroppedSilently(t *testing.T) {
 	}
 }
 
-// A catalog that starts advertising ultrafast needs no code change: the tier goes
-// out in the body and in the routing hint.
-func TestServiceTierUltrafastFollowsTheCatalog(t *testing.T) {
-	const model = "gpt-test-ultrafast"
-	profile := profGPT63
-	profile.ServiceTiers = []string{ServiceTierPriority, ServiceTierUltrafast}
-	exactModelCatalog[model] = profile
-	t.Cleanup(func() { delete(exactModelCatalog, model) })
-	for _, ws := range []bool{false, true} {
-		env, shaped, err := inspectAndShape(t, model, `"ultrafast"`, ws, nil)
-		if err != nil {
-			t.Fatal(err)
+func TestServiceTierUltrafastModels(t *testing.T) {
+	for _, model := range []string{
+		"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol",
+		" GPT-6.2-Sol ", "openai/gpt-6.1-sol", "models/GPT-6-Astra", // canonicalized spellings
+	} {
+		if got := ModelProfileFor(model).ServiceTiers; !slices.Equal(got, []string{"priority", "ultrafast"}) {
+			t.Fatalf("%q ServiceTiers = %v", model, got)
 		}
-		checkSentTier(t, env, shaped, model, "ultrafast")
+		for _, ws := range []bool{false, true} {
+			env, shaped, err := inspectAndShape(t, model, `"ultrafast"`, ws, nil)
+			if err != nil {
+				t.Fatalf("%q ws=%v: %v", model, ws, err)
+			}
+			checkSentTier(t, env, shaped, strings.TrimSpace(model), "ultrafast")
+		}
 	}
-	_, _, err := inspectAndShape(t, model, `"turbo"`, false, nil)
-	if err == nil || !strings.HasSuffix(err.Error(), "Supported service tiers: priority (fast), ultrafast, flex.") {
-		t.Fatalf("error = %v", err)
+	for _, model := range []string{
+		"gpt-6.3-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5",
+		"codex-auto-review", "gpt-daybreak-blue-latest", "gpt-daybreak-red-latest",
+		// Variants resolved by prefix, some extending an ultrafast slug.
+		"gpt-6.2-luna", "gpt-6.2-sol-mini", "gpt-6.1-sol-2027", "gpt-6-astra-preview", "gpt-6.2", "gpt-6.1",
+	} {
+		if _, _, err := inspectAndShape(t, model, `"ultrafast"`, false, nil); err == nil {
+			t.Fatalf("%s accepted ultrafast", model)
+		}
+	}
+	if len(serverCatalogTiers) != 4 {
+		t.Fatalf("serverCatalogTiers = %v, want the 4 documented models", serverCatalogTiers)
 	}
 }

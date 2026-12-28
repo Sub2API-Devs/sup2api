@@ -1623,21 +1623,25 @@
 
 ## 73. `codex-hub` 服务等级按官方模型目录校验（2026-12-28；只改 `codex-hub`，核心与 `codex` 插件代码不变）
 
-**依据**：官方 `rust-v0.180.0` 的 `ModelInfo::supports_service_tier`（`codex-rs/protocol/src/openai_models.rs`）：`flex` 总是支持，其他等级必须出现在该模型的 `service_tiers`（`codex-rs/models-manager/models.json`）。目录里 `gpt-daybreak-blue-latest`、`gpt-daybreak-red-latest` 没有声明任何等级，其余 13 个模型只声明 `priority`，没有模型声明 `ultrafast`。
+**依据**：官方 `rust-v0.180.0` 的 `ModelInfo::supports_service_tier`（`codex-rs/protocol/src/openai_models.rs`）：`flex` 总是支持，其他等级必须出现在该模型的 `service_tiers`（`codex-rs/models-manager/models.json`）。目录里 `gpt-daybreak-blue-latest`、`gpt-daybreak-red-latest` 没有声明任何等级，其余 13 个模型只声明 `priority`。
 
-**唯一的数据源与判断函数**：每个模型支持的等级写在 `ModelProfile.ServiceTiers`（`wiredisguise/model_catalog.go`），预检查（`InspectInbound`）和整形（`ShapeRequest`）都调用 `ResolveServiceTier`（`wiredisguise/service_tier.go`）。以后官方目录给某个模型加了 `ultrafast`，只改该模型的 `ServiceTiers` 就会放行。
+这份 `models.json` 只是客户端自带的目录；登录后的官方客户端还会使用服务端下发的目录。OpenAI 官方文档（2026-12-28 核对）写明支持 `ultrafast` 的是 4 个模型：`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6-astra`、`gpt-6.1-sol`；`gpt-6.3-astra` 明确不支持。来源：[API 指南](https://developers.openai.com/api/docs/guides/ultrafast-mode)、[ChatGPT/Codex 速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed)、[帮助中心](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-chatgpt-and-codex)。
+
+**数据与判断函数**：自带目录的等级写在各 profile 的 `ServiceTiers`（`wiredisguise/model_catalog.go`），服务端目录多出的等级只写在 `serverCatalogTiers`（`wiredisguise/service_tier.go`，按归一后的模型名精确匹配），由 `ModelProfileFor` 合并。预检查（`InspectInbound`）和整形（`ShapeRequest`）都调用 `ResolveServiceTier`（`wiredisguise/service_tier.go`）。以后官方再给某个模型开放 `ultrafast`，只改 `serverCatalogTiers`。源码对照测试要求每个模型的等级恰好等于自带目录加 `serverCatalogTiers`。
 
 | 请求里的 `service_tier` | 处理 |
 |---|---|
 | 缺省、`null`、空串、`default`、`auto` | 不发送 |
 | `flex` | 原样发送 |
 | `fast`、`priority` | 模型支持时发送 `priority`，否则 400 |
-| `ultrafast` 和其他字符串 | 目录声明了才发送，否则 400 |
+| `ultrafast` | 上述 4 个模型发送 `ultrafast`，其他模型 400 |
+| 其他字符串 | 400 |
 | 非字符串 | 400 |
 
 - 比较时忽略大小写和首尾空白。发送的等级同时写进请求体和 `x-codex-routing-hint`（`model=<model>;tier=<tier>`）。
 - Guardian 审查请求保持官方行为：不带等级，也不报错。
-- 目录外的旧模型和未知模型沿用各自 `ModelProfile` 的等级，`ultrafast` 一律 400。
+- 目录外的旧模型和未知模型沿用各自 `ModelProfile` 的等级；只命中前缀规则的变体（如 `gpt-6.2-xxx`）没有 `ultrafast`，返回 400。
+- 套餐限制（例如 Pro $200 只能在 `gpt-6.2-sol` 上用 `ultrafast`）不在本地判断，请求照常发给上游，由上游答复。
 - 入站 `x-codex-routing-hint` 里的等级一律忽略。没有首帧可用的 WebSocket 握手只从这个头里取 `model` 段（`engine/ws_handshake_seed.go`）。
 
 **HTTP 400**：错误类型是 `RequestParamError`（gRPC `InvalidArgument`），消息只有英文，不经 `ensureBilingual`：

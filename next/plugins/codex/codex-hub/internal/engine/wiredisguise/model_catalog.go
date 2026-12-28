@@ -1,6 +1,7 @@
 package wiredisguise
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine/codexprim"
@@ -16,7 +17,7 @@ type ModelProfile struct {
 	SupportsVerbosity              bool
 	SupportsReasoningSummaries     bool
 	SupportsReasoningEffortUpdates bool
-	ServiceTiers                   []string // models.json service_tiers[].id; flex is implied
+	ServiceTiers                   []string // bundled service_tiers plus serverCatalogTiers; flex is implied
 	SupportsUltra                  bool
 	NodeReplAutoReviewRequired     bool
 	NodeReplDisabled               bool
@@ -184,6 +185,9 @@ func ModelProfileFor(model string) ModelProfile {
 		return ModelProfile{}
 	}
 	if prof, ok := exactModelCatalog[m]; ok {
+		if extra := serverCatalogTiers[m]; len(extra) > 0 {
+			prof.ServiceTiers = slices.Concat(prof.ServiceTiers, extra)
+		}
 		return prof
 	}
 	for _, rule := range prefixModelCatalog {

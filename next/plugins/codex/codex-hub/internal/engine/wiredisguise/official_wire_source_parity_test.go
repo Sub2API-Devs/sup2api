@@ -325,15 +325,23 @@ func TestOfficialCodexRSSourceWireParity(t *testing.T) {
 		if prof.SupportsReasoningEffortUpdates != m.Get("supports_reasoning_effort_updates").Bool() {
 			t.Fatalf("model %s SupportsReasoningEffortUpdates = %v", slug, prof.SupportsReasoningEffortUpdates)
 		}
-		var wantTiers []string
+		var bundledTiers []string
 		m.Get("service_tiers").ForEach(func(_, tier gjson.Result) bool {
 			id := tier.Str
 			if tier.IsObject() {
 				id = tier.Get("id").Str
 			}
-			wantTiers = append(wantTiers, id)
+			bundledTiers = append(bundledTiers, id)
 			return true
 		})
+		// Nothing but the documented server catalog additions may differ, and an
+		// addition the bundled catalog has caught up with must be removed.
+		for _, tier := range serverCatalogTiers[slug] {
+			if slices.Contains(bundledTiers, tier) {
+				t.Fatalf("model %s: serverCatalogTiers repeats bundled tier %q", slug, tier)
+			}
+		}
+		wantTiers := slices.Concat(bundledTiers, serverCatalogTiers[slug])
 		if !slices.Equal(prof.ServiceTiers, wantTiers) {
 			t.Fatalf("model %s ServiceTiers = %v, want %v", slug, prof.ServiceTiers, wantTiers)
 		}

@@ -119,9 +119,14 @@ type tierWSClient struct {
 // is the X-Codex-Hub-WS-Init payload, "" for a direct client.
 func dialTierWS(t *testing.T, env *hubTestEnv, ak, seed string) *tierWSClient {
 	t.Helper()
+	return dialTierWSModel(t, env, ak, seed, "gpt-6-sol")
+}
+
+func dialTierWSModel(t *testing.T, env *hubTestEnv, ak, seed, model string) *tierWSClient {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
-	h := http.Header{"Authorization": []string{"Bearer " + ak}, "X-Codex-Hub-Upstream-Model": []string{"gpt-6-sol"}}
+	h := http.Header{"Authorization": []string{"Bearer " + ak}, "X-Codex-Hub-Upstream-Model": []string{model}}
 	if seed != "" {
 		h.Set("X-Codex-Hub-WS-Init", base64.RawURLEncoding.EncodeToString([]byte(seed)))
 	}
@@ -303,4 +308,100 @@ func TestServiceTierWSFirstFrameRefusedAfterUpstreamHandshake(t *testing.T) {
 	c.turn("gpt-6.3-astra", `"priority"`, `"hi"`)
 	c.until("response.completed")
 	assertUpstreamTiers(t, env, "gpt-6.3-astra/priority", "model=gpt-6-sol")
+}
+
+var ultrafastModels = []string{"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-astra", "gpt-6.1-sol"}
+
+func TestServiceTierUltrafastReachesUpstream(t *testing.T) {
+	env := bootHubTestEnv(t)
+	_, ak := enableTierWS(t, env)
+	for _, model := range ultrafastModels {
+		if st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil,
+			fmt.Sprintf(`{"model":%q,"input":"hi","service_tier":"ultrafast"}`, model)); st != http.StatusOK {
+			t.Fatalf("%s = %d %s", model, st, raw)
+		}
+		last, _ := env.upstream.lastRequestForPath("/backend-api/codex/responses")
+		if gjson.GetBytes(last.Body, "service_tier").Str != "ultrafast" || last.Headers.Get("x-codex-routing-hint") != "model="+model+";tier=ultrafast" {
+			t.Fatalf("upstream got %s / %v", last.Body, last.Headers)
+		}
+	}
+	var turns, handshakes []string
+	for _, model := range ultrafastModels {
+		for _, seed := range []string{"", fmt.Sprintf(`{"model":%q,"service_tier":"ultrafast","has_turn_input":true,"first_user_sample":"hi"}`, model)} {
+			c := dialTierWSModel(t, env, ak, seed, model)
+			c.turn(model, `"ultrafast"`, `"hi"`)
+			c.until("response.completed")
+			c.turn(model, "", `"two"`)
+			c.until("response.completed")
+			c.turn("gpt-6.1-terra", `"ultrafast"`, `"three"`)
+			c.refused("unsupported_value", strings.Replace(ultrafastRefusal, "gpt-6-sol", "gpt-6.1-terra", 1))
+			c.turn(model, `"ultrafast"`, `"four"`)
+			c.until("response.completed")
+			_ = c.conn.Close(websocket.StatusNormalClosure, "")
+			time.Sleep(50 * time.Millisecond)
+			turns = append(turns, model+"/ultrafast", model+"/", model+"/ultrafast")
+			handshakes = append(handshakes, "model="+model+";tier=ultrafast")
+		}
+	}
+	assertUpstreamTiers(t, env, strings.Join(turns, " "), strings.Join(handshakes, " "))
+}
+
+// A plan without ultrafast is the upstream's to refuse: its answer goes back as it
+// is and takes no account out of service.
+func TestServiceTierUpstreamPlanRefusalLeavesAccountAlone(t *testing.T) {
+	const refusal = `{"error":{"type":"invalid_request_error","param":"service_tier","code":"unsupported_service_tier","message":"ultrafast is not available on this plan"}}`
+	const request = `{"model":"gpt-6.2-astra","input":"hi","service_tier":"ultrafast"}`
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusForbidden} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			env := bootHubTestEnv(t)
+			accID, ak := enableTierWS(t, env)
+			// The refusal as an event of an open WebSocket.
+			event := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.CloseNow()
+				for {
+					if _, _, err := conn.Read(r.Context()); err != nil {
+						return
+					}
+					frame := fmt.Sprintf(`{"type":"error","status":%d,%s`, status, refusal[1:])
+					if conn.Write(r.Context(), websocket.MessageText, []byte(frame)) != nil {
+						return
+					}
+				}
+			})
+			env.upstream.wsOverride.Store(&event)
+			c := dialTierWSModel(t, env, ak, "", "gpt-6.2-astra")
+			for range 2 {
+				c.turn("gpt-6.2-astra", `"ultrafast"`, `"hi"`)
+				if raw := c.until("error"); gjson.GetBytes(raw, "status").Int() != int64(status) || gjson.GetBytes(raw, "error").Raw != gjson.Get(refusal, "error").Raw {
+					t.Fatalf("event = %s", raw)
+				}
+			}
+			view := waitForAccountRequests(t, env, accID, 1)
+			if view.LastError != "" || view.LastErrorAt != nil || view.Status != store.StatusActive {
+				t.Fatalf("the WebSocket refusal changed the account: %+v", view)
+			}
+
+			refuse := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(refusal))
+			})
+			env.upstream.responsesOverride.Store(&refuse)
+			st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, request)
+			if st != status || string(raw) != refusal {
+				t.Fatalf("got %d %s", st, raw)
+			}
+			view = waitForAccountRequests(t, env, accID, 2)
+			// Every HTTP 403 is noted in last_error, whatever its cause; it does not
+			// degrade the account either.
+			noted := status == http.StatusForbidden
+			if (view.LastError != "") != noted || view.Status != store.StatusActive {
+				t.Fatalf("the HTTP refusal changed the account: %+v", view)
+			}
+		})
+	}
 }

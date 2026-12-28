@@ -20,9 +20,24 @@ const (
 )
 
 // priorityTiers is what every models.json entry with a paid tier advertises in
-// rust-v0.180.0. A model gaining another tier (e.g. ServiceTierUltrafast) only
-// needs its ModelProfile.ServiceTiers extended.
+// rust-v0.180.0.
 var priorityTiers = []string{ServiceTierPriority}
+
+// serverCatalogTiers lists the tiers a model has beyond the client's bundled
+// models.json. A signed-in client takes them from the catalog the server sends;
+// here they follow OpenAI's documentation, as read on 2026-12-28:
+//   - https://developers.openai.com/api/docs/guides/ultrafast-mode
+//   - https://learn.chatgpt.com/docs/agent-configuration/speed
+//   - https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-chatgpt-and-codex
+//
+// Keys are canonical slugs matched exactly: a variant only known by its prefix
+// gains nothing. Plan limits are left to the upstream.
+var serverCatalogTiers = map[string][]string{
+	"gpt-6.2-sol":   {ServiceTierUltrafast},
+	"gpt-6.2-astra": {ServiceTierUltrafast},
+	"gpt-6-astra":   {ServiceTierUltrafast},
+	"gpt-6.1-sol":   {ServiceTierUltrafast},
+}
 
 // RequestParamError is a caller mistake in one request parameter. It is a gRPC
 // InvalidArgument, and its English message is shown to the client verbatim.
@@ -40,7 +55,7 @@ func (e *RequestParamError) GRPCStatus() *status.Status {
 }
 
 // SupportsServiceTier mirrors ModelInfo::supports_service_tier: flex is an API
-// option of every model, any other tier must be advertised by the catalog.
+// option of every model, any other tier must be advertised by a catalog.
 func (p ModelProfile) SupportsServiceTier(tier string) bool {
 	return tier == ServiceTierFlex || slices.Contains(p.ServiceTiers, tier)
 }
