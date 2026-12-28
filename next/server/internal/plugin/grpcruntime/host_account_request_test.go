@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -111,6 +112,71 @@ func TestHostRefreshAccountQuota(t *testing.T) {
 	}
 	h.i.rt.o.Accounts = nil
 	if _, err := h.RefreshAccountQuota(t.Context(), &pluginv1.RefreshAccountQuotaRequest{AccountId: 1}); status.Code(err) != codes.Unavailable {
+		t.Fatalf("no account module: %v", err)
+	}
+}
+
+func (f *fakeAccounts) SendPluginRequest(_ context.Context, key string, m *manifest.Manifest, configJSON string, in *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	f.calls = append(f.calls, "plugin_req:"+key+":"+configJSON+":"+in.GetUrl())
+	f.manifest = m
+	return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte("ok")}, nil
+}
+
+type configureCallbackClient struct {
+	pluginv1.PluginServiceClient
+	onConfigure func(context.Context, *pluginv1.ConfigureRequest) (*pluginv1.ConfigureResponse, error)
+}
+
+func (c configureCallbackClient) Configure(ctx context.Context, in *pluginv1.ConfigureRequest, _ ...grpc.CallOption) (*pluginv1.ConfigureResponse, error) {
+	return c.onConfigure(ctx, in)
+}
+
+func TestHostSendPluginRequestAndConfigureVisibility(t *testing.T) {
+	h, acc := accountsEnv(t, registry.Grants{})
+	for name, u := range map[string]string{
+		"empty":   "",
+		"bad url": "https://hub.example.com/%zz",
+	} {
+		if _, err := h.SendPluginRequest(t.Context(), &pluginv1.SendPluginRequestRequest{Url: u}); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	for _, u := range []string{"ftp://hub.example.com/x", "hub.example.com/x", "https:///x"} {
+		if _, err := h.SendPluginRequest(t.Context(), &pluginv1.SendPluginRequestRequest{Url: u}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("%s: %v", u, err)
+		}
+	}
+	if len(acc.calls) != 0 {
+		t.Fatalf("invalid requests reached accounts: %v", acc.calls)
+	}
+
+	// During Instance.configure (even before settings are stored or published in Registry),
+	// HostService.SendPluginRequest sees the newly applied configJSON immediately.
+	const newCfg = `{"hub_base_url":"https://hub.example.com:18900"}`
+	p := &proc{
+		plugin: configureCallbackClient{
+			onConfigure: func(ctx context.Context, in *pluginv1.ConfigureRequest) (*pluginv1.ConfigureResponse, error) {
+				if in.GetConfigJson() != newCfg {
+					t.Fatalf("Configure got %q, want %q", in.GetConfigJson(), newCfg)
+				}
+				_, err := h.SendPluginRequest(ctx, &pluginv1.SendPluginRequestRequest{
+					Method: "PUT",
+					Url:    "https://hub.example.com:18900/api/v1/settings",
+				})
+				return &pluginv1.ConfigureResponse{}, err
+			},
+		},
+	}
+	if err := h.i.configure(t.Context(), p, &settings{configJSON: newCfg}); err != nil {
+		t.Fatalf("configure calling SendPluginRequest: %v", err)
+	}
+	wantCall := "plugin_req:volc:" + newCfg + ":https://hub.example.com:18900/api/v1/settings"
+	if len(acc.calls) != 1 || acc.calls[0] != wantCall || acc.manifest != h.i.pkg.Manifest {
+		t.Fatalf("calls = %v, want [%s]", acc.calls, wantCall)
+	}
+
+	h.i.rt.o.Accounts = nil
+	if _, err := h.SendPluginRequest(t.Context(), &pluginv1.SendPluginRequestRequest{Url: "https://hub.example.com:18900/x"}); status.Code(err) != codes.Unavailable {
 		t.Fatalf("no account module: %v", err)
 	}
 }

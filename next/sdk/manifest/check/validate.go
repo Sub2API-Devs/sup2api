@@ -30,6 +30,10 @@ var (
 	idRe            = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 	accountTypeIDRe = regexp.MustCompile(`^[a-z][a-z0-9_]{1,49}$`)
 	protocolRe      = regexp.MustCompile(`^[a-z0-9_.-]+$`)
+	semverLiteralRe = regexp.MustCompile(`\d+(?:\.\d+){0,2}`)
+	// minSettingsUpstreamHost is the first core version honoring
+	// ui.settings.upstreamFields and ticketless FetchDirectPluginRoute (§177).
+	minSettingsUpstreamHost = semver.MustParse("0.3.31")
 	// coreKeys name the core itself where a plugin key is recorded (the
 	// source of a notification, an audit actor): no plugin may take them.
 	coreKeys       = map[string]bool{"core": true, "system": true}
@@ -673,6 +677,102 @@ func isPrefix(prefix, path []string) bool {
 	return len(prefix) <= len(path) && slices.Equal(prefix, path[:len(prefix)])
 }
 
+// formUpstreamFields validates ui.settings.upstreamFields: optional on
+// ui.settings, rejected on other forms, with non-empty trimmed top-level keys,
+// no duplicates, no overlap with ui.settings.secrets, and hostCompat >= 0.3.31
+// whenever non-empty (CONTRACTS §177.1).
+func (v *validator) formUpstreamFields(field string, f manifest.Form, settings bool) {
+	if f.UpstreamFields == nil {
+		return
+	}
+	if !settings {
+		v.add(field, "unsupported", "only ui.settings takes upstreamFields; an account type declares upstreamFields on the account type")
+		return
+	}
+	v.upstreamFieldNames(field, f.UpstreamFields)
+	if len(f.UpstreamFields) == 0 {
+		return
+	}
+	secretRoots := settingsSecretRoots(f.Secrets)
+	for i, name := range f.UpstreamFields {
+		if secretRoots[name] {
+			v.add(fmt.Sprintf("%s[%d]", field, i), "conflict",
+				"secret field %q must not be declared as a plaintext upstream URL field", name)
+		}
+	}
+	if !v.hasFieldError("hostCompat") && !hostCompatAtLeast(v.m.HostCompat, minSettingsUpstreamHost) {
+		v.add("hostCompat", "incompatible",
+			"ui.settings.upstreamFields requires hostCompat >= %s (got %q)", minSettingsUpstreamHost.Original(), v.m.HostCompat)
+	}
+}
+
+func (v *validator) hasFieldError(field string) bool {
+	return slices.ContainsFunc(v.errs, func(e FieldError) bool { return e.Field == field })
+}
+
+func settingsSecretRoots(secrets []manifest.SettingsSecret) map[string]bool {
+	roots := make(map[string]bool, len(secrets))
+	for _, s := range secrets {
+		if path, ok := manifest.SecretPath(s.Path); ok && len(path) > 0 {
+			roots[path[0]] = true
+		}
+	}
+	return roots
+}
+
+// hostCompatAtLeast reports whether constraint admits only release versions >=
+// min (and at least one such version).
+func hostCompatAtLeast(constraint string, min *semver.Version) bool {
+	c, err := semver.NewConstraint(constraint)
+	if err != nil {
+		return false
+	}
+	hasAllowed := false
+	for _, probe := range semverProbes(constraint, min) {
+		if !c.Check(probe) {
+			continue
+		}
+		if probe.LessThan(min) {
+			return false
+		}
+		hasAllowed = true
+	}
+	return hasAllowed
+}
+
+func semverProbes(constraint string, min *semver.Version) []*semver.Version {
+	out := []*semver.Version{
+		semver.New(0, 0, 0, "", ""),
+		semver.New(0, 1, 0, "", ""),
+		semver.New(0, 2, 0, "", ""),
+		min,
+		semver.New(min.Major(), min.Minor()+1, 0, "", ""),
+		semver.New(min.Major()+1, 0, 0, "", ""),
+	}
+	for p := uint64(0); p < min.Patch(); p++ {
+		out = append(out, semver.New(min.Major(), min.Minor(), p, "", ""))
+	}
+	for _, raw := range semverLiteralRe.FindAllString(constraint, -1) {
+		out = appendLiteralProbes(out, raw)
+	}
+	return out
+}
+
+func appendLiteralProbes(out []*semver.Version, raw string) []*semver.Version {
+	v, err := semver.NewVersion(raw)
+	if err != nil {
+		return out
+	}
+	out = append(out,
+		semver.New(v.Major(), v.Minor(), v.Patch(), "", ""),
+		semver.New(v.Major(), v.Minor(), v.Patch()+1, "", ""),
+	)
+	if v.Patch() > 0 {
+		out = append(out, semver.New(v.Major(), v.Minor(), v.Patch()-1, "", ""))
+	}
+	return out
+}
+
 // form validates a console form; settings=true for ui.settings.
 func (v *validator) form(field string, f manifest.Form, settings bool) {
 	if f.Permission != "" && !settings {
@@ -685,6 +785,7 @@ func (v *validator) form(field string, f manifest.Form, settings bool) {
 		v.add(field+".permission", "unsupported", "permission %q declares a scope; settings take an unscoped permission", f.Permission)
 	}
 	v.formSecrets(field+".secrets", f, settings)
+	v.formUpstreamFields(field+".upstreamFields", f, settings)
 	switch f.Mode {
 	case "schema":
 		v.add(field+".mode", "unsupported", "form mode schema is no longer supported: write the form as a native component (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY)")

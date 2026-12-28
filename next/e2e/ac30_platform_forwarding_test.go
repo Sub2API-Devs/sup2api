@@ -233,18 +233,18 @@ func platformCases() []platformCase {
 					t.Fatalf("bedrock body: %s", r.Body)
 				}
 			}},
-		// The Codex backend only streams: a non-stream request is sent as a
-		// stream and answered as JSON.
+		// The Codex thin adapter forwards OpenAI Responses to codex-hub
+		// (streamOnly: non-stream requests are streamed upstream and gathered).
 		{name: "codex", plugin: "codex", typ: "codex_oauth", family: "gpt", usage: usageOpenAI, streamOnly: true,
 			creds: func(_ *Env, k string) map[string]any { return codexCreds(k) }, call: responsesCall,
 			check: func(t *testing.T, r MockRequest, k, model, prompt string, stream bool) {
-				expectPath(t, r, "chatgpt.com", "/backend-api/codex/responses")
-				if r.Header("authorization") != "Bearer "+k || r.Header("chatgpt-account-id") != "acct-e2e" || !r.TLS {
-					t.Fatalf("codex headers: %s", r.Headers.Raw)
+				expectPath(t, r, "", "/v1/responses")
+				if r.Header("authorization") != "Bearer "+k || r.Header("x-codex-hub-request-id") == "" || r.Header("x-codex-hub-upstream-model") != model {
+					t.Fatalf("codex hub headers: %s", r.Headers.Raw)
 				}
 				validJSONBody(t, r, model, prompt, "codex")
-				if !gjson.Get(r.Body, "stream").Bool() || gjson.Get(r.Body, "store").Bool() {
-					t.Fatalf("codex body must stream and not store: %s", r.Body)
+				if !gjson.Get(r.Body, "stream").Bool() {
+					t.Fatalf("codex body must stream: %s", r.Body)
 				}
 			}},
 	}

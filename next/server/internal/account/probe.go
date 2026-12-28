@@ -377,8 +377,8 @@ func (p *probe) guard(ctx context.Context, req *pluginv1.UpstreamRequest, u *url
 	if err := protocol.CheckRelayHeaders(req); err != nil {
 		return err
 	}
-	if ce := core.CheckPluginUpstream(ctx, p.s.d.NetworkAccess, p.bt.Plugin.Key, p.bt.Plugin.Manifest, req.GetUrl(), p.acc.Type,
-		string(p.acc.Settings), string(p.acc.Credentials)); ce != nil {
+	if ce := core.CheckPluginUpstreamWithSettings(ctx, p.s.d.NetworkAccess, p.bt.Plugin.Key, p.bt.Plugin.Manifest,
+		p.s.pluginConfigJSON(p.bt.Plugin.Key), req.GetUrl(), p.acc.Type, string(p.acc.Settings), string(p.acc.Credentials)); ce != nil {
 		return ce
 	}
 	if p.s.d.AllowPrivateUpstream {

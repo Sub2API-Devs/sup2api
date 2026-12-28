@@ -99,7 +99,10 @@ type fakeGen struct {
 	hooks        []core.HookBinding
 	scheds       map[string]core.SchedulerPlugin
 	rankers      []core.AccountRankerBinding
+	configs      map[string]string
 }
+
+func (g *fakeGen) PluginConfigJSON(key string) string { return g.configs[key] }
 
 // newFakeGen returns a generation with the built-in platforms and their
 // endpoints (as the registry provides them).
@@ -127,7 +130,7 @@ func (g *fakeGen) addPlatform(info core.PluginInfo, p manifest.Platform, client 
 
 // withoutPlugin returns a copy of g as if the plugin were disabled.
 func (g *fakeGen) withoutPlugin(key string) *fakeGen {
-	n := &fakeGen{num: g.num + 1, hooks: g.hooks, scheds: g.scheds}
+	n := &fakeGen{num: g.num + 1, hooks: g.hooks, scheds: g.scheds, configs: g.configs}
 	for _, p := range g.plugins {
 		if p.Key != key {
 			n.plugins = append(n.plugins, p)

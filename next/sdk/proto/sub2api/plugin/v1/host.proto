@@ -288,6 +288,13 @@ service HostService {
   // §117).
   rpc ExecuteHTTP(ExecutionHTTPRequest) returns (ExecutionHTTPResponse);
 
+  // Resolves a console route call's proxy ticket into the selected proxy (or
+  // unset when direct or empty), for plugins declaring
+  // ui.settings.upstreamFields that forward the account form's proxy choice as
+  // data to their own configured upstream service. Refused outside a console
+  // route call and for plugins without ui.settings.upstreamFields.
+  rpc ResolveProxyTicket(ResolveProxyTicketRequest) returns (ResolveProxyTicketResponse);
+
   // One HTTP request for ONE account of this plugin's account types, sent
   // by the host through that account's proxy (behind netguard for a direct
   // connection), the same way as the quota and refresh requests the plugin
@@ -300,6 +307,15 @@ service HostService {
   // Audited on every call (account, method, host and path; never headers or
   // bodies).
   rpc SendAccountRequest(SendAccountRequestRequest) returns (ExecutionHTTPResponse);
+
+  // One HTTP request sent directly by the host (behind netguard, without
+  // redirects) to an upstream address configured in the plugin's own
+  // ui.settings.upstreamFields, for lifecycle hooks (Init, Configure,
+  // OnEvents) that run outside an account or route execution token. A
+  // transport failure comes back in transport_error with status 0. Audited
+  // when background is false (method, host, path and status; never query,
+  // headers or bodies).
+  rpc SendPluginRequest(SendPluginRequestRequest) returns (ExecutionHTTPResponse);
   // The state of every converter side the calling plugin declares
   // (manifest converters), for the plugin's own settings page. Read only.
   // Requires capability platform.converter.v1. Since host API 11.
@@ -1055,4 +1071,21 @@ message KVCompareAndSwapResponse {
   // condition fail.
   bool found = 2;
   bytes current = 3;
+}
+
+message SendPluginRequestRequest {
+  string method = 1;                   // empty = GET
+  string url = 2;
+  map<string, string> headers = 3;
+  bytes body = 4;
+  bool background = 5;
+}
+
+message ResolveProxyTicketRequest {
+  string execution_token = 1;
+  string proxy_ticket = 2;
+}
+
+message ResolveProxyTicketResponse {
+  AccountProxy proxy = 1;
 }

@@ -19,7 +19,7 @@ set -eu
 SRC=$1
 OUT=$2
 KEYS=$3
-VERSION=${VERSION:-0.3.30}
+VERSION=${VERSION:-0.3.31}
 KEY_ID=${SUB2API_DEV_KEY_ID:-sub2api-dev}
 if [ -n "${BUILD_MAX_PROCS:-}" ]; then
   case "$BUILD_MAX_PROCS" in
@@ -44,8 +44,6 @@ abs_path() {
     *) printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
   esac
 }
-[ -n "${CODEX_CLI_BINS_DIR:-}" ] && CODEX_CLI_BINS_DIR=$(abs_path "$CODEX_CLI_BINS_DIR")
-[ -n "${CODEX_CLI_BIN:-}" ] && CODEX_CLI_BIN=$(abs_path "$CODEX_CLI_BIN")
 [ -n "${GROK_CLI_BINS_DIR:-}" ] && GROK_CLI_BINS_DIR=$(abs_path "$GROK_CLI_BINS_DIR")
 [ -n "${GROK_CLI_BIN:-}" ] && GROK_CLI_BIN=$(abs_path "$GROK_CLI_BIN")
 cd "$SRC"
@@ -60,23 +58,6 @@ CLI="$OUT/bin/sub2api-plugin"
 
 CLI_STAGE=$(mktemp -d 2>/dev/null || mktemp -d -t sub2api-cli)
 trap 'rm -rf "$CLI_STAGE"' EXIT INT TERM
-
-if [ -n "${CODEX_CLI_BINS_DIR:-}" ]; then
-  echo "==> using prebuilt sub2api-codex-cli directory $CODEX_CLI_BINS_DIR"
-  export CODEX_CLI_BINS_DIR
-elif [ -n "${CODEX_CLI_BIN:-}" ]; then
-  echo "==> using prebuilt sub2api-codex-cli from $CODEX_CLI_BIN"
-  export CODEX_CLI_BIN
-elif command -v cargo >/dev/null 2>&1; then
-  echo "==> building codex-cli (sub2api-codex-cli)"
-  (cd codex-cli && cargo build --release --locked)
-  ext=""
-  [ -f codex-cli/target/release/sub2api-codex-cli.exe ] && ext=".exe"
-  cp "codex-cli/target/release/sub2api-codex-cli$ext" "$CLI_STAGE/sub2api-codex-cli$ext"
-  chmod 0755 "$CLI_STAGE/sub2api-codex-cli$ext"
-  CODEX_CLI_BIN="$CLI_STAGE/sub2api-codex-cli$ext"
-  export CODEX_CLI_BIN
-fi
 
 if [ -n "${GROK_CLI_BINS_DIR:-}" ]; then
   echo "==> using prebuilt sub2api-grok-cli directory $GROK_CLI_BINS_DIR"
@@ -96,16 +77,12 @@ elif command -v cargo >/dev/null 2>&1; then
 fi
 
 if [ "${ALLOW_MISSING_CLI_BRIDGES:-0}" != 1 ]; then
-  if [ -z "${CODEX_CLI_BINS_DIR:-}" ] && [ -z "${CODEX_CLI_BIN:-}" ]; then
-    echo "::error::missing required codex plugin CLI helper (set CODEX_CLI_BINS_DIR or CODEX_CLI_BIN, or install cargo)" >&2
-    exit 1
-  fi
   if [ -z "${GROK_CLI_BINS_DIR:-}" ] && [ -z "${GROK_CLI_BIN:-}" ]; then
     echo "::error::missing required grok-build plugin CLI helper (set GROK_CLI_BINS_DIR or GROK_CLI_BIN, or install cargo)" >&2
     exit 1
   fi
   export REQUIRE_EXEC_HELPERS=1
-  if [ -z "${EXEC_PLATFORMS:-}" ] && { [ -z "${CODEX_CLI_BINS_DIR:-}" ] || [ -z "${GROK_CLI_BINS_DIR:-}" ]; }; then
+  if [ -z "${EXEC_PLATFORMS:-}" ] && [ -z "${GROK_CLI_BINS_DIR:-}" ]; then
     EXEC_PLATFORMS="${TARGETOS:-$(go env GOOS)}/${TARGETARCH:-$(go env GOARCH)}"
     export EXEC_PLATFORMS
   fi

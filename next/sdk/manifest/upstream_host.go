@@ -32,6 +32,29 @@ func (m *Manifest) UpstreamHostAllowed(host, accountType string, accountDocs ...
 	return i >= 0 && slices.Contains(m.AccountTypes[i].AddressHosts(accountDocs...), host)
 }
 
+// UpstreamHostAllowedWithSettings is UpstreamHostAllowed plus any host
+// configured in m.UI.Settings.UpstreamFields within pluginSettingsJSON.
+func (m *Manifest) UpstreamHostAllowedWithSettings(host, pluginSettingsJSON, accountType string, accountDocs ...string) bool {
+	if m == nil || host == "" {
+		return false
+	}
+	if m.UpstreamHostAllowed(host, accountType, accountDocs...) {
+		return true
+	}
+	return slices.Contains(m.SettingsAddressHosts(pluginSettingsJSON), strings.ToLower(host))
+}
+
+// SettingsAddressHosts returns the lower-case host names of the plugin's
+// operator-configured upstream addresses: the string values of
+// m.UI.Settings.UpstreamFields in settingsDocs. An address is a URL or a bare
+// host[:port]. A manifest without ui.settings.upstreamFields has none.
+func (m *Manifest) SettingsAddressHosts(settingsDocs ...string) []string {
+	if m == nil || m.UI == nil || m.UI.Settings == nil {
+		return nil
+	}
+	return addressHosts(m.UI.Settings.UpstreamFields, settingsDocs...)
+}
+
 // ExternalServiceHost reports whether host (lower-case, without port) is one
 // of services or a subdomain of one. An entry is compared without case, and
 // one written with a port matches its host on any port.
@@ -48,7 +71,11 @@ func ExternalServiceHost(services []string, host string) bool {
 // URL or a bare host[:port]. A type that declares no upstream fields has
 // none.
 func (at AccountType) AddressHosts(docs ...string) []string {
-	if len(at.UpstreamFields) == 0 {
+	return addressHosts(at.UpstreamFields, docs...)
+}
+
+func addressHosts(fields []string, docs ...string) []string {
+	if len(fields) == 0 {
 		return nil
 	}
 	var hosts []string
@@ -57,7 +84,7 @@ func (at AccountType) AddressHosts(docs ...string) []string {
 		if json.Unmarshal([]byte(doc), &values) != nil {
 			continue
 		}
-		for _, f := range at.UpstreamFields {
+		for _, f := range fields {
 			address, _ := values[f].(string)
 			if host := addressHost(address); host != "" {
 				hosts = append(hosts, host)

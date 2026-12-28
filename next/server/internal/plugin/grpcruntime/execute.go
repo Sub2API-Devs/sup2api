@@ -114,11 +114,12 @@ func (h *hostServer) ExecuteHTTP(ctx context.Context, in *pluginv1.ExecutionHTTP
 	if sc.client.Fetch == nil {
 		return nil, status.Error(codes.FailedPrecondition, "this call has no fetch capability")
 	}
-	if err := h.requireFetchHost(ctx, sc, in.GetUrl()); err != nil {
+	host, err := h.requireFetchHost(ctx, sc, in.GetUrl())
+	if err != nil {
 		return nil, err
 	}
-	if (in.GetProxyTicket() != "") != sc.route {
-		return nil, status.Error(codes.PermissionDenied, "a fetch carries a proxy ticket in a console route call, and only there")
+	if err := h.requireFetchTicket(sc, host, in.GetProxyTicket()); err != nil {
+		return nil, err
 	}
 	cctx, cancel := sc.hostContext(ctx)
 	defer cancel()
@@ -135,22 +136,69 @@ func (h *hostServer) ExecuteHTTP(ctx context.Context, in *pluginv1.ExecutionHTTP
 	return out, nil
 }
 
+// ResolveProxyTicket opens a proxy ticket issued to the console caller of a
+// HandleHTTP route call, only for plugins declaring ui.settings.upstreamFields.
+func (h *hostServer) ResolveProxyTicket(ctx context.Context, in *pluginv1.ResolveProxyTicketRequest) (out *pluginv1.ResolveProxyTicketResponse, err error) {
+	sc, err := h.enter(in.GetExecutionToken())
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if v := recover(); v != nil {
+			out, err = nil, h.panicked(v, "proxy ticket resolution failed internally")
+		}
+		sc.leave()
+	}()
+	if !sc.route {
+		return nil, status.Error(codes.PermissionDenied, "ResolveProxyTicket is only for console route calls")
+	}
+	m := h.i.pkg.Manifest
+	if m == nil || m.UI == nil || m.UI.Settings == nil || len(m.UI.Settings.UpstreamFields) == 0 {
+		return nil, status.Error(codes.PermissionDenied, "ResolveProxyTicket requires manifest ui.settings.upstreamFields")
+	}
+	resolver, ok := h.i.rt.o.Accounts.(core.ProxyTicketResolver)
+	if !ok {
+		return nil, status.Error(codes.Unavailable, "proxy tickets are unavailable")
+	}
+	cctx, cancel := sc.hostContext(ctx)
+	defer cancel()
+	proxy, err := resolver.ResolveProxyTicket(cctx, h.key(), in.GetProxyTicket())
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	return &pluginv1.ResolveProxyTicketResponse{Proxy: proxy}, nil
+}
+
 // requireFetchHost accepts the http(s) URL of a fetch whose host the
-// manifest allows for the account (its externalServices or the account's own
-// upstream addresses; a route call has no account, so only externalServices)
-// and the administrator's plugin network access lets the plugin reach
-// (core.CheckPluginUpstream, CONTRACTS §112.17, §113). Whether the address
-// may be reached at all (the SSRF policy, the account's proxy) is the
-// fetch's to decide, not this check's.
-func (h *hostServer) requireFetchHost(ctx context.Context, sc *callScope, raw string) error {
-	if _, err := httpHost(raw); err != nil {
-		return err
+// manifest allows for the account or plugin settings (externalServices, the
+// account's own upstream addresses, or ui.settings.upstreamFields) and the
+// administrator's plugin network access lets the plugin reach
+// (core.CheckPluginUpstreamWithSettings, CONTRACTS §112.17, §113). Whether
+// the address may be reached at all (the SSRF policy, the account's proxy) is
+// the fetch's to decide, not this check's.
+func (h *hostServer) requireFetchHost(ctx context.Context, sc *callScope, raw string) (string, error) {
+	host, err := httpHost(raw)
+	if err != nil {
+		return "", err
 	}
-	if ce := core.CheckPluginUpstream(ctx, h.i.rt.o.NetworkAccess, h.key(), h.i.pkg.Manifest, raw,
+	if ce := core.CheckPluginUpstreamWithSettings(ctx, h.i.rt.o.NetworkAccess, h.key(), h.i.pkg.Manifest, h.i.ConfigJSON(), raw,
 		sc.account.GetType(), sc.account.GetSettingsJson(), sc.account.GetCredentialsJson()); ce != nil {
-		return toStatus(ce)
+		return "", toStatus(ce)
 	}
-	return nil
+	return host, nil
+}
+
+func (h *hostServer) requireFetchTicket(sc *callScope, host, ticket string) error {
+	if !sc.route {
+		if ticket != "" {
+			return status.Error(codes.PermissionDenied, "a fetch carries a proxy ticket in a console route call, and only there")
+		}
+		return nil
+	}
+	if ticket != "" || h.i.settingsAddressHost(host) {
+		return nil
+	}
+	return status.Error(codes.PermissionDenied, "a fetch carries a proxy ticket in a console route call, and only there")
 }
 
 // Execute runs PlatformService.Execute for one attempt (core.ExecutePlugin).

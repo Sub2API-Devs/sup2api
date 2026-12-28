@@ -16,6 +16,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/netguard"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
@@ -33,6 +34,7 @@ import (
 var (
 	_ core.PluginAccountReader    = (*Service)(nil)
 	_ core.PluginAccountRequester = (*Service)(nil)
+	_ core.PluginRequester        = (*Service)(nil)
 )
 
 // PluginAccountsMaxLimit caps one ListPluginAccounts page. A plugin with many
@@ -48,6 +50,10 @@ const AuditPluginAccountRead = "plugin.account.read"
 // AuditPluginAccountRequest is the audit_logs action of one
 // SendAccountRequest call.
 const AuditPluginAccountRequest = "plugin.account_request"
+
+// AuditPluginSettingsRequest is the audit_logs action of one
+// SendPluginRequest call.
+const AuditPluginSettingsRequest = "plugin.settings_request"
 
 // ListPluginAccounts returns one page of the accounts of pluginKey's own
 // account types, ordered by id. It selects no credential column at all, so no
@@ -179,7 +185,8 @@ func (s *Service) SendPluginAccountRequest(ctx context.Context, pluginKey string
 	if err != nil {
 		return nil, err
 	}
-	if ce := core.CheckPluginUpstream(ctx, s.d.NetworkAccess, pluginKey, m, in.GetUrl(), typ, string(settings), string(plain)); ce != nil {
+	if ce := core.CheckPluginUpstreamWithSettings(ctx, s.d.NetworkAccess, pluginKey, m, s.pluginConfigJSON(pluginKey),
+		in.GetUrl(), typ, string(settings), string(plain)); ce != nil {
 		return nil, ce
 	}
 	method := cmp.Or(strings.ToUpper(in.GetMethod()), http.MethodGet)
@@ -207,9 +214,54 @@ func (s *Service) SendPluginAccountRequest(ctx context.Context, pluginKey string
 		TransportError: ans.transportError}, nil
 }
 
+// SendPluginRequest sends one lifecycle-safe HTTP request directly (behind
+// netguard, without redirects, bounded by refreshTimeout) to an upstream
+// address configured in the plugin's own ui.settings.upstreamFields.
+func (s *Service) SendPluginRequest(ctx context.Context, pluginKey string, m *manifest.Manifest, configJSON string, in *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	if pluginKey == "" {
+		return nil, core.ErrInvalidArgument.WithMessage("plugin key is required")
+	}
+	if in == nil || in.GetUrl() == "" {
+		return nil, core.ErrInvalidArgument.WithMessage("url is required")
+	}
+	if ce := core.CheckPluginSettingsUpstream(ctx, s.d.NetworkAccess, pluginKey, m, configJSON, in.GetUrl()); ce != nil {
+		return nil, ce
+	}
+	method := cmp.Or(strings.ToUpper(in.GetMethod()), http.MethodGet)
+	sendCtx, cancel := context.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	var ans pluginAnswer
+	if _, err := netguard.CheckURLVia(sendCtx, in.GetUrl(), s.d.AllowPrivateUpstream, false, netguard.DefaultLookup); err != nil {
+		ans.transportError = err.Error()
+	} else if eg, err := s.pluginEgress(sendCtx, pluginKey, nil); err != nil {
+		ans.transportError = core.AsError(err).Message
+	} else {
+		ans = s.sendPluginCall(sendCtx, pluginCall{plugin: pluginKey, what: "plugin request", method: method, url: in.GetUrl(),
+			headers: in.GetHeaders(), body: in.GetBody(), noRedirects: true}, eg)
+	}
+	if !in.GetBackground() {
+		detail := map[string]any{"plugin_key": pluginKey, "method": method, "status": ans.status, "via": "host.SendPluginRequest"}
+		if u, err := url.Parse(in.GetUrl()); err == nil {
+			detail["host"], detail["path"] = u.Host, u.EscapedPath()
+		}
+		if err := audit.Audit(context.WithoutCancel(ctx), s.d.DB.Gorm, 0, AuditPluginSettingsRequest, "plugin", pluginKey, detail); err != nil {
+			slog.WarnContext(ctx, "account: audit plugin settings request", "plugin", pluginKey, "err", err)
+		}
+	}
+	return &pluginv1.ExecutionHTTPResponse{Status: ans.status, Headers: ans.headers, Body: ans.body,
+		TransportError: ans.transportError}, nil
+}
+
 // pluginAccountByID is live account id if it is of pluginKey's own types.
 func pluginAccountByID(db *gorm.DB, id int64, pluginKey string) *gorm.DB {
 	return db.Model(&model.Account{}).Where("id = ? AND plugin_key = ? AND deleted_at IS NULL", id, pluginKey)
+}
+
+func (s *Service) pluginConfigJSON(pluginKey string) string {
+	if s.d.Registry == nil {
+		return ""
+	}
+	return core.PluginConfigJSON(s.d.Registry.Current(), pluginKey)
 }
 
 func settingsOrEmpty(b []byte) json.RawMessage {

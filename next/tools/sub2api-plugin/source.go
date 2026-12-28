@@ -84,7 +84,7 @@ func pluginDigest(dir string) (string, error) {
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			return skipUnpackedDir(rel, d.Name())
+			return skipUnpackedDir(p, rel, d.Name())
 		}
 		if !packedSource(rel, d) {
 			return nil
@@ -94,12 +94,18 @@ func pluginDigest(dir string) (string, error) {
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), err
 }
 
-// skipUnpackedDir skips a directory that holds no package input.
-func skipUnpackedDir(rel, name string) error {
-	if rel != "." && (unpackedDirs[name] || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+// skipUnpackedDir skips a directory that holds no package input, including a
+// nested standalone Go module (a companion service with its own go.mod).
+func skipUnpackedDir(p, rel, name string) error {
+	if rel != "." && (unpackedDirs[name] || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || hasRegularGoMod(p)) {
 		return filepath.SkipDir
 	}
 	return nil
+}
+
+func hasRegularGoMod(dir string) bool {
+	st, err := os.Stat(filepath.Join(dir, "go.mod"))
+	return err == nil && st.Mode().IsRegular()
 }
 
 // packedSource reports whether the file rel is package input.

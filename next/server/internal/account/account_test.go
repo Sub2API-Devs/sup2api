@@ -240,7 +240,10 @@ type fakeGen struct {
 	plugins []core.PluginInfo
 	types   []core.AccountTypeBinding
 	plats   []core.PlatformBinding
+	configs map[string]string
 }
+
+func (g *fakeGen) PluginConfigJSON(key string) string { return g.configs[key] }
 
 func (g *fakeGen) Number() uint64             { return 1 }
 func (g *fakeGen) Plugins() []core.PluginInfo { return g.plugins }

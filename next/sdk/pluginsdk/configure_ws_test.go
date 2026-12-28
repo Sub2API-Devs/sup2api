@@ -32,6 +32,29 @@ type plainConfigurer struct{}
 
 func (plainConfigurer) Configure(context.Context, Config) error { return nil }
 
+// wsReporterPlugin has no local CLI transport bridge and reports its native
+// WebSocket switch directly via UpstreamWebSocketReporter.
+type wsReporterPlugin struct {
+	ws bool
+}
+
+func (p *wsReporterPlugin) Configure(_ context.Context, cfg Config) error {
+	var st struct {
+		WS  bool `json:"ws"`
+		Bad bool `json:"bad"`
+	}
+	if err := cfg.Decode(&st); err != nil {
+		return err
+	}
+	if st.Bad {
+		return FieldErrors{{Field: "ws", Code: "invalid", Message: "bad"}}
+	}
+	p.ws = st.WS
+	return nil
+}
+
+func (p *wsReporterPlugin) UpstreamWebSocket() bool { return p.ws }
+
 func TestConfigureReportsUpstreamWebSocket(t *testing.T) {
 	ctx := context.Background()
 	p := &wsSwitchPlugin{ut: &pluginv1.UpstreamTransport{}}
@@ -45,12 +68,30 @@ func TestConfigureReportsUpstreamWebSocket(t *testing.T) {
 			t.Fatalf("%s: %v, %v", tc.cfg, resp, err)
 		}
 	}
-	// Without a transport, or a transport provider, nothing is reported:
-	// InitHost's value stands.
+	// Without a transport, transport provider, or UpstreamWebSocketReporter,
+	// nothing is reported: InitHost's value stands.
 	for _, p := range []any{&wsSwitchPlugin{}, plainConfigurer{}} {
 		resp, err := (&runtime{p: p}).Configure(ctx, &pluginv1.ConfigureRequest{ConfigJson: `{"ws":true}`})
 		if err != nil || resp.UpstreamWebsocket != nil {
 			t.Fatalf("%T: %v, %v", p, resp, err)
 		}
+	}
+
+	// Non-CLI plugins implementing UpstreamWebSocketReporter dynamically report
+	// their websocket bit on accepted Configure calls.
+	rep := &wsReporterPlugin{ws: true}
+	repRT := &runtime{p: rep}
+	for _, tc := range []struct {
+		cfg  string
+		want bool
+	}{{`{"ws":false}`, false}, {`{"ws":true}`, true}, {`{"ws":false}`, false}} {
+		resp, err := repRT.Configure(ctx, &pluginv1.ConfigureRequest{ConfigJson: tc.cfg})
+		if err != nil || resp.UpstreamWebsocket == nil || *resp.UpstreamWebsocket != tc.want {
+			t.Fatalf("reporter %s: %v, %v", tc.cfg, resp, err)
+		}
+	}
+	rejected, err := repRT.Configure(ctx, &pluginv1.ConfigureRequest{ConfigJson: `{"ws":true,"bad":true}`})
+	if err != nil || len(rejected.GetErrors()) == 0 || rejected.UpstreamWebsocket != nil {
+		t.Fatalf("rejected Configure must not report UpstreamWebsocket: %v, %v", rejected, err)
 	}
 }

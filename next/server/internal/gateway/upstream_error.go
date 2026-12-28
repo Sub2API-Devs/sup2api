@@ -80,6 +80,16 @@ func (c *call) preserveHTTPError(e *gwError, status int, h http.Header, body *up
 	if c.rec != nil {
 		c.rec.ErrorMessage = truncateUTF8(e.Message, 1000)
 	}
+	if isHTMLUpstreamError(e.Status, h, body.prefix) {
+		genericMsg := genericUpstreamErrorMessage(e.Status)
+		if rt.rendersErrors(c.format) {
+			renderUpstreamError(e, c.format, &convert.UpstreamError{Status: e.Status, Message: genericMsg})
+			return
+		}
+		e.Raw, e.RawFile, e.RawResponse, e.ContentType = nil, nil, false, ""
+		e.Message = genericMsg
+		return
+	}
 	if rt.rendersErrors(c.format) {
 		renderUpstreamError(e, c.format, upstreamErrorOf(c.replyContext(), rt.conv, status, body.prefix))
 		return
@@ -87,6 +97,41 @@ func (c *call) preserveHTTPError(e *gwError, status int, h http.Header, body *up
 	e.RawResponse = true
 	e.Raw, e.RawFile = body.prefix, body.file
 	e.ContentType = h.Get("Content-Type")
+}
+
+// isHTMLUpstreamError reports whether an upstream HTTP error response is an
+// HTML / markup error page (e.g. from Cloudflare, Nginx, or Caddy in front of
+// a private backend host). Such pages must never be echoed verbatim or embedded
+// into client JSON error messages, as they leak private reverse-proxy hostnames.
+func isHTMLUpstreamError(status int, h http.Header, raw []byte) bool {
+	if status < 400 {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || json.Valid(trimmed) {
+		return false
+	}
+	if trimmed[0] == '<' {
+		return true
+	}
+	ct := strings.ToLower(h.Get("Content-Type"))
+	return strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml")
+}
+
+func genericUpstreamErrorMessage(status int) string {
+	switch status {
+	case http.StatusBadGateway:
+		return "upstream bad gateway"
+	case http.StatusServiceUnavailable:
+		return "upstream service unavailable"
+	case http.StatusGatewayTimeout:
+		return "upstream gateway timeout"
+	default:
+		if status >= 500 {
+			return "upstream server error"
+		}
+		return "upstream returned HTTP " + itoa(int64(status))
+	}
 }
 
 // rendersErrors reports whether the upstream error answers of the route are

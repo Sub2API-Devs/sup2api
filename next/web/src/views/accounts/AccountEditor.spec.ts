@@ -282,13 +282,13 @@ describe('native plugin account form', () => {
   it('offers Retry when the plugin module failed, and still saves the other sections with the credentials as they were', async () => {
     pluginStore.errors = { codex: 'Failed to fetch dynamically imported module' }
     mocks.patch.mockResolvedValue(savedAccount())
-    const w = render({ ...savedAccount(), type: 'codex_device', credentials: { access_token: '******' } } as unknown as Account, false, nativeType)
+    const w = render({ ...savedAccount(), type: 'codex_device', credentials: { account_api_key: '******' } } as unknown as Account, false, nativeType)
     await flushPromises()
     await w.get('[data-testid="plugin-component-retry"]').trigger('click')
     expect(pluginStore.refresh).toHaveBeenCalledTimes(1)
     await w.getComponent(ProxyPicker).vm.$emit('update:modelValue', 7)
     await w.get('form').trigger('submit'); await flushPromises()
-    expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ proxy_id: 7, credentials: { access_token: '******' } }))
+    expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ proxy_id: 7, credentials: { account_api_key: '******' } }))
   })
 
   it('does not save while the native form says its value is invalid (expose validate, §23.5)', async () => {
@@ -344,7 +344,7 @@ describe('native plugin account form', () => {
     await nameInput.setValue('codex-acc-1')
     w.findComponent({ name: 'GroupPicker' }).vm.$emit('update:modelValue', [2, 5])
     await chooseProxy(w, 176)
-    w.getComponent(Form).vm.$emit('update:modelValue', { access_token: 'tok-device' })
+    w.getComponent(Form).vm.$emit('update:modelValue', { account_api_key: 'cxh_ak_test' })
     await flushPromises()
 
     // Switch auth method within the same creation group ("codex")

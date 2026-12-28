@@ -19,6 +19,10 @@ import (
 // opens and answers a turn with an "error" event later; a key rule's
 // remaining count is spent by both.
 func (s *server) responsesWebSocket(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-Codex-Hub-Ws-Init") != "" || s.hasCodexWSRule(requestKey(r)) {
+		s.codexResponsesWebSocket(w, r)
+		return
+	}
 	id := s.record(r, nil, "", true, "")
 	if b := s.resolve(r, nil); b.status >= 400 {
 		s.setStatus(id, b.status)

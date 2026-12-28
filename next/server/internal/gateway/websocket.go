@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/observation"
@@ -443,7 +444,123 @@ func ping(ctx context.Context, c *websocket.Conn) error {
 	}
 }
 
+const wsFieldRateLimitShield = "codex_hub_rate_limit_shield"
+
+func stripWSInternalFields(data []byte) []byte {
+	if !bytes.Contains(data, []byte(wsFieldRateLimitShield)) || !gjson.ValidBytes(data) {
+		return data
+	}
+	out := slices.Clone(data)
+	for _, path := range []string{
+		wsFieldRateLimitShield,
+		"error." + wsFieldRateLimitShield,
+		"response.error." + wsFieldRateLimitShield,
+	} {
+		if gjson.GetBytes(out, path).Exists() {
+			if next, err := sjson.DeleteBytes(out, path); err == nil {
+				out = next
+			}
+		}
+	}
+	return out
+}
+
+func hasWSRateLimitShield(data []byte) bool {
+	if !bytes.Contains(data, []byte(wsFieldRateLimitShield)) || !gjson.ValidBytes(data) {
+		return false
+	}
+	for _, path := range []string{
+		wsFieldRateLimitShield,
+		"error." + wsFieldRateLimitShield,
+		"response.error." + wsFieldRateLimitShield,
+	} {
+		if strings.TrimSpace(gjson.GetBytes(data, path).String()) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isWSRateLimitCode(s string) bool {
+	switch s {
+	case "rate_limit_error", "rate_limit_exceeded", "usage_limit_reached",
+		"insufficient_quota", "spend_limit_reached", "credit_balance_exhausted",
+		"usage_not_included", "too_many_requests",
+		"organization_usage_limit_exceeded", "api_key_spend_limit_exceeded",
+		"project_spend_limit_exceeded", "organization_spend_limit_exceeded":
+		return true
+	}
+	return strings.Contains(s, "rate_limit") || strings.Contains(s, "usage_limit")
+}
+
+func extractWSErrorStatusInt(data []byte, paths ...string) int {
+	for _, path := range paths {
+		if st := int(gjson.GetBytes(data, path).Int()); st > 0 {
+			return st
+		}
+	}
+	return 0
+}
+
+func responseFailedClassifyStatus(data []byte) (int, bool) {
+	errObj := gjson.GetBytes(data, "response.error")
+	if !errObj.IsObject() {
+		errObj = gjson.GetBytes(data, "error")
+	}
+	st := extractWSErrorStatusInt(data,
+		"response.error.status",
+		"response.error.status_code",
+		"error.status",
+		"error.status_code",
+		"status",
+		"status_code",
+	)
+	hasShield := hasWSRateLimitShield(data)
+	if !errObj.IsObject() && !hasShield && st < 400 {
+		return 0, false
+	}
+	code := strings.ToLower(strings.TrimSpace(errObj.Get("code").String()))
+	typ := strings.ToLower(strings.TrimSpace(errObj.Get("type").String()))
+	if hasShield || isWSRateLimitCode(code) || isWSRateLimitCode(typ) {
+		if st < 400 {
+			st = http.StatusTooManyRequests
+		}
+		return st, true
+	}
+	if st < 400 {
+		st = http.StatusBadGateway
+	}
+	return st, true
+}
+
+func errorEventClassifyStatus(data []byte) int {
+	st := extractWSErrorStatusInt(data,
+		"status",
+		"status_code",
+		"error.status",
+		"error.status_code",
+		"response.error.status",
+		"response.error.status_code",
+	)
+	if st >= 400 {
+		return st
+	}
+	errObj := gjson.GetBytes(data, "error")
+	if !errObj.IsObject() {
+		errObj = gjson.GetBytes(data, "response.error")
+	}
+	code := strings.ToLower(strings.TrimSpace(errObj.Get("code").String()))
+	typ := strings.ToLower(strings.TrimSpace(errObj.Get("type").String()))
+	if hasWSRateLimitShield(data) || isWSRateLimitCode(code) || isWSRateLimitCode(typ) {
+		return http.StatusTooManyRequests
+	}
+	return st
+}
+
 func (s *wsSession) write(ctx context.Context, typ websocket.MessageType, data []byte) error {
+	if typ == websocket.MessageText {
+		data = stripWSInternalFields(data)
+	}
 	return s.client.Write(ctx, typ, data)
 }
 
@@ -963,7 +1080,7 @@ func (s *wsSession) observe(ctx context.Context, t *wsTurn, data []byte) (bool, 
 	// about the account.
 	var status int
 	if name == "error" {
-		status = int(gjson.GetBytes(data, "status").Int())
+		status = errorEventClassifyStatus(data)
 	}
 	if cl.rec.FirstTokenMs == 0 {
 		cl.upstreamResponded = true
@@ -991,9 +1108,37 @@ func (s *wsSession) observe(ctx context.Context, t *wsTurn, data []byte) (bool, 
 	case "response.failed":
 		msg := gjson.GetBytes(data, "response.error.message").String()
 		if msg == "" {
+			msg = gjson.GetBytes(data, "error.message").String()
+		}
+		if msg == "" {
 			msg = "response failed"
 		}
-		return true, wsOutcome{status: http.StatusBadGateway, errType: errTypeUpstream, msg: "upstream response failed: " + msg}
+		outStatus := http.StatusBadGateway
+		local := false
+		if classifySt, ok := responseFailedClassifyStatus(data); ok {
+			header := errorEventHeaders(data)
+			if header != nil {
+				s.g.observeQuota(s.rt, s.acc.ID, classifySt, header)
+			}
+			prevMsg := cl.rec.ErrorMessage
+			res := cl.classify(ctx, s.rt, s.pacct, classifySt, header, data, "")
+			local = res.err != nil && res.err.LocalFailure
+			if cl.failurePolicy != nil {
+				cl.finishFailureDecision(s.ref, cl.rec.Attempts, "response_committed")
+			}
+			outStatus = classifySt
+			if res.err != nil && res.err.PluginStatus >= 400 {
+				outStatus = res.err.PluginStatus
+			}
+			if msg != "" && !strings.Contains(cl.rec.ErrorMessage, msg) {
+				if cl.rec.ErrorMessage == "" || cl.rec.ErrorMessage == prevMsg {
+					cl.rec.ErrorMessage = truncateUTF8("upstream response failed: "+msg, 1000)
+				} else {
+					cl.rec.ErrorMessage = truncateUTF8(cl.rec.ErrorMessage+": "+msg, 1000)
+				}
+			}
+		}
+		return true, wsOutcome{status: outStatus, errType: errTypeUpstream, local: local, msg: "upstream response failed: " + msg}
 	}
 	// An error event; the plugin decides what its status means.
 	local := false
@@ -1007,23 +1152,35 @@ func (s *wsSession) observe(ctx context.Context, t *wsTurn, data []byte) (bool, 
 		if cl.failurePolicy != nil {
 			cl.finishFailureDecision(s.ref, cl.rec.Attempts, "response_committed")
 		}
+		if res.err != nil && res.err.PluginStatus >= 400 {
+			status = res.err.PluginStatus
+		}
 	} else {
 		cl.recordStreamFailure(ctx, s.pacct.GetId(), string(data))
 		status = http.StatusBadGateway
 	}
 	msg := gjson.GetBytes(data, "error.message").String()
 	if msg == "" {
+		msg = gjson.GetBytes(data, "response.error.message").String()
+	}
+	if msg == "" {
 		msg = "upstream error event"
 	}
 	return true, wsOutcome{status: status, errType: errTypeUpstream, local: local, msg: "upstream stream error: " + msg}
 }
 
-// errorEventHeaders reads the top-level "headers" object of an error event
-// (the Codex backend wraps the upstream response headers there) as the
-// error's response headers; nil when the event carries none. String and
-// number values are kept, as their text.
+// errorEventHeaders reads the "headers", "error.headers", or "response.headers"
+// object of an error or response.failed event as the error's response headers;
+// nil when the event carries none. String and number values are kept, as their
+// text.
 func errorEventHeaders(data []byte) http.Header {
-	obj := gjson.GetBytes(data, "headers")
+	var obj gjson.Result
+	for _, path := range []string{"headers", "error.headers", "response.headers"} {
+		if cand := gjson.GetBytes(data, path); cand.IsObject() {
+			obj = cand
+			break
+		}
+	}
 	if !obj.IsObject() {
 		return nil
 	}

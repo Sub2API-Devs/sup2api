@@ -10,6 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"gorm.io/gorm"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -27,6 +30,13 @@ type HostInfo struct {
 	BootID         string
 	HostVersion    string
 	HostAPIVersion int32
+}
+
+// UpstreamWebSocketReporter is implemented by platform plugins without a local
+// CLI transport bridge that dynamically enable or disable native upstream WebSocket
+// forwarding in Configure (falling back to the host's HTTP SSE bridge when false).
+type UpstreamWebSocketReporter interface {
+	UpstreamWebSocket() bool
 }
 
 // Host is the plugin's view of the sub2api core. Every call is checked
@@ -122,6 +132,17 @@ type Host interface {
 	// as an id that does not exist; an account whose proxy is unavailable
 	// answers UNAVAILABLE.
 	Account(ctx context.Context, accountID int64) (*pluginv1.Account, error)
+
+	// SendPluginRequest has the host send one HTTP request directly to an
+	// upstream address configured in the plugin's own ui.settings.upstreamFields
+	// (behind netguard and plugin network access, without redirects). A
+	// transport failure comes back in transport_error with status 0.
+	SendPluginRequest(ctx context.Context, req *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error)
+	// ResolveProxyTicket opens a proxy ticket issued for this plugin to the
+	// caller of the active console route call (HandleHTTP), returning the
+	// selected proxy (or nil when direct or proxyTicket is empty). Only allowed
+	// for plugins declaring ui.settings.upstreamFields.
+	ResolveProxyTicket(ctx context.Context, proxyTicket string) (*pluginv1.AccountProxy, error)
 
 	// Client exposes the raw HostService client.
 	Client() pluginv1.HostServiceClient
@@ -415,6 +436,28 @@ func (h *host) Account(ctx context.Context, accountID int64) (*pluginv1.Account,
 		return nil, err
 	}
 	return r.GetAccount(), nil
+}
+
+func (h *host) SendPluginRequest(ctx context.Context, req *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "plugin HTTP request is required")
+	}
+	return h.client.SendPluginRequest(ctx, req, grpc.MaxCallRecvMsgSize(maxMessageBytes))
+}
+
+func (h *host) ResolveProxyTicket(ctx context.Context, proxyTicket string) (*pluginv1.AccountProxy, error) {
+	ex, err := scopedExecution(ctx, "ResolveProxyTicket", kindHTTP)
+	if err != nil {
+		return nil, err
+	}
+	r, err := h.client.ResolveProxyTicket(ctx, &pluginv1.ResolveProxyTicketRequest{
+		ExecutionToken: ex.token,
+		ProxyTicket:    proxyTicket,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return r.GetProxy(), nil
 }
 
 func accountSummary(a *pluginv1.AccountSummary) AccountSummary {

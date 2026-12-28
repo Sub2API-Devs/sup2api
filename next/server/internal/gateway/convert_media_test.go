@@ -65,7 +65,10 @@ func proxiedDownloader(allowPrivate bool, proxy netguard.ProxyFunc) mediaDownloa
 // setProxyEnv sets the six proxy variables to vars, the rest empty.
 func setProxyEnv(t *testing.T, vars map[string]string) {
 	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"} {
-		t.Setenv(k, vars[k])
+		t.Setenv(k, "")
+	}
+	for k, v := range vars {
+		t.Setenv(k, v)
 	}
 }
 
@@ -302,7 +305,7 @@ func TestMediaDownloadFailureLogged(t *testing.T) {
 		{small, "", "", "/png", "larger than"},
 		{testDownloader(true), "", "", "/missing", "status 404"},
 		{testDownloader(true), "", "user:pw@", "/png", "credentials in url"},
-		{testDownloader(true), refused, "", "/png", "connection refused"},
+		{testDownloader(true), refused, "", "/png", "refused"},
 	} {
 		buf.Reset()
 		if c.base == "" {
