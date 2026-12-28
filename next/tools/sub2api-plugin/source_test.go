@@ -61,3 +61,35 @@ func TestPluginDigestSkipsNestedGoModule(t *testing.T) {
 		t.Fatal("adding a Go file in the plugin itself did not change pluginDigest")
 	}
 }
+
+// A nested module the plugin's go.mod replaces a dependency with is compiled
+// into the plugin, so its sources count; other nested modules still do not.
+func TestPluginDigestHashesReplacedNestedGoModule(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "manifest.json"), demoManifest)
+	writeFile(t, filepath.Join(dir, "main.go"), "package main\nfunc main() {}\n")
+	writeFile(t, filepath.Join(dir, "go.mod"), "module example.com/demo\n\ngo 1.27\n\n"+
+		"require example.com/lib v0.0.0\n\nreplace example.com/lib => ./third_party/lib\n")
+	for _, nested := range []string{"third_party/lib", "service"} {
+		writeFile(t, filepath.Join(dir, nested, "go.mod"), "module example.com/nested\n\ngo 1.27\n")
+		writeFile(t, filepath.Join(dir, nested, "a.go"), "package a\n")
+	}
+	digest := func() string {
+		t.Helper()
+		d, err := pluginDigest(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+
+	before := digest()
+	writeFile(t, filepath.Join(dir, "service", "a.go"), "package a\n\nvar V = 1\n")
+	if got := digest(); got != before {
+		t.Fatalf("editing a standalone nested module changed the digest: %q, want %q", got, before)
+	}
+	writeFile(t, filepath.Join(dir, "third_party", "lib", "a.go"), "package a\n\nvar V = 1\n")
+	if digest() == before {
+		t.Fatal("editing a replaced nested module did not change the digest")
+	}
+}

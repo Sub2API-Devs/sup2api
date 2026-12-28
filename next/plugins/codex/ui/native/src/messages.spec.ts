@@ -11,6 +11,12 @@ describe('messages', () => {
     dynamic: ['tabs.', 'plan.', 'notice.links.', 'oauth.shape.', 'reset.window']
   })
 
+  it('describes client behaviour in terms of sessions, not internals', () => {
+    const internals = /仿真|模拟|遥测|伪装|telemetry|emulat|simulat|disguis|x-codex-turn-metadata|analytics_enabled/i
+    const texts = (v: unknown): string[] => (typeof v === 'string' ? [v] : Object.values(v as object).flatMap(texts))
+    for (const lang of [messages.zh, messages.en]) expect(texts(lang).filter((s) => internals.test(s))).toEqual([])
+  })
+
   it('names every known plan', () => {
     for (const lang of [messages.zh, messages.en]) expect(KNOWN_PLANS.filter((p) => !(p in lang.plan))).toEqual([])
   })

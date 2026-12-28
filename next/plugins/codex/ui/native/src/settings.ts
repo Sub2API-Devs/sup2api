@@ -6,7 +6,7 @@ import type { AutomationDefaults, HubRemoteSettings, ThresholdDir } from './host
 // external Codex Hub connection (`hub_base_url` + secret `hub_api_key`), default
 // upstream client identity (`user_agent`, `originator`), session and root-turn
 // pools, native Responses WebSocket and per-account connection cap, client
-// telemetry, encrypted content rectification, and global quota/credits automation.
+// online session, encrypted content rectification, and global quota/credits automation.
 export interface CodexSettingsValue extends Record<string, unknown> {
   hub_base_url?: string
   hub_api_key?: string

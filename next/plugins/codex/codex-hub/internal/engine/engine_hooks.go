@@ -91,12 +91,7 @@ func clonePtr[T any](p *T) *T {
 	return &v
 }
 
-// NormalizeSettingsJSON canonicalizes incoming hub settings JSON aliases and strips read-only response keys.
-func NormalizeSettingsJSON(rawJSON []byte) []byte {
-	return persona.NormalizeSettingsJSON(rawJSON)
-}
-
-// ValidateSettings validates submitted hub settings JSON and returns normalized JSON when trimmed.
+// ValidateSettings validates submitted hub settings JSON and returns normalized JSON when the input had to be changed.
 func (e *Engine) ValidateSettings(rawJSON []byte) (json.RawMessage, error) {
 	_, norm, err := persona.ParseAndValidateSettings(rawJSON)
 	return norm, err
