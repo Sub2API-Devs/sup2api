@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 import { updateAccount } from '@/api/hub'
 import type { AutoMode, GptAccount, ThresholdDir, UpdateAccountPayload } from '@/api/types'
 import { usePreferences } from '@/composables/usePreferences'
-import { ACCOUNT_STATUSES, formatStatusMeta } from '@/utils/format'
+import { ACCOUNT_STATUSES, formatAccountLabel, formatStatusMeta } from '@/utils/format'
 import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
 import ClientIdentityFields from './ClientIdentityFields.vue'
 
@@ -27,7 +27,7 @@ const dialogTitle = computed(() =>
   props.account
     ? t('accountEdit.titleWithAccount', {
         id: props.account.id,
-        name: props.account.email || props.account.name
+        name: formatAccountLabel(props.account)
       })
     : t('accountEdit.titleFallback')
 )

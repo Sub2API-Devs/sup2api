@@ -51,7 +51,10 @@ const commonFields = computed<AuthCommonFields>(() => {
   }
   if (form.name.trim()) fields.name = form.name.trim()
   if (form.proxy_url.trim()) fields.proxy_url = form.proxy_url.trim()
-  if (props.reauthAccount) fields.account_id = props.reauthAccount.id
+  if (props.reauthAccount) {
+    fields.account_id = props.reauthAccount.id
+    if (!fields.originator && !fields.user_agent) fields.clear_client_identity = true
+  }
   return fields
 })
 
@@ -150,7 +153,7 @@ function handleAddAnother() {
         <el-tab-pane :label="t('authDialog.tabDevice')" name="device">
           <AuthDeviceTab
             :common-fields="commonFields"
-            :active="visible && activeTab === 'device'"
+            :active="visible"
             @completed="handleAuthCompleted"
           />
         </el-tab-pane>

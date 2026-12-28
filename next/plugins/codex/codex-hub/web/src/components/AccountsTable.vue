@@ -125,7 +125,7 @@ function handleMoreCommand(cmd: string, row: unknown) {
       </template>
     </el-table-column>
 
-    <el-table-column :label="t('accounts.colQuota')" min-width="158">
+    <el-table-column :label="t('accounts.colQuota')" min-width="150">
       <template #default="{ row }">
         <AccountQuotaCell :account="asAcc(row)" />
       </template>

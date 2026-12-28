@@ -55,7 +55,7 @@ const TEXT_PAIRS: [string, string[]][] = [
   ['stat-amber-fg', ['stat-amber-bg', 'surface']],
   ['sidebar-text', ['sidebar-bg', 'sidebar-hover']],
   ['sidebar-muted', ['sidebar-bg']],
-  ['on-accent', ['accent']],
+  ['on-accent', ['accent', 'accent-glow']],
   ['on-solid', ['primary', 'success', 'warning', 'danger', 'neutral']]
 ]
 const TAG_COLORS = ['primary', 'success', 'warning', 'danger', 'neutral']
@@ -103,5 +103,11 @@ describe('theme tokens', () => {
       ratio: contrast(color(name), mix(color(name), color('surface'), 0.1))
     })).filter(({ ratio }) => !(ratio >= 4.5))
     expect([...failures, ...tagFailures]).toEqual([])
+  })
+
+  it('applies the stored theme without fading the page background', () => {
+    const pageRule = /html,\s*body,\s*#app \{([^}]*)\}/.exec(css)?.[1] ?? ''
+    expect(pageRule).toContain('background-color')
+    expect(pageRule).not.toContain('transition')
   })
 })

@@ -42,8 +42,10 @@ const refreshOptions = computed<{ label: string; value: RefreshIntervalSec }[]>(
 
 onMounted(async () => {
   try {
+    const token = getAuthToken()
     const me = await fetchAdminMe()
-    setAuthSession(getAuthToken(), me)
+    // Signed out (or in again) meanwhile: do not write the old user back.
+    if (getAuthToken() === token) setAuthSession(token, me)
   } catch {
     // Fallback to cached user info
   }

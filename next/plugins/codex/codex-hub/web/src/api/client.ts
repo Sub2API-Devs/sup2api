@@ -6,6 +6,9 @@ import type { AdminUser } from './types'
 export const TOKEN_STORAGE_KEY = 'codex_hub_token'
 export const USER_STORAGE_KEY = 'codex_hub_user'
 
+/** 401 code for a GPT account whose upstream token was rejected; the console session is fine. */
+const UPSTREAM_AUTH_REJECTED = 'upstream_auth_rejected'
+
 export class HubApiError extends Error {
   readonly code: string
   readonly status: number
@@ -185,7 +188,9 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (!res.ok) {
     const apiError = buildApiError(parsed, res.status)
     if (!silent) ElMessage.error(apiError.message)
-    const sessionLost = res.status === 401 || (res.status === 403 && apiError.code === 'user_disabled')
+    const sessionLost =
+      (res.status === 401 && apiError.code !== UPSTREAM_AUTH_REJECTED) ||
+      (res.status === 403 && apiError.code === 'user_disabled')
     if (sessionLost && !skipAuthRedirect) {
       clearAuthSession()
       redirectToLogin()

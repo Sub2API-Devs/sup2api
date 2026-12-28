@@ -149,17 +149,17 @@ async function handleRevoke(rawRow: unknown) {
         stripe
         :empty-text="t('apiKeys.emptyText')"
       >
-        <el-table-column label="ID" width="80">
+        <el-table-column label="ID" width="64">
           <template #default="{ row }">
             <span class="cxh-mono cxh-muted-text">#{{ asKey(row).id }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('apiKeys.colName')" min-width="180">
+        <el-table-column :label="t('apiKeys.colName')" min-width="140">
           <template #default="{ row }">{{ keyNameOf(asKey(row)) }}</template>
         </el-table-column>
 
-        <el-table-column :label="t('apiKeys.colPrefix')" min-width="230">
+        <el-table-column :label="t('apiKeys.colPrefix')" min-width="250">
           <template #default="{ row }">
             <div class="cxh-key-cell">
               <el-icon><Key /></el-icon>
@@ -178,7 +178,7 @@ async function handleRevoke(rawRow: unknown) {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('apiKeys.colStatus')" width="110">
+        <el-table-column :label="t('apiKeys.colStatus')" width="96">
           <template #default="{ row }">
             <el-tag size="small" :type="asKey(row).status === 'active' ? 'success' : 'info'">
               {{ keyStatusLabel(asKey(row)) }}
@@ -186,19 +186,19 @@ async function handleRevoke(rawRow: unknown) {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('apiKeys.colLastUsed')" width="175">
+        <el-table-column :label="t('apiKeys.colLastUsed')" width="135">
           <template #default="{ row }">
             <span class="cxh-muted-text">{{ formatDateTime(asKey(row).last_used_at) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('apiKeys.colCreatedAt')" width="175">
+        <el-table-column :label="t('apiKeys.colCreatedAt')" width="135">
           <template #default="{ row }">
             <span class="cxh-muted-text">{{ formatDateTime(asKey(row).created_at) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('apiKeys.colActions')" width="110" fixed="right">
+        <el-table-column :label="t('apiKeys.colActions')" width="96" fixed="right">
           <template #default="{ row }">
             <el-button
               size="small"

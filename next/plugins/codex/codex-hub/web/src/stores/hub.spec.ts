@@ -119,7 +119,7 @@ describe('stores/hub', () => {
       }
       return Promise.resolve(
         jsonResponse({
-          data: { items: [], total: 30, page: 1, page_size: 20 }
+          data: { items: [], total: 60, page: 3, page_size: 20 }
         })
       )
     })
@@ -247,5 +247,39 @@ describe('stores/hub', () => {
     expect(store.filtered.value).toBe(false)
     await store.applyFilterChange()
     expect(store.filtered.value).toBe(true)
+  })
+
+  it('drops a slow response superseded by a newer query', async () => {
+    let answerSlow!: (res: Response) => void
+    const slow = new Promise<Response>((resolve) => (answerSlow = resolve))
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input)
+      if (url.startsWith('/api/v1/overview')) return Promise.resolve(jsonResponse({ data: {} }))
+      if (!url.includes('status=error')) return slow
+      return Promise.resolve(jsonResponse({ data: { items: [], total: 0 } }))
+    })
+    const store = createHubStore()
+    const autoRefresh = store.loadDashboard(true)
+    store.filters.status = 'error'
+    await store.applyFilterChange()
+    answerSlow(jsonResponse({ data: { items: [sampleRawAccount], total: 1 } }))
+    await autoRefresh
+
+    expect(store.accounts.value).toEqual([])
+    expect(store.total.value).toBe(0)
+    expect(store.filtered.value).toBe(true)
+    expect(store.loading.value).toBe(false)
+  })
+
+  it('falls back to the last page when the current one became empty', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const items = String(input).includes('page=1&') ? [sampleRawAccount] : []
+      return Promise.resolve(jsonResponse({ data: { items, total: 20 } }))
+    })
+    const store = createHubStore()
+    await store.setPage(3)
+    expect(store.filters.page).toBe(1)
+    expect(store.accounts.value).toHaveLength(1)
+    expect(store.loading.value).toBe(false)
   })
 })

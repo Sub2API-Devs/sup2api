@@ -1,4 +1,5 @@
 import { ElMessage } from 'element-plus'
+import type { GptAccount } from '@/api/types'
 import { t } from '@/composables/usePreferences'
 
 export type ElTagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
@@ -63,6 +64,12 @@ export function formatAuthType(authType?: string | null): { label: string; type:
   if (norm.includes('device')) return { label: t('authType.device'), type: 'warning' }
   if (norm.includes('import')) return { label: t('authType.import'), type: 'info' }
   return { label: t('authType.oauth'), type: 'primary' }
+}
+
+export function formatAccountLabel(
+  acc: Pick<GptAccount, 'email' | 'name' | 'chatgpt_account_id'>
+): string {
+  return acc.email || acc.name || acc.chatgpt_account_id || t('common.unnamedAccount')
 }
 
 export const ACCOUNT_STATUSES = ['active', 'rate_limited', 'auth_expired', 'error', 'disabled'] as const
