@@ -645,6 +645,8 @@ func (p *anthropicParser) member(k string, v any) (err error) {
 		err = p.metadata(v)
 	case "service_tier":
 		err = p.serviceTier(v)
+	case "speed":
+		err = p.speed(v)
 	case "thinking":
 		err = p.thinking(v)
 	case "output_config":
@@ -698,11 +700,31 @@ var openAIServiceTiers = map[string]string{"auto": "auto", "standard_only": "def
 func (p *anthropicParser) serviceTier(v any) error {
 	s, err := jstr(v, "service_tier")
 	if tier, ok := openAIServiceTiers[s]; ok {
-		p.c.param("service_tier", "service_tier", tier)
+		if p.c.Service.Tier == nil {
+			p.c.param(ParamServiceTier, "service_tier", tier)
+		}
 	} else if err == nil {
 		p.l.add(LossOther, "service_tier")
 	}
 	return err
+}
+
+// speed reads Anthropic's fast-mode switch as the OpenAI priority service
+// tier, taking precedence over service_tier when fast; standard is the
+// default and needs nothing.
+func (p *anthropicParser) speed(v any) error {
+	s, err := jstr(v, "speed")
+	if err != nil {
+		return err
+	}
+	switch s {
+	case "fast":
+		p.c.Service.Tier = &Param{Name: ParamServiceTier, Path: "speed", Value: "priority"}
+	case "standard":
+	default:
+		p.l.add(LossOther, "speed")
+	}
+	return nil
 }
 
 // thinking reads the thinking configuration as an effort, keeping an

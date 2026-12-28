@@ -9499,6 +9499,7 @@ Go 类型是 `expr.VisualConfig`、`TierConfig`、`TierCond`、`TokenPrices`、`
   - 条件只带它的来源用得到的键：`time` 不带 `key`、`op`、`value`；其它来源不带 `tz`、`from_hour`、`to_hour`；`exists` 不带 `value`。多出的键 400。
   - `exists`：没有值；`header` 生成 `!= ""`，`param` 生成 `!= nil`，`usage` 生成 `u("k") != 0`（没报的用量字段读出来是 0，`!= nil` 恒为真，所以与设计稿的 `!= nil` 不同）。
   - `gt`、`gte`、`lt`、`lte`：值是数字；`param` 写成 `(param("k") ?? 0)`，缺的参数按 0 比。
+  - `param(key)` 在协议转换前从客户端（钩子改写后）原始请求体读取（`gateway/pipeline_billing.go` `capturePriceInputs`），不读取转换后的上游请求体；例如 `/v1/messages` 带 `"speed": "fast"` 转换到 OpenAI 协议写成 `"service_tier": "priority"` 时，`param("service_tier") == "priority"` 不会命中，运营方应配 `param("speed") == "fast"`（跨协议共用模型价格时可配 `param("service_tier") == "priority" || param("speed") == "fast"`，见 §178）。
 - **不变的输出**：原按 token 的五个单价、原可视化分档（0121）、原 `max_len` 分档与原按次价（0122）迁移过来后，没有规则的表达式与原生成器逐字节相同、`expr_hash` 不变（`expr/generate_test.go` 的 `TestGenerateMatchesOldGenerator` 用迁移后形状的配置对照原生成器的输出，迁移测试断言每行 config 生成的哈希等于所存的）。有规则时的写法见 131.3。
 
 - **控制台里空着的价格不是 0**（2026-11-23，所有者定“没价格就拒绝”，不能误存成免费）：可视化编辑器（全局价与账号分组自定义价同一个编辑器）里勾选了却没填的价格是“没填”，本地检查 `prices.local.tierBlank` 拦下保存（“档位“{name}”有价格没填：请填写价格（免费也要写 0），或取消勾选”），免费要显式写 0；没有全局价的模型的自定义价从空白档位起步。服务器照旧：config 里缺省的 `p`/`c` 按 0 计费，控制台载入已存的配置时把缺省的 `p`/`c` 补成 0（`visualPrice.editableTier`），所以 0122 转出的、API 写入的缺字段价格打开后照常可存、不显示改动。
@@ -12016,3 +12017,24 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
   - **无状态 HTTP `previous_response_id` 400 与有界 `X-Codex-Hub-WS-Init`（`<= 2500B`）**：严禁在 Hub 服务端持久化明文聊天历史为无状态 HTTP 拼接上下文，HTTP 直调 `/v1/responses` 携带非空 `previous_response_id` 直接返回 `HTTP 400 invalid_request_error`（仅原生 WebSocket 连接内与核心 `wsBridge` 支持续接）；`X-Codex-Hub-WS-Init` 原始 JSON 严格封顶 `<= 2500B`，仅用于内网 WS 101 握手预选槽位和推导上游握手头，入口即剥离，绝不发往上游亦绝不替代握手后的完整无损首帧 `response.create` JSON。
   - **服务等级校验**：`service_tier` 按映射后的上游模型判断，不支持的等级和非字符串值返回 `HTTP 400`（`invalid_request_error`，`param: "service_tier"`，`code` 为 `unsupported_service_tier` 或 `invalid_type`，消息只有英文），不静默删除、不降级，不占会话槽位，不影响账号状态；WebSocket 上以 `status: 400` 的 `error` 事件只拒绝该轮，连接保持。各模型支持的等级见 `PLUGIN-CODEX.md` §74。
   - **SSE 终态完成门控、`encrypted_rectify_enabled` 边界与错误净化**：HTTP `200 text/event-stream` 按完整 SSE 事件帧（空行 `\n\n` / `\r\n\r\n` 分界、对齐 `sub2api-codex-cli` `32 MiB` `maxSSEEventBytes` 帧上限）流式校验，**必须收到携带完整合法 JSON 对象载荷的 `response.completed` 或 `response.incomplete`（含兼容 `response.done` 及流式生图 `image_generation.completed` / `image_edit.completed`）终态事件**才算成功完成（仅见 `event:` 行无 `data:` 或 JSON 截断一律判失败，防止残缺流误归还 `TurnClientLease` 连接复用或误清零 `last_error`，同时完整支持百 KB 至数 MB 的单行大载荷终态帧）；`codex_output_schema` 无条件保留 `text.format.schema` 完整 JSON Schema 关键字与显式/缺省 `strict: false`，同号实时密文环 `hotEnc`/`cli:enc:<acct>` 无条件生效，客户端参数 `4xx` 不污染 `gpt_accounts.last_error`，而有损剥离/重试跨号不可信 `encrypted_content` 统一受 `encrypted_rectify_enabled` 控制。核心网关剥离内部 `codex_hub_rate_limit_shield`、统一提取 WebSocket `response.failed` 与 `error` 事件的 `status`/`status_code` 别名及 `headers`/`error.headers`/`response.headers` 嵌套响应头（§157.7），并净化上游非 JSON/HTML 错误页；`401 upstream_auth_rejected`（及 `409 auth_rejected`）触发自动禁用，`auto_reset_inflight` 护盾执行 15 秒短冷却换号 + 异步刷配额，`7d` 满额且开启 `auto_reset` 时 15 秒去抖异步刷配额，L1 缓存 5 秒 TTL，`HTTP 426` / `local_ws_capacity` 保持 0 秒冷却 WebSocket 换号。详见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) 第 65–71 节与 [`next/plugins/codex/AGENTS.md`](../plugins/codex/AGENTS.md)。
+
+## 178. Anthropic `/v1/messages` 请求体 `speed: "fast"` 到 OpenAI 协议 `service_tier: "priority"` 的转换（2026-12-28；核心 0.3.32；无数据库迁移，可滚动；插件协议 4、Host API 11、IR 1.1 不变）
+
+- **入站解析规则**（`sdk/irconv/canon/req_anthropic.go` `anthropicParser.speed`、`anthropicParser.serviceTier`）：
+  - **只看请求体 `speed`**：`anthropic-beta: fast-mode-*` 请求头只是在 Anthropic 官方协议中开启该字段的前提，单独携带该请求头而请求体无 `"speed": "fast"` 时不触发映射。
+  - **取值处理**：
+    - `"fast"`：写入 IR `Service.Tier`（`Param{Name: "service_tier", Path: "speed", Value: "priority"}`），出站到 OpenAI 协议（`openai.chat`、`openai.responses`）写成顶层 `"service_tier": "priority"`，不记损失；
+    - `"standard"` 或 `null`：Anthropic 默认档，不产生 `Service.Tier` 参数，也不记损失；
+    - 其他字符串（含空串）：记 `other:speed` 损失并丢弃；
+    - 非字符串（数字、布尔、对象、数组）：与 `service_tier` 等同类标量字段一致，返回 `RequestError`（`unsupported_conversion: speed: expected string`）。
+  - **与 `service_tier` 并存时的优先级**：请求体同时携带 `service_tier`（`"auto"` / `"standard_only"`）与 `"speed": "fast"` 时，`speed: "fast"` 优先（最终出站 `"service_tier": "priority"`，不往 `Request.Ext` 溢出重复项，在 OpenAI 目标上无损失），且结果与客户端 JSON 键顺序及解析成员调用顺序无关；`"speed"` 为 `"standard"` 或 `null` 时保留 `service_tier` 原有映射（`"auto"` → `"auto"`，`"standard_only"` → `"default"`）。
+  - **单向映射**：反方向（OpenAI `"service_tier": "priority"` → Anthropic `speed`）不转换，到 `anthropic.messages` 仍按未知 `service_tier` 记 `other:service_tier` 损失。
+- **各目标协议与插件侧行为**：
+  - **OpenAI 协议上游**（`openai.chat`、`openai.responses`）：所有声明这两个协议的账号类型都会收到转换后的 `"service_tier": "priority"`——`openai`（API Key）、`newapi`、`sub2api`、`grok_build` 原样透传无特殊过滤；`codex`（经 `codex-hub`）按模型能力表对 `"priority"` 门控（模型不支持时 `codex-hub` 返回 400 英文错误，不再静默删除）；`azure_openai` 的两个账号类型（`azure_v1`、`azure_deployment`）在插件侧 `FilterFields` 统一移除 `service_tier`（§112.14）。
+  - **非 OpenAI 转换目标**（`gemini.generate` 等）：构建器不消费 `service_tier`，由现有 `Request.dropUntaken` 机制记 `other:speed` 损失（经 `irwire` 跨进程给远端插件转换器时规范化为 `service.tier`）。
+  - **Anthropic 协议上游**：
+    - **原生直通**：客户端请求 `/v1/messages` 路由到原生声明 `anthropic.messages` 的账号类型（`anthropic`、`relay`、`newapi`/`sub2api` 的 Anthropic 端点、`bedrock`）时不走网关协议转换器（`rt.conv == nil`，GradeNative），`anthropic`/`relay`/`newapi`/`sub2api` 请求体原样直通不受影响；`bedrock` Claude 模型按既有 `droppedFields` 剥离 `speed`/`service_tier`，非 Claude 模型 Converse 分支只读采样/消息/工具等字段、忽略 `Service.Tier`。
+    - **经 IR 出站到 `anthropic.messages`**：`anthropicBuilder.metadata` 仅接受 `anthropicServiceTiers` 中的 `"auto"` 与 `"default"`，遇到 `"priority"` 时不写 `service_tier` 并记损失，不会写出 Anthropic 不识别的 `"service_tier": "priority"`。
+- **计费 `param()` 口径**（不改计费代码）：
+  - 网关在协议转换与选号前（`pipeline.go` `billAndDispatch` → `pipeline_billing.go` `capturePriceInputs`）从客户端（钩子改写后）的原始请求体捕获 `PriceParams`。
+  - 因此 `/v1/messages` 客户端传 `"speed": "fast"`（未传 `"service_tier": "priority"`）并经转换发往 OpenAI 协议上游时，价格规则里的 `param("service_tier") == "priority"` **不会**命中；运营方对 `/v1/messages` 快速模式加价应配置 `param("speed") == "fast"`（若同一模型价格同时服务 OpenAI 与 Anthropic 入口，可配置 `param("service_tier") == "priority" || param("speed") == "fast"`）。
