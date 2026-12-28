@@ -122,11 +122,11 @@ async function handleTestAccount(row: GptAccount) {
     } else {
       ElMessage.warning(t('accounts.quickTestWarnToast', params))
     }
-    await loadDashboard(true)
   } catch {
     // Handled by apiRequest
   } finally {
     busyMap[key] = false
+    await loadDashboard(true)
   }
 }
 

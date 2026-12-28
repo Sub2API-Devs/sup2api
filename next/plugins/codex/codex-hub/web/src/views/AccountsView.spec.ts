@@ -41,7 +41,7 @@ describe('AccountsView', () => {
     return { wrapper, table: wrapper.getComponent(AccountsTable) }
   }
 
-  it.each(['refresh-usage', 'consume-reset'] as const)(
+  it.each(['test', 'refresh-usage', 'consume-reset'] as const)(
     'shows the rejected token of %s, keeps the session and reloads the list',
     async (event) => {
       const { table } = await mountView()
