@@ -470,11 +470,6 @@ func TestServiceTierUltrafastIsPerResponseCreate(t *testing.T) {
 						t.Fatalf("%s, %s: generate changed: %s", model, step.name, frames[i])
 					}
 				}
-				if n == 0 {
-					for i := range min(4, len(run)) {
-						t.Logf("%s: %.420s", run[i].name, frames[i])
-					}
-				}
 			}
 			frames, _ := env.upstream.recordedWSFrames()
 			if want := len(ultrafastModels) * len(steps); entry != "pre-init turn" && len(frames) != want {

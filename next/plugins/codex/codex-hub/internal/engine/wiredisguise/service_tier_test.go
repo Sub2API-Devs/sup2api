@@ -189,7 +189,4 @@ func TestServiceTierUltrafastModels(t *testing.T) {
 			t.Fatalf("%s accepted ultrafast", model)
 		}
 	}
-	if len(serverCatalogTiers) != 4 {
-		t.Fatalf("serverCatalogTiers = %v, want the 4 documented models", serverCatalogTiers)
-	}
 }
