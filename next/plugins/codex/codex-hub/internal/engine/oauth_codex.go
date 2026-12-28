@@ -64,7 +64,7 @@ func (e *Engine) StartCodexOAuth(ctx context.Context, in OAuthStartInput) (*Code
 func (e *Engine) ExchangeCodexOAuth(ctx context.Context, in CodexOAuthExchangeInput) (*AuthorizedAccountPayload, error) {
 	sessionID := strings.TrimSpace(in.SessionID)
 	if sessionID == "" {
-		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "missing_session_id", Message: "session_id is required"}
+		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "missing_session_id", Message: "session_id is required / 缺少 session_id"}
 	}
 	if err := validateOAuthFormStrings(in.InstallationID, in.UserAgent, in.Originator); err != nil {
 		return nil, err
@@ -81,7 +81,7 @@ func (e *Engine) ExchangeCodexOAuth(ctx context.Context, in CodexOAuthExchangeIn
 		return nil, &OAuthFlowError{
 			StatusCode: http.StatusConflict,
 			Code:       "session_busy",
-			Message:    "an authorization exchange for this session is already in progress",
+			Message:    "this authorization is already being completed; wait for it / 该授权正在处理中，请等待结果",
 		}
 	}
 	defer unlock(context.WithoutCancel(ctx))
@@ -100,7 +100,7 @@ func (e *Engine) exchangeCodexUnderLock(
 		return nil, err
 	}
 	if !found {
-		return nil, &OAuthFlowError{StatusCode: http.StatusNotFound, Code: "session_expired", Message: "the authorization session expired; generate a new link"}
+		return nil, &OAuthFlowError{StatusCode: http.StatusNotFound, Code: "session_expired", Message: "the authorization session expired; generate a new link / 授权会话已过期或已使用，请重新生成授权链接"}
 	}
 
 	cbState := cb.State
@@ -109,7 +109,7 @@ func (e *Engine) exchangeCodexUnderLock(
 	}
 	if cbState != sess.State {
 		_ = e.deleteOAuthSession(ctx, account.KVCodexNamespace, sessionID)
-		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "state_mismatch", Message: "the callback does not belong to this authorization (state mismatch)"}
+		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "state_mismatch", Message: "the callback does not belong to this authorization (state mismatch) / 回调网址不属于本次授权（state 不匹配），请重新生成授权链接"}
 	}
 	if cb.Error != "" {
 		_ = e.deleteOAuthSession(ctx, account.KVCodexNamespace, sessionID)
@@ -117,7 +117,7 @@ func (e *Engine) exchangeCodexUnderLock(
 		if cb.ErrorDescription != "" {
 			detail += ": " + cb.ErrorDescription
 		}
-		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "authorization_failed", Message: account.RedactSecrets(detail, cb.Code)}
+		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "authorization_failed", Message: "the authorization was denied or failed / 授权被拒绝或失败: " + account.RedactSecrets(detail, cb.Code)}
 	}
 	if err := e.deleteOAuthSession(ctx, account.KVCodexNamespace, sessionID); err != nil {
 		return nil, err
@@ -158,7 +158,7 @@ func (e *Engine) redeemOAuthAuthorizationCode(
 		return nil, &OAuthFlowError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "token_exchange_failed",
-			Message:    RedactRuntimeSecrets("token exchange failed ("+describeOAuthErrorBody(status, body, code, verifier)+")", meta.ProxyURL, AccountCredentials{}, code, verifier),
+			Message:    RedactRuntimeSecrets("token exchange failed / 换取令牌失败: "+describeOAuthErrorBody(status, body, code, verifier), meta.ProxyURL, AccountCredentials{}, code, verifier),
 		}
 	}
 	var tr account.TokenResponse
@@ -166,7 +166,7 @@ func (e *Engine) redeemOAuthAuthorizationCode(
 		return nil, &OAuthFlowError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "token_exchange_failed",
-			Message:    "unreadable token response: " + RedactRuntimeSecrets(err.Error(), meta.ProxyURL, AccountCredentials{}, code, verifier),
+			Message:    "unreadable token response / 无法解析令牌响应: " + RedactRuntimeSecrets(err.Error(), meta.ProxyURL, AccountCredentials{}, code, verifier),
 		}
 	}
 	tr.AccessToken = strings.TrimSpace(tr.AccessToken)
@@ -174,7 +174,7 @@ func (e *Engine) redeemOAuthAuthorizationCode(
 		return nil, &OAuthFlowError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "token_exchange_failed",
-			Message:    "token response has no access_token",
+			Message:    "the token response has no access_token / 令牌响应缺少 access_token",
 		}
 	}
 	return e.buildAuthorizedPayload(ctx, authType, meta, tr), nil
@@ -258,7 +258,7 @@ func (e *Engine) postRawAuthEndpoint(
 	body []byte,
 ) (int, []byte, error) {
 	if e.bridge == nil {
-		return 0, nil, &OAuthFlowError{StatusCode: http.StatusServiceUnavailable, Code: "bridge_not_ready", Message: "transport bridge is not started"}
+		return 0, nil, &OAuthFlowError{StatusCode: http.StatusServiceUnavailable, Code: "bridge_not_ready", Message: "the transport bridge is not started / 传输桥尚未启动"}
 	}
 	headers := map[string]string{
 		"Content-Type": contentType,
@@ -279,7 +279,7 @@ func (e *Engine) postRawAuthEndpoint(
 		return 0, nil, &OAuthFlowError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "upstream_unavailable",
-			Message:    "cannot reach the OpenAI authorization server: " + RedactRuntimeSecrets(err.Error(), proxyURL, AccountCredentials{}),
+			Message:    "cannot reach the OpenAI authorization server / 无法连接 OpenAI 授权服务器: " + RedactRuntimeSecrets(err.Error(), proxyURL, AccountCredentials{}),
 		}
 	}
 	defer resp.Body.Close()
@@ -288,7 +288,7 @@ func (e *Engine) postRawAuthEndpoint(
 		return 0, nil, &OAuthFlowError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "upstream_unavailable",
-			Message:    "read authorization server response failed: " + RedactRuntimeSecrets(err.Error(), proxyURL, AccountCredentials{}),
+			Message:    "cannot read the authorization server response / 读取授权服务器响应失败: " + RedactRuntimeSecrets(err.Error(), proxyURL, AccountCredentials{}),
 		}
 	}
 	return resp.StatusCode, respBody, nil
@@ -307,7 +307,7 @@ func (e *Engine) saveOAuthSessionJSON(ctx context.Context, kind, sessionID strin
 		return e.oauthStore.SaveOAuthSession(ctx, kind, sessionID, sealed, ttl)
 	}
 	if e.host == nil {
-		return &OAuthFlowError{StatusCode: http.StatusServiceUnavailable, Code: "engine_not_ready", Message: "engine is not started"}
+		return &OAuthFlowError{StatusCode: http.StatusServiceUnavailable, Code: "engine_not_ready", Message: "the engine is not started / 引擎尚未启动"}
 	}
 	return e.host.KV().Set(ctx, kind, sessionID, sealed, ttl)
 }
@@ -323,7 +323,7 @@ func (e *Engine) loadOAuthSessionJSON(ctx context.Context, kind, sessionID strin
 	} else if e.host != nil {
 		raw, found, err = e.host.KV().Get(ctx, kind, sessionID)
 	} else {
-		return false, &OAuthFlowError{StatusCode: http.StatusServiceUnavailable, Code: "engine_not_ready", Message: "engine is not started"}
+		return false, &OAuthFlowError{StatusCode: http.StatusServiceUnavailable, Code: "engine_not_ready", Message: "the engine is not started / 引擎尚未启动"}
 	}
 	if err != nil || !found || len(raw) == 0 {
 		return false, err

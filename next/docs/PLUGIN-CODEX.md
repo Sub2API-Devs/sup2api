@@ -1625,7 +1625,8 @@
 
 - **界面文案**：插件设置页（`ui/native/src/messages.ts`）和 `manifest.json` 的说明不再出现底层实现用语和请求头、字段名，统一用“会话”表述：分组名“客户端与会话池”，`telemetry_enabled` 开关显示为“客户端在线会话保持”，说明写明开、关后的效果（包括开启时会在后台向上游上报客户端活动）。`messages.spec.ts` 检查两种语言的全部文案。JSON 字段名、i18n 键名、`data-testid` 和行为都不变。
 - **`PUT /api/v1/settings` 的别名规则**：`persona.ParseAndValidateSettings` 是唯一做归一化的地方（引擎与 HTTP 层的同名转发函数已删除，启动、`PUT`、从库里重新加载都直接走它）。`configured_*`、`default_*` 和 `native_websocket_enabled` 只在请求里没有对应的正式字段时才取用，随后一律删除；正式字段显式为空串 `""` 表示恢复内置默认身份，不会被同一请求里回显的值覆盖。因此 `GET` 的响应可以整份 `PUT` 回去。
-- **注意**：`GET` 的 `originator`、`user_agent` 是生效值，把未自定义过的响应原样 `PUT` 回去会把当时的默认身份存成自定义值；要保持“跟随内置默认”，客户端应以 `configured_*` 为准提交（外层插件 `parseRemoteSettingsFromHubData` 就是这样读的），或把这两项提交为空串。
+- **接口说明（直接调用 `/api/v1/settings` 的程序请注意）**：`GET` 返回的 `originator`、`user_agent`（以及 `default_*`）是**生效值**，`configured_originator`、`configured_user_agent` 才是管理员配置的值，没有自定义时是空串 `""`，表示“跟随默认”。要保留“跟随默认”，`PUT` 时应把 `configured_*` 的值填进 `originator`、`user_agent` 提交；把 `GET` 的响应原样 `PUT` 回去会成功，但会把当时的默认身份存成自定义值，以后内置默认变化时不再跟随。外层插件（`parseRemoteSettingsFromHubData`，`GET`/`PUT /hub/settings`）和 `codex-hub` 管理台都按 `configured_*` 读取，不受影响。
+- **授权与代理报错**：`codex-hub` 授权流程（浏览器登录、设备码，含轮询失败的 `message`）、用量重置和代理地址校验的错误都写成 `English / 中文`，中文写明具体原因；上游的状态码和细节接在后面（`English / 中文: status 500: …`），已去除令牌、授权码和代理密码。
 
 ## 74. `codex-hub` 服务等级按官方模型目录校验（2026-12-28；只改 `codex-hub`，核心与 `codex` 插件代码不变）
 

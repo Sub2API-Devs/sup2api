@@ -48,6 +48,7 @@ func IsTransientRefreshError(err error) bool {
 }
 
 // OAuthFlowError represents a structured OAuth or Device Code flow error with HTTP status and code.
+// Message is shown to administrators: "English / 中文", then ": <detail>" for upstream detail.
 type OAuthFlowError struct {
 	StatusCode int
 	Code       string

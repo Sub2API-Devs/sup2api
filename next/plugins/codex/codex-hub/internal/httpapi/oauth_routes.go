@@ -203,7 +203,7 @@ func (s *Server) handleOAuthDevicePoll(c *gin.Context) {
 			out["interval"] = res.Interval
 		}
 		if res.Message != "" {
-			out["message"] = res.Message
+			out["message"] = ensureBilingual(res.Message, "设备码授权失败")
 		}
 		respondData(c, http.StatusOK, out)
 		return

@@ -125,7 +125,7 @@ func (e *Engine) doWhamJSONWithRetry(
 		status, respBody, usedTok, err = e.doWhamOnce(ctx, *acc, method, path, auxKind, body)
 	}
 	if err != nil {
-		return 0, nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "cannot reach ChatGPT: " + RedactRuntimeSecrets(err.Error(), acc.ProxyURL, acc.ResolvedCredentials())}
+		return 0, nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "cannot reach ChatGPT / 无法连接 ChatGPT: " + RedactRuntimeSecrets(err.Error(), acc.ProxyURL, acc.ResolvedCredentials())}
 	}
 	if status == http.StatusUnauthorized && acc.ID > 0 {
 		hasRefresh := acc.ResolvedCredentials().RefreshToken != ""
@@ -136,7 +136,7 @@ func (e *Engine) doWhamJSONWithRetry(
 		if refreshed {
 			status, respBody, _, err = e.doWhamOnce(ctx, *acc, method, path, auxKind, body)
 			if err != nil {
-				return 0, nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "cannot reach ChatGPT: " + RedactRuntimeSecrets(err.Error(), acc.ProxyURL, acc.ResolvedCredentials())}
+				return 0, nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "cannot reach ChatGPT / 无法连接 ChatGPT: " + RedactRuntimeSecrets(err.Error(), acc.ProxyURL, acc.ResolvedCredentials())}
 			}
 		}
 	}
@@ -187,12 +187,12 @@ func checkWhamStatus(status int, body []byte, proxyURL string, creds AccountCred
 		return &OAuthFlowError{
 			StatusCode: http.StatusConflict,
 			Code:       "auth_rejected",
-			Message:    fmt.Sprintf("ChatGPT rejected the account token (status %d); authorize the account again", status),
+			Message:    fmt.Sprintf("ChatGPT rejected the account token (status %d); authorize the account again / ChatGPT 拒绝了账号令牌（状态码 %d），请重新授权该账号", status, status),
 		}
 	}
 	return &OAuthFlowError{
 		StatusCode: http.StatusBadGateway,
 		Code:       "upstream_error",
-		Message:    fmt.Sprintf("ChatGPT answered status %d: %s", status, redacted),
+		Message:    fmt.Sprintf("ChatGPT returned an error / ChatGPT 返回错误: status %d: %s", status, redacted),
 	}
 }

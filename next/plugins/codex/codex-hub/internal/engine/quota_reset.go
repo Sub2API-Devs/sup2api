@@ -249,7 +249,7 @@ func (e *Engine) consumeResetCreditInternal(
 			return nil, &OAuthFlowError{
 				StatusCode: http.StatusConflict,
 				Code:       "busy",
-				Message:    "a reset of this account is already running; wait for it",
+				Message:    "a reset of this account is already running; wait for it / 该账号正在重置，请等待完成",
 			}
 		}
 		defer unlock(context.WithoutCancel(ctx))
@@ -287,7 +287,7 @@ func (e *Engine) finalizeResetConsume(ctx context.Context, acc AccountRuntimeInf
 
 	switch outcome {
 	case "nothing_to_reset":
-		return nil, &OAuthFlowError{StatusCode: http.StatusConflict, Code: "nothing_to_reset", Message: "no usage window can be reset right now; no reset was used"}
+		return nil, &OAuthFlowError{StatusCode: http.StatusConflict, Code: "nothing_to_reset", Message: "no usage window can be reset right now; no reset was used / 当前没有可重置的用量窗口，未消耗重置次数"}
 	case "no_credit":
 		if acc.ID > 0 {
 			e.acctSvc.StoreResetCount(ctx, acc.ID, 0)
@@ -296,10 +296,10 @@ func (e *Engine) finalizeResetConsume(ctx context.Context, acc AccountRuntimeInf
 				_ = e.accounts.UpdateQuotaSnapshot(ctx, acc.ID, QuotaSnapshotUpdate{ObservedAt: now, ResetCreditsAvailable: &zero, ResetCreditsUpdatedAt: &now})
 			}
 		}
-		return nil, &OAuthFlowError{StatusCode: http.StatusConflict, Code: "no_credit", Message: "the account has no reset credit left"}
+		return nil, &OAuthFlowError{StatusCode: http.StatusConflict, Code: "no_credit", Message: "the account has no reset credit left / 该账号没有剩余的重置次数"}
 	case "reset", "already_redeemed":
 	default:
-		return nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "unknown reset outcome: " + textutil.Clip(outcome, 64)}
+		return nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "unknown reset outcome / 未知的重置结果: " + textutil.Clip(outcome, 64)}
 	}
 
 	if acc.ID > 0 {
