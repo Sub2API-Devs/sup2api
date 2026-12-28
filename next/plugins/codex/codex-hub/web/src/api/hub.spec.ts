@@ -218,7 +218,8 @@ describe('hub settings normalization and serialization', () => {
       configured_originator: originator,
       user_agent: userAgent || 'Codex Desktop/0.180.0 (default)',
       default_user_agent: userAgent || 'Codex Desktop/0.180.0 (default)',
-      configured_user_agent: userAgent
+      configured_user_agent: userAgent,
+      telemetry_enabled: true
     })
     const loaded = await fetchHubSettings()
     expect(loaded.fallback_originator).toBe(originator ? undefined : 'Codex Desktop')
