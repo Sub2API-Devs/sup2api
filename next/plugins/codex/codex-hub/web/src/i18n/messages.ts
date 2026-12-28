@@ -102,8 +102,9 @@ export const zh = {
     batchTestBtn: '批量测模型',
     batchRefreshBtn: '批量刷新',
     createBtn: '新建 / 授权账号',
-    searchPlaceholder: '搜索名称 / 邮箱 / ChatGPT Account ID',
+    searchPlaceholder: '搜索名称 / 邮箱 / Account ID',
     emptyText: '暂无 GPT 账号，点击右上角「新建 / 授权账号」接入',
+    emptyFilteredText: '没有符合条件的账号，请调整搜索词或筛选条件',
     colAccount: '账号 / 邮箱',
     colPlan: '订阅套餐',
     colStatusSession: '状态与会话',
@@ -436,7 +437,7 @@ export const en: MessageSchema = {
     expiryPendingVerify: '{date} (pending renewal check)',
     expiryDaysLeft: '{date} ({days}d left)',
     expiryUntil: 'Until {date}',
-    resetSoon: 'Resetting soon'
+    resetSoon: 'Soon'
   },
   authType: {
     device: 'Device Code',
@@ -471,8 +472,9 @@ export const en: MessageSchema = {
     batchTestBtn: 'Batch Test Models',
     batchRefreshBtn: 'Batch Refresh',
     createBtn: 'New / Authorize Account',
-    searchPlaceholder: 'Search name / email / ChatGPT Account ID',
+    searchPlaceholder: 'Search name / email / account ID',
     emptyText: 'No GPT accounts yet. Click "New / Authorize Account" to add one.',
+    emptyFilteredText: 'No accounts match. Adjust the search or filters.',
     colAccount: 'Account / Email',
     colPlan: 'Subscription Plan',
     colStatusSession: 'Status & Session',

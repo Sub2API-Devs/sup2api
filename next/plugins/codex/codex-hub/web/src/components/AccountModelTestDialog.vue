@@ -518,7 +518,7 @@ function handleClose() {
         max-height="360"
         class="cxh-probe-table"
       >
-        <el-table-column :label="t('modelTest.colAccount')" min-width="150">
+        <el-table-column :label="t('modelTest.colAccount')" width="130">
           <template #default="{ row }">
             <div class="cxh-probe-acc">
               <span class="cxh-mono cxh-id-chip">#{{ asProbe(row).accountId }}</span>
@@ -527,7 +527,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colModel')" min-width="180">
+        <el-table-column :label="t('modelTest.colModel')" width="170">
           <template #default="{ row }">
             <div class="cxh-model-cell">
               <span class="cxh-mono cxh-req-model">{{ asProbe(row).requestedModel }}</span>
@@ -544,7 +544,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colTransport')" width="110">
+        <el-table-column :label="t('modelTest.colTransport')" width="100">
           <template #default="{ row }">
             <el-tag
               v-if="formatTransportMeta(asProbe(row).result?.transport)"
@@ -559,7 +559,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colResult')" width="190">
+        <el-table-column :label="t('modelTest.colResult')" width="175">
           <template #default="{ row }">
             <el-tag v-if="asProbe(row).state === 'queued'" size="small" type="info" effect="plain">
               {{ t('modelTest.stateQueued') }}
@@ -589,7 +589,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colMetrics')" min-width="195">
+        <el-table-column :label="t('modelTest.colMetrics')" width="165">
           <template #default="{ row }">
             <div
               v-if="
@@ -602,13 +602,6 @@ function handleClose() {
                 {{ formatLatencyAndTokens(asProbe(row).result).latency }}
               </span>
               <span
-                v-if="
-                  formatLatencyAndTokens(asProbe(row).result).latency &&
-                  formatLatencyAndTokens(asProbe(row).result).tokens
-                "
-                class="cxh-sep"
-              > · </span>
-              <span
                 v-if="formatLatencyAndTokens(asProbe(row).result).tokens"
                 class="cxh-token-text"
               >
@@ -619,7 +612,7 @@ function handleClose() {
           </template>
         </el-table-column>
 
-        <el-table-column :label="t('modelTest.colDetail')" min-width="200">
+        <el-table-column :label="t('modelTest.colDetail')" min-width="260">
           <template #default="{ row }">
             <div v-if="asProbe(row).state === 'success'" class="cxh-output-ok cxh-mono">
               {{ asProbe(row).result?.output_text || asProbe(row).result?.message || 'OK' }}
@@ -829,9 +822,7 @@ function handleClose() {
   font-size: 12px;
   color: var(--cxh-text-secondary);
   display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
+  flex-direction: column;
 }
 
 .cxh-token-text {

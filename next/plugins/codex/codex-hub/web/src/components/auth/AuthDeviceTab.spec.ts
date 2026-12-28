@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
+import { HubApiError } from '@/api/client'
 import { pollDeviceOAuth, startDeviceOAuth } from '@/api/hub'
 import type { AuthCommonFields, DevicePollResponse, DeviceStartResponse, GptAccount } from '@/api/types'
+import { localizeBilingualMessage, setLocale } from '@/composables/usePreferences'
 import AuthDeviceTab from './AuthDeviceTab.vue'
 
 vi.mock('@/api/hub', () => ({
@@ -228,6 +230,49 @@ describe('components/auth/AuthDeviceTab.vue', () => {
     await flushPromises()
     expect(mockedPoll).toHaveBeenCalledTimes(1)
 
+    wrapper.unmount()
+  })
+
+  it.each([
+    [
+      'an error status',
+      () =>
+        Promise.resolve<DevicePollResponse>({
+          status: 'error',
+          message: 'device code login failed / 设备码登录失败: status 400'
+        })
+    ],
+    [
+      'repeated request failures',
+      () =>
+        Promise.reject(
+          new HubApiError(
+            'poll_failed',
+            () => localizeBilingualMessage('device code login failed / 设备码登录失败: status 400'),
+            502
+          )
+        )
+    ]
+  ])('re-localizes the visible message of %s on a language switch', async (_name, answer) => {
+    mockedStart.mockResolvedValueOnce({
+      session_id: 'dev_sess_err',
+      verification_url: 'https://auth.openai.com/codex/device',
+      user_code: 'FAIL-1234',
+      interval: 2,
+      expires_in: 600
+    })
+    mockedPoll.mockImplementation(answer)
+    const wrapper = mount(AuthDeviceTab, {
+      props: { commonFields, active: true },
+      global: { stubs: globalStubs }
+    })
+    await wrapper.find('button').trigger('click')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(wrapper.get('.is-err').text()).toBe('设备码登录失败: status 400')
+
+    setLocale('en')
+    await flushPromises()
+    expect(wrapper.get('.is-err').text()).toBe('device code login failed: status 400')
     wrapper.unmount()
   })
 })

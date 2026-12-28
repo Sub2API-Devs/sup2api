@@ -43,6 +43,8 @@ export function createHubStore() {
 
   const accounts = ref<GptAccount[]>([])
   const total = ref(0)
+  /** Whether the loaded rows came from a search or filter (not merely one being typed). */
+  const filtered = ref(false)
   const busyMap = reactive<Record<string, boolean>>({})
 
   const rotatedKeyDialog = reactive<RotatedKeyDialogState>({
@@ -56,6 +58,8 @@ export function createHubStore() {
       loading.value = true
       overviewLoading.value = true
     }
+    const queryFiltered =
+      Boolean(filters.search.trim()) || filters.status !== 'all' || filters.plan_type !== 'all'
     try {
       const [ov, pageRes] = await Promise.all([
         fetchOverview(silent),
@@ -64,6 +68,7 @@ export function createHubStore() {
       stats.value = ov
       accounts.value = pageRes.items
       total.value = pageRes.total
+      filtered.value = queryFiltered
     } catch {
       // Errors surfaced by apiRequest
     } finally {
@@ -120,6 +125,7 @@ export function createHubStore() {
     filters,
     accounts,
     total,
+    filtered,
     busyMap,
     rotatedKeyDialog,
     loadDashboard,

@@ -87,7 +87,11 @@ describe('theme tokens', () => {
     ['light', light],
     ['dark', dark]
   ])('keeps %s text at 4.5:1 or better', (_name, tokens) => {
-    const color = (name: string) => hexToRgb(tokens.get(`--cxh-${name}`) ?? '')
+    const resolve = (value = ''): string => {
+      const ref = /^var\((--cxh-[\w-]+)\)$/.exec(value)
+      return ref ? resolve(tokens.get(ref[1])) : value
+    }
+    const color = (name: string) => hexToRgb(resolve(tokens.get(`--cxh-${name}`)))
     const failures = TEXT_PAIRS.flatMap(([fg, backgrounds]) =>
       backgrounds
         .map((bg) => ({ pair: `${fg} on ${bg}`, ratio: contrast(color(fg), color(bg)) }))
