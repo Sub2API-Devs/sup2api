@@ -224,3 +224,37 @@ func TestRejectsAnInvalidRequest(t *testing.T) {
 	_, ok = irconv.BuiltinOutbound("acme.chat")
 	require.False(t, ok)
 }
+
+func TestAnthropicSpeedOverTheWire(t *testing.T) {
+	in, ok := irconv.BuiltinInbound(canon.ProtocolAnthropic)
+	require.True(t, ok)
+	wreq, lost, err := in.Parse(wireCtx(canon.ProtocolAnthropic),
+		[]byte(`{"model":"m","max_tokens":16,"service_tier":"auto","speed":"fast","messages":[{"role":"user","content":"hi"}]}`))
+	require.NoError(t, err)
+	require.Empty(t, lost)
+	require.Equal(t, "priority", wreq.GetService().GetTier())
+
+	for _, to := range []string{canon.ProtocolResponses, canon.ProtocolChat} {
+		out, ok := irconv.BuiltinOutbound(to)
+		require.True(t, ok)
+		built, err := out.Build(wireCtx(to), wreq, irconv.BuildOptions{})
+		require.NoError(t, err)
+		require.Empty(t, built.Losses)
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(built.Body, &doc))
+		require.Equal(t, "priority", doc["service_tier"])
+		require.NotContains(t, doc, "speed")
+	}
+
+	for _, to := range []string{canon.ProtocolGemini, canon.ProtocolAnthropic} {
+		out, ok := irconv.BuiltinOutbound(to)
+		require.True(t, ok)
+		built, err := out.Build(wireCtx(to), wreq, irconv.BuildOptions{})
+		require.NoError(t, err)
+		require.Len(t, built.Losses, 1)
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(built.Body, &doc))
+		require.NotContains(t, doc, "service_tier")
+		require.NotContains(t, doc, "speed")
+	}
+}
