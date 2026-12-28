@@ -266,13 +266,12 @@ func (s *Server) handlePutSettings(c *gin.Context) {
 		respondControlReadError(c, err)
 		return
 	}
-	cleaned := NormalizeSettingsJSON(rawBody)
-	norm, err := s.eng.ValidateSettings(cleaned)
+	norm, err := s.eng.ValidateSettings(rawBody)
 	if err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_settings", ensureBilingual(err.Error(), "设置参数无效"))
 		return
 	}
-	toSave := cleaned
+	toSave := rawBody
 	if len(norm) > 0 {
 		toSave = norm
 	}
