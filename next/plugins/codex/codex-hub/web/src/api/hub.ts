@@ -390,7 +390,9 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
 }
 
 export async function fetchHubSettings(): Promise<HubSettings> {
-  const raw = await apiRequest<unknown>('/api/v1/settings')
+  const raw = await apiRequest<Record<string, unknown> | null>('/api/v1/settings')
+  // Defaults must never stand in for a malformed answer: saving replaces every setting.
+  if (typeof raw?.telemetry_enabled !== 'boolean') throw new Error('unexpected settings response')
   return normalizeHubSettings(raw)
 }
 

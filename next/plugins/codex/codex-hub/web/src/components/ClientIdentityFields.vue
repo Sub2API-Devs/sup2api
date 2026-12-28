@@ -26,16 +26,25 @@ const emit = defineEmits<{
 }>()
 
 const selectedPreset = ref<ClientPresetKey>(detectClientPreset(props.originator, props.userAgent))
+// Values last emitted from here. Only changes made elsewhere (load, reset) re-detect the
+// preset, so an explicit "custom" choice stays even while its values match a preset.
+let ownEdit: { originator: string; userAgent: string } | null = null
 
 watch(
   () => [props.originator, props.userAgent] as const,
   ([orig, ua]) => {
-    const detected = detectClientPreset(orig, ua)
-    if (selectedPreset.value !== 'custom' || detected !== 'custom') {
-      selectedPreset.value = detected
-    }
+    const isOwnEdit = ownEdit?.originator === orig && ownEdit.userAgent === ua
+    if (isOwnEdit) return
+    ownEdit = null
+    selectedPreset.value = detectClientPreset(orig, ua)
   }
 )
+
+function updateIdentity(originator: string, userAgent: string) {
+  ownEdit = { originator, userAgent }
+  emit('update:originator', originator)
+  emit('update:userAgent', userAgent)
+}
 
 const inheritCopy = computed(() =>
   props.inheritFrom === 'global'
@@ -49,11 +58,11 @@ const preview = computed(() => ({
 }))
 
 const presetOptions = computed(() => {
-  const list: { key: ClientPresetKey; label: string; desc?: string }[] = [
+  const list: { key: ClientPresetKey; label: string }[] = [
     { key: 'inherit', label: inheritCopy.value.label }
   ]
   for (const p of OFFICIAL_CLIENT_PRESETS) {
-    list.push({ key: p.key, label: p.label, desc: p.description })
+    list.push({ key: p.key, label: p.label })
   }
   list.push({ key: 'custom', label: t('common.custom') })
   return list
@@ -62,22 +71,19 @@ const presetOptions = computed(() => {
 function onSelectPreset(val: ClientPresetKey) {
   selectedPreset.value = val
   if (val === 'inherit') {
-    emit('update:originator', '')
-    emit('update:userAgent', '')
+    updateIdentity('', '')
     return
   }
   if (val === 'custom') {
     if (!props.originator && !props.userAgent) {
       const def = OFFICIAL_CLIENT_PRESETS[0]
-      emit('update:originator', def.originator)
-      emit('update:userAgent', def.userAgent)
+      updateIdentity(def.originator, def.userAgent)
     }
     return
   }
   const preset = findOfficialPreset(val)
   if (preset) {
-    emit('update:originator', preset.originator)
-    emit('update:userAgent', preset.userAgent)
+    updateIdentity(preset.originator, preset.userAgent)
   }
 }
 </script>
@@ -120,7 +126,7 @@ function onSelectPreset(val: ClientPresetKey) {
           :model-value="originator"
           :placeholder="fallbackOriginator || t('identity.originatorPlaceholder')"
           clearable
-          @update:model-value="(v) => emit('update:originator', v)"
+          @update:model-value="(v) => updateIdentity(v, userAgent)"
         />
       </div>
       <div class="cxh-custom-item">
@@ -129,7 +135,7 @@ function onSelectPreset(val: ClientPresetKey) {
           :model-value="userAgent"
           :placeholder="fallbackUserAgent || t('identity.userAgentPlaceholder')"
           clearable
-          @update:model-value="(v) => emit('update:userAgent', v)"
+          @update:model-value="(v) => updateIdentity(originator, v)"
         />
       </div>
     </div>

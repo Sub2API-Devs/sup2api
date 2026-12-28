@@ -12,8 +12,13 @@ import ClientIdentityFields from '@/components/ClientIdentityFields.vue'
 const { t } = usePreferences()
 const { isViewer } = useCurrentUser()
 const loading = ref(false)
+const loaded = ref(false)
+const loadFailed = ref(false)
 const saving = ref(false)
 const form = ref<HubSettings>({ ...DEFAULT_HUB_SETTINGS })
+
+// Saving replaces every setting, so nothing is editable until the current ones are known.
+const locked = computed(() => isViewer.value || !loaded.value)
 
 const autoResetRuleSummary = computed(() => {
   const key =
@@ -23,10 +28,12 @@ const autoResetRuleSummary = computed(() => {
 
 async function loadSettings() {
   loading.value = true
+  loadFailed.value = false
   try {
     form.value = await fetchHubSettings()
+    loaded.value = true
   } catch {
-    // Handled by apiRequest
+    loadFailed.value = true
   } finally {
     loading.value = false
   }
@@ -58,7 +65,7 @@ async function handleSave() {
 </script>
 
 <template>
-  <div v-loading="loading">
+  <div v-loading="loading" class="cxh-settings-page">
     <div class="cxh-page-header">
       <div>
         <h2 class="cxh-page-title">{{ t('settings.title') }}</h2>
@@ -67,14 +74,20 @@ async function handleSave() {
         </p>
       </div>
       <div class="cxh-header-btns">
-        <el-button :icon="RefreshLeft" :disabled="isViewer" @click="handleRestoreDefaults">{{ t('settings.restoreDefaultsBtn') }}</el-button>
-        <el-button type="primary" :icon="Check" :loading="saving" :disabled="isViewer" @click="handleSave">
+        <el-button :icon="RefreshLeft" :disabled="locked" @click="handleRestoreDefaults">{{ t('settings.restoreDefaultsBtn') }}</el-button>
+        <el-button type="primary" :icon="Check" :loading="saving" :disabled="locked" @click="handleSave">
           {{ t('settings.saveBtn') }}
         </el-button>
       </div>
     </div>
 
-    <el-form :disabled="isViewer" class="cxh-settings-stack">
+    <el-alert v-if="loadFailed" type="error" show-icon :closable="false" :title="t('settings.loadFailed')">
+      <el-button size="small" data-testid="btn-reload-settings" @click="loadSettings">
+        {{ t('settings.retryBtn') }}
+      </el-button>
+    </el-alert>
+
+    <el-form v-if="loaded" :disabled="locked" class="cxh-settings-stack">
       <el-card shadow="never" class="cxh-card">
         <template #header>
           <div class="cxh-sec-title">{{ t('settings.sec1Title', { version: CODEX_OFFICIAL_VERSION }) }}</div>
@@ -186,6 +199,7 @@ async function handleSave() {
 </template>
 
 <style scoped>
+.cxh-settings-page { min-height: 240px; }
 .cxh-header-btns { display: flex; gap: 10px; }
 .cxh-settings-stack { display: flex; flex-direction: column; gap: 16px; max-width: 960px; }
 .cxh-sec-title { font-size: 15px; font-weight: 600; color: var(--cxh-text); }

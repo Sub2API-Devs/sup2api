@@ -103,10 +103,6 @@ export function toggleLocale(): Locale {
   return next
 }
 
-export function getLocale(): Locale {
-  return localeState.value
-}
-
 export function setTheme(th: Theme): void {
   themeState.value = th
   try {
@@ -121,10 +117,6 @@ export function toggleTheme(): Theme {
   const next: Theme = themeState.value === 'dark' ? 'light' : 'dark'
   setTheme(next)
   return next
-}
-
-export function getTheme(): Theme {
-  return themeState.value
 }
 
 function lookupPath(dict: Record<string, unknown>, path: string): string | undefined {
