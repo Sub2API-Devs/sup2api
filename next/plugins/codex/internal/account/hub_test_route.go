@@ -85,6 +85,9 @@ func (s *Service) HandleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) 
 		return bad, nil
 	}
 	if apiKey == "" {
+		if !isHubHealth(healthResp.GetBody()) {
+			return upstreamError("not_codex_hub", "the answer is not a Codex Hub health report; check the service URL / 响应不是 Codex Hub 的健康检查结果，请检查服务地址"), nil
+		}
 		return pluginsdk.DataResponse(HubTestResponse{
 			NormalizedURL: normURL,
 			HealthOK:      true,
@@ -103,6 +106,10 @@ func (s *Service) HandleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) 
 	if bad := mapHubHTTPFailure(ovResp, ovErr, apiKey); bad != nil {
 		return bad, nil
 	}
+	overview := unwrapHubData(ovResp.GetBody())
+	if !isHubOverview(overview) {
+		return upstreamError("not_codex_hub", "the answer has no Codex Hub overview; check the service URL / 响应中没有 Codex Hub 的概览数据，请检查服务地址"), nil
+	}
 
 	out := HubTestResponse{
 		NormalizedURL: normURL,
@@ -111,7 +118,7 @@ func (s *Service) HandleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) 
 		AuthOK:        true,
 		Message:       "Codex Hub /healthz and management API key verified / Codex Hub 健康检查与管理密钥验证通过",
 	}
-	populateOverviewCounts(&out, unwrapHubData(ovResp.GetBody()))
+	populateOverviewCounts(&out, overview)
 	return pluginsdk.DataResponse(out), nil
 }
 
@@ -185,8 +192,23 @@ func checkHubHealthProbe(r *pluginv1.ExecutionHTTPResponse, err error, secrets .
 	}
 	return upstreamError(
 		"hub_unhealthy",
-		fmt.Sprintf("Codex Hub /healthz returned HTTP %d / Codex Hub 健康检查返回 HTTP %d: %s", st, st, snippetText(string(r.GetBody()), secrets...)),
+		fmt.Sprintf("Codex Hub /healthz returned HTTP %d / Codex Hub 健康检查返回 HTTP %d: %s", st, st, hubFailureText(r.GetBody(), secrets...)),
 	)
+}
+
+// isHubHealth recognizes codex-hub's /healthz report. {"status":"ok"} alone is what
+// many services answer; every hub also reports its transport bridge.
+func isHubHealth(body []byte) bool {
+	if !gjson.ValidBytes(body) {
+		return false
+	}
+	report := gjson.ParseBytes(body)
+	return report.Get("status").Type == gjson.String && report.Get("bridge_healthy").IsBool()
+}
+
+// isHubOverview recognizes the account counts every codex-hub overview has.
+func isHubOverview(data gjson.Result) bool {
+	return data.Get("total_accounts").Type == gjson.Number && data.Get("active").Type == gjson.Number
 }
 
 func populateOverviewCounts(out *HubTestResponse, data gjson.Result) {

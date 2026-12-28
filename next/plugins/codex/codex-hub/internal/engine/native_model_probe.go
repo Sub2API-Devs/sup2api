@@ -197,14 +197,15 @@ func (e *Engine) probeNativeResponsesHTTP(
 
 func (e *Engine) classifyProbeExecError(acc AccountRuntimeInfo, transport, effModel string, err error) (*TestAccountResult, error) {
 	creds := acc.ResolvedCredentials()
-	if IsAuthRejected(err) {
+	var rejected *RefreshError
+	if IsAuthRejected(err) && errors.As(err, &rejected) {
 		return &TestAccountResult{
 			OK:           false,
 			StatusCode:   http.StatusUnauthorized,
 			Transport:    transport,
 			Model:        effModel,
 			ErrorCode:    "upstream_auth_rejected",
-			ErrorMessage: clipRedactedProbeError(err.Error(), acc.ProxyURL, creds),
+			ErrorMessage: clipRedactedProbeError(rejected.Message, acc.ProxyURL, creds),
 		}, nil
 	}
 	if IsTransientRefreshError(err) {

@@ -181,6 +181,12 @@ onScopeDispose(() => {
   releaseAutoDir()
 })
 
+// Edits stay in the form after a failed save; the failure is over once they are gone
+// (discarded, or replaced by a fresh read).
+watch(settings.dirty, (dirty) => {
+  if (!dirty) remoteSaveFailure.value = null
+})
+
 const testingHub = ref(false)
 const testResult = ref<HubTestResponse | null>(null)
 /** The raw failure of the last test, null while there is none. */

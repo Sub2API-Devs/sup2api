@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
+	"unicode"
 
 	"github.com/coder/websocket"
 )
@@ -20,6 +22,9 @@ const (
 )
 
 // RefreshError represents a classified OAuth refresh failure.
+//
+// Message is shown to administrators: "English / 中文", then ": <detail>" for upstream
+// detail. API clients get ClientMessage.
 type RefreshError struct {
 	Kind       RefreshFailureKind
 	AccountID  int64
@@ -33,6 +38,20 @@ func (e *RefreshError) Error() string {
 		return ""
 	}
 	return fmt.Sprintf("codex refresh (%s): %s", e.Kind, e.Message)
+}
+
+// ClientMessage is Error without the Chinese half of Message and what follows it.
+func (e *RefreshError) ClientMessage() string {
+	if e == nil {
+		return ""
+	}
+	english := *e
+	if han := strings.IndexFunc(e.Message, func(r rune) bool { return unicode.Is(unicode.Han, r) }); han >= 0 {
+		if sep := strings.LastIndex(e.Message[:han], " / "); sep > 0 {
+			english.Message = e.Message[:sep]
+		}
+	}
+	return english.Error()
 }
 
 // IsAuthRejected reports whether err is a permanent AUTH_REJECTED refresh failure.

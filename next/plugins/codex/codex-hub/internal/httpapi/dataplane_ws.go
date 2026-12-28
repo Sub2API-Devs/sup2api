@@ -217,7 +217,7 @@ func (s *Server) handleDirectWSDialFailure(
 	}
 	if engine.IsAuthRejected(dialErr) {
 		s.recordDataplaneOutcome(p, acc, http.StatusUnauthorized, nil, nil, dialErr, dataplaneOutcomeFlags{isProbe: isProbe})
-		msg := engine.RedactRuntimeSecrets(dialErr.Error(), acc.ProxyURL, acc.ResolvedCredentials())
+		msg := engine.RedactRuntimeSecrets(clientErrorText(dialErr), acc.ProxyURL, acc.ResolvedCredentials())
 		_ = writeWSErrorWithTypeAndClose(ctx, downConn, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", msg)
 		return
 	}
@@ -331,7 +331,7 @@ func (s *Server) pumpClientToUpstreamWS(
 			continue
 		}
 		if shapeErr != nil {
-			_ = writeWSErrorAndClose(pumpCtx, downConn, http.StatusBadRequest, "invalid_frame", ensureBilingual(shapeErr.Error(), "WebSocket 消息帧格式无效"))
+			_ = writeWSErrorAndClose(pumpCtx, downConn, http.StatusBadRequest, "invalid_frame", ensureBilingual(clientErrorText(shapeErr), "WebSocket 消息帧格式无效"))
 			_ = sess.Close(websocket.StatusNormalClosure, "")
 			return
 		}

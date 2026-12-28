@@ -1,3 +1,5 @@
+// Splits the backend's "English / 中文" messages. The codex plugin's UI has a copy in
+// ui/native/src/bilingual.ts: change both together.
 export type BilingualSide = 'en' | 'zh'
 
 const SEPARATOR = ' / '

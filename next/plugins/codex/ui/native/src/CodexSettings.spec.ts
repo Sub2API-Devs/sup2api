@@ -380,6 +380,51 @@ describe('CodexSettings', () => {
     expect(w.find('[data-testid="codex-settings-remote-save-error"]').exists()).toBe(false)
   })
 
+  describe('a failed remote save', () => {
+    const failSave = async () => {
+      let refuse = true
+      const page = await mountSettingsWithHub({
+        values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' },
+        onPutHub: () => (refuse ? { configured: true, reachable: false, warning: 'no answer / 没有响应' } : undefined)
+      })
+      await input(page.w, 'session-pool-size').setValue('6')
+      expect(await page.settings.save()).toBe(false)
+      await flushPromises()
+      const banner = () => page.w.find('[data-testid="codex-settings-remote-save-error"]').exists()
+      expect(banner()).toBe(true)
+      return { ...page, banner, recover: () => (refuse = false) }
+    }
+
+    it('is no longer reported once the edits are discarded', async () => {
+      const { settings, banner } = await failSave()
+      settings.reset()
+      await flushPromises()
+      expect(settings.dirty.value).toBe(false)
+      expect(banner()).toBe(false)
+    })
+
+    it('is no longer reported once the settings are read again', async () => {
+      const { settings, banner } = await failSave()
+      await settings.reload()
+      await flushPromises()
+      expect(settings.value().session_pool_size).toBe(SETTINGS_DEFAULTS.session_pool_size)
+      expect(banner()).toBe(false)
+    })
+
+    it('stays reported while the edits are there, and a retry sends them', async () => {
+      const { w, settings, hubPuts, banner, recover } = await failSave()
+      await input(w, 'turn-pool-size').setValue('7')
+      expect(banner()).toBe(true)
+      expect(settings.dirty.value).toBe(true)
+
+      recover()
+      expect(await settings.save()).toBe(true)
+      expect(hubPuts.at(-1)).toMatchObject({ session_pool_size: 6, turn_pool_size: 7 })
+      await flushPromises()
+      expect(banner()).toBe(false)
+    })
+  })
+
   it('keeps the result of the connection test in the current language', async () => {
     const { w, postSpy, locale } = await mountSettingsWithHub({
       values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' }

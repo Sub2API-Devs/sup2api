@@ -231,11 +231,8 @@ func (s *Server) handleRefreshAccountUsage(c *gin.Context) {
 	s.applyUsageStatusOutcome(ctx, id, res, cleanMsg)
 	if res.ErrorType != "" {
 		if res.ErrorType == string(engine.RefreshFailureAuthRejected) {
-			msg := cleanMsg
-			if msg == "" {
-				msg = "account authorization rejected"
-			}
-			respondOpenAIError(c, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", msg)
+			msg := cmp.Or(cleanMsg, "account authorization rejected")
+			respondOpenAIError(c, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", ensureBilingual(msg, authRejectedZh))
 			return
 		}
 		respondError(c, http.StatusBadGateway, "upstream_error", ensureBilingual(cleanMsg, "查询上游用量失败"))
