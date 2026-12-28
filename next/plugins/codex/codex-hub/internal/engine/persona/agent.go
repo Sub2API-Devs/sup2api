@@ -252,9 +252,9 @@ var SettingsRules = fieldcheck.Fields{
 	"auto_credits_enabled":      fieldcheck.Bool(),
 }
 
-// ParseAndValidateSettings validates rawJSON against SettingsRules, trims outer
-// whitespace on string fields, verifies RFC 9110 header safety, and returns the
-// resolved Settings plus normalized JSON (non-nil only when trimming modified input).
+// ParseAndValidateSettings canonicalizes alias keys, validates rawJSON against SettingsRules, trims
+// outer whitespace on string fields, verifies RFC 9110 header safety, and returns the
+// resolved Settings plus normalized JSON (non-nil only when the input had to be changed).
 func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error) {
 	invalidJSON := func() error {
 		return fieldcheck.Check(nil).Add("", "invalid_json", "settings must be a JSON object / 设置必须是 JSON 对象").Err()
@@ -322,42 +322,23 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 	return s, norm, nil
 }
 
-// NormalizeSettingsJSON canonicalizes incoming settings JSON aliases and strips read-only
-// response keys (default_*, configured_*, native_websocket_enabled) before validation.
-func NormalizeSettingsJSON(raw []byte) []byte {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return []byte("{}")
-	}
-	var m map[string]any
-	if err := json.Unmarshal(trimmed, &m); err != nil || m == nil {
-		return trimmed
-	}
-	if !normalizeSettingsFieldAliases(m) {
-		return trimmed
-	}
-	if out, err := json.Marshal(m); err == nil {
-		return out
-	}
-	return trimmed
-}
-
+// normalizeSettingsFieldAliases renames alias keys and drops the read-only fields that GET
+// /api/v1/settings echoes. An alias only fills in an absent canonical key, so an explicit ""
+// (reset to the built-in default) always wins over the echoed values.
 func normalizeSettingsFieldAliases(m map[string]any) bool {
 	changed := false
-	for _, r := range [...][3]string{
-		{"default_user_agent", "user_agent", "blank"},
-		{"default_originator", "originator", "blank"},
-		{"configured_user_agent", "user_agent", ""},
-		{"configured_originator", "originator", ""},
-		{"native_websocket_enabled", "native_websocket", ""},
+	for _, r := range [...][2]string{
+		{"configured_user_agent", "user_agent"},
+		{"configured_originator", "originator"},
+		{"default_user_agent", "user_agent"},
+		{"default_originator", "originator"},
+		{"native_websocket_enabled", "native_websocket"},
 	} {
 		aliasVal, hasAlias := m[r[0]]
 		if !hasAlias {
 			continue
 		}
-		curVal, hasCanonical := m[r[1]]
-		curStr, isStr := curVal.(string)
-		if !hasCanonical || (r[2] == "blank" && isStr && strings.TrimSpace(curStr) == "") {
+		if _, hasCanonical := m[r[1]]; !hasCanonical {
 			m[r[1]] = aliasVal
 		}
 		delete(m, r[0])

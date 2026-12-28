@@ -167,7 +167,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		OAuthSessions:   vkAdapter,
 		SessionSealer:   st.Cipher(),
 		Locker:          vkAdapter,
-		InitialSettings: httpapi.NormalizeSettingsJSON(savedSettings),
+		InitialSettings: savedSettings,
 		Logger:          log,
 	})
 	if err != nil {
