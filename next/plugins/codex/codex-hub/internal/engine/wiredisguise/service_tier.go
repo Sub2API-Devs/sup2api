@@ -102,9 +102,7 @@ func describeServiceTiers(profile ModelProfile) string {
 		}
 		names = append(names, tier)
 	}
-	if !slices.Contains(names, ServiceTierFlex) {
-		names = append(names, ServiceTierFlex)
-	}
+	names = append(names, ServiceTierFlex)
 	return strings.Join(names, ", ")
 }
 
