@@ -18,9 +18,26 @@ mod ws_upstream;
 mod zstd_frame;
 
 use std::process::ExitCode;
+use std::time::Duration;
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// How long exit waits for leftover blocking work. `serve` keeps a read on stdin
+/// pending until the parent closes the pipe, and an unbounded runtime drop would
+/// wait for that read after SIGTERM/SIGINT.
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
+
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    standalone::cli::run_cli(args).await
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("sub2api-codex-cli: start async runtime: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let code = runtime.block_on(standalone::cli::run_cli(args));
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    code
 }

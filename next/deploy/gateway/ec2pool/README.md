@@ -16,6 +16,12 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 - 目录 `10.60.1.7:/opt/codex-hub`，compose 项目 `codex-hub`（容器 `codex-hub`，接入 `sup2api_default` 网络）。
   - 纯内网 HTTP 监听 `127.0.0.1:18900` 与 `10.60.1.7:18900`（不暴露公网端口、不经过 `32.191.20.99` 宿主机 Caddy），`sup2api` 经容器内网 `http://codex-hub:18900` 调用。
   - 存储隔离：复用 `sup2api-pg-1` 的独立 schema `codex_hub` 与 `sup2api-redis-1` 的独立 `DB 1`（键前缀 `cxh:`），随包挂载 `/opt/codex-hub/bin/codex-hub` 与 `/opt/codex-hub/bin/sub2api-codex-cli`。
+  - 升级到内嵌 `sub2api-codex-cli` 的 `codex-hub`（CHANGELOG“codex 0.9.7 与 codex-hub 管理台”一节，尚未部署）时改 `/opt/codex-hub` 的 compose：
+    - 删除环境变量 `CODEX_HUB_CLI_BIN` 和 `sub2api-codex-cli` 的文件挂载，只保留 `codex-hub` 二进制。不删会继续运行旧的 CLI。
+    - 挂载持久目录并设置 `CODEX_HUB_STATE_DIR`，例如 `./state:/var/lib/codex-hub` 与 `CODEX_HUB_STATE_DIR=/var/lib/codex-hub`。目录要让容器用户可写，所在文件系统不能是 `noexec`；不要放在 `/tmp` 或 tmpfs。
+    - 设置 `stop_grace_period: 30s`，`codex-hub` 停机排空请求最多约 20 秒。
+    - 容器镜像的 glibc 要 ≥ 2.36（Debian Bookworm 起）。启动后日志 `sub2api-codex-cli started` 应显示 `source` 为 `embedded`，`/healthz` 返回 200。
+    - 回退：换回旧二进制，并恢复 `CODEX_HUB_CLI_BIN` 和旧 CLI 的挂载。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
 

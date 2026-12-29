@@ -320,23 +320,33 @@ type realCodexHubHandle struct {
 	log      *lockedBuffer
 }
 
+// buildCodexHubPackage compiles one main package of the codex-hub module into a temporary directory.
+func buildCodexHubPackage(t *testing.T, hubDir, pkg string) string {
+	t.Helper()
+	binPath := filepath.Join(t.TempDir(), filepath.Base(pkg))
+	if goruntime.GOOS == "windows" {
+		binPath += ".exe"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", binPath, pkg)
+	cmd.Dir = hubDir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build %s failed: %v\n%s", pkg, err, out)
+	}
+	return binPath
+}
+
 func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL string) *realCodexHubHandle {
 	t.Helper()
 	_, thisFile, _, _ := goruntime.Caller(0)
 	hubDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "plugins", "codex", "codex-hub"))
 
-	binPath := filepath.Join(t.TempDir(), "codex-hub")
-	if goruntime.GOOS == "windows" {
-		binPath += ".exe"
-	}
-	buildCtx, cancelBuild := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancelBuild()
-	buildCmd := exec.CommandContext(buildCtx, "go", "build", "-o", binPath, "./cmd/codex-hub")
-	buildCmd.Dir = hubDir
-	buildCmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
-	if out, err := buildCmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build real codex-hub failed: %v\n%s", err, out)
-	}
+	// The hub always supervises a helper process. fakecli stands in for the Rust sub2api-codex-cli, so the real
+	// exec, ready banner, Unix socket and bridge protocol run without a Rust toolchain.
+	binPath := buildCodexHubPackage(t, hubDir, "./cmd/codex-hub")
+	fakeCLIBin := buildCodexHubPackage(t, hubDir, "./internal/bridge/bridgetest/fakecli")
 
 	var schemaRand [4]byte
 	_, _ = rand.Read(schemaRand[:])
@@ -368,7 +378,7 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 			"CODEX_HUB_BOOTSTRAP_ADMIN_API_KEY="+adminKey,
 			"CODEX_HUB_ALLOW_PRIVATE=true",
 			"CODEX_HUB_ALLOW_PRIVATE_PROXY=true",
-			"CODEX_HUB_ALLOW_DIRECT_FALLBACK=true",
+			"CODEX_HUB_CLI_BIN="+fakeCLIBin,
 			"CODEX_HUB_AUTH_BASE_URL="+mockOpenAIURL,
 			"CODEX_HUB_CHATGPT_BASE_URL="+mockOpenAIURL,
 		)

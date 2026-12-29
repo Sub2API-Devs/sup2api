@@ -26,9 +26,8 @@ func TestBackfillReasoningPreservesSubagentAccountEncHashesAndRSIDs(t *testing.T
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:        func() time.Time { return curNow },
-		Settings:     func() *persona.Settings { return settings },
-		BridgeActive: func() bool { return true },
+		Clock:    func() time.Time { return curNow },
+		Settings: func() *persona.Settings { return settings },
 	})
 	if err := sim.Init(ctx, host); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -181,17 +180,15 @@ func TestBackfillReasoningPreservesSubagentAccountEncHashesAndRSIDs(t *testing.T
 	}
 }
 
-func TestScopedParentForkOwnerLookupDirectWSNoPendingLeaseAndUserScopedImages(t *testing.T) {
+func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing.T) {
 	ctx := context.Background()
 	host, _ := newUnitHost(t, "node-r1-remediations")
 	curNow := time.Date(2026, 12, 28, 19, 0, 0, 0, time.UTC)
 	settings := persona.DefaultSettings()
-	bridgeOn := false
 
 	sim := New(Config{
-		Clock:        func() time.Time { return curNow },
-		Settings:     func() *persona.Settings { return settings },
-		BridgeActive: func() bool { return bridgeOn },
+		Clock:    func() time.Time { return curNow },
+		Settings: func() *persona.Settings { return settings },
 	})
 	if err := sim.Init(ctx, host); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -275,22 +272,12 @@ func TestScopedParentForkOwnerLookupDirectWSNoPendingLeaseAndUserScopedImages(t 
 		t.Fatal("different user (User 602) falsely collided with User 601's scoped fork thr:owner")
 	}
 
-	// 2. [Item 6] Direct mode (!BridgeActive) MUST NOT write a 15s pending:* key into cli:ws:<acct>,
-	//    while BridgeActive=true writes pending:* and ReleasePendingWSBudget removes it immediately.
+	// 2. [Item 6] A WebSocket handshake reserves a pending:* key in cli:ws:<acct>, and ReleasePendingWSBudget
+	//    removes it immediately.
 	wsReq := &pluginv1.ExecuteRequest{
 		Meta: &pluginv1.RequestMeta{UserId: 601, ApiKeyId: 21, ClientProtocol: wiredisguise.ProtocolResponsesWS},
 		Body: []byte(`{"type":"response.create","model":"gpt-6.3-astra","input":"ws hello"}`),
 	}
-	if _, err := sim.SimulateUpstream(ctx, UpstreamInput{
-		Request: wsReq, Account: acc1, Credentials: creds1, AccountID: 11, WebSocket: true, EmulateClient: true,
-	}); err != nil {
-		t.Fatalf("direct WS SimulateUpstream: %v", err)
-	}
-	if sim.Service().State().HasAnyLiveWSLease(ctx, 11, curNow.UnixMilli()) {
-		t.Fatal("direct mode (!BridgeActive) must NOT write a 15s pending:* lease into cli:ws:11")
-	}
-
-	bridgeOn = true
 	upBridgeWS, err := sim.SimulateUpstream(ctx, UpstreamInput{
 		Request: wsReq, Account: acc1, Credentials: creds1, AccountID: 11, WebSocket: true, EmulateClient: true,
 	})
@@ -300,10 +287,10 @@ func TestScopedParentForkOwnerLookupDirectWSNoPendingLeaseAndUserScopedImages(t 
 	bBridgeWS, _ := upBridgeWS.Build()
 	obsWS, okObs := simstate.ParseObsContext(bBridgeWS.GetHeaders()[wiredisguise.ObsCtxHeader])
 	if !okObs || obsWS.WSPendingKey == "" {
-		t.Fatalf("expected WSPendingKey in ObsCtxHeader when BridgeActive=true, got %+v", obsWS)
+		t.Fatalf("expected WSPendingKey in ObsCtxHeader, got %+v", obsWS)
 	}
 	if !sim.Service().State().HasAnyLiveWSLease(ctx, 11, curNow.UnixMilli()) {
-		t.Fatal("expected active pending lease in cli:ws:11 when BridgeActive=true")
+		t.Fatal("expected active pending lease in cli:ws:11")
 	}
 	sim.ReleasePendingWSBudget(ctx, 11, obsWS.WSPendingKey)
 	if sim.Service().State().HasAnyLiveWSLease(ctx, 11, curNow.UnixMilli()) {

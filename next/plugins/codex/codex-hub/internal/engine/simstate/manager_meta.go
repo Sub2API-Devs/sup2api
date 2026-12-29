@@ -114,6 +114,11 @@ func mutatePreparedThreadMeta(
 		!in.ThreadOnlyPrev && strings.EqualFold(pm.FinalTurnID, out.LookupPrevTurn.TurnID) {
 		effPrev = out.LookupPrevTurn
 	}
+	newTurnAnchor := meta.ActiveTurnAnchor != "" && in.ActiveTurnAnchor != "" && meta.ActiveTurnAnchor != in.ActiveTurnAnchor
+	if newTurnAnchor && !in.IsPrewarm && effPrev == nil && meta.TurnState != "" {
+		// Another user turn, even when it arrives as a tool continuation: never replay the previous turn's state.
+		meta.TurnState, broadcastSnap = "", true
+	}
 	out.ReplayTurnState = computeReplayTurnState(in, *meta, effPrev)
 
 	isCont := in.IsToolContinuation || effPrev != nil
@@ -121,12 +126,9 @@ func mutatePreparedThreadMeta(
 	pm.SameTurn = isCont || isRetry
 
 	newTurnID := meta.LastTurnID != "" && pm.FinalTurnID != "" && !strings.EqualFold(meta.LastTurnID, pm.FinalTurnID)
-	newTurnAnchor := meta.ActiveTurnAnchor != "" && in.ActiveTurnAnchor != "" && meta.ActiveTurnAnchor != in.ActiveTurnAnchor
-	if !in.IsPrewarm && !isCont && !isRetry {
-		if newTurnID {
-			meta.LastResponseID, meta.LastStepFailed = "", false
-		}
-		if (newTurnID || newTurnAnchor) && meta.TurnState != "" {
+	if newTurnID && !in.IsPrewarm && !isCont && !isRetry {
+		meta.LastResponseID, meta.LastStepFailed = "", false
+		if meta.TurnState != "" {
 			meta.TurnState, broadcastSnap = "", true
 		}
 	}

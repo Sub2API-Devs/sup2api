@@ -10,7 +10,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge/bridgetest"
 )
 
 func TestSynthesizeWSHandshakeSeedReadsOnlyTheRoutingHintModel(t *testing.T) {
@@ -55,7 +55,7 @@ func TestDiscardHandshakeTurnDropsTheReservation(t *testing.T) {
 	accounts.Put(acc)
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             accounts,
 		DisableProactiveLoop: true,
 	})
@@ -78,9 +78,9 @@ func TestDiscardHandshakeTurnDropsTheReservation(t *testing.T) {
 	if got := eng.sim.ActiveTurnRecordCount(); got != 1 {
 		t.Fatalf("turns reserved by the handshake = %d, want 1", got)
 	}
-	sess.DiscardHandshakeTurn()
+	sess.DiscardHandshakeTurn(context.Background())
 	if got := eng.sim.ActiveTurnRecordCount(); got != 0 {
 		t.Fatalf("turns left after the first frame was refused = %d, want 0", got)
 	}
-	sess.DiscardHandshakeTurn() // nothing left to drop
+	sess.DiscardHandshakeTurn(context.Background()) // nothing left to drop
 }

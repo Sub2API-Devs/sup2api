@@ -326,7 +326,7 @@ func (s *Server) pumpClientToUpstreamWS(
 				// The handshake was made for the refused turn: what follows is a
 				// new turn, maybe of another conversation.
 				delete(turnHeaders, "x-codex-turn-state")
-				sess.DiscardHandshakeTurn()
+				sess.DiscardHandshakeTurn(pumpCtx)
 			}
 			continue
 		}

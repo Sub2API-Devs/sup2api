@@ -154,9 +154,9 @@ func buildRestoredLineage(prevLin *simstate.ResponseLineage, env wiredisguise.In
 	return restored
 }
 
-func reserveWSBudget(ctx context.Context, svc *bgtelemetry.Service, accountID int64, logicalThr string, cfgMax int, bridgeActive, onLocalWS bool) (override, pendingKey string) {
+func reserveWSBudget(ctx context.Context, svc *bgtelemetry.Service, accountID int64, logicalThr string, cfgMax int, onLocalWS bool) (override, pendingKey string) {
 	var rem int
-	if onLocalWS || !bridgeActive {
+	if onLocalWS {
 		rem = svc.RemainingWSConnections(ctx, accountID, cfgMax)
 	} else {
 		rem, pendingKey = svc.ReserveWSConnectionBudgetForThread(ctx, accountID, logicalThr, cfgMax)

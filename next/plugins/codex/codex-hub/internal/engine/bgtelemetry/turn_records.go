@@ -244,22 +244,23 @@ func (s *TurnRecordStore) resolveLookupHitLocked(head *activeTurnRecord, consume
 	}
 	if preferPrev && head.prev != nil {
 		target := head.prev
+		out := target.snapshotLocked()
 		if consume {
 			head.prev = nil
+			target.zeroAll()
 		}
-		return target
+		return out
 	}
+	out := head.snapshotLocked()
 	if consume && allowDelete {
-		if head.prev != nil {
-			head.prev.zeroAll()
-			head.prev = nil
-		}
 		s.deleteLocked(head)
+		head.zeroAll()
 	}
-	return head
+	return out
 }
 
-// Lookup finds a matching activeTurnRecord, optionally consuming it on final turn_done.
+// Lookup returns a private copy of the matching activeTurnRecord, optionally consuming the stored one on final
+// turn_done. Request goroutines keep writing to stored records, so callers never get the stored pointer.
 func (s *TurnRecordStore) Lookup(accountID int64, logicalThreadID, finalThreadID, turnID string, consume, preferPrev bool) *activeTurnRecord {
 	s.mu.Lock()
 	defer s.mu.Unlock()

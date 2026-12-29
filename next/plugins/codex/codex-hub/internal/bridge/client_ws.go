@@ -22,7 +22,7 @@ const (
 	minWSReadLimitBytes   = 64 << 20
 )
 
-// DialWSConn opens a framed *websocket.Conn through the bridge (or DirectHTTPClient fallback),
+// DialWSConn opens a framed *websocket.Conn through the bridge,
 // returning (nil, headers, status, refusalBody, nil) on upstream non-101 handshake refusal.
 func (c *Client) DialWSConn(ctx context.Context, spec WSSpec) (*websocket.Conn, http.Header, int, []byte, error) {
 	if c == nil {
@@ -84,9 +84,6 @@ func handleWSDialError(resp *http.Response, capturedRefusal []byte, err error) (
 }
 
 func (c *Client) roundTripWebSocket(req *http.Request, accountID int64, proxyURL, cookieScope string, ephemeral bool) (*http.Response, error) {
-	if c.mode == ModeDirect {
-		return c.direct.roundTripWS(req, accountID, proxyURL, cookieScope, ephemeral)
-	}
 	targetURL, err := normalizeWebSocketURL(req.URL.String())
 	if err != nil {
 		return nil, err

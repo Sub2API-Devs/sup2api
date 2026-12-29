@@ -271,22 +271,14 @@ func (e *Engine) ObserveWSServerFrame(accountID int64, frameJSON []byte) {
 	}
 }
 
-func (e *Engine) observeHTTPResponse(ctx context.Context, acc AccountRuntimeInfo, targetURL string, statusCode int, h http.Header, recordRateLimits bool) {
-	if acc.ID <= 0 || len(h) == 0 {
-		return
-	}
-	bridgeActive := e.bridge != nil && e.bridge.BridgeActive()
-	if !bridgeActive {
-		e.sim.RecordAuxResponseCookies(ctx, acc.ToProtoAccount(), targetURL, flattenHTTPHeaders(h))
-	}
-	if !recordRateLimits {
-		return
-	}
-	if bridgeActive && statusCode >= 200 && statusCode < 300 {
+// observeHTTPResponse records the rate-limit headers of a failed upstream answer. Cookies of every answer and
+// rate limits of 2xx answers reach the engine through the bridge's wire_tap lines instead.
+func (e *Engine) observeHTTPResponse(accountID int64, statusCode int, h http.Header, recordRateLimits bool) {
+	if accountID <= 0 || len(h) == 0 || !recordRateLimits || (statusCode >= 200 && statusCode < 300) {
 		return
 	}
 	if obs, ok := parseHTTPRateLimitHeaders(h); ok {
-		e.observeRateLimits(acc.ID, obs)
+		e.observeRateLimits(accountID, obs)
 	}
 }
 

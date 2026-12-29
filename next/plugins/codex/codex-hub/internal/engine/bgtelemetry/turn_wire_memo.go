@@ -51,6 +51,14 @@ func (w *activeTurnWireState) mergeFrom(src activeTurnWireState) {
 	}
 }
 
+// snapshotLocked copies r without its history. The store mutex must be held.
+func (r *activeTurnRecord) snapshotLocked() *activeTurnRecord {
+	cp := *r
+	cp.prev = nil
+	cp.FeatureFlags = maps.Clone(r.FeatureFlags)
+	return &cp
+}
+
 type turnWireMemo struct {
 	activeTurnWireState
 	UpdatedAtMs int64
@@ -168,7 +176,9 @@ func (s *TurnRecordStore) StashRateLimits(accountID int64, finalTurnID string, r
 	cp := *rl
 	s.mu.Lock()
 	if rec != nil {
-		rec.LastRateLimits = &cp
+		if live := s.turns[turnRecordKey(accountID, cmp.Or(rec.LogicalThreadID, rec.FinalThreadID), rec.TurnID)]; live != nil {
+			live.LastRateLimits = &cp
+		}
 		finalTurnID = cmp.Or(finalTurnID, rec.TurnID)
 	}
 	s.upsertMemoLocked(accountID, finalTurnID, nowMs, func(m *turnWireMemo) { m.LastRateLimits = &cp })

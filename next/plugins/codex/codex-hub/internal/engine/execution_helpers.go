@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"net/http"
@@ -117,30 +116,6 @@ func (e *Engine) sendShapedHTTP(ctx context.Context, acc AccountRuntimeInfo, upR
 	})
 }
 
-func (e *Engine) sendImagesHTTP(
-	ctx context.Context,
-	acc AccountRuntimeInfo,
-	upReq *pluginv1.UpstreamRequest,
-	isEdit, wantStream bool,
-) (*http.Response, error) {
-	hdrs := materializeUpstreamHeaders(upReq)
-	if wantStream && !e.bridge.BridgeActive() {
-		if isEdit {
-			hdrs[wiredisguise.ImageStreamHeader] = "image_edit.completed"
-		} else {
-			hdrs[wiredisguise.ImageStreamHeader] = "image_generation.completed"
-		}
-	}
-	return e.bridge.DoHTTP(ctx, bridge.CallSpec{
-		AccountID: acc.ID,
-		ProxyURL:  acc.ProxyURL,
-		Method:    upReq.GetMethod(),
-		URL:       upReq.GetUrl(),
-		Headers:   hdrs,
-		Body:      upReq.GetBody(),
-	})
-}
-
 func (e *Engine) dialShapedWS(
 	ctx context.Context,
 	acc AccountRuntimeInfo,
@@ -154,6 +129,8 @@ func (e *Engine) dialShapedWS(
 	})
 }
 
+// cleanupFailedWSAttempt releases the pending WebSocket slot of a failed dial. discardTurn is set only when
+// no upstream answer exists: the bridge reports the end of an upstream-refused turn through wire_tap itself.
 func (e *Engine) cleanupFailedWSAttempt(
 	ctx context.Context,
 	accountID int64,
@@ -208,7 +185,7 @@ func (e *Engine) retryOpenWSOn401(
 		return nil, nil, 0, nil, nil, err
 	}
 	if st != http.StatusSwitchingProtocols {
-		e.cleanupFailedWSAttempt(ctx, effAcc.ID, upReq, *hsLin, !e.bridge.BridgeActive())
+		e.cleanupFailedWSAttempt(ctx, effAcc.ID, upReq, *hsLin, false)
 	}
 	return conn, hdrs, st, refusalBody, upReq, nil
 }
@@ -328,22 +305,11 @@ func isImagesEditPath(endpointPath, metaEndpoint string) bool {
 	return m == platforms.EndpointImagesEdits || strings.HasSuffix(m, "/edits")
 }
 
-func stripWSObsMetaIfDirect(frame []byte, bridgeActive bool) []byte {
-	if bridgeActive || len(frame) == 0 || !bytes.Contains(frame, []byte(simstate.WSObsMetaKey)) {
-		return frame
-	}
-	cleaned, err := sjson.DeleteBytes(frame, "client_metadata."+simstate.WSObsMetaKey)
-	if err != nil {
-		return frame
-	}
-	return cleaned
-}
-
-func finalizeShapedInitialWSFrame(hasInitial bool, body []byte, bridgeActive bool, hsTurnState string) []byte {
+func finalizeShapedInitialWSFrame(hasInitial bool, body []byte, hsTurnState string) []byte {
 	if !hasInitial {
 		return nil
 	}
-	return injectHandshakeTurnStateIfAbsent(stripWSObsMetaIfDirect(body, bridgeActive), hsTurnState)
+	return injectHandshakeTurnStateIfAbsent(body, hsTurnState)
 }
 
 func injectHandshakeTurnStateIfAbsent(frame []byte, hsTurnState string) []byte {

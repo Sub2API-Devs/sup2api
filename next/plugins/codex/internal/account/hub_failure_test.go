@@ -60,7 +60,7 @@ func TestHubFailuresCarryTheMessageNotTheJSON(t *testing.T) {
 
 // Bodies of codex-hub's handleHealthz and handleOverview.
 const (
-	hubHealthzBody  = `{"bridge_healthy":true,"bridge_mode":"helper","db_healthy":true,"status":"ok","valkey_healthy":true}`
+	hubHealthzBody  = `{"bridge_healthy":true,"db_healthy":true,"status":"ok","valkey_healthy":true}`
 	hubOverviewBody = `{"data":{"active":4,"auth_expired":0,"error":0,"rate_limited":1,"telemetry_online":2,"total_accounts":5}}`
 )
 

@@ -60,9 +60,6 @@ func TestDim4AP0_1PinnedHandshakeClearsSubagentAndNeverSelfLoopsParentThread(t *
 	sim := New(Config{
 		Clock:    func() time.Time { return curNow },
 		Settings: func() *persona.Settings { return settings },
-		BridgeActive: func() bool {
-			return true
-		},
 	})
 	if err := sim.Init(ctx, host); err != nil {
 		t.Fatalf("sim.Init: %v", err)
@@ -135,9 +132,6 @@ func TestDim4AP1_1And2InboundCookieAndClaudeParentAgentHeaderNeverLeak(t *testin
 	host, _ := newUnitHost(t, "node-cookie")
 	sim := New(Config{
 		Clock: func() time.Time { return now },
-		BridgeActive: func() bool {
-			return true
-		},
 	})
 	if err := sim.Init(ctx, host); err != nil {
 		t.Fatalf("sim.Init: %v", err)

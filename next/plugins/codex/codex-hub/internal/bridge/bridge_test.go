@@ -14,8 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,44 +75,6 @@ func TestHelperFakeCLIServe(t *testing.T) {
 	_, _ = io.Copy(io.Discard, os.Stdin)
 	_ = srv.Close()
 	os.Exit(0)
-}
-
-func TestResolveBinaryPriorityAndFallback(t *testing.T) {
-	tmp := t.TempDir()
-	binName := platformBinaryName(DefaultBinaryName)
-
-	if _, err := ResolveBinary(filepath.Join(tmp, "missing-bin"), tmp); !errors.Is(err, ErrBinaryNotFound) {
-		t.Fatalf("expected ErrBinaryNotFound for missing explicit CLIBin, got %v", err)
-	}
-
-	platDir := runtime.GOOS + "-" + runtime.GOARCH
-	rtFile := filepath.Join(tmp, "runtimes", platDir, binName)
-	if err := os.MkdirAll(filepath.Dir(rtFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(rtFile, []byte("fake"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	subRoot := filepath.Join(tmp, "codex-hub")
-	if err := os.MkdirAll(subRoot, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	gotRT, err := ResolveBinary("", subRoot)
-	if err != nil || gotRT != rtFile {
-		t.Fatalf("expected runtime discovery %q, got %q (err=%v)", rtFile, gotRT, err)
-	}
-
-	localBin := filepath.Join(subRoot, "bin", binName)
-	if err := os.MkdirAll(filepath.Dir(localBin), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(localBin, []byte("fake2"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	gotLocal, err := ResolveBinary("", subRoot)
-	if err != nil || gotLocal != localBin {
-		t.Fatalf("expected ./bin priority %q, got %q (err=%v)", localBin, gotLocal, err)
-	}
 }
 
 func TestBridgeHTTPProtocolZstdStreamingAndScopes(t *testing.T) {
@@ -237,10 +197,10 @@ func TestBridgeHTTPProtocolZstdStreamingAndScopes(t *testing.T) {
 		t.Fatalf("expected CompressZstd=true delegated to Rust CLI on /responses, got %+v", gotSpec)
 	}
 	if lookupPairCI(gotSpec.Headers, "content-encoding") != "" {
-		t.Fatalf("Go must NOT pre-compress zstd in ModeCLI, got headers %v", gotSpec.Headers)
+		t.Fatalf("Go must NOT pre-compress zstd, got headers %v", gotSpec.Headers)
 	}
 	if gotRaw := lastRawBody.Load().([]byte); !bytes.Equal(gotRaw, plainJSON) {
-		t.Fatalf("ModeCLI bridge hop body = %q, want plain JSON %q", gotRaw, plainJSON)
+		t.Fatalf("bridge hop body = %q, want plain JSON %q", gotRaw, plainJSON)
 	}
 
 	// 2. Non-/responses endpoints (/images/*, /wham/*, /oauth/token) must NEVER be zstd-compressed,
@@ -423,7 +383,7 @@ func TestSupervisorSpawnStdoutTapAndClose(t *testing.T) {
 	}
 	defer client.Close()
 
-	if !client.BridgeActive() || client.Health().Version != "0.180.0" {
+	if !client.Health().Healthy || client.Health().Version != "0.180.0" {
 		t.Fatalf("unexpected bridge health: %+v", client.Health())
 	}
 	resp, err := client.DoHTTP(context.Background(), CallSpec{
@@ -450,165 +410,5 @@ func TestSupervisorSpawnStdoutTapAndClose(t *testing.T) {
 	}
 	if err := client.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
-	}
-}
-
-func TestDirectFallbackHTTPAndWebSocket(t *testing.T) {
-	var sawInternalHdr atomic.Bool
-	var sawZstdOnResponses atomic.Bool
-	var acct1SecondCookie atomic.Value
-
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Sub2api-Codex-Turn-Anchor") != "" {
-			sawInternalHdr.Store(true)
-		}
-		switch r.URL.Path {
-		case "/backend-api/codex/responses":
-			if r.Header.Get("Upgrade") == "websocket" {
-				if r.Header.Get("Authorization") == "Bearer deny" {
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(http.StatusUnauthorized)
-					_, _ = w.Write([]byte(`{"error":{"code":"invalid_token"}}`))
-					return
-				}
-				c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
-				if err != nil {
-					return
-				}
-				typ, msg, rErr := c.Read(context.Background())
-				if rErr == nil {
-					_ = c.Write(context.Background(), typ, append([]byte("direct:"), msg...))
-				}
-				_ = c.Close(websocket.StatusNormalClosure, "done")
-				return
-			}
-			if r.Header.Get("Content-Encoding") == "zstd" {
-				sawZstdOnResponses.Store(true)
-			}
-			if c, err := r.Cookie("cf_bm"); err == nil {
-				acct1SecondCookie.Store(c.Value)
-			} else {
-				http.SetCookie(w, &http.Cookie{Name: "cf_bm", Value: "jar-" + r.Header.Get("X-Acct"), Path: "/"})
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"resp_direct"}`))
-		case "/backend-api/codex/images/generations":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"created":1700000000,"size":"1024x1024","output_format":"png","data":[{"b64_json":"QUJD"}]}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer upstream.Close()
-
-	client, err := Start(context.Background(), Config{
-		ForceDirect:  true,
-		AllowPrivate: true,
-	})
-	if err != nil {
-		t.Fatalf("Start direct fallback client: %v", err)
-	}
-	defer client.Close()
-
-	if client.Mode() != ModeDirect || client.BridgeActive() || !client.Health().Healthy {
-		t.Fatalf("unexpected direct mode health: mode=%s active=%v health=%+v", client.Mode(), client.BridgeActive(), client.Health())
-	}
-
-	// 1. Zstd compression, internal header stripping, and per-account cookie isolation.
-	for i := 0; i < 2; i++ {
-		resp, dErr := client.DoHTTP(context.Background(), CallSpec{
-			AccountID: 101,
-			Method:    http.MethodPost,
-			URL:       upstream.URL + "/backend-api/codex/responses",
-			Headers: map[string]string{
-				"Content-Type":                  "application/json",
-				"X-Acct":                        "101",
-				"X-Sub2api-Codex-Turn-Anchor":   "anchor-1",
-				"X-Sub2api-Codex-Rectify-Model": "gpt-6-sol",
-			},
-			Body: []byte(`{"model":"gpt-6-sol","input":[]}`),
-		})
-		if dErr != nil {
-			t.Fatalf("direct DoHTTP #%d: %v", i, dErr)
-		}
-		_, _ = io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-	}
-	if sawInternalHdr.Load() {
-		t.Fatal("DirectHTTPClient leaked internal x-sub2api-* header to upstream")
-	}
-	if !sawZstdOnResponses.Load() {
-		t.Fatal("DirectHTTPClient did not zstd-compress /backend-api/codex/responses")
-	}
-	if gotCookie, _ := acct1SecondCookie.Load().(string); gotCookie != "jar-101" {
-		t.Fatalf("expected account 101 cookie jar persistence jar-101, got %q", gotCookie)
-	}
-
-	// Account 202 must NOT inherit Account 101's cookie jar.
-	acct1SecondCookie.Store("")
-	resp202, err := client.DoHTTP(context.Background(), CallSpec{
-		AccountID: 202,
-		Method:    http.MethodPost,
-		URL:       upstream.URL + "/backend-api/codex/responses",
-		Headers:   map[string]string{"Content-Type": "application/json", "X-Acct": "202"},
-		Body:      []byte(`{"model":"gpt-6-sol","input":[]}`),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.ReadAll(resp202.Body)
-	_ = resp202.Body.Close()
-	if leaked, _ := acct1SecondCookie.Load().(string); leaked != "" {
-		t.Fatalf("account 202 received leaked cookie %q from account 101", leaked)
-	}
-
-	// 2. Image generation stream:true JSON -> SSE synthesis in DirectHTTPClient.
-	imgResp, err := client.DoHTTP(context.Background(), CallSpec{
-		AccountID: 101,
-		Method:    http.MethodPost,
-		URL:       upstream.URL + "/backend-api/codex/images/generations",
-		Headers: map[string]string{
-			"Content-Type":                 "application/json",
-			"X-Sub2api-Codex-Image-Stream": "image_generation.completed",
-		},
-		Body: []byte(`{"prompt":"cat","stream":true}`),
-	})
-	if err != nil {
-		t.Fatalf("direct image DoHTTP: %v", err)
-	}
-	imgBody, _ := io.ReadAll(imgResp.Body)
-	_ = imgResp.Body.Close()
-	if !strings.Contains(imgResp.Header.Get("Content-Type"), "text/event-stream") || !strings.Contains(string(imgBody), "image_generation.completed") {
-		t.Fatalf("expected synthesized image SSE, got ct=%q body=%q", imgResp.Header.Get("Content-Type"), imgBody)
-	}
-
-	// 3. Direct WebSocket non-101 refusal and 101 round-trip.
-	wsURL := "ws" + strings.TrimPrefix(upstream.URL, "http") + "/backend-api/codex/responses"
-	wsC, _, st401, body401, err := client.DialWSConn(context.Background(), WSSpec{
-		AccountID: 101,
-		URL:       wsURL,
-		Headers:   map[string]string{"Authorization": "Bearer deny"},
-	})
-	if err != nil || wsC != nil || st401 != http.StatusUnauthorized || !strings.Contains(string(body401), "invalid_token") {
-		t.Fatalf("expected 401 direct WS refusal, got conn=%v st=%d body=%q err=%v", wsC, st401, body401, err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	wsConn, _, st101, _, err := client.DialWSConn(ctx, WSSpec{
-		AccountID: 101,
-		URL:       wsURL,
-		Headers:   map[string]string{"Authorization": "Bearer ok"},
-	})
-	if err != nil || st101 != http.StatusSwitchingProtocols || wsConn == nil {
-		t.Fatalf("direct DialWSConn failed: st=%d err=%v", st101, err)
-	}
-	defer wsConn.CloseNow()
-	if err := wsConn.Write(ctx, websocket.MessageText, []byte("ping")); err != nil {
-		t.Fatal(err)
-	}
-	_, msg, err := wsConn.Read(ctx)
-	if err != nil || string(msg) != "direct:ping" {
-		t.Fatalf("direct WS read = %q, err=%v", msg, err)
 	}
 }

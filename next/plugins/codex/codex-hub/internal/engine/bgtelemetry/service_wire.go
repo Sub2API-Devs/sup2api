@@ -2,6 +2,7 @@ package bgtelemetry
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -168,12 +169,22 @@ func (s *Service) DiscardAbortedTurn(accountID int64, logicalThreadID, finalThre
 	s.turns.DiscardAborted(accountID, logicalThreadID, finalThreadID, turnID)
 }
 
+// DiscardRefusedTurn discards an aborted turn whose handshake already succeeded, with the turn state it returned.
+func (s *Service) DiscardRefusedTurn(ctx context.Context, accountID int64, logicalThreadID, finalThreadID, turnID string) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.DiscardAbortedTurn(accountID, logicalThreadID, finalThreadID, turnID)
+	s.stateMgr.ForgetTurnState(ctx, accountID, cmp.Or(logicalThreadID, finalThreadID), turnID)
+}
+
 // DiscardAborted removes an aborted turn record (restoring any prior linked record on the same key) and zeroes its secrets.
 func (s *TurnRecordStore) DiscardAborted(accountID int64, logicalThreadID, finalThreadID, turnID string) {
 	if s == nil || accountID <= 0 {
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	primaryThr := cmp.Or(strings.TrimSpace(logicalThreadID), strings.TrimSpace(finalThreadID))
 	cleanFinal := strings.TrimSpace(finalThreadID)
 	cleanTurn := strings.TrimSpace(turnID)
@@ -194,9 +205,6 @@ func (s *TurnRecordStore) DiscardAborted(accountID int64, logicalThreadID, final
 		prev := target.prev
 		target.prev = nil
 		replaceOrDeleteTurnTargetLocked(s.turns, target, prev)
-	}
-	s.mu.Unlock()
-	if target != nil {
 		target.zeroAll()
 	}
 }

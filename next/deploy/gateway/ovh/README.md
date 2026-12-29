@@ -12,6 +12,17 @@
 
 > 插件商店（迁移 0125，CONTRACTS §136、§137.6）：官方商店默认读 `https://raw.githubusercontent.com/touwaeriol/sup2api-plugin/index-<分支>/index.json`（频道“正式”是 `index-main`），compose 不设 `SUB2API_MARKET_BASE_URL`、`SUB2API_MARKET_ALLOW_HTTP`，也不再设 `SUB2API_MARKET_SOURCES`，本集群也没有本地市场服务（以前 `.env` 里的 `http://market:8080` 是单机栈的容器）。升级到带 0125 的核心前不用改 `.env`，升级后从两个节点的 `.env` 删掉 `MARKET_SOURCES`；步骤见 [市场 0125 发布手册](../../rollback/0.1.313-market-0125-release.md)。
 
+## `codex-hub` 部署方式
+
+`codex-hub` 在 `~/codex-hub`，单实例，现有版本挂载 `bin/codex-hub` 与 `bin/sub2api-codex-cli` 两个文件。
+
+- 升级到内嵌 `sub2api-codex-cli` 的 `codex-hub`（CHANGELOG“codex 0.9.7 与 codex-hub 管理台”一节，尚未部署）时改 `~/codex-hub` 的 compose：
+  - 删除环境变量 `CODEX_HUB_CLI_BIN` 和 `sub2api-codex-cli` 的文件挂载，只保留 `codex-hub` 二进制。不删会继续运行旧的 CLI。
+  - 挂载持久目录并设置 `CODEX_HUB_STATE_DIR`，例如 `./state:/var/lib/codex-hub` 与 `CODEX_HUB_STATE_DIR=/var/lib/codex-hub`。目录要让容器用户可写，所在文件系统不能是 `noexec`；不要放在 `/tmp` 或 tmpfs。
+  - 设置 `stop_grace_period: 30s`，`codex-hub` 停机排空请求最多约 20 秒。
+  - 容器镜像的 glibc 要 ≥ 2.36（Debian Bookworm 起）。启动后日志 `sub2api-codex-cli started` 应显示 `source` 为 `embedded`，`/healthz` 返回 200。
+  - 回退：换回旧二进制，并恢复 `CODEX_HUB_CLI_BIN` 和旧 CLI 的挂载。
+
 ## 部署记录（新到旧）
 
 2026-12-29 **codex 0.9.6** 与 `codex-hub` 控制台模型目录同步（移除上游 ChatGPT Codex 通道已下线的默认模型 `gpt-5.6-sol`，清理双集群存量账号 `gpt-5.6-sol` 并恢复误触发 `codex-model-unsupported` 的 `Pro Max` 账号；核心保持 0.3.31，无迁移，`rolling-v1` 零中断；同时零停机热升级 ec2pool）：

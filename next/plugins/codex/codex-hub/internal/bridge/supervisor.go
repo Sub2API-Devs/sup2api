@@ -53,7 +53,7 @@ type bannerResult struct {
 }
 
 type supervisor struct {
-	binPath      string
+	source       binarySource
 	argsPrefix   []string
 	extraEnv     []string
 	token        string
@@ -77,12 +77,12 @@ type supervisor struct {
 	lastErrMsg string
 }
 
-func startSupervisor(ctx context.Context, binPath string, cfg Config, log *slog.Logger) (*supervisor, error) {
+func startSupervisor(ctx context.Context, source binarySource, cfg Config, log *slog.Logger) (*supervisor, error) {
 	sockDir, sockPath := allocateUnixSocketPath()
 
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	s := &supervisor{
-		binPath:    binPath,
+		source:     source,
 		argsPrefix: cfg.ArgsPrefix,
 		extraEnv:   append([]string(nil), cfg.ExtraInheritedEnv...),
 		token:      randomHex(32),
@@ -150,17 +150,17 @@ func (s *supervisor) health() HealthStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return HealthStatus{Healthy: false, Mode: ModeCLI, Version: ver, Message: "codex helper bridge is closed"}
+		return HealthStatus{Healthy: false, Version: ver, Message: "codex helper bridge is closed"}
 	}
-	alive := s.procDone != nil && !isClosedChan(s.procDone)
-	if !alive && s.failures >= unhealthyFailures {
-		msg := "sub2api-codex-cli failed to respawn"
+	stable := s.procDone != nil && !isClosedChan(s.procDone) && time.Since(s.startedAt) >= healthyUptime
+	if !stable && s.failures >= unhealthyFailures {
+		msg := "sub2api-codex-cli keeps failing"
 		if s.lastErrMsg != "" {
 			msg += ": " + s.lastErrMsg
 		}
-		return HealthStatus{Healthy: false, Mode: ModeCLI, Version: ver, Message: msg}
+		return HealthStatus{Healthy: false, Version: ver, Message: msg}
 	}
-	return HealthStatus{Healthy: true, Mode: ModeCLI, Version: ver}
+	return HealthStatus{Healthy: true, Version: ver}
 }
 
 func (s *supervisor) close() error {
@@ -206,7 +206,11 @@ func (s *supervisor) buildArgs() []string {
 }
 
 func (s *supervisor) spawnAndStore(ctx context.Context) error {
-	banner, err := s.spawnOnce(ctx)
+	bin, err := s.source.resolve()
+	if err != nil {
+		return err
+	}
+	banner, err := s.spawnOnce(ctx, bin.path)
 	if err != nil {
 		return err
 	}
@@ -217,6 +221,11 @@ func (s *supervisor) spawnAndStore(ctx context.Context) error {
 		token:   s.token,
 		version: strings.TrimSpace(banner.Version),
 	})
+	s.log.Info("sub2api-codex-cli started",
+		"source", bin.source, "path", bin.path, "sha256", bin.sha256, "version", strings.TrimSpace(banner.Version))
+	if err := s.source.cleanupStale(bin); err != nil {
+		s.log.Warn("remove stale sub2api-codex-cli versions failed", "err", err)
+	}
 	return nil
 }
 
@@ -231,33 +240,24 @@ func resolveBannerNetwork(rawNetwork, sockPath string) string {
 	return "tcp"
 }
 
-func (s *supervisor) spawnOnce(ctx context.Context) (readyBanner, error) {
-	cmd := exec.Command(s.binPath, s.buildArgs()...)
-	cmd.Env = buildChildEnv(os.Environ(), s.extraEnv, BridgeTokenEnv, s.token)
-
-	stdinPipe, stdoutPipe, stderrPipe, err := openCommandPipes(cmd)
+func (s *supervisor) spawnOnce(ctx context.Context, binPath string) (readyBanner, error) {
+	proc, err := s.launch(binPath)
 	if err != nil {
 		return readyBanner{}, err
-	}
-	if err := cmd.Start(); err != nil {
-		_ = stdinPipe.Close()
-		_ = stdoutPipe.Close()
-		_ = stderrPipe.Close()
-		return readyBanner{}, fmt.Errorf("start sub2api-codex-cli %q: %w", s.binPath, err)
 	}
 
 	done := make(chan struct{})
 	var pipeWG sync.WaitGroup
 	pipeWG.Add(2)
-	stderrTail := s.startStderrReader(stderrPipe, &pipeWG)
-	readyCh := s.startStdoutReader(stdoutPipe, &pipeWG)
+	stderrTail := s.startStderrReader(proc.stderr, &pipeWG)
+	readyCh := s.startStdoutReader(proc.stdout, &pipeWG)
 	go func() {
 		pipeWG.Wait()
-		_ = cmd.Wait()
+		_ = proc.cmd.Wait()
 		close(done)
 	}()
 
-	return s.awaitStartupBanner(ctx, cmd, stdinPipe, done, readyCh, stderrTail)
+	return s.awaitStartupBanner(ctx, proc.cmd, proc.stdin, done, readyCh, stderrTail)
 }
 
 func (s *supervisor) awaitStartupBanner(
@@ -287,6 +287,8 @@ func (s *supervisor) awaitStartupBanner(
 	}
 }
 
+// commitStartedProc publishes a helper that printed its ready banner. It leaves the failure count alone: only an
+// uptime of healthyUptime proves that the helper is not crashing right after startup.
 func (s *supervisor) commitStartedProc(cmd *exec.Cmd, stdinPipe io.WriteCloser, done chan struct{}) error {
 	s.mu.Lock()
 	if s.closed {
@@ -296,8 +298,6 @@ func (s *supervisor) commitStartedProc(cmd *exec.Cmd, stdinPipe io.WriteCloser, 
 	}
 	s.cmd, s.stdin, s.procDone = cmd, stdinPipe, done
 	s.startedAt = time.Now()
-	s.failures = 0
-	s.lastErrMsg = ""
 	s.mu.Unlock()
 	return nil
 }
