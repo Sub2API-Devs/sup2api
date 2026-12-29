@@ -5,7 +5,6 @@
 #   docker build -f next/Dockerfile next/ --build-arg VERSION=0.3.4
 #
 # Stages:
-#   codex-cli - builds sub2api-codex-cli for standalone codex-hub (--target codex-cli-bins)
 #   grok-cli  - builds the Rust CLI transport helper bundled into the grok_build plugin package
 #   uisrc  - collects only the frontend sources (web/, plugins/*/ui/) so the
 #            npm stage is cached independently of Go changes
@@ -30,26 +29,6 @@ ARG RUST_IMAGE=rust:1-trixie
 # upgrade requires explicit package versioning and artifact verification.
 ARG GO_IMAGE=golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 ARG RUNTIME_IMAGE=debian:trixie-slim
-
-# -----------------------------------------------------------------------------
-FROM ${RUST_IMAGE} AS codex-cli
-ARG TARGETARCH=amd64
-WORKDIR /src/codex-cli
-# OpenSSL (HTTP, reqwest native-tls-vendored) and aws-lc (the Responses
-# WebSocket's rustls provider, aws-lc-sys with its cc builder) are built from
-# source and linked statically; the rust image has the C toolchain and perl
-# they need, so no libssl-dev here and no libssl in the runtime images. The
-# tungstenite forks are git dependencies (openai-oss-forks, pinned commits).
-COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
-COPY codex-cli/src ./src
-RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=sub2api-next-cargo-git,sharing=locked,target=/usr/local/cargo/git \
-    --mount=type=cache,id=sub2api-next-cargo-target-${TARGETARCH},sharing=locked,target=/src/codex-cli/target \
-    cargo build --release --locked \
- && install -Dm0755 target/release/sub2api-codex-cli /out/sub2api-codex-cli
-
-FROM scratch AS codex-cli-bins
-COPY --from=codex-cli /out/sub2api-codex-cli /sub2api-codex-cli
 
 # -----------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS grok-cli

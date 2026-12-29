@@ -31,7 +31,7 @@ on:
       - '.github/audit-exceptions.yml'
       - 'tools/check_pnpm_audit_exceptions.py'
       - '.github/next-ci/next-go-version.sh'
-      - '.github/workflows/**'
+      - '.github/workflows/security-scan.yml'
   # Weekly full scan, so newly disclosed CVEs in unchanged code (including the
   # frozen legacy backend/ and frontend/) are caught too.
   schedule:
@@ -67,7 +67,7 @@ jobs:
           run=true
           if [ "$EVENT" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
             files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename' || true)
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Eq '^(backend/|next/protocol-codec/|\.github/workflows/)'; then
+            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Eq '^(backend/|next/protocol-codec/|\.github/workflows/security-scan\.yml$)'; then
               run=false
             fi
           elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
@@ -241,7 +241,7 @@ jobs:
           run=true
           if [ "$EVENT" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
             files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename' || true)
-            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Eq '^(frontend/|\.github/audit-exceptions\.yml$|tools/check_pnpm_audit_exceptions\.py$|\.github/workflows/)'; then
+            if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -Eq '^(frontend/|\.github/audit-exceptions\.yml$|tools/check_pnpm_audit_exceptions\.py$|\.github/workflows/security-scan\.yml$)'; then
               run=false
             fi
           elif [ "$EVENT" = "push" ] && [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
