@@ -11,36 +11,27 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
-// Ordered longest-first so RESTRICTED_DASHER_USER matches before DASHER_USER.
-var orderedReasonCodes = []string{
-	"GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT",
-	"PUP_ACCOUNT_RESTRICTED",
-	"RESTRICTED_DASHER_USER",
-	"UNSUPPORTED_LOCATION",
-	"VALIDATION_REQUIRED",
-	"RESTRICTED_NETWORK",
-	"CONSUMER_SUSPENDED",
-	"INELIGIBLE_ACCOUNT",
-	"UNSUPPORTED_CLIENT",
-	"PROXY_UNREACHABLE",
-	"ACCOUNT_DISABLED",
-	"SERVICE_DISABLED",
-	"UNKNOWN_LOCATION",
-	"NON_USER_ACCOUNT",
-	"RESTRICTED_AGE",
-	"TOS_VIOLATION",
-	"DASHER_USER",
-	"BYOID_USER",
-	"UNKNOWN",
+var knownReasonSet = map[string]bool{
+	"GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT": true,
+	"PUP_ACCOUNT_RESTRICTED":             true,
+	"RESTRICTED_DASHER_USER":             true,
+	"UNSUPPORTED_LOCATION":               true,
+	"VALIDATION_REQUIRED":                true,
+	"RESTRICTED_NETWORK":                 true,
+	"CONSUMER_SUSPENDED":                 true,
+	"INELIGIBLE_ACCOUNT":                 true,
+	"UNSUPPORTED_CLIENT":                 true,
+	"PROXY_UNREACHABLE":                  true,
+	"ACCOUNT_DISABLED":                   true,
+	"SERVICE_DISABLED":                   true,
+	"UNKNOWN_LOCATION":                   true,
+	"NON_USER_ACCOUNT":                   true,
+	"RESTRICTED_AGE":                     true,
+	"TOS_VIOLATION":                      true,
+	"DASHER_USER":                        true,
+	"BYOID_USER":                         true,
+	"UNKNOWN":                            true,
 }
-
-var knownReasonSet = func() map[string]bool {
-	m := make(map[string]bool, len(orderedReasonCodes))
-	for _, c := range orderedReasonCodes {
-		m[c] = true
-	}
-	return m
-}()
 
 // BanReasonCodes lists the 11 confirmed account ban / restriction reason codes that map to 403 account_banned.
 var BanReasonCodes = map[string]bool{
@@ -62,10 +53,17 @@ var (
 	reVerifyURLFallback = regexp.MustCompile(`https://(?:accounts\.google\.com/[^\s"'\\<>]+|console\.cloud\.google\.com/[^\s"'\\<>]+)`)
 	reContentSafety400  = regexp.MustCompile(`(?i)\bCONTENT_SAFETY\b|\bPROHIBITED_CONTENT\b|\bSAFETY\b|blocked by content safety filters|blocked by Gemini's filters|Generative AI Prohibited Use policy|The prompt could not be submitted`)
 	reAccountPUPText    = regexp.MustCompile(`(?i)account restrictions?\s+for\s+Prohibited Use Policy|Prohibited Use Policy\s*\(PUP\)\s*violations?|blocked due to (?:the )?account restrictions`)
-	reQuotaDetails429   = regexp.MustCompile(`(?i)ErrorInfo|QuotaFailure|quotaReset|retryDelay|quotaExceeded|RATE_LIMIT_EXCEEDED|quota_?metric`)
+	reCapacity429       = regexp.MustCompile(`(?i)MODEL_CAPACITY_EXHAUSTED|\boverloaded\b|No capacity available`)
+	reQuotaDetails429   = regexp.MustCompile(`(?i)QuotaFailure|quotaReset|retryDelay|quotaExceeded|RATE_LIMIT_EXCEEDED|quota_?metric`)
 	reAccountQuota429   = regexp.MustCompile(`(?i)ACCOUNT_QUOTA_EXHAUSTED|individual quota reached|upgrade your subscription|weekly[ _-]*quota|weekly limit`)
-	reDurationSec       = regexp.MustCompile(`(?i)"(?:quotaResetDelay|retryDelay)"\s*:\s*"([0-9]+(?:\.[0-9]+)?)s"`)
+	reRetryDelay        = regexp.MustCompile(`(?i)"(?:quotaResetDelay|retryDelay)"\s*:\s*"([^"]{1,64})"`)
+	reQuotaResetTime    = regexp.MustCompile(`(?i)"quotaResetTimeStamp"\s*:\s*"([^"]{1,64})"`)
+	reLocationMessage   = regexp.MustCompile(`(?i)User location is not supported`)
+	reAPINotEnabled     = regexp.MustCompile(`(?i)has not been used in project|API has not been enabled`)
 )
+
+// defaultTOSAppealURL is where a disabled Google account is appealed when the upstream names no page.
+const defaultTOSAppealURL = "https://support.google.com/accounts/contact/disabled2"
 
 // FailureInput describes an upstream HTTP response or transport/ACP failure for ClassifyFailure.
 type FailureInput struct {
@@ -77,6 +75,7 @@ type FailureInput struct {
 	ProxyUnreachable bool
 	ExplicitReason   string
 	ExplicitVerify   string
+	ExplicitAppeal   string
 	RetryAfterHint   int
 	Now              time.Time
 }
@@ -93,20 +92,28 @@ type ClassifiedFailure struct {
 	IsClientFault bool
 }
 
-// ClassifyFailure implements the 5-tier Google Cloud Code / Antigravity failure classification contract.
+// ClassifyFailure maps a failure of Google Cloud Code / Antigravity to the standard error contract and to what it
+// means for the account.
 func ClassifyFailure(in FailureInput) *ClassifiedFailure {
 	now := in.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	reasonCode := cmp.Or(strings.ToUpper(strings.TrimSpace(in.ExplicitReason)), ExtractReasonCode(in.Body))
+	// An HTML page comes from a proxy on the way. Nothing written in it is a verdict on the account.
+	if in.ExplicitReason == "" && hubcore.IsProxyHTML403(in.Status, in.ContentType, in.Body) {
+		return &ClassifiedFailure{
+			ReasonCode: "PROXY_HTML_403",
+			HubErr:     hubcore.NewProxyHTML403Error("", max(in.RetryAfterHint, 60)),
+		}
+	}
+	reasonCode := cmp.Or(strings.ToUpper(strings.TrimSpace(in.ExplicitReason)), ExtractReasonCode(in.Status, in.Body))
 	if in.ProxyUnreachable || reasonCode == "PROXY_UNREACHABLE" {
 		return classifyProxyFailure("PROXY_UNREACHABLE", extractUpstreamMessage(in.Body), max(in.RetryAfterHint, 120))
 	}
-
-	// Account-level PUP restrictions can arrive on 400 or 403; intercept before client-fault 400 handling.
-	if reasonCode == "PUP_ACCOUNT_RESTRICTED" || reAccountPUPText.Match(in.Body) {
-		return classifyBannedAccount("PUP_ACCOUNT_RESTRICTED", in.Body)
+	// PUP restrictions can arrive on 400 or 403. On a 400 only the reason field counts: the message may quote the request.
+	if reasonCode == "PUP_ACCOUNT_RESTRICTED" ||
+		(in.Status == http.StatusForbidden && reAccountPUPText.MatchString(extractUpstreamMessage(in.Body))) {
+		return classifyBannedAccount("PUP_ACCOUNT_RESTRICTED", in)
 	}
 
 	switch {
@@ -118,11 +125,11 @@ func ClassifyFailure(in FailureInput) *ClassifiedFailure {
 		return classifyRateLimit(in, now)
 	case in.Status == http.StatusBadRequest:
 		return classifyBadRequest(in.Body)
-	case hubcore.IsClientFaultStatus(in.Status):
+	case in.Status > http.StatusBadRequest && in.Status < http.StatusInternalServerError:
 		msg := cmp.Or(extractUpstreamMessage(in.Body), "Invalid upstream request / 上游请求参数无效")
 		return &ClassifiedFailure{
 			HubErr:        &hubcore.HubError{HTTPStatus: in.Status, Type: hubcore.TypeInvalidRequest, Code: hubcore.CodeInvalidRequest, Message: msg},
-			IsClientFault: true,
+			IsClientFault: hubcore.IsClientFaultStatus(in.Status),
 		}
 	default:
 		return classifyServerFailure(in.Status, in.Body, reasonCode)
@@ -159,12 +166,6 @@ func classifyUnauthorized(body []byte) *ClassifiedFailure {
 }
 
 func classifyForbidden(in FailureInput, reasonCode string) *ClassifiedFailure {
-	if reasonCode == "" && hubcore.IsProxyHTML403(in.Status, in.ContentType, in.Body) {
-		return &ClassifiedFailure{
-			ReasonCode: "PROXY_HTML_403",
-			HubErr:     hubcore.NewProxyHTML403Error("", max(in.RetryAfterHint, 60)),
-		}
-	}
 	if reasonCode == "" && containsVerifyPrompt(in.Body) {
 		reasonCode = "VALIDATION_REQUIRED"
 	}
@@ -188,8 +189,9 @@ func classifyForbidden(in FailureInput, reasonCode string) *ClassifiedFailure {
 			},
 		}
 	default:
-		if BanReasonCodes[reasonCode] {
-			return classifyBannedAccount(reasonCode, in.Body)
+		apiNotEnabled := reasonCode == "SERVICE_DISABLED" && reAPINotEnabled.MatchString(extractUpstreamMessage(in.Body))
+		if BanReasonCodes[reasonCode] && !apiNotEnabled {
+			return classifyBannedAccount(reasonCode, in)
 		}
 		return &ClassifiedFailure{
 			ReasonCode: reasonCode,
@@ -223,9 +225,12 @@ func classifyVerificationRequired(body []byte, explicitVerify string) *Classifie
 	}
 }
 
-func classifyBannedAccount(banCode string, body []byte) *ClassifiedFailure {
-	appealURL, _, upMsg := ExtractBanAndVerifyDetails(body)
-	cleanAppeal := SanitizeHTTPSURL(appealURL)
+func classifyBannedAccount(banCode string, in FailureInput) *ClassifiedFailure {
+	appealURL, _, upMsg := ExtractBanAndVerifyDetails(in.Body)
+	cleanAppeal := cmp.Or(SanitizeHTTPSURL(in.ExplicitAppeal), appealURL)
+	if cleanAppeal == "" && banCode == "TOS_VIOLATION" {
+		cleanAppeal = defaultTOSAppealURL
+	}
 	msg := cmp.Or(upMsg, "Google account restricted or banned ("+banCode+") / Google 账号受限或已被封禁 ("+banCode+")")
 	return &ClassifiedFailure{
 		ReasonCode:   banCode,
@@ -245,6 +250,9 @@ func classifyBannedAccount(banCode string, body []byte) *ClassifiedFailure {
 
 func classifyBadRequest(body []byte) *ClassifiedFailure {
 	msg := cmp.Or(extractUpstreamMessage(body), "Invalid request rejected by upstream / 请求被上游拒绝")
+	if reLocationMessage.MatchString(msg) {
+		return classifyProxyFailure("UNSUPPORTED_LOCATION", msg, 1800)
+	}
 	if reContentSafety400.Match(body) {
 		return &ClassifiedFailure{
 			ReasonCode:    "CONTENT_POLICY_VIOLATION",
@@ -273,7 +281,7 @@ func classifyRateLimit(in FailureInput, now time.Time) *ClassifiedFailure {
 	if hdrRA := ParseRetryAfterHeader(in.Headers.Get("Retry-After"), now); hdrRA > 0 {
 		ra = hdrRA
 	}
-	if bodyRA := parseBodyRetrySeconds(in.Body); bodyRA > ra {
+	if bodyRA := parseBodyRetrySeconds(in.Body, now); bodyRA > ra {
 		ra = bodyRA
 	}
 	msg := cmp.Or(extractUpstreamMessage(in.Body), "Upstream quota or rate limit reached / 上游触发配额或速率限制")
@@ -293,7 +301,9 @@ func classifyRateLimit(in FailureInput, now time.Time) *ClassifiedFailure {
 			},
 		}
 	}
-	if strings.EqualFold(in.ExplicitReason, "RATE_LIMIT_EXCEEDED") || reQuotaDetails429.Match(in.Body) {
+	// A model without free capacity is congestion on Google's side, though it comes with the same details as a quota.
+	congested := reCapacity429.Match(in.Body)
+	if !congested && (strings.EqualFold(in.ExplicitReason, "RATE_LIMIT_EXCEEDED") || reQuotaDetails429.Match(in.Body)) {
 		retrySec := cmp.Or(ra, 60)
 		return &ClassifiedFailure{
 			ReasonCode: "MODEL_QUOTA_EXHAUSTED",

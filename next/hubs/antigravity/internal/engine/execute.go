@@ -1,14 +1,12 @@
 package engine
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
@@ -34,19 +32,11 @@ type GenerateOutput struct {
 // Account observation status NEVER blocks execution; pre-flight family-group / quota gates run only when !in.IsProbe.
 func (e *Engine) ExecuteGenerate(ctx context.Context, in GenerateInput) (*GenerateOutput, error) {
 	settings := e.Settings()
-	if err := e.checkPreFlightGate(ctx, in, settings); err != nil {
-		return nil, err
+	trName, prepared, hErr := e.admitCall(ctx, in, settings)
+	if hErr != nil {
+		return nil, hErr
 	}
-	trName, trErr := e.ResolveTransport(settings)
-	if trErr != nil {
-		return nil, trErr
-	}
-	rawReq, jErr := decodeGenerateBody(in.RawBody)
-	if jErr != nil {
-		return nil, jErr
-	}
-	prepared := PrepareUpstreamRequest(rawReq, in.Model, settings, trName == "acp")
-	if trName == "acp" {
+	if trName == transportACP {
 		return e.executeACPGenerate(ctx, in, prepared, settings)
 	}
 	return e.executeUTLSGenerate(ctx, in, prepared, settings)
@@ -55,22 +45,33 @@ func (e *Engine) ExecuteGenerate(ctx context.Context, in GenerateInput) (*Genera
 // ExecuteStreamGenerate runs a streaming `:streamGenerateContent` call, invoking writeEvent with each sanitized JSON frame.
 func (e *Engine) ExecuteStreamGenerate(ctx context.Context, in GenerateInput, writeEvent func(jsonFrame []byte) error) (string, error) {
 	settings := e.Settings()
-	if err := e.checkPreFlightGate(ctx, in, settings); err != nil {
-		return "", err
+	trName, prepared, hErr := e.admitCall(ctx, in, settings)
+	if hErr != nil {
+		return trName, hErr
 	}
-	trName, trErr := e.ResolveTransport(settings)
-	if trErr != nil {
-		return "", trErr
-	}
-	rawReq, jErr := decodeGenerateBody(in.RawBody)
-	if jErr != nil {
-		return trName, jErr
-	}
-	prepared := PrepareUpstreamRequest(rawReq, in.Model, settings, trName == "acp")
-	if trName == "acp" {
+	if trName == transportACP {
 		return trName, e.executeACPStream(ctx, in, prepared, settings, writeEvent)
 	}
 	return trName, e.executeUTLSStream(ctx, in, prepared, settings, writeEvent)
+}
+
+// admitCall applies the policies of a call before anything leaves the Hub, and chooses its channel.
+func (e *Engine) admitCall(ctx context.Context, in GenerateInput, settings HubSettings) (string, map[string]any, *hubcore.HubError) {
+	if err := checkRequiredProxy(in.Account, settings); err != nil {
+		return "", nil, err
+	}
+	if err := e.checkPreFlightGate(ctx, in, settings); err != nil {
+		return "", nil, err
+	}
+	rawReq, err := decodeGenerateBody(in.RawBody)
+	if err != nil {
+		return "", nil, err
+	}
+	trName, err := e.resolveTransportFor(settings, rawReq)
+	if err != nil {
+		return "", nil, err
+	}
+	return trName, PrepareUpstreamRequest(rawReq, in.Model, settings, trName == transportACP, in.Account.ID), nil
 }
 
 func decodeGenerateBody(raw []byte) (map[string]any, *hubcore.HubError) {
@@ -93,12 +94,11 @@ func (e *Engine) checkPreFlightGate(ctx context.Context, in GenerateInput, setti
 	if in.IsProbe {
 		return nil
 	}
-	peers, err := e.accounts.ListAccountPeers(ctx)
-	if err != nil {
-		return nil
+	peers := e.Peers(ctx)
+	if err := checkEgressPolicy(in.Account, settings, peers.Egress); err != nil {
+		return err
 	}
-	idx := BuildWeeklyQuotaIndex(peers)
-	return CheckPreFlightQuotaGate(in.Account, in.Model, cmp.Or(in.UpstreamModel, in.Model), false, settings, idx, time.Now())
+	return CheckPreFlightQuotaGate(in.Account, in.Model, cmp.Or(in.UpstreamModel, in.Model), false, settings, peers.Weekly, time.Now())
 }
 
 func (e *Engine) executeUTLSGenerate(ctx context.Context, in GenerateInput, prepared map[string]any, settings HubSettings) (*GenerateOutput, error) {
@@ -110,18 +110,18 @@ func (e *Engine) executeUTLSGenerate(ctx context.Context, in GenerateInput, prep
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, e.handleHTTPFailure(ctx, in, resp, bodyBytes, !in.IsProbe)
 	}
-	sanitized, summary, sErr := SanitizeGenerateResponseJSON(bodyBytes, in.Model)
+	var root map[string]any
+	if json.Unmarshal(bodyBytes, &root) != nil || root == nil {
+		return nil, e.recordFailure(ctx, in, badUpstreamAnswer("Upstream returned malformed JSON / 上游返回了无效的 JSON 响应"))
+	}
+	if errObj := embeddedError(root); errObj != nil {
+		return nil, e.persistClassifiedFailure(ctx, in.Account, classifyEmbeddedError(errObj, cmp.Or(in.UpstreamModel, in.Model)), !in.IsProbe)
+	}
+	sanitized, summary, sErr := e.sanitizeGenerateResponse(root, in.Model)
 	if sErr != nil {
-		return nil, &hubcore.HubError{
-			HTTPStatus: http.StatusBadGateway,
-			Type:       hubcore.TypeUpstream,
-			Code:       hubcore.CodeUpstreamBadGateway,
-			Message:    "Upstream returned malformed JSON / 上游返回了无效的 JSON 响应",
-		}
+		return nil, sErr
 	}
-	if !in.IsProbe {
-		_ = e.accounts.ClearIssuesAndActivate(ctx, in.Account.ID, nil, true)
-	}
+	e.recordSuccess(ctx, in)
 	return &GenerateOutput{Body: sanitized, Summary: summary, Transport: "utls"}, nil
 }
 
@@ -142,17 +142,39 @@ func (e *Engine) executeUTLSStream(
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return e.handleHTTPFailure(ctx, in, resp, errBytes, !in.IsProbe)
 	}
-	if err := streamSSEResponse(resp, in.Model, writeEvent); err != nil {
-		if ctx.Err() == nil && !in.IsProbe {
-			cleanErr := e.Redact(err.Error(), in.Account.ProxyURL, in.Account.Tokens.AccessToken, in.Account.Tokens.RefreshToken)
-			_ = e.accounts.RecordCallOutcome(ctx, in.Account.ID, http.StatusBadGateway, cleanErr, false)
-		}
-		return err
+	if hErr, err := e.relayStream(ctx, in, resp, writeEvent); err != nil {
+		return err // the client is gone, which says nothing about the account
+	} else if hErr != nil {
+		return hErr
 	}
-	if !in.IsProbe {
-		_ = e.accounts.ClearIssuesAndActivate(ctx, in.Account.ID, nil, true)
-	}
+	e.recordSuccess(ctx, in)
 	return nil
+}
+
+// recordSuccess counts a completed call. Only a probe may lift a ban or a verification: this call may have started
+// before a parallel one found the account restricted.
+func (e *Engine) recordSuccess(ctx context.Context, in GenerateInput) {
+	if in.IsProbe {
+		return
+	}
+	e.persist(ctx, in.Account, "success", func(ctx context.Context) error {
+		return e.accounts.RecordDataPlaneSuccess(ctx, in.Account.ID)
+	})
+	e.refreshQuotaLazily(in.Account)
+}
+
+// recordFailure counts a failed call that is no verdict on the account.
+func (e *Engine) recordFailure(ctx context.Context, in GenerateInput, he *hubcore.HubError) *hubcore.HubError {
+	return e.persistClassifiedFailure(ctx, in.Account, &ClassifiedFailure{HubErr: he}, !in.IsProbe)
+}
+
+func badUpstreamAnswer(message string) *hubcore.HubError {
+	return &hubcore.HubError{
+		HTTPStatus: http.StatusBadGateway,
+		Type:       hubcore.TypeUpstream,
+		Code:       hubcore.CodeUpstreamBadGateway,
+		Message:    message,
+	}
 }
 
 func (e *Engine) sendUTLSGenerateWithSigRetry(
@@ -166,27 +188,27 @@ func (e *Engine) sendUTLSGenerateWithSigRetry(
 	if stream {
 		action = "streamGenerateContent"
 	}
-	resp, err := e.doV1InternalWithAuth(ctx, acc, action, WrapV1Internal(project, model, prepared), stream)
+	resp, err := e.doV1InternalWithAuth(ctx, acc, action, wrapV1Internal(project, model, prepared), stream)
 	if err != nil {
 		return nil, nil, err
 	}
 	if stream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return resp, nil, nil
 	}
-	bodyBytes, rErr := readResponseBodyMaybeGzip(resp, 32*1024*1024)
+	bodyBytes, rErr := readResponseBodyMaybeGzip(resp, maxAnswerBytes)
 	_ = resp.Body.Close()
 	if rErr != nil {
 		return nil, nil, rErr
 	}
 	if IsSignatureError(resp.StatusCode, bodyBytes) {
 		if retriedReq, ok := StripForeignThoughtSignatures(prepared, model); ok {
-			return e.sendSingleRetry(ctx, acc, action, WrapV1Internal(project, model, retriedReq), stream)
+			return e.sendSingleRetry(ctx, acc, action, wrapV1Internal(project, model, retriedReq), stream)
 		}
 	}
 	return resp, bodyBytes, nil
 }
 
-func (e *Engine) sendSingleRetry(ctx context.Context, acc AccountRecord, action string, wrapped map[string]any, stream bool) (*http.Response, []byte, error) {
+func (e *Engine) sendSingleRetry(ctx context.Context, acc AccountRecord, action string, wrapped v1Envelope, stream bool) (*http.Response, []byte, error) {
 	resp, err := e.doV1InternalWithAuth(ctx, acc, action, wrapped, stream)
 	if err != nil {
 		return nil, nil, err
@@ -194,59 +216,21 @@ func (e *Engine) sendSingleRetry(ctx context.Context, acc AccountRecord, action 
 	if stream && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return resp, nil, nil
 	}
-	bodyBytes, rErr := readResponseBodyMaybeGzip(resp, 32*1024*1024)
+	bodyBytes, rErr := readResponseBodyMaybeGzip(resp, maxAnswerBytes)
 	_ = resp.Body.Close()
 	return resp, bodyBytes, rErr
 }
 
-func streamSSEResponse(resp *http.Response, fallbackModel string, writeEvent func([]byte) error) error {
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	san := &StreamTextSanitizer{}
-	var dataLines []string
-
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r")
-		if line == "" {
-			if err := flushSSELines(&dataLines, san, fallbackModel, writeEvent); err != nil {
-				return err
-			}
-			continue
-		}
-		if after, ok := strings.CutPrefix(line, "data:"); ok {
-			dataLines = append(dataLines, strings.TrimSpace(after))
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return err
-	}
-	return flushSSELines(&dataLines, san, fallbackModel, writeEvent)
-}
-
-func flushSSELines(dataLines *[]string, san *StreamTextSanitizer, fallbackModel string, writeEvent func([]byte) error) error {
-	if len(*dataLines) == 0 {
-		return nil
-	}
-	joined := strings.TrimSpace(strings.Join(*dataLines, "\n"))
-	*dataLines = (*dataLines)[:0]
-	if joined == "" || joined == "[DONE]" {
-		return nil
-	}
-	if frame, ok := SanitizeSSEFrame([]byte(joined), san, fallbackModel); ok {
-		return writeEvent(frame)
-	}
-	return nil
-}
-
 func (e *Engine) handleTransportFailure(ctx context.Context, acc AccountRecord, err error, recordCall bool) *hubcore.HubError {
+	if he := abandonedCall(ctx, err); he != nil {
+		return he
+	}
 	he := e.toHubError(err, acc.ProxyURL, acc.Tokens.AccessToken, acc.Tokens.RefreshToken)
+	cf := &ClassifiedFailure{HubErr: he}
 	if hubcore.IsAuthRejected(err) {
-		_ = e.accounts.TransitionStatus(ctx, acc.ID, "auth_expired", he.Message)
+		cf.NextStatus, cf.StatusReason = "auth_expired", he.Message
 	}
-	if recordCall && ctx.Err() == nil {
-		_ = e.accounts.RecordCallOutcome(ctx, acc.ID, he.HTTPStatus, he.Message, false)
-	}
-	return he
+	return e.persistClassifiedFailure(ctx, acc, cf, recordCall)
 }
 
 func (e *Engine) handleHTTPFailure(ctx context.Context, in GenerateInput, resp *http.Response, body []byte, recordCall bool) *hubcore.HubError {
@@ -261,30 +245,60 @@ func (e *Engine) handleHTTPFailure(ctx context.Context, in GenerateInput, resp *
 }
 
 func (e *Engine) persistClassifiedFailure(ctx context.Context, acc AccountRecord, cf *ClassifiedFailure, recordCall bool) *hubcore.HubError {
-	cleanMsg := e.Redact(cf.HubErr.Message, acc.ProxyURL, acc.Tokens.AccessToken, acc.Tokens.RefreshToken)
-	cleanReason := e.Redact(cf.StatusReason, acc.ProxyURL, acc.Tokens.AccessToken, acc.Tokens.RefreshToken)
-	cf.HubErr.Message = cleanMsg
-
-	switch {
-	case cf.HubErr.Code == hubcore.CodeVerificationRequired:
-		_ = e.accounts.RecordVerificationRequired(ctx, acc.ID, cf.VerifyURL, cleanReason, cleanMsg, recordCall)
-	case cf.HubErr.Code == hubcore.CodeAccountBanned:
-		_ = e.accounts.RecordAccountBanned(ctx, acc.ID, cf.BanCode, cf.AppealURL, cleanReason, cleanMsg, recordCall)
-	default:
-		if cf.NextStatus != "" {
-			_ = e.accounts.TransitionStatus(ctx, acc.ID, cf.NextStatus, cleanReason)
-		}
-		if recordCall {
-			callErr := cleanMsg
-			if cf.IsClientFault {
-				callErr = ""
-			}
-			_ = e.accounts.RecordCallOutcome(ctx, acc.ID, cf.HubErr.HTTPStatus, callErr, false)
-		}
+	if cf.NextStatus != "" && !e.isCurrent(acc) {
+		// The verdict is about the former credentials or proxy: another try with the present ones is due.
+		return e.toHubError(staleAccountError(acc.ID), "")
 	}
+	redact := func(s string) string {
+		return e.Redact(s, acc.ProxyURL, acc.Tokens.AccessToken, acc.Tokens.RefreshToken)
+	}
+	cf.HubErr.Message = clipString(redact(cf.HubErr.Message), 1024)
+	msg, reason := cf.HubErr.Message, clipString(redact(cf.StatusReason), 1024)
+
+	e.persist(ctx, acc, "failure", func(ctx context.Context) error {
+		switch cf.HubErr.Code {
+		case hubcore.CodeVerificationRequired:
+			defer e.InvalidatePeerCache()
+			return e.accounts.RecordVerificationRequired(ctx, acc.ID, cf.VerifyURL, reason, msg, recordCall)
+		case hubcore.CodeAccountBanned:
+			defer e.InvalidatePeerCache()
+			return e.accounts.RecordAccountBanned(ctx, acc.ID, cf.BanCode, cf.AppealURL, reason, msg, recordCall)
+		}
+		return e.recordOrdinaryFailure(ctx, acc.ID, cf, reason, recordCall)
+	})
 	return cf.HubErr
 }
 
-func isContextDone(ctx context.Context, err error) bool {
-	return ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+func (e *Engine) recordOrdinaryFailure(ctx context.Context, accountID int64, cf *ClassifiedFailure, reason string, recordCall bool) error {
+	var errs []error
+	if cf.NextStatus != "" {
+		errs = append(errs, e.accounts.TransitionStatus(ctx, accountID, cf.NextStatus, reason))
+	}
+	if recordCall {
+		callErr := cf.HubErr.Message
+		if cf.IsClientFault {
+			callErr = ""
+		}
+		errs = append(errs, e.accounts.RecordCallOutcome(ctx, accountID, cf.HubErr.HTTPStatus, callErr, false))
+	}
+	return errors.Join(errs...)
+}
+
+// clientWriteError marks a failure to pass an answer on to the caller.
+type clientWriteError struct{ err error }
+
+func (e *clientWriteError) Error() string { return "write to client: " + e.err.Error() }
+func (e *clientWriteError) Unwrap() error { return e.err }
+
+// abandonedCall answers a call that ended because of its caller: gone (499) or out of time (504). It returns nil for
+// every other failure. Neither is recorded, since the account did nothing wrong.
+func abandonedCall(ctx context.Context, err error) *hubcore.HubError {
+	var we *clientWriteError
+	switch {
+	case errors.As(err, &we) || errors.Is(ctx.Err(), context.Canceled):
+		return &hubcore.HubError{HTTPStatus: 499, Type: hubcore.TypeInvalidRequest, Code: hubcore.CodeInvalidRequest, Message: "Client canceled request / 客户端已取消请求"}
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return &hubcore.HubError{HTTPStatus: http.StatusGatewayTimeout, Type: hubcore.TypeUpstream, Code: hubcore.CodeUpstreamUnavailable, Message: "Upstream call timed out / 上游调用超时"}
+	}
+	return nil
 }

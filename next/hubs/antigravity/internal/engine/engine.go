@@ -1,11 +1,15 @@
 package engine
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
@@ -34,6 +38,7 @@ type Config struct {
 	StateDir        string
 	AllowPrivate    bool
 	InitialSettings []byte
+	LazyQuotaDelay  time.Duration // before the quota query that follows a call; 0 picks 3 to 8 seconds
 	Logger          *slog.Logger
 }
 
@@ -47,7 +52,6 @@ type Engine struct {
 	refresher     *hubcore.TokenRefresher
 	redactor      *hubcore.Redactor
 	endpoints     Endpoints
-	defaultCLIBin string
 	stateDir      string
 	allowPrivate  bool
 	log           *slog.Logger
@@ -55,6 +59,13 @@ type Engine struct {
 	settingsMu        sync.RWMutex
 	settings          HubSettings
 	gzipDisabledHosts sync.Map
+	oauthTakeMu       sync.Mutex
+
+	generations  generations
+	peers        peerCache
+	refreshes    refreshBackend
+	lazyQuota    lazyQuota
+	autoDegraded atomic.Bool // upstream_engine=auto last had to do without agy
 }
 
 // New constructs and initializes an Engine with single-flight OAuth token refresh and validated settings.
@@ -84,16 +95,18 @@ func New(cfg Config) (*Engine, error) {
 		sealer:        cfg.SessionSealer,
 		redactor:      red,
 		endpoints:     cfg.Endpoints,
-		defaultCLIBin: cfg.CLIBin,
 		stateDir:      cfg.StateDir,
 		allowPrivate:  cfg.AllowPrivate,
 		log:           log,
 		settings:      baseSettings,
 	}
 
+	eng.refreshes.e = eng
+	eng.lazyQuota.init(cfg.LazyQuotaDelay)
+
 	ref, err := hubcore.NewTokenRefresher(hubcore.TokenRefresherConfig{
-		Backend: cfg.Accounts,
-		Refresh: eng.refreshCallback,
+		Backend: &eng.refreshes,
+		Refresh: eng.refreshes.refresh,
 		OnAccessLost: func(_ context.Context, accountID int64) {
 			if eng.acpPool != nil {
 				eng.acpPool.RemoveAccount(accountID, false)
@@ -105,30 +118,11 @@ func New(cfg Config) (*Engine, error) {
 	}
 	eng.refresher = ref
 
-	if len(cfg.InitialSettings) > 0 {
-		if err := eng.UpdateSettings(cfg.InitialSettings); err != nil {
-			log.Warn("engine: falling back to default settings after invalid persisted settings", "error", err.Error())
-		}
-	} else {
-		eng.syncACPPoolConfig(baseSettings)
+	// Falling back to the defaults would silently switch off require_proxy, so bad settings stop the start.
+	if err := eng.LoadPersistedSettings(cfg.InitialSettings); err != nil {
+		return nil, fmt.Errorf("engine: persisted settings are invalid: %w", err)
 	}
 	return eng, nil
-}
-
-func (e *Engine) refreshCallback(ctx context.Context, in hubcore.RefreshInput) (hubcore.RefreshOutput, error) {
-	toks, err := e.refreshGoogleToken(ctx, in.Account.ID, in.Account.ProxyURL, in.RefreshToken)
-	if err != nil {
-		return hubcore.RefreshOutput{}, err
-	}
-	newRT := ""
-	if toks.RefreshToken != "" && toks.RefreshToken != in.RefreshToken {
-		newRT = toks.RefreshToken
-	}
-	return hubcore.RefreshOutput{
-		AccessToken:     toks.AccessToken,
-		NewRefreshToken: newRT,
-		ExpiresAt:       toks.ExpiresAt,
-	}, nil
 }
 
 // Settings returns a thread-safe snapshot of the active HubSettings.
@@ -162,7 +156,28 @@ func (e *Engine) UpdateSettings(raw []byte) error {
 	e.settings = parsed
 	e.settingsMu.Unlock()
 	e.syncACPPoolConfig(parsed)
+	e.InvalidatePeerCache()
 	return nil
+}
+
+// LoadPersistedSettings applies the settings document of the database. Its agy_bin is what an earlier start was
+// given and gives way to this start's.
+func (e *Engine) LoadPersistedSettings(raw []byte) error {
+	var doc map[string]json.RawMessage
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return err
+		}
+	}
+	delete(doc, "agy_bin")
+	aligned, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if doc == nil {
+		aligned = nil
+	}
+	return e.UpdateSettings(aligned)
 }
 
 func (e *Engine) syncACPPoolConfig(s HubSettings) {
@@ -174,42 +189,6 @@ func (e *Engine) syncACPPoolConfig(s HubSettings) {
 		s.MaxActiveSessions,
 		s.SessionRecycleTurns,
 	)
-}
-
-// ResolveTransport determines whether to dispatch via "acp" or "utls" based on settings.UpstreamEngine.
-func (e *Engine) ResolveTransport(settings HubSettings) (string, *hubcore.HubError) {
-	switch settings.UpstreamEngine {
-	case "utls":
-		return "utls", nil
-	case "acp":
-		if e.acpPool == nil || !acp.BinaryAvailable(settings.AgyBin) {
-			return "", &hubcore.HubError{
-				HTTPStatus: http.StatusServiceUnavailable,
-				Type:       hubcore.TypeServer,
-				Code:       hubcore.CodeLocalBridgeUnavailable,
-				Message:    "Configured upstream_engine=acp, but agy CLI binary is unavailable / 已配置强制使用 acp 引擎，但未找到可执行的 agy 二进制",
-			}
-		}
-		return "acp", nil
-	default:
-		effBase := settings.UpstreamBaseURL
-		if e.endpoints.UpstreamBaseURL != "" {
-			effBase = e.endpoints.UpstreamBaseURL
-		}
-		if e.acpPool != nil && acp.BinaryAvailable(settings.AgyBin) && !IsLoopbackMockURL(effBase) {
-			return "acp", nil
-		}
-		return "utls", nil
-	}
-}
-
-// BridgeHealthy reports true unless upstream_engine is explicitly pinned to "acp" without an executable agy binary.
-func (e *Engine) BridgeHealthy() bool {
-	s := e.Settings()
-	if s.UpstreamEngine == "acp" {
-		return e.acpPool != nil && acp.BinaryAvailable(s.AgyBin)
-	}
-	return true
 }
 
 // ActiveSessionsCount returns the number of live ACP sessions across all accounts.
@@ -225,47 +204,15 @@ func (e *Engine) HasActiveSession(accountID int64) bool {
 	return e.acpPool != nil && e.acpPool.HasActiveWorker(accountID)
 }
 
-// OnAccountProxyChanged invalidates cached uTLS connections and restarts any live ACP worker for accountID.
-func (e *Engine) OnAccountProxyChanged(accountID int64) {
-	e.transport.InvalidateAccount(accountID)
-	if e.acpPool != nil {
-		e.acpPool.RemoveAccount(accountID, false)
-	}
-}
-
-// OnAccountCredentialsUpdated clears token rejection memory, stops any live ACP worker, and wipes stale disk tokens/logs/sessions.
-func (e *Engine) OnAccountCredentialsUpdated(accountID int64) {
-	if e.refresher != nil {
-		e.refresher.Forget(accountID)
-	}
-	if e.acpPool != nil {
-		e.acpPool.RemoveAccount(accountID, true)
-	}
-}
-
-// OnAccountDeleted stops ACP subprocesses, deletes the 0700 isolated account directory, and evicts transport/token state.
-func (e *Engine) OnAccountDeleted(accountID int64) {
-	if e.acpPool != nil {
-		e.acpPool.RemoveAccount(accountID, true)
-	}
-	e.transport.InvalidateAccount(accountID)
-	if e.refresher != nil {
-		e.refresher.Forget(accountID)
-	}
-}
-
-// Shutdown gracefully closes managed ACP workers and uTLS idle connections.
+// Shutdown waits for running token refreshes and quota queries to be written, then closes the ACP workers and
+// connections. What is still running when ctx ends is given up.
 func (e *Engine) Shutdown(ctx context.Context) error {
-	var firstErr error
+	e.lazyQuota.stop()
+	errs := []error{e.refreshes.running.close(ctx), e.lazyQuota.running.close(ctx)}
 	if e.acpPool != nil {
-		if err := e.acpPool.Close(ctx); err != nil {
-			firstErr = err
-		}
+		errs = append(errs, e.acpPool.Close(ctx))
 	}
-	if err := e.transport.Close(ctx); err != nil && firstErr == nil {
-		firstErr = err
-	}
-	return firstErr
+	return errors.Join(append(errs, e.transport.Close(ctx))...)
 }
 
 // Redact scrubs proxy credentials, Google 1//... & ya29.... tokens, explicit secrets, and Hub keys.

@@ -90,7 +90,7 @@ async function handleSave() {
           </el-select>
         </SettingRow>
         <SettingRow :label="t('settings.agyBin')" :description="t('settings.agyBinDesc')">
-          <el-input v-model.trim="form.agy_bin" class="cxh-mono" :aria-label="t('settings.agyBin')" />
+          <el-input :model-value="form.agy_bin" disabled class="cxh-mono" :aria-label="t('settings.agyBin')" />
         </SettingRow>
         <SettingRow :label="t('settings.baseUrl')" :description="t('settings.baseUrlDesc')">
           <el-input v-model.trim="form.upstream_base_url" class="cxh-mono" :aria-label="t('settings.baseUrl')" />
@@ -143,6 +143,9 @@ async function handleSave() {
         </SettingRow>
         <SettingRow :label="t('settings.blockTainted')" :description="t('settings.blockTaintedDesc')">
           <el-switch v-model="form.block_tainted_ip" :aria-label="t('settings.blockTainted')" />
+        </SettingRow>
+        <SettingRow :label="t('settings.blockShared')" :description="t('settings.blockSharedDesc')">
+          <el-switch v-model="form.block_shared_egress" :aria-label="t('settings.blockShared')" />
         </SettingRow>
         <SettingRow :label="t('settings.riskyHosts')" :description="t('settings.riskyHostsDesc')">
           <el-select

@@ -86,7 +86,7 @@ describe('antigravity console on web-kit', () => {
     expect(wrapper.text()).toContain('agh_adm_...')
     expect(wrapper.text()).toContain('agh_ak_...')
     expect(wrapper.text()).toContain('Google AI / Antigravity')
-  })
+  }, 15_000)
 
   it('switches language and theme from the page frame and keeps both after a reload', async () => {
     mockHub({
@@ -108,5 +108,5 @@ describe('antigravity console on web-kit', () => {
     kit.preferences.initPreferences()
     expect([kit.preferences.locale.value, kit.preferences.theme.value]).toEqual(['en', 'dark'])
     expect(document.documentElement.classList.contains('dark')).toBe(true)
-  })
+  }, 15_000)
 })

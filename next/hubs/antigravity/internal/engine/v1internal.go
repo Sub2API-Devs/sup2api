@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -18,6 +17,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 const gzipMaxBodyBytes = 128 * 1024 * 1024
@@ -35,6 +35,11 @@ var (
 		"1.5.31": "1044120412",
 		"1.5.32": "1045645575",
 		"1.6.0":  "1046865824",
+		"1.6.1":  "1048171266",
+		"1.6.2":  "1050352594",
+		"1.6.3":  "1050865876",
+		"1.6.4":  "1051926885",
+		"1.6.5":  "1054234221",
 	}
 
 	devicePlatforms = [][2]string{
@@ -81,15 +86,24 @@ func accountOSArch(accountID int64) (string, string) {
 	return devicePlatforms[idx][0], devicePlatforms[idx][1]
 }
 
-// WrapV1Internal wraps a normalized Gemini request into the Cloud Code v1internal envelope.
-func WrapV1Internal(projectID, model string, innerReq map[string]any) map[string]any {
-	return map[string]any{
-		"project":     projectID,
-		"requestId":   "agent/" + uuid.NewString(),
-		"userAgent":   "antigravity",
-		"requestType": "agent",
-		"model":       strings.TrimPrefix(strings.TrimSpace(model), "models/"),
-		"request":     innerReq,
+// v1Envelope is the body of a v1internal generation call, its fields in the order Antigravity writes them.
+type v1Envelope struct {
+	Project     string         `json:"project"`
+	RequestID   string         `json:"requestId"`
+	UserAgent   string         `json:"userAgent"`
+	RequestType string         `json:"requestType"`
+	Model       string         `json:"model"`
+	Request     map[string]any `json:"request"`
+}
+
+func wrapV1Internal(projectID, model string, innerReq map[string]any) v1Envelope {
+	return v1Envelope{
+		Project:     projectID,
+		RequestID:   "agent/" + uuid.NewString(),
+		UserAgent:   "antigravity",
+		RequestType: "agent",
+		Model:       strings.TrimPrefix(strings.TrimSpace(model), "models/"),
+		Request:     innerReq,
 	}
 }
 
@@ -104,7 +118,8 @@ func (e *Engine) resolveEffectiveProject(accProject string, settings HubSettings
 }
 
 func (e *Engine) ensureAccessToken(ctx context.Context, acc AccountRecord) (string, error) {
-	if e.refresher != nil && acc.ID > 0 {
+	// After a change the stored tokens belong to other credentials than the rest of acc.
+	if acc.ID > 0 && e.isCurrent(acc) {
 		tok, err := e.refresher.EnsureValid(ctx, acc.ID)
 		if err != nil {
 			return "", err
@@ -135,15 +150,28 @@ func (e *Engine) doV1InternalWithAuth(
 	if sendErr != nil {
 		return nil, sendErr
 	}
-	if resp.StatusCode != http.StatusUnauthorized || e.refresher == nil || acc.ID <= 0 {
+	if resp.StatusCode != http.StatusUnauthorized || acc.ID <= 0 {
 		return resp, nil
 	}
 	_ = resp.Body.Close()
-	recovered, recErr := e.refresher.Recover(ctx, acc.ID, accessToken)
+	recovered, recErr := e.recoverTokens(ctx, acc, accessToken)
 	if recErr != nil {
 		return nil, recErr
 	}
 	return e.postV1InternalOnce(ctx, acc, recovered.AccessToken, action, rawBody, stream)
+}
+
+// recoverTokens refreshes acc after the upstream refused accessToken. It never hands acc the tokens of an account that
+// changed meanwhile: they would go out through the former proxy.
+func (e *Engine) recoverTokens(ctx context.Context, acc AccountRecord, accessToken string) (hubcore.TokenState, error) {
+	if !e.isCurrent(acc) {
+		return hubcore.TokenState{}, staleAccountError(acc.ID)
+	}
+	next, err := e.refresher.Recover(ctx, acc.ID, accessToken)
+	if err == nil && !e.isCurrent(acc) {
+		err = staleAccountError(acc.ID)
+	}
+	return next, err
 }
 
 func (e *Engine) postV1InternalOnce(
@@ -154,7 +182,7 @@ func (e *Engine) postV1InternalOnce(
 	stream bool,
 ) (*http.Response, error) {
 	settings := e.Settings()
-	baseURL := strings.TrimRight(cmp.Or(strings.TrimSpace(e.endpoints.UpstreamBaseURL), settings.UpstreamBaseURL, DefaultUpstreamBaseURL), "/")
+	baseURL := strings.TrimRight(cmp.Or(strings.TrimSpace(settings.UpstreamBaseURL), DefaultUpstreamBaseURL), "/")
 	targetURL := baseURL + "/v1internal:" + action
 	if stream {
 		targetURL += "?alt=sse"
@@ -230,18 +258,6 @@ func (e *Engine) maybeGzipBody(rawBody []byte, action, hostKey string, minBytes 
 		return rawBody, false
 	}
 	return buf.Bytes(), true
-}
-
-func readResponseBodyMaybeGzip(resp *http.Response, maxBytes int64) ([]byte, error) {
-	var reader io.Reader = resp.Body
-	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
-		gr, err := gzip.NewReader(resp.Body)
-		if err == nil {
-			defer gr.Close()
-			reader = gr
-		}
-	}
-	return io.ReadAll(io.LimitReader(reader, maxBytes))
 }
 
 func extractHostKey(rawURL string) string {

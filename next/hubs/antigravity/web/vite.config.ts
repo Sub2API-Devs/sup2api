@@ -18,7 +18,7 @@ export default defineConfig({
     dedupe: ['vue', 'vue-router', 'element-plus', '@element-plus/icons-vue']
   },
   server: {
-    port: 5176,
+    port: 5177,
     // Regular expressions, so that '/v1' does not also claim '/v1beta' or page paths starting alike.
     proxy: {
       '^/api/': HUB,

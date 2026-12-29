@@ -179,6 +179,7 @@ export interface HubSettings {
   block_datacenter_asn: boolean
   block_same_subnet24: boolean
   block_tainted_ip: boolean
+  block_shared_egress: boolean
   high_risk_proxy_hosts: string[]
   egress_check_url: string
   quota_gate_enabled: boolean

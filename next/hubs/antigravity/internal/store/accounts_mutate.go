@@ -3,46 +3,43 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 )
 
-// PatchAccount updates mutable account fields (name, proxy) and clears persisted egress_json when proxy changes.
+// PatchAccount updates mutable account fields (name, proxy) and replaces egress_json when the proxy changes.
 func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) (*AccountView, bool, error) {
 	if id <= 0 {
 		return nil, false, ErrNotFound
 	}
-	var existing Account
-	if err := s.db.WithContext(ctx).Where("id = ?", id).First(&existing).Error; err != nil {
-		if gormpg.IsNoRows(err) {
-			return nil, false, ErrNotFound
+	var proxyChanged bool
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		existing, err := lockAccountTx(tx, id)
+		if err != nil {
+			return err
 		}
-		return nil, false, fmt.Errorf("store: load account %d: %w", id, err)
-	}
-
-	updates := map[string]any{"updated_at": time.Now().UTC()}
-	if patch.Name != nil {
-		updates["name"] = strings.TrimSpace(*patch.Name)
-	}
-	proxyChanged, err := s.applyProxyPatch(id, existing.ProxyEnc, updates, patch.ProxyURL)
+		updates := map[string]any{"updated_at": time.Now().UTC()}
+		if patch.Name != nil {
+			updates["name"] = strings.TrimSpace(*patch.Name)
+		}
+		if proxyChanged, err = s.applyProxyPatch(id, existing.ProxyEnc, updates, patch.ProxyURL); err != nil {
+			return err
+		}
+		if proxyChanged {
+			updates["egress_json"] = normalizeJSONObjectString(patch.EgressJSON)
+		}
+		if err := tx.Model(&Account{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return fmt.Errorf("store: patch account %d: %w", id, err)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, false, err
-	}
-	if proxyChanged {
-		updates["egress_json"] = "{}"
-	}
-
-	res := s.db.WithContext(ctx).Model(&Account{}).Where("id = ?", id).Updates(updates)
-	if res.Error != nil {
-		return nil, false, fmt.Errorf("store: patch account %d: %w", id, res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return nil, false, ErrNotFound
 	}
 	view, err := s.GetAccountViewByID(ctx, id)
 	return view, proxyChanged, err
@@ -71,27 +68,6 @@ func (s *Store) applyProxyPatch(accountID int64, prevEnc []byte, updates map[str
 	updates["proxy_enc"] = enc
 	updates["proxy_display"] = masked
 	return prevRaw != norm, nil
-}
-
-// UpdateAccountTokens persists refreshed OAuth tokens and any discovered profile metadata.
-func (s *Store) UpdateAccountTokens(ctx context.Context, id int64, tok TokenPayload, profile *AccountProfilePatch) error {
-	if id <= 0 {
-		return ErrNotFound
-	}
-	if strings.TrimSpace(tok.AccessToken) == "" && strings.TrimSpace(tok.RefreshToken) == "" {
-		return fmt.Errorf("%w: token payload is empty", ErrInvalidInput)
-	}
-	enc, err := s.encryptAccountTokens(id, tok)
-	if err != nil {
-		return err
-	}
-	updates := map[string]any{
-		"credentials_enc":  enc,
-		"token_expires_at": tokenExpiryTime(tok.ExpiresAt),
-		"updated_at":       time.Now().UTC(),
-	}
-	applyProfilePatchMap(updates, profile)
-	return s.execAccountUpdates(ctx, id, updates)
 }
 
 // RecordVerificationRequired persists verification_required state and https:// verify_url on an account.
@@ -125,6 +101,8 @@ func (s *Store) RecordAccountBanned(ctx context.Context, id int64, banCode, appe
 }
 
 // ClearAccountIssuesAndActivate clears verify_url, appeal_url, ban_code, and last_error, restoring active status.
+// It is for proof that the account works again (a probe, a new authorization). A ban disproved this way also frees
+// the exits remembered for it.
 func (s *Store) ClearAccountIssuesAndActivate(ctx context.Context, id int64, profile *AccountProfilePatch, recordCall bool) error {
 	now := time.Now().UTC()
 	updates := map[string]any{
@@ -137,12 +115,43 @@ func (s *Store) ClearAccountIssuesAndActivate(ctx context.Context, id int64, pro
 		"last_error_at": nil,
 		"updated_at":    now,
 	}
-	if recordCall {
-		updates["total_requests"] = gorm.Expr("total_requests + 1")
-		updates["last_used_at"] = now
-	}
+	applyCallErrorUpdates(updates, "", recordCall, now)
 	applyProfilePatchMap(updates, profile)
-	return s.execAccountUpdates(ctx, id, updates)
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		acc, err := lockAccountTx(tx, id)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(acc.BanCode) != "" {
+			if err := tx.Where("source_account_id = ?", id).Delete(&TaintedEgress{}).Error; err != nil {
+				return fmt.Errorf("store: free exits of account %d: %w", id, err)
+			}
+		}
+		if err := tx.Model(&Account{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return fmt.Errorf("store: activate account %d: %w", id, err)
+		}
+		return nil
+	})
+}
+
+// RecordDataPlaneSuccess counts a completed generation call and makes the account active, unless it is banned or
+// waiting for verification: a call that started earlier must not undo what a parallel one has just found.
+func (s *Store) RecordDataPlaneSuccess(ctx context.Context, id int64) error {
+	now := time.Now().UTC()
+	counted := map[string]any{"updated_at": now}
+	applyCallErrorUpdates(counted, "", true, now)
+	healthy := maps.Clone(counted)
+	maps.Copy(healthy, map[string]any{"status": StatusActive, "status_reason": "", "last_error": "", "last_error_at": nil})
+	res := s.db.WithContext(ctx).Model(&Account{}).
+		Where("id = ? AND ban_code = ? AND verify_url = ? AND status_reason NOT LIKE ?", id, "", "", "verification_required%").
+		Updates(healthy)
+	if res.Error != nil {
+		return fmt.Errorf("store: record success of account %d: %w", id, res.Error)
+	}
+	if res.RowsAffected > 0 {
+		return nil
+	}
+	return s.execAccountUpdates(ctx, id, counted)
 }
 
 // UpdateAccountQuotaJSON updates quota_json, weekly_reset_unix, and optional discovered profile fields.

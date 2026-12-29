@@ -65,7 +65,7 @@ describe('AccountsView', () => {
   it('shows plan, project, quota left and exit of a healthy account', async () => {
     mockHub(list(accountDto()))
     const text = (await mountView()).getComponent(AccountsTable).text()
-    for (const part of ['acc-1', 'user@example.com', 'Google AI Ultra', 'cloud-comp-123', '正常', '87.5%', '70%', 'gemini-4-carbon-high', '3%', '198.51.100.25', 'US · California · Los Angeles', '原生住宅 ISP · 低风险', '198.51.100.0/24']) {
+    for (const part of ['acc-1', 'user@example.com', 'Google AI Ultra', 'cloud-comp-123', '正常', '剩余 87.5%', '剩余 70%', 'gemini-4-carbon-high', '剩余 3%', '198.51.100.25', 'US · California · Los Angeles', '原生住宅 ISP · 低风险', '198.51.100.0/24']) {
       expect(text).toContain(part)
     }
     for (const part of ['待二次验证', '已封禁', '同 /24', '同家庭组']) expect(text).not.toContain(part)
@@ -193,6 +193,21 @@ describe('AccountsView', () => {
     await flushPromises()
     expect(reads(calls).at(-1)?.query).toMatchObject({ status: 'banned' })
     expect(wrapper.text()).toContain('没有符合条件的账号')
+  })
+
+  it('does not filter by a search that is still being typed', async () => {
+    const calls = mockHub(list())
+    const wrapper = await mountView()
+    await byId(wrapper, 'input-search').setValue('half a na')
+    await byId(wrapper, 'btn-refresh').trigger('click')
+    wrapper.findAllComponents(ElSelect)[0].vm.$emit('change', '')
+    await flushPromises()
+    expect(reads(calls)).toHaveLength(3)
+    for (const call of reads(calls)) expect(call.query).not.toHaveProperty('search')
+    expect(wrapper.text()).not.toContain('没有符合条件的账号')
+    await byId(wrapper, 'input-search').trigger('keyup.enter')
+    await flushPromises()
+    expect(reads(calls).at(-1)?.query).toMatchObject({ search: 'half a na', page: '1' })
   })
 
   it('does not call a failed load an empty list', async () => {
