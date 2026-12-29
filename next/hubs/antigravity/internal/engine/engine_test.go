@@ -228,13 +228,68 @@ func TestCodeBlockProtectedSanitizationAndStreamIdentityStripper(t *testing.T) {
 
 func TestParseAndValidateSettingsIgnoresUnknownFields(t *testing.T) {
 	base := engine.DefaultSettings("", "")
-	parsed, _, err := engine.ParseAndValidateSettings(base, []byte(`{"utls_profile":"chrome","unknown_future_ui_field":123}`), false)
+	if base.SessionIdleTimeoutSec != 900 || base.SessionRecycleTurns != 250 || base.MaxActiveSessions != 0 || base.GzipRequestMinBytes != 0 || base.MinRemainingFraction != 0 {
+		t.Fatalf("unexpected DefaultSettings defaults: %+v", base)
+	}
+
+	// Explicit 0s on session_idle_timeout_sec, session_recycle_turns, max_active_sessions, gzip_request_min_bytes,
+	// and min_remaining_fraction must be preserved verbatim (0 = unlimited / disabled), and unknown fields ignored.
+	parsed, _, err := engine.ParseAndValidateSettings(base, []byte(`{
+		"utls_profile":"chrome",
+		"gzip_request_min_bytes":0,
+		"max_active_sessions":0,
+		"session_idle_timeout_sec":0,
+		"session_recycle_turns":0,
+		"min_remaining_fraction":0,
+		"unknown_future_ui_field":123
+	}`), false)
 	if err != nil {
-		t.Fatalf("ParseAndValidateSettings failed on unknown field: %v", err)
+		t.Fatalf("ParseAndValidateSettings failed on explicit zeros & unknown field: %v", err)
 	}
-	if parsed.UTLSProfile != "chrome" {
-		t.Fatalf("expected utls_profile=chrome, got %q", parsed.UTLSProfile)
+	if parsed.UTLSProfile != "chrome" || parsed.SessionIdleTimeoutSec != 0 || parsed.SessionRecycleTurns != 0 || parsed.MaxActiveSessions != 0 || parsed.GzipRequestMinBytes != 0 {
+		t.Fatalf("expected explicit 0 values preserved, got %+v", parsed)
 	}
+
+	// Upper/lower boundary successes: 128MiB gzip, 10000 max_active_sessions, 60..86400 idle, 20..100000 turns, 1.0 min_remaining_fraction.
+	edgeOK, _, err := engine.ParseAndValidateSettings(base, []byte(`{
+		"gzip_request_min_bytes":134217728,
+		"max_active_sessions":10000,
+		"session_idle_timeout_sec":60,
+		"session_recycle_turns":20,
+		"min_remaining_fraction":1
+	}`), false)
+	if err != nil || edgeOK.GzipRequestMinBytes != 134217728 || edgeOK.MaxActiveSessions != 10000 || edgeOK.SessionIdleTimeoutSec != 60 || edgeOK.SessionRecycleTurns != 20 || edgeOK.MinRemainingFraction != 1 {
+		t.Fatalf("boundary valid values rejected: err=%v parsed=%+v", err, edgeOK)
+	}
+	edgeHighOK, _, err := engine.ParseAndValidateSettings(base, []byte(`{
+		"session_idle_timeout_sec":86400,
+		"session_recycle_turns":100000
+	}`), false)
+	if err != nil || edgeHighOK.SessionIdleTimeoutSec != 86400 || edgeHighOK.SessionRecycleTurns != 100000 {
+		t.Fatalf("upper boundary valid values rejected: err=%v parsed=%+v", err, edgeHighOK)
+	}
+
+	// Out-of-range values must fail validation cleanly.
+	invalidPayloads := []string{
+		`{"gzip_request_min_bytes":-1}`,
+		`{"gzip_request_min_bytes":134217729}`,
+		`{"max_active_sessions":-1}`,
+		`{"max_active_sessions":10001}`,
+		`{"session_idle_timeout_sec":59}`,
+		`{"session_idle_timeout_sec":86401}`,
+		`{"session_idle_timeout_sec":-1}`,
+		`{"session_recycle_turns":19}`,
+		`{"session_recycle_turns":100001}`,
+		`{"session_recycle_turns":-1}`,
+		`{"min_remaining_fraction":-0.01}`,
+		`{"min_remaining_fraction":1.01}`,
+	}
+	for _, bad := range invalidPayloads {
+		if _, _, bErr := engine.ParseAndValidateSettings(base, []byte(bad), false); bErr == nil {
+			t.Fatalf("expected validation error for out-of-range payload %s", bad)
+		}
+	}
+
 	var m map[string]any
 	b, _ := json.Marshal(parsed)
 	_ = json.Unmarshal(b, &m)

@@ -146,14 +146,14 @@ func (e *Engine) Settings() HubSettings {
 
 // ValidateSettings validates and normalizes raw JSON onto current settings while ignoring unknown JSON fields.
 func (e *Engine) ValidateSettings(raw []byte) ([]byte, error) {
-	base := DefaultSettings(e.defaultCLIBin, e.endpoints.UpstreamBaseURL)
+	base := e.Settings()
 	_, canonical, err := ParseAndValidateSettings(base, raw, e.allowPrivate)
 	return canonical, err
 }
 
 // UpdateSettings atomically applies raw JSON settings and reconfigures the ACP worker pool.
 func (e *Engine) UpdateSettings(raw []byte) error {
-	base := DefaultSettings(e.defaultCLIBin, e.endpoints.UpstreamBaseURL)
+	base := e.Settings()
 	parsed, _, err := ParseAndValidateSettings(base, raw, e.allowPrivate)
 	if err != nil {
 		return err

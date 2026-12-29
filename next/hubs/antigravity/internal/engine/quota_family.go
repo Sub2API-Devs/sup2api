@@ -167,13 +167,17 @@ func resolveAccountWeeklyUnix(stored int64, q *QuotaDTO) int64 {
 	return 0
 }
 
+func isQuotaExhausted(usedPercent, minRem float64) bool {
+	rem := math.Round((100.0-usedPercent)*10) / 1000.0
+	return usedPercent >= 100.0 || rem <= minRem
+}
+
 func checkSharedFamilyWeeklyExhausted(resetUnix int64, idx *WeeklyQuotaIndex, minRem float64, now time.Time) *hubcore.HubError {
 	if idx == nil || resetUnix <= now.Unix() {
 		return nil
 	}
 	for _, peer := range idx.bySecond[resetUnix] {
-		rem := (100.0 - peer.weeklyUsed) / 100.0
-		if peer.weeklyUsed >= 100.0 || (minRem > 0 && rem <= minRem) {
+		if isQuotaExhausted(peer.weeklyUsed, minRem) {
 			ra := max(int(resetUnix-now.Unix()), 60)
 			return &hubcore.HubError{
 				HTTPStatus:    http.StatusTooManyRequests,
@@ -196,8 +200,7 @@ func checkAccountLocalQuota(q *QuotaDTO, model, echoModel string, minRem float64
 		if err != nil || !rt.After(now) {
 			continue
 		}
-		rem := (100.0 - w.UsedPercent) / 100.0
-		if w.UsedPercent >= 100.0 || (minRem > 0 && rem <= minRem) {
+		if isQuotaExhausted(w.UsedPercent, minRem) {
 			return &hubcore.HubError{
 				HTTPStatus:    http.StatusTooManyRequests,
 				RetryAfterSec: max(int(math.Ceil(rt.Sub(now).Seconds())), 60),
@@ -216,8 +219,7 @@ func checkAccountLocalQuota(q *QuotaDTO, model, echoModel string, minRem float64
 		if err != nil || !rt.After(now) {
 			continue
 		}
-		rem := (100.0 - m.UsedPercent) / 100.0
-		if m.UsedPercent >= 100.0 || (minRem > 0 && rem <= minRem) {
+		if isQuotaExhausted(m.UsedPercent, minRem) {
 			ra := max(int(math.Ceil(rt.Sub(now).Seconds())), 60)
 			return hubcore.NewModelQuotaExhaustedError(echoModel, "Model quota bucket exhausted / 当前模型配额桶已耗尽", ra)
 		}

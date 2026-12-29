@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"strings"
 
@@ -18,6 +19,13 @@ const (
 	DefaultFallbackProjectID = "bamboo-precept-lgxtn"
 	DefaultEgressCheckURL    = "https://ipinfo.io/json"
 	DefaultClientVersion     = "1.6.0"
+
+	MaxGzipRequestMinBytes   = 128 * 1024 * 1024
+	MaxActiveSessionsLimit   = 10000
+	MinSessionIdleTimeoutSec = 60
+	MaxSessionIdleTimeoutSec = 86400
+	MinSessionRecycleTurns   = 20
+	MaxSessionRecycleTurns   = 100000
 )
 
 var defaultHighRiskProxyHosts = []string{
@@ -159,16 +167,19 @@ func normalizeSettings(s HubSettings, allowPrivate bool) (HubSettings, error) {
 	s.FallbackProjectID = strings.TrimSpace(s.FallbackProjectID)
 	s.ClientVersion = cmp.Or(strings.TrimSpace(s.ClientVersion), DefaultClientVersion)
 
-	if s.SessionIdleTimeoutSec < 0 || s.MaxActiveSessions < 0 || s.SessionRecycleTurns < 0 || s.GzipRequestMinBytes < 0 {
-		return s, fmt.Errorf("numeric thresholds must be non-negative / 数值配置项不能为负数")
+	if s.GzipRequestMinBytes < 0 || s.GzipRequestMinBytes > MaxGzipRequestMinBytes {
+		return s, fmt.Errorf("gzip_request_min_bytes must be between 0 and %d (128MiB) / gzip_request_min_bytes 必须在 0 到 %d（128MiB）之间", MaxGzipRequestMinBytes, MaxGzipRequestMinBytes)
 	}
-	if s.SessionIdleTimeoutSec == 0 {
-		s.SessionIdleTimeoutSec = 900
+	if s.MaxActiveSessions < 0 || s.MaxActiveSessions > MaxActiveSessionsLimit {
+		return s, fmt.Errorf("max_active_sessions must be between 0 and %d / max_active_sessions 必须在 0 到 %d 之间", MaxActiveSessionsLimit, MaxActiveSessionsLimit)
 	}
-	if s.SessionRecycleTurns == 0 {
-		s.SessionRecycleTurns = 250
+	if s.SessionIdleTimeoutSec != 0 && (s.SessionIdleTimeoutSec < MinSessionIdleTimeoutSec || s.SessionIdleTimeoutSec > MaxSessionIdleTimeoutSec) {
+		return s, fmt.Errorf("session_idle_timeout_sec must be 0 or between %d and %d / session_idle_timeout_sec 必须为 0 或在 %d 到 %d 之间", MinSessionIdleTimeoutSec, MaxSessionIdleTimeoutSec, MinSessionIdleTimeoutSec, MaxSessionIdleTimeoutSec)
 	}
-	if s.MinRemainingFraction < 0 || s.MinRemainingFraction > 1 {
+	if s.SessionRecycleTurns != 0 && (s.SessionRecycleTurns < MinSessionRecycleTurns || s.SessionRecycleTurns > MaxSessionRecycleTurns) {
+		return s, fmt.Errorf("session_recycle_turns must be 0 or between %d and %d / session_recycle_turns 必须为 0 或在 %d 到 %d 之间", MinSessionRecycleTurns, MaxSessionRecycleTurns, MinSessionRecycleTurns, MaxSessionRecycleTurns)
+	}
+	if math.IsNaN(s.MinRemainingFraction) || math.IsInf(s.MinRemainingFraction, 0) || s.MinRemainingFraction < 0 || s.MinRemainingFraction > 1 {
 		return s, fmt.Errorf("min_remaining_fraction must be between 0 and 1 / 最小剩余配额比例必须在 0 到 1 之间")
 	}
 	s.HighRiskProxyHosts = cleanHostList(s.HighRiskProxyHosts)

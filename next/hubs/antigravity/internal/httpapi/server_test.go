@@ -373,10 +373,19 @@ func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
 		"upstream_base_url":"`+env.upstream.srv.URL+`",
 		"egress_check_url":"`+env.upstream.srv.URL+`/ipinfo",
 		"utls_profile":"chrome",
+		"gzip_request_min_bytes":0,
+		"max_active_sessions":0,
+		"session_idle_timeout_sec":0,
+		"session_recycle_turns":0,
+		"min_remaining_fraction":0,
 		"unknown_frontend_field":"ignored_safely"
 	}`)
-	if st != http.StatusOK || !strings.Contains(string(raw), `"utls_profile":"chrome"`) {
-		t.Fatalf("PUT /settings failed: %d %s", st, raw)
+	if st != http.StatusOK || !strings.Contains(string(raw), `"utls_profile":"chrome"`) || !strings.Contains(string(raw), `"session_idle_timeout_sec":0`) || !strings.Contains(string(raw), `"session_recycle_turns":0`) {
+		t.Fatalf("PUT /settings failed to preserve explicit zeros: %d %s", st, raw)
+	}
+	stBad, _, _ := doJSON(t, http.MethodPut, env.srv.URL+"/api/v1/settings", sessTok, nil, `{"session_idle_timeout_sec":30}`)
+	if stBad != http.StatusBadRequest {
+		t.Fatalf("expected 400 on out-of-range session_idle_timeout_sec=30, got %d", stBad)
 	}
 
 	// 3. Google OAuth PKCE start + exchange

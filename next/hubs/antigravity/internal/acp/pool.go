@@ -107,16 +107,12 @@ func (p *Pool) reapLoop(interval time.Duration) {
 	}
 }
 
-// Configure dynamically updates pool limits from HubSettings and enforces max_active_sessions on idle workers.
+// Configure dynamically updates pool limits from HubSettings (0 disables idle reaping, capacity cap, or turn recycling).
 func (p *Pool) Configure(idleTimeout time.Duration, maxActive, recycleTurns int) {
 	p.mu.Lock()
-	if idleTimeout > 0 {
-		p.idleTimeout = idleTimeout
-	}
+	p.idleTimeout = max(idleTimeout, 0)
 	p.maxActive = max(maxActive, 0)
-	if recycleTurns > 0 {
-		p.recycleTurns = recycleTurns
-	}
+	p.recycleTurns = max(recycleTurns, 0)
 	limit := p.maxActive
 	p.mu.Unlock()
 
