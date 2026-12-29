@@ -54,8 +54,13 @@ fn apply_pool_ttl(target: &mut Duration, raw: Option<&str>) {
 impl SessionPoolConfig {
     /// Reads pool settings from internal bridge headers (always popped before
     /// sending upstream), falling back to environment variables and defaults.
-    pub fn take_from_headers(header_map: &mut HeaderMap) -> Self {
+    /// A bridge caller that does not ask for a pool has resolved the conversation and
+    /// session IDs itself, so they must be sent as they are.
+    pub fn take_from_headers(header_map: &mut HeaderMap, from_bridge: bool) -> Self {
         let mut cfg = Self::from_env();
+        if from_bridge {
+            cfg.pool_size = 0;
+        }
         let size_hdr = pop_header_str(header_map, POOL_SIZE_HEADER);
         let ttl_hdr = pop_header_str(header_map, POOL_TTL_MINUTES_HEADER);
         apply_pool_size(&mut cfg.pool_size, size_hdr.as_deref());
@@ -291,9 +296,23 @@ mod tests {
         let mut hdrs = HeaderMap::new();
         hdrs.insert(POOL_SIZE_HEADER, HeaderValue::from_static("4"));
         hdrs.insert(POOL_TTL_MINUTES_HEADER, HeaderValue::from_static("240"));
-        let parsed = SessionPoolConfig::take_from_headers(&mut hdrs);
+        let parsed = SessionPoolConfig::take_from_headers(&mut hdrs, true);
         assert_eq!(parsed, def);
         assert!(hdrs.is_empty(), "internal pool headers must be stripped");
+        for (size, from_bridge, want) in [
+            (None, false, 4),
+            (None, true, 0),
+            (Some("0"), false, 0),
+            (Some("0"), true, 0),
+            (Some("nonsense"), true, 0),
+        ] {
+            let mut hdrs = HeaderMap::new();
+            if let Some(size) = size {
+                hdrs.insert(POOL_SIZE_HEADER, HeaderValue::from_static(size));
+            }
+            let cfg = SessionPoolConfig::take_from_headers(&mut hdrs, from_bridge);
+            assert_eq!(cfg.pool_size, want, "size {size:?}, bridge {from_bridge}");
+        }
 
         let cfg = SessionPoolConfig {
             pool_size: 4,

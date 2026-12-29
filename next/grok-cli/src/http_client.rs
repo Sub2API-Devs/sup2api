@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use tokio::net::lookup_host;
 use url::Url;
 
 use crate::cookies::{resolve_account_scope, GrokCookieStore};
+use crate::header_order::finalize_outbound_headers;
 use crate::session_pool::{is_grok_sampling_endpoint, SessionPool, SessionPoolConfig};
 use crate::tls::{
     cached_extra_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_public_ip,
@@ -21,6 +23,9 @@ use crate::zstd_frame::encode_zstd_frame;
 
 const MAX_POOLED_CLIENTS: usize = 512;
 const ZSTD_MIN_BYTES: usize = 64 * 1024;
+const ZSTD_LEVEL: i32 = 3;
+/// 2 MiB, the largest window `cli-chat-proxy.grok.com` decodes.
+const ZSTD_WINDOW_LOG: u32 = 21;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HttpVersionMode {
@@ -389,7 +394,7 @@ impl GrokHttpPool {
         }
 
         // Internal bridge-only session-pool config headers; always popped before sending upstream.
-        let pool_cfg = SessionPoolConfig::take_from_headers(&mut header_map);
+        let pool_cfg = SessionPoolConfig::take_from_headers(&mut header_map, spec.from_bridge);
         if !spec.ephemeral
             && method == Method::POST
             && pool_cfg.pool_size > 0
@@ -408,10 +413,11 @@ impl GrokHttpPool {
             &body,
         ) {
             header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-            Bytes::from(encode_zstd_frame(&body))
+            Bytes::from(compress_zstd(&body))
         } else {
             body
         };
+        let header_map = finalize_outbound_headers(header_map, spec.from_bridge);
 
         let extra_ca = cached_extra_ca();
         let http_mode = if spec.force_http1 {
@@ -448,6 +454,18 @@ impl GrokHttpPool {
         }
         Ok(resp)
     }
+}
+
+/// Compresses like `request_compression.rs` of `xai-org/grok-build`. The raw-block encoder
+/// only steps in when libzstd fails.
+fn compress_zstd(body: &[u8]) -> Vec<u8> {
+    let compress = || -> std::io::Result<Vec<u8>> {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+        encoder.window_log(ZSTD_WINDOW_LOG)?;
+        encoder.write_all(body)?;
+        encoder.finish()
+    };
+    compress().unwrap_or_else(|_| encode_zstd_frame(body))
 }
 
 fn is_json_content_type(headers: &HeaderMap) -> bool {
@@ -593,6 +611,84 @@ mod tests {
             &multipart_hdr,
             &big
         ));
+    }
+
+    #[test]
+    fn compressed_bodies_are_small_and_need_at_most_a_2_mib_window() {
+        // Larger than the window and highly repetitive.
+        let body = br#"{"role":"user","content":"hello grok"},"#.repeat(100_000);
+        let packed = compress_zstd(&body);
+        assert!(packed.len() < body.len() / 100, "{} bytes", packed.len());
+        let mut decoder = zstd::stream::read::Decoder::new(&packed[..]).unwrap();
+        decoder.window_log_max(ZSTD_WINDOW_LOG).unwrap();
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut decoder, &mut out).unwrap();
+        assert!(out == body);
+    }
+
+    #[tokio::test]
+    async fn only_large_json_bodies_are_compressed_on_the_wire() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 16384];
+                let (head, body_at) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    assert!(n > 0);
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break (String::from_utf8(buf[..i].to_vec()).unwrap(), i + 4);
+                    }
+                };
+                let length: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                while buf.len() < body_at + length {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    assert!(n > 0);
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+                seen.push((head, buf[body_at..].to_vec()));
+            }
+            seen
+        });
+
+        let pool = GrokHttpPool::new(Arc::new(GrokCookieStore::new()));
+        let large = format!(r#"{{"input":"{}"}}"#, "grok ".repeat(ZSTD_MIN_BYTES)).into_bytes();
+        let small = br#"{"input":"hi"}"#.to_vec();
+        for body in [&large, &small] {
+            let spec = HttpRequestSpec {
+                method: "POST".to_string(),
+                url: format!("http://{addr}/v1/responses"),
+                headers: vec![("content-type".into(), "application/json".into())],
+                allow_private: true,
+                compress_zstd: true,
+                force_http1: true,
+                from_bridge: true,
+                ..Default::default()
+            };
+            pool.execute(&spec, Bytes::from(body.clone()))
+                .await
+                .unwrap();
+        }
+        let seen = server.await.unwrap();
+        assert!(seen[0].0.contains("\r\ncontent-encoding: zstd\r\n"));
+        assert!(seen[0].1.len() < large.len() / 50);
+        assert!(zstd::stream::decode_all(&seen[0].1[..]).unwrap() == large);
+        assert!(!seen[1].0.contains("content-encoding"));
+        assert_eq!(seen[1].1, small);
     }
 
     #[test]
