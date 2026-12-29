@@ -13,6 +13,7 @@ require (
 	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
 	github.com/Sub2API-Devs/sup2api/next/subhub v0.0.0
 	github.com/alicebob/miniredis/v2 v2.39.0
+	github.com/andybalholm/brotli v1.2.7
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0
 	github.com/tidwall/gjson v1.20.0

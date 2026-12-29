@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sync"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
@@ -13,21 +14,25 @@ import (
 // QueryBilling asks xAI for the usage of an account and saves it. One of the two answers is enough. The error is a
 // *hubcore.HubError to answer with, or the context's error.
 func (e *Engine) QueryBilling(ctx context.Context, acc *store.AccountRuntime) (*grok.Billing, error) {
+	var monthly grok.BillingAnswer
+	var monthlyErr error
+	var second sync.WaitGroup
+	second.Go(func() { monthly, monthlyErr = e.billingCall(ctx, acc, grok.BillingMonthlyPath) })
 	credits, err := e.billingCall(ctx, acc, grok.BillingCreditsPath)
+	second.Wait()
 	if err != nil && isFinal(err) {
 		return nil, e.billingFailed(ctx, acc, err)
 	}
-	monthly, monthlyErr := e.billingCall(ctx, acc, grok.BillingMonthlyPath)
 	if !credits.Readable() && !monthly.Readable() {
 		return nil, e.billingFailed(ctx, acc, errors.Join(err, monthlyErr))
 	}
 	b := grok.MergeBilling(credits, monthly)
 	now := e.cfg.Now().UTC()
-	saved := store.Billing{
+	saved := store.BillingUpdate{Plan: b.Plan, CreditsReadable: credits.Readable(), Billing: store.Billing{
 		QuotaUsedPercent:  b.UsagePercent,
 		MonthlyLimitCents: b.MonthlyLimitCents, MonthlyUsedCents: b.UsedCents, PrepaidBalanceCents: b.PrepaidBalance,
 		PeriodStart: b.PeriodStart, PeriodEnd: b.PeriodEnd, BillingUpdatedAt: &now,
-	}
+	}}
 	if b.QuotaWindowKey != "" {
 		saved.QuotaWindowKey, saved.QuotaResetAt = b.QuotaWindowKey, b.PeriodEnd
 	}
@@ -39,8 +44,8 @@ func (e *Engine) QueryBilling(ctx context.Context, acc *store.AccountRuntime) (*
 	return &b, nil
 }
 
-func (e *Engine) saveBilling(ctx context.Context, acc *store.AccountRuntime, b grok.Billing, saved store.Billing) error {
-	if err := e.cfg.Store.SaveBilling(ctx, acc.ID, b.Plan, saved); err != nil {
+func (e *Engine) saveBilling(ctx context.Context, acc *store.AccountRuntime, b grok.Billing, saved store.BillingUpdate) error {
+	if err := e.cfg.Store.SaveBilling(ctx, acc.ID, saved); err != nil {
 		return err
 	}
 	if b.UsagePercent == nil || *b.UsagePercent >= 100 || acc.Status == store.StatusActive {
@@ -52,12 +57,12 @@ func (e *Engine) saveBilling(ctx context.Context, acc *store.AccountRuntime, b g
 
 // billingCall returns the answer even of a refusal, next to its error.
 func (e *Engine) billingCall(ctx context.Context, acc *store.AccountRuntime, path string) (grok.BillingAnswer, error) {
-	target := e.baseURLOf(acc.ClientOverrides) + path
+	target := e.baseURLOf(acc.ClientOverrides, grok.KindBilling) + path
 	resp, err := e.call(ctx, acc, func(token string) outbound {
 		return outbound{
 			account: acc, proxyURL: acc.ProxyURL, method: http.MethodGet, target: target,
 			headers: e.cfg.Endpoints.APIHeaders(grok.APICall{
-				Target: target, AccessToken: token, UserID: acc.UserID, Client: e.clientOf(acc.ClientOverrides), Accept: "application/json", Billing: true,
+				Kind: grok.KindBilling, Target: target, AccessToken: token, UserID: acc.UserID, Client: e.clientOf(acc.ClientOverrides),
 			}),
 		}
 	})
@@ -73,7 +78,7 @@ func (e *Engine) billingCall(ctx context.Context, acc *store.AccountRuntime, pat
 	return grok.BillingAnswer{Status: resp.StatusCode, Body: body}, err
 }
 
-// isFinal reports whether the second query would fail the same way.
+// isFinal reports whether a failure is about the login or the way to xAI, whatever the other query says.
 func isFinal(err error) bool {
 	var failure *callError
 	return !errors.As(err, &failure) || failure.answer == nil || failure.effect == grok.EffectAuthExpired || failure.effect == grok.EffectBanned

@@ -66,6 +66,14 @@ type Billing struct {
 	BillingUpdatedAt    *time.Time `gorm:"column:billing_updated_at" json:"billing_updated_at"`
 }
 
+// BillingUpdate is the result of a usage query.
+type BillingUpdate struct {
+	Billing
+	Plan string // empty keeps the old one
+	// CreditsReadable says that the quota window and its period are known. Otherwise the account keeps those it has.
+	CreditsReadable bool
+}
+
 // Account is a row of accounts. Its JSON form carries no secrets.
 type Account struct {
 	BaseAccount     `gorm:"embedded"`
@@ -139,8 +147,8 @@ type UpsertResult struct {
 	Account       AccountView
 	AccountAPIKey string
 	Created       bool
-	// SessionReset is set when the account now belongs to another login, agent or proxy: what its previous client
-	// left behind upstream (conversations, cookies) must not be used again.
+	// SessionReset is set when the account now looks like another client: the conversations of the previous one must
+	// not be used again.
 	SessionReset bool
 	// KeptExistingTokens is set when an import repeated an earlier one: the account keeps its own, newer tokens.
 	KeptExistingTokens bool

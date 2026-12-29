@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
@@ -217,6 +218,10 @@ func (s *Server) applyPatch(c *gin.Context, id int64) (*store.AccountView, bool)
 		return nil, false
 	}
 	if !s.validProxy(c, text(req.ProxyURL)) {
+		return nil, false
+	}
+	if err := engine.ValidateName(text(req.Name)); err != nil {
+		s.respondError(c, err)
 		return nil, false
 	}
 	patch := store.AccountPatch{Name: req.Name, ProxyURL: req.ProxyURL}

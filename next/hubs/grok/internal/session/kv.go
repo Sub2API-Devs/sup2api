@@ -1,6 +1,6 @@
-// Package session keeps what makes many callers look like one Grok client per account: a few conversation IDs, one
-// session ID, and the cookies xAI set. All of it lives in memory and is written through to Valkey, so that a restart
-// does not look like a new client.
+// Package session keeps what makes many callers look like one Grok client per account: a few conversations,
+// and which of them each response belongs to. All of it lives in memory and is written through to Valkey, so that a
+// restart does not look like a new client.
 package session
 
 import (
@@ -38,7 +38,8 @@ type persistence interface {
 
 var _ persistence = (*valkey.Client)(nil)
 
-// Sealer encrypts what is written to Valkey: the cookies may be as good as a login. A value only opens under its key.
+// Sealer encrypts what is written to Valkey: it links callers to their
+// conversations. A value only opens under its key.
 type Sealer interface {
 	Seal(key string, plain []byte) ([]byte, error)
 	Unseal(key string, stored []byte) ([]byte, error)
@@ -171,7 +172,7 @@ func (kv *memoryKV) deleteMatching(ctx context.Context, match func(key string) b
 		}
 	}
 	kv.mu.Unlock()
-	slices.Sort(keys) // "cookie:" and "pool:" before the many "resp:", should the time not suffice
+	slices.Sort(keys) // "pool:" before the many "resp:", should the time not suffice
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), purgeTimeout)
 	defer cancel()

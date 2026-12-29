@@ -16,8 +16,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/oauthutil"
 )
 
-const deviceGrant = "urn:ietf:params:oauth:grant-type:device_code"
-
 // Identity is what the claims of a token say about its owner.
 type Identity struct {
 	Email         string
@@ -95,18 +93,6 @@ func (c jwtClaims) text(names ...string) string {
 	return ""
 }
 
-// RefreshForm is the refresh request of the official client.
-func RefreshForm(refreshToken, principalType, principalID string) url.Values {
-	form := url.Values{"grant_type": {"refresh_token"}, "client_id": {ClientID}, "refresh_token": {refreshToken}}
-	if principalType != "" {
-		form.Set("principal_type", principalType)
-	}
-	if principalID != "" {
-		form.Set("principal_id", principalID)
-	}
-	return form
-}
-
 // RefreshRejected reports whether a failed refresh is final: the login itself is gone.
 func RefreshRejected(status int, body []byte) bool {
 	code := OAuthErrorCode(body)
@@ -133,58 +119,6 @@ func DescribeOAuthError(status int, body []byte) string {
 		text += " (" + desc + ")"
 	}
 	return text
-}
-
-// Authorization is a PKCE authorization under way.
-type Authorization struct {
-	State       string `json:"state"`
-	Verifier    string `json:"code_verifier"`
-	RedirectURI string `json:"redirect_uri"`
-}
-
-// NewAuthorization starts a PKCE authorization and returns the page the account owner opens.
-func (e Endpoints) NewAuthorization(redirectURI string, team bool) (Authorization, string) {
-	a := Authorization{State: oauthutil.RandomToken(24), Verifier: oauthutil.RandomToken(32), RedirectURI: cmp.Or(redirectURI, RedirectURI)}
-	q := url.Values{
-		"response_type":         {"code"},
-		"client_id":             {ClientID},
-		"redirect_uri":          {a.RedirectURI},
-		"scope":                 {scopeFor(team)},
-		"code_challenge":        {oauthutil.PKCEChallenge(a.Verifier)},
-		"code_challenge_method": {"S256"},
-		"state":                 {a.State},
-		"nonce":                 {oauthutil.RandomToken(24)},
-		"referrer":              {Referrer},
-	}
-	if team {
-		q.Set("principal_type", "Team")
-	}
-	return a, e.Auth + "/oauth2/authorize?" + q.Encode()
-}
-
-func scopeFor(team bool) string {
-	if team {
-		return TeamScope
-	}
-	return Scope
-}
-
-// CodeForm redeems the code of a.
-func (a Authorization) CodeForm(code string) url.Values {
-	return url.Values{
-		"grant_type": {"authorization_code"}, "client_id": {ClientID}, "code": {code},
-		"redirect_uri": {a.RedirectURI}, "code_verifier": {a.Verifier},
-	}
-}
-
-// DeviceCodeForm asks for a device code.
-func DeviceCodeForm(team bool) url.Values {
-	return url.Values{"client_id": {ClientID}, "scope": {scopeFor(team)}, "referrer": {Referrer}}
-}
-
-// DeviceTokenForm redeems a device code.
-func DeviceTokenForm(deviceCode string) url.Values {
-	return url.Values{"grant_type": {deviceGrant}, "client_id": {ClientID}, "device_code": {deviceCode}}
 }
 
 // ValidRedirectURI accepts loopback addresses only: the code must not be sent to another machine.

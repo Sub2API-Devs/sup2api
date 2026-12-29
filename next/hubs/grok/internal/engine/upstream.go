@@ -1,19 +1,15 @@
 package engine
 
 import (
-	"bufio"
-	"compress/flate"
-	"compress/zlib"
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
-	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/session"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
@@ -44,35 +40,17 @@ type callError struct {
 
 func (e *callError) Unwrap() error { return e.HubError }
 
-// send makes one request. The error is the bridge's.
+// send makes one request. The error is the bridge's. Like the official client, it neither sends nor keeps cookies.
 func (e *Engine) send(ctx context.Context, o outbound) (*http.Response, error) {
-	target, err := url.Parse(o.target)
-	if err != nil {
-		return nil, err
-	}
 	spec := bridge.CallSpec{ProxyURL: o.proxyURL, Method: o.method, URL: o.target, HeaderPairs: o.headers, Body: o.body}
-	keepCookies := o.account != nil && e.cfg.Endpoints.KeepsCookies(target)
-	var jar session.CookieScope
 	if o.account != nil {
 		spec.AccountID, spec.CookieScope = o.account.ID, cookieScopeOf(o.account)
-	}
-	if keepCookies {
-		jar = session.CookieScope{AccountID: o.account.ID, ProxyURL: o.proxyURL, UserID: o.account.UserID, Host: target.Host}
-		if cookies := e.sessions.CookieHeader(ctx, jar); cookies != "" {
-			spec.HeaderPairs = append(o.headers[:len(o.headers):len(o.headers)], [2]string{"cookie", cookies})
-		}
 	}
 	resp, err := e.cfg.Bridge.DoHTTP(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
-	if keepCookies {
-		e.whileCurrent(o.account, func() { err = e.sessions.RecordCookies(ctx, jar, resp.Header) })
-		if err != nil {
-			e.log.Warn("grok-hub: save cookies", "account_id", o.account.ID, "error", err.Error())
-		}
-	}
-	decodeDeflate(resp)
+	decodeBody(resp)
 	return resp, nil
 }
 
@@ -114,15 +92,12 @@ func (e *Engine) refusal(acc *store.AccountRuntime, resp *http.Response, body []
 	return &callError{HubError: hub, effect: effect, detail: hub.Message, answer: f}
 }
 
-// quotaResets is the later of the known ends of the account's quota window and billing period.
+// quotaResets is the known end of the account's quota window, or the zero time.
 func quotaResets(acc *store.AccountRuntime) time.Time {
-	var out time.Time
-	for _, t := range []*time.Time{acc.QuotaResetAt, acc.PeriodEnd} {
-		if t != nil && t.After(out) {
-			out = *t
-		}
+	if end := cmp.Or(acc.QuotaResetAt, acc.PeriodEnd); end != nil {
+		return *end
 	}
-	return out
+	return time.Time{}
 }
 
 func (e *Engine) tokenError(ctx context.Context, acc *store.AccountRuntime, err error) error {
@@ -178,40 +153,3 @@ func (e *Engine) redact(acc *store.AccountRuntime, text string) string {
 	text = hubcore.RedactSecrets(text, acc.Tokens.AccessToken, acc.Tokens.RefreshToken, acc.Tokens.IDToken, acc.ProxyURL)
 	return hubcore.ScrubURLCredentials(text, acc.ProxyURL)
 }
-
-// decodeDeflate undoes the one encoding the bridge client leaves alone. Servers send it with or without a zlib header.
-func decodeDeflate(resp *http.Response) {
-	if !strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "deflate") {
-		return
-	}
-	resp.Header.Del("Content-Encoding")
-	resp.Header.Del("Content-Length")
-	resp.ContentLength = -1
-	resp.Body = &deflateBody{src: resp.Body}
-}
-
-// deflateBody picks the decoder at the first read: before that a stream may not have sent anything yet.
-type deflateBody struct {
-	src io.ReadCloser
-	dec io.Reader
-}
-
-func (b *deflateBody) Read(p []byte) (int, error) {
-	if b.dec == nil {
-		r := bufio.NewReader(b.src)
-		head, err := r.Peek(2)
-		if len(head) == 0 {
-			return 0, err
-		}
-		if len(head) == 2 && head[0]&0x0f == 8 && (uint(head[0])<<8|uint(head[1]))%31 == 0 {
-			if b.dec, err = zlib.NewReader(r); err != nil {
-				return 0, err
-			}
-		} else {
-			b.dec = flate.NewReader(r)
-		}
-	}
-	return b.dec.Read(p)
-}
-
-func (b *deflateBody) Close() error { return b.src.Close() }

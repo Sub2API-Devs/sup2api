@@ -4,8 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"net/url"
-	"slices"
 	"testing"
 	"time"
 
@@ -13,23 +11,6 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
-
-func names(h Headers) []string {
-	var out []string
-	for _, kv := range h {
-		out = append(out, kv[0])
-	}
-	return out
-}
-
-func value(h Headers, name string) string {
-	for _, kv := range h {
-		if kv[0] == name {
-			return kv[1]
-		}
-	}
-	return ""
-}
 
 func TestIdentityDefaultsAndOverrides(t *testing.T) {
 	for _, tc := range []struct {
@@ -41,37 +22,12 @@ func TestIdentityDefaultsAndOverrides(t *testing.T) {
 		{ClientIdentity{}, ClientIdentity{UserAgent: "custom"}, "custom"},
 		{ClientIdentity{Version: "3.0.0"}, ClientIdentity{UserAgent: "custom"}, "grok-shell/3.0.0 (linux; x86_64)"},
 		{ClientIdentity{Identifier: "zed"}, ClientIdentity{}, "zed/1.0.45 grok-shell/1.0.45 (linux; x86_64)"},
+		{ClientIdentity{Identifier: "zed", Version: "2.0.0"}, ClientIdentity{}, "zed/2.0.0 grok-shell/1.0.45 (linux; x86_64)"},
 		{ClientIdentity{UserAgent: "mine"}, ClientIdentity{UserAgent: "custom"}, "mine"},
 	} {
 		if got := tc.account.Resolve(tc.settings).UserAgent; got != tc.want {
 			t.Errorf("%+v over %+v = %q, want %q", tc.account, tc.settings, got, tc.want)
 		}
-	}
-}
-
-func TestAPIHeaders(t *testing.T) {
-	ep := OfficialEndpoints()
-	call := APICall{AccessToken: "at", UserID: "u", Client: ClientIdentity{}.Resolve(ClientIdentity{}), Accept: eventStream, ContentType: jsonType,
-		Session: &Session{ConversationID: "c", SessionID: "s", AgentID: "a", RequestID: "r", Model: "m"}}
-	call.Target = ep.CLIBase + "/responses"
-	h := ep.APIHeaders(call)
-	want := []string{"authorization", "user-agent", "accept", "content-type", "x-authenticateresponse", "x-xai-token-auth",
-		"x-grok-client-version", "x-grok-client-identifier", "x-grok-client-mode", "x-grok-user-id",
-		"x-grok-conv-id", "x-grok-session-id", "x-grok-agent-id", "x-grok-req-id", "x-grok-model-override",
-		"x-sub2api-grok-pool-size", "x-sub2api-grok-caller-cookies"}
-	if got := names(h); !slices.Equal(got, want) {
-		t.Errorf("headers = %v\nwant %v", got, want)
-	}
-	if value(h, "x-sub2api-grok-pool-size") != "0" {
-		t.Error("the helper would replace the conversation IDs")
-	}
-	call.Target = "https://api.x.ai/v1/responses"
-	if h := ep.APIHeaders(call); value(h, "x-xai-token-auth") != "" || value(h, "x-grok-model-override") != "" {
-		t.Errorf("api.x.ai gets the headers of the CLI's backend: %v", h)
-	}
-	call.UserID = "a\r\nb: c"
-	if value(ep.APIHeaders(call), "x-grok-user-id") != "" {
-		t.Error("a control character was sent")
 	}
 }
 
@@ -91,31 +47,35 @@ func TestBaseURLAllowlist(t *testing.T) {
 			t.Errorf("%q was accepted as %q", raw, got)
 		}
 	}
-	if u, _ := url.Parse("https://auth.x.ai/a"); !ep.KeepsCookies(u) {
-		t.Error("cookies of auth.x.ai are dropped")
-	}
-	if u, _ := url.Parse("https://notx.ai/a"); ep.KeepsCookies(u) {
-		t.Error("cookies of a foreign host are kept")
-	}
 }
 
 func TestRewriteBody(t *testing.T) {
-	for _, tc := range []struct {
-		kind             Kind
-		stream, cliProxy bool
-		in, want         string
+	const foreign = `"user":"u","service_tier":"auto","metadata":{"a":1},"safety_identifier":"s","prompt_cache_retention":"24h","prompt_cache_options":{},"moderation":"low"`
+	official := Rewrite{CLIProxy: true, ConversationID: "conv"}
+	api := Rewrite{ConversationID: "conv"}
+	for name, tc := range map[string]struct {
+		kind     Kind
+		rewrite  Rewrite
+		in, want string
 	}{
-		{KindResponses, true, true, `{"model":"m"}`, `{"model":"m","store":false,"include":["reasoning.encrypted_content"]}`},
-		{KindResponses, true, false, `{"model":"m"}`, `{"model":"m","store":false}`},
-		{KindResponses, false, true, `{"store":true,"include":["x"]}`, `{"store":true,"include":["x","reasoning.encrypted_content"]}`},
-		{KindResponses, false, true, `{"store":false,"include":["reasoning.encrypted_content"]}`, `{"store":false,"include":["reasoning.encrypted_content"]}`},
-		{KindChat, true, true, `{"stream":true}`, `{"stream":true,"stream_options":{"include_usage":true}}`},
-		{KindChat, false, true, `{"a": 1}`, `{"a": 1}`},
-		{KindSTT, false, true, "\x00raw", "\x00raw"},
+		"defaults":           {KindResponses, official, `{"model":"m"}`, `{"model":"m","store":false,"prompt_cache_key":"conv","include":["reasoning.encrypted_content"]}`},
+		"api.x.ai":           {KindResponses, api, `{"model":"m","user":"u"}`, `{"model":"m","user":"u","store":false,"prompt_cache_key":"conv","include":["reasoning.encrypted_content"]}`},
+		"the caller's key":   {KindResponses, official, `{"prompt_cache_key":"abc","store":true,"include":["x"]}`, `{"prompt_cache_key":"conv","store":true,"include":["x","reasoning.encrypted_content"]}`},
+		"complete":           {KindResponses, official, `{"store":false,"prompt_cache_key":"conv","include":["reasoning.encrypted_content"]}`, `{"store":false,"prompt_cache_key":"conv","include":["reasoning.encrypted_content"]}`},
+		"null include":       {KindResponses, official, `{"store":false,"include":null}`, `{"store":false,"include":["reasoning.encrypted_content"],"prompt_cache_key":"conv"}`},
+		"bad include":        {KindResponses, official, `{"store":false,"include":"x"}`, `{"store":false,"include":"x","prompt_cache_key":"conv"}`},
+		"backend search":     {KindResponses, Rewrite{Model: "Grok-4.6-fast", ConversationID: "conv"}, `{"store":false,"include":["no_inline_citations"]}`, `{"store":false,"include":["no_inline_citations","reasoning.encrypted_content"],"prompt_cache_key":"conv"}`},
+		"both includes":      {KindResponses, Rewrite{Model: "grok-4.6", ConversationID: "conv"}, `{"store":false}`, `{"store":false,"prompt_cache_key":"conv","include":["reasoning.encrypted_content","no_inline_citations"]}`},
+		"foreign fields":     {KindResponses, official, `{"store":false,` + foreign + `}`, `{"store":false,"prompt_cache_key":"conv","include":["reasoning.encrypted_content"]}`},
+		"streamed chat":      {KindChat, Rewrite{Stream: true, CLIProxy: true, ConversationID: "conv"}, `{"stream":true}`, `{"stream":true,"stream_options":{"include_usage":true}}`},
+		"chat":               {KindChat, official, `{"a": 1}`, `{"a": 1}`},
+		"foreign chat":       {KindChat, official, `{"a":1,"prompt_cache_key":"abc",` + foreign + `}`, `{"a":1}`},
+		"chat at api.x.ai":   {KindChat, api, `{"prompt_cache_key":"abc","user":"u"}`, `{"prompt_cache_key":"abc","user":"u"}`},
+		"not a conversation": {KindSTT, official, "\x00raw", "\x00raw"},
 	} {
-		got, err := RewriteBody(tc.kind, []byte(tc.in), tc.stream, tc.cliProxy)
+		got, err := RewriteBody(tc.kind, []byte(tc.in), tc.rewrite)
 		if err != nil || string(got) != tc.want {
-			t.Errorf("%s %s = %s, %v; want %s", tc.kind, tc.in, got, err, tc.want)
+			t.Errorf("%s: %s\nbecame %s, %v\n  want %s", name, tc.in, got, err, tc.want)
 		}
 	}
 }
@@ -209,6 +169,10 @@ func TestClassifyEdgeCases(t *testing.T) {
 		{"plain text 403", failure(403, `error code: 1020`, "Content-Type", "text/plain"), 502, hubcore.CodeProxyError, EffectNote},
 		{"rate limit naming a model", failure(429, `{"error":"rate limit for model grok reached, limit 10 per minute"}`), 429, hubcore.CodeRateLimited, EffectNote},
 		{"client too old", failure(426, `{}`), 502, hubcore.CodeUpstreamBadGateway, EffectNote},
+		{"free usage", failure(429, `{"error":{"code":"subscription:free-usage-exhausted","message":"x"}}`), 429, hubcore.CodeAccountQuotaExhausted, EffectQuotaExhausted},
+		{"usage limit", failure(429, `{"error":"Usage limit reached"}`), 429, hubcore.CodeAccountQuotaExhausted, EffectQuotaExhausted},
+		{"usage balance", failure(429, `{"error":"Your usage balance exhausted"}`), 429, hubcore.CodeAccountQuotaExhausted, EffectQuotaExhausted},
+		{"usage limit of a model", failure(429, `{"error":"Usage limit reached for this model"}`), 429, hubcore.CodeModelQuotaExhausted, EffectNote},
 		{"overloaded", failure(529, `{}`), 529, hubcore.CodeServerIsOverloaded, EffectNote},
 		{"unavailable", failure(503, `{}`), 503, hubcore.CodeUpstreamUnavailable, EffectNote},
 	} {
@@ -216,6 +180,9 @@ func TestClassifyEdgeCases(t *testing.T) {
 		if hub.HTTPStatus != tc.status || hub.Code != tc.code || effect != tc.effect {
 			t.Errorf("%s: %d %s effect %d, want %d %s %d", tc.name, hub.HTTPStatus, hub.Code, effect, tc.status, tc.code, tc.effect)
 		}
+	}
+	if hub, _ := Classify(failure(426, `{}`)); hub.RetryAfterSec != 300 {
+		t.Errorf("a client that is too old is tried again after %d s", hub.RetryAfterSec)
 	}
 	hub, _ := Classify(failure(403, `{"error":{"code":"account_banned","message":"x","appeal_url":"javascript:alert(1)"}}`))
 	if hub.AppealURL != "" {
@@ -225,19 +192,41 @@ func TestClassifyEdgeCases(t *testing.T) {
 
 func TestMergeBilling(t *testing.T) {
 	credits := BillingAnswer{200, []byte(`{"config":{"currentPeriod":{"type":"PERIOD_TYPE_MONTHLY","end":"2026-07-01T00:00:00Z"},"creditUsagePercent":"40","prepaidBalance":{}}}`)}
-	monthly := BillingAnswer{200, []byte(`{"config":{"monthlyLimit":{"val":150000},"used":{"val":"10"},"billingPeriodStart":"2026-06-01T00:00:00Z"}}`)}
+	monthly := BillingAnswer{200, []byte(`{"config":{"monthlyLimit":{"val":150000},"used":{"val":"10"},"billingPeriodStart":"2026-06-01T00:00:00Z","billingPeriodEnd":"2026-06-30T00:00:00Z"}}`)}
 	raw, _ := json.Marshal(MergeBilling(credits, monthly))
 	for field, want := range map[string]string{
 		"plan": "SuperGrok Heavy", "plan_type": "SuperGrok Heavy", "quota_window_key": "monthly", "monthly_used_cents": "10", "prepaid_balance_cents": "0",
 		"config.creditUsagePercent": "40", "billing.used.val": "10", "usage_percent": "40", "monthly_limit_cents": "150000", "used_cents": "10", "prepaid_balance": "0",
-		"period_type": "monthly", "period_start": "2026-06-01T00:00:00Z", "period_end": "2026-07-01T00:00:00Z",
+		"period_type": "monthly", "period_start": "", "period_end": "2026-07-01T00:00:00Z",
+		"monthly_period_start": "2026-06-01T00:00:00Z", "monthly_period_end": "2026-06-30T00:00:00Z",
 	} {
 		if got := gjson.GetBytes(raw, field).String(); got != want {
 			t.Errorf("%s = %q, want %q", field, got, want)
 		}
 	}
 	b := MergeBilling(BillingAnswer{403, []byte(`{}`)}, monthly)
+	if b.PeriodStart != nil || b.PeriodEnd != nil || b.MonthlyPeriodEnd == nil {
+		t.Errorf("the month became the quota period: %+v", b)
+	}
 	if b.WeeklyStatusCode != 403 || b.UsagePercent != nil || b.Config != nil || !gjson.GetBytes(b.Monthly, "monthlyLimit").Exists() {
 		t.Errorf("one answer only = %+v", b)
+	}
+}
+
+func TestReplacedCodesStayInTheMessage(t *testing.T) {
+	policy, _ := Classify(failure(403, `{"code":"Permission-Denied","error":"no"}`))
+	unnamed, _ := Classify(failure(403, `{"code":"permission-denied"}`))
+	stream, _ := StreamFailure(failure(0, `{"code":"engine_melted","message":"oops"}`))
+	for got, want := range map[string]string{
+		policy.Message: "no (Permission-Denied)", stream.Message: "oops (engine_melted)",
+		unnamed.Message: "content policy violation / 请求被 xAI 内容策略拒绝 (permission-denied)",
+	} {
+		if got != want {
+			t.Errorf("message = %q, want %q", got, want)
+		}
+	}
+	// A type is no code.
+	if hub, _ := Classify(failure(403, `{"error":{"type":"invalid_request_error","message":"no"}}`)); hub.Message != "no" {
+		t.Errorf("message = %q", hub.Message)
 	}
 }

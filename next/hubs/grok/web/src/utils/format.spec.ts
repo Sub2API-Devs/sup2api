@@ -36,6 +36,8 @@ describe('utils/format', () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null)
     openExternal('javascript:alert(1)')
     openExternal('')
+    openExternal('http://auth.x.ai/')
+    openExternal('/https://auth.x.ai/')
     expect(open).not.toHaveBeenCalled()
     openExternal('https://auth.x.ai/')
     expect(open).toHaveBeenCalledWith('https://auth.x.ai/', '_blank', 'noopener,noreferrer')

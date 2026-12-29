@@ -17,6 +17,7 @@ import (
 const (
 	defaultQuotaWait     = 15 * time.Minute
 	defaultRateLimitWait = 15 * time.Second
+	clientTooOldWait     = 5 * time.Minute
 	maxQuotaWait         = 31 * 24 * time.Hour
 	statusOverloaded     = 529
 )
@@ -43,14 +44,15 @@ type Failure struct {
 	Header      http.Header
 	Body        []byte
 	Model       string    // what model_quota_exhausted names
-	QuotaResets time.Time // when the account's billing period is known to end
+	QuotaResets time.Time // when the account's quota period is known to end
 	Now         time.Time
 }
 
 // upstreamError is the error object of an xAI answer.
 type upstreamError struct {
 	json      bool
-	code      string
+	code      string // lower case
+	rawCode   string // as xAI wrote it; not a mere error type
 	message   string
 	param     string
 	appealURL string
@@ -80,12 +82,13 @@ func parseError(body []byte) upstreamError {
 	e := upstreamError{
 		json:      root.IsObject(),
 		code:      strings.ToLower(text("code", "type")),
+		rawCode:   text("code"),
 		message:   text("message", "error", "detail"),
 		param:     text("param"),
 		appealURL: httpsURL(text("appeal_url", "appealUrl")),
 		verifyURL: httpsURL(text("verify_url", "verifyUrl", "verification_url")),
 	}
-	if m := errorKeyRe.FindStringSubmatch(e.message); m != nil && text("code") == "" {
+	if m := errorKeyRe.FindStringSubmatch(e.message); m != nil && e.rawCode == "" {
 		e.code = strings.ToLower(m[1])
 	}
 	return e
@@ -109,7 +112,10 @@ func (e upstreamError) is(codes, phrases []string) bool {
 }
 
 func (e upstreamError) spendingLimit() bool {
-	return strings.Contains(e.code, "spending-limit") || strings.Contains(e.code, "spending_limit") ||
+	// The same words about one model are that model's quota.
+	usedUp := e.is(nil, []string{"usage limit reached", "usage balance exhausted"}) && !e.modelQuota()
+	return usedUp || strings.Contains(e.code, "spending-limit") || strings.Contains(e.code, "spending_limit") ||
+		strings.Contains(e.code, "free-usage-exhausted") ||
 		e.is([]string{"insufficient_quota", "out_of_credits", "billing_hard_limit_reached"},
 			[]string{"spending-limit", "spending limit", "out of credits", "exhausted your credits", "insufficient credits"})
 }
@@ -209,7 +215,15 @@ func (f Failure) forbidden(e upstreamError) (*hubcore.HubError, Effect) {
 
 func contentPolicyError(e upstreamError) *hubcore.HubError {
 	return &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Type: hubcore.TypeInvalidRequest, Code: hubcore.CodeContentPolicyViolation,
-		Message: cmp.Or(e.message, "xAI refused the request under its content policy / 请求被 xAI 内容策略拒绝")}
+		Message: e.withCode(cmp.Or(e.message, "content policy violation / 请求被 xAI 内容策略拒绝"))}
+}
+
+// withCode adds xAI's own code to a message whose standard code replaces it.
+func (e upstreamError) withCode(msg string) string {
+	if e.rawCode == "" || strings.Contains(msg, e.rawCode) {
+		return msg
+	}
+	return msg + " (" + e.rawCode + ")"
 }
 
 func (f Failure) limited(e upstreamError) (*hubcore.HubError, Effect) {
@@ -254,7 +268,8 @@ func (f Failure) refused(e upstreamError) (*hubcore.HubError, Effect) {
 	if f.Status == http.StatusUpgradeRequired {
 		// Callers read a 426 as "no free connection here".
 		return &hubcore.HubError{HTTPStatus: http.StatusBadGateway, Type: hubcore.TypeUpstream, Code: hubcore.CodeUpstreamBadGateway,
-			Message: "xAI no longer accepts this client version; raise client_version in the settings / xAI 不再接受当前客户端版本，请在设置中提高 client_version"}, EffectNote
+			Message:       "xAI no longer accepts this client version; raise client_version in the settings / xAI 不再接受当前客户端版本，请在设置中提高 client_version",
+			RetryAfterSec: int(clientTooOldWait / time.Second)}, EffectNote
 	}
 	if e.contentPolicy() {
 		return contentPolicyError(e), EffectNone
@@ -288,6 +303,9 @@ func StreamFailure(f Failure) (*hubcore.HubError, Effect) {
 		f.Status = http.StatusBadRequest
 	default:
 		f.Status = http.StatusInternalServerError
+		hub, effect := Classify(f)
+		hub.Message = e.withCode(hub.Message)
+		return hub, effect
 	}
 	return Classify(f)
 }

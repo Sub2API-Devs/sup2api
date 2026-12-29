@@ -3,6 +3,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 const (
 	refreshTick        = time.Minute
 	proactiveWindow    = 15 * time.Minute
+	proactiveJitter    = time.Minute // accounts imported together must not refresh together
 	proactiveParallel  = 4
 	bookkeepingTimeout = 5 * time.Second
 	defaultSSOPollGap  = 2 * time.Second
@@ -35,6 +37,8 @@ type Config struct {
 	Bridge    *bridge.Client
 	Logger    *slog.Logger
 	Now       func() time.Time
+	// OnRequestCompression receives the setting whether large requests are compressed, at the start and on a change.
+	OnRequestCompression func(enabled bool)
 	// SSOPollGap is the wait between two token requests of a web login conversion (default 2 seconds).
 	SSOPollGap time.Duration
 }
@@ -51,8 +55,7 @@ type Engine struct {
 	// settingsMu makes saving and publishing settings one step.
 	settingsMu sync.Mutex
 
-	stop context.CancelFunc
-	done sync.WaitGroup
+	tasks tasks
 }
 
 // New loads the saved settings and sessions. Start runs the background work.
@@ -66,10 +69,13 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.OnRequestCompression == nil {
+		cfg.OnRequestCompression = func(bool) {}
+	}
 	if cfg.SSOPollGap <= 0 {
 		cfg.SSOPollGap = defaultSSOPollGap
 	}
-	e := &Engine{cfg: cfg, log: cfg.Logger, stop: func() {}}
+	e := &Engine{cfg: cfg, log: cfg.Logger, tasks: newTasks()}
 	raw, err := cfg.Store.GetHubSettings(ctx)
 	if err != nil {
 		return nil, err
@@ -78,7 +84,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.settings.Store(&settings)
+	e.publish(&settings)
 	if e.sessions, err = session.Open(ctx, cfg.Valkey, cfg.Store.SessionSealer(), cfg.Now, cfg.Logger); err != nil {
 		return nil, err
 	}
@@ -94,10 +100,10 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 
 // Start runs the token refresh and the cleanup of expired sessions until Shutdown.
 func (e *Engine) Start() {
-	ctx, cancel := context.WithCancel(context.Background())
-	e.stop = cancel
-	e.done.Go(func() { every(ctx, refreshTick, e.refreshExpiring) })
-	e.done.Go(func() { every(ctx, session.SweepInterval, func(context.Context) { e.sessions.Sweep() }) })
+	e.tasks.run(func(ctx context.Context) { every(ctx, refreshTick, e.refreshExpiring) })
+	e.tasks.run(func(ctx context.Context) {
+		every(ctx, session.SweepInterval, func(context.Context) { e.sessions.Sweep() })
+	})
 }
 
 func every(ctx context.Context, interval time.Duration, run func(context.Context)) {
@@ -115,25 +121,19 @@ func every(ctx context.Context, interval time.Duration, run func(context.Context
 
 // Shutdown ends the background work and waits for it.
 func (e *Engine) Shutdown(ctx context.Context) error {
-	e.stop()
-	finished := make(chan struct{})
-	go func() {
-		e.done.Wait()
-		close(finished)
-	}()
-	select {
-	case <-finished:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	e.tasks.close()
+	return e.tasks.wait(ctx)
 }
+
+// WaitIdle waits for the work requests left behind, such as the usage query of a new login. After Start it returns
+// only once Shutdown was called.
+func (e *Engine) WaitIdle(ctx context.Context) error { return e.tasks.wait(ctx) }
 
 // BridgeHealthy reports whether calls can be sent.
 func (e *Engine) BridgeHealthy() bool { return e.cfg.Bridge.Health().Healthy }
 
 // AccountChanged must be called after an account was authorized again, edited or deleted. sessionReset drops its
-// conversations and cookies, and what the calls still running would write back.
+// conversations, and what the calls still running would write back.
 func (e *Engine) AccountChanged(ctx context.Context, accountID int64, sessionReset bool) {
 	e.tokens.Forget(accountID)
 	if sessionReset {
@@ -152,12 +152,9 @@ func (e *Engine) clientOf(o store.ClientOverrides) grok.ClientIdentity {
 	return own.Resolve(e.Settings().client())
 }
 
-// baseURLOf returns the API root of an account.
-func (e *Engine) baseURLOf(o store.ClientOverrides) string {
-	if o.BaseURL != "" {
-		return o.BaseURL
-	}
-	return e.Settings().baseURL(e.cfg.Endpoints)
+// baseURLOf returns the API root for a call of an account.
+func (e *Engine) baseURLOf(o store.ClientOverrides, kind grok.Kind) string {
+	return e.cfg.Endpoints.TargetBaseURL(cmp.Or(o.BaseURL, e.Settings().DefaultBaseURL), kind)
 }
 
 // cookieScopeOf separates the helper's connections per account and login.

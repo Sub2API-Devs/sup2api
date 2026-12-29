@@ -15,7 +15,7 @@
 |---|---|
 | `sup2api` | 账号启用与禁用、调度、计费、账号名称和代理（变更时同步给 `grok-hub`） |
 | `grok_build` 插件 | `grok-hub` 的地址和管理密钥；每个账号的单号密钥与 `grok-hub` 账号 ID |
-| `grok-hub` | 令牌与续期、`agent_id`、客户端身份、对话槽位、Cookie、额度记录、全局设置 |
+| `grok-hub` | 令牌与续期、`agent_id`、客户端身份、对话槽位、额度记录、全局设置 |
 
 `grok-hub` 没有“禁用”状态。它显示的 `active`、`rate_limited`、`auth_expired`、`error` 是最近一次上游结果，不会拦截请求或模型测试。
 
@@ -72,7 +72,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 - 启动时自动建模式并执行迁移 `0001_init.sql`。
 - 健康检查是 `GET /healthz`，数据库、Valkey 或传输 CLI 不正常时返回 503。
 - 浏览器打开服务地址就是管理台，可以添加、编辑、测试账号，管理密钥和全局设置，支持中英文与亮暗主题。
-- 对话和 Cookie 用主密钥加密后保存在 Valkey，重启后保留。每个响应属于谁的记录保留 7 天，请求量大时要给 Valkey 和进程内存留出余量。
+- 对话用主密钥加密后保存在 Valkey，重启后保留。每个响应属于谁的记录保留 7 天，请求量大时要给 Valkey 和进程内存留出余量。
 
 ## 3. `grok_build` 0.4.0
 
@@ -85,11 +85,13 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 
 保存后点“测试连接”。连接成功后，同一页可以修改 `grok-hub` 的全局设置：默认 Base URL、客户端版本号、客户端标识、User-Agent、每账号对话槽位数（默认 4，0–64）、对话空闲时间（默认 240 分钟，5–1440）、提前续期令牌。这些设置保存在 `grok-hub`，插件不留副本。
 
+“压缩对话请求”（`request_compression_enabled`，默认开）只在 `grok-hub` 管理台的全局设置里。它只影响不小于 64 KiB 的对话请求；怀疑压缩引起上游报错时可以关闭，立即生效。
+
 ### 3.2 添加账号
 
 | 方式 | 账号类型 | 做法 |
 |---|---|---|
-| OAuth | `grok_oauth` | 打开 xAI 登录页，把回调地址 `http://127.0.0.1:56121/callback?...` 粘贴回来；会话 30 分钟有效 |
+| OAuth | `grok_oauth` | 打开 xAI 登录页，把回调地址 `http://127.0.0.1:<端口>/callback?...` 粘贴回来，端口每次随机，以浏览器地址栏为准；会话 30 分钟有效 |
 | 设备码 | `grok_device` | 在浏览器输入验证码确认，页面自动检查结果；会话最长 15 分钟 |
 | Web SSO | `grok_sso` | 粘贴 Grok 网页的 `sso` Cookie，`grok-hub` 用它完成一次授权，不保存 |
 | 导入令牌 | `import`（仅 `grok-hub` 内） | 在 `grok-hub` 管理台粘贴已有令牌 |
@@ -97,7 +99,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 
 前四种都会在 `grok-hub` 上得到一个账号和一个单号密钥 `gkh_ak_...`。前三种和直接绑定可以在 `sup2api` 的账号表单里完成；用“导入令牌”建的账号，再到 `sup2api` 绑定它的密钥。
 
-在 `sup2api` 授权时使用表单里选的代理。OAuth 和设备码可以选择授权 Team 团队工作区。`agent_id` 每个账号唯一，留空由 `grok-hub` 生成；`base_url` 和客户端身份留空则跟随 `grok-hub` 的全局设置。
+在 `sup2api` 授权时使用表单里选的代理。OAuth 和设备码可以选择授权 Team 团队工作区。`agent_id` 每个账号唯一，留空由 `grok-hub` 生成 UUID v5，已有的 UUID v4 继续可用；`base_url` 和客户端身份留空则跟随 `grok-hub` 的全局设置。
 
 在 `sup2api` 删除账号会一并删除 `grok-hub` 上绑定的账号。
 
@@ -118,7 +120,14 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 - `grok-hub` 的视频与语音端点也可以用 `/grok/v1/*` 访问；另有 `GET /v1/models`，供控制台拉取模型列表。
 - 没有 WebSocket。
 
-`grok-hub` 会补上官方客户端总会带的字段：`/responses` 缺 `store` 时补 `false`，发往 `cli-chat-proxy.grok.com` 时补 `include: ["reasoning.encrypted_content"]`；流式 `/chat/completions` 补 `stream_options.include_usage: true`。其余内容原样发出。
+`grok-hub` 发给 xAI 的请求与官方客户端 `1.0.45` 一致，因此会改动请求（细节见 CONTRACTS §180.3、§180.4）：
+
+- `/responses`：缺 `store` 时补 `false`；`prompt_cache_key` 改为该对话的 ID；`include` 补 `reasoning.encrypted_content`，`grok-4.6` 系列另补 `no_inline_citations`。
+- 流式 `/chat/completions`：补 `stream_options.include_usage: true`。
+- 发往 `cli-chat-proxy.grok.com` 的对话请求去掉官方客户端没有的字段：`user`、`service_tier`、`metadata`、`safety_identifier`、`prompt_cache_retention`、`prompt_cache_options`、`moderation`。
+- 每个对话有一个 UUID v7，同时作为 `x-grok-conv-id` 和 `x-grok-session-id`；模型测试每次用新的 ID。
+- 图片、视频和语音默认发往 `https://api.x.ai/v1`，其余发往 `cli-chat-proxy.grok.com`。账号填了 `api.x.ai` 的地址时全部发往该地址。
+- 不保存也不发送 Cookie。
 
 ### 3.4 管理路由
 
@@ -177,7 +186,32 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 - 不要在还有节点运行 0.3.x 时导入：旧节点会继续续期同一个令牌，两边可能互相作废。
 - 导入后回退到 0.3.x 时，账号里已没有旧令牌，需要重新授权。
 - 导入失败并提示代理信息不完整时，先修正账号绑定的代理。
+- **内网代理**：账号绑定的代理在内网、局域网或本机时，先给 `grok-hub` 设置 `GROK_HUB_ALLOW_PRIVATE_PROXY=true` 再导入。没有设置时 `grok-hub` 以 400 拒绝该代理；导入后才改绑内网代理的，核心只记日志，控制台显示新代理，但 `grok-hub` 仍在用原来的代理或直连。
+- **默认值不再固定**：旧账号保存的 Base URL、客户端版本号、客户端标识等于官方默认值时，按未设置导入，以后跟随 `grok-hub` 的全局设置；自定义的值照常保留。
+- **停用状态**：导入并保存后，0.3.x 因额度用尽（`Grok usage limit reached`）造成的停用自动解除，由下一次请求重新判断。0.3.x 因封禁或 401 造成的停用保留，确认账号可用（例如模型测试通过）后手动启用。管理员手动停用的账号不受影响。
 - 令牌已失效的账号也能导入，但要重新授权才能使用。
+
+与 0.3.x 不同的行为：
+
+- **账号的 `header_override` 不再生效**：`grok-hub` 自己生成发往 xAI 的全部请求头，插件和客户端带来的头不会透传。`param_override`（请求体）和 `model_mapping` 照常有效。需要改客户端身份时，用账号的客户端版本号、标识和 User-Agent。
+- **上游状态码经过归一化**：按 xAI 原状态码写的故障策略要改成右侧的状态码和错误码。
+
+  | xAI 返回 | `grok-hub` 返回 |
+  |---|---|
+  | 402，或消费上限的 403、429 | `429 account_quota_exhausted` |
+  | 403：HTML 或其他非 JSON | `502 proxy_error` |
+  | 403：授权失效 | `401 upstream_auth_rejected`（先续期重发一次） |
+  | 403：封禁、待验证 | `403 account_banned`、`403 verification_required` |
+  | 403：其他 JSON | `400 content_policy_violation`，消息里带 xAI 的原始错误码 |
+  | 407 | `502 proxy_error` |
+  | 426 | `502 upstream_bad_gateway`，`Retry-After: 300` |
+  | 429：单个模型额度、其他 | `429 model_quota_exhausted`、`429 rate_limited` |
+  | 500、502 等 | `502 upstream_bad_gateway` |
+  | 503、504 | `503 upstream_unavailable` |
+  | 529 | `529 server_is_overloaded` |
+  | 其他 4xx | 原状态码，`invalid_request` |
+
+- **语音识别 `/grok/v1/stt`**：经 `sup2api` 只能发 JSON（如 `{"url": "..."}`），核心对非 JSON 请求体返回 400，这一点与 0.3.x 相同。要用 `multipart/form-data` 上传文件，需用单号密钥直接请求 `grok-hub`。
 
 ---
 

@@ -32,7 +32,7 @@ func TestEmbeddedRealCLIServeRespawnAndGracefulClose(t *testing.T) {
 	if err := os.MkdirAll(stale, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	client, err := Start(context.Background(), subhubbridge.Config{StateDir: stateDir, AllowPrivate: true})
+	client, err := Start(context.Background(), subhubbridge.Config{StateDir: stateDir, AllowPrivate: true}, &Compression{})
 	if err != nil {
 		t.Fatal(err)
 	}

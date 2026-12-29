@@ -6,9 +6,7 @@ import { exchangeOAuth, startOAuth } from '@/api/hub'
 import type { AuthCommonFields, AuthCompleteResult, OAuthStartResponse } from '@/api/types'
 import { copyToClipboard, type MessageKey, t } from '@/kit'
 import { validateCallbackUrl, type CallbackValidation } from '@/utils/credentials'
-import { openExternal } from '@/utils/format'
-
-const DEFAULT_REDIRECT_URI = 'http://127.0.0.1:56121/callback'
+import { isHttpsUrl, openExternal } from '@/utils/format'
 
 const props = defineProps<{
   commonFields: AuthCommonFields
@@ -24,7 +22,7 @@ const session = ref<OAuthStartResponse | null>(null)
 const callbackUrl = ref('')
 
 const callbackState = computed(() => validateCallbackUrl(callbackUrl.value))
-const callbackExample = computed(() => `${session.value?.redirect_uri || DEFAULT_REDIRECT_URI}?code=...&state=...`)
+const callbackExample = computed(() => `${session.value?.redirect_uri || 'http://127.0.0.1:<port>/callback'}?code=...&state=...`)
 
 const CALLBACK_WARNINGS: Partial<Record<CallbackValidation, MessageKey>> = {
   invalid: 'authDialog.callbackInvalid',
@@ -80,7 +78,7 @@ async function handleExchange() {
         v-model="redirectUri"
         class="cxh-redirect-input"
         size="small"
-        :placeholder="t('authDialog.redirectPlaceholder', { uri: DEFAULT_REDIRECT_URI })"
+        :placeholder="t('authDialog.redirectPlaceholder')"
         :aria-label="t('authDialog.redirectLabel')"
         data-testid="oauth-redirect"
         clearable
@@ -94,7 +92,7 @@ async function handleExchange() {
       <div class="cxh-step">{{ t('authDialog.oauthStep1') }}</div>
       <div class="cxh-url-row">
         <el-input :model-value="session.authorize_url" readonly class="cxh-mono" data-testid="oauth-url" />
-        <el-button type="primary" plain :icon="TopRight" @click="openExternal(session.authorize_url)">{{ t('common.open') }}</el-button>
+        <el-button type="primary" plain :icon="TopRight" :disabled="!isHttpsUrl(session.authorize_url)" data-testid="oauth-open" @click="openExternal(session.authorize_url)">{{ t('common.open') }}</el-button>
         <el-button :icon="CopyDocument" @click="copyToClipboard(session.authorize_url, t('authDialog.oauthLinkLabel'))">
           {{ t('common.copy') }}
         </el-button>

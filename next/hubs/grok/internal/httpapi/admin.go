@@ -28,7 +28,8 @@ func (s *Server) registerAdmin() {
 	const read, write = authz.ActionRead, authz.ActionWrite
 
 	api.POST("/admin/logout", s.logout)
-	allow("GET", "/admin/me", authz.ResourceAdmin, read, s.me)
+	// Management keys may ask who they are too. They have no right to ResourceAdmin.
+	allow("GET", "/admin/me", authz.ResourceOverview, read, s.me)
 	allow("GET", "/overview", authz.ResourceOverview, read, s.overview)
 
 	for _, prefix := range []string{"/oauth/grok", "/oauth"} {
@@ -114,6 +115,10 @@ func (s *Server) logout(c *gin.Context) {
 
 func (s *Server) me(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
+	if p.Kind != authz.PrincipalSession {
+		hubhttp.RespondData(c, http.StatusOK, gin.H{"id": 0, "username": "api-key", "role": "admin", "kind": string(p.Kind)})
+		return
+	}
 	user, err := s.cfg.Store.GetUserByID(c.Request.Context(), p.UserID)
 	if errors.Is(err, store.ErrNotFound) {
 		hubhttp.RespondError(c, http.StatusUnauthorized, "unauthorized", "The user no longer exists / 用户不存在")
