@@ -35,8 +35,9 @@ var egressRules = map[string]struct {
 	"syscall":                {names: []string{"Connect"}, allowed: []string{"bridge"}},
 	"google.golang.org/grpc": {allowed: nil},
 	"net": {
-		names:   []string{"Dial", "DialTimeout", "DialTCP", "DialUDP", "DialIP", "DialUnix", "Dialer"},
-		allowed: []string{"bridge", "store", "valkey"},
+		names: []string{"Dial", "DialTimeout", "DialTCP", "DialUDP", "DialIP", "DialUnix", "Dialer"},
+		// crypto only builds the guarded dialer; whoever dials with it is subject to its own module's rules.
+		allowed: []string{"bridge", "crypto", "store", "valkey"},
 	},
 	"github.com/coder/websocket":   {names: []string{"Dial"}, allowed: []string{"bridge"}},
 	"github.com/gorilla/websocket": {allowed: nil},

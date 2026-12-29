@@ -52,7 +52,7 @@ var allowedSharedDeps = map[string][]string{
 	"internal/webui":      {"webui"},
 	"internal/config":     {"config"},
 	"internal/store":      {"crypto", "store"},
-	"internal/transport":  {"hubcore"},
+	"internal/transport":  {"crypto", "hubcore"},
 	"internal/acp":        {"hubcore"},
 	"internal/engine":     {"hubcore"},
 	"internal/httpapi":    {"authz", "config", "crypto", "httpapi", "hubcore", "valkey"},

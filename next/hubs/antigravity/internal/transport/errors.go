@@ -3,10 +3,10 @@ package transport
 
 import (
 	"errors"
-	"fmt"
 	"net/url"
 	"strings"
 
+	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
@@ -40,14 +40,8 @@ func IsProxyError(err error) bool {
 	return errors.As(err, &pe)
 }
 
-// DisallowedTargetError signals that an outbound target URL failed the host allowlist check.
-type DisallowedTargetError struct {
-	Host string
-}
-
-func (e *DisallowedTargetError) Error() string {
-	return fmt.Sprintf("disallowed outbound target host %q", e.Host)
-}
+// DisallowedTargetError signals that an outbound target failed the host allowlist or the address policy.
+type DisallowedTargetError = crypto.DisallowedTargetError
 
 // IsAllowedTargetURL validates outbound requests against the Google / ipinfo allowlist and SSRF rules.
 func IsAllowedTargetURL(rawURL string, allowPrivate bool) (*url.URL, error) {
@@ -59,8 +53,8 @@ func IsAllowedTargetURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 		return nil, &DisallowedTargetError{Host: u.Hostname()}
 	}
 	scheme := strings.ToLower(u.Scheme)
-	host := normalizeHost(u.Hostname())
-	if host == "" || isCloudMetadataHost(host) {
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	if host == "" || crypto.IsMetadataHost(host) {
 		return nil, &DisallowedTargetError{Host: host}
 	}
 	if scheme == "https" && isPublicAllowedHost(host) {
