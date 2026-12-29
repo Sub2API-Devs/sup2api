@@ -1625,6 +1625,7 @@ next/
 │   └── plugin-ui/                 # @subhub/plugin-ui：薄插件原生界面共用的助手
 ├── subhub-client/                 # 薄适配插件共用的 Hub 客户端（独立 Go module，只依赖标准库与 sdk）
 ├── hubs/                          # 独立部署的单实例 Hub 服务，每个是独立 Go module
+│   ├── antigravity/               # antigravity-hub：Google Antigravity 双通道（agy acp / uTLS）单实例服务；web/ 是管理台
 │   └── codex/                     # codex-hub：Codex 单客户端反代，托管 sub2api-codex-cli；web/ 是管理台
 ├── codex-cli/                     # Codex 官方对齐的 Rust 传输 CLI sub2api-codex-cli（独立 Cargo 工程）
 ├── grok-cli/                      # Grok Build 官方对齐的 Rust 传输 CLI sub2api-grok-cli（独立 Cargo 工程）
@@ -1643,6 +1644,7 @@ next/
 ├── plugins/                       # 官方插件，每个是独立 Go module；版本登记在 touwaeriol/sup2api-plugin（CONTRACTS §135）
 │   ├── anthropic/  openai/  gemini/  relay/  azure-openai/  bedrock/  vertex/
 │   ├── newapi/  sub2api/  typesafe/
+│   ├── antigravity/               # 薄适配插件（无 exec、net.direct），请求交给 hubs/antigravity；含 ui/native
 │   ├── codex/                     # 薄适配插件（无 exec、net.direct），请求交给 hubs/codex；含 ui/native
 │   ├── grok-build/                # 含 ui/native 及随包 CLI 传输桥（exec + net.direct）
 │   ├── dynweight/  guard/  moderation/   # 含 ui/native
