@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { QuotaBar } from '@subhub/web-kit'
 import type { GptAccount } from '@/api/types'
 import { t } from '@/kit'
-import { formatResetCountdown, quotaColor } from '@/utils/format'
 
 const props = defineProps<{
   account: GptAccount
@@ -18,30 +18,11 @@ const creditsValue = computed(() =>
     ? t('accounts.creditsUnlimited')
     : props.account.credits_balance || t('accounts.creditsAvailable')
 )
-
-function clampPct(v: number | null): number {
-  if (v === null || !Number.isFinite(v)) return 0
-  return Math.min(100, Math.max(0, Math.round(v)))
-}
 </script>
 
 <template>
   <div class="cxh-quota-stack">
-    <div v-for="win in quotaWindows" :key="win.label" class="cxh-quota-row">
-      <span class="cxh-quota-lbl">{{ win.label }}</span>
-      <el-progress
-        class="cxh-quota-bar"
-        :percentage="clampPct(win.percent)"
-        :stroke-width="7"
-        :show-text="false"
-        :color="quotaColor(win.percent)"
-      />
-      <span class="cxh-quota-pct cxh-mono">
-        {{ win.percent === null ? '—' : `${clampPct(win.percent)}%` }}
-      </span>
-      <span class="cxh-quota-rst">{{ formatResetCountdown(win.resetAt) }}</span>
-    </div>
-
+    <QuotaBar v-for="win in quotaWindows" :key="win.label" :label="win.label" :used="win.percent" :resets-at="win.resetAt" />
     <div v-if="account.credits_unlimited || account.credits_has_credits" class="cxh-credits-chip">
       {{ t('accounts.creditsLabel', { value: creditsValue }) }}
     </div>
@@ -53,38 +34,6 @@ function clampPct(v: number | null): number {
   display: flex;
   flex-direction: column;
   gap: 5px;
-}
-
-.cxh-quota-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-}
-
-.cxh-quota-lbl {
-  width: 18px;
-  color: var(--cxh-muted);
-  font-weight: 600;
-}
-
-.cxh-quota-bar {
-  flex: 1;
-  min-width: 30px;
-}
-
-.cxh-quota-pct {
-  width: 31px;
-  text-align: right;
-  color: var(--cxh-text);
-}
-
-.cxh-quota-rst {
-  min-width: 44px;
-  white-space: nowrap;
-  color: var(--cxh-muted);
-  text-align: right;
-  font-size: 11px;
 }
 
 .cxh-credits-chip {

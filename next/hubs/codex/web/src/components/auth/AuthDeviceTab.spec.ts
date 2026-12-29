@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
-import { HubApiError } from '@subhub/web-kit'
+import { HubApiError, type DeviceSession } from '@subhub/web-kit'
 import { localizeBilingualMessage, setLocale } from '@/kit'
 import { pollDeviceOAuth, startDeviceOAuth } from '@/api/hub'
-import type { AuthCommonFields, DevicePollResponse, DeviceStartResponse, GptAccount } from '@/api/types'
+import type { AuthCommonFields, DevicePollResponse, GptAccount } from '@/api/types'
 import AuthDeviceTab from './AuthDeviceTab.vue'
 
 vi.mock('@/api/hub', () => ({
@@ -125,7 +125,7 @@ describe('components/auth/AuthDeviceTab.vue', () => {
   })
 
   it('does NOT leak setInterval or poll timers when props.active becomes false while startDeviceOAuth is pending', async () => {
-    const startDeferred = createDeferred<DeviceStartResponse>()
+    const startDeferred = createDeferred<DeviceSession>()
     mockedStart.mockReturnValueOnce(startDeferred.promise)
 
     const wrapper = mount(AuthDeviceTab, {
@@ -165,7 +165,7 @@ describe('components/auth/AuthDeviceTab.vue', () => {
   })
 
   it('does NOT leak setInterval or poll timers when unmounted while startDeviceOAuth is pending', async () => {
-    const startDeferred = createDeferred<DeviceStartResponse>()
+    const startDeferred = createDeferred<DeviceSession>()
     mockedStart.mockReturnValueOnce(startDeferred.promise)
 
     const wrapper = mount(AuthDeviceTab, {
@@ -230,6 +230,40 @@ describe('components/auth/AuthDeviceTab.vue', () => {
     await flushPromises()
     expect(mockedPoll).toHaveBeenCalledTimes(1)
 
+    wrapper.unmount()
+  })
+
+  it('stops at once when the request is refused', async () => {
+    mockedStart.mockResolvedValueOnce({
+      session_id: 'gone',
+      verification_url: 'https://auth.openai.com/codex/device',
+      user_code: 'GONE-1234',
+      interval: 2,
+      expires_in: 600
+    })
+    mockedPoll.mockRejectedValue(new HubApiError('invalid_session', 'no such session', 404))
+    const wrapper = mount(AuthDeviceTab, { props: { commonFields, active: true }, global: { stubs: globalStubs } })
+    await wrapper.find('button').trigger('click')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mockedPoll).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.is-err').text()).toBe('no such session')
+    expect(vi.getTimerCount()).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('does not open a verification page that is not https', async () => {
+    mockedStart.mockResolvedValueOnce({
+      session_id: 's',
+      verification_url: 'javascript:alert(1)',
+      user_code: 'EVIL-1234',
+      interval: 2,
+      expires_in: 600
+    })
+    const wrapper = mount(AuthDeviceTab, { props: { commonFields, active: true }, global: { stubs: globalStubs } })
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="unsafe-link"]').exists()).toBe(true)
+    expect(wrapper.html()).not.toContain('href="javascript')
     wrapper.unmount()
   })
 

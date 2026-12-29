@@ -1,8 +1,6 @@
-import { formatDateShort, parseTimestampMs, titleCase } from '@subhub/web-kit'
+import { formatDateShort, parseTimestampMs, titleCase, type TagType } from '@subhub/web-kit'
 import type { GptAccount } from '@/api/types'
 import { t } from '@/kit'
-
-export type ElTagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
 
 const PLAN_LABELS: Record<string, string> = {
   promax: 'Pro Max',
@@ -29,7 +27,7 @@ const PLAN_LABELS: Record<string, string> = {
 
 export function getPlanFilterOptions() {
   return [
-    { value: 'all', label: t('plan.all') },
+    { value: '', label: t('plan.all') },
     { value: 'promax', label: 'Pro Max' },
     { value: 'prolite', label: 'Pro 5x' },
     { value: 'pro', label: 'Pro' },
@@ -47,7 +45,7 @@ export function formatPlanLabel(plan?: string | null): string {
   return titleCase(norm)
 }
 
-export function planTagType(plan?: string | null): ElTagType {
+export function planTagType(plan?: string | null): TagType {
   const norm = (plan ?? '').trim().toLowerCase()
   if (norm === 'promax' || norm === 'pro_max' || norm === 'prolite' || norm === 'pro') return 'danger'
   if (norm === 'team' || norm === 'enterprise' || norm === 'ent26' || norm === 'business') return 'warning'
@@ -56,11 +54,11 @@ export function planTagType(plan?: string | null): ElTagType {
 }
 
 /** The plan tag of the shared AccountKeyResultBox; without a plan there is none. */
-export function planTagProps(plan?: string | null): { planLabel: string; planTag: ElTagType } {
+export function planTagProps(plan?: string | null): { planLabel: string; planTag: TagType } {
   return { planLabel: plan ? formatPlanLabel(plan) : '', planTag: planTagType(plan) }
 }
 
-export function formatAuthType(authType?: string | null): { label: string; type: ElTagType } {
+export function formatAuthType(authType?: string | null): { label: string; type: TagType } {
   const norm = (authType ?? '').trim().toLowerCase()
   if (norm.includes('device')) return { label: t('authType.device'), type: 'warning' }
   if (norm.includes('import')) return { label: t('authType.import'), type: 'info' }
@@ -75,7 +73,7 @@ export function formatAccountLabel(
 
 export const ACCOUNT_STATUSES = ['active', 'rate_limited', 'auth_expired', 'error'] as const
 
-export function formatStatusMeta(status?: string | null): { label: string; type: ElTagType } {
+export function formatStatusMeta(status?: string | null): { label: string; type: TagType } {
   const norm = (status ?? '').trim().toLowerCase()
   switch (norm) {
     case 'active':
@@ -107,55 +105,6 @@ export function formatSubscriptionExpiry(until?: string | null): {
     return { text: t('plan.expiryDaysLeft', { date: dateStr, days }), tone: 'soon' }
   }
   return { text: t('plan.expiryUntil', { date: dateStr }), tone: 'ok' }
-}
-
-export function formatResetCountdown(raw?: string | number | null): string {
-  const ms = parseTimestampMs(raw)
-  if (!ms) return '—'
-  const diffSec = Math.floor((ms - Date.now()) / 1000)
-  if (diffSec <= 0) return t('plan.resetSoon')
-  const days = Math.floor(diffSec / 86400)
-  const hours = Math.floor((diffSec % 86400) / 3600)
-  const mins = Math.floor((diffSec % 3600) / 60)
-  if (days > 0) return `${days}d ${hours}h`
-  if (hours > 0) return `${hours}h ${mins}m`
-  return `${Math.max(1, mins)}m`
-}
-
-export function formatSecondsClock(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds))
-  const m = Math.floor(s / 60)
-  const rem = String(s % 60).padStart(2, '0')
-  return `${m}:${rem}`
-}
-
-export function quotaColor(percent: number | null | undefined): string {
-  const p = Number(percent ?? 0)
-  if (p >= 95) return 'var(--cxh-quota-danger)'
-  if (p >= 80) return 'var(--cxh-quota-warn)'
-  return 'var(--cxh-quota-ok)'
-}
-
-export type CallbackValidation = 'empty' | 'invalid' | 'denied' | 'no_code' | 'ok'
-
-export function validateOAuthCallbackUrl(raw: string): CallbackValidation {
-  let text = raw.trim().replace(/^["'<>`\s]+|["'<>`\s]+$/g, '').replace(/&amp;/g, '&')
-  if (!text) return 'empty'
-  let fragment = ''
-  const hashIdx = text.indexOf('#')
-  if (hashIdx >= 0) {
-    fragment = text.slice(hashIdx + 1)
-    text = text.slice(0, hashIdx)
-  }
-  const qIdx = text.indexOf('?')
-  const query = qIdx >= 0 ? text.slice(qIdx + 1) : text.includes('://') ? '' : text
-  if (query.includes(';') || /%(?![0-9a-fA-F]{2})/.test(query)) return 'invalid'
-  let params = new URLSearchParams(query)
-  if (!params.get('code') && !params.get('error') && fragment && !fragment.includes(';')) {
-    params = new URLSearchParams(fragment)
-  }
-  if (params.get('error')?.trim()) return 'denied'
-  return params.get('code')?.trim() ? 'ok' : 'no_code'
 }
 
 export interface ParsedImportedTokens {

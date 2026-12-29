@@ -79,6 +79,8 @@ watch(
   () => props.visible,
   (vis) => {
     if (vis) initForm()
+    // Forgets the plaintext key however the dialog is closed; the rest stays while it fades out.
+    else if (completedResult.value) completedResult.value = { ...completedResult.value, account_api_key: '' }
   }
 )
 
@@ -103,6 +105,7 @@ function handleAddAnother() {
     :title="dialogTitle"
     width="680px"
     destroy-on-close
+    :close-on-click-modal="false"
     @update:model-value="(v: boolean) => emit('update:visible', v)"
   >
     <div v-if="completedResult" class="cxh-done-wrap">
