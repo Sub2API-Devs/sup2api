@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -19,7 +19,7 @@ use url::Url;
 
 use crate::account_scope::resolve_account_scope;
 use crate::header_order::finalize_outbound_headers;
-use crate::session_pool::{SessionPool, SessionPoolConfig};
+use crate::session_pool::{header_str, SessionPool, SessionPoolConfig};
 use crate::tls::{cached_extra_ca, ensure_rustls_crypto_provider};
 
 const MAX_POOLED_CLIENTS: usize = 512;
@@ -121,6 +121,11 @@ pub struct HttpRequestSpec {
     pub ephemeral: bool,
     #[serde(default)]
     pub from_bridge: bool,
+    /// Set by this CLI's own model calls to have `x-grok-turn-idx` counted. It holds the
+    /// turn once counted, so a repeated attempt that shares it stays in the same turn.
+    /// Bridge callers cannot set it: they count turns themselves.
+    #[serde(skip)]
+    pub turn: Option<Arc<OnceLock<u64>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -370,6 +375,11 @@ impl GrokHttpPool {
         {
             self.session_pool
                 .rewrite_outbound_headers(&scope, &pool_cfg, &mut header_map);
+        }
+        if let (Some(turn), Some(conv_id)) = (&spec.turn, header_str(&header_map, "x-grok-conv-id"))
+        {
+            let turn = *turn.get_or_init(|| self.session_pool.next_turn(&conv_id));
+            header_map.insert("x-grok-turn-idx", HeaderValue::from(turn));
         }
 
         let final_body = if should_compress_zstd(spec, &method, &parsed_url, &header_map, &body) {
@@ -807,6 +817,45 @@ mod tests {
             let sent = head.lines().find_map(|l| l.strip_prefix("cookie: "));
             assert_eq!(sent, cookie);
         }
+    }
+
+    #[tokio::test]
+    async fn own_model_calls_count_the_turns_of_their_conversation() {
+        let pool = GrokHttpPool::new();
+        let send = |conv: &'static str, turn: Option<Arc<OnceLock<u64>>>| {
+            let pool = &pool;
+            async move {
+                let (url, server) =
+                    one_shot_server("HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+                let headers = [("x-grok-conv-id", conv), ("x-grok-turn-idx", "1")]
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .to_vec();
+                let spec = HttpRequestSpec {
+                    method: "POST".into(),
+                    url: format!("{url}v1/responses"),
+                    headers,
+                    allow_private: true,
+                    cookie_scope: Some("account:1".into()),
+                    turn,
+                    ..Default::default()
+                };
+                pool.execute(&spec, Bytes::new()).await.unwrap();
+                let head = server.await.unwrap();
+                head.lines()
+                    .find_map(|l| l.strip_prefix("x-grok-turn-idx: "))
+                    .unwrap()
+                    .to_string()
+            }
+        };
+        let new_turn = || Some(Arc::new(OnceLock::new()));
+        assert_eq!(send("a", new_turn()).await, "1");
+        let second = new_turn();
+        assert_eq!(send("a", second.clone()).await, "2");
+        assert_eq!(send("a", second).await, "2", "a retry is the same turn");
+        assert_eq!(send("b", new_turn()).await, "1");
+        assert_eq!(send("a", new_turn()).await, "3");
+        // Without a counter the header goes out as given, as in bridge mode.
+        assert_eq!(send("a", None).await, "1");
     }
 
     #[tokio::test]

@@ -20,6 +20,7 @@ pub const MIN_SESSION_TTL_MINUTES: u64 = 5;
 pub const MAX_SESSION_TTL_MINUTES: u64 = 1440;
 
 const MAX_ACCOUNT_POOLS: u64 = 4096;
+const MAX_COUNTED_CONVERSATIONS: u64 = 16_384;
 const MAX_ROUTES_PER_ACCOUNT: u64 = 512;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +212,8 @@ fn get_or_create_slot_pool(
 /// client, a session is one conversation: `x-grok-session-id` equals `x-grok-conv-id`.
 pub struct SessionPool {
     accounts: Cache<(String, usize, u64), Arc<SlotPool>>,
+    /// Turns so far of each conversation, by the ID it goes out with.
+    turns: Mutex<Cache<String, u64>>,
 }
 
 impl Default for SessionPool {
@@ -223,7 +226,23 @@ impl SessionPool {
     pub fn new() -> Self {
         Self {
             accounts: new_pool_cache(),
+            turns: Mutex::new(
+                Cache::builder()
+                    .max_capacity(MAX_COUNTED_CONVERSATIONS)
+                    .time_to_idle(Duration::from_secs(MAX_SESSION_TTL_MINUTES * 60))
+                    .build(),
+            ),
         }
+    }
+
+    /// Counts a turn of the conversation that goes out as `conv_id`, from 1. Every request
+    /// is a turn, as in `grok-hub`; a slot that is replaced starts over with its new ID.
+    pub(crate) fn next_turn(&self, conv_id: &str) -> u64 {
+        let turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        let key = conv_id.to_string();
+        let turn = turns.get(&key).unwrap_or(0) + 1;
+        turns.insert(key, turn);
+        turn
     }
 
     /// Replaces the logical conversation of a request by the ID of its slot, in both
@@ -266,7 +285,7 @@ impl SessionPool {
     }
 }
 
-fn header_str(header_map: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn header_str(header_map: &HeaderMap, name: &str) -> Option<String> {
     header_map
         .get(name)
         .and_then(|v| v.to_str().ok())
@@ -353,6 +372,14 @@ mod tests {
         assert_ne!(pooled_id(&pool, "account:10", &cfg, "conv-idle"), idle);
         thread::sleep(Duration::from_millis(500));
         assert_ne!(pooled_id(&pool, "account:10", &cfg, "conv-used"), used);
+    }
+
+    #[test]
+    fn turns_are_counted_per_conversation_from_one() {
+        let pool = SessionPool::new();
+        assert_eq!([(); 3].map(|()| pool.next_turn("a")), [1, 2, 3]);
+        assert_eq!(pool.next_turn("b"), 1);
+        assert_eq!(pool.next_turn("a"), 4);
     }
 
     #[test]

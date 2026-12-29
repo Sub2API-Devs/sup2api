@@ -164,6 +164,7 @@ async fn fetch_one_billing(
             conv_id: None,
             session_id: None,
             agent_id: None,
+            turn_idx: None,
             req_id: None,
             model_override: None,
         },
