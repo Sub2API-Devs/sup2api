@@ -1,0 +1,164 @@
+package subhubclient
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"strconv"
+	"time"
+
+	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+)
+
+// KVAccountIssueNamespace is the default namespace of AccountIssueStore.
+const KVAccountIssueNamespace = "account_issue"
+
+const (
+	// issueMemoTTL is the longest an issue saved or cleared on another node
+	// goes unseen here.
+	issueMemoTTL         = 5 * time.Second
+	maxIssueMessageBytes = 1000
+	maxIssueURLBytes     = 4096
+)
+
+// AccountIssue is a block of an account its owner has to act on: a ban
+// (CodeAccountBanned) or a verification (CodeVerificationRequired).
+type AccountIssue struct {
+	Code           string `json:"code"`
+	Message        string `json:"message,omitempty"`
+	VerifyURL      string `json:"verify_url,omitempty"`
+	AppealURL      string `json:"appeal_url,omitempty"`
+	DetectedAtUnix int64  `json:"detected_at_unix,omitempty"`
+}
+
+// AccountIssueStore keeps the current issue of each account in Host.KV, for
+// the badge and the dialog in the console.
+type AccountIssueStore struct {
+	host HostFunc
+	ns   string
+	now  func() time.Time
+	memo *memo[int64, AccountIssue] // the zero issue: none
+}
+
+// NewAccountIssueStore returns a store in namespace (KVAccountIssueNamespace
+// when empty).
+func NewAccountIssueStore(host HostFunc, namespace string) *AccountIssueStore {
+	if namespace == "" {
+		namespace = KVAccountIssueNamespace
+	}
+	return &AccountIssueStore{host: host, ns: namespace, now: time.Now, memo: newMemo[int64, AccountIssue](memoMaxEntries)}
+}
+
+func accountKVKey(id int64) string { return strconv.FormatInt(id, 10) }
+
+// SaveIssue replaces the account's issue. The links are opened from the
+// console, so one that is not an http(s) URL is left out.
+func (s *AccountIssueStore) SaveIssue(ctx context.Context, accountID int64, issue AccountIssue) error {
+	if accountID <= 0 || issue.Code == "" {
+		return errors.New("subhubclient: an account issue needs an account and a code")
+	}
+	now := s.now()
+	issue.Message = textutil.Clip(issue.Message, maxIssueMessageBytes)
+	issue.VerifyURL, issue.AppealURL = webURL(issue.VerifyURL), webURL(issue.AppealURL)
+	if issue.DetectedAtUnix <= 0 {
+		issue.DetectedAtUnix = now.Unix()
+	}
+	s.memo.set(accountID, issue, now.Add(issueMemoTTL), now)
+	kv, err := s.host.kv()
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(issue)
+	if err != nil {
+		return err
+	}
+	return kv.Set(ctx, s.ns, accountKVKey(accountID), raw, 0)
+}
+
+func webURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > maxIssueURLBytes || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
+		return ""
+	}
+	return raw
+}
+
+// GetIssue returns the account's issue, false when it has none.
+func (s *AccountIssueStore) GetIssue(ctx context.Context, accountID int64) (AccountIssue, bool, error) {
+	issues, err := s.GetIssuesMany(ctx, []int64{accountID})
+	issue, ok := issues[accountID]
+	return issue, ok, err
+}
+
+// GetIssuesMany returns the issues of those of accountIDs that have one,
+// reading the unknown ones in one batch.
+func (s *AccountIssueStore) GetIssuesMany(ctx context.Context, accountIDs []int64) (map[int64]AccountIssue, error) {
+	now := s.now()
+	out := map[int64]AccountIssue{}
+	var ids []int64
+	var keys []string
+	var epochs []uint64
+	for _, id := range accountIDs {
+		issue, epoch, known := s.memo.get(id, now)
+		switch {
+		case id <= 0:
+		case !known:
+			ids, keys, epochs = append(ids, id), append(keys, accountKVKey(id)), append(epochs, epoch)
+		case issue.Code != "":
+			out[id] = issue
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	kv, err := s.host.kv()
+	if err != nil {
+		return out, err
+	}
+	values, err := getMany(ctx, kv, s.ns, keys)
+	if err != nil {
+		return out, err
+	}
+	for i, id := range ids {
+		var issue AccountIssue
+		if values[i].Found && json.Unmarshal(values[i].Value, &issue) == nil && issue.Code != "" {
+			out[id] = issue
+		}
+		s.memo.observe(id, out[id], epochs[i], now.Add(issueMemoTTL), now)
+	}
+	return out, nil
+}
+
+// DeleteIssue forgets the account's issue, e.g. when the account is deleted.
+func (s *AccountIssueStore) DeleteIssue(ctx context.Context, accountID int64) error {
+	kv, err := s.host.kv()
+	if err == nil {
+		err = kv.Delete(ctx, s.ns, accountKVKey(accountID))
+	}
+	// After the KV: see memo.
+	s.memo.delete(accountID)
+	return err
+}
+
+// ClearIssueAndRestore puts an account back into scheduling once its owner has
+// acted and forgets the issue. Only an automatic disable or cooldown whose
+// reason starts with clearReasonPrefix is lifted (e.g.
+// ReasonVerificationRequired; "" lifts any): the answer says what the
+// account's status is now. The issue stays when the account could not be
+// restored, so that it can be tried again.
+func (s *AccountIssueStore) ClearIssueAndRestore(ctx context.Context, accountID int64, clearReasonPrefix string) (*pluginv1.SetAccountAutomaticStateResponse, error) {
+	resp, err := pluginsdk.SetAccountAutomaticState(ctx, s.host.host(), &pluginv1.SetAccountAutomaticStateRequest{
+		AccountId: accountID,
+		State: &pluginv1.AccountAutomaticState{
+			Action:            pluginv1.AccountAutomaticState_ACTION_CLEAR,
+			ClearReasonPrefix: clearReasonPrefix,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, s.DeleteIssue(ctx, accountID)
+}
