@@ -42,7 +42,7 @@ func TestUnsavedAuthorizationKeepsBinding(t *testing.T) {
 	})
 
 	// The dialog is cancelled and the account deleted: only #50 goes.
-	if _, err := s.ProcessRawEvents(t.Context(), []*pluginv1.Event{accountEvent(9, subhubclient.EventAccountDeleted, 1)}); err != nil {
+	if _, err := s.OnEvents(t.Context(), []*pluginv1.Event{accountEvent(9, subhubclient.EventAccountDeleted, 1)}); err != nil {
 		t.Fatal(err)
 	}
 	if last := h.calls[len(h.calls)-1]; last.method != http.MethodDelete || last.path != "/api/v1/accounts/50" {
@@ -96,12 +96,12 @@ func TestReauthorizingSameRemoteAccount(t *testing.T) {
 			if sum := s.peekCachedSummary(t.Context(), 1); sum.Email != "new@example.com" {
 				t.Errorf("summary = %+v, want the hub's", sum)
 			}
-			issue, has, _ := s.issues.GetIssue(t.Context(), 1)
+			issue, has, _ := s.hub.Issues.GetIssue(t.Context(), 1)
 			if has != (tc.wantIssue != "") || has && tc.wantIssue != "none" && issue.VerifyURL != tc.wantIssue {
 				t.Errorf("issue = %+v (%v), want %q", issue, has, tc.wantIssue)
 			}
 			if tc.wantIssue == "" {
-				if blocked, _, _ := s.gate.Check(t.Context(), 1, "gemini-x", testNow.Unix()); blocked {
+				if blocked, _, _ := s.hub.Gate.Check(t.Context(), 1, "gemini-x", testNow.Unix()); blocked {
 					t.Error("the model cooldown is still there")
 				}
 			}

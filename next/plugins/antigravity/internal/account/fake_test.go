@@ -156,10 +156,10 @@ func newFixture(t *testing.T) (*Service, *fakeHost) {
 		return http.StatusNotFound, `{}`
 	}
 	s := NewService(ServiceConfig{
-		Host:     func() pluginsdk.Host { return h },
 		Settings: func() *hubcfg.Settings { return &hubcfg.Settings{HubBaseURL: testHubURL, HubAPIKey: testAdmin} },
 		Now:      func() time.Time { return testNow },
 	})
+	s.SetHost(h)
 	return s, h
 }
 
@@ -180,10 +180,10 @@ func (h *fakeHost) saved(t *testing.T, s *Service, id, remoteID int64, key, reas
 	ctx := t.Context()
 	s.StoreHubBinding(ctx, id, remoteID, key)
 	s.StoreSummary(ctx, id, AccountSummary{RemoteAccountID: remoteID, Email: "old@example.com"})
-	if err := s.issues.SaveIssue(ctx, id, subhubclient.AccountIssue{Code: subhubclient.CodeVerificationRequired, VerifyURL: "https://accounts.google.com/old"}); err != nil {
+	if err := s.hub.Issues.SaveIssue(ctx, id, subhubclient.AccountIssue{Code: subhubclient.CodeVerificationRequired, VerifyURL: "https://accounts.google.com/old"}); err != nil {
 		t.Fatal(err)
 	}
-	s.gate.RecordCooldown(ctx, id, "gemini-x", testNow.Add(time.Hour), "exhausted")
+	s.hub.Gate.RecordCooldown(ctx, id, "gemini-x", testNow.Add(time.Hour), "exhausted")
 }
 
 func routeRequest(body string) *pluginv1.HTTPRequest {

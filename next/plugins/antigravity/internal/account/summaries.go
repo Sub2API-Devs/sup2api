@@ -95,11 +95,8 @@ func (s *Service) HandleSubscriptionSummary(ctx context.Context, req *pluginv1.H
 }
 
 func (s *Service) validateBatchReadRequest(ctx context.Context, req *pluginv1.HTTPRequest) ([]int64, *pluginv1.HTTPResponse) {
-	if req.GetCaller().GetUserId() <= 0 {
-		return nil, pluginsdk.Unauthenticated()
-	}
-	if s.host() == nil {
-		return nil, errNotReady()
+	if bad := s.hub.SignedIn(req); bad != nil {
+		return nil, bad
 	}
 	var in BatchAccountsRequest
 	if err := decodeOptionalJSON(req, &in); err != nil {
@@ -109,7 +106,10 @@ func (s *Service) validateBatchReadRequest(ctx context.Context, req *pluginv1.HT
 		return nil, pluginsdk.BadRequest("account_ids", "too_many", "too many account_ids / 单次请求的账号数量超出上限")
 	}
 	ids := dedupPositiveIDs(in.AccountIDs)
-	if denied := s.checkAccountReadScope(ctx, req, ids...); denied != nil {
+	if len(ids) == 0 {
+		return nil, nil // no account is touched
+	}
+	if denied := pluginsdk.RequireAccounts(ctx, s.host(), req, manifest.AccountsRead, ids...); denied != nil {
 		return nil, denied
 	}
 	return ids, nil
@@ -169,15 +169,15 @@ func (s *Service) fetchHubSummariesBatch(
 			out[t.localID] = fb
 		}
 	}
-	hubBase, hubKey, ok := validHubAdminConfig(s.settings())
+	hubBase, hubKey := s.hub.Connection()
 	payload, hasKeys := buildSummariesPayload(targets)
-	if !ok || !hasKeys {
+	if hubBase == "" || hubKey == "" || !hasKeys {
 		for _, t := range targets {
 			applyFallback(t)
 		}
 		return
 	}
-	r, err := s.sendHub(ctx, subhubclient.Request{
+	r, err := s.hub.Send(ctx, subhubclient.Request{
 		Method:     http.MethodPost,
 		URL:        hubBase + subhubclient.HubAccountsSummariesPath,
 		Bearer:     hubKey,

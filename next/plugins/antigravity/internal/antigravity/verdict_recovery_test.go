@@ -109,7 +109,7 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 		Host:   started,
 		client: &autoStateHostClient{HostServiceClient: started.Client(), env: env},
 	}
-	plg.host.Store(&wrapped)
+	plg.acct.SetHost(wrapped)
 	env.harness = h
 	return env
 }

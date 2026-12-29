@@ -45,12 +45,12 @@ func TestReboundAccountGetsNameAndProxy(t *testing.T) {
 		return 200, `{"data":{"id":60}}`
 	}
 	ev := []*pluginv1.Event{accountEvent(7, subhubclient.EventAccountUpdated, 1, "credentials")}
-	if acked, err := s.ProcessRawEvents(t.Context(), ev); err == nil || acked != 0 {
-		t.Fatalf("acked %d, %v; want a retry", acked, err)
+	if out, err := s.OnEvents(t.Context(), ev); err == nil {
+		t.Fatalf("answer %v; want a retry", out)
 	}
 	down, h.calls = false, nil
-	if acked, err := s.ProcessRawEvents(t.Context(), ev); err != nil || acked != 7 {
-		t.Fatalf("acked %d, %v", acked, err)
+	if out, err := s.OnEvents(t.Context(), ev); err != nil || out.GetAckedThroughId() != 7 {
+		t.Fatalf("answer %v, %v", out, err)
 	}
 	if len(h.calls) != 1 || h.calls[0].body["name"] != "local-name" || h.calls[0].body["proxy_url"] != "socks5h://198.51.100.7:1080" {
 		t.Fatalf("hub calls = %+v, want one with name and proxy", h.calls)
@@ -70,7 +70,7 @@ func TestReboundAccountWithoutProxyKeepsHubProxy(t *testing.T) {
 	s, h := newFixture(t)
 	h.saved(t, s, 1, 60, "agh_ak_60", "")
 	h.hub = func(hubCall) (int32, string) { return 200, `{"data":{"id":60}}` }
-	if _, err := s.ProcessRawEvents(t.Context(), []*pluginv1.Event{accountEvent(7, subhubclient.EventAccountUpdated, 1, "credentials")}); err != nil {
+	if _, err := s.OnEvents(t.Context(), []*pluginv1.Event{accountEvent(7, subhubclient.EventAccountUpdated, 1, "credentials")}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range h.calls {

@@ -80,6 +80,15 @@ func (s *AccountIssueStore) SaveIssue(ctx context.Context, accountID int64, issu
 	return kv.Set(ctx, s.ns, accountKVKey(accountID), raw, issueTTL(issue.Code))
 }
 
+// SaveUpstreamIssue is SaveIssue for a ban or a verification. It does not take
+// the place of a proxy the hub refused: that holds the account's requests back.
+func (s *AccountIssueStore) SaveUpstreamIssue(ctx context.Context, accountID int64, issue AccountIssue) error {
+	if _, refused := s.ProxyRejected(ctx, []int64{accountID})[accountID]; refused {
+		return nil
+	}
+	return s.SaveIssue(ctx, accountID, issue)
+}
+
 // issueTTL is how long the account stays disabled for the issue: a record
 // nobody cleared does not outlive the block it explains.
 func issueTTL(code string) time.Duration {
@@ -179,11 +188,6 @@ func (s *AccountIssueStore) keepLast(accountIDs []int64, out map[int64]AccountIs
 			out[id] = last
 		}
 	}
-}
-
-func (s *AccountIssueStore) proxyRejected(ctx context.Context, accountID int64) bool {
-	_, rejected := s.ProxyRejected(ctx, []int64{accountID})[accountID]
-	return rejected
 }
 
 // reread is GetIssue past what this process remembers.

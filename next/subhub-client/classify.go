@@ -274,8 +274,8 @@ func (c *Classifier) record(ctx context.Context, f *failure, v verdict) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sideEffectTimeout)
 	defer cancel()
 	message := RedactSecrets(c.traces.hideKeys(f.err.Message))
-	if v.issue && c.Issues != nil && !c.Issues.proxyRejected(ctx, id) {
-		err := c.Issues.SaveIssue(ctx, id, AccountIssue{
+	if v.issue && c.Issues != nil {
+		err := c.Issues.SaveUpstreamIssue(ctx, id, AccountIssue{
 			Code: f.err.Code, Message: message, VerifyURL: f.err.VerifyURL, AppealURL: f.err.AppealURL, DetectedAtUnix: f.now.Unix(),
 		})
 		if err != nil {
