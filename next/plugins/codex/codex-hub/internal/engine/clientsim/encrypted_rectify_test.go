@@ -15,26 +15,23 @@ import (
 func TestEncryptedRectifyHeader(t *testing.T) {
 	forged := map[string]string{"X-Sub2api-Codex-Rectify-Encrypted": "client", wiredisguise.RectifyEncryptedHeader: "client"}
 	for _, tc := range []struct {
-		name                string
-		enabled, bridge, ws bool
-		inbound             map[string]string
-		want                string
+		name        string
+		enabled, ws bool
+		inbound     map[string]string
+		want        string
 	}{
-		{name: "http on", enabled: true, bridge: true, want: "1"},
-		{name: "http on, forged", enabled: true, bridge: true, inbound: forged, want: "1"},
-		{name: "setting off", bridge: true},
-		{name: "setting off, forged", bridge: true, inbound: forged},
-		{name: "no bridge", enabled: true},
-		{name: "no bridge, forged", enabled: true, inbound: forged},
-		{name: "websocket", enabled: true, bridge: true, ws: true},
-		{name: "websocket, forged", enabled: true, bridge: true, ws: true, inbound: forged},
+		{name: "http on", enabled: true, want: "1"},
+		{name: "http on, forged", enabled: true, inbound: forged, want: "1"},
+		{name: "setting off"},
+		{name: "setting off, forged", inbound: forged},
+		{name: "websocket", enabled: true, ws: true},
+		{name: "websocket, forged", enabled: true, ws: true, inbound: forged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			settings := persona.DefaultSettings()
 			settings.EncryptedRectifyEnabled = tc.enabled
 			sim := New(Config{
-				Settings:     func() *persona.Settings { return settings },
-				BridgeActive: func() bool { return tc.bridge },
+				Settings: func() *persona.Settings { return settings },
 			})
 			u, err := sim.SimulateUpstream(context.Background(), UpstreamInput{
 				Credentials:    account.Credentials{AccessToken: "at"},
@@ -81,8 +78,7 @@ func TestSimulateUpstreamEncryptedRectifyBodyAndTransportParity(t *testing.T) {
 			settings := persona.DefaultSettings()
 			settings.EncryptedRectifyEnabled = rectifyOn
 			sim := New(Config{
-				Settings:     func() *persona.Settings { return settings },
-				BridgeActive: func() bool { return true },
+				Settings: func() *persona.Settings { return settings },
 			})
 			u, err := sim.SimulateUpstream(context.Background(), UpstreamInput{
 				Credentials:   account.Credentials{AccessToken: "at"},

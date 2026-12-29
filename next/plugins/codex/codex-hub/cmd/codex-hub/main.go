@@ -127,12 +127,12 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	}
 
 	br, err := bridge.Start(startupCtx, bridge.Config{
-		CLIBin:              cfg.CLIBin,
-		AllowDirectFallback: cfg.AllowDirectFallback,
-		AllowPrivate:        cfg.AllowPrivateUpstream,
-		AllowPrivateProxy:   cfg.AllowPrivateProxy,
-		MaxBodyBytes:        int64(cfg.MaxBodyMB) << 20,
-		Logger:              log,
+		CLIBin:            cfg.CLIBin,
+		StateDir:          cfg.StateDir,
+		AllowPrivate:      cfg.AllowPrivateUpstream,
+		AllowPrivateProxy: cfg.AllowPrivateProxy,
+		MaxBodyBytes:      int64(cfg.MaxBodyMB) << 20,
+		Logger:            log,
 	})
 	if err != nil {
 		return err
@@ -142,12 +142,6 @@ func run(cfg *config.Config, log *slog.Logger) error {
 			_ = br.Close()
 		}
 	}()
-
-	if br.Mode() == bridge.ModeDirect {
-		log.Warn("codex-hub transport running in direct Go HTTP fallback mode (sub2api-codex-cli not active)",
-			"mode", string(br.Mode()),
-		)
-	}
 
 	savedSettings, err := st.GetHubSettings(startupCtx)
 	if err != nil {
@@ -210,7 +204,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		log.Info("codex-hub listening",
 			"addr", cfg.ListenAddr,
 			"schema", cfg.DBSchema,
-			"bridge_mode", string(br.Mode()),
+			"cli_version", br.Health().Version,
 		)
 		if serveErr := httpSrv.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			errCh <- serveErr

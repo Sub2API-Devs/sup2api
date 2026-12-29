@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge/bridgetest"
 )
 
 func TestRejectedEarlyRefreshIsNotRepeatedUntilExpiry(t *testing.T) {
@@ -32,7 +32,7 @@ func TestRejectedEarlyRefreshIsNotRepeatedUntilExpiry(t *testing.T) {
 	}
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 		Clock:                func() time.Time { return time.Unix(clock.Load(), 0).UTC() },
@@ -93,7 +93,7 @@ func TestAccountWithoutAnyTokenIsRejectedLocally(t *testing.T) {
 	mem.Put(acc)
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 	})

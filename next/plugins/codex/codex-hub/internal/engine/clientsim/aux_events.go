@@ -36,15 +36,13 @@ func (s *Simulator) DecorateAux(
 	if v := strings.TrimSpace(cookieHdr); v != "" && codexprim.IsValidHeaderValue(v) {
 		headers[wiredisguise.CookieHeader] = v
 	}
-	if s.bridgeActive() {
-		obs := (simstate.ObsContext{
-			AccountID:   accountID,
-			ProxyFP:     codexprim.ProxyFingerprint(proxyURL),
-			RequestKind: strings.TrimSpace(kind),
-		}).Encode()
-		if obs != "" && codexprim.IsValidHeaderValue(obs) {
-			headers[wiredisguise.ObsCtxHeader] = obs
-		}
+	obs := (simstate.ObsContext{
+		AccountID:   accountID,
+		ProxyFP:     codexprim.ProxyFingerprint(proxyURL),
+		RequestKind: strings.TrimSpace(kind),
+	}).Encode()
+	if obs != "" && codexprim.IsValidHeaderValue(obs) {
+		headers[wiredisguise.ObsCtxHeader] = obs
 	}
 }
 

@@ -29,7 +29,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/authz"
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge/bridgetest"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/crypto"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/httpapi"
@@ -561,11 +561,7 @@ func bootHubTestEnv(t *testing.T) *hubTestEnv {
 			Auth:    upstream.srv.URL,
 			ChatGPT: upstream.srv.URL,
 		},
-		BridgeConfig: bridge.Config{
-			ForceDirect:       true,
-			AllowPrivate:      true,
-			AllowPrivateProxy: true,
-		},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             backend,
 		Persistence:          vkAdapter,
 		OAuthSessions:        vkAdapter,
@@ -1278,9 +1274,10 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 		t.Fatalf("SaveHubSettings: %v", err)
 	}
 
+	eng2Bridge := bridgetest.NewServer(t)
 	eng2, err := engine.New(engine.Config{
 		Endpoints:            engine.Endpoints{Auth: env.upstream.srv.URL, ChatGPT: env.upstream.srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true, AllowPrivateProxy: true},
+		BridgeConfig:         eng2Bridge.Config(),
 		Accounts:             httpapi.NewStoreAccountBackend(env.st),
 		Persistence:          httpapi.NewValkeyEngineAdapter(env.vk),
 		OAuthSessions:        httpapi.NewValkeyEngineAdapter(env.vk),
@@ -1292,6 +1289,7 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 	if err := eng2.Start(ctx); err != nil {
 		t.Fatalf("engine.Start 2: %v", err)
 	}
+	eng2Bridge.Attach(eng2.Bridge())
 	defer func() { _ = eng2.Shutdown(context.Background()) }()
 
 	srv2, err := httpapi.NewServer(ctx, httpapi.Config{

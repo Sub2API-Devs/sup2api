@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,68 +18,45 @@ import (
 
 var respawnDelays = [...]time.Duration{50 * time.Millisecond, 150 * time.Millisecond, 300 * time.Millisecond}
 
-// Client supervises sub2api-codex-cli (or DirectHTTPClient fallback) and executes
+// Client supervises sub2api-codex-cli and executes
 // outbound HTTP SSE and WebSocket requests with per-account cookie/proxy isolation.
 type Client struct {
 	cfg          Config
-	mode         Mode
 	log          *slog.Logger
 	sup          *supervisor
 	staticEP     *endpointDesc
 	bridgeHTTP   *http.Client
-	direct       *DirectHTTPClient
 	onStdoutLine atomic.Pointer[func([]byte)]
 	closeOnce    sync.Once
 	closeErr     error
 }
 
-// Start resolves and spawns sub2api-codex-cli (or falls back to DirectHTTPClient when allowed).
+// Start resolves and spawns sub2api-codex-cli.
 func Start(ctx context.Context, cfg Config) (*Client, error) {
 	log := cfg.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	if cfg.ForceDirect {
-		return newDirectBridgeClient(cfg, log), nil
-	}
 	if cfg.UpstreamTransport != nil {
 		return newStaticBridgeClient(cfg, cfg.UpstreamTransport, log)
 	}
 
-	binPath, err := ResolveBinary(cfg.CLIBin, cfg.SearchRoot)
+	source, err := newBinarySource(cfg.CLIBin, cfg.StateDir)
 	if err != nil {
-		explicit := strings.TrimSpace(cfg.CLIBin) != "" || strings.TrimSpace(os.Getenv(CLIBinEnv)) != ""
-		if cfg.AllowDirectFallback && !explicit && errors.Is(err, ErrBinaryNotFound) {
-			log.Info("sub2api-codex-cli binary not found; falling back to DirectHTTPClient")
-			return newDirectBridgeClient(cfg, log), nil
-		}
 		return nil, err
 	}
-
-	sup, err := startSupervisor(ctx, binPath, cfg, log)
+	sup, err := startSupervisor(ctx, source, cfg, log)
 	if err != nil {
 		return nil, err
 	}
 	c := &Client{
-		cfg:  cfg,
-		mode: ModeCLI,
-		log:  log,
-		sup:  sup,
+		cfg: cfg,
+		log: log,
+		sup: sup,
 	}
 	c.SetOnStdoutLine(cfg.OnStdoutLine)
 	c.bridgeHTTP = newBridgeLoopbackHTTPClient(c.currentEndpoint)
 	return c, nil
-}
-
-func newDirectBridgeClient(cfg Config, log *slog.Logger) *Client {
-	c := &Client{
-		cfg:    cfg,
-		mode:   ModeDirect,
-		log:    log,
-		direct: newDirectHTTPClient(cfg.DirectTransport, cfg.AllowPrivate, cfg.AllowPrivateProxy),
-	}
-	c.SetOnStdoutLine(cfg.OnStdoutLine)
-	return c
 }
 
 func newStaticBridgeClient(cfg Config, ut *pluginv1.UpstreamTransport, log *slog.Logger) (*Client, error) {
@@ -96,7 +72,6 @@ func newStaticBridgeClient(cfg Config, ut *pluginv1.UpstreamTransport, log *slog
 	ep := &endpointDesc{network: network, addr: addr, token: token}
 	c := &Client{
 		cfg:      cfg,
-		mode:     ModeCLI,
 		log:      log,
 		staticEP: ep,
 	}
@@ -169,29 +144,13 @@ func (c *Client) currentEndpoint() (*endpointDesc, error) {
 	return nil, fmt.Errorf("%w: sub2api-codex-cli endpoint unavailable", ErrLocalTransport)
 }
 
-// Mode returns ModeCLI or ModeDirect.
-func (c *Client) Mode() Mode {
-	if c == nil {
-		return ModeDirect
-	}
-	return c.mode
-}
-
-// BridgeActive reports whether outbound traffic runs through sub2api-codex-cli (ModeCLI).
-func (c *Client) BridgeActive() bool {
-	return c != nil && c.mode == ModeCLI
-}
-
-// Health returns the current transport mode and subprocess health status.
+// Health returns the current subprocess health status.
 func (c *Client) Health() HealthStatus {
 	if c == nil {
-		return HealthStatus{Healthy: false, Mode: ModeDirect, Message: "nil bridge client"}
-	}
-	if c.mode == ModeDirect {
-		return HealthStatus{Healthy: true, Mode: ModeDirect}
+		return HealthStatus{Message: "nil bridge client"}
 	}
 	if c.staticEP != nil {
-		return HealthStatus{Healthy: true, Mode: ModeCLI}
+		return HealthStatus{Healthy: true}
 	}
 	return c.sup.health()
 }
@@ -205,14 +164,9 @@ func (c *Client) Close() error {
 		if c.bridgeHTTP != nil {
 			c.bridgeHTTP.CloseIdleConnections()
 		}
-		var err1, err2 error
 		if c.sup != nil {
-			err1 = c.sup.close()
+			c.closeErr = c.sup.close()
 		}
-		if c.direct != nil {
-			err2 = c.direct.close()
-		}
-		c.closeErr = errors.Join(err1, err2)
 	})
 	return c.closeErr
 }
@@ -225,9 +179,6 @@ func (c *Client) DoHTTP(ctx context.Context, spec CallSpec) (*http.Response, err
 	}
 	if strings.TrimSpace(spec.URL) == "" {
 		return nil, errors.New("empty request URL")
-	}
-	if c.mode == ModeDirect {
-		return c.direct.doHTTP(ctx, spec)
 	}
 	return c.doBridgeHTTP(ctx, spec)
 }

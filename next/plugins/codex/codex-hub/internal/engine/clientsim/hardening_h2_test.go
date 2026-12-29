@@ -29,9 +29,8 @@ func TestH2EndToEndConcurrentIdenticalPromptAndProactiveEncryptedStrip(t *testin
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:        func() time.Time { return time.Unix(0, curNowNs.Load()).UTC() },
-		Settings:     func() *persona.Settings { return settings },
-		BridgeActive: func() bool { return true },
+		Clock:    func() time.Time { return time.Unix(0, curNowNs.Load()).UTC() },
+		Settings: func() *persona.Settings { return settings },
 	})
 	if err := sim.Init(ctx, host); err != nil {
 		t.Fatalf("Init: %v", err)

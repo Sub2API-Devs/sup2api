@@ -297,10 +297,7 @@ func TestAuditRemediationReauthProxyPersonaInheritanceAndRefreshTokenPreservatio
 	}
 
 	// 2. OAuth PKCE start + exchange for account_id with omitted proxy/persona inherits saved proxy & persona!
-	// Clear proxy first to local mock proxy-compatible empty or update proxy to upstream URL?
-	// Wait: in ForceDirect test mode, bridge.DoHTTP uses direct HTTP transport which connects through ProxyURL!
-	// So if savedProxy is unreachable 198.51.100.88:8080, StartDeviceOAuth WILL attempt to connect to 198.51.100.88:8080 (proving it inherited savedProxy instead of bypassing to direct)!
-	// Let's point the account's saved proxy to a real local HTTP proxy httptest.Server that records proxy hits and forwards to env.upstream.srv!
+	// Point the saved proxy at a local HTTP proxy that counts its requests and forwards them to env.upstream.
 	var proxyHits int
 	localProxy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyHits++

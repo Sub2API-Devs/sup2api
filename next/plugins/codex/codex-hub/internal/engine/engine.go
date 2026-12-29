@@ -131,7 +131,6 @@ func New(cfg Config) (*Engine, error) {
 		OfficialVersion: OfficialVersion,
 		Clock:           e.now,
 		Settings:        e.Settings,
-		BridgeActive:    func() bool { return e.bridge != nil && e.bridge.BridgeActive() },
 		OnAccountPlanVerified: func(ctx context.Context, accountID int64, planType string) {
 			e.onPlanVerified(ctx, accountID, planType)
 		},

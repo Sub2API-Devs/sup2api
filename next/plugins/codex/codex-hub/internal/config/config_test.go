@@ -67,7 +67,7 @@ func TestFromLookupDefaultsAndOverrides(t *testing.T) {
 		"CODEX_HUB_BOOTSTRAP_ADMIN_API_KEY": "cxh_adm_00112233445566778899aabbccddeeff0011223344556677",
 		"CODEX_HUB_CLI_BIN":                 "/usr/local/bin/sub2api-codex-cli",
 		"CODEX_HUB_ALLOW_PRIVATE":           "true",
-		"CODEX_HUB_ALLOW_DIRECT_FALLBACK":   "1",
+		"CODEX_HUB_STATE_DIR":               " /var/lib/codex-hub ",
 		"CODEX_HUB_LOG_LEVEL":               "DEBUG",
 		"CODEX_HUB_AUTH_BASE_URL":           "https://auth-override.example.com",
 		"CODEX_HUB_CHATGPT_BASE_URL":        "https://chatgpt-override.example.com",
@@ -84,7 +84,7 @@ func TestFromLookupDefaultsAndOverrides(t *testing.T) {
 		cfg2.RedisDB != 3 || cfg2.RedisPrefix != "custom:" || cfg2.AdminUsername != "root" ||
 		cfg2.AdminPassword != "synthetic-test-pass" || !cfg2.AllowPrivateUpstream ||
 		!cfg2.AllowPrivateProxy || len(cfg2.TrustedProxies) != 2 || cfg2.TrustedProxies[0] != "10.0.0.0/8" ||
-		!cfg2.AllowDirectFallback || cfg2.LogLevel != "debug" ||
+		cfg2.StateDir != "/var/lib/codex-hub" || cfg2.LogLevel != "debug" ||
 		cfg2.AuthBaseURL != "https://auth-override.example.com" ||
 		cfg2.ChatGPTBaseURL != "https://chatgpt-override.example.com" ||
 		cfg2.CLIBin != "/usr/local/bin/sub2api-codex-cli" ||

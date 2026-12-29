@@ -107,13 +107,11 @@ func TestSimulatorSinglePassUpstreamTestAuxAndLifecycle(t *testing.T) {
 	ctx := context.Background()
 	host, _ := newUnitHost(t, "node-sim")
 	fixedNow := time.Unix(1_800_000_000, 0)
-	bridgeOn := true
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:        func() time.Time { return fixedNow },
-		Settings:     func() *persona.Settings { return settings },
-		BridgeActive: func() bool { return bridgeOn },
+		Clock:    func() time.Time { return fixedNow },
+		Settings: func() *persona.Settings { return settings },
 	})
 	if err := sim.Init(ctx, host); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -130,7 +128,7 @@ func TestSimulatorSinglePassUpstreamTestAuxAndLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. SimulateUpstream strips foreign PassHeaders via RemoveHeader tombstones and attaches ObsCtx when bridge is active.
+	// 1. SimulateUpstream strips foreign PassHeaders via RemoveHeader tombstones and attaches ObsCtx.
 	u, err := sim.SimulateUpstream(ctx, UpstreamInput{
 		Account:       acc,
 		Credentials:   creds,
@@ -154,7 +152,7 @@ func TestSimulatorSinglePassUpstreamTestAuxAndLifecycle(t *testing.T) {
 		t.Fatalf("expected empty RemoveHeader tombstone for x-claude-code-session-id, got ok=%v v=%q", ok, v)
 	}
 	if built.GetHeaders()[wiredisguise.ObsCtxHeader] == "" {
-		t.Fatalf("expected %s when bridge is active: %v", wiredisguise.ObsCtxHeader, built.GetHeaders())
+		t.Fatalf("expected %s: %v", wiredisguise.ObsCtxHeader, built.GetHeaders())
 	}
 
 	// 2. Observe Set-Cookie via ObserveBridgeLine and verify DecorateAux + native client turn/image upstream simulation.
@@ -296,9 +294,8 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:        func() time.Time { return time.Unix(0, curNowNs.Load()) },
-		Settings:     func() *persona.Settings { return settings },
-		BridgeActive: func() bool { return true },
+		Clock:    func() time.Time { return time.Unix(0, curNowNs.Load()) },
+		Settings: func() *persona.Settings { return settings },
 	})
 	if err := sim.Init(ctx, host); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -533,18 +530,15 @@ func TestP1_3AuxHelperPreferBorrowNeverOverwritesMainThreadMetaOrTurnRecord(t *t
 	}
 }
 
-func Test0180ImagesExtensionHeadersBodyDefaultsBridgeGateAndRealIPInvalidation(t *testing.T) {
+func Test0180ImagesExtensionHeadersBodyDefaultsStreamHeaderAndRealIPInvalidation(t *testing.T) {
 	ctx := context.Background()
 	host, _ := newUnitHost(t, "node-img")
 	fixedNow := time.Unix(1_800_100_000, 0)
-	var bridgeOn atomic.Bool
-	bridgeOn.Store(true)
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:        func() time.Time { return fixedNow },
-		Settings:     func() *persona.Settings { return settings },
-		BridgeActive: bridgeOn.Load,
+		Clock:    func() time.Time { return fixedNow },
+		Settings: func() *persona.Settings { return settings },
 	})
 	if err := sim.Init(ctx, host); err != nil {
 		t.Fatalf("Init: %v", err)
@@ -594,7 +588,11 @@ func Test0180ImagesExtensionHeadersBodyDefaultsBridgeGateAndRealIPInvalidation(t
 		t.Fatalf("SimulateImagesUpstream must include background=opaque: body=%s err=%v", builtImg55.GetBody(), err)
 	}
 
-	// 3. [P1-5, P2-6] SimulateImagesUpstream injects x-sub2api-codex-image-stream ONLY when BridgeActive && Stream,
+	if v, ok := builtImg55.GetHeaders()[wiredisguise.ImageStreamHeader]; ok {
+		t.Fatalf("non-stream image request must not carry %s, got %q", wiredisguise.ImageStreamHeader, v)
+	}
+
+	// 3. [P1-5, P2-6] SimulateImagesUpstream injects x-sub2api-codex-image-stream only for stream requests,
 	//    and emits extension-form x-codex-turn-metadata with codex_version and turn_id == x-codex-image-turn-id.
 	upGenStream, err := sim.SimulateImagesUpstream(ctx, UpstreamInput{
 		Request: &pluginv1.ExecuteRequest{
@@ -613,7 +611,7 @@ func Test0180ImagesExtensionHeadersBodyDefaultsBridgeGateAndRealIPInvalidation(t
 		t.Fatal(err)
 	}
 	if builtGen.GetHeaders()[wiredisguise.ImageStreamHeader] != "image_generation.completed" {
-		t.Fatalf("expected %s=image_generation.completed when BridgeActive && Stream, got %v",
+		t.Fatalf("expected %s=image_generation.completed for a stream request, got %v",
 			wiredisguise.ImageStreamHeader, builtGen.GetHeaders())
 	}
 	imgTM := gjson.Parse(builtGen.GetHeaders()["x-codex-turn-metadata"])
@@ -639,24 +637,6 @@ func Test0180ImagesExtensionHeadersBodyDefaultsBridgeGateAndRealIPInvalidation(t
 	builtEdit, _ := upEditStream.Build()
 	if builtEdit.GetHeaders()[wiredisguise.ImageStreamHeader] != "image_edit.completed" {
 		t.Fatalf("expected image_edit.completed header on edit stream, got %v", builtEdit.GetHeaders())
-	}
-
-	bridgeOn.Store(false)
-	upNoBridge, err := sim.SimulateImagesUpstream(ctx, UpstreamInput{
-		Request: &pluginv1.ExecuteRequest{
-			Meta: &pluginv1.RequestMeta{Endpoint: "/v1/images/generations", Stream: true},
-			Body: []byte(`{"prompt":"mountain sunrise"}`),
-		},
-		Account:     acc,
-		Credentials: creds,
-		AccountID:   acc.GetId(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	builtNoBridge, _ := upNoBridge.Build()
-	if _, hasHdr := builtNoBridge.GetHeaders()[wiredisguise.ImageStreamHeader]; hasHdr {
-		t.Fatalf("must NOT inject %s when BridgeActive is false: %v", wiredisguise.ImageStreamHeader, builtNoBridge.GetHeaders())
 	}
 
 	// 4. [P0-2] Unpersisted AccountID == 0 with empty InstallationID mints random UUIDv4 instead of AccountInstallationID(0).

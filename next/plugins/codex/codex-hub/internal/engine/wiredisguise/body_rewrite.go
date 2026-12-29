@@ -23,7 +23,7 @@ type ShapeOptions struct {
 	ObsCtxHeader             string
 	WSMaxConns               int
 	WSMaxConnsOverride       string
-	RectifyEncrypted         bool // HTTP only; set only while the transport bridge is active
+	RectifyEncrypted         bool // HTTP only
 	EncryptedRectifyDisabled bool
 	NowMs                    int64
 }

@@ -61,7 +61,7 @@ type Config struct {
 	AdminPassword        string
 	BootstrapAdminAPIKey string
 	CLIBin               string
-	AllowDirectFallback  bool
+	StateDir             string
 	AllowPrivateUpstream bool
 	AllowPrivateProxy    bool
 	TrustedProxies       []string
@@ -153,10 +153,6 @@ func FromLookup(getenv func(string) string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	allowDirectFallback, err := parseOptionalBool(getenv("CODEX_HUB_ALLOW_DIRECT_FALLBACK"), "CODEX_HUB_ALLOW_DIRECT_FALLBACK")
-	if err != nil {
-		return nil, err
-	}
 	ignoreSingletonLease, err := parseOptionalBool(getenv("CODEX_HUB_IGNORE_SINGLETON_LEASE"), "CODEX_HUB_IGNORE_SINGLETON_LEASE")
 	if err != nil {
 		return nil, err
@@ -195,7 +191,7 @@ func FromLookup(getenv func(string) string) (*Config, error) {
 		AdminPassword:        getenv("CODEX_HUB_ADMIN_PASSWORD"),
 		BootstrapAdminAPIKey: strings.TrimSpace(getenv("CODEX_HUB_BOOTSTRAP_ADMIN_API_KEY")),
 		CLIBin:               strings.TrimSpace(getenv("CODEX_HUB_CLI_BIN")),
-		AllowDirectFallback:  allowDirectFallback,
+		StateDir:             strings.TrimSpace(getenv("CODEX_HUB_STATE_DIR")),
 		AllowPrivateUpstream: allowPrivate,
 		AllowPrivateProxy:    allowPrivateProxy,
 		TrustedProxies:       trustedProxies,

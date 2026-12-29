@@ -121,7 +121,7 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 		ObsCtxHeader:             obsHeader,
 		WSMaxConns:               settings.EffectiveWSMaxConnections(),
 		WSMaxConnsOverride:       wsMaxConnsOverride,
-		RectifyEncrypted:         !req.WebSocket && s.bridgeActive() && rectifyEnabled,
+		RectifyEncrypted:         !req.WebSocket && rectifyEnabled,
 		EncryptedRectifyDisabled: !rectifyEnabled,
 		NowMs:                    nowMs,
 	})
@@ -218,10 +218,9 @@ func (s *Simulator) prepareAndBackfillUpstream(
 	nowMs int64,
 ) ([]byte, wiredisguise.TurnIdentity, string, string, string, string, simstate.PreparedMeta) {
 	logicalThr := cmp.Or(ids.LogicalThreadID, ids.ThreadID)
-	bridgeOn := s.bridgeActive()
 	var wsMaxConnsOverride, wsPendingKey string
 	if req.WebSocket && !req.WSFrameOnly {
-		wsMaxConnsOverride, wsPendingKey = reserveWSBudget(ctx, svc, accountID, logicalThr, settings.EffectiveWSMaxConnections(), bridgeOn, onLocalWS)
+		wsMaxConnsOverride, wsPendingKey = reserveWSBudget(ctx, svc, accountID, logicalThr, settings.EffectiveWSMaxConnections(), onLocalWS)
 		if wsMaxConnsOverride == "-1" {
 			return rawBody, ids, "", "", wsMaxConnsOverride, "", simstate.PreparedMeta{}
 		}
@@ -234,12 +233,9 @@ func (s *Simulator) prepareAndBackfillUpstream(
 		}
 		return rawBody, ids, "", "", wsMaxConnsOverride, "", simstate.PreparedMeta{}
 	}
-	var obsHeader, wsObsMeta string
-	if bridgeOn {
-		obsHeader = prep.ObsHeaderValue
-		if req.WebSocket {
-			wsObsMeta = prep.WSObsMetaValue
-		}
+	var wsObsMeta string
+	if req.WebSocket {
+		wsObsMeta = prep.WSObsMetaValue
 	}
 	effLogical := cmp.Or(prep.Meta.LogicalThreadID, logicalThr)
 	bareSess, hdrSess := splitPooledSessionID(prep.PoolDecision.SessionID)
@@ -281,7 +277,7 @@ func (s *Simulator) prepareAndBackfillUpstream(
 			}
 		}
 	}
-	return rawBody, ids, prep.CookieHeader, obsHeader, wsMaxConnsOverride, wsPendingKey, prep.Meta
+	return rawBody, ids, prep.CookieHeader, prep.ObsHeaderValue, wsMaxConnsOverride, wsPendingKey, prep.Meta
 }
 
 func mergeReasoningIDs(base, extra map[string]string) map[string]string {

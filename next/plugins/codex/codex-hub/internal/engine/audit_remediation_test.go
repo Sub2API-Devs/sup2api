@@ -14,6 +14,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge/bridgetest"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine/codexprim"
 )
 
@@ -55,11 +56,7 @@ func TestWSHandshakeAndFrame1SingleSimulationNoOrphanOrDoubleBudget(t *testing.T
 	mem.Put(acc)
 
 	// Inject an externally constructed & started *bridge.Client to also verify Engine.Start binds SetOnStdoutLine!
-	extBridge, err := bridge.Start(context.Background(), bridge.Config{ForceDirect: true, AllowPrivate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer extBridge.Close()
+	extBridge := bridgetest.NewClient(t)
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
@@ -263,11 +260,7 @@ func TestOpenResponsesWS401RefreshRetryUnderMaxConns1NoSelfLock(t *testing.T) {
 	}
 	mem.Put(acc)
 
-	extBridge, err := bridge.Start(context.Background(), bridge.Config{ForceDirect: true, AllowPrivate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer extBridge.Close()
+	extBridge := bridgetest.NewClient(t)
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
