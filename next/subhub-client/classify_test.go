@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
@@ -136,6 +139,34 @@ func TestClassifierVerdicts(t *testing.T) {
 				t.Errorf("reason %q", resp.GetReason())
 			}
 		})
+	}
+}
+
+// The core reads a stream itself when it converts it (500) or collects it (502): an error frame is judged as the one of
+// a stream that is passed on (0). A 5xx code, or none, keeps what the core said.
+func TestClassifierJudgesFramesAlike(t *testing.T) {
+	judge := func(st int, code string) *pluginv1.ClassifyErrorResponse {
+		return (&Classifier{Identity: newID}).Classify(t.Context(), classifyRequest(st, errorBody(code, "m"), nil), testNow)
+	}
+	for _, code := range []string{CodeAccountBanned, CodeVerificationRequired, CodeUpstreamAuthRejected, CodeTokenRevoked, CodeAccountQuotaExhausted,
+		CodeModelQuotaExhausted, CodeRateLimited, CodeInvalidRequest, CodeContentPolicyViolation, CodeAccountNotFound} {
+		want := judge(0, code)
+		for _, st := range []int{http.StatusInternalServerError, http.StatusBadGateway} {
+			if got := judge(st, code); !proto.Equal(got, want) {
+				t.Errorf("%s with %d\ngot  %v\nwant %v", code, st, got, want)
+			}
+		}
+	}
+	for _, code := range []string{CodeProxyError, CodeUpstreamBadGateway, "unheard_of"} {
+		for _, st := range []int{http.StatusInternalServerError, http.StatusBadGateway} {
+			if got := judge(st, code); got.GetClientStatus() != 0 || !strings.Contains(got.GetReason(), fmt.Sprintf("HTTP %d", st)) {
+				t.Errorf("%s with %d: %v", code, st, got)
+			}
+		}
+	}
+	// 503 is no status the core makes up.
+	if got := judge(http.StatusServiceUnavailable, CodeAccountBanned); got.GetAutomaticState() != nil {
+		t.Errorf("503: %v", got)
 	}
 }
 

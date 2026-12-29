@@ -61,7 +61,8 @@ const (
 //	5xx otherwise                  cooldown (Retry-After, default 10 seconds, at most 10 minutes)
 //
 // Everything but the first two lines is retried on another account. An error frame
-// inside a stream has no status; its code stands for one.
+// inside a stream has no status, or a 500 or 502 of the core when it was read
+// while converting or collecting the stream; its code stands for one.
 //
 // The core applies a disable only when it carries a release time in the next
 // 366 days, so every disable here has one.
@@ -119,6 +120,8 @@ type failure struct {
 	now    time.Time
 	// partial: the body was cut short, err is what came before the cut.
 	partial bool
+	// framed: the error came inside a stream, so status is what its code stands for.
+	framed bool
 }
 
 func newFailure(in *pluginv1.ClassifyErrorRequest, now time.Time) failure {
@@ -129,8 +132,13 @@ func newFailure(in *pluginv1.ClassifyErrorRequest, now time.Time) failure {
 	if f.status == http.StatusConflict && f.err.Code == codeAuthRejected {
 		f.err.Code = CodeUpstreamAuthRejected
 	}
-	if f.status == 0 || f.status == http.StatusConflict && f.err.Code == CodeUpstreamAuthRejected {
-		f.status = codeStatus[f.err.Code]
+	coded := codeStatus[f.err.Code]
+	// While it converts or collects a stream, the core reports an error frame
+	// with a 500 or 502 of its own. A hub sends no code of a 4xx with those.
+	f.framed = f.status == 0 ||
+		(f.status == http.StatusInternalServerError || f.status == http.StatusBadGateway) && coded >= 400 && coded < 500
+	if f.framed || f.status == http.StatusConflict && f.err.Code == CodeUpstreamAuthRejected {
+		f.status = coded
 	}
 	return f
 }
@@ -220,7 +228,7 @@ func (c *Classifier) response(f *failure, v verdict) *pluginv1.ClassifyErrorResp
 	if v.toClient {
 		resp.Action = pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT
 	}
-	if v.toClient || f.in.GetStatus() == 0 || v.clientStatus != 0 {
+	if v.toClient || f.framed || v.clientStatus != 0 {
 		resp.ClientStatus = int32(cmp.Or(v.clientStatus, f.status))
 	}
 	if clientCodeRE.MatchString(f.err.Code) {
