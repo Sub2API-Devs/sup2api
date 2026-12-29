@@ -4,6 +4,7 @@ use (
 	./deploy/mock-upstream
 	./e2e
 	./gateway
+	./hubs/codex
 	./plugins/anthropic
 	./plugins/azure-openai
 	./plugins/bedrock
@@ -25,6 +26,8 @@ use (
 	./runtime-contract
 	./sdk
 	./server
+	./subhub
+	./subhub-client
 	./tools/fpcapture
 	./tools/sub2api-plugin
 )
