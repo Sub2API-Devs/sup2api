@@ -52,18 +52,20 @@ func TestSyncerPatchesWhatChanged(t *testing.T) {
 		ev   *pluginv1.Event
 		want string
 	}{
-		"created":          {testAccount(), event(1, EventAccountCreated, 1), byID + `{"name":"n","proxy_url":"http://u:pass@p:80"}`},
-		"created direct":   {noProxy, event(1, EventAccountCreated, 1), byID + `{"name":"n"}`},
-		"name":             {testAccount(), event(1, EventAccountUpdated, 1, "Name", "status"), byID + `{"name":"n"}`},
-		"proxy":            {testAccount(), event(1, EventAccountUpdated, 1, "proxy_id"), byID + `{"proxy_url":"http://u:pass@p:80"}`},
-		"proxy removed":    {noProxy, event(1, EventAccountUpdated, 1, "proxy"), byID + `{"clear_proxy":true}`},
-		"proxy unreadable": {brokenProxy, event(1, EventAccountUpdated, 1, "proxy"), ""},
-		"status":           {testAccount(), event(1, EventAccountUpdated, 1, "status"), ""},
-		"token renewal":    {testAccount(), event(1, EventAccountUpdated, 1), ""},
-		"credentials":      {testAccount(), event(1, EventAccountUpdated, 1, "credentials"), ""},
-		"another plugin":   {testAccount(), &pluginv1.Event{Id: 1, Type: EventAccountCreated, PayloadJson: `{"plugin_key":"openai","account_id":1}`}, ""},
-		"gone":             {nil, event(1, EventAccountCreated, 1), ""},
-		"another event":    {testAccount(), event(1, "usage.recorded", 1), ""},
+		"created":                       {testAccount(), event(1, EventAccountCreated, 1), byID + `{"name":"n","proxy_url":"http://u:pass@p:80"}`},
+		"created direct":                {noProxy, event(1, EventAccountCreated, 1), byID + `{"name":"n"}`},
+		"name":                          {testAccount(), event(1, EventAccountUpdated, 1, "Name", "status"), byID + `{"name":"n"}`},
+		"proxy":                         {testAccount(), event(1, EventAccountUpdated, 1, "proxy_id"), byID + `{"proxy_url":"http://u:pass@p:80"}`},
+		"proxy removed":                 {noProxy, event(1, EventAccountUpdated, 1, "proxy"), byID + `{"clear_proxy":true}`},
+		"proxy unreadable":              {brokenProxy, event(1, EventAccountUpdated, 1, "proxy"), ""},
+		"status":                        {testAccount(), event(1, EventAccountUpdated, 1, "status"), ""},
+		"token renewal":                 {testAccount(), event(1, EventAccountUpdated, 1), ""},
+		"credentials":                   {testAccount(), event(1, EventAccountUpdated, 1, "credentials"), byID + `{"name":"n","proxy_url":"http://u:pass@p:80"}`},
+		"credentials direct":            {noProxy, event(1, EventAccountUpdated, 1, "credentials"), byID + `{"name":"n"}`},
+		"credentials and proxy removed": {noProxy, event(1, EventAccountUpdated, 1, "credentials", "proxy_id"), byID + `{"clear_proxy":true,"name":"n"}`},
+		"another plugin":                {testAccount(), &pluginv1.Event{Id: 1, Type: EventAccountCreated, PayloadJson: `{"plugin_key":"openai","account_id":1}`}, ""},
+		"gone":                          {nil, event(1, EventAccountCreated, 1), ""},
+		"another event":                 {testAccount(), event(1, "usage.recorded", 1), ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newFakeHost()

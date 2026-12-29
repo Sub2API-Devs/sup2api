@@ -25,8 +25,9 @@ const (
 	accountStatusActive  = "active"
 )
 
-// AccountIssue is a block of an account its owner has to act on: a ban
-// (CodeAccountBanned) or a verification (CodeVerificationRequired).
+// AccountIssue is a block of an account somebody has to act on: a ban
+// (CodeAccountBanned), a verification (CodeVerificationRequired) or a proxy the
+// hub does not take (CodeProxySyncRejected).
 type AccountIssue struct {
 	Code           string `json:"code"`
 	Message        string `json:"message,omitempty"`
@@ -82,7 +83,8 @@ func (s *AccountIssueStore) SaveIssue(ctx context.Context, accountID int64, issu
 // issueTTL is how long the account stays disabled for the issue: a record
 // nobody cleared does not outlive the block it explains.
 func issueTTL(code string) time.Duration {
-	if code == CodeAccountBanned {
+	// A proxy the hub refused stays refused, whatever happens to the disable.
+	if code == CodeAccountBanned || code == CodeProxySyncRejected {
 		return banDisable
 	}
 	return credentialDisable
@@ -142,6 +144,64 @@ func (s *AccountIssueStore) GetIssuesMany(ctx context.Context, accountIDs []int6
 	return out, nil
 }
 
+// ProxyRejected returns the issues of those of accountIDs whose proxy the hub
+// refused. The hub still has another one for them, or none, and would send
+// their traffic out through it: until a proxy was accepted, nothing may be
+// sent for them. It is asked before every request, so it waits only shortly
+// for the KV; while that cannot be read, what was read last goes on.
+func (s *AccountIssueStore) ProxyRejected(ctx context.Context, accountIDs []int64) map[int64]AccountIssue {
+	read, cancel := context.WithTimeout(ctx, gateReadTimeout)
+	defer cancel()
+	issues, err := s.GetIssuesMany(read, accountIDs)
+	if err != nil && ctx.Err() == nil {
+		s.host.warn(ctx, "read the account issues", "accounts", len(accountIDs), "error", err.Error())
+		s.keepLast(accountIDs, issues)
+	}
+	for id, issue := range issues {
+		if issue.Code != CodeProxySyncRejected {
+			delete(issues, id)
+		}
+	}
+	return issues
+}
+
+// keepLast goes on with what was read last, for a moment.
+func (s *AccountIssueStore) keepLast(accountIDs []int64, out map[int64]AccountIssue) {
+	now := s.now()
+	for _, id := range accountIDs {
+		_, epoch, known := s.memo.get(id, now)
+		if known || id <= 0 {
+			continue
+		}
+		last := s.memo.last(id)
+		s.memo.observe(id, last, epoch, now.Add(gateNegativeTTL), now)
+		if last.Code != "" {
+			out[id] = last
+		}
+	}
+}
+
+func (s *AccountIssueStore) proxyRejected(ctx context.Context, accountID int64) bool {
+	_, rejected := s.ProxyRejected(ctx, []int64{accountID})[accountID]
+	return rejected
+}
+
+// reread is GetIssue past what this process remembers.
+func (s *AccountIssueStore) reread(ctx context.Context, accountID int64) (AccountIssue, bool, error) {
+	s.memo.delete(accountID)
+	return s.GetIssue(ctx, accountID)
+}
+
+// DeleteUpstreamIssue is DeleteIssue for an account that was authorized anew:
+// a proxy the hub refused is not settled by that.
+func (s *AccountIssueStore) DeleteUpstreamIssue(ctx context.Context, accountID int64) error {
+	issue, _, err := s.reread(ctx, accountID)
+	if err != nil || issue.Code == CodeProxySyncRejected {
+		return err
+	}
+	return s.DeleteIssue(ctx, accountID)
+}
+
 // DeleteIssue forgets the account's issue, e.g. when the account is deleted.
 func (s *AccountIssueStore) DeleteIssue(ctx context.Context, accountID int64) error {
 	kv, err := s.host.kv()
@@ -159,7 +219,8 @@ func (s *AccountIssueStore) DeleteIssue(ctx context.Context, accountID int64) er
 // ReasonVerificationRequired; "" lifts any): the answer says what the
 // account's status is now. The issue stays unless that is active, e.g. when
 // the account is disabled for another reason or by an administrator, so that
-// it can be tried again.
+// it can be tried again; so does one about the proxy, which only a proxy the
+// hub accepts settles (Syncer).
 func (s *AccountIssueStore) ClearIssueAndRestore(ctx context.Context, accountID int64, clearReasonPrefix string) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	resp, err := pluginsdk.SetAccountAutomaticState(ctx, s.host.host(), &pluginv1.SetAccountAutomaticStateRequest{
 		AccountId: accountID,
@@ -174,5 +235,5 @@ func (s *AccountIssueStore) ClearIssueAndRestore(ctx context.Context, accountID 
 	if resp.GetStatus() != accountStatusActive {
 		return resp, nil
 	}
-	return resp, s.DeleteIssue(ctx, accountID)
+	return resp, s.DeleteUpstreamIssue(ctx, accountID)
 }

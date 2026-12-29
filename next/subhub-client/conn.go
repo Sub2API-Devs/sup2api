@@ -224,5 +224,5 @@ func retryable(r *pluginv1.ExecutionHTTPResponse, err error) bool {
 		return code != codes.Unimplemented && code != codes.InvalidArgument
 	}
 	st := r.GetStatus()
-	return st == 0 || st == http.StatusTooManyRequests || st >= http.StatusInternalServerError
+	return st == 0 || st == http.StatusRequestTimeout || st == http.StatusTooManyRequests || st >= http.StatusInternalServerError
 }

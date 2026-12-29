@@ -76,6 +76,7 @@ func TestArchitectureGuardFindsProblems(t *testing.T) {
 		"header prefix": `const a = "X-Codex-Hub-"`,
 		"verdict":       `const a = "X-SubHub-Verdict"`,
 		"nesting":       `func f() { for { if true { switch { default: if true { } } } } }`,
+		"label":         `func f() { a: for { for { for { break a } } } }`,
 		"closure":       `func f() { _ = func() { for { if true { for { if true { } } } } } }`,
 		"struct":        "type s struct {\n" + strings.Repeat("_ int\n", guardMaxStructFields+1) + "}",
 		"lines":         strings.Repeat("\n", guardMaxFileLines),
@@ -180,7 +181,7 @@ func guardNesting(root ast.Node) int {
 				}
 				walk(x, depth+1)
 				return false
-			case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.FuncLit:
+			case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.LabeledStmt, *ast.FuncLit:
 				walk(n, depth+1)
 				return false
 			}
