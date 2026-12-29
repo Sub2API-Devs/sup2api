@@ -98,7 +98,7 @@ func (c *call) armUsageExtraction(rt *typeRoute, acct *pluginv1.Account, ans *an
 	// The observation goes back to the plugin running Execute, the account
 	// type's: the account is the one it was handed (CONTRACTS §124).
 	c.usage = &pendingExtract{cap: cap, meta: c.metaFor(rt), account: acct,
-		headers: headers, status: ans.Status, fields: usageRequestFields(rt.usageRequestFields, upBody)}
+		headers: headers, status: ans.Status, fields: usageRequestFields(rt.usageRequestFields, c.jsonOnly(upBody))}
 }
 
 // usageRequestFields reads the declared request paths out of body for

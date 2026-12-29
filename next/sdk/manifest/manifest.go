@@ -332,6 +332,13 @@ type EndpointRequest struct {
 	// Stream marks endpoints that always stream (e.g. streamGenerateContent).
 	Stream          bool     `json:"stream,omitempty"`
 	PromptTextPaths []string `json:"promptTextPaths,omitempty"`
+	// Multipart lets the endpoint take a multipart/form-data body besides
+	// JSON (a file upload). The host never reads such a body: the plugin gets
+	// the bytes as they came, with the client's Content-Type in
+	// inbound_headers. Only a proxy endpoint that is not a GET, with
+	// ModelSource "plugin", may declare it; nothing of the request can be
+	// read by path then, so PromptTextPaths and ModelReferences are excluded.
+	Multipart bool `json:"multipart,omitempty"`
 	// QueryParams are the query parameter names the host puts in
 	// RequestMeta.query, and the only ones.
 	// Matched case-insensitively; the endpoint's Auth.Query parameter may not
