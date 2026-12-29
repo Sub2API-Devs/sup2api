@@ -72,7 +72,9 @@ jobs:
   #   plugin-ui (includes the shared subhub plugin-ui),
   #   rust-check (fmt/clippy/test of subhub-bridge-core, codex-cli, grok-cli),
   #   rust-release (codex-cli and grok-cli release + static TLS check, embedded
-  #   in codex-hub and grok-hub),
+  #   in codex-hub and grok-hub, then the two-node core E2E on those binaries,
+  #   PostgreSQL 16),
+  #   hub-docker (every next/hubs/*/Dockerfile: build, start, smoke test),
   #   server, server-race (includes gateway)
   #   next-ci-result (2x4): needs all of them; the one check to require.
   #
@@ -155,6 +157,11 @@ jobs:
       # What the thin plugins of the standalone Hubs share.
       - name: subhub-client
         run: sh .github/next-ci/next-check-module.sh next/subhub-client
+      # Verdicts, model cooldowns and account sync are shared by concurrent
+      # requests; subhub and the Hubs run under -race in the plugins job.
+      - name: subhub-client (race)
+        working-directory: next/subhub-client
+        run: go test -race -count=1 -timeout 15m ./...
       - name: plugin CLI
         run: sh .github/next-ci/next-check-module.sh next/tools/sub2api-plugin
       # A plugin whose sources changed under a version the store index already
@@ -204,7 +211,7 @@ jobs:
             echo "==> GOOS=$os go build ./..."
             GOOS=$os go build ./...
           done
-      - name: go.sum / go.work.sum unchanged
+      - name: go.sum / go.work.sum unchanged, Hub modules tidy
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Save the Go module cache (integration pushes)
         if: ${{ !cancelled() && steps.gomod-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
@@ -309,7 +316,7 @@ jobs:
           go test -race -count=1 -timeout 20m ./...
       - name: Check every Hub module (race and database tests)
         run: sh .github/next-ci/next-check-hubs.sh
-      - name: go.sum / go.work.sum unchanged
+      - name: go.sum / go.work.sum unchanged, Hub modules tidy
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Trim stale Go build cache entries
         if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
@@ -368,11 +375,32 @@ jobs:
   rust-release:
     name: Rust bridges (release build)
     runs-on: namespace-profile-linux-amd64
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: sub2api
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          PGDATA: /var/lib/postgresql/data/pgdata
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=4g
+          --shm-size=512m
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 1s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres:sub2api@127.0.0.1:5432/postgres?sslmode=disable
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+      - name: Tune PostgreSQL for test throughput
+        run: sh .github/next-ci/next-tune-pg.sh
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -406,6 +434,18 @@ jobs:
           key: next-gomod-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('next/go.work.sum', 'next/**/go.sum') }}
           restore-keys: |
             next-gomod-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-
+      - name: Restore the Go build cache (rust-release)
+        id: gobuild-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: next-gobuild-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-rust-release-${{ hashFiles('next/go.work.sum', 'next/**/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            next-gobuild-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-rust-release-${{ hashFiles('next/go.work.sum', 'next/**/go.sum') }}-
+            next-gobuild-${{ runner.os }}-${{ steps.setup-go.outputs.go-version }}-rust-release-
+      - name: Mark Go build cache before compilation
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+        run: sh .github/next-ci/next-trim-gocache.sh mark "$RUNNER_TEMP/gocache.mark"
       - name: codex-hub with the embedded release helper (build, real helper tests)
         working-directory: next/hubs/codex
         env:
@@ -446,6 +486,96 @@ jobs:
             echo "::error::embedded helper tests were skipped or missing in internal/clibin or internal/bridge"
             exit 1
           fi
+      # Two core nodes, the plugin and the Hub binary built above, with the real
+      # transport helper in it. The server jobs run the same tests with a Go
+      # stand-in for the helper; so does the codex test here as long as it does
+      # not read CODEX_E2E_EMBEDDED_HUB_BIN.
+      - name: Two-node Hub E2E with the embedded release helpers
+        working-directory: next/server
+        run: |
+          set -eu
+          export GROK_E2E_EMBEDDED_HUB_BIN="$RUNNER_TEMP/grok-hub"
+          export CODEX_E2E_EMBEDDED_HUB_BIN="$RUNNER_TEMP/codex-hub"
+          for name in TestRealGrokHubEndToEnd TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E; do
+            out=$(go test -count=1 -timeout 15m -v ./internal/app -run "^$name\$" 2>&1) || {
+              printf '%s\n' "$out"
+              exit 1
+            }
+            printf '%s\n' "$out"
+            if grep -q -- '--- SKIP' <<<"$out"; then
+              echo "::error::$name or a part of it was skipped"
+              exit 1
+            fi
+            if ! grep -q -- "^--- PASS: $name " <<<"$out"; then
+              echo "::error::$name did not report PASS; check the test selector"
+              exit 1
+            fi
+          done
+      - name: Trim stale Go build cache entries
+        if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+        run: sh .github/next-ci/next-trim-gocache.sh trim "$RUNNER_TEMP/gocache.mark"
+      - name: Save the Go build cache (rust-release)
+        if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: ${{ steps.gobuild-cache.outputs.cache-primary-key }}
+
+  # -------------------------------------------------------------- Hub images
+  # Builds every next/hubs/*/Dockerfile (the exported binary and the runtime
+  # image), starts each image on the services below and checks /healthz, the
+  # embedded console, the non-root user, the Rust helpers' static TLS and the
+  # agy CLI. Pull requests only read BuildKit's GitHub Actions cache; pushes to
+  # develop and main write it. A cached layer also keeps the agy release it was
+  # built with, so a new official release does not break unrelated changes.
+  hub-docker:
+    name: Hub images (build and smoke test)
+    runs-on: namespace-profile-linux-amd64
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: sub2api
+          POSTGRES_USER: postgres
+          POSTGRES_DB: postgres
+          PGDATA: /var/lib/postgresql/data/pgdata
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,size=4g
+          --shm-size=512m
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 1s
+          --health-timeout 3s
+          --health-retries 30
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 1s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres:sub2api@127.0.0.1:5432/postgres?sslmode=disable
+      TEST_REDIS_URL: redis://127.0.0.1:6379/0
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - name: Tune PostgreSQL for test throughput
+        run: sh .github/next-ci/next-tune-pg.sh
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which type=gha
+      # needs and `run:` steps do not get by themselves.
+      - uses: crazy-max/ghaction-github-runtime@878d8b7a6623bf7103d29f99dc61bf060c1253a5 # v4.1.0
+      - name: Build and smoke test every Hub image
+        env:
+          BUILDX_GHA_CACHE: '1'
+          BUILDX_GHA_CACHE_SAVE: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') && '1' || '' }}
+        run: sh .github/next-ci/next-check-hub-docker.sh
 
   # ----------------------------------------------------------------- server
   # gofmt, vet, build and the full test suite of next/server against PostgreSQL
@@ -536,7 +666,7 @@ jobs:
           fi
       - name: server
         run: sh .github/next-ci/next-check-module.sh next/server
-      - name: go.sum / go.work.sum unchanged
+      - name: go.sum / go.work.sum unchanged, Hub modules tidy
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Trim stale Go build cache entries
         if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
@@ -638,7 +768,7 @@ jobs:
       - name: update coordination race checks
         working-directory: next
         run: go test -race -count=1 -timeout=10m ./gateway/... ./runtime-contract/... ./server/internal/app/... ./server/internal/background/...
-      - name: go.sum / go.work.sum unchanged
+      - name: go.sum / go.work.sum unchanged, Hub modules tidy
         run: sh .github/next-ci/next-sums-clean.sh
       - name: Trim stale Go build cache entries
         if: success() && steps.gobuild-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
@@ -751,6 +881,7 @@ jobs:
       - plugins
       - rust-check
       - rust-release
+      - hub-docker
       - server
       - server-race
       - web
