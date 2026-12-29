@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -154,13 +153,8 @@ func (s *Server) handleImportAccount(c *gin.Context) {
 // resolveOnboardingTarget returns the existing account a request is about, or 0 for a new one. The account may be named
 // by its key alone, and needs its own proxy from the first request on all the same.
 func (s *Server) resolveOnboardingTarget(c *gin.Context, accountID, remoteAccountID int64, accountAPIKey string) (int64, bool) {
-	if accountID > 0 && remoteAccountID > 0 && accountID != remoteAccountID {
-		hubhttp.RespondError(c, http.StatusBadRequest, "account_mismatch", "account_id and remote_account_id differ / account_id 与 remote_account_id 不一致")
-		return 0, false
-	}
-	id, err := s.store.ResolveAccountTarget(c.Request.Context(), cmp.Or(accountID, remoteAccountID), accountAPIKey)
-	if err != nil {
-		s.respondControlError(c, err)
+	id, ok := hubhttp.ResolveReauthTarget(c, s.store, accountAPIKey, accountID, remoteAccountID)
+	if !ok {
 		return 0, false
 	}
 	if id > 0 && !s.verifyTargetAccountKeyHash(c, id) {

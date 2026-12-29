@@ -61,9 +61,8 @@ type Engine struct {
 	gzipDisabledHosts sync.Map
 	oauthTakeMu       sync.Mutex
 
-	generations  generations
+	generations  hubcore.Generations
 	peers        peerCache
-	refreshes    refreshBackend
 	lazyQuota    lazyQuota
 	autoDegraded atomic.Bool // upstream_engine=auto last had to do without agy
 }
@@ -101,12 +100,11 @@ func New(cfg Config) (*Engine, error) {
 		settings:      baseSettings,
 	}
 
-	eng.refreshes.e = eng
 	eng.lazyQuota.init(cfg.LazyQuotaDelay)
 
 	ref, err := hubcore.NewTokenRefresher(hubcore.TokenRefresherConfig{
-		Backend: &eng.refreshes,
-		Refresh: eng.refreshes.refresh,
+		Backend: refreshBackend{eng},
+		Refresh: refreshBackend{eng}.refresh,
 		OnAccessLost: func(_ context.Context, accountID int64) {
 			if eng.acpPool != nil {
 				eng.acpPool.RemoveAccount(accountID, false)
@@ -208,7 +206,7 @@ func (e *Engine) HasActiveSession(accountID int64) bool {
 // connections. What is still running when ctx ends is given up.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.lazyQuota.stop()
-	errs := []error{e.refreshes.running.close(ctx), e.lazyQuota.running.close(ctx)}
+	errs := []error{e.refresher.Close(ctx), e.lazyQuota.running.Close(ctx)}
 	if e.acpPool != nil {
 		errs = append(errs, e.acpPool.Close(ctx))
 	}

@@ -298,6 +298,7 @@ func parseProxyURLToProto(raw string) *pluginv1.AccountProxy {
 // TokenRefreshUpdate carries refreshed OAuth token and identity fields to persist in store.
 type TokenRefreshUpdate struct {
 	AccountID               int64
+	UsedRefreshToken        string // what the refresh was made with
 	Credentials             AccountCredentials
 	TokenExpiresAt          *time.Time
 	Email                   string
@@ -330,7 +331,8 @@ type AccountBackend interface {
 	GetAccount(ctx context.Context, accountID int64) (*AccountRuntimeInfo, error)
 	ListAccounts(ctx context.Context) ([]AccountRuntimeInfo, error)
 	ListExpiringAccounts(ctx context.Context, before time.Time) ([]AccountRuntimeInfo, error)
+	// SaveRefreshedCredentials and MarkRefreshRejected follow the conditions of hubcore.TokenBackend.
 	SaveRefreshedCredentials(ctx context.Context, update TokenRefreshUpdate) error
-	MarkRefreshRejected(ctx context.Context, accountID int64, reason string) error
+	MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error
 	UpdateQuotaSnapshot(ctx context.Context, accountID int64, snap QuotaSnapshotUpdate) error
 }

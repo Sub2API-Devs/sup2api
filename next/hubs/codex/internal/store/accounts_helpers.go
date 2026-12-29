@@ -3,16 +3,7 @@ package store
 import (
 	"fmt"
 	"strings"
-	"time"
 )
-
-func tokenExpiryTime(unixSec int64) *time.Time {
-	if unixSec <= 0 {
-		return nil
-	}
-	t := time.Unix(unixSec, 0).UTC()
-	return &t
-}
 
 func normalizeAutoMode(raw string) (string, error) {
 	v := strings.ToLower(strings.TrimSpace(raw))

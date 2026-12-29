@@ -51,7 +51,7 @@ type Engine struct {
 	tokens   *hubcore.TokenRefresher
 	settings atomic.Pointer[Settings]
 
-	generations generations
+	generations hubcore.Generations
 	// settingsMu makes saving and publishing settings one step.
 	settingsMu sync.Mutex
 
@@ -119,10 +119,11 @@ func every(ctx context.Context, interval time.Duration, run func(context.Context
 	}
 }
 
-// Shutdown ends the background work and waits for it.
+// Shutdown ends the background work and waits for it and for running token refreshes, until they are saved. Call it
+// before closing the bridge and the store.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.tasks.close()
-	return e.tasks.wait(ctx)
+	return errors.Join(e.tokens.Close(ctx), e.tasks.wait(ctx))
 }
 
 // WaitIdle waits for the work requests left behind, such as the usage query of a new login. After Start it returns
@@ -137,7 +138,8 @@ func (e *Engine) BridgeHealthy() bool { return e.cfg.Bridge.Health().Healthy }
 func (e *Engine) AccountChanged(ctx context.Context, accountID int64, sessionReset bool) {
 	e.tokens.Forget(accountID)
 	if sessionReset {
-		e.generations.of(accountID).next(func() { e.sessions.Purge(ctx, accountID) })
+		_ = e.generations.Advance(accountID, func() (bool, error) { return true, nil },
+			func(uint64) { e.sessions.Purge(ctx, accountID) })
 	}
 }
 

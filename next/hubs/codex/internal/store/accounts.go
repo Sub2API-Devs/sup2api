@@ -9,10 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
@@ -26,33 +23,22 @@ func (s *Store) CreateOrUpdateOAuthAccount(ctx context.Context, in UpsertAccount
 		return nil, fmt.Errorf("%w: access_token is required", ErrInvalidInput)
 	}
 
-	var normProxy string
-	var proxyDisplay string
-	var hasNewProxy bool
-	if strings.TrimSpace(in.ProxyURL) != "" && !in.ClearProxy {
-		norm, masked, pErr := crypto.ValidateAndMaskProxyURL(in.ProxyURL)
-		if pErr != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, pErr)
-		}
-		normProxy = norm
-		proxyDisplay = masked
-		hasNewProxy = true
+	proxy, err := subhubstore.NewProxyChange(in.ProxyURL, in.ClearProxy)
+	if err != nil {
+		return nil, err
 	}
-
 	var out *AccountWithKey
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		targetID, rErr := s.resolveUpsertTargetID(tx, in.AccountID, in.AccountAPIKey)
-		if rErr != nil {
-			return rErr
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		targetID, err := s.ResolveTargetTx(tx, in.AccountID, in.AccountAPIKey)
+		if err != nil {
+			return err
 		}
 		if targetID > 0 {
-			res, uErr := s.reauthorizeAccountTx(tx, targetID, in, hasNewProxy, normProxy, proxyDisplay)
-			out = res
-			return uErr
+			out, err = s.reauthorizeAccountTx(tx, targetID, in, proxy)
+		} else {
+			out, err = s.createAccountTx(tx, in, proxy)
 		}
-		res, cErr := s.createAccountTx(tx, in, normProxy, proxyDisplay)
-		out = res
-		return cErr
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -60,36 +46,7 @@ func (s *Store) CreateOrUpdateOAuthAccount(ctx context.Context, in UpsertAccount
 	return out, nil
 }
 
-func (s *Store) resolveUpsertTargetID(tx *gorm.DB, accountID int64, rawAccountKey string) (int64, error) {
-	rawAccountKey = strings.TrimSpace(rawAccountKey)
-	if rawAccountKey == "" {
-		return accountID, nil
-	}
-	var keyRow APIKey
-	err := tx.Where("key_hash = ? AND kind = ? AND status = ?", crypto.HashToken(rawAccountKey), crypto.KeyKindAccount, StatusActive).
-		First(&keyRow).Error
-	if err != nil {
-		if gormpg.IsNoRows(err) {
-			if accountID > 0 {
-				return accountID, nil
-			}
-			return 0, ErrNotFound
-		}
-		return 0, err
-	}
-	if keyRow.AccountID == nil || *keyRow.AccountID <= 0 {
-		if accountID > 0 {
-			return accountID, nil
-		}
-		return 0, ErrNotFound
-	}
-	if accountID > 0 && accountID != *keyRow.AccountID {
-		return 0, fmt.Errorf("%w: account_id does not match account_api_key", ErrInvalidInput)
-	}
-	return *keyRow.AccountID, nil
-}
-
-func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, proxyDisplay string) (*AccountWithKey, error) {
+func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhubstore.ProxyChange) (*AccountWithKey, error) {
 	autoResetMode, err := normalizeAutoMode(in.AutoResetMode)
 	if err != nil {
 		return nil, err
@@ -123,8 +80,8 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, p
 			AuthType:       authType,
 			Email:          strings.TrimSpace(in.Email),
 			CredentialsEnc: []byte{},
-			ProxyDisplay:   proxyDisplay,
-			TokenExpiresAt: tokenExpiryTime(in.Tokens.ExpiresAt),
+			ProxyDisplay:   proxy.Display,
+			TokenExpiresAt: subhubstore.UnixTime(in.Tokens.ExpiresAt),
 			Status:         StatusActive,
 			CreatedAt:      now,
 			UpdatedAt:      now,
@@ -147,7 +104,7 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, p
 	if err := tx.Create(&acc).Error; err != nil {
 		return nil, fmt.Errorf("store: create gpt_account: %w", err)
 	}
-	if err := s.sealCreatedAccountTx(tx, &acc, in.Tokens, normProxy); err != nil {
+	if err := s.sealCreatedAccountTx(tx, &acc, in.Tokens, proxy); err != nil {
 		return nil, err
 	}
 
@@ -162,12 +119,12 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, p
 	}, nil
 }
 
-func (s *Store) sealCreatedAccountTx(tx *gorm.DB, acc *GPTAccount, tok TokenPayload, normProxy string) error {
-	credsEnc, err := s.encryptAccountTokens(acc.ID, tok)
+func (s *Store) sealCreatedAccountTx(tx *gorm.DB, acc *GPTAccount, tok TokenPayload, proxy subhubstore.ProxyChange) error {
+	credsEnc, err := s.sealTokens(acc.ID, tok)
 	if err != nil {
 		return err
 	}
-	proxyEnc, err := s.EncryptAccountProxy(acc.ID, normProxy)
+	proxyEnc, _, err := s.SealProxy(acc.ID, proxy)
 	if err != nil {
 		return err
 	}
@@ -183,24 +140,12 @@ func (s *Store) sealCreatedAccountTx(tx *gorm.DB, acc *GPTAccount, tok TokenPayl
 	return nil
 }
 
-func (s *Store) reauthorizeAccountTx(
-	tx *gorm.DB,
-	targetID int64,
-	in UpsertAccountInput,
-	hasNewProxy bool,
-	normProxy string,
-	proxyDisplay string,
-) (*AccountWithKey, error) {
-	var acc GPTAccount
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("id = ?", targetID).
-		First(&acc).Error
+func (s *Store) reauthorizeAccountTx(tx *gorm.DB, targetID int64, in UpsertAccountInput, proxy subhubstore.ProxyChange) (*AccountWithKey, error) {
+	locked, err := subhubstore.LockAccountTx[GPTAccount](tx, targetID)
 	if err != nil {
-		if gormpg.IsNoRows(err) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("store: lock account %d: %w", targetID, err)
+		return nil, err
 	}
+	acc := *locked
 
 	sameIdentity := isSameChatGPTAccount(&acc, in)
 	switchedIdentity := isChatGPTAccountSwitched(&acc, in)
@@ -208,14 +153,12 @@ func (s *Store) reauthorizeAccountTx(
 	if err != nil {
 		return nil, err
 	}
-	var proxyEnc []byte
-	if hasNewProxy {
-		proxyEnc, err = s.EncryptAccountProxy(acc.ID, normProxy)
-		if err != nil {
+	if proxy.Set {
+		if acc.ProxyEnc, acc.ProxyDisplay, err = s.SealProxy(acc.ID, proxy); err != nil {
 			return nil, err
 		}
 	}
-	applyReauthFields(&acc, in, finalCredsEnc, switchedIdentity, hasNewProxy, proxyEnc, proxyDisplay, time.Now().UTC())
+	applyReauthFields(&acc, in, finalCredsEnc, switchedIdentity)
 
 	if err := tx.Save(&acc).Error; err != nil {
 		return nil, fmt.Errorf("store: update reauthorized account %d: %w", targetID, err)
@@ -265,14 +208,14 @@ func (s *Store) mergeReauthCredentialsEnc(accountID int64, existingEnc []byte, i
 		needRefresh := strings.TrimSpace(incoming.RefreshToken) == ""
 		needID := strings.TrimSpace(incoming.IDToken) == ""
 		if (needRefresh || needID) && s.inheritMissingTokens(accountID, existingEnc, &incoming, needRefresh, needID) {
-			return s.encryptAccountTokens(accountID, incoming)
+			return s.sealTokens(accountID, incoming)
 		}
 	}
-	return s.encryptAccountTokens(accountID, incoming)
+	return s.sealTokens(accountID, incoming)
 }
 
 func (s *Store) inheritMissingTokens(accountID int64, existingEnc []byte, incoming *TokenPayload, needRefresh, needID bool) bool {
-	prevTok, err := s.decryptAccountTokens(accountID, existingEnc)
+	prevTok, err := s.openTokens(accountID, existingEnc)
 	if err != nil {
 		return false
 	}
@@ -289,16 +232,7 @@ func (s *Store) inheritMissingTokens(accountID int64, existingEnc []byte, incomi
 	return changed
 }
 
-func applyReauthFields(
-	acc *GPTAccount,
-	in UpsertAccountInput,
-	credsEnc []byte,
-	switchedIdentity bool,
-	hasNewProxy bool,
-	proxyEnc []byte,
-	proxyDisplay string,
-	now time.Time,
-) {
+func applyReauthFields(acc *GPTAccount, in UpsertAccountInput, credsEnc []byte, switchedIdentity bool) {
 	if switchedIdentity {
 		acc.AccountQuotaState = AccountQuotaState{}
 		acc.LastError = ""
@@ -324,16 +258,11 @@ func applyReauthFields(
 		acc.InstallationID = uuid.NewString()
 	}
 	applyReauthClientIdentity(acc, in)
-	if in.ClearProxy {
-		acc.ProxyEnc, acc.ProxyDisplay = nil, ""
-	} else if hasNewProxy {
-		acc.ProxyEnc, acc.ProxyDisplay = proxyEnc, proxyDisplay
-	}
 	acc.CredentialsEnc = credsEnc
-	acc.TokenExpiresAt = tokenExpiryTime(in.Tokens.ExpiresAt)
+	acc.TokenExpiresAt = subhubstore.UnixTime(in.Tokens.ExpiresAt)
 	acc.Status = StatusActive
 	acc.StatusReason = ""
-	acc.UpdatedAt = now
+	acc.UpdatedAt = time.Now().UTC()
 }
 
 func applySameIdentityMetadata(acc *GPTAccount, in UpsertAccountInput) {

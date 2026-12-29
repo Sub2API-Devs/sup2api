@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"time"
 
@@ -64,7 +63,7 @@ type AccountRecord struct {
 	QuotaJSON       string
 	EgressJSON      string
 	Tokens          AccountTokens
-	Generation      uint64 // see generations
+	Generation      uint64 // see hubcore.Generations
 }
 
 // AccountPeer holds non-sensitive peer metadata for O(1) family-group and egress indexing.
@@ -99,12 +98,9 @@ type DiscoveredProfile struct {
 	ProjectID string
 }
 
-// ErrCredentialsChanged is what the conditional token writes of AccountBackend return when the account no longer
-// holds the refresh token the write is based on.
-var ErrCredentialsChanged = errors.New("account credentials changed meanwhile")
-
 // AccountBackend abstracts store persistence for Engine without importing internal/store.
 type AccountBackend interface {
+	// The conditional token writes return hubcore.ErrCredentialsChanged, see hubcore.TokenBackend.
 	LoadTokens(ctx context.Context, accountID int64) (hubcore.AccountView, hubcore.TokenState, error)
 	SaveRefreshedTokens(ctx context.Context, accountID int64, usedRefreshToken string, next hubcore.TokenState) error
 	MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error

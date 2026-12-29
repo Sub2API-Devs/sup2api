@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"cmp"
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,9 +10,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 // accountOptionsRequest is what every authorization request may carry. The target of a re-authorization is given as
@@ -43,29 +40,9 @@ func (s *Server) resolveOptions(c *gin.Context, req accountOptionsRequest) (engi
 		return o, false
 	}
 
-	targets := []int64{o.AccountID, req.RemoteAccountID}
-	if key := strings.TrimSpace(req.AccountAPIKey); key != "" {
-		resolved, err := s.cfg.Store.ResolveAPIKey(c.Request.Context(), key)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			s.respondError(c, err)
-			return o, false
-		}
-		// The key proves whose account it is: an unknown one must not pass, even next to a valid ID.
-		if err != nil || resolved.Kind != crypto.KeyKindAccount {
-			hubhttp.RespondError(c, http.StatusNotFound, hubcore.CodeAccountNotFound, "No account has this key / 未找到对应的单号密钥")
-			return o, false
-		}
-		targets = append(targets, resolved.AccountID)
-	}
-	o.AccountID = 0
-	for _, id := range targets {
-		if id < 0 || (id > 0 && o.AccountID > 0 && id != o.AccountID) {
-			hubhttp.RespondError(c, http.StatusBadRequest, "account_mismatch", "account_id, remote_account_id and account_api_key name different accounts / 指定的账号不一致")
-			return o, false
-		}
-		o.AccountID = max(o.AccountID, id)
-	}
-	return o, true
+	id, ok := hubhttp.ResolveReauthTarget(c, s.cfg.Store, req.AccountAPIKey, o.AccountID, req.RemoteAccountID)
+	o.AccountID = id
+	return o, ok
 }
 
 func (s *Server) respondLogin(c *gin.Context, res *store.UpsertResult, err error) {

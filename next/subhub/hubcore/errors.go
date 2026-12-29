@@ -29,6 +29,7 @@ const (
 	CodeRateLimited              = "rate_limited"
 	CodeProxyError               = "proxy_error"
 	CodeUpstreamBadGateway       = "upstream_bad_gateway"
+	CodeServiceUnavailable       = "service_unavailable" // the Hub itself: its database, Valkey or RBAC engine
 	CodeUpstreamUnavailable      = "upstream_unavailable"
 	CodeLocalBridgeUnavailable   = "local_bridge_unavailable"
 	CodeUpstreamRefreshTransient = "upstream_refresh_transient"

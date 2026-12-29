@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -41,12 +40,6 @@ type importedJWTIdentity struct {
 }
 
 func (s *Server) prepareOAuthCommonInput(ctx context.Context, c *gin.Context, in oauthCommonFields) (engine.OAuthStartInput, string, bool) {
-	if in.AccountID > 0 && in.RemoteAccountID > 0 && in.AccountID != in.RemoteAccountID {
-		hubhttp.RespondError(c, http.StatusBadRequest, "account_mismatch", "account_id does not match remote_account_id / account_id 与 remote_account_id 不一致")
-		return engine.OAuthStartInput{}, "", false
-	}
-	effAccountID := cmp.Or(in.AccountID, in.RemoteAccountID)
-
 	var normProxy string
 	if !in.ClearProxy && strings.TrimSpace(in.ProxyURL) != "" {
 		if err := crypto.ValidateProxyURLPolicy(in.ProxyURL, s != nil && s.allowPrivateProxy); err != nil {
@@ -61,7 +54,7 @@ func (s *Server) prepareOAuthCommonInput(ctx context.Context, c *gin.Context, in
 		normProxy = norm
 	}
 
-	targetID, resolvedKey, ok := s.resolveOptionalReauthTarget(ctx, c, effAccountID, in.AccountAPIKey)
+	targetID, ok := hubhttp.ResolveReauthTarget(c, s.store, in.AccountAPIKey, in.AccountID, in.RemoteAccountID)
 	if !ok {
 		return engine.OAuthStartInput{}, "", false
 	}
@@ -80,7 +73,7 @@ func (s *Server) prepareOAuthCommonInput(ctx context.Context, c *gin.Context, in
 		ProxyURL:            normProxy,
 		ClearProxy:          in.ClearProxy,
 		AccountID:           targetID,
-		AccountAPIKey:       resolvedKey,
+		AccountAPIKey:       strings.TrimSpace(in.AccountAPIKey),
 		InstallationID:      strings.TrimSpace(in.InstallationID),
 		UserAgent:           userAgent,
 		Originator:          originator,
@@ -123,48 +116,6 @@ func (s *Server) inheritExistingReauthInput(
 		}
 	}
 	return true
-}
-
-func (s *Server) resolveOptionalReauthTarget(ctx context.Context, c *gin.Context, accountID int64, rawAccountKey string) (int64, string, bool) {
-	rawAccountKey = strings.TrimSpace(rawAccountKey)
-	if accountID < 0 {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_account_id", "account_id must be >= 0 / account_id 无效")
-		return 0, "", false
-	}
-	if rawAccountKey != "" {
-		return s.resolveReauthTargetFromKey(ctx, c, accountID, rawAccountKey)
-	}
-	if accountID > 0 {
-		if _, err := s.store.GetAccountViewByID(ctx, accountID); err != nil {
-			s.respondEngineError(c, err)
-			return 0, "", false
-		}
-	}
-	return accountID, "", true
-}
-
-func (s *Server) resolveReauthTargetFromKey(ctx context.Context, c *gin.Context, accountID int64, rawAccountKey string) (int64, string, bool) {
-	resolved, err := s.store.ResolveAPIKey(ctx, rawAccountKey)
-	if err == nil && resolved.Kind == crypto.KeyKindAccount && resolved.AccountID > 0 {
-		if accountID > 0 && accountID != resolved.AccountID {
-			hubhttp.RespondError(c, http.StatusBadRequest, "account_mismatch", "account_id does not match account_api_key / account_id 与单号密钥不匹配")
-			return 0, "", false
-		}
-		return resolved.AccountID, rawAccountKey, true
-	}
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.respondEngineError(c, err)
-		return 0, "", false
-	}
-	if accountID > 0 {
-		if _, vErr := s.store.GetAccountViewByID(ctx, accountID); vErr != nil {
-			s.respondEngineError(c, vErr)
-			return 0, "", false
-		}
-		return accountID, "", true
-	}
-	hubhttp.RespondError(c, http.StatusNotFound, "account_not_found", "Account API key not found / 未找到对应的单号密钥")
-	return 0, "", false
 }
 
 func (s *Server) saveOAuthFlowMeta(ctx context.Context, sessionID string, meta oauthFlowMeta) {

@@ -279,20 +279,20 @@ func TestStoreAccountLifecycleReauthAndAPIKeys(t *testing.T) {
 		t.Fatalf("UpdateAccountFields = (%+v, %v)", patched, err)
 	}
 
-	// UpdateAccountTokens directly, then downgrade to free (subUntil == nil -> SQL NULL).
-	if err := st.UpdateAccountTokens(ctx, created.Account.ID, store.TokenPayload{
+	// SaveRefreshedTokens directly, then downgrade to free (subUntil == nil -> SQL NULL).
+	if err := st.SaveRefreshedTokens(ctx, created.Account.ID, "oa_refresh_reauthed", store.TokenPayload{
 		AccessToken:  "oa_access_refreshed_3",
 		RefreshToken: "oa_refresh_refreshed_3",
 		ExpiresAt:    now.Add(3 * time.Hour).Unix(),
 	}, "pro", &subUntil, &now); err != nil {
-		t.Fatalf("UpdateAccountTokens: %v", err)
+		t.Fatalf("SaveRefreshedTokens: %v", err)
 	}
-	if err := st.UpdateAccountTokens(ctx, created.Account.ID, store.TokenPayload{
+	if err := st.SaveRefreshedTokens(ctx, created.Account.ID, "oa_refresh_refreshed_3", store.TokenPayload{
 		AccessToken:  "oa_access_refreshed_free",
 		RefreshToken: "oa_refresh_refreshed_3",
 		ExpiresAt:    now.Add(3 * time.Hour).Unix(),
 	}, "free", nil, &now); err != nil {
-		t.Fatalf("UpdateAccountTokens free downgrade: %v", err)
+		t.Fatalf("SaveRefreshedTokens free downgrade: %v", err)
 	}
 	freeView, err := st.GetAccountViewByID(ctx, created.Account.ID)
 	if err != nil || freeView.PlanType != "free" || freeView.SubscriptionActiveUntil != nil {

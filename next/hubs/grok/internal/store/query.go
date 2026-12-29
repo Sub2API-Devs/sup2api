@@ -7,7 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
+	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
 // GetAccountRuntime loads an account with its decrypted tokens and proxy.
@@ -16,12 +16,12 @@ func (s *Store) GetAccountRuntime(ctx context.Context, id int64) (*AccountRuntim
 	if err := s.db.WithContext(ctx).Where("id = ?", id).Take(&acc).Error; err != nil {
 		return nil, storeError("get account", err)
 	}
-	keys, err := s.activeKeys(ctx, []int64{id})
+	keys, err := s.ActiveAccountKeyRefs(ctx, []int64{id})
 	if err != nil {
 		return nil, err
 	}
 	rt := &AccountRuntime{Account: acc, ActiveAPIKeyID: keys[id].ID}
-	if rt.Tokens, err = s.decryptTokens(id, acc.CredentialsEnc); err != nil {
+	if rt.Tokens, err = s.openTokens(&acc); err != nil {
 		return nil, err
 	}
 	if rt.ProxyURL, err = s.DecryptAccountProxy(id, acc.ProxyEnc); err != nil {
@@ -53,7 +53,7 @@ func (s *Store) ListAccounts(ctx context.Context, f ListFilter) ([]AccountView, 
 		q = q.Where("plan_type = ?", f.PlanType)
 	}
 	if f.Search != "" {
-		like := "%" + likeEscaper.Replace(f.Search) + "%"
+		like := "%" + subhubstore.EscapeLike(f.Search) + "%"
 		q = q.Where("name ILIKE ? OR email ILIKE ? OR user_id ILIKE ? OR team_id ILIKE ?", like, like, like, like)
 	}
 	q = q.Session(&gorm.Session{})
@@ -68,8 +68,6 @@ func (s *Store) ListAccounts(ctx context.Context, f ListFilter) ([]AccountView, 
 	views, err := s.viewsWithKeys(ctx, rows)
 	return views, total, err
 }
-
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // ListAccountsByIDs returns the accounts that exist, without their keys.
 func (s *Store) ListAccountsByIDs(ctx context.Context, ids []int64) (map[int64]AccountView, error) {
@@ -89,27 +87,13 @@ func (s *Store) ListAccountsByIDs(ctx context.Context, ids []int64) (map[int64]A
 
 // ResolveAccountKeys maps the hashes of active account keys to their account IDs. Raw keys are hashed first.
 func (s *Store) ResolveAccountKeys(ctx context.Context, keysOrHashes []string) (map[string]int64, error) {
-	hashes := make([]string, 0, len(keysOrHashes))
-	for _, raw := range keysOrHashes {
-		if h := crypto.NormalizeKeyHash(raw); h != "" {
-			hashes = append(hashes, h)
-		}
-	}
-	out := make(map[string]int64, len(hashes))
-	if len(hashes) == 0 {
-		return out, nil
-	}
-	var keys []APIKey
-	err := s.db.WithContext(ctx).
-		Where("kind = ? AND status = ? AND key_hash IN ?", crypto.KeyKindAccount, StatusActive, hashes).
-		Find(&keys).Error
+	keys, err := s.AccountKeysByHash(ctx, keysOrHashes)
 	if err != nil {
-		return nil, storeError("resolve account keys", err)
+		return nil, err
 	}
-	for _, k := range keys {
-		if k.AccountID != nil {
-			out[k.KeyHash] = *k.AccountID
-		}
+	out := make(map[string]int64, len(keys))
+	for hash, key := range keys {
+		out[hash] = *key.AccountID
 	}
 	return out, nil
 }
@@ -117,16 +101,13 @@ func (s *Store) ResolveAccountKeys(ctx context.Context, keysOrHashes []string) (
 // PatchAccount applies console edits. The second result says whether the account now looks like another client: its
 // proxy, agent, base URL or client identity changed.
 func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) (*AccountView, bool, error) {
-	proxy := proxyChange{}
-	if patch.ProxyURL != nil {
-		var err error
-		if proxy, err = newProxyChange(*patch.ProxyURL, strings.TrimSpace(*patch.ProxyURL) == ""); err != nil {
-			return nil, false, err
-		}
+	proxy, err := subhubstore.PatchedProxy(patch.ProxyURL)
+	if err != nil {
+		return nil, false, err
 	}
 	reset := false
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		acc, err := lockAccount(tx, id)
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		acc, err := subhubstore.LockAccountTx[Account](tx, id)
 		if err != nil {
 			return err
 		}
@@ -134,13 +115,13 @@ func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) 
 		if err != nil {
 			return err
 		}
-		tokens, err := s.decryptTokens(id, acc.CredentialsEnc)
+		tokens, err := s.openTokens(acc)
 		if err != nil {
 			return err
 		}
 		before := acc.ClientOverrides
 		applyPatch(acc, patch)
-		reset = acc.ClientOverrides != before || (proxy.set && proxy.url != oldProxy)
+		reset = acc.ClientOverrides != before || (proxy.Set && proxy.URL != oldProxy)
 		if err := s.seal(acc, tokens, proxy); err != nil {
 			return err
 		}
@@ -177,44 +158,16 @@ func (s *Store) viewsWithKeys(ctx context.Context, rows []Account) ([]AccountVie
 	for _, r := range rows {
 		ids = append(ids, r.ID)
 	}
-	keys, err := s.activeKeys(ctx, ids)
+	keys, err := s.ActiveAccountKeys(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	views := make([]AccountView, 0, len(rows))
 	for _, r := range rows {
 		key := keys[r.ID]
-		raw := ""
-		if key.ID > 0 {
-			if raw, err = s.DecryptAccountAPIKey(key.ID, r.ID, key.KeyEnc); err != nil {
-				return nil, err
-			}
-		}
-		views = append(views, toView(r, raw, key.KeyPrefix))
+		views = append(views, toView(r, key.Raw, key.Prefix))
 	}
 	return views, nil
-}
-
-// activeKeys returns the newest active key of each account.
-func (s *Store) activeKeys(ctx context.Context, accountIDs []int64) (map[int64]APIKey, error) {
-	out := make(map[int64]APIKey, len(accountIDs))
-	if len(accountIDs) == 0 {
-		return out, nil
-	}
-	var keys []APIKey
-	err := s.db.WithContext(ctx).
-		Where("kind = ? AND status = ? AND account_id IN ?", crypto.KeyKindAccount, StatusActive, accountIDs).
-		Order("id ASC").
-		Find(&keys).Error
-	if err != nil {
-		return nil, storeError("load account keys", err)
-	}
-	for _, k := range keys {
-		if k.AccountID != nil {
-			out[*k.AccountID] = k
-		}
-	}
-	return out, nil
 }
 
 func toView(acc Account, rawKey, keyPrefix string) AccountView {

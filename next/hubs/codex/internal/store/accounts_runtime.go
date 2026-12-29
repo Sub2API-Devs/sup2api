@@ -7,6 +7,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
+	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
 // GetAccountRuntimeByID loads an account together with decrypted tokens, proxy URL, and cxh_ak_... key.
@@ -20,26 +21,11 @@ func (s *Store) GetAccountRuntimeByID(ctx context.Context, id int64) (*AccountRu
 		return nil, fmt.Errorf("store: get account %d: %w", id, err)
 	}
 
-	var keyRow APIKey
-	var rawKey, keyPrefix string
-	var activeKeyID int64
-	kErr := s.db.WithContext(ctx).
-		Where("kind = ? AND account_id = ? AND status = ?", crypto.KeyKindAccount, id, StatusActive).
-		Order("id DESC").
-		First(&keyRow).Error
-	if kErr == nil {
-		plainKey, dErr := s.DecryptAccountAPIKey(keyRow.ID, id, keyRow.KeyEnc)
-		if dErr != nil {
-			return nil, dErr
-		}
-		rawKey = plainKey
-		keyPrefix = keyRow.KeyPrefix
-		activeKeyID = keyRow.ID
-	} else if !gormpg.IsNoRows(kErr) {
-		return nil, fmt.Errorf("store: get account key %d: %w", id, kErr)
+	keys, err := s.ActiveAccountKeys(ctx, []int64{id})
+	if err != nil {
+		return nil, err
 	}
-
-	return s.buildAccountRuntime(acc, rawKey, keyPrefix, activeKeyID)
+	return s.buildAccountRuntime(acc, keys[id])
 }
 
 // GetAccountRuntimeByKeyHash resolves an active cxh_ak_... key hash into its decrypted AccountRuntime and API key ID.
@@ -71,7 +57,7 @@ func (s *Store) GetAccountRuntimeByKeyHash(ctx context.Context, keyHash string) 
 	if err != nil {
 		return nil, 0, err
 	}
-	rt, err := s.buildAccountRuntime(acc, plainKey, keyRow.KeyPrefix, keyRow.ID)
+	rt, err := s.buildAccountRuntime(acc, subhubstore.AccountKey{ID: keyRow.ID, Raw: plainKey, Prefix: keyRow.KeyPrefix})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -105,14 +91,13 @@ func (s *Store) buildAccountRuntimeSlice(ctx context.Context, rows []GPTAccount)
 	if len(rows) == 0 {
 		return []AccountRuntime{}, nil
 	}
-	keyMap, err := s.loadActiveAccountKeys(ctx, rows)
+	keyMap, err := s.ActiveAccountKeys(ctx, accountIDs(rows))
 	if err != nil {
 		return nil, err
 	}
 	out := make([]AccountRuntime, 0, len(rows))
 	for _, r := range rows {
-		kp := keyMap[r.ID]
-		rt, bErr := s.buildAccountRuntime(r, kp.raw, kp.prefix, kp.id)
+		rt, bErr := s.buildAccountRuntime(r, keyMap[r.ID])
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -121,8 +106,8 @@ func (s *Store) buildAccountRuntimeSlice(ctx context.Context, rows []GPTAccount)
 	return out, nil
 }
 
-func (s *Store) buildAccountRuntime(acc GPTAccount, rawKey, keyPrefix string, activeKeyID int64) (*AccountRuntime, error) {
-	tok, err := s.decryptAccountTokens(acc.ID, acc.CredentialsEnc)
+func (s *Store) buildAccountRuntime(acc GPTAccount, key subhubstore.AccountKey) (*AccountRuntime, error) {
+	tok, err := s.openTokens(acc.ID, acc.CredentialsEnc)
 	if err != nil {
 		return nil, err
 	}
@@ -131,46 +116,10 @@ func (s *Store) buildAccountRuntime(acc GPTAccount, rawKey, keyPrefix string, ac
 		return nil, err
 	}
 	return &AccountRuntime{
-		Account:        toAccountView(acc, rawKey, keyPrefix),
+		Account:        toAccountView(acc, key.Raw, key.Prefix),
 		Tokens:         tok,
 		ProxyURL:       proxyURL,
-		AccountAPIKey:  rawKey,
-		ActiveAPIKeyID: activeKeyID,
+		AccountAPIKey:  key.Raw,
+		ActiveAPIKeyID: key.ID,
 	}, nil
-}
-
-type accountKeyPair struct {
-	id     int64
-	raw    string
-	prefix string
-}
-
-func (s *Store) loadActiveAccountKeys(ctx context.Context, rows []GPTAccount) (map[int64]accountKeyPair, error) {
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	ids := make([]int64, 0, len(rows))
-	for _, r := range rows {
-		ids = append(ids, r.ID)
-	}
-	var keys []APIKey
-	err := s.db.WithContext(ctx).
-		Where("kind = ? AND status = ? AND account_id IN ?", crypto.KeyKindAccount, StatusActive, ids).
-		Order("id ASC").
-		Find(&keys).Error
-	if err != nil {
-		return nil, fmt.Errorf("store: load account api keys: %w", err)
-	}
-	out := make(map[int64]accountKeyPair, len(keys))
-	for _, k := range keys {
-		if k.AccountID == nil {
-			continue
-		}
-		plain, dErr := s.DecryptAccountAPIKey(k.ID, *k.AccountID, k.KeyEnc)
-		if dErr != nil {
-			return nil, fmt.Errorf("store: decrypt account key %d: %w", k.ID, dErr)
-		}
-		out[*k.AccountID] = accountKeyPair{id: k.ID, raw: plain, prefix: k.KeyPrefix}
-	}
-	return out, nil
 }
