@@ -81,9 +81,9 @@ func invalid(field, code, msg string) *pluginv1.ValidateCredentialsResponse {
 }
 
 // ValidateCredentials implements pluginsdk.Platform. An account is stored as
-// its grok-hub key and id alone: the key is checked with the hub, parameters
-// the hub keeps are passed on to it, and the tokens of an account from before
-// 0.4.0 are imported there.
+// its grok-hub key and id alone: the key is checked with the hub, and
+// parameters the hub keeps are passed on to it. The tokens of an account from
+// before 0.4.0 are refused, see bindSubmitted.
 func (p *Plugin) ValidateCredentials(ctx context.Context, in *pluginv1.ValidateCredentialsRequest) (*pluginv1.ValidateCredentialsResponse, error) {
 	if typ := in.GetAccountType(); !knownType(typ) {
 		return invalid("account_type", "unsupported", "unsupported account type "+strconv.Quote(typ)+" / 不支持的账号类型"), nil
@@ -100,7 +100,7 @@ func (p *Plugin) ValidateCredentials(ctx context.Context, in *pluginv1.ValidateC
 	if !ok {
 		return invalid(remoteIDField, "pattern", "remote_account_id must be a positive integer / remote_account_id 必须是正整数"), nil
 	}
-	bound, refused := p.bindSubmitted(ctx, in.GetAccountType(), form.Creds, id, fields)
+	bound, refused := p.bindSubmitted(ctx, form.Creds, id, fields)
 	if refused != nil {
 		return refused, nil
 	}
@@ -122,36 +122,33 @@ func (b boundAccount) object() accountform.Object {
 	return o
 }
 
-// bindSubmitted settles which account of the hub a submitted form is.
-func (p *Plugin) bindSubmitted(ctx context.Context, typ string, creds accountform.Object, id int64, fields map[string]any) (boundAccount, *pluginv1.ValidateCredentialsResponse) {
+// bindSubmitted settles which account of the hub a submitted form is. It does
+// not import the tokens of an older account: a form names neither the account
+// nor its proxy, and the hub would use the tokens without it.
+func (p *Plugin) bindSubmitted(ctx context.Context, creds accountform.Object, id int64, fields map[string]any) (boundAccount, *pluginv1.ValidateCredentialsResponse) {
 	raw := creds.Str(keyField)
 	key := subhubclient.CleanSecret(raw)
 	b := boundAccount{AccountAPIKey: raw, RemoteAccountID: id}
 	legacy := key == "" && raw == "" && subhubclient.CleanSecret(creds.Str("access_token")) != ""
 	switch {
-	case raw == "" && !legacy:
+	case legacy:
+		return b, invalid(keyField, "legacy_import_required", `click "Import to Grok Hub" (or re-authorize) before saving this legacy account so its proxy is preserved / 请先点击“一键导入至 Grok Hub”（或重新授权）再保存旧版账号，以确保保留账号代理`)
+	case raw == "":
 		return b, invalid(keyField, "required", "authorize the account or enter its Grok Hub key first / 请先完成授权或填写 Grok Hub 单号密钥")
-	case raw != "" && key == "" && len(fields) == 0:
+	case key == "" && len(fields) == 0:
 		return b, nil // masked: unchanged
-	case raw != "" && key == "":
+	case key == "":
 		return b, invalid(keyField, "required", "enter the full key to change the account's settings on Grok Hub / 修改 Grok Hub 上的账号参数时需要完整的单号密钥")
 	}
 	if code, msg := checkKey(key, HubIdentity.AdminKeyPrefix); msg != "" {
 		return b, invalid(keyField, code, "account_api_key "+msg)
 	}
 	c := p.saved()
-	if c.HubBaseURL == "" || p.host() == nil || legacy && c.HubAPIKey == "" {
-		if !legacy && len(fields) == 0 {
+	if c.HubBaseURL == "" || p.host() == nil {
+		if len(fields) == 0 {
 			return b, nil // checked on first use
 		}
-		return b, invalid(keyField, "hub_not_configured", "enter the Grok Hub address and management key in the plugin settings first / 请先在插件设置中填写 Grok Hub 服务地址与管理密钥")
-	}
-	if legacy {
-		imported, failure := p.importAccount(ctx, c, importPayload(typ, creds, fields))
-		if failure != "" {
-			return b, invalid("access_token", "hub_import_failed", failure)
-		}
-		return imported, nil
+		return b, invalid(keyField, "hub_not_configured", "enter the Grok Hub address in the plugin settings first / 请先在插件设置中填写 Grok Hub 服务地址")
 	}
 	return p.verifySubmitted(ctx, c, b, fields)
 }

@@ -30,6 +30,9 @@ const (
 	pollDone    = "done"
 	pollExpired = "expired"
 	pollDenied  = "denied"
+	// pollError is how grok-hub ends an authorization that was denied or
+	// cannot succeed any more.
+	pollError = "error"
 )
 
 type deviceStart struct {
@@ -142,9 +145,9 @@ func (p *Plugin) pollAnswer(ctx context.Context, sessionID string, data gjson.Re
 	case pollExpired:
 		p.endSession(ctx, flowDevice, sessionID)
 		return pluginsdk.DataResponse(devicePoll{Status: st, Message: cmp.Or(msg, "the device code expired; start again / 设备码已过期，请重新开始")})
-	case pollDenied:
+	case pollDenied, pollError:
 		p.endSession(ctx, flowDevice, sessionID)
-		return pluginsdk.DataResponse(devicePoll{Status: st, Message: cmp.Or(msg, "the authorization was denied / 授权被拒绝")})
+		return pluginsdk.DataResponse(devicePoll{Status: pollDenied, Message: cmp.Or(msg, "the authorization was denied / 授权被拒绝")})
 	case pollDone, "complete", "completed":
 		done, bad := readAuthorized(data)
 		if bad != nil {

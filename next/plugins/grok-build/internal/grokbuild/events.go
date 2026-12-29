@@ -43,9 +43,8 @@ func (p *Plugin) passOn(ctx context.Context, ev *pluginv1.Event) error {
 	if e.Type != subhubclient.EventAccountUpdated || !e.Changed("credentials") {
 		return nil
 	}
-	// New credentials may name another account of the hub, or one that saving
-	// the form imported without knowing its name and proxy: give it both, as
-	// for a new account.
+	// New credentials may name another account of the hub, which knows neither
+	// the name nor the proxy: give it both, as for a new account.
 	e.Type = subhubclient.EventAccountCreated
 	return p.syncer.HandleEvent(ctx, e)
 }
