@@ -45,6 +45,17 @@ func TestSettingsAreNotChangedInPlace(t *testing.T) {
 	}
 }
 
+// A console sends the default base URL back as it was shown it; that must not turn it into an override.
+func TestTheDefaultBaseURLIsNotPinned(t *testing.T) {
+	c := Config{Endpoints: grok.OfficialEndpoints()}
+	for in, want := range map[string]string{c.Endpoints.CLIBase: "", c.Endpoints.CLIBase + "/": "", "https://api.x.ai/v1": "https://api.x.ai/v1"} {
+		got, err := c.parseSettings(Settings{}, []byte(`{"default_base_url":"`+in+`"}`))
+		if err != nil || got.DefaultBaseURL != want {
+			t.Errorf("%s is saved as %q, want %q (%v)", in, got.DefaultBaseURL, want, err)
+		}
+	}
+}
+
 type result struct {
 	out       string
 	ids       []string

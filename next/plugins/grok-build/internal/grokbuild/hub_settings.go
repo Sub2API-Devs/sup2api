@@ -57,6 +57,16 @@ func readRemoteSettings(body []byte) (RemoteSettings, error) {
 	if json.Unmarshal(data, &s) != nil {
 		return RemoteSettings{}, errNotHubSettings
 	}
+	// grok-hub answers the identity in effect and, as configured_*, the one an
+	// administrator set. Only the latter may be sent back: the defaults would
+	// otherwise be saved as fixed values and miss the next official version.
+	for name, field := range map[string]*string{
+		"client_version": &s.ClientVersion, "client_identifier": &s.ClientIdentifier, "user_agent": &s.UserAgent,
+	} {
+		if v := gjson.GetBytes(data, "configured_"+name); v.Exists() {
+			*field = v.String()
+		}
+	}
 	return s, nil
 }
 

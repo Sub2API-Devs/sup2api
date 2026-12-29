@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
@@ -143,6 +144,14 @@ func TestClassifyAndModelAvailability(t *testing.T) {
 	quota := classify(429, `{"error":{"code":"account_quota_exhausted","message":"no credits"}}`)
 	if quota.GetAutomaticState().GetUntilUnix() != testNow.Unix()+120 {
 		t.Errorf("quota = %v", quota)
+	}
+	// A usage back under 100 % must lift exactly what the classifier wrote.
+	usage, err := h.p.ParseQuotaResponse(t.Context(), &pluginv1.ParseQuotaResponseRequest{
+		Account: h.account(7, thinCreds, `{}`), Status: 200, Body: []byte(`{"code":0,"data":{"usage_percent":12}}`),
+	})
+	prefix := usage.GetAutomaticState().GetClearReasonPrefix()
+	if err != nil || prefix == "" || !strings.HasPrefix(quota.GetAutomaticState().GetReason(), prefix) {
+		t.Errorf("the reason %q does not start with the prefix lifted, %q (%v)", quota.GetAutomaticState().GetReason(), prefix, err)
 	}
 	banned := classify(403, `{"error":{"code":"account_banned","message":"banned"}}`)
 	if banned.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE {
