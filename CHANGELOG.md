@@ -14,11 +14,16 @@
   - **Anthropic `speed` 入站协议转换映射**：`sdk/irconv/canon` 解析 Anthropic `/v1/messages` 请求体时将 `"speed": "fast"` 映射为 IR `service_tier` 参数 `"priority"`，转换到所有 OpenAI 协议上游（`openai.chat`、`openai.responses`，含 `codex`、`openai` API Key、`newapi`/`sub2api` 等；`azure_openai` 照旧由插件侧过滤 `service_tier`，`codex-hub` 按模型能力表门控 `"priority"` 并在模型不支持时返回 400 英文错误）时出站写 `"service_tier": "priority"`；`"speed": "standard"` 或 `null` 不产生参数、不记损失，其他字符串记 `other:speed` 损失，非字符串按标量参数错误拒绝，单独携带 `anthropic-beta: fast-mode-*` 头不触发；同时携带 `service_tier`（`auto` / `standard_only`）时 `"speed": "fast"` 优先且与 JSON 键顺序无关；转往 `gemini.generate` 等非 OpenAI 协议按 `other:speed` 记损失，Anthropic 原生直通不经 IR 不受影响；价格表达式 `param()` 在转换前读客户端原始请求体，`/v1/messages` 快速模式加价可配 `param("speed") == "fast"`。
 - **插件打包工具 `released-check` 修复**：计算源码摘要时重新计入插件通过本地 `replace` 编译进来的嵌套模块（如 modelcheck 的 `third_party/lmfpd`），不再把没有改动的插件误报为已改动；`codex-hub` 这类独立模块仍不计入。
 
-### codex 0.9.7 与 codex-hub 管理台（未发布；无迁移，不要求升级核心（`hostCompat` `>=0.3.31 <0.4.0` 不变），宿主权限不变）：设置文案改用“会话”表述、管理台设置保存修复、双语与亮暗主题、Fast / Ultra Fast 服务等级校验
+### codex 0.9.7 与 codex-hub 管理台（未发布；`codex` 插件无迁移，`codex-hub` 含迁移 `0003`，自动把存量 `disabled` 账号恢复为 `active`；不要求升级核心（`hostCompat` `>=0.3.31 <0.4.0` 不变），宿主权限不变）：设置文案改用“会话”表述、管理台设置保存修复、双语与亮暗主题、Fast / Ultra Fast 服务等级校验、账号启停只由 sup2api 管理
 
 - **`codex` 0.9.6 → 0.9.7**（`PLUGIN-CODEX.md` 第 73 节）：
   - **移除上游 ChatGPT Codex 通道已下线的默认模型**：从 `codex_oauth` 与 `codex_device` 的 `defaultModels` 中移除上游已下线的 `gpt-5.6-terra` 与 `gpt-5.5`（保留 10 个受支持模型：`gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-luna`、`gpt-image-2`），`codex-hub` 管理台测模型预设目录（`OFFICIAL_CHAT_MODELS`）同步移除已下线的 `gpt-5.6-terra`、`gpt-5.5` 与 `gpt-5.4`。
   - **设置页与说明改用“会话”表述**：插件设置页与插件说明改用“会话”表述，名称与 `codex-hub` 管理台一致（“客户端会话与连接”、“客户端在线会话保持”等），开关说明写明开启后账号在请求之间保持在线会话并在后台向上游上报客户端活动，关闭后立即停止后台上报，令牌续期等必要请求和正常转发不受影响。设置字段名、默认值和行为都不变。
+  - **不再向 `codex-hub` 同步账号状态**：插件不再订阅 `account.status_changed`，新建或修改账号时只同步名称和代理；在 `sup2api` 启用、禁用账号不会向 `codex-hub` 发送请求。
+- **⚠️ 行为变化：`codex-hub` 移除账号“禁用（`disabled`）”状态，不再按账号状态拦截请求**：
+  - 管理台去掉手动选择账号状态和“已禁用”统计；迁移 `0003` 自动把存量 `disabled` 账号改为 `active`。以前直接在 `codex-hub` 禁用的账号升级后会恢复可用，需要继续停用的请在 `sup2api` 禁用。
+  - 账号处于凭证失效（`auth_expired`）等状态时，请求和测试不再被本地拒绝，一律发往上游。客户端能否使用某个账号统一由 `sup2api` 的账号状态决定。
+  - 在 `sup2api` 处于禁用或凭证失效状态的账号可以随时发起模型测试，直接看到上游的真实结果，不再返回 `account_disabled`。
 - **⚠️ 行为变化：没有读到 Codex Hub 的配置时，插件设置页不再允许修改这些配置**：以前读取失败时页面显示默认值，保存会用默认值覆盖 Codex Hub 的实际配置。现在读取失败、尚未连接或刚改了服务地址时，这部分设置锁定且不会写入，服务地址和管理密钥仍可修改；保存后重新读取，成功后解锁。更换服务地址时，旧服务的设置不会写到新服务。连接信息已保存但 Codex Hub 没有保存其余设置时，明确提示“连接信息已保存，但远程配置未保存”，不再提示“已保存”。
 - **`codex-hub` 设置保存 400 修复**：把 `GET /api/v1/settings` 的响应改一项后整份 `PUT` 回去，不再因只读字段 `configured_originator` / `configured_user_agent` 返回 400；把 `originator`、`user_agent` 清空（恢复内置默认身份）时，请求里一并带回的 `default_*`、`configured_*` 不会再把旧值写回去。
 - **`codex-hub` 报错写明原因**：授权会话过期、state 不匹配、设备码未启用、上游返回错误、代理填了内网地址等，中文也写明具体原因，不再只显示“授权流程请求失败”“代理地址格式无效”；设备码轮询失败的提示补上中文。

@@ -1,7 +1,6 @@
 package account
 
 import (
-	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -48,19 +47,12 @@ func (s *Service) HandleKeyVerify(ctx context.Context, req *pluginv1.HTTPRequest
 		return bad, nil
 	}
 	r, err := s.fetchHubJSON(ctx, http.MethodGet, hubBase+HubAccountInfoPath, key, nil)
-	if r != nil {
-		code, msg := extractHubError(r.GetBody())
-		if r.GetStatus() == http.StatusForbidden && code == "account_disabled" {
-			msg = cmp.Or(RedactSecrets(msg, key), "This account is disabled in Codex Hub / 该账号已在 Codex Hub 中停用")
-			return pluginsdk.ErrorResponse(http.StatusForbidden, "account_disabled", msg), nil
-		}
-		if r.GetStatus() == http.StatusUnauthorized || r.GetStatus() == http.StatusForbidden {
-			return pluginsdk.ErrorResponse(
-				http.StatusBadRequest,
-				"invalid_account_key",
-				"Codex Hub rejected this account API key; copy an active cxh_ak_... key from Codex Hub / Codex Hub 拒绝了该单号密钥，请从 Codex Hub 复制有效的 cxh_ak_... 密钥",
-			), nil
-		}
+	if r != nil && (r.GetStatus() == http.StatusUnauthorized || r.GetStatus() == http.StatusForbidden) {
+		return pluginsdk.ErrorResponse(
+			http.StatusBadRequest,
+			"invalid_account_key",
+			"Codex Hub rejected this account API key; copy an active cxh_ak_... key from Codex Hub / Codex Hub 拒绝了该单号密钥，请从 Codex Hub 复制有效的 cxh_ak_... 密钥",
+		), nil
 	}
 	if failResp := mapHubHTTPFailure(r, err, key); failResp != nil {
 		return failResp, nil
