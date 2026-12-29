@@ -378,7 +378,8 @@ impl GrokHttpPool {
 
         let joined_existing_cookie =
             (!existing_cookies.is_empty()).then(|| existing_cookies.join("; "));
-        let resolved_cookie = if spec.ephemeral {
+        let use_own_jar = !spec.ephemeral && !caller_keeps_cookies(spec);
+        let resolved_cookie = if !use_own_jar {
             joined_existing_cookie
                 .as_deref()
                 .and_then(|ex| HeaderValue::from_str(ex).ok())
@@ -448,12 +449,22 @@ impl GrokHttpPool {
             .await
             .map_err(|err| format_reqwest_error(&err))?;
 
-        if !spec.ephemeral {
+        if use_own_jar {
             self.cookies
                 .record_from_headers(&scope, resp.url(), resp.headers());
         }
         Ok(resp)
     }
+}
+
+/// A Hub stores the cookies of its accounts itself and sends them with every call. A second
+/// jar here would bring back cookies that the Hub has expired or purged.
+const CALLER_COOKIES_HEADER: &str = "x-sub2api-grok-caller-cookies";
+
+fn caller_keeps_cookies(spec: &HttpRequestSpec) -> bool {
+    spec.headers
+        .iter()
+        .any(|(name, _)| name.trim().eq_ignore_ascii_case(CALLER_COOKIES_HEADER))
 }
 
 /// Compresses like `request_compression.rs` of `xai-org/grok-build`. The raw-block encoder
@@ -624,6 +635,15 @@ mod tests {
         let mut out = Vec::new();
         std::io::Read::read_to_end(&mut decoder, &mut out).unwrap();
         assert!(out == body);
+    }
+
+    #[test]
+    fn a_caller_can_keep_the_cookies_itself() {
+        let mut spec = HttpRequestSpec::default();
+        assert!(!caller_keeps_cookies(&spec));
+        spec.headers
+            .push(("X-Sub2api-Grok-Caller-Cookies".into(), "1".into()));
+        assert!(caller_keeps_cookies(&spec));
     }
 
     #[tokio::test]
