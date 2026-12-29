@@ -6,9 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -115,11 +112,6 @@ func (s *Service) ValidateAndPushRemoteSettings(ctx context.Context, st *persona
 		return nil
 	}
 	err := s.PushSettingsToHub(ctx, hubBase, hubKey, st)
-	if status.Code(err) == codes.Unimplemented {
-		s.pendingRemotePush.Store(nil)
-		s.StoreRemoteSettings(st)
-		return nil
-	}
 	if subhubclient.IsUnsavedHostError(err) {
 		s.pendingRemotePush.Store(&pendingSettingsPush{hubBase: hubBase, hubKey: hubKey, settings: clonePersonaSettings(st)})
 		return nil

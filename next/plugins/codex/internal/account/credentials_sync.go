@@ -11,9 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
@@ -142,14 +139,8 @@ func (s *Service) verifySubmittedAccountKeySelf(
 	defer cancel()
 
 	r, err := s.fetchHubJSON(pctx, http.MethodGet, hubBase+subhubclient.HubAccountSelfPath, acctKey, nil)
-	if status.Code(err) == codes.Unimplemented {
-		return submittedRemoteID, nil
-	}
 	if err == nil && r != nil && r.GetStatus() == http.StatusNotFound {
 		r, err = s.fetchHubJSON(pctx, http.MethodGet, hubBase+subhubclient.HubAccountInfoPath, acctKey, nil)
-		if status.Code(err) == codes.Unimplemented {
-			return submittedRemoteID, nil
-		}
 	}
 	if !hubSucceeded(r, err) {
 		errCode := "hub_sync_failed"
@@ -187,9 +178,6 @@ func (s *Service) pushCredentialsPatchToHub(
 			Method: http.MethodPatch, URL: urlStr, Bearer: hubKey,
 			Headers: subhubclient.VerifyKeyHashHeaders(persona.HubIdentity, acctKey, ""), Payload: patch,
 		})
-		if status.Code(err) == codes.Unimplemented {
-			return remoteID, nil
-		}
 		if hubSucceeded(r, err) {
 			data := hubData(r.GetBody())
 			return max(cmp.Or(data.Get("account_id").Int(), data.Get("id").Int(), remoteID), 0), nil
@@ -213,9 +201,6 @@ func (s *Service) pushCredentialsPatchToHub(
 		)
 	}
 	r, err := s.fetchHubJSON(pctx, http.MethodPatch, hubBase+subhubclient.HubAccountSelfPath, acctKey, patch)
-	if status.Code(err) == codes.Unimplemented {
-		return remoteID, nil
-	}
 	if !hubSucceeded(r, err) {
 		return 0, invalidCredField("account_api_key", "hub_sync_failed", describeHubFailure(r, err, hubKey, acctKey))
 	}

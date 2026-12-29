@@ -1,9 +1,13 @@
 package codex
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -80,3 +84,18 @@ func TestAccountRoutesFailClosedWithoutScope(t *testing.T) {
 type clientlessHost struct{ pluginsdk.Host }
 
 func (clientlessHost) Client() pluginv1.HostServiceClient { return nil }
+
+// Credentials whose key the hub could not be asked about are not saved.
+func TestUnverifiedCredentialsAreRefused(t *testing.T) {
+	p := newTestPlugin(defaultHubURL)
+	h := startPlugin(t, p)
+	h.Host.SendPluginRequestFunc = func(context.Context, *pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		return nil, status.Error(codes.Unimplemented, "not supported")
+	}
+	r, err := p.ValidateCredentials(t.Context(), &pluginv1.ValidateCredentialsRequest{
+		AccountType: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_7","remote_account_id":99}`,
+	})
+	if err != nil || len(r.GetErrors()) == 0 {
+		t.Errorf("answer = %v, %v", r, err)
+	}
+}
