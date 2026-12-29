@@ -1,0 +1,145 @@
+{
+  "_comment": "Written by codex-hub 0.9.7 (next/plugins/codex/codex-hub) with synthetic keys. Never regenerate it with newer code.",
+  "master_keys": [
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=",
+    "golden synthetic passphrase"
+  ],
+  "ciphertexts": [
+    [
+      "019c133018278c2c6d1c6c9775606207a1aeedbae3b59311d9af0a78dd6949e216d2558d676e1e24a1bb63ff12262235134953c46e727d20a1970c94f4256ab845a9885241fb1b253a",
+      "014810c3660fba796d19f9f181bcc8a4f4a0c7e6ad86cc4f8867bd60dec756ae4d8dd8c20194bc379921d8e06940b2f1fde4a0a3661a78ccb6f6eb90027e99eaa2638d",
+      "01dbd069a0cf18ea53600908649b3661d04f72ebf713903fbf5c6a7326a8df341261970e3ff48defd2980c31c305415eec7c68d4726d8290b773e0b2e2c290dc15e43c221640ce",
+      "0121a65f7e613b245236a63a0b3f63ed20ca203671756c7edf2aff649ef7a4e5fe93382210c9faaa9dff56b092a9b7ced00d6cd5c0ad30b95c043757b7aa6cb156cdedd5d42c",
+      "0135793e69aba38f679c5dc64855251f4cc066b7aeb8d5c5aa1f6f61bd7deb3130816358d0c1cc9b2a2a21e19eaa23870fd00b5e4d80312b414c8b65b24cba8c",
+      "0110e81788ae5740497e283de291aa19b43ad086b0e810cd9027d9668dd240a12857ba0a9f53cfff89d5829984ddaafa59c6d4566f1e074e1b81",
+      "015dcd4df81f20d8580f4eff152b0bb58403efd7e6d410ee46fe1fc9c0041bc34605698399674fecaf83fbc7d5118a6b30abf7c572c0142e78125d064e7a64730c8e1a48"
+    ],
+    [
+      "012efa6b43df5ea6db585c408e213e094f0a031da98c29cf6b683c4ad89e136a5f6606e52021b14be4375312d03324252d3805172bb445094d9c35bec1aae947a00adc99c16a30f9dd",
+      "0145aa4099c496bcc1ce31baf8417bc54b008ef0e540f668478250257c3c5c41848dd4813bc348edd60bf2449d78f6c9df021c5ae8c3e5b8b073591517995a06b1382d",
+      "01ee534b3b0f1e433c7fa11a0354a549f338e8967f771bb6b14ef8832d6743ecce65785b50869e68dab260d19cfaac0feafa9af9239a14d567868c2d16d70d1ad682036b82f59f",
+      "01867a1ba91eea118fe5c87db2c30517eb360837636fc583c5e0ce3058d9cdecf163cc787ec83d05bb9ab133432bd86c9b3534f9f8d8fd0fe35495e024e2aff80a1ecb825cf9",
+      "01525babb0279b194f2b85f003a07985f2e4d76da50929872d758f8ec424960a600fe193c57e0de4bd2bfa6d80bd79f7a3ffdfdd652693decf59c96804a18c48",
+      "014a4e986110084c7a1e5c54f94baf5449763cac424b317b04fa621d9fd60770fdc75ed9d4d6525b1480ca00da751908c69d32d11e1e61c90240",
+      "01beffe1c604b5eecf2d747d84b575e220d5fbe9ce2015c5090578a3a1ba9053e4b257e881bad0a8477490e097ead0fb8e5d481843740ce5917fea6d3cf9fd7c00d328eb"
+    ],
+    [
+      "01a5951c435358ef890f2d526b174eba9ed3c893021386f36d733cba350cc982cdc9c9e6aff855e9420d72c210e90230e9b529adb101693c37592cd5f4cda7bb49a6b4f1e1ef158642",
+      "01ca0a18e9a310b52b4bf62817dc07f8457b076b52dfbc0ea48f3d1f45061100048a14ecfd49f23d4c2eacdd5d66386178472e1022859fb9cc225b98da06da4eec1773",
+      "01da84684cc6b46bdae627d70ad295eef92a51d9c34e344c3aae51186e7286ec8165b1450a351626d54efdd6127651395e16e9337129d05fb832607b9cb3650c75f168206174db",
+      "01ece307364a6eeef8af5de15a075c60a53c8238c76748c5610c47bedba3c568852816bd24be893475b357b6f1814661f0417fa879489e82ea80bff524376cc768b49936e18f",
+      "013f83e500fec90bb650ef197c1629f90888fc93355b3cf77b2c9eafd985786fd16643ed37c6add3336dab11f95ff9a2d293394ac1447e43e6f551cbfd683640",
+      "013d9b9057028a8d04ee98ce8f4c1de39a094ca5b485992d840887f3cbd3626641b3599d17d6a7b8c4ca027c983e51bd4ecb945edc4a7f6cd4d7",
+      "01af4a9961b8a5cad92458ad306184871444056d5212c75f18c81bbbea16ec5bdd5f9c77a9e437d8c0b3983c82cfba1ff2a168bab7aad06e2e13c471360fbd58192c19f8"
+    ]
+  ],
+  "deployment": {
+    "master_key": "synthetic-httpapi-e2e-master-secret-key-32",
+    "account_key": "cxh_ak_c490a67c5c460234fec062f83cb0fd98530e4bab6eadc372",
+    "admin_key": "cxh_adm_1a0e61813bc7f3d5ec6867189ad44fbf183cb722c7e437cc",
+    "gpt_accounts": {
+      "id": 1,
+      "name": "remed-acc",
+      "auth_type": "codex_oauth",
+      "email": "remed@example.com",
+      "chatgpt_account_id": "org-remed-01",
+      "plan_type": "pro",
+      "subscription_active_until": "2027-06-01T00:00:00+00:00",
+      "subscription_verified_at": "2026-12-29T11:56:59+00:00",
+      "installation_id": "bb659c03-c332-4940-b4e6-de6c227062b2",
+      "originator": "",
+      "user_agent": "",
+      "credentials_enc": "\\x01fb112357c97b0fa818461290e9d1c19a4593fa9a7424840d1a70019979287379b655e8beb7144f0fdf105f75cc2c318c7b149d615261eadc459aadb0d71db3d615f0fcbcf3b18ba2fe49c85d3b35d0639ecae3c46e99fba185246857ac14be4f5b8b0e1231688a1eef86f5de38a9781b75d7d5d034e6180de6d5ca2c8aedb7ccb7a9328427e8827721a1227bce66b57cda10c527e2c7772f8ac914344238ac9f5e369939dada05fb4927634bbe7aa5143fd085851b36b526bddb694dad26f46dacfd0566cd09479ab5a0de300ecc91c08f06f3ad1fb9e1c421aa91ee02ebd824de86e9c90bcfc30b24ef267b1a78babf29a71807c9ec155397ca352b2b8e95d83ee7d70b4a0a46825b79d2744a29ab18cc48540207a00b59a976c6b2af3d6614aea44337afe5bb2d3e13ff09067709229742ced12eea139882474eaf1c490d35f04790505af1905d43bbaff3358d9f8a34d5262cd851a534267b02910a323fba71b0a2fd273ae396bf7da2e6482af526862045ad190a0ba8c96c89e9aafee2c6cc90e6427aaf668e8d3bdcee7a4773ea838d2abe8eca9757617aebb53f3a0017c140751257d397bad95ab31f83ab3e0e2e756fb8aa083285cca914190b8e8960d443762d45e6a5e24000fc5e328cfbfeb644bf2a528f11126bfaea894324297f4f3c92adf4974a8e5c75248044c07e37b38e36b1a6fdfccea146f38b4529412e98fff1be17f72421e2d0a0a678500f9e9532b8e0e885873d114c3514f474a19e7a3a8dd74deb773190895a6083d69e879534221569c82a46b73db95388930086883106f14938657a7758cab802701d9f2a8a89ef4dfe44d2d5b65254ef157c0a104ea6a68ff9c26b80e4172f19f7e8426153a92a1406b9fe16b5840df9416138aaf1c09b56b3923a1bd87bab006c05d9ae7e225692cce5d4c810d26ae827c49f9424362f7496ab32233aa55cbdb61f4f16e7ec3a52cf8bb0e5f2880a73095cd3214194ee7d871d9d511926e69570fe6837a40cbef6c9d32bc06b6cb7473d68c1282f8fc50ca16c2deda400c08805aa6eb0be44ab5bf027a8a8b3f8abedf24d99799c3d4bafa92b34af2182cb1eb17bd3d83c152fb4ebd720d8cf034b94b270b9155368713f3bdb",
+      "proxy_enc": "\\x011641eeb91c205f041b96bda345a76d54a3fc9742e202f70eec74ec935fa070712d0c9a8a685012486bcaaab96ffab7761b35fe6f76b29f78ef59bf",
+      "proxy_display": "http://u***@203.0.113.7:8080",
+      "token_expires_at": "2026-02-08T21:33:20+00:00",
+      "status": "active",
+      "status_reason": "",
+      "quota_5h_percent": null,
+      "quota_5h_reset_at": null,
+      "quota_7d_percent": null,
+      "quota_7d_reset_at": null,
+      "reset_credits_available": 0,
+      "reset_credits_updated_at": null,
+      "credits_has_credits": false,
+      "credits_unlimited": false,
+      "credits_balance": "",
+      "auto_reset_mode": "inherit",
+      "auto_reset_threshold_dir": "",
+      "auto_reset_days": null,
+      "auto_credits_mode": "inherit",
+      "total_requests": 1,
+      "last_used_at": "2026-12-29T11:59:14.003113+00:00",
+      "last_error": "",
+      "last_error_at": null,
+      "created_at": "2026-12-29T11:56:59.10637+00:00",
+      "updated_at": "2026-12-29T11:59:14.003113+00:00",
+      "pin_user_agent_version": false
+    },
+    "api_keys": [
+      {
+        "id": 1,
+        "name": "remed-acc",
+        "kind": "account",
+        "account_id": 1,
+        "key_prefix": "cxh_ak_c490a67c5...",
+        "key_hash": "2e279ce5d129c4d748f8cffed926afc0461315f4cfdcf448938b37def38d9972",
+        "key_enc": "\\x01e7843205ec4dc1c4f04481dc654b1cfab59319f213eb1a6a09f68f7b1db7aac4526caeb2ea8f86faf2f29b70e29963eaa853a9fcfef770dc2bc999c02c439e8a06d7428d498a6ae6f10850decf9da2bf0d5036",
+        "status": "active",
+        "last_used_at": "2026-12-29T11:59:14.003113+00:00",
+        "created_at": "2026-12-29T11:56:59.10637+00:00",
+        "updated_at": "2026-12-29T11:59:14.003113+00:00"
+      },
+      {
+        "id": 2,
+        "name": "golden",
+        "kind": "admin",
+        "account_id": null,
+        "key_prefix": "cxh_adm_1a0e6181...",
+        "key_hash": "5e624aee7b39f21f27079dcc86d0376693a6b7b2f624bf39115941a18995f568",
+        "key_enc": "\\x",
+        "status": "active",
+        "last_used_at": null,
+        "created_at": "2026-12-29T11:56:59.108777+00:00",
+        "updated_at": "2026-12-29T11:56:59.108777+00:00"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "submitted": "{}",
+      "stored": "{}",
+      "answer": "{\"data\":{\"auto_credits_enabled\":false,\"auto_reset_days\":3,\"auto_reset_enabled\":false,\"auto_reset_threshold_dir\":\"gte\",\"configured_originator\":\"\",\"configured_user_agent\":\"\",\"default_originator\":\"Codex Desktop\",\"default_user_agent\":\"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)\",\"encrypted_rectify_enabled\":true,\"native_websocket\":true,\"native_websocket_enabled\":true,\"originator\":\"Codex Desktop\",\"session_pool_size\":4,\"session_ttl_minutes\":240,\"telemetry_enabled\":true,\"turn_pool_size\":5,\"turn_ttl_minutes\":10,\"user_agent\":\"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)\",\"ws_max_connections\":8}}"
+    },
+    {
+      "submitted": "{\"session_pool_size\":64,\"telemetry_enabled\":false}",
+      "stored": "{\"session_pool_size\": 64, \"telemetry_enabled\": false}",
+      "answer": "{\"data\":{\"auto_credits_enabled\":false,\"auto_reset_days\":3,\"auto_reset_enabled\":false,\"auto_reset_threshold_dir\":\"gte\",\"configured_originator\":\"\",\"configured_user_agent\":\"\",\"default_originator\":\"Codex Desktop\",\"default_user_agent\":\"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)\",\"encrypted_rectify_enabled\":true,\"native_websocket\":true,\"native_websocket_enabled\":true,\"originator\":\"Codex Desktop\",\"session_pool_size\":64,\"session_ttl_minutes\":240,\"telemetry_enabled\":false,\"turn_pool_size\":5,\"turn_ttl_minutes\":10,\"user_agent\":\"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)\",\"ws_max_connections\":8}}"
+    },
+    {
+      "submitted": "{\"session_pool_size\":0,\"turn_pool_size\":0,\"default_originator\":\" Codex CLI \",\"configured_user_agent\":\"Codex CLI/0.180.0\",\"native_websocket_enabled\":false}",
+      "stored": "{\"originator\": \"Codex CLI\", \"user_agent\": \"Codex CLI/0.180.0\", \"turn_pool_size\": 0, \"native_websocket\": false, \"session_pool_size\": 0}",
+      "answer": "{\"data\":{\"auto_credits_enabled\":false,\"auto_reset_days\":3,\"auto_reset_enabled\":false,\"auto_reset_threshold_dir\":\"gte\",\"configured_originator\":\"Codex CLI\",\"configured_user_agent\":\"Codex CLI/0.180.0\",\"default_originator\":\"Codex CLI\",\"default_user_agent\":\"Codex CLI/0.180.0\",\"encrypted_rectify_enabled\":true,\"native_websocket\":false,\"native_websocket_enabled\":false,\"originator\":\"Codex CLI\",\"session_pool_size\":0,\"session_ttl_minutes\":240,\"telemetry_enabled\":true,\"turn_pool_size\":0,\"turn_ttl_minutes\":10,\"user_agent\":\"Codex CLI/0.180.0\",\"ws_max_connections\":8}}"
+    },
+    {
+      "submitted": "{\"user_agent\":\" Codex CLI/0.180.0 (Linux; x86_64) xterm \",\"originator\":\"Codex CLI\",\"session_pool_size\":48,\"session_ttl_minutes\":720,\"turn_pool_size\":96,\"turn_ttl_minutes\":360,\"native_websocket_enabled\":false,\"ws_max_connections\":16,\"telemetry_enabled\":false,\"encrypted_rectify_enabled\":false,\"auto_reset_enabled\":true,\"auto_reset_threshold_dir\":\"lte\",\"auto_reset_days\":4.5,\"auto_credits_enabled\":true}",
+      "stored": "{\"originator\": \"Codex CLI\", \"user_agent\": \"Codex CLI/0.180.0 (Linux; x86_64) xterm\", \"turn_pool_size\": 96, \"auto_reset_days\": 4.5, \"native_websocket\": false, \"turn_ttl_minutes\": 360, \"session_pool_size\": 48, \"telemetry_enabled\": false, \"auto_reset_enabled\": true, \"ws_max_connections\": 16, \"session_ttl_minutes\": 720, \"auto_credits_enabled\": true, \"auto_reset_threshold_dir\": \"lte\", \"encrypted_rectify_enabled\": false}",
+      "answer": "{\"data\":{\"auto_credits_enabled\":true,\"auto_reset_days\":4.5,\"auto_reset_enabled\":true,\"auto_reset_threshold_dir\":\"lte\",\"configured_originator\":\"Codex CLI\",\"configured_user_agent\":\"Codex CLI/0.180.0 (Linux; x86_64) xterm\",\"default_originator\":\"Codex CLI\",\"default_user_agent\":\"Codex CLI/0.180.0 (Linux; x86_64) xterm\",\"encrypted_rectify_enabled\":false,\"native_websocket\":false,\"native_websocket_enabled\":false,\"originator\":\"Codex CLI\",\"session_pool_size\":48,\"session_ttl_minutes\":720,\"telemetry_enabled\":false,\"turn_pool_size\":96,\"turn_ttl_minutes\":360,\"user_agent\":\"Codex CLI/0.180.0 (Linux; x86_64) xterm\",\"ws_max_connections\":16}}"
+    }
+  ],
+  "invalid_settings": [
+    {
+      "submitted": "[]",
+      "answer": "{\"error\":{\"code\":\"invalid_settings\",\"message\":\"invalid configuration: : settings must be a JSON object / 设置必须是 JSON 对象\"}}"
+    },
+    {
+      "submitted": "{\"telemetry_enabled\":\"yes\"}",
+      "answer": "{\"error\":{\"code\":\"invalid_settings\",\"message\":\"invalid configuration: telemetry_enabled: telemetry_enabled must be true or false / telemetry_enabled 的类型不正确\"}}"
+    },
+    {
+      "submitted": "{\"turn_ttl_minutes\":0,\"ws_max_connections\":0}",
+      "answer": "{\"error\":{\"code\":\"invalid_settings\",\"message\":\"invalid configuration: turn_ttl_minutes: turn_ttl_minutes must be at least 1 / turn_ttl_minutes 不能小于 1; ws_max_connections: ws_max_connections must be at least 1 / ws_max_connections 不能小于 1\"}}"
+    }
+  ]
+}
