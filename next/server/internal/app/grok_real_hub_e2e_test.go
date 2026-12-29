@@ -458,13 +458,17 @@ func legacyGrokCredentials(name string) map[string]any {
 		"email": name + "@grok.test", "expires_at": time.Now().Add(6 * time.Hour).Unix()}
 }
 
-// newTenant saves an account with tokens, which the plugin hands to grok-hub.
+// newTenant makes an account on grok-hub and saves one here that is bound to it.
 func (e *grokE2E) newTenant(t *testing.T, name string, account map[string]any) tenant {
 	t.Helper()
 	tn := tenant{name: name, token: "at-" + name, group: e.newGroup("grok-" + name)}
+	made := e.hub(t, http.MethodPost, "/accounts/import", legacyGrokCredentials(name))
+	if made.status != http.StatusOK {
+		t.Fatalf("grok-hub did not take the tokens of %s: HTTP %d %s", name, made.status, made.body)
+	}
 	body := map[string]any{
 		"name": name, "plugin_key": "grok_build", "type": "grok_oauth", "group_ids": []int64{tn.group},
-		"max_concurrency": 10, "schedulable": true, "credentials": legacyGrokCredentials(name),
+		"max_concurrency": 10, "schedulable": true, "credentials": map[string]any{"account_api_key": made.get("data.account_api_key")},
 	}
 	for k, v := range account {
 		body[k] = v
@@ -767,7 +771,7 @@ func (e *grokE2E) testLegacyAccount(t *testing.T, tn tenant) {
 	if status < 400 || status >= 500 || !strings.Contains(refused.Raw, "Import to Grok Hub") {
 		t.Errorf("saving the old tokens: HTTP %d %s", status, refused.Raw)
 	}
-	if found := e.hub(t, http.MethodGet, "/api/v1/accounts?search=legacy", nil); found.get("data.total") != "0" {
+	if found := e.hub(t, http.MethodGet, "/accounts?search=legacy", nil); found.get("data.total") != "0" {
 		t.Errorf("grok-hub has the account before it was imported: %s", found.body)
 	}
 	// Existing accounts move through this route alone.
