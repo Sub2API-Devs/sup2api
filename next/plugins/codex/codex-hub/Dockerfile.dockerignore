@@ -1,9 +1,0 @@
-# Build context: next/ (see Dockerfile).
-.git
-**/target
-**/node_modules
-**/.env
-**/.env.*
-# Made afresh by the image build: the Rust helper to embed and the web console.
-plugins/codex/codex-hub/internal/clibin/bin
-plugins/codex/codex-hub/internal/webui/dist/*

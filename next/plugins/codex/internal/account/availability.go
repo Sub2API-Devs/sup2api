@@ -11,7 +11,8 @@ const (
 	availReasonCreditsExhausted = "credits_exhausted"
 )
 
-// CheckModelAvailability shields accounts from silent Credits deductions when
+// CheckModelAvailability answers for models whose own quota is used up on an account first, then
+// shields accounts from silent Credits deductions when
 // auto_credits is disabled and skips 100%-full accounts whose Credits balance
 // is known to be exhausted.
 func (s *Service) CheckModelAvailability(
@@ -27,20 +28,26 @@ func (s *Service) CheckModelAvailability(
 	if nowUnix <= 0 {
 		nowUnix = now.Unix()
 	}
-	candIDs := make([]int64, 0, len(candidates))
-	for _, c := range candidates {
-		if id := c.GetAccountId(); id > 0 {
-			candIDs = append(candIDs, id)
+	out := s.gate.EvaluateCandidates(ctx, in, now)
+	free := make([]int64, 0, len(candidates))
+	for i, c := range candidates {
+		if id := c.GetAccountId(); id > 0 && !gateBlocked(out.GetResults()[i]) {
+			free = append(free, id)
 		}
 	}
-	if len(candIDs) > 0 && s.needsPolicySync(candIDs, now) {
+	if len(free) > 0 && s.needsPolicySync(free, now) {
 		s.SyncAccountPolicies(ctx)
 	}
-	results := make([]*pluginv1.ModelAvailability, len(candidates))
 	for i, c := range candidates {
-		results[i] = s.evaluateCandidateAvailability(ctx, c, nowUnix)
+		if !gateBlocked(out.GetResults()[i]) {
+			out.Results[i] = s.evaluateCandidateAvailability(ctx, c, nowUnix)
+		}
 	}
-	return &pluginv1.CheckModelAvailabilityResponse{Results: results}, nil
+	return out, nil
+}
+
+func gateBlocked(r *pluginv1.ModelAvailability) bool {
+	return r.GetState() == pluginv1.ModelAvailability_UNAVAILABLE
 }
 
 func (s *Service) evaluateCandidateAvailability(

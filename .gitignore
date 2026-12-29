@@ -93,8 +93,10 @@ temp/
 # 构建产物
 # ===================
 dist/
-!next/plugins/codex/codex-hub/internal/webui/dist/
-!next/plugins/codex/codex-hub/internal/webui/dist/index.html
+!next/hubs/*/internal/webui/dist/
+!next/hubs/*/internal/webui/dist/index.html
+# Rust helpers copied in for go build -tags embedcli
+next/hubs/*/internal/clibin/bin/
 build/
 release/
 !next/gateway/internal/release/

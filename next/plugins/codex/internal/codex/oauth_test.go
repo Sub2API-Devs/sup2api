@@ -17,6 +17,7 @@ import (
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 type fakeHubServer struct {
@@ -243,7 +244,7 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 		},
 	}
 
-	hub.on(acctpkg.HubAccountInfoPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+	hub.on(subhubclient.HubAccountInfoPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		auth := r.Header.Get("Authorization")
 		if auth != "Bearer cxh_ak_direct_9" && auth != "Bearer cxh_ak_stored_15" {
 			replyHub(401, `{"error":{"code":"invalid_api_key","message":"invalid key"}}`)(w, r, body)
@@ -286,7 +287,7 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 	}
 
 	// 2. Masked "******" on /auth/key/verify is rejected with 400 invalid_argument (never reads Host.Account or discloses stored key!).
-	infoCallsBefore := hub.count(acctpkg.HubAccountInfoPath)
+	infoCallsBefore := hub.count(subhubclient.HubAccountInfoPath)
 	rMasked := h.Do("POST", KeyVerifyPath, nil, map[string]any{
 		"account_api_key": "******",
 		"account_id":      15,
@@ -295,7 +296,7 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 	if rMasked.GetStatus() != 400 || eMasked.Error.Code != "invalid_argument" ||
 		len(eMasked.Error.Details.Fields) != 1 || eMasked.Error.Details.Fields[0].Field != "account_api_key" ||
 		eMasked.Error.Details.Fields[0].Code != "required" || strings.Contains(string(rMasked.GetBody()), "cxh_ak_stored_15") ||
-		hub.count(acctpkg.HubAccountInfoPath) != infoCallsBefore {
+		hub.count(subhubclient.HubAccountInfoPath) != infoCallsBefore {
 		t.Fatalf("masked key verify must be rejected with 400 required without reading stored key: %d %s", rMasked.GetStatus(), rMasked.GetBody())
 	}
 
@@ -312,7 +313,7 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 	if counts := p.loadResetCounts(context.Background(), []int64{15}); len(counts) != 0 {
 		t.Fatalf("expected NO pre-save reset_count KV write on key verify, got %+v", counts)
 	}
-	hub.on(acctpkg.HubAccountInfoPath, replyHub(403, `{"error":{"code":"forbidden","message":"key scope denied"}}`))
+	hub.on(subhubclient.HubAccountInfoPath, replyHub(403, `{"error":{"code":"forbidden","message":"key scope denied"}}`))
 	rForbidden := h.Do("POST", KeyVerifyPath, nil, map[string]any{"account_api_key": "cxh_ak_direct_9", "account_id": 15})
 	if rForbidden.GetStatus() != http.StatusBadRequest || decodeError(t, rForbidden).Error.Code != "invalid_account_key" {
 		t.Fatalf("403 key verify = %d %s, want 400 invalid_account_key", rForbidden.GetStatus(), rForbidden.GetBody())
@@ -353,7 +354,7 @@ func TestAuthScopeIDORSessionBindingAndStaleReauthRecovery(t *testing.T) {
 			t.Fatalf("%s out-of-scope account_id with unmasked key = %d %s, want 404", path, rDenied.GetStatus(), rDenied.GetBody())
 		}
 	}
-	if hub.count(acctpkg.HubOAuthCodexStartPath) != 0 || hub.count(acctpkg.HubOAuthDeviceStartPath) != 0 || hub.count(acctpkg.HubAccountInfoPath) != 0 {
+	if hub.count(acctpkg.HubOAuthCodexStartPath) != 0 || hub.count(acctpkg.HubOAuthDeviceStartPath) != 0 || hub.count(subhubclient.HubAccountInfoPath) != 0 {
 		t.Fatalf("out-of-scope requests must never reach codex-hub")
 	}
 

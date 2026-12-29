@@ -62,7 +62,10 @@ func TestNoDirectNetworkOrTLS(t *testing.T) {
 		rel := filepath.ToSlash(path)
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "node_modules", "ui", "runtimes", "codex-hub":
+			case ".git", "node_modules", "ui", "runtimes":
+				return filepath.SkipDir
+			}
+			if isNestedModule(path) {
 				return filepath.SkipDir
 			}
 			return nil

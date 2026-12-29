@@ -9,6 +9,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 // KeyVerifyPath is the admin route verifying a per-account Codex Hub API key (cxh_ak_...).
@@ -46,7 +47,7 @@ func (s *Service) HandleKeyVerify(ctx context.Context, req *pluginv1.HTTPRequest
 	if bad != nil {
 		return bad, nil
 	}
-	r, err := s.fetchHubJSON(ctx, http.MethodGet, hubBase+HubAccountInfoPath, key, nil)
+	r, err := s.fetchHubJSON(ctx, http.MethodGet, hubBase+subhubclient.HubAccountInfoPath, key, nil)
 	if r != nil && (r.GetStatus() == http.StatusUnauthorized || r.GetStatus() == http.StatusForbidden) {
 		return pluginsdk.ErrorResponse(
 			http.StatusBadRequest,
@@ -54,10 +55,10 @@ func (s *Service) HandleKeyVerify(ctx context.Context, req *pluginv1.HTTPRequest
 			"Codex Hub rejected this account API key; copy an active cxh_ak_... key from Codex Hub / Codex Hub 拒绝了该单号密钥，请从 Codex Hub 复制有效的 cxh_ak_... 密钥",
 		), nil
 	}
-	if failResp := mapHubHTTPFailure(r, err, key); failResp != nil {
+	if failResp := hubFailure(r, err, key); failResp != nil {
 		return failResp, nil
 	}
-	creds, bad := s.credentialsFromHubPayload(unwrapHubData(r.GetBody()), key)
+	creds, bad := s.credentialsFromHubPayload(hubData(r.GetBody()), key)
 	if bad != nil {
 		return bad, nil
 	}

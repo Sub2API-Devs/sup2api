@@ -1617,6 +1617,15 @@ next/
 │   │   │   └── sandbox/           # Landlock、seccomp、rlimit、oom_score_adj、nice、看门狗（//go:build linux）
 │   │   └── httpapi/               # gin 路由、handler、中间件
 │   └── web/                       # 嵌入前端构建产物（dist/index.html 是被跟踪的占位文件）
+├── subhub/                        # 独立 Hub 服务共用的底座（独立 Go module，CONTRACTS §179）
+│   ├── hubcore/                   # HubIdentity、标准错误、Provider 与可选能力接口、令牌续期协调
+│   ├── config/  crypto/  store/  valkey/  kvstore/  authz/  httpapi/  bridge/  clibin/  webui/
+│   ├── rust-bridge/               # subhub-bridge-core：两个 Rust 传输 CLI 共用的本地 IPC 服务端（独立 Cargo 工程）
+│   ├── web-kit/                   # @subhub/web-kit：Hub 管理台共用的框架、登录页、密钥页与主题
+│   └── plugin-ui/                 # @subhub/plugin-ui：薄插件原生界面共用的助手
+├── subhub-client/                 # 薄适配插件共用的 Hub 客户端（独立 Go module，只依赖标准库与 sdk）
+├── hubs/                          # 独立部署的单实例 Hub 服务，每个是独立 Go module
+│   └── codex/                     # codex-hub：Codex 单客户端反代，托管 sub2api-codex-cli；web/ 是管理台
 ├── codex-cli/                     # Codex 官方对齐的 Rust 传输 CLI sub2api-codex-cli（独立 Cargo 工程）
 ├── grok-cli/                      # Grok Build 官方对齐的 Rust 传输 CLI sub2api-grok-cli（独立 Cargo 工程）
 ├── gateway/                       # 节点外壳（独立 Go module）
@@ -1634,7 +1643,8 @@ next/
 ├── plugins/                       # 官方插件，每个是独立 Go module；版本登记在 touwaeriol/sup2api-plugin（CONTRACTS §135）
 │   ├── anthropic/  openai/  gemini/  relay/  azure-openai/  bedrock/  vertex/
 │   ├── newapi/  sub2api/  typesafe/
-│   ├── codex/  grok-build/        # 含 ui/native 及随包 CLI 传输桥（exec + net.direct）
+│   ├── codex/                     # 薄适配插件（无 exec、net.direct），请求交给 hubs/codex；含 ui/native
+│   ├── grok-build/                # 含 ui/native 及随包 CLI 传输桥（exec + net.direct）
 │   ├── dynweight/  guard/  moderation/   # 含 ui/native
 │   └── mailer/  payment/
 ├── protocol-codec/                # 早期的协议转换库；next/ 内无人引用，只剩旧版 backend/ 依赖

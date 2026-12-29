@@ -17,16 +17,18 @@ const useMessages = () =>
 afterEach(() => setHost(null))
 
 describe('localizeMessage', () => {
-  it('splits messages with the same code as the codex-hub console', () => {
+  it('splits messages with the same code as the Hub consoles', () => {
     // Read by path: vite serves nothing outside this project.
     const code = (path: string) => {
       const s = readFileSync(resolve(__dirname, path), 'utf8')
       return s.slice(s.indexOf('export type BilingualSide'))
     }
-    expect(code('bilingual.ts')).toBe(code('../../../codex-hub/web/src/i18n/bilingual.ts'))
+    const shared = code('../../../../../subhub/plugin-ui/src/bilingual.ts')
+    expect(shared).toContain('export function pickBilingualClauses')
+    expect(shared).toBe(code('../../../../../subhub/web-kit/src/i18n/bilingual.ts'))
   })
 
-  // The cases of codex-hub/web/src/composables/usePreferences.spec.ts.
+  // The Hub consoles test the same cases.
   // [raw backend message, Chinese, English]
   it.each([
     ['plain single-language error', 'plain single-language error', 'plain single-language error'],

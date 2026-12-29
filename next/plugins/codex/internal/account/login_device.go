@@ -14,6 +14,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
@@ -93,7 +94,7 @@ func (s *Service) HandleDeviceStart(ctx context.Context, req *pluginv1.HTTPReque
 	if bad != nil {
 		return bad, nil
 	}
-	data := unwrapHubData(r.GetBody())
+	data := hubData(r.GetBody())
 	sessionID := strings.TrimSpace(data.Get("session_id").Str)
 	verifyURL := strings.TrimSpace(data.Get("verification_url").Str)
 	userCode := cmp.Or(strings.TrimSpace(data.Get("user_code").Str), strings.TrimSpace(data.Get("usercode").Str))
@@ -104,7 +105,7 @@ func (s *Service) HandleDeviceStart(ctx context.Context, req *pluginv1.HTTPReque
 	if expIn <= 0 {
 		expIn = defaultDeviceExpiresIn
 	}
-	if bad := s.storeAuthSession(ctx, authFlowDevice, sessionID, req.GetCaller().GetUserId(), in.AccountID, skipMode, deviceAuthSessionTTL); bad != nil {
+	if bad := s.storeAuthSession(ctx, req, authFlowDevice, sessionID, in.AccountID, skipMode, subhubclient.DeviceSessionTTL); bad != nil {
 		return bad, nil
 	}
 	return pluginsdk.DataResponse(DeviceStartResponse{
@@ -130,14 +131,14 @@ func (s *Service) HandleDevicePoll(ctx context.Context, req *pluginv1.HTTPReques
 	if sessionID == "" {
 		return errNoSession(), nil
 	}
-	binding, bad := s.verifyAuthSession(ctx, req, authFlowDevice, sessionID, in.AccountID)
+	skipMode, bad := s.verifyAuthSession(ctx, req, authFlowDevice, sessionID, in.AccountID)
 	if bad != nil {
 		return bad, nil
 	}
 	if bad := s.resolveOuterProxyTicket(ctx, req, &in.HubAuthOptions); bad != nil {
 		return bad, nil
 	}
-	payload, _, bad := s.prepareHubAuthPayload(ctx, req, in.HubAuthOptions, map[string]any{"session_id": sessionID}, binding.skipMode())
+	payload, _, bad := s.prepareHubAuthPayload(ctx, req, in.HubAuthOptions, map[string]any{"session_id": sessionID}, skipMode)
 	if bad != nil {
 		return bad, nil
 	}
@@ -158,10 +159,10 @@ func (s *Service) HandleDevicePoll(ctx context.Context, req *pluginv1.HTTPReques
 			Message: "cannot reach Codex Hub, retrying / 暂时无法连接 Codex Hub，稍后重试",
 		}), nil
 	}
-	if failResp := mapHubHTTPFailure(r, nil, hubKey, in.ProxyURL); failResp != nil {
+	if failResp := hubFailure(r, nil, hubKey, in.ProxyURL); failResp != nil {
 		return failResp, nil
 	}
-	return s.parseHubDevicePollResponse(ctx, sessionID, unwrapHubData(r.GetBody())), nil
+	return s.parseHubDevicePollResponse(ctx, sessionID, hubData(r.GetBody())), nil
 }
 
 func (s *Service) parseHubDevicePollResponse(ctx context.Context, sessionID string, data gjson.Result) *pluginv1.HTTPResponse {

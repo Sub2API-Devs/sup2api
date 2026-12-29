@@ -8,6 +8,26 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### codex 0.9.8、SubHub 统一抽象底座（next/subhub + next/subhub-client）与 codex-hub 平迁至 next/hubs/codex（未发布；无核心/插件/Hub 数据库迁移，100% 兼容存量 codex-hub 0.9.7 库表、密文 AAD 与 Valkey 键）
+
+- **共用底座**（CONTRACTS §179）：`codex-hub` 的通用部分抽成 `next/subhub`（服务端、Rust 传输桥公共库 `rust-bridge`、管理台 `web-kit`、插件界面助手 `plugin-ui`），插件的 Hub 客户端抽成 `next/subhub-client`，供以后的其他平台 Hub 使用。各 Hub 仍是独立的服务和数据库。
+- **⚠️ 构建路径变化**：`codex-hub` 的源码从 `next/plugins/codex/codex-hub` 移到 `next/hubs/codex`，镜像和二进制改用 `next/hubs/codex/Dockerfile` 构建，构建上下文仍是 `next/`。运行配置、数据和部署方式不变，直接替换即可。
+- **⚠️ 行为变化：账号失效会真正自动禁用**（`codex` 0.9.7 → **0.9.8**，`hostCompat` 与宿主权限不变，`PLUGIN-CODEX.md` 第 76 节）：
+  - 插件只按标准 HTTP 状态码、`Retry-After` 和标准 JSON 错误判断账号。授权被拒、账号密钥无效或待验证时禁用 30 天，封禁时禁用 365 天。
+  - 换了新凭证后，因旧凭证被禁用的账号自动恢复；授权失效的账号在重新查到正常用量后也会恢复。
+- **单个模型额度用尽只停用该模型**：账号的其他模型继续使用，到重置时间自动恢复，各节点最多 2 秒内一致。账号设了模型映射时同样生效。
+- **异常的 `Retry-After` 不再让账号长期停用**：上游 5xx 和代理故障最多冷却 10 分钟，普通限流最多 1 小时。额度用尽仍停用到重置时间。
+- **超长错误不再丢失封禁和验证信息**：`codex-hub` 自己生成的错误控制在 4 KiB 以内（`message` 最多 1024 字节，超过 2048 字节的链接不写）；插件也能从被截断的错误里读出错误码和验证链接。
+- **账号待处理事项**（封禁申诉、验证链接）：账号真正恢复可用后才删除，没人处理时随禁用时长过期（封禁 365 天，其余 30 天）。
+- **代理返回 HTML 403 改报 `502 proxy_error`**：代理或边缘网关的拦截页不再被当成账号被拒，账号状态保持不变，插件只短暂冷却并换号。转发、WebSocket、用量查询和模型测试（HTTP、WebSocket、生图）都一致，响应里不带原 HTML。
+- **网关签名升级**：新签名 v2 另外覆盖用户 ID 和 API Key ID。`codex-hub` 同时接受 v1 与 v2，插件同时发送两种，两者可以按任意顺序升级或回退。
+- **`released-check` 计入共用模块**：插件用本地 `replace` 引用的共用模块（如 `next/subhub-client`）和界面引用的 `next/subhub/plugin-ui` 也算进源码摘要，改了它们而没升插件版本时 CI 失败。共用 Go 模块里的非 Go 资源文件也计入；共用源码里出现符号链接时直接报错。
+- **CI**：`next CI` 检查 `next/subhub`、`next/subhub-client`、`rust-bridge`、`web-kit`、`plugin-ui`，并自动发现 `next/hubs/*` 的服务和管理台；`next/go.work` 纳入新模块后，漏洞扫描也覆盖它们。
+
+### grok_build 0.3.4（未发布；无迁移，`hostCompat` 与宿主权限不变）
+
+- **`grok_build` 0.3.3 → 0.3.4**：随包的 `sub2api-grok-cli` 改用公共传输桥 `subhub-bridge-core`。就绪之前收到停止信号也能正常退出，退出时最多等待 1 秒让进行中的请求结束，返回的错误里代理地址不再带账号密码。插件自身的行为和上游指纹不变。
+
 ### 核心 0.3.32（2026-12-29 已在 server 与 ec2pool 及两套单实例 `codex-hub` 上线，尚未晋升 `main` 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：Anthropic `/v1/messages` `speed: "fast"` 到 OpenAI `service_tier: "priority"` 协议转换映射
 
 - **核心 0.3.31 → 0.3.32**（CONTRACTS §178）：

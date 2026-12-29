@@ -3,6 +3,8 @@ package account
 import (
 	"cmp"
 	"context"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,10 +14,11 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
-// KVSubscriptionNamespace stores per-account cached ChatGPT plan snapshots
-// (accountCache: 15-minute TTL so cross-month renewals propagate automatically).
+// KVSubscriptionNamespace stores per-account cached ChatGPT plan snapshots, for 15 minutes
+// so that cross-month renewals propagate automatically.
 const KVSubscriptionNamespace = "subscription"
 
 // Subscription is one account's ChatGPT plan, billing-period end, token expiry,
@@ -53,104 +56,111 @@ func (c Credentials) Subscription() Subscription {
 	return sub
 }
 
+func (s *Service) newSubscriptionCache() *subhubclient.AccountCache[Subscription] {
+	return subhubclient.NewAccountCache(subhubclient.AccountCacheConfig[Subscription]{
+		Host:      s.host,
+		Namespace: KVSubscriptionNamespace,
+		TTL:       SubscriptionCacheTTL,
+		Fill:      s.fillSubscriptions,
+	})
+}
+
 // StoreSubscription caches account id's plan snapshot with a 15-minute TTL.
 func (s *Service) StoreSubscription(ctx context.Context, id int64, sub Subscription) {
 	if !sub.known() {
 		return
 	}
 	sub.UpdatedAt = s.now().Unix()
-	s.subs.Store(ctx, id, sub)
+	s.logCacheError(KVSubscriptionNamespace, id, s.subs.Load().Store(ctx, id, sub))
 }
 
-// DeleteSubscription evicts account id's cached subscription and negative memo.
+// DeleteSubscription evicts account id's cached subscription.
 func (s *Service) DeleteSubscription(ctx context.Context, id int64) {
-	if s == nil || id <= 0 {
-		return
-	}
-	s.subs.Delete(ctx, id)
+	s.logCacheError(KVSubscriptionNamespace, id, s.subs.Load().Delete(ctx, id))
 }
 
-// ClearSubscriptionNegativeMemos clears in-memory negative subscription memos.
+// ClearSubscriptionNegativeMemos lets the accounts nothing was known of be asked about again,
+// after the hub settings changed.
 func (s *Service) ClearSubscriptionNegativeMemos() {
-	if s == nil || s.subs == nil {
-		return
-	}
-	s.subs.ClearNegativeMemos()
+	s.subs.Store(s.newSubscriptionCache())
 }
 
+// peekCachedSubscription is the stored snapshot of id. Unlike the cache it never asks the hub.
 func (s *Service) peekCachedSubscription(ctx context.Context, id int64) (Subscription, bool) {
-	if id <= 0 {
-		return Subscription{}, false
-	}
 	kv, err := s.kv()
-	if err != nil {
+	if err != nil || id <= 0 {
 		return Subscription{}, false
 	}
 	raw, found, err := kv.Get(ctx, KVSubscriptionNamespace, accountKey(id))
-	if err != nil || !found {
+	var sub Subscription
+	if err != nil || !found || json.Unmarshal(raw, &sub) != nil {
 		return Subscription{}, false
 	}
-	sub, _, ok := s.subs.decode(id, raw)
-	return sub, ok && sub.known()
+	return sub, sub.known()
 }
 
 // LoadSubscriptions returns the known plan snapshots of ids, querying
 // POST /api/v1/accounts/summaries on KV misses so cross-month renewals and
 // refreshed token_expires_at propagate automatically.
 func (s *Service) LoadSubscriptions(ctx context.Context, ids []int64) (map[string]Subscription, error) {
-	subs, err := s.subs.LoadMany(ctx, ids)
-	for k, sub := range subs {
-		if !sub.known() {
-			delete(subs, k)
-		}
-	}
+	subs, err := loadCached(ctx, s.subs.Load(), ids)
+	maps.DeleteFunc(subs, func(_ string, sub Subscription) bool { return !sub.known() })
 	return subs, err
 }
 
-func (s *Service) fillSubscriptionsBatch(ctx context.Context, ids []int64) map[int64]cacheFillResult[Subscription] {
-	out := make(map[int64]cacheFillResult[Subscription], len(ids))
-	h := s.host()
-	if h == nil || len(ids) == 0 {
-		return out
+// loadCached returns the entries of ids keyed by account id string, as the summary routes
+// answer them.
+func loadCached[T any](ctx context.Context, c *subhubclient.AccountCache[T], ids []int64) (map[string]T, error) {
+	values, err := c.GetMany(ctx, ids)
+	out := make(map[string]T, len(values))
+	for id, v := range values {
+		out[accountKey(id)] = v
 	}
-	nowUnix := s.now().Unix()
+	return out, err
+}
+
+func (s *Service) logCacheError(ns string, id int64, err error) {
+	if err != nil {
+		s.log().Warn("codex: write the account cache", "namespace", ns, "account_id", id, "error", err.Error())
+	}
+}
+
+// fillSubscriptions reads the plans of ids from codex-hub. An account nothing is known of is
+// left out, and asked about again after a while.
+func (s *Service) fillSubscriptions(ctx context.Context, ids []int64) (map[int64]Subscription, error) {
+	out := make(map[int64]Subscription, len(ids))
+	h := s.host()
+	if h == nil {
+		return out, nil
+	}
 	bindings := s.LoadHubBindingsMany(ctx, ids)
 	targets := make([]subBatchTarget, 0, len(ids))
-
 	for _, id := range ids {
 		acc, err := h.Account(ctx, id)
 		if err != nil {
-			s.log().Warn("codex: fill the account cache", "namespace", KVSubscriptionNamespace, "account_id", id, "error", err.Error())
-			continue
+			// Its binding may still tell the hub which account is meant.
+			s.log().Warn("codex: read the account of a plan", "account_id", id, "error", err.Error())
 		}
 		creds, _ := ParseCredentials(acc.GetCredentialsJson())
 		bind := bindings[id]
-		var rawKey, kh string
-		if creds.AccountAPIKey != "" && creds.AccountAPIKey != MaskedSecret {
-			rawKey = creds.AccountAPIKey
-			kh = hashAccountKey(rawKey)
-		} else {
-			kh = bind.KeyHash
-		}
+		rawKey := subhubclient.CleanSecret(creds.AccountAPIKey)
 		targets = append(targets, subBatchTarget{
 			localID:     id,
 			remoteID:    cmp.Or(creds.RemoteAccountID, bind.RemoteAccountID),
 			rawKey:      rawKey,
-			keyHash:     kh,
+			keyHash:     cmp.Or(subhubclient.NormalizeKeyHash(rawKey), bind.KeyHash),
 			fallbackSub: creds.Subscription(),
 		})
 	}
-	if len(targets) > 0 {
-		s.applyHubBatchSummaries(ctx, targets, nowUnix, out)
-	}
-	return out
+	s.applyHubBatchSummaries(ctx, targets, s.now().Unix(), out)
+	return out, nil
 }
 
 func (s *Service) applyHubBatchSummaries(
 	ctx context.Context,
 	targets []subBatchTarget,
 	nowUnix int64,
-	out map[int64]cacheFillResult[Subscription],
+	out map[int64]Subscription,
 ) {
 	applyFallback := func(t subBatchTarget) {
 		if t.fallbackSub.known() {
@@ -159,10 +169,8 @@ func (s *Service) applyHubBatchSummaries(
 				fb.VerifiedAt = nowUnix
 			}
 			fb.UpdatedAt = nowUnix
-			out[t.localID] = cacheFillResult[Subscription]{val: fb, persist: true}
-			return
+			out[t.localID] = fb
 		}
-		out[t.localID] = cacheFillResult[Subscription]{negMemo: true}
 	}
 
 	hubBase, hubKey, ok := validHubAdminConfig(s.settings())
@@ -173,14 +181,16 @@ func (s *Service) applyHubBatchSummaries(
 		}
 		return
 	}
-	r, err := s.sendHubJSON(ctx, http.MethodPost, hubBase+HubAccountsSummariesPath, hubKey, reqPayload, true)
-	if err != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
+	r, err := s.sendHub(ctx, subhubclient.Request{
+		Method: http.MethodPost, URL: hubBase + subhubclient.HubAccountsSummariesPath, Bearer: hubKey, Payload: reqPayload, Background: true,
+	})
+	if !hubSucceeded(r, err) {
 		for _, t := range targets {
 			applyFallback(t)
 		}
 		return
 	}
-	data := unwrapHubData(r.GetBody())
+	data := hubData(r.GetBody())
 	byID := data.Get("by_id")
 	byKey := data.Get("by_key")
 	for _, t := range targets {
@@ -198,7 +208,7 @@ func (s *Service) applyOneSummaryTarget(
 	t subBatchTarget,
 	item gjson.Result,
 	nowUnix int64,
-	out map[int64]cacheFillResult[Subscription],
+	out map[int64]Subscription,
 	applyFallback func(subBatchTarget),
 ) {
 	if itemID := item.Get("account_id").Int(); itemID > 0 {
@@ -237,7 +247,7 @@ func (s *Service) applyOneSummaryTarget(
 	if sub.VerifiedAt <= 0 {
 		sub.VerifiedAt = nowUnix
 	}
-	out[t.localID] = cacheFillResult[Subscription]{val: sub, persist: true}
+	out[t.localID] = sub
 }
 
 // NormalizeSubscriptionTime canonicalizes an RFC 3339 timestamp to UTC RFC3339, or "" if invalid.

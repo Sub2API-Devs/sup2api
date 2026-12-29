@@ -17,6 +17,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 // AccountRemotePath is the admin route returning an account's live authoritative configuration from codex-hub.
@@ -88,10 +89,10 @@ func (s *Service) HandleAccountRemote(ctx context.Context, req *pluginv1.HTTPReq
 	creds, _ := ParseCredentials(acc.GetCredentialsJson())
 	bind, _ := s.LoadHubBinding(ctx, in.AccountID)
 	remoteID := cmp.Or(creds.RemoteAccountID, bind.RemoteAccountID)
-	acctKey := cleanUnmaskedSecret(creds.AccountAPIKey)
+	acctKey := subhubclient.CleanSecret(creds.AccountAPIKey)
 	st := s.settings()
 	hubBase, urlErr := persona.NormalizeBaseURL(st.HubBaseURL)
-	hubKey := cleanUnmaskedSecret(st.HubAPIKey)
+	hubKey := subhubclient.CleanSecret(st.HubAPIKey)
 
 	if urlErr != nil || hubBase == "" {
 		return pluginsdk.DataResponse(AccountRemoteResponse{
@@ -107,10 +108,10 @@ func (s *Service) HandleAccountRemote(ctx context.Context, req *pluginv1.HTTPReq
 	}
 
 	r, fErr := s.fetchLiveAccountFromHub(ctx, hubBase, hubKey, remoteID, acctKey, bind.KeyHash)
-	if fErr != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
+	if !hubSucceeded(r, fErr) {
 		return pluginsdk.DataResponse(AccountRemoteResponse{
 			Reachable: false,
-			Warning:   formatHubWarning(r, fErr, hubKey, acctKey),
+			Warning:   describeHubFailure(r, fErr, hubKey, acctKey),
 		}), nil
 	}
 
@@ -130,18 +131,21 @@ func (s *Service) fetchLiveAccountFromHub(
 	acctKey, bindKeyHash string,
 ) (*pluginv1.ExecutionHTTPResponse, error) {
 	if remoteID > 0 && hubKey != "" {
-		urlStr := hubBase + HubAccountsPrefix + strconv.FormatInt(remoteID, 10)
-		r, err := s.fetchHubJSONHeaders(ctx, http.MethodGet, urlStr, hubKey, verifyKeyHashHeaders(acctKey, bindKeyHash), nil)
+		urlStr := hubBase + subhubclient.HubAccountsPrefix + strconv.FormatInt(remoteID, 10)
+		r, err := s.sendHub(ctx, subhubclient.Request{
+			Method: http.MethodGet, URL: urlStr, Bearer: hubKey,
+			Headers: subhubclient.VerifyKeyHashHeaders(persona.HubIdentity, acctKey, bindKeyHash),
+		})
 		if err == nil && r != nil && r.GetStatus() == http.StatusNotFound && acctKey != "" {
-			return s.fetchHubJSON(ctx, http.MethodGet, hubBase+HubAccountInfoPath, acctKey, nil)
+			return s.fetchHubJSON(ctx, http.MethodGet, hubBase+subhubclient.HubAccountInfoPath, acctKey, nil)
 		}
 		return r, err
 	}
-	return s.fetchHubJSON(ctx, http.MethodGet, hubBase+HubAccountInfoPath, acctKey, nil)
+	return s.fetchHubJSON(ctx, http.MethodGet, hubBase+subhubclient.HubAccountInfoPath, acctKey, nil)
 }
 
 func unwrapHubAccountObject(body []byte) gjson.Result {
-	data := unwrapHubData(body)
+	data := hubData(body)
 	if accObj := data.Get("account"); accObj.IsObject() {
 		return accObj
 	}
@@ -249,14 +253,6 @@ func cloneFloat64Ptr(p *float64) *float64 {
 	}
 	v := *p
 	return &v
-}
-
-func cleanUnmaskedSecret(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == MaskedSecret {
-		return ""
-	}
-	return s
 }
 
 func (s *Service) checkAccountReadScope(

@@ -10,15 +10,16 @@ use http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper_util::rt::TokioIo;
+use subhub_bridge_core::{
+    decode_meta, encode_resp_meta, error_response, full_body, healthz_response,
+    redact_url_userinfo, sanitize_bridge_error_ascii, verify_request_token, BoxBody,
+    HEADER_BRIDGE_RESP, LOCAL_CAPACITY_PREFIX,
+};
 use tokio::sync::OwnedSemaphorePermit;
 use tungstenite::handshake::derive_accept_key;
 
 use super::images_sse::{build_images_sse_response, parse_image_stream_event};
-use super::{
-    build_bridge_request_spec, constant_time_eq, decode_meta, encode_resp_meta, error_response,
-    full_body, redact_url_userinfo, sanitize_bridge_error_ascii, BoxBody, BridgeState,
-    HEADER_BRIDGE_RESP, HEADER_BRIDGE_TOKEN, LOCAL_CAPACITY_PREFIX, MAX_WS_RELAYS,
-};
+use super::{build_bridge_request_spec, BridgeState, MAX_WS_RELAYS};
 use crate::encrypted_rectify;
 use crate::header_order::{take_pair_header_ci, IMAGE_STREAM_HEADER, TLS_PROFILE_HEADER};
 use crate::http_client::{
@@ -69,17 +70,12 @@ pub(crate) async fn handle_request(
     state: Arc<BridgeState>,
     req: Request<Incoming>,
 ) -> Response<BoxBody> {
-    let given = req
-        .headers()
-        .get(HEADER_BRIDGE_TOKEN)
-        .map(HeaderValue::as_bytes)
-        .unwrap_or_default();
-    if !constant_time_eq(given, state.token.as_bytes()) {
+    if !verify_request_token(&req, &state.token) {
         return error_response(StatusCode::UNAUTHORIZED, "unauthorized bridge call");
     }
 
     match (req.method(), req.uri().path()) {
-        (&Method::GET, "/healthz") => Response::new(full_body("ok")),
+        (&Method::GET, "/healthz") => healthz_response(),
         (&Method::POST, "/http") => handle_http_proxy(&state, req).await,
         (&Method::GET, "/ws") => handle_ws_proxy(state, req).await,
         _ => error_response(StatusCode::NOT_FOUND, "unknown bridge endpoint"),

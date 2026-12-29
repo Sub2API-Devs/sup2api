@@ -11,7 +11,6 @@ import (
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
@@ -19,7 +18,6 @@ import (
 type Plugin struct {
 	*pluginsdk.Router
 	host             pluginsdk.Host
-	quota            []manifest.QuotaHeader
 	settings         atomic.Pointer[persona.Settings]
 	acct             *acctpkg.Service
 	now              func() time.Time
@@ -35,7 +33,6 @@ func New(manifestJSON []byte) (*Plugin, error) {
 	}
 	p := &Plugin{
 		Router: pluginsdk.NewRouter(),
-		quota:  quota,
 		now:    time.Now,
 		log:    slog.New(slog.DiscardHandler),
 	}
@@ -46,6 +43,8 @@ func New(manifestJSON []byte) (*Plugin, error) {
 		Settings: p.Settings,
 		Now:      p.currentTime,
 		Log:      func() *slog.Logger { return p.log },
+
+		QuotaHeaders: quota,
 	})
 	p.registerRoutes()
 	return p, nil

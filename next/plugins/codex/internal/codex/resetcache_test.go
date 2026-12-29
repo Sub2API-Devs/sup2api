@@ -115,9 +115,9 @@ func TestResetSummary(t *testing.T) {
 		t.Fatalf("summary with an undecodable value = %+v", got)
 	}
 
-	// An unreadable KV answers 503, so the console keeps what it shows.
+	// An unreadable KV answers 503, so the console keeps what it shows. 32 was not read before.
 	e.host.kv = failingKV{}
-	if r := e.h.Do("POST", "/reset-credits/summary", nil, map[string]any{"account_ids": []int64{29}}); r.GetStatus() != http.StatusServiceUnavailable {
+	if r := e.h.Do("POST", "/reset-credits/summary", nil, map[string]any{"account_ids": []int64{29, 32}}); r.GetStatus() != http.StatusServiceUnavailable {
 		t.Fatalf("summary with a failing KV = %d %s", r.GetStatus(), r.GetBody())
 	}
 	if n := len(e.client.requests()); n != 0 {

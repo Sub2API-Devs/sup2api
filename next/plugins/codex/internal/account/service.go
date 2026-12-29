@@ -12,7 +12,9 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
@@ -36,8 +38,20 @@ type ServiceConfig struct {
 	Settings           func() *persona.Settings
 	Now                func() time.Time
 	Log                func() *slog.Logger
+	QuotaHeaders       []manifest.QuotaHeader // of the account usage windows
 	UsageRetryDelays   []time.Duration
 	ShieldRefreshDelay *time.Duration
+}
+
+// hubClient is what the plugin shares with those of the other hubs.
+type hubClient struct {
+	bindings     *subhubclient.BindingStore
+	syncer       *subhubclient.Syncer
+	authSessions *subhubclient.AuthSessionStore
+	gate         *subhubclient.ModelGate
+	issues       *subhubclient.AccountIssueStore
+	classifier   *subhubclient.Classifier
+	remote       *subhubclient.RemoteSettingsCache[*persona.Settings]
 }
 
 // Service handles Codex Hub authorization proxy routes, quota/reset-credit operations,
@@ -50,23 +64,22 @@ type Service struct {
 	UsageRetryDelays   []time.Duration
 	shieldRefreshDelay time.Duration
 
-	subs    *accountCache[Subscription]
-	resets  *accountCache[ResetCount]
-	credits *accountCache[CreditsSnapshot]
+	hubClient
+	quotaHeaders []manifest.QuotaHeader
+
+	subs    atomic.Pointer[subhubclient.AccountCache[Subscription]]
+	resets  *subhubclient.AccountCache[ResetCount]
+	credits *subhubclient.AccountCache[CreditsSnapshot]
 
 	policyMu            sync.RWMutex
 	policies            map[int64]policyEntry
 	policiesSyncedUntil time.Time
 
-	remoteMu                sync.RWMutex
-	remoteSettings          *persona.Settings
-	remoteSettingsExpiresAt time.Time
-	pendingRemotePush       *pendingSettingsPush
-	remoteRefreshInflight   atomic.Bool
+	lastRemote        atomic.Pointer[persona.Settings] // the last known, also while remote reads anew
+	pendingRemotePush atomic.Pointer[pendingSettingsPush]
 
 	obsMu           sync.RWMutex
 	observedWindows map[int64]map[string]observedWindow
-	creditsMemo     map[int64]creditsMemoEntry
 	shieldLogged    map[int64]shieldLogMemo
 
 	shieldMu              sync.Mutex
@@ -96,26 +109,44 @@ func NewService(cfg ServiceConfig) *Service {
 		settingsFn:            cfg.Settings,
 		nowFn:                 cfg.Now,
 		logFn:                 cfg.Log,
+		quotaHeaders:          cfg.QuotaHeaders,
 		UsageRetryDelays:      delays,
 		shieldRefreshDelay:    shieldDelay,
 		policies:              make(map[int64]policyEntry),
 		observedWindows:       make(map[int64]map[string]observedWindow),
-		creditsMemo:           make(map[int64]creditsMemoEntry),
 		shieldLogged:          make(map[int64]shieldLogMemo),
 		shieldRefreshInflight: make(map[int64]bool),
 		autoResetRefreshAt:    make(map[int64]int64),
 		bgCtx:                 bgCtx,
 		bgCancel:              bgCancel,
 	}
-	s.subs = newAccountCacheWithBatchFill(
-		s,
-		KVSubscriptionNamespace,
-		func(sub Subscription) bool { return !sub.known() },
-		s.fillSubscriptionsBatch,
-	).withTTL(SubscriptionCacheTTL)
-	s.resets = newAccountCache[ResetCount](s, KVResetCountNamespace, nil)
-	s.credits = newAccountCache[CreditsSnapshot](s, KVCreditsNamespace, nil)
+	s.wireHubClient()
 	return s
+}
+
+// wireHubClient builds what is shared with the other hub plugins.
+func (s *Service) wireHubClient() {
+	s.bindings = subhubclient.NewBindingStore(s.host)
+	s.authSessions = subhubclient.NewAuthSessionStore(s.host)
+	s.gate = subhubclient.NewModelGate(s.host, "")
+	s.issues = subhubclient.NewAccountIssueStore(s.host, "")
+	s.syncer = &subhubclient.Syncer{
+		Identity:   persona.HubIdentity,
+		Host:       s.host,
+		Bindings:   s.bindings,
+		Connection: s.connection,
+		AfterEvent: s.afterAccountEvent,
+	}
+	s.classifier = &subhubclient.Classifier{
+		Identity:         persona.HubIdentity,
+		ModelGate:        s.gate,
+		Issues:           s.issues,
+		CustomClassifier: s.classifyCodexError,
+	}
+	s.remote = subhubclient.NewRemoteSettingsCache(s.pullRemoteSettings)
+	s.subs.Store(s.newSubscriptionCache())
+	s.resets = subhubclient.NewAccountCache(subhubclient.AccountCacheConfig[ResetCount]{Host: s.host, Namespace: KVResetCountNamespace})
+	s.credits = subhubclient.NewAccountCache(subhubclient.AccountCacheConfig[CreditsSnapshot]{Host: s.host, Namespace: KVCreditsNamespace})
 }
 
 func (s *Service) goBackground(fn func(ctx context.Context)) bool {

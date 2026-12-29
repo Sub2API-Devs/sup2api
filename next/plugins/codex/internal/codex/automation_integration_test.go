@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
-	"google.golang.org/grpc"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 type autoIntegrationClient struct {
@@ -33,12 +35,12 @@ func (c *autoIntegrationClient) SendAccountRequest(_ context.Context, in *plugin
 
 func (c *autoIntegrationClient) SendPluginRequest(_ context.Context, in *pluginv1.SendPluginRequestRequest, _ ...grpc.CallOption) (*pluginv1.ExecutionHTTPResponse, error) {
 	switch {
-	case strings.HasSuffix(in.GetUrl(), acctpkg.HubSettingsPath) && in.GetMethod() == http.MethodGet:
+	case strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath) && in.GetMethod() == http.MethodGet:
 		return &pluginv1.ExecutionHTTPResponse{
 			Status: 200,
 			Body:   []byte(`{"data":{"auto_reset_enabled":false,"auto_reset_threshold_dir":"gte","auto_reset_days":3,"auto_credits_enabled":false}}`),
 		}, nil
-	case strings.HasSuffix(in.GetUrl(), acctpkg.HubAccountsSummariesPath) && in.GetMethod() == http.MethodPost:
+	case strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountsSummariesPath) && in.GetMethod() == http.MethodPost:
 		return &pluginv1.ExecutionHTTPResponse{
 			Status: 200,
 			Body: []byte(`{"data":{"by_id":{"188":{
