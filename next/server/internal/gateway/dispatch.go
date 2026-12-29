@@ -1425,6 +1425,8 @@ func (c *call) applyPluginAccountState(ctx context.Context, id int64, cls *plugi
 		s.blocked, s.accountResult = true, "disabled_by_plugin"
 		if n := len(s.events); n > 0 && s.events[n-1].AccountID == id {
 			s.events[n-1].AccountResult = s.accountResult
+			// A stream's decision is in the record already (recordStreamFailure).
+			c.storeFailureEvents()
 		}
 	}
 }
