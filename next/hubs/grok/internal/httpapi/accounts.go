@@ -20,6 +20,7 @@ const (
 	defaultPageSize = 50
 	maxPageSize     = 500
 	maxSummaryBatch = 1000
+	maxUnixSeconds  = 1_000_000_000_000 // a larger expires_at counts milliseconds
 )
 
 type accountDTO struct {
@@ -118,13 +119,16 @@ func (s *Server) importAccount(c *gin.Context) {
 	}
 	claims := grok.IdentityOf(t.IDToken, t.AccessToken)
 	pick := func(given, claimed string) string { return cmp.Or(strings.TrimSpace(given), claimed) }
+	if req.ExpiresAt > maxUnixSeconds {
+		req.ExpiresAt /= 1000
+	}
 	t.ExpiresAt = cmp.Or(req.ExpiresAt, claims.ExpiresAt)
 	t.Identity = grok.Identity{
 		Email: pick(req.Email, claims.Email), UserID: pick(req.UserID, claims.UserID), TeamID: pick(req.TeamID, claims.TeamID),
 		PrincipalType: pick(req.PrincipalType, claims.PrincipalType), PrincipalID: pick(req.PrincipalID, claims.PrincipalID),
 	}
 	if req.AuthType != "" && !grok.ValidAuthType(req.AuthType) {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_auth_type", "auth_type must be grok_oauth, grok_device or grok_sso / auth_type 无效")
+		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_auth_type", "auth_type must be grok_oauth, grok_device, grok_sso or import / auth_type 无效")
 		return
 	}
 	res, err := s.cfg.Engine.SaveLogin(c.Request.Context(), t, req.AuthType, options)
@@ -299,8 +303,9 @@ func (s *Server) revealKey(c *gin.Context, v *store.AccountView) {
 
 func (s *Server) testAccount(c *gin.Context, v *store.AccountView) {
 	var req struct {
-		Model  string `json:"model"`
-		Prompt string `json:"prompt"`
+		Model    string `json:"model"`
+		Protocol string `json:"protocol"`
+		Prompt   string `json:"prompt"`
 	}
 	if !bindJSON(c, &req) {
 		return
@@ -311,7 +316,7 @@ func (s *Server) testAccount(c *gin.Context, v *store.AccountView) {
 		s.respondError(c, err)
 		return
 	}
-	res, err := s.cfg.Engine.TestAccount(ctx, acc, req.Model, req.Prompt)
+	res, err := s.cfg.Engine.TestAccount(ctx, acc, req.Model, strings.TrimSpace(req.Protocol), req.Prompt)
 	if err != nil {
 		s.respondError(c, err)
 		return

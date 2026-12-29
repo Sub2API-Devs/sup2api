@@ -41,6 +41,46 @@ func TestPKCE(t *testing.T) {
 	e.want(e.do("POST", "/api/v1/oauth/start", e.admin, `{"redirect_uri":"https://evil.example/cb"}`), 400)
 }
 
+func TestExchangeWithCodeAndState(t *testing.T) {
+	e := newEnv(t)
+	start := e.want(e.do("POST", "/api/v1/oauth/grok/start", e.admin, `{"team":true}`), 200)
+	page, err := url.Parse(start.get("data.authorize_url").String())
+	must(t, err)
+	if page.Query().Get("principal_type") != "Team" {
+		t.Errorf("team login = %s", page)
+	}
+	e.xai.on("/oauth2/token", tokenAnswer("at-9"))
+	e.want(e.do("POST", "/api/v1/oauth/grok/exchange", e.admin, fmt.Sprintf(`{"session_id":%q,"code":"a+b/c=","state":%q}`,
+		start.get("data.session_id").String(), page.Query().Get("state"))), 200)
+	if got := form(t, e.xai.last(t, "/oauth2/token")).Get("code"); got != "a+b/c=" {
+		t.Errorf("code = %q", got)
+	}
+}
+
+// A gateway creates a new account when the Hub no longer knows the one it had, and proves with the key that an
+// account is its own.
+func TestReauthorizationTarget(t *testing.T) {
+	e := newEnv(t)
+	acc := e.importAccount(nil)
+	imp := func(body string) reply { return e.do("POST", "/api/v1/accounts/import", e.admin, body) }
+	e.wantManagementError(imp(`{"access_token":"a","account_id":999}`), 404, "account_not_found")
+	e.wantManagementError(imp(fmt.Sprintf(`{"access_token":"a","account_id":%d,"account_api_key":"gkh_ak_unknown"}`, acc.id)), 404, "account_not_found")
+	e.want(imp(fmt.Sprintf(`{"access_token":"a","account_id":999,"account_api_key":%q}`, acc.key)), 400)
+	for _, target := range []string{fmt.Sprintf(`"account_id":%d`, acc.id), fmt.Sprintf(`"remote_account_id":%d`, acc.id), fmt.Sprintf(`"account_api_key":%q`, acc.key)} {
+		r := e.want(imp(`{"access_token":"at-2",`+target+`}`), 200)
+		if r.get("data.account.id").Int() != acc.id || r.get("data.account_api_key").String() != acc.key {
+			t.Errorf("%s = %s", target, r.Body)
+		}
+	}
+
+	expiry := time.Now().Add(3 * time.Hour).Unix()
+	r := e.want(imp(fmt.Sprintf(`{"access_token":"m","auth_type":"import","expires_at":%d}`, expiry*1000)), 200)
+	at, err := time.Parse(time.RFC3339, r.get("data.account.token_expires_at").String())
+	if err != nil || at.Unix() != expiry || r.get("data.account.auth_type").String() != "import" {
+		t.Errorf("milliseconds = %s", r.Body)
+	}
+}
+
 func (e *env) wantManagementError(r reply, status int, code string) {
 	e.t.Helper()
 	e.want(r, status)
@@ -82,10 +122,13 @@ func TestSSOConversionNeverStoresTheCookie(t *testing.T) {
 	e := newEnv(t)
 	const cookie = "synthetic-sso-cookie-value"
 	e.xai.on("/web/", answer(302, "", "Location", "/web/sign-in"))
+	field := "sso_token"
 	convert := func() reply {
-		return e.do("POST", "/api/v1/oauth/sso/convert", e.admin, `{"sso_token":"sso=`+cookie+`"}`)
+		return e.do("POST", "/api/v1/oauth/sso/convert", e.admin, `{"`+field+`":"sso=`+cookie+`"}`)
 	}
-	e.wantManagementError(convert(), 400, "sso_unauthorized")
+	for _, field = range []string{"sso_cookie", "cookie", "sso_token"} {
+		e.wantManagementError(convert(), 400, "sso_unauthorized")
+	}
 
 	e.xai.on("/web/", answer(200, `{}`))
 	e.xai.on("/oauth2/device/code", answer(200, `{"device_code":"dc","user_code":"AB-CD"}`))

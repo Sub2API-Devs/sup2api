@@ -27,17 +27,23 @@ var plansByMonthlyLimit = map[int64]string{15000: "SuperGrok", 150000: "SuperGro
 
 // Billing merges the answers of both billing endpoints. Fields the upstream did not report are nil or empty.
 type Billing struct {
-	Config            json.RawMessage `json:"config"`
+	Config            json.RawMessage `json:"config"`            // xAI's own config object of the current period
+	Monthly           json.RawMessage `json:"billing,omitempty"` // and of the month
 	WeeklyStatusCode  int             `json:"weekly_status_code"`
 	MonthlyStatusCode int             `json:"monthly_status_code"`
 	Plan              string          `json:"plan"`
 	UsagePercent      *float64        `json:"usage_percent"`
+	QuotaWindowKey    string          `json:"quota_window_key"`
 	MonthlyLimitCents *int64          `json:"monthly_limit_cents"`
 	UsedCents         *int64          `json:"used_cents"`
 	PrepaidBalance    *int64          `json:"prepaid_balance"`
 	PeriodType        string          `json:"period_type"`
 	PeriodStart       *time.Time      `json:"period_start"`
 	PeriodEnd         *time.Time      `json:"period_end"`
+	// The same values under the names the accounts use.
+	PlanType            string `json:"plan_type"`
+	MonthlyUsedCents    *int64 `json:"monthly_used_cents"`
+	PrepaidBalanceCents *int64 `json:"prepaid_balance_cents"`
 }
 
 // BillingAnswer is one answer of a billing endpoint; Status 0 means there was none.
@@ -75,11 +81,16 @@ func MergeBilling(credits, monthly BillingAnswer) Billing {
 	if b.MonthlyLimitCents != nil {
 		b.Plan = plansByMonthlyLimit[*b.MonthlyLimitCents]
 	}
-	for _, cfg := range []gjson.Result{c, m} {
-		if b.Config == nil && cfg.IsObject() {
-			b.Config = json.RawMessage(cfg.Raw)
-		}
+	if b.PeriodType != "" || b.UsagePercent != nil {
+		b.QuotaWindowKey = cmp.Or(b.PeriodType, "period")
 	}
+	if c.IsObject() {
+		b.Config = json.RawMessage(c.Raw)
+	}
+	if m.IsObject() {
+		b.Monthly = json.RawMessage(m.Raw)
+	}
+	b.PlanType, b.MonthlyUsedCents, b.PrepaidBalanceCents = b.Plan, b.UsedCents, b.PrepaidBalance
 	return b
 }
 

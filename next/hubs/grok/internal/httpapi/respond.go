@@ -31,7 +31,7 @@ func (s *Server) respondError(c *gin.Context, err error) {
 	case errors.As(err, &flow):
 		hubhttp.RespondError(c, flow.Status, flow.Code, flow.Message)
 	case errors.Is(err, store.ErrNotFound):
-		hubhttp.RespondError(c, http.StatusNotFound, "not_found", "Record not found / 记录不存在")
+		hubhttp.RespondError(c, http.StatusNotFound, hubcore.CodeAccountNotFound, "Account not found / 账号不存在")
 	case errors.Is(err, store.ErrInvalidInput):
 		_, detail, _ := strings.Cut(err.Error(), "invalid input: ")
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_input", hubhttp.EnsureBilingual(detail, "请求参数无效"))

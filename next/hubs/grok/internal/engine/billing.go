@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -29,8 +28,8 @@ func (e *Engine) QueryBilling(ctx context.Context, acc *store.AccountRuntime) (*
 		MonthlyLimitCents: b.MonthlyLimitCents, MonthlyUsedCents: b.UsedCents, PrepaidBalanceCents: b.PrepaidBalance,
 		PeriodStart: b.PeriodStart, PeriodEnd: b.PeriodEnd, BillingUpdatedAt: &now,
 	}
-	if b.PeriodType != "" || b.UsagePercent != nil {
-		saved.QuotaWindowKey, saved.QuotaResetAt = cmp.Or(b.PeriodType, "period"), b.PeriodEnd
+	if b.QuotaWindowKey != "" {
+		saved.QuotaWindowKey, saved.QuotaResetAt = b.QuotaWindowKey, b.PeriodEnd
 	}
 	if err := e.cfg.Store.SaveBilling(ctx, acc.ID, b.Plan, saved); err != nil {
 		return nil, err

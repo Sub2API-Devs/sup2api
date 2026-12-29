@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -11,6 +13,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 // accountOptionsRequest is what every authorization request may carry. The target of a re-authorization is given as
@@ -43,12 +46,12 @@ func (s *Server) resolveOptions(c *gin.Context, req accountOptionsRequest) (engi
 			s.respondError(c, err)
 			return o, false
 		}
-		if err == nil && resolved.Kind == crypto.KeyKindAccount {
-			targets = append(targets, resolved.AccountID)
-		} else if o.AccountID == 0 && req.RemoteAccountID == 0 {
-			hubhttp.RespondError(c, http.StatusNotFound, "account_not_found", "No account has this key / 未找到对应的单号密钥")
+		// The key proves whose account it is: an unknown one must not pass, even next to a valid ID.
+		if err != nil || resolved.Kind != crypto.KeyKindAccount {
+			hubhttp.RespondError(c, http.StatusNotFound, hubcore.CodeAccountNotFound, "No account has this key / 未找到对应的单号密钥")
 			return o, false
 		}
+		targets = append(targets, resolved.AccountID)
 	}
 	o.AccountID = 0
 	for _, id := range targets {
@@ -97,9 +100,14 @@ func (s *Server) exchangePKCE(c *gin.Context) {
 		accountOptionsRequest
 		SessionID   string `json:"session_id"`
 		CallbackURL string `json:"callback_url"`
+		Code        string `json:"code"`
+		State       string `json:"state"`
 	}
 	if !bindJSON(c, &req) {
 		return
+	}
+	if strings.TrimSpace(req.CallbackURL) == "" {
+		req.CallbackURL = url.Values{"code": {req.Code}, "state": {req.State}}.Encode()
 	}
 	options, ok := s.resolveOptions(c, req.accountOptionsRequest)
 	if !ok {
@@ -162,7 +170,9 @@ func (s *Server) pollDevice(c *gin.Context) {
 func (s *Server) convertSSO(c *gin.Context) {
 	var req struct {
 		accountOptionsRequest
-		SSOToken string `json:"sso_token"`
+		SSOToken  string `json:"sso_token"`
+		SSOCookie string `json:"sso_cookie"`
+		Cookie    string `json:"cookie"`
 	}
 	if !bindJSON(c, &req) {
 		return
@@ -171,6 +181,6 @@ func (s *Server) convertSSO(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := s.cfg.Engine.ConvertSSO(c.Request.Context(), req.SSOToken, options)
+	res, err := s.cfg.Engine.ConvertSSO(c.Request.Context(), cmp.Or(req.SSOToken, req.SSOCookie, req.Cookie), options)
 	s.respondLogin(c, res, err)
 }

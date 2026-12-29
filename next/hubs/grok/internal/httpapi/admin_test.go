@@ -38,6 +38,7 @@ func TestLoginKeysAndSettings(t *testing.T) {
 	for path, want := range map[string]string{
 		"client_version": "1.0.45", "configured_client_version": "", "default_client_version": "1.0.45",
 		"client_identifier": "grok-shell", "user_agent": "grok-shell/1.0.45 (linux; x86_64)", "default_user_agent": "grok-shell/1.0.45 (linux; x86_64)",
+		"configured_user_agent": "", "fallback_user_agent": "grok-shell/1.0.45 (linux; x86_64)", "configured_client_identifier": "", "default_client_identifier": "grok-shell",
 		"session_pool_size": "4", "session_ttl_minutes": "240", "proactive_refresh_enabled": "true",
 	} {
 		if v := r.get("data." + path); !v.Exists() || v.String() != want {
@@ -45,7 +46,8 @@ func TestLoginKeysAndSettings(t *testing.T) {
 		}
 	}
 	r = e.want(e.do("PUT", "/api/v1/settings", session, `{"client_version":"1.0.46","session_pool_size":0,"proactive_refresh_enabled":false}`), 200)
-	if r.get("data.user_agent").String() != "grok-shell/1.0.46 (linux; x86_64)" || r.get("data.session_pool_size").Int() != 0 || r.get("data.proactive_refresh_enabled").Bool() {
+	if r.get("data.user_agent").String() != "grok-shell/1.0.46 (linux; x86_64)" || r.get("data.fallback_user_agent").String() != "grok-shell/1.0.46 (linux; x86_64)" ||
+		r.get("data.default_user_agent").String() != "grok-shell/1.0.45 (linux; x86_64)" || r.get("data.session_pool_size").Int() != 0 || r.get("data.proactive_refresh_enabled").Bool() {
 		t.Errorf("changed settings = %s", r.Body)
 	}
 	for _, bad := range []string{`{"session_pool_size":65}`, `{"session_ttl_minutes":4}`, `{"session_pool_size":7,"user_agent":"a\nb"}`, `[]`} {
@@ -160,9 +162,10 @@ func TestSelfRoutes(t *testing.T) {
 	for field, want := range map[string]string{
 		"weekly_status_code": "200", "monthly_status_code": "200", "plan": "SuperGrok", "usage_percent": "12.5",
 		"monthly_limit_cents": "15000", "used_cents": "1200", "prepaid_balance": "300", "period_type": "weekly",
-		"period_end": "2099-01-08T00:00:00Z", "config.creditUsagePercent": "12.5",
+		"period_end": "2099-01-08T00:00:00Z", "config.creditUsagePercent": "12.5", "billing.used.val": "1200",
+		"plan_type": "SuperGrok", "quota_window_key": "weekly", "monthly_used_cents": "1200", "prepaid_balance_cents": "300",
 	} {
-		if got := r.get(field).String(); got != want {
+		if got := r.get("data." + field).String(); got != want {
 			t.Errorf("usage %s = %q, want %q", field, got, want)
 		}
 	}

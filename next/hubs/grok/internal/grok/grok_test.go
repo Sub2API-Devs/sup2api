@@ -228,7 +228,8 @@ func TestMergeBilling(t *testing.T) {
 	monthly := BillingAnswer{200, []byte(`{"config":{"monthlyLimit":{"val":150000},"used":{"val":"10"},"billingPeriodStart":"2026-06-01T00:00:00Z"}}`)}
 	raw, _ := json.Marshal(MergeBilling(credits, monthly))
 	for field, want := range map[string]string{
-		"plan": "SuperGrok Heavy", "usage_percent": "40", "monthly_limit_cents": "150000", "used_cents": "10", "prepaid_balance": "0",
+		"plan": "SuperGrok Heavy", "plan_type": "SuperGrok Heavy", "quota_window_key": "monthly", "monthly_used_cents": "10", "prepaid_balance_cents": "0",
+		"config.creditUsagePercent": "40", "billing.used.val": "10", "usage_percent": "40", "monthly_limit_cents": "150000", "used_cents": "10", "prepaid_balance": "0",
 		"period_type": "monthly", "period_start": "2026-06-01T00:00:00Z", "period_end": "2026-07-01T00:00:00Z",
 	} {
 		if got := gjson.GetBytes(raw, field).String(); got != want {
@@ -236,7 +237,7 @@ func TestMergeBilling(t *testing.T) {
 		}
 	}
 	b := MergeBilling(BillingAnswer{403, []byte(`{}`)}, monthly)
-	if b.WeeklyStatusCode != 403 || b.UsagePercent != nil || !gjson.GetBytes(b.Config, "monthlyLimit").Exists() {
+	if b.WeeklyStatusCode != 403 || b.UsagePercent != nil || b.Config != nil || !gjson.GetBytes(b.Monthly, "monthlyLimit").Exists() {
 		t.Errorf("one answer only = %+v", b)
 	}
 }

@@ -115,6 +115,10 @@ func (s *Server) logout(c *gin.Context) {
 func (s *Server) me(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
 	user, err := s.cfg.Store.GetUserByID(c.Request.Context(), p.UserID)
+	if errors.Is(err, store.ErrNotFound) {
+		hubhttp.RespondError(c, http.StatusUnauthorized, "unauthorized", "The user no longer exists / 用户不存在")
+		return
+	}
 	if err != nil {
 		s.respondError(c, err)
 		return
@@ -181,7 +185,12 @@ func (s *Server) deleteAPIKey(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := s.cfg.Store.DeleteAPIKey(c.Request.Context(), id); err != nil {
+	err := s.cfg.Store.DeleteAPIKey(c.Request.Context(), id)
+	if errors.Is(err, store.ErrNotFound) {
+		hubhttp.RespondError(c, http.StatusNotFound, "not_found", "API key not found / API Key 不存在")
+		return
+	}
+	if err != nil {
 		s.respondError(c, err)
 		return
 	}

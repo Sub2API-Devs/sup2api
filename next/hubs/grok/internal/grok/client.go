@@ -44,11 +44,12 @@ const (
 	AuthTypeOAuth  = "grok_oauth"
 	AuthTypeDevice = "grok_device"
 	AuthTypeSSO    = "grok_sso"
+	AuthTypeImport = "import"
 )
 
 // ValidAuthType reports whether t is one of the AuthType constants.
 func ValidAuthType(t string) bool {
-	return t == AuthTypeOAuth || t == AuthTypeDevice || t == AuthTypeSSO
+	return t == AuthTypeOAuth || t == AuthTypeDevice || t == AuthTypeSSO || t == AuthTypeImport
 }
 
 // apiHosts are the hosts an account's base URL may name, all under /v1.

@@ -57,7 +57,6 @@ func (s *Server) patchSelf(c *gin.Context) {
 	}
 }
 
-// selfUsage answers with the merged billing document itself, not wrapped in data: plugins read it like xAI's own.
 func (s *Server) selfUsage(c *gin.Context) {
 	usage, view, err := s.queryUsage(c, s.selfID(c))
 	if err != nil {
@@ -72,5 +71,5 @@ func (s *Server) selfUsage(c *gin.Context) {
 			c.Header(id.Header(name), t.UTC().Format(time.RFC3339))
 		}
 	}
-	c.JSON(http.StatusOK, usage)
+	hubhttp.RespondData(c, http.StatusOK, usage)
 }

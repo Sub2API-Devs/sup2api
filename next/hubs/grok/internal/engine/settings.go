@@ -41,6 +41,7 @@ type SettingsView struct {
 	UserAgent                  string `json:"user_agent"`
 	ConfiguredUserAgent        string `json:"configured_user_agent"`
 	DefaultUserAgent           string `json:"default_user_agent"`
+	FallbackUserAgent          string `json:"fallback_user_agent"`
 	DefaultBaseURL             string `json:"default_base_url"`
 	SessionPoolSize            int    `json:"session_pool_size"`
 	SessionTTLMinutes          int    `json:"session_ttl_minutes"`
@@ -58,9 +59,9 @@ func (e *Engine) SettingsView() SettingsView {
 	return SettingsView{
 		ClientVersion: current.Version, ConfiguredClientVersion: s.ClientVersion, DefaultClientVersion: official.Version,
 		ClientIdentifier: current.Identifier, ConfiguredClientIdentifier: s.ClientIdentifier, DefaultClientIdentifier: official.Identifier,
-		UserAgent: current.UserAgent, ConfiguredUserAgent: s.UserAgent,
+		UserAgent: current.UserAgent, ConfiguredUserAgent: s.UserAgent, DefaultUserAgent: official.UserAgent,
 		// Without a configured user agent it follows the configured version and identifier.
-		DefaultUserAgent:        grok.ClientIdentity{Version: s.ClientVersion, Identifier: s.ClientIdentifier}.Resolve(grok.ClientIdentity{}).UserAgent,
+		FallbackUserAgent:       grok.ClientIdentity{Version: s.ClientVersion, Identifier: s.ClientIdentifier}.Resolve(grok.ClientIdentity{}).UserAgent,
 		DefaultBaseURL:          s.baseURL(e.cfg.Endpoints),
 		SessionPoolSize:         s.poolSize(),
 		SessionTTLMinutes:       int(s.sessionTTL() / time.Minute),

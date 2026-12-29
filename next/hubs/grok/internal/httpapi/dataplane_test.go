@@ -248,6 +248,24 @@ func TestAccountTest(t *testing.T) {
 	if !r.get("data.ok").Bool() || r.get("data.output_text").String() != "pong" || r.get("data.input_tokens").Int() != 3 {
 		t.Errorf("test = %s", r.Body)
 	}
+	if r.get("data.protocol").String() != "responses" {
+		t.Errorf("default protocol = %s", r.Body)
+	}
+	e.xai.on("/v1/chat/completions", sse(`{"model":"grok-4.6-x","choices":[{"delta":{"content":"po"}}]}`, `{"choices":[{"delta":{"content":"ng"}}]}`,
+		`{"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}`, `[DONE]`))
+	r = e.want(e.do("POST", path, e.admin, `{"protocol":"chat","prompt":"say pong"}`), 200)
+	if !r.get("data.ok").Bool() || r.get("data.protocol").String() != "chat" || r.get("data.output_text").String() != "pong" ||
+		r.get("data.response_model").String() != "grok-4.6-x" || r.get("data.input_tokens").Int() != 4 || r.get("data.output_tokens").Int() != 2 {
+		t.Errorf("chat test = %s", r.Body)
+	}
+	if got := e.xai.last(t, "/v1/chat/completions"); gjson.GetBytes(got.Body, "messages.0.content").String() != "say pong" {
+		t.Errorf("chat body = %s", got.Body)
+	}
+	e.xai.on("/v1/chat/completions", sse(`{"error":{"code":"insufficient_quota","message":"out of credits"}}`))
+	if r = e.want(e.do("POST", path, e.admin, `{"protocol":"chat"}`), 200); r.get("data.ok").Bool() || r.get("data.error_code").String() != "account_quota_exhausted" {
+		t.Errorf("failed chat test = %s", r.Body)
+	}
+	e.want(e.do("POST", path, e.admin, `{"protocol":"grpc"}`), 400)
 	e.xai.on("/v1/responses", answer(403, "<html></html>", "Content-Type", "text/html"))
 	r = e.want(e.do("POST", path, e.admin, ``), 200)
 	if r.get("data.ok").Bool() || r.get("data.status_code").Int() != 502 || r.get("data.error_code").String() != "proxy_error" {
