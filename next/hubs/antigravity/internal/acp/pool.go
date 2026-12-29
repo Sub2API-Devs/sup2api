@@ -80,7 +80,7 @@ type Pool struct {
 	maxActive    int
 	recycleTurns int
 	workers      map[int64]*worker
-	draining     map[*worker]func() // replaced workers that still run turns, with what to do once they stopped
+	draining     map[*worker]func() // out of service but not stopped yet, with what to do once they are
 	slots        map[int64]*accountSlot
 	closed       bool
 }

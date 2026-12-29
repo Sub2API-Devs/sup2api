@@ -1,11 +1,61 @@
 package acp
 
-import "os"
+import (
+	"context"
+	"maps"
+	"os"
+	"slices"
+)
 
 // errAccountChanged refuses a call that carries the credentials or the proxy the account had before. Another try
 // loads the present ones.
 func errAccountChanged() *ACPError {
 	return &ACPError{Status: 503, Message: "account credentials or proxy changed before ACP execution"}
+}
+
+func errPoolClosed() *ACPError {
+	return &ACPError{Status: 503, Message: "ACP pool is shutting down"}
+}
+
+// accountRun is an agy process that is no worker of the pool: one that still starts, or a /usage command. It can
+// rewrite the account's token file, so it ends before the account's change is complete.
+type accountRun struct {
+	cancel context.CancelCauseFunc
+	done   chan struct{} // closed when the process has exited or become a worker
+}
+
+// beginRun registers a run. Call it before prepareHome, so that no change of the account can slip in between, and
+// finish once the process has exited or become a worker. The context's cause is an ACPError when the pool ended the run.
+func (p *Pool) beginRun(ctx context.Context, slot *accountSlot) (runCtx context.Context, finish func(), err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, nil, errPoolClosed()
+	}
+	runCtx, cancel := context.WithCancelCause(ctx)
+	run := &accountRun{cancel: cancel, done: make(chan struct{})}
+	slot.runs[run] = struct{}{}
+	return runCtx, func() {
+		p.mu.Lock()
+		delete(slot.runs, run)
+		p.mu.Unlock()
+		close(run.done)
+		cancel(nil)
+	}, nil
+}
+
+func (s *accountSlot) runsLocked() []*accountRun { return slices.Collect(maps.Keys(s.runs)) }
+
+func cancelRuns(runs []*accountRun, cause error) {
+	for _, r := range runs {
+		r.cancel(cause)
+	}
+}
+
+func awaitRuns(runs []*accountRun) {
+	for _, r := range runs {
+		<-r.done
+	}
 }
 
 // outdates reports whether the account has moved on from credential version ver; 0 is not tracked. Pool.mu is held.
@@ -41,6 +91,34 @@ func (p *Pool) restoreToken(slot *accountSlot, homeDir string, in TurnInput) {
 	defer slot.files.Unlock()
 	if p.checkAndRecordVersion(in.AccountID, in.CredVersion) == nil {
 		restoreOAuthToken(homeDir, in.Tokens.RefreshToken)
+	}
+}
+
+// RemoveAccount stops the account's workers at once, running turns included, and optionally deletes its directory.
+func (p *Pool) RemoveAccount(accountID int64, deleteDir bool) {
+	p.AdvanceAccount(accountID, 0, deleteDir)
+}
+
+// AdvanceAccount does what RemoveAccount does after the account got other credentials or another proxy, and from then
+// on refuses every call whose CredVersion is below minVersion.
+func (p *Pool) AdvanceAccount(accountID int64, minVersion uint64, deleteDir bool) {
+	p.mu.Lock()
+	doomed := p.takeWorkersLocked(func(w *worker) bool { return w.accountID == accountID })
+	slot := p.slotLocked(accountID)
+	slot.minVersion = max(slot.minVersion, minVersion)
+	slot.removals++
+	runs := slot.runsLocked()
+	p.mu.Unlock()
+	cancelRuns(runs, errAccountChanged())
+	if deleteDir {
+		for w := range doomed {
+			w.revokeCredentials()
+		}
+	}
+	stopAll(doomed)
+	awaitRuns(runs)
+	if deleteDir {
+		p.wipeHome(slot, accountID)
 	}
 }
 

@@ -3,7 +3,6 @@ package acp
 import (
 	"cmp"
 	"context"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -19,10 +18,9 @@ type accountSlot struct {
 	files sync.Mutex // held while the account's directory is written or deleted; taken before Pool.mu
 
 	// Guarded by Pool.mu.
-	minVersion uint64                 // the newest credential version seen; calls with an older one are refused
-	removals   int                    // counts AdvanceAccount calls
-	wiped      bool                   // the last of them deleted the directory
-	usages     map[*usageRun]struct{} // running /usage commands
+	minVersion uint64 // the newest credential version seen; calls with an older one are refused
+	removals   int    // counts AdvanceAccount calls
+	runs       map[*accountRun]struct{}
 }
 
 func (p *Pool) slot(accountID int64) *accountSlot {
@@ -34,7 +32,7 @@ func (p *Pool) slot(accountID int64) *accountSlot {
 func (p *Pool) slotLocked(accountID int64) *accountSlot {
 	s := p.slots[accountID]
 	if s == nil {
-		s = &accountSlot{starting: make(chan struct{}, 1), usages: make(map[*usageRun]struct{})}
+		s = &accountSlot{starting: make(chan struct{}, 1), runs: make(map[*accountRun]struct{})}
 		p.slots[accountID] = s
 	}
 	return s
@@ -74,14 +72,19 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 		p.evictIdleToLimit(limit-1, in.AccountID)
 	}
 
+	runCtx, finish, err := p.beginRun(ctx, slot)
+	if err != nil {
+		return nil, err
+	}
+	defer finish()
 	home, err := p.prepareHome(slot, in)
 	if err != nil {
 		return nil, err
 	}
-	w, err := startWorker(ctx, home, spec, slot, in)
+	w, err := startWorker(runCtx, home, spec, slot, in)
 	p.mu.Lock()
-	changed, wiped := slot.removals != removals || slot.outdates(in.CredVersion), slot.wiped
-	if err == nil && !changed && !p.closed {
+	changed, closed := slot.removals != removals || slot.outdates(in.CredVersion), p.closed
+	if err == nil && !changed && !closed {
 		w.creds.overlap = overlap
 		p.workers[in.AccountID] = w
 		w.lease()
@@ -92,16 +95,13 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 	if err == nil {
 		w.stop()
 	}
-	if changed && wiped { // the start wrote the removed credentials to disk again
-		p.wipeHome(slot, in.AccountID)
-	}
-	switch {
-	case changed: // a start may also have failed because of it
+	switch { // a start also fails because of the first two
+	case changed:
 		return nil, errAccountChanged()
-	case err != nil:
-		return nil, err
+	case closed:
+		return nil, errPoolClosed()
 	}
-	return nil, &ACPError{Status: 503, Message: "ACP pool is shutting down"}
+	return nil, err
 }
 
 // leaseMatching leases the account's current worker when it can run in. The lease is taken before the credentials
@@ -200,17 +200,23 @@ func (p *Pool) detachLocked(w *worker, after func()) {
 
 // stopIfDrainedLocked stops a draining worker in the background once its last turn has ended.
 func (p *Pool) stopIfDrainedLocked(w *worker) {
-	after, ok := p.draining[w]
-	if !ok || w.inFlight.Load() > 0 || p.closed { // Close stops the remaining ones itself
+	if _, ok := p.draining[w]; !ok || w.inFlight.Load() > 0 || p.closed { // Close stops the remaining ones itself
 		return
 	}
+	p.stopping.Go(func() { p.stopDraining(w) })
+}
+
+// stopDraining stops a draining worker. It stays among the draining ones until its process is gone, for until then it
+// can write the token file, and AdvanceAccount has to wait for it.
+func (p *Pool) stopDraining(w *worker) {
+	w.stop()
+	p.mu.Lock()
+	after := p.draining[w] // nil when somebody else has taken the worker, and runs it
 	delete(p.draining, w)
-	p.stopping.Go(func() {
-		w.stop()
-		if after != nil {
-			after()
-		}
-	})
+	p.mu.Unlock()
+	if after != nil {
+		after()
+	}
 }
 
 // EvictIdle stops and removes idle workers with zero active turns whose lastActive is older than maxIdle.
@@ -228,12 +234,12 @@ func (p *Pool) EvictIdle(maxIdle time.Duration, now time.Time) int {
 			delete(p.workers, id)
 		} else if now.Sub(time.Unix(0, w.lastActive.Load())) >= maxIdle {
 			victims = append(victims, w)
-			delete(p.workers, id)
+			p.detachLocked(w, nil)
 		}
 	}
 	p.mu.Unlock()
 	for _, w := range victims {
-		w.stop()
+		p.stopDraining(w)
 	}
 	return len(victims)
 }
@@ -256,47 +262,14 @@ func (p *Pool) evictIdleToLimit(maxAllowed int, keepAccountID int64) int {
 	slices.SortFunc(idle, func(a, b *worker) int { return cmp.Compare(a.lastActive.Load(), b.lastActive.Load()) })
 	victims := idle[:min(max(alive-max(maxAllowed, 0), 0), len(idle))]
 	for _, w := range victims {
-		delete(p.workers, w.accountID)
+		p.detachLocked(w, nil)
 	}
 	p.mu.Unlock()
 
 	for _, w := range victims {
-		w.stop()
+		p.stopDraining(w)
 	}
 	return len(victims)
-}
-
-// RemoveAccount stops the account's workers at once, running turns included, and optionally deletes its directory.
-func (p *Pool) RemoveAccount(accountID int64, deleteDir bool) {
-	p.AdvanceAccount(accountID, 0, deleteDir)
-}
-
-// AdvanceAccount does what RemoveAccount does after the account got other credentials or another proxy, and from then
-// on refuses every call whose CredVersion is below minVersion.
-func (p *Pool) AdvanceAccount(accountID int64, minVersion uint64, deleteDir bool) {
-	p.mu.Lock()
-	doomed := p.takeWorkersLocked(func(w *worker) bool { return w.accountID == accountID })
-	slot := p.slotLocked(accountID)
-	slot.minVersion = max(slot.minVersion, minVersion)
-	slot.removals++
-	slot.wiped = deleteDir
-	usages := slices.Collect(maps.Keys(slot.usages))
-	p.mu.Unlock()
-	for _, u := range usages {
-		u.cancel(errAccountChanged())
-	}
-	if deleteDir {
-		for w := range doomed {
-			w.revokeCredentials()
-		}
-	}
-	stopAll(doomed)
-	for _, u := range usages {
-		<-u.done
-	}
-	if deleteDir {
-		p.wipeHome(slot, accountID)
-	}
 }
 
 // takeWorkersLocked removes the matching live and draining workers from the pool.
@@ -343,8 +316,14 @@ func (p *Pool) Close(_ context.Context) error {
 	p.closed = true
 	close(p.stopCh)
 	all := p.takeWorkersLocked(func(*worker) bool { return true })
+	var runs []*accountRun
+	for _, s := range p.slots {
+		runs = append(runs, s.runsLocked()...)
+	}
 	p.mu.Unlock()
+	cancelRuns(runs, errPoolClosed())
 	stopAll(all)
+	awaitRuns(runs)
 	p.stopping.Wait()
 	return nil
 }

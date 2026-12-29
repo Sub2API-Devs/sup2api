@@ -10,12 +10,6 @@ import (
 	"strings"
 )
 
-// usageRun is a running /usage command. It can rewrite the account's token file, so it ends when the account changes.
-type usageRun struct {
-	cancel context.CancelCauseFunc
-	done   chan struct{} // closed when the process has exited
-}
-
 // RunUsageCommand executes `agy -p /usage --output-format json` inside the account's isolated HOME. in needs no Model
 // and no Request.
 func (p *Pool) RunUsageCommand(ctx context.Context, in TurnInput) ([]byte, *AccountHome, error) {
@@ -23,27 +17,19 @@ func (p *Pool) RunUsageCommand(ctx context.Context, in TurnInput) ([]byte, *Acco
 		return nil, nil, err
 	}
 	slot := p.slot(in.AccountID)
-	runCtx, cancel := context.WithCancelCause(ctx)
-	run := &usageRun{cancel: cancel, done: make(chan struct{})}
-	p.mu.Lock()
-	slot.usages[run] = struct{}{} // before the version check, so that no change can slip in between
-	p.mu.Unlock()
-	defer func() {
-		close(run.done)
-		cancel(nil)
-		p.mu.Lock()
-		delete(slot.usages, run)
-		p.mu.Unlock()
-	}()
-
+	runCtx, finish, err := p.beginRun(ctx, slot)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer finish()
 	home, err := p.prepareHome(slot, in)
 	if err != nil {
 		return nil, nil, err
 	}
 	out, err := runUsage(runCtx, home, in)
-	var changed *ACPError
-	if errors.As(context.Cause(runCtx), &changed) {
-		return nil, nil, changed
+	var ended *ACPError
+	if errors.As(context.Cause(runCtx), &ended) {
+		return nil, nil, ended
 	}
 	return out, home, err
 }
