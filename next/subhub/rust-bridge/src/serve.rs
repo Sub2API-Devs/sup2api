@@ -12,6 +12,7 @@ use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 #[cfg(unix)]
 use crate::prepare_unix_listener;
@@ -19,6 +20,9 @@ use crate::{
     bind_loopback_tcp, spawn_shutdown_watcher, write_ready_banner, BoxBody, BridgeAccept,
     ServeListenTarget,
 };
+
+const ACCEPT_RETRY_MIN: Duration = Duration::from_millis(50);
+const ACCEPT_RETRY_MAX: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy)]
 pub struct ServeOptions {
@@ -83,6 +87,9 @@ where
 /// Serves `listener` until `shutdown` turns true (or its sender is gone), then
 /// closes the listener and gives open connections `drain_timeout` to finish.
 /// Connections a handler upgraded are its own and are not waited for.
+///
+/// A failing accept (out of file descriptors, say) is retried after a growing pause: the
+/// connection stays pending, so an immediate retry would fail again and spin.
 pub async fn serve_listener<L, H, F>(
     listener: L,
     handler: H,
@@ -94,15 +101,28 @@ pub async fn serve_listener<L, H, F>(
     F: Future<Output = Response<BoxBody>> + Send + 'static,
 {
     let mut conns = JoinSet::new();
+    let mut retry_delay = ACCEPT_RETRY_MIN;
+    let mut accept_at = Instant::now();
     loop {
+        // The pause ends at a fixed time, however often the other branches restart it.
+        let accept = async {
+            tokio::time::sleep_until(accept_at).await;
+            listener.accept_stream().await
+        };
         tokio::select! {
             _ = shutdown_requested(&mut shutdown) => break,
             Some(_) = conns.join_next(), if !conns.is_empty() => {}
-            accepted = listener.accept_stream() => {
-                if let Ok(stream) = accepted {
+            accepted = accept => match accepted {
+                Ok(stream) => {
+                    retry_delay = ACCEPT_RETRY_MIN;
                     conns.spawn(serve_conn(stream, handler.clone(), shutdown.clone()));
                 }
-            }
+                Err(e) => {
+                    eprintln!("bridge: accept failed, retrying in {retry_delay:?}: {e}");
+                    accept_at = Instant::now() + retry_delay;
+                    retry_delay = (retry_delay * 2).min(ACCEPT_RETRY_MAX);
+                }
+            },
         }
     }
     drop(listener);
@@ -143,7 +163,7 @@ mod tests {
     use super::*;
     use crate::full_body;
     use http::{header, HeaderValue, StatusCode};
-    use std::time::Instant;
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpStream;
     use tokio::task::JoinHandle;
@@ -243,6 +263,62 @@ mod tests {
             let _ = stream.read_to_end(&mut rest).await;
             assert!(rest.is_empty());
         }
+    }
+
+    /// Records when it is asked for a connection; only the calls in `good` get one.
+    struct FlakyListener {
+        good: &'static [usize],
+        calls: Arc<Mutex<Vec<Instant>>>,
+    }
+
+    impl BridgeAccept for FlakyListener {
+        type Stream = tokio::io::DuplexStream;
+
+        async fn accept_stream(&self) -> std::io::Result<Self::Stream> {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(Instant::now());
+            if self.good.contains(&(calls.len() - 1)) {
+                return Ok(tokio::io::duplex(64).0);
+            }
+            Err(std::io::Error::other("too many open files"))
+        }
+    }
+
+    /// Runs a `FlakyListener` for `run`, stops it and returns the pauses between its calls.
+    async fn accept_pauses(good: &'static [usize], run: Duration) -> Vec<Duration> {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let listener = FlakyListener {
+            good,
+            calls: calls.clone(),
+        };
+        let (tx, rx) = watch::channel(false);
+        let server = tokio::spawn(serve_listener(listener, handler, rx, Duration::ZERO));
+        tokio::time::sleep(run).await;
+        // The server is in a pause now; shutdown must cut it short.
+        tx.send(true).unwrap();
+        stops_within(server, Duration::from_millis(200)).await;
+        let calls = calls.lock().unwrap();
+        calls.windows(2).map(|w| w[1] - w[0]).collect()
+    }
+
+    #[tokio::test]
+    async fn failing_accepts_back_off_instead_of_spinning() {
+        let pauses = accept_pauses(&[], Duration::from_millis(500)).await;
+        // Calls at 0, 50, 150 and 350ms, fewer on a busy machine.
+        assert!((1..=3).contains(&pauses.len()), "{pauses:?}");
+        for (pause, want) in pauses.iter().zip([50, 100, 200]) {
+            assert!(*pause >= Duration::from_millis(want), "{pauses:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_accepted_connection_resets_the_backoff() {
+        // Fails at 0, 50 and 150ms, accepts at 350ms, fails at once, again 50ms later.
+        let pauses = accept_pauses(&[3], Duration::from_millis(1000)).await;
+        assert!(pauses.len() >= 5, "{pauses:?}");
+        assert!(pauses[2] >= Duration::from_millis(200), "{pauses:?}");
+        assert!(pauses[4] >= Duration::from_millis(50), "{pauses:?}");
+        assert!(pauses[4] < Duration::from_millis(200), "{pauses:?}");
     }
 
     #[tokio::test]

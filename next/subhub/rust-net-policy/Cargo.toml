@@ -1,0 +1,13 @@
+[package]
+name = "subhub-net-policy"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Outbound address policy shared by the sub2api transport helpers"
+publish = false
+
+# Decisions only, no I/O. Nothing but `url` may be added here: cargo would unify the
+# features of a TLS, crypto or HTTP crate into the helpers and could change their
+# upstream fingerprint (CONTRACTS §179.1).
+[dependencies]
+url = "2"
