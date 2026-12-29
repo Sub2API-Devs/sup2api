@@ -760,6 +760,17 @@ func (e *grokE2E) testLegacyAccount(t *testing.T, tn tenant) {
 	if r := e.ask(t, 0, tn.key, "/v1/responses", responsesBody(nil)); r.status == http.StatusOK {
 		t.Fatalf("an account that was not imported serves: %s", r.body)
 	}
+	// Saving the old tokens as they are does not import them: the form cannot name the account's proxy.
+	status, refused := e.api.call(http.MethodPatch, fmt.Sprintf("/accounts/%d", tn.account), map[string]any{
+		"credentials": withFields(legacyGrokCredentials(tn.name), map[string]any{"agent_id": legacyAgentID}),
+	})
+	if status < 400 || status >= 500 || !strings.Contains(refused.Raw, "Import to Grok Hub") {
+		t.Errorf("saving the old tokens: HTTP %d %s", status, refused.Raw)
+	}
+	if found := e.hub(t, http.MethodGet, "/api/v1/accounts?search=legacy", nil); found.get("data.total") != "0" {
+		t.Errorf("grok-hub has the account before it was imported: %s", found.body)
+	}
+	// Existing accounts move through this route alone.
 	imported := e.api.mustOK(http.MethodPost, "/p/grok_build/account/import-legacy", map[string]any{"account_id": tn.account})
 	again := e.api.mustOK(http.MethodPost, "/p/grok_build/account/import-legacy", map[string]any{"account_id": tn.account})
 	if again.Raw != imported.Raw {
