@@ -3,6 +3,7 @@ package grokbuild
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/tidwall/gjson"
@@ -42,6 +43,34 @@ func TestValidateSettingsStoresTheConnectionAlone(t *testing.T) {
 	wantJSON(t, out, `{"hub_base_url":"https://hub.grok.test","hub_api_key":"gkh_adm_test_management_key"}`)
 	// What was not submitted keeps the hub's value.
 	wantJSON(t, h.hub.last(putSettings).GetBody(), `{"default_base_url":"","client_version":"1.0.46","client_identifier":"grok-shell","user_agent":"","session_pool_size":0,"session_ttl_minutes":240,"proactive_refresh_enabled":true}`)
+}
+
+// grok-hub answers the identity in effect next to the configured one. Changing
+// another setting must not save the defaults as fixed values.
+func TestSavingKeepsAnIdentityThatFollowsTheDefaults(t *testing.T) {
+	const answer = `{"default_base_url":"https://api.x.ai/v1","session_pool_size":4,"session_ttl_minutes":240,"proactive_refresh_enabled":true,
+		"client_version":"1.0.45","client_identifier":"grok-shell","user_agent":"grok-shell/1.0.45 (linux; x86_64)",
+		"configured_client_version":"","configured_client_identifier":"","configured_user_agent":%q}`
+	const sent = `{"default_base_url":"https://api.x.ai/v1","client_version":"","client_identifier":"","user_agent":%q,"session_pool_size":8,"session_ttl_minutes":240,"proactive_refresh_enabled":true}`
+	for _, userAgent := range []string{"", "custom/1"} {
+		h := start(t, nil)
+		h.hub.on(getSettings, ok(fmt.Sprintf(answer, userAgent)))
+		h.hub.on(putSettings, ok(fmt.Sprintf(answer, userAgent)))
+		if _, err := h.p.ValidateSettings(t.Context(), pluginsdk.Config{JSON: json.RawMessage(`{` + connection + `,"session_pool_size":8}`)}); err != nil {
+			t.Fatal(err)
+		}
+		wantJSON(t, h.hub.last(putSettings).GetBody(), fmt.Sprintf(sent, userAgent))
+
+		h.hub.on(putSettings, ok(fmt.Sprintf(answer, userAgent)))
+		saved := data(t, h.Do("PUT", hubSettingsRoute, nil, map[string]any{"session_pool_size": 8}))
+		wantJSON(t, h.hub.last(putSettings).GetBody(), fmt.Sprintf(sent, userAgent))
+		shown := data(t, h.Do("GET", hubSettingsRoute, nil, nil))
+		for _, got := range []gjson.Result{saved, shown} {
+			if got.Get("settings.client_version").Str != "" || got.Get("settings.client_identifier").Str != "" || got.Get("settings.user_agent").Str != userAgent {
+				t.Errorf("settings = %s", got.Raw)
+			}
+		}
+	}
 }
 
 func TestValidateSettingsRefuses(t *testing.T) {
