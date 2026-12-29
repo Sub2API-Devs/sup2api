@@ -39,6 +39,31 @@ func (e *Engine) resolveOnboardingProxy(ctx context.Context, accountID int64, ex
 	return ""
 }
 
+// checkTargetProxyBinding is CheckProxyBinding for the account a request names. Without one the check has to wait for
+// bindDiscoveredAccount: the Google account may turn out to be the very one that uses the proxy.
+func (e *Engine) checkTargetProxyBinding(ctx context.Context, accountID int64, proxyURL string) (egressJSON string, err error) {
+	if accountID <= 0 {
+		return "", nil
+	}
+	return e.CheckProxyBinding(ctx, accountID, proxyURL)
+}
+
+// bindDiscoveredAccount points args at the account the Hub already has for subjectID, with its proxy when the request
+// brought none, and checks the exit it ends up with.
+func (e *Engine) bindDiscoveredAccount(ctx context.Context, args *onboardBuildArgs, subjectID string) error {
+	if args.accountID > 0 {
+		return nil
+	}
+	existingID, err := e.accounts.FindAccountBySubject(ctx, subjectID)
+	if err != nil {
+		return err
+	}
+	args.accountID = existingID
+	args.proxyURL = e.resolveOnboardingProxy(ctx, existingID, args.proxyURL, args.clearProxy)
+	args.egressJSON, err = e.CheckProxyBinding(ctx, existingID, args.proxyURL)
+	return err
+}
+
 func (e *Engine) maybeVerifyLoginEgress(ctx context.Context, accountID int64, proxyURL string) (string, error) {
 	settings := e.Settings()
 	if !settings.VerifyEgressOnLogin {
@@ -68,6 +93,9 @@ func (e *Engine) finalizeOnboardedAccount(ctx context.Context, args onboardBuild
 	prof, verify, fatalErr := e.DiscoverGoogleAccount(ctx, args.accountID, args.tokens.AccessToken, args.proxyURL)
 	if fatalErr != nil {
 		return nil, fatalErr
+	}
+	if err := e.bindDiscoveredAccount(ctx, &args, prof.SubjectID); err != nil {
+		return nil, err
 	}
 	email := cmp.Or(prof.Email, args.hintEmail)
 	status := "active"

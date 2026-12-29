@@ -102,6 +102,11 @@ func (b *StoreAccountBackend) GetAccountRecordWithKeyID(ctx context.Context, acc
 	return runtimeToRecord(*rt), rt.ActiveAPIKeyID, nil
 }
 
+// FindAccountBySubject returns the account of a Google subject_id, or 0 when there is none.
+func (b *StoreAccountBackend) FindAccountBySubject(ctx context.Context, subjectID string) (int64, error) {
+	return b.st.FindAccountBySubject(ctx, subjectID)
+}
+
 // ListAccountPeers returns non-sensitive peer rows for O(1) family-group and subnet24 indexing.
 func (b *StoreAccountBackend) ListAccountPeers(ctx context.Context) ([]engine.AccountPeer, error) {
 	rows, err := b.st.ListAccountPeers(ctx)

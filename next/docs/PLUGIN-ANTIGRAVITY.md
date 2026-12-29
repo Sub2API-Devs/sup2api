@@ -123,7 +123,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 | 设置 | 默认 | 建议 | 说明 |
 |---|---|---|---|
 | `require_proxy` | `false` | `true` | 没有代理的账号不能登录、转发和查询用量，两条通道都适用 |
-| `verify_egress_on_login` | `false` | `true` | 授权或导入时先体检出口 |
+| `verify_egress_on_login` | `false` | `true` | 授权或导入时先体检出口；请求没指明已有账号时，在换取令牌之后、入库之前体检 |
 | `block_datacenter_asn` | `false` | `true` | 阻断机房 ASN 的出口 |
 | `block_same_subnet24` | `false` | `true` | 阻断与其他账号同 `/24` 网段的出口 |
 | `block_shared_egress` | `false` | `true` | 阻断多个账号共用的出口 IP 或代理 |

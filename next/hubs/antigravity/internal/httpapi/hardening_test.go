@@ -7,13 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 )
 
 const helloBody = `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
@@ -429,12 +432,83 @@ func TestProxyBindingChecksSharedExit(t *testing.T) {
 	}{
 		{http.MethodPatch, fmt.Sprintf("/api/v1/accounts/%d", other.Account.ID), env.adminKey, map[string]any{"proxy_url": proxy}},
 		{http.MethodPatch, "/api/v1/account/self", other.AccountAPIKey, map[string]any{"proxy_url": proxy}},
-		{http.MethodPost, "/api/v1/accounts/import", env.adminKey, map[string]any{"proxy_url": proxy, "raw_input": "1//0gSomeSyntheticRefreshToken0001"}},
+		{http.MethodPost, "/api/v1/accounts/import", env.adminKey, map[string]any{"account_id": other.Account.ID, "proxy_url": proxy, "raw_input": "1//0gSomeSyntheticRefreshToken0001"}},
 	} {
 		st, _, raw := doJSON(t, call.method, env.srv.URL+call.path, call.key, nil, call.body)
 		if st != http.StatusConflict || !strings.Contains(string(raw), "proxy_shared") {
 			t.Errorf("%s %s = %d %s", call.method, call.path, st, raw)
 		}
+	}
+	if v := env.view(t, other.Account.ID); v.HasProxy {
+		t.Error("the refused proxy was stored")
+	}
+}
+
+// block_shared_egress keeps a proxy to one Google account, which may itself be authorized again through it: whose proxy
+// it is shows only once Google has named the account.
+func TestSharedExitPolicyKnowsTheSameGoogleAccount(t *testing.T) {
+	t.Parallel()
+	env := setupTestHub(t, "/nonexistent/agy")
+	proxy := "socks5h://user:pass@" + startLocalSOCKS5Forwarder(t)
+	owner := env.addAccount(t, "owner", func(in *store.UpsertAccountInput) { in.SubjectID, in.ProxyURL = "sub-owner", proxy })
+	other := env.addAccount(t, "other", func(in *store.UpsertAccountInput) { in.SubjectID = "sub-other" })
+	env.putSettings(t, map[string]any{"block_shared_egress": true})
+
+	importWith := func(body map[string]any, hdr map[string]string) (int, string) {
+		body["raw_input"] = "1//0gSomeSyntheticRefreshToken0001"
+		st, _, raw := doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/accounts/import", env.adminKey, hdr, body)
+		return st, string(raw)
+	}
+	authorizeWith := func(body map[string]any, _ map[string]string) (int, string) {
+		st, _, raw := doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/oauth/google/start", env.adminKey, nil, body)
+		var doc struct {
+			Data struct {
+				SessionID    string `json:"session_id"`
+				AuthorizeURL string `json:"authorize_url"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil || st != http.StatusOK {
+			t.Fatalf("start = %d %s", st, raw)
+		}
+		_, query, _ := strings.Cut(doc.Data.AuthorizeURL, "?")
+		q, err := url.ParseQuery(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/oauth/google/exchange", env.adminKey, nil, map[string]any{
+			"session_id": doc.Data.SessionID, "callback_url": "http://localhost:8085/callback?code=c1&state=" + url.QueryEscape(q.Get("state")),
+		})
+		return st, string(raw)
+	}
+
+	for name, onboard := range map[string]func(map[string]any, map[string]string) (int, string){"import": importWith, "oauth": authorizeWith} {
+		for subject, want := range map[string]int{"sub-owner": http.StatusOK, "sub-other": http.StatusConflict, "sub-new": http.StatusConflict} {
+			env.upstream.set(func() { env.upstream.subjectID = subject })
+			st, raw := onboard(map[string]any{"proxy_url": proxy}, nil)
+			if st != want || (want == http.StatusConflict) != strings.Contains(raw, "proxy_shared") {
+				t.Errorf("%s of %s = %d %s, want %d", name, subject, st, raw, want)
+			}
+		}
+	}
+
+	// Without a proxy in the request the account keeps its own.
+	env.upstream.set(func() { env.upstream.subjectID = "sub-owner" })
+	if st, raw := importWith(map[string]any{}, nil); st != http.StatusOK {
+		t.Errorf("import without a proxy = %d %s", st, raw)
+	}
+	// A caller that means another account must not end up with this one.
+	wrong := map[string]string{identity.Identity.HeaderVerifyKeyHash(): crypto.HashToken(other.AccountAPIKey)}
+	if st, raw := importWith(map[string]any{}, wrong); st != http.StatusConflict || strings.Contains(raw, "proxy_shared") {
+		t.Errorf("import with the key hash of another account = %d %s", st, raw)
+	}
+
+	ctx := context.Background()
+	if _, total, err := env.st.ListAccounts(ctx, store.ListAccountsFilter{Page: 1, PageSize: 10}); err != nil || total != 2 {
+		t.Fatalf("%d accounts, %v", total, err)
+	}
+	rt, err := env.st.GetAccountRuntime(ctx, owner.Account.ID)
+	if err != nil || rt.Tokens.RefreshToken != "rt_synth_fresh_token_12345" || rt.ProxyURL != proxy {
+		t.Fatalf("owner after its re-imports: %+v, %v", rt, err)
 	}
 	if v := env.view(t, other.Account.ID); v.HasProxy {
 		t.Error("the refused proxy was stored")
