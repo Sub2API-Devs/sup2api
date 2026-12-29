@@ -274,4 +274,61 @@ describe('AntigravityAuthForm', () => {
       email: 'bound@example.com'
     })
   })
+
+  it.each(['javascript:alert(1)', 'http://accounts.google.com/o/oauth2/v2/auth', 'https://u:p@accounts.google.com/', ''])(
+    'refuses to open the authorization link %j',
+    async (authorizeUrl) => {
+      answer = () => ({ session_id: 's', authorize_url: authorizeUrl })
+      const w = mountForm()
+      await w.get('[data-testid="antigravity-oauth-start"]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid="antigravity-oauth-open"]').exists()).toBe(false)
+      expect(w.find('[data-testid="antigravity-oauth-callback"]').exists()).toBe(false)
+      expect(w.get('[data-testid="antigravity-oauth-error"]').text()).toContain('oauth.unsafeLink')
+    }
+  )
+
+  it('keeps a link waiting for its callback while another method is looked at', async () => {
+    answer = () => ({ session_id: 's', authorize_url: 'https://accounts.google.com/auth' })
+    const w = mountForm()
+    await w.get('[data-testid="antigravity-oauth-start"]').trigger('click')
+    await flushPromises()
+    await selectTab(w, 'key')
+    expect(w.find('[data-testid="antigravity-oauth-flow"]').exists()).toBe(false)
+    expect(await (w.vm as any).validate()).toBe(false)
+    expect(w.get('[data-testid="antigravity-validate-error"]').text()).toBe('validate.inProgress')
+    await selectTab(w, 'oauth')
+    expect(w.find('[data-testid="antigravity-oauth-open"]').exists()).toBe(true)
+  })
+
+  it('updates what the list shows only when the saved account itself was authorized again', async () => {
+    let imported = { key: 'agh_ak_60', id: 60 }
+    answer = (path) => {
+      if (path === '/account/remote') return { reachable: true, account: { id: 50, remote_account_id: 50, email: 'saved@example.com' } }
+      if (path === '/issue/summary') return { accounts: {} }
+      const account = { id: imported.id, remote_account_id: imported.id, email: 'imported@example.com', status: 'active' }
+      return { credentials: { account_api_key: imported.key, remote_account_id: imported.id }, account }
+    }
+    const w = mountForm({ mode: 'edit', account: { id: 7 }, modelValue: { account_api_key: '******', remote_account_id: 50 } })
+    await flushPromises()
+    const run = async (method: 'import' | 'key') => {
+      await selectTab(w, method)
+      await w.get(`[data-testid="antigravity-${method}-input"]`).setValue('agh_ak_x')
+      await w.get(`[data-testid="antigravity-${method === 'key' ? 'key-verify' : 'import-submit'}"]`).trigger('click')
+      await flushPromises()
+    }
+    await w.get('[data-testid="antigravity-reauth"]').trigger('click')
+    for (const method of ['key', 'import'] as const) {
+      await run(method)
+      expect(w.find('[data-testid="antigravity-authorized"]').exists()).toBe(true)
+      expect(subscriptionCache.get(7)?.email).toBe('saved@example.com')
+      await w.get('[data-testid="antigravity-again"]').trigger('click')
+    }
+    expect(calls.some((c) => c.path === '/issue/summary')).toBe(false)
+
+    imported = { key: 'agh_ak_50', id: 50 }
+    await run('import')
+    expect(subscriptionCache.get(7)?.email).toBe('imported@example.com')
+    expect(calls.at(-1)).toEqual({ path: '/issue/summary', body: { account_ids: [7] } })
+  })
 })

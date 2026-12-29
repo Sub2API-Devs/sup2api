@@ -17,9 +17,7 @@ const t = host.t
 const modalOpen = ref(false)
 const issue = computed(() => accountIssueOf(props.account.id))
 const isHintOnly = computed(() => !props.account.status || props.account.status === 'active')
-const canManage = computed(
-  () => Boolean(host.permissions?.has?.('antigravity:manage') || host.permissions?.has?.('plugin:manage'))
-)
+const canManage = computed(() => host.can('antigravity:manage'))
 
 const badgeTone = computed<Tone>(() => {
   if (!issue.value) return 'gray'

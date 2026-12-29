@@ -36,7 +36,7 @@ const en = {
     engineUtls: 'uTLS',
     engineAcp: 'ACP',
     agyBin: 'Local Client Binary Path',
-    agyBinHint: 'Executable path on the antigravity-hub host when ACP session transport is active.',
+    agyBinHint: 'Read-only: set by the startup environment of antigravity-hub (ANTIGRAVITY_HUB_CLI_BIN). Used when ACP session transport is active.',
     upstreamBaseUrl: 'Upstream Endpoint URL',
     upstreamBaseUrlHint: 'Cloud Code upstream base address called by antigravity-hub.',
     fallbackProjectId: 'Fallback Project ID',
@@ -80,6 +80,8 @@ const en = {
     blockSameSubnet24Hint: 'Prevent multiple accounts from sharing the same IPv4 /24 egress subnet.',
     blockTaintedIp: 'Block Tainted Egress IP',
     blockTaintedIpHint: 'Reject egress IPs previously associated with banned or challenged accounts.',
+    blockSharedEgress: 'Block Shared Egress',
+    blockSharedEgressHint: 'Prevent multiple accounts from using the same egress IP or proxy.',
     highRiskProxyHosts: 'High-Risk Proxy Hosts',
     highRiskProxyHostsHint: 'Proxy provider domains flagged during egress health checks.',
     highRiskProxyHostsPlaceholder: 'Add proxy hostname and press Enter',
@@ -130,6 +132,7 @@ const en = {
     callbackPlaceholder: 'http://localhost:.../?code=...&state=...',
     complete: 'Complete Authorization',
     failed: 'Google OAuth failed',
+    unsafeLink: 'Antigravity Hub returned an authorization link that is not a valid HTTPS address. It was not opened; check the Hub service address.',
     shape: {
       invalid: 'Callback URL or authorization code format is invalid.',
       denied: 'The callback URL reports that Google authorization was denied.',
@@ -161,12 +164,32 @@ const en = {
   },
   plan: {
     unknown: 'No plan',
-    title: 'Plan: {plan}'
+    title: 'Plan: {plan}',
+    project: 'Project: {id}',
+    egress: 'Egress: {ip}'
   },
   egress: {
     badgeTainted: 'Tainted IP',
     badgeDatacenter: 'DC ASN',
-    badgeRisk: 'Egress Warn'
+    badgeRotating: 'Rotating Proxy',
+    badgeRisk: 'Egress Warn',
+    kind: {
+      isp: 'Residential ISP',
+      commercial: 'Commercial network',
+      idc: 'Data center',
+      rotating: 'Rotating proxy gateway',
+      unknown: 'Unknown network'
+    },
+    risk: {
+      low: 'low risk',
+      medium: 'medium risk',
+      high: 'high risk'
+    },
+    verdict: {
+      clean: 'Clean',
+      warn: 'Warnings',
+      blocked: 'Blocked'
+    }
   },
   family: {
     badgeBanned: 'Family Ban',
@@ -276,7 +299,7 @@ const zh: typeof en = {
     engineUtls: 'uTLS',
     engineAcp: 'ACP',
     agyBin: '本地客户端程序路径',
-    agyBinHint: '启用 ACP 会话传输时，antigravity-hub 所在主机上的可执行文件路径。',
+    agyBinHint: '只读：由 antigravity-hub 的启动环境（ANTIGRAVITY_HUB_CLI_BIN）锁定，启用 ACP 会话传输时使用。',
     upstreamBaseUrl: '上游接口地址',
     upstreamBaseUrlHint: 'antigravity-hub 请求的 Cloud Code 上游基础地址。',
     fallbackProjectId: '兜底项目 ID',
@@ -320,6 +343,8 @@ const zh: typeof en = {
     blockSameSubnet24Hint: '禁止多个账号共用同一个 IPv4 /24 出口网段。',
     blockTaintedIp: '拦截受污染出口 IP',
     blockTaintedIpHint: '拒绝使用曾关联封禁或触发异常风控账号的出口 IP。',
+    blockSharedEgress: '拦截多账号共享出口',
+    blockSharedEgressHint: '禁止多个账号共用同一个出口 IP 或代理。',
     highRiskProxyHosts: '高危代理域名清单',
     highRiskProxyHostsHint: '出口体检中重点标记预警的高风险代理服务商域名。',
     highRiskProxyHostsPlaceholder: '输入代理域名后按回车添加',
@@ -370,6 +395,7 @@ const zh: typeof en = {
     callbackPlaceholder: 'http://localhost:.../?code=...&state=...',
     complete: '完成授权绑定',
     failed: 'Google OAuth 授权失败',
+    unsafeLink: 'Antigravity Hub 返回的授权链接不是合法的 HTTPS 地址，已禁止打开，请检查 Hub 服务地址。',
     shape: {
       invalid: '回调地址或授权码格式不正确。',
       denied: '回调参数显示本次 Google 授权已被拒绝。',
@@ -401,12 +427,32 @@ const zh: typeof en = {
   },
   plan: {
     unknown: '未知套餐',
-    title: '订阅套餐：{plan}'
+    title: '订阅套餐：{plan}',
+    project: '项目：{id}',
+    egress: '出口：{ip}'
   },
   egress: {
     badgeTainted: '污染 IP',
     badgeDatacenter: '机房 ASN',
-    badgeRisk: '出口预警'
+    badgeRotating: '轮换代理',
+    badgeRisk: '出口预警',
+    kind: {
+      isp: '住宅宽带',
+      commercial: '商业网络',
+      idc: '数据中心',
+      rotating: '动态轮换代理网关',
+      unknown: '未知网络'
+    },
+    risk: {
+      low: '低风险',
+      medium: '中风险',
+      high: '高风险'
+    },
+    verdict: {
+      clean: '正常',
+      warn: '有警告',
+      blocked: '已拦截'
+    }
   },
   family: {
     badgeBanned: '同组封禁',

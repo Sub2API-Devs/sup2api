@@ -19,12 +19,12 @@ import (
 // Plugin implements the sub2api-next thin Antigravity Hub platform plugin adapter.
 type Plugin struct {
 	*pluginsdk.Router
-	host             pluginsdk.Host
+	host             atomic.Pointer[pluginsdk.Host]
 	settings         atomic.Pointer[hubcfg.Settings]
 	acct             *acctpkg.Service
 	now              func() time.Time
 	fixedNowUnixNano atomic.Int64
-	log              *slog.Logger
+	log              atomic.Pointer[slog.Logger]
 }
 
 // New constructs an Antigravity Hub adapter Plugin from manifestJSON.
@@ -39,15 +39,15 @@ func New(manifestJSON []byte) (*Plugin, error) {
 	p := &Plugin{
 		Router: pluginsdk.NewRouter(),
 		now:    time.Now,
-		log:    slog.New(slog.DiscardHandler),
 	}
+	p.log.Store(slog.New(slog.DiscardHandler))
 	p.fixedNowUnixNano.Store(math.MinInt64)
 	p.settings.Store(hubcfg.DefaultSettings())
 	p.acct = acctpkg.NewService(acctpkg.ServiceConfig{
 		Host:     p.Host,
 		Settings: p.Settings,
 		Now:      p.currentTime,
-		Log:      func() *slog.Logger { return p.log },
+		Log:      p.log.Load,
 	})
 	p.registerRoutes()
 	return p, nil
@@ -55,9 +55,9 @@ func New(manifestJSON []byte) (*Plugin, error) {
 
 // Init binds the host handle.
 func (p *Plugin) Init(_ context.Context, h pluginsdk.Host) error {
-	p.host = h
+	p.host.Store(&h)
 	if l := h.Logger(); l != nil {
-		p.log = l
+		p.log.Store(l)
 	}
 	return nil
 }
@@ -120,7 +120,12 @@ func (p *Plugin) Health(_ context.Context) (*pluginv1.HealthResponse, error) {
 func (p *Plugin) Shutdown(_ context.Context) error { return nil }
 
 // Host returns the bound pluginsdk.Host, or nil before Init.
-func (p *Plugin) Host() pluginsdk.Host { return p.host }
+func (p *Plugin) Host() pluginsdk.Host {
+	if h := p.host.Load(); h != nil {
+		return *h
+	}
+	return nil
+}
 
 // AccountService returns the underlying account route and quota service.
 func (p *Plugin) AccountService() *acctpkg.Service { return p.acct }

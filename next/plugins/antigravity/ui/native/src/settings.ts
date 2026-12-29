@@ -36,6 +36,7 @@ export const REMOTE_SETTINGS_DEFAULTS: HubRemoteSettings = {
   block_datacenter_asn: false,
   block_same_subnet24: false,
   block_tainted_ip: false,
+  block_shared_egress: false,
   high_risk_proxy_hosts: ['isp.decodo.com', 'accel.ipflygates.com'],
   egress_check_url: 'https://ipinfo.io/json',
   quota_gate_enabled: true,
@@ -172,6 +173,7 @@ export function pickRemoteSettings(
     block_datacenter_asn: typeof s.block_datacenter_asn === 'boolean' ? s.block_datacenter_asn : d.block_datacenter_asn,
     block_same_subnet24: typeof s.block_same_subnet24 === 'boolean' ? s.block_same_subnet24 : d.block_same_subnet24,
     block_tainted_ip: typeof s.block_tainted_ip === 'boolean' ? s.block_tainted_ip : d.block_tainted_ip,
+    block_shared_egress: typeof s.block_shared_egress === 'boolean' ? s.block_shared_egress : d.block_shared_egress,
     high_risk_proxy_hosts:
       s.high_risk_proxy_hosts !== undefined
         ? normalizeProxyHostsList(s.high_risk_proxy_hosts)
@@ -194,9 +196,20 @@ export function pickRemoteSettings(
   }
 }
 
+/**
+ * The settings of `next` that differ from `base`. Saving only these keeps what another console changed meanwhile, and
+ * what the hub did not report and the form shows a default for. agy_bin is never one: the hub's environment sets it.
+ */
+export function changedRemoteSettings(base: HubRemoteSettings, next: HubRemoteSettings): Partial<HubRemoteSettings> {
+  return Object.fromEntries(
+    Object.entries(next).filter(
+      ([key, v]) => key !== 'agy_bin' && JSON.stringify(v) !== JSON.stringify(base[key as keyof HubRemoteSettings])
+    )
+  )
+}
+
 export const SETTINGS_RULES: Rules<AntigravitySettingsValue> = {
   upstream_engine: { type: 'string', enum: UPSTREAM_ENGINES },
-  agy_bin: { type: 'string', pattern: HEADER_SAFE_PATTERN },
   upstream_base_url: { type: 'string', pattern: HEADER_SAFE_PATTERN },
   fallback_project_id: { type: 'string', pattern: HEADER_SAFE_PATTERN },
   client_persona: { type: 'string', enum: CLIENT_PERSONAS },
@@ -225,6 +238,7 @@ export const SETTINGS_RULES: Rules<AntigravitySettingsValue> = {
   block_datacenter_asn: { type: 'boolean' },
   block_same_subnet24: { type: 'boolean' },
   block_tainted_ip: { type: 'boolean' },
+  block_shared_egress: { type: 'boolean' },
   egress_check_url: { type: 'string', pattern: HEADER_SAFE_PATTERN },
   quota_gate_enabled: { type: 'boolean' },
   min_remaining_fraction: { type: 'number', min: 0, max: 1 },

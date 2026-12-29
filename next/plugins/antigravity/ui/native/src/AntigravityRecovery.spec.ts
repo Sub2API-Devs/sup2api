@@ -12,7 +12,7 @@ let postSpy: ReturnType<typeof vi.fn>
 let toastSpy: ReturnType<typeof vi.fn>
 const wrappers: VueWrapper[] = []
 
-function setupHost(perms: string[] = ['antigravity:view', 'antigravity:manage']) {
+function setupHost(perms: string[] = ['plugin.antigravity:antigravity:view', 'plugin.antigravity:antigravity:manage']) {
   const permSet = new Set(perms)
   postSpy = vi.fn()
   toastSpy = vi.fn()
@@ -23,13 +23,13 @@ function setupHost(perms: string[] = ['antigravity:view', 'antigravity:manage'])
     toast: toastSpy,
     i18n: {
       locale,
-      formatDateTime: (v: unknown) => String(v ?? ''),
+      formatDateTime: (v: unknown) => `at ${v}`,
       t: (k: string) => k,
       text: (v: unknown) => String(v ?? '')
     },
-    permissions: {
-      has: (p: string) => permSet.has(p)
-    },
+    // As the console: the granted keys are the core's, can() adds the prefix of the plugin.
+    permissions: { has: (p: string) => permSet.has(p) },
+    can: (p: string) => permSet.has(`plugin.antigravity:${p}`),
     pluginApi: { get: unused, post: postSpy, put: unused, patch: unused, delete: unused }
   } as unknown as PluginHost)
 }
@@ -251,7 +251,7 @@ describe('AntigravityAccountTab', () => {
               country: 'US',
               region: 'CA',
               city: 'San Jose',
-              warnings: ['Shared /24 subnet with 2 peers']
+              warnings: ['Shares /24 subnet 198.51.100.0/24 with 2 account(s) / 与 2 个账号共享同一 /24 子网']
             },
             family_group: {
               has_banned_peer: true,
@@ -259,7 +259,7 @@ describe('AntigravityAccountTab', () => {
               peer_emails: ['peer91@example.com'],
               banned_peer_ids: [91],
               reset_at: '2027-01-05T00:00:00Z',
-              message: 'Family peer #91 is suspended'
+              message: 'Contains a banned peer / 存在已封禁关联账号'
             }
           }
         }
@@ -300,9 +300,16 @@ describe('AntigravityAccountTab', () => {
     expect(w.get('[data-testid="antigravity-tab-egress"]').text()).toContain('198.51.100.20')
     expect(w.get('[data-testid="antigravity-tab-subnet"]').text()).toBe('198.51.100.0/24')
     expect(w.get('[data-testid="antigravity-tab-subnet-peers"]').text()).toContain('2')
-    expect(w.get('[data-testid="antigravity-tab-egress-warnings"]').text()).toContain('Shared /24 subnet with 2 peers')
+    expect(w.get('[data-testid="antigravity-tab-egress-warnings"]').text()).toBe(
+      '与 2 个账号共享同一 /24 子网'
+    )
+    expect(w.get('[data-testid="antigravity-tab-asn-kind"]').text()).toBe('egress.kind.isp · egress.risk.low')
     expect(w.get('[data-testid="antigravity-tab-family-status"]').text()).toBe('tab.familyBannedPeer')
-    expect(w.get('[data-testid="antigravity-tab-family"]').text()).toContain('peer91@example.com')
+    const familyText = w.get('[data-testid="antigravity-tab-family"]').text()
+    expect(familyText).toContain('peer91@example.com')
+    expect(familyText).toContain('at 2027-01-05T00:00:00Z')
+    expect(familyText).toContain('存在已封禁关联账号')
+    expect(familyText).not.toContain('Contains a banned peer')
     expect(w.get('[data-testid="antigravity-tab-issue-link"]').attributes('href')).toBe(
       'https://accounts.google.com/signin/v2/challenge'
     )
@@ -314,5 +321,46 @@ describe('AntigravityAccountTab', () => {
     expect(toastSpy).toHaveBeenCalledWith('issueModal.restoredToast', 'success')
     expect(w.emitted('changed')).toHaveLength(1)
     expect(w.find('[data-testid="antigravity-tab-issue"]').exists()).toBe(false)
+  })
+
+  it('shows a verification without a page and hides the recovery without antigravity:manage', async () => {
+    const answer = async (path: string) => {
+      if (path === '/issue/summary') return { accounts: {} }
+      if (path === '/account/remote') {
+        return { reachable: true, account: { id: 95, status: 'error', status_reason: 'verification_required: VALIDATION_REQUIRED' } }
+      }
+      throw new Error(`unexpected ${path}`)
+    }
+    for (const [perms, allowed] of [
+      [['plugin.antigravity:antigravity:manage'], true],
+      [['plugin:manage', 'plugin.antigravity:antigravity:view'], false]
+    ] as const) {
+      setupHost([...perms])
+      postSpy.mockImplementation(answer)
+      const w = mount(AntigravityAccountTab, { props: { account: { id: 95, status: 'auto_disabled' } } })
+      wrappers.push(w)
+      await flushPromises()
+      expect(w.get('[data-testid="antigravity-tab-issue"]').text()).toContain('issue.verifyTitle')
+      expect(w.find('[data-testid="antigravity-tab-probe-btn"]').exists()).toBe(allowed)
+      expect(w.find('[data-testid="antigravity-tab-open-modal"]').exists()).toBe(allowed)
+    }
+  })
+
+  it('drops the answers for an account it no longer shows', async () => {
+    const pending: Array<(v: unknown) => void> = []
+    postSpy.mockImplementation((path: string, body: any) => {
+      if (path === '/issue/summary') return Promise.resolve({ accounts: {} })
+      if (body.account_id === 1) return new Promise((resolve) => pending.push(resolve))
+      return Promise.resolve({ reachable: true, account: { id: 2, email: 'two@example.com' } })
+    })
+    const w = mount(AntigravityAccountTab, { props: { account: { id: 1 } } })
+    wrappers.push(w)
+    await w.setProps({ account: { id: 2 } })
+    await flushPromises()
+    pending.forEach((resolve) => resolve({ reachable: true, account: { id: 1, email: 'one@example.com' } }))
+    await flushPromises()
+    expect(w.text()).toContain('two@example.com')
+    expect(w.text()).not.toContain('one@example.com')
+    expect(subscriptionCache.get(1)).toBeUndefined()
   })
 })

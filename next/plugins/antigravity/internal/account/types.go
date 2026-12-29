@@ -154,7 +154,8 @@ type AccountSummary struct {
 
 func (s AccountSummary) known() bool {
 	return s.PlanType != "" || s.PlanLabel != "" || s.ProjectID != "" || s.Email != "" ||
-		s.Egress != nil || s.FamilyGroup != nil || s.VerifyURL != "" || s.AppealURL != ""
+		s.Egress != nil || s.FamilyGroup != nil || s.VerifyURL != "" || s.AppealURL != "" ||
+		s.StatusReason != "" || s.BanCode != ""
 }
 
 // Summary converts Credentials into an initial AccountSummary fallback.

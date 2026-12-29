@@ -39,6 +39,9 @@ type hubUsagePayload struct {
 	PlanType  string           `json:"plan_type"`
 	PlanLabel string           `json:"plan_label"`
 	ProjectID string           `json:"project_id"`
+	// PreflightBlocked: the hub refuses the account's traffic whatever the
+	// windows say, e.g. for a banned peer in its Google One family group.
+	PreflightBlocked bool `json:"preflight_blocked"`
 }
 
 // QuotaOutcome holds the parsed QuotaResult along with refreshed account plan metadata.
@@ -99,11 +102,35 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest) QuotaOutcome {
 		msg := subhubclient.RedactSecrets(err.Error(), c.AccountAPIKey)
 		return QuotaOutcome{Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "unreadable usage response / 无法解析用量响应: "+msg)}
 	}
+	windows := buildQuotaWindows(u.Windows)
 	return QuotaOutcome{
-		Result:    &pluginv1.QuotaResult{Windows: buildQuotaWindows(u.Windows)},
+		Result:    &pluginv1.QuotaResult{Windows: windows, AutomaticState: quotaRecovery(windows, u.PreflightBlocked)},
 		PlanType:  strings.TrimSpace(u.PlanType),
 		PlanLabel: strings.TrimSpace(u.PlanLabel),
 		ProjectID: strings.TrimSpace(u.ProjectID),
+	}
+}
+
+// quotaRecovery lifts the disable for a used-up quota once every known window
+// has room again. nil keeps the state: when no window is known, and while the
+// hub blocks the account, which would be disabled again by its next request.
+func quotaRecovery(windows []*pluginv1.QuotaWindow, preflightBlocked bool) *pluginv1.AccountAutomaticState {
+	known := false
+	for _, w := range windows {
+		if w.GetUtilizationUnknown() {
+			continue
+		}
+		if w.GetUtilization() >= 100 {
+			return nil
+		}
+		known = true
+	}
+	if !known || preflightBlocked {
+		return nil
+	}
+	return &pluginv1.AccountAutomaticState{
+		Action:            pluginv1.AccountAutomaticState_ACTION_CLEAR,
+		ClearReasonPrefix: subhubclient.ReasonAccountQuota,
 	}
 }
 
