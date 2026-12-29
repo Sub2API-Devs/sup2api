@@ -69,8 +69,8 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  issueCache.clear()
   setHost(null)
 })
 

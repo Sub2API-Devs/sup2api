@@ -23,7 +23,7 @@ export function register(host: PluginHost) {
 }
 
 export function unregister() {
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  issueCache.clear()
   setHost(null)
 }

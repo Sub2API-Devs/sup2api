@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Interactive verification & recovery modal (manifest ui.accountActions[].component = "AntigravityIssueModal"):
 // - Displays pending `verification_required` or `account_banned` issue details
-// - Renders an HTTPS-only external link button validated via `safeIssueUrl`
+// - Renders an HTTPS-only external link button validated via `safeExternalUrl`
 // - Triggers `POST /issue/probe` to verify recovery and automatically restore scheduling (`restored: true`)
 // - Provides a friendly empty state with manual probe capability when no issue is recorded
 import { computed, toRef, watch } from 'vue'

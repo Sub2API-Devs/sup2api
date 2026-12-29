@@ -1,5 +1,5 @@
 import { ApiError, definePluginHost, isApiError, type ProxyTicketSource } from '@sub2api/host'
-import { pickBilingualClauses } from './bilingual'
+import { pickBilingualClauses } from '@subhub/plugin-ui'
 
 // The plugin's host handed to register(), and its routes. A failed route is an
 // ApiError with a bilingual "English / 中文" message.

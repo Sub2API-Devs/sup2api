@@ -1,5 +1,5 @@
 import { ApiError, definePluginHost, isApiError } from '@sub2api/host'
-import { pickBilingualClauses } from './bilingual'
+import { pickBilingualClauses } from '@subhub/plugin-ui'
 
 export const { setHost, useHost: useAntigravityHost } = definePluginHost('antigravity')
 

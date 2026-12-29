@@ -2,7 +2,7 @@
 // Google OAuth in the browser: /auth/google/start, then the callback URL or code to /auth/google/exchange.
 import { computed, ref, shallowRef, watch } from 'vue'
 import { SAlert, SButton, SCopyButton, SField, SHint, SIcon, SInput, SLink, SSteps } from '@sub2api/ui'
-import { safeIssueUrl } from '../accountIssue'
+import { safeExternalUrl } from '@subhub/plugin-ui'
 import { googleCallbackShape } from '../caches'
 import { exchangeGoogleOAuth, startGoogleOAuth, useAntigravityHost, type GoogleOAuthStart } from '../host'
 import { usePanelCall, type AuthPanelEmits, type AuthPanelProps } from './authPanel'
@@ -16,7 +16,7 @@ const callbackUrl = ref('')
 const { busy, failure, errorText, run } = usePanelCall<'start' | 'exchange'>()
 
 // The link comes from the hub and is opened from the console: https only.
-const authorizeUrl = computed(() => safeIssueUrl(session.value?.authorize_url))
+const authorizeUrl = computed(() => safeExternalUrl(session.value?.authorize_url))
 const callbackShape = computed(() => googleCallbackShape(callbackUrl.value))
 const callbackShapeHint = computed(() =>
   callbackShape.value === 'invalid' || callbackShape.value === 'denied' || callbackShape.value === 'no_code'

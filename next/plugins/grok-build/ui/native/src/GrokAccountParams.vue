@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // The parameters of an account Grok Hub keeps.
 import { SButton, SField, SInput } from '@sub2api/ui'
-import { generateAgentUuidV5 } from './agentId'
+import { generateAgentUuidV5 } from '@subhub/plugin-ui'
 import { paramProblem, type ParamField } from './flow'
 import { localizeMessage, useGrokBuildHost, type AccountParams } from './host'
 

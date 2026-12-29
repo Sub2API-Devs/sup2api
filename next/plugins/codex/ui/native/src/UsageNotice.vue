@@ -4,7 +4,7 @@
 // away. The links are plain external links; the plugin requests neither.
 import { SAlert, SIcon, SLink } from '@sub2api/ui'
 import { useCodexHost } from './host'
-import { USAGE_POLICY_LINKS } from './flow'
+import { USAGE_POLICY_LINKS } from './links'
 
 const t = useCodexHost().t
 </script>
@@ -12,9 +12,9 @@ const t = useCodexHost().t
 <template>
   <SAlert tone="warning" dense :title="t('notice.title')" data-testid="codex-notice">
     <p>{{ t('notice.body') }}</p>
-    <div class="cx-actions">
-      <SLink v-for="link in USAGE_POLICY_LINKS" :key="link.key" :href="link.href" external class="cx-link" :data-testid="`codex-notice-${link.key}`">
-        <SIcon name="external" class="cx-icon" />{{ t(`notice.links.${link.key}`) }}
+    <div class="codex-row">
+      <SLink v-for="link in USAGE_POLICY_LINKS" :key="link.key" :href="link.href" external class="codex-link" :data-testid="`codex-notice-${link.key}`">
+        <SIcon name="external" class="codex-icon" />{{ t(`notice.links.${link.key}`) }}
       </SLink>
     </div>
   </SAlert>

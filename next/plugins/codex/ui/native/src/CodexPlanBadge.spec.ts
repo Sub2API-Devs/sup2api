@@ -81,7 +81,7 @@ function row(w: VueWrapper, i: number) {
     title: el.get('[data-testid="codex-plan-badge"]').attributes('title') ?? '',
     plan: chip.text(),
     planTone: chip.props('tone'),
-    dashed: chip.classes().includes('cx-plan-unknown'),
+    dashed: chip.classes().includes('codex-plan-unknown'),
     expiry: exp.exists() ? exp.text() : null,
     expiryTone: badge.exists() ? badge.props('tone') : null
   }
@@ -217,7 +217,7 @@ describe('CodexSubscriptionCard', () => {
     const exp = wrapper.get('[data-testid="codex-subscription-expiry"]')
     expect(exp.attributes('data-state')).toBe('unverified')
     expect(exp.text()).toContain('subscription.unverifiedDetail')
-    expect(exp.find('.cx-strike').exists()).toBe(true)
+    expect(exp.find('.codex-strike').exists()).toBe(true)
   })
 
   it('shows active detail with last-period prefix and without strikethrough when a paid plan was verified after its billing date', async () => {
@@ -229,7 +229,7 @@ describe('CodexSubscriptionCard', () => {
     expect(exp.text()).toContain('subscription.activePrefix')
     expect(exp.findComponent(SDateTime).props('value')).toBe(NOW - 2 * DAY)
     expect(exp.text()).toContain('· subscription.activeDetail')
-    expect(exp.find('.cx-strike').exists()).toBe(false)
+    expect(exp.find('.codex-strike').exists()).toBe(false)
     expect(exp.findComponent(SBadge).exists()).toBe(false)
   })
 

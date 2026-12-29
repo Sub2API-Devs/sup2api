@@ -6,26 +6,16 @@ import {
   agentOf,
   AUTOMATION_FIELDS,
   buildHubAuthPayload,
-  callbackShape,
   CLIENT_FIELDS,
   CODEX_FIELDS,
-  DEFAULT_POLL_MS,
-  formatCountdown,
-  formatUnknownPlanLabel,
   generateUUIDv4,
   hasAccountKey,
-  KNOWN_PLANS,
-  mergeCredentials,
-  mergeLiveSubscription,
-  mergeRemoteAccountSummary,
-  MIN_POLL_SECONDS,
-  normalizeLegacyCredentials,
-  normalizePlanType,
-  pollDelay,
-  revertAuthorizedCredentials,
-  summarize,
-  withAccountSettings
-} from './flow'
+  normalizeLegacyCredentials
+} from './credentials'
+import { mergeCredentials, revertAuthorizedCredentials, withAccountSettings } from './mergeCredentials'
+import { formatUnknownPlanLabel, KNOWN_PLANS, normalizePlanType } from './plans'
+import { mergeLiveSubscription, mergeRemoteAccountSummary, summarize } from './summary'
+import { callbackShape, DEFAULT_POLL_MS, formatCountdown, MIN_POLL_SECONDS, pollDelay } from '@subhub/plugin-ui'
 import { UUID_V4 } from './settings'
 
 describe('withAccountSettings, mergeCredentials & revertAuthorizedCredentials', () => {

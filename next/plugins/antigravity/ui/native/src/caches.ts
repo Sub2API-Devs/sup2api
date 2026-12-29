@@ -1,6 +1,6 @@
 import type { Tone } from '@sub2api/ui'
-import { parseAccountIssue, type AccountIssue } from './accountIssue'
-import { createSummaryCache } from './summaryCache'
+import { parseAccountIssue, type AccountIssue } from '@subhub/plugin-ui'
+import { createSummaryCache } from '@subhub/plugin-ui'
 import {
   summarizeIssues,
   summarizeSubscriptions,

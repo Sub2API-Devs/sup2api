@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef, watch, type Ref } from 'vue'
-import { accountIssueLink, accountIssueText, parseAccountIssue, type AccountIssue } from './accountIssue'
+import { accountIssueLink, accountIssueText, parseAccountIssue, type AccountIssue } from '@subhub/plugin-ui'
 import { setCachedAccountIssue, syncCachesFromRemoteView } from './caches'
 import {
   currentBilingualSide,

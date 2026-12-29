@@ -33,14 +33,14 @@ function setupHost(perms: string[] = ['plugin.antigravity:antigravity:view', 'pl
 
 beforeEach(() => {
   locale.value = 'zh'
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  issueCache.clear()
   setupHost()
 })
 
 afterEach(() => {
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  issueCache.clear()
   setHost(null)
 })
 
@@ -168,7 +168,7 @@ describe('AntigravityIssueBadge', () => {
 
   it('offers the recovery to antigravity:manage only', async () => {
     const badge = async (perms: string[]) => {
-      issueCache.invalidate()
+      issueCache.clear()
       setupHost(perms)
       postSpy.mockResolvedValue({ accounts: { '20': { code: 'verification_required' } } })
       const w = mount(AntigravityIssueBadge, { props: { account: { id: 20, status: 'auto_disabled' } } })

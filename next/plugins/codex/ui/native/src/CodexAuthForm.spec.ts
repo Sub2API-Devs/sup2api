@@ -2,19 +2,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { ApiError, type PluginHost, type RequestOptions } from '@sub2api/host'
+import { PROXY_TICKET_HEADER } from '@subhub/plugin-ui'
 import CodexAuthForm from './CodexAuthForm.vue'
-import { invalidateAutomation } from './automation'
-import { PROXY_TICKET_HEADER, setHost } from './host'
+import { clearAutomation } from './automation'
+import { accountIssues, setHost } from './host'
 import { UUID_V4 } from './settings'
-import { invalidateSubscriptions, setSubscription } from './subscription'
+import { clearSubscriptions, setSubscription } from './subscription'
 
 type Answer = (path: string, body: any, opts?: RequestOptions) => unknown
 let answer: Answer
 const locale = ref('en')
 let calls: Array<{ path: string; body: any; headers?: Record<string, string> }>
+/** What POST /issue/summary answers; it is asked with every bound account and not listed in calls. */
+let issues: Record<string, unknown>
 
 function fakeHost(): PluginHost {
   const post = vi.fn(async (path: string, body?: unknown, opts?: RequestOptions) => {
+    if (path === '/issue/summary') return { accounts: issues }
     calls.push({ path, body, ...(opts?.headers ? { headers: opts.headers } : {}) })
     const r = answer(path, body, opts)
     if (r instanceof Error) throw r
@@ -31,6 +35,7 @@ function fakeHost(): PluginHost {
       t: (k: string) => k,
       text: (v: unknown) => String(v ?? '')
     },
+    can: () => true,
     pluginApi: { get: notUsed, post, put: notUsed, patch: notUsed, delete: notUsed }
   } as unknown as PluginHost
 }
@@ -95,6 +100,7 @@ beforeEach(() => {
   locale.value = 'en'
   proxyTicket = vi.fn(async () => 'sealed-ticket')
   calls = []
+  issues = {}
   answer = () => {
     throw new Error('unexpected call')
   }
@@ -104,8 +110,9 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
-  invalidateAutomation()
-  invalidateSubscriptions()
+  clearAutomation()
+  clearSubscriptions()
+  accountIssues.clear()
   setHost(null)
   vi.useRealTimers()
 })
@@ -410,7 +417,7 @@ describe('CodexAuthForm: editing shadow accounts, live subscriptionOf merge & al
     await w.get('[data-testid="codex-reauth"]').trigger('click')
     await w.get('[data-testid="codex-oauth-start"]').trigger('click')
     await flushPromises()
-    const authCalls = calls.filter((c) => c.path !== '/account/remote')
+    const authCalls = calls.filter((c) => c.path.startsWith('/auth/'))
     expect(authCalls[0]).toEqual({
       path: '/auth/codex/start',
       body: {
@@ -672,7 +679,7 @@ describe('CodexAuthForm: quota & credits automation panel', () => {
     })
     await flushPromises()
 
-    expect(calls.map((c) => c.path)).toEqual(['/account/remote', '/automation/summary'])
+    expect(calls.map((c) => c.path)).toEqual(['/account/remote', '/automation/summary', '/issue/summary'])
     expect(w.emitted('update:modelValue')).toBeUndefined()
     expect(w.get('[data-testid="codex-auto-credits-snapshot"]').text()).toContain('185.5')
     expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.resetHintInheritOn')
@@ -868,6 +875,43 @@ describe('CodexAuthForm: Remote-SSOT live account read via POST /account/remote 
     await flushPromises()
     expect(wOffline.emitted('update:modelValue')).toBeUndefined()
     expect(wOffline.get('[data-testid="codex-remote-warning"]').text()).toContain('Codex Hub upstream unreachable')
+  })
+
+  it('shows the pending issue of the account until it is authorized again, and only of the account shown', async () => {
+    issues = {
+      '25': { code: 'account_banned', message: 'banned / 已封禁', appeal_url: 'https://appeal.example.com/a' },
+      '26': { code: 'verification_required', message: '', verify_url: 'javascript:alert(1)' }
+    }
+    answer = (path) => {
+      if (path === '/account/remote') return { reachable: false }
+      if (path === '/auth/key/verify') return { credentials: KEY_CREDS }
+      throw new Error(`unexpected ${path}`)
+    }
+    const w = mountForm({
+      mode: 'edit',
+      account: { id: 25, type: 'codex_oauth' },
+      accountType: { type: 'codex_oauth' },
+      modelValue: { ...MINIMAL_DB_CREDS }
+    })
+    await flushPromises()
+    const alert = () => w.find('[data-testid="codex-issue-alert"]')
+    expect(alert().attributes('data-issue')).toBe('account_banned')
+    expect(alert().text()).toContain('banned')
+    expect(alert().get('a').attributes('href')).toBe('https://appeal.example.com/a')
+
+    await w.setProps({ account: { id: 26, type: 'codex_oauth' } })
+    await flushPromises()
+    expect(alert().attributes('data-issue')).toBe('verification_required')
+    expect(alert().find('a').exists()).toBe(false)
+
+    await w.get('[data-testid="codex-reauth"]').trigger('click')
+    await pickAuthMethod(w, 'key')
+    await w.get('[data-testid="codex-key-input"]').setValue('cxh_ak_bound_3')
+    await w.get('[data-testid="codex-key-verify"]').trigger('click')
+    await flushPromises()
+    expect(alert().exists()).toBe(false)
+    // Nothing is saved yet: the list still shows the issue.
+    expect(accountIssues.of(26)?.code).toBe('verification_required')
   })
 
   it('strips lingering legacy 0.9.3 DB fields on untouched or partial edit save when codex-hub is reachable', async () => {

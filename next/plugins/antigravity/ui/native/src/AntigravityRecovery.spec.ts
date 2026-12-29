@@ -36,8 +36,8 @@ function setupHost(perms: string[] = ['plugin.antigravity:antigravity:view', 'pl
 
 beforeEach(() => {
   locale.value = 'zh'
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  issueCache.clear()
   setupHost()
 })
 
@@ -45,8 +45,8 @@ afterEach(() => {
   while (wrappers.length) {
     wrappers.pop()?.unmount()
   }
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  issueCache.clear()
   setHost(null)
 })
 
@@ -110,7 +110,7 @@ describe('AntigravityIssueModal', () => {
     expect(w.get('[data-testid="antigravity-issue-restored"]').text()).toContain('312')
   })
 
-  it('blocks non-HTTPS verify_url / appeal_url via safeIssueUrl and handles manual-disabled and failed probes', async () => {
+  it('blocks non-HTTPS verify_url / appeal_url via safeExternalUrl and handles manual-disabled and failed probes', async () => {
     let probeReply: any = {
       restored: false,
       status: 'auto_disabled',

@@ -1,5 +1,5 @@
 import { SECRET_MASK } from '@sub2api/ui'
-import { safeIssueUrl } from '../accountIssue'
+import { safeExternalUrl } from '@subhub/plugin-ui'
 import { classifyPlan } from '../caches'
 import type { AntigravityCredentials, AuthCredentialsResponse, RemoteAccountView } from '../host'
 
@@ -19,7 +19,7 @@ export function accountViewOf(remote: RemoteAccountView | null, creds: Credentia
     projectId: remote?.project_id || text(creds.project_id),
     remoteId: remote?.remote_account_id ?? remote?.id ?? remoteIdOf(creds),
     plan: classifyPlan(remote?.plan_type || text(creds.plan_type), remote?.plan_label || text(creds.plan_label)),
-    verifyUrl: safeIssueUrl(remote?.verify_url)
+    verifyUrl: safeExternalUrl(remote?.verify_url)
   }
 }
 export type AccountViewData = ReturnType<typeof accountViewOf>

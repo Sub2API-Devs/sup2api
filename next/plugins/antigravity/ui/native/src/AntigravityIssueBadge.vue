@@ -5,7 +5,7 @@
 // locks (`status !== 'active'`) from active warning-only hints (`status === 'active'`).
 import { computed, ref, watch } from 'vue'
 import { SBadge, SChip, type StatusTone, type Tone } from '@sub2api/ui'
-import { accountIssueText } from './accountIssue'
+import { accountIssueText } from '@subhub/plugin-ui'
 import AntigravityIssueModal from './AntigravityIssueModal.vue'
 import { accountIssueOf, requestAccountIssue } from './caches'
 import { currentBilingualSide, useAntigravityHost } from './host'
