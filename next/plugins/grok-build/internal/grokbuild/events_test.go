@@ -201,9 +201,12 @@ func TestQuota(t *testing.T) {
 		"top level":       {reply: ok(`{"usage_percent":7,"period_type":"daily","period_end":"1800000500000"}`), key: "daily", percent: 7, resets: 1800000500, lifts: true},
 		"xai rejected":    {reply: ok(`{"weekly_status_code":401}`), err: rejected},
 		"xai away":        {reply: ok(`{"weekly_status_code":503}`), err: transient},
-		"nothing":         {reply: ok(`{}`), err: transient},
-		"key rejected":    {reply: refused(401, "invalid_api_key"), err: rejected},
-		"hub away":        {reply: hubReply{status: 0}, err: transient},
+		// The month alone says nothing about the credits.
+		"month but rejected": {reply: ok(`{"weekly_status_code":401,"monthly_status_code":200,"billing":{"config":{"billingPeriodEnd":"2027-02-01"}},"period_end":"2027-02-01"}`), err: rejected},
+		"month but away":     {reply: ok(`{"weekly_status_code":503,"monthly_status_code":200,"usage_percent":0,"period_end":"2027-02-01"}`), err: transient},
+		"nothing":            {reply: ok(`{}`), err: transient},
+		"key rejected":       {reply: refused(401, "invalid_api_key"), err: rejected},
+		"hub away":           {reply: hubReply{status: 0}, err: transient},
 	} {
 		res, err := h.p.ParseQuotaResponse(t.Context(), &pluginv1.ParseQuotaResponseRequest{Account: acc, Status: tc.reply.status, Body: []byte(tc.reply.body)})
 		if err != nil || res.GetErrorType() != tc.err {
@@ -237,6 +240,8 @@ func TestBillingProbe(t *testing.T) {
 	wantJSON(t, []byte(got.Raw), `{"weekly_status_code":200,"monthly_status_code":200,"usage_percent":10,"prepaid_balance_cents":1250,"period_type":"weekly","period_start":"2027-01-13","period_end":"2027-01-20","monthly_limit_cents":15000,"used_cents":0,"plan":"SuperGrok"}`)
 	h.hub.on(usageCall, ok(`{"usage_percent":3,"plan_type":"supergrok_heavy","monthly_used_cents":5}`))
 	wantJSON(t, []byte(data(t, h.post("/billing/probe", "", map[string]any{"account_id": 7})).Raw), `{"usage_percent":3,"plan":"supergrok_heavy","used_cents":5}`)
+	h.hub.on(usageCall, ok(`{"weekly_status_code":503,"monthly_status_code":200,"billing":{"config":{"used":{"val":5},"billingPeriodStart":"2027-01-01","billingPeriodEnd":"2027-02-01"}}}`))
+	wantJSON(t, []byte(data(t, h.post("/billing/probe", "", map[string]any{"account_id": 7})).Raw), `{"weekly_status_code":503,"monthly_status_code":200,"used_cents":5}`)
 	wantStatus(t, h.post("/billing/probe", "", map[string]any{"account_id": 8}), 400, "account_not_migrated")
 	if gjson.GetBytes(h.post("/billing/probe", "", nil).GetBody(), "error").Raw == "" {
 		t.Error("a probe without an account passed")
