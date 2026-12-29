@@ -1,0 +1,243 @@
+package session
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/kvstore"
+)
+
+// SweepInterval is how often Sweep should run.
+const SweepInterval = 10 * time.Minute
+
+// Store holds the sessions and cookies of every account.
+type Store struct {
+	kv    *memoryKV
+	store *kvstore.Store
+	clock func() time.Time
+}
+
+// Open loads the saved state from Valkey. A nil clock means time.Now.
+func Open(ctx context.Context, db persistence, clock func() time.Time, log *slog.Logger) (*Store, error) {
+	if clock == nil {
+		clock = time.Now
+	}
+	kv, err := loadKV(ctx, db, clock, log)
+	if err != nil {
+		return nil, err
+	}
+	return &Store{kv: kv, store: kvstore.New(kvstore.Config{Host: kvHost{kv: kv}, Clock: clock, Namespace: namespace, NodeID: "hub"}), clock: clock}, nil
+}
+
+// Sweep frees the memory of expired state.
+func (s *Store) Sweep() { s.kv.sweep() }
+
+// Request names the conversation a model call belongs to.
+type Request struct {
+	AccountID int64
+	Caller    hubcore.CallerScope
+	// Seed is the caller's own name for the conversation; calls without one share the caller's default conversation.
+	Seed string
+	// Probe keeps health checks out of the slots of real callers.
+	Probe    bool
+	PoolSize int // conversation slots per account; 0 gives every conversation its own ID
+	TTL      time.Duration
+	// ConversationID continues a conversation found by Lineage.
+	ConversationID string
+}
+
+// IDs are the identifiers a model call carries.
+type IDs struct {
+	ConversationID string
+	SessionID      string
+}
+
+// slot is one ID in use. Owner and Seed are hashes.
+type slot struct {
+	ID     string `json:"id"`
+	Owner  string `json:"owner,omitempty"`
+	Seed   string `json:"seed,omitempty"`
+	UsedMs int64  `json:"used_ms"`
+}
+
+type pool struct {
+	Session       slot   `json:"session"`
+	Conversations []slot `json:"conversations"`
+}
+
+// Resolve returns the IDs of a call and marks them as used. Two callers never get the same conversation ID: the
+// caller is part of the slot's key, and a slot taken over from another caller gets a new ID.
+func (s *Store) Resolve(ctx context.Context, r Request) (IDs, error) {
+	owner := ownerOf(r.Caller)
+	seed := hubcore.ShortSHA256Hex(owner+"\x00"+r.Seed, 16)
+	key, size := poolKey(r.AccountID), r.PoolSize
+	if r.Probe {
+		key, size = probeKey(r.AccountID), 1
+	}
+	var ids IDs
+	_, _, err := kvstore.CASUpdateJSON(ctx, s.store, key, r.TTL, kvstore.CASOptions[pool]{BackendOnly: true},
+		func(p *pool, _ bool) (bool, error) {
+			now := s.clock().UnixMilli()
+			expired := func(sl slot) bool { return now-sl.UsedMs >= r.TTL.Milliseconds() }
+			if p.Session.ID == "" || expired(p.Session) {
+				p.Session = slot{ID: hubcore.NewUUIDv4()}
+			}
+			p.Session.UsedMs = now
+			p.Conversations = slices.DeleteFunc(p.Conversations, expired)
+			ids.SessionID = p.Session.ID
+			if size <= 0 {
+				p.Conversations = nil
+				ids.ConversationID = cmp.Or(r.ConversationID, derivedUUID(r.AccountID, seed))
+				return true, nil
+			}
+			ids.ConversationID = p.take(size, slot{ID: r.ConversationID, Owner: owner, Seed: seed, UsedMs: now})
+			return true, nil
+		})
+	return ids, err
+}
+
+// take finds or makes the slot of want and returns its ID. A set want.ID asks for exactly this conversation.
+func (p *pool) take(size int, want slot) string {
+	i := slices.IndexFunc(p.Conversations, func(sl slot) bool {
+		if want.ID != "" {
+			return sl.ID == want.ID && sl.Owner == want.Owner
+		}
+		return sl.Owner == want.Owner && sl.Seed == want.Seed
+	})
+	if i >= 0 {
+		p.Conversations[i].UsedMs = want.UsedMs
+		return p.Conversations[i].ID
+	}
+	slices.SortStableFunc(p.Conversations, func(a, b slot) int { return cmp.Compare(b.UsedMs, a.UsedMs) })
+	var evicted slot
+	if len(p.Conversations) >= size {
+		evicted = p.Conversations[size-1]
+		p.Conversations = p.Conversations[:size-1]
+	}
+	if want.ID == "" && evicted.Owner == want.Owner {
+		want.ID = evicted.ID
+	}
+	want.ID = cmp.Or(want.ID, hubcore.NewUUIDv4())
+	p.Conversations = append(p.Conversations, want)
+	return want.ID
+}
+
+func ownerOf(c hubcore.CallerScope) string {
+	return hubcore.ShortSHA256Hex("u"+strconv.FormatInt(c.UserID, 10)+":k"+strconv.FormatInt(c.APIKeyID, 10), 12)
+}
+
+// derivedUUID is a stable UUIDv4 for a conversation without a slot.
+func derivedUUID(accountID int64, seed string) string {
+	sum := sha256.Sum256([]byte("grok-hub:conversation:" + strconv.FormatInt(accountID, 10) + ":" + seed))
+	raw := [16]byte(sum[:16])
+	raw[6] = raw[6]&0x0f | 0x40
+	raw[8] = raw[8]&0x3f | 0x80
+	return hubcore.FormatUUID(raw)
+}
+
+// lineage remembers which conversation produced a response.
+type lineage struct {
+	Owner          string `json:"owner"`
+	ConversationID string `json:"conv"`
+}
+
+// RememberResponse records that a response belongs to a conversation of a caller.
+func (s *Store) RememberResponse(ctx context.Context, accountID int64, caller hubcore.CallerScope, responseID, conversationID string, ttl time.Duration) {
+	raw, _ := json.Marshal(lineage{Owner: ownerOf(caller), ConversationID: conversationID})
+	_ = s.kv.Set(ctx, namespace, responseKey(accountID, responseID), raw, ttl)
+}
+
+// Lineage says what is known about a previous response.
+type Lineage int
+
+// The results of LookupResponse.
+const (
+	LineageUnknown Lineage = iota
+	LineageOwn
+	LineageForeign // it answered another caller
+)
+
+// LookupResponse finds the conversation of an earlier response. The ID is only returned to the caller it belongs to.
+func (s *Store) LookupResponse(ctx context.Context, accountID int64, caller hubcore.CallerScope, responseID string) (string, Lineage) {
+	raw, ok, _ := s.kv.Get(ctx, namespace, responseKey(accountID, responseID))
+	var l lineage
+	if !ok || json.Unmarshal(raw, &l) != nil {
+		return "", LineageUnknown
+	}
+	if l.Owner != ownerOf(caller) {
+		return "", LineageForeign
+	}
+	return l.ConversationID, LineageOwn
+}
+
+// ActiveSessions counts the conversations in use on one account.
+func (s *Store) ActiveSessions(ctx context.Context, accountID int64, ttl time.Duration) int {
+	raw, ok, _ := s.kv.Get(ctx, namespace, poolKey(accountID))
+	var p pool
+	if !ok || json.Unmarshal(raw, &p) != nil {
+		return 0
+	}
+	n := 0
+	for _, sl := range p.Conversations {
+		if s.clock().UnixMilli()-sl.UsedMs < ttl.Milliseconds() {
+			n++
+		}
+	}
+	return n
+}
+
+// Purge forgets everything about an account. It runs when the account is deleted or becomes another client.
+func (s *Store) Purge(ctx context.Context, accountID int64) error {
+	keys := []string{poolKey(accountID), probeKey(accountID)}
+	for _, prefix := range []string{responseKey(accountID, ""), cookiePrefix(accountID)} {
+		found, err := s.store.ListKeysAll(ctx, prefix, 0)
+		if err != nil {
+			return err
+		}
+		keys = append(keys, found...)
+	}
+	for _, key := range keys {
+		_ = s.kv.Delete(ctx, namespace, key)
+	}
+	return nil
+}
+
+func accountKey(kind string, accountID int64) string {
+	return kind + ":" + strconv.FormatInt(accountID, 10)
+}
+
+func poolKey(accountID int64) string      { return accountKey("pool", accountID) }
+func probeKey(accountID int64) string     { return accountKey("probe", accountID) }
+func cookiePrefix(accountID int64) string { return accountKey("cookie", accountID) + ":" }
+
+func responseKey(accountID int64, responseID string) string {
+	key := accountKey("resp", accountID) + ":"
+	if responseID == "" {
+		return key
+	}
+	return key + kvstore.SafeKeySegment(strings.TrimSpace(responseID), 128)
+}
+
+// TotalActiveSessions counts the conversations in use on all accounts.
+func (s *Store) TotalActiveSessions(ctx context.Context, ttl time.Duration) (int, error) {
+	const prefix = "pool:"
+	keys, err := s.store.ListKeysAll(ctx, prefix, 0)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, key := range keys {
+		if id, err := strconv.ParseInt(strings.TrimPrefix(key, prefix), 10, 64); err == nil {
+			n += s.ActiveSessions(ctx, id, ttl)
+		}
+	}
+	return n, nil
+}
