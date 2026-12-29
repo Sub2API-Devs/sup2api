@@ -32,6 +32,20 @@ func (v *validator) platforms() {
 				"a plugin may not declare sticky rules: the core and the administrator own sticky sessions")
 		}
 	}
+	v.multipartHost()
+}
+
+// multipartHost requires hostCompat >= 0.3.32 of a plugin declaring
+// request.multipart (CONTRACTS §180). Conflicts asks about the claims of a
+// version that was checked when it was uploaded, so it is not asked there.
+func (v *validator) multipartHost() {
+	declared := slices.ContainsFunc(v.m.Platforms, func(p manifest.Platform) bool {
+		return slices.ContainsFunc(p.Endpoints, func(e manifest.Endpoint) bool { return e.Request.Multipart })
+	})
+	if declared && !v.hasFieldError("hostCompat") && !hostCompatAtLeast(v.m.HostCompat, minMultipartHost) {
+		v.add("hostCompat", "incompatible",
+			"request.multipart requires hostCompat >= %s (got %q)", minMultipartHost.Original(), v.m.HostCompat)
+	}
 }
 
 // platformID validates the id of the platform at f: well formed, not a
