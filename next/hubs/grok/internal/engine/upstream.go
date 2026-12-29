@@ -45,12 +45,7 @@ func (e *Engine) send(ctx context.Context, o outbound) (*http.Response, error) {
 	if o.account != nil {
 		spec.AccountID, spec.CookieScope = o.account.ID, cookieScopeOf(o.account)
 	}
-	resp, err := e.cfg.Bridge.DoHTTP(ctx, spec)
-	if err != nil {
-		return nil, err
-	}
-	decodeBody(resp)
-	return resp, nil
+	return e.cfg.Bridge.DoHTTP(ctx, spec)
 }
 
 // call sends a request with the account's token. A rejected token is refreshed and the request sent once more. The

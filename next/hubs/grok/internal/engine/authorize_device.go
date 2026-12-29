@@ -246,7 +246,7 @@ func (e *Engine) browserStep(ctx context.Context, x exit, method, target, cookie
 		return flowError(http.StatusBadRequest, "sso_unauthorized", "The SSO cookie is invalid or expired / SSO Cookie 无效或已过期")
 	case resp.StatusCode/100 == 2, redirected && method == http.MethodGet:
 		return nil
-	case hubcore.IsProxyHTML403(resp.StatusCode, resp.Header.Get("Content-Type"), body):
+	case hubcore.IsProxyChallenge403(resp.StatusCode, resp.Header, body):
 		return hubcore.NewProxyHTML403Error("", 0)
 	}
 	return flowError(http.StatusBadGateway, "sso_failed", "xAI refused a step of the web login / xAI 网页登录步骤失败: "+grok.DescribeOAuthError(resp.StatusCode, body))

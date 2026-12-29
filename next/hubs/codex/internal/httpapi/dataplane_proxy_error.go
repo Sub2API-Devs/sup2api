@@ -7,10 +7,10 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
-// correctProxyHTML403 turns a 403 HTML page, which only a proxy or edge gateway on the way sends, into 502 proxy_error:
+// correctProxyHTML403 turns the 403 page or challenge of a proxy or edge gateway on the way into 502 proxy_error:
 // callers read a 403 as a verdict on the account. It reports whether res was replaced.
 func correctProxyHTML403(res *engine.UpstreamHTTPResult, bodyPrefix []byte) bool {
-	if !hubcore.IsProxyHTML403(res.StatusCode, res.Headers.Get("Content-Type"), bodyPrefix) {
+	if !hubcore.IsProxyChallenge403(res.StatusCode, res.Headers, bodyPrefix) {
 		return false
 	}
 	_ = res.Close()

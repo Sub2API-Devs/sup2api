@@ -25,7 +25,7 @@ func buildUsageQueryResult(status int, headers http.Header, body []byte, outcome
 		PlanType:              outcome.ObservedPlanType,
 		ResetCreditsAvailable: outcome.ResetCreditsCount,
 		Credits:               outcome.Credits,
-		ProxyHTML403:          hubcore.IsProxyHTML403(status, headers.Get("Content-Type"), body),
+		ProxyHTML403:          hubcore.IsProxyChallenge403(status, headers, body),
 	}
 	if len(body) > 0 && gjson.ValidBytes(body) {
 		out.RawBody = json.RawMessage(bytes.Clone(body))

@@ -35,7 +35,7 @@ func buildHTTPFailureProbeResult(
 	creds AccountCredentials,
 ) *TestAccountResult {
 	raw := readProbeResultBytes(res, maxProbeErrorBodyBytes)
-	if hubcore.IsProxyHTML403(res.StatusCode, res.Headers.Get("Content-Type"), raw) {
+	if hubcore.IsProxyChallenge403(res.StatusCode, res.Headers, raw) {
 		return newProxyHTML403ProbeResult(transport, effModel)
 	}
 	code, msg := extractUpstreamErrorCodeAndText(raw)

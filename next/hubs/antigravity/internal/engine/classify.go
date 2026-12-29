@@ -99,8 +99,9 @@ func ClassifyFailure(in FailureInput) *ClassifiedFailure {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	// An HTML page comes from a proxy on the way. Nothing written in it is a verdict on the account.
-	if in.ExplicitReason == "" && hubcore.IsProxyHTML403(in.Status, in.ContentType, in.Body) {
+	// A page or challenge of a proxy on the way: nothing written in it is a verdict on the account.
+	fromProxy := hubcore.IsProxyHTML403(in.Status, in.ContentType, in.Body) || hubcore.IsProxyChallenge403(in.Status, in.Headers, in.Body)
+	if in.ExplicitReason == "" && fromProxy {
 		return &ClassifiedFailure{
 			ReasonCode: "PROXY_HTML_403",
 			HubErr:     hubcore.NewProxyHTML403Error("", max(in.RetryAfterHint, 60)),
