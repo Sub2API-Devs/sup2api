@@ -810,6 +810,56 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		"egress_check_url":  mockGoogle.srv.URL + "/ipinfo",
 	})
 
+	// Exercise non-default remote Hub settings enum & timeout round-trip via thin plugin routes
+	// (GET -> modify client_persona="hub", utls_profile="randomized", session_idle_timeout_sec=120
+	// -> PUT 200 -> GET verify across nodes -> restore baseline settings).
+	origSettingsDoc := api1.mustOK(http.MethodGet, "/p/antigravity/hub/settings", nil)
+	if !origSettingsDoc.Get("configured").Bool() || !origSettingsDoc.Get("reachable").Bool() {
+		t.Fatalf("GET /p/antigravity/hub/settings expected configured && reachable, got %s", origSettingsDoc.Raw)
+	}
+	var origSettings map[string]any
+	if err := json.Unmarshal([]byte(origSettingsDoc.Get("settings").Raw), &origSettings); err != nil || len(origSettings) == 0 {
+		t.Fatalf("unmarshal baseline remote settings (%s): %v", origSettingsDoc.Raw, err)
+	}
+	modifiedSettings := make(map[string]any, len(origSettings))
+	for k, v := range origSettings {
+		modifiedSettings[k] = v
+	}
+	modifiedSettings["client_persona"] = "hub"
+	modifiedSettings["utls_profile"] = "randomized"
+	modifiedSettings["session_idle_timeout_sec"] = 120
+
+	stPut, putRes := api1.call(http.MethodPut, "/p/antigravity/hub/settings", modifiedSettings)
+	if stPut != http.StatusOK {
+		t.Fatalf("PUT /p/antigravity/hub/settings non-default enum round-trip -> HTTP %d: %s", stPut, putRes.Raw)
+	}
+	if putRes.Get("data.settings.client_persona").String() != "hub" ||
+		putRes.Get("data.settings.utls_profile").String() != "randomized" ||
+		putRes.Get("data.settings.session_idle_timeout_sec").Int() != 120 {
+		t.Fatalf("PUT /p/antigravity/hub/settings unexpected response: %s", putRes.Raw)
+	}
+	for _, adm := range []*codexWireAPI{api1, api2} {
+		stGet, getRes := adm.call(http.MethodGet, "/p/antigravity/hub/settings", nil)
+		if stGet != http.StatusOK ||
+			getRes.Get("data.settings.client_persona").String() != "hub" ||
+			getRes.Get("data.settings.utls_profile").String() != "randomized" ||
+			getRes.Get("data.settings.session_idle_timeout_sec").Int() != 120 ||
+			getRes.Get("data.settings.upstream_engine").String() != "utls" {
+			t.Fatalf("GET /p/antigravity/hub/settings did not round-trip modified values: HTTP %d %s", stGet, getRes.Raw)
+		}
+	}
+	stRestore, restoreRes := api1.call(http.MethodPut, "/p/antigravity/hub/settings", origSettings)
+	if stRestore != http.StatusOK {
+		t.Fatalf("PUT /p/antigravity/hub/settings restore baseline -> HTTP %d: %s", stRestore, restoreRes.Raw)
+	}
+	restoredGet := api2.mustOK(http.MethodGet, "/p/antigravity/hub/settings", nil)
+	if restoredGet.Get("settings.client_persona").String() != origSettingsDoc.Get("settings.client_persona").String() ||
+		restoredGet.Get("settings.utls_profile").String() != origSettingsDoc.Get("settings.utls_profile").String() ||
+		restoredGet.Get("settings.session_idle_timeout_sec").Int() != origSettingsDoc.Get("settings.session_idle_timeout_sec").Int() ||
+		restoredGet.Get("settings.upstream_engine").String() != "utls" {
+		t.Fatalf("GET /p/antigravity/hub/settings did not restore baseline settings: %s", restoredGet.Raw)
+	}
+
 	hubGet := func(path string) (int, gjson.Result) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodGet, realHub.baseURL+path, nil)
