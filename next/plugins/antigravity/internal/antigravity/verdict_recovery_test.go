@@ -524,7 +524,7 @@ func TestAuthFlowsRemoteSettingsAndLifecycleEvents(t *testing.T) {
 		return http.StatusNotFound, []byte(`{"error":{"code":"not_found","message":"unknown"}}`)
 	}
 
-	// 1) /hub/test, GET /hub/settings, PUT /hub/settings
+	// 1) /hub/test, GET /hub/settings, PUT /hub/settings (valid non-default enums & invalid enum/gap rejection)
 	testConn := env.callAdminRoute(1, http.MethodPost, HubTestPath, nil, map[string]any{})
 	if testConn.GetStatus() != http.StatusOK || !gjson.ParseBytes(testConn.GetBody()).Get("data.auth_ok").Bool() {
 		t.Fatalf("hub/test = %d %s", testConn.GetStatus(), testConn.GetBody())
@@ -533,9 +533,28 @@ func TestAuthFlowsRemoteSettingsAndLifecycleEvents(t *testing.T) {
 	if getSet.GetStatus() != http.StatusOK || !gjson.ParseBytes(getSet.GetBody()).Get("data.reachable").Bool() {
 		t.Fatalf("GET hub/settings = %d %s", getSet.GetStatus(), getSet.GetBody())
 	}
-	putSet := env.callAdminRoute(1, http.MethodPut, HubSettingsRoutePath, nil, json.RawMessage(remoteSettingsJSON))
-	if putSet.GetStatus() != http.StatusOK || gjson.ParseBytes(putSet.GetBody()).Get("data.settings.utls_profile").Str != "chrome" {
+	hubPersonaJSON := strings.Replace(remoteSettingsJSON, `"client_persona":"cli"`, `"client_persona":"hub"`, 1)
+	hubPersonaJSON = strings.Replace(hubPersonaJSON, `"utls_profile":"chrome"`, `"utls_profile":"randomized"`, 1)
+	hubPersonaJSON = strings.Replace(hubPersonaJSON, `"max_active_sessions":16`, `"max_active_sessions":10000`, 1)
+	hubPersonaJSON = strings.Replace(hubPersonaJSON, `"gzip_request_min_bytes":0`, `"gzip_request_min_bytes":134217728`, 1)
+	putSet := env.callAdminRoute(1, http.MethodPut, HubSettingsRoutePath, nil, json.RawMessage(hubPersonaJSON))
+	if putSet.GetStatus() != http.StatusOK ||
+		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.client_persona").Str != "hub" ||
+		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.utls_profile").Str != "randomized" ||
+		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.max_active_sessions").Int() != 10000 ||
+		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.gzip_request_min_bytes").Int() != 134217728 {
 		t.Fatalf("PUT hub/settings = %d %s", putSet.GetStatus(), putSet.GetBody())
+	}
+	for _, badPayload := range []string{
+		`{"client_persona":"ide"}`,
+		`{"utls_profile":"firefox"}`,
+		`{"session_idle_timeout_sec":30}`,
+		`{"session_recycle_turns":10}`,
+	} {
+		badResp := env.callAdminRoute(1, http.MethodPut, HubSettingsRoutePath, nil, json.RawMessage(badPayload))
+		if badResp.GetStatus() != http.StatusBadRequest {
+			t.Fatalf("PUT hub/settings(%s) status = %d, want 400: %s", badPayload, badResp.GetStatus(), badResp.GetBody())
+		}
 	}
 
 	// 2) Google OAuth start + IDOR check + bare code exchange with proxy ticket
@@ -624,5 +643,104 @@ func TestAuthFlowsRemoteSettingsAndLifecycleEvents(t *testing.T) {
 	})
 	if err != nil || delResp.GetAckedThroughId() != 102 {
 		t.Fatalf("OnEvents deleted = %+v, %v", delResp, err)
+	}
+}
+
+func TestIssueProbeMultiPrefixFallbackAndManualDisableGuard(t *testing.T) {
+	env := newPluginTestEnv(t)
+	ctx := context.Background()
+	env.hubHandler = func(_, path, _ string, _ map[string]string, _ []byte) (int32, []byte) {
+		if path == "/api/v1/account/test" {
+			return http.StatusOK, []byte(`{"data":{"ok":true,"status":"ok","status_code":200,"model":"gemini-2.5-flash","output_text":"OK"}}`)
+		}
+		return http.StatusNotFound, nil
+	}
+
+	// 1) KV has NO issue record (expired/cleared) and no cached summary, while core account is
+	// auto_disabled under ReasonAccountBanned (or any other plugin auto-disable prefix).
+	// Probe ok=true must fall through non-empty prefixes and restore the account to active.
+	for i, reasonPrefix := range []string{
+		subhubclient.ReasonAccountBanned,
+		subhubclient.ReasonAuthRejected,
+		subhubclient.ReasonCredentialRejected,
+		subhubclient.ReasonAccountQuota,
+	} {
+		accID := int64(200 + i)
+		env.putAccount(accID, `{"account_api_key":"agh_ak_fallback","remote_account_id":700}`, "auto_disabled", reasonPrefix+": upstream block")
+		if _, hasIss, _ := env.plg.AccountService().IssueStore().GetIssue(ctx, accID); hasIss {
+			t.Fatalf("precondition failed: account %d should have no KV issue", accID)
+		}
+
+		env.mu.Lock()
+		env.clearCalls = nil
+		env.mu.Unlock()
+
+		resp := env.callAdminRoute(1, http.MethodPost, IssueProbePath, nil, map[string]any{"account_id": accID})
+		if resp.GetStatus() != http.StatusOK {
+			t.Fatalf("probe(%s) status = %d: %s", reasonPrefix, resp.GetStatus(), resp.GetBody())
+		}
+		data := gjson.ParseBytes(resp.GetBody()).Get("data")
+		if !data.Get("restored").Bool() || data.Get("status").Str != "active" {
+			t.Fatalf("probe(%s) failed to restore auto_disabled account without KV issue: %s", reasonPrefix, resp.GetBody())
+		}
+
+		env.mu.Lock()
+		calls := append([]*pluginv1.SetAccountAutomaticStateRequest(nil), env.clearCalls...)
+		env.mu.Unlock()
+
+		if len(calls) < 2 {
+			t.Fatalf("expected primary prefix + fallback call for %q, got %d call(s)", reasonPrefix, len(calls))
+		}
+		seen := map[string]bool{}
+		for _, call := range calls {
+			pfx := call.GetState().GetClearReasonPrefix()
+			if pfx == "" {
+				t.Fatalf("ACTION_CLEAR must never send empty ClearReasonPrefix")
+			}
+			if seen[pfx] {
+				t.Fatalf("duplicate ClearReasonPrefix %q in probe fallback", pfx)
+			}
+			seen[pfx] = true
+		}
+	}
+
+	// 2) Administrator manual "disabled" account (even without KV issue and with ban-like reason string)
+	// must stay "disabled" with restored=false and stop after the primary clear attempt.
+	env.putAccount(250, `{"account_api_key":"agh_ak_manual_250","remote_account_id":750}`, "disabled", subhubclient.ReasonAccountBanned+": admin locked")
+	env.mu.Lock()
+	env.clearCalls = nil
+	env.mu.Unlock()
+
+	manualResp := env.callAdminRoute(1, http.MethodPost, IssueProbePath, nil, map[string]any{"account_id": 250})
+	if manualResp.GetStatus() != http.StatusOK {
+		t.Fatalf("manual disabled probe status = %d: %s", manualResp.GetStatus(), manualResp.GetBody())
+	}
+	manualData := gjson.ParseBytes(manualResp.GetBody()).Get("data")
+	if manualData.Get("restored").Bool() || manualData.Get("status").Str != "disabled" {
+		t.Fatalf("manual disabled account must remain disabled with restored=false: %s", manualResp.GetBody())
+	}
+	env.mu.Lock()
+	manualCallCount := len(env.clearCalls)
+	env.mu.Unlock()
+	if manualCallCount != 1 {
+		t.Fatalf("manual disabled account should not trigger auto_disabled fallback loop, got %d calls", manualCallCount)
+	}
+
+	// 3) An external/non-plugin auto_disabled reason is never cleared because empty prefix is never sent.
+	env.putAccount(260, `{"account_api_key":"agh_ak_ext_260","remote_account_id":760}`, "auto_disabled", "External failure policy: 5xx threshold")
+	env.mu.Lock()
+	env.clearCalls = nil
+	env.mu.Unlock()
+
+	extResp := env.callAdminRoute(1, http.MethodPost, IssueProbePath, nil, map[string]any{"account_id": 260})
+	extData := gjson.ParseBytes(extResp.GetBody()).Get("data")
+	if extData.Get("restored").Bool() || extData.Get("status").Str != "auto_disabled" {
+		t.Fatalf("external auto_disabled reason must not be cleared by non-empty plugin prefixes: %s", extResp.GetBody())
+	}
+	env.mu.Lock()
+	extCalls := len(env.clearCalls)
+	env.mu.Unlock()
+	if extCalls != 5 {
+		t.Fatalf("expected all 5 unique plugin prefixes tried once, got %d", extCalls)
 	}
 }
