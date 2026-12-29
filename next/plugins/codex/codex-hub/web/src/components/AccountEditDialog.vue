@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { updateAccount } from '@/api/hub'
 import type { AutoMode, GptAccount, ThresholdDir, UpdateAccountPayload } from '@/api/types'
+import { usePreferences } from '@/composables/usePreferences'
+import { ACCOUNT_STATUSES, formatAccountLabel, formatStatusMeta } from '@/utils/format'
+import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
 import ClientIdentityFields from './ClientIdentityFields.vue'
 
 const props = defineProps<{
@@ -15,9 +18,24 @@ const emit = defineEmits<{
   (e: 'saved', acc: GptAccount): void
 }>()
 
+const { t } = usePreferences()
+
 type ProxyEditMode = 'keep' | 'replace' | 'clear'
 
 const saving = ref(false)
+const dialogTitle = computed(() =>
+  props.account
+    ? t('accountEdit.titleWithAccount', {
+        id: props.account.id,
+        name: formatAccountLabel(props.account)
+      })
+    : t('accountEdit.titleFallback')
+)
+const autoModeOptions = computed<{ value: AutoMode; label: string }[]>(() => [
+  { value: 'inherit', label: t('common.followGlobal') },
+  { value: 'on', label: t('common.on') },
+  { value: 'off', label: t('common.off') }
+])
 const proxyMode = ref<ProxyEditMode>('keep')
 
 const form = reactive({
@@ -56,7 +74,7 @@ watch(
 async function handleSave() {
   if (!props.account) return
   if (proxyMode.value === 'replace' && !form.proxy_url.trim()) {
-    ElMessage.warning('请输入新的代理地址，或选择清除代理改为直连')
+    ElMessage.warning(t('accountEdit.proxyRequiredWarn'))
     return
   }
 
@@ -84,7 +102,7 @@ async function handleSave() {
   saving.value = true
   try {
     const updated = await updateAccount(props.account.id, payload)
-    ElMessage.success('账号配置已更新')
+    ElMessage.success(t('accountEdit.savedToast'))
     emit('saved', updated)
     emit('update:visible', false)
   } catch {
@@ -98,88 +116,89 @@ async function handleSave() {
 <template>
   <el-dialog
     :model-value="visible"
-    :title="account ? `编辑账号配置 · #${account.id} (${account.email || account.name})` : '编辑账号配置'"
+    :title="dialogTitle"
     width="620px"
     destroy-on-close
     @update:model-value="(v: boolean) => emit('update:visible', v)"
   >
     <el-form label-position="top" :model="form">
       <div class="cxh-two-col">
-        <el-form-item label="账号名称">
-          <el-input v-model="form.name" placeholder="留空默认使用邮箱" clearable />
+        <el-form-item :label="t('accountEdit.nameLabel')">
+          <el-input v-model="form.name" :placeholder="t('accountEdit.namePlaceholder')" clearable />
         </el-form-item>
 
-        <el-form-item label="账号状态">
+        <el-form-item :label="t('accountEdit.statusLabel')">
           <el-select v-model="form.status" style="width: 100%">
-            <el-option label="启用 (active)" value="active" />
-            <el-option label="已禁用 (disabled)" value="disabled" />
-            <el-option label="限流中 (rate_limited)" value="rate_limited" />
-            <el-option label="凭证失效 (auth_expired)" value="auth_expired" />
-            <el-option label="异常 (error)" value="error" />
+            <el-option
+              v-for="status in ACCOUNT_STATUSES"
+              :key="status"
+              :label="formatStatusMeta(status).label"
+              :value="status"
+            />
           </el-select>
         </el-form-item>
       </div>
 
-      <el-form-item label="住宅出口代理 (proxy_url)">
+      <el-form-item :label="t('accountEdit.proxyLabel')">
         <div class="cxh-proxy-edit-box">
           <div class="cxh-current-proxy">
-            当前生效：
-            <code class="cxh-mono">{{ account?.proxy_display || '直连（未配置代理）' }}</code>
+            {{ t('accountEdit.currentProxy') }}
+            <code class="cxh-mono">{{ account?.proxy_display || t('common.directUnset') }}</code>
           </div>
           <el-radio-group v-model="proxyMode" size="small">
-            <el-radio-button value="keep">保持当前代理</el-radio-button>
-            <el-radio-button value="replace">更换代理串</el-radio-button>
-            <el-radio-button value="clear">改为直连</el-radio-button>
+            <el-radio-button value="keep">{{ t('accountEdit.proxyKeep') }}</el-radio-button>
+            <el-radio-button value="replace">{{ t('accountEdit.proxyReplace') }}</el-radio-button>
+            <el-radio-button value="clear">{{ t('accountEdit.proxyClear') }}</el-radio-button>
           </el-radio-group>
           <el-input
             v-if="proxyMode === 'replace'"
             v-model="form.proxy_url"
             class="cxh-mt-8"
-            placeholder="例如 https://user:pass@ip:port 或 socks5://user:pass@ip:port"
+            :placeholder="t('accountEdit.proxyPlaceholder')"
             clearable
           />
         </div>
       </el-form-item>
 
-      <el-form-item label="客户端身份预设 (0.180.0)">
+      <el-form-item :label="t('identity.presetLabel', { version: CODEX_OFFICIAL_VERSION })">
         <ClientIdentityFields
           v-model:originator="form.originator"
           v-model:user-agent="form.user_agent"
-          :allow-inherit="true"
+          inherit-from="global"
         />
       </el-form-item>
 
       <div class="cxh-two-col">
-        <el-form-item label="自动使用官方重置卡">
+        <el-form-item :label="t('settings.autoResetTitle')">
           <el-radio-group v-model="form.auto_reset_mode" size="small">
-            <el-radio-button value="inherit">跟随全局</el-radio-button>
-            <el-radio-button value="on">开启</el-radio-button>
-            <el-radio-button value="off">关闭</el-radio-button>
+            <el-radio-button v-for="opt in autoModeOptions" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </el-radio-button>
           </el-radio-group>
         </el-form-item>
 
-        <el-form-item label="自动使用积分 (Credits)">
+        <el-form-item :label="t('settings.autoCreditsTitle')">
           <el-radio-group v-model="form.auto_credits_mode" size="small">
-            <el-radio-button value="inherit">跟随全局</el-radio-button>
-            <el-radio-button value="on">开启</el-radio-button>
-            <el-radio-button value="off">关闭</el-radio-button>
+            <el-radio-button v-for="opt in autoModeOptions" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </el-radio-button>
           </el-radio-group>
         </el-form-item>
       </div>
 
       <el-form-item
         v-if="form.auto_reset_mode !== 'off'"
-        label="单账号重置卡触发阈值覆盖（可选，留空跟随全局）"
+        :label="t('accountEdit.resetOverrideLabel')"
       >
         <div class="cxh-proxy-edit-box cxh-reset-override-row">
           <el-select
             v-model="form.auto_reset_threshold_dir"
-            placeholder="方向（跟随全局）"
-            style="width: 155px"
+            :placeholder="t('accountEdit.dirFollowPlaceholder')"
+            style="width: 190px"
           >
-            <el-option label="跟随全局方向" value="" />
-            <el-option label="剩余 ≥ (gte)" value="gte" />
-            <el-option label="剩余 ≤ (lte)" value="lte" />
+            <el-option :label="t('accountEdit.dirFollowOption')" value="" />
+            <el-option :label="t('settings.dirGteOption')" value="gte" />
+            <el-option :label="t('settings.dirLteOption')" value="lte" />
           </el-select>
           <el-input-number
             v-model="form.auto_reset_days"
@@ -187,9 +206,10 @@ async function handleSave() {
             :max="7"
             :step="0.5"
             :precision="1"
-            placeholder="跟随全局"
+            :placeholder="t('common.followGlobal')"
+            style="width: 180px"
           />
-          <span class="cxh-override-unit">天 (0 ~ 7)</span>
+          <span class="cxh-override-unit">{{ t('accountEdit.daysUnitRange') }}</span>
           <el-button
             v-if="form.auto_reset_days !== null"
             size="small"
@@ -197,15 +217,15 @@ async function handleSave() {
             type="primary"
             @click="form.auto_reset_days = null"
           >
-            恢复全局天数
+            {{ t('accountEdit.restoreGlobalDays') }}
           </el-button>
         </div>
       </el-form-item>
     </el-form>
 
     <template #footer>
-      <el-button @click="emit('update:visible', false)">取消</el-button>
-      <el-button type="primary" :loading="saving" @click="handleSave">保存配置</el-button>
+      <el-button @click="emit('update:visible', false)">{{ t('common.cancel') }}</el-button>
+      <el-button type="primary" :loading="saving" @click="handleSave">{{ t('common.save') }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -221,13 +241,13 @@ async function handleSave() {
   width: 100%;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--cxh-code-bg);
+  border: 1px solid var(--cxh-code-border);
 }
 
 .cxh-current-proxy {
   font-size: 12px;
-  color: #475569;
+  color: var(--cxh-text-secondary);
   margin-bottom: 8px;
 }
 
@@ -244,6 +264,6 @@ async function handleSave() {
 
 .cxh-override-unit {
   font-size: 12px;
-  color: #64748b;
+  color: var(--cxh-muted);
 }
 </style>

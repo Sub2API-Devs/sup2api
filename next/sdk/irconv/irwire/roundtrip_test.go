@@ -639,3 +639,30 @@ func TestErrorClass(t *testing.T) {
 		require.Equal(t, tc.want, encodeError(&tc.err).GetClass(), name)
 	}
 }
+
+func TestRoundTripAnthropicSpeedFast(t *testing.T) {
+	inSide, ok := canon.Builtin(canon.ProtocolAnthropic)
+	require.True(t, ok)
+	for _, body := range []string{
+		`{"model":"claude-opus-4-6","max_tokens":32,"speed":"fast","messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"claude-opus-4-6","max_tokens":32,"service_tier":"standard_only","speed":"fast","messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"claude-opus-4-6","max_tokens":32,"speed":"fast","service_tier":"auto","messages":[{"role":"user","content":"hi"}]}`,
+	} {
+		parsed, lost, err := inSide.Inbound.Parse(t.Context(), canon.ParseInput{Body: []byte(body)})
+		require.NoError(t, err)
+		require.Empty(t, lost)
+		require.NotNil(t, parsed.Service.Tier)
+		require.Equal(t, "priority", parsed.Service.Tier.Value)
+		require.Empty(t, parsed.Ext)
+
+		w := overWire(t, EncodeRequest(parsed, Envelope{Version: Version}))
+		require.Equal(t, "priority", w.GetService().GetTier())
+		require.Empty(t, w.GetExt())
+
+		decoded, _, err := DecodeRequest(w)
+		require.NoError(t, err)
+		require.NotNil(t, decoded.Service.Tier)
+		require.Equal(t, "priority", decoded.Service.Tier.Value)
+		require.Equal(t, canon.ParamServiceTier, decoded.Service.Tier.Name)
+	}
+}

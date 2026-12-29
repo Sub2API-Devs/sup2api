@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -65,14 +66,14 @@ func (e *Engine) StartDeviceOAuth(ctx context.Context, in OAuthStartInput) (*Dev
 		return nil, &OAuthFlowError{
 			StatusCode: http.StatusBadRequest,
 			Code:       "device_auth_disabled",
-			Message:    "device code login is not enabled for this ChatGPT account or workspace",
+			Message:    "device code login is not enabled for this ChatGPT account or workspace / 该 ChatGPT 账号或工作区未启用设备码登录",
 		}
 	}
 	if status < 200 || status > 299 {
 		return nil, &OAuthFlowError{
 			StatusCode: http.StatusBadGateway,
 			Code:       "upstream_error",
-			Message:    fmt.Sprintf("device code request failed (%s)", RedactRuntimeSecrets(describeOAuthErrorBody(status, body), in.ProxyURL, AccountCredentials{})),
+			Message:    "device code request failed / 向 OpenAI 申请设备码失败: " + RedactRuntimeSecrets(describeOAuthErrorBody(status, body), in.ProxyURL, AccountCredentials{}),
 		}
 	}
 	deviceAuthID := strings.TrimSpace(gjson.GetBytes(body, "device_auth_id").String())
@@ -81,7 +82,7 @@ func (e *Engine) StartDeviceOAuth(ctx context.Context, in OAuthStartInput) (*Dev
 		strings.TrimSpace(gjson.GetBytes(body, "usercode").String()),
 	)
 	if deviceAuthID == "" || userCode == "" || strings.IndexFunc(userCode, unicode.IsControl) >= 0 {
-		return nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "device code response missing valid device_auth_id or user_code"}
+		return nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "the device code response has no valid device_auth_id or user_code / 设备码响应缺少有效的 device_auth_id 或 user_code"}
 	}
 
 	interval := parseDevicePollInterval(gjson.GetBytes(body, "interval"))
@@ -116,7 +117,7 @@ func (e *Engine) StartDeviceOAuth(ctx context.Context, in OAuthStartInput) (*Dev
 func (e *Engine) PollDeviceOAuth(ctx context.Context, in DeviceOAuthPollInput) (*DeviceOAuthPollResult, error) {
 	sessionID := strings.TrimSpace(in.SessionID)
 	if sessionID == "" {
-		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "missing_session_id", Message: "session_id is required"}
+		return nil, &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "missing_session_id", Message: "session_id is required / 缺少 session_id"}
 	}
 	if err := validateOAuthFormStrings(in.InstallationID, in.UserAgent, in.Originator); err != nil {
 		return nil, err
@@ -143,7 +144,7 @@ func (e *Engine) pollDeviceUnderLock(ctx context.Context, sessionID string, in D
 		if found {
 			_ = e.deleteOAuthSession(ctx, account.KVDeviceNamespace, sessionID)
 		}
-		return &DeviceOAuthPollResult{Status: DevicePollExpired, Message: "the device code expired; start again"}, nil
+		return &DeviceOAuthPollResult{Status: DevicePollExpired, Message: "the device code expired; start again / 设备码已过期，请重新开始"}, nil
 	}
 	if sess.LastPollMs > 0 && now.UnixMilli()-sess.LastPollMs < int64(max(sess.Interval-1, 0))*1000 {
 		return &DeviceOAuthPollResult{Status: DevicePollPending, Interval: sess.Interval}, nil
@@ -174,7 +175,7 @@ func (e *Engine) pollDeviceUnderLock(ctx context.Context, sessionID string, in D
 		return &DeviceOAuthPollResult{
 			Status:   DevicePollPending,
 			Interval: sess.Interval,
-			Message:  "cannot reach the OpenAI authorization server, retrying",
+			Message:  "cannot reach the OpenAI authorization server, retrying / 无法连接 OpenAI 授权服务器，正在重试",
 		}, nil
 	}
 	return e.handleDevicePollStatus(ctx, sessionID, &sess, remTTL, meta, status, body)
@@ -200,7 +201,7 @@ func (e *Engine) handleDevicePollStatus(
 		_ = e.deleteOAuthSession(ctx, account.KVDeviceNamespace, sessionID)
 		return &DeviceOAuthPollResult{
 			Status:  DevicePollError,
-			Message: RedactRuntimeSecrets("device code login failed ("+describeOAuthErrorBody(status, body, sess.DeviceAuthID, sess.UserCode)+")", meta.ProxyURL, AccountCredentials{}),
+			Message: RedactRuntimeSecrets("device code login failed / 设备码登录失败: "+describeOAuthErrorBody(status, body, sess.DeviceAuthID, sess.UserCode), meta.ProxyURL, AccountCredentials{}),
 		}, nil
 	}
 
@@ -210,12 +211,17 @@ func (e *Engine) handleDevicePollStatus(
 	if code == "" || verifier == "" {
 		return &DeviceOAuthPollResult{
 			Status:  DevicePollError,
-			Message: "the approval response has no authorization_code or code_verifier",
+			Message: "the approval response has no authorization_code or code_verifier / 授权响应缺少 authorization_code 或 code_verifier",
 		}, nil
 	}
 	payload, err := e.redeemOAuthAuthorizationCode(ctx, TypeDevice, meta, code, verifier, e.ep.Auth+"/deviceauth/callback")
 	if err != nil {
-		return &DeviceOAuthPollResult{Status: DevicePollError, Message: RedactRuntimeSecrets(err.Error(), meta.ProxyURL, AccountCredentials{}, code, verifier)}, nil
+		msg := err.Error()
+		var flowErr *OAuthFlowError
+		if errors.As(err, &flowErr) {
+			msg = flowErr.Message
+		}
+		return &DeviceOAuthPollResult{Status: DevicePollError, Message: RedactRuntimeSecrets(msg, meta.ProxyURL, AccountCredentials{}, code, verifier)}, nil
 	}
 	return &DeviceOAuthPollResult{Status: DevicePollDone, Account: payload}, nil
 }
@@ -231,13 +237,13 @@ func validateOAuthStartInput(in *OAuthStartInput) error {
 
 func validateOAuthFormStrings(instID, userAgent, originator string) error {
 	if instID != "" && !codexprim.IsUUIDv4(instID) {
-		return &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "invalid_installation_id", Message: "installation_id must be a valid UUID v4"}
+		return &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "invalid_installation_id", Message: "installation_id must be a valid UUID v4 / installation_id 必须是有效的 UUID v4"}
 	}
 	if !paramoverride.ValidHeaderValue(userAgent) {
-		return &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "invalid_user_agent", Message: "user_agent must not contain control characters"}
+		return &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "invalid_user_agent", Message: "user_agent must not contain control characters / user_agent 不能包含控制字符"}
 	}
 	if !paramoverride.ValidHeaderValue(originator) {
-		return &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "invalid_originator", Message: "originator must not contain control characters"}
+		return &OAuthFlowError{StatusCode: http.StatusBadRequest, Code: "invalid_originator", Message: "originator must not contain control characters / originator 不能包含控制字符"}
 	}
 	return nil
 }
@@ -256,10 +262,12 @@ func mergeOAuthInputMeta(in OAuthStartInput) OAuthStartInput {
 
 func describeOAuthErrorBody(status int, body []byte, secrets ...string) string {
 	detail := account.OAuthErrorCode(body)
-	if desc := gjson.GetBytes(body, "error_description").String(); desc != "" {
+	desc := cmp.Or(gjson.GetBytes(body, "error_description").String(), gjson.GetBytes(body, "error.message").String())
+	switch {
+	case detail == "":
+		detail = desc
+	case desc != "":
 		detail += ": " + desc
-	} else if msg := gjson.GetBytes(body, "error.message").String(); msg != "" {
-		detail += ": " + msg
 	}
 	detail = account.RedactSecrets(detail, secrets...)
 	if strings.TrimSpace(detail) == "" {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // Direct cxh_ak_... key verification panel extracted from CodexAuthForm.vue.
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { SAlert, SButton, SField, SHint, SInput } from '@sub2api/ui'
 import { errorMessage, useCodexHost, verifyAccountKey, type CodexCredentials } from './host'
 import { isValidHubApiKey } from './settings'
@@ -17,15 +17,17 @@ const emit = defineEmits<{
 const { t } = useCodexHost()
 
 const directApiKey = ref('')
-const keyInputError = ref('')
+const keyInvalid = ref(false)
 const verifyingKey = ref(false)
-const verifyError = ref('')
+// Raw failure: localized where it is shown, so it follows a language switch.
+const verifyError = ref<unknown>(null)
+const verifyErrorText = computed(() => (verifyError.value ? errorMessage(verifyError.value, t('actionFailed')) : ''))
 
 function reset() {
   directApiKey.value = ''
-  keyInputError.value = ''
+  keyInvalid.value = false
   verifyingKey.value = false
-  verifyError.value = ''
+  verifyError.value = null
 }
 
 watch(
@@ -36,17 +38,17 @@ watch(
 )
 
 watch(directApiKey, () => {
-  if (keyInputError.value) keyInputError.value = ''
-  if (verifyError.value) verifyError.value = ''
+  keyInvalid.value = false
+  verifyError.value = null
 })
 
 async function onVerifyKey() {
   const key = directApiKey.value.trim()
-  keyInputError.value = ''
-  verifyError.value = ''
+  keyInvalid.value = false
+  verifyError.value = null
   if (!key) return
   if (!isValidHubApiKey(key)) {
-    keyInputError.value = t('settings.hubApiKeyInvalid')
+    keyInvalid.value = true
     return
   }
   verifyingKey.value = true
@@ -59,7 +61,7 @@ async function onVerifyKey() {
     directApiKey.value = ''
     emit('authorized', res.credentials)
   } catch (e) {
-    verifyError.value = errorMessage(e, t('actionFailed'))
+    verifyError.value = e
     emit('busy', false)
   } finally {
     verifyingKey.value = false
@@ -75,7 +77,7 @@ defineExpose({ reset })
     <SField
       :label="t('auth.accountApiKey')"
       :hint="t('auth.accountApiKeyHint')"
-      :error="keyInputError || undefined"
+      :error="keyInvalid ? t('settings.hubApiKeyInvalid') : undefined"
       size="sm"
     >
       <div class="cx-link-row cx-wrap">
@@ -104,8 +106,8 @@ defineExpose({ reset })
         </SButton>
       </div>
     </SField>
-    <SAlert v-if="verifyError" tone="danger" dense :title="t('auth.verifyFailed')" data-testid="codex-key-error">
-      <span class="cx-break">{{ verifyError }}</span>
+    <SAlert v-if="verifyErrorText" tone="danger" dense :title="t('auth.verifyFailed')" data-testid="codex-key-error">
+      <span class="cx-break">{{ verifyErrorText }}</span>
     </SAlert>
   </div>
 </template>

@@ -11,7 +11,6 @@ export type ClientPresetKey =
 export interface OfficialClientPreset {
   key: Exclude<ClientPresetKey, 'inherit' | 'custom'>
   label: string
-  description: string
   originator: string
   userAgent: string
 }
@@ -23,28 +22,24 @@ export const OFFICIAL_CLIENT_PRESETS: readonly OfficialClientPreset[] = [
   {
     key: 'macos-desktop',
     label: 'MacOS · Desktop',
-    description: 'macOS Sequoia 15.7.1 · Apple Silicon (arm64)',
     originator: 'Codex Desktop',
     userAgent: 'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
   },
   {
     key: 'macos-cli',
     label: 'MacOS · CLI',
-    description: 'macOS Sequoia 15.7.1 · Terminal.app (arm64)',
     originator: 'codex-tui',
     userAgent: 'codex-tui/0.180.0 (Mac OS 15.7.1; arm64) Apple_Terminal/455 (codex-tui; 0.180.0)'
   },
   {
     key: 'windows-desktop',
     label: 'Windows · Desktop',
-    description: 'Windows 11 24H2 · x86_64 (10.0.26100)',
     originator: 'Codex Desktop',
     userAgent: 'Codex Desktop/0.180.0 (Windows 10.0.26100; x86_64) unknown (Codex Desktop; 26.1215.22330)'
   },
   {
     key: 'linux-cli',
     label: 'Linux · CLI',
-    description: 'Ubuntu 24.04 LTS · xterm-256color (x86_64)',
     originator: 'codex-tui',
     userAgent: 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
   }
@@ -56,14 +51,11 @@ export function findOfficialPreset(key: string): OfficialClientPreset | undefine
 
 export function detectClientPreset(
   originator: string | undefined | null,
-  userAgent: string | undefined | null,
-  allowInherit: boolean
+  userAgent: string | undefined | null
 ): ClientPresetKey {
   const orig = (originator ?? '').trim()
   const ua = (userAgent ?? '').trim()
-  if (!orig && !ua) {
-    return allowInherit ? 'inherit' : 'macos-desktop'
-  }
+  if (!orig && !ua) return 'inherit'
   const exact = OFFICIAL_CLIENT_PRESETS.find((p) => p.originator === orig && p.userAgent === ua)
   if (exact) return exact.key
   return 'custom'

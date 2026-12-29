@@ -9,12 +9,10 @@ import {
 } from '@/utils/presets'
 
 describe('constants/presets (Codex 0.180.0 official client identities)', () => {
-  it('pins CODEX_OFFICIAL_VERSION to 0.180.0 and aligns default hub settings with macOS Desktop', () => {
+  it('pins CODEX_OFFICIAL_VERSION to 0.180.0 and leaves the default hub identity unset', () => {
     expect(CODEX_OFFICIAL_VERSION).toBe('0.180.0')
-    const macDesktop = findOfficialPreset('macos-desktop')
-    expect(macDesktop).toBeDefined()
-    expect(DEFAULT_HUB_SETTINGS.originator).toBe(macDesktop?.originator)
-    expect(DEFAULT_HUB_SETTINGS.user_agent).toBe(macDesktop?.userAgent)
+    expect(DEFAULT_HUB_SETTINGS.originator).toBe('')
+    expect(DEFAULT_HUB_SETTINGS.user_agent).toBe('')
   })
 
   it('defines all four 0.180.0 Desktop and CLI presets with matching versioned User-Agents', () => {
@@ -38,16 +36,15 @@ describe('constants/presets (Codex 0.180.0 official client identities)', () => {
   })
 
   it('detects inherit, exact official presets, and custom overrides accurately', () => {
-    expect(detectClientPreset('', '', true)).toBe('inherit')
-    expect(detectClientPreset('', '', false)).toBe('macos-desktop')
+    expect(detectClientPreset('', '')).toBe('inherit')
 
     const winDesktop = findOfficialPreset('windows-desktop')!
-    expect(detectClientPreset(winDesktop.originator, winDesktop.userAgent, true)).toBe('windows-desktop')
+    expect(detectClientPreset(winDesktop.originator, winDesktop.userAgent)).toBe('windows-desktop')
 
     const linuxCli = findOfficialPreset('linux-cli')!
-    expect(detectClientPreset(linuxCli.originator, linuxCli.userAgent, false)).toBe('linux-cli')
+    expect(detectClientPreset(linuxCli.originator, linuxCli.userAgent)).toBe('linux-cli')
 
-    expect(detectClientPreset('codex-tui', 'codex-tui/0.179.0 (Linux; x86_64)', true)).toBe('custom')
+    expect(detectClientPreset('codex-tui', 'codex-tui/0.179.0 (Linux; x86_64)')).toBe('custom')
   })
 
   it('summarizes global inherit, matched official presets, and custom user-agent identities', () => {

@@ -247,12 +247,12 @@ func TestHandleHubTestRouteAndPrivateIPSSRFHint(t *testing.T) {
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 		switch in.GetUrl() {
 		case "https://hub.codex.test/healthz":
-			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"status":"ok"}`)}, nil
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(hubHealthzBody)}, nil
 		case "https://hub.codex.test/api/v1/overview":
 			if in.GetHeaders()["Authorization"] != "Bearer cxh_adm_saved" {
 				return &pluginv1.ExecutionHTTPResponse{Status: 401, Body: []byte(`{"error":{"code":"unauthorized"}}`)}, nil
 			}
-			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"total":5,"active":4}}`)}, nil
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(hubOverviewBody)}, nil
 		case "https://hub.codex.test/api/v1/settings":
 			t.Fatalf("/hub/test must be read-only and never call PUT /api/v1/settings")
 			return nil, nil

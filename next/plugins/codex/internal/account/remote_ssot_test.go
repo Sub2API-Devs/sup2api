@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -657,6 +658,59 @@ func TestRedactSecretsAndHubSyncProxyURLUserinfoScrubbing(t *testing.T) {
 	for _, leak := range []string{"px_user_505", "px_secret_pw_505", "cxh_adm_proxy_redact", "cxh_ak_505_secret"} {
 		if strings.Contains(syncErr.Error(), leak) {
 			t.Fatalf("hub_sync error leaked secret %q: %v", leak, syncErr)
+		}
+	}
+}
+
+// Saving the settings form of a hub that follows the built-in identity must not store the resolved
+// originator / user_agent that GET /api/v1/settings reports as the effective values.
+func TestHubSettingsRoundTripKeepsFollowingDefaultIdentity(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
+	const hubAnswer = `{"data":{
+		"originator":"Codex Desktop","default_originator":"Codex Desktop","configured_originator":"",
+		"user_agent":"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown","configured_user_agent":"",
+		"default_user_agent":"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown","session_pool_size":4}}`
+	var putBody gjson.Result
+	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		if in.GetMethod() == http.MethodPut {
+			putBody = gjson.ParseBytes(in.GetBody())
+		}
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(hubAnswer)}, nil
+	}
+
+	form := map[string]any{}
+	got := h.Do(http.MethodGet, HubSettingsRoutePath, nil, nil)
+	if err := json.Unmarshal([]byte(gjson.GetBytes(got.GetBody(), "data.settings").Raw), &form); err != nil {
+		t.Fatalf("GET /hub/settings = %d %s: %v", got.GetStatus(), got.GetBody(), err)
+	}
+	form["session_pool_size"] = 9
+	if put := h.Do(http.MethodPut, HubSettingsRoutePath, nil, form); put.GetStatus() != http.StatusOK {
+		t.Fatalf("PUT /hub/settings = %d %s", put.GetStatus(), put.GetBody())
+	}
+	for _, k := range []string{"originator", "user_agent"} {
+		if v := putBody.Get(k); !v.Exists() || v.Str != "" {
+			t.Errorf("%s sent to the hub = %s, want an explicit empty string", k, v.Raw)
+		}
+	}
+	if putBody.Get("session_pool_size").Int() != 9 {
+		t.Errorf("body sent to the hub = %s", putBody.Raw)
+	}
+}
+
+// A 200 that is not the hub's settings (a wrong address behind a proxy page) is a failed load: answering
+// reachable with defaults would let the console save them over the real settings.
+func TestHubSettingsRejectsAnswerWithoutSettings(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
+	for _, body := range []string{`<html>welcome</html>`, `{"data":{}}`, `{"status":"ok"}`} {
+		h.fetchFn = func(_ context.Context, _ *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(body)}, nil
+		}
+		var out HubSettingsRouteResponse
+		mustData(t, h.Do(http.MethodGet, HubSettingsRoutePath, nil, nil).GetBody(), &out)
+		if !out.Configured || out.Reachable || out.Settings != nil || !strings.Contains(out.Warning, " / ") {
+			t.Errorf("GET /hub/settings over %s = %+v, want unreachable with a bilingual warning", body, out)
 		}
 	}
 }

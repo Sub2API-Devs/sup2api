@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount as vueMount, type VueWrapper } from '@vue/test-utils'
+import { ref } from 'vue'
 import { ApiError, type PluginHost } from '@sub2api/host'
 import { SECRET_MASK, SSettingsPage, type PluginSettingsForm } from '@sub2api/ui'
 import { cleanup, fakeCore, fakeHost, mountSettings as mount } from '@sub2api/ui/testing'
@@ -32,7 +33,9 @@ function mountSettingsWithHub(opts: {
   granted?: string[]
   remote?: Partial<HubRemoteSettings>
   onGetHub?: () => HubSettingsRouteResponse | Promise<HubSettingsRouteResponse>
+  onPutHub?: () => HubSettingsRouteResponse | undefined
 } = {}) {
+  const locale = ref('en')
   const core = fakeCore('codex', opts.values ?? {}, ['hub_api_key'])
   let hubStored: HubRemoteSettings = pickRemoteSettings({ ...SETTINGS_DEFAULTS, ...(opts.remote ?? {}) })
   const hubGets: number[] = []
@@ -48,12 +51,15 @@ function mountSettingsWithHub(opts: {
     expect(path).toBe('/hub/settings')
     const next = pickRemoteSettings(body as M)
     hubPuts.push(next)
+    const refused = opts.onPutHub?.()
+    if (refused) return refused
     hubStored = { ...next }
     return { configured: true, reachable: true, settings: { ...hubStored } } satisfies HubSettingsRouteResponse
   })
   const postSpy = vi.fn()
 
   const host = fakeHost({ granted: opts.granted ?? ['plugin:manage'], plugin: 'codex', api: core.api })
+  Object.assign(host.i18n, { locale })
   ;(host as unknown as { pluginApi: Record<string, unknown> }).pluginApi = {
     get: getSpy,
     put: putSpy,
@@ -66,9 +72,11 @@ function mountSettingsWithHub(opts: {
     customMounted.push(w)
     await flushPromises()
     const settings = w.findComponent(SSettingsPage).props('settings') as PluginSettingsForm<M>
-    return { w, core, settings, hubGets, hubPuts, getSpy, putSpy, postSpy, hubStored: () => hubStored }
+    return { w, core, settings, hubGets, hubPuts, getSpy, putSpy, postSpy, locale, hubStored: () => hubStored }
   })()
 }
+const remoteLocked = (w: VueWrapper) =>
+  w.get('[data-testid="codex-settings-remote-groups"]').attributes('disabled') !== undefined
 const input = (w: VueWrapper, id: string) => w.get(`[data-testid="codex-settings-${id}"]`)
 const pickIdentityMode = (w: VueWrapper, mode: 'host' | 'preset') =>
   w.get(`[data-testid="codex-settings-ua-mode"] input[value="${mode}"]`).setValue(true)
@@ -88,6 +96,12 @@ describe('CodexSettings', () => {
 
     await input(w, 'hub-base-url').setValue('51.81.184.226:18900')
     await input(w, 'hub-api-key').setValue('cxh_adm_secret_token')
+    // First setup: the remote settings open once the connection is saved and the hub's are loaded.
+    expect(remoteLocked(w)).toBe(true)
+    expect(await settings.save()).toBe(true)
+    expect(hubPuts).toEqual([])
+    expect(remoteLocked(w)).toBe(false)
+    core.puts.length = 0
     await pickIdentityMode(w, 'preset')
     await input(w, 'session-pool-size').setValue('6')
     await input(w, 'session-ttl-minutes').setValue('180')
@@ -107,7 +121,7 @@ describe('CodexSettings', () => {
     expect(core.puts).toEqual([
       {
         hub_base_url: '51.81.184.226:18900',
-        hub_api_key: 'cxh_adm_secret_token'
+        hub_api_key: SECRET_MASK
       }
     ])
     expect(hubPuts).toEqual([
@@ -247,6 +261,200 @@ describe('CodexSettings', () => {
     expect(hubPuts).toHaveLength(0)
     expect(w.find('[data-testid="codex-settings-remote-warning"]').exists()).toBe(false)
     expect(settings.value().session_pool_size).toBe(11)
+  })
+
+  describe('remote settings that were not loaded', () => {
+    const CONNECTED = { hub_base_url: 'http://10.0.0.99:18900', hub_api_key: 'cxh_adm_key' }
+    const OTHER_HUB: Partial<HubRemoteSettings> = { session_pool_size: 33, telemetry_enabled: false }
+    const warning = (w: VueWrapper) => w.get('[data-testid="codex-settings-remote-warning"]').text()
+
+    it.each<[string, () => HubSettingsRouteResponse, string]>([
+      ['reachable: false', () => ({ configured: true, reachable: false, warning: 'cannot reach Codex Hub / 无法连接 Codex Hub: EOF' }), 'cannot reach Codex Hub: EOF'],
+      ['reachable: false without a reason', () => ({ configured: true, reachable: false }), 'settings.remoteUnknownReason'],
+      ['reachable without settings', () => ({ configured: true, reachable: true }), 'settings.remoteUnknownReason'],
+      [
+        'a failed request',
+        () => {
+          throw new TypeError('Failed to fetch')
+        },
+        'Failed to fetch'
+      ]
+    ])('locks them and never sends them after %s', async (_name, onGetHub, reason) => {
+      const { w, settings, core, hubPuts } = await mountSettingsWithHub({ values: CONNECTED, onGetHub })
+      expect(warning(w)).toContain(reason)
+      expect(remoteLocked(w)).toBe(true)
+      expect(w.find('[data-testid="codex-settings-remote-locked"]').text()).toBe('settings.lockedNotLoaded')
+
+      // Even a value that got into the form some other way stays here.
+      settings.set('session_pool_size', 9)
+      await input(w, 'hub-api-key').setValue('cxh_adm_new')
+      expect(await settings.save()).toBe(true)
+      expect(core.stored()).toEqual({ ...CONNECTED, hub_api_key: 'cxh_adm_new' })
+      expect(hubPuts).toEqual([])
+      expect(remoteLocked(w)).toBe(true)
+    })
+
+    it('says the connection is incomplete rather than failed while the key is missing', async () => {
+      const { w } = await mountSettingsWithHub({
+        values: { hub_base_url: 'http://10.0.0.99:18900' },
+        onGetHub: () => ({ configured: false, reachable: false })
+      })
+      expect(w.find('[data-testid="codex-settings-remote-warning"]').exists()).toBe(false)
+      expect(remoteLocked(w)).toBe(true)
+    })
+
+    it('unlocks them once a retry loads them', async () => {
+      let up = false
+      const settingsOfHub = pickRemoteSettings({ ...SETTINGS_DEFAULTS, ...OTHER_HUB })
+      const { w, settings, hubPuts } = await mountSettingsWithHub({
+        values: CONNECTED,
+        onGetHub: () => (up ? { configured: true, reachable: true, settings: settingsOfHub } : { configured: true, reachable: false })
+      })
+      up = true
+      await w.get('[data-testid="codex-settings-remote-retry"]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-testid="codex-settings-remote-warning"]').exists()).toBe(false)
+      expect(remoteLocked(w)).toBe(false)
+
+      await input(w, 'ws-max-connections').setValue('3')
+      expect(await settings.save()).toBe(true)
+      expect(hubPuts).toEqual([{ ...settingsOfHub, ws_max_connections: 3 }])
+    })
+
+    it('does not write the settings of one hub to another when the address changes', async () => {
+      let remote = pickRemoteSettings({ ...SETTINGS_DEFAULTS, session_pool_size: 11 })
+      const { w, settings, core, hubPuts } = await mountSettingsWithHub({
+        values: CONNECTED,
+        onGetHub: () => ({ configured: true, reachable: true, settings: remote })
+      })
+      await input(w, 'ws-max-connections').setValue('3')
+      await input(w, 'hub-base-url').setValue('http://10.0.0.100:18900')
+      expect(remoteLocked(w)).toBe(true)
+      expect(w.get('[data-testid="codex-settings-remote-locked"]').text()).toBe('settings.lockedUrlChanged')
+      await input(w, 'hub-base-url').setValue(CONNECTED.hub_base_url)
+      expect(remoteLocked(w)).toBe(false)
+
+      await input(w, 'hub-base-url').setValue('http://10.0.0.100:18900')
+      remote = pickRemoteSettings({ ...SETTINGS_DEFAULTS, ...OTHER_HUB })
+      expect(await settings.save()).toBe(true)
+      expect(core.stored().hub_base_url).toBe('http://10.0.0.100:18900')
+      expect(hubPuts).toEqual([])
+      expect(pickRemoteSettings(settings.value())).toEqual(remote)
+      expect(remoteLocked(w)).toBe(false)
+    })
+  })
+
+  it.each<[string, () => HubSettingsRouteResponse]>([
+    ['is answered reachable: false', () => ({ configured: true, reachable: false, warning: 'no answer / 没有响应' })],
+    [
+      'fails',
+      () => {
+        throw new ApiError(502, { code: 'hub_unreachable', message: 'no answer / 没有响应' })
+      }
+    ]
+  ])('does not report "saved" when the remote save %s, and keeps the edits', async (_name, onPutHub) => {
+    let refuse = true
+    const { w, settings, core, hubPuts, locale } = await mountSettingsWithHub({
+      values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' },
+      onPutHub: () => (refuse ? onPutHub() : undefined)
+    })
+    await input(w, 'session-pool-size').setValue('6')
+    expect(await settings.save()).toBe(false)
+    await flushPromises()
+    expect(core.puts).toHaveLength(1)
+    expect(settings.dirty.value).toBe(true)
+    expect(settings.value().session_pool_size).toBe(6)
+
+    const alert = () => w.get('[data-testid="codex-settings-remote-save-error"]').text()
+    expect(alert()).toContain('settings.remoteSaveFailedTitle')
+    expect(alert()).toContain('no answer')
+    expect(alert()).not.toContain('没有响应')
+    locale.value = 'zh'
+    await flushPromises()
+    expect(alert()).toContain('没有响应')
+    expect(alert()).not.toContain('no answer')
+
+    refuse = false
+    expect(await settings.save()).toBe(true)
+    expect(hubPuts).toHaveLength(2)
+    expect(w.find('[data-testid="codex-settings-remote-save-error"]').exists()).toBe(false)
+  })
+
+  describe('a failed remote save', () => {
+    const failSave = async () => {
+      let refuse = true
+      const page = await mountSettingsWithHub({
+        values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' },
+        onPutHub: () => (refuse ? { configured: true, reachable: false, warning: 'no answer / 没有响应' } : undefined)
+      })
+      await input(page.w, 'session-pool-size').setValue('6')
+      expect(await page.settings.save()).toBe(false)
+      await flushPromises()
+      const banner = () => page.w.find('[data-testid="codex-settings-remote-save-error"]').exists()
+      expect(banner()).toBe(true)
+      return { ...page, banner, recover: () => (refuse = false) }
+    }
+
+    it('is no longer reported once the edits are discarded', async () => {
+      const { settings, banner } = await failSave()
+      settings.reset()
+      await flushPromises()
+      expect(settings.dirty.value).toBe(false)
+      expect(banner()).toBe(false)
+    })
+
+    it('is no longer reported once the settings are read again', async () => {
+      const { settings, banner } = await failSave()
+      await settings.reload()
+      await flushPromises()
+      expect(settings.value().session_pool_size).toBe(SETTINGS_DEFAULTS.session_pool_size)
+      expect(banner()).toBe(false)
+    })
+
+    it('stays reported while the edits are there, and a retry sends them', async () => {
+      const { w, settings, hubPuts, banner, recover } = await failSave()
+      await input(w, 'turn-pool-size').setValue('7')
+      expect(banner()).toBe(true)
+      expect(settings.dirty.value).toBe(true)
+
+      recover()
+      expect(await settings.save()).toBe(true)
+      expect(hubPuts.at(-1)).toMatchObject({ session_pool_size: 6, turn_pool_size: 7 })
+      await flushPromises()
+      expect(banner()).toBe(false)
+    })
+  })
+
+  it('keeps the result of the connection test in the current language', async () => {
+    const { w, postSpy, locale } = await mountSettingsWithHub({
+      values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' }
+    })
+    postSpy.mockRejectedValue(new ApiError(502, { code: 'hub_unreachable', message: 'no answer / 没有响应' }))
+    await w.get('[data-testid="codex-settings-test-btn"]').trigger('click')
+    await flushPromises()
+    expect(w.text()).toContain('no answer')
+    expect(w.text()).not.toContain('没有响应')
+    locale.value = 'zh'
+    await flushPromises()
+    expect(w.text()).toContain('没有响应')
+    expect(w.text()).not.toContain('no answer')
+  })
+
+  it('shows field errors of the core in one language', async () => {
+    const { w, settings, core, locale } = await mountSettingsWithHub({
+      values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' }
+    })
+    locale.value = 'zh'
+    const refusal = (field: string) =>
+      new ApiError(400, {
+        code: 'invalid_argument',
+        message: 'invalid request / 请求参数不正确',
+        details: { fields: [{ field, code: 'invalid', message: 'bad value / 取值无效' }] }
+      })
+    core.refuse(refusal('hub_base_url'))
+    await input(w, 'hub-api-key').setValue('cxh_adm_2')
+    expect(await settings.save()).toBe(false)
+    expect(settings.error('hub_base_url')).toBe('取值无效')
   })
 
   it('preserves masked hub_api_key when editing other settings and clears it when requested', async () => {

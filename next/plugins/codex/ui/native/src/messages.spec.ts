@@ -11,6 +11,17 @@ describe('messages', () => {
     dynamic: ['tabs.', 'plan.', 'notice.links.', 'oauth.shape.', 'reset.window']
   })
 
+  it('describes client behaviour in terms of sessions, not internals', () => {
+    const internals = [
+      /仿真|模拟|遥测|伪装|官方客户端|telemetry|emulat|simulat|disguis|official (codex )?client/i,
+      /多节点|跨节点|multi-node|across nodes|UUIDv7/i,
+      // Field names; cxh_ak_ and cxh_adm_ are the prefixes of keys users paste.
+      /(?<!\w)(?!cxh_)[a-z]+_[a-z]\w*|turn-metadata/
+    ]
+    const texts = (v: unknown): string[] => (typeof v === 'string' ? [v] : Object.values(v as object).flatMap(texts))
+    for (const lang of [messages.zh, messages.en]) expect(texts(lang).filter((s) => internals.some((r) => r.test(s)))).toEqual([])
+  })
+
   it('names every known plan', () => {
     for (const lang of [messages.zh, messages.en]) expect(KNOWN_PLANS.filter((p) => !(p in lang.plan))).toEqual([])
   })

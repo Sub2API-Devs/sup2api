@@ -2,11 +2,14 @@
 import { computed } from 'vue'
 import { CircleCheck, Connection, DataAnalysis, Warning } from '@element-plus/icons-vue'
 import type { OverviewStats } from '@/api/types'
+import { usePreferences } from '@/composables/usePreferences'
 
 const props = defineProps<{
   stats: OverviewStats
   loading?: boolean
 }>()
+
+const { t } = usePreferences()
 
 const attentionTotal = computed(
   () => props.stats.rate_limited + props.stats.auth_expired + (props.stats.error || 0)
@@ -20,10 +23,10 @@ const attentionTotal = computed(
         <el-icon :size="20"><DataAnalysis /></el-icon>
       </div>
       <div class="cxh-stat-body">
-        <div class="cxh-stat-label">总账号数</div>
+        <div class="cxh-stat-label">{{ t('overview.totalAccounts') }}</div>
         <div class="cxh-stat-value">{{ loading ? '—' : stats.total_accounts }}</div>
         <div class="cxh-stat-sub">
-          已禁用 {{ stats.disabled }} 个
+          {{ t('overview.disabledCount', { count: stats.disabled }) }}
         </div>
       </div>
     </div>
@@ -33,9 +36,9 @@ const attentionTotal = computed(
         <el-icon :size="20"><CircleCheck /></el-icon>
       </div>
       <div class="cxh-stat-body">
-        <div class="cxh-stat-label">正常活跃 (Active)</div>
+        <div class="cxh-stat-label">{{ t('overview.activeAccounts') }}</div>
         <div class="cxh-stat-value is-green-text">{{ loading ? '—' : stats.active }}</div>
-        <div class="cxh-stat-sub">可正常承接 Responses / WS 请求</div>
+        <div class="cxh-stat-sub">{{ t('overview.activeSub') }}</div>
       </div>
     </div>
 
@@ -44,9 +47,9 @@ const attentionTotal = computed(
         <el-icon :size="20"><Connection /></el-icon>
       </div>
       <div class="cxh-stat-body">
-        <div class="cxh-stat-label">遥测驻留在线</div>
+        <div class="cxh-stat-label">{{ t('overview.onlineSessions') }}</div>
         <div class="cxh-stat-value is-blue-text">{{ loading ? '—' : stats.telemetry_online }}</div>
-        <div class="cxh-stat-sub">0.180.0 单客户端会话与遥测活跃</div>
+        <div class="cxh-stat-sub">{{ t('overview.onlineSessionsSub') }}</div>
       </div>
     </div>
 
@@ -55,12 +58,18 @@ const attentionTotal = computed(
         <el-icon :size="20"><Warning /></el-icon>
       </div>
       <div class="cxh-stat-body">
-        <div class="cxh-stat-label">限流或异常</div>
+        <div class="cxh-stat-label">{{ t('overview.attentionAccounts') }}</div>
         <div class="cxh-stat-value" :class="{ 'is-amber-text': attentionTotal > 0 }">
           {{ loading ? '—' : attentionTotal }}
         </div>
         <div class="cxh-stat-sub">
-          限流 {{ stats.rate_limited }} · 凭证失效 {{ stats.auth_expired }} · 异常 {{ stats.error || 0 }}
+          {{
+            t('overview.attentionSub', {
+              rateLimited: stats.rate_limited,
+              authExpired: stats.auth_expired,
+              error: stats.error || 0
+            })
+          }}
         </div>
       </div>
     </div>
@@ -102,23 +111,23 @@ const attentionTotal = computed(
 }
 
 .cxh-stat-icon.is-slate {
-  background: #f1f5f9;
-  color: #475569;
+  background: var(--cxh-stat-slate-bg);
+  color: var(--cxh-stat-slate-fg);
 }
 
 .cxh-stat-icon.is-green {
-  background: #dcfce7;
-  color: #16a34a;
+  background: var(--cxh-stat-green-bg);
+  color: var(--cxh-stat-green-fg);
 }
 
 .cxh-stat-icon.is-blue {
-  background: #dbeafe;
-  color: #2563eb;
+  background: var(--cxh-stat-blue-bg);
+  color: var(--cxh-stat-blue-fg);
 }
 
 .cxh-stat-icon.is-amber {
-  background: #fef3c7;
-  color: #d97706;
+  background: var(--cxh-stat-amber-bg);
+  color: var(--cxh-stat-amber-fg);
 }
 
 .cxh-stat-body {
@@ -140,20 +149,20 @@ const attentionTotal = computed(
 }
 
 .is-green-text {
-  color: #15803d;
+  color: var(--cxh-stat-green-fg);
 }
 
 .is-blue-text {
-  color: #1d4ed8;
+  color: var(--cxh-stat-blue-fg);
 }
 
 .is-amber-text {
-  color: #b45309;
+  color: var(--cxh-stat-amber-fg);
 }
 
 .cxh-stat-sub {
   margin-top: 4px;
   font-size: 11.5px;
-  color: #94a3b8;
+  color: var(--cxh-muted);
 }
 </style>

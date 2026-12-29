@@ -70,6 +70,7 @@ type mockOpenAIUpstream struct {
 	wsOverride        atomic.Pointer[http.HandlerFunc]
 	oauthOverride     atomic.Pointer[http.HandlerFunc]
 	usageOverride     atomic.Pointer[http.HandlerFunc]
+	deviceOverride    atomic.Pointer[http.HandlerFunc]
 	usagePlanOverride atomic.Value
 }
 
@@ -238,6 +239,10 @@ func (m *mockOpenAIUpstream) handleOAuthToken(w http.ResponseWriter, r *http.Req
 func (m *mockOpenAIUpstream) handleDeviceUserCode(w http.ResponseWriter, r *http.Request) {
 	body, _ := readUpstreamBody(r)
 	m.recordRequest(r, body)
+	if h := m.deviceOverride.Load(); h != nil {
+		(*h)(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write([]byte(`{"device_auth_id":"dev_auth_1","user_code":"ABCD-EFGH","interval":1}`))
 }
@@ -245,6 +250,10 @@ func (m *mockOpenAIUpstream) handleDeviceUserCode(w http.ResponseWriter, r *http
 func (m *mockOpenAIUpstream) handleDeviceTokenPoll(w http.ResponseWriter, r *http.Request) {
 	body, _ := readUpstreamBody(r)
 	m.recordRequest(r, body)
+	if h := m.deviceOverride.Load(); h != nil {
+		(*h)(w, r)
+		return
+	}
 	if m.devicePolls.Add(1) == 1 {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"error":"authorization_pending"}`))

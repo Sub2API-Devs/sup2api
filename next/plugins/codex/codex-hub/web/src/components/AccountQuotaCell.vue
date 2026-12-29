@@ -1,10 +1,25 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { GptAccount } from '@/api/types'
+import { usePreferences } from '@/composables/usePreferences'
 import { formatResetCountdown, quotaColor } from '@/utils/format'
 
-defineProps<{
+const props = defineProps<{
   account: GptAccount
 }>()
+
+const { t } = usePreferences()
+
+const quotaWindows = computed(() => [
+  { label: '5h', percent: props.account.quota_5h_percent, resetAt: props.account.quota_5h_reset_at },
+  { label: '7d', percent: props.account.quota_7d_percent, resetAt: props.account.quota_7d_reset_at }
+])
+
+const creditsValue = computed(() =>
+  props.account.credits_unlimited
+    ? t('accounts.creditsUnlimited')
+    : props.account.credits_balance || t('accounts.creditsAvailable')
+)
 
 function clampPct(v: number | null): number {
   if (v === null || !Number.isFinite(v)) return 0
@@ -14,38 +29,23 @@ function clampPct(v: number | null): number {
 
 <template>
   <div class="cxh-quota-stack">
-    <div class="cxh-quota-row">
-      <span class="cxh-quota-lbl">5h</span>
+    <div v-for="win in quotaWindows" :key="win.label" class="cxh-quota-row">
+      <span class="cxh-quota-lbl">{{ win.label }}</span>
       <el-progress
         class="cxh-quota-bar"
-        :percentage="clampPct(account.quota_5h_percent)"
+        :percentage="clampPct(win.percent)"
         :stroke-width="7"
         :show-text="false"
-        :color="quotaColor(account.quota_5h_percent)"
+        :color="quotaColor(win.percent)"
       />
       <span class="cxh-quota-pct cxh-mono">
-        {{ account.quota_5h_percent === null ? '—' : `${clampPct(account.quota_5h_percent)}%` }}
+        {{ win.percent === null ? '—' : `${clampPct(win.percent)}%` }}
       </span>
-      <span class="cxh-quota-rst">{{ formatResetCountdown(account.quota_5h_reset_at) }}</span>
-    </div>
-
-    <div class="cxh-quota-row">
-      <span class="cxh-quota-lbl">7d</span>
-      <el-progress
-        class="cxh-quota-bar"
-        :percentage="clampPct(account.quota_7d_percent)"
-        :stroke-width="7"
-        :show-text="false"
-        :color="quotaColor(account.quota_7d_percent)"
-      />
-      <span class="cxh-quota-pct cxh-mono">
-        {{ account.quota_7d_percent === null ? '—' : `${clampPct(account.quota_7d_percent)}%` }}
-      </span>
-      <span class="cxh-quota-rst">{{ formatResetCountdown(account.quota_7d_reset_at) }}</span>
+      <span class="cxh-quota-rst">{{ formatResetCountdown(win.resetAt) }}</span>
     </div>
 
     <div v-if="account.credits_unlimited || account.credits_has_credits" class="cxh-credits-chip">
-      积分: {{ account.credits_unlimited ? '无限' : account.credits_balance || '可用' }}
+      {{ t('accounts.creditsLabel', { value: creditsValue }) }}
     </div>
   </div>
 </template>
@@ -66,31 +66,32 @@ function clampPct(v: number | null): number {
 
 .cxh-quota-lbl {
   width: 18px;
-  color: #64748b;
+  color: var(--cxh-muted);
   font-weight: 600;
 }
 
 .cxh-quota-bar {
   flex: 1;
-  min-width: 56px;
+  min-width: 30px;
 }
 
 .cxh-quota-pct {
-  width: 34px;
+  width: 31px;
   text-align: right;
-  color: #1e293b;
+  color: var(--cxh-text);
 }
 
 .cxh-quota-rst {
-  width: 52px;
-  color: #94a3b8;
+  min-width: 44px;
+  white-space: nowrap;
+  color: var(--cxh-muted);
   text-align: right;
   font-size: 11px;
 }
 
 .cxh-credits-chip {
   font-size: 11px;
-  color: #0284c7;
+  color: var(--cxh-accent-text);
   font-weight: 500;
 }
 </style>

@@ -199,6 +199,15 @@ func extractHubError(body []byte) (code, message string) {
 	return strings.TrimSpace(root.Get("code").Str), strings.TrimSpace(root.Get("message").Str)
 }
 
+// hubFailureText is what a failed answer says: its error message, else the start of
+// its body. Pages split messages at " / ", so the JSON around one must not get in.
+func hubFailureText(body []byte, secrets ...string) string {
+	if _, msg := extractHubError(body); msg != "" {
+		return RedactSecrets(msg, secrets...)
+	}
+	return snippetText(string(body), secrets...)
+}
+
 func mapHubHTTPFailure(r *pluginv1.ExecutionHTTPResponse, err error, secrets ...string) *pluginv1.HTTPResponse {
 	if err != nil {
 		msg := RedactSecrets(status.Convert(err).Message(), secrets...)

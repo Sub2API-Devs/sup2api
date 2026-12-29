@@ -211,38 +211,38 @@ func ValidateAndMaskProxyURL(raw string) (normalized, masked string, err error) 
 	}
 	u, parseErr := url.Parse(trimmed)
 	if parseErr != nil || u.Opaque != "" {
-		return "", "", errors.New("invalid proxy URL: malformed")
+		return "", "", errors.New("invalid proxy URL: malformed / 代理地址无效：格式错误")
 	}
 
 	scheme := strings.ToLower(u.Scheme)
 	switch scheme {
 	case "http", "https", "socks5", "socks5h":
 	default:
-		return "", "", errors.New("invalid proxy URL: scheme must be http, https, socks5, or socks5h")
+		return "", "", errors.New("invalid proxy URL: scheme must be http, https, socks5, or socks5h / 代理地址无效：协议必须是 http、https、socks5 或 socks5h")
 	}
 
 	host := strings.ToLower(u.Hostname())
 	if host == "" || len(host) > 255 || strings.ContainsAny(host, "/?#@ \t") {
-		return "", "", errors.New("invalid proxy URL: missing or invalid host")
+		return "", "", errors.New("invalid proxy URL: missing or invalid host / 代理地址无效：主机名缺失或无效")
 	}
 
 	portStr := u.Port()
 	if portStr == "" {
-		return "", "", errors.New("invalid proxy URL: missing port")
+		return "", "", errors.New("invalid proxy URL: missing port / 代理地址无效：缺少端口")
 	}
 	port, convErr := strconv.Atoi(portStr)
 	if convErr != nil || port < 1 || port > 65535 {
-		return "", "", errors.New("invalid proxy URL: port must be 1-65535")
+		return "", "", errors.New("invalid proxy URL: port must be 1-65535 / 代理地址无效：端口必须在 1 到 65535 之间")
 	}
 
 	if (u.Path != "" && u.Path != "/") || (u.RawPath != "" && u.RawPath != "/") {
-		return "", "", errors.New("invalid proxy URL: path is not allowed")
+		return "", "", errors.New("invalid proxy URL: path is not allowed / 代理地址无效：不能包含路径")
 	}
 	if u.RawQuery != "" || u.ForceQuery {
-		return "", "", errors.New("invalid proxy URL: query is not allowed")
+		return "", "", errors.New("invalid proxy URL: query is not allowed / 代理地址无效：不能包含查询参数")
 	}
 	if u.Fragment != "" || u.RawFragment != "" {
-		return "", "", errors.New("invalid proxy URL: fragment is not allowed")
+		return "", "", errors.New("invalid proxy URL: fragment is not allowed / 代理地址无效：不能包含 # 片段")
 	}
 
 	hostPort := net.JoinHostPort(host, strconv.Itoa(port))
@@ -256,7 +256,7 @@ func ValidateAndMaskProxyURL(raw string) (normalized, masked string, err error) 
 		username := u.User.Username()
 		password, hasPass := u.User.Password()
 		if len(username) > 255 || len(password) > 1024 {
-			return "", "", errors.New("invalid proxy URL: credentials too long")
+			return "", "", errors.New("invalid proxy URL: credentials too long / 代理地址无效：用户名或密码过长")
 		}
 		if hasPass {
 			normURL.User = url.UserPassword(username, password)

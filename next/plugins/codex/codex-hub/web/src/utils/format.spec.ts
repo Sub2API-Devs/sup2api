@@ -85,10 +85,10 @@ describe('utils/format', () => {
     expect(formatSubscriptionExpiry('2026-12-20T00:00:00Z').text).toContain('待续期核验')
     expect(formatSubscriptionExpiry(null)).toEqual({ text: '', tone: 'none' })
 
-    expect(quotaColor(42)).toBe('#10b981')
-    expect(quotaColor(80)).toBe('#f59e0b')
-    expect(quotaColor(95)).toBe('#ef4444')
-    expect(quotaColor(null)).toBe('#10b981')
+    expect(quotaColor(42)).toBe('var(--cxh-quota-ok)')
+    expect(quotaColor(80)).toBe('var(--cxh-quota-warn)')
+    expect(quotaColor(95)).toBe('var(--cxh-quota-danger)')
+    expect(quotaColor(null)).toBe('var(--cxh-quota-ok)')
   })
 
   it('masks account/admin API keys and validates OAuth callbacks & auth.json payloads', () => {

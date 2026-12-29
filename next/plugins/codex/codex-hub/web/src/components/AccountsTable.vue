@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ArrowDown, CopyDocument, Key, RefreshRight } from '@element-plus/icons-vue'
+import { ArrowDown, CopyDocument, RefreshRight } from '@element-plus/icons-vue'
 import type { GptAccount } from '@/api/types'
+import { localizeBilingualMessage, usePreferences } from '@/composables/usePreferences'
 import {
   copyToClipboard,
   formatAuthType,
@@ -18,6 +19,8 @@ defineProps<{
   loading?: boolean
   busyMap: Record<string, boolean>
   readonly?: boolean
+  /** The rows are the result of a search or filter. */
+  filtered?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -31,13 +34,18 @@ const emit = defineEmits<{
   (e: 'delete', row: GptAccount): void
 }>()
 
+const { t } = usePreferences()
+
 const asAcc = (row: unknown): GptAccount => row as GptAccount
+
+const accountName = (acc: GptAccount): string => acc.name || acc.email || t('common.unnamedAccount')
+const accountContact = (acc: GptAccount): string => acc.email || acc.chatgpt_account_id
 
 function statusTooltip(row: unknown): string {
   const acc = asAcc(row)
   const parts: string[] = []
-  if (acc.status_reason) parts.push(`原因: ${acc.status_reason}`)
-  if (acc.last_error) parts.push(`最近错误: ${acc.last_error}`)
+  if (acc.status_reason) parts.push(t('accounts.reasonPrefix', { reason: localizeBilingualMessage(acc.status_reason) }))
+  if (acc.last_error) parts.push(t('accounts.lastErrorPrefix', { error: localizeBilingualMessage(acc.last_error) }))
   return parts.join('\n')
 }
 
@@ -57,22 +65,24 @@ function handleMoreCommand(cmd: string, row: unknown) {
     row-key="id"
     stripe
     class="cxh-accounts-table"
-    empty-text="暂无 GPT 账号，点击右上角「+ 新建 / 授权账号」接入"
+    :empty-text="filtered ? t('accounts.emptyFilteredText') : t('accounts.emptyText')"
   >
-    <el-table-column label="账号 / 邮箱" min-width="215">
+    <el-table-column :label="t('accounts.colAccount')" min-width="150">
       <template #default="{ row }">
         <div class="cxh-cell-main">
           <span class="cxh-id-tag cxh-mono">#{{ asAcc(row).id }}</span>
-          <span class="cxh-acc-name">{{ asAcc(row).name || asAcc(row).email || '未命名账号' }}</span>
+          <span class="cxh-acc-name cxh-ellipsis" :title="accountName(asAcc(row))">{{ accountName(asAcc(row)) }}</span>
           <el-tag size="small" :type="formatAuthType(asAcc(row).auth_type).type" effect="plain">
             {{ formatAuthType(asAcc(row).auth_type).label }}
           </el-tag>
         </div>
-        <div class="cxh-cell-sub cxh-mono">{{ asAcc(row).email || asAcc(row).chatgpt_account_id || '—' }}</div>
+        <div class="cxh-cell-sub cxh-mono cxh-ellipsis" :title="accountContact(asAcc(row))">
+          {{ accountContact(asAcc(row)) || '—' }}
+        </div>
       </template>
     </el-table-column>
 
-    <el-table-column label="订阅套餐" min-width="155">
+    <el-table-column :label="t('accounts.colPlan')" min-width="122">
       <template #default="{ row }">
         <div class="cxh-cell-main">
           <el-tag size="small" :type="planTagType(asAcc(row).plan_type)" effect="light">
@@ -83,7 +93,7 @@ function handleMoreCommand(cmd: string, row: unknown) {
             :type="asAcc(row).reset_credits_available > 0 ? 'success' : 'info'"
             effect="plain"
           >
-            重置卡 x{{ asAcc(row).reset_credits_available }}
+            {{ t('accounts.resetCardCount', { count: asAcc(row).reset_credits_available }) }}
           </el-tag>
         </div>
         <div
@@ -96,55 +106,35 @@ function handleMoreCommand(cmd: string, row: unknown) {
       </template>
     </el-table-column>
 
-    <el-table-column label="状态与遥测" min-width="165">
+    <el-table-column :label="t('accounts.colStatusSession')" min-width="142">
       <template #default="{ row }">
         <div class="cxh-cell-main">
-          <el-tooltip :disabled="!statusTooltip(row)" :content="statusTooltip(row)" placement="top">
+          <el-tooltip :disabled="!statusTooltip(row)" :content="statusTooltip(row)" placement="top" popper-class="cxh-tooltip">
             <el-tag size="small" :type="formatStatusMeta(asAcc(row).status).type">
               {{ formatStatusMeta(asAcc(row).status).label }}
             </el-tag>
           </el-tooltip>
         </div>
-        <div class="cxh-telemetry-line">
+        <div class="cxh-session-line">
           <span class="cxh-dot" :class="asAcc(row).telemetry_online ? 'is-online' : 'is-idle'" />
-          <span v-if="asAcc(row).telemetry_online" class="cxh-telemetry-online">
-            遥测在线 · 会话 {{ asAcc(row).telemetry_sessions }}
+          <span v-if="asAcc(row).telemetry_online" class="cxh-session-online">
+            {{ t('accounts.sessionOnlineCount', { count: asAcc(row).telemetry_sessions }) }}
           </span>
-          <span v-else class="cxh-muted-text">空闲休眠</span>
+          <span v-else class="cxh-muted-text">{{ t('accounts.sessionIdle') }}</span>
         </div>
       </template>
     </el-table-column>
 
-    <el-table-column label="配额窗口 (5h / 7d)" min-width="215">
+    <el-table-column :label="t('accounts.colQuota')" min-width="150">
       <template #default="{ row }">
         <AccountQuotaCell :account="asAcc(row)" />
       </template>
     </el-table-column>
 
-    <el-table-column label="出口代理与客户端身份" min-width="195">
-      <template #default="{ row }">
-        <div class="cxh-cell-main">
-          <span v-if="asAcc(row).proxy_display" class="cxh-proxy-badge cxh-mono">
-            {{ asAcc(row).proxy_display }}
-          </span>
-          <el-tag v-else size="small" type="info" effect="plain">直连</el-tag>
-        </div>
-        <el-tooltip
-          :content="summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).detail"
-          placement="top"
-        >
-          <div class="cxh-cell-sub cxh-ellipsis">
-            {{ summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).badge }}
-          </div>
-        </el-tooltip>
-      </template>
-    </el-table-column>
-
-    <el-table-column label="单账号 API Key" min-width="205">
+    <el-table-column :label="t('accounts.colAccountKey')" min-width="160">
       <template #default="{ row }">
         <div class="cxh-ak-code cxh-mono">
-          <el-icon><Key /></el-icon>
-          <span>{{ maskApiKey(asAcc(row).account_api_key, asAcc(row).account_api_key_prefix) }}</span>
+          {{ maskApiKey(asAcc(row).account_api_key, asAcc(row).account_api_key_prefix) }}
         </div>
         <div class="cxh-ak-actions">
           <el-button
@@ -153,9 +143,9 @@ function handleMoreCommand(cmd: string, row: unknown) {
             link
             :icon="CopyDocument"
             :disabled="!asAcc(row).account_api_key"
-            @click="copyToClipboard(asAcc(row).account_api_key, `账号 #${asAcc(row).id} 单号 Key`)"
+            @click="copyToClipboard(asAcc(row).account_api_key, t('accounts.copyAccountKeyLabel', { id: asAcc(row).id }))"
           >
-            复制 Key
+            {{ t('accounts.copyKeyBtn') }}
           </el-button>
           <el-button
             size="small"
@@ -166,13 +156,38 @@ function handleMoreCommand(cmd: string, row: unknown) {
             :loading="busyMap[`rotate:${asAcc(row).id}`]"
             @click="emit('rotate-key', asAcc(row))"
           >
-            轮换
+            {{ t('accounts.rotateBtn') }}
           </el-button>
         </div>
       </template>
     </el-table-column>
 
-    <el-table-column label="操作" width="250" fixed="right">
+    <el-table-column :label="t('accounts.colProxyIdentity')" min-width="111">
+      <template #default="{ row }">
+        <div class="cxh-cell-main">
+          <el-tooltip
+            v-if="asAcc(row).proxy_display"
+            :content="asAcc(row).proxy_display"
+            placement="top"
+            popper-class="cxh-tooltip"
+          >
+            <span class="cxh-proxy-badge cxh-mono cxh-ellipsis">{{ asAcc(row).proxy_display }}</span>
+          </el-tooltip>
+          <el-tag v-else size="small" type="info" effect="plain">{{ t('common.direct') }}</el-tag>
+        </div>
+        <el-tooltip
+          :content="summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).detail"
+          placement="top"
+          popper-class="cxh-tooltip"
+        >
+          <div class="cxh-cell-sub cxh-ellipsis">
+            {{ summarizeClientIdentity(asAcc(row).originator, asAcc(row).user_agent).badge }}
+          </div>
+        </el-tooltip>
+      </template>
+    </el-table-column>
+
+    <el-table-column :label="t('accounts.colActions')" width="112" fixed="right">
       <template #default="{ row }">
         <div class="cxh-row-ops">
           <el-button
@@ -182,7 +197,7 @@ function handleMoreCommand(cmd: string, row: unknown) {
             :disabled="readonly"
             @click="emit('test-model', asAcc(row))"
           >
-            测模型
+            {{ t('accounts.testModelBtn') }}
           </el-button>
           <el-button
             size="small"
@@ -192,15 +207,15 @@ function handleMoreCommand(cmd: string, row: unknown) {
             :loading="busyMap[`usage:${asAcc(row).id}`]"
             @click="emit('refresh-usage', asAcc(row))"
           >
-            查配额
+            {{ t('accounts.refreshUsageBtn') }}
           </el-button>
           <el-button size="small" link type="primary" :disabled="readonly" @click="emit('reauth', asAcc(row))">
-            重新授权
+            {{ t('accounts.reauthBtn') }}
           </el-button>
 
           <el-dropdown trigger="click" :disabled="readonly" @command="(cmd: string) => handleMoreCommand(cmd, row)">
             <el-button size="small" link type="info" :disabled="readonly" :loading="busyMap[`test:${asAcc(row).id}`]">
-              更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+              {{ t('common.more') }}<el-icon class="el-icon--right"><ArrowDown /></el-icon>
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
@@ -208,14 +223,14 @@ function handleMoreCommand(cmd: string, row: unknown) {
                   command="quick-test"
                   :disabled="readonly || busyMap[`test:${asAcc(row).id}`]"
                 >
-                  快速测活
+                  {{ t('accounts.quickTestCmd') }}
                 </el-dropdown-item>
                 <el-dropdown-item command="reset" :disabled="readonly">
-                  使用重置卡 ({{ asAcc(row).reset_credits_available }})
+                  {{ t('accounts.useResetCmd', { count: asAcc(row).reset_credits_available }) }}
                 </el-dropdown-item>
-                <el-dropdown-item command="edit" :disabled="readonly">编辑配置</el-dropdown-item>
+                <el-dropdown-item command="edit" :disabled="readonly">{{ t('accounts.editCmd') }}</el-dropdown-item>
                 <el-dropdown-item command="delete" divided class="cxh-danger-item" :disabled="readonly">
-                  删除账号
+                  {{ t('accounts.deleteCmd') }}
                 </el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -228,27 +243,30 @@ function handleMoreCommand(cmd: string, row: unknown) {
 
 <style scoped>
 .cxh-accounts-table { width: 100%; }
+.cxh-accounts-table :deep(.cell) { padding: 0 6px; }
 .cxh-cell-main { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.cxh-id-tag { font-size: 12px; color: #64748b; }
-.cxh-acc-name { font-weight: 600; color: #0f172a; font-size: 13.5px; }
-.cxh-cell-sub { margin-top: 4px; font-size: 12px; color: #64748b; }
-.cxh-cell-sub.is-warn { color: #d97706; }
-.cxh-ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; }
-.cxh-telemetry-line { margin-top: 5px; display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.cxh-id-tag { font-size: 12px; color: var(--cxh-muted); }
+.cxh-acc-name { max-width: 100%; font-weight: 600; color: var(--cxh-text); font-size: 13.5px; }
+.cxh-cell-sub { margin-top: 4px; font-size: 12px; color: var(--cxh-muted); }
+.cxh-cell-sub.is-warn { color: var(--cxh-warn-text); }
+.cxh-session-line { margin-top: 5px; white-space: nowrap; display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .cxh-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-.cxh-dot.is-online { background: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
-.cxh-dot.is-idle { background: #cbd5e1; }
-.cxh-telemetry-online { color: #15803d; font-weight: 500; }
+.cxh-dot.is-online { background: var(--cxh-dot-online); box-shadow: 0 0 0 3px var(--cxh-dot-online-ring); }
+.cxh-dot.is-idle { background: var(--cxh-subtle); }
+.cxh-session-online { color: var(--cxh-success-text); font-weight: 500; }
 .cxh-proxy-badge {
+  max-width: 100%;
   font-size: 12px;
   padding: 1px 6px;
   border-radius: 4px;
-  background: #f1f5f9;
-  color: #334155;
-  border: 1px solid #e2e8f0;
+  background: var(--cxh-surface-muted);
+  color: var(--cxh-text-secondary);
+  border: 1px solid var(--cxh-border);
 }
-.cxh-ak-code { display: flex; align-items: center; gap: 5px; font-size: 12px; color: #334155; }
+.cxh-ak-code { font-size: 11.5px; white-space: nowrap; color: var(--cxh-text-secondary); }
 .cxh-ak-actions { margin-top: 3px; display: flex; align-items: center; gap: 8px; }
-.cxh-row-ops { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
-:deep(.cxh-danger-item) { color: #dc2626 !important; }
+.cxh-row-ops { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; }
+.cxh-row-ops .el-button + .el-button,
+.cxh-ak-actions .el-button + .el-button { margin-left: 0; }
+:deep(.cxh-danger-item) { color: var(--cxh-danger-text) !important; }
 </style>

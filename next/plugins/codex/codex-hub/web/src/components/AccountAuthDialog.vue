@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import type { AuthCommonFields, AuthCompleteResult, GptAccount } from '@/api/types'
+import { usePreferences } from '@/composables/usePreferences'
+import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
 import ClientIdentityFields from './ClientIdentityFields.vue'
 import AccountKeyResultBox from './AccountKeyResultBox.vue'
 import AuthOAuthTab from './auth/AuthOAuthTab.vue'
@@ -16,6 +18,8 @@ const emit = defineEmits<{
   (e: 'update:visible', val: boolean): void
   (e: 'completed', res: AuthCompleteResult): void
 }>()
+
+const { t } = usePreferences()
 
 type AuthTabKey = 'oauth' | 'device' | 'import'
 
@@ -35,9 +39,9 @@ const isReauth = computed(() => Boolean(props.reauthAccount))
 const dialogTitle = computed(() => {
   if (props.reauthAccount) {
     const label = props.reauthAccount.email || props.reauthAccount.name || `#${props.reauthAccount.id}`
-    return `重新授权账号 · ${label}（单号 Key 保持不变）`
+    return t('authDialog.reauthTitle', { name: label })
   }
-  return '新建 / 授权 GPT 账号'
+  return t('authDialog.createTitle')
 })
 
 const commonFields = computed<AuthCommonFields>(() => {
@@ -47,7 +51,10 @@ const commonFields = computed<AuthCommonFields>(() => {
   }
   if (form.name.trim()) fields.name = form.name.trim()
   if (form.proxy_url.trim()) fields.proxy_url = form.proxy_url.trim()
-  if (props.reauthAccount) fields.account_id = props.reauthAccount.id
+  if (props.reauthAccount) {
+    fields.account_id = props.reauthAccount.id
+    if (!fields.originator && !fields.user_agent) fields.clear_client_identity = true
+  }
   return fields
 })
 
@@ -110,28 +117,28 @@ function handleAddAnother() {
     <div v-else :key="flowResetNonce">
       <el-form label-position="top" :model="form" class="cxh-auth-common-form">
         <div class="cxh-two-col">
-          <el-form-item label="账号名称（可选，默认取邮箱）">
-            <el-input v-model="form.name" placeholder="例如 us-pro-01" clearable />
+          <el-form-item :label="t('authDialog.nameLabel')">
+            <el-input v-model="form.name" :placeholder="t('authDialog.namePlaceholder')" clearable />
           </el-form-item>
 
-          <el-form-item label="专属住宅代理串 (proxy_url)">
+          <el-form-item :label="t('authDialog.proxyLabel')">
             <el-input
               v-model="form.proxy_url"
               :placeholder="
                 reauthAccount?.proxy_display
-                  ? `留空沿用当前代理 (${reauthAccount.proxy_display})`
-                  : 'https://user:pass@ip:port 或 socks5://...'
+                  ? t('authDialog.proxyKeepPlaceholder', { proxy: reauthAccount.proxy_display })
+                  : t('authDialog.proxyPlaceholder')
               "
               clearable
             />
           </el-form-item>
         </div>
 
-        <el-form-item label="客户端身份预设 (0.180.0)">
+        <el-form-item :label="t('identity.presetLabel', { version: CODEX_OFFICIAL_VERSION })">
           <ClientIdentityFields
             v-model:originator="form.originator"
             v-model:user-agent="form.user_agent"
-            :allow-inherit="true"
+            inherit-from="global"
           />
         </el-form-item>
       </el-form>
@@ -139,19 +146,19 @@ function handleAddAnother() {
       <el-divider class="cxh-auth-divider" />
 
       <el-tabs v-model="activeTab" type="card">
-        <el-tab-pane label="OAuth 浏览器授权" name="oauth">
+        <el-tab-pane :label="t('authDialog.tabOAuth')" name="oauth">
           <AuthOAuthTab :common-fields="commonFields" @completed="handleAuthCompleted" />
         </el-tab-pane>
 
-        <el-tab-pane label="设备码授权" name="device">
+        <el-tab-pane :label="t('authDialog.tabDevice')" name="device">
           <AuthDeviceTab
             :common-fields="commonFields"
-            :active="visible && activeTab === 'device'"
+            :active="visible"
             @completed="handleAuthCompleted"
           />
         </el-tab-pane>
 
-        <el-tab-pane label="导入 Token" name="import">
+        <el-tab-pane :label="t('authDialog.tabImport')" name="import">
           <AuthImportTab :common-fields="commonFields" @completed="handleAuthCompleted" />
         </el-tab-pane>
       </el-tabs>
@@ -159,11 +166,11 @@ function handleAddAnother() {
 
     <template #footer>
       <template v-if="completedResult">
-        <el-button v-if="!isReauth" @click="handleAddAnother">继续添加下一个账号</el-button>
-        <el-button type="primary" @click="emit('update:visible', false)">完成并关闭</el-button>
+        <el-button v-if="!isReauth" @click="handleAddAnother">{{ t('authDialog.addAnotherBtn') }}</el-button>
+        <el-button type="primary" @click="emit('update:visible', false)">{{ t('authDialog.finishCloseBtn') }}</el-button>
       </template>
       <template v-else>
-        <el-button @click="emit('update:visible', false)">关闭</el-button>
+        <el-button @click="emit('update:visible', false)">{{ t('common.close') }}</el-button>
       </template>
     </template>
   </el-dialog>

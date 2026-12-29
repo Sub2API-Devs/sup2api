@@ -1,6 +1,7 @@
 package wiredisguise
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine/codexprim"
@@ -16,7 +17,7 @@ type ModelProfile struct {
 	SupportsVerbosity              bool
 	SupportsReasoningSummaries     bool
 	SupportsReasoningEffortUpdates bool
-	SupportsPriorityTier           bool
+	ServiceTiers                   []string // bundled service_tiers plus serverCatalogTiers; flex is implied
 	SupportsUltra                  bool
 	NodeReplAutoReviewRequired     bool
 	NodeReplDisabled               bool
@@ -50,80 +51,81 @@ var (
 	profGPT63 = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "low", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: true,
-		SupportsPriorityTier: true, SupportsUltra: true, NodeReplAutoReviewRequired: true,
+		ServiceTiers: priorityTiers, SupportsUltra: true, NodeReplAutoReviewRequired: true,
 		UltraEffort: "xhigh", SupportsPersistent: true, SupportsEffortNone: true, SupportsImageDetailOriginal: true,
 	}
 	profGPT61And62 = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "low", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: true,
-		SupportsPriorityTier: true, SupportsUltra: true, NodeReplAutoReviewRequired: true,
+		ServiceTiers: priorityTiers, SupportsUltra: true, NodeReplAutoReviewRequired: true,
 		UltraEffort: "xhigh", SupportsImageDetailOriginal: true,
 	}
 	profGPT6Base = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, SupportsUltra: true, NodeReplAutoReviewRequired: true,
+		ServiceTiers: priorityTiers, SupportsUltra: true, NodeReplAutoReviewRequired: true,
 		UltraEffort: "max", SupportsImageDetailOriginal: true,
 	}
 	profGPT6Luna = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, SupportsUltra: false, NodeReplAutoReviewRequired: false,
+		ServiceTiers: priorityTiers, SupportsUltra: false, NodeReplAutoReviewRequired: false,
 		UltraEffort: "max", SupportsImageDetailOriginal: true,
 	}
 	profGPT6GenericPrefix = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "low", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, SupportsUltra: true, NodeReplAutoReviewRequired: true,
+		ServiceTiers: priorityTiers, SupportsUltra: true, NodeReplAutoReviewRequired: true,
 		UltraEffort: "xhigh", SupportsImageDetailOriginal: true,
 	}
 	profGPT56Sol = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "low", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, SupportsUltra: true, NodeReplAutoReviewRequired: false,
+		ServiceTiers: priorityTiers, SupportsUltra: true, NodeReplAutoReviewRequired: false,
 		UltraEffort: "max", SupportsImageDetailOriginal: true,
 	}
 	profGPT56Base = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, SupportsUltra: true, NodeReplAutoReviewRequired: false,
+		ServiceTiers: priorityTiers, SupportsUltra: true, NodeReplAutoReviewRequired: false,
 		UltraEffort: "max", SupportsImageDetailOriginal: true,
 	}
 	profGPT56LunaAndReview = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, SupportsUltra: false, NodeReplAutoReviewRequired: false,
+		ServiceTiers: priorityTiers, SupportsUltra: false, NodeReplAutoReviewRequired: false,
 		UltraEffort: "max", SupportsImageDetailOriginal: true,
 	}
 	profCodexAutoReview = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, SupportsUltra: false, NodeReplAutoReviewRequired: false,
+		ServiceTiers: priorityTiers, SupportsUltra: false, NodeReplAutoReviewRequired: false,
 		UltraEffort: "max", SupportsEffortNone: true, SupportsImageDetailOriginal: true,
 	}
 	profDaybreakBlue = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "low", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: false, SupportsUltra: true, NodeReplAutoReviewRequired: false,
+		SupportsUltra: true, NodeReplAutoReviewRequired: false,
 		UltraEffort: "max", SupportsImageDetailOriginal: true,
 	}
 	profDaybreakRed = ModelProfile{
 		UseResponsesLite: true, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "high",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: false, SupportsUltra: true, NodeReplAutoReviewRequired: false,
+		SupportsUltra: true, NodeReplAutoReviewRequired: false,
 		UltraEffort: "max", SupportsImageDetailOriginal: true,
 	}
 	profGPT55 = ModelProfile{
 		UseResponsesLite: false, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, SupportsUltra: false, NodeReplAutoReviewRequired: false,
+		ServiceTiers: priorityTiers, SupportsUltra: false, NodeReplAutoReviewRequired: false,
 		UltraEffort: "xhigh", DisallowMax: true, SupportsImageDetailOriginal: true,
 	}
+	// Models the official catalog no longer lists: no paid tier.
 	profLegacyReasoning = ModelProfile{
 		UseResponsesLite: false, SupportsReasoning: true, DefaultReasoningEffort: "medium", DefaultVerbosity: "low",
 		SupportsVerbosity: true, SupportsReasoningSummaries: true, SupportsReasoningEffortUpdates: false,
-		SupportsPriorityTier: true, NodeReplAutoReviewRequired: false,
-		UltraEffort: "xhigh", DisallowMax: true,
+		NodeReplAutoReviewRequired: false,
+		UltraEffort:                "xhigh", DisallowMax: true,
 	}
 )
 
@@ -184,6 +186,9 @@ func ModelProfileFor(model string) ModelProfile {
 		return ModelProfile{}
 	}
 	if prof, ok := exactModelCatalog[m]; ok {
+		if extra := serverCatalogTiers[m]; len(extra) > 0 {
+			prof.ServiceTiers = slices.Concat(prof.ServiceTiers, extra)
+		}
 		return prof
 	}
 	for _, rule := range prefixModelCatalog {

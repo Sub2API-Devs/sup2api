@@ -28,6 +28,7 @@ import {
 } from './automation'
 import {
   errorMessage,
+  localizeMessage,
   listResetCredits,
   redeemResetCredit,
   summarizeAutomation,
@@ -72,7 +73,9 @@ const awaitingUsage = ref(false)
 /** Why the usage could not be refreshed after the reset ('' = no reason given). */
 const usageError = ref('')
 const loading = ref(false)
-const error = ref('')
+// Raw failure: localized where it is shown, so it follows a language switch.
+const error = ref<unknown>(null)
+const errorText = computed(() => (error.value ? errorMessage(error.value, t('reset.loadFailed')) : ''))
 /** The id of the credit being used, '' when idle. */
 const busy = ref('')
 
@@ -111,13 +114,13 @@ async function load() {
   if (!mayUpdate.value) return
   const id = props.account.id
   loading.value = true
-  error.value = ''
+  error.value = null
   try {
     const r = await listResetCredits(id)
     setResetCount(id, r.available_count)
     if (id === props.account.id) data.value = r
   } catch (e) {
-    if (id === props.account.id) error.value = errorMessage(e, t('reset.loadFailed'))
+    if (id === props.account.id) error.value = e
   } finally {
     if (id === props.account.id) loading.value = false
   }
@@ -245,7 +248,7 @@ watch(
         </span>
         <span v-if="!usage.length" class="cx-muted">{{ t('reset.noUsage') }}</span>
         <span v-else-if="awaitingUsage" class="cx-muted" data-testid="codex-reset-usage-awaiting">{{
-          usageError ? t('reset.usageRefreshFailed', { error: usageError }) : t('reset.usageAwaiting')
+          usageError ? t('reset.usageRefreshFailed', { error: localizeMessage(usageError) }) : t('reset.usageAwaiting')
         }}</span>
       </div>
       <SButton
@@ -262,7 +265,7 @@ watch(
     </div>
     <SHint size="xs">{{ t('reset.hint') }}</SHint>
     <SAlert v-if="full && count" tone="warning" dense>{{ t('reset.fullHint') }}</SAlert>
-    <SAlert v-if="error" tone="danger" dense>{{ error }}</SAlert>
+    <SAlert v-if="errorText" tone="danger" dense>{{ errorText }}</SAlert>
     <SAlert v-if="!mayUpdate" tone="info" dense data-testid="codex-reset-needs-update">{{ t('reset.needsUpdate') }}</SAlert>
 
     <SSkeleton v-if="loading && !data" :lines="3" height="2.5rem" />

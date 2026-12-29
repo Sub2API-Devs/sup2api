@@ -135,7 +135,7 @@ func (e *Engine) executeSingleRefresh(ctx context.Context, accountID int64, norm
 	}
 	oldCreds := info.ResolvedCredentials()
 	if oldCreds.RefreshToken == "" {
-		msg := "the account has no refresh_token; authorize it again"
+		msg := "the account has no refresh_token; authorize it again / 账号没有 refresh_token，请重新授权"
 		_ = e.accounts.MarkRefreshRejected(ctx, accountID, msg)
 		return nil, &RefreshError{
 			Kind:      RefreshFailureAuthRejected,

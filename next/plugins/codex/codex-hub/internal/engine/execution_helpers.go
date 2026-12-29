@@ -22,8 +22,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
-const defaultWSPrewarmProbeJSON = `{"type":"response.create","model":"gpt-6-sol","generate":false,"input":[]}`
-
 var defaultCodexQuotaHeaders = []manifest.QuotaHeader{
 	{WindowMinutes: "x-codex-primary-window-minutes", Utilization: "x-codex-primary-used-percent", UtilizationUnit: "percent", Reset: "x-codex-primary-reset-at"},
 	{WindowMinutes: "x-codex-secondary-window-minutes", Utilization: "x-codex-secondary-used-percent", UtilizationUnit: "percent", Reset: "x-codex-secondary-reset-at"},
@@ -328,22 +326,6 @@ func isImagesEditPath(endpointPath, metaEndpoint string) bool {
 	}
 	m := strings.ToLower(strings.TrimSpace(metaEndpoint))
 	return m == platforms.EndpointImagesEdits || strings.HasSuffix(m, "/edits")
-}
-
-func synthesizeWSHandshakeSeed(inboundHeaders map[string]string) []byte {
-	model := "gpt-6-sol"
-	for k, v := range inboundHeaders {
-		if strings.EqualFold(strings.TrimSpace(k), "x-codex-routing-hint") {
-			if m, ok := strings.CutPrefix(strings.TrimSpace(v), "model="); ok && m != "" {
-				model = m
-			}
-		}
-	}
-	patched, err := sjson.SetBytes([]byte(defaultWSPrewarmProbeJSON), "model", model)
-	if err != nil {
-		return []byte(defaultWSPrewarmProbeJSON)
-	}
-	return patched
 }
 
 func stripWSObsMetaIfDirect(frame []byte, bridgeActive bool) []byte {

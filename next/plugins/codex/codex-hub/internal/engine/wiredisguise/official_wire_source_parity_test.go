@@ -325,19 +325,25 @@ func TestOfficialCodexRSSourceWireParity(t *testing.T) {
 		if prof.SupportsReasoningEffortUpdates != m.Get("supports_reasoning_effort_updates").Bool() {
 			t.Fatalf("model %s SupportsReasoningEffortUpdates = %v", slug, prof.SupportsReasoningEffortUpdates)
 		}
-		wantPriority := false
+		var bundledTiers []string
 		m.Get("service_tiers").ForEach(func(_, tier gjson.Result) bool {
 			id := tier.Str
 			if tier.IsObject() {
 				id = tier.Get("id").Str
 			}
-			if id == "priority" {
-				wantPriority = true
-			}
+			bundledTiers = append(bundledTiers, id)
 			return true
 		})
-		if prof.SupportsPriorityTier != wantPriority {
-			t.Fatalf("model %s SupportsPriorityTier = %v, want %v", slug, prof.SupportsPriorityTier, wantPriority)
+		// Nothing but the documented server catalog additions may differ, and an
+		// addition the bundled catalog has caught up with must be removed.
+		for _, tier := range serverCatalogTiers[slug] {
+			if slices.Contains(bundledTiers, tier) {
+				t.Fatalf("model %s: serverCatalogTiers repeats bundled tier %q", slug, tier)
+			}
+		}
+		wantTiers := slices.Concat(bundledTiers, serverCatalogTiers[slug])
+		if !slices.Equal(prof.ServiceTiers, wantTiers) {
+			t.Fatalf("model %s ServiceTiers = %v, want %v", slug, prof.ServiceTiers, wantTiers)
 		}
 		if prof.DefaultVerbosity != m.Get("default_verbosity").Str || prof.SupportsVerbosity != m.Get("support_verbosity").Bool() {
 			t.Fatalf("model %s verbosity mismatch: %+v", slug, prof)

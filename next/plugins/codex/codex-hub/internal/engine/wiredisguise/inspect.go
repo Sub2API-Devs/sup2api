@@ -160,7 +160,15 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 	if hi, ok := NormalizeHistoryInitialization(tm.Get("history_initialization").Str); ok {
 		historyInit = hi
 	}
-	modelSpec := inspectModelAndControls(root, inboundHeaders, opts, scan, bodyDigest, hasCodexTM, isGuardian, populateDefaults)
+	if !isGuardian {
+		if err := rejectDuplicateServiceTier(rawBody, root.Get("service_tier")); err != nil {
+			return InboundEnvelope{}, err
+		}
+	}
+	modelSpec, err := inspectModelAndControls(root, inboundHeaders, opts, scan, bodyDigest, hasCodexTM, isGuardian, populateDefaults)
+	if err != nil {
+		return InboundEnvelope{}, err
+	}
 
 	return InboundEnvelope{
 		InboundModelSpec: modelSpec,
@@ -208,14 +216,14 @@ func inspectModelAndControls(
 	scan singlePassInputScan,
 	bodyDigest string,
 	hasCodexTM, isGuardian, populateDefaults bool,
-) InboundModelSpec {
+) (InboundModelSpec, error) {
 	model := cmp.Or(strings.TrimSpace(opts.ModelOverride), strings.TrimSpace(root.Get("model").Str))
 	profile := ModelProfileFor(model)
-	effort, summary := inspectPreliminaryReasoning(root, profile, populateDefaults, hasCodexTM)
-	var serviceTier string
-	if st := root.Get("service_tier"); st.Type == gjson.String && !isGuardian {
-		serviceTier = NormalizeServiceTierValue(st.Str, profile)
+	serviceTier, err := ResolveServiceTier(root.Get("service_tier"), model, profile, isGuardian)
+	if err != nil {
+		return InboundModelSpec{}, err
 	}
+	effort, summary := inspectPreliminaryReasoning(root, profile, populateDefaults, hasCodexTM)
 	_, canonicalTC := NormalizeToolChoiceSpec(root.Get("tool_choice"))
 	explicitLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders)
 	allowLite := !explicitLiteOff && (scan.hasAdditionalTools || !toolsHasHostedWebSearch(root.Get("tools")))
@@ -236,7 +244,7 @@ func inspectModelAndControls(
 		ExplicitResponsesLiteOff: explicitLiteOff,
 		InferredResponsesLite:    inferredLite,
 		ResponsesLiteCandidate:   rliteCand,
-	}
+	}, nil
 }
 
 func inspectClientCorrelation(

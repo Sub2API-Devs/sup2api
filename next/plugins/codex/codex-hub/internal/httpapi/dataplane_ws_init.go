@@ -30,7 +30,7 @@ type wsAnchorItem struct {
 type wsInitSeedPayload struct {
 	Type               string            `json:"type,omitempty"`
 	Model              string            `json:"model,omitempty"`
-	ServiceTier        string            `json:"service_tier,omitempty"`
+	ServiceTier        json.RawMessage   `json:"service_tier,omitempty"` // any type: the engine judges it
 	PromptCacheKey     string            `json:"prompt_cache_key,omitempty"`
 	PreviousResponseID string            `json:"previous_response_id,omitempty"`
 	ConversationID     string            `json:"conversation_id,omitempty"`
@@ -76,7 +76,7 @@ func buildSyntheticWSInitPayload(encoded string) ([]byte, error) {
 	doc := make(map[string]any, 18)
 	doc["type"] = "response.create"
 	putNonEmptyString(doc, "model", seed.Model)
-	putNonEmptyString(doc, "service_tier", seed.ServiceTier)
+	putNonNullRawJSON(doc, "service_tier", seed.ServiceTier)
 	putNonEmptyString(doc, "prompt_cache_key", seed.PromptCacheKey)
 	putNonEmptyString(doc, "previous_response_id", seed.PreviousResponseID)
 	putNonEmptyString(doc, "conversation_id", seed.ConversationID)

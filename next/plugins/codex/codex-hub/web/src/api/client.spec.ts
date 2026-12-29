@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ElMessage } from 'element-plus'
+import { setLocale } from '@/composables/usePreferences'
 import {
   HubApiError,
   TOKEN_STORAGE_KEY,
   USER_STORAGE_KEY,
   apiRequest,
   clearAuthSession,
+  describeError,
   getAuthToken,
   getStoredUser,
   setAuthSession,
@@ -261,5 +263,42 @@ describe('api/client', () => {
       status: 403
     })
     expect(ElMessage.error).not.toHaveBeenCalled()
+  })
+
+  it('shows bilingual errors in the active locale and re-localizes them after a switch', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      jsonResponse({ error: { code: 'not_found', message: 'Account not found / 账号不存在' } }, 404)
+    )
+    const err = await apiRequest('/api/v1/accounts/9').catch((e: unknown) => e)
+    expect(ElMessage.error).toHaveBeenCalledWith('账号不存在')
+    expect((err as HubApiError).message).toBe('账号不存在')
+
+    setLocale('en')
+    expect(describeError(err, 'common.networkError')).toBe('Account not found')
+    expect(describeError('unexpected', 'common.networkError')).toBe('Network connection error')
+  })
+
+  it('keeps the console session when an account token is rejected upstream', async () => {
+    const onUnauthorized = vi.fn()
+    setUnauthorizedHandler(onUnauthorized)
+    setAuthSession('s2h_live', { id: 1, username: 'root', role: 'admin' })
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'upstream_auth_rejected', message: 'token refused / 令牌被拒绝' } }, 401)
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'unauthorized', message: 'Invalid or expired session / 会话无效或已过期' } }, 401)
+      )
+
+    await expect(apiRequest('/api/v1/accounts/7/refresh-usage', { method: 'POST' })).rejects.toMatchObject({
+      code: 'upstream_auth_rejected'
+    })
+    expect(ElMessage.error).toHaveBeenCalledWith('令牌被拒绝')
+    expect(getAuthToken()).toBe('s2h_live')
+    expect(onUnauthorized).not.toHaveBeenCalled()
+
+    await expect(apiRequest('/api/v1/accounts')).rejects.toMatchObject({ code: 'unauthorized' })
+    expect(getAuthToken()).toBe('')
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
   })
 })

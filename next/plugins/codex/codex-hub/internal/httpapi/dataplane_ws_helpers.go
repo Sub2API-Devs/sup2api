@@ -90,14 +90,20 @@ func (s *Server) maybeShapeClientWSFrame(
 	case "response.create":
 		isPrewarmFrame := root.Get("generate").Type == gjson.False
 		matchTurn1 := turn1Pending && !isPrewarmFrame
-		if !turn1Pending && !isPrewarmFrame && !isWSToolContinuationFrame(root) {
-			delete(turnHeaders, "x-codex-turn-state")
+		startsNewTurn := !turn1Pending && !isPrewarmFrame && !isWSToolContinuationFrame(root)
+		frameHeaders := turnHeaders
+		if startsNewTurn {
+			frameHeaders = cloneWithTurnStateHeader(turnHeaders, "")
 		}
 		frameMeta := meta
 		if !matchTurn1 && !turn1Pending {
 			frameMeta.UpstreamModel = ""
 		}
-		shaped, err := s.eng.ShapeWSTurnFrameWithLineage(ctx, acc, frameMeta, turnHeaders, trimmed, handshake, matchTurn1)
+		shaped, err := s.eng.ShapeWSTurnFrameWithLineage(ctx, acc, frameMeta, frameHeaders, trimmed, handshake, matchTurn1)
+		if err == nil && startsNewTurn {
+			// Only a turn that runs ends the previous one's turn state.
+			delete(turnHeaders, "x-codex-turn-state")
+		}
 		return shaped, matchTurn1, err
 	case "response.interrupt", "response.cancel":
 		respID := strings.TrimSpace(root.Get("response_id").Str)
@@ -195,25 +201,43 @@ func writeWSErrorWithTypeAndClose(ctx context.Context, conn *websocket.Conn, htt
 	return writeWSErrorShieldedAndClose(ctx, conn, httpStatus, errType, code, message, false)
 }
 
-func writeWSErrorShieldedAndClose(ctx context.Context, conn *websocket.Conn, httpStatus int, errType, code, message string, shield429 bool) error {
+type wsErrorEvent struct {
+	status    int
+	errType   string
+	code      string
+	message   string
+	param     string // omitted when empty
+	shield429 bool
+}
+
+// writeWSErrorEvent sends an error event and leaves the connection open; after a
+// failed write the connection is unusable.
+func writeWSErrorEvent(ctx context.Context, conn *websocket.Conn, ev wsErrorEvent) error {
 	errObj := map[string]any{
-		"type":    errType,
-		"code":    code,
-		"message": message,
+		"type":    ev.errType,
+		"code":    ev.code,
+		"message": ev.message,
+	}
+	if ev.param != "" {
+		errObj["param"] = ev.param
 	}
 	doc := map[string]any{
 		"type":   "error",
-		"status": httpStatus,
+		"status": ev.status,
 		"error":  errObj,
 	}
-	if shield429 {
+	if ev.shield429 {
 		doc[wsRateLimitShieldField] = engine.RateLimitShieldAutoReset
 		errObj[wsRateLimitShieldField] = engine.RateLimitShieldAutoReset
 	}
 	frame, _ := json.Marshal(doc)
-	writeCtx, writeCancel := context.WithTimeout(ctx, wsDownstreamWriteTimeout)
-	_ = conn.Write(writeCtx, websocket.MessageText, frame)
-	writeCancel()
+	writeCtx, cancel := context.WithTimeout(ctx, wsDownstreamWriteTimeout)
+	defer cancel()
+	return conn.Write(writeCtx, websocket.MessageText, frame)
+}
+
+func writeWSErrorShieldedAndClose(ctx context.Context, conn *websocket.Conn, httpStatus int, errType, code, message string, shield429 bool) error {
+	_ = writeWSErrorEvent(ctx, conn, wsErrorEvent{status: httpStatus, errType: errType, code: code, message: message, shield429: shield429})
 	return conn.Close(websocket.StatusPolicyViolation, "")
 }
 

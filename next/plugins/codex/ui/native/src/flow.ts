@@ -30,7 +30,7 @@ export const CODEX_FIELDS = [
 export const AGENT_FIELDS = ['user_agent', 'originator'] as const
 export type AgentField = (typeof AGENT_FIELDS)[number]
 
-/** Per-account client emulation keys bound directly to v-model. */
+/** Per-account client identity keys bound directly to v-model. */
 export const CLIENT_FIELDS = [...AGENT_FIELDS, 'pin_user_agent_version', 'installation_id'] as const
 export type ClientField = (typeof CLIENT_FIELDS)[number]
 

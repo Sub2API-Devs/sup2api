@@ -1,6 +1,6 @@
 # codex 插件：ChatGPT 账号（Codex 设备码 / Sign in with Codex）
 
-日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01，非 Codex 客户端 `Responses Lite` 快车道、模型推理默认值、无状态会话首轮缓存锚点与 `turn_state` 同轮自动回放 2026-12-02）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）；0.3.2 增加非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（第 27 节）。当前版本为 0.6.0（未发布，清单 `hostCompat: ">=0.3.2 <0.4.0"`，插件协议 4：原生 Responses WebSocket 经随包辅助进程完整对齐官方 Codex 指纹、HTTP 指纹补齐，第 36 节）；它之前的 0.4.0（插件协议 3，第 35 节）；它之前的 0.3.3（未发布，`hostCompat: ">=0.1.321 <0.2.0"`）：为非 Codex 客户端自动接入官方 `Responses Lite`（`RLite`）快车道、按 `models.json` 补齐 `reasoning`（默认 `effort`、`summary: "auto"`，与真实 CLI 一致默认不注入 `stream_options`）与 `text.verbosity`、为不传 `prompt_cache_key` 的 `/v1/chat/completions` 等无状态多轮会话派生首轮会话锚点并稳定同轮工具续接 `turn_id` 及历史 `msg_input_<uuidv7>` / `fco_<uuidv7>` / `ctco_<uuidv7>`、加盐重写 `internal_chat_message_metadata_passthrough.turn_id`、按 `ResponsesApiRequest` 顶层声明顺序输出字段并对齐根轮次 `x-codex-turn-metadata`（`root_turn_id`、`agent_name`、`model`、`reasoning_effort`、`node_repl_auto_review_required`），同时在 `sub2api-codex-cli` 内按 `(account_scope, thread_id, active_user_turn_anchor)` 自动回放同一用户轮次工具续接的 `x-codex-turn-state`（第 28 节）。核心契约见 CONTRACTS §83、§112、§141、§143、§177，额度见 §44、§69。第 4 节按演进主线写；第 6–64 节是 `0.1.x`–`0.8.15` 内置传输桥与客户端模拟时期的历史记录，**现行架构以第 65–72 节（当前版本 `0.9.6`，`hostCompat: ">=0.3.31 <0.4.0"`：外部独立单实例单客户端反代服务 `codex-hub` 唯一权威配置源 Remote-SSOT + 瘦身适配插件，开发与审计红线见 [`next/plugins/codex/AGENTS.md`](../plugins/codex/AGENTS.md)）为准**。
+日期：2026-11-08（额度窗口 2026-11-09，官方用量重置次数 2026-11-10，官方 CLI 全链路对齐、插件自托管传输桥与反关联加固 2026-11-30，非 Codex 客户端官方双块注入与条目 ID 清洗 2026-12-01，非 Codex 客户端 `Responses Lite` 快车道、模型推理默认值、无状态会话首轮缓存锚点与 `turn_state` 同轮自动回放 2026-12-02）。状态：已实现（插件 0.1.1 已上线；0.1.2 增加 `codex_device` 的 5h / 周额度窗口，见第 9 节，需核心 ≥0.1.257；0.1.3 接入官方用量重置次数，见第 10 节，需核心 ≥0.1.269；0.1.4 随权限加固发布，只改授权相关行为，见第 11 节，需核心 ≥0.1.286；0.1.7 的用量窗口只取自响应头，见第 13 节，同版新增 Sign in with Codex（`codex_oauth`）并删除 Sign in with ChatGPT（`chatgpt_siwc`），见第 14 节，需核心 ≥0.1.297）。0.2.0 同日随核心 0.1.304 发布（需核心 ≥0.1.304、界面包 4.0（`hostUICompat` `^4.0`））：按转发 V2 改写（第 18 节；开发中曾编号 0.1.12，从未发布，因为是不兼容的契约变化，与其他平台插件一样升次版本号），并且授权请求由核心经账号表单选的代理发出，插件不再联网（第 19 节，CONTRACTS §117），以及经核心转换服务 OpenAI 生图接口（第 21 节，CONTRACTS §121）；0.2.1 是迁移一致性审核后的修复（见 CHANGELOG），0.2.2 在授权处加个人使用提示（第 23 节），0.2.3 把 `server_is_overloaded` 回成 529（第 24 节），0.2.4/0.2.5 协议对齐（第 25 节）；0.3.1 于 2026-11-30 随核心 0.1.322 部署 ec2pool（0.3.0 为合入 develop 时 CI 自动发出的首版包，不上线）：随包内置 `sub2api-codex-cli`，经极高风险宿主权限 `exec` + `net.direct` 自托管传输桥，全链路对齐官方 `openai/codex`（`codex-rs` `0.172.0`）的 HTTP/SSE 传输（严格使用操作系统原生静态 OpenSSL TLS 指纹、零 `rustls` 错误回退、zstd 请求压缩、按账号/代理/身份隔离连接池与 Cookie 池）、请求头、请求体格式、OAuth/刷新、新建表单预生成 `Installation ID` 与跨账号零关联加固，并移除 WebSocket 支持（第 26 节，CONTRACTS §143）；0.3.2 增加非 Codex 客户端官方双块注入与 `input[i].id` 规范化清洗（第 27 节）。当前版本为 0.6.0（未发布，清单 `hostCompat: ">=0.3.2 <0.4.0"`，插件协议 4：原生 Responses WebSocket 经随包辅助进程完整对齐官方 Codex 指纹、HTTP 指纹补齐，第 36 节）；它之前的 0.4.0（插件协议 3，第 35 节）；它之前的 0.3.3（未发布，`hostCompat: ">=0.1.321 <0.2.0"`）：为非 Codex 客户端自动接入官方 `Responses Lite`（`RLite`）快车道、按 `models.json` 补齐 `reasoning`（默认 `effort`、`summary: "auto"`，与真实 CLI 一致默认不注入 `stream_options`）与 `text.verbosity`、为不传 `prompt_cache_key` 的 `/v1/chat/completions` 等无状态多轮会话派生首轮会话锚点并稳定同轮工具续接 `turn_id` 及历史 `msg_input_<uuidv7>` / `fco_<uuidv7>` / `ctco_<uuidv7>`、加盐重写 `internal_chat_message_metadata_passthrough.turn_id`、按 `ResponsesApiRequest` 顶层声明顺序输出字段并对齐根轮次 `x-codex-turn-metadata`（`root_turn_id`、`agent_name`、`model`、`reasoning_effort`、`node_repl_auto_review_required`），同时在 `sub2api-codex-cli` 内按 `(account_scope, thread_id, active_user_turn_anchor)` 自动回放同一用户轮次工具续接的 `x-codex-turn-state`（第 28 节）。核心契约见 CONTRACTS §83、§112、§141、§143、§177，额度见 §44、§69。第 4 节按演进主线写；第 6–64 节是 `0.1.x`–`0.8.15` 内置传输桥与客户端模拟时期的历史记录，**现行架构以第 65–74 节（当前版本 `0.9.7`，`hostCompat: ">=0.3.31 <0.4.0"`：外部独立单实例单客户端反代服务 `codex-hub` 唯一权威配置源 Remote-SSOT + 瘦身适配插件，开发与审计红线见 [`next/plugins/codex/AGENTS.md`](../plugins/codex/AGENTS.md)）为准**。
 
 ## 1. 目标与边界
 
@@ -433,7 +433,7 @@
 
 - 顶层**不保留** `instructions`：非空字符串 `instructions` 转为 `input[0]` 的 `{"id":"msg_<uuidv5>","type":"message","role":"developer","content":[{"type":"input_text","text":...}]}`，空或空白 `instructions` 直接移除。
 - `input` 归一化：字符串 `input` 转为一条 `role: "user"` 消息数组（空白字符串转 `[]`）；数组项里 `role: "system"` 全部改为 `role: "developer"`，客户端自建的条目 `id` 同步重算/加盐。
-- `service_tier`：`"fast"` 映射为 `"priority"`，仅保留 `"auto"`、`"default"`、`"flex"`、`"priority"`，其余值删除；同步写入 `x-codex-routing-hint` 的 `;tier=<tier>`。
+- `service_tier`：按官方模型目录判断，不支持的等级返回 HTTP 400，不静默删除、不降级，规则见 §74。
 - `stream_options`：剥离 Codex 后端拒绝的 `include_usage` 等键，仅保留合法的 `reasoning_summary_delivery`（为空对象时整个删除）。
 - 不支持字段剥离：删除 `previous_response_id`、`generate`、`max_output_tokens`、`max_completion_tokens`、`temperature`、`top_p`、`frequency_penalty`、`presence_penalty`、`user`、`metadata`、`safety_identifier`、`truncation`、`prompt_cache_retention`、`stop_sequences`、`modalities`、`audio`、`prediction`、`logprobs`、`top_logprobs`、`n`、`response_format`、`seed`、`web_search_options`、`conversation`、`conversation_id`、`moderation`、`context_management`，并从 `client_metadata` 中剥离 `ws_request_header_*`、`x-codex-turn-state`（且绝不提升为请求头）、`x-openai-internal-codex-responses-lite`、`x-codex-ws-stream-request-start-ms`。
 - 固定、补齐与白名单安全的客户端元数据合并：写 `store: false`、`stream: true`、`tool_choice`（缺省 `"auto"`）、`parallel_tool_calls`（缺省 `false`）、`include`（确保包含 `"reasoning.encrypted_content"`）、`prompt_cache_key`（对齐官方 `PromptCacheKey::SessionDerived`）与 `client_metadata`：
@@ -1620,3 +1620,53 @@
 
 - OpenAI 上游在 ChatGPT 订阅账号的 Codex 通道下线 `gpt-5.6-sol`（返回 `HTTP 400: The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.`）。
 - `next/plugins/codex/manifest.json`（升至 `0.9.6`）将 `gpt-5.6-sol` 从 `codex_oauth` 与 `codex_device` 的 `defaultModels` 中移除（保留其余 12 个可用默认模型：`gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.5`、`gpt-image-2`），避免新建账号或按默认模型路由时将该模型分发至健康账号触发 `codex-model-unsupported` 失败策略；`codex-hub` Web 控制台测模型预设目录（`codex-hub/web/src/utils/models.ts` `OFFICIAL_CHAT_MODELS`）同步移除 `gpt-5.6-sol`。
+
+## 73. 0.9.7：设置页文案改用“会话”表述，`codex-hub` 设置接口的别名规则统一（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+- **界面文案**：插件设置页（`ui/native/src/messages.ts`）和 `manifest.json` 的说明不再出现底层实现用语和请求头、字段名，统一用“会话”表述：分组名“客户端会话与连接”，`telemetry_enabled` 开关显示为“客户端在线会话保持”，说明写明开、关后的效果（包括开启时会在后台向上游上报客户端活动）。`messages.spec.ts` 检查两种语言的全部文案。JSON 字段名、i18n 键名、`data-testid` 和行为都不变。
+- **`PUT /api/v1/settings` 的别名规则**：`persona.ParseAndValidateSettings` 是唯一做归一化的地方（引擎与 HTTP 层的同名转发函数已删除，启动、`PUT`、从库里重新加载都直接走它）。`configured_*`、`default_*` 和 `native_websocket_enabled` 只在请求里没有对应的正式字段时才取用，随后一律删除；正式字段显式为空串 `""` 表示恢复内置默认身份，不会被同一请求里回显的值覆盖。因此 `GET` 的响应可以整份 `PUT` 回去。
+- **接口说明（直接调用 `/api/v1/settings` 的程序请注意）**：`GET` 返回的 `originator`、`user_agent`（以及 `default_*`）是**生效值**，`configured_originator`、`configured_user_agent` 才是管理员配置的值，没有自定义时是空串 `""`，表示“跟随默认”。要保留“跟随默认”，`PUT` 时应把 `configured_*` 的值填进 `originator`、`user_agent` 提交；把 `GET` 的响应原样 `PUT` 回去会成功，但会把当时的默认身份存成自定义值，以后内置默认变化时不再跟随。外层插件（`parseRemoteSettingsFromHubData`，`GET`/`PUT /hub/settings`）和 `codex-hub` 管理台都按 `configured_*` 读取，不受影响。
+- **远程配置未加载时锁定（`CodexSettings.vue`）**：`GET /hub/settings` 失败、返回 `reachable: false` 或响应里没有设置字段时，表单里只有默认值，因此锁定远程两组设置，保存只写 `hub_base_url`、`hub_api_key`，不发 `PUT /hub/settings`；保存后重新读取，成功才解锁。服务地址改动后同样锁定，避免把旧服务的值写到新服务。远程 `PUT` 失败或返回 `reachable: false` 时 `save()` 失败，保留未保存的修改，并提示“连接信息已保存，但远程配置未保存”。
+- **双语报错的显示**：插件界面用 `ui/native/src/bilingual.ts` 从 `English / 中文: 细节` 中取当前语言的一侧。该文件是 `codex-hub/web/src/i18n/bilingual.ts` 的副本，`bilingual.spec.ts` 检查两份代码一致，改动时两边一起改。常驻的错误保存原始值，切换语言后随之更新；字段下方的校验错误要重新保存或校验后才更新。
+- **授权与代理报错**：`codex-hub` 授权流程（浏览器登录、设备码，含轮询失败的 `message`）、用量重置和代理地址校验的错误都写成 `English / 中文`，中文写明具体原因；上游的状态码和细节接在后面（`English / 中文: status 500: …`），已去除令牌、授权码和代理密码。
+
+## 74. `codex-hub` 服务等级按官方模型目录校验（2026-12-28；改 `codex-hub`，`codex` 插件 0.9.7 只改 `X-Codex-Hub-WS-Init` 种子里 `service_tier` 的写法，核心不变）
+
+**依据**：官方 `rust-v0.180.0` 的 `ModelInfo::supports_service_tier`（`codex-rs/protocol/src/openai_models.rs`）：`flex` 总是支持，其他等级必须出现在该模型的 `service_tiers`（`codex-rs/models-manager/models.json`）。目录里 `gpt-daybreak-blue-latest`、`gpt-daybreak-red-latest` 没有声明任何等级，其余 13 个模型只声明 `priority`。
+
+这份 `models.json` 只是客户端自带的目录；登录后的官方客户端还会使用服务端下发的目录。OpenAI 官方文档（2026-12-28 核对）写明支持 `ultrafast` 的是 4 个模型：`gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6-astra`、`gpt-6.1-sol`；`gpt-6.3-astra` 明确不支持。来源：[API 指南](https://developers.openai.com/api/docs/guides/ultrafast-mode)、[ChatGPT/Codex 速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed)、[帮助中心](https://help.openai.com/en/articles/20001516-managing-usage-with-gpt-6-astra-in-chatgpt-and-codex)。
+
+**数据与判断函数**：自带目录的等级写在各 profile 的 `ServiceTiers`（`wiredisguise/model_catalog.go`），服务端目录多出的等级只写在 `serverCatalogTiers`（`wiredisguise/service_tier.go`，按归一后的模型名精确匹配），由 `ModelProfileFor` 合并。预检查（`InspectInbound`）和整形（`ShapeRequest`）都调用 `ResolveServiceTier`（`wiredisguise/service_tier.go`）。以后官方再给某个模型开放 `ultrafast`，只改 `serverCatalogTiers`。源码对照测试要求每个模型的等级恰好等于自带目录加 `serverCatalogTiers`。
+
+| 请求里的 `service_tier` | 处理 |
+|---|---|
+| 缺省、`null`、空串、`default`、`auto` | 不发送 |
+| `flex` | 原样发送 |
+| `fast`、`priority` | 模型支持时发送 `priority`，否则 400 |
+| `ultrafast` | 上述 4 个模型发送 `ultrafast`，其他模型 400 |
+| 其他字符串 | 400 |
+| 非字符串 | 400 |
+
+- 比较时忽略大小写和首尾空白。发送的等级同时写进请求体和 `x-codex-routing-hint`（`model=<model>;tier=<tier>`）。
+- Guardian 审查请求保持官方行为：不带等级，也不报错。
+- 目录外的明确旧模型（`gpt-5`、`gpt-5-*`、`gpt-5.1`–`gpt-5.4`、`o1`/`o3`/`o4`、`gpt-4`、`gpt-3.5` 等）：`fast`、`priority`、`ultrafast` 都返回 400。
+- 未知的新模型，以及只命中前缀规则的新系列变体（如 `gpt-6.2-xxx`）：放行 `priority`，`ultrafast` 返回 400。
+- 套餐限制（例如 Pro $200 只能在 `gpt-6.2-sol` 上用 `ultrafast`）不在本地判断，请求照常发给上游，由上游答复。
+- 入站 `x-codex-routing-hint` 里的等级一律忽略。没有首帧可用的 WebSocket 握手只从这个头里取 `model` 段（`engine/ws_handshake_seed.go`）。
+
+**HTTP 400**：错误类型是 `RequestParamError`（gRPC `InvalidArgument`），消息只有英文，不经 `ensureBilingual`：
+
+```json
+{"error":{"message":"Model 'gpt-6-sol' does not support service_tier 'ultrafast'. Supported service tiers: priority (fast), flex.","type":"invalid_request_error","param":"service_tier","code":"unsupported_service_tier"}}
+```
+
+类型不对时 `code` 是 `invalid_type`；请求体里重复出现 `service_tier` 时是 `duplicate_parameter`。支持与否按映射后的上游模型判断。判断在分配会话槽位和访问 Responses 上游之前完成，不写 `last_error`，不改账号状态。
+
+**WebSocket**：不支持的等级只拒绝这一轮，回一条 `{"type":"error","status":400,"error":{…}}` 事件（`error` 内容同上），连接保持打开，下一条 `response.create` 照常处理。
+
+- 等级由每一条 `response.create` 自己的 `service_tier` 决定，不从握手或上一条继承：没带就按标准速度，再带就恢复。`generate: false` 的预热帧同样保留等级。
+- 上游已连接（后续轮次，或种子里看不出问题的首帧）：这一帧不发往上游，上一轮的 `x-codex-turn-state` 不受影响。
+- 上游未连接（直连首帧，或 `X-Codex-Hub-WS-Init` 里的等级不支持）：先完成与下游的升级，不连上游，由首个可以执行的轮次再建立上游连接。等待有截止时间：首帧超时（默认 15 秒）内要有首帧，每拒绝一轮重新给一个首帧超时，从升级起总共不超过 4 个首帧超时；取消事件不延长。到时以关闭码 1013 结束，核心在下一轮重新连接，不影响账号。
+- 预初始化握手成功后首个真实轮次被拒：握手预留的轮次、`x-codex-turn-state` 和握手头里的模型映射随之作废，后面的帧按普通新轮处理。只有预热帧被拒时，模型映射留给真实首轮。
+- 插件的种子保留 `service_tier` 的原始类型；过长的值、对象和数组写成 `0`，hub 照样在连接上游前判为无效。
+- `X-Codex-Hub-WS-Init` 的等级不支持时不以 HTTP 400 拒绝握手：核心启用失败策略后，握手被拒只会告诉客户端 `upstream returned HTTP 400`，原因会丢；`error` 事件则原样转给客户端，不换号、不冷却账号。

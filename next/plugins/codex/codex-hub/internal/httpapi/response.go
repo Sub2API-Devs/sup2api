@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/codes"
@@ -52,16 +53,19 @@ func respondOpenAIParamError(c *gin.Context, httpStatus int, errType, param, cod
 	})
 }
 
+// ensureBilingual appends zhFallback to a message that carries no Chinese half of its own.
 func ensureBilingual(msg, zhFallback string) string {
 	clean := strings.TrimSpace(msg)
 	if clean == "" {
 		return zhFallback
 	}
-	if strings.Contains(clean, " / ") {
+	if strings.Contains(clean, " / ") && strings.IndexFunc(clean, isHan) >= 0 {
 		return clean
 	}
 	return clean + " / " + zhFallback
 }
+
+func isHan(r rune) bool { return unicode.Is(unicode.Han, r) }
 
 func sanitizeStoreInvalidInputMessage(err error) string {
 	raw := strings.TrimSpace(err.Error())
@@ -94,12 +98,24 @@ func sanitizeStoreInvalidInputMessage(err error) string {
 	}
 }
 
+const authRejectedZh = "账号授权已失效，请重新授权"
+
+// clientErrorText is err for an API client: a refresh failure in English only.
+func clientErrorText(err error) string {
+	var refErr *engine.RefreshError
+	if errors.As(err, &refErr) {
+		return refErr.ClientMessage()
+	}
+	return err.Error()
+}
+
 func (s *Server) respondEngineError(c *gin.Context, err error) {
 	if err == nil {
 		return
 	}
-	if engine.IsAuthRejected(err) {
-		respondOpenAIError(c, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", err.Error())
+	var refErr *engine.RefreshError
+	if engine.IsAuthRejected(err) && errors.As(err, &refErr) {
+		respondOpenAIError(c, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", ensureBilingual(refErr.Message, authRejectedZh))
 		return
 	}
 
@@ -121,7 +137,6 @@ func (s *Server) respondEngineError(c *gin.Context, err error) {
 		return
 	}
 
-	var refErr *engine.RefreshError
 	if errors.As(err, &refErr) && refErr != nil {
 		respondError(c, http.StatusBadGateway, "refresh_failed", ensureBilingual(refErr.Message, "刷新账号凭证失败"))
 		return
@@ -155,12 +170,16 @@ func respondDataplaneError(c *gin.Context, err error) {
 		respondOpenAIError(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Request body exceeds maximum allowed size / 请求体超出大小上限")
 		return
 	}
+	if paramErr, ok := asRequestParamError(err); ok {
+		respondOpenAIParamError(c, http.StatusBadRequest, "invalid_request_error", paramErr.Param, paramErr.Code, paramErr.Message)
+		return
+	}
 	if st, ok := status.FromError(err); ok && st.Code() == codes.InvalidArgument {
 		respondOpenAIError(c, http.StatusBadRequest, "invalid_request_error", "invalid_request", ensureBilingual(st.Message(), "请求参数无效"))
 		return
 	}
 	if engine.IsAuthRejected(err) {
-		respondOpenAIError(c, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", err.Error())
+		respondOpenAIError(c, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", clientErrorText(err))
 		return
 	}
 	if engine.IsTransientRefreshError(err) {

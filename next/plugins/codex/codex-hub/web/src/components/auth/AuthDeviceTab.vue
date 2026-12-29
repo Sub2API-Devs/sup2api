@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CopyDocument, Loading, TopRight } from '@element-plus/icons-vue'
+import { describeError } from '@/api/client'
 import { pollDeviceOAuth, startDeviceOAuth } from '@/api/hub'
 import type { AuthCommonFields, AuthCompleteResult } from '@/api/types'
+import { localizeBilingualMessage, usePreferences } from '@/composables/usePreferences'
 import { copyToClipboard, formatSecondsClock } from '@/utils/format'
 
 const props = defineProps<{
@@ -15,13 +17,22 @@ const emit = defineEmits<{
   (e: 'completed', res: AuthCompleteResult): void
 }>()
 
+const { t } = usePreferences()
+
 const starting = ref(false)
 const sessionId = ref('')
 const verificationUrl = ref('')
 const userCode = ref('')
 const remainingSec = ref(0)
 const pollStatus = ref<'idle' | 'polling' | 'expired' | 'error'>('idle')
-const errorText = ref('')
+// Kept unlocalized so the message follows a language switch while it stays on screen.
+const pollFailure = shallowRef<{ message: string } | { error: unknown } | null>(null)
+const errorText = computed(() => {
+  const failure = pollFailure.value
+  if (!failure) return ''
+  if ('error' in failure) return describeError(failure.error, 'authDialog.devicePollFailedFallback')
+  return localizeBilingualMessage(failure.message) || t('authDialog.deviceFailedFallback')
+})
 
 let pollGen = 0
 let unmounted = false
@@ -84,7 +95,7 @@ async function executePoll(currentIntervalSec: number, gen: number) {
     if (res.status === 'done') {
       clearTimers()
       pollStatus.value = 'idle'
-      ElMessage.success('设备码授权成功')
+      ElMessage.success(t('authDialog.deviceSuccessToast'))
       emit('completed', {
         account: res.account ?? null,
         account_api_key: res.account_api_key ?? ''
@@ -99,7 +110,7 @@ async function executePoll(currentIntervalSec: number, gen: number) {
     if (res.status === 'error') {
       clearTimers()
       pollStatus.value = 'error'
-      errorText.value = res.message || '设备码授权失败'
+      pollFailure.value = { message: res.message ?? '' }
       return
     }
     scheduleNextPoll(res.interval ?? currentIntervalSec, gen)
@@ -109,7 +120,7 @@ async function executePoll(currentIntervalSec: number, gen: number) {
     if (consecutiveFailures >= 4) {
       clearTimers()
       pollStatus.value = 'error'
-      errorText.value = err instanceof Error ? err.message : '轮询设备码状态连续失败'
+      pollFailure.value = { error: err }
       return
     }
     scheduleNextPoll(currentIntervalSec, gen)
@@ -121,7 +132,7 @@ async function handleStartDevice() {
   clearTimers()
   const gen = pollGen
   starting.value = true
-  errorText.value = ''
+  pollFailure.value = null
   consecutiveFailures = 0
   try {
     const res = await startDeviceOAuth(props.commonFields)
@@ -165,53 +176,52 @@ function openVerifyUrl() {
 <template>
   <div class="cxh-auth-tab">
     <div class="cxh-step-intro">
-      先在 ChatGPT
-      <a href="https://chatgpt.com/settings/security" target="_blank" rel="noopener noreferrer">
-        账户安全设置
-      </a>
-      开启「为 Codex 启用设备代码登录」，获取设备码后在浏览器输入验证码，本窗口将自动轮询完成入库。
+      {{ t('authDialog.deviceIntroPrefix')
+      }}<a href="https://chatgpt.com/settings/security" target="_blank" rel="noopener noreferrer">{{
+        t('authDialog.deviceSecurityLink')
+      }}</a>{{ t('authDialog.deviceIntroSuffix') }}
     </div>
 
     <div class="cxh-action-bar">
       <el-button type="primary" :loading="starting" @click="handleStartDevice">
-        {{ userCode ? '重新获取设备码' : '获取设备码' }}
+        {{ userCode ? t('authDialog.deviceRefetchBtn') : t('authDialog.deviceFetchBtn') }}
       </el-button>
     </div>
 
     <div v-if="userCode" class="cxh-device-box">
       <div class="cxh-device-row">
         <div>
-          <div class="cxh-code-caption">一次性设备验证码</div>
+          <div class="cxh-code-caption">{{ t('authDialog.deviceCodeCaption') }}</div>
           <div class="cxh-user-code cxh-mono">{{ userCode }}</div>
         </div>
         <div class="cxh-device-btns">
-          <el-button :icon="CopyDocument" @click="copyToClipboard(userCode, '设备验证码')">
-            复制验证码
+          <el-button :icon="CopyDocument" @click="copyToClipboard(userCode, t('authDialog.deviceCodeCopyLabel'))">
+            {{ t('authDialog.deviceCopyCodeBtn') }}
           </el-button>
           <el-button type="primary" :icon="TopRight" @click="openVerifyUrl">
-            打开验证页
+            {{ t('authDialog.deviceOpenVerifyBtn') }}
           </el-button>
         </div>
       </div>
 
       <div class="cxh-verify-url">
-        验证地址：<code class="cxh-mono">{{ verificationUrl }}</code>
+        {{ t('authDialog.deviceVerifyUrlPrefix') }}<code class="cxh-mono">{{ verificationUrl }}</code>
         <el-button
           size="small"
           link
           type="primary"
-          @click="copyToClipboard(verificationUrl, '验证地址')"
+          @click="copyToClipboard(verificationUrl, t('authDialog.deviceVerifyUrlCopyLabel'))"
         >
-          复制链接
+          {{ t('authDialog.deviceCopyLinkBtn') }}
         </el-button>
       </div>
 
       <div v-if="pollStatus === 'polling'" class="cxh-poll-status is-waiting">
         <el-icon class="is-loading"><Loading /></el-icon>
-        <span>正在自动轮询等待浏览器确认授权…（剩余有效期 {{ formatSecondsClock(remainingSec) }}）</span>
+        <span>{{ t('authDialog.devicePollingText', { clock: formatSecondsClock(remainingSec) }) }}</span>
       </div>
       <div v-else-if="pollStatus === 'expired'" class="cxh-poll-status is-err">
-        验证码已过期，请点击上方「重新获取设备码」。
+        {{ t('authDialog.deviceExpiredText') }}
       </div>
       <div v-else-if="pollStatus === 'error'" class="cxh-poll-status is-err">
         {{ errorText }}
@@ -222,14 +232,14 @@ function openVerifyUrl() {
 
 <style scoped>
 .cxh-auth-tab { padding-top: 4px; }
-.cxh-step-intro { font-size: 12.5px; color: #475569; line-height: 1.55; margin-bottom: 12px; }
-.cxh-step-intro a { color: #2563eb; text-decoration: none; font-weight: 500; }
+.cxh-step-intro { font-size: 12.5px; color: var(--cxh-text-secondary); line-height: 1.55; margin-bottom: 12px; }
+.cxh-step-intro a { color: var(--cxh-accent-text); text-decoration: none; font-weight: 500; }
 .cxh-action-bar { margin-bottom: 12px; }
 .cxh-device-box {
   padding: 16px;
   border-radius: 8px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: var(--cxh-code-bg);
+  border: 1px solid var(--cxh-code-border);
 }
 .cxh-device-row {
   display: flex;
@@ -238,16 +248,16 @@ function openVerifyUrl() {
   gap: 12px;
   flex-wrap: wrap;
 }
-.cxh-code-caption { font-size: 12px; color: #64748b; }
+.cxh-code-caption { font-size: 12px; color: var(--cxh-muted); }
 .cxh-user-code {
   margin-top: 4px;
   font-size: 24px;
   font-weight: 700;
   letter-spacing: 2px;
-  color: #0f172a;
+  color: var(--cxh-text);
 }
 .cxh-device-btns { display: flex; gap: 8px; }
-.cxh-verify-url { margin-top: 12px; font-size: 12px; color: #475569; }
+.cxh-verify-url { margin-top: 12px; font-size: 12px; color: var(--cxh-text-secondary); }
 .cxh-poll-status {
   margin-top: 12px;
   padding: 8px 12px;
@@ -257,6 +267,6 @@ function openVerifyUrl() {
   align-items: center;
   gap: 8px;
 }
-.cxh-poll-status.is-waiting { background: #eff6ff; color: #1d4ed8; }
-.cxh-poll-status.is-err { background: #fef2f2; color: #dc2626; }
+.cxh-poll-status.is-waiting { background: var(--cxh-info-bg); color: var(--cxh-info-text); }
+.cxh-poll-status.is-err { background: var(--cxh-danger-bg); color: var(--cxh-danger-text); }
 </style>

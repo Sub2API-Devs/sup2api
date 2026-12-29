@@ -1,98 +1,284 @@
+/*
+ * Theme tokens. Colour literals live only in the two token blocks below; components and
+ * the Element Plus mapping refer to the variables. Text tokens keep a contrast of at
+ * least 4.5:1 on every surface they are used on (src/styles/theme.spec.ts).
+ */
 :root {
+  /* Shared by the dark theme and the first paint, before main.ts applies a theme. */
+  --cxh-dark-bg: #0b1120;
+  --cxh-dark-text: #f1f5f9;
+
   --cxh-bg: #f4f6f9;
   --cxh-surface: #ffffff;
   --cxh-surface-soft: #f8fafc;
   --cxh-surface-muted: #f1f5f9;
-  --cxh-border: #e5e7eb;
+  --cxh-surface-overlay: #ffffff;
+  --cxh-border: #e2e8f0;
+  --cxh-border-strong: #cbd5e1;
   --cxh-border-soft: #f1f5f9;
   --cxh-text: #0f172a;
   --cxh-text-secondary: #334155;
-  --cxh-muted: #64748b;
+  --cxh-muted: #57657a;
   --cxh-subtle: #94a3b8;
+  --cxh-disabled: #8492a6;
+
   --cxh-sidebar-bg: #0f172a;
   --cxh-sidebar-hover: #1e293b;
   --cxh-sidebar-border: #1e293b;
+  --cxh-sidebar-divider: #1e293b;
+  --cxh-sidebar-text: #cbd5e1;
+  --cxh-sidebar-text-strong: #ffffff;
+  --cxh-sidebar-muted: #94a3b8;
+
   --cxh-accent: #2563eb;
-  --cxh-accent-text: #2563eb;
+  --cxh-accent-glow: #0277b5;
+  --cxh-on-accent: #ffffff;
+  --cxh-accent-text: #1d4ed8;
+
+  --cxh-primary: #1d4ed8;
+  --cxh-success: #166534;
+  --cxh-warning: #92400e;
+  --cxh-danger: #b91c1c;
+  --cxh-neutral: #475569;
+  --cxh-on-solid: #ffffff;
+  --cxh-emphasis: #000000;
+
   --cxh-code-bg: #f8fafc;
   --cxh-code-border: #e2e8f0;
   --cxh-info-bg: #eff6ff;
-  --cxh-info-surface: #ffffff;
   --cxh-info-border: #bfdbfe;
   --cxh-info-text: #1e3a8a;
   --cxh-success-bg: #f0fdf4;
   --cxh-success-border: #bbf7d0;
-  --cxh-success-text: #15803d;
+  --cxh-success-text: #166534;
   --cxh-success-strong: #14532d;
-  --cxh-warn-bg: #fef3c7;
-  --cxh-warn-text: #b45309;
+  --cxh-warn-text: #92400e;
   --cxh-danger-bg: #fef2f2;
-  --cxh-danger-text: #dc2626;
+  --cxh-danger-text: #b91c1c;
+
   --cxh-stat-slate-bg: #f1f5f9;
   --cxh-stat-slate-fg: #475569;
   --cxh-stat-green-bg: #dcfce7;
-  --cxh-stat-green-fg: #16a34a;
+  --cxh-stat-green-fg: #166534;
   --cxh-stat-blue-bg: #dbeafe;
-  --cxh-stat-blue-fg: #2563eb;
+  --cxh-stat-blue-fg: #1d4ed8;
   --cxh-stat-amber-bg: #fef3c7;
-  --cxh-stat-amber-fg: #d97706;
-  --cxh-login-bg: radial-gradient(circle at 20% 20%, #1e293b 0%, #0f172a 75%);
+  --cxh-stat-amber-fg: #92400e;
+
+  --cxh-quota-ok: #10b981;
+  --cxh-quota-warn: #f59e0b;
+  --cxh-quota-danger: #ef4444;
+  --cxh-dot-online: #22c55e;
+  --cxh-dot-online-ring: rgba(34, 197, 94, 0.18);
+
+  --cxh-login-bg: radial-gradient(circle at 20% 20%, #e0eaff 0%, #f4f6f9 70%);
+  --cxh-login-shadow: 0 24px 60px rgba(15, 23, 42, 0.14);
+
   color-scheme: light;
 }
 
 html.dark {
-  --cxh-bg: #0b1120;
+  --cxh-bg: var(--cxh-dark-bg);
   --cxh-surface: #111827;
-  --cxh-surface-soft: #1a2335;
-  --cxh-surface-muted: #243047;
-  --cxh-border: #283548;
-  --cxh-border-soft: #1e293b;
-  --cxh-text: #f1f5f9;
+  --cxh-surface-soft: #172033;
+  --cxh-surface-muted: #1f2b40;
+  --cxh-surface-overlay: #182235;
+  --cxh-border: #2b394e;
+  --cxh-border-strong: #41516a;
+  --cxh-border-soft: #1f2b3d;
+  --cxh-text: var(--cxh-dark-text);
   --cxh-text-secondary: #cbd5e1;
-  --cxh-muted: #94a3b8;
+  --cxh-muted: #9fb0c6;
   --cxh-subtle: #64748b;
+  --cxh-disabled: #71829a;
+
   --cxh-sidebar-bg: #080d19;
   --cxh-sidebar-hover: #172033;
   --cxh-sidebar-border: #1e293b;
-  --cxh-accent: #3b82f6;
-  --cxh-accent-text: #60a5fa;
-  --cxh-code-bg: #0f172a;
+  --cxh-sidebar-divider: #1e293b;
+
+  --cxh-accent-text: #7cb1fb;
+
+  --cxh-primary: #7cb1fb;
+  --cxh-success: #4ade80;
+  --cxh-warning: #fbbf24;
+  --cxh-danger: #fb8b8b;
+  --cxh-neutral: #a9b8cc;
+  --cxh-on-solid: #0b1120;
+  --cxh-emphasis: #ffffff;
+
+  --cxh-code-bg: #0d1526;
   --cxh-code-border: #334155;
-  --cxh-info-bg: rgba(37, 99, 235, 0.14);
-  --cxh-info-surface: rgba(15, 23, 42, 0.72);
-  --cxh-info-border: rgba(59, 130, 246, 0.32);
-  --cxh-info-text: #93c5fd;
-  --cxh-success-bg: rgba(22, 163, 74, 0.14);
-  --cxh-success-border: rgba(34, 197, 94, 0.32);
+  --cxh-info-bg: #14213d;
+  --cxh-info-border: #2a4579;
+  --cxh-info-text: #a5cbfd;
+  --cxh-success-bg: #11261f;
+  --cxh-success-border: #1f5138;
   --cxh-success-text: #4ade80;
   --cxh-success-strong: #86efac;
-  --cxh-warn-bg: rgba(217, 119, 6, 0.18);
   --cxh-warn-text: #fbbf24;
-  --cxh-danger-bg: rgba(220, 38, 38, 0.16);
-  --cxh-danger-text: #f87171;
-  --cxh-stat-slate-bg: rgba(148, 163, 184, 0.16);
+  --cxh-danger-bg: #2e1a22;
+  --cxh-danger-text: #fb8b8b;
+
+  --cxh-stat-slate-bg: #253147;
   --cxh-stat-slate-fg: #cbd5e1;
-  --cxh-stat-green-bg: rgba(34, 197, 94, 0.18);
+  --cxh-stat-green-bg: #14352a;
   --cxh-stat-green-fg: #4ade80;
-  --cxh-stat-blue-bg: rgba(59, 130, 246, 0.2);
-  --cxh-stat-blue-fg: #60a5fa;
-  --cxh-stat-amber-bg: rgba(245, 158, 11, 0.2);
+  --cxh-stat-blue-bg: #1a2f55;
+  --cxh-stat-blue-fg: #7cb1fb;
+  --cxh-stat-amber-bg: #3a2c16;
   --cxh-stat-amber-fg: #fbbf24;
-  --cxh-login-bg: radial-gradient(circle at 20% 20%, #111827 0%, #030712 80%);
+
+  --cxh-login-bg: radial-gradient(circle at 20% 20%, #16213a 0%, #050a16 80%);
+  --cxh-login-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme]) {
+    --cxh-bg: var(--cxh-dark-bg);
+    --cxh-text: var(--cxh-dark-text);
+    color-scheme: dark;
+  }
+}
+
+/*
+ * Element Plus mapping, derived from the tokens above. `html.dark` repeats the selector
+ * because Element Plus ships its dark palette at that specificity.
+ */
+:root,
+html.dark {
+  --el-color-primary: var(--cxh-primary);
+  --el-color-primary-light-3: color-mix(in srgb, var(--cxh-primary) 70%, var(--cxh-surface));
+  --el-color-primary-light-5: color-mix(in srgb, var(--cxh-primary) 50%, var(--cxh-surface));
+  --el-color-primary-light-7: color-mix(in srgb, var(--cxh-primary) 30%, var(--cxh-surface));
+  --el-color-primary-light-8: color-mix(in srgb, var(--cxh-primary) 20%, var(--cxh-surface));
+  --el-color-primary-light-9: color-mix(in srgb, var(--cxh-primary) 10%, var(--cxh-surface));
+  --el-color-primary-dark-2: color-mix(in srgb, var(--cxh-primary) 80%, var(--cxh-emphasis));
+
+  --el-color-success: var(--cxh-success);
+  --el-color-success-light-3: color-mix(in srgb, var(--cxh-success) 70%, var(--cxh-surface));
+  --el-color-success-light-5: color-mix(in srgb, var(--cxh-success) 50%, var(--cxh-surface));
+  --el-color-success-light-7: color-mix(in srgb, var(--cxh-success) 30%, var(--cxh-surface));
+  --el-color-success-light-8: color-mix(in srgb, var(--cxh-success) 20%, var(--cxh-surface));
+  --el-color-success-light-9: color-mix(in srgb, var(--cxh-success) 10%, var(--cxh-surface));
+  --el-color-success-dark-2: color-mix(in srgb, var(--cxh-success) 80%, var(--cxh-emphasis));
+
+  --el-color-warning: var(--cxh-warning);
+  --el-color-warning-light-3: color-mix(in srgb, var(--cxh-warning) 70%, var(--cxh-surface));
+  --el-color-warning-light-5: color-mix(in srgb, var(--cxh-warning) 50%, var(--cxh-surface));
+  --el-color-warning-light-7: color-mix(in srgb, var(--cxh-warning) 30%, var(--cxh-surface));
+  --el-color-warning-light-8: color-mix(in srgb, var(--cxh-warning) 20%, var(--cxh-surface));
+  --el-color-warning-light-9: color-mix(in srgb, var(--cxh-warning) 10%, var(--cxh-surface));
+  --el-color-warning-dark-2: color-mix(in srgb, var(--cxh-warning) 80%, var(--cxh-emphasis));
+
+  --el-color-danger: var(--cxh-danger);
+  --el-color-danger-light-3: color-mix(in srgb, var(--cxh-danger) 70%, var(--cxh-surface));
+  --el-color-danger-light-5: color-mix(in srgb, var(--cxh-danger) 50%, var(--cxh-surface));
+  --el-color-danger-light-7: color-mix(in srgb, var(--cxh-danger) 30%, var(--cxh-surface));
+  --el-color-danger-light-8: color-mix(in srgb, var(--cxh-danger) 20%, var(--cxh-surface));
+  --el-color-danger-light-9: color-mix(in srgb, var(--cxh-danger) 10%, var(--cxh-surface));
+  --el-color-danger-dark-2: color-mix(in srgb, var(--cxh-danger) 80%, var(--cxh-emphasis));
+
+  --el-color-error: var(--cxh-danger);
+  --el-color-error-light-3: color-mix(in srgb, var(--cxh-danger) 70%, var(--cxh-surface));
+  --el-color-error-light-5: color-mix(in srgb, var(--cxh-danger) 50%, var(--cxh-surface));
+  --el-color-error-light-7: color-mix(in srgb, var(--cxh-danger) 30%, var(--cxh-surface));
+  --el-color-error-light-8: color-mix(in srgb, var(--cxh-danger) 20%, var(--cxh-surface));
+  --el-color-error-light-9: color-mix(in srgb, var(--cxh-danger) 10%, var(--cxh-surface));
+  --el-color-error-dark-2: color-mix(in srgb, var(--cxh-danger) 80%, var(--cxh-emphasis));
+
+  --el-color-info: var(--cxh-neutral);
+  --el-color-info-light-3: color-mix(in srgb, var(--cxh-neutral) 70%, var(--cxh-surface));
+  --el-color-info-light-5: color-mix(in srgb, var(--cxh-neutral) 50%, var(--cxh-surface));
+  --el-color-info-light-7: color-mix(in srgb, var(--cxh-neutral) 30%, var(--cxh-surface));
+  --el-color-info-light-8: color-mix(in srgb, var(--cxh-neutral) 20%, var(--cxh-surface));
+  --el-color-info-light-9: color-mix(in srgb, var(--cxh-neutral) 10%, var(--cxh-surface));
+  --el-color-info-dark-2: color-mix(in srgb, var(--cxh-neutral) 80%, var(--cxh-emphasis));
 
   --el-bg-color: var(--cxh-surface);
   --el-bg-color-page: var(--cxh-bg);
-  --el-bg-color-overlay: #182235;
+  --el-bg-color-overlay: var(--cxh-surface-overlay);
   --el-fill-color-blank: var(--cxh-surface);
-  --el-fill-color-light: var(--cxh-surface-soft);
-  --el-fill-color-lighter: #162032;
-  --el-border-color: var(--cxh-border);
+  --el-fill-color-extra-light: var(--cxh-surface-soft);
+  --el-fill-color-lighter: var(--cxh-surface-soft);
+  --el-fill-color-light: var(--cxh-surface-muted);
+  --el-fill-color: var(--cxh-surface-muted);
+  --el-fill-color-dark: var(--cxh-surface-muted);
+  --el-fill-color-darker: var(--cxh-border);
+  --el-border-color-extra-light: var(--cxh-border-soft);
+  --el-border-color-lighter: var(--cxh-border);
   --el-border-color-light: var(--cxh-border);
-  --el-border-color-lighter: var(--cxh-border-soft);
+  --el-border-color: var(--cxh-border-strong);
+  --el-border-color-dark: var(--cxh-border-strong);
+  --el-border-color-darker: var(--cxh-subtle);
   --el-text-color-primary: var(--cxh-text);
   --el-text-color-regular: var(--cxh-text-secondary);
   --el-text-color-secondary: var(--cxh-muted);
-  color-scheme: dark;
+  --el-text-color-placeholder: var(--cxh-muted);
+  --el-text-color-disabled: var(--cxh-disabled);
+  --el-disabled-text-color: var(--cxh-disabled);
+}
+
+/* Hover and active states move towards more contrast; labels on solid fills stay readable. */
+.el-button--primary {
+  --el-button-hover-link-text-color: var(--el-color-primary-dark-2);
+}
+
+.el-button--primary:not(.is-plain, .is-link, .is-text) {
+  --el-button-hover-bg-color: var(--el-color-primary-dark-2);
+  --el-button-hover-border-color: var(--el-color-primary-dark-2);
+}
+
+.el-button--success {
+  --el-button-hover-link-text-color: var(--el-color-success-dark-2);
+}
+
+.el-button--success:not(.is-plain, .is-link, .is-text) {
+  --el-button-hover-bg-color: var(--el-color-success-dark-2);
+  --el-button-hover-border-color: var(--el-color-success-dark-2);
+}
+
+.el-button--warning {
+  --el-button-hover-link-text-color: var(--el-color-warning-dark-2);
+}
+
+.el-button--warning:not(.is-plain, .is-link, .is-text) {
+  --el-button-hover-bg-color: var(--el-color-warning-dark-2);
+  --el-button-hover-border-color: var(--el-color-warning-dark-2);
+}
+
+.el-button--danger {
+  --el-button-hover-link-text-color: var(--el-color-danger-dark-2);
+}
+
+.el-button--danger:not(.is-plain, .is-link, .is-text) {
+  --el-button-hover-bg-color: var(--el-color-danger-dark-2);
+  --el-button-hover-border-color: var(--el-color-danger-dark-2);
+}
+
+.el-button--info {
+  --el-button-hover-link-text-color: var(--el-color-info-dark-2);
+}
+
+.el-button--info:not(.is-plain, .is-link, .is-text) {
+  --el-button-hover-bg-color: var(--el-color-info-dark-2);
+  --el-button-hover-border-color: var(--el-color-info-dark-2);
+}
+
+:is(.el-button--primary, .el-button--success, .el-button--warning, .el-button--danger, .el-button--info):not(.is-link, .is-text) {
+  --el-button-hover-text-color: var(--cxh-on-solid);
+  --el-button-active-text-color: var(--cxh-on-solid);
+}
+
+:is(.el-button--primary, .el-button--success, .el-button--warning, .el-button--danger, .el-button--info):not(.is-plain, .is-link, .is-text) {
+  --el-button-text-color: var(--cxh-on-solid);
+  --el-button-disabled-text-color: var(--cxh-surface);
+}
+
+.el-radio-button {
+  --el-radio-button-checked-text-color: var(--cxh-on-solid);
 }
 
 * {
@@ -110,7 +296,6 @@ body,
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
     'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   -webkit-font-smoothing: antialiased;
-  transition: background-color 0.18s ease, color 0.18s ease;
 }
 
 .cxh-mono {
@@ -126,6 +311,11 @@ body,
   flex-wrap: wrap;
 }
 
+.cxh-page-header > :first-child {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
 .cxh-page-title {
   margin: 0;
   font-size: 20px;
@@ -137,6 +327,24 @@ body,
   margin: 4px 0 0;
   font-size: 13px;
   color: var(--cxh-muted);
+}
+
+.cxh-tooltip {
+  max-width: 420px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.cxh-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1360px) {
+  .cxh-card {
+    --el-card-padding: 16px;
+  }
 }
 
 .cxh-card {

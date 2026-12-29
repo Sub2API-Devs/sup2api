@@ -10,8 +10,10 @@ import {
 import { useCurrentUser } from '@/api/client'
 import type { CreateApiKeyResult, ManagementApiKey } from '@/api/types'
 import { useAutoRefreshSubscription } from '@/composables/useAutoRefresh'
-import { copyToClipboard, formatDateTime, maskApiKey } from '@/utils/format'
+import { usePreferences } from '@/composables/usePreferences'
+import { copyToClipboard, formatDateTime, formatStatusMeta, maskApiKey } from '@/utils/format'
 
+const { t } = usePreferences()
 const { isViewer } = useCurrentUser()
 const loading = ref(false)
 const creating = ref(false)
@@ -50,14 +52,14 @@ function openCreateModal() {
 async function handleCreate() {
   const name = newKeyName.value.trim()
   if (!name) {
-    ElMessage.warning('请输入管理 API Key 名称（例如 sup2api-prod）')
+    ElMessage.warning(t('apiKeys.nameRequiredWarn'))
     return
   }
   creating.value = true
   try {
     const res = await createManagementApiKey(name)
     issuedKey.value = res
-    ElMessage.success('管理 API Key 已签发')
+    ElMessage.success(t('apiKeys.issuedToast'))
     await loadKeys()
   } catch {
     // Handled by apiRequest
@@ -68,18 +70,26 @@ async function handleCreate() {
 
 const asKey = (row: unknown): ManagementApiKey => row as ManagementApiKey
 
+const keyNameOf = (row: ManagementApiKey): string => row.name || t('common.unnamedKey')
+
+const keyStatusLabel = (row: ManagementApiKey): string =>
+  row.status === 'active' ? t('apiKeys.statusActive') : formatStatusMeta(row.status).label
+
 async function handleRevoke(rawRow: unknown) {
   const row = asKey(rawRow)
   const ok = await ElMessageBox.confirm(
-    `吊销管理密钥「${row.name}」(${maskApiKey(row.api_key, row.key_prefix)}) 后，使用该密钥的 sup2api 节点将无法调用建号与汇总管理接口。确定吊销？`,
-    '吊销管理 API Key',
-    { type: 'warning', confirmButtonText: '确认吊销', cancelButtonText: '取消' }
+    t('apiKeys.revokeConfirmBody', {
+      name: keyNameOf(row),
+      masked: maskApiKey(row.api_key, row.key_prefix)
+    }),
+    t('apiKeys.revokeConfirmTitle'),
+    { type: 'warning', confirmButtonText: t('apiKeys.revokeConfirmOk'), cancelButtonText: t('common.cancel') }
   ).catch(() => false)
   if (!ok) return
 
   try {
     await deleteManagementApiKey(row.id)
-    ElMessage.success('管理 API Key 已吊销')
+    ElMessage.success(t('apiKeys.revokedToast'))
     await loadKeys()
   } catch {
     // Handled by apiRequest
@@ -91,24 +101,24 @@ async function handleRevoke(rawRow: unknown) {
   <div>
     <div class="cxh-page-header">
       <div>
-        <h2 class="cxh-page-title">管理 API Key</h2>
+        <h2 class="cxh-page-title">{{ t('apiKeys.title') }}</h2>
         <p class="cxh-page-subtitle">
-          签发全局管理密钥（cxh_adm_...），供 sup2api Codex 插件发起 OAuth / 设备码建号、账号同步与配额汇总
+          {{ t('apiKeys.subtitle') }}
         </p>
       </div>
       <el-button type="primary" :icon="Plus" :disabled="isViewer" @click="openCreateModal">
-        + 创建管理 API Key
+        {{ t('apiKeys.createBtn') }}
       </el-button>
     </div>
 
     <el-card shadow="never" class="cxh-card cxh-hint-card">
       <div class="cxh-hint-header">
         <el-icon class="cxh-hint-icon" :size="18"><InfoFilled /></el-icon>
-        <span>如何接入 sup2api 瘦身版 Codex 插件（双层密钥隔离）</span>
+        <span>{{ t('apiKeys.guideHeader') }}</span>
       </div>
       <div class="cxh-hint-grid">
         <div class="cxh-hint-item">
-          <div class="cxh-hint-step">1. 配置 Hub 服务地址 (hub_base_url)</div>
+          <div class="cxh-hint-step">{{ t('apiKeys.guideStep1') }}</div>
           <div class="cxh-origin-row">
             <code class="cxh-mono cxh-origin-code">{{ currentHubOrigin }}</code>
             <el-button
@@ -116,16 +126,16 @@ async function handleRevoke(rawRow: unknown) {
               link
               type="primary"
               :icon="CopyDocument"
-              @click="copyToClipboard(currentHubOrigin, 'Hub 服务地址')"
+              @click="copyToClipboard(currentHubOrigin, t('apiKeys.originCopyLabel'))"
             >
-              复制地址
+              {{ t('apiKeys.copyOriginBtn') }}
             </el-button>
           </div>
         </div>
         <div class="cxh-hint-item">
-          <div class="cxh-hint-step">2. 填入全局管理 Key (hub_api_key)</div>
+          <div class="cxh-hint-step">{{ t('apiKeys.guideStep2') }}</div>
           <div class="cxh-hint-desc">
-            在 <code>sup2api</code> 控制台 → 插件 → <b>Codex 插件设置</b> 中填入本页创建的 <code>cxh_adm_...</code> 密钥；单个账号调用与网关转发则使用「账号状态大盘」中各号专属的 <code>cxh_ak_...</code>。
+            {{ t('apiKeys.guideStep2DescPrefix') }}<code>sup2api</code>{{ t('apiKeys.guideStep2DescMid1') }}<b>{{ t('apiKeys.guideStep2DescBold') }}</b>{{ t('apiKeys.guideStep2DescMid2') }}<code>cxh_adm_...</code>{{ t('apiKeys.guideStep2DescMid3') }}<code>cxh_ak_...</code>{{ t('apiKeys.guideStep2DescSuffix') }}
           </div>
         </div>
       </div>
@@ -137,17 +147,19 @@ async function handleRevoke(rawRow: unknown) {
         :data="keys"
         row-key="id"
         stripe
-        empty-text="暂无全局管理 API Key，请点击右上角「+ 创建管理 API Key」"
+        :empty-text="t('apiKeys.emptyText')"
       >
-        <el-table-column label="ID" width="80">
+        <el-table-column label="ID" width="64">
           <template #default="{ row }">
             <span class="cxh-mono cxh-muted-text">#{{ asKey(row).id }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column prop="name" label="密钥名称 / 用途" min-width="180" />
+        <el-table-column :label="t('apiKeys.colName')" min-width="140">
+          <template #default="{ row }">{{ keyNameOf(asKey(row)) }}</template>
+        </el-table-column>
 
-        <el-table-column label="密钥前缀 (cxh_adm_...)" min-width="230">
+        <el-table-column :label="t('apiKeys.colPrefix')" min-width="250">
           <template #default="{ row }">
             <div class="cxh-key-cell">
               <el-icon><Key /></el-icon>
@@ -158,35 +170,35 @@ async function handleRevoke(rawRow: unknown) {
                 link
                 type="primary"
                 :icon="CopyDocument"
-                @click="copyToClipboard(asKey(row).api_key, '管理 API Key')"
+                @click="copyToClipboard(asKey(row).api_key, t('apiKeys.keyCopyLabel'))"
               >
-                复制
+                {{ t('common.copy') }}
               </el-button>
             </div>
           </template>
         </el-table-column>
 
-        <el-table-column label="状态" width="110">
+        <el-table-column :label="t('apiKeys.colStatus')" width="96">
           <template #default="{ row }">
             <el-tag size="small" :type="asKey(row).status === 'active' ? 'success' : 'info'">
-              {{ asKey(row).status === 'active' ? '生效中' : asKey(row).status }}
+              {{ keyStatusLabel(asKey(row)) }}
             </el-tag>
           </template>
         </el-table-column>
 
-        <el-table-column label="最近使用" width="175">
+        <el-table-column :label="t('apiKeys.colLastUsed')" width="135">
           <template #default="{ row }">
             <span class="cxh-muted-text">{{ formatDateTime(asKey(row).last_used_at) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="创建时间" width="175">
+        <el-table-column :label="t('apiKeys.colCreatedAt')" width="135">
           <template #default="{ row }">
             <span class="cxh-muted-text">{{ formatDateTime(asKey(row).created_at) }}</span>
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="110" fixed="right">
+        <el-table-column :label="t('apiKeys.colActions')" width="96" fixed="right">
           <template #default="{ row }">
             <el-button
               size="small"
@@ -196,7 +208,7 @@ async function handleRevoke(rawRow: unknown) {
               :disabled="isViewer"
               @click="handleRevoke(row)"
             >
-              吊销
+              {{ t('apiKeys.revokeBtn') }}
             </el-button>
           </template>
         </el-table-column>
@@ -205,31 +217,31 @@ async function handleRevoke(rawRow: unknown) {
 
     <el-dialog
       v-model="createDialogVisible"
-      :title="issuedKey ? '管理 API Key 已创建' : '创建管理 API Key'"
+      :title="issuedKey ? t('apiKeys.dialogTitleIssued') : t('apiKeys.dialogTitleCreate')"
       width="540px"
       destroy-on-close
     >
       <div v-if="issuedKey" class="cxh-issued-box">
         <div class="cxh-issued-title">
-          请立即复制并妥善保存完整管理密钥（关闭后列表中仅展示前缀）：
+          {{ t('apiKeys.issuedNotice') }}
         </div>
         <div class="cxh-issued-row">
           <code class="cxh-mono cxh-issued-code">{{ issuedKey.api_key }}</code>
           <el-button
             type="primary"
             :icon="CopyDocument"
-            @click="copyToClipboard(issuedKey.api_key, '管理 API Key')"
+            @click="copyToClipboard(issuedKey.api_key, t('apiKeys.keyCopyLabel'))"
           >
-            复制密钥
+            {{ t('apiKeys.copyKeyBtn') }}
           </el-button>
         </div>
       </div>
 
       <el-form v-else label-position="top" @submit.prevent="handleCreate">
-        <el-form-item label="密钥名称（建议标注所属集群或节点用途）" required>
+        <el-form-item :label="t('apiKeys.nameFormLabel')" required>
           <el-input
             v-model="newKeyName"
-            placeholder="例如 sup2api-main-cluster"
+            :placeholder="t('apiKeys.nameFormPlaceholder')"
             clearable
             @keyup.enter="handleCreate"
           />
@@ -238,11 +250,11 @@ async function handleRevoke(rawRow: unknown) {
 
       <template #footer>
         <template v-if="issuedKey">
-          <el-button type="primary" @click="createDialogVisible = false">我已复制，关闭</el-button>
+          <el-button type="primary" @click="createDialogVisible = false">{{ t('common.copiedCloseBtn') }}</el-button>
         </template>
         <template v-else>
-          <el-button @click="createDialogVisible = false">取消</el-button>
-          <el-button type="primary" :loading="creating" @click="handleCreate">立即签发</el-button>
+          <el-button @click="createDialogVisible = false">{{ t('common.cancel') }}</el-button>
+          <el-button type="primary" :loading="creating" @click="handleCreate">{{ t('apiKeys.issueNowBtn') }}</el-button>
         </template>
       </template>
     </el-dialog>
@@ -252,27 +264,27 @@ async function handleRevoke(rawRow: unknown) {
 <style scoped>
 .cxh-hint-card {
   margin-bottom: 16px;
-  background: linear-gradient(180deg, #eff6ff 0%, #ffffff 100%);
-  border-color: #bfdbfe;
+  background: linear-gradient(180deg, var(--cxh-info-bg) 0%, var(--cxh-surface) 100%);
+  border-color: var(--cxh-info-border);
 }
-.cxh-hint-header { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: #1e3a8a; margin-bottom: 12px; }
-.cxh-hint-icon { color: #2563eb; }
+.cxh-hint-header { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; color: var(--cxh-info-text); margin-bottom: 12px; }
+.cxh-hint-icon { color: var(--cxh-accent-text); }
 .cxh-hint-grid { display: grid; grid-template-columns: 1fr 1.5fr; gap: 16px; }
 @media (max-width: 900px) { .cxh-hint-grid { grid-template-columns: 1fr; } }
-.cxh-hint-item { padding: 10px 14px; background: #ffffff; border: 1px solid #dbeafe; border-radius: 8px; }
-.cxh-hint-step { font-size: 12.5px; font-weight: 600; color: #1e293b; margin-bottom: 6px; }
+.cxh-hint-item { padding: 10px 14px; background: var(--cxh-surface); border: 1px solid var(--cxh-info-border); border-radius: 8px; }
+.cxh-hint-step { font-size: 12.5px; font-weight: 600; color: var(--cxh-text); margin-bottom: 6px; }
 .cxh-origin-row { display: flex; align-items: center; gap: 10px; }
-.cxh-origin-code { padding: 3px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 5px; font-size: 12.5px; color: #0f172a; }
-.cxh-hint-desc { font-size: 12px; color: #475569; line-height: 1.55; }
+.cxh-origin-code { padding: 3px 8px; background: var(--cxh-code-bg); border: 1px solid var(--cxh-code-border); border-radius: 5px; font-size: 12.5px; color: var(--cxh-text); }
+.cxh-hint-desc { font-size: 12px; color: var(--cxh-text-secondary); line-height: 1.55; }
 .cxh-key-cell { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
-.cxh-issued-box { padding: 14px; border-radius: 8px; background: #f0fdf4; border: 1px solid #bbf7d0; }
-.cxh-issued-title { font-size: 13px; font-weight: 600; color: #14532d; margin-bottom: 10px; }
+.cxh-issued-box { padding: 14px; border-radius: 8px; background: var(--cxh-success-bg); border: 1px solid var(--cxh-success-border); }
+.cxh-issued-title { font-size: 13px; font-weight: 600; color: var(--cxh-success-strong); margin-bottom: 10px; }
 .cxh-issued-row { display: flex; align-items: center; gap: 10px; }
 .cxh-issued-code {
   flex: 1;
   padding: 8px 10px;
-  background: #ffffff;
-  border: 1px solid #dcfce7;
+  background: var(--cxh-surface);
+  border: 1px solid var(--cxh-success-border);
   border-radius: 6px;
   font-size: 13px;
   word-break: break-all;

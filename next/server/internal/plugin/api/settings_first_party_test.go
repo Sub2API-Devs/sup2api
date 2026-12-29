@@ -19,7 +19,7 @@ import (
 // The ui.settings of the first-party plugins whose settings moved from JSON
 // Schema forms to native components (mailer, codex, guard), read from
 // their real manifests: GET /plugins/:key/settings masks exactly the secrets
-// the schema forms marked (mailer's password) and nothing else, and a masked
+// they declare (mailer's password, codex's hub_api_key) and nothing else, and a masked
 // value sent back keeps the stored one. Each form is installed on the test
 // guard package, which runs no plugin process.
 func TestFirstPartyNativeSettingsSecrets(t *testing.T) {
@@ -30,7 +30,7 @@ func TestFirstPartyNativeSettingsSecrets(t *testing.T) {
 	}{
 		{"mailer", map[string]any{"host": "smtp.example.com", "port": 587.0, "security": "starttls", "username": "ops", "password": "smtp-secret",
 			"from_address": "noreply@example.com", "from_name": "Ops", "timeout_seconds": 20.0}, []any{"password"}},
-		{"codex", map[string]any{"user_agent": "ua/1", "originator": "or"}, []any{}},
+		{"codex", map[string]any{"hub_base_url": "http://hub.example.com:18900", "hub_api_key": "cxh_adm_secret"}, []any{"hub_api_key"}},
 		{"guard", map[string]any{"webhook_url": "https://hooks.example.com/guard?token=x", "record_snippets": true, "alert_cooldown_sec": 60.0}, []any{}},
 	} {
 		t.Run(c.plugin, func(t *testing.T) {

@@ -348,7 +348,7 @@ func newDeadTokenAuthRejectedError(accountID int64) *RefreshError {
 	return &RefreshError{
 		Kind:      RefreshFailureAuthRejected,
 		AccountID: accountID,
-		Message:   "account OAuth token is expired or revoked; re-authorization required",
+		Message:   "account OAuth token is expired or revoked; re-authorization required / 账号 OAuth 令牌已过期或被撤销，需要重新授权",
 	}
 }
 

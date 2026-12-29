@@ -1,4 +1,5 @@
-import { definePluginHost, isApiError } from '@sub2api/host'
+import { ApiError, definePluginHost, isApiError } from '@sub2api/host'
+import { pickBilingualClauses } from './bilingual'
 import type { HubAuthPayload } from './flow'
 
 // Plugin-scoped host handed to register(); shared by the codex components.
@@ -318,15 +319,50 @@ export const summarizeAutomation = (accountIds: number[], includeHistory = false
 
 // ------------------------------------------------------------------ helpers
 
+const INVALID_CONFIG_PREFIX = 'invalid configuration: '
+
 /**
- * Human-readable message of a failed call, else `fallback`. An
- * invalid_argument error says which field is wrong in details.fields: its
- * messages are shown rather than the generic "invalid request".
+ * A backend message ("English / 中文", or several "field: English / 中文" clauses) in the
+ * console's current language; a single-language message is returned as is. Reads the locale
+ * reactively: keep the raw message and call this from a computed or a template, so a message
+ * that stays on screen follows a language switch.
+ */
+export function localizeMessage(raw: string): string {
+  const { i18n, t } = useCodexHost()
+  const isConfigError = raw.startsWith(INVALID_CONFIG_PREFIX)
+  const clauses = pickBilingualClauses(
+    isConfigError ? raw.slice(INVALID_CONFIG_PREFIX.length) : raw,
+    i18n.locale?.value === 'zh' ? 'zh' : 'en'
+  )
+  if (!clauses) return raw
+  return (isConfigError ? t('error.invalidConfig') : '') + clauses.join(t('error.separator'))
+}
+
+/**
+ * Human-readable, localized message of a failed call or of a message the backend answered,
+ * else `fallback`. An invalid_argument error says which field is wrong in details.fields: its
+ * messages are shown rather than the generic "invalid request". Reactive like localizeMessage.
  */
 export function errorMessage(e: unknown, fallback: string): string {
   if (isApiError(e)) {
     const fields = Object.values(e.fields).filter(Boolean)
-    if (fields.length) return fields.join('; ')
+    if (fields.length) return fields.map(localizeMessage).join(useCodexHost().t('error.separator'))
   }
-  return e instanceof Error && e.message ? e.message : fallback
+  const raw = typeof e === 'string' ? e.trim() : e instanceof Error ? e.message : ''
+  return raw ? localizeMessage(raw) : fallback
+}
+
+/** `e` with its messages localized, for shared components that show an ApiError's own texts. */
+export function localizedError(e: unknown): unknown {
+  if (!isApiError(e)) return e
+  const fields = Object.entries(e.fields).map(([field, message]) => ({
+    field,
+    code: e.fieldCodes[field],
+    message: localizeMessage(message)
+  }))
+  return new ApiError(e.status, {
+    code: e.code,
+    message: localizeMessage(e.message),
+    details: { ...e.details, ...(fields.length ? { fields } : {}) }
+  })
 }
