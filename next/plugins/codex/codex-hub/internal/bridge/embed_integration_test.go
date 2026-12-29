@@ -10,11 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
 
-// Runs the embedded Rust helper: extraction, /http, a SIGKILL with the extracted file removed, and Close.
+// Runs the embedded Rust helper: extraction, /http, a SIGKILL with the extracted file removed,
+// a SIGTERM while stdin stays open, and Close.
 func TestEmbeddedRealCLIServeRespawnAndGracefulClose(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -75,12 +77,38 @@ func TestEmbeddedRealCLIServeRespawnAndGracefulClose(t *testing.T) {
 	}
 
 	client.sup.mu.Lock()
-	second := client.sup.cmd
+	second, secondDone := client.sup.cmd, client.sup.procDone
 	client.sup.mu.Unlock()
+	if second.Process.Pid == first.Pid {
+		t.Fatalf("helper pid %d was not replaced after SIGKILL", first.Pid)
+	}
+	// The supervisor still holds stdin open, so only the signal can end the helper.
+	if err := second.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-secondDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("helper still running 2s after SIGTERM with stdin open")
+	}
+	if !second.ProcessState.Success() {
+		t.Fatalf("helper ended with %v after SIGTERM, want a clean exit", second.ProcessState)
+	}
+	waitUntil(t, "the helper to be respawned after SIGTERM", func() bool {
+		got, err := call()
+		return err == nil && got == "rust:ping"
+	})
+
+	client.sup.mu.Lock()
+	third := client.sup.cmd
+	client.sup.mu.Unlock()
+	if third.Process.Pid == second.Process.Pid {
+		t.Fatalf("helper pid %d was not replaced after SIGTERM", second.Process.Pid)
+	}
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if second.Process.Pid == first.Pid || second.ProcessState == nil || !second.ProcessState.Success() {
-		t.Fatalf("respawned helper pid %d (first %d) ended with %v, want a clean exit on stdin EOF", second.Process.Pid, first.Pid, second.ProcessState)
+	if third.ProcessState == nil || !third.ProcessState.Success() {
+		t.Fatalf("helper ended with %v after Close, want a clean exit on stdin EOF", third.ProcessState)
 	}
 }

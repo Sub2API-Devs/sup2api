@@ -41,6 +41,7 @@
   - 非字符串的 `service_tier` 在连接上游之前就被拒绝；请求体里重复写 `service_tier` 返回 HTTP 400。
 - **⚠️ 部署变化：`codex-hub` 改为单个二进制，自带 `sub2api-codex-cli`**（`PLUGIN-CODEX.md` 第 75 节）：
   - 发布的 `codex-hub`（仅 linux/amd64，要求 glibc ≥ 2.36）启动时把 `sub2api-codex-cli` 解包到状态目录并校验，不用再单独分发和挂载。升级时从 compose 删除 `CODEX_HUB_CLI_BIN` 和旧 `sub2api-codex-cli` 的挂载，挂载一个可写、允许执行的持久目录并设为 `CODEX_HUB_STATE_DIR`，再设 `stop_grace_period: 30s`。保留旧的 `CODEX_HUB_CLI_BIN` 会继续使用旧文件。
+  - 构建改为只用 `next/plugins/codex/codex-hub/Dockerfile`，产出单二进制镜像；`--target codex-hub-bin` 只导出二进制。`next/Dockerfile` 移除 `codex-cli-bins` 阶段，只保留 `grok_build` 用的 `grok-cli-bins`。
   - 删除不经 `sub2api-codex-cli` 直接连接 OpenAI 的代码和开关 `CODEX_HUB_ALLOW_DIRECT_FALLBACK`；不再从 `PATH`、`./bin`、`runtimes/` 或 `SUB2API_CODEX_CLI` 查找二进制，找不到时启动失败并说明原因。
   - `sub2api-codex-cli` 启动后立即反复崩溃时，`/healthz` 现在会返回 503，以前仍显示正常；`/healthz` 不再返回 `bridge_mode`。
 - **`codex-hub` 不再跨轮次发送 `x-codex-turn-state`**：没有会话标识的调用方开始新一轮对话后，该轮的工具调用不再带上前一轮的状态；首轮被本地拒绝后，握手得到的状态也随之清除。
