@@ -1,14 +1,16 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"sync/atomic"
+	"strconv"
+	"time"
 )
 
 type rpcEnvelope struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      *int64          `json:"id,omitempty"`
+	ID      json.RawMessage `json:"id,omitempty"` // a number or a string, echoed back verbatim to reverse requests
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -25,82 +27,52 @@ type rpcWaiter struct {
 	resCh chan rpcEnvelope
 }
 
-type streamItem struct {
-	kind string // "text" | "thought" | "runaway"
-	text string
-}
-
-type turnChannel struct {
-	ch                chan streamItem
-	internalToolCalls atomic.Int32
-}
-
-func newTurnChannel() *turnChannel {
-	return &turnChannel{ch: make(chan streamItem, 256)}
-}
-
-func (t *turnChannel) push(item streamItem) {
-	select {
-	case t.ch <- item:
-	default:
-	}
-}
-
 func (w *worker) handleLine(line []byte) {
 	var msg rpcEnvelope
 	if err := json.Unmarshal(line, &msg); err != nil {
 		return
 	}
-	if msg.ID != nil && msg.Method == "" {
-		w.deliverResponse(*msg.ID, msg)
-		return
-	}
-	if msg.Method == "session/update" {
+	hasID := len(msg.ID) > 0 && !bytes.Equal(msg.ID, []byte("null"))
+	switch {
+	case msg.Method == "" && hasID:
+		w.deliverResponse(msg)
+	case msg.Method == "session/update":
 		w.handleSessionUpdate(msg.Params)
-		return
-	}
-	if msg.Method != "" && msg.ID != nil {
-		w.handleReverseRPC(*msg.ID, msg.Method)
+	case msg.Method != "" && hasID:
+		w.handleReverseRPC(msg.ID, msg.Method)
 	}
 }
 
-func (w *worker) deliverResponse(id int64, msg rpcEnvelope) {
+func (w *worker) deliverResponse(msg rpcEnvelope) {
+	id, err := strconv.ParseInt(string(bytes.Trim(msg.ID, `"`)), 10, 64)
+	if err != nil {
+		return
+	}
 	w.mu.Lock()
 	wt, ok := w.pending[id]
-	if ok {
-		delete(w.pending, id)
-	}
+	delete(w.pending, id)
 	w.mu.Unlock()
 	if ok {
 		wt.resCh <- msg
 	}
 }
 
-func (w *worker) handleReverseRPC(id int64, method string) {
+func (w *worker) handleReverseRPC(id json.RawMessage, method string) {
+	reply := map[string]any{"jsonrpc": "2.0", "id": id}
 	if method == "session/request_permission" {
-		_ = w.sendJSON(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      id,
-			"result":  map[string]any{"outcome": map[string]string{"outcome": "cancelled"}},
-		})
-		return
+		reply["result"] = map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}
+	} else {
+		reply["error"] = map[string]any{"code": -32601, "message": "not supported"}
 	}
-	_ = w.sendJSON(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"error":   map[string]any{"code": -32601, "message": "not supported"},
-	})
+	w.post(reply)
 }
 
 func (w *worker) handleSessionUpdate(raw json.RawMessage) {
 	var payload struct {
 		SessionID string `json:"sessionId"`
 		Update    struct {
-			SessionUpdate string `json:"sessionUpdate"`
-			Content       struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
+			SessionUpdate string          `json:"sessionUpdate"`
+			Content       json.RawMessage `json:"content"` // an object for chunks, an array for tool calls
 		} `json:"update"`
 	}
 	if json.Unmarshal(raw, &payload) != nil || payload.SessionID == "" {
@@ -112,83 +84,119 @@ func (w *worker) handleSessionUpdate(raw json.RawMessage) {
 	if tc == nil {
 		return
 	}
+	tc.markActivity()
 	switch payload.Update.SessionUpdate {
 	case "tool_call":
-		if tc.internalToolCalls.Add(1) >= 4 {
-			tc.push(streamItem{kind: "runaway"})
-		}
+		tc.push(streamItem{kind: streamRunaway})
 	case "agent_message_chunk":
-		if payload.Update.Content.Type == "text" && payload.Update.Content.Text != "" {
-			tc.push(streamItem{kind: "text", text: payload.Update.Content.Text})
-		}
+		pushTextContent(tc, streamText, payload.Update.Content)
 	case "agent_thought_chunk":
-		if payload.Update.Content.Type == "text" && payload.Update.Content.Text != "" {
-			tc.push(streamItem{kind: "thought", text: payload.Update.Content.Text})
-		}
+		pushTextContent(tc, streamThought, payload.Update.Content)
 	}
 }
 
-func (w *worker) sendJSON(v any) error {
+func pushTextContent(tc *turnChannel, kind streamKind, raw json.RawMessage) {
+	var content struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &content) == nil && content.Type == "text" && content.Text != "" {
+		tc.push(streamItem{kind: kind, text: content.Text})
+	}
+}
+
+// send queues one message for the write loop and waits for room until ctx ends.
+func (w *worker) send(ctx context.Context, v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
-	w.writeMu.Lock()
-	defer w.writeMu.Unlock()
 	if !w.alive.Load() {
 		return errWorkerNotRunning
 	}
-	_, err = w.stdin.Write(raw)
-	return err
-}
-
-func (w *worker) classifyCallFailure(msg string, startOffset int64) error {
-	if logErr := InspectLogDelta(w.home.HomeDir, startOffset); logErr != nil {
-		return logErr
+	select {
+	case w.writeCh <- append(raw, '\n'):
+		return nil
+	case <-w.doneCh:
+		return errWorkerNotRunning
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	return ClassifyACPTextError(msg, w.home.HomeDir, startOffset)
 }
 
-func (w *worker) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+// post queues a reply or notification without blocking: it also runs on the read loop. A full queue means the
+// subprocess has stopped reading, so it cannot recover.
+func (w *worker) post(v any) {
+	raw, err := json.Marshal(v)
+	if err != nil || !w.alive.Load() {
+		return
+	}
+	select {
+	case w.writeCh <- append(raw, '\n'):
+	default:
+		w.abandon()
+	}
+}
+
+func (w *worker) notifyCancel(sessionID string) {
+	w.post(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sessionID}})
+}
+
+// call runs one JSON-RPC request. sessionID is the session the request belongs to, empty before it exists.
+func (w *worker) call(ctx context.Context, sessionID, method string, params any) (json.RawMessage, error) {
 	w.touch()
-	startOffset := CurrentLogSize(w.home.HomeDir)
+	scope := w.logScope(sessionID)
 	w.mu.Lock()
 	w.nextID++
 	id := w.nextID
 	wt := rpcWaiter{resCh: make(chan rpcEnvelope, 1)}
 	w.pending[id] = wt
 	w.mu.Unlock()
+	defer w.removePending(id)
 
-	if err := w.sendJSON(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
-		w.removePending(id)
-		return nil, w.classifyCallFailure(err.Error(), startOffset)
+	if err := w.send(ctx, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, classifyFailure(err.Error(), scope)
 	}
 	select {
 	case resp := <-wt.resCh:
-		if resp.Error != nil {
-			msg := resp.Error.Message
-			if len(resp.Error.Data) > 0 {
-				msg += " " + string(resp.Error.Data)
-			}
-			return nil, w.classifyCallFailure(msg, startOffset)
+		if resp.Error == nil {
+			return resp.Result, nil
 		}
-		return resp.Result, nil
-	case <-w.doneCh:
-		w.removePending(id)
-		return nil, w.classifyCallFailure("ACP subprocess exited unexpectedly", startOffset)
+		msg := resp.Error.Message
+		if len(resp.Error.Data) > 0 {
+			msg += " " + string(resp.Error.Data)
+		}
+		return nil, classifyFailure(msg, scope)
 	case <-ctx.Done():
-		w.removePending(id)
 		return nil, ctx.Err()
 	}
-}
-
-func (w *worker) notify(method string, params any) {
-	_ = w.sendJSON(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
 }
 
 func (w *worker) removePending(id int64) {
 	w.mu.Lock()
 	delete(w.pending, id)
 	w.mu.Unlock()
+}
+
+// logScope covers what the subprocess logs from now on.
+func (w *worker) logScope(sessionID string) logScope {
+	return logScope{
+		dir:       w.home.HomeDir,
+		since:     CurrentLogSize(w.home.HomeDir),
+		sessionID: sessionID,
+		slot:      w.slot,
+		shared:    w.slot.active.Load() > 1,
+		overlaps:  w.slot.overlaps.Load(),
+	}
+}
+
+// closeSession ends a session and deletes its conversation files.
+func (w *worker) closeSession(sessionID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _ = w.call(ctx, sessionID, "session/close", map[string]any{"sessionId": sessionID})
+	RemoveSessionConversationFiles(w.home.HomeDir, sessionID)
 }

@@ -4,7 +4,6 @@ package transport
 import (
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strings"
 
@@ -60,7 +59,7 @@ func IsAllowedTargetURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 		return nil, &DisallowedTargetError{Host: u.Hostname()}
 	}
 	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	host := normalizeHost(u.Hostname())
 	if host == "" || isCloudMetadataHost(host) {
 		return nil, &DisallowedTargetError{Host: host}
 	}
@@ -84,20 +83,6 @@ func isPublicAllowedHost(host string) bool {
 	default:
 		return false
 	}
-}
-
-func isCloudMetadataHost(host string) bool {
-	if host == "metadata.google.internal" || host == "metadata" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	if ip4 := ip.To4(); ip4 != nil {
-		return ip4[0] == 169 && ip4[1] == 254
-	}
-	return strings.HasPrefix(strings.ToLower(ip.String()), "fd00:ec2:")
 }
 
 // UpgradeSOCKS5Scheme upgrades socks5:// to socks5h:// so proxy consumers always use remote DNS.

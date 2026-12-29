@@ -10,6 +10,9 @@
 #
 #   docker build -f next/hubs/antigravity/Dockerfile next/ \
 #     --target antigravity-hub-bin --output type=local,dest=out
+#
+# The image carries Google's official `agy` CLI. The installer always fetches the current release; pin it with
+#   --build-arg AGY_SHA256=<sha256 of /usr/local/bin/agy>
 # =============================================================================
 
 ARG NODE_IMAGE=node:24-alpine
@@ -54,7 +57,29 @@ FROM scratch AS antigravity-hub-bin
 COPY --from=go-builder /out/antigravity-hub /antigravity-hub
 
 # -----------------------------------------------------------------------------
-# Stage 4: Minimal non-root runtime image
+# Stage 4: Install and verify the official agy CLI (the ACP engine runs it as a subprocess)
+# -----------------------------------------------------------------------------
+FROM ${RUNTIME_IMAGE} AS agy-installer
+ARG AGY_SHA256=""
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=1
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl bash \
+ && rm -rf /var/lib/apt/lists/*
+# Saved to a file first so that a truncated download is never executed.
+RUN curl -fsSL -o /tmp/agy-install.sh https://antigravity.google/cli/install.sh \
+ && bash /tmp/agy-install.sh --dir /usr/local/bin \
+ && rm /tmp/agy-install.sh
+RUN test -x /usr/local/bin/agy; \
+    if [ -n "${AGY_SHA256}" ]; then echo "${AGY_SHA256}  /usr/local/bin/agy" | sha256sum -c -; fi; \
+    version="$(/usr/local/bin/agy --version 2>&1)"; \
+    echo "agy ${version}"; sha256sum /usr/local/bin/agy; \
+    case "${version}" in \
+      *1.5.17*|*1.5.18*) echo "Refusing broken agy release ${version}" >&2; exit 1 ;; \
+    esac
+
+# -----------------------------------------------------------------------------
+# Stage 5: Minimal non-root runtime image
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
 LABEL org.opencontainers.image.title="antigravity-hub"
@@ -68,12 +93,16 @@ RUN apt-get update \
  && install -d -m 0700 -o antigravityhub -g antigravityhub /app/state
 
 COPY --from=go-builder --chmod=0755 /out/antigravity-hub /app/antigravity-hub
+COPY --from=agy-installer --chmod=0755 /usr/local/bin/agy /usr/local/bin/agy
 
 ENV ANTIGRAVITY_HUB_LISTEN=:18920 \
-    ANTIGRAVITY_HUB_STATE_DIR=/app/state
+    ANTIGRAVITY_HUB_STATE_DIR=/app/state \
+    AGY_CLI_DISABLE_AUTO_UPDATE=1
 
 USER antigravityhub
 WORKDIR /app
+# Fails the build when agy misses a shared library or cannot run as the service user.
+RUN /usr/local/bin/agy --version
 EXPOSE 18920
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=15s --retries=3 \

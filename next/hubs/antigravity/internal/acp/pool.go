@@ -3,19 +3,18 @@ package acp
 import (
 	"cmp"
 	"context"
-	"os"
-	"slices"
+	"errors"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	DefaultIdleTimeout     = 15 * time.Minute
-	DefaultRecycleTurns    = 250
-	defaultReapTick        = 30 * time.Second
-	defaultAutoCompact     = "96%"
-	trailingToolCancelChar = 120
+	DefaultIdleTimeout       = 15 * time.Minute
+	DefaultRecycleTurns      = 250
+	DefaultStreamIdleTimeout = 240 * time.Second
+	defaultReapTick          = 30 * time.Second
+	defaultAutoCompact       = "96%"
 )
 
 // PoolConfig configures the account-isolated `agy acp` process pool.
@@ -25,17 +24,21 @@ type PoolConfig struct {
 	MaxActive    int
 	RecycleTurns int
 	ReapInterval time.Duration
+	// StreamIdleTimeout ends a turn whose subprocess reports nothing for this long; <= 0 means the default.
+	StreamIdleTimeout time.Duration
 }
 
 // TurnInput carries all parameters for one ACP model generation turn.
 type TurnInput struct {
-	AccountID int64
-	AgyBin    string
-	ProxyURL  string
-	Timezone  string
-	Model     string
-	Request   map[string]any
-	Tokens    TokenSync
+	AccountID    int64
+	AgyBin       string
+	ProxyURL     string
+	RequireProxy bool // refuse the turn when ProxyURL is empty
+	Timezone     string
+	Model        string
+	Request      map[string]any
+	Tokens       TokenSync
+	CredVersion  uint64 // generation of Tokens in the account store; 0 when the caller does not track it
 }
 
 // TurnChunk represents one incremental thought, text, or tool-call part emitted during an ACP turn.
@@ -67,13 +70,18 @@ type TurnResult struct {
 
 // Pool manages per-account `agy acp` workers with LRU capacity eviction, 15m idle reaping, and turn recycling.
 type Pool struct {
+	stateDir   string
+	streamIdle time.Duration
+	stopCh     chan struct{}
+	stopping   sync.WaitGroup // background stops of retired workers
+
 	mu           sync.Mutex
-	stateDir     string
 	idleTimeout  time.Duration
 	maxActive    int
 	recycleTurns int
 	workers      map[int64]*worker
-	stopCh       chan struct{}
+	draining     map[*worker]func() // replaced workers that still run turns, with what to do once they stopped
+	slots        map[int64]*accountSlot
 	closed       bool
 }
 
@@ -81,11 +89,17 @@ type Pool struct {
 func NewPool(cfg PoolConfig) *Pool {
 	p := &Pool{
 		stateDir:     cfg.StateDir,
+		streamIdle:   DefaultStreamIdleTimeout,
 		idleTimeout:  cmp.Or(cfg.IdleTimeout, DefaultIdleTimeout),
 		maxActive:    max(cfg.MaxActive, 0),
 		recycleTurns: cmp.Or(cfg.RecycleTurns, DefaultRecycleTurns),
 		workers:      make(map[int64]*worker),
+		draining:     make(map[*worker]func()),
+		slots:        make(map[int64]*accountSlot),
 		stopCh:       make(chan struct{}),
+	}
+	if cfg.StreamIdleTimeout > 0 {
+		p.streamIdle = cfg.StreamIdleTimeout
 	}
 	go p.reapLoop(cmp.Or(cfg.ReapInterval, defaultReapTick))
 	return p
@@ -129,8 +143,11 @@ func (p *Pool) ActiveSessionsCount() int {
 	total := 0
 	for _, w := range p.workers {
 		if w.alive.Load() {
-			total += max(w.activeTurnCount(), 1)
+			total += max(int(w.inFlight.Load()), 1)
 		}
+	}
+	for w := range p.draining {
+		total += int(w.inFlight.Load())
 	}
 	return total
 }
@@ -145,211 +162,78 @@ func (p *Pool) HasActiveWorker(accountID int64) bool {
 
 // ExecuteTurn runs one Gemini generation request over the account's isolated `agy acp` worker.
 func (p *Pool) ExecuteTurn(ctx context.Context, in TurnInput, onChunk func(TurnChunk) error) (*TurnResult, error) {
-	w, err := p.acquireWorker(ctx, in)
-	if err != nil {
+	if err := checkRequiredProxy(in.RequireProxy, in.ProxyURL); err != nil {
 		return nil, err
 	}
+	if mime, bad := InspectUnsupportedACPMedia(in.Request); bad {
+		return nil, &ACPError{Status: 400, Message: "ACP engine does not support binary/URI media attachment (" + mime + ")"}
+	}
 	prepared := BuildPromptFromGeminiRequest(in.Request)
-	logOffset := CurrentLogSize(w.home.HomeDir)
+	if err := checkContextBudget(prepared.Blocks); err != nil {
+		return nil, err
+	}
+	w, err := p.acquireWorker(ctx, in)
+	if err != nil {
+		return nil, asTurnError(ctx, err)
+	}
+	defer p.releaseWorker(w)
 
-	sid, modelVer, sessErr := openConfiguredSession(ctx, w, in.Model, prepared.ExplicitEffort)
-	if sessErr != nil {
-		if sessErr.Status == 502 && sessErr.ProxyUnreachable {
-			p.RemoveAccount(in.AccountID, false)
-		}
-		return nil, sessErr
+	res, err := p.runTurn(ctx, w, in.Model, prepared, onChunk)
+	if err != nil {
+		return nil, p.finishFailedTurn(ctx, w, in, err)
 	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, _ = w.call(closeCtx, "session/close", map[string]any{"sessionId": sid})
-		cancel()
-		RemoveSessionConversationFiles(w.home.HomeDir, sid)
-		p.maybeRecycleWorker(in.AccountID, w)
-	}()
-
-	res, turnErr := runSessionPrompt(ctx, w, sid, modelVer, prepared, logOffset, onChunk)
-	if turnErr != nil {
-		if acpErr, ok := turnErr.(*ACPError); ok && acpErr.ProxyUnreachable {
-			p.RemoveAccount(in.AccountID, false)
-		}
-		return nil, turnErr
-	}
-	baseline := cmp.Or(strings.TrimSpace(in.Tokens.RefreshToken), w.getBaselineRT())
-	rotRT, discEmail := readOAuthTokenState(w.home.HomeDir, baseline)
-	if rotRT != "" {
-		w.setBaselineRT(rotRT)
-	}
-	res.RotatedRefresh = rotRT
-	res.DiscoveredEmail = discEmail
+	res.RotatedRefresh, res.DiscoveredEmail = w.rotatedCredentials(in.Tokens.RefreshToken)
 	return res, nil
 }
 
-func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error) {
-	cleanProxy := upgradeSOCKS5(in.ProxyURL)
-	cleanTZ := strings.TrimSpace(in.Timezone)
-	inRT := strings.TrimSpace(in.Tokens.RefreshToken)
-
-	p.mu.Lock()
-	existing := p.workers[in.AccountID]
-	maxAct := p.maxActive
-	tokenOK := !in.Tokens.ForceWrite && (inRT == "" || (existing != nil && existing.getBaselineRT() == inRT))
-	if existing != nil && existing.alive.Load() && existing.agyBin == in.AgyBin && existing.proxyURL == cleanProxy && existing.timezone == cleanTZ && tokenOK {
-		existing.touch()
-		p.mu.Unlock()
-		return existing, nil
-	}
-	if existing != nil {
-		delete(p.workers, in.AccountID)
-	}
-	p.mu.Unlock()
-
-	if existing != nil {
-		existing.stop()
-	}
-	if maxAct > 0 {
-		p.evictIdleToLimit(maxAct-1, in.AccountID)
-	}
-	w, err := startWorker(ctx, in.AccountID, in.AgyBin, p.stateDir, cleanProxy, cleanTZ, defaultAutoCompact, in.Tokens)
+func (p *Pool) runTurn(ctx context.Context, w *worker, model string, prepared PreparedPrompt, onChunk func(TurnChunk) error) (*TurnResult, error) {
+	sess, err := p.openSession(ctx, w, model, prepared.ExplicitEffort)
 	if err != nil {
 		return nil, err
 	}
-
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		w.stop()
-		return nil, &ACPError{Status: 503, Message: "ACP pool is shutting down"}
-	}
-	if race, ok := p.workers[in.AccountID]; ok && race.alive.Load() {
-		p.mu.Unlock()
-		w.stop()
-		return race, nil
-	}
-	p.workers[in.AccountID] = w
-	p.mu.Unlock()
-	return w, nil
+	defer w.closeSession(sess.id)
+	run := newTurnRun(w, sess, prepared, p.streamIdle, onChunk)
+	return run.execute(ctx)
 }
 
-func (p *Pool) maybeRecycleWorker(accountID int64, w *worker) {
-	served := w.turnsServed.Add(1)
-	p.mu.Lock()
-	limit := p.recycleTurns
-	shouldStop := limit > 0 && int(served) >= limit && w.activeTurnCount() == 0 && p.workers[accountID] == w
-	if shouldStop {
-		delete(p.workers, accountID)
+// finishFailedTurn retires a worker whose proxy is dead and reports a token the subprocess rotated before the failure:
+// the caller would otherwise keep the dead one.
+func (p *Pool) finishFailedTurn(ctx context.Context, w *worker, in TurnInput, err error) error {
+	failure := asTurnError(ctx, err)
+	if failure.ProxyUnreachable {
+		p.retireWorker(w)
 	}
-	p.mu.Unlock()
-	if shouldStop {
-		w.stop()
+	if !failure.AuthRevoked {
+		failure.RotatedRefresh, failure.DiscoveredEmail = w.rotatedCredentials(in.Tokens.RefreshToken)
 	}
+	return failure
 }
 
-// EvictIdle stops and removes idle workers with zero active turns whose lastActive is older than maxIdle.
-func (p *Pool) EvictIdle(maxIdle time.Duration, now time.Time) int {
-	if maxIdle <= 0 {
-		return 0
-	}
-	var victims []*worker
-	p.mu.Lock()
-	for id, w := range p.workers {
-		if !w.alive.Load() && w.activeTurnCount() == 0 {
-			delete(p.workers, id)
-			continue
-		}
-		last := time.Unix(0, w.lastActive.Load())
-		if w.activeTurnCount() == 0 && now.Sub(last) >= maxIdle {
-			victims = append(victims, w)
-			delete(p.workers, id)
-		}
-	}
-	p.mu.Unlock()
-	for _, w := range victims {
-		w.stop()
-	}
-	return len(victims)
-}
-
-func (p *Pool) evictIdleToLimit(maxAllowed int, keepAccountID int64) int {
-	if maxAllowed < 0 {
-		maxAllowed = 0
-	}
-	type candidate struct {
-		id         int64
-		w          *worker
-		lastActive int64
-	}
-	var victims []*worker
-	p.mu.Lock()
-	var idle []candidate
-	aliveCount := 0
-	for id, w := range p.workers {
-		if !w.alive.Load() && w.activeTurnCount() == 0 {
-			delete(p.workers, id)
-			continue
-		}
-		aliveCount++
-		if id != keepAccountID && w.activeTurnCount() == 0 {
-			idle = append(idle, candidate{id: id, w: w, lastActive: w.lastActive.Load()})
-		}
-	}
-	excess := aliveCount - maxAllowed
-	if excess > 0 && len(idle) > 0 {
-		slices.SortFunc(idle, func(a, b candidate) int {
-			return cmp.Compare(a.lastActive, b.lastActive)
-		})
-		for i := 0; i < excess && i < len(idle); i++ {
-			delete(p.workers, idle[i].id)
-			victims = append(victims, idle[i].w)
-		}
-	}
-	p.mu.Unlock()
-
-	for _, w := range victims {
-		w.stop()
-	}
-	return len(victims)
-}
-
-// RemoveAccount stops any active ACP worker for accountID and optionally deletes its isolated directory.
-func (p *Pool) RemoveAccount(accountID int64, deleteDir bool) {
-	p.mu.Lock()
-	w := p.workers[accountID]
-	delete(p.workers, accountID)
-	dir := AccountDir(p.stateDir, accountID)
-	p.mu.Unlock()
-
-	if w != nil {
-		w.stop()
-	}
-	if deleteDir && dir != "" {
-		_ = os.RemoveAll(dir)
-	}
-}
-
-// Close gracefully terminates all active `agy acp` subprocesses.
-func (p *Pool) Close(_ context.Context) error {
-	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
+func checkRequiredProxy(required bool, proxyURL string) error {
+	if !required || strings.TrimSpace(proxyURL) != "" {
 		return nil
 	}
-	p.closed = true
-	close(p.stopCh)
-	all := make([]*worker, 0, len(p.workers))
-	for id, w := range p.workers {
-		all = append(all, w)
-		delete(p.workers, id)
+	return &ACPError{
+		Status:           502,
+		ReasonCode:       "PROXY_UNREACHABLE",
+		ProxyUnreachable: true,
+		RetryAfterSec:    120,
+		Message:          "account proxy is required by hub policy / 防封策略要求账号配置独立代理",
 	}
-	p.mu.Unlock()
+}
 
-	var wg sync.WaitGroup
-	for _, w := range all {
-		wg.Add(1)
-		go func(wk *worker) {
-			defer wg.Done()
-			wk.stop()
-		}(w)
+// asTurnError turns any failure of a turn into an ACPError that still matches the original error with errors.Is.
+func asTurnError(ctx context.Context, err error) *ACPError {
+	var typed *ACPError
+	if errors.As(err, &typed) {
+		return typed
 	}
-	wg.Wait()
-	return nil
+	if cause := ctx.Err(); cause != nil {
+		status, msg := 499, "ACP turn canceled by the client"
+		if errors.Is(cause, context.DeadlineExceeded) {
+			status, msg = 504, "ACP turn exceeded its deadline"
+		}
+		return &ACPError{Status: status, Message: msg, cause: cause}
+	}
+	return &ACPError{Status: 502, Message: clipText(err.Error(), 360), cause: err}
 }
