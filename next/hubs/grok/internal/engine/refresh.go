@@ -77,7 +77,7 @@ func (e *Engine) validToken(ctx context.Context, acc *store.AccountRuntime) (str
 
 // refreshToken is one request to the token endpoint.
 func (e *Engine) refreshToken(ctx context.Context, in hubcore.RefreshInput) (hubcore.RefreshOutput, error) {
-	acc, err := e.cfg.Store.GetAccountRuntime(ctx, in.Account.ID)
+	acc, err := e.LoadAccount(ctx, in.Account.ID)
 	if err != nil {
 		return hubcore.RefreshOutput{}, err
 	}
@@ -91,7 +91,7 @@ func (e *Engine) refreshToken(ctx context.Context, in hubcore.RefreshInput) (hub
 	}
 	if status/100 != 2 {
 		kind := hubcore.RefreshTransient
-		if grok.RefreshRejected(status, body) {
+		if grok.RefreshRejected(status, body) && e.stillHas(ctx, acc.ID, in.RefreshToken) {
 			kind = hubcore.RefreshAuthRejected
 		}
 		return fail(kind, status, fmt.Sprintf("xAI refused the token refresh / xAI 拒绝刷新令牌: %s", grok.DescribeOAuthError(status, body)))
@@ -109,6 +109,13 @@ func (e *Engine) refreshToken(ctx context.Context, in hubcore.RefreshInput) (hub
 		out.ExpiresAt = time.Unix(t.ExpiresAt, 0)
 	}
 	return out, nil
+}
+
+// stillHas reports whether refreshToken is the account's. A refusal of one it no longer has must not count against the
+// login that replaced it.
+func (e *Engine) stillHas(ctx context.Context, accountID int64, refreshToken string) bool {
+	acc, err := e.cfg.Store.GetAccountRuntime(ctx, accountID)
+	return err == nil && acc.Tokens.RefreshToken == refreshToken
 }
 
 // postForm sends a form to the authorization server. acc may be nil.

@@ -77,12 +77,16 @@ func (s *Store) UpsertAccount(ctx context.Context, in UpsertInput) (*UpsertResul
 }
 
 // findByIdentity returns the account with the agent ID of in, else the one of the same login, else 0. One user may
-// have a personal and several team logins, so a differing principal is another account.
+// have a personal and several team logins, so a differing principal is another account. An agent ID that is in use by
+// another login is refused: updating that account would hand it to somebody else.
 func findByIdentity(tx *gorm.DB, in UpsertInput) (int64, error) {
 	var rows []Account
 	if in.Client.AgentID != "" {
 		if err := tx.Where("agent_id = ?", in.Client.AgentID).Limit(1).Find(&rows).Error; err != nil {
 			return 0, err
+		}
+		if len(rows) > 0 && switchedLogin(&rows[0], in) {
+			return 0, fmt.Errorf("%w: agent_id already belongs to another xAI account", ErrDuplicate)
 		}
 		if len(rows) > 0 {
 			return rows[0].ID, nil
@@ -91,13 +95,13 @@ func findByIdentity(tx *gorm.DB, in UpsertInput) (int64, error) {
 	if in.Profile.UserID == "" && in.Email == "" {
 		return 0, nil
 	}
-	err := tx.Where("user_id = ? AND email = ? AND auth_type = ?", in.Profile.UserID, in.Email, cmp.Or(in.AuthType, defaultAuthType)).
+	err := tx.Where("user_id = ? AND auth_type = ?", in.Profile.UserID, cmp.Or(in.AuthType, defaultAuthType)).
 		Order("id ASC").Find(&rows).Error
 	if err != nil {
 		return 0, err
 	}
 	for _, r := range rows {
-		if !differs(r.PrincipalID, in.Profile.PrincipalID) && !differs(r.TeamID, in.Profile.TeamID) {
+		if strings.EqualFold(r.Email, in.Email) && !differs(r.PrincipalID, in.Profile.PrincipalID) && !differs(r.TeamID, in.Profile.TeamID) {
 			return r.ID, nil
 		}
 	}
@@ -128,7 +132,7 @@ func (s *Store) createTx(tx *gorm.DB, in UpsertInput, proxy proxyChange) (*Upser
 	if err := tx.Create(&acc).Error; err != nil {
 		return nil, err
 	}
-	if err := s.seal(&acc, in.Tokens, proxy); err != nil {
+	if err := s.seal(&acc, in.importedTokens(), proxy); err != nil {
 		return nil, err
 	}
 	if err := tx.Save(&acc).Error; err != nil {
@@ -152,21 +156,23 @@ func (s *Store) reauthorizeTx(tx *gorm.DB, id int64, in UpsertInput, proxy proxy
 	}
 	oldAgent := acc.AgentID
 	switched := switchedLogin(acc, in)
-	tokens := in.Tokens
+	tokens, kept := in.importedTokens(), false
 	if switched {
 		acc.Email, acc.Profile = in.Email, in.Profile
 		acc.PlanType, acc.Billing = "", Billing{}
 		acc.LastError, acc.LastErrorAt = "", nil
 	} else {
-		s.inheritTokens(acc, &tokens)
+		tokens, kept = s.mergeTokens(acc, in)
 		acc.Email = cmp.Or(in.Email, acc.Email)
 		acc.Profile = mergeProfile(acc.Profile, in.Profile)
 	}
 	acc.Name = cmp.Or(in.Name, acc.Name)
-	acc.AuthType = cmp.Or(in.AuthType, acc.AuthType)
 	acc.ClientOverrides = mergeOverrides(acc.ClientOverrides, in.Client, in.ClearClientIdentity)
-	acc.TokenExpiresAt = unixTime(tokens.ExpiresAt)
-	acc.Status, acc.StatusReason = StatusActive, ""
+	if !kept {
+		acc.AuthType = cmp.Or(in.AuthType, acc.AuthType)
+		acc.TokenExpiresAt = unixTime(tokens.ExpiresAt)
+		acc.Status, acc.StatusReason = StatusActive, ""
+	}
 	acc.UpdatedAt = time.Now().UTC()
 	if err := s.seal(acc, tokens, proxy); err != nil {
 		return nil, err
@@ -182,6 +188,8 @@ func (s *Store) reauthorizeTx(tx *gorm.DB, id int64, in UpsertInput, proxy proxy
 		Account:       toView(*acc, raw, prefix),
 		AccountAPIKey: raw,
 		SessionReset:  switched || acc.AgentID != oldAgent || (proxy.set && proxy.url != oldProxy),
+
+		KeptExistingTokens: kept,
 	}, nil
 }
 
@@ -193,18 +201,7 @@ func switchedLogin(acc *Account, in UpsertInput) bool {
 	if acc.UserID != "" && in.Profile.UserID != "" {
 		return acc.UserID != in.Profile.UserID
 	}
-	return differs(strings.ToLower(acc.Email), strings.ToLower(in.Email))
-}
-
-func (s *Store) inheritTokens(acc *Account, tokens *Tokens) {
-	if tokens.RefreshToken != "" && tokens.IDToken != "" {
-		return
-	}
-	// Unreadable old credentials are no reason to refuse new ones.
-	if old, err := s.decryptTokens(acc.ID, acc.CredentialsEnc); err == nil {
-		tokens.RefreshToken = cmp.Or(tokens.RefreshToken, old.RefreshToken)
-		tokens.IDToken = cmp.Or(tokens.IDToken, old.IDToken)
-	}
+	return acc.Email != "" && in.Email != "" && !strings.EqualFold(acc.Email, in.Email)
 }
 
 func mergeProfile(old, next Profile) Profile {
@@ -245,7 +242,7 @@ func storeError(op string, err error) error {
 		return ErrNotFound
 	case gormpg.IsUniqueViolation(err, "idx_accounts_agent_id"):
 		return fmt.Errorf("%w: agent_id is used by another account", ErrDuplicate)
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidInput):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidInput), errors.Is(err, ErrDuplicate):
 		return err
 	}
 	return fmt.Errorf("store: %s: %w", op, err)

@@ -1,6 +1,8 @@
 package session
 
 import (
+	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -41,10 +43,27 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
+// testSealer stands for the store's: a value is unreadable and only opens under its key.
+type testSealer struct{}
+
+func (testSealer) Seal(key string, plain []byte) ([]byte, error) {
+	return []byte("sealed:" + hex.EncodeToString([]byte(key+"\x00"+string(plain)))), nil
+}
+
+func (testSealer) Unseal(key string, stored []byte) ([]byte, error) {
+	encoded, ok := strings.CutPrefix(string(stored), "sealed:")
+	raw, err := hex.DecodeString(encoded)
+	plain, own := strings.CutPrefix(string(raw), key+"\x00")
+	if !ok || err != nil || !own {
+		return nil, errors.New("not sealed for " + key)
+	}
+	return []byte(plain), nil
+}
+
 func (f *fixture) reopen() {
 	f.t.Helper()
 	var err error
-	if f.Store, err = Open(f.t.Context(), f.db, func() time.Time { return f.now }, slog.New(slog.DiscardHandler)); err != nil {
+	if f.Store, err = Open(f.t.Context(), f.db, testSealer{}, func() time.Time { return f.now }, slog.New(slog.DiscardHandler)); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -206,8 +225,14 @@ func TestPurgeForgetsOneAccount(t *testing.T) {
 	if err := f.RecordCookies(t.Context(), scope, setCookie("a=1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Purge(t.Context(), 7); err != nil {
-		t.Fatal(err)
+	for i := range 3 * deleteParallel {
+		f.RememberResponse(t.Context(), 7, alice, "resp_many_"+strconv.Itoa(i), a.ConversationID, ttl)
+	}
+	f.Purge(t.Context(), 7)
+	for _, key := range f.mr.DB(1).Keys() {
+		if strings.Contains(key, ":7:") || strings.HasSuffix(key, ":7") {
+			t.Errorf("%s survived in Valkey", key)
+		}
 	}
 	f.reopen()
 	if _, l := f.LookupResponse(t.Context(), 7, alice, "resp_1"); l != LineageUnknown || f.CookieHeader(t.Context(), scope) != "" {
@@ -219,4 +244,57 @@ func TestPurgeForgetsOneAccount(t *testing.T) {
 	if f.resolve(alice, "s", 4, func(r *Request) { r.AccountID = 70 }) != other {
 		t.Error("another account lost its conversation")
 	}
+}
+
+func TestValkeyHoldsOnlySealedState(t *testing.T) {
+	f := newFixture(t)
+	a := f.resolve(alice, "s", 4)
+	scope := CookieScope{AccountID: 7, Host: "api.x.ai"}
+	if err := f.RecordCookies(t.Context(), scope, setCookie("sso=PLAINCOOKIE")); err != nil {
+		t.Fatal(err)
+	}
+	db := f.mr.DB(1)
+	var poolAt, cookieAt string
+	for _, key := range db.Keys() {
+		value, err := db.Get(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(value, "PLAINCOOKIE") || strings.Contains(value, a.ConversationID) {
+			t.Errorf("%s is readable: %s", key, value)
+		}
+		if strings.HasSuffix(key, poolKey(7)) {
+			poolAt = key
+		} else {
+			cookieAt = key
+		}
+	}
+	f.reopen()
+	if got := f.CookieHeader(t.Context(), scope); got != "sso=PLAINCOOKIE" || f.resolve(alice, "s", 4) != a {
+		t.Errorf("after a restart: cookies %q", got)
+	}
+
+	// Damaged, plain and swapped values are skipped; the rest still loads.
+	sealed, _ := db.Get(cookieAt)
+	for _, bad := range []string{`{"sso":{"v":"x","exp":99999999999999}}`, sealed[:len(sealed)-3], "", mustGet(t, db, poolAt)} {
+		if err := db.Set(cookieAt, bad); err != nil {
+			t.Fatal(err)
+		}
+		f.reopen()
+		if got := f.CookieHeader(t.Context(), scope); got != "" {
+			t.Errorf("%q was read as %q", bad, got)
+		}
+		if f.resolve(alice, "s", 4) != a {
+			t.Error("a damaged entry took the others with it")
+		}
+	}
+}
+
+func mustGet(t *testing.T, db *miniredis.RedisDB, key string) string {
+	t.Helper()
+	v, err := db.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }

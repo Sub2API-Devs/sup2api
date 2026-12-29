@@ -131,7 +131,7 @@ func (s *Server) importAccount(c *gin.Context) {
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_auth_type", "auth_type must be grok_oauth, grok_device, grok_sso or import / auth_type 无效")
 		return
 	}
-	res, err := s.cfg.Engine.SaveLogin(c.Request.Context(), t, req.AuthType, options)
+	res, err := s.cfg.Engine.ImportLogin(c.Request.Context(), t, req.AuthType, options)
 	s.respondLogin(c, res, err)
 }
 
@@ -311,7 +311,7 @@ func (s *Server) testAccount(c *gin.Context, v *store.AccountView) {
 		return
 	}
 	ctx := c.Request.Context()
-	acc, err := s.cfg.Store.GetAccountRuntime(ctx, v.ID)
+	acc, err := s.cfg.Engine.LoadAccount(ctx, v.ID)
 	if err != nil {
 		s.respondError(c, err)
 		return
@@ -335,7 +335,7 @@ func (s *Server) refreshUsage(c *gin.Context, v *store.AccountView) {
 
 func (s *Server) queryUsage(c *gin.Context, id int64) (*grok.Billing, *store.AccountView, error) {
 	ctx := c.Request.Context()
-	acc, err := s.cfg.Store.GetAccountRuntime(ctx, id)
+	acc, err := s.cfg.Engine.LoadAccount(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}

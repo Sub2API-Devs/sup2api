@@ -98,6 +98,10 @@ type Tokens struct {
 	RefreshToken string `json:"refresh_token,omitempty"`
 	IDToken      string `json:"id_token,omitempty"`
 	ExpiresAt    int64  `json:"expires_at,omitempty"` // Unix seconds, 0 when unknown
+	// The SHA-256 of the tokens the account was last imported with. They outlive refreshes, so that importing the same
+	// tokens again is recognized after xAI rotated them.
+	ImportedRefreshHash string `json:"imported_refresh_hash,omitempty"`
+	ImportedAccessHash  string `json:"imported_access_hash,omitempty"`
 }
 
 // AccountRuntime is an account with everything an upstream call needs.
@@ -106,6 +110,8 @@ type AccountRuntime struct {
 	Tokens         Tokens
 	ProxyURL       string
 	ActiveAPIKeyID int64
+	// Generation is set by the engine. What a call leaves behind is dropped once the account is in a later one.
+	Generation uint64
 }
 
 // UpsertInput creates an account, or authorizes an existing one again.
@@ -113,11 +119,14 @@ type UpsertInput struct {
 	AccountID int64 // zero creates an account
 	// UpsertByIdentity updates the account of the same agent or login instead of creating a second one.
 	UpsertByIdentity bool
-	Name             string
-	AuthType         string
-	Email            string
-	Profile          Profile
-	Tokens           Tokens
+	// IsImport marks tokens that were in use elsewhere before. Unlike those of a new login they may be older than what
+	// the account has.
+	IsImport bool
+	Name     string
+	AuthType string
+	Email    string
+	Profile  Profile
+	Tokens   Tokens
 	// Client fields that are empty keep what an existing account has, unless ClearClientIdentity resets them.
 	Client              ClientOverrides
 	ClearClientIdentity bool
@@ -133,6 +142,8 @@ type UpsertResult struct {
 	// SessionReset is set when the account now belongs to another login, agent or proxy: what its previous client
 	// left behind upstream (conversations, cookies) must not be used again.
 	SessionReset bool
+	// KeptExistingTokens is set when an import repeated an earlier one: the account keeps its own, newer tokens.
+	KeptExistingTokens bool
 }
 
 // ListFilter filters and paginates ListAccounts.

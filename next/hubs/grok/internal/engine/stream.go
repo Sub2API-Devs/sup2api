@@ -86,6 +86,10 @@ func (s *eventStream) advance() {
 	case err == bufio.ErrBufferFull:
 		s.line = append(s.line, piece...)
 		if len(s.line) > maxInspectedLine {
+			// Its type is usually in front of the media it carries.
+			if data, ok := bytes.CutPrefix(s.line, []byte("data:")); ok && endsStream(gjson.GetBytes(data, "type").String()) {
+				s.terminal = true
+			}
 			s.out, s.line, s.raw = s.line, nil, true
 		}
 	default:
@@ -108,7 +112,8 @@ func (s *eventStream) inspect(line []byte) []byte {
 	}
 	data = bytes.TrimSpace(data)
 	if bytes.Equal(data, []byte("[DONE]")) {
-		s.terminal = true
+		// The other APIs name their last event; without it the answer is incomplete.
+		s.terminal = s.terminal || s.kind == grok.KindChat
 		return line
 	}
 	event := gjson.ParseBytes(data)
@@ -116,14 +121,14 @@ func (s *eventStream) inspect(line []byte) []byte {
 		return line
 	}
 	typ := event.Get("type").String()
+	if endsStream(typ) {
+		s.remember(event)
+		s.terminal = true
+		return line
+	}
 	switch typ {
 	case "response.created", "response.in_progress":
 		s.remember(event)
-	case "response.completed", "response.incomplete", "response.done":
-		s.remember(event)
-		s.terminal = true
-	case "image_generation.completed", "image_edit.completed":
-		s.terminal = true
 	case "response.failed":
 		return s.fail(line, data, "response.error")
 	case "error":
@@ -137,6 +142,15 @@ func (s *eventStream) inspect(line []byte) []byte {
 		}
 	}
 	return line
+}
+
+// endsStream reports whether an event of this type is the last one of a complete answer.
+func endsStream(typ string) bool {
+	switch typ {
+	case "response.completed", "response.incomplete", "response.done", "image_generation.completed", "image_edit.completed":
+		return true
+	}
+	return false
 }
 
 func (s *eventStream) remember(event gjson.Result) {
@@ -189,7 +203,7 @@ func (s *eventStream) end(err error) {
 		s.report()
 		return
 	}
-	needsTerminal := s.kind.HasSession()
+	needsTerminal := s.kind.HasSession() || s.kind == grok.KindImages
 	if s.failure == nil && !s.terminal && (err != io.EOF || needsTerminal) {
 		hub := &hubcore.HubError{Type: hubcore.TypeUpstream, Code: hubcore.CodeUpstreamBadGateway, Message: "The stream from xAI broke off / xAI 的流式响应中断"}
 		s.failure = &callError{HubError: hub, effect: grok.EffectNote, detail: "the stream ended early: " + err.Error()}

@@ -45,6 +45,24 @@ func TestSettingsAreNotChangedInPlace(t *testing.T) {
 	}
 }
 
+func TestNullRestoresEveryDefault(t *testing.T) {
+	c := Config{Endpoints: grok.OfficialEndpoints()}
+	set, err := c.parseSettings(Settings{}, []byte(`{"client_version":"9.9.9","client_identifier":"x","user_agent":"ua","default_base_url":"https://api.x.ai/v1",
+		"session_pool_size":7,"session_ttl_minutes":10,"proactive_refresh_enabled":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, err := c.parseSettings(set, []byte(`{"client_version":null}`))
+	if err != nil || one.ClientVersion != "" || one.ClientIdentifier != "x" || one.UserAgent != "ua" || one.DefaultBaseURL != "https://api.x.ai/v1" {
+		t.Errorf("one null = %+v, %v", one, err)
+	}
+	all, err := c.parseSettings(set, []byte(`{"client_version":null,"client_identifier":null,"user_agent":null,"default_base_url":null,
+		"session_pool_size":null,"session_ttl_minutes":null,"proactive_refresh_enabled":null}`))
+	if err != nil || all != (Settings{}) {
+		t.Errorf("all null = %+v, %v", all, err)
+	}
+}
+
 // A console sends the default base URL back as it was shown it; that must not turn it into an override.
 func TestTheDefaultBaseURLIsNotPinned(t *testing.T) {
 	c := Config{Endpoints: grok.OfficialEndpoints()}
@@ -113,6 +131,24 @@ func TestEventStreamFailures(t *testing.T) {
 	open := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n"
 	if r := stream(t, grok.KindResponses, strings.NewReader(open), false); !strings.HasPrefix(r.out, open) || !strings.Contains(r.out, "event: error\n") || r.failure == nil {
 		t.Errorf("early end = %s", r.out)
+	}
+	const done = "data: [DONE]\n\n"
+	for name, tc := range map[string]struct {
+		kind      grok.Kind
+		src       string
+		completed bool
+	}{
+		"responses":           {grok.KindResponses, open + done, false},
+		"images":              {grok.KindImages, "data: {\"type\":\"image_generation.partial_image\"}\n\n" + done, false},
+		"chat":                {grok.KindChat, "data: {}\n\n" + done, true},
+		"completed responses": {grok.KindResponses, open + "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n" + done, true},
+		"completed images":    {grok.KindImages, "data: {\"type\":\"image_edit.completed\"}\n\n" + done, true},
+		"a huge last event":   {grok.KindImages, "data: {\"type\":\"image_generation.completed\",\"b64_json\":\"" + strings.Repeat("A", maxInspectedLine+streamBuffer) + "\"}\n\n", true},
+	} {
+		r := stream(t, tc.kind, strings.NewReader(tc.src), false)
+		if r.completed != tc.completed || (r.failure == nil) != tc.completed || strings.Contains(r.out, hubcore.CodeUpstreamBadGateway) == tc.completed || !strings.HasPrefix(r.out, tc.src) {
+			t.Errorf("%s ending with [DONE]: completed %v, failure %v", name, r.completed, r.failure)
+		}
 	}
 	if r := stream(t, grok.KindChat, strings.NewReader("data: {}\n\n"), false); !strings.Contains(r.out, hubcore.CodeUpstreamBadGateway) {
 		t.Errorf("early chat end = %s", r.out)

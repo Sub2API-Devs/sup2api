@@ -46,6 +46,8 @@ type Engine struct {
 	sessions *session.Store
 	tokens   *hubcore.TokenRefresher
 	settings atomic.Pointer[Settings]
+
+	generations generations
 	// settingsMu makes saving and publishing settings one step.
 	settingsMu sync.Mutex
 
@@ -77,14 +79,15 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	e.settings.Store(&settings)
-	if e.sessions, err = session.Open(ctx, cfg.Valkey, cfg.Now, cfg.Logger); err != nil {
+	if e.sessions, err = session.Open(ctx, cfg.Valkey, cfg.Store.SessionSealer(), cfg.Now, cfg.Logger); err != nil {
 		return nil, err
 	}
 	e.tokens, err = hubcore.NewTokenRefresher(hubcore.TokenRefresherConfig{
-		Backend:      tokenBackend{e},
-		Refresh:      e.refreshToken,
-		Now:          cfg.Now,
-		OnAccessLost: e.purgeSessions,
+		Backend: tokenBackend{e},
+		Refresh: e.refreshToken,
+		Now:     cfg.Now,
+		// Not a new generation: the call that ran into this still has its outcome to record.
+		OnAccessLost: e.sessions.Purge,
 	})
 	return e, err
 }
@@ -130,17 +133,11 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 func (e *Engine) BridgeHealthy() bool { return e.cfg.Bridge.Health().Healthy }
 
 // AccountChanged must be called after an account was authorized again, edited or deleted. sessionReset drops its
-// conversations and cookies.
+// conversations and cookies, and what the calls still running would write back.
 func (e *Engine) AccountChanged(ctx context.Context, accountID int64, sessionReset bool) {
 	e.tokens.Forget(accountID)
 	if sessionReset {
-		e.purgeSessions(ctx, accountID)
-	}
-}
-
-func (e *Engine) purgeSessions(ctx context.Context, accountID int64) {
-	if err := e.sessions.Purge(ctx, accountID); err != nil {
-		e.log.Warn("grok-hub: purge sessions", "account_id", accountID, "error", err.Error())
+		e.generations.of(accountID).next(func() { e.sessions.Purge(ctx, accountID) })
 	}
 }
 

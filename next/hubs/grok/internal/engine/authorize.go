@@ -260,8 +260,18 @@ func (e *Engine) finishLogin(ctx context.Context, tokenAnswer []byte, authType s
 // SaveLogin stores a login as a new account or on an existing one, then asks for its usage once. A failure of that
 // query does not matter: the login itself worked.
 func (e *Engine) SaveLogin(ctx context.Context, t grok.TokenSet, authType string, o AccountOptions) (*store.UpsertResult, error) {
+	return e.saveLogin(ctx, t, authType, o, false)
+}
+
+// ImportLogin is SaveLogin for tokens that were in use elsewhere. Importing the same ones again, with
+// o.UpsertByIdentity, leaves the tokens the account has since then alone.
+func (e *Engine) ImportLogin(ctx context.Context, t grok.TokenSet, authType string, o AccountOptions) (*store.UpsertResult, error) {
+	return e.saveLogin(ctx, t, authType, o, true)
+}
+
+func (e *Engine) saveLogin(ctx context.Context, t grok.TokenSet, authType string, o AccountOptions, imported bool) (*store.UpsertResult, error) {
 	res, err := e.cfg.Store.UpsertAccount(ctx, store.UpsertInput{
-		AccountID: o.AccountID, UpsertByIdentity: o.UpsertByIdentity, Name: o.Name, AuthType: authType,
+		AccountID: o.AccountID, UpsertByIdentity: o.UpsertByIdentity, IsImport: imported, Name: o.Name, AuthType: authType,
 		Email: t.Identity.Email, Profile: profileOf(t.Identity),
 		Tokens: store.Tokens{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken, IDToken: t.IDToken, ExpiresAt: t.ExpiresAt},
 		Client: o.overrides(), ClearClientIdentity: o.ClearClientIdentity, ProxyURL: o.ProxyURL, ClearProxy: o.ClearProxy,
@@ -271,10 +281,13 @@ func (e *Engine) SaveLogin(ctx context.Context, t grok.TokenSet, authType string
 	}
 	id := res.Account.ID
 	e.AccountChanged(ctx, id, res.SessionReset)
+	if res.KeptExistingTokens {
+		return res, nil // nothing new to ask xAI about
+	}
 
 	billingCtx, cancel := context.WithTimeout(ctx, billingAfterLogin)
 	defer cancel()
-	acc, err := e.cfg.Store.GetAccountRuntime(ctx, id)
+	acc, err := e.LoadAccount(ctx, id)
 	if err != nil {
 		return nil, err
 	}

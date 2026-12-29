@@ -98,8 +98,17 @@ func (c Config) parseSettings(s Settings, patch []byte) (Settings, error) {
 	}
 	// Decoding writes through pointers, and the old settings are still in use.
 	s.SessionPoolSize, s.SessionTTLMinutes, s.ProactiveRefreshEnabled = clone(s.SessionPoolSize), clone(s.SessionTTLMinutes), clone(s.ProactiveRefreshEnabled)
-	if len(patch) > 0 && json.Unmarshal(patch, &s) != nil {
+	var given map[string]json.RawMessage
+	if len(patch) > 0 && (json.Unmarshal(patch, &s) != nil || json.Unmarshal(patch, &given) != nil) {
 		return invalid("expected a JSON object with valid field types / 需要字段类型正确的 JSON 对象")
+	}
+	// Decoding null leaves a string alone.
+	for name, field := range map[string]*string{
+		"client_version": &s.ClientVersion, "client_identifier": &s.ClientIdentifier, "user_agent": &s.UserAgent, "default_base_url": &s.DefaultBaseURL,
+	} {
+		if string(given[name]) == "null" {
+			*field = ""
+		}
 	}
 	for _, field := range []*string{&s.ClientVersion, &s.ClientIdentifier, &s.UserAgent} {
 		*field = strings.TrimSpace(*field)
