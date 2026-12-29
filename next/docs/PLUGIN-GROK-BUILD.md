@@ -125,7 +125,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 - `/responses`：缺 `store` 时补 `false`；`prompt_cache_key` 改为该对话的 ID；`include` 补 `reasoning.encrypted_content`，`grok-4.6` 系列另补 `no_inline_citations`。
 - 流式 `/chat/completions`：补 `stream_options.include_usage: true`。
 - 发往 `cli-chat-proxy.grok.com` 的对话请求去掉官方客户端没有的字段：`user`、`service_tier`、`metadata`、`safety_identifier`、`prompt_cache_retention`、`prompt_cache_options`、`moderation`。
-- 每个对话有一个 UUID v7，同时作为 `x-grok-conv-id` 和 `x-grok-session-id`；模型测试每次用新的 ID。
+- 每个对话有一个 UUID v7，同时作为 `x-grok-conv-id` 和 `x-grok-session-id`，并派生出 `x-grok-conv-group-id`；模型测试每次用新的 ID。
 - 图片、视频和语音默认发往 `https://api.x.ai/v1`，其余发往 `cli-chat-proxy.grok.com`。账号填了 `api.x.ai` 的地址时全部发往该地址。
 - 不保存也不发送 Cookie。
 

@@ -16,9 +16,9 @@ func (h *Headers) add(name, value string) {
 	}
 }
 
-// Internal headers for sub2api-grok-cli; it removes them before sending. The Hub keeps the sessions itself, and the
-// official client has no cookies, so the helper must neither replace the conversation IDs nor add cookies.
-var bridgeControl = Headers{{"x-sub2api-grok-pool-size", "0"}, {"x-sub2api-grok-caller-cookies", "1"}}
+// Internal header for sub2api-grok-cli; it removes it before sending. The Hub keeps the sessions itself, so the helper
+// must not replace the conversation IDs.
+var bridgeControl = Headers{{"x-sub2api-grok-pool-size", "0"}}
 
 // Session is the conversation a call belongs to. A media call only sends the session ID.
 type Session struct {
@@ -26,7 +26,7 @@ type Session struct {
 	SessionID      string
 	AgentID        string
 	RequestID      string
-	TurnIdx        string // counts the turns of the conversation from "0"
+	TurnIdx        string // counts the turns of the conversation from "1"
 }
 
 // APICall describes the headers of a call with an account's access token.
@@ -69,9 +69,10 @@ func (c APICall) sampling(cliProxy bool) Headers {
 	h.add("x-grok-client-mode", clientMode)
 	h.add("x-grok-client-version", c.Client.Version)
 	h.add("x-grok-user-id", c.UserID)
+	s := cmp.Or(c.Session, &Session{})
+	h.add("x-grok-conv-group-id", ConversationGroupID(s.ConversationID))
 	h.add("x-grok-client-identifier", c.Client.Identifier)
 	h.add("authorization", "Bearer "+c.AccessToken)
-	s := cmp.Or(c.Session, &Session{})
 	h.add("x-grok-conv-id", s.ConversationID)
 	h.add("x-grok-req-id", s.RequestID)
 	h.add("x-grok-model-override", c.Model)
@@ -105,15 +106,24 @@ func (c APICall) query(cliProxy bool) Headers {
 	return h
 }
 
-// media is what the image and video tools send.
+// media is what the image and video tools send. The two have clients of their own in the official client, which differ
+// in where the content type goes; the one for videos even sends it when it asks for the state of a video.
 func (c APICall) media() Headers {
 	var h Headers
-	h.add("content-type", c.ContentType)
+	if c.Kind != KindVideos && c.Kind != KindVideoStatus {
+		h.add("content-type", c.ContentType)
+	}
 	h.add("authorization", "Bearer "+c.AccessToken)
 	if c.Session != nil {
 		h.add("x-grok-session-id", c.Session.SessionID)
 	}
+	if c.Kind == KindVideos {
+		h.add("content-type", c.ContentType)
+	}
 	h.add("accept", c.Kind.Accept(c.Stream))
+	if c.Kind == KindVideoStatus {
+		h.add("content-type", "application/json")
+	}
 	h.add("user-agent", mediaUserAgent+cmp.Or(c.Client.Version, DefaultClientVersion))
 	h.add("x-grok-client-version", c.Client.Version)
 	h.add("x-grok-client-identifier", c.Client.Identifier)

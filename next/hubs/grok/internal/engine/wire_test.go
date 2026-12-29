@@ -8,10 +8,12 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/andybalholm/brotli"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 )
 
 func TestLoopChecksDoNotReachTheCaller(t *testing.T) {
@@ -37,6 +39,36 @@ func TestLoopChecksDoNotReachTheCaller(t *testing.T) {
 	// Lines held back are not lost when the stream breaks off.
 	if r := stream(t, grok.KindResponses, strings.NewReader("event: response.created\n"), true); r.out != "event: response.created\n" {
 		t.Errorf("a cut event became %q", r.out)
+	}
+}
+
+func TestLoopFindingsAreCutOutOfTheLastEvent(t *testing.T) {
+	const findings = `,"doom_loop_check":{"triggers":[{"kind":"exact","at":[1,2]}]}`
+	for _, typ := range []string{"response.completed", "response.incomplete"} {
+		for _, end := range []string{"\n", "\r\n"} {
+			event := func(extra string) string {
+				return "event: " + typ + end + `data: {"type":"` + typ + `","response":{"id":"r1","output":[{"text":"doom_loop_check  <&>"}]` + extra +
+					`,"usage":{"total_tokens":12345678901234567890}},"sequence_number": 9}` + end + end
+			}
+			r := stream(t, grok.KindResponses, strings.NewReader(event(findings)), false)
+			if r.out != event("") || !r.completed || len(r.ids) != 1 || r.ids[0] != "r1" {
+				t.Errorf("%s: completed %v, IDs %v\n got %q\nwant %q", typ, r.completed, r.ids, r.out, event(""))
+			}
+		}
+	}
+}
+
+// Rows of earlier versions have the end of the month in PeriodEnd and no QuotaResetAt.
+func TestOnlyTheQuotaWindowSaysWhenTheQuotaResets(t *testing.T) {
+	month, week := time.Now().Add(22*24*time.Hour), time.Now().Add(3*24*time.Hour)
+	acc := &store.AccountRuntime{}
+	acc.PeriodEnd = &month
+	if got := quotaResets(acc); !got.IsZero() {
+		t.Errorf("without a quota window: %v", got)
+	}
+	acc.QuotaResetAt = &week
+	if got := quotaResets(acc); !got.Equal(week) {
+		t.Errorf("quota resets at %v, want %v", got, week)
 	}
 }
 

@@ -271,7 +271,7 @@ mod tests {
     }
 
     /// Headers of a non-streaming `/v1/responses` call as `grok-hub` passes them.
-    const HUB_RESPONSES_HEADERS: [&str; 16] = [
+    const HUB_RESPONSES_HEADERS: [&str; 17] = [
         "content-type",
         "user-agent",
         "x-xai-token-auth",
@@ -279,6 +279,7 @@ mod tests {
         "x-grok-client-mode",
         "x-grok-client-version",
         "x-grok-user-id",
+        "x-grok-conv-group-id",
         "x-grok-client-identifier",
         "authorization",
         "x-grok-conv-id",
@@ -307,20 +308,20 @@ mod tests {
     #[tokio::test]
     async fn bridge_requests_keep_the_order_of_the_hub_and_end_with_the_encodings() {
         let small = names(wire_header_lines(hub_responses_headers(), true).await);
-        assert_eq!(small[..16], HUB_RESPONSES_HEADERS);
-        assert_eq!(small[16..], ["accept-encoding"]);
+        assert_eq!(small[..17], HUB_RESPONSES_HEADERS);
+        assert_eq!(small[17..], ["accept-encoding"]);
 
         // Internal headers in front or in between must not disturb the order.
         let mut input = hub_responses_headers();
         input.insert(0, ("x-sub2api-grok-pool-size".into(), "0".into()));
-        input.insert(5, ("x-sub2api-grok-caller-cookies".into(), "1".into()));
+        input.insert(5, ("x-sub2api-grok-pool-ttl-min".into(), "5".into()));
         input.push(("x-grok-doom-loop-check".into(), "1024".into()));
         input.push(("x-grok-exact-repetition-check".into(), "64".into()));
         let large = Bytes::from(vec![b' '; 64 * 1024]);
         let compressed = names(wire_header_lines_with_body(input, true, large.clone()).await);
-        assert_eq!(compressed[..16], HUB_RESPONSES_HEADERS);
+        assert_eq!(compressed[..17], HUB_RESPONSES_HEADERS);
         assert_eq!(
-            compressed[16..],
+            compressed[17..],
             [
                 "x-grok-doom-loop-check",
                 "x-grok-exact-repetition-check",
@@ -330,9 +331,9 @@ mod tests {
         );
 
         let exact = names(wire_header_lines_with_body(hub_responses_headers(), true, large).await);
-        assert_eq!(exact[..16], HUB_RESPONSES_HEADERS);
-        assert_eq!(exact[8], "authorization");
-        assert_eq!(exact[16..], ["content-encoding", "accept-encoding"]);
+        assert_eq!(exact[..17], HUB_RESPONSES_HEADERS);
+        assert_eq!(exact[9], "authorization");
+        assert_eq!(exact[17..], ["content-encoding", "accept-encoding"]);
     }
 
     #[tokio::test]

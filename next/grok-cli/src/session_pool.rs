@@ -5,7 +5,7 @@ use std::time::Duration;
 use http::{HeaderMap, HeaderValue};
 use mini_moka::sync::Cache;
 
-use crate::wire::new_uuid_v7;
+use crate::wire::{derive_conversation_group_id, new_uuid_v7};
 
 pub const POOL_SIZE_HEADER: &str = "x-sub2api-grok-pool-size";
 pub const POOL_TTL_MINUTES_HEADER: &str = "x-sub2api-grok-pool-ttl-min";
@@ -228,6 +228,7 @@ impl SessionPool {
 
     /// Replaces the logical conversation of a request by the ID of its slot, in both
     /// `x-grok-conv-id` and `x-grok-session-id`. A header that is absent stays absent;
+    /// `x-grok-conv-group-id` follows the conversation unless the caller chose another one;
     /// `x-grok-agent-id` and `x-grok-req-id` are left untouched.
     pub(crate) fn rewrite_outbound_headers(
         &self,
@@ -235,7 +236,9 @@ impl SessionPool {
         cfg: &SessionPoolConfig,
         header_map: &mut HeaderMap,
     ) {
-        const ID_HEADERS: [&str; 2] = ["x-grok-conv-id", "x-grok-session-id"];
+        const CONV_HEADER: &str = "x-grok-conv-id";
+        const GROUP_HEADER: &str = "x-grok-conv-group-id";
+        const ID_HEADERS: [&str; 2] = [CONV_HEADER, "x-grok-session-id"];
         if cfg.pool_size == 0 || scope.is_empty() {
             return;
         }
@@ -243,9 +246,18 @@ impl SessionPool {
             return;
         };
         let slots = get_or_create_slot_pool(&self.accounts, scope, cfg.pool_size, cfg.ttl);
-        let Ok(id) = HeaderValue::from_str(&slots.resolve_id(&logical_id)) else {
+        let slot_id = slots.resolve_id(&logical_id);
+        let Ok(id) = HeaderValue::from_str(&slot_id) else {
             return;
         };
+        if let Some(conv_id) = header_str(header_map, CONV_HEADER) {
+            let follows = header_str(header_map, GROUP_HEADER)
+                .is_none_or(|group| group == derive_conversation_group_id(&conv_id));
+            let group = HeaderValue::from_str(&derive_conversation_group_id(&slot_id));
+            if let (true, Ok(group)) = (follows, group) {
+                header_map.insert(GROUP_HEADER, group);
+            }
+        }
         for name in ID_HEADERS {
             if let Some(value) = header_map.get_mut(name) {
                 *value = id.clone();
@@ -278,6 +290,7 @@ mod tests {
         assert_eq!(h["x-grok-session-id"], h["x-grok-conv-id"]);
         assert_eq!(h["x-grok-agent-id"], "fixed-agent");
         let id = h["x-grok-conv-id"].to_str().unwrap().to_string();
+        assert_eq!(h["x-grok-conv-group-id"], derive_conversation_group_id(&id));
         assert_eq!(crate::wire::parse_standard_uuid(&id).as_ref(), Some(&id));
         assert_eq!(&id[14..15], "7");
         id
@@ -349,8 +362,32 @@ mod tests {
         let mut h = HeaderMap::new();
         pool.rewrite_outbound_headers("account:10", &cfg, &mut h);
         assert!(h.is_empty());
-        h.insert("x-grok-conv-id", HeaderValue::from_static("conv"));
+        h.insert("x-grok-session-id", HeaderValue::from_static("conv"));
         pool.rewrite_outbound_headers("account:10", &cfg, &mut h);
         assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn the_group_follows_the_conversation_unless_the_caller_chose_another() {
+        let pool = SessionPool::new();
+        let cfg = SessionPoolConfig::default();
+        let send = |group: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert("x-grok-conv-id", HeaderValue::from_static("conv"));
+            if let Some(group) = group {
+                h.insert(
+                    "x-grok-conv-group-id",
+                    HeaderValue::from_str(group).unwrap(),
+                );
+            }
+            pool.rewrite_outbound_headers("account:10", &cfg, &mut h);
+            let text = |name: &str| h[name].to_str().unwrap().to_string();
+            (text("x-grok-conv-id"), text("x-grok-conv-group-id"))
+        };
+        let (conv, group) = send(None);
+        assert_eq!(group, derive_conversation_group_id(&conv));
+        let derived = derive_conversation_group_id("conv");
+        assert_eq!(send(Some(&derived)), (conv.clone(), group));
+        assert_eq!(send(Some("root-group")), (conv, "root-group".to_string()));
     }
 }

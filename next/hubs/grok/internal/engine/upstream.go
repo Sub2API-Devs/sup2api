@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -92,10 +91,11 @@ func (e *Engine) refusal(acc *store.AccountRuntime, resp *http.Response, body []
 	return &callError{HubError: hub, effect: effect, detail: hub.Message, answer: f}
 }
 
-// quotaResets is the known end of the account's quota window, or the zero time.
+// quotaResets is the known end of the account's quota window, or the zero time. PeriodEnd is no substitute: rows of
+// earlier versions hold the end of the month there.
 func quotaResets(acc *store.AccountRuntime) time.Time {
-	if end := cmp.Or(acc.QuotaResetAt, acc.PeriodEnd); end != nil {
-		return *end
+	if acc.QuotaResetAt != nil {
+		return *acc.QuotaResetAt
 	}
 	return time.Time{}
 }

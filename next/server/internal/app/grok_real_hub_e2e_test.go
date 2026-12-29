@@ -652,8 +652,11 @@ func (e *grokE2E) testConversations(t *testing.T) {
 		if identity(call) != identity(first) {
 			t.Errorf("node %d %s stream=%v: identity %q, want %q", node+1, path, stream, identity(call), identity(first))
 		}
-		if turn := call.Header.Get("X-Grok-Turn-Idx"); turn != strconv.Itoa(i) {
-			t.Errorf("node %d %s stream=%v: turn %q, want %d", node+1, path, stream, turn, i)
+		if group := call.Header.Get("X-Grok-Conv-Group-Id"); len(group) != 36 || group[14] != '5' || group != first.Header.Get("X-Grok-Conv-Group-Id") {
+			t.Errorf("node %d %s stream=%v: conversation group %q", node+1, path, stream, group)
+		}
+		if turn := call.Header.Get("X-Grok-Turn-Idx"); turn != strconv.Itoa(i+1) {
+			t.Errorf("node %d %s stream=%v: turn %q, want %d", node+1, path, stream, turn, i+1)
 		}
 	}
 
@@ -718,7 +721,7 @@ func (e *grokE2E) testLargeBody(t *testing.T) {
 	// The order of the official client.
 	want := []string{
 		"content-type", "user-agent", "x-xai-token-auth", "x-authenticateresponse", "x-grok-client-mode", "x-grok-client-version",
-		"x-grok-user-id", "x-grok-client-identifier", "authorization", "x-grok-conv-id", "x-grok-req-id", "x-grok-model-override",
+		"x-grok-user-id", "x-grok-conv-group-id", "x-grok-client-identifier", "authorization", "x-grok-conv-id", "x-grok-req-id", "x-grok-model-override",
 		"x-grok-session-id", "x-grok-agent-id", "x-grok-turn-idx", "accept", "content-encoding", "accept-encoding",
 	}
 	for node, order := range orders {
@@ -729,6 +732,12 @@ func (e *grokE2E) testLargeBody(t *testing.T) {
 }
 
 func (e *grokE2E) testMedia(t *testing.T) {
+	const tail = " user-agent x-grok-client-version x-grok-client-identifier accept-encoding"
+	order := map[string]string{ // of the official client
+		"/v1/images/generations": "content-type authorization x-grok-session-id accept" + tail,
+		"/v1/videos/generations": "authorization x-grok-session-id content-type accept" + tail,
+		"/v1/videos/video-1":     "authorization x-grok-session-id accept content-type" + tail,
+	}
 	tn := e.newTenant(t, "media", nil)
 	for _, tc := range []struct {
 		path, upstream string
@@ -749,6 +758,10 @@ func (e *grokE2E) testMedia(t *testing.T) {
 			if h := call.Header; h.Get("User-Agent") != grokMediaUserAgent || h.Get("X-Grok-Session-Id") == "" || h.Get("Content-Encoding") != "" {
 				t.Errorf("node %d %s: user-agent %q, session %q, content-encoding %q", node+1, tc.path,
 					h.Get("User-Agent"), h.Get("X-Grok-Session-Id"), h.Get("Content-Encoding"))
+			}
+			sent := strings.Join(slices.DeleteFunc(call.Order, func(n string) bool { return n == "host" || n == "content-length" }), " ")
+			if os.Getenv("GROK_E2E_EMBEDDED_HUB_BIN") != "" && sent != order[tc.upstream] {
+				t.Errorf("node %d %s: header order\n%s, want\n%s", node+1, tc.path, sent, order[tc.upstream])
 			}
 		}
 	}

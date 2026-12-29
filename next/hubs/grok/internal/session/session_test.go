@@ -102,7 +102,7 @@ func TestSlotsBelongToTheirCaller(t *testing.T) {
 		t.Fatal("alice took over bob's conversation ID")
 	}
 	// Now both slots are alice's: her own oldest ID is used again.
-	if c := f.resolve(alice, "third", 2); c.ConversationID != a.ConversationID || c.TurnIdx != "2" {
+	if c := f.resolve(alice, "third", 2); c.ConversationID != a.ConversationID || c.TurnIdx != "3" {
 		t.Errorf("a caller's own slot got a new ID, or counts its turns anew: %+v", c)
 	}
 	if n := f.ActiveSessions(t.Context(), 7, ttl); n != 2 {
@@ -117,7 +117,7 @@ func TestSlotsSlideExpireAndSurviveARestart(t *testing.T) {
 	f := newFixture(t)
 	first := f.resolve(alice, "s", 4)
 	f.reopen() // before the clock moves: Valkey counts in real time
-	if again := f.resolve(alice, "s", 4); first.TurnIdx != "0" || again.TurnIdx != "1" || again.SessionID != first.SessionID {
+	if again := f.resolve(alice, "s", 4); first.TurnIdx != "1" || again.TurnIdx != "2" || again.SessionID != first.SessionID {
 		t.Fatal("a restart looks like a new client")
 	}
 	for range 3 {
@@ -127,7 +127,7 @@ func TestSlotsSlideExpireAndSurviveARestart(t *testing.T) {
 		}
 	}
 	f.now = f.now.Add(ttl)
-	if later := f.resolve(alice, "s", 4); later.ConversationID == first.ConversationID || later.TurnIdx != "0" {
+	if later := f.resolve(alice, "s", 4); later.ConversationID == first.ConversationID || later.TurnIdx != "1" {
 		t.Error("an expired ID was used again")
 	}
 }
@@ -136,7 +136,10 @@ func TestNoTurnOnlyNamesTheConversation(t *testing.T) {
 	f := newFixture(t)
 	media := func(r *Request) { r.NoTurn = true }
 	first := f.resolve(alice, "s", 2, media)
-	for want := range 2 {
+	if first.TurnIdx != "1" {
+		t.Errorf("before the first turn: %+v", first)
+	}
+	for want := 1; want <= 2; want++ {
 		if got := f.resolve(alice, "s", 2); got.SessionID != first.SessionID || got.TurnIdx != strconv.Itoa(want) {
 			t.Errorf("turn %d = %+v", want, got)
 		}
@@ -154,6 +157,32 @@ func TestSlotsWithoutATurnCountStillLoad(t *testing.T) {
 	}
 	if got := f.resolve(alice, "s", 2); got != first {
 		t.Errorf("an entry of before gives %+v, want %+v", got, first)
+	}
+}
+
+func TestIDsOfEarlierVersionsAreDropped(t *testing.T) {
+	const v4 = "0a4e7d0c-3f0f-4a53-9d5e-0d1b6a4b9c11"
+	f := newFixture(t)
+	seed := hubcore.ShortSHA256Hex(ownerOf(alice)+"\x00s", 16)
+	old, _ := json.Marshal(pool{Conversations: []slot{{ID: v4, Owner: ownerOf(alice), Seed: seed, UsedMs: f.now.UnixMilli(), Turns: 5}}})
+	if err := f.kv.Set(t.Context(), namespace, poolKey(7), old, ttl); err != nil {
+		t.Fatal(err)
+	}
+	f.RememberResponse(t.Context(), 7, alice, "resp_old", v4, ttl)
+	f.reopen()
+	if n := f.ActiveSessions(t.Context(), 7, ttl); n != 0 {
+		t.Errorf("active sessions = %d", n)
+	}
+	id, l := f.LookupResponse(t.Context(), 7, alice, "resp_old")
+	if id != "" || l != LineageUnknown {
+		t.Errorf("the owner sees %q, %v", id, l)
+	}
+	if _, l := f.LookupResponse(t.Context(), 7, bob, "resp_old"); l != LineageForeign {
+		t.Errorf("another caller may continue an old response: %v", l)
+	}
+	got := f.resolve(alice, "s", 2, func(r *Request) { r.ConversationID = id }) // checks that it is a v7
+	if got.TurnIdx != "1" || f.ActiveSessions(t.Context(), 7, ttl) != 1 {
+		t.Errorf("the new slot = %+v", got)
 	}
 }
 
@@ -245,8 +274,9 @@ func TestPurgeDoesNotWaitLongForValkey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.RememberResponse(t.Context(), 7, alice, "resp_1", "conv", ttl)
-		s.RememberResponse(t.Context(), 8, alice, "resp_1", "conv", ttl)
+		conv := newConversationID()
+		s.RememberResponse(t.Context(), 7, alice, "resp_1", conv, ttl)
+		s.RememberResponse(t.Context(), 8, alice, "resp_1", conv, ttl)
 		begin, purged := time.Now(), make(chan time.Time, 1)
 		go func() {
 			s.Purge(t.Context(), 7)
