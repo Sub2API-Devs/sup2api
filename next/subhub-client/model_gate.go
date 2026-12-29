@@ -22,6 +22,9 @@ const (
 	// gateNegativeTTL is how long a model read as free is not read again:
 	// the longest a cooldown recorded on another node goes unseen here.
 	gateNegativeTTL = 2 * time.Second
+	// gatePositiveL1TTL is how long a block is not read again: the longest
+	// one cleared on another node goes on here.
+	gatePositiveL1TTL = 5 * time.Second
 	// gateReadTimeout keeps an availability check far below the core's 1
 	// second budget: a check that misses it stops the core from asking the
 	// whole plugin for 10 seconds.
@@ -35,10 +38,14 @@ const (
 // the account's other models stay in use. Cooldowns are kept in the process
 // and in Host.KV, where the other nodes find them. It never calls the hub.
 //
-// A block is trusted until it ends: one cleared on another node ends here only
-// at its own time. A model is free when nothing is known, also when the KV
-// cannot be read.
+// A block cleared on another node ends here within five seconds. While the KV
+// cannot be read, what was read last goes on; a model nothing is known of is
+// free.
 type ModelGate struct {
+	// Issues, when set, makes every model of an account unavailable whose
+	// proxy the hub refused.
+	Issues *AccountIssueStore
+
 	host HostFunc
 	ns   string
 	now  func() time.Time
@@ -94,7 +101,9 @@ func (g *ModelGate) RecordCooldown(ctx context.Context, accountID int64, model s
 		until = limit
 	}
 	e := gateEntry{Until: ceilUnix(until), Reason: textutil.Clip(reason, maxGateReasonBytes)}
-	g.memo.set(k, e, time.Unix(e.Until, 0), now)
+	end := time.Unix(e.Until, 0)
+	g.memo.set(k, e, end, now)
+	_, epoch, _ := g.memo.get(k, now)
 	kv, err := g.host.kv()
 	if err == nil {
 		raw, _ := json.Marshal(e)
@@ -103,7 +112,10 @@ func (g *ModelGate) RecordCooldown(ctx context.Context, accountID int64, model s
 	}
 	if err != nil {
 		g.host.warn(ctx, "write the model cooldown", "account_id", accountID, "model", k.model, "error", err.Error())
+		return
 	}
+	// The KV has it, so that a clear on another node can be seen.
+	g.memo.observe(k, e, epoch, earliest(end, now.Add(gatePositiveL1TTL)), now)
 }
 
 // ClearCooldown unblocks model on the account.
@@ -164,6 +176,7 @@ func (g *ModelGate) EvaluateCandidates(ctx context.Context, in *pluginv1.CheckMo
 			keys = append(keys, k)
 		}
 	}
+	refused := g.refused(ctx, in.GetCandidates())
 	entries := g.lookup(ctx, keys)
 	out := &pluginv1.CheckModelAvailabilityResponse{Results: make([]*pluginv1.ModelAvailability, 0, len(in.GetCandidates()))}
 	for _, c := range in.GetCandidates() {
@@ -172,9 +185,23 @@ func (g *ModelGate) EvaluateCandidates(ctx context.Context, in *pluginv1.CheckMo
 		if e := entries[k]; e.Until > nowUnix {
 			r.State, r.Reason, r.RetryAtUnix = pluginv1.ModelAvailability_UNAVAILABLE, CodeModelQuotaExhausted, e.Until
 		}
+		if _, ok := refused[c.GetAccountId()]; ok {
+			r.State, r.Reason, r.RetryAtUnix = pluginv1.ModelAvailability_UNAVAILABLE, CodeProxySyncRejected, 0
+		}
 		out.Results = append(out.Results, r)
 	}
 	return out
+}
+
+func (g *ModelGate) refused(ctx context.Context, candidates []*pluginv1.ModelAvailabilityCandidate) map[int64]AccountIssue {
+	if g.Issues == nil {
+		return nil
+	}
+	ids := make([]int64, len(candidates))
+	for i, c := range candidates {
+		ids[i] = c.GetAccountId()
+	}
+	return g.Issues.ProxyRejected(ctx, ids)
 }
 
 // lookup returns the entries of keys, reading those the process does not
@@ -203,10 +230,14 @@ func (g *ModelGate) lookup(ctx context.Context, keys []gateKey) map[gateKey]gate
 			return out // says nothing about the KV
 		}
 		g.host.warn(ctx, "read the model cooldowns", "models", len(missing), "error", err.Error())
-		values = make([]pluginsdk.KVValue, len(missing))
 	}
 	for i, k := range missing {
-		e, until := decodeGateEntry(values[i], now)
+		e, until := g.memo.last(k), now.Add(gateNegativeTTL)
+		if err == nil {
+			e, until = decodeGateEntry(values[i], now)
+		} else if e.Until <= now.Unix() {
+			e = gateEntry{}
+		}
 		g.memo.observe(k, e, epochs[i], until, now)
 		out[k] = e
 	}
@@ -234,7 +265,14 @@ func (g *ModelGate) read(ctx context.Context, keys []gateKey) ([]pluginsdk.KVVal
 func decodeGateEntry(v pluginsdk.KVValue, now time.Time) (gateEntry, time.Time) {
 	var e gateEntry
 	if v.Found && json.Unmarshal(v.Value, &e) == nil && e.Until > now.Unix() {
-		return e, time.Unix(e.Until, 0)
+		return e, earliest(time.Unix(e.Until, 0), now.Add(gatePositiveL1TTL))
 	}
 	return gateEntry{}, now.Add(gateNegativeTTL)
+}
+
+func earliest(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
 }

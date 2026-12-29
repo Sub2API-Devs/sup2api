@@ -127,7 +127,7 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	if !ok {
 		return pluginsdk.ErrorResponse(http.StatusConflict, "busy", "a reset of this account is already running; wait for it / 该账号正在使用重置次数，请等待其完成"), nil
 	}
-	defer s.releaseLock(ctx, lock)
+	defer s.hub.Release(ctx, lock)
 
 	outcome, windows, availCount, bad := s.consumeReset(ctx, acc, c, strings.TrimSpace(in.CreditID))
 	if bad != nil {

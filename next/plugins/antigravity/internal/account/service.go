@@ -14,7 +14,6 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
@@ -28,63 +27,54 @@ const (
 
 // ServiceConfig configures an Antigravity Hub account Service.
 type ServiceConfig struct {
-	Host     func() pluginsdk.Host
 	Settings func() *hubcfg.Settings
 	Now      func() time.Time
-	Log      func() *slog.Logger
 }
 
 // Service manages Antigravity Hub admin routes, quota parsing, per-model
 // availability, error classification, lifecycle event synchronization, and
 // verification recovery probes.
 type Service struct {
-	hostFn     func() pluginsdk.Host
 	settingsFn func() *hubcfg.Settings
 	nowFn      func() time.Time
-	logFn      func() *slog.Logger
 
-	bindings     *subhubclient.BindingStore
-	syncer       *subhubclient.Syncer
-	authSessions *subhubclient.AuthSessionStore
-	gate         *subhubclient.ModelGate
-	issues       *subhubclient.AccountIssueStore
-	classifier   *subhubclient.Classifier
-	remote       *subhubclient.RemoteSettingsCache[hubcfg.RemoteSettings]
-	summaries    atomic.Pointer[subhubclient.AccountCache[AccountSummary]]
+	hub       *subhubclient.Client
+	auth      *subhubclient.AuthFlow
+	remote    *subhubclient.RemoteSettingsCache[hubcfg.RemoteSettings]
+	summaries atomic.Pointer[subhubclient.AccountCache[AccountSummary]]
 }
 
-// NewService constructs a wired Service backed by subhub-client stores.
+// NewService constructs a wired Service. It is of use once it has a host
+// (SetHost).
 func NewService(cfg ServiceConfig) *Service {
-	s := &Service{
-		hostFn:     cfg.Host,
-		settingsFn: cfg.Settings,
-		nowFn:      cfg.Now,
-		logFn:      cfg.Log,
-	}
-	s.bindings = subhubclient.NewBindingStore(s.host)
-	s.authSessions = subhubclient.NewAuthSessionStore(s.host)
-	s.gate = subhubclient.NewModelGate(s.host, "")
-	s.issues = subhubclient.NewAccountIssueStore(s.host, "")
-	s.classifier = &subhubclient.Classifier{
-		Identity:  hubcfg.HubIdentity,
-		ModelGate: s.gate,
-		Issues:    s.issues,
-	}
+	s := &Service{settingsFn: cfg.Settings, nowFn: cfg.Now}
+	s.hub = subhubclient.NewClient(subhubclient.ClientConfig{
+		Identity:   hubcfg.HubIdentity,
+		Connection: s.connection,
+		KnownType:  KnownAccountType,
+		Now:        s.now,
+		AfterEvent: s.afterAccountEvent,
+	})
+	s.auth = &subhubclient.AuthFlow{Client: s.hub, RemoteIDFields: []string{"remote_account_id", "account_id"}, ByID: true}
 	s.remote = subhubclient.NewRemoteSettingsCache(s.pullRemoteSettings)
 	s.summaries.Store(s.newSummaryCache())
-	s.syncer = &subhubclient.Syncer{
-		Identity:   hubcfg.HubIdentity,
-		Host:       s.host,
-		Bindings:   s.bindings,
-		Connection: s.connection,
-		AfterEvent: s.afterAccountEvent,
-	}
 	return s
+}
+
+// SetHost binds the host in Init.
+func (s *Service) SetHost(h pluginsdk.Host) { s.hub.SetHost(h) }
+
+// Host is the bound host, nil before Init.
+func (s *Service) Host() pluginsdk.Host { return s.hub.Host() }
+
+// CheckProxy ends the execution of an account whose proxy the hub refused.
+func (s *Service) CheckProxy(ctx context.Context, in *pluginv1.ExecuteRequest) error {
+	return s.hub.CheckProxy(ctx, in)
 }
 
 func (s *Service) newSummaryCache() *subhubclient.AccountCache[AccountSummary] {
 	return subhubclient.NewAccountCache(subhubclient.AccountCacheConfig[AccountSummary]{
-		Host:      s.host,
+		Host:      s.hub.Host,
 		Namespace: KVSummaryNamespace,
 		TTL:       SummaryCacheTTL,
 		Fill:      s.fillSummaries,
@@ -99,17 +89,17 @@ func (s *Service) ResetCaches() {
 }
 
 // ModelGate returns the underlying subhubclient.ModelGate.
-func (s *Service) ModelGate() *subhubclient.ModelGate { return s.gate }
+func (s *Service) ModelGate() *subhubclient.ModelGate { return s.hub.Gate }
 
 // IssueStore returns the underlying subhubclient.AccountIssueStore.
-func (s *Service) IssueStore() *subhubclient.AccountIssueStore { return s.issues }
+func (s *Service) IssueStore() *subhubclient.AccountIssueStore { return s.hub.Issues }
 
 // CheckModelAvailability evaluates per-model quota cooldowns via ModelGate.
 func (s *Service) CheckModelAvailability(
 	ctx context.Context,
 	in *pluginv1.CheckModelAvailabilityRequest,
 ) (*pluginv1.CheckModelAvailabilityResponse, error) {
-	return s.gate.EvaluateCandidates(ctx, in, s.now()), nil
+	return s.hub.Gate.EvaluateCandidates(ctx, in, s.now()), nil
 }
 
 // ClassifyError delegates upstream HTTP/SSE error classification to subhubclient.Classifier.
@@ -117,15 +107,10 @@ func (s *Service) ClassifyError(
 	ctx context.Context,
 	in *pluginv1.ClassifyErrorRequest,
 ) (*pluginv1.ClassifyErrorResponse, error) {
-	return s.classifier.Classify(ctx, in, s.now()), nil
+	return s.hub.Classifier.Classify(ctx, in, s.now()), nil
 }
 
-func (s *Service) host() pluginsdk.Host {
-	if s == nil || s.hostFn == nil {
-		return nil
-	}
-	return s.hostFn()
-}
+func (s *Service) host() pluginsdk.Host { return s.hub.Host() }
 
 func (s *Service) settings() *hubcfg.Settings {
 	if s != nil && s.settingsFn != nil {
@@ -143,37 +128,16 @@ func (s *Service) now() time.Time {
 	return time.Now()
 }
 
-func (s *Service) log() *slog.Logger {
-	if s != nil && s.logFn != nil {
-		if l := s.logFn(); l != nil {
-			return l
-		}
-	}
-	return slog.New(slog.DiscardHandler)
-}
+func (s *Service) log() *slog.Logger { return s.hub.Log() }
 
 func (s *Service) connection() (hubBase, hubKey string) {
 	st := s.settings()
 	return st.HubBaseURL, st.HubAPIKey
 }
 
-func validHubAdminConfig(st *hubcfg.Settings) (hubBase, hubKey string, ok bool) {
-	if st == nil {
-		return "", "", false
-	}
-	normURL, err := hubcfg.NormalizeBaseURL(st.HubBaseURL)
-	key := subhubclient.CleanSecret(st.HubAPIKey)
-	if err != nil || normURL == "" || key == "" {
-		return "", "", false
-	}
-	return normURL, key, true
-}
-
 // StoreHubBinding records which remote Antigravity Hub account localID maps to.
 func (s *Service) StoreHubBinding(ctx context.Context, localID, remoteID int64, rawAccountKey string) {
-	if _, err := s.bindings.Store(ctx, localID, remoteID, rawAccountKey); err != nil {
-		s.log().Warn("antigravity: store hub_binding", "account_id", localID, "error", err.Error())
-	}
+	s.hub.StoreBinding(ctx, localID, remoteID, rawAccountKey)
 }
 
 // LoadHubBinding returns the stored binding for localID.
@@ -184,19 +148,11 @@ func (s *Service) LoadHubBinding(ctx context.Context, localID int64) (subhubclie
 
 // LoadHubBindingsMany reads stored bindings for ids in one batch.
 func (s *Service) LoadHubBindingsMany(ctx context.Context, ids []int64) map[int64]subhubclient.HubBinding {
-	out, err := s.bindings.LoadMany(ctx, ids)
-	if err != nil {
-		s.log().Warn("antigravity: read hub_binding", "accounts", len(ids), "error", err.Error())
-	}
-	return out
-}
-
-func (s *Service) sendHub(ctx context.Context, r subhubclient.Request) (*pluginv1.ExecutionHTTPResponse, error) {
-	return subhubclient.SendJSON(ctx, s.host(), r)
+	return s.hub.LoadBindings(ctx, ids)
 }
 
 func (s *Service) fetchHubJSON(ctx context.Context, method, urlStr, bearer string, payload any) (*pluginv1.ExecutionHTTPResponse, error) {
-	return s.sendHub(ctx, subhubclient.Request{Method: method, URL: urlStr, Bearer: bearer, Payload: payload})
+	return s.hub.Send(ctx, subhubclient.Request{Method: method, URL: urlStr, Bearer: bearer, Payload: payload})
 }
 
 func hubSucceeded(r *pluginv1.ExecutionHTTPResponse, err error) bool {
@@ -215,46 +171,6 @@ func describeHubFailure(r *pluginv1.ExecutionHTTPResponse, err error, secrets ..
 	return subhubclient.DescribeFailure(hubcfg.HubIdentity, r, err, secrets...)
 }
 
-func (s *Service) requireAdminCallerAndHub(req *pluginv1.HTTPRequest) (hubBase, hubKey string, bad *pluginv1.HTTPResponse) {
-	if req.GetCaller().GetUserId() <= 0 {
-		return "", "", pluginsdk.Unauthenticated()
-	}
-	if s.host() == nil {
-		return "", "", errNotReady()
-	}
-	st := s.settings()
-	normURL, err := hubcfg.NormalizeBaseURL(st.HubBaseURL)
-	if err != nil || normURL == "" {
-		return "", "", flowError("hub_not_configured", "configure Antigravity Hub service URL in plugin settings first / 请先在插件设置中配置 Antigravity Hub 服务地址")
-	}
-	key := subhubclient.CleanSecret(st.HubAPIKey)
-	if key == "" {
-		return "", "", flowError("hub_key_not_configured", "configure Antigravity Hub management API key (agh_adm_...) in plugin settings first / 请先在插件设置中配置 Antigravity Hub 管理密钥（agh_adm_...）")
-	}
-	return normURL, key, nil
-}
-
-// checkAccountScope fails closed: a host that cannot answer refuses the call.
-func (s *Service) checkAccountScope(
-	ctx context.Context,
-	req *pluginv1.HTTPRequest,
-	action string,
-	accountIDs ...int64,
-) *pluginv1.HTTPResponse {
-	if len(accountIDs) == 0 {
-		return nil // no account is touched
-	}
-	return pluginsdk.RequireAccounts(ctx, s.host(), req, action, accountIDs...)
-}
-
-func (s *Service) checkAccountReadScope(ctx context.Context, req *pluginv1.HTTPRequest, ids ...int64) *pluginv1.HTTPResponse {
-	return s.checkAccountScope(ctx, req, manifest.AccountsRead, ids...)
-}
-
-func (s *Service) checkAccountUpdateScope(ctx context.Context, req *pluginv1.HTTPRequest, ids ...int64) *pluginv1.HTTPResponse {
-	return s.checkAccountScope(ctx, req, manifest.AccountsUpdate, ids...)
-}
-
 func accountKey(id int64) string { return strconv.FormatInt(id, 10) }
 
 func decodeOptionalJSON(req *pluginv1.HTTPRequest, v any) error {
@@ -266,14 +182,6 @@ func decodeOptionalJSON(req *pluginv1.HTTPRequest, v any) error {
 
 func errInvalidJSON() *pluginv1.HTTPResponse {
 	return pluginsdk.BadRequest("body", "invalid_json", "the request body is not valid JSON / 请求体不是合法 JSON")
-}
-
-func errNotReady() *pluginv1.HTTPResponse {
-	return pluginsdk.Unavailable("the plugin is not ready / 插件尚未就绪: " + pluginsdk.ErrHostNotReady.Error())
-}
-
-func flowError(code, msg string) *pluginv1.HTTPResponse {
-	return pluginsdk.ErrorResponse(http.StatusBadRequest, code, msg)
 }
 
 func upstreamError(code, msg string) *pluginv1.HTTPResponse {

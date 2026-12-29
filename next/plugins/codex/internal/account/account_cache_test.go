@@ -109,7 +109,7 @@ func spyHost(t *testing.T, h *accountTestHarness) *hostSpy {
 	t.Helper()
 	inner := h.svc.host()
 	spy := &hostSpy{Host: inner, kv: &kvSpy{KV: inner.KV()}, accounts: map[int64]*pluginv1.Account{}, failing: map[int64]bool{}, reads: map[int64]int{}}
-	h.svc.hostFn = func() pluginsdk.Host { return spy }
+	h.svc.SetHost(spy)
 	return spy
 }
 

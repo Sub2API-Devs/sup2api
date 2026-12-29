@@ -3,10 +3,12 @@ package grokbuild
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tidwall/gjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
@@ -69,7 +71,7 @@ func TestAuthorizeASavedAccountAgain(t *testing.T) {
 	if sent.Get("account_api_key").Exists() || sent.Get("account_id").Exists() || sent.Get("name").Str != "acct" || !sent.Get("upsert_by_identity").Bool() {
 		t.Errorf("exchange = %s", sent.Raw)
 	}
-	if _, found, _ := h.p.bindings.Load(t.Context(), 7); found {
+	if _, found, _ := h.p.hub.Bindings.Load(t.Context(), 7); found {
 		t.Error("authorizing bound the account before it was saved")
 	}
 }
@@ -190,7 +192,7 @@ func TestAuthorizationRefuses(t *testing.T) {
 		})
 	}
 	off := start(t, map[string]any{"hub_base_url": testHubURL})
-	wantStatus(t, off.post("/auth/oauth/start", "", nil), 400, "hub_not_configured")
+	wantStatus(t, off.post("/auth/oauth/start", "", nil), 400, "hub_key_not_configured")
 }
 
 func TestDeviceFlow(t *testing.T) {
@@ -236,7 +238,7 @@ func TestDevicePollRunsOnce(t *testing.T) {
 	h := start(t, nil)
 	h.hub.on(deviceStartCal, ok(deviceStarted))
 	data(t, h.post("/auth/device/start", "", nil))
-	lock, held, err := h.p.host().Locks().TryAcquire(t.Context(), pollLockName("d-1"), pollLockTTL)
+	lock, held, err := h.p.host().Locks().TryAcquire(t.Context(), subhubclient.PollLockName("d-1"), time.Minute)
 	if err != nil || !held {
 		t.Fatal(held, err)
 	}
@@ -246,21 +248,19 @@ func TestDevicePollRunsOnce(t *testing.T) {
 	_ = lock.Release(t.Context())
 }
 
-func TestParseCallback(t *testing.T) {
-	for in, want := range map[string]callback{
-		callbackURL:                              {code: "c-1", state: "st-1"},
-		` "code=c&amp;state=s" `:                 {code: "c", state: "s"},
-		"http://localhost/cb#code=c&state=s":     {code: "c", state: "s"},
-		"http://x/cb?error=access_denied&state=": {failure: "access_denied"},
-		"http://x/cb":                            {},
+func TestExchangeNeedsCodeAndState(t *testing.T) {
+	h := start(t, nil)
+	h.hub.on(oauthStartCall, ok(oauthStarted))
+	h.hub.on(exchangeCall, ok(imported))
+	data(t, h.post("/auth/oauth/start", "", nil))
+	for callback, code := range map[string]string{
+		"": "invalid_argument", "http://x/cb?code=c": "invalid_argument", "http://x/cb?error=access_denied&state=": "access_denied",
+		"http://x/cb?error=x&error_description=y": "authorization_failed",
 	} {
-		if got := parseCallback(in); got != want {
-			t.Errorf("%q = %+v, want %+v", in, got, want)
-		}
+		wantStatus(t, h.post("/auth/oauth/exchange", "", map[string]any{"session_id": "s-1", "callback_url": callback}), 400, code)
 	}
-	if (callback{code: "c"}).check() == nil || (callback{failure: "x", state: "s"}).check() == nil || (callback{code: "c", state: "s"}).check() != nil {
-		t.Error("check")
-	}
+	data(t, h.post("/auth/oauth/exchange", "", map[string]any{"session_id": "s-1", "code": " c ", "state": "s"}))
+	wantJSON(t, h.hub.last(exchangeCall).GetBody(), `{"session_id":"s-1","code":"c","state":"s"}`)
 }
 
 func TestKeyVerify(t *testing.T) {

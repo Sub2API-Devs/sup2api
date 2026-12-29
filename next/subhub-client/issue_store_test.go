@@ -15,12 +15,12 @@ func TestAccountIssueStore(t *testing.T) {
 	verify := AccountIssue{Code: CodeVerificationRequired, VerifyURL: "https://v.test/", DetectedAtUnix: 6}
 	unsafe := verify
 	unsafe.AppealURL = "javascript:alert(1)"
-	for id, issue := range map[int64]AccountIssue{1: ban, 2: unsafe} {
+	for id, issue := range map[int64]AccountIssue{1: ban, 2: unsafe, 9: {Code: CodeProxySyncRejected}} {
 		if err := s.SaveIssue(t.Context(), id, issue); err != nil {
 			t.Fatal(err)
 		}
 		// The record ends with the disable it explains.
-		want := map[string]time.Duration{CodeAccountBanned: 365 * day, CodeVerificationRequired: 30 * day}[issue.Code]
+		want := map[string]time.Duration{CodeAccountBanned: 365 * day, CodeVerificationRequired: 30 * day, CodeProxySyncRejected: 30 * day}[issue.Code]
 		if got := h.kv.ttls[KVAccountIssueNamespace+"\x00"+accountKVKey(id)]; got != want {
 			t.Errorf("%s is kept %v, want %v", issue.Code, got, want)
 		}
@@ -36,8 +36,8 @@ func TestAccountIssueStore(t *testing.T) {
 			t.Fatalf("GetIssuesMany = %+v, %v", got, err)
 		}
 	}
-	if n := h.kv.count("Get") - reads; n != 1 {
-		t.Errorf("%d reads, want one batch", n)
+	if n := h.kv.count("Get") - reads; n != 2 {
+		t.Errorf("%d reads, want one batch each", n)
 	}
 
 	// Disabled for another reason, or by an administrator: nothing is over yet.
@@ -82,5 +82,30 @@ func TestIssueReasonsStartTheDisable(t *testing.T) {
 		if len(r) <= len(prefix) || r[:len(prefix)] != prefix {
 			t.Errorf("%s: reason %q", code, r)
 		}
+	}
+}
+
+// What another node has just found shows at once in the console, though the
+// requests here go by what was read a moment ago.
+func TestAccountIssueOfAnotherNode(t *testing.T) {
+	h := newFakeHost()
+	here, other := NewAccountIssueStore(h.fn(), ""), NewAccountIssueStore(h.fn(), "")
+	reads := h.kv.count("Get")
+	for range 3 {
+		if got := here.ProxyRejected(t.Context(), []int64{1}); len(got) != 0 {
+			t.Fatalf("refused %v", got)
+		}
+	}
+	if n := h.kv.count("Get") - reads; n != 1 {
+		t.Errorf("%d reads for three requests, want 1", n)
+	}
+	if err := other.SaveIssue(t.Context(), 1, AccountIssue{Code: CodeProxySyncRejected}); err != nil {
+		t.Fatal(err)
+	}
+	if issue, _, _ := here.GetIssue(t.Context(), 1); issue.Code != CodeProxySyncRejected {
+		t.Errorf("issue %+v", issue)
+	}
+	if got := here.ProxyRejected(t.Context(), []int64{1}); len(got) != 1 {
+		t.Error("the requests do not go by what the console just read")
 	}
 }

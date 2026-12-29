@@ -28,7 +28,7 @@ const (
 )
 
 // BuildUpstream constructs the HTTP or WebSocket request forwarded to codex-hub.
-func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
+func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
 	acc := in.GetAccount()
 	creds, err := acctpkg.AccountCredentials(acc)
 	if err != nil {
@@ -37,6 +37,9 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	st := p.Settings()
 	hubBase, err := acctpkg.ResolveHubBaseURL(st)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.acct.CheckProxy(ctx, in); err != nil {
 		return nil, err
 	}
 	meta := in.GetMeta()
@@ -106,29 +109,13 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 	return buildResponsesTestRequest(hubBase, st.HubAPIKey, creds.AccountAPIKey, cmp.Or(rawModel, DefaultTestModel)), nil
 }
 
-// testHeaders are the headers of a probe: no client, user or API key is behind it.
-func testHeaders(hubKey, accountKey, protocol, accept, model string) map[string]string {
-	hdrs := map[string]string{
-		"authorization":         "Bearer " + accountKey,
-		"content-type":          "application/json",
-		"accept":                accept,
-		HeaderHubIsProbe:        "1",
-		HeaderHubClientProtocol: protocol,
-		HeaderHubUpstreamModel:  model,
-	}
-	for name, sig := range subhubclient.GatewaySigHeaders(persona.HubIdentity, hubKey, accountKey, true, 0, 0) {
-		hdrs[strings.ToLower(name)] = sig
-	}
-	return hdrs
-}
-
 func buildResponsesTestRequest(hubBase, hubKey, accountKey, model string) *pluginv1.BuildTestRequestResponse {
 	body, _ := json.Marshal(map[string]any{
 		"model":  model,
 		"input":  DefaultTestPrompt,
 		"stream": true,
 	})
-	hdrs := testHeaders(hubKey, accountKey, ProtocolResponses, "text/event-stream", model)
+	hdrs := subhubclient.ProbeHeaders(persona.HubIdentity, hubKey, accountKey, ProtocolResponses, model, "text/event-stream")
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        http.MethodPost,
 		Url:           hubBase + hubResponsesPath,
@@ -148,7 +135,7 @@ func buildImageTestRequest(hubBase, hubKey, accountKey, model string) *pluginv1.
 		"quality":       "low",
 		"output_format": "png",
 	})
-	hdrs := testHeaders(hubKey, accountKey, ProtocolImages, "application/json", model)
+	hdrs := subhubclient.ProbeHeaders(persona.HubIdentity, hubKey, accountKey, ProtocolImages, model, "application/json")
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        http.MethodPost,
 		Url:           hubBase + hubImagesGenerationsPath,

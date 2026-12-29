@@ -54,11 +54,6 @@ func ResolveAgent(acctUA, acctOrig string, pinVersion bool, settingsUA, settings
 	}
 }
 
-// ExplicitUserAgent resolves a stored User-Agent without version pinning.
-func ExplicitUserAgent(v string) string {
-	return ExplicitUserAgentWithPin(v, false)
-}
-
 // ExplicitUserAgentWithPin resolves a stored User-Agent, treating former host
 // defaults as unset and auto-upgrading unpinned first-party versions to OfficialVersion.
 func ExplicitUserAgentWithPin(v string, pinned bool) string {

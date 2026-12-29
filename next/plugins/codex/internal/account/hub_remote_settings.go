@@ -6,9 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -55,23 +52,9 @@ type HubSettingsRouteResponse struct {
 	Settings   *HubRemoteSettingsView `json:"settings,omitempty"`
 }
 
-// noWait makes RemoteSettingsCache.Get answer at once.
-var noWait = func() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	return ctx
-}()
-
 // StoreRemoteSettings caches an authoritative remote settings snapshot in memory.
 func (s *Service) StoreRemoteSettings(st *persona.Settings) {
-	cp := clonePersonaSettings(st)
-	s.remote.Store(cp)
-	s.lastRemote.Store(cp)
-}
-
-func (s *Service) resetRemoteSettings() {
-	s.remote.Reset()
-	s.lastRemote.Store(nil)
+	s.remote.Store(clonePersonaSettings(st))
 }
 
 // EffectiveRemoteSettings returns cached remote codex-hub settings merged with local connection
@@ -80,13 +63,9 @@ func (s *Service) resetRemoteSettings() {
 // again in the background.
 func (s *Service) EffectiveRemoteSettings() *persona.Settings {
 	local := s.settings()
-	known := s.lastRemote.Load()
-	if known == nil {
+	known, ok := s.remote.Peek()
+	if !ok {
 		return local
-	}
-	if fresh, ok, _ := s.remote.Get(noWait); ok {
-		s.lastRemote.Store(fresh)
-		known = fresh
 	}
 	cp := clonePersonaSettings(known)
 	cp.HubBaseURL = local.HubBaseURL
@@ -95,11 +74,8 @@ func (s *Service) EffectiveRemoteSettings() *persona.Settings {
 }
 
 func (s *Service) refreshRemoteSettingsIfStale(ctx context.Context) {
-	if _, _, ok := validHubAdminConfig(s.settings()); !ok || s.host() == nil {
-		return
-	}
-	if fresh, ok, _ := s.remote.Get(ctx); ok {
-		s.lastRemote.Store(fresh)
+	if _, _, ok := validHubAdminConfig(s.settings()); ok && s.host() != nil {
+		_, _, _ = s.remote.Get(ctx)
 	}
 }
 
@@ -136,11 +112,6 @@ func (s *Service) ValidateAndPushRemoteSettings(ctx context.Context, st *persona
 		return nil
 	}
 	err := s.PushSettingsToHub(ctx, hubBase, hubKey, st)
-	if status.Code(err) == codes.Unimplemented {
-		s.pendingRemotePush.Store(nil)
-		s.StoreRemoteSettings(st)
-		return nil
-	}
 	if subhubclient.IsUnsavedHostError(err) {
 		s.pendingRemotePush.Store(&pendingSettingsPush{hubBase: hubBase, hubKey: hubKey, settings: clonePersonaSettings(st)})
 		return nil

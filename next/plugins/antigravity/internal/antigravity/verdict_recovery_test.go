@@ -109,7 +109,7 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 		Host:   started,
 		client: &autoStateHostClient{HostServiceClient: started.Client(), env: env},
 	}
-	plg.host.Store(&wrapped)
+	plg.acct.SetHost(wrapped)
 	env.harness = h
 	return env
 }
@@ -720,5 +720,67 @@ func TestIssueProbeMultiPrefixFallbackAndManualDisableGuard(t *testing.T) {
 	env.mu.Unlock()
 	if extCalls != 2 {
 		t.Fatalf("expected both issue prefixes tried once, got %d", extCalls)
+	}
+}
+
+// While the hub refuses the account's proxy nothing is sent for it, not even a
+// recovery probe, and the next proxy the hub takes ends that.
+func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
+	env := newPluginTestEnv(t)
+	env.putAccount(70, `{"account_api_key":"agh_ak_70","remote_account_id":701}`, "active", "")
+	acc := env.harness.Host.Accounts[70]
+	acc.Proxy = &pluginv1.AccountProxy{Protocol: "http", Host: "10.0.0.1", Port: 80, Username: "u", Password: "hidden"}
+	status := int32(http.StatusUnprocessableEntity)
+	env.hubHandler = func(_, _, _ string, _ map[string]string, _ []byte) (int32, []byte) {
+		return status, []byte(`{"error":{"code":"invalid_proxy","message":"bad http://u:hidden@10.0.0.1:80"},"data":{"account_id":701}}`)
+	}
+	proxyChanged := func(id int64) {
+		t.Helper()
+		resp, err := env.plg.OnEvents(t.Context(), &pluginv1.OnEventsRequest{Events: []*pluginv1.Event{{
+			Id: id, Type: subhubclient.EventAccountUpdated, PayloadJson: `{"account_id":70,"plugin_key":"antigravity","changed_fields":["proxy_id"]}`,
+		}}})
+		if err != nil || resp.GetAckedThroughId() != id {
+			t.Fatalf("OnEvents = %v, %v", resp, err)
+		}
+	}
+	proxyChanged(1)
+	in := &pluginv1.ExecuteRequest{
+		Account: acc, Meta: &pluginv1.RequestMeta{Protocol: ProtocolGenerate, Model: "gemini-4-carbon"},
+		Body: []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`),
+	}
+	out, err := pluginsdk.ExecuteDefault(t.Context(), env.plg, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := out.GetClassification()
+	if c.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_FAILOVER || strings.Contains(c.String(), "hidden") ||
+		!strings.HasPrefix(c.GetAutomaticState().GetReason(), subhubclient.ReasonProxySyncRejected) {
+		t.Errorf("classification = %v", c)
+	}
+	avail, err := env.plg.CheckModelAvailability(t.Context(), &pluginv1.CheckModelAvailabilityRequest{
+		Candidates: []*pluginv1.ModelAvailabilityCandidate{{AccountId: 70, Model: "gemini-4-carbon"}},
+	})
+	if err != nil || avail.GetResults()[0].GetReason() != subhubclient.CodeProxySyncRejected {
+		t.Errorf("availability = %v, %v", avail, err)
+	}
+	before := len(env.sentToHub)
+	probe := env.callAdminRoute(1, http.MethodPost, IssueProbePath, nil, map[string]any{"account_id": 70})
+	if probe.GetStatus() != http.StatusConflict || gjson.GetBytes(probe.GetBody(), "error.code").Str != subhubclient.CodeProxySyncRejected ||
+		len(env.sentToHub) != before || strings.Contains(string(probe.GetBody()), "hidden") {
+		t.Errorf("probe = %d %s", probe.GetStatus(), probe.GetBody())
+	}
+	status = http.StatusOK
+	proxyChanged(2)
+	if _, err := env.plg.BuildUpstream(t.Context(), in); err != nil {
+		t.Errorf("still held back: %v", err)
+	}
+}
+
+func TestAuthorizationTakesTheProxyOnlyAsATicket(t *testing.T) {
+	env := newPluginTestEnv(t)
+	resp := env.callAdminRoute(1, http.MethodPost, "/auth/google/start", nil, map[string]any{"proxy_url": "http://u:hidden@10.0.0.1:80"})
+	if resp.GetStatus() != http.StatusBadRequest || gjson.GetBytes(resp.GetBody(), "error.code").Str != "proxy_ticket_required" ||
+		strings.Contains(string(resp.GetBody()), "hidden") || len(env.sentToHub) != 0 {
+		t.Errorf("start = %d %s", resp.GetStatus(), resp.GetBody())
 	}
 }

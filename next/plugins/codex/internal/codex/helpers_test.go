@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -44,8 +45,6 @@ var (
 	accountTypes = []string{TypeOAuth, TypeDevice}
 	testNow      = time.Unix(1_800_000_000, 0)
 
-	parseCallback     = acctpkg.ParseCallback
-	pollLockName      = acctpkg.PollLockName
 	resetLockName     = acctpkg.ResetLockName
 	parseResetCredits = acctpkg.ParseResetCredits
 	liftUsageLimit    = acctpkg.LiftUsageLimit
@@ -181,4 +180,33 @@ func mustData(t *testing.T, raw []byte, v any) {
 		t.Fatalf("no data in %s", raw)
 	}
 	mustJSON(t, env.Data, v)
+}
+
+// loggingHost is a host with a logger of its own.
+type loggingHost struct {
+	pluginsdk.Host
+	log *slog.Logger
+}
+
+func (h loggingHost) Logger() *slog.Logger { return h.log }
+
+// doWithProxyTicket is h.Do with a proxy ticket the host answers with the proxy at 127.0.0.1:port.
+func doWithProxyTicket(t *testing.T, h *pluginsdktest.Harness, path string, port int32, body any) *pluginv1.HTTPResponse {
+	t.Helper()
+	h.Host.ProxyTickets = map[string]*pluginv1.AccountProxy{"ticket-1": {Id: 1, Protocol: "http", Host: "127.0.0.1", Port: port}}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Host.Serve(1)()
+	e := h.Host.BeginRoute()
+	defer e.End()
+	r, err := h.HTTP.HandleHTTP(context.Background(), &pluginv1.HTTPRequest{
+		Caller: &pluginv1.Caller{UserId: 1}, Method: http.MethodPost, Path: path, RoutePath: path, Body: raw, ExecutionToken: e.Token(),
+		Headers: map[string]*pluginv1.HeaderValues{subhubclient.HeaderProxyTicket: {Values: []string{"ticket-1"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

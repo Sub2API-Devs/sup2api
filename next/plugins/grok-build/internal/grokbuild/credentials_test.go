@@ -113,7 +113,7 @@ func TestImportLegacyRoute(t *testing.T) {
 		t.Errorf("sent = %s", sent.Raw)
 	}
 	// The account is bound only once it was saved.
-	if _, found, err := h.p.bindings.Load(t.Context(), 7); found || err != nil {
+	if _, found, err := h.p.hub.Bindings.Load(t.Context(), 7); found || err != nil {
 		t.Errorf("binding before the save: %v %v", found, err)
 	}
 

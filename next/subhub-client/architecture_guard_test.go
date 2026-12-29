@@ -76,6 +76,7 @@ func TestArchitectureGuardFindsProblems(t *testing.T) {
 		"header prefix": `const a = "X-Codex-Hub-"`,
 		"verdict":       `const a = "X-SubHub-Verdict"`,
 		"nesting":       `func f() { for { if true { switch { default: if true { } } } } }`,
+		"label":         `func f() { a: for { for { for { if true { break a } } } } }`,
 		"closure":       `func f() { _ = func() { for { if true { for { if true { } } } } } }`,
 		"struct":        "type s struct {\n" + strings.Repeat("_ int\n", guardMaxStructFields+1) + "}",
 		"lines":         strings.Repeat("\n", guardMaxFileLines),

@@ -28,7 +28,7 @@ func (s *Service) CheckModelAvailability(
 	if nowUnix <= 0 {
 		nowUnix = now.Unix()
 	}
-	out := s.gate.EvaluateCandidates(ctx, in, now)
+	out := s.hub.Gate.EvaluateCandidates(ctx, in, now)
 	free := make([]int64, 0, len(candidates))
 	for i, c := range candidates {
 		if id := c.GetAccountId(); id > 0 && !gateBlocked(out.GetResults()[i]) {

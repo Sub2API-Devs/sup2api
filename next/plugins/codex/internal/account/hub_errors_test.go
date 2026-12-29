@@ -89,7 +89,7 @@ func TestStandardHubErrors(t *testing.T) {
 				!strings.HasPrefix(st.GetReason(), tc.reason) || st != nil && st.GetReason() != resp.GetReason() {
 				t.Errorf("automatic state = %v", st)
 			}
-			issue, _, err := h.svc.issues.GetIssue(context.Background(), 42)
+			issue, _, err := h.svc.hub.Issues.GetIssue(context.Background(), 42)
 			if err != nil || issue != tc.issue {
 				t.Errorf("issue = %+v, %v, want %+v", issue, err, tc.issue)
 			}
@@ -148,7 +148,8 @@ func TestModelQuotaBlocksOneModel(t *testing.T) {
 	if got := check(h.svc); !slices.Equal(got, want) {
 		t.Errorf("blocked = %v, want %v", got, want)
 	}
-	other := NewService(ServiceConfig{Host: h.svc.host, Now: h.svc.now})
+	other := NewService(ServiceConfig{Now: h.svc.now})
+	other.SetHost(h.svc.host())
 	if got := check(other); !slices.Equal(got, want) {
 		t.Errorf("blocked on another node = %v, want %v", got, want)
 	}
@@ -199,8 +200,8 @@ func TestNewCredentialsEnableTheAccount(t *testing.T) {
 		}}
 		inner := h.svc.host()
 		rec := &stateRecorder{HostServiceClient: inner.Client()}
-		h.svc.hostFn = func() pluginsdk.Host { return stateRecorderHost{Host: inner, client: rec} }
-		if err := h.svc.issues.SaveIssue(ctx, 42, subhubclient.AccountIssue{Code: subhubclient.CodeAccountBanned}); err != nil {
+		h.svc.SetHost(stateRecorderHost{Host: inner, client: rec})
+		if err := h.svc.hub.Issues.SaveIssue(ctx, 42, subhubclient.AccountIssue{Code: subhubclient.CodeAccountBanned}); err != nil {
 			t.Fatal(err)
 		}
 		h.handleEvents(AccountEvent{Type: EventAccountUpdated, AccountID: 42, ChangedFields: []string{tc.changed}})
@@ -209,7 +210,7 @@ func TestNewCredentialsEnableTheAccount(t *testing.T) {
 		}) {
 			t.Errorf("%+v: lifted %q", tc, rec.prefixes)
 		}
-		if _, kept, _ := h.svc.issues.GetIssue(ctx, 42); kept != (tc.changed == "name") {
+		if _, kept, _ := h.svc.hub.Issues.GetIssue(ctx, 42); kept != (tc.changed == "name") {
 			t.Errorf("%+v: issue kept = %v", tc, kept)
 		}
 	}

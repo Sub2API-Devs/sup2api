@@ -69,14 +69,7 @@ func BuildQuotaRequest(
 	if err != nil {
 		return nil, err
 	}
-	return &pluginv1.BuildQuotaRequestResponse{
-		Method: http.MethodGet,
-		Url:    hubBase + subhubclient.HubAccountUsagePath,
-		Headers: map[string]string{
-			"authorization": "Bearer " + c.AccountAPIKey,
-			"accept":        "application/json",
-		},
-	}, nil
+	return subhubclient.UsageRequest(hubBase, c.AccountAPIKey), nil
 }
 
 // ParseQuotaResponse parses GET <hub>/api/v1/account/usage into a QuotaOutcome.
@@ -164,7 +157,7 @@ func (s *Service) recordQuotaForbiddenIssue(ctx context.Context, id int64, body 
 		return
 	}
 	creds, _ := ParseCredentials(acc.GetCredentialsJson())
-	_ = s.issues.SaveIssue(ctx, id, subhubclient.AccountIssue{
+	_ = s.hub.Issues.SaveUpstreamIssue(ctx, id, subhubclient.AccountIssue{
 		Code:           e.Code,
 		Message:        subhubclient.RedactSecrets(e.Message, creds.AccountAPIKey, s.settings().HubAPIKey),
 		VerifyURL:      e.VerifyURL,
@@ -206,45 +199,9 @@ func buildQuotaWindows(items []hubUsageWindow) []*pluginv1.QuotaWindow {
 		} else {
 			w.UtilizationUnknown = true
 		}
-		out = upsertQuotaWindow(out, w)
+		out = append(out, w)
 	}
-	for _, key := range declaredWindowKeys {
-		if !hasQuotaWindow(out, key) {
-			out = append(out, &pluginv1.QuotaWindow{Key: key, UtilizationUnknown: true})
-		}
-	}
-	return out
-}
-
-func upsertQuotaWindow(list []*pluginv1.QuotaWindow, w *pluginv1.QuotaWindow) []*pluginv1.QuotaWindow {
-	for i, existing := range list {
-		if existing.Key == w.Key {
-			if preferWindow(w, existing) {
-				list[i] = w
-			}
-			return list
-		}
-	}
-	return append(list, w)
-}
-
-func preferWindow(a, b *pluginv1.QuotaWindow) bool {
-	if a.UtilizationUnknown != b.UtilizationUnknown {
-		return !a.UtilizationUnknown
-	}
-	if a.Utilization != b.Utilization {
-		return a.Utilization > b.Utilization
-	}
-	return a.ResetsAtUnix > b.ResetsAtUnix
-}
-
-func hasQuotaWindow(list []*pluginv1.QuotaWindow, key string) bool {
-	for _, w := range list {
-		if w.Key == key {
-			return true
-		}
-	}
-	return false
+	return subhubclient.MergeWindows(out, declaredWindowKeys...)
 }
 
 func parseResetTimestampUnix(raw json.RawMessage) int64 {

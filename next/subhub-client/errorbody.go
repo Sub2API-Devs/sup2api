@@ -37,6 +37,12 @@ const (
 	CodeLocalBridgeUnavailable   = "local_bridge_unavailable"
 	CodeUpstreamRefreshTransient = "upstream_refresh_transient"
 	CodeServerOverloaded         = "server_is_overloaded"
+	CodeAccountLoadFailed        = "account_load_failed"
+	CodeServiceUnavailable       = "service_unavailable"
+	// CodeProxySyncRejected is this package's own: the hub refused the
+	// account's proxy, so nothing may be sent for the account (see
+	// AccountIssueStore.ProxyRejected).
+	CodeProxySyncRejected = "proxy_sync_rejected"
 )
 
 // maxRecovery bounds every recovery time read from an answer. The core
@@ -200,6 +206,21 @@ func parseStandardError(body []byte) (e StandardError, partial bool) {
 		}
 	}
 	return root.standardError(), partial
+}
+
+// LookupPartialString is the string at key of a body that may be cut short: at
+// its top level, else in "error", else in the error of "response"; "" when it
+// is in none or did not come completely.
+func LookupPartialString(body []byte, key string) string {
+	root, _ := parsePartial(body)
+	response, _ := parsePartial(root["response"])
+	for _, raw := range []json.RawMessage{root["error"], response["error"]} {
+		if v := root.text(key); v != "" {
+			return v
+		}
+		root, _ = parsePartial(raw)
+	}
+	return root.text(key)
 }
 
 // ParseRetryAfter reads the Retry-After header (any case), in seconds or as an

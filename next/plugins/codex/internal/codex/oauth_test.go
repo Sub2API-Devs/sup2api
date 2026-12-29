@@ -131,12 +131,12 @@ func TestDeviceFlowAndPollLockThroughCodexHub(t *testing.T) {
 	hub := newFakeHubServer(t)
 	p := newTestPlugin(hub.srv.URL)
 	h := startPlugin(t, p)
-	p.host = &reauthHost{
-		Host: p.host,
+	p.acct.SetHost(&reauthHost{
+		Host: p.Host(),
 		accounts: map[int64]*pluginv1.Account{
 			7: {Id: 7, Platform: "openai", Type: TypeDevice, CredentialsJson: `{"account_api_key":"cxh_ak_prev_7"}`},
 		},
-	}
+	})
 
 	hub.on(acctpkg.HubOAuthDeviceStartPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		if r.Header.Get("Authorization") != "Bearer "+defaultHubAdminKey {
@@ -149,10 +149,7 @@ func TestDeviceFlowAndPollLockThroughCodexHub(t *testing.T) {
 		replyHub(200, `{"data":{"session_id":"hub-dev-1","verification_url":"https://auth.openai.com/codex/device","user_code":"ABCD-1234","interval":5,"expires_in":900}}`)(w, r, body)
 	})
 
-	rStart := h.Do("POST", "/auth/device/start", nil, map[string]any{
-		"proxy_url":  "http://127.0.0.1:8899",
-		"account_id": 7,
-	})
+	rStart := doWithProxyTicket(t, h, "/auth/device/start", 8899, map[string]any{"account_id": 7})
 	if rStart.GetStatus() != 200 {
 		t.Fatalf("device start = %d %s", rStart.GetStatus(), rStart.GetBody())
 	}
@@ -164,7 +161,7 @@ func TestDeviceFlowAndPollLockThroughCodexHub(t *testing.T) {
 
 	// Lock contention returns pending without hitting codex-hub.
 	ctx := context.Background()
-	lockName := pollLockName(start.SessionID)
+	lockName := subhubclient.PollLockName(start.SessionID)
 	if !pluginsdk.ValidLockName(lockName) {
 		t.Fatalf("invalid lock name %q", lockName)
 	}
@@ -232,8 +229,8 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 	p := newTestPlugin(hub.srv.URL)
 	h := startPlugin(t, p)
 
-	p.host = &reauthHost{
-		Host: p.host,
+	p.acct.SetHost(&reauthHost{
+		Host: p.Host(),
 		accounts: map[int64]*pluginv1.Account{
 			15: {
 				Id:              15,
@@ -242,7 +239,7 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 				CredentialsJson: `{"account_api_key":"cxh_ak_stored_15"}`,
 			},
 		},
-	}
+	})
 
 	hub.on(subhubclient.HubAccountInfoPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		auth := r.Header.Get("Authorization")
@@ -336,13 +333,13 @@ func TestAuthScopeIDORSessionBindingAndStaleReauthRecovery(t *testing.T) {
 			return false, nil, status.Error(codes.PermissionDenied, "denied")
 		}
 	}
-	p.host = &reauthHost{
-		Host: p.host,
+	p.acct.SetHost(&reauthHost{
+		Host: p.Host(),
 		accounts: map[int64]*pluginv1.Account{
 			21: {Id: 21, Platform: "openai", Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_stale_deleted_21","remote_account_id":210}`},
 			22: {Id: 22, Platform: "openai", Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_user2_22"}`},
 		},
-	}
+	})
 
 	// 1. [P0-1] Out-of-scope account_id is rejected BEFORE hitting codex-hub EVEN when unmasked account_api_key is supplied!
 	for _, path := range []string{"/auth/codex/start", "/auth/device/start", KeyVerifyPath} {

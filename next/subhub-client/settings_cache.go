@@ -52,6 +52,19 @@ func (c *RemoteSettingsCache[T]) Get(ctx context.Context) (v T, ok bool, err err
 	return c.value, c.has, c.err
 }
 
+// Peek returns the last settings known at once, however old they are, false
+// when there are none. Expired ones are read again in the background; it never
+// starts the first fetch.
+func (c *RemoteSettingsCache[T]) Peek() (v T, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.has && c.flight == nil && !c.now().Before(c.expires) {
+		c.flight = &settingsFlight{done: make(chan struct{})}
+		go c.refresh(context.Background(), c.flight)
+	}
+	return c.value, c.has
+}
+
 func (c *RemoteSettingsCache[T]) refresh(ctx context.Context, f *settingsFlight) {
 	ctx, cancel := context.WithTimeout(ctx, remoteSettingsTimeout)
 	defer cancel()

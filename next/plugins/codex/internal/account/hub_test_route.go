@@ -3,11 +3,9 @@ package account
 import (
 	"context"
 	"encoding/json"
-	"strings"
 
 	"github.com/tidwall/gjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
@@ -46,29 +44,13 @@ type HubTestResponse = subhubclient.ConnectionTestResult
 // HandleHubTest checks that codex-hub answers at the address and, given a management key, accepts
 // it. It changes nothing.
 func (s *Service) HandleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	test := subhubclient.ConnectionTest{
-		Identity:     persona.HubIdentity,
-		Host:         s.host,
-		Saved:        s.connection,
-		IsAuthAnswer: isHubOverview,
-		IsHealth:     isHubHealth,
-	}
-	if s.testsManagementKey(req) {
-		// The overview tells a hub apart, also behind a proxy that answers /healthz itself.
-		test.IsHealth = func([]byte) bool { return true }
-	}
-	return test.HandleTestConnection(ctx, req)
+	return s.hub.HandleHubTest(ctx, req, isHubHealth, isHubOverview)
 }
 
-// testsManagementKey reports whether the connection test will use a management key: the one
-// submitted, or the saved one.
-func (s *Service) testsManagementKey(req *pluginv1.HTTPRequest) bool {
-	var in subhubclient.ConnectionTestRequest
-	_ = decodeOptionalJSON(req, &in)
-	if in.HubAPIKey != nil && strings.TrimSpace(*in.HubAPIKey) != MaskedSecret {
-		return strings.TrimSpace(*in.HubAPIKey) != ""
-	}
-	return subhubclient.CleanSecret(s.settings().HubAPIKey) != ""
+// HandleIssueSummary answers which accounts are banned, wait for a verification or have a proxy
+// the hub refused.
+func (s *Service) HandleIssueSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
+	return s.hub.HandleIssueSummary(ctx, req, nil)
 }
 
 // isHubHealth recognizes codex-hub's /healthz report. {"status":"ok"} alone is what

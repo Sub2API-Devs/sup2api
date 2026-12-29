@@ -12,9 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
@@ -199,9 +196,6 @@ func (s *Service) verifySubmittedAccountKey(
 	defer cancel()
 
 	self, vErr := subhubclient.VerifyAccountSelf(vctx, s.host(), hubBase, acctKey)
-	if status.Code(vErr) == codes.Unimplemented {
-		return effRemoteID, nil
-	}
 	if vErr != nil {
 		return 0, mapSelfVerifyError(vErr, s.settings().HubAPIKey, acctKey)
 	}

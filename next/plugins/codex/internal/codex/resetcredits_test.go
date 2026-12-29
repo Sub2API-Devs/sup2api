@@ -210,15 +210,15 @@ func newResetEnv(t *testing.T) *resetEnv {
 	p.acct.UsageRetryDelays = []time.Duration{0, 0}
 	e.p = p
 	e.h = startPlugin(t, p)
-	e.client = &resetClient{HostServiceClient: p.host.Client()}
+	e.client = &resetClient{HostServiceClient: p.Host().Client()}
 	e.client.refresh = e.coreRefresh
-	e.host = &resetHost{Host: p.host, client: e.client, accounts: map[int64]*pluginv1.Account{
+	e.host = &resetHost{Host: p.Host(), client: e.client, accounts: map[int64]*pluginv1.Account{
 		resetDeviceID:  resetAccountRow(resetDeviceID, TypeDevice, `{"account_api_key":"`+resetToken+`","chatgpt_account_id":"acc-1"}`),
 		resetOAuthID:   resetAccountRow(resetOAuthID, TypeOAuth, `{"account_api_key":"`+resetToken+`","chatgpt_account_id":"acc-1"}`),
 		resetNoTokenID: resetAccountRow(resetNoTokenID, TypeDevice, `{"email":"no-key@example.com"}`),
 	}}
 	// Requests reach the plugin over the harness connection after this write.
-	p.host = e.host
+	p.acct.SetHost(e.host)
 	return e
 }
 

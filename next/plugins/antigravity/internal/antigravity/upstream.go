@@ -22,7 +22,7 @@ import (
 const countTokensTestBody = `{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}`
 
 // BuildUpstream constructs the HTTP request forwarded to antigravity-hub via Host.RelayUpstream.
-func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
+func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
 	creds, err := acctpkg.AccountCredentials(in.GetAccount())
 	if err != nil {
 		return nil, err
@@ -30,6 +30,9 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 	st := p.Settings()
 	hubBase, err := acctpkg.ResolveHubBaseURL(st)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.acct.CheckProxy(ctx, in); err != nil {
 		return nil, err
 	}
 	meta := in.GetMeta()
@@ -86,19 +89,9 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 	if chosenProto == ProtocolCountTokens {
 		bodyJSON = countTokensTestBody
 	}
-	hdrs := map[string]string{
-		"authorization":         "Bearer " + creds.AccountAPIKey,
-		"content-type":          "application/json",
-		"accept":                accept,
-		HeaderHubIsProbe:        "1",
-		HeaderHubClientProtocol: chosenProto,
-		HeaderHubUpstreamModel:  effModel,
-	}
+	hdrs := subhubclient.ProbeHeaders(hubcfg.HubIdentity, st.HubAPIKey, creds.AccountAPIKey, chosenProto, effModel, accept)
 	if testEp != "" {
 		hdrs[HeaderHubEndpoint] = testEp
-	}
-	for name, sig := range subhubclient.GatewaySigHeaders(hubcfg.HubIdentity, st.HubAPIKey, creds.AccountAPIKey, true, 0, 0) {
-		hdrs[strings.ToLower(name)] = sig
 	}
 	return &pluginv1.BuildTestRequestResponse{
 		Method:        http.MethodPost,

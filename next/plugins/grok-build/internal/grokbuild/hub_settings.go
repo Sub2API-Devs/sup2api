@@ -167,17 +167,15 @@ func (p *Plugin) handlePutHubSettings(ctx context.Context, req *pluginv1.HTTPReq
 
 // POST /hub/test
 func (p *Plugin) handleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	return subhubclient.ConnectionTest{
-		Identity: HubIdentity,
-		Host:     p.host,
-		Saved:    p.savedConnection,
-		// {"status":"ok"} alone is what many services answer; a hub also
-		// reports its transport bridge.
-		IsHealth: func(body []byte) bool {
-			return gjson.GetBytes(body, "status").Type == gjson.String && gjson.GetBytes(body, "bridge_healthy").IsBool()
-		},
-		IsAuthAnswer: func(data json.RawMessage) bool {
-			return gjson.GetBytes(data, "total_accounts").Type == gjson.Number || gjson.GetBytes(data, "active_sessions").Type == gjson.Number
-		},
-	}.HandleTestConnection(ctx, req)
+	return p.hub.HandleHubTest(ctx, req, isHubHealth, isHubOverview)
+}
+
+// isHubHealth: {"status":"ok"} alone is what many services answer; a hub also
+// reports its transport bridge.
+func isHubHealth(body []byte) bool {
+	return gjson.GetBytes(body, "status").Type == gjson.String && gjson.GetBytes(body, "bridge_healthy").IsBool()
+}
+
+func isHubOverview(data json.RawMessage) bool {
+	return gjson.GetBytes(data, "total_accounts").Type == gjson.Number || gjson.GetBytes(data, "active_sessions").Type == gjson.Number
 }

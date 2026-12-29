@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tidwall/gjson"
-
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
@@ -55,20 +53,9 @@ func (s *Service) classifyRateLimitShield(
 }
 
 func hasBodyAutoResetShield(body []byte) bool {
-	if !bytes.Contains(body, []byte(BodyFieldRateLimitShield)) || !gjson.ValidBytes(body) {
-		return false
-	}
-	root := gjson.ParseBytes(body)
-	for _, path := range []string{
-		BodyFieldRateLimitShield,
-		"error." + BodyFieldRateLimitShield,
-		"response.error." + BodyFieldRateLimitShield,
-	} {
-		if strings.EqualFold(strings.TrimSpace(root.Get(path).Str), RateLimitShieldAutoReset) {
-			return true
-		}
-	}
-	return false
+	// The core passes on the first 4 KiB: a longer response.failed is no valid JSON.
+	return bytes.Contains(body, []byte(BodyFieldRateLimitShield)) &&
+		strings.EqualFold(subhubclient.LookupPartialString(body, BodyFieldRateLimitShield), RateLimitShieldAutoReset)
 }
 
 func (s *Service) triggerShieldQuotaRefreshAsync(id int64) {

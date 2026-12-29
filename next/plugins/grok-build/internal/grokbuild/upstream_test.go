@@ -1,6 +1,7 @@
 package grokbuild
 
 import (
+	"cmp"
 	"maps"
 	"testing"
 	"time"
@@ -295,6 +296,33 @@ func TestTestAndModelsRequests(t *testing.T) {
 		got, err := p.ResolveModel(t.Context(), &pluginv1.ResolveModelRequest{Meta: &pluginv1.RequestMeta{Protocol: proto}})
 		if err != nil || got.GetModel() != want {
 			t.Errorf("model of %q = %v, %v", proto, got, err)
+		}
+	}
+}
+
+// An uploaded recording keeps the boundary its body is written with.
+func TestSTTKeepsMultipartContentType(t *testing.T) {
+	p := configured(t)
+	const form = "Multipart/Form-Data; boundary=----x7"
+	for _, tc := range []struct {
+		proto, header, value, want string
+	}{
+		{ProtocolAudioSTT, "Content-Type", form, form},
+		{ProtocolAudioSTT, "content-type", form, form},
+		{ProtocolAudioSTT, "content-type", "audio/wav", jsonType},
+		{ProtocolAudioSTT, "x-other", form, jsonType},
+		{ProtocolAudioTTS, "content-type", form, jsonType},
+	} {
+		body := []byte("------x7\r\ncontent-disposition: form-data; name=\"file\"\r\n\r\nRIFF\r\n------x7--\r\n")
+		u, err := p.BuildUpstream(t.Context(), &pluginv1.ExecuteRequest{
+			Meta: &pluginv1.RequestMeta{Protocol: tc.proto}, Body: body, InboundHeaders: map[string]string{tc.header: tc.value},
+			Account: &pluginv1.Account{Id: 1, Type: TypeOAuth, CredentialsJson: `{"account_api_key":"gkh_ak_1"}`},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cmp.Or(u.GetHeaders()["content-type"], u.GetDefaultHeaders()["content-type"]); got != tc.want || string(u.GetBody()) != string(body) {
+			t.Errorf("%+v: content type %q, body %q", tc, got, u.GetBody())
 		}
 	}
 }

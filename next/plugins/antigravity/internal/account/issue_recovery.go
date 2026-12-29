@@ -9,23 +9,19 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
 	// IssueSummaryPath returns pending verification / ban issues for account rows.
-	IssueSummaryPath = "/issue/summary"
+	IssueSummaryPath = subhubclient.IssueSummaryRoutePath
 	// IssueProbePath probes an account via antigravity-hub and restores scheduling on success.
 	IssueProbePath = "/issue/probe"
 
 	hubAccountTestPath = "/api/v1/account/test"
 )
-
-// IssueSummaryResponse answers POST /issue/summary.
-type IssueSummaryResponse struct {
-	Accounts map[string]subhubclient.AccountIssue `json:"accounts"`
-}
 
 // IssueProbeRequest is the JSON body of POST /issue/probe.
 type IssueProbeRequest struct {
@@ -67,73 +63,42 @@ type IssueProbeResponse struct {
 // HandleIssueSummary serves POST /issue/summary, combining AccountIssueStore
 // entries with any verification/appeal URLs present in remote account summaries.
 func (s *Service) HandleIssueSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	ids, bad := s.validateBatchReadRequest(ctx, req)
-	if bad != nil {
-		return bad, nil
-	}
-	if len(ids) == 0 {
-		return pluginsdk.DataResponse(IssueSummaryResponse{Accounts: map[string]subhubclient.AccountIssue{}}), nil
-	}
-	localIssues, err := s.issues.GetIssuesMany(ctx, ids)
-	if err != nil && len(localIssues) == 0 {
-		return pluginsdk.Unavailable("read account issues / 读取账号异常信息失败: " + err.Error()), nil
-	}
-	out := make(map[string]subhubclient.AccountIssue, len(localIssues))
-	var missing []int64
-	for _, id := range ids {
-		if iss, ok := localIssues[id]; ok && iss.Code != "" {
-			out[accountKey(id)] = iss
-		} else if id > 0 {
-			missing = append(missing, id)
-		}
-	}
-	s.supplementIssuesFromSummaries(ctx, missing, out)
-	return pluginsdk.DataResponse(IssueSummaryResponse{Accounts: out}), nil
+	return s.hub.HandleIssueSummary(ctx, req, s.issuesFromSummaries)
 }
 
-func (s *Service) supplementIssuesFromSummaries(
-	ctx context.Context,
-	missing []int64,
-	out map[string]subhubclient.AccountIssue,
-) {
-	if len(missing) == 0 {
-		return
-	}
-	sums, _ := s.summaries.Load().GetMany(ctx, missing)
+func (s *Service) issuesFromSummaries(ctx context.Context, ids []int64) map[int64]subhubclient.AccountIssue {
+	sums, _ := s.summaries.Load().GetMany(ctx, ids)
 	nowUnix := s.now().Unix()
-	for _, id := range missing {
+	out := map[int64]subhubclient.AccountIssue{}
+	for _, id := range ids {
 		if iss, ok := issueFromRemoteSummary(sums[id], nowUnix); ok {
-			out[accountKey(id)] = iss
+			out[id] = iss
 		}
 	}
+	return out
 }
 
 // HandleIssueProbe serves POST /issue/probe: runs a live model probe via
 // antigravity-hub POST /api/v1/account/test and lifts automatic verification or
 // ban disables when data.ok is true.
 func (s *Service) HandleIssueProbe(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	if req.GetCaller().GetUserId() <= 0 {
-		return pluginsdk.Unauthenticated(), nil
-	}
-	if s.host() == nil {
-		return errNotReady(), nil
+	if bad := s.hub.SignedIn(req); bad != nil {
+		return bad, nil
 	}
 	var in IssueProbeRequest
 	if err := decodeOptionalJSON(req, &in); err != nil {
 		return errInvalidJSON(), nil
 	}
-	if in.AccountID <= 0 {
-		return pluginsdk.BadRequest("account_id", "required", "account_id is required / 缺少 account_id"), nil
-	}
 	if !hubcfg.IsValidHeaderValue(strings.TrimSpace(in.Model)) {
 		return pluginsdk.BadRequest("model", "pattern", "model must not contain control characters / model 不能包含控制字符"), nil
 	}
-	if denied := s.checkAccountUpdateScope(ctx, req, in.AccountID); denied != nil {
-		return denied, nil
-	}
-	acc, bad := s.loadLocalAccount(ctx, in.AccountID)
+	acc, bad := s.hub.FetchAccount(ctx, req, manifest.AccountsUpdate, in.AccountID)
 	if bad != nil {
 		return bad, nil
+	}
+	if issue, refused := s.hub.Issues.ProxyRejected(ctx, []int64{in.AccountID})[in.AccountID]; refused {
+		// The hub would probe through another proxy than the account's.
+		return pluginsdk.ErrorResponse(http.StatusConflict, issue.Code, issue.Message), nil
 	}
 	creds, _ := ParseCredentials(acc.GetCredentialsJson())
 	acctKey := subhubclient.CleanSecret(creds.AccountAPIKey)
@@ -144,9 +109,10 @@ func (s *Service) HandleIssueProbe(ctx context.Context, req *pluginv1.HTTPReques
 			"this account has no bound Antigravity Hub key (agh_ak_...); re-authorize it first / 该账号没有绑定有效的 Antigravity Hub 单号密钥（agh_ak_...），请先重新授权",
 		), nil
 	}
-	hubBase, urlErr := hubcfg.NormalizeBaseURL(s.settings().HubBaseURL)
-	if urlErr != nil || hubBase == "" {
-		return flowError("hub_not_configured", "configure Antigravity Hub service URL in plugin settings first / 请先在插件设置中配置 Antigravity Hub 服务地址"), nil
+	hubBase, _ := s.hub.Connection()
+	if hubBase == "" {
+		_, _, bad := s.hub.ManagedHub()
+		return bad, nil
 	}
 	return s.executeIssueProbe(ctx, in, acc, hubBase, acctKey), nil
 }
@@ -172,7 +138,7 @@ func (s *Service) executeIssueProbe(
 		return upstreamError("upstream_error", "Antigravity Hub returned an invalid probe response / Antigravity Hub 返回了无法解析的探活响应")
 	}
 	probe.Message = subhubclient.RedactSecrets(strings.TrimSpace(probe.Message), acctKey, hubKey)
-	curIssue, hasIssue, _ := s.issues.GetIssue(ctx, in.AccountID)
+	curIssue, hasIssue, _ := s.hub.Issues.GetIssue(ctx, in.AccountID)
 
 	if probe.OK {
 		return s.handleProbeSuccess(ctx, in.AccountID, acc, curIssue, hasIssue, probe)
@@ -203,7 +169,7 @@ func (s *Service) handleProbeSuccess(
 	if err != nil {
 		return pluginsdk.Unavailable("restore account state / 恢复账号状态失败: " + err.Error())
 	}
-	_ = s.gate.ClearAccount(ctx, accountID)
+	_ = s.hub.Gate.ClearAccount(ctx, accountID)
 	s.clearSummaryIssueLinks(ctx, accountID, probe)
 
 	newStatus := cmp.Or(strings.TrimSpace(resp.GetStatus()), accountStatus(acc))
@@ -211,7 +177,7 @@ func (s *Service) handleProbeSuccess(
 	var remPtr *subhubclient.AccountIssue
 	msg := "Verification probe succeeded and the account is active again / 验证探活通过，账号已恢复正常上线调度"
 	if !restored {
-		if rem, ok, _ := s.issues.GetIssue(ctx, accountID); ok && rem.Code != "" {
+		if rem, ok, _ := s.hub.Issues.GetIssue(ctx, accountID); ok && rem.Code != "" {
 			remPtr = &rem
 		}
 		msg = "Probe succeeded, but the account remains inactive due to manual disable or another limit / 探活已通过，但账号仍因管理员手动停用或其他限制保持未启用状态"
@@ -233,7 +199,7 @@ func (s *Service) clearAutoDisableOnProbe(
 	accountID int64,
 	primaryPrefix string,
 ) (*pluginv1.SetAccountAutomaticStateResponse, error) {
-	resp, err := s.issues.ClearIssueAndRestore(ctx, accountID, primaryPrefix)
+	resp, err := s.hub.Issues.ClearIssueAndRestore(ctx, accountID, primaryPrefix)
 	if err != nil || strings.TrimSpace(resp.GetStatus()) != "auto_disabled" {
 		return resp, err
 	}
@@ -241,7 +207,7 @@ func (s *Service) clearAutoDisableOnProbe(
 		if candidate == primaryPrefix {
 			continue
 		}
-		resp, err = s.issues.ClearIssueAndRestore(ctx, accountID, candidate)
+		resp, err = s.hub.Issues.ClearIssueAndRestore(ctx, accountID, candidate)
 		if err != nil || strings.TrimSpace(resp.GetStatus()) != "auto_disabled" {
 			return resp, err
 		}
@@ -307,8 +273,8 @@ func (s *Service) handleProbePersistentIssue(
 		AppealURL:      appealURL,
 		DetectedAtUnix: s.now().Unix(),
 	}
-	_ = s.issues.SaveIssue(ctx, accountID, toSave)
-	saved, okSaved, _ := s.issues.GetIssue(ctx, accountID)
+	_ = s.hub.Issues.SaveUpstreamIssue(ctx, accountID, toSave)
+	saved, okSaved, _ := s.hub.Issues.GetIssue(ctx, accountID)
 	if !okSaved {
 		saved = toSave
 		okSaved = true

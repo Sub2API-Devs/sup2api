@@ -60,6 +60,14 @@ func (m *memo[K, V]) get(k K, now time.Time) (v V, epoch uint64, ok bool) {
 	return it.value, epoch, true
 }
 
+// last is k's value even when it is too old for get, the zero one when there
+// is none: what to go by while the KV cannot be read.
+func (m *memo[K, V]) last(k K) V {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.items[k].value
+}
+
 func (m *memo[K, V]) set(k K, v V, until, now time.Time) {
 	stripe := m.stripe(k)
 	m.mu.Lock()

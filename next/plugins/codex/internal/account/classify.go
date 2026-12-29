@@ -30,6 +30,7 @@ const (
 	AuthRejectedReason       = "Codex OAuth token expired or revoked / 上游授权已失效，请重新授权"
 	CredentialRejectedReason = "Codex account credential rejected / 上游拒绝了账号凭证，请重新授权"
 	AccountQuotaReason       = "Codex account quota exhausted / 上游账号额度已用尽"
+	AccountRefusedReason     = "Codex account access refused / 上游拒绝了账号访问"
 )
 
 var liftableReasons = []struct{ shared, codex string }{
@@ -71,7 +72,7 @@ var codexPolicy = classify.Policy{
 // standard codes of a hub; classifyCodexError adds OpenAI's own and the Credits and
 // automatic-reset protections.
 func (s *Service) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
-	resp := s.classifier.Classify(ctx, standardizeRequest(in), s.now())
+	resp := s.hub.Classifier.Classify(ctx, standardizeRequest(in), s.now())
 	if e := subhubclient.ParseStandardError(in.GetBodyPrefix()); e.Code == "" {
 		withClientCode(resp, e) // some of OpenAI's errors are named by their type alone
 	}
@@ -161,6 +162,9 @@ func (s *Service) classifyCodexError(
 	e subhubclient.StandardError,
 	now time.Time,
 ) (*pluginv1.ClassifyErrorResponse, bool) {
+	if isErrorFrame(in) {
+		return s.classifyErrorFrame(ctx, in, e, now)
+	}
 	status, id := in.GetStatus(), in.GetAccount().GetId()
 	if status > 0 && slices.Contains(wsSessionCodes, e.Code) {
 		resp := withClientCode(codexPolicy.Classify(now, in), e)
@@ -191,6 +195,55 @@ func (s *Service) classifyCodexError(
 	return withClientCode(codexPolicy.Classify(now, in), e), true
 }
 
+// isErrorFrame reports whether in is an error inside an answer that began with a 200 (an SSE
+// "event: error", a response.failed or a WebSocket error), not a failure on the way to the hub.
+func isErrorFrame(in *pluginv1.ClassifyErrorRequest) bool {
+	return in.GetStatus() == 0 && in.GetTransportError() == "" && len(in.GetBodyPrefix()) > 0
+}
+
+// frameStatus is the status OpenAI answers with when it reports e outside of a stream, 0 for the
+// codes that are not its own.
+func frameStatus(e subhubclient.StandardError) int32 {
+	_, refused := forbiddenRules[e.Code]
+	switch {
+	case slices.Contains(wsSessionCodes, e.Code):
+		return http.StatusBadRequest
+	case isUsageLimit(e):
+		return http.StatusTooManyRequests
+	case refused:
+		return http.StatusForbidden
+	}
+	return 0
+}
+
+func isUsageLimit(e subhubclient.StandardError) bool {
+	for _, code := range []string{e.Code, e.Type} {
+		if code == codeCodexUsageLimit || code == codeUsageNotIncluded || code == codeSpendLimit || terminalQuota429Codes[code] {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyErrorFrame judges OpenAI's own errors in a stream as if they had come with their
+// status. The hub's, and those nobody knows, are the shared classifier's.
+func (s *Service) classifyErrorFrame(ctx context.Context, in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardError, now time.Time) (*pluginv1.ClassifyErrorResponse, bool) {
+	if resp, ok := s.classifyRateLimitShield(in, e, in.GetAccount().GetId(), now); ok {
+		return resp, true
+	}
+	st := frameStatus(e)
+	if st == 0 {
+		return nil, false
+	}
+	full := proto.CloneOf(in)
+	full.Status = st
+	resp, ok := s.classifyCodexError(ctx, full, e, now)
+	if ok && resp.GetClientStatus() == 0 {
+		resp.ClientStatus = st // the client's own answer began with a 200
+	}
+	return resp, ok
+}
+
 func classifyByRule(in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardError, rule classify.Rule, code string, now time.Time) *pluginv1.ClassifyErrorResponse {
 	resp := withClientCode(codexPolicy.With(rule).Classify(now, in), e)
 	if clientCodeRE.MatchString(code) {
@@ -199,6 +252,7 @@ func classifyByRule(in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardEr
 	if code == codeForbidden {
 		resp.ClientMessage = "upstream account temporarily unavailable"
 	}
+	resp.AutomaticState = refusedState(rule, resp.GetReason())
 	return resp
 }
 
