@@ -1757,6 +1757,57 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	})
 
 	// =========================================================================
+	// 9b. A verdict in the middle of a 200 stream reaches the account
+	// =========================================================================
+	t.Run("9b_VerificationInsideAStream", func(t *testing.T) {
+		backToAcct1(t)
+		const verifyURL = "https://accounts.google.com/v3/signin/continue?flow=midstream"
+		mockGoogle.setModelFault("acct1", "gemini-2.5-flash", realAgModelFault{Status: http.StatusOK, ContentType: "text/event-stream",
+			RawBody: `data: {"response":{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"half an ans"}]}}]}}` + "\n\n" +
+				`data: {"error":{"code":403,"message":"Verify your account to continue","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"` + verifyURL + `"}}]}}` + "\n\n"})
+		st, _, body := gwCall(node2, flashPath+":streamGenerateContent?alt=sse", geminiPrompt("verify midway"), geminiHdrs)
+		mockGoogle.clearModelFault("acct1", "gemini-2.5-flash")
+		if st != http.StatusOK || !strings.Contains(string(body), "half an ans") || !strings.Contains(string(body), "verification_required") {
+			t.Fatalf("want the start of the answer and the hub's error event: HTTP %d %s", st, body)
+		}
+		until(t, "acct1 is disabled for the verification", func() (bool, string) {
+			doc := accountOf(t, acct1ID)
+			return doc.Get("status").String() == "auto_disabled" && strings.HasPrefix(doc.Get("status_reason").String(), wantReasonVerificationRequired), doc.Raw
+		})
+		lastFailure(t, api1, acct1ID)
+		if iss := issueOf(t, acct1ID); iss.Get("code").String() != "verification_required" || iss.Get("verify_url").String() != verifyURL {
+			t.Fatalf("issue of acct1 = %s", iss.Raw)
+		}
+		if probe := api1.mustOK(http.MethodPost, "/p/antigravity/issue/probe", map[string]any{"account_id": acct1ID}); !probe.Get("restored").Bool() {
+			t.Fatalf("the probe did not restore acct1: %s", probe.Raw)
+		}
+		backToAcct1(t)
+		assertAcct1Unharmed(t, "recovered from the verification")
+	})
+
+	// =========================================================================
+	// 9c. An account whose proxy the hub refuses is out of use until it has one the hub takes
+	// =========================================================================
+	t.Run("9c_RefusedProxy", func(t *testing.T) {
+		nodes := []*codexWireCore{node1, node2}
+		ask := func(node int) string {
+			_, _, body := gwCall(nodes[node], flashPath+":generateContent", geminiPrompt("refused proxy"), geminiHdrs)
+			return answerOf(body)
+		}
+		testRejectedProxy(t, []*codexWireAPI{api1, api2}, "antigravity", acct1ID, trackingProxy.port, func(node int) {
+			before := mockGoogle.callCountFor("acct1")
+			if got := ask(node); !strings.Contains(got, "ag-e2e-acct2-") || mockGoogle.callCountFor("acct1") != before {
+				t.Errorf("node %d answered %q, %d calls went out for acct1", node+1, got, mockGoogle.callCountFor("acct1")-before)
+			}
+		}, func(node int) bool { return strings.Contains(ask(node), "ag-e2e-acct1-") })
+		api1.mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", acct1ID), map[string]any{"proxy_id": nil})
+		until(t, "the hub dropped acct1's proxy", func() (bool, string) {
+			_, acc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remote1ID))
+			return !acc.Get("data.has_proxy").Bool(), acc.Raw
+		})
+	})
+
+	// =========================================================================
 	// 10. require_proxy holds for agy, block_shared_egress knows the same account
 	// =========================================================================
 	t.Run("10_ProxyPolicies", func(t *testing.T) {

@@ -162,7 +162,7 @@ func (s *Service) classifyCodexError(
 	e subhubclient.StandardError,
 	now time.Time,
 ) (*pluginv1.ClassifyErrorResponse, bool) {
-	if isErrorFrame(in) {
+	if isErrorFrame(in, e) {
 		return s.classifyErrorFrame(ctx, in, e, now)
 	}
 	status, id := in.GetStatus(), in.GetAccount().GetId()
@@ -197,8 +197,16 @@ func (s *Service) classifyCodexError(
 
 // isErrorFrame reports whether in is an error inside an answer that began with a 200 (an SSE
 // "event: error", a response.failed or a WebSocket error), not a failure on the way to the hub.
-func isErrorFrame(in *pluginv1.ClassifyErrorRequest) bool {
-	return in.GetStatus() == 0 && in.GetTransportError() == "" && len(in.GetBodyPrefix()) > 0
+// The core reports it with a 500 or 502 of its own when it read the stream to convert or collect
+// it: OpenAI sends none of the errors frameStatus knows with those.
+func isErrorFrame(in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardError) bool {
+	switch in.GetStatus() {
+	case 0:
+		return in.GetTransportError() == "" && len(in.GetBodyPrefix()) > 0
+	case http.StatusInternalServerError, http.StatusBadGateway:
+		return frameStatus(e) != 0
+	}
+	return false
 }
 
 // frameStatus is the status OpenAI answers with when it reports e outside of a stream, 0 for the

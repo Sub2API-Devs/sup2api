@@ -19,8 +19,8 @@ func TestAccountIssueStore(t *testing.T) {
 		if err := s.SaveIssue(t.Context(), id, issue); err != nil {
 			t.Fatal(err)
 		}
-		// The record ends with the disable it explains.
-		want := map[string]time.Duration{CodeAccountBanned: 365 * day, CodeVerificationRequired: 30 * day, CodeProxySyncRejected: 30 * day}[issue.Code]
+		// The record ends with the disable it explains; a refused proxy lasts as long as a ban.
+		want := map[string]time.Duration{CodeAccountBanned: 365 * day, CodeVerificationRequired: 30 * day, CodeProxySyncRejected: 365 * day}[issue.Code]
 		if got := h.kv.ttls[KVAccountIssueNamespace+"\x00"+accountKVKey(id)]; got != want {
 			t.Errorf("%s is kept %v, want %v", issue.Code, got, want)
 		}

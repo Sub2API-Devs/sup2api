@@ -559,7 +559,7 @@ func TestAuthFlowsRemoteSettingsAndLifecycleEvents(t *testing.T) {
 		}
 	}
 
-	// 2) Google OAuth start + IDOR check + bare code exchange with proxy ticket
+	// 2) Google OAuth start + IDOR check + callback exchange with proxy ticket
 	proxyHdr := map[string]string{subhubclient.HeaderProxyTicket: "ticket-socks"}
 	startResp := env.callAdminRoute(1, http.MethodPost, GoogleStartPath, proxyHdr, map[string]any{"name": "acc-oauth"})
 	if startResp.GetStatus() != http.StatusOK || seenStartProxy != "socks5h://u1:p1@198.51.100.10:1080" {
@@ -568,14 +568,22 @@ func TestAuthFlowsRemoteSettingsAndLifecycleEvents(t *testing.T) {
 	// Another user (#2) attempting to exchange user #1's session must be blocked (403 Forbidden).
 	idorResp := env.callAdminRoute(2, http.MethodPost, GoogleExchangePath, proxyHdr, map[string]any{
 		"session_id":   "sess-g1",
-		"callback_url": "4/0AanRRrtBareCodeExample",
+		"callback_url": "http://localhost:8085/callback?code=4/0AanRRrtExample&state=st1",
 	})
 	if idorResp.GetStatus() != http.StatusForbidden {
 		t.Fatalf("expected 403 IDOR rejection, got %d: %s", idorResp.GetStatus(), idorResp.GetBody())
 	}
+	// The code without its state proves nothing: antigravity-hub is not even asked.
+	bareResp := env.callAdminRoute(1, http.MethodPost, GoogleExchangePath, proxyHdr, map[string]any{
+		"session_id":   "sess-g1",
+		"callback_url": "4/0AanRRrtExample",
+	})
+	if bareResp.GetStatus() != http.StatusBadRequest || gjson.GetBytes(bareResp.GetBody(), "error.code").Str != "invalid_callback" {
+		t.Fatalf("a bare code: %d %s", bareResp.GetStatus(), bareResp.GetBody())
+	}
 	exResp := env.callAdminRoute(1, http.MethodPost, GoogleExchangePath, proxyHdr, map[string]any{
 		"session_id":   "sess-g1",
-		"callback_url": "4/0AanRRrtBareCodeExample",
+		"callback_url": "http://localhost:8085/callback?code=4/0AanRRrtExample&state=st1",
 	})
 	if exResp.GetStatus() != http.StatusOK ||
 		gjson.ParseBytes(exResp.GetBody()).Get("data.credentials.account_api_key").Str != "agh_ak_exchanged_77" {

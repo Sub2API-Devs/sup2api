@@ -206,7 +206,7 @@ func randomHex(numBytes int) (string, error) {
 // ValidateAndMaskProxyURL validates an optional proxy URL (http, https, socks5,
 // socks5h with required host and port 1..65535), strips any trailing slash, and
 // returns both the normalized URL and a password-free display form (e.g.
-// "https://u***@198.104.93.154:8443"). Error messages never echo the input URL.
+// "https://u***@198.51.100.42:8443"). Error messages never echo the input URL.
 func ValidateAndMaskProxyURL(raw string) (normalized, masked string, err error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

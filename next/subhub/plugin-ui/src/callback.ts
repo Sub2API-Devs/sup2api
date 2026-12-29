@@ -6,11 +6,10 @@ function paramsOf(query: string): URLSearchParams | null {
   return query.includes(';') || /%(?![0-9a-fA-F]{2})/.test(query) ? null : new URLSearchParams(query)
 }
 
-/** What the pasted answer of an OAuth sign-in is. With bareCode the authorization code alone is one, too. */
-export function callbackShape(raw: string, { bareCode = false } = {}): CallbackShape {
+/** What the pasted answer of an OAuth sign-in is. The authorization code alone is none. */
+export function callbackShape(raw: string): CallbackShape {
   let text = raw.trim().replace(QUOTES, '').replace(/&amp;/g, '&')
   if (!text) return 'empty'
-  if (bareCode && !/:\/\/|[?=]|^\//.test(text)) return /\s/.test(text) ? 'invalid' : 'ok'
   let fragment = ''
   const hash = text.indexOf('#')
   if (hash >= 0) {

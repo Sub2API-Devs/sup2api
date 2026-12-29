@@ -24,8 +24,8 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.0" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
-	// Core 0.3.31: what the shared hub client needs of the host (CONTRACTS §177).
-	if m.HostCompat != ">=0.3.31 <0.4.0" {
+	// Core 0.3.32: the first to take the form of /grok/v1/stt (request.multipart, CONTRACTS §180).
+	if m.HostCompat != ">=0.3.32 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -76,8 +76,16 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if len(m.Platforms) != 1 || m.Platforms[0].ID != "grok_media" {
 		t.Fatalf("platforms = %+v", m.Platforms)
 	}
-	var sawTTS bool
+	var sawTTS, sawSTT bool
 	for _, ep := range m.Platforms[0].Endpoints {
+		if ep.ID == "audio_stt" {
+			sawSTT = true
+			if ep.Request.ModelSource != "plugin" || !ep.Request.Multipart {
+				t.Errorf("audio_stt request = %+v, want modelSource=plugin and multipart", ep.Request)
+			}
+		} else if ep.Request.Multipart {
+			t.Errorf("%s takes forms", ep.ID)
+		}
 		if ep.ID == "audio_tts" {
 			sawTTS = true
 			if ep.Request.ModelSource != "plugin" || ep.Request.ModelPath != "" {
@@ -85,8 +93,8 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 			}
 		}
 	}
-	if !sawTTS {
-		t.Fatal("missing audio_tts endpoint")
+	if !sawTTS || !sawSTT {
+		t.Fatalf("missing audio endpoints: tts %v, stt %v", sawTTS, sawSTT)
 	}
 
 	perms := map[string]manifest.HostPermission{}
@@ -148,7 +156,19 @@ func TestManifestIsAThinHubPlugin(t *testing.T) {
 			t.Errorf("%s accounts = %+v, want %s", name, r.Accounts, action)
 		}
 	}
-	if len(routes) != 12 {
+	if r := routes["POST /issue/summary"]; r.Scope != "admin" || r.Permission != "grok_build:view" || r.Accounts == nil ||
+		r.Accounts.Action != "read" || !slices.Equal(r.Accounts.From, []string{"body:account_ids"}) {
+		t.Errorf("/issue/summary = %+v, accounts %+v", r, r.Accounts)
+	}
+	types := []string{grokbuild.TypeOAuth, grokbuild.TypeDevice, grokbuild.TypeSSO}
+	slots := map[string]manifest.Slot{}
+	for _, s := range m.UI.Slots {
+		slots[s.Component] = s
+	}
+	if s := slots["GrokBuildIssueBadge"]; len(m.UI.Slots) != 2 || s.Slot != "account.list.quota" || s.Permission != "grok_build:view" || !slices.Equal(s.AccountTypes, types) {
+		t.Errorf("slots = %+v", m.UI.Slots)
+	}
+	if len(routes) != 13 {
 		t.Errorf("routes = %d", len(routes))
 	}
 	if word := regexp.MustCompile(`(?i)遥测|伪装|仿真|模拟|telemetry|disguise|impersonat|spoof|simulat`).Find(manifestJSON); word != nil {

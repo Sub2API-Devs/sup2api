@@ -197,6 +197,8 @@ func xaiSuccess(c xaiCall, n int, percent float64) *xaiAnswer {
 		return &xaiAnswer{body: `{"request_id":"video-1"}`}
 	case "/v1/videos/video-1":
 		return &xaiAnswer{body: `{"status":"done","video":{"url":"https://vidgen.x.ai/video-1.mp4"}}`}
+	case "/v1/stt":
+		return &xaiAnswer{body: `{"text":"heard you","duration":1.5}`}
 	case "/v1/tts":
 		return &xaiAnswer{contentType: "audio/mpeg", body: ttsAudio}
 	}
@@ -383,12 +385,17 @@ func send(t *testing.T, method, url, key string, body any) reply {
 	if body != nil {
 		raw, _ = json.Marshal(body)
 	}
+	return sendRaw(t, method, url, key, "application/json", raw)
+}
+
+func sendRaw(t *testing.T, method, url, key, contentType string, raw []byte) reply {
+	t.Helper()
 	req, err := http.NewRequest(method, url, bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
@@ -771,6 +778,32 @@ func (e *grokE2E) testMedia(t *testing.T) {
 			t.Errorf("node %d: tts answered %s with %d bytes, want %d unchanged", node+1, r.header.Get("Content-Type"), len(r.body), len(ttsAudio))
 		}
 	}
+	e.testSpeechForm(t, tn)
+}
+
+// testSpeechForm uploads a recording: the form reaches xAI byte for byte, with the boundary the client chose.
+func (e *grokE2E) testSpeechForm(t *testing.T, tn tenant) {
+	const formType = `multipart/form-data; boundary="grok e2e"`
+	form := "--grok e2e\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\nen\r\n" +
+		"--grok e2e\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n" + ttsAudio + "\r\n--grok e2e--\r\n"
+	for node := range e.nodes {
+		before := e.xai.count()
+		r := sendRaw(t, http.MethodPost, e.nodes[node].baseURL+"/grok/v1/stt", tn.key, formType, []byte(form))
+		calls := e.xai.since(before)
+		if r.status != http.StatusOK || r.get("text") != "heard you" || len(calls) != 1 {
+			t.Fatalf("node %d: stt answered HTTP %d %s after %d calls of xAI", node+1, r.status, r.body, len(calls))
+		}
+		if c := calls[0]; c.Path != "/v1/stt" || c.Token != tn.token || c.Header.Get("Content-Type") != formType || string(c.Body) != form {
+			t.Errorf("node %d: xAI got %s as %q with %d bytes, want the form of %d bytes unchanged", node+1, c.Path, c.Header.Get("Content-Type"), len(c.Body), len(form))
+		}
+	}
+	// The endpoint takes JSON as before, and no other body.
+	if _, call := e.relay(t, 0, tn.key, "/grok/v1/stt", map[string]any{"url": "https://example.com/a.mp3"}); gjson.GetBytes(call.Body, "url").String() == "" {
+		t.Errorf("a JSON request arrived as %s", call.Body)
+	}
+	if r := sendRaw(t, http.MethodPost, e.nodes[0].baseURL+"/grok/v1/stt", tn.key, "audio/mpeg", []byte(ttsAudio)); r.status != http.StatusBadRequest {
+		t.Errorf("a bare recording: HTTP %d %s", r.status, r.body)
+	}
 }
 
 const legacyAgentID = "3f2b8c1e-5a4d-4c6b-9e7f-0a1b2c3d4e5f"
@@ -1001,6 +1034,28 @@ func (e *grokE2E) testVerdicts(t *testing.T) {
 			t.Errorf("want the account disabled for the ban: %s", acct.Raw)
 		}
 	})
+
+	t.Run("a ban inside a stream", func(t *testing.T) {
+		tn := e.newTenant(t, "banned-midway", nil)
+		e.xai.refuse(tn.token, func(xaiCall) *xaiAnswer {
+			return &xaiAnswer{contentType: "text/event-stream", body: "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_b\",\"object\":\"response\",\"status\":\"in_progress\"}}\n\n" +
+				"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"m\",\"output_index\":0,\"content_index\":0,\"delta\":\"half an ans\"}\n\n" +
+				"event: error\ndata: {\"type\":\"error\",\"code\":\"account_suspended\",\"message\":\"Your account has been suspended.\"}\n\n"}
+		})
+		r := e.ask(t, 1, tn.key, "/v1/responses", responsesBody(map[string]any{"stream": true}))
+		if r.status != http.StatusOK || !bytes.Contains(r.body, []byte("half an ans")) || !bytes.Contains(r.body, []byte("account_banned")) {
+			t.Fatalf("want the start of the answer and the hub's error event: HTTP %d %s", r.status, r.body)
+		}
+		waitFor(t, "the account is disabled for the ban", func() bool {
+			acct := e.account(tn.account)
+			return acct.Get("status").String() == "auto_disabled" && strings.HasPrefix(acct.Get("status_reason").String(), "Upstream account banned")
+		})
+		lastFailure(t, e.api, tn.account)
+		sum := e.api.mustOK(http.MethodPost, "/p/grok_build/issue/summary", map[string]any{"account_ids": []int64{tn.account}})
+		if got := sum.Get(fmt.Sprintf("accounts.%d.code", tn.account)).String(); got != "account_banned" {
+			t.Errorf("issue summary: %s", sum.Raw)
+		}
+	})
 }
 
 func (e *grokE2E) newProxy(name string, port int) int64 {
@@ -1025,6 +1080,17 @@ func (e *grokE2E) testAccountEvents(t *testing.T) {
 	}
 	e.api.mustOK(http.MethodPatch, path, map[string]any{"proxy_id": nil})
 	waitFor(t, "grok-hub dropped the proxy", func() bool { return e.hubAccount(t, tn).get("data.has_proxy") == "false" })
+
+	node2 := e.nodes[1].admin()
+	node2.login()
+	testRejectedProxy(t, []*codexWireAPI{e.api, node2}, "grok_build", tn.account, exit.port, func(node int) {
+		before := e.xai.count()
+		if r := e.ask(t, node, tn.key, "/v1/responses", responsesBody(nil)); r.status == http.StatusOK || len(e.xai.since(before)) != 0 {
+			t.Errorf("node %d: HTTP %d with %d calls of xAI while grok-hub refuses the proxy", node+1, r.status, len(e.xai.since(before)))
+		}
+	}, func(node int) bool {
+		return e.ask(t, node, tn.key, "/v1/responses", responsesBody(nil)).status == http.StatusOK
+	})
 
 	e.api.mustOK(http.MethodDelete, path, nil)
 	waitFor(t, "grok-hub deleted the account", func() bool { return e.hubAccount(t, tn).status == http.StatusNotFound })

@@ -65,7 +65,7 @@ func (s *Service) HandleCodexExchange(ctx context.Context, req *pluginv1.HTTPReq
 		return errInvalidJSON(), nil
 	}
 	sessionID, callbackURL := strings.TrimSpace(in.SessionID), strings.TrimSpace(in.CallbackURL)
-	cb, err := subhubclient.ParseOAuthCallback(callbackURL, false)
+	cb, err := subhubclient.ParseOAuthCallback(callbackURL)
 	if err != nil && sessionID != "" {
 		return flowError("invalid_callback", err.Error()), nil
 	}

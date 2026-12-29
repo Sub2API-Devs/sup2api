@@ -38,8 +38,9 @@ RUN npm run build
 # -----------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS cli-builder
 ARG TARGETARCH
-# Path dependency of grok-cli (../subhub/rust-bridge).
+# Path dependencies of grok-cli (../subhub/rust-bridge, ../subhub/rust-net-policy).
 COPY subhub/rust-bridge /src/subhub/rust-bridge
+COPY subhub/rust-net-policy /src/subhub/rust-net-policy
 WORKDIR /src/grok-cli
 COPY grok-cli/Cargo.toml grok-cli/Cargo.lock ./
 COPY grok-cli/src ./src

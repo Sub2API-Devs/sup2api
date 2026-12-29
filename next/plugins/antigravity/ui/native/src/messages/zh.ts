@@ -121,24 +121,24 @@ export const zh = {
     accountApiKeyInvalid: '请填写不含空格的单号密钥（agh_ak_...），不能填写管理密钥。'
   },
   oauth: {
-    intro: '通过 antigravity-hub 生成 Google 登录链接，在浏览器完成授权后粘贴 localhost 回调地址或授权码。',
+    intro: '通过 antigravity-hub 生成 Google 登录链接，在浏览器完成授权后粘贴 localhost 的完整回调地址（需包含 code 与 state）。',
     generate: '生成 Google 授权链接',
     regenerate: '重新生成链接',
     step1: '在浏览器中打开 Google 授权链接',
-    step2: '粘贴回调 URL 或授权码',
+    step2: '粘贴完整的回调地址',
     linkLabel: 'Google 授权链接',
     copyLink: '复制授权链接',
     openLink: '打开登录授权页',
     redirectNote: '完成登录后浏览器会跳转到 localhost（页面提示无法连接属正常现象），请复制浏览器地址栏完整 URL 粘贴到下方。',
-    callbackLabel: '回调地址或授权码',
+    callbackLabel: '完整的回调地址',
     callbackPlaceholder: 'http://localhost:.../?code=...&state=...',
     complete: '完成授权绑定',
     failed: 'Google OAuth 授权失败',
     unsafeLink: 'Antigravity Hub 返回的授权链接不是合法的 HTTPS 地址，已禁止打开，请检查 Hub 服务地址。',
     shape: {
-      invalid: '回调地址或授权码格式不正确。',
+      invalid: '回调地址格式不正确，请粘贴浏览器地址栏中的完整地址。',
       denied: '回调参数显示本次 Google 授权已被拒绝。',
-      no_code: '回调地址中未找到 code 授权码参数。'
+      no_code: '内容中未找到 code 参数，请粘贴包含 code 与 state 的完整回调地址，不能只粘贴授权码。'
     }
   },
   current: {

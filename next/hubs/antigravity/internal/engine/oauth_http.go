@@ -122,8 +122,6 @@ func (e *Engine) postOAuthTokenForm(ctx context.Context, accountID int64, proxyU
 	}, resp.StatusCode, body, nil
 }
 
-// parseCallbackCodeAndState reads what the operator pasted: the callback URL, its query or the bare code.
-// hasQuery tells the first two, which always carry a state, from the last.
 // parseCallbackCodeAndState reads the URL the browser ended up at, or its query. The state is required: it is what
 // proves that the code answers this authorization and not one somebody else started.
 func parseCallbackCodeAndState(raw string) (code, state string, err error) {

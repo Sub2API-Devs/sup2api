@@ -748,9 +748,15 @@ sequenceDiagram
 
 ### 5.8 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`，CONTRACTS §143、§144）
 
-- 常规平台插件默认使用核心内置的 Go `http.Transport`（无需申请 `exec` 或 `net.direct`；平台插件禁止申请普通 `net`）。仅当上游严格核验官方客户端原生 TLS 指纹 / HTTP2 帧参数时（目前为 `codex` 与 `grok_build`），插件才在清单中声明极高风险宿主权限 `exec`（`scope.binaries`）与 `net.direct`（无 `scope`，均由持有 `plugin:grant:critical` 权限的用户批准），随 `.s2plugin` 的 `runtimes/<os>-<arch>/` 携带辅助可执行文件。
+> **第一方插件都已不再使用这套机制**：`codex` 0.9.0 起、`grok_build` 0.4.0 起，以及 `antigravity`，都是薄适配插件，不申请 `exec`、`net.direct`，把请求交给独立部署的单实例服务 `codex-hub`、`grok-hub`、`antigravity-hub`（`next/hubs/*`，CONTRACTS §177.3、§179–§181）。传输 CLI 由前两个 Hub 内嵌托管，核心到 Hub 走普通 HTTP。机制本身保留，供第三方插件使用。
+>
+> - 共用部分：服务端底座 `next/subhub`、插件客户端 `next/subhub-client`、传输桥的 `rust-bridge` 与 `rust-net-policy`。`kvstore` 只属于 `next/hubs/codex/internal/kvstore`。
+> - 账号异常：封禁、待验证和代理被拒记在 `AccountIssueStore`，经 `POST /issue/summary` 显示为 `CodexIssueBadge`、`GrokBuildIssueBadge`、`AntigravityIssueBadge`。
+> - 重新授权后的恢复：换了单号密钥时三个插件都自动恢复。同一个 Hub 账号重新授权时，`antigravity` 当场恢复，`codex` 在刷新用量成功后恢复，`grok_build` 要手动启用（CONTRACTS §179.4）。
+
+- 常规平台插件默认使用核心内置的 Go `http.Transport`（无需申请 `exec` 或 `net.direct`；平台插件禁止申请普通 `net`）。仅当上游严格核验官方客户端原生 TLS 指纹 / HTTP2 帧参数时（以前的 `codex` 0.8.x 与 `grok_build` 0.3.x），插件才在清单中声明极高风险宿主权限 `exec`（`scope.binaries`）与 `net.direct`（无 `scope`，均由持有 `plugin:grant:critical` 权限的用户批准），随 `.s2plugin` 的 `runtimes/<os>-<arch>/` 携带辅助可执行文件。
 - 插件启动时通过 `sdk/pluginsdk/clibridge` 拉起随包辅助 CLI（`sub2api-codex-cli serve`、`sub2api-grok-cli serve`，Linux 下优先监听 `PLUGIN_UNIX_SOCKET_DIR` 私有 Unix socket，崩溃自动重拉），并在 `InitHostResponse.upstream_transport` 中向核心通用 `server/internal/clitransport.Router`（实现 `core.PluginEgress` 与 `core.UpstreamTransportRegistry`，核心无任何厂商专属代码）注册本地桥接端点与可选 Zstandard 压缩规则。超时、并发槽位、SSRF 检查、插件联网名单以及账号代理可用性（fail-closed）仍由核心统一把关，再由放开 `seccomp` 外部套接字限制的辅助 CLI 直接建立外部连接并原样应用账号代理（支持 `http` / `https` / `socks5` / `socks5h`）。
-- 两个二进制的 TLS 都静态链接（`codex-cli` 默认系统原生 TLS，Linux 下用 `native-tls-vendored` 静态编译 OpenSSL 并在协商回退或自定义 CA 时切 `rustls`；`grok-cli` 全程用纯 `rustls`），运行镜像与网关镜像都不需要 `libssl`。
+- 两个二进制的 TLS 都静态链接（`codex-cli` 的 Linux 身份用 `native-tls-vendored` 静态编译的 OpenSSL，macOS、Windows 身份、自定义 CA 与 WebSocket 用 `rustls` + `aws-lc-rs`；`grok-cli` 全程用 `rustls` + `aws-lc-rs`），Hub 的运行镜像不需要 `libssl`。
 
 ## 6. 网关
 

@@ -1,26 +1,23 @@
 import { describe, expect, it } from 'vitest'
 import { kit } from '@/kit'
-import { callbackPayload, checkOAuthCallback } from './callback'
+import { checkOAuthCallback } from './callback'
 import { ACCOUNT_STATUSES, asnMeta, planTag, statusMeta } from './format'
 
 describe('OAuth callback', () => {
   it.each([
     ['', 'empty'],
     ['http://localhost:8085/callback?state=s&code=4/0Abc', 'ok'],
-    ['code=4/0Abc&scope=email', 'ok'],
-    ['4/0AbC-d_e', 'ok'],
-    ['4%2F0AbC', 'ok'],
+    ['code=4/0Abc&scope=email&state=s', 'ok'],
+    ['?code=4%2F0Abc&state=s#', 'ok'],
+    ['http://localhost:8085/callback?code=4/0Abc', 'incomplete'],
+    ['4/0AbC-d_e', 'incomplete'],
+    ['4%2F0AbC', 'incomplete'],
     ['http://localhost:8085/callback?error=access_denied', 'denied'],
-    ['http://localhost:8085/callback', 'no_code'],
-    ['http://localhost:8085/callback?state=s', 'no_code'],
-    ['two words', 'no_code']
+    ['http://localhost:8085/callback', 'incomplete'],
+    ['http://localhost:8085/callback?state=s', 'incomplete'],
+    ['two words', 'incomplete']
   ])('judges "%s" as %s', (raw, state) => {
     expect(checkOAuthCallback(raw)).toBe(state)
-  })
-
-  it('decodes a bare code and leaves a URL alone', () => {
-    expect(callbackPayload(' 4%2F0Abc ')).toBe('4/0Abc')
-    expect(callbackPayload('http://localhost/cb?code=4%2F0Abc')).toBe('http://localhost/cb?code=4%2F0Abc')
   })
 })
 

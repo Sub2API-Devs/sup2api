@@ -16,8 +16,6 @@ const props = defineProps<{
   exchange: (sessionId: string, callback: string, ticket: string) => Promise<T>
   /** A ticket of the proxy the account form has now, taken afresh for every call. */
   proxyTicket?: ProxyTicketSource
-  /** The authorization code alone is accepted, too. */
-  bareCode?: boolean
   /** Checked before each call; false stops it. */
   beforeStart?: () => boolean
 }>()
@@ -40,7 +38,7 @@ const failureText = computed(() => {
   if (unsafe.value) return t('oauth.unsafeLink')
   return failure.value ? props.ui.errorMessage(failure.value.error, t('actionFailed')) : ''
 })
-const shape = computed(() => callbackShape(callback.value, { bareCode: props.bareCode }))
+const shape = computed(() => callbackShape(callback.value))
 const shapeHint = computed(() => (shape.value === 'empty' || shape.value === 'ok' ? '' : t(`oauth.shape.${shape.value}`)))
 const steps = computed(() => [
   { key: 'open', title: t('oauth.step1') },

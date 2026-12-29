@@ -81,7 +81,7 @@ func TestValidateAccountSettingsAndNormalization(t *testing.T) {
 		{"non-object", `[]`, ""},
 		{"malformed", `{bad`, ""},
 		{"unknown key", `{"extra_key":true}`, "extra_key"},
-		{"per-account base_url rejected", `{"base_url":"51.81.184.226:18900"}`, "base_url"},
+		{"per-account base_url rejected", `{"base_url":"198.51.100.10:18900"}`, "base_url"},
 		{"bad reset mode", `{"auto_reset_mode":"always"}`, "auto_reset_mode"},
 		{"reset mode non-string", `{"auto_reset_mode":true}`, "auto_reset_mode"},
 		{"bad credits mode", `{"auto_credits_mode":"never"}`, "auto_credits_mode"},

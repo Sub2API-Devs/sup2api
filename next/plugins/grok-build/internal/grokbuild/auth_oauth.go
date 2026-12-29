@@ -70,7 +70,7 @@ func (p *Plugin) handleOAuthExchange(ctx context.Context, req *pluginv1.HTTPRequ
 	if bad != nil {
 		return bad, nil
 	}
-	cb, err := subhubclient.ParseOAuthCallback(in.CallbackURL, false)
+	cb, err := subhubclient.ParseOAuthCallback(in.CallbackURL)
 	if err != nil {
 		cb.Code, cb.State = strings.TrimSpace(in.Code), strings.TrimSpace(in.State)
 	}

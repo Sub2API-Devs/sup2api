@@ -142,7 +142,7 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 			t.Errorf("registered runtime capability %s missing from %v", c, h.Info.GetCapabilities())
 		}
 	}
-	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"hub_base_url":"51.81.184.226:18900","native_websocket_enabled":false}`)}); err != nil {
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"hub_base_url":"198.51.100.10:18900","native_websocket_enabled":false}`)}); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
 	if p.UpstreamWebSocket() {
@@ -171,12 +171,12 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 		}
 	}
 	normCfg, vErr := p.ValidateSettings(context.Background(), pluginsdk.Config{
-		JSON: json.RawMessage(`{"hub_base_url":" 51.81.184.226:18900/ ","hub_api_key":"cxh_adm_1","session_pool_size":16,"native_websocket_enabled":false}`),
+		JSON: json.RawMessage(`{"hub_base_url":" 198.51.100.10:18900/ ","hub_api_key":"cxh_adm_1","session_pool_size":16,"native_websocket_enabled":false}`),
 	})
 	if vErr != nil {
 		t.Fatalf("ValidateSettings: %v", vErr)
 	}
-	if string(normCfg) != `{"hub_api_key":"cxh_adm_1","hub_base_url":"http://51.81.184.226:18900"}` {
+	if string(normCfg) != `{"hub_api_key":"cxh_adm_1","hub_base_url":"http://198.51.100.10:18900"}` {
 		t.Fatalf("expected connection-only normalized JSON, got norm=%s", normCfg)
 	}
 	if preSize, _ := p.acct.EffectiveRemoteSettings().SessionPoolValues(); preSize == 16 {
@@ -199,7 +199,7 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 	// Subsequent ValidateSettings on the already-allowlisted host pushes synchronously inside ValidateSettings!
 	pushedSettings = nil
 	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{
-		JSON: json.RawMessage(`{"hub_base_url":"http://51.81.184.226:18900","hub_api_key":"cxh_adm_1","session_pool_size":24}`),
+		JSON: json.RawMessage(`{"hub_base_url":"http://198.51.100.10:18900","hub_api_key":"cxh_adm_1","session_pool_size":24}`),
 	}); err != nil || len(pushedSettings) == 0 {
 		t.Fatalf("expected synchronous PUT inside ValidateSettings on allowlisted host, err=%v pushed=%s", err, pushedSettings)
 	}
@@ -209,7 +209,7 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 	if err := h.Configure(cfgMap, nil); err != nil {
 		t.Fatalf("Configure thin connection JSON: %v", err)
 	}
-	if len(gotMethods) != 1 || gotMethods[0] != "GET http://51.81.184.226:18900/api/v1/settings" {
+	if len(gotMethods) != 1 || gotMethods[0] != "GET http://198.51.100.10:18900/api/v1/settings" {
 		t.Fatalf("expected Configure to issue strictly 1 GET /api/v1/settings (0 PUT), got %v", gotMethods)
 	}
 	if p.UpstreamWebSocket() {

@@ -34,6 +34,9 @@ var (
 	// minSettingsUpstreamHost is the first core version honoring
 	// ui.settings.upstreamFields and ticketless FetchDirectPluginRoute (§177).
 	minSettingsUpstreamHost = semver.MustParse("0.3.31")
+	// minMultipartHost is the first core version taking request.multipart
+	// (§180): an older one refuses the manifest or drops the form.
+	minMultipartHost = semver.MustParse("0.3.32")
 	// coreKeys name the core itself where a plugin key is recorded (the
 	// source of a notification, an audit actor): no plugin may take them.
 	coreKeys       = map[string]bool{"core": true, "system": true}

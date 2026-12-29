@@ -6,7 +6,7 @@ import { ExternalLink } from '@subhub/web-kit'
 import { exchangeGoogleOAuth, startGoogleOAuth } from '@/api/hub'
 import type { AuthCommonFields, AuthCompleteResult, OAuthStartResponse } from '@/api/types'
 import { copyToClipboard, t } from '@/kit'
-import { callbackPayload, checkOAuthCallback } from '@/utils/callback'
+import { checkOAuthCallback } from '@/utils/callback'
 
 const props = defineProps<{ commonFields: AuthCommonFields }>()
 const emit = defineEmits<{ (e: 'completed', result: AuthCompleteResult): void }>()
@@ -19,7 +19,7 @@ const callback = ref('')
 const callbackState = computed(() => checkOAuthCallback(callback.value))
 const callbackWarning = computed(() => {
   if (callbackState.value === 'denied') return t('auth.oauthDenied')
-  return callbackState.value === 'no_code' ? t('auth.oauthNoCode') : ''
+  return callbackState.value === 'incomplete' ? t('auth.oauthNoCode') : ''
 })
 
 async function handleStart() {
@@ -46,7 +46,7 @@ async function handleExchange() {
     const result = await exchangeGoogleOAuth({
       ...props.commonFields,
       session_id: session.value.session_id,
-      callback_url: callbackPayload(callback.value)
+      callback_url: callback.value.trim()
     })
     emit('completed', result)
   } catch {
