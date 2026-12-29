@@ -10,7 +10,8 @@ import (
 
 func TestConfigureKeepsTheHelperContract(t *testing.T) {
 	t.Parallel()
-	cfg := Configure(subhubbridge.Config{CLIBin: "/x", StateDir: "/s", ExtraInheritedEnv: []string{"EXTRA"}})
+	compression := &Compression{}
+	cfg := Configure(subhubbridge.Config{CLIBin: "/x", StateDir: "/s", ExtraInheritedEnv: []string{"EXTRA"}}, compression)
 	if cfg.CLIBin != "/x" || cfg.StateDir != "/s" {
 		t.Fatalf("deployment settings changed: %+v", cfg)
 	}
@@ -27,7 +28,7 @@ func TestConfigureKeepsTheHelperContract(t *testing.T) {
 		t.Fatalf("masked prefixes = %v", cfg.SecretKeyPrefixes)
 	}
 
-	const url, js = "https://cli-chat-proxy.grok.com/v1/responses", "application/json"
+	const base, url, js = "https://cli-chat-proxy.grok.com/v1", "https://cli-chat-proxy.grok.com/v1/responses", "application/json"
 	large, small := strings.Repeat("x", 64<<10), strings.Repeat("x", 64<<10-1)
 	for _, tc := range []struct {
 		method, contentType, encoding, body string
@@ -42,6 +43,20 @@ func TestConfigureKeepsTheHelperContract(t *testing.T) {
 	} {
 		if got := cfg.ShouldCompressZstd(tc.method, url, tc.contentType, tc.encoding, []byte(tc.body)); got != tc.want {
 			t.Errorf("%s %q %q %d bytes: compress = %v", tc.method, tc.contentType, tc.encoding, len(tc.body), got)
+		}
+	}
+	for path, want := range map[string]bool{
+		"/responses/": true, "/chat/completions": true, "/responses?a=/x": true, "/images/edits": false, "/images/generations": false,
+		"/videos/generations": false, "/tts": false, "/stt?next=/responses": false,
+	} {
+		if got := cfg.ShouldCompressZstd("POST", base+path, js, "", []byte(large)); got != want {
+			t.Errorf("%s: compress = %v", path, got)
+		}
+	}
+	for _, on := range []bool{false, true} {
+		compression.Enable(on)
+		if got := cfg.ShouldCompressZstd("POST", url, js, "", []byte(large)); got != on {
+			t.Errorf("enabled %v: compress = %v", on, got)
 		}
 	}
 }

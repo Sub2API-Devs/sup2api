@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The parameters of an account Grok Hub keeps.
 import { SButton, SField, SInput } from '@sub2api/ui'
-import { generateUUIDv4, paramProblem, type ParamField } from './flow'
+import { generateAgentUuidV5 } from './agentId'
+import { paramProblem, type ParamField } from './flow'
 import { localizeMessage, useGrokBuildHost, type AccountParams } from './host'
 
 const props = defineProps<{ params: AccountParams; errors?: Record<string, string>; disabled: boolean }>()
@@ -37,7 +38,7 @@ const set = (field: ParamField, value: unknown) => emit('change', field, String(
           icon="refresh"
           :disabled="disabled"
           data-testid="grok-build-agent-id-regenerate"
-          @click="set('agent_id', generateUUIDv4())"
+          @click="set('agent_id', generateAgentUuidV5())"
         >
           {{ t('auth.regenerateAgentId') }}
         </SButton>

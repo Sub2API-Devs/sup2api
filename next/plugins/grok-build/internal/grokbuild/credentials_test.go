@@ -109,7 +109,7 @@ func TestImportLegacyRoute(t *testing.T) {
 			t.Errorf("%s = %q, want %q", path, got, want)
 		}
 	}
-	if sent.Get("user_agent").Exists() || !isUUIDv4(accountAgentID(7)) {
+	if sent.Get("user_agent").Exists() || !isUUID(accountAgentID(7)) {
 		t.Errorf("sent = %s", sent.Raw)
 	}
 	// The account is bound only once it was saved.
@@ -123,6 +123,37 @@ func TestImportLegacyRoute(t *testing.T) {
 	data(t, h.post("/account/import-legacy", "", map[string]any{"account_id": 7}))
 	if !gjson.GetBytes(h.hub.last(importAcc).GetBody(), "clear_proxy").Bool() {
 		t.Error("an account without a proxy must be imported without one")
+	}
+}
+
+func TestImportLegacyLeavesTheDefaultsToTheHub(t *testing.T) {
+	h := start(t, nil)
+	h.hub.on(importAcc, ok(imported))
+	h.account(7, `{"access_token":"xai-access","client_identifier":"grok-shell"}`, `{"base_url":"https://cli-chat-proxy.grok.com/v1/","client_version":"1.0.45"}`)
+	h.account(8, `{"access_token":"xai-access","agent_id":"6BA7B812-9DAD-51D1-80B4-00C04FD430C8"}`, `{"base_url":"https://api.x.ai/v1","client_version":"1.0.44","client_identifier":"mine"}`)
+	data(t, h.post("/account/import-legacy", "", map[string]any{"account_id": 7}))
+	sent := gjson.ParseBytes(h.hub.last(importAcc).GetBody())
+	for _, k := range []string{"base_url", "client_version", "client_identifier"} {
+		if sent.Get(k).Exists() {
+			t.Errorf("the default %s was sent: %s", k, sent.Raw)
+		}
+	}
+	data(t, h.post("/account/import-legacy", "", map[string]any{"account_id": 8}))
+	sent = gjson.ParseBytes(h.hub.last(importAcc).GetBody())
+	if sent.Get("base_url").Str != "https://api.x.ai/v1" || sent.Get("client_version").Str != "1.0.44" || sent.Get("client_identifier").Str != "mine" ||
+		sent.Get("agent_id").Str != "6ba7b812-9dad-51d1-80b4-00c04fd430c8" {
+		t.Errorf("sent = %s", sent.Raw)
+	}
+}
+
+func TestIsUUID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"11111111-1111-4111-8111-111111111111": true, "6ba7b812-9dad-51d1-80b4-00c04fd430c8": true, "019b0000-0000-7000-8000-000000000000": true,
+		"": false, "00000000-0000-0000-0000-000000000000": false, "6ba7b812-9dad-51d1-00b4-00c04fd430c8": false, "6ba7b8129dad51d180b400c04fd430c8": false,
+	} {
+		if isUUID(id) != want {
+			t.Errorf("isUUID(%q) = %v", id, !want)
+		}
 	}
 }
 

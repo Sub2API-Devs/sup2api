@@ -18,6 +18,7 @@ function makeHost(post: ReturnType<typeof vi.fn>) {
       text: (v: unknown) => String(v ?? ''),
       formatNumber,
       formatMoney,
+      formatDateTime: (v: unknown) => `local ${v}`,
     },
     pluginApi: { post },
   } as unknown as PluginHost
@@ -44,6 +45,7 @@ describe('GrokBuildBillingTab', () => {
       monthly_limit_cents: 15000,
       used_cents: 3250,
       prepaid_balance_cents: 1850,
+      period_start: '2027-01-13T00:00:00Z',
       weekly_status_code: 200,
       monthly_status_code: 200,
     })
@@ -66,6 +68,7 @@ describe('GrokBuildBillingTab', () => {
     expect(wrapper.text()).toContain('42.5%')
     expect(wrapper.text()).toContain('USD 32.50 / USD 150.00')
     expect(wrapper.text()).toContain('USD 18.50')
+    expect(wrapper.text()).toContain('local 2027-01-13T00:00:00Z ~ -')
     expect(wrapper.find('[data-testid="grok-build-billing-status-alert"]').exists()).toBe(false)
   })
 

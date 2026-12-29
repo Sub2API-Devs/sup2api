@@ -2,11 +2,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderValue};
 use mini_moka::sync::Cache;
-use url::Url;
 
-use crate::wire::random_uuid_v4;
+use crate::wire::{derive_conversation_group_id, new_uuid_v7};
 
 pub const POOL_SIZE_HEADER: &str = "x-sub2api-grok-pool-size";
 pub const POOL_TTL_MINUTES_HEADER: &str = "x-sub2api-grok-pool-ttl-min";
@@ -52,19 +51,23 @@ fn apply_pool_ttl(target: &mut Duration, raw: Option<&str>) {
 }
 
 impl SessionPoolConfig {
-    /// Reads pool settings from internal bridge headers (always popped before
-    /// sending upstream), falling back to environment variables and defaults.
+    /// Reads pool settings from the internal bridge headers (`header_order` strips them
+    /// before sending), falling back to environment variables and defaults.
     /// A bridge caller that does not ask for a pool has resolved the conversation and
     /// session IDs itself, so they must be sent as they are.
-    pub fn take_from_headers(header_map: &mut HeaderMap, from_bridge: bool) -> Self {
+    pub fn from_headers(header_map: &HeaderMap, from_bridge: bool) -> Self {
         let mut cfg = Self::from_env();
         if from_bridge {
             cfg.pool_size = 0;
         }
-        let size_hdr = pop_header_str(header_map, POOL_SIZE_HEADER);
-        let ttl_hdr = pop_header_str(header_map, POOL_TTL_MINUTES_HEADER);
-        apply_pool_size(&mut cfg.pool_size, size_hdr.as_deref());
-        apply_pool_ttl(&mut cfg.ttl, ttl_hdr.as_deref());
+        apply_pool_size(
+            &mut cfg.pool_size,
+            header_str(header_map, POOL_SIZE_HEADER).as_deref(),
+        );
+        apply_pool_ttl(
+            &mut cfg.ttl,
+            header_str(header_map, POOL_TTL_MINUTES_HEADER).as_deref(),
+        );
         cfg
     }
 
@@ -82,17 +85,12 @@ impl SessionPoolConfig {
     }
 }
 
-pub(crate) fn is_grok_sampling_endpoint(url: &Url) -> bool {
-    let p = url.path().trim_end_matches('/');
-    p.ends_with("/responses") || p.ends_with("/chat/completions")
-}
-
 struct SlotEntry {
     id: String,
     last_used_seq: AtomicU64,
 }
 
-/// Fixed-capacity LRU + lazy sliding-TTL UUIDv4 slot pool backed by `mini-moka`.
+/// Fixed-capacity LRU + lazy sliding-TTL UUIDv7 slot pool backed by `mini-moka`.
 struct SlotPool {
     pool_size: usize,
     slots: Cache<usize, Arc<SlotEntry>>,
@@ -119,7 +117,7 @@ impl SlotPool {
     }
 
     fn mint_slot_entry(&self, slot_idx: usize, logical_id: &str, cur_seq: u64) -> String {
-        let new_id = random_uuid_v4();
+        let new_id = new_uuid_v7();
         let entry = Arc::new(SlotEntry {
             id: new_id.clone(),
             last_used_seq: AtomicU64::new(cur_seq),
@@ -151,7 +149,7 @@ impl SlotPool {
             }
         }
 
-        // 2. Empty or lazily expired slot in `0..pool_size`: mint a fresh UUIDv4.
+        // 2. Empty or lazily expired slot in `0..pool_size`: mint a fresh UUIDv7.
         for idx in 0..self.pool_size {
             if !self.slots.contains_key(&idx) {
                 return self.mint_slot_entry(idx, logical_id, cur_seq);
@@ -208,12 +206,11 @@ fn get_or_create_slot_pool(
     pool
 }
 
-/// Bounded per-account Grok conversation (`x-grok-conv-id`) and CLI session
-/// (`x-grok-session-id`) pool backed by `mini-moka` lazy `time_to_idle` caches
-/// (Redis-style sliding TTL without background timer threads).
+/// Bounded per-account pool of Grok sessions, backed by `mini-moka` lazy `time_to_idle`
+/// caches (Redis-style sliding TTL without background timer threads). As in the official
+/// client, a session is one conversation: `x-grok-session-id` equals `x-grok-conv-id`.
 pub struct SessionPool {
-    convs: Cache<(String, usize, u64), Arc<SlotPool>>,
-    cli_sessions: Cache<(String, usize, u64), Arc<SlotPool>>,
+    accounts: Cache<(String, usize, u64), Arc<SlotPool>>,
 }
 
 impl Default for SessionPool {
@@ -225,41 +222,48 @@ impl Default for SessionPool {
 impl SessionPool {
     pub fn new() -> Self {
         Self {
-            convs: new_pool_cache(),
-            cli_sessions: new_pool_cache(),
+            accounts: new_pool_cache(),
         }
     }
 
-    /// Rewrites `x-grok-conv-id` into bounded per-account conversation slots and
-    /// manages the 1-slot per-account lazy-expiring `x-grok-session-id` lifecycle.
-    /// Fixed `x-grok-agent-id` and unique `x-grok-req-id` are left untouched.
+    /// Replaces the logical conversation of a request by the ID of its slot, in both
+    /// `x-grok-conv-id` and `x-grok-session-id`. A header that is absent stays absent;
+    /// `x-grok-conv-group-id` follows the conversation unless the caller chose another one;
+    /// `x-grok-agent-id` and `x-grok-req-id` are left untouched.
     pub(crate) fn rewrite_outbound_headers(
         &self,
         scope: &str,
         cfg: &SessionPoolConfig,
         header_map: &mut HeaderMap,
     ) {
+        const CONV_HEADER: &str = "x-grok-conv-id";
+        const GROUP_HEADER: &str = "x-grok-conv-group-id";
+        const ID_HEADERS: [&str; 2] = [CONV_HEADER, "x-grok-session-id"];
         if cfg.pool_size == 0 || scope.is_empty() {
             return;
         }
-        if let Some(orig_conv) = header_str(header_map, "x-grok-conv-id") {
-            let conv_pool = get_or_create_slot_pool(&self.convs, scope, cfg.pool_size, cfg.ttl);
-            let pooled_conv = conv_pool.resolve_id(&orig_conv);
-            set_header(header_map, "x-grok-conv-id", &pooled_conv);
+        let Some(logical_id) = ID_HEADERS.iter().find_map(|n| header_str(header_map, n)) else {
+            return;
+        };
+        let slots = get_or_create_slot_pool(&self.accounts, scope, cfg.pool_size, cfg.ttl);
+        let slot_id = slots.resolve_id(&logical_id);
+        let Ok(id) = HeaderValue::from_str(&slot_id) else {
+            return;
+        };
+        if let Some(conv_id) = header_str(header_map, CONV_HEADER) {
+            let follows = header_str(header_map, GROUP_HEADER)
+                .is_none_or(|group| group == derive_conversation_group_id(&conv_id));
+            let group = HeaderValue::from_str(&derive_conversation_group_id(&slot_id));
+            if let (true, Ok(group)) = (follows, group) {
+                header_map.insert(GROUP_HEADER, group);
+            }
         }
-        if header_map.contains_key("x-grok-session-id") {
-            let sess_pool = get_or_create_slot_pool(&self.cli_sessions, scope, 1, cfg.ttl);
-            let pooled_sess = sess_pool.resolve_id("session");
-            set_header(header_map, "x-grok-session-id", &pooled_sess);
+        for name in ID_HEADERS {
+            if let Some(value) = header_map.get_mut(name) {
+                *value = id.clone();
+            }
         }
     }
-}
-
-fn pop_header_str(header_map: &mut HeaderMap, name: &str) -> Option<String> {
-    header_map
-        .remove(name)
-        .and_then(|v| v.to_str().ok().map(str::trim).map(str::to_string))
-        .filter(|s| !s.is_empty())
 }
 
 fn header_str(header_map: &HeaderMap, name: &str) -> Option<String> {
@@ -271,24 +275,29 @@ fn header_str(header_map: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn set_header(header_map: &mut HeaderMap, name: &str, value: &str) {
-    if let (Ok(hn), Ok(hv)) = (
-        HeaderName::from_bytes(name.as_bytes()),
-        HeaderValue::from_str(value),
-    ) {
-        header_map.insert(hn, hv);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use std::thread;
 
+    /// Sends one request of `conv` through the pool and returns the ID it goes out with.
+    fn pooled_id(pool: &SessionPool, account: &str, cfg: &SessionPoolConfig, conv: &str) -> String {
+        let mut h = HeaderMap::new();
+        h.insert("x-grok-conv-id", HeaderValue::from_str(conv).unwrap());
+        h.insert("x-grok-session-id", HeaderValue::from_static("logical"));
+        h.insert("x-grok-agent-id", HeaderValue::from_static("fixed-agent"));
+        pool.rewrite_outbound_headers(account, cfg, &mut h);
+        assert_eq!(h["x-grok-session-id"], h["x-grok-conv-id"]);
+        assert_eq!(h["x-grok-agent-id"], "fixed-agent");
+        let id = h["x-grok-conv-id"].to_str().unwrap().to_string();
+        assert_eq!(h["x-grok-conv-group-id"], derive_conversation_group_id(&id));
+        assert_eq!(crate::wire::parse_standard_uuid(&id).as_ref(), Some(&id));
+        assert_eq!(&id[14..15], "7");
+        id
+    }
+
     #[test]
-    fn bounds_conv_ids_and_rotates_cli_session_lazily_without_touching_agent_id() {
-        let pool = SessionPool::new();
+    fn reads_the_pool_settings_from_the_bridge_headers() {
         let def = SessionPoolConfig::default();
         assert_eq!(def.pool_size, 4);
         assert_eq!(def.ttl, Duration::from_secs(240 * 60));
@@ -296,9 +305,7 @@ mod tests {
         let mut hdrs = HeaderMap::new();
         hdrs.insert(POOL_SIZE_HEADER, HeaderValue::from_static("4"));
         hdrs.insert(POOL_TTL_MINUTES_HEADER, HeaderValue::from_static("240"));
-        let parsed = SessionPoolConfig::take_from_headers(&mut hdrs, true);
-        assert_eq!(parsed, def);
-        assert!(hdrs.is_empty(), "internal pool headers must be stripped");
+        assert_eq!(SessionPoolConfig::from_headers(&hdrs, true), def);
         for (size, from_bridge, want) in [
             (None, false, 4),
             (None, true, 0),
@@ -310,123 +317,77 @@ mod tests {
             if let Some(size) = size {
                 hdrs.insert(POOL_SIZE_HEADER, HeaderValue::from_static(size));
             }
-            let cfg = SessionPoolConfig::take_from_headers(&mut hdrs, from_bridge);
+            let cfg = SessionPoolConfig::from_headers(&hdrs, from_bridge);
             assert_eq!(cfg.pool_size, want, "size {size:?}, bridge {from_bridge}");
         }
+    }
 
+    #[test]
+    fn conversations_share_a_bounded_number_of_sessions_per_account() {
+        let pool = SessionPool::new();
+        let cfg = SessionPoolConfig::default();
+        let ids: Vec<String> = (0..12)
+            .map(|i| pooled_id(&pool, "account:10", &cfg, &format!("conv-{i}")))
+            .collect();
+        for (i, id) in ids.iter().enumerate() {
+            // The first four get a slot each; later ones reuse the least recently used.
+            assert_eq!(ids.iter().position(|other| other == id), Some(i % 4));
+        }
+        assert_eq!(pooled_id(&pool, "account:10", &cfg, "conv-11"), ids[11]);
+        assert!(!ids.contains(&pooled_id(&pool, "account:11", &cfg, "conv-0")));
+    }
+
+    #[test]
+    fn a_slot_lives_while_it_is_used_and_is_replaced_after_idling() {
+        let pool = SessionPool::new();
         let cfg = SessionPoolConfig {
             pool_size: 4,
-            ttl: Duration::from_millis(120),
+            ttl: Duration::from_millis(400),
         };
-        let mut seen_convs = Vec::new();
-        let mut seen_sessions = HashSet::new();
-        for i in 0..12 {
-            let mut h = HeaderMap::new();
-            h.insert(
-                "x-grok-conv-id",
-                HeaderValue::from_str(&format!("conv-{i}")).unwrap(),
-            );
-            h.insert(
-                "x-grok-session-id",
-                HeaderValue::from_static("go-logical-sess"),
-            );
-            h.insert(
-                "x-grok-agent-id",
-                HeaderValue::from_static("fixed-agent-id"),
-            );
-            pool.rewrite_outbound_headers("account:10", &cfg, &mut h);
-            let conv = h
-                .get("x-grok-conv-id")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_string();
-            let sess = h
-                .get("x-grok-session-id")
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_string();
-            assert_eq!(conv.len(), 36);
-            assert_eq!(&conv[14..15], "4");
-            assert_eq!(sess.len(), 36);
-            assert_eq!(&sess[14..15], "4");
-            assert_eq!(
-                h.get("x-grok-agent-id").unwrap().to_str().unwrap(),
-                "fixed-agent-id"
-            );
-            seen_convs.push(conv);
-            seen_sessions.insert(sess);
-        }
-        assert_eq!(seen_convs[..4].iter().collect::<HashSet<_>>().len(), 4);
-        for c in &seen_convs[4..] {
-            assert!(
-                seen_convs[..4].contains(c),
-                "overflow conv created unexpected slot: {c}"
-            );
-        }
-        assert_eq!(
-            seen_sessions.len(),
-            1,
-            "active account shares one CLI session UUID"
-        );
-
-        // Sliding TTL renewal on conv-0 keeps conv-0 & account session alive past 120ms,
-        // while idle slots 1..3 expire lazily and mint a fresh UUIDv4!
-        let pinned_conv = seen_convs[0].clone();
-        let pinned_sess = seen_sessions.into_iter().next().unwrap();
+        let used = pooled_id(&pool, "account:10", &cfg, "conv-used");
+        let idle = pooled_id(&pool, "account:10", &cfg, "conv-idle");
         for _ in 0..4 {
-            thread::sleep(Duration::from_millis(50));
-            let mut h = HeaderMap::new();
-            h.insert("x-grok-conv-id", HeaderValue::from_static("conv-0"));
-            h.insert(
-                "x-grok-session-id",
-                HeaderValue::from_static("go-logical-sess"),
-            );
-            pool.rewrite_outbound_headers("account:10", &cfg, &mut h);
-            assert_eq!(
-                h.get("x-grok-conv-id").unwrap().to_str().unwrap(),
-                pinned_conv
-            );
-            assert_eq!(
-                h.get("x-grok-session-id").unwrap().to_str().unwrap(),
-                pinned_sess
-            );
+            thread::sleep(Duration::from_millis(150));
+            assert_eq!(pooled_id(&pool, "account:10", &cfg, "conv-used"), used);
         }
-        let mut h_fresh = HeaderMap::new();
-        h_fresh.insert(
-            "x-grok-conv-id",
-            HeaderValue::from_static("conv-after-expiry"),
-        );
-        h_fresh.insert(
-            "x-grok-session-id",
-            HeaderValue::from_static("go-logical-sess"),
-        );
-        pool.rewrite_outbound_headers("account:10", &cfg, &mut h_fresh);
-        let fresh_conv = h_fresh
-            .get("x-grok-conv-id")
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        assert!(!seen_convs[..4].contains(&fresh_conv));
+        assert_ne!(pooled_id(&pool, "account:10", &cfg, "conv-idle"), idle);
+        thread::sleep(Duration::from_millis(500));
+        assert_ne!(pooled_id(&pool, "account:10", &cfg, "conv-used"), used);
+    }
 
-        // Account isolation & lazy session rotation after full idle expiry:
-        thread::sleep(Duration::from_millis(160));
-        let mut h_rotated = HeaderMap::new();
-        h_rotated.insert("x-grok-conv-id", HeaderValue::from_static("conv-0"));
-        h_rotated.insert(
-            "x-grok-session-id",
-            HeaderValue::from_static("go-logical-sess"),
-        );
-        pool.rewrite_outbound_headers("account:10", &cfg, &mut h_rotated);
-        assert_ne!(
-            h_rotated
-                .get("x-grok-session-id")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            pinned_sess
-        );
+    #[test]
+    fn absent_id_headers_stay_absent() {
+        let pool = SessionPool::new();
+        let cfg = SessionPoolConfig::default();
+        let mut h = HeaderMap::new();
+        pool.rewrite_outbound_headers("account:10", &cfg, &mut h);
+        assert!(h.is_empty());
+        h.insert("x-grok-session-id", HeaderValue::from_static("conv"));
+        pool.rewrite_outbound_headers("account:10", &cfg, &mut h);
+        assert_eq!(h.len(), 1);
+    }
+
+    #[test]
+    fn the_group_follows_the_conversation_unless_the_caller_chose_another() {
+        let pool = SessionPool::new();
+        let cfg = SessionPoolConfig::default();
+        let send = |group: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert("x-grok-conv-id", HeaderValue::from_static("conv"));
+            if let Some(group) = group {
+                h.insert(
+                    "x-grok-conv-group-id",
+                    HeaderValue::from_str(group).unwrap(),
+                );
+            }
+            pool.rewrite_outbound_headers("account:10", &cfg, &mut h);
+            let text = |name: &str| h[name].to_str().unwrap().to_string();
+            (text("x-grok-conv-id"), text("x-grok-conv-group-id"))
+        };
+        let (conv, group) = send(None);
+        assert_eq!(group, derive_conversation_group_id(&conv));
+        let derived = derive_conversation_group_id("conv");
+        assert_eq!(send(Some(&derived)), (conv.clone(), group));
+        assert_eq!(send(Some("root-group")), (conv, "root-group".to_string()));
     }
 }

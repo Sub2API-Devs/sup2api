@@ -33,8 +33,8 @@ export const HEADER_VALUE = /^[^\x00-\x08\x0A-\x1F\x7F]*$/
 /** Valid optional Base URL matching Go apikey.NormalizeBaseURL. */
 export const BASE_URL_PATTERN = /^\s*(https?:\/\/[^\s/?#@]+(\/[^\s?#]*)?)?\s*$/i
 
-/** Canonical RFC 9562 UUID v4 string (Go: grokbuild.isUUIDv4). */
-export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+/** Canonical RFC 9562 UUID string of any version (Go: grokbuild.isUUID). */
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
 /** An empty address, host:port or http(s) URL without credentials, query or fragment. */
 export function isValidHubUrl(raw: unknown): boolean {

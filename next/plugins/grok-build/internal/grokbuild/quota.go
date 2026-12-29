@@ -62,10 +62,12 @@ func (p *Plugin) ParseQuotaResponse(_ context.Context, in *pluginv1.ParseQuotaRe
 		return quotaError(int64(st), msg), nil
 	}
 	data := gjson.ParseBytes(subhubclient.UnwrapData(in.GetBody()))
-	cp, ok := readCreditPeriod(data)
-	if weekly := data.Get("weekly_status_code").Int(); !ok && weekly != 0 {
+	// Without the credits, the answer has the calendar month alone: not the
+	// window the account waits for.
+	if weekly := data.Get("weekly_status_code").Int(); weekly != 0 && (weekly < 200 || weekly > 299) {
 		return quotaError(weekly, "xAI did not report the credits / xAI 未返回额度信息（HTTP "+strconv.FormatInt(weekly, 10)+"）"), nil
 	}
+	cp, ok := readCreditPeriod(data)
 	if !ok {
 		return quotaError(0, "the usage answer of Grok Hub is unreadable / 无法解析 Grok Hub 的额度响应"), nil
 	}

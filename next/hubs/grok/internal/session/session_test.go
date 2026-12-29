@@ -2,10 +2,11 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -81,10 +82,9 @@ func (f *fixture) resolve(caller hubcore.CallerScope, seed string, size int, cha
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	for _, id := range []string{ids.ConversationID, ids.SessionID} {
-		if _, version, ok := hubcore.ParseUUIDBytes(id); !ok || version != 4 {
-			f.t.Fatalf("%q is not a UUID v4", id)
-		}
+	_, version, ok := hubcore.ParseUUIDBytes(ids.ConversationID)
+	if !ok || ids.SessionID != ids.ConversationID || version != 7 {
+		f.t.Fatalf("IDs = %+v, want one UUID v7", ids)
 	}
 	return ids
 }
@@ -95,10 +95,7 @@ func TestSlotsBelongToTheirCaller(t *testing.T) {
 	if a.ConversationID == b.ConversationID {
 		t.Fatal("two callers with one seed share a conversation")
 	}
-	if a.SessionID != b.SessionID {
-		t.Error("one client has two sessions")
-	}
-	if f.resolve(alice, "s", 2) != a {
+	if again := f.resolve(alice, "s", 2); again.ConversationID != a.ConversationID {
 		t.Error("a conversation changed its ID")
 	}
 	// Both slots are taken; bob's is the older one.
@@ -106,8 +103,8 @@ func TestSlotsBelongToTheirCaller(t *testing.T) {
 		t.Fatal("alice took over bob's conversation ID")
 	}
 	// Now both slots are alice's: her own oldest ID is used again.
-	if c := f.resolve(alice, "third", 2); c.ConversationID != a.ConversationID {
-		t.Error("a caller's own slot got a new ID")
+	if c := f.resolve(alice, "third", 2); c.ConversationID != a.ConversationID || c.TurnIdx != "3" {
+		t.Errorf("a caller's own slot got a new ID, or counts its turns anew: %+v", c)
 	}
 	if n := f.ActiveSessions(t.Context(), 7, ttl); n != 2 {
 		t.Errorf("active sessions = %d, want 2", n)
@@ -121,31 +118,77 @@ func TestSlotsSlideExpireAndSurviveARestart(t *testing.T) {
 	f := newFixture(t)
 	first := f.resolve(alice, "s", 4)
 	f.reopen() // before the clock moves: Valkey counts in real time
-	if f.resolve(alice, "s", 4) != first {
+	if again := f.resolve(alice, "s", 4); first.TurnIdx != "1" || again.TurnIdx != "2" || again.SessionID != first.SessionID {
 		t.Fatal("a restart looks like a new client")
 	}
 	for range 3 {
 		f.now = f.now.Add(ttl * 3 / 4)
-		if f.resolve(alice, "s", 4) != first {
+		if f.resolve(alice, "s", 4).SessionID != first.SessionID {
 			t.Fatal("a conversation in use expired")
 		}
 	}
 	f.now = f.now.Add(ttl)
-	if later := f.resolve(alice, "s", 4); later.ConversationID == first.ConversationID || later.SessionID == first.SessionID {
+	if later := f.resolve(alice, "s", 4); later.ConversationID == first.ConversationID || later.TurnIdx != "1" {
 		t.Error("an expired ID was used again")
 	}
 }
 
-func TestProbesAndNoPool(t *testing.T) {
+func TestNoTurnOnlyNamesTheConversation(t *testing.T) {
 	f := newFixture(t)
-	probe := func(r *Request) { r.Probe = true }
-	a := f.resolve(alice, "", 1)
-	if p := f.resolve(alice, "", 1, probe); p.ConversationID == a.ConversationID || p.SessionID == a.SessionID {
-		t.Error("a probe uses a caller's IDs")
+	media := func(r *Request) { r.NoTurn = true }
+	first := f.resolve(alice, "s", 2, media)
+	if first.TurnIdx != "1" {
+		t.Errorf("before the first turn: %+v", first)
 	}
-	if f.resolve(alice, "", 1) != a {
-		t.Error("a probe displaced a caller")
+	for want := 1; want <= 2; want++ {
+		if got := f.resolve(alice, "s", 2); got.SessionID != first.SessionID || got.TurnIdx != strconv.Itoa(want) {
+			t.Errorf("turn %d = %+v", want, got)
+		}
+		f.resolve(alice, "s", 2, media)
 	}
+}
+
+func TestSlotsWithoutATurnCountStillLoad(t *testing.T) {
+	f := newFixture(t)
+	first := f.resolve(alice, "s", 2)
+	old, _ := json.Marshal(map[string]any{"session": map[string]any{"id": "x", "used_ms": 1}, "conversations": []slot{{
+		ID: first.ConversationID, Owner: ownerOf(alice), Seed: hubcore.ShortSHA256Hex(ownerOf(alice)+"\x00s", 16), UsedMs: f.now.UnixMilli()}}})
+	if err := f.kv.Set(t.Context(), namespace, poolKey(7), old, ttl); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.resolve(alice, "s", 2); got != first {
+		t.Errorf("an entry of before gives %+v, want %+v", got, first)
+	}
+}
+
+func TestIDsOfEarlierVersionsAreDropped(t *testing.T) {
+	const v4 = "0a4e7d0c-3f0f-4a53-9d5e-0d1b6a4b9c11"
+	f := newFixture(t)
+	seed := hubcore.ShortSHA256Hex(ownerOf(alice)+"\x00s", 16)
+	old, _ := json.Marshal(pool{Conversations: []slot{{ID: v4, Owner: ownerOf(alice), Seed: seed, UsedMs: f.now.UnixMilli(), Turns: 5}}})
+	if err := f.kv.Set(t.Context(), namespace, poolKey(7), old, ttl); err != nil {
+		t.Fatal(err)
+	}
+	f.RememberResponse(t.Context(), 7, alice, "resp_old", v4, ttl)
+	f.reopen()
+	if n := f.ActiveSessions(t.Context(), 7, ttl); n != 0 {
+		t.Errorf("active sessions = %d", n)
+	}
+	id, l := f.LookupResponse(t.Context(), 7, alice, "resp_old")
+	if id != "" || l != LineageUnknown {
+		t.Errorf("the owner sees %q, %v", id, l)
+	}
+	if _, l := f.LookupResponse(t.Context(), 7, bob, "resp_old"); l != LineageForeign {
+		t.Errorf("another caller may continue an old response: %v", l)
+	}
+	got := f.resolve(alice, "s", 2, func(r *Request) { r.ConversationID = id }) // checks that it is a v7
+	if got.TurnIdx != "1" || f.ActiveSessions(t.Context(), 7, ttl) != 1 {
+		t.Errorf("the new slot = %+v", got)
+	}
+}
+
+func TestNoPool(t *testing.T) {
+	f := newFixture(t)
 	seen := map[string]bool{}
 	for i := range 32 {
 		seen[f.resolve(alice, strconv.Itoa(i), 0).ConversationID] = true
@@ -156,6 +199,42 @@ func TestProbesAndNoPool(t *testing.T) {
 	x, y := f.resolve(alice, "x", 0), f.resolve(alice, "y", 0)
 	if x.ConversationID == y.ConversationID || f.resolve(alice, "x", 0).ConversationID != x.ConversationID || f.resolve(bob, "x", 0).ConversationID == x.ConversationID {
 		t.Error("without a pool every conversation of every caller needs its own stable ID")
+	}
+}
+
+func TestNoPoolLineage(t *testing.T) {
+	f := newFixture(t)
+	first := f.resolve(alice, "s", 0)
+	f.RememberResponse(t.Context(), 7, alice, "resp_1", first.ConversationID, ttl)
+	if f.resolve(alice, "new seed", 0).ConversationID == first.ConversationID {
+		t.Fatal("two seeds share a conversation")
+	}
+	id, l := f.LookupResponse(t.Context(), 7, alice, "resp_1")
+	if l != LineageOwn || id != first.ConversationID {
+		t.Fatalf("alice sees %q, %v", id, l)
+	}
+	for range 2 {
+		if back := f.resolve(alice, "new seed", 0, func(r *Request) { r.ConversationID = id }); back != first {
+			t.Errorf("a follow-up left its conversation: %+v, want %+v", back, first)
+		}
+	}
+	if id, l := f.LookupResponse(t.Context(), 7, bob, "resp_1"); id != "" || l != LineageForeign {
+		t.Errorf("bob sees %q, %v", id, l)
+	}
+}
+
+func TestDerivedUUIDHasAStableRecentTime(t *testing.T) {
+	first := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 256 {
+		id := derivedUUID(7, strconv.Itoa(i))
+		raw, version, ok := hubcore.ParseUUIDBytes(id)
+		if !ok || version != 7 || raw[8]>>6 != 0b10 || id != derivedUUID(7, strconv.Itoa(i)) {
+			t.Fatalf("%s is no stable RFC 9562 UUID v7", id)
+		}
+		at := time.UnixMilli(int64(binary.BigEndian.Uint64(append([]byte{0, 0}, raw[:6]...))))
+		if at.Before(first) || at.After(first.Add(13*24*time.Hour)) {
+			t.Errorf("%s is from %v", id, at)
+		}
 	}
 }
 
@@ -179,54 +258,11 @@ func TestLineage(t *testing.T) {
 	}
 }
 
-func setCookie(values ...string) http.Header { return http.Header{"Set-Cookie": values} }
-
-func TestCookies(t *testing.T) {
-	f := newFixture(t)
-	const proxy = "http://user:proxy-secret@10.9.8.7:3128"
-	scope := CookieScope{AccountID: 7, ProxyURL: proxy, UserID: "user-1", Host: "api.x.ai"}
-	record := func(values ...string) {
-		if err := f.RecordCookies(t.Context(), scope, setCookie(values...)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	record("a=1; Max-Age=60", "b=2", "huge=3; Max-Age=99999999999")
-	f.reopen()
-	if got := f.CookieHeader(t.Context(), scope); got != "a=1; b=2; huge=3" {
-		t.Errorf("cookies = %q", got)
-	}
-	record("b=; Max-Age=0", "huge=x; Max-Age=-5")
-	if got := f.CookieHeader(t.Context(), scope); got != "a=1" {
-		t.Errorf("after deletion = %q", got)
-	}
-	for name, change := range map[string]func(*CookieScope){
-		"account": func(s *CookieScope) { s.AccountID = 8 }, "proxy": func(s *CookieScope) { s.ProxyURL = "" },
-		"user": func(s *CookieScope) { s.UserID = "user-2" }, "host": func(s *CookieScope) { s.Host = "auth.x.ai" },
-	} {
-		other := scope
-		change(&other)
-		if got := f.CookieHeader(t.Context(), other); got != "" {
-			t.Errorf("another %s sends %q", name, got)
-		}
-	}
-	if dump := f.mr.Dump() + strings.Join(f.mr.DB(1).Keys(), "\n"); strings.Contains(dump, "proxy-secret") || strings.Contains(dump, "10.9.8.7") {
-		t.Error("the proxy is readable in Valkey")
-	}
-	f.now = f.now.Add(2 * time.Minute)
-	if got := f.CookieHeader(t.Context(), scope); got != "" {
-		t.Errorf("expired cookie sent: %q", got)
-	}
-}
-
 func TestPurgeForgetsOneAccount(t *testing.T) {
 	f := newFixture(t)
 	a := f.resolve(alice, "s", 4)
 	other := f.resolve(alice, "s", 4, func(r *Request) { r.AccountID = 70 })
 	f.RememberResponse(t.Context(), 7, alice, "resp_1", a.ConversationID, ttl)
-	scope := CookieScope{AccountID: 7, Host: "api.x.ai"}
-	if err := f.RecordCookies(t.Context(), scope, setCookie("a=1")); err != nil {
-		t.Fatal(err)
-	}
 	for i := range 3 * deleteParallel {
 		f.RememberResponse(t.Context(), 7, alice, "resp_many_"+strconv.Itoa(i), a.ConversationID, ttl)
 	}
@@ -237,13 +273,13 @@ func TestPurgeForgetsOneAccount(t *testing.T) {
 		}
 	}
 	f.reopen()
-	if _, l := f.LookupResponse(t.Context(), 7, alice, "resp_1"); l != LineageUnknown || f.CookieHeader(t.Context(), scope) != "" {
-		t.Error("responses or cookies survived")
+	if _, l := f.LookupResponse(t.Context(), 7, alice, "resp_1"); l != LineageUnknown {
+		t.Error("responses survived")
 	}
-	if now := f.resolve(alice, "s", 4); now.ConversationID == a.ConversationID || now.SessionID == a.SessionID {
+	if now := f.resolve(alice, "s", 4); now.ConversationID == a.ConversationID {
 		t.Error("IDs survived")
 	}
-	if f.resolve(alice, "s", 4, func(r *Request) { r.AccountID = 70 }) != other {
+	if f.resolve(alice, "s", 4, func(r *Request) { r.AccountID = 70 }).SessionID != other.SessionID {
 		t.Error("another account lost its conversation")
 	}
 }
@@ -275,19 +311,16 @@ func TestPurgeDoesNotWaitLongForValkey(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.RememberResponse(t.Context(), 7, alice, "resp_1", "conv", ttl)
-		s.RememberResponse(t.Context(), 8, alice, "resp_1", "conv", ttl)
-		scope := CookieScope{AccountID: 7, Host: "api.x.ai"}
-		if err := s.RecordCookies(t.Context(), scope, setCookie("a=1")); err != nil {
-			t.Fatal(err)
-		}
+		conv := newConversationID()
+		s.RememberResponse(t.Context(), 7, alice, "resp_1", conv, ttl)
+		s.RememberResponse(t.Context(), 8, alice, "resp_1", conv, ttl)
 		begin, purged := time.Now(), make(chan time.Time, 1)
 		go func() {
 			s.Purge(t.Context(), 7)
 			purged <- time.Now()
 		}()
 		synctest.Wait()
-		if _, l := s.LookupResponse(t.Context(), 7, alice, "resp_1"); l != LineageUnknown || s.CookieHeader(t.Context(), scope) != "" {
+		if _, l := s.LookupResponse(t.Context(), 7, alice, "resp_1"); l != LineageUnknown {
 			t.Error("the account is still in memory while Valkey hangs")
 		}
 		if _, l := s.LookupResponse(t.Context(), 8, alice, "resp_1"); l != LineageOwn {
@@ -302,42 +335,35 @@ func TestPurgeDoesNotWaitLongForValkey(t *testing.T) {
 func TestValkeyHoldsOnlySealedState(t *testing.T) {
 	f := newFixture(t)
 	a := f.resolve(alice, "s", 4)
-	scope := CookieScope{AccountID: 7, Host: "api.x.ai"}
-	if err := f.RecordCookies(t.Context(), scope, setCookie("sso=PLAINCOOKIE")); err != nil {
-		t.Fatal(err)
-	}
+	f.RememberResponse(t.Context(), 7, alice, "resp_1", a.ConversationID, ttl)
 	db := f.mr.DB(1)
-	var poolAt, cookieAt string
+	var poolAt, responseAt string
 	for _, key := range db.Keys() {
-		value, err := db.Get(key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(value, "PLAINCOOKIE") || strings.Contains(value, a.ConversationID) {
+		if value := mustGet(t, db, key); strings.Contains(value, a.ConversationID) {
 			t.Errorf("%s is readable: %s", key, value)
 		}
 		if strings.HasSuffix(key, poolKey(7)) {
 			poolAt = key
 		} else {
-			cookieAt = key
+			responseAt = key
 		}
 	}
 	f.reopen()
-	if got := f.CookieHeader(t.Context(), scope); got != "sso=PLAINCOOKIE" || f.resolve(alice, "s", 4) != a {
-		t.Errorf("after a restart: cookies %q", got)
+	if id, l := f.LookupResponse(t.Context(), 7, alice, "resp_1"); id != a.ConversationID || l != LineageOwn {
+		t.Errorf("after a restart: %q, %v", id, l)
 	}
 
 	// Damaged, plain and swapped values are skipped; the rest still loads.
-	sealed, _ := db.Get(cookieAt)
-	for _, bad := range []string{`{"sso":{"v":"x","exp":99999999999999}}`, sealed[:len(sealed)-3], "", mustGet(t, db, poolAt)} {
-		if err := db.Set(cookieAt, bad); err != nil {
+	sealed := mustGet(t, db, responseAt)
+	for _, bad := range []string{`{"owner":"x","conv":"y"}`, sealed[:len(sealed)-3], "", mustGet(t, db, poolAt)} {
+		if err := db.Set(responseAt, bad); err != nil {
 			t.Fatal(err)
 		}
 		f.reopen()
-		if got := f.CookieHeader(t.Context(), scope); got != "" {
-			t.Errorf("%q was read as %q", bad, got)
+		if id, l := f.LookupResponse(t.Context(), 7, alice, "resp_1"); l != LineageUnknown {
+			t.Errorf("%q was read as %q", bad, id)
 		}
-		if f.resolve(alice, "s", 4) != a {
+		if f.resolve(alice, "s", 4).SessionID != a.SessionID {
 			t.Error("a damaged entry took the others with it")
 		}
 	}

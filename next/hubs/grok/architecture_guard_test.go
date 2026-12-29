@@ -33,7 +33,7 @@ var allowedInternalDeps = map[string][]string{
 	"internal/config":     {"internal/grok", "internal/identity"},
 	"internal/clibin":     {"internal/identity"},
 	"internal/bridge":     {"internal/clibin", "internal/identity"},
-	"internal/store":      {"internal/identity", "internal/migrations"},
+	"internal/store":      {"internal/grok", "internal/identity", "internal/migrations"},
 	"internal/engine":     {"internal/grok", "internal/session", "internal/store"},
 	"internal/httpapi":    {"internal/engine", "internal/grok", "internal/identity", "internal/store", "internal/webui"},
 	// Test support: only _test.go files may import it (TestOutboundNetworkOnlyThroughTheBridge).
@@ -294,6 +294,8 @@ func maxBlockNesting(node ast.Node, cur int) int {
 		}
 	}
 	switch s := node.(type) {
+	case *ast.LabeledStmt:
+		return maxBlockNesting(s.Stmt, cur)
 	case *ast.BlockStmt:
 		checkList(s.List, cur)
 	case *ast.FuncLit:
@@ -356,4 +358,15 @@ func maxBlockNesting(node ast.Node, cur int) int {
 		checkExprs(cur, s)
 	}
 	return best
+}
+
+func TestNestingIsCountedBehindLabels(t *testing.T) {
+	const src = "package p\nfunc f() {\nouter:\n\tfor {\n\t\tfor {\n\t\t\tif true {\n\t\t\t\tif true {\n\t\t\t\t\tcontinue outer\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n"
+	file, err := parser.ParseFile(token.NewFileSet(), "f.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if depth := maxBlockNesting(file.Decls[0].(*ast.FuncDecl).Body, 0); depth != 4 {
+		t.Errorf("nesting = %d, want 4", depth)
+	}
 }

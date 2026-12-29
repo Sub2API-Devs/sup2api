@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -100,27 +101,26 @@ func (e *Engine) Forward(ctx context.Context, r ForwardRequest) (*Answer, error)
 	if err != nil {
 		return nil, err
 	}
-	target := e.baseURLOf(r.Account.ClientOverrides) + r.Path
-	body, err := grok.RewriteBody(r.Kind, r.Body, info.stream, e.cfg.Endpoints.IsCLIProxy(target))
-	if err != nil {
-		return nil, badRequest("", "The request body cannot be processed: "+err.Error()+" / 请求体无法处理")
-	}
-	var ids *grok.Session
-	if r.Kind.HasSession() {
-		if ids, err = e.sessionFor(ctx, r, info.model); err != nil {
+	target := e.baseURLOf(r.Account.ClientOverrides, r.Kind) + r.Path
+	// The caller's own body names its conversation, so this comes before the rewrite.
+	ids := &grok.Session{}
+	if r.Kind.HasSession() || r.Kind.IsMedia() {
+		if ids, err = e.sessionFor(ctx, r); err != nil {
 			return nil, err
 		}
 	}
-	contentType := ""
-	if r.Kind.Method() == http.MethodPost {
-		contentType = cmp.Or(r.Header.Get("Content-Type"), "application/json")
+	body, err := grok.RewriteBody(r.Kind, r.Body, grok.Rewrite{
+		Stream: info.stream, CLIProxy: e.cfg.Endpoints.IsCLIProxy(target), Model: info.model, ConversationID: ids.ConversationID,
+	})
+	if err != nil {
+		return nil, badRequest("", "The request body cannot be processed: "+err.Error()+" / 请求体无法处理")
 	}
 	resp, err := e.call(ctx, r.Account, func(token string) outbound {
 		return outbound{
 			account: r.Account, proxyURL: r.Account.ProxyURL, method: r.Kind.Method(), target: target, body: body,
 			headers: e.cfg.Endpoints.APIHeaders(grok.APICall{
-				Target: target, AccessToken: token, UserID: r.Account.UserID, Client: e.clientOf(r.Account.ClientOverrides),
-				Accept: r.Kind.Accept(info.stream), ContentType: contentType, Session: ids,
+				Kind: r.Kind, Target: target, AccessToken: token, UserID: r.Account.UserID, Email: r.Account.Email,
+				Client: e.clientOf(r.Account.ClientOverrides), Stream: info.stream, ContentType: contentTypeOf(r), Model: info.model, Session: ids,
 			}),
 		}
 	})
@@ -131,11 +131,27 @@ func (e *Engine) Forward(ctx context.Context, r ForwardRequest) (*Answer, error)
 	return e.answer(ctx, r, resp, ids, model)
 }
 
-func (e *Engine) sessionFor(ctx context.Context, r ForwardRequest, model string) (*grok.Session, error) {
-	settings := e.Settings()
+// contentTypeOf returns the content type to send. Only that of a form carries anything the upstream needs.
+func contentTypeOf(r ForwardRequest) string {
+	given := r.Header.Get("Content-Type")
+	media, _, _ := mime.ParseMediaType(given)
+	switch {
+	case r.Kind.Method() == http.MethodGet:
+		return ""
+	case strings.HasPrefix(media, "multipart/"):
+		return given
+	}
+	return "application/json"
+}
+
+func (e *Engine) sessionFor(ctx context.Context, r ForwardRequest) (*grok.Session, error) {
+	settings, body := e.Settings(), r.Body
+	if strings.HasPrefix(contentTypeOf(r), "multipart/") {
+		body = nil // files, not fields
+	}
 	req := session.Request{
-		AccountID: r.Account.ID, Caller: r.Caller, Seed: grok.ConversationSeed(r.Body, r.Header, r.SessionFingerprint),
-		Probe: r.Probe, PoolSize: settings.poolSize(), TTL: settings.sessionTTL(),
+		AccountID: r.Account.ID, Caller: r.Caller, Seed: grok.ConversationSeed(body, r.Header, r.SessionFingerprint),
+		PoolSize: settings.poolSize(), TTL: settings.sessionTTL(), NoTurn: !r.Kind.HasSession(),
 	}
 	if prev := strings.TrimSpace(gjson.GetBytes(r.Body, "previous_response_id").String()); prev != "" && r.Kind == grok.KindResponses {
 		conversation, lineage := e.sessions.LookupResponse(ctx, r.Account.ID, r.Caller, prev)
@@ -148,15 +164,17 @@ func (e *Engine) sessionFor(ctx context.Context, r ForwardRequest, model string)
 		}
 		req.ConversationID = conversation
 	}
-	// A call that was overtaken by a change of the account shares no ID with those after it.
-	ids, err := session.IDs{ConversationID: hubcore.NewUUIDv4(), SessionID: hubcore.NewUUIDv4()}, error(nil)
-	e.whileCurrent(r.Account, func() { ids, err = e.sessions.Resolve(ctx, req) })
+	// A health check is a conversation of its own, and so is a call that was overtaken by a change of the account.
+	ids, err := session.NewIDs(), error(nil)
+	if !r.Probe {
+		e.whileCurrent(r.Account, func() { ids, err = e.sessions.Resolve(ctx, req) })
+	}
 	if err != nil {
 		return nil, &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: hubcore.CodeUpstreamUnavailable,
 			Message: "The session store is unavailable / 会话存储不可用"}
 	}
-	return &grok.Session{ConversationID: ids.ConversationID, SessionID: ids.SessionID, AgentID: r.Account.AgentID,
-		RequestID: hubcore.NewUUIDv4(), Model: model}, nil
+	return &grok.Session{ConversationID: ids.ConversationID, SessionID: ids.SessionID, TurnIdx: ids.TurnIdx,
+		AgentID: r.Account.AgentID, RequestID: hubcore.NewUUIDv4()}, nil
 }
 
 // remember records whose response this is, and of which conversation.
@@ -204,9 +222,9 @@ func (e *Engine) answer(ctx context.Context, r ForwardRequest, resp *http.Respon
 		})
 	case r.Kind == grok.KindResponses:
 		defer resp.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONBody))
+		body, err := readWhole(resp.Body, maxJSONBody)
 		if err != nil {
-			return nil, e.failed(ctx, r, model, e.transportError(ctx, r.Account, err))
+			return nil, e.failed(ctx, r, model, e.unreadable(ctx, r.Account, err))
 		}
 		remember(gjson.GetBytes(body, "id").String())
 		done(nil, true)
@@ -222,6 +240,25 @@ func (e *Engine) answer(ctx context.Context, r ForwardRequest, resp *http.Respon
 		}}
 	}
 	return out, nil
+}
+
+var errTooLarge = errors.New("the answer is too large")
+
+// readWhole reads src to its end. More than limit bytes are an error: half a JSON object is of no use.
+func readWhole(src io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(src, limit+1))
+	if err == nil && int64(len(body)) > limit {
+		return nil, errTooLarge
+	}
+	return body, err
+}
+
+func (e *Engine) unreadable(ctx context.Context, acc *store.AccountRuntime, err error) error {
+	if !errors.Is(err, errTooLarge) {
+		return e.transportError(ctx, acc, err)
+	}
+	return &callError{effect: grok.EffectNote, detail: err.Error(), HubError: &hubcore.HubError{HTTPStatus: http.StatusBadGateway,
+		Type: hubcore.TypeUpstream, Code: hubcore.CodeUpstreamBadGateway, Message: "The answer of xAI is too large / xAI 的响应过大"}}
 }
 
 // plainBody passes an answer through and reports how it ended.

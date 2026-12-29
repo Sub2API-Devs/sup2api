@@ -225,7 +225,8 @@ export const DEFAULT_HUB_SETTINGS: Readonly<HubSettings> = {
   default_base_url: DEFAULT_BASE_URL,
   session_pool_size: 4,
   session_ttl_minutes: 240,
-  proactive_refresh_enabled: true
+  proactive_refresh_enabled: true,
+  request_compression_enabled: true
 }
 
 /**
@@ -236,12 +237,14 @@ function readConfigured(r: Raw, key: keyof ClientIdentity): string {
   return str(r[`configured_${key}`] ?? r[key])
 }
 
-type RawSettings = Raw & Pick<HubSettings, 'session_pool_size' | 'session_ttl_minutes' | 'proactive_refresh_enabled'>
+type RawSettings = Raw &
+  Pick<HubSettings, 'session_pool_size' | 'session_ttl_minutes' | 'proactive_refresh_enabled' | 'request_compression_enabled'>
 
 const isSettings = (r: Raw): r is RawSettings =>
   typeof r.session_pool_size === 'number' &&
   typeof r.session_ttl_minutes === 'number' &&
-  typeof r.proactive_refresh_enabled === 'boolean'
+  typeof r.proactive_refresh_enabled === 'boolean' &&
+  typeof r.request_compression_enabled === 'boolean'
 
 export function normalizeHubSettings(raw: unknown): LoadedHubSettings {
   const r = asRecord(raw)
@@ -255,7 +258,8 @@ export function normalizeHubSettings(raw: unknown): LoadedHubSettings {
       default_base_url: str(r.default_base_url) || DEFAULT_BASE_URL,
       session_pool_size: r.session_pool_size,
       session_ttl_minutes: r.session_ttl_minutes,
-      proactive_refresh_enabled: r.proactive_refresh_enabled
+      proactive_refresh_enabled: r.proactive_refresh_enabled,
+      request_compression_enabled: r.request_compression_enabled
     },
     fallback: {
       client_version: str(r.default_client_version) || BUILT_IN_IDENTITY.client_version,
@@ -278,7 +282,8 @@ export async function saveHubSettings(settings: HubSettings): Promise<LoadedHubS
     default_base_url: settings.default_base_url.trim(),
     session_pool_size: settings.session_pool_size,
     session_ttl_minutes: settings.session_ttl_minutes,
-    proactive_refresh_enabled: settings.proactive_refresh_enabled
+    proactive_refresh_enabled: settings.proactive_refresh_enabled,
+    request_compression_enabled: settings.request_compression_enabled
   }
   const saved = await apiRequest<unknown>('/api/v1/settings', { method: 'PUT', body })
   return isSettings(asRecord(saved)) ? normalizeHubSettings(saved) : fetchHubSettings()

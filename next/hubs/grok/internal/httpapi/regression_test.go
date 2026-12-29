@@ -6,13 +6,13 @@ import (
 	"time"
 )
 
-func TestUpstreamCookiesAreEncryptedInValkey(t *testing.T) {
+func TestSessionsAreEncryptedAndCookiesDropped(t *testing.T) {
 	e := newEnv(t)
 	acc := e.importAccount(nil)
 	e.xai.on("/v1/models", answer(200, `{}`, "Set-Cookie", "sso=PLAINCOOKIE; Path=/; Max-Age=600"))
 	e.want(e.do("GET", "/v1/models", acc.key, ""), 200)
 	e.want(e.do("POST", "/v1/responses", acc.key, responsesBody), 200)
-	if got := e.xai.last(t, "/v1/responses").Header.Get("Cookie"); got != "sso=PLAINCOOKIE" {
+	if got := e.xai.last(t, "/v1/responses").Header.Get("Cookie"); got != "" {
 		t.Errorf("cookie sent = %q", got)
 	}
 	sessions := 0
@@ -22,9 +22,6 @@ func TestUpstreamCookiesAreEncryptedInValkey(t *testing.T) {
 		if err != nil {
 			continue // not a string
 		}
-		if strings.Contains(value, "PLAINCOOKIE") {
-			t.Errorf("%s holds the cookie in plain text", key)
-		}
 		if strings.Contains(key, ":kv:session:") {
 			sessions++
 			if !strings.HasPrefix(value, "enc:v1:") {
@@ -32,8 +29,8 @@ func TestUpstreamCookiesAreEncryptedInValkey(t *testing.T) {
 			}
 		}
 	}
-	if sessions < 3 {
-		t.Errorf("%d session entries, want the slots, the response and the cookies", sessions)
+	if sessions != 2 {
+		t.Errorf("%d session entries, want the slots and the response", sessions)
 	}
 	if strings.Contains(e.mr.Dump(), "PLAINCOOKIE") {
 		t.Error("the cookie is in Valkey")

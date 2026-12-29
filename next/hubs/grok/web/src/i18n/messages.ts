@@ -111,7 +111,7 @@ const zh = {
     followGlobalHint: '使用全局设置中的客户端身份，授权、请求转发、测活与额度查询保持一致。',
     followGlobalDetail: '使用全局默认客户端身份',
     randomBtn: '随机生成',
-    agentIdInvalid: '必须是合法的 UUID v4，例如 550e8400-e29b-41d4-a716-446655440000',
+    agentIdInvalid: '必须是合法的 UUID，例如 550e8400-e29b-41d4-a716-446655440000',
     baseUrlInvalid: '只能使用官方入口，请从下拉列表中选择'
   },
   accountEdit: {
@@ -140,7 +140,7 @@ const zh = {
     tabImport: '导入令牌',
     oauthIntro: '生成授权链接，在浏览器登录 xAI 账号并同意授权，然后粘贴回调网址完成授权。',
     redirectLabel: '回调地址（可选）',
-    redirectPlaceholder: '回调地址（可选），默认 {uri}',
+    redirectPlaceholder: '回调地址（可选），默认使用本机随机端口',
     oauthStartBtn: '生成授权链接',
     oauthRestartBtn: '重新生成授权链接',
     oauthLinkLabel: '授权链接',
@@ -194,6 +194,8 @@ const zh = {
     poolSizeHint: '每个账号同时保持的会话数量，范围 0 ~ 64，默认 4；0 表示不使用会话池。',
     ttlLabel: '会话空闲有效期（分钟）',
     ttlHint: '会话空闲超过该时间后更换为新会话，范围 5 ~ 1440，默认 240。',
+    compressionLabel: '压缩对话请求',
+    compressionHint: '开启（默认）后，对话请求体压缩后发往 xAI，节省流量；图片、视频与语音请求始终不压缩。',
     refreshLabel: '后台自动预刷新令牌',
     refreshHint: '开启（默认）后，令牌到期前在后台自动续期；关闭后只在请求需要时续期。'
   },
@@ -343,7 +345,7 @@ const en: typeof zh = {
     followGlobalHint: 'Uses the client identity of the global settings for authorization, forwarding, tests and quota queries.',
     followGlobalDetail: 'Uses the global default client identity',
     randomBtn: 'Random',
-    agentIdInvalid: 'Must be a valid UUID v4, e.g. 550e8400-e29b-41d4-a716-446655440000',
+    agentIdInvalid: 'Must be a valid UUID, e.g. 550e8400-e29b-41d4-a716-446655440000',
     baseUrlInvalid: 'Only official base URLs are allowed; pick one from the list'
   },
   accountEdit: {
@@ -372,7 +374,7 @@ const en: typeof zh = {
     tabImport: 'Import Tokens',
     oauthIntro: 'Create an authorization link, sign in to xAI in the browser and approve, then paste the callback URL.',
     redirectLabel: 'Redirect URI (optional)',
-    redirectPlaceholder: 'Redirect URI (optional), default {uri}',
+    redirectPlaceholder: 'Redirect URI (optional), default: a random local port',
     oauthStartBtn: 'Create Authorization Link',
     oauthRestartBtn: 'Create a New Link',
     oauthLinkLabel: 'authorization link',
@@ -426,6 +428,8 @@ const en: typeof zh = {
     poolSizeHint: 'Sessions one account keeps at a time, 0 ~ 64, default 4; 0 turns the session pool off.',
     ttlLabel: 'Session Idle Lifetime (minutes)',
     ttlHint: 'A session idle for longer is replaced by a new one, 5 ~ 1440, default 240.',
+    compressionLabel: 'Compress Chat Requests',
+    compressionHint: 'On (default): the bodies of chat requests go to xAI compressed, which saves traffic. Images, videos and speech are never compressed.',
     refreshLabel: 'Renew Tokens in the Background',
     refreshHint: 'On (default): tokens are renewed before they expire. Off: they are renewed only when a request needs it.'
   },

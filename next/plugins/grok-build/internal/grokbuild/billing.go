@@ -46,7 +46,8 @@ func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPReque
 }
 
 // billingSummary is a usage answer as the billing tab shows it: what xAI's own
-// objects say, and for the rest what the hub read of them.
+// objects say, and for the rest what the hub read of them. The period is the one
+// of the credits, never the calendar month of the monthly bill.
 func billingSummary(usage gjson.Result) map[string]any {
 	out := map[string]any{}
 	credits, monthly := xaiConfig(usage.Get("config")), xaiConfig(usage.Get("billing"))
@@ -64,7 +65,6 @@ func billingSummary(usage gjson.Result) map[string]any {
 	setMoney(out, monthly, map[string]string{
 		"monthly_limit_cents": "monthlyLimit", "used_cents": "used", "prepaid_balance_cents": "prepaidBalance",
 	})
-	setText(out, monthly, map[string]string{"period_start": "billingPeriodStart", "period_end": "billingPeriodEnd"})
 	setMoney(out, usage, map[string]string{"usage_percent": "usage_percent", "monthly_limit_cents": "monthly_limit_cents", "used_cents": "used_cents"})
 	setMoney(out, usage, map[string]string{"used_cents": "monthly_used_cents"})
 	setText(out, usage, map[string]string{"plan": "plan", "period_type": "period_type", "period_start": "period_start", "period_end": "period_end"})

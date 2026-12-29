@@ -6,7 +6,7 @@ import { HubApiError } from '@subhub/web-kit'
 import { pollDeviceOAuth, startDeviceOAuth } from '@/api/hub'
 import type { AuthCommonFields, AuthCompleteResult, DeviceStartResponse } from '@/api/types'
 import { copyToClipboard, describeError, localizeBilingualMessage, t } from '@/kit'
-import { formatSecondsClock, openExternal } from '@/utils/format'
+import { formatSecondsClock, isHttpsUrl, openExternal } from '@/utils/format'
 
 const MAX_FAILURES = 4
 const MIN_INTERVAL_SEC = 2
@@ -148,7 +148,13 @@ async function handleStart() {
           <el-button :icon="CopyDocument" @click="copyToClipboard(device.user_code, t('authDialog.deviceCodeLabel'))">
             {{ t('authDialog.deviceCopyBtn') }}
           </el-button>
-          <el-button type="primary" :icon="TopRight" @click="openExternal(device.verification_url)">
+          <el-button
+            type="primary"
+            :icon="TopRight"
+            :disabled="!isHttpsUrl(device.verification_url)"
+            data-testid="device-open"
+            @click="openExternal(device.verification_url)"
+          >
             {{ t('authDialog.deviceOpenBtn') }}
           </el-button>
         </div>

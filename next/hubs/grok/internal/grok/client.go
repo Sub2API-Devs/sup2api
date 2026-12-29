@@ -21,11 +21,14 @@ const (
 
 	ClientID         = "b1a00492-073a-47ea-816f-4c329264a828"
 	Referrer         = "grok-build"
-	RedirectURI      = "http://127.0.0.1:56121/callback"
 	Scope            = "openid profile email offline_access grok-cli:access api:access conversations:read conversations:write workspaces:read workspaces:write"
 	TeamScope        = "profile offline_access grok-cli:access api:access team:read conversations:read conversations:write workspaces:read workspaces:write"
 	DefaultTestModel = "grok-4.6"
 	CLIProxyHost     = "cli-chat-proxy.grok.com"
+	OfficialAPIBase  = "https://api.x.ai/v1"
+
+	// The media tools of the official client name themselves, not the shell.
+	mediaUserAgent = "xai-grok-build/"
 
 	tokenAuth     = "xai-grok-cli"
 	authResponse  = "authenticate-response"
@@ -34,9 +37,9 @@ const (
 
 	browserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-	jsonType    = "application/json"
 	formType    = "application/x-www-form-urlencoded"
 	eventStream = "text/event-stream"
+	anyType     = "*/*"
 )
 
 // How an account was authorized. The plugin uses the same names.
@@ -55,17 +58,35 @@ func ValidAuthType(t string) bool {
 // apiHosts are the hosts an account's base URL may name, all under /v1.
 var apiHosts = []string{CLIProxyHost, "api.x.ai", "us-east-1.api.x.ai", "us-west-2.api.x.ai", "eu-west-1.api.x.ai"}
 
-// Endpoints are the upstream roots. CLIBase ends in /v1.
+// Endpoints are the upstream roots. CLIBase and APIBase end in /v1.
 type Endpoints struct {
 	Auth         string
 	Accounts     string
 	CLIBase      string
-	AllowPrivate bool // accept any base URL, for tests and private mirrors
+	APIBase      string // serves images, videos and speech when the account uses the CLI's own backend
+	AllowPrivate bool   // accept any base URL, for tests and private mirrors
 }
 
 // OfficialEndpoints returns the endpoints of xAI.
 func OfficialEndpoints() Endpoints {
-	return Endpoints{Auth: "https://auth.x.ai", Accounts: "https://accounts.x.ai", CLIBase: "https://" + CLIProxyHost + "/v1"}
+	return Endpoints{Auth: "https://auth.x.ai", Accounts: "https://accounts.x.ai", CLIBase: "https://" + CLIProxyHost + "/v1", APIBase: OfficialAPIBase}
+}
+
+// TargetBaseURL returns the API root for a call of kind k by an account whose configured base URL is accBaseURL, or "".
+// The official client never sends media to its chat backend. A replaced CLIBase (a mirror, a test server) gets
+// everything, unless APIBase was replaced too.
+func (e Endpoints) TargetBaseURL(accBaseURL string, k Kind) string {
+	usesCLIProxy := accBaseURL == "" || isCLIProxyHost(accBaseURL)
+	ownAPI := e.APIBase != "" && e.APIBase != OfficialAPIBase
+	if k.IsMedia() && usesCLIProxy && (ownAPI || isCLIProxyHost(e.CLIBase)) {
+		return cmp.Or(e.APIBase, OfficialAPIBase)
+	}
+	return cmp.Or(accBaseURL, e.CLIBase)
+}
+
+func isCLIProxyHost(target string) bool {
+	u, err := url.Parse(target)
+	return err == nil && strings.EqualFold(u.Hostname(), CLIProxyHost)
 }
 
 // ErrBaseURL explains which base URLs are accepted.
@@ -98,25 +119,7 @@ func (e Endpoints) IsCLIProxy(target string) bool {
 	if target == e.CLIBase || strings.HasPrefix(target, e.CLIBase+"/") {
 		return true
 	}
-	u, err := url.Parse(target)
-	return err == nil && strings.EqualFold(u.Hostname(), CLIProxyHost)
-}
-
-// KeepsCookies reports whether cookies set by target are worth keeping: xAI's own hosts over TLS, and whatever hosts
-// the operator configured instead.
-func (e Endpoints) KeepsCookies(u *url.URL) bool {
-	host := strings.ToLower(u.Hostname())
-	for _, domain := range []string{"grok.com", "x.ai"} {
-		if u.Scheme == "https" && (host == domain || strings.HasSuffix(host, "."+domain)) {
-			return true
-		}
-	}
-	for _, base := range []string{e.Auth, e.CLIBase} {
-		if b, err := url.Parse(base); err == nil && b.Host == u.Host && b.Scheme == u.Scheme {
-			return true
-		}
-	}
-	return false
+	return isCLIProxyHost(target)
 }
 
 // ClientIdentity is what the client says about itself.
@@ -144,11 +147,12 @@ func (c ClientIdentity) Resolve(settings ClientIdentity) ClientIdentity {
 }
 
 func userAgent(identifier, version string) string {
-	shell := DefaultClientIdentifier + "/" + version + " " + clientPlatform
-	if identifier == DefaultClientIdentifier {
-		return shell
+	own := identifier + "/" + version + " "
+	if identifier != DefaultClientIdentifier {
+		// Another front end names itself first; the shell behind it is still the official build.
+		own += DefaultClientIdentifier + "/" + DefaultClientVersion + " "
 	}
-	return identifier + "/" + version + " " + shell
+	return own + clientPlatform
 }
 
 // Valid reports whether every field may be sent as a header.

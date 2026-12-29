@@ -1,6 +1,8 @@
+mod account_scope;
 mod auth;
 mod billing;
-mod cookies;
+#[cfg(test)]
+mod client_hello_tests;
 mod env_info;
 mod header_order;
 mod http_client;
@@ -10,7 +12,6 @@ mod server;
 mod session_pool;
 mod tls;
 mod wire;
-mod zstd_frame;
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -27,7 +28,6 @@ use crate::auth::{
     LoginOptions, StoredAccount, DEFAULT_CALLBACK_PORT, DEFAULT_ISSUER, GROK_CLIENT_ID,
 };
 use crate::billing::fetch_billing;
-use crate::cookies::GrokCookieStore;
 use crate::env_info::{
     build_host_user_agent, detect_arch, detect_os, DEFAULT_CLIENT_IDENTIFIER, GROK_CLI_VERSION,
 };
@@ -220,7 +220,7 @@ impl CommonAccountFlags {
                 (load_account_from_file(&read_path)?, Some(write_path))
             }
         };
-        let pool = Arc::new(GrokHttpPool::new(Arc::new(GrokCookieStore::new())));
+        let pool = Arc::new(GrokHttpPool::new());
         let session = Arc::new(AuthSession::new(
             acc,
             file_path.clone(),
@@ -268,7 +268,7 @@ async fn run_login_cmd(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let pool = Arc::new(GrokHttpPool::new(Arc::new(GrokCookieStore::new())));
+    let pool = Arc::new(GrokHttpPool::new());
     let mut acc = if let Some(key) = api_key {
         let mut a = StoredAccount {
             auth_mode: "api_key".to_string(),
@@ -583,7 +583,7 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
         i += 1;
     }
     let url = url.ok_or("URL is required")?;
-    let pool = GrokHttpPool::new(Arc::new(GrokCookieStore::new()));
+    let pool = GrokHttpPool::new();
     let spec = HttpRequestSpec {
         method,
         url,

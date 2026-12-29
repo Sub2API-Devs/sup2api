@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/andybalholm/brotli"
 	"github.com/tidwall/gjson"
 )
 
@@ -38,6 +41,18 @@ func TestForwardLooksLikeTheOfficialClient(t *testing.T) {
 		if strings.HasPrefix(name, "X-Forwarded") || strings.HasPrefix(name, "X-Hop") || strings.HasPrefix(name, "X-Grok-Hub") {
 			t.Errorf("%s reached xAI", name)
 		}
+	}
+	conv := got.Header.Get("X-Grok-Conv-Id")
+	if len(conv) != 36 || conv[14] != '7' || got.Header.Get("X-Grok-Session-Id") != conv || got.Header.Get("X-Grok-Turn-Idx") != "1" ||
+		gjson.GetBytes(got.Body, "prompt_cache_key").String() != conv {
+		t.Errorf("conversation: %v %s", got.Header, got.Body)
+	}
+	if got.Header.Get("X-Grok-Agent-Id")[14] != '5' {
+		t.Errorf("agent = %s", got.Header.Get("X-Grok-Agent-Id"))
+	}
+	e.want(e.do("POST", "/v1/responses", acc.key, responsesBody), 200)
+	if again := e.xai.last(t, "/v1/responses").Header; again.Get("X-Grok-Conv-Id") != conv || again.Get("X-Grok-Turn-Idx") != "2" {
+		t.Errorf("second turn: %v", again)
 	}
 	if gjson.GetBytes(got.Body, "store").Raw != "false" || gjson.GetBytes(got.Body, "include.0").String() != "reasoning.encrypted_content" {
 		t.Errorf("body = %s", got.Body)
@@ -66,14 +81,10 @@ func TestDataplaneAuthentication(t *testing.T) {
 	if r.get("data.0.id").String() != "grok-4.6" || r.Header.Get("Set-Cookie") != "" {
 		t.Errorf("models = %v %s", r.Header, r.Body)
 	}
-	// xAI's cookie stays with the account.
-	e.want(e.do("GET", "/v1/models", acc.key, ""), 200)
-	if got := e.xai.last(t, "/v1/models").Header.Get("Cookie"); got != "cf=1" {
-		t.Errorf("cookie = %q", got)
-	}
-	e.want(e.do("GET", "/v1/models", other.key, ""), 200)
-	if got := e.xai.last(t, "/v1/models").Header.Get("Cookie"); got != "" {
-		t.Errorf("another account sends cookie %q", got)
+	// The official client has no cookie jar.
+	e.want(e.do("GET", "/v1/models", acc.key, "", "Cookie", "mine=1"), 200)
+	if got := e.xai.last(t, "/v1/models").Header.Values("Cookie"); got != nil {
+		t.Errorf("cookies = %q", got)
 	}
 }
 
@@ -108,6 +119,9 @@ func TestMediaPassesThrough(t *testing.T) {
 	for _, path := range []string{"/v1/images/generations", "/v1/images/edits"} {
 		e.xai.on(path, answer(200, `{"data":[]}`))
 		e.want(e.do("POST", path, acc.key, `{"model":"grok-imagine"}`), 200)
+		if h := e.xai.last(t, path).Header; h.Get("User-Agent") != "xai-grok-build/1.0.45" || h.Get("X-Grok-Session-Id") == "" || h.Get("X-Grok-Turn-Idx") != "" {
+			t.Errorf("%s: %v", path, h)
+		}
 	}
 }
 
@@ -250,6 +264,11 @@ func TestAccountTest(t *testing.T) {
 	}
 	if r.get("data.protocol").String() != "responses" {
 		t.Errorf("default protocol = %s", r.Body)
+	}
+	conv := e.xai.last(t, "/v1/responses").Header.Get("X-Grok-Conv-Id")
+	e.want(e.do("POST", path, e.admin, ``), 200)
+	if again := e.xai.last(t, "/v1/responses").Header.Get("X-Grok-Conv-Id"); conv == "" || again == conv {
+		t.Errorf("two tests share the conversation %q", conv)
 	}
 	e.xai.on("/v1/chat/completions", sse(`{"model":"grok-4.6-x","choices":[{"delta":{"content":"po"}}]}`, `{"choices":[{"delta":{"content":"ng"}}]}`,
 		`{"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}`, `[DONE]`))
@@ -420,9 +439,77 @@ func TestAnotherProxyIsAnotherClient(t *testing.T) {
 	if c, s := ids(); c != conv || s != session {
 		t.Error("a new name reset the sessions")
 	}
+	for _, change := range []string{`{"client_version":"1.0.50"}`, `{"client_identifier":"grok-tui"}`, `{"user_agent":"x/1"}`, `{"base_url":"` + e.xai.URL + `/v1"}`} {
+		e.want(e.do("PATCH", path, e.admin, change), 200)
+		c, s := ids()
+		if c == conv || s == session {
+			t.Errorf("%s kept the sessions", change)
+		}
+		conv, session = c, s
+	}
 	e.want(e.do("PATCH", path, e.admin, `{"proxy_url":"http://127.0.0.1:9"}`), 200)
 	e.want(e.do("PATCH", path, e.admin, `{"clear_proxy":true}`), 200)
 	if c, s := ids(); c == conv || s == session {
 		t.Error("the sessions of the old exit are still in use")
+	}
+}
+
+// The weekly billing answer is the one with the window the account waits for: a round without it must not replace that
+// window with the calendar month.
+func TestTheQuotaWindowOutlivesAFailedBillingQuery(t *testing.T) {
+	e := newEnv(t)
+	weekly := time.Now().Add(3 * 24 * time.Hour).UTC()
+	month := `{"config":{"monthlyLimit":{"val":15000},"used":{"val":1200},"billingPeriodEnd":"` + time.Now().Add(22*24*time.Hour).UTC().Format(time.RFC3339) + `"}}`
+	var weeklyDown atomic.Bool
+	e.xai.on("/v1/billing", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("format") != "credits":
+			answer(200, month)(w, r)
+		case weeklyDown.Load():
+			answer(503, `{}`)(w, r)
+		default:
+			answer(200, `{"config":{"currentPeriod":{"type":"PERIOD_TYPE_WEEKLY","end":"`+weekly.Format(time.RFC3339)+`"},"creditUsagePercent":50}}`)(w, r)
+		}
+	})
+	acc := e.importAccount(nil)
+	weeklyDown.Store(true)
+	e.want(e.do("GET", "/api/v1/account/usage", acc.key, ""), 200)
+	for _, refusal := range []http.HandlerFunc{answer(402, `{"error":"pay"}`), answer(429, `{"code":"personal-team-blocked:spending-limit","error":"limit"}`)} {
+		e.xai.on("/v1/responses", refusal)
+		r := e.wantError(e.do("POST", "/v1/responses", acc.key, responsesBody), 429, "account_quota_exhausted")
+		seconds, _ := strconv.Atoi(r.Header.Get("Retry-After"))
+		if left := time.Until(weekly).Seconds(); float64(seconds) < left-60 || float64(seconds) > left+60 {
+			t.Errorf("Retry-After = %d s, want about %.0f", seconds, left)
+		}
+	}
+}
+
+func TestBrotliStream(t *testing.T) {
+	e := newEnv(t)
+	acc := e.importAccount(nil)
+	const events = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\"}}\n\n"
+	var buf bytes.Buffer
+	z := brotli.NewWriter(&buf)
+	_, _ = io.WriteString(z, events)
+	_ = z.Close()
+	e.xai.on("/v1/responses", answer(200, buf.String(), "Content-Type", "text/event-stream", "Content-Encoding", "br"))
+	if r := e.want(e.do("POST", "/v1/responses", acc.key, responsesBody), 200); string(r.Body) != events || r.Header.Get("Content-Encoding") != "" {
+		t.Errorf("answer = %v %q", r.Header, r.Body)
+	}
+}
+
+// The first billing query of a login asks for both answers at once.
+func TestTheFirstBillingQueryIsConcurrent(t *testing.T) {
+	e := newEnv(t)
+	var both sync.WaitGroup
+	both.Add(2)
+	e.xai.on("/v1/billing", func(w http.ResponseWriter, r *http.Request) {
+		both.Done()
+		both.Wait()
+		answer(200, `{"config":{"creditUsagePercent":5}}`)(w, r)
+	})
+	acc := e.importAccount(nil)
+	if r := e.want(e.do("GET", fmt.Sprintf("/api/v1/accounts/%d", acc.id), e.admin, ""), 200); r.get("data.quota_used_percent").String() != "5" {
+		t.Errorf("account = %s", r.Body)
 	}
 }

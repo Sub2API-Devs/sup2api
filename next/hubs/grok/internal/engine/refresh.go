@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 
@@ -84,7 +84,7 @@ func (e *Engine) refreshToken(ctx context.Context, in hubcore.RefreshInput) (hub
 	fail := func(kind hubcore.RefreshErrorKind, status int, msg string) (hubcore.RefreshOutput, error) {
 		return hubcore.RefreshOutput{}, &hubcore.RefreshError{Kind: kind, AccountID: acc.ID, StatusCode: status, Message: e.redact(acc, msg)}
 	}
-	status, body, err := e.postForm(ctx, acc, acc.ProxyURL, "/oauth2/token", grok.TokenHeaders(e.clientOf(acc.ClientOverrides)),
+	status, body, err := e.postForm(ctx, acc, acc.ProxyURL, "/oauth2/token", grok.RefreshHeaders(e.clientOf(acc.ClientOverrides)),
 		grok.RefreshForm(in.RefreshToken, acc.PrincipalType, acc.PrincipalID))
 	if err != nil {
 		return fail(hubcore.RefreshTransient, 0, "cannot reach the xAI token endpoint / 无法连接 xAI 令牌端点: "+err.Error())
@@ -119,7 +119,7 @@ func (e *Engine) stillHas(ctx context.Context, accountID int64, refreshToken str
 }
 
 // postForm sends a form to the authorization server. acc may be nil.
-func (e *Engine) postForm(ctx context.Context, acc *store.AccountRuntime, proxyURL, path string, headers grok.Headers, form url.Values) (int, []byte, error) {
+func (e *Engine) postForm(ctx context.Context, acc *store.AccountRuntime, proxyURL, path string, headers grok.Headers, form grok.Form) (int, []byte, error) {
 	resp, err := e.send(ctx, outbound{account: acc, proxyURL: proxyURL, method: http.MethodPost,
 		target: e.cfg.Endpoints.Auth + path, headers: headers, body: []byte(form.Encode())})
 	if err != nil {
@@ -135,7 +135,7 @@ func (e *Engine) refreshExpiring(ctx context.Context) {
 	if !e.Settings().proactiveRefresh() {
 		return
 	}
-	ids, err := e.cfg.Store.ListRefreshCandidates(ctx, e.cfg.Now().Add(proactiveWindow))
+	ids, err := e.cfg.Store.ListRefreshCandidates(ctx, e.cfg.Now().Add(proactiveWindow+proactiveJitter))
 	if err != nil {
 		e.log.Warn("grok-hub: list expiring accounts", "error", err.Error())
 		return
@@ -158,7 +158,7 @@ func (e *Engine) refreshExpiring(ctx context.Context) {
 
 func (e *Engine) refreshOne(ctx context.Context, id int64) {
 	acc, err := e.cfg.Store.GetAccountRuntime(ctx, id)
-	if err != nil || acc.Tokens.RefreshToken == "" || !e.tokens.NeedsRefresh(id, tokenState(acc.Tokens), proactiveWindow) {
+	if err != nil || acc.Tokens.RefreshToken == "" || !e.tokens.NeedsRefresh(id, tokenState(acc.Tokens), proactiveWindow+rand.N(proactiveJitter)) {
 		return
 	}
 	if _, err := e.tokens.Refresh(ctx, id, hubcore.RefreshProactive); err != nil {

@@ -12154,7 +12154,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 ## 180. 独立单二进制服务 `grok-hub` 与 `grok_build` 0.4.0 薄插件解耦（2026-12-29；未发布；`grok_build` 0.4.0 + `grok-hub`；无核心与插件数据库迁移，`grok-hub` 独立 schema `grok_hub` 迁移 `0001_init.sql`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.31 <0.4.0"`）
 
-`grok_build` 0.3.x 在每个节点运行一份 `sub2api-grok-cli`，会话槽位、Cookie 和连接池都在节点内存里：N 个节点就是同一账号的 N 个客户端，插件重启后全部换新。0.4.0 把这些连同授权、续期和错误判断移到单实例服务 `grok-hub`，插件只保留协议声明、界面和对核心的裁决。底座、签名和错误契约沿用 §179，本节只写 Grok 自己的约定。部署与使用见 [PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)。
+`grok_build` 0.3.x 在每个节点运行一份 `sub2api-grok-cli`，会话槽位、Cookie 和连接池都在节点内存里：N 个节点就是同一账号的 N 个客户端，插件重启后全部换新。0.4.0 把会话、连接池连同授权、续期和错误判断移到单实例服务 `grok-hub`（Cookie 不再保存，§180.4），插件只保留协议声明、界面和对核心的裁决。底座、签名和错误契约沿用 §179，本节只写 Grok 自己的约定。部署与使用见 [PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)。
 
 ### 180.1 身份常量
 
@@ -12184,32 +12184,51 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 ### 180.3 客户端身份、请求头与压缩
 
-- **身份固定**：默认 `User-Agent` 为 `grok-shell/1.0.45 (linux; x86_64)`，与 `grok-hub` 实际运行的系统无关。版本号、标识和 User-Agent 可以在 Hub 设置里改，也可以按账号覆盖。每个账号有唯一的 `agent_id`（UUID v4，唯一索引 `idx_accounts_agent_id`），未填时由 Hub 生成。
-- **请求头顺序固定**：`grok-hub` 按官方顺序生成请求头，`sub2api-grok-cli` 的 `header_order.rs` 发送前再按同一张表排序，并去掉 `x-sub2api-*` 内部头和其他客户端 SDK、代理、链路追踪的头。Web SSO 的浏览器步骤用另一张表，不带 `x-grok-*`。
-- **压缩**：发往 `cli-chat-proxy.grok.com`、不小于 64 KiB 的 JSON POST 由 `sub2api-grok-cli` 用 Zstandard level 3 压缩，窗口上限 2 MiB。未自带 `accept-encoding` 的请求（浏览器步骤除外）发 `zstd, gzip`；响应的 zstd、gzip、deflate 由 `grok-hub` 解码后再转给调用方。
+- **身份固定**：默认 `User-Agent` 为 `grok-shell/1.0.45 (linux; x86_64)`，与 `grok-hub` 实际运行的系统无关。版本号、标识和 User-Agent 可以在 Hub 设置里改，也可以按账号覆盖。标识不是 `grok-shell` 时，User-Agent 为 `<标识>/<版本> grok-shell/1.0.45 (linux; x86_64)`，后段固定为官方版本。每个账号有唯一的 `agent_id`（唯一索引 `idx_accounts_agent_id`），未填时由 Hub 按官方算法生成 UUID v5；填写和导入接受任意版本的标准 UUID（存量的 v4 保持不变），统一存为小写。
+- **请求头的内容和顺序由 `grok-hub` 决定**（`internal/grok/headers.go`）。`sub2api-grok-cli` 在桥接模式下原样保留 `HeaderPairs` 的顺序，只去掉 `x-sub2api-*` 内部头，并在末尾追加 `content-encoding`（压缩时）和 `accept-encoding: gzip, br, deflate`。各类请求的头依次为（方括号内的只在有值或满足条件时发送）：
+
+  | 请求 | 请求头 |
+  |---|---|
+  | `/responses`、`/chat/completions` | `content-type`、`user-agent`、[`x-xai-token-auth`、`x-authenticateresponse`：目标为 CLI 后端时]、`x-grok-client-mode`、`x-grok-client-version`、[`x-grok-user-id`]、`x-grok-conv-group-id`、`x-grok-client-identifier`、`authorization`、`x-grok-conv-id`、`x-grok-req-id`、[`x-grok-model-override`]、`x-grok-session-id`、`x-grok-agent-id`、`x-grok-turn-idx`、`accept`、[流式 `/responses`：`x-grok-doom-loop-check: 1024`、`x-grok-exact-repetition-check: 64`] |
+  | 账单、模型列表 | `authorization`、[`x-xai-token-auth`]、[`x-userid`]、`x-grok-client-version`、`x-grok-client-mode`、[模型列表：`x-email`]、`accept`、`user-agent` |
+  | 图片、语音 | `content-type`、`authorization`、`x-grok-session-id`、`accept`、`user-agent: xai-grok-build/<版本>`、`x-grok-client-version`、`x-grok-client-identifier`、[目标为 `cli-chat-proxy.grok.com` 时：`x-xai-token-auth`、`x-authenticateresponse`、`x-grok-client-mode`] |
+  | 视频（`POST /videos/*`） | `authorization`、`x-grok-session-id`、`content-type`、`accept`，从 `user-agent` 起同上 |
+  | 视频状态（`GET /videos/{id}`） | `authorization`、`x-grok-session-id`、`accept`、`content-type: application/json`，从 `user-agent` 起同上 |
+  | 续期 | `content-type`、`accept`、`user-agent` |
+  | 授权码换令牌 | `x-grok-client-version`、`content-type`、`accept`、`user-agent` |
+  | 设备码申请与轮询 | `x-grok-client-version`、`x-grok-client-surface: cli`、`content-type`、`accept`、`user-agent` |
+
+  `accept` 在流式请求为 `text/event-stream`，语音合成为 `application/json, audio/*`，其余为 `*/*`。`x-grok-conv-group-id` 由 `x-grok-conv-id` 派生：UUID v5，命名空间 `NAMESPACE_OID`，输入 `xai:grok-build:conversation-group:<conv-id>`。带请求体时 `content-type` 统一为 `application/json`，只有 `multipart/*` 保留原值。Web SSO 只有打开网页和批准两步使用浏览器请求头与 Cookie，中间申请设备码用上表的设备码请求头，不带浏览器标识和 Cookie。
+- **授权参数**：授权地址和表单字段按官方顺序拼接，不按字母排序；`state` 与 `nonce` 为 UUID v7。没有指定 `redirect_uri` 时，每次随机选 49152–65535 的端口，生成 `http://127.0.0.1:<端口>/callback`。
+- **请求体**：`/responses` 缺 `store` 时补 `false`；`prompt_cache_key` 一律改为本次的 `x-grok-conv-id`；`include` 总含 `reasoning.encrypted_content`，`grok-4.6*` 另加 `no_inline_citations`。目标为 CLI 后端时，去掉 `user`、`service_tier`、`metadata`、`safety_identifier`、`prompt_cache_retention`、`prompt_cache_options`、`moderation`，`/chat/completions` 还去掉 `prompt_cache_key`。流式 `/chat/completions` 补 `stream_options.include_usage: true`。
+- **压缩**：只压缩 `/responses` 和 `/chat/completions` 中不小于 64 KiB 的 JSON POST，由 `sub2api-grok-cli` 用 Zstandard level 3 压缩；图片、视频、语音和授权请求从不压缩。Hub 设置 `request_compression_enabled`（默认 `true`）可以立即关闭，只在 `grok-hub` 管理台和 `/api/v1/settings` 提供，插件设置页不显示。响应的 `gzip`、`br`、`deflate`（以及 `zstd`）由 `grok-hub` 边收边解码后转给调用方。
+- **媒体与语音的上游**：账号使用默认的 CLI 后端时，图片、视频和语音请求发往 `https://api.x.ai/v1`；账号填了 `api.x.ai` 或其区域端点时用账号的地址。`GROK_HUB_CLI_BASE_URL` 指向别处（镜像或测试）时，媒体请求也发往那里。
 - **上游地址白名单**：账号的 `base_url` 只能是 `cli-chat-proxy.grok.com`、`api.x.ai` 及其 `us-east-1`、`us-west-2`、`eu-west-1` 区域端点的 `/v1`，因为访问令牌会发到那里。`GROK_HUB_ALLOW_PRIVATE=true` 会放开这项限制，只用于测试或私有镜像。
 
 ### 180.4 会话槽位与 `CallerScope`
 
 - **调用方**：`CallerScope` 是 `(用户 ID, API Key ID)`，只有网关签名有效时才采信请求头里的值，否则用户 ID 归零、API Key ID 用单号密钥自己的（§179.2）。
-- **槽位**：每个账号默认 4 个 `x-grok-conv-id` 槽位、空闲 240 分钟过期（设置项 `session_pool_size` 0–64、`session_ttl_minutes` 5–1440），另有一个 `x-grok-session-id`。槽位的键由调用方和对话种子一起哈希。种子依次取请求体的 `prompt_cache_key`、`conversation_id`、`conversation.id`、`conversation`，请求头 `Session-Id`、`Session_id`、`X-Claude-Code-Session-Id`、`X-Grok-Conv-Id`，最后是网关给的会话指纹；都没有时用该调用方的默认对话。
-- **不跨调用方**：槽位用满时淘汰最久未用的；淘汰的是同一调用方的槽位才沿用旧 ID，否则换新 UUID。`session_pool_size` 为 0 时不用槽位，每个对话有自己的固定 ID，同样包含调用方。
-- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的按普通请求处理。归属记录保留 7 天，不随 `session_ttl_minutes` 缩短，自己续接时重新计时：对话空闲过期之后，别的调用方仍然不能续接这个响应。
-- 探活和管理台测试用单独的槽位，不占用调用方的。
-- **Cookie** 由 `grok-hub` 保存，按账号、代理、上游用户和主机隔离，只保存 xAI 域名（及运维配置的上游）的。
-- 槽位、响应归属和 Cookie 在内存里读写，同时写入 Valkey，重启后恢复。写入 Valkey 的值用主密钥加密（AES-256-GCM，`enc:v1:` 前缀，AAD 为 `grok_hub:session:<键>`）；启动时解不开的条目跳过并告警。
-- **换绑清空与代次**：换代理、换 `agent_id`、授权到另一个上游账号或删除账号时，清空该账号的这些数据并进入新的代次。之前已经发出的请求照常把回答转给调用方，但不再写回 Cookie、响应归属、额度和账号状态（`internal/engine/generation.go`）。被换掉的 `refresh_token` 续期被拒时，也不会把新登录标成 `auth_expired`。
+- **槽位**：每个账号默认 4 个对话槽位、空闲 240 分钟过期（设置项 `session_pool_size` 0–64、`session_ttl_minutes` 5–1440）。每个槽位一个 UUID v7，**`x-grok-conv-id` 与 `x-grok-session-id` 恒为同一个值**；`x-grok-turn-idx` 是该槽位的轮次，从 `1` 开始，随槽位一起保存。图片、视频和语音请求只取槽位的 `x-grok-session-id`，不增加轮次。早期版本留下的非 v7 槽位读取时直接丢弃，换发新 ID。槽位的键由调用方和对话种子一起哈希。种子依次取请求体的 `prompt_cache_key`、`conversation_id`、`conversation.id`、`conversation`，请求头 `Session-Id`、`Session_id`、`X-Claude-Code-Session-Id`、`X-Grok-Conv-Id`，最后是网关给的会话指纹；都没有时用该调用方的默认对话。
+- **不跨调用方**：槽位用满时淘汰最久未用的；淘汰的是同一调用方的槽位才沿用旧 ID，否则换新 UUID。`session_pool_size` 为 0 时不用槽位，每个对话有自己的固定 ID（由账号、调用方和种子确定性派生的 UUID v7，其中的时间戳也是派生的；轮次恒为 `1`），`previous_response_id` 续接时同样保留原对话 ID。
+- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的，以及记录的对话 ID 不是 v7 的（早期版本留下），按普通请求处理，对话由本次请求的种子决定。归属记录保留 7 天，不随 `session_ttl_minutes` 缩短，自己续接时重新计时：对话空闲过期之后，别的调用方仍然不能续接这个响应。
+- 探活和管理台测试每次使用一次性的 UUID v7，不占槽位，也不复用。
+- **没有 Cookie**：官方客户端不启用 Cookie，`grok-hub` 既不保存 xAI 的 `Set-Cookie`，也不发送 `Cookie`，调用方带来的 `Cookie` 同样丢弃。唯一例外是 Web SSO 的两个浏览器步骤，使用管理员当次粘贴的 Cookie。
+- 槽位与响应归属在内存里读写，同时写入 Valkey，重启后恢复。写入 Valkey 的值用主密钥加密（AES-256-GCM，`enc:v1:` 前缀，AAD 为 `grok_hub:session:<键>`）；启动时解不开的条目跳过并告警。
+- **换绑清空与代次**：换代理，换 `agent_id`、`base_url`、`client_version`、`client_identifier` 或 `user_agent`，授权到另一个上游账号，或删除账号时，清空该账号的这些数据并进入新的代次。之前已经发出的请求照常把回答转给调用方，但不再写回响应归属、额度和账号状态（`internal/engine/generation.go`）。被换掉的 `refresh_token` 续期被拒时，也不会把新登录标成 `auth_expired`。
 
 ### 180.5 账号状态与续期
 
 - 状态只有 `active`、`rate_limited`、`auth_expired`、`error`，没有 `disabled`，都是最近一次上游结果的记录。**任何状态都不拦截转发、单号接口或模型测试**；`PATCH` 里的 `status` 被忽略。启用和禁用只在 `sup2api` 操作。
 - 状态只影响后台续期：`auth_expired`、`error` 的账号不做提前续期。
-- **续期只由 `grok-hub` 执行**，插件清单没有 `refresh`。同一账号的并发续期合并成一次。提前续期每分钟检查一次，在到期前 15 分钟内进行（`proactive_refresh_enabled`，默认开）；上游拒绝访问令牌时续期并重发一次。提前续期被拒时，当前令牌到期前继续使用。
+- **续期只由 `grok-hub` 执行**，插件清单没有 `refresh`。同一账号的并发续期合并成一次。提前续期每分钟检查一次，在到期前 15–16 分钟内进行，每个账号随机错开最多 60 秒（`proactive_refresh_enabled`，默认开）；上游拒绝访问令牌时续期并重发一次。提前续期被拒时，当前令牌到期前继续使用。
+- **首次额度查询在后台进行**：授权或导入在账号落库后立即返回，不等 xAI 的账单接口。
+- **额度查询**同时请求周账单（`/billing?format=credits`）和月账单（`/billing`），有一个可读即可。周期起止时间和已用比例只取自周账单；周账单不可读时，保留库里已有的额度窗口，只更新月度金额和套餐。月账单的周期另记为 `monthly_period_start`、`monthly_period_end`，不参与停用时间的计算。
+- **字段长度**：`name`、`email`、`user_id` 等超过列宽时返回 400。
 - 写回新令牌前核对用掉的 `refresh_token` 是否仍是当前的：账号在此期间重新授权过就不写。
 
 ### 180.6 错误契约
 
-`grok-hub` 只用 HTTP 状态码、`Retry-After` 和标准错误体（§179.3），没有自定义裁决响应头，`grok_build` 也没有 `CustomClassifier`。流内错误事件用同样的 `code`。流式回答没有收到结束事件就断开时，补一个 `upstream_bad_gateway` 错误事件并按未完成记录：`/responses` 要有 `response.completed`、`response.incomplete` 或 `response.done`，生图要有 `image_generation.completed` 或 `image_edit.completed`，只有 `[DONE]` 不算；`[DONE]` 只对 `/chat/completions` 有效。Grok 的归类（`internal/grok/failure.go`）：
+`grok-hub` 只用 HTTP 状态码、`Retry-After` 和标准错误体（§179.3），没有自定义裁决响应头，`grok_build` 也没有 `CustomClassifier`。流内错误事件用同样的 `code`。流式回答没有收到结束事件就断开时，补一个 `upstream_bad_gateway` 错误事件并按未完成记录：`/responses` 要有 `response.completed`、`response.incomplete` 或 `response.done`，`/chat/completions` 要有 `[DONE]`；生图有 `image_generation.completed`、`image_edit.completed` 或 `[DONE]`，或者在收到至少一个有效事件后连接正常结束，都算完成。流式 `/responses` 里 xAI 因重复检测头插入的 `response.doom_loop_check` 事件由 `grok-hub` 吞掉，结束事件里的 `response.doom_loop_check` 字段也会删掉，都不转给调用方。非流式回答超过 256 MiB 时返回 `502 upstream_bad_gateway`，不截断。Grok 的归类（`internal/grok/failure.go`）：
 
 | 类别 | 上游的情况 | `grok-hub` 的回答 | 插件的处理 |
 |---|---|---|---|
@@ -12218,13 +12237,14 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 | | 其他 4xx（426 除外） | 原状态码，`invalid_request` | 按 §179.3 的状态码表处理 |
 | 授权 | 401；错误码为 `unauthenticated…` 或含 `bad-credentials` 的 403，且续期重发后仍被拒 | `401 upstream_auth_rejected` | 停用 30 天 |
 | 封禁与验证 | 明确的封禁码或文案；要求验证 | `403 account_banned`；`403 verification_required` | 停用 365 天；30 天 |
-| 额度与限流 | 402；消费上限的 403、429 | `429 account_quota_exhausted` | 停用到重置 |
+| 额度与限流 | 402；消费上限的 403、429；免费额度用尽（`free-usage-exhausted`、`usage limit reached`、`usage balance exhausted`） | `429 account_quota_exhausted` | 停用到重置 |
 | | 单个模型的额度用尽 | `429 model_quota_exhausted`，带 `error.model` | 只停用该模型 |
 | | 其他 429 | `429 rate_limited`，默认 `Retry-After` 15 秒 | 短暂冷却 |
 
-- 其余情况：529 为 `529 server_is_overloaded`；503、504 为 `503 upstream_unavailable`；其他 5xx 与 426（客户端版本过旧）为 `502 upstream_bad_gateway`；续期暂时失败为 `503 upstream_refresh_transient`；CLI 正在重启为 `503 local_bridge_unavailable`。
-- **账号额度的恢复时间**依次取：错误体里的重置时间、已知的额度窗口或计费周期结束时间、`Retry-After`、15 分钟，最长 31 天。`Retry-After` 排在后面，因为账号用满时它往往太短。
-- **额度恢复**：控制台刷新用量时，插件请求 `GET /api/v1/account/usage`；用量低于 100% 就返回 `automatic_state` `ACTION_CLEAR`，前缀是 `subhubclient.ReasonAccountQuota`（`Upstream account quota exhausted / 上游账号额度已用尽`），只解除额度用尽的停用。
+- 其余情况：529 为 `529 server_is_overloaded`；503、504 为 `503 upstream_unavailable`；其他 5xx 与 426（客户端版本过旧，`Retry-After` 300 秒）为 `502 upstream_bad_gateway`；续期暂时失败为 `503 upstream_refresh_transient`；CLI 正在重启为 `503 local_bridge_unavailable`。
+- 内容策略拒绝和流内的未知错误换成标准错误码后，消息末尾附上 xAI 的原始 `code`。
+- **账号额度的恢复时间**依次取：错误体里的重置时间、周账单给出的额度窗口结束时间、`Retry-After`、15 分钟，最长 31 天。`Retry-After` 排在后面，因为账号用满时它往往太短。
+- **额度恢复**：控制台刷新用量时，插件请求 `GET /api/v1/account/usage`；响应里 `weekly_status_code` 不是 2xx 时先按失败处理（401、403 为 `AUTH_REJECTED`，其余为 `TRANSIENT`），不解除停用；用量低于 100% 就返回 `automatic_state` `ACTION_CLEAR`，前缀是 `subhubclient.ReasonAccountQuota`（`Upstream account quota exhausted / 上游账号额度已用尽`），只解除额度用尽的停用。
 - 账号换了单号密钥后（含 0.3.x 导入），插件解除因旧凭证产生的停用（授权失效、密钥被拒、封禁、待验证），以及 0.3.x 留下的 `Grok usage limit reached`；额度用尽的停用保留，因为可能仍是同一个上游账号。
 - **重新授权同一个 Hub 账号不会自动解除停用**：单号密钥和账号 ID 都不变，核心不认为凭证有变化，插件收不到 `credentials` 变更，需要管理员手动启用。
 
@@ -12244,6 +12264,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - **不接管别人的账号**：`agent_id` 已属于另一个 xAI 用户（或同一用户的另一个团队）时返回 `409 duplicate`，不写库。
 - **重新授权可以重来**：本地已保存、但没有单号密钥或 Hub 账号已删除的账号，重新授权时插件也带 `upsert_by_identity: true` 和 `agent_id`；明确选择不用代理时还带 `clear_proxy: true`，清掉上次未保存的授权留在 Hub 账号上的代理。授权后没保存就再授权一次，会更新同一个 Hub 账号，不会因 `agent_id` 重复而失败。新建账号不带 `upsert_by_identity`，即使填了 `agent_id`：没填时 Hub 会按登录身份匹配，两个本地账号就会共用一个远端账号。
 - 账号没有保存 `agent_id` 时，使用 0.3.x 由账号 ID 派生的同一个值，上游看到的设备标识不变。
+- 旧账号保存的 `base_url`、`client_version`、`client_identifier` 等于官方默认值（`https://cli-chat-proxy.grok.com/v1`、`1.0.45`、`grok-shell`）时按未设置导入，以后跟随 Hub 的全局设置。
 - 账号绑定的代理信息不完整时拒绝导入，避免绕过代理直连。
 - **这个接口不改本地账号**，由调用方经核心保存新凭证：设置页的“一键同步至 Grok Hub”逐个导入并保存；编辑弹窗的“一键导入至 Grok Hub”要再点保存才生效。
 - **保存表单不会导入**：`ValidateCredentials` 收不到账号 ID、名称和代理，在这里导入会让 Hub 不经代理使用令牌。所以旧账号直接保存返回字段错误 `legacy_import_required`，提示先一键导入或重新授权。
@@ -12252,9 +12273,10 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 ### 180.9 测试
 
-- `next/hubs/grok`：身份常量、错误归类、额度恢复时间、会话槽位与响应归属、Cookie、续期并发、授权流程、导入与管理接口；`-tags embedcli` 时另有 `TestEmbedded*` 用真实 CLI 检查解包、重拉和退出。
+- `next/hubs/grok`：身份常量、错误归类、额度恢复时间、会话槽位与响应归属、各端点请求头与请求体、压缩范围、`br` 流式解码、额度窗口保留、续期并发、授权流程、导入与管理接口；`-tags embedcli` 时另有 `TestEmbedded*` 用真实 CLI 检查解包、重拉和退出。
 - `next/plugins/grok-build`：清单与权限、一致性套件、导入、事件、额度、错误裁决；`TestNoDirectNetworkTLSOrProcess` 禁止插件自行联网或启动进程。
-- `next/grok-cli`：请求头顺序、压缩窗口与响应解码。
+- `next/grok-cli`：桥接请求头顺序与压缩。
+- `next/server` 的 `TestRealGrokHubEndToEnd`：双节点到 `grok-hub` 的完整链路；`GROK_E2E_EMBEDDED_HUB_BIN` 指向内嵌真实 CLI 的 `grok-hub` 时，另外核对线上请求头顺序与压缩。
 
 ## 181. Antigravity Hub（`:18920`）与 `antigravity` 薄插件 0.1.0（2026-12-29；未发布；无核心与插件数据库迁移，`antigravity-hub` 自有模式迁移 `0001`–`0002`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.31 <0.4.0"`，`hostUICompat: "^4.5"`）
 

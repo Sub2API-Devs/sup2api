@@ -48,6 +48,14 @@ const editDialog = reactive({ visible: false, account: null as GrokAccount | nul
 const testDialog = reactive({ visible: false, account: null as GrokAccount | null })
 const open = (dialog: typeof authDialog, account: GrokAccount | null) => Object.assign(dialog, { visible: true, account })
 
+/** What is being typed. It filters once submitted, so that a refresh meanwhile loads the list that is shown. */
+const searchInput = ref(filters.search)
+
+function applySearch() {
+  filters.search = searchInput.value
+  return applyFilterChange()
+}
+
 onMounted(() => void loadDashboard())
 useAutoRefreshSubscription(loadDashboard)
 const reload = () => loadDashboard(true)
@@ -169,14 +177,14 @@ async function handleDelete(row: GrokAccount) {
     <el-card shadow="never" class="cxh-card">
       <div class="cxh-toolbar">
         <el-input
-          v-model="filters.search"
+          v-model="searchInput"
           :placeholder="t('accounts.searchPlaceholder')"
           :prefix-icon="Search"
           clearable
           style="width: 310px"
           data-testid="filter-search"
-          @clear="applyFilterChange"
-          @keyup.enter="applyFilterChange"
+          @clear="applySearch"
+          @keyup.enter="applySearch"
         />
         <el-select v-model="filters.status" style="width: 150px" data-testid="filter-status" @change="applyFilterChange">
           <el-option v-for="opt in statusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
@@ -185,7 +193,7 @@ async function handleDelete(row: GrokAccount) {
           <el-option :label="t('accounts.allPlans')" value="all" />
           <el-option v-for="plan in PLAN_TYPES" :key="plan" :label="plan" :value="plan" />
         </el-select>
-        <el-button type="primary" plain @click="applyFilterChange">{{ t('common.search') }}</el-button>
+        <el-button type="primary" plain data-testid="btn-search" @click="applySearch">{{ t('common.search') }}</el-button>
       </div>
 
       <AccountsTable

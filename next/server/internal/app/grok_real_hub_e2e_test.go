@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -42,10 +43,11 @@ import (
 // toolchain is needed. GROK_E2E_EMBEDDED_HUB_BIN names a grok-hub built with -tags embedcli, which runs the real one.
 
 const (
-	grokUserAgent = "grok-shell/1.0.45 (linux; x86_64)"
-	grokAdminKey  = "gkh_adm_real_e2e_0123456789abcdef0123456789abcdef"
-	grokModel     = "grok-4.6"
-	largeJSONBody = 64 << 10 // where the official client starts to compress
+	grokUserAgent      = "grok-shell/1.0.45 (linux; x86_64)"
+	grokMediaUserAgent = "xai-grok-build/1.0.45"
+	grokAdminKey       = "gkh_adm_real_e2e_0123456789abcdef0123456789abcdef"
+	grokModel          = "grok-4.6"
+	largeJSONBody      = 64 << 10 // where the official client starts to compress
 )
 
 // ---- mock xAI
@@ -615,6 +617,18 @@ func (e *grokE2E) testConversations(t *testing.T) {
 		return [4]string{c.Header.Get("X-Grok-Agent-Id"), c.Header.Get("User-Agent"), c.Header.Get("X-Grok-Session-Id"), c.Header.Get("X-Grok-Conv-Id")}
 	}
 	conversation := func(c xaiCall) string { return c.Header.Get("X-Grok-Conv-Id") }
+	// wantShape checks what every call has: a UUID v5 agent, one UUID v7 for the conversation and its session, and,
+	// although xAI sets one with every answer, no cookie.
+	wantShape := func(what string, c xaiCall) {
+		t.Helper()
+		id := identity(c)
+		if slices.Contains(id[:], "") || id[1] != grokUserAgent || id[2] != id[3] || len(id[0]) != 36 || len(id[2]) != 36 || id[0][14] != '5' || id[2][14] != '7' {
+			t.Fatalf("%s: identity %q", what, id)
+		}
+		if cookies := c.Header.Values("Cookie"); len(cookies) != 0 {
+			t.Errorf("%s: cookies %q", what, cookies)
+		}
+	}
 
 	// One caller's conversation looks the same whatever node, endpoint and mode it uses.
 	var first xaiCall
@@ -633,16 +647,16 @@ func (e *grokE2E) testConversations(t *testing.T) {
 		}
 		if i == 0 {
 			first = call
-			if id := identity(call); slices.Contains(id[:], "") || id[1] != grokUserAgent || call.Header.Get("Cookie") != "" {
-				t.Fatalf("first call: identity %q, cookie %q", id, call.Header.Get("Cookie"))
-			}
-			continue
 		}
+		wantShape(fmt.Sprintf("node %d %s stream=%v", node+1, path, stream), call)
 		if identity(call) != identity(first) {
 			t.Errorf("node %d %s stream=%v: identity %q, want %q", node+1, path, stream, identity(call), identity(first))
 		}
-		if call.Header.Get("Cookie") != "__cf_bm=clearance" {
-			t.Errorf("node %d %s: cookie %q, want the one node 1 was given", node+1, path, call.Header.Get("Cookie"))
+		if group := call.Header.Get("X-Grok-Conv-Group-Id"); len(group) != 36 || group[14] != '5' || group != first.Header.Get("X-Grok-Conv-Group-Id") {
+			t.Errorf("node %d %s stream=%v: conversation group %q", node+1, path, stream, group)
+		}
+		if turn := call.Header.Get("X-Grok-Turn-Idx"); turn != strconv.Itoa(i+1) {
+			t.Errorf("node %d %s stream=%v: turn %q, want %d", node+1, path, stream, turn, i+1)
 		}
 	}
 
@@ -663,7 +677,8 @@ func (e *grokE2E) testConversations(t *testing.T) {
 				}
 				seen = append(seen, conversation(call))
 			}
-			if got := identity(call); got[3] != seen[len(seen)-1] || got[0] != identity(first)[0] || got[2] != identity(first)[2] {
+			wantShape(fmt.Sprintf("%s on node %d", name, node+1), call)
+			if got := identity(call); got[3] != seen[len(seen)-1] || got[0] != identity(first)[0] {
 				t.Errorf("%s on node %d: identity %q", name, node+1, got)
 			}
 		}
@@ -693,25 +708,36 @@ func (e *grokE2E) testLargeBody(t *testing.T) {
 			t.Fatalf("node %d: %d bytes of input arrived, want %d", node+1, len(got), len(text))
 		}
 		orders = append(orders, slices.DeleteFunc(call.Order, func(n string) bool { return n == "host" || n == "content-length" }))
-		if os.Getenv("GROK_E2E_EMBEDDED_HUB_BIN") != "" && call.Header.Get("Content-Encoding") != "zstd" {
-			t.Errorf("node %d: content-encoding %q, want zstd", node+1, call.Header.Get("Content-Encoding"))
+		if os.Getenv("GROK_E2E_EMBEDDED_HUB_BIN") == "" {
+			continue
+		}
+		if sent, accepted := call.Header.Get("Content-Encoding"), call.Header.Get("Accept-Encoding"); sent != "zstd" || accepted != "gzip, br, deflate" {
+			t.Errorf("node %d: content-encoding %q, accept-encoding %q", node+1, sent, accepted)
 		}
 	}
 	if os.Getenv("GROK_E2E_EMBEDDED_HUB_BIN") == "" {
 		return // the stand-in neither compresses nor orders
 	}
-	// The order of the official client. Only the second call has a cookie to send.
+	// The order of the official client.
 	want := []string{
-		"authorization", "user-agent", "accept", "content-encoding", "content-type", "x-authenticateresponse", "x-xai-token-auth",
-		"x-grok-client-version", "x-grok-client-identifier", "x-grok-client-mode", "x-grok-user-id", "x-grok-conv-id",
-		"x-grok-session-id", "x-grok-agent-id", "x-grok-req-id", "x-grok-model-override", "accept-encoding", "cookie",
+		"content-type", "user-agent", "x-xai-token-auth", "x-authenticateresponse", "x-grok-client-mode", "x-grok-client-version",
+		"x-grok-user-id", "x-grok-conv-group-id", "x-grok-client-identifier", "authorization", "x-grok-conv-id", "x-grok-req-id", "x-grok-model-override",
+		"x-grok-session-id", "x-grok-agent-id", "x-grok-turn-idx", "accept", "content-encoding", "accept-encoding",
 	}
-	if !slices.Equal(orders[0], want[:len(want)-1]) || !slices.Equal(orders[1], want) {
-		t.Errorf("header order\n%q\n%q, want\n%q", orders[0], orders[1], want)
+	for node, order := range orders {
+		if !slices.Equal(order, want) {
+			t.Errorf("node %d: header order\n%q, want\n%q", node+1, order, want)
+		}
 	}
 }
 
 func (e *grokE2E) testMedia(t *testing.T) {
+	const tail = " user-agent x-grok-client-version x-grok-client-identifier accept-encoding"
+	order := map[string]string{ // of the official client
+		"/v1/images/generations": "content-type authorization x-grok-session-id accept" + tail,
+		"/v1/videos/generations": "authorization x-grok-session-id content-type accept" + tail,
+		"/v1/videos/video-1":     "authorization x-grok-session-id accept content-type" + tail,
+	}
 	tn := e.newTenant(t, "media", nil)
 	for _, tc := range []struct {
 		path, upstream string
@@ -719,6 +745,8 @@ func (e *grokE2E) testMedia(t *testing.T) {
 		answer         string
 	}{
 		{"/v1/images/generations", "/v1/images/generations", map[string]any{"model": "grok-imagine-image", "prompt": "a cat"}, "aW1hZ2U="},
+		// Only conversations are compressed, however large the body is.
+		{"/v1/images/generations", "/v1/images/generations", map[string]any{"model": "grok-imagine-image", "prompt": strings.Repeat("a cat ", largeJSONBody/5)}, "aW1hZ2U="},
 		{"/grok/v1/videos/generations", "/v1/videos/generations", map[string]any{"model": "grok-imagine-video", "prompt": "a cat"}, "video-1"},
 		{"/grok/v1/videos/video-1", "/v1/videos/video-1", nil, "https://vidgen.x.ai/video-1.mp4"},
 	} {
@@ -726,6 +754,14 @@ func (e *grokE2E) testMedia(t *testing.T) {
 			r, call := e.relay(t, node, tn.key, tc.path, tc.body)
 			if call.Path != tc.upstream || call.Token != tn.token || !bytes.Contains(r.body, []byte(tc.answer)) {
 				t.Errorf("node %d %s: xAI was asked %s, the client got %s", node+1, tc.path, call.Path, r.body)
+			}
+			if h := call.Header; h.Get("User-Agent") != grokMediaUserAgent || h.Get("X-Grok-Session-Id") == "" || h.Get("Content-Encoding") != "" {
+				t.Errorf("node %d %s: user-agent %q, session %q, content-encoding %q", node+1, tc.path,
+					h.Get("User-Agent"), h.Get("X-Grok-Session-Id"), h.Get("Content-Encoding"))
+			}
+			sent := strings.Join(slices.DeleteFunc(call.Order, func(n string) bool { return n == "host" || n == "content-length" }), " ")
+			if os.Getenv("GROK_E2E_EMBEDDED_HUB_BIN") != "" && sent != order[tc.upstream] {
+				t.Errorf("node %d %s: header order\n%s, want\n%s", node+1, tc.path, sent, order[tc.upstream])
 			}
 		}
 	}

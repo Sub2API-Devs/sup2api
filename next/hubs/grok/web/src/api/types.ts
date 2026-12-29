@@ -169,6 +169,7 @@ export interface HubSettings extends ClientIdentity {
   session_pool_size: number
   session_ttl_minutes: number
   proactive_refresh_enabled: boolean
+  request_compression_enabled: boolean
 }
 
 export interface LoadedHubSettings {
