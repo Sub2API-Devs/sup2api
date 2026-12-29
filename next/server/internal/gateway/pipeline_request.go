@@ -37,6 +37,9 @@ func (c *call) readBody() *gwError {
 		}
 		c.body = body
 	}
+	if c.multipartBody = c.isMultipart(); c.multipartBody {
+		return nil
+	}
 	return c.checkBodyJSON()
 }
 
@@ -129,7 +132,7 @@ func (c *call) readModel(ctx context.Context) *gwError {
 	case req.ModelParam != "":
 		c.model = strings.TrimSpace(c.params[req.ModelParam])
 	case req.ModelPath != "":
-		c.model = gjson.GetBytes(c.body, req.ModelPath).String()
+		c.model = gjson.GetBytes(c.jsonBody(), req.ModelPath).String()
 	}
 	if (req.ModelParam != "" || req.ModelPath != "") && c.model == "" {
 		return &gwError{Status: http.StatusBadRequest, Code: core.ErrInvalidArgument.Code,
@@ -159,7 +162,7 @@ func (c *call) readStream() {
 	case req.ModelSource == manifest.ModelSourcePlugin:
 		// c.stream was set by resolveModelFromPlugin.
 	case req.StreamPath != "":
-		c.stream = gjson.GetBytes(c.body, req.StreamPath).Bool()
+		c.stream = gjson.GetBytes(c.jsonBody(), req.StreamPath).Bool()
 	}
 }
 

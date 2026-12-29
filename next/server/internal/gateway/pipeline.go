@@ -49,8 +49,11 @@ type call struct {
 
 	principal *core.APIKeyPrincipal
 	body      []byte
-	model     string
-	stream    bool
+	// multipartBody: body is a multipart/form-data form, passed to the plugin
+	// as it is and never read as JSON (body_state.go).
+	multipartBody bool
+	model         string
+	stream        bool
 
 	promptCache map[int]string
 	// bodyVersion counts hook body replacements. scanned/scannedBodyVersion

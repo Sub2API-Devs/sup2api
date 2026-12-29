@@ -220,11 +220,11 @@ func (c *call) endFailurePolicy(reason string) {
 		return
 	}
 	s.events[len(s.events)-1].Reason = reason
-	raw, _ := json.Marshal(s.events)
-	c.rec.FailurePolicy = string(raw)
+	c.storeFailureEvents()
 }
 
-// Stream errors can affect account health but never replay a committed turn.
+// recordStreamFailure runs the account rules of the failure policy on a stream
+// error. Stream errors can affect account health but never replay a committed turn.
 func (c *call) recordStreamFailure(ctx context.Context, accountID int64, text string) {
 	if c.failurePolicy == nil {
 		return
@@ -240,8 +240,13 @@ func (c *call) finishFailureDecision(ref *core.AccountRef, attempts int, reason 
 	}
 	s.events = append(s.events, failureEvent{Revision: c.failurePolicy.Revision, Attempt: attempts, AccountID: ref.ID,
 		Source: s.facts.Source, Status: s.facts.Status, FailureDecision: s.decision, Reason: reason, AccountResult: s.accountResult})
+	c.storeFailureEvents()
+}
+
+// storeFailureEvents writes the policy's decisions so far into the record.
+func (c *call) storeFailureEvents() {
 	if c.rec != nil {
-		raw, _ := json.Marshal(s.events)
+		raw, _ := json.Marshal(c.failureState.events)
 		c.rec.FailurePolicy = string(raw)
 	}
 }
@@ -355,7 +360,7 @@ func (c *call) retryBlocked(ctx context.Context, res attemptResult, attempts int
 	if action == "" || action == failureReturn {
 		return "same_account_limit"
 	}
-	if action != failureRetry && gjson.GetBytes(c.body, "previous_response_id").String() != "" {
+	if action != failureRetry && gjson.GetBytes(c.jsonBody(), "previous_response_id").String() != "" {
 		return "account_bound_resource"
 	}
 	return ""
