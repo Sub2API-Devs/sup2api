@@ -137,7 +137,34 @@ fn write_ready_banner(network: &'static str, addr: &str) -> Result<(), String> {
         .map_err(|e| format!("flush ready banner: {e}"))
 }
 
-fn spawn_shutdown_watcher() -> tokio::sync::watch::Receiver<bool> {
+/// Resolves on SIGTERM or SIGINT. The handlers are installed before this returns,
+/// so a signal that follows the ready line always reaches the clean shutdown.
+#[cfg(unix)]
+fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>, String> {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut sigterm =
+        signal(SignalKind::terminate()).map_err(|e| format!("install SIGTERM handler: {e}"))?;
+    let mut sigint =
+        signal(SignalKind::interrupt()).map_err(|e| format!("install SIGINT handler: {e}"))?;
+    Ok(async move {
+        tokio::select! {
+            _ = sigterm.recv() => {}
+            _ = sigint.recv() => {}
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>, String> {
+    Ok(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+}
+
+/// Reports a shutdown request: stdin EOF (the parent is gone) or a signal.
+fn spawn_shutdown_watcher() -> Result<tokio::sync::watch::Receiver<bool>, String> {
+    let signalled = shutdown_signal()?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let stdin_tx = shutdown_tx.clone();
     tokio::spawn(async move {
@@ -154,28 +181,10 @@ fn spawn_shutdown_watcher() -> tokio::sync::watch::Receiver<bool> {
         }
     });
     tokio::spawn(async move {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{signal, SignalKind};
-            match signal(SignalKind::terminate()) {
-                Ok(mut sigterm) => {
-                    tokio::select! {
-                        _ = tokio::signal::ctrl_c() => {}
-                        _ = sigterm.recv() => {}
-                    }
-                }
-                Err(_) => {
-                    let _ = tokio::signal::ctrl_c().await;
-                }
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = tokio::signal::ctrl_c().await;
-        }
+        signalled.await;
         let _ = shutdown_tx.send(true);
     });
-    shutdown_rx
+    Ok(shutdown_rx)
 }
 
 fn spawn_bridge_conn<IO>(conns: &mut JoinSet<()>, io: IO, state: Arc<BridgeState>)
@@ -219,8 +228,11 @@ impl BridgeAccept for tokio::net::UnixListener {
     }
 }
 
-async fn run_accept_loop<L: BridgeAccept>(listener: &L, state: Arc<BridgeState>) {
-    let mut shutdown_rx = spawn_shutdown_watcher();
+async fn run_accept_loop<L: BridgeAccept>(
+    listener: &L,
+    state: Arc<BridgeState>,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
     let mut conns = JoinSet::new();
 
     loop {
@@ -296,10 +308,11 @@ pub(crate) async fn bind_loopback_tcp(
 
 async fn serve_tcp(bind_addr: &str, token: String, pool: CodexHttpPool) -> Result<(), String> {
     let (listener, local_addr) = bind_loopback_tcp(bind_addr).await?;
+    let shutdown_rx = spawn_shutdown_watcher()?;
     write_ready_banner("tcp", &local_addr.to_string())?;
     let wire_tap = wire_tap::WireTap::spawn_stdout();
     let state = Arc::new(BridgeState::new(token, pool, wire_tap));
-    run_accept_loop(&listener, state).await;
+    run_accept_loop(&listener, state, shutdown_rx).await;
     Ok(())
 }
 
@@ -453,10 +466,11 @@ pub(crate) fn prepare_unix_listener(
 #[cfg(unix)]
 async fn serve_unix(path: PathBuf, token: String, pool: CodexHttpPool) -> Result<(), String> {
     let (listener, socket_guard) = prepare_unix_listener(&path)?;
+    let shutdown_rx = spawn_shutdown_watcher()?;
     write_ready_banner("unix", &path.to_string_lossy())?;
     let wire_tap = wire_tap::WireTap::spawn_stdout();
     let state = Arc::new(BridgeState::new(token, pool, wire_tap));
-    run_accept_loop(&listener, state).await;
+    run_accept_loop(&listener, state, shutdown_rx).await;
     drop(listener);
     drop(socket_guard);
     Ok(())

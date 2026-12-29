@@ -5,10 +5,18 @@
 # and the sibling codex-cli Rust transport helper).
 #
 #   docker build -f next/plugins/codex/codex-hub/Dockerfile next/ -t codex-hub:latest
+#
+# The Rust helper is embedded in codex-hub (build tag embedcli, linux/amd64
+# only), so the image and a host deployment both ship one binary. Export it with:
+#
+#   docker build -f next/plugins/codex/codex-hub/Dockerfile next/ \
+#     --target codex-hub-bin --output type=local,dest=out
 # =============================================================================
 
-ARG NODE_IMAGE=node:22-alpine
-ARG RUST_IMAGE=rust:1.85-bookworm
+ARG NODE_IMAGE=node:24-alpine
+# Same Debian release as RUNTIME_IMAGE: the helper links glibc dynamically and
+# must not need a newer one than the runtime has.
+ARG RUST_IMAGE=rust:1-bookworm
 ARG GO_IMAGE=golang:1.27-bookworm
 ARG RUNTIME_IMAGE=debian:bookworm-slim
 
@@ -27,7 +35,7 @@ RUN npm run build
 # Stage 2: Build official-aligned Rust transport helper sub2api-codex-cli
 # -----------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS cli-builder
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 WORKDIR /src/codex-cli
 COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
 COPY codex-cli/src ./src
@@ -38,24 +46,32 @@ RUN --mount=type=cache,id=codex-hub-cargo-reg,sharing=locked,target=/usr/local/c
  && install -Dm0755 target/release/sub2api-codex-cli /out/sub2api-codex-cli
 
 # -----------------------------------------------------------------------------
-# Stage 3: Build standalone Go binary codex-hub with embedded webui/dist
+# Stage 3: Build the single Go binary codex-hub, which embeds webui/dist and the
+# Rust helper
 # -----------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS go-builder
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+ARG TARGETOS
+ARG TARGETARCH
 ENV CGO_ENABLED=0 GOWORK=off GOFLAGS=-buildvcs=false
 WORKDIR /src
 COPY sdk ./sdk
 COPY runtime-contract ./runtime-contract
 COPY plugins/codex/codex-hub ./plugins/codex/codex-hub
 COPY --from=web-builder /src/plugins/codex/codex-hub/internal/webui/dist ./plugins/codex/codex-hub/internal/webui/dist
+COPY --from=cli-builder /out/sub2api-codex-cli ./plugins/codex/codex-hub/internal/clibin/bin/${TARGETOS}-${TARGETARCH}/sub2api-codex-cli
 WORKDIR /src/plugins/codex/codex-hub
 RUN --mount=type=cache,id=codex-hub-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=codex-hub-gobuild,target=/root/.cache/go-build \
-    GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/codex-hub ./cmd/codex-hub
+    GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -tags embedcli -trimpath -ldflags="-s -w" -o /out/codex-hub ./cmd/codex-hub
 
 # -----------------------------------------------------------------------------
-# Stage 4: Minimal non-root runtime image
+# Stage 4: Binary export for host deployments (--target codex-hub-bin)
+# -----------------------------------------------------------------------------
+FROM scratch AS codex-hub-bin
+COPY --from=go-builder /out/codex-hub /codex-hub
+
+# -----------------------------------------------------------------------------
+# Stage 5: Minimal non-root runtime image
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
 LABEL org.opencontainers.image.title="codex-hub"
@@ -65,15 +81,13 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 codexhub \
  && useradd -u 10001 -g codexhub -d /app -s /usr/sbin/nologin codexhub \
- && mkdir -p /app/bin \
- && chown -R codexhub:codexhub /app
+ && install -d -o codexhub -g codexhub /app \
+ && install -d -m 0700 -o codexhub -g codexhub /app/state
 
 COPY --from=go-builder --chmod=0755 /out/codex-hub /app/codex-hub
-COPY --from=cli-builder --chmod=0755 /out/sub2api-codex-cli /app/bin/sub2api-codex-cli
 
 ENV CODEX_HUB_LISTEN=:18900 \
-    CODEX_HUB_CLI_BIN=/app/bin/sub2api-codex-cli \
-    PATH=/app/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    CODEX_HUB_STATE_DIR=/app/state
 
 USER codexhub
 WORKDIR /app
