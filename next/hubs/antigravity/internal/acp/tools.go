@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -43,12 +44,17 @@ type PreparedPrompt struct {
 	CaptureTools    bool
 	ExplicitEffort  string
 	EstPromptTokens int
+
+	aliases toolAliases
 }
 
 // BuildPromptFromGeminiRequest converts a normalized Gemini GenerateContentRequest JSON map into ACP prompt blocks.
 func BuildPromptFromGeminiRequest(req map[string]any) PreparedPrompt {
-	tools := extractClientToolDecls(req)
-	mode := extractFunctionCallingMode(req)
+	callingConfig := functionCallingConfig(req)
+	mode := functionCallingMode(callingConfig)
+	declared := extractClientToolDecls(req)
+	aliases := newToolAliases(declared)
+	tools := aliases.rename(allowedTools(declared, callingConfig))
 	captureTools := len(tools) > 0 && mode != "NONE"
 
 	var sysParts []string
@@ -58,8 +64,11 @@ func BuildPromptFromGeminiRequest(req map[string]any) PreparedPrompt {
 	if captureTools {
 		sysParts = append(sysParts, buildToolBridgeInstructions(tools, mode))
 	}
+	if rule := outputFormatRule(req); rule != "" {
+		sysParts = append(sysParts, rule)
+	}
 
-	blocks := renderConversationBlocks(req)
+	blocks := renderConversationBlocks(req, aliases)
 	if len(sysParts) > 0 {
 		prefix := "<context_guidelines>\n" + strings.Join(sysParts, "\n\n") + "\n</context_guidelines>\n\n"
 		blocks = prependTextToBlocks(blocks, prefix)
@@ -76,6 +85,7 @@ func BuildPromptFromGeminiRequest(req map[string]any) PreparedPrompt {
 		CaptureTools:    captureTools,
 		ExplicitEffort:  extractExplicitEffort(req),
 		EstPromptTokens: estimateBlocksTokens(blocks),
+		aliases:         aliases,
 	}
 }
 
@@ -129,17 +139,58 @@ func appendToolDecls(dst []ToolDecl, decls []any) []ToolDecl {
 	return dst
 }
 
-func extractFunctionCallingMode(req map[string]any) string {
-	tc, _ := req["toolConfig"].(map[string]any)
-	if tc == nil {
-		tc, _ = req["tool_config"].(map[string]any)
-	}
-	fcc, _ := tc["functionCallingConfig"].(map[string]any)
-	if fcc == nil {
-		fcc, _ = tc["function_calling_config"].(map[string]any)
-	}
-	mode, _ := fcc["mode"].(string)
+func functionCallingConfig(req map[string]any) map[string]any {
+	return objectAt(objectAt(req, "toolConfig", "tool_config"), "functionCallingConfig", "function_calling_config")
+}
+
+func functionCallingMode(cfg map[string]any) string {
+	mode, _ := cfg["mode"].(string)
 	return strings.ToUpper(strings.TrimSpace(mode))
+}
+
+// allowedTools applies allowedFunctionNames. A list that names no declared tool is ignored.
+func allowedTools(tools []ToolDecl, cfg map[string]any) []ToolDecl {
+	names, _ := firstOf(cfg, "allowedFunctionNames", "allowed_function_names").([]any)
+	var out []ToolDecl
+	for _, t := range tools {
+		if slices.Contains(names, any(t.Name)) {
+			out = append(out, t)
+		}
+	}
+	if len(out) == 0 {
+		return tools
+	}
+	return out
+}
+
+// outputFormatRule asks for the JSON output that generationConfig requires; ACP has no parameter for it.
+func outputFormatRule(req map[string]any) string {
+	cfg := objectAt(req, "generationConfig", "generation_config")
+	mime, _ := firstOf(cfg, "responseMimeType", "response_mime_type").(string)
+	schema := firstOf(cfg, "responseSchema", "response_schema", "responseJsonSchema", "response_json_schema")
+	if schema == nil && !strings.EqualFold(strings.TrimSpace(mime), "application/json") {
+		return ""
+	}
+	rule := "# Output format\nReply with exactly one valid JSON value and nothing else: no code fences, no comments, no extra text."
+	if schema != nil {
+		raw, _ := json.Marshal(schema)
+		rule += "\nIt must match this JSON Schema:\n" + string(raw)
+	}
+	return rule
+}
+
+func firstOf(m map[string]any, keys ...string) any {
+	for _, k := range keys {
+		if v := m[k]; v != nil {
+			return v
+		}
+	}
+	return nil
+}
+
+func objectAt(m map[string]any, keys ...string) map[string]any {
+	out, _ := firstOf(m, keys...).(map[string]any)
+	return out
 }
 
 func extractExplicitEffort(req map[string]any) string {
@@ -162,8 +213,8 @@ func buildToolBridgeInstructions(tools []ToolDecl, mode string) string {
 	sb.WriteString("Guidelines:\n")
 	sb.WriteString("- Emit requested calls as plain text inside <tool_calls>...</tool_calls> and never invoke built-in tools.\n")
 	sb.WriteString("- Write nothing after </tool_calls> and do not wrap the block in code fences.\n")
-	if mode == "ANY" {
-		sb.WriteString("- In this reply you MUST include at least one action in <tool_calls>.\n")
+	if must := requiredCall(tools, mode); must != "" {
+		sb.WriteString("- In this reply you MUST " + must + " in <tool_calls>.\n")
 	}
 	sb.WriteString("\nAction specifications:\n")
 	for _, t := range tools {
@@ -180,94 +231,28 @@ func buildToolBridgeInstructions(tools []ToolDecl, mode string) string {
 	return sb.String()
 }
 
+// requiredCall words what function calling mode ANY demands.
+func requiredCall(tools []ToolDecl, mode string) string {
+	switch {
+	case mode != "ANY":
+		return ""
+	case len(tools) == 1:
+		return "call the action \"" + tools[0].Name + "\""
+	default:
+		return "include at least one action"
+	}
+}
+
 func buildToolRecencyAnchor(tools []ToolDecl, mode string) string {
 	names := make([]string, 0, min(len(tools), 8))
 	for i := 0; i < len(tools) && i < 8; i++ {
 		names = append(names, tools[i].Name)
 	}
 	must := ""
-	if mode == "ANY" {
-		must = " You MUST include a <tool_calls> block in this reply."
+	if call := requiredCall(tools, mode); call != "" {
+		must = " You MUST " + call + " in a <tool_calls> block in this reply."
 	}
 	return "\n\n[Format note: To request an external action (" + strings.Join(names, ", ") + "), end your reply with a plain-text <tool_calls>[{\"name\":\"...\",\"arguments\":{...}}]</tool_calls> JSON array." + must + "]"
-}
-
-func renderConversationBlocks(req map[string]any) []PromptBlock {
-	rawContents, _ := req["contents"].([]any)
-	if len(rawContents) == 0 {
-		return nil
-	}
-	lastModelIdx := -1
-	for i, c := range rawContents {
-		cm, _ := c.(map[string]any)
-		if role, _ := cm["role"].(string); strings.EqualFold(role, "model") || strings.EqualFold(role, "assistant") {
-			lastModelIdx = i
-		}
-	}
-	var blocks []PromptBlock
-	if lastModelIdx >= 0 {
-		blocks = appendTextToBlocks(blocks, "<conversation_history>")
-		for i := 0; i <= lastModelIdx; i++ {
-			cm, _ := rawContents[i].(map[string]any)
-			blocks = appendTurnBlocks(blocks, cm, true)
-		}
-		blocks = appendTextToBlocks(blocks, "\n</conversation_history>\n\nThe latest input for this turn:\n")
-	}
-	for i := lastModelIdx + 1; i < len(rawContents); i++ {
-		cm, _ := rawContents[i].(map[string]any)
-		blocks = appendTurnBlocks(blocks, cm, false)
-	}
-	return blocks
-}
-
-func appendTurnBlocks(blocks []PromptBlock, turn map[string]any, labelled bool) []PromptBlock {
-	role, _ := turn["role"].(string)
-	parts, _ := turn["parts"].([]any)
-	if labelled {
-		label := "\n\nUser: "
-		if strings.EqualFold(role, "model") || strings.EqualFold(role, "assistant") {
-			label = "\n\nAssistant: "
-		}
-		blocks = appendTextToBlocks(blocks, label)
-	} else if len(blocks) > 0 {
-		blocks = appendTextToBlocks(blocks, "\n\n")
-	}
-	for _, p := range parts {
-		pm, _ := p.(map[string]any)
-		blocks = appendPartToBlocks(blocks, pm)
-	}
-	return blocks
-}
-
-func appendPartToBlocks(blocks []PromptBlock, pm map[string]any) []PromptBlock {
-	if pm == nil {
-		return blocks
-	}
-	if thought, _ := pm["thought"].(bool); thought {
-		return blocks
-	}
-	if txt, ok := pm["text"].(string); ok && txt != "" {
-		return appendTextToBlocks(blocks, txt)
-	}
-	if inline, _ := pm["inlineData"].(map[string]any); inline != nil {
-		mime, _ := inline["mimeType"].(string)
-		data, _ := inline["data"].(string)
-		if strings.HasPrefix(strings.ToLower(mime), "image/") && data != "" {
-			return append(blocks, PromptBlock{Type: "image", MimeType: mime, Data: data})
-		}
-	}
-	if fc, _ := pm["functionCall"].(map[string]any); fc != nil {
-		name, _ := fc["name"].(string)
-		args, _ := fc["args"].(map[string]any)
-		raw, _ := json.Marshal([]map[string]any{{"name": name, "arguments": args}})
-		return appendTextToBlocks(blocks, "\n"+tagOpen+"\n"+string(raw)+"\n"+tagClose)
-	}
-	if fr, _ := pm["functionResponse"].(map[string]any); fr != nil {
-		name, _ := fr["name"].(string)
-		raw, _ := json.Marshal(fr["response"])
-		return appendTextToBlocks(blocks, "\n<tool_result name=\""+name+"\">\n"+string(raw)+"\n</tool_result>")
-	}
-	return blocks
 }
 
 func prependTextToBlocks(blocks []PromptBlock, prefix string) []PromptBlock {

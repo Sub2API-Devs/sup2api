@@ -1,204 +1,161 @@
 package acp
 
 import (
-	"fmt"
+	"bufio"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 )
 
+// maxLogScanBytes bounds how far back one scan of gw/acp.log goes.
+const maxLogScanBytes = 1 << 20
+
 var (
-	reAccountPUP      = regexp.MustCompile(`(?i)account restrictions?\s+for\s+Prohibited Use Policy|Prohibited Use Policy\s*\(PUP\)\s*violations?|blocked due to (?:the )?account restrictions`)
-	reContentSafety   = regexp.MustCompile(`(?i)blocked by content safety filters|blocked by Gemini's filters|^\s*The prompt could not be submitted|Generative AI Prohibited Use policy|prompt contains sensitive words`)
-	reVerifySoft      = regexp.MustCompile(`(?i)^\s*⚠?\s*Verification Required\s*$|Verify your account to continue|not eligible for antigravity`)
-	reDisabledSvc     = regexp.MustCompile(`(?i)service has been disabled in this account|violation of terms of service|account has been (?:disabled|suspended)`)
-	reLicenseMissing  = regexp.MustCompile(`(?i)do not have a valid license|\(#3501\)`)
-	reIndividualQuota = regexp.MustCompile(`(?i)individual quota reached|upgrade your subscription to increase your limits`)
-	reResetIn         = regexp.MustCompile(`(?i)resets?\s+in\s+(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?`)
-	reProxyNetErr     = regexp.MustCompile(`(?i)Bad Gateway|session ended|exit node not found|HTTP\s+522|ProxyConnect|proxyconnect\s+tcp|socks connect|general SOCKS server failure|Proxy Authentication Required|token (?:refresh|validation) failed due to network error`)
-	reInvalidGrant    = regexp.MustCompile(`(?i)oauth2:\s*"?invalid_grant"?|\binvalid_grant\b|token has been expired or revoked|saved token invalid:\s*oauth2:`)
-	reLogPermDenied   = regexp.MustCompile(`(?i)Run:\s*attempt\s+\d+\s+failed[^\n]*(?:PermissionDenied|HTTP\s+403)`)
-	reLogUnauth       = regexp.MustCompile(`(?i)Run:\s*attempt\s+\d+\s+failed[^\n]*(?:Unauthenticated|HTTP\s+401)`)
-	reLog429Retry     = regexp.MustCompile(`(?i)Run:\s*attempt\s+[2-9]\s+failed[^\n]*(?:ResourceExhausted|HTTP\s+429)`)
-	reVerifyURLInLog  = regexp.MustCompile(`https://accounts\.google\.com/[^\s"'\\<>]+`)
+	reAttemptFailed = regexp.MustCompile(`(?i)Run:\s*attempt\s+\d+\s+failed`)
+	reFirstAttempt  = regexp.MustCompile(`(?i)Run:\s*attempt\s+1\s+failed`)
+	reExhausted     = regexp.MustCompile(`(?i)ResourceExhausted|RESOURCE_EXHAUSTED|\bHTTP(?:/\d\S*)?\s+429\b`)
+	// reUpstreamError marks a line that reports an upstream failure rather than, say, echoing a prompt.
+	reUpstreamError = regexp.MustCompile(`(?i)attempt\s+\d+\s+failed|PermissionDenied|PERMISSION_DENIED|InvalidArgument|INVALID_ARGUMENT|FAILED_PRECONDITION|PROHIBITED_CONTENT|\bHTTP(?:/\d\S*)?\s+4\d\d\b|\b40[03]\b|\berror\b|^\s*[EWF]\d{4}\s`)
+	reLogHeader     = regexp.MustCompile(`^\s*[IWEF]\d{4}\s+\S+\s+(?:\d+\s+)?\S+:\d+\]\s*`)
 )
 
-var cannedPrefixes = []string{
-	"⚠",
-	"the prompt could not be submitted",
-	"your prompt contains sensitive words",
-	"prompt contains sensitive words",
-	"verification required",
-	"verify your account",
-	"prohibited_content",
-	"request is blocked due to the account restrictions",
+// logScope is the part of an account's gw/acp.log that belongs to one call or turn. All sessions of an account write
+// to the same file, so while several turns run a line only counts when it names this session.
+type logScope struct {
+	dir       string
+	since     int64
+	sessionID string
+
+	// slot tells whether another turn of the account ran at any moment since the scope began; nil means none did.
+	slot     *accountSlot
+	shared   bool
+	overlaps int64
 }
 
-// ACPError carries classified failure metadata from `agy acp` stdio or `gw/acp.log` so engine maps it accurately.
-type ACPError struct {
-	Status           int
-	ReasonCode       string
-	Message          string
-	VerifyURL        string
-	RetryAfterSec    int
-	ProxyUnreachable bool
-	AuthRevoked      bool
-	ContentBlocked   bool
-}
+// logSeverity orders the errors found in one scan: the most decisive line wins, not the first one.
+type logSeverity int
 
-func (e *ACPError) Error() string {
-	if e == nil {
-		return ""
-	}
-	return fmt.Sprintf("acp HTTP %d (%s): %s", e.Status, e.ReasonCode, e.Message)
-}
+const (
+	severityNone      logSeverity = iota
+	severityTransient             // an attempt agy retries by itself: explains an error banner, but is no reason to abort
+	severityRateLimit
+	severityAuth
+	severityForbidden
+	severityContent
+	severityBanned
+	severityProxy
+)
 
-// CouldBeCanned reports whether the leading text of a turn might be a canned `agy` soft-error banner.
-func CouldBeCanned(text string) bool {
-	trimmed := strings.ToLower(strings.TrimLeft(text, " \t\r\n"))
-	if trimmed == "" {
-		return true
-	}
-	for _, p := range cannedPrefixes {
-		if strings.HasPrefix(trimmed, p) || strings.HasPrefix(p, trimmed) {
-			return true
-		}
-	}
-	return false
-}
-
-// DetectSoftError inspects the leading text of an ACP turn for canned soft errors before HTTP 200 is committed.
-func DetectSoftError(text, accountDir string, sinceOffset int64) *ACPError {
-	head := text
-	if len(head) > 600 {
-		head = head[:600]
-	}
-	if strings.TrimSpace(head) == "" {
-		return nil
-	}
-	if reAccountPUP.MatchString(head) {
-		return &ACPError{Status: 403, ReasonCode: "PUP_ACCOUNT_RESTRICTED", Message: clipText(head, 260)}
-	}
-	if reContentSafety.MatchString(head) {
-		return &ACPError{Status: 400, Message: clipText(head, 220), ContentBlocked: true}
-	}
-	if reVerifySoft.MatchString(head) {
-		return &ACPError{
-			Status:     403,
-			ReasonCode: "VALIDATION_REQUIRED",
-			Message:    clipText(head, 200),
-			VerifyURL:  ExtractVerifyURLFromLog(accountDir, head, sinceOffset),
-		}
-	}
-	if reIndividualQuota.MatchString(head) {
-		return &ACPError{
-			Status:        429,
-			ReasonCode:    "ACCOUNT_QUOTA_EXHAUSTED",
-			Message:       clipText(head, 240),
-			RetryAfterSec: max(parseResetSeconds(head), 1800),
-		}
-	}
-	if strings.HasPrefix(strings.TrimSpace(head), "⚠") {
-		return ClassifyACPTextError(clipText(head, 260), accountDir, sinceOffset)
-	}
-	return nil
-}
-
-// ClassifyACPTextError maps an ACP JSON-RPC error or `⚠ API error` banner into a typed ACPError,
-// consulting gw/acp.log bytes written at or after sinceOffset when rawMsg is generic.
-func ClassifyACPTextError(rawMsg, accountDir string, sinceOffset int64) *ACPError {
-	msg := clipText(strings.TrimSpace(rawMsg), 360)
-	lower := strings.ToLower(msg)
-	switch {
-	case strings.Contains(lower, "flags provided but not defined") || strings.Contains(lower, "unknown flag"):
-		return &ACPError{Status: 502, Message: msg}
-	case reAccountPUP.MatchString(msg):
-		return &ACPError{Status: 403, ReasonCode: "PUP_ACCOUNT_RESTRICTED", Message: msg}
-	case reVerifySoft.MatchString(msg) || strings.Contains(lower, "verification required") || strings.Contains(lower, "verify your account"):
-		return &ACPError{Status: 403, ReasonCode: "VALIDATION_REQUIRED", Message: msg, VerifyURL: ExtractVerifyURLFromLog(accountDir, msg, sinceOffset)}
-	case reDisabledSvc.MatchString(msg):
-		return &ACPError{Status: 403, ReasonCode: "TOS_VIOLATION", Message: msg}
-	case reLicenseMissing.MatchString(msg):
-		return &ACPError{Status: 403, ReasonCode: "INELIGIBLE_ACCOUNT", Message: msg}
-	case strings.Contains(lower, "location is not supported") || strings.Contains(lower, "unsupported_location"):
-		return &ACPError{Status: 403, ReasonCode: "UNSUPPORTED_LOCATION", Message: msg}
-	case reContentSafety.MatchString(msg):
-		return &ACPError{Status: 400, Message: msg, ContentBlocked: true}
-	case strings.Contains(lower, "unknown model") || strings.Contains(lower, "model not found") || strings.Contains(lower, "unsupported model"):
-		return &ACPError{Status: 404, Message: msg}
-	case strings.Contains(lower, "invalid_grant") || strings.Contains(lower, "unauthenticated") || strings.Contains(lower, "not logged in") || strings.Contains(lower, "authentication expired"):
-		return &ACPError{Status: 401, ReasonCode: "AUTH_EXPIRED", Message: msg, AuthRevoked: reInvalidGrant.MatchString(msg)}
-	case strings.Contains(lower, "individual quota") || strings.Contains(lower, "quota") || strings.Contains(lower, "resource_exhausted"):
-		return &ACPError{Status: 429, ReasonCode: "RATE_LIMIT_EXCEEDED", Message: msg, RetryAfterSec: max(parseResetSeconds(msg), 60)}
-	case strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "capacity"):
-		return &ACPError{Status: 429, Message: msg, RetryAfterSec: 30}
-	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline"):
-		return &ACPError{Status: 504, Message: msg}
-	default:
-		if logErr := InspectLogDelta(accountDir, sinceOffset); logErr != nil {
-			return logErr
-		}
-		return &ACPError{Status: 502, Message: msg}
-	}
+type logFinding struct {
+	err      *ACPError
+	severity logSeverity
 }
 
 // InspectLogDelta reads bytes appended to gw/acp.log after sinceOffset and returns a fast-abort ACPError if detected.
 func InspectLogDelta(accountDir string, sinceOffset int64) *ACPError {
-	delta := readLogTailSince(accountDir, sinceOffset)
-	if delta == "" {
-		return nil
-	}
-	if reProxyNetErr.MatchString(delta) && !reInvalidGrant.MatchString(delta) {
-		return &ACPError{
-			Status:           502,
-			ReasonCode:       "PROXY_UNREACHABLE",
-			Message:          "Proxy gateway unreachable or timed out during ACP call / 代理连接不可达或超时",
-			RetryAfterSec:    120,
-			ProxyUnreachable: true,
-		}
-	}
-	if reAccountPUP.MatchString(delta) {
-		return &ACPError{Status: 403, ReasonCode: "PUP_ACCOUNT_RESTRICTED", Message: clipText(delta, 260)}
-	}
-	if reContentSafety.MatchString(delta) {
-		return &ACPError{Status: 400, Message: clipText(delta, 240), ContentBlocked: true}
-	}
-	if reLogPermDenied.MatchString(delta) || strings.Contains(delta, `"VALIDATION_REQUIRED"`) {
-		lower := strings.ToLower(delta)
-		if strings.Contains(lower, "verify") || strings.Contains(lower, "validation_required") {
-			return &ACPError{
-				Status:     403,
-				ReasonCode: "VALIDATION_REQUIRED",
-				Message:    "Verify your account to continue.",
-				VerifyURL:  ExtractVerifyURLFromLog(accountDir, delta, sinceOffset),
-			}
-		}
-		if strings.Contains(lower, "tos_violation") || strings.Contains(lower, "terms of service") || strings.Contains(lower, "disabled") {
-			return &ACPError{Status: 403, ReasonCode: "TOS_VIOLATION", Message: clipText(delta, 260)}
-		}
-		return &ACPError{Status: 403, ReasonCode: "INELIGIBLE_ACCOUNT", Message: clipText(delta, 260)}
-	}
-	if reLogUnauth.MatchString(delta) || reInvalidGrant.MatchString(delta) {
-		return &ACPError{Status: 401, ReasonCode: "AUTH_EXPIRED", Message: clipText(delta, 240), AuthRevoked: true}
-	}
-	if reLog429Retry.MatchString(delta) {
-		code := ""
-		if strings.Contains(strings.ToLower(delta), "quotareset") || strings.Contains(strings.ToLower(delta), "rate_limit_exceeded") {
-			code = "RATE_LIMIT_EXCEEDED"
-		}
-		return &ACPError{Status: 429, ReasonCode: code, Message: "Upstream HTTP 429 RESOURCE_EXHAUSTED", RetryAfterSec: 60}
+	return logScope{dir: accountDir, since: sinceOffset}.failure()
+}
+
+// failure returns the error the log attributes to this scope and that ends the turn.
+func (s logScope) failure() *ACPError {
+	if found := s.scan(); found.severity > severityTransient {
+		return found.err
 	}
 	return nil
 }
+
+func (s logScope) scan() logFinding {
+	var best logFinding
+	s.eachLine(func(line string) {
+		if found := s.classifyLine(line); found.severity > best.severity {
+			best = found
+		}
+	})
+	return best
+}
+
+// concurrent reports whether other turns may have written the lines of this scope.
+func (s logScope) concurrent() bool {
+	return s.slot != nil && (s.shared || s.slot.overlaps.Load() != s.overlaps)
+}
+
+// eachLine visits the lines of the scope that can be attributed to its session.
+func (s logScope) eachLine(visit func(line string)) {
+	guarded := s.concurrent()
+	if guarded && s.sessionID == "" {
+		return
+	}
+	for _, line := range readLogLines(s.dir, s.since) {
+		if !guarded || strings.Contains(line, s.sessionID) {
+			visit(unescapeURLs(line))
+		}
+	}
+}
+
+func (s logScope) classifyLine(line string) logFinding {
+	message := reLogHeader.ReplaceAllString(line, "")
+	switch {
+	case reInvalidGrant.MatchString(line):
+		return logFinding{&ACPError{Status: 401, ReasonCode: "AUTH_EXPIRED", Message: clipText(message, 240), AuthRevoked: true}, severityAuth}
+	case reProxyNetErr.MatchString(line):
+		return logFinding{proxyError(), severityProxy}
+	case reAccountPUP.MatchString(line) && reUpstreamError.MatchString(line):
+		return logFinding{forbiddenError(message, s), severityBanned}
+	case reContentSafety.MatchString(line) && reUpstreamError.MatchString(line):
+		return logFinding{&ACPError{Status: 400, Message: clipText(message, 240), ContentBlocked: true}, severityContent}
+	case reForbidden.MatchString(line) || (reBareForbidden.MatchString(line) && reasonCodeIn(line) != ""):
+		return logFinding{forbiddenError(message, s), severityForbidden}
+	case reAttemptFailed.MatchString(line) && reUnauthenticated.MatchString(line):
+		return logFinding{&ACPError{Status: 401, ReasonCode: "AUTH_EXPIRED", Message: clipText(message, 240)}, severityAuth}
+	case reAttemptFailed.MatchString(line) && reExhausted.MatchString(line):
+		severity := severityRateLimit
+		if reFirstAttempt.MatchString(line) {
+			severity = severityTransient
+		}
+		return logFinding{rateLimitError(message, false), severity}
+	case reAttemptFailed.MatchString(line):
+		return logFinding{&ACPError{Status: 502, Message: clipText(message, 240)}, severityTransient}
+	default:
+		return logFinding{}
+	}
+}
+
+// findURL returns the latest URL in the scope that matches re.
+func (s logScope) findURL(re *regexp.Regexp) string {
+	found := ""
+	s.eachLine(func(line string) {
+		if all := re.FindAllString(line, -1); len(all) > 0 {
+			found = strings.TrimRight(all[len(all)-1], urlTrailers)
+		}
+	})
+	return found
+}
+
+// urlTrailers is punctuation that follows a URL in prose.
+const urlTrailers = ".,;)]}"
+
+func firstURL(re *regexp.Regexp, text string) string {
+	return strings.TrimRight(re.FindString(text), urlTrailers)
+}
+
+// ExtractVerifyURLFromLog extracts the latest https://accounts.google.com/... URL from fallbackText or gw/acp.log after sinceOffset.
+func ExtractVerifyURLFromLog(accountDir, fallbackText string, sinceOffset int64) string {
+	if m := firstURL(reVerifyURL, unescapeURLs(fallbackText)); m != "" {
+		return m
+	}
+	return logScope{dir: accountDir, since: sinceOffset}.findURL(reVerifyURL)
+}
+
+func acpLogPath(accountDir string) string { return filepath.Join(accountDir, "gw", "acp.log") }
 
 // CurrentLogSize returns the current byte size of <accountDir>/gw/acp.log (0 when absent).
 func CurrentLogSize(accountDir string) int64 {
 	if accountDir == "" {
 		return 0
 	}
-	st, err := os.Stat(filepath.Join(accountDir, "gw", "acp.log"))
+	st, err := os.Stat(acpLogPath(accountDir))
 	if err != nil {
 		return 0
 	}
@@ -215,60 +172,32 @@ func TruncateLogFile(accountDir string) {
 	if strings.TrimSpace(accountDir) == "" {
 		return
 	}
-	_ = os.Truncate(filepath.Join(accountDir, "gw", "acp.log"), 0)
+	_ = os.Truncate(acpLogPath(accountDir), 0)
 }
 
-// ExtractVerifyURLFromLog extracts the latest https://accounts.google.com/... URL from fallbackText or gw/acp.log after sinceOffset.
-func ExtractVerifyURLFromLog(accountDir, fallbackText string, sinceOffset int64) string {
-	if m := reVerifyURLInLog.FindString(fallbackText); m != "" {
-		return strings.ReplaceAll(m, `\u0026`, "&")
-	}
-	tail := readLogTailSince(accountDir, sinceOffset)
-	matches := reVerifyURLInLog.FindAllString(tail, -1)
-	if len(matches) == 0 {
-		return ""
-	}
-	return strings.ReplaceAll(matches[len(matches)-1], `\u0026`, "&")
-}
-
-func readLogTailSince(accountDir string, sinceOffset int64) string {
+func readLogLines(accountDir string, since int64) []string {
 	if accountDir == "" {
-		return ""
+		return nil
 	}
-	f, err := os.Open(filepath.Join(accountDir, "gw", "acp.log"))
+	f, err := os.Open(acpLogPath(accountDir))
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer f.Close()
 	st, err := f.Stat()
-	if err != nil || st.Size() <= sinceOffset {
-		return ""
+	if err != nil || st.Size() <= since {
+		return nil
 	}
-	readLen := min(st.Size()-sinceOffset, 32768)
-	buf := make([]byte, readLen)
-	n, _ := f.ReadAt(buf, st.Size()-readLen)
-	return string(buf[:max(n, 0)])
-}
-
-func parseResetSeconds(text string) int {
-	m := reResetIn.FindStringSubmatch(text)
-	if len(m) != 5 {
-		return 0
+	start := max(since, st.Size()-maxLogScanBytes)
+	br := bufio.NewReader(io.NewSectionReader(f, start, st.Size()-start))
+	var lines []string
+	for {
+		line, err := br.ReadString('\n')
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+		if err != nil {
+			return lines
+		}
 	}
-	d, _ := strconv.Atoi(m[1])
-	h, _ := strconv.Atoi(m[2])
-	mi, _ := strconv.Atoi(m[3])
-	s, _ := strconv.Atoi(m[4])
-	tot := d*86400 + h*3600 + mi*60 + s
-	if tot > 0 {
-		return tot + 5
-	}
-	return 0
-}
-
-func clipText(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	return s[:limit]
 }

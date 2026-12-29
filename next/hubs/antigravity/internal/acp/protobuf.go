@@ -2,10 +2,7 @@
 package acp
 
 import (
-	"bytes"
 	"encoding/base64"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -54,26 +51,25 @@ func parsePlannerResponseFields(buf []byte) (thoughtSignature, responseID string
 }
 
 func parseProtobufFields(buf []byte) []pbField {
-	var out []pbField
-	i, n := 0, len(buf)
-	for i < n {
-		tag, nextIdx, ok := readVarint(buf, i)
-		if !ok {
-			return out
+	fields, _ := parseProtobuf(buf)
+	return fields
+}
+
+// parseProtobuf returns the fields up to the first malformed one, and whether there was none.
+func parseProtobuf(buf []byte) (fields []pbField, whole bool) {
+	for i := 0; i < len(buf); {
+		tag, next, ok := readVarint(buf, i)
+		if !ok || tag>>3 == 0 {
+			return fields, false
 		}
-		i = nextIdx
-		fn, wt := tag>>3, tag&7
-		if fn == 0 {
-			return out
-		}
-		field, afterIdx, valid := consumeWireValue(buf, i, fn, wt)
+		field, after, valid := consumeWireValue(buf, next, tag>>3, tag&7)
 		if !valid {
-			return out
+			return fields, false
 		}
-		out = append(out, field)
-		i = afterIdx
+		fields = append(fields, field)
+		i = after
 	}
-	return out
+	return fields, true
 }
 
 func consumeWireValue(buf []byte, i int, fn, wt uint64) (pbField, int, bool) {
@@ -119,47 +115,4 @@ func readVarint(buf []byte, start int) (uint64, int, bool) {
 		}
 	}
 	return 0, 0, false
-}
-
-// ReadTurnSignatureFromAccountDir inspects <accountDir>/.gemini/antigravity-cli/conversations/<sessionID>.db
-// in pure Go (zero CGO), scanning embedded step_payload blobs for field 20.14 and field 20.6/15.
-func ReadTurnSignatureFromAccountDir(accountDir, sessionID string) (thoughtSignature, responseID string) {
-	sid := strings.TrimSpace(sessionID)
-	if accountDir == "" || !validResponseIDRE.MatchString(sid) {
-		return "", ""
-	}
-	convDir := filepath.Join(accountDir, ".gemini", "antigravity-cli", "conversations")
-	raw, err := os.ReadFile(filepath.Join(convDir, sid+".db"))
-	if err != nil || len(raw) == 0 {
-		return "", ""
-	}
-	if sig, rid := ExtractThoughtSignatureFromStepPayload(raw); sig != "" || rid != "" {
-		return sig, rid
-	}
-	return scanBinaryForField20Frames(raw)
-}
-
-// scanBinaryForField20Frames scans a raw SQLite conversation file for Protobuf tag 20 wire-type 2 (0xa2 0x01).
-func scanBinaryForField20Frames(raw []byte) (thoughtSignature, responseID string) {
-	marker := []byte{0xa2, 0x01}
-	offset := 0
-	for offset < len(raw) {
-		idx := bytes.Index(raw[offset:], marker)
-		if idx < 0 {
-			break
-		}
-		pos := offset + idx
-		ln, next, ok := readVarint(raw, pos+len(marker))
-		if ok && ln > 0 && ln <= 65536 && next+int(ln) <= len(raw) {
-			sig, rid := parsePlannerResponseFields(raw[next : next+int(ln)])
-			if sig != "" {
-				thoughtSignature = sig
-			}
-			if rid != "" {
-				responseID = rid
-			}
-		}
-		offset = pos + 1
-	}
-	return thoughtSignature, responseID
 }

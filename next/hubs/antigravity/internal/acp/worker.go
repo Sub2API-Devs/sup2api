@@ -15,55 +15,69 @@ import (
 )
 
 const (
-	maxScannerLineBytes = 16 * 1024 * 1024
-	rpcInitTimeout      = 45 * time.Second
-	workerStopGrace     = 2 * time.Second
-	workerKillWait      = 2 * time.Second
+	maxRPCLineBytes = 256 << 20 // guards the Hub's memory; real lines are far smaller
+	rpcInitTimeout  = 45 * time.Second
+	workerStopGrace = 2 * time.Second
+	workerKillWait  = 2 * time.Second
+	writeQueueSize  = 256
 )
 
-var errWorkerNotRunning = errors.New("ACP worker is not running")
+var (
+	errWorkerNotRunning = errors.New("ACP worker is not running")
+	errRPCLineTooLong   = errors.New("ACP worker sent an oversized line")
+)
+
+// workerSpec identifies what a worker was started with; a different spec needs a new process.
+type workerSpec struct {
+	agyBin   string
+	proxyURL string
+	timezone string
+}
 
 type worker struct {
-	accountID   int64
-	agyBin      string
-	proxyURL    string
-	timezone    string
-	stateDir    string
-	home        *AccountHome
-	cmd         *exec.Cmd
-	stdin       io.WriteCloser
-	stdout      io.ReadCloser
-	stopOnce    sync.Once
-	writeMu     sync.Mutex
-	mu          sync.Mutex
-	baselineRT  string
-	nextID      int64
-	pending     map[int64]rpcWaiter
-	turns       map[string]*turnChannel
-	doneCh      chan struct{}
+	accountID int64
+	spec      workerSpec
+	home      *AccountHome
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	stdout    io.ReadCloser
+	stopOnce  sync.Once
+	writeCh   chan []byte
+	doneCh    chan struct{} // closed when the process has exited
+
+	mu      sync.Mutex
+	nextID  int64
+	pending map[int64]rpcWaiter
+	turns   map[string]*turnChannel
+
+	creds workerCreds
+	slot  *accountSlot
+
 	alive       atomic.Bool
+	inFlight    atomic.Int32 // leases held by ExecuteTurn; a leased worker is never stopped for housekeeping
 	turnsServed atomic.Int64
 	lastActive  atomic.Int64
 }
 
-func startWorker(ctx context.Context, accountID int64, agyBin, stateDir, proxyURL, timezone, autoCompact string, tok TokenSync) (*worker, error) {
-	home, err := PrepareAccountHome(stateDir, accountID, tok)
+func startWorker(ctx context.Context, stateDir string, accountID int64, spec workerSpec, slot *accountSlot, in TurnInput) (*worker, error) {
+	home, err := PrepareAccountHome(stateDir, accountID, in.Tokens)
 	if err != nil {
 		return nil, err
 	}
-	TruncateLogFile(home.HomeDir)
+	if slot.active.Load() == 0 { // a draining predecessor still reads its own part of the log
+		TruncateLogFile(home.HomeDir)
+	}
 
-	args := []string{
+	cmd := exec.Command(spec.agyBin,
 		"acp",
 		"--gemini-dir", home.GeminiDir,
 		"--agent", home.Profile.AgentName,
 		"--include-default-customizations=false",
 		"--disable-telemetry",
 		"--log-file", home.LogFile,
-	}
-	cmd := exec.Command(agyBin, args...)
+	)
 	cmd.Dir = home.WorkspaceDir
-	cmd.Env = BuildAccountEnv(home.HomeDir, proxyURL, timezone, autoCompact, home.Profile)
+	cmd.Env = BuildAccountEnv(home.HomeDir, spec.proxyURL, spec.timezone, defaultAutoCompact, home.Profile)
 	configureSubprocess(cmd)
 
 	stdin, err := cmd.StdinPipe()
@@ -76,69 +90,68 @@ func startWorker(ctx context.Context, accountID int64, agyBin, stateDir, proxyUR
 		return nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("acp: start %s: %w", agyBin, err)
+		return nil, fmt.Errorf("acp: start %s: %w", spec.agyBin, err)
 	}
 
 	w := &worker{
-		accountID:  accountID,
-		agyBin:     agyBin,
-		proxyURL:   proxyURL,
-		timezone:   timezone,
-		stateDir:   stateDir,
-		home:       home,
-		cmd:        cmd,
-		stdin:      stdin,
-		stdout:     stdout,
-		baselineRT: home.BaselineRefresh,
-		pending:    make(map[int64]rpcWaiter),
-		turns:      make(map[string]*turnChannel),
-		doneCh:     make(chan struct{}),
+		accountID: accountID,
+		spec:      spec,
+		home:      home,
+		cmd:       cmd,
+		stdin:     stdin,
+		stdout:    stdout,
+		writeCh:   make(chan []byte, writeQueueSize),
+		doneCh:    make(chan struct{}),
+		pending:   make(map[int64]rpcWaiter),
+		turns:     make(map[string]*turnChannel),
+		creds:     newWorkerCreds(home.BaselineRefresh, in.CredVersion),
+		slot:      slot,
 	}
 	w.alive.Store(true)
 	w.touch()
 
 	go w.readLoop(stdout)
+	go w.writeLoop()
 	go w.waitProcess()
 
-	initCtx, cancel := context.WithTimeout(ctx, rpcInitTimeout)
-	defer cancel()
-	_, err = w.call(initCtx, "initialize", map[string]any{
-		"protocolVersion": 1,
-		"clientCapabilities": map[string]any{
-			"fs":       map[string]bool{"readTextFile": false, "writeTextFile": false},
-			"terminal": false,
-		},
-		"clientInfo": home.Profile.ClientInfo,
-	})
-	if err != nil {
+	if err := w.initialize(ctx); err != nil {
 		w.stop()
 		return nil, err
 	}
 	return w, nil
 }
 
+func (w *worker) initialize(ctx context.Context) error {
+	initCtx, cancel := context.WithTimeout(ctx, rpcInitTimeout)
+	defer cancel()
+	_, err := w.call(initCtx, "", "initialize", map[string]any{
+		"protocolVersion": 1,
+		"clientCapabilities": map[string]any{
+			"fs":       map[string]bool{"readTextFile": false, "writeTextFile": false},
+			"terminal": false,
+		},
+		"clientInfo": w.home.Profile.ClientInfo,
+	})
+	if err != nil && initCtx.Err() != nil && ctx.Err() == nil {
+		return &ACPError{Status: 504, Message: "ACP worker did not finish its handshake in time"}
+	}
+	return err
+}
+
 func (w *worker) touch() { w.lastActive.Store(time.Now().UnixNano()) }
 
-func (w *worker) getBaselineRT() string {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.baselineRT
-}
-
-func (w *worker) setBaselineRT(rt string) {
-	w.mu.Lock()
-	w.baselineRT = strings.TrimSpace(rt)
-	w.mu.Unlock()
-}
-
-func (w *worker) activeTurnCount() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return len(w.turns)
+func (w *worker) exited() bool {
+	select {
+	case <-w.doneCh:
+		return true
+	default:
+		return false
+	}
 }
 
 func (w *worker) waitProcess() {
 	_ = w.cmd.Wait()
+	killOrphanedGroup(w.cmd)
 	w.alive.Store(false)
 	close(w.doneCh)
 	w.failAllPending()
@@ -155,20 +168,67 @@ func (w *worker) failAllPending() {
 
 	errEnv := rpcEnvelope{Error: &rpcErrorObj{Code: -32000, Message: "ACP worker process exited"}}
 	for _, wt := range waiters {
-		select {
-		case wt.resCh <- errEnv:
-		default:
+		wt.resCh <- errEnv // buffered, and only the goroutine that removed the waiter sends
+	}
+}
+
+// readLoop owns the subprocess's stdout. Without it no call can ever finish, so whatever ends it also ends the worker.
+func (w *worker) readLoop(r io.Reader) {
+	defer w.abandon()
+	br := bufio.NewReaderSize(r, 64<<10)
+	for {
+		line, err := readLine(br, maxRPCLineBytes)
+		if line = bytes.TrimSpace(line); len(line) > 0 && !errors.Is(err, errRPCLineTooLong) {
+			w.handleLine(line)
+		}
+		if err != nil {
+			return
 		}
 	}
 }
 
-func (w *worker) readLoop(r io.Reader) {
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), maxScannerLineBytes)
-	for sc.Scan() {
-		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) > 0 {
-			w.handleLine(line)
+// abandon marks the worker dead, wakes everything that waits for it and stops the process.
+func (w *worker) abandon() {
+	w.alive.Store(false)
+	w.mu.Lock()
+	turns := make([]*turnChannel, 0, len(w.turns))
+	for _, tc := range w.turns {
+		turns = append(turns, tc)
+	}
+	w.mu.Unlock()
+	for _, tc := range turns {
+		tc.close()
+	}
+	w.failAllPending()
+	go w.stop()
+}
+
+func readLine(br *bufio.Reader, limit int) ([]byte, error) {
+	var line []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(line)+len(frag) > limit {
+			return nil, errRPCLineTooLong
+		}
+		line = append(line, frag...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, err
+		}
+	}
+}
+
+// writeLoop owns stdin, so that a subprocess that stopped reading can block neither the read loop nor a caller whose
+// context ends.
+func (w *worker) writeLoop() {
+	for {
+		select {
+		case raw := <-w.writeCh:
+			if _, err := w.stdin.Write(raw); err != nil {
+				w.abandon()
+				return
+			}
+		case <-w.doneCh:
+			return
 		}
 	}
 }
@@ -187,13 +247,11 @@ func (w *worker) unregisterTurn(sessionID string) {
 	w.mu.Unlock()
 }
 
+// stop terminates the process group and waits for it, for at most workerStopGrace+workerKillWait.
 func (w *worker) stop() {
-	if w.cmd == nil || w.cmd.Process == nil {
-		return
-	}
 	w.stopOnce.Do(func() {
 		_ = w.stdin.Close()
-		if w.alive.Load() {
+		if !w.exited() {
 			terminateProcessGroup(w.cmd)
 		}
 	})
@@ -203,13 +261,15 @@ func (w *worker) stop() {
 	case <-time.After(workerStopGrace):
 	}
 	_ = killProcessGroup(w.cmd)
-	if w.stdout != nil {
-		_ = w.stdout.Close()
-	}
+	_ = w.stdout.Close()
 	select {
 	case <-w.doneCh:
 	case <-time.After(workerKillWait):
 		w.alive.Store(false)
 		w.failAllPending()
 	}
+}
+
+func cleanSpec(in TurnInput) workerSpec {
+	return workerSpec{agyBin: in.AgyBin, proxyURL: upgradeSOCKS5(in.ProxyURL), timezone: strings.TrimSpace(in.Timezone)}
 }

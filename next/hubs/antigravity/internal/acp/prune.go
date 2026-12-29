@@ -56,9 +56,9 @@ func (p *Pool) PruneStateDirs(now time.Time, maxConvAge time.Duration, maxLogByt
 
 func (p *Pool) hasActiveTurns(accountID int64) bool {
 	p.mu.Lock()
-	w := p.workers[accountID]
+	s := p.slots[accountID]
 	p.mu.Unlock()
-	return w != nil && w.alive.Load() && w.activeTurnCount() > 0
+	return s != nil && s.active.Load() > 0
 }
 
 func pruneAccountConversations(accDir string, now time.Time, maxAge time.Duration) {
