@@ -11,7 +11,7 @@ import (
 // Provider names the platform-specific parts of a Hub. It is an optional domain contract, not a framework: nothing in
 // this module takes a Provider and turns it into a running service, and implementing it is not required.
 //
-// A Hub is composed explicitly in its own module, as next/hubs/codex is: its main and routes put together the
+// A Hub is composed explicitly in its own module (see those in next/hubs): its main and routes put together the
 // packages config, crypto, valkey, kvstore, store, authz, webui and httpapi. One that sends through a local CLI adds
 // clibin and bridge; one that speaks to its upstream in Go leaves both out. Provider, Exchange, TokenRefresher and the
 // capability interfaces (capabilities.go, found by type assertion) give the parts a common shape where that helps;
