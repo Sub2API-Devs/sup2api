@@ -40,6 +40,9 @@ type eventStream struct {
 
 	line     []byte // a line longer than the buffer
 	raw      bool   // inside a line too long to inspect
+	held     []byte // first lines of an event whose data is still to come
+	dropping bool   // inside an event the caller must not see
+	seen     bool   // an event other than a failure arrived
 	out      []byte // not yet delivered
 	err      error
 	id       string
@@ -87,21 +90,54 @@ func (s *eventStream) advance() {
 		s.line = append(s.line, piece...)
 		if len(s.line) > maxInspectedLine {
 			// Its type is usually in front of the media it carries.
-			if data, ok := bytes.CutPrefix(s.line, []byte("data:")); ok && endsStream(gjson.GetBytes(data, "type").String()) {
-				s.terminal = true
-			}
-			s.out, s.line, s.raw = s.line, nil, true
+			data, ok := bytes.CutPrefix(s.line, []byte("data:"))
+			s.seen = s.seen || ok
+			s.terminal = s.terminal || ok && endsStream(gjson.GetBytes(data, "type").String())
+			s.out, s.line, s.raw = s.release(s.line), nil, true
 		}
 	default:
 		if len(s.line) > 0 {
 			piece = append(s.line, piece...)
 			s.line = nil
 		}
-		s.out = s.inspect(piece)
+		s.out = s.filter(piece)
 	}
 	if err != nil && err != bufio.ErrBufferFull {
 		s.end(err)
 	}
+}
+
+// loopCheckEvent is what xAI sends for x-grok-doom-loop-check. It is meant for the official client alone.
+const loopCheckEvent = "response.doom_loop_check"
+
+// filter drops the events the caller did not ask for and passes the lines of all others to inspect.
+func (s *eventStream) filter(line []byte) []byte {
+	if s.dropping {
+		s.dropping = len(bytes.TrimSpace(line)) > 0 // a blank line ends the event
+		return nil
+	}
+	name, named := bytes.CutPrefix(line, []byte("event:"))
+	data, _ := bytes.CutPrefix(line, []byte("data:"))
+	switch {
+	case named && string(bytes.TrimSpace(name)) == loopCheckEvent,
+		bytes.Contains(data, []byte(loopCheckEvent)) && gjson.GetBytes(data, "type").String() == loopCheckEvent:
+		s.held, s.dropping = nil, true
+		return nil
+	case named, bytes.HasPrefix(line, []byte("id:")):
+		s.held = append(s.held, line...)
+		return nil
+	}
+	return s.release(s.inspect(line))
+}
+
+// release puts the lines held back in front of out.
+func (s *eventStream) release(out []byte) []byte {
+	if len(s.held) == 0 {
+		return out
+	}
+	out = append(s.held, out...)
+	s.held = nil
+	return out
 }
 
 // inspect looks at a complete line and returns what to deliver.
@@ -112,8 +148,8 @@ func (s *eventStream) inspect(line []byte) []byte {
 	}
 	data = bytes.TrimSpace(data)
 	if bytes.Equal(data, []byte("[DONE]")) {
-		// The other APIs name their last event; without it the answer is incomplete.
-		s.terminal = s.terminal || s.kind == grok.KindChat
+		// The Responses API names its last event; without it the answer is incomplete.
+		s.terminal = s.terminal || s.kind == grok.KindChat || s.kind == grok.KindImages
 		return line
 	}
 	event := gjson.ParseBytes(data)
@@ -141,6 +177,7 @@ func (s *eventStream) inspect(line []byte) []byte {
 			return s.fail(line, data, "error")
 		}
 	}
+	s.seen = true
 	return line
 }
 
@@ -172,7 +209,7 @@ func (s *eventStream) fail(line, data []byte, path string) []byte {
 	if s.failure.effect == grok.EffectNone && hub.Code != hubcore.CodeContentPolicyViolation {
 		return line
 	}
-	fields := map[string]any{"code": hub.Code}
+	fields := map[string]any{"code": hub.Code, "message": hub.Message} // the message names xAI's own code
 	if path == "error" {
 		fields["type"] = hub.Type
 	}
@@ -199,11 +236,13 @@ func (s *eventStream) fail(line, data []byte, path string) []byte {
 // end handles the end of the source, which without a final event is a failure even when it looks regular.
 func (s *eventStream) end(err error) {
 	s.err = io.EOF
+	s.out = s.release(s.out)
 	if s.hooks.canceled() {
 		s.report()
 		return
 	}
-	needsTerminal := s.kind.HasSession() || s.kind == grok.KindImages
+	// xAI does not document how a stream of images ends.
+	needsTerminal := s.kind.HasSession() || s.kind == grok.KindImages && !s.seen
 	if s.failure == nil && !s.terminal && (err != io.EOF || needsTerminal) {
 		hub := &hubcore.HubError{Type: hubcore.TypeUpstream, Code: hubcore.CodeUpstreamBadGateway, Message: "The stream from xAI broke off / xAI 的流式响应中断"}
 		s.failure = &callError{HubError: hub, effect: grok.EffectNote, detail: "the stream ended early: " + err.Error()}

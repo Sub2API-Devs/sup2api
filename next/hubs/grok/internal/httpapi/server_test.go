@@ -194,7 +194,7 @@ type reply struct {
 
 func (r reply) get(path string) gjson.Result { return gjson.GetBytes(r.Body, path) }
 
-// do sends a request. header is a list of names and values.
+// do sends a request and waits for the work it left behind. header is a list of names and values.
 func (e *env) do(method, path, key, body string, header ...string) reply {
 	e.t.Helper()
 	req, err := http.NewRequest(method, e.http.URL+path, strings.NewReader(body))
@@ -210,6 +210,7 @@ func (e *env) do(method, path, key, body string, header ...string) reply {
 	must(e.t, err)
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
+	must(e.t, e.eng.WaitIdle(context.Background())) // the first billing query of a new login
 	return reply{Status: resp.StatusCode, Header: resp.Header, Body: raw, Err: err}
 }
 

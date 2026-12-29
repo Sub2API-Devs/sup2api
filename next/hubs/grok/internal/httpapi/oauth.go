@@ -35,6 +35,10 @@ func (s *Server) resolveOptions(c *gin.Context, req accountOptionsRequest) (engi
 	o.AgentID, o.BaseURL = fields.AgentID, fields.BaseURL
 	o.ClientVersion, o.ClientIdentifier, o.UserAgent = fields.ClientVersion, fields.ClientIdentifier, fields.UserAgent
 	o.Name, o.ProxyURL = strings.TrimSpace(o.Name), strings.TrimSpace(o.ProxyURL)
+	if err := engine.ValidateName(o.Name); err != nil {
+		s.respondError(c, err)
+		return o, false
+	}
 	if !s.validProxy(c, o.ProxyURL) {
 		return o, false
 	}

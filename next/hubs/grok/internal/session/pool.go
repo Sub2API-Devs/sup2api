@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/kvstore"
 )
@@ -18,7 +20,7 @@ import (
 // SweepInterval is how often Sweep should run.
 const SweepInterval = 10 * time.Minute
 
-// Store holds the sessions and cookies of every account.
+// Store holds the conversations of every account.
 type Store struct {
 	kv    *memoryKV
 	store *kvstore.Store
@@ -40,36 +42,47 @@ func Open(ctx context.Context, db persistence, seal Sealer, clock func() time.Ti
 // Sweep frees the memory of expired state.
 func (s *Store) Sweep() { s.kv.sweep() }
 
-// Request names the conversation a model call belongs to.
+// Request names the conversation a call belongs to.
 type Request struct {
 	AccountID int64
 	Caller    hubcore.CallerScope
 	// Seed is the caller's own name for the conversation; calls without one share the caller's default conversation.
-	Seed string
-	// Probe keeps health checks out of the slots of real callers.
-	Probe    bool
+	Seed     string
 	PoolSize int // conversation slots per account; 0 gives every conversation its own ID
 	TTL      time.Duration
 	// ConversationID continues a conversation found by Lineage.
 	ConversationID string
+	// NoTurn is for calls that only name the conversation, like the media tools of the official client.
+	NoTurn bool
 }
 
-// IDs are the identifiers a model call carries.
+// IDs are the identifiers a call carries. In the official client a conversation and its session are one: both IDs are
+// the same UUID v7.
 type IDs struct {
 	ConversationID string
 	SessionID      string
+	TurnIdx        string // of this call, from "0"
 }
 
-// slot is one ID in use. Owner and Seed are hashes.
+// NewIDs returns the IDs of a conversation of one call.
+func NewIDs() IDs { return idsOf(newConversationID(), 0) }
+
+func idsOf(id string, turn int) IDs {
+	return IDs{ConversationID: id, SessionID: id, TurnIdx: strconv.Itoa(turn)}
+}
+
+func newConversationID() string { return uuid.Must(uuid.NewV7()).String() }
+
+// slot is one conversation in use. Owner and Seed are hashes.
 type slot struct {
 	ID     string `json:"id"`
 	Owner  string `json:"owner,omitempty"`
 	Seed   string `json:"seed,omitempty"`
 	UsedMs int64  `json:"used_ms"`
+	Turns  int    `json:"turns,omitempty"` // turns so far
 }
 
 type pool struct {
-	Session       slot   `json:"session"`
 	Conversations []slot `json:"conversations"`
 }
 
@@ -78,34 +91,29 @@ type pool struct {
 func (s *Store) Resolve(ctx context.Context, r Request) (IDs, error) {
 	owner := ownerOf(r.Caller)
 	seed := hubcore.ShortSHA256Hex(owner+"\x00"+r.Seed, 16)
-	key, size := poolKey(r.AccountID), r.PoolSize
-	if r.Probe {
-		key, size = probeKey(r.AccountID), 1
-	}
 	var ids IDs
-	_, _, err := kvstore.CASUpdateJSON(ctx, s.store, key, r.TTL, kvstore.CASOptions[pool]{BackendOnly: true},
+	_, _, err := kvstore.CASUpdateJSON(ctx, s.store, poolKey(r.AccountID), r.TTL, kvstore.CASOptions[pool]{BackendOnly: true},
 		func(p *pool, _ bool) (bool, error) {
 			now := s.clock().UnixMilli()
-			expired := func(sl slot) bool { return now-sl.UsedMs >= r.TTL.Milliseconds() }
-			if p.Session.ID == "" || expired(p.Session) {
-				p.Session = slot{ID: hubcore.NewUUIDv4()}
-			}
-			p.Session.UsedMs = now
-			p.Conversations = slices.DeleteFunc(p.Conversations, expired)
-			ids.SessionID = p.Session.ID
-			if size <= 0 {
+			if r.PoolSize <= 0 {
 				p.Conversations = nil
-				ids.ConversationID = cmp.Or(r.ConversationID, derivedUUID(r.AccountID, seed))
+				ids = idsOf(cmp.Or(r.ConversationID, derivedUUID(r.AccountID, seed)), 0)
 				return true, nil
 			}
-			ids.ConversationID = p.take(size, slot{ID: r.ConversationID, Owner: owner, Seed: seed, UsedMs: now})
+			p.Conversations = slices.DeleteFunc(p.Conversations, func(sl slot) bool { return now-sl.UsedMs >= r.TTL.Milliseconds() })
+			sl := p.take(r.PoolSize, slot{ID: r.ConversationID, Owner: owner, Seed: seed, UsedMs: now})
+			ids = idsOf(sl.ID, sl.Turns)
+			if !r.NoTurn {
+				sl.Turns++
+			}
 			return true, nil
 		})
 	return ids, err
 }
 
-// take finds or makes the slot of want and returns its ID. A set want.ID asks for exactly this conversation.
-func (p *pool) take(size int, want slot) string {
+// take finds or makes the slot of want. A set want.ID asks for exactly this conversation. The result is valid until
+// the next change of p.
+func (p *pool) take(size int, want slot) *slot {
 	i := slices.IndexFunc(p.Conversations, func(sl slot) bool {
 		if want.ID != "" {
 			return sl.ID == want.ID && sl.Owner == want.Owner
@@ -114,7 +122,7 @@ func (p *pool) take(size int, want slot) string {
 	})
 	if i >= 0 {
 		p.Conversations[i].UsedMs = want.UsedMs
-		return p.Conversations[i].ID
+		return &p.Conversations[i]
 	}
 	slices.SortStableFunc(p.Conversations, func(a, b slot) int { return cmp.Compare(b.UsedMs, a.UsedMs) })
 	var evicted slot
@@ -123,11 +131,11 @@ func (p *pool) take(size int, want slot) string {
 		p.Conversations = p.Conversations[:size-1]
 	}
 	if want.ID == "" && evicted.Owner == want.Owner {
-		want.ID = evicted.ID
+		want.ID, want.Turns = evicted.ID, evicted.Turns
 	}
-	want.ID = cmp.Or(want.ID, hubcore.NewUUIDv4())
+	want.ID = cmp.Or(want.ID, newConversationID())
 	p.Conversations = append(p.Conversations, want)
-	return want.ID
+	return &p.Conversations[len(p.Conversations)-1]
 }
 
 func ownerOf(c hubcore.CallerScope) string {
@@ -196,19 +204,15 @@ func (s *Store) ActiveSessions(ctx context.Context, accountID int64, ttl time.Du
 
 // Purge forgets everything about an account. It runs when the account is deleted or becomes another client.
 func (s *Store) Purge(ctx context.Context, accountID int64) {
-	pool, probe, responses, cookies := poolKey(accountID), probeKey(accountID), responseKey(accountID, ""), cookiePrefix(accountID)
-	s.kv.deleteMatching(ctx, func(key string) bool {
-		return key == pool || key == probe || strings.HasPrefix(key, responses) || strings.HasPrefix(key, cookies)
-	})
+	pool, responses := poolKey(accountID), responseKey(accountID, "")
+	s.kv.deleteMatching(ctx, func(key string) bool { return key == pool || strings.HasPrefix(key, responses) })
 }
 
 func accountKey(kind string, accountID int64) string {
 	return kind + ":" + strconv.FormatInt(accountID, 10)
 }
 
-func poolKey(accountID int64) string      { return accountKey("pool", accountID) }
-func probeKey(accountID int64) string     { return accountKey("probe", accountID) }
-func cookiePrefix(accountID int64) string { return accountKey("cookie", accountID) + ":" }
+func poolKey(accountID int64) string { return accountKey("pool", accountID) }
 
 func responseKey(accountID int64, responseID string) string {
 	key := accountKey("resp", accountID) + ":"
