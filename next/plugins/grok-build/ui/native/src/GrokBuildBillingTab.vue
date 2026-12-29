@@ -1,41 +1,51 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { SAlert, SButton, SDescItem, SDescriptions } from '@sub2api/ui'
-import { formatError, probeBilling, useGrokBuildHost, type BillingProbeResponse } from './host'
+import { isApiError } from '@sub2api/host'
+import { errorMessage, probeBilling, useGrokBuildHost, type BillingProbeResponse } from './host'
 
 const props = defineProps<{ account: { id: number } }>()
 const host = useGrokBuildHost()
 const t = host.t
 
 const busy = ref(false)
-const errorMsg = ref('')
+// Raw failure: localized where it is shown, so it follows a language switch.
+const failure = ref<unknown>(null)
 const data = ref<BillingProbeResponse | null>(null)
 
-function is2xx(code: number | undefined): boolean {
-  return typeof code === 'number' && code >= 200 && code < 300
+/** What to do first when the account cannot be asked about its billing yet. */
+const setupHint = computed(() => {
+  if (!isApiError(failure.value)) return ''
+  if (failure.value.code === 'account_not_migrated') return t('billing.notMigrated')
+  return failure.value.code === 'hub_not_configured' ? t('billing.notConnected') : ''
+})
+
+/** Grok Hub leaves the status out when it did not ask xAI. */
+function isFine(code: number | undefined): boolean {
+  return code === undefined || (code >= 200 && code < 300)
 }
 
 const upstreamStatusAlert = computed(() => {
   if (!data.value) return null
-  const wOk = is2xx(data.value.weekly_status_code)
-  const mOk = is2xx(data.value.monthly_status_code)
+  const wOk = isFine(data.value.weekly_status_code)
+  const mOk = isFine(data.value.monthly_status_code)
   if (wOk && mOk) return null
   return {
     tone: (!wOk && !mOk ? 'danger' : 'warning') as 'danger' | 'warning',
     message: t('billing.upstreamFailed', {
-      weekly: data.value.weekly_status_code,
-      monthly: data.value.monthly_status_code,
+      weekly: data.value.weekly_status_code ?? '-',
+      monthly: data.value.monthly_status_code ?? '-',
     }),
   }
 })
 
 async function onProbe() {
   busy.value = true
-  errorMsg.value = ''
+  failure.value = null
   try {
     data.value = await probeBilling(props.account.id)
   } catch (err: unknown) {
-    errorMsg.value = formatError(err, t('auth.actionFailed'))
+    failure.value = err
   } finally {
     busy.value = false
   }
@@ -52,7 +62,8 @@ async function onProbe() {
 
     <SAlert tone="info" dense data-testid="grok-build-billing-limit-hint">{{ t('billing.limitHint') }}</SAlert>
 
-    <SAlert v-if="errorMsg" tone="danger">{{ errorMsg }}</SAlert>
+    <SAlert v-if="setupHint" tone="warning" data-testid="grok-build-billing-setup">{{ setupHint }}</SAlert>
+    <SAlert v-else-if="failure" tone="danger" data-testid="grok-build-billing-error">{{ errorMessage(failure, t('actionFailed')) }}</SAlert>
 
     <SAlert
       v-if="upstreamStatusAlert"
@@ -74,8 +85,8 @@ async function onProbe() {
       >
         {{ host.i18n.formatMoney(data.used_cents / 100, 2) }} / {{ host.i18n.formatMoney(data.monthly_limit_cents / 100, 2) }}
       </SDescItem>
-      <SDescItem v-if="data.prepaid_balance !== undefined" :label="t('billing.prepaid')">
-        {{ host.i18n.formatMoney(data.prepaid_balance, 2) }}
+      <SDescItem v-if="data.prepaid_balance_cents !== undefined" :label="t('billing.prepaid')">
+        {{ host.i18n.formatMoney(data.prepaid_balance_cents / 100, 2) }}
       </SDescItem>
       <SDescItem v-if="data.period_start || data.period_end" :label="t('billing.period')">
         {{ data.period_start || '-' }} ~ {{ data.period_end || '-' }}

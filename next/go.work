@@ -5,6 +5,7 @@ use (
 	./e2e
 	./gateway
 	./hubs/codex
+	./hubs/grok
 	./plugins/anthropic
 	./plugins/azure-openai
 	./plugins/bedrock

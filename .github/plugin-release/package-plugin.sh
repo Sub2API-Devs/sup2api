@@ -28,10 +28,9 @@
 # build; next/web must be installed). pack --shared-only compares the GORM
 # models with migrations/ on TEST_DATABASE_URL.
 #
-# Exec helpers (hostPermissions exec, scope.binaries): grok_build builds its
-# helper with docker buildx for the platform packed, unless GROK_CLI_BINS_DIR
-# holds it prebuilt; any other plugin takes them from EXEC_HELPERS_DIR. A bins
-# directory holds <os>_<arch>/<binary> (buildx's multi-platform layout).
+# Exec helpers (hostPermissions exec, scope.binaries) are taken prebuilt from
+# EXEC_HELPERS_DIR, which holds <os>_<arch>/<binary> (buildx's multi-platform
+# layout).
 # Run from the repository root.
 set -eu
 SHARED_ONLY=${SHARED_ONLY:-}
@@ -42,7 +41,7 @@ if [ -n "$SHARED_ONLY" ] && [ -n "$SHARED_TAR" ]; then
 fi
 if { [ -n "$SHARED_ONLY" ] && [ $# -ne 2 ]; } || { [ -z "$SHARED_ONLY" ] && [ $# -lt 3 ]; }; then
   echo "usage: package-plugin.sh <tag> <outdir> <os/arch>... (at least one platform; SHARED_ONLY=1: no platform)" >&2
-  sed -n '2,36p' "$0" >&2
+  sed -n '2,34p' "$0" >&2
   exit 2
 fi
 if [ -n "$SHARED_TAR" ] && [ ! -f "$SHARED_TAR" ]; then
@@ -110,45 +109,16 @@ stage_helper() {
   chmod 0755 "$dest/$bin_name"
 }
 
-# buildx_helper <target> <os/arch>: builds a Dockerfile helper stage for one
-# platform into $work/<target>/<os>_<arch>/ and prints the bins directory.
-buildx_helper() {
-  target=$1; plat=$2
-  bins_dir="$work/$target"
-  echo "==> building $target ($plat)" >&2
-  set -- --platform "$plat" --target "$target" \
-    --output "type=local,dest=$bins_dir/$(printf '%s' "$plat" | tr / _)"
-  if [ "${BUILDX_GHA_CACHE:-0}" = "1" ]; then
-    scope="plugin-helper-${target}-$(printf '%s' "$plat" | tr / -)"
-    set -- "$@" \
-      --cache-from "type=gha,scope=$scope" \
-      --cache-to "type=gha,mode=max,scope=$scope"
-  fi
-  docker buildx build "$@" -f next/Dockerfile next >&2
-  printf '%s\n' "$bins_dir"
-}
-
 # stage_helpers <stage_dir> <os/arch>: the plugin's exec helpers.
 stage_helpers() {
   stage_dir=$1; plat=$2
-  case "$key" in
-    grok_build)
-      bin=sub2api-grok-cli; target=grok-cli-bins; bins_dir=${GROK_CLI_BINS_DIR:-}
-      if [ -z "$bins_dir" ]; then
-        bins_dir=$(buildx_helper "$target" "$plat") || exit 1
-      fi
-      stage_helper "$stage_dir" "$plat" "$bin" "$bins_dir"
-      ;;
-    *)
-      if [ -z "${EXEC_HELPERS_DIR:-}" ]; then
-        echo "::error::plugin $key declares exec host permission; set EXEC_HELPERS_DIR or add a buildx rule in package-plugin.sh" >&2
-        exit 1
-      fi
-      for tmpl in $(jq -r '.hostPermissions[]? | select(.id == "exec") | .scope.binaries[]?' "$dir/manifest.json"); do
-        stage_helper "$stage_dir" "$plat" "$(basename "$tmpl")" "$EXEC_HELPERS_DIR"
-      done
-      ;;
-  esac
+  if [ -z "${EXEC_HELPERS_DIR:-}" ]; then
+    echo "::error::plugin $key declares exec host permission; set EXEC_HELPERS_DIR" >&2
+    exit 1
+  fi
+  for tmpl in $(jq -r '.hostPermissions[]? | select(.id == "exec") | .scope.binaries[]?' "$dir/manifest.json"); do
+    stage_helper "$stage_dir" "$plat" "$(basename "$tmpl")" "$EXEC_HELPERS_DIR"
+  done
 }
 
 has_exec=$(jq -r '[.hostPermissions[]? | select(.id == "exec")] | length > 0' "$dir/manifest.json")

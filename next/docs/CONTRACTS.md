@@ -9133,7 +9133,7 @@ ALTER TABLE usage_logs
 - 核心把哪个账号的请求交给插件执行，就把这个账号的全部信息给这个插件：属性、设置、解密的凭证，以及代理的地址、用户名和密码（`Account.proxy`）。收到的插件就是声明该账号类型的插件（“归属”：账号的 `plugin_key` 等于这个插件）。
 - 这次的“全部信息”只在已有的 `Account` 上加代理详情，不扩其它字段。
 - 没有宿主授权：`accounts.credentials`、`accounts.read` 删除，声明账号类型只需要 `platform.adapter.v1` 和 `platform.register`。清单里还写着这两个授权的包按旧契约拒绝（`check.CodeOutdatedContract`，上传、安装、加载同一条 `protocol.OutdatedContractMessage`，§112.10）。迁移 0116 删除 `plugin_permission_grants`、`plugin_staged_grants` 里这两个授权的全部行（含撤销状态和暂存的）。
-- **默认由核心联网，特例走显式 `exec` + `net.direct` 极高风险授权**：平台插件一律禁止申请普通 `net`（`platform_net`；普通 `net` 受内核 `seccomp` 禁死直连外部套接字，仅走 `EgressService` 隧道）。绝大多数平台插件（anthropic、openai、gemini、bedrock、vertex、azure-openai、relay、newapi、sub2api、typesafe 等）**推荐且默认不申请 `net.direct` 或 `exec`**，代理信息只是数据，账号的请求全部经核心内置客户端发出（`RelayUpstream`；`Execute`/`Monitor` 里的 `Fetch`；路由调用里带代理票据的 `Fetch`；`SendAccountRequest`；核心代发的测试、模型、额度、续期、余额请求），核心强制账号代理，配了代理绝不直连，SDK 不提供把代理变成传输或拨号器的函数。仅当上游强制核验官方客户端原生 TLS 指纹 / HTTP2 帧参数时（如 `codex`、`grok_build`，§143、§144），平台插件才在清单中显式声明极高风险宿主权限 `exec`（受限随包二进制）与 `net.direct`（无 `scope`；两项均由持有 `plugin:grant:critical` 权限的用户批准），并在 `InitHostResponse.upstream_transport` 中向核心注册私有本地桥接端点，由核心统一调度（账号要求代理而代理不可用时仍保持 fail-closed 拒绝），再由随包辅助 CLI 直接建立外部连接并自动应用核心下发的账号代理。
+- **默认由核心联网，特例走显式 `exec` + `net.direct` 极高风险授权**：平台插件一律禁止申请普通 `net`（`platform_net`；普通 `net` 受内核 `seccomp` 禁死直连外部套接字，仅走 `EgressService` 隧道）。绝大多数平台插件（anthropic、openai、gemini、bedrock、vertex、azure-openai、relay、newapi、sub2api、typesafe 等）**推荐且默认不申请 `net.direct` 或 `exec`**，代理信息只是数据，账号的请求全部经核心内置客户端发出（`RelayUpstream`；`Execute`/`Monitor` 里的 `Fetch`；路由调用里带代理票据的 `Fetch`；`SendAccountRequest`；核心代发的测试、模型、额度、续期、余额请求），核心强制账号代理，配了代理绝不直连，SDK 不提供把代理变成传输或拨号器的函数。仅当上游强制核验官方客户端原生 TLS 指纹 / HTTP2 帧参数时（早期的 `codex`、`grok_build`，§143、§144；`codex` 自 0.9.0、`grok_build` 自 0.4.0 起改为薄适配插件，不再申请这两项权限，请求交给独立服务 `codex-hub`、`grok-hub`，§177.3、§179、§180），平台插件才在清单中显式声明极高风险宿主权限 `exec`（受限随包二进制）与 `net.direct`（无 `scope`；两项均由持有 `plugin:grant:critical` 权限的用户批准），并在 `InitHostResponse.upstream_transport` 中向核心注册私有本地桥接端点，由核心统一调度（账号要求代理而代理不可用时仍保持 fail-closed 拒绝），再由随包辅助 CLI 直接建立外部连接并自动应用核心下发的账号代理。
 
 ### 124.2 `Account.proxy`
 
@@ -10143,7 +10143,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 - 核心：`account/quota_event_test.go`（事件窗口进入写入器、无可用窗口不写）；`gateway/quota_event_test.go`（只有匹配的类型交给观察者；WebSocket 轮内的用量事件被采样、原样转给客户端、不冷却不禁用，没有事件的轮不采样）；`gateway/websocket_reconnect_test.go`（上游发 `websocket_connection_limit_reached` 后关闭：错误事件原样到达客户端，客户端连接不断，下一轮新握手，没有重发；轮内上游断开：502 错误事件，下一轮重新建连）。
 - codex：`manifest_test.go`（两个类型声明相同的 `events`；声明读官方事件得到 `7d` / `5h`）。
 
-## 143. 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`）与 `codex` 0.3.1 全链路对齐及反关联加固（2026-11-30；核心 0.1.321 + codex 0.3.1 + sub2api-codex-cli，0.3.0 为中间包不上线；无迁移，可滚动；清单 `hostCompat: ">=0.1.321 <0.2.0"`；改契约：`plugin.proto` 加 `InitHostResponse.upstream_transport`，宿主权限加 `exec` 与 `net.direct`，`internal/core` 加 `core.PluginEgress`、`core.UpstreamTransportRegistry`、`Egress.AccountID`、`ProxyRef.AllowPrivate`，代理协议加一等 `socks5h`；**注：`codex` 0.9.0 起已解耦为外部独立服务 `codex-hub` + 瘦身适配插件，不再在 `codex` 插件包内携带 `sub2api-codex-cli` 或申请 `exec` / `net.direct`，见 §177.3；本节通用传输桥机制对 `grok_build` 等插件保持现行有效**）
+## 143. 插件自定义上游传输桥（`exec` + `net.direct` + `UpstreamTransport`）与 `codex` 0.3.1 全链路对齐及反关联加固（2026-11-30；核心 0.1.321 + codex 0.3.1 + sub2api-codex-cli，0.3.0 为中间包不上线；无迁移，可滚动；清单 `hostCompat: ">=0.1.321 <0.2.0"`；改契约：`plugin.proto` 加 `InitHostResponse.upstream_transport`，宿主权限加 `exec` 与 `net.direct`，`internal/core` 加 `core.PluginEgress`、`core.UpstreamTransportRegistry`、`Egress.AccountID`、`ProxyRef.AllowPrivate`，代理协议加一等 `socks5h`；**注：`codex` 0.9.0 起已解耦为外部独立服务 `codex-hub` + 瘦身适配插件，不再在 `codex` 插件包内携带 `sub2api-codex-cli` 或申请 `exec` / `net.direct`，见 §177.3；`grok_build` 自 0.4.0 起同样解耦为薄适配插件，`sub2api-grok-cli` 由独立单二进制服务 `grok-hub`（`next/hubs/grok`）托管，见 §179、§180；本节的通用传输桥机制仍保留，第三方插件可用，第一方插件都不再使用**）
 
 ### 143.1 通用插件自定义上游传输机制与一等 `socks5h` 代理协议（核心与厂商完全解耦）
 
@@ -10181,6 +10181,8 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
   - 完整保留本仓库 0.2.1–0.2.5 的 HTTP 特性：`accountBoundHeaders: ["x-codex-turn-state"]`（§141.4 跨轮归属校验）、`refresh_reason` 按 §141.3 映射（核心传 `UNSPECIFIED` 时回退 `proactive_expiry`）、FedRAMP 账号附加 `X-OpenAI-Fedramp: true`、上游 529 / `server_is_overloaded` 过载冷却分类、个人自用条款提示以及 Sign in with Codex 的 `127.0.0.1:1455` 回调地址。详见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) 第 26–31 节。
 
 ## 144. Grok Build 官方客户端传输桥与 `grok_build` 0.1.2 插件（2026-11-30，0.1.2 更新 2026-12-03；核心 0.1.321 + grok_build 0.1.2 + sub2api-grok-cli，0.1.0 为中间包不上线；无迁移，可滚动；清单 `hostCompat: ">=0.1.321 <0.2.0"`，内置并默认启用）
+
+> **`grok_build` 自 0.4.0 起已改为薄适配插件**：不再申请 `exec` / `net.direct`，不再随包带 `sub2api-grok-cli`，授权、续期、会话与转发都由独立单二进制服务 `grok-hub`（`next/hubs/grok`）负责，现行约定见 §179、§180。本节保留 0.1.x–0.3.x 的设计；其中 `sub2api-grok-cli` 的传输特征（`reqwest` + `rustls`、HTTP/2、代理、DNS 防护）仍然有效，“插件自托管传输桥”、随包 CLI 的会话池和插件内的错误分类已被 §180 取代。
 
 - **插件自托管传输桥（零核心专属代码）**：`grok_build` 插件在清单声明 `externalServices`（`cli-chat-proxy.grok.com`、`api.x.ai`、`us-east-1.api.x.ai`、`us-west-2.api.x.ai`、`eu-west-1.api.x.ai`、`auth.x.ai`、`accounts.x.ai`）以及极高风险宿主权限 `exec`（`runtimes/{os}-{arch}/sub2api-grok-cli`）与 `net.direct`（无 `scope`；两项均由持有 `plugin:grant:critical` 权限的用户批准），随 `grok_build-0.1.2.s2plugin` 打包分发 `sub2api-grok-cli`，启动时经 `sdk/pluginsdk/clibridge` 拉起 `sub2api-grok-cli serve --unix <sock>` 并通过 §143.1 `InitHostResponse.upstream_transport` 注册至核心 `clitransport.Router`（声明 `cli-chat-proxy.grok.com` JSON POST `min_bytes: 65536`、`window_size: 2097152` 的 Zstd level 3 规则）。
   - 传输特征（`next/grok-cli`，Rust）：对齐 `xai-org/grok-build` v`1.0.45`，固定 `reqwest 0.12.28` + 纯 `rustls 0.23`（`ring` 密码提供方——全平台免 CMake/NASM 构建，与官方非 Windows ARM64 默认 `aws-lc-rs` 存在后量子密钥交换与 P-521 曲线边界差异；OS 根证书 + webpki + 进程级 `OnceLock` 缓存 `GROK_EXTRA_CA_BUNDLE`：显式空值禁用 `SSL_CERT_FILE` 回退、上限 1 MiB、损坏 PEM 块告警跳过且按 `custom_ca_hash` 保持 HTTP/2 连接池复用；防 DNS 重绑定 `GuardedDnsResolver`，不注入额外 `Accept-Encoding: gzip`），严格 HTTP/2 `pool_max_idle_per_host(2)`、90 秒空闲池与 15s/5s keepalive（**零自动 HTTP/1.1 降级回退**），原生支持 `http` / `https` / `socks5` / `socks5h` 代理（原样保留 `socks5://` 与 `socks5h://`），按 `{base}|proxy:{proxy_fp}|id:{id_fp}`（组合 `cookie_scope: "account:<id>"`、代理指纹与用户 ID 指纹；无账号请求走 `ephemeral: true`）及域名严格隔离连接池与受信任 HTTPS `grok.com` / `x.ai` Cookie，并通过 `session_pool.rs`（`mini-moka` `time_to_idle` 懒过期）为每个账号维护有界 `x-grok-conv-id` 对话槽位池（插件设置默认 `4` 槽位 / `240` 分钟 TTL，溢出复用 LRU 活跃槽位、超空闲后自动换签新 UUIDv4）以及每账号单槽 `x-grok-session-id` 滑动空闲轮换（并发出前一律剥离 `x-sub2api-grok-*` 内部配置头）。
@@ -11181,7 +11183,9 @@ codex 全部上游请求：
 
 额度查询结果里“只有 `utilization_unknown: true`、其它字段全空”的窗口是占位，含义是“这次上游没报这个窗口”。`CompleteAccountQuota` 合并时，占位窗口只替换快照里已有的同名 key（旧的 100% 不会留下），快照里没有的 key 不写入。例如计划没有 5 小时窗口的账号，强制刷新不会留下一个永久的 `5h: 未知`。带重置时间、状态、用量或上限的未知窗口仍是正常窗口，照常写入。SQL：`(windows || new) - ARRAY(占位 key 中旧快照没有的)`。测试：`store/account_quota_test.go` `TestQuotaCompletePlaceholderOnlyReplaces`，SQL 快照 `TestSQLQuotaComplete`。
 
-### 159.8 grok_build 0.3.2：额度快照，用满时暂停到本期结束（用户决定 2026-12-07，#32；细节见 PLUGIN-GROK-BUILD §6）
+### 159.8 grok_build 0.3.2：额度快照，用满时暂停到本期结束（用户决定 2026-12-07，#32；细节见 PLUGIN-GROK-BUILD §10）
+
+> 0.4.0 起额度经 `grok-hub` 查询，用满由 `429 account_quota_exhausted` 表示，解除停用的原因前缀也变了，见 §180.6。窗口 key 与占位规则不变。
 
 不改契约，只用 159.2、159.5 已有的能力（`hostCompat` `>=0.3.5 <0.4.0`，因为用到 `QuotaResult.automatic_state` 与 `clear_reason_prefix`）。
 
@@ -12048,9 +12052,18 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
   - 网关在协议转换与选号前（`pipeline.go` `billAndDispatch` → `pipeline_billing.go` `capturePriceInputs`）从客户端（钩子改写后）的原始请求体捕获 `PriceParams`。
   - 因此 `/v1/messages` 客户端传 `"speed": "fast"`（未传 `"service_tier": "priority"`）并经转换发往 OpenAI 协议上游时，价格规则里的 `param("service_tier") == "priority"` **不会**命中；运营方对 `/v1/messages` 快速模式加价应配置 `param("speed") == "fast"`（若同一模型价格同时服务 OpenAI 与 Anthropic 入口，可配置 `param("service_tier") == "priority" || param("speed") == "fast"`）。
 
-## 179. SubHub：独立 Hub 服务的共用底座与薄插件客户端（2026-12-29；未发布；`codex` 0.9.8 与 `codex-hub` 首先接入；无核心、插件与 Hub 数据库迁移；插件协议 4、Host API 11 不变）
+## 179. SubHub：独立 Hub 服务的共用底座与薄插件客户端（2026-12-29；未发布；`codex` 0.9.8 与 `codex-hub` 首先接入，`grok_build` 0.4.0 与 `grok-hub` 第二个接入（§180）；无核心、插件与 Hub 数据库迁移；插件协议 4、Host API 11 不变）
 
 “Hub”是把一个平台的官方客户端行为放在 `sup2api` 之外的独立单实例服务，`sup2api` 里只留一个薄适配插件。以前这套代码只有 Codex 一份，现在通用部分抽成共用模块，每个平台仍是各自独立的服务、进程、数据库模式和密钥。
+
+已接入的平台：
+
+| 平台 | Hub 服务 | 薄插件 | 传输 CLI | 约定 |
+|---|---|---|---|---|
+| Codex | `codex-hub`（`next/hubs/codex`） | `codex` 0.9.8 | `sub2api-codex-cli` | §177.3 |
+| Grok Build | `grok-hub`（`next/hubs/grok`） | `grok_build` 0.4.0 | `sub2api-grok-cli` | §180 |
+
+两个平台都使用 `next/subhub`、`next/subhub-client`、`rust-bridge`、`web-kit` 和 `plugin-ui`。
 
 ### 179.1 模块与边界
 
@@ -12071,7 +12084,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - **`codex-hub` 存量零迁移**：沿用 0.9.7 的表、密文、Valkey 键、已签发密钥、请求头与环境变量，由 `next/hubs/codex/compat_golden_test.go` 对照 0.9.7 写出的数据检查。
 - **网关签名**：密钥是管理密钥的小写十六进制 SHA-256，算法是 HMAC-SHA256，结果为十六进制。
   - v1 签 `<v1 标签>|<账号密钥哈希>|<0 或 1（探针）>`；v2 签 `<v2 标签>|<账号密钥哈希>|<0 或 1>|<用户 ID>|<API Key ID>`。
-  - 发送：有 v1 标签的 Hub（目前只有 `codex-hub`），`<前缀>Gateway-Sig` 放 v1，`<前缀>Gateway-Sig-V2` 放 v2；没有 v1 标签的 Hub 只发 v2，放在 `<前缀>Gateway-Sig`。
+  - 发送：有 v1 标签的 Hub（目前只有 `codex-hub`），`<前缀>Gateway-Sig` 放 v1，`<前缀>Gateway-Sig-V2` 放 v2；没有 v1 标签的 Hub（如 `grok-hub`）只发 v2，放在 `<前缀>Gateway-Sig`。
   - 校验：请求带了 `Gateway-Sig-V2` 头（即使为空）就只认其中的 v2；没有时 `Gateway-Sig` 里是 v2 或 v1 都接受，v1 只在 Hub 有 v1 标签时接受。所以插件与 Hub 可以按任意顺序升级。
   - 用账号密钥调用但签名无效时不拒绝请求，而是不采信调用方声明：不算探针，用户 ID 归零，API Key ID 用账号密钥自己的，`probe-` 开头的会话指纹改为 `sfp-` 开头。
   - 签名覆盖的请求头由插件写定；本次请求没有对应值时从请求里删除，客户端和运营方的请求头覆盖都不能冒充别的调用方。
@@ -12126,6 +12139,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 ### 179.5 新增一个 Hub
 
 1. 建 `next/hubs/<平台>`：定义 `HubIdentity`（不填 `GatewaySigV1Tag`），写迁移、`Dockerfile` 和 `web/`。Hub 自己显式组合底座的包，参照 `next/hubs/codex`：`config`、`crypto`、`valkey`、`kvstore`、`store`、`authz`、`webui`、`httpapi`；经本地 CLI 出站的再加 `clibin` 与 `bridge`，用 Go 直接出站的（如 `antigravity-hub`）不引用这两个包。
+   - 没有存量数据的新 Hub 参照 `next/hubs/grok` 更合适：它没有兼容旧版本的代码。
    - `hubcore.Provider`、`Exchange`、`TokenRefresher` 和各能力接口是可选的领域契约，用来统一各部分的写法。底座没有接收 `Provider` 就能跑起来的框架，不实现也可以；用了哪个接口，调用它、兑现它注释里的保证的代码由 Hub 自己写。
 2. 薄插件用 `subhubclient.Identity` 填同样的名称，用 `Classifier`、`Syncer` 等组装。
 3. 把模块加进 `next/go.work`，按 §2 整理依赖。CI 自动检查 `next/hubs/*` 的 Go 模块和 `web/`。
@@ -12136,3 +12150,107 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - 核心 `internal/app` 的 `TestCodexSubHubModelQuotaFollowsModelMapping`：核心加编译出的薄插件，账号带 `model_mapping` 时单模型冷却只跳过该模型。
 - 核心 `internal/app` 的 `TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E`：两个核心节点加从 `next/hubs/codex` 编译的真实进程。
 - CI：`next-check-hubs.sh` 在工作区模式和 `GOWORK=off` 下检查每个 Hub，`internal/store`、`internal/httpapi` 与 `next/subhub/store` 的数据库测试不允许 SKIP。
+
+## 180. 独立单二进制服务 `grok-hub` 与 `grok_build` 0.4.0 薄插件解耦（2026-12-29；未发布；`grok_build` 0.4.0 + `grok-hub`；无核心与插件数据库迁移，`grok-hub` 独立 schema `grok_hub` 迁移 `0001_init.sql`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+`grok_build` 0.3.x 在每个节点运行一份 `sub2api-grok-cli`，会话槽位、Cookie 和连接池都在节点内存里：N 个节点就是同一账号的 N 个客户端，插件重启后全部换新。0.4.0 把这些连同授权、续期和错误判断移到单实例服务 `grok-hub`，插件只保留协议声明、界面和对核心的裁决。底座、签名和错误契约沿用 §179，本节只写 Grok 自己的约定。部署与使用见 [PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)。
+
+### 180.1 身份常量
+
+`next/hubs/grok/internal/identity.GrokIdentity` 与插件的 `grokbuild.HubIdentity` 两边必须一致。这些值会落库或写进协议，**上线后一项都不能改**（`TestIdentityNeverChanges`）。
+
+| 项 | 值 |
+|---|---|
+| 服务名、默认监听 | `grok-hub`、`:18910` |
+| 环境变量前缀 | `GROK_HUB_`（`DATABASE_URL`、`REDIS_URL` 不带前缀） |
+| PG 模式、迁移锁 | `grok_hub`、`grok_hub_migrate` |
+| 密文 AAD 命名空间、账号表 | `grok_hub`、`accounts` |
+| Valkey 默认库、键前缀、单例租约键 | `1`、`gkhub:`、`grok_hub:singleton_lease` |
+| 管理密钥、单号密钥、管理台会话前缀 | `gkh_adm_`、`gkh_ak_`、`s2h_` |
+| 请求头前缀 | `X-Grok-Hub-` |
+| 网关签名标签 | `grok-hub-gw-v2`，没有 v1：只发送、只接受 v2，放在 `X-Grok-Hub-Gateway-Sig` |
+| 传输 CLI、令牌变量 | `sub2api-grok-cli`、`SUB2API_GROK_BRIDGE_TOKEN` |
+
+`grok-hub` 只能运行一个实例，由 Valkey 租约保证：租约被占用时第二个实例启动失败。
+
+### 180.2 单二进制与出站
+
+- `grok-hub` 的 Go 代码不直接连接 xAI，全部请求经 `internal/bridge` 交给 `sub2api-grok-cli`，没有直连回退（`architecture_egress_test.go`）。
+- CLI 只有两个来源：`GROK_HUB_CLI_BIN` 非空时必须指向存在的普通文件；为空时用 `-tags embedcli` 内嵌的二进制（只支持 linux/amd64）。都没有时启动失败。
+- 内嵌的 CLI 解包到 `<状态目录>/cli/<sha256>/sub2api-grok-cli`。状态目录依次取 `GROK_HUB_STATE_DIR`、`$XDG_STATE_HOME/grok-hub`、`$HOME/.local/state/grok-hub`，所在文件系统必须允许执行。校验、替换和子进程监管与 `codex-hub` 相同（§177.3）。
+- 构建用 `next/hubs/grok/Dockerfile`，上下文是 `next/`；`--target grok-hub-bin` 只导出二进制。
+- `GET /healthz` 返回 `status`、`bridge_healthy`、`db_healthy`、`valkey_healthy`，任何一项不正常时为 503。
+
+### 180.3 客户端身份、请求头与压缩
+
+- **身份固定**：默认 `User-Agent` 为 `grok-shell/1.0.45 (linux; x86_64)`，与 `grok-hub` 实际运行的系统无关。版本号、标识和 User-Agent 可以在 Hub 设置里改，也可以按账号覆盖。每个账号有唯一的 `agent_id`（UUID v4，唯一索引 `idx_accounts_agent_id`），未填时由 Hub 生成。
+- **请求头顺序固定**：`grok-hub` 按官方顺序生成请求头，`sub2api-grok-cli` 的 `header_order.rs` 发送前再按同一张表排序，并去掉 `x-sub2api-*` 内部头和其他客户端 SDK、代理、链路追踪的头。Web SSO 的浏览器步骤用另一张表，不带 `x-grok-*`。
+- **压缩**：发往 `cli-chat-proxy.grok.com`、不小于 64 KiB 的 JSON POST 由 `sub2api-grok-cli` 用 Zstandard level 3 压缩，窗口上限 2 MiB。未自带 `accept-encoding` 的请求（浏览器步骤除外）发 `zstd, gzip`；响应的 zstd、gzip、deflate 由 `grok-hub` 解码后再转给调用方。
+- **上游地址白名单**：账号的 `base_url` 只能是 `cli-chat-proxy.grok.com`、`api.x.ai` 及其 `us-east-1`、`us-west-2`、`eu-west-1` 区域端点的 `/v1`，因为访问令牌会发到那里。`GROK_HUB_ALLOW_PRIVATE=true` 会放开这项限制，只用于测试或私有镜像。
+
+### 180.4 会话槽位与 `CallerScope`
+
+- **调用方**：`CallerScope` 是 `(用户 ID, API Key ID)`，只有网关签名有效时才采信请求头里的值，否则用户 ID 归零、API Key ID 用单号密钥自己的（§179.2）。
+- **槽位**：每个账号默认 4 个 `x-grok-conv-id` 槽位、空闲 240 分钟过期（设置项 `session_pool_size` 0–64、`session_ttl_minutes` 5–1440），另有一个 `x-grok-session-id`。槽位的键由调用方和对话种子一起哈希。种子依次取请求体的 `prompt_cache_key`、`conversation_id`、`conversation.id`、`conversation`，请求头 `Session-Id`、`Session_id`、`X-Claude-Code-Session-Id`、`X-Grok-Conv-Id`，最后是网关给的会话指纹；都没有时用该调用方的默认对话。
+- **不跨调用方**：槽位用满时淘汰最久未用的；淘汰的是同一调用方的槽位才沿用旧 ID，否则换新 UUID。`session_pool_size` 为 0 时不用槽位，每个对话有自己的固定 ID，同样包含调用方。
+- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的按普通请求处理。归属记录保留 7 天，不随 `session_ttl_minutes` 缩短，自己续接时重新计时：对话空闲过期之后，别的调用方仍然不能续接这个响应。
+- 探活和管理台测试用单独的槽位，不占用调用方的。
+- **Cookie** 由 `grok-hub` 保存，按账号、代理、上游用户和主机隔离，只保存 xAI 域名（及运维配置的上游）的。
+- 槽位、响应归属和 Cookie 在内存里读写，同时写入 Valkey，重启后恢复。写入 Valkey 的值用主密钥加密（AES-256-GCM，`enc:v1:` 前缀，AAD 为 `grok_hub:session:<键>`）；启动时解不开的条目跳过并告警。
+- **换绑清空与代次**：换代理、换 `agent_id`、授权到另一个上游账号或删除账号时，清空该账号的这些数据并进入新的代次。之前已经发出的请求照常把回答转给调用方，但不再写回 Cookie、响应归属、额度和账号状态（`internal/engine/generation.go`）。被换掉的 `refresh_token` 续期被拒时，也不会把新登录标成 `auth_expired`。
+
+### 180.5 账号状态与续期
+
+- 状态只有 `active`、`rate_limited`、`auth_expired`、`error`，没有 `disabled`，都是最近一次上游结果的记录。**任何状态都不拦截转发、单号接口或模型测试**；`PATCH` 里的 `status` 被忽略。启用和禁用只在 `sup2api` 操作。
+- 状态只影响后台续期：`auth_expired`、`error` 的账号不做提前续期。
+- **续期只由 `grok-hub` 执行**，插件清单没有 `refresh`。同一账号的并发续期合并成一次。提前续期每分钟检查一次，在到期前 15 分钟内进行（`proactive_refresh_enabled`，默认开）；上游拒绝访问令牌时续期并重发一次。提前续期被拒时，当前令牌到期前继续使用。
+- 写回新令牌前核对用掉的 `refresh_token` 是否仍是当前的：账号在此期间重新授权过就不写。
+
+### 180.6 错误契约
+
+`grok-hub` 只用 HTTP 状态码、`Retry-After` 和标准错误体（§179.3），没有自定义裁决响应头，`grok_build` 也没有 `CustomClassifier`。流内错误事件用同样的 `code`。流式回答没有收到结束事件就断开时，补一个 `upstream_bad_gateway` 错误事件并按未完成记录：`/responses` 要有 `response.completed`、`response.incomplete` 或 `response.done`，生图要有 `image_generation.completed` 或 `image_edit.completed`，只有 `[DONE]` 不算；`[DONE]` 只对 `/chat/completions` 有效。Grok 的归类（`internal/grok/failure.go`）：
+
+| 类别 | 上游的情况 | `grok-hub` 的回答 | 插件的处理 |
+|---|---|---|---|
+| 代理与网络 | HTML 或其他非 JSON 的 403、407、`restricted_network`、代理连接失败 | `502 proxy_error` | 短暂冷却并换号，不计为账号失败 |
+| 内容审核与请求错误 | 不属于封禁、验证、消费上限或授权失效的 JSON 403；带内容策略错误的 4xx | `400 content_policy_violation` | 返回客户端，账号不受影响 |
+| | 其他 4xx（426 除外） | 原状态码，`invalid_request` | 按 §179.3 的状态码表处理 |
+| 授权 | 401；错误码为 `unauthenticated…` 或含 `bad-credentials` 的 403，且续期重发后仍被拒 | `401 upstream_auth_rejected` | 停用 30 天 |
+| 封禁与验证 | 明确的封禁码或文案；要求验证 | `403 account_banned`；`403 verification_required` | 停用 365 天；30 天 |
+| 额度与限流 | 402；消费上限的 403、429 | `429 account_quota_exhausted` | 停用到重置 |
+| | 单个模型的额度用尽 | `429 model_quota_exhausted`，带 `error.model` | 只停用该模型 |
+| | 其他 429 | `429 rate_limited`，默认 `Retry-After` 15 秒 | 短暂冷却 |
+
+- 其余情况：529 为 `529 server_is_overloaded`；503、504 为 `503 upstream_unavailable`；其他 5xx 与 426（客户端版本过旧）为 `502 upstream_bad_gateway`；续期暂时失败为 `503 upstream_refresh_transient`；CLI 正在重启为 `503 local_bridge_unavailable`。
+- **账号额度的恢复时间**依次取：错误体里的重置时间、已知的额度窗口或计费周期结束时间、`Retry-After`、15 分钟，最长 31 天。`Retry-After` 排在后面，因为账号用满时它往往太短。
+- **额度恢复**：控制台刷新用量时，插件请求 `GET /api/v1/account/usage`；用量低于 100% 就返回 `automatic_state` `ACTION_CLEAR`，前缀是 `subhubclient.ReasonAccountQuota`（`Upstream account quota exhausted / 上游账号额度已用尽`），只解除额度用尽的停用。
+- 账号换了单号密钥后（含 0.3.x 导入），插件解除因旧凭证产生的停用（授权失效、密钥被拒、封禁、待验证），以及 0.3.x 留下的 `Grok usage limit reached`；额度用尽的停用保留，因为可能仍是同一个上游账号。
+- **重新授权同一个 Hub 账号不会自动解除停用**：单号密钥和账号 ID 都不变，核心不认为凭证有变化，插件收不到 `credentials` 变更，需要管理员手动启用。
+
+### 180.7 `grok_build` 0.4.0
+
+- **宿主权限**只有 `platform.register`、`gateway.endpoint`、`accounts.auto_state`、`kv`、`lock`、`events`、`routes.admin`、`ui.native`。没有 `exec`、`net.direct`、`externalServices`、账号级 `refresh` 和 `upstreamFields`。
+- **插件设置**只存 `hub_base_url` 和 `hub_api_key`。Hub 的全局设置以 `grok-hub` 为准，经 `GET`、`PUT /hub/settings` 读写；0.3.x 存在插件里的旧设置不会自动推送给 Hub。
+- **账号凭证**只存 `account_api_key` 和 `remote_account_id`。`agent_id`、`base_url` 和客户端身份转交 Hub 保存。
+- **事件**：订阅 `account.created`、`account.updated`、`account.deleted`，向 Hub 同步名称、代理和删除，从不发送状态。
+- **转发**：三种账号类型服务 `openai` 平台的 4 个端点和 `grok_media` 平台的 6 个端点，回答都是透传。
+
+### 180.8 0.3.x 账号的导入
+
+- **幂等**：`POST /account/import-legacy` 把账号的令牌、身份、名称和代理交给 `POST /api/v1/accounts/import`，带 `upsert_by_identity: true`。匹配规则见下一条；插件总会带上 `agent_id`，所以重复导入得到同一个账号和同一个密钥。已经有单号密钥的账号只核验密钥。
+- **`upsert_by_identity` 的匹配**：请求带 `agent_id` 时只按它匹配：命中就更新，没有命中就新建，属于另一个 xAI 登录时报 409。只有不带 `agent_id` 时，才按登录身份（上游用户、邮箱、授权方式及团队，邮箱不区分大小写）匹配。所以同一个 xAI 登录在本地有两个 `agent_id` 不同的账号时，导入或重新授权后各有自己的 Hub 账号和密钥，互不覆盖，删掉一个不影响另一个。
+- **重复导入不回退令牌**：Hub 在加密凭证里记下导入时令牌的 SHA-256。再次导入同一份令牌时，保留 Hub 续期或重新授权后的令牌、到期时间和状态，只更新名称、代理、客户端参数和身份资料。指明账号的导入（`account_id` 或单号密钥）和带新令牌的导入照常覆盖。
+- **不接管别人的账号**：`agent_id` 已属于另一个 xAI 用户（或同一用户的另一个团队）时返回 `409 duplicate`，不写库。
+- **重新授权可以重来**：本地已保存、但没有单号密钥或 Hub 账号已删除的账号，重新授权时插件也带 `upsert_by_identity: true` 和 `agent_id`；明确选择不用代理时还带 `clear_proxy: true`，清掉上次未保存的授权留在 Hub 账号上的代理。授权后没保存就再授权一次，会更新同一个 Hub 账号，不会因 `agent_id` 重复而失败。新建账号不带 `upsert_by_identity`，即使填了 `agent_id`：没填时 Hub 会按登录身份匹配，两个本地账号就会共用一个远端账号。
+- 账号没有保存 `agent_id` 时，使用 0.3.x 由账号 ID 派生的同一个值，上游看到的设备标识不变。
+- 账号绑定的代理信息不完整时拒绝导入，避免绕过代理直连。
+- **这个接口不改本地账号**，由调用方经核心保存新凭证：设置页的“一键同步至 Grok Hub”逐个导入并保存；编辑弹窗的“一键导入至 Grok Hub”要再点保存才生效。
+- **保存表单不会导入**：`ValidateCredentials` 收不到账号 ID、名称和代理，在这里导入会让 Hub 不经代理使用令牌。所以旧账号直接保存返回字段错误 `legacy_import_required`，提示先一键导入或重新授权。
+- **防止两边同时续期**：xAI 可能在续期时轮换 `refresh_token`，两边都续期会互相作废。0.4.0 清单没有 `refresh`，核心不再续期这类账号；导入必须在所有节点都升到 0.4.0 之后进行，因为仍在运行 0.3.x 的节点还会续期。导入后不要把插件降回 0.3.x 继续使用旧令牌，应重新授权。
+- 没有单号密钥的账号在 `BuildUpstream` 就报错，不会带着旧令牌发出请求。
+
+### 180.9 测试
+
+- `next/hubs/grok`：身份常量、错误归类、额度恢复时间、会话槽位与响应归属、Cookie、续期并发、授权流程、导入与管理接口；`-tags embedcli` 时另有 `TestEmbedded*` 用真实 CLI 检查解包、重拉和退出。
+- `next/plugins/grok-build`：清单与权限、一致性套件、导入、事件、额度、错误裁决；`TestNoDirectNetworkTLSOrProcess` 禁止插件自行联网或启动进程。
+- `next/grok-cli`：请求头顺序、压缩窗口与响应解码。

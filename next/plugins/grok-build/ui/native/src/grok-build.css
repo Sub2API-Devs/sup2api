@@ -32,10 +32,19 @@
   background: rgb(var(--surface-2));
 }
 
-.grok-build-title {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: rgb(var(--fg));
+/* A fieldset only to disable what it holds. */
+.grok-build-fieldset {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.grok-build-group-alert {
+  margin: 0.75rem 0;
 }
 
 .grok-build-code {
@@ -64,10 +73,6 @@
   margin: 0;
   padding-left: 1rem;
   list-style: disc;
-}
-
-.grok-build-field-code {
-  font-size: 0.75rem;
 }
 
 .grok-build-num {

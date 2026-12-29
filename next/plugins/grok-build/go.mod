@@ -4,6 +4,7 @@ go 1.27
 
 require (
 	github.com/Sub2API-Devs/sup2api/next/sdk v0.0.0
+	github.com/Sub2API-Devs/sup2api/next/subhub-client v0.0.0
 	github.com/tidwall/gjson v1.20.0
 	google.golang.org/grpc v1.84.0
 )
@@ -45,3 +46,5 @@ require (
 replace github.com/Sub2API-Devs/sup2api/next/sdk => ../../sdk
 
 replace github.com/Sub2API-Devs/sup2api/next/runtime-contract => ../../runtime-contract
+
+replace github.com/Sub2API-Devs/sup2api/next/subhub-client => ../../subhub-client
