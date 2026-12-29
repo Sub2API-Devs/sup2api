@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue'
+import { ref } from 'vue'
 import { SAlert, SButton, SField, SSecretInput } from '@sub2api/ui'
 import type { ProxyTicketSource } from '@sub2api/host'
+import { useLatest } from '@subhub/plugin-ui'
 import {
   convertSSO,
   errorMessage,
@@ -28,24 +29,21 @@ const busy = ref(false)
 // Raw failure: localized where it is shown, so it follows a language switch.
 const failure = ref<unknown>(null)
 
-let generation = 0
-onBeforeUnmount(() => {
-  generation++
-})
+const latest = useLatest()
 
 async function onConvert() {
-  if (!ssoInput.value.trim()) return
-  const gen = ++generation
+  if (!ssoInput.value.trim() || busy.value) return
+  const current = latest.next()
   busy.value = true
   failure.value = null
   try {
-    const res = await convertSSO(props.auth, ssoInput.value, props.proxyTicket)
-    if (gen !== generation) return
+    const res = await convertSSO(props.auth, ssoInput.value, await props.proxyTicket?.())
+    if (!current()) return
     ssoInput.value = ''
     busy.value = false
     emit('authorized', res)
   } catch (err: unknown) {
-    if (gen !== generation) return
+    if (!current()) return
     failure.value = err
     busy.value = false
   }

@@ -1,6 +1,6 @@
-import { isApiError } from '@sub2api/host'
+import { HEADER_VALUE } from '@subhub/plugin-ui'
 import type { AccountParams, GrokCredentials } from './host'
-import { BASE_URL_PATTERN, HEADER_VALUE, UUID } from './settings'
+import { BASE_URL_PATTERN, UUID } from './settings'
 
 type Model = Record<string, unknown> | null | undefined
 
@@ -58,19 +58,4 @@ export function paramProblem(field: ParamField, raw: string): ParamProblem {
 /** The server's field errors no field of the form shows. */
 export function unclaimedServerErrors(errors: Record<string, string> | null | undefined): Array<[string, string]> {
   return Object.entries(errors ?? {}).filter(([k, msg]) => Boolean(msg) && !(PARAM_FIELDS as readonly string[]).includes(k))
-}
-
-/** Whether an address of a sign-in page is one to link to: only HTTPS, never a script or a plain HTTP page. */
-export function isHttpsUrl(raw: string): boolean {
-  try {
-    return new URL(raw).protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-/** Whether a failed call may succeed when it is repeated: nothing was refused, the way to the hub or to xAI broke. */
-export function isTransient(err: unknown): boolean {
-  if (!isApiError(err)) return !(err instanceof DOMException && err.name === 'AbortError')
-  return err.status < 400 || err.status >= 500 || err.status === 408 || err.status === 429
 }

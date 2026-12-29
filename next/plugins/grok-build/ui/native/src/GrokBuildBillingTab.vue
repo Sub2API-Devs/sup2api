@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { SAlert, SButton, SDescItem, SDescriptions } from '@sub2api/ui'
 import { isApiError } from '@sub2api/host'
-import { errorMessage, probeBilling, useGrokBuildHost, type BillingProbeResponse } from './host'
+import { HubAccountIssue, useLatest } from '@subhub/plugin-ui'
+import { accountIssues, errorMessage, hubUi, probeBilling, useGrokBuildHost, type BillingProbeResponse } from './host'
 
 const props = defineProps<{ account: { id: number } }>()
 const host = useGrokBuildHost()
@@ -41,21 +42,38 @@ const upstreamStatusAlert = computed(() => {
 
 const formatTime = (raw: string | undefined): string => (raw ? host.i18n.formatDateTime(raw) : '-')
 
+const latest = useLatest()
+
+// The tab stays open while another account is picked: nothing of the previous one may show.
+watch(
+  () => props.account.id,
+  () => {
+    latest.cancel()
+    busy.value = false
+    failure.value = null
+    data.value = null
+  },
+  { flush: 'sync' }
+)
+
 async function onProbe() {
+  const current = latest.next()
   busy.value = true
   failure.value = null
   try {
-    data.value = await probeBilling(props.account.id)
+    const answer = await probeBilling(props.account.id)
+    if (current()) data.value = answer
   } catch (err: unknown) {
-    failure.value = err
+    if (current()) failure.value = err
   } finally {
-    busy.value = false
+    if (current()) busy.value = false
   }
 }
 </script>
 
 <template>
   <div class="grok-build-stack" data-testid="grok-build-billing-tab">
+    <HubAccountIssue :ui="hubUi" :issues="accountIssues" :account-id="account.id" :allowed="host.can('grok_build:view')" />
     <div class="grok-build-row">
       <SButton type="button" :loading="busy" data-testid="grok-build-billing-probe" @click="onProbe">
         {{ t('billing.probe') }}

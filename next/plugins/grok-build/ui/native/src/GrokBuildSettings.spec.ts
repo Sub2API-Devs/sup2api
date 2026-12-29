@@ -45,7 +45,7 @@ async function open(values: M, opts: { hub?: () => HubSettingsResponse; accounts
   await flushPromises()
   const settings = w.findComponent(SSettingsPage).props('settings') as PluginSettingsForm<M>
   const get = (id: string) => w.get(`[data-testid="grok-build-${id}"]`)
-  return { w, core, api, hub, put, post, patch, settings, get, locked: () => get('settings-remote').attributes('disabled') !== undefined }
+  return { w, core, api, hub, put, post, patch, settings, get, locked: () => get('settings-remote-groups').attributes('disabled') !== undefined }
 }
 
 afterEach(() => {
@@ -69,14 +69,13 @@ describe('GrokBuildSettings', () => {
     expect(f.settings.get('client_version')).toBe('1.0.45')
   })
 
-  it('writes the settings of the hub to the hub', async () => {
+  it('writes only the settings that were edited to the hub', async () => {
     const f = await open(CONNECTED)
     await f.get('settings-default-base-url').setValue('https://api.x.ai/v1')
     await f.get('settings-session-ttl-minutes').setValue('60')
     await f.get('settings-proactive-refresh').setValue(false)
     expect(await f.settings.save()).toBe(true)
     expect(f.put).toHaveBeenCalledWith('/hub/settings', {
-      ...HUB,
       default_base_url: 'https://api.x.ai/v1',
       session_ttl_minutes: 60,
       proactive_refresh_enabled: false,
@@ -123,12 +122,12 @@ describe('GrokBuildSettings', () => {
       post: () => ({ normalized_url: 'http://h:18910', message: 'fine / 正常', total_accounts: 3, active_accounts: 2 }),
     })
     await f.get('settings-hub-base-url').setValue('h:18910')
-    await f.get('settings-test').trigger('click')
+    await f.get('settings-test-btn').trigger('click')
     await flushPromises()
     expect(f.core.puts).toHaveLength(1)
     expect(f.post).toHaveBeenCalledWith('/hub/test', { hub_base_url: 'h:18910', hub_api_key: '' })
-    expect(f.get('settings-test-ok').text()).toContain('fine settings.testAccounts:{"total":3,"active":2}')
-    expect(f.get('settings-private-hint').text()).toBe('settings.privateHint')
+    expect(f.get('settings-test-ok').text()).toContain('finesettings.testAccountsSummary:{"total":3,"active":2}')
+    expect(f.get('settings-private-ip-hint').text()).toBe('settings.hubPrivateIpHint')
   })
 
   it('moves accounts of earlier versions to the hub, across pages', async () => {

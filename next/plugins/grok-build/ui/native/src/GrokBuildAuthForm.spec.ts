@@ -3,8 +3,9 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { cleanup } from '@sub2api/ui/testing'
 import { ApiError, type PluginHost } from '@sub2api/host'
+import { PROXY_TICKET_HEADER } from '@subhub/plugin-ui'
 import GrokBuildAuthForm from './GrokBuildAuthForm.vue'
-import { PROXY_TICKET_HEADER, setHost } from './host'
+import { accountIssues, setHost } from './host'
 import { UUID } from './settings'
 
 const AGENT = '550e8400-e29b-41d4-a716-446655440000'
@@ -19,12 +20,14 @@ const mounted: VueWrapper[] = []
 /** The form in an editor that keeps its v-model, with `routes` answering the plugin's calls. */
 function open(type: string, props: Record<string, unknown>, routes: Routes = {}) {
   const post = vi.fn(async (path: string, body: Record<string, unknown>, _opts?: unknown) => {
+    if (path === '/issue/summary' && !routes[path]) return { accounts: {} }
     if (!routes[path]) throw new Error(`unexpected call of ${path}`)
     return routes[path](body)
   })
   setHost({
     t: (k: string) => k,
     i18n: { locale: ref('en'), t: (k: string) => k },
+    can: () => true,
     pluginApi: { post },
   } as unknown as PluginHost)
   const w: VueWrapper = mount(GrokBuildAuthForm, {
@@ -59,6 +62,7 @@ const edit = (credentials: Record<string, unknown>, type = 'grok_sso') => ({
 afterEach(() => {
   mounted.splice(0).forEach((w) => w.unmount())
   vi.useRealTimers()
+  accountIssues.clear()
   setHost(null)
   cleanup()
 })
@@ -108,7 +112,7 @@ describe('creating an account', () => {
     await f.get('key-input').setValue('gkh_adm_x')
     await f.click('key-verify')
     expect(f.post).not.toHaveBeenCalled()
-    expect(f.w.text()).toContain('auth.keyInvalid')
+    expect(f.w.text()).toContain('auth.accountApiKeyInvalid')
     await f.get('key-input').setValue('gkh_ak_new')
     await f.click('key-verify')
     expect(f.model()).toEqual(KEY)
@@ -125,7 +129,7 @@ describe('creating an account', () => {
     expect(f.post).toHaveBeenCalledWith('/auth/oauth/start', { team: true })
     expect(f.get('oauth-open').attributes('href')).toBe('https://auth.x.ai/a')
     await f.get('oauth-callback').setValue('http://127.0.0.1:56121/callback?code=c&state=s')
-    await f.click('oauth-exchange')
+    await f.click('oauth-complete')
     expect(f.model()).toEqual(KEY)
   })
 
@@ -143,7 +147,7 @@ describe('creating an account', () => {
     await f.click('reauthorize')
     await f.click('device-start')
     await vi.advanceTimersByTimeAsync(1100)
-    expect(f.get('device-error').text()).toBe('denied')
+    expect(f.get('device-error').text()).toContain('denied')
   })
 })
 
@@ -167,7 +171,7 @@ describe('a device code', () => {
     expect(f.has('device-error')).toBe(false)
     await vi.advanceTimersByTimeAsync(5000)
     expect(f.polls()).toBe(8)
-    expect(f.get('device-error').text()).toBe('away')
+    expect(f.get('device-error').text()).toContain('away')
   })
 
   it('gives up at once when it is refused', async () => {
@@ -176,7 +180,7 @@ describe('a device code', () => {
     })
     await vi.advanceTimersByTimeAsync(5000)
     expect(f.polls()).toBe(1)
-    expect(f.get('device-error').text()).toBe('gone')
+    expect(f.get('device-error').text()).toContain('gone')
   })
 
   it('has one poll on its way at a time', async () => {
@@ -194,13 +198,13 @@ describe('a device code', () => {
   it('links to HTTPS pages only', async () => {
     const f = await openDevice(() => ({}), { ...started, verification_uri_complete: 'javascript:alert(1)' })
     expect(f.has('device-url')).toBe(false)
-    expect(f.get('device-error').text()).toBe('auth.unsafeUrl')
+    expect(f.get('device-error').text()).toContain('device.unsafeLink')
     await vi.advanceTimersByTimeAsync(3000)
     expect(f.polls()).toBe(0)
     const o = open('grok_oauth', { modelValue: {} }, { '/auth/oauth/start': () => ({ session_id: 's', authorize_url: 'http://auth.x.ai/a' }) })
     await o.click('oauth-start')
     expect(o.has('oauth-open')).toBe(false)
-    expect(o.get('oauth-error').text()).toBe('auth.unsafeUrl')
+    expect(o.get('oauth-error').text()).toContain('oauth.unsafeLink')
   })
 })
 
@@ -242,6 +246,25 @@ describe('editing an account', () => {
     expect(f.model()).toEqual(KEY)
     await f.click('cancel-reauth')
     expect(f.model()).toEqual(THIN)
+  })
+
+  it('shows the pending issue of the account shown, with the page to act on', async () => {
+    const f = open('grok_sso', edit(THIN), {
+      '/account/remote': () => ({ migrated: true, reachable: false }),
+      '/issue/summary': (body) => ({
+        accounts: {
+          '9': { code: 'account_banned', message: 'banned / 已封禁', appeal_url: 'https://appeal.example.com/a' },
+          ...((body.account_ids as number[]).includes(10) ? { '10': { code: 'proxy_sync_rejected', message: 'proxy / 代理' } } : {}),
+        },
+      }),
+    })
+    await flushPromises()
+    expect(f.get('issue-alert').text()).toContain('banned')
+    expect(f.get('issue-alert').get('a').attributes('href')).toBe('https://appeal.example.com/a')
+    await f.w.setProps({ account: { id: 10, type: 'grok_sso' } } as never)
+    await flushPromises()
+    expect(f.get('issue-alert').attributes('data-issue')).toBe('proxy_sync_rejected')
+    expect(f.get('issue-alert').find('a').exists()).toBe(false)
   })
 
   it('offers to import an account from an earlier version', async () => {
