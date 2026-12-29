@@ -35,7 +35,7 @@ func (v *validator) platforms() {
 	v.multipartHost()
 }
 
-// multipartHost requires hostCompat >= 0.3.32 of a plugin declaring
+// multipartHost requires hostCompat >= 0.3.33 of a plugin declaring
 // request.multipart (CONTRACTS §180). Conflicts asks about the claims of a
 // version that was checked when it was uploaded, so it is not asked there.
 func (v *validator) multipartHost() {

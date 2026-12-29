@@ -4,7 +4,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -303,5 +306,40 @@ func TestErrorBodiesOfHeldAnswers(t *testing.T) {
 		`{"object":"response","error":{"code":"a"},"output":[]}`: `{"error":{"code":"a"}}`,
 	} {
 		require.Equal(t, want, string(wholeErrorBody([]byte(raw))), raw)
+	}
+}
+
+// The core and the thin plugins each have a table of the hubs' error codes,
+// as the core does not import next/subhub-client: they must stay the same.
+func TestHubErrorStatusMatchesTheThinPlugins(t *testing.T) {
+	read := func(path string) string {
+		b, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(b)
+	}
+	value := map[string]string{} // of the Code constants
+	for _, m := range regexp.MustCompile(`(?m)^\t(Code\w+)\s*= "(\w+)"$`).FindAllStringSubmatch(read("../../../subhub-client/errorbody.go"), -1) {
+		value[m[1]] = m[2]
+	}
+	table := regexp.MustCompile(`(?s)\nvar codeStatus = map\[string\]int\{\n(.*?)\n\}`).FindStringSubmatch(read("../../../subhub-client/classify.go"))
+	require.NotNil(t, table)
+	entries := regexp.MustCompile(`(?m)^\t(\w+):\s+(?:http\.)?(\w+),$`).FindAllStringSubmatch(table[1], -1)
+	require.Len(t, entries, len(strings.Split(table[1], "\n")), "an entry was not read")
+
+	status := map[string]int{"statusOverloaded": statusOverloaded}
+	for code := 100; code < 600; code++ {
+		if text := http.StatusText(code); text != "" {
+			status["Status"+strings.NewReplacer(" ", "", "-", "").Replace(text)] = code
+		}
+	}
+	want := map[string]int{}
+	for _, e := range entries {
+		require.Contains(t, value, e[1])
+		require.Contains(t, status, e[2])
+		want[value[e[1]]] = status[e[2]]
+	}
+	require.Equal(t, want, hubErrorStatus)
+	for code, st := range map[string]int{"invalid_api_key": 401, "account_load_failed": 503, "service_unavailable": 503, "proxy_sync_rejected": 503} {
+		require.Equal(t, st, hubErrorStatus[code], code)
 	}
 }
