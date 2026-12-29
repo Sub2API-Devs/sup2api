@@ -187,10 +187,14 @@ type testHubEnv struct {
 }
 
 func setupTestHub(t *testing.T, agyBin string) *testHubEnv {
-	return setupTestHubWithCountingBackend(t, agyBin)
+	return setupTestHubWithProxyRewrite(t, agyBin, nil)
 }
 
 func setupTestHubWithCountingBackend(t *testing.T, agyBin string) *testHubEnv {
+	return setupTestHubWithProxyRewrite(t, agyBin, nil)
+}
+
+func setupTestHubWithProxyRewrite(t *testing.T, agyBin string, proxyRewrite func(string) string) *testHubEnv {
 	t.Helper()
 	dsn := testpg.URL(t)
 	var rnd [5]byte
@@ -243,7 +247,7 @@ func setupTestHubWithCountingBackend(t *testing.T, agyBin string) *testHubEnv {
 
 	up := newMockGoogleUpstream(t)
 	stateDir := t.TempDir()
-	trPool := transport.NewPool(transport.PoolOptions{AllowPrivate: true})
+	trPool := transport.NewPool(transport.PoolOptions{AllowPrivate: true, ProxyDialAddrForTest: proxyRewrite})
 	acpPool := acp.NewPool(acp.PoolConfig{StateDir: stateDir, IdleTimeout: 2 * time.Minute})
 	baseBackend := httpapi.NewStoreAccountBackend(st)
 	countingBackend := &countingAccountBackend{StoreAccountBackend: baseBackend}

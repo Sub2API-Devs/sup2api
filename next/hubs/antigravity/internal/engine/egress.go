@@ -134,9 +134,19 @@ func EvaluateEgressReport(base EgressReport, proxyURL string, selfID int64, idx 
 		}
 	}
 
-	isRotating, proxyWarn := inspectProxyHostRisk(proxyURL, settings.HighRiskProxyHosts)
-	if proxyWarn != "" {
-		out.Warnings = append(out.Warnings, proxyWarn)
+	if strings.TrimSpace(proxyURL) != "" {
+		host, isRot, rotWarn := inspectPlainProxyURL(proxyURL)
+		out.ProxyHost = host
+		out.ProxyRotating = isRot
+		out.ProxyHostWarnings = nil
+		if rotWarn != "" {
+			out.ProxyHostWarnings = []string{rotWarn}
+		}
+	}
+	isRotating := out.ProxyRotating
+	out.Warnings = append(out.Warnings, out.ProxyHostWarnings...)
+	if hrWarn := inspectHighRiskProxyHost(out.ProxyHost, settings.HighRiskProxyHosts); hrWarn != "" && !slices.Contains(out.Warnings, hrWarn) {
+		out.Warnings = append(out.Warnings, hrWarn)
 	}
 	if isRotating && (out.ASNKind == "unknown" || out.Org == "") {
 		out.ASNKind = "rotating"
@@ -166,16 +176,16 @@ func EvaluateEgressReport(base EgressReport, proxyURL string, selfID int64, idx 
 	return out
 }
 
-func inspectProxyHostRisk(proxyURL string, highRiskHosts []string) (isRotating bool, warning string) {
+func inspectPlainProxyURL(proxyURL string) (host string, isRotating bool, rotatingWarning string) {
 	trimmed := strings.TrimSpace(proxyURL)
 	if trimmed == "" {
-		return false, ""
+		return "", false, ""
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Hostname() == "" {
-		return false, ""
+		return "", false, ""
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	host = strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	user := ""
 	if u.User != nil {
 		user = u.User.Username()
@@ -183,15 +193,22 @@ func inspectProxyHostRisk(proxyURL string, highRiskHosts []string) (isRotating b
 	if rotatingGatewayRE.MatchString(host) {
 		hasSticky := pinnedIPUserRE.MatchString(user) || (stickySessUserRE.MatchString(user) && stickyCCUserRE.MatchString(user))
 		if !hasSticky {
-			return true, fmt.Sprintf("Rotating proxy gateway %s lacks sticky session (cc + sessid) / 动态轮换网关 %s 未绑定国家与粘性会话", host, host)
+			return host, true, fmt.Sprintf("Rotating proxy gateway %s lacks sticky session (cc + sessid) / 动态轮换网关 %s 未绑定国家与粘性会话", host, host)
 		}
+	}
+	return host, false, ""
+}
+
+func inspectHighRiskProxyHost(host string, highRiskHosts []string) string {
+	if host == "" {
+		return ""
 	}
 	for _, hr := range highRiskHosts {
 		if host == hr || strings.HasSuffix(host, "."+hr) {
-			return false, fmt.Sprintf("Proxy host %s is on the high-risk proxy list / 代理域名 %s 命中高危代理商名单", host, host)
+			return fmt.Sprintf("Proxy host %s is on the high-risk proxy list / 代理域名 %s 命中高危代理商名单", host, host)
 		}
 	}
-	return false, ""
+	return ""
 }
 
 // CheckProxyEgress performs a live egress probe against settings.EgressCheckURL through transport.Pool.

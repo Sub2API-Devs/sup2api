@@ -68,13 +68,14 @@ type oauthPKCESession struct {
 
 // OAuthExchangeInput describes POST /api/v1/oauth/google/exchange.
 type OAuthExchangeInput struct {
-	SessionID     string
-	CallbackURL   string
-	Name          string
-	ProxyURL      string
-	ClearProxy    bool
-	AccountID     int64
-	AccountAPIKey string
+	SessionID           string
+	CallbackURL         string
+	Name                string
+	ProxyURL            string
+	ClearProxy          bool
+	AccountID           int64
+	AccountAPIKey       string
+	VerifyTargetAccount func(ctx context.Context, accountID int64) error
 }
 
 // ImportAccountInput describes POST /api/v1/accounts/import.
@@ -187,6 +188,11 @@ func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput)
 	}
 
 	targetID := cmp.Or(in.AccountID, sess.AccountID)
+	if targetID > 0 && in.VerifyTargetAccount != nil {
+		if vErr := in.VerifyTargetAccount(ctx, targetID); vErr != nil {
+			return nil, vErr
+		}
+	}
 	targetKey := cmp.Or(strings.TrimSpace(in.AccountAPIKey), sess.AccountAPIKey)
 	clearProxy := in.ClearProxy || sess.ClearProxy
 	effProxy := e.resolveOnboardingProxy(ctx, targetID, cmp.Or(strings.TrimSpace(in.ProxyURL), sess.ProxyURL), clearProxy)

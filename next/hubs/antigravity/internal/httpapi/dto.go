@@ -81,7 +81,7 @@ func (e *dtoEnricher) toDTO(v store.AccountView) AccountDTO {
 
 	var eg *engine.EgressReport
 	if storedEg := engine.ParseStoredEgressJSON(v.EgressJSON); storedEg != nil {
-		ev := engine.EvaluateEgressReport(*storedEg, v.ProxyDisplay, v.ID, e.egressIdx, e.settings)
+		ev := engine.EvaluateEgressReport(*storedEg, "", v.ID, e.egressIdx, e.settings)
 		eg = &ev
 	}
 
