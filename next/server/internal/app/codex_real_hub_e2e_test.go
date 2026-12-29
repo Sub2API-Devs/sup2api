@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -338,15 +339,27 @@ func buildCodexHubPackage(t *testing.T, hubDir, pkg string) string {
 	return binPath
 }
 
+// embeddedCodexHubBin names a codex-hub built with -tags embedcli, which runs the real Rust sub2api-codex-cli.
+func embeddedCodexHubBin() string { return os.Getenv("CODEX_E2E_EMBEDDED_HUB_BIN") }
+
 func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL string) *realCodexHubHandle {
 	t.Helper()
 	_, thisFile, _, _ := goruntime.Caller(0)
 	hubDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "hubs", "codex"))
 
-	// The hub always supervises a helper process. fakecli stands in for the Rust sub2api-codex-cli, so the real
-	// exec, ready banner, Unix socket and bridge protocol run without a Rust toolchain.
-	binPath := buildCodexHubPackage(t, hubDir, "./cmd/codex-hub")
-	fakeCLIBin := buildCodexHubPackage(t, hubDir, "./internal/bridge/bridgetest/fakecli")
+	// The hub always supervises a helper process. Without a helper named the hub runs the one embedded in it.
+	// By default fakecli stands in for the Rust sub2api-codex-cli, so the real exec, ready banner, Unix socket and
+	// bridge protocol run without a Rust toolchain.
+	binPath, helperBin := embeddedCodexHubBin(), ""
+	if binPath == "" {
+		binPath = buildCodexHubPackage(t, hubDir, "./cmd/codex-hub")
+		helperBin = buildCodexHubPackage(t, hubDir, "./internal/bridge/bridgetest/fakecli")
+	}
+	stateDir, err := os.MkdirTemp("", "ch-") // short: it holds a Unix socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
 
 	var schemaRand [4]byte
 	_, _ = rand.Read(schemaRand[:])
@@ -363,9 +376,8 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 		cmd.Dir = hubDir
 		cmd.Stdout = hubLog
 		cmd.Stderr = hubLog
-		cmd.Cancel = func() error {
-			return cmd.Process.Kill()
-		}
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = 15 * time.Second // then it is killed
 		cmd.Env = append(os.Environ(),
 			"CODEX_HUB_LISTEN="+hubAddr,
 			"DATABASE_URL="+pgDSN,
@@ -378,7 +390,8 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 			"CODEX_HUB_BOOTSTRAP_ADMIN_API_KEY="+adminKey,
 			"CODEX_HUB_ALLOW_PRIVATE=true",
 			"CODEX_HUB_ALLOW_PRIVATE_PROXY=true",
-			"CODEX_HUB_CLI_BIN="+fakeCLIBin,
+			"CODEX_HUB_CLI_BIN="+helperBin,
+			"CODEX_HUB_STATE_DIR="+stateDir,
 			"CODEX_HUB_AUTH_BASE_URL="+mockOpenAIURL,
 			"CODEX_HUB_CHATGPT_BASE_URL="+mockOpenAIURL,
 		)
@@ -409,8 +422,12 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 			}
 			resp, err := cli.Get(baseURL + "/healthz")
 			if err == nil {
+				health, _ := io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
+					if !gjson.GetBytes(health, "bridge_healthy").Bool() {
+						t.Errorf("codex-hub is ready without its helper: %s", health)
+					}
 					ready = true
 					break
 				}
@@ -430,8 +447,11 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 			cancelProc()
 			select {
 			case <-exited:
-			case <-time.After(10 * time.Second):
-				t.Errorf("codex-hub subprocess did not exit within 10s")
+			case <-time.After(20 * time.Second):
+				t.Errorf("codex-hub subprocess did not exit within 20s")
+			}
+			if t.Failed() {
+				t.Logf("codex-hub log:\n%s", hubLog)
 			}
 		})
 		return &realCodexHubHandle{
