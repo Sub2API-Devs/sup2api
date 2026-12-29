@@ -236,7 +236,7 @@ func (s *Service) handleProbeSuccess(
 	probe HubProbeResult,
 ) *pluginv1.HTTPResponse {
 	prefix := s.chooseClearPrefix(ctx, accountID, curIssue, hasIssue)
-	resp, err := s.issues.ClearIssueAndRestore(ctx, accountID, prefix)
+	resp, err := s.clearAutoDisableOnProbe(ctx, accountID, prefix)
 	if err != nil {
 		return pluginsdk.Unavailable("restore account state / 恢复账号状态失败: " + err.Error())
 	}
@@ -260,6 +260,27 @@ func (s *Service) handleProbeSuccess(
 		Probe:    probe,
 		Message:  msg,
 	})
+}
+
+func (s *Service) clearAutoDisableOnProbe(
+	ctx context.Context,
+	accountID int64,
+	primaryPrefix string,
+) (*pluginv1.SetAccountAutomaticStateResponse, error) {
+	resp, err := s.issues.ClearIssueAndRestore(ctx, accountID, primaryPrefix)
+	if err != nil || strings.TrimSpace(resp.GetStatus()) != "auto_disabled" {
+		return resp, err
+	}
+	for _, candidate := range pluginAutoDisablePrefixes {
+		if candidate == "" || candidate == primaryPrefix {
+			continue
+		}
+		resp, err = s.issues.ClearIssueAndRestore(ctx, accountID, candidate)
+		if err != nil || strings.TrimSpace(resp.GetStatus()) != "auto_disabled" {
+			return resp, err
+		}
+	}
+	return resp, nil
 }
 
 func (s *Service) chooseClearPrefix(

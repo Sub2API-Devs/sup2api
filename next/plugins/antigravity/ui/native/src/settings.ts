@@ -9,8 +9,15 @@ export interface AntigravitySettingsValue extends Record<string, unknown>, HubRe
 export const HEADER_SAFE_PATTERN = /^[^\r\n\x00-\x08\x0b-\x1f\x7f]*$/
 
 export const UPSTREAM_ENGINES = ['auto', 'utls', 'acp'] as const
-export const CLIENT_PERSONAS = ['cli', 'ide'] as const
-export const UTLS_PROFILES = ['golang', 'chrome', 'firefox', 'safari'] as const
+export const CLIENT_PERSONAS = ['cli', 'hub'] as const
+export const UTLS_PROFILES = ['golang', 'chrome', 'randomized'] as const
+
+export const MIN_SESSION_IDLE_TIMEOUT_SEC = 60
+export const MAX_SESSION_IDLE_TIMEOUT_SEC = 86400
+export const MAX_ACTIVE_SESSIONS_LIMIT = 10000
+export const MIN_SESSION_RECYCLE_TURNS = 20
+export const MAX_SESSION_RECYCLE_TURNS = 100000
+export const MAX_GZIP_REQUEST_MIN_BYTES = 134217728
 
 export const REMOTE_SETTINGS_DEFAULTS: HubRemoteSettings = {
   upstream_engine: 'auto',
@@ -99,16 +106,43 @@ export function normalizeProxyHostsList(raw: unknown): string[] {
   return out
 }
 
+export function isValidSessionIdleTimeoutSec(raw: unknown): boolean {
+  return (
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    (raw === 0 || (raw >= MIN_SESSION_IDLE_TIMEOUT_SEC && raw <= MAX_SESSION_IDLE_TIMEOUT_SEC))
+  )
+}
+
+export function isValidSessionRecycleTurns(raw: unknown): boolean {
+  return (
+    typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    (raw === 0 || (raw >= MIN_SESSION_RECYCLE_TURNS && raw <= MAX_SESSION_RECYCLE_TURNS))
+  )
+}
+
+function normalizeUpstreamEngine(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback
+  const v = raw.trim().toLowerCase()
+  return v === 'http' || v === 'v1internal' ? 'utls' : v
+}
+
+function normalizeUtlsProfile(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback
+  const v = raw.trim().toLowerCase()
+  if (v === 'chrome_auto') return 'chrome'
+  if (v === 'random') return 'randomized'
+  return v
+}
+
 export function pickRemoteSettings(
   src: Partial<Record<keyof HubRemoteSettings, unknown>> | null | undefined
 ): HubRemoteSettings {
   const s = src ?? {}
   const d = REMOTE_SETTINGS_DEFAULTS
   return {
-    upstream_engine:
-      typeof s.upstream_engine === 'string' && s.upstream_engine.trim()
-        ? s.upstream_engine.trim().toLowerCase()
-        : d.upstream_engine,
+    upstream_engine: normalizeUpstreamEngine(s.upstream_engine, d.upstream_engine),
     agy_bin: typeof s.agy_bin === 'string' ? s.agy_bin.trim() : d.agy_bin,
     upstream_base_url: typeof s.upstream_base_url === 'string' ? s.upstream_base_url.trim() : d.upstream_base_url,
     fallback_project_id:
@@ -118,10 +152,7 @@ export function pickRemoteSettings(
         ? s.client_persona.trim().toLowerCase()
         : d.client_persona,
     client_version: typeof s.client_version === 'string' ? s.client_version.trim() : d.client_version,
-    utls_profile:
-      typeof s.utls_profile === 'string' && s.utls_profile.trim()
-        ? s.utls_profile.trim().toLowerCase()
-        : d.utls_profile,
+    utls_profile: normalizeUtlsProfile(s.utls_profile, d.utls_profile),
     utls_http2: typeof s.utls_http2 === 'boolean' ? s.utls_http2 : d.utls_http2,
     session_idle_timeout_sec:
       typeof s.session_idle_timeout_sec === 'number' && Number.isFinite(s.session_idle_timeout_sec)
@@ -172,9 +203,23 @@ export const SETTINGS_RULES: Rules<AntigravitySettingsValue> = {
   client_version: { type: 'string', pattern: HEADER_SAFE_PATTERN },
   utls_profile: { type: 'string', enum: UTLS_PROFILES },
   utls_http2: { type: 'boolean' },
-  session_idle_timeout_sec: { type: 'integer', min: 0, max: 86400 },
-  max_active_sessions: { type: 'integer', min: 0, max: 4096 },
-  session_recycle_turns: { type: 'integer', min: 0, max: 100000 },
+  session_idle_timeout_sec: {
+    type: 'integer',
+    min: 0,
+    max: MAX_SESSION_IDLE_TIMEOUT_SEC,
+    validator: (v) =>
+      isValidSessionIdleTimeoutSec(v) ||
+      'session_idle_timeout_sec must be 0 or between 60 and 86400 / 会话空闲超时必须为 0 或在 60 到 86400 秒之间'
+  },
+  max_active_sessions: { type: 'integer', min: 0, max: MAX_ACTIVE_SESSIONS_LIMIT },
+  session_recycle_turns: {
+    type: 'integer',
+    min: 0,
+    max: MAX_SESSION_RECYCLE_TURNS,
+    validator: (v) =>
+      isValidSessionRecycleTurns(v) ||
+      'session_recycle_turns must be 0 or between 20 and 100000 / 会话轮换轮次必须为 0 或在 20 到 100000 之间'
+  },
   require_proxy: { type: 'boolean' },
   verify_egress_on_login: { type: 'boolean' },
   block_datacenter_asn: { type: 'boolean' },
@@ -186,5 +231,5 @@ export const SETTINGS_RULES: Rules<AntigravitySettingsValue> = {
   block_banned_family_group: { type: 'boolean' },
   normalize_requests: { type: 'boolean' },
   strip_billing_headers: { type: 'boolean' },
-  gzip_request_min_bytes: { type: 'integer', min: 0, max: 10485760 }
+  gzip_request_min_bytes: { type: 'integer', min: 0, max: MAX_GZIP_REQUEST_MIN_BYTES }
 }

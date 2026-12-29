@@ -13,6 +13,15 @@ import (
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
+const (
+	MaxGzipRequestMinBytes   = 128 * 1024 * 1024
+	MaxActiveSessionsLimit   = 10000
+	MinSessionIdleTimeoutSec = 60
+	MaxSessionIdleTimeoutSec = 86400
+	MinSessionRecycleTurns   = 20
+	MaxSessionRecycleTurns   = 100000
+)
+
 // Settings holds the local connection credentials persisted in Sup2API for
 // connecting to antigravity-hub.
 type Settings struct {
@@ -177,16 +186,7 @@ func ParseRemoteSettingsFromHubData(data gjson.Result) RemoteSettings {
 		return out
 	}
 	_ = json.Unmarshal([]byte(data.Raw), &out)
-	out.UpstreamEngine = strings.TrimSpace(out.UpstreamEngine)
-	out.AgyBin = strings.TrimSpace(out.AgyBin)
-	out.UpstreamBaseURL = strings.TrimSpace(out.UpstreamBaseURL)
-	out.FallbackProjectID = strings.TrimSpace(out.FallbackProjectID)
-	out.ClientPersona = strings.TrimSpace(out.ClientPersona)
-	out.ClientVersion = strings.TrimSpace(out.ClientVersion)
-	out.UTLSProfile = strings.TrimSpace(out.UTLSProfile)
-	out.EgressCheckURL = strings.TrimSpace(out.EgressCheckURL)
-	out.HighRiskProxyHosts = cleanHostList(out.HighRiskProxyHosts)
-	return out
+	return normalizeRemoteFields(out)
 }
 
 // ParseAndValidateRemoteSettings validates a PUT /hub/settings payload.
@@ -210,13 +210,38 @@ func ParseAndValidateRemoteSettings(raw []byte) (RemoteSettings, error) {
 }
 
 func normalizeRemoteFields(in RemoteSettings) RemoteSettings {
-	in.UpstreamEngine = strings.ToLower(strings.TrimSpace(in.UpstreamEngine))
+	switch strings.ToLower(strings.TrimSpace(in.UpstreamEngine)) {
+	case "", "auto":
+		in.UpstreamEngine = "auto"
+	case "acp":
+		in.UpstreamEngine = "acp"
+	case "utls", "http", "v1internal":
+		in.UpstreamEngine = "utls"
+	default:
+		in.UpstreamEngine = strings.ToLower(strings.TrimSpace(in.UpstreamEngine))
+	}
+	switch strings.ToLower(strings.TrimSpace(in.ClientPersona)) {
+	case "", "cli":
+		in.ClientPersona = "cli"
+	case "hub":
+		in.ClientPersona = "hub"
+	default:
+		in.ClientPersona = strings.ToLower(strings.TrimSpace(in.ClientPersona))
+	}
+	switch strings.ToLower(strings.TrimSpace(in.UTLSProfile)) {
+	case "", "golang":
+		in.UTLSProfile = "golang"
+	case "chrome", "chrome_auto":
+		in.UTLSProfile = "chrome"
+	case "randomized", "random":
+		in.UTLSProfile = "randomized"
+	default:
+		in.UTLSProfile = strings.ToLower(strings.TrimSpace(in.UTLSProfile))
+	}
 	in.AgyBin = strings.TrimSpace(in.AgyBin)
 	in.UpstreamBaseURL = strings.TrimSpace(in.UpstreamBaseURL)
 	in.FallbackProjectID = strings.TrimSpace(in.FallbackProjectID)
-	in.ClientPersona = strings.ToLower(strings.TrimSpace(in.ClientPersona))
 	in.ClientVersion = strings.TrimSpace(in.ClientVersion)
-	in.UTLSProfile = strings.ToLower(strings.TrimSpace(in.UTLSProfile))
 	in.EgressCheckURL = strings.TrimSpace(in.EgressCheckURL)
 	in.HighRiskProxyHosts = cleanHostList(in.HighRiskProxyHosts)
 	return in
@@ -237,6 +262,21 @@ func validateRemoteStrings(fc pluginsdk.FieldErrors, s RemoteSettings) pluginsdk
 			fc = fc.Add(item.field, "pattern", item.field+" must not contain control characters / "+item.field+" 不能包含控制字符")
 		}
 	}
+	switch s.UpstreamEngine {
+	case "auto", "acp", "utls":
+	default:
+		fc = fc.Add("upstream_engine", "enum", "upstream_engine must be auto, acp, or utls / upstream_engine 必须为 auto、acp 或 utls")
+	}
+	switch s.ClientPersona {
+	case "cli", "hub":
+	default:
+		fc = fc.Add("client_persona", "enum", "client_persona must be cli or hub / client_persona 必须为 cli 或 hub")
+	}
+	switch s.UTLSProfile {
+	case "golang", "chrome", "randomized":
+	default:
+		fc = fc.Add("utls_profile", "enum", "utls_profile must be golang, chrome, or randomized / utls_profile 必须为 golang、chrome 或 randomized")
+	}
 	for _, h := range s.HighRiskProxyHosts {
 		if !IsValidHeaderValue(h) || strings.ContainsAny(h, " \t") {
 			fc = fc.Add("high_risk_proxy_hosts", "pattern", "proxy host entries must not contain spaces or control characters / 高危代理域名不能包含空格或控制字符")
@@ -247,20 +287,20 @@ func validateRemoteStrings(fc pluginsdk.FieldErrors, s RemoteSettings) pluginsdk
 }
 
 func validateRemoteNumbers(fc pluginsdk.FieldErrors, s RemoteSettings) pluginsdk.FieldErrors {
-	if s.SessionIdleTimeoutSec < 0 {
-		fc = fc.Add("session_idle_timeout_sec", "range", "session_idle_timeout_sec must be >= 0 / 会话空闲超时不能为负数")
+	if s.SessionIdleTimeoutSec != 0 && (s.SessionIdleTimeoutSec < MinSessionIdleTimeoutSec || s.SessionIdleTimeoutSec > MaxSessionIdleTimeoutSec) {
+		fc = fc.Add("session_idle_timeout_sec", "range", "session_idle_timeout_sec must be 0 or between 60 and 86400 / 会话空闲超时必须为 0 或在 60 到 86400 秒之间")
 	}
-	if s.MaxActiveSessions < 0 {
-		fc = fc.Add("max_active_sessions", "range", "max_active_sessions must be >= 0 / 最大活跃会话数不能为负数")
+	if s.MaxActiveSessions < 0 || s.MaxActiveSessions > MaxActiveSessionsLimit {
+		fc = fc.Add("max_active_sessions", "range", "max_active_sessions must be between 0 and 10000 / 最大活跃会话数必须在 0 到 10000 之间")
 	}
-	if s.SessionRecycleTurns < 0 {
-		fc = fc.Add("session_recycle_turns", "range", "session_recycle_turns must be >= 0 / 会话轮换轮数不能为负数")
+	if s.SessionRecycleTurns != 0 && (s.SessionRecycleTurns < MinSessionRecycleTurns || s.SessionRecycleTurns > MaxSessionRecycleTurns) {
+		fc = fc.Add("session_recycle_turns", "range", "session_recycle_turns must be 0 or between 20 and 100000 / 会话轮换轮次必须为 0 或在 20 到 100000 之间")
 	}
 	if math.IsNaN(s.MinRemainingFraction) || math.IsInf(s.MinRemainingFraction, 0) || s.MinRemainingFraction < 0 || s.MinRemainingFraction > 1 {
 		fc = fc.Add("min_remaining_fraction", "range", "min_remaining_fraction must be between 0 and 1 / 最低剩余配额比例必须在 0 到 1 之间")
 	}
-	if s.GzipRequestMinBytes < 0 {
-		fc = fc.Add("gzip_request_min_bytes", "range", "gzip_request_min_bytes must be >= 0 / 请求压缩最小字节数不能为负数")
+	if s.GzipRequestMinBytes < 0 || s.GzipRequestMinBytes > MaxGzipRequestMinBytes {
+		fc = fc.Add("gzip_request_min_bytes", "range", "gzip_request_min_bytes must be between 0 and 134217728 (128MiB) / 请求压缩阈值必须在 0 到 134217728（128MiB）之间")
 	}
 	return fc
 }

@@ -166,18 +166,20 @@ func (s *Service) evictAccountCaches(ctx context.Context, id int64) {
 	}
 }
 
+var pluginAutoDisablePrefixes = []string{
+	subhubclient.ReasonAccountBanned,
+	subhubclient.ReasonVerificationRequired,
+	subhubclient.ReasonAuthRejected,
+	subhubclient.ReasonCredentialRejected,
+	subhubclient.ReasonAccountQuota,
+}
+
 func (s *Service) liftAllPluginBlocks(ctx context.Context, id int64) {
 	h := s.host()
 	if h == nil {
 		return
 	}
-	for _, prefix := range []string{
-		subhubclient.ReasonVerificationRequired,
-		subhubclient.ReasonAccountBanned,
-		subhubclient.ReasonAuthRejected,
-		subhubclient.ReasonCredentialRejected,
-		subhubclient.ReasonAccountQuota,
-	} {
+	for _, prefix := range pluginAutoDisablePrefixes {
 		_, err := pluginsdk.SetAccountAutomaticState(ctx, h, &pluginv1.SetAccountAutomaticStateRequest{
 			AccountId: id,
 			State: &pluginv1.AccountAutomaticState{

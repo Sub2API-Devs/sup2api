@@ -36,10 +36,15 @@ import {
   isValidHubBaseUrl,
   isValidProxyHostsList,
   isValidSecretKey,
+  isValidSessionIdleTimeoutSec,
+  isValidSessionRecycleTurns,
+  MAX_ACTIVE_SESSIONS_LIMIT,
+  MAX_GZIP_REQUEST_MIN_BYTES,
+  MAX_SESSION_IDLE_TIMEOUT_SEC,
+  MAX_SESSION_RECYCLE_TURNS,
   pickRemoteSettings,
   SETTINGS_DEFAULTS,
   SETTINGS_RULES,
-  UTLS_PROFILES,
   type AntigravitySettingsValue
 } from './settings'
 
@@ -148,6 +153,18 @@ const settings = usePluginSettings<AntigravitySettingsValue>({
     fallback_project_id: { type: 'string', pattern: HEADER_SAFE_PATTERN, message: () => t('settings.controlCharsInvalid') },
     client_version: { type: 'string', pattern: HEADER_SAFE_PATTERN, message: () => t('settings.controlCharsInvalid') },
     egress_check_url: { type: 'string', pattern: HEADER_SAFE_PATTERN, message: () => t('settings.controlCharsInvalid') },
+    session_idle_timeout_sec: {
+      type: 'integer',
+      min: 0,
+      max: MAX_SESSION_IDLE_TIMEOUT_SEC,
+      validator: (v) => isValidSessionIdleTimeoutSec(v) || t('settings.sessionIdleTimeoutInvalid')
+    },
+    session_recycle_turns: {
+      type: 'integer',
+      min: 0,
+      max: MAX_SESSION_RECYCLE_TURNS,
+      validator: (v) => isValidSessionRecycleTurns(v) || t('settings.sessionRecycleTurnsInvalid')
+    },
     high_risk_proxy_hosts: {
       validator: (v) => isValidProxyHostsList(v) || t('settings.highRiskProxyHostsInvalid')
     }
@@ -179,12 +196,14 @@ const engineOptions = computed<SelectOption[]>(() => [
 
 const personaOptions = computed<SelectOption[]>(() => [
   { value: 'cli', label: t('settings.personaCli') },
-  { value: 'ide', label: t('settings.personaIde') }
+  { value: 'hub', label: t('settings.personaHub') }
 ])
 
-const utlsProfileOptions = computed<SelectOption[]>(() =>
-  UTLS_PROFILES.map((p) => ({ value: p, label: p }))
-)
+const utlsProfileOptions = computed<SelectOption[]>(() => [
+  { value: 'golang', label: t('settings.utlsProfileGolang') },
+  { value: 'chrome', label: t('settings.utlsProfileChrome') },
+  { value: 'randomized', label: t('settings.utlsProfileRandomized') }
+])
 
 const testSuccessDetail = computed(() => {
   const r = testResult.value
@@ -260,7 +279,7 @@ watch(
             mono
             autocomplete="off"
             spellcheck="false"
-            placeholder="127.0.0.1:18910"
+            placeholder="http://127.0.0.1:18920"
             data-testid="antigravity-settings-hub-base-url"
           />
           <SHint size="xs" data-testid="antigravity-settings-private-ip-hint">{{ t('settings.hubPrivateIpHint') }}</SHint>
@@ -406,7 +425,7 @@ watch(
             v-bind="settings.bindNumber('session_idle_timeout_sec')"
             type="number"
             :min="0"
-            :max="86400"
+            :max="MAX_SESSION_IDLE_TIMEOUT_SEC"
             placeholder="900"
             data-testid="antigravity-settings-session-idle-timeout"
           />
@@ -417,7 +436,7 @@ watch(
             v-bind="settings.bindNumber('max_active_sessions')"
             type="number"
             :min="0"
-            :max="4096"
+            :max="MAX_ACTIVE_SESSIONS_LIMIT"
             placeholder="0"
             data-testid="antigravity-settings-max-active-sessions"
           />
@@ -428,7 +447,7 @@ watch(
             v-bind="settings.bindNumber('session_recycle_turns')"
             type="number"
             :min="0"
-            :max="100000"
+            :max="MAX_SESSION_RECYCLE_TURNS"
             placeholder="250"
             data-testid="antigravity-settings-session-recycle-turns"
           />
@@ -447,7 +466,7 @@ watch(
             v-bind="settings.bindNumber('gzip_request_min_bytes')"
             type="number"
             :min="0"
-            :max="10485760"
+            :max="MAX_GZIP_REQUEST_MIN_BYTES"
             placeholder="0"
             data-testid="antigravity-settings-gzip-request-min-bytes"
           />
