@@ -10,6 +10,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const hubSecret = "cxh_ak_secret_0123456789"
@@ -31,9 +32,13 @@ func TestHubFailuresCarryTheMessageNotTheJSON(t *testing.T) {
 			return gjson.GetBytes(r.GetBody(), "error.message").Str
 		}, want("Codex Hub answered status 502", "Codex Hub 返回状态 502")},
 		{"health probe", func(b string) string {
-			r := checkHubHealthProbe(&pluginv1.ExecutionHTTPResponse{Status: 502, Body: []byte(b)}, nil, hubSecret)
+			h := startAccountHarness(t)
+			h.fetchFn = func(context.Context, *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+				return &pluginv1.ExecutionHTTPResponse{Status: 502, Body: []byte(b)}, nil
+			}
+			r := h.Do(http.MethodPost, HubTestPath, nil, map[string]any{"hub_base_url": "https://hub.codex.test", "hub_api_key": hubSecret})
 			return gjson.GetBytes(r.GetBody(), "error.message").Str
-		}, want("Codex Hub /healthz returned HTTP 502", "Codex Hub 健康检查返回 HTTP 502")},
+		}, want("Codex Hub returned HTTP 502", "Codex Hub 返回 HTTP 502")},
 		{"usage", func(b string) string {
 			return usageStatusMessage(502, []byte(b), hubSecret)
 		}, want("usage endpoint status 502", "用量接口返回状态 502")},
@@ -86,7 +91,7 @@ func TestHubTestRefusesOtherServices(t *testing.T) {
 			h := startAccountHarness(t)
 			h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 				body := tc.healthz
-				if strings.HasSuffix(in.GetUrl(), HubOverviewPath) {
+				if strings.HasSuffix(in.GetUrl(), subhubclient.HubOverviewPath) {
 					body = tc.overview
 				}
 				return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(body)}, nil

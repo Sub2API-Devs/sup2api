@@ -3,10 +3,7 @@ package account
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -17,17 +14,12 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
-	// KVAuthSessionNamespace binds pending OAuth and device-code session IDs to
-	// the initiating console user and target account ID.
-	KVAuthSessionNamespace = "auth_session"
-
-	authFlowCodex        = "codex"
-	authFlowDevice       = "device"
-	codexAuthSessionTTL  = 30 * time.Minute
-	deviceAuthSessionTTL = 15 * time.Minute
+	authFlowCodex  = "codex"
+	authFlowDevice = "device"
 )
 
 type reauthSkipMode uint8
@@ -38,84 +30,59 @@ const (
 	reauthSkipAll
 )
 
-type authSessionBinding struct {
-	CallerUserID  int64 `json:"caller_user_id"`
-	AccountID     int64 `json:"account_id"`
-	DropReauth    bool  `json:"drop_reauth,omitempty"`
-	DropReauthKey bool  `json:"drop_reauth_key,omitempty"`
+// authSessionData is what finishing an authorization needs to know of its start.
+type authSessionData struct {
+	DropReauth    bool `json:"drop_reauth,omitempty"`
+	DropReauthKey bool `json:"drop_reauth_key,omitempty"`
 }
 
-func (b authSessionBinding) skipMode() reauthSkipMode {
-	if b.DropReauth {
+func (d authSessionData) skipMode() reauthSkipMode {
+	if d.DropReauth {
 		return reauthSkipAll
 	}
-	if b.DropReauthKey {
+	if d.DropReauthKey {
 		return reauthSkipKeyOnly
 	}
 	return reauthSkipNone
 }
 
-func authSessionKey(flow, sessionID string) string {
-	return flow + ":" + hashAccountKey(sessionID)[:32]
-}
-
 func (s *Service) storeAuthSession(
 	ctx context.Context,
+	req *pluginv1.HTTPRequest,
 	flow, sessionID string,
-	callerUserID, accountID int64,
+	accountID int64,
 	skipMode reauthSkipMode,
 	ttl time.Duration,
 ) *pluginv1.HTTPResponse {
-	kv, err := s.kv()
-	if err != nil {
-		return errNotReady()
-	}
-	raw, _ := json.Marshal(authSessionBinding{
-		CallerUserID:  callerUserID,
-		AccountID:     max(accountID, 0),
+	data, _ := json.Marshal(authSessionData{
 		DropReauth:    skipMode == reauthSkipAll,
 		DropReauthKey: skipMode == reauthSkipKeyOnly,
 	})
-	if err := kv.Set(ctx, KVAuthSessionNamespace, authSessionKey(flow, sessionID), raw, ttl); err != nil {
-		return pluginsdk.Unavailable("save the authorization session / 保存授权会话失败: " + err.Error())
-	}
-	return nil
+	return subhubclient.AuthSessionErrorResponse(s.authSessions.Save(ctx, subhubclient.AuthSession{
+		Flow: flow, SessionID: sessionID, UserID: req.GetCaller().GetUserId(), AccountID: accountID, Data: data,
+	}, ttl))
 }
 
+// verifyAuthSession returns how the session's start resolved the account to authorize again.
 func (s *Service) verifyAuthSession(
 	ctx context.Context,
 	req *pluginv1.HTTPRequest,
 	flow, sessionID string,
 	accountID int64,
-) (authSessionBinding, *pluginv1.HTTPResponse) {
-	kv, err := s.kv()
+) (reauthSkipMode, *pluginv1.HTTPResponse) {
+	session, err := s.authSessions.Verify(ctx, flow, sessionID, req.GetCaller().GetUserId(), accountID)
 	if err != nil {
-		return authSessionBinding{}, errNotReady()
+		return reauthSkipNone, subhubclient.AuthSessionErrorResponse(err)
 	}
-	raw, found, err := kv.Get(ctx, KVAuthSessionNamespace, authSessionKey(flow, sessionID))
-	if err != nil {
-		return authSessionBinding{}, pluginsdk.Unavailable("read the authorization session / 读取授权会话失败: " + err.Error())
-	}
-	var b authSessionBinding
-	if !found || len(raw) == 0 || json.Unmarshal(raw, &b) != nil || b.CallerUserID <= 0 {
-		return authSessionBinding{}, pluginsdk.ErrorResponse(
-			http.StatusNotFound,
-			"session_expired",
-			"the authorization session expired or does not exist; start again / 授权会话不存在或已过期，请重新发起授权",
-		)
-	}
-	if b.CallerUserID != req.GetCaller().GetUserId() || b.AccountID != max(accountID, 0) {
-		return authSessionBinding{}, pluginsdk.ErrorResponse(
-			http.StatusForbidden,
-			"forbidden",
-			"the authorization session does not belong to this caller or account / 该授权会话不属于当前操作人或目标账号",
-		)
-	}
-	return b, nil
+	var data authSessionData
+	_ = json.Unmarshal(session.Data, &data)
+	return data.skipMode(), nil
 }
 
 func (s *Service) deleteAuthSession(ctx context.Context, flow, sessionID string) {
-	s.deleteEntry(ctx, KVAuthSessionNamespace, authSessionKey(flow, sessionID))
+	if err := s.authSessions.Delete(ctx, flow, sessionID); err != nil {
+		s.log().Warn("codex: delete the authorization session", "flow", flow, "error", err.Error())
+	}
 }
 
 func (s *Service) postHubAuthStart(
@@ -145,7 +112,7 @@ func (s *Service) postHubAuthStart(
 			r, err = s.fetchHubJSON(ctx, http.MethodPost, hubBase+path, hubKey, payload)
 		}
 	}
-	if failResp := mapHubHTTPFailure(r, err, hubKey, in.ProxyURL); failResp != nil {
+	if failResp := hubFailure(r, err, hubKey, in.ProxyURL); failResp != nil {
 		return nil, reauthSkipNone, failResp
 	}
 	return r, skipMode, nil
@@ -155,7 +122,7 @@ func isHubAccountNotFound(status int32, body []byte) bool {
 	if status != http.StatusNotFound {
 		return false
 	}
-	code, _ := extractHubError(body)
+	code, _ := subhubclient.ExtractError(body)
 	return code == "account_not_found" || code == "not_found"
 }
 
@@ -216,38 +183,16 @@ func (s *Service) checkAccountUpdateScope(ctx context.Context, h pluginsdk.Host,
 	return resp
 }
 
-// FormatAccountProxyURL formats a host-provided AccountProxy into scheme://[user:pass@]host:port.
-func FormatAccountProxyURL(p *pluginv1.AccountProxy) string {
-	if p == nil {
-		return ""
-	}
-	scheme := strings.ToLower(strings.TrimSpace(p.GetProtocol()))
-	host := strings.TrimSpace(p.GetHost())
-	port := int(p.GetPort())
-	if scheme == "" || host == "" || port <= 0 {
-		return ""
-	}
-	u := &url.URL{
-		Scheme: scheme,
-		Host:   net.JoinHostPort(host, strconv.Itoa(port)),
-	}
-	if p.GetUsername() != "" || p.GetPassword() != "" {
-		u.User = url.UserPassword(p.GetUsername(), p.GetPassword())
-	}
-	return u.String()
-}
-
+// resolveOuterProxyTicket sets the proxy of the request's ticket. A raw proxy address is refused
+// where the core can issue tickets: it would put the proxy's password into the browser.
 func (s *Service) resolveOuterProxyTicket(
 	ctx context.Context,
 	req *pluginv1.HTTPRequest,
 	opts *HubAuthOptions,
 ) *pluginv1.HTTPResponse {
-	if opts == nil {
-		return nil
-	}
-	ticket := lookupHTTPRequestHeaderCI(req.GetHeaders(), HeaderProxyTicket)
 	if strings.TrimSpace(opts.ProxyURL) != "" {
-		if ticket != "" || s.hostSupportsProxyTickets(ctx) {
+		hasTicket := strings.TrimSpace(pluginsdk.Header(req, subhubclient.HeaderProxyTicket)) != ""
+		if hasTicket || s.hostSupportsProxyTickets(ctx) {
 			return pluginsdk.ErrorResponse(
 				http.StatusBadRequest,
 				"proxy_ticket_required",
@@ -256,17 +201,9 @@ func (s *Service) resolveOuterProxyTicket(
 		}
 		return nil
 	}
-	if ticket == "" {
-		return nil
-	}
-	proxy, err := pluginsdk.ResolveProxyTicket(ctx, ticket)
-	if err != nil {
-		return mapProxyTicketError(err)
-	}
-	if formatted := FormatAccountProxyURL(proxy); formatted != "" {
-		opts.ProxyURL = formatted
-	}
-	return nil
+	proxyURL, bad := subhubclient.ResolveProxyTicket(ctx, req)
+	opts.ProxyURL = proxyURL
+	return bad
 }
 
 func (s *Service) hostSupportsProxyTickets(ctx context.Context) bool {
@@ -275,31 +212,4 @@ func (s *Service) hostSupportsProxyTickets(ctx context.Context) bool {
 	}
 	_, err := pluginsdk.ResolveProxyTicket(ctx, "_")
 	return status.Code(err) != codes.Unimplemented
-}
-
-func mapProxyTicketError(err error) *pluginv1.HTTPResponse {
-	code := status.Code(err)
-	msg := status.Convert(err).Message()
-	if code == codes.InvalidArgument || code == codes.NotFound || code == codes.PermissionDenied {
-		return pluginsdk.ErrorResponse(http.StatusBadRequest, "invalid_proxy_ticket", "invalid proxy ticket / 代理票据无效: "+msg)
-	}
-	return pluginsdk.Unavailable("resolve proxy ticket / 解析代理票据失败: " + msg)
-}
-
-func lookupHTTPRequestHeaderCI(headers map[string]*pluginv1.HeaderValues, name string) string {
-	for k, hv := range headers {
-		if strings.EqualFold(k, name) {
-			return firstTrimmedHeaderVal(hv)
-		}
-	}
-	return ""
-}
-
-func firstTrimmedHeaderVal(hv *pluginv1.HeaderValues) string {
-	for _, v := range hv.GetValues() {
-		if trimmed := strings.TrimSpace(v); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
 }

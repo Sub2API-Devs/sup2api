@@ -47,6 +47,7 @@ func TestClassifyError(t *testing.T) {
 		clientStatus int32  // client_status, 0 = the upstream status
 		reason       string // substring
 		local        bool   // local_failure
+		disabled     bool   // automatic disable for 30 days
 	}{
 		{name: "429 with a full 5h window", status: 429,
 			headers: slotHeaders(slotHeaders(map[string]string{}, "primary", "300", "100", "1800003600"), "secondary", "10080", "30", "1800500000"),
@@ -158,20 +159,20 @@ func TestClassifyError(t *testing.T) {
 			action: ret, effect: none, code: "websocket_connection_limit_reached", local: true},
 		{name: "426 Upgrade Required fails over without cooldown", status: 426,
 			headers: full5h, body: `{"error":{"message":"Upgrade Required"}}`,
-			action: fail, effect: none, reason: "WebSocket unavailable"},
+			action: fail, effect: none, reason: "no free connection on this account", local: true},
 		{name: "503 local_ws_capacity fails over without cooldown", status: 503,
 			headers: full5h, body: `{"error":{"code":"local_ws_capacity","message":"account websocket cap reached"}}`,
-			action: fail, effect: none, code: "local_ws_capacity", reason: "WebSocket unavailable"},
+			action: fail, effect: none, code: "local_ws_capacity", reason: "no free connection on this account", local: true},
 		{name: "429 local_ws_capacity fails over without cooldown", status: 429,
 			headers: full5h, body: `{"error":{"code":"local_ws_capacity","message":"account websocket cap reached"}}`,
-			action: fail, effect: none, code: "local_ws_capacity", reason: "WebSocket unavailable"},
+			action: fail, effect: none, code: "local_ws_capacity", reason: "no free connection on this account", local: true},
 		{name: "usage_limit_reached on another status goes back", status: 400,
 			body:   `{"error":{"type":"usage_limit_reached"}}`,
 			action: ret, effect: none, code: "usage_limit_reached"},
 		{name: "200 with a full window", status: 200, headers: full5h, action: ret, effect: none},
 		{name: "503 with a full window", status: 503, headers: full5h, body: `bad gateway`, action: fail, effect: cool},
 		{name: "401 token", status: 401, headers: full5h, body: `{"detail":"Unauthorized"}`,
-			action: fail, effect: cool, reason: "authorize the account again"},
+			action: fail, effect: cool, reason: "upstream rejected the authorization"},
 		{name: "403 edge page", status: 403, headers: map[string]string{"content-type": "text/html"}, body: `<!DOCTYPE html><title>Just a moment...</title>`,
 			action: fail, effect: none},
 		// Known 403s follow W-16 (docs/PLUGIN-CODEX.md §46, §53): workspace and
@@ -201,25 +202,25 @@ func TestClassifyError(t *testing.T) {
 			action:  fail, effect: none, code: "request_authorization_denied", reason: "request authorization denied on this account"},
 		{name: "401 codex-hub invalid_api_key disables account", status: 401,
 			body:   `{"error":{"code":"invalid_api_key","message":"codex-hub rejected cxh_ak_secret123"}}`,
-			action: fail, effect: dis, code: "invalid_api_key", reason: "upstream rejected account credential"},
+			action: fail, effect: cool, code: "invalid_api_key", reason: "Codex account credential rejected", disabled: true},
 		{name: "404 codex-hub account_not_found disables account", status: 404,
 			body:   `{"error":{"code":"account_not_found","message":"deleted in codex-hub (cxh_ak_secret123)"}}`,
-			action: fail, effect: dis, code: "account_not_found", reason: "upstream account credential not found"},
+			action: fail, effect: cool, code: "account_not_found", reason: "Codex account credential rejected", disabled: true},
 		{name: "403 codex-hub account_key_required disables account", status: 403,
 			body:   `{"error":{"code":"account_key_required","message":"codex-hub admin key used on dataplane"}}`,
-			action: fail, effect: dis, code: "account_key_required", reason: "upstream rejected account credential permission"},
+			action: fail, effect: cool, code: "account_key_required", reason: "Codex account credential rejected", disabled: true},
 		{name: "403 codex-hub forbidden disables account", status: 403,
 			body:   `{"error":{"code":"forbidden","message":"codex-hub scope denied"}}`,
 			action: fail, effect: dis, code: "forbidden", reason: "upstream rejected account credential permission"},
 		{name: "503 codex-hub websocket_disabled fails over 0s", status: 503,
 			body:   `{"error":{"code":"websocket_disabled","message":"ws disabled"}}`,
-			action: fail, effect: none, code: "websocket_disabled", reason: "WebSocket unavailable"},
+			action: fail, effect: none, code: "websocket_disabled", reason: "no free connection on this account", local: true},
 		{name: "503 codex-hub local_bridge_unavailable cools down 10s", status: 503,
 			body:   `{"error":{"code":"local_bridge_unavailable","message":"codex-hub local bridge unavailable"}}`,
-			action: fail, effect: cool, code: "local_bridge_unavailable", reason: "upstream transient transport or refresh error"},
+			action: fail, effect: cool, code: "local_bridge_unavailable", reason: "upstream unavailable", local: true},
 		{name: "503 codex-hub upstream_refresh_transient cools down 10s", status: 503,
 			body:   `{"error":{"code":"upstream_refresh_transient","message":"codex-hub refresh failed"}}`,
-			action: fail, effect: cool, code: "upstream_refresh_transient", reason: "upstream transient transport or refresh error"},
+			action: fail, effect: cool, code: "upstream_refresh_transient", reason: "upstream unavailable", local: true},
 		{name: "404 model_not_found fails over", status: 404,
 			body:   `{"error":{"code":"model_not_found","message":"The model does not exist"}}`,
 			action: fail, effect: none, code: "model_not_found", reason: "model not available to this account"},
@@ -262,12 +263,12 @@ func TestClassifyError(t *testing.T) {
 		{name: "server error", status: 502, body: `bad gateway`, action: fail, effect: cool},
 		{name: "bad request", status: 400, body: `{"error":{"message":"Unsupported parameter: foo","type":"invalid_request_error","code":"unsupported_parameter"}}`,
 			action: ret, effect: none, code: "unsupported_parameter"},
-		{name: "transport", status: 0, transport: "connection reset", action: fail, effect: cool, clientStatus: 502},
+		{name: "transport", status: 0, transport: "connection reset", action: fail, effect: cool, local: true},
 		// The helper's refusals before anything went upstream (its connection
 		// limits, its shared state on a handshake) are the core's to classify
 		// (core.ErrUpstreamTransportLocal, CONTRACTS §157.9): it never asks,
 		// so a transport error naming one is an ordinary one here.
-		{name: "transport naming the helper connection limit", status: 0, action: fail, effect: cool, clientStatus: 502,
+		{name: "transport naming the helper connection limit", status: 0, action: fail, effect: cool, local: true,
 			transport: `failed to WebSocket dial: local capacity: 4 websocket connections of the account open`},
 		{name: "upstream 503 cools down", status: 503, action: fail, effect: cool,
 			body: `{"error":{"type":"service_unavailable_error","message":"service temporarily unavailable"}}`},
@@ -298,7 +299,8 @@ func TestClassifyError(t *testing.T) {
 			if r.GetLocalFailure() != tc.local {
 				t.Fatalf("local_failure = %v, want %v", r.GetLocalFailure(), tc.local)
 			}
-			if r.GetClientStatus() != tc.clientStatus {
+			// The upstream's own status may be spelled out.
+			if got := r.GetClientStatus(); got != tc.clientStatus && (tc.clientStatus != 0 || got != tc.status) {
 				t.Fatalf("client status = %d, want %d", r.GetClientStatus(), tc.clientStatus)
 			}
 			if !strings.Contains(r.GetReason(), tc.reason) {
@@ -315,10 +317,17 @@ func TestClassifyError(t *testing.T) {
 				t.Fatalf("quota = %+v, want none (the core samples the headers)", r.GetQuota())
 			}
 			// Non-cooldown 403s never set a timed cooldown (W-16 uses ACCOUNT_EFFECT_DISABLE without cooldown or AutomaticState).
-			if tc.status == 403 && tc.effect != cool && r.GetCooldownUntilUnix() != 0 {
+			if tc.status == 403 && !tc.disabled && r.GetCooldownUntilUnix() != 0 {
 				t.Fatalf("403 cooldown until %d, want none", r.GetCooldownUntilUnix())
 			}
 			st := r.GetAutomaticState()
+			if tc.disabled {
+				if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE || st.GetDurationSeconds() != 30*24*3600 ||
+					st.GetReason() != r.GetReason() || !strings.HasPrefix(r.GetReason(), AutoLimitClearPrefix) {
+					t.Fatalf("automatic state = %+v, want 30 days, lifted by a usage query that works", st)
+				}
+				return
+			}
 			if tc.until == 0 {
 				if st != nil {
 					t.Fatalf("automatic state = %+v, want none", st)
@@ -388,7 +397,7 @@ func TestClassifyErrorRelogin(t *testing.T) {
 
 // TestAutoLimitsLiftedByUsageButAuthAndForbiddenPreserved verifies that
 // LiftUsageLimit ("Codex ") lifts usage, spend, and quota 429 disables once
-// usage recovers, while 401/403 disables are never matched by the clear prefix.
+// usage recovers, while an unspecified 401 and OpenAI's own 403s are never matched by the clear prefix.
 func TestSpendLimitNotLiftedByUsage(t *testing.T) {
 	p := newTestPlugin(defaultHubURL)
 	prefix := liftUsageLimit().GetClearReasonPrefix()

@@ -3,49 +3,31 @@ package account
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/tidwall/gjson"
-	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
-	// HubAccountInfoPath, HubAccountSelfPath, and HubAccountUsagePath are per-account codex-hub endpoints (Bearer cxh_ak_...).
-	HubAccountInfoPath  = "/api/v1/account/info"
-	HubAccountSelfPath  = "/api/v1/account/self"
-	HubAccountUsagePath = "/api/v1/account/usage"
-
 	// HubResetCreditsPath and HubResetConsumePath are per-account codex-hub reset endpoints (Bearer cxh_ak_...).
 	HubResetCreditsPath = "/api/v1/account/reset-credits"
 	HubResetConsumePath = HubResetCreditsPath + "/consume"
 
-	// HubOAuthCodexStartPath, HubOAuthCodexExchangePath, HubOAuthDeviceStartPath,
-	// HubOAuthDevicePollPath, HubAccountsSummariesPath, HubAccountsPrefix, and
-	// HubSettingsPath are admin codex-hub endpoints (Bearer cxh_adm_...).
+	// HubOAuthCodexStartPath, HubOAuthCodexExchangePath, HubOAuthDeviceStartPath, and
+	// HubOAuthDevicePollPath are admin codex-hub endpoints (Bearer cxh_adm_...).
 	HubOAuthCodexStartPath    = "/api/v1/oauth/codex/start"
 	HubOAuthCodexExchangePath = "/api/v1/oauth/codex/exchange"
 	HubOAuthDeviceStartPath   = "/api/v1/oauth/device/start"
 	HubOAuthDevicePollPath    = "/api/v1/oauth/device/poll"
-	HubAccountsSummariesPath  = "/api/v1/accounts/summaries"
-	HubAccountsPrefix         = "/api/v1/accounts/"
-	HubSettingsPath           = "/api/v1/settings"
-
-	// HeaderProxyTicket is the console header carrying an opaque proxy ticket for OAuth / device flows.
-	HeaderProxyTicket = "X-Sub2API-Proxy-Ticket"
-
-	// HeaderHubVerifyKeyHash is the admin ownership-guard header binding /api/v1/accounts/:id calls to an expected cxh_ak_... SHA-256 hash.
-	HeaderHubVerifyKeyHash = "X-Codex-Hub-Verify-Key-Hash"
 )
 
 // HubAuthOptions holds common metadata forwarded to codex-hub OAuth and device-code endpoints.
@@ -151,104 +133,37 @@ func putTrimmed(m map[string]any, key, val string) {
 	}
 }
 
+// sendHub sends one JSON call to codex-hub.
+func (s *Service) sendHub(ctx context.Context, r subhubclient.Request) (*pluginv1.ExecutionHTTPResponse, error) {
+	return subhubclient.SendJSON(ctx, s.host(), r)
+}
+
 func (s *Service) fetchHubJSON(ctx context.Context, method, urlStr, bearer string, payload any) (*pluginv1.ExecutionHTTPResponse, error) {
-	return s.sendHubJSONHeaders(ctx, method, urlStr, bearer, nil, payload, false)
+	return s.sendHub(ctx, subhubclient.Request{Method: method, URL: urlStr, Bearer: bearer, Payload: payload})
 }
 
-func (s *Service) sendHubJSON(
-	ctx context.Context,
-	method, urlStr, bearer string,
-	payload any,
-	background bool,
-) (*pluginv1.ExecutionHTTPResponse, error) {
-	return sendHubJSONHeadersWithHost(ctx, s.host(), method, urlStr, bearer, nil, payload, background)
+func hubSucceeded(r *pluginv1.ExecutionHTTPResponse, err error) bool {
+	return err == nil && r.GetStatus() >= 200 && r.GetStatus() <= 299
 }
 
-func sendHubJSONWithHost(
-	ctx context.Context,
-	h pluginsdk.Host,
-	method, urlStr, bearer string,
-	payload any,
-	background bool,
-) (*pluginv1.ExecutionHTTPResponse, error) {
-	return sendHubJSONHeadersWithHost(ctx, h, method, urlStr, bearer, nil, payload, background)
-}
-
-func unwrapHubData(body []byte) gjson.Result {
-	if !gjson.ValidBytes(body) {
-		return gjson.Result{}
-	}
-	root := gjson.ParseBytes(body)
-	if d := root.Get("data"); d.IsObject() || d.IsArray() {
-		return d
-	}
-	return root
-}
-
-func extractHubError(body []byte) (code, message string) {
-	if !gjson.ValidBytes(body) {
-		return "", ""
-	}
-	root := gjson.ParseBytes(body)
-	if errObj := root.Get("error"); errObj.IsObject() {
-		return strings.TrimSpace(errObj.Get("code").Str), strings.TrimSpace(errObj.Get("message").Str)
-	}
-	if errStr := root.Get("error"); errStr.Type == gjson.String {
-		return "", strings.TrimSpace(errStr.Str)
-	}
-	return strings.TrimSpace(root.Get("code").Str), strings.TrimSpace(root.Get("message").Str)
+// hubData is the data of a hub's answer; a zero Result when it is not JSON.
+func hubData(body []byte) gjson.Result {
+	return gjson.ParseBytes(subhubclient.UnwrapData(body))
 }
 
 // hubFailureText is what a failed answer says: its error message, else the start of
 // its body. Pages split messages at " / ", so the JSON around one must not get in.
 func hubFailureText(body []byte, secrets ...string) string {
-	if _, msg := extractHubError(body); msg != "" {
-		return RedactSecrets(msg, secrets...)
-	}
-	return snippetText(string(body), secrets...)
+	_, msg := subhubclient.ExtractError(body)
+	return snippetText(cmp.Or(msg, string(body)), secrets...)
 }
 
-func mapHubHTTPFailure(r *pluginv1.ExecutionHTTPResponse, err error, secrets ...string) *pluginv1.HTTPResponse {
-	if err != nil {
-		msg := RedactSecrets(status.Convert(err).Message(), secrets...)
-		if isPrivateUpstreamSSRFError(msg) {
-			return privateUpstreamSSRFError()
-		}
-		return pluginsdk.Unavailable("cannot send request to Codex Hub / 无法向 Codex Hub 发送请求: " + msg)
-	}
-	st := r.GetStatus()
-	if st == 0 {
-		tErr := r.GetTransportError()
-		if isPrivateUpstreamSSRFError(tErr) {
-			return privateUpstreamSSRFError()
-		}
-		return upstreamError("hub_unreachable", "cannot reach Codex Hub / 无法连接 Codex Hub: "+snippetText(tErr, secrets...))
-	}
-	if st >= 200 && st <= 299 {
-		return nil
-	}
-	code, msg := extractHubError(r.GetBody())
-	msg = RedactSecrets(msg, secrets...)
-	if st == http.StatusUnauthorized || st == http.StatusForbidden {
-		if msg == "" {
-			msg = fmt.Sprintf("Codex Hub rejected the API key (HTTP %d) / Codex Hub 拒绝了密钥（HTTP %d）", st, st)
-		}
-		return pluginsdk.ErrorResponse(http.StatusBadRequest, cmp.Or(code, "hub_auth_rejected"), msg)
-	}
-	if st >= 400 && st < 500 {
-		if msg == "" {
-			msg = fmt.Sprintf("Codex Hub refused the request (HTTP %d) / Codex Hub 拒绝了请求（HTTP %d）", st, st)
-		}
-		httpSt := int(st)
-		if httpSt != http.StatusNotFound && httpSt != http.StatusConflict {
-			httpSt = http.StatusBadRequest
-		}
-		return pluginsdk.ErrorResponse(httpSt, cmp.Or(code, "hub_rejected"), msg)
-	}
-	if msg == "" {
-		msg = snippetText(string(r.GetBody()), secrets...)
-	}
-	return upstreamError(cmp.Or(code, "upstream_error"), fmt.Sprintf("Codex Hub returned HTTP %d / Codex Hub 返回 HTTP %d: %s", st, st, msg))
+func hubFailure(r *pluginv1.ExecutionHTTPResponse, err error, secrets ...string) *pluginv1.HTTPResponse {
+	return subhubclient.MapHTTPFailure(persona.HubIdentity, r, err, secrets...)
+}
+
+func describeHubFailure(r *pluginv1.ExecutionHTTPResponse, err error, secrets ...string) string {
+	return subhubclient.DescribeFailure(persona.HubIdentity, r, err, secrets...)
 }
 
 func (s *Service) credentialsFromHubPayload(data gjson.Result, fallbackKey string) (Credentials, *pluginv1.HTTPResponse) {
@@ -309,9 +224,4 @@ func parseAccountViewCredentials(accObj gjson.Result, key string, now time.Time)
 		Originator:              strings.TrimSpace(accObj.Get("originator").Str),
 		PinUserAgentVersion:     accObj.Get("pin_user_agent_version").Bool(),
 	}
-}
-
-func hashAccountKey(rawKey string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(rawKey)))
-	return hex.EncodeToString(sum[:])
 }

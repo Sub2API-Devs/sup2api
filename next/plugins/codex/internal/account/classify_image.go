@@ -12,6 +12,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 func normalizeImageLimitID(raw string) (string, bool) {
@@ -51,7 +52,7 @@ func detectImageLimitID(in *pluginv1.ClassifyErrorRequest) (string, bool) {
 			return id, true
 		}
 	}
-	if raw, ok := decodeBase64ErrorJSON(codexprim.LookupHeaderCI(headers, errorJSONHeader)); ok {
+	if raw, ok := headerErrorJSON(in); ok {
 		if id, ok := extractImageLimitFromJSON(raw); ok {
 			return id, true
 		}
@@ -150,7 +151,7 @@ func deltaSecondsFutureTime(secs float64, now time.Time) (time.Time, bool) {
 // retryable cooldown without AutomaticState ACTION_DISABLE.
 func classifyImageRateLimit429(
 	in *pluginv1.ClassifyErrorRequest,
-	e classify.Error,
+	e subhubclient.StandardError,
 	quotaHeaders []manifest.QuotaHeader,
 	now time.Time,
 ) (*pluginv1.ClassifyErrorResponse, bool) {
@@ -175,6 +176,5 @@ func classifyImageRateLimit429(
 			return classify.RetryAfter(inp)
 		},
 	}
-	resp := markWSSession(withClientCode(basePolicy.With(rule).Classify(now, in), e), in.GetStatus(), e)
-	return resp, true
+	return withClientCode(codexPolicy.With(rule).Classify(now, in), e), true
 }

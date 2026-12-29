@@ -34,5 +34,5 @@ func (p *Plugin) CheckModelAvailability(ctx context.Context, in *pluginv1.CheckM
 
 // ClassifyError implements pluginsdk.ErrorClassifier.
 func (p *Plugin) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
-	return p.acct.ClassifyError(ctx, in, p.quota)
+	return p.acct.ClassifyError(ctx, in)
 }

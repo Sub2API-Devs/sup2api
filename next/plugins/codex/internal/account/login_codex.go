@@ -9,6 +9,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 // CodexStartRequest is the body of POST /auth/codex/start.
@@ -100,13 +101,13 @@ func (s *Service) HandleCodexStart(ctx context.Context, req *pluginv1.HTTPReques
 	if bad != nil {
 		return bad, nil
 	}
-	data := unwrapHubData(r.GetBody())
+	data := hubData(r.GetBody())
 	sessionID := strings.TrimSpace(data.Get("session_id").Str)
 	authURL := strings.TrimSpace(data.Get("authorize_url").Str)
 	if sessionID == "" || authURL == "" {
 		return upstreamError("upstream_error", "Codex Hub returned incomplete OAuth start response / Codex Hub 返回的授权启动信息不完整"), nil
 	}
-	if bad := s.storeAuthSession(ctx, authFlowCodex, sessionID, req.GetCaller().GetUserId(), in.AccountID, skipMode, codexAuthSessionTTL); bad != nil {
+	if bad := s.storeAuthSession(ctx, req, authFlowCodex, sessionID, in.AccountID, skipMode, subhubclient.OAuthSessionTTL); bad != nil {
 		return bad, nil
 	}
 	return pluginsdk.DataResponse(CodexStartResponse{
@@ -136,7 +137,7 @@ func (s *Service) HandleCodexExchange(ctx context.Context, req *pluginv1.HTTPReq
 	if cb.Error != "" {
 		return callbackErrorResponse(cb), nil
 	}
-	binding, bad := s.verifyAuthSession(ctx, req, authFlowCodex, sessionID, in.AccountID)
+	skipMode, bad := s.verifyAuthSession(ctx, req, authFlowCodex, sessionID, in.AccountID)
 	if bad != nil {
 		return bad, nil
 	}
@@ -146,15 +147,15 @@ func (s *Service) HandleCodexExchange(ctx context.Context, req *pluginv1.HTTPReq
 	payload, _, bad := s.prepareHubAuthPayload(ctx, req, in.HubAuthOptions, map[string]any{
 		"session_id":   sessionID,
 		"callback_url": strings.TrimSpace(in.CallbackURL),
-	}, binding.skipMode())
+	}, skipMode)
 	if bad != nil {
 		return bad, nil
 	}
 	r, err := s.fetchHubJSON(ctx, "POST", hubBase+HubOAuthCodexExchangePath, hubKey, payload)
-	if failResp := mapHubHTTPFailure(r, err, hubKey, in.ProxyURL, cb.Code); failResp != nil {
+	if failResp := hubFailure(r, err, hubKey, in.ProxyURL, cb.Code); failResp != nil {
 		return failResp, nil
 	}
-	data := unwrapHubData(r.GetBody())
+	data := hubData(r.GetBody())
 	creds, bad := s.credentialsFromHubPayload(data, "")
 	if bad != nil {
 		return bad, nil
@@ -168,7 +169,7 @@ func callbackErrorResponse(cb CallbackParams) *pluginv1.HTTPResponse {
 	if cb.ErrorDescription != "" {
 		msg += ": " + cb.ErrorDescription
 	}
-	msg = RedactSecrets(msg, cb.Code)
+	msg = subhubclient.RedactSecrets(msg, cb.Code)
 	if cb.Error == "access_denied" {
 		return flowError("access_denied", "authorization was denied / 授权被拒绝 ("+msg+")")
 	}

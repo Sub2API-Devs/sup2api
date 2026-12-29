@@ -62,7 +62,10 @@ func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case "node_modules", "ui", "assets", "i18n", "runtimes", "codex-hub":
+			case "node_modules", "ui", "assets", "i18n", "runtimes":
+				return filepath.SkipDir
+			}
+			if isNestedModule(path) {
 				return filepath.SkipDir
 			}
 			if strings.HasPrefix(d.Name(), ".") && d.Name() != "." {
@@ -156,6 +159,16 @@ func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
 	if checkedFiles == 0 {
 		t.Fatal("architecture guard inspected 0 production .go files")
 	}
+}
+
+// isNestedModule reports whether dir is another Go module below this one, which
+// has guards of its own.
+func isNestedModule(dir string) bool {
+	if dir == "." {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "go.mod"))
+	return err == nil
 }
 
 func ownerInternalPackage(rel string) string {

@@ -71,9 +71,14 @@ func TestConformance(t *testing.T) {
 		Manifest:    testManifest,
 		Config:      map[string]any{"hub_base_url": defaultHubURL, "hub_api_key": defaultHubAdminKey},
 		Protocols:   []string{ProtocolResponses, ProtocolImages},
-		Credentials: []string{"authorization", HeaderHubGatewaySig},
-		Exceptions:  exceptions,
-		FixClock:    func(now time.Time) { plg.fixedNowUnixNano.Store(now.UnixNano()) },
+		Credentials: []string{"authorization", HeaderHubGatewaySig, HeaderHubGatewaySigV2},
+		Authoritative: map[string]string{
+			HeaderHubAPIKeyID: "covered by the gateway signature v2: another value would not verify",
+			HeaderHubUserID:   "covered by the gateway signature v2: another value would not verify",
+			HeaderHubIsProbe:  "covered by both gateway signatures; empty on client requests, so that none can pass for a probe",
+		},
+		Exceptions: exceptions,
+		FixClock:   func(now time.Time) { plg.fixedNowUnixNano.Store(now.UnixNano()) },
 	}, cases...)
 }
 

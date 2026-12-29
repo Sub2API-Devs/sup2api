@@ -8,14 +8,14 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
-	// KVCreditsNamespace stores per-account cached Credits snapshots (accountCache: no expiry).
+	// KVCreditsNamespace stores per-account cached Credits snapshots (no expiry).
 	KVCreditsNamespace = "credits"
 )
 
@@ -44,11 +44,6 @@ type observedWindow struct {
 	UtilizationUnknown bool
 	ResetsAtUnix       int64
 	ObservedAtUnix     int64
-}
-
-type creditsMemoEntry struct {
-	snap      CreditsSnapshot
-	expiresAt time.Time
 }
 
 type usageCreditsWire struct {
@@ -108,45 +103,17 @@ func parseBalancePositive(bal string) bool {
 	return err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
 }
 
-// StoreCredits caches account id's Credits snapshot in memory (5s L1 TTL) and KV.
+// StoreCredits caches account id's Credits snapshot in memory (for 5 seconds) and KV.
 func (s *Service) StoreCredits(ctx context.Context, id int64, snap CreditsSnapshot) {
-	if s == nil || id <= 0 {
-		return
-	}
-	now := s.now()
 	if snap.UpdatedAt <= 0 {
-		snap.UpdatedAt = now.Unix()
+		snap.UpdatedAt = s.now().Unix()
 	}
-	s.obsMu.Lock()
-	s.creditsMemo[id] = creditsMemoEntry{snap: snap, expiresAt: now.Add(l1CacheTTL)}
-	s.obsMu.Unlock()
-	s.credits.Store(ctx, id, snap)
+	s.logCacheError(KVCreditsNamespace, id, s.credits.Store(ctx, id, snap))
 }
 
 func (s *Service) loadAccountCredits(ctx context.Context, id int64) (CreditsSnapshot, bool) {
-	if s == nil || id <= 0 {
-		return CreditsSnapshot{}, false
-	}
-	now := s.now()
-	s.obsMu.RLock()
-	memo, ok := s.creditsMemo[id]
-	s.obsMu.RUnlock()
-	if ok && now.Before(memo.expiresAt) {
-		return memo.snap, true
-	}
-	m, err := s.credits.LoadMany(ctx, []int64{id})
-	if err != nil {
-		return CreditsSnapshot{}, false
-	}
-	snap, found := m[accountKey(id)]
-	if found {
-		s.obsMu.Lock()
-		if cur, exists := s.creditsMemo[id]; !exists || !now.Before(cur.expiresAt) {
-			s.creditsMemo[id] = creditsMemoEntry{snap: snap, expiresAt: now.Add(l1CacheTTL)}
-		}
-		s.obsMu.Unlock()
-	}
-	return snap, found
+	snap, found, err := s.credits.Get(ctx, id)
+	return snap, found && err == nil
 }
 
 // MarkCreditsExhausted records has_credits=false in memory and KV when an
@@ -194,17 +161,6 @@ func (s *Service) clearObservedWindows(id int64) {
 	s.obsMu.Unlock()
 }
 
-func (s *Service) evictLocalCreditsAndWindows(id int64) {
-	if s == nil || id <= 0 {
-		return
-	}
-	s.obsMu.Lock()
-	delete(s.observedWindows, id)
-	delete(s.creditsMemo, id)
-	delete(s.shieldLogged, id)
-	s.obsMu.Unlock()
-}
-
 func usageStatusMessage(st int32, body []byte, secrets ...string) string {
 	return fmt.Sprintf("usage endpoint status %d / 用量接口返回状态 %d: %s", st, st, hubFailureText(body, secrets...))
 }
@@ -214,5 +170,5 @@ func quotaError(t pluginv1.QuotaResult_ErrorType, msg string) *pluginv1.QuotaRes
 }
 
 func snippetText(raw string, secrets ...string) string {
-	return textutil.Clip(strings.TrimSpace(RedactSecrets(raw, secrets...)), maxSnippetLen)
+	return textutil.Clip(strings.TrimSpace(subhubclient.RedactSecrets(raw, secrets...)), maxSnippetLen)
 }

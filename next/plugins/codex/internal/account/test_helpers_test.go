@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 var (
@@ -52,7 +55,44 @@ func (p *harnessPlugin) ClassifyError(_ context.Context, _ *pluginv1.ClassifyErr
 	return &pluginv1.ClassifyErrorResponse{}, nil
 }
 
+// Account events as the core sends them.
+type AccountEvent = subhubclient.AccountEvent
+
+const (
+	EventAccountCreated = subhubclient.EventAccountCreated
+	EventAccountUpdated = subhubclient.EventAccountUpdated
+	EventAccountDeleted = subhubclient.EventAccountDeleted
+)
+
+// handleEvents delivers events one batch at a time and fails the test when one is not done.
+func (h *accountTestHarness) handleEvents(events ...AccountEvent) {
+	h.t.Helper()
+	raw := make([]*pluginv1.Event, len(events))
+	for i, e := range events {
+		payload, _ := json.Marshal(map[string]any{"plugin_key": "codex", "account_id": e.AccountID, "changed_fields": e.ChangedFields})
+		raw[i] = &pluginv1.Event{Id: int64(i + 1), Type: e.Type, PayloadJson: string(payload)}
+	}
+	if _, err := h.svc.ProcessRawEvents(context.Background(), raw); err != nil {
+		h.t.Fatalf("ProcessRawEvents: %v", err)
+	}
+}
+
+// ClassifyError classifies in without an account's automation state.
+func ClassifyError(in *pluginv1.ClassifyErrorRequest, quotaHeaders []manifest.QuotaHeader, now time.Time) (*pluginv1.ClassifyErrorResponse, error) {
+	svc := NewService(ServiceConfig{Now: func() time.Time { return now }, QuotaHeaders: quotaHeaders})
+	return svc.ClassifyError(context.Background(), in)
+}
+
+func testQuotaHeaders() []manifest.QuotaHeader {
+	qh, err := QuotaHeadersFromManifest(testManifest)
+	if err != nil {
+		panic(err)
+	}
+	return qh
+}
+
 type accountTestHarness struct {
+	mu       sync.Mutex // of fetches
 	t        *testing.T
 	svc      *Service
 	sdk      *pluginsdktest.Harness
@@ -75,6 +115,7 @@ func startAccountHarness(t *testing.T) *accountTestHarness {
 	svc := NewService(ServiceConfig{
 		Settings:           func() *persona.Settings { return ah.settings },
 		Now:                func() time.Time { return ah.now },
+		QuotaHeaders:       testQuotaHeaders(),
 		UsageRetryDelays:   []time.Duration{0},
 		ShieldRefreshDelay: &zero,
 	})
@@ -102,7 +143,9 @@ func startAccountHarness(t *testing.T) *accountTestHarness {
 		Config:   map[string]any{"hub_base_url": st.HubBaseURL},
 	})
 	handleFetch := func(ctx context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		ah.mu.Lock()
 		ah.fetches = append(ah.fetches, in)
+		ah.mu.Unlock()
 		if ah.fetchFn != nil {
 			return ah.fetchFn(ctx, in)
 		}
