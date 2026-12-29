@@ -62,6 +62,7 @@ pub fn build_grok_headers(
     let ua = resolve_user_agent(id.user_agent, &ident, &ver);
     let bearer = format!("Bearer {}", id.access_token.trim());
     let cli_proxy = is_cli_proxy_url(target_url);
+    let group_id = id.conv_id.map(derive_conversation_group_id);
 
     [
         ("content-type", content_type),
@@ -74,6 +75,7 @@ pub fn build_grok_headers(
         ("x-grok-client-mode", Some(DEFAULT_CLIENT_MODE)),
         ("x-grok-client-version", Some(ver.as_str())),
         ("x-grok-user-id", id.user_id),
+        ("x-grok-conv-group-id", group_id.as_deref()),
         ("x-grok-client-identifier", Some(ident.as_str())),
         ("authorization", Some(bearer.as_str())),
         ("x-grok-conv-id", id.conv_id),
@@ -137,6 +139,16 @@ pub fn new_uuid_v5_oid(seed: &[u8]) -> String {
 /// (`xai-grok-telemetry/src/id.rs`).
 pub fn derive_agent_id_v5(seed: &[u8]) -> String {
     new_uuid_v5_oid(hex_encode(digest(&SHA256, seed).as_ref()).as_bytes())
+}
+
+/// ID that a root conversation shares with its sub-agents, derived like in the official
+/// client. Empty for an empty `conv_id`.
+pub fn derive_conversation_group_id(conv_id: &str) -> String {
+    let conv_id = conv_id.trim();
+    if conv_id.is_empty() {
+        return String::new();
+    }
+    new_uuid_v5_oid(format!("xai:grok-build:conversation-group:{conv_id}").as_bytes())
 }
 
 pub fn new_agent_id_v5() -> String {
@@ -308,6 +320,7 @@ mod tests {
         };
         let build =
             |url: &str| build_grok_headers(url, &id, "text/event-stream", Some("application/json"));
+        let c_1_group = derive_conversation_group_id("c-1");
         let want: Vec<(String, String)> = [
             ("content-type", "application/json"),
             ("user-agent", "grok-shell/1.0.45 (linux; x86_64)"),
@@ -316,6 +329,7 @@ mod tests {
             ("x-grok-client-mode", "interactive"),
             ("x-grok-client-version", "1.0.45"),
             ("x-grok-user-id", "u-1"),
+            ("x-grok-conv-group-id", c_1_group.as_str()),
             ("x-grok-client-identifier", "grok-shell"),
             ("authorization", "Bearer tok-123"),
             ("x-grok-conv-id", "c-1"),
@@ -333,6 +347,23 @@ mod tests {
         let mut api_want = want;
         api_want.retain(|(k, _)| k != "x-xai-token-auth" && k != "x-authenticateresponse");
         assert_eq!(build("https://api.x.ai/v1/responses"), api_want);
+
+        // Requests outside of a conversation have no group either.
+        let id = RequestIdentity {
+            conv_id: None,
+            ..id
+        };
+        let headers = build_grok_headers("https://api.x.ai/v1/models", &id, "*/*", None);
+        assert!(!headers.iter().any(|(k, _)| k == "x-grok-conv-group-id"));
+    }
+
+    #[test]
+    fn conversation_group_id_matches_the_official_test_vector() {
+        assert_eq!(
+            derive_conversation_group_id("root-session-123"),
+            "111fc242-925b-5a7d-826e-2974daad239f"
+        );
+        assert_eq!(derive_conversation_group_id(" "), "");
     }
 
     #[test]

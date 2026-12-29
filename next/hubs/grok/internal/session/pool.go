@@ -61,17 +61,23 @@ type Request struct {
 type IDs struct {
 	ConversationID string
 	SessionID      string
-	TurnIdx        string // of this call, from "0"
+	TurnIdx        string // of this call, from "1"
 }
 
 // NewIDs returns the IDs of a conversation of one call.
-func NewIDs() IDs { return idsOf(newConversationID(), 0) }
+func NewIDs() IDs { return idsOf(newConversationID(), 1) }
 
 func idsOf(id string, turn int) IDs {
 	return IDs{ConversationID: id, SessionID: id, TurnIdx: strconv.Itoa(turn)}
 }
 
 func newConversationID() string { return uuid.Must(uuid.NewV7()).String() }
+
+// isUUIDv7 tells the IDs of today's slots from those of earlier versions, which were v4 and must not live on.
+func isUUIDv7(id string) bool {
+	_, version, ok := hubcore.ParseUUIDBytes(id)
+	return ok && version == 7
+}
 
 // slot is one conversation in use. Owner and Seed are hashes.
 type slot struct {
@@ -97,15 +103,17 @@ func (s *Store) Resolve(ctx context.Context, r Request) (IDs, error) {
 			now := s.clock().UnixMilli()
 			if r.PoolSize <= 0 {
 				p.Conversations = nil
-				ids = idsOf(cmp.Or(r.ConversationID, derivedUUID(r.AccountID, seed)), 0)
+				ids = idsOf(cmp.Or(r.ConversationID, derivedUUID(r.AccountID, seed)), 1)
 				return true, nil
 			}
-			p.Conversations = slices.DeleteFunc(p.Conversations, func(sl slot) bool { return now-sl.UsedMs >= r.TTL.Milliseconds() })
+			p.Conversations = slices.DeleteFunc(p.Conversations, func(sl slot) bool {
+				return now-sl.UsedMs >= r.TTL.Milliseconds() || !isUUIDv7(sl.ID)
+			})
 			sl := p.take(r.PoolSize, slot{ID: r.ConversationID, Owner: owner, Seed: seed, UsedMs: now})
-			ids = idsOf(sl.ID, sl.Turns)
 			if !r.NoTurn {
 				sl.Turns++
 			}
+			ids = idsOf(sl.ID, max(sl.Turns, 1))
 			return true, nil
 		})
 	return ids, err
@@ -174,6 +182,7 @@ const (
 )
 
 // LookupResponse finds the conversation of an earlier response. The ID is only returned to the caller it belongs to.
+// One that is no UUID v7 counts as unknown to its owner, or it would bring a dropped slot back.
 func (s *Store) LookupResponse(ctx context.Context, accountID int64, caller hubcore.CallerScope, responseID string) (string, Lineage) {
 	raw, ok, _ := s.kv.Get(ctx, namespace, responseKey(accountID, responseID))
 	var l lineage
@@ -182,6 +191,9 @@ func (s *Store) LookupResponse(ctx context.Context, accountID int64, caller hubc
 	}
 	if l.Owner != ownerOf(caller) {
 		return "", LineageForeign
+	}
+	if !isUUIDv7(l.ConversationID) {
+		return "", LineageUnknown
 	}
 	return l.ConversationID, LineageOwn
 }
@@ -195,7 +207,7 @@ func (s *Store) ActiveSessions(ctx context.Context, accountID int64, ttl time.Du
 	}
 	n := 0
 	for _, sl := range p.Conversations {
-		if s.clock().UnixMilli()-sl.UsedMs < ttl.Milliseconds() {
+		if s.clock().UnixMilli()-sl.UsedMs < ttl.Milliseconds() && isUUIDv7(sl.ID) {
 			n++
 		}
 	}

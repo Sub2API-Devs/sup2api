@@ -43,7 +43,7 @@ func TestForwardLooksLikeTheOfficialClient(t *testing.T) {
 		}
 	}
 	conv := got.Header.Get("X-Grok-Conv-Id")
-	if len(conv) != 36 || conv[14] != '7' || got.Header.Get("X-Grok-Session-Id") != conv || got.Header.Get("X-Grok-Turn-Idx") != "0" ||
+	if len(conv) != 36 || conv[14] != '7' || got.Header.Get("X-Grok-Session-Id") != conv || got.Header.Get("X-Grok-Turn-Idx") != "1" ||
 		gjson.GetBytes(got.Body, "prompt_cache_key").String() != conv {
 		t.Errorf("conversation: %v %s", got.Header, got.Body)
 	}
@@ -51,7 +51,7 @@ func TestForwardLooksLikeTheOfficialClient(t *testing.T) {
 		t.Errorf("agent = %s", got.Header.Get("X-Grok-Agent-Id"))
 	}
 	e.want(e.do("POST", "/v1/responses", acc.key, responsesBody), 200)
-	if again := e.xai.last(t, "/v1/responses").Header; again.Get("X-Grok-Conv-Id") != conv || again.Get("X-Grok-Turn-Idx") != "1" {
+	if again := e.xai.last(t, "/v1/responses").Header; again.Get("X-Grok-Conv-Id") != conv || again.Get("X-Grok-Turn-Idx") != "2" {
 		t.Errorf("second turn: %v", again)
 	}
 	if gjson.GetBytes(got.Body, "store").Raw != "false" || gjson.GetBytes(got.Body, "include.0").String() != "reasoning.encrypted_content" {

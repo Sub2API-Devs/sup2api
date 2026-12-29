@@ -36,13 +36,16 @@ func TestHeaderOrderOfEveryCall(t *testing.T) {
 	const proxy, api = "https://cli-chat-proxy.grok.com/v1", "https://api.x.ai/v1"
 	call := func(k Kind, target string, stream bool, contentType string) Headers {
 		return ep.APIHeaders(APICall{Kind: k, Target: target, AccessToken: "at", UserID: "u", Email: "e@x", Client: client, Stream: stream,
-			ContentType: contentType, Model: "m", Session: &Session{ConversationID: "c", SessionID: "c", AgentID: "a", RequestID: "r", TurnIdx: "0"}})
+			ContentType: contentType, Model: "m", Session: &Session{ConversationID: "c", SessionID: "c", AgentID: "a", RequestID: "r", TurnIdx: "1"}})
 	}
 	const (
 		js       = "application/json"
 		sampling = "content-type user-agent x-xai-token-auth x-authenticateresponse x-grok-client-mode x-grok-client-version x-grok-user-id " +
-			"x-grok-client-identifier authorization x-grok-conv-id x-grok-req-id x-grok-model-override x-grok-session-id x-grok-agent-id x-grok-turn-idx accept"
-		media = "content-type authorization x-grok-session-id accept user-agent x-grok-client-version x-grok-client-identifier"
+			"x-grok-conv-group-id x-grok-client-identifier authorization x-grok-conv-id x-grok-req-id x-grok-model-override x-grok-session-id x-grok-agent-id x-grok-turn-idx accept"
+		media       = "content-type authorization x-grok-session-id accept user-agent x-grok-client-version x-grok-client-identifier"
+		video       = "authorization x-grok-session-id content-type accept user-agent x-grok-client-version x-grok-client-identifier"
+		videoStatus = "authorization x-grok-session-id accept content-type user-agent x-grok-client-version x-grok-client-identifier"
+		atProxy     = " x-xai-token-auth x-authenticateresponse x-grok-client-mode"
 	)
 	for name, tc := range map[string]struct {
 		h      Headers
@@ -58,9 +61,13 @@ func TestHeaderOrderOfEveryCall(t *testing.T) {
 		"models at the API":    {call(KindModels, api+"/models", false, ""), "authorization x-userid x-grok-client-version x-grok-client-mode x-email accept user-agent", "*/*"},
 		"images":               {call(KindImages, api+"/images/generations", false, js), media, "*/*"},
 		"streamed images":      {call(KindImages, api+"/images/generations", true, js), media, "text/event-stream"},
-		"video status":         {call(KindVideoStatus, api+"/videos/1", false, ""), strings.TrimPrefix(media, "content-type "), "*/*"},
+		"videos":               {call(KindVideos, api+"/videos/generations", false, js), video, "*/*"},
+		"videos at the proxy":  {call(KindVideos, proxy+"/videos/generations", false, js), video + atProxy, "*/*"},
+		"video status":         {call(KindVideoStatus, api+"/videos/1", false, ""), videoStatus, "*/*"},
+		"status at the proxy":  {call(KindVideoStatus, proxy+"/videos/1", false, ""), videoStatus + atProxy, "*/*"},
+		"transcription":        {call(KindSTT, api+"/stt", false, "multipart/form-data; boundary=b"), media, "*/*"},
 		"speech":               {call(KindTTS, api+"/tts", false, js), media, "application/json, audio/*"},
-		"images at the proxy":  {call(KindImages, proxy+"/images/generations", false, js), media + " x-xai-token-auth x-authenticateresponse x-grok-client-mode", "*/*"},
+		"images at the proxy":  {call(KindImages, proxy+"/images/generations", false, js), media + atProxy, "*/*"},
 		"refresh":              {RefreshHeaders(client), "content-type accept user-agent", "*/*"},
 		"code exchange":        {ExchangeHeaders(client), "x-grok-client-version content-type accept user-agent", "*/*"},
 		"device":               {DeviceHeaders(client), "x-grok-client-version x-grok-client-surface content-type accept user-agent", "*/*"},
@@ -68,12 +75,18 @@ func TestHeaderOrderOfEveryCall(t *testing.T) {
 		if got := strings.Join(names(tc.h), " "); got != tc.want || value(tc.h, "accept") != tc.accept {
 			t.Errorf("%s, accept %q:\n got %s\nwant %s", name, value(tc.h, "accept"), got, tc.want)
 		}
-		if value(tc.h, "x-sub2api-grok-pool-size") != "0" || value(tc.h, "x-sub2api-grok-caller-cookies") != "1" {
-			t.Errorf("%s: the helper would add IDs or cookies of its own", name)
+		if value(tc.h, "x-sub2api-grok-pool-size") != "0" {
+			t.Errorf("%s: the helper would replace the conversation IDs", name)
 		}
 	}
 	if got := value(call(KindVideos, api+"/videos/generations", false, js), "user-agent"); got != "xai-grok-build/1.0.45" {
 		t.Errorf("media user agent = %q", got)
+	}
+	if got := value(call(KindVideoStatus, api+"/videos/1", false, ""), "content-type"); got != js {
+		t.Errorf("content type of a video status request = %q", got)
+	}
+	if got := value(call(KindChat, proxy+"/chat/completions", false, js), "x-grok-conv-group-id"); got != ConversationGroupID("c") {
+		t.Errorf("conversation group = %q", got)
 	}
 	h := ep.APIHeaders(APICall{Kind: KindResponses, UserID: "a\r\nb: c", Client: client})
 	if value(h, "x-grok-user-id") != "" {
@@ -165,6 +178,15 @@ func TestAuthorizeURL(t *testing.T) {
 	}
 	if a, _ := OfficialEndpoints().NewAuthorization("http://localhost:1/x", false); a.RedirectURI != "http://localhost:1/x" {
 		t.Errorf("a given redirect became %s", a.RedirectURI)
+	}
+}
+
+func TestConversationGroupID(t *testing.T) {
+	// The first is a test vector of the official client.
+	for conv, want := range map[string]string{"root-session-123": "111fc242-925b-5a7d-826e-2974daad239f", "": ""} {
+		if got := ConversationGroupID(conv); got != want {
+			t.Errorf("ConversationGroupID(%q) = %q, want %q", conv, got, want)
+		}
 	}
 }
 

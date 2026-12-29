@@ -12189,14 +12189,16 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
   | 请求 | 请求头 |
   |---|---|
-  | `/responses`、`/chat/completions` | `content-type`、`user-agent`、[`x-xai-token-auth`、`x-authenticateresponse`：目标为 CLI 后端时]、`x-grok-client-mode`、`x-grok-client-version`、[`x-grok-user-id`]、`x-grok-client-identifier`、`authorization`、`x-grok-conv-id`、`x-grok-req-id`、[`x-grok-model-override`]、`x-grok-session-id`、`x-grok-agent-id`、`x-grok-turn-idx`、`accept`、[流式 `/responses`：`x-grok-doom-loop-check: 1024`、`x-grok-exact-repetition-check: 64`] |
+  | `/responses`、`/chat/completions` | `content-type`、`user-agent`、[`x-xai-token-auth`、`x-authenticateresponse`：目标为 CLI 后端时]、`x-grok-client-mode`、`x-grok-client-version`、[`x-grok-user-id`]、`x-grok-conv-group-id`、`x-grok-client-identifier`、`authorization`、`x-grok-conv-id`、`x-grok-req-id`、[`x-grok-model-override`]、`x-grok-session-id`、`x-grok-agent-id`、`x-grok-turn-idx`、`accept`、[流式 `/responses`：`x-grok-doom-loop-check: 1024`、`x-grok-exact-repetition-check: 64`] |
   | 账单、模型列表 | `authorization`、[`x-xai-token-auth`]、[`x-userid`]、`x-grok-client-version`、`x-grok-client-mode`、[模型列表：`x-email`]、`accept`、`user-agent` |
-  | 图片、视频、语音 | [`content-type`]、`authorization`、`x-grok-session-id`、`accept`、`user-agent: xai-grok-build/<版本>`、`x-grok-client-version`、`x-grok-client-identifier`、[目标为 `cli-chat-proxy.grok.com` 时：`x-xai-token-auth`、`x-authenticateresponse`、`x-grok-client-mode`] |
+  | 图片、语音 | `content-type`、`authorization`、`x-grok-session-id`、`accept`、`user-agent: xai-grok-build/<版本>`、`x-grok-client-version`、`x-grok-client-identifier`、[目标为 `cli-chat-proxy.grok.com` 时：`x-xai-token-auth`、`x-authenticateresponse`、`x-grok-client-mode`] |
+  | 视频（`POST /videos/*`） | `authorization`、`x-grok-session-id`、`content-type`、`accept`，从 `user-agent` 起同上 |
+  | 视频状态（`GET /videos/{id}`） | `authorization`、`x-grok-session-id`、`accept`、`content-type: application/json`，从 `user-agent` 起同上 |
   | 续期 | `content-type`、`accept`、`user-agent` |
   | 授权码换令牌 | `x-grok-client-version`、`content-type`、`accept`、`user-agent` |
   | 设备码申请与轮询 | `x-grok-client-version`、`x-grok-client-surface: cli`、`content-type`、`accept`、`user-agent` |
 
-  `accept` 在流式请求为 `text/event-stream`，语音合成为 `application/json, audio/*`，其余为 `*/*`。带请求体时 `content-type` 统一为 `application/json`，只有 `multipart/*` 保留原值。Web SSO 只有打开网页和批准两步使用浏览器请求头与 Cookie，中间申请设备码用上表的设备码请求头，不带浏览器标识和 Cookie。
+  `accept` 在流式请求为 `text/event-stream`，语音合成为 `application/json, audio/*`，其余为 `*/*`。`x-grok-conv-group-id` 由 `x-grok-conv-id` 派生：UUID v5，命名空间 `NAMESPACE_OID`，输入 `xai:grok-build:conversation-group:<conv-id>`。带请求体时 `content-type` 统一为 `application/json`，只有 `multipart/*` 保留原值。Web SSO 只有打开网页和批准两步使用浏览器请求头与 Cookie，中间申请设备码用上表的设备码请求头，不带浏览器标识和 Cookie。
 - **授权参数**：授权地址和表单字段按官方顺序拼接，不按字母排序；`state` 与 `nonce` 为 UUID v7。没有指定 `redirect_uri` 时，每次随机选 49152–65535 的端口，生成 `http://127.0.0.1:<端口>/callback`。
 - **请求体**：`/responses` 缺 `store` 时补 `false`；`prompt_cache_key` 一律改为本次的 `x-grok-conv-id`；`include` 总含 `reasoning.encrypted_content`，`grok-4.6*` 另加 `no_inline_citations`。目标为 CLI 后端时，去掉 `user`、`service_tier`、`metadata`、`safety_identifier`、`prompt_cache_retention`、`prompt_cache_options`、`moderation`，`/chat/completions` 还去掉 `prompt_cache_key`。流式 `/chat/completions` 补 `stream_options.include_usage: true`。
 - **压缩**：只压缩 `/responses` 和 `/chat/completions` 中不小于 64 KiB 的 JSON POST，由 `sub2api-grok-cli` 用 Zstandard level 3 压缩；图片、视频、语音和授权请求从不压缩。Hub 设置 `request_compression_enabled`（默认 `true`）可以立即关闭，只在 `grok-hub` 管理台和 `/api/v1/settings` 提供，插件设置页不显示。响应的 `gzip`、`br`、`deflate`（以及 `zstd`）由 `grok-hub` 边收边解码后转给调用方。
@@ -12206,9 +12208,9 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 ### 180.4 会话槽位与 `CallerScope`
 
 - **调用方**：`CallerScope` 是 `(用户 ID, API Key ID)`，只有网关签名有效时才采信请求头里的值，否则用户 ID 归零、API Key ID 用单号密钥自己的（§179.2）。
-- **槽位**：每个账号默认 4 个对话槽位、空闲 240 分钟过期（设置项 `session_pool_size` 0–64、`session_ttl_minutes` 5–1440）。每个槽位一个 UUID v7，**`x-grok-conv-id` 与 `x-grok-session-id` 恒为同一个值**；`x-grok-turn-idx` 是该槽位的轮次，从 `0` 开始，随槽位一起保存。图片、视频和语音请求只取槽位的 `x-grok-session-id`，不增加轮次。槽位的键由调用方和对话种子一起哈希。种子依次取请求体的 `prompt_cache_key`、`conversation_id`、`conversation.id`、`conversation`，请求头 `Session-Id`、`Session_id`、`X-Claude-Code-Session-Id`、`X-Grok-Conv-Id`，最后是网关给的会话指纹；都没有时用该调用方的默认对话。
-- **不跨调用方**：槽位用满时淘汰最久未用的；淘汰的是同一调用方的槽位才沿用旧 ID，否则换新 UUID。`session_pool_size` 为 0 时不用槽位，每个对话有自己的固定 ID（由种子派生的 UUID，不是 v7；轮次恒为 `0`），同样包含调用方。
-- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的按普通请求处理。归属记录保留 7 天，不随 `session_ttl_minutes` 缩短，自己续接时重新计时：对话空闲过期之后，别的调用方仍然不能续接这个响应。
+- **槽位**：每个账号默认 4 个对话槽位、空闲 240 分钟过期（设置项 `session_pool_size` 0–64、`session_ttl_minutes` 5–1440）。每个槽位一个 UUID v7，**`x-grok-conv-id` 与 `x-grok-session-id` 恒为同一个值**；`x-grok-turn-idx` 是该槽位的轮次，从 `1` 开始，随槽位一起保存。图片、视频和语音请求只取槽位的 `x-grok-session-id`，不增加轮次。早期版本留下的非 v7 槽位读取时直接丢弃，换发新 ID。槽位的键由调用方和对话种子一起哈希。种子依次取请求体的 `prompt_cache_key`、`conversation_id`、`conversation.id`、`conversation`，请求头 `Session-Id`、`Session_id`、`X-Claude-Code-Session-Id`、`X-Grok-Conv-Id`，最后是网关给的会话指纹；都没有时用该调用方的默认对话。
+- **不跨调用方**：槽位用满时淘汰最久未用的；淘汰的是同一调用方的槽位才沿用旧 ID，否则换新 UUID。`session_pool_size` 为 0 时不用槽位，每个对话有自己的固定 ID（由种子派生的 UUID，不是 v7；轮次恒为 `1`），同样包含调用方。
+- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的，以及记录的对话 ID 不是 v7 的（早期版本，或 `session_pool_size` 为 0），按普通请求处理，对话由本次请求的种子决定。归属记录保留 7 天，不随 `session_ttl_minutes` 缩短，自己续接时重新计时：对话空闲过期之后，别的调用方仍然不能续接这个响应。
 - 探活和管理台测试每次使用一次性的 UUID v7，不占槽位，也不复用。
 - **没有 Cookie**：官方客户端不启用 Cookie，`grok-hub` 既不保存 xAI 的 `Set-Cookie`，也不发送 `Cookie`，调用方带来的 `Cookie` 同样丢弃。唯一例外是 Web SSO 的两个浏览器步骤，使用管理员当次粘贴的 Cookie。
 - 槽位与响应归属在内存里读写，同时写入 Valkey，重启后恢复。写入 Valkey 的值用主密钥加密（AES-256-GCM，`enc:v1:` 前缀，AAD 为 `grok_hub:session:<键>`）；启动时解不开的条目跳过并告警。
@@ -12226,7 +12228,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 ### 180.6 错误契约
 
-`grok-hub` 只用 HTTP 状态码、`Retry-After` 和标准错误体（§179.3），没有自定义裁决响应头，`grok_build` 也没有 `CustomClassifier`。流内错误事件用同样的 `code`。流式回答没有收到结束事件就断开时，补一个 `upstream_bad_gateway` 错误事件并按未完成记录：`/responses` 要有 `response.completed`、`response.incomplete` 或 `response.done`，`/chat/completions` 要有 `[DONE]`；生图有 `image_generation.completed`、`image_edit.completed` 或 `[DONE]`，或者在收到至少一个有效事件后连接正常结束，都算完成。流式 `/responses` 里 xAI 因重复检测头插入的 `response.doom_loop_check` 事件由 `grok-hub` 吞掉，不转给调用方。非流式回答超过 256 MiB 时返回 `502 upstream_bad_gateway`，不截断。Grok 的归类（`internal/grok/failure.go`）：
+`grok-hub` 只用 HTTP 状态码、`Retry-After` 和标准错误体（§179.3），没有自定义裁决响应头，`grok_build` 也没有 `CustomClassifier`。流内错误事件用同样的 `code`。流式回答没有收到结束事件就断开时，补一个 `upstream_bad_gateway` 错误事件并按未完成记录：`/responses` 要有 `response.completed`、`response.incomplete` 或 `response.done`，`/chat/completions` 要有 `[DONE]`；生图有 `image_generation.completed`、`image_edit.completed` 或 `[DONE]`，或者在收到至少一个有效事件后连接正常结束，都算完成。流式 `/responses` 里 xAI 因重复检测头插入的 `response.doom_loop_check` 事件由 `grok-hub` 吞掉，结束事件里的 `response.doom_loop_check` 字段也会删掉，都不转给调用方。非流式回答超过 256 MiB 时返回 `502 upstream_bad_gateway`，不截断。Grok 的归类（`internal/grok/failure.go`）：
 
 | 类别 | 上游的情况 | `grok-hub` 的回答 | 插件的处理 |
 |---|---|---|---|

@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -352,8 +352,19 @@ pub fn cached_extra_ca() -> &'static ExtraCaBundle {
     })
 }
 
+/// Returns the IPv4 address inside an IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`)
+/// or 6to4 (`2002::/16`) address.
+fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
+    let (high, low) = match v6.segments() {
+        [0x0064, 0xff9b, 0, 0, 0, 0, high, low] => (high, low),
+        [0x2002, high, low, ..] => (high, low),
+        _ => return v6.to_ipv4(),
+    };
+    Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
+}
+
 /// Reports whether `ip` is a cloud instance metadata address, also when it is written as
-/// an IPv4-mapped or IPv4-compatible IPv6 address. These are blocked even when private
+/// an IPv6 address that embeds the IPv4 one. These are blocked even when private
 /// addresses are allowed (parity with `codex-cli`).
 pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
     const METADATA_V4: [Ipv4Addr; 2] = [
@@ -363,7 +374,7 @@ pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => METADATA_V4.contains(&v4),
         IpAddr::V6(v6) => {
-            v6.to_ipv4().is_some_and(|v4| METADATA_V4.contains(&v4))
+            embedded_ipv4(v6).is_some_and(|v4| METADATA_V4.contains(&v4))
                 || v6.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
         }
     }
@@ -716,6 +727,8 @@ mod tests {
             "::ffff:169.254.169.254",
             "::169.254.169.254",
             "fd00:ec2::254",
+            "64:ff9b::a9fe:a9fe",
+            "2002:a9fe:a9fe::1",
         ] {
             assert!(is_forbidden_ip(ip.parse().unwrap(), true), "{ip}");
             assert!(is_forbidden_ip(ip.parse().unwrap(), false), "{ip}");

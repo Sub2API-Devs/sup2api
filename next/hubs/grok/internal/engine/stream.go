@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -110,6 +111,24 @@ func (s *eventStream) advance() {
 // loopCheckEvent is what xAI sends for x-grok-doom-loop-check. It is meant for the official client alone.
 const loopCheckEvent = "response.doom_loop_check"
 
+// loopCheckField is where the last event of an answer repeats the findings.
+const loopCheckField = "response.doom_loop_check"
+
+// withoutLoopCheck removes the findings from an event and leaves all other bytes alone.
+func withoutLoopCheck(line []byte) []byte {
+	data, ok := bytes.CutPrefix(line, []byte("data:"))
+	if !ok || !bytes.Contains(data, []byte("doom_loop_check")) || !gjson.GetBytes(data, loopCheckField).Exists() {
+		return line
+	}
+	object := bytes.TrimSpace(data)
+	cleaned, err := sjson.DeleteBytes(object, loopCheckField)
+	if err != nil {
+		return line
+	}
+	start := bytes.Index(line, object)
+	return slices.Concat(line[:start], cleaned, line[start+len(object):])
+}
+
 // filter drops the events the caller did not ask for and passes the lines of all others to inspect.
 func (s *eventStream) filter(line []byte) []byte {
 	if s.dropping {
@@ -126,6 +145,9 @@ func (s *eventStream) filter(line []byte) []byte {
 	case named, bytes.HasPrefix(line, []byte("id:")):
 		s.held = append(s.held, line...)
 		return nil
+	}
+	if s.kind == grok.KindResponses {
+		line = withoutLoopCheck(line)
 	}
 	return s.release(s.inspect(line))
 }
