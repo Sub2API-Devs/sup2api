@@ -1,25 +1,24 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
-import { SAlert, SButton, SCopyButton, SField, SHint, SInput, SLink, SSwitch } from '@sub2api/ui'
+import { SAlert, SButton, SCopyButton, SField, SInput, SLink, SSwitch } from '@sub2api/ui'
 import type { ProxyTicketSource } from '@sub2api/host'
 import {
   exchangeOAuth,
-  formatError,
+  errorMessage,
   startOAuth,
   useGrokBuildHost,
-  type GrokCredentials,
-  type IdentityOverrides,
+  type AuthorizedAccount,
+  type AuthPayload,
   type OAuthStartResponse,
 } from './host'
 
 const props = defineProps<{
   proxyTicket?: ProxyTicketSource
-  overrides: IdentityOverrides
+  auth: AuthPayload
 }>()
 
 const emit = defineEmits<{
-  (e: 'authorized', creds: GrokCredentials): void
-  (e: 'busy', busy: boolean): void
+  (e: 'authorized', account: AuthorizedAccount): void
 }>()
 
 const host = useGrokBuildHost()
@@ -29,73 +28,56 @@ const team = ref(false)
 const session = ref<OAuthStartResponse | null>(null)
 const callbackInput = ref('')
 const busy = ref(false)
-const errorMsg = ref('')
+// Raw failure: localized where it is shown, so it follows a language switch.
+const failure = ref<unknown>(null)
 
 let generation = 0
 onBeforeUnmount(() => {
   generation++
 })
 
-function setBusy(next: boolean) {
-  busy.value = next
-  emit('busy', next)
-}
-
 async function onStart() {
   const gen = ++generation
-  setBusy(true)
-  errorMsg.value = ''
+  busy.value = true
+  failure.value = null
   try {
-    const res = await startOAuth(team.value)
+    const res = await startOAuth(props.auth, team.value, props.proxyTicket)
     if (gen !== generation) return
     session.value = res
     callbackInput.value = ''
   } catch (err: unknown) {
     if (gen !== generation) return
-    errorMsg.value = formatError(err, t('auth.actionFailed'))
+    failure.value = err
   } finally {
-    if (gen === generation) setBusy(false)
+    if (gen === generation) busy.value = false
   }
 }
 
 async function onExchange() {
   if (!session.value || !callbackInput.value.trim()) return
   const gen = ++generation
-  setBusy(true)
-  errorMsg.value = ''
+  busy.value = true
+  failure.value = null
   try {
-    const res = await exchangeOAuth(
-      session.value.session_id,
-      callbackInput.value,
-      props.proxyTicket,
-      props.overrides
-    )
+    const res = await exchangeOAuth(props.auth, session.value.session_id, callbackInput.value, props.proxyTicket)
     if (gen !== generation) return
     session.value = null
     callbackInput.value = ''
-    setBusy(false)
-    emit('authorized', res.credentials)
+    busy.value = false
+    emit('authorized', res)
   } catch (err: unknown) {
     if (gen !== generation) return
-    errorMsg.value = formatError(err, t('auth.actionFailed'))
-    setBusy(false)
+    failure.value = err
+    busy.value = false
   }
 }
-
-function reset() {
-  generation++
-  session.value = null
-  callbackInput.value = ''
-  errorMsg.value = ''
-  setBusy(false)
-}
-
-defineExpose({ reset })
 </script>
 
 <template>
   <div class="grok-build-stack" data-testid="grok-build-oauth-flow">
-    <SAlert v-if="errorMsg" tone="danger" dense>{{ errorMsg }}</SAlert>
+    <SAlert v-if="failure" tone="danger" dense data-testid="grok-build-oauth-error">
+      <span class="grok-build-break">{{ errorMessage(failure, t('actionFailed')) }}</span>
+    </SAlert>
 
     <SField :hint="t('auth.teamHint')" size="sm">
       <SSwitch v-model="team" :disabled="busy" :label="t('auth.teamLabel')" data-testid="grok-build-oauth-team" />

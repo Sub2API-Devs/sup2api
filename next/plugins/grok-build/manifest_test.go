@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -149,5 +150,8 @@ func TestManifestIsAThinHubPlugin(t *testing.T) {
 	}
 	if len(routes) != 12 {
 		t.Errorf("routes = %d", len(routes))
+	}
+	if word := regexp.MustCompile(`(?i)遥测|伪装|仿真|模拟|telemetry|disguise|impersonat|spoof|simulat`).Find(manifestJSON); word != nil {
+		t.Errorf("the manifest says %q", word)
 	}
 }
