@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-29 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.31；codex 0.9.6（纯内网 HTTP 对接同机独立 `codex-hub` `http://codex-hub:18900` + `sub2api-codex-cli` 0.180.0）、modelcheck 0.3.8、moderation 0.16.3、openai 0.7.3、anthropic 0.6.4、gemini 0.6.2、grok_build 0.3.3（另预装 dynweight 0.9.3、newapi 0.3.2、sub2api 0.3.2 等 5 个未启用插件）
+## 现状（2026-12-29 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.32；codex 0.9.7（纯内网 HTTP 对接同机独立单二进制 `codex-hub` `http://codex-hub:18900`，内嵌托管 `sub2api-codex-cli` 0.180.0）、modelcheck 0.3.8、moderation 0.16.3、openai 0.7.3、anthropic 0.6.4、gemini 0.6.2、grok_build 0.3.3（另预装 dynweight 0.9.3、newapi 0.3.2、sub2api 0.3.2 等 5 个未启用插件）
 
 > 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`codex-hub`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7`。
 >
@@ -15,15 +15,25 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
   - `.env`（0600）：同机 `sup2api-pg-1`（PostgreSQL 16）、`sup2api-redis-1`（Valkey 9，DB 0）、`SUB2API_MASTER_KEY` 与引导管理员。
 - 目录 `10.60.1.7:/opt/codex-hub`，compose 项目 `codex-hub`（容器 `codex-hub`，接入 `sup2api_default` 网络）。
   - 纯内网 HTTP 监听 `127.0.0.1:18900` 与 `10.60.1.7:18900`（不暴露公网端口、不经过 `32.191.20.99` 宿主机 Caddy），`sup2api` 经容器内网 `http://codex-hub:18900` 调用。
-  - 存储隔离：复用 `sup2api-pg-1` 的独立 schema `codex_hub` 与 `sup2api-redis-1` 的独立 `DB 1`（键前缀 `cxh:`），随包挂载 `/opt/codex-hub/bin/codex-hub` 与 `/opt/codex-hub/bin/sub2api-codex-cli`。
-  - 升级到内嵌 `sub2api-codex-cli` 的 `codex-hub`（CHANGELOG“codex 0.9.7 与 codex-hub 管理台”一节，尚未部署）时改 `/opt/codex-hub` 的 compose：
-    - 删除环境变量 `CODEX_HUB_CLI_BIN` 和 `sub2api-codex-cli` 的文件挂载，只保留 `codex-hub` 二进制。不删会继续运行旧的 CLI。
-    - 挂载持久目录并设置 `CODEX_HUB_STATE_DIR`，例如 `./state:/var/lib/codex-hub` 与 `CODEX_HUB_STATE_DIR=/var/lib/codex-hub`。目录要让容器用户可写，所在文件系统不能是 `noexec`；不要放在 `/tmp` 或 tmpfs。
-    - 设置 `stop_grace_period: 30s`，`codex-hub` 停机排空请求最多约 20 秒。
-    - 容器镜像的 glibc 要 ≥ 2.36（Debian Bookworm 起）。启动后日志 `sub2api-codex-cli started` 应显示 `source` 为 `embedded`，`/healthz` 返回 200。
-    - 回退：换回旧二进制，并恢复 `CODEX_HUB_CLI_BIN` 和旧 CLI 的挂载。
+  - 存储隔离：复用 `sup2api-pg-1` 的独立 schema `codex_hub` 与 `sup2api-redis-1` 的独立 `DB 1`（键前缀 `cxh:`）。
+  - 现行部署方式（2026-12-29 起为内嵌 `sub2api-codex-cli` `0.180.0` 的单二进制，CHANGELOG“codex 0.9.7 与 codex-hub 管理台”一节）：
+    - 只挂载单二进制 `/opt/codex-hub/bin/codex-hub`，不再挂载外部 `sub2api-codex-cli`，环境里不设 `CODEX_HUB_CLI_BIN`（设了会运行它指向的外部 CLI）。
+    - 挂载持久状态目录 `./state:/var/lib/codex-hub`（`0700`，容器用户可写，所在文件系统不能是 `noexec`，不要放在 `/tmp` 或 tmpfs），设 `CODEX_HUB_STATE_DIR=/var/lib/codex-hub`。
+    - `stop_grace_period: 30s`，停机排空请求最多约 20 秒。
+    - 容器镜像 glibc ≥ 2.36（Debian Bookworm 起）。启动日志 `sub2api-codex-cli started` 应显示 `source="embedded"`，`/healthz` 返回 `200`。
+  - 回退到双二进制：从 `/opt/codex-hub/backup-pre097/` 换回旧 `codex-hub`、`sub2api-codex-cli`，并恢复 `CODEX_HUB_CLI_BIN` 与 CLI 挂载（原 `compose.yml`、`.env` 在同目录）。迁移 `0003` 与插件回退顺序见下面 2026-12-29 核心 0.3.32 部署记录的回退项。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
+
+## 2026-12-29 核心 0.3.32、codex 0.9.7 与单二进制内嵌 codex-hub 按序升级（移除 codex-hub 禁用状态与调用拦截、删除遗留 Go 直连）
+
+- 代码与产物（`ec2pool:/opt/sup2api-gw/stage/own-0.3.32/`）：源码 `53d56c2ee8`（PR #121，与 server 集群同一提交）；与 server 逐字节一致的单二进制 `codex-hub` `d7c137b67f4d4ba2aa6f0a6337f7c4708777b7e8874727c7ad20a55fdffbdbb2`（65,171,616 字节，运行时自动解包 `sub2api-codex-cli` `0.180.0` `fa22e071ff16af17da45e68ee82809ff4f04ac06ffa971620f463932413a2cf8`，`ldd` 静态 TLS 校验通过）、`bin/sub2api` `de7adfb7a2002391ae902ad4823a9fdc90805aedbc51f22f8682deae8e6b6f58`、`bin/sub2api-plugin` `a85b21d8ed897ac39970355d535dd56a6c50c4bec6f5edc45b373c7f054b3783`；用 `sup2api-ec2pool-2026`（`trust.pub` `2214b9b9…03ad`）签名 `codex-0.9.7.s2plugin`（文件 sha256 `e3787187dc1bea863b458e6601e0e569fe252cbf6bd31e9a1186b34140e7f4d7`，内容摘要 `447e9a00b5e8368ef13dbbe1b13cd6a003cbad4ff32fa288642e7053c9a66808` 与 server 一致），其余 11 个未变内置包自 `0.3.31-codex095` 逐字节复用（`COMPARE-REUSED-11-OK`、`VERIFY-12-BUILTIN-OK`）；打包清单 **`881d8f46b4511d9ede5ec7e5e6858f7403589bb26858cb298b47839fdf8cb6d3`**（release `core-v0.3.32`，bundle `4de92e4786346fe92cb612ac9ea21eb7d6114e7a8039749fffbe3a8232d07974`），schema `f94f2c7216fdfa85ac68fbd509ec39cf632e18d41e2a3f6fbb19d4e567d32c64`（138 条迁移）不变。
+- 升级前备份（`10.60.1.7`，全部 `0600` 并经 `pg_restore --list` 校验）：`codex_hub` schema `/opt/codex-hub/backup-pre097/codex-hub-pre-0003-20261229T091939Z.dump`（497,380 字节，58 条，sha256 `b2d5fb8a2234ee88e7673f61a4bec51ff0c4ba2d93aaa04826fd11b0a9780efa`，同目录备份旧 `codex-hub` `bb4ef308…`、`sub2api-codex-cli` `cdf2efa3…`、`compose.yml`、`.env`）；`sup2api` 主库 `/opt/sup2api-gw/backups/sup2api-pre-0.3.32-20261229T091939Z.dump`（224,413,275 字节，862 行 / `TABLE DATA` 123 条，sha256 `db2d8372fc41f88891330ee534207d4de7c8eb981385659996d17db5d307d5ed`）。
+- 按序切换与核验（北京时间 17:21–17:29 / UTC 09:21–09:29）：
+  1. 先切换 `10.60.1.7:/opt/codex-hub` 为单二进制（`09:21:32–09:21:34 UTC`，移除 `CODEX_HUB_CLI_BIN` 与外部 `sub2api-codex-cli`，配置 `CODEX_HUB_STATE_DIR=/var/lib/codex-hub` 与 `./state:/var/lib/codex-hub`），日志确认 `source="embedded"`、`version="0.180.0"`，`/healthz` 返回 `200`，迁移 `0003_remove_disabled_account_status.sql` 自动将存量 63 个 `disabled` 账号恢复为 `active`（这 63 个账号在 `sup2api` 侧均仍为 `disabled`；`codex_hub` 现 `active=65`、`auth_expired=18`、`error=13`、`disabled=0`）。
+  2. 预检 `primary-first-v1` 零阻断（`expected_revision: 86`），计划 `61a0ebc5efb806d14b5e4cfc80c7a782`（`17:22:21.8–17:22:37.4`）将 `node-a` 升至核心 **0.3.32**，本机 `18080/readyz` 停服窗口 **7.5 秒**（`17:22:29.7–17:22:37.2`）、公网 `sslip` **7.7 秒**（`17:22:29.5–17:22:37.2`），内置同步（rollout `#99`）升至 **codex 0.9.7**（7 个启用插件全部 `active`、`restarts: 0`，5 个未启用插件保持 `installed`）。
+  3. 实机核验：`DB-INVARIANTS-IDENTICAL`、`GET /api/v1/account-types`（`[codex_oauth, codex_device]`，各 10 个默认模型，不含已下线的 `gpt-5.6-terra`/`gpt-5.5`/`gpt-5.6-sol`）、`GET /api/v1/p/codex/hub/settings` `reachable: true`、`AUTHURL-ORDER-OK`；对 `sup2api` 禁用账号 `#2`、`#3` 发起 `POST /api/v1/accounts/{2,3}/test`（`gpt-6.3-astra`）不再报 `403 account_disabled`，穿透至上游返回真实 `401 token_revoked` 诊断结果且测试后在 `sup2api` 保持 `disabled`；分组 1 `gpt-6.3-astra` 临时密钥（`#118`，已删 `204`）本机 `18080` 与公网 `sslip` 流式与非流式 `/v1/responses` 4/4 `200`、`billed`（账号 `#76`，使用记录 `#840332`–`#840335`，账本 `#1936301`–`#1936304` 与余额差值 `0.00118400` 精确闭合），`audit_logs` 后台刷屏 0 条，`codex-hub` 与 `sup2api-gw-a` 升级后日志均 `ERROR 0`、`panic 0`，`10.60.1.7` 其余无关容器与 `32.191.20.99` Caddy 全程未触碰。记录 `10.60.1.7:/opt/sup2api-gw/rel0332/`、`ec2pool:/opt/sup2api-gw/stage/own-0.3.32/`。
+- 回退：核心与 `codex` 插件无迁移，可用 `core-v0.3.31-codex095` 清单 `064ac32a826dd80a3e83f97bc9b4cdc4d305022aae6332bb9dfe789ab0a83a1d` 建 `primary-first-v1` 反向计划（或 `POST /api/v1/plugins/codex/upgrade {"version":"0.9.6"}`）；`codex-hub` 从 `/opt/codex-hub/backup-pre097/` 恢复（若同时回退则先退插件再退 `codex-hub`）。
 
 ## 2026-12-29 codex 0.9.6 零停机热升级、`codex-hub` 控制台模型目录同步与 96 个账号下线模型 `gpt-5.6-sol` 清理
 
