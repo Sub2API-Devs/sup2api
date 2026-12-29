@@ -61,7 +61,7 @@ func (s *Syncer) rejectProxy(ctx context.Context, accountID int64, refusal strin
 // verification stays. The issue goes whatever the account's status is, so that
 // one disabled for another reason as well can be used once that is over.
 func (s *Syncer) acceptProxy(ctx context.Context, accountID int64) error {
-	issue, _, err := s.Issues.reread(ctx, accountID)
+	issue, _, err := s.Issues.GetIssue(ctx, accountID)
 	if err != nil || issue.Code != CodeProxySyncRejected {
 		return err
 	}

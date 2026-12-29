@@ -77,7 +77,12 @@ func (s *AccountIssueStore) SaveIssue(ctx context.Context, accountID int64, issu
 	if err != nil {
 		return err
 	}
-	return kv.Set(ctx, s.ns, accountKVKey(accountID), raw, issueTTL(issue.Code))
+	if err := kv.Set(ctx, s.ns, accountKVKey(accountID), raw, issueTTL(issue.Code)); err != nil {
+		return err
+	}
+	// Again, for a read that found the KV as it was before.
+	s.memo.set(accountID, issue, now.Add(issueMemoTTL), now)
+	return nil
 }
 
 // SaveUpstreamIssue is SaveIssue for a ban or a verification. It does not take
@@ -114,34 +119,56 @@ func (s *AccountIssueStore) GetIssue(ctx context.Context, accountID int64) (Acco
 	return issue, ok, err
 }
 
-// GetIssuesMany returns the issues of those of accountIDs that have one,
-// reading the unknown ones in one batch.
+// GetIssuesMany returns the issues of those of accountIDs that have one, in one
+// batch. It always asks the KV: the console has to see what another node has
+// just found. With an error it returns what this process knows.
 func (s *AccountIssueStore) GetIssuesMany(ctx context.Context, accountIDs []int64) (map[int64]AccountIssue, error) {
-	now := s.now()
 	out := map[int64]AccountIssue{}
-	var ids []int64
-	var keys []string
-	var epochs []uint64
+	err := s.read(ctx, accountIDs, out)
+	if err != nil {
+		s.known(accountIDs, out)
+	}
+	return out, err
+}
+
+// known adds the issues this process remembers to out and returns the accounts
+// it knows nothing of.
+func (s *AccountIssueStore) known(accountIDs []int64, out map[int64]AccountIssue) (missing []int64) {
+	now := s.now()
 	for _, id := range accountIDs {
-		issue, epoch, known := s.memo.get(id, now)
+		issue, _, ok := s.memo.get(id, now)
 		switch {
-		case id <= 0:
-		case !known:
-			ids, keys, epochs = append(ids, id), append(keys, accountKVKey(id)), append(epochs, epoch)
+		case !ok:
+			missing = append(missing, id)
 		case issue.Code != "":
 			out[id] = issue
 		}
 	}
+	return missing
+}
+
+// read adds the issues the KV has of accountIDs to out.
+func (s *AccountIssueStore) read(ctx context.Context, accountIDs []int64, out map[int64]AccountIssue) error {
+	now := s.now()
+	var ids []int64
+	var keys []string
+	var epochs []uint64
+	for _, id := range accountIDs {
+		if id > 0 {
+			_, epoch, _ := s.memo.get(id, now)
+			ids, keys, epochs = append(ids, id), append(keys, accountKVKey(id)), append(epochs, epoch)
+		}
+	}
 	if len(ids) == 0 {
-		return out, nil
+		return nil
 	}
 	kv, err := s.host.kv()
 	if err != nil {
-		return out, err
+		return err
 	}
 	values, err := getMany(ctx, kv, s.ns, keys)
 	if err != nil {
-		return out, err
+		return err
 	}
 	for i, id := range ids {
 		var issue AccountIssue
@@ -150,21 +177,25 @@ func (s *AccountIssueStore) GetIssuesMany(ctx context.Context, accountIDs []int6
 		}
 		s.memo.observe(id, out[id], epochs[i], now.Add(issueMemoTTL), now)
 	}
-	return out, nil
+	return nil
 }
 
 // ProxyRejected returns the issues of those of accountIDs whose proxy the hub
 // refused. The hub still has another one for them, or none, and would send
 // their traffic out through it: until a proxy was accepted, nothing may be
-// sent for them. It is asked before every request, so it waits only shortly
-// for the KV; while that cannot be read, what was read last goes on.
+// sent for them. It is asked before every request, so it goes by what this
+// process read in the last seconds and waits only shortly for the KV; while
+// that cannot be read, what was read last goes on.
 func (s *AccountIssueStore) ProxyRejected(ctx context.Context, accountIDs []int64) map[int64]AccountIssue {
-	read, cancel := context.WithTimeout(ctx, gateReadTimeout)
-	defer cancel()
-	issues, err := s.GetIssuesMany(read, accountIDs)
-	if err != nil && ctx.Err() == nil {
-		s.host.warn(ctx, "read the account issues", "accounts", len(accountIDs), "error", err.Error())
-		s.keepLast(accountIDs, issues)
+	issues := map[int64]AccountIssue{}
+	if missing := s.known(accountIDs, issues); len(missing) > 0 {
+		read, cancel := context.WithTimeout(ctx, gateReadTimeout)
+		err := s.read(read, missing, issues)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			s.host.warn(ctx, "read the account issues", "accounts", len(missing), "error", err.Error())
+			s.keepLast(missing, issues)
+		}
 	}
 	for id, issue := range issues {
 		if issue.Code != CodeProxySyncRejected {
@@ -190,16 +221,10 @@ func (s *AccountIssueStore) keepLast(accountIDs []int64, out map[int64]AccountIs
 	}
 }
 
-// reread is GetIssue past what this process remembers.
-func (s *AccountIssueStore) reread(ctx context.Context, accountID int64) (AccountIssue, bool, error) {
-	s.memo.delete(accountID)
-	return s.GetIssue(ctx, accountID)
-}
-
 // DeleteUpstreamIssue is DeleteIssue for an account that was authorized anew:
 // a proxy the hub refused is not settled by that.
 func (s *AccountIssueStore) DeleteUpstreamIssue(ctx context.Context, accountID int64) error {
-	issue, _, err := s.reread(ctx, accountID)
+	issue, _, err := s.GetIssue(ctx, accountID)
 	if err != nil || issue.Code == CodeProxySyncRejected {
 		return err
 	}

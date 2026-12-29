@@ -4,6 +4,9 @@
 // signature, the verdict on a hub's failed answers and the local per-model
 // cooldown.
 //
+// A plugin builds one Client, which wires these parts to each other, and an
+// AuthFlow for its authorization routes.
+//
 // It knows no platform. Everything that differs between hubs (names, key and
 // header prefixes, signature tags) comes from an Identity.
 //
@@ -15,5 +18,5 @@
 // which is also what a hub writes into its SSE and WebSocket error frames.
 // See Classifier for what each code means for the account.
 //
-// The module depends on the standard library and next/sdk only.
+// The module depends on the standard library, next/sdk and grpc only.
 package subhubclient
