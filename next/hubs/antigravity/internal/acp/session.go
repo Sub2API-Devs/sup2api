@@ -1,14 +1,12 @@
 package acp
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 )
@@ -52,39 +50,6 @@ func BinaryAvailable(agyBin string) bool {
 	return st.Mode()&0o111 != 0
 }
 
-// RunUsageCommandWithPolicy executes `agy -p /usage --output-format json` inside the account's isolated HOME. With
-// requireProxy it refuses to run without proxyURL.
-func RunUsageCommandWithPolicy(ctx context.Context, agyBin, stateDir string, accountID int64, proxyURL string, requireProxy bool, timezone string, tok TokenSync) ([]byte, *AccountHome, error) {
-	if err := checkRequiredProxy(requireProxy, proxyURL); err != nil {
-		return nil, nil, err
-	}
-	home, err := PrepareAccountHome(stateDir, accountID, tok)
-	if err != nil {
-		return nil, nil, err
-	}
-	cmd := exec.CommandContext(ctx, agyBin, "-p", "/usage", "--output-format", "json", "--agent", home.Profile.AgentName)
-	cmd.Dir = home.WorkspaceDir
-	cmd.Env = BuildAccountEnv(home.HomeDir, proxyURL, timezone, "", home.Profile)
-	configureSubprocess(cmd)
-	out, err := cmd.CombinedOutput()
-	rotRT, discEmail := readOAuthTokenState(home.HomeDir, home.BaselineRefresh)
-	home.RotatedRefresh = rotRT
-	if discEmail != "" {
-		home.DiscoveredEmail = discEmail
-	}
-	if err != nil && !looksLikeJSONObject(out) {
-		// gw/acp.log belongs to the `agy acp` worker, whose turns may be failing for their own reasons right now.
-		msg := cmp.Or(strings.TrimSpace(string(out)), err.Error())
-		return nil, home, classifyText(msg, logScope{})
-	}
-	return out, home, nil
-}
-
-func looksLikeJSONObject(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' && json.Valid(trimmed)
-}
-
 func newRandomResponseID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
@@ -123,20 +88,21 @@ func openConfiguredSession(ctx context.Context, w *worker, rawModel, explicitEff
 }
 
 // configureSession selects the requested model. A model the account does not offer, or that cannot be selected, is an
-// error: the session would otherwise answer with its default model under the requested model's name.
+// error, and so is a session that names no models: it would otherwise answer with its default model under the requested model's name.
 func configureSession(ctx context.Context, w *worker, sid, rawModel, explicitEffort string, opts []configOption) (string, error) {
 	base, effort := splitModelAndEffort(rawModel, explicitEffort)
 	modelOpt, levelOpt := findOption(opts, "model"), findOption(opts, "thought_level")
-	chosen := base
-	if offered := modelOpt.values(); len(offered) > 0 {
-		var ok bool
-		if chosen, effort, ok = matchOfferedModel(base, effort, offered); !ok {
-			return "", &ACPError{Status: 404, Message: "Model not available for this account: " + rawModel}
-		}
-		if chosen != modelOpt.CurrentValue {
-			if err := w.setOption(ctx, sid, "model", chosen); err != nil {
-				return "", err
-			}
+	offered := modelOpt.values()
+	if len(offered) == 0 {
+		return "", &ACPError{Status: 502, Message: "ACP session/new did not report available models"}
+	}
+	chosen, effort, ok := matchOfferedModel(base, effort, offered)
+	if !ok {
+		return "", &ACPError{Status: 404, Message: "Model not available for this account: " + rawModel}
+	}
+	if chosen != modelOpt.CurrentValue {
+		if err := w.setOption(ctx, sid, "model", chosen); err != nil {
+			return "", err
 		}
 	}
 	if levels := levelOpt.values(); effort != "" && len(levels) > 0 {

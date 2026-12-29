@@ -12282,11 +12282,11 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - `GET /healthz` 的 `effective_engine` 是当前实际使用的通道，用来发现 `"auto"` 退到了 `"utls"`；`agy_available` 表示 `agy_bin` 当前能否执行。
 - **`agy_bin` 由启动环境锁定**：取自 `ANTIGRAVITY_HUB_CLI_BIN`（缺省 `/usr/local/bin/agy`），`GET /api/v1/settings` 只读返回，不能经设置接口、管理台或插件改成别的程序，否则有设置权限的人可以让 Hub 执行任意文件。
 - **`require_proxy` 对两条通道都强制生效**：没有代理的账号不能登录、转发、探活或查询用量，`agy` 子进程也不会用宿主机的公网 IP 直连。
-- **账号代次与令牌写回**：换凭证、换代理、删除账号都会提升账号代次（Epoch），旧代次的请求和续期不能再改写账号状态；续期写回在行锁内比对 `usedRefreshToken`，库里的 `refresh_token` 已不是续期时用的那个就放弃写回。停机时等待进行中的续期落库。
+- **账号代次与令牌写回**：换凭证、换代理、删除账号都会提升账号代次（Epoch），旧代次的请求和续期不能再改写账号状态，旧代次的请求也不会发往上游，返回可重试的 `503`；ACP 进程池另外记住每个账号的最新凭证版本，更旧的请求不能替换工作进程，也不能写令牌文件，正在运行的 `/usage` 命令随账号变更结束；续期写回在行锁内比对 `usedRefreshToken`，库里的 `refresh_token` 已不是续期时用的那个就放弃写回。停机时等待进行中的续期落库。
 - **`agy acp` 账号级隔离进程池（`internal/acp`）**：
   - 每个账号拥有权限为 `0700` 的独立状态目录 `<state_dir>/accounts/<account_id>` 作为子进程 `HOME`，OAuth 令牌原子写入 `~/.gemini/antigravity-cli/antigravity-oauth-token`（`0600`），轮次结束后自动检测并持久化 `agy` 自行刷新的 `refresh_token`，轮次失败、超时或客户端断开时同样持久化（授权已被 Google 撤销的除外）；
   - 账号代理统一注入子进程 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（`socks5://` 自动升级为 `socks5h://` 防止本机 DNS 泄露），按出口 IP 国家/地区确定性推导 IANA `TZ`，并设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`；
-  - 通过 stdin/stdout JSON-RPC 2.0 驱动 `initialize` → `session/new` → `session/prompt`；收到子进程反向请求的 `session/request_permission` 时**无条件立即回复 `cancelled`**，封死服务端本地文件/命令工具执行风险；
+  - 通过 stdin/stdout JSON-RPC 2.0 驱动 `initialize` → `session/new` → `session/prompt`；收到子进程反向请求的 `session/request_permission` 时**无条件立即回复 `cancelled`**，封死服务端本地文件/命令工具执行风险；`session/new` 没有报告可用模型时返回 `502`，不用默认模型冒名回答；
   - 流式解析 `agent_thought_chunk` 与 `agent_message_chunk`，将提示词桥接的 `<tool_calls>[...]</tool_calls>` 还原为原生 Gemini `functionCall` part，并从会话 SQLite 的 step protobuf 提取原生 `thoughtSignature` 与 `responseId`；
   - 支持按 `session_idle_timeout_sec`、`session_recycle_turns` 与 `max_active_sessions`（`0` 表示不限）做空闲回收、轮次轮换与 LRU 驱逐；配额查询在 `"acp"` 模式下调用 `agy -p /usage --output-format json`。
 - **Go `uTLS` 通道与请求/响应清洗（`internal/transport`、`internal/engine`）**：
@@ -12297,7 +12297,9 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 - **流式响应的裁决**（两条通道一致）：
   - 首帧之前就知道结果的失败（首帧是错误、空流）按标准 HTTP 4xx/5xx 返回，不先发 200；
-  - 200 之后的流内错误、上游断流、缺少 `finishReason` 的结束，都以 §179.3 的标准错误事件收尾，不当成成功，也不清除账号已有的封禁或验证状态；
+  - **没有可见输出的回答是上游失败**：只有思考、没有正文或工具调用等内容的回答，以及没有候选的回答，不论 `finishReason` 是 `STOP` 还是缺失，都按 `502` `upstream_bad_gateway` 处理，非流式的 200 响应同样如此。例外是提示词或回答被内容过滤拦下（`promptFeedback.blockReason`、`SAFETY` 等 `finishReason`），以及 uTLS 通道上输出上限被思考用光（`MAX_TOKENS` 且确有思考），这两种原样返回；
+  - uTLS 通道的流已有正文、只缺 `finishReason` 时补 `STOP`，算成功；
+  - 200 之后的流内错误、上游断流、没有可见输出的结束，都以 §179.3 的标准错误事件收尾，不当成成功，也不清除账号已有的封禁或验证状态；
   - 核心目前不把 200 之后的错误事件交给插件的 `ClassifyError`，账号状态要到下一次请求才会改变。
 
 ### 181.3 16+ 类 `reasonCode` 五级标准 HTTP 错误映射
@@ -12330,6 +12332,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - `BuildEgressPeerIndex` 对库内全部账号做 O(1) 交叉索引：标记共享同一 IPv4 `/24` 子网的其他账号 ID（`subnet_peers`）、曾被已封禁账号使用过的污染 IP（`tainted_by`）以及命中 `high_risk_proxy_hosts` 的代理域名，按 `block_datacenter_asn`、`block_same_subnet24`、`block_tainted_ip` 给出 `clean` / `warn` / `blocked` 结论并持久化至 `accounts.egress_json`（代理变更时自动清空旧体检结果）；
   - **`block_shared_egress`**（默认 `false`）：多个账号使用同一个出口 IP 或同一个代理时阻断，登录、导入、换代理时返回 `409` `proxy_shared`。登录或导入没有指明账号时，代理已有两个以上账号在用就直接拒绝，否则等 Google 给出 `subject_id` 再判断：Hub 已有的同一 Google 账号沿用自己的代理重新授权不算共用，请求没带代理时保留它原来的代理；
   - **`verify_egress_on_login` 总是先体检出口再联系 Google**：不论请求是否指明账号，机房、污染或与其他账号同 `/24` 的出口都在 `code`、`refresh_token` 发出之前拒绝。没有指明账号而代理恰好只有一个账号在用时，先按这个账号体检（开启 `block_tainted_ip` 且它已被封时除外），以免它因自己的出口被拒；Google 给出的账号不是它，或改用了账号原有的代理时，入库前按实际账号和代理再体检一次；
+  - **登录、导入、换代理时的出口拒绝都是 4xx**：体检被 `block_*` 策略拦下返回 `409` `proxy_egress_blocked`，代理连不通或体检失败返回 `422` `proxy_unreachable`。这里不能用 5xx 或 `429`，否则薄插件会一直重发同一批账号事件；数据面和 `check-egress` 仍返回 `502` `proxy_error`；
   - **`tainted_egress` 表**持久化被封账号用过的出口，删除账号或更换代理后仍然有效，`block_tainted_ip` 以它为准；
   - **四个 `block_*` 开关在数据面生效**：命中的账号在请求发往上游之前就被阻断，不只在登录体检时检查。
 - **Google One 家庭组同秒周重置防连坐（`WeeklyQuotaIndex`）**：

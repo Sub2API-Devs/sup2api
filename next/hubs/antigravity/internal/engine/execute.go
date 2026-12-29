@@ -57,6 +57,9 @@ func (e *Engine) ExecuteStreamGenerate(ctx context.Context, in GenerateInput, wr
 
 // admitCall applies the policies of a call before anything leaves the Hub, and chooses its channel.
 func (e *Engine) admitCall(ctx context.Context, in GenerateInput, settings HubSettings) (string, map[string]any, *hubcore.HubError) {
+	if !e.isCurrent(in.Account) {
+		return "", nil, e.toHubError(staleAccountError(in.Account.ID), "")
+	}
 	if err := checkRequiredProxy(in.Account, settings); err != nil {
 		return "", nil, err
 	}
@@ -116,6 +119,10 @@ func (e *Engine) executeUTLSGenerate(ctx context.Context, in GenerateInput, prep
 	}
 	if errObj := embeddedError(root); errObj != nil {
 		return nil, e.persistClassifiedFailure(ctx, in.Account, classifyEmbeddedError(errObj, cmp.Or(in.UpstreamModel, in.Model)), !in.IsProbe)
+	}
+	var verdict answerVerdict
+	if verdict.add(unwrapResponseMap(root)); !verdict.complete() {
+		return nil, e.recordFailure(ctx, in, badUpstreamAnswer("Upstream returned an empty answer / 上游返回了空回答"))
 	}
 	sanitized, summary, sErr := e.sanitizeGenerateResponse(root, in.Model)
 	if sErr != nil {

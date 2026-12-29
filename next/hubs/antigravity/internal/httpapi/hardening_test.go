@@ -543,13 +543,13 @@ func TestLoginEgressIsCheckedBeforeGoogle(t *testing.T) {
 		status     int
 		tokenCalls int32
 	}{
-		"datacenter":                      {block: []string{"block_datacenter_asn"}, org: "AS16276 OVH SAS", subject: "sub-new", status: 502},
-		"datacenter, own proxy":           {block: []string{"block_datacenter_asn"}, org: "AS16276 OVH SAS", owners: []string{"owner"}, subject: "sub-owner", status: 502},
-		"proxy of a banned account":       {block: []string{"block_tainted_ip"}, owners: []string{"owner"}, banned: true, subject: "sub-new", status: 502},
+		"datacenter":                      {block: []string{"block_datacenter_asn"}, org: "AS16276 OVH SAS", subject: "sub-new", status: 409},
+		"datacenter, own proxy":           {block: []string{"block_datacenter_asn"}, org: "AS16276 OVH SAS", owners: []string{"owner"}, subject: "sub-owner", status: 409},
+		"proxy of a banned account":       {block: []string{"block_tainted_ip"}, owners: []string{"owner"}, banned: true, subject: "sub-new", status: 409},
 		"proxy of two accounts":           {block: []string{"block_shared_egress"}, owners: []string{"owner", "second"}, subject: "sub-owner", status: 409},
 		"own proxy":                       {block: []string{"block_shared_egress", "block_same_subnet24", "block_tainted_ip"}, owners: []string{"owner"}, subject: "sub-owner", status: 200, tokenCalls: 1},
 		"proxy of another account":        {block: []string{"block_shared_egress"}, owners: []string{"owner"}, subject: "sub-new", status: 409, tokenCalls: 1},
-		"/24 of the proxy's only account": {block: []string{"block_same_subnet24"}, owners: []string{"owner"}, subject: "sub-new", status: 502, tokenCalls: 1},
+		"/24 of the proxy's only account": {block: []string{"block_same_subnet24"}, owners: []string{"owner"}, subject: "sub-new", status: 409, tokenCalls: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -705,7 +705,7 @@ for line in sys.stdin:
         send({"method": "session/update", "params": {"sessionId": "sess_401_123456", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "AT=" + token()}}}})
         send({"id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 1, "outputTokens": 1}}})
     elif method == "session/new":
-        send({"id": mid, "result": {"sessionId": "sess_401_123456", "configOptions": []}})
+        send({"id": mid, "result": {"sessionId": "sess_401_123456", "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": [{"value": "gemini-2.5-flash"}]}]}})
     elif mid is not None:
         send({"id": mid, "result": {"protocolVersion": 1}})
 `

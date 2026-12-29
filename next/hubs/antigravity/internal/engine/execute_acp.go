@@ -126,7 +126,7 @@ func (e *Engine) runACPTurn(
 			Model:        in.Model,
 			Request:      prepared,
 			Tokens:       tokens,
-			CredVersion:  acc.Generation,
+			CredVersion:  credVersion(acc.Generation),
 		}
 		var err error
 		res, err = e.acpPool.ExecuteTurn(ctx, turn, func(chunk acp.TurnChunk) error {
@@ -156,7 +156,8 @@ func (e *startedTurnError) Error() string { return e.err.Error() }
 func (e *startedTurnError) Unwrap() error { return e.err }
 
 // withACPRecovery runs call with the account's tokens. When Google answers 401 for the access token alone, the tokens
-// are refreshed once, the worker is dropped so that agy reads the new ones, and call runs again. acc is updated.
+// are refreshed once and call runs again with ForceWrite, which gives it a worker that has the new ones. Parallel calls
+// share that worker. acc is updated.
 func (e *Engine) withACPRecovery(ctx context.Context, acc *AccountRecord, call func(acp.TokenSync) error) error {
 	err := call(tokenSync(acc.Tokens, false))
 	var ae *acp.ACPError
@@ -170,9 +171,6 @@ func (e *Engine) withACPRecovery(ctx context.Context, acc *AccountRecord, call f
 		return err
 	}
 	acc.Tokens.AccessToken, acc.Tokens.RefreshToken, acc.Tokens.ExpiresAt = next.AccessToken, next.RefreshToken, next.ExpiresAt
-	if e.acpPool != nil {
-		e.acpPool.RemoveAccount(acc.ID, false)
-	}
 	return call(tokenSync(acc.Tokens, true))
 }
 

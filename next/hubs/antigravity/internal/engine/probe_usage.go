@@ -24,7 +24,7 @@ func (e *Engine) ProbeAccount(ctx context.Context, acc AccountRecord, model, pro
 
 	reqBody, _ := json.Marshal(map[string]any{
 		"contents":         []map[string]any{{"role": "user", "parts": []map[string]any{{"text": targetPrompt}}}},
-		"generationConfig": map[string]any{"maxOutputTokens": 32, "temperature": 0},
+		"generationConfig": map[string]any{"maxOutputTokens": 128, "temperature": 0},
 	})
 	start := time.Now()
 	out, err := e.ExecuteGenerate(ctx, GenerateInput{
@@ -102,6 +102,9 @@ func mergeDiscoveredMeta(acc AccountRecord, patch *DiscoveredProfile) (planType,
 
 // QueryUsage fetches live 5h/7d/per-model quota windows, updates accounts.quota_json & weekly_reset_unix, and returns UsageResponse.
 func (e *Engine) QueryUsage(ctx context.Context, acc AccountRecord) (*UsageResponse, *QuotaDTO, error) {
+	if !e.isCurrent(acc) {
+		return nil, nil, e.toHubError(staleAccountError(acc.ID), "")
+	}
 	settings := e.Settings()
 	if err := checkRequiredProxy(acc, settings); err != nil {
 		return nil, nil, err
@@ -180,7 +183,15 @@ func (e *Engine) fetchUpstreamQuotaDocs(ctx context.Context, acc AccountRecord, 
 func (e *Engine) fetchACPUsageDoc(ctx context.Context, acc AccountRecord, settings HubSettings) ([]byte, []byte, *DiscoveredProfile, error) {
 	var out []byte
 	err := e.withACPRecovery(ctx, &acc, func(tokens acp.TokenSync) error {
-		raw, home, err := acp.RunUsageCommandWithPolicy(ctx, settings.AgyBin, e.stateDir, acc.ID, acc.ProxyURL, settings.RequireProxy, e.resolveAccountTimezone(acc), tokens)
+		raw, home, err := e.acpPool.RunUsageCommand(ctx, acp.TurnInput{
+			AccountID:    acc.ID,
+			AgyBin:       settings.AgyBin,
+			ProxyURL:     acc.ProxyURL,
+			RequireProxy: settings.RequireProxy,
+			Timezone:     e.resolveAccountTimezone(acc),
+			Tokens:       tokens,
+			CredVersion:  credVersion(acc.Generation),
+		})
 		if home != nil && !isACPAuthRevoked(err) {
 			email := ""
 			if err == nil {

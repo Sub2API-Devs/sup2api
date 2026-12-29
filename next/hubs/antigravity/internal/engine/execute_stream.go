@@ -31,8 +31,9 @@ type streamRelay struct {
 
 	sanitizers map[int]*partSanitizer // candidate index
 	wrote      bool                   // a frame reached the client, so the HTTP status is out
-	hasOutput  bool                   // text, thought, tool call or other content
-	terminal   bool                   // finishReason or a blocked prompt
+	verdict    answerVerdict
+	terminal   bool             // finishReason or a blocked prompt
+	withheld   []map[string]any // frames that show nothing and came before any answer: the call may still fail
 }
 
 // relayStream forwards a 2xx stream. An upstream failure is recorded and returned as hErr; before the first frame the
@@ -63,8 +64,11 @@ func (r *streamRelay) run(resp *http.Response) error {
 	if err == nil {
 		err = readSSE(body, maxAnswerBytes, r.event)
 	}
-	if err == nil && !r.terminal && !r.hasOutput {
+	if err == nil && !r.verdict.complete() {
 		err = errors.New("upstream stream ended without any answer / 上游流式响应为空")
+	}
+	if err == nil {
+		err = r.sendWithheld()
 	}
 	if err == nil {
 		return r.finish()
@@ -99,24 +103,42 @@ func (r *streamRelay) event(data []byte) error {
 	if strField(resp, "modelVersion") == "" && r.model != "" {
 		resp["modelVersion"] = r.model
 	}
-	final := false
+	r.verdict.add(resp)
+	final, filled := false, false
 	cands, _ := resp["candidates"].([]any)
 	for _, c := range cands {
 		if cm, _ := c.(map[string]any); cm != nil {
-			final = r.candidate(cm) || final
+			ends, shows := r.candidate(cm)
+			final, filled = final || ends, filled || shows
 		}
 	}
-	feedback, _ := firstAny(resp, "promptFeedback", "prompt_feedback").(map[string]any)
-	blocked := firstString(feedback, "blockReason", "block_reason") != ""
-	r.terminal = r.terminal || final || blocked
+	r.terminal = r.terminal || final || r.verdict.blocked
 	if resp["usageMetadata"] != nil || final {
 		ensureUsageMetadata(resp, "")
+	}
+	if !r.verdict.answered && !r.verdict.blocked && (final || !filled) {
+		r.withheld = append(r.withheld, resp)
+		return nil
+	}
+	if err := r.sendWithheld(); err != nil {
+		return err
 	}
 	return r.send(resp)
 }
 
-// candidate sanitizes one candidate in place and reports whether it is finished.
-func (r *streamRelay) candidate(cm map[string]any) bool {
+func (r *streamRelay) sendWithheld() error {
+	frames := r.withheld
+	r.withheld = nil
+	for _, frame := range frames {
+		if err := r.send(frame); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// candidate sanitizes one candidate in place. It reports whether the candidate is finished and has parts to show.
+func (r *streamRelay) candidate(cm map[string]any) (final, filled bool) {
 	index := intField(cm, "index")
 	san := r.sanitizers[index]
 	if san == nil {
@@ -125,33 +147,20 @@ func (r *streamRelay) candidate(cm map[string]any) bool {
 	}
 	content, _ := cm["content"].(map[string]any)
 	parts, _ := content["parts"].([]any)
-	r.hasOutput = r.hasOutput || hasContent(parts)
 	parts = sanitizeParts(san, parts)
-	final := strField(cm, "finishReason") != ""
+	final = strField(cm, "finishReason") != ""
 	if final {
 		parts = san.flush(parts)
 	}
 	if len(parts) == 0 {
-		return final
+		return final, false
 	}
 	if content == nil {
 		content = map[string]any{"role": "model"}
 		cm["content"] = content
 	}
 	content["parts"] = parts
-	return final
-}
-
-func hasContent(parts []any) bool {
-	for _, p := range parts {
-		pm, _ := p.(map[string]any)
-		for key, value := range pm {
-			if key != "thought" && key != "thoughtSignature" && value != nil && value != "" {
-				return true
-			}
-		}
-	}
-	return false
+	return final, true
 }
 
 // writeHeld sends the text the sanitizers still hold back, with finishReason unless that is empty.
