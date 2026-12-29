@@ -128,8 +128,7 @@ export async function fetchOverview(silent = false): Promise<OverviewStats> {
     telemetry_online: num(r?.telemetry_online ?? r?.telemetry_online_accounts ?? r?.resident_online),
     rate_limited: num(r?.rate_limited ?? r?.rate_limited_accounts),
     auth_expired: num(r?.auth_expired ?? r?.auth_expired_accounts),
-    error: num(r?.error ?? r?.error_accounts),
-    disabled: num(r?.disabled ?? r?.disabled_accounts)
+    error: num(r?.error ?? r?.error_accounts)
   }
 }
 

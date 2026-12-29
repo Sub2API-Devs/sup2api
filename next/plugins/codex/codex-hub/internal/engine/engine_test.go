@@ -1001,9 +1001,9 @@ func TestQueryUsageListAndConsumeResetCreditAndLifecycle(t *testing.T) {
 		t.Fatalf("expected RotateSessionSlots to clear idle session slots after reset, got %+v", st)
 	}
 
-	// 4. OnAccountDisabledOrDeleted evicts runtime state and stops background telemetry owner cleanly.
+	// 4. OnAccountDeleted evicts runtime state and stops background telemetry owner cleanly.
 	eng.OnAccountUpdated(context.Background(), acc.ID)
-	eng.OnAccountDisabledOrDeleted(context.Background(), acc.ID)
+	eng.OnAccountDeleted(context.Background(), acc.ID)
 	_ = eng.Simulator().WaitAsync(context.Background())
 	if st := eng.AccountTelemetryStatus(acc.ID); st.TelemetryActive || st.ActiveSessions != 0 {
 		t.Fatalf("expected telemetry stopped and sessions=0 after disable, got %+v", st)

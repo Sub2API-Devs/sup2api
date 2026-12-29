@@ -210,10 +210,8 @@ func TestStoreAccountLifecycleReauthAndAPIKeys(t *testing.T) {
 	}
 
 	// Re-authorize in place by AccountID without passing ProxyURL: must preserve cxh_ak_..., installation_id, proxy, and automation settings.
-	errSt := store.StatusError
-	errReason := "refresh token expired"
-	if _, err := st.UpdateAccountFields(ctx, created.Account.ID, store.AccountPatch{Status: &errSt, StatusReason: &errReason}); err != nil {
-		t.Fatalf("UpdateAccountFields status: %v", err)
+	if _, err := st.TransitionAccountStatus(ctx, created.Account.ID, store.StatusError, "refresh token expired"); err != nil {
+		t.Fatalf("TransitionAccountStatus: %v", err)
 	}
 	reauthed, err := st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
 		AccountID: created.Account.ID,

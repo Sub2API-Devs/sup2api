@@ -7,7 +7,6 @@ import (
 
 const (
 	StatusActive      = "active"
-	StatusDisabled    = "disabled"
 	StatusError       = "error"
 	StatusAuthExpired = "auth_expired"
 	StatusRateLimited = "rate_limited"
@@ -261,8 +260,6 @@ type AccountPatch struct {
 	UserAgent             *string
 	PinUserAgentVersion   *bool
 	ClearClientIdentity   bool
-	Status                *string
-	StatusReason          *string
 	AutoResetMode         *string
 	AutoResetThresholdDir *string
 	AutoResetDays         *float64
@@ -319,7 +316,6 @@ type OverviewStats struct {
 	RateLimitedAccounts int64            `json:"rate_limited_accounts"`
 	AuthExpiredAccounts int64            `json:"auth_expired_accounts"`
 	ErrorAccounts       int64            `json:"error_accounts"`
-	DisabledAccounts    int64            `json:"disabled_accounts"`
 	ByStatus            map[string]int64 `json:"by_status"`
 	ByPlanType          map[string]int64 `json:"by_plan_type"`
 	TotalRequests       int64            `json:"total_requests"`

@@ -180,24 +180,15 @@ func isStatusEnabled(rawStatus string) bool {
 	return st == "" || st == "active" || st == "cooldown" || st == "rate_limited"
 }
 
-func resolveHostAccountStatus(rawStatus string, enabled bool) string {
+func resolveHostAccountStatus(rawStatus string) string {
 	if isStatusEnabled(rawStatus) {
-		if enabled {
-			return "active"
-		}
-		return "disabled"
+		return "active"
 	}
-	switch strings.ToLower(strings.TrimSpace(rawStatus)) {
-	case "disabled":
-		return "disabled"
-	case "auto_disabled":
-		return "auto_disabled"
-	default:
-		return "error"
-	}
+	return "error"
 }
 
-// IsEnabled reports whether the account is enabled for traffic, refresh, and background telemetry residency.
+// IsEnabled reports whether background work (scheduled refresh, telemetry residency) runs for the account.
+// It never gates client calls.
 func (a AccountRuntimeInfo) IsEnabled() bool {
 	if a.Enabled != nil {
 		return *a.Enabled
@@ -251,7 +242,7 @@ func (a AccountRuntimeInfo) ToProtoAccount() *pluginv1.Account {
 	creds := a.ResolvedCredentials()
 	credsBytes, _ := json.Marshal(creds)
 	en := a.IsEnabled()
-	st := resolveHostAccountStatus(a.Status, en)
+	st := resolveHostAccountStatus(a.Status)
 	out := &pluginv1.Account{
 		Id:              a.ID,
 		Name:            a.Name,

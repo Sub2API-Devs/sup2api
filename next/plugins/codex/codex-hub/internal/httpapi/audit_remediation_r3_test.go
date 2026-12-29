@@ -106,9 +106,7 @@ func TestR3DataplaneStreamRequiredHeaderScrubCancelAndMidStreamSSEError(t *testi
 	}
 
 	// 4. [Dim5 P2-3] Mid-stream HTTP 200 SSE response.failed / event: error MUST NOT recover rate_limited -> active!
-	rlSt := store.StatusRateLimited
-	rlReason := "window full"
-	if _, err := env.st.UpdateAccountFields(context.Background(), accID, store.AccountPatch{Status: &rlSt, StatusReason: &rlReason}); err != nil {
+	if _, err := env.st.TransitionAccountStatus(context.Background(), accID, store.StatusRateLimited, "window full"); err != nil {
 		t.Fatalf("set rate_limited: %v", err)
 	}
 	midStreamFail := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -264,7 +262,7 @@ func TestR3ActiveWSRevocationWSInitFullSeedReauthAndValkeyPTTL(t *testing.T) {
 		t.Fatalf("expected preloaded DurableKVEntry.ExpiresAt ~3m in future, got %v", foundTTL)
 	}
 
-	// 6. [BIZ-15] Direct-client WS connection (without WS-Init) is also immediately closed when account is disabled!
+	// 6. [BIZ-15] Direct-client WS connection (without WS-Init) is also immediately closed when the account is deleted!
 	directConn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + newAK}},
 	})
@@ -273,17 +271,15 @@ func TestR3ActiveWSRevocationWSInitFullSeedReauthAndValkeyPTTL(t *testing.T) {
 	}
 	defer directConn.CloseNow()
 
-	patchDisSt, _, patchDisRaw := env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/accounts/%d", accID), adminTok, nil, map[string]any{
-		"status": "disabled",
-	})
-	if patchDisSt != http.StatusOK {
-		t.Fatalf("PATCH status=disabled: %d %s", patchDisSt, patchDisRaw)
+	delSt, _, delRaw := env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/v1/accounts/%d", accID), adminTok, nil, nil)
+	if delSt != http.StatusOK {
+		t.Fatalf("DELETE account: %d %s", delSt, delRaw)
 	}
-	disReadCtx, disReadCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer disReadCancel()
-	_, _, disErr := directConn.Read(disReadCtx)
-	if websocket.CloseStatus(disErr) != websocket.StatusPolicyViolation {
-		t.Fatalf("expected direct WS close code 1008 on PATCH status=disabled, got %d (err=%v)", websocket.CloseStatus(disErr), disErr)
+	delReadCtx, delReadCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer delReadCancel()
+	_, _, delErr := directConn.Read(delReadCtx)
+	if websocket.CloseStatus(delErr) != websocket.StatusPolicyViolation {
+		t.Fatalf("expected direct WS close code 1008 on account deletion, got %d (err=%v)", websocket.CloseStatus(delErr), delErr)
 	}
 }
 

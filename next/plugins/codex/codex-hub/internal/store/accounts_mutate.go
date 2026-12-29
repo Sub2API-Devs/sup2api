@@ -20,8 +20,8 @@ func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) 
 	return s.UpdateAccountFields(ctx, id, patch)
 }
 
-// UpdateAccountFields applies partial console edits (name, proxy, persona, status, automation) to an account.
-// When patch.Status is non-nil, bound API key hashes are evicted from Valkey cache immediately.
+// UpdateAccountFields applies partial console edits (name, proxy, persona, automation) to an account.
+// Account status is observation-only and is never editable through a patch.
 func (s *Store) UpdateAccountFields(ctx context.Context, id int64, patch AccountPatch) (*AccountView, error) {
 	if id <= 0 {
 		return nil, ErrNotFound
@@ -38,9 +38,6 @@ func (s *Store) UpdateAccountFields(ctx context.Context, id int64, patch Account
 	if res.RowsAffected == 0 {
 		return nil, ErrNotFound
 	}
-	if patch.Status != nil {
-		s.invalidateBoundAccountKeys(ctx, id)
-	}
 	return s.GetAccountViewByID(ctx, id)
 }
 
@@ -56,12 +53,6 @@ func (s *Store) buildAccountPatchUpdates(accountID int64, patch AccountPatch) (m
 	}
 	if err := applyClientIdentityPatch(updates, patch); err != nil {
 		return nil, err
-	}
-	if patch.Status != nil {
-		updates["status"] = strings.TrimSpace(*patch.Status)
-	}
-	if patch.StatusReason != nil {
-		updates["status_reason"] = *patch.StatusReason
 	}
 	if err := applyAutomationPatch(updates, patch); err != nil {
 		return nil, err
@@ -148,17 +139,6 @@ func applyAutomationPatch(updates map[string]any, patch AccountPatch) error {
 		updates["auto_credits_mode"] = mode
 	}
 	return nil
-}
-
-func (s *Store) invalidateBoundAccountKeys(ctx context.Context, accountID int64) {
-	var hashes []string
-	err := s.db.WithContext(ctx).
-		Model(&APIKey{}).
-		Where("account_id = ?", accountID).
-		Pluck("key_hash", &hashes).Error
-	if err == nil && len(hashes) > 0 {
-		s.notifyInvalidatedKeys(ctx, hashes...)
-	}
 }
 
 // UpdateAccountTokens persists refreshed OAuth tokens and discovered subscription metadata,
