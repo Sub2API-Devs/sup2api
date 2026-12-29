@@ -12304,7 +12304,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - `GET /healthz` 的 `effective_engine` 是当前实际使用的通道，用来发现 `"auto"` 退到了 `"utls"`；`agy_available` 表示 `agy_bin` 当前能否执行。
 - **`agy_bin` 由启动环境锁定**：取自 `ANTIGRAVITY_HUB_CLI_BIN`（缺省 `/usr/local/bin/agy`），`GET /api/v1/settings` 只读返回，不能经设置接口、管理台或插件改成别的程序，否则有设置权限的人可以让 Hub 执行任意文件。
 - **`require_proxy` 对两条通道都强制生效**：没有代理的账号不能登录、转发、探活或查询用量，`agy` 子进程也不会用宿主机的公网 IP 直连。
-- **账号代次与令牌写回**：换凭证、换代理、删除账号都会提升账号代次（Epoch），旧代次的请求和续期不能再改写账号状态，旧代次的请求也不会发往上游，返回可重试的 `503`；ACP 进程池另外记住每个账号的最新凭证版本，更旧的请求不能替换工作进程，也不能写令牌文件，正在运行的 `/usage` 命令随账号变更结束；续期写回在行锁内比对 `usedRefreshToken`，库里的 `refresh_token` 已不是续期时用的那个就放弃写回。停机时等待进行中的续期落库。
+- **账号代次与令牌写回**：换凭证、换代理、删除账号都会提升账号代次（Epoch），旧代次的请求和续期不能再改写账号状态，旧代次的请求也不会发往上游，返回可重试的 `503`；ACP 进程池另外记住每个账号的最新凭证版本，更旧的请求不能替换工作进程，也不能写令牌文件，账号变更会先结束该账号所有在跑的 `agy`（工作进程、正在冷启动或正在停止的进程、`/usage` 命令），等它们退出后才放行新代次的请求；续期写回在行锁内比对 `usedRefreshToken`，库里的 `refresh_token` 已不是续期时用的那个就放弃写回。停机时等待进行中的续期落库。
 - **`agy acp` 账号级隔离进程池（`internal/acp`）**：
   - 每个账号拥有权限为 `0700` 的独立状态目录 `<state_dir>/accounts/<account_id>` 作为子进程 `HOME`，OAuth 令牌原子写入 `~/.gemini/antigravity-cli/antigravity-oauth-token`（`0600`），轮次结束后自动检测并持久化 `agy` 自行刷新的 `refresh_token`，轮次失败、超时或客户端断开时同样持久化（授权已被 Google 撤销的除外）；
   - 账号代理统一注入子进程 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（`socks5://` 自动升级为 `socks5h://` 防止本机 DNS 泄露），按出口 IP 国家/地区确定性推导 IANA `TZ`，并设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`；

@@ -695,6 +695,7 @@ if sys.argv[1:3] == ["-p", "/usage"]:
         sys.exit("rpc error: UNAUTHENTICATED: invalid authentication credentials")
     print(json.dumps({"command": {"data": {"groups": [{"displayName": "Gemini", "buckets": [{"window": "5h", "remainingFraction": 0.5, "resetTime": "2030-01-01T00:00:00Z"}]}]}}}))
     sys.exit(0)
+seq = 0
 for line in sys.stdin:
     msg = json.loads(line)
     mid, method = msg.get("id"), msg.get("method", "")
@@ -702,10 +703,11 @@ for line in sys.stdin:
         if token().startswith("stale"):
             send({"id": mid, "error": {"code": -32000, "message": "UNAUTHENTICATED: invalid authentication credentials"}})
             continue
-        send({"method": "session/update", "params": {"sessionId": "sess_401_123456", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "AT=" + token()}}}})
+        send({"method": "session/update", "params": {"sessionId": msg["params"]["sessionId"], "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "AT=" + token()}}}})
         send({"id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 1, "outputTokens": 1}}})
     elif method == "session/new":
-        send({"id": mid, "result": {"sessionId": "sess_401_123456", "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": [{"value": "gemini-2.5-flash"}]}]}})
+        seq += 1
+        send({"id": mid, "result": {"sessionId": "sess_401_%06d" % seq, "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": [{"value": "gemini-2.5-flash"}]}]}})
     elif mid is not None:
         send({"id": mid, "result": {"protocolVersion": 1}})
 `
