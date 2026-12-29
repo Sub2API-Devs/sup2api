@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { formatDateTime } from '@subhub/web-kit'
+import { QuotaBar, formatDateTime } from '@subhub/web-kit'
 import type { AccountQuota } from '@/api/types'
 import { t } from '@/kit'
-import QuotaBar from './QuotaBar.vue'
 
 const props = defineProps<{ quota: AccountQuota; refreshing?: boolean; readonly?: boolean }>()
 const emit = defineEmits<{ (e: 'refresh'): void }>()
@@ -18,10 +17,11 @@ const isEmpty = computed(() => !props.quota.windows.length && !models.value.leng
 <template>
   <div class="agh-quota">
     <span v-if="isEmpty" class="cxh-muted-text">{{ t('quota.empty') }}</span>
-    <QuotaBar v-for="win in quota.windows" :key="win.key" :label="win.key" :used="win.used_percent" :resets-at="win.resets_at" />
+    <QuotaBar v-for="win in quota.windows" :key="win.key" mode="remaining" :label="win.key" :used="win.used_percent" :resets-at="win.resets_at" />
     <QuotaBar
       v-for="item in models.slice(0, INLINE_MODELS)"
       :key="item.model"
+      mode="remaining"
       :label="item.model"
       :used="item.used_percent"
       :resets-at="item.resets_at"
@@ -35,6 +35,7 @@ const isEmpty = computed(() => !props.quota.windows.length && !models.value.leng
           <QuotaBar
             v-for="item in models"
             :key="item.model"
+            mode="remaining"
             :label="item.model"
             :used="item.used_percent"
             :resets-at="item.resets_at"

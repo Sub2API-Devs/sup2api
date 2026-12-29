@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { formatDateTime } from '@subhub/web-kit'
+import { ExternalLink, formatDateTime } from '@subhub/web-kit'
 import type { HubAccount } from '@/api/types'
 import { localizeBilingualMessage, t } from '@/kit'
 import { statusMeta } from '@/utils/format'
-import ExternalLink from './ExternalLink.vue'
 import FamilyGroupTag from './FamilyGroupTag.vue'
 
 const props = defineProps<{ account: HubAccount }>()

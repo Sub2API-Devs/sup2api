@@ -2,8 +2,8 @@
 import { computed, onMounted, reactive, ref, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
-import { AccountKeyResultBox } from '@subhub/web-kit'
-import { checkAccountEgress, deleteAccount, refreshAccountUsage, rotateAccountKey } from '@/api/hub'
+import { AccountKeyResultBox, createAccountsList } from '@subhub/web-kit'
+import { checkAccountEgress, deleteAccount, fetchAccounts, fetchOverview, refreshAccountUsage, rotateAccountKey } from '@/api/hub'
 import type { HubAccount } from '@/api/types'
 import AccountAuthDialog from '@/components/AccountAuthDialog.vue'
 import AccountEditDialog from '@/components/AccountEditDialog.vue'
@@ -11,20 +11,12 @@ import AccountOverviewCards from '@/components/AccountOverviewCards.vue'
 import AccountsTable from '@/components/AccountsTable.vue'
 import AccountTestDialog from '@/components/AccountTestDialog.vue'
 import { t, useAutoRefreshState, useAutoRefreshSubscription, useCurrentUser } from '@/kit'
-import { createAccountsStore } from '@/stores/accounts'
 import { ACCOUNT_STATUSES, PLAN_FILTERS, accountLabel, planTag, statusMeta } from '@/utils/format'
 
 const { isViewer } = useCurrentUser()
-const { loading, loadFailed, stats, accounts, total, filtered, filters, load, applyFilters } = createAccountsStore()
+const { loading, loadFailed, stats, accounts, total, filtered, filters, searchInput, load, applyFilters, submitSearch } =
+  createAccountsList({ fetchOverview, fetchAccounts })
 const { refreshIntervalSec } = useAutoRefreshState()
-
-/** What is being typed. It filters nothing until it is submitted, so an automatic reload keeps the shown list. */
-const searchInput = ref(filters.search)
-
-function submitSearch() {
-  filters.search = searchInput.value
-  return applyFilters()
-}
 
 onMounted(() => void load())
 useAutoRefreshSubscription(load)

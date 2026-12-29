@@ -1,8 +1,15 @@
+import {
+  asList,
+  asRecord,
+  nullableNum,
+  num,
+  type AccountsPage,
+  type AccountsQuery,
+  type RawRecord
+} from '@subhub/web-kit'
 import { apiRequest } from '@/kit'
 import type {
   AccountQuota,
-  AccountsPage,
-  AccountsQuery,
   AuthCommonFields,
   AuthCompleteResult,
   EgressReport,
@@ -20,32 +27,26 @@ import type {
   UpdateAccountPayload
 } from './types'
 
-type Rec = Record<string, unknown>
-
-const rec = (v: unknown): Rec => (v && typeof v === 'object' ? (v as Rec) : {})
-const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-const optNum = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
-const num = (v: unknown): number => optNum(v) ?? 0
 const time = (v: unknown): string | null => str(v) || null
-const ids = (v: unknown): number[] => list(v).map(num).filter((id) => id > 0)
-const texts = (v: unknown): string[] => list(v).map(str).filter(Boolean)
+const ids = (v: unknown): number[] => asList(v).map((id) => num(id)).filter((id) => id > 0)
+const texts = (v: unknown): string[] => asList(v).map(str).filter(Boolean)
 
-function normalizeUsage(raw: Rec) {
-  return { used_percent: optNum(raw.used_percent), resets_at: time(raw.resets_at) }
+function normalizeUsage(raw: RawRecord) {
+  return { used_percent: nullableNum(raw.used_percent), resets_at: time(raw.resets_at) }
 }
 
 function normalizeQuota(raw: unknown): AccountQuota {
-  const r = rec(raw)
+  const r = asRecord(raw)
   return {
-    windows: list(r.windows).map(rec).map((w): QuotaWindow => ({ key: str(w.key), ...normalizeUsage(w) })),
-    models: list(r.models).map(rec).map((m): ModelQuota => ({ model: str(m.model), ...normalizeUsage(m) })),
+    windows: asList(r.windows).map(asRecord).map((w): QuotaWindow => ({ key: str(w.key), ...normalizeUsage(w) })),
+    models: asList(r.models).map(asRecord).map((m): ModelQuota => ({ model: str(m.model), ...normalizeUsage(m) })),
     fetched_at: time(r.fetched_at)
   }
 }
 
 export function normalizeEgress(raw: unknown): EgressReport | null {
-  const r = rec(raw)
+  const r = asRecord(raw)
   if (!str(r.ip) && !str(r.checked_at)) return null
   return {
     ip: str(r.ip),
@@ -68,7 +69,7 @@ export function normalizeEgress(raw: unknown): EgressReport | null {
 
 function normalizeFamilyGroup(raw: unknown): FamilyGroup | null {
   if (!raw || typeof raw !== 'object') return null
-  const r = rec(raw)
+  const r = asRecord(raw)
   return {
     reset_at: time(r.reset_at),
     peer_ids: ids(r.peer_ids),
@@ -80,7 +81,7 @@ function normalizeFamilyGroup(raw: unknown): FamilyGroup | null {
 }
 
 export function normalizeAccount(raw: unknown): HubAccount {
-  const r = rec(raw)
+  const r = asRecord(raw)
   return {
     id: num(r.id ?? r.account_id),
     name: str(r.name),
@@ -110,7 +111,7 @@ export function normalizeAccount(raw: unknown): HubAccount {
 }
 
 export async function fetchOverview(silent = false): Promise<OverviewStats> {
-  const r = rec(await apiRequest<unknown>('/api/v1/overview', { silent }))
+  const r = asRecord(await apiRequest<unknown>('/api/v1/overview', { silent }))
   return {
     total_accounts: num(r.total_accounts),
     active: num(r.active),
@@ -123,21 +124,10 @@ export async function fetchOverview(silent = false): Promise<OverviewStats> {
   }
 }
 
-export async function fetchAccounts(query: AccountsQuery, silent = false): Promise<AccountsPage> {
-  const r = rec(
-    await apiRequest<unknown>('/api/v1/accounts', {
-      query: {
-        page: query.page,
-        page_size: query.page_size,
-        search: query.search.trim(),
-        status: query.status,
-        plan_type: query.plan_type
-      },
-      silent
-    })
-  )
-  const items = list(r.items).map(normalizeAccount)
-  return { items, total: optNum(r.total) ?? items.length }
+export async function fetchAccounts(query: AccountsQuery, silent = false): Promise<AccountsPage<HubAccount>> {
+  const r = asRecord(await apiRequest<unknown>('/api/v1/accounts', { query: { ...query }, silent }))
+  const items = asList(r.items).map(normalizeAccount)
+  return { items, total: nullableNum(r.total) ?? items.length }
 }
 
 export async function updateAccount(id: number, payload: UpdateAccountPayload): Promise<HubAccount> {
@@ -149,7 +139,7 @@ export async function deleteAccount(id: number): Promise<void> {
 }
 
 export async function rotateAccountKey(id: number): Promise<string> {
-  const r = rec(await apiRequest<unknown>(`/api/v1/accounts/${id}/rotate-key`, { method: 'POST' }))
+  const r = asRecord(await apiRequest<unknown>(`/api/v1/accounts/${id}/rotate-key`, { method: 'POST' }))
   return str(r.account_api_key)
 }
 
@@ -158,7 +148,7 @@ export async function refreshAccountUsage(id: number): Promise<void> {
 }
 
 export async function checkAccountEgress(id: number): Promise<EgressReport | null> {
-  const r = rec(await apiRequest<unknown>(`/api/v1/accounts/${id}/check-egress`, { method: 'POST' }))
+  const r = asRecord(await apiRequest<unknown>(`/api/v1/accounts/${id}/check-egress`, { method: 'POST' }))
   return normalizeEgress(r.egress)
 }
 
@@ -169,12 +159,12 @@ export async function checkProxyEgress(proxyUrl: string, accountId?: number): Pr
 }
 
 function normalizeAuthResult(raw: unknown): AuthCompleteResult {
-  const r = rec(raw)
+  const r = asRecord(raw)
   return { account: normalizeAccount(r.account), account_api_key: str(r.account_api_key) }
 }
 
 export async function startGoogleOAuth(payload: AuthCommonFields): Promise<OAuthStartResponse> {
-  const r = rec(await apiRequest<unknown>('/api/v1/oauth/google/start', { method: 'POST', body: payload }))
+  const r = asRecord(await apiRequest<unknown>('/api/v1/oauth/google/start', { method: 'POST', body: payload }))
   return {
     session_id: str(r.session_id),
     authorize_url: str(r.authorize_url),
@@ -193,19 +183,19 @@ export async function importAccount(payload: ImportAccountPayload): Promise<Auth
 
 /** Always answers HTTP 200; ok tells whether the model replied. */
 export async function testAccount(id: number, payload: TestAccountPayload): Promise<TestAccountResult> {
-  const r = rec(
+  const r = asRecord(
     await apiRequest<unknown>(`/api/v1/accounts/${id}/test`, { method: 'POST', body: payload, silent: true })
   )
   return {
     ok: r.ok === true,
-    status_code: optNum(r.status_code),
+    status_code: nullableNum(r.status_code),
     transport: str(r.transport),
     model: str(r.model),
     response_model: str(r.response_model),
-    latency_ms: optNum(r.latency_ms),
+    latency_ms: nullableNum(r.latency_ms),
     output_text: str(r.output_text),
-    input_tokens: optNum(r.input_tokens),
-    output_tokens: optNum(r.output_tokens),
+    input_tokens: nullableNum(r.input_tokens),
+    output_tokens: nullableNum(r.output_tokens),
     error_code: str(r.error_code),
     message: str(r.message),
     verify_url: str(r.verify_url),
@@ -247,9 +237,9 @@ const SETTINGS_SHAPE: HubSettings = {
  * Settings this console does not know are kept and sent back.
  */
 function parseSettings(raw: unknown): HubSettings {
-  const r = rec(raw)
+  const r = asRecord(raw)
   // Go encodes an empty list as null.
-  const settings: Rec = { ...r, high_risk_proxy_hosts: r.high_risk_proxy_hosts === null ? [] : r.high_risk_proxy_hosts }
+  const settings: RawRecord = { ...r, high_risk_proxy_hosts: r.high_risk_proxy_hosts === null ? [] : r.high_risk_proxy_hosts }
   for (const [key, sample] of Object.entries(SETTINGS_SHAPE)) {
     const value = settings[key]
     if (typeof value !== typeof sample || Array.isArray(value) !== Array.isArray(sample)) {

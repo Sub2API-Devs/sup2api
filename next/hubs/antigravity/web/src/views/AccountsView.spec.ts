@@ -56,7 +56,7 @@ describe('AccountsView', () => {
     mockHub(list())
     const wrapper = await mountView()
     const values = ['total', 'active', 'sessions', 'verification', 'banned', 'attention'].map((key) =>
-      byId(wrapper, `stat-${key}`).get('.agh-stat-value').text()
+      byId(wrapper, `stat-${key}`).get('.cxh-stat-value').text()
     )
     expect(values).toEqual(['9', '4', '3', '5', '6', '4'])
     expect(byId(wrapper, 'stat-attention').text()).toContain('限流 1 · 凭证失效 1 · 异常 2')
