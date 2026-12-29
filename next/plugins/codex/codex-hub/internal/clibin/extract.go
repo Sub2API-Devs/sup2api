@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -26,6 +27,8 @@ const (
 	dirMode     = 0o700
 	binaryMode  = 0o755
 	hashBufSize = 64 << 10
+	// staleTempAge keeps CleanupStale away from a temporary file that is still being written.
+	staleTempAge = 10 * time.Minute
 )
 
 var (
@@ -84,6 +87,12 @@ func ensureContent(stateDir, content, digest string) (ExtractedBinary, error) {
 	dir := filepath.Join(stateDir, cliDirName, digest)
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return ExtractedBinary{}, fmt.Errorf("clibin: create state directory: %w", err)
+	}
+	// MkdirAll leaves the mode of existing directories alone.
+	for _, private := range []string{filepath.Dir(dir), dir} {
+		if err := os.Chmod(private, dirMode); err != nil {
+			return ExtractedBinary{}, fmt.Errorf("clibin: restrict state directory: %w", err)
+		}
 	}
 	bin := ExtractedBinary{Path: filepath.Join(dir, binaryName), SHA256: digest}
 	if isIntact(bin) {
@@ -144,8 +153,8 @@ func writeAtomically(dir, target, content string) (err error) {
 	return os.Rename(tmp.Name(), target)
 }
 
-// CleanupStale removes the extraction directories of other versions and leftover temporary files under
-// <stateDir>/cli. Unknown names are left alone. Call it only while the active binary is running.
+// CleanupStale removes the extraction directories of other versions and temporary files older than
+// staleTempAge under <stateDir>/cli. Unknown names are left alone. Call it only while the active binary is running.
 func CleanupStale(stateDir, activeSHA256 string) error {
 	root := filepath.Join(stateDir, cliDirName)
 	entries, err := os.ReadDir(root)
@@ -159,16 +168,24 @@ func CleanupStale(stateDir, activeSHA256 string) error {
 	for _, entry := range entries {
 		name := entry.Name()
 		staleDigest := digestDirRegex.MatchString(name) && name != activeSHA256
-		if staleDigest || strings.HasPrefix(name, tempPrefix) {
-			errs = append(errs, os.RemoveAll(filepath.Join(root, name)))
+		file := filepath.Join(root, name)
+		if staleDigest || strings.HasPrefix(name, tempPrefix) && isStaleTemp(file) {
+			errs = append(errs, os.RemoveAll(file))
 		}
 	}
 	leftovers, err := filepath.Glob(filepath.Join(root, activeSHA256, tempPrefix+"*"))
 	errs = append(errs, err)
 	for _, file := range leftovers {
-		errs = append(errs, os.Remove(file))
+		if isStaleTemp(file) {
+			errs = append(errs, os.Remove(file))
+		}
 	}
 	return errors.Join(errs...)
+}
+
+func isStaleTemp(file string) bool {
+	info, err := os.Lstat(file)
+	return err == nil && time.Since(info.ModTime()) > staleTempAge
 }
 
 // contentReader hides strings.Reader.WriteTo, which would copy the whole payload to the heap for writers

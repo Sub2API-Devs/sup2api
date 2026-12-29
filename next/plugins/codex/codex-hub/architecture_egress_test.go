@@ -21,12 +21,20 @@ const bridgetestPkg = "internal/bridge/bridgetest"
 var egressRules = map[string]struct {
 	names   []string // nil forbids the import itself
 	allowed []string
+	always  []string // forbidden in the allowed packages too
 }{
 	"crypto/tls": {allowed: []string{"internal/store", "internal/valkey"}},
 	"net/http": {
 		names:   []string{"Client", "Transport", "DefaultClient", "DefaultTransport", "Get", "Head", "Post", "PostForm"},
 		allowed: []string{"internal/bridge"},
+		// These use the process-wide transport, which honors HTTP_PROXY and dials any host.
+		always: []string{"DefaultClient", "DefaultTransport", "Get", "Head", "Post", "PostForm"},
 	},
+	"net/http/httputil": {allowed: []string{"internal/bridge"}},
+	"os/exec":           {allowed: []string{"internal/bridge"}},
+	"syscall":           {names: []string{"Connect"}, allowed: []string{"internal/bridge"}},
+	// Only the in-process lock client; the codes and status subpackages are plain error values.
+	"google.golang.org/grpc": {allowed: []string{"internal/engine"}},
 	"net": {
 		names:   []string{"Dial", "DialTimeout", "DialTCP", "DialUDP", "DialIP", "DialUnix", "Dialer"},
 		allowed: []string{"internal/bridge", "internal/store", "internal/valkey"},
@@ -73,6 +81,16 @@ func TestEgressGuardDetectsDirectConnections(t *testing.T) {
 		{"websocket", "internal/httpapi", `import "github.com/coder/websocket"; var d = websocket.Dial`},
 		{"dot import", "internal/engine", `import . "net/http"; var c Client`},
 		{"tls in bridge", "internal/bridge", `import _ "crypto/tls"`},
+		{"subprocess", "internal/engine", `import "os/exec"; var c = exec.Command("curl")`},
+		{"reverse proxy", "internal/httpapi", `import "net/http/httputil"; var p httputil.ReverseProxy`},
+		{"raw connect", "internal/engine/persona", `import "syscall"; var c = syscall.Connect`},
+		{"grpc", "internal/httpapi", `import "google.golang.org/grpc"; var c grpc.ClientConn`},
+		{"default client in bridge", "internal/bridge", `import "net/http"; var c = http.DefaultClient`},
+		{"http.Get in bridge", "internal/bridge", `import "net/http"; var _, _ = http.Get("https://chatgpt.com")`},
+		{"bare client in bridge", "internal/bridge", `import "net/http"; var c = &http.Client{Timeout: 1}`},
+		{"nil transport in bridge", "internal/bridge", `import "net/http"; var c = http.Client{Transport: nil}`},
+		{"new client in bridge", "internal/bridge", `import h "net/http"; var c = new(h.Client)`},
+		{"zero client in bridge", "internal/bridge", `import "net/http"; var c http.Client`},
 	} {
 		af, err := parser.ParseFile(token.NewFileSet(), tc.name, "package p; "+tc.src, 0)
 		if err != nil {
@@ -82,12 +100,19 @@ func TestEgressGuardDetectsDirectConnections(t *testing.T) {
 			t.Errorf("%s in %s was not detected", tc.name, tc.pkg)
 		}
 	}
-	af, err := parser.ParseFile(token.NewFileSet(), "ok", `package p; import "net/http"; var s http.Server; var m = http.MethodGet`, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := egressViolations("cmd/codex-hub", af); len(got) != 0 {
-		t.Errorf("an inbound server was rejected: %v", got)
+	for _, tc := range []struct{ name, pkg, src string }{
+		{"inbound server", "cmd/codex-hub", `import "net/http"; var s http.Server; var m = http.MethodGet`},
+		{"signal", "cmd/codex-hub", `import "syscall"; var s = syscall.SIGTERM`},
+		{"grpc status", "internal/httpapi", `import "google.golang.org/grpc/status"; var e = status.Error`},
+		{"bridge client", "internal/bridge", `import "net/http"; var rt http.RoundTripper; var c *http.Client = &http.Client{Transport: rt}`},
+	} {
+		af, err := parser.ParseFile(token.NewFileSet(), tc.name, "package p; "+tc.src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := egressViolations(tc.pkg, af); len(got) != 0 {
+			t.Errorf("%s in %s was rejected: %v", tc.name, tc.pkg, got)
+		}
 	}
 }
 
@@ -122,18 +147,28 @@ func egressViolations(pkg string, af *ast.File) []string {
 	for _, imp := range af.Imports {
 		dep, _ := strconv.Unquote(imp.Path.Value)
 		rule, ok := egressRules[dep]
-		if !ok || slices.Contains(rule.allowed, pkg) {
+		if !ok {
 			continue
+		}
+		names, allowed := rule.names, slices.Contains(rule.allowed, pkg)
+		if allowed && rule.always == nil {
+			continue
+		}
+		if allowed {
+			names = rule.always
 		}
 		local := path.Base(dep)
 		if imp.Name != nil {
 			local = imp.Name.Name
 		}
-		if rule.names == nil || local == "." {
+		if names == nil || local == "." {
 			out = append(out, "must not import "+dep)
 			continue
 		}
-		restricted[local] = rule.names
+		restricted[local] = names
+		if allowed && dep == "net/http" {
+			out = append(out, bareClients(local, af)...)
+		}
 	}
 	ast.Inspect(af, func(n ast.Node) bool {
 		if sel, ok := n.(*ast.SelectorExpr); ok && slices.Contains(restricted[identName(sel.X)], sel.Sel.Name) {
@@ -142,6 +177,36 @@ func egressViolations(pkg string, af *ast.File) []string {
 		return true
 	})
 	return out
+}
+
+// bareClients reports every http.Client value without an explicit Transport: such a client falls back to
+// http.DefaultTransport. Pointer types are fine.
+func bareClients(httpName string, af *ast.File) []string {
+	var out []string
+	isClient := func(expr ast.Expr) bool {
+		sel, ok := expr.(*ast.SelectorExpr)
+		return ok && identName(sel.X) == httpName && sel.Sel.Name == "Client"
+	}
+	fine := make(map[ast.Expr]bool)
+	ast.Inspect(af, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.StarExpr:
+			fine[n.X] = true
+		case *ast.CompositeLit:
+			fine[n.Type] = slices.ContainsFunc(n.Elts, setsTransport)
+		case *ast.SelectorExpr:
+			if isClient(n) && !fine[n] {
+				out = append(out, "must not build an http.Client without a Transport")
+			}
+		}
+		return true
+	})
+	return out
+}
+
+func setsTransport(elt ast.Expr) bool {
+	kv, ok := elt.(*ast.KeyValueExpr)
+	return ok && identName(kv.Key) == "Transport" && identName(kv.Value) != "nil"
 }
 
 func countHTTPTransports(af *ast.File) int {

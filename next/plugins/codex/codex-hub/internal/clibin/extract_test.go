@@ -1,11 +1,22 @@
 package clibin
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+func ageFile(t *testing.T, path string, age time.Duration) {
+	t.Helper()
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func mustDigest(t *testing.T, content string) string {
 	t.Helper()
@@ -29,6 +40,10 @@ func assertExtracted(t *testing.T, bin ExtractedBinary, content string) {
 	parent, err := os.Stat(filepath.Dir(bin.Path))
 	if err != nil || parent.Mode().Perm() != dirMode {
 		t.Fatalf("directory mode = %v, err=%v", parent.Mode(), err)
+	}
+	root, err := os.Stat(filepath.Dir(filepath.Dir(bin.Path)))
+	if err != nil || root.Mode().Perm() != dirMode {
+		t.Fatalf("cli directory mode = %v, err=%v", root.Mode(), err)
 	}
 }
 
@@ -81,11 +96,14 @@ func TestEnsureContentRepairsAlteredFilesWithoutTouchingTheOldInode(t *testing.T
 		t.Fatal(err)
 	}
 	for name, damage := range map[string]func() error{
-		"truncated":  func() error { return os.Truncate(bin.Path, 10) },
-		"altered":    func() error { return os.WriteFile(bin.Path, []byte(strings.ToUpper(content)), 0o755) },
-		"removed":    func() error { return os.Remove(bin.Path) },
-		"mode":       func() error { return os.Chmod(bin.Path, 0o600) },
-		"symlink":    func() error { _ = os.Remove(bin.Path); return os.Symlink(outside, bin.Path) },
+		"truncated": func() error { return os.Truncate(bin.Path, 10) },
+		"altered":   func() error { return os.WriteFile(bin.Path, []byte(strings.ToUpper(content)), 0o755) },
+		"removed":   func() error { return os.Remove(bin.Path) },
+		"mode":      func() error { return os.Chmod(bin.Path, 0o600) },
+		"symlink":   func() error { _ = os.Remove(bin.Path); return os.Symlink(outside, bin.Path) },
+		"open directories": func() error {
+			return errors.Join(os.Chmod(filepath.Dir(bin.Path), 0o777), os.Chmod(filepath.Join(stateDir, "cli"), 0o755))
+		},
 		"whole tree": func() error { return os.RemoveAll(stateDir) },
 	} {
 		if err := damage(); err != nil {
@@ -97,7 +115,7 @@ func TestEnsureContentRepairsAlteredFilesWithoutTouchingTheOldInode(t *testing.T
 			t.Fatalf("%s: %v", name, err)
 		}
 		assertExtracted(t, bin, content)
-		if now, _ := os.Stat(bin.Path); running != nil && name != "mode" && os.SameFile(held, now) {
+		if now, _ := os.Stat(bin.Path); running != nil && name != "mode" && name != "open directories" && os.SameFile(held, now) {
 			t.Fatalf("%s: file was rewritten in place", name)
 		}
 		_ = running.Close()
@@ -125,11 +143,17 @@ func TestCleanupStaleKeepsActiveAndUnknownEntries(t *testing.T) {
 	}
 	root := filepath.Join(stateDir, "cli")
 	gone := []string{filepath.Dir(old.Path), filepath.Join(root, ".tmp-1"), filepath.Join(filepath.Dir(active.Path), ".tmp-2")}
-	kept := []string{active.Path, filepath.Join(root, "notes"), filepath.Join(stateDir, ".tmp-outside")}
+	fresh := []string{filepath.Join(root, ".tmp-3"), filepath.Join(filepath.Dir(active.Path), ".tmp-4")}
+	kept := append([]string{active.Path, filepath.Join(root, "notes"), filepath.Join(stateDir, ".tmp-outside")}, fresh...)
 	for _, path := range append(append([]string{}, gone[1:]...), kept[1:]...) {
 		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		age := staleTempAge + time.Minute
+		if slices.Contains(fresh, path) {
+			age = staleTempAge - time.Minute
+		}
+		ageFile(t, path, age)
 	}
 	if err := CleanupStale(stateDir, active.SHA256); err != nil {
 		t.Fatal(err)

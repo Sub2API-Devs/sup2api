@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEmbeddedExtractVerifyTamperRecoveryAndStaleCleanup(t *testing.T) {
@@ -49,6 +50,7 @@ func TestEmbeddedExtractVerifyTamperRecoveryAndStaleCleanup(t *testing.T) {
 	if err := os.WriteFile(leftover, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	ageFile(t, leftover, staleTempAge+time.Minute)
 	if err := CleanupStale(stateDir, bin.SHA256); err != nil {
 		t.Fatal(err)
 	}

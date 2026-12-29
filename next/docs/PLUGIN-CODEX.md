@@ -1685,7 +1685,7 @@
 
 **删除直连**：`internal/bridge` 的 `direct.go`、`direct_http.go`、`netguard.go` 连同 `Mode`、`BridgeActive`、`ForceDirect`、`AllowDirectFallback` 一起删除。引擎里“桥没启用”的分支（去掉 WebSocket 观测字段、本地记录 Cookie 和 2xx 限额头、不预留 WebSocket 名额等）恒不成立，一并删除：成功响应的限额头和全部 `Set-Cookie` 都来自桥的 `wire_tap`。
 
-**内嵌与解包（`internal/clibin`）**：二进制以 `string` 嵌入，留在只读段，读取时分块流式计算，不整块复制到堆上。解包先写同目录的 `.tmp-*`，`chmod`、`fsync` 后 `rename` 覆盖，正在运行的旧文件不受影响。旧版本目录和残留临时文件只在新子进程就绪后清理，清理失败只记 warn。
+**内嵌与解包（`internal/clibin`）**：二进制以 `string` 嵌入，留在只读段，读取时分块流式计算，不整块复制到堆上。解包先写同目录的 `.tmp-*`，`chmod`、`fsync` 后 `rename` 覆盖，正在运行的旧文件不受影响。旧版本目录和超过 10 分钟的残留临时文件只在新子进程就绪后清理，清理失败只记 warn。`cli/` 和版本目录的权限固定为 `0700`，已存在的宽松权限会被收紧。`CODEX_HUB_STATE_DIR` 由单个实例独占，不能多个实例共用：一个实例会清掉另一个实例的版本目录。
 
 **子进程监管（`internal/bridge`）**：
 - 启动日志 `sub2api-codex-cli started` 带 `source`（`embedded` / `explicit`）、`path`、`sha256`、`version`。
@@ -1699,6 +1699,8 @@ cd next/codex-cli && cargo build --release --locked
 install -Dm0755 target/release/sub2api-codex-cli ../plugins/codex/codex-hub/internal/clibin/bin/linux-amd64/sub2api-codex-cli
 cd ../plugins/codex/codex-hub && GOWORK=off CGO_ENABLED=0 go build -tags embedcli -o codex-hub ./cmd/codex-hub
 ```
+
+Rust 二进制动态链接构建机的 glibc。要在 Debian Bookworm（glibc 2.36）的宿主机或容器上运行，就用 `codex-hub/Dockerfile` 的 `--target codex-hub-bin` 导出，或在 Bookworm 环境里构建。在 glibc 更高的机器（如 Trixie，2.41）上直接编译，放到 Bookworm 上可能启动失败，报 `GLIBC_2.39 not found` 之类的错误。
 
 不带 tag 的构建照常可用，只是运行时必须设置 `CODEX_HUB_CLI_BIN`。
 
