@@ -27,7 +27,9 @@ type ConnectionTest struct {
 	// IsHealth and IsAuthAnswer recognize the hub by its /healthz body and
 	// by the data at AuthPath, so that another service at the address does
 	// not pass. By default a health report is an object with a status and
-	// the other answer any object.
+	// the other answer any object. Where IsAuthAnswer tells and a key is
+	// given, the health report's form does not matter: a proxy in front of
+	// the hub may answer /healthz itself.
 	IsHealth     func(body []byte) bool
 	IsAuthAnswer func(data json.RawMessage) bool
 }
@@ -130,7 +132,7 @@ func (t ConnectionTest) checkHealth(ctx context.Context, h pluginsdk.Host, base,
 	if healthy == nil {
 		healthy = func(body []byte) bool { return parseObject(body).text("status") != "" }
 	}
-	if !healthy(r.GetBody()) {
+	if (key == "" || t.IsAuthAnswer == nil) && !healthy(r.GetBody()) {
 		return t.anotherService()
 	}
 	return nil

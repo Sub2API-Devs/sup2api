@@ -50,7 +50,7 @@ func TestEventsReachTheHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.hub.last("DELETE" + accountCall)
-	if _, found, _ := h.p.bindings.Load(t.Context(), 7); found {
+	if _, found, _ := h.p.hub.Bindings.Load(t.Context(), 7); found {
 		t.Error("the binding outlived the account")
 	}
 }
@@ -63,18 +63,18 @@ func TestNewCredentialsBringNameAndProxy(t *testing.T) {
 	acc := h.account(7, thinCreds, `{}`)
 	acc.Proxy = &pluginv1.AccountProxy{Protocol: "http", Host: "10.0.0.1", Port: 80}
 	acc.Properties = &pluginv1.AccountProperties{Status: "auto_disabled"}
-	h.p.gate.RecordCooldown(t.Context(), 7, "grok-4.6", testNow.AddDate(100, 0, 0), "used up")
-	if err := h.p.issues.SaveIssue(t.Context(), 7, subhubclient.AccountIssue{Code: subhubclient.CodeAccountBanned, AppealURL: "https://x.ai/appeal"}); err != nil {
+	h.p.hub.Gate.RecordCooldown(t.Context(), 7, "grok-4.6", testNow.AddDate(100, 0, 0), "used up")
+	if err := h.p.hub.Issues.SaveIssue(t.Context(), 7, subhubclient.AccountIssue{Code: subhubclient.CodeAccountBanned, AppealURL: "https://x.ai/appeal"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.events(event(1, subhubclient.EventAccountUpdated, 7, "credentials")); err != nil {
 		t.Fatal(err)
 	}
 	wantJSON(t, h.hub.last("PATCH"+accountCall).GetBody(), `{"name":"acct","proxy_url":"http://10.0.0.1:80"}`)
-	if blocked, _, _ := h.p.gate.Check(t.Context(), 7, "grok-4.6", 0); blocked {
+	if blocked, _, _ := h.p.hub.Gate.Check(t.Context(), 7, "grok-4.6", 0); blocked {
 		t.Error("the cooldown of the former credentials is still there")
 	}
-	if _, found, _ := h.p.issues.GetIssue(t.Context(), 7); found {
+	if _, found, _ := h.p.hub.Issues.GetIssue(t.Context(), 7); found {
 		t.Error("the issue of the former credentials is still there")
 	}
 }
@@ -102,8 +102,7 @@ func TestNewCredentialsLiftWhatTheOldOnesRanInto(t *testing.T) {
 	h.account(7, thinCreds, `{}`)
 	h.hub.on("PATCH"+accountCall, ok(selfData))
 	rec := &recordingClient{HostServiceClient: h.p.host().Client()}
-	var host pluginsdk.Host = recordingHost{h.p.host(), rec}
-	h.p.hostRef.Store(&host)
+	h.p.hub.SetHost(recordingHost{h.p.host(), rec})
 	update := event(1, subhubclient.EventAccountUpdated, 7, "credentials")
 	if _, err := h.events(update); err != nil || len(rec.lifted) != 0 {
 		t.Fatalf("an account in use was touched: %v %v", rec.lifted, err)
@@ -157,7 +156,7 @@ func TestClassifyAndModelAvailability(t *testing.T) {
 	if banned.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE {
 		t.Errorf("banned = %v", banned)
 	}
-	h.p.gate.RecordCooldown(t.Context(), 7, "grok-4.6", testNow.AddDate(100, 0, 0), "used up")
+	h.p.hub.Gate.RecordCooldown(t.Context(), 7, "grok-4.6", testNow.AddDate(100, 0, 0), "used up")
 	out, err := h.p.CheckModelAvailability(t.Context(), &pluginv1.CheckModelAvailabilityRequest{NowUnix: testNow.Unix(), Candidates: []*pluginv1.ModelAvailabilityCandidate{
 		{AccountId: 7, Model: "grok-4.6"}, {AccountId: 7, Model: "grok-4.5"},
 	}})
@@ -245,5 +244,41 @@ func TestBillingProbe(t *testing.T) {
 	wantStatus(t, h.post("/billing/probe", "", map[string]any{"account_id": 8}), 400, "account_not_migrated")
 	if gjson.GetBytes(h.post("/billing/probe", "", nil).GetBody(), "error").Raw == "" {
 		t.Error("a probe without an account passed")
+	}
+}
+
+// While the hub refuses the account's proxy nothing is sent for it, and the
+// next proxy the hub takes ends that.
+func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
+	h := start(t, nil)
+	acc := h.account(7, thinCreds, `{}`)
+	acc.Proxy = &pluginv1.AccountProxy{Protocol: "http", Host: "10.0.0.1", Port: 80, Username: "u", Password: "hidden"}
+	h.hub.on("PATCH"+accountCall, refused(422, "invalid_proxy"), ok(selfData))
+	in := &pluginv1.ExecuteRequest{Account: acc, Meta: &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "grok-4.6"}, Body: []byte(`{}`)}
+	if _, err := h.p.BuildUpstream(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	if acked, err := h.events(event(1, subhubclient.EventAccountUpdated, 7, "proxy_id")); err != nil || acked != 1 {
+		t.Fatalf("a refused proxy holds up the events: %d, %v", acked, err)
+	}
+	// ExecuteDefault answers what BuildUpstream returned as a classification.
+	out, err := pluginsdk.ExecuteDefault(t.Context(), h.p, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := out.GetClassification()
+	if c.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_FAILOVER || !c.GetLocalFailure() || strings.Contains(c.String(), "hidden") ||
+		!strings.HasPrefix(c.GetAutomaticState().GetReason(), subhubclient.ReasonProxySyncRejected) || c.GetAutomaticState().GetDurationSeconds() == 0 {
+		t.Errorf("classification %v", c)
+	}
+	avail, err := h.p.CheckModelAvailability(t.Context(), &pluginv1.CheckModelAvailabilityRequest{Candidates: []*pluginv1.ModelAvailabilityCandidate{{AccountId: 7, Model: "any"}}})
+	if err != nil || avail.GetResults()[0].GetReason() != subhubclient.CodeProxySyncRejected {
+		t.Errorf("availability %v, %v", avail, err)
+	}
+	if _, err := h.events(event(2, subhubclient.EventAccountUpdated, 7, "credentials")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.p.BuildUpstream(t.Context(), in); err != nil {
+		t.Errorf("still held back: %v", err)
 	}
 }

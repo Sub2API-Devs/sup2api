@@ -42,11 +42,11 @@ func periodWindowKey(typ string) string {
 
 // BuildQuotaRequest implements pluginsdk.QuotaReader.
 func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
-	base, headers, err := p.hubCall(in.GetAccount(), false)
+	base, key, err := p.hubCall(in.GetAccount())
 	if err != nil {
 		return nil, err
 	}
-	return &pluginv1.BuildQuotaRequestResponse{Method: http.MethodGet, Url: base + subhubclient.HubAccountUsagePath, Headers: headers}, nil
+	return subhubclient.UsageRequest(base, key), nil
 }
 
 // ParseQuotaResponse implements pluginsdk.QuotaReader. 401 and 403, of the
@@ -75,7 +75,9 @@ func (p *Plugin) ParseQuotaResponse(_ context.Context, in *pluginv1.ParseQuotaRe
 	if !cp.end.IsZero() {
 		w.ResetsAtUnix = cp.end.Unix()
 	}
-	res := &pluginv1.QuotaResult{Windows: append([]*pluginv1.QuotaWindow{w}, placeholderWindows(cp.key)...)}
+	// The other periods as unknown ones: a period type that changed leaves no
+	// stale value (CONTRACTS §159.7).
+	res := &pluginv1.QuotaResult{Windows: subhubclient.MergeWindows([]*pluginv1.QuotaWindow{w}, periodWindowNames...)}
 	if cp.hasPercent && cp.percent < 100 {
 		res.AutomaticState = &pluginv1.AccountAutomaticState{
 			Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: subhubclient.ReasonAccountQuota,
@@ -90,20 +92,6 @@ func quotaError(st int64, msg string) *pluginv1.QuotaResult {
 		t = pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED
 	}
 	return &pluginv1.QuotaResult{ErrorType: t, ErrorMessage: textutil.Clip(msg, 500)}
-}
-
-// placeholderWindows are the period keys other than key, as placeholders. The
-// core merges a query's windows into the snapshot by key and a placeholder
-// only replaces a key the snapshot already has (CONTRACTS §159.7): a period
-// type that changed leaves no stale value.
-func placeholderWindows(key string) []*pluginv1.QuotaWindow {
-	var out []*pluginv1.QuotaWindow
-	for _, k := range periodWindowNames {
-		if k != key {
-			out = append(out, &pluginv1.QuotaWindow{Key: k, UtilizationUnknown: true})
-		}
-	}
-	return out
 }
 
 // creditPeriod is the usage of the current period.

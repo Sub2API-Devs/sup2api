@@ -6,7 +6,6 @@ package grokbuild
 
 import (
 	"context"
-	"log/slog"
 	"math"
 	"net/http"
 	"sync/atomic"
@@ -46,18 +45,13 @@ func knownType(typ string) bool {
 // Plugin is the grok-build plugin instance.
 type Plugin struct {
 	*pluginsdk.Router
-	hostRef          atomic.Pointer[pluginsdk.Host]
 	connection       atomic.Pointer[Connection]
 	now              func() time.Time
 	fixedNowUnixNano atomic.Int64
 
-	sessions   *subhubclient.AuthSessionStore
-	bindings   *subhubclient.BindingStore
-	gate       *subhubclient.ModelGate
-	issues     *subhubclient.AccountIssueStore
-	syncer     *subhubclient.Syncer
-	classifier *subhubclient.Classifier
-	remote     *subhubclient.RemoteSettingsCache[RemoteSettings]
+	hub    *subhubclient.Client
+	auth   *subhubclient.AuthFlow
+	remote *subhubclient.RemoteSettingsCache[RemoteSettings]
 }
 
 // The optional interfaces the core finds by type assertion.
@@ -77,15 +71,11 @@ func New(_ []byte) (*Plugin, error) {
 	p := &Plugin{Router: pluginsdk.NewRouter(), now: time.Now}
 	p.fixedNowUnixNano.Store(math.MinInt64)
 	p.connection.Store(&Connection{})
-	p.sessions = subhubclient.NewAuthSessionStore(p.host)
-	p.bindings = subhubclient.NewBindingStore(p.host)
-	p.gate = subhubclient.NewModelGate(p.host, "")
-	p.issues = subhubclient.NewAccountIssueStore(p.host, "")
-	p.syncer = &subhubclient.Syncer{
-		Identity: HubIdentity, Host: p.host, Bindings: p.bindings,
-		Connection: p.savedConnection, AfterEvent: p.afterAccountEvent,
-	}
-	p.classifier = &subhubclient.Classifier{Identity: HubIdentity, ModelGate: p.gate, Issues: p.issues}
+	p.hub = subhubclient.NewClient(subhubclient.ClientConfig{
+		Identity: HubIdentity, Connection: p.savedConnection, KnownType: knownType, Now: p.currentTime,
+		CredentialReasons: []string{legacyQuotaReason},
+	})
+	p.auth = &subhubclient.AuthFlow{Client: p.hub, Detached: withoutHubAccount}
 	p.remote = subhubclient.NewRemoteSettingsCache(p.fetchRemoteSettings)
 	p.registerRoutes()
 	return p, nil
@@ -113,11 +103,8 @@ func (p *Plugin) registerRoutes() {
 // signedIn answers for a call without a user or before Init.
 func (p *Plugin) signedIn(next pluginsdk.HandlerFunc) pluginsdk.HandlerFunc {
 	return func(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-		if req.GetCaller().GetUserId() <= 0 {
-			return pluginsdk.Unauthenticated(), nil
-		}
-		if p.host() == nil {
-			return pluginsdk.Unavailable("the plugin is not ready / 插件尚未就绪"), nil
+		if bad := p.hub.SignedIn(req); bad != nil {
+			return bad, nil
 		}
 		return next(ctx, req)
 	}
@@ -125,24 +112,12 @@ func (p *Plugin) signedIn(next pluginsdk.HandlerFunc) pluginsdk.HandlerFunc {
 
 // Init implements pluginsdk.Initializer.
 func (p *Plugin) Init(_ context.Context, h pluginsdk.Host) error {
-	p.hostRef.Store(&h)
+	p.hub.SetHost(h)
 	return nil
 }
 
 // host is nil before Init.
-func (p *Plugin) host() pluginsdk.Host {
-	if h := p.hostRef.Load(); h != nil {
-		return *h
-	}
-	return nil
-}
-
-func (p *Plugin) log() *slog.Logger {
-	if h := p.host(); h != nil && h.Logger() != nil {
-		return h.Logger()
-	}
-	return slog.New(slog.DiscardHandler)
-}
+func (p *Plugin) host() pluginsdk.Host { return p.hub.Host() }
 
 func (p *Plugin) currentTime() time.Time {
 	if ns := p.fixedNowUnixNano.Load(); ns != math.MinInt64 {
@@ -154,11 +129,11 @@ func (p *Plugin) currentTime() time.Time {
 // CheckModelAvailability implements pluginsdk.ModelAvailabilityChecker: a
 // model whose quota is used up on an account is skipped there until it resets.
 func (p *Plugin) CheckModelAvailability(ctx context.Context, in *pluginv1.CheckModelAvailabilityRequest) (*pluginv1.CheckModelAvailabilityResponse, error) {
-	return p.gate.EvaluateCandidates(ctx, in, p.currentTime()), nil
+	return p.hub.Gate.EvaluateCandidates(ctx, in, p.currentTime()), nil
 }
 
 // ClassifyError implements pluginsdk.Platform. grok-hub has already told apart
 // whose fault a failure is.
 func (p *Plugin) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
-	return p.classifier.Classify(ctx, in, p.currentTime()), nil
+	return p.hub.Classifier.Classify(ctx, in, p.currentTime()), nil
 }

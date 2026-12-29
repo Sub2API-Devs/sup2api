@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/tidwall/gjson"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -76,18 +75,6 @@ func hubAccount(body []byte) (boundAccount, bool) {
 	return b, b.AccountAPIKey != "" && b.RemoteAccountID > 0 && bad == ""
 }
 
-// ownAccount reads an account of the plugin for a route about it.
-func (p *Plugin) ownAccount(ctx context.Context, id int64) (*pluginv1.Account, *pluginv1.HTTPResponse) {
-	acc, err := p.host().Account(ctx, id)
-	switch {
-	case status.Code(err) == codes.NotFound || err == nil && !knownType(acc.GetType()):
-		return nil, pluginsdk.ErrorResponse(http.StatusNotFound, "account_not_found", "no such Grok Build account / 找不到该 Grok Build 账号")
-	case err != nil:
-		return nil, pluginsdk.Unavailable("cannot read the account / 读取账号失败: " + status.Convert(err).Message())
-	}
-	return acc, nil
-}
-
 // accountOf is the account a route's body names, once the caller may do action
 // to it.
 func (p *Plugin) accountOf(ctx context.Context, req *pluginv1.HTTPRequest, action string) (*pluginv1.Account, *pluginv1.HTTPResponse) {
@@ -97,13 +84,7 @@ func (p *Plugin) accountOf(ctx context.Context, req *pluginv1.HTTPRequest, actio
 	if bad := decodeBody(req, &in); bad != nil {
 		return nil, bad
 	}
-	if in.AccountID <= 0 {
-		return nil, pluginsdk.BadRequest("account_id", "required", "account_id is required / 缺少 account_id")
-	}
-	if denied := pluginsdk.RequireAccounts(ctx, p.host(), req, action, in.AccountID); denied != nil {
-		return nil, denied
-	}
-	return p.ownAccount(ctx, in.AccountID)
+	return p.hub.FetchAccount(ctx, req, action, in.AccountID)
 }
 
 // POST /account/import-legacy hands the tokens of an account from before 0.4.0

@@ -144,7 +144,8 @@ func TestHubTest(t *testing.T) {
 		t.Fatalf("test = %s", got.Raw)
 	}
 	h.hub.on("GET /healthz", hubReply{status: 200, body: `{"status":"ok"}`})
-	wantStatus(t, h.post("/hub/test", "", map[string]any{}), 502, "not_a_hub")
+	data(t, h.post("/hub/test", "", map[string]any{})) // the overview tells
+	wantStatus(t, h.post("/hub/test", "", map[string]any{"hub_api_key": ""}), 502, "not_a_hub")
 }
 
 func TestRoutesNeedAUser(t *testing.T) {
