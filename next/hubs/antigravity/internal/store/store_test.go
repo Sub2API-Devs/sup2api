@@ -172,6 +172,29 @@ func TestAccountLifecyclePlanFilterAndCascadeDelete(t *testing.T) {
 	if statsWithPlainErr.TotalAccounts != 4 || statsWithPlainErr.ErrorAccounts != 1 || statsWithPlainErr.BannedAccounts != 1 || statsWithPlainErr.VerificationRequired != 1 || statsWithPlainErr.ActiveAccounts != 1 {
 		t.Fatalf("unexpected overview stats with plain error account: %+v", statsWithPlainErr)
 	}
+
+	// Verify mutually exclusive status filters align 1:1 with GetOverviewStats buckets ([IS-1]).
+	for _, tc := range []struct {
+		filter   string
+		wantLen  int64
+		wantName string
+	}{
+		{"banned", 1, "ultra-1"},
+		{"verification_required", 1, "pro-acp"},
+		{store.StatusError, 1, "plain-err"},
+		{store.StatusActive, 1, "free-std"},
+		{store.StatusRateLimited, 0, ""},
+		{store.StatusAuthExpired, 0, ""},
+	} {
+		items, cnt, lErr := st.ListAccounts(ctx, store.ListAccountsFilter{Status: tc.filter})
+		if lErr != nil || cnt != tc.wantLen || int64(len(items)) != tc.wantLen {
+			t.Fatalf("ListAccounts(status=%q): got cnt=%d len=%d err=%v, want %d", tc.filter, cnt, len(items), lErr, tc.wantLen)
+		}
+		if tc.wantName != "" && items[0].Name != tc.wantName {
+			t.Fatalf("ListAccounts(status=%q): got account %q, want %q", tc.filter, items[0].Name, tc.wantName)
+		}
+	}
+
 	if err := st.DeleteAccount(ctx, acc4.Account.ID); err != nil {
 		t.Fatalf("DeleteAccount acc4: %v", err)
 	}

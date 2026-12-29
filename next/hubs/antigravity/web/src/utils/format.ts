@@ -32,6 +32,8 @@ export function accountLabel(account: Pick<HubAccount, 'name' | 'email'>): strin
 
 const STATUS_META: Record<string, { key: MessageKey; type: TagType }> = {
   active: { key: 'status.active', type: 'success' },
+  verification_required: { key: 'accountStatus.verificationRequired', type: 'warning' },
+  banned: { key: 'accountStatus.banned', type: 'danger' },
   rate_limited: { key: 'status.rateLimited', type: 'warning' },
   auth_expired: { key: 'status.authExpired', type: 'danger' },
   error: { key: 'status.error', type: 'danger' }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -88,7 +89,7 @@ func serveLocalSOCKS5Conn(c net.Conn) {
 	_, _ = io.ReadFull(c, portBytes)
 	port := binary.BigEndian.Uint16(portBytes)
 
-	up, err := net.Dial("tcp", fmt.Sprintf("%s:%d", host, port))
+	up, err := net.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		return
 	}
@@ -257,5 +258,62 @@ func TestOAuthGoogleExchangeSessionAccountIDVerifyKeyHash(t *testing.T) {
 	})
 	if st != http.StatusOK || !strings.Contains(string(raw), acc1.AccountAPIKey) {
 		t.Fatalf("expected 200 OK re-authorization with matching Verify-Key-Hash, got %d %s", st, raw)
+	}
+}
+
+func TestListAccountsMutuallyExclusiveStatusFiltersMatchOverview(t *testing.T) {
+	env := setupTestHub(t, "/nonexistent/agy")
+	ctx := context.Background()
+
+	_, _ = env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:   "active-1",
+		Email:  "act@example.com",
+		Tokens: store.TokenPayload{RefreshToken: "1//0gActiveAcc"},
+	})
+	_, _ = env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:      "verify-1",
+		Email:     "ver@example.com",
+		Tokens:    store.TokenPayload{RefreshToken: "1//0gVerifyAcc"},
+		VerifyURL: "https://accounts.google.com/signin/continue?flow=v1",
+	})
+	banAcc, _ := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:   "banned-1",
+		Email:  "ban@example.com",
+		Tokens: store.TokenPayload{RefreshToken: "1//0gBannedAcc"},
+	})
+	_ = env.st.RecordAccountBanned(ctx, banAcc.Account.ID, "TOS_VIOLATION", "https://support.google.com/appeal", "banned", "403", false)
+	_, _ = env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:         "error-1",
+		Email:        "err@example.com",
+		Tokens:       store.TokenPayload{RefreshToken: "1//0gPlainErrAcc"},
+		Status:       store.StatusError,
+		StatusReason: "upstream_502: gateway error",
+	})
+
+	for _, tc := range []struct {
+		status   string
+		wantName string
+	}{
+		{"active", "active-1"},
+		{"verification_required", "verify-1"},
+		{"banned", "banned-1"},
+		{"error", "error-1"},
+	} {
+		st, _, raw := doJSON(t, http.MethodGet, env.srv.URL+"/api/v1/accounts?status="+tc.status, env.adminKey, nil, nil)
+		if st != http.StatusOK {
+			t.Fatalf("GET /accounts?status=%s failed: %d %s", tc.status, st, raw)
+		}
+		var page struct {
+			Data struct {
+				Total int `json:"total"`
+				Items []struct {
+					Name string `json:"name"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(raw, &page)
+		if page.Data.Total != 1 || len(page.Data.Items) != 1 || page.Data.Items[0].Name != tc.wantName {
+			t.Fatalf("GET /accounts?status=%s got total=%d items=%+v, want 1 (%s)", tc.status, page.Data.Total, page.Data.Items, tc.wantName)
+		}
 	}
 }

@@ -72,12 +72,10 @@ func (s *Store) GetAccountViewByID(ctx context.Context, id int64) (*AccountView,
 	return &views[0], nil
 }
 
-// ListAccounts returns redacted Antigravity accounts with normalized plan_type tier filtering.
+// ListAccounts returns redacted Antigravity accounts with normalized status and plan_type tier filtering.
 func (s *Store) ListAccounts(ctx context.Context, filter ListAccountsFilter) ([]AccountView, int64, error) {
 	q := s.db.WithContext(ctx).Model(&Account{})
-	if st := strings.TrimSpace(filter.Status); st != "" {
-		q = q.Where("status = ?", st)
-	}
+	q = applyStatusFilter(q, filter.Status)
 	q = applyPlanTypeFilter(q, filter.PlanType)
 	if len(filter.IDs) > 0 {
 		q = q.Where("id IN ?", filter.IDs)
@@ -115,6 +113,25 @@ func (s *Store) ListAccounts(ctx context.Context, filter ListAccountsFilter) ([]
 		views = append(views, toAccountView(r, info.raw, info.prefix))
 	}
 	return views, total, nil
+}
+
+// applyStatusFilter aligns list status filtering 1:1 with GetOverviewStats mutually exclusive buckets.
+func applyStatusFilter(q *gorm.DB, rawStatus string) *gorm.DB {
+	st := strings.TrimSpace(rawStatus)
+	if st == "" {
+		return q
+	}
+	lower := strings.ToLower(st)
+	switch lower {
+	case "banned":
+		return q.Where("ban_code <> ?", "")
+	case "verification_required":
+		return q.Where("ban_code = ? AND (verify_url <> ? OR status_reason LIKE ?)", "", "", "verification_required%")
+	case StatusError, StatusActive, StatusRateLimited, StatusAuthExpired:
+		return q.Where("status = ? AND ban_code = ? AND verify_url = ? AND status_reason NOT LIKE ?", lower, "", "", "verification_required%")
+	default:
+		return q.Where("status = ?", st)
+	}
 }
 
 // applyPlanTypeFilter implements contract §2.4 tier group matching.
