@@ -59,11 +59,7 @@ type worker struct {
 	lastActive  atomic.Int64
 }
 
-func startWorker(ctx context.Context, stateDir string, accountID int64, spec workerSpec, slot *accountSlot, in TurnInput) (*worker, error) {
-	home, err := PrepareAccountHome(stateDir, accountID, in.Tokens)
-	if err != nil {
-		return nil, err
-	}
+func startWorker(ctx context.Context, home *AccountHome, spec workerSpec, slot *accountSlot, in TurnInput) (*worker, error) {
 	if slot.active.Load() == 0 { // a draining predecessor still reads its own part of the log
 		TruncateLogFile(home.HomeDir)
 	}
@@ -94,7 +90,7 @@ func startWorker(ctx context.Context, stateDir string, accountID int64, spec wor
 	}
 
 	w := &worker{
-		accountID: accountID,
+		accountID: in.AccountID,
 		spec:      spec,
 		home:      home,
 		cmd:       cmd,
@@ -104,7 +100,7 @@ func startWorker(ctx context.Context, stateDir string, accountID int64, spec wor
 		doneCh:    make(chan struct{}),
 		pending:   make(map[int64]rpcWaiter),
 		turns:     make(map[string]*turnChannel),
-		creds:     newWorkerCreds(home.BaselineRefresh, in.CredVersion),
+		creds:     newWorkerCreds(in.Tokens.AccessToken, home.BaselineRefresh, in.CredVersion),
 		slot:      slot,
 	}
 	w.alive.Store(true)

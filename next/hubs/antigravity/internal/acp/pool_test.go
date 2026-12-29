@@ -24,7 +24,7 @@ func TestRequiredProxy(t *testing.T) {
 	if !ae.ProxyUnreachable || ae.RetryAfterSec != 120 || p.HasActiveWorker(1) {
 		t.Fatalf("unexpected refusal: %+v", ae)
 	}
-	_, _, err = RunUsageCommandWithPolicy(context.Background(), p.bin, p.dir, 1, "", true, "", TokenSync{})
+	_, _, err = p.RunUsageCommand(context.Background(), TurnInput{AccountID: 1, AgyBin: p.bin, RequireProxy: true})
 	wantACPError(t, err, 502, "PROXY_UNREACHABLE")
 	if _, statErr := os.Stat(AccountDir(p.dir, 1)); !os.IsNotExist(statErr) {
 		t.Fatal("a refused call touched the account directory")
@@ -94,9 +94,8 @@ func TestStaleTokenNeitherRestartsNorOverwrites(t *testing.T) {
 		t.Fatalf("no rotation expected: %+v %v", res, err)
 	}
 	in.Tokens.RefreshToken, in.CredVersion = "rt-0", 4 // older than everything the worker has seen
-	if _, _, err = p.run(in); err != nil {
-		t.Fatal(err)
-	}
+	_, _, err = p.run(in)
+	wantACPError(t, err, 503, "")
 	if n := len(p.calls("initialize")); n != 1 {
 		t.Fatalf("stale snapshots restarted the worker: %d starts", n)
 	}

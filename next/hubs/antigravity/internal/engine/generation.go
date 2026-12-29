@@ -50,6 +50,9 @@ func (e *Engine) LoadAccount(ctx context.Context, accountID int64) (*AccountReco
 	return acc, nil
 }
 
+// credVersion is what the ACP pool knows generation n as: it takes 0 for a call without a version.
+func credVersion(n uint64) uint64 { return n + 1 }
+
 // isCurrent reports whether acc is still what it was when it was loaded.
 func (e *Engine) isCurrent(acc AccountRecord) bool { return e.Generation(acc.ID) == acc.Generation }
 
@@ -102,7 +105,7 @@ func (e *Engine) ChangeAccount(accountID int64, change AccountChange, write func
 		return err
 	}
 	g.n++
-	e.forgetAccount(accountID, change)
+	e.forgetAccount(accountID, change, g.n)
 	return nil
 }
 
@@ -121,11 +124,11 @@ func (e *Engine) accountChanged(accountID int64, change AccountChange) {
 	_ = e.ChangeAccount(accountID, change, func() (bool, error) { return true, nil })
 }
 
-func (e *Engine) forgetAccount(accountID int64, change AccountChange) {
+func (e *Engine) forgetAccount(accountID int64, change AccountChange, n uint64) {
 	e.InvalidatePeerCache()
 	e.transport.InvalidateAccount(accountID)
 	if e.acpPool != nil {
-		e.acpPool.RemoveAccount(accountID, change != ProxyChanged)
+		e.acpPool.AdvanceAccount(accountID, credVersion(n), change != ProxyChanged)
 	}
 	if change != ProxyChanged {
 		e.refresher.Forget(accountID)

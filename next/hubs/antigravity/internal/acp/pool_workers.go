@@ -3,8 +3,9 @@ package acp
 import (
 	"cmp"
 	"context"
-	"os"
+	"maps"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -15,16 +16,25 @@ type accountSlot struct {
 	active   atomic.Int32  // turns running on any worker of the account; they all write to the same acp.log
 	overlaps atomic.Int64  // counts turns that started while another one was running
 
-	removals int  // counts RemoveAccount calls, guarded by Pool.mu
-	wiped    bool // the last removal deleted the directory, guarded by Pool.mu
+	files sync.Mutex // held while the account's directory is written or deleted; taken before Pool.mu
+
+	// Guarded by Pool.mu.
+	minVersion uint64                 // the newest credential version seen; calls with an older one are refused
+	removals   int                    // counts AdvanceAccount calls
+	wiped      bool                   // the last of them deleted the directory
+	usages     map[*usageRun]struct{} // running /usage commands
 }
 
 func (p *Pool) slot(accountID int64) *accountSlot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.slotLocked(accountID)
+}
+
+func (p *Pool) slotLocked(accountID int64) *accountSlot {
 	s := p.slots[accountID]
 	if s == nil {
-		s = &accountSlot{starting: make(chan struct{}, 1)}
+		s = &accountSlot{starting: make(chan struct{}, 1), usages: make(map[*usageRun]struct{})}
 		p.slots[accountID] = s
 	}
 	return s
@@ -33,6 +43,9 @@ func (p *Pool) slot(accountID int64) *accountSlot {
 // acquireWorker returns a worker that fits in, leased to the caller until releaseWorker.
 func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error) {
 	if err := checkRequiredProxy(in.RequireProxy, in.ProxyURL); err != nil {
+		return nil, err
+	}
+	if err := p.checkAndRecordVersion(in.AccountID, in.CredVersion); err != nil {
 		return nil, err
 	}
 	spec := cleanSpec(in)
@@ -49,7 +62,11 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 	if w := p.leaseMatching(in, spec); w != nil {
 		return w, nil
 	}
-	overlap := p.replaceWorker(in)
+	// The account may have changed during the wait. Its present worker and token file are then not in's to replace.
+	if err := p.checkAndRecordVersion(in.AccountID, in.CredVersion); err != nil {
+		return nil, err
+	}
+	overlap := p.replaceWorker(in, slot)
 	p.mu.Lock()
 	limit, removals := p.maxActive, slot.removals
 	p.mu.Unlock()
@@ -57,28 +74,34 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 		p.evictIdleToLimit(limit-1, in.AccountID)
 	}
 
-	w, err := startWorker(ctx, p.stateDir, in.AccountID, spec, slot, in)
+	home, err := p.prepareHome(slot, in)
 	if err != nil {
 		return nil, err
 	}
-	w.creds.overlap = overlap
+	w, err := startWorker(ctx, home, spec, slot, in)
 	p.mu.Lock()
-	removed, wiped := slot.removals != removals, slot.wiped
-	if !p.closed && !removed {
+	changed, wiped := slot.removals != removals || slot.outdates(in.CredVersion), slot.wiped
+	if err == nil && !changed && !p.closed {
+		w.creds.overlap = overlap
 		p.workers[in.AccountID] = w
 		w.lease()
 		p.mu.Unlock()
 		return w, nil
 	}
 	p.mu.Unlock()
-	w.stop()
-	if !removed {
-		return nil, &ACPError{Status: 503, Message: "ACP pool is shutting down"}
+	if err == nil {
+		w.stop()
 	}
-	if wiped { // the start wrote the removed credentials to disk again
-		_ = os.RemoveAll(AccountDir(p.stateDir, in.AccountID))
+	if changed && wiped { // the start wrote the removed credentials to disk again
+		p.wipeHome(slot, in.AccountID)
 	}
-	return nil, &ACPError{Status: 503, Message: "account changed while its ACP worker was starting"}
+	switch {
+	case changed: // a start may also have failed because of it
+		return nil, errAccountChanged()
+	case err != nil:
+		return nil, err
+	}
+	return nil, &ACPError{Status: 503, Message: "ACP pool is shutting down"}
 }
 
 // leaseMatching leases the account's current worker when it can run in. The lease is taken before the credentials
@@ -136,29 +159,30 @@ func (p *Pool) retireWorker(w *worker) {
 	p.stopIfDrainedLocked(w)
 }
 
-// replaceWorker retires the account's current worker. When in brings other credentials, the returned channel stays
+// replaceWorker retires the account's current worker. When in brings another authorization, the returned channel stays
 // open until the old process can no longer write the token file and the file holds the new token again.
-func (p *Pool) replaceWorker(in TurnInput) <-chan struct{} {
+func (p *Pool) replaceWorker(in TurnInput, slot *accountSlot) <-chan struct{} {
 	p.mu.Lock()
 	old := p.workers[in.AccountID]
 	p.mu.Unlock()
 	if old == nil {
 		return nil
 	}
-	if old.acceptsCredentials(in) {
+	sameAuth := in
+	sameAuth.Tokens.ForceWrite = false // that only asks for a newer access token
+	if old.acceptsCredentials(sameAuth) {
 		p.retireWorker(old)
 		return nil
 	}
 	old.revokeCredentials()
 	settled := make(chan struct{})
-	homeDir, token := old.home.HomeDir, in.Tokens.RefreshToken
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.workers[in.AccountID] != old { // evicted or removed meanwhile, so it no longer runs
 		return nil
 	}
 	p.detachLocked(old, func() {
-		restoreOAuthToken(homeDir, token)
+		p.restoreToken(slot, old.home.HomeDir, in)
 		close(settled)
 	})
 	p.stopIfDrainedLocked(old)
@@ -244,21 +268,34 @@ func (p *Pool) evictIdleToLimit(maxAllowed int, keepAccountID int64) int {
 
 // RemoveAccount stops the account's workers at once, running turns included, and optionally deletes its directory.
 func (p *Pool) RemoveAccount(accountID int64, deleteDir bool) {
+	p.AdvanceAccount(accountID, 0, deleteDir)
+}
+
+// AdvanceAccount does what RemoveAccount does after the account got other credentials or another proxy, and from then
+// on refuses every call whose CredVersion is below minVersion.
+func (p *Pool) AdvanceAccount(accountID int64, minVersion uint64, deleteDir bool) {
 	p.mu.Lock()
 	doomed := p.takeWorkersLocked(func(w *worker) bool { return w.accountID == accountID })
-	if s := p.slots[accountID]; s != nil {
-		s.removals++
-		s.wiped = deleteDir
-	}
+	slot := p.slotLocked(accountID)
+	slot.minVersion = max(slot.minVersion, minVersion)
+	slot.removals++
+	slot.wiped = deleteDir
+	usages := slices.Collect(maps.Keys(slot.usages))
 	p.mu.Unlock()
+	for _, u := range usages {
+		u.cancel(errAccountChanged())
+	}
 	if deleteDir {
 		for w := range doomed {
 			w.revokeCredentials()
 		}
 	}
 	stopAll(doomed)
+	for _, u := range usages {
+		<-u.done
+	}
 	if deleteDir {
-		_ = os.RemoveAll(AccountDir(p.stateDir, accountID))
+		p.wipeHome(slot, accountID)
 	}
 }
 

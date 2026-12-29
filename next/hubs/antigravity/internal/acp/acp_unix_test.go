@@ -48,7 +48,7 @@ for line in sys.stdin:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}) + "\n")
         sys.stdout.flush()
     elif method == "session/new":
-        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_gc_12345678", "configOptions": []}}) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_gc_12345678", "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": [{"value": "gemini-2.5-flash"}]}]}}) + "\n")
         sys.stdout.flush()
     elif method == "session/prompt":
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_gc_12345678", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}}}) + "\n")
@@ -109,7 +109,7 @@ time.sleep(60)
 	usageCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	uStart := time.Now()
-	_, _, uErr := acp.RunUsageCommandWithPolicy(usageCtx, bin, tmp, 43, "", false, "UTC", acp.TokenSync{RefreshToken: "1//0gUsageTimeoutToken"})
+	_, _, uErr := pool.RunUsageCommand(usageCtx, acp.TurnInput{AccountID: 43, AgyBin: bin, Timezone: "UTC", Tokens: acp.TokenSync{RefreshToken: "1//0gUsageTimeoutToken"}})
 	if uErr == nil {
 		t.Fatal("expected timeout error from hanging RunUsageCommand")
 	}

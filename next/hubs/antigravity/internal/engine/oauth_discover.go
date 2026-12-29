@@ -92,14 +92,24 @@ func (e *Engine) bindDiscoveredAccount(ctx context.Context, args *onboardBuildAr
 	return nil
 }
 
+// maybeVerifyLoginEgress inspects the exit of a proxy an account is about to get. A refusal is a 4xx: it is about the
+// request, and a 5xx would make the plugin's event queue send the same change over and over.
 func (e *Engine) maybeVerifyLoginEgress(ctx context.Context, accountID int64, proxyURL string) (string, error) {
 	settings := e.Settings()
 	if !settings.VerifyEgressOnLogin {
 		return "", nil
 	}
 	rep, err := e.CheckProxyEgress(ctx, accountID, proxyURL)
-	if err != nil {
+	if err != nil && ctx.Err() != nil {
 		return "", e.toHubError(err, proxyURL)
+	}
+	if err != nil {
+		return "", &hubcore.HubError{
+			HTTPStatus: http.StatusUnprocessableEntity,
+			Type:       hubcore.TypeInvalidRequest,
+			Code:       "proxy_unreachable",
+			Message:    e.Redact(err.Error(), proxyURL),
+		}
 	}
 	if rep.Verdict == "blocked" {
 		msg := "Egress IP rejected by hub anti-ban policy / 出口 IP 未通过防封策略拦截"
@@ -107,9 +117,9 @@ func (e *Engine) maybeVerifyLoginEgress(ctx context.Context, accountID int64, pr
 			msg = strings.Join(rep.Warnings, "; ")
 		}
 		return "", &hubcore.HubError{
-			HTTPStatus: http.StatusBadGateway,
-			Code:       hubcore.CodeProxyError,
-			Type:       hubcore.TypeUpstream,
+			HTTPStatus: http.StatusConflict,
+			Type:       hubcore.TypeInvalidRequest,
+			Code:       "proxy_egress_blocked",
 			Message:    msg,
 		}
 	}

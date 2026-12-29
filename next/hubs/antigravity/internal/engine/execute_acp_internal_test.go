@@ -60,7 +60,7 @@ for line in sys.stdin:
         if "rotate" in text: rotate("rt-1")
         say("done")
         send({"id": mid, "result": {"stopReason": "end_turn"}})
-    elif method == "session/new": send({"id": mid, "result": {"sessionId": "s1", "configOptions": []}})
+    elif method == "session/new": send({"id": mid, "result": {"sessionId": "s1", "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": [{"value": "gemini-2.5-flash"}]}]}})
     elif mid is not None: send({"id": mid, "result": {}})
 `
 
@@ -116,11 +116,15 @@ func TestACPTurnCarriesProxyPolicyAndGeneration(t *testing.T) {
 	if len(backend.rotated) != 1 || backend.rotated[0] != "rt-0>rt-1" {
 		t.Fatalf("rotations stored: %q", backend.rotated)
 	}
-	// Loaded before the present authorization: only its generation tells that the unknown token is no newer one.
+	// Loaded before the present authorization: only its generation tells that the unknown token is no newer one. The
+	// pool refuses it even when it got past the engine's own check.
 	late := acc
 	late.Generation, late.Tokens.RefreshToken = acc.Generation-1, "rt-former"
-	if err := runTestTurn(context.Background(), e, late, "hi", ignoreParts); err != nil {
-		t.Fatal(err)
+	if err := runTestTurn(context.Background(), e, late, "hi", ignoreParts); !errors.As(err, &he) || he.HTTPStatus != http.StatusServiceUnavailable {
+		t.Fatalf("late turn: %v", err)
+	}
+	if _, _, _, err := e.fetchACPUsageDoc(context.Background(), late, e.Settings()); !errors.As(err, &he) || he.HTTPStatus != http.StatusServiceUnavailable {
+		t.Fatalf("late usage query: %v", err)
 	}
 	if raw, err := os.ReadFile(starts); err != nil || string(raw) != "x" {
 		t.Fatalf("agy starts %q, %v: the late call restarted the worker with former credentials", raw, err)
