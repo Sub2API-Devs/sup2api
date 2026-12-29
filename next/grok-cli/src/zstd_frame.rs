@@ -3,12 +3,8 @@
 /// `xai-org/grok-build` `request_compression.rs`) using uncompressed
 /// `Raw_Block` chunks (<= 128 KiB each).
 ///
-/// When invoked via the Go core bridge (`clitransport`), `>= 64 KiB` JSON bodies
-/// targeting `cli-chat-proxy.grok.com` are pre-compressed at Zstandard level 3
-/// (`klauspost/compress/zstd` with `WithWindowSize(2 << 20)`) and arrive with
-/// `Content-Encoding: zstd` already set, bypassing this fallback encoder. This
-/// encoder ensures standalone CLI calls also emit RFC 8878 Zstandard frames
-/// within `cli-chat-proxy`'s 2 MiB window cap without requiring C `libzstd`.
+/// Only used when libzstd fails: it stays within the window cap of
+/// `cli-chat-proxy.grok.com` but does not make the body smaller.
 pub fn encode_zstd_frame(input: &[u8]) -> Vec<u8> {
     const MAX_BLOCK_SIZE: usize = 128 * 1024;
     let blocks = if input.is_empty() {

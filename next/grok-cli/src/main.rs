@@ -2,8 +2,10 @@ mod auth;
 mod billing;
 mod cookies;
 mod env_info;
+mod header_order;
 mod http_client;
 mod local_gateway;
+mod response_body;
 mod server;
 mod session_pool;
 mod tls;
@@ -33,6 +35,7 @@ use crate::http_client::{GrokHttpPool, HttpRequestSpec};
 use crate::local_gateway::{
     run_account_test, run_direct_responses, run_local_gateway, LocalGatewayConfig,
 };
+use crate::response_body::read_decoded;
 
 const USAGE: &str = "\
 usage: sub2api-grok-cli <subcommand> [options]
@@ -597,7 +600,7 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
         .execute(&spec, Bytes::from(body.unwrap_or_default()))
         .await?;
     eprintln!("HTTP {}", resp.status().as_u16());
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = read_decoded(resp).await?;
     std::io::stdout()
         .write_all(&bytes)
         .map_err(|e| e.to_string())?;

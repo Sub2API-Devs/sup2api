@@ -28,6 +28,7 @@ use crate::env_info::{
     resolve_client_identifier, resolve_client_version, resolve_user_agent, DEFAULT_OAUTH_REFERRER,
 };
 use crate::http_client::{GrokHttpPool, HttpRequestSpec};
+use crate::response_body::read_decoded;
 use crate::wire::{DEFAULT_API_BASE_URL, DEFAULT_CLI_BASE_URL};
 
 pub const DEFAULT_ISSUER: &str = "https://auth.x.ai";
@@ -807,8 +808,7 @@ pub async fn refresh_account_tokens(
 
     let resp = pool.execute(&spec, Bytes::from(form)).await?;
     let status = resp.status();
-    let body = resp
-        .bytes()
+    let body = read_decoded(resp)
         .await
         .map_err(|e| format!("read refresh response: {e}"))?;
     if !status.is_success() {
@@ -1168,8 +1168,7 @@ pub async fn login_device_code(
 
     let resp = pool.execute(&spec, Bytes::from(form)).await?;
     let status = resp.status();
-    let body = resp
-        .bytes()
+    let body = read_decoded(resp)
         .await
         .map_err(|e| format!("read device code response: {e}"))?;
     if !status.is_success() {
@@ -1228,8 +1227,7 @@ pub async fn login_device_code(
         );
         let poll_resp = pool.execute(&poll_spec, Bytes::from(poll_form)).await?;
         let p_status = poll_resp.status();
-        let p_body = poll_resp
-            .bytes()
+        let p_body = read_decoded(poll_resp)
             .await
             .map_err(|e| format!("read device poll response: {e}"))?;
         if p_status.is_success() {
@@ -1335,7 +1333,7 @@ pub async fn convert_sso_to_build(
             start_resp.status().as_u16()
         ));
     }
-    let start_bytes = start_resp.bytes().await.map_err(|e| e.to_string())?;
+    let start_bytes = read_decoded(start_resp).await?;
     let dc: Value = serde_json::from_slice(&start_bytes).map_err(|e| e.to_string())?;
     let device_code = dc
         .get("device_code")
@@ -1421,7 +1419,7 @@ pub async fn convert_sso_to_build(
         );
         let poll_resp = pool.execute(&poll_spec, Bytes::from(poll_form)).await?;
         let p_status = poll_resp.status();
-        let p_body = poll_resp.bytes().await.map_err(|e| e.to_string())?;
+        let p_body = read_decoded(poll_resp).await?;
         if p_status.is_success() {
             return parse_token_to_account(&p_body, issuer, opts);
         }
@@ -1458,8 +1456,7 @@ async fn exchange_token(
     );
     let resp = pool.execute(&spec, Bytes::from(form.to_string())).await?;
     let status = resp.status();
-    let body = resp
-        .bytes()
+    let body = read_decoded(resp)
         .await
         .map_err(|e| format!("read token exchange response: {e}"))?;
     if !status.is_success() {
