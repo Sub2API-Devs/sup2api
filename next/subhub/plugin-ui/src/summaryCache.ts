@@ -10,7 +10,7 @@ import { MAX_ACCOUNT_BATCH } from '@sub2api/host'
 // Every set, invalidate, clear and later request makes the answers still on
 // their way for the account out of date: they are dropped, not shown.
 // answered(id) tells "not asked yet / no answer" from "the plugin has nothing".
-export function createSummaryCache<T>(fetch: (ids: number[]) => Promise<{ accounts: Record<string, T> }>) {
+export function createSummaryCache<T>(summarize: (ids: number[]) => Promise<{ accounts: Record<string, T> }>) {
   const values = shallowReactive(new Map<number, T>())
   const done = shallowReactive(new Set<number>())
   const pending = new Set<number>()
@@ -27,7 +27,7 @@ export function createSummaryCache<T>(fetch: (ids: number[]) => Promise<{ accoun
   async function load(ids: number[]) {
     const mine = new Map(ids.map((id) => [id, touch(id)]))
     try {
-      const { accounts } = await fetch(ids)
+      const { accounts } = await summarize(ids)
       for (const id of ids) {
         if (versions.get(id) !== mine.get(id)) continue
         const v = accounts[String(id)]
