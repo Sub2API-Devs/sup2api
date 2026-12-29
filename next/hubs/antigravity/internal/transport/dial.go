@@ -19,10 +19,7 @@ import (
 	"golang.org/x/net/proxy"
 )
 
-const (
-	dialTimeout      = 20 * time.Second
-	keepAliveTimeout = 30 * time.Second
-)
+const dialTimeout = 20 * time.Second
 
 var errFallbackH1 = errors.New("transport: negotiated non-h2 ALPN, falling back to HTTP/1.1")
 
@@ -43,31 +40,27 @@ func resolveClientHello(name string) (utls.ClientHelloID, string) {
 	}
 }
 
-func proxyRewriterIfAllowed(opts PoolOptions) func(string) string {
-	if opts.AllowPrivate {
-		return opts.ProxyDialAddrForTest
-	}
-	return nil
-}
-
-func dialThroughProxy(ctx context.Context, proxyRaw, targetAddr string, proxyInsecureTLS bool, rewriteProxyAddr func(string) string) (net.Conn, error) {
-	baseDialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: keepAliveTimeout}
+func dialThroughProxy(ctx context.Context, proxyRaw, targetAddr string, policy dialPolicy) (net.Conn, error) {
 	if proxyRaw == "" {
-		return baseDialer.DialContext(ctx, "tcp", targetAddr)
+		return guardedDialer(policy.allowPrivateTarget).DialContext(ctx, "tcp", targetAddr)
 	}
 	pu, err := url.Parse(proxyRaw)
 	if err != nil || pu.Host == "" {
 		return nil, newProxyError("PROXY_UNREACHABLE", "invalid proxy URL", proxyRaw, err)
 	}
-	dialHost := pu.Host
-	if rewriteProxyAddr != nil {
-		dialHost = cmp.Or(rewriteProxyAddr(dialHost), dialHost)
+	if isCloudMetadataHost(normalizeHost(pu.Hostname())) {
+		return nil, newProxyError("PROXY_UNREACHABLE", "disallowed proxy host", proxyRaw, nil)
 	}
+	dialHost := pu.Host
+	if policy.rewriteProxyAddr != nil {
+		dialHost = cmp.Or(policy.rewriteProxyAddr(dialHost), dialHost)
+	}
+	baseDialer := guardedDialer(policy.allowPrivateProxy)
 	switch strings.ToLower(pu.Scheme) {
 	case "socks5", "socks5h":
 		return dialSOCKS5Proxy(ctx, baseDialer, pu, dialHost, proxyRaw, targetAddr)
 	case "http", "https":
-		return dialHTTPConnectProxy(ctx, baseDialer, pu, dialHost, proxyRaw, targetAddr, proxyInsecureTLS)
+		return dialHTTPConnectProxy(ctx, baseDialer, pu, dialHost, proxyRaw, targetAddr, policy.insecureSkipVerify)
 	default:
 		return nil, newProxyError("PROXY_UNREACHABLE", "unsupported proxy scheme "+pu.Scheme, proxyRaw, nil)
 	}
@@ -168,10 +161,9 @@ func dialUtlsConn(
 	ctx context.Context,
 	proxyRaw, addr, profileName string,
 	alpnOverride []string,
-	insecureSkipVerify bool,
-	rewriteProxyAddr func(string) string,
+	policy dialPolicy,
 ) (*utls.UConn, error) {
-	rawConn, err := dialThroughProxy(ctx, proxyRaw, addr, insecureSkipVerify, rewriteProxyAddr)
+	rawConn, err := dialThroughProxy(ctx, proxyRaw, addr, policy)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +171,7 @@ func dialUtlsConn(
 	if splitErr != nil {
 		host = addr
 	}
-	uConn, err := wrapUtlsClient(rawConn, host, profileName, alpnOverride, insecureSkipVerify)
+	uConn, err := wrapUtlsClient(rawConn, host, profileName, alpnOverride, policy.insecureSkipVerify)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, err
