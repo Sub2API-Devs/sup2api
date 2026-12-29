@@ -10,14 +10,14 @@ import (
 // promptByteUpperBound returns a strict upper bound on the UTF-8 byte length
 // (and therefore the BPE token count, since every BPE token in cl100k_base /
 // o200k_base encodes at least 1 UTF-8 byte) of
-// extractPromptText(c.body, c.ep.Request.PromptTextPaths, limit).
+// extractPromptText(c.jsonBody(), c.ep.Request.PromptTextPaths, limit).
 func (c *call) promptByteUpperBound(limit int) int64 {
 	paths := c.ep.Request.PromptTextPaths
-	if len(c.body) == 0 || len(paths) == 0 || limit <= 0 {
+	if len(c.jsonBody()) == 0 || len(paths) == 0 || limit <= 0 {
 		return 0
 	}
 	capBytes := int64(limit)
-	bodyBytes := int64(len(c.body))
+	bodyBytes := int64(len(c.jsonBody()))
 	if disjointSimplePromptPaths(paths) {
 		return min(bodyBytes, capBytes)
 	}

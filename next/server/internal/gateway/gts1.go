@@ -63,7 +63,7 @@ func (c *call) signatureOptions(rt *typeRoute, ref *core.AccountRef) signatureOp
 // attempt (prepareRoute), so a request without gts1 values converts once
 // for all accounts.
 func (c *call) conversionKey(model string, sig signatureOptions) string {
-	if sig.binding == "" || !gts1.Contains(c.body) {
+	if sig.binding == "" || !gts1.Contains(c.jsonBody()) {
 		return model
 	}
 	key := model + "\x00" + sig.binding
@@ -76,7 +76,7 @@ func (c *call) conversionKey(model string, sig signatureOptions) string {
 // bodyFor is the client body as rt receives it: without gts1 values when
 // its upstream cannot read them.
 func (c *call) bodyFor(ctx context.Context, rt *typeRoute) []byte {
-	if !gts1Client(c.ep.Protocol) || geminiUpstream(rt) || !gts1.Contains(c.body) {
+	if !gts1Client(c.ep.Protocol) || geminiUpstream(rt) || !gts1.Contains(c.jsonBody()) {
 		return c.body
 	}
 	s := &c.conversion.gts1
@@ -99,7 +99,7 @@ func (c *call) retryRejectedSignature(ctx context.Context, rt *typeRoute, acct *
 	id := acct.GetId()
 	s := &c.conversion.gts1
 	if !c.recovery.armed || c.ep.Protocol != "anthropic.messages" || !geminiUpstream(rt) || s.noReplay[id] ||
-		!gts1.Contains(c.body) || !convert.SignatureRejected(status, body) {
+		!gts1.Contains(c.jsonBody()) || !convert.SignatureRejected(status, body) {
 		return false
 	}
 	if s.noReplay == nil {

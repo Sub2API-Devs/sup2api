@@ -360,7 +360,7 @@ func (c *call) retryBlocked(ctx context.Context, res attemptResult, attempts int
 	if action == "" || action == failureReturn {
 		return "same_account_limit"
 	}
-	if action != failureRetry && gjson.GetBytes(c.body, "previous_response_id").String() != "" {
+	if action != failureRetry && gjson.GetBytes(c.jsonBody(), "previous_response_id").String() != "" {
 		return "account_bound_resource"
 	}
 	return ""
