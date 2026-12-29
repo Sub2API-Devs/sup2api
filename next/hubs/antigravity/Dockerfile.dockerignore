@@ -1,0 +1,8 @@
+# Build context: next/ (see Dockerfile).
+.git
+**/target
+**/node_modules
+**/.env
+**/.env.*
+# Made afresh by the image build: the web console.
+hubs/*/internal/webui/dist/*
