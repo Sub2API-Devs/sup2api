@@ -12328,7 +12328,8 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - **出口 `/24` 与 ASN 体检（`POST /api/v1/accounts/:id/check-egress` 及可选 `verify_egress_on_login`）**：
   - 经该账号绑定的代理请求 `egress_check_url`（默认 `https://ipinfo.io/json`），解析出口 IP、国家、时区与 ASN 组织名，分类为 `isp`（原生住宅宽带，低风险）、`commercial`（普通商业网络）、`idc`（机房段，高风险）、`rotating`（未绑定国家+粘性会话 `cc + sessid` 的动态轮换代理网关，高风险）或 `unknown`；
   - `BuildEgressPeerIndex` 对库内全部账号做 O(1) 交叉索引：标记共享同一 IPv4 `/24` 子网的其他账号 ID（`subnet_peers`）、曾被已封禁账号使用过的污染 IP（`tainted_by`）以及命中 `high_risk_proxy_hosts` 的代理域名，按 `block_datacenter_asn`、`block_same_subnet24`、`block_tainted_ip` 给出 `clean` / `warn` / `blocked` 结论并持久化至 `accounts.egress_json`（代理变更时自动清空旧体检结果）；
-  - **`block_shared_egress`**（默认 `false`）：多个账号使用同一个出口 IP 或同一个代理时阻断，登录、导入、换代理时返回 `409` `proxy_shared`。登录或导入没有指明账号时，先向 Google 换取令牌并查出 `subject_id` 再检查：Hub 已有的同一 Google 账号沿用自己的代理重新授权不算共用，请求没带代理时保留它原来的代理。因此这种情况下 `verify_egress_on_login` 的体检也在联系 Google 之后、账号入库之前执行；指明了账号的请求仍然先检查再联系 Google；
+  - **`block_shared_egress`**（默认 `false`）：多个账号使用同一个出口 IP 或同一个代理时阻断，登录、导入、换代理时返回 `409` `proxy_shared`。登录或导入没有指明账号时，代理已有两个以上账号在用就直接拒绝，否则等 Google 给出 `subject_id` 再判断：Hub 已有的同一 Google 账号沿用自己的代理重新授权不算共用，请求没带代理时保留它原来的代理；
+  - **`verify_egress_on_login` 总是先体检出口再联系 Google**：不论请求是否指明账号，机房、污染或与其他账号同 `/24` 的出口都在 `code`、`refresh_token` 发出之前拒绝。没有指明账号而代理恰好只有一个账号在用时，先按这个账号体检（开启 `block_tainted_ip` 且它已被封时除外），以免它因自己的出口被拒；Google 给出的账号不是它，或改用了账号原有的代理时，入库前按实际账号和代理再体检一次；
   - **`tainted_egress` 表**持久化被封账号用过的出口，删除账号或更换代理后仍然有效，`block_tainted_ip` 以它为准；
   - **四个 `block_*` 开关在数据面生效**：命中的账号在请求发往上游之前就被阻断，不只在登录体检时检查。
 - **Google One 家庭组同秒周重置防连坐（`WeeklyQuotaIndex`）**：

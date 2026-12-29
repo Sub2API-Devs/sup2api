@@ -123,10 +123,10 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 | 设置 | 默认 | 建议 | 说明 |
 |---|---|---|---|
 | `require_proxy` | `false` | `true` | 没有代理的账号不能登录、转发和查询用量，两条通道都适用 |
-| `verify_egress_on_login` | `false` | `true` | 授权或导入时先体检出口；请求没指明已有账号时，在换取令牌之后、入库之前体检 |
+| `verify_egress_on_login` | `false` | `true` | 授权或导入时先体检出口，通过后才把凭证发给 Google |
 | `block_datacenter_asn` | `false` | `true` | 阻断机房 ASN 的出口 |
 | `block_same_subnet24` | `false` | `true` | 阻断与其他账号同 `/24` 网段的出口 |
-| `block_shared_egress` | `false` | `true` | 阻断多个账号共用的出口 IP 或代理 |
+| `block_shared_egress` | `false` | `true` | 阻断多个账号共用的出口 IP 或代理；同一 Google 账号用自己的代理重新授权或导入不受影响 |
 | `block_tainted_ip` | `false` | `true` | 阻断被封账号用过的出口。记录在 `tainted_egress` 表，删号、换代理后仍有效 |
 | `high_risk_proxy_hosts` | 两个域名 | | 体检时给出警告的代理域名 |
 | `egress_check_url` | `https://ipinfo.io/json` | | 体检查询的地址 |

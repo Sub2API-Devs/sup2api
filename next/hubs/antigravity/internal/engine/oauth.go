@@ -204,7 +204,7 @@ func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput)
 	clearProxy := in.ClearProxy || sess.ClearProxy
 	effProxy := e.resolveOnboardingProxy(ctx, targetID, cmp.Or(strings.TrimSpace(in.ProxyURL), sess.ProxyURL), clearProxy)
 
-	egressJSON, err := e.checkTargetProxyBinding(ctx, targetID, effProxy)
+	egress, err := e.checkTargetProxyBinding(ctx, targetID, effProxy)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +220,7 @@ func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput)
 		authType:      "google_oauth",
 		proxyURL:      effProxy,
 		clearProxy:    clearProxy,
-		egressJSON:    egressJSON,
+		egress:        egress,
 		tokens:        toks,
 	})
 }
@@ -327,7 +327,7 @@ func (e *Engine) ImportAccount(ctx context.Context, in ImportAccountInput) (*Onb
 		return nil, err
 	}
 	effProxy := e.resolveOnboardingProxy(ctx, in.AccountID, strings.TrimSpace(in.ProxyURL), in.ClearProxy)
-	egressJSON, err := e.checkTargetProxyBinding(ctx, in.AccountID, effProxy)
+	egress, err := e.checkTargetProxyBinding(ctx, in.AccountID, effProxy)
 	if err != nil {
 		return nil, err
 	}
@@ -349,7 +349,7 @@ func (e *Engine) ImportAccount(ctx context.Context, in ImportAccountInput) (*Onb
 		authType:      "google_oauth",
 		proxyURL:      effProxy,
 		clearProxy:    in.ClearProxy,
-		egressJSON:    egressJSON,
+		egress:        egress,
 		tokens:        toks,
 	})
 }

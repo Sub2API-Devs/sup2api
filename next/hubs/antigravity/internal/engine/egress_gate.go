@@ -88,15 +88,28 @@ func (e *Engine) CheckAccountEgress(ctx context.Context, acc AccountRecord) (*Eg
 // CheckProxyBinding decides whether accountID (0 for a new account) may get proxyURL, and returns the exit report when
 // verify_egress_on_login asked for one.
 func (e *Engine) CheckProxyBinding(ctx context.Context, accountID int64, proxyURL string) (egressJSON string, err error) {
-	if e.Settings().BlockSharedEgress {
-		if ids := e.Peers(ctx).Egress.sharedWith("", StaticProxyFingerprint(proxyURL), accountID); len(ids) > 0 {
-			return "", &hubcore.HubError{
-				HTTPStatus: http.StatusConflict,
-				Type:       hubcore.TypeInvalidRequest,
-				Code:       "proxy_shared",
-				Message:    fmt.Sprintf("Proxy is already used by account %s / 该代理已被账号 %s 使用，共享出口拦截已开启", formatAccountIDs(ids), formatAccountIDs(ids)),
-			}
-		}
+	if err := e.checkSharedProxy(ctx, accountID, proxyURL); err != nil {
+		return "", err
 	}
 	return e.maybeVerifyLoginEgress(ctx, accountID, proxyURL)
+}
+
+// checkSharedProxy refuses a proxy that accounts other than accountID use, under block_shared_egress.
+func (e *Engine) checkSharedProxy(ctx context.Context, accountID int64, proxyURL string) error {
+	if !e.Settings().BlockSharedEgress {
+		return nil
+	}
+	if ids := e.Peers(ctx).Egress.sharedWith("", StaticProxyFingerprint(proxyURL), accountID); len(ids) > 0 {
+		return proxySharedError(ids)
+	}
+	return nil
+}
+
+func proxySharedError(ids []int64) error {
+	return &hubcore.HubError{
+		HTTPStatus: http.StatusConflict,
+		Type:       hubcore.TypeInvalidRequest,
+		Code:       "proxy_shared",
+		Message:    fmt.Sprintf("Proxy is already used by account %s / 该代理已被账号 %s 使用，共享出口拦截已开启", formatAccountIDs(ids), formatAccountIDs(ids)),
+	}
 }
