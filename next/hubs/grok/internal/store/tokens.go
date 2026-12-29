@@ -70,6 +70,7 @@ func (s *Store) SaveRefreshedTokens(ctx context.Context, id int64, usedRefreshTo
 		if tokens.IDToken == "" {
 			tokens.IDToken = old.IDToken
 		}
+		tokens.ImportedRefreshHash, tokens.ImportedAccessHash = old.ImportedRefreshHash, old.ImportedAccessHash
 		if err := s.seal(acc, tokens, proxyChange{}); err != nil {
 			return err
 		}

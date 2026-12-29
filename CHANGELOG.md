@@ -14,7 +14,7 @@
   1. 先部署单实例的 `grok-hub`，取得管理密钥 `gkh_adm_...`。`grok-hub` 在内网、局域网或本机地址时，每个 `sup2api` 节点都要设 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`。
   2. 所有节点升级到 `grok_build` 0.4.0，在插件设置里填 `grok-hub` 的服务地址和管理密钥。
   3. 在插件设置页点“一键同步至 Grok Hub”，或在账号编辑弹窗点“一键导入至 Grok Hub”后保存，把 0.3.x 的账号换成单号密钥 `gkh_ak_...`。
-- **⚠️ 行为变化：没有导入的 0.3.x 账号不再转发请求**，导入后恢复。重复同步不会重复建号。
+- **⚠️ 行为变化：没有导入的 0.3.x 账号不再转发请求**，导入后恢复。重复同步不会重复建号，也不会用旧令牌覆盖 `grok-hub` 已续期的令牌。旧账号要用“一键同步”或“一键导入”导入，这样才会带上账号代理；不导入直接保存会提示先一键导入或重新授权。
 - **`grok-hub`**（源码 `next/hubs/grok`，默认端口 `:18910`）：Grok Build 订阅账号的授权、令牌保管与续期、转发、额度查询和管理台都在一个二进制里，内嵌 `sub2api-grok-cli`（linux/amd64）。基于共用底座 `next/subhub`，管理台支持中英文和亮暗主题。用 `next/hubs/grok/Dockerfile` 构建镜像，或加 `--target grok-hub-bin` 只导出二进制。
 - **`grok_build` 0.3.3 → 0.4.0**：
   - 去掉宿主权限 `exec`、`net.direct` 和随包的 `sub2api-grok-cli`，所有请求经核心发给 `grok-hub`；账号只保存单号密钥和 `grok-hub` 账号 ID。原计划的 0.3.4 不再单独发布，它对 `sub2api-grok-cli` 的改动随 `grok-hub` 提供。

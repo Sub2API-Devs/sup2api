@@ -44,6 +44,8 @@ type authCall struct {
 	secrets []string
 	// detached: the hub no longer has the account to authorize again.
 	detached bool
+	// saved: it is for an account that is saved here.
+	saved bool
 }
 
 // authSessionData is what finishing an authorization needs of its start.
@@ -70,7 +72,7 @@ func (p *Plugin) newAuthCall(ctx context.Context, req *pluginv1.HTTPRequest, in 
 	if bad != nil {
 		return nil, bad
 	}
-	c := &authCall{hub: hub, payload: payload, secrets: []string{hub.HubAPIKey, proxyURL}, detached: detached}
+	c := &authCall{hub: hub, payload: payload, secrets: []string{hub.HubAPIKey, proxyURL}, detached: detached, saved: in.AccountID > 0}
 	if bad := p.setTarget(ctx, req, in, c); bad != nil {
 		return nil, bad
 	}
@@ -136,6 +138,7 @@ func (p *Plugin) setTarget(ctx context.Context, req *pluginv1.HTTPRequest, in au
 		return pluginsdk.BadRequest(keyField, code, "account_api_key "+msg)
 	}
 	if key == "" || c.detached {
+		c.reuseUnsaved()
 		return nil
 	}
 	c.secrets = append(c.secrets, key)
@@ -158,6 +161,17 @@ func (c *authCall) keepParameters(acc *pluginv1.Account, creds, settings account
 	}
 }
 
+// reuseUnsaved lets the hub update the account an earlier authorization made
+// when nobody saved the form after it. Without that its agent_id would be
+// taken. The hub still refuses the agent_id of another xAI user. An account
+// that is new here never gets it: the hub would find an account of the same
+// login that belongs to another one here, and both would share it.
+func (c *authCall) reuseUnsaved() {
+	if c.saved {
+		c.payload["upsert_by_identity"] = true
+	}
+}
+
 // post sends the call. When the hub no longer has the account to authorize
 // again it is sent once more for a new one.
 func (p *Plugin) post(ctx context.Context, c *authCall, path string) (gjson.Result, *pluginv1.HTTPResponse) {
@@ -173,6 +187,7 @@ func (p *Plugin) post(ctx context.Context, c *authCall, path string) (gjson.Resu
 			delete(c.payload, "account_id")
 			delete(c.payload, "clear_proxy")
 			c.detached = true
+			c.reuseUnsaved()
 			r, err = send()
 		}
 	}

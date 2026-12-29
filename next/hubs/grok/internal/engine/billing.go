@@ -31,13 +31,23 @@ func (e *Engine) QueryBilling(ctx context.Context, acc *store.AccountRuntime) (*
 	if b.QuotaWindowKey != "" {
 		saved.QuotaWindowKey, saved.QuotaResetAt = b.QuotaWindowKey, b.PeriodEnd
 	}
-	if err := e.cfg.Store.SaveBilling(ctx, acc.ID, b.Plan, saved); err != nil {
+	err = nil
+	e.whileCurrent(acc, func() { err = e.saveBilling(ctx, acc, b, saved) })
+	if err != nil {
 		return nil, err
 	}
-	if b.UsagePercent != nil && *b.UsagePercent < 100 && acc.Status != store.StatusActive {
-		_, err = e.cfg.Store.TransitionAccountStatus(ctx, acc.ID, store.StatusActive, "", store.StatusRateLimited, store.StatusAuthExpired)
+	return &b, nil
+}
+
+func (e *Engine) saveBilling(ctx context.Context, acc *store.AccountRuntime, b grok.Billing, saved store.Billing) error {
+	if err := e.cfg.Store.SaveBilling(ctx, acc.ID, b.Plan, saved); err != nil {
+		return err
 	}
-	return &b, err
+	if b.UsagePercent == nil || *b.UsagePercent >= 100 || acc.Status == store.StatusActive {
+		return nil
+	}
+	_, err := e.cfg.Store.TransitionAccountStatus(ctx, acc.ID, store.StatusActive, "", store.StatusRateLimited, store.StatusAuthExpired)
+	return err
 }
 
 // billingCall returns the answer even of a refusal, next to its error.

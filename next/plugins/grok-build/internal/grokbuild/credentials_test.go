@@ -39,20 +39,29 @@ func TestValidateStoresKeyAndIDAlone(t *testing.T) {
 	}
 }
 
-func TestValidateImportsLegacyTokens(t *testing.T) {
+// A form says nothing about the account's proxy, so saving it must not hand the tokens to the hub.
+func TestValidateDoesNotImportLegacyTokens(t *testing.T) {
 	h := start(t, nil)
-	h.hub.on(importAcc, ok(imported))
-	out := h.validate(legacyCreds, `{"client_version":"1.0.45"}`)
-	if len(out.GetErrors()) != 0 {
-		t.Fatal(out.GetErrors())
+	for _, settings := range []string{`{}`, `{"client_version":"1.0.45"}`} {
+		out := h.validate(legacyCreds, settings)
+		if len(out.GetErrors()) != 1 || out.GetErrors()[0].GetField() != keyField || out.GetErrors()[0].GetCode() != "legacy_import_required" ||
+			!strings.Contains(out.GetErrors()[0].GetMessage(), "一键导入至 Grok Hub") {
+			t.Fatalf("errors = %v", out.GetErrors())
+		}
 	}
-	wantJSON(t, []byte(out.GetNormalizedCredentialsJson()), thinCreds)
-	wantJSON(t, h.hub.last(importAcc).GetBody(), `{"auth_type":"grok_oauth","upsert_by_identity":true,"access_token":"xai-access","refresh_token":"xai-refresh","id_token":"xai-id","expires_at":1800003600,"email":"dev@example.com","user_id":"u-1","agent_id":"11111111-1111-4111-8111-111111111111","client_version":"1.0.45"}`)
+	if calls := h.hub.names(); len(calls) != 0 {
+		t.Errorf("the hub was called: %v", calls)
+	}
+}
 
+func TestImportFailureKeepsTheTokensSecret(t *testing.T) {
+	h := start(t, nil)
+	h.account(7, legacyCreds, `{}`)
 	h.hub.on(importAcc, hubReply{status: 400, body: `{"error":{"code":"invalid_request","message":"bad token xai-refresh"}}`})
-	out = h.validate(legacyCreds, `{}`)
-	if len(out.GetErrors()) != 1 || strings.Contains(out.GetErrors()[0].GetMessage(), "xai-refresh") {
-		t.Fatalf("errors = %v", out.GetErrors())
+	resp := h.post("/account/import-legacy", "", map[string]any{"account_id": 7})
+	wantStatus(t, resp, 502, "hub_import_failed")
+	if strings.Contains(string(resp.GetBody()), "xai-refresh") {
+		t.Errorf("answer = %s", resp.GetBody())
 	}
 }
 
@@ -77,7 +86,7 @@ func TestValidateRefuses(t *testing.T) {
 	check(h, "rejected key", `{"account_api_key":"gkh_ak_x"}`, `{}`, keyField, "invalid_account_key")
 
 	off := start(t, map[string]any{})
-	check(off, "legacy without a hub", legacyCreds, `{}`, keyField, "hub_not_configured")
+	check(off, "legacy without a hub", legacyCreds, `{}`, keyField, "legacy_import_required")
 	check(off, "parameters without a hub", `{"account_api_key":"gkh_ak_x","user_agent":"a"}`, `{}`, keyField, "hub_not_configured")
 	if out := off.validate(thinCreds, `{}`); len(out.GetErrors()) != 0 {
 		t.Errorf("thin without a hub: %v", out.GetErrors())

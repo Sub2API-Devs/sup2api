@@ -114,7 +114,7 @@ func (s *Server) loadTarget(c *gin.Context, p *authz.Principal, resource string)
 	if !ok {
 		return nil, false
 	}
-	acc, err := s.cfg.Store.GetAccountRuntime(c.Request.Context(), id)
+	acc, err := s.cfg.Engine.LoadAccount(c.Request.Context(), id)
 	if errors.Is(err, store.ErrNotFound) {
 		refuse(c, http.StatusNotFound, hubcore.TypeInvalidRequest, hubcore.CodeAccountNotFound, "Account not found / 账号不存在")
 		return nil, false

@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -178,6 +179,67 @@ func TestSearchTreatsWildcardsAsText(t *testing.T) {
 	for search, want := range map[string]int64{"%": 1, "_": 1, "0%_d": 1, "EXAMPLE": 2} {
 		if _, total, err := st.ListAccounts(t.Context(), store.ListFilter{Search: search, Page: 1, PageSize: 10}); err != nil || total != want {
 			t.Errorf("search %q = %d, %v; want %d", search, total, err, want)
+		}
+	}
+}
+
+func TestImportedTokensAreRecognized(t *testing.T) {
+	st := newStore(t)
+	ctx := t.Context()
+	in := login("one")
+	in.IsImport, in.UpsertByIdentity = true, true
+	id := save(t, st, in).Account.ID
+	next := store.Tokens{AccessToken: "at-2", RefreshToken: "rt-2", ExpiresAt: time.Now().Add(time.Hour).Unix()}
+	must(t, st.SaveRefreshedTokens(ctx, id, "rt-one", next, "", store.Profile{}))
+	_, err := st.TransitionAccountStatus(ctx, id, store.StatusAuthExpired, "gone")
+	must(t, err)
+
+	res := save(t, st, in)
+	if acc := load(t, st, id); !res.KeptExistingTokens || res.Created || acc.Tokens.RefreshToken != "rt-2" || acc.Status != store.StatusAuthExpired || acc.StatusReason != "gone" {
+		t.Errorf("the same import = %+v, %+v %s", res, acc.Tokens, acc.Status)
+	}
+	bare := in
+	bare.Tokens.RefreshToken = ""
+	if res := save(t, st, bare); !res.KeptExistingTokens {
+		t.Error("the same access token alone is not recognized")
+	}
+	// The refresh token decides: with another one it is another import.
+	bare.Tokens.RefreshToken = "rt-3"
+	if res := save(t, st, bare); res.KeptExistingTokens || load(t, st, id).Tokens.RefreshToken != "rt-3" {
+		t.Error("a new refresh token was not taken")
+	}
+
+	// A new login wins over the import, also when the import is repeated after it.
+	fresh := login("one")
+	fresh.AccountID, fresh.Tokens.RefreshToken, fresh.Tokens.AccessToken = id, "rt-login", "at-login"
+	if res := save(t, st, fresh); res.KeptExistingTokens {
+		t.Error("a login kept the old tokens")
+	}
+	if res := save(t, st, bare); !res.KeptExistingTokens || load(t, st, id).Tokens.RefreshToken != "rt-login" {
+		t.Error("an old import replaced a newer login")
+	}
+	// Without the flag nothing is an import.
+	again := login("one")
+	again.UpsertByIdentity, again.Tokens = true, bare.Tokens
+	if res := save(t, st, again); res.KeptExistingTokens || load(t, st, id).Tokens.RefreshToken != "rt-3" {
+		t.Error("a login was taken for an import")
+	}
+}
+
+func TestSessionSealer(t *testing.T) {
+	st := newStore(t)
+	seal := st.SessionSealer()
+	sealed, err := seal.Seal("cookie:7", []byte("PLAIN"))
+	must(t, err)
+	if got, err := seal.Unseal("cookie:7", sealed); err != nil || string(got) != "PLAIN" || bytes.Contains(sealed, []byte("PLAIN")) || !bytes.HasPrefix(sealed, []byte("enc:v1:")) {
+		t.Errorf("sealed %s, opened %q, %v", sealed, got, err)
+	}
+	if _, err := seal.Unseal("cookie:8", sealed); err == nil {
+		t.Error("a value opened under another key")
+	}
+	for _, bad := range []string{"PLAIN", "", "enc:v1:", "enc:v1:!!", string(sealed[:len(sealed)-2])} {
+		if _, err := seal.Unseal("cookie:7", []byte(bad)); err == nil {
+			t.Errorf("%q opened", bad)
 		}
 	}
 }

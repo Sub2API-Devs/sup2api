@@ -25,12 +25,12 @@ type Store struct {
 	clock func() time.Time
 }
 
-// Open loads the saved state from Valkey. A nil clock means time.Now.
-func Open(ctx context.Context, db persistence, clock func() time.Time, log *slog.Logger) (*Store, error) {
+// Open loads the saved state from Valkey, where seal keeps it unreadable. A nil clock means time.Now.
+func Open(ctx context.Context, db persistence, seal Sealer, clock func() time.Time, log *slog.Logger) (*Store, error) {
 	if clock == nil {
 		clock = time.Now
 	}
-	kv, err := loadKV(ctx, db, clock, log)
+	kv, err := loadKV(ctx, db, seal, clock, log)
 	if err != nil {
 		return nil, err
 	}
@@ -195,19 +195,11 @@ func (s *Store) ActiveSessions(ctx context.Context, accountID int64, ttl time.Du
 }
 
 // Purge forgets everything about an account. It runs when the account is deleted or becomes another client.
-func (s *Store) Purge(ctx context.Context, accountID int64) error {
-	keys := []string{poolKey(accountID), probeKey(accountID)}
-	for _, prefix := range []string{responseKey(accountID, ""), cookiePrefix(accountID)} {
-		found, err := s.store.ListKeysAll(ctx, prefix, 0)
-		if err != nil {
-			return err
-		}
-		keys = append(keys, found...)
-	}
-	for _, key := range keys {
+func (s *Store) Purge(ctx context.Context, accountID int64) {
+	for _, key := range []string{poolKey(accountID), probeKey(accountID)} {
 		_ = s.kv.Delete(ctx, namespace, key)
 	}
-	return nil
+	s.kv.deletePrefixes(ctx, responseKey(accountID, ""), cookiePrefix(accountID))
 }
 
 func accountKey(kind string, accountID int64) string {

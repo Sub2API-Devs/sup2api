@@ -17,8 +17,13 @@ type outcome struct {
 	uncounted bool // a gateway's health check: not part of the account's usage
 }
 
-// record updates what the console shows about the account. It is information only: no status ever blocks a call.
+// record updates what the console shows about the account. It is information only: no status ever blocks a call. How a
+// call of the account's former login ended says nothing about the present one.
 func (e *Engine) record(ctx context.Context, acc *store.AccountRuntime, o outcome) {
+	e.whileCurrent(acc, func() { e.saveOutcome(ctx, acc, o) })
+}
+
+func (e *Engine) saveOutcome(ctx context.Context, acc *store.AccountRuntime, o outcome) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), bookkeepingTimeout)
 	defer cancel()
 	var status, text string

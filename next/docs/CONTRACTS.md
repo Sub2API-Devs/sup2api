@@ -12193,10 +12193,11 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - **调用方**：`CallerScope` 是 `(用户 ID, API Key ID)`，只有网关签名有效时才采信请求头里的值，否则用户 ID 归零、API Key ID 用单号密钥自己的（§179.2）。
 - **槽位**：每个账号默认 4 个 `x-grok-conv-id` 槽位、空闲 240 分钟过期（设置项 `session_pool_size` 0–64、`session_ttl_minutes` 5–1440），另有一个 `x-grok-session-id`。槽位的键由调用方和对话种子一起哈希。种子依次取请求体的 `prompt_cache_key`、`conversation_id`、`conversation.id`、`conversation`，请求头 `Session-Id`、`Session_id`、`X-Claude-Code-Session-Id`、`X-Grok-Conv-Id`，最后是网关给的会话指纹；都没有时用该调用方的默认对话。
 - **不跨调用方**：槽位用满时淘汰最久未用的；淘汰的是同一调用方的槽位才沿用旧 ID，否则换新 UUID。`session_pool_size` 为 0 时不用槽位，每个对话有自己的固定 ID，同样包含调用方。
-- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的按普通请求处理。
+- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的按普通请求处理。归属记录保留 7 天，不随 `session_ttl_minutes` 缩短，自己续接时重新计时：对话空闲过期之后，别的调用方仍然不能续接这个响应。
 - 探活和管理台测试用单独的槽位，不占用调用方的。
 - **Cookie** 由 `grok-hub` 保存，按账号、代理、上游用户和主机隔离，只保存 xAI 域名（及运维配置的上游）的。
-- 槽位、响应归属和 Cookie 在内存里读写，同时写入 Valkey，重启后恢复。换代理、换 `agent_id`、授权到另一个上游账号或删除账号时清空该账号的这些数据。
+- 槽位、响应归属和 Cookie 在内存里读写，同时写入 Valkey，重启后恢复。写入 Valkey 的值用主密钥加密（AES-256-GCM，`enc:v1:` 前缀，AAD 为 `grok_hub:session:<键>`）；启动时解不开的条目跳过并告警。
+- **换绑清空与代次**：换代理、换 `agent_id`、授权到另一个上游账号或删除账号时，清空该账号的这些数据并进入新的代次。之前已经发出的请求照常把回答转给调用方，但不再写回 Cookie、响应归属、额度和账号状态（`internal/engine/generation.go`）。被换掉的 `refresh_token` 续期被拒时，也不会把新登录标成 `auth_expired`。
 
 ### 180.5 账号状态与续期
 
@@ -12207,7 +12208,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 ### 180.6 错误契约
 
-`grok-hub` 只用 HTTP 状态码、`Retry-After` 和标准错误体（§179.3），没有自定义裁决响应头，`grok_build` 也没有 `CustomClassifier`。流内错误事件用同样的 `code`。Grok 的归类（`internal/grok/failure.go`）：
+`grok-hub` 只用 HTTP 状态码、`Retry-After` 和标准错误体（§179.3），没有自定义裁决响应头，`grok_build` 也没有 `CustomClassifier`。流内错误事件用同样的 `code`。流式回答没有收到结束事件就断开时，补一个 `upstream_bad_gateway` 错误事件并按未完成记录：`/responses` 要有 `response.completed`、`response.incomplete` 或 `response.done`，生图要有 `image_generation.completed` 或 `image_edit.completed`，只有 `[DONE]` 不算；`[DONE]` 只对 `/chat/completions` 有效。Grok 的归类（`internal/grok/failure.go`）：
 
 | 类别 | 上游的情况 | `grok-hub` 的回答 | 插件的处理 |
 |---|---|---|---|
@@ -12236,10 +12237,14 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 ### 180.8 0.3.x 账号的导入
 
-- **幂等**：`POST /account/import-legacy` 把账号的令牌、身份、名称和代理交给 `POST /api/v1/accounts/import`，带 `upsert_by_identity: true`。Hub 先按 `agent_id` 找已有账号，再按上游用户、邮箱、授权方式及团队匹配，找不到才新建，所以重复导入得到同一个账号和同一个密钥。已经有单号密钥的账号只核验密钥。
+- **幂等**：`POST /account/import-legacy` 把账号的令牌、身份、名称和代理交给 `POST /api/v1/accounts/import`，带 `upsert_by_identity: true`。Hub 先按 `agent_id` 找已有账号，再按上游用户、邮箱、授权方式及团队匹配，找不到才新建，所以重复导入得到同一个账号和同一个密钥。邮箱比较不区分大小写。已经有单号密钥的账号只核验密钥。
+- **重复导入不回退令牌**：Hub 在加密凭证里记下导入时令牌的 SHA-256。再次导入同一份令牌时，保留 Hub 续期或重新授权后的令牌、到期时间和状态，只更新名称、代理、客户端参数和身份资料。指明账号的导入（`account_id` 或单号密钥）和带新令牌的导入照常覆盖。
+- **不接管别人的账号**：`agent_id` 已属于另一个 xAI 用户（或同一用户的另一个团队）时返回 `409 duplicate`，不写库。
+- **重新授权可以重来**：本地已保存、但没有单号密钥或 Hub 账号已删除的账号，重新授权时插件也带 `upsert_by_identity: true`。授权后没保存就再授权一次，会更新同一个 Hub 账号，不会因 `agent_id` 重复而失败。新建账号不带这个字段，即使填了 `agent_id`：否则同一 xAI 登录的第二个账号会并入已有的 Hub 账号，两个本地账号共用一个远端账号。
 - 账号没有保存 `agent_id` 时，使用 0.3.x 由账号 ID 派生的同一个值，上游看到的设备标识不变。
 - 账号绑定的代理信息不完整时拒绝导入，避免绕过代理直连。
 - **这个接口不改本地账号**，由调用方经核心保存新凭证：设置页的“一键同步至 Grok Hub”逐个导入并保存；编辑弹窗的“一键导入至 Grok Hub”要再点保存才生效。
+- **保存表单不会导入**：`ValidateCredentials` 收不到账号 ID、名称和代理，在这里导入会让 Hub 不经代理使用令牌。所以旧账号直接保存返回字段错误 `legacy_import_required`，提示先一键导入或重新授权。
 - **防止两边同时续期**：xAI 可能在续期时轮换 `refresh_token`，两边都续期会互相作废。0.4.0 清单没有 `refresh`，核心不再续期这类账号；导入必须在所有节点都升到 0.4.0 之后进行，因为仍在运行 0.3.x 的节点还会续期。导入后不要把插件降回 0.3.x 继续使用旧令牌，应重新授权。
 - 没有单号密钥的账号在 `BuildUpstream` 就报错，不会带着旧令牌发出请求。
 

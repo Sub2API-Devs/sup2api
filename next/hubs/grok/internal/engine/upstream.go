@@ -67,7 +67,8 @@ func (e *Engine) send(ctx context.Context, o outbound) (*http.Response, error) {
 		return nil, err
 	}
 	if keepCookies {
-		if err := e.sessions.RecordCookies(ctx, jar, resp.Header); err != nil {
+		e.whileCurrent(o.account, func() { err = e.sessions.RecordCookies(ctx, jar, resp.Header) })
+		if err != nil {
 			e.log.Warn("grok-hub: save cookies", "account_id", o.account.ID, "error", err.Error())
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -17,6 +18,10 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
+
+// lineageTTL is how long the Hub knows whose response an ID is. It is longer than a conversation lives: once forgotten,
+// another caller could continue the response.
+const lineageTTL = 7 * 24 * time.Hour
 
 // ForwardRequest is an authenticated data-plane call.
 type ForwardRequest struct {
@@ -138,15 +143,27 @@ func (e *Engine) sessionFor(ctx context.Context, r ForwardRequest, model string)
 			// xAI would continue it: for xAI both callers are the same account.
 			return nil, badRequest("previous_response_id", "The previous response was not found / 找不到 previous_response_id 对应的响应")
 		}
+		if lineage == session.LineageOwn {
+			e.remember(ctx, r, prev, conversation) // for as long again
+		}
 		req.ConversationID = conversation
 	}
-	ids, err := e.sessions.Resolve(ctx, req)
+	// A call that was overtaken by a change of the account shares no ID with those after it.
+	ids, err := session.IDs{ConversationID: hubcore.NewUUIDv4(), SessionID: hubcore.NewUUIDv4()}, error(nil)
+	e.whileCurrent(r.Account, func() { ids, err = e.sessions.Resolve(ctx, req) })
 	if err != nil {
 		return nil, &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: hubcore.CodeUpstreamUnavailable,
 			Message: "The session store is unavailable / 会话存储不可用"}
 	}
 	return &grok.Session{ConversationID: ids.ConversationID, SessionID: ids.SessionID, AgentID: r.Account.AgentID,
 		RequestID: hubcore.NewUUIDv4(), Model: model}, nil
+}
+
+// remember records whose response this is, and of which conversation.
+func (e *Engine) remember(ctx context.Context, r ForwardRequest, responseID, conversationID string) {
+	e.whileCurrent(r.Account, func() {
+		e.sessions.RememberResponse(ctx, r.Account.ID, r.Caller, responseID, conversationID, max(e.Settings().sessionTTL(), lineageTTL))
+	})
 }
 
 // failed records a failed call and returns what to answer.
@@ -168,7 +185,7 @@ func (e *Engine) answer(ctx context.Context, r ForwardRequest, resp *http.Respon
 	}
 	remember := func(responseID string) {
 		if r.Kind == grok.KindResponses && responseID != "" {
-			e.sessions.RememberResponse(ctx, r.Account.ID, r.Caller, responseID, ids.ConversationID, e.Settings().sessionTTL())
+			e.remember(ctx, r, responseID, ids.ConversationID)
 		}
 	}
 	out := &Answer{Status: resp.StatusCode, Header: resp.Header, Body: resp.Body}

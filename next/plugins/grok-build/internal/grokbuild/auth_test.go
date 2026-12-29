@@ -62,10 +62,10 @@ func TestAuthorizeASavedAccountAgain(t *testing.T) {
 	h.hub.on(oauthStartCall, refused(404, "account_not_found"), ok(oauthStarted))
 	h.hub.on(exchangeCall, ok(imported))
 	data(t, h.post("/auth/oauth/start", "", map[string]any{"account_id": 7}))
-	wantJSON(t, h.hub.last(oauthStartCall).GetBody(), `{"team":false}`)
+	wantJSON(t, h.hub.last(oauthStartCall).GetBody(), `{"team":false,"upsert_by_identity":true}`)
 	data(t, h.post("/auth/oauth/exchange", "", map[string]any{"account_id": 7, "session_id": "s-1", "callback_url": callbackURL}))
 	sent := gjson.ParseBytes(h.hub.last(exchangeCall).GetBody())
-	if sent.Get("account_api_key").Exists() || sent.Get("account_id").Exists() || sent.Get("name").Str != "acct" {
+	if sent.Get("account_api_key").Exists() || sent.Get("account_id").Exists() || sent.Get("name").Str != "acct" || !sent.Get("upsert_by_identity").Bool() {
 		t.Errorf("exchange = %s", sent.Raw)
 	}
 	if _, found, _ := h.p.bindings.Load(t.Context(), 7); found {
@@ -78,7 +78,50 @@ func TestAuthorizeALegacyAccountKeepsItsParameters(t *testing.T) {
 	h.account(7, legacyCreds, `{"base_url":"https://api.x.ai/v1","client_version":"1.0.45"}`)
 	h.hub.on(ssoCall, ok(imported))
 	data(t, h.post("/auth/sso/convert", "", map[string]any{"account_id": 7, "sso_token": "sso=abc", "client_version": "1.0.46"}))
-	wantJSON(t, h.hub.last(ssoCall).GetBody(), `{"sso_token":"sso=abc","name":"acct","agent_id":"11111111-1111-4111-8111-111111111111","base_url":"https://api.x.ai/v1","client_version":"1.0.46"}`)
+	wantJSON(t, h.hub.last(ssoCall).GetBody(), `{"sso_token":"sso=abc","name":"acct","agent_id":"11111111-1111-4111-8111-111111111111","base_url":"https://api.x.ai/v1","client_version":"1.0.46","upsert_by_identity":true}`)
+}
+
+// A second account of one xAI login must not end up sharing the hub's account of the first.
+func TestANewAccountIsNeverMergedIntoAnother(t *testing.T) {
+	h := start(t, nil)
+	h.hub.on(oauthStartCall, ok(oauthStarted))
+	h.hub.on(exchangeCall, ok(imported))
+	h.hub.on(deviceStartCal, ok(deviceStarted))
+	h.hub.on(ssoCall, ok(imported))
+	data(t, h.post("/auth/oauth/start", "", map[string]any{"account_id": 0, "agent_id": testAgentID}))
+	data(t, h.post("/auth/oauth/exchange", "", map[string]any{"account_id": 0, "agent_id": testAgentID, "session_id": "s-1", "callback_url": callbackURL}))
+	data(t, h.post("/auth/device/start", "", map[string]any{"account_id": 0, "agent_id": testAgentID}))
+	data(t, h.post("/auth/sso/convert", "", map[string]any{"account_id": 0, "agent_id": testAgentID, "sso_token": "x"}))
+	for _, call := range []string{oauthStartCall, exchangeCall, deviceStartCal, ssoCall} {
+		sent := gjson.ParseBytes(h.hub.last(call).GetBody())
+		if sent.Get("upsert_by_identity").Exists() || sent.Get("agent_id").Str != testAgentID {
+			t.Errorf("%s = %s", call, sent.Raw)
+		}
+	}
+}
+
+// Nobody saves the form after the first authorization: the second one must find the account that one made.
+func TestAuthorizeAnUnsavedAccountTwice(t *testing.T) {
+	for name, creds := range map[string]string{"legacy": `{"access_token":"a","refresh_token":"b"}`, "deleted on the hub": thinCreds} {
+		t.Run(name, func(t *testing.T) {
+			h := start(t, nil)
+			h.account(7, creds, `{}`)
+			h.hub.on(exchangeCall, ok(imported))
+			for range 2 {
+				h.hub.on(oauthStartCall, ok(oauthStarted))
+				if name != "legacy" {
+					h.hub.on(oauthStartCall, refused(404, "account_not_found"), ok(oauthStarted))
+				}
+				data(t, h.post("/auth/oauth/start", "", map[string]any{"account_id": 7}))
+				got := data(t, h.post("/auth/oauth/exchange", "", map[string]any{"account_id": 7, "session_id": "s-1", "callback_url": callbackURL}))
+				wantJSON(t, []byte(got.Get("credentials").Raw), thinCreds)
+				sent := gjson.ParseBytes(h.hub.last(exchangeCall).GetBody())
+				if !sent.Get("upsert_by_identity").Bool() || sent.Get("agent_id").Str != accountAgentID(7) {
+					t.Errorf("exchange = %s", sent.Raw)
+				}
+			}
+		})
+	}
 }
 
 func TestAuthorizationRefuses(t *testing.T) {
@@ -137,12 +180,19 @@ func TestDeviceFlow(t *testing.T) {
 	wantJSON(t, []byte(got.Get("credentials").Raw), thinCreds)
 	wantStatus(t, h.post("/auth/device/poll", "", poll), 404, "session_expired")
 
-	for _, st := range []string{"expired", "denied"} {
-		h.hub.on(devicePollCall, ok(`{"status":"`+st+`"}`))
+	const reason = "The device was not authorized / 设备码授权失败: HTTP 400: access_denied"
+	for answer, want := range map[string][2]string{
+		`{"status":"expired"}`:                          {"expired", "the device code expired; start again / 设备码已过期，请重新开始"},
+		`{"status":"error"}`:                            {"denied", "the authorization was denied / 授权被拒绝"},
+		`{"status":"error","message":"` + reason + `"}`: {"denied", reason}, // what grok-hub answers
+		`{"status":"denied"}`:                           {"denied", "the authorization was denied / 授权被拒绝"},
+	} {
+		h.hub.on(devicePollCall, ok(answer))
 		data(t, h.post("/auth/device/start", "", nil))
-		if got := data(t, h.post("/auth/device/poll", "", poll)); got.Get("status").Str != st || got.Get("message").Str == "" {
-			t.Fatalf("poll = %s", got.Raw)
+		if got := data(t, h.post("/auth/device/poll", "", poll)); got.Get("status").Str != want[0] || got.Get("message").Str != want[1] {
+			t.Fatalf("poll %s = %s", answer, got.Raw)
 		}
+		wantStatus(t, h.post("/auth/device/poll", "", poll), 404, "session_expired")
 	}
 }
 

@@ -22,6 +22,8 @@ const (
 	// namespace holds every key of this package in Valkey.
 	namespace    = "session"
 	listPageSize = 500
+	// deleteParallel bounds the deletions in Valkey that run at once.
+	deleteParallel = 16
 )
 
 // persistence is the part of *valkey.Client this package uses.
@@ -33,10 +35,17 @@ type persistence interface {
 
 var _ persistence = (*valkey.Client)(nil)
 
+// Sealer encrypts what is written to Valkey: the cookies may be as good as a login. A value only opens under its key.
+type Sealer interface {
+	Seal(key string, plain []byte) ([]byte, error)
+	Unseal(key string, stored []byte) ([]byte, error)
+}
+
 // memoryKV is the backend of kvstore.Store. One process owns the data, so memory is the authority; Valkey only has to
-// survive a restart, and a failure to write there is logged, not returned.
+// survive a restart, and a failure to write there is logged, not returned. Only the copy in Valkey is encrypted.
 type memoryKV struct {
 	db    persistence
+	seal  Sealer
 	log   *slog.Logger
 	clock func() time.Time
 
@@ -46,12 +55,24 @@ type memoryKV struct {
 	data       map[string]valkey.EngineKVEntry
 }
 
-func loadKV(ctx context.Context, db persistence, clock func() time.Time, log *slog.Logger) (*memoryKV, error) {
+func loadKV(ctx context.Context, db persistence, seal Sealer, clock func() time.Time, log *slog.Logger) (*memoryKV, error) {
 	data, err := db.EngineKVLoadNamespace(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
-	return &memoryKV{db: db, log: log, clock: clock, data: data}, nil
+	unreadable := 0
+	for key, entry := range data {
+		if entry.Value, err = seal.Unseal(key, entry.Value); err != nil {
+			delete(data, key)
+			unreadable++
+			continue
+		}
+		data[key] = entry
+	}
+	if unreadable > 0 {
+		log.Warn("grok-hub: skipped session state that cannot be decrypted", "entries", unreadable)
+	}
+	return &memoryKV{db: db, seal: seal, log: log, clock: clock, data: data}, nil
 }
 
 func (kv *memoryKV) live(key string) ([]byte, bool) {
@@ -118,16 +139,44 @@ func (kv *memoryKV) write(ctx context.Context, key string, value []byte, ttl tim
 	// A caller that hangs up must not leave Valkey behind.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	var err error
-	if value == nil {
-		err = kv.db.EngineKVDelete(ctx, namespace, key)
-	} else {
-		err = kv.db.EngineKVSet(ctx, namespace, key, value, ttl)
-	}
-	if err != nil {
+	if err := kv.persist(ctx, key, value, ttl); err != nil {
 		kv.log.Warn("grok-hub: session state was not saved to Valkey", "error", err.Error())
 	}
 	return pluginsdk.KVCASResult{Swapped: true, Found: value != nil, Current: value}
+}
+
+func (kv *memoryKV) persist(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if value == nil {
+		return kv.db.EngineKVDelete(ctx, namespace, key)
+	}
+	sealed, err := kv.seal.Seal(key, value)
+	if err != nil {
+		return err
+	}
+	return kv.db.EngineKVSet(ctx, namespace, key, sealed, ttl)
+}
+
+// deletePrefixes deletes the keys that start with one of prefixes. An account may have very many responses, so it
+// does not page through List, which sorts all keys for every page.
+func (kv *memoryKV) deletePrefixes(ctx context.Context, prefixes ...string) {
+	var keys []string
+	kv.mu.RLock()
+	for key := range kv.data {
+		if slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(key, p) }) {
+			keys = append(keys, key)
+		}
+	}
+	kv.mu.RUnlock()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, deleteParallel)
+	for _, key := range keys {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			_ = kv.Delete(ctx, namespace, key)
+		})
+	}
 }
 
 func (kv *memoryKV) writeLock(key string) *sync.Mutex {
