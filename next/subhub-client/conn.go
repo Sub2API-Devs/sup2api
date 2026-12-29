@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,10 +22,11 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/protocol"
 )
 
-// NormalizeBaseURL is the address of a hub as scheme://host[:port], "" for an
-// empty one. An address without a scheme is https, or http for an IP address,
-// localhost or an address with a port. Credentials, a path, a query and a
-// fragment are refused.
+// NormalizeBaseURL is the address of a hub as scheme://host[:port][/prefix], ""
+// for an empty one. The prefix is where a reverse proxy serves the hub. An
+// address without a scheme is https, or http for an IP address, localhost or
+// an address with a port. Credentials, a query, a fragment and a path with ".."
+// are refused.
 func NormalizeBaseURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -45,15 +47,19 @@ func NormalizeBaseURL(raw string) (string, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return "", errors.New("the service URL must be http or https / 服务地址协议必须是 http 或 https")
 	}
-	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Trim(u.Path, "/") != "" {
-		return "", errors.New("the service URL must be only scheme and host[:port] / 服务地址只能包含协议和主机[:端口]，不能带路径、查询参数、用户信息或片段")
+	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", errors.New("the service URL must be only scheme, host[:port] and an optional path prefix / 服务地址只能包含协议、主机[:端口]和可选的路径前缀，不能带查询参数、用户信息或片段")
 	}
 	if port := u.Port(); port != "" {
 		if p, err := strconv.Atoi(port); err != nil || p < 1 || p > 65535 {
 			return "", errors.New("the service URL port must be between 1 and 65535 / 服务地址端口必须在 1 到 65535 之间")
 		}
 	}
-	return u.Scheme + "://" + u.Host, nil
+	// Path is decoded, so an escaped ".." is found as well.
+	if slices.Contains(strings.Split(u.Path, "/"), "..") {
+		return "", errors.New("the path of the service URL must not contain .. / 服务地址的路径不能包含 ..")
+	}
+	return u.Scheme + "://" + u.Host + strings.TrimRight(u.EscapedPath(), "/"), nil
 }
 
 func defaultScheme(address string) string {

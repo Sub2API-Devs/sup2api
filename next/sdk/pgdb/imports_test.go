@@ -21,8 +21,15 @@ const pgxModule = "github.com/jackc/" + "pgx"
 // gateway and the SDK alike.
 const pgxDir = "runtime-contract/gormpg/"
 
+// noGoDirs hold dependencies, build output, Rust or web sources.
+var noGoDirs = map[string]bool{
+	"node_modules": true, "vendor": true, "target": true,
+	"rust-bridge": true, "web-kit": true, "plugin-ui": true,
+}
+
 // No Go file of the SDK, the plugins, the gateway, the tools, the end-to-end
-// tests, protocol-codec or runtime-contract imports pgx but those of pgxDir,
+// tests, protocol-codec, runtime-contract, the shared Hub modules or the Hubs
+// imports pgx but those of pgxDir,
 // test files, testdata and overlays included (CONTRACTS §2, "插件数据库"):
 // plugins speak GORM through Host.DB. The core has its own rule
 // ([pgx-import] in internal/store/gormguard). The sibling directories are
@@ -36,7 +43,7 @@ func TestNoPgxImports(t *testing.T) {
 	fset := token.NewFileSet()
 	seen, roots := 0, 0
 	pluginsSeen := map[string]bool{}
-	for _, dir := range []string{"sdk", "plugins", "gateway", "tools", "e2e", "protocol-codec", "runtime-contract"} {
+	for _, dir := range []string{"sdk", "plugins", "gateway", "tools", "e2e", "protocol-codec", "runtime-contract", "subhub", "subhub-client", "hubs"} {
 		root := filepath.Join(next, dir)
 		if _, err := os.Stat(root); err != nil {
 			continue
@@ -46,7 +53,7 @@ func TestNoPgxImports(t *testing.T) {
 			switch {
 			case err != nil:
 				return err
-			case d.IsDir() && (d.Name() == "node_modules" || d.Name() == "vendor"):
+			case d.IsDir() && noGoDirs[d.Name()]:
 				return filepath.SkipDir
 			case d.IsDir() && dir == "plugins" && isNestedPluginModule(root, path):
 				return filepath.SkipDir

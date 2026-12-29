@@ -19,13 +19,15 @@ func TestNormalizeBaseURL(t *testing.T) {
 		"https://hub.test": "https://hub.test", " HTTPS://hub.test/// ": "https://hub.test", "http://1.2.3.4:18900/": "http://1.2.3.4:18900",
 		"hub.test": "https://hub.test", "10.0.0.1": "http://10.0.0.1", "hub:18900": "http://hub:18900", "localhost": "http://localhost",
 		"[::1]:80": "http://[::1]:80",
+		"https://hub.test/codex/": "https://hub.test/codex", "hub.test/a/b//": "https://hub.test/a/b", "HTTPS://Hub.Test:8443/sub": "https://Hub.Test:8443/sub",
+		"hub:18900/codex": "http://hub:18900/codex", "https://hub.test/a%2Fb/": "https://hub.test/a%2Fb", "https://hub.test/v1..2": "https://hub.test/v1..2",
 	} {
 		if got, err := NormalizeBaseURL(in); err != nil || got != want {
 			t.Errorf("%q: %q, %v; want %q", in, got, err, want)
 		}
 	}
 	for _, in := range []string{
-		"ftp://hub.test", "https://", "https://hub.test/base", "https://hub.test?a=1", "https://hub.test?", "https://hub.test#f",
+		"ftp://hub.test", "https://", "https://hub.test/a/../b", "https://hub.test/..", "https://hub.test/%2e%2e/b", "https://hub.test/base?a=1", "https://hub.test/base#f", "https://hub.test?a=1", "https://hub.test?", "https://hub.test#f",
 		"https://user:secret@hub.test", "https://hub.test:0", "https://hub.test:99999", "https://hub .test", "http://user:secret@h:x",
 	} {
 		got, err := NormalizeBaseURL(in)
