@@ -69,7 +69,7 @@ func TestClassifyFailureEdges(t *testing.T) {
 
 func TestClassifyFailureAppealAndCharacters(t *testing.T) {
 	tos := engine.ClassifyFailure(engine.FailureInput{Status: 403, ExplicitReason: "TOS_VIOLATION"})
-	if !strings.HasPrefix(tos.AppealURL, "https://") {
+	if tos.AppealURL != "https://forms.gle/hGzM9MEUv2azZsrb9" {
 		t.Errorf("TOS_VIOLATION without a link has appeal_url %q", tos.AppealURL)
 	}
 	explicit := engine.ClassifyFailure(engine.FailureInput{Status: 403, ExplicitReason: "TOS_VIOLATION", ExplicitAppeal: "https://example.com/appeal"})

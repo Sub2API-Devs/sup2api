@@ -52,12 +52,8 @@ func BinaryAvailable(agyBin string) bool {
 	return st.Mode()&0o111 != 0
 }
 
-// RunUsageCommand executes `agy -p /usage --output-format json` inside the account's isolated HOME.
-func RunUsageCommand(ctx context.Context, agyBin, stateDir string, accountID int64, proxyURL, timezone string, tok TokenSync) ([]byte, *AccountHome, error) {
-	return RunUsageCommandWithPolicy(ctx, agyBin, stateDir, accountID, proxyURL, false, timezone, tok)
-}
-
-// RunUsageCommandWithPolicy is RunUsageCommand for a Hub that may require an account proxy.
+// RunUsageCommandWithPolicy executes `agy -p /usage --output-format json` inside the account's isolated HOME. With
+// requireProxy it refuses to run without proxyURL.
 func RunUsageCommandWithPolicy(ctx context.Context, agyBin, stateDir string, accountID int64, proxyURL string, requireProxy bool, timezone string, tok TokenSync) ([]byte, *AccountHome, error) {
 	if err := checkRequiredProxy(requireProxy, proxyURL); err != nil {
 		return nil, nil, err

@@ -109,7 +109,7 @@ time.sleep(60)
 	usageCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	uStart := time.Now()
-	_, _, uErr := acp.RunUsageCommand(usageCtx, bin, tmp, 43, "", "UTC", acp.TokenSync{RefreshToken: "1//0gUsageTimeoutToken"})
+	_, _, uErr := acp.RunUsageCommandWithPolicy(usageCtx, bin, tmp, 43, "", false, "UTC", acp.TokenSync{RefreshToken: "1//0gUsageTimeoutToken"})
 	if uErr == nil {
 		t.Fatal("expected timeout error from hanging RunUsageCommand")
 	}

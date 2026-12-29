@@ -63,7 +63,7 @@ var (
 )
 
 // defaultTOSAppealURL is where a disabled Google account is appealed when the upstream names no page.
-const defaultTOSAppealURL = "https://support.google.com/accounts/contact/disabled2"
+const defaultTOSAppealURL = "https://forms.gle/hGzM9MEUv2azZsrb9"
 
 // FailureInput describes an upstream HTTP response or transport/ACP failure for ClassifyFailure.
 type FailureInput struct {

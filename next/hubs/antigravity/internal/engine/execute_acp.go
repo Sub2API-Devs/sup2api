@@ -118,13 +118,15 @@ func (e *Engine) runACPTurn(
 	var res *acp.TurnResult
 	err := e.withACPRecovery(ctx, &acc, func(tokens acp.TokenSync) error {
 		turn := acp.TurnInput{
-			AccountID: acc.ID,
-			AgyBin:    settings.AgyBin,
-			ProxyURL:  acc.ProxyURL,
-			Timezone:  e.resolveAccountTimezone(acc),
-			Model:     in.Model,
-			Request:   prepared,
-			Tokens:    tokens,
+			AccountID:    acc.ID,
+			AgyBin:       settings.AgyBin,
+			ProxyURL:     acc.ProxyURL,
+			RequireProxy: settings.RequireProxy,
+			Timezone:     e.resolveAccountTimezone(acc),
+			Model:        in.Model,
+			Request:      prepared,
+			Tokens:       tokens,
+			CredVersion:  acc.Generation,
 		}
 		var err error
 		res, err = e.acpPool.ExecuteTurn(ctx, turn, func(chunk acp.TurnChunk) error {
@@ -162,6 +164,7 @@ func (e *Engine) withACPRecovery(ctx context.Context, acc *AccountRecord, call f
 	if !errors.As(err, &ae) || errors.As(err, &started) || ae.Status != http.StatusUnauthorized || ae.AuthRevoked || acc.ID <= 0 {
 		return err
 	}
+	e.persistFailedTurnTokens(ctx, *acc, ae) // the refresh below reads the token from the database
 	next, err := e.recoverTokens(ctx, *acc, acc.Tokens.AccessToken)
 	if err != nil {
 		return err
@@ -247,12 +250,23 @@ func (e *Engine) persistACPRotatedTokens(ctx context.Context, acc AccountRecord,
 	})
 }
 
+// persistFailedTurnTokens keeps what agy rotated before its turn failed, unless Google has revoked the authorization.
+func (e *Engine) persistFailedTurnTokens(ctx context.Context, acc AccountRecord, ae *acp.ACPError) {
+	if !ae.AuthRevoked {
+		e.persistACPRotatedTokens(ctx, acc, ae.RotatedRefresh, ae.DiscoveredEmail)
+	}
+}
+
 func (e *Engine) handleACPFailure(ctx context.Context, acc AccountRecord, upstreamModel string, err error, recordCall bool) *hubcore.HubError {
+	var ae *acp.ACPError
+	hasAE := errors.As(err, &ae)
+	if hasAE {
+		e.persistFailedTurnTokens(ctx, acc, ae)
+	}
 	if he := abandonedCall(ctx, err); he != nil {
 		return he
 	}
-	var ae *acp.ACPError
-	if !errors.As(err, &ae) {
+	if !hasAE {
 		return e.handleTransportFailure(ctx, acc, err, recordCall)
 	}
 	message, explicitReason := cmp.Or(ae.Message, "ACP execution failed"), ae.ReasonCode
@@ -268,6 +282,7 @@ func (e *Engine) handleACPFailure(ctx context.Context, acc AccountRecord, upstre
 		ProxyUnreachable: ae.ProxyUnreachable,
 		ExplicitReason:   explicitReason,
 		ExplicitVerify:   ae.VerifyURL,
+		ExplicitAppeal:   ae.AppealURL,
 		RetryAfterHint:   ae.RetryAfterSec,
 	})
 	return e.persistClassifiedFailure(ctx, acc, cf, recordCall)

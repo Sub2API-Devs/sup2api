@@ -20,7 +20,7 @@ type onboardBuildArgs struct {
 	authType      string
 	proxyURL      string
 	clearProxy    bool
-	egressJSON    string
+	egress        loginEgress
 	tokens        AccountTokens
 }
 
@@ -37,6 +37,59 @@ func (e *Engine) resolveOnboardingProxy(ctx context.Context, accountID int64, ex
 		}
 	}
 	return ""
+}
+
+// loginEgress is the exit check made before Google is contacted: the report, and the account it was judged for.
+type loginEgress struct {
+	accountID int64
+	json      string
+}
+
+// checkTargetProxyBinding checks the exit before any credentials go to Google through it. When the request names no
+// account, the only account using the proxy is taken for the one that signs in, so that it is not refused for its own
+// exit; bindDiscoveredAccount settles that once Google has named the account.
+func (e *Engine) checkTargetProxyBinding(ctx context.Context, accountID int64, proxyURL string) (loginEgress, error) {
+	if accountID > 0 {
+		raw, err := e.CheckProxyBinding(ctx, accountID, proxyURL)
+		return loginEgress{accountID: accountID, json: raw}, err
+	}
+	settings, exits, fp := e.Settings(), e.Peers(ctx).Egress, StaticProxyFingerprint(proxyURL)
+	ids := exits.sharedWith("", fp, 0)
+	if settings.BlockSharedEgress && len(ids) > 1 {
+		return loginEgress{}, proxySharedError(ids)
+	}
+	var checkID int64
+	// A banned owner is not assumed: its own taint would be overlooked, and a new account would sign in through it.
+	if len(ids) == 1 && (!settings.BlockTaintedIP || exits.taintedBy("", fp, 0) == "") {
+		checkID = ids[0]
+	}
+	raw, err := e.maybeVerifyLoginEgress(ctx, checkID, proxyURL)
+	return loginEgress{accountID: checkID, json: raw}, err
+}
+
+// bindDiscoveredAccount points args at the account the Hub already has for subjectID, with its proxy when the request
+// brought none. The exit is judged again when it, or the account it was judged for, turns out to be another one.
+func (e *Engine) bindDiscoveredAccount(ctx context.Context, args *onboardBuildArgs, subjectID string) error {
+	if args.accountID > 0 {
+		return nil
+	}
+	existingID, err := e.accounts.FindAccountBySubject(ctx, subjectID)
+	if err != nil {
+		return err
+	}
+	nextProxy := e.resolveOnboardingProxy(ctx, existingID, args.proxyURL, args.clearProxy)
+	if err := e.checkSharedProxy(ctx, existingID, nextProxy); err != nil {
+		return err
+	}
+	if nextProxy != args.proxyURL || existingID != args.egress.accountID || args.egress.json == "" {
+		raw, err := e.maybeVerifyLoginEgress(ctx, existingID, nextProxy)
+		if err != nil {
+			return err
+		}
+		args.egress = loginEgress{accountID: existingID, json: raw}
+	}
+	args.accountID, args.proxyURL = existingID, nextProxy
+	return nil
 }
 
 func (e *Engine) maybeVerifyLoginEgress(ctx context.Context, accountID int64, proxyURL string) (string, error) {
@@ -69,6 +122,9 @@ func (e *Engine) finalizeOnboardedAccount(ctx context.Context, args onboardBuild
 	if fatalErr != nil {
 		return nil, fatalErr
 	}
+	if err := e.bindDiscoveredAccount(ctx, &args, prof.SubjectID); err != nil {
+		return nil, err
+	}
 	email := cmp.Or(prof.Email, args.hintEmail)
 	status := "active"
 	statusReason := ""
@@ -92,7 +148,7 @@ func (e *Engine) finalizeOnboardedAccount(ctx context.Context, args onboardBuild
 		VerifyURL:     verify.URL,
 		Status:        status,
 		StatusReason:  statusReason,
-		EgressJSON:    args.egressJSON,
+		EgressJSON:    args.egress.json,
 	}, nil
 }
 

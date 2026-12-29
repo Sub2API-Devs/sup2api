@@ -111,6 +111,8 @@ type AccountBackend interface {
 	SaveRotatedRefreshToken(ctx context.Context, accountID int64, baselineRefreshToken, newRefreshToken, discoveredEmail string) error
 
 	GetAccountRecord(ctx context.Context, accountID int64) (*AccountRecord, error)
+	// FindAccountBySubject returns the account of a Google subject_id, or 0 when the Hub has none.
+	FindAccountBySubject(ctx context.Context, subjectID string) (int64, error)
 	ListAccountPeers(ctx context.Context) ([]AccountPeer, error)
 	ListTaintedEgress(ctx context.Context) ([]TaintedEgress, error)
 	SaveAccountQuota(ctx context.Context, accountID int64, quotaJSON string, weeklyResetUnix int64, prof *DiscoveredProfile) error

@@ -180,8 +180,8 @@ func (e *Engine) fetchUpstreamQuotaDocs(ctx context.Context, acc AccountRecord, 
 func (e *Engine) fetchACPUsageDoc(ctx context.Context, acc AccountRecord, settings HubSettings) ([]byte, []byte, *DiscoveredProfile, error) {
 	var out []byte
 	err := e.withACPRecovery(ctx, &acc, func(tokens acp.TokenSync) error {
-		raw, home, err := acp.RunUsageCommand(ctx, settings.AgyBin, e.stateDir, acc.ID, acc.ProxyURL, e.resolveAccountTimezone(acc), tokens)
-		if home != nil && !isACPAuthFailure(err) {
+		raw, home, err := acp.RunUsageCommandWithPolicy(ctx, settings.AgyBin, e.stateDir, acc.ID, acc.ProxyURL, settings.RequireProxy, e.resolveAccountTimezone(acc), tokens)
+		if home != nil && !isACPAuthRevoked(err) {
 			email := ""
 			if err == nil {
 				email = home.DiscoveredEmail
@@ -192,14 +192,14 @@ func (e *Engine) fetchACPUsageDoc(ctx context.Context, acc AccountRecord, settin
 		return err
 	})
 	if err != nil {
-		return nil, nil, nil, e.handleACPFailure(ctx, acc, acc.PlanType, err, false)
+		return nil, nil, nil, e.handleACPFailure(ctx, acc, "", err, false)
 	}
 	return nil, out, nil, nil
 }
 
-func isACPAuthFailure(err error) bool {
+func isACPAuthRevoked(err error) bool {
 	var ae *acp.ACPError
-	return errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.AuthRevoked)
+	return errors.As(err, &ae) && ae.AuthRevoked
 }
 
 func (e *Engine) tryFetchQuotaSummary(ctx context.Context, acc AccountRecord) []byte {
