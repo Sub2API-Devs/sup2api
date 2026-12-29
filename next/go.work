@@ -6,6 +6,7 @@ use (
 	./gateway
 	./hubs/antigravity
 	./hubs/codex
+	./hubs/grok
 	./plugins/anthropic
 	./plugins/antigravity
 	./plugins/azure-openai
