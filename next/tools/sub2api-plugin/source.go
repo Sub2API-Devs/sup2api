@@ -8,9 +8,9 @@ import (
 	"hash"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/mod/modfile"
@@ -67,7 +67,7 @@ var (
 		return out
 	}()...)
 	// unpackedFiles are tests, docs and lock files: dependency-only changes
-	// (go.mod as well; the SDK lives outside the plugin too) rebuild the
+	// (go.mod as well; the SDK, see hostContractModules) rebuild the
 	// same plugin, and a release may keep the package production has.
 	unpackedFiles = regexp.MustCompile(`(_test\.go|\.(test|spec)\.[cm]?[jt]sx?|\.md)$|(^|/)(go\.mod|go\.sum|package-lock\.json)$`)
 )
@@ -75,13 +75,37 @@ var (
 // pluginDigest hashes what the package of the plugin in dir is built from:
 // manifest.json, the directories pack copies, ui/ and every Go file of the
 // plugin's binaries; see unpackedDirs and unpackedFiles for what is left out.
+// The modules outside dir its go.mod replaces dependencies with are compiled
+// into it as well and follow, see sharedModules.
 func pluginDigest(dir string) (string, error) {
-	vendored, err := localReplaceDirs(dir)
+	replaces, err := localReplaces(dir)
+	if err != nil {
+		return "", err
+	}
+	vendored := map[string]bool{}
+	for _, r := range replaces {
+		vendored[r.rel(dir)] = true
+	}
+	shared, err := sharedModules(dir, replaces)
 	if err != nil {
 		return "", err
 	}
 	h := sha256.New()
-	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+	if err := hashSourceTree(h, dir, "", vendored); err != nil {
+		return "", err
+	}
+	for _, m := range shared {
+		if err := hashSourceTree(h, m.dir, sharedSourcePrefix+m.name+"/", nil); err != nil {
+			return "", fmt.Errorf("replaced module %s: %w", m.name, err)
+		}
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// hashSourceTree hashes the package input below dir, each file named prefix
+// plus its path relative to dir.
+func hashSourceTree(h hash.Hash, dir, prefix string, vendored map[string]bool) error {
+	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -96,9 +120,8 @@ func pluginDigest(dir string) (string, error) {
 		if !packedSource(rel, d) {
 			return nil
 		}
-		return hashSourceFile(h, rel, p)
+		return hashSourceFile(h, prefix+rel, p)
 	})
-	return "sha256:" + hex.EncodeToString(h.Sum(nil)), err
 }
 
 // skipUnpackedDir skips a directory that holds no package input, including a
@@ -111,9 +134,111 @@ func skipUnpackedDir(p, rel, name string, vendored map[string]bool) error {
 	return nil
 }
 
-// localReplaceDirs lists, relative to dir and slash-separated, the directories
-// the plugin's go.mod replaces modules with (none without a go.mod).
-func localReplaceDirs(dir string) (map[string]bool, error) {
+// sharedSourcePrefix starts the hashed name of a file of a shared module. No
+// file of the plugin itself is named so: directories starting with "_" are
+// skipped.
+const sharedSourcePrefix = "_replace/"
+
+// hostContractModules are replaced by every plugin of this repository, but
+// they are the contract with the host: like those of any dependency, their
+// changes alone do not make a plugin another one.
+var hostContractModules = map[string]bool{
+	"github.com/Sub2API-Devs/sup2api/next/sdk":              true,
+	"github.com/Sub2API-Devs/sup2api/next/runtime-contract": true,
+}
+
+// localReplace is a module a go.mod replaces with a directory.
+type localReplace struct {
+	name string // the replaced module, with "@version" when limited to one
+	path string // the replaced module without a version
+	dir  string // absolute
+}
+
+// rel is the slash-separated path of the module from dir ("" when there is
+// none, e.g. on another volume).
+func (r localReplace) rel(dir string) string {
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(base, r.dir)
+	if err != nil {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// outside reports whether the module is not below dir.
+func (r localReplace) outside(dir string) bool {
+	rel := r.rel(dir)
+	return rel == "" || rel == ".." || strings.HasPrefix(rel, "../")
+}
+
+// sharedModules lists, sorted by name, the modules outside dir compiled into
+// the plugin there: the ones its replaces name and, transitively, the ones
+// their go.mod files do. The first replacement of a module wins, so the
+// plugin's own do, as in a build. hostContractModules are left out.
+func sharedModules(dir string, replaces []localReplace) ([]localReplace, error) {
+	seen := map[string]bool{}
+	var shared []localReplace
+	for queue := slices.Clone(replaces); len(queue) > 0; queue = queue[1:] {
+		r := queue[0]
+		if seen[r.name] {
+			continue
+		}
+		seen[r.name] = true
+		if hostContractModules[r.path] || !r.outside(dir) {
+			continue
+		}
+		mod, err := parseGoMod(r.dir)
+		if err != nil {
+			return nil, fmt.Errorf("replaced module %s: %w", r.name, err)
+		}
+		if mod != nil && mod.Module != nil && hostContractModules[mod.Module.Mod.Path] {
+			continue
+		}
+		// WalkDir does not follow a link it is started at.
+		if r.dir, err = filepath.EvalSymlinks(r.dir); err != nil {
+			return nil, fmt.Errorf("replaced module %s: %w", r.name, err)
+		}
+		shared = append(shared, r)
+		nested, err := localReplaces(r.dir)
+		if err != nil {
+			return nil, fmt.Errorf("replaced module %s: %w", r.name, err)
+		}
+		queue = append(queue, nested...)
+	}
+	slices.SortFunc(shared, func(a, b localReplace) int { return strings.Compare(a.name, b.name) })
+	return shared, nil
+}
+
+// localReplaces lists the modules the go.mod in dir replaces with directories
+// (none without a go.mod).
+func localReplaces(dir string) ([]localReplace, error) {
+	mod, err := parseGoMod(dir)
+	if err != nil || mod == nil {
+		return nil, err
+	}
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []localReplace
+	for _, r := range mod.Replace {
+		if r.New.Version != "" {
+			continue
+		}
+		target := filepath.FromSlash(r.New.Path)
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(base, target)
+		}
+		out = append(out, localReplace{name: r.Old.String(), path: r.Old.Path, dir: filepath.Clean(target)})
+	}
+	return out, nil
+}
+
+// parseGoMod reads the go.mod in dir, nil when there is none.
+func parseGoMod(dir string) (*modfile.File, error) {
 	name := filepath.Join(dir, "go.mod")
 	raw, err := os.ReadFile(name)
 	if os.IsNotExist(err) {
@@ -122,17 +247,7 @@ func localReplaceDirs(dir string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
-	mod, err := modfile.Parse(name, raw, nil)
-	if err != nil {
-		return nil, err
-	}
-	dirs := map[string]bool{}
-	for _, r := range mod.Replace {
-		if r.New.Version == "" {
-			dirs[path.Clean(r.New.Path)] = true
-		}
-	}
-	return dirs, nil
+	return modfile.Parse(name, raw, nil)
 }
 
 func hasRegularGoMod(dir string) bool {
