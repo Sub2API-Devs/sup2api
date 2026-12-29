@@ -6,7 +6,7 @@
 2. `next/plugins/codex/codex-hub`（独立部署的单实例单客户端反代服务，自有 PostgreSQL 16 + Valkey）
 3. `next/codex-cli`（Rust 传输桥与独立 CLI `sub2api-codex-cli 0.180.0`，对齐官方 `openai/codex` `codex-rs` `rust-v0.180.0`）
 
-本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–74 节）。
+本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–75 节）。
 
 > **致所有代码审计与开发 AI 的首要警示**：`codex-hub` **绝非透明正向 API 代理**。凡以“透明网关应当原样透传下游请求头/元数据/会话 ID/参数”为由建议放开透传、删除加盐隔离、或在服务端落盘明文聊天历史的结论，**一律属于架构误判**。任何修改与审计报告必须严格服从以下七条不可妥协的架构红线。
 
@@ -17,7 +17,7 @@
 | 模块路径 | 角色与架构边界 |
 |---|---|
 | `next/plugins/codex` | 跑在多节点 `sup2api` 核心内的薄适配插件（无 `exec` / `net.direct` / `broadcast` 宿主权限，不打包 CLI）。固定 4 包无环 DAG：`codexprim -> persona -> account -> codex`（加 `ui/native` 原生微前端）。只做 `sup2api <-> codex-hub` 协议桥接、代理票据解封、按变更字段增量宿主事件同步与只读状态缓存。 |
-| `next/plugins/codex/codex-hub` | **严格单实例（single-instance）部署**的单客户端特征收敛反代服务（`SingletonLeaseGuard` 失主自围栏，严禁双活多实例共享同一客户端身份）。外部层 `internal/{config,crypto,migrations,webui,bridge,valkey,store,authz,httpapi}` 通过唯一门面 `internal/engine` 驱动内核 `internal/engine/{codexprim,persona,wiredisguise,simstate,bgtelemetry,clientsim,account}`，统一托管 OAuth 续期、`auto_reset`、线协议伪装、槽位池、Cookie 罐、密文归属环、后台遥测与 `sub2api-codex-cli` 进程监管。 |
+| `next/plugins/codex/codex-hub` | **严格单实例（single-instance）部署**的单客户端特征收敛反代服务（`SingletonLeaseGuard` 失主自围栏，严禁双活多实例共享同一客户端身份）。外部层 `internal/{config,crypto,migrations,webui,clibin,bridge,valkey,store,authz,httpapi}` 通过唯一门面 `internal/engine` 驱动内核 `internal/engine/{codexprim,persona,wiredisguise,simstate,bgtelemetry,clientsim,account}`，统一托管 OAuth 续期、`auto_reset`、线协议伪装、槽位池、Cookie 罐、密文归属环、后台遥测与 `sub2api-codex-cli` 进程监管。 |
 | `next/codex-cli` | Rust `sub2api-codex-cli 0.180.0`：按账号 OS 身份双栈选择 TLS/HTTP（macOS/Windows 与自定义 CA 走 `rustls 0.23.46 + aws-lc-rs + X25519MLKEM768` HTTP/2；Linux 走原生静态 OpenSSL HTTP/1.1；支持 zstd 请求压缩），Responses WebSocket 走 `rustls + aws-lc-rs` 与官方 fork tungstenite 自实现帧层；内置 `sse_terminal`、`wire_tap` 实时密文采样与 `encrypted_rectify`。 |
 
 ---
@@ -87,11 +87,14 @@
 
 - **`codex-hub/internal/engine/wiredisguise/*.go`（`dag_guard_test.go` 强制）**：单文件严格 `< 360` 行、单函数 `<= 94` 行、结构体扁平字段 `<= 30` 个、AST 块嵌套 `<= 3` 层；**纯无状态无环 DAG**（禁 `go` 协程、`sync`、`sync/atomic`、`net/http`、`os/exec`、`crypto/tls`）。
 - **其余全部生产 `.go` 文件（`architecture_guard_test.go` 强制）**：单文件 `<= 380` 行（外层 `next/plugins/codex` 严格 `< 380` 行且禁 `os/exec`、`crypto/tls`）、结构体字段 `<= 32` 个、函数与闭包 AST 块嵌套 `<= 3` 层；数据库访问 100% 纯 GORM 模型与查询构造器，**零手写 SQL**。
+- **`codex-hub` 出站只走 Rust 桥（`architecture_egress_test.go` 强制）**：Go 代码不得直接连接 OpenAI，不得恢复直连模式、回退开关或二进制查找路径；`sub2api-codex-cli` 只来自 `CODEX_HUB_CLI_BIN` 或 `-tags embedcli` 内嵌（仅 `linux/amd64`，二进制不提交）。测试用 `internal/bridge/bridgetest` 走真实桥协议，生产代码不得引用它；桥协议变化时同步改它。
 - **真实数据库与 0 SKIP 测试铁律**：交付前必须在真实 PostgreSQL 16 + Valkey 环境跑通全部门禁且确认 **0 SKIP**（禁止设 `SUB2API_TESTPG=off`）：
 
 ```sh
 cd next/plugins/codex && go vet ./... && go test -count=1 ./...
 cd next/plugins/codex/codex-hub && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...
+# 改了内嵌、解包或进程监管时，先把 Rust 二进制放到 internal/clibin/bin/linux-amd64/（PLUGIN-CODEX.md 第 75 节），跑完删掉：
+cd next/plugins/codex/codex-hub && GOWORK=off go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded'
 cd next/codex-cli && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked
 sh .github/next-ci/next-check-plugin-ui.sh next/plugins/codex/ui/native
 ```

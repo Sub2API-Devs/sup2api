@@ -184,6 +184,7 @@ func (s *TurnRecordStore) DiscardAborted(accountID int64, logicalThreadID, final
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	primaryThr := cmp.Or(strings.TrimSpace(logicalThreadID), strings.TrimSpace(finalThreadID))
 	cleanFinal := strings.TrimSpace(finalThreadID)
 	cleanTurn := strings.TrimSpace(turnID)
@@ -204,9 +205,6 @@ func (s *TurnRecordStore) DiscardAborted(accountID int64, logicalThreadID, final
 		prev := target.prev
 		target.prev = nil
 		replaceOrDeleteTurnTargetLocked(s.turns, target, prev)
-	}
-	s.mu.Unlock()
-	if target != nil {
 		target.zeroAll()
 	}
 }

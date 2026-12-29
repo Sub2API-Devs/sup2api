@@ -1544,7 +1544,7 @@
 - **`codex-hub` 与 `sub2api-codex-cli` API 安全加固**：
   - PostgreSQL 凭证与单号密钥升级为绑定行主键的 AES-256-GCM AAD（启动迁移自动平滑重加密旧数据），管理密钥 `cxh_adm_...` 清空可逆 `key_enc`，轮换 `CODEX_HUB_BOOTSTRAP_ADMIN_API_KEY` 自动吊销旧键；Valkey OAuth 临时会话采用 AES-256-GCM 加密存储且 PKCE `exchange` 加会话锁单次原子销毁。
   - 管理端登录增加按 `(ip, username)` 与 `ip` 的 Valkey 原子防爆破锁定、恒定耗时 Dummy Bcrypt 与显式 `TrustedProxies`；API Key 吊销写入 30s Valkey 墓碑配合 `SET NX` 与数据面活跃 Key ID 核对（0ms 轮换失效），控制台会话实时复核管理员启用状态与 7 天绝对寿命。
-  - 全入口 `proxy_url` 公网 IP / IMDS SSRF 校验、`DirectHTTPClient` 与私网代理目标域名公网 DNS 守卫、管理员禁用锁防自助越权解封（0.9.7 起随 `disabled` 状态一起移除，见第 73 节）、全站安全响应头（`nosniff`、`DENY`、`no-referrer`、`no-store`、WebUI `CSP`）、直连 WS 101 前并发槽位检查与首帧/写出超时、有界 `gzip`/`zstd` 解压防炸弹及正则兜底日志/错误密钥脱敏。
+  - 全入口 `proxy_url` 公网 IP / IMDS SSRF 校验、`DirectHTTPClient`（已随直连代码删除，见第 75 节）与私网代理目标域名公网 DNS 守卫、管理员禁用锁防自助越权解封（0.9.7 起随 `disabled` 状态一起移除，见第 73 节）、全站安全响应头（`nosniff`、`DENY`、`no-referrer`、`no-store`、WebUI `CSP`）、直连 WS 101 前并发槽位检查与首帧/写出超时、有界 `gzip`/`zstd` 解压防炸弹及正则兜底日志/错误密钥脱敏。
 
 ## 69. 0.9.4：远端 `codex-hub` 唯一权威配置源（Remote-SSOT）、本地精简绑定与按变更字段增量同步（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
 
@@ -1678,3 +1678,37 @@
 - 预初始化握手成功后首个真实轮次被拒：握手预留的轮次、`x-codex-turn-state` 和握手头里的模型映射随之作废，后面的帧按普通新轮处理。只有预热帧被拒时，模型映射留给真实首轮。
 - 插件的种子保留 `service_tier` 的原始类型；过长的值、对象和数组写成 `0`，hub 照样在连接上游前判为无效。
 - `X-Codex-Hub-WS-Init` 的等级不支持时不以 HTTP 400 拒绝握手：核心启用失败策略后，握手被拒只会告诉客户端 `upstream returned HTTP 400`，原因会丢；`error` 事件则原样转给客户端，不换号、不冷却账号。
+
+## 75. `codex-hub` 单二进制内嵌 `sub2api-codex-cli`，删除 Go 直连代码（2026-12-29；只改 `codex-hub`，`codex` 插件与核心不变，无迁移）
+
+契约见 CONTRACTS §177.3“上游传输只走 `sub2api-codex-cli`”，这里写实现和测试。
+
+**删除直连**：`internal/bridge` 的 `direct.go`、`direct_http.go`、`netguard.go` 连同 `Mode`、`BridgeActive`、`ForceDirect`、`AllowDirectFallback` 一起删除。引擎里“桥没启用”的分支（去掉 WebSocket 观测字段、本地记录 Cookie 和 2xx 限额头、不预留 WebSocket 名额等）恒不成立，一并删除：成功响应的限额头和全部 `Set-Cookie` 都来自桥的 `wire_tap`。
+
+**内嵌与解包（`internal/clibin`）**：二进制以 `string` 嵌入，留在只读段，读取时分块流式计算，不整块复制到堆上。解包先写同目录的 `.tmp-*`，`chmod`、`fsync` 后 `rename` 覆盖，正在运行的旧文件不受影响。旧版本目录和残留临时文件只在新子进程就绪后清理，清理失败只记 warn。
+
+**子进程监管（`internal/bridge`）**：
+- 启动日志 `sub2api-codex-cli started` 带 `source`（`embedded` / `explicit`）、`path`、`sha256`、`version`。
+- 启动遇到 `ETXTBSY` 最多重试 3 次，每次间隔 20 毫秒。文件有执行权限却返回 `EACCES`/`EPERM` 时，错误提示状态目录可能挂载了 `noexec`；文件存在却返回 `ENOENT` 时，提示 ELF 加载器或 glibc 不兼容。
+- 不使用 `Pdeathsig`：它在创建子进程的线程退出时触发，Go 回收线程会误杀子进程。`codex-hub` 异常退出时，子进程靠 stdin EOF 退出。
+
+**构建**：先构建 Rust 二进制并放到内嵌路径，再编译。镜像由 `codex-hub/Dockerfile` 完成同样的步骤。
+
+```sh
+cd next/codex-cli && cargo build --release --locked
+install -Dm0755 target/release/sub2api-codex-cli ../plugins/codex/codex-hub/internal/clibin/bin/linux-amd64/sub2api-codex-cli
+cd ../plugins/codex/codex-hub && GOWORK=off CGO_ENABLED=0 go build -tags embedcli -o codex-hub ./cmd/codex-hub
+```
+
+不带 tag 的构建照常可用，只是运行时必须设置 `CODEX_HUB_CLI_BIN`。
+
+**测试**：
+- `internal/bridge/bridgetest` 是桥协议的 Go 替身，只给测试用（守卫禁止生产代码引用）。引擎和 HTTP 层测试都经它走真实的桥协议。它和 Rust 桥一样不保存 Cookie，只经 `wire_tap` 上报；不模拟 TLS 指纹、网络安全策略、请求压缩和逐流的 `turn_started`/`turn_done`。
+- `bridgetest/fakecli` 是同一替身的可执行文件。`server` 的 `TestCodexRealHub*` 把它传给 `CODEX_HUB_CLI_BIN`，不装 Rust 也能测到真实的子进程监管和 Unix socket。
+- 真 Rust 联测以 `TestEmbedded` 开头，需要先放好内嵌二进制：`GOWORK=off go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded'`。
+
+**修复 `x-codex-turn-state` 跨轮次回放**：测试改走桥协议后暴露出两处以前被直连模式掩盖的问题。
+- 没有会话标识的调用方在同一线程上开始新的用户轮次后，该轮的工具续步会带上前一轮的 turn state。现在用户轮次锚点变化时先清空再决定是否回放，续步也不例外（`mutatePreparedThreadMeta`）。
+- 预初始化握手的首轮被本地拒绝后，握手返回的 turn state 仍留在线程记录里，会被下一个工具续步带出。现在随被拒的轮次一起清除（`DiscardRefusedTurn`）。
+
+**修复轮次记录的数据竞争**：处理桥观测的 worker 会在锁外读取轮次记录，请求协程同时可能改写或清零它。现在 `TurnRecordStore.Lookup` 在锁内返回一份副本，不再交出内部指针；另一轮次的 `turn_done` 也不会再清掉当前轮次的凭据。
