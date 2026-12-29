@@ -176,3 +176,33 @@ func TestMultipartRequest(t *testing.T) {
 		})
 	}
 }
+
+// Only core 0.3.32 and later take such a form.
+func TestMultipartNeedsHostCompat(t *testing.T) {
+	m := minimal()
+	m.Capabilities = []manifest.Capability{{ID: manifest.CapPlatformAdapter}}
+	m.HostPermissions = []manifest.HostPermission{{ID: "gateway.endpoint"}, {ID: "platform.register"}}
+	validate := func(hostCompat string, multipart bool) map[string]string {
+		m.HostCompat = hostCompat
+		m.Platforms = []manifest.Platform{withEndpoint(func(e *manifest.Endpoint) {
+			e.Request = manifest.EndpointRequest{ModelSource: manifest.ModelSourcePlugin, Multipart: multipart}
+		})}
+		return codes(Validate(m, nil, ValidateOptions{Tooling: true}))
+	}
+	for _, old := range []string{">=0.3.31 <0.4.0", "^0.3.0", ">=0.1.0 <0.2.0 || >=0.3.32 <0.4.0"} {
+		if c := validate(old, true); len(c) != 1 || c["hostCompat"] != "incompatible" {
+			t.Errorf("hostCompat %q: %v, want incompatible alone", old, c)
+		}
+		if c := validate(old, false); len(c) != 0 {
+			t.Errorf("hostCompat %q without multipart: %v", old, c)
+		}
+	}
+	for _, ok := range []string{">=0.3.32 <0.4.0", "^0.3.32", ">=0.3.40 <0.4.0"} {
+		if c := validate(ok, true); len(c) != 0 {
+			t.Errorf("hostCompat %q: %v", ok, c)
+		}
+	}
+	if c := validate("nonsense", true); c["hostCompat"] == "incompatible" {
+		t.Errorf("a malformed hostCompat is reported as too old: %v", c)
+	}
+}

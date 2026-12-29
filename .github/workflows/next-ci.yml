@@ -329,8 +329,9 @@ jobs:
           key: ${{ steps.gobuild-cache.outputs.cache-primary-key }}
 
   # ------------------------------------------------------------ Rust bridges
-  # rust-check runs fmt/clippy/test for the bridge core both bridges share
-  # (subhub/rust-bridge), codex-cli and grok-cli; rust-release, in parallel,
+  # rust-check runs fmt/clippy/test for the crates both bridges share
+  # (subhub/rust-net-policy, subhub/rust-bridge), codex-cli and grok-cli;
+  # rust-release, in parallel,
   # builds sub2api-codex-cli and sub2api-grok-cli in release mode, verifies
   # their static TLS linkage, then embeds them in codex-hub and grok-hub
   # (-tags embedcli) and runs the tests that drive the real helpers.
@@ -350,9 +351,16 @@ jobs:
           workspaces: |
             next/codex-cli -> target
             next/grok-cli -> target
+            next/subhub/rust-net-policy -> target
             next/subhub/rust-bridge -> target
           shared-key: next-rust-check
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+      - name: subhub-net-policy (fmt, clippy, test)
+        working-directory: next/subhub/rust-net-policy
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
       - name: subhub-bridge-core (fmt, clippy, test)
         working-directory: next/subhub/rust-bridge
         run: |
@@ -488,15 +496,14 @@ jobs:
           fi
       # Two core nodes, the plugin and the Hub binary built above, with the real
       # transport helper in it. The server jobs run the same tests with a Go
-      # stand-in for the helper; so does the codex test here as long as it does
-      # not read CODEX_E2E_EMBEDDED_HUB_BIN.
+      # stand-in for the helper.
       - name: Two-node Hub E2E with the embedded release helpers
         working-directory: next/server
         run: |
           set -eu
           export GROK_E2E_EMBEDDED_HUB_BIN="$RUNNER_TEMP/grok-hub"
           export CODEX_E2E_EMBEDDED_HUB_BIN="$RUNNER_TEMP/codex-hub"
-          for name in TestRealGrokHubEndToEnd TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E; do
+          for name in TestRealGrokHubEndToEnd TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E TestCodexRealHubFaultsTwoNodeE2E; do
             out=$(go test -count=1 -timeout 15m -v ./internal/app -run "^$name\$" 2>&1) || {
               printf '%s\n' "$out"
               exit 1
