@@ -5,7 +5,6 @@
 #   docker build -f next/Dockerfile next/ --build-arg VERSION=0.3.4
 #
 # Stages:
-#   grok-cli  - builds the Rust CLI transport helper bundled into the grok_build plugin package
 #   uisrc  - collects only the frontend sources (web/, plugins/*/ui/) so the
 #            npm stage is cached independently of Go changes
 #   ui     - builds web/ -> server/web/dist and plugins/*/ui/native -> dist
@@ -24,26 +23,10 @@
 # =============================================================================
 
 ARG NODE_IMAGE=node:24
-ARG RUST_IMAGE=rust:1-trixie
 # Preserve the compiler used by published immutable plugin packages. A toolchain
 # upgrade requires explicit package versioning and artifact verification.
 ARG GO_IMAGE=golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 ARG RUNTIME_IMAGE=debian:trixie-slim
-
-# -----------------------------------------------------------------------------
-FROM ${RUST_IMAGE} AS grok-cli
-ARG TARGETARCH=amd64
-WORKDIR /src/grok-cli
-COPY subhub/rust-bridge /src/subhub/rust-bridge
-COPY grok-cli/Cargo.toml grok-cli/Cargo.lock ./
-COPY grok-cli/src ./src
-RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=sub2api-next-grok-cargo-target-${TARGETARCH},sharing=locked,target=/src/grok-cli/target \
-    cargo build --release --locked \
- && install -Dm0755 target/release/sub2api-grok-cli /out/sub2api-grok-cli
-
-FROM scratch AS grok-cli-bins
-COPY --from=grok-cli /out/sub2api-grok-cli /sub2api-grok-cli
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE} AS uisrc
@@ -69,12 +52,11 @@ ENV CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 WORKDIR /src
 COPY . .
 COPY --from=ui /out/ /src/
-COPY --from=grok-cli /out/sub2api-grok-cli /tmp/sub2api-grok-cli
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
     --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" GROK_CLI_BIN=/tmp/sub2api-grok-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}

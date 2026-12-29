@@ -3,23 +3,22 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { SAlert, SButton, SCopyButton, SField, SHint, SLink, SSwitch } from '@sub2api/ui'
 import type { ProxyTicketSource } from '@sub2api/host'
 import {
-  formatError,
+  errorMessage,
   pollDevice,
   startDevice,
   useGrokBuildHost,
   type DeviceStartResponse,
-  type GrokCredentials,
-  type IdentityOverrides,
+  type AuthorizedAccount,
+  type AuthPayload,
 } from './host'
 
 const props = defineProps<{
   proxyTicket?: ProxyTicketSource
-  overrides: IdentityOverrides
+  auth: AuthPayload
 }>()
 
 const emit = defineEmits<{
-  (e: 'authorized', creds: GrokCredentials): void
-  (e: 'busy', busy: boolean): void
+  (e: 'authorized', account: AuthorizedAccount): void
 }>()
 
 const host = useGrokBuildHost()
@@ -27,10 +26,11 @@ const t = host.t
 
 const team = ref(false)
 const session = ref<DeviceStartResponse | null>(null)
-const statusText = ref('')
+const waiting = ref(false)
 const remainingSec = ref(0)
 const busy = ref(false)
-const errorMsg = ref('')
+// Raw failure: localized where it is shown, so it follows a language switch.
+const failure = ref<unknown>(null)
 
 let pollGeneration = 0
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -39,11 +39,6 @@ let countdownTimer: ReturnType<typeof setInterval> | null = null
 const verificationUrl = computed(() =>
   session.value ? session.value.verification_uri_complete || session.value.verification_uri : ''
 )
-
-function setBusy(next: boolean) {
-  busy.value = next
-  emit('busy', next || Boolean(session.value && statusText.value))
-}
 
 function stopTimers() {
   pollGeneration++
@@ -68,23 +63,24 @@ function schedulePoll(gen: number, intervalSec: number) {
 async function onStart() {
   stopTimers()
   const gen = pollGeneration
-  setBusy(true)
-  errorMsg.value = ''
-  statusText.value = ''
+  busy.value = true
+  failure.value = null
+  waiting.value = false
   session.value = null
   try {
-    const s = await startDevice(props.proxyTicket, team.value, props.overrides)
+    const s = await startDevice(props.auth, team.value, props.proxyTicket)
     if (gen !== pollGeneration) return
     session.value = s
-    statusText.value = t('auth.devicePending')
+    waiting.value = true
     remainingSec.value = Math.max(0, Number(s.expires_in) || 900)
     countdownTimer = setInterval(() => {
       if (remainingSec.value <= 1) {
         remainingSec.value = 0
         stopTimers()
-        statusText.value = ''
-        errorMsg.value = t('auth.deviceExpired')
-        setBusy(false)
+        waiting.value = false
+        session.value = null
+        failure.value = new Error(t('auth.deviceExpired'))
+        busy.value = false
         return
       }
       remainingSec.value -= 1
@@ -92,33 +88,34 @@ async function onStart() {
     schedulePoll(gen, s.interval || 5)
   } catch (err: unknown) {
     if (gen !== pollGeneration) return
-    errorMsg.value = formatError(err, t('auth.actionFailed'))
+    failure.value = err
   } finally {
-    if (gen === pollGeneration) setBusy(false)
+    if (gen === pollGeneration) busy.value = false
   }
 }
 
 async function executePoll(gen: number) {
   if (!session.value || gen !== pollGeneration) return
   try {
-    const res = await pollDevice(session.value.session_id, props.proxyTicket, props.overrides)
+    const res = await pollDevice(props.auth, session.value.session_id, props.proxyTicket)
     if (gen !== pollGeneration) return
-    if (res.status === 'complete' && res.credentials) {
+    if (res.status !== 'pending') {
       stopTimers()
       session.value = null
-      statusText.value = ''
-      setBusy(false)
-      emit('authorized', res.credentials)
+      waiting.value = false
+      busy.value = false
+      if (res.credentials) emit('authorized', { credentials: res.credentials, account: res.account })
+      else failure.value = res.message || new Error(t('auth.deviceExpired'))
       return
     }
-    statusText.value = t('auth.devicePending')
+    waiting.value = true
     schedulePoll(gen, res.interval || session.value.interval || 5)
   } catch (err: unknown) {
     if (gen !== pollGeneration) return
     stopTimers()
-    statusText.value = ''
-    errorMsg.value = formatError(err, t('auth.actionFailed'))
-    setBusy(false)
+    waiting.value = false
+    failure.value = err
+    busy.value = false
   }
 }
 
@@ -128,30 +125,21 @@ async function onManualPoll() {
     clearTimeout(pollTimer)
     pollTimer = null
   }
-  setBusy(true)
-  errorMsg.value = ''
+  busy.value = true
+  failure.value = null
   try {
     await executePoll(pollGeneration)
   } finally {
-    setBusy(false)
+    busy.value = false
   }
 }
-
-function reset() {
-  stopTimers()
-  session.value = null
-  statusText.value = ''
-  remainingSec.value = 0
-  errorMsg.value = ''
-  setBusy(false)
-}
-
-defineExpose({ reset })
 </script>
 
 <template>
   <div class="grok-build-stack" data-testid="grok-build-device-flow">
-    <SAlert v-if="errorMsg" tone="danger" dense>{{ errorMsg }}</SAlert>
+    <SAlert v-if="failure" tone="danger" dense data-testid="grok-build-device-error">
+      <span class="grok-build-break">{{ errorMessage(failure, t('actionFailed')) }}</span>
+    </SAlert>
 
     <SField :hint="t('auth.teamHint')" size="sm">
       <SSwitch v-model="team" :disabled="busy" :label="t('auth.teamLabel')" data-testid="grok-build-device-team" />
@@ -188,8 +176,8 @@ defineExpose({ reset })
           size="sm"
         />
       </div>
-      <SHint v-if="statusText">
-        {{ statusText }}
+      <SHint v-if="waiting">
+        {{ t('auth.devicePending') }}
         <span v-if="remainingSec > 0" class="grok-build-num grok-build-muted">
           ({{ t('auth.deviceCountdown') }}: {{ remainingSec }}s)
         </span>

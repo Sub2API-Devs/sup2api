@@ -1,241 +1,208 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { cleanup } from '@sub2api/ui/testing'
-import type { AccountTypeView, PluginHost } from '@sub2api/host'
+import { ApiError, type PluginHost } from '@sub2api/host'
 import GrokBuildAuthForm from './GrokBuildAuthForm.vue'
-import { setHost } from './host'
+import { PROXY_TICKET_HEADER, setHost } from './host'
 import { UUID_V4 } from './settings'
 
-function accountType(type: string): AccountTypeView {
-  return { plugin_key: 'grok_build', type }
-}
+const AGENT = '550e8400-e29b-41d4-a716-446655440000'
+const KEY = { account_api_key: 'gkh_ak_new', remote_account_id: 12 }
+const THIN = { account_api_key: '******', remote_account_id: 5 }
+const LEGACY = { access_token: '******', refresh_token: '******', email: 'old@x.ai', agent_id: AGENT, user_agent: 'own/1' }
+const REMOTE = { remote_account_id: 5, email: 'dev@x.ai', agent_id: AGENT, base_url: '', client_version: '1.0.45', client_identifier: '', user_agent: 'hub/1' }
 
-function fakeHost(postImpl = vi.fn()): PluginHost {
-  const notUsed = vi.fn(async () => {
-    throw new Error('not used')
+type Routes = Record<string, (body: Record<string, unknown>) => unknown>
+const mounted: VueWrapper[] = []
+
+/** The form in an editor that keeps its v-model, with `routes` answering the plugin's calls. */
+function open(type: string, props: Record<string, unknown>, routes: Routes = {}) {
+  const post = vi.fn(async (path: string, body: Record<string, unknown>, _opts?: unknown) => {
+    if (!routes[path]) throw new Error(`unexpected call of ${path}`)
+    return routes[path](body)
   })
+  setHost({
+    t: (k: string) => k,
+    i18n: { locale: ref('en'), t: (k: string) => k },
+    pluginApi: { post },
+  } as unknown as PluginHost)
+  const w: VueWrapper = mount(GrokBuildAuthForm, {
+    props: {
+      accountType: { plugin_key: 'grok_build', type },
+      'onUpdate:modelValue': (modelValue: Record<string, unknown>) => w.setProps({ modelValue }),
+      ...props,
+    } as never,
+  })
+  mounted.push(w)
+  const get = (id: string) => w.get(`[data-testid="grok-build-${id}"]`)
   return {
-    t: (key: string) => key,
-    i18n: {
-      locale: ref('en'),
-      formatDateTime: (v: unknown) => `T(${Number(v)})`,
-      formatNumber: (n: unknown, d?: number) => Number(n).toFixed(d ?? 0),
-      formatMoney: (n: unknown, d?: number) => `$${Number(n).toFixed(d ?? 2)}`,
-      t: (k: string) => k,
-      text: (v: unknown) => String(v ?? ''),
+    w,
+    post,
+    get,
+    has: (id: string) => w.find(`[data-testid="grok-build-${id}"]`).exists(),
+    click: async (id: string) => {
+      await get(id).trigger('click')
+      await flushPromises()
     },
-    pluginApi: { get: notUsed, post: postImpl, put: notUsed, patch: notUsed, delete: notUsed },
-  } as unknown as PluginHost
+    pick: (value: string) => w.get(`[data-testid="grok-build-method"] input[value="${value}"]`).setValue(true),
+    model: () => w.props('modelValue' as never) as Record<string, unknown>,
+    validate: () => (w.vm as unknown as { validate: () => boolean }).validate(),
+  }
 }
+const edit = (credentials: Record<string, unknown>, type = 'grok_sso') => ({
+  mode: 'edit',
+  account: { id: 9, type, credentials },
+  modelValue: { ...credentials },
+})
 
 afterEach(() => {
+  mounted.splice(0).forEach((w) => w.unmount())
+  vi.useRealTimers()
   setHost(null)
   cleanup()
 })
 
-describe('GrokBuildAuthForm', () => {
-  it('pre-generates a UUID v4 agent_id on create, supports Regenerate and manual edit, and has no API Key input', async () => {
-    const post = vi.fn().mockResolvedValue({
-      credentials: {
-        access_token: 'at-from-sso',
-        email: 'sso@x.ai',
-        agent_id: '99999999-9999-4999-8999-999999999999',
-      },
+describe('creating an account', () => {
+  it('submits the key of the hub and only the parameters that were edited', async () => {
+    const f = open('grok_sso', { modelValue: {}, proxyTicket: async () => 'ticket-1' }, {
+      '/auth/sso/convert': () => ({ credentials: KEY, account: { remote_account_id: 12, email: 'dev@x.ai' } }),
     })
-    setHost(fakeHost(post))
+    expect(f.w.emitted('update:modelValue')).toBeUndefined()
+    expect(f.validate()).toBe(false)
+    await f.get('client-version').setValue('1.0.99')
+    await f.get('sso-input').setValue(' sso=cookie ')
+    await f.click('sso-convert')
+    expect(f.post).toHaveBeenCalledWith(
+      '/auth/sso/convert',
+      { sso_token: 'sso=cookie', client_version: '1.0.99' },
+      { headers: { [PROXY_TICKET_HEADER]: 'ticket-1' } }
+    )
+    expect(f.model()).toEqual({ ...KEY, client_version: '1.0.99' })
+    expect(f.get('authorized').text()).toContain('dev@x.ai')
+    expect(f.validate()).toBe(true)
 
-    const wrapper = mount(GrokBuildAuthForm, {
-      props: {
-        modelValue: {},
-        accountType: accountType('grok_sso'),
-        proxyTicket: async () => 'ticket-sso',
-      },
-    })
-
-    expect(wrapper.find('[data-testid="grok-build-api-key"]').exists()).toBe(false)
-    const agentInput = wrapper.get('[data-testid="grok-build-agent-id"]')
-    const initialAgentId = (agentInput.element as HTMLInputElement).value
-    expect(UUID_V4.test(initialAgentId)).toBe(true)
-
-    const emitted = wrapper.emitted('update:modelValue')!
-    expect(emitted[0][0]).toEqual({ agent_id: initialAgentId })
-
-    // Regenerate produces a fresh UUID v4 immediately
-    await wrapper.get('[data-testid="grok-build-agent-id-regenerate"]').trigger('click')
-    const regeneratedAgentId = (agentInput.element as HTMLInputElement).value
-    expect(UUID_V4.test(regeneratedAgentId)).toBe(true)
-    expect(regeneratedAgentId).not.toBe(initialAgentId)
-
-    // Invalid UUID fails validate()
-    const vm = wrapper.vm as unknown as { validate: () => boolean }
-    await agentInput.setValue('invalid-uuid')
-    expect(vm.validate()).toBe(false)
-
-    // Custom valid UUID v4 is forwarded on SSO convert and preserved in emitted credentials!
-    const customAgentId = '550e8400-e29b-41d4-a716-446655440000'
-    await agentInput.setValue(customAgentId)
-    await wrapper.get('[data-testid="grok-build-sso-input"]').setValue('sso=cookie-val')
-    await wrapper.get('[data-testid="grok-build-sso-convert"]').trigger('click')
-    await flushPromises()
-
-    expect(post).toHaveBeenCalledWith('/auth/sso/convert', {
-      sso_token: 'sso=cookie-val',
-      proxy_ticket: 'ticket-sso',
-      agent_id: customAgentId,
-    })
-    expect(emitted.at(-1)![0]).toMatchObject({
-      access_token: 'at-from-sso',
-      email: 'sso@x.ai',
-      agent_id: customAgentId,
-    })
+    // Once more before saving is about the same account of the hub.
+    await f.click('reauthorize')
+    await f.get('sso-input').setValue('sso=again')
+    await f.click('sso-convert')
+    expect(f.post.mock.calls[1][1]).toEqual({ ...KEY, sso_token: 'sso=again', client_version: '1.0.99' })
   })
 
-  it('supports Team SSwitch on OAuth PKCE flow and renders external SLink + SCopyButton', async () => {
-    const post = vi.fn().mockResolvedValue({
-      session_id: 'sid-1',
-      authorize_url: 'https://auth.x.ai/oauth2/authorize?state=abc',
-      redirect_uri: 'http://127.0.0.1:56121/callback',
-      expires_in: 1800,
-    })
-    setHost(fakeHost(post))
-
-    const wrapper = mount(GrokBuildAuthForm, {
-      props: {
-        modelValue: {},
-        accountType: accountType('grok_oauth'),
-      },
-    })
-
-    const teamSwitch = wrapper.get('[data-testid="grok-build-oauth-team"]')
-    await teamSwitch.setValue(true)
-
-    await wrapper.get('[data-testid="grok-build-oauth-start"]').trigger('click')
-    await flushPromises()
-    expect(post).toHaveBeenCalledWith('/auth/oauth/start', { team: true })
-
-    const openLink = wrapper.get('[data-testid="grok-build-oauth-open"]')
-    expect(openLink.attributes('href')).toBe('https://auth.x.ai/oauth2/authorize?state=abc')
-    expect(openLink.attributes('target')).toBe('_blank')
-    expect(openLink.attributes('rel')).toBe('noopener noreferrer')
-    expect(wrapper.find('[data-testid="grok-build-oauth-copy"]').exists()).toBe(true)
+  it('checks and generates the agent id', async () => {
+    const f = open('grok_sso', { modelValue: KEY })
+    await f.get('agent-id').setValue('nope')
+    expect(f.w.text()).toContain('auth.agentIdInvalid')
+    await f.click('agent-id-regenerate')
+    expect(String(f.model().agent_id)).toMatch(UUID_V4)
   })
 
-  it('supports Team SSwitch on Device Code flow', async () => {
-    const post = vi.fn().mockResolvedValue({
-      session_id: 'dev-sid',
-      user_code: 'ABCD-EFGH',
-      verification_uri: 'https://accounts.x.ai/device',
-      verification_uri_complete: 'https://accounts.x.ai/device?user_code=ABCD-EFGH',
-      interval: 60,
-      expires_in: 600,
-    })
-    setHost(fakeHost(post))
-
-    const wrapper = mount(GrokBuildAuthForm, {
-      props: {
-        modelValue: {},
-        accountType: accountType('grok_device'),
-        proxyTicket: async () => 'ticket-dev',
-      },
-    })
-    const agentId = (wrapper.get('[data-testid="grok-build-agent-id"]').element as HTMLInputElement).value
-
-    await wrapper.get('[data-testid="grok-build-device-team"]').setValue(true)
-    await wrapper.get('[data-testid="grok-build-device-start"]').trigger('click')
-    await flushPromises()
-
-    expect(post).toHaveBeenCalledWith('/auth/device/start', {
-      team: true,
-      proxy_ticket: 'ticket-dev',
-      agent_id: agentId,
-    })
-    expect(wrapper.get('[data-testid="grok-build-device-code"]').text()).toBe('ABCD-EFGH')
-    expect(wrapper.get('[data-testid="grok-build-device-url"]').attributes('target')).toBe('_blank')
+  it('binds an account by its key and refuses a management key', async () => {
+    const f = open('grok_oauth', { modelValue: {} }, { '/auth/key/verify': () => ({ credentials: KEY, account: REMOTE }) })
+    await f.pick('key')
+    await f.get('key-input').setValue('gkh_adm_x')
+    await f.click('key-verify')
+    expect(f.post).not.toHaveBeenCalled()
+    expect(f.w.text()).toContain('auth.keyInvalid')
+    await f.get('key-input').setValue('gkh_ak_new')
+    await f.click('key-verify')
+    expect(f.model()).toEqual(KEY)
+    expect((f.get('user-agent').element as HTMLInputElement).value).toBe('hub/1')
   })
 
-  it('forwards identity overrides when converting Web SSO cookie', async () => {
-    const post = vi.fn().mockResolvedValue({
-      credentials: {
-        access_token: 'at-from-sso',
-        email: 'sso@x.ai',
-      },
+  it('finishes OAuth with the pasted callback', async () => {
+    const f = open('grok_oauth', { modelValue: {} }, {
+      '/auth/oauth/start': () => ({ session_id: 's', authorize_url: 'https://auth.x.ai/a' }),
+      '/auth/oauth/exchange': () => ({ credentials: KEY }),
     })
-    setHost(fakeHost(post))
-
-    const wrapper = mount(GrokBuildAuthForm, {
-      props: {
-        modelValue: {},
-        accountType: accountType('grok_sso'),
-        proxyTicket: async () => 'ticket-sso',
-      },
-    })
-    const agentId = (wrapper.get('[data-testid="grok-build-agent-id"]').element as HTMLInputElement).value
-
-    await wrapper.get('[data-testid="grok-build-client-version"]').setValue('1.0.99')
-    await wrapper.get('[data-testid="grok-build-client-identifier"]').setValue('grok-custom')
-    await wrapper.get('[data-testid="grok-build-user-agent"]').setValue('grok-custom/1.0.99')
-    await wrapper.get('[data-testid="grok-build-sso-input"]').setValue('sso=cookie-val')
-    await wrapper.get('[data-testid="grok-build-sso-convert"]').trigger('click')
-    await flushPromises()
-
-    expect(post).toHaveBeenCalledWith('/auth/sso/convert', {
-      sso_token: 'sso=cookie-val',
-      proxy_ticket: 'ticket-sso',
-      client_version: '1.0.99',
-      client_identifier: 'grok-custom',
-      user_agent: 'grok-custom/1.0.99',
-      agent_id: agentId,
-    })
+    await f.get('oauth-team').setValue(true)
+    await f.click('oauth-start')
+    expect(f.post).toHaveBeenCalledWith('/auth/oauth/start', { team: true })
+    expect(f.get('oauth-open').attributes('href')).toBe('https://auth.x.ai/a')
+    await f.get('oauth-callback').setValue('http://127.0.0.1:56121/callback?code=c&state=s')
+    await f.click('oauth-exchange')
+    expect(f.model()).toEqual(KEY)
   })
 
-  it('displays unclaimed server errors and reverts original credentials on cancel re-authorization', async () => {
-    const post = vi.fn().mockResolvedValue({
-      credentials: {
-        access_token: 'new-token',
-        email: 'new@x.ai',
-        agent_id: '11111111-1111-4111-8111-111111111111',
-      },
+  it('polls a device code until it is approved, and says when it was denied', async () => {
+    vi.useFakeTimers()
+    const answers: unknown[] = [{ status: 'pending', interval: 1 }, { status: 'done', credentials: KEY }]
+    const f = open('grok_device', { modelValue: {} }, {
+      '/auth/device/start': () => ({ session_id: 'd', user_code: 'AB-CD', verification_uri: 'https://x.ai/device', interval: 1, expires_in: 600 }),
+      '/auth/device/poll': () => answers.shift() ?? { status: 'denied', message: 'denied / 已拒绝' },
     })
-    setHost(fakeHost(post))
+    await f.click('device-start')
+    expect(f.get('device-code').text()).toBe('AB-CD')
+    await vi.advanceTimersByTimeAsync(2100)
+    expect(f.model()).toEqual(KEY)
+    await f.click('reauthorize')
+    await f.click('device-start')
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(f.get('device-error').text()).toBe('denied')
+  })
+})
 
-    const originalCreds = {
-      access_token: '******',
-      refresh_token: '******',
-      email: 'orig@x.ai',
-      user_id: 'u-orig',
-      agent_id: '550e8400-e29b-41d4-a716-446655440000',
-    }
-    const wrapper = mount(GrokBuildAuthForm, {
-      props: {
-        mode: 'edit',
-        account: { id: 9, type: 'grok_sso', credentials: originalCreds },
-        modelValue: { ...originalCreds },
-        accountType: accountType('grok_sso'),
-        errors: { access_token: 'token expired', base_url: 'bad url' },
-      },
-    })
-
-    // Unclaimed access_token error is shown in server errors SAlert, while base_url is claimed by its SField.
-    const errAlert = wrapper.get('[data-testid="grok-build-server-errors"]')
-    expect(errAlert.text()).toContain('access_token')
-    expect(errAlert.text()).toContain('token expired')
-    expect(errAlert.text()).not.toContain('bad url')
-
-    // Re-authorize with new SSO token preserves existing agent_id, then cancel re-authorization restores original masked tokens!
-    await wrapper.get('[data-testid="grok-build-reauthorize"]').trigger('click')
-    await wrapper.get('[data-testid="grok-build-sso-input"]').setValue('sso=fresh-cookie')
-    await wrapper.get('[data-testid="grok-build-sso-convert"]').trigger('click')
+describe('editing an account', () => {
+  it('shows what the hub has and sends only changes, an emptied one included', async () => {
+    const f = open('grok_sso', edit(THIN), { '/account/remote': () => ({ migrated: true, reachable: true, account: REMOTE }) })
+    expect(f.get('params').attributes('disabled')).toBeDefined()
     await flushPromises()
+    expect(f.get('params').attributes('disabled')).toBeUndefined()
+    expect((f.get('client-version').element as HTMLInputElement).value).toBe('1.0.45')
+    expect(f.w.emitted('update:modelValue')).toBeUndefined()
+    await f.get('user-agent').setValue('')
+    await f.get('client-version').setValue('1.0.46')
+    expect(f.model()).toEqual({ ...THIN, user_agent: '', client_version: '1.0.46' })
+    await f.get('client-version').setValue('1.0.45')
+    expect(f.model()).toEqual({ ...THIN, user_agent: '' })
+    expect(f.has('flow')).toBe(false)
+    expect(f.validate()).toBe(true)
+  })
 
-    const emitted = wrapper.emitted('update:modelValue')!
-    expect(emitted.at(-1)![0]).toMatchObject({
-      access_token: 'new-token',
-      email: 'new@x.ai',
-      agent_id: '550e8400-e29b-41d4-a716-446655440000',
+  it('locks the parameters while the hub cannot be read', async () => {
+    const f = open('grok_sso', edit(THIN), { '/account/remote': () => ({ migrated: true, reachable: false, warning: 'away / 离线' }) })
+    await flushPromises()
+    expect(f.get('params').attributes('disabled')).toBeDefined()
+    expect(f.get('remote-warning').text()).toContain('away')
+    expect(f.validate()).toBe(true)
+  })
+
+  it('authorizes the saved account again and can take it back', async () => {
+    const f = open('grok_sso', edit(THIN), {
+      '/account/remote': () => ({ migrated: true, reachable: true, account: REMOTE }),
+      '/auth/sso/convert': () => ({ credentials: KEY }),
     })
+    await flushPromises()
+    await f.click('reauthorize')
+    await f.get('sso-input').setValue('sso=fresh')
+    await f.click('sso-convert')
+    expect(f.post).toHaveBeenLastCalledWith('/auth/sso/convert', { account_id: 9, sso_token: 'sso=fresh' })
+    expect(f.model()).toEqual(KEY)
+    await f.click('cancel-reauth')
+    expect(f.model()).toEqual(THIN)
+  })
 
-    await wrapper.get('[data-testid="grok-build-cancel-reauth"]').trigger('click')
-    expect(emitted.at(-1)![0]).toEqual(originalCreds)
+  it('offers to import an account from an earlier version', async () => {
+    const answers: Array<() => unknown> = [
+      () => {
+        throw new ApiError(502, { code: 'hub_import_failed', message: 'refused / 被拒绝' })
+      },
+      () => KEY,
+    ]
+    const f = open('grok_sso', edit(LEGACY), { '/account/import-legacy': () => answers.shift()!() })
+    expect(f.get('legacy').text()).toContain('auth.legacyTitle')
+    expect(f.validate()).toBe(true) // saving imports it as well
+    await f.click('import')
+    expect(f.get('import-error').text()).toBe('refused')
+    await f.click('import')
+    expect(f.post).toHaveBeenLastCalledWith('/account/import-legacy', { account_id: 9 })
+    expect(f.model()).toEqual(KEY)
+    expect(f.has('legacy')).toBe(false)
+  })
+
+  it('shows errors of the server no field shows', () => {
+    const f = open('grok_sso', { ...edit(LEGACY), errors: { account_api_key: 'rejected / 被拒绝', base_url: 'bad url' } })
+    expect(f.get('server-errors').text()).toBe('auth.serverErrorsrejected')
+    expect(f.get('params').text()).toContain('bad url')
   })
 })
