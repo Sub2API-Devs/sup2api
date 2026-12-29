@@ -30,7 +30,7 @@ func (s *Service) refreshReauthorizedAccount(ctx context.Context, localID int64,
 		s.DeleteSummary(ctx, localID)
 	}
 	if issue, ok := issueFromRemoteSummary(sum, nowUnix); ok {
-		if err := s.issues.SaveIssue(ctx, localID, issue); err != nil {
+		if err := s.hub.Issues.SaveUpstreamIssue(ctx, localID, issue); err != nil {
 			s.log().Warn("antigravity: save account issue", "account_id", localID, "error", err.Error())
 		}
 		return
@@ -38,8 +38,8 @@ func (s *Service) refreshReauthorizedAccount(ctx context.Context, localID int64,
 	if !remoteViewHealthy(view) {
 		return
 	}
-	s.clearIssueAndCooldowns(ctx, localID)
-	s.liftCredentialBlocks(ctx, localID)
+	s.hub.ForgetUpstream(ctx, localID)
+	s.hub.LiftCredentialBlocks(ctx, localID)
 }
 
 func remoteViewHealthy(view RemoteAccountView) bool {

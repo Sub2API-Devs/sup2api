@@ -56,7 +56,7 @@ func TestNormalizeBaseURLAndParseSettings(t *testing.T) {
 	}{
 		{"", "", false},
 		{"   ", "", false},
-		{"51.81.184.226:18900", "http://51.81.184.226:18900", false},
+		{"198.51.100.10:18900", "http://198.51.100.10:18900", false},
 		{" 127.0.0.1:18900/ ", "http://127.0.0.1:18900", false},
 		{"[::1]:18900", "http://[::1]:18900", false},
 		{"127.0.0.1", "http://127.0.0.1", false},
@@ -93,17 +93,17 @@ func TestNormalizeBaseURLAndParseSettings(t *testing.T) {
 
 	// Bare host:port normalizes to http://host:port so SettingsAddressHosts and URL building both succeed.
 	sNorm, normJSON, err := ParseAndValidateSettings([]byte(`{
-		"hub_base_url": " 51.81.184.226:18900/ ",
+		"hub_base_url": " 198.51.100.10:18900/ ",
 		"hub_api_key": " cxh_adm_123456 ",
 		"native_websocket_enabled": false
 	}`))
 	if err != nil {
 		t.Fatalf("ParseAndValidateSettings: %v", err)
 	}
-	if sNorm.HubBaseURL != "http://51.81.184.226:18900" || sNorm.HubAPIKey != "cxh_adm_123456" || sNorm.EffectiveNativeWebSocket() {
+	if sNorm.HubBaseURL != "http://198.51.100.10:18900" || sNorm.HubAPIKey != "cxh_adm_123456" || sNorm.EffectiveNativeWebSocket() {
 		t.Fatalf("normalized settings mismatch: %+v", sNorm)
 	}
-	if !strings.Contains(string(normJSON), `"hub_base_url":"http://51.81.184.226:18900"`) {
+	if !strings.Contains(string(normJSON), `"hub_base_url":"http://198.51.100.10:18900"`) {
 		t.Fatalf("expected normalized JSON with http:// scheme, got %s", normJSON)
 	}
 

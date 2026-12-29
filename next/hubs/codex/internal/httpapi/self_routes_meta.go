@@ -58,9 +58,8 @@ func (s *Server) handleSelfAccountPatch(c *gin.Context) {
 	s.touchPrincipalKey(p)
 
 	ctx := c.Request.Context()
-	rawBody, err := readControlBody(c)
-	if err != nil {
-		respondControlReadError(c, err)
+	rawBody, ok := hubhttp.ReadControlBody(c)
+	if !ok {
 		return
 	}
 	patch, ok := s.parseAccountPatchJSON(c, rawBody)

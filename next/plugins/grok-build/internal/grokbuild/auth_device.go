@@ -3,14 +3,9 @@ package grokbuild
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"net/http"
 	"strings"
-	"time"
 
 	"github.com/tidwall/gjson"
-	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -23,8 +18,6 @@ const (
 	defaultPollInterval = 5
 	maxPollInterval     = 60
 	defaultDeviceExpiry = 900
-	pollLockTTL         = 50 * time.Second
-	lockReleaseTimeout  = 5 * time.Second
 
 	pollPending = "pending"
 	pollDone    = "done"
@@ -60,12 +53,12 @@ func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPReques
 	if bad := decodeBody(req, &in); bad != nil {
 		return bad, nil
 	}
-	c, bad := p.newAuthCall(ctx, req, in.authOptions, false)
+	c, bad := p.beginAuth(ctx, req, in.authOptions, subhubclient.AuthSession{})
 	if bad != nil {
 		return bad, nil
 	}
-	c.payload["team"] = in.Team
-	data, bad := p.post(ctx, c, hubDeviceStartPath)
+	c.Payload["team"] = in.Team
+	data, bad := postAuth(ctx, c, hubDeviceStartPath)
 	if bad != nil {
 		return bad, nil
 	}
@@ -84,7 +77,7 @@ func (p *Plugin) handleDeviceStart(ctx context.Context, req *pluginv1.HTTPReques
 	if out.SessionID == "" || out.UserCode == "" || !isWebURL(out.VerificationURI) {
 		return incompleteAnswer(), nil
 	}
-	if bad := p.saveSession(ctx, req, subhubclient.AuthSession{Flow: flowDevice, SessionID: out.SessionID, AccountID: in.AccountID}, c); bad != nil {
+	if bad := c.SaveSession(ctx, req, flowDevice, out.SessionID, subhubclient.DeviceSessionTTL); bad != nil {
 		return bad, nil
 	}
 	return pluginsdk.DataResponse(out), nil
@@ -97,8 +90,7 @@ func pollInterval(data gjson.Result) int64 {
 	return defaultPollInterval
 }
 
-// POST /auth/device/poll asks the hub once. One poll of a session runs at a
-// time in the whole cluster: the hub gives out the finished account once.
+// POST /auth/device/poll asks the hub once.
 func (p *Plugin) handleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	var in struct {
 		authOptions
@@ -107,67 +99,43 @@ func (p *Plugin) handleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest
 	if bad := decodeBody(req, &in); bad != nil {
 		return bad, nil
 	}
-	detached, bad := p.verifySession(ctx, req, flowDevice, in.SessionID, in.AccountID)
+	session, bad := p.auth.Session(ctx, req, flowDevice, in.SessionID, in.AccountID)
 	if bad != nil {
 		return bad, nil
 	}
-	c, bad := p.newAuthCall(ctx, req, in.authOptions, detached)
+	c, bad := p.beginAuth(ctx, req, in.authOptions, session)
 	if bad != nil {
 		return bad, nil
 	}
-	c.payload["session_id"] = in.SessionID
-	lock, ok, err := p.host().Locks().TryAcquire(ctx, pollLockName(in.SessionID), pollLockTTL)
-	if err != nil {
-		return pluginsdk.Unavailable("cannot lock the session / 锁定会话失败: " + status.Convert(err).Message()), nil
+	c.Payload["session_id"] = in.SessionID
+	r, pending, bad := c.Poll(ctx, hubDevicePollPath, in.SessionID)
+	if bad != nil {
+		return bad, nil
 	}
-	if !ok {
+	if pending {
 		return pluginsdk.DataResponse(devicePoll{Status: pollPending, Interval: defaultPollInterval}), nil
 	}
-	defer p.release(ctx, lock)
-	data, bad := p.post(ctx, c, hubDevicePollPath)
-	if bad.GetStatus() == http.StatusBadGateway || bad.GetStatus() == http.StatusServiceUnavailable {
-		// The user may already have approved: a hub that is away for a
-		// moment must not end the flow.
-		return pluginsdk.DataResponse(devicePoll{Status: pollPending, Interval: defaultPollInterval,
-			Message: "Grok Hub did not answer, trying again / Grok Hub 暂未响应，稍后重试"}), nil
-	}
-	if bad != nil {
-		return bad, nil
-	}
-	return p.pollAnswer(ctx, in.SessionID, data), nil
+	return p.pollAnswer(ctx, session, hubData(r)), nil
 }
 
-func (p *Plugin) pollAnswer(ctx context.Context, sessionID string, data gjson.Result) *pluginv1.HTTPResponse {
+func (p *Plugin) pollAnswer(ctx context.Context, session subhubclient.AuthSession, data gjson.Result) *pluginv1.HTTPResponse {
 	msg := strings.TrimSpace(data.Get("message").Str)
 	switch st := strings.ToLower(data.Get("status").Str); st {
 	case pollPending:
 		return pluginsdk.DataResponse(devicePoll{Status: pollPending, Interval: pollInterval(data), Message: msg})
 	case pollExpired:
-		p.endSession(ctx, flowDevice, sessionID)
+		p.auth.End(ctx, session)
 		return pluginsdk.DataResponse(devicePoll{Status: st, Message: cmp.Or(msg, "the device code expired; start again / 设备码已过期，请重新开始")})
 	case pollDenied, pollError:
-		p.endSession(ctx, flowDevice, sessionID)
+		p.auth.End(ctx, session)
 		return pluginsdk.DataResponse(devicePoll{Status: pollDenied, Message: cmp.Or(msg, "the authorization was denied / 授权被拒绝")})
 	case pollDone, "complete", "completed":
 		done, bad := readAuthorized(data)
 		if bad != nil {
 			return bad
 		}
-		p.endSession(ctx, flowDevice, sessionID)
+		p.auth.End(ctx, session)
 		return pluginsdk.DataResponse(devicePoll{Status: pollDone, authorizedAccount: done})
 	}
 	return incompleteAnswer()
-}
-
-func pollLockName(sessionID string) string {
-	sum := sha256.Sum256([]byte(sessionID))
-	return "grok_device_poll:" + hex.EncodeToString(sum[:16])
-}
-
-func (p *Plugin) release(ctx context.Context, l *pluginsdk.Lock) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockReleaseTimeout)
-	defer cancel()
-	if err := l.Release(ctx); err != nil {
-		p.log().WarnContext(ctx, "grok: release a lock", "lock", l.Name(), "error", err.Error())
-	}
 }

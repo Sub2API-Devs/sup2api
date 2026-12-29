@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"time"
 
 	"github.com/tidwall/gjson"
 
@@ -15,7 +16,11 @@ import (
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
-const hubSettingsRoute = "/hub/settings"
+const (
+	hubSettingsRoute = "/hub/settings"
+	// settingsReadTimeout is how long the settings page waits for the hub.
+	settingsReadTimeout = 5 * time.Second
+)
 
 // RemoteSettings are the global settings of grok-hub, which alone owns them.
 type RemoteSettings struct {
@@ -70,8 +75,11 @@ func readRemoteSettings(body []byte) (RemoteSettings, error) {
 	return s, nil
 }
 
-func (p *Plugin) fetchRemoteSettings(ctx context.Context) (RemoteSettings, error) {
-	c := p.saved()
+// showRemoteSettings reads the hub's settings for the settings page, which
+// always shows what the hub has now.
+func (p *Plugin) showRemoteSettings(ctx context.Context, c Connection) (RemoteSettings, error) {
+	ctx, cancel := context.WithTimeout(ctx, settingsReadTimeout)
+	defer cancel()
 	s, r, err := p.getRemoteSettings(ctx, c)
 	if err == nil && !succeeded(r) || r == nil {
 		err = errors.New(subhubclient.DescribeFailure(HubIdentity, r, err, c.HubAPIKey))
@@ -116,18 +124,16 @@ func (p *Plugin) pushRemoteSettings(ctx context.Context, c Connection, fields ma
 		raw, _ := json.Marshal(all)
 		_ = json.Unmarshal(raw, &s)
 	}
-	if c == p.saved() {
-		p.remote.Store(s)
-	}
 	return s, r, nil
 }
 
 // GET /hub/settings
 func (p *Plugin) handleGetHubSettings(ctx context.Context, _ *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	if _, bad := p.managedHub(); bad != nil {
+	c, bad := p.managedHub()
+	if bad != nil {
 		return pluginsdk.DataResponse(hubSettingsAnswer{}), nil
 	}
-	s, _, err := p.remote.Get(ctx)
+	s, err := p.showRemoteSettings(ctx, c)
 	if err != nil {
 		return pluginsdk.DataResponse(hubSettingsAnswer{Configured: true, Warning: err.Error()}), nil
 	}
@@ -167,17 +173,15 @@ func (p *Plugin) handlePutHubSettings(ctx context.Context, req *pluginv1.HTTPReq
 
 // POST /hub/test
 func (p *Plugin) handleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	return subhubclient.ConnectionTest{
-		Identity: HubIdentity,
-		Host:     p.host,
-		Saved:    p.savedConnection,
-		// {"status":"ok"} alone is what many services answer; a hub also
-		// reports its transport bridge.
-		IsHealth: func(body []byte) bool {
-			return gjson.GetBytes(body, "status").Type == gjson.String && gjson.GetBytes(body, "bridge_healthy").IsBool()
-		},
-		IsAuthAnswer: func(data json.RawMessage) bool {
-			return gjson.GetBytes(data, "total_accounts").Type == gjson.Number || gjson.GetBytes(data, "active_sessions").Type == gjson.Number
-		},
-	}.HandleTestConnection(ctx, req)
+	return p.hub.HandleHubTest(ctx, req, isHubHealth, isHubOverview)
+}
+
+// isHubHealth: {"status":"ok"} alone is what many services answer; a hub also
+// reports its transport bridge.
+func isHubHealth(body []byte) bool {
+	return gjson.GetBytes(body, "status").Type == gjson.String && gjson.GetBytes(body, "bridge_healthy").IsBool()
+}
+
+func isHubOverview(data json.RawMessage) bool {
+	return gjson.GetBytes(data, "total_accounts").Type == gjson.Number || gjson.GetBytes(data, "active_sessions").Type == gjson.Number
 }

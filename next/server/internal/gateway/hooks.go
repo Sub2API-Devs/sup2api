@@ -520,7 +520,10 @@ func (c *call) runHook(ctx context.Context, hb core.HookBinding, ref *core.Accou
 	// ALLOW (or unspecified): apply patches, only on granted paths. The body
 	// is final once an account is chosen (billing and routing were planned
 	// from it), so an attempt hook may not patch it.
-	body, perr := applyHookPatches(c.body, resp.GetPatches(), hb.GrantedFields)
+	body, perr := applyHookPatches(c.jsonBody(), resp.GetPatches(), hb.GrantedFields)
+	if perr == nil && c.multipartBody && len(resp.GetPatches()) > 0 {
+		perr = errors.New("a multipart body cannot be patched")
+	}
 	if perr == nil && ref != nil && len(resp.GetPatches()) > 0 {
 		perr = errors.New("gateway.attempt hooks cannot patch the body")
 	}
@@ -621,7 +624,7 @@ func (c *call) hookFields(hb core.HookBinding) map[string]string {
 			fields[f] = c.promptText(limit)
 			continue
 		}
-		if r := gjson.GetBytes(c.body, f); r.Exists() {
+		if r := gjson.GetBytes(c.jsonBody(), f); r.Exists() {
 			fields[f] = r.Raw
 		}
 	}
@@ -636,7 +639,7 @@ func (c *call) promptText(limit int) string {
 	if s, ok := c.promptCache[limit]; ok {
 		return s
 	}
-	s := extractPromptText(c.body, c.ep.Request.PromptTextPaths, limit)
+	s := extractPromptText(c.jsonBody(), c.ep.Request.PromptTextPaths, limit)
 	c.promptCache[limit] = s
 	return s
 }

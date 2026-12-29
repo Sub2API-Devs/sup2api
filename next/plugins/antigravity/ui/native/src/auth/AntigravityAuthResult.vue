@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // The account just authorized in the form, not saved yet, and the verification Google asks of it.
-import { SAlert, SButton, SCopyButton, SIcon, SLink } from '@sub2api/ui'
-import { useAntigravityHost } from '../host'
+import { SAlert, SButton } from '@sub2api/ui'
+import { HubExternalLink } from '@subhub/plugin-ui'
+import { hubUi, useAntigravityHost } from '../host'
 import type { AccountViewData } from './authModel'
 
 /** replaced: the account had credentials before. */
@@ -50,10 +51,13 @@ const { t } = useAntigravityHost()
       <div class="antigravity-stack">
         <span>{{ t('auth.verifyRequiredHint') }}</span>
         <div class="antigravity-row">
-          <SLink :href="view.verifyUrl" external class="antigravity-link" data-testid="antigravity-auth-verify-link">
-            <SIcon name="external" class="antigravity-icon" />{{ t('issue.openVerifyUrl') }}
-          </SLink>
-          <SCopyButton :text="view.verifyUrl" :label="t('issue.copyUrl')" size="xs" variant="secondary" />
+          <HubExternalLink
+            :ui="hubUi"
+            :url="view.verifyUrl"
+            :label="t('issue.openVerifyUrl')"
+            :copy-label="t('issue.copyUrl')"
+            testid="antigravity-auth-verify-link"
+          />
         </div>
       </div>
     </SAlert>

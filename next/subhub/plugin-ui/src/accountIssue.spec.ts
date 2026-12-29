@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { accountIssueLink, accountIssueText, parseAccountIssue, safeIssueUrl } from './accountIssue'
+import { flushPromises } from '@vue/test-utils'
+import { accountIssueLink, accountIssueText, createAccountIssues, parseAccountIssue } from './accountIssue'
+import { safeExternalUrl } from './externalUrl'
 
 describe('account issues', () => {
   it('reads the error object of a Hub, bare or wrapped', () => {
@@ -31,8 +33,25 @@ describe('account issues', () => {
 
   it('lets only plain https links through', () => {
     for (const bad of ['javascript:alert(1)', 'http://a.example.com', 'https://u:p@a.example.com', '//a.example.com', '', 7]) {
-      expect(safeIssueUrl(bad)).toBe('')
+      expect(safeExternalUrl(bad)).toBe('')
     }
-    expect(safeIssueUrl(' https://a.example.com/x ')).toBe('https://a.example.com/x')
+    expect(safeExternalUrl(' https://a.example.com/x ')).toBe('https://a.example.com/x')
+  })
+
+  it('reads a proxy the Hub refused, which has no page to open', () => {
+    const issue = parseAccountIssue({ code: 'proxy_sync_rejected', message: 'refused / 被拒绝', verify_url: 'https://a.example.com' })
+    expect(issue?.code).toBe('proxy_sync_rejected')
+    expect(accountIssueLink(issue!)).toBeNull()
+  })
+
+  it('shows nothing for a plugin without the route', async () => {
+    const issues = createAccountIssues(() => Promise.reject(new Error('404')))
+    issues.request(1)
+    await flushPromises()
+    expect(issues.of(1)).toBeNull()
+    issues.set(1, { code: 'account_banned', message: 'x' })
+    expect(issues.of(1)?.code).toBe('account_banned')
+    issues.set(1, null)
+    expect(issues.of(1)).toBeNull()
   })
 })

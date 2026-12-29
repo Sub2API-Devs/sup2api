@@ -200,7 +200,6 @@ func (p *IngestPool) ingestHeaders(ctx context.Context, obs BridgeWireObservatio
 func (p *IngestPool) ingestTurnDone(ctx context.Context, obs BridgeWireObservation) {
 	now := p.store.Now()
 	nowMs := now.UnixMilli()
-	proxyFP := cmp.Or(strings.TrimSpace(obs.ProxyFP), "direct")
 	isChatGPT := obs.URL == "" || simstate.IsChatGPTCookieTarget(obs.URL, p.stateMgr.ChatGPTHost())
 	failed := obs.IsUpstreamFailure()
 	is401 := obs.IsUnauthorized()
@@ -217,15 +216,7 @@ func (p *IngestPool) ingestTurnDone(ctx context.Context, obs BridgeWireObservati
 	metaThreadID := cmp.Or(recString(rec, func(r *activeTurnRecord) string { return r.LogicalThreadID }), obsLogicalID)
 	effectiveThreadID := cmp.Or(threadID, recString(rec, func(r *activeTurnRecord) string { return r.FinalThreadID }))
 
-	if strings.EqualFold(obs.Transport, "ws") {
-		p.stateMgr.ReleasePendingWSLeaseForObs(ctx, obs.AccountID, obs.WSPendingKey, nowMs, metaThreadID, effectiveThreadID)
-		if strings.TrimSpace(obs.WSConnID) != "" && !failed && obs.ResponseID != "" {
-			p.stateMgr.RecordWSResponseConn(obs.AccountID, obs.ResponseID, obs.WSConnID)
-		}
-	}
-	if isChatGPT && len(obs.SetCookies) > 0 {
-		p.stateMgr.ApplyCookieUpdatesForURL(ctx, obs.AccountID, proxyFP, obs.URL, obs.SetCookies, now)
-	}
+	p.applyTurnTransportState(ctx, obs, isChatGPT, failed, metaThreadID, effectiveThreadID, now)
 	if isTestRequestKind(obs.RequestKind) {
 		return
 	}
@@ -249,15 +240,7 @@ func (p *IngestPool) ingestTurnDone(ctx context.Context, obs BridgeWireObservati
 
 	isAux := p.isAuxObservation(obs, rec, "")
 	rollbackFirst := !isAux && obs.Status == 0 && rec != nil && rec.IsFirstTurn
-	if rollbackFirst && effectiveThreadID != "" {
-		kInit := KeyThreadInit(obs.AccountID, effectiveThreadID)
-		rawInit, okInit := p.store.GetFresh(ctx, kInit, TTLThreadInit)
-		if !okInit || !decodeThreadInitState(rawInit).Initialized {
-			p.stateMgr.RollbackPoolFirstTurn(ctx, obs.AccountID, effectiveThreadID)
-		}
-	} else if !isAux && effectiveThreadID != "" && (!obs.HasPendingToolCalls || failed) {
-		p.stateMgr.ClearPoolSlotInFlightTurn(ctx, obs.AccountID, effectiveThreadID, turnID)
-	}
+	p.settlePoolSlot(ctx, obs, isAux, failed, rollbackFirst, effectiveThreadID, turnID)
 	if is401 && !isNonTurnObsRequestKind(obs.RequestKind) {
 		return
 	}
@@ -267,17 +250,7 @@ func (p *IngestPool) ingestTurnDone(ctx context.Context, obs BridgeWireObservati
 	var metaKnown bool
 	hasMeta := !isAux && metaThreadID != ""
 	if hasMeta {
-		kMeta := simstate.KeyThreadMeta(obs.AccountID, metaThreadID)
-		raw, found, err := p.store.ReadBackendOnlyWithErr(ctx, kMeta)
-		if err == nil {
-			metaKnown = true
-			if found && len(raw) > 0 {
-				rawMeta = raw
-				_ = json.Unmarshal(raw, &meta)
-			}
-		} else if l1Raw, okL1 := p.store.PeekL1(kMeta); okL1 && len(l1Raw) > 0 {
-			_ = json.Unmarshal(l1Raw, &meta)
-		}
+		meta, rawMeta, metaKnown = p.loadTurnThreadMeta(ctx, obs.AccountID, metaThreadID)
 	}
 	isAux = p.isAuxObservation(obs, rec, meta.LastThreadSource)
 	if isAux {
@@ -290,14 +263,7 @@ func (p *IngestPool) ingestTurnDone(ctx context.Context, obs BridgeWireObservati
 	if !isAux && !failed {
 		p.stateMgr.PersistResponseLineage(ctx, obs.AccountID, obs.ResponseID, p.buildResponseLineage(obs, rec, meta, metaThreadID, effectiveThreadID, turnID))
 	}
-	if !isAux && metaThreadID != "" && obs.AccountID > 0 {
-		if len(obs.ReasoningItems) > 0 {
-			p.stateMgr.MergeReasoningItems(ctx, obs.AccountID, metaThreadID, obs.ReasoningItems, nowMs)
-		}
-		if len(obs.RectifiedEncHashes) > 0 {
-			p.stateMgr.EvictReasoningEncHashes(ctx, obs.AccountID, metaThreadID, obs.RectifiedEncHashes)
-		}
-	}
+	p.recordTurnReasoning(ctx, obs, isAux, metaThreadID, nowMs)
 	if obs.Status == 0 && strings.TrimSpace(obs.ResponseID) == "" && obs.Usage == nil {
 		if hasMeta {
 			_ = p.syncThreadMetaObsCASWithInitial(ctx, obs.AccountID, metaThreadID, obs, true, rollbackFirst, metaKnown, rawMeta, nowMs)

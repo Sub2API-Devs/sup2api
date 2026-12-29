@@ -1,13 +1,11 @@
 package account
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"time"
-
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -26,6 +24,7 @@ const (
 type pendingSettingsPush struct {
 	hubBase  string
 	hubKey   string
+	raw      []byte // as submitted
 	settings *persona.Settings
 }
 
@@ -55,23 +54,9 @@ type HubSettingsRouteResponse struct {
 	Settings   *HubRemoteSettingsView `json:"settings,omitempty"`
 }
 
-// noWait makes RemoteSettingsCache.Get answer at once.
-var noWait = func() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	return ctx
-}()
-
 // StoreRemoteSettings caches an authoritative remote settings snapshot in memory.
 func (s *Service) StoreRemoteSettings(st *persona.Settings) {
-	cp := clonePersonaSettings(st)
-	s.remote.Store(cp)
-	s.lastRemote.Store(cp)
-}
-
-func (s *Service) resetRemoteSettings() {
-	s.remote.Reset()
-	s.lastRemote.Store(nil)
+	s.remote.Store(clonePersonaSettings(st))
 }
 
 // EffectiveRemoteSettings returns cached remote codex-hub settings merged with local connection
@@ -80,13 +65,9 @@ func (s *Service) resetRemoteSettings() {
 // again in the background.
 func (s *Service) EffectiveRemoteSettings() *persona.Settings {
 	local := s.settings()
-	known := s.lastRemote.Load()
-	if known == nil {
+	known, ok := s.remote.Peek()
+	if !ok {
 		return local
-	}
-	if fresh, ok, _ := s.remote.Get(noWait); ok {
-		s.lastRemote.Store(fresh)
-		known = fresh
 	}
 	cp := clonePersonaSettings(known)
 	cp.HubBaseURL = local.HubBaseURL
@@ -95,11 +76,8 @@ func (s *Service) EffectiveRemoteSettings() *persona.Settings {
 }
 
 func (s *Service) refreshRemoteSettingsIfStale(ctx context.Context) {
-	if _, _, ok := validHubAdminConfig(s.settings()); !ok || s.host() == nil {
-		return
-	}
-	if fresh, ok, _ := s.remote.Get(ctx); ok {
-		s.lastRemote.Store(fresh)
+	if _, _, ok := validHubAdminConfig(s.settings()); ok && s.host() != nil {
+		_, _, _ = s.remote.Get(ctx)
 	}
 }
 
@@ -109,9 +87,16 @@ func (s *Service) pullRemoteSettings(ctx context.Context) (*persona.Settings, er
 	if !ok {
 		return nil, errors.New("Codex Hub is not configured / 未配置 Codex Hub")
 	}
+	return s.readRemoteSettings(ctx, hubBase, hubKey)
+}
+
+func (s *Service) readRemoteSettings(ctx context.Context, hubBase, hubKey string) (*persona.Settings, error) {
 	pctx, cancel := context.WithTimeout(ctx, settingsPullTimeout)
 	defer cancel()
 	r, err := s.fetchHubJSON(pctx, http.MethodGet, hubBase+subhubclient.HubSettingsPath, hubKey, nil)
+	if subhubclient.IsUnsavedHostError(err) {
+		return nil, err
+	}
 	if !hubSucceeded(r, err) {
 		return nil, errors.New(describeHubFailure(r, err, hubKey))
 	}
@@ -123,11 +108,33 @@ func (s *Service) pullRemoteSettings(ctx context.Context) (*persona.Settings, er
 	return parseRemoteSettingsFromHubData(data), nil
 }
 
+// completeSettings is st, parsed from raw, with the fields raw leaves out as codex-hub has them.
+// Without this they would be sent as defaults and reset the hub's settings.
+func (s *Service) completeSettings(ctx context.Context, hubBase, hubKey string, raw []byte, st *persona.Settings) (*persona.Settings, error) {
+	if persona.HasAllRemoteOwnedSettingsKeys(raw) {
+		return st, nil
+	}
+	current, err := s.readRemoteSettings(ctx, hubBase, hubKey)
+	if err != nil {
+		return nil, err
+	}
+	return persona.MergeSettings(current, raw)
+}
+
+// pushSubmittedSettings sends the settings raw names to codex-hub and returns those now in force.
+func (s *Service) pushSubmittedSettings(ctx context.Context, hubBase, hubKey string, raw []byte, st *persona.Settings) (*persona.Settings, error) {
+	full, err := s.completeSettings(ctx, hubBase, hubKey, raw, st)
+	if err != nil {
+		return nil, err
+	}
+	return full, s.PushSettingsToHub(ctx, hubBase, hubKey, full)
+}
+
 // ValidateAndPushRemoteSettings pushes explicit remote-owned settings submitted through
 // ValidateSettings to codex-hub when Hub connection credentials are configured. When the submitted
 // hub_base_url is a brand-new host not yet saved in core's ui.settings.upstreamFields allowlist,
 // it stashes a one-shot pending push flushed by the immediately following Configure call.
-func (s *Service) ValidateAndPushRemoteSettings(ctx context.Context, st *persona.Settings) error {
+func (s *Service) ValidateAndPushRemoteSettings(ctx context.Context, raw []byte, st *persona.Settings) error {
 	if st == nil || s.host() == nil {
 		return nil
 	}
@@ -135,14 +142,9 @@ func (s *Service) ValidateAndPushRemoteSettings(ctx context.Context, st *persona
 	if !ok {
 		return nil
 	}
-	err := s.PushSettingsToHub(ctx, hubBase, hubKey, st)
-	if status.Code(err) == codes.Unimplemented {
-		s.pendingRemotePush.Store(nil)
-		s.StoreRemoteSettings(st)
-		return nil
-	}
+	full, err := s.pushSubmittedSettings(ctx, hubBase, hubKey, raw, st)
 	if subhubclient.IsUnsavedHostError(err) {
-		s.pendingRemotePush.Store(&pendingSettingsPush{hubBase: hubBase, hubKey: hubKey, settings: clonePersonaSettings(st)})
+		s.pendingRemotePush.Store(&pendingSettingsPush{hubBase: hubBase, hubKey: hubKey, raw: bytes.Clone(raw), settings: clonePersonaSettings(st)})
 		return nil
 	}
 	if err != nil {
@@ -150,7 +152,7 @@ func (s *Service) ValidateAndPushRemoteSettings(ctx context.Context, st *persona
 		return fieldcheck.Check(nil).Add("hub_base_url", "hub_sync_failed", msg).Err()
 	}
 	s.pendingRemotePush.Store(nil)
-	s.StoreRemoteSettings(st)
+	s.StoreRemoteSettings(full)
 	return nil
 }
 
@@ -179,6 +181,7 @@ func (s *Service) HandleGetHubSettings(ctx context.Context, req *pluginv1.HTTPRe
 }
 
 // HandlePutHubSettings validates and writes global runtime settings directly to PUT <hub>/api/v1/settings.
+// Settings the request leaves out keep their value.
 func (s *Service) HandlePutHubSettings(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	if req.GetCaller().GetUserId() <= 0 {
 		return pluginsdk.Unauthenticated(), nil
@@ -199,6 +202,9 @@ func (s *Service) HandlePutHubSettings(ctx context.Context, req *pluginv1.HTTPRe
 			return pluginsdk.FieldErrorResponse("invalid request / 请求参数不正确", fe), nil
 		}
 		return pluginsdk.BadRequest("", "invalid_settings", err.Error()), nil
+	}
+	if st, err = s.completeSettings(ctx, hubBase, hubKey, req.GetBody(), st); err != nil {
+		return upstreamError("upstream_error", err.Error()), nil
 	}
 	pctx, cancel := context.WithTimeout(ctx, settingsPushTimeout)
 	defer cancel()

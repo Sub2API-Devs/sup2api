@@ -18,7 +18,6 @@ import (
 )
 
 const (
-	lockReleaseTimeout        = 5 * time.Second
 	defaultShieldRefreshDelay = 3 * time.Second
 	serviceShutdownBudget     = 1500 * time.Millisecond
 	l1CacheTTL                = 5 * time.Second
@@ -34,37 +33,24 @@ type policyEntry struct {
 // ServiceConfig configures an account Service for Codex Hub OAuth/device/key routes,
 // quota parsing, rate-limit reset credits, and automation policies/shields.
 type ServiceConfig struct {
-	Host               func() pluginsdk.Host
 	Settings           func() *persona.Settings
 	Now                func() time.Time
-	Log                func() *slog.Logger
 	QuotaHeaders       []manifest.QuotaHeader // of the account usage windows
 	UsageRetryDelays   []time.Duration
 	ShieldRefreshDelay *time.Duration
 }
 
-// hubClient is what the plugin shares with those of the other hubs.
-type hubClient struct {
-	bindings     *subhubclient.BindingStore
-	syncer       *subhubclient.Syncer
-	authSessions *subhubclient.AuthSessionStore
-	gate         *subhubclient.ModelGate
-	issues       *subhubclient.AccountIssueStore
-	classifier   *subhubclient.Classifier
-	remote       *subhubclient.RemoteSettingsCache[*persona.Settings]
-}
-
 // Service handles Codex Hub authorization proxy routes, quota/reset-credit operations,
 // and per-account automation policies and shields.
 type Service struct {
-	hostFn             func() pluginsdk.Host
 	settingsFn         func() *persona.Settings
 	nowFn              func() time.Time
-	logFn              func() *slog.Logger
 	UsageRetryDelays   []time.Duration
 	shieldRefreshDelay time.Duration
 
-	hubClient
+	hub          *subhubclient.Client
+	auth         *subhubclient.AuthFlow
+	remote       *subhubclient.RemoteSettingsCache[*persona.Settings]
 	quotaHeaders []manifest.QuotaHeader
 
 	subs    atomic.Pointer[subhubclient.AccountCache[Subscription]]
@@ -75,7 +61,6 @@ type Service struct {
 	policies            map[int64]policyEntry
 	policiesSyncedUntil time.Time
 
-	lastRemote        atomic.Pointer[persona.Settings] // the last known, also while remote reads anew
 	pendingRemotePush atomic.Pointer[pendingSettingsPush]
 
 	obsMu           sync.RWMutex
@@ -93,7 +78,7 @@ type Service struct {
 	wg           sync.WaitGroup
 }
 
-// NewService creates a decoupled account route and host-interaction Service.
+// NewService creates a wired Service. It is of use once it has a host (SetHost).
 func NewService(cfg ServiceConfig) *Service {
 	delays := cfg.UsageRetryDelays
 	if delays == nil {
@@ -105,10 +90,8 @@ func NewService(cfg ServiceConfig) *Service {
 	}
 	bgCtx, bgCancel := context.WithCancel(context.Background())
 	s := &Service{
-		hostFn:                cfg.Host,
 		settingsFn:            cfg.Settings,
 		nowFn:                 cfg.Now,
-		logFn:                 cfg.Log,
 		quotaHeaders:          cfg.QuotaHeaders,
 		UsageRetryDelays:      delays,
 		shieldRefreshDelay:    shieldDelay,
@@ -126,27 +109,24 @@ func NewService(cfg ServiceConfig) *Service {
 
 // wireHubClient builds what is shared with the other hub plugins.
 func (s *Service) wireHubClient() {
-	s.bindings = subhubclient.NewBindingStore(s.host)
-	s.authSessions = subhubclient.NewAuthSessionStore(s.host)
-	s.gate = subhubclient.NewModelGate(s.host, "")
-	s.issues = subhubclient.NewAccountIssueStore(s.host, "")
-	s.syncer = &subhubclient.Syncer{
+	s.hub = subhubclient.NewClient(subhubclient.ClientConfig{
 		Identity:   persona.HubIdentity,
-		Host:       s.host,
-		Bindings:   s.bindings,
 		Connection: s.connection,
-		AfterEvent: s.afterAccountEvent,
-	}
-	s.classifier = &subhubclient.Classifier{
-		Identity:         persona.HubIdentity,
-		ModelGate:        s.gate,
-		Issues:           s.issues,
-		CustomClassifier: s.classifyCodexError,
-	}
+		KnownType:  KnownAccountType,
+		Now:        s.now,
+		AccountRef: func(acc *pluginv1.Account) subhubclient.AccountRef {
+			c, _ := ParseCredentials(acc.GetCredentialsJson())
+			return subhubclient.AccountRef{AccountAPIKey: c.AccountAPIKey, RemoteAccountID: c.RemoteAccountID}
+		},
+		CustomClassifier:  s.classifyCodexError,
+		CredentialReasons: []string{AuthRejectedReason, CredentialRejectedReason, AccountRefusedReason},
+		AfterEvent:        s.afterAccountEvent,
+	})
+	s.auth = &subhubclient.AuthFlow{Client: s.hub, ByID: true}
 	s.remote = subhubclient.NewRemoteSettingsCache(s.pullRemoteSettings)
 	s.subs.Store(s.newSubscriptionCache())
-	s.resets = subhubclient.NewAccountCache(subhubclient.AccountCacheConfig[ResetCount]{Host: s.host, Namespace: KVResetCountNamespace})
-	s.credits = subhubclient.NewAccountCache(subhubclient.AccountCacheConfig[CreditsSnapshot]{Host: s.host, Namespace: KVCreditsNamespace})
+	s.resets = subhubclient.NewAccountCache(subhubclient.AccountCacheConfig[ResetCount]{Host: s.hub.Host, Namespace: KVResetCountNamespace})
+	s.credits = subhubclient.NewAccountCache(subhubclient.AccountCacheConfig[CreditsSnapshot]{Host: s.hub.Host, Namespace: KVCreditsNamespace})
 }
 
 func (s *Service) goBackground(fn func(ctx context.Context)) bool {
@@ -204,11 +184,22 @@ func (s *Service) Shutdown(ctx context.Context) {
 	_ = s.WaitAsync(wctx)
 }
 
+// SetHost binds the host in Init.
+func (s *Service) SetHost(h pluginsdk.Host) { s.hub.SetHost(h) }
+
+// Host is the bound host, nil before Init.
+func (s *Service) Host() pluginsdk.Host { return s.host() }
+
+// CheckProxy ends the execution of an account whose proxy the hub refused.
+func (s *Service) CheckProxy(ctx context.Context, in *pluginv1.ExecuteRequest) error {
+	return s.hub.CheckProxy(ctx, in)
+}
+
 func (s *Service) host() pluginsdk.Host {
-	if s == nil || s.hostFn == nil {
+	if s == nil {
 		return nil
 	}
-	return s.hostFn()
+	return s.hub.Host()
 }
 
 func (s *Service) settings() *persona.Settings {
@@ -228,12 +219,10 @@ func (s *Service) now() time.Time {
 }
 
 func (s *Service) log() *slog.Logger {
-	if s != nil && s.logFn != nil {
-		if l := s.logFn(); l != nil {
-			return l
-		}
+	if s == nil {
+		return slog.New(slog.DiscardHandler)
 	}
-	return slog.New(slog.DiscardHandler)
+	return s.hub.Log()
 }
 
 func (s *Service) kv() (pluginsdk.KV, error) {
@@ -254,14 +243,6 @@ func (s *Service) deleteEntry(ctx context.Context, ns, id string) {
 	}
 }
 
-func (s *Service) releaseLock(ctx context.Context, l *pluginsdk.Lock) {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lockReleaseTimeout)
-	defer cancel()
-	if err := l.Release(rctx); err != nil {
-		s.log().Warn("codex: release a lock", "lock", l.Name(), "error", err.Error())
-	}
-}
-
 func decodeOptionalJSON(req *pluginv1.HTTPRequest, v any) error {
 	if len(bytes.TrimSpace(req.GetBody())) == 0 {
 		return nil
@@ -271,10 +252,6 @@ func decodeOptionalJSON(req *pluginv1.HTTPRequest, v any) error {
 
 func errInvalidJSON() *pluginv1.HTTPResponse {
 	return pluginsdk.BadRequest("body", "invalid_json", "the request body is not valid JSON / 请求体不是合法 JSON")
-}
-
-func errNoSession() *pluginv1.HTTPResponse {
-	return pluginsdk.BadRequest("session_id", "required", "session_id is required / 缺少 session_id")
 }
 
 func errNotReady() *pluginv1.HTTPResponse {

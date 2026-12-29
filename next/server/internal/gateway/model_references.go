@@ -110,7 +110,7 @@ func invalidModelReference(message string) *gwError {
 // referencePriceBody is the request as the referenced model's price reads
 // it: the reference's model and parameter overrides in place.
 func (c *call) referencePriceBody(ref modelReference) ([]byte, error) {
-	body := c.body
+	body := c.jsonBody()
 	var err error
 	if path := c.ep.Request.ModelPath; path != "" {
 		body, err = sjson.SetBytes(body, path, ref.model)

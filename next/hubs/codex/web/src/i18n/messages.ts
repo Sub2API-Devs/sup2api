@@ -13,8 +13,7 @@ const zh = {
     all: '全部套餐',
     expiryPendingVerify: '{date} (待续期核验)',
     expiryDaysLeft: '{date} (剩 {days} 天)',
-    expiryUntil: '至 {date}',
-    resetSoon: '即将重置'
+    expiryUntil: '至 {date}'
   },
   authType: {
     device: '设备码',
@@ -159,8 +158,6 @@ const zh = {
     devicePollingText: '正在自动轮询等待浏览器确认授权…（剩余有效期 {clock}）',
     deviceExpiredText: '验证码已过期，请点击上方「重新获取设备码」。',
     deviceSuccessToast: '设备码授权成功',
-    deviceFailedFallback: '设备码授权失败',
-    devicePollFailedFallback: '轮询设备码状态连续失败',
     importIntroPrefix: '支持直接粘贴本地 ',
     importIntroMid: '（或存量 JSON 凭证）一键识别，也可分别填入令牌换发 ',
     importIntroSuffix: ' 单号密钥。',
@@ -272,8 +269,7 @@ const en: typeof zh = {
     all: 'All Plans',
     expiryPendingVerify: '{date} (pending renewal check)',
     expiryDaysLeft: '{date} ({days}d left)',
-    expiryUntil: 'Until {date}',
-    resetSoon: 'Soon'
+    expiryUntil: 'Until {date}'
   },
   authType: {
     device: 'Device Code',
@@ -418,8 +414,6 @@ const en: typeof zh = {
     devicePollingText: 'Waiting for browser approval… (expires in {clock})',
     deviceExpiredText: 'Code expired. Click "Get New Device Code" above.',
     deviceSuccessToast: 'Device code authorization succeeded',
-    deviceFailedFallback: 'Device code authorization failed',
-    devicePollFailedFallback: 'Repeated failures while polling device code status',
     importIntroPrefix: 'Paste your local ',
     importIntroMid: ' (or existing JSON credentials) to auto-extract, or enter tokens manually to issue a ',
     importIntroSuffix: ' per-account key.',

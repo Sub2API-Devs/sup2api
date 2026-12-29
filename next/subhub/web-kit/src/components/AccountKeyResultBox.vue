@@ -2,7 +2,7 @@
 import { CircleCheckFilled, CopyDocument } from '@element-plus/icons-vue'
 import { computed } from 'vue'
 import { useHubKit } from '../kit'
-import { titleCase } from '../utils/format'
+import { titleCase, type TagType } from '../utils/format'
 
 const props = withDefaults(
   defineProps<{
@@ -12,7 +12,7 @@ const props = withDefaults(
     isReauth?: boolean
     /** The Hub's own label and tag colour of the plan. */
     planLabel?: string
-    planTag?: 'primary' | 'success' | 'warning' | 'danger' | 'info'
+    planTag?: TagType
   }>(),
   { title: '', account: null, planLabel: '', planTag: 'info' }
 )

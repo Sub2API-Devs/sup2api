@@ -15,7 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:visible', val: boolean): void
-  (e: 'saved', acc: GptAccount): void
+  (e: 'saved'): void
 }>()
 
 type ProxyEditMode = 'keep' | 'replace' | 'clear'
@@ -53,19 +53,42 @@ watch(
     if (!vis || !acc) return
     form.name = acc.name
     form.proxy_url = ''
-    form.originator = acc.originator || ''
-    form.user_agent = acc.user_agent || ''
-    form.auto_reset_mode = acc.auto_reset_mode || 'inherit'
-    form.auto_reset_threshold_dir = acc.auto_reset_threshold_dir || ''
-    form.auto_reset_days =
-      typeof acc.auto_reset_days === 'number' && Number.isFinite(acc.auto_reset_days)
-        ? acc.auto_reset_days
-        : null
-    form.auto_credits_mode = acc.auto_credits_mode || 'inherit'
+    form.originator = acc.originator
+    form.user_agent = acc.user_agent
+    form.auto_reset_mode = acc.auto_reset_mode
+    form.auto_reset_threshold_dir = acc.auto_reset_threshold_dir
+    form.auto_reset_days = acc.auto_reset_days
+    form.auto_credits_mode = acc.auto_credits_mode
     proxyMode.value = 'keep'
   },
   { immediate: true }
 )
+
+/** Only what was changed, so that saving never overwrites what another administrator did meanwhile. */
+function buildPayload(account: GptAccount): UpdateAccountPayload {
+  const payload: UpdateAccountPayload = {}
+  const name = form.name.trim()
+  if (name !== account.name) payload.name = name
+  if (proxyMode.value === 'replace') payload.proxy_url = form.proxy_url.trim()
+  if (proxyMode.value === 'clear') payload.proxy_url = ''
+  // Originator and User-Agent describe one client, so they are saved together.
+  const originator = form.originator.trim()
+  const userAgent = form.user_agent.trim()
+  if (originator !== account.originator || userAgent !== account.user_agent) {
+    Object.assign(payload, { originator, user_agent: userAgent })
+  }
+  if (form.auto_credits_mode !== account.auto_credits_mode) payload.auto_credits_mode = form.auto_credits_mode
+  if (form.auto_reset_mode !== account.auto_reset_mode) payload.auto_reset_mode = form.auto_reset_mode
+  if (form.auto_reset_mode !== 'off') {
+    // A cleared number field reports undefined; null follows the global value again.
+    const days = form.auto_reset_days ?? null
+    if (days !== account.auto_reset_days) payload.auto_reset_days = days
+    if (form.auto_reset_threshold_dir !== account.auto_reset_threshold_dir) {
+      payload.auto_reset_threshold_dir = form.auto_reset_threshold_dir
+    }
+  }
+  return payload
+}
 
 async function handleSave() {
   if (!props.account) return
@@ -74,31 +97,12 @@ async function handleSave() {
     return
   }
 
-  const payload: UpdateAccountPayload = {
-    name: form.name.trim(),
-    originator: form.originator.trim(),
-    user_agent: form.user_agent.trim(),
-    auto_reset_mode: form.auto_reset_mode,
-    auto_credits_mode: form.auto_credits_mode
-  }
-  if (form.auto_reset_mode !== 'off') {
-    payload.auto_reset_threshold_dir = form.auto_reset_threshold_dir
-    payload.auto_reset_days =
-      typeof form.auto_reset_days === 'number' && Number.isFinite(form.auto_reset_days)
-        ? form.auto_reset_days
-        : null
-  }
-  if (proxyMode.value === 'replace') {
-    payload.proxy_url = form.proxy_url.trim()
-  } else if (proxyMode.value === 'clear') {
-    payload.proxy_url = ''
-  }
-
+  const payload = buildPayload(props.account)
   saving.value = true
   try {
-    const updated = await updateAccount(props.account.id, payload)
+    if (Object.keys(payload).length > 0) await updateAccount(props.account.id, payload)
     ElMessage.success(t('accountEdit.savedToast'))
-    emit('saved', updated)
+    emit('saved')
     emit('update:visible', false)
   } catch {
     // Error message handled by client

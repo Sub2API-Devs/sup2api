@@ -1,64 +1,36 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Check, RefreshLeft } from '@element-plus/icons-vue'
+import { useHubSettings } from '@subhub/web-kit'
 import { DEFAULT_HUB_SETTINGS, fetchHubSettings, saveHubSettings } from '@/api/hub'
-import type { LoadedHubSettings } from '@/api/types'
 import BaseUrlSelect from '@/components/BaseUrlSelect.vue'
 import ClientIdentityFields from '@/components/ClientIdentityFields.vue'
-import { t, useCurrentUser } from '@/kit'
-import { baseUrlError, pickIdentity } from '@/utils/identity'
+import { t } from '@/kit'
+import { baseUrlError, emptyIdentity, pickIdentity } from '@/utils/identity'
 
-const { isViewer } = useCurrentUser()
-const loading = ref(false)
-const saving = ref(false)
-const loadFailed = ref(false)
-/** Null until the current settings are known: saving replaces every setting, so nothing is editable before. */
-const loaded = ref<LoadedHubSettings | null>(null)
-const form = ref({ ...DEFAULT_HUB_SETTINGS })
-
-const locked = computed(() => isViewer.value || !loaded.value || saving.value)
-const urlError = computed(() => baseUrlError(form.value.default_base_url, loaded.value?.settings.default_base_url))
-const identity = computed({
-  get: () => pickIdentity(form.value),
-  set: (value) => Object.assign(form.value, value)
+const { loading, loadFailed, saving, loaded, form, locked, reload, submit } = useHubSettings({
+  load: fetchHubSettings,
+  save: ({ settings }) => saveHubSettings(settings)
 })
 
-function show(settings: LoadedHubSettings) {
-  loaded.value = settings
-  form.value = { ...settings.settings }
-}
-
-async function load() {
-  loading.value = true
-  loadFailed.value = false
-  try {
-    show(await fetchHubSettings())
-  } catch {
-    loadFailed.value = true
-  } finally {
-    loading.value = false
+const urlError = computed(() =>
+  baseUrlError(form.value?.settings.default_base_url ?? '', loaded.value?.settings.default_base_url)
+)
+const identity = computed({
+  get: () => (form.value ? pickIdentity(form.value.settings) : emptyIdentity()),
+  set: (value) => {
+    if (form.value) Object.assign(form.value.settings, value)
   }
-}
-
-onMounted(load)
+})
 
 function handleRestoreDefaults() {
-  form.value = { ...DEFAULT_HUB_SETTINGS }
+  if (form.value) form.value.settings = { ...DEFAULT_HUB_SETTINGS }
   ElMessage.info(t('settings.restoredToast'))
 }
 
 async function handleSave() {
-  if (locked.value || urlError.value) return
-  saving.value = true
-  try {
-    show(await saveHubSettings(form.value))
-    ElMessage.success(t('settings.savedToast'))
-  } catch {
-    // Shown by apiRequest
-  } finally {
-    saving.value = false
-  }
+  if (!urlError.value && (await submit())) ElMessage.success(t('settings.savedToast'))
 }
 </script>
 
@@ -87,18 +59,18 @@ async function handleSave() {
     </div>
 
     <el-alert v-if="loadFailed" type="error" show-icon :closable="false" :title="t('settings.loadFailed')">
-      <el-button size="small" data-testid="btn-reload-settings" @click="load">{{ t('settings.reloadBtn') }}</el-button>
+      <el-button size="small" data-testid="btn-reload-settings" @click="reload">{{ t('settings.reloadBtn') }}</el-button>
     </el-alert>
 
-    <el-form v-if="loaded" label-position="top" :disabled="locked" class="cxh-settings-stack" @submit.prevent>
+    <el-form v-if="form" label-position="top" :disabled="locked" class="cxh-settings-stack" @submit.prevent>
       <el-card shadow="never" class="cxh-card">
         <template #header><b>{{ t('settings.identityTitle') }}</b></template>
         <p class="cxh-section-desc">{{ t('settings.identityDesc') }}</p>
         <el-form-item :label="t('identity.label')">
-          <ClientIdentityFields v-model="identity" inherit-from="default" :fallback="loaded.fallback" />
+          <ClientIdentityFields v-model="identity" inherit-from="default" :fallback="form.fallback" />
         </el-form-item>
         <el-form-item :label="t('settings.baseUrlLabel')" :error="urlError">
-          <BaseUrlSelect v-model="form.default_base_url" />
+          <BaseUrlSelect v-model="form.settings.default_base_url" />
         </el-form-item>
       </el-card>
 
@@ -106,7 +78,7 @@ async function handleSave() {
         <template #header><b>{{ t('settings.sessionTitle') }}</b></template>
         <el-form-item :label="t('settings.poolSizeLabel')">
           <el-input-number
-            v-model="form.session_pool_size"
+            v-model="form.settings.session_pool_size"
             :min="0"
             :max="64"
             :precision="0"
@@ -117,7 +89,7 @@ async function handleSave() {
         </el-form-item>
         <el-form-item :label="t('settings.ttlLabel')">
           <el-input-number
-            v-model="form.session_ttl_minutes"
+            v-model="form.settings.session_ttl_minutes"
             :min="5"
             :max="1440"
             :precision="0"
@@ -127,11 +99,11 @@ async function handleSave() {
           <div class="cxh-field-hint">{{ t('settings.ttlHint') }}</div>
         </el-form-item>
         <el-form-item :label="t('settings.refreshLabel')">
-          <el-switch v-model="form.proactive_refresh_enabled" :aria-label="t('settings.refreshLabel')" data-testid="proactive-refresh" />
+          <el-switch v-model="form.settings.proactive_refresh_enabled" :aria-label="t('settings.refreshLabel')" data-testid="proactive-refresh" />
           <div class="cxh-field-hint">{{ t('settings.refreshHint') }}</div>
         </el-form-item>
         <el-form-item :label="t('settings.compressionLabel')">
-          <el-switch v-model="form.request_compression_enabled" :aria-label="t('settings.compressionLabel')" data-testid="request-compression" />
+          <el-switch v-model="form.settings.request_compression_enabled" :aria-label="t('settings.compressionLabel')" data-testid="request-compression" />
           <div class="cxh-field-hint">{{ t('settings.compressionHint') }}</div>
         </el-form-item>
       </el-card>

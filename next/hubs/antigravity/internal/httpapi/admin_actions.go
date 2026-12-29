@@ -6,7 +6,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
 )
@@ -22,10 +21,7 @@ type adhocEgressCheckRequest struct {
 }
 
 func (s *Server) handleAdminTestAccount(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
@@ -34,7 +30,7 @@ func (s *Server) handleAdminTestAccount(c *gin.Context) {
 
 func (s *Server) runProbeForAccount(c *gin.Context, accountID int64) {
 	var req probeAccountRequest
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	ctx := c.Request.Context()
@@ -49,10 +45,7 @@ func (s *Server) runProbeForAccount(c *gin.Context, accountID int64) {
 }
 
 func (s *Server) handleRefreshAccountUsage(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
@@ -79,10 +72,7 @@ func (s *Server) handleRefreshAccountUsage(c *gin.Context) {
 }
 
 func (s *Server) handleCheckAccountEgress(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
@@ -109,11 +99,8 @@ func (s *Server) handleCheckAccountEgress(c *gin.Context) {
 }
 
 func (s *Server) handleAdhocEgressCheck(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req adhocEgressCheckRequest
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	rawProxy := strings.TrimSpace(req.ProxyURL)

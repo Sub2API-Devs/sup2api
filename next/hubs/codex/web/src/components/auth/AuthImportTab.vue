@@ -25,18 +25,13 @@ const tokens = reactive({
 
 function handleJsonPaste() {
   const parsed = parseAuthJsonInput(rawJson.value)
-  if (parsed) {
-    if (parsed.access_token) tokens.access_token = parsed.access_token
-    if (parsed.refresh_token) tokens.refresh_token = parsed.refresh_token
-    if (parsed.id_token) tokens.id_token = parsed.id_token
-    ElMessage.success(t('authDialog.importExtractedToast'))
-  }
+  if (!parsed) return
+  // The whole set is replaced, so tokens of two accounts never mix.
+  Object.assign(tokens, parsed)
+  ElMessage.success(t('authDialog.importExtractedToast'))
 }
 
 async function handleImport() {
-  if (rawJson.value.trim() && !tokens.access_token.trim()) {
-    handleJsonPaste()
-  }
   const at = tokens.access_token.trim()
   if (!at) {
     ElMessage.warning(t('authDialog.importRequiredWarn'))

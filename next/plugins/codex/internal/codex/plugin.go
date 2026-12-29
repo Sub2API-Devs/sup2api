@@ -3,7 +3,6 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"math"
 	"sync/atomic"
 	"time"
@@ -17,12 +16,10 @@ import (
 // Plugin implements the sub2api-next thin Codex Hub platform plugin adapter.
 type Plugin struct {
 	*pluginsdk.Router
-	host             pluginsdk.Host
 	settings         atomic.Pointer[persona.Settings]
 	acct             *acctpkg.Service
 	now              func() time.Time
 	fixedNowUnixNano atomic.Int64
-	log              *slog.Logger
 }
 
 // New constructs a Codex Hub adapter Plugin from manifestJSON.
@@ -34,16 +31,12 @@ func New(manifestJSON []byte) (*Plugin, error) {
 	p := &Plugin{
 		Router: pluginsdk.NewRouter(),
 		now:    time.Now,
-		log:    slog.New(slog.DiscardHandler),
 	}
 	p.fixedNowUnixNano.Store(math.MinInt64)
 	p.settings.Store(persona.DefaultSettings())
 	p.acct = acctpkg.NewService(acctpkg.ServiceConfig{
-		Host:     p.Host,
-		Settings: p.Settings,
-		Now:      p.currentTime,
-		Log:      func() *slog.Logger { return p.log },
-
+		Settings:     p.Settings,
+		Now:          p.currentTime,
 		QuotaHeaders: quota,
 	})
 	p.registerRoutes()
@@ -53,10 +46,7 @@ func New(manifestJSON []byte) (*Plugin, error) {
 // Init binds the host handle and pulls authoritative global settings and per-account
 // automation policies from codex-hub when already configured.
 func (p *Plugin) Init(ctx context.Context, h pluginsdk.Host) error {
-	p.host = h
-	if l := h.Logger(); l != nil {
-		p.log = l
-	}
+	p.acct.SetHost(h)
 	p.acct.OnSettingsConfigured(ctx, p.Settings())
 	p.acct.SyncAccountPolicies(ctx)
 	return nil
@@ -82,7 +72,7 @@ func (p *Plugin) ValidateSettings(ctx context.Context, cfg pluginsdk.Config) (js
 		return nil, err
 	}
 	if persona.HasRemoteOwnedSettingsKeys(cfg.JSON) {
-		if err := p.acct.ValidateAndPushRemoteSettings(ctx, s); err != nil {
+		if err := p.acct.ValidateAndPushRemoteSettings(ctx, cfg.JSON, s); err != nil {
 			return nil, err
 		}
 	}
@@ -109,7 +99,7 @@ func (p *Plugin) Shutdown(ctx context.Context) error {
 }
 
 // Host returns the bound pluginsdk.Host, or nil before Init.
-func (p *Plugin) Host() pluginsdk.Host { return p.host }
+func (p *Plugin) Host() pluginsdk.Host { return p.acct.Host() }
 
 // AccountService returns the underlying account route and quota service.
 func (p *Plugin) AccountService() *acctpkg.Service { return p.acct }

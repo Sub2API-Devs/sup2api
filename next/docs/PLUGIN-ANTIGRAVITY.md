@@ -155,7 +155,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 
 | 方式 | 做法 |
 |---|---|
-| Google OAuth | 生成链接，在浏览器登录，把跳转后的 `localhost` 地址粘贴回来 |
+| Google OAuth | 生成链接，在浏览器登录，把跳转后的 `localhost` 地址**完整**粘贴回来，必须带 `code` 和 `state`，只贴授权码会被拒绝 |
 | Refresh Token 导入 | 粘贴 `1//...` 或含 `refresh_token` 的 JSON |
 | 绑定单号密钥 | 填 Hub 上已有账号的 `agh_ak_...` |
 
@@ -171,7 +171,9 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 | 账号被封 | 365 天 | 申诉成功后，点同一个按钮 |
 | 授权失效、单号密钥被拒 | 30 天 | 重新授权同一账号立即恢复；换成别的凭证则保存后恢复 |
 | 额度用完 | 到重置时间 | 自动到期，或刷新用量后各窗口都低于 100% 时自动恢复 |
+| 代理被 Hub 拒绝 | 直到换成可用的代理 | 修正或更换账号的代理，Hub 接受后自动恢复 |
 
+- 流式回答中途才出现的封禁、验证或额度错误，也会立即停用账号，不等下一次请求。
 - 探活只解除“需要二次验证”和“账号被封”。它会绕过 Hub 的配额闸门，探活成功不说明额度已恢复。
 - 重新授权不解除额度停用，因为可能仍是同一个上游账号。
 - 家庭组保护期间，用量低于 100% 也不会自动恢复，否则下一个请求又会被停用。
@@ -202,7 +204,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 |---|---|---|
 | 带解除时间的停用（验证、封禁、授权失效、额度用完） | 执行 | 执行，但受策略的 `account_enabled` 和账号的 `auto_disable` 约束 |
 | 单模型额度用完（`ModelGate`） | 执行 | 执行 |
-| 短冷却（限流 15 秒、代理故障 60 秒、上游过载 10 秒） | 执行 | **不执行**，由策略的规则决定 |
+| 短冷却（限流 15 秒起、代理故障 1 分钟起，连续发生时延长；上游过载 10 秒） | 执行 | **不执行**，由策略的规则决定 |
 | 是否重试、换号 | 插件决定 | 策略决定 |
 
 因此启用策略时：
@@ -218,7 +220,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 | 所有请求 `503 local_bridge_unavailable` | `upstream_engine` 是 `acp` 而 `agy` 不能执行；看 `/healthz` 与 `ANTIGRAVITY_HUB_CLI_BIN` |
 | 设为 `auto`，流量却走 `utls` | `/healthz` 的 `effective_engine`，以及 `agy` 是否能执行 |
 | `502 proxy_error` | 账号代理不通、代理返回 HTML 403，或出口地区不受支持。不会停用账号 |
-| 配好的代理被拒绝 | 域名解析到内网地址。确实要用时设 `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY=true` |
+| 配好的代理被拒绝，账号显示“代理未同步” | 代理是内网地址，或域名解析到内网。确实要用时设 `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY=true` |
 | 打开 `block_*` 后账号不能用 | 账号详情里的出口体检结论与警告 |
 | 用量没满，却返回 `429 account_quota_exhausted` | 家庭组里有账号被封，或同组的周配额已用完；看账号详情的“家庭组关联情况” |
 | 流式回答中途报错后，账号仍在接收请求 | 核心目前不根据 200 之后的错误停用账号，下一次请求失败时才会 |

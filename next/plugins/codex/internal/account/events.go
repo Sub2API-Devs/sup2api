@@ -5,15 +5,20 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
+
+// OnEvents answers pluginsdk.EventHandler with how far ProcessRawEvents got.
+func (s *Service) OnEvents(ctx context.Context, events []*pluginv1.Event) (*pluginv1.OnEventsResponse, error) {
+	acked, err := s.ProcessRawEvents(ctx, events)
+	return s.hub.EventsAnswer(ctx, acked, err)
+}
 
 // ProcessRawEvents passes the core's account events on to codex-hub in order, stopping at the
 // first the hub could not take for now, and returns the id of the last one done. The automation
 // policies are read again once per batch.
 func (s *Service) ProcessRawEvents(ctx context.Context, events []*pluginv1.Event) (int64, error) {
-	acked, err := s.syncer.ProcessEvents(ctx, events)
+	acked, err := s.hub.Syncer.ProcessEvents(ctx, events)
 	needPolicySync, deleted := policyChanges(events, acked)
 	if !needPolicySync {
 		return acked, err
@@ -25,7 +30,7 @@ func (s *Service) ProcessRawEvents(ctx context.Context, events []*pluginv1.Event
 	s.SyncAccountPolicies(ctx)
 	// The core may still have listed an account that was just deleted.
 	for _, id := range deleted {
-		if err := s.bindings.Delete(ctx, id); err != nil {
+		if err := s.hub.Bindings.Delete(ctx, id); err != nil {
 			s.log().Warn("codex: delete hub_binding", "account_id", id, "error", err.Error())
 		}
 		s.evictDeletedAccountCaches(ctx, id)
@@ -71,36 +76,13 @@ func (s *Service) afterAccountEvent(ctx context.Context, e subhubclient.AccountE
 	}
 	creds, _ := ParseCredentials(acc.GetCredentialsJson())
 	s.StoreSubscription(ctx, e.AccountID, creds.Subscription())
-	if e.Type == subhubclient.EventAccountUpdated && acc.GetProperties().GetStatus() == "auto_disabled" {
-		s.liftCredentialBlocks(ctx, e.AccountID)
-	}
 }
 
-// liftCredentialBlocks puts an account back into use that was disabled for what its former
-// credentials ran into. Used-up quota stays: it may be the same upstream account.
-func (s *Service) liftCredentialBlocks(ctx context.Context, id int64) {
-	for _, prefix := range []string{
-		AuthRejectedReason, CredentialRejectedReason,
-		subhubclient.ReasonAccountBanned, subhubclient.ReasonVerificationRequired,
-	} {
-		_, err := pluginsdk.SetAccountAutomaticState(ctx, s.host(), &pluginv1.SetAccountAutomaticStateRequest{
-			AccountId: id,
-			State:     &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: prefix},
-		})
-		if err != nil {
-			s.log().Warn("codex: enable the account after new credentials", "account_id", id, "error", err.Error())
-			return
-		}
-	}
-}
-
-// evictCredentialCaches forgets what was known of the upstream account behind id.
+// evictCredentialCaches forgets the plugin's own caches of the upstream account behind id.
 func (s *Service) evictCredentialCaches(ctx context.Context, id int64) {
 	s.DeleteSubscription(ctx, id)
 	s.DeleteResetCount(ctx, id)
 	s.logCacheError(KVCreditsNamespace, id, s.credits.Delete(ctx, id))
-	s.logCacheError(subhubclient.KVModelCooldownNamespace, id, s.gate.ClearAccount(ctx, id))
-	s.logCacheError(subhubclient.KVAccountIssueNamespace, id, s.issues.DeleteIssue(ctx, id))
 	s.clearObservedWindows(id)
 }
 

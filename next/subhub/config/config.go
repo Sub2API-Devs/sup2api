@@ -72,6 +72,9 @@ type Config struct {
 	getenv   func(string) string
 }
 
+// Shared returns c. A Hub's own configuration embeds Config and so has this method too.
+func (c *Config) Shared() *Config { return c }
+
 // Identity returns the identity the configuration was loaded for.
 func (c *Config) Identity() hubcore.HubIdentity { return c.identity }
 

@@ -15,6 +15,7 @@ const (
 	ReasonAuthRejected         = "Upstream authorization expired or revoked / 上游授权已失效，请重新授权"
 	ReasonCredentialRejected   = "Upstream account credential rejected / 上游拒绝了账号凭证，请重新授权"
 	ReasonAccountQuota         = "Upstream account quota exhausted / 上游账号额度已用尽"
+	ReasonProxySyncRejected    = "Account proxy rejected by Hub / 账号代理被 Hub 拒绝"
 )
 
 const (
@@ -30,7 +31,7 @@ const (
 	// A Retry-After beyond these comes from a broken proxy or upstream: it
 	// must not keep a healthy account out for days.
 	maxRateLimitCooldown = time.Hour
-	maxProxyCooldown     = 10 * time.Minute
+	maxProxyCooldown     = 30 * time.Minute
 	maxServerCooldown    = 10 * time.Minute
 	// maxFallbackCooldown bounds the cooldown that stands in for a timed
 	// disable.
@@ -73,6 +74,10 @@ func (c *Classifier) judge(f *failure) verdict {
 	switch f.err.Code {
 	case CodeLocalCapacity, CodeLocalWSCapacity, CodeWebSocketDisabled:
 		return capacityVerdict()
+	case CodeProxySyncRejected:
+		v := credentialVerdict(f, ReasonProxySyncRejected, accountUnavailableMessage)
+		v.local = true
+		return v
 	}
 	switch f.status {
 	case http.StatusNotFound:
@@ -80,8 +85,8 @@ func (c *Classifier) judge(f *failure) verdict {
 			return credentialVerdict(f, ReasonCredentialRejected, accountUnavailableMessage)
 		}
 		return requestVerdict()
-	case http.StatusBadRequest, http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge,
-		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+	case http.StatusBadRequest, http.StatusMethodNotAllowed, http.StatusConflict, http.StatusGone,
+		http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
 		return requestVerdict()
 	case http.StatusUnauthorized:
 		return c.unauthorizedVerdict(f)
@@ -90,10 +95,13 @@ func (c *Classifier) judge(f *failure) verdict {
 	case http.StatusUpgradeRequired:
 		return capacityVerdict()
 	case http.StatusTooManyRequests:
-		return limitVerdict(f)
+		return c.limitVerdict(f)
 	}
 	if f.status == 0 || f.status >= 500 {
-		return serverVerdict(f)
+		return c.serverVerdict(f)
+	}
+	if f.err.Code == CodeInvalidRequest && f.status != http.StatusPaymentRequired && f.status != http.StatusRequestTimeout {
+		return requestVerdict()
 	}
 	return verdict{reason: "upstream refused the request / 上游拒绝了请求"}
 }
@@ -140,7 +148,7 @@ func forbiddenVerdict(f *failure) verdict {
 	return verdict{reason: "upstream refused the account, unknown reason / 上游拒绝了账号，原因未知"}
 }
 
-func limitVerdict(f *failure) verdict {
+func (c *Classifier) limitVerdict(f *failure) verdict {
 	switch f.err.Code {
 	case CodeAccountQuotaExhausted:
 		until := f.retryAfter(quotaDefault)
@@ -155,16 +163,20 @@ func limitVerdict(f *failure) verdict {
 		return verdict{reason: "model quota exhausted on this account / 账号的该模型额度已用尽",
 			local: true, modelUntil: f.retryAfter(modelQuotaDefault)}
 	}
-	return verdict{reason: "upstream rate limit / 上游限流", cooldown: f.retryAfterCapped(rateLimitCooldown, maxRateLimitCooldown)}
+	v := verdict{reason: "upstream rate limit / 上游限流", cooldown: f.retryAfterCapped(0, maxRateLimitCooldown)}
+	if !v.cooldown.After(f.now) {
+		v.cooldown = c.backoff.next(backoffKey{f.accountID(), backoffRateLimit}, rateLimitBackoff, time.Time{}, f.now)
+	}
+	return v
 }
 
-func serverVerdict(f *failure) verdict {
+func (c *Classifier) serverVerdict(f *failure) verdict {
 	v := verdict{reason: "upstream unavailable / 上游暂时不可用", cooldown: f.retryAfterCapped(serverCooldown, maxServerCooldown)}
 	switch f.err.Code {
 	case CodeProxyError:
 		v.reason, v.local = "account proxy failed / 账号代理故障", true
-		v.cooldown = f.retryAfterCapped(proxyCooldown, maxProxyCooldown)
-	case CodeLocalBridgeUnavailable, CodeUpstreamRefreshTransient:
+		v.cooldown = c.backoff.next(backoffKey{f.accountID(), backoffProxy}, proxyBackoff, f.retryAfterCapped(0, maxProxyCooldown), f.now)
+	case CodeLocalBridgeUnavailable, CodeUpstreamRefreshTransient, CodeAccountLoadFailed, CodeServiceUnavailable:
 		v.local, v.clientMessage = true, serviceUnavailableMessage
 	}
 	if f.status == 0 {

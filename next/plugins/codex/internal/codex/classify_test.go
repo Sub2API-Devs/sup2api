@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
@@ -176,8 +177,8 @@ func TestClassifyError(t *testing.T) {
 		{name: "403 edge page", status: 403, headers: map[string]string{"content-type": "text/html"}, body: `<!DOCTYPE html><title>Just a moment...</title>`,
 			action: fail, effect: none},
 		// Known 403s follow W-16 (docs/PLUGIN-CODEX.md §46, §53): workspace and
-		// strong-session 403s set ACCOUNT_EFFECT_DISABLE without timed cooldown or
-		// AutomaticState; other account-level 403s fail over with no account effect;
+		// strong-session 403s disable the account for 30 days without a timed
+		// cooldown; other account-level 403s fail over with no account effect;
 		// body-coded request-level 403s return to the client.
 		{name: "403 of an unknown code fails over", status: 403, body: `{"error":{"message":"forbidden"}}`,
 			action: fail, effect: none, reason: "upstream refused the account (403), unknown reason / 上游拒绝了账号，原因未知: forbidden"},
@@ -316,7 +317,7 @@ func TestClassifyError(t *testing.T) {
 			if r.GetQuota() != nil {
 				t.Fatalf("quota = %+v, want none (the core samples the headers)", r.GetQuota())
 			}
-			// Non-cooldown 403s never set a timed cooldown (W-16 uses ACCOUNT_EFFECT_DISABLE without cooldown or AutomaticState).
+			// Non-cooldown 403s never set a timed cooldown (W-16 disables the account instead).
 			if tc.status == 403 && !tc.disabled && r.GetCooldownUntilUnix() != 0 {
 				t.Fatalf("403 cooldown until %d, want none", r.GetCooldownUntilUnix())
 			}
@@ -325,6 +326,13 @@ func TestClassifyError(t *testing.T) {
 				if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE || st.GetDurationSeconds() != 30*24*3600 ||
 					st.GetReason() != r.GetReason() || !strings.HasPrefix(r.GetReason(), AutoLimitClearPrefix) {
 					t.Fatalf("automatic state = %+v, want 30 days, lifted by a usage query that works", st)
+				}
+				return
+			}
+			if r.GetAccountEffect() == dis {
+				if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE || st.GetDurationSeconds() != 30*24*3600 ||
+					!strings.HasPrefix(st.GetReason(), acctpkg.AccountRefusedReason) || !strings.HasSuffix(st.GetReason(), r.GetReason()) {
+					t.Fatalf("automatic state = %+v, want 30 days", st)
 				}
 				return
 			}
@@ -348,7 +356,7 @@ func TestClassifyError(t *testing.T) {
 }
 
 // TestClassifyErrorRelogin: a 403 asking for a stronger sign-in moves the
-// request to another account and permanently disables this account until an
+// request to another account and disables this account for 30 days or until an
 // administrator re-authorizes it (`W-16`), without setting a timed cooldown.
 func TestClassifyErrorRelogin(t *testing.T) {
 	p := newTestPlugin(defaultHubURL)
@@ -384,8 +392,8 @@ func TestClassifyErrorRelogin(t *testing.T) {
 				strings.HasPrefix(r.GetReason(), usageLimitReason) {
 				t.Fatalf("reason = %q", r.GetReason())
 			}
-			if st := r.GetAutomaticState(); st != nil {
-				t.Fatalf("automatic state = %+v, want none (W-16 sets ACCOUNT_EFFECT_DISABLE without AutomaticState)", st)
+			if st := r.GetAutomaticState(); st.GetDurationSeconds() != 30*24*3600 || !strings.HasPrefix(st.GetReason(), AutoLimitClearPrefix) {
+				t.Fatalf("automatic state = %+v, want 30 days, lifted by a usage query that works", st)
 			}
 			if r.GetClientErrorCode() != codeStrongSession || r.GetClientStatus() != 0 || r.GetClientMessage() != tc.message ||
 				r.GetClientErrorType() != "permission_error" || r.GetLocalFailure() {

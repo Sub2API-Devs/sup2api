@@ -25,8 +25,18 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
 )
 
-// A Hub put together from its environment, the way a real main does it.
-func TestHubAssembledFromTheEnvironment(t *testing.T) {
+type testHub struct {
+	st       *store.BaseStore
+	vk       *valkey.Client
+	mr       *miniredis.Miniredis
+	auth     *authz.Service
+	enforcer *authz.Enforcer
+	router   *gin.Engine
+}
+
+// openHub puts a Hub together from its environment, the way a real main does it.
+func openHub(t *testing.T) *testHub {
+	t.Helper()
 	mr := miniredis.RunT(t)
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
@@ -76,6 +86,12 @@ func TestHubAssembledFromTheEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return &testHub{st: st, vk: vk, mr: mr, auth: auth, enforcer: enforcer, router: router}
+}
+
+func TestHubAssembledFromTheEnvironment(t *testing.T) {
+	hub, ctx := openHub(t), context.Background()
+	st, vk, auth, router := hub.st, hub.vk, hub.auth, hub.router
 	router.GET("/healthz", httpapi.Healthz(st, vk, nil))
 	router.PUT("/api/v1/settings", auth.AuthMiddleware(), auth.RequirePermission(authz.ResourceSettings, authz.ActionWrite),
 		func(c *gin.Context) { httpapi.RespondData(c, http.StatusOK, true) })

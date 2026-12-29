@@ -49,4 +49,9 @@ createApp(HubApp).use(ElementPlus).use(kit).use(createHubRouter({ kit, accountsV
 Storage keys of a deployed console must stay as they are, or every administrator is signed out. All `--cxh-*` theme
 tokens and `cxh-` class names are the shared design tokens; the prefix has no meaning beyond that.
 
-Checks: `npm ci && npm run typecheck && npm test`. `src/i18n/bilingual.ts` has a copy in `../plugin-ui`.
+Shared page logic: `createAccountsList` (list, filters, submitted search), `useHubSettings` (settings form that cannot be
+edited before it is loaded or while it is saved), `useDevicePolling`, `useProbeRun` (model tests) and `runPool`; components
+`StatCards`, `QuotaBar` (`mode="used"` or `"remaining"`) and `ExternalLink`, the only way to open an address a Hub reported.
+
+Checks: `npm ci && npm run typecheck && npm test`. `bilingual.ts`, `externalUrl.ts` and `agentId.ts` have copies in
+`../plugin-ui`; `src/copies.spec.ts` keeps them the same.

@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -154,8 +157,8 @@ func TestWSRegistryLimitsAndRevokes(t *testing.T) {
 	if down.code.Load() != int64(websocket.StatusPolicyViolation) || up.code.Load() != int64(websocket.StatusNormalClosure) || !up.forced.Load() {
 		t.Fatalf("close codes = %d/%d, forced = %v", down.code.Load(), up.code.Load(), up.forced.Load())
 	}
-	if r.CountByAccount(7) != 1 {
-		t.Fatalf("count = %d, want 1", r.CountByAccount(7))
+	if countSessions(r, 7) != 1 {
+		t.Fatalf("count = %d, want 1", countSessions(r, 7))
 	}
 
 	// Revoked while still dialing upstream: the late connection is closed.
@@ -169,7 +172,7 @@ func TestWSRegistryLimitsAndRevokes(t *testing.T) {
 	}
 	other.Release()
 	other.Release()
-	if r.CountByAccount(8) != 0 {
+	if countSessions(r, 8) != 0 {
 		t.Fatal("a released slot is still counted")
 	}
 }
@@ -192,7 +195,7 @@ func TestWSSessionReservedAfterShutdownIsRevoked(t *testing.T) {
 		cancel()
 		h.Release()
 	}
-	if n := r.CountByAccount(7); n != 0 {
+	if n := countSessions(r, 7); n != 0 {
 		t.Errorf("%d sessions left in the registry", n)
 	}
 }
@@ -212,7 +215,6 @@ func TestRunServerStopsEverythingInOrder(t *testing.T) {
 	vk := valkey.New(redis.NewClient(&redis.Options{Addr: mr.Addr()}), valkey.Options{DefaultPrefix: "h:", LeaseKey: "lease"})
 	proc := NewProcess()
 	defer proc.Stop()
-	lost := errors.New("lease lost")
 	lease, err := vk.StartSingletonLeaseGuard(context.Background(), "me", time.Minute, nil, proc.Fence)
 	if err != nil {
 		t.Fatal(err)
@@ -270,9 +272,9 @@ func TestRunServerStopsEverythingInOrder(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the server never answered")
 	}
-	proc.Fence(lost)
-	if err := <-done; !errors.Is(err, lost) {
-		t.Fatalf("RunServer = %v, want the fencing reason", err)
+	proc.stop() // what a signal does
+	if err := <-done; err != nil {
+		t.Fatalf("RunServer = %v after a signal", err)
 	}
 	if got := <-answer; got != "ok" {
 		t.Fatalf("the running request was cut off: %q", got)
@@ -308,4 +310,66 @@ func TestRunServerReportsAListenerFailureAndACleanStop(t *testing.T) {
 	if closed != 2 {
 		t.Fatalf("closers ran %d times, want 2", closed)
 	}
+}
+
+// A fenced instance must not go on using the accounts: another one may have started.
+func TestFencedServerBreaksOffRunningCalls(t *testing.T) {
+	proc := NewProcess()
+	defer proc.Stop()
+	lost := errors.New("lease lost to instance b")
+	started, ended := make(chan struct{}), make(chan struct{})
+	addr, done := freeAddr(t), make(chan error, 1)
+	var logged bytes.Buffer
+	var budget time.Duration
+	go func() {
+		done <- RunServer(proc, RunOptions{
+			ServiceName: "acme-hub", Addr: addr, Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+			Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				close(started)
+				<-r.Context().Done()
+				close(ended)
+			}),
+			Closers: []Closer{{Name: "store", Close: func(ctx context.Context) error {
+				deadline, _ := ctx.Deadline()
+				budget = time.Until(deadline)
+				return nil
+			}}},
+		})
+	}()
+	go func() {
+		for range 100 {
+			if resp, err := http.Get("http://" + addr); err == nil {
+				_ = resp.Body.Close()
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never answered")
+	}
+	begin := time.Now()
+	proc.Fence(lost)
+	if err := <-done; !errors.Is(err, lost) {
+		t.Fatalf("RunServer = %v, want the fencing reason", err)
+	}
+	if took := time.Since(begin); took > drainTimeout/2 {
+		t.Errorf("the fenced server took %s to stop", took)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("the running call went on")
+	}
+	if budget < closeTimeout/2 || !strings.Contains(logged.String(), lost.Error()) {
+		t.Errorf("closers had %s; log:\n%s", budget, logged.String())
+	}
+}
+
+func countSessions(r *WSRegistry, accountID int64) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.countLocked(accountID)
 }

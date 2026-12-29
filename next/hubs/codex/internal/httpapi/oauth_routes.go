@@ -42,22 +42,18 @@ type devicePollRequest struct {
 	SessionID string `json:"session_id"`
 }
 
-func (s *Server) registerOAuthRoutes(api *gin.RouterGroup) {
-	oauthGrp := api.Group("/oauth")
-	oauthGrp.Use(s.authSvc.RequirePermission(authz.ResourceOAuth, authz.ActionWrite))
-
-	oauthGrp.POST("/codex/start", s.handleOAuthCodexStart)
-	oauthGrp.POST("/codex/exchange", s.handleOAuthCodexExchange)
-	oauthGrp.POST("/device/start", s.handleOAuthDeviceStart)
-	oauthGrp.POST("/device/poll", s.handleOAuthDevicePoll)
+func (s *Server) registerOAuthRoutes(api *hubhttp.API) {
+	for path, handler := range map[string]gin.HandlerFunc{
+		"/codex/start": s.handleOAuthCodexStart, "/codex/exchange": s.handleOAuthCodexExchange,
+		"/device/start": s.handleOAuthDeviceStart, "/device/poll": s.handleOAuthDevicePoll,
+	} {
+		api.Allow(http.MethodPost, "/oauth"+path, authz.ResourceOAuth, authz.ActionWrite, handler)
+	}
 }
 
 func (s *Server) handleOAuthCodexStart(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req oauthCommonFields
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	ctx := c.Request.Context()
@@ -80,10 +76,8 @@ func (s *Server) handleOAuthCodexStart(c *gin.Context) {
 
 func (s *Server) handleOAuthCodexExchange(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req oauthExchangeRequest
-	if !bindRequiredJSON(c, &req) {
+	if !hubhttp.BindRequiredJSON(c, &req) {
 		return
 	}
 	ctx := c.Request.Context()
@@ -137,11 +131,8 @@ func (s *Server) handleOAuthCodexExchange(c *gin.Context) {
 }
 
 func (s *Server) handleOAuthDeviceStart(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req oauthCommonFields
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	ctx := c.Request.Context()
@@ -164,10 +155,8 @@ func (s *Server) handleOAuthDeviceStart(c *gin.Context) {
 
 func (s *Server) handleOAuthDevicePoll(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req devicePollRequest
-	if !bindRequiredJSON(c, &req) {
+	if !hubhttp.BindRequiredJSON(c, &req) {
 		return
 	}
 	ctx := c.Request.Context()

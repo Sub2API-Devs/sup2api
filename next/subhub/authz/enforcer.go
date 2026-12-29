@@ -14,8 +14,6 @@ import (
 )
 
 const (
-	SubjectRoleAdmin  = "role:admin"
-	SubjectRoleViewer = "role:viewer"
 	SubjectAdminKey   = "key_type:admin"
 	SubjectAccountKey = "key_type:account"
 

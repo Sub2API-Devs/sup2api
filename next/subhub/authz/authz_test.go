@@ -289,7 +289,7 @@ func TestAdminKeyAccountKeyRevocationAndCrossAccountIsolation(t *testing.T) {
 
 	// Revoking ak1 + invalidating Valkey cache must immediately return 401 with code="invalid_api_key" (never overwritten to "unauthorized").
 	ks.revoke(ak1Raw)
-	if err := vk.InvalidateAPIKey(ctx, ak1Hash); err != nil {
+	if err := vk.InvalidateAPIKeysWithError(ctx, ak1Hash); err != nil {
 		t.Fatal(err)
 	}
 	wRevoked := performReq(r, http.MethodPost, "/v1/responses", "Authorization", "Bearer "+ak1Raw)

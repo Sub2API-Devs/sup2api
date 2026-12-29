@@ -99,13 +99,8 @@ func writeOAuthTokenDoc(tokPath, accessToken, refreshToken, email string, expire
 	return writeJSONAtomic(tokPath, doc)
 }
 
-// ReadRotatedRefreshToken reads .gemini/antigravity-cli/antigravity-oauth-token without modifying disk state
-// and returns a non-empty token only when the subprocess rotated it away from baselineRT.
-func ReadRotatedRefreshToken(homeDir, baselineRT string) string {
-	rot, _ := readOAuthTokenState(homeDir, baselineRT)
-	return rot
-}
-
+// readOAuthTokenState reads .gemini/antigravity-cli/antigravity-oauth-token without modifying disk state. rotatedRefresh
+// is set only when the subprocess rotated the token away from baselineRT.
 func readOAuthTokenState(homeDir, baselineRT string) (rotatedRefresh, email string) {
 	if strings.TrimSpace(homeDir) == "" {
 		return "", ""

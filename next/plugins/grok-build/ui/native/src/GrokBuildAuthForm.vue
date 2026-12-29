@@ -3,12 +3,10 @@
 // hub already has. The form submits the hub's key and id, and of the
 // parameters the hub keeps only those that were edited.
 import { computed, reactive, ref, watch } from 'vue'
-import { nativeAccountFormProps, SAlert, SBadge, SButton, SDescItem, SDescriptions, SSegmented } from '@sub2api/ui'
+import { nativeAccountFormProps, SAlert, SBadge, SButton, SDescItem, SDescriptions } from '@sub2api/ui'
+import { HubAccountIssue } from '@subhub/plugin-ui'
 import GrokAccountParams from './GrokAccountParams.vue'
-import GrokDeviceFlow from './GrokDeviceFlow.vue'
-import GrokKeyFlow from './GrokKeyFlow.vue'
-import GrokOAuthFlow from './GrokOAuthFlow.vue'
-import GrokSsoFlow from './GrokSsoFlow.vue'
+import GrokAuthPanel from './GrokAuthPanel.vue'
 import {
   changedParams,
   hasAccountKey,
@@ -22,8 +20,10 @@ import {
   type ParamField,
 } from './flow'
 import {
+  accountIssues,
   errorMessage,
   fetchRemoteAccount,
+  hubUi,
   importLegacyAccount,
   localizeMessage,
   useGrokBuildHost,
@@ -36,7 +36,8 @@ import {
 const props = defineProps(nativeAccountFormProps)
 const emit = defineEmits<{ (e: 'update:modelValue', value: Record<string, unknown>): void }>()
 
-const { t } = useGrokBuildHost()
+const host = useGrokBuildHost()
+const t = host.t
 
 const type = computed(() => props.accountType?.type ?? '')
 const editing = computed(() => props.mode === 'edit')
@@ -46,7 +47,8 @@ const original = ref<Record<string, unknown>>({})
 /** The account authorized or bound in this form, not saved yet. */
 const fresh = ref<AuthorizedAccount | null>(null)
 const reauthOpen = ref(false)
-const method = ref<'hub' | 'key'>('hub')
+// Another account drops the panel with what was typed in it and the answers it waits for.
+const panelKey = ref(0)
 const needAuth = ref(false)
 
 const legacy = computed(() => editing.value && isLegacyAccount(original.value) && !fresh.value)
@@ -95,8 +97,9 @@ function open() {
   original.value = { ...props.modelValue }
   fresh.value = null
   reauthOpen.value = false
-  method.value = 'hub'
+  panelKey.value++
   needAuth.value = false
+  importing.value = false
   importFailure.value = null
   remote.value = null
   remoteState.value = 'none'
@@ -122,7 +125,7 @@ async function onImport() {
   } catch (e) {
     if (mine === session) importFailure.value = e
   } finally {
-    importing.value = false
+    if (mine === session) importing.value = false
   }
 }
 
@@ -184,10 +187,6 @@ const shown = computed(() => {
 })
 
 const serverErrors = computed(() => unclaimedServerErrors(props.errors))
-const methods = computed(() => [
-  { value: 'hub', label: t('auth.methodHub') },
-  { value: 'key', label: t('auth.methodKey') },
-])
 
 function validate(): boolean {
   needAuth.value = !bound.value && !legacy.value
@@ -206,6 +205,14 @@ defineExpose({ validate })
         <li v-for="[field, message] in serverErrors" :key="field">{{ localizeMessage(message) }}</li>
       </ul>
     </SAlert>
+
+    <HubAccountIssue
+      v-if="editing && !fresh"
+      :ui="hubUi"
+      :issues="accountIssues"
+      :account-id="account?.id"
+      :allowed="host.can('grok_build:view')"
+    />
 
     <SAlert v-if="legacy" tone="warning" :title="t('auth.legacyTitle')" data-testid="grok-build-legacy">
       {{ t('auth.legacyHint') }}
@@ -245,18 +252,18 @@ defineExpose({ validate })
       </SDescriptions>
     </div>
 
-    <div v-if="showFlow" class="grok-build-panel" data-testid="grok-build-flow">
-      <div>
-        <SSegmented v-model="method" size="sm" :options="methods" :aria-label="t('auth.method')" data-testid="grok-build-method" />
-      </div>
-      <GrokKeyFlow v-if="method === 'key'" @authorized="onAuthorized" />
-      <GrokOAuthFlow v-else-if="type === 'grok_oauth'" :proxy-ticket="proxyTicket" :auth="authPayload" @authorized="onAuthorized" />
-      <GrokDeviceFlow v-else-if="type === 'grok_device'" :proxy-ticket="proxyTicket" :auth="authPayload" @authorized="onAuthorized" />
-      <GrokSsoFlow v-else-if="type === 'grok_sso'" :proxy-ticket="proxyTicket" :auth="authPayload" @authorized="onAuthorized" />
-    </div>
+    <GrokAuthPanel
+      v-if="showFlow"
+      :key="panelKey"
+      :type="type"
+      :account-id="account?.id"
+      :auth="authPayload"
+      :proxy-ticket="proxyTicket"
+      @authorized="onAuthorized"
+    />
 
     <SAlert v-if="remoteState === 'failed' && !fresh" tone="warning" dense :title="t('auth.remoteFailed')" data-testid="grok-build-remote-warning">
-      <span class="grok-build-break">{{ errorMessage(remoteFailure, t('settings.remoteUnknown')) }}</span>
+      <span class="grok-build-break">{{ errorMessage(remoteFailure, t('settings.remoteUnknownReason')) }}</span>
     </SAlert>
     <GrokAccountParams :params="params" :errors="errors" :disabled="paramsLocked" @change="onParam" />
   </div>

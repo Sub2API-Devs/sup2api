@@ -4,8 +4,8 @@ import { ref } from 'vue'
 import type { PluginHost } from '@sub2api/host'
 import AntigravityIssueBadge from './AntigravityIssueBadge.vue'
 import AntigravityPlanBadge from './AntigravityPlanBadge.vue'
-import { egressAlertOf, issueCache, setCachedAccountIssue, subscriptionCache } from './caches'
-import { setHost } from './host'
+import { egressAlertOf, subscriptionCache } from './caches'
+import { accountIssues, setHost } from './host'
 
 const locale = ref('zh')
 let postSpy: ReturnType<typeof vi.fn>
@@ -33,14 +33,14 @@ function setupHost(perms: string[] = ['plugin.antigravity:antigravity:view', 'pl
 
 beforeEach(() => {
   locale.value = 'zh'
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  accountIssues.clear()
   setupHost()
 })
 
 afterEach(() => {
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  accountIssues.clear()
   setHost(null)
 })
 
@@ -156,7 +156,7 @@ describe('AntigravityIssueBadge', () => {
     expect(wHealthy.find('[data-testid="antigravity-issue-badge"]').exists()).toBe(false)
 
     // Clearing cached issue immediately removes the badge
-    setCachedAccountIssue(10, null)
+    accountIssues.set(10, null)
     await wVerifyDisabled.vm.$nextTick()
     expect(wVerifyDisabled.find('[data-testid="antigravity-issue-badge"]').exists()).toBe(false)
 
@@ -168,7 +168,7 @@ describe('AntigravityIssueBadge', () => {
 
   it('offers the recovery to antigravity:manage only', async () => {
     const badge = async (perms: string[]) => {
-      issueCache.invalidate()
+      accountIssues.clear()
       setupHost(perms)
       postSpy.mockResolvedValue({ accounts: { '20': { code: 'verification_required' } } })
       const w = mount(AntigravityIssueBadge, { props: { account: { id: 20, status: 'auto_disabled' } } })

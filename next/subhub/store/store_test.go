@@ -199,7 +199,7 @@ func TestAccountKeysLifecycle(t *testing.T) {
 	})
 	ctx := context.Background()
 	id, first := createAccount(t, st, "alpha")
-	otherID, other := createAccount(t, st, "beta")
+	_, other := createAccount(t, st, "beta")
 	if !strings.HasPrefix(first, "cxh_ak_") || first == other {
 		t.Fatalf("account keys = %q, %q", first, other)
 	}
@@ -209,12 +209,6 @@ func TestAccountKeysLifecycle(t *testing.T) {
 	resolved, err := st.ResolveAPIKey(ctx, first)
 	if err != nil || resolved.AccountID != id || resolved.Kind != crypto.KeyKindAccount {
 		t.Fatalf("ResolveAPIKey = %+v, %v", resolved, err)
-	}
-	if ok, err := st.IsActiveAccountKey(ctx, id, resolved.ID); err != nil || !ok {
-		t.Fatalf("IsActiveAccountKey = %v, %v", ok, err)
-	}
-	if ok, _ := st.IsActiveAccountKey(ctx, otherID, resolved.ID); ok {
-		t.Fatal("the key counts as another account's")
 	}
 	at := time.Now().UTC().Truncate(time.Second)
 	if err := st.TouchAPIKey(ctx, resolved.ID, at); err != nil {

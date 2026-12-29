@@ -1,20 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Check, RefreshLeft } from '@element-plus/icons-vue'
+import { useHubSettings } from '@subhub/web-kit'
 import { fetchHubSettings, saveHubSettings } from '@/api/hub'
-import type { HubSettings } from '@/api/types'
 import SettingRow from '@/components/SettingRow.vue'
-import { t, useCurrentUser } from '@/kit'
+import { t } from '@/kit'
 
-const { isViewer } = useCurrentUser()
-const loading = ref(false)
-const loadFailed = ref(false)
-const saving = ref(false)
-/** Null until the Hub's settings are known: saving replaces all of them, so there is nothing to edit before. */
-const form = ref<HubSettings | null>(null)
-
-const locked = computed(() => isViewer.value || loading.value || saving.value || !form.value)
+const { loading, loadFailed, saving, form, locked, reload, submit } = useHubSettings({
+  load: fetchHubSettings,
+  save: saveHubSettings
+})
 
 /** 0 turns these off; other values have limits. */
 function rangeError(value: number, field: string, min: number, max: number): string {
@@ -27,37 +23,10 @@ const recycleError = computed(() =>
   form.value ? rangeError(form.value.session_recycle_turns, t('settings.recycleTurns'), 20, 100000) : ''
 )
 
-async function load() {
-  loading.value = true
-  loadFailed.value = false
-  try {
-    form.value = await fetchHubSettings()
-  } catch {
-    form.value = null
-    loadFailed.value = true
-  } finally {
-    loading.value = false
-  }
-}
-
-onMounted(load)
-
 async function handleSave() {
-  if (!form.value) return
   const problem = idleError.value || recycleError.value
-  if (problem) {
-    ElMessage.warning(problem)
-    return
-  }
-  saving.value = true
-  try {
-    form.value = await saveHubSettings(form.value)
-    ElMessage.success(t('settings.savedToast'))
-  } catch {
-    // Handled by apiRequest; the edits stay for another try.
-  } finally {
-    saving.value = false
-  }
+  if (problem) ElMessage.warning(problem)
+  else if (await submit()) ElMessage.success(t('settings.savedToast'))
 }
 </script>
 
@@ -69,7 +38,7 @@ async function handleSave() {
         <p class="cxh-page-subtitle">{{ t('settings.subtitle') }}</p>
       </div>
       <div>
-        <el-button :icon="RefreshLeft" :disabled="locked" data-testid="btn-discard" @click="load">{{ t('settings.discard') }}</el-button>
+        <el-button :icon="RefreshLeft" :disabled="locked" data-testid="btn-discard" @click="reload">{{ t('settings.discard') }}</el-button>
         <el-button type="primary" :icon="Check" :loading="saving" :disabled="locked" data-testid="btn-save" @click="handleSave">
           {{ t('settings.save') }}
         </el-button>
@@ -77,7 +46,7 @@ async function handleSave() {
     </div>
 
     <el-alert v-if="loadFailed" type="error" show-icon :closable="false" :title="t('settings.loadFailed')">
-      <el-button size="small" data-testid="btn-retry" @click="load">{{ t('settings.retry') }}</el-button>
+      <el-button size="small" data-testid="btn-retry" @click="reload">{{ t('settings.retry') }}</el-button>
     </el-alert>
 
     <el-form v-if="form" :disabled="locked" class="agh-sections" @submit.prevent>

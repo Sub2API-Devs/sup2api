@@ -77,6 +77,7 @@ type mockOpenAIUpstream struct {
 	usageOverride     atomic.Pointer[http.HandlerFunc]
 	imagesOverride    atomic.Pointer[http.HandlerFunc]
 	deviceOverride    atomic.Pointer[http.HandlerFunc]
+	resetOverride     atomic.Pointer[http.HandlerFunc] // list and use of reset credits
 	usagePlanOverride atomic.Value
 }
 
@@ -459,6 +460,10 @@ func (m *mockOpenAIUpstream) handleWhamUsage(w http.ResponseWriter, r *http.Requ
 }
 
 func (m *mockOpenAIUpstream) handleResetCreditsList(w http.ResponseWriter, r *http.Request) {
+	if h := m.resetOverride.Load(); h != nil {
+		(*h)(w, r)
+		return
+	}
 	m.recordRequest(r, nil)
 	if m.checkBearer401(w, r) {
 		return
@@ -474,6 +479,10 @@ func (m *mockOpenAIUpstream) handleResetCreditsList(w http.ResponseWriter, r *ht
 }
 
 func (m *mockOpenAIUpstream) handleResetCreditsConsume(w http.ResponseWriter, r *http.Request) {
+	if h := m.resetOverride.Load(); h != nil {
+		(*h)(w, r)
+		return
+	}
 	body, _ := readUpstreamBody(r)
 	m.recordRequest(r, body)
 	if m.checkBearer401(w, r) {

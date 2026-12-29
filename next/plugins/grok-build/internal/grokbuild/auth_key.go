@@ -3,7 +3,6 @@ package grokbuild
 import (
 	"cmp"
 	"context"
-	"net/http"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -28,13 +27,13 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 	if token == "" {
 		return pluginsdk.BadRequest("sso_token", "required", "sso_token is required / 请填写 Grok Web SSO Cookie"), nil
 	}
-	c, bad := p.newAuthCall(ctx, req, in.authOptions, false)
+	c, bad := p.beginAuth(ctx, req, in.authOptions, subhubclient.AuthSession{})
 	if bad != nil {
 		return bad, nil
 	}
-	c.secrets = append(c.secrets, token)
-	c.payload["sso_token"] = token
-	data, bad := p.post(ctx, c, hubSSOConvertPath)
+	c.Secrets = append(c.Secrets, token)
+	c.Payload["sso_token"] = token
+	data, bad := postAuth(ctx, c, hubSSOConvertPath)
 	if bad != nil {
 		return bad, nil
 	}
@@ -47,32 +46,12 @@ func (p *Plugin) handleSSOConvert(ctx context.Context, req *pluginv1.HTTPRequest
 
 // POST /auth/key/verify
 func (p *Plugin) handleKeyVerify(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	var in struct {
-		AccountAPIKey string `json:"account_api_key"`
-	}
-	if bad := decodeBody(req, &in); bad != nil {
-		return bad, nil
-	}
-	key := subhubclient.CleanSecret(in.AccountAPIKey)
-	if key == "" {
-		return pluginsdk.BadRequest(keyField, "required", "enter the full gkh_ak_... key / 请填写完整的 gkh_ak_... 单号密钥"), nil
-	}
-	if code, msg := checkKey(key, HubIdentity.AdminKeyPrefix); msg != "" {
-		return pluginsdk.BadRequest(keyField, code, "account_api_key "+msg), nil
-	}
-	base := p.saved().HubBaseURL
-	if base == "" {
-		return notConfigured(), nil
-	}
-	self, err := subhubclient.VerifyAccountSelf(ctx, p.host(), base, key)
-	if err != nil {
-		code, msg := describeSelfError(err)
-		return pluginsdk.ErrorResponse(http.StatusBadRequest, code, msg), nil
-	}
-	return pluginsdk.DataResponse(authorizedAccount{
-		Credentials: boundAccount{AccountAPIKey: key, RemoteAccountID: self.RemoteAccountID},
-		Account:     viewAccount(gjson.ParseBytes(self.Data), self.RemoteAccountID),
-	}), nil
+	return p.hub.HandleKeyVerify(ctx, req, subhubclient.HubAccountSelfPath, func(self subhubclient.AccountSelf, key string) any {
+		return authorizedAccount{
+			Credentials: boundAccount{AccountAPIKey: key, RemoteAccountID: self.RemoteAccountID},
+			Account:     viewAccount(gjson.ParseBytes(self.Data), self.RemoteAccountID),
+		}
+	})
 }
 
 // accountView is an account of the hub as the console shows it, without its

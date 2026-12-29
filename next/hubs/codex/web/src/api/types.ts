@@ -1,3 +1,5 @@
+import type { DevicePollAnswer } from '@subhub/web-kit'
+
 export type AutoMode = 'inherit' | 'on' | 'off'
 export type ThresholdDir = 'gte' | 'lte'
 export type AccountStatus = 'active' | 'rate_limited' | 'auth_expired' | 'error' | string
@@ -52,21 +54,6 @@ export interface GptAccount {
   updated_at: string
 }
 
-export interface AccountsQuery {
-  page: number
-  page_size: number
-  search?: string
-  status?: string
-  plan_type?: string
-}
-
-export interface AccountsPage {
-  items: GptAccount[]
-  total: number
-  page: number
-  page_size: number
-}
-
 export interface AuthCommonFields {
   name?: string
   proxy_url?: string
@@ -92,22 +79,11 @@ export interface AuthCompleteResult {
   account_api_key: string
 }
 
-export interface DeviceStartResponse {
-  session_id: string
-  verification_url: string
-  user_code: string
-  interval: number
-  expires_in: number
-}
-
 export interface DevicePollPayload extends AuthCommonFields {
   session_id: string
 }
 
-export interface DevicePollResponse {
-  status: 'pending' | 'done' | 'expired' | 'error'
-  interval?: number
-  message?: string
+export interface DevicePollResponse extends DevicePollAnswer {
   account?: GptAccount | null
   account_api_key?: string
 }

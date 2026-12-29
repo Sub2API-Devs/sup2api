@@ -1731,16 +1731,24 @@ Rust 二进制动态链接构建机的 glibc。要在 Debian Bookworm（glibc 2.
   - `POST /api/v1/accounts/:id/test` 仍返回 HTTP 200，结果为 `ok: false`、`status_code: 502`、`error_code: "proxy_error"`，HTTP、WebSocket 和生图三种测试相同；
   - 账号状态不变，不会改成 `auth_expired`。JSON 格式的 403 照旧原样返回。
 
+- **断流**：上游没有发完就断开流式回答时，补一个 `event: error`（`upstream_bad_gateway`）并中断连接。
+- **部分设置**：`PUT /api/v1/settings` 只改提交的字段，其余保持原值。
+- **出站地址规则**：`net_policy.rs` 移到两个传输桥共用的 `next/subhub/rust-net-policy`，规则不变。
+- **`kvstore`** 仍在本模块（`internal/kvstore`），不属于共用底座。
+
 ### 76.2 插件 `codex` 0.9.8
 
 - **共用客户端**：连接、账号绑定、事件同步、授权会话、连接测试、缓存和签名改用 `next/subhub-client`；界面的双语文案与列表缓存改用 `next/subhub/plugin-ui`。请求同时带 v1、v2 签名，用户、API Key 和探针请求头由插件写定，客户端和运营方的请求头覆盖改不了它们。远端设置的缓存由 15 秒改为 5 秒。
 - **错误裁决**：先由 `classifyCodexError` 处理 OpenAI 自己的错误（WebSocket 会话错误、模型不存在、用量窗口用满、Credits、自动重置护盾等），其余标准错误交给共用的 `Classifier`（对照表见 CONTRACTS §179.3）：
   - 授权被拒、账号密钥无效、封禁、待验证会真正自动禁用账号，并带解除时间；
   - 单个模型的额度用尽只停用这个账号的这个模型，其他模型继续使用；
-  - 代理故障冷却 60 秒，不计为账号的失败；`Retry-After` 更长时最多冷却 10 分钟，5xx 相同，普通限流最多 1 小时。
+  - 代理故障冷却 1 分钟，连续发生时逐次延长到 30 分钟，不计为账号的失败；5xx 最多冷却 10 分钟，普通限流最多 1 小时；
+  - 流式回答中途的错误事件（`error`、`response.failed`）同样会停用或冷却账号；错误体或错误帧被截断时，仍能识别已完整出现的错误码和重置时间。
 - **自动恢复**：禁用原因以 `Codex ` 开头的（授权失效、密钥被拒、额度用尽），`codex-hub` 重新查到正常用量后恢复；封禁和待验证不会因查到用量而恢复。换了新凭证后，因旧凭证被禁用的账号自动恢复，额度用尽的除外。
 - **唯一保留的专用信号**：`codex-hub` 正在执行自动重置时，429 仍带 `X-Codex-Hub-Rate-Limit-Shield: auto_reset_inflight`（流内为 `codex_hub_rate_limit_shield`），插件据此只冷却 15 秒并刷新用量。这是第 65 节的既有行为，不属于共用契约，新的 Hub 不使用。
-- 封禁与验证链接已保存在 `account_issue`，账号界面还没有展示它们。
+- **待处理事项徽标**：封禁、待验证和代理被拒由 `POST /issue/summary`（`codex:view`）提供，账号列表用 `CodexIssueBadge` 显示，附验证或申诉链接。
+- **代理被拒**：`codex-hub` 不接受账号的代理时，账号停止转发，换成可用的代理后自动恢复（CONTRACTS §179.4）。
+- **只改部分设置**：调用设置接口只提交部分字段时，其余字段保持原值，不再变回默认值；旧版 `codex-hub` 由插件先读取现值再补全。
 
 ### 76.3 升级与回退
 
@@ -1748,6 +1756,6 @@ Rust 二进制动态链接构建机的 glibc。要在 Debian Bookworm（glibc 2.
 
 ### 76.4 测试
 
-- `next/hubs/codex`：`compat_golden_test.go`（存量兼容）、`internal/httpapi/proxy_html403_test.go`（HTML 403 的全部入口）。
-- 核心：`TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E` 从 `next/hubs/codex` 编译真实的 `codex-hub`，与两个核心节点联测；`TestCodexEndToEndHubAdapter` 检查内置插件版本为 0.9.8。
+- `next/hubs/codex`：`compat_golden_test.go`（存量兼容）、`internal/httpapi/proxy_html403_test.go`（HTML 403 的全部入口）、`broken_stream_test.go`（断流）、`settings_partial_test.go`（部分设置）。
+- 核心：`TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E` 从 `next/hubs/codex` 编译真实的 `codex-hub`，与两个核心节点联测；`TestCodexEndToEndHubAdapter` 检查内置插件版本为 0.9.8；`TestCodexRealHubFaultsTwoNodeE2E` 测代理被拒、断流和线上请求头。`CODEX_E2E_EMBEDDED_HUB_BIN` 指向 `-tags embedcli` 构建的 `codex-hub` 时，改用内嵌的真实 `sub2api-codex-cli`。
 - CI 用 `.github/next-ci/next-check-hubs.sh` 检查全部 `next/hubs/*`，`internal/store`、`internal/httpapi` 不允许 SKIP。

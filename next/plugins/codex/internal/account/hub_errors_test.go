@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -89,7 +90,7 @@ func TestStandardHubErrors(t *testing.T) {
 				!strings.HasPrefix(st.GetReason(), tc.reason) || st != nil && st.GetReason() != resp.GetReason() {
 				t.Errorf("automatic state = %v", st)
 			}
-			issue, _, err := h.svc.issues.GetIssue(context.Background(), 42)
+			issue, _, err := h.svc.hub.Issues.GetIssue(context.Background(), 42)
 			if err != nil || issue != tc.issue {
 				t.Errorf("issue = %+v, %v, want %+v", issue, err, tc.issue)
 			}
@@ -148,7 +149,8 @@ func TestModelQuotaBlocksOneModel(t *testing.T) {
 	if got := check(h.svc); !slices.Equal(got, want) {
 		t.Errorf("blocked = %v, want %v", got, want)
 	}
-	other := NewService(ServiceConfig{Host: h.svc.host, Now: h.svc.now})
+	other := NewService(ServiceConfig{Now: h.svc.now})
+	other.SetHost(h.svc.host())
 	if got := check(other); !slices.Equal(got, want) {
 		t.Errorf("blocked on another node = %v, want %v", got, want)
 	}
@@ -199,8 +201,8 @@ func TestNewCredentialsEnableTheAccount(t *testing.T) {
 		}}
 		inner := h.svc.host()
 		rec := &stateRecorder{HostServiceClient: inner.Client()}
-		h.svc.hostFn = func() pluginsdk.Host { return stateRecorderHost{Host: inner, client: rec} }
-		if err := h.svc.issues.SaveIssue(ctx, 42, subhubclient.AccountIssue{Code: subhubclient.CodeAccountBanned}); err != nil {
+		h.svc.SetHost(stateRecorderHost{Host: inner, client: rec})
+		if err := h.svc.hub.Issues.SaveIssue(ctx, 42, subhubclient.AccountIssue{Code: subhubclient.CodeAccountBanned}); err != nil {
 			t.Fatal(err)
 		}
 		h.handleEvents(AccountEvent{Type: EventAccountUpdated, AccountID: 42, ChangedFields: []string{tc.changed}})
@@ -209,7 +211,7 @@ func TestNewCredentialsEnableTheAccount(t *testing.T) {
 		}) {
 			t.Errorf("%+v: lifted %q", tc, rec.prefixes)
 		}
-		if _, kept, _ := h.svc.issues.GetIssue(ctx, 42); kept != (tc.changed == "name") {
+		if _, kept, _ := h.svc.hub.Issues.GetIssue(ctx, 42); kept != (tc.changed == "name") {
 			t.Errorf("%+v: issue kept = %v", tc, kept)
 		}
 	}
@@ -222,5 +224,36 @@ func TestStandardErrorInTheHeader(t *testing.T) {
 		map[string]string{"X-Error-Json": "eyJlcnJvciI6eyJjb2RlIjoiYWNjb3VudF9iYW5uZWQifX0="}, `{"message":"forbidden"}`))
 	if err != nil || resp.GetAutomaticState().GetDurationSeconds() != int64(365*day/time.Second) {
 		t.Fatalf("verdict = %v, %v, want a ban", resp, err)
+	}
+}
+
+// An error frame is judged alike whether the stream was passed on (0) or read by the core to convert (500) or collect (502) it.
+func TestErrorFramesReadByTheCore(t *testing.T) {
+	for _, body := range []string{
+		`{"error":{"type":"usage_limit_reached","message":"m","resets_in_seconds":60}}`,
+		`{"error":{"code":"spend_limit_reached","message":"m"}}`,
+		`{"error":{"code":"previous_response_not_found","message":"m"}}`,
+		`{"error":{"code":"daybreak_red_strong_session_required","message":"m"}}`,
+		`{"error":{"code":"account_banned","message":"m"}}`,
+		`{"error":{"code":"upstream_auth_rejected","message":"m"}}`,
+	} {
+		judge := func(status int32) *pluginv1.ClassifyErrorResponse {
+			h := startAccountHarness(t)
+			resp, err := h.svc.ClassifyError(t.Context(), hubFailureRequest(status, nil, body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.CooldownUntilUnix = min(resp.CooldownUntilUnix, 1) // each harness has a clock of its own
+			if st := resp.GetAutomaticState(); st.GetUntilUnix() > 0 {
+				st.Release = &pluginv1.AccountAutomaticState_UntilUnix{UntilUnix: 1}
+			}
+			return resp
+		}
+		want := judge(0)
+		for _, status := range []int32{500, 502} {
+			if got := judge(status); !proto.Equal(got, want) {
+				t.Errorf("%s with %d\ngot  %v\nwant %v", body, status, got, want)
+			}
+		}
 	}
 }

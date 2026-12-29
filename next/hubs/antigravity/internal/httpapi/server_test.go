@@ -304,8 +304,7 @@ func setupTestHubWithOptions(t *testing.T, agyBin string, opts hubOptions) *test
 		Transport:       trPool,
 		ACP:             acpPool,
 		Accounts:        countingBackend,
-		OAuthSessions:   vk,
-		SessionSealer:   st.OAuthSessions(),
+		OAuthFlows:      valkey.NewSealedFlowStore(vk, st.OAuthSessions()),
 		Endpoints:       engine.Endpoints{OAuthAuthorizeURL: up.srv.URL + "/auth", OAuthTokenURL: up.srv.URL + "/token", OAuthUserInfoURL: up.srv.URL + "/userinfo", UpstreamBaseURL: up.srv.URL},
 		CLIBin:          agyBin,
 		StateDir:        stateDir,
@@ -329,7 +328,6 @@ func setupTestHubWithOptions(t *testing.T, agyBin string, opts hubOptions) *test
 		Engine:            eng,
 		AccountBackend:    baseBackend,
 		AllowPrivateProxy: true,
-		SkipSettingsSync:  true,
 	})
 	if err != nil {
 		t.Fatalf("httpapi.NewServer: %v", err)

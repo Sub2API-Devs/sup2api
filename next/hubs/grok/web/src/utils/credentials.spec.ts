@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseCredentialsJson, validateCallbackUrl } from './credentials'
+import { parseCredentialsJson } from './credentials'
 
 const SCOPE = 'https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828'
 const parse = (value: unknown) => parseCredentialsJson(JSON.stringify(value))
@@ -31,20 +31,5 @@ describe('parseCredentialsJson', () => {
 
   it.each(['', '{', '[]', 'null', '"x"', '{}', '{"a":{"b":1}}'])('returns null for %s', (text) => {
     expect(parseCredentialsJson(text)).toBeNull()
-  })
-})
-
-describe('validateCallbackUrl', () => {
-  it.each([
-    ['', 'empty'],
-    ['http://127.0.0.1:56121/callback?code=c&state=s', 'ok'],
-    [' "http://127.0.0.1:56121/callback?code=c&amp;state=s" ', 'ok'],
-    ['code=c&state=s', 'ok'],
-    ['http://127.0.0.1:56121/callback#code=c', 'ok'],
-    ['http://127.0.0.1:56121/callback?error=access_denied', 'denied'],
-    ['http://127.0.0.1:56121/callback', 'no_code'],
-    ['http://127.0.0.1:56121/callback?code=%zz', 'invalid']
-  ])('%s is %s', (url, expected) => {
-    expect(validateCallbackUrl(url)).toBe(expected)
   })
 })

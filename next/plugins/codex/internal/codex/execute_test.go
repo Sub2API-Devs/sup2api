@@ -135,12 +135,12 @@ func TestExecuteHTTPAndModelOverride(t *testing.T) {
 	}
 
 	// Single-hub plugin setting bare IP:Port hub_base_url normalizes to http://...
-	pBare := newTestPlugin("51.81.184.226:18900")
+	pBare := newTestPlugin("198.51.100.10:18900")
 	hBare := startPlugin(t, pBare)
 	inCustom := proto.Clone(in).(*pluginv1.ExecuteRequest)
 	inCustom.Account = account(TypeDevice, `{"account_api_key":"cxh_ak_custom_node"}`)
 	rCustom := relayed(t, hBare, inCustom)
-	if rCustom.GetUrl() != "http://51.81.184.226:18900/v1/responses" ||
+	if rCustom.GetUrl() != "http://198.51.100.10:18900/v1/responses" ||
 		rCustom.GetHeaders()["authorization"] != "Bearer cxh_ak_custom_node" {
 		t.Fatalf("plugin settings hub_base_url bare IP:Port normalization failed: url=%s headers=%v", rCustom.GetUrl(), rCustom.GetHeaders())
 	}

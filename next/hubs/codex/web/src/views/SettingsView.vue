@@ -1,64 +1,31 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Check, RefreshLeft } from '@element-plus/icons-vue'
+import { useHubSettings } from '@subhub/web-kit'
 import { DEFAULT_HUB_SETTINGS, fetchHubSettings, saveHubSettings } from '@/api/hub'
-import { t, useCurrentUser } from '@/kit'
-import type { HubSettings } from '@/api/types'
+import { t } from '@/kit'
 import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
 import ClientIdentityFields from '@/components/ClientIdentityFields.vue'
 
-const { isViewer } = useCurrentUser()
-const loading = ref(false)
-const loaded = ref(false)
-const loadFailed = ref(false)
-const saving = ref(false)
-const form = ref<HubSettings>({ ...DEFAULT_HUB_SETTINGS })
-
-// Saving replaces every setting, so nothing is editable until the current ones are known.
-const locked = computed(() => isViewer.value || !loaded.value)
-
-const autoResetRuleSummary = computed(() => {
-  const key =
-    form.value.auto_reset_threshold_dir === 'lte' ? 'settings.rulePreviewLte' : 'settings.rulePreviewGte'
-  return t(key, { days: form.value.auto_reset_days })
+const { loading, loadFailed, saving, form, locked, reload, submit } = useHubSettings({
+  load: fetchHubSettings,
+  save: saveHubSettings
 })
 
-async function loadSettings() {
-  loading.value = true
-  loadFailed.value = false
-  try {
-    form.value = await fetchHubSettings()
-    loaded.value = true
-  } catch {
-    loadFailed.value = true
-  } finally {
-    loading.value = false
-  }
-}
-
-onMounted(() => {
-  void loadSettings()
+const autoResetRuleSummary = computed(() => {
+  if (!form.value) return ''
+  const { auto_reset_threshold_dir: dir, auto_reset_days: days } = form.value
+  return t(dir === 'lte' ? 'settings.rulePreviewLte' : 'settings.rulePreviewGte', { days })
 })
 
 function handleRestoreDefaults() {
-  form.value = {
-    ...form.value,
-    ...DEFAULT_HUB_SETTINGS
-  }
+  form.value = { ...form.value, ...DEFAULT_HUB_SETTINGS }
   ElMessage.info(t('settings.restoredToast'))
 }
 
 async function handleSave() {
-  saving.value = true
-  try {
-    form.value = await saveHubSettings(form.value)
-    ElMessage.success(t('settings.savedToast'))
-  } catch {
-    // Handled by apiRequest
-  } finally {
-    saving.value = false
-  }
+  if (await submit()) ElMessage.success(t('settings.savedToast'))
 }
 </script>
 
@@ -80,12 +47,12 @@ async function handleSave() {
     </div>
 
     <el-alert v-if="loadFailed" type="error" show-icon :closable="false" :title="t('settings.loadFailed')">
-      <el-button size="small" data-testid="btn-reload-settings" @click="loadSettings">
+      <el-button size="small" data-testid="btn-reload-settings" @click="reload">
         {{ t('settings.retryBtn') }}
       </el-button>
     </el-alert>
 
-    <el-form v-if="loaded" :disabled="locked" class="cxh-settings-stack">
+    <el-form v-if="form" :disabled="locked" class="cxh-settings-stack">
       <el-card shadow="never" class="cxh-card">
         <template #header>
           <div class="cxh-sec-title">{{ t('settings.sec1Title', { version: CODEX_OFFICIAL_VERSION }) }}</div>

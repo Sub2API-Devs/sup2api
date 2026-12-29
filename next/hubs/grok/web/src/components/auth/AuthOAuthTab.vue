@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, Link, TopRight } from '@element-plus/icons-vue'
+import { CopyDocument, Link } from '@element-plus/icons-vue'
+import { ExternalLink, validateCallbackUrl, type CallbackValidation } from '@subhub/web-kit'
 import { exchangeOAuth, startOAuth } from '@/api/hub'
 import type { AuthCommonFields, AuthCompleteResult, OAuthStartResponse } from '@/api/types'
 import { copyToClipboard, type MessageKey, t } from '@/kit'
-import { validateCallbackUrl, type CallbackValidation } from '@/utils/credentials'
-import { isHttpsUrl, openExternal } from '@/utils/format'
 
 const props = defineProps<{
   commonFields: AuthCommonFields
@@ -92,7 +91,7 @@ async function handleExchange() {
       <div class="cxh-step">{{ t('authDialog.oauthStep1') }}</div>
       <div class="cxh-url-row">
         <el-input :model-value="session.authorize_url" readonly class="cxh-mono" data-testid="oauth-url" />
-        <el-button type="primary" plain :icon="TopRight" :disabled="!isHttpsUrl(session.authorize_url)" data-testid="oauth-open" @click="openExternal(session.authorize_url)">{{ t('common.open') }}</el-button>
+        <ExternalLink :url="session.authorize_url" :label="t('common.open')" size="default" data-testid="oauth-open" />
         <el-button :icon="CopyDocument" @click="copyToClipboard(session.authorize_url, t('authDialog.oauthLinkLabel'))">
           {{ t('common.copy') }}
         </el-button>

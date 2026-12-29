@@ -64,24 +64,17 @@ func (b *StoreAccountBackend) SaveRefreshedTokens(ctx context.Context, accountID
 	if !next.ExpiresAt.IsZero() {
 		tok.ExpiresAt = next.ExpiresAt.Unix()
 	}
-	return engineError(b.st.SaveRefreshedTokens(ctx, accountID, usedRefreshToken, tok))
+	return b.st.SaveRefreshedTokens(ctx, accountID, usedRefreshToken, tok)
 }
 
 // MarkRefreshRejected sets auth_expired after the upstream refused usedRefreshToken.
 func (b *StoreAccountBackend) MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error {
-	return engineError(b.st.MarkRefreshRejected(ctx, accountID, usedRefreshToken, reason))
+	return b.st.MarkRefreshRejected(ctx, accountID, usedRefreshToken, reason)
 }
 
 // SaveRotatedRefreshToken stores a refresh token agy rotated from baselineRefreshToken, and an email it discovered.
 func (b *StoreAccountBackend) SaveRotatedRefreshToken(ctx context.Context, accountID int64, baselineRefreshToken, newRefreshToken, discoveredEmail string) error {
-	return engineError(b.st.SaveRotatedRefreshTokenCAS(ctx, accountID, baselineRefreshToken, newRefreshToken, discoveredEmail))
-}
-
-func engineError(err error) error {
-	if errors.Is(err, store.ErrCredentialsChanged) {
-		return engine.ErrCredentialsChanged
-	}
-	return err
+	return b.st.SaveRotatedRefreshTokenCAS(ctx, accountID, baselineRefreshToken, newRefreshToken, discoveredEmail)
 }
 
 // GetAccountRecord loads decrypted runtime state and active API key ID for accountID.
@@ -264,16 +257,4 @@ func toStoreProfilePatch(p *engine.DiscoveredProfile) *store.AccountProfilePatch
 		out.ProjectID = &pr
 	}
 	return out
-}
-
-// SyncSettingsFromStore loads persisted HubSettings from PostgreSQL and applies them to eng.
-func SyncSettingsFromStore(ctx context.Context, st *store.Store, eng *engine.Engine) error {
-	if st == nil || eng == nil {
-		return nil
-	}
-	raw, err := st.GetHubSettings(ctx)
-	if err != nil {
-		return err
-	}
-	return eng.LoadPersistedSettings(raw)
 }

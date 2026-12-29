@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
@@ -57,7 +60,14 @@ func TestClassifierVerdicts(t *testing.T) {
 		"401 key":         {401, errorBody(CodeInvalidAPIKey, "bad gkh_ak_1"), nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 30 * day, message: accountUnavailableMessage}},
 		"401 unknown":     {401, ``, nil, want{action: failover, cooldown: 5 * time.Minute}},
 		"409 rejected":    {409, errorBody(CodeUpstreamAuthRejected, "expired"), nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 30 * day, message: "expired"}},
-		"409 other":       {409, ``, nil, want{action: failover}},
+		"409 alias":       {409, errorBody("auth_rejected", "expired"), nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 30 * day, message: "expired"}},
+		"409 other":       {409, ``, nil, want{action: toClient, clientStatus: 409}},
+		"410":             {410, errorBody("gone", "file expired"), nil, want{action: toClient, clientStatus: 410, message: "file expired"}},
+		"416 invalid":     {416, errorBody(CodeInvalidRequest, "range"), nil, want{action: toClient, clientStatus: 416, message: "range"}},
+		"416":             {416, ``, nil, want{action: failover}},
+		"402 invalid":     {402, errorBody(CodeInvalidRequest, "pay"), nil, want{action: failover, message: "pay"}},
+		"408 invalid":     {408, errorBody(CodeInvalidRequest, "slow"), nil, want{action: failover, message: "slow"}},
+		"403 invalid":     {403, errorBody(CodeInvalidRequest, "x"), nil, want{action: failover, message: "x"}},
 		"403 banned":      {403, errorBody(CodeAccountBanned, "tos"), nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 365 * day, message: accountUnavailableMessage}},
 		"403 verify":      {403, errorBody(CodeVerificationRequired, "verify"), nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 30 * day, message: accountUnavailableMessage}},
 		"403 no key":      {403, errorBody(CodeAccountKeyRequired, "x"), nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 30 * day, message: accountUnavailableMessage}},
@@ -77,7 +87,7 @@ func TestClassifierVerdicts(t *testing.T) {
 
 		"429 rate too long":    {429, errorBody(CodeRateLimited, "slow"), retry("31536000"), want{action: failover, cooldown: time.Hour, message: "slow"}},
 		"429 unknown too long": {429, ``, retry("31536000"), want{action: failover, cooldown: time.Hour}},
-		"502 proxy too long":   {502, errorBody(CodeProxyError, "proxy"), retry("31536000"), want{action: failover, cooldown: 10 * time.Minute, local: true, message: "proxy"}},
+		"502 proxy too long":   {502, errorBody(CodeProxyError, "proxy"), retry("31536000"), want{action: failover, cooldown: 30 * time.Minute, local: true, message: "proxy"}},
 		"503 too long":         {503, errorBody(CodeUpstreamUnavailable, "down"), retry("31536000"), want{action: failover, cooldown: 10 * time.Minute, message: "down"}},
 		"503 body too long":    {503, `{"error":{"code":"upstream_unavailable","resets_in_seconds":31536000}}`, nil, want{action: failover, cooldown: 10 * time.Minute}},
 
@@ -87,12 +97,16 @@ func TestClassifierVerdicts(t *testing.T) {
 		"503":              {503, errorBody(CodeUpstreamUnavailable, "down"), retry("20"), want{action: failover, cooldown: 20 * time.Second, message: "down"}},
 		"503 bridge":       {503, errorBody(CodeLocalBridgeUnavailable, "socket"), nil, want{action: failover, cooldown: 10 * time.Second, local: true, message: serviceUnavailableMessage}},
 		"503 refresh":      {503, errorBody(CodeUpstreamRefreshTransient, "x"), nil, want{action: failover, cooldown: 10 * time.Second, local: true, message: serviceUnavailableMessage}},
+		"503 load":         {503, errorBody(CodeAccountLoadFailed, "db"), nil, want{action: failover, cooldown: 10 * time.Second, local: true, message: serviceUnavailableMessage}},
+		"503 service":      {503, errorBody(CodeServiceUnavailable, "db"), nil, want{action: failover, cooldown: 10 * time.Second, local: true, message: serviceUnavailableMessage}},
+		"503 proxy sync":   {503, errorBody(CodeProxySyncRejected, "x"), nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 30 * day, local: true, message: accountUnavailableMessage}},
 		"503 overloaded":   {503, errorBody(CodeServerOverloaded, "busy"), nil, want{action: failover, cooldown: 10 * time.Second, clientStatus: 529, message: "busy"}},
 		"529":              {529, ``, nil, want{action: failover, cooldown: 10 * time.Second, clientStatus: 529}},
 		"500":              {500, ``, nil, want{action: failover, cooldown: 10 * time.Second}},
 
 		"no answer":           {0, ``, nil, want{action: failover, cooldown: 10 * time.Second, local: true, message: serviceUnavailableMessage}},
 		"frame: banned":       {0, `{"response":{"error":{"code":"account_banned"}}}`, nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 365 * day, clientStatus: 403, message: accountUnavailableMessage}},
+		"frame: load failed":  {0, errorBody(CodeAccountLoadFailed, "db"), nil, want{action: failover, cooldown: 10 * time.Second, local: true, clientStatus: 503, message: serviceUnavailableMessage}},
 		"frame: policy":       {0, errorBody(CodeContentPolicyViolation, "blocked"), nil, want{action: toClient, clientStatus: 400, message: "blocked"}},
 		"frame: rate limited": {0, errorBody(CodeRateLimited, "slow"), nil, want{action: failover, cooldown: 15 * time.Second, clientStatus: 429, message: "slow"}},
 	} {
@@ -125,6 +139,34 @@ func TestClassifierVerdicts(t *testing.T) {
 				t.Errorf("reason %q", resp.GetReason())
 			}
 		})
+	}
+}
+
+// The core reads a stream itself when it converts it (500) or collects it (502): an error frame is judged as the one of
+// a stream that is passed on (0). A 5xx code, or none, keeps what the core said.
+func TestClassifierJudgesFramesAlike(t *testing.T) {
+	judge := func(st int, code string) *pluginv1.ClassifyErrorResponse {
+		return (&Classifier{Identity: newID}).Classify(t.Context(), classifyRequest(st, errorBody(code, "m"), nil), testNow)
+	}
+	for _, code := range []string{CodeAccountBanned, CodeVerificationRequired, CodeUpstreamAuthRejected, CodeTokenRevoked, CodeAccountQuotaExhausted,
+		CodeModelQuotaExhausted, CodeRateLimited, CodeInvalidRequest, CodeContentPolicyViolation, CodeAccountNotFound} {
+		want := judge(0, code)
+		for _, st := range []int{http.StatusInternalServerError, http.StatusBadGateway} {
+			if got := judge(st, code); !proto.Equal(got, want) {
+				t.Errorf("%s with %d\ngot  %v\nwant %v", code, st, got, want)
+			}
+		}
+	}
+	for _, code := range []string{CodeProxyError, CodeUpstreamBadGateway, "unheard_of"} {
+		for _, st := range []int{http.StatusInternalServerError, http.StatusBadGateway} {
+			if got := judge(st, code); got.GetClientStatus() != 0 || !strings.Contains(got.GetReason(), fmt.Sprintf("HTTP %d", st)) {
+				t.Errorf("%s with %d: %v", code, st, got)
+			}
+		}
+	}
+	// 503 is no status the core makes up.
+	if got := judge(http.StatusServiceUnavailable, CodeAccountBanned); got.GetAutomaticState() != nil {
+		t.Errorf("503: %v", got)
 	}
 }
 
@@ -375,5 +417,25 @@ func TestParseRetryAfter(t *testing.T) {
 	}
 	if _, ok := recovery(nil, StandardError{}, testNow); ok {
 		t.Error("a time out of nothing")
+	}
+}
+
+func TestLookupPartialString(t *testing.T) {
+	long := strings.Repeat("x", 5000)
+	for body, want := range map[string]string{
+		`{"k":"v"}`:                        "v",
+		`{"error":{"k":"v"}}`:              "v",
+		`{"response":{"error":{"k":"v"}}}`: "v",
+		`{"k":"top","error":{"k":"v"}}`:    "top",
+		`{"response":{"id":"r","error":{"k":"v","message":"` + long: "v",
+		`{"error":{"k":"v","message":"` + long:                      "v",
+		`{"error":{"message":"` + long:                              "",
+		`{"response":{"k":"v"}}`:                                    "",
+		`<html>`:                                                    "",
+		``:                                                          "",
+	} {
+		if got := LookupPartialString([]byte(body), "k"); got != want {
+			t.Errorf("%.60s: %q, want %q", body, got, want)
+		}
 	}
 }

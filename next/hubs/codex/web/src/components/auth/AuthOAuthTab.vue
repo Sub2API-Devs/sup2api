@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { CopyDocument, Link, TopRight } from '@element-plus/icons-vue'
+import { CopyDocument, Link } from '@element-plus/icons-vue'
+import { ExternalLink, validateCallbackUrl, type CallbackValidation } from '@subhub/web-kit'
 import { exchangeCodexOAuth, startCodexOAuth } from '@/api/hub'
 import type { AuthCommonFields, AuthCompleteResult } from '@/api/types'
 import { copyToClipboard, type MessageKey, t } from '@/kit'
-import { validateOAuthCallbackUrl, type CallbackValidation } from '@/utils/format'
 
 const props = defineProps<{
   commonFields: AuthCommonFields
@@ -21,7 +21,7 @@ const sessionId = ref('')
 const authorizeUrl = ref('')
 const callbackUrl = ref('')
 
-const callbackState = computed(() => validateOAuthCallbackUrl(callbackUrl.value))
+const callbackState = computed(() => validateCallbackUrl(callbackUrl.value))
 
 const CALLBACK_WARNING_KEYS: Partial<Record<CallbackValidation, MessageKey>> = {
   invalid: 'authDialog.oauthInvalidUrlWarn',
@@ -47,11 +47,6 @@ async function handleGenerateLink() {
   } finally {
     starting.value = false
   }
-}
-
-function openAuthWindow() {
-  if (!authorizeUrl.value) return
-  window.open(authorizeUrl.value, '_blank', 'noopener,noreferrer')
 }
 
 async function handleExchange() {
@@ -96,7 +91,7 @@ async function handleExchange() {
       <div class="cxh-step-label">{{ t('authDialog.oauthStep1') }}</div>
       <div class="cxh-url-row">
         <el-input :model-value="authorizeUrl" readonly class="cxh-mono" />
-        <el-button :icon="TopRight" type="primary" plain @click="openAuthWindow">{{ t('common.open') }}</el-button>
+        <ExternalLink :url="authorizeUrl" :label="t('common.open')" size="default" />
         <el-button :icon="CopyDocument" @click="copyToClipboard(authorizeUrl, t('authDialog.oauthLinkLabel'))">
           {{ t('common.copy') }}
         </el-button>

@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/kvstore"
 )
 
 // SweepInterval is how often Sweep should run.
@@ -24,7 +23,6 @@ const SweepInterval = 10 * time.Minute
 // Store holds the conversations of every account.
 type Store struct {
 	kv    *memoryKV
-	store *kvstore.Store
 	clock func() time.Time
 }
 
@@ -37,7 +35,7 @@ func Open(ctx context.Context, db persistence, seal Sealer, clock func() time.Ti
 	if err != nil {
 		return nil, err
 	}
-	return &Store{kv: kv, store: kvstore.New(kvstore.Config{Host: kvHost{kv: kv}, Clock: clock, Namespace: namespace, NodeID: "hub"}), clock: clock}, nil
+	return &Store{kv: kv, clock: clock}, nil
 }
 
 // Sweep frees the memory of expired state.
@@ -99,25 +97,31 @@ func (s *Store) Resolve(ctx context.Context, r Request) (IDs, error) {
 	owner := ownerOf(r.Caller)
 	seed := hubcore.ShortSHA256Hex(owner+"\x00"+r.Seed, 16)
 	var ids IDs
-	_, _, err := kvstore.CASUpdateJSON(ctx, s.store, poolKey(r.AccountID), r.TTL, kvstore.CASOptions[pool]{BackendOnly: true},
-		func(p *pool, _ bool) (bool, error) {
-			now := s.clock().UnixMilli()
-			if r.PoolSize <= 0 {
-				p.Conversations = nil
-				ids = idsOf(cmp.Or(r.ConversationID, derivedUUID(r.AccountID, seed)), 1)
-				return true, nil
-			}
-			p.Conversations = slices.DeleteFunc(p.Conversations, func(sl slot) bool {
-				return now-sl.UsedMs >= r.TTL.Milliseconds() || !isUUIDv7(sl.ID)
-			})
-			sl := p.take(r.PoolSize, slot{ID: r.ConversationID, Owner: owner, Seed: seed, UsedMs: now})
-			if !r.NoTurn {
-				sl.Turns++
-			}
-			ids = idsOf(sl.ID, max(sl.Turns, 1))
-			return true, nil
-		})
+	err := s.kv.update(ctx, poolKey(r.AccountID), r.TTL, func(cur []byte) ([]byte, error) {
+		var p pool
+		if json.Unmarshal(cur, &p) != nil {
+			p = pool{} // none yet, or unreadable: start over
+		}
+		ids = s.resolveIn(&p, r, owner, seed)
+		return json.Marshal(p)
+	})
 	return ids, err
+}
+
+func (s *Store) resolveIn(p *pool, r Request, owner, seed string) IDs {
+	if r.PoolSize <= 0 {
+		p.Conversations = nil
+		return idsOf(cmp.Or(r.ConversationID, derivedUUID(r.AccountID, seed)), 1)
+	}
+	now := s.clock().UnixMilli()
+	p.Conversations = slices.DeleteFunc(p.Conversations, func(sl slot) bool {
+		return now-sl.UsedMs >= r.TTL.Milliseconds() || !isUUIDv7(sl.ID)
+	})
+	sl := p.take(r.PoolSize, slot{ID: r.ConversationID, Owner: owner, Seed: seed, UsedMs: now})
+	if !r.NoTurn {
+		sl.Turns++
+	}
+	return idsOf(sl.ID, max(sl.Turns, 1))
 }
 
 // take finds or makes the slot of want. A set want.ID asks for exactly this conversation. The result is valid until
@@ -176,7 +180,7 @@ type lineage struct {
 // RememberResponse records that a response belongs to a conversation of a caller.
 func (s *Store) RememberResponse(ctx context.Context, accountID int64, caller hubcore.CallerScope, responseID, conversationID string, ttl time.Duration) {
 	raw, _ := json.Marshal(lineage{Owner: ownerOf(caller), ConversationID: conversationID})
-	_ = s.kv.Set(ctx, namespace, responseKey(accountID, responseID), raw, ttl)
+	s.kv.set(ctx, responseKey(accountID, responseID), raw, ttl)
 }
 
 // Lineage says what is known about a previous response.
@@ -192,7 +196,7 @@ const (
 // LookupResponse finds the conversation of an earlier response. The ID is only returned to the caller it belongs to.
 // One that is no UUID v7 counts as unknown to its owner, or it would bring a dropped slot back.
 func (s *Store) LookupResponse(ctx context.Context, accountID int64, caller hubcore.CallerScope, responseID string) (string, Lineage) {
-	raw, ok, _ := s.kv.Get(ctx, namespace, responseKey(accountID, responseID))
+	raw, ok := s.kv.get(responseKey(accountID, responseID))
 	var l lineage
 	if !ok || json.Unmarshal(raw, &l) != nil {
 		return "", LineageUnknown
@@ -208,7 +212,7 @@ func (s *Store) LookupResponse(ctx context.Context, accountID int64, caller hubc
 
 // ActiveSessions counts the conversations in use on one account.
 func (s *Store) ActiveSessions(ctx context.Context, accountID int64, ttl time.Duration) int {
-	raw, ok, _ := s.kv.Get(ctx, namespace, poolKey(accountID))
+	raw, ok := s.kv.get(poolKey(accountID))
 	var p pool
 	if !ok || json.Unmarshal(raw, &p) != nil {
 		return 0
@@ -239,21 +243,26 @@ func responseKey(accountID int64, responseID string) string {
 	if responseID == "" {
 		return key
 	}
-	return key + kvstore.SafeKeySegment(strings.TrimSpace(responseID), 128)
+	return key + safeSegment(responseID)
+}
+
+// safeSegment is responseID as a part of a key: long IDs and those with spaces or control characters are hashed.
+func safeSegment(responseID string) string {
+	id := strings.TrimSpace(responseID)
+	if len(id) <= 128 && !strings.ContainsFunc(id, func(c rune) bool { return c < 0x21 || c > 0x7e }) {
+		return cmp.Or(id, "_")
+	}
+	return "h_" + hubcore.ShortSHA256Hex(id, 16)
 }
 
 // TotalActiveSessions counts the conversations in use on all accounts.
-func (s *Store) TotalActiveSessions(ctx context.Context, ttl time.Duration) (int, error) {
+func (s *Store) TotalActiveSessions(ctx context.Context, ttl time.Duration) int {
 	const prefix = "pool:"
-	keys, err := s.store.ListKeysAll(ctx, prefix, 0)
-	if err != nil {
-		return 0, err
-	}
 	n := 0
-	for _, key := range keys {
+	for _, key := range s.kv.keys(prefix) {
 		if id, err := strconv.ParseInt(strings.TrimPrefix(key, prefix), 10, 64); err == nil {
 			n += s.ActiveSessions(ctx, id, ttl)
 		}
 	}
-	return n, nil
+	return n
 }

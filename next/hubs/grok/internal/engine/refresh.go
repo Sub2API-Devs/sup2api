@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -35,30 +34,25 @@ func (b tokenBackend) LoadTokens(ctx context.Context, accountID int64) (hubcore.
 	return hubcore.AccountView{ID: acc.ID}, tokenState(acc.Tokens), nil
 }
 
-// refreshPatch is what refreshToken passes on to SaveTokens besides the tokens themselves.
-type refreshPatch struct {
-	UsedRefreshToken string        `json:"used_refresh_token"`
-	IDToken          string        `json:"id_token"`
-	Identity         grok.Identity `json:"identity"`
+// refreshed is what refreshToken passes on to SaveTokens besides the tokens themselves.
+type refreshed struct {
+	idToken  string
+	identity grok.Identity
 }
 
 // SaveTokens implements hubcore.TokenBackend.
-func (b tokenBackend) SaveTokens(ctx context.Context, accountID int64, next hubcore.TokenState, out hubcore.RefreshOutput) error {
-	var patch refreshPatch
-	if err := json.Unmarshal(out.CredentialsPatch, &patch); err != nil {
-		return err
-	}
-	tokens := store.Tokens{AccessToken: next.AccessToken, RefreshToken: next.RefreshToken, IDToken: patch.IDToken}
+func (b tokenBackend) SaveTokens(ctx context.Context, accountID int64, usedRefreshToken string, next hubcore.TokenState, out hubcore.RefreshOutput) error {
+	more, _ := out.Platform.(refreshed)
+	tokens := store.Tokens{AccessToken: next.AccessToken, RefreshToken: next.RefreshToken, IDToken: more.idToken}
 	if !next.ExpiresAt.IsZero() {
 		tokens.ExpiresAt = next.ExpiresAt.Unix()
 	}
-	return b.e.cfg.Store.SaveRefreshedTokens(ctx, accountID, patch.UsedRefreshToken, tokens, patch.Identity.Email, profileOf(patch.Identity))
+	return b.e.cfg.Store.SaveRefreshedTokens(ctx, accountID, usedRefreshToken, tokens, more.identity.Email, profileOf(more.identity))
 }
 
 // MarkRefreshRejected implements hubcore.TokenBackend.
-func (b tokenBackend) MarkRefreshRejected(ctx context.Context, accountID int64, reason string) error {
-	_, err := b.e.cfg.Store.TransitionAccountStatus(ctx, accountID, store.StatusAuthExpired, reason)
-	return err
+func (b tokenBackend) MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error {
+	return b.e.cfg.Store.MarkRefreshRejected(ctx, accountID, usedRefreshToken, reason)
 }
 
 func profileOf(id grok.Identity) store.Profile {
@@ -91,7 +85,7 @@ func (e *Engine) refreshToken(ctx context.Context, in hubcore.RefreshInput) (hub
 	}
 	if status/100 != 2 {
 		kind := hubcore.RefreshTransient
-		if grok.RefreshRejected(status, body) && e.stillHas(ctx, acc.ID, in.RefreshToken) {
+		if grok.RefreshRejected(status, body) {
 			kind = hubcore.RefreshAuthRejected
 		}
 		return fail(kind, status, fmt.Sprintf("xAI refused the token refresh / xAI 拒绝刷新令牌: %s", grok.DescribeOAuthError(status, body)))
@@ -100,22 +94,11 @@ func (e *Engine) refreshToken(ctx context.Context, in hubcore.RefreshInput) (hub
 	if err != nil {
 		return fail(hubcore.RefreshTransient, status, err.Error())
 	}
-	patch, err := json.Marshal(refreshPatch{UsedRefreshToken: in.RefreshToken, IDToken: t.IDToken, Identity: t.Identity})
-	if err != nil {
-		return hubcore.RefreshOutput{}, err
-	}
-	out := hubcore.RefreshOutput{AccessToken: t.AccessToken, NewRefreshToken: t.RefreshToken, CredentialsPatch: patch}
+	out := hubcore.RefreshOutput{AccessToken: t.AccessToken, NewRefreshToken: t.RefreshToken, Platform: refreshed{t.IDToken, t.Identity}}
 	if t.ExpiresAt > 0 {
 		out.ExpiresAt = time.Unix(t.ExpiresAt, 0)
 	}
 	return out, nil
-}
-
-// stillHas reports whether refreshToken is the account's. A refusal of one it no longer has must not count against the
-// login that replaced it.
-func (e *Engine) stillHas(ctx context.Context, accountID int64, refreshToken string) bool {
-	acc, err := e.cfg.Store.GetAccountRuntime(ctx, accountID)
-	return err == nil && acc.Tokens.RefreshToken == refreshToken
 }
 
 // postForm sends a form to the authorization server. acc may be nil.

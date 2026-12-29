@@ -1,4 +1,4 @@
 {
-  "extends": "../../../../web/packages/vite-preset/tsconfig.plugin.json",
+  "extends": "../../../../subhub/plugin-ui/tsconfig.plugin.json",
   "include": ["src/**/*.ts", "src/**/*.vue"]
 }

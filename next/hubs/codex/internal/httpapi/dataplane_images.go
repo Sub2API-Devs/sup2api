@@ -10,14 +10,12 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 )
 
 const (
 	maxMultipartEditImages = 5
-	controlReadTimeout     = 30 * time.Second
 )
 
 var errPayloadTooLarge = errors.New("request payload exceeds size limit")
@@ -29,15 +27,6 @@ func readBoundedRequestBody(c *gin.Context, maxBytes int64) ([]byte, error) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
 	defer c.Request.Body.Close()
 	return io.ReadAll(c.Request.Body)
-}
-
-func readControlBody(c *gin.Context) ([]byte, error) {
-	if c != nil && c.Writer != nil {
-		rc := http.NewResponseController(c.Writer)
-		_ = rc.SetReadDeadline(time.Now().Add(controlReadTimeout))
-		defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
-	}
-	return readBoundedRequestBody(c, maxControlBodyBytes)
 }
 
 func (s *Server) readDataplaneBody(c *gin.Context) ([]byte, error) {

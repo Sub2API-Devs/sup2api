@@ -21,17 +21,17 @@ const text = computed(() => {
 </script>
 
 <template>
-  <span class="cx-plan" data-testid="codex-subscription-expiry" :data-state="view.state">
+  <span class="codex-inline-badges" data-testid="codex-subscription-expiry" :data-state="view.state">
     <template v-if="view.state === 'ended'">{{ t('subscription.endedPrefix') }} <SDateTime :value="view.until" mode="absolute" /> {{ t('subscription.endedSuffix') }}</template>
     <template v-else-if="view.state === 'active'">
-      <span class="cx-muted">{{ t('subscription.activePrefix') }}</span>
-      <SDateTime :value="view.until" mode="absolute" class="cx-num" />
-      <span class="cx-muted">· {{ text }}</span>
+      <span class="codex-muted">{{ t('subscription.activePrefix') }}</span>
+      <SDateTime :value="view.until" mode="absolute" class="codex-num" />
+      <span class="codex-muted">· {{ text }}</span>
     </template>
     <template v-else>
-      <SDateTime :value="view.until" mode="absolute" class="cx-num" :class="{ 'cx-strike': view.state === 'unverified' }" />
+      <SDateTime :value="view.until" mode="absolute" class="codex-num" :class="{ 'codex-strike': view.state === 'unverified' }" />
       <SBadge v-if="tone" size="xs" :tone="tone">{{ text }}</SBadge>
-      <span v-else class="cx-muted">{{ text }}</span>
+      <span v-else class="codex-muted">{{ text }}</span>
     </template>
   </span>
 </template>

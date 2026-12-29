@@ -56,7 +56,18 @@ const zh = {
     requestFailedHttp: '请求失败 (HTTP {status})',
     invalidConfigPrefix: '配置参数无效：',
     clauseSeparator: '；',
-    copiedCloseBtn: '我已复制，关闭'
+    copiedCloseBtn: '我已复制，关闭',
+    unsafeLink: '链接无效或不安全，已拦截'
+  },
+  quotaBar: {
+    used: '已用 {percent}%',
+    remaining: '剩余 {percent}%',
+    unknown: '额度未知',
+    resetIn: '{time} 后重置',
+    resetSoon: '即将重置'
+  },
+  device: {
+    failed: '设备码授权失败'
   },
   status: {
     all: '全部状态',
@@ -184,7 +195,18 @@ const en: BaseMessages = {
     requestFailedHttp: 'Request failed (HTTP {status})',
     invalidConfigPrefix: 'Invalid configuration: ',
     clauseSeparator: '; ',
-    copiedCloseBtn: 'Copied, Close'
+    copiedCloseBtn: 'Copied, Close',
+    unsafeLink: 'Invalid or unsafe link, blocked'
+  },
+  quotaBar: {
+    used: '{percent}% used',
+    remaining: '{percent}% left',
+    unknown: 'Quota unknown',
+    resetIn: 'resets in {time}',
+    resetSoon: 'resets soon'
+  },
+  device: {
+    failed: 'Device code authorization failed'
   },
   status: {
     all: 'All Statuses',

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
 )
 
 const (
@@ -113,7 +114,7 @@ type OnboardedAccountData struct {
 
 // StartGoogleOAuth creates a sealed PKCE authorization session in Valkey and returns the Google OAuth URL.
 func (e *Engine) StartGoogleOAuth(ctx context.Context, in OAuthStartInput) (*OAuthStartResult, error) {
-	if e.oauthSessions == nil || e.sealer == nil {
+	if e.oauthFlows == nil {
 		return nil, errors.New("oauth session store is not configured")
 	}
 	state, err := randomBase64URL(32)
@@ -137,15 +138,7 @@ func (e *Engine) StartGoogleOAuth(ctx context.Context, in OAuthStartInput) (*OAu
 		AccountID:     in.AccountID,
 		AccountAPIKey: strings.TrimSpace(in.AccountAPIKey),
 	}
-	rawSess, err := json.Marshal(sess)
-	if err != nil {
-		return nil, err
-	}
-	sealed, err := e.sealer.Seal(OAuthFlowGooglePKCE, sessionID, rawSess)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.oauthSessions.SaveOAuthSession(ctx, OAuthFlowGooglePKCE, sessionID, sealed, OAuthSessionTTL); err != nil {
+	if err := e.oauthFlows.Save(ctx, OAuthFlowGooglePKCE, sessionID, sess, OAuthSessionTTL); err != nil {
 		return nil, err
 	}
 	authBase := cmp.Or(strings.TrimSpace(e.endpoints.OAuthAuthorizeURL), DefaultOAuthAuthorizeURL)
@@ -171,15 +164,16 @@ func (e *Engine) StartGoogleOAuth(ctx context.Context, in OAuthStartInput) (*OAu
 
 // ExchangeGoogleOAuth completes PKCE code exchange via the account's proxy and discovers profile/project metadata.
 func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput) (*OnboardedAccountData, error) {
+	// What was pasted is read first: a mistake there should not use up the session.
+	code, cbState, err := parseCallbackCodeAndState(in.CallbackURL)
+	if err != nil {
+		return nil, err
+	}
 	sess, err := e.consumePKCESession(ctx, strings.TrimSpace(in.SessionID))
 	if err != nil {
 		return nil, err
 	}
-	code, cbState, hasQuery, err := parseCallbackCodeAndState(in.CallbackURL)
-	if err != nil {
-		return nil, err
-	}
-	if hasQuery && (cbState == "" || cbState != sess.State) {
+	if cbState != sess.State {
 		return nil, &hubcore.HubError{
 			HTTPStatus: http.StatusBadRequest,
 			Code:       hubcore.CodeInvalidRequest,
@@ -229,37 +223,21 @@ func (e *Engine) consumePKCESession(ctx context.Context, sessionID string) (*oau
 	if sessionID == "" {
 		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: hubcore.CodeInvalidRequest, Message: "session_id is required / 缺少 session_id"}
 	}
-	sealed, err := e.takeOAuthSession(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	plain, err := e.sealer.Unseal(OAuthFlowGooglePKCE, sessionID, sealed)
-	if err != nil {
-		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "Corrupted OAuth session / OAuth 会话解密失败"}
+	if e.oauthFlows == nil {
+		return nil, errors.New("oauth session store is not configured")
 	}
 	var sess oauthPKCESession
-	if err := json.Unmarshal(plain, &sess); err != nil {
-		return nil, err
+	err := e.oauthFlows.Take(ctx, OAuthFlowGooglePKCE, sessionID, &sess)
+	if errors.Is(err, valkey.ErrNotFound) {
+		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "OAuth session expired or not found / OAuth 会话不存在或已过期"}
+	}
+	if err != nil {
+		return nil, &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: hubcore.CodeServiceUnavailable, Message: "Session store unavailable / 会话存储不可用"}
 	}
 	if sess.State == "" || sess.Verifier == "" {
 		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "Incomplete OAuth session / OAuth 会话内容不完整"}
 	}
 	return &sess, nil
-}
-
-// takeOAuthSession reads a session and deletes it, so that it serves one exchange only. The lock makes the two steps
-// one: a single Hub instance serves a database.
-func (e *Engine) takeOAuthSession(ctx context.Context, sessionID string) ([]byte, error) {
-	e.oauthTakeMu.Lock()
-	defer e.oauthTakeMu.Unlock()
-	sealed, err := e.oauthSessions.GetOAuthSession(ctx, OAuthFlowGooglePKCE, sessionID)
-	if err != nil {
-		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "OAuth session expired or not found / OAuth 会话不存在或已过期"}
-	}
-	if err := e.oauthSessions.DeleteOAuthSession(ctx, OAuthFlowGooglePKCE, sessionID); err != nil {
-		return nil, &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: "service_unavailable", Message: "Session store unavailable / 会话存储不可用"}
-	}
-	return sealed, nil
 }
 
 // ParseRefreshTokenInput extracts refresh_token, optional access_token, and optional email from text or JSON.

@@ -252,6 +252,14 @@ func (r usageResponse) recovered() bool {
 	return seen
 }
 
+func isProxyChallenge(in *pluginv1.ParseQuotaResponseRequest) bool {
+	headers := http.Header{}
+	for _, name := range []string{"content-type", "cf-mitigated"} {
+		headers.Set(name, in.GetHeaders()[name])
+	}
+	return hubcore.IsProxyChallenge403(int(in.GetStatus()), headers, in.GetBody())
+}
+
 // ParseQuotaResponse parses GET /backend-api/wham/usage into a pure QuotaOutcome.
 func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (QuotaOutcome, error) {
 	c, _ := ParseCredentials(in.GetAccount().GetCredentialsJson())
@@ -261,7 +269,7 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (
 		return QuotaOutcome{
 			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "cannot reach the usage endpoint / 无法连接用量接口: "+snippetText(in.GetTransportError(), c.AccessToken, c.RefreshToken, c.IDToken)),
 		}, nil
-	case hubcore.IsProxyHTML403(int(st), in.GetHeaders()["content-type"], in.GetBody()):
+	case isProxyChallenge(in):
 		// The page of a proxy on the way says nothing about the credentials.
 		return QuotaOutcome{
 			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, hubcore.NewProxyHTML403Error("", 0).Message),

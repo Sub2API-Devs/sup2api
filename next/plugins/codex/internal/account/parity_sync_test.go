@@ -222,14 +222,12 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 		},
 	}
 	baseHost := h.svc.host()
-	h.svc.hostFn = func() pluginsdk.Host {
-		return &parityListHost{
-			Host: baseHost,
-			accounts: []pluginsdk.AccountSummary{
-				{ID: 501, Name: "Acct 501", Type: TypeOAuth, Status: "active", Enabled: true},
-			},
-		}
-	}
+	h.svc.SetHost(&parityListHost{
+		Host: baseHost,
+		accounts: []pluginsdk.AccountSummary{
+			{ID: 501, Name: "Acct 501", Type: TypeOAuth, Status: "active", Enabled: true},
+		},
+	})
 
 	mu.Lock()
 	capturedReqs = nil
@@ -356,7 +354,8 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Now bind a local proxy on 501 (patching ONLY proxy_url), then clear it (patching ONLY clear_proxy),
+	// Now bind a local proxy on 501 (patching ONLY proxy_url), then clear it with new
+	// credentials (patching clear_proxy and the name a new hub account does not know),
 	// plus DELETE on account.deleted!
 	h.sdk.Host.Accounts[501].Proxy = &pluginv1.AccountProxy{Id: 84, Protocol: "http", Host: "198.51.100.84", Port: 8443}
 	h.handleEvents(
@@ -384,7 +383,7 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 		patchReqs[0] != "PATCH https://hub.codex.test/api/v1/accounts/77" ||
 		len(patchPayloads[0].Map()) != 1 || patchPayloads[0].Get("proxy_url").Str != "http://198.51.100.84:8443" ||
 		patchReqs[1] != "PATCH https://hub.codex.test/api/v1/accounts/77" ||
-		len(patchPayloads[1].Map()) != 1 || !patchPayloads[1].Get("clear_proxy").Bool() ||
+		len(patchPayloads[1].Map()) != 2 || patchPayloads[1].Get("name").Str == "" || !patchPayloads[1].Get("clear_proxy").Bool() ||
 		patchReqs[2] != "DELETE https://hub.codex.test/api/v1/accounts/77" {
 		t.Fatalf("unexpected delta OnEvents Hub calls: reqs=%v payloads=%v", patchReqs, patchPayloads)
 	}
@@ -529,7 +528,8 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 	if snap, _ := svc.loadAccountCredits(ctx, 42); !snap.Usable() {
 		t.Fatal("within 5s, expected the stored credits to stay usable")
 	}
-	restarted := NewService(ServiceConfig{Host: svc.host})
+	restarted := NewService(ServiceConfig{})
+	restarted.SetHost(svc.host())
 	if snap, _ := restarted.loadAccountCredits(ctx, 42); snap.Usable() {
 		t.Fatalf("a new process must read the exhausted snapshot from the KV: %+v", snap)
 	}

@@ -341,9 +341,5 @@ func (e *Engine) shouldEnsureTokenBeforeExec(accountID int64, creds AccountCrede
 	if accountID <= 0 || e.accounts == nil {
 		return false
 	}
-	if creds.AccessToken == "" {
-		return true
-	}
-	exp := effectiveTokenExpiry(creds)
-	return exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix() && creds.RefreshToken != "" && !e.skipEarlyRefresh(accountID, creds)
+	return e.refresher.NeedsRefresh(accountID, tokenStateOf(creds), e.ensureWindow)
 }

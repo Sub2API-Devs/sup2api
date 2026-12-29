@@ -1,7 +1,12 @@
 import { pickBilingualClauses, type BilingualSide } from './bilingual'
+import { safeExternalUrl } from './externalUrl'
+import { createSummaryCache } from './summaryCache'
 
-/** error.code values of a Hub that need the account owner to act on a web page. */
-export type AccountIssueCode = 'verification_required' | 'account_banned'
+/**
+ * What somebody has to act on: the account's owner on a web page of the upstream, or an administrator on the proxy the
+ * Hub refused to take over.
+ */
+export type AccountIssueCode = 'verification_required' | 'account_banned' | 'proxy_sync_rejected'
 
 /** What the account owner can do about an issue. */
 export type AccountIssueAction = 'verify' | 'appeal'
@@ -16,36 +21,31 @@ export interface AccountIssue {
   appeal_url: string
 }
 
-/**
- * Returns raw when it is an https URL without credentials, else ''. The links come from upstream error texts and end
- * up in an <a href>, so anything else ("javascript:", plain http) must not get through.
- */
-export function safeIssueUrl(raw: unknown): string {
-  if (typeof raw !== 'string') return ''
-  try {
-    const url = new URL(raw.trim())
-    return url.protocol === 'https:' && !url.username && !url.password ? url.href : ''
-  } catch {
-    return ''
-  }
+/** An issue as the plugin's /issue/summary route answers it. */
+export interface AccountIssueWire extends Partial<AccountIssue> {
+  code: AccountIssueCode
+  detected_at_unix?: number
 }
+
+const CODES: readonly unknown[] = ['verification_required', 'account_banned', 'proxy_sync_rejected'] satisfies AccountIssueCode[]
 
 /** Reads an issue from a Hub's error object, bare or wrapped in {"error": ...}; null when it is none. */
 export function parseAccountIssue(raw: unknown): AccountIssue | null {
   if (!raw || typeof raw !== 'object') return null
   const inner = (raw as { error?: unknown }).error
   const src = (inner && typeof inner === 'object' ? inner : raw) as Record<string, unknown>
-  if (src.code !== 'verification_required' && src.code !== 'account_banned') return null
+  if (!CODES.includes(src.code)) return null
   return {
-    code: src.code,
+    code: src.code as AccountIssueCode,
     message: typeof src.message === 'string' ? src.message.trim() : '',
-    verify_url: safeIssueUrl(src.verify_url),
-    appeal_url: safeIssueUrl(src.appeal_url)
+    verify_url: safeExternalUrl(src.verify_url),
+    appeal_url: safeExternalUrl(src.appeal_url)
   }
 }
 
 /** The page the account owner should open for an issue, if the upstream named one. */
 export function accountIssueLink(issue: AccountIssue): { action: AccountIssueAction; url: string } | null {
+  if (issue.code === 'proxy_sync_rejected') return null
   const [action, url]: [AccountIssueAction, string] =
     issue.code === 'verification_required' ? ['verify', issue.verify_url] : ['appeal', issue.appeal_url]
   return url ? { action, url } : null
@@ -55,3 +55,22 @@ export function accountIssueLink(issue: AccountIssue): { action: AccountIssueAct
 export function accountIssueText(issue: AccountIssue, side: BilingualSide): string {
   return pickBilingualClauses(issue.message, side)?.join('; ') ?? issue.message
 }
+
+/** The issues of the listed accounts. A plugin without the route answers nothing, and nothing is shown. */
+export function createAccountIssues(summarize: (ids: number[]) => Promise<{ accounts: Record<string, AccountIssueWire> }>) {
+  const cache = createSummaryCache(summarize)
+  return {
+    request: (id: number) => {
+      if (id > 0) cache.request(id)
+    },
+    of: (id: number): AccountIssue | null => parseAccountIssue(cache.get(id)),
+    set: (id: number, raw: AccountIssueWire | null) => {
+      if (id <= 0) return
+      if (raw) cache.set(id, raw)
+      else cache.invalidate(id)
+    },
+    clear: cache.clear
+  }
+}
+
+export type AccountIssues = ReturnType<typeof createAccountIssues>

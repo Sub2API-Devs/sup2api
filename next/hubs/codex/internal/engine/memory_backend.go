@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 // MemoryAccountBackend is a thread-safe in-memory AccountBackend implementation for tests and standalone runs.
@@ -110,6 +112,9 @@ func (m *MemoryAccountBackend) SaveRefreshedCredentials(_ context.Context, up To
 	if !ok {
 		return ErrAccountNotFound
 	}
+	if acc.ResolvedCredentials().RefreshToken != up.UsedRefreshToken {
+		return hubcore.ErrCredentialsChanged
+	}
 	acc.Credentials = up.Credentials
 	acc.Email = cmp.Or(up.Email, acc.Email)
 	acc.ChatGPTAccountID = cmp.Or(up.ChatGPTAccountID, acc.ChatGPTAccountID)
@@ -127,9 +132,12 @@ func (m *MemoryAccountBackend) SaveRefreshedCredentials(_ context.Context, up To
 	return nil
 }
 
-func (m *MemoryAccountBackend) MarkRefreshRejected(_ context.Context, accountID int64, reason string) error {
+func (m *MemoryAccountBackend) MarkRefreshRejected(_ context.Context, accountID int64, usedRefreshToken, reason string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if acc, ok := m.accounts[accountID]; ok && acc.ResolvedCredentials().RefreshToken != usedRefreshToken {
+		return hubcore.ErrCredentialsChanged
+	}
 	m.rejected[accountID] = reason
 	if acc, ok := m.accounts[accountID]; ok {
 		acc.Status = "auth_expired"

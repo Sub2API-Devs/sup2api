@@ -1,14 +1,24 @@
+import {
+  asList,
+  asRecord,
+  nullableNum,
+  num,
+  optionalNum,
+  str,
+  timestamp,
+  type AccountsPage,
+  type AccountsQuery,
+  type DeviceSession,
+  type RawRecord
+} from '@subhub/web-kit'
 import { apiRequest } from '@/kit'
 import type {
-  AccountsPage,
-  AccountsQuery,
   AuthCommonFields,
   AuthCompleteResult,
   AutoMode,
   ConsumeResetResult,
   DevicePollPayload,
   DevicePollResponse,
-  DeviceStartResponse,
   GptAccount,
   HubSettings,
   ImportAccountPayload,
@@ -22,20 +32,6 @@ import type {
   UpdateAccountPayload
 } from './types'
 
-const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback)
-const num = (v: unknown, fallback = 0): number =>
-  typeof v === 'number' && Number.isFinite(v) ? v : Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : fallback
-const nullableNum = (v: unknown): number | null => {
-  if (v === null || v === undefined || v === '') return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
-const nullableTime = (v: unknown): string | number | null => {
-  if (typeof v === 'string' && v.trim()) return v.trim()
-  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
-  return null
-}
-
 function normalizeAutoMode(v: unknown): AutoMode {
   return v === 'on' || v === 'off' ? v : 'inherit'
 }
@@ -45,7 +41,7 @@ function normalizeDir(v: unknown): ThresholdDir | '' {
 }
 
 export function normalizeAccount(raw: unknown): GptAccount {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const r = asRecord(raw)
   const fullKey = str(r.account_api_key || r.api_key)
   const prefix = str(r.account_api_key_prefix || r.key_prefix)
   const sessions = num(r.telemetry_sessions ?? r.active_sessions ?? r.session_count, 0)
@@ -60,22 +56,22 @@ export function normalizeAccount(raw: unknown): GptAccount {
     chatgpt_account_id: str(r.chatgpt_account_id),
     plan_type: str(r.plan_type),
     subscription_active_until: typeof r.subscription_active_until === 'string' ? r.subscription_active_until : null,
-    subscription_verified_at: nullableTime(r.subscription_verified_at),
+    subscription_verified_at: timestamp(r.subscription_verified_at),
     installation_id: str(r.installation_id),
     originator: str(r.originator),
     user_agent: str(r.user_agent),
     proxy_display: str(r.proxy_display),
-    token_expires_at: nullableTime(r.token_expires_at),
+    token_expires_at: timestamp(r.token_expires_at),
     status: str(r.status, 'active'),
     status_reason: str(r.status_reason),
     telemetry_online: telemetryOnline,
     telemetry_sessions: sessions,
     quota_5h_percent: nullableNum(r.quota_5h_percent),
-    quota_5h_reset_at: nullableTime(r.quota_5h_reset_at),
+    quota_5h_reset_at: timestamp(r.quota_5h_reset_at),
     quota_7d_percent: nullableNum(r.quota_7d_percent),
-    quota_7d_reset_at: nullableTime(r.quota_7d_reset_at),
+    quota_7d_reset_at: timestamp(r.quota_7d_reset_at),
     reset_credits_available: num(r.reset_credits_available, 0),
-    reset_credits_updated_at: nullableTime(r.reset_credits_updated_at),
+    reset_credits_updated_at: timestamp(r.reset_credits_updated_at),
     credits_has_credits: Boolean(r.credits_has_credits),
     credits_unlimited: Boolean(r.credits_unlimited),
     credits_balance: str(r.credits_balance),
@@ -95,7 +91,7 @@ export function normalizeAccount(raw: unknown): GptAccount {
 }
 
 export async function fetchOverview(silent = false): Promise<OverviewStats> {
-  const r = await apiRequest<Record<string, unknown>>('/api/v1/overview', { silent })
+  const r = await apiRequest<RawRecord>('/api/v1/overview', { silent })
   return {
     total_accounts: num(r?.total_accounts ?? r?.total),
     active: num(r?.active ?? r?.active_accounts),
@@ -106,34 +102,14 @@ export async function fetchOverview(silent = false): Promise<OverviewStats> {
   }
 }
 
-export async function fetchAccounts(params: AccountsQuery, silent = false): Promise<AccountsPage> {
-  const raw = await apiRequest<unknown>('/api/v1/accounts', {
-    query: {
-      page: params.page,
-      page_size: params.page_size,
-      search: params.search?.trim() || undefined,
-      status: params.status && params.status !== 'all' ? params.status : undefined,
-      plan_type: params.plan_type && params.plan_type !== 'all' ? params.plan_type : undefined
-    },
-    silent
-  })
-  if (Array.isArray(raw)) {
-    const items = raw.map(normalizeAccount)
-    return { items, total: items.length, page: params.page, page_size: params.page_size }
-  }
-  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const arr = Array.isArray(obj.items) ? obj.items : Array.isArray(obj.accounts) ? obj.accounts : []
-  const items = arr.map(normalizeAccount)
-  return {
-    items,
-    total: num(obj.total, items.length),
-    page: num(obj.page, params.page),
-    page_size: num(obj.page_size, params.page_size)
-  }
+export async function fetchAccounts(query: AccountsQuery, silent = false): Promise<AccountsPage<GptAccount>> {
+  const r = asRecord(await apiRequest<unknown>('/api/v1/accounts', { query: { ...query }, silent }))
+  const items = asList(r.items).map(normalizeAccount)
+  return { items, total: num(r.total, items.length) }
 }
 
 function normalizeAuthResult(raw: unknown): AuthCompleteResult {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const r = asRecord(raw)
   const acc = r.account ? normalizeAccount(r.account) : r.id ? normalizeAccount(r) : null
   const key = str(r.account_api_key || r.api_key || acc?.account_api_key)
   return { account: acc, account_api_key: key }
@@ -148,12 +124,12 @@ export async function exchangeCodexOAuth(payload: OAuthExchangePayload): Promise
   return normalizeAuthResult(raw)
 }
 
-export async function startDeviceOAuth(payload: AuthCommonFields): Promise<DeviceStartResponse> {
-  return apiRequest<DeviceStartResponse>('/api/v1/oauth/device/start', { method: 'POST', body: payload })
+export async function startDeviceOAuth(payload: AuthCommonFields): Promise<DeviceSession> {
+  return apiRequest<DeviceSession>('/api/v1/oauth/device/start', { method: 'POST', body: payload })
 }
 
 export async function pollDeviceOAuth(payload: DevicePollPayload): Promise<DevicePollResponse> {
-  const r = await apiRequest<Record<string, unknown>>('/api/v1/oauth/device/poll', {
+  const r = await apiRequest<RawRecord>('/api/v1/oauth/device/poll', {
     method: 'POST',
     body: payload,
     silent: true
@@ -175,7 +151,7 @@ export async function importAccountTokens(payload: ImportAccountPayload): Promis
 
 export async function updateAccount(id: number, payload: UpdateAccountPayload): Promise<GptAccount> {
   const raw = await apiRequest<unknown>(`/api/v1/accounts/${id}`, { method: 'PATCH', body: payload })
-  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const obj = asRecord(raw)
   return normalizeAccount(obj.account ?? obj)
 }
 
@@ -184,7 +160,7 @@ export async function deleteAccount(id: number): Promise<void> {
 }
 
 export async function rotateAccountKey(id: number): Promise<RotateKeyResult> {
-  const r = await apiRequest<Record<string, unknown>>(`/api/v1/accounts/${id}/rotate-key`, { method: 'POST' })
+  const r = await apiRequest<RawRecord>(`/api/v1/accounts/${id}/rotate-key`, { method: 'POST' })
   return {
     account_api_key: str(r.account_api_key || r.api_key || r.key),
     key_prefix: str(r.key_prefix || r.account_api_key_prefix)
@@ -196,12 +172,11 @@ export async function testAccountLiveness(
   payload?: TestAccountPayload,
   silent = false
 ): Promise<TestAccountResult> {
-  const r = await apiRequest<Record<string, unknown>>(`/api/v1/accounts/${id}/test`, {
+  const r = await apiRequest<RawRecord>(`/api/v1/accounts/${id}/test`, {
     method: 'POST',
     body: payload ?? {},
     silent
   })
-  const optNum = (v: unknown): number | undefined => nullableNum(v) ?? undefined
   const statusStr = str(r.status)
   const errCode = str(r.error_code)
   return {
@@ -212,15 +187,15 @@ export async function testAccountLiveness(
           statusStr === 'active' ||
           (!errCode && statusStr !== 'error' && statusStr !== 'failed' && num(r.status_code, 200) < 400),
     status: statusStr,
-    status_code: optNum(r.status_code),
+    status_code: optionalNum(r.status_code),
     transport: str(r.transport),
     model: str(r.model),
     response_model: str(r.response_model),
-    latency_ms: optNum(r.latency_ms) ?? optNum(r.latency),
+    latency_ms: optionalNum(r.latency_ms) ?? optionalNum(r.latency),
     output_text: str(r.output_text),
-    input_tokens: optNum(r.input_tokens),
-    output_tokens: optNum(r.output_tokens),
-    reasoning_tokens: optNum(r.reasoning_tokens),
+    input_tokens: optionalNum(r.input_tokens),
+    output_tokens: optionalNum(r.output_tokens),
+    reasoning_tokens: optionalNum(r.reasoning_tokens),
     error_code: errCode,
     message: str(r.message)
   }
@@ -231,7 +206,7 @@ export async function refreshAccountUsage(id: number, silent = false): Promise<v
 }
 
 export async function consumeAccountResetCredit(id: number): Promise<ConsumeResetResult> {
-  const r = await apiRequest<Record<string, unknown>>(`/api/v1/accounts/${id}/reset-credits/consume`, {
+  const r = await apiRequest<RawRecord>(`/api/v1/accounts/${id}/reset-credits/consume`, {
     method: 'POST'
   })
   return {
@@ -266,7 +241,7 @@ const POOL_SETTING_KEYS = [
  * GET returns the effective identity in `originator` / `user_agent` and the saved one in
  * `configured_*`. Editing the saved value keeps an untouched identity following the default.
  */
-function readIdentityField(r: Record<string, unknown>, key: 'originator' | 'user_agent') {
+function readIdentityField(r: RawRecord, key: 'originator' | 'user_agent') {
   const effective = str(r[key])
   const configured = r[`configured_${key}`]
   if (typeof configured !== 'string') return { value: effective, fallback: '' }
@@ -274,7 +249,7 @@ function readIdentityField(r: Record<string, unknown>, key: 'originator' | 'user
 }
 
 export function normalizeHubSettings(raw: unknown): HubSettings {
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const r = asRecord(raw)
   const wsEnabled =
     typeof r.native_websocket_enabled === 'boolean'
       ? r.native_websocket_enabled
@@ -316,14 +291,14 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
 }
 
 export async function fetchHubSettings(): Promise<HubSettings> {
-  const raw = await apiRequest<Record<string, unknown> | null>('/api/v1/settings')
+  const raw = await apiRequest<RawRecord | null>('/api/v1/settings')
   // Defaults must never stand in for a malformed answer: saving replaces every setting.
   if (typeof raw?.telemetry_enabled !== 'boolean') throw new Error('unexpected settings response')
   return normalizeHubSettings(raw)
 }
 
 export async function saveHubSettings(settings: HubSettings): Promise<HubSettings> {
-  const payload: Record<string, unknown> = {
+  const payload: RawRecord = {
     originator: settings.originator,
     user_agent: settings.user_agent,
     telemetry_enabled: settings.telemetry_enabled,

@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { AccountKeyResultBox } from '@subhub/web-kit'
+import { AccountKeyResultBox, generateAgentUuidV5 } from '@subhub/web-kit'
 import type { AuthCommonFields, AuthCompleteResult, GrokAccount } from '@/api/types'
 import { t } from '@/kit'
-import { generateAgentUuidV5 } from '@/utils/agentId'
 import type { ImportedProfile } from '@/utils/credentials'
 import { formatAccountLabel, planTagProps } from '@/utils/format'
 import {
@@ -61,6 +60,8 @@ watch(
   () => props.visible,
   (visible) => {
     if (visible) startRound()
+    // Forgets the plaintext key however the dialog is closed; the rest stays while it fades out.
+    else if (completed.value) completed.value = { ...completed.value, account_api_key: '' }
   },
   { immediate: true }
 )

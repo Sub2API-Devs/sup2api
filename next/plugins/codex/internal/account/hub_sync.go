@@ -34,7 +34,7 @@ func (s *Service) PushSettingsToHub(ctx context.Context, hubBase, hubKey string,
 // If ValidateSettings just deferred an explicit remote settings push for a newly saved hub_base_url,
 // that one-shot push is flushed first now that the host allowlists hub_base_url.
 func (s *Service) OnSettingsConfigured(ctx context.Context, st *persona.Settings) {
-	s.resetRemoteSettings()
+	s.remote.Reset()
 	s.invalidatePolicySync()
 	hubBase, hubKey, ok := validHubAdminConfig(st)
 	pending := s.pendingRemotePush.Swap(nil)
@@ -42,8 +42,9 @@ func (s *Service) OnSettingsConfigured(ctx context.Context, st *persona.Settings
 		return
 	}
 	if pending != nil && pending.hubBase == hubBase && pending.hubKey == hubKey {
-		if err := s.PushSettingsToHub(ctx, hubBase, hubKey, pending.settings); err == nil {
-			s.lastRemote.Store(pending.settings)
+		if full, err := s.pushSubmittedSettings(ctx, hubBase, hubKey, pending.raw, pending.settings); err == nil {
+			s.StoreRemoteSettings(full)
+			return
 		}
 	}
 	s.refreshRemoteSettingsIfStale(ctx)

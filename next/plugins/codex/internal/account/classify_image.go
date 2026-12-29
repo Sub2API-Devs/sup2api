@@ -6,8 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tidwall/gjson"
-
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
@@ -26,16 +24,8 @@ func normalizeImageLimitID(raw string) (string, bool) {
 }
 
 func extractImageLimitFromJSON(body []byte) (string, bool) {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return "", false
-	}
-	for _, path := range []string{
-		"error.limit_id", "limit_id",
-		"error.rate_limit_reached_type", "rate_limit_reached_type",
-		"error.metered_limit_name", "metered_limit_name",
-		"error.limit_name", "limit_name",
-	} {
-		if id, ok := normalizeImageLimitID(gjson.GetBytes(body, path).String()); ok {
+	for _, key := range []string{"limit_id", "rate_limit_reached_type", "metered_limit_name", "limit_name"} {
+		if id, ok := normalizeImageLimitID(subhubclient.LookupPartialString(body, key)); ok {
 			return id, true
 		}
 	}
@@ -73,12 +63,11 @@ func detectImageLimitID(in *pluginv1.ClassifyErrorRequest) (string, bool) {
 	return "", false
 }
 
-func parseImageBodyOrHeaderReset(in *pluginv1.ClassifyErrorRequest, imgLimit string, now time.Time) (time.Time, string, bool) {
-	body := in.GetBodyPrefix()
-	if t, src, ok := parseBodyReset(body, now); ok {
+func parseImageBodyOrHeaderReset(in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardError, imgLimit string, now time.Time) (time.Time, string, bool) {
+	if t, src, ok := parseBodyReset(e, now); ok {
 		return t, src, true
 	}
-	if t, src, ok := parseExtendedJSONReset(body, now); ok {
+	if t, src, ok := parseExtendedJSONReset(in.GetBodyPrefix(), now); ok {
 		return t, src, true
 	}
 	hdrPrefix := "x-" + strings.ReplaceAll(imgLimit, "_", "-")
@@ -86,23 +75,18 @@ func parseImageBodyOrHeaderReset(in *pluginv1.ClassifyErrorRequest, imgLimit str
 }
 
 func parseExtendedJSONReset(body []byte, now time.Time) (time.Time, string, bool) {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return time.Time{}, "", false
+	number := func(key string) float64 {
+		n, _ := strconv.ParseFloat(subhubclient.LookupPartialString(body, key), 64)
+		return n
 	}
-	for _, path := range []string{"error.reset_at", "resets_at", "reset_at"} {
-		v := gjson.GetBytes(body, path)
-		if v.Type == gjson.Number {
-			if t, ok := unixOrMillisFutureTime(v.Float(), now); ok {
-				return t, "reset_at", true
-			}
+	for _, key := range []string{"reset_at", "resets_at"} {
+		if t, ok := unixOrMillisFutureTime(number(key), now); ok {
+			return t, "reset_at", true
 		}
 	}
-	for _, path := range []string{"error.reset_after_seconds", "resets_in_seconds", "reset_after_seconds"} {
-		v := gjson.GetBytes(body, path)
-		if v.Type == gjson.Number {
-			if t, ok := deltaSecondsFutureTime(v.Float(), now); ok {
-				return t, "reset_after_seconds", true
-			}
+	for _, key := range []string{"reset_after_seconds", "resets_in_seconds"} {
+		if t, ok := deltaSecondsFutureTime(number(key), now); ok {
+			return t, "reset_after_seconds", true
 		}
 	}
 	return time.Time{}, "", false
@@ -170,7 +154,7 @@ func classifyImageRateLimit429(
 		Effect: classify.Cooldown,
 		Reason: "image generation rate limit (" + imgLimit + ")",
 		Until: func(inp *classify.Input) (time.Time, string, bool) {
-			if t, src, ok := parseImageBodyOrHeaderReset(in, imgLimit, now); ok {
+			if t, src, ok := parseImageBodyOrHeaderReset(in, e, imgLimit, now); ok {
 				return t, src, true
 			}
 			return classify.RetryAfter(inp)

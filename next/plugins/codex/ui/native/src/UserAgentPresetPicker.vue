@@ -286,17 +286,17 @@ function onRandomize() {
 </script>
 
 <template>
-  <div class="cx-ua-picker" :data-testid="`${testidPrefix}-picker`">
-    <div class="cx-ua-grid" :data-testid="`${testidPrefix}-details`">
+  <div class="codex-ua-picker" :data-testid="`${testidPrefix}-picker`">
+    <div class="codex-ua-grid" :data-testid="`${testidPrefix}-details`">
       <SField :label="t('agent.uaPreset')" size="sm">
-        <div class="cx-link-row">
+        <div class="codex-row-nowrap">
           <SSelect
             :model-value="activePresetValue"
             :options="presetOptions"
             :placeholder="isLegacyCustom ? t('agent.uaLegacyOption') : undefined"
             :disabled="disabled"
             size="sm"
-            class="cx-grow"
+            class="codex-grow"
             :data-testid="`${testidPrefix}-preset`"
             @update:model-value="onSelectPreset"
           />
@@ -370,9 +370,9 @@ function onRandomize() {
       />
     </SField>
 
-    <div class="cx-ua-preview" :data-testid="`${testidPrefix}-preview`">
-      <div class="cx-ua-preview-row">
-        <code class="cx-ua-preview-code" :data-testid="`${testidPrefix}-preview-ua`">{{ previewUA }}</code>
+    <div class="codex-ua-preview" :data-testid="`${testidPrefix}-preview`">
+      <div class="codex-ua-preview-row">
+        <code class="codex-ua-preview-code" :data-testid="`${testidPrefix}-preview-ua`">{{ previewUA }}</code>
         <SCopyButton
           :text="previewCopyText"
           :label="t('agent.uaPreviewCopy')"
@@ -382,7 +382,7 @@ function onRandomize() {
           :data-testid="`${testidPrefix}-preview-copy`"
         />
       </div>
-      <div class="cx-ua-preview-meta" :data-testid="`${testidPrefix}-preview-meta`">{{ previewMeta }}</div>
+      <div class="codex-ua-preview-meta" :data-testid="`${testidPrefix}-preview-meta`">{{ previewMeta }}</div>
     </div>
   </div>
 </template>

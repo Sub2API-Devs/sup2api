@@ -35,7 +35,7 @@ type harnessPlugin struct {
 }
 
 func (p *harnessPlugin) Init(_ context.Context, h pluginsdk.Host) error {
-	p.svc.hostFn = func() pluginsdk.Host { return h }
+	p.svc.SetHost(h)
 	return nil
 }
 
@@ -230,4 +230,9 @@ func mustData(t *testing.T, raw []byte, v any) {
 		t.Fatalf("no data in %s", raw)
 	}
 	mustJSON(t, env.Data, v)
+}
+
+// ValidateCredentials checks submitted credentials and settings without a hub.
+func ValidateCredentials(in *pluginv1.ValidateCredentialsRequest) *pluginv1.ValidateCredentialsResponse {
+	return (*Service)(nil).ValidateAndPushCredentials(context.Background(), in)
 }

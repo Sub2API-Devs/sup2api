@@ -91,19 +91,6 @@ export interface OverviewStats {
   banned: number
 }
 
-export interface AccountsQuery {
-  page: number
-  page_size: number
-  search: string
-  status: string
-  plan_type: string
-}
-
-export interface AccountsPage {
-  items: HubAccount[]
-  total: number
-}
-
 /** What every way of authorizing an account accepts. */
 export interface AuthCommonFields {
   name?: string

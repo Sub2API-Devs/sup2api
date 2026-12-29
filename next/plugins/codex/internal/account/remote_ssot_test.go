@@ -177,6 +177,53 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 	}
 }
 
+// A setting the request leaves out keeps the value codex-hub has, whichever way it was submitted.
+func TestPartialSettingsKeepTheRest(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_partial"
+	const stored = `{"data":{"configured_user_agent":"ua/1","configured_originator":"orig","session_pool_size":4,"session_ttl_minutes":61,
+		"turn_pool_size":5,"turn_ttl_minutes":31,"native_websocket_enabled":false,"ws_max_connections":7,"telemetry_enabled":false,
+		"encrypted_rectify_enabled":false,"auto_reset_enabled":true,"auto_reset_threshold_dir":"lte","auto_reset_days":2.5,"auto_credits_enabled":true}}`
+	var sent gjson.Result
+	down := false
+	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		switch {
+		case down:
+			return &pluginv1.ExecutionHTTPResponse{Status: 503}, nil
+		case in.GetMethod() == http.MethodPut:
+			sent = gjson.ParseBytes(in.GetBody())
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{}`)}, nil
+		}
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(stored)}, nil
+	}
+	const want = `{"auto_credits_enabled":true,"auto_reset_days":2.5,"auto_reset_enabled":true,"auto_reset_threshold_dir":"lte","encrypted_rectify_enabled":false,` +
+		`"native_websocket":true,"native_websocket_enabled":true,"originator":"orig","session_pool_size":9,"session_ttl_minutes":61,"telemetry_enabled":false,` +
+		`"turn_pool_size":5,"turn_ttl_minutes":31,"user_agent":"ua/1","ws_max_connections":7}`
+	partial := map[string]any{"session_pool_size": 9, "native_websocket": true}
+
+	if r := h.Do(http.MethodPut, HubSettingsRoutePath, nil, partial); r.GetStatus() != http.StatusOK || sent.Raw != want {
+		t.Fatalf("PUT /hub/settings = %d %s\nsent %s\nwant %s", r.GetStatus(), r.GetBody(), sent.Raw, want)
+	}
+	sent = gjson.Result{}
+	raw := []byte(`{"hub_base_url":"` + h.settings.HubBaseURL + `","hub_api_key":"cxh_adm_partial","session_pool_size":9,"native_websocket":true}`)
+	st, _, err := persona.ParseAndValidateSettings(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.ValidateAndPushRemoteSettings(context.Background(), raw, st); err != nil || sent.Raw != want {
+		t.Fatalf("the plugin settings: %v\nsent %s\nwant %s", err, sent.Raw, want)
+	}
+	if eff := h.svc.EffectiveRemoteSettings(); eff.EffectiveTelemetryEnabled() || eff.SessionPoolSize != 9 {
+		t.Errorf("cached settings %+v", eff)
+	}
+
+	// What the hub has is not known: nothing is sent.
+	down, sent = true, gjson.Result{}
+	if r := h.Do(http.MethodPut, HubSettingsRoutePath, nil, partial); r.GetStatus() < 500 || sent.Raw != "" {
+		t.Errorf("hub down: %d %s, sent %s", r.GetStatus(), r.GetBody(), sent.Raw)
+	}
+}
+
 func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 	h := startAccountHarness(t)
 	ctx := context.Background()

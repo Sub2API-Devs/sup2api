@@ -11,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 const (
@@ -18,18 +20,6 @@ const (
 	DefaultIdleTimeout  = 15 * time.Minute
 	defaultReapInterval = 2 * time.Minute
 )
-
-var hopByHopHeaders = map[string]bool{
-	"Connection":          true,
-	"Keep-Alive":          true,
-	"Proxy-Authenticate":  true,
-	"Proxy-Authorization": true,
-	"Te":                  true,
-	"Trailer":             true,
-	"Transfer-Encoding":   true,
-	"Upgrade":             true,
-	"Host":                true,
-}
 
 // PoolOptions configures the per-(accountID, proxyURL) isolated uTLS transport pool.
 type PoolOptions struct {
@@ -182,7 +172,7 @@ func buildOutboundRequest(ctx context.Context, req Request, urlStr string) (*htt
 	}
 	for k, v := range req.Headers {
 		ck := http.CanonicalHeaderKey(k)
-		if hopByHopHeaders[ck] {
+		if ck == "Host" || hubcore.IsHopByHopHeader(ck) {
 			continue
 		}
 		if ck == "X-Goog-Api-Client" && strings.Contains(strings.ToLower(v), "gl-node") {

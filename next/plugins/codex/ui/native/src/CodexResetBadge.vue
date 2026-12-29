@@ -32,7 +32,7 @@ watch(
   () => props.account,
   (a) => {
     requestResetCount(a.id)
-    if (host.can?.('codex:view') === true) requestAutomation(a.id)
+    if (host.can('codex:view')) requestAutomation(a.id)
   },
   { immediate: true }
 )

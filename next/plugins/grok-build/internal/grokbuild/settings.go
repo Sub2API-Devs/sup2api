@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -126,7 +125,6 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 		return err
 	}
 	p.connection.Store(c)
-	p.remote.Reset()
 	return nil
 }
 
@@ -171,16 +169,8 @@ func (p *Plugin) hubAddress() (string, error) {
 
 // managedHub is the connection for a route that needs the management key.
 func (p *Plugin) managedHub() (Connection, *pluginv1.HTTPResponse) {
-	c := p.saved()
-	if c.HubBaseURL == "" || c.HubAPIKey == "" {
-		return c, notConfigured()
-	}
-	return c, nil
-}
-
-func notConfigured() *pluginv1.HTTPResponse {
-	return pluginsdk.ErrorResponse(http.StatusBadRequest, "hub_not_configured",
-		"enter the Grok Hub address and management key in the plugin settings first / 请先在插件设置中填写 Grok Hub 服务地址与管理密钥")
+	base, key, bad := p.hub.ManagedHub()
+	return Connection{HubBaseURL: base, HubAPIKey: key}, bad
 }
 
 func succeeded(r *pluginv1.ExecutionHTTPResponse) bool {

@@ -38,8 +38,9 @@ RUN npm run build
 # -----------------------------------------------------------------------------
 FROM ${RUST_IMAGE} AS cli-builder
 ARG TARGETARCH
-# Path dependency of codex-cli (../subhub/rust-bridge).
+# Path dependencies of codex-cli (../subhub/rust-bridge, ../subhub/rust-net-policy).
 COPY subhub/rust-bridge /src/subhub/rust-bridge
+COPY subhub/rust-net-policy /src/subhub/rust-net-policy
 WORKDIR /src/codex-cli
 COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
 COPY codex-cli/src ./src

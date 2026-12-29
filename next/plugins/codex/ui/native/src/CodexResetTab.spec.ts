@@ -3,7 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { ApiError, type PluginHost } from '@sub2api/host'
 import CodexResetTab from './CodexResetTab.vue'
-import { invalidateAutomation, resolveEffectivePolicy } from './automation'
+import { clearAutomation, resolveEffectivePolicy } from './automation'
 import { setHost } from './host'
 
 // A plugin host whose t() returns the key; the plugin API answers POSTs from
@@ -66,7 +66,7 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
-  invalidateAutomation()
+  clearAutomation()
   setHost(null)
 })
 
@@ -99,7 +99,7 @@ describe('CodexResetTab', () => {
     expect(rows.map((r) => r.attributes('data-status'))).toEqual(['available', 'redeemed'])
     expect(rows[0].text()).toContain('reset.status.available')
     expect(rows[1].text()).toContain('reset.status.redeemed')
-    expect(rows[1].classes()).toContain('cx-reset-item--spent')
+    expect(rows[1].classes()).toContain('codex-reset-item--spent')
     expect(rows[0].findAll('button')).toHaveLength(1)
     expect(rows[1].findAll('button')).toHaveLength(0)
   })
@@ -119,7 +119,7 @@ describe('CodexResetTab', () => {
     // The plugin already had the core query the upstream: only the snapshot is read.
     expect(host.api.get).toHaveBeenCalledWith('/accounts/29/quota')
     expect(w.get('[data-testid="codex-reset-count"]').text()).toBe('1')
-    expect(w.get('.cx-reset-window').text()).toContain('0%')
+    expect(w.get('.codex-reset-window').text()).toContain('0%')
     expect(w.text()).not.toContain('reset.fullHint')
     expect(w.find('[data-testid="codex-reset-usage-awaiting"]').exists()).toBe(false)
     // The host reloads the account (its row's status and usage).
@@ -135,10 +135,10 @@ describe('CodexResetTab', () => {
         : { available_count: 1, credits: [CREDITS.credits[1]] }
     await w.get('[data-testid="codex-reset-use-next"]').trigger('click')
     await flushPromises()
-    expect(w.get('.cx-reset-window').text()).toContain('0%')
+    expect(w.get('.codex-reset-window').text()).toContain('0%')
     await w.setProps({ account: { id: 29, name: 'plus', quota: { windows: [{ key: '5h', utilization: 42, resets_at: '2026-11-10T17:00:00Z' }] } } })
     await flushPromises()
-    expect(w.get('.cx-reset-window').text()).toContain('42%')
+    expect(w.get('.codex-reset-window').text()).toContain('42%')
   })
 
   it('warns when the account stays disabled after the reset', async () => {
@@ -246,7 +246,7 @@ describe('CodexResetTab', () => {
     expect(w.text()).toContain('无法连接 ChatGPT')
     expect(w.text()).not.toContain('ChatGPT unreachable')
     expect(w.text()).not.toContain('reset.emptyTitle')
-    expect(w.find('.cx-reset-list').exists()).toBe(false)
+    expect(w.find('.codex-reset-list').exists()).toBe(false)
   })
 
   it('fetches automation summary with include_history=true and renders policy card & recent history (up to 10 entries)', async () => {

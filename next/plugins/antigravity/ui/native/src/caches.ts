@@ -1,10 +1,7 @@
 import type { Tone } from '@sub2api/ui'
-import { parseAccountIssue, type AccountIssue } from './accountIssue'
-import { createSummaryCache } from './summaryCache'
+import { createSummaryCache } from '@subhub/plugin-ui'
 import {
-  summarizeIssues,
   summarizeSubscriptions,
-  type AccountIssueWire,
   type AccountSummary,
   type EgressReport,
   type FamilyGroupReport,
@@ -12,7 +9,6 @@ import {
 } from './host'
 
 export const subscriptionCache = createSummaryCache<AccountSummary>((ids) => summarizeSubscriptions(ids))
-export const issueCache = createSummaryCache<AccountIssueWire>((ids) => summarizeIssues(ids))
 
 export function requestSubscriptionSummary(id: number) {
   if (id > 0) subscriptionCache.request(id)
@@ -24,23 +20,6 @@ export function subscriptionSummaryOf(id: number): AccountSummary | undefined {
 
 export function subscriptionAnswered(id: number): boolean {
   return subscriptionCache.answered(id)
-}
-
-export function requestAccountIssue(id: number) {
-  if (id > 0) issueCache.request(id)
-}
-
-export function accountIssueOf(id: number): AccountIssue | null {
-  return parseAccountIssue(issueCache.get(id))
-}
-
-export function setCachedAccountIssue(id: number, raw: AccountIssueWire | null) {
-  if (id <= 0) return
-  if (!raw) {
-    issueCache.invalidate(id)
-    return
-  }
-  issueCache.set(id, raw)
 }
 
 export function syncCachesFromRemoteView(id: number, view: RemoteAccountView | null | undefined) {
@@ -132,26 +111,5 @@ export function familyAlertOf(fg?: FamilyGroupReport | null): FamilyAlertInfo | 
     tone: fg.has_banned_peer || fg.severity === 'blocked' ? 'danger' : 'warning',
     banned: Boolean(fg.has_banned_peer),
     peerCount
-  }
-}
-
-export type CallbackShape = 'empty' | 'ok' | 'denied' | 'no_code' | 'invalid'
-
-export function googleCallbackShape(raw: string): CallbackShape {
-  const s = raw.trim()
-  if (!s) return 'empty'
-  const looksUrl = s.includes('://') || s.startsWith('/') || s.includes('?') || s.includes('code=') || s.includes('error=')
-  if (!looksUrl) {
-    return /\s/.test(s) ? 'invalid' : 'ok'
-  }
-  try {
-    const qIdx = s.indexOf('?')
-    const query = qIdx >= 0 ? s.slice(qIdx + 1).split('#', 1)[0] : s.includes('=') ? s : ''
-    const params = new URLSearchParams(query)
-    if (params.get('error')) return 'denied'
-    if (params.get('code')?.trim()) return 'ok'
-    return 'no_code'
-  } catch {
-    return 'invalid'
   }
 }

@@ -1,6 +1,6 @@
 # Grok Build：`grok_build` 插件与独立服务 `grok-hub`
 
-`grok_build`（目录 `next/plugins/grok-build`，发布者 `sub2api`，现为 `0.4.0`，`hostCompat: ">=0.3.31 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `grok-hub`。`grok-hub`（源码 `next/hubs/grok`）负责 xAI Grok Build 订阅账号的授权、令牌保管与续期、会话、转发和额度查询，并内嵌托管传输 CLI `sub2api-grok-cli`（`next/grok-cli`，对齐 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) `1.0.45`）。
+`grok_build`（目录 `next/plugins/grok-build`，发布者 `sub2api`，现为 `0.4.0`，`hostCompat: ">=0.3.33 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `grok-hub`。`grok-hub`（源码 `next/hubs/grok`）负责 xAI Grok Build 订阅账号的授权、令牌保管与续期、会话、转发和额度查询，并内嵌托管传输 CLI `sub2api-grok-cli`（`next/grok-cli`，对齐 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) `1.0.45`）。
 
 第 1–4 节是现行手册，设计约定见 CONTRACTS §180（共用底座见 §179）。第 5–10 节是 0.3.x 的说明，只作演进参考；其中第 8 节的独立 CLI 用法仍然有效。
 
@@ -115,6 +115,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 | | `GET /grok/v1/videos/:id`（免费） | `/v1/videos/:id` |
 | | `POST /grok/v1/tts`、`/grok/v1/stt` | `/v1/tts`、`/v1/stt` |
 
+- `/grok/v1/stt` 除 JSON 外也接受 `multipart/form-data` 上传音频文件（核心 0.3.33 起），表单原样送到 xAI。其他端点只收 JSON。
 - 语音端点不要求请求体带 `model`，默认按 `grok-voice` 计费。
 - 建议开放的协议是 `anthropic.messages` 与 `gemini.generate`，由核心转换。
 - `grok-hub` 的视频与语音端点也可以用 `/grok/v1/*` 访问；另有 `GET /v1/models`，供控制台拉取模型列表。
@@ -131,7 +132,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 
 ### 3.4 管理路由
 
-都在 `/api/v1/p/grok_build` 下。`GET /hub/settings` 需要 `grok_build:view`，其余需要 `grok_build:manage`。
+都在 `/api/v1/p/grok_build` 下。`GET /hub/settings` 与 `POST /issue/summary` 需要 `grok_build:view`，其余需要 `grok_build:manage`。
 
 | 路由 | 用途 |
 |---|---|
@@ -143,6 +144,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 | `POST /auth/key/verify` | 核验要绑定的单号密钥 |
 | `POST /account/remote` | 读取账号在 `grok-hub` 上的参数 |
 | `POST /account/import-legacy` | 导入一个 0.3.x 账号，返回要保存的新凭证 |
+| `POST /issue/summary` | 账号列表的待处理事项徽标：封禁、待验证、代理被拒 |
 | `POST /billing/probe` | 账号详情“额度与套餐”页的查询 |
 
 ### 3.5 错误与账号处理
@@ -151,14 +153,17 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 
 | 看到的错误 | 含义 | 账号 | 怎么办 |
 |---|---|---|---|
-| `502 proxy_error` | 代理连不上，或代理返回拦截页 | 短暂冷却，最长 10 分钟 | 检查代理 |
+| `502 proxy_error` | 代理连不上，或代理返回拦截页 | 冷却 1 分钟，连续发生逐次延长，最长 30 分钟 | 检查代理 |
+| 徽标显示“代理未同步” | `grok-hub` 不接受账号绑定的代理（如内网地址） | 停止转发，直到换成可用的代理 | 修正或更换代理，保存后自动恢复 |
 | `400 content_policy_violation` | 内容被 xAI 拒绝 | 不受影响 | 调整请求内容 |
 | `401 upstream_auth_rejected` | 登录已失效 | 停用 30 天 | 重新授权，保存后手动启用 |
 | `403 account_banned` | 账号被 xAI 封禁 | 停用 365 天 | 向 xAI 申诉或更换账号 |
 | `403 verification_required` | xAI 要求验证账号 | 停用 30 天 | 完成验证后手动启用 |
 | `429 account_quota_exhausted` | 账号额度用尽 | 停用到额度重置 | 见 3.6 |
 | `429 model_quota_exhausted` | 某个模型的额度用尽 | 只停该模型，到时恢复 | 换用其他模型 |
-| `429 rate_limited` | 触发速率限制 | 冷却到 `Retry-After`，最长 1 小时 | 无需处理 |
+| `429 rate_limited` | 触发速率限制 | 冷却到 `Retry-After`，最长 1 小时；没给时间时 15 秒起，最长 5 分钟 | 无需处理 |
+
+封禁、待验证和代理被拒会在账号列表显示徽标，点开可以看到原因和验证、申诉链接。流式回答中途才出现的错误，同样会立即停用或冷却账号。
 
 重新授权同一个账号时单号密钥不变，插件看不出凭证已更新，所以停用要在账号列表手动启用。换绑到另一个单号密钥时，插件会自动解除旧凭证造成的停用。
 
@@ -172,7 +177,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 ## 4. 从 0.3.x 升级
 
 1. 部署 `grok-hub`（第 2 节），确认 `/healthz` 返回 200，取得管理密钥。
-2. 把**所有** `sup2api` 节点升级到 `grok_build` 0.4.0。升级后，0.3.x 的账号在导入前不转发请求，建议安排在低峰。
+2. 把**所有** `sup2api` 节点先升级到核心 0.3.33，再升级到 `grok_build` 0.4.0。升级后，0.3.x 的账号在导入前不转发请求，建议安排在低峰。
 3. 在插件设置里填写服务地址和管理密钥，测试连接。0.3.x 的客户端身份、槽位数等旧设置不会自动带过去，需要时在同一页重新填写。
 4. 在设置页点“**一键同步至 Grok Hub**”。它逐个导入旧账号，保存新的单号密钥，并列出失败的账号和原因。也可以编辑单个账号，点“一键导入至 Grok Hub”后保存；不导入直接保存会被拒绝，并提示先一键导入或重新授权。
 5. 对账号做一次模型测试。
@@ -186,7 +191,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 - 不要在还有节点运行 0.3.x 时导入：旧节点会继续续期同一个令牌，两边可能互相作废。
 - 导入后回退到 0.3.x 时，账号里已没有旧令牌，需要重新授权。
 - 导入失败并提示代理信息不完整时，先修正账号绑定的代理。
-- **内网代理**：账号绑定的代理在内网、局域网或本机时，先给 `grok-hub` 设置 `GROK_HUB_ALLOW_PRIVATE_PROXY=true` 再导入。没有设置时 `grok-hub` 以 400 拒绝该代理；导入后才改绑内网代理的，核心只记日志，控制台显示新代理，但 `grok-hub` 仍在用原来的代理或直连。
+- **内网代理**：账号绑定的代理在内网、局域网或本机时，先给 `grok-hub` 设置 `GROK_HUB_ALLOW_PRIVATE_PROXY=true` 再导入。没有设置时 `grok-hub` 以 400 拒绝该代理；导入后才改绑内网代理的，账号会停止转发并显示“代理未同步”，换成 `grok-hub` 接受的代理后自动恢复。
 - **默认值不再固定**：旧账号保存的 Base URL、客户端版本号、客户端标识等于官方默认值时，按未设置导入，以后跟随 `grok-hub` 的全局设置；自定义的值照常保留。
 - **停用状态**：导入并保存后，0.3.x 因额度用尽（`Grok usage limit reached`）造成的停用自动解除，由下一次请求重新判断。0.3.x 因封禁或 401 造成的停用保留，确认账号可用（例如模型测试通过）后手动启用。管理员手动停用的账号不受影响。
 - 令牌已失效的账号也能导入，但要重新授权才能使用。
@@ -211,7 +216,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
   | 529 | `529 server_is_overloaded` |
   | 其他 4xx | 原状态码，`invalid_request` |
 
-- **语音识别 `/grok/v1/stt`**：经 `sup2api` 只能发 JSON（如 `{"url": "..."}`），核心对非 JSON 请求体返回 400，这一点与 0.3.x 相同。要用 `multipart/form-data` 上传文件，需用单号密钥直接请求 `grok-hub`。
+- **语音识别 `/grok/v1/stt`** 可以用 `multipart/form-data` 直接上传音频文件，也可以继续发 JSON（如 `{"url": "..."}`）。0.3.x 只能发 JSON。
 
 ---
 

@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { AccountKeyResultBox } from '@subhub/web-kit'
+import { AccountKeyResultBox, ExternalLink } from '@subhub/web-kit'
 import type { AuthCommonFields, AuthCompleteResult, HubAccount } from '@/api/types'
 import { t } from '@/kit'
 import { accountLabel, planTag } from '@/utils/format'
 import AuthImportTab from './auth/AuthImportTab.vue'
 import AuthOAuthTab from './auth/AuthOAuthTab.vue'
-import ExternalLink from './ExternalLink.vue'
 import ProxyField from './ProxyField.vue'
 
 const visible = defineModel<boolean>('visible', { required: true })
@@ -43,7 +42,15 @@ function reset() {
   Object.assign(form, { name: props.account?.name ?? '', proxy: '', clearProxy: false })
 }
 
-watch(visible, (shown) => shown && reset(), { immediate: true })
+watch(
+  visible,
+  (shown) => {
+    if (shown) reset()
+    // Forgets the plaintext key however the dialog is closed; the rest stays while it fades out.
+    else if (result.value) result.value = { ...result.value, account_api_key: '' }
+  },
+  { immediate: true }
+)
 
 function handleCompleted(completed: AuthCompleteResult) {
   result.value = completed

@@ -14,6 +14,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 func newStore(t *testing.T) *store.Store {
@@ -130,7 +131,7 @@ func TestSaveRefreshedTokens(t *testing.T) {
 	ctx := t.Context()
 	id := save(t, st, login("one")).Account.ID
 	next := store.Tokens{AccessToken: "at-2", RefreshToken: "rt-2", ExpiresAt: time.Now().Add(time.Hour).Unix()}
-	if err := st.SaveRefreshedTokens(ctx, id, "rt-stale", next, "", store.Profile{}); !errors.Is(err, store.ErrCredentialsChanged) {
+	if err := st.SaveRefreshedTokens(ctx, id, "rt-stale", next, "", store.Profile{}); !errors.Is(err, hubcore.ErrCredentialsChanged) {
 		t.Errorf("stale refresh = %v", err)
 	}
 	_, err := st.TransitionAccountStatus(ctx, id, store.StatusAuthExpired, "gone")

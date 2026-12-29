@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,6 +53,7 @@ type realHubMockOpenAI struct {
 	nextAcct string
 	nextPlan string
 	tokenSeq int
+	cutTurns bool // HTTP turns break off after the first delta
 	httpReqs []realHubUpstreamHTTP
 	wsConns  []realHubUpstreamWS
 }
@@ -142,6 +144,12 @@ func (m *realHubMockOpenAI) lastResponsesWS() (realHubUpstreamWS, bool) {
 		cp.Frames[i] = bytes.Clone(f)
 	}
 	return cp, true
+}
+
+func (m *realHubMockOpenAI) setCutTurns(cut bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cutTurns = cut
 }
 
 func decodeMaybeZstdBody(r *http.Request) ([]byte, error) {
@@ -260,7 +268,15 @@ func (m *realHubMockOpenAI) handleCodexResponses(w http.ResponseWriter, r *http.
 	createdEv := fmt.Sprintf(`{"type":"response.created","response":{"id":%q,"object":"response","status":"in_progress","model":%q}}`, respID, model)
 	deltaEv := fmt.Sprintf(`{"type":"response.output_text.delta","item_id":"msg_real_1","output_index":0,"content_index":0,"delta":%q}`, reply)
 	completedEv := fmt.Sprintf(`{"type":"response.completed","response":{"id":%q,"object":"response","status":"completed","model":%q,"output":[{"type":"message","id":"msg_real_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":%q,"annotations":[]}]}],"usage":{"input_tokens":18,"input_tokens_details":{"cached_tokens":0},"output_tokens":7,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":25}}}`, respID, model, reply)
-	_, _ = fmt.Fprintf(w, "event: response.created\ndata: %s\n\nevent: response.output_text.delta\ndata: %s\n\nevent: response.completed\ndata: %s\n\n", createdEv, deltaEv, completedEv)
+	_, _ = fmt.Fprintf(w, "event: response.created\ndata: %s\n\nevent: response.output_text.delta\ndata: %s\n\n", createdEv, deltaEv)
+	m.mu.Lock()
+	cut := m.cutTurns
+	m.mu.Unlock()
+	if cut {
+		_ = http.NewResponseController(w).Flush()
+		panic(http.ErrAbortHandler)
+	}
+	_, _ = fmt.Fprintf(w, "event: response.completed\ndata: %s\n\n", completedEv)
 }
 
 func (m *realHubMockOpenAI) handleCodexResponsesWS(w http.ResponseWriter, r *http.Request) {
@@ -338,15 +354,27 @@ func buildCodexHubPackage(t *testing.T, hubDir, pkg string) string {
 	return binPath
 }
 
+// embeddedCodexHubBin names a codex-hub built with -tags embedcli, which runs the real Rust sub2api-codex-cli.
+func embeddedCodexHubBin() string { return os.Getenv("CODEX_E2E_EMBEDDED_HUB_BIN") }
+
 func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL string) *realCodexHubHandle {
 	t.Helper()
 	_, thisFile, _, _ := goruntime.Caller(0)
 	hubDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "hubs", "codex"))
 
-	// The hub always supervises a helper process. fakecli stands in for the Rust sub2api-codex-cli, so the real
-	// exec, ready banner, Unix socket and bridge protocol run without a Rust toolchain.
-	binPath := buildCodexHubPackage(t, hubDir, "./cmd/codex-hub")
-	fakeCLIBin := buildCodexHubPackage(t, hubDir, "./internal/bridge/bridgetest/fakecli")
+	// The hub always supervises a helper process. Without a helper named the hub runs the one embedded in it.
+	// By default fakecli stands in for the Rust sub2api-codex-cli, so the real exec, ready banner, Unix socket and
+	// bridge protocol run without a Rust toolchain.
+	binPath, helperBin := embeddedCodexHubBin(), ""
+	if binPath == "" {
+		binPath = buildCodexHubPackage(t, hubDir, "./cmd/codex-hub")
+		helperBin = buildCodexHubPackage(t, hubDir, "./internal/bridge/bridgetest/fakecli")
+	}
+	stateDir, err := os.MkdirTemp("", "ch-") // short: it holds a Unix socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
 
 	var schemaRand [4]byte
 	_, _ = rand.Read(schemaRand[:])
@@ -363,9 +391,8 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 		cmd.Dir = hubDir
 		cmd.Stdout = hubLog
 		cmd.Stderr = hubLog
-		cmd.Cancel = func() error {
-			return cmd.Process.Kill()
-		}
+		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+		cmd.WaitDelay = 15 * time.Second // then it is killed
 		cmd.Env = append(os.Environ(),
 			"CODEX_HUB_LISTEN="+hubAddr,
 			"DATABASE_URL="+pgDSN,
@@ -378,7 +405,8 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 			"CODEX_HUB_BOOTSTRAP_ADMIN_API_KEY="+adminKey,
 			"CODEX_HUB_ALLOW_PRIVATE=true",
 			"CODEX_HUB_ALLOW_PRIVATE_PROXY=true",
-			"CODEX_HUB_CLI_BIN="+fakeCLIBin,
+			"CODEX_HUB_CLI_BIN="+helperBin,
+			"CODEX_HUB_STATE_DIR="+stateDir,
 			"CODEX_HUB_AUTH_BASE_URL="+mockOpenAIURL,
 			"CODEX_HUB_CHATGPT_BASE_URL="+mockOpenAIURL,
 		)
@@ -409,8 +437,12 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 			}
 			resp, err := cli.Get(baseURL + "/healthz")
 			if err == nil {
+				health, _ := io.ReadAll(resp.Body)
 				_ = resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
+					if !gjson.GetBytes(health, "bridge_healthy").Bool() {
+						t.Errorf("codex-hub is ready without its helper: %s", health)
+					}
 					ready = true
 					break
 				}
@@ -430,8 +462,11 @@ func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL s
 			cancelProc()
 			select {
 			case <-exited:
-			case <-time.After(10 * time.Second):
-				t.Errorf("codex-hub subprocess did not exit within 10s")
+			case <-time.After(20 * time.Second):
+				t.Errorf("codex-hub subprocess did not exit within 20s")
+			}
+			if t.Failed() {
+				t.Logf("codex-hub log:\n%s", hubLog)
 			}
 		})
 		return &realCodexHubHandle{
@@ -1327,5 +1362,163 @@ func TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E(t *testing.T) {
 			t.Fatalf("OnEvents(account.deleted) did not delete account %d on codex-hub: HTTP %d %s", remoteID, stLast, lastAcc.Raw)
 		}
 		time.Sleep(30 * time.Millisecond)
+	}
+}
+
+// testRejectedProxy gives account a proxy no Hub takes (a cloud metadata address) and then one it takes. In between,
+// every node must see the issue and send nothing for the account; blocked checks one request on a node.
+func testRejectedProxy(t *testing.T, admins []*codexWireAPI, plugin string, account int64, goodPort int, blocked func(node int), serves func(node int) bool) {
+	t.Helper()
+	newProxy := func(name, host string, port int) int64 {
+		return admins[0].mustOK(http.MethodPost, "/proxies", map[string]any{"name": plugin + " " + name, "protocol": "http", "host": host, "port": port}).Get("id").Int()
+	}
+	setProxy := func(id int64) {
+		admins[0].mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", account), map[string]any{"proxy_id": id})
+	}
+	issue := func(node int) gjson.Result {
+		return admins[node].mustOK(http.MethodPost, "/p/"+plugin+"/issue/summary", map[string]any{"account_ids": []int64{account}}).
+			Get(fmt.Sprintf("accounts.%d", account))
+	}
+	setProxy(newProxy("refused", "169.254.169.254", 8080))
+	for node := range admins {
+		waitFor(t, "every node knows of the refused proxy", func() bool { return issue(node).Get("code").String() == "proxy_sync_rejected" })
+		if msg := issue(node).Get("message").String(); !strings.Contains(msg, "HTTP 400") {
+			t.Errorf("issue message %q does not say what the hub answered", msg)
+		}
+	}
+	// A node that read "no issue" just before goes by that for up to 5 seconds (issueMemoTTL).
+	time.Sleep(5500 * time.Millisecond)
+	for node := range admins {
+		blocked(node)
+	}
+	setProxy(newProxy("accepted", "127.0.0.1", goodPort))
+	for node := range admins {
+		waitFor(t, "the issue ends with a proxy the hub takes", func() bool { return !issue(node).Exists() })
+		waitFor(t, "the account serves again", func() bool { return serves(node) })
+	}
+	if got := admins[0].mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d", account), nil); got.Get("status").String() != "active" {
+		t.Errorf("the account did not come back: %s", got.Raw)
+	}
+}
+
+// lastFailure is the newest usage record of account, once it is one of a failure.
+func lastFailure(t *testing.T, api *codexWireAPI, account int64) (rec gjson.Result) {
+	t.Helper()
+	waitFor(t, "the failed stream is recorded as a failure", func() bool {
+		api.mustOK(http.MethodGet, "/usage?page=1&page_size=20", nil).ForEach(func(_, item gjson.Result) bool {
+			rec = item
+			return item.Get("account_id").Int() != account
+		})
+		return rec.Get("account_id").Int() == account && !rec.Get("success").Bool()
+	})
+	return rec
+}
+
+// TestCodexRealHubFaultsTwoNodeE2E follows two failures from the real codex-hub to the account in the core, on two
+// nodes: a turn that breaks off inside a 200 stream, and a proxy codex-hub does not take.
+func TestCodexRealHubFaultsTwoNodeE2E(t *testing.T) {
+	db := testutil.DB(t)
+	mr := miniredis.RunT(t)
+	openAI := newRealHubMockOpenAI(t)
+	exit := newRealHubTrackingProxy(t)
+	hub := startRealCodexHubSubprocess(t, testutil.DSN(db), mr.Addr(), openAI.srv.URL)
+	builtinDir, trustKey := codexWireBuiltin(t)
+	var nodes []*codexWireCore
+	var admins []*codexWireAPI
+	var adminID int64
+	for i := range 2 {
+		n := startCodexWireCore(t, db, mr, builtinDir, trustKey, fmt.Sprintf("codex-faults-%d", i+1), "admin@codex-faults.test", "Codex-Faults-Pass-123!")
+		api := n.admin()
+		adminID = api.login()
+		nodes, admins = append(nodes, n), append(admins, api)
+	}
+	api := admins[0]
+	configureCodexPluginSettings(t, admins, hub.baseURL, hub.adminKey, 3.5)
+
+	started := api.mustOK(http.MethodPost, "/p/codex/auth/codex/start", map[string]any{"name": "faults"})
+	authURL, err := url.Parse(started.Get("authorize_url").String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	exchanged := api.mustOK(http.MethodPost, "/p/codex/auth/codex/exchange", map[string]any{
+		"session_id":   started.Get("session_id").String(),
+		"callback_url": "http://localhost:1455/auth/callback?code=faults&state=" + url.QueryEscape(authURL.Query().Get("state")),
+	})
+	group := api.mustOK(http.MethodPost, "/groups", map[string]any{
+		"name": "codex-faults", "description": "", "visibility": "public", "rate_multiplier": "1", "model_allowlist": []string{},
+	}).Get("id").Int()
+	account := api.mustOK(http.MethodPost, "/accounts", map[string]any{
+		"name": "faults", "plugin_key": "codex", "type": "codex_oauth", "group_ids": []int64{group}, "max_concurrency": 10, "schedulable": true,
+		"credentials": map[string]any{"account_api_key": exchanged.Get("credentials.account_api_key").String(), "remote_account_id": exchanged.Get("credentials.remote_account_id").Int()},
+	}).Get("id").Int()
+	api.mustOK(http.MethodPost, "/prices", map[string]any{"model": "gpt-6-sol", "mode": "expression", "expression": "p*2 + c*10", "note": "faults"})
+	api.mustOK(http.MethodPost, fmt.Sprintf("/users/%d/balance/adjust", adminID), map[string]any{"amount": "100", "credit": true, "note": "seed"}, "Idempotency-Key", "codex-faults")
+	key := api.mustOK(http.MethodPost, "/me/api-keys", map[string]any{"name": "faults", "group_id": group}).Get("key").String()
+	ask := func(node int, stream bool) reply {
+		t.Helper()
+		return send(t, http.MethodPost, nodes[node].baseURL+"/v1/responses", key, map[string]any{"model": "gpt-6-sol", "input": "hello", "stream": stream})
+	}
+	serves := func(node int) bool { return ask(node, false).status == http.StatusOK }
+	for node := range nodes {
+		waitFor(t, "the account serves", func() bool { return serves(node) })
+	}
+	if embeddedCodexHubBin() != "" {
+		wantOfficialCodexRequest(t, openAI)
+	}
+
+	t.Run("a refused proxy", func(t *testing.T) {
+		testRejectedProxy(t, admins, "codex", account, exit.port, func(node int) {
+			before := openAI.responsesCalls()
+			if r := ask(node, false); r.status == http.StatusOK || openAI.responsesCalls() != before {
+				t.Errorf("node %d: HTTP %d, %d calls went out without the proxy", node+1, r.status, openAI.responsesCalls()-before)
+			}
+		}, serves)
+		if exit.countHost(strings.TrimPrefix(openAI.srv.URL, "http://")) == 0 {
+			t.Error("the accepted proxy carried nothing")
+		}
+	})
+
+	t.Run("a turn that breaks off", func(t *testing.T) {
+		openAI.setCutTurns(true)
+		defer openAI.setCutTurns(false)
+		r := ask(1, true)
+		if r.status != http.StatusOK || !bytes.Contains(r.body, []byte("real-openai-http-")) ||
+			!bytes.Contains(r.body, []byte("event: error\n")) || !bytes.Contains(r.body, []byte(`"code":"upstream_bad_gateway"`)) {
+			t.Fatalf("want the start of the answer and an error event: HTTP %d %s", r.status, r.body)
+		}
+		if rec := lastFailure(t, api, account); !strings.Contains(rec.Raw, "upstream_bad_gateway") && !strings.Contains(rec.Raw, "Upstream stream ended before completion") {
+			t.Errorf("the record does not name the failure: %s", rec.Raw)
+		}
+		acct := api.mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d", account), nil)
+		if acct.Get("status").String() != "active" || acct.Get("cooldown_until").String() == "" {
+			t.Errorf("want a cooldown alone: %s", acct.Raw)
+		}
+	})
+}
+
+// wantOfficialCodexRequest checks that the last turn left the hub as the real helper sends it, not as Go's client does.
+func wantOfficialCodexRequest(t *testing.T, openAI *realHubMockOpenAI) {
+	t.Helper()
+	req, ok := openAI.lastResponsesHTTP()
+	if !ok {
+		t.Fatal("no turn reached the upstream")
+	}
+	for name, want := range map[string]string{ // codex-rs 0.180.0 on macOS; the stand-in neither compresses nor accepts zstd
+		"Originator": "Codex Desktop", "Accept": "text/event-stream", "Accept-Encoding": "zstd,gzip", "Content-Encoding": "zstd", "Content-Type": "application/json",
+	} {
+		if got := req.Headers.Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if ua := req.Headers.Get("User-Agent"); !strings.HasPrefix(ua, "Codex Desktop/0.180.0 (Mac OS ") {
+		t.Errorf("User-Agent = %q", ua)
+	}
+	if id := req.Headers.Get("Session-Id"); len(id) != 36 || id != req.Headers.Get("Thread-Id") {
+		t.Errorf("Session-Id %q, Thread-Id %q", id, req.Headers.Get("Thread-Id"))
+	}
+	for name := range req.Headers {
+		if lower := strings.ToLower(name); strings.HasPrefix(lower, "x-sub2api-") || strings.HasPrefix(lower, "x-codex-hub-") || strings.HasPrefix(lower, "x-forwarded-") {
+			t.Errorf("%s went upstream", name)
+		}
 	}
 }

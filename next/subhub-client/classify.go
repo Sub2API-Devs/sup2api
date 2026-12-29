@@ -30,11 +30,14 @@ const (
 // and the request. The hub has already told apart whose fault a failure is, so
 // the status code and error.code decide everything:
 //
-//	400, 404, 405, 413, 415, 422   the request's fault: returned as it is
+//	400, 404, 405, 409, 410, 413,
+//	    415, 422                   the request's fault: returned as it is
+//	4xx invalid_request            the same, but for 401, 402, 403, 408, 426 and 429
 //	404 account_not_found          disabled 30 days
 //	401 upstream_auth_rejected,
 //	    token_revoked,
-//	    invalid_api_key            disabled 30 days
+//	    invalid_api_key            disabled 30 days; so with 409 upstream_auth_rejected
+//	                               or auth_rejected
 //	401 otherwise                  cooldown 5 minutes (DisableUnknown401: disabled)
 //	403 account_banned             disabled 365 days, AppealURL kept in Issues
 //	403 verification_required      disabled 30 days, VerifyURL kept in Issues
@@ -46,13 +49,20 @@ const (
 //	    websocket_disabled         another account, no penalty
 //	429 account_quota_exhausted    disabled until the quota resets (default 1 hour)
 //	429 model_quota_exhausted      the model alone is blocked in ModelGate
-//	429 otherwise                  cooldown (Retry-After, default 15 seconds, at most 1 hour)
-//	502 proxy_error                cooldown (Retry-After, default 60 seconds, at most
-//	                               10 minutes), not the account's failure
+//	429 otherwise                  cooldown (Retry-After or the reset time, at most 1 hour;
+//	                               default 15 seconds, growing to 5 minutes)
+//	502 proxy_error                cooldown (1 minute, growing to 30 minutes; longer when
+//	                               Retry-After says so, at most 30 minutes), not the
+//	                               account's failure
+//	503 local_bridge_unavailable,
+//	    upstream_refresh_transient,
+//	    account_load_failed,
+//	    service_unavailable        as 5xx, but not the account's failure
 //	5xx otherwise                  cooldown (Retry-After, default 10 seconds, at most 10 minutes)
 //
-// Everything but the first line is retried on another account. An error frame
-// inside a stream has no status; its code stands for one.
+// Everything but the first two lines is retried on another account. An error frame
+// inside a stream has no status, or a 500 or 502 of the core when it was read
+// while converting or collecting the stream; its code stands for one.
 //
 // The core applies a disable only when it carries a release time in the next
 // 366 days, so every disable here has one.
@@ -72,13 +82,25 @@ type Classifier struct {
 	// known code as well.
 	DisableUnknown401 bool
 
-	tracesOnce sync.Once
-	traces     hubTraces
+	once    sync.Once
+	traces  hubTraces
+	backoff *backoff
+}
+
+func (c *Classifier) init() {
+	c.once.Do(func() { c.traces, c.backoff = newHubTraces(c.Identity), newBackoff() })
+}
+
+// ForgetAccount starts the growing cooldowns of the account over, once its
+// credentials or proxy changed, its block was lifted or it was deleted.
+func (c *Classifier) ForgetAccount(accountID int64) {
+	c.init()
+	c.backoff.forget(accountID)
 }
 
 // Classify answers PlatformService.ClassifyError.
 func (c *Classifier) Classify(ctx context.Context, in *pluginv1.ClassifyErrorRequest, now time.Time) *pluginv1.ClassifyErrorResponse {
-	c.tracesOnce.Do(func() { c.traces = newHubTraces(c.Identity) })
+	c.init()
 	f := newFailure(in, now)
 	if c.CustomClassifier != nil {
 		if resp, ok := c.CustomClassifier(ctx, in, f.err, now); ok && resp != nil {
@@ -98,6 +120,8 @@ type failure struct {
 	now    time.Time
 	// partial: the body was cut short, err is what came before the cut.
 	partial bool
+	// framed: the error came inside a stream, so status is what its code stands for.
+	framed bool
 }
 
 func newFailure(in *pluginv1.ClassifyErrorRequest, now time.Time) failure {
@@ -105,11 +129,22 @@ func newFailure(in *pluginv1.ClassifyErrorRequest, now time.Time) failure {
 	f.err, f.partial = parseStandardError(in.GetBodyPrefix())
 	// A hub answers 409 when an account's authorization was rejected while
 	// another change of it was in flight.
-	if f.status == 0 || f.status == http.StatusConflict && f.err.Code == CodeUpstreamAuthRejected {
-		f.status = codeStatus[f.err.Code]
+	if f.status == http.StatusConflict && f.err.Code == codeAuthRejected {
+		f.err.Code = CodeUpstreamAuthRejected
+	}
+	coded := codeStatus[f.err.Code]
+	// While it converts or collects a stream, the core reports an error frame
+	// with a 500 or 502 of its own. A hub sends no code of a 4xx with those.
+	f.framed = f.status == 0 ||
+		(f.status == http.StatusInternalServerError || f.status == http.StatusBadGateway) && coded >= 400 && coded < 500
+	if f.framed || f.status == http.StatusConflict && f.err.Code == CodeUpstreamAuthRejected {
+		f.status = coded
 	}
 	return f
 }
+
+// codeAuthRejected is another name of CodeUpstreamAuthRejected.
+const codeAuthRejected = "auth_rejected"
 
 // codeStatus is the status a hub sends each code with.
 var codeStatus = map[string]int{
@@ -134,6 +169,9 @@ var codeStatus = map[string]int{
 	CodeUpstreamUnavailable:      http.StatusServiceUnavailable,
 	CodeLocalBridgeUnavailable:   http.StatusServiceUnavailable,
 	CodeUpstreamRefreshTransient: http.StatusServiceUnavailable,
+	CodeAccountLoadFailed:        http.StatusServiceUnavailable,
+	CodeServiceUnavailable:       http.StatusServiceUnavailable,
+	CodeProxySyncRejected:        http.StatusServiceUnavailable,
 	CodeServerOverloaded:         statusOverloaded,
 }
 
@@ -190,7 +228,7 @@ func (c *Classifier) response(f *failure, v verdict) *pluginv1.ClassifyErrorResp
 	if v.toClient {
 		resp.Action = pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT
 	}
-	if v.toClient || f.in.GetStatus() == 0 || v.clientStatus != 0 {
+	if v.toClient || f.framed || v.clientStatus != 0 {
 		resp.ClientStatus = int32(cmp.Or(v.clientStatus, f.status))
 	}
 	if clientCodeRE.MatchString(f.err.Code) {
@@ -245,7 +283,7 @@ func (c *Classifier) record(ctx context.Context, f *failure, v verdict) {
 	defer cancel()
 	message := RedactSecrets(c.traces.hideKeys(f.err.Message))
 	if v.issue && c.Issues != nil {
-		err := c.Issues.SaveIssue(ctx, id, AccountIssue{
+		err := c.Issues.SaveUpstreamIssue(ctx, id, AccountIssue{
 			Code: f.err.Code, Message: message, VerifyURL: f.err.VerifyURL, AppealURL: f.err.AppealURL, DetectedAtUnix: f.now.Unix(),
 		})
 		if err != nil {

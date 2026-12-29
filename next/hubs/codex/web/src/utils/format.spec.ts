@@ -1,17 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseTimestampMs } from '@subhub/web-kit'
 import { maskApiKey } from '@/kit'
 import {
   formatAuthType,
   formatPlanLabel,
-  formatResetCountdown,
-  formatSecondsClock,
   formatStatusMeta,
   formatSubscriptionExpiry,
   parseAuthJsonInput,
-  planTagType,
-  quotaColor,
-  validateOAuthCallbackUrl
+  planTagType
 } from './format'
 
 describe('utils/format', () => {
@@ -51,31 +46,7 @@ describe('utils/format', () => {
     expect(formatAuthType('oauth')).toEqual({ label: 'OAuth', type: 'primary' })
   })
 
-  it('parses timestamps and formats remaining quota reset countdowns and device clocks', () => {
-    const baseMs = Date.parse('2026-12-27T12:00:00Z')
-    expect(parseTimestampMs(Math.floor(baseMs / 1000))).toBe(baseMs)
-    expect(parseTimestampMs(baseMs)).toBe(baseMs)
-    expect(parseTimestampMs(String(Math.floor(baseMs / 1000)))).toBe(baseMs)
-    expect(parseTimestampMs('2026-12-27T12:00:00Z')).toBe(baseMs)
-    expect(parseTimestampMs('')).toBeNull()
-    expect(parseTimestampMs(0)).toBeNull()
-
-    // 2 days + 5 hours ahead
-    expect(formatResetCountdown(baseMs + (2 * 86400 + 5 * 3600) * 1000)).toBe('2d 5h')
-    // 3 hours + 25 minutes ahead
-    expect(formatResetCountdown(baseMs + (3 * 3600 + 25 * 60) * 1000)).toBe('3h 25m')
-    // 30 seconds ahead clamps to 1m
-    expect(formatResetCountdown(baseMs + 30 * 1000)).toBe('1m')
-    // Past or equal timestamp
-    expect(formatResetCountdown(baseMs - 1000)).toBe('即将重置')
-    expect(formatResetCountdown(null)).toBe('—')
-
-    expect(formatSecondsClock(900)).toBe('15:00')
-    expect(formatSecondsClock(65)).toBe('1:05')
-    expect(formatSecondsClock(-5)).toBe('0:00')
-  })
-
-  it('formats subscription expiry tones and quota progress bar colors', () => {
+  it('formats subscription expiry tones', () => {
     expect(formatSubscriptionExpiry('2027-02-01T00:00:00Z').tone).toBe('ok')
     expect(formatSubscriptionExpiry('2026-12-30T12:00:00Z')).toMatchObject({
       tone: 'soon'
@@ -83,23 +54,12 @@ describe('utils/format', () => {
     expect(formatSubscriptionExpiry('2026-12-30T12:00:00Z').text).toContain('剩 3 天')
     expect(formatSubscriptionExpiry('2026-12-20T00:00:00Z').text).toContain('待续期核验')
     expect(formatSubscriptionExpiry(null)).toEqual({ text: '', tone: 'none' })
-
-    expect(quotaColor(42)).toBe('var(--cxh-quota-ok)')
-    expect(quotaColor(80)).toBe('var(--cxh-quota-warn)')
-    expect(quotaColor(95)).toBe('var(--cxh-quota-danger)')
-    expect(quotaColor(null)).toBe('var(--cxh-quota-ok)')
   })
 
-  it('masks account/admin API keys and validates OAuth callbacks & auth.json payloads', () => {
+  it('masks account/admin API keys and reads auth.json payloads', () => {
     expect(maskApiKey('cxh_ak_1234567890abcdef9876', '')).toBe('cxh_ak_123456••••9876')
     expect(maskApiKey('', 'cxh_adm_ab12')).toBe('cxh_adm_ab12••••')
     expect(maskApiKey('', '')).toBe('未签发')
-
-    expect(validateOAuthCallbackUrl('')).toBe('empty')
-    expect(validateOAuthCallbackUrl('http://localhost:1455/auth/callback?code=abc_123&state=s1')).toBe('ok')
-    expect(validateOAuthCallbackUrl('http://localhost:1455/auth/callback?error=access_denied')).toBe('denied')
-    expect(validateOAuthCallbackUrl('http://localhost:1455/auth/callback?state=only')).toBe('no_code')
-    expect(validateOAuthCallbackUrl('code=bad;param=1')).toBe('invalid')
 
     expect(
       parseAuthJsonInput(

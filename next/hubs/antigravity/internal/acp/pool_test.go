@@ -238,3 +238,44 @@ func TestAccountEnvironmentIsPrivate(t *testing.T) {
 		t.Fatalf("atomic write: %v %v %v", st, err, leftovers)
 	}
 }
+
+// A process that exited by itself leaves the pool at the next housekeeping, and does not count against the limit.
+func TestHousekeepingRemovesDeadWorkers(t *testing.T) {
+	t.Parallel()
+	for name, housekeep := range map[string]func(*fakePool) int{
+		"idle":  func(p *fakePool) int { return p.EvictIdle(time.Hour, time.Now()) },
+		"limit": func(p *fakePool) int { return p.evictIdleToLimit(1, 2) },
+	} {
+		p := newFakePool(t, PoolConfig{})
+		for _, id := range []int64{1, 2} {
+			in := p.input("MODE:echo hi")
+			in.AccountID = id
+			if _, _, err := p.run(in); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p.mu.Lock()
+		dead := p.workers[1]
+		p.mu.Unlock()
+		if err := killProcessGroup(dead.cmd); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the exit", func() bool { return !dead.alive.Load() })
+
+		if n := housekeep(p); n != 0 {
+			t.Errorf("%s: %d live workers were stopped", name, n)
+		}
+		p.mu.Lock()
+		_, kept := p.workers[1]
+		left := len(p.workers)
+		p.mu.Unlock()
+		if kept || left != 1 || !p.HasActiveWorker(2) {
+			t.Errorf("%s: dead worker kept = %v, %d workers", name, kept, left)
+		}
+		waitFor(t, "the dead worker to leave", func() bool {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			return len(p.draining) == 0
+		})
+	}
+}

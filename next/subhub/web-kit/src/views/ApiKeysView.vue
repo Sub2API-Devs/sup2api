@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { CopyDocument, Delete, InfoFilled, Key, Plus } from '@element-plus/icons-vue'
 import type { CreateApiKeyResult, ManagementApiKey } from '../api/types'
@@ -20,10 +20,10 @@ const issuedKey = ref<CreateApiKeyResult | null>(null)
 
 const currentHubOrigin = computed(() => window.location.origin)
 
-async function loadKeys() {
-  loading.value = true
+async function loadKeys(silent = false) {
+  if (!silent) loading.value = true
   try {
-    const all = await adminApi.fetchManagementApiKeys()
+    const all = await adminApi.fetchManagementApiKeys(silent)
     keys.value = all.filter((k) => !k.kind || k.kind === 'admin')
   } catch {
     // Handled by apiRequest
@@ -36,13 +36,18 @@ onMounted(() => {
   void loadKeys()
 })
 
-autoRefresh.useAutoRefreshSubscription(() => loadKeys())
+autoRefresh.useAutoRefreshSubscription(loadKeys)
 
 function openCreateModal() {
   newKeyName.value = ''
   issuedKey.value = null
   createDialogVisible.value = true
 }
+
+// Forgets the plaintext key however the dialog is closed; the rest stays while it fades out.
+watch(createDialogVisible, (visible) => {
+  if (!visible && issuedKey.value) issuedKey.value = { ...issuedKey.value, api_key: '' }
+})
 
 async function handleCreate() {
   const name = newKeyName.value.trim()
@@ -215,6 +220,7 @@ async function handleRevoke(rawRow: unknown) {
       :title="issuedKey ? t('apiKeys.dialogTitleIssued') : t('apiKeys.dialogTitleCreate')"
       width="540px"
       destroy-on-close
+      :close-on-click-modal="false"
     >
       <div v-if="issuedKey" class="cxh-issued-box">
         <div class="cxh-issued-title">

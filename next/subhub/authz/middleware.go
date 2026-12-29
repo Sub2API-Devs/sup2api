@@ -81,7 +81,10 @@ func NewService(cfg Config) *Service {
 // Valkey session/key caches with PostgreSQL fallback, returning (principal, 0, "", "")
 // on success or (nil, httpStatus, errorCode, message) on authentication failure.
 func (s *Service) AuthenticateToken(ctx context.Context, rawTok string) (*Principal, int, string, string) {
-	p, st, code, msg, _ := s.authenticateTokenInternal(ctx, rawTok)
+	p, st, code, msg, internalErr := s.authenticateTokenInternal(ctx, rawTok)
+	if internalErr != nil && s.onInternalError != nil {
+		s.onInternalError(ctx, "", internalErr)
+	}
 	return p, st, code, msg
 }
 
@@ -94,10 +97,7 @@ func (s *Service) authenticateTokenInternal(ctx context.Context, rawTok string) 
 	case hasPrefix(rawTok, s.prefixes.Session):
 		p, st, msg, internalErr := s.authenticateSession(ctx, rawTok)
 		if st == http.StatusServiceUnavailable {
-			return nil, st, "service_unavailable", msg, nil
-		}
-		if st == http.StatusInternalServerError {
-			return nil, st, "internal_error", msg, internalErr
+			return nil, st, "service_unavailable", msg, internalErr
 		}
 		if st != 0 {
 			return nil, st, "unauthorized", msg, nil
@@ -165,7 +165,7 @@ func (s *Service) authenticateSession(ctx context.Context, rawTok string) (*Prin
 			if errors.Is(uErr, store.ErrNotFound) {
 				return nil, http.StatusUnauthorized, "Invalid or expired session / 会话无效或已过期", nil
 			}
-			return nil, http.StatusInternalServerError, "Internal server error / 服务内部错误", uErr
+			return nil, http.StatusServiceUnavailable, "User store error / 用户存储异常", uErr
 		}
 		liveRole = strings.TrimSpace(liveRole)
 		if !active || liveRole == "" {

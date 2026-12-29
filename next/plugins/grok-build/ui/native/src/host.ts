@@ -1,11 +1,25 @@
-import { ApiError, definePluginHost, isApiError, type ProxyTicketSource } from '@sub2api/host'
-import { pickBilingualClauses } from './bilingual'
+import { definePluginHost } from '@sub2api/host'
+import {
+  createAccountIssues,
+  createHubUi,
+  postWithProxyTicket,
+  type AccountIssueWire,
+  type DeviceCode,
+  type DevicePoll,
+  type HubConnection,
+  type HubSettingsAnswer,
+  type HubTestAnswer,
+} from '@subhub/plugin-ui'
 
 // The plugin's host handed to register(), and its routes. A failed route is an
 // ApiError with a bilingual "English / 中文" message.
 export const { setHost, useHost: useGrokBuildHost } = definePluginHost('grok_build')
 
 const api = () => useGrokBuildHost().pluginApi
+
+/** What the shared components of @subhub/plugin-ui need of this plugin. */
+export const hubUi = createHubUi(useGrokBuildHost, 'grok-build')
+export const { localizeMessage, errorMessage } = hubUi
 
 // ------------------------------------------------------------------ accounts
 
@@ -72,7 +86,7 @@ export interface OAuthStartResponse {
   expires_in?: number
 }
 
-export interface DeviceStartResponse {
+interface DeviceStartResponse {
   session_id: string
   user_code: string
   verification_uri: string
@@ -81,50 +95,46 @@ export interface DeviceStartResponse {
   expires_in: number
 }
 
-export interface DevicePollResponse extends Partial<AuthorizedAccount> {
+interface DevicePollResponse extends Partial<AuthorizedAccount> {
   status: 'pending' | 'done' | 'expired' | 'denied'
   interval?: number
   message?: string
 }
 
-/** The header that carries the proxy of the account form as a ticket. */
-export const PROXY_TICKET_HEADER = 'X-Sub2API-Proxy-Ticket'
+const authorize = <T>(path: string, body: object, ticket?: string) => postWithProxyTicket<T>(api(), path, body, ticket)
 
-async function authorize<T>(path: string, body: object, proxyTicket?: ProxyTicketSource): Promise<T> {
-  const ticket = (await proxyTicket?.())?.trim()
-  return ticket
-    ? api().post<T>(path, body, { headers: { [PROXY_TICKET_HEADER]: ticket } })
-    : api().post<T>(path, body)
+export const startOAuth = (auth: AuthPayload, team: boolean, ticket?: string) =>
+  authorize<OAuthStartResponse>('/auth/oauth/start', { ...auth, team }, ticket)
+
+export const exchangeOAuth = (auth: AuthPayload, sessionId: string, callbackUrl: string, ticket?: string) =>
+  authorize<AuthorizedAccount>('/auth/oauth/exchange', { ...auth, session_id: sessionId, callback_url: callbackUrl }, ticket)
+
+export async function startDevice(auth: AuthPayload, team: boolean, ticket?: string): Promise<DeviceCode> {
+  const code = await authorize<DeviceStartResponse>('/auth/device/start', { ...auth, team }, ticket)
+  return { ...code, verification_url: code.verification_uri_complete || code.verification_uri }
 }
 
-export const startOAuth = (auth: AuthPayload, team: boolean, proxyTicket?: ProxyTicketSource) =>
-  authorize<OAuthStartResponse>('/auth/oauth/start', { ...auth, team }, proxyTicket)
+export async function pollDevice(auth: AuthPayload, sessionId: string, ticket?: string): Promise<DevicePoll<AuthorizedAccount>> {
+  const { status, interval, message, credentials, account } = await authorize<DevicePollResponse>(
+    '/auth/device/poll',
+    { ...auth, session_id: sessionId },
+    ticket
+  )
+  return {
+    status: status === 'denied' ? 'error' : status,
+    interval,
+    message,
+    ...(credentials ? { result: { credentials, account } } : {}),
+  }
+}
 
-export const exchangeOAuth = (auth: AuthPayload, sessionId: string, callbackUrl: string, proxyTicket?: ProxyTicketSource) =>
-  authorize<AuthorizedAccount>('/auth/oauth/exchange', { ...auth, session_id: sessionId, callback_url: callbackUrl.trim() }, proxyTicket)
-
-export const startDevice = (auth: AuthPayload, team: boolean, proxyTicket?: ProxyTicketSource) =>
-  authorize<DeviceStartResponse>('/auth/device/start', { ...auth, team }, proxyTicket)
-
-export const pollDevice = (auth: AuthPayload, sessionId: string, proxyTicket?: ProxyTicketSource) =>
-  authorize<DevicePollResponse>('/auth/device/poll', { ...auth, session_id: sessionId }, proxyTicket)
-
-export const convertSSO = (auth: AuthPayload, ssoToken: string, proxyTicket?: ProxyTicketSource) =>
-  authorize<AuthorizedAccount>('/auth/sso/convert', { ...auth, sso_token: ssoToken.trim() }, proxyTicket)
+export const convertSSO = (auth: AuthPayload, ssoToken: string, ticket?: string) =>
+  authorize<AuthorizedAccount>('/auth/sso/convert', { ...auth, sso_token: ssoToken.trim() }, ticket)
 
 export const verifyAccountKey = (key: string) =>
   api().post<AuthorizedAccount>('/auth/key/verify', { account_api_key: key })
 
 // ------------------------------------------------------------------ Grok Hub
-
-export interface HubTestResponse {
-  normalized_url: string
-  auth_checked: boolean
-  auth_ok: boolean
-  total_accounts?: number
-  active_accounts?: number
-  message: string
-}
 
 /** The global settings of Grok Hub, which alone owns them. */
 export interface HubRemoteSettings {
@@ -137,17 +147,12 @@ export interface HubRemoteSettings {
   proactive_refresh_enabled: boolean
 }
 
-export interface HubSettingsResponse {
-  configured: boolean
-  reachable: boolean
-  warning?: string
-  settings?: HubRemoteSettings
-}
+export type HubSettingsResponse = HubSettingsAnswer<HubRemoteSettings>
 
-export const testHubConnection = (connection: { hub_base_url: string; hub_api_key: string }) =>
-  api().post<HubTestResponse>('/hub/test', connection)
+export const testHubConnection = (connection: HubConnection) => api().post<HubTestAnswer>('/hub/test', connection)
 export const fetchHubSettings = () => api().get<HubSettingsResponse>('/hub/settings')
-export const saveHubSettings = (settings: HubRemoteSettings) => api().put<HubSettingsResponse>('/hub/settings', settings)
+/** Changes the given settings only. */
+export const saveHubSettings = (changed: Partial<HubRemoteSettings>) => api().put<HubSettingsResponse>('/hub/settings', changed)
 
 // ------------------------------------------------------------------ billing
 
@@ -169,39 +174,10 @@ export interface BillingProbeResponse {
 export const probeBilling = (accountId: number) =>
   api().post<BillingProbeResponse>('/billing/probe', { account_id: accountId })
 
-// ------------------------------------------------------------------ messages
+// ------------------------------------------------------------------ pending issues
 
-/**
- * A backend message in the console's current language. Reads the locale
- * reactively: keep the raw message and call this where it is shown.
- */
-export function localizeMessage(raw: string): string {
-  const { i18n, t } = useGrokBuildHost()
-  const clauses = pickBilingualClauses(raw, i18n.locale?.value === 'zh' ? 'zh' : 'en')
-  return clauses ? clauses.join(t('errorSeparator')) : raw
-}
+const summarizeIssues = (accountIds: number[]) =>
+  api().post<{ accounts: Record<string, AccountIssueWire> }>('/issue/summary', { account_ids: accountIds })
 
-/** What a failed call, or a message the backend answered, says; else `fallback`. */
-export function errorMessage(e: unknown, fallback: string): string {
-  if (isApiError(e)) {
-    const fields = Object.values(e.fields).filter(Boolean)
-    if (fields.length) return fields.map(localizeMessage).join(useGrokBuildHost().t('errorSeparator'))
-  }
-  const raw = typeof e === 'string' ? e.trim() : e instanceof Error ? e.message : ''
-  return raw ? localizeMessage(raw) : fallback
-}
-
-/** `e` with its messages localized, for shared components that show an ApiError's own texts. */
-export function localizedError(e: unknown): unknown {
-  if (!isApiError(e)) return e
-  const fields = Object.entries(e.fields).map(([field, message]) => ({
-    field,
-    code: e.fieldCodes[field],
-    message: localizeMessage(message),
-  }))
-  return new ApiError(e.status, {
-    code: e.code,
-    message: localizeMessage(e.message),
-    details: { ...e.details, ...(fields.length ? { fields } : {}) },
-  })
-}
+/** Bans, verifications and refused proxies of the accounts shown. */
+export const accountIssues = createAccountIssues(summarizeIssues)

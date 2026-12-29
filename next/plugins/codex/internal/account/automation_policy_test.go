@@ -81,7 +81,7 @@ func TestValidateAccountSettingsAndNormalization(t *testing.T) {
 		{"non-object", `[]`, ""},
 		{"malformed", `{bad`, ""},
 		{"unknown key", `{"extra_key":true}`, "extra_key"},
-		{"per-account base_url rejected", `{"base_url":"51.81.184.226:18900"}`, "base_url"},
+		{"per-account base_url rejected", `{"base_url":"198.51.100.10:18900"}`, "base_url"},
 		{"bad reset mode", `{"auto_reset_mode":"always"}`, "auto_reset_mode"},
 		{"reset mode non-string", `{"auto_reset_mode":true}`, "auto_reset_mode"},
 		{"bad credits mode", `{"auto_credits_mode":"never"}`, "auto_credits_mode"},
@@ -121,7 +121,7 @@ func TestPolicySyncZeroAuditAndAutomationRoutes(t *testing.T) {
 			},
 		},
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return lh }
+	h.svc.SetHost(lh)
 
 	// Pre-bind hub_binding entries in KV so SyncAccountPolicies resolves remote summaries with 0 Host.Account calls!
 	h.svc.StoreHubBinding(ctx, 11, 1011, "cxh_ak_11")

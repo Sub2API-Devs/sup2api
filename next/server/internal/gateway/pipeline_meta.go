@@ -134,12 +134,17 @@ func (c *call) hookMeta(ref *core.AccountRef) *pluginv1.RequestMeta {
 	return m
 }
 
+// passHeaders are the client headers names lists, and the Content-Type of a
+// form: without its boundary the plugin cannot read or relay the body.
 func (c *call) passHeaders(names []string) map[string]string {
 	out := make(map[string]string, len(names))
 	for _, n := range names {
 		if v := c.c.GetHeader(n); v != "" {
 			out[headerLower(n)] = v
 		}
+	}
+	if c.multipartBody {
+		out["content-type"] = c.c.GetHeader("Content-Type")
 	}
 	return out
 }

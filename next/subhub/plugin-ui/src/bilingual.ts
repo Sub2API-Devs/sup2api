@@ -1,5 +1,5 @@
-// Splits the backend's "English / 中文" messages. web-kit/src/i18n/bilingual.ts is the copy the Hub consoles use,
-// which are built apart from the plugin UIs: change both together, bilingual.spec.ts compares them.
+// Splits the backend's "English / 中文" messages. The Hub consoles and the plugin UIs are built apart, so each has a copy:
+// change both together, copies.spec.ts compares them.
 export type BilingualSide = 'en' | 'zh'
 
 const SEPARATOR = ' / '

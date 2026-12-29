@@ -1,26 +1,23 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { kit } from '@/kit'
-import { callbackPayload, checkOAuthCallback } from './callback'
-import { ACCOUNT_STATUSES, asnMeta, formatCountdown, planTag, remainingPercent, statusMeta } from './format'
+import { checkOAuthCallback } from './callback'
+import { ACCOUNT_STATUSES, asnMeta, planTag, statusMeta } from './format'
 
 describe('OAuth callback', () => {
   it.each([
     ['', 'empty'],
     ['http://localhost:8085/callback?state=s&code=4/0Abc', 'ok'],
-    ['code=4/0Abc&scope=email', 'ok'],
-    ['4/0AbC-d_e', 'ok'],
-    ['4%2F0AbC', 'ok'],
+    ['code=4/0Abc&scope=email&state=s', 'ok'],
+    ['?code=4%2F0Abc&state=s#', 'ok'],
+    ['http://localhost:8085/callback?code=4/0Abc', 'incomplete'],
+    ['4/0AbC-d_e', 'incomplete'],
+    ['4%2F0AbC', 'incomplete'],
     ['http://localhost:8085/callback?error=access_denied', 'denied'],
-    ['http://localhost:8085/callback', 'no_code'],
-    ['http://localhost:8085/callback?state=s', 'no_code'],
-    ['two words', 'no_code']
+    ['http://localhost:8085/callback', 'incomplete'],
+    ['http://localhost:8085/callback?state=s', 'incomplete'],
+    ['two words', 'incomplete']
   ])('judges "%s" as %s', (raw, state) => {
     expect(checkOAuthCallback(raw)).toBe(state)
-  })
-
-  it('decodes a bare code and leaves a URL alone', () => {
-    expect(callbackPayload(' 4%2F0Abc ')).toBe('4/0Abc')
-    expect(callbackPayload('http://localhost/cb?code=4%2F0Abc')).toBe('http://localhost/cb?code=4%2F0Abc')
   })
 })
 
@@ -66,18 +63,5 @@ describe('labels', () => {
     expect(statusMeta('verification_required')).toEqual({ label: 'Verification required', type: 'warning' })
     expect(statusMeta('banned')).toEqual({ label: 'Banned', type: 'danger' })
     kit.preferences.setLocale('zh')
-  })
-})
-
-describe('quota', () => {
-  it('turns used into left', () => {
-    expect([12.5, 0, 130, null].map(remainingPercent)).toEqual([87.5, 100, 0, null])
-  })
-
-  it('counts down to a reset', () => {
-    vi.useFakeTimers({ now: Date.parse('2026-12-29T00:00:00Z') })
-    const texts = ['2026-12-31T04:00:00Z', '2026-12-29T02:30:00Z', '2026-12-29T00:00:30Z', '2026-12-28T00:00:00Z', null].map(formatCountdown)
-    vi.useRealTimers()
-    expect(texts).toEqual(['2d 4h', '2h 30m', '1m', '即将重置', '—'])
   })
 })

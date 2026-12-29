@@ -44,6 +44,8 @@ pub struct RequestIdentity<'a> {
     pub conv_id: Option<&'a str>,
     pub session_id: Option<&'a str>,
     pub agent_id: Option<&'a str>,
+    /// Turn of the conversation, counted from "1".
+    pub turn_idx: Option<&'a str>,
     pub req_id: Option<&'a str>,
     pub model_override: Option<&'a str>,
 }
@@ -83,6 +85,7 @@ pub fn build_grok_headers(
         ("x-grok-model-override", id.model_override),
         ("x-grok-session-id", id.session_id),
         ("x-grok-agent-id", id.agent_id),
+        ("x-grok-turn-idx", id.turn_idx),
         ("accept", Some(accept)),
     ]
     .into_iter()
@@ -315,6 +318,7 @@ mod tests {
             conv_id: Some("c-1"),
             session_id: Some("c-1"),
             agent_id: Some("a-1"),
+            turn_idx: Some("1"),
             req_id: Some("r-1"),
             model_override: Some("grok-4.6"),
         };
@@ -337,6 +341,7 @@ mod tests {
             ("x-grok-model-override", "grok-4.6"),
             ("x-grok-session-id", "c-1"),
             ("x-grok-agent-id", "a-1"),
+            ("x-grok-turn-idx", "1"),
             ("accept", "text/event-stream"),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))

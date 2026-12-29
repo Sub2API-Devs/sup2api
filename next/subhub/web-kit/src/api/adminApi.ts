@@ -1,9 +1,6 @@
 import type { HubClient } from './createClient'
+import { asList, asRecord, num, str, type RawRecord } from '../utils/parse'
 import type { AdminUser, CreateApiKeyResult, LoginResponse, ManagementApiKey } from './types'
-
-const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback)
-const num = (v: unknown, fallback = 0): number =>
-  typeof v === 'number' && Number.isFinite(v) ? v : Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : fallback
 
 /** The management calls every Hub answers alike: sign-in and management API keys. */
 export type AdminApi = ReturnType<typeof createAdminApi>
@@ -22,27 +19,16 @@ export function createAdminApi({ apiRequest }: Pick<HubClient, 'apiRequest'>) {
   }
 
   async function fetchAdminMe(): Promise<AdminUser> {
-    const raw = await apiRequest<Record<string, unknown>>('/api/v1/admin/me', { silent: true })
-    const u = (raw?.user && typeof raw.user === 'object' ? raw.user : raw) as Record<string, unknown>
-    return {
-      id: num(u?.id),
-      username: str(u?.username, 'admin'),
-      role: str(u?.role, 'admin')
-    }
+    const raw = asRecord(await apiRequest<unknown>('/api/v1/admin/me', { silent: true }))
+    const u = asRecord(raw.user ?? raw)
+    return { id: num(u.id), username: str(u.username, 'admin'), role: str(u.role, 'admin') }
   }
 
-  async function fetchManagementApiKeys(): Promise<ManagementApiKey[]> {
-    const raw = await apiRequest<unknown>('/api/v1/api-keys')
-    const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-    const list = Array.isArray(raw)
-      ? raw
-      : Array.isArray(obj.items)
-        ? obj.items
-        : Array.isArray(obj.api_keys)
-          ? obj.api_keys
-          : []
-    return list.map((item) => {
-      const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+  async function fetchManagementApiKeys(silent = false): Promise<ManagementApiKey[]> {
+    const raw = await apiRequest<unknown>('/api/v1/api-keys', { silent })
+    const { items, api_keys: apiKeys } = asRecord(raw)
+    return asList([raw, items, apiKeys].find(Array.isArray)).map((item) => {
+      const r = asRecord(item)
       return {
         id: num(r.id),
         name: str(r.name).trim(),
@@ -57,14 +43,11 @@ export function createAdminApi({ apiRequest }: Pick<HubClient, 'apiRequest'>) {
   }
 
   async function createManagementApiKey(name: string): Promise<CreateApiKeyResult> {
-    const r = await apiRequest<Record<string, unknown>>('/api/v1/api-keys', {
+    const r = await apiRequest<RawRecord>('/api/v1/api-keys', {
       method: 'POST',
       body: { name }
     })
-    const inner = (r.api_key_record && typeof r.api_key_record === 'object' ? r.api_key_record : r) as Record<
-      string,
-      unknown
-    >
+    const inner = asRecord(r.api_key_record ?? r)
     return {
       id: num(inner.id ?? r.id),
       name: str(inner.name ?? r.name, name),

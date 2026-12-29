@@ -7,8 +7,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
+	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
 // PatchAccount aliases UpdateAccountFields for partial account metadata updates.
@@ -86,24 +87,15 @@ func applyClientIdentityPatch(updates map[string]any, patch AccountPatch) error 
 }
 
 func (s *Store) applyProxyPatch(accountID int64, updates map[string]any, proxyURL *string) error {
-	if proxyURL == nil {
-		return nil
+	change, err := subhubstore.PatchedProxy(proxyURL)
+	if err != nil || !change.Set {
+		return err
 	}
-	norm, masked, err := crypto.ValidateAndMaskProxyURL(*proxyURL)
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	if norm == "" {
-		updates["proxy_enc"] = nil
-		updates["proxy_display"] = ""
-		return nil
-	}
-	enc, err := s.EncryptAccountProxy(accountID, norm)
+	sealed, display, err := s.SealProxy(accountID, change)
 	if err != nil {
 		return err
 	}
-	updates["proxy_enc"] = enc
-	updates["proxy_display"] = masked
+	updates["proxy_enc"], updates["proxy_display"] = sealed, display
 	return nil
 }
 
@@ -137,44 +129,51 @@ func applyAutomationPatch(updates map[string]any, patch AccountPatch) error {
 	return nil
 }
 
-// UpdateAccountTokens persists refreshed OAuth tokens and discovered subscription metadata,
-// always writing subscription_active_until (including NULL on downgrade to free).
-func (s *Store) UpdateAccountTokens(ctx context.Context, id int64, tok TokenPayload, planType string, subUntil, verifiedAt *time.Time) error {
-	if id <= 0 {
-		return ErrNotFound
-	}
+// SaveRefreshedTokens stores the result of refreshing usedRefreshToken with the subscription it revealed, always
+// writing subscription_active_until (NULL on a downgrade to free), and lifts auth_expired and error. When the account
+// holds another refresh token by now, nothing is written and the error is hubcore.ErrCredentialsChanged.
+func (s *Store) SaveRefreshedTokens(
+	ctx context.Context, id int64, usedRefreshToken string, tok TokenPayload, planType string, subUntil, verifiedAt *time.Time,
+) error {
 	if strings.TrimSpace(tok.AccessToken) == "" {
 		return fmt.Errorf("%w: access_token is required", ErrInvalidInput)
 	}
-	enc, err := s.encryptAccountTokens(id, tok)
-	if err != nil {
-		return err
-	}
-	var subVal any
-	if subUntil != nil {
-		subVal = *subUntil
-	}
-	updates := map[string]any{
-		"credentials_enc":           enc,
-		"token_expires_at":          tokenExpiryTime(tok.ExpiresAt),
-		"subscription_active_until": subVal,
-		"updated_at":                time.Now().UTC(),
-	}
-	if strings.TrimSpace(planType) != "" {
-		updates["plan_type"] = strings.TrimSpace(planType)
-	}
-	if verifiedAt != nil {
-		updates["subscription_verified_at"] = *verifiedAt
-	}
-
-	res := s.db.WithContext(ctx).Model(&GPTAccount{}).Where("id = ?", id).Updates(updates)
-	if res.Error != nil {
-		return fmt.Errorf("store: update account tokens %d: %w", id, res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		acc, err := subhubstore.LockAccountTx[GPTAccount](tx, id)
+		if err != nil {
+			return err
+		}
+		old, err := s.openTokens(id, acc.CredentialsEnc)
+		if err != nil {
+			return err
+		}
+		if err := subhubstore.CheckRefreshToken(old.RefreshToken, usedRefreshToken); err != nil {
+			return err
+		}
+		enc, err := s.sealTokens(id, tok)
+		if err != nil {
+			return err
+		}
+		updates := map[string]any{
+			"credentials_enc":           enc,
+			"token_expires_at":          subhubstore.UnixTime(tok.ExpiresAt),
+			"subscription_active_until": subUntil,
+			"updated_at":                time.Now().UTC(),
+		}
+		if plan := strings.TrimSpace(planType); plan != "" {
+			updates["plan_type"] = plan
+		}
+		if verifiedAt != nil {
+			updates["subscription_verified_at"] = *verifiedAt
+		}
+		if acc.Status == StatusAuthExpired || acc.Status == StatusError {
+			updates["status"], updates["status_reason"] = StatusActive, ""
+		}
+		if err := tx.Model(&GPTAccount{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return fmt.Errorf("store: save refreshed tokens of account %d: %w", id, err)
+		}
+		return nil
+	})
 }
 
 // UpdateAccountQuota updates rate-limit window snapshots, reset-credit counts, and Credits balances.

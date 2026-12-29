@@ -20,6 +20,7 @@ function makeHost(post: ReturnType<typeof vi.fn>) {
       formatMoney,
       formatDateTime: (v: unknown) => `local ${v}`,
     },
+    can: (permission: string) => permission !== 'grok_build:view',
     pluginApi: { post },
   } as unknown as PluginHost
   return { host, formatNumber, formatMoney }
@@ -36,6 +37,17 @@ describe('GrokBuildBillingTab', () => {
     setHost(host)
     const wrapper = mount(GrokBuildBillingTab, { props: { account: { id: 77 } } })
     expect(wrapper.get('[data-testid="grok-build-billing-limit-hint"]').text()).toContain('billing.limitHint')
+  })
+
+  it('drops the answer for an account no longer shown', async () => {
+    let answer!: (v: unknown) => void
+    setHost(makeHost(vi.fn(() => new Promise((resolve) => (answer = resolve)))).host)
+    const wrapper = mount(GrokBuildBillingTab, { props: { account: { id: 77 } } })
+    await wrapper.get('[data-testid="grok-build-billing-probe"]').trigger('click')
+    await wrapper.setProps({ account: { id: 78 } })
+    answer({ plan: 'SuperGrok' })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('SuperGrok')
   })
 
   it('probes billing and formats numbers and money via host.i18n', async () => {

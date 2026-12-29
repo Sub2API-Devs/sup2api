@@ -8,7 +8,15 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### antigravity 0.1.0 与独立服务 antigravity-hub（:18920）（未发布；无核心与插件数据库迁移，antigravity-hub 自有模式迁移 0001；内置默认启用，零 exec / net.direct）
+### 核心 0.3.33（未发布；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：流式回答中途的错误处理账号、网关接受表单上传
+
+- **核心 0.3.32 → 0.3.33**：已在 server 与 ec2pool 上线的 0.3.32 不含以下能力，所以单独升版本。
+- **流式回答中途的错误也会处理账号**（CONTRACTS §69、§138、§179.3）：200 之后才出现的封禁、验证、额度或限流错误，会立即停用或冷却账号，请求记为失败；以前要等下一次请求失败才处理。`codex`、`grok_build`、`antigravity` 三个平台都生效。
+- **协议转换后的错误保留上游原文**：回答还没开始就失败时，插件能读到上游的错误码、验证链接和重置时间，按 Hub 错误码对应的状态处理账号。
+- **网关端点可以接受文件表单**（CONTRACTS §180.7）：插件在清单里声明 `request.multipart` 后，`multipart/form-data` 请求体逐字节交给插件，现在用于 `/grok/v1/stt`。声明它的插件必须把 `hostCompat` 下限设为 `>=0.3.33`，否则清单检查不通过；`grok_build` 0.4.0 因此要求先升级核心。
+- **核心发布构建不再编译 Rust**：去掉 `next/Dockerfile` 的 `grok-cli-bins` 阶段和发布流水线里的 QEMU、buildx 步骤，`build-go.sh` 不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。
+
+### antigravity 0.1.0 与独立服务 antigravity-hub（:18920）（未发布；无核心与插件数据库迁移，antigravity-hub 自有模式迁移 0001–0002；内置默认启用，零 exec / net.direct）
 
 - **独立单二进制服务 `antigravity-hub`（`next/hubs/antigravity`，默认监听 `:18920`，CONTRACTS §181）**：
   - 基于 `next/subhub` 共用底座构建，自带嵌入式双语亮暗主题管理台（`web/`）与 PostgreSQL 16 独立模式 `antigravity_hub`（行主键绑定 AES-256-GCM 加密存储 Google OAuth 令牌与账号代理，Valkey 默认 DB `1` 维护会话与单实例租约 `antigravity_hub:singleton_lease`），用 `next/hubs/antigravity/Dockerfile`（构建上下文 `next/`）产出单二进制镜像或导出二进制。
@@ -16,14 +24,15 @@
   - **防封分类、出口体检与家庭组防连坐**：将 16+ 类上游错误码映射为标准 HTTP 错误——代理不可达、出口受限与代理 HTML 403 统一转为 `502 proxy_error`（防止把代理拦截误判为封号），提示词安全拦截转为 `400 content_policy_violation`（不罚账号、不写 `last_error`），`VALIDATION_REQUIRED` 转为 `403 verification_required`（带 `verify_url`），11 类封禁/受限码转为 `403 account_banned`（带 `appeal_url`），单模型限额 `429 model_quota_exhausted` 原样回显 `X-Antigravity-Hub-Upstream-Model`；提供代理出口 IPv4 `/24` 同子网聚集、污染 IP 与机房/动态轮换 ASN 体检，以及按 `7d` 配额同秒重置时间戳识别 Google One 家庭组并在关联号封禁时前置拦截非探针流量防连坐。
 - **内置薄适配插件 `antigravity` `0.1.0`（`next/plugins/antigravity`，`hostCompat: ">=0.3.31 <0.4.0"`，`hostUICompat: "^4.5"`）**：
   - 列入 `next/deploy/docker/build-go.sh` 的 `BUILTIN_PLUGINS` 默认启用（在管理员添加账号前不产生任何动作），不申请 `exec`、`net.direct` 或数据库表；在核心内置 `gemini` 平台注册 `antigravity_oauth` 账号类型（仅限账号所有者自用），原生支持 `/v1beta` 与 `/v1` 的 `:generateContent`、`:streamGenerateContent`、`:countTokens` 共 6 个端点，勾选开放 `openai.chat`、`openai.responses`、`anthropic.messages` 后由核心既有 IR 转换器自动转换互通。
+  - Google OAuth 授权要粘贴带 `code` 和 `state` 的完整回调地址，只贴授权码会被拒绝。
   - 支持 Google OAuth 浏览器授权、Refresh Token / JSON 导入（经代理票据下发外层表单代理）与 `agh_ak_...` 单号密钥直接绑定，本地仅保存 `{"account_api_key", "remote_account_id"}`，账号改名、改代理与删除自动同步到 `antigravity-hub`；单模型 429 仅在 `ModelGate` 按映射后模型名局部冷却，同账号其他模型照常可用。
   - **二次验证与探活恢复闭环**：账号遇到 `403 verification_required` 时自动换号并置为 `auto_disabled`（保留 30 天），控制台账号列表徽章、详情标签页与“二次验证与恢复”弹窗展示 `verify_url`（封禁账号展示 `appeal_url`）；完成验证后点击探活（`POST /api/v1/p/antigravity/issue/probe`）经 `antigravity-hub` 实测通过即自动解除 `auto_disabled`、清理异常记录并恢复调度（手动 `disabled` 的账号不会被探活越权开启）。
 
-### grok-hub（新的独立服务）与 grok_build 0.4.0 薄插件（未发布；无核心与插件数据库迁移，`grok-hub` 用自己的 PostgreSQL 模式 `grok_hub`；插件协议 4、Host API 11 不变，`grok_build` `hostCompat` 改为 `>=0.3.31 <0.4.0`）
+### grok-hub（新的独立服务）与 grok_build 0.4.0 薄插件（未发布；无核心与插件数据库迁移，`grok-hub` 用自己的 PostgreSQL 模式 `grok_hub`；插件协议 4、Host API 11 不变，`grok_build` `hostCompat` 改为 `>=0.3.33 <0.4.0`）
 
 - **⚠️ 升级顺序**（CONTRACTS §180，`PLUGIN-GROK-BUILD.md` 第 4 节）：
   1. 先部署单实例的 `grok-hub`，取得管理密钥 `gkh_adm_...`。`grok-hub` 在内网、局域网或本机地址时，每个 `sup2api` 节点都要设 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`。
-  2. 所有节点升级到 `grok_build` 0.4.0，在插件设置里填 `grok-hub` 的服务地址和管理密钥。
+  2. 所有节点先升级到核心 0.3.33，再升级到 `grok_build` 0.4.0，在插件设置里填 `grok-hub` 的服务地址和管理密钥。
   3. 在插件设置页点“一键同步至 Grok Hub”，或在账号编辑弹窗点“一键导入至 Grok Hub”后保存，把 0.3.x 的账号换成单号密钥 `gkh_ak_...`。
 - **⚠️ 行为变化：没有导入的 0.3.x 账号不再转发请求**，导入后恢复。重复同步不会重复建号，也不会用旧令牌覆盖 `grok-hub` 已续期的令牌。旧账号要用“一键同步”或“一键导入”导入，这样才会带上账号代理；不导入直接保存会提示先一键导入或重新授权。
 - **`grok-hub`**（源码 `next/hubs/grok`，默认端口 `:18910`）：Grok Build 订阅账号的授权、令牌保管与续期、转发、额度查询和管理台都在一个二进制里，内嵌 `sub2api-grok-cli`（linux/amd64）。基于共用底座 `next/subhub`，管理台支持中英文和亮暗主题。用 `next/hubs/grok/Dockerfile` 构建镜像，或加 `--target grok-hub-bin` 只导出二进制。
@@ -31,15 +40,16 @@
   - 去掉宿主权限 `exec`、`net.direct` 和随包的 `sub2api-grok-cli`，所有请求经核心发给 `grok-hub`；账号只保存单号密钥和 `grok-hub` 账号 ID。原计划的 0.3.4 不再单独发布，它对 `sub2api-grok-cli` 的改动随 `grok-hub` 提供。
   - 令牌续期只由 `grok-hub` 执行，插件不再声明 `refresh`，各节点不会同时续期同一个账号。
   - 除 OAuth、设备码、Web SSO 外，可以直接绑定 `grok-hub` 上已有账号的 `gkh_ak_...` 密钥。
-- **多节点共用同一份会话**：一个账号的对话槽位、Cookie 和连接都在 `grok-hub`，不再是每个节点各一份；对话和 Cookie 在 `grok-hub` 重启后保留。客户端身份固定为 `grok-shell/1.0.45 (linux; x86_64)`，不再随节点的系统和架构变化。
+- **多节点共用同一份会话**：一个账号的对话槽位和连接都在 `grok-hub`，不再是每个节点各一份；对话在 `grok-hub` 重启后保留。CLI 请求与官方客户端一致，不保存也不回传 Cookie。客户端身份固定为 `grok-shell/1.0.45 (linux; x86_64)`，不再随节点的系统和架构变化。
 - **不同调用方不共用对话**：对话槽位按用户和 API Key 隔离，两个用户传同一个 `prompt_cache_key` 也不会落到同一个对话；带 `previous_response_id` 的续轮留在原来的对话里。
-- **传输**：请求头按固定顺序发出（以前顺序随机）；64 KiB 以上的 JSON 请求体由 `sub2api-grok-cli` 用 Zstandard 压缩，响应的 zstd、gzip、deflate 都会解码。
+- **传输**：请求头按固定顺序发出（以前顺序随机）；64 KiB 以上的 JSON 请求体由 `sub2api-grok-cli` 用 Zstandard 压缩，响应的 zstd、gzip、br、deflate 都会解码。
+- **语音识别可以上传文件**：`/grok/v1/stt` 接受 `multipart/form-data`，表单原样送到 xAI（需要核心 0.3.33）。
+- **账号列表显示待处理事项**：封禁、待验证和代理被拒有徽标，附验证或申诉链接。
 - **错误更准确，不再误停账号**：
   - 代理返回 HTML 403 或代理连不上时报 `502 proxy_error`，只短暂冷却并换号；内容审核的 403 改报 `400 content_policy_violation`，原因返回给客户端，不影响账号。
   - 授权失效报 `401 upstream_auth_rejected`，封禁报 `403 account_banned`，账号会自动停用。重新授权后要在账号列表手动启用。
   - 429 带 `Retry-After`，分为账号额度用尽 `account_quota_exhausted`（停用到重置）、单个模型额度用尽 `model_quota_exhausted`（只停该模型）和普通限流 `rate_limited`（短暂冷却）。
 - **账号启停只由 `sup2api` 管理**：`grok-hub` 没有“禁用”状态，显示的账号状态只供参考，不会据此拦截请求或模型测试。
-- **核心发布构建不再编译 Rust**：去掉 `next/Dockerfile` 的 `grok-cli-bins` 阶段和发布流水线里的 QEMU、buildx 步骤，`build-go.sh` 不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。
 
 ### codex 0.9.8、SubHub 统一抽象底座（next/subhub + next/subhub-client）与 codex-hub 平迁至 next/hubs/codex（未发布；无核心/插件/Hub 数据库迁移，100% 兼容存量 codex-hub 0.9.7 库表、密文 AAD 与 Valkey 键）
 
@@ -49,13 +59,17 @@
   - 插件只按标准 HTTP 状态码、`Retry-After` 和标准 JSON 错误判断账号。授权被拒、账号密钥无效或待验证时禁用 30 天，封禁时禁用 365 天。
   - 换了新凭证后，因旧凭证被禁用的账号自动恢复；授权失效的账号在重新查到正常用量后也会恢复。
 - **单个模型额度用尽只停用该模型**：账号的其他模型继续使用，到重置时间自动恢复，各节点最多 2 秒内一致。账号设了模型映射时同样生效。
-- **异常的 `Retry-After` 不再让账号长期停用**：上游 5xx 和代理故障最多冷却 10 分钟，普通限流最多 1 小时。额度用尽仍停用到重置时间。
+- **异常的 `Retry-After` 不再让账号长期停用**：上游 5xx 最多冷却 10 分钟，代理故障最多 30 分钟，普通限流最多 1 小时。没给恢复时间时，代理故障从 1 分钟、限流从 15 秒起，连续发生才逐次延长。额度用尽仍停用到重置时间。
 - **超长错误不再丢失封禁和验证信息**：`codex-hub` 自己生成的错误控制在 4 KiB 以内（`message` 最多 1024 字节，超过 2048 字节的链接不写）；插件也能从被截断的错误里读出错误码和验证链接。
-- **账号待处理事项**（封禁申诉、验证链接）：账号真正恢复可用后才删除，没人处理时随禁用时长过期（封禁 365 天，其余 30 天）。
+- **账号待处理事项**（封禁申诉、验证链接、代理被拒）：账号列表用徽标显示；账号真正恢复可用后才删除，没人处理时会过期（封禁和代理被拒 365 天，验证 30 天）。
 - **代理返回 HTML 403 改报 `502 proxy_error`**：代理或边缘网关的拦截页不再被当成账号被拒，账号状态保持不变，插件只短暂冷却并换号。转发、WebSocket、用量查询和模型测试（HTTP、WebSocket、生图）都一致，响应里不带原 HTML。
+- **`codex-hub` 断流不再像正常结束**：上游没发完就断开时，客户端会收到 `event: error`（`upstream_bad_gateway`）。
+- **Hub 拒绝账号代理时停止转发**：以前 Hub 会继续用旧代理或直连；现在账号停用并显示“代理未同步”，换成可用的代理后自动恢复。因 Hub 管理密钥失效而被拒时，提示里会写明检查管理密钥，修好后重新保存账号代理即可恢复。
+- **修复：只提交部分 `codex-hub` 设置时，其余设置被改回默认值**。现在未提交的设置保持原值。
 - **网关签名升级**：新签名 v2 另外覆盖用户 ID 和 API Key ID。`codex-hub` 同时接受 v1 与 v2，插件同时发送两种，两者可以按任意顺序升级或回退。
 - **`released-check` 计入共用模块**：插件用本地 `replace` 引用的共用模块（如 `next/subhub-client`）和界面引用的 `next/subhub/plugin-ui` 也算进源码摘要，改了它们而没升插件版本时 CI 失败。共用 Go 模块里的非 Go 资源文件也计入；共用源码里出现符号链接时直接报错。
-- **CI**：`next CI` 检查 `next/subhub`、`next/subhub-client`、`rust-bridge`、`web-kit`、`plugin-ui`，并自动发现 `next/hubs/*` 的服务和管理台；`next/go.work` 纳入新模块后，漏洞扫描也覆盖它们。
+- **三个 Hub 的重复代码收进共用底座**：启动与停机、管理接口、数据面鉴权、令牌续期、授权会话、结构检查只有一份；两个传输桥共用出站地址规则 `rust-net-policy`；`kvstore` 移回 `next/hubs/codex`。上游请求的指纹、请求头和已存数据都不变。
+- **CI**：`next CI` 检查 `next/subhub`、`next/subhub-client`、`rust-bridge`、`rust-net-policy`、`web-kit`、`plugin-ui`，并自动发现 `next/hubs/*` 的服务和管理台；新增 `hub-docker` 门禁，构建并启动每个 Hub 的镜像；`next/go.work` 纳入新模块后，漏洞扫描也覆盖它们。
 
 ### 核心 0.3.32（2026-12-29 已在 server 与 ec2pool 及两套单实例 `codex-hub` 上线，尚未晋升 `main` 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：Anthropic `/v1/messages` `speed: "fast"` 到 OpenAI `service_tier: "priority"` 协议转换映射
 

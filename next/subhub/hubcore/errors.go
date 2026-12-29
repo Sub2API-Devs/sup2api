@@ -29,6 +29,7 @@ const (
 	CodeRateLimited              = "rate_limited"
 	CodeProxyError               = "proxy_error"
 	CodeUpstreamBadGateway       = "upstream_bad_gateway"
+	CodeServiceUnavailable       = "service_unavailable" // the Hub itself: its database, Valkey or RBAC engine
 	CodeUpstreamUnavailable      = "upstream_unavailable"
 	CodeLocalBridgeUnavailable   = "local_bridge_unavailable"
 	CodeUpstreamRefreshTransient = "upstream_refresh_transient"
@@ -182,6 +183,16 @@ func IsProxyHTML403(status int, contentType string, body []byte) bool {
 	return isHTML && bytes.HasPrefix(head, []byte("<")) && bytes.Contains(head, []byte("<html"))
 }
 
+// IsProxyChallenge403 recognizes a 403 that an edge gateway or proxy sent in place of the upstream: a challenge named
+// as such in the headers, whatever its body looks like, or an HTML page (IsProxyHTML403).
+func IsProxyChallenge403(status int, headers http.Header, body []byte) bool {
+	if status != http.StatusForbidden {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(headers.Get("cf-mitigated")), "challenge") ||
+		IsProxyHTML403(status, headers.Get("Content-Type"), body)
+}
+
 // NewModelQuotaExhaustedError is the 429 for a quota used up for one model while the account's others go on.
 // upstreamModel is what HubError.Model asks for; retryAfterSec <= 0 leaves Retry-After out.
 func NewModelQuotaExhaustedError(upstreamModel, message string, retryAfterSec int) *HubError {
@@ -195,7 +206,7 @@ func NewModelQuotaExhaustedError(upstreamModel, message string, retryAfterSec in
 	}
 }
 
-// NewProxyHTML403Error is the corrected answer for IsProxyHTML403: 502 proxy_error. An empty message uses the
+// NewProxyHTML403Error is the corrected answer for IsProxyChallenge403: 502 proxy_error. An empty message uses the
 // standard wording; retryAfterSec <= 0 leaves Retry-After out.
 func NewProxyHTML403Error(message string, retryAfterSec int) *HubError {
 	return &HubError{

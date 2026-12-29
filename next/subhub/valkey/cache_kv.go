@@ -69,15 +69,6 @@ func (c *Client) SetCachedAPIKey(ctx context.Context, keyOrHash string, entry Ca
 	return resErr
 }
 
-// InvalidateAPIKey writes a short-lived revocation tombstone for a cached API key hash (or raw key).
-func (c *Client) InvalidateAPIKey(ctx context.Context, keyOrHash string) error {
-	err := c.InvalidateAPIKeysWithError(ctx, keyOrHash)
-	if err != nil {
-		slog.Default().Error("valkey: failed to invalidate cached api keys after retry", "count", 1, "error", err.Error())
-	}
-	return err
-}
-
 // InvalidateAPIKeys writes short-lived revocation tombstones for one or more API key hashes
 // (matches store.Options.OnKeyInvalidated) so concurrent NX cache fills cannot resurrect revoked keys.
 func (c *Client) InvalidateAPIKeys(ctx context.Context, keysOrHashes ...string) {

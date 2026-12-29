@@ -11,7 +11,7 @@
   "icon": "assets/grok.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.3.31 <0.4.0",
+  "hostCompat": ">=0.3.33 <0.4.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
@@ -105,7 +105,7 @@
           "billing": "usage",
           "billingTypes": ["per_request"],
           "auth": { "headers": ["Authorization"] },
-          "request": { "modelSource": "plugin" },
+          "request": { "modelSource": "plugin", "multipart": true },
           "response": { "nonStream": "json" }
         }
       ]
@@ -258,10 +258,10 @@
     {
       "key": "grok_build:view",
       "defaults": { "admin": true, "operator": true },
-      "label": { "en": "View Grok Build hub settings", "zh": "查看 Grok Build Hub 设置" },
+      "label": { "en": "View Grok Build accounts and hub settings", "zh": "查看 Grok Build 账号状态与 Hub 设置" },
       "description": {
-        "en": "Read the global settings of the connected grok-hub",
-        "zh": "读取所连接 grok-hub 的全局设置"
+        "en": "Read which accounts need action (a ban, a verification, a proxy grok-hub refused) and the global settings of the connected grok-hub",
+        "zh": "读取账号的待处理事项（封禁、二次验证、代理被 grok-hub 拒绝）摘要，以及所连接 grok-hub 的全局设置"
       }
     }
   ],
@@ -278,11 +278,13 @@
     { "method": "POST", "path": "/auth/oauth/exchange", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "POST", "path": "/auth/sso/convert", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "POST", "path": "/auth/key/verify", "scope": "admin", "permission": "grok_build:manage" },
-    { "method": "POST", "path": "/billing/probe", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "read", "from": ["body:account_id"] } }
+    { "method": "POST", "path": "/billing/probe", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "read", "from": ["body:account_id"] } },
+    { "method": "POST", "path": "/issue/summary", "scope": "admin", "permission": "grok_build:view", "accounts": { "action": "read", "from": ["body:account_ids"] } }
   ],
 
   "ui": {
     "slots": [
+      { "slot": "account.list.quota", "component": "GrokBuildIssueBadge", "permission": "grok_build:view", "accountTypes": ["grok_oauth", "grok_device", "grok_sso"] },
       { "slot": "account.detail.tabs", "component": "GrokBuildBillingTab", "permission": "grok_build:manage", "accountTypes": ["grok_oauth", "grok_device", "grok_sso"] }
     ],
     "native": { "entry": "ui/native/entry.js" },
@@ -325,11 +327,11 @@
     },
     {
       "id": "routes.admin",
-      "reason": { "en": "Expose admin routes for the grok-hub connection, account authorization, import and billing queries", "zh": "提供 grok-hub 连接、账号授权、导入与额度查询的管理路由" }
+      "reason": { "en": "Expose admin routes for the grok-hub connection, account authorization, import, billing queries and issue summaries", "zh": "提供 grok-hub 连接、账号授权、导入、额度查询与待处理事项摘要的管理路由" }
     },
     {
       "id": "ui.native",
-      "reason": { "en": "Render GrokBuildAuthForm, GrokBuildSettings, and GrokBuildBillingTab", "zh": "渲染 GrokBuildAuthForm、GrokBuildSettings 与 GrokBuildBillingTab" }
+      "reason": { "en": "Render the account form (GrokBuildAuthForm), the plugin settings (GrokBuildSettings), the billing tab (GrokBuildBillingTab) and the badge of accounts that need action (GrokBuildIssueBadge)", "zh": "渲染账号表单（GrokBuildAuthForm）、插件设置（GrokBuildSettings）、额度标签页（GrokBuildBillingTab）与账号待处理事项徽标（GrokBuildIssueBadge）" }
     }
   ]
 }

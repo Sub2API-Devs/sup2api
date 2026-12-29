@@ -4,13 +4,19 @@
 //! end the process while a read on that pipe is still pending.
 #![cfg(unix)]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+
 const EXIT_DEADLINE: Duration = Duration::from_secs(2);
+const TOKEN: &str = "serve-shutdown-test-token";
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
@@ -33,7 +39,7 @@ impl Bridge {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sub2api-codex-cli"))
             .args(["serve", "--unix"])
             .arg(&socket)
-            .env("SUB2API_CODEX_BRIDGE_TOKEN", "serve-shutdown-test-token")
+            .env("SUB2API_CODEX_BRIDGE_TOKEN", TOKEN)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -119,4 +125,38 @@ fn stdin_eof_exits() {
     let mut bridge = Bridge::start("eof");
     drop(bridge.stdin.take());
     bridge.assert_clean_exit();
+}
+
+/// `serve` runs with a drain timeout of zero: a call its upstream never answers must not
+/// hold up the exit.
+#[test]
+fn sigterm_exits_at_once_with_a_call_in_flight() {
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut bridge = Bridge::start("busy");
+    let spec = serde_json::json!({
+        "method": "GET",
+        "url": format!("http://{}/hang", upstream.local_addr().unwrap()),
+        "allow_private": true,
+    });
+    let meta = URL_SAFE_NO_PAD.encode(spec.to_string());
+    let mut call = UnixStream::connect(&bridge.socket).unwrap();
+    write!(
+        call,
+        "POST /http HTTP/1.1\r\nhost: bridge\r\nx-sub2api-bridge-token: {TOKEN}\r\n\
+         x-sub2api-bridge-meta: {meta}\r\ncontent-length: 0\r\n\r\n"
+    )
+    .unwrap();
+    // The upstream has the request and stays silent.
+    let (mut pending, _) = upstream.accept().unwrap();
+    assert!(pending.read(&mut [0u8; 1024]).unwrap() > 0);
+
+    let asked = Instant::now();
+    bridge.signal(SIGTERM);
+    bridge.assert_clean_exit();
+    let took = asked.elapsed();
+    assert!(took < Duration::from_millis(500), "exit took {took:?}");
+    let mut answer = Vec::new();
+    let _ = call.read_to_end(&mut answer);
+    // Cut off, or a 502 when the upstream connection goes first.
+    assert!(!answer.starts_with(b"HTTP/1.1 200"), "the call succeeded");
 }

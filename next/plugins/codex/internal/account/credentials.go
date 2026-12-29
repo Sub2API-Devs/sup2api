@@ -6,7 +6,6 @@ package account
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"strings"
 
@@ -164,12 +163,6 @@ func ResolveHubBaseURL(settings *persona.Settings) (string, error) {
 		}
 	}
 	return "", status.Error(codes.FailedPrecondition, "codex-hub base URL is not configured in plugin settings / 未在插件设置中配置 Codex Hub 服务地址")
-}
-
-// ValidateCredentials checks submitted account credentials & settings and normalizes
-// local storage down to thin binding ({"account_api_key","remote_account_id"} and "{}").
-func ValidateCredentials(in *pluginv1.ValidateCredentialsRequest) *pluginv1.ValidateCredentialsResponse {
-	return (*Service)(nil).ValidateAndPushCredentials(context.Background(), in)
 }
 
 type credMap map[string]any

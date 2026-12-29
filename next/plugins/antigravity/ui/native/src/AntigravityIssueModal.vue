@@ -1,27 +1,12 @@
 <script setup lang="ts">
-// Interactive verification & recovery modal (manifest ui.accountActions[].component = "AntigravityIssueModal"):
-// - Displays pending `verification_required` or `account_banned` issue details
-// - Renders an HTTPS-only external link button validated via `safeIssueUrl`
-// - Triggers `POST /issue/probe` to verify recovery and automatically restore scheduling (`restored: true`)
-// - Provides a friendly empty state with manual probe capability when no issue is recorded
+// Verification and recovery of one account (manifest ui.accountActions[].component): its pending issue, with the page
+// to act on, and a live probe that puts the account back into scheduling when it passes.
 import { computed, toRef, watch } from 'vue'
-import {
-  SAlert,
-  SBadge,
-  SButton,
-  SCopyButton,
-  SEmpty,
-  SHint,
-  SIcon,
-  SInput,
-  SLink,
-  SModal,
-  SSpinner,
-  SStatusBadge
-} from '@sub2api/ui'
+import { SAlert, SBadge, SButton, SEmpty, SModal, SSpinner, SStatusBadge } from '@sub2api/ui'
+import { HubIssueAlert } from '@subhub/plugin-ui'
 import AntigravityProbeResult from './AntigravityProbeResult.vue'
-import { errorMessage, useAntigravityHost } from './host'
-import { useAccountIssue } from './useAccountIssue'
+import { errorMessage, hubUi, useAntigravityHost } from './host'
+import { useAntigravityIssue } from './useAntigravityIssue'
 
 const props = defineProps<{
   open: boolean
@@ -39,14 +24,12 @@ const {
   loading,
   issueFailure,
   issue: currentIssue,
-  issueDescription,
-  actionLink: safeActionLink,
   probing,
   probeResponse,
   probeErrorText,
   load,
   probe: runProbe
-} = useAccountIssue(toRef(props, 'account'), () => emit('changed'))
+} = useAntigravityIssue(toRef(props, 'account'), () => emit('changed'))
 
 const accountLabel = computed(() => {
   const a = props.account
@@ -56,6 +39,11 @@ const accountLabel = computed(() => {
 const loadErrorText = computed(() =>
   issueFailure.value === null ? '' : errorMessage(issueFailure.value, t('actionFailed'))
 )
+const BADGES = {
+  account_banned: 'issue.badgeBanned',
+  verification_required: 'issue.badgeVerify',
+  proxy_sync_rejected: 'issue.badgeProxy'
+}
 const effectiveStatus = computed(() => probeResponse.value?.status || props.account?.status || 'active')
 
 watch(
@@ -74,7 +62,7 @@ function close() {
 <template>
   <SModal
     :open="open"
-    :title="t('issueModal.title', { name: accountLabel })"
+    :title="t('issue.modalTitle', { name: accountLabel })"
     width="lg"
     @update:open="(v) => (v ? emit('update:open', true) : close())"
   >
@@ -90,7 +78,7 @@ function close() {
             dot
             data-testid="antigravity-issue-modal-badge"
           >
-            {{ t(currentIssue.code === 'account_banned' ? 'issue.badgeBanned' : 'issue.badgeVerify') }}
+            {{ t(BADGES[currentIssue.code]) }}
           </SBadge>
         </div>
       </div>
@@ -101,55 +89,13 @@ function close() {
       </SAlert>
 
       <template v-else>
-        <!-- Pending verification / ban state -->
-        <div v-if="currentIssue" class="antigravity-stack" data-testid="antigravity-issue-detail">
-          <SAlert
-            :tone="currentIssue.code === 'account_banned' ? 'danger' : 'warning'"
-            :title="t(currentIssue.code === 'account_banned' ? 'issue.bannedTitle' : 'issue.verifyTitle')"
-          >
-            <span class="antigravity-break">{{ issueDescription }}</span>
-          </SAlert>
-
-          <div v-if="safeActionLink" class="antigravity-panel" data-testid="antigravity-issue-link-box">
-            <div class="antigravity-row-nowrap">
-              <SInput
-                :model-value="safeActionLink.url"
-                readonly
-                mono
-                size="sm"
-                class="antigravity-grow"
-                data-testid="antigravity-issue-url-input"
-              />
-              <SCopyButton :text="safeActionLink.url" :label="t('issue.copyUrl')" icon-only variant="secondary" size="sm" />
-            </div>
-            <div class="antigravity-row">
-              <SLink
-                :href="safeActionLink.url"
-                external
-                class="antigravity-link"
-                data-testid="antigravity-issue-open-url"
-              >
-                <SIcon name="external" class="antigravity-icon" />
-                {{ t(safeActionLink.action === 'appeal' ? 'issue.openAppealUrl' : 'issue.openVerifyUrl') }}
-              </SLink>
-            </div>
-          </div>
-          <SHint v-else size="xs" tone="warning" data-testid="antigravity-issue-no-url">
-            {{ t('issue.noSafeUrl') }}
-          </SHint>
-
-          <div class="antigravity-row">
-            <SButton
-              variant="primary"
-              icon="shield"
-              :loading="probing"
-              data-testid="antigravity-issue-probe-btn"
-              @click="runProbe"
-            >
-              {{ t('issueModal.probeAndRestore') }}
+        <HubIssueAlert v-if="currentIssue" :ui="hubUi" :issue="currentIssue" testid="antigravity-issue-detail">
+          <template #actions>
+            <SButton variant="primary" icon="shield" :loading="probing" data-testid="antigravity-issue-probe-btn" @click="runProbe">
+              {{ currentIssue.code === 'proxy_sync_rejected' ? t('issueModal.manualProbe') : t('issueModal.probeAndRestore') }}
             </SButton>
-          </div>
-        </div>
+          </template>
+        </HubIssueAlert>
 
         <!-- Friendly empty state when no issue is recorded -->
         <div v-else class="antigravity-panel" data-testid="antigravity-issue-empty">

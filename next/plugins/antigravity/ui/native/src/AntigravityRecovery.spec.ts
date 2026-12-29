@@ -4,8 +4,8 @@ import { ref } from 'vue'
 import type { PluginHost } from '@sub2api/host'
 import AntigravityAccountTab from './AntigravityAccountTab.vue'
 import AntigravityIssueModal from './AntigravityIssueModal.vue'
-import { accountIssueOf, issueCache, subscriptionCache } from './caches'
-import { setHost } from './host'
+import { subscriptionCache } from './caches'
+import { accountIssues, setHost } from './host'
 
 const locale = ref('zh')
 let postSpy: ReturnType<typeof vi.fn>
@@ -36,8 +36,8 @@ function setupHost(perms: string[] = ['plugin.antigravity:antigravity:view', 'pl
 
 beforeEach(() => {
   locale.value = 'zh'
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  accountIssues.clear()
   setupHost()
 })
 
@@ -45,8 +45,8 @@ afterEach(() => {
   while (wrappers.length) {
     wrappers.pop()?.unmount()
   }
-  subscriptionCache.invalidate()
-  issueCache.invalidate()
+  subscriptionCache.clear()
+  accountIssues.clear()
   setHost(null)
 })
 
@@ -97,7 +97,7 @@ describe('AntigravityIssueModal', () => {
     await flushPromises()
 
     expect(w.get('[data-testid="antigravity-issue-detail"]').text()).toContain('需要完成 Google 二次验证')
-    expect(w.get('[data-testid="antigravity-issue-open-url"]').attributes('href')).toBe(
+    expect(w.get('[data-testid="antigravity-issue-detail-link"]').attributes('href')).toBe(
       'https://accounts.google.com/signin/continue?flowName=GlifWebSignIn'
     )
 
@@ -106,11 +106,11 @@ describe('AntigravityIssueModal', () => {
 
     expect(toastSpy).toHaveBeenCalledWith('issueModal.restoredToast', 'success')
     expect(w.emitted('changed')).toHaveLength(1)
-    expect(accountIssueOf(55)).toBeNull()
+    expect(accountIssues.of(55)).toBeNull()
     expect(w.get('[data-testid="antigravity-issue-restored"]').text()).toContain('312')
   })
 
-  it('blocks non-HTTPS verify_url / appeal_url via safeIssueUrl and handles manual-disabled and failed probes', async () => {
+  it('blocks non-HTTPS verify_url / appeal_url via safeExternalUrl and handles manual-disabled and failed probes', async () => {
     let probeReply: any = {
       restored: false,
       status: 'auto_disabled',
@@ -156,15 +156,15 @@ describe('AntigravityIssueModal', () => {
     await flushPromises()
 
     // Plain http:// link MUST be rejected
-    expect(w.find('[data-testid="antigravity-issue-open-url"]').exists()).toBe(false)
-    expect(w.find('[data-testid="antigravity-issue-no-url"]').exists()).toBe(true)
+    expect(w.find('[data-testid="antigravity-issue-detail-link"]').exists()).toBe(false)
+    expect(w.find('[data-testid="antigravity-issue-detail-no-url"]').exists()).toBe(true)
 
     // Probe fails with updated HTTPS verify_url -> updates link without emitting changed
     await w.get('[data-testid="antigravity-issue-probe-btn"]').trigger('click')
     await flushPromises()
     expect(w.emitted('changed')).toBeUndefined()
     expect(w.get('[data-testid="antigravity-issue-probe-failed"]').text()).toContain('仍需二次验证')
-    expect(w.get('[data-testid="antigravity-issue-open-url"]').attributes('href')).toBe(
+    expect(w.get('[data-testid="antigravity-issue-detail-link"]').attributes('href')).toBe(
       'https://accounts.google.com/v3/signin/challenge'
     )
 
@@ -344,6 +344,18 @@ describe('AntigravityAccountTab', () => {
       expect(w.find('[data-testid="antigravity-tab-probe-btn"]').exists()).toBe(allowed)
       expect(w.find('[data-testid="antigravity-tab-open-modal"]').exists()).toBe(allowed)
     }
+  })
+
+  it('offers a plain probe, not a finished verification, for a refused proxy', async () => {
+    postSpy.mockImplementation(async (path: string) =>
+      path === '/issue/summary' ? { accounts: { '96': { code: 'proxy_sync_rejected', message: 'refused / 被拒绝' } } } : { reachable: false }
+    )
+    const w = mount(AntigravityAccountTab, { props: { account: { id: 96, status: 'active' } } })
+    wrappers.push(w)
+    await flushPromises()
+    expect(w.get('[data-testid="antigravity-tab-issue"]').text()).toContain('issue.proxyTitle')
+    expect(w.find('[data-testid="antigravity-tab-probe-btn"]').exists()).toBe(false)
+    expect(w.find('[data-testid="antigravity-tab-manual-probe"]').exists()).toBe(true)
   })
 
   it('drops the answers for an account it no longer shows', async () => {

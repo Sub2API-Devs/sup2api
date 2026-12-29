@@ -1,284 +1,40 @@
 package httpapi
 
 import (
-	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
-	"errors"
-	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine"
-	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
 )
 
-type adminLoginRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
-}
-
-type createAPIKeyRequest struct {
-	Name string `json:"name"`
-}
-
 func (s *Server) registerAdminAndOAuthRoutes() {
-	s.router.POST("/api/v1/admin/login", s.handleAdminLogin)
-
-	api := s.router.Group("/api/v1")
-	api.Use(s.authSvc.AuthMiddleware())
-
-	api.POST("/admin/logout", s.handleAdminLogout)
-	api.GET("/admin/me", s.authSvc.RequirePermission(authz.ResourceAdmin, authz.ActionRead), s.handleAdminMe)
-	api.GET("/overview", s.authSvc.RequirePermission(authz.ResourceOverview, authz.ActionRead), s.handleOverview)
-
+	api := hubhttp.MountConsole(s.router, hubhttp.Console{
+		Store: s.store.BaseStore, Valkey: s.valkey, Auth: s.authSvc, GatewaySig: s.gwSig, Async: s.async, SessionTTL: s.sessionTTL,
+		Overview:       s.overview,
+		Settings:       func() any { return formatSettingsResponse(s.eng.Settings()) },
+		UpdateSettings: s.updateSettings,
+		OnKeyDeleted:   s.wsSessions.RevokeAPIKey,
+		RespondError:   s.respondEngineError,
+	})
 	s.registerOAuthRoutes(api)
 
-	api.GET("/accounts", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionRead), s.handleListAccounts)
-	api.POST("/accounts/import", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionWrite), s.handleImportAccount)
-	api.POST("/accounts/summaries", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionRead), s.handleAccountSummaries)
-	api.GET("/accounts/:id", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionRead), s.handleGetAccount)
-	api.PATCH("/accounts/:id", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionWrite), s.handlePatchAccount)
-	api.DELETE("/accounts/:id", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionWrite), s.handleDeleteAccount)
-	api.POST("/accounts/:id/rotate-key", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionWrite), s.handleRotateAccountKey)
-	api.POST("/accounts/:id/reveal-key", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionWrite), s.handleRevealAccountKey)
-	api.POST("/accounts/:id/test", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionWrite), s.handleTestAccount)
-	api.POST("/accounts/:id/refresh-usage", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionWrite), s.handleRefreshAccountUsage)
-	api.POST("/accounts/:id/reset-credits/consume", s.authSvc.RequirePermission(authz.ResourceAccounts, authz.ActionWrite), s.handleAdminConsumeResetCredit)
+	api.Allow("GET", "/accounts", authz.ResourceAccounts, authz.ActionRead, s.handleListAccounts)
+	api.Allow("POST", "/accounts/import", authz.ResourceAccounts, authz.ActionWrite, s.handleImportAccount)
+	api.Allow("POST", "/accounts/summaries", authz.ResourceAccounts, authz.ActionRead, s.handleAccountSummaries)
+	api.Allow("GET", "/accounts/:id", authz.ResourceAccounts, authz.ActionRead, s.handleGetAccount)
+	api.Allow("PATCH", "/accounts/:id", authz.ResourceAccounts, authz.ActionWrite, s.handlePatchAccount)
+	api.Allow("DELETE", "/accounts/:id", authz.ResourceAccounts, authz.ActionWrite, s.handleDeleteAccount)
+	api.Allow("POST", "/accounts/:id/rotate-key", authz.ResourceAccounts, authz.ActionWrite, s.handleRotateAccountKey)
+	api.Allow("POST", "/accounts/:id/reveal-key", authz.ResourceAccounts, authz.ActionWrite, s.handleRevealAccountKey)
+	api.Allow("POST", "/accounts/:id/test", authz.ResourceAccounts, authz.ActionWrite, s.handleTestAccount)
+	api.Allow("POST", "/accounts/:id/refresh-usage", authz.ResourceAccounts, authz.ActionWrite, s.handleRefreshAccountUsage)
+	api.Allow("POST", "/accounts/:id/reset-credits/consume", authz.ResourceAccounts, authz.ActionWrite, s.handleAdminConsumeResetCredit)
 
-	api.GET("/api-keys", s.authSvc.RequirePermission(authz.ResourceAPIKeys, authz.ActionRead), s.handleListAPIKeys)
-	api.POST("/api-keys", s.authSvc.RequirePermission(authz.ResourceAPIKeys, authz.ActionWrite), s.handleCreateAPIKey)
-	api.DELETE("/api-keys/:id", s.authSvc.RequirePermission(authz.ResourceAPIKeys, authz.ActionWrite), s.handleDeleteAPIKey)
-
-	api.GET("/settings", s.authSvc.RequirePermission(authz.ResourceSettings, authz.ActionRead), s.handleGetSettings)
-	api.PUT("/settings", s.authSvc.RequirePermission(authz.ResourceSettings, authz.ActionWrite), s.handlePutSettings)
-}
-
-func (s *Server) handleAdminLogin(c *gin.Context) {
-	var req adminLoginRequest
-	if !bindRequiredJSON(c, &req) {
-		return
-	}
-	ctx := c.Request.Context()
-	clientIP := c.ClientIP()
-	allowed, rlErr := s.valkey.CheckLoginAllowed(ctx, clientIP, req.Username)
-	if rlErr != nil {
-		hubhttp.RespondError(c, http.StatusServiceUnavailable, "service_unavailable", "Session store unavailable / 会话存储不可用")
-		return
-	}
-	if !allowed {
-		hubhttp.RespondError(c, http.StatusTooManyRequests, "rate_limited", "Too many failed login attempts, please try again later / 登录失败次数过多，请稍后再试")
-		return
-	}
-
-	user, err := s.store.AuthenticateUser(ctx, req.Username, req.Password)
-	if err != nil {
-		if errors.Is(err, store.ErrInvalidCredentials) || errors.Is(err, store.ErrUserDisabled) {
-			_ = s.valkey.RecordLoginFailure(ctx, clientIP, req.Username, valkey.DefaultLoginLockoutWindow)
-			hubhttp.RespondError(c, http.StatusUnauthorized, "invalid_credentials", "Invalid username or password / 用户名或密码错误")
-			return
-		}
-		s.respondEngineError(c, err)
-		return
-	}
-	_ = s.valkey.ClearLoginFailures(ctx, clientIP, req.Username)
-
-	tok, err := s.valkey.CreateSession(ctx, user.ID, user.Role, s.sessionTTL)
-	if err != nil {
-		hubhttp.RespondError(c, http.StatusServiceUnavailable, "service_unavailable", "Session store unavailable / 会话存储不可用")
-		return
-	}
-	hubhttp.RespondData(c, http.StatusOK, gin.H{
-		"token": tok,
-		"user": gin.H{
-			"id":       user.ID,
-			"username": user.Username,
-			"role":     user.Role,
-		},
-	})
-}
-
-func (s *Server) handleAdminLogout(c *gin.Context) {
-	p, ok := authz.PrincipalFrom(c)
-	if !ok {
-		hubhttp.RespondError(c, http.StatusUnauthorized, "unauthorized", "Authentication required / 需要登录")
-		return
-	}
-	if p.Kind != authz.PrincipalSession {
-		hubhttp.RespondError(c, http.StatusForbidden, "forbidden", "Console session required / 仅支持控制台会话登出")
-		return
-	}
-	if p.RawToken != "" {
-		if err := s.valkey.DeleteSession(c.Request.Context(), p.RawToken); err != nil {
-			hubhttp.RespondError(c, http.StatusServiceUnavailable, "service_unavailable", "Session store unavailable / 会话存储不可用")
-			return
-		}
-	}
-	hubhttp.RespondData(c, http.StatusOK, gin.H{"ok": true})
-}
-
-func (s *Server) handleAdminMe(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	if p.Kind != authz.PrincipalSession || p.UserID <= 0 {
-		hubhttp.RespondData(c, http.StatusOK, gin.H{
-			"id":       int64(0),
-			"username": "api-key",
-			"role":     "admin",
-		})
-		return
-	}
-	user, err := s.store.GetUserByID(c.Request.Context(), p.UserID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			hubhttp.RespondError(c, http.StatusUnauthorized, "unauthorized", "User no longer exists / 用户不存在")
-			return
-		}
-		s.respondEngineError(c, err)
-		return
-	}
-	if !strings.EqualFold(strings.TrimSpace(user.Status), store.StatusActive) {
-		hubhttp.RespondError(c, http.StatusForbidden, "user_disabled", "User account is disabled / 管理员账号已被禁用")
-		return
-	}
-	hubhttp.RespondData(c, http.StatusOK, gin.H{
-		"id":       user.ID,
-		"username": user.Username,
-		"role":     user.Role,
-	})
-}
-
-func (s *Server) handleOverview(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	ctx := c.Request.Context()
-	stats, err := s.store.GetOverviewStats(ctx)
-	if err != nil {
-		s.respondEngineError(c, err)
-		return
-	}
-	accounts, err := s.store.ListAccountStatuses(ctx)
-	if err != nil {
-		s.respondEngineError(c, err)
-		return
-	}
-	var telemetryOnline int64
-	for _, a := range accounts {
-		ts := s.eng.AccountTelemetryStatus(a.ID)
-		if ts.TelemetryActive || ts.ActiveSessions > 0 {
-			telemetryOnline++
-		}
-	}
-
-	hubhttp.RespondData(c, http.StatusOK, gin.H{
-		"total_accounts":   stats.TotalAccounts,
-		"active":           stats.ActiveAccounts,
-		"telemetry_online": telemetryOnline,
-		"rate_limited":     stats.RateLimitedAccounts,
-		"auth_expired":     stats.AuthExpiredAccounts,
-		"error":            stats.ErrorAccounts,
-	})
-}
-
-func (s *Server) handleListAPIKeys(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	keys, err := s.store.ListAdminAPIKeys(c.Request.Context())
-	if err != nil {
-		s.respondEngineError(c, err)
-		return
-	}
-	hubhttp.RespondData(c, http.StatusOK, gin.H{"items": keys})
-}
-
-func (s *Server) handleCreateAPIKey(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	var req createAPIKeyRequest
-	if !bindRequiredJSON(c, &req) {
-		return
-	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		hubhttp.RespondError(c, http.StatusBadRequest, "missing_name", "API key name is required / 请输入管理 API Key 名称")
-		return
-	}
-	view, raw, err := s.store.CreateAdminAPIKey(c.Request.Context(), name, "")
-	if err != nil {
-		s.respondEngineError(c, err)
-		return
-	}
-	s.gwSig.Invalidate()
-	hubhttp.RespondData(c, http.StatusCreated, gin.H{
-		"id":         view.ID,
-		"name":       view.Name,
-		"kind":       view.Kind,
-		"key_prefix": view.KeyPrefix,
-		"api_key":    raw,
-		"status":     view.Status,
-		"created_at": view.CreatedAt,
-	})
-}
-
-func (s *Server) handleDeleteAPIKey(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
-	if !ok {
-		return
-	}
-	if err := s.store.DeleteAPIKey(c.Request.Context(), id); err != nil {
-		s.respondEngineError(c, err)
-		return
-	}
-	s.gwSig.Invalidate()
-	s.wsSessions.RevokeAPIKey(id)
-	hubhttp.RespondData(c, http.StatusOK, gin.H{"deleted": true, "id": id})
-}
-
-func (s *Server) handleGetSettings(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-	hubhttp.RespondData(c, http.StatusOK, formatSettingsResponse(s.eng.Settings()))
-}
-
-func (s *Server) handlePutSettings(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	rawBody, err := readControlBody(c)
-	if err != nil {
-		respondControlReadError(c, err)
-		return
-	}
-	norm, err := s.eng.ValidateSettings(rawBody)
-	if err != nil {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_settings", hubhttp.EnsureBilingual(err.Error(), "设置参数无效"))
-		return
-	}
-	toSave := rawBody
-	if len(norm) > 0 {
-		toSave = norm
-	}
-
-	ctx := c.Request.Context()
-	if err := s.store.SaveHubSettings(ctx, toSave); err != nil {
-		s.respondEngineError(c, err)
-		return
-	}
-	if err := s.eng.UpdateSettings(ctx, toSave); err != nil {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_settings", hubhttp.EnsureBilingual(err.Error(), "设置参数无效"))
-		return
-	}
-	hubhttp.RespondData(c, http.StatusOK, formatSettingsResponse(s.eng.Settings()))
 }
 
 func formatSettingsResponse(cur *engine.Settings) gin.H {
@@ -312,42 +68,60 @@ func formatSettingsResponse(cur *engine.Settings) gin.H {
 	}
 }
 
-func bindRequiredJSON(c *gin.Context, dst any) bool {
-	raw, err := readControlBody(c)
+func (s *Server) overview(ctx context.Context) (any, error) {
+	stats, err := s.store.GetOverviewStats(ctx)
 	if err != nil {
-		respondControlReadError(c, err)
-		return false
+		return nil, err
 	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Request body is required / 请求体不能为空")
-		return false
+	accounts, err := s.store.ListAccountStatuses(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(trimmed, dst); err != nil {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Invalid JSON payload / JSON 格式错误")
-		return false
+	var telemetryOnline int64
+	for _, a := range accounts {
+		ts := s.eng.AccountTelemetryStatus(a.ID)
+		if ts.TelemetryActive || ts.ActiveSessions > 0 {
+			telemetryOnline++
+		}
 	}
-	return true
+	return gin.H{
+		"total_accounts":   stats.TotalAccounts,
+		"active":           stats.ActiveAccounts,
+		"telemetry_online": telemetryOnline,
+		"rate_limited":     stats.RateLimitedAccounts,
+		"auth_expired":     stats.AuthExpiredAccounts,
+		"error":            stats.ErrorAccounts,
+	}, nil
 }
 
-func parseIDParam(c *gin.Context, name string) (int64, bool) {
-	raw := strings.TrimSpace(c.Param(name))
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_id", "Invalid numeric ID parameter / ID 参数无效")
-		return 0, false
+// updateSettings changes the submitted fields; what a request leaves out stays as it is stored.
+func (s *Server) updateSettings(ctx context.Context, raw []byte) error {
+	stored, err := s.store.GetHubSettings(ctx)
+	if err != nil {
+		return err
 	}
-	return id, true
-}
-
-func parsePositiveIntQuery(c *gin.Context, name string, fallback int) int {
-	raw := strings.TrimSpace(c.Query(name))
-	if raw == "" {
-		return fallback
+	merged := map[string]json.RawMessage{}
+	for _, doc := range [][]byte{stored, raw} {
+		norm, err := s.eng.ValidateSettings(doc)
+		if err != nil {
+			return hubhttp.InvalidSettings(err)
+		}
+		if len(norm) > 0 {
+			doc = norm
+		}
+		if err := json.Unmarshal(doc, &merged); err != nil {
+			return hubhttp.InvalidSettings(err)
+		}
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
-		return fallback
+	next, err := json.Marshal(merged)
+	if err != nil {
+		return err
 	}
-	return n
+	if err := s.store.SaveHubSettings(ctx, next); err != nil {
+		return err
+	}
+	if err := s.eng.UpdateSettings(ctx, next); err != nil {
+		return hubhttp.InvalidSettings(err)
+	}
+	return nil
 }

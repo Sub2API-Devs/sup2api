@@ -25,13 +25,16 @@ const (
 )
 
 // BuildUpstream implements pluginsdk.UpstreamBuilder.
-func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
+func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest) (*pluginv1.UpstreamRequest, error) {
 	key, err := accountKey(in.GetAccount())
 	if err != nil {
 		return nil, err
 	}
 	base, err := p.hubAddress()
 	if err != nil {
+		return nil, err
+	}
+	if err := p.hub.CheckProxy(ctx, in); err != nil {
 		return nil, err
 	}
 	stream := pluginsdk.RequestStream(in)
@@ -47,13 +50,34 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 		if err != nil {
 			return nil, err
 		}
-		u.DefaultHeader("content-type", jsonType).Body(body)
+		if ct := multipartType(in); ct != "" {
+			u.Header("content-type", ct)
+		} else {
+			u.DefaultHeader("content-type", jsonType)
+		}
+		u.Body(body)
 	}
 	subhubclient.ApplyGatewayHeaders(HubIdentity, u, in.GetMeta(), r.model, p.saved().HubAPIKey, key, false)
 	if r.model != "" {
 		u.Model(r.model)
 	}
 	return u.Build()
+}
+
+// multipartType is the content type of an uploaded recording, "" for any other
+// request. Its boundary is the client's: the hub cannot read the body by
+// another content type.
+func multipartType(in *pluginv1.ExecuteRequest) string {
+	if in.GetMeta().GetProtocol() != ProtocolAudioSTT {
+		return ""
+	}
+	for name, v := range in.GetInboundHeaders() {
+		const form = "multipart/form-data"
+		if v = strings.TrimSpace(v); strings.EqualFold(name, "content-type") && len(v) >= len(form) && strings.EqualFold(v[:len(form)], form) {
+			return v
+		}
+	}
+	return ""
 }
 
 // route is where a request goes on the hub, and the model it is for.
@@ -161,31 +185,25 @@ func (p *Plugin) ResolveModel(_ context.Context, in *pluginv1.ResolveModelReques
 	return &pluginv1.ResolveModelResponse{Model: DefaultTestModel}, nil
 }
 
-// hubCall is the address and the headers of a request on an account's key that
-// no client is behind.
-func (p *Plugin) hubCall(acc *pluginv1.Account, isProbe bool) (base string, headers map[string]string, err error) {
-	key, err := accountKey(acc)
-	if err != nil {
-		return "", nil, err
+// hubCall is the address and the key of a request on an account that no client
+// is behind.
+func (p *Plugin) hubCall(acc *pluginv1.Account) (base, key string, err error) {
+	if key, err = accountKey(acc); err != nil {
+		return "", "", err
 	}
-	if base, err = p.hubAddress(); err != nil {
-		return "", nil, err
-	}
-	headers = map[string]string{"authorization": "Bearer " + key, "accept": jsonType}
-	for name, sig := range subhubclient.GatewaySigHeaders(HubIdentity, p.saved().HubAPIKey, key, isProbe, 0, 0) {
-		headers[strings.ToLower(name)] = sig
-	}
-	if isProbe {
-		headers[strings.ToLower(HubIdentity.HeaderIsProbe())] = "1"
-	}
-	return base, headers, nil
+	base, err = p.hubAddress()
+	return base, key, err
 }
 
 // BuildModelsRequest implements pluginsdk.ModelLister (console "fetch models").
 func (p *Plugin) BuildModelsRequest(_ context.Context, in *pluginv1.BuildModelsRequestRequest) (*pluginv1.BuildModelsRequestResponse, error) {
-	base, headers, err := p.hubCall(in.GetAccount(), false)
+	base, key, err := p.hubCall(in.GetAccount())
 	if err != nil {
 		return nil, err
+	}
+	headers := map[string]string{"authorization": "Bearer " + key, "accept": jsonType}
+	for name, sig := range subhubclient.GatewaySigHeaders(HubIdentity, p.saved().HubAPIKey, key, false, 0, 0) {
+		headers[strings.ToLower(name)] = sig
 	}
 	return &pluginv1.BuildModelsRequestResponse{Method: http.MethodGet, Url: base + "/v1/models", Headers: headers}, nil
 }
@@ -194,7 +212,7 @@ func (p *Plugin) BuildModelsRequest(_ context.Context, in *pluginv1.BuildModelsR
 // /v1/responses, or over /v1/chat/completions for an account that serves only
 // that.
 func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
-	base, headers, err := p.hubCall(in.GetAccount(), true)
+	base, key, err := p.hubCall(in.GetAccount())
 	if err != nil {
 		return nil, err
 	}
@@ -206,21 +224,20 @@ func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestReque
 		"model": model, "stream": true, "store": false,
 		"input": []map[string]any{{"role": "user", "content": []map[string]string{{"type": "input_text", "text": "ping"}}}},
 	}
-	headers["accept"], headers["content-type"] = streamType, jsonType
+	accept := streamType
 	if asked := in.GetProtocols(); !slices.Contains(asked, ProtocolResponses) && slices.Contains(asked, ProtocolChat) {
 		proto, payload = ProtocolChat, map[string]any{
 			"model": model, "stream": false, "messages": []map[string]string{{"role": "user", "content": "ping"}},
 		}
-		headers["accept"] = jsonType
+		accept = jsonType
 	}
-	headers[strings.ToLower(HubIdentity.HeaderClientProtocol())] = proto
-	headers[strings.ToLower(HubIdentity.HeaderUpstreamModel())] = model
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 	return &pluginv1.BuildTestRequestResponse{
-		Method: http.MethodPost, Url: base + routePaths[proto], Headers: headers,
+		Method: http.MethodPost, Url: base + routePaths[proto],
+		Headers:  subhubclient.ProbeHeaders(HubIdentity, p.saved().HubAPIKey, key, proto, model, accept),
 		BodyJson: string(body), Model: model, UsageProtocol: proto,
 	}, nil
 }

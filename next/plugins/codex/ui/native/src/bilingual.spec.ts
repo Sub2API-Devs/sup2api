@@ -1,6 +1,3 @@
-/// <reference types="@types/node" />
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ref } from 'vue'
 import type { PluginHost } from '@sub2api/host'
@@ -17,17 +14,6 @@ const useMessages = () =>
 afterEach(() => setHost(null))
 
 describe('localizeMessage', () => {
-  it('splits messages with the same code as the Hub consoles', () => {
-    // Read by path: vite serves nothing outside this project.
-    const code = (path: string) => {
-      const s = readFileSync(resolve(__dirname, path), 'utf8')
-      return s.slice(s.indexOf('export type BilingualSide'))
-    }
-    const shared = code('../../../../../subhub/plugin-ui/src/bilingual.ts')
-    expect(shared).toContain('export function pickBilingualClauses')
-    expect(shared).toBe(code('../../../../../subhub/web-kit/src/i18n/bilingual.ts'))
-  })
-
   // The Hub consoles test the same cases.
   // [raw backend message, Chinese, English]
   it.each([

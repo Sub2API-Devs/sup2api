@@ -1,17 +1,21 @@
-import { ApiError, definePluginHost, isApiError } from '@sub2api/host'
-import { pickBilingualClauses } from './bilingual'
+import { definePluginHost } from '@sub2api/host'
+import {
+  createAccountIssues,
+  createHubUi,
+  postWithProxyTicket,
+  type AccountIssueWire,
+  type HubConnection,
+  type HubSettingsAnswer,
+  type HubTestAnswer
+} from '@subhub/plugin-ui'
 
 export const { setHost, useHost: useAntigravityHost } = definePluginHost('antigravity')
 
 const api = () => useAntigravityHost().pluginApi
 
-/** Core proxy ticket request header (CONTRACTS §117). */
-export const PROXY_TICKET_HEADER = 'X-Sub2API-Proxy-Ticket'
-
-function withProxyTicket(proxyTicket?: string) {
-  const ticket = (proxyTicket ?? '').trim()
-  return ticket ? { headers: { [PROXY_TICKET_HEADER]: ticket } } : undefined
-}
+/** What the shared components of @subhub/plugin-ui need of this plugin. */
+export const hubUi = createHubUi(useAntigravityHost, 'antigravity')
+export const { localizeMessage, errorMessage } = hubUi
 
 // ------------------------------------------------------------------ types
 
@@ -123,14 +127,6 @@ export interface AccountSummary {
   updated_at?: number
 }
 
-export interface AccountIssueWire {
-  code: 'verification_required' | 'account_banned'
-  message?: string
-  verify_url?: string
-  appeal_url?: string
-  detected_at_unix?: number
-}
-
 export interface HubRemoteSettings {
   upstream_engine: string
   agy_bin: string
@@ -159,27 +155,7 @@ export interface HubRemoteSettings {
   gzip_request_min_bytes: number
 }
 
-export interface HubSettingsRouteResponse {
-  configured: boolean
-  reachable: boolean
-  warning?: string
-  settings?: HubRemoteSettings
-}
-
-export interface HubTestRequest {
-  hub_base_url?: string
-  hub_api_key?: string
-}
-
-export interface HubTestResponse {
-  normalized_url: string
-  health_ok: boolean
-  auth_checked: boolean
-  auth_ok: boolean
-  total_accounts?: number
-  active_accounts?: number
-  message: string
-}
+export type HubSettingsRouteResponse = HubSettingsAnswer<HubRemoteSettings>
 
 export interface AccountRemoteResponse {
   reachable: boolean
@@ -237,8 +213,7 @@ export interface IssueProbeResponse {
 
 // ------------------------------------------------------------------ routes
 
-export const testHubConnection = (payload: HubTestRequest = {}) =>
-  api().post<HubTestResponse>('/hub/test', payload)
+export const testHubConnection = (connection: HubConnection) => api().post<HubTestAnswer>('/hub/test', connection)
 
 export const fetchHubRemoteSettings = () =>
   api().get<HubSettingsRouteResponse>('/hub/settings')
@@ -250,35 +225,19 @@ export const saveHubRemoteSettings = (payload: Partial<HubRemoteSettings>) =>
 export const fetchRemoteAccount = (accountId: number) =>
   api().post<AccountRemoteResponse>('/account/remote', { account_id: accountId })
 
-export const startGoogleOAuth = (auth: HubAuthPayload, proxyTicket?: string) => {
-  const opts = withProxyTicket(proxyTicket)
-  return opts
-    ? api().post<GoogleOAuthStart>('/auth/google/start', auth, opts)
-    : api().post<GoogleOAuthStart>('/auth/google/start', auth)
-}
+export const startGoogleOAuth = (auth: HubAuthPayload, ticket?: string) =>
+  postWithProxyTicket<GoogleOAuthStart>(api(), '/auth/google/start', auth, ticket)
 
-export const exchangeGoogleOAuth = (
-  sessionId: string,
-  callbackUrl: string,
-  auth: HubAuthPayload,
-  proxyTicket?: string
-) => {
-  const opts = withProxyTicket(proxyTicket)
-  const body = { session_id: sessionId, callback_url: callbackUrl, ...auth }
-  return opts
-    ? api().post<AuthCredentialsResponse>('/auth/google/exchange', body, opts)
-    : api().post<AuthCredentialsResponse>('/auth/google/exchange', body)
-}
+export const exchangeGoogleOAuth = (sessionId: string, callbackUrl: string, auth: HubAuthPayload, ticket?: string) =>
+  postWithProxyTicket<AuthCredentialsResponse>(
+    api(),
+    '/auth/google/exchange',
+    { session_id: sessionId, callback_url: callbackUrl, ...auth },
+    ticket
+  )
 
-export const importRefreshToken = (
-  payload: HubAuthPayload & { raw_input: string; email?: string },
-  proxyTicket?: string
-) => {
-  const opts = withProxyTicket(proxyTicket)
-  return opts
-    ? api().post<AuthCredentialsResponse>('/auth/token/import', payload, opts)
-    : api().post<AuthCredentialsResponse>('/auth/token/import', payload)
-}
+export const importRefreshToken = (payload: HubAuthPayload & { raw_input: string; email?: string }, ticket?: string) =>
+  postWithProxyTicket<AuthCredentialsResponse>(api(), '/auth/token/import', payload, ticket)
 
 export const verifyAccountKey = (payload: { account_api_key: string; account_id?: number }) =>
   api().post<AuthCredentialsResponse>('/auth/key/verify', payload)
@@ -292,45 +251,5 @@ export const summarizeIssues = (accountIds: number[]) =>
 export const probeAccountIssue = (payload: { account_id: number; model?: string; prompt?: string }) =>
   api().post<IssueProbeResponse>('/issue/probe', payload)
 
-// ------------------------------------------------------------------ error localization
-
-const INVALID_CONFIG_PREFIX = 'invalid configuration: '
-
-export function currentBilingualSide(): 'en' | 'zh' {
-  const { i18n } = useAntigravityHost()
-  return i18n.locale?.value === 'zh' ? 'zh' : 'en'
-}
-
-export function localizeMessage(raw: string): string {
-  const { t } = useAntigravityHost()
-  const isConfigError = raw.startsWith(INVALID_CONFIG_PREFIX)
-  const clauses = pickBilingualClauses(
-    isConfigError ? raw.slice(INVALID_CONFIG_PREFIX.length) : raw,
-    currentBilingualSide()
-  )
-  if (!clauses) return raw
-  return (isConfigError ? t('error.invalidConfig') : '') + clauses.join(t('error.separator'))
-}
-
-export function errorMessage(e: unknown, fallback: string): string {
-  if (isApiError(e)) {
-    const fields = Object.values(e.fields).filter(Boolean)
-    if (fields.length) return fields.map(localizeMessage).join(useAntigravityHost().t('error.separator'))
-  }
-  const raw = typeof e === 'string' ? e.trim() : e instanceof Error ? e.message : ''
-  return raw ? localizeMessage(raw) : fallback
-}
-
-export function localizedError(e: unknown): unknown {
-  if (!isApiError(e)) return e
-  const fields = Object.entries(e.fields).map(([field, message]) => ({
-    field,
-    code: e.fieldCodes[field],
-    message: localizeMessage(message)
-  }))
-  return new ApiError(e.status, {
-    code: e.code,
-    message: localizeMessage(e.message),
-    details: { ...e.details, ...(fields.length ? { fields } : {}) }
-  })
-}
+/** Bans, verifications and refused proxies of the accounts shown. */
+export const accountIssues = createAccountIssues(summarizeIssues)

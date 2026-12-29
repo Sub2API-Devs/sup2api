@@ -3,9 +3,14 @@ import { describe, expect, it, vi } from 'vitest'
 import type { PluginHost } from '@sub2api/host'
 import { checkMessages } from '@sub2api/ui/testing'
 import { register, unregister } from './entry'
+import { hubUiGaps, hubUiSources } from '@subhub/plugin-ui/testing'
+import css from './antigravity.css?raw'
 import messages from './messages'
 
-const codeSources = import.meta.glob<string>(['./**/*.vue', './**/*.ts', '!./**/*.spec.ts', '!./messages.ts'], {
+// The plugin has no device code login.
+const shared = hubUiSources(['HubDeviceFlow'])
+
+const codeSources = import.meta.glob<string>(['./**/*.vue', './**/*.ts', '!./**/*.spec.ts', '!./messages/*.ts'], {
   query: '?raw',
   import: 'default',
   eager: true
@@ -19,8 +24,12 @@ const vueSources = import.meta.glob<string>(['./**/*.vue'], {
 
 describe('messages & UI contract (CONTRACTS §23.4)', () => {
   checkMessages(messages, {
-    sources: codeSources,
+    sources: { ...codeSources, ...shared },
     dynamic: ['tabs.', 'oauth.shape.', 'egress.kind.', 'egress.risk.', 'egress.verdict.']
+  })
+
+  it('has every message and class of the shared components', () => {
+    for (const lang of [messages.zh, messages.en]) expect(hubUiGaps(shared, lang, css)).toEqual({ messages: [], classes: [] })
   })
 
   it('uses session terminology without forbidden wording or private domains', () => {
@@ -36,10 +45,8 @@ describe('messages & UI contract (CONTRACTS §23.4)', () => {
     }
   })
 
-  it('restricts CSS to antigravity- prefixed classes and the 8 contract CSS variables', async () => {
-    const fsMod = (await import('node:' + 'fs')) as { readFileSync: (p: string, enc: string) => string }
-    const cssRaw = fsMod.readFileSync('src/antigravity.css', 'utf8')
-    const stripped = cssRaw.replace(/\/\*[\s\S]*?\*\//g, '')
+  it('restricts CSS to antigravity- prefixed classes and the 8 contract CSS variables', () => {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '')
     const allowedVars = new Set([
       '--bg',
       '--surface',

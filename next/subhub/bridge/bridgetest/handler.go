@@ -175,9 +175,9 @@ func SetResponseMeta(w http.ResponseWriter, status int, proto string, header htt
 	w.Header().Set(bridge.HeaderBridgeResp, base64.RawURLEncoding.EncodeToString(raw))
 }
 
-// WriteError answers with a local bridge error; credentials in URLs are masked.
+// WriteError answers with a local bridge error; credentials in URLs are masked as the real helpers do.
 func WriteError(w http.ResponseWriter, status int, msg string) {
-	clean := userinfoRegex.ReplaceAllString(msg, "://***@")
+	clean := userinfoRegex.ReplaceAllString(msg, "://[redacted]@")
 	clean = strings.Map(func(r rune) rune {
 		if r < ' ' || r > '~' {
 			return ' '

@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -390,6 +390,7 @@ async fn send_with_auto_refresh(
     compress_zstd: bool,
 ) -> Result<reqwest::Response, String> {
     let snap = session.ensure_fresh_snapshot().await?;
+    let turn = Arc::new(OnceLock::new());
     let resp = execute_once(
         session,
         &snap,
@@ -399,6 +400,7 @@ async fn send_with_auto_refresh(
         content_type,
         body.clone(),
         compress_zstd,
+        turn.clone(),
     )
     .await?;
     if resp.status() == StatusCode::UNAUTHORIZED
@@ -415,6 +417,7 @@ async fn send_with_auto_refresh(
             content_type,
             body,
             compress_zstd,
+            turn,
         )
         .await;
     }
@@ -431,6 +434,7 @@ async fn execute_once(
     content_type: Option<&str>,
     body: Bytes,
     compress_zstd: bool,
+    turn: Arc<OnceLock<u64>>,
 ) -> Result<reqwest::Response, String> {
     let target = Url::parse(url).map_err(|e| format!("invalid URL: {e}"))?;
     let is_sampling = method.eq_ignore_ascii_case("POST") && is_grok_sampling_endpoint(&target);
@@ -466,6 +470,8 @@ async fn execute_once(
             // A session is one conversation; the session pool maps both to one slot.
             session_id: conv_id.as_deref(),
             agent_id: is_sampling.then(|| session.agent_id(snap)),
+            // The client pool puts in the turn the conversation has reached.
+            turn_idx: is_sampling.then_some("1"),
             req_id: req_id.as_deref(),
             model_override: is_sampling.then_some(detected_model.as_deref()).flatten(),
         },
@@ -482,6 +488,7 @@ async fn execute_once(
         compress_zstd,
         force_http1: false,
         cookie_scope: Some(scope),
+        turn: is_sampling.then_some(turn),
         ..Default::default()
     };
     session.pool().execute(&spec, final_body).await

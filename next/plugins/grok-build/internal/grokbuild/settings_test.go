@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
@@ -119,10 +120,17 @@ func TestHubSettingsRoutes(t *testing.T) {
 	if got := data(t, h.Do("PUT", hubSettingsRoute, nil, map[string]any{"client_version": "2"})); got.Get("settings.client_version").Str != "2" {
 		t.Fatalf("settings = %s", got.Raw)
 	}
-	// What was just saved is what is shown next, without asking again.
-	before := len(h.hub.names())
-	if got := data(t, h.Do("GET", hubSettingsRoute, nil, nil)); got.Get("settings.client_version").Str != "2" || len(h.hub.names()) != before {
-		t.Fatalf("settings = %s", got.Raw)
+	// The page shows what the hub has now, also when another node or the hub's
+	// own console changed it, and not what was read or saved here before.
+	for _, version := range []string{"3", "4"} {
+		h.hub.on(getSettings, ok(strings.Replace(hubSettings, "1.0.45", version, 1)))
+		if got := data(t, h.Do("GET", hubSettingsRoute, nil, nil)); !got.Get("reachable").Bool() || got.Get("settings.client_version").Str != version {
+			t.Fatalf("settings = %s", got.Raw)
+		}
+	}
+	h.hub.on(getSettings, refused(503, "service_unavailable"))
+	if got := data(t, h.Do("GET", hubSettingsRoute, nil, nil)); got.Get("reachable").Bool() || got.Get("settings").Exists() || got.Get("warning").Str == "" {
+		t.Fatalf("settings of a hub that is down = %s", got.Raw)
 	}
 }
 
@@ -144,7 +152,8 @@ func TestHubTest(t *testing.T) {
 		t.Fatalf("test = %s", got.Raw)
 	}
 	h.hub.on("GET /healthz", hubReply{status: 200, body: `{"status":"ok"}`})
-	wantStatus(t, h.post("/hub/test", "", map[string]any{}), 502, "not_a_hub")
+	data(t, h.post("/hub/test", "", map[string]any{})) // the overview tells
+	wantStatus(t, h.post("/hub/test", "", map[string]any{"hub_api_key": ""}), 502, "not_a_hub")
 }
 
 func TestRoutesNeedAUser(t *testing.T) {
