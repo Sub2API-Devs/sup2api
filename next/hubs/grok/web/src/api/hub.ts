@@ -172,7 +172,8 @@ export async function convertSso(payload: SsoConvertPayload): Promise<AuthComple
 }
 
 export async function importAccountTokens(payload: ImportAccountPayload): Promise<AuthCompleteResult> {
-  return normalizeAuthResult(await post('/api/v1/accounts/import', payload))
+  // Without a type the Hub files the account under browser authorization.
+  return normalizeAuthResult(await post('/api/v1/accounts/import', { ...payload, auth_type: 'import' }))
 }
 
 export async function updateAccount(id: number, payload: UpdateAccountPayload): Promise<void> {

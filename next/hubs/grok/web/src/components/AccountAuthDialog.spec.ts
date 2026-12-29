@@ -128,6 +128,7 @@ describe('AccountAuthDialog', () => {
     await submitOAuth(await openDialog())
     await submitDevice(await openDialog())
     await submitSso(await openDialog())
+    await submitImport(await openDialog())
     await flushPromises()
     expect(bodyOf('/api/v1/oauth/grok/start')).toMatchObject({ team: true })
     expect(bodyOf('/api/v1/oauth/grok/exchange')).toMatchObject({
@@ -137,6 +138,7 @@ describe('AccountAuthDialog', () => {
     expect(bodyOf('/api/v1/oauth/device/start')).toMatchObject({ team: true })
     expect(bodyOf('/api/v1/oauth/device/poll')).toMatchObject({ session_id: 'd1' })
     expect(bodyOf('/api/v1/oauth/sso/convert')).toMatchObject({ sso_token: 'sso=abc' })
+    expect(bodyOf('/api/v1/accounts/import')).toMatchObject({ access_token: 'at', auth_type: 'import' })
   })
 
   it('tells that the SSO cookie is not stored and hides it', async () => {
