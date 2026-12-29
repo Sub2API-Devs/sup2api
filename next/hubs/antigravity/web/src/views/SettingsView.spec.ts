@@ -74,6 +74,17 @@ describe('SettingsView', () => {
     expect((wrapper.get('input[aria-label="客户端版本"]').element as HTMLInputElement).value).toBe('9.9.9')
   })
 
+  it('turns the shared exit rule on and shows the agy path without offering to change it', async () => {
+    const calls = mockHub({ 'GET /api/v1/settings': settingsDto(), 'PUT /api/v1/settings': (call: { body: unknown }) => call.body })
+    const { wrapper, click } = await mountView()
+    const agyBin = wrapper.get('input[aria-label="agy 程序路径"]')
+    expect(agyBin.attributes('disabled')).toBeDefined()
+    expect((agyBin.element as HTMLInputElement).value).toBe('/usr/local/bin/agy')
+    await wrapper.get('input[aria-label="拦截共用出口"]').trigger('change')
+    await click('btn-save')
+    expect(calls.at(-1)?.body).toEqual(settingsDto({ block_shared_egress: true }))
+  })
+
   it('keeps the edits when saving fails', async () => {
     mockHub({
       'GET /api/v1/settings': settingsDto(),
