@@ -24,8 +24,8 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.0" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
-	// Core 0.3.32: the first to take the form of /grok/v1/stt (request.multipart, CONTRACTS §180).
-	if m.HostCompat != ">=0.3.32 <0.4.0" {
+	// Core 0.3.33: the first to take the form of /grok/v1/stt (request.multipart, CONTRACTS §180).
+	if m.HostCompat != ">=0.3.33 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}

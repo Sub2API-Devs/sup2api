@@ -258,15 +258,3 @@ func toStoreProfilePatch(p *engine.DiscoveredProfile) *store.AccountProfilePatch
 	}
 	return out
 }
-
-// SyncSettingsFromStore loads persisted HubSettings from PostgreSQL and applies them to eng.
-func SyncSettingsFromStore(ctx context.Context, st *store.Store, eng *engine.Engine) error {
-	if st == nil || eng == nil {
-		return nil
-	}
-	raw, err := st.GetHubSettings(ctx)
-	if err != nil {
-		return err
-	}
-	return eng.LoadPersistedSettings(raw)
-}

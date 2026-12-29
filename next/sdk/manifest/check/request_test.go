@@ -177,7 +177,7 @@ func TestMultipartRequest(t *testing.T) {
 	}
 }
 
-// Only core 0.3.32 and later take such a form.
+// Only core 0.3.33 and later take such a form.
 func TestMultipartNeedsHostCompat(t *testing.T) {
 	m := minimal()
 	m.Capabilities = []manifest.Capability{{ID: manifest.CapPlatformAdapter}}
@@ -189,7 +189,7 @@ func TestMultipartNeedsHostCompat(t *testing.T) {
 		})}
 		return codes(Validate(m, nil, ValidateOptions{Tooling: true}))
 	}
-	for _, old := range []string{">=0.3.31 <0.4.0", "^0.3.0", ">=0.1.0 <0.2.0 || >=0.3.32 <0.4.0"} {
+	for _, old := range []string{">=0.3.32 <0.4.0", "^0.3.0", ">=0.1.0 <0.2.0 || >=0.3.33 <0.4.0"} {
 		if c := validate(old, true); len(c) != 1 || c["hostCompat"] != "incompatible" {
 			t.Errorf("hostCompat %q: %v, want incompatible alone", old, c)
 		}
@@ -197,7 +197,7 @@ func TestMultipartNeedsHostCompat(t *testing.T) {
 			t.Errorf("hostCompat %q without multipart: %v", old, c)
 		}
 	}
-	for _, ok := range []string{">=0.3.32 <0.4.0", "^0.3.32", ">=0.3.40 <0.4.0"} {
+	for _, ok := range []string{">=0.3.33 <0.4.0", "^0.3.33", ">=0.3.40 <0.4.0"} {
 		if c := validate(ok, true); len(c) != 0 {
 			t.Errorf("hostCompat %q: %v", ok, c)
 		}

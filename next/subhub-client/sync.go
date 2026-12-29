@@ -154,7 +154,7 @@ func (s *Syncer) syncAccount(ctx context.Context, e AccountEvent) error {
 			return err
 		}
 	}
-	patch := accountPatch(acc, e)
+	patch := s.accountPatch(ctx, acc, e)
 	base, adminKey := s.connection()
 	if len(patch) == 0 || base == "" {
 		return nil
@@ -185,7 +185,7 @@ func (s *Syncer) accountRef(acc *pluginv1.Account) AccountRef {
 // credentials may name another account of the hub, which knows neither the name
 // nor the proxy yet: it gets both. They cannot be compared with the binding for
 // that, which other calls may have moved on before the event came.
-func accountPatch(acc *pluginv1.Account, e AccountEvent) map[string]any {
+func (s *Syncer) accountPatch(ctx context.Context, acc *pluginv1.Account, e AccountEvent) map[string]any {
 	bound := e.Type == EventAccountCreated || e.Changed("credentials")
 	proxyChanged := e.Changed("proxy", "proxy_id")
 	patch := map[string]any{}
@@ -200,6 +200,8 @@ func accountPatch(acc *pluginv1.Account, e AccountEvent) map[string]any {
 		// Only for an account without a proxy: clearing it for one whose
 		// proxy cannot be read would send its traffic out directly.
 		patch["clear_proxy"] = true
+	case acc.GetProxy() != nil && proxyURL == "" && (bound || proxyChanged):
+		s.Host.warn(ctx, "account proxy not sent to the hub: its protocol, host or port is missing", "account_id", e.AccountID)
 	}
 	return patch
 }
@@ -215,7 +217,9 @@ func (s *Syncer) patchAccount(ctx context.Context, h pluginsdk.Host, base, admin
 			Headers: VerifyKeyHashHeaders(s.Identity, accountKey, b.KeyHash), Payload: patch, Background: true,
 		})
 		if r.GetStatus() != http.StatusNotFound || accountKey == "" {
-			return s.patched(ctx, r, err, b.RemoteAccountID, secrets)
+			res, err := s.patched(ctx, r, err, b.RemoteAccountID, secrets)
+			res.adminKeyRefused = r.GetStatus() == http.StatusUnauthorized || r.GetStatus() == http.StatusForbidden
+			return res, err
 		}
 	}
 	if accountKey == "" {
@@ -231,6 +235,9 @@ type patchResult struct {
 	remoteID int64 // of the account changed, 0 when the hub does not say
 	taken    bool
 	refusal  string // the hub's words, without secrets
+	// adminKeyRefused: refused with a 401 or 403 to the management key,
+	// which may be what is wrong instead of the proxy.
+	adminKeyRefused bool
 }
 
 // patched reads the answer to a patch. One the hub will never take is logged

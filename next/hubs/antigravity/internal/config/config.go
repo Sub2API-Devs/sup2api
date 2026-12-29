@@ -1,4 +1,4 @@
-// Package config loads antigravity-hub configuration from ANTIGRAVITY_HUB_* with automatic fallback to AGY_HUB_*.
+// Package config loads antigravity-hub configuration from ANTIGRAVITY_HUB_* with automatic fallback to the deprecated AGY_HUB_*.
 package config
 
 import (
@@ -9,6 +9,7 @@ import (
 	subhubconfig "github.com/Sub2API-Devs/sup2api/next/subhub/config"
 )
 
+// Deprecated compatibility alias; scheduled for removal in 0.4.0 of antigravity-hub.
 const legacyEnvPrefix = "AGY_HUB_"
 
 // Config holds the runtime configuration of antigravity-hub.

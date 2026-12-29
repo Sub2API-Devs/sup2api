@@ -3870,7 +3870,7 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - 临时禁用仍受全局自动禁用开关（策略的 `account_enabled`）和账号自己的 `auto_disable` 约束，管理员手动停用的账号不受影响。策略里的禁用规则已经停用了账号时，不再重复处理。
 - 禁用后本次请求的 `failureState.blocked` 置位，策略的"同账号重试"直接跳到换号；`policyCandidates` 每次尝试前重新读取候选账号，被禁用的账号不在其中。粘性会话：除非粘性设置开了"账号停用时保留绑定"（`KeepOnAccountDisabled`），立即解除到该账号的绑定，本次和后续请求改绑到新账号。
 - 使用记录 `failure_policy` 事件里该次尝试的 `account_result` 为 `disabled_by_plugin`。
-- **200 流里的错误事件（2026-12-29，核心 0.3.32）**：回答开始之后，上游在流里发来的错误事件（`error`、无名的 `{"error":…}` 块、`response.failed`）写完回答后也交给插件 `ClassifyError`，`status` 为 0、没有 `transport_error`、`body_prefix` 是事件原文（最多 4 KiB）。客户端已经收到状态码和部分内容，所以不重试、不换号、不改响应，只采用对账号的结论：
+- **200 流里的错误事件（2026-12-29，核心 0.3.33）**：回答开始之后，上游在流里发来的错误事件（`error`、无名的 `{"error":…}` 块、`response.failed`）写完回答后也交给插件 `ClassifyError`，`status` 为 0、没有 `transport_error`、`body_prefix` 是事件原文（最多 4 KiB）。客户端已经收到状态码和部分内容，所以不重试、不换号、不改响应，只采用对账号的结论：
   - 有故障策略：只执行上面两项（`quota`、带解除时间的禁用）；这次失败计入策略的账号失败统计，插件标为 `local_failure` 的不计。
   - 没有故障策略：执行 `quota`、禁用和冷却；说明请求本身有错的事件（400 类错误码或类型）不罚账号。
   - 客户端先断开的流不调用插件，不影响账号。`/count_tokens` 一类计数请求只记录，不改账号。
@@ -9811,7 +9811,7 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 - 扣住到回答开始：`openai.responses` 的回答开始于第一个 `response.` 开头、又不是回答前事件（`response.created`、`response.in_progress`、`response.queued`、`response.metadata`）的事件，通常是 `response.output_item.added`；不标准的上游直接发 `response.output_text.delta` 或以 `response.done` 结束也照样放行。不以 `response.` 开头的事件（`keepalive`、上游自加的通知）、注释、空块都算回答前，一起扣住，所以上游以后加的通知不会让扣住提前结束。规则在 `streamHeads`（按上游协议登记的事件族加回答前事件）。读过的字节原样（逐字节）补在剩下的流前面交给 `forward`。最初的实现（核心 0.1.314）只扣 `response.created`、`response.in_progress`，真实上游在错误前还发 `keepalive`、`response.metadata`，于是照样提前提交，0.1.315 改成现在的判定；正常请求的客户端只是晚收到开头的几个事件。扣住期间客户端连响应头也收不到，有首字节超时的下游要留意。使用记录的 `first_token_ms` 与观察 `FirstStreamEvent` 在 `forward` 里记，回放是瞬间的，所以记的是回答开始的时间（以前是 `response.created`）。
 - 在这之前收到错误事件（`error`、无名的 `{"error":…}` 块，与 `usagerules.ErrorEvent` 同一个判定，或 `response.failed`）：按上游返回 HTTP **500** 处理，不看事件里的 `status`、`code`（所有者定：先一律 500，看日志再细分）。错误体是 `{"error": <事件的错误对象>}`，事件没有错误对象时（平铺的 Responses `error` 事件）取顶层的 `type`、`code`、`message`、`param`（与 §83 的 `streamOnlyError` 同一份转换），交给 `upstreamFailure`：插件 `ClassifyError`，故障策略决定重试、换号或返回；返回时客户端收到 500 和这个错误体，使用记录的错误信息照旧取错误体的 `message`。
 - 在这之前流断了或结束了（`upstream stream ended before any content`）：按传输错误处理（状态 0，插件分类，客户端默认 502），与 §83 只流式上游读不完时一样，故障策略可以重放（上游已收下请求，若其实还在生成会多耗一次额度）；客户端离开时按取消处理（扣住前已 `drain.arm()`，断开策略与转发时相同）。
-- 回答开始之后的错误事件照旧留在流里，不能换号，使用记录：`error` 事件（和无名的 `{"error":…}` 块）记 `upstream stream error: …`；`response.failed` 自核心 0.3.32 起也把本次请求记为失败，错误信息用插件给的原因。两者都交给插件 `ClassifyError`（`status` 为 0），按 §69 只更新账号：冷却或停用。
+- 回答开始之后的错误事件照旧留在流里，不能换号，使用记录：`error` 事件（和无名的 `{"error":…}` 块）记 `upstream stream error: …`；`response.failed` 自核心 0.3.33 起也把本次请求记为失败，错误信息用插件给的原因。两者都交给插件 `ClassifyError`（`status` 为 0），按 §69 只更新账号：冷却或停用。
 - 扣住没有写死的时间或大小上限（§112.16）：只受管理员配置的流式空闲超时和上游整体超时约束。
 
 ### 138.3 日志
@@ -9830,7 +9830,7 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 - 流式：转发前用一个探针转换器（`NewStream()`，用完丢掉）逐个喂上游事件，读过的字节全部留住，直到探针写出**内容**：任意块（正文、推理、工具调用、图片）的开始或回复的结束。`message_start` 一类开头事件、用量、keepalive 不算内容。**推理算内容**（设计待决 U1 定 A），所以第一个 thinking 增量不会被拖慢；“只有推理就结束”的失败只能留在流里。写出内容后把留住的字节原样放回，`forward` 用自己的转换器从头转换，客户端看到的和不扣时逐字节一致。
 - 内容之前的失败按上游 HTTP 错误回答交给 `upstreamFailure`（插件 `ClassifyError`，故障策略决定重试、换号或返回）：
   - 可重试失败（`UpstreamError.Retryable`：`MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`、`MISSING_THOUGHT_SIGNATURE`、`MALFORMED_RESPONSE`，`STOP`/`OTHER` 却没有可用内容的空回复，流没有结束标记就断开或为空）：状态 **502**，错误体 `{"error":{"code":502,"message":<转换器的说明>,"status":"UNAVAILABLE"}}`。Gemini 插件对 5xx 换号、不冷却账号。
-  - 上游在流里发来的错误（`{"error":{code,message,status}}`）：保留它的状态（没有或不在 400–599 时为 500）和 Google status，插件照常分类（429 冷却换号，400 直接返回）。核心 0.3.32 起，插件收到的是上游的原始错误（`code`、`verify_url`、`resets_at` 等都在）；`code` 属于 Hub 标准错误码（§179.3）时，状态取该错误码对应的 HTTP 状态（`stream_error.go` 的 `hubErrorStatus`），如 `account_banned` 为 403。Responses 上游的开头错误仍固定为 500（§138.2），只流式上游的错误没有状态时仍为 502（§83），薄插件遇到这两种状态时按 `code` 判断（§179.3）。
+  - 上游在流里发来的错误（`{"error":{code,message,status}}`）：保留它的状态（没有或不在 400–599 时为 500）和 Google status，插件照常分类（429 冷却换号，400 直接返回）。核心 0.3.33 起，插件收到的是上游的原始错误（`code`、`verify_url`、`resets_at` 等都在）；`code` 属于 Hub 标准错误码（§179.3）时，状态取该错误码对应的 HTTP 状态（`stream_error.go` 的 `hubErrorStatus`），如 `account_banned` 为 403。Responses 上游的开头错误仍固定为 500（§138.2），只流式上游的错误没有状态时仍为 502（§83），薄插件遇到这两种状态时按 `code` 判断（§179.3）。
   - 读流出错（非 EOF）与 §138.2 一样按传输错误处理。
 - 所有账号都失败（或策略不重试）时，客户端得到 HTTP 错误回答而不是 200 的 SSE：Anthropic 入站经 `wrapAnthropicHTTPError` 包成 `{"type":"error","error":{"type":"overloaded_error",…}}`（可重试失败）或按 Google status 映射的类型；其他入站原样拿到上面的 Google 形状错误体。
 - 非流式：先把整个回答读完并转换（`holdConvertedJSON`），转换器返回 `*convert.RetryableError` 时同样交给 `upstreamFailure`（502，同上）；否则结果留给 `forwardJSONConverted` 直接写出，不再转换第二次。
@@ -12170,7 +12170,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - **`ModelGate`** 按 `(账号 ID, 模型)` 停用单个模型，账号的其他模型照常调度。记录放在进程内存和 `Host.KV`（命名空间 `model_cooldown`，键 `<账号 ID>/<模型>`，TTL 到冷却结束）：本进程立即生效，其他节点最多晚 2 秒。插件的 `CheckModelAvailability` 用 `EvaluateCandidates` 批量回答，读 KV 最多等 300 毫秒；读不到时沿用上次读到的结果，从没读过的按可用处理，从不访问 Hub。每个节点最多每 5 秒重新核对一次未到期的冷却，所以在一个节点提前解除后，其他节点 5 秒内跟着解除。
 - **`AccountIssueStore`** 保存需要人处理的封禁、验证与代理被拒（`Host.KV` 命名空间 `account_issue`：`code`、`message`、`verify_url`、`appeal_url`、`detected_at_unix`）。只保存 http(s) 链接，界面的 `safeExternalUrl` 只打开不带账号信息的 https 链接。记录会过期：封禁和代理被拒 365 天，验证 30 天。三个薄插件都用 `POST /issue/summary`（`<插件>:view`，一批账号）把记录交给账号列表的徽标 `CodexIssueBadge`、`GrokBuildIssueBadge`、`AntigravityIssueBadge`。`ClearIssueAndRestore` 按禁用原因的前缀解除自动禁用，核心返回账号状态为 `active` 时才删除记录；调用失败，或账号仍因其他原因自动禁用、被管理员禁用时保留记录，可以重试。
 - 账号换了凭证或被删除时，插件清掉它的模型冷却和待处理事项。代理被拒的记录例外：换凭证不解决代理问题，只在 Hub 接受了代理或账号被删除后清除。
-- **Hub 拒绝账号代理**：`Syncer` 向 Hub 同步代理，Hub 以 4xx 明确拒绝时，Hub 上仍是旧代理或没有代理，继续转发会从错误的出口发出。插件因此写入 `proxy_sync_rejected` 记录并停用账号，在 Hub 接受新代理之前不发送它的任何请求：`CheckModelAvailability` 把账号的全部模型报为不可用，`BuildUpstream` 前的 `CheckProxy` 再拦一次并给出 30 天的自动禁用（原因 `ReasonProxySyncRejected`）。改成 Hub 能接受的代理后自动恢复，不影响因其他原因产生的停用。Hub 暂时不可用（5xx、超时）时不算拒绝，事件稍后重试。
+- **Hub 拒绝账号代理**：`Syncer` 向 Hub 同步代理，Hub 以 4xx 明确拒绝时，Hub 上仍是旧代理或没有代理，继续转发会从错误的出口发出。插件因此写入 `proxy_sync_rejected` 记录并停用账号，在 Hub 接受新代理之前不发送它的任何请求：`CheckModelAvailability` 把账号的全部模型报为不可用，`BuildUpstream` 前的 `CheckProxy` 再拦一次并给出 30 天的自动禁用（原因 `ReasonProxySyncRejected`）。改成 Hub 能接受的代理后自动恢复，不影响因其他原因产生的停用。Hub 暂时不可用（5xx、超时）时不算拒绝，事件稍后重试。Hub 对管理密钥回 401 或 403 时同样停用账号，记录的 `message` 提示检查 `hub_api_key`；修好密钥后重新保存一次账号代理即可恢复。账号代理缺协议、主机或端口时不推送，只记一条警告日志。
 - **换绑后补推**：账号凭证变更后，新凭证可能指向另一个 Hub 账号，`Syncer` 把名称和代理一起再推送一次。
 - **重新授权后的恢复**：换成另一个单号密钥时，三个插件都自动解除授权失效、密钥被拒、封禁和待验证的停用。重新授权同一个 Hub 账号时密钥不变，各插件不同：`antigravity` 当场恢复（§181.5）；`codex` 在刷新用量成功后恢复授权类停用；`grok_build` 要手动启用（§180.6）。
 - **授权回调要完整地址**：`ParseOAuthCallback` 与界面都要求粘贴带 `code` 和 `state` 的完整回调地址，只贴授权码会被拒绝。
@@ -12193,7 +12193,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - `next/subhub/rust-net-policy`、`next/subhub/rust-bridge` 的 `cargo test`。
 - CI：`next-check-hubs.sh` 在工作区模式和 `GOWORK=off` 下检查每个 Hub，`internal/store`、`internal/httpapi` 与 `next/subhub/store` 的数据库测试不允许 SKIP；`rust-release` 用内嵌真实 CLI 的 `codex-hub`、`grok-hub` 跑双节点测试；`hub-docker`（`next-check-hub-docker.sh`）构建每个 Hub 的镜像并启动，检查运行用户、`/healthz`、管理台资源和静态 TLS，是合并的必过项。
 
-## 180. 独立单二进制服务 `grok-hub` 与 `grok_build` 0.4.0 薄插件解耦（2026-12-29；未发布；`grok_build` 0.4.0 + `grok-hub`；无核心与插件数据库迁移，`grok-hub` 独立 schema `grok_hub` 迁移 `0001_init.sql`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.32 <0.4.0"`）
+## 180. 独立单二进制服务 `grok-hub` 与 `grok_build` 0.4.0 薄插件解耦（2026-12-29；未发布；`grok_build` 0.4.0 + `grok-hub`；无核心与插件数据库迁移，`grok-hub` 独立 schema `grok_hub` 迁移 `0001_init.sql`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.33 <0.4.0"`）
 
 `grok_build` 0.3.x 在每个节点运行一份 `sub2api-grok-cli`，会话槽位、Cookie 和连接池都在节点内存里：N 个节点就是同一账号的 N 个客户端，插件重启后全部换新。0.4.0 把会话、连接池连同授权、续期和错误判断移到单实例服务 `grok-hub`（Cookie 不再保存，§180.4），插件只保留协议声明、界面和对核心的裁决。底座、签名和错误契约沿用 §179，本节只写 Grok 自己的约定。部署与使用见 [PLUGIN-GROK-BUILD.md](PLUGIN-GROK-BUILD.md)。
 
@@ -12291,14 +12291,14 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 ### 180.7 `grok_build` 0.4.0
 
-- **`hostCompat` 为 `>=0.3.32 <0.4.0`**：语音识别的表单上传要用核心 0.3.32 的 `request.multipart`。清单检查（`sdk/manifest/check`）对声明了它却允许更低核心版本的插件报错。
+- **`hostCompat` 为 `>=0.3.33 <0.4.0`**：语音识别的表单上传要用核心 0.3.33 的 `request.multipart`。清单检查（`sdk/manifest/check`）对声明了它却允许更低核心版本的插件报错。
 
 - **宿主权限**只有 `platform.register`、`gateway.endpoint`、`accounts.auto_state`、`kv`、`lock`、`events`、`routes.admin`、`ui.native`。没有 `exec`、`net.direct`、`externalServices`、账号级 `refresh` 和 `upstreamFields`。
 - **插件设置**只存 `hub_base_url` 和 `hub_api_key`。Hub 的全局设置以 `grok-hub` 为准，经 `GET`、`PUT /hub/settings` 读写；0.3.x 存在插件里的旧设置不会自动推送给 Hub。
 - **账号凭证**只存 `account_api_key` 和 `remote_account_id`。`agent_id`、`base_url` 和客户端身份转交 Hub 保存。
 - **事件**：订阅 `account.created`、`account.updated`、`account.deleted`，向 Hub 同步名称、代理和删除，从不发送状态。
 - **转发**：三种账号类型服务 `openai` 平台的 4 个端点和 `grok_media` 平台的 6 个端点，回答都是透传。
-- **表单上传 `request.multipart`**（核心 0.3.32，`grok_build` 用于 `POST /grok/v1/stt`）：
+- **表单上传 `request.multipart`**（核心 0.3.33，`grok_build` 用于 `POST /grok/v1/stt`）：
   - 声明条件：非 GET 的 `proxy` 端点，`modelSource` 为 `"plugin"`，不能再声明 `modelPath`、`streamPath`、`promptTextPaths`、`modelReferences`。
   - 请求的 `Content-Type` 是带 `boundary` 的 `multipart/form-data` 时，核心跳过 JSON 检查（§25.9），把正文逐字节交给插件，`Content-Type` 放在 `inbound_headers`。其他请求体，以及没有声明的端点，照旧只收 JSON。
   - 核心不读表单内容：钩子拿不到其中的字段，补丁会被拒绝；账号的参数覆盖只影响请求头；映射后的模型在 `meta.model`；不能做协议转换。
@@ -12337,7 +12337,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - **显式底座组合**：`next/hubs/antigravity` 组合 `subhub/{hubmain,hubcore,config,crypto,store,valkey,authz,httpapi,webui}`，直接由 Go `uTLS` 连接池（`internal/transport`）或按账号隔离的官方 `agy` ACP 子进程池（`internal/acp`）出站，**不引用** `subhub/clibin` 与 `subhub/bridge`。`architecture_guard_test.go` 锁定包分层，禁止 `internal/transport`、`internal/acp`（及自身数据库客户端）以外的生产包直接建立外部网络连接。
 - **`HubIdentity` 锁定值**（`next/hubs/antigravity/internal/identity` 与 `next/plugins/antigravity/internal/hubcfg`，部署后不可更改）：
   - `Key`: `"antigravity"`，`ServiceName`: `"antigravity-hub"`，`DefaultAddr`: `":18920"`；
-  - 环境变量前缀 `ANTIGRAVITY_HUB_`（`internal/config` 兼容回退 `AGY_HUB_`）；
+  - 环境变量前缀 `ANTIGRAVITY_HUB_`（`internal/config` 兼容回退旧前缀 `AGY_HUB_`，已弃用，`antigravity-hub` 0.4.0 删除）；
   - PostgreSQL 默认模式 `antigravity_hub`，迁移锁 `antigravity_hub_migrate`，密文 AAD 命名空间 `antigravity_hub`、账号表 `accounts`（迁移 `0001_init.sql`、`0002_tainted_egress.sql`）；
   - Valkey 默认 DB `1`，键前缀 `aghub:`，单实例租约键 `antigravity_hub:singleton_lease`；
   - 密钥与会话前缀：管理密钥 `agh_adm_`、单号密钥 `agh_ak_`、管理台会话 `s2h_`；

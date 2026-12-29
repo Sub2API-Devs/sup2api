@@ -49,9 +49,8 @@ type Plugin struct {
 	now              func() time.Time
 	fixedNowUnixNano atomic.Int64
 
-	hub    *subhubclient.Client
-	auth   *subhubclient.AuthFlow
-	remote *subhubclient.RemoteSettingsCache[RemoteSettings]
+	hub  *subhubclient.Client
+	auth *subhubclient.AuthFlow
 }
 
 // The optional interfaces the core finds by type assertion.
@@ -76,7 +75,6 @@ func New(_ []byte) (*Plugin, error) {
 		CredentialReasons: []string{legacyQuotaReason},
 	})
 	p.auth = &subhubclient.AuthFlow{Client: p.hub, Detached: withoutHubAccount}
-	p.remote = subhubclient.NewRemoteSettingsCache(p.fetchRemoteSettings)
 	p.registerRoutes()
 	return p, nil
 }

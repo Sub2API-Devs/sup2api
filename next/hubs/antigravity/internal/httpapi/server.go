@@ -44,7 +44,6 @@ type Config struct {
 	MaxBodyBytes      int64
 	TrustedProxies    []string
 	AllowPrivateProxy bool
-	SkipSettingsSync  bool
 	Logger            *slog.Logger
 }
 
@@ -87,12 +86,6 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	if maxBody <= 0 {
 		maxBody = defaultMaxDataplaneBodyBytes
-	}
-
-	if !cfg.SkipSettingsSync {
-		if err := SyncSettingsFromStore(ctx, cfg.Store, cfg.Engine); err != nil {
-			return nil, err
-		}
 	}
 
 	authSvc := authz.NewService(authz.Config{
