@@ -31,7 +31,8 @@ var allowedInternalDeps = map[string][]string{
 	"internal/crypto":     {},
 	"internal/migrations": {},
 	"internal/webui":      {},
-	"internal/bridge":     {},
+	"internal/clibin":     {},
+	"internal/bridge":     {"internal/clibin"},
 	"internal/valkey":     {"internal/config", "internal/crypto"},
 	"internal/store":      {"internal/config", "internal/crypto", "internal/migrations"},
 	"internal/authz":      {"internal/crypto", "internal/store", "internal/valkey"},
@@ -45,6 +46,9 @@ var allowedInternalDeps = map[string][]string{
 		"internal/valkey",
 		"internal/webui",
 	},
+	// Test support: only _test.go files may import it (TestOutboundNetworkOnlyThroughTheBridge).
+	"internal/bridge/bridgetest":         {"internal/bridge"},
+	"internal/bridge/bridgetest/fakecli": {"internal/bridge", "internal/bridge/bridgetest"},
 	"cmd/codex-hub": {
 		"internal/authz",
 		"internal/bridge",

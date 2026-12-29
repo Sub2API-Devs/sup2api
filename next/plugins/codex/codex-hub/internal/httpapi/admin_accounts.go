@@ -43,7 +43,7 @@ func (s *Server) enrichAccountView(v store.AccountView, p *authz.Principal) acco
 		v = v.WithoutAPIKey()
 	}
 	ts := s.eng.AccountTelemetryStatus(v.ID)
-	online := !strings.EqualFold(v.Status, store.StatusDisabled) && (ts.TelemetryActive || ts.ActiveSessions > 0)
+	online := ts.TelemetryActive || ts.ActiveSessions > 0
 	return accountDTO{
 		AccountView:       v,
 		TelemetryOnline:   online,
@@ -203,11 +203,10 @@ func (s *Server) handlePatchAccount(c *gin.Context) {
 		respondControlReadError(c, err)
 		return
 	}
-	patch, ok := s.parseAccountPatchJSON(c, rawBody, false)
+	patch, ok := s.parseAccountPatchJSON(c, rawBody)
 	if !ok {
 		return
 	}
-	applyAdminStatusReasonLock(&patch)
 
 	ctx := c.Request.Context()
 	if !s.verifyAccountKeyHashHeader(ctx, c, id) {
@@ -218,12 +217,7 @@ func (s *Server) handlePatchAccount(c *gin.Context) {
 		s.respondEngineError(c, err)
 		return
 	}
-	if strings.EqualFold(updated.Status, store.StatusDisabled) {
-		s.revokeAccountSessions(id)
-		s.eng.OnAccountDisabledOrDeleted(ctx, id)
-	} else {
-		s.eng.OnAccountUpdated(ctx, id)
-	}
+	s.eng.OnAccountUpdated(ctx, id)
 	respondData(c, http.StatusOK, s.enrichAccountView(*updated, p))
 }
 
@@ -236,15 +230,15 @@ type decodedAccountPatchPayload struct {
 	UserAgent             *string  `json:"user_agent"`
 	PinUserAgentVersion   *bool    `json:"pin_user_agent_version"`
 	ClearClientIdentity   bool     `json:"clear_client_identity"`
-	Status                *string  `json:"status"`
-	StatusReason          *string  `json:"status_reason"`
 	AutoResetMode         *string  `json:"auto_reset_mode"`
 	AutoResetThresholdDir *string  `json:"auto_reset_threshold_dir"`
 	AutoResetDays         *float64 `json:"auto_reset_days"`
 	AutoCreditsMode       *string  `json:"auto_credits_mode"`
 }
 
-func (s *Server) parseAccountPatchJSON(c *gin.Context, rawBody []byte, selfOnly bool) (store.AccountPatch, bool) {
+// parseAccountPatchJSON decodes an account PATCH body. Unknown fields are ignored, among them the status
+// that codex plugins up to 0.9.6 still send: the calling gateway owns account enablement.
+func (s *Server) parseAccountPatchJSON(c *gin.Context, rawBody []byte) (store.AccountPatch, bool) {
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(rawBody, &rawMap); err != nil || rawMap == nil {
 		respondError(c, http.StatusBadRequest, "invalid_json", "Patch body must be a JSON object / 请求体必须是 JSON 对象")
@@ -267,7 +261,7 @@ func (s *Server) parseAccountPatchJSON(c *gin.Context, rawBody []byte, selfOnly 
 		decoded.UserAgent = &empty
 		decoded.PinUserAgentVersion = &pinFalse
 	}
-	if !s.validateAccountPatchPayload(c, &decoded, selfOnly) {
+	if !s.validateAccountPatchPayload(c, &decoded) {
 		return store.AccountPatch{}, false
 	}
 
@@ -279,19 +273,10 @@ func (s *Server) parseAccountPatchJSON(c *gin.Context, rawBody []byte, selfOnly 
 		UserAgent:             decoded.UserAgent,
 		PinUserAgentVersion:   decoded.PinUserAgentVersion,
 		ClearClientIdentity:   decoded.ClearClientIdentity,
-		Status:                decoded.Status,
-		StatusReason:          decoded.StatusReason,
 		AutoResetMode:         decoded.AutoResetMode,
 		AutoResetThresholdDir: decoded.AutoResetThresholdDir,
 		AutoResetDays:         decoded.AutoResetDays,
 		AutoCreditsMode:       decoded.AutoCreditsMode,
-	}
-	if selfOnly {
-		patch.StatusReason = nil
-		if patch.Status != nil && *patch.Status == store.StatusActive {
-			empty := ""
-			patch.StatusReason = &empty
-		}
 	}
 	if rawDays, hasDays := rawMap["auto_reset_days"]; hasDays && bytes.Equal(bytes.TrimSpace(rawDays), []byte("null")) {
 		patch.ClearAutoResetDays = true
@@ -300,7 +285,7 @@ func (s *Server) parseAccountPatchJSON(c *gin.Context, rawBody []byte, selfOnly 
 	return patch, true
 }
 
-func (s *Server) validateAccountPatchPayload(c *gin.Context, decoded *decodedAccountPatchPayload, selfOnly bool) bool {
+func (s *Server) validateAccountPatchPayload(c *gin.Context, decoded *decodedAccountPatchPayload) bool {
 	if decoded.ProxyURL != nil && strings.TrimSpace(*decoded.ProxyURL) != "" {
 		if err := crypto.ValidateProxyURLPolicy(*decoded.ProxyURL, s != nil && s.allowPrivateProxy); err != nil {
 			respondError(c, http.StatusBadRequest, "invalid_proxy_url", ensureBilingual(err.Error(), "代理地址格式无效"))
@@ -323,32 +308,9 @@ func (s *Server) validateAccountPatchPayload(c *gin.Context, decoded *decodedAcc
 		respondError(c, http.StatusBadRequest, "invalid_user_agent", "user_agent must not contain control characters / user_agent 不能包含控制字符")
 		return false
 	}
-	if decoded.Status != nil && !normalizePatchAccountStatus(c, decoded, selfOnly) {
-		return false
-	}
 	if decoded.AutoResetDays != nil && (*decoded.AutoResetDays < 0 || *decoded.AutoResetDays > 7) {
 		respondError(c, http.StatusBadRequest, "invalid_auto_reset_days", "auto_reset_days must be between 0 and 7 / auto_reset_days 必须在 0 到 7 之间")
 		return false
 	}
 	return true
-}
-
-func normalizePatchAccountStatus(c *gin.Context, decoded *decodedAccountPatchPayload, selfOnly bool) bool {
-	st := strings.ToLower(strings.TrimSpace(*decoded.Status))
-	if selfOnly {
-		if st != store.StatusActive && st != store.StatusDisabled {
-			respondError(c, http.StatusBadRequest, "invalid_status", "Self account status must be active or disabled / 单号状态仅支持 active 或 disabled")
-			return false
-		}
-		decoded.Status = &st
-		return true
-	}
-	switch st {
-	case store.StatusActive, store.StatusDisabled, store.StatusRateLimited, store.StatusAuthExpired, store.StatusError:
-		decoded.Status = &st
-		return true
-	default:
-		respondError(c, http.StatusBadRequest, "invalid_status", "Unsupported account status / 不支持的账号状态")
-		return false
-	}
 }

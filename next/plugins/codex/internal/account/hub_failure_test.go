@@ -60,8 +60,8 @@ func TestHubFailuresCarryTheMessageNotTheJSON(t *testing.T) {
 
 // Bodies of codex-hub's handleHealthz and handleOverview.
 const (
-	hubHealthzBody  = `{"bridge_healthy":true,"bridge_mode":"helper","db_healthy":true,"status":"ok","valkey_healthy":true}`
-	hubOverviewBody = `{"data":{"active":4,"auth_expired":0,"disabled":0,"error":0,"rate_limited":1,"telemetry_online":2,"total_accounts":5}}`
+	hubHealthzBody  = `{"bridge_healthy":true,"db_healthy":true,"status":"ok","valkey_healthy":true}`
+	hubOverviewBody = `{"data":{"active":4,"auth_expired":0,"error":0,"rate_limited":1,"telemetry_online":2,"total_accounts":5}}`
 )
 
 // Any web server can answer 200: the test passes only for the answers of a Codex Hub.

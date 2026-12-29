@@ -7,16 +7,14 @@ import (
 
 // Account lifecycle event types.
 const (
-	EventAccountDeleted       = "account.deleted"
-	EventAccountStatusChanged = "account.status_changed"
-	EventAccountUpdated       = "account.updated"
+	EventAccountDeleted = "account.deleted"
+	EventAccountUpdated = "account.updated"
 )
 
 // AccountEvent is one decoded account lifecycle event of a codex account.
 type AccountEvent struct {
 	Type          string
 	AccountID     int64
-	Status        string
 	ChangedFields []string
 }
 

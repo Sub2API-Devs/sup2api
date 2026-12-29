@@ -45,7 +45,7 @@ func (s *Server) handleDeleteAccount(c *gin.Context) {
 		return
 	}
 	s.revokeAccountSessions(id)
-	s.eng.OnAccountDisabledOrDeleted(ctx, id)
+	s.eng.OnAccountDeleted(ctx, id)
 	respondData(c, http.StatusOK, gin.H{"deleted": true, "id": id})
 }
 
@@ -194,7 +194,7 @@ func (s *Server) applyTestAccountOutcome(
 	}
 	if res.StatusCode == http.StatusUnauthorized {
 		reason := cmp.Or(cleanMsg, "upstream returned HTTP 401")
-		_, _ = s.store.TransitionAccountStatus(ctx, acc.ID, store.StatusAuthExpired, reason, store.AllNonDisabledStatuses...)
+		_, _ = s.store.TransitionAccountStatus(ctx, acc.ID, store.StatusAuthExpired, reason, store.AllAccountStatuses...)
 		return
 	}
 	if res.StatusCode == http.StatusTooManyRequests {
@@ -265,7 +265,7 @@ func (s *Server) handleAdminConsumeResetCredit(c *gin.Context) {
 	if !bindOptionalJSON(c, &req) {
 		return
 	}
-	s.consumeResetCreditForAccount(c, id, req.CreditID, req.RedeemRequestID, false)
+	s.consumeResetCreditForAccount(c, id, req.CreditID, req.RedeemRequestID)
 }
 
 func checkViewKeyHashHeader(c *gin.Context, view *store.AccountView) bool {
@@ -294,30 +294,4 @@ func (s *Server) verifyAccountKeyHashHeader(ctx context.Context, c *gin.Context,
 		return false
 	}
 	return checkViewKeyHashHeader(c, view)
-}
-
-func applyAdminStatusReasonLock(patch *store.AccountPatch) {
-	if patch == nil || patch.Status == nil {
-		return
-	}
-	if *patch.Status == store.StatusDisabled {
-		rawReason := ""
-		if patch.StatusReason != nil {
-			rawReason = strings.TrimSpace(*patch.StatusReason)
-		}
-		locked := "admin:disabled"
-		if rawReason != "" {
-			if strings.HasPrefix(strings.ToLower(rawReason), "admin:") {
-				locked = rawReason
-			} else {
-				locked = "admin:" + rawReason
-			}
-		}
-		patch.StatusReason = &locked
-		return
-	}
-	if *patch.Status == store.StatusActive && patch.StatusReason == nil {
-		empty := ""
-		patch.StatusReason = &empty
-	}
 }

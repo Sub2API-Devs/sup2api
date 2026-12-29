@@ -20,8 +20,8 @@ import (
 // API clients keep getting English.
 func TestAuthRejectedMessages(t *testing.T) {
 	const (
-		dead      = "account OAuth token is expired or revoked; re-authorization required"
-		deadZh    = "账号 OAuth 令牌已过期或被撤销，需要重新授权"
+		dead      = "refresh token refused (invalid_grant); authorize the account again"
+		deadZh    = "刷新令牌被拒绝，需重新授权"
 		noToken   = "the account has no refresh_token; authorize it again"
 		noTokenZh = "账号没有 refresh_token，请重新授权"
 	)
@@ -53,9 +53,9 @@ func TestAuthRejectedMessages(t *testing.T) {
 		}
 	}
 
-	// The refusal itself, then the answers of the account it left behind.
+	// Every call asks the OAuth endpoint again, so each answer carries the live refusal.
 	st, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, `{"model":"gpt-6-sol","input":"hi"}`)
-	check("refused refresh", st, raw, "codex refresh (AUTH_REJECTED): refresh token refused (invalid_grant); authorize the account again")
+	check("refused refresh", st, raw, "codex refresh (AUTH_REJECTED): "+dead)
 	english("refused refresh", gjson.GetBytes(raw, "error.message").Str)
 	awaitParityAccountStatus(t, env, id, store.StatusAuthExpired)
 	st, _, raw = env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, `{"model":"gpt-6-sol","input":"hi"}`)
@@ -72,7 +72,7 @@ func TestAuthRejectedMessages(t *testing.T) {
 	st, _, raw = env.doJSON(t, http.MethodGet, "/api/v1/account/usage", ak, nil, nil)
 	check("account usage", st, raw, dead+" / "+deadZh)
 	st, _, raw = env.doJSON(t, http.MethodPost, account+"/test", admin, nil, map[string]any{"model": "gpt-6-sol"})
-	if msg := gjson.GetBytes(raw, "data.message").Str; st != http.StatusOK || msg != dead+" / "+deadZh {
+	if msg := gjson.GetBytes(raw, "data.message").Str; st != http.StatusOK || !strings.HasPrefix(msg, dead+" / "+deadZh) {
 		t.Errorf("admin test = %d %s", st, raw)
 	}
 

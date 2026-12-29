@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge/bridgetest"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine/account"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine/bgtelemetry"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine/simstate"
@@ -150,7 +150,7 @@ func TestProactiveRefreshPassExpiringAccountsAndDistributedLock(t *testing.T) {
 	locker := newFakeDistributedLocker()
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		Locker:               locker,
 		DisableProactiveLoop: true,
@@ -233,7 +233,7 @@ func TestPreExecAuthRejectedReactive401TransientAndFreeDowngrade(t *testing.T) {
 	mem := NewMemoryAccountBackend()
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 		Clock:                func() time.Time { return now },
@@ -246,16 +246,27 @@ func TestPreExecAuthRejectedReactive401TransientAndFreeDowngrade(t *testing.T) {
 	}
 	defer eng.Shutdown(context.Background())
 
-	// 1. BIZ-09: Pre-exec refresh fails with AUTH_REJECTED -> abort immediately before hitting upstream!
+	// 1. BIZ-09: Pre-exec refresh of an expired token fails with AUTH_REJECTED -> abort before hitting upstream!
 	acc1 := AccountRuntimeInfo{
 		ID: 11, AuthType: TypeOAuth, Status: "active",
-		Credentials: AccountCredentials{AccessToken: "at-exp", RefreshToken: "rt-dead", ExpiresAt: now.Add(time.Minute).Unix()},
+		Credentials: AccountCredentials{AccessToken: "at-exp", RefreshToken: "rt-dead", ExpiresAt: now.Add(-time.Minute).Unix()},
 	}
 	mem.Put(acc1)
 	_, err = eng.ExecuteResponsesHTTP(context.Background(), acc1, RelayMeta{}, nil, []byte(`{"model":"gpt-6-sol","input":"hi"}`))
 	if !IsAuthRejected(err) || upstreamHits.Load() != 0 {
 		t.Fatalf("BIZ-09 failed: expected pre-exec AUTH_REJECTED with 0 upstream hits, got err=%v hits=%d", err, upstreamHits.Load())
 	}
+
+	// The same refusal while the token is only inside the early-refresh window never blocks the call.
+	accEarly := acc1
+	accEarly.ID, accEarly.Status = 15, "auth_expired"
+	accEarly.Credentials.AccessToken, accEarly.Credentials.ExpiresAt = freeJWT, now.Add(time.Minute).Unix()
+	mem.Put(accEarly)
+	early, err := eng.ExecuteResponsesHTTP(context.Background(), accEarly, RelayMeta{}, nil, []byte(`{"model":"gpt-6-sol","input":"hi"}`))
+	if err != nil || early.StatusCode != http.StatusOK || upstreamHits.Load() != 1 {
+		t.Fatalf("still valid token must reach upstream after a refused refresh, got res=%+v err=%v hits=%d", early, err, upstreamHits.Load())
+	}
+	early.Close()
 
 	// 2. BIZ-07: Reactive 401 refresh fails transiently while RefreshToken != "" -> returns transient *RefreshError without MarkRefreshRejected!
 	refreshMode.Store("transient")
@@ -352,7 +363,7 @@ func TestSingleOwnerAutoResetFiveSecondUsageCacheAndShield(t *testing.T) {
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		Persistence:          persist,
 		DisableProactiveLoop: true,
@@ -492,6 +503,10 @@ func TestAsyncCoalescedQuotaWriterAndProbeSkip(t *testing.T) {
 			w.WriteHeader(http.StatusUpgradeRequired)
 			return
 		}
+		if !strings.HasSuffix(r.URL.Path, "/codex/responses") {
+			_, _ = w.Write([]byte("{}")) // background telemetry of the account carries no quota headers
+			return
+		}
 		w.Header().Set("x-codex-primary-window-minutes", "300")
 		w.Header().Set("x-codex-primary-used-percent", "22.5")
 		w.Header().Set("x-codex-primary-reset-at", "1770810000")
@@ -511,7 +526,7 @@ func TestAsyncCoalescedQuotaWriterAndProbeSkip(t *testing.T) {
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 		Clock:                func() time.Time { return now },
@@ -524,9 +539,9 @@ func TestAsyncCoalescedQuotaWriterAndProbeSkip(t *testing.T) {
 	}
 	defer eng.Shutdown(context.Background())
 
-	// 1. Probe requests (x-codex-hub-is-probe, probe-* fingerprint, RelayMeta{IsProbe: true}) MUST skip quota snapshot updates.
+	// 1. Probe requests MUST skip quota snapshot updates. The data plane gives every probe a probe-* fingerprint.
 	for _, hdrs := range []map[string]string{
-		{"x-codex-hub-is-probe": "1"},
+		{"x-codex-hub-is-probe": "1", "x-codex-hub-session-fp": "probe-hub"},
 		{"x-codex-hub-session-fp": "probe-check-123"},
 	} {
 		res, eErr := eng.ExecuteResponsesHTTP(context.Background(), acc, RelayMeta{}, hdrs, []byte(`{"model":"gpt-6-sol","input":"ping"}`))
@@ -535,7 +550,7 @@ func TestAsyncCoalescedQuotaWriterAndProbeSkip(t *testing.T) {
 		}
 		_ = res.Close()
 	}
-	probeRes, pErr := eng.ExecuteResponsesHTTP(context.Background(), acc, RelayMeta{IsProbe: true}, nil, []byte(`{"model":"gpt-6-sol","input":"ping"}`))
+	probeRes, pErr := eng.ExecuteResponsesHTTP(context.Background(), acc, RelayMeta{IsProbe: true, SessionFingerprint: "probe-hub"}, nil, []byte(`{"model":"gpt-6-sol","input":"ping"}`))
 	if pErr != nil {
 		t.Fatal(pErr)
 	}
@@ -623,7 +638,7 @@ func TestDirectLockAdapterAtomicRenewAndUsageCookieSync(t *testing.T) {
 	mem.Put(acc)
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 		Clock:                func() time.Time { return now },
@@ -699,11 +714,7 @@ func TestDurableTelemetryCutoffPersistsAcrossLocalHostPreloadRebuild(t *testing.
 	}))
 	defer srv.Close()
 
-	br, err := bridge.Start(ctx, bridge.Config{ForceDirect: true, AllowPrivate: true})
-	if err != nil {
-		t.Fatalf("bridge.Start: %v", err)
-	}
-	defer br.Close()
+	br := bridgetest.NewClient(t)
 
 	const acctID int64 = 11
 	tok := makeTestJWT("lh@example.com", "org_lh_1", "plus", "2027-06-01T00:00:00Z", curNow.Unix(), curNow.Add(2*time.Hour).Unix())

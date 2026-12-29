@@ -307,16 +307,15 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 		t.Fatalf("bad key verify = %d %s", rBad.GetStatus(), rBad.GetBody())
 	}
 
-	// 4. [Dim5 P2-2] Disabled Hub account on /auth/key/verify returns 403 account_disabled with Hub message instead of invalid_account_key,
+	// 4. A 403 from Hub maps to 400 invalid_account_key like a 401,
 	// and [BIZ-12] successful pre-save /auth/key/verify never writes AccountID-keyed KV caches!
 	if counts := p.loadResetCounts(context.Background(), []int64{15}); len(counts) != 0 {
 		t.Fatalf("expected NO pre-save reset_count KV write on key verify, got %+v", counts)
 	}
-	hub.on(acctpkg.HubAccountInfoPath, replyHub(403, `{"error":{"code":"account_disabled","message":"account #55 is disabled in Codex Hub / 该账号已停用"}}`))
-	rDisabled := h.Do("POST", KeyVerifyPath, nil, map[string]any{"account_api_key": "cxh_ak_direct_9", "account_id": 15})
-	eDis := decodeError(t, rDisabled)
-	if rDisabled.GetStatus() != http.StatusForbidden || eDis.Error.Code != "account_disabled" || !strings.Contains(eDis.Error.Message, "account #55 is disabled") {
-		t.Fatalf("expected 403 account_disabled, got %d %s", rDisabled.GetStatus(), rDisabled.GetBody())
+	hub.on(acctpkg.HubAccountInfoPath, replyHub(403, `{"error":{"code":"forbidden","message":"key scope denied"}}`))
+	rForbidden := h.Do("POST", KeyVerifyPath, nil, map[string]any{"account_api_key": "cxh_ak_direct_9", "account_id": 15})
+	if rForbidden.GetStatus() != http.StatusBadRequest || decodeError(t, rForbidden).Error.Code != "invalid_account_key" {
+		t.Fatalf("403 key verify = %d %s, want 400 invalid_account_key", rForbidden.GetStatus(), rForbidden.GetBody())
 	}
 }
 

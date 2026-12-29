@@ -33,7 +33,6 @@ type Config struct {
 	OfficialVersion       string
 	Clock                 func() time.Time
 	Settings              func() *persona.Settings
-	BridgeActive          func() bool
 	OnAccountPlanVerified func(ctx context.Context, accountID int64, planType string)
 	OnRateLimitsObserved  func(accountID int64, obs account.ObservedRateLimits)
 }
@@ -45,7 +44,6 @@ type Simulator struct {
 	officialVersion string
 	clockFn         func() time.Time
 	settingsFn      func() *persona.Settings
-	bridgeActiveFn  func() bool
 	onPlanVerified  func(ctx context.Context, accountID int64, planType string)
 	onRateLimits    func(accountID int64, obs account.ObservedRateLimits)
 
@@ -62,7 +60,6 @@ func New(cfg Config) *Simulator {
 		officialVersion: cmp.Or(strings.TrimSpace(cfg.OfficialVersion), persona.OfficialVersion),
 		clockFn:         cfg.Clock,
 		settingsFn:      cfg.Settings,
-		bridgeActiveFn:  cfg.BridgeActive,
 		onPlanVerified:  cfg.OnAccountPlanVerified,
 		onRateLimits:    cfg.OnRateLimitsObserved,
 	}
@@ -194,6 +191,13 @@ func (s *Simulator) DiscardAbortedTurn(accountID int64, logicalThreadID, finalTh
 	}
 }
 
+// DiscardRefusedTurn discards a turn refused after its handshake succeeded, with the turn state it returned.
+func (s *Simulator) DiscardRefusedTurn(ctx context.Context, accountID int64, logicalThreadID, finalThreadID, turnID string) {
+	if svc := s.svc.Load(); svc != nil {
+		svc.DiscardRefusedTurn(ctx, accountID, logicalThreadID, finalThreadID, turnID)
+	}
+}
+
 // AccountLiveStatus reports whether accountID has an active background telemetry owner and live session slots.
 func (s *Simulator) AccountLiveStatus(ctx context.Context, accountID int64) (telemetryActive bool, activeSessions int) {
 	if svc := s.svc.Load(); svc != nil {
@@ -224,10 +228,6 @@ func (s *Simulator) settings() *persona.Settings {
 		}
 	}
 	return persona.DefaultSettings()
-}
-
-func (s *Simulator) bridgeActive() bool {
-	return s != nil && s.bridgeActiveFn != nil && s.bridgeActiveFn()
 }
 
 func (s *Simulator) responsesURL() string {

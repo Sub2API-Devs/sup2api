@@ -13,7 +13,6 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/authz"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine"
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/store"
 )
 
 const (
@@ -118,10 +117,6 @@ func (s *Server) resolveDataplaneAccount(c *gin.Context, resource string) (*auth
 	}
 	if p.IsAccountKey() && (p.APIKeyID <= 0 || activeKeyID <= 0 || p.APIKeyID != activeKeyID) {
 		respondOpenAIError(c, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Invalid or revoked API key / API Key 无效或已吊销")
-		return nil, nil, false
-	}
-	if strings.EqualFold(strings.TrimSpace(acc.Status), store.StatusDisabled) {
-		respondOpenAIError(c, http.StatusForbidden, "permission_error", "account_disabled", "Account is disabled / 该账号已被禁用")
 		return nil, nil, false
 	}
 	return p, acc, true

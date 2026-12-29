@@ -1,6 +1,7 @@
 package simstate
 
 import (
+	"context"
 	"slices"
 	"strings"
 )
@@ -94,4 +95,18 @@ func computeReplayTurnState(in PrepareInput, meta ThreadMeta, prevLin *ResponseL
 		return ""
 	}
 	return meta.TurnState
+}
+
+// ForgetTurnState clears the sticky turn state of a thread while turnID is still its latest turn.
+func (m *Manager) ForgetTurnState(ctx context.Context, accountID int64, logicalThreadID, turnID string) {
+	if accountID <= 0 || logicalThreadID == "" || turnID == "" {
+		return
+	}
+	_, _, _ = m.UpdateThreadMetaCAS(ctx, accountID, logicalThreadID, m.store.NowMs(), nil, func(meta *ThreadMeta, exists bool) bool {
+		if !exists || meta.TurnState == "" || !strings.EqualFold(meta.LastTurnID, turnID) {
+			return false
+		}
+		meta.TurnState = ""
+		return true
+	})
 }

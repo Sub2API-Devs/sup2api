@@ -121,11 +121,11 @@ func (s *supervisor) dispatchStdoutLine(line []byte) {
 func (s *supervisor) watchRespawn() {
 	backoff := respawnBaseDelay
 	for {
-		done, startedAt, closed := s.snapshotProcState()
+		done, closed := s.snapshotProcState()
 		if closed {
 			return
 		}
-		waitDelay, nextBackoff, ok := s.waitForExitAndComputeDelay(done, startedAt, backoff)
+		waitDelay, nextBackoff, ok := s.waitForExitAndComputeDelay(done, backoff)
 		if !ok {
 			return
 		}
@@ -137,18 +137,18 @@ func (s *supervisor) watchRespawn() {
 			if s.stopCtx.Err() != nil {
 				return
 			}
-			s.recordRespawnFailure(err)
+			s.recordFailure(err)
 		}
 	}
 }
 
-func (s *supervisor) snapshotProcState() (chan struct{}, time.Time, bool) {
+func (s *supervisor) snapshotProcState() (chan struct{}, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.procDone, s.startedAt, s.closed
+	return s.procDone, s.closed
 }
 
-func (s *supervisor) waitForExitAndComputeDelay(done chan struct{}, startedAt time.Time, backoff time.Duration) (time.Duration, time.Duration, bool) {
+func (s *supervisor) waitForExitAndComputeDelay(done chan struct{}, backoff time.Duration) (time.Duration, time.Duration, bool) {
 	if done == nil {
 		return backoff, min(backoff*2, respawnMaxDelay), true
 	}
@@ -157,25 +157,43 @@ func (s *supervisor) waitForExitAndComputeDelay(done chan struct{}, startedAt ti
 		return 0, backoff, false
 	case <-done:
 	}
-	uptime := time.Since(startedAt)
-	s.mu.Lock()
-	if s.procDone == done {
-		s.procDone = nil
+	stable, exitErr := s.clearExitedProc(done)
+	if s.stopCtx.Err() != nil {
+		return 0, backoff, false
 	}
-	s.mu.Unlock()
-	if !startedAt.IsZero() && uptime >= healthyUptime {
+	if stable {
+		s.log.Warn("sub2api-codex-cli exited; respawning", "err", exitErr)
 		return 0, respawnBaseDelay, true
 	}
+	s.recordFailure(exitErr)
 	return backoff, min(backoff*2, respawnMaxDelay), true
 }
 
-func (s *supervisor) recordRespawnFailure(err error) {
+// clearExitedProc forgets an exited helper and describes its exit. A stable run ends the failure streak.
+func (s *supervisor) clearExitedProc(done chan struct{}) (stable bool, exitErr error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	uptime := time.Since(s.startedAt)
+	stable = uptime >= healthyUptime
+	state := "unknown exit state"
+	if s.procDone == done {
+		state = s.cmd.ProcessState.String()
+		s.procDone = nil
+	}
+	if stable {
+		s.failures, s.lastErrMsg = 0, ""
+	}
+	return stable, fmt.Errorf("exited %s after startup: %s", uptime.Round(time.Millisecond), state)
+}
+
+// recordFailure counts a failed spawn or a helper that exited before it was stable.
+func (s *supervisor) recordFailure(err error) {
 	s.mu.Lock()
 	s.failures++
 	s.lastErrMsg = err.Error()
 	failures := s.failures
 	s.mu.Unlock()
-	s.log.Warn("respawn sub2api-codex-cli failed", "failures", failures, "err", err)
+	s.log.Warn("sub2api-codex-cli failed", "failures", failures, "err", err)
 }
 
 func killProcessAndWait(cmd *exec.Cmd, stdinPipe io.WriteCloser, done chan struct{}) {

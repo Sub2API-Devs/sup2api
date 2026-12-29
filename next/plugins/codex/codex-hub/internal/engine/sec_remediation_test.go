@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge/bridgetest"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
@@ -191,15 +191,7 @@ func TestRedactTextAndLocalHostTransportErrorScrubAllPatterns(t *testing.T) {
 		AuthType: TypeOAuth,
 		ProxyURL: "http://proxy_secret_user:proxy_secret_pass@127.0.0.1:1",
 	})
-	br, err := bridge.Start(context.Background(), bridge.Config{
-		ForceDirect:       true,
-		AllowPrivate:      true,
-		AllowPrivateProxy: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer br.Close()
+	br := bridgetest.NewClient(t)
 
 	lh, err := NewLocalHost(LocalHostConfig{
 		Bridge:   br,
@@ -295,7 +287,7 @@ func TestOAuthSessionSealerAndSingleUsePKCEExchange(t *testing.T) {
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: authSrv.URL, ChatGPT: authSrv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true, AllowPrivateProxy: true},
+		Bridge:               bridgetest.NewClient(t),
 		OAuthSessions:        store,
 		SessionSealer:        sealer,
 		Locker:               locker,

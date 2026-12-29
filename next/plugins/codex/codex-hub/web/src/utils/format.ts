@@ -72,7 +72,7 @@ export function formatAccountLabel(
   return acc.email || acc.name || acc.chatgpt_account_id || t('common.unnamedAccount')
 }
 
-export const ACCOUNT_STATUSES = ['active', 'rate_limited', 'auth_expired', 'error', 'disabled'] as const
+export const ACCOUNT_STATUSES = ['active', 'rate_limited', 'auth_expired', 'error'] as const
 
 export function formatStatusMeta(status?: string | null): { label: string; type: ElTagType } {
   const norm = (status ?? '').trim().toLowerCase()
@@ -85,8 +85,6 @@ export function formatStatusMeta(status?: string | null): { label: string; type:
       return { label: t('status.authExpired'), type: 'danger' }
     case 'error':
       return { label: t('status.error'), type: 'danger' }
-    case 'disabled':
-      return { label: t('status.disabled'), type: 'info' }
     default:
       return { label: status || t('common.unknown'), type: 'info' }
   }

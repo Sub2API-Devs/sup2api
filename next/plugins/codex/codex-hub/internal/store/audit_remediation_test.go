@@ -5,9 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -101,14 +99,8 @@ func TestBootstrapAdminEmptyPasswordFailsFastOnEmptyDB(t *testing.T) {
 	}
 }
 
-func TestTransitionStatusNeverOverwritesDisabledAndEvictsKeys(t *testing.T) {
-	var mu sync.Mutex
-	var evicted []string
-	st := openTestStore(t, func(_ context.Context, hashes ...string) {
-		mu.Lock()
-		evicted = append(evicted, hashes...)
-		mu.Unlock()
-	})
+func TestTransitionStatusGuardAndReauthPreservesTokens(t *testing.T) {
+	st := openTestStore(t, nil)
 	ctx := context.Background()
 
 	created, err := st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
@@ -127,7 +119,6 @@ func TestTransitionStatusNeverOverwritesDisabledAndEvictsKeys(t *testing.T) {
 		t.Fatalf("CreateOrUpdateOAuthAccount: %v", err)
 	}
 	accID := created.Account.ID
-	keyHash := crypto.HashToken(created.AccountAPIKey)
 
 	// 1. DeleteAPIKey MUST refuse to delete an account's cxh_ak_... key!
 	resolved, err := st.ResolveAPIKey(ctx, created.AccountAPIKey)
@@ -147,31 +138,17 @@ func TestTransitionStatusNeverOverwritesDisabledAndEvictsKeys(t *testing.T) {
 		t.Fatalf("TransitionAccountStatus active->rate_limited: changed=%v err=%v", changed, err)
 	}
 
-	// 3. Admin manually disables account via UpdateAccountFields -> evicts bound key hash!
-	disabled := store.StatusDisabled
-	if _, err := st.UpdateAccountFields(ctx, accID, store.AccountPatch{Status: &disabled}); err != nil {
-		t.Fatalf("UpdateAccountFields(disabled): %v", err)
+	// 3. allowedFrom guards the transition; without it every observed status may move to any other.
+	if ok, tErr := st.TransitionAccountStatus(ctx, accID, store.StatusActive, "", store.StatusError); tErr != nil || ok {
+		t.Fatalf("TransitionAccountStatus(rate_limited, from error only) = (%v, %v), want (false, nil)", ok, tErr)
 	}
-	mu.Lock()
-	hasEvicted := slices.Contains(evicted, keyHash)
-	mu.Unlock()
-	if !hasEvicted {
-		t.Fatalf("expected UpdateAccountFields status patch to evict bound key hash %s, got %v", keyHash, evicted)
-	}
-
-	// 4. In-flight automatic transitions (to active, rate_limited, auth_expired, error) MUST NEVER overwrite disabled!
-	for _, target := range []string{store.StatusActive, store.StatusRateLimited, store.StatusAuthExpired, store.StatusError} {
-		ok, tErr := st.TransitionAccountStatus(ctx, accID, target, "concurrent outcome")
-		if tErr != nil || ok {
-			t.Fatalf("TransitionAccountStatus(disabled -> %s) = (%v, %v), want (false, nil)", target, ok, tErr)
+	for _, target := range store.AllAccountStatuses {
+		if ok, tErr := st.TransitionAccountStatus(ctx, accID, target, "observed"); tErr != nil || !ok {
+			t.Fatalf("TransitionAccountStatus(-> %s) = (%v, %v), want (true, nil)", target, ok, tErr)
 		}
 	}
-	view, err := st.GetAccountViewByID(ctx, accID)
-	if err != nil || view.Status != store.StatusDisabled {
-		t.Fatalf("status after attempted automatic transitions = %q, err=%v; want disabled", view.Status, err)
-	}
 
-	// 5. Explicit same-account re-auth without refresh_token preserves existing RefreshToken & IDToken, leaves disabled -> active, and ClearProxy works!
+	// 4. Explicit same-account re-auth without refresh_token preserves existing RefreshToken & IDToken, moves error -> active, and ClearProxy works!
 	reauthed, err := st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
 		AccountID: accID,
 		AuthType:  "codex_oauth",

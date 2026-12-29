@@ -12,10 +12,9 @@ import (
 
 // Account lifecycle event types the core delivers to the plugin.
 const (
-	EventAccountCreated       = "account.created"
-	EventAccountDeleted       = "account.deleted"
-	EventAccountStatusChanged = "account.status_changed"
-	EventAccountUpdated       = "account.updated"
+	EventAccountCreated = "account.created"
+	EventAccountDeleted = "account.deleted"
+	EventAccountUpdated = "account.updated"
 )
 
 // AccountEvent is one decoded core account event of a codex account.
@@ -23,8 +22,6 @@ type AccountEvent struct {
 	ID        int64
 	Type      string
 	AccountID int64
-	// Status is the new status of account.status_changed, lower-cased.
-	Status string
 	// ChangedFields are the fields an operator's edit changed, lower-cased.
 	// The core's own token renewal sends account.updated without them.
 	ChangedFields []string
@@ -42,7 +39,6 @@ func decodeAccountEvent(ev *pluginv1.Event) (AccountEvent, bool) {
 		ID:        ev.GetId(),
 		Type:      ev.GetType(),
 		AccountID: gjson.Get(payload, "account_id").Int(),
-		Status:    strings.ToLower(strings.TrimSpace(gjson.Get(payload, "status").String())),
 	}
 	if e.AccountID <= 0 {
 		return AccountEvent{}, false
@@ -92,8 +88,9 @@ func (s *Service) ProcessRawEvents(ctx context.Context, events []*pluginv1.Event
 	return acked, nil
 }
 
-// HandleAccountEvents synchronizes host-owned account creation, delta metadata (name, status, proxy),
-// status transitions, and deletion with codex-hub while keeping local KV and L1 caches consistent.
+// HandleAccountEvents synchronizes host-owned account creation, delta metadata (name, proxy),
+// and deletion with codex-hub while keeping local KV and L1 caches consistent. The account status
+// stays in the core, which alone decides whether clients may use the account.
 func (s *Service) HandleAccountEvents(ctx context.Context, events []AccountEvent) {
 	needPolicySync := false
 	var deletedIDs []int64
@@ -127,8 +124,6 @@ func (s *Service) applySingleAccountEvent(
 			*needPolicySync = true
 		}
 		return s.syncAccountOnEvent(ctx, e)
-	case EventAccountStatusChanged:
-		return s.syncAccountStatusToHub(ctx, e.AccountID, e.Status)
 	case EventAccountDeleted:
 		if err := s.deleteAccountFromHub(ctx, e.AccountID); err != nil {
 			return err

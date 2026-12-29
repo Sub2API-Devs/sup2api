@@ -32,8 +32,6 @@ func (e *Engine) ExecuteResponsesHTTP(
 	if err != nil {
 		return nil, err
 	}
-	targetURL := e.responsesURL()
-
 	upReq, usedCreds, err := e.shapeResponsesRequest(ctx, effAcc, effMeta, cleanHeaders, rawBody, wsShapeOpts{})
 	if err != nil {
 		return nil, err
@@ -48,7 +46,7 @@ func (e *Engine) ExecuteResponsesHTTP(
 			return nil, err
 		}
 	}
-	e.observeHTTPResponse(ctx, effAcc, targetURL, resp.StatusCode, resp.Header, !isProbeExecution(effMeta))
+	e.observeHTTPResponse(effAcc.ID, resp.StatusCode, resp.Header, !isProbeExecution(effMeta))
 	return &UpstreamHTTPResult{
 		StatusCode:    resp.StatusCode,
 		Proto:         resp.Proto,
@@ -114,23 +112,21 @@ func (e *Engine) ExecuteImagesHTTP(
 	if err != nil {
 		return nil, err
 	}
-	targetURL := e.sim.ImagesURL(isEdit)
-
 	upReq, usedCreds, err := e.shapeImagesRequest(ctx, effAcc, effMeta, cleanHeaders, rawBody)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := e.sendImagesHTTP(ctx, effAcc, upReq, isEdit, wantStream)
+	resp, err := e.sendShapedHTTP(ctx, effAcc, upReq)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized && effAcc.ID > 0 {
-		resp, upReq, err = e.retryImagesHTTPOn401(ctx, &effAcc, effMeta, cleanHeaders, rawBody, isEdit, wantStream, usedCreds.AccessToken, resp, upReq)
+		resp, upReq, err = e.retryImagesHTTPOn401(ctx, &effAcc, effMeta, cleanHeaders, rawBody, usedCreds.AccessToken, resp, upReq)
 		if err != nil {
 			return nil, err
 		}
 	}
-	e.observeHTTPResponse(ctx, effAcc, targetURL, resp.StatusCode, resp.Header, !isProbeExecution(effMeta))
+	e.observeHTTPResponse(effAcc.ID, resp.StatusCode, resp.Header, !isProbeExecution(effMeta))
 	return &UpstreamHTTPResult{
 		StatusCode:    resp.StatusCode,
 		Proto:         resp.Proto,
@@ -146,7 +142,6 @@ func (e *Engine) retryImagesHTTPOn401(
 	effMeta RelayMeta,
 	cleanHeaders map[string]string,
 	rawBody []byte,
-	isEdit, wantStream bool,
 	usedToken string,
 	firstResp *http.Response,
 	firstReq *pluginv1.UpstreamRequest,
@@ -164,7 +159,7 @@ func (e *Engine) retryImagesHTTPOn401(
 	if err != nil {
 		return nil, nil, err
 	}
-	resp, err := e.sendImagesHTTP(ctx, *effAcc, upReq, isEdit, wantStream)
+	resp, err := e.sendShapedHTTP(ctx, *effAcc, upReq)
 	return resp, upReq, err
 }
 
@@ -206,7 +201,7 @@ func (e *Engine) OpenResponsesWS(
 		return nil, nil, err
 	}
 	if st != http.StatusSwitchingProtocols {
-		e.cleanupFailedWSAttempt(ctx, effAcc.ID, upReq, hsLin, !e.bridge.BridgeActive())
+		e.cleanupFailedWSAttempt(ctx, effAcc.ID, upReq, hsLin, false)
 	}
 	if st == http.StatusUnauthorized && effAcc.ID > 0 {
 		conn, hdrs, st, refusalBody, upReq, err = e.retryOpenWSOn401(
@@ -216,7 +211,7 @@ func (e *Engine) OpenResponsesWS(
 			return nil, nil, err
 		}
 	}
-	e.observeHTTPResponse(ctx, effAcc, e.responsesURL(), st, hdrs, !isProbeExecution(effMeta))
+	e.observeHTTPResponse(effAcc.ID, st, hdrs, !isProbeExecution(effMeta))
 	if st != http.StatusSwitchingProtocols {
 		return nil, &UpstreamHTTPResult{
 			StatusCode:    st,
@@ -234,7 +229,7 @@ func (e *Engine) OpenResponsesWS(
 		HandshakeHeaders:   hdrs,
 		HandshakeTurnState: hsTurnState,
 		HandshakeLineage:   &hsLin,
-		ShapedInitialFrame: finalizeShapedInitialWSFrame(hasInitial, upReq.GetBody(), e.bridge.BridgeActive(), hsTurnState),
+		ShapedInitialFrame: finalizeShapedInitialWSFrame(hasInitial, upReq.GetBody(), hsTurnState),
 		UpstreamModel:      upReq.GetUpstreamModel(),
 		engine:             e,
 		accountID:          effAcc.ID,
@@ -280,8 +275,7 @@ func (e *Engine) ShapeWSTurnFrameWithLineage(
 	if err != nil {
 		return nil, err
 	}
-	bridgeActive := e.bridge != nil && e.bridge.BridgeActive()
-	return stripWSObsMetaIfDirect(upReq.GetBody(), bridgeActive), nil
+	return upReq.GetBody(), nil
 }
 
 // ClassifyUpstreamFailure classifies a non-2xx upstream HTTP/WebSocket response using
@@ -311,17 +305,16 @@ func (e *Engine) ClassifyUpstreamFailure(
 	return resp
 }
 
+// prepareAccountForExecution resolves the credentials of one upstream call. The observed account status
+// never blocks it: only a live refresh failure that leaves no usable access token does.
 func (e *Engine) prepareAccountForExecution(ctx context.Context, acc AccountRuntimeInfo) (AccountRuntimeInfo, error) {
 	if acc.ID > 0 {
 		e.acctSvc.UpsertAccountSettingsJSON(acc.ID, acc.SettingsJSON())
 	}
 	creds := acc.ResolvedCredentials()
-	if e.isAuthExpiredWithDeadToken(acc.Status, creds) {
-		return AccountRuntimeInfo{}, newDeadTokenAuthRejectedError(acc.ID)
-	}
 	if e.shouldEnsureTokenBeforeExec(acc.ID, creds) {
 		fresh, err := e.EnsureValidToken(ctx, acc.ID)
-		if err != nil && (IsAuthRejected(err) || creds.AccessToken == "") {
+		if err != nil && e.refreshFailureBlocksExec(creds, err) {
 			return AccountRuntimeInfo{}, err
 		}
 		if err == nil && fresh != nil && fresh.AccessToken != "" {
@@ -333,23 +326,15 @@ func (e *Engine) prepareAccountForExecution(ctx context.Context, acc AccountRunt
 	return acc, nil
 }
 
-func (e *Engine) isAuthExpiredWithDeadToken(status string, creds AccountCredentials) bool {
-	if !strings.EqualFold(strings.TrimSpace(status), "auth_expired") {
-		return false
-	}
+// refreshFailureBlocksExec reports whether a failed pre-call refresh leaves nothing to send upstream.
+// An access token still inside the early-refresh window stays usable whatever the refresh answered.
+func (e *Engine) refreshFailureBlocksExec(creds AccountCredentials, err error) bool {
 	if creds.AccessToken == "" {
 		return true
 	}
 	exp := effectiveTokenExpiry(creds)
-	return exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix()
-}
-
-func newDeadTokenAuthRejectedError(accountID int64) *RefreshError {
-	return &RefreshError{
-		Kind:      RefreshFailureAuthRejected,
-		AccountID: accountID,
-		Message:   "account OAuth token is expired or revoked; re-authorization required / 账号 OAuth 令牌已过期或被撤销，需要重新授权",
-	}
+	tokenAlreadyExpired := exp > 0 && exp <= e.now().Unix()
+	return tokenAlreadyExpired && IsAuthRejected(err)
 }
 
 func (e *Engine) shouldEnsureTokenBeforeExec(accountID int64, creds AccountCredentials) bool {
@@ -360,5 +345,5 @@ func (e *Engine) shouldEnsureTokenBeforeExec(accountID int64, creds AccountCrede
 		return true
 	}
 	exp := effectiveTokenExpiry(creds)
-	return exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix() && creds.RefreshToken != ""
+	return exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix() && creds.RefreshToken != "" && !e.skipEarlyRefresh(accountID, creds)
 }

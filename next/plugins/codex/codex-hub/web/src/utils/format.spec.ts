@@ -25,11 +25,10 @@ describe('utils/format', () => {
   })
 
   it('maps account status codes to status labels and Element Plus tag types', () => {
-    expect(formatStatusMeta('active')).toEqual({ label: '启用', type: 'success' })
+    expect(formatStatusMeta('active')).toEqual({ label: '正常', type: 'success' })
     expect(formatStatusMeta('rate_limited')).toEqual({ label: '限流中', type: 'warning' })
     expect(formatStatusMeta('auth_expired')).toEqual({ label: '凭证失效', type: 'danger' })
     expect(formatStatusMeta('error')).toEqual({ label: '异常', type: 'danger' })
-    expect(formatStatusMeta('disabled')).toEqual({ label: '已禁用', type: 'info' })
     expect(formatStatusMeta('custom_state')).toEqual({ label: 'custom_state', type: 'info' })
     expect(formatStatusMeta('')).toEqual({ label: '未知', type: 'info' })
   })

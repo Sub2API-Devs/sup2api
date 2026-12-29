@@ -1,7 +1,6 @@
 package bridge
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,9 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
-
-	"github.com/klauspost/compress/zstd"
 )
 
 const (
@@ -27,9 +23,6 @@ const (
 	// LocalCapacityPrefix and LocalStatePrefix mark non-upstream local refusals.
 	LocalCapacityPrefix = "local capacity: "
 	LocalStatePrefix    = "local state: "
-
-	imageStreamHeader = "x-sub2api-codex-image-stream"
-	wsMaxConnsHeader  = "x-sub2api-codex-ws-max-conns"
 )
 
 // ErrLocalTransport marks errors originating from CLI subprocess crash, local socket dial failure,
@@ -60,17 +53,6 @@ type httpResponseMeta struct {
 	Headers [][2]string `json:"headers"`
 }
 
-var zstdEncoderPool = sync.Pool{
-	New: func() any {
-		enc, _ := zstd.NewWriter(nil,
-			zstd.WithEncoderLevel(zstd.SpeedDefault),
-			zstd.WithEncoderCRC(false),
-			zstd.WithSingleSegment(false),
-		)
-		return enc
-	},
-}
-
 // ShouldCompressZstd reports whether an outbound request matches official Codex CLI zstd compression rules:
 // POST JSON requests to /backend-api/codex/responses with non-empty body and no existing Content-Encoding
 // (never compressing /images/*, /wham/*, or OAuth endpoints).
@@ -87,19 +69,6 @@ func ShouldCompressZstd(method, rawURL, contentType, contentEncoding string, bod
 	}
 	trimmedPath := strings.TrimRight(u.Path, "/")
 	return strings.HasSuffix(trimmedPath, "/backend-api/codex/responses")
-}
-
-// CompressZstd compresses plain bytes into a Zstandard frame using a pooled encoder
-// (used only in ModeDirect fallback).
-func CompressZstd(plain []byte) []byte {
-	var buf bytes.Buffer
-	buf.Grow(len(plain)/2 + 64)
-	enc := zstdEncoderPool.Get().(*zstd.Encoder)
-	enc.Reset(&buf)
-	_, _ = enc.Write(plain)
-	_ = enc.Close()
-	zstdEncoderPool.Put(enc)
-	return buf.Bytes()
 }
 
 func isJSONMediaType(ct string) bool {
@@ -225,10 +194,6 @@ func wsOwned(lower string) bool {
 		return true
 	}
 	return strings.HasPrefix(lower, "sec-websocket-")
-}
-
-func isInternalSub2APIHeader(lower string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(lower)), "x-sub2api-")
 }
 
 func restoreHeaders(pairs [][2]string) http.Header {

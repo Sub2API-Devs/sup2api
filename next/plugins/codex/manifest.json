@@ -22,7 +22,7 @@
   ],
 
   "events": {
-    "subscribe": ["account.created", "account.updated", "account.status_changed", "account.deleted"],
+    "subscribe": ["account.created", "account.updated", "account.deleted"],
     "batchSize": 100
   },
 
@@ -266,8 +266,8 @@
       "reason": { "en": "Cache each account's remaining official usage resets, ChatGPT plan and billing-period end, Credits snapshots, and automation history so console account views do not query codex-hub on every refresh", "zh": "缓存每个账号剩余的官方用量重置次数、ChatGPT 套餐与订阅到期时间、积分快照及自动化历史记录，使控制台账号列表刷新时不必每次请求 codex-hub" } },
     { "id": "lock",
       "reason": { "en": "Coordinate single-flight device code polls and official usage reset redemptions across cluster nodes so concurrent clicks never spend two resets", "zh": "在集群多节点间协调设备码轮询与官方用量重置单飞互斥，避免并发点击重复消耗重置次数" } },
-    { "id": "events", "scope": { "subscribe": ["account.created", "account.updated", "account.status_changed", "account.deleted"] },
-      "reason": { "en": "Synchronize account creation, metadata, proxy, status, automation policy, and deletion with codex-hub and evict cached subscription, reset-credit, and Credits state", "zh": "在账号新建、更新、启停或删除时向 codex-hub 同步名称、代理、身份、状态与自动化策略，并清理缓存的订阅、重置次数与积分状态" } },
+    { "id": "events", "scope": { "subscribe": ["account.created", "account.updated", "account.deleted"] },
+      "reason": { "en": "Synchronize account creation, name, proxy, and deletion with codex-hub and evict cached subscription, reset-credit, and Credits state", "zh": "在账号新建、修改名称或代理、删除时同步到 codex-hub，并清理缓存的订阅、重置次数与积分数据" } },
     { "id": "routes.admin",
       "reason": { "en": "Admin endpoints for codex-hub OAuth / device code authorization, direct cxh_ak_... key verification, official usage resets, and subscription / automation summaries", "zh": "供账号表单与列表调用的 codex-hub OAuth/设备码授权、单号密钥（cxh_ak_...）校验、官方用量重置以及订阅与自动化概要管理接口" } },
     { "id": "ui.native",

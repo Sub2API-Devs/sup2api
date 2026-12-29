@@ -76,7 +76,8 @@ type Engine struct {
 	usageCacheMu sync.RWMutex
 	usageCache   map[int64]cachedUsageEntry
 
-	refreshGroup singleflight.Group
+	refreshGroup      singleflight.Group
+	proactiveRejected sync.Map // account ID -> sha256 of the refresh token OpenAI last refused
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -130,7 +131,6 @@ func New(cfg Config) (*Engine, error) {
 		OfficialVersion: OfficialVersion,
 		Clock:           e.now,
 		Settings:        e.Settings,
-		BridgeActive:    func() bool { return e.bridge != nil && e.bridge.BridgeActive() },
 		OnAccountPlanVerified: func(ctx context.Context, accountID int64, planType string) {
 			e.onPlanVerified(ctx, accountID, planType)
 		},

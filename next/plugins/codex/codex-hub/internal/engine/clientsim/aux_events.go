@@ -36,15 +36,13 @@ func (s *Simulator) DecorateAux(
 	if v := strings.TrimSpace(cookieHdr); v != "" && codexprim.IsValidHeaderValue(v) {
 		headers[wiredisguise.CookieHeader] = v
 	}
-	if s.bridgeActive() {
-		obs := (simstate.ObsContext{
-			AccountID:   accountID,
-			ProxyFP:     codexprim.ProxyFingerprint(proxyURL),
-			RequestKind: strings.TrimSpace(kind),
-		}).Encode()
-		if obs != "" && codexprim.IsValidHeaderValue(obs) {
-			headers[wiredisguise.ObsCtxHeader] = obs
-		}
+	obs := (simstate.ObsContext{
+		AccountID:   accountID,
+		ProxyFP:     codexprim.ProxyFingerprint(proxyURL),
+		RequestKind: strings.TrimSpace(kind),
+	}).Encode()
+	if obs != "" && codexprim.IsValidHeaderValue(obs) {
+		headers[wiredisguise.ObsCtxHeader] = obs
 	}
 }
 
@@ -113,7 +111,7 @@ func (s *Simulator) HandleBroadcast(ctx context.Context, topic string, payload [
 	return nil
 }
 
-// HandleEvents processes core account lifecycle events (deleted, status_changed, updated).
+// HandleEvents processes core account lifecycle events (deleted, updated).
 func (s *Simulator) HandleEvents(ctx context.Context, events []*pluginv1.Event) error {
 	svc := s.svc.Load()
 	if svc == nil {
@@ -123,8 +121,6 @@ func (s *Simulator) HandleEvents(ctx context.Context, events []*pluginv1.Event) 
 		switch ev.Type {
 		case account.EventAccountDeleted:
 			svc.NotifyAccountChanged(ctx, ev.AccountID, true)
-		case account.EventAccountStatusChanged:
-			svc.NotifyAccountChanged(ctx, ev.AccountID, ev.Status != "" && ev.Status != "active" && ev.Status != "rate_limited" && ev.Status != "cooldown")
 		case account.EventAccountUpdated:
 			svc.NotifyAccountChanged(ctx, ev.AccountID, accountUpdateInvalidatesAuth(ev.ChangedFields))
 		}
@@ -149,7 +145,6 @@ func decodeSinglePluginAccountEvent(ev *pluginv1.Event) (account.AccountEvent, b
 	var wire struct {
 		PluginKey     string   `json:"plugin_key"`
 		AccountID     int64    `json:"account_id"`
-		Status        string   `json:"status"`
 		ChangedFields []string `json:"changed_fields"`
 	}
 	if err := json.Unmarshal([]byte(ev.GetPayloadJson()), &wire); err != nil || wire.AccountID <= 0 {
@@ -165,7 +160,6 @@ func decodeSinglePluginAccountEvent(ev *pluginv1.Event) (account.AccountEvent, b
 	return account.AccountEvent{
 		Type:          ev.GetType(),
 		AccountID:     wire.AccountID,
-		Status:        strings.ToLower(strings.TrimSpace(wire.Status)),
 		ChangedFields: changed,
 	}, true
 }

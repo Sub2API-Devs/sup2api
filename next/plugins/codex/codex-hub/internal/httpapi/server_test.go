@@ -29,7 +29,7 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/authz"
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge/bridgetest"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/crypto"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/httpapi"
@@ -50,6 +50,8 @@ type recordedUpstreamReq struct {
 type mockOpenAIUpstream struct {
 	srv *httptest.Server
 	now time.Time
+	// clockSkew moves the hub clock past now; background goroutines read it, so tests advance it atomically.
+	clockSkew atomic.Int64
 
 	mu           sync.Mutex
 	requests     []recordedUpstreamReq
@@ -106,6 +108,10 @@ func newMockOpenAIUpstream(t *testing.T) *mockOpenAIUpstream {
 	m.srv = httptest.NewServer(mux)
 	t.Cleanup(m.srv.Close)
 	return m
+}
+
+func (m *mockOpenAIUpstream) hubNow() time.Time {
+	return m.now.Add(time.Duration(m.clockSkew.Load()))
 }
 
 func (m *mockOpenAIUpstream) setNextOAuthIdentity(email, acctID, plan, accessPrefix, refreshTok string) {
@@ -221,8 +227,8 @@ func (m *mockOpenAIUpstream) handleOAuthToken(w http.ResponseWriter, r *http.Req
 	}
 
 	subUntil := m.now.Add(25 * 24 * time.Hour).Format(time.RFC3339)
-	iat := m.now.Unix()
-	exp := m.now.Add(4 * time.Hour).Unix()
+	iat := m.hubNow().Unix()
+	exp := m.hubNow().Add(4 * time.Hour).Unix()
 	idTok := makeSyntheticJWT(mail, acct, plan, subUntil, accPrefix+"_id", iat, exp)
 	accessTok := makeSyntheticJWT(mail, acct, plan, subUntil, accPrefix+"_at", iat, exp)
 
@@ -555,17 +561,13 @@ func bootHubTestEnv(t *testing.T) *hubTestEnv {
 			Auth:    upstream.srv.URL,
 			ChatGPT: upstream.srv.URL,
 		},
-		BridgeConfig: bridge.Config{
-			ForceDirect:       true,
-			AllowPrivate:      true,
-			AllowPrivateProxy: true,
-		},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             backend,
 		Persistence:          vkAdapter,
 		OAuthSessions:        vkAdapter,
 		Locker:               vkAdapter,
 		DisableProactiveLoop: true,
-		Clock:                func() time.Time { return upstream.now },
+		Clock:                upstream.hubNow,
 	})
 	if err != nil {
 		_ = st.Close()
@@ -962,7 +964,7 @@ func TestCodexHubServerEndToEnd(t *testing.T) {
 		t.Fatalf("refreshed token was not persisted to PostgreSQL")
 	}
 
-	// Admin key + X-Codex-Hub-Account-Id on data plane, plus disabled account 403 & key rotation
+	// Admin key + X-Codex-Hub-Account-Id on data plane, plus key rotation
 	st, _, _ = env.doJSON(t, http.MethodPost, "/v1/responses", adminKey, nil, map[string]any{"model": "gpt-5.3-codex", "input": "hi"})
 	if st != http.StatusForbidden {
 		t.Fatalf("adminKey without X-Codex-Hub-Account-Id = %d, want 403", st)
@@ -974,23 +976,6 @@ func TestCodexHubServerEndToEnd(t *testing.T) {
 		t.Fatalf("adminKey with X-Codex-Hub-Account-Id = %d, want 200", st)
 	}
 
-	// Disable account #3 -> 403 account_disabled; re-enable + rotate key
-	st, _, _ = env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/accounts/%d", acc3ID), adminKey, nil, map[string]any{
-		"status": "disabled",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("PATCH disable account 3 = %d", st)
-	}
-	st, _, disErr := env.doJSON(t, http.MethodPost, "/v1/responses", ak3, nil, map[string]any{"model": "gpt-5.3-codex", "input": "hi"})
-	if st != http.StatusForbidden || gjson.GetBytes(disErr, "error.code").Str != "account_disabled" {
-		t.Fatalf("disabled account response = %d %s, want 403 account_disabled", st, disErr)
-	}
-	st, _, _ = env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/accounts/%d", acc3ID), adminKey, nil, map[string]any{
-		"status": "active",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("PATCH enable account 3 = %d", st)
-	}
 	st, _, rotBody := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/accounts/%d/rotate-key", acc3ID), adminKey, nil, nil)
 	if st != http.StatusOK {
 		t.Fatalf("rotate-key = %d %s", st, rotBody)
@@ -1199,9 +1184,7 @@ func TestCodexHubServerEndToEnd(t *testing.T) {
 		t.Fatalf("GET /api/v1/account/reset-credits = %d %s", st, rcListBody)
 	}
 
-	rlSt := store.StatusRateLimited
-	rlReason := "7d exhausted"
-	_, _ = env.st.UpdateAccountFields(ctx, acc1ID, store.AccountPatch{Status: &rlSt, StatusReason: &rlReason})
+	_, _ = env.st.TransitionAccountStatus(ctx, acc1ID, store.StatusRateLimited, "7d exhausted")
 	st, _, rcConsumeBody := env.doJSON(t, http.MethodPost, "/api/v1/account/reset-credits/consume", ak1, nil, map[string]string{
 		"credit_id": "rc_01",
 	})
@@ -1291,9 +1274,10 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 		t.Fatalf("SaveHubSettings: %v", err)
 	}
 
+	eng2Bridge := bridgetest.NewServer(t)
 	eng2, err := engine.New(engine.Config{
 		Endpoints:            engine.Endpoints{Auth: env.upstream.srv.URL, ChatGPT: env.upstream.srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true, AllowPrivateProxy: true},
+		BridgeConfig:         eng2Bridge.Config(),
 		Accounts:             httpapi.NewStoreAccountBackend(env.st),
 		Persistence:          httpapi.NewValkeyEngineAdapter(env.vk),
 		OAuthSessions:        httpapi.NewValkeyEngineAdapter(env.vk),
@@ -1305,6 +1289,7 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 	if err := eng2.Start(ctx); err != nil {
 		t.Fatalf("engine.Start 2: %v", err)
 	}
+	eng2Bridge.Attach(eng2.Bridge())
 	defer func() { _ = eng2.Shutdown(context.Background()) }()
 
 	srv2, err := httpapi.NewServer(ctx, httpapi.Config{
@@ -1323,7 +1308,7 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 		t.Fatalf("startup settings sync failed: %+v", eng2.Settings())
 	}
 
-	// 2. Verify ListExpiringAccounts filters by token_expires_at and excludes disabled accounts
+	// 2. Verify ListExpiringAccounts filters by token_expires_at and excludes auth_expired and error accounts
 	now := env.upstream.now
 	soonExp := now.Add(5 * time.Minute).Unix()
 	farExp := now.Add(6 * time.Hour).Unix()
@@ -1344,18 +1329,28 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create farAcc: %v", err)
 	}
-	disAcc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
-		Name:   "Disabled Soon",
-		Email:  "dis@example.com",
-		Tokens: store.TokenPayload{AccessToken: "at_dis", RefreshToken: "rt_dis", ExpiresAt: soonExp},
+	deadAcc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:   "Auth Expired Soon",
+		Email:  "expired@example.com",
+		Tokens: store.TokenPayload{AccessToken: "at_expired", RefreshToken: "rt_expired", ExpiresAt: soonExp},
 	})
 	if err != nil {
-		t.Fatalf("create disAcc: %v", err)
+		t.Fatalf("create deadAcc: %v", err)
 	}
-	disSt := store.StatusDisabled
-	disReason := "manual"
-	if _, err := env.st.UpdateAccountFields(ctx, disAcc.Account.ID, store.AccountPatch{Status: &disSt, StatusReason: &disReason}); err != nil {
-		t.Fatalf("disable disAcc: %v", err)
+	if _, err := env.st.TransitionAccountStatus(ctx, deadAcc.Account.ID, store.StatusAuthExpired, "refresh token refused"); err != nil {
+		t.Fatalf("expire deadAcc: %v", err)
+	}
+
+	errAcc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:   "Error Soon",
+		Email:  "error@example.com",
+		Tokens: store.TokenPayload{AccessToken: "at_error", RefreshToken: "rt_error", ExpiresAt: soonExp},
+	})
+	if err != nil {
+		t.Fatalf("create errAcc: %v", err)
+	}
+	if _, err := env.st.TransitionAccountStatus(ctx, errAcc.Account.ID, store.StatusError, "upstream 403"); err != nil {
+		t.Fatalf("mark errAcc: %v", err)
 	}
 
 	backend := httpapi.NewStoreAccountBackend(env.st)

@@ -56,11 +56,10 @@ export const zh = {
   },
   status: {
     all: '全部状态',
-    active: '启用',
+    active: '正常',
     rateLimited: '限流中',
     authExpired: '凭证失效',
-    error: '异常',
-    disabled: '已禁用'
+    error: '异常'
   },
   plan: {
     all: '全部套餐',
@@ -88,9 +87,9 @@ export const zh = {
   },
   overview: {
     totalAccounts: '总账号数',
-    disabledCount: '已禁用 {count} 个',
+    totalAccountsSub: '启停由调用方网关管控',
     activeAccounts: '正常账号',
-    activeSub: '可承接 Responses / WebSocket 请求',
+    activeSub: '最近一次调用未见异常',
     onlineSessions: '在线会话账号',
     onlineSessionsSub: '当前保持在线会话的账号',
     attentionAccounts: '限流或异常',
@@ -163,7 +162,6 @@ export const zh = {
     titleFallback: '编辑账号配置',
     nameLabel: '账号名称',
     namePlaceholder: '留空默认使用邮箱',
-    statusLabel: '账号状态',
     proxyLabel: '出口代理',
     currentProxy: '当前生效：',
     proxyKeep: '保持当前代理',
@@ -321,7 +319,7 @@ export const zh = {
     identityPrefix: '客户端身份：',
     batchTargetTitle: '目标测试账号（已选 {selected} / {total} 个，最多 {concurrency} 个账号并发，单账号内依次执行）',
     selectAllPage: '全选当前页',
-    selectActiveOnly: '仅选启用账号',
+    selectActiveOnly: '仅选正常账号',
     selectPlaceholder: '请选择当前页待测试账号',
     modelsFormLabel: '测试模型（可多选，支持输入自定义模型名后按回车添加）',
     modelsPlaceholder: '选择模型，或输入自定义模型名后按回车',
@@ -427,11 +425,10 @@ export const en: MessageSchema = {
   },
   status: {
     all: 'All Statuses',
-    active: 'Active',
+    active: 'Normal',
     rateLimited: 'Rate Limited',
     authExpired: 'Auth Expired',
-    error: 'Error',
-    disabled: 'Disabled'
+    error: 'Error'
   },
   plan: {
     all: 'All Plans',
@@ -459,9 +456,9 @@ export const en: MessageSchema = {
   },
   overview: {
     totalAccounts: 'Total Accounts',
-    disabledCount: '{count} disabled',
+    totalAccountsSub: 'Enablement managed by caller gateway',
     activeAccounts: 'Active Accounts',
-    activeSub: 'Ready for Responses / WebSocket requests',
+    activeSub: 'No issue seen on the latest call',
     onlineSessions: 'Accounts Online',
     onlineSessionsSub: 'Accounts holding an online session',
     attentionAccounts: 'Rate Limited / Issues',
@@ -534,7 +531,6 @@ export const en: MessageSchema = {
     titleFallback: 'Edit Account',
     nameLabel: 'Account Name',
     namePlaceholder: 'Leave empty to use email',
-    statusLabel: 'Account Status',
     proxyLabel: 'Egress Proxy',
     currentProxy: 'Current:',
     proxyKeep: 'Keep Current',
@@ -692,7 +688,7 @@ export const en: MessageSchema = {
     identityPrefix: 'Client Identity: ',
     batchTargetTitle: 'Target Accounts ({selected} / {total} selected; up to {concurrency} accounts in parallel, one request at a time per account)',
     selectAllPage: 'Select All on Page',
-    selectActiveOnly: 'Select Active Only',
+    selectActiveOnly: 'Select Normal Only',
     selectPlaceholder: 'Select accounts on current page to test',
     modelsFormLabel: 'Test Models (multi-select, or type a custom model name and press Enter)',
     modelsPlaceholder: 'Select models, or type a custom name and press Enter',

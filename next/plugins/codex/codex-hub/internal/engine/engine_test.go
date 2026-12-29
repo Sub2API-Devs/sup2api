@@ -21,8 +21,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/klauspost/compress/zstd"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/bridge/bridgetest"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/codex-hub/internal/engine/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -252,11 +253,7 @@ func TestLocalHostKVCASLocksAndPersistenceHook(t *testing.T) {
 	}))
 	defer mockUp.Close()
 
-	br, err := bridge.Start(ctx, bridge.Config{ForceDirect: true, AllowPrivate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer br.Close()
+	br := bridgetest.NewClient(t)
 
 	mem := NewMemoryAccountBackend()
 	mem.Put(AccountRuntimeInfo{ID: 7, AuthType: TypeOAuth, Credentials: AccountCredentials{AccessToken: "tok-stale"}})
@@ -308,9 +305,6 @@ func TestExecuteResponsesHTTPShapingSingleflight401AndAutoReset(t *testing.T) {
 				"expires_in":    3600,
 			})
 		case "/backend-api/codex/responses":
-			if !strings.EqualFold(r.Header.Get("Content-Encoding"), "zstd") {
-				t.Errorf("expected Content-Encoding: zstd on /responses, got %q", r.Header.Get("Content-Encoding"))
-			}
 			body := decodeMaybeZstd(t, r)
 			if r.Header.Get("Authorization") != "Bearer "+freshAT {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -379,7 +373,7 @@ func TestExecuteResponsesHTTPShapingSingleflight401AndAutoReset(t *testing.T) {
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 		AutoResetDelay:       &zeroDelay,
@@ -498,7 +492,7 @@ func TestExecuteImagesHTTPGenerationsEditsAndTestAccount(t *testing.T) {
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		DisableProactiveLoop: true,
 	})
 	if err != nil {
@@ -629,7 +623,7 @@ func TestWebSocketHandshakeTurnFrameShapingAndRateLimits(t *testing.T) {
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 		Clock:                func() time.Time { return now },
@@ -675,7 +669,7 @@ func TestWebSocketHandshakeTurnFrameShapingAndRateLimits(t *testing.T) {
 	}
 	firstDoc := gjson.ParseBytes(sess.ShapedInitialFrame)
 	if firstDoc.Get("type").Str != "response.create" || firstDoc.Get("max_output_tokens").Exists() ||
-		firstDoc.Get("client_metadata.__sub2api_obs_ctx").Exists() {
+		!firstDoc.Get("client_metadata.__sub2api_obs_ctx").Exists() {
 		t.Fatalf("unexpected shaped initial WS frame: %s", sess.ShapedInitialFrame)
 	}
 
@@ -708,8 +702,12 @@ func TestWebSocketHandshakeTurnFrameShapingAndRateLimits(t *testing.T) {
 		t.Fatalf("ReadFrame 1 = %q, err=%v", rlFrame, err)
 	}
 	_, echoFrame, err := sess.ReadFrame(ctx)
-	if err != nil || !bytes.Equal(echoFrame, nextFrame) {
-		t.Fatalf("ReadFrame 2 mismatch: err=%v", err)
+	wantUpstream, delErr := sjson.DeleteBytes(nextFrame, "client_metadata.__sub2api_obs_ctx")
+	if delErr != nil || bytes.Equal(wantUpstream, nextFrame) {
+		t.Fatalf("shaped turn frame carries no bridge observation context: err=%v", delErr)
+	}
+	if err != nil || !bytes.Equal(echoFrame, wantUpstream) {
+		t.Fatalf("ReadFrame 2: upstream must get the frame without the observation context: err=%v", err)
 	}
 
 	eng.FlushQuotaSnapshots(ctx)
@@ -774,7 +772,7 @@ func TestOAuthPKCEAndDeviceFlows(t *testing.T) {
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 		Clock:                func() time.Time { return now },
@@ -940,7 +938,7 @@ func TestQueryUsageListAndConsumeResetCreditAndLifecycle(t *testing.T) {
 
 	eng, err := New(Config{
 		Endpoints:            Endpoints{Auth: srv.URL, ChatGPT: srv.URL},
-		BridgeConfig:         bridge.Config{ForceDirect: true, AllowPrivate: true},
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             mem,
 		DisableProactiveLoop: true,
 		Clock:                func() time.Time { return now },
@@ -1001,9 +999,9 @@ func TestQueryUsageListAndConsumeResetCreditAndLifecycle(t *testing.T) {
 		t.Fatalf("expected RotateSessionSlots to clear idle session slots after reset, got %+v", st)
 	}
 
-	// 4. OnAccountDisabledOrDeleted evicts runtime state and stops background telemetry owner cleanly.
+	// 4. OnAccountDeleted evicts runtime state and stops background telemetry owner cleanly.
 	eng.OnAccountUpdated(context.Background(), acc.ID)
-	eng.OnAccountDisabledOrDeleted(context.Background(), acc.ID)
+	eng.OnAccountDeleted(context.Background(), acc.ID)
 	_ = eng.Simulator().WaitAsync(context.Background())
 	if st := eng.AccountTelemetryStatus(acc.ID); st.TelemetryActive || st.ActiveSessions != 0 {
 		t.Fatalf("expected telemetry stopped and sessions=0 after disable, got %+v", st)

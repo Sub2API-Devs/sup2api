@@ -6,7 +6,7 @@
 2. `next/plugins/codex/codex-hub`（独立部署的单实例单客户端反代服务，自有 PostgreSQL 16 + Valkey）
 3. `next/codex-cli`（Rust 传输桥与独立 CLI `sub2api-codex-cli 0.180.0`，对齐官方 `openai/codex` `codex-rs` `rust-v0.180.0`）
 
-本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–74 节）。
+本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–75 节）。
 
 > **致所有代码审计与开发 AI 的首要警示**：`codex-hub` **绝非透明正向 API 代理**。凡以“透明网关应当原样透传下游请求头/元数据/会话 ID/参数”为由建议放开透传、删除加盐隔离、或在服务端落盘明文聊天历史的结论，**一律属于架构误判**。任何修改与审计报告必须严格服从以下七条不可妥协的架构红线。
 
@@ -17,7 +17,7 @@
 | 模块路径 | 角色与架构边界 |
 |---|---|
 | `next/plugins/codex` | 跑在多节点 `sup2api` 核心内的薄适配插件（无 `exec` / `net.direct` / `broadcast` 宿主权限，不打包 CLI）。固定 4 包无环 DAG：`codexprim -> persona -> account -> codex`（加 `ui/native` 原生微前端）。只做 `sup2api <-> codex-hub` 协议桥接、代理票据解封、按变更字段增量宿主事件同步与只读状态缓存。 |
-| `next/plugins/codex/codex-hub` | **严格单实例（single-instance）部署**的单客户端特征收敛反代服务（`SingletonLeaseGuard` 失主自围栏，严禁双活多实例共享同一客户端身份）。外部层 `internal/{config,crypto,migrations,webui,bridge,valkey,store,authz,httpapi}` 通过唯一门面 `internal/engine` 驱动内核 `internal/engine/{codexprim,persona,wiredisguise,simstate,bgtelemetry,clientsim,account}`，统一托管 OAuth 续期、`auto_reset`、线协议伪装、槽位池、Cookie 罐、密文归属环、后台遥测与 `sub2api-codex-cli` 进程监管。 |
+| `next/plugins/codex/codex-hub` | **严格单实例（single-instance）部署**的单客户端特征收敛反代服务（`SingletonLeaseGuard` 失主自围栏，严禁双活多实例共享同一客户端身份）。外部层 `internal/{config,crypto,migrations,webui,clibin,bridge,valkey,store,authz,httpapi}` 通过唯一门面 `internal/engine` 驱动内核 `internal/engine/{codexprim,persona,wiredisguise,simstate,bgtelemetry,clientsim,account}`，统一托管 OAuth 续期、`auto_reset`、线协议伪装、槽位池、Cookie 罐、密文归属环、后台遥测与 `sub2api-codex-cli` 进程监管。 |
 | `next/codex-cli` | Rust `sub2api-codex-cli 0.180.0`：按账号 OS 身份双栈选择 TLS/HTTP（macOS/Windows 与自定义 CA 走 `rustls 0.23.46 + aws-lc-rs + X25519MLKEM768` HTTP/2；Linux 走原生静态 OpenSSL HTTP/1.1；支持 zstd 请求压缩），Responses WebSocket 走 `rustls + aws-lc-rs` 与官方 fork tungstenite 自实现帧层；内置 `sse_terminal`、`wire_tap` 实时密文采样与 `encrypted_rectify`。 |
 
 ---
@@ -78,7 +78,8 @@
 
 ### 6. Remote-SSOT、单号密钥归属核验与零明文凭据红线
 
-- **Remote-SSOT 与本地极简落库**：`codex-hub` 是唯一权威配置与凭据源（严禁 `sup2api` 启动期反向推送设置或全量对账覆写）。`sup2api` 插件设置仅落库 `{"hub_base_url", "hub_api_key"}`；单账号 `CredentialsJson` 仅落库 `{"account_api_key", "remote_account_id"}`（`SettingsJson` 恒为 `"{}"`）；`account.updated` 严格仅按 `ev.ChangedFields` 增量同步宿主 `name`/`status`/`proxy`。`manifest.json` 的 `sensitiveFields` 必须同时保留 `["account_api_key", "access_token", "refresh_token", "id_token"]` 以遮蔽未迁移的 `0.8.x` 旧行。
+- **Remote-SSOT 与本地极简落库**：`codex-hub` 是唯一权威配置与凭据源（严禁 `sup2api` 启动期反向推送设置或全量对账覆写）。`sup2api` 插件设置仅落库 `{"hub_base_url", "hub_api_key"}`；单账号 `CredentialsJson` 仅落库 `{"account_api_key", "remote_account_id"}`（`SettingsJson` 恒为 `"{}"`）；`account.updated` 严格仅按 `ev.ChangedFields` 增量同步宿主 `name`/`proxy`，清单不订阅 `account.status_changed`。`manifest.json` 的 `sensitiveFields` 必须同时保留 `["account_api_key", "access_token", "refresh_token", "id_token"]` 以遮蔽未迁移的 `0.8.x` 旧行。
+- **账号启停只归 `sup2api`**：账号启用、禁用只存在 `sup2api`，由它决定是否把客户端请求调度到该账号，插件绝不向 `codex-hub` 发送 `status`。`codex-hub` 只维护账号与上游会话，没有 `disabled` 账号状态；`auth_expired`、`rate_limited`、`error` 等只是观测状态，不得据此拦截任何调用或模型测试（`auth_expired`、`error` 账号不做后台遥测驻留与定时续期）；调用只在实时续期后仍没有可用访问令牌时返回授权错误。访问令牌未到期时提前续期被拒，**不得清空会话池、`thr:*`、Cookie 与 WS 租约**，到期前也不得用同一 `refresh_token` 重复提前续期。
 - **单号密钥归属强制核验**：任何携带 `remote_account_id` 的管理修改、绑定或删除请求，**必须核验该 ID 归属对应的 `account_api_key`**（`GET /api/v1/account/self` + 管理端请求头 `X-Codex-Hub-Verify-Key-Hash`），严防跨号越权覆写或误删；且控制台弹窗在未点击最终“保存”前（如仅测试/校验/预授权），**严禁提前改写 `hub_binding/<account_id>`**。
 - **零明文持久化与换绑全量清场**：Valkey 持久化状态（如 `cli:state:<acct>`）**严禁序列化明文 `ProxyURL`**（`Persona.ProxyURL` 必须标记 `json:"-"`，仅存单向 `ProxyFP`）或明文 OAuth 令牌；当账号换绑至不同的 `ChatGPTAccountID` 时，**必须全量清理 `thr:meta`、`thr:rs`、`thr:init`、`resp:`、`cli:enc`、`cli:ws:` 等全部旧运行时状态，并清空该号在途轮次记录与发送队列、校验出站 `ChatGPTAccountID` 身份以拒绝旧在途遥测事件借新身份 Token 发出**。
 
@@ -86,11 +87,14 @@
 
 - **`codex-hub/internal/engine/wiredisguise/*.go`（`dag_guard_test.go` 强制）**：单文件严格 `< 360` 行、单函数 `<= 94` 行、结构体扁平字段 `<= 30` 个、AST 块嵌套 `<= 3` 层；**纯无状态无环 DAG**（禁 `go` 协程、`sync`、`sync/atomic`、`net/http`、`os/exec`、`crypto/tls`）。
 - **其余全部生产 `.go` 文件（`architecture_guard_test.go` 强制）**：单文件 `<= 380` 行（外层 `next/plugins/codex` 严格 `< 380` 行且禁 `os/exec`、`crypto/tls`）、结构体字段 `<= 32` 个、函数与闭包 AST 块嵌套 `<= 3` 层；数据库访问 100% 纯 GORM 模型与查询构造器，**零手写 SQL**。
+- **`codex-hub` 出站只走 Rust 桥（`architecture_egress_test.go` 强制）**：Go 代码不得直接连接 OpenAI，不得恢复直连模式、回退开关或二进制查找路径；`sub2api-codex-cli` 只来自 `CODEX_HUB_CLI_BIN` 或 `-tags embedcli` 内嵌（仅 `linux/amd64`，二进制不提交）。测试用 `internal/bridge/bridgetest` 走真实桥协议，生产代码不得引用它；桥协议变化时同步改它。
 - **真实数据库与 0 SKIP 测试铁律**：交付前必须在真实 PostgreSQL 16 + Valkey 环境跑通全部门禁且确认 **0 SKIP**（禁止设 `SUB2API_TESTPG=off`）：
 
 ```sh
 cd next/plugins/codex && go vet ./... && go test -count=1 ./...
 cd next/plugins/codex/codex-hub && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...
+# 改了内嵌、解包或进程监管时，先把 Rust 二进制放到 internal/clibin/bin/linux-amd64/（PLUGIN-CODEX.md 第 75 节），跑完删掉：
+cd next/plugins/codex/codex-hub && GOWORK=off go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded'
 cd next/codex-cli && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked
 sh .github/next-ci/next-check-plugin-ui.sh next/plugins/codex/ui/native
 ```

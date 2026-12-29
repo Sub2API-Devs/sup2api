@@ -9,8 +9,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// AllNonDisabledStatuses lists every operational account status eligible for automatic transitions.
-var AllNonDisabledStatuses = []string{
+// AllAccountStatuses lists every observed upstream account status. None of them blocks calls.
+var AllAccountStatuses = []string{
 	StatusActive,
 	StatusRateLimited,
 	StatusAuthExpired,
@@ -18,7 +18,7 @@ var AllNonDisabledStatuses = []string{
 }
 
 // TransitionAccountStatus atomically transitions account id to nextStatus only when its
-// current status is NOT "disabled" and matches allowedFrom (defaulting to AllNonDisabledStatuses).
+// current status matches allowedFrom (defaulting to AllAccountStatuses).
 // It returns (true, nil) when a row was updated, or (false, nil) when blocked by status guard or absent.
 func (s *Store) TransitionAccountStatus(ctx context.Context, id int64, nextStatus, reason string, allowedFrom ...string) (bool, error) {
 	nextStatus = strings.TrimSpace(nextStatus)
@@ -27,11 +27,11 @@ func (s *Store) TransitionAccountStatus(ctx context.Context, id int64, nextStatu
 	}
 	from := allowedFrom
 	if len(from) == 0 {
-		from = AllNonDisabledStatuses
+		from = AllAccountStatuses
 	}
 	res := s.db.WithContext(ctx).
 		Model(&GPTAccount{}).
-		Where("id = ? AND status <> ? AND status IN ?", id, StatusDisabled, from).
+		Where("id = ? AND status IN ?", id, from).
 		Updates(map[string]any{
 			"status":        nextStatus,
 			"status_reason": reason,

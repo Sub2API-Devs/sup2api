@@ -194,6 +194,7 @@ func (e *Engine) OnAccountUpdated(ctx context.Context, accountID int64) {
 		return
 	}
 	e.invalidateCachedUsage(accountID)
+	e.forgetRejectedRefresh(accountID)
 	if e.accounts != nil {
 		if info, err := e.accounts.GetAccount(ctx, accountID); err == nil && info != nil {
 			e.acctSvc.UpsertAccountSettingsJSON(accountID, info.SettingsJSON())
@@ -204,12 +205,13 @@ func (e *Engine) OnAccountUpdated(ctx context.Context, accountID int64) {
 	}
 }
 
-// OnAccountDisabledOrDeleted evicts cookies, session/turn state, automation caches, and stops background telemetry.
-func (e *Engine) OnAccountDisabledOrDeleted(ctx context.Context, accountID int64) {
+// OnAccountDeleted runs when an account is deleted or rebound to another ChatGPT account: it evicts cookies, session/turn state, automation caches, and stops background telemetry.
+func (e *Engine) OnAccountDeleted(ctx context.Context, accountID int64) {
 	if e == nil || accountID <= 0 {
 		return
 	}
 	e.invalidateCachedUsage(accountID)
+	e.forgetRejectedRefresh(accountID)
 	if e.quotaWriter != nil {
 		e.quotaWriter.forgetAccount(accountID)
 	}

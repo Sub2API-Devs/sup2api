@@ -16,39 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
-
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
-
-func TestDirectInvalidProxyURLNeverLeaksCredentials(t *testing.T) {
-	t.Parallel()
-
-	cli, err := Start(context.Background(), Config{ForceDirect: true, AllowPrivate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cli.Close()
-
-	badProxies := []string{
-		"http://leak-proxy-user:leak-proxy-pass@bad host:99999",
-		"ftp://leak-proxy-user:leak-proxy-pass@127.0.0.1:21",
-	}
-	for _, prx := range badProxies {
-		_, err := cli.DoHTTP(context.Background(), CallSpec{
-			AccountID: 1,
-			ProxyURL:  prx,
-			Method:    http.MethodGet,
-			URL:       "http://127.0.0.1:18080/test",
-		})
-		if err == nil {
-			t.Fatalf("expected invalid proxy error for %q", prx)
-		}
-		if strings.Contains(err.Error(), "leak-proxy-user") || strings.Contains(err.Error(), "leak-proxy-pass") {
-			t.Fatalf("proxy credentials leaked in error: %v", err)
-		}
-	}
-}
 
 func TestWSRefusalBodyBoundedAtOneMiBAndSetOnStdoutLine(t *testing.T) {
 	t.Parallel()
@@ -169,61 +138,9 @@ func TestBridgeHTTPDelegatesZstdWithoutEncryptedRectify(t *testing.T) {
 func TestErrLocalWSCapacityDistinctFromErrLocalTransport(t *testing.T) {
 	t.Parallel()
 
-	// 1. ModeDirect: per-account ws_max_connections=1 capacity exhaustion.
-	wsHold := make(chan struct{})
-	defer close(wsHold)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer c.Close(websocket.StatusNormalClosure, "")
-		<-wsHold
-	}))
-	defer upstream.Close()
-
-	directCli, err := Start(context.Background(), Config{ForceDirect: true, AllowPrivate: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer directCli.Close()
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	wsURL := "ws" + strings.TrimPrefix(upstream.URL, "http") + "/backend-api/codex/responses"
 
-	conn1, _, _, _, err := directCli.DialWSConn(ctx, WSSpec{
-		AccountID: 88,
-		URL:       wsURL,
-		Headers:   map[string]string{wsMaxConnsHeader: "1"},
-	})
-	if err != nil || conn1 == nil {
-		t.Fatalf("first DialWSConn failed: %v", err)
-	}
-	defer conn1.CloseNow()
-
-	_, _, _, _, err2 := directCli.DialWSConn(ctx, WSSpec{
-		AccountID: 88,
-		URL:       wsURL,
-		Headers:   map[string]string{wsMaxConnsHeader: "1"},
-	})
-	if !errors.Is(err2, ErrLocalWSCapacity) || errors.Is(err2, ErrLocalTransport) {
-		t.Fatalf("second DialWSConn err = %v; want errors.Is(ErrLocalWSCapacity)=true and errors.Is(ErrLocalTransport)=false", err2)
-	}
-
-	// Closing conn1 must release the WS budget slot immediately.
-	_ = conn1.CloseNow()
-	conn3, _, _, _, err3 := directCli.DialWSConn(ctx, WSSpec{
-		AccountID: 88,
-		URL:       wsURL,
-		Headers:   map[string]string{wsMaxConnsHeader: "1"},
-	})
-	if err3 != nil || conn3 == nil {
-		t.Fatalf("DialWSConn after slot release failed: %v", err3)
-	}
-	_ = conn3.CloseNow()
-
-	// 2. ModeCLI: bridge returning LocalCapacityPrefix on /ws.
 	const bridgeTok = "ws-cap-mode-cli-tok"
 	bridgeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(HeaderBridgeError, LocalCapacityPrefix+"websocket connection limit for this account reached (1)")
@@ -250,7 +167,7 @@ func TestErrLocalWSCapacityDistinctFromErrLocalTransport(t *testing.T) {
 		URL:       "wss://chatgpt.com/backend-api/codex/responses",
 	})
 	if !errors.Is(wsBridgeErr, ErrLocalWSCapacity) || errors.Is(wsBridgeErr, ErrLocalTransport) {
-		t.Fatalf("ModeCLI WS capacity err = %v; want ErrLocalWSCapacity without ErrLocalTransport", wsBridgeErr)
+		t.Fatalf("WS capacity err = %v; want ErrLocalWSCapacity without ErrLocalTransport", wsBridgeErr)
 	}
 }
 

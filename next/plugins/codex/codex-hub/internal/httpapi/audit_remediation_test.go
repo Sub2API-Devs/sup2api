@@ -185,12 +185,12 @@ func TestAuditRemediationWSPreInitSingleLineageCapacityAndAbnormalClose(t *testi
 	}
 }
 
-func TestAuditRemediationDisabledEnforcementAtomicTransitionAndValkeyEviction(t *testing.T) {
+func TestAuditRemediationInflightStatusPatchIgnoredAndDisabledAdminSession(t *testing.T) {
 	env := bootHubTestEnv(t)
 	adminTok := loginTestAdmin(t, env)
 	accID, ak := importTestAccount(t, env, adminTok, nil)
 
-	// Warm Valkey key cache via /api/v1/account/info (and verify nil reset_credits_updated_at is omitted!).
+	// nil reset_credits_updated_at is omitted from /api/v1/account/info!
 	st, _, infoRaw := env.doJSON(t, http.MethodGet, "/api/v1/account/info", ak, nil, nil)
 	if st != http.StatusOK {
 		t.Fatalf("GET /api/v1/account/info: %d %s", st, infoRaw)
@@ -199,7 +199,7 @@ func TestAuditRemediationDisabledEnforcementAtomicTransitionAndValkeyEviction(t 
 		t.Fatalf("reset_credits_updated_at must be omitted when nil so outer plugin Exists() is false: %s", infoRaw)
 	}
 
-	// Simulate in-flight /v1/responses request racing with admin PATCH status = "disabled".
+	// Simulate in-flight /v1/responses request racing with an ignored admin PATCH status = "disabled".
 	enteredUpstream := make(chan struct{})
 	releaseUpstream := make(chan struct{})
 	raceHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -223,43 +223,23 @@ func TestAuditRemediationDisabledEnforcementAtomicTransitionAndValkeyEviction(t 
 	}()
 
 	<-enteredUpstream
-	// Admin disables the account while request is mid-flight!
 	patchCode, _, patchRaw := env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/accounts/%d", accID), adminTok, nil, map[string]any{
 		"status": "disabled",
 	})
-	if patchCode != http.StatusOK {
+	if patchCode != http.StatusOK || gjson.GetBytes(patchRaw, "data.status").Str != store.StatusActive {
 		close(releaseUpstream)
-		t.Fatalf("PATCH status=disabled: %d %s", patchCode, patchRaw)
+		t.Fatalf("PATCH status=disabled = %d %s, want it ignored", patchCode, patchRaw)
 	}
-	// Verify bound key hash was immediately evicted from Valkey cache!
-	if _, cErr := env.vk.GetCachedAPIKey(context.Background(), ak); cErr == nil {
-		close(releaseUpstream)
-		t.Fatal("expected PATCH status=disabled to evict bound cxh_ak_ key from Valkey cache")
-	}
-
 	close(releaseUpstream)
 	<-inflightDone
 	env.upstream.responsesOverride.Store(nil)
 
-	// Account status MUST remain "disabled" (NEVER overwritten to "rate_limited"!).
-	getCode, _, getRaw := env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/v1/accounts/%d", accID), adminTok, nil, nil)
-	if getCode != http.StatusOK || gjson.GetBytes(getRaw, "data.status").Str != store.StatusDisabled {
-		t.Fatalf("expected status to remain disabled after in-flight 429, got %d %s", getCode, getRaw)
-	}
-
-	// ALL 4 /api/v1/account/* routes must return 403 account_disabled when status == "disabled"!
-	for _, ep := range []struct {
-		method string
-		path   string
-	}{
-		{http.MethodGet, "/api/v1/account/info"},
-		{http.MethodGet, "/api/v1/account/usage"},
-		{http.MethodGet, "/api/v1/account/reset-credits"},
-		{http.MethodPost, "/api/v1/account/reset-credits/consume"},
-	} {
-		code, _, body := env.doJSON(t, ep.method, ep.path, ak, nil, nil)
-		if code != http.StatusForbidden || gjson.GetBytes(body, "error.code").Str != "account_disabled" {
-			t.Fatalf("%s %s on disabled account = %d %s, want 403 account_disabled", ep.method, ep.path, code, body)
+	// The observed 429 still degrades the account, and no /api/v1/account/* route is refused because of it.
+	awaitParityAccountStatus(t, env, accID, store.StatusRateLimited)
+	for _, path := range []string{"info", "self", "usage", "reset-credits"} {
+		code, _, body := env.doJSON(t, http.MethodGet, "/api/v1/account/"+path, ak, nil, nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/v1/account/%s on rate_limited account = %d %s, want 200", path, code, body)
 		}
 	}
 
@@ -269,7 +249,7 @@ func TestAuditRemediationDisabledEnforcementAtomicTransitionAndValkeyEviction(t 
 	if err != nil {
 		t.Fatalf("AuthenticateUser(admin): %v", err)
 	}
-	setTestUserStatusDirect(t, env, adminUser.ID, store.StatusDisabled)
+	setTestUserStatusDirect(t, env, adminUser.ID, "disabled")
 	meCode, _, meRaw := env.doJSON(t, http.MethodGet, "/api/v1/admin/me", adminTok, nil, nil)
 	if meCode != http.StatusUnauthorized || gjson.GetBytes(meRaw, "error.code").Str != "unauthorized" {
 		t.Fatalf("GET /api/v1/admin/me for disabled user = %d %s, want 401 unauthorized", meCode, meRaw)
@@ -317,10 +297,7 @@ func TestAuditRemediationReauthProxyPersonaInheritanceAndRefreshTokenPreservatio
 	}
 
 	// 2. OAuth PKCE start + exchange for account_id with omitted proxy/persona inherits saved proxy & persona!
-	// Clear proxy first to local mock proxy-compatible empty or update proxy to upstream URL?
-	// Wait: in ForceDirect test mode, bridge.DoHTTP uses direct HTTP transport which connects through ProxyURL!
-	// So if savedProxy is unreachable 198.51.100.88:8080, StartDeviceOAuth WILL attempt to connect to 198.51.100.88:8080 (proving it inherited savedProxy instead of bypassing to direct)!
-	// Let's point the account's saved proxy to a real local HTTP proxy httptest.Server that records proxy hits and forwards to env.upstream.srv!
+	// Point the saved proxy at a local HTTP proxy that counts its requests and forwards them to env.upstream.
 	var proxyHits int
 	localProxy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyHits++

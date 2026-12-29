@@ -469,6 +469,15 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 			SettingsJson:    `{}`,
 			Properties:      &pluginv1.AccountProperties{Status: "active"},
 		},
+		101: {
+			Id:              101,
+			Name:            "Renamed Account 101",
+			Platform:        "openai",
+			Type:            TypeOAuth,
+			CredentialsJson: `{"account_api_key":"cxh_ak_101","remote_account_id":9101}`,
+			SettingsJson:    `{}`,
+			Properties:      &pluginv1.AccountProperties{Status: "active"},
+		},
 	}
 
 	// 1. Pre-save browser modal routes (/auth/key/verify, /auth/codex/exchange, /auth/device/poll)
@@ -556,7 +565,7 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 	}
 
 	batch := []*pluginv1.Event{
-		{Id: 21, Type: EventAccountStatusChanged, PayloadJson: `{"account_id":101,"plugin_key":"codex","status":"disabled"}`},
+		{Id: 21, Type: EventAccountUpdated, PayloadJson: `{"account_id":101,"plugin_key":"codex","changed_fields":["name"]}`},
 		{Id: 22, Type: EventAccountDeleted, PayloadJson: `{"account_id":102,"plugin_key":"codex"}`},
 		{Id: 23, Type: EventAccountDeleted, PayloadJson: `{"account_id":103,"plugin_key":"codex"}`},
 	}

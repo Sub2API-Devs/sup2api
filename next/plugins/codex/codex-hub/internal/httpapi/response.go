@@ -242,7 +242,7 @@ func (s *Server) handleHealthz(c *gin.Context) {
 	dbOK := s.store != nil && s.store.Ping(ctx) == nil
 	vkOK := s.valkey != nil && s.valkey.Ping(ctx) == nil
 
-	brHealth := bridge.HealthStatus{Healthy: false, Mode: bridge.ModeDirect}
+	var brHealth bridge.HealthStatus
 	if s.eng != nil && s.eng.Bridge() != nil {
 		brHealth = s.eng.Bridge().Health()
 	}
@@ -257,7 +257,6 @@ func (s *Server) handleHealthz(c *gin.Context) {
 
 	c.JSON(httpStatus, gin.H{
 		"status":         state,
-		"bridge_mode":    string(brHealth.Mode),
 		"bridge_healthy": brHealth.Healthy,
 		"db_healthy":     dbOK,
 		"valkey_healthy": vkOK,

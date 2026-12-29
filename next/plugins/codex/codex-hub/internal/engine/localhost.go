@@ -232,7 +232,7 @@ func (h *LocalHost) ListAccounts(ctx context.Context, q pluginsdk.AccountQuery) 
 			continue
 		}
 		en := item.IsEnabled()
-		st := resolveHostAccountStatus(item.Status, en)
+		st := resolveHostAccountStatus(item.Status)
 		if !q.IncludeInactive && (!en || st != "active") {
 			continue
 		}

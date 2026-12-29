@@ -23,8 +23,7 @@ export function createEmptyOverviewStats(): OverviewStats {
     telemetry_online: 0,
     rate_limited: 0,
     auth_expired: 0,
-    error: 0,
-    disabled: 0
+    error: 0
   }
 }
 

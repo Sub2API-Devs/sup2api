@@ -25,9 +25,7 @@ const attentionTotal = computed(
       <div class="cxh-stat-body">
         <div class="cxh-stat-label">{{ t('overview.totalAccounts') }}</div>
         <div class="cxh-stat-value">{{ loading ? '—' : stats.total_accounts }}</div>
-        <div class="cxh-stat-sub">
-          {{ t('overview.disabledCount', { count: stats.disabled }) }}
-        </div>
+        <div class="cxh-stat-sub">{{ t('overview.totalAccountsSub') }}</div>
       </div>
     </div>
 

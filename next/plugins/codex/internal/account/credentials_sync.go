@@ -149,9 +149,6 @@ func (s *Service) verifySubmittedAccountKeySelf(
 		if status.Code(err) == codes.Unimplemented {
 			return submittedRemoteID, nil
 		}
-		if err == nil && r != nil && r.GetStatus() == http.StatusForbidden && isHubAccountDisabledBody(r.GetBody()) {
-			return submittedRemoteID, nil
-		}
 	}
 	if err != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
 		errCode := "hub_sync_failed"
@@ -171,11 +168,6 @@ func (s *Service) verifySubmittedAccountKeySelf(
 		)
 	}
 	return cmp.Or(selfID, submittedRemoteID), nil
-}
-
-func isHubAccountDisabledBody(body []byte) bool {
-	code, _ := extractHubError(body)
-	return code == "account_disabled"
 }
 
 func (s *Service) pushCredentialsPatchToHub(

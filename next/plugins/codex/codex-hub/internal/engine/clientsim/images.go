@@ -105,17 +105,15 @@ func (s *Simulator) SimulateImagesUpstream(ctx context.Context, req UpstreamInpu
 		cookieHeader, _ = svc.CookieHeaderForAccount(ctx, accountID, proxyURL, targetURL)
 		routingOverride = svc.AccountRoutingOverride(accountID)
 		chatModel = svc.LatestSessionChatModel(accountID, agent.UserAgent, agent.Originator, req.Credentials.PinUserAgentVersion)
-		if s.bridgeActive() {
-			obsHeader = (simstate.ObsContext{
-				AccountID:       accountID,
-				ProxyFP:         codexprim.ProxyFingerprint(proxyURL),
-				ThreadID:        ids.ThreadID,
-				LogicalThreadID: ids.ThreadID,
-				TurnID:          ids.TurnID,
-				RequestKind:     "images",
-				AuxHelper:       true,
-			}).Encode()
-		}
+		obsHeader = (simstate.ObsContext{
+			AccountID:       accountID,
+			ProxyFP:         codexprim.ProxyFingerprint(proxyURL),
+			ThreadID:        ids.ThreadID,
+			LogicalThreadID: ids.ThreadID,
+			TurnID:          ids.TurnID,
+			RequestKind:     "images",
+			AuxHelper:       true,
+		}).Encode()
 		turnAuth := buildTurnAuthInput(req.Account, req.Credentials, agent, ids.InstallationID)
 		if telemetryOn && turnAuth.AccessToken != "" {
 			svc.TouchAccountOnRequest(
@@ -130,7 +128,7 @@ func (s *Simulator) SimulateImagesUpstream(ctx context.Context, req UpstreamInpu
 
 	hdrTurnMeta := wiredisguise.BuildImageTurnMetadataHeader(ids, agent, chatModel)
 	hdrs := wiredisguise.BuildImagesHeaders(buildHeaderAuth(req.Credentials, routingOverride), agent, ids.TurnID, hdrTurnMeta, cookieHeader, obsHeader)
-	if s.bridgeActive() && req.Request != nil && req.Request.GetMeta().GetStream() {
+	if req.Request != nil && req.Request.GetMeta().GetStream() {
 		eventName := "image_generation.completed"
 		if isEdit {
 			eventName = "image_edit.completed"

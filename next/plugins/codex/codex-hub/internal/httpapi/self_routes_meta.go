@@ -57,23 +57,12 @@ func (s *Server) handleSelfAccountPatch(c *gin.Context) {
 	s.touchPrincipalKey(p)
 
 	ctx := c.Request.Context()
-	cur, err := s.store.GetAccountViewByID(ctx, p.AccountID)
-	if err != nil {
-		s.respondEngineError(c, err)
-		return
-	}
-	if strings.EqualFold(strings.TrimSpace(cur.Status), store.StatusDisabled) &&
-		strings.HasPrefix(strings.ToLower(strings.TrimSpace(cur.StatusReason)), "admin:") {
-		respondError(c, http.StatusForbidden, "account_disabled", "Account is disabled by administrator / 该账号已被管理员禁用，无法自助修改或解封")
-		return
-	}
-
 	rawBody, err := readControlBody(c)
 	if err != nil {
 		respondControlReadError(c, err)
 		return
 	}
-	patch, ok := s.parseAccountPatchJSON(c, rawBody, true)
+	patch, ok := s.parseAccountPatchJSON(c, rawBody)
 	if !ok {
 		return
 	}
@@ -83,12 +72,7 @@ func (s *Server) handleSelfAccountPatch(c *gin.Context) {
 		s.respondEngineError(c, err)
 		return
 	}
-	if strings.EqualFold(updated.Status, store.StatusDisabled) {
-		s.revokeAccountSessions(p.AccountID)
-		s.eng.OnAccountDisabledOrDeleted(ctx, p.AccountID)
-	} else {
-		s.eng.OnAccountUpdated(ctx, p.AccountID)
-	}
+	s.eng.OnAccountUpdated(ctx, p.AccountID)
 	respondData(c, http.StatusOK, toAccountSelfInfoDTO(*updated))
 }
 

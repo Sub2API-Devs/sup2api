@@ -82,7 +82,7 @@ func TestManifestShape(t *testing.T) {
 	if !slices.Equal(caps, wantCaps) {
 		t.Fatalf("capabilities = %v, want %v", caps, wantCaps)
 	}
-	wantEvents := []string{"account.created", "account.updated", "account.status_changed", "account.deleted"}
+	wantEvents := []string{"account.created", "account.updated", "account.deleted"}
 	if m.Events == nil || !slices.Equal(m.Events.Subscribe, wantEvents) {
 		t.Fatalf("events = %+v", m.Events)
 	}
