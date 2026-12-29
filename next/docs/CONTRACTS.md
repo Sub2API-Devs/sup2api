@@ -12209,8 +12209,8 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 - **调用方**：`CallerScope` 是 `(用户 ID, API Key ID)`，只有网关签名有效时才采信请求头里的值，否则用户 ID 归零、API Key ID 用单号密钥自己的（§179.2）。
 - **槽位**：每个账号默认 4 个对话槽位、空闲 240 分钟过期（设置项 `session_pool_size` 0–64、`session_ttl_minutes` 5–1440）。每个槽位一个 UUID v7，**`x-grok-conv-id` 与 `x-grok-session-id` 恒为同一个值**；`x-grok-turn-idx` 是该槽位的轮次，从 `1` 开始，随槽位一起保存。图片、视频和语音请求只取槽位的 `x-grok-session-id`，不增加轮次。早期版本留下的非 v7 槽位读取时直接丢弃，换发新 ID。槽位的键由调用方和对话种子一起哈希。种子依次取请求体的 `prompt_cache_key`、`conversation_id`、`conversation.id`、`conversation`，请求头 `Session-Id`、`Session_id`、`X-Claude-Code-Session-Id`、`X-Grok-Conv-Id`，最后是网关给的会话指纹；都没有时用该调用方的默认对话。
-- **不跨调用方**：槽位用满时淘汰最久未用的；淘汰的是同一调用方的槽位才沿用旧 ID，否则换新 UUID。`session_pool_size` 为 0 时不用槽位，每个对话有自己的固定 ID（由种子派生的 UUID，不是 v7；轮次恒为 `1`），同样包含调用方。
-- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的，以及记录的对话 ID 不是 v7 的（早期版本，或 `session_pool_size` 为 0），按普通请求处理，对话由本次请求的种子决定。归属记录保留 7 天，不随 `session_ttl_minutes` 缩短，自己续接时重新计时：对话空闲过期之后，别的调用方仍然不能续接这个响应。
+- **不跨调用方**：槽位用满时淘汰最久未用的；淘汰的是同一调用方的槽位才沿用旧 ID，否则换新 UUID。`session_pool_size` 为 0 时不用槽位，每个对话有自己的固定 ID（由账号、调用方和种子确定性派生的 UUID v7，其中的时间戳也是派生的；轮次恒为 `1`），`previous_response_id` 续接时同样保留原对话 ID。
+- **`ResponseLineage`**：记住每个响应属于哪个调用方的哪个对话。`/responses` 带 `previous_response_id` 时，属于自己的续用原对话；属于别的调用方的返回 `400 invalid_request`（`param: previous_response_id`），不发往上游；没有记录的，以及记录的对话 ID 不是 v7 的（早期版本留下），按普通请求处理，对话由本次请求的种子决定。归属记录保留 7 天，不随 `session_ttl_minutes` 缩短，自己续接时重新计时：对话空闲过期之后，别的调用方仍然不能续接这个响应。
 - 探活和管理台测试每次使用一次性的 UUID v7，不占槽位，也不复用。
 - **没有 Cookie**：官方客户端不启用 Cookie，`grok-hub` 既不保存 xAI 的 `Set-Cookie`，也不发送 `Cookie`，调用方带来的 `Cookie` 同样丢弃。唯一例外是 Web SSO 的两个浏览器步骤，使用管理员当次粘贴的 Cookie。
 - 槽位与响应归属在内存里读写，同时写入 Valkey，重启后恢复。写入 Valkey 的值用主密钥加密（AES-256-GCM，`enc:v1:` 前缀，AAD 为 `grok_hub:session:<键>`）；启动时解不开的条目跳过并告警。

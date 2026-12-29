@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -82,7 +83,7 @@ func (f *fixture) resolve(caller hubcore.CallerScope, seed string, size int, cha
 		f.t.Fatal(err)
 	}
 	_, version, ok := hubcore.ParseUUIDBytes(ids.ConversationID)
-	if !ok || ids.SessionID != ids.ConversationID || (version != 7 && size > 0) {
+	if !ok || ids.SessionID != ids.ConversationID || version != 7 {
 		f.t.Fatalf("IDs = %+v, want one UUID v7", ids)
 	}
 	return ids
@@ -198,6 +199,42 @@ func TestNoPool(t *testing.T) {
 	x, y := f.resolve(alice, "x", 0), f.resolve(alice, "y", 0)
 	if x.ConversationID == y.ConversationID || f.resolve(alice, "x", 0).ConversationID != x.ConversationID || f.resolve(bob, "x", 0).ConversationID == x.ConversationID {
 		t.Error("without a pool every conversation of every caller needs its own stable ID")
+	}
+}
+
+func TestNoPoolLineage(t *testing.T) {
+	f := newFixture(t)
+	first := f.resolve(alice, "s", 0)
+	f.RememberResponse(t.Context(), 7, alice, "resp_1", first.ConversationID, ttl)
+	if f.resolve(alice, "new seed", 0).ConversationID == first.ConversationID {
+		t.Fatal("two seeds share a conversation")
+	}
+	id, l := f.LookupResponse(t.Context(), 7, alice, "resp_1")
+	if l != LineageOwn || id != first.ConversationID {
+		t.Fatalf("alice sees %q, %v", id, l)
+	}
+	for range 2 {
+		if back := f.resolve(alice, "new seed", 0, func(r *Request) { r.ConversationID = id }); back != first {
+			t.Errorf("a follow-up left its conversation: %+v, want %+v", back, first)
+		}
+	}
+	if id, l := f.LookupResponse(t.Context(), 7, bob, "resp_1"); id != "" || l != LineageForeign {
+		t.Errorf("bob sees %q, %v", id, l)
+	}
+}
+
+func TestDerivedUUIDHasAStableRecentTime(t *testing.T) {
+	first := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 256 {
+		id := derivedUUID(7, strconv.Itoa(i))
+		raw, version, ok := hubcore.ParseUUIDBytes(id)
+		if !ok || version != 7 || raw[8]>>6 != 0b10 || id != derivedUUID(7, strconv.Itoa(i)) {
+			t.Fatalf("%s is no stable RFC 9562 UUID v7", id)
+		}
+		at := time.UnixMilli(int64(binary.BigEndian.Uint64(append([]byte{0, 0}, raw[:6]...))))
+		if at.Before(first) || at.After(first.Add(13*24*time.Hour)) {
+			t.Errorf("%s is from %v", id, at)
+		}
 	}
 }
 

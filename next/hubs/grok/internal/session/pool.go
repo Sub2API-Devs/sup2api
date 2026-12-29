@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"log/slog"
 	"slices"
@@ -150,11 +151,18 @@ func ownerOf(c hubcore.CallerScope) string {
 	return hubcore.ShortSHA256Hex("u"+strconv.FormatInt(c.UserID, 10)+":k"+strconv.FormatInt(c.APIKeyID, 10), 12)
 }
 
-// derivedUUID is a stable UUIDv4 for a conversation without a slot.
+// derivedEpochMs is 2026-12-01T00:00:00Z, the earliest time in a derived ID.
+const derivedEpochMs = 1796083200000
+
+// derivedUUID is a stable UUID v7 for a conversation without a slot. Its time is derived too, within 13 days of
+// derivedEpochMs, so that the ID never changes and still looks like one of the official client.
 func derivedUUID(accountID int64, seed string) string {
 	sum := sha256.Sum256([]byte("grok-hub:conversation:" + strconv.FormatInt(accountID, 10) + ":" + seed))
 	raw := [16]byte(sum[:16])
-	raw[6] = raw[6]&0x0f | 0x40
+	ms := derivedEpochMs + uint64(binary.BigEndian.Uint32(sum[16:20])&0x3fffffff)
+	binary.BigEndian.PutUint16(raw[0:2], uint16(ms>>32))
+	binary.BigEndian.PutUint32(raw[2:6], uint32(ms))
+	raw[6] = raw[6]&0x0f | 0x70
 	raw[8] = raw[8]&0x3f | 0x80
 	return hubcore.FormatUUID(raw)
 }
