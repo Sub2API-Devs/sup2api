@@ -1576,6 +1576,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "subhub-bridge-core",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
@@ -1583,6 +1584,21 @@ dependencies = [
  "tungstenite",
  "url",
  "zstd",
+]
+
+[[package]]
+name = "subhub-bridge-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

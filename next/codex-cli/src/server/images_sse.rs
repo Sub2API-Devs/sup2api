@@ -2,8 +2,8 @@
 //! replies into OpenAI `image_generation.completed` / `image_edit.completed` SSE.
 
 use http::{Response, StatusCode};
+use subhub_bridge_core::{encode_resp_meta, full_body, BoxBody, HEADER_BRIDGE_RESP};
 
-use super::{encode_resp_meta, full_body, BoxBody, HEADER_BRIDGE_RESP};
 use crate::http_client::{read_decoded_body, response_headers_vec, HttpResponseMeta};
 
 pub(super) fn parse_image_stream_event(raw: &str) -> Option<&'static str> {

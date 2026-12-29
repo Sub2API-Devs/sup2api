@@ -16,6 +16,9 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use serde_json::{json, Value};
+use subhub_bridge_core::{
+    full_body, BoxBody, HEADER_BRIDGE_META, HEADER_BRIDGE_RESP, HEADER_BRIDGE_TOKEN,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -24,10 +27,7 @@ use super::memory::{MAX_DIGESTS_PER_ACCOUNT, MAX_TRACKED_ACCOUNTS};
 use super::strip::{strip_encrypted_content, StripOutcome, StripScope};
 use super::*;
 use crate::http_client::{HttpRequestSpec, HttpResponseMeta};
-use crate::server::{
-    full_body, handle_request, BoxBody, BridgeState, HEADER_BRIDGE_META, HEADER_BRIDGE_RESP,
-    HEADER_BRIDGE_TOKEN,
-};
+use crate::server::{handle_request, BridgeState};
 use crate::wire_tap;
 
 const TEST_BRIDGE_TOKEN: &str = "rectify-test-bridge-token-0123456789";

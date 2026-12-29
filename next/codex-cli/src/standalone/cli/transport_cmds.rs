@@ -129,7 +129,7 @@ pub(super) async fn run_serve_cmd(args: &[String]) -> Result<(), String> {
         println!("{HELP_SERVE}");
         return Ok(());
     }
-    let target = server::parse_serve_args(args)?;
+    let target = subhub_bridge_core::parse_serve_args(args)?;
     server::run_serve(target).await
 }
 
