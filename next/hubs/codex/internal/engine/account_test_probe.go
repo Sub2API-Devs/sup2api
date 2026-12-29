@@ -15,6 +15,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 func buildUsageQueryResult(status int, headers http.Header, body []byte, outcome account.QuotaOutcome) *UsageQueryResult {
@@ -24,6 +25,7 @@ func buildUsageQueryResult(status int, headers http.Header, body []byte, outcome
 		PlanType:              outcome.ObservedPlanType,
 		ResetCreditsAvailable: outcome.ResetCreditsCount,
 		Credits:               outcome.Credits,
+		ProxyHTML403:          hubcore.IsProxyHTML403(status, headers.Get("Content-Type"), body),
 	}
 	if len(body) > 0 && gjson.ValidBytes(body) {
 		out.RawBody = json.RawMessage(bytes.Clone(body))

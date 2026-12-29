@@ -143,7 +143,7 @@ func (s *Server) handleSelfAccountUsage(c *gin.Context) {
 		return
 	}
 
-	if hubcore.IsProxyHTML403(res.StatusCode, res.Headers.Get("Content-Type"), res.RawBody) {
+	if res.ProxyHTML403 {
 		hubhttp.WriteHubError(c, hubcore.NewProxyHTML403Error("", 0))
 		return
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 const maxTestOutputTextLen = 1024
@@ -227,6 +228,10 @@ func (s *Server) handleRefreshAccountUsage(c *gin.Context) {
 	}
 	cleanMsg := engine.RedactRuntimeSecrets(res.ErrorMessage, acc.ProxyURL, acc.ResolvedCredentials())
 	s.applyUsageStatusOutcome(ctx, id, res, cleanMsg)
+	if res.ProxyHTML403 {
+		hubhttp.WriteHubError(c, hubcore.NewProxyHTML403Error("", 0))
+		return
+	}
 	if res.ErrorType != "" {
 		if res.ErrorType == string(engine.RefreshFailureAuthRejected) {
 			msg := cmp.Or(cleanMsg, "account authorization rejected")

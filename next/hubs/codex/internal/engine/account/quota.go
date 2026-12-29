@@ -261,6 +261,11 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (
 		return QuotaOutcome{
 			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "cannot reach the usage endpoint / 无法连接用量接口: "+snippetText(in.GetTransportError(), c.AccessToken, c.RefreshToken, c.IDToken)),
 		}, nil
+	case hubcore.IsProxyHTML403(int(st), in.GetHeaders()["content-type"], in.GetBody()):
+		// The page of a proxy on the way says nothing about the credentials.
+		return QuotaOutcome{
+			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, hubcore.NewProxyHTML403Error("", 0).Message),
+		}, nil
 	case st == http.StatusUnauthorized || st == http.StatusForbidden:
 		return QuotaOutcome{
 			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, usageStatusMessage(st, in.GetBody(), c.AccessToken, c.RefreshToken, c.IDToken)),

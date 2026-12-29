@@ -281,6 +281,7 @@ type UsageQueryResult struct {
 	Recovered             bool                  `json:"recovered,omitempty"`
 	ErrorType             string                `json:"error_type,omitempty"`
 	ErrorMessage          string                `json:"error_message,omitempty"`
+	ProxyHTML403          bool                  `json:"-"` // the answer was the HTML 403 page of a proxy, not of OpenAI
 }
 
 // ResetCreditsListResult answers ListResetCredits.
