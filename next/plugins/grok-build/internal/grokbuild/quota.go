@@ -1,8 +1,8 @@
 package grokbuild
 
 import (
+	"cmp"
 	"context"
-	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -12,88 +12,99 @@ import (
 	"github.com/tidwall/gjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/paramoverride"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/accountform"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
-// Credit usage of the account's current billing period
-// (docs/PLUGIN-GROK-BUILD.md §6, CONTRACTS §159).
-//
-// A console force refresh asks GET <base>/billing?format=credits (quota.query
-// without autoRefresh: never on a timer). The plugin only describes the
-// request; the core sends it like every request of the account, through the
-// plugin's sub2api-grok-cli transport bridge (clitransport, CONTRACTS §143):
-// the core's Go transport never reaches xAI.
-//
-// The answer's config.creditUsagePercent is the window's utilization and
-// config.currentPeriod.end its reset; the window is keyed by the period type
-// (weekly, monthly, daily, else period). The period end is also kept in the
-// plugin KV so that ClassifyError can hold a used-up account until the period
-// ends. A usage back under 100 % lifts the hold (automatic_state CLEAR with
-// clear_reason_prefix usageLimitReason): only that one, never an
-// administrator's disable or another reason's.
+// Credit usage of the account's current billing period (CONTRACTS §159). A
+// console refresh asks grok-hub, which passes on what xAI answers: the usage of
+// the period and when it ends. A usage back under 100 % lifts the disable a
+// used-up account got (automatic_state CLEAR by reason prefix), never an
+// administrator's or another reason's.
 
-const (
-	// billingCreditsPath is the weekly / current-period credits endpoint
-	// under the account's base URL (official grok-build `billing`).
-	billingCreditsPath = "/billing?format=credits"
-	// usageLimitReason starts the reason of every hold of a used-up account
-	// (402, 403 spending limit, 429 out of credits); the CLEAR of a recovered
-	// usage names it as its prefix.
-	usageLimitReason = "Grok usage limit reached"
-	// maxUsageLimitHold bounds how long a used-up account is held.
-	maxUsageLimitHold = 31 * 24 * time.Hour
-	// kvPeriodEnd is the KV namespace of the accounts' last known period
-	// end (Unix seconds), keyed by account id.
-	kvPeriodEnd = "period_end"
-	// maxResetUnix is 9999-12-31T23:59:59Z (the core's bound).
-	maxResetUnix = 253402300799
-)
+// maxResetUnix is 9999-12-31T23:59:59Z (the core's bound).
+const maxResetUnix = 253402300799
 
-// periodWindowKeys are the window keys manifest.json labels, by period type.
-var periodWindowKeys = map[string]string{"weekly": "weekly", "monthly": "monthly", "daily": "daily"}
-
-// periodWindowNames are all the window keys a query reports, in the
-// manifest's order.
+// periodWindowNames are the window keys of the manifest, in its order.
 var periodWindowNames = []string{"weekly", "monthly", "daily", "period"}
 
-// periodWindowKey names the window of a currentPeriod.type: "weekly",
-// "monthly", "daily" (also as PERIOD_TYPE_WEEKLY and the like), else
-// "period".
+// periodWindowKey names the window of a period type: "weekly", "monthly",
+// "daily" (also as PERIOD_TYPE_WEEKLY and the like), else "period".
 func periodWindowKey(typ string) string {
-	t := strings.ToLower(strings.TrimSpace(typ))
-	t = strings.TrimPrefix(t, "period_type_")
-	if k, ok := periodWindowKeys[t]; ok {
-		return k
+	t := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(typ)), "period_type_")
+	switch t {
+	case "weekly", "monthly", "daily":
+		return t
 	}
 	return "period"
 }
 
-// billingHeaders are the headers of a /billing request (as the official
-// client): the account's identity headers and x-userid.
-func (p *Plugin) billingHeaders(c credentials, target string) map[string]string {
-	h := p.buildHeaders(c, target, "application/json", "")
-	if c.UserID != "" && paramoverride.ValidHeaderValue(c.UserID) {
-		h["x-userid"] = c.UserID
-	}
-	return h
-}
-
-// BuildQuotaRequest implements pluginsdk.QuotaReader: GET
-// <base>/billing?format=credits with the account's headers, the same request
-// as the billing tab's probe.
+// BuildQuotaRequest implements pluginsdk.QuotaReader.
 func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
-	c, err := accountCredentials(in.GetAccount())
+	base, headers, err := p.hubCall(in.GetAccount(), false)
 	if err != nil {
 		return nil, err
 	}
-	target := joinBasePath(p.resolveBaseURL(c), billingCreditsPath)
-	return &pluginv1.BuildQuotaRequestResponse{Method: http.MethodGet, Url: target, Headers: p.billingHeaders(c, target)}, nil
+	return &pluginv1.BuildQuotaRequestResponse{Method: http.MethodGet, Url: base + subhubclient.HubAccountUsagePath, Headers: headers}, nil
 }
 
-// creditPeriod is what a /billing?format=credits answer says about the
-// current period.
+// ParseQuotaResponse implements pluginsdk.QuotaReader. 401 and 403, of the
+// hub or of xAI behind it, are AUTH_REJECTED, every other failure TRANSIENT:
+// the core records it and never touches the account for it.
+func (p *Plugin) ParseQuotaResponse(_ context.Context, in *pluginv1.ParseQuotaResponseRequest) (*pluginv1.QuotaResult, error) {
+	creds, _, _ := accountform.DecodeAccount(in.GetAccount())
+	st := in.GetStatus()
+	if st < 200 || st > 299 {
+		msg := subhubclient.DescribeFailure(HubIdentity, &pluginv1.ExecutionHTTPResponse{
+			Status: st, Body: in.GetBody(), TransportError: in.GetTransportError(),
+		}, nil, creds.Str(keyField))
+		return quotaError(int64(st), msg), nil
+	}
+	data := gjson.ParseBytes(subhubclient.UnwrapData(in.GetBody()))
+	cp, ok := readCreditPeriod(data)
+	if weekly := data.Get("weekly_status_code").Int(); !ok && weekly != 0 {
+		return quotaError(weekly, "xAI did not report the credits / xAI 未返回额度信息（HTTP "+strconv.FormatInt(weekly, 10)+"）"), nil
+	}
+	if !ok {
+		return quotaError(0, "the usage answer of Grok Hub is unreadable / 无法解析 Grok Hub 的额度响应"), nil
+	}
+	w := &pluginv1.QuotaWindow{Key: cp.key, Utilization: cp.percent, UtilizationUnknown: !cp.hasPercent}
+	if !cp.end.IsZero() {
+		w.ResetsAtUnix = cp.end.Unix()
+	}
+	res := &pluginv1.QuotaResult{Windows: append([]*pluginv1.QuotaWindow{w}, placeholderWindows(cp.key)...)}
+	if cp.hasPercent && cp.percent < 100 {
+		res.AutomaticState = &pluginv1.AccountAutomaticState{
+			Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: subhubclient.ReasonAccountQuota,
+		}
+	}
+	return res, nil
+}
+
+func quotaError(st int64, msg string) *pluginv1.QuotaResult {
+	t := pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT
+	if st == http.StatusUnauthorized || st == http.StatusForbidden {
+		t = pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED
+	}
+	return &pluginv1.QuotaResult{ErrorType: t, ErrorMessage: textutil.Clip(msg, 500)}
+}
+
+// placeholderWindows are the period keys other than key, as placeholders. The
+// core merges a query's windows into the snapshot by key and a placeholder
+// only replaces a key the snapshot already has (CONTRACTS §159.7): a period
+// type that changed leaves no stale value.
+func placeholderWindows(key string) []*pluginv1.QuotaWindow {
+	var out []*pluginv1.QuotaWindow
+	for _, k := range periodWindowNames {
+		if k != key {
+			out = append(out, &pluginv1.QuotaWindow{Key: k, UtilizationUnknown: true})
+		}
+	}
+	return out
+}
+
+// creditPeriod is the usage of the current period.
 type creditPeriod struct {
 	key        string
 	percent    float64
@@ -101,52 +112,51 @@ type creditPeriod struct {
 	end        time.Time
 }
 
-// readCreditPeriod reads config.creditUsagePercent and config.currentPeriod
-// of a credits answer; ok is false when the body has no config object.
-func readCreditPeriod(body []byte) (creditPeriod, bool) {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return creditPeriod{}, false
+// readCreditPeriod reads the period of a usage answer: from xAI's credits
+// object, else from what the hub read of it. ok is false when neither says
+// anything.
+func readCreditPeriod(usage gjson.Result) (creditPeriod, bool) {
+	credits := xaiConfig(usage.Get("config"))
+	percent, end := credits.Get("creditUsagePercent"), credits.Get("currentPeriod.end")
+	if !percent.Exists() {
+		percent = usage.Get("usage_percent")
 	}
-	cfg := gjson.GetBytes(body, "config")
-	if !cfg.IsObject() {
-		return creditPeriod{}, false
+	if !end.Exists() {
+		end = usage.Get("period_end")
 	}
-	out := creditPeriod{key: periodWindowKey(cfg.Get("currentPeriod.type").String())}
-	if v, ok := extractGrokMoney(cfg.Get("creditUsagePercent")); ok && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+	typ := cmp.Or(credits.Get("currentPeriod.type").String(), usage.Get("period_type").String(), usage.Get("quota_window_key").String())
+	out := creditPeriod{key: periodWindowKey(typ)}
+	if v, ok := extractGrokMoney(percent); ok && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
 		out.percent, out.hasPercent = v, true
 	}
-	out.end, _ = parseResetTime(cfg.Get("currentPeriod.end"))
-	return out, true
+	out.end, _ = parseResetTime(end)
+	return out, out.hasPercent || !out.end.IsZero() || typ != ""
 }
 
-// parseResetTime reads a time as xAI writes it: RFC 3339, a date
-// (2006-01-02, its midnight UTC), or Unix seconds (milliseconds above 1e11)
-// as a number or a numeric string.
+// xaiConfig is the config object of an xAI billing answer, given the object or
+// the answer around it.
+func xaiConfig(v gjson.Result) gjson.Result {
+	if inner := v.Get("config"); inner.IsObject() {
+		return inner
+	}
+	return v
+}
+
+// parseResetTime reads a time as xAI writes it: RFC 3339, a date (its
+// midnight UTC), or Unix seconds (milliseconds above 1e11) as a number or a
+// numeric string.
 func parseResetTime(v gjson.Result) (time.Time, bool) {
-	var secs float64
-	switch v.Type {
-	case gjson.Number:
-		secs = v.Float()
-	case gjson.String:
-		s := strings.TrimSpace(v.String())
-		if s == "" {
-			return time.Time{}, false
-		}
-		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-			return t.UTC(), true
-		}
-		if t, err := time.Parse(time.DateOnly, s); err == nil {
-			return t.UTC(), true
-		}
-		f, err := strconv.ParseFloat(s, 64)
-		if err != nil {
-			return time.Time{}, false
-		}
-		secs = f
-	default:
+	s := strings.TrimSpace(v.String())
+	if v.Type != gjson.Number && v.Type != gjson.String || s == "" {
 		return time.Time{}, false
 	}
-	if math.IsNaN(secs) || math.IsInf(secs, 0) || secs <= 0 {
+	for _, layout := range []string{time.RFC3339Nano, time.DateOnly} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), true
+		}
+	}
+	secs, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(secs) || secs <= 0 {
 		return time.Time{}, false
 	}
 	if secs > 1e11 {
@@ -156,120 +166,4 @@ func parseResetTime(v gjson.Result) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.Unix(int64(secs), 0).UTC(), true
-}
-
-// ParseQuotaResponse implements pluginsdk.QuotaReader. 401/403 are
-// AUTH_REJECTED, every other failure TRANSIENT: the core records it on the
-// snapshot and never touches the account for it. A readable answer gives one
-// window (creditUsagePercent, reset at currentPeriod.end), remembers the
-// period end for ClassifyError, and lifts the usage-limit hold when the usage
-// is under 100 %.
-func (p *Plugin) ParseQuotaResponse(ctx context.Context, in *pluginv1.ParseQuotaResponseRequest) (*pluginv1.QuotaResult, error) {
-	token := ""
-	if c, err := decodeAccountConfig(in.GetAccount()); err == nil {
-		token = c.AccessToken
-	}
-	st := in.GetStatus()
-	switch {
-	case st == 0:
-		return quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "cannot reach the billing endpoint / 无法连接额度接口: "+redact(in.GetTransportError(), token)), nil
-	case st == http.StatusUnauthorized || st == http.StatusForbidden:
-		return quotaError(pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, billingStatusMessage(st, in.GetBody(), token)), nil
-	case st < 200 || st > 299:
-		return quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, billingStatusMessage(st, in.GetBody(), token)), nil
-	}
-	cp, ok := readCreditPeriod(in.GetBody())
-	if !ok {
-		return quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "unreadable billing response / 无法解析额度响应: "+redact(string(in.GetBody()), token)), nil
-	}
-	now := p.currentTime()
-	w := &pluginv1.QuotaWindow{Key: cp.key, Utilization: cp.percent, UtilizationUnknown: !cp.hasPercent}
-	if !cp.end.IsZero() {
-		w.ResetsAtUnix = cp.end.Unix()
-		p.storePeriodEnd(ctx, in.GetAccount().GetId(), cp.end, now)
-	}
-	res := &pluginv1.QuotaResult{Windows: append([]*pluginv1.QuotaWindow{w}, placeholderWindows(cp.key)...)}
-	// The credits are back under the limit (a new period, or a top-up): the
-	// core lifts the hold ClassifyError set with usageLimitReason, and only
-	// that one, once it stored the window (CONTRACTS §159.5).
-	if cp.hasPercent && cp.percent < 100 {
-		res.AutomaticState = &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: usageLimitReason}
-	}
-	return res, nil
-}
-
-var _ pluginsdk.QuotaReader = (*Plugin)(nil)
-
-func quotaError(t pluginv1.QuotaResult_ErrorType, msg string) *pluginv1.QuotaResult {
-	return &pluginv1.QuotaResult{ErrorType: t, ErrorMessage: textutil.Clip(msg, 500)}
-}
-
-func billingStatusMessage(st int32, body []byte, token string) string {
-	return fmt.Sprintf("billing endpoint status %d / 额度接口返回状态 %d: %s", st, st, redact(string(body), token))
-}
-
-// redact clips s and hides the account's token in it.
-func redact(s, token string) string {
-	if token != "" {
-		s = strings.ReplaceAll(s, token, "[redacted]")
-	}
-	return textutil.Clip(strings.TrimSpace(s), 300)
-}
-
-// ---------------------------------------------------------------- period end
-
-func periodEndKey(id int64) string { return strconv.FormatInt(id, 10) }
-
-// storePeriodEnd remembers the account's period end until it passes (at most
-// maxUsageLimitHold). A past end, an unknown account or a KV failure stores
-// nothing; a failure is only logged.
-func (p *Plugin) storePeriodEnd(ctx context.Context, id int64, end, now time.Time) {
-	ttl := end.Sub(now)
-	if id <= 0 || p.host == nil || ttl < time.Second {
-		return
-	}
-	ttl = min(ttl, maxUsageLimitHold)
-	if err := p.host.KV().Set(ctx, kvPeriodEnd, periodEndKey(id), []byte(strconv.FormatInt(end.Unix(), 10)), ttl); err != nil {
-		p.log.Warn("grok: remember the billing period end", "account_id", id, "error", err.Error())
-	}
-}
-
-// storedPeriodEnd is the account's remembered period end when it is still
-// ahead of now.
-func (p *Plugin) storedPeriodEnd(ctx context.Context, id int64, now time.Time) (time.Time, bool) {
-	if id <= 0 || p.host == nil {
-		return time.Time{}, false
-	}
-	v, found, err := p.host.KV().Get(ctx, kvPeriodEnd, periodEndKey(id))
-	if err != nil {
-		p.log.Warn("grok: read the billing period end", "account_id", id, "error", err.Error())
-		return time.Time{}, false
-	}
-	if !found {
-		return time.Time{}, false
-	}
-	secs, err := strconv.ParseInt(strings.TrimSpace(string(v)), 10, 64)
-	if err != nil || secs <= 0 || secs > maxResetUnix {
-		return time.Time{}, false
-	}
-	t := time.Unix(secs, 0).UTC()
-	return t, t.After(now)
-}
-
-// ---------------------------------------------------------------- stale windows
-
-// placeholderWindows are the period keys other than key, as placeholders
-// (utilization_unknown and nothing else). The core merges a query's windows
-// into the snapshot by key and a placeholder only replaces a key the snapshot
-// already has (CONTRACTS §159.7): a period type that changed (weekly ->
-// monthly) leaves no stale value, a 100 % included, and a key the account
-// never had is not added.
-func placeholderWindows(key string) []*pluginv1.QuotaWindow {
-	var out []*pluginv1.QuotaWindow
-	for _, k := range periodWindowNames {
-		if k != key {
-			out = append(out, &pluginv1.QuotaWindow{Key: k, UtilizationUnknown: true})
-		}
-	}
-	return out
 }
