@@ -4,9 +4,11 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use aws_lc_rs::digest::{Context as DigestContext, SHA256};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use ring::digest::{Context as DigestContext, SHA256};
+use rustls::crypto::CryptoProvider;
+use rustls::SignatureScheme;
 use rustls_pki_types::CertificateDer;
 use url::Url;
 
@@ -16,6 +18,21 @@ const SYSTEM_DEFAULT_CERT_DIRS: &[&str] = &[
     "/etc/ssl/certs",
     "/etc/pki/tls/certs",
     "/usr/share/ca-certificates",
+];
+
+/// Signature algorithms that the official 1.0.45 build offers, in wire order. Newer
+/// `rustls` releases also offer ML-DSA, which would change the ClientHello.
+const OFFICIAL_SIGNATURE_SCHEMES: [SignatureScheme; 10] = [
+    SignatureScheme::ECDSA_NISTP384_SHA384,
+    SignatureScheme::ECDSA_NISTP256_SHA256,
+    SignatureScheme::ECDSA_NISTP521_SHA512,
+    SignatureScheme::ED25519,
+    SignatureScheme::RSA_PSS_SHA512,
+    SignatureScheme::RSA_PSS_SHA384,
+    SignatureScheme::RSA_PSS_SHA256,
+    SignatureScheme::RSA_PKCS1_SHA512,
+    SignatureScheme::RSA_PKCS1_SHA384,
+    SignatureScheme::RSA_PKCS1_SHA256,
 ];
 
 static PROVIDER_INIT: OnceLock<()> = OnceLock::new();
@@ -53,8 +70,8 @@ impl CaBundleBuilder {
         const BEGIN_TAG: &str = "-----BEGIN CERTIFICATE-----";
         const END_TAG: &str = "-----END CERTIFICATE-----";
 
-        let text = String::from_utf8_lossy(raw);
-        let mut rest = text.as_ref();
+        let text = normalize_trusted_certificate_labels(raw);
+        let mut rest = text.as_str();
 
         while let Some(start) = rest.find(BEGIN_TAG) {
             let after_begin = &rest[start + BEGIN_TAG.len()..];
@@ -85,19 +102,20 @@ impl CaBundleBuilder {
                     continue;
                 }
             };
+            let der = first_der_item(&der).unwrap_or(&der);
 
             let mut verifier_store = rustls::RootCertStore::empty();
-            if let Err(err) = verifier_store.add(CertificateDer::from(der.as_slice())) {
+            if let Err(err) = verifier_store.add(CertificateDer::from(der)) {
                 eprintln!(
                     "sub2api-grok-cli: warning: skipping invalid X.509 certificate in {source}: {err}"
                 );
                 continue;
             }
 
-            match reqwest::Certificate::from_der(&der) {
+            match reqwest::Certificate::from_der(der) {
                 Ok(cert) => {
                     self.hasher.update(&(der.len() as u32).to_le_bytes());
-                    self.hasher.update(&der);
+                    self.hasher.update(der);
                     self.certs.push(cert);
                 }
                 Err(err) => {
@@ -181,9 +199,58 @@ impl CaBundleBuilder {
     }
 }
 
+/// Relabels OpenSSL `TRUSTED CERTIFICATE` blocks as plain certificates.
+fn normalize_trusted_certificate_labels(raw: &[u8]) -> String {
+    String::from_utf8_lossy(raw)
+        .replace(
+            "-----BEGIN TRUSTED CERTIFICATE-----",
+            "-----BEGIN CERTIFICATE-----",
+        )
+        .replace(
+            "-----END TRUSTED CERTIFICATE-----",
+            "-----END CERTIFICATE-----",
+        )
+}
+
+/// Returns the first DER SEQUENCE of `der`, dropping the trust settings that OpenSSL
+/// appends to a trusted certificate. `None` if the header is malformed.
+fn first_der_item(der: &[u8]) -> Option<&[u8]> {
+    if der.first() != Some(&0x30) {
+        return None;
+    }
+    let (len, header) = match *der.get(1)? {
+        n @ 0x00..=0x7f => (usize::from(n), 2),
+        n @ 0x81..=0x84 => {
+            let octets = usize::from(n - 0x80);
+            let len = der
+                .get(2..2 + octets)?
+                .iter()
+                .fold(0usize, |len, b| (len << 8) | usize::from(*b));
+            (len, 2 + octets)
+        }
+        _ => return None,
+    };
+    der.get(..header.checked_add(len)?)
+}
+
+/// The `aws-lc-rs` provider reduced to `OFFICIAL_SIGNATURE_SCHEMES`.
+fn official_crypto_provider() -> CryptoProvider {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    let algorithms = &mut provider.signature_verification_algorithms;
+    let mapping: Vec<_> = OFFICIAL_SIGNATURE_SCHEMES
+        .iter()
+        .filter_map(|scheme| algorithms.mapping.iter().find(|(s, _)| s == scheme))
+        .copied()
+        .collect();
+    // The provider needs a static slice; this runs once per process.
+    algorithms.mapping = Box::leak(mapping.into_boxed_slice());
+    provider
+}
+
+/// Installs the process-wide TLS provider. Must run before any `reqwest` client is built.
 pub fn ensure_rustls_crypto_provider() {
     PROVIDER_INIT.get_or_init(|| {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = official_crypto_provider().install_default();
     });
 }
 
@@ -285,6 +352,28 @@ pub fn cached_extra_ca() -> &'static ExtraCaBundle {
     })
 }
 
+/// Reports whether `ip` is a cloud instance metadata address, also when it is written as
+/// an IPv4-mapped or IPv4-compatible IPv6 address. These are blocked even when private
+/// addresses are allowed (parity with `codex-cli`).
+pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+    const METADATA_V4: [Ipv4Addr; 2] = [
+        Ipv4Addr::new(169, 254, 169, 254),
+        Ipv4Addr::new(100, 100, 100, 200),
+    ];
+    match ip {
+        IpAddr::V4(v4) => METADATA_V4.contains(&v4),
+        IpAddr::V6(v6) => {
+            v6.to_ipv4().is_some_and(|v4| METADATA_V4.contains(&v4))
+                || v6.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+        }
+    }
+}
+
+/// Reports whether connecting to `ip` is refused under the given policy.
+pub fn is_forbidden_ip(ip: IpAddr, allow_private: bool) -> bool {
+    is_cloud_metadata_ip(ip) || (!allow_private && !is_public_ip(ip))
+}
+
 /// Checks whether an IP address is publicly routable (1:1 parity with Go `netguard`).
 pub fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
@@ -382,10 +471,11 @@ pub fn validate_url_policy(
     if !allow_private && is_blocked_hostname(clean_host) {
         return Err("private or non-public upstream address is not allowed".to_string());
     }
-    if let Ok(ip) = clean_host.parse::<IpAddr>() {
-        if !allow_private && !is_public_ip(ip) {
-            return Err("private or non-public upstream address is not allowed".to_string());
-        }
+    if clean_host
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| is_forbidden_ip(ip, allow_private))
+    {
+        return Err("private or non-public upstream address is not allowed".to_string());
     }
     Ok(())
 }
@@ -411,13 +501,12 @@ mod tests {
     }
 
     fn make_test_ca_pem(cn: &str) -> String {
-        use ring::rand::SystemRandom;
-        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+        use aws_lc_rs::rand::SystemRandom;
+        use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
 
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
-        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
-            .unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref()).unwrap();
 
         let sig_alg = asn1_wrap(
             0x30,
@@ -573,5 +662,67 @@ mod tests {
         let _ = fs::remove_file(&tmp);
         assert!(over.certs.is_empty());
         assert_eq!(over.hash, 0);
+    }
+
+    #[test]
+    fn loads_openssl_trusted_certificates_and_drops_the_trust_settings() {
+        let plain = make_test_ca_pem("grok-trusted");
+        let b64: String = plain.lines().filter(|l| !l.starts_with("-----")).collect();
+        let mut der = BASE64_STANDARD.decode(b64).unwrap();
+        // X509_CERT_AUX { trust { serverAuth } }
+        der.extend_from_slice(&asn1_wrap(
+            0x30,
+            &asn1_wrap(
+                0x30,
+                &[0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01],
+            ),
+        ));
+        let trusted = format!(
+            "-----BEGIN TRUSTED CERTIFICATE-----\n{}\n-----END TRUSTED CERTIFICATE-----\n",
+            BASE64_STANDARD.encode(&der)
+        );
+        let want = parse_extra_ca_pem_bytes(plain.as_bytes(), "plain.pem");
+        let got = parse_extra_ca_pem_bytes(trusted.as_bytes(), "trusted.pem");
+        assert_eq!(got.certs.len(), 1);
+        assert_eq!(got.hash, want.hash);
+        let both = parse_extra_ca_pem_bytes((trusted + &plain).as_bytes(), "both.pem");
+        assert_eq!(both.certs.len(), 2);
+    }
+
+    #[test]
+    fn der_item_rejects_malformed_headers() {
+        assert_eq!(
+            first_der_item(&[0x30, 0x01, 0xaa, 0xbb]),
+            Some(&[0x30, 0x01, 0xaa][..])
+        );
+        for bad in [
+            &[][..],
+            &[0x30],
+            &[0x02, 0x01, 0x01],
+            &[0x30, 0x02, 0x01],
+            &[0x30, 0x80, 0x00],
+            &[0x30, 0x82, 0x01],
+            &[0x30, 0x84, 0xff, 0xff, 0xff, 0xff],
+        ] {
+            assert_eq!(first_der_item(bad), None, "{bad:02x?}");
+        }
+    }
+
+    #[test]
+    fn cloud_metadata_is_blocked_even_when_private_addresses_are_allowed() {
+        for ip in [
+            "169.254.169.254",
+            "100.100.100.200",
+            "::ffff:169.254.169.254",
+            "::169.254.169.254",
+            "fd00:ec2::254",
+        ] {
+            assert!(is_forbidden_ip(ip.parse().unwrap(), true), "{ip}");
+            assert!(is_forbidden_ip(ip.parse().unwrap(), false), "{ip}");
+        }
+        for ip in ["127.0.0.1", "::1", "10.0.0.1", "192.168.1.5", "fd00::1"] {
+            assert!(!is_forbidden_ip(ip.parse().unwrap(), true), "{ip}");
+            assert!(is_forbidden_ip(ip.parse().unwrap(), false), "{ip}");
+        }
     }
 }

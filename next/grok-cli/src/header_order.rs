@@ -1,11 +1,12 @@
-//! Outbound header hygiene: which headers never reach the upstream, and the fixed
-//! order in which the remaining ones are written.
+//! Outbound header hygiene: which headers never reach the upstream, and the order in
+//! which the remaining ones are written. A bridge caller knows the official order of each
+//! endpoint, so its order is kept; requests of the standalone CLI are sorted here.
 
 use http::{header, HeaderMap, HeaderName, HeaderValue};
 
 /// Added to every request that does not choose its own `accept-encoding`, except
 /// browser requests. Callers without native decoding use `response_body`.
-pub(crate) const DEFAULT_ACCEPT_ENCODING: &str = "zstd, gzip";
+pub(crate) const DEFAULT_ACCEPT_ENCODING: &str = "gzip, br, deflate";
 
 const INTERNAL_PREFIX: &str = "x-sub2api-";
 
@@ -37,30 +38,40 @@ const FOREIGN_CLIENT_HEADERS: &[&str] = &[
     "x-amzn-trace-id",
 ];
 
+/// Headers that belong to the HTTP connection of the caller, not to the request.
+const TRANSPORT_HEADERS: &[&str] = &["host", "content-length", "transfer-encoding", "connection"];
+
 /// Marks where headers missing from an order table go.
 const OTHERS: &str = "";
 
-/// CLI, API and auth requests of `xai-org/grok-build` 1.0.45.
+/// Order in which the `SamplingClient` of `xai-org/grok-build` 1.0.45 writes its headers.
 const CLI_HEADER_ORDER: &[&str] = &[
-    "authorization",
-    "user-agent",
-    "accept",
-    "content-encoding",
     "content-type",
-    "x-authenticateresponse",
+    "user-agent",
     "x-xai-token-auth",
-    "x-grok-client-version",
-    "x-grok-client-identifier",
+    "x-authenticateresponse",
     "x-grok-client-mode",
-    "x-grok-client-surface",
+    "x-grok-client-version",
+    "x-grok-deployment-id",
     "x-grok-user-id",
-    "x-userid",
+    "x-grok-conv-group-id",
+    "x-grok-client-identifier",
+    "authorization",
+    "x-api-key",
     "x-grok-conv-id",
-    "x-grok-session-id",
-    "x-grok-agent-id",
     "x-grok-req-id",
     "x-grok-model-override",
+    "x-grok-session-id",
+    "x-grok-agent-id",
+    "x-grok-turn-idx",
+    "x-grok-transient-retry",
+    "x-compactions-remaining",
+    "x-compaction-at",
+    "accept",
+    "x-grok-doom-loop-check",
+    "x-grok-exact-repetition-check",
     OTHERS,
+    "content-encoding",
     "accept-encoding",
     "cookie",
 ];
@@ -99,27 +110,61 @@ fn is_browser_request(headers: &HeaderMap) -> bool {
 }
 
 /// Drops what must not leave this process, fills in the defaults the HTTP client would
-/// otherwise append, and returns the headers in their fixed wire order.
+/// otherwise append, and returns the headers in their wire order.
 pub(crate) fn finalize_outbound_headers(headers: HeaderMap, from_bridge: bool) -> HeaderMap {
-    let mut kept = HeaderMap::with_capacity(headers.len() + 2);
-    for (name, value) in &headers {
+    if from_bridge {
+        finalize_bridge_headers(&headers)
+    } else {
+        finalize_standalone_headers(&headers)
+    }
+}
+
+/// Keeps the order of the caller, except that `content-encoding` and `accept-encoding`
+/// come last, where the official client's HTTP layer puts them.
+fn finalize_bridge_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut out = HeaderMap::with_capacity(headers.len() + 2);
+    for (name, value) in headers {
         let n = name.as_str();
-        if is_internal_header(n) || (from_bridge && is_foreign_client_header(n)) {
+        if is_internal_header(n) || is_foreign_client_header(n) || TRANSPORT_HEADERS.contains(&n) {
             continue;
         }
-        kept.append(name.clone(), value.clone());
+        if name != header::CONTENT_ENCODING && name != header::ACCEPT_ENCODING {
+            // Replaces an earlier value in place.
+            out.insert(name.clone(), value.clone());
+        }
+    }
+    let browser = is_browser_request(&out);
+    out.entry(header::ACCEPT)
+        .or_insert(HeaderValue::from_static("*/*"));
+    if let Some(value) = headers.get(header::CONTENT_ENCODING) {
+        out.insert(header::CONTENT_ENCODING, value.clone());
+    }
+    let default_encoding = (!browser).then(|| HeaderValue::from_static(DEFAULT_ACCEPT_ENCODING));
+    if let Some(value) = headers
+        .get(header::ACCEPT_ENCODING)
+        .cloned()
+        .or(default_encoding)
+    {
+        out.insert(header::ACCEPT_ENCODING, value);
+    }
+    out
+}
+
+fn finalize_standalone_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut kept = HeaderMap::with_capacity(headers.len() + 2);
+    for (name, value) in headers {
+        if !is_internal_header(name.as_str()) {
+            kept.append(name.clone(), value.clone());
+        }
     }
     let browser = is_browser_request(&kept);
-    if !browser && !kept.contains_key(header::ACCEPT_ENCODING) {
-        kept.insert(
-            header::ACCEPT_ENCODING,
-            HeaderValue::from_static(DEFAULT_ACCEPT_ENCODING),
-        );
+    if !browser {
+        kept.entry(header::ACCEPT_ENCODING)
+            .or_insert(HeaderValue::from_static(DEFAULT_ACCEPT_ENCODING));
     }
-    if !kept.contains_key(header::ACCEPT) {
-        // reqwest's own default; set here so that it takes its place in the order.
-        kept.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
-    }
+    // reqwest's own default; set here so that it takes its place in the order.
+    kept.entry(header::ACCEPT)
+        .or_insert(HeaderValue::from_static("*/*"));
     let order = if browser {
         BROWSER_HEADER_ORDER
     } else {
@@ -147,17 +192,22 @@ fn order_headers(headers: &HeaderMap, order: &[&str]) -> HeaderMap {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use bytes::Bytes;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::cookies::GrokCookieStore;
     use crate::http_client::{GrokHttpPool, HttpRequestSpec};
 
     /// Sends one request through the pool and returns the header lines as written on the wire.
     async fn wire_header_lines(headers: Vec<(String, String)>, from_bridge: bool) -> Vec<String> {
+        wire_header_lines_with_body(headers, from_bridge, Bytes::from_static(b"{}")).await
+    }
+
+    async fn wire_header_lines_with_body(
+        headers: Vec<(String, String)>,
+        from_bridge: bool,
+        body: Bytes,
+    ) -> Vec<String> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -169,10 +219,23 @@ mod tests {
                 assert!(n > 0, "connection closed before the end of the headers");
                 buf.extend_from_slice(&tmp[..n]);
             }
+            let head_len = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = String::from_utf8(buf[..head_len].to_vec()).unwrap();
+            let length: usize = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            while buf.len() < head_len + 4 + length {
+                let n = sock.read(&mut tmp).await.unwrap();
+                assert!(n > 0, "connection closed before the end of the body");
+                buf.extend_from_slice(&tmp[..n]);
+            }
             sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
                 .await
                 .unwrap();
-            String::from_utf8(buf).unwrap()
+            head
         });
         let spec = HttpRequestSpec {
             method: "POST".into(),
@@ -181,12 +244,10 @@ mod tests {
             allow_private: true,
             force_http1: true,
             from_bridge,
+            compress_zstd: true,
             ..Default::default()
         };
-        GrokHttpPool::new(Arc::new(GrokCookieStore::new()))
-            .execute(&spec, Bytes::from_static(b"{}"))
-            .await
-            .unwrap();
+        GrokHttpPool::new().execute(&spec, body).await.unwrap();
         let head = server.await.unwrap();
         head.split("\r\n")
             .skip(1)
@@ -202,72 +263,90 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    async fn cli_wire_order_does_not_depend_on_input_order() {
-        let input = pairs(&[
-            ("cookie", "a=b"),
-            ("x-custom-one", "1"),
-            ("x-grok-model-override", "grok-4.6"),
-            ("x-grok-req-id", "req"),
-            ("x-grok-agent-id", "agent"),
-            ("x-grok-session-id", "sess"),
-            ("x-grok-conv-id", "conv"),
-            ("x-userid", "u"),
-            ("x-grok-user-id", "u"),
-            ("x-grok-client-surface", "cli"),
-            ("x-grok-client-mode", "interactive"),
-            ("x-grok-client-identifier", "grok-shell"),
-            ("x-grok-client-version", "1.0.45"),
-            ("X-XAI-Token-Auth", "xai-grok-cli"),
-            ("x-authenticateresponse", "authenticate-response"),
-            ("Content-Type", "application/json"),
-            ("accept", "text/event-stream"),
-            ("User-Agent", "grok-shell/1.0.45 (linux; x86_64)"),
-            ("Authorization", "Bearer t"),
-        ]);
-        let want = [
-            "authorization: Bearer t",
-            "user-agent: grok-shell/1.0.45 (linux; x86_64)",
-            "accept: text/event-stream",
-            "content-type: application/json",
-            "x-authenticateresponse: authenticate-response",
-            "x-xai-token-auth: xai-grok-cli",
-            "x-grok-client-version: 1.0.45",
-            "x-grok-client-identifier: grok-shell",
-            "x-grok-client-mode: interactive",
-            "x-grok-client-surface: cli",
-            "x-grok-user-id: u",
-            "x-userid: u",
-            "x-grok-conv-id: conv",
-            "x-grok-session-id: sess",
-            "x-grok-agent-id: agent",
-            "x-grok-req-id: req",
-            "x-grok-model-override: grok-4.6",
-            "x-custom-one: 1",
-            "accept-encoding: zstd, gzip",
-            "cookie: a=b",
-        ];
-        for shift in 0..input.len() {
-            let mut rotated = input.clone();
-            rotated.rotate_left(shift);
-            if shift % 2 == 1 {
-                rotated.reverse();
-            }
-            assert_eq!(
-                wire_header_lines(rotated, true).await,
-                want,
-                "shift {shift}"
-            );
-        }
+    fn names(lines: Vec<String>) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.split(':').next().unwrap().to_string())
+            .collect()
+    }
+
+    /// Headers of a non-streaming `/v1/responses` call as `grok-hub` passes them.
+    const HUB_RESPONSES_HEADERS: [&str; 16] = [
+        "content-type",
+        "user-agent",
+        "x-xai-token-auth",
+        "x-authenticateresponse",
+        "x-grok-client-mode",
+        "x-grok-client-version",
+        "x-grok-user-id",
+        "x-grok-client-identifier",
+        "authorization",
+        "x-grok-conv-id",
+        "x-grok-req-id",
+        "x-grok-model-override",
+        "x-grok-session-id",
+        "x-grok-agent-id",
+        "x-grok-turn-idx",
+        "accept",
+    ];
+
+    fn hub_responses_headers() -> Vec<(String, String)> {
+        HUB_RESPONSES_HEADERS
+            .iter()
+            .map(|n| {
+                let value = if *n == "content-type" {
+                    "application/json"
+                } else {
+                    "v"
+                };
+                (n.to_string(), value.to_string())
+            })
+            .collect()
     }
 
     #[tokio::test]
-    async fn unknown_headers_keep_their_relative_order() {
+    async fn bridge_requests_keep_the_order_of_the_hub_and_end_with_the_encodings() {
+        let small = names(wire_header_lines(hub_responses_headers(), true).await);
+        assert_eq!(small[..16], HUB_RESPONSES_HEADERS);
+        assert_eq!(small[16..], ["accept-encoding"]);
+
+        // Internal headers in front or in between must not disturb the order.
+        let mut input = hub_responses_headers();
+        input.insert(0, ("x-sub2api-grok-pool-size".into(), "0".into()));
+        input.insert(5, ("x-sub2api-grok-caller-cookies".into(), "1".into()));
+        input.push(("x-grok-doom-loop-check".into(), "1024".into()));
+        input.push(("x-grok-exact-repetition-check".into(), "64".into()));
+        let large = Bytes::from(vec![b' '; 64 * 1024]);
+        let compressed = names(wire_header_lines_with_body(input, true, large.clone()).await);
+        assert_eq!(compressed[..16], HUB_RESPONSES_HEADERS);
+        assert_eq!(
+            compressed[16..],
+            [
+                "x-grok-doom-loop-check",
+                "x-grok-exact-repetition-check",
+                "content-encoding",
+                "accept-encoding"
+            ]
+        );
+
+        let exact = names(wire_header_lines_with_body(hub_responses_headers(), true, large).await);
+        assert_eq!(exact[..16], HUB_RESPONSES_HEADERS);
+        assert_eq!(exact[8], "authorization");
+        assert_eq!(exact[16..], ["content-encoding", "accept-encoding"]);
+    }
+
+    #[tokio::test]
+    async fn bridge_requests_are_deduplicated_and_completed() {
         let lines = wire_header_lines(
             pairs(&[
+                ("Accept-Encoding", "identity"),
                 ("x-zeta", "1"),
                 ("cookie", "a=b"),
-                ("x-alpha", "2"),
+                ("content-length", "999"),
+                ("Connection", "close"),
+                ("host", "elsewhere.example"),
+                ("X-Alpha", "2"),
+                ("X-Zeta", "3"),
                 ("authorization", "Bearer t"),
             ]),
             true,
@@ -276,35 +355,72 @@ mod tests {
         assert_eq!(
             lines,
             [
+                "x-zeta: 3",
+                "cookie: a=b",
+                "x-alpha: 2",
                 "authorization: Bearer t",
                 "accept: */*",
-                "x-zeta: 1",
-                "x-alpha: 2",
-                "accept-encoding: zstd, gzip",
-                "cookie: a=b",
+                "accept-encoding: identity",
             ]
         );
     }
 
     #[tokio::test]
-    async fn browser_requests_use_the_browser_order_and_no_default_encoding() {
-        let lines = wire_header_lines(
-            pairs(&[
-                ("cookie", "sso=x"),
-                ("content-type", "application/x-www-form-urlencoded"),
-                ("user-agent", "Mozilla/5.0 (Macintosh)"),
-            ]),
-            true,
-        )
-        .await;
+    async fn standalone_wire_order_does_not_depend_on_input_order() {
+        let want: Vec<&str> = CLI_HEADER_ORDER
+            .iter()
+            .map(|n| if *n == OTHERS { "x-custom-one" } else { n })
+            .collect();
+        let input: Vec<(String, String)> = want
+            .iter()
+            .filter(|n| **n != "accept-encoding")
+            .map(|n| (n.to_string(), "v".to_string()))
+            .collect();
+        for shift in 0..input.len() {
+            let mut rotated = input.clone();
+            rotated.rotate_left(shift);
+            if shift % 2 == 1 {
+                rotated.reverse();
+            }
+            let sent = names(wire_header_lines(rotated, false).await);
+            assert_eq!(sent, want, "shift {shift}");
+        }
+
+        // Unknown headers keep their relative order.
+        let two = pairs(&[("x-zeta", "1"), ("x-alpha", "2"), ("content-type", "v")]);
+        let sent = names(wire_header_lines(two, false).await);
         assert_eq!(
-            lines,
+            sent,
             [
-                "user-agent: Mozilla/5.0 (Macintosh)",
-                "accept: */*",
-                "content-type: application/x-www-form-urlencoded",
-                "cookie: sso=x",
+                "content-type",
+                "accept",
+                "x-zeta",
+                "x-alpha",
+                "accept-encoding"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn browser_requests_get_no_default_encoding() {
+        let input = pairs(&[
+            ("user-agent", "Mozilla/5.0 (Macintosh)"),
+            ("content-type", "application/x-www-form-urlencoded"),
+            ("cookie", "sso=x"),
+        ]);
+        let [ua, form, cookie] = [
+            "user-agent: Mozilla/5.0 (Macintosh)",
+            "content-type: application/x-www-form-urlencoded",
+            "cookie: sso=x",
+        ];
+        let accept = "accept: */*";
+        assert_eq!(
+            wire_header_lines(input.clone(), true).await,
+            [ua, form, cookie, accept]
+        );
+        assert_eq!(
+            wire_header_lines(input, false).await,
+            [ua, accept, form, cookie]
         );
     }
 
@@ -332,18 +448,12 @@ mod tests {
 
         let own = [
             "authorization",
-            "accept",
-            "x-authenticateresponse",
-            "x-xai-token-auth",
             "x-grok-user-id",
             "x-userid",
+            "x-xai-token-auth",
+            "x-authenticateresponse",
+            "accept",
         ];
-        let names = |lines: Vec<String>| -> Vec<String> {
-            lines
-                .iter()
-                .map(|l| l.split(':').next().unwrap().to_string())
-                .collect()
-        };
         let bridged = names(wire_header_lines(headers.clone(), true).await);
         assert_eq!(bridged[..own.len()], own);
         assert_eq!(bridged[own.len()..], ["accept-encoding"]);

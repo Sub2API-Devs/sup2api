@@ -14,7 +14,6 @@ use subhub_bridge_core::{
     ServeOptions, HEADER_BRIDGE_RESP,
 };
 
-use crate::cookies::GrokCookieStore;
 use crate::http_client::{response_headers_vec, GrokHttpPool, HttpRequestSpec, HttpResponseMeta};
 
 pub const BRIDGE_TOKEN_ENV: &str = "SUB2API_GROK_BRIDGE_TOKEN";
@@ -34,7 +33,7 @@ pub async fn run_serve(target: ServeListenTarget) -> Result<(), String> {
     target.ensure_supported()?;
     let state = Arc::new(BridgeState {
         token: read_bridge_token_from_env(BRIDGE_TOKEN_ENV)?,
-        pool: GrokHttpPool::new(Arc::new(GrokCookieStore::new())),
+        pool: GrokHttpPool::new(),
     });
     serve_with_handler(target, SERVE_OPTIONS, move || {
         move |req| handle_request(state.clone(), req)
@@ -111,6 +110,8 @@ mod tests {
     use hyper_util::rt::{TokioExecutor, TokioIo};
     use hyper_util::server::conn::auto::Builder as ServerBuilder;
     use std::convert::Infallible;
+    #[cfg(not(unix))]
+    use std::path::PathBuf;
     use subhub_bridge_core::{
         bind_loopback_tcp, full_body, serve_listener, HEADER_BRIDGE_ERROR, HEADER_BRIDGE_META,
         HEADER_BRIDGE_TOKEN,
@@ -122,7 +123,7 @@ mod tests {
     async fn spawn_test_bridge() -> std::net::SocketAddr {
         let state = Arc::new(BridgeState {
             token: TEST_TOKEN.to_string(),
-            pool: GrokHttpPool::new(Arc::new(GrokCookieStore::new())),
+            pool: GrokHttpPool::new(),
         });
         let (listener, addr) = bind_loopback_tcp("127.0.0.1:0").await.unwrap();
         tokio::spawn(async move {
@@ -218,6 +219,7 @@ mod tests {
 
         let bridge_addr = spawn_test_bridge().await;
 
+        crate::tls::ensure_rustls_crypto_provider();
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         for conv in [
             "logical-conv-A",
@@ -262,25 +264,18 @@ mod tests {
         let captured = seen.lock().unwrap().clone();
         assert_eq!(captured.len(), 4);
         let mut distinct_convs = HashSet::new();
-        let mut distinct_sessions = HashSet::new();
         for (i, item) in captured.iter().enumerate() {
             assert!(item.leaked_size.is_none(), "call {i} leaked pool-size");
             assert!(item.leaked_ttl.is_none(), "call {i} leaked pool-ttl");
             assert_eq!(item.agent_id, "550e8400-e29b-41d4-a716-446655440000");
             assert_ne!(item.conv_id, "logical-conv-A");
-            assert_ne!(item.session_id, "go-static-session");
+            assert_eq!(item.session_id, item.conv_id);
             distinct_convs.insert(item.conv_id.clone());
-            distinct_sessions.insert(item.session_id.clone());
         }
         assert_eq!(
             distinct_convs.len(),
             2,
             "3 convs must converge into 2 slots"
-        );
-        assert_eq!(
-            distinct_sessions.len(),
-            1,
-            "account shares 1 CLI session UUID"
         );
         assert_eq!(captured[3].conv_id, captured[0].conv_id);
     }

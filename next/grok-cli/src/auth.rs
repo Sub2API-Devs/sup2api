@@ -4,9 +4,10 @@ use std::fs;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use aws_lc_rs::digest::{digest, SHA256};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use bytes::Bytes;
@@ -16,20 +17,22 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ServerBuilder;
-use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Mutex};
 use url::Url;
 
-use crate::cookies::hex_encode;
+use crate::account_scope::hex_encode;
 use crate::env_info::{
     resolve_client_identifier, resolve_client_version, resolve_user_agent, DEFAULT_OAUTH_REFERRER,
 };
 use crate::http_client::{GrokHttpPool, HttpRequestSpec};
 use crate::response_body::read_decoded;
-use crate::wire::{DEFAULT_API_BASE_URL, DEFAULT_CLI_BASE_URL};
+use crate::wire::{
+    derive_agent_id_v5, new_agent_id_v5, parse_standard_uuid, DEFAULT_API_BASE_URL,
+    DEFAULT_CLI_BASE_URL,
+};
 
 pub const DEFAULT_ISSUER: &str = "https://auth.x.ai";
 pub const ACCOUNTS_BASE_URL: &str = "https://accounts.x.ai";
@@ -38,6 +41,8 @@ pub const GROK_DEFAULT_SCOPE: &str = "openid profile email offline_access grok-c
 pub const GROK_TEAM_SCOPE: &str = "profile offline_access grok-cli:access api:access team:read conversations:read conversations:write workspaces:read workspaces:write";
 pub const DEFAULT_CALLBACK_PORT: u16 = 56121;
 pub const AUTH_FILE_ENV: &str = "SUB2API_GROK_AUTH_FILE";
+/// Overrides the agent ID, as in the official client.
+pub const AGENT_ID_ENV: &str = "GROK_AGENT_ID";
 pub const API_KEY_SCOPE_KEY: &str = "xai::api_key";
 
 const PROACTIVE_REFRESH_WINDOW_SECS: i64 = 300;
@@ -150,7 +155,7 @@ impl StoredAccount {
         }
     }
 
-    pub fn cookie_scope(&self) -> String {
+    pub fn account_scope(&self) -> String {
         if !self.user_id.trim().is_empty() {
             return format!("user:{}", self.user_id.trim());
         }
@@ -531,6 +536,42 @@ fn encode_account_for_path(path: &Path, acc: &StoredAccount) -> Result<Vec<u8>, 
 }
 
 pub fn save_account_to_file(path: &Path, acc: &StoredAccount) -> Result<(), String> {
+    write_private_file(path, &encode_account_for_path(path, acc)?)
+}
+
+/// The agent ID file of an auth file: `agent_id` next to `auth.json`, as in the official
+/// `~/.grok`, and `<profile>.agent_id` next to any other name.
+fn agent_id_path(auth_file: &Path) -> PathBuf {
+    if auth_file.file_name().is_some_and(|n| n == "auth.json") {
+        auth_file.with_file_name("agent_id")
+    } else {
+        auth_file.with_extension("agent_id")
+    }
+}
+
+/// Returns the agent ID saved for `auth_file`, or creates and saves one. Without a file to
+/// keep it in, the ID is derived from the account so that it is the same in every run.
+fn resolve_or_create_agent_id(auth_file: Option<&Path>, account_scope: &str) -> String {
+    let derived = || derive_agent_id_v5(format!("sub2api-grok-agent:{account_scope}").as_bytes());
+    let Some(path) = auth_file.map(agent_id_path) else {
+        return derived();
+    };
+    let saved = fs::read_to_string(&path).ok();
+    if let Some(id) = saved.as_deref().and_then(parse_standard_uuid) {
+        return id;
+    }
+    let id = new_agent_id_v5();
+    match write_private_file(&path, id.as_bytes()) {
+        Ok(()) => id,
+        Err(err) => {
+            eprintln!("sub2api-grok-cli: warning: cannot save the agent ID: {err}");
+            derived()
+        }
+    }
+}
+
+/// Atomically writes a file that only its owner can read.
+fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -546,13 +587,10 @@ pub fn save_account_to_file(path: &Path, acc: &StoredAccount) -> Result<(), Stri
 
     let tmp_name = format!(
         ".{}.tmp.{}",
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("auth.json"),
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
         std::process::id()
     );
     let tmp = parent.join(tmp_name);
-    let data = encode_account_for_path(path, acc)?;
     {
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create(true).truncate(true);
@@ -563,26 +601,27 @@ pub fn save_account_to_file(path: &Path, acc: &StoredAccount) -> Result<(), Stri
         }
         let mut f = opts
             .open(&tmp)
-            .map_err(|e| format!("create temp auth file: {e}"))?;
+            .map_err(|e| format!("create temp file for {}: {e}", path.display()))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
         }
-        f.write_all(&data)
-            .map_err(|e| format!("write temp auth file: {e}"))?;
+        f.write_all(data)
+            .map_err(|e| format!("write temp file for {}: {e}", path.display()))?;
         f.sync_all()
-            .map_err(|e| format!("sync temp auth file: {e}"))?;
+            .map_err(|e| format!("sync temp file for {}: {e}", path.display()))?;
     }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("rename auth file: {e}")
+        format!("replace {}: {e}", path.display())
     })
 }
 
 pub struct AuthSession {
     account: Mutex<StoredAccount>,
     file_path: Option<PathBuf>,
+    agent_id: OnceLock<String>,
     pool: Arc<GrokHttpPool>,
     issuer_override: Option<String>,
     proxy_override: Option<String>,
@@ -608,6 +647,7 @@ impl AuthSession {
         Self {
             account: Mutex::new(account),
             file_path,
+            agent_id: OnceLock::new(),
             pool,
             issuer_override,
             proxy_override,
@@ -616,6 +656,19 @@ impl AuthSession {
             user_agent_override,
             allow_private,
         }
+    }
+
+    /// The `x-grok-agent-id` of this login; stable across runs.
+    pub fn agent_id(&self, snap: &StoredAccount) -> &str {
+        self.agent_id.get_or_init(|| {
+            env::var(AGENT_ID_ENV)
+                .ok()
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| {
+                    resolve_or_create_agent_id(self.file_path.as_deref(), &snap.account_scope())
+                })
+        })
     }
 
     pub fn pool(&self) -> &Arc<GrokHttpPool> {
@@ -802,7 +855,7 @@ pub async fn refresh_account_tokens(
         allow_private,
         compress_zstd: false,
         force_http1: false,
-        cookie_scope: Some(acc.cookie_scope()),
+        cookie_scope: Some(acc.account_scope()),
         ..Default::default()
     };
 
@@ -1601,9 +1654,7 @@ mod tests {
         let closed_addr = tmp_listener.local_addr().unwrap();
         drop(tmp_listener);
 
-        let pool = Arc::new(GrokHttpPool::new(Arc::new(
-            crate::cookies::GrokCookieStore::new(),
-        )));
+        let pool = Arc::new(GrokHttpPool::new());
         let mut unexpired = StoredAccount {
             auth_mode: "oidc".to_string(),
             access_token: "still-valid-token".to_string(),
@@ -1725,9 +1776,7 @@ mod tests {
             }
         });
 
-        let pool = Arc::new(GrokHttpPool::new(Arc::new(
-            crate::cookies::GrokCookieStore::new(),
-        )));
+        let pool = Arc::new(GrokHttpPool::new());
         let issuer = format!("http://{up_addr}");
         let opts = LoginOptions {
             issuer: issuer.clone(),
@@ -1769,5 +1818,44 @@ mod tests {
         // `stale_acc.expires_at` is updated to the new JWT's `exp`!
         assert_eq!(stale_acc.expires_at, new_exp);
         assert_eq!(stale_acc.access_token, fresh_jwt);
+    }
+
+    #[test]
+    fn agent_id_is_created_once_and_existing_uuids_are_kept() {
+        let dir = env::temp_dir().join(format!("sub2api-grok-agent-id-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let auth = dir.join("auth.json");
+        let file = dir.join("agent_id");
+        assert_eq!(agent_id_path(&auth), file);
+        assert_eq!(
+            agent_id_path(Path::new("/p/profiles/work.json")),
+            Path::new("/p/profiles/work.agent_id")
+        );
+
+        let created = resolve_or_create_agent_id(Some(&auth), "user:1");
+        assert_eq!(&created[14..15], "5");
+        assert_eq!(fs::read_to_string(&file).unwrap(), created);
+        assert_eq!(resolve_or_create_agent_id(Some(&auth), "user:1"), created);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        let v4 = "550e8400-e29b-41d4-a716-446655440000";
+        fs::write(&file, format!("{v4}\n")).unwrap();
+        assert_eq!(resolve_or_create_agent_id(Some(&auth), "user:1"), v4);
+        fs::write(&file, "not a uuid").unwrap();
+        let repaired = resolve_or_create_agent_id(Some(&auth), "user:1");
+        assert_eq!(fs::read_to_string(&file).unwrap(), repaired);
+        assert_eq!(&repaired[14..15], "5");
+        let _ = fs::remove_dir_all(&dir);
+
+        let derived = resolve_or_create_agent_id(None, "user:1");
+        assert_eq!(derived, resolve_or_create_agent_id(None, "user:1"));
+        assert_ne!(derived, resolve_or_create_agent_id(None, "user:2"));
     }
 }

@@ -13,15 +13,16 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
+use url::Url;
 
 use crate::auth::AuthSession;
 use crate::billing::fetch_billing;
-use crate::http_client::HttpRequestSpec;
+use crate::http_client::{is_grok_sampling_endpoint, HttpRequestSpec};
 use crate::response_body::{read_decoded, BodyDecoder};
 use crate::wire::{
-    build_endpoint_url, build_grok_headers, build_responses_test_body, derive_account_uuid_v4,
-    derive_conv_id, extract_text_from_responses_sse, is_cli_proxy_url, normalize_responses_body,
-    random_uuid_v4, RequestIdentity,
+    build_endpoint_url, build_grok_headers, build_responses_test_body, derive_conv_id,
+    extract_text_from_responses_sse, is_cli_proxy_url, normalize_responses_body, random_uuid_v4,
+    RequestIdentity,
 };
 
 type BoxBody = http_body_util::combinators::BoxBody<Bytes, std::io::Error>;
@@ -431,11 +432,9 @@ async fn execute_once(
     body: Bytes,
     compress_zstd: bool,
 ) -> Result<reqwest::Response, String> {
-    let is_responses = method.eq_ignore_ascii_case("POST")
-        && (url.ends_with("/responses") || url.contains("/responses?"));
-    let is_sampling = is_responses
-        || (method.eq_ignore_ascii_case("POST")
-            && (url.ends_with("/chat/completions") || url.contains("/chat/completions?")));
+    let target = Url::parse(url).map_err(|e| format!("invalid URL: {e}"))?;
+    let is_sampling = method.eq_ignore_ascii_case("POST") && is_grok_sampling_endpoint(&target);
+    let is_responses = is_sampling && target.path().trim_end_matches('/').ends_with("/responses");
     let cli_proxy = is_cli_proxy_url(url);
 
     let (final_body, detected_model) = if is_responses {
@@ -451,10 +450,8 @@ async fn execute_once(
         (body, model)
     };
 
-    let scope = snap.cookie_scope();
+    let scope = snap.account_scope();
     let conv_id = is_sampling.then(|| derive_conv_id(&scope, &final_body));
-    let session_id = is_sampling.then(|| derive_account_uuid_v4(&scope, "session"));
-    let agent_id = is_sampling.then(|| derive_account_uuid_v4(&scope, "agent"));
     let req_id = is_sampling.then(random_uuid_v4);
 
     let headers = build_grok_headers(
@@ -466,8 +463,9 @@ async fn execute_once(
             user_agent: session.effective_user_agent(snap),
             user_id: snap.user_id_opt(),
             conv_id: conv_id.as_deref(),
-            session_id: session_id.as_deref(),
-            agent_id: agent_id.as_deref(),
+            // A session is one conversation; the session pool maps both to one slot.
+            session_id: conv_id.as_deref(),
+            agent_id: is_sampling.then(|| session.agent_id(snap)),
             req_id: req_id.as_deref(),
             model_override: is_sampling.then_some(detected_model.as_deref()).flatten(),
         },

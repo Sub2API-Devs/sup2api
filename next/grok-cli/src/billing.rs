@@ -183,7 +183,7 @@ async fn fetch_one_billing(
         allow_private: session.allow_private(),
         compress_zstd: false,
         force_http1: false,
-        cookie_scope: Some(snap.cookie_scope()),
+        cookie_scope: Some(snap.account_scope()),
         ..Default::default()
     };
 

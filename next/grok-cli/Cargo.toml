@@ -10,7 +10,9 @@ name = "sub2api-grok-cli"
 path = "src/main.rs"
 
 [dependencies]
+aws-lc-rs = { version = "1", default-features = false }
 base64 = "0.22"
+brotli-decompressor = "5"
 bytes = "1"
 flate2 = "1.1"
 futures-util = "0.3"
@@ -20,19 +22,21 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 mini-moka = "0.10"
+# The `-no-provider` root features keep `ring` out of the binary: the only
+# crypto library is the aws-lc-rs provider that src/tls.rs installs.
 reqwest = { version = "0.12.28", default-features = false, features = [
     "charset",
     "http2",
     "json",
-    "rustls-tls-native-roots",
-    "rustls-tls-webpki-roots",
+    "rustls-tls-native-roots-no-provider",
+    "rustls-tls-webpki-roots-no-provider",
     "socks",
     "stream",
 ] }
-ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = [
+    "aws-lc-rs",
     "logging",
-    "ring",
+    "prefer-post-quantum",
     "std",
     "tls12",
 ] }
@@ -43,6 +47,9 @@ subhub-bridge-core = { path = "../subhub/rust-bridge" }
 tokio = { version = "1", features = ["full"] }
 url = "2"
 zstd = { version = "0.13", default-features = false }
+
+[dev-dependencies]
+brotli = "8"
 
 [profile.release]
 lto = "thin"
