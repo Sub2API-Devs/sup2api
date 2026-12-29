@@ -34,6 +34,7 @@ ARG RUNTIME_IMAGE=debian:trixie-slim
 FROM ${RUST_IMAGE} AS grok-cli
 ARG TARGETARCH=amd64
 WORKDIR /src/grok-cli
+COPY subhub/rust-bridge /src/subhub/rust-bridge
 COPY grok-cli/Cargo.toml grok-cli/Cargo.lock ./
 COPY grok-cli/src ./src
 RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
