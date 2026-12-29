@@ -496,15 +496,14 @@ jobs:
           fi
       # Two core nodes, the plugin and the Hub binary built above, with the real
       # transport helper in it. The server jobs run the same tests with a Go
-      # stand-in for the helper; so does the codex test here as long as it does
-      # not read CODEX_E2E_EMBEDDED_HUB_BIN.
+      # stand-in for the helper.
       - name: Two-node Hub E2E with the embedded release helpers
         working-directory: next/server
         run: |
           set -eu
           export GROK_E2E_EMBEDDED_HUB_BIN="$RUNNER_TEMP/grok-hub"
           export CODEX_E2E_EMBEDDED_HUB_BIN="$RUNNER_TEMP/codex-hub"
-          for name in TestRealGrokHubEndToEnd TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E; do
+          for name in TestRealGrokHubEndToEnd TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E TestCodexRealHubFaultsTwoNodeE2E; do
             out=$(go test -count=1 -timeout 15m -v ./internal/app -run "^$name\$" 2>&1) || {
               printf '%s\n' "$out"
               exit 1
