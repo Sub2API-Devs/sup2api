@@ -193,22 +193,6 @@ func (s *BaseStore) RevealAccountAPIKey(ctx context.Context, accountID int64) (s
 	return s.DecryptAccountAPIKey(keyRow.ID, accountID, keyRow.KeyEnc)
 }
 
-// IsActiveAccountKey reports whether keyID is currently an active account key bound to accountID.
-func (s *BaseStore) IsActiveAccountKey(ctx context.Context, accountID, keyID int64) (bool, error) {
-	if accountID <= 0 || keyID <= 0 {
-		return false, nil
-	}
-	var count int64
-	err := s.db.WithContext(ctx).
-		Model(&APIKey{}).
-		Where("id = ? AND account_id = ? AND kind = ? AND status = ?", keyID, accountID, crypto.KeyKindAccount, StatusActive).
-		Count(&count).Error
-	if err != nil {
-		return false, fmt.Errorf("store: check active account key %d: %w", keyID, err)
-	}
-	return count > 0, nil
-}
-
 // ListAdminAPIKeys lists all global admin API keys ordered newest-first.
 func (s *BaseStore) ListAdminAPIKeys(ctx context.Context) ([]APIKeyView, error) {
 	var rows []APIKey

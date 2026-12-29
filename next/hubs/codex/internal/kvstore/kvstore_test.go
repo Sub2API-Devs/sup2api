@@ -471,14 +471,7 @@ func TestP2F13CASDeleteIfAndClaimOrUpdateRawCASUnderKeyShardLock(t *testing.T) {
 		Namespace: "telemetry",
 	})
 
-	_ = store.WriteBackendOnly(ctx, pluginsdk.KVItem{
-		Key:   "cli:auth:42",
-		Value: []byte(`{"saved_at_ms":2000,"hash":"new_hash"}`),
-		TTL:   30 * time.Minute,
-	})
-	if _, inL1 := store.PeekL1("cli:auth:42"); inL1 {
-		t.Fatal("WriteBackendOnly must not populate L1")
-	}
+	_ = backend.Set(ctx, "telemetry", "cli:auth:42", []byte(`{"saved_at_ms":2000,"hash":"new_hash"}`), 30*time.Minute)
 
 	// Predicate false -> must NOT delete.
 	deleted, err := store.CASDeleteIf(ctx, "cli:auth:42", func(cur []byte) bool {
@@ -572,19 +565,7 @@ func TestBatchIOListKeysAllTouchBackendTTLAndLocalLocks(t *testing.T) {
 		t.Fatalf("ListKeysAll(maxPages=2) got %d keys (err=%v), want 6", len(cappedKeys), err)
 	}
 
-	// 2. TouchBackendTTL extends TTL atomically without overwriting value.
-	_ = store.WriteBackendOnly(ctx, pluginsdk.KVItem{Key: "touch:1", Value: []byte(`{"ok":true}`), TTL: 10 * time.Second})
-	advance(8 * time.Second)
-	touched, err := store.TouchBackendTTL(ctx, "touch:1", 30*time.Second)
-	if err != nil || !touched {
-		t.Fatalf("TouchBackendTTL = (%v, %v), want (true, nil)", touched, err)
-	}
-	advance(10 * time.Second) // t+18s: past original 10s TTL, within touched 38s TTL
-	if raw, found := store.ReadBackendOnly(ctx, "touch:1"); !found || string(raw) != `{"ok":true}` {
-		t.Fatalf("TouchBackendTTL failed to extend expiry: found=%v raw=%s", found, raw)
-	}
-
-	// 3. Soft-age revalidation & DeleteBackendOnly.
+	// 2. Soft-age revalidation.
 	store.PutL1("soft:1", []byte(`{"v":"old_l1"}`), time.Hour)
 	_ = backend.Set(ctx, "telemetry", "soft:1", []byte(`{"v":"new_backend"}`), time.Hour)
 	advance(21 * time.Second)
@@ -595,17 +576,8 @@ func TestBatchIOListKeysAllTouchBackendTTLAndLocalLocks(t *testing.T) {
 	if string(gotSoft["soft:1"]) != `{"v":"new_backend"}` {
 		t.Fatalf("soft-age refresh = %s, want new_backend", gotSoft["soft:1"])
 	}
-	if err := store.DeleteBackendOnly(ctx, "soft:1"); err != nil {
-		t.Fatalf("DeleteBackendOnly: %v", err)
-	}
-	if _, inBackend := store.ReadBackendOnly(ctx, "soft:1"); inBackend {
-		t.Fatal("expected soft:1 deleted in backend")
-	}
-	if _, inL1 := store.PeekL1("soft:1"); !inL1 {
-		t.Fatal("DeleteBackendOnly must leave L1 untouched")
-	}
 
-	// 4. Local fallback lock table with frozen clock idempotent double-release safety.
+	// 3. Local fallback lock table with frozen clock idempotent double-release safety.
 	offlineStore := New(Config{Clock: getNow, Namespace: "telemetry"})
 	lk1, ok1 := offlineStore.TryAcquireLock(ctx, "lock:acct:1", 30*time.Second)
 	if !ok1 || lk1 == nil {
@@ -661,7 +633,7 @@ func TestAlwaysRevalidateReadsThroughFreshL1(t *testing.T) {
 	backend.kvErr = nil
 	backend.mu.Unlock()
 
-	if err := store.DeleteBackendOnly(ctx, "ck:1"); err != nil {
+	if err := backend.Delete(ctx, "telemetry", "ck:1"); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(AlwaysRevalidate); got != "" {
@@ -780,7 +752,7 @@ func TestShardedKeyLocksParallelismAndMultiKeyDeadlockFreedom(t *testing.T) {
 	}
 	backend.casOverride = nil
 
-	// 2. Concurrent multi-key WriteNow / DeleteNow / DeleteBackendOnly / FlushDirty / CASUpdateJSON
+	// 2. Concurrent multi-key WriteNow / DeleteNow / FlushDirty / CASUpdateJSON
 	//    with intersecting keys in opposite orders across all shards -> provably deadlock-free.
 	keys := make([]string, 32)
 	for i := range keys {
@@ -818,9 +790,6 @@ func TestShardedKeyLocksParallelismAndMultiKeyDeadlockFreedom(t *testing.T) {
 				}
 				if iter%5 == 0 {
 					_ = store.DeleteNow(ctx, c, a)
-				}
-				if iter%7 == 0 {
-					_ = store.DeleteBackendOnly(ctx, b, c)
 				}
 			}
 		}(g)

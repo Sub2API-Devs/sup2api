@@ -4,9 +4,7 @@
 package session
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"hash/fnv"
 	"log/slog"
 	"slices"
@@ -15,14 +13,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
 )
 
 const (
 	// namespace holds every key of this package in Valkey.
-	namespace    = "session"
-	listPageSize = 500
+	namespace = "session"
 	// deleteParallel bounds the deletions in Valkey that run at once.
 	deleteParallel = 16
 	// purgeTimeout bounds how long forgetting an account waits for Valkey.
@@ -45,7 +41,7 @@ type Sealer interface {
 	Unseal(key string, stored []byte) ([]byte, error)
 }
 
-// memoryKV is the backend of kvstore.Store. One process owns the data, so memory is the authority; Valkey only has to
+// memoryKV is the state of every account. One process owns the data, so memory is the authority; Valkey only has to
 // survive a restart, and a failure to write there is logged, not returned. Only the copy in Valkey is encrypted.
 type memoryKV struct {
 	db    persistence
@@ -87,57 +83,35 @@ func (kv *memoryKV) live(key string) ([]byte, bool) {
 	return e.Value, true
 }
 
-// Get implements pluginsdk.KV.
-func (kv *memoryKV) Get(_ context.Context, _, key string) ([]byte, bool, error) {
+// get returns the live value of key. Values are replaced, never changed, so the result needs no copy.
+func (kv *memoryKV) get(key string) ([]byte, bool) {
 	kv.mu.RLock()
 	defer kv.mu.RUnlock()
-	v, ok := kv.live(key)
-	return bytes.Clone(v), ok, nil
+	return kv.live(key)
 }
 
-// Set implements pluginsdk.KV.
-func (kv *memoryKV) Set(ctx context.Context, _, key string, value []byte, ttl time.Duration) error {
-	kv.write(ctx, key, value, ttl, nil)
-	return nil
+// set stores value under key for ttl; 0 keeps it for good.
+func (kv *memoryKV) set(ctx context.Context, key string, value []byte, ttl time.Duration) {
+	_ = kv.update(ctx, key, ttl, func([]byte) ([]byte, error) { return value, nil })
 }
 
-// Delete implements pluginsdk.KV.
-func (kv *memoryKV) Delete(ctx context.Context, _, key string) error {
-	kv.write(ctx, key, nil, 0, nil)
-	return nil
-}
-
-// CompareAndSwap implements pluginsdk.KVCAS.
-func (kv *memoryKV) CompareAndSwap(ctx context.Context, _, key string, req pluginsdk.KVCASRequest) (pluginsdk.KVCASResult, error) {
-	value := req.Value
-	if req.Delete {
-		value = nil
-	} else if value == nil {
-		return pluginsdk.KVCASResult{}, errors.New("session: a swap needs a value")
-	}
-	return kv.write(ctx, key, value, req.TTL, &req), nil
-}
-
-// write stores value, or deletes the key when value is nil. With cond it does so only when cond holds.
-func (kv *memoryKV) write(ctx context.Context, key string, value []byte, ttl time.Duration, cond *pluginsdk.KVCASRequest) pluginsdk.KVCASResult {
+// update replaces the value of key with what change makes of it. Nobody else writes key meanwhile. The only errors are
+// those of change, which leave the value as it is.
+func (kv *memoryKV) update(ctx context.Context, key string, ttl time.Duration, change func(cur []byte) ([]byte, error)) error {
 	lock := kv.writeLock(key)
 	lock.Lock()
 	defer lock.Unlock()
-
+	cur, _ := kv.get(key)
+	value, err := change(cur)
+	if err != nil {
+		return err
+	}
+	entry := valkey.EngineKVEntry{Value: value}
+	if ttl > 0 {
+		entry.ExpiresAt = kv.clock().Add(ttl)
+	}
 	kv.mu.Lock()
-	if cur, found := kv.live(key); cond != nil && (found != cond.ExpectFound || (found && !bytes.Equal(cur, cond.Expect))) {
-		kv.mu.Unlock()
-		return pluginsdk.KVCASResult{Found: found, Current: bytes.Clone(cur)}
-	}
-	if value == nil {
-		delete(kv.data, key)
-	} else {
-		entry := valkey.EngineKVEntry{Value: bytes.Clone(value)}
-		if ttl > 0 {
-			entry.ExpiresAt = kv.clock().Add(ttl)
-		}
-		kv.data[key] = entry
-	}
+	kv.data[key] = entry
 	kv.mu.Unlock()
 
 	// A caller that hangs up must not leave Valkey behind.
@@ -146,13 +120,10 @@ func (kv *memoryKV) write(ctx context.Context, key string, value []byte, ttl tim
 	if err := kv.persist(ctx, key, value, ttl); err != nil {
 		kv.log.Warn("grok-hub: session state was not saved to Valkey", "error", err.Error())
 	}
-	return pluginsdk.KVCASResult{Swapped: true, Found: value != nil, Current: value}
+	return nil
 }
 
 func (kv *memoryKV) persist(ctx context.Context, key string, value []byte, ttl time.Duration) error {
-	if value == nil {
-		return kv.db.EngineKVDelete(ctx, namespace, key)
-	}
 	sealed, err := kv.seal.Seal(key, value)
 	if err != nil {
 		return err
@@ -227,24 +198,17 @@ func (kv *memoryKV) writeLock(key string) *sync.Mutex {
 	return &kv.writeLocks[h.Sum32()%uint32(len(kv.writeLocks))]
 }
 
-// List implements pluginsdk.KV.
-func (kv *memoryKV) List(_ context.Context, _, prefix, cursor string, limit int) ([]string, string, error) {
+// keys returns the live keys that start with prefix.
+func (kv *memoryKV) keys(prefix string) []string {
 	kv.mu.RLock()
+	defer kv.mu.RUnlock()
 	var keys []string
 	for key := range kv.data {
-		if _, ok := kv.live(key); ok && key > cursor && strings.HasPrefix(key, prefix) {
+		if _, ok := kv.live(key); ok && strings.HasPrefix(key, prefix) {
 			keys = append(keys, key)
 		}
 	}
-	kv.mu.RUnlock()
-	slices.Sort(keys)
-	if limit <= 0 || limit > listPageSize {
-		limit = listPageSize
-	}
-	if len(keys) <= limit {
-		return keys, "", nil
-	}
-	return keys[:limit], keys[limit-1], nil
+	return keys
 }
 
 // sweep drops expired entries from memory; Valkey drops its own.
@@ -257,12 +221,3 @@ func (kv *memoryKV) sweep() {
 		}
 	}
 }
-
-// kvHost gives kvstore the one host service it needs here. Any other call panics on the nil interface.
-type kvHost struct {
-	pluginsdk.Host
-	kv *memoryKV
-}
-
-// KV implements pluginsdk.Host.
-func (h kvHost) KV() pluginsdk.KV { return h.kv }

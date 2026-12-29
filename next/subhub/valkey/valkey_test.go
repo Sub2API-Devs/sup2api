@@ -199,11 +199,11 @@ func TestAPIKeyCacheAndEngineKV(t *testing.T) {
 	if err != nil || gotKey.AccountID != 15 || gotKey.ID != 99 {
 		t.Fatalf("GetCachedAPIKey = (%+v, %v)", gotKey, err)
 	}
-	if err := cli.InvalidateAPIKey(ctx, hash); err != nil {
-		t.Fatalf("InvalidateAPIKey: %v", err)
+	if err := cli.InvalidateAPIKeysWithError(ctx, hash); err != nil {
+		t.Fatalf("InvalidateAPIKeysWithError: %v", err)
 	}
 	if _, err := cli.GetCachedAPIKey(ctx, rawKey); !errors.Is(err, valkey.ErrNotFound) {
-		t.Fatalf("after InvalidateAPIKey err = %v, want ErrNotFound", err)
+		t.Fatalf("after the invalidation err = %v, want ErrNotFound", err)
 	}
 
 	// EngineKV across namespaces with colons/globs and optional TTLs.

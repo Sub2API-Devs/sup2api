@@ -260,6 +260,19 @@ func TestRouterSecurityHeaders(t *testing.T) {
 			t.Errorf("%s: Cache-Control = %q", p, h.Get("Cache-Control"))
 		}
 	}
+	r, err = httpapi.NewRouter(nil, "/v1beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.GET("/v1beta/known", func(c *gin.Context) { httpapi.RespondData(c, http.StatusOK, true) })
+	r.NoRoute(func(c *gin.Context) { c.String(http.StatusOK, "the console") })
+	for p, status := range map[string]int{"/v1beta": 404, "/v1beta/x": 404, "/v1beta/known": 200, "/v1betax": 200, "/": 200} {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if api := p != "/v1betax" && p != "/"; rec.Code != status || strings.Contains(rec.Body.String(), "console") == api || (rec.Header().Get("Cache-Control") == "no-store") != api {
+			t.Errorf("%s = %d %q %v", p, rec.Code, rec.Body, rec.Header())
+		}
+	}
 	if _, err := httpapi.NewRouter([]string{"not-an-ip"}); err == nil {
 		t.Error("an invalid trusted proxy was accepted")
 	}

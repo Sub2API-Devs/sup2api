@@ -1,5 +1,5 @@
 // Package hubcore holds the platform-neutral contracts of a standalone Hub service: its identity, the standard
-// HTTP error contract, the Provider interfaces a platform implements, and the token refresh coordinator.
+// HTTP error contract, the account types a platform is handed, and the token refresh coordinator.
 package hubcore
 
 import (

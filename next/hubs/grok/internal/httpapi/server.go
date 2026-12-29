@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -61,7 +60,7 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.MaxBodyMB <= 0 {
 		cfg.MaxBodyMB = config.DefaultMaxBodyMB
 	}
-	router, err := hubhttp.NewRouter(cfg.TrustedProxies)
+	router, err := hubhttp.NewRouter(cfg.TrustedProxies, "/grok")
 	if err != nil {
 		return nil, err
 	}
@@ -88,21 +87,8 @@ func NewServer(cfg Config) (*Server, error) {
 	s.registerDataplane()
 	s.registerSelf()
 	s.registerAdmin()
-	// Registered after the routes, it only runs for requests none of them took.
-	router.Use(unknownGrokPath)
 	webui.RegisterSPA(router)
 	return s, nil
-}
-
-// unknownGrokPath answers for /grok, which the shared console handler does not know as an API path: it would send the
-// console's page.
-func unknownGrokPath(c *gin.Context) {
-	path := c.Request.URL.Path
-	if c.FullPath() != "" || (path != "/grok" && !strings.HasPrefix(path, "/grok/")) {
-		return
-	}
-	c.Header("Cache-Control", "no-store")
-	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": gin.H{"code": "not_found", "message": "route not found"}})
 }
 
 // Handler returns the handler to serve.

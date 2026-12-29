@@ -115,11 +115,10 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		},
 	})
 
-	r, err := hubhttp.NewRouter(cfg.TrustedProxies)
+	r, err := hubhttp.NewRouter(cfg.TrustedProxies, "/v1beta")
 	if err != nil {
 		return nil, err
 	}
-	r.Use(v1NoStoreMiddleware())
 
 	s := &Server{
 		router:            r,
@@ -139,20 +138,6 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	s.registerRoutes()
 	return s, nil
 }
-
-// v1NoStoreMiddleware enforces Cache-Control: no-store on all /v1beta, /v1beta/*, /v1, /v1/* paths (§2.3 #16).
-func v1NoStoreMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		p := c.Request.URL.Path
-		if p == "/v1beta" || strings.HasPrefix(p, "/v1beta/") || p == "/v1" || strings.HasPrefix(p, "/v1/") {
-			c.Header("Cache-Control", "no-store")
-		}
-		c.Next()
-	}
-}
-
-// Router returns the underlying Gin engine.
-func (s *Server) Router() *gin.Engine { return s.router }
 
 // Handler returns the http.Handler for net/http or httptest servers.
 func (s *Server) Handler() http.Handler { return s.router }

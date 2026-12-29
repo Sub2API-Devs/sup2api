@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/subhub/kvstore"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/kvstore"
 )
 
 // RegisterWSLease promotes a pending WS handshake reservation to a 45s active connection lease

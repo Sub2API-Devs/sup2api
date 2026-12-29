@@ -109,8 +109,8 @@ func TestSlotsBelongToTheirCaller(t *testing.T) {
 	if n := f.ActiveSessions(t.Context(), 7, ttl); n != 2 {
 		t.Errorf("active sessions = %d, want 2", n)
 	}
-	if n, err := f.TotalActiveSessions(t.Context(), ttl); err != nil || n != 2 {
-		t.Errorf("total = %d, %v", n, err)
+	if n := f.TotalActiveSessions(t.Context(), ttl); n != 2 {
+		t.Errorf("total = %d, want 2", n)
 	}
 }
 
@@ -153,9 +153,7 @@ func TestSlotsWithoutATurnCountStillLoad(t *testing.T) {
 	first := f.resolve(alice, "s", 2)
 	old, _ := json.Marshal(map[string]any{"session": map[string]any{"id": "x", "used_ms": 1}, "conversations": []slot{{
 		ID: first.ConversationID, Owner: ownerOf(alice), Seed: hubcore.ShortSHA256Hex(ownerOf(alice)+"\x00s", 16), UsedMs: f.now.UnixMilli()}}})
-	if err := f.kv.Set(t.Context(), namespace, poolKey(7), old, ttl); err != nil {
-		t.Fatal(err)
-	}
+	f.kv.set(t.Context(), poolKey(7), old, ttl)
 	if got := f.resolve(alice, "s", 2); got != first {
 		t.Errorf("an entry of before gives %+v, want %+v", got, first)
 	}
@@ -166,9 +164,7 @@ func TestIDsOfEarlierVersionsAreDropped(t *testing.T) {
 	f := newFixture(t)
 	seed := hubcore.ShortSHA256Hex(ownerOf(alice)+"\x00s", 16)
 	old, _ := json.Marshal(pool{Conversations: []slot{{ID: v4, Owner: ownerOf(alice), Seed: seed, UsedMs: f.now.UnixMilli(), Turns: 5}}})
-	if err := f.kv.Set(t.Context(), namespace, poolKey(7), old, ttl); err != nil {
-		t.Fatal(err)
-	}
+	f.kv.set(t.Context(), poolKey(7), old, ttl)
 	f.RememberResponse(t.Context(), 7, alice, "resp_old", v4, ttl)
 	f.reopen()
 	if n := f.ActiveSessions(t.Context(), 7, ttl); n != 0 {

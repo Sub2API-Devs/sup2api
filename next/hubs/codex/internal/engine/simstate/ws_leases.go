@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Sub2API-Devs/sup2api/next/subhub/kvstore"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/kvstore"
 )
 
 // WSLeaseState is the JSON document persisted at cli:ws:<acct_id> (TTL 70m).

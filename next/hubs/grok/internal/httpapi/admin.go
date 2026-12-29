@@ -138,15 +138,10 @@ func (s *Server) overview(c *gin.Context) {
 		s.respondError(c, err)
 		return
 	}
-	sessions, err := s.cfg.Engine.TotalActiveSessions(ctx)
-	if err != nil {
-		s.respondError(c, err)
-		return
-	}
 	hubhttp.RespondData(c, http.StatusOK, gin.H{
 		"total_accounts":  stats.TotalAccounts,
 		"active":          stats.ByStatus[store.StatusActive],
-		"active_sessions": sessions,
+		"active_sessions": s.cfg.Engine.TotalActiveSessions(ctx),
 		"rate_limited":    stats.ByStatus[store.StatusRateLimited],
 		"auth_expired":    stats.ByStatus[store.StatusAuthExpired],
 		"error":           stats.ByStatus[store.StatusError],

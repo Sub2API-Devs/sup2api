@@ -165,6 +165,6 @@ func cookieScopeOf(acc *store.AccountRuntime) string {
 }
 
 // TotalActiveSessions counts the conversations open on all accounts.
-func (e *Engine) TotalActiveSessions(ctx context.Context) (int, error) {
+func (e *Engine) TotalActiveSessions(ctx context.Context) int {
 	return e.sessions.TotalActiveSessions(ctx, e.Settings().sessionTTL())
 }

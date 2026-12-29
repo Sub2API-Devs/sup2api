@@ -45,13 +45,6 @@ type WSHandle struct {
 	session *wsSession
 }
 
-// CountByAccount returns the number of sessions of accountID.
-func (r *WSRegistry) CountByAccount(accountID int64) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.countLocked(accountID)
-}
-
 func (r *WSRegistry) countLocked(accountID int64) int {
 	n := 0
 	for _, s := range r.sessions {

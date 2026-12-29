@@ -1,372 +1,112 @@
 package grokhub_test
 
 import (
-	"bytes"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
-	"os"
-	"path"
-	"path/filepath"
-	"slices"
-	"strconv"
-	"strings"
 	"testing"
+
+	"github.com/Sub2API-Devs/sup2api/next/subhub/archtest"
 )
 
 const (
-	moduleImportPrefix  = "github.com/Sub2API-Devs/sup2api/next/hubs/grok/"
-	sharedImportPrefix  = "github.com/Sub2API-Devs/sup2api/next/subhub/"
-	maxProdFileLines    = 380
-	maxStructFields     = 32
-	maxFuncBlockNesting = 3
+	modulePrefix = "github.com/Sub2API-Devs/sup2api/next/hubs/grok/"
+	sharedPrefix = "github.com/Sub2API-Devs/sup2api/next/subhub/"
 )
 
-// allowedInternalDeps is the layer allowlist. The whole graph must also be acyclic.
-var allowedInternalDeps = map[string][]string{
-	"internal/identity":   {},
-	"internal/migrations": {},
-	"internal/webui":      {},
-	"internal/grok":       {},
-	"internal/session":    {},
-	"internal/config":     {"internal/grok", "internal/identity"},
-	"internal/clibin":     {"internal/identity"},
-	"internal/bridge":     {"internal/clibin", "internal/identity"},
-	"internal/store":      {"internal/grok", "internal/identity", "internal/migrations"},
-	"internal/engine":     {"internal/grok", "internal/session", "internal/store"},
-	"internal/httpapi":    {"internal/engine", "internal/grok", "internal/identity", "internal/store", "internal/webui"},
-	// Test support: only _test.go files may import it (TestOutboundNetworkOnlyThroughTheBridge).
-	"internal/bridge/bridgetest":         {},
-	"internal/bridge/bridgetest/fakecli": {"internal/bridge/bridgetest", "internal/identity"},
-	"cmd/grok-hub": {
-		"internal/bridge",
-		"internal/config",
-		"internal/engine",
-		"internal/httpapi",
-		"internal/identity",
-		"internal/store",
+var module = archtest.Module{
+	ImportPrefix: modulePrefix,
+	SharedPrefix: sharedPrefix,
+	// The layers of this module.
+	Layers: map[string][]string{
+		"internal/identity":   {},
+		"internal/migrations": {},
+		"internal/webui":      {},
+		"internal/grok":       {},
+		"internal/session":    {},
+		"internal/config":     {"internal/grok", "internal/identity"},
+		"internal/clibin":     {"internal/identity"},
+		"internal/bridge":     {"internal/clibin", "internal/identity"},
+		"internal/store":      {"internal/grok", "internal/identity", "internal/migrations"},
+		"internal/engine":     {"internal/grok", "internal/session", "internal/store"},
+		"internal/httpapi":    {"internal/engine", "internal/grok", "internal/identity", "internal/store", "internal/webui"},
+		// Test support: only _test.go files may import it (see TestOnly).
+		"internal/bridge/bridgetest":         {},
+		"internal/bridge/bridgetest/fakecli": {"internal/bridge/bridgetest", "internal/identity"},
+		"cmd/grok-hub": {
+			"internal/bridge",
+			"internal/config",
+			"internal/engine",
+			"internal/httpapi",
+			"internal/identity",
+			"internal/store",
+		},
 	},
+	// The same for the shared core: persistence, sessions and outbound connections stay with the packages that own
+	// them. Packages not listed here may import none of it.
+	Shared: map[string][]string{
+		"internal/identity":                  {"hubcore"},
+		"internal/webui":                     {"webui"},
+		"internal/config":                    {"config"},
+		"internal/clibin":                    {"clibin"},
+		"internal/bridge":                    {"bridge"},
+		"internal/bridge/bridgetest":         {"bridge", "bridge/bridgetest"},
+		"internal/bridge/bridgetest/fakecli": {"bridge/bridgetest"},
+		"internal/store":                     {"crypto", "store"},
+		"internal/grok":                      {"hubcore"},
+		"internal/session":                   {"hubcore", "valkey"},
+		"internal/engine":                    {"bridge", "crypto", "hubcore", "valkey"},
+		"internal/httpapi":                   {"authz", "bridge", "config", "crypto", "httpapi", "hubcore", "valkey"},
+		"cmd/grok-hub":                       {"authz", "bridge", "hubmain"},
+	},
+	TestOnly: []string{modulePrefix + "internal/bridge/bridgetest", sharedPrefix + "bridge/bridgetest", sharedPrefix + "archtest"},
 }
 
-// allowedSharedDeps does the same for the shared core (next/subhub): persistence, sessions and the outbound bridge
-// stay with the packages that own them. Packages not listed here may import none of it.
-var allowedSharedDeps = map[string][]string{
-	"internal/identity":                  {"hubcore"},
-	"internal/webui":                     {"webui"},
-	"internal/config":                    {"config"},
-	"internal/clibin":                    {"clibin"},
-	"internal/bridge":                    {"bridge"},
-	"internal/bridge/bridgetest":         {"bridge", "bridge/bridgetest"},
-	"internal/bridge/bridgetest/fakecli": {"bridge/bridgetest"},
-	"internal/store":                     {"crypto", "store"},
-	"internal/grok":                      {"hubcore"},
-	"internal/session":                   {"hubcore", "kvstore", "valkey"},
-	"internal/engine":                    {"bridge", "crypto", "hubcore", "valkey"},
-	"internal/httpapi":                   {"authz", "bridge", "config", "crypto", "httpapi", "hubcore", "valkey"},
-	"cmd/grok-hub":                       {"authz", "bridge", "config", "crypto", "httpapi", "hubcore", "valkey"},
-}
+func TestStructure(t *testing.T) { module.CheckStructure(t) }
 
-func TestArchitectureQualityGatesAndDAG(t *testing.T) {
-	fset := token.NewFileSet()
-	checkedProdFiles := 0
-	importGraph := make(map[string]map[string]bool)
+// No production package may open connections or start processes: everything sent to xAI goes through sub2api-grok-cli, which
+// subhub/bridge starts and dials, and PostgreSQL and Valkey are reached through subhub/store and subhub/valkey.
+var egressRules = archtest.NoEgress()
 
-	err := filepath.WalkDir(".", func(filePath string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+func TestOutboundNetworkOnlyThroughTheBridge(t *testing.T) {
+	module.CheckEgress(t, egressRules)
+	starts := 0
+	module.Walk(t, func(f archtest.File) {
+		n := f.CountUses(sharedPrefix+"bridge", "Start")
+		if f.Test || n == 0 {
+			return
 		}
-		if d.IsDir() {
-			switch d.Name() {
-			case "node_modules", "web", "dist", "vendor":
-				return filepath.SkipDir
-			}
-			if strings.HasPrefix(d.Name(), ".") && d.Name() != "." {
-				return filepath.SkipDir
-			}
-			return nil
+		starts += n
+		// It adds the redaction prefixes, environment and compression rule of this Hub.
+		if f.Pkg != "internal/bridge" {
+			t.Errorf("%s starts its own outbound bridge; use internal/bridge.Start", f.Path)
 		}
-		if !strings.HasSuffix(filePath, ".go") {
-			return nil
-		}
-
-		rel := filepath.ToSlash(filePath)
-		pkgRel := path.Dir(rel)
-		isTestFile := strings.HasSuffix(rel, "_test.go")
-
-		src, err := os.ReadFile(filePath)
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		af, err := parser.ParseFile(fset, filePath, src, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", rel, err)
-		}
-
-		checkFileImports(t, rel, pkgRel, isTestFile, af.Imports, importGraph)
-		if isTestFile {
-			return nil
-		}
-
-		checkedProdFiles++
-		if lines := countFileLines(src); lines > maxProdFileLines {
-			t.Errorf("%s has %d lines (must be <= %d)", rel, lines, maxProdFileLines)
-		}
-		inspectProdAST(t, fset, rel, af)
-		return nil
 	})
-	if err != nil {
-		t.Fatalf("walk grok-hub: %v", err)
-	}
-	if checkedProdFiles == 0 {
-		t.Fatal("architecture guard inspected 0 production .go files")
-	}
-
-	verifyAcyclicGraph(t, importGraph)
-}
-
-func checkFileImports(
-	t *testing.T,
-	relFile, pkgRel string,
-	isTestFile bool,
-	imports []*ast.ImportSpec,
-	graph map[string]map[string]bool,
-) {
-	for _, imp := range imports {
-		rawPath, err := strconv.Unquote(imp.Path.Value)
-		if err != nil {
-			continue
-		}
-		if shared, ok := strings.CutPrefix(rawPath, sharedImportPrefix); ok && !isTestFile {
-			if !slices.Contains(allowedSharedDeps[pkgRel], shared) {
-				t.Errorf("%s (%s) imports subhub/%s, allowed are %v", relFile, pkgRel, shared, allowedSharedDeps[pkgRel])
-			}
-		}
-		if !strings.HasPrefix(rawPath, moduleImportPrefix) {
-			continue
-		}
-		depRel := strings.TrimPrefix(rawPath, moduleImportPrefix)
-
-		if isTestFile || depRel == pkgRel {
-			continue
-		}
-
-		if graph[pkgRel] == nil {
-			graph[pkgRel] = make(map[string]bool)
-		}
-		graph[pkgRel][depRel] = true
-
-		checkLayerBoundary(t, relFile, pkgRel, depRel)
+	if starts != 1 {
+		t.Errorf("the module starts %d outbound bridges, want the one in internal/bridge", starts)
 	}
 }
 
-func checkLayerBoundary(t *testing.T, relFile, pkgRel, depRel string) {
-	allowed, known := allowedInternalDeps[pkgRel]
-	if !known {
-		t.Errorf("%s belongs to unregistered internal package %q (register in architecture_guard_test.go)", relFile, pkgRel)
-		return
-	}
-	if !slices.Contains(allowed, depRel) {
-		t.Errorf("%s (%s) imports %q, violating package layer allowlist %v", relFile, pkgRel, depRel, allowed)
-	}
-}
-
-func verifyAcyclicGraph(t *testing.T, graph map[string]map[string]bool) {
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	state := make(map[string]int, len(graph))
-	var stack []string
-
-	var dfs func(pkg string)
-	dfs = func(pkg string) {
-		state[pkg] = visiting
-		stack = append(stack, pkg)
-		for dep := range graph[pkg] {
-			switch state[dep] {
-			case visiting:
-				idx := slices.Index(stack, dep)
-				cycle := append(slices.Clone(stack[max(idx, 0):]), dep)
-				t.Errorf("internal package import cycle detected: %s", strings.Join(cycle, " -> "))
-			case unvisited:
-				dfs(dep)
-			}
-		}
-		stack = stack[:len(stack)-1]
-		state[pkg] = visited
-	}
-
-	for pkg := range graph {
-		if state[pkg] == unvisited {
-			dfs(pkg)
-		}
-	}
-}
-
-func countFileLines(src []byte) int {
-	trimmed := bytes.TrimRight(src, "\r\n")
-	if len(trimmed) == 0 {
-		return 0
-	}
-	return bytes.Count(trimmed, []byte{'\n'}) + 1
-}
-
-func countStructFields(st *ast.StructType) int {
-	if st == nil || st.Fields == nil {
-		return 0
-	}
-	total := 0
-	for _, f := range st.Fields.List {
-		total += max(len(f.Names), 1)
-	}
-	return total
-}
-
-func inspectProdAST(t *testing.T, fset *token.FileSet, rel string, af *ast.File) {
-	namedStructs := make(map[*ast.StructType]string)
-	ast.Inspect(af, func(n ast.Node) bool {
-		if ts, ok := n.(*ast.TypeSpec); ok {
-			if st, isSt := ts.Type.(*ast.StructType); isSt {
-				namedStructs[st] = ts.Name.Name
-			}
-		}
-		return true
+func TestEgressGuardDetectsDirectConnections(t *testing.T) {
+	archtest.CheckEgressCases(t, egressRules, []archtest.EgressCase{
+		{Name: "tls import", Pkg: "internal/engine", Src: `import "crypto/tls"; var _ tls.Config`},
+		{Name: "client literal", Pkg: "internal/httpapi", Src: `import "net/http"; var c = &http.Client{}`},
+		{Name: "aliased transport", Pkg: "internal/session", Src: `import h "net/http"; var c = new(h.Transport)`},
+		{Name: "default client", Pkg: "cmd/grok-hub", Src: `import "net/http"; var _, _ = http.Get("https://grok.com")`},
+		{Name: "dialer", Pkg: "internal/webui", Src: `import "net"; var d net.Dialer`},
+		{Name: "websocket", Pkg: "internal/httpapi", Src: `import "github.com/coder/websocket"; var d = websocket.Dial`},
+		{Name: "dot import", Pkg: "internal/engine", Src: `import . "net/http"; var c Client`},
+		{Name: "tls in bridge", Pkg: "internal/bridge", Src: `import _ "crypto/tls"`},
+		{Name: "subprocess", Pkg: "internal/engine", Src: `import "os/exec"; var c = exec.Command("curl")`},
+		{Name: "reverse proxy", Pkg: "internal/httpapi", Src: `import "net/http/httputil"; var p httputil.ReverseProxy`},
+		{Name: "raw connect", Pkg: "internal/grok", Src: `import "syscall"; var c = syscall.Connect`},
+		{Name: "grpc", Pkg: "internal/httpapi", Src: `import "google.golang.org/grpc"; var c grpc.ClientConn`},
+		{Name: "default client in bridge", Pkg: "internal/bridge", Src: `import "net/http"; var c = http.DefaultClient`},
+		{Name: "http.Get in bridge", Pkg: "internal/bridge", Src: `import "net/http"; var _, _ = http.Get("https://grok.com")`},
+		{Name: "any client in bridge", Pkg: "internal/bridge", Src: `import "net/http"; var rt http.RoundTripper; var c = &http.Client{Transport: rt}`},
+		{Name: "dialer in store", Pkg: "internal/store", Src: `import "net"; var d net.Dialer`},
+		{Name: "tls in store", Pkg: "internal/store", Src: `import "crypto/tls"; var _ tls.Config`},
+		{Name: "websocket in bridge", Pkg: "internal/bridge", Src: `import "github.com/coder/websocket"; var d = websocket.Dial`},
+		{Name: "start process", Pkg: "internal/engine", Src: `import "os"; var p, _ = os.StartProcess("curl", nil, nil)`},
+		{Name: "inbound server", Pkg: "cmd/grok-hub", Src: `import "net/http"; var s http.Server; var m = http.MethodGet`, Fine: true},
+		{Name: "signal", Pkg: "cmd/grok-hub", Src: `import "syscall"; var s = syscall.SIGTERM`, Fine: true},
+		{Name: "grpc status", Pkg: "internal/httpapi", Src: `import "google.golang.org/grpc/status"; var e = status.Error`, Fine: true},
 	})
-
-	ast.Inspect(af, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.StructType:
-			if fields := countStructFields(x); fields > maxStructFields {
-				pos := fset.Position(x.Pos())
-				name := namedStructs[x]
-				if name == "" {
-					name = "<anonymous>"
-				}
-				t.Errorf("%s:%d: struct %s has %d fields (must be <= %d)", rel, pos.Line, name, fields, maxStructFields)
-			}
-		case *ast.FuncDecl:
-			if x.Body != nil {
-				if depth := maxBlockNesting(x.Body, 0); depth > maxFuncBlockNesting {
-					pos := fset.Position(x.Pos())
-					t.Errorf("%s:%d: func %s has max block nesting %d (must be <= %d)", rel, pos.Line, x.Name.Name, depth, maxFuncBlockNesting)
-				}
-			}
-		case *ast.FuncLit:
-			if x.Body != nil {
-				if depth := maxBlockNesting(x.Body, 0); depth > maxFuncBlockNesting {
-					pos := fset.Position(x.Pos())
-					t.Errorf("%s:%d: closure has max block nesting %d (must be <= %d)", rel, pos.Line, depth, maxFuncBlockNesting)
-				}
-			}
-		}
-		return true
-	})
-}
-
-func maxBlockNesting(node ast.Node, cur int) int {
-	if node == nil {
-		return cur
-	}
-	best := cur
-	checkList := func(list []ast.Stmt, next int) {
-		for _, s := range list {
-			if d := maxBlockNesting(s, next); d > best {
-				best = d
-			}
-		}
-	}
-	checkExprs := func(next int, exprs ...ast.Node) {
-		for _, root := range exprs {
-			if root == nil {
-				continue
-			}
-			ast.Inspect(root, func(n ast.Node) bool {
-				if fl, ok := n.(*ast.FuncLit); ok {
-					if d := maxBlockNesting(fl, next); d > best {
-						best = d
-					}
-					return false
-				}
-				return true
-			})
-		}
-	}
-	switch s := node.(type) {
-	case *ast.LabeledStmt:
-		return maxBlockNesting(s.Stmt, cur)
-	case *ast.BlockStmt:
-		checkList(s.List, cur)
-	case *ast.FuncLit:
-		next := cur + 1
-		if next > best {
-			best = next
-		}
-		if d := maxBlockNesting(s.Body, next); d > best {
-			best = d
-		}
-	case *ast.IfStmt:
-		next := cur + 1
-		if next > best {
-			best = next
-		}
-		checkExprs(cur, s.Init, s.Cond)
-		if d := maxBlockNesting(s.Body, next); d > best {
-			best = d
-		}
-		if _, isElseIf := s.Else.(*ast.IfStmt); isElseIf {
-			if d := maxBlockNesting(s.Else, cur); d > best {
-				best = d
-			}
-		} else if d := maxBlockNesting(s.Else, next); d > best {
-			best = d
-		}
-	case *ast.ForStmt:
-		checkExprs(cur, s.Init, s.Cond, s.Post)
-		if d := maxBlockNesting(s.Body, cur+1); d > best {
-			best = d
-		}
-	case *ast.RangeStmt:
-		checkExprs(cur, s.Key, s.Value, s.X)
-		if d := maxBlockNesting(s.Body, cur+1); d > best {
-			best = d
-		}
-	case *ast.SwitchStmt:
-		checkExprs(cur, s.Init, s.Tag)
-		if s.Body != nil {
-			checkList(s.Body.List, cur+1)
-		}
-	case *ast.TypeSwitchStmt:
-		checkExprs(cur, s.Init, s.Assign)
-		if s.Body != nil {
-			checkList(s.Body.List, cur+1)
-		}
-	case *ast.SelectStmt:
-		if s.Body != nil {
-			checkList(s.Body.List, cur+1)
-		}
-	case *ast.CaseClause:
-		for _, e := range s.List {
-			checkExprs(cur, e)
-		}
-		checkList(s.Body, cur)
-	case *ast.CommClause:
-		checkExprs(cur, s.Comm)
-		checkList(s.Body, cur)
-	default:
-		checkExprs(cur, s)
-	}
-	return best
-}
-
-func TestNestingIsCountedBehindLabels(t *testing.T) {
-	const src = "package p\nfunc f() {\nouter:\n\tfor {\n\t\tfor {\n\t\t\tif true {\n\t\t\t\tif true {\n\t\t\t\t\tcontinue outer\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n"
-	file, err := parser.ParseFile(token.NewFileSet(), "f.go", src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if depth := maxBlockNesting(file.Decls[0].(*ast.FuncDecl).Body, 0); depth != 4 {
-		t.Errorf("nesting = %d, want 4", depth)
-	}
 }

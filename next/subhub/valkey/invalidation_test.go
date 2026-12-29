@@ -129,34 +129,4 @@ func TestInvalidateAPIKeysTransientRetryAndPersistentFailureLog(t *testing.T) {
 	if !strings.Contains(logBuf.String(), "failed to invalidate cached api keys") {
 		t.Fatalf("expected structured error log on persistent InvalidateAPIKeys failure, got %q", logBuf.String())
 	}
-
-	// 3. Single-key InvalidateAPIKey shares the exact same transient retry and persistent error+log behavior.
-	rawSingle, _, hashSingle, err := crypto.GenerateAPIKey(crypto.KeyPrefixesFor(codexIdentity()), crypto.KeyKindAccount)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hook.failRemaining.Store(0)
-	if err := cli.SetCachedAPIKey(ctx, hashSingle, valkey.CachedAPIKey{ID: 12, Kind: crypto.KeyKindAccount, AccountID: 12, Status: "active"}, time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	hook.calls.Store(0)
-	hook.failRemaining.Store(1)
-	if err := cli.InvalidateAPIKey(ctx, rawSingle); err != nil {
-		t.Fatalf("expected InvalidateAPIKey to succeed on retry after 1 transient failure, got %v", err)
-	}
-	if gotCalls := hook.calls.Load(); gotCalls != 2 {
-		t.Fatalf("expected InvalidateAPIKey to perform 2 attempts, got %d", gotCalls)
-	}
-	if _, err := cli.GetCachedAPIKey(ctx, hashSingle); !errors.Is(err, valkey.ErrNotFound) {
-		t.Fatalf("expected single key invalidated after transient retry, got err=%v", err)
-	}
-
-	logBuf.Reset()
-	hook.failRemaining.Store(5)
-	if err := cli.InvalidateAPIKey(ctx, hashSingle); err == nil {
-		t.Fatal("expected InvalidateAPIKey to return error on persistent failure")
-	}
-	if !strings.Contains(logBuf.String(), "failed to invalidate cached api keys") {
-		t.Fatalf("expected structured error log on persistent InvalidateAPIKey failure, got %q", logBuf.String())
-	}
 }

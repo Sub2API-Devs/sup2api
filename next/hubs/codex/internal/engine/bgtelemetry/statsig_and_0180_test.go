@@ -14,7 +14,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
 func Test0180StatsigLifecycleMetricsTLSProfileAndThreadSettings(t *testing.T) {
@@ -348,7 +347,7 @@ func Test0180ConvergenceValkeyAuthUpgradeWireConfigSupersedeRLiteAndHistograms(t
 	)
 	unpinnedSnap := newAccountAuthSnapshot(tokOld, "org_91", "inst_91", "http://127.0.0.1:7890", "fp91", false, oldPer)
 	rawUnpinned, _ := json.Marshal(unpinnedSnap)
-	_ = svc.Store().WriteBackendOnly(ctx, pluginsdk.KVItem{Key: KeyClientAuth(91), Value: rawUnpinned, TTL: TTLClientAuth})
+	_ = svc.Store().Host().KV().Set(ctx, svc.Store().Namespace(), KeyClientAuth(91), rawUnpinned, TTLClientAuth)
 	loaded91, ok := svc.auth.LoadFreshClientAuth(ctx, 91)
 	if !ok || loaded91.Persona.AppVersion != "0.180.0" ||
 		!strings.HasPrefix(loaded91.Persona.UserAgent, "Codex Desktop/0.180.0 ") ||
@@ -361,7 +360,7 @@ func Test0180ConvergenceValkeyAuthUpgradeWireConfigSupersedeRLiteAndHistograms(t
 	pinnedSnap := newAccountAuthSnapshot(tokOld, "org_92", "inst_92", "", "direct", false, pinnedPer)
 	pinnedSnap.PinUserAgentVersion = true
 	rawPinned, _ := json.Marshal(pinnedSnap)
-	_ = svc.Store().WriteBackendOnly(ctx, pluginsdk.KVItem{Key: KeyClientAuth(92), Value: rawPinned, TTL: TTLClientAuth})
+	_ = svc.Store().Host().KV().Set(ctx, svc.Store().Namespace(), KeyClientAuth(92), rawPinned, TTLClientAuth)
 	loaded92, ok := svc.auth.LoadFreshClientAuth(ctx, 92)
 	if !ok || loaded92.Persona.AppVersion != "0.177.3" || !strings.HasPrefix(loaded92.Persona.UserAgent, "codex_cli_rs/0.177.3 ") {
 		t.Fatalf("pinned 0.177.3 snapshot must not be upgraded on LoadFreshClientAuth: %+v", loaded92.Persona)

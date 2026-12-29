@@ -24,14 +24,6 @@ func (h *LockHandle) Name() string {
 	return h.name
 }
 
-// SDKLock returns the underlying *pluginsdk.Lock when backed by Host.Locks(), or nil in offline tests.
-func (h *LockHandle) SDKLock() *pluginsdk.Lock {
-	if h == nil {
-		return nil
-	}
-	return h.sdkLock
-}
-
 // Keep starts background lock renewal via pluginsdk.Lock.Keep when backed by
 // Host.Locks(), or returns a cancellable child context in offline unit tests.
 func (h *LockHandle) Keep(ctx context.Context) (context.Context, context.CancelFunc) {

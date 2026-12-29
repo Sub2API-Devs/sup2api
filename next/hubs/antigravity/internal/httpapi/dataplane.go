@@ -19,11 +19,8 @@ import (
 )
 
 func (s *Server) registerDataplaneRoutes() {
-	// Catch ALL methods and subpaths under /v1beta and /v1 so unmatched calls (including GET /v1beta/...)
-	// always return 404 JSON {"error":{"code":"not_found","message":"route not found"}} and NEVER fall into SPA (§2.3 #16).
-	s.router.Any("/v1beta", writeBackendNotFound)
+	// All methods: the dispatcher answers unknown calls with 404 itself.
 	s.router.Any("/v1beta/*rest", s.handleV1ModelsDispatch)
-	s.router.Any("/v1", writeBackendNotFound)
 	s.router.Any("/v1/*rest", s.handleV1ModelsDispatch)
 }
 
