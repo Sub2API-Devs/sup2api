@@ -93,7 +93,7 @@ function mountSettingsWithHub(opts: {
   const core = fakeCore('antigravity', opts.values ?? {}, ['hub_api_key'])
   let hubStored: HubRemoteSettings = pickRemoteSettings({ ...REMOTE_SETTINGS_DEFAULTS, ...(opts.remote ?? {}) })
   const hubGets: number[] = []
-  const hubPuts: HubRemoteSettings[] = []
+  const hubPuts: Partial<HubRemoteSettings>[] = []
 
   const getSpy = vi.fn(async (path: string) => {
     expect(path).toBe('/hub/settings')
@@ -104,9 +104,9 @@ function mountSettingsWithHub(opts: {
 
   const putSpy = vi.fn(async (path: string, body: unknown) => {
     expect(path).toBe('/hub/settings')
-    const next = pickRemoteSettings(body as M)
+    const next = pickRemoteSettings({ ...hubStored, ...(body as M) })
     assertBackendHubContract(next)
-    hubPuts.push(next)
+    hubPuts.push(body as Partial<HubRemoteSettings>)
     const refused = opts.onPutHub?.()
     if (refused) return refused
     hubStored = { ...next }
@@ -153,7 +153,7 @@ afterEach(() => {
 })
 
 describe('AntigravitySettings', () => {
-  it('saves connection-only { hub_base_url, hub_api_key } locally and pushes edited 24 remote settings via PUT /hub/settings', async () => {
+  it('saves connection-only { hub_base_url, hub_api_key } locally and pushes only the edited remote settings via PUT /hub/settings', async () => {
     const { w, core, settings, hubPuts } = await mountSettingsWithHub({ values: {} })
     expect(settings.value()).toEqual(SETTINGS_DEFAULTS)
     expect(remoteLocked(w)).toBe(true)
@@ -188,6 +188,7 @@ describe('AntigravitySettings', () => {
     await input(w, 'block-datacenter-asn').setValue(true)
     await input(w, 'block-same-subnet24').setValue(true)
     await input(w, 'block-tainted-ip').setValue(true)
+    await input(w, 'block-shared-egress').setValue(true)
     await input(w, 'min-remaining-fraction').setValue('0.15')
     await input(w, 'gzip-request-min-bytes').setValue('134217728')
     settings.set('high_risk_proxy_hosts', ['isp.decodo.com'])
@@ -201,7 +202,6 @@ describe('AntigravitySettings', () => {
     ])
     expect(hubPuts).toHaveLength(1)
     expect(hubPuts[0]).toEqual({
-      ...REMOTE_SETTINGS_DEFAULTS,
       upstream_engine: 'utls',
       client_persona: 'hub',
       utls_profile: 'randomized',
@@ -215,6 +215,7 @@ describe('AntigravitySettings', () => {
       block_datacenter_asn: true,
       block_same_subnet24: true,
       block_tainted_ip: true,
+      block_shared_egress: true,
       min_remaining_fraction: 0.15,
       gzip_request_min_bytes: 134217728,
       high_risk_proxy_hosts: ['isp.decodo.com']
@@ -245,6 +246,26 @@ describe('AntigravitySettings', () => {
     expect(w.get('[data-testid="antigravity-settings-remote-locked"]').text()).toBe('settings.lockedUrlChanged')
     expect(await settings.save()).toBe(true)
     expect(hubPuts).toEqual([])
+  })
+
+  it('never sends what the hub did not report, nor agy_bin, which is read-only', async () => {
+    const { w, settings, hubPuts } = await mountSettingsWithHub({
+      values: { hub_base_url: 'http://127.0.0.1:18920', hub_api_key: 'agh_adm_1' },
+      // An older hub, or a newer one: neither block_shared_egress nor require_proxy is in the answer.
+      onGetHub: () => ({
+        configured: true,
+        reachable: true,
+        settings: { upstream_engine: 'auto', agy_bin: '/opt/agy' } as HubRemoteSettings
+      })
+    })
+    const agyBin = input(w, 'agy-bin')
+    expect((agyBin.element as HTMLInputElement).value).toBe('/opt/agy')
+    expect(agyBin.attributes('disabled')).toBeDefined()
+
+    settings.set('agy_bin', '/tmp/evil')
+    await input(w, 'max-active-sessions').setValue('16')
+    expect(await settings.save()).toBe(true)
+    expect(hubPuts).toEqual([{ max_active_sessions: 16 }])
   })
 
   it('keeps edits and shows localized error when PUT /hub/settings fails', async () => {

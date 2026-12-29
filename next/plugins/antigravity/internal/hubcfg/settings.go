@@ -53,6 +53,7 @@ type RemoteSettings struct {
 	BlockDatacenterASN     bool     `json:"block_datacenter_asn"`
 	BlockSameSubnet24      bool     `json:"block_same_subnet24"`
 	BlockTaintedIP         bool     `json:"block_tainted_ip"`
+	BlockSharedEgress      bool     `json:"block_shared_egress"`
 	HighRiskProxyHosts     []string `json:"high_risk_proxy_hosts"`
 	EgressCheckURL         string   `json:"egress_check_url"`
 	QuotaGateEnabled       bool     `json:"quota_gate_enabled"`
@@ -82,6 +83,7 @@ func DefaultRemoteSettings() RemoteSettings {
 		BlockDatacenterASN:     false,
 		BlockSameSubnet24:      false,
 		BlockTaintedIP:         false,
+		BlockSharedEgress:      false,
 		HighRiskProxyHosts:     []string{"isp.decodo.com", "accel.ipflygates.com"},
 		EgressCheckURL:         "https://ipinfo.io/json",
 		QuotaGateEnabled:       true,
@@ -189,7 +191,38 @@ func ParseRemoteSettingsFromHubData(data gjson.Result) RemoteSettings {
 	return normalizeRemoteFields(out)
 }
 
-// ParseAndValidateRemoteSettings validates a PUT /hub/settings payload.
+// ParseRemoteSettingsPatch validates a PUT /hub/settings payload and returns the
+// submitted fields only, normalized. Fields the hub settings do not have are
+// left out; null is refused, as it would not say which value is meant.
+func ParseRemoteSettingsPatch(raw []byte) (map[string]json.RawMessage, error) {
+	validated, err := ParseAndValidateRemoteSettings(raw)
+	if err != nil {
+		return nil, err
+	}
+	var submitted, patch map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &submitted)
+	canon, _ := json.Marshal(validated)
+	_ = json.Unmarshal(canon, &patch)
+	var fc pluginsdk.FieldErrors
+	for field := range patch {
+		v, ok := submitted[field]
+		if !ok {
+			delete(patch, field)
+		} else if bytes.Equal(v, []byte("null")) {
+			fc = fc.Add(field, "type", field+" must not be null / "+field+" 不能为 null")
+		}
+	}
+	if len(patch) == 0 {
+		fc = fc.Add("", "required", "no known setting was submitted / 未提交任何可识别的设置项")
+	}
+	if err := fc.Err(); err != nil {
+		return nil, err
+	}
+	return patch, nil
+}
+
+// ParseAndValidateRemoteSettings validates a hub settings object, filling any
+// omitted fields from DefaultRemoteSettings.
 func ParseAndValidateRemoteSettings(raw []byte) (RemoteSettings, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || !gjson.ParseBytes(trimmed).IsObject() {

@@ -142,7 +142,8 @@ func (h *hub) startEngineAndAPI(ctx context.Context, cfg *config.Config, st *sto
 	}
 
 	trPool := transport.NewPool(transport.PoolOptions{
-		AllowPrivate: cfg.AllowPrivateUpstream,
+		AllowPrivate:      cfg.AllowPrivateUpstream,
+		AllowPrivateProxy: cfg.AllowPrivateProxy,
 	})
 	acpPool := acp.NewPool(acp.PoolConfig{
 		StateDir: cfg.StateDir,

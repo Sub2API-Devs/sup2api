@@ -3,7 +3,7 @@
 // Displays remote antigravity-hub status, subscription plan, Cloud project_id,
 // quota windows, egress IP / /24 subnet / ASN health report, Google One family
 // group correlation, safe HTTPS verification/appeal links, and inline recovery probe.
-import { computed, ref, watch } from 'vue'
+import { computed, ref, toRef, watch } from 'vue'
 import {
   SAlert,
   SBadge,
@@ -20,21 +20,11 @@ import {
   SSpinner,
   SStatusBadge
 } from '@sub2api/ui'
-import { accountIssueLink, accountIssueText, parseAccountIssue, type AccountIssue } from './accountIssue'
 import AntigravityIssueModal from './AntigravityIssueModal.vue'
-import { classifyPlan, egressAlertOf, familyAlertOf, setCachedAccountIssue, syncCachesFromRemoteView } from './caches'
-import {
-  currentBilingualSide,
-  errorMessage,
-  fetchRemoteAccount,
-  localizeMessage,
-  probeAccountIssue,
-  summarizeIssues,
-  useAntigravityHost,
-  type AccountIssueWire,
-  type IssueProbeResponse,
-  type RemoteAccountView
-} from './host'
+import AntigravityProbeResult from './AntigravityProbeResult.vue'
+import { asnKindOf, asnRiskOf, classifyPlan, egressAlertOf, familyAlertOf, verdictOf } from './caches'
+import { errorMessage, localizeMessage, useAntigravityHost } from './host'
+import { useAccountIssue } from './useAccountIssue'
 
 const props = defineProps<{ account: { id: number; name?: string; status?: string } }>()
 const emit = defineEmits<{ (e: 'changed'): void }>()
@@ -42,39 +32,26 @@ const emit = defineEmits<{ (e: 'changed'): void }>()
 const host = useAntigravityHost()
 const t = host.t
 
-const canManage = computed(
-  () => Boolean(host.permissions?.has?.('antigravity:manage') || host.permissions?.has?.('plugin:manage'))
-)
-
-const loading = ref(false)
-const remote = ref<RemoteAccountView | null>(null)
-const remoteFailure = ref<unknown>(null)
-const rawIssue = ref<AccountIssueWire | null>(null)
-const probing = ref(false)
-const probeResponse = ref<IssueProbeResponse | null>(null)
-const probeFailure = ref<unknown>(null)
+const canManage = computed(() => host.can('antigravity:manage'))
 const recoveryModalOpen = ref(false)
 
-let loadSeq = 0
+const {
+  loading,
+  remote,
+  remoteFailure,
+  issue: currentIssue,
+  issueDescription,
+  actionLink: safeActionLink,
+  probing,
+  probeResponse,
+  probeErrorText,
+  load,
+  probe
+} = useAccountIssue(toRef(props, 'account'), () => emit('changed'))
 
 const remoteWarning = computed(() =>
   remoteFailure.value === null ? '' : errorMessage(remoteFailure.value, t('settings.remoteUnknownReason'))
 )
-const probeErrorText = computed(() =>
-  probeFailure.value === null ? '' : errorMessage(probeFailure.value, t('actionFailed'))
-)
-
-const currentIssue = computed<AccountIssue | null>(() => parseAccountIssue(rawIssue.value))
-const safeActionLink = computed(() => (currentIssue.value ? accountIssueLink(currentIssue.value) : null))
-
-const issueDescription = computed(() => {
-  const iss = currentIssue.value
-  if (!iss) return ''
-  return (
-    accountIssueText(iss, currentBilingualSide()) ||
-    t(iss.code === 'account_banned' ? 'issue.bannedDefaultMsg' : 'issue.verifyDefaultMsg')
-  )
-})
 
 const plan = computed(() => classifyPlan(remote.value?.plan_type, remote.value?.plan_label))
 const egress = computed(() => remote.value?.egress ?? null)
@@ -88,93 +65,33 @@ const locationText = computed(() => {
   return [e.country, e.region, e.city].filter(Boolean).join(' / ')
 })
 
+// A value the hub added later is shown as it is.
 const asnKindRiskText = computed(() => {
   const e = egress.value
   if (!e) return ''
-  return [e.asn_kind, e.asn_risk].filter(Boolean).join(' · ')
+  const kind = asnKindOf(e)
+  const risk = asnRiskOf(e)
+  return [kind ? t(`egress.kind.${kind}`) : e.asn_kind, risk ? t(`egress.risk.${risk}`) : e.asn_risk]
+    .filter(Boolean)
+    .join(' · ')
 })
 
-function deriveRemoteIssue(view?: RemoteAccountView | null): AccountIssueWire | null {
-  if (!view) return null
-  if (view.status === 'banned' || view.appeal_url) {
-    return {
-      code: 'account_banned',
-      message: view.status_reason || view.last_error || '',
-      appeal_url: view.appeal_url
-    }
-  }
-  if (view.status === 'verification_required' || view.verify_url) {
-    return {
-      code: 'verification_required',
-      message: view.status_reason || view.last_error || '',
-      verify_url: view.verify_url
-    }
-  }
-  return null
-}
+const verdictText = computed(() => {
+  const e = egress.value
+  if (!e) return ''
+  const verdict = verdictOf(e)
+  return verdict ? t(`egress.verdict.${verdict}`) : (e.verdict ?? '')
+})
 
-async function load() {
-  const id = props.account.id
-  const seq = ++loadSeq
-  loading.value = true
-  remoteFailure.value = null
-  try {
-    const [remoteRes, issueRes] = await Promise.all([
-      fetchRemoteAccount(id),
-      summarizeIssues([id]).catch(() => ({ accounts: {} as Record<string, AccountIssueWire> }))
-    ])
-    if (seq !== loadSeq || props.account.id !== id) return
-    if (remoteRes?.reachable && remoteRes.account) {
-      remote.value = remoteRes.account
-      syncCachesFromRemoteView(id, remoteRes.account)
-    } else {
-      remote.value = null
-      remoteFailure.value = remoteRes && !remoteRes.reachable && remoteRes.warning ? remoteRes.warning : null
-    }
-    const found = issueRes?.accounts?.[String(id)] ?? deriveRemoteIssue(remoteRes?.account)
-    rawIssue.value = found ?? null
-    setCachedAccountIssue(id, found ?? null)
-  } catch (e) {
-    if (seq === loadSeq && props.account.id === id) {
-      remote.value = null
-      remoteFailure.value = e
-    }
-  } finally {
-    if (seq === loadSeq && props.account.id === id) loading.value = false
-  }
-}
+const familyResetText = computed(() => {
+  const raw = family.value?.reset_at
+  return raw ? host.i18n.formatDateTime(raw) || raw : ''
+})
 
-watch(() => props.account.id, () => {
-  probeResponse.value = null
-  probeFailure.value = null
-  void load()
-}, { immediate: true })
+watch(() => props.account.id, () => void load(), { immediate: true })
 
 async function runInlineProbe() {
-  const id = props.account.id
-  if (!id || probing.value) return
-  const hadIssue = currentIssue.value !== null
-  probing.value = true
-  probeFailure.value = null
-  probeResponse.value = null
-  try {
-    const res = await probeAccountIssue({ account_id: id })
-    if (props.account.id !== id) return
-    probeResponse.value = res
-    rawIssue.value = res.issue ?? null
-    setCachedAccountIssue(id, res.issue ?? null)
-    if (res.restored) {
-      host.toast?.(t('issueModal.restoredToast'), 'success')
-      emit('changed')
-    } else if (res.probe.ok && hadIssue) {
-      emit('changed')
-    }
-    await load()
-  } catch (e) {
-    if (props.account.id === id) probeFailure.value = e
-  } finally {
-    probing.value = false
-  }
+  if (await probe()) await load()
 }
 
 function onModalChanged() {
@@ -194,7 +111,7 @@ function onModalChanged() {
         </SBadge>
       </div>
       <div class="antigravity-row">
-        <SButton size="sm" icon="refresh" :loading="loading" data-testid="antigravity-tab-refresh" @click="load">
+        <SButton size="sm" icon="refresh" :loading="loading" data-testid="antigravity-tab-refresh" @click="load()">
           {{ t('tab.refresh') }}
         </SButton>
         <SButton
@@ -262,36 +179,7 @@ function onModalChanged() {
       </div>
     </SAlert>
 
-    <!-- Inline Probe Feedback -->
-    <div v-if="probeResponse" data-testid="antigravity-tab-probe-result">
-      <SAlert v-if="probeResponse.restored" tone="success" dense :title="t('issueModal.restoredTitle')">
-        {{
-          t('issueModal.restoredDetail', {
-            model: probeResponse.probe.response_model || probeResponse.probe.model || 'gemini-2.5-flash',
-            ms: probeResponse.probe.latency_ms ?? 0
-          })
-        }}
-      </SAlert>
-      <SAlert
-        v-else-if="probeResponse.probe.ok && probeResponse.status === 'disabled'"
-        tone="info"
-        dense
-        :title="t('issueModal.manualDisabledTitle')"
-      >
-        {{ t('issueModal.manualDisabledDetail') }}
-      </SAlert>
-      <SAlert v-else-if="probeResponse.probe.ok" tone="success" dense :title="t('issueModal.probeOkTitle')">
-        {{
-          t('issueModal.probeOkDetail', {
-            model: probeResponse.probe.response_model || probeResponse.probe.model || 'gemini-2.5-flash',
-            ms: probeResponse.probe.latency_ms ?? 0
-          })
-        }}
-      </SAlert>
-      <SAlert v-else tone="warning" dense :title="t('issueModal.probeFailedTitle')">
-        <span class="antigravity-break">{{ localizeMessage(probeResponse.message || probeResponse.probe.message || '') }}</span>
-      </SAlert>
-    </div>
+    <AntigravityProbeResult v-if="probeResponse" :response="probeResponse" dense data-testid="antigravity-tab-probe-result" />
 
     <SAlert v-if="probeErrorText" tone="danger" dense data-testid="antigravity-tab-probe-error">
       <span class="antigravity-break">{{ probeErrorText }}</span>
@@ -327,7 +215,7 @@ function onModalChanged() {
             :label="t('tab.totalRequests')"
             :value="String(remote.total_requests)"
           />
-          <SDescItem v-if="remote.last_error" :label="t('tab.lastError')" :value="remote.last_error" />
+          <SDescItem v-if="remote.last_error" :label="t('tab.lastError')" :value="localizeMessage(remote.last_error)" />
           <SDescItem v-if="remote.quota?.windows?.length" :label="t('tab.quotaWindows')">
             <div class="antigravity-row">
               <SBadge
@@ -364,12 +252,12 @@ function onModalChanged() {
                   </SBadge>
                 </div>
               </SDescItem>
-              <SDescItem :label="t('tab.egressAsn')" :value="egress.asn_label || egress.org || '—'" />
+              <SDescItem :label="t('tab.egressAsn')" :value="localizeMessage(egress.asn_label || egress.org || '—')" />
               <SDescItem v-if="asnKindRiskText" :label="t('tab.egressKindRisk')">
-                <SBadge size="xs" :tone="egressAlert?.tone ?? 'info'">{{ asnKindRiskText }}</SBadge>
+                <SBadge size="xs" :tone="egressAlert?.tone ?? 'info'" data-testid="antigravity-tab-asn-kind">{{ asnKindRiskText }}</SBadge>
               </SDescItem>
-              <SDescItem v-if="egress.verdict" :label="t('tab.egressVerdict')">
-                <SBadge size="xs" :tone="egressAlert?.tone ?? 'success'" dot>{{ egress.verdict }}</SBadge>
+              <SDescItem v-if="verdictText" :label="t('tab.egressVerdict')">
+                <SBadge size="xs" :tone="egressAlert?.tone ?? 'success'" dot>{{ verdictText }}</SBadge>
               </SDescItem>
               <SDescItem v-if="egress.tainted_by" :label="t('tab.egressTaintedBy')">
                 <SBadge size="xs" tone="danger">{{ egress.tainted_by }}</SBadge>
@@ -378,7 +266,7 @@ function onModalChanged() {
             </SDescriptions>
 
             <ul v-if="egress.warnings?.length" class="antigravity-warning-list" data-testid="antigravity-tab-egress-warnings">
-              <li v-for="(w, idx) in egress.warnings" :key="idx">{{ w }}</li>
+              <li v-for="(w, idx) in egress.warnings" :key="idx">{{ localizeMessage(w) }}</li>
             </ul>
           </div>
         </template>
@@ -419,10 +307,10 @@ function onModalChanged() {
               :value="family.banned_peer_ids.map((n) => `#${n}`).join(', ')"
               mono
             />
-            <SDescItem v-if="family.reset_at" :label="t('tab.familyResetAt')" :value="family.reset_at" mono />
+            <SDescItem v-if="familyResetText" :label="t('tab.familyResetAt')" :value="familyResetText" />
           </SDescriptions>
           <SHint v-if="family.message" size="xs" :tone="family.has_banned_peer ? 'danger' : 'warning'">
-            {{ family.message }}
+            {{ localizeMessage(family.message) }}
           </SHint>
         </template>
         <SHint v-else size="xs" data-testid="antigravity-tab-family-empty">{{ t('tab.familyEmpty') }}</SHint>

@@ -5,17 +5,12 @@ import (
 	"cmp"
 	"container/list"
 	"context"
-	"crypto/tls"
-	"errors"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/net/http2"
 )
 
 const (
@@ -41,7 +36,9 @@ type PoolOptions struct {
 	MaxEntries                int
 	IdleTimeout               time.Duration
 	ReapInterval              time.Duration
-	AllowPrivate              bool
+	AllowPrivate              bool // allow private targets and private proxies
+	AllowPrivateProxy         bool // allow account proxies on private addresses, but not private targets
+	ResponseHeaderTimeout     time.Duration
 	InsecureSkipVerifyForTest bool
 	ProxyDialAddrForTest      func(proxyAddr string) string
 }
@@ -75,35 +72,18 @@ type poolKey struct {
 	preferH2  bool
 }
 
-type accountRoundTripper struct {
-	key      poolKey
-	h1       *http.Transport
-	h2       *http2.Transport
-	preferH2 bool
-	lastUsed time.Time
-}
-
-func (a *accountRoundTripper) closeIdle() {
-	if a.h2 != nil {
-		a.h2.CloseIdleConnections()
-	}
-	if a.h1 != nil {
-		a.h1.CloseIdleConnections()
-	}
-}
-
 // Pool maintains LRU-bounded, idle-reaped RoundTrippers isolated by (accountID, proxyURL).
 type Pool struct {
-	mu                   sync.Mutex
-	maxEntries           int
-	idleTimeout          time.Duration
-	allowPrivate         bool
-	insecureSkipVerify   bool
-	proxyDialAddrForTest func(string) string
-	lru                  *list.List
-	entries              map[poolKey]*list.Element
-	stopCh               chan struct{}
-	closed               bool
+	mu            sync.Mutex
+	maxEntries    int
+	idleTimeout   time.Duration
+	allowPrivate  bool
+	headerTimeout time.Duration
+	policy        dialPolicy
+	lru           *list.List
+	entries       map[poolKey]*list.Element
+	stopCh        chan struct{}
+	closed        bool
 
 	h1Hits     atomic.Uint64
 	h2Hits     atomic.Uint64
@@ -120,14 +100,14 @@ func NewPool(opts PoolOptions) *Pool {
 	idleTTL := cmp.Or(opts.IdleTimeout, DefaultIdleTimeout)
 	reapInt := cmp.Or(opts.ReapInterval, defaultReapInterval)
 	p := &Pool{
-		maxEntries:           maxEnt,
-		idleTimeout:          idleTTL,
-		allowPrivate:         opts.AllowPrivate,
-		insecureSkipVerify:   opts.AllowPrivate && opts.InsecureSkipVerifyForTest,
-		proxyDialAddrForTest: proxyRewriterIfAllowed(opts),
-		lru:                  list.New(),
-		entries:              make(map[poolKey]*list.Element),
-		stopCh:               make(chan struct{}),
+		maxEntries:    maxEnt,
+		idleTimeout:   idleTTL,
+		allowPrivate:  opts.AllowPrivate,
+		headerTimeout: max(opts.ResponseHeaderTimeout, 0),
+		policy:        newDialPolicy(opts),
+		lru:           list.New(),
+		entries:       make(map[poolKey]*list.Element),
+		stopCh:        make(chan struct{}),
 	}
 	go p.reapLoop(reapInt)
 	return p
@@ -176,41 +156,18 @@ func (p *Pool) Do(ctx context.Context, req Request) (*http.Response, error) {
 		profile:   NormalizeProfile(req.Profile),
 		preferH2:  req.PreferHTTP2,
 	}
-	rt, err := p.getOrCreate(key, time.Now())
-	if err != nil {
-		return nil, err
-	}
 	outReq, err := buildOutboundRequest(ctx, req, targetURL.String())
 	if err != nil {
 		return nil, err
 	}
-	return p.roundTrip(rt, outReq)
-}
-
-func (p *Pool) roundTrip(rt *accountRoundTripper, req *http.Request) (*http.Response, error) {
-	if rt.preferH2 && rt.h2 != nil && strings.EqualFold(req.URL.Scheme, "https") {
-		resp, err := rt.h2.RoundTrip(req)
-		if err == nil {
-			p.h2Hits.Add(1)
-			return resp, nil
-		}
-		if !errors.Is(err, errFallbackH1) {
-			return nil, err
-		}
-		if req.GetBody != nil {
-			freshBody, bErr := req.GetBody()
-			if bErr != nil {
-				return nil, bErr
-			}
-			req = req.Clone(req.Context())
-			req.Body = freshBody
-		}
+	rt := p.acquire(key, time.Now())
+	resp, err := p.roundTrip(rt, outReq)
+	if err != nil {
+		p.release(rt)
+		return nil, err
 	}
-	resp, err := rt.h1.RoundTrip(req)
-	if err == nil {
-		p.h1Hits.Add(1)
-	}
-	return resp, err
+	resp.Body = &releasingBody{ReadCloser: resp.Body, release: func() { p.release(rt) }}
+	return resp, nil
 }
 
 func buildOutboundRequest(ctx context.Context, req Request, urlStr string) (*http.Request, error) {
@@ -236,89 +193,54 @@ func buildOutboundRequest(ctx context.Context, req Request, urlStr string) (*htt
 	return outReq, nil
 }
 
-func (p *Pool) getOrCreate(key poolKey, now time.Time) (*accountRoundTripper, error) {
+// acquire returns the RoundTripper of key and marks it in use until release.
+func (p *Pool) acquire(key poolKey, now time.Time) *accountRoundTripper {
 	p.mu.Lock()
 	if el, ok := p.entries[key]; ok {
 		rt := el.Value.(*accountRoundTripper)
 		rt.lastUsed = now
+		rt.active++
 		p.lru.MoveToFront(el)
 		p.mu.Unlock()
-		return rt, nil
+		return rt
 	}
-	p.mu.Unlock()
-
 	created := p.buildRoundTripper(key, now)
+	created.active = 1
 	var evicted []*accountRoundTripper
-
-	p.mu.Lock()
-	if el, ok := p.entries[key]; ok {
-		rt := el.Value.(*accountRoundTripper)
-		rt.lastUsed = now
-		p.lru.MoveToFront(el)
-		p.mu.Unlock()
-		created.closeIdle()
-		return rt, nil
-	}
 	for len(p.entries) >= p.maxEntries {
-		back := p.lru.Back()
-		if back == nil {
-			break
-		}
-		old := back.Value.(*accountRoundTripper)
-		p.lru.Remove(back)
-		delete(p.entries, old.key)
+		old := p.lru.Back().Value.(*accountRoundTripper)
+		p.detachLocked(old)
 		evicted = append(evicted, old)
 		p.evicted.Add(1)
 	}
-	el := p.lru.PushFront(created)
-	p.entries[key] = el
+	p.entries[key] = p.lru.PushFront(created)
 	p.mu.Unlock()
 
 	for _, old := range evicted {
 		old.closeIdle()
 	}
-	return created, nil
+	return created
 }
 
-func (p *Pool) buildRoundTripper(key poolKey, now time.Time) *accountRoundTripper {
-	skipVerify := p.insecureSkipVerify
-	rewrite := p.proxyDialAddrForTest
-	h1 := &http.Transport{
-		ForceAttemptHTTP2:     false,
-		MaxIdleConns:          4,
-		MaxIdleConnsPerHost:   2,
-		MaxConnsPerHost:       4,
-		IdleConnTimeout:       180 * time.Second,
-		ResponseHeaderTimeout: 300 * time.Second,
-		ExpectContinueTimeout: 2 * time.Second,
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return dialThroughProxy(ctx, key.proxyURL, addr, skipVerify, rewrite)
-		},
-		DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return dialUtlsConn(ctx, key.proxyURL, addr, key.profile, []string{"http/1.1"}, skipVerify, rewrite)
-		},
+// release ends one request. The last request of an already evicted entry closes the connections that were still busy
+// when the entry was evicted.
+func (p *Pool) release(rt *accountRoundTripper) {
+	p.mu.Lock()
+	rt.active--
+	rt.lastUsed = time.Now()
+	closeNow := rt.detached && rt.active == 0
+	p.mu.Unlock()
+	if closeNow {
+		rt.closeIdle()
 	}
-	var h2 *http2.Transport
-	if key.preferH2 {
-		h2 = &http2.Transport{
-			AllowHTTP:                  false,
-			ReadIdleTimeout:            60 * time.Second,
-			PingTimeout:                15 * time.Second,
-			StrictMaxConcurrentStreams: true,
-			DialTLSContext: func(ctx context.Context, _, addr string, _ *tls.Config) (net.Conn, error) {
-				uConn, err := dialUtlsConn(ctx, key.proxyURL, addr, key.profile, []string{"h2", "http/1.1"}, skipVerify, rewrite)
-				if err != nil {
-					return nil, err
-				}
-				if uConn.ConnectionState().NegotiatedProtocol != "h2" {
-					_ = uConn.Close()
-					return nil, errFallbackH1
-				}
-				return uConn, nil
-			},
-		}
+}
+
+func (p *Pool) detachLocked(rt *accountRoundTripper) {
+	if el, ok := p.entries[rt.key]; ok {
+		p.lru.Remove(el)
+		delete(p.entries, rt.key)
 	}
-	return &accountRoundTripper{key: key, h1: h1, h2: h2, preferH2: key.preferH2, lastUsed: now}
+	rt.detached = true
 }
 
 // EvictIdle closes and removes transports idle for at least maxIdle as of now.
@@ -327,7 +249,7 @@ func (p *Pool) EvictIdle(maxIdle time.Duration, now time.Time) int {
 		return 0
 	}
 	stale := p.detachTransports(func(rt *accountRoundTripper) bool {
-		return now.Sub(rt.lastUsed) >= maxIdle
+		return rt.active == 0 && now.Sub(rt.lastUsed) >= maxIdle
 	})
 	if len(stale) > 0 {
 		p.idleReaped.Add(uint64(len(stale)))
@@ -347,8 +269,7 @@ func (p *Pool) detachTransports(match func(*accountRoundTripper) bool) []*accoun
 		prev := el.Prev()
 		rt := el.Value.(*accountRoundTripper)
 		if match(rt) {
-			p.lru.Remove(el)
-			delete(p.entries, rt.key)
+			p.detachLocked(rt)
 			removed = append(removed, rt)
 		}
 		el = prev

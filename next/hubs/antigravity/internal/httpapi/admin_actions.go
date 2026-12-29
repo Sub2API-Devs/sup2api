@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -39,7 +38,7 @@ func (s *Server) runProbeForAccount(c *gin.Context, accountID int64) {
 		return
 	}
 	ctx := c.Request.Context()
-	rec, err := s.backend.GetAccountRecord(ctx, accountID)
+	rec, err := s.eng.LoadAccount(ctx, accountID)
 	if err != nil {
 		s.respondControlError(c, err)
 		return
@@ -58,7 +57,7 @@ func (s *Server) handleRefreshAccountUsage(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	rec, err := s.backend.GetAccountRecord(ctx, id)
+	rec, err := s.eng.LoadAccount(ctx, id)
 	if err != nil {
 		s.respondControlError(c, err)
 		return
@@ -88,23 +87,13 @@ func (s *Server) handleCheckAccountEgress(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	rec, err := s.backend.GetAccountRecord(ctx, id)
+	rec, err := s.eng.LoadAccount(ctx, id)
 	if err != nil {
 		s.respondControlError(c, err)
 		return
 	}
-	peers, err := s.backend.ListAccountPeers(ctx)
+	rep, err := s.eng.CheckAccountEgress(ctx, *rec)
 	if err != nil {
-		s.respondControlError(c, err)
-		return
-	}
-	rep, err := s.eng.CheckProxyEgress(ctx, id, rec.ProxyURL, peers)
-	if err != nil {
-		hubhttp.RespondError(c, http.StatusBadGateway, "proxy_error", s.eng.Redact(err.Error(), rec.ProxyURL))
-		return
-	}
-	rawJSON, _ := json.Marshal(rep)
-	if err := s.backend.SaveAccountEgress(ctx, id, string(rawJSON)); err != nil {
 		s.respondControlError(c, err)
 		return
 	}
@@ -135,12 +124,7 @@ func (s *Server) handleAdhocEgressCheck(c *gin.Context) {
 		}
 	}
 	ctx := c.Request.Context()
-	peers, err := s.backend.ListAccountPeers(ctx)
-	if err != nil {
-		s.respondControlError(c, err)
-		return
-	}
-	rep, err := s.eng.CheckProxyEgress(ctx, req.AccountID, rawProxy, peers)
+	rep, err := s.eng.CheckProxyEgress(ctx, req.AccountID, rawProxy)
 	if err != nil {
 		hubhttp.RespondError(c, http.StatusBadGateway, "proxy_error", s.eng.Redact(err.Error(), rawProxy))
 		return

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
@@ -14,7 +13,7 @@ import (
 
 var ErrAccountNotFound = errors.New("account not found")
 
-// StoreAccountBackend adapts *store.Store to engine.AccountBackend (and hubcore.TokenBackend).
+// StoreAccountBackend adapts *store.Store to engine.AccountBackend.
 type StoreAccountBackend struct {
 	st *store.Store
 }
@@ -24,7 +23,7 @@ func NewStoreAccountBackend(st *store.Store) *StoreAccountBackend {
 	return &StoreAccountBackend{st: st}
 }
 
-// LoadTokens implements hubcore.TokenBackend.
+// LoadTokens returns the account and its tokens for a refresh.
 func (b *StoreAccountBackend) LoadTokens(ctx context.Context, accountID int64) (hubcore.AccountView, hubcore.TokenState, error) {
 	rt, err := b.st.GetAccountRuntime(ctx, accountID)
 	if err != nil {
@@ -59,30 +58,29 @@ func (b *StoreAccountBackend) LoadTokens(ctx context.Context, accountID int64) (
 	return av, ts, nil
 }
 
-// SaveTokens implements hubcore.TokenBackend.
-func (b *StoreAccountBackend) SaveTokens(ctx context.Context, accountID int64, next hubcore.TokenState, _ hubcore.RefreshOutput) error {
-	rt, err := b.st.GetAccountRuntime(ctx, accountID)
-	if err != nil {
-		return err
-	}
-	tok := rt.Tokens
-	tok.AccessToken = next.AccessToken
-	if strings.TrimSpace(next.RefreshToken) != "" {
-		tok.RefreshToken = next.RefreshToken
-	}
+// SaveRefreshedTokens stores a refresh made with usedRefreshToken.
+func (b *StoreAccountBackend) SaveRefreshedTokens(ctx context.Context, accountID int64, usedRefreshToken string, next hubcore.TokenState) error {
+	tok := store.TokenPayload{AccessToken: next.AccessToken, RefreshToken: next.RefreshToken}
 	if !next.ExpiresAt.IsZero() {
 		tok.ExpiresAt = next.ExpiresAt.Unix()
 	}
-	if err := b.st.UpdateAccountTokens(ctx, accountID, tok, nil); err != nil {
-		return err
-	}
-	_, _ = b.st.TransitionAccountStatus(ctx, accountID, store.StatusActive, "", store.StatusAuthExpired)
-	return nil
+	return engineError(b.st.SaveRefreshedTokens(ctx, accountID, usedRefreshToken, tok))
 }
 
-// MarkRefreshRejected implements hubcore.TokenBackend.
-func (b *StoreAccountBackend) MarkRefreshRejected(ctx context.Context, accountID int64, reason string) error {
-	_, err := b.st.TransitionAccountStatus(ctx, accountID, store.StatusAuthExpired, reason, store.AllAccountStatuses...)
+// MarkRefreshRejected sets auth_expired after the upstream refused usedRefreshToken.
+func (b *StoreAccountBackend) MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error {
+	return engineError(b.st.MarkRefreshRejected(ctx, accountID, usedRefreshToken, reason))
+}
+
+// SaveRotatedRefreshToken stores a refresh token agy rotated from baselineRefreshToken, and an email it discovered.
+func (b *StoreAccountBackend) SaveRotatedRefreshToken(ctx context.Context, accountID int64, baselineRefreshToken, newRefreshToken, discoveredEmail string) error {
+	return engineError(b.st.SaveRotatedRefreshTokenCAS(ctx, accountID, baselineRefreshToken, newRefreshToken, discoveredEmail))
+}
+
+func engineError(err error) error {
+	if errors.Is(err, store.ErrCredentialsChanged) {
+		return engine.ErrCredentialsChanged
+	}
 	return err
 }
 
@@ -104,6 +102,11 @@ func (b *StoreAccountBackend) GetAccountRecordWithKeyID(ctx context.Context, acc
 	return runtimeToRecord(*rt), rt.ActiveAPIKeyID, nil
 }
 
+// FindAccountBySubject returns the account of a Google subject_id, or 0 when there is none.
+func (b *StoreAccountBackend) FindAccountBySubject(ctx context.Context, subjectID string) (int64, error) {
+	return b.st.FindAccountBySubject(ctx, subjectID)
+}
+
 // ListAccountPeers returns non-sensitive peer rows for O(1) family-group and subnet24 indexing.
 func (b *StoreAccountBackend) ListAccountPeers(ctx context.Context) ([]engine.AccountPeer, error) {
 	rows, err := b.st.ListAccountPeers(ctx)
@@ -123,7 +126,21 @@ func (b *StoreAccountBackend) ListAccountPeers(ctx context.Context) ([]engine.Ac
 			WeeklyResetUnix: r.WeeklyResetUnix,
 			QuotaJSON:       r.QuotaJSON,
 			EgressJSON:      r.EgressJSON,
+			ProxyFP:         engine.StaticProxyFingerprint(r.ProxyURL),
 		})
+	}
+	return out, nil
+}
+
+// ListTaintedEgress returns the exits banned accounts have used.
+func (b *StoreAccountBackend) ListTaintedEgress(ctx context.Context) ([]engine.TaintedEgress, error) {
+	rows, err := b.st.ListTaintedEgress(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]engine.TaintedEgress, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, engine.TaintedEgress{IP: r.IP, ProxyFP: r.ProxyFP, SourceAccountID: r.SourceAccountID, BanCode: r.BanCode})
 	}
 	return out, nil
 }
@@ -138,36 +155,39 @@ func (b *StoreAccountBackend) SaveAccountEgress(ctx context.Context, accountID i
 	return b.st.UpdateAccountEgressJSON(ctx, accountID, egressJSON)
 }
 
-// SaveRotatedRefreshToken persists an ACP-rotated refresh_token or discovered email without losing access_token.
-func (b *StoreAccountBackend) SaveRotatedRefreshToken(ctx context.Context, accountID int64, newRefreshToken, discoveredEmail string) error {
-	rt, err := b.st.GetAccountRuntime(ctx, accountID)
-	if err != nil {
-		return err
-	}
-	tok := rt.Tokens
-	if strings.TrimSpace(newRefreshToken) != "" {
-		tok.RefreshToken = strings.TrimSpace(newRefreshToken)
-	}
-	var patch *store.AccountProfilePatch
-	if cleanEmail := strings.TrimSpace(discoveredEmail); cleanEmail != "" && rt.Account.Email == "" {
-		patch = &store.AccountProfilePatch{Email: &cleanEmail}
-	}
-	return b.st.UpdateAccountTokens(ctx, accountID, tok, patch)
-}
-
 // RecordVerificationRequired persists verification_required state and verify_url.
 func (b *StoreAccountBackend) RecordVerificationRequired(ctx context.Context, accountID int64, verifyURL, reason, callErr string, recordCall bool) error {
 	return b.st.RecordVerificationRequired(ctx, accountID, verifyURL, reason, callErr, recordCall)
 }
 
-// RecordAccountBanned persists account_banned state, ban_code, and appeal_url.
+// RecordAccountBanned persists account_banned state, ban_code, and appeal_url, and remembers the account's exit.
 func (b *StoreAccountBackend) RecordAccountBanned(ctx context.Context, accountID int64, banCode, appealURL, reason, callErr string, recordCall bool) error {
-	return b.st.RecordAccountBanned(ctx, accountID, banCode, appealURL, reason, callErr, recordCall)
+	if err := b.st.RecordAccountBanned(ctx, accountID, banCode, appealURL, reason, callErr, recordCall); err != nil {
+		return err
+	}
+	rt, err := b.st.GetAccountRuntime(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	exit := store.TaintedEgress{
+		ProxyFP:         engine.StaticProxyFingerprint(rt.ProxyURL),
+		SourceAccountID: accountID,
+		BanCode:         banCode,
+	}
+	if rep := engine.ParseStoredEgressJSON(rt.Account.EgressJSON); rep != nil {
+		exit.IP = rep.IP
+	}
+	return b.st.RecordTaintedEgress(ctx, exit)
 }
 
 // ClearIssuesAndActivate clears verify_url, appeal_url, ban_code, and last_error, restoring active status.
 func (b *StoreAccountBackend) ClearIssuesAndActivate(ctx context.Context, accountID int64, prof *engine.DiscoveredProfile, recordCall bool) error {
 	return b.st.ClearAccountIssuesAndActivate(ctx, accountID, toStoreProfilePatch(prof), recordCall)
+}
+
+// RecordDataPlaneSuccess counts a completed call without lifting a ban or a pending verification.
+func (b *StoreAccountBackend) RecordDataPlaneSuccess(ctx context.Context, accountID int64) error {
+	return b.st.RecordDataPlaneSuccess(ctx, accountID)
 }
 
 // TransitionStatus updates account observation status.
@@ -255,5 +275,5 @@ func SyncSettingsFromStore(ctx context.Context, st *store.Store, eng *engine.Eng
 	if err != nil {
 		return err
 	}
-	return eng.UpdateSettings(raw)
+	return eng.LoadPersistedSettings(raw)
 }

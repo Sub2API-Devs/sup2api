@@ -120,7 +120,7 @@ type AccountRuntime struct {
 	ActiveAPIKeyID int64
 }
 
-// AccountPeerRow carries non-sensitive columns for O(1) family-group and subnet24/tainted indexing.
+// AccountPeerRow carries the columns behind the family-group and egress indexes.
 type AccountPeerRow struct {
 	ID              int64  `gorm:"column:id"`
 	Email           string `gorm:"column:email"`
@@ -132,6 +132,8 @@ type AccountPeerRow struct {
 	WeeklyResetUnix int64  `gorm:"column:weekly_reset_unix"`
 	QuotaJSON       string `gorm:"column:quota_json"`
 	EgressJSON      string `gorm:"column:egress_json"`
+	ProxyEnc        []byte `gorm:"column:proxy_enc"`
+	ProxyURL        string `gorm:"-"`
 }
 
 // UpsertAccountInput carries parameters for CreateOrUpdateOAuthAccount.
@@ -177,6 +179,8 @@ type ListAccountsFilter struct {
 type AccountPatch struct {
 	Name     *string
 	ProxyURL *string // nil = unchanged; "" = clear proxy; non-empty = validate & encrypt
+	// EgressJSON is the exit report of ProxyURL. It replaces the former proxy's; empty leaves the new exit unknown.
+	EgressJSON string
 }
 
 // OverviewStats aggregates dashboard counters across accounts.

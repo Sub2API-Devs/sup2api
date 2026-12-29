@@ -2,16 +2,20 @@ package engine
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/binary"
+	"strconv"
 	"strings"
 )
 
-// PrepareUpstreamRequest normalizes an inbound Gemini GenerateContentRequest according to HubSettings.
-func PrepareUpstreamRequest(rawReq map[string]any, model string, settings HubSettings, isACP bool) map[string]any {
+// PrepareUpstreamRequest normalizes an inbound Gemini GenerateContentRequest according to HubSettings. The session ID is
+// rewritten for the account in every case: one ID seen from two accounts would link them.
+func PrepareUpstreamRequest(rawReq map[string]any, model string, settings HubSettings, isACP bool, accountID int64) map[string]any {
 	if rawReq == nil {
 		rawReq = map[string]any{}
 	}
 	if !settings.NormalizeRequests {
-		return passthroughRequest(rawReq, settings.StripBillingHeaders)
+		return passthroughRequest(rawReq, settings.StripBillingHeaders, accountID)
 	}
 
 	rawContents, _ := rawReq["contents"].([]any)
@@ -66,14 +70,25 @@ func PrepareUpstreamRequest(rawReq map[string]any, model string, settings HubSet
 	if gc := normalizeGenerationConfig(firstAny(rawReq, "generationConfig", "generation_config"), model); gc != nil {
 		out["generationConfig"] = gc
 	}
-	if sid := strField(rawReq, "sessionId"); sid != "" {
-		out["sessionId"] = sid
+	if sid := firstString(rawReq, "sessionId", "session_id"); sid != "" {
+		out["sessionId"] = accountSessionID(accountID, sid)
 	}
 	return out
 }
 
-func passthroughRequest(rawReq map[string]any, stripBilling bool) map[string]any {
+// accountSessionID derives the session ID an account shows upstream: a signed decimal int64, as Antigravity sends it.
+func accountSessionID(accountID int64, sid string) string {
+	sum := sha256.Sum256([]byte("agy-session:" + strconv.FormatInt(accountID, 10) + ":" + sid))
+	return strconv.FormatInt(int64(binary.BigEndian.Uint64(sum[:8])), 10)
+}
+
+func passthroughRequest(rawReq map[string]any, stripBilling bool, accountID int64) map[string]any {
 	cloned := cloneJSONMap(rawReq)
+	for _, key := range []string{"sessionId", "session_id"} {
+		if sid := strField(cloned, key); sid != "" {
+			cloned[key] = accountSessionID(accountID, sid)
+		}
+	}
 	if !stripBilling {
 		return cloned
 	}
@@ -148,11 +163,10 @@ func normalizeSinglePart(pm map[string]any, preModel, stripBilling bool, callNam
 	}
 	out := make(map[string]any)
 	if txt, hasTxt := pm["text"].(string); hasTxt {
-		cleaned := CleanWAFTriggers(txt, preModel)
-		if !stripBilling {
-			cleaned = txt
+		if stripBilling {
+			txt = StripBillingHeadersOnly(txt)
 		}
-		out["text"] = cleaned
+		out["text"] = CleanWAFTriggers(txt, preModel)
 	}
 	if thought, _ := pm["thought"].(bool); thought {
 		out["thought"] = true

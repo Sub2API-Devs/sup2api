@@ -231,6 +231,7 @@ const SETTINGS_SHAPE: HubSettings = {
   block_datacenter_asn: false,
   block_same_subnet24: false,
   block_tainted_ip: false,
+  block_shared_egress: false,
   high_risk_proxy_hosts: [],
   egress_check_url: '',
   quota_gate_enabled: false,

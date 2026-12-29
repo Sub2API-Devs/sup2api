@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"cmp"
+	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
@@ -97,16 +100,41 @@ func (s *Server) applyAccountPatchRequest(c *gin.Context, accountID int64) {
 		return
 	}
 	ctx := c.Request.Context()
-	view, proxyChanged, err := s.store.PatchAccount(ctx, accountID, patch)
+	if err := s.checkPatchedProxy(ctx, accountID, &patch); err != nil {
+		s.respondControlError(c, err)
+		return
+	}
+	var view *store.AccountView
+	err := s.eng.ChangeAccount(accountID, engine.ProxyChanged, func() (proxyChanged bool, err error) {
+		view, proxyChanged, err = s.store.PatchAccount(ctx, accountID, patch)
+		return proxyChanged, err
+	})
 	if err != nil {
 		s.respondControlError(c, err)
 		return
 	}
-	if proxyChanged {
-		s.eng.OnAccountProxyChanged(accountID)
-	}
 	dto := s.newDTOEnricher(ctx).toDTO(view.WithoutAPIKey())
 	hubhttp.RespondData(c, http.StatusOK, dto)
+}
+
+// checkPatchedProxy applies the exit policies to a proxy the account does not have yet, and keeps its exit report.
+func (s *Server) checkPatchedProxy(ctx context.Context, accountID int64, patch *store.AccountPatch) error {
+	if patch.ProxyURL == nil || *patch.ProxyURL == "" {
+		return nil
+	}
+	acc, err := s.eng.LoadAccount(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	next, _, err := crypto.ValidateAndMaskProxyURL(*patch.ProxyURL)
+	if err != nil {
+		return fmt.Errorf("%w: %v", store.ErrInvalidInput, err)
+	}
+	if next == strings.TrimSpace(acc.ProxyURL) {
+		return nil
+	}
+	patch.EgressJSON, err = s.eng.CheckProxyBinding(ctx, accountID, next)
+	return err
 }
 
 func (s *Server) validateAccountPatch(c *gin.Context, req patchAccountRequest) (store.AccountPatch, bool) {
@@ -148,11 +176,14 @@ func (s *Server) handleDeleteAccount(c *gin.Context) {
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
-	if err := s.store.DeleteAccount(c.Request.Context(), id); err != nil {
+	err := s.eng.ChangeAccount(id, engine.AccountDeleted, func() (bool, error) {
+		err := s.store.DeleteAccount(c.Request.Context(), id)
+		return err == nil, err
+	})
+	if err != nil {
 		s.respondControlError(c, err)
 		return
 	}
-	s.eng.OnAccountDeleted(id)
 	hubhttp.RespondData(c, http.StatusOK, gin.H{"deleted": true, "id": id})
 }
 

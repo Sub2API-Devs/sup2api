@@ -4,18 +4,29 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 var disabledNativeTools = []string{
 	"manage_task",
 	"schedule",
+	"read_file",
+	"view_file",
+	"write_file",
+	"write_to_file",
+	"edit_file",
+	"replace_file_content",
+	"multi_replace_file_content",
+	"run_command",
+	"command_status",
+	"bash",
+	"grep_search",
+	"find_by_name",
+	"list_dir",
 	"update_focus",
 	"update_steps",
 	"send_message",
@@ -78,25 +89,6 @@ type AccountHome struct {
 	DiscoveredEmail string
 }
 
-// TokenSync carries the OAuth credentials synced into .gemini/antigravity-cli/antigravity-oauth-token.
-type TokenSync struct {
-	AccessToken  string
-	RefreshToken string
-	ExpiresAt    time.Time
-	ForceWrite   bool
-}
-
-type acpOAuthFile struct {
-	Token struct {
-		AccessToken  string `json:"access_token"`
-		TokenType    string `json:"token_type"`
-		RefreshToken string `json:"refresh_token"`
-		Expiry       string `json:"expiry"`
-	} `json:"token"`
-	AuthMethod   string `json:"auth_method"`
-	IDTokenEmail string `json:"id_token_email,omitempty"`
-}
-
 // ProfileForAccount derives a deterministic stealth profile from accountID.
 func ProfileForAccount(accountID int64) StealthProfile {
 	sum := sha256.Sum256([]byte("agy-acp-stealth:" + strconv.FormatInt(accountID, 10)))
@@ -137,8 +129,9 @@ func PrepareAccountHome(stateDir string, accountID int64, tok TokenSync) (*Accou
 	appDir := filepath.Join(gemDir, "antigravity-cli")
 	gwDir := filepath.Join(homeDir, "gw")
 	wsDir := filepath.Join(homeDir, "ws")
+	tmpDir := filepath.Join(homeDir, "tmp")
 
-	for _, dir := range []string{homeDir, gemDir, cfgDir, pluginDir, agentsDir, appDir, gwDir, wsDir} {
+	for _, dir := range []string{homeDir, gemDir, cfgDir, pluginDir, agentsDir, appDir, gwDir, wsDir, tmpDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("acp: create account dir %s: %w", dir, err)
 		}
@@ -147,7 +140,7 @@ func PrepareAccountHome(stateDir string, accountID int64, tok TokenSync) (*Accou
 	if err := writeZeroToolAgentFiles(cfgDir, pluginDir, agentsDir, appDir, prof.AgentName); err != nil {
 		return nil, err
 	}
-	baseRT, email, err := syncOAuthTokenFile(filepath.Join(appDir, "antigravity-oauth-token"), tok)
+	baseRT, email, err := syncOAuthTokenFile(homeDir, tok)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +170,7 @@ func writeZeroToolAgentFiles(cfgDir, pluginDir, agentsDir, appDir, agentName str
 		return err
 	}
 	agentMD := buildZeroToolAgentMarkdown(agentName)
-	if err := os.WriteFile(filepath.Join(agentsDir, agentName+".md"), []byte(agentMD), 0o600); err != nil {
+	if err := writeFileAtomic(filepath.Join(agentsDir, agentName+".md"), []byte(agentMD)); err != nil {
 		return err
 	}
 	settings := map[string]string{"toolPermission": "request-review", "agentMode": ""}
@@ -199,90 +192,6 @@ func buildZeroToolAgentMarkdown(agentName string) string {
 	return sb.String()
 }
 
-func syncOAuthTokenFile(tokPath string, tok TokenSync) (baselineRefresh, email string, err error) {
-	var existing acpOAuthFile
-	hasFile := false
-	if raw, rErr := os.ReadFile(tokPath); rErr == nil {
-		hasFile = json.Unmarshal(raw, &existing) == nil
-	}
-	fileRT := strings.TrimSpace(existing.Token.RefreshToken)
-	fileAT := strings.TrimSpace(existing.Token.AccessToken)
-	email = strings.ToLower(strings.TrimSpace(existing.IDTokenEmail))
-	inRT := strings.TrimSpace(tok.RefreshToken)
-	inAT := strings.TrimSpace(tok.AccessToken)
-
-	needWrite := (inRT != "" && (!hasFile || tok.ForceWrite || fileRT != inRT)) ||
-		(inRT == "" && inAT != "" && (!hasFile || tok.ForceWrite || (fileRT == "" && fileAT != inAT)))
-	if needWrite {
-		if fileRT != inRT {
-			email = ""
-		}
-		if wErr := writeOAuthTokenDoc(tokPath, inAT, inRT, email, tok.ExpiresAt); wErr != nil {
-			return "", email, wErr
-		}
-		return inRT, email, nil
-	}
-	if inRT != "" {
-		return inRT, email, nil
-	}
-	return fileRT, email, nil
-}
-
-func writeOAuthTokenDoc(tokPath, accessToken, refreshToken, email string, expiresAt time.Time) error {
-	exp := "2000-01-01T00:00:00Z"
-	if !expiresAt.IsZero() {
-		exp = expiresAt.UTC().Format(time.RFC3339)
-	}
-	var doc acpOAuthFile
-	doc.Token.AccessToken = accessToken
-	doc.Token.TokenType = "Bearer"
-	doc.Token.RefreshToken = refreshToken
-	doc.Token.Expiry = exp
-	doc.AuthMethod = "consumer"
-	doc.IDTokenEmail = email
-	return writeJSONAtomic(tokPath, doc)
-}
-
-// ReadRotatedRefreshToken reads .gemini/antigravity-cli/antigravity-oauth-token without modifying disk state
-// and returns a non-empty token only when the subprocess rotated it away from baselineRT.
-func ReadRotatedRefreshToken(homeDir, baselineRT string) string {
-	rot, _ := readOAuthTokenState(homeDir, baselineRT)
-	return rot
-}
-
-func readOAuthTokenState(homeDir, baselineRT string) (rotatedRefresh, email string) {
-	if strings.TrimSpace(homeDir) == "" {
-		return "", ""
-	}
-	tokPath := filepath.Join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	raw, err := os.ReadFile(tokPath)
-	if err != nil {
-		return "", ""
-	}
-	var doc acpOAuthFile
-	if json.Unmarshal(raw, &doc) != nil {
-		return "", ""
-	}
-	fileRT := strings.TrimSpace(doc.Token.RefreshToken)
-	if fileRT != "" && fileRT != strings.TrimSpace(baselineRT) {
-		rotatedRefresh = fileRT
-	}
-	email = strings.ToLower(strings.TrimSpace(doc.IDTokenEmail))
-	return rotatedRefresh, email
-}
-
-func writeJSONAtomic(filePath string, val any) error {
-	raw, err := json.MarshalIndent(val, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp := filePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filePath)
-}
-
 // BuildAccountEnv constructs the isolated subprocess environment for an account's `agy acp` process.
 func BuildAccountEnv(homeDir, proxyURL, timezone, autoCompactOverride string, prof StealthProfile) []string {
 	pathEnv := os.Getenv("PATH")
@@ -293,6 +202,12 @@ func BuildAccountEnv(homeDir, proxyURL, timezone, autoCompactOverride string, pr
 		"HOME=" + homeDir,
 		"USERPROFILE=" + homeDir,
 		"PATH=" + pathEnv,
+		"TMPDIR=" + filepath.Join(homeDir, "tmp"),
+		"TMP=" + filepath.Join(homeDir, "tmp"),
+		"TEMP=" + filepath.Join(homeDir, "tmp"),
+		"XDG_CONFIG_HOME=" + filepath.Join(homeDir, ".config"),
+		"XDG_CACHE_HOME=" + filepath.Join(homeDir, ".cache"),
+		"XDG_STATE_HOME=" + filepath.Join(homeDir, ".local", "state"),
 		"LANG=C.UTF-8",
 		"NO_PROXY=127.0.0.1,localhost",
 		"no_proxy=127.0.0.1,localhost",

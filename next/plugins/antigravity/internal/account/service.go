@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/tidwall/gjson"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -120,81 +118,6 @@ func (s *Service) ClassifyError(
 	in *pluginv1.ClassifyErrorRequest,
 ) (*pluginv1.ClassifyErrorResponse, error) {
 	return s.classifier.Classify(ctx, in, s.now()), nil
-}
-
-// ProcessRawEvents synchronizes account creation, updates, and deletions with
-// antigravity-hub in order.
-func (s *Service) ProcessRawEvents(ctx context.Context, events []*pluginv1.Event) (int64, error) {
-	return s.syncer.ProcessEvents(ctx, events)
-}
-
-func (s *Service) afterAccountEvent(ctx context.Context, e subhubclient.AccountEvent) {
-	switch {
-	case e.Type == subhubclient.EventAccountDeleted:
-		s.evictAccountCaches(ctx, e.AccountID)
-		return
-	case e.Type == subhubclient.EventAccountUpdated && !e.Changed("credentials"):
-		return
-	case e.Type == subhubclient.EventAccountUpdated:
-		s.evictAccountCaches(ctx, e.AccountID)
-	}
-	h := s.host()
-	if h == nil {
-		return
-	}
-	acc, err := h.Account(ctx, e.AccountID)
-	if err != nil {
-		s.log().Warn("antigravity: read account after event", "account_id", e.AccountID, "error", err.Error())
-		return
-	}
-	creds, _ := ParseCredentials(acc.GetCredentialsJson())
-	if sum := creds.Summary(); sum.known() {
-		s.StoreSummary(ctx, e.AccountID, sum)
-	}
-	if e.Type == subhubclient.EventAccountUpdated {
-		s.liftAllPluginBlocks(ctx, e.AccountID)
-	}
-}
-
-func (s *Service) evictAccountCaches(ctx context.Context, id int64) {
-	s.DeleteSummary(ctx, id)
-	if err := s.gate.ClearAccount(ctx, id); err != nil {
-		s.log().Warn("antigravity: clear model cooldowns", "account_id", id, "error", err.Error())
-	}
-	if err := s.issues.DeleteIssue(ctx, id); err != nil {
-		s.log().Warn("antigravity: delete account issue", "account_id", id, "error", err.Error())
-	}
-}
-
-var pluginAutoDisablePrefixes = []string{
-	subhubclient.ReasonAccountBanned,
-	subhubclient.ReasonVerificationRequired,
-	subhubclient.ReasonAuthRejected,
-	subhubclient.ReasonCredentialRejected,
-	subhubclient.ReasonAccountQuota,
-}
-
-func (s *Service) liftAllPluginBlocks(ctx context.Context, id int64) {
-	h := s.host()
-	if h == nil {
-		return
-	}
-	for _, prefix := range pluginAutoDisablePrefixes {
-		_, err := pluginsdk.SetAccountAutomaticState(ctx, h, &pluginv1.SetAccountAutomaticStateRequest{
-			AccountId: id,
-			State: &pluginv1.AccountAutomaticState{
-				Action:            pluginv1.AccountAutomaticState_ACTION_CLEAR,
-				ClearReasonPrefix: prefix,
-			},
-		})
-		if status.Code(err) == codes.Unimplemented {
-			return
-		}
-		if err != nil {
-			s.log().Warn("antigravity: clear automatic disable after credential update", "account_id", id, "error", err.Error())
-			return
-		}
-	}
 }
 
 func (s *Service) host() pluginsdk.Host {
@@ -311,24 +234,17 @@ func (s *Service) requireAdminCallerAndHub(req *pluginv1.HTTPRequest) (hubBase, 
 	return normURL, key, nil
 }
 
+// checkAccountScope fails closed: a host that cannot answer refuses the call.
 func (s *Service) checkAccountScope(
 	ctx context.Context,
 	req *pluginv1.HTTPRequest,
 	action string,
 	accountIDs ...int64,
 ) *pluginv1.HTTPResponse {
-	h := s.host()
-	if h == nil || h.Client() == nil || len(accountIDs) == 0 {
-		return nil
+	if len(accountIDs) == 0 {
+		return nil // no account is touched
 	}
-	resp := pluginsdk.RequireAccounts(ctx, h, req, action, accountIDs...)
-	if resp == nil || resp.GetStatus() != http.StatusServiceUnavailable {
-		return resp
-	}
-	if _, err := pluginsdk.ResolveAccountScope(ctx, h, req, action, accountIDs...); status.Code(err) == codes.Unimplemented {
-		return nil
-	}
-	return resp
+	return pluginsdk.RequireAccounts(ctx, s.host(), req, action, accountIDs...)
 }
 
 func (s *Service) checkAccountReadScope(ctx context.Context, req *pluginv1.HTTPRequest, ids ...int64) *pluginv1.HTTPResponse {

@@ -248,6 +248,9 @@ func (s *Server) handlePutSettings(c *gin.Context) {
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Failed to read request body / 读取请求体失败")
 		return
 	}
+	// Each request changes some fields of the current settings, so two at once would undo each other.
+	s.settingsWriteMu.Lock()
+	defer s.settingsWriteMu.Unlock()
 	canonical, err := s.eng.ValidateSettings(rawBody)
 	if err != nil {
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_settings", hubhttp.EnsureBilingual(err.Error(), "设置参数无效"))

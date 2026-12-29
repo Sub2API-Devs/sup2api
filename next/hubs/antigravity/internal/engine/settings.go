@@ -33,7 +33,7 @@ var defaultHighRiskProxyHosts = []string{
 	"accel.ipflygates.com",
 }
 
-// HubSettings holds the 24 snake_case runtime settings persisted in hub_settings.
+// HubSettings holds the 25 snake_case runtime settings persisted in hub_settings.
 type HubSettings struct {
 	UpstreamEngine         string   `json:"upstream_engine"`
 	AgyBin                 string   `json:"agy_bin"`
@@ -51,6 +51,7 @@ type HubSettings struct {
 	BlockDatacenterASN     bool     `json:"block_datacenter_asn"`
 	BlockSameSubnet24      bool     `json:"block_same_subnet24"`
 	BlockTaintedIP         bool     `json:"block_tainted_ip"`
+	BlockSharedEgress      bool     `json:"block_shared_egress"`
 	HighRiskProxyHosts     []string `json:"high_risk_proxy_hosts"`
 	EgressCheckURL         string   `json:"egress_check_url"`
 	QuotaGateEnabled       bool     `json:"quota_gate_enabled"`
@@ -82,6 +83,7 @@ func DefaultSettings(cliBin, upstreamBaseURL string) HubSettings {
 		BlockDatacenterASN:     false,
 		BlockSameSubnet24:      false,
 		BlockTaintedIP:         false,
+		BlockSharedEgress:      false,
 		HighRiskProxyHosts:     hosts,
 		EgressCheckURL:         DefaultEgressCheckURL,
 		QuotaGateEnabled:       true,
@@ -95,6 +97,7 @@ func DefaultSettings(cliBin, upstreamBaseURL string) HubSettings {
 
 // ParseAndValidateSettings decodes rawJSON onto base while ignoring unknown JSON fields (§2.4),
 // validates enum and numeric ranges, and returns normalized settings plus canonical JSON bytes.
+// agy_bin names a program the Hub runs: it is fixed at the start (base holds it) and cannot be changed here.
 func ParseAndValidateSettings(base HubSettings, rawJSON []byte, allowPrivate bool) (HubSettings, []byte, error) {
 	trimmed := strings.TrimSpace(string(rawJSON))
 	if trimmed == "" || trimmed == "{}" {
@@ -119,6 +122,10 @@ func ParseAndValidateSettings(base HubSettings, rawJSON []byte, allowPrivate boo
 	if err := json.Unmarshal([]byte(trimmed), &next); err != nil {
 		return HubSettings{}, nil, fmt.Errorf("invalid settings field types / 设置字段类型无效: %w", err)
 	}
+	if bin := strings.TrimSpace(next.AgyBin); bin != "" && bin != base.AgyBin {
+		return HubSettings{}, nil, fmt.Errorf("agy_bin is fixed at startup (ANTIGRAVITY_HUB_CLI_BIN) and cannot be changed / agy_bin 只能由启动环境变量 ANTIGRAVITY_HUB_CLI_BIN 指定，不能在线修改")
+	}
+	next.AgyBin = base.AgyBin
 	norm, err := normalizeSettings(next, allowPrivate)
 	if err != nil {
 		return HubSettings{}, nil, err

@@ -107,18 +107,20 @@ func TestDualChannelACPStreamingToolBridgeAndCountTokens(t *testing.T) {
 	}
 
 	// 4. Missing agy binary when upstream_engine="acp" -> 503 local_bridge_unavailable & /healthz 503
-	_, _, _ = doJSON(t, http.MethodPut, env.srv.URL+"/api/v1/settings", env.adminKey, nil, map[string]any{
-		"upstream_engine":   "acp",
-		"agy_bin":           "/nonexistent/missing-agy",
-		"upstream_base_url": env.upstream.srv.URL,
-		"egress_check_url":  env.upstream.srv.URL + "/ipinfo",
-	})
+	// agy_bin belongs to the deployment: another path is refused, the file itself may still disappear.
+	st, _, raw = doJSON(t, http.MethodPut, env.srv.URL+"/api/v1/settings", env.adminKey, nil, map[string]any{"agy_bin": "/bin/sh"})
+	if st != http.StatusBadRequest || env.eng.Settings().AgyBin != binPath {
+		t.Fatalf("PUT /settings with another agy_bin = %d %s, agy_bin %q", st, raw, env.eng.Settings().AgyBin)
+	}
+	if err := os.Remove(binPath); err != nil {
+		t.Fatal(err)
+	}
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", acc.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	if st != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"local_bridge_unavailable"`) {
 		t.Fatalf("expected 503 local_bridge_unavailable when agy binary missing, got %d %s", st, raw)
 	}
 	st, _, raw = doJSON(t, http.MethodGet, env.srv.URL+"/healthz", "", nil, nil)
-	if st != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"bridge_healthy":false`) {
+	if st != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"bridge_healthy":false`) || !strings.Contains(string(raw), `"agy_available":false`) {
 		t.Fatalf("expected /healthz 503 when upstream_engine=acp lacks binary, got %d %s", st, raw)
 	}
 }
@@ -156,7 +158,7 @@ for line in sys.stdin:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}) + "\n")
         sys.stdout.flush()
     elif method == "session/new":
-        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_reauth_123456", "configOptions": []}}) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_reauth_123456", "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": [{"value": "gemini-2.5-flash"}]}]}}) + "\n")
         sys.stdout.flush()
     elif method in ("session/set_config_option", "session/close"):
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}) + "\n")
@@ -182,9 +184,9 @@ type countingAccountBackend struct {
 	saveRotatedCalls atomic.Int32
 }
 
-func (c *countingAccountBackend) SaveRotatedRefreshToken(ctx context.Context, accountID int64, newRefreshToken, discoveredEmail string) error {
+func (c *countingAccountBackend) SaveRotatedRefreshToken(ctx context.Context, accountID int64, baselineRefreshToken, newRefreshToken, discoveredEmail string) error {
 	c.saveRotatedCalls.Add(1)
-	return c.StoreAccountBackend.SaveRotatedRefreshToken(ctx, accountID, newRefreshToken, discoveredEmail)
+	return c.StoreAccountBackend.SaveRotatedRefreshToken(ctx, accountID, baselineRefreshToken, newRefreshToken, discoveredEmail)
 }
 
 var _ engine.AccountBackend = (*countingAccountBackend)(nil)

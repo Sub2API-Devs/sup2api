@@ -48,7 +48,7 @@ for line in sys.stdin:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}) + "\n")
         sys.stdout.flush()
     elif method == "session/new":
-        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_gc_12345678", "configOptions": []}}) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess_gc_12345678", "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": [{"value": "gemini-2.5-flash"}]}]}}) + "\n")
         sys.stdout.flush()
     elif method == "session/prompt":
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess_gc_12345678", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}}}) + "\n")
@@ -109,7 +109,7 @@ time.sleep(60)
 	usageCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	uStart := time.Now()
-	_, _, uErr := acp.RunUsageCommand(usageCtx, bin, tmp, 43, "", "UTC", acp.TokenSync{RefreshToken: "1//0gUsageTimeoutToken"})
+	_, _, uErr := pool.RunUsageCommand(usageCtx, acp.TurnInput{AccountID: 43, AgyBin: bin, Timezone: "UTC", Tokens: acp.TokenSync{RefreshToken: "1//0gUsageTimeoutToken"}})
 	if uErr == nil {
 		t.Fatal("expected timeout error from hanging RunUsageCommand")
 	}
@@ -118,6 +118,22 @@ time.sleep(60)
 	}
 	ugpid := readPIDFile(t, filepath.Join(acp.AccountDir(tmp, 43), "grandchild.pid"))
 	waitPIDGone(t, ugpid)
+}
+
+// When agy itself exits, whatever it left running in its process group goes too.
+func TestGrandchildDiesWithExitedAgy(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "agy")
+	script := "#!/bin/sh\nsleep 60 >/dev/null 2>&1 </dev/null &\necho $! > \"$HOME/grandchild.pid\"\nexit 3\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pool := acp.NewPool(acp.PoolConfig{StateDir: tmp, ReapInterval: time.Hour})
+	defer func() { _ = pool.Close(context.Background()) }()
+	if _, err := pool.ExecuteTurn(context.Background(), acp.TurnInput{AccountID: 5, AgyBin: bin}, nil); err == nil {
+		t.Fatal("expected the exited agy to fail the turn")
+	}
+	waitPIDGone(t, readPIDFile(t, filepath.Join(acp.AccountDir(tmp, 5), "grandchild.pid")))
 }
 
 func readPIDFile(t *testing.T, path string) int {

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"time"
 
@@ -63,6 +64,7 @@ type AccountRecord struct {
 	QuotaJSON       string
 	EgressJSON      string
 	Tokens          AccountTokens
+	Generation      uint64 // see generations
 }
 
 // AccountPeer holds non-sensitive peer metadata for O(1) family-group and egress indexing.
@@ -77,6 +79,15 @@ type AccountPeer struct {
 	WeeklyResetUnix int64
 	QuotaJSON       string
 	EgressJSON      string
+	ProxyFP         string // StaticProxyFingerprint of the account's proxy
+}
+
+// TaintedEgress is an exit IP or static proxy once used by a banned account, which may be deleted by now.
+type TaintedEgress struct {
+	IP              string
+	ProxyFP         string
+	SourceAccountID int64
+	BanCode         string
 }
 
 // DiscoveredProfile carries optional Google account profile updates.
@@ -88,17 +99,30 @@ type DiscoveredProfile struct {
 	ProjectID string
 }
 
+// ErrCredentialsChanged is what the conditional token writes of AccountBackend return when the account no longer
+// holds the refresh token the write is based on.
+var ErrCredentialsChanged = errors.New("account credentials changed meanwhile")
+
 // AccountBackend abstracts store persistence for Engine without importing internal/store.
 type AccountBackend interface {
-	hubcore.TokenBackend
+	LoadTokens(ctx context.Context, accountID int64) (hubcore.AccountView, hubcore.TokenState, error)
+	SaveRefreshedTokens(ctx context.Context, accountID int64, usedRefreshToken string, next hubcore.TokenState) error
+	MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error
+	SaveRotatedRefreshToken(ctx context.Context, accountID int64, baselineRefreshToken, newRefreshToken, discoveredEmail string) error
+
 	GetAccountRecord(ctx context.Context, accountID int64) (*AccountRecord, error)
+	// FindAccountBySubject returns the account of a Google subject_id, or 0 when the Hub has none.
+	FindAccountBySubject(ctx context.Context, subjectID string) (int64, error)
 	ListAccountPeers(ctx context.Context) ([]AccountPeer, error)
+	ListTaintedEgress(ctx context.Context) ([]TaintedEgress, error)
 	SaveAccountQuota(ctx context.Context, accountID int64, quotaJSON string, weeklyResetUnix int64, prof *DiscoveredProfile) error
 	SaveAccountEgress(ctx context.Context, accountID int64, egressJSON string) error
-	SaveRotatedRefreshToken(ctx context.Context, accountID int64, newRefreshToken, discoveredEmail string) error
 	RecordVerificationRequired(ctx context.Context, accountID int64, verifyURL, reason, callErr string, recordCall bool) error
+	// RecordAccountBanned also remembers the account's exit IP and static proxy as tainted.
 	RecordAccountBanned(ctx context.Context, accountID int64, banCode, appealURL, reason, callErr string, recordCall bool) error
+	// ClearIssuesAndActivate is for a passed probe; RecordDataPlaneSuccess keeps a ban or a pending verification.
 	ClearIssuesAndActivate(ctx context.Context, accountID int64, prof *DiscoveredProfile, recordCall bool) error
+	RecordDataPlaneSuccess(ctx context.Context, accountID int64) error
 	TransitionStatus(ctx context.Context, accountID int64, nextStatus, reason string) error
 	RecordCallOutcome(ctx context.Context, accountID int64, httpStatus int, callErr string, completed bool) error
 }
@@ -146,6 +170,10 @@ type UsageResponse struct {
 	PlanLabel string           `json:"plan_label"`
 	ProjectID string           `json:"project_id"`
 	FetchedAt string           `json:"fetched_at"`
+	// PreflightBlocked says that generation calls are still refused before they leave the Hub (family group or
+	// egress policy), whatever the windows show; PreflightReason says why.
+	PreflightBlocked bool   `json:"preflight_blocked,omitempty"`
+	PreflightReason  string `json:"preflight_reason,omitempty"`
 }
 
 // EgressReport is the contract §2.1 & §2.4 egress inspection snapshot.

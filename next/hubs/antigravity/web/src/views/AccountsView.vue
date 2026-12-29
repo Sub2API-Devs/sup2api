@@ -18,6 +18,14 @@ const { isViewer } = useCurrentUser()
 const { loading, loadFailed, stats, accounts, total, filtered, filters, load, applyFilters } = createAccountsStore()
 const { refreshIntervalSec } = useAutoRefreshState()
 
+/** What is being typed. It filters nothing until it is submitted, so an automatic reload keeps the shown list. */
+const searchInput = ref(filters.search)
+
+function submitSearch() {
+  filters.search = searchInput.value
+  return applyFilters()
+}
+
 onMounted(() => void load())
 useAutoRefreshSubscription(load)
 
@@ -132,14 +140,14 @@ async function handleDelete(row: HubAccount) {
     <el-card shadow="never" class="cxh-card">
       <div class="agh-toolbar">
         <el-input
-          v-model="filters.search"
+          v-model="searchInput"
           class="agh-search"
           :placeholder="t('accounts.searchPlaceholder')"
           :prefix-icon="Search"
           clearable
           data-testid="input-search"
-          @clear="applyFilters"
-          @keyup.enter="applyFilters"
+          @clear="submitSearch"
+          @keyup.enter="submitSearch"
         />
         <el-select
           v-model="filters.status"
@@ -163,7 +171,7 @@ async function handleDelete(row: HubAccount) {
           <el-option :label="t('accounts.allPlans')" value="" />
           <el-option v-for="plan in PLAN_FILTERS" :key="plan.value" :label="plan.label" :value="plan.value" />
         </el-select>
-        <el-button type="primary" plain data-testid="btn-search" @click="applyFilters">{{ t('common.search') }}</el-button>
+        <el-button type="primary" plain data-testid="btn-search" @click="submitSearch">{{ t('common.search') }}</el-button>
         <div class="agh-toolbar-end">
           <el-switch v-model="autoRefresh" :active-text="t('accounts.autoRefresh')" data-testid="switch-auto-refresh" />
           <el-button :icon="Refresh" :loading="loading" data-testid="btn-refresh" @click="load()">

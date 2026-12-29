@@ -12,16 +12,21 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 )
 
-// ListAccountPeers scans non-sensitive columns across all accounts for O(1) family-group and egress indexing.
+// ListAccountPeers loads what the family-group and egress indexes need of every account, with the decrypted proxy.
 func (s *Store) ListAccountPeers(ctx context.Context) ([]AccountPeerRow, error) {
 	var rows []AccountPeerRow
 	err := s.db.WithContext(ctx).
 		Model(&Account{}).
-		Select("id, email, plan_type, status, status_reason, ban_code, verify_url, weekly_reset_unix, quota_json, egress_json").
+		Select("id, email, plan_type, status, status_reason, ban_code, verify_url, weekly_reset_unix, quota_json, egress_json, proxy_enc").
 		Order("id ASC").
 		Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("store: list account peers: %w", err)
+	}
+	for i := range rows {
+		// A proxy that cannot be decrypted stays empty: that account cannot run, and the others keep their index.
+		proxyURL, _ := s.DecryptAccountProxy(rows[i].ID, rows[i].ProxyEnc)
+		rows[i].ProxyURL = strings.TrimSpace(proxyURL)
 	}
 	return rows, nil
 }

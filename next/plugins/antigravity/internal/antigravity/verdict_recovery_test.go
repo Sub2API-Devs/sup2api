@@ -104,10 +104,12 @@ func newPluginTestEnv(t *testing.T) *pluginTestEnv {
 		st, body := fn(in.GetMethod(), u.Path, strings.TrimSpace(auth), in.GetHeaders(), in.GetBody())
 		return &pluginv1.ExecutionHTTPResponse{Status: st, Body: body}, nil
 	}
-	plg.host = wrappedHost{
-		Host:   plg.host,
-		client: &autoStateHostClient{HostServiceClient: plg.host.Client(), env: env},
+	started := plg.Host()
+	var wrapped pluginsdk.Host = wrappedHost{
+		Host:   started,
+		client: &autoStateHostClient{HostServiceClient: started.Client(), env: env},
 	}
+	plg.host.Store(&wrapped)
 	env.harness = h
 	return env
 }
@@ -656,51 +658,27 @@ func TestIssueProbeMultiPrefixFallbackAndManualDisableGuard(t *testing.T) {
 		return http.StatusNotFound, nil
 	}
 
-	// 1) KV has NO issue record (expired/cleared) and no cached summary, while core account is
-	// auto_disabled under ReasonAccountBanned (or any other plugin auto-disable prefix).
-	// Probe ok=true must fall through non-empty prefixes and restore the account to active.
-	for i, reasonPrefix := range []string{
-		subhubclient.ReasonAccountBanned,
-		subhubclient.ReasonAuthRejected,
-		subhubclient.ReasonCredentialRejected,
-		subhubclient.ReasonAccountQuota,
+	// 1) KV has NO issue record (expired/cleared) and no cached summary. Probe ok=true must try both
+	// issue prefixes, and never lift a disable it says nothing about (CONTRACTS §181.5).
+	for i, tc := range []struct{ reasonPrefix, wantStatus string }{
+		{subhubclient.ReasonVerificationRequired, "active"},
+		{subhubclient.ReasonAccountBanned, "active"},
+		{subhubclient.ReasonAuthRejected, "auto_disabled"},
+		{subhubclient.ReasonCredentialRejected, "auto_disabled"},
+		{subhubclient.ReasonAccountQuota, "auto_disabled"},
 	} {
 		accID := int64(200 + i)
-		env.putAccount(accID, `{"account_api_key":"agh_ak_fallback","remote_account_id":700}`, "auto_disabled", reasonPrefix+": upstream block")
+		env.putAccount(accID, `{"account_api_key":"agh_ak_fallback","remote_account_id":700}`, "auto_disabled", tc.reasonPrefix+": upstream block")
 		if _, hasIss, _ := env.plg.AccountService().IssueStore().GetIssue(ctx, accID); hasIss {
 			t.Fatalf("precondition failed: account %d should have no KV issue", accID)
 		}
-
-		env.mu.Lock()
-		env.clearCalls = nil
-		env.mu.Unlock()
-
 		resp := env.callAdminRoute(1, http.MethodPost, IssueProbePath, nil, map[string]any{"account_id": accID})
 		if resp.GetStatus() != http.StatusOK {
-			t.Fatalf("probe(%s) status = %d: %s", reasonPrefix, resp.GetStatus(), resp.GetBody())
+			t.Fatalf("probe(%s) status = %d: %s", tc.reasonPrefix, resp.GetStatus(), resp.GetBody())
 		}
 		data := gjson.ParseBytes(resp.GetBody()).Get("data")
-		if !data.Get("restored").Bool() || data.Get("status").Str != "active" {
-			t.Fatalf("probe(%s) failed to restore auto_disabled account without KV issue: %s", reasonPrefix, resp.GetBody())
-		}
-
-		env.mu.Lock()
-		calls := append([]*pluginv1.SetAccountAutomaticStateRequest(nil), env.clearCalls...)
-		env.mu.Unlock()
-
-		if len(calls) < 2 {
-			t.Fatalf("expected primary prefix + fallback call for %q, got %d call(s)", reasonPrefix, len(calls))
-		}
-		seen := map[string]bool{}
-		for _, call := range calls {
-			pfx := call.GetState().GetClearReasonPrefix()
-			if pfx == "" {
-				t.Fatalf("ACTION_CLEAR must never send empty ClearReasonPrefix")
-			}
-			if seen[pfx] {
-				t.Fatalf("duplicate ClearReasonPrefix %q in probe fallback", pfx)
-			}
-			seen[pfx] = true
+		if data.Get("status").Str != tc.wantStatus || data.Get("restored").Bool() != (tc.wantStatus == "active") {
+			t.Fatalf("probe(%s) = %s, want status %q", tc.reasonPrefix, resp.GetBody(), tc.wantStatus)
 		}
 	}
 
@@ -740,7 +718,7 @@ func TestIssueProbeMultiPrefixFallbackAndManualDisableGuard(t *testing.T) {
 	env.mu.Lock()
 	extCalls := len(env.clearCalls)
 	env.mu.Unlock()
-	if extCalls != 5 {
-		t.Fatalf("expected all 5 unique plugin prefixes tried once, got %d", extCalls)
+	if extCalls != 2 {
+		t.Fatalf("expected both issue prefixes tried once, got %d", extCalls)
 	}
 }

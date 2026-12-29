@@ -13,7 +13,7 @@ import {
   subscriptionAnswered,
   subscriptionSummaryOf
 } from './caches'
-import { useAntigravityHost } from './host'
+import { localizeMessage, useAntigravityHost } from './host'
 
 const props = defineProps<{ account: { id: number; name?: string; status?: string } }>()
 const { t } = useAntigravityHost()
@@ -29,6 +29,7 @@ const egressText = computed(() => {
   if (!alert) return ''
   if (alert.kind === 'tainted') return t('egress.badgeTainted')
   if (alert.kind === 'datacenter') return t('egress.badgeDatacenter')
+  if (alert.kind === 'rotating') return t('egress.badgeRotating')
   return t('egress.badgeRisk')
 })
 
@@ -42,14 +43,13 @@ const hoverTitle = computed(() => {
   const parts: string[] = []
   const fullPlan = (summary.value?.plan_label || summary.value?.plan_type || plan.value.shortText).trim()
   if (fullPlan) parts.push(t('plan.title', { plan: fullPlan }))
-  if (summary.value?.project_id) parts.push(`Project: ${summary.value.project_id}`)
-  if (summary.value?.egress?.ip) {
-    const asn = summary.value.egress.asn_label || summary.value.egress.org || ''
-    parts.push(asn ? `Egress: ${summary.value.egress.ip} (${asn})` : `Egress: ${summary.value.egress.ip}`)
+  if (summary.value?.project_id) parts.push(t('plan.project', { id: summary.value.project_id }))
+  const egress = summary.value?.egress
+  if (egress?.ip) {
+    const asn = localizeMessage(egress.asn_label || egress.org || '')
+    parts.push(t('plan.egress', { ip: asn ? `${egress.ip} (${asn})` : egress.ip }))
   }
-  if (summary.value?.family_group?.message) {
-    parts.push(summary.value.family_group.message)
-  }
+  if (summary.value?.family_group?.message) parts.push(localizeMessage(summary.value.family_group.message))
   return parts.join(' · ')
 })
 

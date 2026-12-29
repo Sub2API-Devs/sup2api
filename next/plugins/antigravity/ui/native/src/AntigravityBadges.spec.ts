@@ -4,14 +4,14 @@ import { ref } from 'vue'
 import type { PluginHost } from '@sub2api/host'
 import AntigravityIssueBadge from './AntigravityIssueBadge.vue'
 import AntigravityPlanBadge from './AntigravityPlanBadge.vue'
-import { issueCache, setCachedAccountIssue, subscriptionCache } from './caches'
+import { egressAlertOf, issueCache, setCachedAccountIssue, subscriptionCache } from './caches'
 import { setHost } from './host'
 
 const locale = ref('zh')
 let postSpy: ReturnType<typeof vi.fn>
 let grantedPermissions: Set<string>
 
-function setupHost(perms: string[] = ['antigravity:view', 'antigravity:manage']) {
+function setupHost(perms: string[] = ['plugin.antigravity:antigravity:view', 'plugin.antigravity:antigravity:manage']) {
   grantedPermissions = new Set(perms)
   postSpy = vi.fn()
   const unused = vi.fn()
@@ -24,9 +24,9 @@ function setupHost(perms: string[] = ['antigravity:view', 'antigravity:manage'])
       t: (k: string) => k,
       text: (v: unknown) => String(v ?? '')
     },
-    permissions: {
-      has: (p: string) => grantedPermissions.has(p)
-    },
+    // As the console: the granted keys are the core's, can() adds the prefix of the plugin.
+    permissions: { has: (p: string) => grantedPermissions.has(p) },
+    can: (p: string) => grantedPermissions.has(`plugin.antigravity:${p}`),
     pluginApi: { get: unused, post: postSpy, put: unused, patch: unused, delete: unused }
   } as unknown as PluginHost)
 }
@@ -55,16 +55,18 @@ describe('AntigravityPlanBadge', () => {
             plan_type: 'ultra',
             plan_label: 'Google AI Ultra',
             project_id: 'proj-ultra',
-            egress: { ip: '198.51.100.8', asn_kind: 'residential', asn_risk: 'low', verdict: 'clean' }
+            egress: { ip: '198.51.100.8', asn_kind: 'isp', asn_risk: 'low', verdict: 'clean' }
           },
           '2': {
             plan_type: 'pro',
-            egress: { ip: '203.0.113.10', asn_kind: 'datacenter', asn_risk: 'high', verdict: 'warn' },
+            egress: { ip: '203.0.113.10', asn_kind: 'idc', asn_risk: 'high', verdict: 'warn' },
             family_group: { has_banned_peer: true, peer_ids: [8], banned_peer_ids: [8] }
           },
           '3': {
             plan_type: 'free',
-            family_group: { has_banned_peer: false, peer_ids: [4, 5] }
+            project_id: 'proj-free',
+            egress: { ip: '192.0.2.4', asn_kind: 'rotating', asn_risk: 'high', asn_label: 'Rotating Proxy Gateway / 动态轮换代理网关', verdict: 'warn' },
+            family_group: { has_banned_peer: false, peer_ids: [4, 5], severity: 'warn', message: 'Shared family / 共享家庭组' }
           }
         }
       }
@@ -87,6 +89,13 @@ describe('AntigravityPlanBadge', () => {
 
     expect(w3.get('[data-testid="antigravity-plan-name"]').text()).toBe('Free')
     expect(w3.get('[data-testid="antigravity-family-badge"]').text()).toContain('family.badgePeers')
+    // A rotating proxy gateway is not a data center.
+    expect(w3.get('[data-testid="antigravity-egress-badge"]').text()).toBe('egress.badgeRotating')
+    const title = w3.get('[data-testid="antigravity-plan-badge"]').attributes('title')
+    expect(title).toContain('plan.project:{"id":"proj-free"}')
+    expect(title).toContain('plan.egress:{"ip":"192.0.2.4 (动态轮换代理网关)"}')
+    expect(title).toContain('共享家庭组')
+    expect(title).not.toContain('Shared family')
 
     w1.unmount()
     w2.unmount()
@@ -155,5 +164,39 @@ describe('AntigravityIssueBadge', () => {
     wVerifyActive.unmount()
     wBannedDisabled.unmount()
     wHealthy.unmount()
+  })
+
+  it('offers the recovery to antigravity:manage only', async () => {
+    const badge = async (perms: string[]) => {
+      issueCache.invalidate()
+      setupHost(perms)
+      postSpy.mockResolvedValue({ accounts: { '20': { code: 'verification_required' } } })
+      const w = mount(AntigravityIssueBadge, { props: { account: { id: 20, status: 'auto_disabled' } } })
+      await flushPromises()
+      const found = {
+        trigger: w.find('[data-testid="antigravity-issue-trigger"]').exists(),
+        plain: w.find('[data-testid="antigravity-issue-static"]').exists()
+      }
+      w.unmount()
+      return found
+    }
+    expect(await badge(['plugin.antigravity:antigravity:manage'])).toEqual({ trigger: true, plain: false })
+    // The core's permission to manage plugins would only get a 403 from the plugin.
+    expect(await badge(['plugin:manage', 'plugin.antigravity:antigravity:view'])).toEqual({ trigger: false, plain: true })
+  })
+})
+
+describe('egressAlertOf', () => {
+  it.each([
+    [{ asn_kind: 'isp', asn_risk: 'low', verdict: 'clean' }, null],
+    [{ asn_kind: 'commercial', asn_risk: 'low', verdict: 'clean' }, null],
+    [{ asn_kind: 'idc', asn_risk: 'high', verdict: 'warn' }, { tone: 'danger', kind: 'datacenter' }],
+    [{ asn_kind: 'rotating', asn_risk: 'high', verdict: 'warn' }, { tone: 'warning', kind: 'rotating' }],
+    [{ asn_kind: 'rotating', asn_risk: 'high', verdict: 'blocked' }, { tone: 'danger', kind: 'rotating' }],
+    [{ asn_kind: 'isp', asn_risk: 'low', verdict: 'blocked' }, { tone: 'danger', kind: 'risk' }],
+    [{ asn_kind: 'isp', asn_risk: 'low', verdict: 'warn' }, { tone: 'warning', kind: 'risk' }],
+    [{ asn_kind: 'rotating', tainted_by: '#3 (TOS_VIOLATION)', verdict: 'warn' }, { tone: 'danger', kind: 'tainted' }]
+  ])('%o -> %o', (egress, want) => {
+    expect(egressAlertOf(egress)).toEqual(want)
   })
 })

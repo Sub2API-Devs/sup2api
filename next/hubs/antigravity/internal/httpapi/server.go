@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -30,6 +31,7 @@ import (
 
 const (
 	defaultSessionTTL            = 24 * time.Hour
+	healthCheckTimeout           = 3 * time.Second
 	defaultAPIKeyCacheTTL        = 5 * time.Minute
 	maxControlBodyBytes          = 2 << 20
 	defaultMaxDataplaneBodyBytes = int64(subhubconfig.DefaultMaxBodyMB) << 20
@@ -67,6 +69,8 @@ type Server struct {
 	log               *slog.Logger
 	gwSig             *hubhttp.GatewaySigVerifier
 	async             *hubhttp.AsyncRunner
+	settingsWriteMu   sync.Mutex // one settings change at a time: check, store, apply
+	onboardMu         sync.Mutex // one new authorization at a time, so that no Google account is added twice
 }
 
 // NewServer constructs and initializes the antigravity-hub Gin HTTP server.
@@ -159,11 +163,31 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 func (s *Server) registerRoutes() {
-	s.router.GET("/healthz", hubhttp.Healthz(s.store, s.valkey, s.eng.BridgeHealthy))
+	s.router.GET("/healthz", s.handleHealthz)
 	s.registerDataplaneRoutes()
 	s.registerSelfRoutes()
 	s.registerAdminAndOAuthRoutes()
 	webui.RegisterSPA(s.router)
+}
+
+// handleHealthz is hubhttp.Healthz plus the channel in use, which tells an operator that auto has fallen back to utls.
+func (s *Server) handleHealthz(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), healthCheckTimeout)
+	defer cancel()
+	dbOK, valkeyOK, bridgeOK := s.store.Ping(ctx) == nil, s.valkey.Ping(ctx) == nil, s.eng.BridgeHealthy()
+	status, state := http.StatusOK, "ok"
+	if !dbOK || !valkeyOK || !bridgeOK {
+		status, state = http.StatusServiceUnavailable, "unhealthy"
+	}
+	channel, agyAvailable := s.eng.EffectiveEngine()
+	c.JSON(status, gin.H{
+		"status":           state,
+		"db_healthy":       dbOK,
+		"valkey_healthy":   valkeyOK,
+		"bridge_healthy":   bridgeOK,
+		"effective_engine": channel,
+		"agy_available":    agyAvailable,
+	})
 }
 
 func (s *Server) touchPrincipalKey(p *authz.Principal) {

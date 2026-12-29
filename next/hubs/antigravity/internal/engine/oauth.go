@@ -175,11 +175,11 @@ func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput)
 	if err != nil {
 		return nil, err
 	}
-	code, cbState, err := parseCallbackCodeAndState(in.CallbackURL)
+	code, cbState, hasQuery, err := parseCallbackCodeAndState(in.CallbackURL)
 	if err != nil {
 		return nil, err
 	}
-	if cbState != "" && cbState != sess.State {
+	if hasQuery && (cbState == "" || cbState != sess.State) {
 		return nil, &hubcore.HubError{
 			HTTPStatus: http.StatusBadRequest,
 			Code:       hubcore.CodeInvalidRequest,
@@ -187,6 +187,13 @@ func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput)
 		}
 	}
 
+	if in.AccountID > 0 && sess.AccountID > 0 && in.AccountID != sess.AccountID {
+		return nil, &hubcore.HubError{
+			HTTPStatus: http.StatusBadRequest,
+			Code:       "account_mismatch",
+			Message:    "The authorization was started for another account / 本次授权是为另一个账号发起的",
+		}
+	}
 	targetID := cmp.Or(in.AccountID, sess.AccountID)
 	if targetID > 0 && in.VerifyTargetAccount != nil {
 		if vErr := in.VerifyTargetAccount(ctx, targetID); vErr != nil {
@@ -197,9 +204,9 @@ func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput)
 	clearProxy := in.ClearProxy || sess.ClearProxy
 	effProxy := e.resolveOnboardingProxy(ctx, targetID, cmp.Or(strings.TrimSpace(in.ProxyURL), sess.ProxyURL), clearProxy)
 
-	egressJSON, egErr := e.maybeVerifyLoginEgress(ctx, targetID, effProxy)
-	if egErr != nil {
-		return nil, egErr
+	egress, err := e.checkTargetProxyBinding(ctx, targetID, effProxy)
+	if err != nil {
+		return nil, err
 	}
 
 	toks, err := e.exchangeAuthCodeHTTP(ctx, targetID, effProxy, code, sess.Verifier, sess.RedirectURI)
@@ -213,7 +220,7 @@ func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput)
 		authType:      "google_oauth",
 		proxyURL:      effProxy,
 		clearProxy:    clearProxy,
-		egressJSON:    egressJSON,
+		egress:        egress,
 		tokens:        toks,
 	})
 }
@@ -222,11 +229,10 @@ func (e *Engine) consumePKCESession(ctx context.Context, sessionID string) (*oau
 	if sessionID == "" {
 		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: hubcore.CodeInvalidRequest, Message: "session_id is required / 缺少 session_id"}
 	}
-	sealed, err := e.oauthSessions.GetOAuthSession(ctx, OAuthFlowGooglePKCE, sessionID)
+	sealed, err := e.takeOAuthSession(ctx, sessionID)
 	if err != nil {
-		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "OAuth session expired or not found / OAuth 会话不存在或已过期"}
+		return nil, err
 	}
-	_ = e.oauthSessions.DeleteOAuthSession(ctx, OAuthFlowGooglePKCE, sessionID)
 	plain, err := e.sealer.Unseal(OAuthFlowGooglePKCE, sessionID, sealed)
 	if err != nil {
 		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "Corrupted OAuth session / OAuth 会话解密失败"}
@@ -235,7 +241,25 @@ func (e *Engine) consumePKCESession(ctx context.Context, sessionID string) (*oau
 	if err := json.Unmarshal(plain, &sess); err != nil {
 		return nil, err
 	}
+	if sess.State == "" || sess.Verifier == "" {
+		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "Incomplete OAuth session / OAuth 会话内容不完整"}
+	}
 	return &sess, nil
+}
+
+// takeOAuthSession reads a session and deletes it, so that it serves one exchange only. The lock makes the two steps
+// one: a single Hub instance serves a database.
+func (e *Engine) takeOAuthSession(ctx context.Context, sessionID string) ([]byte, error) {
+	e.oauthTakeMu.Lock()
+	defer e.oauthTakeMu.Unlock()
+	sealed, err := e.oauthSessions.GetOAuthSession(ctx, OAuthFlowGooglePKCE, sessionID)
+	if err != nil {
+		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "OAuth session expired or not found / OAuth 会话不存在或已过期"}
+	}
+	if err := e.oauthSessions.DeleteOAuthSession(ctx, OAuthFlowGooglePKCE, sessionID); err != nil {
+		return nil, &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: "service_unavailable", Message: "Session store unavailable / 会话存储不可用"}
+	}
+	return sealed, nil
 }
 
 // ParseRefreshTokenInput extracts refresh_token, optional access_token, and optional email from text or JSON.
@@ -303,9 +327,9 @@ func (e *Engine) ImportAccount(ctx context.Context, in ImportAccountInput) (*Onb
 		return nil, err
 	}
 	effProxy := e.resolveOnboardingProxy(ctx, in.AccountID, strings.TrimSpace(in.ProxyURL), in.ClearProxy)
-	egressJSON, egErr := e.maybeVerifyLoginEgress(ctx, in.AccountID, effProxy)
-	if egErr != nil {
-		return nil, egErr
+	egress, err := e.checkTargetProxyBinding(ctx, in.AccountID, effProxy)
+	if err != nil {
+		return nil, err
 	}
 
 	var toks AccountTokens
@@ -325,7 +349,7 @@ func (e *Engine) ImportAccount(ctx context.Context, in ImportAccountInput) (*Onb
 		authType:      "google_oauth",
 		proxyURL:      effProxy,
 		clearProxy:    in.ClearProxy,
-		egressJSON:    egressJSON,
+		egress:        egress,
 		tokens:        toks,
 	})
 }

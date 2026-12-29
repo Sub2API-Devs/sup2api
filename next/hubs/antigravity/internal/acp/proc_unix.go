@@ -15,6 +15,7 @@ func configureSubprocess(cmd *exec.Cmd) {
 		return
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setParentDeathSignal(cmd.SysProcAttr)
 	cmd.WaitDelay = subprocessWaitDelay
 	if cmd.Cancel != nil {
 		cmd.Cancel = func() error {
@@ -45,4 +46,12 @@ func killProcessGroup(cmd *exec.Cmd) error {
 		}
 	}
 	return cmd.Process.Kill()
+}
+
+// killOrphanedGroup kills the descendants left in the process group after its leader has exited. Call it right after
+// the leader was reaped, before the kernel can reuse the group id.
+func killOrphanedGroup(cmd *exec.Cmd) {
+	if cmd != nil && cmd.Process != nil && cmd.Process.Pid > 0 {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 }
