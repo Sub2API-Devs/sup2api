@@ -36,10 +36,6 @@
 #                       plugins/*/manifest.json (debugging / partial rebuilds).
 #   PLATFORMS=...       override target platforms (default: the store platforms,
 #                       `sub2api-plugin platforms`: linux/amd64,linux/arm64).
-#   GROK_CLI_BINS_DIR   multi-arch directory (<os>_<arch>/sub2api-grok-cli) to
-#                       stage into the grok-build plugin's runtimes/<os>-<arch>/.
-#   GROK_CLI_BIN        single-arch sub2api-grok-cli binary to stage into the
-#                       grok-build plugin's runtimes/${TARGETOS}-${TARGETARCH}/.
 #   REQUIRE_EXEC_HELPERS=1  pass --require-exec-helpers to pack: every built
 #                       platform needs its exec helpers, or only those of
 #                       EXEC_PLATFORMS=os/arch,... (a single-arch helper build).
@@ -49,7 +45,7 @@
 set -eu
 
 if [ $# -lt 3 ]; then
-  sed -n '2,52p' "$0"
+  sed -n '2,44p' "$0"
   exit 2
 fi
 
@@ -88,78 +84,6 @@ if [ -z "${PLATFORMS:-}" ]; then
   PLATFORMS=$("$BIN" platforms | tr '\n' ',' | sed 's/,$//')
 fi
 
-# built_platform <os-arch>: whether PLATFORMS builds it. A helper is staged
-# only for a platform whose plugin binary is built.
-built_platform() {
-  case ",$PLATFORMS," in
-    *",$(printf '%s' "$1" | tr - /),"*) return 0 ;;
-  esac
-  return 1
-}
-
-# stage_single_helper <stage_dir> <bin_name> <bin_file>
-stage_single_helper() {
-  stage_dir=$1; bin_name=$2; bin_file=$3
-  if [ ! -f "$bin_file" ]; then
-    echo "missing helper binary: $bin_file" >&2
-    exit 1
-  fi
-  helper_os=${TARGETOS:-$(go env GOOS)}
-  helper_arch=${TARGETARCH:-$(go env GOARCH)}
-  dest_name=$bin_name
-  case "$helper_os" in
-    windows)
-      case "$dest_name" in *.exe) ;; *) dest_name="$dest_name.exe" ;; esac
-      ;;
-  esac
-  if ! built_platform "$helper_os-$helper_arch"; then
-    echo "warning: $bin_name for $helper_os-$helper_arch skipped: not in PLATFORMS ($PLATFORMS)" >&2
-    return 0
-  fi
-  mkdir -p "$stage_dir/runtimes/$helper_os-$helper_arch"
-  cp "$bin_file" "$stage_dir/runtimes/$helper_os-$helper_arch/$dest_name"
-  chmod 0755 "$stage_dir/runtimes/$helper_os-$helper_arch/$dest_name"
-}
-
-# stage_helper <stage_dir> <bin_name> <bins_dir> <bin_file>
-stage_helper() {
-  stage_dir=$1; bin_name=$2; bins_dir=$3; bin_file=$4
-  if [ -n "$bins_dir" ]; then
-    if [ ! -d "$bins_dir" ]; then
-      echo "missing helper binaries directory: $bins_dir" >&2
-      exit 1
-    fi
-    staged=0
-    for sub in "$bins_dir"/*/; do
-      [ -d "$sub" ] || continue
-      base=$(basename "$sub")
-      case "$base" in
-        linux_amd64|linux_amd64_*) plat=linux-amd64 ;;
-        linux_arm64|linux_arm64_*) plat=linux-arm64 ;;
-        *) plat=$(printf '%s' "$base" | tr '_' '-') ;;
-      esac
-      if [ -f "$sub/$bin_name" ] && ! built_platform "$plat"; then
-        staged=$((staged + 1)) # found; not built here
-      elif [ -f "$sub/$bin_name" ]; then
-        mkdir -p "$stage_dir/runtimes/$plat"
-        cp "$sub/$bin_name" "$stage_dir/runtimes/$plat/$bin_name"
-        chmod 0755 "$stage_dir/runtimes/$plat/$bin_name"
-        staged=$((staged + 1))
-      fi
-    done
-    if [ "$staged" -eq 0 ] && [ -f "$bins_dir/$bin_name" ]; then
-      stage_single_helper "$stage_dir" "$bin_name" "$bins_dir/$bin_name"
-      staged=1
-    fi
-    if [ "$staged" -eq 0 ]; then
-      echo "no $bin_name found under $bins_dir" >&2
-      exit 1
-    fi
-  elif [ -n "$bin_file" ]; then
-    stage_single_helper "$stage_dir" "$bin_name" "$bin_file"
-  fi
-}
-
 # package <plugin> <stage name> <dest dir> [overlay] [tags]
 package() {
   plugin=$1; name=$2; dest=$3; overlay=${4:-}; tags=${5:-}
@@ -171,12 +95,6 @@ package() {
   [ -n "$tags" ] && set -- "$@" --tags "$tags"
   set -- "$@" --platforms "$PLATFORMS"
   "$BIN" "$@" >/dev/null
-
-  case "$plugin" in
-    grok-build)
-      stage_helper "$stage" "sub2api-grok-cli" "${GROK_CLI_BINS_DIR:-}" "${GROK_CLI_BIN:-}"
-      ;;
-  esac
 
   # One package with every platform built: the built-in package and the
   # local market's (registry import lists it for both platforms).
