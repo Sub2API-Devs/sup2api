@@ -76,7 +76,8 @@ type Engine struct {
 	usageCacheMu sync.RWMutex
 	usageCache   map[int64]cachedUsageEntry
 
-	refreshGroup singleflight.Group
+	refreshGroup      singleflight.Group
+	proactiveRejected sync.Map // account ID -> sha256 of the refresh token OpenAI last refused
 
 	lifecycleMu sync.Mutex
 	started     bool

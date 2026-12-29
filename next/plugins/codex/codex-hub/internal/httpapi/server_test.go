@@ -50,6 +50,8 @@ type recordedUpstreamReq struct {
 type mockOpenAIUpstream struct {
 	srv *httptest.Server
 	now time.Time
+	// clockSkew moves the hub clock past now; background goroutines read it, so tests advance it atomically.
+	clockSkew atomic.Int64
 
 	mu           sync.Mutex
 	requests     []recordedUpstreamReq
@@ -106,6 +108,10 @@ func newMockOpenAIUpstream(t *testing.T) *mockOpenAIUpstream {
 	m.srv = httptest.NewServer(mux)
 	t.Cleanup(m.srv.Close)
 	return m
+}
+
+func (m *mockOpenAIUpstream) hubNow() time.Time {
+	return m.now.Add(time.Duration(m.clockSkew.Load()))
 }
 
 func (m *mockOpenAIUpstream) setNextOAuthIdentity(email, acctID, plan, accessPrefix, refreshTok string) {
@@ -221,8 +227,8 @@ func (m *mockOpenAIUpstream) handleOAuthToken(w http.ResponseWriter, r *http.Req
 	}
 
 	subUntil := m.now.Add(25 * 24 * time.Hour).Format(time.RFC3339)
-	iat := m.now.Unix()
-	exp := m.now.Add(4 * time.Hour).Unix()
+	iat := m.hubNow().Unix()
+	exp := m.hubNow().Add(4 * time.Hour).Unix()
 	idTok := makeSyntheticJWT(mail, acct, plan, subUntil, accPrefix+"_id", iat, exp)
 	accessTok := makeSyntheticJWT(mail, acct, plan, subUntil, accPrefix+"_at", iat, exp)
 
@@ -565,7 +571,7 @@ func bootHubTestEnv(t *testing.T) *hubTestEnv {
 		OAuthSessions:        vkAdapter,
 		Locker:               vkAdapter,
 		DisableProactiveLoop: true,
-		Clock:                func() time.Time { return upstream.now },
+		Clock:                upstream.hubNow,
 	})
 	if err != nil {
 		_ = st.Close()
@@ -1304,7 +1310,7 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 		t.Fatalf("startup settings sync failed: %+v", eng2.Settings())
 	}
 
-	// 2. Verify ListExpiringAccounts filters by token_expires_at and excludes auth_expired accounts
+	// 2. Verify ListExpiringAccounts filters by token_expires_at and excludes auth_expired and error accounts
 	now := env.upstream.now
 	soonExp := now.Add(5 * time.Minute).Unix()
 	farExp := now.Add(6 * time.Hour).Unix()
@@ -1335,6 +1341,18 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 	}
 	if _, err := env.st.TransitionAccountStatus(ctx, deadAcc.Account.ID, store.StatusAuthExpired, "refresh token refused"); err != nil {
 		t.Fatalf("expire deadAcc: %v", err)
+	}
+
+	errAcc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:   "Error Soon",
+		Email:  "error@example.com",
+		Tokens: store.TokenPayload{AccessToken: "at_error", RefreshToken: "rt_error", ExpiresAt: soonExp},
+	})
+	if err != nil {
+		t.Fatalf("create errAcc: %v", err)
+	}
+	if _, err := env.st.TransitionAccountStatus(ctx, errAcc.Account.ID, store.StatusError, "upstream 403"); err != nil {
+		t.Fatalf("mark errAcc: %v", err)
 	}
 
 	backend := httpapi.NewStoreAccountBackend(env.st)

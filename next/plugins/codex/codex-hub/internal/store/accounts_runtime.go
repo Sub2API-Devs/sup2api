@@ -88,11 +88,11 @@ func (s *Store) ListAccountRuntimes(ctx context.Context) ([]AccountRuntime, erro
 }
 
 // ListExpiringAccounts loads GPT accounts whose access token expires at or before the given timestamp for the
-// background refresh timer, skipping auth_expired ones so a refused refresh token is not polled repeatedly.
+// background refresh timer, skipping auth_expired and error ones, which get no background work.
 func (s *Store) ListExpiringAccounts(ctx context.Context, before time.Time) ([]AccountRuntime, error) {
 	var rows []GPTAccount
 	err := s.db.WithContext(ctx).
-		Where("status <> ? AND (token_expires_at IS NULL OR token_expires_at <= ?)", StatusAuthExpired, before.UTC()).
+		Where("status NOT IN ? AND (token_expires_at IS NULL OR token_expires_at <= ?)", []string{StatusAuthExpired, StatusError}, before.UTC()).
 		Order("id ASC").
 		Find(&rows).Error
 	if err != nil {

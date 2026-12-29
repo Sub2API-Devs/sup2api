@@ -1226,7 +1226,7 @@ func TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E(t *testing.T) {
 	})
 	// Clients get no answer from the disabled account; the other node learns of the change asynchronously.
 	disabledTurn := map[string]any{
-		"model": "gpt-5.4", "stream": false, "input": []map[string]any{userTurn1},
+		"model": "gpt-6.3-astra", "stream": false, "input": []map[string]any{userTurn1},
 	}
 	mutDeadline := time.Now().Add(15 * time.Second)
 	for _, n := range []*codexWireCore{node1, node2} {
@@ -1240,6 +1240,15 @@ func TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E(t *testing.T) {
 			}
 			time.Sleep(30 * time.Millisecond)
 		}
+	}
+	blockedBase := mockOpenAI.responsesCalls()
+	for i, n := range []*codexWireCore{node1, node2} {
+		if st, _, body := postNode(n, "/v1/responses", disabledTurn); st == http.StatusOK {
+			t.Fatalf("node %d served the disabled account: %s", i+1, body)
+		}
+	}
+	if got := mockOpenAI.responsesCalls(); got != blockedBase {
+		t.Fatalf("client calls to a disabled account reached the upstream: %d -> %d", blockedBase, got)
 	}
 	// The operator's model test still reaches the upstream through the real codex-hub.
 	upstreamCalls := mockOpenAI.responsesCalls()

@@ -351,5 +351,5 @@ func (e *Engine) shouldEnsureTokenBeforeExec(accountID int64, creds AccountCrede
 		return true
 	}
 	exp := effectiveTokenExpiry(creds)
-	return exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix() && creds.RefreshToken != ""
+	return exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix() && creds.RefreshToken != "" && !e.skipEarlyRefresh(accountID, creds)
 }

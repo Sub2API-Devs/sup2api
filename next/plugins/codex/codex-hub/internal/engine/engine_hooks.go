@@ -194,6 +194,7 @@ func (e *Engine) OnAccountUpdated(ctx context.Context, accountID int64) {
 		return
 	}
 	e.invalidateCachedUsage(accountID)
+	e.forgetRejectedRefresh(accountID)
 	if e.accounts != nil {
 		if info, err := e.accounts.GetAccount(ctx, accountID); err == nil && info != nil {
 			e.acctSvc.UpsertAccountSettingsJSON(accountID, info.SettingsJSON())
@@ -210,6 +211,7 @@ func (e *Engine) OnAccountDeleted(ctx context.Context, accountID int64) {
 		return
 	}
 	e.invalidateCachedUsage(accountID)
+	e.forgetRejectedRefresh(accountID)
 	if e.quotaWriter != nil {
 		e.quotaWriter.forgetAccount(accountID)
 	}
