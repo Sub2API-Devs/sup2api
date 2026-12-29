@@ -75,7 +75,7 @@ func hasHostAccountDeltaFields(ev AccountEvent) bool {
 	if ev.Type == EventAccountCreated {
 		return true
 	}
-	return ev.Changed("name") || ev.Changed("status") || ev.Changed("proxy_id") || ev.Changed("proxy")
+	return ev.Changed("name") || ev.Changed("proxy_id") || ev.Changed("proxy")
 }
 
 func (s *Service) syncAccountOnEvent(ctx context.Context, ev AccountEvent) error {
@@ -147,17 +147,11 @@ func (s *Service) syncAccountOnEvent(ctx context.Context, ev AccountEvent) error
 }
 
 func buildHostDeltaAccountPatch(acc *pluginv1.Account, ev AccountEvent) map[string]any {
-	patch := make(map[string]any, 4)
+	patch := make(map[string]any, 2)
 	isCreate := ev.Type == EventAccountCreated
 	if isCreate || ev.Changed("name") {
 		if name := strings.TrimSpace(acc.GetName()); name != "" {
 			patch["name"] = name
-		}
-	}
-	if isCreate || ev.Changed("status") {
-		switch st := strings.ToLower(strings.TrimSpace(acc.GetProperties().GetStatus())); st {
-		case "active", "disabled":
-			patch["status"] = st
 		}
 	}
 	if isCreate {
@@ -220,53 +214,6 @@ func (s *Service) patchHubAccountChecked(
 	}
 	data := unwrapHubData(r.GetBody())
 	return max(cmp.Or(data.Get("account_id").Int(), data.Get("id").Int(), remoteID), 0), nil
-}
-
-func (s *Service) syncAccountStatusToHub(ctx context.Context, accountID int64, accountStatus string) error {
-	if accountStatus != "active" && accountStatus != "disabled" {
-		return nil
-	}
-	h := s.host()
-	hubBase, _ := persona.NormalizeBaseURL(s.settings().HubBaseURL)
-	if hubBase == "" || h == nil {
-		return nil
-	}
-	hubKey := cleanUnmaskedSecret(s.settings().HubAPIKey)
-	patch := map[string]any{"status": accountStatus}
-	bind, _ := s.LoadHubBinding(ctx, accountID)
-	if bind.RemoteAccountID > 0 && bind.KeyHash != "" && hubKey != "" {
-		urlStr := hubBase + HubAccountsPrefix + strconv.FormatInt(bind.RemoteAccountID, 10)
-		r, err := sendHubJSONHeadersWithHost(ctx, h, http.MethodPatch, urlStr, hubKey, verifyKeyHashHeaders("", bind.KeyHash), patch, true)
-		if status.Code(err) == codes.Unimplemented || (err == nil && r != nil && r.GetStatus() >= 200 && r.GetStatus() <= 299) {
-			return nil
-		}
-		if isRetryableHubResponse(r, err) {
-			return fmt.Errorf("codex: sync status for remote account %d: %s", bind.RemoteAccountID, formatHubWarning(r, err, hubKey))
-		}
-		if r != nil && r.GetStatus() != http.StatusNotFound {
-			return nil
-		}
-	}
-	acc, err := h.Account(ctx, accountID)
-	if status.Code(err) == codes.NotFound || status.Code(err) == codes.Unimplemented {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if acc == nil {
-		return nil
-	}
-	creds, _ := ParseCredentials(acc.GetCredentialsJson())
-	remID := cmp.Or(creds.RemoteAccountID, bind.RemoteAccountID)
-	resolvedID, syncErr := s.patchHubAccountChecked(ctx, h, hubBase, hubKey, remID, creds.AccountAPIKey, bind.KeyHash, patch, true)
-	if syncErr != nil {
-		return syncErr
-	}
-	if resolvedID > 0 || creds.AccountAPIKey != "" {
-		s.StoreHubBinding(ctx, accountID, resolvedID, creds.AccountAPIKey)
-	}
-	return nil
 }
 
 func (s *Service) deleteAccountFromHub(ctx context.Context, accountID int64) error {

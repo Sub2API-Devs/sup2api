@@ -229,12 +229,6 @@ func TestClassifyErrorAllCategories(t *testing.T) {
 			wantAction: fail, wantEffect: dis, wantCode: "account_not_found",
 		},
 		{
-			name:       "403 codex-hub account_disabled fails over with 5m cooldown",
-			status:     403,
-			body:       `{"error":{"code":"account_disabled","message":"disabled in hub"}}`,
-			wantAction: fail, wantEffect: cool, wantCode: "account_disabled",
-		},
-		{
 			name:       "403 codex-hub cross_account_denied disables shadow account",
 			status:     403,
 			body:       `{"error":{"code":"cross_account_denied","message":"wrong account"}}`,

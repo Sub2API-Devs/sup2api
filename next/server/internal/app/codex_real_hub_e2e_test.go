@@ -100,6 +100,22 @@ func (m *realHubMockOpenAI) recordHTTP(r *http.Request, body []byte) int {
 	return len(m.httpReqs)
 }
 
+// responsesCalls counts the Responses calls received so far: HTTP requests plus WebSocket frames.
+func (m *realHubMockOpenAI) responsesCalls() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, r := range m.httpReqs {
+		if r.Path == "/backend-api/codex/responses" {
+			n++
+		}
+	}
+	for _, c := range m.wsConns {
+		n += len(c.Frames)
+	}
+	return n
+}
+
 func (m *realHubMockOpenAI) lastResponsesHTTP() (realHubUpstreamHTTP, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -893,7 +909,9 @@ func runResponsesWSTurnWithHeaders(t *testing.T, coreBaseURL, gatewayAPIKey stri
 //     and GET /p/codex/agent/default resolves current settings across nodes;
 //  2. A sup2api account with proxy_id != NULL connects directly from sup2api -> codex-hub
 //     (0 codex-hub requests routed through the account proxy) while OnEvents syncs
-//     proxy_url, name, client identity, auto_reset_mode, status, and deletion to codex-hub;
+//     proxy_url, name, client identity, auto_reset_mode, and deletion to codex-hub. The
+//     account status stays in sup2api: a disabled account gets no client traffic, but an
+//     operator can still test its models through codex-hub;
 //  3. Multi-turn HTTP and native WebSocket requests alternating across Node 1 and Node 2
 //     converge onto the exact same session-id, x-codex-window-id, Cookie, and x-codex-turn-state.
 func TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E(t *testing.T) {
@@ -1202,19 +1220,59 @@ func TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E(t *testing.T) {
 		t.Fatalf("expected >= 3 codex-hub -> MockOpenAI requests routed through synced proxy_url, got %d", gotOpenAIProxied)
 	}
 
-	// 4. Two-way lifecycle mutations across nodes: status disable, re-enable + clear_proxy + settings update, and account delete!
+	// 4. Lifecycle mutations across nodes: disable (never sent to codex-hub), re-enable + clear_proxy + settings update, and account delete!
 	api2.mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", acctID), map[string]any{
 		"status": "disabled",
 	})
+	// Clients get no answer from the disabled account; the other node learns of the change asynchronously.
+	disabledTurn := map[string]any{
+		"model": "gpt-6.3-astra", "stream": false, "input": []map[string]any{userTurn1},
+	}
 	mutDeadline := time.Now().Add(15 * time.Second)
+	for _, n := range []*codexWireCore{node1, node2} {
+		for {
+			st, _, body := postNode(n, "/v1/responses", disabledTurn)
+			if st != http.StatusOK {
+				break
+			}
+			if time.Now().After(mutDeadline) {
+				t.Fatalf("gateway still serves the disabled account: %d %s", st, body)
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	}
+	blockedBase := mockOpenAI.responsesCalls()
+	for i, n := range []*codexWireCore{node1, node2} {
+		if st, _, body := postNode(n, "/v1/responses", disabledTurn); st == http.StatusOK {
+			t.Fatalf("node %d served the disabled account: %s", i+1, body)
+		}
+	}
+	if got := mockOpenAI.responsesCalls(); got != blockedBase {
+		t.Fatalf("client calls to a disabled account reached the upstream: %d -> %d", blockedBase, got)
+	}
+	// The operator's model test still reaches the upstream through the real codex-hub.
+	upstreamCalls := mockOpenAI.responsesCalls()
+	testRes := api1.mustOK(http.MethodPost, fmt.Sprintf("/accounts/%d/test", acctID), map[string]any{"model": "gpt-6.3-astra"})
+	if !testRes.Get("ok").Bool() || mockOpenAI.responsesCalls() <= upstreamCalls {
+		t.Fatalf("model test of a disabled account must reach the upstream (calls %d -> %d): %s\nhub log:\n%s",
+			upstreamCalls, mockOpenAI.responsesCalls(), testRes.Raw, realHub.log)
+	}
+	if got := api1.mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d", acctID), nil).Get("status").String(); got != "disabled" {
+		t.Fatalf("sup2api account status = %q after the model test, want disabled", got)
+	}
+	// Events are delivered in order, so once a later rename arrives the status change has been handled too.
+	api2.mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", acctID), map[string]any{"name": "real-2node-renamed"})
+	mutDeadline = time.Now().Add(15 * time.Second)
 	for {
 		stAcc, hubAcc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remoteID))
-		if stAcc == http.StatusOK && hubAcc.Get("data.status").String() == "disabled" {
+		if stAcc == http.StatusOK && hubAcc.Get("data.name").String() == "real-2node-renamed" {
+			if got := hubAcc.Get("data.status").String(); got != "active" {
+				t.Fatalf("codex-hub status = %q after disabling the account in sup2api, want active", got)
+			}
 			break
 		}
 		if time.Now().After(mutDeadline) {
-			_, lastAcc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remoteID))
-			t.Fatalf("OnEvents(account.status_changed -> disabled) did not sync to codex-hub: %s", lastAcc.Raw)
+			t.Fatalf("OnEvents(account.updated name) did not sync to codex-hub: HTTP %d %s", stAcc, hubAcc.Raw)
 		}
 		time.Sleep(30 * time.Millisecond)
 	}

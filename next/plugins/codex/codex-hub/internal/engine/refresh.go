@@ -44,10 +44,8 @@ func (e *Engine) EnsureValidToken(ctx context.Context, accountID int64) (*Accoun
 	}
 	creds := info.ResolvedCredentials()
 	exp := effectiveTokenExpiry(creds)
-	if exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix() && creds.RefreshToken != "" {
-		return e.RefreshToken(ctx, accountID, RefreshReasonProactive)
-	}
-	if creds.AccessToken == "" && creds.RefreshToken != "" {
+	expiring := exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix() && creds.RefreshToken != ""
+	if creds.AccessToken == "" || (expiring && !e.skipEarlyRefresh(accountID, creds)) {
 		return e.RefreshToken(ctx, accountID, RefreshReasonProactive)
 	}
 	return &creds, nil
@@ -94,7 +92,7 @@ func (e *Engine) refreshAccountOn401(ctx context.Context, accountID int64, faile
 	if cur.AccessToken != "" && failedAccessToken != "" && cur.AccessToken != failedAccessToken {
 		return &cur, nil
 	}
-	return e.RefreshToken(ctx, accountID, "unauthorized_recovery")
+	return e.RefreshToken(ctx, accountID, refreshReasonUnauthorizedRecovery)
 }
 
 func (e *Engine) refreshRuntimeAccountOn401(ctx context.Context, acc *AccountRuntimeInfo, failedAccessToken string) (bool, error) {
@@ -188,7 +186,7 @@ func (e *Engine) executeSingleRefresh(ctx context.Context, accountID int64, norm
 	if err != nil {
 		return nil, err
 	}
-	e.sim.OnRefreshSynced(ctx, protoAcc, oldCreds, outcome.Sync)
+	e.syncRefreshOutcome(ctx, protoAcc, oldCreds, outcome.Sync, normReason, now)
 
 	if outcome.Result.GetErrorType() != pluginv1.RefreshResult_ERROR_TYPE_UNSPECIFIED {
 		return nil, e.handleRefreshFailure(ctx, accountID, info.ProxyURL, oldCreds, parseReq, outcome.Result)
@@ -208,6 +206,7 @@ func (e *Engine) handleRefreshFailure(
 	cleanMsg := RedactRuntimeSecrets(res.GetErrorMessage(), proxyURL, oldCreds)
 	if res.GetErrorType() == pluginv1.RefreshResult_ERROR_TYPE_AUTH_REJECTED {
 		kind = RefreshFailureAuthRejected
+		e.rememberRejectedRefresh(accountID, oldCreds.RefreshToken)
 		_ = e.accounts.MarkRefreshRejected(ctx, accountID, cleanMsg)
 	}
 	return &RefreshError{
@@ -230,6 +229,7 @@ func (e *Engine) commitRefreshSuccess(
 	if err != nil {
 		return nil, fmt.Errorf("apply refresh credentials patch: %w", err)
 	}
+	e.forgetRejectedRefresh(accountID)
 	e.acctSvc.StoreSubscription(ctx, accountID, outcome.Subscription)
 
 	var expTime *time.Time
@@ -334,7 +334,7 @@ func (e *Engine) RunProactiveRefreshPass(ctx context.Context) int {
 		}
 		creds := acc.ResolvedCredentials()
 		exp := effectiveTokenExpiry(creds)
-		if creds.RefreshToken == "" || exp <= 0 || exp > threshold {
+		if creds.RefreshToken == "" || exp <= 0 || exp > threshold || e.skipEarlyRefresh(acc.ID, creds) {
 			continue
 		}
 		if _, rErr := e.RefreshToken(ctx, acc.ID, RefreshReasonProactive); rErr == nil {
@@ -356,7 +356,7 @@ func normalizeRefreshReason(raw string) string {
 	case "", "proactive", "proactive_expiry", "scheduled", "saved":
 		return RefreshReasonProactive
 	case "401", "unauthorized", "unauthorized_recovery":
-		return "unauthorized_recovery"
+		return refreshReasonUnauthorizedRecovery
 	case "forced":
 		return "forced"
 	default:

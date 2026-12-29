@@ -34,7 +34,7 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 	if m.Version != "0.9.7" || Version != "0.9.7" {
 		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.9.7", m.Version, Version)
 	}
-	wantEvents := []string{"account.created", "account.updated", "account.status_changed", "account.deleted"}
+	wantEvents := []string{"account.created", "account.updated", "account.deleted"}
 	if m.Events == nil || !slices.Equal(m.Events.Subscribe, wantEvents) {
 		t.Fatalf("events.subscribe = %+v, want %v", m.Events, wantEvents)
 	}

@@ -95,8 +95,8 @@ func decodeBase64ErrorJSON(val string) ([]byte, bool) {
 }
 
 // hubSpecificRule maps codex-hub control-plane and transport error codes so
-// deleted, rotated, disabled, or mis-scoped Hub keys fail over cleanly across
-// healthy accounts without leaking raw 404/401/403 or hammering disabled keys.
+// deleted, rotated, or mis-scoped Hub keys fail over cleanly across healthy
+// accounts without leaking raw 404/401/403 or hammering rejected keys.
 func hubSpecificRule(in *pluginv1.ClassifyErrorRequest, e classify.Error) (rule classify.Rule, code string, ok bool) {
 	code = e.Code
 	if code == "" && in.GetStatus() == http.StatusForbidden {
@@ -140,14 +140,6 @@ func hubSpecificRule(in *pluginv1.ClassifyErrorRequest, e classify.Error) (rule 
 		}
 	case http.StatusForbidden:
 		switch code {
-		case "account_disabled":
-			return classify.Rule{
-				When:     classify.Status(http.StatusForbidden),
-				Effect:   classify.Cooldown,
-				Cooldown: authCooldown,
-				NoDetail: true,
-				Reason:   "upstream account is disabled / 上游账号已停用: upstream %d",
-			}, code, true
 		case "account_key_required", "cross_account_denied", "forbidden":
 			return classify.Rule{
 				When:     classify.Status(http.StatusForbidden),
@@ -175,7 +167,7 @@ func sanitizeHubClassifyResponse(resp *pluginv1.ClassifyErrorResponse, code stri
 		return
 	}
 	switch code {
-	case "account_not_found", "invalid_api_key", "account_disabled", "account_key_required", "cross_account_denied", "forbidden":
+	case "account_not_found", "invalid_api_key", "account_key_required", "cross_account_denied", "forbidden":
 		resp.ClientMessage = "upstream account temporarily unavailable"
 	case "local_bridge_unavailable", "upstream_refresh_transient":
 		resp.ClientMessage = "upstream service temporarily unavailable"
