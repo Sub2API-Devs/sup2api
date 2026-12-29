@@ -23,7 +23,7 @@
 | `next/sdk` | 插件契约：`proto`/`gen`（gRPC）、`manifest`、`pluginsdk`（插件开发包）、`pgdb`（插件的 GORM 句柄）、`hierarchy`（表里的树：物化路径，核心的用户上级也用它）、`testpg`（测试用 PostgreSQL） |
 | `next/plugins/*` | 官方插件，每个是独立 Go 模块；发布过的版本登记在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135）。其中 `codex` 0.9.8、`grok_build` 0.4.0（目录 `grok-build`）与 `antigravity` 0.1.0 是薄适配插件（无 `exec`、`net.direct`），请求分别交给独立服务 `next/hubs/codex`、`next/hubs/grok` 与 `next/hubs/antigravity` |
 | `next/hubs/*` | 独立部署的单实例 Hub 服务，每个平台一个独立 Go 模块，各有自己的 PG 与 Valkey 数据。现有 `next/hubs/codex`（`codex-hub`，单客户端反代服务，唯一权威配置源 Remote-SSOT，托管 `sub2api-codex-cli`，CONTRACTS §177.3；开发与审计红线见 `next/plugins/codex/AGENTS.md`）、`next/hubs/grok`（`grok-hub`，默认 `:18910`，Grok Build 订阅账号的授权、续期与转发，内嵌托管 `sub2api-grok-cli`，CONTRACTS §180、`next/docs/PLUGIN-GROK-BUILD.md`）与 `next/hubs/antigravity`（`antigravity-hub`，Google Antigravity 双通道 `agy acp` / Go `uTLS` 单实例服务，`:18920`，CONTRACTS §181）。CI 自动发现这里的新模块和它的 `web/` |
-| `next/subhub` | 各 Hub 服务端共用的底座（CONTRACTS §179）：Go 包 `hubcore`、`config`、`crypto`、`store`、`valkey`、`kvstore`、`authz`、`httpapi`、`bridge`、`clibin`、`webui`，不含任何平台的名字和协议。同目录还有 Rust 传输桥的公共库 `rust-bridge`（`subhub-bridge-core`，`codex-cli` 与 `grok-cli` 都依赖它）、Hub 管理台共用的 `web-kit`（`@subhub/web-kit`）、薄插件界面共用的 `plugin-ui`（`@subhub/plugin-ui`），后两者按源码引用、不发布 |
+| `next/subhub` | 各 Hub 服务端共用的底座（CONTRACTS §179）：Go 包 `hubcore`、`config`、`crypto`、`store`、`valkey`、`authz`、`httpapi`、`bridge`、`clibin`、`webui`、`hubmain`，以及只供测试用的 `archtest`，不含任何平台的名字和协议（`kvstore` 只有 Codex 用，在 `next/hubs/codex/internal/kvstore`）。同目录还有 Rust 传输桥的两个公共库 `rust-bridge`（`subhub-bridge-core`，本地 IPC 服务端）与 `rust-net-policy`（`subhub-net-policy`，出站地址规则），`codex-cli` 与 `grok-cli` 都依赖它们，Hub 管理台共用的 `web-kit`（`@subhub/web-kit`）、薄插件界面共用的 `plugin-ui`（`@subhub/plugin-ui`），后两者按源码引用、不发布 |
 | `next/subhub-client` | 薄适配插件共用的 Hub 客户端，只依赖标准库和 `next/sdk`：连接、绑定、事件同步、授权会话、网关签名、按标准 HTTP 错误裁决账号、按模型冷却（CONTRACTS §179） |
 | `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` rust-v0.180.0：macOS/Windows 身份与自定义 CA 走 `rustls` 0.23.46 + `aws-lc-rs` + `X25519MLKEM768` HTTP/2，Linux 身份走原生静态 OpenSSL HTTP/1.1，支持 zstd；Responses WebSocket 走 `rustls` + `aws-lc-rs` 和官方 fork 的 tungstenite，自实现帧层；由独立服务 `next/hubs/codex` 托管运行，CONTRACTS §143、§157、§162、§172、§177.3） |
 | `next/grok-cli` | Grok Build 官方客户端传输桥与独立 CLI（Rust，`sub2api-grok-cli`，对齐 `grok-build` 1.0.45 的纯 `rustls` HTTP2/zstd 传输；由独立服务 `next/hubs/grok` 内嵌托管运行，不再随 `grok_build` 插件包分发，CONTRACTS §144、§180） |
@@ -99,7 +99,7 @@ CCGateway 插件（Claude Code 托管账号、它的 companions 与 `cli-reverse
 
 ### 前端（`next/web`）
 
-- 控制台构建产物输出到 `server/web/dist`，由核心用 `embed` 嵌入。`server/web/dist/index.html` 是被跟踪的占位文件，本地 `npm run build` 会覆盖它，**提交前 `git checkout` 还原**。
+- 控制台构建产物输出到 `server/web/dist`，由核心用 `embed` 嵌入。`server/web/dist/index.html` 是被跟踪的占位文件，本地 `npm run build` 会覆盖它，**提交前 `git checkout` 还原**。各 Hub 的管理台相同：在 `next/hubs/<平台>/web` 跑过 `npm run build` 后，执行 `git checkout -- ../internal/webui/dist/index.html`。
 - 插件的原生界面在各插件的 `ui/native/`，依赖 `@sub2api/ui`、`@sub2api/host`。改这三个包的公开接口要同步升级它们的版本（目前 4.6.0，`HOST_UI_VERSION`；带原生界面的插件声明 `hostUICompat: "^4.0"`，用到 4.1–4.6 新增接口的声明 `"^4.1"` 到 `"^4.6"`；4.3 是 `STabs #end`、`SAutoRefresh button`，4.4 是 `useUrlState` 与 `useList(..., { url })`（表格筛选与分页 URL 同步，CONTRACTS §23.8、§173），4.5 是 `ui.accountActions[].component`（§174），4.6 是 `createApiKeyForm` 的 `countTokens` 与 `defaultOn`（§176））和 CONTRACTS §23、`web/packages/ui/README.md`。表单用 `@sub2api/ui` 的 `useForm`/`SForm`、`createApiKeyForm`、`usePluginSettings` 等写成代码，多个标签页一次请求保存的编辑弹窗用 `STabbedForm`/`useTabbedForm`（CONTRACTS §23.6；账号、账号分组、用户分组的编辑器都用它），测试辅助在 `@sub2api/ui/testing`（只能在 spec 里引用）。
 - 插件 UI 与控制台的写法约定见 CONTRACTS §23.4：用 `@sub2api/ui` 组件，不用控制台全局类和 Tailwind 工具类，颜色只用契约里的 8 个 CSS 变量，操作按钮写文字，私有样式以插件 key 为前缀，接口走 `host.api` / `host.pluginApi`（原始字节类请求用 `fetchWithSession`）。
 
@@ -158,18 +158,20 @@ cd next/tools/sub2api-plugin && go run . released-check --plugins ../../plugins 
 cd next/plugins/<name> && go test -count=1 ./...         # 仓库根 sh .github/next-ci/next-check-plugins.sh 并行检查全部插件模块
 cd next/subhub && go test -race -count=1 ./...           # 需要 PG；next/subhub-client 同样 go test ./...
 sh .github/next-ci/next-check-hubs.sh                    # 在仓库根：检查全部 next/hubs/*，也可以只传一个目录
+sh .github/next-ci/next-check-hub-docker.sh              # 在仓库根，需要 Docker：构建并启动每个 Hub 的镜像做冒烟检查，也可以只传一个目录
 ```
 
 ### Rust 传输桥（`next/codex-cli`、`next/grok-cli`）
 
 ```sh
-cd next/codex-cli && cargo fmt --check && cargo test --locked && cargo build --release --locked
-cd next/grok-cli && cargo fmt --check && cargo test --locked && cargo build --release --locked
+cd next/codex-cli && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && cargo build --release --locked
+cd next/grok-cli && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked && cargo build --release --locked
 cd next/subhub/rust-bridge && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked   # 两个传输桥共用的本地 IPC 服务端
+cd next/subhub/rust-net-policy && cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked   # 两个传输桥共用的出站地址规则；除 url 外不加依赖
 sh .github/next-ci/next-check-static-tls.sh next/codex-cli/target/release/sub2api-codex-cli   # 在仓库根；不许动态链接 libssl/libcrypto
 ```
 
-- 两个传输桥都由各自的独立 Hub 内嵌托管，插件包里不带 CLI：`codex`（0.9.0 起，现为 0.9.8）与 `grok_build`（0.4.0 起）是薄适配插件，不申请 `exec` / `net.direct`；`next/hubs/codex` 托管 `sub2api-codex-cli`（CONTRACTS §177.3，`next/plugins/codex/AGENTS.md`），`next/hubs/grok` 托管 `sub2api-grok-cli`（CONTRACTS §180）。插件随包带传输桥的通用机制（`exec` + `net.direct`、`sdk/pluginsdk/clibridge`、核心 `clitransport.Router`，CONTRACTS §143）仍在，但第一方插件都不再使用。CI 中 `plugins` 任务在 PostgreSQL 16 上检查 `next/subhub` 和每个 `next/hubs/*`（`.github/next-ci/next-check-hubs.sh`，工作区模式与 `GOWORK=off` 都编译）；`rust-check` 对 `next/subhub/rust-bridge` 和两个传输桥跑格式、clippy 与测试；`rust-release` 构建两个传输桥的 release 二进制、校验静态 TLS 链接，再分别内嵌进 `codex-hub` 与 `grok-hub`（`-tags embedcli`）构建单二进制，并跑 `./internal/clibin ./internal/bridge` 的 `^TestEmbedded` 真实子进程测试。`server` 与 `server-race` 直接并行启动、无需等待 `rust-release`。
+- 两个传输桥都由各自的独立 Hub 内嵌托管，插件包里不带 CLI：`codex`（0.9.0 起，现为 0.9.8）与 `grok_build`（0.4.0 起）是薄适配插件，不申请 `exec` / `net.direct`；`next/hubs/codex` 托管 `sub2api-codex-cli`（CONTRACTS §177.3，`next/plugins/codex/AGENTS.md`），`next/hubs/grok` 托管 `sub2api-grok-cli`（CONTRACTS §180）。插件随包带传输桥的通用机制（`exec` + `net.direct`、`sdk/pluginsdk/clibridge`、核心 `clitransport.Router`，CONTRACTS §143）仍在，但第一方插件都不再使用。CI 中 `plugins` 任务在 PostgreSQL 16 上检查 `next/subhub` 和每个 `next/hubs/*`（`.github/next-ci/next-check-hubs.sh`，工作区模式与 `GOWORK=off` 都编译）；`rust-check` 对 `next/subhub/rust-net-policy`、`next/subhub/rust-bridge` 和两个传输桥跑格式、clippy 与测试；`hub-docker` 构建并启动每个 Hub 的镜像（`next-check-hub-docker.sh`）；`rust-release` 构建两个传输桥的 release 二进制、校验静态 TLS 链接，再分别内嵌进 `codex-hub` 与 `grok-hub`（`-tags embedcli`）构建单二进制，并跑 `./internal/clibin ./internal/bridge` 的 `^TestEmbedded` 真实子进程测试和双节点 Hub 端到端测试。`server` 与 `server-race` 直接并行启动、无需等待 `rust-release`。
 - codex-cli 的 OpenSSL 是 vendored 静态链接（reqwest `native-tls-vendored`），构建要 C 编译器、`perl`、`make`，不要 `libssl-dev`；改依赖后提交 `Cargo.lock`（`--locked`）。
 
 - 平台插件的测试里调一致性套件 `sdk/pluginsdk/pluginsdktest/conformance`（`conformance.Run`）；它在运行期间替换进程的默认传输和解析器，不要和用网络的测试并行。用 `standard` 库写的插件另跑黄金样例（`sdk/pluginsdk/standard/goldentest`）。
