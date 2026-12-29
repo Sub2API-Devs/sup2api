@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 )
@@ -95,9 +96,11 @@ func TestUsedUpUntil(t *testing.T) {
 }
 
 func TestNewReadsTheQuotaHeaders(t *testing.T) {
-	p, err := New(testManifest)
-	if err != nil || len(p.quota) != len(deviceQuota(t).Headers) {
-		t.Fatalf("manifest.json: %v %+v", err, p)
+	if _, err := New(testManifest); err != nil {
+		t.Fatalf("manifest.json: %v", err)
+	}
+	if quota, err := acctpkg.QuotaHeadersFromManifest(testManifest); err != nil || len(quota) != len(deviceQuota(t).Headers) {
+		t.Fatalf("quota headers = %+v, %v", quota, err)
 	}
 	noQuota, _ := json.Marshal(manifest.Manifest{AccountTypes: []manifest.AccountType{{ID: TypeDevice}}})
 	for name, raw := range map[string][]byte{"not json": []byte("{"), "no quota headers": noQuota} {

@@ -2,155 +2,111 @@ package account
 
 import (
 	"context"
-	"slices"
-	"strings"
 
-	"github.com/tidwall/gjson"
-
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
-// Account lifecycle event types the core delivers to the plugin.
-const (
-	EventAccountCreated = "account.created"
-	EventAccountDeleted = "account.deleted"
-	EventAccountUpdated = "account.updated"
-)
-
-// AccountEvent is one decoded core account event of a codex account.
-type AccountEvent struct {
-	ID        int64
-	Type      string
-	AccountID int64
-	// ChangedFields are the fields an operator's edit changed, lower-cased.
-	// The core's own token renewal sends account.updated without them.
-	ChangedFields []string
-}
-
-// Changed reports whether field is among the event's changed fields.
-func (e AccountEvent) Changed(field string) bool { return slices.Contains(e.ChangedFields, field) }
-
-func decodeAccountEvent(ev *pluginv1.Event) (AccountEvent, bool) {
-	payload := ev.GetPayloadJson()
-	if pk := strings.TrimSpace(gjson.Get(payload, "plugin_key").String()); pk != "" && pk != "codex" {
-		return AccountEvent{}, false
-	}
-	e := AccountEvent{
-		ID:        ev.GetId(),
-		Type:      ev.GetType(),
-		AccountID: gjson.Get(payload, "account_id").Int(),
-	}
-	if e.AccountID <= 0 {
-		return AccountEvent{}, false
-	}
-	if cf := gjson.Get(payload, "changed_fields"); cf.IsArray() {
-		for _, f := range cf.Array() {
-			e.ChangedFields = append(e.ChangedFields, strings.ToLower(strings.TrimSpace(f.String())))
-		}
-	}
-	return e, true
-}
-
-// AccountEvents decodes events, keeping those with an account id that are
-// not addressed to another plugin.
-func AccountEvents(events []*pluginv1.Event) []AccountEvent {
-	out := make([]AccountEvent, 0, len(events))
-	for _, ev := range events {
-		if e, ok := decodeAccountEvent(ev); ok {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-// ProcessRawEvents processes raw core outbox events sequentially, stopping at the first retryable
-// remote synchronization error and returning the last consecutively succeeded event ID.
+// ProcessRawEvents passes the core's account events on to codex-hub in order, stopping at the
+// first the hub could not take for now, and returns the id of the last one done. The automation
+// policies are read again once per batch.
 func (s *Service) ProcessRawEvents(ctx context.Context, events []*pluginv1.Event) (int64, error) {
-	var acked int64
-	needPolicySync := false
-	var deletedIDs []int64
-
-	for _, rawEv := range events {
-		e, ok := decodeAccountEvent(rawEv)
-		if !ok {
-			acked = max(acked, rawEv.GetId())
-			continue
-		}
-		if err := s.applySingleAccountEvent(ctx, e, &needPolicySync, &deletedIDs); err != nil {
-			if needPolicySync {
-				s.invalidatePolicySync()
-			}
-			return acked, err
-		}
-		acked = max(acked, rawEv.GetId())
+	acked, err := s.syncer.ProcessEvents(ctx, events)
+	needPolicySync, deleted := policyChanges(events, acked)
+	if !needPolicySync {
+		return acked, err
 	}
-	s.finishEventBatchPolicySync(ctx, needPolicySync, deletedIDs)
+	if err != nil {
+		s.invalidatePolicySync()
+		return acked, err
+	}
+	s.SyncAccountPolicies(ctx)
+	// The core may still have listed an account that was just deleted.
+	for _, id := range deleted {
+		if err := s.bindings.Delete(ctx, id); err != nil {
+			s.log().Warn("codex: delete hub_binding", "account_id", id, "error", err.Error())
+		}
+		s.evictDeletedAccountCaches(ctx, id)
+	}
 	return acked, nil
 }
 
-// HandleAccountEvents synchronizes host-owned account creation, delta metadata (name, proxy),
-// and deletion with codex-hub while keeping local KV and L1 caches consistent. The account status
-// stays in the core, which alone decides whether clients may use the account.
-func (s *Service) HandleAccountEvents(ctx context.Context, events []AccountEvent) {
-	needPolicySync := false
-	var deletedIDs []int64
-	for _, e := range events {
-		_ = s.applySingleAccountEvent(ctx, e, &needPolicySync, &deletedIDs)
+// policyChanges reports whether the events up to acked may have changed an account's automation
+// policy, and which accounts they deleted.
+func policyChanges(events []*pluginv1.Event, acked int64) (changed bool, deleted []int64) {
+	for _, ev := range events {
+		e, ok := subhubclient.DecodeAccountEvent(persona.HubIdentity, ev)
+		if !ok || e.ID > acked {
+			continue
+		}
+		switch e.Type {
+		case subhubclient.EventAccountCreated:
+			changed = true
+		case subhubclient.EventAccountUpdated:
+			changed = changed || e.Changed("credentials", "settings")
+		case subhubclient.EventAccountDeleted:
+			deleted = append(deleted, e.AccountID)
+		}
 	}
-	s.finishEventBatchPolicySync(ctx, needPolicySync, deletedIDs)
+	return changed, deleted
 }
 
-func (s *Service) applySingleAccountEvent(
-	ctx context.Context,
-	e AccountEvent,
-	needPolicySync *bool,
-	deletedIDs *[]int64,
-) error {
-	switch e.Type {
-	case EventAccountCreated:
-		if err := s.syncAccountOnEvent(ctx, e); err != nil {
-			return err
-		}
-		*needPolicySync = true
-	case EventAccountUpdated:
-		if e.Changed("credentials") {
-			s.DeleteSubscription(ctx, e.AccountID)
-			s.DeleteResetCount(ctx, e.AccountID)
-			s.credits.Delete(ctx, e.AccountID)
-			s.evictLocalCreditsAndWindows(e.AccountID)
-			*needPolicySync = true
-		}
-		if e.Changed("settings") {
-			*needPolicySync = true
-		}
-		return s.syncAccountOnEvent(ctx, e)
-	case EventAccountDeleted:
-		if err := s.deleteAccountFromHub(ctx, e.AccountID); err != nil {
-			return err
-		}
-		*deletedIDs = append(*deletedIDs, e.AccountID)
+// afterAccountEvent keeps the plugin's own caches consistent with an event passed on to the hub.
+func (s *Service) afterAccountEvent(ctx context.Context, e subhubclient.AccountEvent) {
+	switch {
+	case e.Type == subhubclient.EventAccountDeleted:
 		s.evictDeletedAccountCaches(ctx, e.AccountID)
+		return
+	case e.Type == subhubclient.EventAccountUpdated && !e.Changed("credentials"):
+		return
+	case e.Type == subhubclient.EventAccountUpdated:
+		s.evictCredentialCaches(ctx, e.AccountID)
 	}
-	return nil
-}
-
-func (s *Service) finishEventBatchPolicySync(ctx context.Context, needPolicySync bool, deletedIDs []int64) {
-	if !needPolicySync {
+	acc, err := s.host().Account(ctx, e.AccountID)
+	if err != nil {
+		s.log().Warn("codex: read the account of an event", "account_id", e.AccountID, "error", err.Error())
 		return
 	}
-	s.SyncAccountPolicies(ctx)
-	for _, id := range deletedIDs {
-		s.deleteEntry(ctx, KVHubBindingNamespace, accountKey(id))
-		s.evictDeletedAccountCaches(ctx, id)
+	creds, _ := ParseCredentials(acc.GetCredentialsJson())
+	s.StoreSubscription(ctx, e.AccountID, creds.Subscription())
+	if e.Type == subhubclient.EventAccountUpdated && acc.GetProperties().GetStatus() == "auto_disabled" {
+		s.liftCredentialBlocks(ctx, e.AccountID)
 	}
+}
+
+// liftCredentialBlocks puts an account back into use that was disabled for what its former
+// credentials ran into. Used-up quota stays: it may be the same upstream account.
+func (s *Service) liftCredentialBlocks(ctx context.Context, id int64) {
+	for _, prefix := range []string{
+		AuthRejectedReason, CredentialRejectedReason,
+		subhubclient.ReasonAccountBanned, subhubclient.ReasonVerificationRequired,
+	} {
+		_, err := pluginsdk.SetAccountAutomaticState(ctx, s.host(), &pluginv1.SetAccountAutomaticStateRequest{
+			AccountId: id,
+			State:     &pluginv1.AccountAutomaticState{Action: pluginv1.AccountAutomaticState_ACTION_CLEAR, ClearReasonPrefix: prefix},
+		})
+		if err != nil {
+			s.log().Warn("codex: enable the account after new credentials", "account_id", id, "error", err.Error())
+			return
+		}
+	}
+}
+
+// evictCredentialCaches forgets what was known of the upstream account behind id.
+func (s *Service) evictCredentialCaches(ctx context.Context, id int64) {
+	s.DeleteSubscription(ctx, id)
+	s.DeleteResetCount(ctx, id)
+	s.logCacheError(KVCreditsNamespace, id, s.credits.Delete(ctx, id))
+	s.logCacheError(subhubclient.KVModelCooldownNamespace, id, s.gate.ClearAccount(ctx, id))
+	s.logCacheError(subhubclient.KVAccountIssueNamespace, id, s.issues.DeleteIssue(ctx, id))
+	s.clearObservedWindows(id)
 }
 
 func (s *Service) evictDeletedAccountCaches(ctx context.Context, id int64) {
-	k := accountKey(id)
-	s.DeleteSubscription(ctx, id)
-	s.DeleteResetCount(ctx, id)
-	s.credits.Delete(ctx, id)
-	s.deleteEntry(ctx, KVAutoHistoryNamespace, k)
+	s.evictCredentialCaches(ctx, id)
+	s.deleteEntry(ctx, KVAutoHistoryNamespace, accountKey(id))
 	s.purgeLocalAccountState(id)
 }
 
@@ -165,6 +121,4 @@ func (s *Service) purgeLocalAccountState(id int64) {
 	s.shieldMu.Lock()
 	delete(s.autoResetRefreshAt, id)
 	s.shieldMu.Unlock()
-
-	s.evictLocalCreditsAndWindows(id)
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 type parityListHost struct {
@@ -133,9 +134,9 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 					}
 				}}`),
 			}, nil
-		case strings.HasSuffix(in.GetUrl(), HubSettingsPath):
+		case strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath):
 			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{}}`)}, nil
-		case strings.HasSuffix(in.GetUrl(), HubAccountsSummariesPath):
+		case strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountsSummariesPath):
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
 				Body: []byte(`{"data":{"by_id":{"77":{
@@ -150,7 +151,7 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 					]
 				}}}}`),
 			}, nil
-		case strings.Contains(in.GetUrl(), HubAccountsPrefix) || strings.HasSuffix(in.GetUrl(), HubAccountSelfPath):
+		case strings.Contains(in.GetUrl(), subhubclient.HubAccountsPrefix) || strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountSelfPath):
 			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"account_id":77}}`)}, nil
 		default:
 			return &pluginv1.ExecutionHTTPResponse{Status: 404, Body: []byte(`{}`)}, nil
@@ -253,9 +254,9 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 
 	// EventAccountCreated with Proxy == nil pushes ONLY the host-owned name (no status, no clear_proxy, no identity/automation overwrite)
 	// and populates hub_binding remote_account_id=77!
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{
-		{Type: EventAccountCreated, AccountID: 501},
-	})
+	h.handleEvents(
+		AccountEvent{Type: EventAccountCreated, AccountID: 501},
+	)
 	bind, okBind := h.svc.LoadHubBinding(ctx, 501)
 	if !okBind || bind.RemoteAccountID != 77 {
 		t.Fatalf("expected account.created via /account/self to populate hub_binding remote_account_id=77, got %+v", bind)
@@ -263,7 +264,7 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	mu.Lock()
 	var createPatch gjson.Result
 	for i, reqLine := range capturedReqs {
-		if strings.HasSuffix(reqLine, HubAccountSelfPath) {
+		if strings.HasSuffix(reqLine, subhubclient.HubAccountSelfPath) {
 			createPatch = capturedPayloads[i]
 		}
 	}
@@ -339,14 +340,14 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	capturedPayloads = nil
 	mu.Unlock()
 
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{
-		{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"priority", "concurrency"}},
-	})
+	h.handleEvents(
+		AccountEvent{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"priority", "concurrency"}},
+	)
 	for _, st := range []string{"disabled", "auto_disabled", "active"} {
 		h.sdk.Host.Accounts[501].Properties.Status = st
-		h.svc.HandleAccountEvents(ctx, []AccountEvent{
-			{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"status"}},
-		})
+		h.handleEvents(
+			AccountEvent{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"status"}},
+		)
 	}
 	mu.Lock()
 	if len(capturedReqs) != 0 {
@@ -358,14 +359,14 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	// Now bind a local proxy on 501 (patching ONLY proxy_url), then clear it (patching ONLY clear_proxy),
 	// plus DELETE on account.deleted!
 	h.sdk.Host.Accounts[501].Proxy = &pluginv1.AccountProxy{Id: 84, Protocol: "http", Host: "198.51.100.84", Port: 8443}
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{
-		{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"proxy_id"}},
-	})
+	h.handleEvents(
+		AccountEvent{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"proxy_id"}},
+	)
 	h.sdk.Host.Accounts[501].Proxy = nil
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{
-		{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"proxy_id", "credentials"}},
-		{Type: EventAccountDeleted, AccountID: 501},
-	})
+	h.handleEvents(
+		AccountEvent{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"proxy_id", "credentials"}},
+		AccountEvent{Type: EventAccountDeleted, AccountID: 501},
+	)
 	mu.Lock()
 	gotReqs := append([]string(nil), capturedReqs...)
 	gotPayloads := append([]gjson.Result(nil), capturedPayloads...)
@@ -433,7 +434,6 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 	h, sc := newShieldEnv(t, 10*time.Millisecond)
 	svc := h.svc
 	ctx := context.Background()
-	qh, _ := QuotaHeadersFromManifest(testManifest)
 	nowUnix := testNow.Unix()
 
 	// 1. 401 upstream_auth_rejected & 409 auth_rejected disable with "Codex " prefix + Quota AUTH_REJECTED.
@@ -447,8 +447,8 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 		body := []byte(`{"error":{"code":"` + tc.code + `","message":"refresh token revoked"}}`)
 		cResp, err := svc.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{
 			Account: &pluginv1.Account{Id: 42, Type: TypeOAuth}, Status: tc.st, BodyPrefix: body,
-		}, qh)
-		if err != nil || cResp.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE ||
+		})
+		if err != nil || cResp.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE ||
 			!strings.HasPrefix(cResp.GetReason(), AutoLimitClearPrefix) ||
 			!strings.Contains(cResp.GetReason(), AuthRejectedReason) {
 			t.Fatalf("status %d %s classify = %+v err=%v", tc.st, tc.code, cResp, err)
@@ -467,7 +467,7 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 		Account:    &pluginv1.Account{Id: 42, Type: TypeOAuth},
 		Status:     http.StatusTooManyRequests,
 		BodyPrefix: wsFrame,
-	}, qh)
+	})
 	if err != nil || wsResp.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN ||
 		wsResp.GetAutomaticState() != nil || wsResp.GetCooldownUntilUnix() != nowUnix+15 {
 		t.Fatalf("WS body shield classify mismatch: %+v err=%v", wsResp, err)
@@ -499,7 +499,7 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 		t.Fatalf("expected debounced 1 async RefreshAccountQuota for full7d auto-reset (total 2), got %d", sc.quotaCalls.Load())
 	}
 
-	// 4. ParseAndCacheQuotaResponse X-Codex-Hub-* headers (including cleared subscription) & 5s L1 creditsMemo TTL.
+	// 4. ParseAndCacheQuotaResponse X-Codex-Hub-* headers (including cleared subscription) & the 5s in-process Credits memo.
 	svc.StoreSubscription(ctx, 42, Subscription{Plan: "pro", ActiveUntil: "2026-12-31T00:00:00Z"})
 	_, err = svc.ParseAndCacheQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{
 		Account: &pluginv1.Account{Id: 42, Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_42"}`},
@@ -523,14 +523,14 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 		t.Fatalf("expected free plan to clear ActiveUntil and store ExpiresAt, got %+v", subs42["42"])
 	}
 
-	// Update KV credits directly as another sup2api node would, then advance clock >= 5s to verify L1 expiry!
+	// Update KV credits directly as another sup2api node would: this process trusts what it stored for 5 seconds, a new one reads it.
 	rawExhausted, _ := json.Marshal(CreditsSnapshot{HasCredits: false, UpdatedAt: nowUnix + 2})
 	_ = svc.host().KV().Set(ctx, KVCreditsNamespace, strconv.FormatInt(42, 10), rawExhausted, 0)
 	if snap, _ := svc.loadAccountCredits(ctx, 42); !snap.Usable() {
-		t.Fatal("within 5s L1 TTL, expected warm creditsMemo to stay usable")
+		t.Fatal("within 5s, expected the stored credits to stay usable")
 	}
-	h.now = h.now.Add(6 * time.Second)
-	if snap, _ := svc.loadAccountCredits(ctx, 42); snap.Usable() {
-		t.Fatalf("after 6s (> 5s L1 TTL), expected creditsMemo to reload exhausted snapshot from KV: %+v", snap)
+	restarted := NewService(ServiceConfig{Host: svc.host})
+	if snap, _ := restarted.loadAccountCredits(ctx, 42); snap.Usable() {
+		t.Fatalf("a new process must read the exhausted snapshot from the KV: %+v", snap)
 	}
 }

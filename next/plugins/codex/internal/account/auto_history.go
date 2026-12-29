@@ -124,20 +124,16 @@ func (s *Service) recordCreditsModeEventAsync(id int64, kind string, cycleResetU
 		return
 	}
 	s.shieldLogged[id] = shieldLogMemo{kind: kind, cycleResetAt: cycleResetUnix}
-	bal := ""
-	if memo, ok := s.creditsMemo[id]; ok {
-		bal = memo.snap.Balance
-	}
 	s.obsMu.Unlock()
 
-	entry := AutoHistoryEntry{
-		TS:             nowUnix,
-		Kind:           kind,
-		CycleResetAt:   cycleResetUnix,
-		CreditsBalance: bal,
-	}
 	s.goBackground(func(bctx context.Context) {
-		s.appendAutoHistoryCond(bctx, id, entry, true)
+		credits, _ := s.loadAccountCredits(bctx, id)
+		s.appendAutoHistoryCond(bctx, id, AutoHistoryEntry{
+			TS:             nowUnix,
+			Kind:           kind,
+			CycleResetAt:   cycleResetUnix,
+			CreditsBalance: credits.Balance,
+		}, true)
 	})
 }
 

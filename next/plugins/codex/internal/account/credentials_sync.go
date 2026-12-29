@@ -16,6 +16,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 // ValidateAndPushCredentials validates submitted account credentials & settings, pushes any
@@ -106,8 +107,8 @@ func (s *Service) syncSubmittedCredentialsWithHub(
 	if err != nil || hubBase == "" {
 		return effRemoteID, nil
 	}
-	hubKey := cleanUnmaskedSecret(s.settings().HubAPIKey)
-	acctKey := cleanUnmaskedSecret(parsed.creds.AccountAPIKey)
+	hubKey := subhubclient.CleanSecret(s.settings().HubAPIKey)
+	acctKey := subhubclient.CleanSecret(parsed.creds.AccountAPIKey)
 	if acctKey != "" {
 		selfID, selfBad := s.verifySubmittedAccountKeySelf(ctx, hubBase, hubKey, acctKey, effRemoteID)
 		if selfBad != nil {
@@ -140,24 +141,24 @@ func (s *Service) verifySubmittedAccountKeySelf(
 	pctx, cancel := context.WithTimeout(ctx, settingsPushTimeout)
 	defer cancel()
 
-	r, err := s.fetchHubJSON(pctx, http.MethodGet, hubBase+HubAccountSelfPath, acctKey, nil)
+	r, err := s.fetchHubJSON(pctx, http.MethodGet, hubBase+subhubclient.HubAccountSelfPath, acctKey, nil)
 	if status.Code(err) == codes.Unimplemented {
 		return submittedRemoteID, nil
 	}
 	if err == nil && r != nil && r.GetStatus() == http.StatusNotFound {
-		r, err = s.fetchHubJSON(pctx, http.MethodGet, hubBase+HubAccountInfoPath, acctKey, nil)
+		r, err = s.fetchHubJSON(pctx, http.MethodGet, hubBase+subhubclient.HubAccountInfoPath, acctKey, nil)
 		if status.Code(err) == codes.Unimplemented {
 			return submittedRemoteID, nil
 		}
 	}
-	if err != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
+	if !hubSucceeded(r, err) {
 		errCode := "hub_sync_failed"
 		if r != nil && (r.GetStatus() == http.StatusUnauthorized || r.GetStatus() == http.StatusForbidden) {
 			errCode = "invalid_account_key"
 		}
-		return 0, invalidCredField("account_api_key", errCode, formatHubWarning(r, err, hubKey, acctKey))
+		return 0, invalidCredField("account_api_key", errCode, describeHubFailure(r, err, hubKey, acctKey))
 	}
-	data := unwrapHubData(r.GetBody())
+	data := hubData(r.GetBody())
 	accObj := unwrapHubAccountObject(r.GetBody())
 	selfID := max(cmp.Or(data.Get("account_id").Int(), data.Get("id").Int(), accObj.Get("account_id").Int(), accObj.Get("id").Int()), 0)
 	if submittedRemoteID > 0 && selfID > 0 && submittedRemoteID != selfID {
@@ -181,13 +182,16 @@ func (s *Service) pushCredentialsPatchToHub(
 	defer cancel()
 
 	if remoteID > 0 && hubKey != "" {
-		urlStr := hubBase + HubAccountsPrefix + strconv.FormatInt(remoteID, 10)
-		r, err := s.fetchHubJSONHeaders(pctx, http.MethodPatch, urlStr, hubKey, verifyKeyHashHeaders(acctKey, ""), patch)
+		urlStr := hubBase + subhubclient.HubAccountsPrefix + strconv.FormatInt(remoteID, 10)
+		r, err := s.sendHub(pctx, subhubclient.Request{
+			Method: http.MethodPatch, URL: urlStr, Bearer: hubKey,
+			Headers: subhubclient.VerifyKeyHashHeaders(persona.HubIdentity, acctKey, ""), Payload: patch,
+		})
 		if status.Code(err) == codes.Unimplemented {
 			return remoteID, nil
 		}
-		if err == nil && r != nil && r.GetStatus() >= 200 && r.GetStatus() <= 299 {
-			data := unwrapHubData(r.GetBody())
+		if hubSucceeded(r, err) {
+			data := hubData(r.GetBody())
 			return max(cmp.Or(data.Get("account_id").Int(), data.Get("id").Int(), remoteID), 0), nil
 		}
 		if err == nil && r != nil && r.GetStatus() == http.StatusConflict {
@@ -198,7 +202,7 @@ func (s *Service) pushCredentialsPatchToHub(
 			)
 		}
 		if err != nil || r == nil || r.GetStatus() != http.StatusNotFound || acctKey == "" {
-			return 0, invalidCredField("account_api_key", "hub_sync_failed", formatHubWarning(r, err, hubKey, acctKey))
+			return 0, invalidCredField("account_api_key", "hub_sync_failed", describeHubFailure(r, err, hubKey, acctKey))
 		}
 	}
 	if acctKey == "" {
@@ -208,14 +212,14 @@ func (s *Service) pushCredentialsPatchToHub(
 			"cannot sync account settings to Codex Hub without account_api_key or management API key / 缺少单号密钥或管理密钥，无法向 Codex Hub 同步账号配置",
 		)
 	}
-	r, err := s.fetchHubJSON(pctx, http.MethodPatch, hubBase+HubAccountSelfPath, acctKey, patch)
+	r, err := s.fetchHubJSON(pctx, http.MethodPatch, hubBase+subhubclient.HubAccountSelfPath, acctKey, patch)
 	if status.Code(err) == codes.Unimplemented {
 		return remoteID, nil
 	}
-	if err != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
-		return 0, invalidCredField("account_api_key", "hub_sync_failed", formatHubWarning(r, err, hubKey, acctKey))
+	if !hubSucceeded(r, err) {
+		return 0, invalidCredField("account_api_key", "hub_sync_failed", describeHubFailure(r, err, hubKey, acctKey))
 	}
-	data := unwrapHubData(r.GetBody())
+	data := hubData(r.GetBody())
 	return max(cmp.Or(data.Get("account_id").Int(), data.Get("id").Int(), remoteID), 0), nil
 }
 

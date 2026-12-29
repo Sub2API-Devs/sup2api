@@ -9,7 +9,9 @@ import (
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
@@ -43,7 +45,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 	//    instead of freezing resolved user_agent!
 	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
-		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), HubSettingsPath) {
+		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath) {
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
 				Body: []byte(`{"data":{
@@ -121,7 +123,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 
 	var putBody gjson.Result
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
-		if in.GetMethod() == http.MethodPut && strings.HasSuffix(in.GetUrl(), HubSettingsPath) {
+		if in.GetMethod() == http.MethodPut && strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath) {
 			putBody = gjson.ParseBytes(in.GetBody())
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
@@ -207,7 +209,7 @@ func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 		switch {
 		case in.GetMethod() == http.MethodGet && in.GetUrl() == "https://hub.codex.test/api/v1/accounts/9168":
 			if in.GetHeaders()["Authorization"] != "Bearer cxh_adm_acct_remote" ||
-				in.GetHeaders()[HeaderHubVerifyKeyHash] != hashAccountKey("cxh_ak_secret_168") {
+				in.GetHeaders()[persona.HubIdentity.HeaderVerifyKeyHash()] != subhubclient.NormalizeKeyHash("cxh_ak_secret_168") {
 				return &pluginv1.ExecutionHTTPResponse{Status: 401}, nil
 			}
 			return &pluginv1.ExecutionHTTPResponse{
@@ -319,7 +321,7 @@ func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 	var patchVerifyHashes []string
 	failPatch := false
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
-		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), HubAccountSelfPath) {
+		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountSelfPath) {
 			if in.GetHeaders()["Authorization"] == "Bearer cxh_ak_push_1" {
 				return &pluginv1.ExecutionHTTPResponse{
 					Status: 200,
@@ -330,7 +332,7 @@ func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 		}
 		if in.GetMethod() == http.MethodPatch {
 			patchURLs = append(patchURLs, in.GetUrl())
-			patchVerifyHashes = append(patchVerifyHashes, in.GetHeaders()[HeaderHubVerifyKeyHash])
+			patchVerifyHashes = append(patchVerifyHashes, in.GetHeaders()[persona.HubIdentity.HeaderVerifyKeyHash()])
 			patches = append(patches, gjson.ParseBytes(in.GetBody()))
 			if failPatch {
 				return &pluginv1.ExecutionHTTPResponse{
@@ -370,7 +372,7 @@ func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 			respPush.GetNormalizedCredentialsJson(), respPush.GetNormalizedSettingsJson())
 	}
 	if len(patches) != 1 || patchURLs[0] != "https://hub.codex.test/api/v1/accounts/777" ||
-		patchVerifyHashes[0] != hashAccountKey("cxh_ak_push_1") ||
+		patchVerifyHashes[0] != subhubclient.NormalizeKeyHash("cxh_ak_push_1") ||
 		patches[0].Get("installation_id").Str != "550e8400-e29b-41d4-a716-446655440000" ||
 		patches[0].Get("originator").Str != "Codex CLI" ||
 		!patches[0].Get("pin_user_agent_version").Bool() ||
@@ -484,7 +486,7 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 	//    MUST NOT write or overwrite hub_binding/<accountID> before the operator saves in sup2api!
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 		switch {
-		case strings.HasSuffix(in.GetUrl(), HubAccountInfoPath):
+		case strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountInfoPath):
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
 				Body:   []byte(`{"data":{"account_id":999,"email":"modal@example.com","plan_type":"pro"}}`),
@@ -548,7 +550,7 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 	var seenVerifyHashes []string
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 		seenCalls = append(seenCalls, in.GetMethod()+" "+in.GetUrl())
-		seenVerifyHashes = append(seenVerifyHashes, in.GetHeaders()[HeaderHubVerifyKeyHash])
+		seenVerifyHashes = append(seenVerifyHashes, in.GetHeaders()[persona.HubIdentity.HeaderVerifyKeyHash()])
 		switch {
 		case in.GetMethod() == http.MethodPatch && in.GetUrl() == "https://hub.codex.test/api/v1/accounts/9101":
 			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"id":9101}}`)}, nil
@@ -574,8 +576,8 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 		t.Fatalf("expected partial ack=21 with retryable error on event 22 (503), got acked=%d err=%v", acked, err)
 	}
 	if len(seenCalls) != 2 ||
-		seenVerifyHashes[0] != hashAccountKey("cxh_ak_101") ||
-		seenVerifyHashes[1] != hashAccountKey("cxh_ak_102") {
+		seenVerifyHashes[0] != subhubclient.NormalizeKeyHash("cxh_ak_101") ||
+		seenVerifyHashes[1] != subhubclient.NormalizeKeyHash("cxh_ak_102") {
 		t.Fatalf("expected event 23 skipped and verify-key-hash attached on 21 & 22: calls=%v hashes=%v", seenCalls, seenVerifyHashes)
 	}
 	if bind102, ok := h.svc.LoadHubBinding(ctx, 102); !ok || bind102.RemoteAccountID != 9102 {
@@ -610,7 +612,7 @@ func TestRedactSecretsAndHubSyncProxyURLUserinfoScrubbing(t *testing.T) {
 	raw := "dial http://u_http:pw_http@10.0.0.1:8080, https://u_tls:pw_tls@proxy.test:8443/v1, " +
 		"socks5://u_s5:pw_s5@10.0.0.2:1080, socks5h://u_s5h:p@ss_s5h@10.0.0.3:1080, " +
 		"and http://clean.example.com?email=alice@example.com with tok cxh_ak_top_secret"
-	got := RedactSecrets(raw, "cxh_ak_top_secret")
+	got := subhubclient.RedactSecrets(raw, "cxh_ak_top_secret")
 	for _, want := range []string{
 		"http://***@10.0.0.1:8080",
 		"https://***@proxy.test:8443/v1",

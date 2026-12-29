@@ -5,9 +5,9 @@ import (
 	"errors"
 	"net/http"
 
-	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 func (p *Plugin) registerRoutes() {
@@ -39,7 +39,7 @@ func (p *Plugin) OnEvents(ctx context.Context, in *pluginv1.OnEventsRequest) (*p
 	if err == nil {
 		return &pluginv1.OnEventsResponse{AckedThroughId: acked}, nil
 	}
-	cleanMsg := acctpkg.RedactSecrets(err.Error(), p.Settings().HubAPIKey)
+	cleanMsg := subhubclient.RedactSecrets(err.Error(), p.Settings().HubAPIKey)
 	if acked > 0 {
 		if p.log != nil {
 			p.log.Warn("codex: partial event batch synced before retryable error", "acked_through_id", acked, "error", cleanMsg)

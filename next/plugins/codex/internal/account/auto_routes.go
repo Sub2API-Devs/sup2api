@@ -15,6 +15,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 // AccountAutomationSummary answers POST /automation/summary for one account.
@@ -173,7 +174,7 @@ func (s *Service) HandleAutomationSummary(ctx context.Context, req *pluginv1.HTT
 	if s.needsPolicySync(ids, s.now()) {
 		s.SyncAccountPolicies(ctx)
 	}
-	creditsMap, err := s.credits.LoadMany(ctx, ids)
+	creditsMap, err := loadCached(ctx, s.credits, ids)
 	if err != nil {
 		return pluginsdk.Unavailable("read the cache / 读取缓存失败: " + err.Error()), nil
 	}
@@ -243,11 +244,13 @@ func (s *Service) fetchHubAutoHistories(
 	if !hasKeys {
 		return nil, nil
 	}
-	r, err := s.sendHubJSON(ctx, http.MethodPost, hubBase+HubAccountsSummariesPath, hubKey, reqPayload, true)
-	if err != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
+	r, err := s.sendHub(ctx, subhubclient.Request{
+		Method: http.MethodPost, URL: hubBase + subhubclient.HubAccountsSummariesPath, Bearer: hubKey, Payload: reqPayload, Background: true,
+	})
+	if !hubSucceeded(r, err) {
 		return nil, nil
 	}
-	return s.extractHubAutoHistories(ctx, targets, unwrapHubData(r.GetBody()))
+	return s.extractHubAutoHistories(ctx, targets, hubData(r.GetBody()))
 }
 
 func (s *Service) extractHubAutoHistories(

@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/netip"
-	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
@@ -140,57 +137,6 @@ func (s *Settings) HubSettingsPayload() map[string]any {
 		"auto_reset_days":           cur.EffectiveAutoResetDays(),
 		"auto_credits_enabled":      cur.EffectiveAutoCreditsEnabled(),
 	}
-}
-
-// NormalizeBaseURL validates and normalizes a Codex Hub base URL.
-func NormalizeBaseURL(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", nil
-	}
-	if !codexprim.IsValidHeaderValue(s) || strings.ContainsAny(s, " \t\r\n") {
-		return "", errors.New("base URL must not contain spaces or control characters / 服务地址不能包含空格或控制字符")
-	}
-	if !strings.Contains(s, "://") {
-		s = defaultBaseURLScheme(s) + s
-	}
-	u, err := url.Parse(s)
-	if err != nil {
-		return "", errors.New("base URL must be a valid http(s) URL or host:port / 服务地址必须是合法的 http(s) URL 或 IP:端口")
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return "", errors.New("base URL scheme must be http or https / 服务地址协议必须是 http 或 https")
-	}
-	if u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("base URL must contain only scheme, host[:port], and optional base path / 服务地址只能包含协议、主机[:端口]及可选前缀路径")
-	}
-	if port := u.Port(); port != "" {
-		p, pErr := strconv.Atoi(port)
-		if pErr != nil || p < 1 || p > 65535 {
-			return "", errors.New("base URL port must be between 1 and 65535 / 服务地址端口必须在 1 到 65535 之间")
-		}
-	}
-	cleanPath := strings.TrimRight(u.EscapedPath(), "/")
-	return scheme + "://" + u.Host + cleanPath, nil
-}
-
-func defaultBaseURLScheme(noScheme string) string {
-	hostPort := noScheme
-	if slash := strings.IndexByte(hostPort, '/'); slash >= 0 {
-		hostPort = hostPort[:slash]
-	}
-	if strings.Contains(hostPort, ":") || strings.HasPrefix(hostPort, "[") {
-		return "http://"
-	}
-	if _, err := netip.ParseAddr(hostPort); err == nil {
-		return "http://"
-	}
-	lower := strings.ToLower(strings.TrimSuffix(hostPort, "."))
-	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") {
-		return "http://"
-	}
-	return "https://"
 }
 
 // SettingsRules defines the server-side fieldcheck schema for Codex 0.9.1 plugin settings.

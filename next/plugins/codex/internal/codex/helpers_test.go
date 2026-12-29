@@ -18,6 +18,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
@@ -26,7 +27,7 @@ const (
 	deviceCreds          = `{"account_api_key":"cxh_ak_device_test_key","remote_account_id":101,"email":"dev@example.com","plan_type":"pro","chatgpt_account_id":"acct-1"}`
 	codeStrongSession    = "daybreak_red_strong_session_required"
 	usageLimitReason     = acctpkg.UsageLimitReason
-	usagePath            = acctpkg.HubAccountUsagePath
+	usagePath            = subhubclient.HubAccountUsagePath
 	resetCreditsPath     = acctpkg.HubResetCreditsPath
 	resetConsumePath     = acctpkg.HubResetConsumePath
 	kvResetCount         = acctpkg.KVResetCountNamespace
@@ -143,7 +144,11 @@ func wsTurn(rawBody []byte) []byte {
 func resetCountKey(id int64) string { return strconv.FormatInt(id, 10) }
 
 func (p *Plugin) usedUpUntil(in *pluginv1.ClassifyErrorRequest, now time.Time) (time.Time, bool) {
-	return acctpkg.UsedUpUntil(p.quota, in, now)
+	quota, err := acctpkg.QuotaHeadersFromManifest(testManifest)
+	if err != nil {
+		panic(err)
+	}
+	return acctpkg.UsedUpUntil(quota, in, now)
 }
 
 func (p *Plugin) loadResetCounts(ctx context.Context, ids []int64) map[string]ResetCount {

@@ -16,6 +16,7 @@ func TestPersonaPackageStrictDependencyDAG(t *testing.T) {
 	allowedNonStd := map[string]bool{
 		"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim": true,
 		"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck":         true,
+		"github.com/Sub2API-Devs/sup2api/next/subhub-client":                    true,
 	}
 	entries, err := os.ReadDir(".")
 	if err != nil {

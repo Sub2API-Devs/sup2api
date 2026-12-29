@@ -8,15 +8,15 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"net/url"
-	"regexp"
 	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
@@ -25,7 +25,7 @@ const (
 	TypeOAuth  = "codex_oauth"
 
 	// MaskedSecret is the placeholder core sends back for unchanged stored secrets.
-	MaskedSecret = "******"
+	MaskedSecret = subhubclient.MaskedSecret
 
 	subscriptionUntilField    = "subscription_active_until"
 	subscriptionVerifiedField = "subscription_verified_at"
@@ -292,42 +292,4 @@ func (m credMap) normalizeNumericAndTimestampFields() (bool, *pluginv1.ValidateC
 		changed = true
 	}
 	return changed, nil
-}
-
-var (
-	urlUserinfoRE        = regexp.MustCompile(`(?i)\b((?:https?|socks5h?)://)[^/?#\s"'<>()\[\]]+@`)
-	encodedURLUserinfoRE = regexp.MustCompile(`(?i)\b((?:https?|socks5h?)%3A%2F%2F)[^/\s"'&<>@]+?%40`)
-)
-
-// RedactSecrets scrubs URL userinfo credentials (scheme://***@host) and replaces
-// any non-empty secret value in msg with "[REDACTED]".
-func RedactSecrets(msg string, secrets ...string) string {
-	if msg == "" {
-		return ""
-	}
-	out := urlUserinfoRE.ReplaceAllString(msg, "${1}***@")
-	out = encodedURLUserinfoRE.ReplaceAllString(out, "${1}***%40")
-	for _, sec := range secrets {
-		out = redactSingleSecret(out, sec)
-	}
-	return out
-}
-
-func redactSingleSecret(msg, sec string) string {
-	trimmed := strings.TrimSpace(sec)
-	if len(trimmed) < 4 || trimmed == MaskedSecret {
-		return msg
-	}
-	out := strings.ReplaceAll(msg, trimmed, "[REDACTED]")
-	if escaped := url.QueryEscape(trimmed); escaped != trimmed {
-		out = strings.ReplaceAll(out, escaped, "[REDACTED]")
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.User == nil {
-		return out
-	}
-	if _, hasPass := u.User.Password(); hasPass && len(u.User.String()) >= 4 {
-		out = strings.ReplaceAll(out, u.User.String(), "[REDACTED]")
-	}
-	return out
 }
