@@ -3,6 +3,7 @@ package httpapi
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 
 	"github.com/gin-gonic/gin"
 
@@ -93,18 +94,33 @@ func (s *Server) overview(ctx context.Context) (any, error) {
 	}, nil
 }
 
+// updateSettings changes the submitted fields; what a request leaves out stays as it is stored.
 func (s *Server) updateSettings(ctx context.Context, raw []byte) error {
-	norm, err := s.eng.ValidateSettings(raw)
+	stored, err := s.store.GetHubSettings(ctx)
 	if err != nil {
-		return hubhttp.InvalidSettings(err)
-	}
-	if len(norm) > 0 {
-		raw = norm
-	}
-	if err := s.store.SaveHubSettings(ctx, raw); err != nil {
 		return err
 	}
-	if err := s.eng.UpdateSettings(ctx, raw); err != nil {
+	merged := map[string]json.RawMessage{}
+	for _, doc := range [][]byte{stored, raw} {
+		norm, err := s.eng.ValidateSettings(doc)
+		if err != nil {
+			return hubhttp.InvalidSettings(err)
+		}
+		if len(norm) > 0 {
+			doc = norm
+		}
+		if err := json.Unmarshal(doc, &merged); err != nil {
+			return hubhttp.InvalidSettings(err)
+		}
+	}
+	next, err := json.Marshal(merged)
+	if err != nil {
+		return err
+	}
+	if err := s.store.SaveHubSettings(ctx, next); err != nil {
+		return err
+	}
+	if err := s.eng.UpdateSettings(ctx, next); err != nil {
 		return hubhttp.InvalidSettings(err)
 	}
 	return nil

@@ -42,8 +42,8 @@ func (s *Service) OnSettingsConfigured(ctx context.Context, st *persona.Settings
 		return
 	}
 	if pending != nil && pending.hubBase == hubBase && pending.hubKey == hubKey {
-		if err := s.PushSettingsToHub(ctx, hubBase, hubKey, pending.settings); err == nil {
-			s.StoreRemoteSettings(pending.settings)
+		if full, err := s.pushSubmittedSettings(ctx, hubBase, hubKey, pending.raw, pending.settings); err == nil {
+			s.StoreRemoteSettings(full)
 			return
 		}
 	}

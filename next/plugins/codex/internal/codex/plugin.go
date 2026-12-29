@@ -72,7 +72,7 @@ func (p *Plugin) ValidateSettings(ctx context.Context, cfg pluginsdk.Config) (js
 		return nil, err
 	}
 	if persona.HasRemoteOwnedSettingsKeys(cfg.JSON) {
-		if err := p.acct.ValidateAndPushRemoteSettings(ctx, s); err != nil {
+		if err := p.acct.ValidateAndPushRemoteSettings(ctx, cfg.JSON, s); err != nil {
 			return nil, err
 		}
 	}
