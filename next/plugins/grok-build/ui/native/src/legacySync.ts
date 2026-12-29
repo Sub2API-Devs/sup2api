@@ -31,8 +31,9 @@ const SCAN_BATCH = 8
 /**
  * Moves every account whose tokens are still stored here to Grok Hub. The
  * account list carries no credentials, so each account is read by itself.
- * Imports run one after the other: two accounts with one xAI identity must
- * find each other on the hub.
+ * Imports run one after the other, so that the hub is not flooded. The hub
+ * tells accounts apart by their agent_id: two accounts of one xAI login each
+ * get their own.
  */
 export async function syncLegacyAccounts(onProgress: (p: SyncProgress) => void): Promise<SyncResult> {
   const { api, plugin } = useGrokBuildHost()

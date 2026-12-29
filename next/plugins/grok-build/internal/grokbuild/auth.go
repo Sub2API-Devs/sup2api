@@ -46,6 +46,8 @@ type authCall struct {
 	detached bool
 	// saved: it is for an account that is saved here.
 	saved bool
+	// stored are the parameters the saved account has here.
+	stored map[string]any
 }
 
 // authSessionData is what finishing an authorization needs of its start.
@@ -80,7 +82,9 @@ func (p *Plugin) newAuthCall(ctx context.Context, req *pluginv1.HTTPRequest, in 
 	switch {
 	case proxyURL != "":
 		payload["proxy_url"] = proxyURL
-	case hasTicket && payload[keyField] != nil:
+	case hasTicket && (payload[keyField] != nil || payload["upsert_by_identity"] == true):
+		// Also for an account nobody saved: it may have the proxy of the
+		// authorization that made it.
 		payload["clear_proxy"] = true
 	}
 	return c, nil
@@ -126,9 +130,8 @@ func (p *Plugin) setTarget(ctx context.Context, req *pluginv1.HTTPRequest, in au
 			key = subhubclient.CleanSecret(creds.Str(keyField))
 			id, _ = remoteID(creds)
 		}
-		if key == "" || c.detached {
-			c.keepParameters(acc, creds, settings)
-		}
+		c.stored = storedAccountFields(acc, creds, settings)
+		c.stored["name"] = acc.GetName()
 	}
 	if key == "" && id > 0 {
 		return pluginsdk.ErrorResponse(http.StatusForbidden, "account_key_required",
@@ -138,7 +141,7 @@ func (p *Plugin) setTarget(ctx context.Context, req *pluginv1.HTTPRequest, in au
 		return pluginsdk.BadRequest(keyField, code, "account_api_key "+msg)
 	}
 	if key == "" || c.detached {
-		c.reuseUnsaved()
+		c.withoutHubAccount()
 		return nil
 	}
 	c.secrets = append(c.secrets, key)
@@ -149,27 +152,24 @@ func (p *Plugin) setTarget(ctx context.Context, req *pluginv1.HTTPRequest, in au
 	return nil
 }
 
-// keepParameters gives the new account of the hub the parameters the saved one
-// has here, unless the form changes them.
-func (c *authCall) keepParameters(acc *pluginv1.Account, creds, settings accountform.Object) {
-	kept := storedAccountFields(acc, creds, settings)
-	kept["name"] = acc.GetName()
-	for k, v := range kept {
+// withoutHubAccount completes the call for a saved account the hub has no
+// account of. The new one gets the parameters stored here, unless the form
+// changes them. An earlier authorization may have made it already, when nobody
+// saved the form after it: the hub then finds it by the agent_id, which is
+// always sent, and still refuses the agent_id of another xAI user. An account
+// that is new here gets none of this: without an agent_id the hub would find
+// an account of the same login that belongs to another one here, and both
+// would share it.
+func (c *authCall) withoutHubAccount() {
+	if !c.saved {
+		return
+	}
+	for k, v := range c.stored {
 		if _, submitted := c.payload[k]; !submitted && v != "" {
 			c.payload[k] = v
 		}
 	}
-}
-
-// reuseUnsaved lets the hub update the account an earlier authorization made
-// when nobody saved the form after it. Without that its agent_id would be
-// taken. The hub still refuses the agent_id of another xAI user. An account
-// that is new here never gets it: the hub would find an account of the same
-// login that belongs to another one here, and both would share it.
-func (c *authCall) reuseUnsaved() {
-	if c.saved {
-		c.payload["upsert_by_identity"] = true
-	}
+	c.payload["upsert_by_identity"] = true
 }
 
 // post sends the call. When the hub no longer has the account to authorize
@@ -185,9 +185,11 @@ func (p *Plugin) post(ctx context.Context, c *authCall, path string) (gjson.Resu
 		if code, _ := subhubclient.ExtractError(r.GetBody()); code == subhubclient.CodeAccountNotFound {
 			delete(c.payload, keyField)
 			delete(c.payload, "account_id")
-			delete(c.payload, "clear_proxy")
+			if !c.saved {
+				delete(c.payload, "clear_proxy")
+			}
 			c.detached = true
-			c.reuseUnsaved()
+			c.withoutHubAccount()
 			r, err = send()
 		}
 	}

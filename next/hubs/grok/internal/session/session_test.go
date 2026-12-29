@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
@@ -244,6 +246,57 @@ func TestPurgeForgetsOneAccount(t *testing.T) {
 	if f.resolve(alice, "s", 4, func(r *Request) { r.AccountID = 70 }) != other {
 		t.Error("another account lost its conversation")
 	}
+}
+
+// stuckValkey never finishes a deletion before release is closed, whatever the context says.
+type stuckValkey struct {
+	persistence
+	release chan struct{}
+}
+
+func (stuckValkey) EngineKVLoadNamespace(context.Context, string) (map[string]valkey.EngineKVEntry, error) {
+	return map[string]valkey.EngineKVEntry{}, nil
+}
+
+func (stuckValkey) EngineKVSet(context.Context, string, string, []byte, time.Duration) error {
+	return nil
+}
+
+func (v stuckValkey) EngineKVDelete(context.Context, string, string) error {
+	<-v.release
+	return nil
+}
+
+func TestPurgeDoesNotWaitLongForValkey(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := stuckValkey{release: make(chan struct{})}
+		defer close(db.release)
+		s, err := Open(t.Context(), db, testSealer{}, nil, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.RememberResponse(t.Context(), 7, alice, "resp_1", "conv", ttl)
+		s.RememberResponse(t.Context(), 8, alice, "resp_1", "conv", ttl)
+		scope := CookieScope{AccountID: 7, Host: "api.x.ai"}
+		if err := s.RecordCookies(t.Context(), scope, setCookie("a=1")); err != nil {
+			t.Fatal(err)
+		}
+		begin, purged := time.Now(), make(chan time.Time, 1)
+		go func() {
+			s.Purge(t.Context(), 7)
+			purged <- time.Now()
+		}()
+		synctest.Wait()
+		if _, l := s.LookupResponse(t.Context(), 7, alice, "resp_1"); l != LineageUnknown || s.CookieHeader(t.Context(), scope) != "" {
+			t.Error("the account is still in memory while Valkey hangs")
+		}
+		if _, l := s.LookupResponse(t.Context(), 8, alice, "resp_1"); l != LineageOwn {
+			t.Error("another account lost its response")
+		}
+		if took := (<-purged).Sub(begin); took != purgeTimeout {
+			t.Errorf("the purge took %v", took)
+		}
+	})
 }
 
 func TestValkeyHoldsOnlySealedState(t *testing.T) {

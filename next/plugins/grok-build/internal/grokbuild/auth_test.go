@@ -62,7 +62,8 @@ func TestAuthorizeASavedAccountAgain(t *testing.T) {
 	h.hub.on(oauthStartCall, refused(404, "account_not_found"), ok(oauthStarted))
 	h.hub.on(exchangeCall, ok(imported))
 	data(t, h.post("/auth/oauth/start", "", map[string]any{"account_id": 7}))
-	wantJSON(t, h.hub.last(oauthStartCall).GetBody(), `{"team":false,"upsert_by_identity":true}`)
+	// The agent_id keeps the hub from taking another account of the same login.
+	wantJSON(t, h.hub.last(oauthStartCall).GetBody(), `{"team":false,"name":"acct","agent_id":"`+accountAgentID(7)+`","upsert_by_identity":true}`)
 	data(t, h.post("/auth/oauth/exchange", "", map[string]any{"account_id": 7, "session_id": "s-1", "callback_url": callbackURL}))
 	sent := gjson.ParseBytes(h.hub.last(exchangeCall).GetBody())
 	if sent.Get("account_api_key").Exists() || sent.Get("account_id").Exists() || sent.Get("name").Str != "acct" || !sent.Get("upsert_by_identity").Bool() {
@@ -122,6 +123,41 @@ func TestAuthorizeAnUnsavedAccountTwice(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The first authorization went through a proxy and nobody saved it. The second one names none: the hub must not keep
+// the proxy on the account it updates.
+func TestAuthorizeAnUnsavedAccountWithoutItsFormerProxy(t *testing.T) {
+	for name, creds := range map[string]string{"legacy": legacyCreds, "deleted on the hub": thinCreds} {
+		t.Run(name, func(t *testing.T) {
+			h := start(t, nil)
+			h.withTickets()
+			h.account(7, creds, `{}`)
+			convert := func(account int64, ticket string) gjson.Result {
+				h.hub.on(ssoCall, ok(imported))
+				if name != "legacy" {
+					h.hub.on(ssoCall, refused(404, "account_not_found"), ok(imported))
+				}
+				data(t, h.post("/auth/sso/convert", ticket, map[string]any{"account_id": account, "sso_token": "x"}))
+				return gjson.ParseBytes(h.hub.last(ssoCall).GetBody())
+			}
+			if sent := convert(7, "proxied"); sent.Get("proxy_url").Str != "http://10.0.0.2:8080" || sent.Get("clear_proxy").Exists() {
+				t.Errorf("with a proxy: %s", sent.Raw)
+			}
+			if sent := convert(7, "direct"); !sent.Get("clear_proxy").Bool() || sent.Get("proxy_url").Exists() || !sent.Get("upsert_by_identity").Bool() || !sent.Get("agent_id").Exists() {
+				t.Errorf("without a proxy: %s", sent.Raw)
+			}
+			// No ticket says nothing about the proxy.
+			if sent := convert(7, ""); sent.Get("clear_proxy").Exists() {
+				t.Errorf("without a ticket: %s", sent.Raw)
+			}
+		})
+	}
+	h := start(t, nil)
+	h.withTickets()
+	h.hub.on(ssoCall, ok(imported))
+	data(t, h.post("/auth/sso/convert", "direct", map[string]any{"sso_token": "x"}))
+	wantJSON(t, h.hub.last(ssoCall).GetBody(), `{"sso_token":"x"}`)
 }
 
 func TestAuthorizationRefuses(t *testing.T) {

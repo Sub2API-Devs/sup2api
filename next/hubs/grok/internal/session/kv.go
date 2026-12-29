@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -24,6 +25,8 @@ const (
 	listPageSize = 500
 	// deleteParallel bounds the deletions in Valkey that run at once.
 	deleteParallel = 16
+	// purgeTimeout bounds how long forgetting an account waits for Valkey.
+	purgeTimeout = 3 * time.Second
 )
 
 // persistence is the part of *valkey.Client this package uses.
@@ -156,27 +159,65 @@ func (kv *memoryKV) persist(ctx context.Context, key string, value []byte, ttl t
 	return kv.db.EngineKVSet(ctx, namespace, key, sealed, ttl)
 }
 
-// deletePrefixes deletes the keys that start with one of prefixes. An account may have very many responses, so it
-// does not page through List, which sorts all keys for every page.
-func (kv *memoryKV) deletePrefixes(ctx context.Context, prefixes ...string) {
+// deleteMatching deletes the keys match accepts: from memory at once, then from Valkey for at most purgeTimeout in
+// all. The account's calls wait for it, and an account may have very many responses.
+func (kv *memoryKV) deleteMatching(ctx context.Context, match func(key string) bool) {
 	var keys []string
-	kv.mu.RLock()
+	kv.mu.Lock()
 	for key := range kv.data {
-		if slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(key, p) }) {
+		if match(key) {
+			delete(kv.data, key)
 			keys = append(keys, key)
 		}
 	}
-	kv.mu.RUnlock()
-	var wg sync.WaitGroup
-	defer wg.Wait()
-	slots := make(chan struct{}, deleteParallel)
+	kv.mu.Unlock()
+	slices.Sort(keys) // "cookie:" and "pool:" before the many "resp:", should the time not suffice
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), purgeTimeout)
+	defer cancel()
+	queue := make(chan string, len(keys))
 	for _, key := range keys {
-		slots <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-slots }()
-			_ = kv.Delete(ctx, namespace, key)
-		})
+		queue <- key
 	}
+	close(queue)
+	var deleted atomic.Int64
+	var wg sync.WaitGroup
+	for range min(deleteParallel, len(keys)) {
+		wg.Go(func() { kv.unpersistAll(ctx, queue, &deleted) })
+	}
+	// The client of Valkey may notice the end of ctx late, so do not wait for it.
+	finished := make(chan struct{})
+	go func() { wg.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-ctx.Done():
+	}
+	if left := int64(len(keys)) - deleted.Load(); left > 0 {
+		kv.log.Warn("grok-hub: session state was not deleted from Valkey", "entries", left)
+	}
+}
+
+// unpersistAll deletes the keys of queue from Valkey until ctx ends, and counts them in deleted.
+func (kv *memoryKV) unpersistAll(ctx context.Context, queue <-chan string, deleted *atomic.Int64) {
+	for key := range queue {
+		if ctx.Err() == nil && kv.unpersist(ctx, key) == nil {
+			deleted.Add(1)
+		}
+	}
+}
+
+// unpersist deletes key from Valkey unless it has been written again since it was deleted from memory.
+func (kv *memoryKV) unpersist(ctx context.Context, key string) error {
+	lock := kv.writeLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+	kv.mu.RLock()
+	_, again := kv.data[key]
+	kv.mu.RUnlock()
+	if again {
+		return nil
+	}
+	return kv.db.EngineKVDelete(ctx, namespace, key)
 }
 
 func (kv *memoryKV) writeLock(key string) *sync.Mutex {
