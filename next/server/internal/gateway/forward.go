@@ -50,7 +50,7 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 	u := newUsageAcc(rt.usage).WithLog("request_id", c.rid, "plugin", rt.binding.Plugin.Key,
 		"platform", rt.platform, "protocol", rt.upstream)
 	u.WithPrimaryModel(c.upstreamPrimaryModel)
-	u.WithAttemptAccounting(hasRequestedAttemptUsage(rt, upBody))
+	u.WithAttemptAccounting(hasRequestedAttemptUsage(rt, c.jsonOnly(upBody)))
 	c.upstreamResponded = true
 	c.rec.StatusCode = ans.Status
 	c.rec.Success = true
@@ -159,11 +159,8 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 	// The answer is written (or, for a relay that waits, held back until
 	// its facts commit: waited.go). The plugin reading the usage is handed
 	// the observation armed below only after forward returned.
-	if u.StreamErrorEvent != "" {
-		c.warnStreamError(ctx, rt, acct.GetId(), u.StreamErrorEvent, u.StreamErrorData)
-	}
-	if u.StreamError != "" {
-		c.recordStreamFailure(ctx, acct.GetId(), u.StreamError)
+	if !clientGone(ctx, err) {
+		c.settleStreamError(ctx, rt, acct, ans.Header, u, err)
 	}
 	c.armUsageExtraction(rt, acct, ans, cap, upBody)
 	return attemptResult{kind: attemptDone}

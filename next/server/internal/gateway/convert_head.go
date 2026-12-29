@@ -7,8 +7,11 @@ import (
 	"io"
 	"strings"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/Sub2API-Devs/sup2api/next/sdk/irconv/canon"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/gateway/convert"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/usagerules"
 )
 
 // Holding a converted answer until it has content (stage 5 of the reply
@@ -87,7 +90,7 @@ func (c *call) holdConvertedHead(ctx, uctx context.Context, x *execution, ans *a
 		return c.failStream(ctx, uctx, x, ans, streamFailure{broken: err})
 	}
 	if f := state.headFailure(); f != nil {
-		return c.failConverted(ctx, x, ans, f), true
+		return c.failConverted(ctx, x, ans, f, headErrorBody(head)), true
 	}
 	ans.unread(bytes.NewReader(head))
 	return attemptResult{}, false
@@ -134,7 +137,7 @@ func (c *call) holdConvertedJSON(ctx context.Context, x *execution, ans *answer,
 			// Cut before anything was written: no reply, the attempt's
 			// upstream failure, for another account to answer.
 			return c.failConverted(ctx, x, ans, &convert.UpstreamError{
-				Message: "upstream reply cut: " + err.Error(), Retryable: true}), true
+				Message: "upstream reply cut: " + err.Error(), Retryable: true}, nil), true
 		}
 		// The client left: forward reads the rest and meets the error
 		// again.
@@ -155,7 +158,7 @@ func (c *call) holdConvertedJSON(ctx context.Context, x *execution, ans *answer,
 	}
 	if f := t.failure; f != nil {
 		c.heldJSON = nil
-		return c.failConverted(ctx, x, ans, f), true
+		return c.failConverted(ctx, x, ans, f, wholeErrorBody(raw)), true
 	}
 	held.out, held.err = t.finish(ds)
 	c.conversion.replyLost = t.losses()
@@ -163,11 +166,55 @@ func (c *call) holdConvertedJSON(ctx context.Context, x *execution, ans *answer,
 }
 
 // failConverted makes the failure f of a held answer the attempt's
-// upstream error answer (failedAnswer), in the upstream's own error format:
-// the plugin classifies it as if the upstream had answered it.
-func (c *call) failConverted(ctx context.Context, x *execution, ans *answer, f *convert.UpstreamError) attemptResult {
+// upstream error answer, in the upstream's own error format: the plugin
+// classifies it as if the upstream had answered it. The body is sent, the
+// error as the upstream sent it with every member it has (a code that is no
+// number, verify_url, resets_at), else what failedAnswer makes of f. A
+// retryable failure is the core's reading of an answer, never a sent error.
+func (c *call) failConverted(ctx context.Context, x *execution, ans *answer, f *convert.UpstreamError, sent []byte) attemptResult {
 	status, body := failedAnswer(x.rt.errorFormat, f)
+	if !f.Retryable && len(sent) > 0 && len(sent) < maxErrorBody {
+		body = sent
+	}
 	return c.upstreamFailure(ctx, x, status, jsonHeader(ans.Header), &upstreamErrorBody{prefix: body})
+}
+
+// headErrorBody is the last error event of the stream head as the body of an
+// error answer, nil without one.
+func headErrorBody(head []byte) (body []byte) {
+	r := newSSEReader(bytes.NewReader(head), headBufferSize, false)
+	for {
+		event, data, err := r.next()
+		if err != nil {
+			return body
+		}
+		if !gjson.ValidBytes(data) {
+			continue
+		}
+		switch name := usagerules.EventName(event, data); {
+		case gjson.GetBytes(data, "error").IsObject():
+			body = bytes.Clone(data)
+		case streamErrorEvent(name, data):
+			_, body = streamOnlyError(name, data)
+		}
+	}
+}
+
+// wholeErrorBody is the JSON answer raw as the body of an error answer, nil
+// when it has no error object. Of a Responses reply that failed only its
+// error is one: the client may read the body as it is.
+func wholeErrorBody(raw []byte) []byte {
+	if !gjson.ValidBytes(raw) {
+		return nil
+	}
+	detail := gjson.GetBytes(raw, "error")
+	switch {
+	case !detail.IsObject():
+		return nil
+	case gjson.GetBytes(raw, "object").Str == "response":
+		return []byte(`{"error":` + detail.Raw + `}`)
+	}
+	return raw
 }
 
 // failedAnswer is the HTTP status and error body, in an error format, of a
@@ -212,9 +259,15 @@ func failedAnswer(format string, f *convert.UpstreamError) (int, []byte) {
 	return status, raw
 }
 
-// failedStatus is the HTTP status of a failure: the one rule every error
-// without a usable status goes by (canon.ErrorStatus).
-func failedStatus(f *convert.UpstreamError) int { return canon.ErrorStatus(f) }
+// failedStatus is the HTTP status of a failure: the one a hub answers its
+// code with (hubErrorStatus) when it carries none, else the one rule every
+// error without a usable status goes by (canon.ErrorStatus).
+func failedStatus(f *convert.UpstreamError) int {
+	if status, ok := hubErrorStatus[f.Code]; ok && f.Status == 0 && !f.Retryable {
+		return status
+	}
+	return canon.ErrorStatus(f)
+}
 
 // failedGoogleStatus is the Google status name of a failure: UNAVAILABLE
 // for one to retry, else the upstream's own when it is one.

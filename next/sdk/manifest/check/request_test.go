@@ -141,3 +141,68 @@ func TestQueryParams(t *testing.T) {
 		t.Fatalf("valid queryParams rejected: %v", got)
 	}
 }
+
+// request.multipart is for a proxy endpoint with a body whose model the plugin
+// names: the host reads nothing out of a form.
+func TestMultipartRequest(t *testing.T) {
+	const field = "endpoints[0].request.multipart"
+	plugin := manifest.EndpointRequest{ModelSource: manifest.ModelSourcePlugin, Multipart: true}
+	for _, tc := range []struct {
+		name string
+		mut  func(e *manifest.Endpoint)
+		code string
+	}{
+		{"valid", func(*manifest.Endpoint) {}, ""},
+		{"GET", func(e *manifest.Endpoint) { e.Method = "get" }, "unsupported"},
+		{"websocket", func(e *manifest.Endpoint) { e.Kind = manifest.EndpointKindWebSocket }, "unsupported"},
+		{"modelParam", func(e *manifest.Endpoint) {
+			e.Path, e.Request.ModelSource, e.Request.ModelParam = "/video/v1/:model", "", "model"
+		}, "invalid"},
+		{"modelPath", func(e *manifest.Endpoint) { e.Request.ModelPath = "model" }, "mutually_exclusive"},
+		{"streamPath", func(e *manifest.Endpoint) { e.Request.StreamPath = "stream" }, "mutually_exclusive"},
+		{"promptTextPaths", func(e *manifest.Endpoint) { e.Request.PromptTextPaths = []string{"prompt"} }, "mutually_exclusive"},
+		{"modelReferences", func(e *manifest.Endpoint) {
+			e.Request.ModelReferences = []manifest.RequestModelReference{{}}
+		}, "mutually_exclusive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := platformCodes(withEndpoint(func(e *manifest.Endpoint) {
+				e.Request = plugin
+				tc.mut(e)
+			}))
+			if got[field] != tc.code || tc.code == "" && len(got) > 0 {
+				t.Fatalf("want %s=%q, got %v", field, tc.code, got)
+			}
+		})
+	}
+}
+
+// Only core 0.3.33 and later take such a form.
+func TestMultipartNeedsHostCompat(t *testing.T) {
+	m := minimal()
+	m.Capabilities = []manifest.Capability{{ID: manifest.CapPlatformAdapter}}
+	m.HostPermissions = []manifest.HostPermission{{ID: "gateway.endpoint"}, {ID: "platform.register"}}
+	validate := func(hostCompat string, multipart bool) map[string]string {
+		m.HostCompat = hostCompat
+		m.Platforms = []manifest.Platform{withEndpoint(func(e *manifest.Endpoint) {
+			e.Request = manifest.EndpointRequest{ModelSource: manifest.ModelSourcePlugin, Multipart: multipart}
+		})}
+		return codes(Validate(m, nil, ValidateOptions{Tooling: true}))
+	}
+	for _, old := range []string{">=0.3.32 <0.4.0", "^0.3.0", ">=0.1.0 <0.2.0 || >=0.3.33 <0.4.0"} {
+		if c := validate(old, true); len(c) != 1 || c["hostCompat"] != "incompatible" {
+			t.Errorf("hostCompat %q: %v, want incompatible alone", old, c)
+		}
+		if c := validate(old, false); len(c) != 0 {
+			t.Errorf("hostCompat %q without multipart: %v", old, c)
+		}
+	}
+	for _, ok := range []string{">=0.3.33 <0.4.0", "^0.3.33", ">=0.3.40 <0.4.0"} {
+		if c := validate(ok, true); len(c) != 0 {
+			t.Errorf("hostCompat %q: %v", ok, c)
+		}
+	}
+	if c := validate("nonsense", true); c["hostCompat"] == "incompatible" {
+		t.Errorf("a malformed hostCompat is reported as too old: %v", c)
+	}
+}

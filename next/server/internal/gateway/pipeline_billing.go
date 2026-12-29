@@ -107,7 +107,7 @@ func (c *call) capturePriceInputs(rule *core.PriceRule) {
 }
 
 func (c *call) priceInputs(rule *core.PriceRule) (params map[string]string, values map[string]string) {
-	return c.priceInputsFrom(rule, c.body)
+	return c.priceInputsFrom(rule, c.jsonBody())
 }
 
 func (c *call) priceInputsFrom(rule *core.PriceRule, body []byte) (params map[string]string, values map[string]string) {
