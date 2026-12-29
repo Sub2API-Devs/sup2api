@@ -101,6 +101,7 @@ func (p *Pool) reapLoop(interval time.Duration) {
 			ttl := p.idleTimeout
 			p.mu.Unlock()
 			p.EvictIdle(ttl, now)
+			p.PruneStateDirs(now, DefaultConversationRetention, DefaultMaxLogBytes)
 		case <-p.stopCh:
 			return
 		}
@@ -149,7 +150,7 @@ func (p *Pool) ExecuteTurn(ctx context.Context, in TurnInput, onChunk func(TurnC
 		return nil, err
 	}
 	prepared := BuildPromptFromGeminiRequest(in.Request)
-	logOffset := LogFileSize(w.home.HomeDir)
+	logOffset := CurrentLogSize(w.home.HomeDir)
 
 	sid, modelVer, sessErr := openConfiguredSession(ctx, w, in.Model, prepared.ExplicitEffort)
 	if sessErr != nil {
@@ -162,6 +163,7 @@ func (p *Pool) ExecuteTurn(ctx context.Context, in TurnInput, onChunk func(TurnC
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, _ = w.call(closeCtx, "session/close", map[string]any{"sessionId": sid})
 		cancel()
+		RemoveSessionConversationFiles(w.home.HomeDir, sid)
 		p.maybeRecycleWorker(in.AccountID, w)
 	}()
 
@@ -172,21 +174,26 @@ func (p *Pool) ExecuteTurn(ctx context.Context, in TurnInput, onChunk func(TurnC
 		}
 		return nil, turnErr
 	}
-	if synced, sErr := PrepareAccountHome(p.stateDir, in.AccountID, TokenSync{}); sErr == nil && synced != nil {
-		res.RotatedRefresh = synced.RotatedRefresh
-		res.DiscoveredEmail = synced.DiscoveredEmail
+	baseline := cmp.Or(strings.TrimSpace(in.Tokens.RefreshToken), w.getBaselineRT())
+	rotRT, discEmail := readOAuthTokenState(w.home.HomeDir, baseline)
+	if rotRT != "" {
+		w.setBaselineRT(rotRT)
 	}
+	res.RotatedRefresh = rotRT
+	res.DiscoveredEmail = discEmail
 	return res, nil
 }
 
 func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error) {
 	cleanProxy := upgradeSOCKS5(in.ProxyURL)
 	cleanTZ := strings.TrimSpace(in.Timezone)
+	inRT := strings.TrimSpace(in.Tokens.RefreshToken)
 
 	p.mu.Lock()
 	existing := p.workers[in.AccountID]
 	maxAct := p.maxActive
-	if existing != nil && existing.alive.Load() && existing.agyBin == in.AgyBin && existing.proxyURL == cleanProxy && existing.timezone == cleanTZ && !in.Tokens.ForceWrite {
+	tokenOK := !in.Tokens.ForceWrite && (inRT == "" || (existing != nil && existing.getBaselineRT() == inRT))
+	if existing != nil && existing.alive.Load() && existing.agyBin == in.AgyBin && existing.proxyURL == cleanProxy && existing.timezone == cleanTZ && tokenOK {
 		existing.touch()
 		p.mu.Unlock()
 		return existing, nil
@@ -211,7 +218,7 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 	if p.closed {
 		p.mu.Unlock()
 		w.stop()
-		return nil, ClassifyACPTextError("ACP pool is shutting down", "")
+		return nil, &ACPError{Status: 503, Message: "ACP pool is shutting down"}
 	}
 	if race, ok := p.workers[in.AccountID]; ok && race.alive.Load() {
 		p.mu.Unlock()

@@ -43,6 +43,7 @@ type PoolOptions struct {
 	ReapInterval              time.Duration
 	AllowPrivate              bool
 	InsecureSkipVerifyForTest bool
+	ProxyDialAddrForTest      func(proxyAddr string) string
 }
 
 // Request describes one outbound HTTP request dispatched through an account's isolated transport.
@@ -93,15 +94,16 @@ func (a *accountRoundTripper) closeIdle() {
 
 // Pool maintains LRU-bounded, idle-reaped RoundTrippers isolated by (accountID, proxyURL).
 type Pool struct {
-	mu                 sync.Mutex
-	maxEntries         int
-	idleTimeout        time.Duration
-	allowPrivate       bool
-	insecureSkipVerify bool
-	lru                *list.List
-	entries            map[poolKey]*list.Element
-	stopCh             chan struct{}
-	closed             bool
+	mu                   sync.Mutex
+	maxEntries           int
+	idleTimeout          time.Duration
+	allowPrivate         bool
+	insecureSkipVerify   bool
+	proxyDialAddrForTest func(string) string
+	lru                  *list.List
+	entries              map[poolKey]*list.Element
+	stopCh               chan struct{}
+	closed               bool
 
 	h1Hits     atomic.Uint64
 	h2Hits     atomic.Uint64
@@ -118,13 +120,14 @@ func NewPool(opts PoolOptions) *Pool {
 	idleTTL := cmp.Or(opts.IdleTimeout, DefaultIdleTimeout)
 	reapInt := cmp.Or(opts.ReapInterval, defaultReapInterval)
 	p := &Pool{
-		maxEntries:         maxEnt,
-		idleTimeout:        idleTTL,
-		allowPrivate:       opts.AllowPrivate,
-		insecureSkipVerify: opts.AllowPrivate && opts.InsecureSkipVerifyForTest,
-		lru:                list.New(),
-		entries:            make(map[poolKey]*list.Element),
-		stopCh:             make(chan struct{}),
+		maxEntries:           maxEnt,
+		idleTimeout:          idleTTL,
+		allowPrivate:         opts.AllowPrivate,
+		insecureSkipVerify:   opts.AllowPrivate && opts.InsecureSkipVerifyForTest,
+		proxyDialAddrForTest: proxyRewriterIfAllowed(opts),
+		lru:                  list.New(),
+		entries:              make(map[poolKey]*list.Element),
+		stopCh:               make(chan struct{}),
 	}
 	go p.reapLoop(reapInt)
 	return p
@@ -279,6 +282,7 @@ func (p *Pool) getOrCreate(key poolKey, now time.Time) (*accountRoundTripper, er
 
 func (p *Pool) buildRoundTripper(key poolKey, now time.Time) *accountRoundTripper {
 	skipVerify := p.insecureSkipVerify
+	rewrite := p.proxyDialAddrForTest
 	h1 := &http.Transport{
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          4,
@@ -288,10 +292,10 @@ func (p *Pool) buildRoundTripper(key poolKey, now time.Time) *accountRoundTrippe
 		ResponseHeaderTimeout: 300 * time.Second,
 		ExpectContinueTimeout: 2 * time.Second,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return dialThroughProxy(ctx, key.proxyURL, addr, skipVerify)
+			return dialThroughProxy(ctx, key.proxyURL, addr, skipVerify, rewrite)
 		},
 		DialTLSContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return dialUtlsConn(ctx, key.proxyURL, addr, key.profile, []string{"http/1.1"}, skipVerify)
+			return dialUtlsConn(ctx, key.proxyURL, addr, key.profile, []string{"http/1.1"}, skipVerify, rewrite)
 		},
 	}
 	var h2 *http2.Transport
@@ -302,7 +306,7 @@ func (p *Pool) buildRoundTripper(key poolKey, now time.Time) *accountRoundTrippe
 			PingTimeout:                15 * time.Second,
 			StrictMaxConcurrentStreams: true,
 			DialTLSContext: func(ctx context.Context, _, addr string, _ *tls.Config) (net.Conn, error) {
-				uConn, err := dialUtlsConn(ctx, key.proxyURL, addr, key.profile, []string{"h2", "http/1.1"}, skipVerify)
+				uConn, err := dialUtlsConn(ctx, key.proxyURL, addr, key.profile, []string{"h2", "http/1.1"}, skipVerify, rewrite)
 				if err != nil {
 					return nil, err
 				}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -52,6 +53,7 @@ func (e *Engine) ProbeAccount(ctx context.Context, acc AccountRecord, model, pro
 	profPatch := e.refreshMissingProfile(ctx, acc)
 	planType, planLabel, projectID := mergeDiscoveredMeta(acc, profPatch)
 	_ = e.accounts.ClearIssuesAndActivate(ctx, acc.ID, profPatch, true)
+	acp.TruncateLogFile(acp.AccountDir(e.stateDir, acc.ID))
 	return ProbeResult{
 		OK:            true,
 		Status:        "ok",
@@ -153,18 +155,34 @@ func (e *Engine) fetchUpstreamQuotaDocs(ctx context.Context, acc AccountRecord, 
 
 func (e *Engine) fetchACPUsageDoc(ctx context.Context, acc AccountRecord, settings HubSettings) ([]byte, []byte, *DiscoveredProfile, error) {
 	tz := e.resolveAccountTimezone(acc)
+	baseRT := strings.TrimSpace(acc.Tokens.RefreshToken)
 	out, home, err := acp.RunUsageCommand(ctx, settings.AgyBin, e.stateDir, acc.ID, acc.ProxyURL, tz, acp.TokenSync{
 		AccessToken:  acc.Tokens.AccessToken,
 		RefreshToken: acc.Tokens.RefreshToken,
 		ExpiresAt:    acc.Tokens.ExpiresAt,
 	})
-	if home != nil && home.RotatedRefresh != "" {
-		_ = e.accounts.SaveRotatedRefreshToken(ctx, acc.ID, home.RotatedRefresh, home.DiscoveredEmail)
+	if home != nil && !isACPAuthFailure(err) {
+		rotRT := strings.TrimSpace(home.RotatedRefresh)
+		if rotRT == baseRT {
+			rotRT = ""
+		}
+		needEmail := err == nil && strings.TrimSpace(home.DiscoveredEmail) != "" && strings.TrimSpace(acc.Email) == ""
+		if rotRT != "" || needEmail {
+			_ = e.accounts.SaveRotatedRefreshToken(ctx, acc.ID, rotRT, home.DiscoveredEmail)
+		}
 	}
 	if err != nil {
 		return nil, nil, nil, e.handleACPFailure(ctx, acc, acc.PlanType, err, false)
 	}
 	return nil, out, nil, nil
+}
+
+func isACPAuthFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ae *acp.ACPError
+	return errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.AuthRevoked)
 }
 
 func (e *Engine) tryFetchQuotaSummary(ctx context.Context, acc AccountRecord) []byte {

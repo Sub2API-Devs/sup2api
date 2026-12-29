@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -42,7 +43,14 @@ func resolveClientHello(name string) (utls.ClientHelloID, string) {
 	}
 }
 
-func dialThroughProxy(ctx context.Context, proxyRaw, targetAddr string, proxyInsecureTLS bool) (net.Conn, error) {
+func proxyRewriterIfAllowed(opts PoolOptions) func(string) string {
+	if opts.AllowPrivate {
+		return opts.ProxyDialAddrForTest
+	}
+	return nil
+}
+
+func dialThroughProxy(ctx context.Context, proxyRaw, targetAddr string, proxyInsecureTLS bool, rewriteProxyAddr func(string) string) (net.Conn, error) {
 	baseDialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: keepAliveTimeout}
 	if proxyRaw == "" {
 		return baseDialer.DialContext(ctx, "tcp", targetAddr)
@@ -51,11 +59,15 @@ func dialThroughProxy(ctx context.Context, proxyRaw, targetAddr string, proxyIns
 	if err != nil || pu.Host == "" {
 		return nil, newProxyError("PROXY_UNREACHABLE", "invalid proxy URL", proxyRaw, err)
 	}
+	dialHost := pu.Host
+	if rewriteProxyAddr != nil {
+		dialHost = cmp.Or(rewriteProxyAddr(dialHost), dialHost)
+	}
 	switch strings.ToLower(pu.Scheme) {
 	case "socks5", "socks5h":
-		return dialSOCKS5Proxy(ctx, baseDialer, pu, proxyRaw, targetAddr)
+		return dialSOCKS5Proxy(ctx, baseDialer, pu, dialHost, proxyRaw, targetAddr)
 	case "http", "https":
-		return dialHTTPConnectProxy(ctx, baseDialer, pu, proxyRaw, targetAddr, proxyInsecureTLS)
+		return dialHTTPConnectProxy(ctx, baseDialer, pu, dialHost, proxyRaw, targetAddr, proxyInsecureTLS)
 	default:
 		return nil, newProxyError("PROXY_UNREACHABLE", "unsupported proxy scheme "+pu.Scheme, proxyRaw, nil)
 	}
@@ -63,13 +75,13 @@ func dialThroughProxy(ctx context.Context, proxyRaw, targetAddr string, proxyIns
 
 // dialSOCKS5Proxy dials via RFC 1928 SOCKS5. golang.org/x/net/proxy sends ATYP=0x03 (domain name)
 // directly to the SOCKS5 server whenever targetAddr's host is not an IP literal, avoiding local DNS.
-func dialSOCKS5Proxy(ctx context.Context, baseDialer *net.Dialer, pu *url.URL, proxyRaw, targetAddr string) (net.Conn, error) {
+func dialSOCKS5Proxy(ctx context.Context, baseDialer *net.Dialer, pu *url.URL, dialHost, proxyRaw, targetAddr string) (net.Conn, error) {
 	var auth *proxy.Auth
 	if pu.User != nil {
 		pw, _ := pu.User.Password()
 		auth = &proxy.Auth{User: pu.User.Username(), Password: pw}
 	}
-	dialer, err := proxy.SOCKS5("tcp", pu.Host, auth, baseDialer)
+	dialer, err := proxy.SOCKS5("tcp", dialHost, auth, baseDialer)
 	if err != nil {
 		return nil, newProxyError("PROXY_UNREACHABLE", "socks5 proxy init failed", proxyRaw, err)
 	}
@@ -89,10 +101,10 @@ func dialHTTPConnectProxy(
 	ctx context.Context,
 	baseDialer *net.Dialer,
 	pu *url.URL,
-	proxyRaw, targetAddr string,
+	dialHost, proxyRaw, targetAddr string,
 	proxyInsecureTLS bool,
 ) (net.Conn, error) {
-	conn, err := baseDialer.DialContext(ctx, "tcp", pu.Host)
+	conn, err := baseDialer.DialContext(ctx, "tcp", dialHost)
 	if err != nil {
 		return nil, newProxyError("PROXY_UNREACHABLE", "http proxy dial failed", proxyRaw, err)
 	}
@@ -157,8 +169,9 @@ func dialUtlsConn(
 	proxyRaw, addr, profileName string,
 	alpnOverride []string,
 	insecureSkipVerify bool,
+	rewriteProxyAddr func(string) string,
 ) (*utls.UConn, error) {
-	rawConn, err := dialThroughProxy(ctx, proxyRaw, addr, insecureSkipVerify)
+	rawConn, err := dialThroughProxy(ctx, proxyRaw, addr, insecureSkipVerify, rewriteProxyAddr)
 	if err != nil {
 		return nil, err
 	}

@@ -8,10 +8,25 @@ import { asnMeta, formatIdList } from '@/utils/format'
 /** The result of an exit check: where the traffic leaves and what speaks against that place. */
 const props = defineProps<{ egress: EgressReport }>()
 
+const SUBNET_WARNING_RE = /(?:^|\/)\s*shares \/24 subnet\b/i
+const TAINTED_WARNING_RE = /(?:^|\/)\s*egress ip previously used by banned account\b/i
+const ROTATING_WARNING_RE = /(?:^|\/)\s*rotating proxy gateway\b/i
+
+function isDuplicateStructuredWarning(raw: string, egress: EgressReport, rotatingShown: boolean): boolean {
+  if (egress.subnet_peers.length > 0 && SUBNET_WARNING_RE.test(raw)) return true
+  if (egress.tainted_by && TAINTED_WARNING_RE.test(raw)) return true
+  if (rotatingShown && ROTATING_WARNING_RE.test(raw)) return true
+  return false
+}
+
 const asn = computed(() => asnMeta(props.egress))
 const place = computed(() => [props.egress.country, props.egress.region, props.egress.city].filter(Boolean).join(' · '))
 const isRotating = computed(() => ['rotating', 'dynamic'].includes(props.egress.asn_kind))
-const warnings = computed(() => props.egress.warnings.map(localizeBilingualMessage))
+const warnings = computed(() =>
+  props.egress.warnings
+    .filter((raw) => !isDuplicateStructuredWarning(raw, props.egress, isRotating.value))
+    .map(localizeBilingualMessage)
+)
 </script>
 
 <template>

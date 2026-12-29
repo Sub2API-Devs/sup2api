@@ -150,21 +150,24 @@ type UsageResponse struct {
 
 // EgressReport is the contract §2.1 & §2.4 egress inspection snapshot.
 type EgressReport struct {
-	IP          string   `json:"ip"`
-	Country     string   `json:"country"`
-	Region      string   `json:"region"`
-	City        string   `json:"city"`
-	Timezone    string   `json:"timezone"`
-	Org         string   `json:"org"`
-	ASNKind     string   `json:"asn_kind"`
-	ASNRisk     string   `json:"asn_risk"`
-	ASNLabel    string   `json:"asn_label"`
-	Subnet24    string   `json:"subnet24"`
-	SubnetPeers []int64  `json:"subnet_peers"`
-	TaintedBy   string   `json:"tainted_by"`
-	Verdict     string   `json:"verdict"`
-	Warnings    []string `json:"warnings"`
-	CheckedAt   string   `json:"checked_at"`
+	IP                string   `json:"ip"`
+	Country           string   `json:"country"`
+	Region            string   `json:"region"`
+	City              string   `json:"city"`
+	Timezone          string   `json:"timezone"`
+	Org               string   `json:"org"`
+	ASNKind           string   `json:"asn_kind"`
+	ASNRisk           string   `json:"asn_risk"`
+	ASNLabel          string   `json:"asn_label"`
+	Subnet24          string   `json:"subnet24"`
+	SubnetPeers       []int64  `json:"subnet_peers"`
+	TaintedBy         string   `json:"tainted_by"`
+	Verdict           string   `json:"verdict"`
+	Warnings          []string `json:"warnings"`
+	CheckedAt         string   `json:"checked_at"`
+	ProxyHost         string   `json:"proxy_host,omitempty"`
+	ProxyRotating     bool     `json:"proxy_rotating,omitempty"`
+	ProxyHostWarnings []string `json:"proxy_host_warnings,omitempty"`
 }
 
 // FamilyGroupInfo describes shared Google One family-group peers detected via exact weekly reset second.

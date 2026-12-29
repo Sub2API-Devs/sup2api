@@ -233,13 +233,13 @@ func (e *Engine) OnAccountProxyChanged(accountID int64) {
 	}
 }
 
-// OnAccountCredentialsUpdated clears token rejection memory and restarts any live ACP worker so fresh tokens sync.
+// OnAccountCredentialsUpdated clears token rejection memory, stops any live ACP worker, and wipes stale disk tokens/logs/sessions.
 func (e *Engine) OnAccountCredentialsUpdated(accountID int64) {
 	if e.refresher != nil {
 		e.refresher.Forget(accountID)
 	}
 	if e.acpPool != nil {
-		e.acpPool.RemoveAccount(accountID, false)
+		e.acpPool.RemoveAccount(accountID, true)
 	}
 }
 

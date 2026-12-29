@@ -12161,7 +12161,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - `"acp"`：强制走官方 `agy` CLI 的 ACP JSON-RPC 2.0 子进程池；当 `agy_bin` 不可执行时，`GET /healthz` 返回 `503`（`bridge_healthy: false`），数据面返回 `503` `local_bridge_unavailable`；
   - `"auto"`（默认）：当 `agy_bin` 可执行且 `upstream_base_url` 不是本机回环测试桩时走 `"acp"`，否则自动走 `"utls"`。
 - **`agy acp` 账号级隔离进程池（`internal/acp`）**：
-  - 每个账号拥有权限为 `0700` 的独立状态目录 `<state_dir>/accounts/<account_id>` 作为子进程 `HOME`，OAuth 令牌原子写入 `~/.gemini/oauth_creds.json`（`0600`），轮次结束后自动检测并持久化 `agy` 自行刷新的 `refresh_token`；
+  - 每个账号拥有权限为 `0700` 的独立状态目录 `<state_dir>/accounts/<account_id>` 作为子进程 `HOME`，OAuth 令牌原子写入 `~/.gemini/antigravity-cli/antigravity-oauth-token`（`0600`），轮次结束后自动检测并持久化 `agy` 自行刷新的 `refresh_token`；
   - 账号代理统一注入子进程 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（`socks5://` 自动升级为 `socks5h://` 防止本机 DNS 泄露），按出口 IP 国家/地区确定性推导 IANA `TZ`，并设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`；
   - 通过 stdin/stdout JSON-RPC 2.0 驱动 `initialize` → `session/new` → `session/prompt`；收到子进程反向请求的 `session/request_permission` 时**无条件立即回复 `cancelled`**，封死服务端本地文件/命令工具执行风险；
   - 流式解析 `agent_thought_chunk` 与 `agent_message_chunk`，将提示词桥接的 `<tool_calls>[...]</tool_calls>` 还原为原生 Gemini `functionCall` part，并从会话 SQLite 的 step protobuf 提取原生 `thoughtSignature` 与 `responseId`；

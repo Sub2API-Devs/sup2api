@@ -96,24 +96,45 @@ describe('AccountsView', () => {
     expect(ban.get('a').attributes('href')).toBe('https://support.google.com/appeal')
   })
 
-  it('warns about a data center exit, crowded subnets and used IPs', async () => {
+  it('warns about a data center exit, crowded subnets and used IPs without duplicating structured warnings', async () => {
     const egress = egressDto({
       asn_kind: 'idc',
       asn_risk: 'high',
       subnet_peers: [2, 3],
       tainted_by: '#5 (TOS_VIOLATION)',
       verdict: 'blocked',
-      warnings: ['Data center exit / 机房出口']
+      warnings: [
+        'Data center exit / 机房出口',
+        'Proxy host bad.proxy.io is on the high-risk proxy list / 代理域名 bad.proxy.io 命中高危代理商名单',
+        'Shares /24 subnet 198.51.100.0/24 with 2 account(s) / 与 2 个账号共享同一 /24 子网 198.51.100.0/24',
+        'Egress IP previously used by banned account #5 (TOS_VIOLATION) / 出口 IP 曾被已封禁账号 #5 (TOS_VIOLATION) 使用'
+      ]
     })
-    mockHub(list(accountDto({ egress })))
+    const rotatingEgress = egressDto({
+      ip: '203.0.113.10',
+      org: '',
+      asn_kind: 'rotating',
+      asn_risk: 'high',
+      verdict: 'warn',
+      warnings: [
+        'Rotating proxy gateway pr.oxylabs.io lacks sticky session (cc + sessid) / 动态轮换网关 pr.oxylabs.io 未绑定国家与粘性会话'
+      ]
+    })
+    mockHub(list(accountDto({ id: 1, egress }), accountDto({ id: 2, egress: rotatingEgress })))
     const wrapper = await mountView()
     expect(byId(wrapper, 'egress-asn').text()).toBe('数据中心机房 · 高风险')
     expect(tagClasses(byId(wrapper, 'egress-asn'))).toContain('el-tag--danger')
     expect(byId(wrapper, 'egress-peers').text()).toBe('同 /24 网段：#2, #3')
     expect(byId(wrapper, 'egress-tainted').text()).toContain('#5 (TOS_VIOLATION)')
-    expect(wrapper.text()).toContain('体检未通过')
-    expect(wrapper.text()).toContain('机房出口')
-    expect(wrapper.text()).not.toContain('Data center exit')
+    const fullText = wrapper.text()
+    expect(fullText).toContain('体检未通过')
+    expect(fullText).toContain('机房出口')
+    expect(fullText).toContain('命中高危代理商名单')
+    expect(fullText).toContain('出口 IP 会随请求变化')
+    expect(fullText).not.toContain('Data center exit')
+    expect(fullText).not.toContain('共享同一 /24 子网')
+    expect(fullText).not.toContain('曾被已封禁账号')
+    expect(fullText).not.toContain('未绑定国家与粘性会话')
   })
 
   it('marks linked family accounts, more strongly once one is banned', async () => {
@@ -137,17 +158,40 @@ describe('AccountsView', () => {
     for (const part of ['未命名账号', '未分配项目', '暂无配额数据', '尚未体检', '直连']) expect(text).toContain(part)
   })
 
-  it('sends search, status and plan, starting over on page one', async () => {
+  it('sends search, status and plan, including verification_required and banned filters, starting over on page one', async () => {
     const calls = mockHub(list())
     const wrapper = await mountView()
     expect(reads(calls)[0].query).toEqual({ page: '1', page_size: '20' })
-    await byId(wrapper, 'input-search').setValue(' ops ')
     const [status, plan] = wrapper.findAllComponents(ElSelect)
-    status.vm.$emit('update:modelValue', 'rate_limited')
+    const statusOptions = status.findAllComponents({ name: 'ElOption' }).map((opt) => ({
+      value: opt.props('value'),
+      label: opt.props('label')
+    }))
+    expect(statusOptions).toEqual([
+      { value: '', label: '全部状态' },
+      { value: 'active', label: '正常' },
+      { value: 'verification_required', label: '待二次验证' },
+      { value: 'banned', label: '已封禁' },
+      { value: 'rate_limited', label: '限流中' },
+      { value: 'auth_expired', label: '凭证失效' },
+      { value: 'error', label: '异常' }
+    ])
+    await byId(wrapper, 'input-search').setValue(' ops ')
+    status.vm.$emit('update:modelValue', 'verification_required')
     plan.vm.$emit('update:modelValue', 'g1-pro-tier')
     await byId(wrapper, 'btn-search').trigger('click')
     await flushPromises()
-    expect(reads(calls).at(-1)?.query).toEqual({ page: '1', page_size: '20', search: 'ops', status: 'rate_limited', plan_type: 'g1-pro-tier' })
+    expect(reads(calls).at(-1)?.query).toEqual({
+      page: '1',
+      page_size: '20',
+      search: 'ops',
+      status: 'verification_required',
+      plan_type: 'g1-pro-tier'
+    })
+    status.vm.$emit('update:modelValue', 'banned')
+    await byId(wrapper, 'btn-search').trigger('click')
+    await flushPromises()
+    expect(reads(calls).at(-1)?.query).toMatchObject({ status: 'banned' })
     expect(wrapper.text()).toContain('没有符合条件的账号')
   })
 

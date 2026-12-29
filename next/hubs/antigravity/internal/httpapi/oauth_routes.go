@@ -2,12 +2,14 @@ package httpapi
 
 import (
 	"cmp"
+	"context"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
@@ -96,6 +98,7 @@ func (s *Server) handleOAuthGoogleExchange(c *gin.Context) {
 			return
 		}
 	}
+	verifyHashHeader := c.GetHeader(identity.Identity.HeaderVerifyKeyHash())
 	onboarded, err := s.eng.ExchangeGoogleOAuth(c.Request.Context(), engine.OAuthExchangeInput{
 		SessionID:     req.SessionID,
 		CallbackURL:   req.CallbackURL,
@@ -104,6 +107,9 @@ func (s *Server) handleOAuthGoogleExchange(c *gin.Context) {
 		ClearProxy:    req.ClearProxy,
 		AccountID:     targetID,
 		AccountAPIKey: req.AccountAPIKey,
+		VerifyTargetAccount: func(ctx context.Context, resolvedID int64) error {
+			return s.checkTargetAccountKeyHashErr(ctx, verifyHashHeader, resolvedID)
+		},
 	})
 	if err != nil {
 		s.respondControlError(c, err)
@@ -163,6 +169,9 @@ func (s *Server) validateOnboardingProxyInput(c *gin.Context, proxyURL string, c
 }
 
 func (s *Server) persistOnboardedAndRespond(c *gin.Context, data *engine.OnboardedAccountData) {
+	if data.AccountID > 0 && !s.verifyTargetAccountKeyHash(c, data.AccountID) {
+		return
+	}
 	ctx := c.Request.Context()
 	var expUnix int64
 	if !data.Tokens.ExpiresAt.IsZero() {

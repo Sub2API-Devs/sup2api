@@ -70,7 +70,7 @@ func CouldBeCanned(text string) bool {
 }
 
 // DetectSoftError inspects the leading text of an ACP turn for canned soft errors before HTTP 200 is committed.
-func DetectSoftError(text, accountDir string) *ACPError {
+func DetectSoftError(text, accountDir string, sinceOffset int64) *ACPError {
 	head := text
 	if len(head) > 600 {
 		head = head[:600]
@@ -89,7 +89,7 @@ func DetectSoftError(text, accountDir string) *ACPError {
 			Status:     403,
 			ReasonCode: "VALIDATION_REQUIRED",
 			Message:    clipText(head, 200),
-			VerifyURL:  ExtractVerifyURLFromLog(accountDir, head),
+			VerifyURL:  ExtractVerifyURLFromLog(accountDir, head, sinceOffset),
 		}
 	}
 	if reIndividualQuota.MatchString(head) {
@@ -101,13 +101,14 @@ func DetectSoftError(text, accountDir string) *ACPError {
 		}
 	}
 	if strings.HasPrefix(strings.TrimSpace(head), "⚠") {
-		return ClassifyACPTextError(clipText(head, 260), accountDir)
+		return ClassifyACPTextError(clipText(head, 260), accountDir, sinceOffset)
 	}
 	return nil
 }
 
-// ClassifyACPTextError maps an ACP JSON-RPC error or `⚠ API error` banner into a typed ACPError.
-func ClassifyACPTextError(rawMsg, accountDir string) *ACPError {
+// ClassifyACPTextError maps an ACP JSON-RPC error or `⚠ API error` banner into a typed ACPError,
+// consulting gw/acp.log bytes written at or after sinceOffset when rawMsg is generic.
+func ClassifyACPTextError(rawMsg, accountDir string, sinceOffset int64) *ACPError {
 	msg := clipText(strings.TrimSpace(rawMsg), 360)
 	lower := strings.ToLower(msg)
 	switch {
@@ -116,7 +117,7 @@ func ClassifyACPTextError(rawMsg, accountDir string) *ACPError {
 	case reAccountPUP.MatchString(msg):
 		return &ACPError{Status: 403, ReasonCode: "PUP_ACCOUNT_RESTRICTED", Message: msg}
 	case reVerifySoft.MatchString(msg) || strings.Contains(lower, "verification required") || strings.Contains(lower, "verify your account"):
-		return &ACPError{Status: 403, ReasonCode: "VALIDATION_REQUIRED", Message: msg, VerifyURL: ExtractVerifyURLFromLog(accountDir, msg)}
+		return &ACPError{Status: 403, ReasonCode: "VALIDATION_REQUIRED", Message: msg, VerifyURL: ExtractVerifyURLFromLog(accountDir, msg, sinceOffset)}
 	case reDisabledSvc.MatchString(msg):
 		return &ACPError{Status: 403, ReasonCode: "TOS_VIOLATION", Message: msg}
 	case reLicenseMissing.MatchString(msg):
@@ -136,6 +137,9 @@ func ClassifyACPTextError(rawMsg, accountDir string) *ACPError {
 	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline"):
 		return &ACPError{Status: 504, Message: msg}
 	default:
+		if logErr := InspectLogDelta(accountDir, sinceOffset); logErr != nil {
+			return logErr
+		}
 		return &ACPError{Status: 502, Message: msg}
 	}
 }
@@ -168,7 +172,7 @@ func InspectLogDelta(accountDir string, sinceOffset int64) *ACPError {
 				Status:     403,
 				ReasonCode: "VALIDATION_REQUIRED",
 				Message:    "Verify your account to continue.",
-				VerifyURL:  ExtractVerifyURLFromLog(accountDir, delta),
+				VerifyURL:  ExtractVerifyURLFromLog(accountDir, delta, sinceOffset),
 			}
 		}
 		if strings.Contains(lower, "tos_violation") || strings.Contains(lower, "terms of service") || strings.Contains(lower, "disabled") {
@@ -189,8 +193,8 @@ func InspectLogDelta(accountDir string, sinceOffset int64) *ACPError {
 	return nil
 }
 
-// LogFileSize returns the current byte size of <accountDir>/gw/acp.log (0 when absent).
-func LogFileSize(accountDir string) int64 {
+// CurrentLogSize returns the current byte size of <accountDir>/gw/acp.log (0 when absent).
+func CurrentLogSize(accountDir string) int64 {
 	if accountDir == "" {
 		return 0
 	}
@@ -201,12 +205,25 @@ func LogFileSize(accountDir string) int64 {
 	return st.Size()
 }
 
-// ExtractVerifyURLFromLog extracts the latest https://accounts.google.com/... URL from fallbackText or gw/acp.log.
-func ExtractVerifyURLFromLog(accountDir, fallbackText string) string {
+// LogFileSize is an alias for CurrentLogSize.
+func LogFileSize(accountDir string) int64 {
+	return CurrentLogSize(accountDir)
+}
+
+// TruncateLogFile truncates <accountDir>/gw/acp.log in place so stale error banners never resurface.
+func TruncateLogFile(accountDir string) {
+	if strings.TrimSpace(accountDir) == "" {
+		return
+	}
+	_ = os.Truncate(filepath.Join(accountDir, "gw", "acp.log"), 0)
+}
+
+// ExtractVerifyURLFromLog extracts the latest https://accounts.google.com/... URL from fallbackText or gw/acp.log after sinceOffset.
+func ExtractVerifyURLFromLog(accountDir, fallbackText string, sinceOffset int64) string {
 	if m := reVerifyURLInLog.FindString(fallbackText); m != "" {
 		return strings.ReplaceAll(m, `\u0026`, "&")
 	}
-	tail := readLogTailSince(accountDir, 0)
+	tail := readLogTailSince(accountDir, sinceOffset)
 	matches := reVerifyURLInLog.FindAllString(tail, -1)
 	if len(matches) == 0 {
 		return ""

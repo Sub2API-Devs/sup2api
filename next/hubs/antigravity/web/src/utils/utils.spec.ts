@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { kit } from '@/kit'
 import { callbackPayload, checkOAuthCallback } from './callback'
-import { asnMeta, formatCountdown, planTag, remainingPercent, statusMeta } from './format'
+import { ACCOUNT_STATUSES, asnMeta, formatCountdown, planTag, remainingPercent, statusMeta } from './format'
 
 describe('OAuth callback', () => {
   it.each([
@@ -55,9 +55,17 @@ describe('labels', () => {
     expect(planTag({ plan_type, plan_label })).toEqual({ planLabel: label, planTag: type })
   })
 
-  it('shows an unknown status as it is', () => {
+  it('includes verification_required and banned filter statuses and shows unknown status as it is', () => {
+    kit.preferences.setLocale('zh')
+    expect(ACCOUNT_STATUSES).toEqual(['active', 'verification_required', 'banned', 'rate_limited', 'auth_expired', 'error'])
+    expect(statusMeta('verification_required')).toEqual({ label: '待二次验证', type: 'warning' })
+    expect(statusMeta('banned')).toEqual({ label: '已封禁', type: 'danger' })
     expect(statusMeta('paused')).toEqual({ label: 'paused', type: 'info' })
     expect(statusMeta('')).toEqual({ label: '未知', type: 'info' })
+    kit.preferences.setLocale('en')
+    expect(statusMeta('verification_required')).toEqual({ label: 'Verification required', type: 'warning' })
+    expect(statusMeta('banned')).toEqual({ label: 'Banned', type: 'danger' })
+    kit.preferences.setLocale('zh')
   })
 })
 

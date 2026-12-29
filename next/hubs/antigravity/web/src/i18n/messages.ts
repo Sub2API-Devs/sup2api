@@ -8,6 +8,10 @@ const zh = {
   nav: {
     settings: '会话与安全设置'
   },
+  accountStatus: {
+    verificationRequired: '待二次验证',
+    banned: '已封禁'
+  },
   login: {
     subtitle: '账号会话隔离 · 出口体检 · 双层密钥'
   },
@@ -257,6 +261,10 @@ const en: typeof zh = {
   },
   nav: {
     settings: 'Session & Safety Settings'
+  },
+  accountStatus: {
+    verificationRequired: 'Verification required',
+    banned: 'Banned'
   },
   login: {
     subtitle: 'Isolated sessions · Exit checks · Two-tier keys'

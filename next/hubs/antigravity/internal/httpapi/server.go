@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -185,6 +186,26 @@ func (s *Server) verifyTargetAccountKeyHash(c *gin.Context, accountID int64) boo
 		return false
 	}
 	return hubhttp.CheckVerifyKeyHash(c, identity.Identity, rawKey)
+}
+
+func (s *Server) checkTargetAccountKeyHashErr(ctx context.Context, expectedHeader string, accountID int64) error {
+	expected := strings.ToLower(strings.TrimSpace(expectedHeader))
+	if expected == "" || accountID <= 0 {
+		return nil
+	}
+	rawKey, err := s.store.RevealAccountAPIKey(ctx, accountID)
+	if err != nil {
+		return err
+	}
+	cleanKey := strings.TrimSpace(rawKey)
+	if cleanKey != "" && subtle.ConstantTimeCompare([]byte(crypto.HashToken(cleanKey)), []byte(expected)) == 1 {
+		return nil
+	}
+	return &hubcore.HubError{
+		HTTPStatus: http.StatusConflict,
+		Code:       "account_key_mismatch",
+		Message:    "account_api_key does not belong to target remote_account_id",
+	}
 }
 
 func (s *Server) respondControlError(c *gin.Context, err error) {

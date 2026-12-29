@@ -32,17 +32,27 @@ func RunUsageCommand(ctx context.Context, agyBin, stateDir string, accountID int
 	if err != nil {
 		return nil, nil, err
 	}
+	startOffset := CurrentLogSize(home.HomeDir)
 	cmd := exec.CommandContext(ctx, agyBin, "-p", "/usage", "--output-format", "json", "--agent", home.Profile.AgentName)
 	cmd.Dir = home.WorkspaceDir
 	cmd.Env = BuildAccountEnv(home.HomeDir, proxyURL, timezone, "", home.Profile)
+	configureSubprocess(cmd)
 	out, err := cmd.CombinedOutput()
-	if err != nil && len(bytes.TrimSpace(out)) == 0 {
-		return nil, home, ClassifyACPTextError(err.Error(), home.HomeDir)
+	rotRT, discEmail := readOAuthTokenState(home.HomeDir, home.BaselineRefresh)
+	home.RotatedRefresh = rotRT
+	if discEmail != "" {
+		home.DiscoveredEmail = discEmail
 	}
-	if refreshed, _ := PrepareAccountHome(stateDir, accountID, TokenSync{}); refreshed != nil {
-		home = refreshed
+	if err != nil && !looksLikeJSONObject(out) {
+		msg := cmp.Or(strings.TrimSpace(string(out)), err.Error())
+		return nil, home, asACPError(err, home.HomeDir, startOffset, msg)
 	}
 	return out, home, nil
+}
+
+func looksLikeJSONObject(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' && json.Valid(trimmed)
 }
 
 func newRandomResponseID() string {
@@ -52,9 +62,10 @@ func newRandomResponseID() string {
 }
 
 func openConfiguredSession(ctx context.Context, w *worker, rawModel, explicitEffort string) (string, string, *ACPError) {
+	startOffset := CurrentLogSize(w.home.HomeDir)
 	raw, err := w.call(ctx, "session/new", map[string]any{"cwd": w.home.WorkspaceDir, "mcpServers": []any{}})
 	if err != nil {
-		return "", "", asACPError(err, w.home.HomeDir)
+		return "", "", asACPError(err, w.home.HomeDir, startOffset, "")
 	}
 	var sess struct {
 		SessionID     string `json:"sessionId"`
@@ -123,18 +134,15 @@ func pickOfferedModel(base, effort string, offered []string) string {
 	if effort != "" && slices.Contains(offered, base+"-"+effort) {
 		return base + "-" + effort
 	}
-	if slices.Contains(offered, base) {
-		return base
-	}
 	return base
 }
 
-func asACPError(err error, homeDir string) *ACPError {
+func asACPError(err error, homeDir string, sinceOffset int64, overrideMsg string) *ACPError {
 	if ae, ok := err.(*ACPError); ok {
 		return ae
 	}
-	if logErr := InspectLogDelta(homeDir, 0); logErr != nil {
+	if logErr := InspectLogDelta(homeDir, sinceOffset); logErr != nil {
 		return logErr
 	}
-	return ClassifyACPTextError(err.Error(), homeDir)
+	return ClassifyACPTextError(cmp.Or(overrideMsg, err.Error()), homeDir, sinceOffset)
 }

@@ -227,7 +227,7 @@ async function handleDelete(row: HubAccount) {
 <style scoped>
 .agh-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
 .agh-search { width: 260px; }
-.agh-filter { width: 150px; }
+.agh-filter { width: 170px; }
 .agh-toolbar-end { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 .agh-pagination { margin-top: 16px; justify-content: flex-end; }
 </style>
