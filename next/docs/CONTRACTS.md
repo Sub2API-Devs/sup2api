@@ -12270,7 +12270,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - Valkey 默认 DB `1`，键前缀 `aghub:`，单实例租约键 `antigravity_hub:singleton_lease`；
   - 密钥与会话前缀：管理密钥 `agh_adm_`、单号密钥 `agh_ak_`、管理台会话 `s2h_`；
   - 请求头前缀 `X-Antigravity-Hub-`，仅启用 v2 网关签名（`GatewaySigV1Tag: ""`，`GatewaySigV2Tag: "antigravity-hub-gw-v2"`）。
-- **构建与单二进制镜像**：`next/hubs/antigravity/Dockerfile`（构建上下文 `next/`）先构建 `web/` 管理台至 `internal/webui/dist`（源码树仅跟踪占位 `index.html`），再以 `GOWORK=off CGO_ENABLED=0` 产出单二进制镜像及 `--target antigravity-hub-bin` 导出层。
+- **构建与单二进制镜像**：`next/hubs/antigravity/Dockerfile`（构建上下文 `next/`）先构建 `web/` 管理台至 `internal/webui/dist`（源码树仅跟踪占位 `index.html`），再以 `GOWORK=off CGO_ENABLED=0` 产出单二进制镜像及 `--target antigravity-hub-bin` 导出层。**单容器**：运行镜像内安装 Google 官方 `agy` 到 `/usr/local/bin/agy`（构建时执行 `agy --version` 校验，可用 `--build-arg AGY_SHA256=...` 锁定），两条通道都不需要另起容器或挂载程序；`antigravity-hub-bin` 导出层不含 `agy`。部署与运维见 `PLUGIN-ANTIGRAVITY.md`。
 
 ### 181.2 双通道执行（`agy acp` 隔离进程池 + Go `uTLS`）与数据面净化
 
@@ -12278,7 +12278,11 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - **通道选择（`upstream_engine`）**：
   - `"utls"`：始终走内置 Go `uTLS` Cloud Code `v1internal` 通道；
   - `"acp"`：强制走官方 `agy` CLI 的 ACP JSON-RPC 2.0 子进程池；当 `agy_bin` 不可执行时，`GET /healthz` 返回 `503`（`bridge_healthy: false`），数据面返回 `503` `local_bridge_unavailable`；
-  - `"auto"`（默认）：当 `agy_bin` 可执行且 `upstream_base_url` 不是本机回环测试桩时走 `"acp"`，否则自动走 `"utls"`。
+  - `"auto"`（默认）：当 `agy_bin` 可执行且 `upstream_base_url` 不是本机回环测试桩时走 `"acp"`，否则自动走 `"utls"`；
+  - `GET /healthz` 的 `effective_engine` 是当前实际使用的通道，用来发现 `"auto"` 退到了 `"utls"`。
+- **`agy_bin` 由启动环境锁定**：取自 `ANTIGRAVITY_HUB_CLI_BIN`（缺省 `/usr/local/bin/agy`），`GET /api/v1/settings` 只读返回，不能经设置接口、管理台或插件改成别的程序，否则有设置权限的人可以让 Hub 执行任意文件。
+- **`require_proxy` 对两条通道都强制生效**：没有代理的账号不能登录、转发、探活或查询用量，`agy` 子进程也不会用宿主机的公网 IP 直连。
+- **账号代次与令牌写回**：换凭证、换代理、删除账号都会提升账号代次（Epoch），旧代次的请求和续期不能再改写账号状态；续期写回在行锁内比对 `usedRefreshToken`，库里的 `refresh_token` 已不是续期时用的那个就放弃写回。停机时等待进行中的续期落库。
 - **`agy acp` 账号级隔离进程池（`internal/acp`）**：
   - 每个账号拥有权限为 `0700` 的独立状态目录 `<state_dir>/accounts/<account_id>` 作为子进程 `HOME`，OAuth 令牌原子写入 `~/.gemini/antigravity-cli/antigravity-oauth-token`（`0600`），轮次结束后自动检测并持久化 `agy` 自行刷新的 `refresh_token`；
   - 账号代理统一注入子进程 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`（`socks5://` 自动升级为 `socks5h://` 防止本机 DNS 泄露），按出口 IP 国家/地区确定性推导 IANA `TZ`，并设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`；
@@ -12287,13 +12291,22 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - 支持按 `session_idle_timeout_sec`、`session_recycle_turns` 与 `max_active_sessions`（`0` 表示不限）做空闲回收、轮次轮换与 LRU 驱逐；配额查询在 `"acp"` 模式下调用 `agy -p /usage --output-format json`。
 - **Go `uTLS` 通道与请求/响应清洗（`internal/transport`、`internal/engine`）**：
   - 连接池按 `(account_id, proxy_fp, utls_profile, http2)` 隔离，支持 `golang`、`chrome`、`randomized` TLS ClientHello 指纹与 `http`/`https`/`socks5`/`socks5h` 代理，内置公网/云元数据 SSRF 校验（测试或内网环境由 `ANTIGRAVITY_HUB_ALLOW_PRIVATE`、`ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY` 显式放开）；代理或凭据变更、账号删除时立即驱逐对应连接池与 ACP 工作进程；
-  - 构造确定性单账号 `User-Agent`（`antigravity/{cli,hub}/<version> (aidev_client; os_type=...; arch=...; cl=...)`）与 `WrapV1Internal` 信封发往 `<upstream_base_url>/v1internal:{generateContent,streamGenerateContent}`，支持按 `gzip_request_min_bytes` 压缩大请求体并在上游返回 `415` 时自动降级重试；
+  - 构造确定性单账号 `User-Agent`（`antigravity/{cli,hub}/<version> (aidev_client; os_type=...; arch=...; cl=...)`）与 `WrapV1Internal` 信封发往 `<upstream_base_url>/v1internal:{generateContent,streamGenerateContent}`，支持按 `gzip_request_min_bytes` 压缩大请求体并在上游返回 `415` 时自动降级重试；上游的 gzip 响应（含 SSE）流式解压；
   - 入站清洗剥离跨系统的 `x-anthropic-billing-header` 等计费注入头、归一化工具 schema 与历史轮次；当上游因跨模型/外部 `thoughtSignature` 返回 `400` 签名错误时，自动剥离非本轮签名执行单次无感自愈重试；出站统一剥离 `<identity>...</identity>` 内部系统提示词块；
   - `:countTokens` 在 `antigravity-hub` 进程内按文本与多模态载荷确定性估算返回 `{totalTokens, promptTokensDetails}`，不消耗上游配额。
+
+- **流式响应的裁决**（两条通道一致）：
+  - 首帧之前就知道结果的失败（首帧是错误、空流）按标准 HTTP 4xx/5xx 返回，不先发 200；
+  - 200 之后的流内错误、上游断流、缺少 `finishReason` 的结束，都以 §179.3 的标准错误事件收尾，不当成成功，也不清除账号已有的封禁或验证状态；
+  - 核心目前不把 200 之后的错误事件交给插件的 `ClassifyError`，账号状态要到下一次请求才会改变。
 
 ### 181.3 16+ 类 `reasonCode` 五级标准 HTTP 错误映射
 
 `internal/engine/classify.go` 将 Google Cloud Code / Antigravity 的 `ErrorInfo`、`IneligibleTier`、OAuth 刷新、代理网关与 ACP 日志中的 16+ 类 `reasonCode` 统一映射为 §179.3 标准 HTTP 状态码、`Retry-After` 与 `< 4 KiB` 标准 JSON 错误体（同时对错误消息与持久化 `last_error` 中的代理密码、`1//...`、`ya29....` 与 `agh_*` 密钥脱敏）：
+
+- **先认代理页面，再找原因码**：403 的正文是 HTML 时先按代理故障处理，页面里出现 `ACCOUNT_DISABLED` 之类的词不算数。
+- **原因码只从结构化字段取**（`error.details[].reason`、`ineligibleTiers[].reasonCode` 等），不在全文里搜大写词。
+- **ACP 通道以 `acp.log` 为证**：模型的回答不参与封禁或验证的判断，提示词诱导模型说出封禁文案不会停用账号；日志只取命中的那一行，同一账号有多轮并发时，命中行必须带本轮的 `sessionId`。未知的 403 归为 `502` `upstream_bad_gateway`，不当成封禁。
 
 1. **代理与出口网络故障 → `502` `proxy_error`（换号短冷却，不改账号状态、绝不误封号）**：
    - 代理连接失败（`PROXY_UNREACHABLE`）、中间代理/WAF 返回 HTML 403 页面（`PROXY_HTML_403`，经 `hubcore.IsProxyHTML403` 识别并丢弃原 HTML）、出口 IP 或地区受限（`RESTRICTED_NETWORK`、`UNSUPPORTED_LOCATION`、`UNKNOWN_LOCATION`）。
@@ -12302,7 +12315,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 3. **OAuth 授权失效 → `401` `upstream_auth_rejected`（换号 + `auto_disabled` 30 天）**：
    - 上游返回 `401` 时 `TokenRefresher` 先单飞实时刷新并透明重放一次；刷新仍被拒（如 `invalid_grant`）时 Hub 标记 `auth_expired` 并返回 `401` `upstream_auth_rejected`。
 4. **账号需二次验证 vs 11 类确凿封禁 → `403`（换号 + `auto_disabled` + 持久化验证/申诉链接）**：
-   - `VALIDATION_REQUIRED`（或验证挑战提示）→ `403` `verification_required`，提取并清洗 `https://` `verify_url`（薄插件禁用 30 天并写入 `AccountIssueStore`；OAuth 登录或导入期若 `loadCodeAssist` 返回 `VALIDATION_REQUIRED`，允许账号先成功入库并保存 `verify_url`）；
+   - `VALIDATION_REQUIRED`（或验证挑战提示）→ `403` `verification_required`，提取并清洗 `https://` `verify_url`（薄插件禁用 30 天并写入 `AccountIssueStore`；OAuth 登录或导入期若 `loadCodeAssist` 返回 `VALIDATION_REQUIRED`，允许账号先成功入库并保存 `verify_url`；上游没给链接时 `status_reason` 以 `verification_required` 开头，插件据此同样显示待验证）；
    - 11 类确凿封禁/账号受限码（`TOS_VIOLATION`、`PUP_ACCOUNT_RESTRICTED`、`ACCOUNT_DISABLED`、`SERVICE_DISABLED`、`CONSUMER_SUSPENDED`、`INELIGIBLE_ACCOUNT`、`NON_USER_ACCOUNT`、`RESTRICTED_AGE`、`DASHER_USER`、`RESTRICTED_DASHER_USER`、`BYOID_USER`）→ `403` `account_banned`，保存 `ban_code` 与 `https://` `appeal_url`（薄插件禁用 365 天并写入 `AccountIssueStore`）；
    - 客户端版本不被接受或未分类 JSON 403（`GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT`、`UNSUPPORTED_CLIENT`、`UNKNOWN`）→ `502` `upstream_bad_gateway`（换号短冷却，不当成封号）。
 5. **配额、限流与过载（`429` / `529` / `5xx`）**：
@@ -12314,10 +12327,14 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 - **出口 `/24` 与 ASN 体检（`POST /api/v1/accounts/:id/check-egress` 及可选 `verify_egress_on_login`）**：
   - 经该账号绑定的代理请求 `egress_check_url`（默认 `https://ipinfo.io/json`），解析出口 IP、国家、时区与 ASN 组织名，分类为 `isp`（原生住宅宽带，低风险）、`commercial`（普通商业网络）、`idc`（机房段，高风险）、`rotating`（未绑定国家+粘性会话 `cc + sessid` 的动态轮换代理网关，高风险）或 `unknown`；
-  - `BuildEgressPeerIndex` 对库内全部账号做 O(1) 交叉索引：标记共享同一 IPv4 `/24` 子网的其他账号 ID（`subnet_peers`）、曾被已封禁账号使用过的污染 IP（`tainted_by`）以及命中 `high_risk_proxy_hosts` 的代理域名，按 `block_datacenter_asn`、`block_same_subnet24`、`block_tainted_ip` 给出 `clean` / `warn` / `blocked` 结论并持久化至 `accounts.egress_json`（代理变更时自动清空旧体检结果）。
+  - `BuildEgressPeerIndex` 对库内全部账号做 O(1) 交叉索引：标记共享同一 IPv4 `/24` 子网的其他账号 ID（`subnet_peers`）、曾被已封禁账号使用过的污染 IP（`tainted_by`）以及命中 `high_risk_proxy_hosts` 的代理域名，按 `block_datacenter_asn`、`block_same_subnet24`、`block_tainted_ip` 给出 `clean` / `warn` / `blocked` 结论并持久化至 `accounts.egress_json`（代理变更时自动清空旧体检结果）；
+  - **`block_shared_egress`**（默认 `false`）：多个账号使用同一个出口 IP 或同一个代理时阻断；
+  - **`tainted_egress` 表**持久化被封账号用过的出口，删除账号或更换代理后仍然有效，`block_tainted_ip` 以它为准；
+  - **四个 `block_*` 开关在数据面生效**：命中的账号在请求发往上游之前就被阻断，不只在登录体检时检查。
 - **Google One 家庭组同秒周重置防连坐（`WeeklyQuotaIndex`）**：
-  - 用量刷新（`GET /api/v1/account/usage` 或 `POST /api/v1/accounts/:id/refresh-usage`）将 `7d` 窗口精确到秒的重置时间戳存入 `accounts.weekly_reset_unix`；具有完全相同 `weekly_reset_unix` 的多个账号被识别为疑似共享同一 Google One 家庭组（`family_group`）；
-  - 前置配额与防连坐闸门（`CheckPreFlightQuotaGate`）：当 `block_banned_family_group=true` 且同家庭组内存在 `ban_code != ""` 的已封禁关联账号时，数据面请求在发往上游前直接返回 `429` `account_quota_exhausted`（`Retry-After` 至周重置秒），防止关联号继续调用引发连坐封禁；经 `X-Antigravity-Hub-Gateway-Sig` 验签的探针请求（`IsProbe=true`）与 `POST /api/v1/account/test` 跳过前置闸门直达上游，以便单独核验恢复。
+  - 用量刷新（`GET /api/v1/account/usage` 或 `POST /api/v1/accounts/:id/refresh-usage`）以及真实流量成功后的被动刷新（同一账号间隔 2 小时，空闲账号不会被唤醒）将 `7d` 窗口精确到秒的重置时间戳存入 `accounts.weekly_reset_unix`；具有完全相同 `weekly_reset_unix` 的多个账号被识别为疑似共享同一 Google One 家庭组（`family_group`）；
+  - 前置配额与防连坐闸门（`CheckPreFlightQuotaGate`）：当 `block_banned_family_group=true` 且同家庭组内存在 `ban_code != ""` 的已封禁关联账号时，数据面请求在发往上游前直接返回 `429` `account_quota_exhausted`（`Retry-After` 至周重置秒），防止关联号继续调用引发连坐封禁；经 `X-Antigravity-Hub-Gateway-Sig` 验签的探针请求（`IsProbe=true`）与 `POST /api/v1/account/test` 跳过前置闸门直达上游，以便单独核验恢复；
+  - `GET /api/v1/account/usage` 的 `preflight_blocked` 表示该账号的正常流量当前会被前置闸门拦下，与各窗口的用量无关。
 - **管理台概览互斥统计（`GET /api/v1/overview`）**：`store.GetOverviewStats` 按互斥桶统计账号——凡 `ban_code != ""` 仅计入 `banned`，凡 `verify_url != ""` 或 `status_reason` 以 `verification_required` 开头仅计入 `verification_required`，其余才按 `status` 计入 `active`、`rate_limited`、`auth_expired` 或 `error`，恒满足 `active + verification_required + banned + rate_limited + auth_expired + error == total_accounts`。套餐筛选（`GET /api/v1/accounts?plan_type=...`）将 `g1-ultra-*`、`g1-pro-*`/`acp-paid-*`、其余标准/免费档规范化为 `g1-ultra-tier`、`g1-pro-tier`、`free-tier` 三档查询。
 
 ### 181.5 `antigravity` 薄插件 0.1.0、6 端点、二次验证恢复闭环与内置清单
@@ -12327,12 +12344,17 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - 在核心内置 `gemini` 平台上注册账号类型 `antigravity_oauth`（`answer: "passthrough"`，`modelAvailability: true`，配额窗口 `5h` 与 `7d`），原生声明 `gemini.generate` 与 `gemini.count_tokens` 全部 **6 个端点**：`generate_content`、`stream_generate_content`、`count_tokens`（`/v1beta/models/:model:...`）与 `generate_content_v1`、`stream_generate_content_v1`、`count_tokens_v1`（`/v1/models/:model:...`）；
   - `suggestedProtocols` 声明 `["openai.chat", "openai.responses", "anthropic.messages"]`：管理员在账号上勾选开放后，下游 `/v1/chat/completions`、`/v1/responses`、`/v1/messages` 请求由核心既有 IR 转换器自动转换为 `gemini.generate` 转发，核心零插件名硬编码。
 - **Remote-SSOT、三种接入方式与生命周期同步**：
-  - `sup2api` 本地插件设置（`ui.settings.upstreamFields: ["hub_base_url"]`、`secrets: ["hub_api_key"]`）仅保存 `{"hub_base_url", "hub_api_key"}`，24 项 Hub 运行参数统一经 `GET`/`PUT /api/v1/p/antigravity/hub/settings` 直接读写 `antigravity-hub`；账号本地凭据归一化为 `{"account_api_key", "remote_account_id"}`（`SettingsJson` 归零为 `"{}"`）；
+  - `sup2api` 本地插件设置（`ui.settings.upstreamFields: ["hub_base_url"]`、`secrets: ["hub_api_key"]`）仅保存 `{"hub_base_url", "hub_api_key"}`，25 项 Hub 运行参数统一经 `GET`/`PUT /api/v1/p/antigravity/hub/settings` 直接读写 `antigravity-hub`。`PUT` 只校验并转发提交的字段，由 Hub 合并，没提交的字段（如 `require_proxy`）保持原值；字段为 `null`、类型不对或一个可识别的字段都没有时返回 `400`。插件设置页只提交改过的项，`agy_bin` 只读显示；账号本地凭据归一化为 `{"account_api_key", "remote_account_id"}`（`SettingsJson` 归零为 `"{}"`）；
   - 支持 Google OAuth PKCE（`POST /auth/google/{start,exchange}`）、Refresh Token / JSON 导入（`POST /auth/token/import`，外层表单代理经 `X-Sub2API-Proxy-Ticket` + `ResolveProxyTicket` 解封下发给 Hub）以及已有 `agh_ak_...` 单号密钥校验绑定（`POST /auth/key/verify`）；
-  - 核心经 `pluginUsesDirectSettingsEgress`（§177.2）保证 `sup2api -> antigravity-hub` 始终直连，同时 `OnEvents` 经 `subhubclient.Syncer`（带 `X-Antigravity-Hub-Verify-Key-Hash` 归属核验）将账号新建、名称/代理变更与删除增量同步至 `antigravity-hub`，账号启停状态仅由 `sup2api` 管理。
+  - **保存之前不改账号**：`/auth/key/verify` 只读；`/auth/google/exchange` 与 `/auth/token/import` 返回的若是另一个 Hub 账号，不写 `hub_binding`、摘要、`AccountIssueStore` 和自动状态，等 `account.created` / `account.updated` 事件再处理。否则取消编辑后删除本地账号，会删掉 Hub 上另一个账号；
+  - **同一 Hub 账号原地重新授权**：返回的 `agh_ak_...` 与本地账号已保存的相同时（已保存的密钥读不到时比较远端 ID），保存不会产生凭证变更事件，插件当场刷新摘要与待处理事项；Hub 报告 `active` 且没有 `verify_url`、`ban_code` 时，再清除 `ModelGate` 与 `AccountIssueStore`，解除 `ReasonAuthRejected`、`ReasonVerificationRequired`、`ReasonCredentialRejected`、`ReasonAccountBanned` 的自动停用。额度停用不在其内；
+  - 授权链接与验证、申诉链接一样，界面只打开不带账号信息的 `https://` 地址；
+  - 核心经 `pluginUsesDirectSettingsEgress`（§177.2）保证 `sup2api -> antigravity-hub` 始终直连，同时 `OnEvents` 经 `subhubclient.Syncer`（带 `X-Antigravity-Hub-Verify-Key-Hash` 归属核验）将账号新建、名称/代理变更与删除增量同步至 `antigravity-hub`，账号启停状态仅由 `sup2api` 管理。凭证变更后按新建账号再推送一次名称与代理，因为新凭证可能指向另一个 Hub 账号；本地账号没有代理时不清除 Hub 账号自己的代理。凭证变更解除的自动停用与上面的重新授权相同；
+  - 按账号的路由用 `pluginsdk.RequireAccounts` 校验调用者的账号范围，核心答不上来时返回 `503`，不放行；
+  - 用量刷新返回 200、已知窗口都低于 100% 且 `preflight_blocked` 不为真时，`QuotaResult.automatic_state` 带 `ACTION_CLEAR`（前缀 `ReasonAccountQuota`）解除额度停用；`preflight_blocked` 为真时不解除，否则下一个请求又会被 `429` 停用。
 - **二次验证与探活恢复闭环（`POST /issue/summary`、`POST /issue/probe`）**：
   - 核心内置 `POST /api/v1/accounts/:id/test` 仅验证模型请求能否返回 200，**绝不自动解除 `auto_disabled`**；
-  - 控制台列表徽章（`AntigravityIssueBadge`）、详情标签页（`AntigravityAccountTab`）与行操作弹窗（`ui.accountActions` 的 `AntigravityIssueModal`）通过 `POST /api/v1/p/antigravity/issue/summary` 批量读取 `AccountIssueStore` 及远端摘要中的 `verification_required` / `account_banned` 状态与安全 `https://` `verify_url` / `appeal_url`；
-  - 账号所有者在浏览器完成 Google 二次验证后，在任一节点点击“验证并恢复调度”调用 `POST /api/v1/p/antigravity/issue/probe`（`antigravity:manage` + 账号 `update` 作用域）：插件调用 `antigravity-hub` `POST /api/v1/account/test` 发起真实生成探活——若上游仍要求验证或封禁，返回 `restored: false` 并刷新 `AccountIssueStore` 里的链接；若 `ok: true`，调用 `AccountIssueStore.ClearIssueAndRestore`（按 `ReasonVerificationRequired` 或 `ReasonAccountBanned` 前缀调 `Host.SetAccountAutomaticState(ACTION_CLEAR)`）并清空 `ModelGate` 与摘要中的旧异常链接，核心账号状态恢复为 `active` 时清除 `AccountIssueStore` 记录并恢复网关流量调度；若账号被管理员手动设为 `disabled`，探活即使成功也保持 `disabled`（`restored: false`），绝不越权开启。
+  - 操作入口按 `host.can('antigravity:manage')` 显示，只有核心 `plugin:manage` 的角色看不到。控制台列表徽章（`AntigravityIssueBadge`）、详情标签页（`AntigravityAccountTab`）与行操作弹窗（`ui.accountActions` 的 `AntigravityIssueModal`）通过 `POST /api/v1/p/antigravity/issue/summary` 批量读取 `AccountIssueStore` 及远端摘要中的 `verification_required` / `account_banned` 状态与安全 `https://` `verify_url` / `appeal_url`；
+  - 账号所有者在浏览器完成 Google 二次验证后，在任一节点点击“已完成验证，立即探活并恢复上线”调用 `POST /api/v1/p/antigravity/issue/probe`（`antigravity:manage` + 账号 `update` 作用域）：插件调用 `antigravity-hub` `POST /api/v1/account/test` 发起真实生成探活——若上游仍要求验证或封禁，返回 `restored: false` 并刷新 `AccountIssueStore` 里的链接；若 `ok: true`，调用 `AccountIssueStore.ClearIssueAndRestore`（调 `Host.SetAccountAutomaticState(ACTION_CLEAR)`，**只用** `ReasonVerificationRequired` 与 `ReasonAccountBanned` 两个前缀；探活跳过 Hub 的配额闸门，不能证明额度或授权已恢复，其他原因的停用保持不变）并清空 `ModelGate` 与摘要中的旧异常链接，核心账号状态恢复为 `active` 时清除 `AccountIssueStore` 记录并恢复网关流量调度；若账号被管理员手动设为 `disabled`，探活即使成功也保持 `disabled`（`restored: false`），绝不越权开启。
 - **工作区与内置插件打包**：`next/go.work` 挂载 `./hubs/antigravity` 与 `./plugins/antigravity`；`next/deploy/docker/build-go.sh` 的 `BUILTIN_PLUGINS` 默认列表末尾新增 `antigravity`（首次安装即启用，在管理员添加账号前零请求、零后台动作）。
 - **测试门禁**：`next/hubs/antigravity`（含 `GOWORK=off` 与 PG16 `-race` 零 SKIP、`web/` `typecheck` + `vitest` + `vite build`）、`next/plugins/antigravity`（含 `conformance.Run`、裁决/恢复单测与 `ui/native` 检查），以及核心 `next/server/internal/app/antigravity_real_hub_e2e_test.go` 的 `TestAntigravityRealHubTwoNodeEndToEnd`（双核心节点 + 打包签名真实 `antigravity` 薄插件 + 编译真实 `antigravity-hub` 子进程 + PG16 + miniredis 端到端闭环）。
