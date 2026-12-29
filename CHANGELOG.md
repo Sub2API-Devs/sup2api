@@ -8,6 +8,17 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### antigravity 0.1.0 与独立服务 antigravity-hub（:18920）（未发布；无核心与插件数据库迁移，antigravity-hub 自有模式迁移 0001；内置默认启用，零 exec / net.direct）
+
+- **独立单二进制服务 `antigravity-hub`（`next/hubs/antigravity`，默认监听 `:18920`，CONTRACTS §181）**：
+  - 基于 `next/subhub` 共用底座构建，自带嵌入式双语亮暗主题管理台（`web/`）与 PostgreSQL 16 独立模式 `antigravity_hub`（行主键绑定 AES-256-GCM 加密存储 Google OAuth 令牌与账号代理，Valkey 默认 DB `1` 维护会话与单实例租约 `antigravity_hub:singleton_lease`），用 `next/hubs/antigravity/Dockerfile`（构建上下文 `next/`）产出单二进制镜像或导出二进制。
+  - **双通道上游执行（`upstream_engine`: `auto` / `acp` / `utls`）**：支持按账号 `0700` 隔离 `HOME` 目录托管官方 `agy` CLI 的 ACP JSON-RPC 2.0 子进程池（自动拦截本地工具权限请求回复 `cancelled`、`<tool_calls>` 文本工具桥接、会话 protobuf `thoughtSignature` 提取、`socks5h://` 远程 DNS 与按出口地区推导 `TZ`、空闲与轮次回收及 LRU 驱逐），以及内置 Go `uTLS` Cloud Code `v1internal` 连接池（`golang` / `chrome` / `randomized` 指纹、跨模型失效 `thoughtSignature` 400 单次剥离自愈重试、`<identity>` 内部提示词清洗、本地 `:countTokens` 估算）。
+  - **防封分类、出口体检与家庭组防连坐**：将 16+ 类上游错误码映射为标准 HTTP 错误——代理不可达、出口受限与代理 HTML 403 统一转为 `502 proxy_error`（防止把代理拦截误判为封号），提示词安全拦截转为 `400 content_policy_violation`（不罚账号、不写 `last_error`），`VALIDATION_REQUIRED` 转为 `403 verification_required`（带 `verify_url`），11 类封禁/受限码转为 `403 account_banned`（带 `appeal_url`），单模型限额 `429 model_quota_exhausted` 原样回显 `X-Antigravity-Hub-Upstream-Model`；提供代理出口 IPv4 `/24` 同子网聚集、污染 IP 与机房/动态轮换 ASN 体检，以及按 `7d` 配额同秒重置时间戳识别 Google One 家庭组并在关联号封禁时前置拦截非探针流量防连坐。
+- **内置薄适配插件 `antigravity` `0.1.0`（`next/plugins/antigravity`，`hostCompat: ">=0.3.31 <0.4.0"`，`hostUICompat: "^4.5"`）**：
+  - 列入 `next/deploy/docker/build-go.sh` 的 `BUILTIN_PLUGINS` 默认启用（在管理员添加账号前不产生任何动作），不申请 `exec`、`net.direct` 或数据库表；在核心内置 `gemini` 平台注册 `antigravity_oauth` 账号类型（仅限账号所有者自用），原生支持 `/v1beta` 与 `/v1` 的 `:generateContent`、`:streamGenerateContent`、`:countTokens` 共 6 个端点，勾选开放 `openai.chat`、`openai.responses`、`anthropic.messages` 后由核心既有 IR 转换器自动转换互通。
+  - 支持 Google OAuth 浏览器授权、Refresh Token / JSON 导入（经代理票据下发外层表单代理）与 `agh_ak_...` 单号密钥直接绑定，本地仅保存 `{"account_api_key", "remote_account_id"}`，账号改名、改代理与删除自动同步到 `antigravity-hub`；单模型 429 仅在 `ModelGate` 按映射后模型名局部冷却，同账号其他模型照常可用。
+  - **二次验证与探活恢复闭环**：账号遇到 `403 verification_required` 时自动换号并置为 `auto_disabled`（保留 30 天），控制台账号列表徽章、详情标签页与“二次验证与恢复”弹窗展示 `verify_url`（封禁账号展示 `appeal_url`）；完成验证后点击探活（`POST /api/v1/p/antigravity/issue/probe`）经 `antigravity-hub` 实测通过即自动解除 `auto_disabled`、清理异常记录并恢复调度（手动 `disabled` 的账号不会被探活越权开启）。
+
 ### grok-hub（新的独立服务）与 grok_build 0.4.0 薄插件（未发布；无核心与插件数据库迁移，`grok-hub` 用自己的 PostgreSQL 模式 `grok_hub`；插件协议 4、Host API 11 不变，`grok_build` `hostCompat` 改为 `>=0.3.31 <0.4.0`）
 
 - **⚠️ 升级顺序**（CONTRACTS §180，`PLUGIN-GROK-BUILD.md` 第 4 节）：
