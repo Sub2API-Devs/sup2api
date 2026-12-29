@@ -36,7 +36,7 @@ func TestOAuthOfANewAccount(t *testing.T) {
 	if got.Get("session_id").Str != "s-1" {
 		t.Fatalf("start = %s", got.Raw)
 	}
-	wantJSON(t, h.hub.last(oauthStartCall).GetBody(), `{"team":true,"agent_id":"11111111-1111-4111-8111-111111111111","user_agent":"","upsert_by_identity":true,"proxy_url":"http://10.0.0.2:8080"}`)
+	wantJSON(t, h.hub.last(oauthStartCall).GetBody(), `{"team":true,"agent_id":"11111111-1111-4111-8111-111111111111","user_agent":"","proxy_url":"http://10.0.0.2:8080"}`)
 	exchange := map[string]any{"session_id": "s-1", "callback_url": callbackURL}
 	// Another administrator, or another account, cannot finish it.
 	wantStatus(t, h.postAs(2, "/auth/oauth/exchange", "", exchange), 403, "forbidden")
@@ -79,6 +79,25 @@ func TestAuthorizeALegacyAccountKeepsItsParameters(t *testing.T) {
 	h.hub.on(ssoCall, ok(imported))
 	data(t, h.post("/auth/sso/convert", "", map[string]any{"account_id": 7, "sso_token": "sso=abc", "client_version": "1.0.46"}))
 	wantJSON(t, h.hub.last(ssoCall).GetBody(), `{"sso_token":"sso=abc","name":"acct","agent_id":"11111111-1111-4111-8111-111111111111","base_url":"https://api.x.ai/v1","client_version":"1.0.46","upsert_by_identity":true}`)
+}
+
+// A second account of one xAI login must not end up sharing the hub's account of the first.
+func TestANewAccountIsNeverMergedIntoAnother(t *testing.T) {
+	h := start(t, nil)
+	h.hub.on(oauthStartCall, ok(oauthStarted))
+	h.hub.on(exchangeCall, ok(imported))
+	h.hub.on(deviceStartCal, ok(deviceStarted))
+	h.hub.on(ssoCall, ok(imported))
+	data(t, h.post("/auth/oauth/start", "", map[string]any{"account_id": 0, "agent_id": testAgentID}))
+	data(t, h.post("/auth/oauth/exchange", "", map[string]any{"account_id": 0, "agent_id": testAgentID, "session_id": "s-1", "callback_url": callbackURL}))
+	data(t, h.post("/auth/device/start", "", map[string]any{"account_id": 0, "agent_id": testAgentID}))
+	data(t, h.post("/auth/sso/convert", "", map[string]any{"account_id": 0, "agent_id": testAgentID, "sso_token": "x"}))
+	for _, call := range []string{oauthStartCall, exchangeCall, deviceStartCal, ssoCall} {
+		sent := gjson.ParseBytes(h.hub.last(call).GetBody())
+		if sent.Get("upsert_by_identity").Exists() || sent.Get("agent_id").Str != testAgentID {
+			t.Errorf("%s = %s", call, sent.Raw)
+		}
+	}
 }
 
 // Nobody saves the form after the first authorization: the second one must find the account that one made.

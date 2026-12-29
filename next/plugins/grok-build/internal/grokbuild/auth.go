@@ -163,9 +163,11 @@ func (c *authCall) keepParameters(acc *pluginv1.Account, creds, settings account
 
 // reuseUnsaved lets the hub update the account an earlier authorization made
 // when nobody saved the form after it. Without that its agent_id would be
-// taken. The hub still refuses the agent_id of another xAI user.
+// taken. The hub still refuses the agent_id of another xAI user. An account
+// that is new here never gets it: the hub would find an account of the same
+// login that belongs to another one here, and both would share it.
 func (c *authCall) reuseUnsaved() {
-	if agent, _ := c.payload[agentIDField].(string); c.saved || agent != "" {
+	if c.saved {
 		c.payload["upsert_by_identity"] = true
 	}
 }
