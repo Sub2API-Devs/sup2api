@@ -50,7 +50,7 @@ func (c *call) forward(ctx context.Context, rt *typeRoute, acct *pluginv1.Accoun
 	u := newUsageAcc(rt.usage).WithLog("request_id", c.rid, "plugin", rt.binding.Plugin.Key,
 		"platform", rt.platform, "protocol", rt.upstream)
 	u.WithPrimaryModel(c.upstreamPrimaryModel)
-	u.WithAttemptAccounting(hasRequestedAttemptUsage(rt, upBody))
+	u.WithAttemptAccounting(hasRequestedAttemptUsage(rt, c.jsonOnly(upBody)))
 	c.upstreamResponded = true
 	c.rec.StatusCode = ans.Status
 	c.rec.Success = true

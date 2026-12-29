@@ -141,3 +141,38 @@ func TestQueryParams(t *testing.T) {
 		t.Fatalf("valid queryParams rejected: %v", got)
 	}
 }
+
+// request.multipart is for a proxy endpoint with a body whose model the plugin
+// names: the host reads nothing out of a form.
+func TestMultipartRequest(t *testing.T) {
+	const field = "endpoints[0].request.multipart"
+	plugin := manifest.EndpointRequest{ModelSource: manifest.ModelSourcePlugin, Multipart: true}
+	for _, tc := range []struct {
+		name string
+		mut  func(e *manifest.Endpoint)
+		code string
+	}{
+		{"valid", func(*manifest.Endpoint) {}, ""},
+		{"GET", func(e *manifest.Endpoint) { e.Method = "get" }, "unsupported"},
+		{"websocket", func(e *manifest.Endpoint) { e.Kind = manifest.EndpointKindWebSocket }, "unsupported"},
+		{"modelParam", func(e *manifest.Endpoint) {
+			e.Path, e.Request.ModelSource, e.Request.ModelParam = "/video/v1/:model", "", "model"
+		}, "invalid"},
+		{"modelPath", func(e *manifest.Endpoint) { e.Request.ModelPath = "model" }, "mutually_exclusive"},
+		{"streamPath", func(e *manifest.Endpoint) { e.Request.StreamPath = "stream" }, "mutually_exclusive"},
+		{"promptTextPaths", func(e *manifest.Endpoint) { e.Request.PromptTextPaths = []string{"prompt"} }, "mutually_exclusive"},
+		{"modelReferences", func(e *manifest.Endpoint) {
+			e.Request.ModelReferences = []manifest.RequestModelReference{{}}
+		}, "mutually_exclusive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := platformCodes(withEndpoint(func(e *manifest.Endpoint) {
+				e.Request = plugin
+				tc.mut(e)
+			}))
+			if got[field] != tc.code || tc.code == "" && len(got) > 0 {
+				t.Fatalf("want %s=%q, got %v", field, tc.code, got)
+			}
+		})
+	}
+}

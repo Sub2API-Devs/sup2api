@@ -417,7 +417,7 @@ func (c *call) stickyValue(ctx context.Context, r *stickyRule) string {
 		var v string
 		switch src.Type {
 		case "body":
-			res := gjson.GetBytes(c.body, src.Path)
+			res := gjson.GetBytes(c.jsonBody(), src.Path)
 			switch {
 			case res.Type == gjson.String:
 				v = res.String()

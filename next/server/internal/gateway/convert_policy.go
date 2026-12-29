@@ -148,6 +148,11 @@ func (c *call) convertRoute(ctx context.Context, rt *typeRoute, model string, si
 	opt.ConversionOptions = rt.binding.Type.ConversionOptions[c.ep.Protocol]
 	opt.SignatureBinding, opt.NoSignatureReplay = sig.binding, sig.noReplay
 	opt.SessionKey = c.sessionValue(ctx)
+	if c.multipartBody {
+		p.err = &convert.RequestError{Cause: errors.New("a multipart request cannot be converted")}
+		c.refuseConversion(ctx, rt, p.err)
+		return p
+	}
 	bound, body, err := rt.unbound.Prepare(c.bodyFor(ctx, rt), opt)
 	if err == nil && (bound == nil || bound.From() != rt.unbound.From() || bound.To() != rt.unbound.To()) {
 		err = fmt.Errorf("converter %s -> %s returned a different pair", rt.unbound.From(), rt.unbound.To())

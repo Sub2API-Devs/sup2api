@@ -891,6 +891,9 @@ func (c *call) responseWritten() bool {
 // It returns the body and the model it goes upstream with, or the
 // attempt's end.
 func (c *call) upstreamBody(ctx context.Context, acc *core.Account, ref *core.AccountRef, rt *typeRoute, body []byte, n int) ([]byte, string, *attemptResult) {
+	if c.multipartBody {
+		return c.upstreamForm(ctx, acc, ref, rt, body, n)
+	}
 	var err error
 	upModel := ref.MapModel(c.model)
 	if upModel != c.model {
@@ -920,6 +923,24 @@ func (c *call) upstreamBody(ctx context.Context, acc *core.Account, ref *core.Ac
 		return nil, "", &attemptResult{kind: attemptFailover, err: fromCore(core.ErrInternal.WithCause(err), errTypeInternal)}
 	}
 	return rewritten, upModel, nil
+}
+
+// upstreamForm is upstreamBody for a multipart form: the body goes on as it
+// is, and what would be written into it reaches the plugin in the call (the
+// mapped model in meta.model). The account's overrides still decide the
+// headers; their operations on the body find an empty one and change nothing.
+func (c *call) upstreamForm(ctx context.Context, acc *core.Account, ref *core.AccountRef, rt *typeRoute, form []byte, n int) ([]byte, string, *attemptResult) {
+	upModel := ref.MapModel(c.model)
+	if upModel != c.model {
+		c.rec.UpstreamModel = upModel
+	}
+	c.upstreamPrimaryModel, c.upstreamRefs = upModel, nil
+	if _, _, failure := c.rewriteBody(ctx, acc, rt, []byte("{}"), upModel, n); failure != nil {
+		return nil, "", failure
+	}
+	// An operation that set a model set it in the discarded body.
+	c.paramOverride.model = ""
+	return form, upModel, nil
 }
 
 // forceStream sets stream: true on body for an upstream that only streams
@@ -1006,6 +1027,11 @@ func (c *call) upstreamRequest(ctx context.Context, req *pluginv1.UpstreamReques
 		return nil, err
 	}
 	layerHeaders(r.Header, req, func(h http.Header) {
+		if c.multipartBody && bytes.Equal(req.GetBody(), c.body) {
+			// A form the plugin left alone is only readable by the boundary
+			// it came with, whatever type the plugin gives bodies by default.
+			h.Set("Content-Type", c.c.GetHeader("Content-Type"))
+		}
 		c.passthroughHeaders(ctx, h, acc, rt)
 		c.paramOverride.headers.Apply(h)
 	}, nil)
