@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use crate::auth::AuthSession;
 use crate::billing::fetch_billing;
 use crate::http_client::HttpRequestSpec;
+use crate::response_body::{read_decoded, BodyDecoder};
 use crate::wire::{
     build_endpoint_url, build_grok_headers, build_responses_test_body, derive_account_uuid_v4,
     derive_conv_id, extract_text_from_responses_sse, is_cli_proxy_url, normalize_responses_body,
@@ -89,8 +90,7 @@ pub async fn run_account_test(
     )
     .await?;
     let status = resp.status();
-    let raw_bytes = resp
-        .bytes()
+    let raw_bytes = read_decoded(resp)
         .await
         .map_err(|e| format!("read test response: {e}"))?;
     let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -153,15 +153,20 @@ pub async fn run_direct_responses(
     .await?;
     let status = resp.status();
     if !status.is_success() {
-        let err_body = resp.text().await.unwrap_or_default();
-        return Err(format!("HTTP {}: {err_body}", status.as_u16()));
+        let err_body = read_decoded(resp).await.unwrap_or_default();
+        return Err(format!(
+            "HTTP {}: {}",
+            status.as_u16(),
+            String::from_utf8_lossy(&err_body)
+        ));
     }
 
+    let mut decoder = BodyDecoder::for_headers(resp.headers())?;
     let mut stream = resp.bytes_stream();
     let mut stdout = std::io::stdout();
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("read stream: {e}"))?;
+        let chunk = decoder.push(&chunk.map_err(|e| format!("read stream: {e}"))?)?;
         if raw_sse {
             stdout.write_all(&chunk).map_err(|e| e.to_string())?;
             stdout.flush().map_err(|e| e.to_string())?;
@@ -331,6 +336,10 @@ async fn handle_gateway_request(
     };
 
     let status = StatusCode::from_u16(up_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    // The local client never asked for the encoding this CLI negotiated. An encoding we did
+    // not offer is passed on as it came.
+    let mut decoder = BodyDecoder::for_headers(up_resp.headers()).unwrap_or(BodyDecoder::Identity);
+    let decoded = !decoder.is_identity();
     let mut builder = Response::builder().status(status);
     for (k, v) in up_resp.headers() {
         let name = k.as_str();
@@ -346,7 +355,8 @@ async fn handle_gateway_request(
                 | "trailers"
                 | "upgrade"
                 | "set-cookie"
-        ) {
+        ) || (decoded && name == "content-encoding")
+        {
             continue;
         }
         if let (Ok(hn), Ok(hv)) = (
@@ -356,9 +366,14 @@ async fn handle_gateway_request(
             builder = builder.header(hn, hv);
         }
     }
-    let stream = up_resp
-        .bytes_stream()
-        .map(|item| item.map(Frame::data).map_err(std::io::Error::other));
+    let stream = up_resp.bytes_stream().map(move |item| {
+        let chunk = item.map_err(std::io::Error::other)?;
+        if !decoded {
+            return Ok(Frame::data(chunk));
+        }
+        let plain = decoder.push(&chunk).map_err(std::io::Error::other)?;
+        Ok(Frame::data(Bytes::from(plain)))
+    });
     builder
         .body(BodyExt::boxed(StreamBody::new(stream)))
         .unwrap()

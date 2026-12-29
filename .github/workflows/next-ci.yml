@@ -70,8 +70,9 @@ jobs:
   #   plugins (includes subhub and every next/hubs/* Hub, PostgreSQL 16),
   #   web (includes the subhub web-kit and every Hub console),
   #   plugin-ui (includes the shared subhub plugin-ui),
-  #   rust-check (includes subhub-bridge-core, grok-cli release + TLS check),
-  #   rust-release (codex-cli release + static TLS check, embedded codex-hub),
+  #   rust-check (fmt/clippy/test of subhub-bridge-core, codex-cli, grok-cli),
+  #   rust-release (codex-cli and grok-cli release + static TLS check, embedded
+  #   in codex-hub and grok-hub),
   #   server, server-race (includes gateway)
   #   next-ci-result (2x4): needs all of them; the one check to require.
   #
@@ -322,10 +323,10 @@ jobs:
 
   # ------------------------------------------------------------ Rust bridges
   # rust-check runs fmt/clippy/test for the bridge core both bridges share
-  # (subhub/rust-bridge) and for both bridges, plus grok-cli's release build and
-  # static-TLS check; rust-release builds sub2api-codex-cli in release
-  # mode, verifies static TLS linkage, then embeds it in codex-hub and runs the
-  # tests that drive the real helper, in parallel.
+  # (subhub/rust-bridge), codex-cli and grok-cli; rust-release, in parallel,
+  # builds sub2api-codex-cli and sub2api-grok-cli in release mode, verifies
+  # their static TLS linkage, then embeds them in codex-hub and grok-hub
+  # (-tags embedcli) and runs the tests that drive the real helpers.
   rust-check:
     name: Rust bridges (fmt, clippy, test)
     runs-on: namespace-profile-linux-amd64
@@ -357,14 +358,12 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
-      - name: grok-cli (fmt, clippy, test, release build and static TLS)
+      - name: grok-cli (fmt, clippy, test)
         working-directory: next/grok-cli
         run: |
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
-          cargo build --release --locked
-          sh ../../.github/next-ci/next-check-static-tls.sh target/release/sub2api-grok-cli
 
   rust-release:
     name: Rust bridges (release build)
@@ -379,6 +378,7 @@ jobs:
         with:
           workspaces: |
             next/codex-cli -> target
+            next/grok-cli -> target
           shared-key: next-rust-release
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
       - name: codex-cli release build
@@ -386,6 +386,11 @@ jobs:
         run: |
           cargo build --release --locked
           sh ../../.github/next-ci/next-check-static-tls.sh target/release/sub2api-codex-cli
+      - name: grok-cli release build
+        working-directory: next/grok-cli
+        run: |
+          cargo build --release --locked
+          sh ../../.github/next-ci/next-check-static-tls.sh target/release/sub2api-grok-cli
       - id: setup-go
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
@@ -411,6 +416,26 @@ jobs:
           trap 'rm -f "$helper"' EXIT
           install -Dm0755 ../../codex-cli/target/release/sub2api-codex-cli "$helper"
           CGO_ENABLED=0 go build -tags embedcli -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/codex-hub" ./cmd/codex-hub
+          out=$(go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded' 2>&1) || {
+            printf '%s\n' "$out"
+            exit 1
+          }
+          printf '%s\n' "$out"
+          # go test also succeeds when nothing matches -run or everything skips.
+          if grep -qE -- '--- SKIP|no tests to run|no test files' <<<"$out"; then
+            echo "::error::embedded helper tests were skipped or missing in internal/clibin or internal/bridge"
+            exit 1
+          fi
+      - name: grok-hub with the embedded release helper (build, real helper tests)
+        working-directory: next/hubs/grok
+        env:
+          GOWORK: "off"
+        run: |
+          set -eu
+          helper=internal/clibin/bin/linux-amd64/sub2api-grok-cli
+          trap 'rm -f "$helper"' EXIT
+          install -Dm0755 ../../grok-cli/target/release/sub2api-grok-cli "$helper"
+          CGO_ENABLED=0 go build -tags embedcli -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/grok-hub" ./cmd/grok-hub
           out=$(go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded' 2>&1) || {
             printf '%s\n' "$out"
             exit 1

@@ -20,9 +20,16 @@ docker build -f deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2api-g
 
 网关镜像不包含业务核心。现有 `next/Dockerfile` 的 `build` 阶段继续用于构建带控制台的核心和插件；取出 `/out/bin/` 和需要随首装提供的 `/out/builtin/`，组成独立的暂存目录。不要把市场缓存、私钥或构建目录放入暂存目录。
 
-暂存目录的 `bin/` 仍只放核心二进制 `sub2api`；内置插件 `grok_build` 在 `.s2plugin` 包的 `runtimes/linux-{amd64,arm64}/` 下携带随包 Rust 传输辅助 CLI `sub2api-grok-cli`（CONTRACTS §143、§144；声明了 `exec` `scope.binaries` 的插件包若缺少目标架构二进制或文件为空，`sub2api-plugin pack --require-exec-helpers` 与 `sub2api-release pack` 均直接拒绝打包）。它用 `next/Dockerfile` 的 `grok-cli-bins` 阶段在 `rust:1-trixie` 里构建：多架构发布用 `docker buildx build --platform linux/amd64,linux/arm64 --target grok-cli-bins --output type=local,dest=<目录> -f next/Dockerfile next`，并以 `GROK_CLI_BINS_DIR` 交给 `deploy/docker/build-go.sh`；单架构构建也可导出单个二进制并以 `GROK_CLI_BIN` 传入。`GO_IMAGE` 里没有 cargo，不给这两个变量且本机无 cargo 时 `build-go.sh` 直接失败。构建要能访问 crates.io。`sub2api-grok-cli` 用纯 `rustls`，TLS 静态链接，只动态链接 glibc（`libc`、`libm`、`libgcc_s`），网关镜像（debian trixie-slim）不需要另装 `libssl`，所以不用为它换网关镜像；在别的发行版上构建时注意 glibc 版本不能高于运行镜像。
+暂存目录的 `bin/` 只放核心二进制 `sub2api`。核心构建不编译 Rust，不需要 cargo、QEMU 或 buildx：`next/Dockerfile` 没有 `grok-cli-bins` 阶段，`deploy/docker/build-go.sh` 也不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。内置插件包里都没有辅助 CLI；以后若有插件在清单里声明 `exec` `scope.binaries`，缺少目标架构二进制或文件为空时，`sub2api-plugin pack --require-exec-helpers` 与 `sub2api-release pack` 仍会拒绝打包（CONTRACTS §143）。
 
-`codex` 插件不打包 CLI，请求都交给独立服务 `codex-hub`。`codex-hub` 由 `next/hubs/codex/Dockerfile` 构建，产物是内嵌 `sub2api-codex-cli` 的单个二进制，只支持 linux/amd64：镜像用 `docker build -f next/hubs/codex/Dockerfile next/ -t codex-hub:latest`；只要二进制时加 `--target codex-hub-bin --output type=local,dest=<目录>`。`sub2api-codex-cli` 的 OpenSSL 从源码编译，没有缓存时构建较久（`PLUGIN-CODEX.md` 第 75 节）。
+`codex` 与 `grok_build`（0.4.0 起）插件不打包 CLI，请求分别交给独立服务 `codex-hub` 与 `grok-hub`。两个服务都不在核心发布包里，要单独构建和部署，产物都是内嵌传输 CLI 的单个二进制，只支持 linux/amd64。构建上下文都是 `next/`，构建要能访问 crates.io：
+
+| 服务 | 内嵌的 CLI | 镜像 | 只导出二进制时加 |
+|---|---|---|---|
+| `codex-hub` | `sub2api-codex-cli` | `docker build -f next/hubs/codex/Dockerfile next/ -t codex-hub:latest` | `--target codex-hub-bin --output type=local,dest=<目录>` |
+| `grok-hub` | `sub2api-grok-cli` | `docker build -f next/hubs/grok/Dockerfile next/ -t grok-hub:latest` | `--target grok-hub-bin --output type=local,dest=<目录>` |
+
+`sub2api-codex-cli` 的 OpenSSL 从源码编译，没有缓存时构建较久（`PLUGIN-CODEX.md` 第 75 节）。`sub2api-grok-cli` 用纯 `rustls`，只动态链接 glibc，两者的构建镜像都是 Debian bookworm，导出的二进制要求宿主机 glibc 不低于 2.36。`grok-hub` 的环境变量、部署与升级顺序见 `PLUGIN-GROK-BUILD.md` 第 2、4 节：**先部署并配置好 `grok-hub`，再升级带 `grok_build` 0.4.0 的核心**。
 
 在可信 Linux 构建机安装 `sub2api-release`（`go build ./gateway/cmd/sub2api-release`），然后打包：
 

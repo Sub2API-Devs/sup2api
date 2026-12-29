@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { cleanup } from '@sub2api/ui/testing'
-import type { PluginHost } from '@sub2api/host'
+import { ApiError, type PluginHost } from '@sub2api/host'
 import GrokBuildBillingTab from './GrokBuildBillingTab.vue'
 import { setHost } from './host'
 
@@ -43,7 +43,7 @@ describe('GrokBuildBillingTab', () => {
       usage_percent: 42.5,
       monthly_limit_cents: 15000,
       used_cents: 3250,
-      prepaid_balance: 18.5,
+      prepaid_balance_cents: 1850,
       weekly_status_code: 200,
       monthly_status_code: 200,
     })
@@ -88,5 +88,27 @@ describe('GrokBuildBillingTab', () => {
     expect(alert.attributes('role')).toBe('alert')
     expect(alert.text()).toContain('"weekly":401')
     expect(alert.text()).toContain('"monthly":500')
+  })
+
+  it.each([
+    ['account_not_migrated', 'billing.notMigrated'],
+    ['hub_not_configured', 'billing.notConnected'],
+  ])('says what to do first on %s', async (code, hint) => {
+    const { host } = makeHost(vi.fn().mockRejectedValue(new ApiError(400, { code, message: 'x' })))
+    setHost(host)
+    const wrapper = mount(GrokBuildBillingTab, { props: { account: { id: 88 } } })
+    await wrapper.get('[data-testid="grok-build-billing-probe"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="grok-build-billing-setup"]').text()).toBe(hint)
+    expect(wrapper.find('[data-testid="grok-build-billing-error"]').exists()).toBe(false)
+  })
+
+  it('shows another failure in the language of the console', async () => {
+    const { host } = makeHost(vi.fn().mockRejectedValue(new ApiError(502, { code: 'hub_unreachable', message: 'cannot reach / 无法连接' })))
+    setHost(host)
+    const wrapper = mount(GrokBuildBillingTab, { props: { account: { id: 88 } } })
+    await wrapper.get('[data-testid="grok-build-billing-probe"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="grok-build-billing-error"]').text()).toBe('cannot reach')
   })
 })

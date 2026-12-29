@@ -3,6 +3,7 @@ use serde_json::Value;
 
 use crate::auth::AuthSession;
 use crate::http_client::HttpRequestSpec;
+use crate::response_body::read_decoded;
 use crate::wire::{build_endpoint_url, build_grok_headers, RequestIdentity};
 
 pub const BILLING_WEEKLY_PATH: &str = "/billing?format=credits";
@@ -188,8 +189,7 @@ async fn fetch_one_billing(
 
     let resp = session.pool().execute(&spec, bytes::Bytes::new()).await?;
     let status = resp.status().as_u16();
-    let body = resp
-        .bytes()
+    let body = read_decoded(resp)
         .await
         .map_err(|e| format!("read billing response: {e}"))?;
     let parsed = serde_json::from_slice::<Value>(&body).ok();

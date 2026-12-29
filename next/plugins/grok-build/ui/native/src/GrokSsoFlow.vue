@@ -4,71 +4,59 @@ import { SAlert, SButton, SField, SSecretInput } from '@sub2api/ui'
 import type { ProxyTicketSource } from '@sub2api/host'
 import {
   convertSSO,
-  formatError,
+  errorMessage,
   useGrokBuildHost,
-  type GrokCredentials,
-  type IdentityOverrides,
+  type AuthorizedAccount,
+  type AuthPayload,
 } from './host'
 
 const props = defineProps<{
   proxyTicket?: ProxyTicketSource
-  overrides: IdentityOverrides
+  auth: AuthPayload
 }>()
 
 const emit = defineEmits<{
-  (e: 'authorized', creds: GrokCredentials): void
-  (e: 'busy', busy: boolean): void
+  (e: 'authorized', account: AuthorizedAccount): void
 }>()
 
 const host = useGrokBuildHost()
 const t = host.t
 
-// Web SSO cookie is strictly ephemeral and never persisted to v-model.
+// Used once by Grok Hub; never part of the v-model.
 const ssoInput = ref('')
 const busy = ref(false)
-const errorMsg = ref('')
+// Raw failure: localized where it is shown, so it follows a language switch.
+const failure = ref<unknown>(null)
 
 let generation = 0
 onBeforeUnmount(() => {
   generation++
 })
 
-function setBusy(next: boolean) {
-  busy.value = next
-  emit('busy', next)
-}
-
 async function onConvert() {
   if (!ssoInput.value.trim()) return
   const gen = ++generation
-  setBusy(true)
-  errorMsg.value = ''
+  busy.value = true
+  failure.value = null
   try {
-    const res = await convertSSO(ssoInput.value, props.proxyTicket, props.overrides)
+    const res = await convertSSO(props.auth, ssoInput.value, props.proxyTicket)
     if (gen !== generation) return
     ssoInput.value = ''
-    setBusy(false)
-    emit('authorized', res.credentials)
+    busy.value = false
+    emit('authorized', res)
   } catch (err: unknown) {
     if (gen !== generation) return
-    errorMsg.value = formatError(err, t('auth.actionFailed'))
-    setBusy(false)
+    failure.value = err
+    busy.value = false
   }
 }
-
-function reset() {
-  generation++
-  ssoInput.value = ''
-  errorMsg.value = ''
-  setBusy(false)
-}
-
-defineExpose({ reset })
 </script>
 
 <template>
   <div class="grok-build-stack" data-testid="grok-build-sso-flow">
-    <SAlert v-if="errorMsg" tone="danger" dense>{{ errorMsg }}</SAlert>
+    <SAlert v-if="failure" tone="danger" dense data-testid="grok-build-sso-error">
+      <span class="grok-build-break">{{ errorMessage(failure, t('actionFailed')) }}</span>
+    </SAlert>
 
     <SField :label="t('auth.ssoLabel')" :hint="t('auth.ssoHint')">
       <SSecretInput

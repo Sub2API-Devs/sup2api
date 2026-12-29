@@ -1,7 +1,7 @@
-// Command grok-build is the sub2api-next grok-build plugin: official xAI Grok
-// Build (OAuth PKCE, Device Code, Web SSO conversion) and xAI API Key account
-// types serving OpenAI-compatible text/image endpoints plus Grok Imagine video
-// and Voice audio endpoints.
+// Command grok-build is the sub2api-next grok-build plugin: Grok Build account
+// types (OAuth PKCE, Device Code, Web SSO) serving OpenAI-compatible text and
+// image endpoints plus Grok Imagine video and voice endpoints, all through a
+// grok-hub.
 package main
 
 import (
