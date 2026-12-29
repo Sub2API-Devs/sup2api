@@ -117,6 +117,10 @@ func (c Config) parseSettings(s Settings, patch []byte) (Settings, error) {
 	if err != nil {
 		return invalid(err.Error())
 	}
+	if base == c.Endpoints.CLIBase {
+		// Callers send back what SettingsView showed them. Saving the default would pin it.
+		base = ""
+	}
 	s.DefaultBaseURL = base
 	return s, nil
 }
