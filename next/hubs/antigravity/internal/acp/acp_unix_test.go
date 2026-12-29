@@ -120,6 +120,22 @@ time.sleep(60)
 	waitPIDGone(t, ugpid)
 }
 
+// When agy itself exits, whatever it left running in its process group goes too.
+func TestGrandchildDiesWithExitedAgy(t *testing.T) {
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "agy")
+	script := "#!/bin/sh\nsleep 60 >/dev/null 2>&1 </dev/null &\necho $! > \"$HOME/grandchild.pid\"\nexit 3\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pool := acp.NewPool(acp.PoolConfig{StateDir: tmp, ReapInterval: time.Hour})
+	defer func() { _ = pool.Close(context.Background()) }()
+	if _, err := pool.ExecuteTurn(context.Background(), acp.TurnInput{AccountID: 5, AgyBin: bin}, nil); err == nil {
+		t.Fatal("expected the exited agy to fail the turn")
+	}
+	waitPIDGone(t, readPIDFile(t, filepath.Join(acp.AccountDir(tmp, 5), "grandchild.pid")))
+}
+
 func readPIDFile(t *testing.T, path string) int {
 	t.Helper()
 	raw, err := os.ReadFile(path)

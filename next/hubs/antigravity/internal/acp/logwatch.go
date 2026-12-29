@@ -94,7 +94,17 @@ func (s logScope) eachLine(visit func(line string)) {
 	}
 }
 
+// lineHints are fragments of which every line that classifyLine recognizes contains at least one. They spare the
+// ordinary lines, nearly all of the log, the regular expressions.
+var lineHints = []string{
+	"attempt", "403", "permission", "invalid_grant", "revoked", "saved token", "gateway", "session ended", "exit node",
+	"522", "proxy", "socks", "network error", "prohibited use", "restrictions", "filters", "submitted", "sensitive words",
+}
+
 func (s logScope) classifyLine(line string) logFinding {
+	if !containsAny(strings.ToLower(line), lineHints...) {
+		return logFinding{}
+	}
 	message := reLogHeader.ReplaceAllString(line, "")
 	switch {
 	case reInvalidGrant.MatchString(line):
