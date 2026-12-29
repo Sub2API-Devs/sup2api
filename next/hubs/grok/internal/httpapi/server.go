@@ -106,25 +106,7 @@ func unknownGrokPath(c *gin.Context) {
 }
 
 // Handler returns the handler to serve.
-func (s *Server) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cut := new(bool)
-		s.router.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), cutKey{}, cut)))
-		if *cut {
-			panic(http.ErrAbortHandler)
-		}
-	})
-}
-
-type cutKey struct{}
-
-// cutConnection makes the connection break off once the handler returns. After the status was sent, only that can tell
-// the caller that data is missing. A panic of the handler itself would end in gin's recovery.
-func cutConnection(ctx context.Context) {
-	if cut, ok := ctx.Value(cutKey{}).(*bool); ok {
-		*cut = true
-	}
-}
+func (s *Server) Handler() http.Handler { return hubhttp.AbortableHandler(s.router) }
 
 // Shutdown waits for the bookkeeping still running.
 func (s *Server) Shutdown(ctx context.Context) error { return s.async.Shutdown(ctx) }

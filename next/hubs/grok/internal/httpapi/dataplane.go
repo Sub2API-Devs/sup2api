@@ -199,7 +199,7 @@ func relay(c *gin.Context, answer *engine.Answer) {
 			return
 		}
 		if err != nil {
-			cutConnection(c.Request.Context())
+			hubhttp.AbortChunkedStream(c)
 			return
 		}
 	}

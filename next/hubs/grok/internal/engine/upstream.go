@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
@@ -129,12 +128,8 @@ func describeTransport(err error) (*hubcore.HubError, grok.Effect) {
 		return &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: hubcore.CodeLocalBridgeUnavailable,
 			Message: "The Hub's transport is restarting / Hub 传输进程正在恢复，请稍后重试"}, grok.EffectNone
 	}
-	// The host name of the CLI's backend is not a hint at a proxy.
-	text := strings.ReplaceAll(strings.ToLower(err.Error()), grok.CLIProxyHost, "")
-	for _, sign := range []string{"connect failed:", "proxy", "socks", "restricted_network"} {
-		if strings.Contains(text, sign) {
-			return grok.ProxyError(""), grok.EffectNote
-		}
+	if bridge.IsProxyFailure(err, grok.CLIProxyHost) {
+		return grok.ProxyError(""), grok.EffectNote
 	}
 	return &hubcore.HubError{HTTPStatus: http.StatusBadGateway, Type: hubcore.TypeUpstream, Code: hubcore.CodeUpstreamBadGateway,
 		Message: "The connection to xAI broke / 与 xAI 的连接中断"}, grok.EffectNote

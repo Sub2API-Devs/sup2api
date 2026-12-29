@@ -161,7 +161,7 @@ func makeAuthInternalErrorLogger(log *slog.Logger) func(ctx context.Context, pat
 func (s *Server) Router() *gin.Engine { return s.router }
 
 // Handler returns the http.Handler for net/http or httptest servers.
-func (s *Server) Handler() http.Handler { return s.router }
+func (s *Server) Handler() http.Handler { return hubhttp.AbortableHandler(s.router) }
 
 func (s *Server) maxBodyBytes() int64 {
 	if s == nil || s.maxBodyLimit <= 0 {

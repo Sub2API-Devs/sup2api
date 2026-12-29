@@ -18,6 +18,7 @@ import (
 type dataplaneOutcomeFlags struct {
 	isProbe         bool
 	shield429       bool
+	proxyFailed     bool // 502 proxy_error: counts the call, but says nothing about the account
 	streamFailed    bool
 	wsHandshakeOnly bool
 }
@@ -86,6 +87,9 @@ func isAccountRelevantFailure(
 	classified *pluginv1.ClassifyErrorResponse,
 	flags dataplaneOutcomeFlags,
 ) bool {
+	if flags.proxyFailed {
+		return false
+	}
 	if strings.TrimSpace(rawTransportErr) != "" {
 		return true
 	}

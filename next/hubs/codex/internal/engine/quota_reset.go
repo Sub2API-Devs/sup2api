@@ -160,14 +160,14 @@ func (e *Engine) ListResetCredits(ctx context.Context, acc AccountRuntimeInfo) (
 	if err != nil {
 		return nil, err
 	}
-	status, body, err := e.doWhamJSONWithRetry(ctx, &effAcc, http.MethodGet, account.ResetCreditsPath, account.AuxKindResetList, nil, false)
+	answer, err := e.doWhamJSONWithRetry(ctx, &effAcc, http.MethodGet, account.ResetCreditsPath, account.AuxKindResetList, nil, false)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkWhamStatus(status, body, effAcc.ProxyURL, effAcc.ResolvedCredentials()); err != nil {
+	if err := checkWhamStatus(answer, effAcc.ProxyURL, effAcc.ResolvedCredentials()); err != nil {
 		return nil, err
 	}
-	parsed, err := account.ParseResetCredits(body)
+	parsed, err := account.ParseResetCredits(answer.body)
 	if err != nil {
 		return nil, fmt.Errorf("parse reset credits response: %w", err)
 	}
@@ -184,8 +184,8 @@ func (e *Engine) ListResetCredits(ctx context.Context, acc AccountRuntimeInfo) (
 		}
 	}
 	var rawJSON json.RawMessage
-	if gjson.ValidBytes(body) {
-		rawJSON = json.RawMessage(bytes.Clone(body))
+	if gjson.ValidBytes(answer.body) {
+		rawJSON = json.RawMessage(bytes.Clone(answer.body))
 	}
 	return &ResetCreditsListResult{
 		AvailableCount: parsed.AvailableCount,
@@ -270,14 +270,14 @@ func (e *Engine) consumeResetCreditInternal(
 	}
 	reqBytes, _ := json.Marshal(reqPayload)
 
-	status, body, err := e.doWhamJSONWithRetry(ctx, &effAcc, http.MethodPost, account.ResetConsumePath, account.AuxKindResetConsume, reqBytes, true)
+	answer, err := e.doWhamJSONWithRetry(ctx, &effAcc, http.MethodPost, account.ResetConsumePath, account.AuxKindResetConsume, reqBytes, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkWhamStatus(status, body, effAcc.ProxyURL, effAcc.ResolvedCredentials()); err != nil {
+	if err := checkWhamStatus(answer, effAcc.ProxyURL, effAcc.ResolvedCredentials()); err != nil {
 		return nil, err
 	}
-	return e.finalizeResetConsume(ctx, effAcc, body, fromAutoReset)
+	return e.finalizeResetConsume(ctx, effAcc, answer.body, fromAutoReset)
 }
 
 func (e *Engine) finalizeResetConsume(ctx context.Context, acc AccountRuntimeInfo, body []byte, fromAutoReset bool) (*ResetCreditConsumeResult, error) {

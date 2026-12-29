@@ -168,7 +168,7 @@ func respondDataplaneError(c *gin.Context, err error) {
 		respondOpenAIError(c, http.StatusGatewayTimeout, "upstream_error", "upstream_timeout", "Upstream request timed out / 上游请求超时")
 		return
 	}
-	respondOpenAIError(c, http.StatusBadGateway, "upstream_error", "bad_gateway", "Upstream transport failed / 上游传输连接失败")
+	hubhttp.WriteHubError(c, transportFailure(err))
 }
 
 func isLocalPreSendError(err error) bool {

@@ -212,22 +212,27 @@ func extractWSErrorClassifyBody(rawFrame []byte) []byte {
 	return clipErrorSnippet(rawFrame)
 }
 
+// injectWSRateLimitShield marks a frame as shielded. The mark comes first in the document: callers look for it in the
+// first bytes only, and an error message can be long.
 func injectWSRateLimitShield(rawFrame []byte) []byte {
-	out := bytes.Clone(rawFrame)
-	if updated, err := sjson.SetBytes(out, wsRateLimitShieldField, engine.RateLimitShieldAutoReset); err == nil {
+	out := bytes.TrimSpace(rawFrame)
+	for _, path := range []string{"error", "response.error"} {
+		if !gjson.GetBytes(out, path).IsObject() {
+			continue
+		}
+		if updated, err := sjson.SetBytes(out, path+"."+wsRateLimitShieldField, engine.RateLimitShieldAutoReset); err == nil {
+			out = updated
+		}
+	}
+	if updated, err := sjson.DeleteBytes(out, wsRateLimitShieldField); err == nil {
 		out = updated
 	}
-	if gjson.GetBytes(out, "error").IsObject() {
-		if updated, err := sjson.SetBytes(out, "error."+wsRateLimitShieldField, engine.RateLimitShieldAutoReset); err == nil {
-			out = updated
-		}
+	mark := []byte(`{"` + wsRateLimitShieldField + `":"` + engine.RateLimitShieldAutoReset + `"`)
+	rest := bytes.TrimSpace(bytes.TrimPrefix(out, []byte("{")))
+	if !bytes.HasPrefix(rest, []byte("}")) {
+		mark = append(mark, ',')
 	}
-	if gjson.GetBytes(out, "response.error").IsObject() {
-		if updated, err := sjson.SetBytes(out, "response.error."+wsRateLimitShieldField, engine.RateLimitShieldAutoReset); err == nil {
-			out = updated
-		}
-	}
-	return out
+	return append(mark, rest...)
 }
 
 func (s *Server) enqueueWSObservation(accountID int64, cp []byte, obsCh chan<- []byte) {

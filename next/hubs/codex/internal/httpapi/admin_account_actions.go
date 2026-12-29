@@ -185,6 +185,9 @@ func (s *Server) applyTestAccountOutcome(
 	if !res.OK {
 		callErr = cmp.Or(cleanMsg, formatDataplaneCallError("", res.StatusCode, nil, acc.ProxyURL, creds, callerTok, dataplaneOutcomeFlags{}))
 	}
+	if hubcore.IsClientFaultStatus(res.StatusCode) {
+		callErr = "" // e.g. an unknown model: the test's fault, not the account's
+	}
 	_ = s.store.RecordAccountCallOutcome(ctx, acc.ID, callErr, res.OK, time.Now().UTC())
 
 	if res.OK {

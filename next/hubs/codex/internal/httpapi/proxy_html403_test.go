@@ -34,6 +34,7 @@ func TestProxyHTML403IsReportedAsProxyError(t *testing.T) {
 	env.upstream.wsOverride.Store(&page)
 	env.upstream.usageOverride.Store(&page)
 	env.upstream.imagesOverride.Store(&page)
+	env.upstream.resetOverride.Store(&page)
 
 	const turn = `{"model":"gpt-6.2-sol","input":"hi","stream":true}`
 	checkAnswer := func(name string, status int, header http.Header, body []byte) {
@@ -52,6 +53,18 @@ func TestProxyHTML403IsReportedAsProxyError(t *testing.T) {
 	checkAnswer("POST /v1/responses", status, header, body)
 	status, header, body = env.doJSON(t, http.MethodGet, "/api/v1/account/usage", ak, nil, nil)
 	checkAnswer("GET /api/v1/account/usage", status, header, body)
+
+	for _, call := range []struct{ method, path, tok string }{
+		{http.MethodGet, "/api/v1/account/reset-credits", ak},
+		{http.MethodPost, "/api/v1/account/reset-credits/consume", ak},
+		{http.MethodPost, fmt.Sprintf("/api/v1/accounts/%d/reset-credits/consume", accID), adminTok},
+	} {
+		status, _, body = env.doJSON(t, call.method, call.path, call.tok, nil, nil)
+		if status != http.StatusBadGateway || gjson.GetBytes(body, "error.code").Str != "proxy_error" ||
+			gjson.GetBytes(body, "error.message").Str != hubcore.NewProxyHTML403Error("", 0).Message {
+			t.Errorf("%s %s = %d %s, want 502 proxy_error", call.method, call.path, status, body)
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()

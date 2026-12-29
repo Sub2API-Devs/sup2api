@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -266,7 +267,7 @@ func (s *Server) finishDataplaneHTTP(
 		if isClientCanceled(reqCtx, err) || isLocalPreSendError(err) {
 			s.touchPrincipalKey(p)
 		} else {
-			s.recordDataplaneOutcome(p, acc, statusFromDataplaneError(err), nil, nil, err, dataplaneOutcomeFlags{isProbe: isProbe})
+			s.recordDataplaneOutcome(p, acc, statusFromDataplaneError(err), nil, nil, err, dataplaneOutcomeFlags{isProbe: isProbe, proxyFailed: isProxyFailure(err)})
 		}
 		respondDataplaneError(c, err)
 		return
@@ -274,14 +275,20 @@ func (s *Server) finishDataplaneHTTP(
 	defer res.Close()
 
 	bodyPrefix := bufferRefusalBody(res)
-	if correctProxyHTML403(res, bodyPrefix) {
+	proxyFailed := correctProxyHTML403(res, bodyPrefix)
+	if proxyFailed {
 		bodyPrefix = res.BodyBytes
 	}
 	shield429 := s.maybeApplyRateLimitShieldWithBody(c, acc, res.StatusCode, res.Headers, bodyPrefix)
-	errSnippet, streamFailed := streamUpstreamHTTPResponse(c, res)
-	s.recordDataplaneOutcome(p, acc, res.StatusCode, res.Headers, errSnippet, nil, dataplaneOutcomeFlags{
+	sent := streamUpstreamHTTPResponse(c, res)
+	var broken error
+	if sent.broken != nil {
+		broken = fmt.Errorf("upstream stream ended before completion: %w", sent.broken)
+	}
+	s.recordDataplaneOutcome(p, acc, res.StatusCode, res.Headers, sent.errSnippet, broken, dataplaneOutcomeFlags{
 		isProbe:      isProbe,
 		shield429:    shield429,
-		streamFailed: streamFailed,
+		proxyFailed:  proxyFailed,
+		streamFailed: sent.failed,
 	})
 }

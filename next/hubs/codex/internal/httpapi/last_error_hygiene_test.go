@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,5 +292,33 @@ func TestDataplaneLastErrorClient4xxFilterAnd2xxAutoClear(t *testing.T) {
 	vWSCleared := waitForAccountLastError(t, env, accID, true)
 	if vWSCleared.LastError != "" || vWSCleared.LastErrorAt != nil {
 		t.Fatalf("completed WS turn failed to clear LastError: %+v", vWSCleared)
+	}
+}
+
+// A model test refused for the request's own fault says nothing about the account.
+func TestModelTestClientFaultIsNoAccountError(t *testing.T) {
+	env := bootHubTestEnv(t)
+	adminTok := loginTestAdmin(t, env)
+	accID, _ := importTestAccount(t, env, adminTok, nil)
+	var status atomic.Int32
+	answer := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(status.Load()))
+		_, _ = w.Write([]byte(`{"error":{"code":"model_not_found","message":"The model does not exist"}}`))
+	})
+	env.upstream.responsesOverride.Store(&answer)
+	for i, tc := range []struct {
+		status int32
+		clean  bool
+	}{{http.StatusNotFound, true}, {http.StatusBadRequest, true}, {http.StatusInternalServerError, false}} {
+		status.Store(tc.status)
+		st, _, raw := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/accounts/%d/test", accID), adminTok, nil,
+			map[string]any{"model": "gpt-99", "transport": "http"})
+		if st != http.StatusOK {
+			t.Fatalf("test = %d %s", st, raw)
+		}
+		if v := waitForAccountRequests(t, env, accID, int64(i+1)); (v.LastError == "") != tc.clean {
+			t.Errorf("last_error after HTTP %d = %q", tc.status, v.LastError)
+		}
 	}
 }
