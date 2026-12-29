@@ -168,9 +168,6 @@ func (s *Server) handleOverview(c *gin.Context) {
 	}
 	var telemetryOnline int64
 	for _, a := range accounts {
-		if strings.EqualFold(a.Status, store.StatusDisabled) {
-			continue
-		}
 		ts := s.eng.AccountTelemetryStatus(a.ID)
 		if ts.TelemetryActive || ts.ActiveSessions > 0 {
 			telemetryOnline++
@@ -184,7 +181,6 @@ func (s *Server) handleOverview(c *gin.Context) {
 		"rate_limited":     stats.RateLimitedAccounts,
 		"auth_expired":     stats.AuthExpiredAccounts,
 		"error":            stats.ErrorAccounts,
-		"disabled":         stats.DisabledAccounts,
 	})
 }
 

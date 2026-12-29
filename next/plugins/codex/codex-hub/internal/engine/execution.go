@@ -311,17 +311,16 @@ func (e *Engine) ClassifyUpstreamFailure(
 	return resp
 }
 
+// prepareAccountForExecution resolves the credentials of one upstream call. The observed account status
+// never blocks it: only a live refresh failure that leaves no usable access token does.
 func (e *Engine) prepareAccountForExecution(ctx context.Context, acc AccountRuntimeInfo) (AccountRuntimeInfo, error) {
 	if acc.ID > 0 {
 		e.acctSvc.UpsertAccountSettingsJSON(acc.ID, acc.SettingsJSON())
 	}
 	creds := acc.ResolvedCredentials()
-	if e.isAuthExpiredWithDeadToken(acc.Status, creds) {
-		return AccountRuntimeInfo{}, newDeadTokenAuthRejectedError(acc.ID)
-	}
 	if e.shouldEnsureTokenBeforeExec(acc.ID, creds) {
 		fresh, err := e.EnsureValidToken(ctx, acc.ID)
-		if err != nil && (IsAuthRejected(err) || creds.AccessToken == "") {
+		if err != nil && e.refreshFailureBlocksExec(creds, err) {
 			return AccountRuntimeInfo{}, err
 		}
 		if err == nil && fresh != nil && fresh.AccessToken != "" {
@@ -333,23 +332,15 @@ func (e *Engine) prepareAccountForExecution(ctx context.Context, acc AccountRunt
 	return acc, nil
 }
 
-func (e *Engine) isAuthExpiredWithDeadToken(status string, creds AccountCredentials) bool {
-	if !strings.EqualFold(strings.TrimSpace(status), "auth_expired") {
-		return false
-	}
+// refreshFailureBlocksExec reports whether a failed pre-call refresh leaves nothing to send upstream.
+// An access token still inside the early-refresh window stays usable whatever the refresh answered.
+func (e *Engine) refreshFailureBlocksExec(creds AccountCredentials, err error) bool {
 	if creds.AccessToken == "" {
 		return true
 	}
 	exp := effectiveTokenExpiry(creds)
-	return exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix()
-}
-
-func newDeadTokenAuthRejectedError(accountID int64) *RefreshError {
-	return &RefreshError{
-		Kind:      RefreshFailureAuthRejected,
-		AccountID: accountID,
-		Message:   "account OAuth token is expired or revoked; re-authorization required / 账号 OAuth 令牌已过期或被撤销，需要重新授权",
-	}
+	tokenAlreadyExpired := exp > 0 && exp <= e.now().Unix()
+	return tokenAlreadyExpired && IsAuthRejected(err)
 }
 
 func (e *Engine) shouldEnsureTokenBeforeExec(accountID int64, creds AccountCredentials) bool {

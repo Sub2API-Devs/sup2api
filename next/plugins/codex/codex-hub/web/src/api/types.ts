@@ -1,6 +1,6 @@
 export type AutoMode = 'inherit' | 'on' | 'off'
 export type ThresholdDir = 'gte' | 'lte'
-export type AccountStatus = 'active' | 'rate_limited' | 'auth_expired' | 'error' | 'disabled' | string
+export type AccountStatus = 'active' | 'rate_limited' | 'auth_expired' | 'error' | string
 
 export interface AdminUser {
   id: number
@@ -20,7 +20,6 @@ export interface OverviewStats {
   rate_limited: number
   auth_expired: number
   error: number
-  disabled: number
 }
 
 export interface GptAccount {
@@ -133,7 +132,6 @@ export interface ImportAccountPayload extends AuthCommonFields {
 export interface UpdateAccountPayload {
   name?: string
   proxy_url?: string
-  status?: string
   user_agent?: string
   originator?: string
   auto_reset_mode?: AutoMode

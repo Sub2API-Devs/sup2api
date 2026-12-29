@@ -962,7 +962,7 @@ func TestCodexHubServerEndToEnd(t *testing.T) {
 		t.Fatalf("refreshed token was not persisted to PostgreSQL")
 	}
 
-	// Admin key + X-Codex-Hub-Account-Id on data plane, plus disabled account 403 & key rotation
+	// Admin key + X-Codex-Hub-Account-Id on data plane, plus key rotation
 	st, _, _ = env.doJSON(t, http.MethodPost, "/v1/responses", adminKey, nil, map[string]any{"model": "gpt-5.3-codex", "input": "hi"})
 	if st != http.StatusForbidden {
 		t.Fatalf("adminKey without X-Codex-Hub-Account-Id = %d, want 403", st)
@@ -974,23 +974,6 @@ func TestCodexHubServerEndToEnd(t *testing.T) {
 		t.Fatalf("adminKey with X-Codex-Hub-Account-Id = %d, want 200", st)
 	}
 
-	// Disable account #3 -> 403 account_disabled; re-enable + rotate key
-	st, _, _ = env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/accounts/%d", acc3ID), adminKey, nil, map[string]any{
-		"status": "disabled",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("PATCH disable account 3 = %d", st)
-	}
-	st, _, disErr := env.doJSON(t, http.MethodPost, "/v1/responses", ak3, nil, map[string]any{"model": "gpt-5.3-codex", "input": "hi"})
-	if st != http.StatusForbidden || gjson.GetBytes(disErr, "error.code").Str != "account_disabled" {
-		t.Fatalf("disabled account response = %d %s, want 403 account_disabled", st, disErr)
-	}
-	st, _, _ = env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/accounts/%d", acc3ID), adminKey, nil, map[string]any{
-		"status": "active",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("PATCH enable account 3 = %d", st)
-	}
 	st, _, rotBody := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/accounts/%d/rotate-key", acc3ID), adminKey, nil, nil)
 	if st != http.StatusOK {
 		t.Fatalf("rotate-key = %d %s", st, rotBody)
@@ -1199,9 +1182,7 @@ func TestCodexHubServerEndToEnd(t *testing.T) {
 		t.Fatalf("GET /api/v1/account/reset-credits = %d %s", st, rcListBody)
 	}
 
-	rlSt := store.StatusRateLimited
-	rlReason := "7d exhausted"
-	_, _ = env.st.UpdateAccountFields(ctx, acc1ID, store.AccountPatch{Status: &rlSt, StatusReason: &rlReason})
+	_, _ = env.st.TransitionAccountStatus(ctx, acc1ID, store.StatusRateLimited, "7d exhausted")
 	st, _, rcConsumeBody := env.doJSON(t, http.MethodPost, "/api/v1/account/reset-credits/consume", ak1, nil, map[string]string{
 		"credit_id": "rc_01",
 	})
@@ -1323,7 +1304,7 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 		t.Fatalf("startup settings sync failed: %+v", eng2.Settings())
 	}
 
-	// 2. Verify ListExpiringAccounts filters by token_expires_at and excludes disabled accounts
+	// 2. Verify ListExpiringAccounts filters by token_expires_at and excludes auth_expired accounts
 	now := env.upstream.now
 	soonExp := now.Add(5 * time.Minute).Unix()
 	farExp := now.Add(6 * time.Hour).Unix()
@@ -1344,18 +1325,16 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create farAcc: %v", err)
 	}
-	disAcc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
-		Name:   "Disabled Soon",
-		Email:  "dis@example.com",
-		Tokens: store.TokenPayload{AccessToken: "at_dis", RefreshToken: "rt_dis", ExpiresAt: soonExp},
+	deadAcc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:   "Auth Expired Soon",
+		Email:  "expired@example.com",
+		Tokens: store.TokenPayload{AccessToken: "at_expired", RefreshToken: "rt_expired", ExpiresAt: soonExp},
 	})
 	if err != nil {
-		t.Fatalf("create disAcc: %v", err)
+		t.Fatalf("create deadAcc: %v", err)
 	}
-	disSt := store.StatusDisabled
-	disReason := "manual"
-	if _, err := env.st.UpdateAccountFields(ctx, disAcc.Account.ID, store.AccountPatch{Status: &disSt, StatusReason: &disReason}); err != nil {
-		t.Fatalf("disable disAcc: %v", err)
+	if _, err := env.st.TransitionAccountStatus(ctx, deadAcc.Account.ID, store.StatusAuthExpired, "refresh token refused"); err != nil {
+		t.Fatalf("expire deadAcc: %v", err)
 	}
 
 	backend := httpapi.NewStoreAccountBackend(env.st)

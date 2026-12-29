@@ -192,7 +192,7 @@ func TestSecurityLoginRateLimitTrustedProxiesDummyBcryptAndUniform401(t *testing
 		Username:     "disabled_ops",
 		PasswordHash: string(pwHash),
 		Role:         store.RoleAdmin,
-		Status:       store.StatusDisabled,
+		Status:       "disabled",
 		CreatedAt:    time.Now().UTC(),
 		UpdatedAt:    time.Now().UTC(),
 	}
@@ -514,20 +514,6 @@ func TestSecurityHeadersCSPUsageContentTypeProxySSRFAndAdminDisableLock(t *testi
 	// Cloud IMDS 100.100.100.200 must even be blocked when AllowPrivateProxy=true!
 	if err := crypto.ValidateProxyURLPolicy("http://100.100.100.200:80", true); err == nil {
 		t.Fatal("expected 100.100.100.200 cloud IMDS to be blocked unconditionally")
-	}
-
-	// 4. Hub-admin disable lock: admin disable sets status_reason="admin:disabled", blocking self PATCH!
-	stBan, _, rawBan := env.doJSON(t, http.MethodPatch, fmt.Sprintf("/api/v1/accounts/%d", accID), adminTok, nil, map[string]any{
-		"status": "disabled",
-	})
-	if stBan != http.StatusOK || gjson.GetBytes(rawBan, "data.status_reason").Str != "admin:disabled" {
-		t.Fatalf("admin disable = %d %s, want status_reason=admin:disabled", stBan, rawBan)
-	}
-	stSelfBypass, _, rawSelfBypass := env.doJSON(t, http.MethodPatch, "/api/v1/account/self", ak, nil, map[string]any{
-		"status": "active",
-	})
-	if stSelfBypass != http.StatusForbidden || gjson.GetBytes(rawSelfBypass, "error.code").Str != "account_disabled" {
-		t.Fatalf("self PATCH after admin ban = %d %s, want 403 account_disabled", stSelfBypass, rawSelfBypass)
 	}
 }
 

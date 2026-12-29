@@ -131,7 +131,7 @@ func (m *MemoryAccountBackend) MarkRefreshRejected(_ context.Context, accountID 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rejected[accountID] = reason
-	if acc, ok := m.accounts[accountID]; ok && !strings.EqualFold(strings.TrimSpace(acc.Status), "disabled") {
+	if acc, ok := m.accounts[accountID]; ok {
 		acc.Status = "auth_expired"
 		acc.StatusReason = reason
 		m.accounts[accountID] = acc

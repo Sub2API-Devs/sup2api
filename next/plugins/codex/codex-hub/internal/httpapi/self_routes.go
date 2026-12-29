@@ -81,14 +81,6 @@ func (s *Server) touchPrincipalKey(p *authz.Principal) {
 	})
 }
 
-func rejectDisabledSelfAccount(c *gin.Context, status string) bool {
-	if !strings.EqualFold(strings.TrimSpace(status), store.StatusDisabled) {
-		return false
-	}
-	respondError(c, http.StatusForbidden, "account_disabled", "Account is manually disabled in codex-hub / 该账号已在 codex-hub 中被手动禁用")
-	return true
-}
-
 func (s *Server) handleSelfAccountInfo(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
 	s.touchPrincipalKey(p)
@@ -96,9 +88,6 @@ func (s *Server) handleSelfAccountInfo(c *gin.Context) {
 	view, err := s.store.GetAccountViewByID(c.Request.Context(), p.AccountID)
 	if err != nil {
 		s.respondEngineError(c, err)
-		return
-	}
-	if rejectDisabledSelfAccount(c, view.Status) {
 		return
 	}
 	respondData(c, http.StatusOK, toAccountSelfInfoDTO(*view))
@@ -124,9 +113,6 @@ func (s *Server) handleSelfAccountUsage(c *gin.Context) {
 	acc, err := s.backend.GetAccount(ctx, p.AccountID)
 	if err != nil {
 		s.respondEngineError(c, err)
-		return
-	}
-	if rejectDisabledSelfAccount(c, acc.Status) {
 		return
 	}
 	res, err := s.eng.QueryUsage(ctx, *acc)
@@ -170,7 +156,7 @@ func (s *Server) applyUsageStatusOutcome(ctx context.Context, accountID int64, r
 		return
 	}
 	if res.ErrorType == string(engine.RefreshFailureAuthRejected) {
-		_, _ = s.store.TransitionAccountStatus(ctx, accountID, store.StatusAuthExpired, cleanReason, store.AllNonDisabledStatuses...)
+		_, _ = s.store.TransitionAccountStatus(ctx, accountID, store.StatusAuthExpired, cleanReason, store.AllAccountStatuses...)
 		return
 	}
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
@@ -192,14 +178,12 @@ func (s *Server) handleSelfListResetCredits(c *gin.Context) {
 		s.respondEngineError(c, err)
 		return
 	}
-	if rejectDisabledSelfAccount(c, acc.Status) {
-		return
-	}
 	res, err := s.eng.ListResetCredits(ctx, *acc)
 	if err != nil {
 		s.respondEngineError(c, err)
 		return
 	}
+	_, _ = s.store.TransitionAccountStatus(ctx, acc.ID, store.StatusActive, "", store.StatusAuthExpired, store.StatusError)
 	credits := res.Credits
 	if credits == nil {
 		credits = []engine.ResetCredit{}
@@ -218,7 +202,7 @@ func (s *Server) handleSelfConsumeResetCredit(c *gin.Context) {
 	if !bindOptionalJSON(c, &req) {
 		return
 	}
-	s.consumeResetCreditForAccount(c, p.AccountID, req.CreditID, req.RedeemRequestID, true)
+	s.consumeResetCreditForAccount(c, p.AccountID, req.CreditID, req.RedeemRequestID)
 }
 
 func (s *Server) consumeResetCreditForAccount(
@@ -226,15 +210,11 @@ func (s *Server) consumeResetCreditForAccount(
 	accountID int64,
 	creditID string,
 	redeemRequestID string,
-	rejectDisabled bool,
 ) {
 	ctx := c.Request.Context()
 	acc, err := s.backend.GetAccount(ctx, accountID)
 	if err != nil {
 		s.respondEngineError(c, err)
-		return
-	}
-	if rejectDisabled && rejectDisabledSelfAccount(c, acc.Status) {
 		return
 	}
 
@@ -248,7 +228,7 @@ func (s *Server) consumeResetCreditForAccount(
 		return
 	}
 
-	_, _ = s.store.TransitionAccountStatus(ctx, accountID, store.StatusActive, "", store.StatusRateLimited)
+	_, _ = s.store.TransitionAccountStatus(ctx, accountID, store.StatusActive, "", store.StatusRateLimited, store.StatusAuthExpired, store.StatusError)
 	avail := s.resolveConsumedResetAvailable(ctx, accountID, res)
 
 	respondData(c, http.StatusOK, gin.H{

@@ -4,7 +4,7 @@ import { ElMessage } from 'element-plus'
 import { updateAccount } from '@/api/hub'
 import type { AutoMode, GptAccount, ThresholdDir, UpdateAccountPayload } from '@/api/types'
 import { usePreferences } from '@/composables/usePreferences'
-import { ACCOUNT_STATUSES, formatAccountLabel, formatStatusMeta } from '@/utils/format'
+import { formatAccountLabel } from '@/utils/format'
 import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
 import ClientIdentityFields from './ClientIdentityFields.vue'
 
@@ -40,7 +40,6 @@ const proxyMode = ref<ProxyEditMode>('keep')
 
 const form = reactive({
   name: '',
-  status: 'active',
   proxy_url: '',
   originator: '',
   user_agent: '',
@@ -55,7 +54,6 @@ watch(
   ([vis, acc]) => {
     if (!vis || !acc) return
     form.name = acc.name
-    form.status = acc.status || 'active'
     form.proxy_url = ''
     form.originator = acc.originator || ''
     form.user_agent = acc.user_agent || ''
@@ -80,7 +78,6 @@ async function handleSave() {
 
   const payload: UpdateAccountPayload = {
     name: form.name.trim(),
-    status: form.status,
     originator: form.originator.trim(),
     user_agent: form.user_agent.trim(),
     auto_reset_mode: form.auto_reset_mode,
@@ -122,22 +119,9 @@ async function handleSave() {
     @update:model-value="(v: boolean) => emit('update:visible', v)"
   >
     <el-form label-position="top" :model="form">
-      <div class="cxh-two-col">
-        <el-form-item :label="t('accountEdit.nameLabel')">
-          <el-input v-model="form.name" :placeholder="t('accountEdit.namePlaceholder')" clearable />
-        </el-form-item>
-
-        <el-form-item :label="t('accountEdit.statusLabel')">
-          <el-select v-model="form.status" style="width: 100%">
-            <el-option
-              v-for="status in ACCOUNT_STATUSES"
-              :key="status"
-              :label="formatStatusMeta(status).label"
-              :value="status"
-            />
-          </el-select>
-        </el-form-item>
-      </div>
+      <el-form-item :label="t('accountEdit.nameLabel')">
+        <el-input v-model="form.name" :placeholder="t('accountEdit.namePlaceholder')" clearable />
+      </el-form-item>
 
       <el-form-item :label="t('accountEdit.proxyLabel')">
         <div class="cxh-proxy-edit-box">

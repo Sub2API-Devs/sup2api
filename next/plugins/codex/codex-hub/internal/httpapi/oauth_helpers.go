@@ -285,7 +285,7 @@ func (s *Server) notifyReauthEngineSync(ctx context.Context, existingID, account
 	nextChatGPTID = strings.TrimSpace(nextChatGPTID)
 	if existingID > 0 && nextChatGPTID != "" && prevChatGPTID != nextChatGPTID {
 		s.revokeAccountSessions(accountID)
-		s.eng.OnAccountDisabledOrDeleted(ctx, accountID)
+		s.eng.OnAccountDeleted(ctx, accountID)
 	}
 	s.eng.OnAccountUpdated(ctx, accountID)
 }

@@ -227,8 +227,6 @@ func (s *Store) GetOverviewStats(ctx context.Context) (*OverviewStats, error) {
 			stats.AuthExpiredAccounts += r.Count
 		case StatusError:
 			stats.ErrorAccounts += r.Count
-		case StatusDisabled:
-			stats.DisabledAccounts += r.Count
 		}
 	}
 	for _, p := range planRows {
