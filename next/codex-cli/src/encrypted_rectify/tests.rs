@@ -2428,8 +2428,10 @@ async fn rectify_preserves_400_set_cookie_strips_predecessor_response_ids_and_em
     let connect_ms = done_ev["connect_ms"].as_u64().unwrap();
     let ttft_ms = done_ev["ttft_ms"].as_u64().unwrap();
     let duration_ms = done_ev["duration_ms"].as_u64().unwrap();
+    // The rejected first attempt alone takes 45ms, so timings of the final attempt
+    // stay that far below the total however slow the machine is.
     assert!(
-        connect_ms < 40 && ttft_ms < 40 && duration_ms >= 40,
+        connect_ms + 40 <= duration_ms && ttft_ms + 40 <= duration_ms,
         "connect_ms ({connect_ms}) and ttft_ms ({ttft_ms}) must reflect final retry attempt while duration_ms ({duration_ms}) spans overall request"
     );
 }
