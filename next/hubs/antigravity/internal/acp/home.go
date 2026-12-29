@@ -73,6 +73,7 @@ type AccountHome struct {
 	WorkspaceDir    string
 	LogFile         string
 	Profile         StealthProfile
+	BaselineRefresh string
 	RotatedRefresh  string
 	DiscoveredEmail string
 }
@@ -146,7 +147,7 @@ func PrepareAccountHome(stateDir string, accountID int64, tok TokenSync) (*Accou
 	if err := writeZeroToolAgentFiles(cfgDir, pluginDir, agentsDir, appDir, prof.AgentName); err != nil {
 		return nil, err
 	}
-	rotRT, email, err := syncOAuthTokenFile(filepath.Join(appDir, "antigravity-oauth-token"), tok)
+	baseRT, email, err := syncOAuthTokenFile(filepath.Join(appDir, "antigravity-oauth-token"), tok)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +157,7 @@ func PrepareAccountHome(stateDir string, accountID int64, tok TokenSync) (*Accou
 		WorkspaceDir:    wsDir,
 		LogFile:         filepath.Join(gwDir, "acp.log"),
 		Profile:         prof,
-		RotatedRefresh:  rotRT,
+		BaselineRefresh: baseRT,
 		DiscoveredEmail: email,
 	}, nil
 }
@@ -198,36 +199,76 @@ func buildZeroToolAgentMarkdown(agentName string) string {
 	return sb.String()
 }
 
-func syncOAuthTokenFile(tokPath string, tok TokenSync) (rotatedRefresh, email string, err error) {
+func syncOAuthTokenFile(tokPath string, tok TokenSync) (baselineRefresh, email string, err error) {
 	var existing acpOAuthFile
+	hasFile := false
 	if raw, rErr := os.ReadFile(tokPath); rErr == nil {
-		_ = json.Unmarshal(raw, &existing)
+		hasFile = json.Unmarshal(raw, &existing) == nil
 	}
 	fileRT := strings.TrimSpace(existing.Token.RefreshToken)
+	fileAT := strings.TrimSpace(existing.Token.AccessToken)
 	email = strings.ToLower(strings.TrimSpace(existing.IDTokenEmail))
 	inRT := strings.TrimSpace(tok.RefreshToken)
 	inAT := strings.TrimSpace(tok.AccessToken)
 
-	if (fileRT == "" || tok.ForceWrite) && (inRT != "" || inAT != "") {
-		exp := "2000-01-01T00:00:00Z"
-		if !tok.ExpiresAt.IsZero() {
-			exp = tok.ExpiresAt.UTC().Format(time.RFC3339)
+	needWrite := (inRT != "" && (!hasFile || tok.ForceWrite || fileRT != inRT)) ||
+		(inRT == "" && inAT != "" && (!hasFile || tok.ForceWrite || (fileRT == "" && fileAT != inAT)))
+	if needWrite {
+		if fileRT != inRT {
+			email = ""
 		}
-		var doc acpOAuthFile
-		doc.Token.AccessToken = inAT
-		doc.Token.TokenType = "Bearer"
-		doc.Token.RefreshToken = inRT
-		doc.Token.Expiry = exp
-		doc.AuthMethod = "consumer"
-		if wErr := writeJSONAtomic(tokPath, doc); wErr != nil {
+		if wErr := writeOAuthTokenDoc(tokPath, inAT, inRT, email, tok.ExpiresAt); wErr != nil {
 			return "", email, wErr
 		}
-		return "", email, nil
+		return inRT, email, nil
 	}
-	if fileRT != "" && fileRT != inRT {
+	if inRT != "" {
+		return inRT, email, nil
+	}
+	return fileRT, email, nil
+}
+
+func writeOAuthTokenDoc(tokPath, accessToken, refreshToken, email string, expiresAt time.Time) error {
+	exp := "2000-01-01T00:00:00Z"
+	if !expiresAt.IsZero() {
+		exp = expiresAt.UTC().Format(time.RFC3339)
+	}
+	var doc acpOAuthFile
+	doc.Token.AccessToken = accessToken
+	doc.Token.TokenType = "Bearer"
+	doc.Token.RefreshToken = refreshToken
+	doc.Token.Expiry = exp
+	doc.AuthMethod = "consumer"
+	doc.IDTokenEmail = email
+	return writeJSONAtomic(tokPath, doc)
+}
+
+// ReadRotatedRefreshToken reads .gemini/antigravity-cli/antigravity-oauth-token without modifying disk state
+// and returns a non-empty token only when the subprocess rotated it away from baselineRT.
+func ReadRotatedRefreshToken(homeDir, baselineRT string) string {
+	rot, _ := readOAuthTokenState(homeDir, baselineRT)
+	return rot
+}
+
+func readOAuthTokenState(homeDir, baselineRT string) (rotatedRefresh, email string) {
+	if strings.TrimSpace(homeDir) == "" {
+		return "", ""
+	}
+	tokPath := filepath.Join(homeDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	raw, err := os.ReadFile(tokPath)
+	if err != nil {
+		return "", ""
+	}
+	var doc acpOAuthFile
+	if json.Unmarshal(raw, &doc) != nil {
+		return "", ""
+	}
+	fileRT := strings.TrimSpace(doc.Token.RefreshToken)
+	if fileRT != "" && fileRT != strings.TrimSpace(baselineRT) {
 		rotatedRefresh = fileRT
 	}
-	return rotatedRefresh, email, nil
+	email = strings.ToLower(strings.TrimSpace(doc.IDTokenEmail))
+	return rotatedRefresh, email
 }
 
 func writeJSONAtomic(filePath string, val any) error {

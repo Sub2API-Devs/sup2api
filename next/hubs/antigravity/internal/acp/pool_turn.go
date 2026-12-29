@@ -16,6 +16,7 @@ type promptRPCResult struct {
 type turnStreamState struct {
 	toolStream    *ToolStream
 	captureTools  bool
+	logOffset     int64
 	held          []string
 	heldLen       int
 	released      bool
@@ -47,6 +48,7 @@ func runSessionPrompt(
 	st := &turnStreamState{
 		toolStream:   NewToolStream(prepared.CaptureTools),
 		captureTools: prepared.CaptureTools,
+		logOffset:    logOffset,
 	}
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
@@ -80,7 +82,7 @@ func runSessionPrompt(
 }
 
 func checkPendingLogAbort(w *worker, sid string, st *turnStreamState, logOffset int64) error {
-	if st.released {
+	if st.released || st.thoughtChars > 0 || w.activeTurnCount() != 1 {
 		return nil
 	}
 	logErr := InspectLogDelta(w.home.HomeDir, logOffset)
@@ -150,7 +152,7 @@ func handleStreamItem(w *worker, sid string, st *turnStreamState, item streamIte
 	joined := strings.Join(st.held, "")
 	canned := CouldBeCanned(joined)
 	if st.heldLen >= 400 || canned {
-		if softErr := DetectSoftError(joined, w.home.HomeDir); softErr != nil {
+		if softErr := DetectSoftError(joined, w.home.HomeDir, st.logOffset); softErr != nil {
 			return false, softErr
 		}
 	}
@@ -213,11 +215,11 @@ func finalizePromptTurn(
 		if logErr := InspectLogDelta(w.home.HomeDir, logOffset); logErr != nil {
 			return nil, logErr
 		}
-		return nil, asACPError(finalRPC.err, w.home.HomeDir)
+		return nil, asACPError(finalRPC.err, w.home.HomeDir, logOffset, "")
 	}
 	if !st.released && len(st.held) > 0 {
 		joined := strings.Join(st.held, "") + "\n"
-		if softErr := DetectSoftError(joined, w.home.HomeDir); softErr != nil {
+		if softErr := DetectSoftError(joined, w.home.HomeDir, logOffset); softErr != nil {
 			return nil, softErr
 		}
 		if err := flushHeldText(st, onChunk); err != nil {

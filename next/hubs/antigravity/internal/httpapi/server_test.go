@@ -176,16 +176,21 @@ func slicesClone(in []string) []string {
 }
 
 type testHubEnv struct {
-	srv      *httptest.Server
-	st       *store.Store
-	vk       *valkey.Client
-	eng      *engine.Engine
-	upstream *mockGoogleUpstream
-	adminKey string
-	stateDir string
+	srv              *httptest.Server
+	st               *store.Store
+	vk               *valkey.Client
+	eng              *engine.Engine
+	upstream         *mockGoogleUpstream
+	adminKey         string
+	stateDir         string
+	saveRotatedCalls *atomic.Int32
 }
 
 func setupTestHub(t *testing.T, agyBin string) *testHubEnv {
+	return setupTestHubWithCountingBackend(t, agyBin)
+}
+
+func setupTestHubWithCountingBackend(t *testing.T, agyBin string) *testHubEnv {
 	t.Helper()
 	dsn := testpg.URL(t)
 	var rnd [5]byte
@@ -240,7 +245,8 @@ func setupTestHub(t *testing.T, agyBin string) *testHubEnv {
 	stateDir := t.TempDir()
 	trPool := transport.NewPool(transport.PoolOptions{AllowPrivate: true})
 	acpPool := acp.NewPool(acp.PoolConfig{StateDir: stateDir, IdleTimeout: 2 * time.Minute})
-	backend := httpapi.NewStoreAccountBackend(st)
+	baseBackend := httpapi.NewStoreAccountBackend(st)
+	countingBackend := &countingAccountBackend{StoreAccountBackend: baseBackend}
 
 	initSettings, _ := json.Marshal(map[string]any{
 		"upstream_base_url": up.srv.URL,
@@ -250,7 +256,7 @@ func setupTestHub(t *testing.T, agyBin string) *testHubEnv {
 	eng, err := engine.New(engine.Config{
 		Transport:       trPool,
 		ACP:             acpPool,
-		Accounts:        backend,
+		Accounts:        countingBackend,
 		OAuthSessions:   vk,
 		SessionSealer:   st.OAuthSessions(),
 		Endpoints:       engine.Endpoints{OAuthAuthorizeURL: up.srv.URL + "/auth", OAuthTokenURL: up.srv.URL + "/token", OAuthUserInfoURL: up.srv.URL + "/userinfo", UpstreamBaseURL: up.srv.URL},
@@ -273,7 +279,7 @@ func setupTestHub(t *testing.T, agyBin string) *testHubEnv {
 		Valkey:            vk,
 		Enforcer:          enf,
 		Engine:            eng,
-		AccountBackend:    backend,
+		AccountBackend:    baseBackend,
 		AllowPrivateProxy: true,
 		SkipSettingsSync:  true,
 	})
@@ -284,7 +290,7 @@ func setupTestHub(t *testing.T, agyBin string) *testHubEnv {
 
 	ts := httptest.NewServer(api.Handler())
 	t.Cleanup(ts.Close)
-	return &testHubEnv{srv: ts, st: st, vk: vk, eng: eng, upstream: up, adminKey: adminKey, stateDir: stateDir}
+	return &testHubEnv{srv: ts, st: st, vk: vk, eng: eng, upstream: up, adminKey: adminKey, stateDir: stateDir, saveRotatedCalls: &countingBackend.saveRotatedCalls}
 }
 
 func dropTestSchema(dsn, schema string) {

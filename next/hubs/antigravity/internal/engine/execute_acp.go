@@ -46,7 +46,7 @@ func (e *Engine) executeACPGenerate(
 	if len(parts) == 0 {
 		parts = []any{map[string]any{"text": ""}}
 	}
-	e.persistACPRotatedTokens(ctx, in.Account.ID, res)
+	e.persistACPRotatedTokens(ctx, in.Account, res)
 	if !in.IsProbe {
 		_ = e.accounts.ClearIssuesAndActivate(ctx, in.Account.ID, nil, true)
 	}
@@ -105,7 +105,7 @@ func (e *Engine) executeACPStream(
 	if tail := san.Flush(); tail != "" {
 		finalParts = append(finalParts, map[string]any{"text": tail})
 	}
-	e.persistACPRotatedTokens(ctx, in.Account.ID, res)
+	e.persistACPRotatedTokens(ctx, in.Account, res)
 	if !in.IsProbe {
 		_ = e.accounts.ClearIssuesAndActivate(ctx, in.Account.ID, nil, true)
 	}
@@ -171,11 +171,19 @@ func buildACPGeminiResponse(res *acp.TurnResult, modelVer string, parts []any, f
 	}
 }
 
-func (e *Engine) persistACPRotatedTokens(ctx context.Context, accountID int64, res *acp.TurnResult) {
-	if res == nil || (res.RotatedRefresh == "" && res.DiscoveredEmail == "") {
+func (e *Engine) persistACPRotatedTokens(ctx context.Context, acc AccountRecord, res *acp.TurnResult) {
+	if res == nil {
 		return
 	}
-	_ = e.accounts.SaveRotatedRefreshToken(ctx, accountID, res.RotatedRefresh, res.DiscoveredEmail)
+	rotRT := strings.TrimSpace(res.RotatedRefresh)
+	if rotRT == strings.TrimSpace(acc.Tokens.RefreshToken) {
+		rotRT = ""
+	}
+	needEmail := strings.TrimSpace(res.DiscoveredEmail) != "" && strings.TrimSpace(acc.Email) == ""
+	if rotRT == "" && !needEmail {
+		return
+	}
+	_ = e.accounts.SaveRotatedRefreshToken(ctx, acc.ID, rotRT, res.DiscoveredEmail)
 }
 
 func (e *Engine) handleACPFailure(ctx context.Context, acc AccountRecord, upstreamModel string, err error, recordCall bool) *hubcore.HubError {
