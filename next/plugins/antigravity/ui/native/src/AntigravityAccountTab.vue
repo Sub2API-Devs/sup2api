@@ -14,17 +14,16 @@ import {
   SDescItem,
   SDescriptions,
   SHint,
-  SIcon,
   SIPAddress,
-  SLink,
   SSpinner,
   SStatusBadge
 } from '@sub2api/ui'
+import { HubIssueAlert } from '@subhub/plugin-ui'
 import AntigravityIssueModal from './AntigravityIssueModal.vue'
 import AntigravityProbeResult from './AntigravityProbeResult.vue'
 import { asnKindOf, asnRiskOf, classifyPlan, egressAlertOf, familyAlertOf, verdictOf } from './caches'
-import { errorMessage, localizeMessage, useAntigravityHost } from './host'
-import { useAccountIssue } from './useAccountIssue'
+import { errorMessage, hubUi, localizeMessage, useAntigravityHost } from './host'
+import { useAntigravityIssue } from './useAntigravityIssue'
 
 const props = defineProps<{ account: { id: number; name?: string; status?: string } }>()
 const emit = defineEmits<{ (e: 'changed'): void }>()
@@ -40,14 +39,12 @@ const {
   remote,
   remoteFailure,
   issue: currentIssue,
-  issueDescription,
-  actionLink: safeActionLink,
   probing,
   probeResponse,
   probeErrorText,
   load,
   probe
-} = useAccountIssue(toRef(props, 'account'), () => emit('changed'))
+} = useAntigravityIssue(toRef(props, 'account'), () => emit('changed'))
 
 const remoteWarning = computed(() =>
   remoteFailure.value === null ? '' : errorMessage(remoteFailure.value, t('settings.remoteUnknownReason'))
@@ -124,7 +121,7 @@ function onModalChanged() {
           {{ t('tab.openRecoveryModal') }}
         </SButton>
         <SButton
-          v-if="canManage && !currentIssue"
+          v-if="canManage && (!currentIssue || currentIssue.code === 'proxy_sync_rejected')"
           size="sm"
           variant="secondary"
           icon="play"
@@ -147,37 +144,20 @@ function onModalChanged() {
       <span class="antigravity-break">{{ remoteWarning }}</span>
     </SAlert>
 
-    <!-- Pending Verification / Ban Recovery Card -->
-    <SAlert
-      v-if="currentIssue"
-      :tone="currentIssue.code === 'account_banned' ? 'danger' : 'warning'"
-      :title="t(currentIssue.code === 'account_banned' ? 'issue.bannedTitle' : 'issue.verifyTitle')"
-      data-testid="antigravity-tab-issue"
-    >
-      <div class="antigravity-stack">
-        <span class="antigravity-break">{{ issueDescription }}</span>
-        <div v-if="safeActionLink" class="antigravity-row">
-          <SLink :href="safeActionLink.url" external class="antigravity-link" data-testid="antigravity-tab-issue-link">
-            <SIcon name="external" class="antigravity-icon" />
-            {{ t(safeActionLink.action === 'appeal' ? 'issue.openAppealUrl' : 'issue.openVerifyUrl') }}
-          </SLink>
-          <SCopyButton :text="safeActionLink.url" :label="t('issue.copyUrl')" size="xs" variant="secondary" />
-        </div>
-        <SHint v-else size="xs">{{ t('issue.noSafeUrl') }}</SHint>
-        <div v-if="canManage" class="antigravity-row">
-          <SButton
-            size="sm"
-            variant="primary"
-            icon="shield"
-            :loading="probing"
-            data-testid="antigravity-tab-probe-btn"
-            @click="runInlineProbe"
-          >
-            {{ t('issueModal.probeAndRestore') }}
-          </SButton>
-        </div>
-      </div>
-    </SAlert>
+    <HubIssueAlert v-if="currentIssue" :ui="hubUi" :issue="currentIssue" testid="antigravity-tab-issue">
+      <template v-if="canManage && currentIssue.code !== 'proxy_sync_rejected'" #actions>
+        <SButton
+          size="sm"
+          variant="primary"
+          icon="shield"
+          :loading="probing"
+          data-testid="antigravity-tab-probe-btn"
+          @click="runInlineProbe"
+        >
+          {{ t('issueModal.probeAndRestore') }}
+        </SButton>
+      </template>
+    </HubIssueAlert>
 
     <AntigravityProbeResult v-if="probeResponse" :response="probeResponse" dense data-testid="antigravity-tab-probe-result" />
 

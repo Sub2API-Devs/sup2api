@@ -4,6 +4,7 @@ import { ref } from 'vue'
 import { ApiError, type PluginHost } from '@sub2api/host'
 import { SECRET_MASK, SSettingsPage, type PluginSettingsForm } from '@sub2api/ui'
 import { cleanup, fakeCore, fakeHost } from '@sub2api/ui/testing'
+import { readRemoteSettings } from '@subhub/plugin-ui'
 // The plugin projects resolve no vue-router of their own: the console's.
 import { createMemoryHistory, createRouter, RouterView } from '../../../../../web/node_modules/vue-router'
 import AntigravitySettings from './AntigravitySettings.vue'
@@ -14,14 +15,17 @@ import {
   isValidSessionRecycleTurns,
   MAX_ACTIVE_SESSIONS_LIMIT,
   MAX_GZIP_REQUEST_MIN_BYTES,
-  pickRemoteSettings,
+  normalizeRemoteSettings,
   REMOTE_SETTINGS_DEFAULTS,
-  SETTINGS_DEFAULTS,
   UPSTREAM_ENGINES,
   UTLS_PROFILES
 } from './settings'
 
 type M = Record<string, any>
+
+const SETTINGS_DEFAULTS = { hub_base_url: '', hub_api_key: '', ...REMOTE_SETTINGS_DEFAULTS }
+const pickRemoteSettings = (values: M) =>
+  normalizeRemoteSettings(readRemoteSettings(values, REMOTE_SETTINGS_DEFAULTS).settings)
 
 const customMounted: VueWrapper[] = []
 let warnSpy: ReturnType<typeof vi.spyOn> | null = null

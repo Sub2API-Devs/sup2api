@@ -5,8 +5,8 @@ import AntigravityIssueBadge from './AntigravityIssueBadge.vue'
 import AntigravityIssueModal from './AntigravityIssueModal.vue'
 import AntigravityPlanBadge from './AntigravityPlanBadge.vue'
 import AntigravitySettings from './AntigravitySettings.vue'
-import { issueCache, subscriptionCache } from './caches'
-import { setHost } from './host'
+import { subscriptionCache } from './caches'
+import { accountIssues, setHost } from './host'
 import messages from './messages'
 import './antigravity.css'
 
@@ -24,6 +24,6 @@ export function register(host: PluginHost) {
 
 export function unregister() {
   subscriptionCache.clear()
-  issueCache.clear()
+  accountIssues.clear()
   setHost(null)
 }

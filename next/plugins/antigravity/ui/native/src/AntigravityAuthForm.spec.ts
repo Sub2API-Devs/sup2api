@@ -2,20 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import type { PluginHost, RequestOptions } from '@sub2api/host'
+import { PROXY_TICKET_HEADER } from '@subhub/plugin-ui'
 import AntigravityAuthForm from './AntigravityAuthForm.vue'
-import { issueCache, subscriptionCache } from './caches'
-import { PROXY_TICKET_HEADER, setHost } from './host'
+import { subscriptionCache } from './caches'
+import { accountIssues, setHost } from './host'
 
 type Answer = (path: string, body: any, opts?: RequestOptions) => unknown
 
 let answer: Answer
 let calls: Array<{ path: string; body: any; headers?: Record<string, string> }>
+/** What POST /issue/summary answers; not listed in calls. */
+let issues: Record<string, unknown>
 let proxyTicket: ReturnType<typeof vi.fn<() => Promise<string>>>
 let wrapper: VueWrapper | null = null
 const locale = ref('en')
 
 function createFakeHost(): PluginHost {
   const post = vi.fn(async (path: string, body?: unknown, opts?: RequestOptions) => {
+    if (path === '/issue/summary') return { accounts: issues }
     calls.push({ path, body, ...(opts?.headers ? { headers: opts.headers } : {}) })
     const res = answer(path, body, opts)
     if (res instanceof Error) throw res
@@ -32,6 +36,7 @@ function createFakeHost(): PluginHost {
       t: (k: string) => k,
       text: (v: unknown) => String(v ?? '')
     },
+    can: () => true,
     pluginApi: { get: unused, post, put: unused, patch: unused, delete: unused }
   } as unknown as PluginHost
 }
@@ -60,6 +65,7 @@ beforeEach(() => {
   locale.value = 'en'
   proxyTicket = vi.fn(async () => 'sealed-proxy-ticket-1')
   calls = []
+  issues = {}
   answer = () => {
     throw new Error('unexpected route call')
   }
@@ -70,7 +76,7 @@ afterEach(() => {
   wrapper?.unmount()
   wrapper = null
   subscriptionCache.clear()
-  issueCache.clear()
+  accountIssues.clear()
   setHost(null)
 })
 
@@ -301,11 +307,11 @@ describe('AntigravityAuthForm', () => {
     expect(w.find('[data-testid="antigravity-oauth-open"]').exists()).toBe(true)
   })
 
-  it('updates what the list shows only when the saved account itself was authorized again', async () => {
+  it('leaves what the list shows alone before the account is saved', async () => {
+    issues = { '7': { code: 'account_banned', message: '' } }
     let imported = { key: 'agh_ak_60', id: 60 }
     answer = (path) => {
       if (path === '/account/remote') return { reachable: true, account: { id: 50, remote_account_id: 50, email: 'saved@example.com' } }
-      if (path === '/issue/summary') return { accounts: {} }
       const account = { id: imported.id, remote_account_id: imported.id, email: 'imported@example.com', status: 'active' }
       return { credentials: { account_api_key: imported.key, remote_account_id: imported.id }, account }
     }
@@ -324,11 +330,10 @@ describe('AntigravityAuthForm', () => {
       expect(subscriptionCache.get(7)?.email).toBe('saved@example.com')
       await w.get('[data-testid="antigravity-again"]').trigger('click')
     }
-    expect(calls.some((c) => c.path === '/issue/summary')).toBe(false)
-
+    // Not even when the saved account itself was authorized again.
     imported = { key: 'agh_ak_50', id: 50 }
     await run('import')
-    expect(subscriptionCache.get(7)?.email).toBe('imported@example.com')
-    expect(calls.at(-1)).toEqual({ path: '/issue/summary', body: { account_ids: [7] } })
+    expect(subscriptionCache.get(7)?.email).toBe('saved@example.com')
+    expect(accountIssues.of(7)?.code).toBe('account_banned')
   })
 })

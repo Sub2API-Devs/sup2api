@@ -1,7 +1,6 @@
-import { SECRET_MASK } from '@sub2api/ui'
 import { safeExternalUrl } from '@subhub/plugin-ui'
 import { classifyPlan } from '../caches'
-import type { AntigravityCredentials, AuthCredentialsResponse, RemoteAccountView } from '../host'
+import type { AntigravityCredentials, RemoteAccountView } from '../host'
 
 /** The credentials of an account as the console's form holds them. */
 export type CredentialsModel = Record<string, unknown>
@@ -41,15 +40,4 @@ export function credentialsModel(creds: AntigravityCredentials): CredentialsMode
   if (remoteId) out.remote_account_id = remoteId
   for (const field of METADATA) if (creds[field]) out[field] = creds[field]
   return out
-}
-
-/**
- * Whether the hub authorized the account again that is saved already. A key that can be compared decides alone, as in
- * the plugin (boundToRemote): another hub may have an account with the same id.
- */
-export function sameRemoteAccount(saved: CredentialsModel, savedRemoteId: number | undefined, res: AuthCredentialsResponse) {
-  const key = accountKeyOf(saved)
-  if (key && key !== SECRET_MASK) return key === res.credentials.account_api_key
-  const id = remoteIdOf(saved) ?? savedRemoteId
-  return id !== undefined && id === (res.account?.remote_account_id ?? res.account?.id ?? res.credentials.remote_account_id)
 }

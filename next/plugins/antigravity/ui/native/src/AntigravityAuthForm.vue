@@ -4,16 +4,19 @@
 // the hub already has. Each is a panel in auth/; this file keeps the credentials to save.
 import { computed, nextTick, reactive, ref, shallowRef, watch, type Component } from 'vue'
 import { nativeAccountFormProps, SAlert, SCredentialForm, SSegmented, useCredentialForm, type SelectOption } from '@sub2api/ui'
+import { HubAccountIssue, useLatest } from '@subhub/plugin-ui'
 import AntigravityAuthResult from './auth/AntigravityAuthResult.vue'
 import AntigravityBoundAccount from './auth/AntigravityBoundAccount.vue'
 import AntigravityImportPanel from './auth/AntigravityImportPanel.vue'
 import AntigravityKeyPanel from './auth/AntigravityKeyPanel.vue'
 import AntigravityOAuthPanel from './auth/AntigravityOAuthPanel.vue'
-import { accountKeyOf, accountViewOf, credentialsModel, remoteIdOf, sameRemoteAccount, type CredentialsModel } from './auth/authModel'
-import { requestAccountIssue, syncCachesFromRemoteView } from './caches'
+import { accountKeyOf, accountViewOf, credentialsModel, remoteIdOf, type CredentialsModel } from './auth/authModel'
+import { syncCachesFromRemoteView } from './caches'
 import {
+  accountIssues,
   errorMessage,
   fetchRemoteAccount,
+  hubUi,
   useAntigravityHost,
   type AuthCredentialsResponse,
   type HubAuthPayload,
@@ -54,16 +57,16 @@ const remoteFailure = shallowRef<unknown>(null)
 const remoteWarning = computed(() =>
   remoteFailure.value === null ? '' : errorMessage(remoteFailure.value, t('settings.remoteUnknownReason'))
 )
-let remoteLoads = 0
+const remoteLoads = useLatest()
 
 async function loadRemoteAccount(id: number | undefined) {
-  const seq = ++remoteLoads
+  const current = remoteLoads.next()
   remoteAccount.value = null
   remoteFailure.value = null
-  if (!editing.value || !id || typeof host.pluginApi?.post !== 'function') return
+  if (!editing.value || !id) return
   try {
     const res = await fetchRemoteAccount(id)
-    if (seq !== remoteLoads) return
+    if (!current()) return
     if (res?.reachable && res.account) {
       remoteAccount.value = res.account
       syncCachesFromRemoteView(id, res.account)
@@ -71,7 +74,7 @@ async function loadRemoteAccount(id: number | undefined) {
       remoteFailure.value = (!res?.reachable && res?.warning) || null
     }
   } catch (e) {
-    if (seq === remoteLoads) remoteFailure.value = e
+    if (current()) remoteFailure.value = e
   }
 }
 
@@ -88,7 +91,7 @@ const busy = reactive<Record<AuthMethod, boolean>>({ oauth: false, import: false
 const flowBusy = computed(() => busy.oauth || busy.import || busy.key)
 // Bound to a method, not to the one shown: a panel in the background answers too.
 const panelEvents = (method: AuthMethod) => ({
-  authorized: (res: AuthCredentialsResponse) => onAuthorized(method, res),
+  authorized: (res: AuthCredentialsResponse) => onAuthorized(res),
   busy: (v: boolean) => (busy[method] = v)
 })
 const PANEL_EVENTS = { oauth: panelEvents('oauth'), import: panelEvents('import'), key: panelEvents('key') }
@@ -150,24 +153,18 @@ function emitModelUpdate(next: CredentialsModel) {
   emit('update:modelValue', next)
 }
 
-function onAuthorized(method: AuthMethod, res: AuthCredentialsResponse) {
+// The list and its caches keep showing the saved account: the result is not the account's before it is saved.
+function onAuthorized(res: AuthCredentialsResponse) {
   fresh.value = res
   localError.value = ''
   resetPanels()
-  const id = props.account?.id
   const next = credentialsModel(res.credentials)
-  if (!id) {
+  if (!props.account?.id) {
     const remoteId = remoteIdOf(next)
     created.value = {
       ...(remoteId ? { remote_account_id: remoteId } : {}),
       ...(res.credentials.account_api_key ? { account_api_key: res.credentials.account_api_key } : {})
     }
-  } else if (method !== 'key' && res.account && sameRemoteAccount(original.value, remoteAccount.value?.remote_account_id, res)) {
-    // The saved account itself was authorized again, which the plugin has applied. Any other result is not the
-    // account's before it is saved, so the list must not show it.
-    remoteAccount.value = res.account
-    syncCachesFromRemoteView(id, res.account)
-    requestAccountIssue(id)
   }
   emitModelUpdate(next)
 }
@@ -212,6 +209,14 @@ defineExpose({ validate })
       >
         <span class="antigravity-break">{{ remoteWarning }}</span>
       </SAlert>
+
+      <HubAccountIssue
+        v-if="editing && !fresh"
+        :ui="hubUi"
+        :issues="accountIssues"
+        :account-id="account?.id"
+        :allowed="host.can('antigravity:view')"
+      />
 
       <AntigravityBoundAccount
         v-if="hasCurrent && !fresh"
