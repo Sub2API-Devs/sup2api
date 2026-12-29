@@ -1,13 +1,32 @@
+use std::convert::Infallible;
+use std::path::PathBuf;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use futures_util::StreamExt;
 use http::{header, HeaderValue, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto::Builder as ServerBuilder;
+#[cfg(unix)]
+use subhub_bridge_core::prepare_unix_listener;
+use subhub_bridge_core::{
+    bind_loopback_tcp, error_response, full_body, parse_serve_args, redact_url_userinfo,
+    HEADER_BRIDGE_ERROR, HEADER_BRIDGE_META, HEADER_BRIDGE_RESP, HEADER_BRIDGE_TOKEN,
+    LOCAL_CAPACITY_PREFIX,
+};
+use tokio::io::AsyncReadExt;
+use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use super::*;
 use crate::http_client::{HttpRequestSpec, HttpResponseMeta};
+
+fn format_ready_banner(network: &'static str, addr: &str) -> Result<String, String> {
+    subhub_bridge_core::format_ready_banner(network, addr, SERVE_OPTIONS.version)
+}
 
 fn vec_args(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
