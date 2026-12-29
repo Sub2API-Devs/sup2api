@@ -76,21 +76,24 @@ func (s *Store) UpsertAccount(ctx context.Context, in UpsertInput) (*UpsertResul
 	return out, storeError("save account", err)
 }
 
-// findByIdentity returns the account with the agent ID of in, else the one of the same login, else 0. One user may
-// have a personal and several team logins, so a differing principal is another account. An agent ID that is in use by
-// another login is refused: updating that account would hand it to somebody else.
+// findByIdentity returns the account in belongs to, or 0 when it is a new one. An agent ID decides alone: a gateway
+// may have several accounts of one login, each with its own agent ID, and they must not end up sharing one here. An
+// agent ID that is in use by another login is refused: updating that account would hand it to somebody else.
+// Without an agent ID the login decides. One user may have a personal and several team logins, so a differing
+// principal is another account.
 func findByIdentity(tx *gorm.DB, in UpsertInput) (int64, error) {
 	var rows []Account
 	if in.Client.AgentID != "" {
 		if err := tx.Where("agent_id = ?", in.Client.AgentID).Limit(1).Find(&rows).Error; err != nil {
 			return 0, err
 		}
-		if len(rows) > 0 && switchedLogin(&rows[0], in) {
+		if len(rows) == 0 {
+			return 0, nil
+		}
+		if switchedLogin(&rows[0], in) {
 			return 0, fmt.Errorf("%w: agent_id already belongs to another xAI account", ErrDuplicate)
 		}
-		if len(rows) > 0 {
-			return rows[0].ID, nil
-		}
+		return rows[0].ID, nil
 	}
 	if in.Profile.UserID == "" && in.Email == "" {
 		return 0, nil

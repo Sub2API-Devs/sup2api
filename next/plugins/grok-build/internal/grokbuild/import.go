@@ -18,8 +18,9 @@ import (
 )
 
 // importPayload is the request that hands the tokens of an account from before
-// 0.4.0 to grok-hub. The hub finds an account it already has by its xAI
-// identity, so that importing twice makes one account.
+// 0.4.0 to grok-hub. The hub finds an account it already has by its agent_id,
+// so that importing twice makes one account, and two accounts of one xAI login
+// stay two.
 func importPayload(typ string, creds accountform.Object, fields map[string]any) map[string]any {
 	out := map[string]any{"auth_type": typ, "upsert_by_identity": true}
 	for _, k := range legacyFields {

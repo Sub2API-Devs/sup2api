@@ -196,10 +196,10 @@ func (s *Store) ActiveSessions(ctx context.Context, accountID int64, ttl time.Du
 
 // Purge forgets everything about an account. It runs when the account is deleted or becomes another client.
 func (s *Store) Purge(ctx context.Context, accountID int64) {
-	for _, key := range []string{poolKey(accountID), probeKey(accountID)} {
-		_ = s.kv.Delete(ctx, namespace, key)
-	}
-	s.kv.deletePrefixes(ctx, responseKey(accountID, ""), cookiePrefix(accountID))
+	pool, probe, responses, cookies := poolKey(accountID), probeKey(accountID), responseKey(accountID, ""), cookiePrefix(accountID)
+	s.kv.deleteMatching(ctx, func(key string) bool {
+		return key == pool || key == probe || strings.HasPrefix(key, responses) || strings.HasPrefix(key, cookies)
+	})
 }
 
 func accountKey(kind string, accountID int64) string {
