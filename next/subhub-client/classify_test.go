@@ -75,6 +75,12 @@ func TestClassifierVerdicts(t *testing.T) {
 		"429 rate":              {429, errorBody(CodeRateLimited, "slow"), nil, want{action: failover, cooldown: 15 * time.Second, message: "slow"}},
 		"429 rate header":       {429, ``, retry("40"), want{action: failover, cooldown: 40 * time.Second}},
 
+		"429 rate too long":    {429, errorBody(CodeRateLimited, "slow"), retry("31536000"), want{action: failover, cooldown: time.Hour, message: "slow"}},
+		"429 unknown too long": {429, ``, retry("31536000"), want{action: failover, cooldown: time.Hour}},
+		"502 proxy too long":   {502, errorBody(CodeProxyError, "proxy"), retry("31536000"), want{action: failover, cooldown: 10 * time.Minute, local: true, message: "proxy"}},
+		"503 too long":         {503, errorBody(CodeUpstreamUnavailable, "down"), retry("31536000"), want{action: failover, cooldown: 10 * time.Minute, message: "down"}},
+		"503 body too long":    {503, `{"error":{"code":"upstream_unavailable","resets_in_seconds":31536000}}`, nil, want{action: failover, cooldown: 10 * time.Minute}},
+
 		"502 proxy":        {502, errorBody(CodeProxyError, "proxy"), nil, want{action: failover, cooldown: time.Minute, local: true, message: "proxy"}},
 		"502 proxy header": {502, errorBody(CodeProxyError, "proxy"), retry("90"), want{action: failover, cooldown: 90 * time.Second, local: true, message: "proxy"}},
 		"502 html":         {502, `<!doctype html>`, nil, want{action: failover, cooldown: 10 * time.Second}},
@@ -158,6 +164,58 @@ func TestClassifierRecordsModelCooldown(t *testing.T) {
 	}
 }
 
+// The core asks about the model the account maps the client's to.
+func TestClassifierRecordsMappedModelCooldown(t *testing.T) {
+	quota := func(model string) string {
+		return `{"error":{"code":"model_quota_exhausted","message":"x","model":"` + model + `"}}`
+	}
+	for name, tc := range map[string]struct {
+		body    string
+		mapping map[string]string
+		blocked []string
+		free    []string
+	}{
+		"not named":           {body: errorBody(CodeModelQuotaExhausted, "x")},
+		"named as mapped":     {body: quota("mapped-b")},
+		"named as the client": {body: quota(" client-a "), blocked: []string{"client-a"}},
+		"named as mapped, which is mapped itself": {body: quota("mapped-b"),
+			mapping: map[string]string{"client-a": "mapped-b", "mapped-b": "mapped-c"}, free: []string{"mapped-c"}},
+		"another model": {body: quota("client-z"), mapping: map[string]string{"client-a": "mapped-b", "client-z": "mapped-z"},
+			blocked: []string{"client-z", "mapped-z"}, free: []string{"mapped-b"}},
+	} {
+		h := newFakeHost()
+		gate := NewModelGate(h.fn(), "")
+		gate.now = func() time.Time { return testNow }
+		in := classifyRequest(429, tc.body, nil)
+		in.Meta.Model = "client-a"
+		if tc.mapping == nil {
+			tc.mapping = map[string]string{"client-a": "mapped-b"}
+		}
+		if name != "another model" {
+			tc.blocked = append(tc.blocked, "mapped-b")
+		}
+		in.Account.Properties = &pluginv1.AccountProperties{ModelMapping: tc.mapping}
+		(&Classifier{Identity: newID, ModelGate: gate}).Classify(t.Context(), in, testNow)
+
+		want := map[string]pluginv1.ModelAvailability_State{"mapped-other": pluginv1.ModelAvailability_AVAILABLE}
+		for _, m := range tc.blocked {
+			want[m] = pluginv1.ModelAvailability_UNAVAILABLE
+		}
+		for _, m := range tc.free {
+			want[m] = pluginv1.ModelAvailability_AVAILABLE
+		}
+		ask := &pluginv1.CheckModelAvailabilityRequest{}
+		for m := range want {
+			ask.Candidates = append(ask.Candidates, &pluginv1.ModelAvailabilityCandidate{AccountId: 7, Model: m, ClientModel: "client-a"})
+		}
+		for _, r := range gate.EvaluateCandidates(t.Context(), ask, testNow).GetResults() {
+			if r.GetState() != want[r.GetModel()] {
+				t.Errorf("%s: %s is %v", name, r.GetModel(), r.GetState())
+			}
+		}
+	}
+}
+
 func TestClassifierSavesIssue(t *testing.T) {
 	h := newFakeHost()
 	c := &Classifier{Identity: newID, Issues: NewAccountIssueStore(h.fn(), "")}
@@ -234,13 +292,58 @@ func TestParseStandardError(t *testing.T) {
 		`{"error":{"resets_at":1800000000000}}`:                    {ResetsAt: 1800000000},
 		`{"error":{"resets_at":"2027-01-15T08:00:00Z"}}`:           {ResetsAt: 1800000000},
 		`{"error":{"resets_at":-5,"resets_in_seconds":"30"}}`:      {ResetsInSeconds: 30},
-		`{"error":{"code":"c"`:                                     {},
-		`["error"]`:                                                {},
-		``:                                                         {},
+		`["error"]`: {},
+		``:          {},
 	} {
 		if got := ParseStandardError([]byte(body)); got != want {
 			t.Errorf("%s\ngot  %+v\nwant %+v", body, got, want)
 		}
+	}
+}
+
+// The core passes on the first 4096 bytes of a body.
+func TestParseStandardErrorCutShort(t *testing.T) {
+	for body, want := range map[string]StandardError{
+		`{"error":{"code":"c"`:                                      {Code: "c"},
+		`{"error":{"code":"c","message":"half a mess`:               {Code: "c"},
+		`{"error":{"code":"c","message":"half \\`:                   {Code: "c"},
+		`{"error" : {"code" : "c" , "type"`:                         {Code: "c"},
+		`{"code":"c","verify_url":"v","model":"mo`:                  {Code: "c", VerifyURL: "v"},
+		`{"type":"error","error":{"type":"t","code":"c","x":{"y":[`: {Type: "t", Code: "c"},
+		`{"response":{"id":"r","error":{"code":"c","m`:              {Code: "c"},
+		`{"error":{"resets_at":1800000000,"x`:                       {ResetsAt: 1800000000},
+		`{"error":{"code":"c","resets_at":1800`:                     {Code: "c"}, // digits are missing
+		`{"error":{"code":"c"},"x":"`:                               {Code: "c"},
+		`{"error":{"code":"c",}`:                                    {}, // wrong, not cut
+		`{"error":{"code":"c"}} x`:                                  {},
+		`{"error":"half`:                                            {},
+		`{`:                                                         {},
+		`<html>`:                                                    {},
+	} {
+		if got := ParseStandardError([]byte(body)); got != want {
+			t.Errorf("%s\ngot  %+v\nwant %+v", body, got, want)
+		}
+	}
+}
+
+func TestClassifierReadsCutBody(t *testing.T) {
+	const url = "https://v.test/1"
+	body := `{"error":{"code":"verification_required","verify_url":"` + url + `","message":"` + strings.Repeat("x", 5000) + `"}}`
+	h := newFakeHost()
+	c := &Classifier{Identity: newID, Issues: NewAccountIssueStore(h.fn(), "")}
+	if c.Classify(t.Context(), classifyRequest(403, body[:4096], nil), testNow).GetAutomaticState() == nil {
+		t.Error("the account is not disabled")
+	}
+	if issue, _, _ := c.Issues.GetIssue(t.Context(), 7); issue.VerifyURL != url {
+		t.Errorf("issue %+v", issue)
+	}
+
+	// The core has the whole message of a request's fault: it returns it.
+	body = strings.ReplaceAll(body, CodeVerificationRequired, CodeInvalidRequest)
+	resp := c.Classify(t.Context(), classifyRequest(400, body[:4096], nil), testNow)
+	if resp.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT ||
+		resp.GetClientMessage()+resp.GetClientErrorType()+resp.GetClientErrorCode() != "" {
+		t.Errorf("the body is not passed through: %v", resp)
 	}
 }
 

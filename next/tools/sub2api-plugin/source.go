@@ -96,7 +96,7 @@ func pluginDigest(dir string) (string, error) {
 		return "", err
 	}
 	for _, m := range shared {
-		if err := hashSourceTree(h, m.dir, sharedSourcePrefix+m.name+"/", nil, packedSource); err != nil {
+		if err := hashSharedTree(h, m.dir, sharedSourcePrefix+m.name+"/", sharedModuleSource); err != nil {
 			return "", fmt.Errorf("replaced module %s: %w", m.name, err)
 		}
 	}
@@ -105,11 +105,37 @@ func pluginDigest(dir string) (string, error) {
 		return "", err
 	}
 	if ui != "" {
-		if err := hashSourceTree(h, ui, sharedUIPrefix, nil, sharedUISource); err != nil {
+		if err := hashSharedTree(h, ui, sharedUIPrefix, sharedUISource); err != nil {
 			return "", fmt.Errorf("shared plugin UI: %w", err)
 		}
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// hashSharedTree is hashSourceTree for sources shared with other plugins. A
+// build follows a symbolic link the digest would miss, so one is an error.
+func hashSharedTree(h hash.Hash, dir, prefix string, keep func(rel string, d fs.DirEntry) bool) error {
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			return skipUnpackedDir(p, rel, d.Name(), nil)
+		}
+		if d.Type()&fs.ModeSymlink != 0 && !unpackedDirName(d.Name()) {
+			return fmt.Errorf("%s is a symbolic link: shared sources must be regular files", rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return hashSourceTree(h, dir, prefix, nil, keep)
 }
 
 // hashSourceTree hashes the files below dir keep accepts, each named prefix
@@ -138,16 +164,31 @@ func hashSourceTree(h hash.Hash, dir, prefix string, vendored map[string]bool, k
 // nested standalone Go module (a companion service with its own go.mod). A
 // nested module in vendored is compiled into the plugin and stays.
 func skipUnpackedDir(p, rel, name string, vendored map[string]bool) error {
-	if rel != "." && (unpackedDirs[name] || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || hasRegularGoMod(p) && !vendored[rel]) {
+	if rel != "." && (unpackedDirName(name) || hasRegularGoMod(p) && !vendored[rel]) {
 		return filepath.SkipDir
 	}
 	return nil
+}
+
+func unpackedDirName(name string) bool {
+	return unpackedDirs[name] || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
 }
 
 // sharedSourcePrefix starts the hashed name of a file of a shared module. No
 // file of the plugin itself is named so: directories starting with "_" are
 // skipped.
 const sharedSourcePrefix = "_replace/"
+
+// lockFiles are those unpackedFiles does not name: adding them there would
+// change the digests released versions are registered with.
+var lockFiles = regexp.MustCompile(`(^|/)(go\.work|go\.work\.sum|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock)$`)
+
+// sharedModuleSource reports whether the file rel of a shared module counts:
+// any but tests, docs, module and lock files, since its Go code may embed
+// files of every kind.
+func sharedModuleSource(rel string, d fs.DirEntry) bool {
+	return !unpackedFiles.MatchString(rel) && !lockFiles.MatchString(rel) && !strings.HasPrefix(d.Name(), ".") && d.Type().IsRegular()
+}
 
 // sharedUIName is the directory of UI sources several plugins build into their
 // own ui (package @subhub/plugin-ui). It is no Go module, so no replace tells

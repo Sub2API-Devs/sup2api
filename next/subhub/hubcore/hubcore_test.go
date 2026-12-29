@@ -1,6 +1,7 @@
 package hubcore
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -68,6 +69,73 @@ func TestHubErrorEnvelope(t *testing.T) {
 		if got := RetryAfterSeconds(wait); got != want {
 			t.Errorf("RetryAfterSeconds(%s) = %d, want %d", wait, got, want)
 		}
+	}
+}
+
+// The core of a caller passes only the first 4096 bytes of a body on.
+func TestHubErrorEnvelopeIsNeverCut(t *testing.T) {
+	t.Parallel()
+
+	url := func(n int) string { return "https://v.test/?" + strings.Repeat("a", n-len("https://v.test/?")) }
+	type fields = struct {
+		Error struct {
+			Code      string `json:"code"`
+			Message   string `json:"message"`
+			Model     string `json:"model"`
+			VerifyURL string `json:"verify_url"`
+			AppealURL string `json:"appeal_url"`
+		} `json:"error"`
+	}
+	for name, tc := range map[string]struct {
+		in     HubError
+		verify int // bytes kept
+		appeal int
+		model  int
+	}{
+		"long message":      {in: HubError{Code: CodeVerificationRequired, Message: strings.Repeat("慢", 5000), VerifyURL: url(2048)}, verify: 2048},
+		"long URL":          {in: HubError{Code: CodeVerificationRequired, Message: "m", VerifyURL: url(2049), AppealURL: url(20)}, appeal: 20},
+		"both URLs, verify": {in: HubError{Code: CodeVerificationRequired, Message: "m", VerifyURL: url(2048), AppealURL: url(2048)}, verify: 2048},
+		"both URLs, ban":    {in: HubError{Code: CodeAccountBanned, Message: "m", VerifyURL: url(2048), AppealURL: url(2048)}, appeal: 2048},
+		"escaped message":   {in: HubError{Code: CodeAccountBanned, Message: strings.Repeat("<", 1024), AppealURL: url(1500)}, appeal: 1500},
+		"everything": {in: HubError{
+			Code: CodeAccountBanned, Type: strings.Repeat("\x01", 999), Param: strings.Repeat("&", 999), Model: strings.Repeat("<", 256),
+			Message: strings.Repeat("\xff", 9999), VerifyURL: strings.Repeat("&", 2048), AppealURL: strings.Repeat("&", 2048),
+		}, model: 256},
+		"long model": {in: HubError{Code: CodeModelQuotaExhausted, Message: "m", Model: strings.Repeat("m", 257)}},
+	} {
+		before := tc.in
+		raw := tc.in.Envelope()
+		var got fields
+		if err := json.Unmarshal(raw, &got); err != nil || len(raw) >= 4096 {
+			t.Errorf("%s: %d bytes, %v", name, len(raw), err)
+			continue
+		}
+		e := got.Error
+		if e.Code != tc.in.Code || e.Message == "" || len(e.VerifyURL) != tc.verify || len(e.AppealURL) != tc.appeal || len(e.Model) != tc.model {
+			t.Errorf("%s: kept %+v", name, e)
+		}
+		if tc.in != before {
+			t.Errorf("%s: Envelope changed the error", name)
+		}
+	}
+	long := HubError{Code: CodeRateLimited, Message: strings.Repeat("a", 1023) + "慢"}
+	if raw := string(long.Envelope()); !strings.Contains(raw, strings.Repeat("a", 1023)+`"`) {
+		t.Errorf("a character was split: %s", raw)
+	}
+	if got := string((*HubError)(nil).Envelope()); got != `{"error":null}` {
+		t.Errorf("nil envelope = %s", got)
+	}
+}
+
+func TestNewModelQuotaExhaustedError(t *testing.T) {
+	t.Parallel()
+
+	want := HubError{HTTPStatus: 429, RetryAfterSec: 60, Code: CodeModelQuotaExhausted, Type: TypeRateLimit, Model: "m-1", Message: "used up"}
+	if got := NewModelQuotaExhaustedError(" m-1 ", "used up", 60); *got != want {
+		t.Errorf("error = %+v, want %+v", *got, want)
+	}
+	if got := NewModelQuotaExhaustedError("m", "", -1); got.RetryAfterSec != 0 {
+		t.Errorf("Retry-After = %d", got.RetryAfterSec)
 	}
 }
 

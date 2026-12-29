@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -48,7 +49,7 @@ type StandardError struct {
 	Message         string
 	Type            string
 	Code            string
-	Model           string // the model a per-model limit is about
+	Model           string // the model a per-model limit is about, as the hub was asked for it
 	VerifyURL       string // where the account's owner verifies it
 	AppealURL       string // where a ban is appealed
 	ResetsAt        int64  // unix seconds
@@ -63,6 +64,50 @@ func parseObject(raw []byte) jsonObject {
 		return nil
 	}
 	return o
+}
+
+// parsePartial is parseObject for a body that may be cut short, as the core
+// cuts what it passes on (4 KiB). It keeps the values that came completely and
+// the beginning of an object that did not. JSON that is wrong rather than cut
+// has none.
+func parsePartial(raw []byte) (o jsonObject, partial bool) {
+	if o := parseObject(raw); o != nil {
+		return o, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, false
+	}
+	o = jsonObject{}
+	for {
+		t, err := dec.Token()
+		key, isKey := t.(string)
+		if isCut(err) {
+			return o, true
+		}
+		if err != nil || !isKey {
+			return nil, false
+		}
+		rest := bytes.TrimLeft(raw[dec.InputOffset():], ": \t\r\n")
+		var v json.RawMessage
+		err = dec.Decode(&v)
+		switch {
+		case isCut(err) && bytes.HasPrefix(rest, []byte("{")):
+			o[key] = rest
+			return o, true
+		case isCut(err), err == nil && dec.InputOffset() == int64(len(raw)) && isNumber(v):
+			return o, true // more digits may have followed
+		case err != nil:
+			return nil, false
+		}
+		o[key] = v
+	}
+}
+
+func isCut(err error) bool { return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) }
+
+func isNumber(v json.RawMessage) bool {
+	return len(v) > 0 && (v[0] == '-' || v[0] >= '0' && v[0] <= '9')
 }
 
 // text is the string at key, or the digits of a number.
@@ -130,24 +175,31 @@ func (o jsonObject) standardError() StandardError {
 // ParseStandardError reads the error of an answer or of a stream's error
 // frame: {"error": {...}}, {"response": {"error": {...}}}, {"detail": ...} or
 // the fields at the top level; error and detail may be plain strings. A body
-// that is not a JSON object has none.
+// that is not a JSON object has none; of one that was cut short, the fields
+// before the cut count.
 func ParseStandardError(body []byte) StandardError {
-	root := parseObject(body)
+	e, _ := parseStandardError(body)
+	return e
+}
+
+func parseStandardError(body []byte) (e StandardError, partial bool) {
+	root, partial := parsePartial(body)
 	if root == nil {
-		return StandardError{}
+		return StandardError{}, false
 	}
+	response, _ := parsePartial(root["response"])
 	for _, o := range []struct {
 		in  jsonObject
 		key string
-	}{{root, "error"}, {parseObject(root["response"]), "error"}, {root, "detail"}} {
-		if e := parseObject(o.in[o.key]); e != nil {
-			return e.standardError()
+	}{{root, "error"}, {response, "error"}, {root, "detail"}} {
+		if e, _ := parsePartial(o.in[o.key]); e != nil {
+			return e.standardError(), partial
 		}
 		if msg := o.in.text(o.key); msg != "" {
-			return StandardError{Message: msg}
+			return StandardError{Message: msg}, partial
 		}
 	}
-	return root.standardError()
+	return root.standardError(), partial
 }
 
 // ParseRetryAfter reads the Retry-After header (any case), in seconds or as an

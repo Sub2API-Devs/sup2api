@@ -30,16 +30,16 @@ const MaskedSecret = "******"
 // Identity is what distinguishes one hub from another.
 type Identity struct {
 	PluginKey        string // key of the plugin, as in its manifest
-	HubDisplayName   string // name shown to administrators, e.g. "Grok Hub"
+	HubDisplayName   string // name shown to administrators, e.g. "Acme Hub"
 	AdminKeyPrefix   string // prefix of the hub's management keys
 	AccountKeyPrefix string // prefix of the hub's per-account keys
-	HeaderPrefix     string // prefix of the hub's request headers, e.g. "X-Grok-Hub-"
+	HeaderPrefix     string // prefix of the hub's request headers, e.g. "X-Acme-Hub-"
 	GatewaySigV1Tag  string // only for a hub with released versions that know v1 alone
-	GatewaySigV2Tag  string // e.g. "grok-hub-gw-v2"
+	GatewaySigV2Tag  string // e.g. "acme-hub-gw-v2"
 }
 
 // ServiceName is the display name as a service is called in logs and hosts:
-// "Grok Hub" is "grok-hub".
+// "Acme Hub" is "acme-hub".
 func (id Identity) ServiceName() string {
 	return strings.ToLower(strings.Join(strings.Fields(id.HubDisplayName), "-"))
 }

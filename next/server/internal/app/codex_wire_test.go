@@ -78,6 +78,8 @@ type mockCodexHubServer struct {
 	responseCalls []recordedHubCall
 	imageCalls    []recordedHubCall
 	wsConns       []recordedHubWS
+	// failResponse, when set, may answer a /v1/responses call of the account key instead of the hub.
+	failResponse func(w http.ResponseWriter, key string, call recordedHubCall) bool
 }
 
 func newMockCodexHubServer(t *testing.T, adminKey string) *mockCodexHubServer {
@@ -468,8 +470,12 @@ func (m *mockCodexHubServer) serveResponsesHTTP(w http.ResponseWriter, r *http.R
 	m.mu.Lock()
 	m.responseCalls = append(m.responseCalls, call)
 	idx := len(m.responseCalls)
+	fail := m.failResponse
 	m.mu.Unlock()
 
+	if fail != nil && fail(w, key, call) {
+		return
+	}
 	if acc.Exhausted {
 		resetUnix := time.Now().Add(30 * time.Minute).Unix()
 		w.Header().Set("Content-Type", "application/json")

@@ -22,6 +22,7 @@ const (
 	issueMemoTTL         = 5 * time.Second
 	maxIssueMessageBytes = 1000
 	maxIssueURLBytes     = 4096
+	accountStatusActive  = "active"
 )
 
 // AccountIssue is a block of an account its owner has to act on: a ban
@@ -75,7 +76,16 @@ func (s *AccountIssueStore) SaveIssue(ctx context.Context, accountID int64, issu
 	if err != nil {
 		return err
 	}
-	return kv.Set(ctx, s.ns, accountKVKey(accountID), raw, 0)
+	return kv.Set(ctx, s.ns, accountKVKey(accountID), raw, issueTTL(issue.Code))
+}
+
+// issueTTL is how long the account stays disabled for the issue: a record
+// nobody cleared does not outlive the block it explains.
+func issueTTL(code string) time.Duration {
+	if code == CodeAccountBanned {
+		return banDisable
+	}
+	return credentialDisable
 }
 
 func webURL(raw string) string {
@@ -147,8 +157,9 @@ func (s *AccountIssueStore) DeleteIssue(ctx context.Context, accountID int64) er
 // acted and forgets the issue. Only an automatic disable or cooldown whose
 // reason starts with clearReasonPrefix is lifted (e.g.
 // ReasonVerificationRequired; "" lifts any): the answer says what the
-// account's status is now. The issue stays when the account could not be
-// restored, so that it can be tried again.
+// account's status is now. The issue stays unless that is active, e.g. when
+// the account is disabled for another reason or by an administrator, so that
+// it can be tried again.
 func (s *AccountIssueStore) ClearIssueAndRestore(ctx context.Context, accountID int64, clearReasonPrefix string) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	resp, err := pluginsdk.SetAccountAutomaticState(ctx, s.host.host(), &pluginv1.SetAccountAutomaticStateRequest{
 		AccountId: accountID,
@@ -159,6 +170,9 @@ func (s *AccountIssueStore) ClearIssueAndRestore(ctx context.Context, accountID 
 	})
 	if err != nil {
 		return nil, err
+	}
+	if resp.GetStatus() != accountStatusActive {
+		return resp, nil
 	}
 	return resp, s.DeleteIssue(ctx, accountID)
 }
