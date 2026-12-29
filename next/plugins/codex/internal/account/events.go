@@ -80,7 +80,7 @@ func (s *Service) afterAccountEvent(ctx context.Context, e subhubclient.AccountE
 // credentials ran into. Used-up quota stays: it may be the same upstream account.
 func (s *Service) liftCredentialBlocks(ctx context.Context, id int64) {
 	for _, prefix := range []string{
-		AuthRejectedReason, CredentialRejectedReason,
+		AuthRejectedReason, CredentialRejectedReason, AccountRefusedReason,
 		subhubclient.ReasonAccountBanned, subhubclient.ReasonVerificationRequired,
 	} {
 		_, err := pluginsdk.SetAccountAutomaticState(ctx, s.host(), &pluginv1.SetAccountAutomaticStateRequest{

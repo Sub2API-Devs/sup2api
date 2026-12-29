@@ -247,11 +247,11 @@ func TestClassifyErrorAllCategories(t *testing.T) {
 			wantAction: fail, wantEffect: cool, wantCode: "local_bridge_unavailable", wantLocal: true,
 		},
 		{
-			name:       "403 W-16 workspace denied via x-error-json detail.code permanently disables",
+			name:       "403 W-16 workspace denied via x-error-json detail.code disables",
 			status:     403,
 			headers:    map[string]string{"x-error-json": xErr(`{"detail":{"code":"invalid_workspace_selected"}}`)},
 			body:       `{"message":"forbidden"}`,
-			wantAction: fail, wantEffect: dis, wantCode: "invalid_workspace_selected",
+			wantAction: fail, wantEffect: dis, wantCode: "invalid_workspace_selected", wantAutoDis: true,
 		},
 		{
 			name:       "403 request_authorization_denied in body returns to client",

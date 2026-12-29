@@ -47,13 +47,34 @@ func (p *Plugin) BuildUpstream(_ context.Context, in *pluginv1.ExecuteRequest) (
 		if err != nil {
 			return nil, err
 		}
-		u.DefaultHeader("content-type", jsonType).Body(body)
+		if ct := multipartType(in); ct != "" {
+			u.Header("content-type", ct)
+		} else {
+			u.DefaultHeader("content-type", jsonType)
+		}
+		u.Body(body)
 	}
 	subhubclient.ApplyGatewayHeaders(HubIdentity, u, in.GetMeta(), r.model, p.saved().HubAPIKey, key, false)
 	if r.model != "" {
 		u.Model(r.model)
 	}
 	return u.Build()
+}
+
+// multipartType is the content type of an uploaded recording, "" for any other
+// request. Its boundary is the client's: the hub cannot read the body by
+// another content type.
+func multipartType(in *pluginv1.ExecuteRequest) string {
+	if in.GetMeta().GetProtocol() != ProtocolAudioSTT {
+		return ""
+	}
+	for name, v := range in.GetInboundHeaders() {
+		const form = "multipart/form-data"
+		if v = strings.TrimSpace(v); strings.EqualFold(name, "content-type") && len(v) >= len(form) && strings.EqualFold(v[:len(form)], form) {
+			return v
+		}
+	}
+	return ""
 }
 
 // route is where a request goes on the hub, and the model it is for.

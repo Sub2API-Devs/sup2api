@@ -356,7 +356,8 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Now bind a local proxy on 501 (patching ONLY proxy_url), then clear it (patching ONLY clear_proxy),
+	// Now bind a local proxy on 501 (patching ONLY proxy_url), then clear it with new
+	// credentials (patching clear_proxy and the name a new hub account does not know),
 	// plus DELETE on account.deleted!
 	h.sdk.Host.Accounts[501].Proxy = &pluginv1.AccountProxy{Id: 84, Protocol: "http", Host: "198.51.100.84", Port: 8443}
 	h.handleEvents(
@@ -384,7 +385,7 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 		patchReqs[0] != "PATCH https://hub.codex.test/api/v1/accounts/77" ||
 		len(patchPayloads[0].Map()) != 1 || patchPayloads[0].Get("proxy_url").Str != "http://198.51.100.84:8443" ||
 		patchReqs[1] != "PATCH https://hub.codex.test/api/v1/accounts/77" ||
-		len(patchPayloads[1].Map()) != 1 || !patchPayloads[1].Get("clear_proxy").Bool() ||
+		len(patchPayloads[1].Map()) != 2 || patchPayloads[1].Get("name").Str == "" || !patchPayloads[1].Get("clear_proxy").Bool() ||
 		patchReqs[2] != "DELETE https://hub.codex.test/api/v1/accounts/77" {
 		t.Fatalf("unexpected delta OnEvents Hub calls: reqs=%v payloads=%v", patchReqs, patchPayloads)
 	}
