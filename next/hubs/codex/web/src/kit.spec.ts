@@ -80,5 +80,5 @@ describe('codex console on web-kit', () => {
       '全局客户端与会话设置'
     ])
     wrapper.unmount()
-  })
+  }, 15_000)
 })

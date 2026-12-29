@@ -12,7 +12,7 @@ import {
   type ThresholdDir
 } from './host'
 import { DEFAULT_AUTOMATION } from './settings'
-import { createSummaryCache } from './summaryCache'
+import { createSummaryCache } from '@subhub/plugin-ui'
 
 // Cached per-account automation summaries (POST /automation/summary) and pure
 // policy resolution / formatting helpers shared by CodexAuthForm,
@@ -52,9 +52,12 @@ export const automationAnswered = (id: number) => summaries.answered(id)
 export const requestAutomation = (id: number) => summaries.request(id)
 export const setAccountAutomation = (id: number, summary: AccountAutomationSummary) => summaries.set(id, summary)
 
-export function invalidateAutomation(id?: number) {
-  summaries.invalidate(id)
-  if (id === undefined) latestDefaults.value = { ...DEFAULT_AUTOMATION }
+export const invalidateAutomation = (id: number) => summaries.invalidate(id)
+
+/** Forgets every summary and the defaults. */
+export function clearAutomation() {
+  summaries.clear()
+  latestDefaults.value = { ...DEFAULT_AUTOMATION }
 }
 
 function normalizeAutoMode(v: unknown): AutoMode {

@@ -1,6 +1,9 @@
 import { ElMessage } from 'element-plus'
 import type { Preferences } from '../composables/createPreferences'
 
+/** The colours of an Element Plus tag or button. */
+export type TagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
+
 export function parseTimestampMs(raw?: string | number | null): number | null {
   if (raw === null || raw === undefined || raw === '') return null
   if (typeof raw === 'number') {
@@ -31,6 +34,25 @@ export function formatDateShort(raw?: string | number | null): string {
   const d = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/** Time left until a moment, e.g. "2d 4h"; '' when the moment is unknown and passedText once it is over. */
+export function formatCountdown(raw: string | number | null | undefined, passedText: string): string {
+  const ms = parseTimestampMs(raw)
+  if (!ms) return ''
+  const left = ms - Date.now()
+  if (left <= 0) return passedText
+  const minutes = Math.floor(left / 60_000)
+  const days = Math.floor(minutes / 1440)
+  const hours = Math.floor((minutes % 1440) / 60)
+  if (days > 0) return `${days}d ${hours}h`
+  return hours > 0 ? `${hours}h ${minutes % 60}m` : `${Math.max(1, minutes)}m`
+}
+
+/** 65 -> "1:05". */
+export function formatSecondsClock(seconds: number): string {
+  const s = Math.max(0, Math.floor(seconds))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
 /** "team_plus" -> "Team Plus", for plan names a Hub has no label for. */

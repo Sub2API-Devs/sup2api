@@ -27,13 +27,16 @@ async function handleSave() {
     ElMessage.warning(t('edit.proxyRequired'))
     return
   }
-  const payload: UpdateAccountPayload = { name: form.name.trim() }
+  // Only what was changed, so that saving never overwrites what another administrator did meanwhile.
+  const payload: UpdateAccountPayload = {}
+  const name = form.name.trim()
+  if (name !== props.account.name) payload.name = name
   if (form.mode === 'replace') payload.proxy_url = proxy
   if (form.mode === 'clear') payload.clear_proxy = true
 
   saving.value = true
   try {
-    await updateAccount(props.account.id, payload)
+    if (Object.keys(payload).length > 0) await updateAccount(props.account.id, payload)
     ElMessage.success(t('edit.savedToast'))
     visible.value = false
     emit('saved')

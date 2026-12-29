@@ -8,7 +8,7 @@ import {
   refreshAccountUsage,
   testAccountLiveness
 } from '@/api/hub'
-import { AccountKeyResultBox } from '@subhub/web-kit'
+import { AccountKeyResultBox, runPool } from '@subhub/web-kit'
 import { localizeBilingualMessage, t, useAutoRefreshSubscription, useCurrentUser } from '@/kit'
 import type { GptAccount } from '@/api/types'
 import { createHubStore } from '@/stores/hub'
@@ -22,24 +22,26 @@ import AccountModelTestDialog from '@/components/AccountModelTestDialog.vue'
 const { isViewer } = useCurrentUser()
 const {
   loading,
-  overviewLoading,
   stats,
   filters,
+  searchInput,
   accounts,
   total,
   filtered,
   busyMap,
   rotatedKeyDialog,
-  loadDashboard,
-  applyFilterChange,
+  load,
+  applyFilters,
+  submitSearch,
   closeRotatedKeyDialog,
   rotateKey
 } = createHubStore()
 const batchRefreshing = ref(false)
+const REFRESH_CONCURRENCY = 5
 
 const planFilterOptions = computed(() => getPlanFilterOptions())
 const statusFilterOptions = computed(() => [
-  { value: 'all', label: t('status.all') },
+  { value: '', label: t('status.all') },
   ...ACCOUNT_STATUSES.map((value) => ({ value, label: formatStatusMeta(value).label }))
 ])
 
@@ -50,12 +52,8 @@ const editTarget = ref<GptAccount | null>(null)
 const modelTestDialogVisible = ref(false)
 const modelTestTarget = ref<GptAccount | null>(null)
 
-onMounted(() => void loadDashboard(false))
-useAutoRefreshSubscription((silent) => loadDashboard(silent))
-
-function handleFilterChange() {
-  void applyFilterChange()
-}
+onMounted(() => void load(false))
+useAutoRefreshSubscription(load)
 
 function openCreateDialog() {
   reauthTarget.value = null
@@ -84,21 +82,21 @@ function openBatchModelTestDialog() {
 
 async function handleBatchRefresh() {
   batchRefreshing.value = true
+  let count = 0
+  let failed = 0
   try {
-    const results = await Promise.allSettled(
-      accounts.value.map((acc) => refreshAccountUsage(acc.id, true))
-    )
-    await loadDashboard(true)
-    const failed = results.filter((res) => res.status === 'rejected').length
-    const count = results.length - failed
-    if (failed > 0) {
-      ElMessage.warning(t('accounts.batchRefreshedPartialToast', { count, failed }))
-    } else {
-      ElMessage.success(t('accounts.batchRefreshedToast', { count }))
-    }
+    await runPool(accounts.value, REFRESH_CONCURRENCY, async ({ id }) => {
+      await refreshAccountUsage(id, true).then(
+        () => (count += 1),
+        () => (failed += 1)
+      )
+    })
+    await load(true)
   } finally {
     batchRefreshing.value = false
   }
+  if (failed > 0) ElMessage.warning(t('accounts.batchRefreshedPartialToast', { count, failed }))
+  else ElMessage.success(t('accounts.batchRefreshedToast', { count }))
 }
 
 async function handleTestAccount(row: GptAccount) {
@@ -123,7 +121,7 @@ async function handleTestAccount(row: GptAccount) {
     // Handled by apiRequest
   } finally {
     busyMap[key] = false
-    await loadDashboard(true)
+    await load(true)
   }
 }
 
@@ -138,7 +136,7 @@ async function handleRefreshUsage(row: GptAccount) {
   } finally {
     busyMap[key] = false
     // A failure can change the account status too (e.g. rejected upstream token).
-    await loadDashboard(true)
+    await load(true)
   }
 }
 
@@ -177,7 +175,7 @@ async function handleConsumeReset(row: GptAccount) {
   } catch {
     // Handled by apiRequest
   } finally {
-    await loadDashboard(true)
+    await load(true)
   }
 }
 
@@ -192,7 +190,7 @@ async function handleDeleteAccount(row: GptAccount) {
   try {
     await deleteAccount(row.id)
     ElMessage.success(t('accounts.deletedToast', { id: row.id }))
-    await loadDashboard(true)
+    await load(true)
   } catch {
     // Handled by apiRequest
   }
@@ -221,21 +219,22 @@ async function handleDeleteAccount(row: GptAccount) {
       </div>
     </div>
 
-    <AccountOverviewCards :stats="stats" :loading="overviewLoading" />
+    <AccountOverviewCards :stats="stats" :loading="loading" />
 
     <el-card shadow="never" class="cxh-card">
       <div class="cxh-toolbar">
         <el-input
-          v-model="filters.search"
+          v-model="searchInput"
+          data-testid="filter-search"
           :placeholder="t('accounts.searchPlaceholder')"
           :prefix-icon="Search"
           clearable
           style="width: 310px"
-          @clear="handleFilterChange"
-          @keyup.enter="handleFilterChange"
+          @clear="submitSearch"
+          @keyup.enter="submitSearch"
         />
 
-        <el-select v-model="filters.status" style="width: 155px" @change="handleFilterChange">
+        <el-select v-model="filters.status" style="width: 155px" :empty-values="[null, undefined]" @change="applyFilters">
           <el-option
             v-for="opt in statusFilterOptions"
             :key="opt.value"
@@ -244,7 +243,7 @@ async function handleDeleteAccount(row: GptAccount) {
           />
         </el-select>
 
-        <el-select v-model="filters.plan_type" style="width: 150px" @change="handleFilterChange">
+        <el-select v-model="filters.plan_type" style="width: 150px" :empty-values="[null, undefined]" @change="applyFilters">
           <el-option
             v-for="opt in planFilterOptions"
             :key="opt.value"
@@ -253,7 +252,7 @@ async function handleDeleteAccount(row: GptAccount) {
           />
         </el-select>
 
-        <el-button type="primary" plain @click="handleFilterChange">{{ t('common.search') }}</el-button>
+        <el-button type="primary" plain data-testid="btn-search" @click="submitSearch">{{ t('common.search') }}</el-button>
       </div>
 
       <AccountsTable
@@ -279,8 +278,8 @@ async function handleDeleteAccount(row: GptAccount) {
           :page-sizes="[10, 20, 50, 100]"
           :total="total"
           layout="total, sizes, prev, pager, next"
-          @current-change="() => loadDashboard(false)"
-          @size-change="handleFilterChange"
+          @current-change="() => load(false)"
+          @size-change="applyFilters"
         />
       </div>
     </el-card>
@@ -288,23 +287,29 @@ async function handleDeleteAccount(row: GptAccount) {
     <AccountAuthDialog
       v-model:visible="authDialogVisible"
       :reauth-account="reauthTarget"
-      @completed="() => loadDashboard(true)"
+      @completed="() => load(true)"
     />
 
     <AccountEditDialog
       v-model:visible="editDialogVisible"
       :account="editTarget"
-      @saved="() => loadDashboard(true)"
+      @saved="() => load(true)"
     />
 
     <AccountModelTestDialog
       v-model:visible="modelTestDialogVisible"
       :account="modelTestTarget"
       :accounts="accounts"
-      @completed="() => loadDashboard(true)"
+      @completed="() => load(true)"
     />
 
-    <el-dialog v-model="rotatedKeyDialog.visible" :title="t('accounts.rotatedDialogTitle')" width="560px">
+    <el-dialog
+      :model-value="rotatedKeyDialog.visible"
+      :title="t('accounts.rotatedDialogTitle')"
+      width="560px"
+      :close-on-click-modal="false"
+      @update:model-value="closeRotatedKeyDialog"
+    >
       <AccountKeyResultBox
         :title="t('accounts.rotatedBoxTitle')"
         :account="rotatedKeyDialog.account"

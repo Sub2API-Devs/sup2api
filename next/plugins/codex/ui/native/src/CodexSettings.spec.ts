@@ -5,11 +5,16 @@ import { ApiError, type PluginHost } from '@sub2api/host'
 import { SECRET_MASK, SSettingsPage, type PluginSettingsForm } from '@sub2api/ui'
 import { cleanup, fakeCore, fakeHost, mountSettings as mount } from '@sub2api/ui/testing'
 import CodexSettings from './CodexSettings.vue'
-import { cachedAutomationDefaults, invalidateAutomation } from './automation'
+import { cachedAutomationDefaults, clearAutomation } from './automation'
 import { setHost, useCodexHost, type HubRemoteSettings, type HubSettingsRouteResponse } from './host'
-import { pickRemoteSettings, SETTINGS_DEFAULTS } from './settings'
+import { REMOTE_DEFAULTS } from './settings'
 
 type M = Record<string, any>
+
+const SETTINGS_DEFAULTS = { hub_base_url: '', hub_api_key: '', ...REMOTE_DEFAULTS }
+/** The settings of Codex Hub in `values`; those missing have their default. */
+const pickRemoteSettings = (values: M) =>
+  Object.fromEntries(Object.entries(REMOTE_DEFAULTS).map(([k, v]) => [k, values[k] ?? v])) as unknown as HubRemoteSettings
 
 const LINUX_CLI_UA = 'codex-tui/0.180.0 (Ubuntu 24.4.0; x86_64) xterm-256color (codex-tui; 0.180.0)'
 const MAC_DESKTOP_UA = 'Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)'
@@ -83,7 +88,7 @@ const pickIdentityMode = (w: VueWrapper, mode: 'host' | 'preset') =>
 
 afterEach(() => {
   unmountCustom()
-  invalidateAutomation()
+  clearAutomation()
   cleanup()
 })
 
@@ -94,7 +99,7 @@ describe('CodexSettings', () => {
     expect(settings.value()).toEqual(SETTINGS_DEFAULTS)
     expect(settings.dirty.value).toBe(false)
 
-    await input(w, 'hub-base-url').setValue('51.81.184.226:18900')
+    await input(w, 'hub-base-url').setValue('203.0.113.10:18900')
     await input(w, 'hub-api-key').setValue('cxh_adm_secret_token')
     // First setup: the remote settings open once the connection is saved and the hub's are loaded.
     expect(remoteLocked(w)).toBe(true)
@@ -120,7 +125,7 @@ describe('CodexSettings', () => {
     expect(await settings.save()).toBe(true)
     expect(core.puts).toEqual([
       {
-        hub_base_url: '51.81.184.226:18900',
+        hub_base_url: '203.0.113.10:18900',
         hub_api_key: SECRET_MASK
       }
     ])
@@ -144,7 +149,7 @@ describe('CodexSettings', () => {
     ])
     expect(settings.value().hub_api_key).toBe(SECRET_MASK)
     expect(core.stored()).toEqual({
-      hub_base_url: '51.81.184.226:18900',
+      hub_base_url: '203.0.113.10:18900',
       hub_api_key: 'cxh_adm_secret_token'
     })
 
@@ -478,7 +483,10 @@ describe('CodexSettings', () => {
   })
 
   it('renders labels, descriptions, placeholders, and legacy custom UA preview fallback', async () => {
-    const { w } = await mountSettings({ user_agent: 'custom-legacy/1.0', originator: 'ops' })
+    const { w } = await mountSettingsWithHub({
+      values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' },
+      remote: { user_agent: 'custom-legacy/1.0', originator: 'ops' }
+    })
     for (const key of [
       'settings.hubGroup',
       'settings.hubGroupHint',
@@ -526,8 +534,7 @@ describe('CodexSettings', () => {
     }
     expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe('custom-legacy/1.0')
     expect(w.get('[data-testid="codex-settings-ua-preview-meta"]').text()).toContain('agent.uaPreviewLegacyCustom')
-    expect(input(w, 'hub-base-url').attributes('placeholder')).toBe('51.81.184.226:18900')
-    expect(input(w, 'hub-api-key').attributes('placeholder')).toBe('cxh_adm_...')
+    expect(input(w, 'hub-base-url').attributes('placeholder')).toBe('127.0.0.1:18900')
     expect(input(w, 'session-pool-size').attributes('placeholder')).toBe('4')
     expect(input(w, 'session-ttl-minutes').attributes('placeholder')).toBe('240')
     expect(input(w, 'turn-pool-size').attributes('placeholder')).toBe('5')
@@ -541,6 +548,12 @@ describe('CodexSettings', () => {
     expect((input(w, 'auto-credits-enabled').element as HTMLInputElement).checked).toBe(false)
   })
 
+  it('shows what the address and the key look like while they are empty', async () => {
+    const { w } = await mountSettings({})
+    expect(input(w, 'hub-base-url').attributes('placeholder')).toBe('127.0.0.1:18900')
+    expect(input(w, 'hub-api-key').attributes('placeholder')).toBe('cxh_adm_...')
+  })
+
   it('without edit rights every control is disabled and there is no save bar', async () => {
     const { w } = await mountSettings({}, [])
     expect(w.find('fieldset').attributes('disabled')).toBeDefined()
@@ -548,7 +561,7 @@ describe('CodexSettings', () => {
   })
 
   it('does not pollute global cachedAutomationDefaults on unsaved direction switches, syncing only after save()', async () => {
-    invalidateAutomation()
+    clearAutomation()
     const { w, settings, hubPuts } = await mountSettingsWithHub({
       values: { hub_base_url: 'http://127.0.0.1:18900', hub_api_key: 'cxh_adm_1' }
     })
@@ -620,7 +633,7 @@ describe('CodexSettings', () => {
 describe('CodexSettings rules', () => {
   const cases: Array<{ name: string; set: M; ok: boolean }> = [
     { name: 'defaults', set: {}, ok: true },
-    { name: 'bare IP:Port hub_base_url', set: { hub_base_url: '51.81.184.226:18900' }, ok: true },
+    { name: 'bare IP:Port hub_base_url', set: { hub_base_url: '203.0.113.10:18900' }, ok: true },
     { name: 'https hub_base_url', set: { hub_base_url: 'https://codex-hub.example.com' }, ok: true },
     { name: 'hub_base_url with spaces rejected', set: { hub_base_url: 'http://127.0.0.1 :18900' }, ok: false },
     { name: 'hub_base_url with query rejected', set: { hub_base_url: 'http://127.0.0.1:18900?a=1' }, ok: false },

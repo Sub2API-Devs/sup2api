@@ -2,13 +2,25 @@
 import { describe, expect, it } from 'vitest'
 import { checkMessages } from '@sub2api/ui/testing'
 import messages from './messages'
-import { KNOWN_PLANS, USAGE_POLICY_LINKS } from './flow'
+import { hubUiGaps, hubUiSources } from '@subhub/plugin-ui/testing'
+import css from './codex.css?raw'
+import { USAGE_POLICY_LINKS } from './links'
+import { KNOWN_PLANS } from './plans'
+
+const shared = hubUiSources(['useAccountIssue'])
 
 describe('messages', () => {
   checkMessages(messages, {
-    sources: import.meta.glob<string>(['./*.vue', './*.ts', '!./*.spec.ts', '!./messages.ts'], { query: '?raw', import: 'default', eager: true }),
+    sources: {
+      ...import.meta.glob<string>(['./*.vue', './*.ts', '!./*.spec.ts'], { query: '?raw', import: 'default', eager: true }),
+      ...shared
+    },
     // Keys looked up with a computed suffix: the console's plugin.codex.tabs.<component>, t(`plan.${p}`), t(`notice.links.${key}`), t(`oauth.shape.${s}`), t(`reset.window${key}`).
     dynamic: ['tabs.', 'plan.', 'notice.links.', 'oauth.shape.', 'reset.window']
+  })
+
+  it('has every message and class of the shared components', () => {
+    for (const lang of [messages.zh, messages.en]) expect(hubUiGaps(shared, lang, css)).toEqual({ messages: [], classes: [] })
   })
 
   it('describes client behaviour in terms of sessions, not internals', () => {

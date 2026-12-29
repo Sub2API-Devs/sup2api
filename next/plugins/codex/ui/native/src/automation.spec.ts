@@ -1,27 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { PluginHost } from '@sub2api/host'
-import {
-  autoCreditsFormHint,
-  automationAnswered,
-  automationOf,
-  autoResetFormHint,
-  cachedAutomationDefaults,
-  creditsBadgeView,
-  creditsSnapshotText,
-  formatDays,
-  historyEntryMeta,
-  invalidateAutomation,
-  requestAutomation,
-  resetBadgeTitle,
-  resolveEffectivePolicy
-} from './automation'
+import { autoCreditsFormHint, automationAnswered, automationOf, autoResetFormHint, cachedAutomationDefaults, clearAutomation, creditsBadgeView, creditsSnapshotText, formatDays, historyEntryMeta, invalidateAutomation, requestAutomation, resetBadgeTitle, resolveEffectivePolicy } from './automation'
 import { setHost, type AutomationSummary } from './host'
 
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key)
 
 afterEach(() => {
-  invalidateAutomation()
+  clearAutomation()
   setHost(null)
 })
 
@@ -200,7 +186,7 @@ describe('automation batch summary cache', () => {
     expect(automationAnswered(10)).toBe(false)
     expect(automationAnswered(11)).toBe(true)
 
-    invalidateAutomation()
+    clearAutomation()
     expect(automationAnswered(11)).toBe(false)
     expect(cachedAutomationDefaults().auto_reset_enabled).toBe(false)
   })

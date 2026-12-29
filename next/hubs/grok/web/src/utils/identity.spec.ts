@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { uuidV5 } from './agentId'
+import { uuidV5 } from '@subhub/web-kit'
 import {
   IDENTITY_PRESETS,
   OFFICIAL_BASE_URLS,

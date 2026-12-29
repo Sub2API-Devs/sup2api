@@ -181,6 +181,15 @@ describe('AccountAuthDialog', () => {
     expect(byId(dialog, 'oauth-start').attributes('disabled')).toBeUndefined()
   })
 
+  it('forgets the issued key however the dialog is closed', async () => {
+    const dialog = await openDialog()
+    await submitImport(dialog)
+    await flushPromises()
+    expect(dialog.html()).toContain('gkh_ak_issued')
+    await dialog.setProps({ visible: false })
+    expect(dialog.html()).not.toContain('gkh_ak_issued')
+  })
+
   it('starts the next account with a new agent id', async () => {
     const dialog = await openDialog()
     const agentId = () => (field(dialog, 'agent-id').element as HTMLInputElement).value

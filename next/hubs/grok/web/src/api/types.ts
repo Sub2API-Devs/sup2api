@@ -1,4 +1,4 @@
-export type Timestamp = string | number | null
+import type { DevicePollAnswer, Timestamp } from '@subhub/web-kit'
 
 export interface OverviewStats {
   total_accounts: number
@@ -49,21 +49,6 @@ export interface GrokAccount extends ClientIdentity {
   updated_at: Timestamp
 }
 
-export interface AccountsQuery {
-  page: number
-  page_size: number
-  search?: string
-  status?: string
-  plan_type?: string
-}
-
-export interface AccountsPage {
-  items: GrokAccount[]
-  total: number
-  page: number
-  page_size: number
-}
-
 /** Fields every way of adding or re-authorizing an account accepts. */
 export interface AuthCommonFields extends Partial<ClientIdentity> {
   name?: string
@@ -96,14 +81,6 @@ export interface DeviceStartPayload extends AuthCommonFields {
   team: boolean
 }
 
-export interface DeviceStartResponse {
-  session_id: string
-  verification_url: string
-  user_code: string
-  interval: number
-  expires_in: number
-}
-
 export interface DevicePollPayload extends AuthCommonFields {
   session_id: string
 }
@@ -113,11 +90,7 @@ export interface AuthCompleteResult {
   account_api_key: string
 }
 
-export interface DevicePollResponse extends AuthCompleteResult {
-  status: 'pending' | 'done' | 'expired' | 'error'
-  interval?: number
-  message: string
-}
+export type DevicePollResponse = AuthCompleteResult & DevicePollAnswer
 
 export interface SsoConvertPayload extends AuthCommonFields {
   sso_token: string

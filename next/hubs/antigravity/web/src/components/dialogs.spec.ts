@@ -97,6 +97,16 @@ describe('AccountAuthDialog', () => {
     expect(get('auth-result').text()).toContain('agh_ak_full_key')
   })
 
+  it('forgets the issued key however the dialog is closed', async () => {
+    mockHub({ 'POST /api/v1/accounts/import': done })
+    const { wrapper, get, click } = await open(AccountAuthDialog, null)
+    await get('input-import').setValue('1//0gExample')
+    await click('btn-import')
+    expect(wrapper.html()).toContain('agh_ak_full_key')
+    await wrapper.setProps({ visible: false })
+    expect(wrapper.html()).not.toContain('agh_ak_full_key')
+  })
+
   it('stops a cut-off JSON before it is sent', async () => {
     const { get } = await open(AccountAuthDialog, null)
     await get('input-import').setValue('{"refresh_token":"1//0g')
@@ -231,6 +241,19 @@ describe('AccountEditDialog', () => {
     expect(calls).toMatchObject([{ method: 'PATCH', path: '/api/v1/accounts/7' }])
     expect(calls[0].body).toEqual(body)
     expect(wrapper.emitted('saved')).toHaveLength(1)
+  })
+
+  it('sends nothing that was not changed', async () => {
+    const calls = mockHub({ 'PATCH /api/v1/accounts/7': accountDto({ id: 7 }) })
+    const { wrapper, click } = await open(AccountEditDialog)
+    await click('btn-edit-save')
+    expect(calls).toEqual([])
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    await wrapper.setProps({ visible: false })
+    await wrapper.setProps({ visible: true })
+    await wrapper.get('input[type="radio"][value="clear"]').setValue(true)
+    await click('btn-edit-save')
+    expect(calls.map((call) => call.body)).toEqual([{ clear_proxy: true }])
   })
 
   it('does not replace the proxy with nothing', async () => {

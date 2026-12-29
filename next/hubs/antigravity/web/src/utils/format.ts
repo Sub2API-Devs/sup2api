@@ -1,8 +1,6 @@
-import { formatDateTime, parseTimestampMs, titleCase } from '@subhub/web-kit'
+import { formatDateTime, parseTimestampMs, titleCase, type TagType } from '@subhub/web-kit'
 import type { EgressReport, HubAccount } from '@/api/types'
 import { localizeBilingualMessage, t, type MessageKey } from '@/kit'
-
-export type TagType = 'primary' | 'success' | 'warning' | 'danger' | 'info'
 
 interface TagMeta {
   label: string
@@ -74,28 +72,6 @@ export function asnMeta(egress: Pick<EgressReport, 'asn_kind' | 'asn_risk' | 'as
 
 export function formatIdList(ids: number[]): string {
   return ids.map((id) => `#${id}`).join(', ')
-}
-
-/** Share of a quota that is left, 0 to 100; null when the Hub does not know it. */
-export function remainingPercent(used: number | null): number | null {
-  return used === null ? null : Math.min(100, Math.max(0, Math.round((100 - used) * 10) / 10))
-}
-
-export function remainingColor(remaining: number | null): string {
-  if (remaining === null || remaining > 20) return 'var(--cxh-quota-ok)'
-  return remaining > 5 ? 'var(--cxh-quota-warn)' : 'var(--cxh-quota-danger)'
-}
-
-/** Time left until a reset, e.g. "2d 4h". */
-export function formatCountdown(raw: string | null): string {
-  const ms = parseTimestampMs(raw)
-  if (!ms) return '—'
-  const minutes = Math.ceil((ms - Date.now()) / 60_000)
-  if (minutes <= 0) return t('quota.resetSoon')
-  const days = Math.floor(minutes / 1440)
-  const hours = Math.floor((minutes % 1440) / 60)
-  if (days > 0) return `${days}d ${hours}h`
-  return hours > 0 ? `${hours}h ${minutes % 60}m` : `${minutes}m`
 }
 
 /** Full time with seconds: accounts of one family reset in the very same second. */

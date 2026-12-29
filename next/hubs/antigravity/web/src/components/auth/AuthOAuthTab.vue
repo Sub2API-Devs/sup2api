@@ -2,11 +2,11 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { CopyDocument, Link } from '@element-plus/icons-vue'
+import { ExternalLink } from '@subhub/web-kit'
 import { exchangeGoogleOAuth, startGoogleOAuth } from '@/api/hub'
 import type { AuthCommonFields, AuthCompleteResult, OAuthStartResponse } from '@/api/types'
 import { copyToClipboard, t } from '@/kit'
 import { callbackPayload, checkOAuthCallback } from '@/utils/callback'
-import ExternalLink from '../ExternalLink.vue'
 
 const props = defineProps<{ commonFields: AuthCommonFields }>()
 const emit = defineEmits<{ (e: 'completed', result: AuthCompleteResult): void }>()

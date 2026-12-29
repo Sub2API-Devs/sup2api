@@ -30,10 +30,10 @@ watch(
 </script>
 
 <template>
-  <span v-if="ready" class="cx-plan" :title="title" data-testid="codex-plan-badge" :data-state="view.state">
+  <span v-if="ready" class="codex-inline-badges" :title="title" data-testid="codex-plan-badge" :data-state="view.state">
     <SChip v-if="label" size="xs" :tone="planTone(sub?.plan)" data-testid="codex-plan-name">{{ label }}</SChip>
-    <SChip v-else size="xs" class="cx-plan-unknown" data-testid="codex-plan-name">{{ t('subscription.unknownPlan') }}</SChip>
+    <SChip v-else size="xs" class="codex-plan-unknown" data-testid="codex-plan-name">{{ t('subscription.unknownPlan') }}</SChip>
     <SBadge v-if="text && tone" size="xs" :tone="tone" data-testid="codex-plan-expiry">{{ text }}</SBadge>
-    <span v-else-if="text" class="cx-muted cx-num" data-testid="codex-plan-expiry">{{ text }}</span>
+    <span v-else-if="text" class="codex-muted codex-num" data-testid="codex-plan-expiry">{{ text }}</span>
   </span>
 </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import { generateAgentUuidV5 } from '@subhub/web-kit'
 import { t } from '@/kit'
-import { generateAgentUuidV5 } from '@/utils/agentId'
 
 defineProps<{ modelValue: string; placeholder?: string }>()
 const emit = defineEmits<{ (e: 'update:modelValue', val: string): void }>()

@@ -1,6 +1,6 @@
-import type { NativeTestTransport } from '@/api/types'
+import { normalizeModels, type TagType } from '@subhub/web-kit'
+import type { GptAccount, NativeTestTransport } from '@/api/types'
 import { t } from '@/kit'
-import type { ElTagType } from './format'
 
 export const DEFAULT_TEST_MODEL = 'gpt-6.3-astra'
 export const DEFAULT_TEST_PROMPT = 'Reply with OK only.'
@@ -70,27 +70,19 @@ export function getNativeTransportOptions(): { value: NativeTestTransport; label
   ]
 }
 
-export function normalizeModelSelection(models: readonly string[]): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const raw of models) {
-    const trimmed = typeof raw === 'string' ? raw.trim() : ''
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
-  }
-  return out
-}
+/** The accounts a batch test starts with. */
+export const activeAccountIds = (accounts: readonly GptAccount[]): number[] =>
+  accounts.filter((acc) => acc.status === 'active').map((acc) => acc.id)
 
 export function matchesModelPreset(current: readonly string[], presetModels: readonly string[]): boolean {
-  const normalized = normalizeModelSelection(current)
+  const normalized = normalizeModels(current)
   if (normalized.length !== presetModels.length) return false
   return presetModels.every((m) => normalized.includes(m))
 }
 
 export function formatTransportMeta(
   transport?: string | null
-): { label: string; type: ElTagType } | null {
+): { label: string; type: TagType } | null {
   const key = (transport ?? '').trim().toLowerCase()
   if (!key) return null
   if (key === 'ws' || key === 'websocket') {

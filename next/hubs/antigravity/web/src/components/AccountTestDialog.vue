@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ExternalLink } from '@subhub/web-kit'
 import { testAccount } from '@/api/hub'
 import type { HubAccount, TestAccountResult } from '@/api/types'
 import { describeError, localizeBilingualMessage, t } from '@/kit'
 import { accountLabel, transportLabel } from '@/utils/format'
-import ExternalLink from './ExternalLink.vue'
 
 const MODELS = ['gemini-2.5-flash', 'gemini-4-carbon-high', 'claude-sonnet-5-5']
 const DEFAULT_PROMPT = 'Reply with OK'

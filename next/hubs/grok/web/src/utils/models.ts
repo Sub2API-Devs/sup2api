@@ -20,7 +20,3 @@ export const TEST_PROTOCOLS: readonly { value: TestProtocol; label: string }[] =
 
 export const formatProtocol = (protocol: string): string =>
   TEST_PROTOCOLS.find((p) => p.value === protocol)?.label ?? protocol
-
-/** Trims model names and drops empty and repeated ones. */
-export const normalizeModels = (models: readonly string[]): string[] =>
-  [...new Set(models.map((m) => m.trim()).filter(Boolean))]

@@ -58,7 +58,6 @@ const zh = {
     verifyBtn: '打开验证',
     bannedTag: '已封禁',
     appealBtn: '打开申诉',
-    unsafeLink: '链接无效或不安全，已拦截',
     testBtn: '测试',
     reauthBtn: '重新授权',
     editCmd: '编辑',
@@ -84,10 +83,6 @@ const zh = {
     resetAt: '周重置时间：{time}'
   },
   quota: {
-    remaining: '剩余 {percent}%',
-    unknown: '余量未知',
-    resetIn: '{time} 后重置',
-    resetSoon: '即将重置',
     models: '全部模型 ({count})',
     empty: '暂无配额数据',
     fetchedAt: '更新于 {time}',
@@ -314,7 +309,6 @@ const en: typeof zh = {
     verifyBtn: 'Verify',
     bannedTag: 'Banned',
     appealBtn: 'Appeal',
-    unsafeLink: 'Invalid or unsafe link, blocked',
     testBtn: 'Test',
     reauthBtn: 'Re-authorize',
     editCmd: 'Edit',
@@ -340,10 +334,6 @@ const en: typeof zh = {
     resetAt: 'Weekly reset: {time}'
   },
   quota: {
-    remaining: '{percent}% left',
-    unknown: 'Quota unknown',
-    resetIn: 'resets in {time}',
-    resetSoon: 'resets soon',
     models: 'All models ({count})',
     empty: 'No quota data yet',
     fetchedAt: 'Updated {time}',

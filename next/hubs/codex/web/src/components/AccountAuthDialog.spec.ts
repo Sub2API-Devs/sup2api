@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
-import ElementPlus, { ElMessage } from 'element-plus'
+import ElementPlus, { ElDialog, ElMessage } from 'element-plus'
 import { apiRequest } from '@/kit'
 import type { GptAccount } from '@/api/types'
 import { makeAccount } from '@/testing/accounts'
@@ -92,6 +92,17 @@ describe('AccountAuthDialog', () => {
       await flushPromises()
       for (const path of paths) expect(bodyOf(path), path).not.toHaveProperty('clear_client_identity')
     }
+  })
+
+  it('is not closed by a click beside it and forgets the issued key once closed', async () => {
+    mockedRequest.mockResolvedValue({ account: { id: 8 }, account_api_key: 'cxh_ak_issued' })
+    const dialog = await openDialog(null)
+    await submitImport(dialog)
+    await flushPromises()
+    expect(dialog.html()).toContain('cxh_ak_issued')
+    expect(dialog.getComponent(ElDialog).props('closeOnClickModal')).toBe(false)
+    await dialog.setProps({ visible: false })
+    expect(dialog.html()).not.toContain('cxh_ak_issued')
   })
 
   it('keeps polling the shown device code while another tab is open', async () => {

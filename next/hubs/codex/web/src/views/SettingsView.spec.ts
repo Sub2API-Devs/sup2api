@@ -55,4 +55,19 @@ describe('SettingsView', () => {
       body: expect.objectContaining({ telemetry_enabled: false, ws_max_connections: 32, originator: '' })
     })
   })
+
+  it('locks the form while saving', async () => {
+    mockedRequest.mockResolvedValueOnce(serverSettings)
+    const wrapper = mount(SettingsView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    const inputs = () => wrapper.findAll('form input').map((input) => input.attributes('disabled') !== undefined)
+    expect(inputs()).toContain(false)
+    let answer!: (value: unknown) => void
+    mockedRequest.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await wrapper.findAll('.cxh-header-btns button')[1].trigger('click')
+    expect(inputs()).not.toContain(false)
+    answer(serverSettings)
+    await flushPromises()
+    expect(inputs()).toContain(false)
+  })
 })

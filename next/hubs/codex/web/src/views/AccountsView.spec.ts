@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElDialog, ElInput, ElMessage, ElMessageBox } from 'element-plus'
+import { AccountKeyResultBox } from '@subhub/web-kit'
 import { getAuthToken, setAuthSession } from '@/kit'
 import type { GptAccount } from '@/api/types'
 import AccountsTable from '@/components/AccountsTable.vue'
@@ -36,7 +37,7 @@ describe('AccountsView', () => {
   })
 
   async function mountView() {
-    const wrapper = shallowMount(AccountsView, { global: { renderStubDefaultSlot: true } })
+    const wrapper = shallowMount(AccountsView, { global: { components: { ElDialog, ElInput }, renderStubDefaultSlot: true } })
     await flushPromises()
     return { wrapper, table: wrapper.getComponent(AccountsTable) }
   }
@@ -75,5 +76,52 @@ describe('AccountsView', () => {
 
     const dialog = shallowMount(AccountEditDialog, { props: { visible: true, account: bare } })
     expect(dialog.html()).toContain('#7 (未命名账号)')
+  })
+
+  it('filters by the search text only once it is submitted', async () => {
+    const { wrapper, table } = await mountView()
+    const searches = () => vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => url.includes('search='))
+    wrapper.getComponent(ElInput).vm.$emit('update:modelValue', 'half a na')
+    table.vm.$emit('refresh-usage', account) // reloads the list
+    await flushPromises()
+    expect(searches()).toEqual([])
+    await wrapper.get('[data-testid="btn-search"]').trigger('click')
+    await flushPromises()
+    expect(searches()).toHaveLength(1)
+  })
+
+  it('refreshes at most five accounts at a time', async () => {
+    const answers: (() => void)[] = []
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      if (init?.method === 'POST') return new Promise((resolve) => answers.push(() => resolve(json(200, { data: {} }))))
+      if (String(input).includes('/overview')) return Promise.resolve(json(200, { data: {} }))
+      return Promise.resolve(json(200, { data: { items: Array.from({ length: 7 }, (_, i) => ({ ...account, id: i + 1 })), total: 7 } }))
+    })
+    const { wrapper } = await mountView()
+    await wrapper.findAll('.cxh-header-actions > *')[1].trigger('click')
+    expect(answers).toHaveLength(5)
+    answers[0]()
+    await flushPromises()
+    expect(answers).toHaveLength(6)
+    for (let i = 1; i < 7; i += 1) {
+      answers[i]()
+      await flushPromises()
+    }
+    expect(ElMessage.success).toHaveBeenCalledWith('已完成 7 个账号状态与配额刷新')
+  })
+
+  it('forgets a rotated key when its dialog is closed with the X', async () => {
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (init?.method === 'POST') return json(200, { data: { account_api_key: 'cxh_ak_only_once' } })
+      return json(200, { data: String(input).includes('/overview') ? {} : { items: [account], total: 1 } })
+    })
+    const { wrapper, table } = await mountView()
+    table.vm.$emit('rotate-key', account)
+    await flushPromises()
+    const box = () => wrapper.getComponent(AccountKeyResultBox).props('accountApiKey')
+    expect(box()).toBe('cxh_ak_only_once')
+    wrapper.findAllComponents(ElDialog).at(-1)!.vm.$emit('update:modelValue', false)
+    await flushPromises()
+    expect(box()).toBe('')
   })
 })

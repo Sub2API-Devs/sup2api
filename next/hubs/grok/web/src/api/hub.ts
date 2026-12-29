@@ -1,14 +1,24 @@
+import {
+  asList,
+  asRecord,
+  nullableNum,
+  num,
+  optionalNum,
+  str,
+  timestamp,
+  type AccountsPage,
+  type AccountsQuery,
+  type DeviceSession,
+  type RawRecord
+} from '@subhub/web-kit'
 import { apiRequest } from '@/kit'
 import { BUILT_IN_IDENTITY, DEFAULT_BASE_URL } from '@/utils/identity'
 import type {
-  AccountsPage,
-  AccountsQuery,
   AuthCompleteResult,
   ClientIdentity,
   DevicePollPayload,
   DevicePollResponse,
   DeviceStartPayload,
-  DeviceStartResponse,
   GrokAccount,
   HubSettings,
   ImportAccountPayload,
@@ -20,25 +30,8 @@ import type {
   SsoConvertPayload,
   TestAccountPayload,
   TestAccountResult,
-  Timestamp,
   UpdateAccountPayload
 } from './types'
-
-type Raw = Record<string, unknown>
-
-const asRecord = (v: unknown): Raw => (v && typeof v === 'object' ? (v as Raw) : {})
-const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback)
-const nullableNum = (v: unknown): number | null => {
-  if (typeof v !== 'number' && (typeof v !== 'string' || !v.trim())) return null
-  const n = Number(v)
-  return Number.isFinite(n) ? n : null
-}
-const num = (v: unknown, fallback = 0): number => nullableNum(v) ?? fallback
-const optionalNum = (v: unknown): number | undefined => nullableNum(v) ?? undefined
-const timestamp = (v: unknown): Timestamp => {
-  if (typeof v === 'string' && v.trim()) return v.trim()
-  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null
-}
 
 export function normalizeAccount(raw: unknown): GrokAccount {
   const r = asRecord(raw)
@@ -91,28 +84,10 @@ export async function fetchOverview(silent = false): Promise<OverviewStats> {
   }
 }
 
-const filterValue = (v?: string): string | undefined => (v && v !== 'all' ? v : undefined)
-
-export async function fetchAccounts(params: AccountsQuery, silent = false): Promise<AccountsPage> {
-  const r = asRecord(
-    await apiRequest<unknown>('/api/v1/accounts', {
-      query: {
-        page: params.page,
-        page_size: params.page_size,
-        search: params.search?.trim() || undefined,
-        status: filterValue(params.status),
-        plan_type: filterValue(params.plan_type)
-      },
-      silent
-    })
-  )
-  const items = (Array.isArray(r.items) ? r.items : []).map(normalizeAccount)
-  return {
-    items,
-    total: num(r.total, items.length),
-    page: num(r.page, params.page),
-    page_size: num(r.page_size, params.page_size)
-  }
+export async function fetchAccounts(query: AccountsQuery, silent = false): Promise<AccountsPage<GrokAccount>> {
+  const r = asRecord(await apiRequest<unknown>('/api/v1/accounts', { query: { ...query }, silent }))
+  const items = asList(r.items).map(normalizeAccount)
+  return { items, total: num(r.total, items.length) }
 }
 
 function normalizeAuthResult(raw: unknown): AuthCompleteResult {
@@ -137,7 +112,7 @@ export async function exchangeOAuth(payload: OAuthExchangePayload): Promise<Auth
   return normalizeAuthResult(await post('/api/v1/oauth/grok/exchange', payload))
 }
 
-export async function startDeviceOAuth(payload: DeviceStartPayload): Promise<DeviceStartResponse> {
+export async function startDeviceOAuth(payload: DeviceStartPayload): Promise<DeviceSession> {
   const r = asRecord(await post('/api/v1/oauth/device/start', payload))
   return {
     session_id: str(r.session_id),
@@ -233,14 +208,14 @@ export const DEFAULT_HUB_SETTINGS: Readonly<HubSettings> = {
  * GET returns the identity in effect in the plain fields and the saved one in `configured_*`.
  * Editing the saved value keeps an untouched identity following the built-in default.
  */
-function readConfigured(r: Raw, key: keyof ClientIdentity): string {
+function readConfigured(r: RawRecord, key: keyof ClientIdentity): string {
   return str(r[`configured_${key}`] ?? r[key])
 }
 
-type RawSettings = Raw &
+type RawSettings = RawRecord &
   Pick<HubSettings, 'session_pool_size' | 'session_ttl_minutes' | 'proactive_refresh_enabled' | 'request_compression_enabled'>
 
-const isSettings = (r: Raw): r is RawSettings =>
+const isSettings = (r: RawRecord): r is RawSettings =>
   typeof r.session_pool_size === 'number' &&
   typeof r.session_ttl_minutes === 'number' &&
   typeof r.proactive_refresh_enabled === 'boolean' &&
