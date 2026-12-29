@@ -83,21 +83,28 @@ func New(_ []byte) (*Plugin, error) {
 
 func (p *Plugin) registerRoutes() {
 	for path, handler := range map[string]pluginsdk.HandlerFunc{
-		subhubclient.HubTestRoutePath: p.handleHubTest,
-		"/account/remote":             p.handleAccountRemote,
-		"/account/import-legacy":      p.handleImportLegacy,
-		"/auth/oauth/start":           p.handleOAuthStart,
-		"/auth/oauth/exchange":        p.handleOAuthExchange,
-		"/auth/device/start":          p.handleDeviceStart,
-		"/auth/device/poll":           p.handleDevicePoll,
-		"/auth/sso/convert":           p.handleSSOConvert,
-		"/auth/key/verify":            p.handleKeyVerify,
-		"/billing/probe":              p.handleBillingProbe,
+		subhubclient.HubTestRoutePath:      p.handleHubTest,
+		subhubclient.IssueSummaryRoutePath: p.handleIssueSummary,
+		"/account/remote":                  p.handleAccountRemote,
+		"/account/import-legacy":           p.handleImportLegacy,
+		"/auth/oauth/start":                p.handleOAuthStart,
+		"/auth/oauth/exchange":             p.handleOAuthExchange,
+		"/auth/device/start":               p.handleDeviceStart,
+		"/auth/device/poll":                p.handleDevicePoll,
+		"/auth/sso/convert":                p.handleSSOConvert,
+		"/auth/key/verify":                 p.handleKeyVerify,
+		"/billing/probe":                   p.handleBillingProbe,
 	} {
 		p.Handle(http.MethodPost, path, p.signedIn(handler))
 	}
 	p.Handle(http.MethodGet, hubSettingsRoute, p.signedIn(p.handleGetHubSettings))
 	p.Handle(http.MethodPut, hubSettingsRoute, p.signedIn(p.handlePutHubSettings))
+}
+
+// handleIssueSummary answers which accounts are banned, wait for a verification
+// or have a proxy the hub refused.
+func (p *Plugin) handleIssueSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
+	return p.hub.HandleIssueSummary(ctx, req, nil)
 }
 
 // signedIn answers for a call without a user or before Init.

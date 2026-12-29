@@ -275,10 +275,19 @@ func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
 	if err != nil || avail.GetResults()[0].GetReason() != subhubclient.CodeProxySyncRejected {
 		t.Errorf("availability %v, %v", avail, err)
 	}
+	issues := func() gjson.Result {
+		return data(t, h.post(subhubclient.IssueSummaryRoutePath, "", map[string]any{"account_ids": []int64{7, 8}})).Get("accounts")
+	}
+	if got := issues(); got.Get("7.code").Str != subhubclient.CodeProxySyncRejected || got.Get("7.message").Str == "" || got.Get("7.detected_at_unix").Int() == 0 || got.Get("8").Exists() {
+		t.Errorf("issues %s", got.Raw)
+	}
 	if _, err := h.events(event(2, subhubclient.EventAccountUpdated, 7, "credentials")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.p.BuildUpstream(t.Context(), in); err != nil {
 		t.Errorf("still held back: %v", err)
+	}
+	if got := issues(); got.Raw != "{}" {
+		t.Errorf("issues left %s", got.Raw)
 	}
 }

@@ -15,6 +15,10 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
+// proxyIssueText starts the message of a CodeProxySyncRejected issue. The console
+// shows the half of its language and what follows in both.
+const proxyIssueText = "Hub rejected proxy update / 远端 Hub 拒绝代理更新: "
+
 // settleProxy records whether the hub took the proxy of a patch that had one.
 func (s *Syncer) settleProxy(ctx context.Context, accountID int64, patch map[string]any, res patchResult) error {
 	_, set := patch["proxy_url"]
@@ -33,10 +37,9 @@ func (s *Syncer) settleProxy(ctx context.Context, accountID int64, patch map[str
 // rejectProxy keeps the account from sending through the proxy the hub still
 // has for it, or through none. An error means that this is not certain.
 func (s *Syncer) rejectProxy(ctx context.Context, accountID int64, refusal string) error {
-	message := ReasonProxySyncRejected + ": " + refusal
 	// It takes the place of a ban or a verification: those are on the
 	// account row as well, this is what holds its requests back.
-	if err := s.Issues.SaveIssue(ctx, accountID, AccountIssue{Code: CodeProxySyncRejected, Message: message}); err != nil {
+	if err := s.Issues.SaveIssue(ctx, accountID, AccountIssue{Code: CodeProxySyncRejected, Message: proxyIssueText + refusal}); err != nil {
 		return err
 	}
 	// The core ignores a disable a plugin asks for outside of ClassifyError
@@ -47,7 +50,7 @@ func (s *Syncer) rejectProxy(ctx context.Context, accountID int64, refusal strin
 		AccountId: accountID,
 		State: &pluginv1.AccountAutomaticState{
 			Action:  pluginv1.AccountAutomaticState_ACTION_DISABLE,
-			Reason:  message,
+			Reason:  ReasonProxySyncRejected + ": " + refusal,
 			Release: &pluginv1.AccountAutomaticState_DurationSeconds{DurationSeconds: int64(credentialDisable / time.Second)},
 		},
 	})

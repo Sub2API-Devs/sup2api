@@ -223,6 +223,7 @@ func TestManifestShape(t *testing.T) {
 		{http.MethodPost, "/reset-credits/consume", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{manifest.AccountActionIDs}}},
 		{http.MethodPost, "/reset-credits/summary", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodPost, "/subscription/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
+		{http.MethodPost, "/issue/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodGet, "/automation/defaults", "codex:view", nil},
 		{http.MethodPost, "/automation/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 	}
@@ -272,6 +273,7 @@ func TestManifestShape(t *testing.T) {
 	// The plan badge sits before the reset badge in the same quota cell.
 	wantSlots := [][3]string{
 		{"account.list.quota", "CodexPlanBadge", "codex:view"},
+		{"account.list.quota", "CodexIssueBadge", "codex:view"},
 		{"account.list.quota", "CodexResetBadge", "codex:reset"},
 		{"account.detail.tabs", "CodexResetTab", "codex:reset"},
 	}

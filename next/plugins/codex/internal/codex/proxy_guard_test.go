@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -55,11 +56,21 @@ func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
 	if err != nil || avail.GetResults()[0].GetReason() != subhubclient.CodeProxySyncRejected {
 		t.Errorf("availability = %v, %v", avail, err)
 	}
+	issues := func() string {
+		r := h.Do(http.MethodPost, subhubclient.IssueSummaryRoutePath, nil, map[string]any{"account_ids": []int64{7, 8}})
+		return gjson.GetBytes(r.GetBody(), "data.accounts.7.code").Str
+	}
+	if code := issues(); code != subhubclient.CodeProxySyncRejected {
+		t.Errorf("issue = %q", code)
+	}
 	hub.on("/api/v1/accounts/70", replyHub(http.StatusOK, `{"data":{"account_id":70}}`))
 	proxyChanged(2)
 	in := &pluginv1.ExecuteRequest{Account: acc, Meta: &pluginv1.RequestMeta{Protocol: ProtocolResponses, Model: "gpt-6.3"}, Body: []byte(`{"input":"hi"}`)}
 	if _, err := p.BuildUpstream(t.Context(), in); err != nil {
 		t.Errorf("still held back: %v", err)
+	}
+	if code := issues(); code != "" {
+		t.Errorf("issue left = %q", code)
 	}
 }
 

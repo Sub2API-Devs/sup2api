@@ -230,7 +230,7 @@ func (c *Client) CheckProxy(ctx context.Context, in *pluginv1.ExecuteRequest) er
 	}
 	verdict := c.Classifier.Classify(ctx, &pluginv1.ClassifyErrorRequest{
 		Account: in.GetAccount(), Meta: in.GetMeta(), Status: http.StatusServiceUnavailable,
-		BodyPrefix: body(strings.TrimPrefix(issue.Message, ReasonProxySyncRejected+": ")),
+		BodyPrefix: body(strings.TrimPrefix(issue.Message, proxyIssueText)),
 	}, c.now())
 	return pluginsdk.ClassifiedWithAnswer(verdict, http.StatusServiceUnavailable, body(accountUnavailableMessage))
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/tidwall/gjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
@@ -20,11 +19,6 @@ const (
 	// SubscriptionSummaryPath returns cached plan, project_id, egress, and family group summaries.
 	SubscriptionSummaryPath = "/subscription/summary"
 )
-
-// BatchAccountsRequest is the JSON body of POST /subscription/summary and POST /issue/summary.
-type BatchAccountsRequest struct {
-	AccountIDs []int64 `json:"account_ids"`
-}
 
 // SubscriptionSummaryResponse answers POST /subscription/summary.
 type SubscriptionSummaryResponse struct {
@@ -74,7 +68,7 @@ func (s *Service) peekCachedSummary(ctx context.Context, id int64) AccountSummar
 
 // HandleSubscriptionSummary serves POST /subscription/summary.
 func (s *Service) HandleSubscriptionSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	ids, bad := s.validateBatchReadRequest(ctx, req)
+	ids, bad := s.hub.ReadAccountBatch(ctx, req)
 	if bad != nil {
 		return bad, nil
 	}
@@ -92,39 +86,6 @@ func (s *Service) HandleSubscriptionSummary(ctx context.Context, req *pluginv1.H
 		}
 	}
 	return pluginsdk.DataResponse(SubscriptionSummaryResponse{Accounts: out}), nil
-}
-
-func (s *Service) validateBatchReadRequest(ctx context.Context, req *pluginv1.HTTPRequest) ([]int64, *pluginv1.HTTPResponse) {
-	if bad := s.hub.SignedIn(req); bad != nil {
-		return nil, bad
-	}
-	var in BatchAccountsRequest
-	if err := decodeOptionalJSON(req, &in); err != nil {
-		return nil, errInvalidJSON()
-	}
-	if len(in.AccountIDs) > manifest.MaxAccountBatch {
-		return nil, pluginsdk.BadRequest("account_ids", "too_many", "too many account_ids / 单次请求的账号数量超出上限")
-	}
-	ids := dedupPositiveIDs(in.AccountIDs)
-	if len(ids) == 0 {
-		return nil, nil // no account is touched
-	}
-	if denied := pluginsdk.RequireAccounts(ctx, s.host(), req, manifest.AccountsRead, ids...); denied != nil {
-		return nil, denied
-	}
-	return ids, nil
-}
-
-func dedupPositiveIDs(in []int64) []int64 {
-	out := make([]int64, 0, len(in))
-	seen := make(map[int64]bool, len(in))
-	for _, id := range in {
-		if id > 0 && !seen[id] {
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	return out
 }
 
 func (s *Service) fillSummaries(ctx context.Context, ids []int64) (map[int64]AccountSummary, error) {

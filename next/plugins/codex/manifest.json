@@ -221,6 +221,7 @@
     { "method": "POST", "path": "/reset-credits/consume", "scope": "admin", "permission": "codex:reset" },
     { "method": "POST", "path": "/reset-credits/summary", "scope": "admin", "permission": "codex:reset", "accounts": { "action": "read", "from": ["body:account_ids"] } },
     { "method": "POST", "path": "/subscription/summary", "scope": "admin", "permission": "codex:view", "accounts": { "action": "read", "from": ["body:account_ids"] } },
+    { "method": "POST", "path": "/issue/summary", "scope": "admin", "permission": "codex:view", "accounts": { "action": "read", "from": ["body:account_ids"] } },
     { "method": "GET", "path": "/automation/defaults", "scope": "admin", "permission": "codex:view" },
     { "method": "POST", "path": "/automation/summary", "scope": "admin", "permission": "codex:view", "accounts": { "action": "read", "from": ["body:account_ids"] } }
   ],
@@ -228,6 +229,7 @@
   "ui": {
     "slots": [
       { "slot": "account.list.quota", "component": "CodexPlanBadge", "permission": "codex:view", "accountTypes": ["codex_oauth", "codex_device"] },
+      { "slot": "account.list.quota", "component": "CodexIssueBadge", "permission": "codex:view", "accountTypes": ["codex_oauth", "codex_device"] },
       { "slot": "account.list.quota", "component": "CodexResetBadge", "permission": "codex:reset", "accountTypes": ["codex_oauth", "codex_device"] },
       { "slot": "account.detail.tabs", "component": "CodexResetTab", "permission": "codex:reset", "accountTypes": ["codex_oauth", "codex_device"] }
     ],
@@ -271,6 +273,6 @@
     { "id": "routes.admin",
       "reason": { "en": "Admin endpoints for codex-hub OAuth / device code authorization, direct cxh_ak_... key verification, official usage resets, and subscription / automation summaries", "zh": "供账号表单与列表调用的 codex-hub OAuth/设备码授权、单号密钥（cxh_ak_...）校验、官方用量重置以及订阅与自动化概要管理接口" } },
     { "id": "ui.native",
-      "reason": { "en": "The account form (CodexAuthForm) supporting codex-hub OAuth, device code, and direct key binding, the subscription and official usage reset badges and detail tab (CodexPlanBadge, CodexResetBadge, CodexResetTab), and the plugin settings form (CodexSettings)", "zh": "支持 codex-hub OAuth、设备码授权与直接绑定单号密钥的账号表单（CodexAuthForm），订阅与官方重置装饰、详情标签页（CodexPlanBadge、CodexResetBadge、CodexResetTab），以及插件设置表单（CodexSettings）" } }
+      "reason": { "en": "The account form (CodexAuthForm) supporting codex-hub OAuth, device code, and direct key binding, the subscription, account issue and official usage reset badges and detail tab (CodexPlanBadge, CodexIssueBadge, CodexResetBadge, CodexResetTab), and the plugin settings form (CodexSettings)", "zh": "支持 codex-hub OAuth、设备码授权与直接绑定单号密钥的账号表单（CodexAuthForm），订阅、账号异常与官方重置装饰、详情标签页（CodexPlanBadge、CodexIssueBadge、CodexResetBadge、CodexResetTab），以及插件设置表单（CodexSettings）" } }
   ]
 }

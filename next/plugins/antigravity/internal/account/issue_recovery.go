@@ -16,17 +16,12 @@ import (
 
 const (
 	// IssueSummaryPath returns pending verification / ban issues for account rows.
-	IssueSummaryPath = "/issue/summary"
+	IssueSummaryPath = subhubclient.IssueSummaryRoutePath
 	// IssueProbePath probes an account via antigravity-hub and restores scheduling on success.
 	IssueProbePath = "/issue/probe"
 
 	hubAccountTestPath = "/api/v1/account/test"
 )
-
-// IssueSummaryResponse answers POST /issue/summary.
-type IssueSummaryResponse struct {
-	Accounts map[string]subhubclient.AccountIssue `json:"accounts"`
-}
 
 // IssueProbeRequest is the JSON body of POST /issue/probe.
 type IssueProbeRequest struct {
@@ -68,45 +63,19 @@ type IssueProbeResponse struct {
 // HandleIssueSummary serves POST /issue/summary, combining AccountIssueStore
 // entries with any verification/appeal URLs present in remote account summaries.
 func (s *Service) HandleIssueSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	ids, bad := s.validateBatchReadRequest(ctx, req)
-	if bad != nil {
-		return bad, nil
-	}
-	if len(ids) == 0 {
-		return pluginsdk.DataResponse(IssueSummaryResponse{Accounts: map[string]subhubclient.AccountIssue{}}), nil
-	}
-	localIssues, err := s.hub.Issues.GetIssuesMany(ctx, ids)
-	if err != nil && len(localIssues) == 0 {
-		return pluginsdk.Unavailable("read account issues / 读取账号异常信息失败: " + err.Error()), nil
-	}
-	out := make(map[string]subhubclient.AccountIssue, len(localIssues))
-	var missing []int64
-	for _, id := range ids {
-		if iss, ok := localIssues[id]; ok && iss.Code != "" {
-			out[accountKey(id)] = iss
-		} else if id > 0 {
-			missing = append(missing, id)
-		}
-	}
-	s.supplementIssuesFromSummaries(ctx, missing, out)
-	return pluginsdk.DataResponse(IssueSummaryResponse{Accounts: out}), nil
+	return s.hub.HandleIssueSummary(ctx, req, s.issuesFromSummaries)
 }
 
-func (s *Service) supplementIssuesFromSummaries(
-	ctx context.Context,
-	missing []int64,
-	out map[string]subhubclient.AccountIssue,
-) {
-	if len(missing) == 0 {
-		return
-	}
-	sums, _ := s.summaries.Load().GetMany(ctx, missing)
+func (s *Service) issuesFromSummaries(ctx context.Context, ids []int64) map[int64]subhubclient.AccountIssue {
+	sums, _ := s.summaries.Load().GetMany(ctx, ids)
 	nowUnix := s.now().Unix()
-	for _, id := range missing {
+	out := map[int64]subhubclient.AccountIssue{}
+	for _, id := range ids {
 		if iss, ok := issueFromRemoteSummary(sums[id], nowUnix); ok {
-			out[accountKey(id)] = iss
+			out[id] = iss
 		}
 	}
+	return out
 }
 
 // HandleIssueProbe serves POST /issue/probe: runs a live model probe via

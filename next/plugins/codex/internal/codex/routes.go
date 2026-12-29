@@ -6,6 +6,7 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 func (p *Plugin) registerRoutes() {
@@ -23,6 +24,7 @@ func (p *Plugin) registerRoutes() {
 	p.Handle(http.MethodPost, "/reset-credits/consume", p.acct.HandleResetConsume)
 	p.Handle(http.MethodPost, "/reset-credits/summary", p.acct.HandleResetSummary)
 	p.Handle(http.MethodPost, "/subscription/summary", p.acct.HandleSubscriptionSummary)
+	p.Handle(http.MethodPost, subhubclient.IssueSummaryRoutePath, p.acct.HandleIssueSummary)
 	p.Handle(http.MethodGet, AutomationDefaultsPath, p.acct.HandleAutomationDefaults)
 	p.Handle(http.MethodPost, AutomationSummaryPath, p.acct.HandleAutomationSummary)
 }

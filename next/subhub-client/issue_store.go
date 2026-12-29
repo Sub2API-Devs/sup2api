@@ -97,8 +97,7 @@ func (s *AccountIssueStore) SaveUpstreamIssue(ctx context.Context, accountID int
 // issueTTL is how long the account stays disabled for the issue: a record
 // nobody cleared does not outlive the block it explains.
 func issueTTL(code string) time.Duration {
-	// A proxy the hub refused stays refused, whatever happens to the disable.
-	if code == CodeAccountBanned || code == CodeProxySyncRejected {
+	if code == CodeAccountBanned {
 		return banDisable
 	}
 	return credentialDisable

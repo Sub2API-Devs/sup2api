@@ -47,6 +47,12 @@ func (s *Service) HandleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) 
 	return s.hub.HandleHubTest(ctx, req, isHubHealth, isHubOverview)
 }
 
+// HandleIssueSummary answers which accounts are banned, wait for a verification or have a proxy
+// the hub refused.
+func (s *Service) HandleIssueSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
+	return s.hub.HandleIssueSummary(ctx, req, nil)
+}
+
 // isHubHealth recognizes codex-hub's /healthz report. {"status":"ok"} alone is what
 // many services answer; every hub also reports its transport bridge.
 func isHubHealth(body []byte) bool {

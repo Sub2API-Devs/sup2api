@@ -15,12 +15,12 @@ func TestAccountIssueStore(t *testing.T) {
 	verify := AccountIssue{Code: CodeVerificationRequired, VerifyURL: "https://v.test/", DetectedAtUnix: 6}
 	unsafe := verify
 	unsafe.AppealURL = "javascript:alert(1)"
-	for id, issue := range map[int64]AccountIssue{1: ban, 2: unsafe} {
+	for id, issue := range map[int64]AccountIssue{1: ban, 2: unsafe, 9: {Code: CodeProxySyncRejected}} {
 		if err := s.SaveIssue(t.Context(), id, issue); err != nil {
 			t.Fatal(err)
 		}
 		// The record ends with the disable it explains.
-		want := map[string]time.Duration{CodeAccountBanned: 365 * day, CodeVerificationRequired: 30 * day}[issue.Code]
+		want := map[string]time.Duration{CodeAccountBanned: 365 * day, CodeVerificationRequired: 30 * day, CodeProxySyncRejected: 30 * day}[issue.Code]
 		if got := h.kv.ttls[KVAccountIssueNamespace+"\x00"+accountKVKey(id)]; got != want {
 			t.Errorf("%s is kept %v, want %v", issue.Code, got, want)
 		}

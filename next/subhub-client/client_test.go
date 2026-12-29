@@ -36,6 +36,8 @@ type clientTest struct {
 	h     *pluginsdktest.Harness
 	hub   func(method, path, bearer string, body map[string]any) (int, string)
 	calls []string
+	more  func(context.Context, []int64) map[int64]AccountIssue
+	last  string // the data of the last answer
 }
 
 func newClientTest(t *testing.T, flow AuthFlow) *clientTest {
@@ -86,6 +88,9 @@ func newClientTest(t *testing.T, flow AuthFlow) *clientTest {
 		_ = json.Unmarshal(req.GetBody(), &in)
 		_, bad := ct.FetchAccount(ctx, req, manifest.AccountsRead, in.AccountID)
 		return cmpAnswer(bad, nil), nil
+	})
+	r.Handle("POST", IssueSummaryRoutePath, func(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
+		return ct.HandleIssueSummary(ctx, req, ct.more)
 	})
 	const m = `{"apiVersion": 1, "key": "grok_build", "version": "0.1.0", "publisher": "test", "runtime": "grpc",
 		"ui": {"settings": {"entry": "ui/iframe/index.html", "upstreamFields": ["hub_base_url"]}}}`
@@ -142,6 +147,7 @@ func (ct *clientTest) post(t *testing.T, user int64, path, ticket, body string) 
 	if strings.Contains(string(r.GetBody()), "hidden") {
 		t.Errorf("%s shows a secret: %s", path, r.GetBody())
 	}
+	ct.last = string(UnwrapData(r.GetBody()))
 	code, _ := ExtractError(r.GetBody())
 	return int(r.GetStatus()), code
 }
@@ -423,5 +429,40 @@ func TestRemoteAccount(t *testing.T) {
 		if err != nil || asked != (tc.want != nil) || !slices.Equal(h.sent(), tc.want) {
 			t.Errorf("%s: asked %v, sent %q, %v", name, asked, h.sent(), err)
 		}
+	}
+}
+
+func TestHandleIssueSummary(t *testing.T) {
+	ct := newClientTest(t, AuthFlow{})
+	many, _ := json.Marshal(AccountBatchRequest{AccountIDs: make([]int64, manifest.MaxAccountBatch+1)})
+	for _, tc := range []struct {
+		user   int64
+		body   string
+		status int
+	}{
+		{1, `{}`, 200}, {1, `{"account_ids":[0,-1]}`, 200}, {1, `{`, 400}, {1, string(many), 400}, {2, `{"account_ids":[1]}`, 404},
+	} {
+		if status, code := ct.post(t, tc.user, IssueSummaryRoutePath, "", tc.body); status != tc.status || status == 200 && ct.last != `{"accounts":{}}` {
+			t.Errorf("user %d %.40s: %d %s %s", tc.user, tc.body, status, code, ct.last)
+		}
+	}
+	for id, issue := range map[int64]AccountIssue{
+		1: {Code: CodeAccountBanned, Message: "m", AppealURL: "https://a.test/", DetectedAtUnix: 5}, 3: {Code: CodeProxySyncRejected, DetectedAtUnix: 6},
+	} {
+		if err := ct.Issues.SaveIssue(t.Context(), id, issue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const stored = `{"accounts":{"1":{"code":"account_banned","message":"m","appeal_url":"https://a.test/","detected_at_unix":5},"3":{"code":"proxy_sync_rejected","detected_at_unix":6}`
+	if ct.post(t, 1, IssueSummaryRoutePath, "", `{"account_ids":[1,3,1,4]}`); ct.last != stored+`}}` {
+		t.Errorf("issues %s", ct.last)
+	}
+	var asked []int64
+	ct.more = func(_ context.Context, ids []int64) map[int64]AccountIssue {
+		asked = ids
+		return map[int64]AccountIssue{4: {Code: CodeVerificationRequired}}
+	}
+	if ct.post(t, 1, IssueSummaryRoutePath, "", `{"account_ids":[1,3,4]}`); ct.last != stored+`,"4":{"code":"verification_required"}}}` || !slices.Equal(asked, []int64{4}) {
+		t.Errorf("with those from elsewhere: %s, asked for %v", ct.last, asked)
 	}
 }

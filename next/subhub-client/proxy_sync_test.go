@@ -47,7 +47,7 @@ func TestSyncerTakesAccountWithRefusedProxyOutOfUse(t *testing.T) {
 		t.Fatalf("a refusal holds up the events: %v", err)
 	}
 	issue, _, _ := p.Issues.GetIssue(t.Context(), 1)
-	if issue.Code != CodeProxySyncRejected || !strings.HasPrefix(issue.Message, ReasonProxySyncRejected) || !strings.Contains(issue.Message, "422") {
+	if issue.Code != CodeProxySyncRejected || !strings.HasPrefix(issue.Message, "Hub rejected proxy update / 远端 Hub 拒绝代理更新: HTTP ") || !strings.Contains(issue.Message, "422") {
 		t.Fatalf("issue %+v", issue)
 	}
 	if len(p.h.states) != 1 {
