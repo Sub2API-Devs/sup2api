@@ -42,3 +42,24 @@ exceptions:
     mitigation: "No zero-size custom generators in codebase; upgrade when nanoid releases fix"
     expires_on: "2026-10-13"
     owner: "security@your-domain"
+  - package: parse5
+    advisory: "GHSA-wp8c-jm64-5g84"
+    severity: high
+    reason: "Reported for the root frontend/ lockfile, which is frozen legacy reference code (AGENTS.md, ARCHITECTURE 16.1)"
+    mitigation: "Not part of the next/ build or deployment; the current console is next/web, where parse5 is only a dev dependency of the ESLint plugin. Re-evaluate if frontend/ is ever revived"
+    expires_on: "2027-06-30"
+    owner: "security@your-domain"
+  - package: es-toolkit
+    advisory: "GHSA-mc5p-3gj7-h877"
+    severity: high
+    reason: "Only in the root frontend/ lockfile, which is frozen legacy reference code (AGENTS.md, ARCHITECTURE 16.1)"
+    mitigation: "Not part of the next/ build or deployment; the current console is next/web. Re-evaluate if frontend/ is ever revived"
+    expires_on: "2027-06-30"
+    owner: "security@your-domain"
+  - package: axios
+    advisory: "GHSA-6746-99mh-37fc"
+    severity: high
+    reason: "Only in the root frontend/ lockfile, which is frozen legacy reference code (AGENTS.md, ARCHITECTURE 16.1)"
+    mitigation: "Not part of the next/ build or deployment; the current console is next/web. Re-evaluate if frontend/ is ever revived"
+    expires_on: "2027-06-30"
+    owner: "security@your-domain"
