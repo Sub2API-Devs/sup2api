@@ -41,8 +41,10 @@ type Config struct {
 	MaxBodyBytes        int64
 	TrustedProxies      []string
 	AllowPrivateProxy   bool
-	SkipSettingsSync    bool
-	Logger              *slog.Logger
+	// SkipSettingsSync leaves out the read of the saved settings in NewServer. It is false only in unit tests that build
+	// the engine without them: the production entry always sets it, having passed them as the engine's InitialSettings.
+	SkipSettingsSync bool
+	Logger           *slog.Logger
 }
 
 // Server mounts the pure Codex data plane, single-account self API, admin/OAuth

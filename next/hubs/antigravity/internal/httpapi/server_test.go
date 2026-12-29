@@ -328,7 +328,6 @@ func setupTestHubWithOptions(t *testing.T, agyBin string, opts hubOptions) *test
 		Engine:            eng,
 		AccountBackend:    baseBackend,
 		AllowPrivateProxy: true,
-		SkipSettingsSync:  true,
 	})
 	if err != nil {
 		t.Fatalf("httpapi.NewServer: %v", err)

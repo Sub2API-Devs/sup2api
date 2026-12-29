@@ -166,3 +166,56 @@ func TestSyncerProxyRefusalIsNotLost(t *testing.T) {
 		t.Fatalf("%q, %v", p.code(t), err)
 	}
 }
+
+// A management key the hub no longer takes refuses the proxy as well, and the
+// issue says so. The account's own key is not in the plugin settings.
+func TestSyncerProxyRefusalNamesTheManagementKey(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		admin  string
+		want   string
+	}{
+		{401, "gkh_adm_1", proxyIssueAdminKeyText + "HTTP 401: "},
+		{403, "gkh_adm_1", proxyIssueAdminKeyText + "HTTP 403: "},
+		{422, "gkh_adm_1", proxyIssueText + "HTTP 422: "},
+		{401, "", proxyIssueText + "HTTP 401: "},
+	} {
+		p := newProxySync(t)
+		p.status = tc.status
+		p.Connection = func() (string, string) { return testHub, tc.admin }
+		if err := p.event(t, "proxy"); err != nil {
+			t.Fatal(err)
+		}
+		issue, _, _ := p.Issues.GetIssue(t.Context(), 1)
+		if issue.Code != CodeProxySyncRejected || !strings.HasPrefix(issue.Message, tc.want) || len(p.h.states) != 1 {
+			t.Errorf("%d with key %q: issue %+v, states %v", tc.status, tc.admin, issue, p.h.states)
+		}
+	}
+}
+
+// A proxy that is there but incomplete is not sent, and the log says so.
+func TestSyncerWarnsOfAnIncompleteProxy(t *testing.T) {
+	const warning = "account proxy not sent to the hub"
+	for _, tc := range []struct {
+		field  string
+		change func(*pluginv1.Account)
+		warned bool
+	}{
+		{"proxy", func(a *pluginv1.Account) { a.Proxy.Port = 0 }, true},
+		{"credentials", func(a *pluginv1.Account) { a.Proxy.Host = " " }, true},
+		{"name", func(a *pluginv1.Account) { a.Proxy.Port = 0 }, false},
+		{"proxy", func(a *pluginv1.Account) { a.Proxy = nil }, false},
+		{"proxy", func(*pluginv1.Account) {}, false},
+	} {
+		p := newProxySync(t)
+		p.status = 200
+		tc.change(p.h.accounts[1])
+		if err := p.event(t, tc.field); err != nil {
+			t.Fatal(err)
+		}
+		logs := p.h.logs.String()
+		if strings.Contains(logs, warning) != tc.warned || strings.Contains(logs, "pass") {
+			t.Errorf("%s of %v: logs %s", tc.field, p.h.accounts[1].GetProxy().GetHost(), logs)
+		}
+	}
+}

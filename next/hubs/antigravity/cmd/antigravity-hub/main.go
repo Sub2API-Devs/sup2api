@@ -96,7 +96,6 @@ func startAPI(ctx context.Context, rt *hubmain.Runtime, cfg *config.Config, st *
 		MaxBodyMB:         cfg.MaxBodyMB,
 		TrustedProxies:    cfg.TrustedProxies,
 		AllowPrivateProxy: cfg.AllowPrivateProxy,
-		SkipSettingsSync:  true,
 		Logger:            rt.Log,
 	})
 	if err != nil {

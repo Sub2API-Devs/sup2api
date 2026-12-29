@@ -125,7 +125,6 @@ func (p *Plugin) Configure(_ context.Context, cfg pluginsdk.Config) error {
 		return err
 	}
 	p.connection.Store(c)
-	p.remote.Reset()
 	return nil
 }
 
