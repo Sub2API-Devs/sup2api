@@ -1628,7 +1628,7 @@
 - **账号启停只由 `sup2api` 管理**：
   - 起因：`sup2api` 里禁用的账号，状态会同步成 `codex-hub` 的 `disabled`，随后连模型测试也在 `codex-hub` 本地被 `403 account_disabled` 拒绝，看不到上游的真实结果。
   - 插件（`events.go`、`hub_sync.go`）：清单不再订阅 `account.status_changed`；`account.created` 只推送 `name` 和非空 `proxy_url`；`account.updated` 只处理 `name`、`proxy_id`/`proxy`，只改 `status` 时发送 0 次 `PATCH`。`account_disabled` 的专门处理（密钥校验、保存时核验、错误分类）一并删除，密钥校验遇到 `401`/`403` 统一返回 `invalid_account_key`。
-  - `codex-hub`：删除 `disabled` 账号状态，迁移 `0003` 把存量 `disabled` 账号改为 `active`；管理台不再提供手动选择账号状态和“已禁用”统计。`auth_expired`、`rate_limited`、`error` 只是观测状态，不拦截请求，也不拦截模型测试。
+  - `codex-hub`：删除 `disabled` 账号状态，迁移 `0003_remove_disabled_account_status.sql` 把存量 `disabled` 账号改为 `active` 并清空状态原因；`PATCH` 忽略 `status`、`status_reason`，不报错，所以旧版插件仍可配合使用；`GET /api/v1/overview` 去掉 `disabled` 字段；管理台编辑弹窗去掉账号状态下拉框，概览去掉“已禁用”统计，`active` 显示为“正常”。`auth_expired`、`rate_limited`、`error` 只是观测状态，不拦截请求，也不拦截模型测试；令牌到期时先实时续期，只有没有可用的访问令牌（令牌缺失，或已过期且续期被拒）时才返回授权错误。`auth_expired`、`error` 账号仍不做后台遥测驻留，`auth_expired` 账号不做定时续期；调用、用量查询或重置成功后状态恢复为 `active`。
   - 效果：客户端能否使用某个账号由 `sup2api` 的账号状态决定；在 `sup2api` 处于禁用或凭证失效状态的账号仍可测试，请求直达上游。直接使用 `cxh_ak_...` 单号密钥访问 `codex-hub` 的调用方不受 `sup2api` 状态约束，要停用请在 `codex-hub` 轮换密钥或删除账号。
 
 - **界面文案**：插件设置页（`ui/native/src/messages.ts`）和 `manifest.json` 的说明不再出现底层实现用语和请求头、字段名，统一用“会话”表述：分组名“客户端会话与连接”，`telemetry_enabled` 开关显示为“客户端在线会话保持”，说明写明开、关后的效果（包括开启时会在后台向上游上报客户端活动）。`messages.spec.ts` 检查两种语言的全部文案。JSON 字段名、i18n 键名、`data-testid` 和行为都不变。
