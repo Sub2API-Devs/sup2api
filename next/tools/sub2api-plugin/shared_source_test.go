@@ -196,3 +196,118 @@ func TestPluginDigestWithoutSharedModuleIsUnchanged(t *testing.T) {
 		t.Fatalf("digest %s (%v), want %s", got, err, want)
 	}
 }
+
+const (
+	sharedUIFile = "subhub/plugin-ui/src/bilingual.ts"
+	demoUIFile   = "plugins/demo/ui/native/src/entry.ts"
+	demoUIImport = "export * from '../../../../../subhub/plugin-ui/src/bilingual'\n"
+)
+
+func newSharedUIFixture(t *testing.T) *sharedFixture {
+	t.Helper()
+	f := newSharedFixture(t)
+	f.write(sharedUIFile, "export const a = 1\n")
+	f.write(demoUIFile, "export {}\n")
+	return f
+}
+
+// A plugin that does not build the shared UI in keeps the digest its released
+// versions are registered with, whatever happens to the shared UI.
+func TestPluginDigestWithoutSharedUI(t *testing.T) {
+	for name, edit := range map[string]func(*sharedFixture){
+		"no reference": func(*sharedFixture) {},
+		"in a test": func(f *sharedFixture) {
+			f.write("plugins/demo/ui/native/src/entry.spec.ts", demoUIImport)
+		},
+		"in a comment": func(f *sharedFixture) {
+			f.write(demoUIFile, "// Like subhub/plugin-ui does.\nexport {}\n")
+		},
+		"in the build output": func(f *sharedFixture) {
+			f.write("plugins/demo/ui/native/dist/entry.js", demoUIImport)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSharedUIFixture(t)
+			edit(f)
+			before := f.digest()
+			f.write(sharedUIFile, "export const a = 2\n")
+			if got := f.digest(); got != before {
+				t.Fatalf("the shared UI changed the digest: %s, want %s", got, before)
+			}
+			if err := os.RemoveAll(filepath.Join(f.root, "subhub")); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.digest(); got != before {
+				t.Fatalf("the shared UI is part of the digest: %s, want %s", got, before)
+			}
+		})
+	}
+}
+
+func TestPluginDigestHashesSharedUI(t *testing.T) {
+	for name, ref := range map[string][2]string{
+		"relative import": {demoUIFile, demoUIImport},
+		"package import":  {demoUIFile, `import { a } from "@subhub/plugin-ui"` + "\n"},
+		"vue":             {"plugins/demo/ui/native/src/A.vue", "<script setup lang=\"ts\">\n" + demoUIImport + "</script>\n"},
+		"tsconfig path":   {"plugins/demo/ui/native/tsconfig.json", `{"include": ["../../../../subhub/plugin-ui/src/*.ts"]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSharedUIFixture(t)
+			f.write(ref[0], ref[1])
+			for file, changes := range map[string]bool{
+				sharedUIFile:                              true,
+				"subhub/plugin-ui/src/Dialog.vue":         true,
+				"subhub/plugin-ui/src/dialog.css":         true,
+				"subhub/plugin-ui/src/bilingual.spec.ts":  false,
+				"subhub/plugin-ui/src/bilingual.test.ts":  false,
+				"subhub/plugin-ui/README.md":              false,
+				"subhub/plugin-ui/package-lock.json":      false,
+				"subhub/plugin-ui/node_modules/a/main.js": false,
+				"subhub/plugin-ui/dist/index.js":          false,
+				"subhub/web-kit/src/bilingual.ts":         false,
+			} {
+				before := f.digest()
+				f.write(file, "edited\n")
+				if got := f.digest(); (got != before) != changes {
+					t.Errorf("%s: changed = %v, want %v", file, got != before, changes)
+				}
+			}
+			if err := os.RemoveAll(filepath.Join(f.root, "subhub")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pluginDigest(filepath.Join(f.root, "plugins", "demo")); err == nil {
+				t.Error("a missing shared UI was ignored")
+			}
+		})
+	}
+}
+
+// The codex plugin of this repository builds the shared UI in.
+func TestSharedUIDirOfCodex(t *testing.T) {
+	want, err := filepath.Abs(filepath.Join("..", "..", "subhub", "plugin-ui"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, err = filepath.EvalSymlinks(want); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sharedUIDir(filepath.Join("..", "..", "plugins", "codex")); err != nil || got != want {
+		t.Fatalf("%q (%v), want %q", got, err, want)
+	}
+}
+
+func TestReleasedCheckCatchesSharedUIChange(t *testing.T) {
+	f := newReleasedFixture(t)
+	shared := newSharedUIFixture(t)
+	shared.write(demoUIFile, demoUIImport)
+	f.plugins = filepath.Join(shared.root, "plugins")
+	f.register("tester", "0.1.0", shared.digest())
+	if out, ok := f.check(t, "--strict"); !ok {
+		t.Fatalf("unchanged sources refused: %s", out)
+	}
+	shared.write(sharedUIFile, "export const a = 2\n")
+	out, ok := f.check(t, "--strict")
+	if ok || !strings.Contains(out, "changed without a version bump") {
+		t.Fatalf("ok = %v, want the change refused: %s", ok, out)
+	}
+}

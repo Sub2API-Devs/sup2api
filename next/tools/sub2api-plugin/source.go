@@ -76,7 +76,8 @@ var (
 // manifest.json, the directories pack copies, ui/ and every Go file of the
 // plugin's binaries; see unpackedDirs and unpackedFiles for what is left out.
 // The modules outside dir its go.mod replaces dependencies with are compiled
-// into it as well and follow, see sharedModules.
+// into it as well and follow, see sharedModules, and so are the sources its ui
+// shares with other plugins, see sharedUIDir.
 func pluginDigest(dir string) (string, error) {
 	replaces, err := localReplaces(dir)
 	if err != nil {
@@ -91,20 +92,29 @@ func pluginDigest(dir string) (string, error) {
 		return "", err
 	}
 	h := sha256.New()
-	if err := hashSourceTree(h, dir, "", vendored); err != nil {
+	if err := hashSourceTree(h, dir, "", vendored, packedSource); err != nil {
 		return "", err
 	}
 	for _, m := range shared {
-		if err := hashSourceTree(h, m.dir, sharedSourcePrefix+m.name+"/", nil); err != nil {
+		if err := hashSourceTree(h, m.dir, sharedSourcePrefix+m.name+"/", nil, packedSource); err != nil {
 			return "", fmt.Errorf("replaced module %s: %w", m.name, err)
+		}
+	}
+	ui, err := sharedUIDir(dir)
+	if err != nil {
+		return "", err
+	}
+	if ui != "" {
+		if err := hashSourceTree(h, ui, sharedUIPrefix, nil, sharedUISource); err != nil {
+			return "", fmt.Errorf("shared plugin UI: %w", err)
 		}
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// hashSourceTree hashes the package input below dir, each file named prefix
+// hashSourceTree hashes the files below dir keep accepts, each named prefix
 // plus its path relative to dir.
-func hashSourceTree(h hash.Hash, dir, prefix string, vendored map[string]bool) error {
+func hashSourceTree(h hash.Hash, dir, prefix string, vendored map[string]bool, keep func(rel string, d fs.DirEntry) bool) error {
 	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -117,7 +127,7 @@ func hashSourceTree(h hash.Hash, dir, prefix string, vendored map[string]bool) e
 		if d.IsDir() {
 			return skipUnpackedDir(p, rel, d.Name(), vendored)
 		}
-		if !packedSource(rel, d) {
+		if !keep(rel, d) {
 			return nil
 		}
 		return hashSourceFile(h, prefix+rel, p)
@@ -138,6 +148,100 @@ func skipUnpackedDir(p, rel, name string, vendored map[string]bool) error {
 // file of the plugin itself is named so: directories starting with "_" are
 // skipped.
 const sharedSourcePrefix = "_replace/"
+
+// sharedUIName is the directory of UI sources several plugins build into their
+// own ui (package @subhub/plugin-ui). It is no Go module, so no replace tells
+// of it; sharedUIPrefix starts the hashed names of its files.
+const (
+	sharedUIName   = "subhub/plugin-ui"
+	sharedUIPrefix = "_shared_ui/" + sharedUIName + "/"
+)
+
+var (
+	// uiSourceFiles are the files of a ui that can refer to another one.
+	uiSourceFiles = regexp.MustCompile(`(\.(ts|tsx|js|vue|css)|(^|/)(tsconfig|package)\.json)$`)
+	// sharedUIRef is a quoted path or package name of the shared UI, with
+	// what precedes it in the quotes.
+	sharedUIRef = regexp.MustCompile("[\"'`]([^\"'`\n]*)" + sharedUIName + "[/\"'`]")
+	// sharedUIFiles are the shared sources a build can take up.
+	sharedUIFiles = regexp.MustCompile(`\.(ts|tsx|js|vue|css)$`)
+)
+
+func sharedUISource(rel string, d fs.DirEntry) bool {
+	return sharedUIFiles.MatchString(rel) && !unpackedFiles.MatchString(rel) && !strings.HasPrefix(d.Name(), ".") && d.Type().IsRegular()
+}
+
+// sharedUIDir is the shared UI directory the sources in the ui of the plugin
+// in dir refer to, "" when they do not. Tests do not count: they are not built
+// into the package.
+func sharedUIDir(dir string) (string, error) {
+	base, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	root := filepath.Join(base, "ui")
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		return "", nil
+	}
+	found := ""
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(base, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			return skipUnpackedDir(p, rel, d.Name(), nil)
+		}
+		if !packedSource(rel, d) || !uiSourceFiles.MatchString(rel) {
+			return nil
+		}
+		src, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		for _, m := range sharedUIRef.FindAllSubmatch(src, -1) {
+			target, err := resolveSharedUI(filepath.Dir(p), string(m[1]))
+			if err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			}
+			if found != "" && found != target {
+				return fmt.Errorf("%s: refers to %s, another file to %s", rel, target, found)
+			}
+			found = target
+		}
+		return nil
+	})
+	return found, err
+}
+
+// resolveSharedUI finds the directory a reference in a file of dir means: by
+// its relative path, or for the package name (prefix "@") the one next to a
+// parent directory.
+func resolveSharedUI(dir, prefix string) (string, error) {
+	isDir := func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && st.IsDir()
+	}
+	target := ""
+	if strings.HasPrefix(prefix, ".") {
+		target = filepath.Join(dir, filepath.FromSlash(prefix), filepath.FromSlash(sharedUIName))
+	} else {
+		for at := dir; !isDir(target); at = filepath.Dir(at) {
+			target = filepath.Join(at, filepath.FromSlash(sharedUIName))
+			if at == filepath.Dir(at) {
+				break
+			}
+		}
+	}
+	if !isDir(target) {
+		return "", fmt.Errorf("the shared UI %s%s does not exist", prefix, sharedUIName)
+	}
+	return filepath.EvalSymlinks(target)
+}
 
 // hostContractModules are replaced by every plugin of this repository, but
 // they are the contract with the host: like those of any dependency, their
