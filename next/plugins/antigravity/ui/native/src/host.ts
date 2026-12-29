@@ -148,6 +148,7 @@ export interface HubRemoteSettings {
   block_datacenter_asn: boolean
   block_same_subnet24: boolean
   block_tainted_ip: boolean
+  block_shared_egress: boolean
   high_risk_proxy_hosts: string[]
   egress_check_url: string
   quota_gate_enabled: boolean
@@ -242,7 +243,8 @@ export const testHubConnection = (payload: HubTestRequest = {}) =>
 export const fetchHubRemoteSettings = () =>
   api().get<HubSettingsRouteResponse>('/hub/settings')
 
-export const saveHubRemoteSettings = (payload: HubRemoteSettings) =>
+/** Changes the given settings only: the hub keeps the others. */
+export const saveHubRemoteSettings = (payload: Partial<HubRemoteSettings>) =>
   api().put<HubSettingsRouteResponse>('/hub/settings', payload)
 
 export const fetchRemoteAccount = (accountId: number) =>

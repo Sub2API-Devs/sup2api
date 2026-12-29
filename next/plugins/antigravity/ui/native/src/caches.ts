@@ -86,26 +86,36 @@ export function classifyPlan(planType?: string, planLabel?: string): {
   return { kind: 'unknown', shortText: '', chipTone: 'neutral' }
 }
 
-export interface EgressAlertInfo {
-  tone: Tone
-  kind: 'tainted' | 'datacenter' | 'risk'
+// The classes, risks and verdicts antigravity-hub reports (EvaluateEgressReport).
+const ASN_KINDS = ['isp', 'commercial', 'idc', 'rotating', 'unknown'] as const
+const ASN_RISKS = ['low', 'medium', 'high'] as const
+const VERDICTS = ['clean', 'warn', 'blocked'] as const
+
+function oneOf<T extends string>(known: readonly T[], raw: string | undefined): T | undefined {
+  const v = (raw ?? '').trim().toLowerCase()
+  return known.find((k) => k === v)
 }
 
+export const asnKindOf = (e: EgressReport) => oneOf(ASN_KINDS, e.asn_kind)
+export const asnRiskOf = (e: EgressReport) => oneOf(ASN_RISKS, e.asn_risk)
+export const verdictOf = (r: { verdict?: string }) => oneOf(VERDICTS, r.verdict)
+
+export interface EgressAlertInfo {
+  tone: Tone
+  kind: 'tainted' | 'datacenter' | 'rotating' | 'risk'
+}
+
+/** The main reason to look at an exit; null when it is fine. */
 export function egressAlertOf(egress?: EgressReport | null): EgressAlertInfo | null {
   if (!egress) return null
-  const verdict = (egress.verdict ?? '').toLowerCase()
-  const risk = (egress.asn_risk ?? '').toLowerCase()
-  const kind = (egress.asn_kind ?? '').toLowerCase()
-  if (egress.tainted_by || verdict === 'blocked' || verdict === 'tainted') {
-    return { tone: 'danger', kind: 'tainted' }
-  }
-  if (kind === 'datacenter' || kind === 'hosting' || risk === 'high') {
-    return { tone: verdict === 'clean' && risk !== 'high' ? 'warning' : 'danger', kind: 'datacenter' }
-  }
-  if (verdict === 'warn' || risk === 'medium' || (egress.warnings && egress.warnings.length > 0)) {
-    return { tone: 'warning', kind: 'risk' }
-  }
-  return null
+  const verdict = verdictOf(egress)
+  if (egress.tainted_by) return { tone: 'danger', kind: 'tainted' }
+  const tone = verdict === 'blocked' ? 'danger' : 'warning'
+  const asn = asnKindOf(egress)
+  if (asn === 'idc') return { tone: 'danger', kind: 'datacenter' }
+  if (asn === 'rotating') return { tone, kind: 'rotating' }
+  const risky = asnRiskOf(egress) === 'high' || asnRiskOf(egress) === 'medium' || Boolean(egress.warnings?.length)
+  return verdict === 'blocked' || verdict === 'warn' || risky ? { tone, kind: 'risk' } : null
 }
 
 export interface FamilyAlertInfo {
@@ -119,7 +129,7 @@ export function familyAlertOf(fg?: FamilyGroupReport | null): FamilyAlertInfo | 
   const peerCount = fg.peer_ids?.length ?? 0
   if (!fg.has_banned_peer && peerCount === 0 && !fg.message) return null
   return {
-    tone: fg.has_banned_peer || fg.severity === 'danger' || fg.severity === 'block' ? 'danger' : 'warning',
+    tone: fg.has_banned_peer || fg.severity === 'blocked' ? 'danger' : 'warning',
     banned: Boolean(fg.has_banned_peer),
     peerCount
   }

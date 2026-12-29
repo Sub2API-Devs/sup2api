@@ -5,13 +5,13 @@ import { checkMessages } from '@sub2api/ui/testing'
 import { register, unregister } from './entry'
 import messages from './messages'
 
-const codeSources = import.meta.glob<string>(['./*.vue', './*.ts', '!./*.spec.ts', '!./messages.ts'], {
+const codeSources = import.meta.glob<string>(['./**/*.vue', './**/*.ts', '!./**/*.spec.ts', '!./messages.ts'], {
   query: '?raw',
   import: 'default',
   eager: true
 })
 
-const vueSources = import.meta.glob<string>(['./*.vue'], {
+const vueSources = import.meta.glob<string>(['./**/*.vue'], {
   query: '?raw',
   import: 'default',
   eager: true
@@ -20,7 +20,7 @@ const vueSources = import.meta.glob<string>(['./*.vue'], {
 describe('messages & UI contract (CONTRACTS §23.4)', () => {
   checkMessages(messages, {
     sources: codeSources,
-    dynamic: ['tabs.', 'oauth.shape.']
+    dynamic: ['tabs.', 'oauth.shape.', 'egress.kind.', 'egress.risk.', 'egress.verdict.']
   })
 
   it('uses session terminology without forbidden wording or private domains', () => {
