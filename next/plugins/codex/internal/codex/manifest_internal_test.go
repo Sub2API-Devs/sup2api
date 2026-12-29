@@ -71,8 +71,10 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 		if !slices.Equal(at.SensitiveFields, wantSensitive) {
 			t.Errorf("accountType %s sensitiveFields = %v, want %v", at.ID, at.SensitiveFields, wantSensitive)
 		}
-		if slices.Contains(at.DefaultModels, "gpt-5.6-sol") {
-			t.Errorf("accountType %s defaultModels must not contain retired gpt-5.6-sol: %v", at.ID, at.DefaultModels)
+		for _, retired := range []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5"} {
+			if slices.Contains(at.DefaultModels, retired) {
+				t.Errorf("accountType %s defaultModels must not contain retired %s: %v", at.ID, retired, at.DefaultModels)
+			}
 		}
 		if len(at.Platforms) != 1 || !slices.Equal(at.Platforms[0].PassHeaders, PassHeaders) {
 			t.Errorf("accountType %s passHeaders mismatch: %+v", at.ID, at.Platforms)

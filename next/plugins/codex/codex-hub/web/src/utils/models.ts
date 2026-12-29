@@ -14,10 +14,7 @@ export const OFFICIAL_CHAT_MODELS = [
   'gpt-6-astra',
   'gpt-6-sol',
   'gpt-6-luna',
-  'gpt-5.6-terra',
-  'gpt-5.6-luna',
-  'gpt-5.5',
-  'gpt-5.4'
+  'gpt-5.6-luna'
 ] as const
 
 export const OFFICIAL_CODEX_MODELS = [

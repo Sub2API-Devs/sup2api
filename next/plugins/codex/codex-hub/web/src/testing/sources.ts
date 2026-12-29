@@ -25,9 +25,9 @@ export function readWebFile(path: string): string {
 /** Shipped .vue/.ts sources: everything in src except specs and test helpers. */
 export function listShippedSources(): SourceFile[] {
   return readdirSync(SRC_ROOT, { recursive: true, encoding: 'utf8' })
-    .filter((name) => /\.(vue|ts)$/.test(name) && !name.endsWith('.spec.ts') && !name.startsWith('testing'))
+    .filter((name) => /\.(vue|ts)$/.test(name) && !name.endsWith('.spec.ts') && !name.replaceAll('\\', '/').startsWith('testing/'))
     .map((name) => {
-      const path = relative(WEB_ROOT, join(SRC_ROOT, name))
+      const path = relative(WEB_ROOT, join(SRC_ROOT, name)).replaceAll('\\', '/')
       return { path, code: stripComments(readWebFile(path)) }
     })
 }

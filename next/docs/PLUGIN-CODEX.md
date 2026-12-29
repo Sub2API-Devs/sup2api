@@ -1621,7 +1621,9 @@
 - OpenAI 上游在 ChatGPT 订阅账号的 Codex 通道下线 `gpt-5.6-sol`（返回 `HTTP 400: The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.`）。
 - `next/plugins/codex/manifest.json`（升至 `0.9.6`）将 `gpt-5.6-sol` 从 `codex_oauth` 与 `codex_device` 的 `defaultModels` 中移除（保留其余 12 个可用默认模型：`gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-terra`、`gpt-5.6-luna`、`gpt-5.5`、`gpt-image-2`），避免新建账号或按默认模型路由时将该模型分发至健康账号触发 `codex-model-unsupported` 失败策略；`codex-hub` Web 控制台测模型预设目录（`codex-hub/web/src/utils/models.ts` `OFFICIAL_CHAT_MODELS`）同步移除 `gpt-5.6-sol`。
 
-## 73. 0.9.7：设置页文案改用“会话”表述，`codex-hub` 设置接口的别名规则统一（2026-12-28；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+## 73. 0.9.7：移除已下线默认模型 `gpt-5.6-terra` / `gpt-5.5`，设置页文案改用“会话”表述，`codex-hub` 设置接口的别名规则统一（2026-12-29；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"`）
+
+- **移除上游 ChatGPT Codex 账号已下线的默认模型**：OpenAI 上游在 ChatGPT 订阅账号的 Codex 通道继续下线 `gpt-5.6-terra`、`gpt-5.5`（及旧 `gpt-5.4`，均返回 `HTTP 400: The '<model>' model is not supported when using Codex with a ChatGPT account.`）。`next/plugins/codex/manifest.json`（`0.9.7`）将 `gpt-5.6-terra` 与 `gpt-5.5` 从 `codex_oauth` 与 `codex_device` 的 `defaultModels` 中移除（保留 10 个受支持默认模型：`gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-luna`、`gpt-image-2`）；`codex-hub` Web 管理台测模型预设目录（`codex-hub/web/src/utils/models.ts` `OFFICIAL_CHAT_MODELS`）同步移除 `gpt-5.6-terra`、`gpt-5.5` 与 `gpt-5.4`。
 
 - **界面文案**：插件设置页（`ui/native/src/messages.ts`）和 `manifest.json` 的说明不再出现底层实现用语和请求头、字段名，统一用“会话”表述：分组名“客户端会话与连接”，`telemetry_enabled` 开关显示为“客户端在线会话保持”，说明写明开、关后的效果（包括开启时会在后台向上游上报客户端活动）。`messages.spec.ts` 检查两种语言的全部文案。JSON 字段名、i18n 键名、`data-testid` 和行为都不变。
 - **`PUT /api/v1/settings` 的别名规则**：`persona.ParseAndValidateSettings` 是唯一做归一化的地方（引擎与 HTTP 层的同名转发函数已删除，启动、`PUT`、从库里重新加载都直接走它）。`configured_*`、`default_*` 和 `native_websocket_enabled` 只在请求里没有对应的正式字段时才取用，随后一律删除；正式字段显式为空串 `""` 表示恢复内置默认身份，不会被同一请求里回显的值覆盖。因此 `GET` 的响应可以整份 `PUT` 回去。

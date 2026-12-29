@@ -244,14 +244,17 @@ describe('components/AccountModelTestDialog.vue', () => {
     vi.restoreAllMocks()
   })
 
-  it('exposes the full 13-model official Codex catalog and transport tag formatting', () => {
+  it('exposes the full 10-model official Codex catalog and transport tag formatting', () => {
     expect(DEFAULT_TEST_MODEL).toBe('gpt-6.3-astra')
     expect(DEFAULT_TEST_PROMPT).toBe('Reply with OK only.')
-    expect(OFFICIAL_CHAT_MODELS).toHaveLength(12)
-    expect(OFFICIAL_CODEX_MODELS).toHaveLength(13)
+    expect(OFFICIAL_CHAT_MODELS).toHaveLength(9)
+    expect(OFFICIAL_CODEX_MODELS).toHaveLength(10)
     expect(OFFICIAL_CODEX_MODELS).toContain('gpt-6.3-astra')
     expect(OFFICIAL_CODEX_MODELS).toContain('gpt-image-2')
     expect(OFFICIAL_CODEX_MODELS).not.toContain('gpt-5.6-sol')
+    expect(OFFICIAL_CODEX_MODELS).not.toContain('gpt-5.6-terra')
+    expect(OFFICIAL_CODEX_MODELS).not.toContain('gpt-5.5')
+    expect(OFFICIAL_CODEX_MODELS).not.toContain('gpt-5.4')
 
     expect(formatTransportMeta('ws')).toEqual({ label: 'WS 101', type: 'primary' })
     expect(formatTransportMeta('http')).toEqual({ label: 'HTTP SSE', type: 'info' })
@@ -412,11 +415,11 @@ describe('components/AccountModelTestDialog.vue', () => {
       JSON.stringify(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-5.6-luna'])
     )
 
-    // Click all chat models preset -> selects 12 models
+    // Click all chat models preset -> selects 9 models
     await wrapper.get('[data-testid="preset-all_chat"]').trigger('click')
     expect(
       JSON.parse(wrapper.get('[data-testid="model-select"]').attributes('data-selected')!)
-    ).toHaveLength(12)
+    ).toHaveLength(9)
 
     // Click image preset -> selects ['gpt-image-2']
     await wrapper.get('[data-testid="preset-image"]').trigger('click')
