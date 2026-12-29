@@ -120,7 +120,13 @@ func TestALateRefreshIsSavedOnlyForItsLogin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
 			acc := e.importAccount(nil)
-			e.xai.on("/v1/models", answer(401, `{"error":"expired"}`))
+			e.xai.on("/v1/models", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") == "Bearer at-1" {
+					answer(401, `{"error":"expired"}`)(w, r)
+					return
+				}
+				answer(200, `{"data":[]}`)(w, r)
+			})
 			arrived, release := make(chan struct{}, 8), make(chan struct{})
 			e.xai.on("/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
 				arrived <- struct{}{}
