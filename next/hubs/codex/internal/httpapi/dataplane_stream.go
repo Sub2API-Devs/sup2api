@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
 	"net/http"
@@ -11,11 +12,15 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine"
+	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 type sseFailureDetector struct {
 	requireTerminal bool
 	failed          bool
+	reported        bool // the upstream delivered an error event of its own
+	oversized       bool // an event was too large to inspect
 	sawTerminal     bool
 	discardingLine  bool
 	curOverflow     bool
@@ -84,11 +89,7 @@ func (d *sseFailureDetector) processLine(line []byte) {
 		return
 	}
 	if rest, ok := bytes.CutPrefix(line, []byte("event:")); ok {
-		ev := string(bytes.TrimSpace(rest))
-		d.curEvent = ev
-		if isSSEFailureType(ev) {
-			d.failed = true
-		}
+		d.curEvent = string(bytes.TrimSpace(rest))
 		return
 	}
 	if rest, ok := bytes.CutPrefix(line, []byte("data:")); ok {
@@ -116,8 +117,12 @@ func (d *sseFailureDetector) dispatchEvent() {
 	evName, hasData, overflow, data := d.curEvent, d.hasData, d.curOverflow, d.curData
 	d.curEvent, d.hasData, d.curOverflow = "", false, false
 	d.curData = resetSSEBuf(d.curData)
-	if isSSEFailureType(evName) || (overflow && (d.requireTerminal || hasData || evName != "")) {
-		d.failed = true
+	if isSSEFailureType(evName) {
+		d.failed, d.reported = true, true
+		return
+	}
+	if overflow && (d.requireTerminal || hasData || evName != "") {
+		d.failed, d.oversized = true, true
 		return
 	}
 	if !hasData {
@@ -135,7 +140,7 @@ func (d *sseFailureDetector) dispatchEvent() {
 		evType = evName
 	}
 	if isSSEFailureType(evType) {
-		d.failed = true
+		d.failed, d.reported = true, true
 	} else if isSSETerminalSuccessType(evType) {
 		d.sawTerminal = true
 	}
@@ -151,6 +156,12 @@ func (d *sseFailureDetector) finish() bool {
 		return true
 	}
 	return d.requireTerminal && !d.sawTerminal
+}
+
+// needsErrorEvent reports, after finish, whether the caller still has to be told that the stream is broken: it got
+// neither the end of the answer nor an error event. Behind an event too large to inspect the end cannot be judged.
+func (d *sseFailureDetector) needsErrorEvent(cutOff bool) bool {
+	return d.requireTerminal && !d.sawTerminal && !d.reported && (cutOff || !d.oversized)
 }
 
 func (d *sseFailureDetector) inspectPendingFailure() {
@@ -210,7 +221,7 @@ func isEventStreamHeaders(h http.Header) bool {
 func copyUpstreamResponseHeaders(dst, src http.Header) {
 	for k, vals := range src {
 		lower := strings.ToLower(strings.TrimSpace(k))
-		if lower == "" || hopByHopResponseHeaders[lower] {
+		if lower == "" || lower == "content-length" || lower == "set-cookie" || hubcore.IsHopByHopHeader(lower) {
 			continue
 		}
 		for _, v := range vals {
@@ -249,8 +260,8 @@ func bufferRefusalBody(res *engine.UpstreamHTTPResult) []byte {
 		return nil
 	}
 	origBody := res.Body
-	raw, err := io.ReadAll(io.LimitReader(origBody, maxControlBodyBytes+1))
-	if err == nil && len(raw) <= maxControlBodyBytes {
+	raw, err := io.ReadAll(io.LimitReader(origBody, maxRefusalBodyBytes+1))
+	if err == nil && len(raw) <= maxRefusalBodyBytes {
 		_ = origBody.Close()
 		res.Body = nil
 		res.BodyBytes = raw
@@ -283,61 +294,64 @@ func (s *Server) maybeApplyRateLimitShieldWithBody(
 	return true
 }
 
-func streamUpstreamHTTPResponse(c *gin.Context, res *engine.UpstreamHTTPResult) ([]byte, bool) {
-	copyUpstreamResponseHeaders(c.Writer.Header(), res.Headers)
-	c.Writer.WriteHeader(res.StatusCode)
-
-	captureErr := res.StatusCode < 200 || res.StatusCode >= 300
-	isSSE := !captureErr && isEventStreamHeaders(res.Headers)
-	flusher, canFlush := c.Writer.(http.Flusher)
-	if len(res.BodyBytes) > 0 && res.Body == nil {
-		_, _ = c.Writer.Write(res.BodyBytes)
-		if canFlush {
-			flusher.Flush()
-		}
-		det := sseFailureDetector{requireTerminal: isSSE}
-		if !captureErr {
-			det.feed(res.BodyBytes)
-		}
-		if captureErr {
-			return clipErrorSnippet(res.BodyBytes), det.finish()
-		}
-		return nil, det.finish()
-	}
-	if res.Body == nil {
-		if canFlush {
-			flusher.Flush()
-		}
-		return nil, isSSE
-	}
-	return copyStreamingResponseBody(c.Writer, res.Body, flusher, canFlush, captureErr, isSSE)
+// streamResult is what passing an upstream answer on brought to light.
+type streamResult struct {
+	errSnippet []byte // start of the body of a refused call
+	failed     bool   // no complete answer was delivered
+	broken     error  // the upstream ended the answer early, through no act of the caller
 }
 
-func copyStreamingResponseBody(w io.Writer, body io.Reader, flusher http.Flusher, canFlush, captureErr, isSSE bool) ([]byte, bool) {
-	var errPreview []byte
-	if captureErr {
-		errPreview = make([]byte, 0, 1024)
+func streamUpstreamHTTPResponse(c *gin.Context, res *engine.UpstreamHTTPResult) streamResult {
+	copyUpstreamResponseHeaders(c.Writer.Header(), res.Headers)
+	c.Writer.WriteHeader(res.StatusCode)
+	body := io.Reader(res.Body)
+	if res.Body == nil {
+		body = bytes.NewReader(res.BodyBytes)
 	}
-	det := sseFailureDetector{requireTerminal: isSSE}
+	if len(res.BodyBytes) == 0 {
+		c.Writer.Flush()
+	}
+
+	ok := res.StatusCode >= 200 && res.StatusCode < 300
+	det := sseFailureDetector{requireTerminal: ok && isEventStreamHeaders(res.Headers)}
+	out, readErr, writeErr := copyStreamingResponseBody(c.Writer, body, !ok, &det)
+	unfinished := det.finish()
+	out.failed = writeErr != nil || readErr != nil || unfinished
+	if writeErr != nil || !ok || c.Request.Context().Err() != nil {
+		return out
+	}
+	switch {
+	case det.needsErrorEvent(readErr != nil):
+		out.broken = cmp.Or(readErr, io.ErrUnexpectedEOF)
+		_, _ = c.Writer.Write(hubhttp.BrokenSSEErrorFrame(hubhttp.BrokenStreamError()))
+		c.Writer.Flush()
+	case readErr != nil && !det.requireTerminal:
+		out.broken = readErr
+		hubhttp.AbortChunkedStream(c)
+	}
+	return out
+}
+
+// copyStreamingResponseBody passes body on piece by piece. A regular end is no readErr.
+func copyStreamingResponseBody(w gin.ResponseWriter, body io.Reader, captureErr bool, det *sseFailureDetector) (out streamResult, readErr, writeErr error) {
 	buf := make([]byte, streamChunkSize)
 	for {
-		n, readErr := body.Read(buf)
+		n, err := body.Read(buf)
 		if n > 0 {
-			chunk := buf[:n]
-			errPreview = appendBoundedPreview(errPreview, chunk, captureErr)
+			out.errSnippet = appendBoundedPreview(out.errSnippet, buf[:n], captureErr)
 			if !captureErr {
-				det.feed(chunk)
+				det.feed(buf[:n])
 			}
-			if _, writeErr := w.Write(chunk); writeErr != nil {
-				return errPreview, true
+			if _, writeErr = w.Write(buf[:n]); writeErr != nil {
+				return out, nil, writeErr
 			}
-			if canFlush {
-				flusher.Flush()
-			}
+			w.Flush()
 		}
-		if readErr != nil {
-			brokenRead := !errors.Is(readErr, io.EOF)
-			return errPreview, brokenRead || det.finish()
+		if errors.Is(err, io.EOF) {
+			return out, nil, nil
+		}
+		if err != nil {
+			return out, err, nil
 		}
 	}
 }

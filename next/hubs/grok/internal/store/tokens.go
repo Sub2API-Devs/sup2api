@@ -2,92 +2,66 @@ package store
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
 	"time"
 
 	"gorm.io/gorm"
+
+	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
-// ErrCredentialsChanged is returned when the account was authorized again while its old token was being refreshed.
-var ErrCredentialsChanged = errors.New("store: the account was authorized again meanwhile")
-
 // seal encrypts the tokens and, when it changes, the proxy into acc.
-func (s *Store) seal(acc *Account, tokens Tokens, proxy proxyChange) error {
-	enc, err := s.encryptTokens(acc.ID, tokens)
+func (s *Store) seal(acc *Account, tokens Tokens, proxy subhubstore.ProxyChange) error {
+	enc, err := subhubstore.SealJSON(s.BaseStore, acc.ID, tokens)
 	if err != nil {
 		return err
 	}
 	acc.CredentialsEnc = enc
-	if !proxy.set {
+	if !proxy.Set {
 		return nil
 	}
-	acc.ProxyEnc, acc.ProxyDisplay = nil, proxy.maskedText
-	if proxy.url != "" {
-		acc.ProxyEnc, err = s.EncryptAccountProxy(acc.ID, proxy.url)
-	}
+	acc.ProxyEnc, acc.ProxyDisplay, err = s.SealProxy(acc.ID, proxy)
 	return err
 }
 
-func (s *Store) encryptTokens(accountID int64, tokens Tokens) ([]byte, error) {
-	raw, err := json.Marshal(tokens)
-	if err != nil {
-		return nil, fmt.Errorf("store: marshal tokens: %w", err)
-	}
-	return s.EncryptAccountCredentials(accountID, raw)
-}
-
-func (s *Store) decryptTokens(accountID int64, sealed []byte) (Tokens, error) {
-	var tokens Tokens
-	plain, err := s.DecryptAccountCredentials(accountID, sealed)
-	if err != nil {
-		return tokens, err
-	}
-	if err := json.Unmarshal(plain, &tokens); err != nil {
-		return tokens, fmt.Errorf("store: unmarshal tokens: %w", err)
-	}
-	return tokens, nil
+func (s *Store) openTokens(acc *Account) (Tokens, error) {
+	return subhubstore.OpenJSON[Tokens](s.BaseStore, acc.ID, acc.CredentialsEnc)
 }
 
 // SaveRefreshedTokens stores the result of refreshing usedRefreshToken. When the account holds another refresh token by
-// now, nothing is written and the error is ErrCredentialsChanged. An empty ID token keeps the old one, and so does every
+// now, nothing is written and the error is hubcore.ErrCredentialsChanged. An empty ID token keeps the old one, and so does every
 // empty field of profile. An expired authorization becomes active again; a ban is not lifted by a refresh.
 func (s *Store) SaveRefreshedTokens(ctx context.Context, id int64, usedRefreshToken string, tokens Tokens, email string, profile Profile) error {
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		acc, err := lockAccount(tx, id)
+		acc, err := subhubstore.LockAccountTx[Account](tx, id)
 		if err != nil {
 			return err
 		}
-		old, err := s.decryptTokens(id, acc.CredentialsEnc)
+		old, err := s.openTokens(acc)
 		if err != nil {
 			return err
 		}
-		if old.RefreshToken != usedRefreshToken {
-			return ErrCredentialsChanged
+		if err := subhubstore.CheckRefreshToken(old.RefreshToken, usedRefreshToken); err != nil {
+			return err
 		}
 		if tokens.IDToken == "" {
 			tokens.IDToken = old.IDToken
 		}
 		tokens.ImportedRefreshHash, tokens.ImportedAccessHash = old.ImportedRefreshHash, old.ImportedAccessHash
-		if err := s.seal(acc, tokens, proxyChange{}); err != nil {
+		if err := s.seal(acc, tokens, subhubstore.ProxyChange{}); err != nil {
 			return err
 		}
 		if email != "" {
 			acc.Email = email
 		}
 		acc.Profile = mergeProfile(acc.Profile, profile)
-		acc.TokenExpiresAt = unixTime(tokens.ExpiresAt)
+		acc.TokenExpiresAt = subhubstore.UnixTime(tokens.ExpiresAt)
 		if acc.Status == StatusAuthExpired {
 			acc.Status, acc.StatusReason = StatusActive, ""
 		}
 		acc.UpdatedAt = time.Now().UTC()
 		return tx.Save(acc).Error
 	})
-	if errors.Is(err, ErrCredentialsChanged) {
-		return err
-	}
 	return storeError("save refreshed tokens", err)
 }
 

@@ -77,9 +77,19 @@ func wrapDecodedBody(baseBody *bridgeBody, upHeader http.Header, decode bool) (i
 			zr.Close()
 			return baseBody.Close()
 		}}, true, nil
+	case "br":
+		return lazilyDecoded(baseBody, upHeader, openBrotli), true, nil
+	case "deflate":
+		return lazilyDecoded(baseBody, upHeader, openDeflate), true, nil
 	default:
 		return baseBody, false, nil
 	}
+}
+
+func lazilyDecoded(baseBody *bridgeBody, upHeader http.Header, open func(io.Reader) (io.Reader, error)) io.ReadCloser {
+	upHeader.Del("Content-Encoding")
+	upHeader.Del("Content-Length")
+	return &decodedBodyReader{Reader: &lazyDecoder{src: baseBody, open: open}, closeFn: baseBody.Close}
 }
 
 func parseHTTPVersion(ver string) (proto string, major, minor int) {

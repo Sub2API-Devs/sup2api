@@ -3,7 +3,6 @@ package engine
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -181,41 +180,23 @@ func (e *Engine) unreachable(ctx context.Context, x exit, err error) error {
 	return hub
 }
 
-// saveFlow and loadFlow keep the state of a flow in Valkey, encrypted: it holds the proxy and the code verifier.
-func (e *Engine) saveFlow(ctx context.Context, flow, id string, state any, ttl time.Duration) error {
-	raw, err := json.Marshal(state)
-	if err != nil {
-		return err
-	}
-	sealed, err := e.cfg.Store.OAuthSessions().Seal(flow, id, raw)
-	if err != nil {
-		return err
-	}
-	return e.cfg.Valkey.SaveOAuthSession(ctx, flow, id, sealed, ttl)
+func errFlowExpired() error {
+	return flowError(http.StatusBadRequest, codeSessionExpired, "The authorization expired; start again / 授权会话已过期，请重新发起")
 }
 
-func (e *Engine) loadFlow(ctx context.Context, flow, id string, state any) error {
-	expired := flowError(http.StatusBadRequest, codeSessionExpired, "The authorization expired; start again / 授权会话已过期，请重新发起")
+// flowState reads the state of a started authorization with read, which is Load or Take of e.flows.
+func flowState(ctx context.Context, read func(ctx context.Context, flow, id string, dst any) error, flow, id string, state any) error {
 	if id == "" {
 		return flowError(http.StatusBadRequest, "missing_session_id", "session_id is required / 缺少 session_id")
 	}
-	sealed, err := e.cfg.Valkey.GetOAuthSession(ctx, flow, id)
+	err := read(ctx, flow, id, state)
 	if errors.Is(err, valkey.ErrNotFound) {
-		return expired
+		return errFlowExpired()
 	}
-	if err != nil {
-		return err
-	}
-	raw, err := e.cfg.Store.OAuthSessions().Unseal(flow, id, sealed)
-	if err != nil || json.Unmarshal(raw, state) != nil {
-		return expired
-	}
-	return nil
+	return err
 }
 
-func (e *Engine) dropFlow(ctx context.Context, flow, id string) {
-	_ = e.cfg.Valkey.DeleteOAuthSession(ctx, flow, id)
-}
+func (e *Engine) dropFlow(ctx context.Context, flow, id string) { _ = e.flows.Delete(ctx, flow, id) }
 
 type pkceState struct {
 	Authorization grok.Authorization `json:"authorization"`
@@ -237,7 +218,7 @@ func (e *Engine) StartPKCE(ctx context.Context, o AccountOptions, redirectURI st
 	}
 	auth, page := e.cfg.Endpoints.NewAuthorization(redirectURI, team)
 	id := oauthutil.RandomToken(24)
-	if err := e.saveFlow(ctx, flowPKCE, id, pkceState{Authorization: auth, Options: o}, pkceSessionTTL); err != nil {
+	if err := e.flows.Save(ctx, flowPKCE, id, pkceState{Authorization: auth, Options: o}, pkceSessionTTL); err != nil {
 		return nil, err
 	}
 	return &PKCEStart{SessionID: id, AuthorizeURL: page, RedirectURI: auth.RedirectURI, ExpiresIn: int(pkceSessionTTL / time.Second)}, nil
@@ -246,7 +227,7 @@ func (e *Engine) StartPKCE(ctx context.Context, o AccountOptions, redirectURI st
 // ExchangePKCE finishes a browser authorization with the URL the browser ended up at.
 func (e *Engine) ExchangePKCE(ctx context.Context, sessionID, callbackURL string, o AccountOptions) (*store.UpsertResult, error) {
 	var state pkceState
-	if err := e.loadFlow(ctx, flowPKCE, sessionID, &state); err != nil {
+	if err := flowState(ctx, e.flows.Load, flowPKCE, sessionID, &state); err != nil {
 		return nil, err
 	}
 	cb, err := grok.ParseCallback(callbackURL)
@@ -268,14 +249,19 @@ func (e *Engine) ExchangePKCE(ctx context.Context, sessionID, callbackURL string
 	if err != nil {
 		return nil, err
 	}
+	// Taken before the code is used: of two requests with the same callback only one may redeem it.
+	if err := flowState(ctx, e.flows.Take, flowPKCE, sessionID, &state); err != nil {
+		return nil, err
+	}
 	status, body, err := e.authPost(ctx, x, "/oauth2/token", grok.ExchangeHeaders(x.client), state.Authorization.CodeForm(cb.Code))
 	if err != nil {
+		// The code may not have arrived, so the caller can try again.
+		_ = e.flows.Save(context.WithoutCancel(ctx), flowPKCE, sessionID, state, pkceSessionTTL)
 		return nil, err
 	}
 	if status/100 != 2 {
 		return nil, tokenRefused(status, body)
 	}
-	e.dropFlow(ctx, flowPKCE, sessionID)
 	return e.finishLogin(ctx, body, grok.AuthTypeOAuth, o)
 }
 

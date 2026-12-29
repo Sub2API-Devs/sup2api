@@ -663,7 +663,7 @@ func TestOnboardingTargets(t *testing.T) {
 
 	target := env.addAccount(t, "target", func(in *store.UpsertAccountInput) { in.ProxyURL = "socks5h://user:pass@127.0.0.1:1" })
 	other := env.addAccount(t, "other", nil)
-	if st, raw := importAs(map[string]any{"account_api_key": "agh_ak_unknown"}); st != http.StatusBadRequest {
+	if st, raw := importAs(map[string]any{"account_api_key": "agh_ak_unknown", "account_id": target.Account.ID}); st != http.StatusNotFound {
 		t.Errorf("unknown key = %d %s", st, raw)
 	}
 	if st, raw := importAs(map[string]any{"account_api_key": target.AccountAPIKey, "account_id": other.Account.ID}); st != http.StatusBadRequest {

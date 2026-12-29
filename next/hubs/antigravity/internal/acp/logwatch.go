@@ -172,11 +172,6 @@ func CurrentLogSize(accountDir string) int64 {
 	return st.Size()
 }
 
-// LogFileSize is an alias for CurrentLogSize.
-func LogFileSize(accountDir string) int64 {
-	return CurrentLogSize(accountDir)
-}
-
 // TruncateLogFile truncates <accountDir>/gw/acp.log in place so stale error banners never resurface.
 func TruncateLogFile(accountDir string) {
 	if strings.TrimSpace(accountDir) == "" {

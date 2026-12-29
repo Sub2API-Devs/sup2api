@@ -71,6 +71,11 @@ func (s *Server) respondEngineError(c *gin.Context, err error) {
 	if err == nil {
 		return
 	}
+	var hubErr *hubcore.HubError
+	if errors.As(err, &hubErr) {
+		hubhttp.WriteHubError(c, hubErr)
+		return
+	}
 	var refErr *engine.RefreshError
 	if engine.IsAuthRejected(err) && errors.As(err, &refErr) {
 		respondOpenAIError(c, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", hubhttp.EnsureBilingual(refErr.Message, authRejectedZh))
@@ -168,7 +173,7 @@ func respondDataplaneError(c *gin.Context, err error) {
 		respondOpenAIError(c, http.StatusGatewayTimeout, "upstream_error", "upstream_timeout", "Upstream request timed out / 上游请求超时")
 		return
 	}
-	respondOpenAIError(c, http.StatusBadGateway, "upstream_error", "bad_gateway", "Upstream transport failed / 上游传输连接失败")
+	hubhttp.WriteHubError(c, transportFailure(err))
 }
 
 func isLocalPreSendError(err error) bool {

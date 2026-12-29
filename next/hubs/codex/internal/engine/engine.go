@@ -10,14 +10,13 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	codexbridge "github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/bridge"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/account"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/clientsim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 const (
@@ -77,8 +76,7 @@ type Engine struct {
 	usageCacheMu sync.RWMutex
 	usageCache   map[int64]cachedUsageEntry
 
-	refreshGroup      singleflight.Group
-	proactiveRejected sync.Map // account ID -> sha256 of the refresh token OpenAI last refused
+	refresher *hubcore.TokenRefresher
 
 	lifecycleMu sync.Mutex
 	started     bool
@@ -125,6 +123,17 @@ func New(cfg Config) (*Engine, error) {
 		usageCache:      make(map[int64]cachedUsageEntry),
 	}
 	e.settings.Store(initialSettings)
+	refresher, err := hubcore.NewTokenRefresher(hubcore.TokenRefresherConfig{
+		Backend:      refreshBackend{e},
+		Refresh:      e.requestRefresh,
+		EnsureWindow: e.ensureWindow,
+		Now:          e.now,
+		OnRejected:   e.onRefreshRejected,
+	})
+	if err != nil {
+		return nil, err
+	}
+	e.refresher = refresher
 	e.quotaWriter = newQuotaSnapshotWorker(e.accounts)
 
 	e.sim = clientsim.New(clientsim.Config{
@@ -282,6 +291,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 		bgCancel()
 	}
 	e.bgWG.Wait()
+	refreshErr := e.refresher.Close(ctx) // needs the bridge and the store
 	if e.quotaWriter != nil {
 		e.quotaWriter.drain(ctx)
 	}
@@ -296,5 +306,5 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	if host != nil {
 		hostErr = host.Close()
 	}
-	return errors.Join(simErr, brErr, hostErr)
+	return errors.Join(refreshErr, simErr, brErr, hostErr)
 }

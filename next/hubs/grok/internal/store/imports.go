@@ -36,7 +36,7 @@ func (old Tokens) repeats(next Tokens) bool {
 // ones: an import that found the account by its identity must not undo the refreshes since the first import.
 func (s *Store) mergeTokens(acc *Account, in UpsertInput) (tokens Tokens, kept bool) {
 	tokens = in.importedTokens()
-	old, err := s.decryptTokens(acc.ID, acc.CredentialsEnc)
+	old, err := s.openTokens(acc)
 	if err != nil {
 		return tokens, false // unreadable old credentials are no reason to refuse new ones
 	}

@@ -65,6 +65,8 @@ func (s *supervisor) startStderrReader(stderrPipe io.ReadCloser, pipeWG *sync.Wa
 			tb.appendLine(line)
 			s.logStderr(line)
 		}
+		// The scanner gives up at an oversized line. An unread pipe would block the helper at its next message.
+		_, _ = io.Copy(io.Discard, stderrPipe)
 	}()
 	return tb
 }

@@ -5,10 +5,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
@@ -45,12 +45,7 @@ func (e *Engine) send(ctx context.Context, o outbound) (*http.Response, error) {
 	if o.account != nil {
 		spec.AccountID, spec.CookieScope = o.account.ID, cookieScopeOf(o.account)
 	}
-	resp, err := e.cfg.Bridge.DoHTTP(ctx, spec)
-	if err != nil {
-		return nil, err
-	}
-	decodeBody(resp)
-	return resp, nil
+	return e.cfg.Bridge.DoHTTP(ctx, spec)
 }
 
 // call sends a request with the account's token. A rejected token is refreshed and the request sent once more. The
@@ -134,22 +129,20 @@ func describeTransport(err error) (*hubcore.HubError, grok.Effect) {
 		return &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: hubcore.CodeLocalBridgeUnavailable,
 			Message: "The Hub's transport is restarting / Hub 传输进程正在恢复，请稍后重试"}, grok.EffectNone
 	}
-	// The host name of the CLI's backend is not a hint at a proxy.
-	text := strings.ReplaceAll(strings.ToLower(err.Error()), grok.CLIProxyHost, "")
-	for _, sign := range []string{"connect failed:", "proxy", "socks", "restricted_network"} {
-		if strings.Contains(text, sign) {
-			return grok.ProxyError(""), grok.EffectNote
-		}
+	if bridge.IsProxyFailure(err, grok.CLIProxyHost) {
+		return grok.ProxyError(""), grok.EffectNote
 	}
 	return &hubcore.HubError{HTTPStatus: http.StatusBadGateway, Type: hubcore.TypeUpstream, Code: hubcore.CodeUpstreamBadGateway,
 		Message: "The connection to xAI broke / 与 xAI 的连接中断"}, grok.EffectNote
 }
 
-// redact removes the account's secrets from a text.
+var redactor = hubcore.NewRedactor(identity.GrokIdentity.SecretPrefixes(), identity.GrokIdentity.BridgeTokenEnv)
+
+// redact removes the account's secrets, and whatever else looks like one, from a text.
 func (e *Engine) redact(acc *store.AccountRuntime, text string) string {
 	if acc == nil {
-		return text
+		return redactor.Redact(text)
 	}
 	text = hubcore.RedactSecrets(text, acc.Tokens.AccessToken, acc.Tokens.RefreshToken, acc.Tokens.IDToken, acc.ProxyURL)
-	return hubcore.ScrubURLCredentials(text, acc.ProxyURL)
+	return redactor.Redact(hubcore.ScrubURLCredentials(text, acc.ProxyURL))
 }

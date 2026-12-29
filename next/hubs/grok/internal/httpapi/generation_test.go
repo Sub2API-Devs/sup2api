@@ -1,11 +1,13 @@
 package httpapi_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 )
@@ -94,6 +96,56 @@ func TestAnOldRefreshDoesNotExpireTheNewLogin(t *testing.T) {
 	old.Wait()
 	if status, _ := e.status(acc.id); status != store.StatusActive {
 		t.Errorf("status = %s", status)
+	}
+}
+
+// Neither may its success replace the new login, and Shutdown waits until a rotated refresh token is stored.
+func TestALateRefreshIsSavedOnlyForItsLogin(t *testing.T) {
+	for name, meanwhile := range map[string]func(e *env, key string) (wait func()){
+		"authorized again": func(e *env, key string) func() {
+			e.want(e.do("POST", "/api/v1/accounts/import", e.admin, `{"access_token":"at-new","refresh_token":"rt-new","user_id":"user-1","account_api_key":"`+key+`"}`), 200)
+			return func() {}
+		},
+		"shutdown": func(e *env, _ string) func() {
+			stopped := make(chan error, 1)
+			go func() { stopped <- e.eng.Shutdown(context.Background()) }()
+			select {
+			case err := <-stopped:
+				e.t.Fatalf("Shutdown returned during a refresh: %v", err)
+			case <-time.After(100 * time.Millisecond):
+			}
+			return func() { must(e.t, <-stopped) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			acc := e.importAccount(nil)
+			e.xai.on("/v1/models", func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") == "Bearer at-1" {
+					answer(401, `{"error":"expired"}`)(w, r)
+					return
+				}
+				answer(200, `{"data":[]}`)(w, r)
+			})
+			arrived, release := make(chan struct{}, 8), make(chan struct{})
+			e.xai.on("/oauth2/token", func(w http.ResponseWriter, r *http.Request) {
+				arrived <- struct{}{}
+				<-release
+				answer(200, `{"access_token":"at-late","refresh_token":"rt-late","expires_in":3600}`)(w, r)
+			})
+			var old sync.WaitGroup
+			old.Go(func() { e.do("GET", "/v1/models", acc.key, "") })
+			<-arrived
+			wait := meanwhile(e, acc.key)
+			close(release)
+			wait()
+			old.Wait()
+			want := map[string]string{"authorized again": "rt-new", "shutdown": "rt-late"}[name]
+			rt, err := e.st.GetAccountRuntime(context.Background(), acc.id)
+			if err != nil || rt.Tokens.RefreshToken != want || rt.Status != store.StatusActive {
+				t.Errorf("after the refresh: %q %s, %v; want %s", rt.Tokens.RefreshToken, rt.Status, err, want)
+			}
+		})
 	}
 }
 

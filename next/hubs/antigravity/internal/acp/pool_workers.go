@@ -226,12 +226,13 @@ func (p *Pool) EvictIdle(maxIdle time.Duration, now time.Time) int {
 	}
 	var victims []*worker
 	p.mu.Lock()
-	for id, w := range p.workers {
+	for _, w := range p.workers {
 		if w.inFlight.Load() > 0 {
 			continue
 		}
 		if !w.alive.Load() { // its read loop has already stopped it
-			delete(p.workers, id)
+			p.detachLocked(w, nil)
+			p.stopIfDrainedLocked(w)
 		} else if now.Sub(time.Unix(0, w.lastActive.Load())) >= maxIdle {
 			victims = append(victims, w)
 			p.detachLocked(w, nil)
@@ -251,7 +252,8 @@ func (p *Pool) evictIdleToLimit(maxAllowed int, keepAccountID int64) int {
 	for id, w := range p.workers {
 		busy := w.inFlight.Load() > 0
 		if !busy && !w.alive.Load() {
-			delete(p.workers, id)
+			p.detachLocked(w, nil)
+			p.stopIfDrainedLocked(w)
 			continue
 		}
 		alive++

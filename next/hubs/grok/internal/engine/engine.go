@@ -48,10 +48,11 @@ type Engine struct {
 	cfg      Config
 	log      *slog.Logger
 	sessions *session.Store
+	flows    *valkey.SealedFlowStore
 	tokens   *hubcore.TokenRefresher
 	settings atomic.Pointer[Settings]
 
-	generations generations
+	generations hubcore.Generations
 	// settingsMu makes saving and publishing settings one step.
 	settingsMu sync.Mutex
 
@@ -75,7 +76,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	if cfg.SSOPollGap <= 0 {
 		cfg.SSOPollGap = defaultSSOPollGap
 	}
-	e := &Engine{cfg: cfg, log: cfg.Logger, tasks: newTasks()}
+	e := &Engine{cfg: cfg, log: cfg.Logger, tasks: newTasks(), flows: valkey.NewSealedFlowStore(cfg.Valkey, cfg.Store.OAuthSessions())}
 	raw, err := cfg.Store.GetHubSettings(ctx)
 	if err != nil {
 		return nil, err
@@ -119,10 +120,11 @@ func every(ctx context.Context, interval time.Duration, run func(context.Context
 	}
 }
 
-// Shutdown ends the background work and waits for it.
+// Shutdown ends the background work and waits for it and for running token refreshes, until they are saved. Call it
+// before closing the bridge and the store.
 func (e *Engine) Shutdown(ctx context.Context) error {
 	e.tasks.close()
-	return e.tasks.wait(ctx)
+	return errors.Join(e.tokens.Close(ctx), e.tasks.wait(ctx))
 }
 
 // WaitIdle waits for the work requests left behind, such as the usage query of a new login. After Start it returns
@@ -137,7 +139,8 @@ func (e *Engine) BridgeHealthy() bool { return e.cfg.Bridge.Health().Healthy }
 func (e *Engine) AccountChanged(ctx context.Context, accountID int64, sessionReset bool) {
 	e.tokens.Forget(accountID)
 	if sessionReset {
-		e.generations.of(accountID).next(func() { e.sessions.Purge(ctx, accountID) })
+		_ = e.generations.Advance(accountID, func() (bool, error) { return true, nil },
+			func(uint64) { e.sessions.Purge(ctx, accountID) })
 	}
 }
 
@@ -163,6 +166,6 @@ func cookieScopeOf(acc *store.AccountRuntime) string {
 }
 
 // TotalActiveSessions counts the conversations open on all accounts.
-func (e *Engine) TotalActiveSessions(ctx context.Context) (int, error) {
+func (e *Engine) TotalActiveSessions(ctx context.Context) int {
 	return e.sessions.TotalActiveSessions(ctx, e.Settings().sessionTTL())
 }

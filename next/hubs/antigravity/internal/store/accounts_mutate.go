@@ -9,7 +9,7 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
+	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
 // PatchAccount updates mutable account fields (name, proxy) and replaces egress_json when the proxy changes.
@@ -17,8 +17,12 @@ func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) 
 	if id <= 0 {
 		return nil, false, ErrNotFound
 	}
+	proxy, err := subhubstore.PatchedProxy(patch.ProxyURL)
+	if err != nil {
+		return nil, false, err
+	}
 	var proxyChanged bool
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		existing, err := lockAccountTx(tx, id)
 		if err != nil {
 			return err
@@ -27,7 +31,7 @@ func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) 
 		if patch.Name != nil {
 			updates["name"] = strings.TrimSpace(*patch.Name)
 		}
-		if proxyChanged, err = s.applyProxyPatch(id, existing.ProxyEnc, updates, patch.ProxyURL); err != nil {
+		if proxyChanged, err = s.applyProxyPatch(existing, updates, proxy); err != nil {
 			return err
 		}
 		if proxyChanged {
@@ -45,29 +49,29 @@ func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) 
 	return view, proxyChanged, err
 }
 
-func (s *Store) applyProxyPatch(accountID int64, prevEnc []byte, updates map[string]any, proxyURL *string) (bool, error) {
-	if proxyURL == nil {
+// applyProxyPatch adds change to updates and reports whether the account leaves through another proxy.
+func (s *Store) applyProxyPatch(acc *Account, updates map[string]any, change subhubstore.ProxyChange) (bool, error) {
+	if !change.Set {
 		return false, nil
 	}
-	prevRaw, _ := s.DecryptAccountProxy(accountID, prevEnc)
-	prevRaw = strings.TrimSpace(prevRaw)
-
-	if strings.TrimSpace(*proxyURL) == "" {
-		updates["proxy_enc"] = nil
-		updates["proxy_display"] = ""
-		return len(prevEnc) > 0 || prevRaw != "", nil
-	}
-	norm, masked, err := crypto.ValidateAndMaskProxyURL(*proxyURL)
-	if err != nil {
-		return false, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	enc, err := s.EncryptAccountProxy(accountID, norm)
+	sealed, display, err := s.SealProxy(acc.ID, change)
 	if err != nil {
 		return false, err
 	}
-	updates["proxy_enc"] = enc
-	updates["proxy_display"] = masked
-	return prevRaw != norm, nil
+	updates["proxy_enc"], updates["proxy_display"] = sealed, display
+	return s.changesProxy(acc, change), nil
+}
+
+// changesProxy reports whether change gives acc another proxy. One that cannot be decrypted counts as another.
+func (s *Store) changesProxy(acc *Account, change subhubstore.ProxyChange) bool {
+	if !change.Set {
+		return false
+	}
+	if change.URL == "" {
+		return len(acc.ProxyEnc) > 0
+	}
+	old, _ := s.DecryptAccountProxy(acc.ID, acc.ProxyEnc)
+	return strings.TrimSpace(old) != change.URL
 }
 
 // RecordVerificationRequired persists verification_required state and https:// verify_url on an account.

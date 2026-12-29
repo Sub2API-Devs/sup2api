@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"errors"
 	"regexp"
 	"time"
 
@@ -64,7 +63,7 @@ type AccountRecord struct {
 	QuotaJSON       string
 	EgressJSON      string
 	Tokens          AccountTokens
-	Generation      uint64 // see generations
+	Generation      uint64 // see hubcore.Generations
 }
 
 // AccountPeer holds non-sensitive peer metadata for O(1) family-group and egress indexing.
@@ -99,12 +98,9 @@ type DiscoveredProfile struct {
 	ProjectID string
 }
 
-// ErrCredentialsChanged is what the conditional token writes of AccountBackend return when the account no longer
-// holds the refresh token the write is based on.
-var ErrCredentialsChanged = errors.New("account credentials changed meanwhile")
-
 // AccountBackend abstracts store persistence for Engine without importing internal/store.
 type AccountBackend interface {
+	// The conditional token writes return hubcore.ErrCredentialsChanged, see hubcore.TokenBackend.
 	LoadTokens(ctx context.Context, accountID int64) (hubcore.AccountView, hubcore.TokenState, error)
 	SaveRefreshedTokens(ctx context.Context, accountID int64, usedRefreshToken string, next hubcore.TokenState) error
 	MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error
@@ -125,19 +121,6 @@ type AccountBackend interface {
 	RecordDataPlaneSuccess(ctx context.Context, accountID int64) error
 	TransitionStatus(ctx context.Context, accountID int64, nextStatus, reason string) error
 	RecordCallOutcome(ctx context.Context, accountID int64, httpStatus int, callErr string, completed bool) error
-}
-
-// OAuthSessionStore persists encrypted PKCE session blobs in Valkey.
-type OAuthSessionStore interface {
-	SaveOAuthSession(ctx context.Context, flow, sessionID string, sealed []byte, ttl time.Duration) error
-	GetOAuthSession(ctx context.Context, flow, sessionID string) ([]byte, error)
-	DeleteOAuthSession(ctx context.Context, flow, sessionID string) error
-}
-
-// OAuthSessionSealer encrypts and authenticates PKCE session payloads with AAD binding.
-type OAuthSessionSealer interface {
-	Seal(flow, sessionID string, plaintext []byte) ([]byte, error)
-	Unseal(flow, sessionID string, ciphertext []byte) ([]byte, error)
 }
 
 // QuotaWindowDTO represents the 5h or 7d rate-limit window in AccountDTO.quota and /account/usage.
@@ -238,7 +221,5 @@ func RedactSecrets(redactor *hubcore.Redactor, msg, proxyURL string, secrets ...
 	}
 	s := hubcore.ScrubURLCredentials(msg, proxyURL)
 	s = hubcore.RedactSecrets(s, secrets...)
-	s = googleRefreshTokenRE.ReplaceAllString(s, "[redacted-google-rt]")
-	s = googleAccessTokenRE.ReplaceAllString(s, "[redacted-google-at]")
 	return redactor.Redact(s)
 }

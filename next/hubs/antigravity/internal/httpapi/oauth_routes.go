@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"cmp"
 	"context"
 	"net/http"
 	"strings"
@@ -11,7 +10,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
 )
@@ -51,11 +49,8 @@ type importAccountRequest struct {
 }
 
 func (s *Server) handleOAuthGoogleStart(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req oauthStartRequest
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)
@@ -81,11 +76,8 @@ func (s *Server) handleOAuthGoogleStart(c *gin.Context) {
 }
 
 func (s *Server) handleOAuthGoogleExchange(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req oauthExchangeRequest
-	if !bindRequiredJSON(c, &req) {
+	if !hubhttp.BindRequiredJSON(c, &req) {
 		return
 	}
 	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)
@@ -119,11 +111,8 @@ func (s *Server) handleOAuthGoogleExchange(c *gin.Context) {
 }
 
 func (s *Server) handleImportAccount(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req importAccountRequest
-	if !bindRequiredJSON(c, &req) {
+	if !hubhttp.BindRequiredJSON(c, &req) {
 		return
 	}
 	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)
@@ -154,13 +143,8 @@ func (s *Server) handleImportAccount(c *gin.Context) {
 // resolveOnboardingTarget returns the existing account a request is about, or 0 for a new one. The account may be named
 // by its key alone, and needs its own proxy from the first request on all the same.
 func (s *Server) resolveOnboardingTarget(c *gin.Context, accountID, remoteAccountID int64, accountAPIKey string) (int64, bool) {
-	if accountID > 0 && remoteAccountID > 0 && accountID != remoteAccountID {
-		hubhttp.RespondError(c, http.StatusBadRequest, "account_mismatch", "account_id and remote_account_id differ / account_id 与 remote_account_id 不一致")
-		return 0, false
-	}
-	id, err := s.store.ResolveAccountTarget(c.Request.Context(), cmp.Or(accountID, remoteAccountID), accountAPIKey)
-	if err != nil {
-		s.respondControlError(c, err)
+	id, ok := hubhttp.ResolveReauthTarget(c, s.store, accountAPIKey, accountID, remoteAccountID)
+	if !ok {
 		return 0, false
 	}
 	if id > 0 && !s.verifyTargetAccountKeyHash(c, id) {

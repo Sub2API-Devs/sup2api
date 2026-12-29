@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
@@ -12,32 +11,9 @@ import (
 // persistTimeout bounds a write about a finished call. It does not depend on the caller, who may be gone.
 const persistTimeout = 5 * time.Second
 
-// generations tells the calls that started before an account got other credentials or another proxy, or was deleted,
-// from those after it. What the earlier ones still bring back belongs to the former account.
-type generations struct{ accounts sync.Map } // account ID -> *generation
-
-type generation struct {
-	mu sync.RWMutex
-	n  uint64
-}
-
-func (g *generations) of(accountID int64) *generation {
-	if have, ok := g.accounts.Load(accountID); ok {
-		return have.(*generation)
-	}
-	have, _ := g.accounts.LoadOrStore(accountID, new(generation))
-	return have.(*generation)
-}
-
-func (g *generation) current() uint64 {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	return g.n
-}
-
 // Generation returns the account's current generation. Read it before loading the account: one that changes meanwhile
 // then counts as the earlier one, never the other way round.
-func (e *Engine) Generation(accountID int64) uint64 { return e.generations.of(accountID).current() }
+func (e *Engine) Generation(accountID int64) uint64 { return e.generations.Current(accountID) }
 
 // LoadAccount loads an account for a call and binds it to its current generation.
 func (e *Engine) LoadAccount(ctx context.Context, accountID int64) (*AccountRecord, error) {
@@ -59,14 +35,7 @@ func (e *Engine) isCurrent(acc AccountRecord) bool { return e.Generation(acc.ID)
 // whileCurrent runs write unless acc has changed since it was loaded, and reports whether it did. The account cannot
 // change while write runs.
 func (e *Engine) whileCurrent(acc AccountRecord, write func()) bool {
-	g := e.generations.of(acc.ID)
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	if g.n != acc.Generation {
-		return false
-	}
-	write()
-	return true
+	return e.generations.WhileCurrent(acc.ID, acc.Generation, write)
 }
 
 // persist runs a write about acc's finished call, unless the account has changed since. A failure is only logged:
@@ -79,7 +48,7 @@ func (e *Engine) persist(ctx context.Context, acc AccountRecord, what string, wr
 		e.log.Debug("antigravity: dropped the late result of a changed account", "account_id", acc.ID, "write", what)
 		return
 	}
-	if err != nil && !errors.Is(err, ErrCredentialsChanged) {
+	if err != nil && !errors.Is(err, hubcore.ErrCredentialsChanged) {
 		e.log.Warn("antigravity: account state not saved", "account_id", acc.ID, "write", what,
 			"error", e.Redact(err.Error(), acc.ProxyURL, acc.Tokens.AccessToken, acc.Tokens.RefreshToken))
 	}
@@ -97,16 +66,7 @@ const (
 // ChangeAccount runs write, which changes the account in the database, and starts a new generation when it reports a
 // change. Results of earlier calls are written either before write or never.
 func (e *Engine) ChangeAccount(accountID int64, change AccountChange, write func() (changed bool, err error)) error {
-	g := e.generations.of(accountID)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	changed, err := write()
-	if err != nil || !changed {
-		return err
-	}
-	g.n++
-	e.forgetAccount(accountID, change, g.n)
-	return nil
+	return e.generations.Advance(accountID, write, func(n uint64) { e.forgetAccount(accountID, change, n) })
 }
 
 // OnAccountProxyChanged starts a new generation and drops the connections and the ACP worker of the former proxy.

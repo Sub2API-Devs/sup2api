@@ -83,10 +83,7 @@ func (p *IngestPool) completeTurnTelemetry(
 	}
 	if isPrewarm || effTurnID == "" || isMemAux || strings.EqualFold(effReqKind, "probe") || (isAux && failed) {
 		if telemetryOn {
-			totTools := reportableObsToolTotal(obs)
-			p.shards.Record(obs.AccountID, now, func(sh *OtelMinuteShard) {
-				sh.RecordTurnMetricsForSession(per, sm.model, sm.sessSrc, isPrewarm, obs, nil, totTools, now.UnixNano())
-			})
+			p.recordUntrackedTurn(obs, per, sm, isPrewarm, now)
 		}
 		if hasMeta {
 			_ = p.syncThreadMetaObsCASWithInitial(ctx, obs.AccountID, metaThreadID, obs, failed, rollbackFirst, metaKnown, rawMeta, nowMs)
@@ -138,11 +135,36 @@ func (p *IngestPool) completeTurnTelemetry(
 		return
 	}
 
+	payload, err := buildCompletedTurnPayload(obs, per, &finalAgg, wireSt, meta, effectiveThreadID, completedMs)
+	if err != nil {
+		auth.zero()
+		return
+	}
+	acctID := obs.AccountID
+	p.sender.EnqueueHTTP(acctID, func() { auth.zero() }, func(sctx context.Context) {
+		defer auth.zero()
+		_, _ = p.auth.PostAnalyticsEvents(sctx, acctID, auth, payload)
+	})
+}
+
+// recordUntrackedTurn counts a turn that belongs to no thread the client would report: prewarms, probes, memory work.
+func (p *IngestPool) recordUntrackedTurn(obs BridgeWireObservation, per persona.Persona, sm resolvedObsSessionMeta, isPrewarm bool, now time.Time) {
+	totTools := reportableObsToolTotal(obs)
+	p.shards.Record(obs.AccountID, now, func(sh *OtelMinuteShard) {
+		sh.RecordTurnMetricsForSession(per, sm.model, sm.sessSrc, isPrewarm, obs, nil, totTools, now.UnixNano())
+	})
+}
+
+// buildCompletedTurnPayload is the analytics payload of a finished turn.
+func buildCompletedTurnPayload(
+	obs BridgeWireObservation, per persona.Persona, finalAgg *simstate.PendingTurnAggregate, wireSt activeTurnWireState,
+	meta simstate.ThreadMeta, effectiveThreadID string, completedMs int64,
+) ([]byte, error) {
 	autoRev := finalAgg.WireConfig.AutoReviewEnabled
 	if autoRev == nil {
 		autoRev = wireSt.AutoReviewEnabled
 	}
-	payload, err := BuildTurnEventsPayload(TurnAnalyticsInput{
+	return BuildTurnEventsPayload(TurnAnalyticsInput{
 		Persona: per, ThreadID: cmp.Or(effectiveThreadID, finalAgg.ThreadID),
 		SessionID: finalAgg.SessionID, TurnID: finalAgg.TurnID, RootTurnID: finalAgg.RootTurnID,
 		ParentThreadID: finalAgg.ParentThreadID, Model: finalAgg.Model,
@@ -166,16 +188,7 @@ func (p *IngestPool) completeTurnTelemetry(
 			LastStepCompletedMs:   finalAgg.LastStepCompletedMs,
 			SamplingRetryCount:    finalAgg.SamplingRetryCount,
 		},
-	}, applyAggregateToObs(obs, &finalAgg, completedMs))
-	if err != nil {
-		auth.zero()
-		return
-	}
-	acctID := obs.AccountID
-	p.sender.EnqueueHTTP(acctID, func() { auth.zero() }, func(sctx context.Context) {
-		defer auth.zero()
-		_, _ = p.auth.PostAnalyticsEvents(sctx, acctID, auth, payload)
-	})
+	}, applyAggregateToObs(obs, finalAgg, completedMs))
 }
 
 func (p *IngestPool) recordCompletedTurnOTLPMetrics(

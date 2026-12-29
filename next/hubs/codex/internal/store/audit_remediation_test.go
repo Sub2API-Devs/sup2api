@@ -199,24 +199,29 @@ func TestTransitionStatusGuardAndReauthPreservesTokens(t *testing.T) {
 		t.Fatalf("RecordAccountCall: %v", err)
 	}
 
-	// Rotate key, then re-auth passing the OLD rotated key + valid AccountID (BIZ-11),
+	// Rotate key, then re-auth: the OLD rotated key is refused even next to a valid AccountID, the active one passes, with
 	// ClearClientIdentity (BIZ-13), and a DIFFERENT ChatGPTAccountID (BIZ-10)!
 	newKey, err := st.RotateAccountAPIKey(ctx, accID)
 	if err != nil {
 		t.Fatalf("RotateAccountAPIKey: %v", err)
 	}
-	switched, err := st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+	reauth := store.UpsertAccountInput{
 		AccountID:           accID,
-		AccountAPIKey:       created.AccountAPIKey, // stale rotated key!
+		AccountAPIKey:       created.AccountAPIKey, // rotated away
 		Email:               "other@example.com",
 		ChatGPTAccountID:    "org-switched-99",
 		PlanType:            "plus",
 		ClearProxy:          true,
 		ClearClientIdentity: true,
 		Tokens:              store.TokenPayload{AccessToken: "at-switched"},
-	})
+	}
+	if _, err := st.CreateOrUpdateOAuthAccount(ctx, reauth); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("reauth with a revoked key + AccountID: %v, want ErrNotFound", err)
+	}
+	reauth.AccountAPIKey = newKey
+	switched, err := st.CreateOrUpdateOAuthAccount(ctx, reauth)
 	if err != nil {
-		t.Fatalf("reauth with stale key + AccountID + switched identity: %v", err)
+		t.Fatalf("reauth with active key + AccountID + switched identity: %v", err)
 	}
 	if switched.AccountAPIKey != newKey {
 		t.Fatalf("expected active rotated key %q, got %q", newKey, switched.AccountAPIKey)

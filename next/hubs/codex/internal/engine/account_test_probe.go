@@ -25,7 +25,7 @@ func buildUsageQueryResult(status int, headers http.Header, body []byte, outcome
 		PlanType:              outcome.ObservedPlanType,
 		ResetCreditsAvailable: outcome.ResetCreditsCount,
 		Credits:               outcome.Credits,
-		ProxyHTML403:          hubcore.IsProxyHTML403(status, headers.Get("Content-Type"), body),
+		ProxyHTML403:          hubcore.IsProxyChallenge403(status, headers, body),
 	}
 	if len(body) > 0 && gjson.ValidBytes(body) {
 		out.RawBody = json.RawMessage(bytes.Clone(body))
@@ -115,46 +115,56 @@ func usageResultToSnapshotUpdate(res *UsageQueryResult, now time.Time) QuotaSnap
 	return up
 }
 
+// whamAnswer is an answer of a wham endpoint.
+type whamAnswer struct {
+	status  int
+	headers http.Header
+	body    []byte
+}
+
 func (e *Engine) doWhamJSONWithRetry(
 	ctx context.Context,
 	acc *AccountRuntimeInfo,
 	method, path, auxKind string,
 	body []byte,
 	retryTransportOnce bool,
-) (int, []byte, error) {
-	status, respBody, usedTok, err := e.doWhamOnce(ctx, *acc, method, path, auxKind, body)
+) (whamAnswer, error) {
+	usedTok := acc.ResolvedCredentials().AccessToken
+	answer, err := e.doWhamOnce(ctx, *acc, method, path, auxKind, body)
 	if err != nil && retryTransportOnce {
-		status, respBody, usedTok, err = e.doWhamOnce(ctx, *acc, method, path, auxKind, body)
+		answer, err = e.doWhamOnce(ctx, *acc, method, path, auxKind, body)
 	}
 	if err != nil {
-		return 0, nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "cannot reach ChatGPT / 无法连接 ChatGPT: " + RedactRuntimeSecrets(err.Error(), acc.ProxyURL, acc.ResolvedCredentials())}
+		return whamAnswer{}, whamUnreachable(err, acc)
 	}
-	if status == http.StatusUnauthorized && acc.ID > 0 {
-		hasRefresh := acc.ResolvedCredentials().RefreshToken != ""
-		refreshed, rErr := e.refreshRuntimeAccountOn401(ctx, acc, usedTok)
-		if hasRefresh && IsTransientRefreshError(rErr) {
-			return 0, nil, rErr
-		}
-		if refreshed {
-			status, respBody, _, err = e.doWhamOnce(ctx, *acc, method, path, auxKind, body)
-			if err != nil {
-				return 0, nil, &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: "upstream_error", Message: "cannot reach ChatGPT / 无法连接 ChatGPT: " + RedactRuntimeSecrets(err.Error(), acc.ProxyURL, acc.ResolvedCredentials())}
-			}
-		}
+	if answer.status != http.StatusUnauthorized || acc.ID <= 0 {
+		return answer, nil
 	}
-	return status, respBody, nil
+	hasRefresh := acc.ResolvedCredentials().RefreshToken != ""
+	refreshed, rErr := e.refreshRuntimeAccountOn401(ctx, acc, usedTok)
+	if hasRefresh && IsTransientRefreshError(rErr) {
+		return whamAnswer{}, rErr
+	}
+	if !refreshed {
+		return answer, nil
+	}
+	if answer, err = e.doWhamOnce(ctx, *acc, method, path, auxKind, body); err != nil {
+		return whamAnswer{}, whamUnreachable(err, acc)
+	}
+	return answer, nil
 }
 
-func (e *Engine) doWhamOnce(
-	ctx context.Context,
-	acc AccountRuntimeInfo,
-	method, path, auxKind string,
-	body []byte,
-) (int, []byte, string, error) {
+func whamUnreachable(err error, acc *AccountRuntimeInfo) error {
+	return &OAuthFlowError{
+		StatusCode: http.StatusBadGateway, Code: "upstream_error",
+		Message: "cannot reach ChatGPT / 无法连接 ChatGPT: " + RedactRuntimeSecrets(err.Error(), acc.ProxyURL, acc.ResolvedCredentials()),
+	}
+}
+
+func (e *Engine) doWhamOnce(ctx context.Context, acc AccountRuntimeInfo, method, path, auxKind string, body []byte) (whamAnswer, error) {
 	protoAcc := acc.ToProtoAccount()
-	creds := acc.ResolvedCredentials()
 	targetURL := e.ep.ChatGPT + path
-	headers := account.BackendHeaders(creds, e.Settings())
+	headers := account.BackendHeaders(acc.ResolvedCredentials(), e.Settings())
 	if body != nil {
 		headers["content-type"] = "application/json"
 	}
@@ -169,22 +179,26 @@ func (e *Engine) doWhamOnce(
 		Body:      body,
 	})
 	if err != nil {
-		return 0, nil, creds.AccessToken, err
+		return whamAnswer{}, err
 	}
 	defer resp.Body.Close()
-	respBody, rErr := readBoundedBody(resp.Body, maxAuxResponseBodyBytes)
-	if rErr != nil {
-		return 0, nil, creds.AccessToken, rErr
+	respBody, err := readBoundedBody(resp.Body, maxAuxResponseBodyBytes)
+	if err != nil {
+		return whamAnswer{}, err
 	}
 	e.sim.RecordAuxResponseCookies(ctx, protoAcc, targetURL, flattenHTTPHeaders(resp.Header))
-	return resp.StatusCode, respBody, creds.AccessToken, nil
+	return whamAnswer{status: resp.StatusCode, headers: resp.Header, body: respBody}, nil
 }
 
-func checkWhamStatus(status int, body []byte, proxyURL string, creds AccountCredentials) error {
+func checkWhamStatus(answer whamAnswer, proxyURL string, creds AccountCredentials) error {
+	status := answer.status
 	if status >= 200 && status <= 299 {
 		return nil
 	}
-	redacted := textutil.Clip(strings.TrimSpace(RedactRuntimeSecrets(string(body), proxyURL, creds)), 200)
+	if hubcore.IsProxyChallenge403(status, answer.headers, answer.body) {
+		return &OAuthFlowError{StatusCode: http.StatusBadGateway, Code: hubcore.CodeProxyError, Message: hubcore.NewProxyHTML403Error("", 0).Message}
+	}
+	redacted := textutil.Clip(strings.TrimSpace(RedactRuntimeSecrets(string(answer.body), proxyURL, creds)), 200)
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
 		return &OAuthFlowError{
 			StatusCode: http.StatusConflict,

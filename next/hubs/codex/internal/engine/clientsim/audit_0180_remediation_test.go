@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,11 +23,12 @@ import (
 func TestBackfillReasoningPreservesSubagentAccountEncHashesAndRSIDs(t *testing.T) {
 	ctx := context.Background()
 	host, _ := newUnitHost(t, "node-backfill-enc")
-	curNow := time.Date(2026, 12, 28, 17, 0, 0, 0, time.UTC)
+	var curNow atomic.Int64 // background workers read the clock too
+	curNow.Store(time.Date(2026, 12, 28, 17, 0, 0, 0, time.UTC).UnixNano())
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:    func() time.Time { return curNow },
+		Clock:    func() time.Time { return time.Unix(0, curNow.Load()).UTC() },
 		Settings: func() *persona.Settings { return settings },
 	})
 	if err := sim.Init(ctx, host); err != nil {
@@ -140,7 +142,7 @@ func TestBackfillReasoningPreservesSubagentAccountEncHashesAndRSIDs(t *testing.T
 
 	// 2. Parent Step 2 omits the reasoning item before call_Parent01 (triggering BackfillReasoningContext!)
 	//    while carrying subSpawnArgFernet in send_message encrypted_function_args AND subAgentMsgFernet!
-	curNow = curNow.Add(40 * time.Millisecond)
+	curNow.Add(int64(40 * time.Millisecond))
 	step2Body := []byte(fmt.Sprintf(`{
 		"model": "gpt-6.3-astra",
 		"input": [
@@ -183,11 +185,12 @@ func TestBackfillReasoningPreservesSubagentAccountEncHashesAndRSIDs(t *testing.T
 func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing.T) {
 	ctx := context.Background()
 	host, _ := newUnitHost(t, "node-r1-remediations")
-	curNow := time.Date(2026, 12, 28, 19, 0, 0, 0, time.UTC)
+	var curNow atomic.Int64 // background workers read the clock too
+	curNow.Store(time.Date(2026, 12, 28, 19, 0, 0, 0, time.UTC).UnixNano())
 	settings := persona.DefaultSettings()
 
 	sim := New(Config{
-		Clock:    func() time.Time { return curNow },
+		Clock:    func() time.Time { return time.Unix(0, curNow.Load()).UTC() },
 		Settings: func() *persona.Settings { return settings },
 	})
 	if err := sim.Init(ctx, host); err != nil {
@@ -209,7 +212,7 @@ func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing
 
 	// 1. [Item 3] Scoped RawClientParentUUID & RawClientForkedUUID thr:owner lookup:
 	//    User 601 (ApiKey 21) claims parent thread UUIDv7 P on Account 11 (`thr:owner:ck_<32hex>`).
-	parentUUID := simstate.MintUUIDv7WithMinTs(curNow.UnixMilli() - 10_000)
+	parentUUID := simstate.MintUUIDv7WithMinTs((curNow.Load() / int64(time.Millisecond)) - 10_000)
 	parentReq := &pluginv1.ExecuteRequest{
 		Meta:           &pluginv1.RequestMeta{UserId: 601, ApiKeyId: 21, ClientProtocol: wiredisguise.ProtocolResponses},
 		InboundHeaders: map[string]string{"thread-id": parentUUID, "session-id": parentUUID},
@@ -238,7 +241,7 @@ func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing
 	bSubFailover, _ := upSubFailover.Build()
 	// Compare against non-failover caller-salted parent UUID on Account 22: forceSalted must rewrite it!
 	salt22, _ := wiredisguise.AccountFixedSalt(22, creds22Inst(creds2))
-	nonFailoverParent := wiredisguise.ResolveEntityUUIDv7ForCaller(salt22, 601, 21, parentUUID, 0, curNow.UnixMilli(), false)
+	nonFailoverParent := wiredisguise.ResolveEntityUUIDv7ForCaller(salt22, 601, 21, parentUUID, 0, (curNow.Load() / int64(time.Millisecond)), false)
 	if gotParent := bSubFailover.GetHeaders()["x-codex-parent-thread-id"]; gotParent == "" || gotParent == nonFailoverParent || gotParent == parentUUID {
 		t.Fatalf("subagent cross-account failover missed scoped parent thr:owner: got=%q nonFailover=%q", gotParent, nonFailoverParent)
 	}
@@ -247,7 +250,7 @@ func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing
 	forkTM := fmt.Sprintf(`{"request_kind":"turn","history_initialization":"warm_fork","forked_from_thread_id":%q,"predecessor_response_ids":["resp_from_acct11"]}`, parentUUID)
 	forkBody := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","client_metadata":{"x-codex-turn-metadata":%q},"input":"forked turn"}`, forkTM))
 	forkEnvU1, err := wiredisguise.InspectInbound(forkBody, nil, wiredisguise.InspectOptions{
-		UserID: 601, ApiKeyID: 21, EmulateClient: true, NowMs: curNow.UnixMilli(),
+		UserID: 601, ApiKeyID: 21, EmulateClient: true, NowMs: (curNow.Load() / int64(time.Millisecond)),
 	})
 	if err != nil {
 		t.Fatalf("InspectInbound fork U1: %v", err)
@@ -260,7 +263,7 @@ func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing
 	}
 	// Different user (User 602, ApiKey 22) using the same fork UUID P on Account 22 MUST NOT collide with User 601's thr:owner!
 	forkEnvU2, err := wiredisguise.InspectInbound(forkBody, nil, wiredisguise.InspectOptions{
-		UserID: 602, ApiKeyID: 22, EmulateClient: true, NowMs: curNow.UnixMilli(),
+		UserID: 602, ApiKeyID: 22, EmulateClient: true, NowMs: (curNow.Load() / int64(time.Millisecond)),
 	})
 	if err != nil {
 		t.Fatalf("InspectInbound fork U2: %v", err)
@@ -289,11 +292,11 @@ func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing
 	if !okObs || obsWS.WSPendingKey == "" {
 		t.Fatalf("expected WSPendingKey in ObsCtxHeader, got %+v", obsWS)
 	}
-	if !sim.Service().State().HasAnyLiveWSLease(ctx, 11, curNow.UnixMilli()) {
+	if !sim.Service().State().HasAnyLiveWSLease(ctx, 11, (curNow.Load() / int64(time.Millisecond))) {
 		t.Fatal("expected active pending lease in cli:ws:11")
 	}
 	sim.ReleasePendingWSBudget(ctx, 11, obsWS.WSPendingKey)
-	if sim.Service().State().HasAnyLiveWSLease(ctx, 11, curNow.UnixMilli()) {
+	if sim.Service().State().HasAnyLiveWSLease(ctx, 11, (curNow.Load() / int64(time.Millisecond))) {
 		t.Fatal("ReleasePendingWSBudget failed to remove pending lease from cli:ws:11")
 	}
 

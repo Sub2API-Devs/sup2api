@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,7 +20,9 @@ import (
 const healthCheckTimeout = 3 * time.Second
 
 // NewRouter returns a Gin engine with panic recovery and SecurityHeaders. Nil trustedProxies trusts loopback only.
-func NewRouter(trustedProxies []string) (*gin.Engine, error) {
+// backendPrefixes are the Hub's own API paths next to /api and /v1, such as /v1beta: they are no pages either, so
+// their answers are not cached and an unknown path below them is answered with 404 instead of the console.
+func NewRouter(trustedProxies []string, backendPrefixes ...string) (*gin.Engine, error) {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	if trustedProxies == nil {
@@ -28,26 +31,37 @@ func NewRouter(trustedProxies []string) (*gin.Engine, error) {
 	if err := r.SetTrustedProxies(trustedProxies); err != nil {
 		return nil, fmt.Errorf("httpapi: invalid TrustedProxies: %w", err)
 	}
-	r.Use(gin.Recovery(), SecurityHeaders())
+	r.Use(gin.Recovery(), SecurityHeaders(backendPrefixes...), refuseUnknownAPI(backendPrefixes))
 	return r, nil
 }
 
-// SecurityHeaders sets the standard browser protection headers and forbids caching /api and /v1 answers.
-func SecurityHeaders() gin.HandlerFunc {
+// SecurityHeaders sets the standard browser protection headers and forbids caching the answers of /api, /v1
+// and backendPrefixes.
+func SecurityHeaders(backendPrefixes ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		hdr := c.Writer.Header()
 		hdr.Set("X-Content-Type-Options", "nosniff")
 		hdr.Set("X-Frame-Options", "DENY")
 		hdr.Set("Referrer-Policy", "no-referrer")
-		if isBackendPath(c.Request.URL.Path) {
+		if isBelow(c.Request.URL.Path, "/api", "/v1") || isBelow(c.Request.URL.Path, backendPrefixes...) {
 			hdr.Set("Cache-Control", "no-store")
 		}
 		c.Next()
 	}
 }
 
-func isBackendPath(p string) bool {
-	return p == "/api" || strings.HasPrefix(p, "/api/") || p == "/v1" || strings.HasPrefix(p, "/v1/")
+func isBelow(path string, prefixes ...string) bool {
+	return slices.ContainsFunc(prefixes, func(prefix string) bool { return path == prefix || strings.HasPrefix(path, prefix+"/") })
+}
+
+// refuseUnknownAPI answers requests below prefixes that no route takes. The console's own handler knows /api and /v1.
+func refuseUnknownAPI(prefixes []string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.FullPath() == "" && isBelow(c.Request.URL.Path, prefixes...) {
+			RespondError(c, http.StatusNotFound, "not_found", "route not found")
+			c.Abort()
+		}
+	}
 }
 
 // Pinger is a dependency whose reachability /healthz reports.

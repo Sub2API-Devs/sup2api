@@ -184,6 +184,31 @@ func TestProxyHTML403(t *testing.T) {
 	}
 }
 
+func TestProxyChallenge403(t *testing.T) {
+	t.Parallel()
+
+	const refusal = `{"error":{"code":"account_banned"}}`
+	for _, tc := range []struct {
+		name    string
+		status  int
+		headers http.Header
+		body    string
+		want    bool
+	}{
+		{"JSON challenge", 403, http.Header{"Cf-Mitigated": {" Challenge "}, "Content-Type": {"application/json"}}, refusal, true},
+		{"empty challenge", 403, http.Header{"Cf-Mitigated": {"challenge"}}, "", true},
+		{"HTML page", 403, http.Header{"Content-Type": {"text/html"}}, "<html>", true},
+		{"API refusal", 403, http.Header{"Content-Type": {"application/json"}}, refusal, false},
+		{"no headers", 403, nil, refusal, false},
+		{"other mitigation", 403, http.Header{"Cf-Mitigated": {"block"}}, refusal, false},
+		{"other status", 429, http.Header{"Cf-Mitigated": {"challenge"}}, "<html>", false},
+	} {
+		if got := IsProxyChallenge403(tc.status, tc.headers, []byte(tc.body)); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestUUID(t *testing.T) {
 	t.Parallel()
 
@@ -239,5 +264,27 @@ func TestWrapConnError(t *testing.T) {
 	}
 	if WrapConnError("p", nil) != nil {
 		t.Error("nil became an error")
+	}
+}
+
+func TestRedactorWithPlatformPatterns(t *testing.T) {
+	r := NewRedactor([]string{"ach_ak_"}).With(
+		RedactPattern{Match: regexp.MustCompile(`1//[0-9A-Za-z_-]{16,}`), Mask: "[refresh]"},
+		RedactPattern{Match: regexp.MustCompile(`\bya29\.[0-9A-Za-z_-]{16,}`), Mask: "[access]"},
+	)
+	in := "a 1//0gAbcdefghijklmnop b ya29.Abcdefghijklmnopq c rt_abcdefgh1234 d Bearer abcdefgh12345678 e ach_ak_0123456789 f"
+	if got, want := r.Redact(in), "a [refresh] b [access] c [redacted-rt] d Bearer [redacted] e [redacted-key] f"; got != want {
+		t.Errorf("Redact = %q\nwant %q", got, want)
+	}
+}
+
+func TestIsHopByHopHeader(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Connection": true, "keep-alive": true, " TE ": true, "Transfer-Encoding": true, "UPGRADE": true, "Proxy-Authorization": true,
+		"Content-Length": false, "Set-Cookie": false, "X-Request-Id": false, "": false,
+	} {
+		if IsHopByHopHeader(name) != want {
+			t.Errorf("%q = %v", name, !want)
+		}
 	}
 }

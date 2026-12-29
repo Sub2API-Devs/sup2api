@@ -1,26 +1,19 @@
 package store
 
-import (
-	"encoding/json"
-	"fmt"
-)
+import subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 
-func (s *Store) encryptAccountTokens(accountID int64, tok TokenPayload) ([]byte, error) {
-	raw, err := json.Marshal(tok)
-	if err != nil {
-		return nil, fmt.Errorf("store: marshal tokens: %w", err)
-	}
-	return s.EncryptAccountCredentials(accountID, raw)
+func (s *Store) sealTokens(accountID int64, tok TokenPayload) ([]byte, error) {
+	return subhubstore.SealJSON(s.BaseStore, accountID, tok)
 }
 
-func (s *Store) decryptAccountTokens(accountID int64, sealed []byte) (TokenPayload, error) {
-	plain, err := s.DecryptAccountCredentials(accountID, sealed)
-	if err != nil {
-		return TokenPayload{}, err
+func (s *Store) openTokens(accountID int64, sealed []byte) (TokenPayload, error) {
+	return subhubstore.OpenJSON[TokenPayload](s.BaseStore, accountID, sealed)
+}
+
+func accountIDs(rows []GPTAccount) []int64 {
+	ids := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
 	}
-	var tok TokenPayload
-	if err := json.Unmarshal(plain, &tok); err != nil {
-		return TokenPayload{}, fmt.Errorf("store: unmarshal tokens: %w", err)
-	}
-	return tok, nil
+	return ids
 }

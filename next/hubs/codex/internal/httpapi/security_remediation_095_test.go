@@ -117,7 +117,7 @@ func TestB4SSETruncatedEOFAndWSStatusCode429(t *testing.T) {
 	vDegraded := waitForAccountLastError(t, env, accID, false)
 
 	// 1. Truncated HTTP 200 text/event-stream closing cleanly after response.created WITHOUT response.completed/incomplete
-	//    MUST set streamFailed=true (preserving status="rate_limited" and non-empty LastError!).
+	//    MUST set streamFailed=true (preserving status="rate_limited") and record the broken stream as LastError.
 	truncatedSSE := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -132,9 +132,8 @@ func TestB4SSETruncatedEOFAndWSStatusCode429(t *testing.T) {
 		t.Fatalf("expected 200 truncated SSE, got %d", stTrunc)
 	}
 	vAfterTrunc := waitForAccountRequests(t, env, accID, vDegraded.TotalRequests+1)
-	if vAfterTrunc.Status != store.StatusRateLimited || vAfterTrunc.LastError != vDegraded.LastError {
-		t.Fatalf("truncated SSE EOF falsely cleared LastError or promoted degraded account: got status=%q last_error=%q, want status=%q last_error=%q",
-			vAfterTrunc.Status, vAfterTrunc.LastError, store.StatusRateLimited, vDegraded.LastError)
+	if vAfterTrunc.Status != store.StatusRateLimited || !strings.Contains(vAfterTrunc.LastError, "stream ended before completion") {
+		t.Fatalf("truncated SSE EOF was not recorded or promoted a degraded account: got status=%q last_error=%q", vAfterTrunc.Status, vAfterTrunc.LastError)
 	}
 
 	// 1b. Bare "event: response.completed\n" EOF, "event: response.completed\n\n" without data:,
@@ -163,9 +162,8 @@ func TestB4SSETruncatedEOFAndWSStatusCode429(t *testing.T) {
 		}
 		expectedReqs++
 		vBad := waitForAccountRequests(t, env, accID, expectedReqs)
-		if vBad.Status != store.StatusRateLimited || vBad.LastError != vDegraded.LastError {
-			t.Fatalf("%s falsely promoted degraded account: got status=%q last_error=%q, want status=%q last_error=%q",
-				badSSE.name, vBad.Status, vBad.LastError, store.StatusRateLimited, vDegraded.LastError)
+		if vBad.Status != store.StatusRateLimited || !strings.Contains(vBad.LastError, "stream ended before completion") {
+			t.Fatalf("%s was not recorded or promoted a degraded account: got status=%q last_error=%q", badSSE.name, vBad.Status, vBad.LastError)
 		}
 	}
 

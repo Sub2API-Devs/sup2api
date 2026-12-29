@@ -9,11 +9,10 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
 	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
+	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
 const (
@@ -22,34 +21,13 @@ const (
 	maxKeyName         = 128
 )
 
-// proxyChange is a validated change of an account's proxy.
-type proxyChange struct {
-	set        bool
-	url        string
-	maskedText string
-}
-
-func newProxyChange(raw string, clear bool) (proxyChange, error) {
-	if clear {
-		return proxyChange{set: true}, nil
-	}
-	if strings.TrimSpace(raw) == "" {
-		return proxyChange{}, nil
-	}
-	norm, masked, err := crypto.ValidateAndMaskProxyURL(raw)
-	if err != nil {
-		return proxyChange{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
-	}
-	return proxyChange{set: true, url: norm, maskedText: masked}, nil
-}
-
 // UpsertAccount saves a finished authorization. A new account gets its own key and agent ID; an existing one keeps
 // both, and also keeps the refresh and ID tokens the new authorization lacks when it is for the same login.
 func (s *Store) UpsertAccount(ctx context.Context, in UpsertInput) (*UpsertResult, error) {
 	if strings.TrimSpace(in.Tokens.AccessToken) == "" {
 		return nil, fmt.Errorf("%w: access_token is required", ErrInvalidInput)
 	}
-	proxy, err := newProxyChange(in.ProxyURL, in.ClearProxy)
+	proxy, err := subhubstore.NewProxyChange(in.ProxyURL, in.ClearProxy)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +92,7 @@ func findByIdentity(tx *gorm.DB, in UpsertInput) (int64, error) {
 // differs reports whether both values are known and not the same.
 func differs(a, b string) bool { return a != "" && b != "" && a != b }
 
-func (s *Store) createTx(tx *gorm.DB, in UpsertInput, proxy proxyChange) (*UpsertResult, error) {
+func (s *Store) createTx(tx *gorm.DB, in UpsertInput, proxy subhubstore.ProxyChange) (*UpsertResult, error) {
 	now := time.Now().UTC()
 	client := in.Client
 	client.AgentID = cmp.Or(client.AgentID, grok.NewAgentID())
@@ -124,7 +102,7 @@ func (s *Store) createTx(tx *gorm.DB, in UpsertInput, proxy proxyChange) (*Upser
 			AuthType:       cmp.Or(in.AuthType, defaultAuthType),
 			Email:          in.Email,
 			CredentialsEnc: []byte{}, // sealed below: the row ID is part of the ciphertext's AAD
-			TokenExpiresAt: unixTime(in.Tokens.ExpiresAt),
+			TokenExpiresAt: subhubstore.UnixTime(in.Tokens.ExpiresAt),
 			Status:         StatusActive,
 			CreatedAt:      now,
 			UpdatedAt:      now,
@@ -148,8 +126,8 @@ func (s *Store) createTx(tx *gorm.DB, in UpsertInput, proxy proxyChange) (*Upser
 	return &UpsertResult{Account: toView(acc, raw, key.KeyPrefix), AccountAPIKey: raw, Created: true}, nil
 }
 
-func (s *Store) reauthorizeTx(tx *gorm.DB, id int64, in UpsertInput, proxy proxyChange) (*UpsertResult, error) {
-	acc, err := lockAccount(tx, id)
+func (s *Store) reauthorizeTx(tx *gorm.DB, id int64, in UpsertInput, proxy subhubstore.ProxyChange) (*UpsertResult, error) {
+	acc, err := subhubstore.LockAccountTx[Account](tx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +151,7 @@ func (s *Store) reauthorizeTx(tx *gorm.DB, id int64, in UpsertInput, proxy proxy
 	acc.ClientOverrides = mergeOverrides(acc.ClientOverrides, in.Client, in.ClearClientIdentity)
 	if !kept {
 		acc.AuthType = cmp.Or(in.AuthType, acc.AuthType)
-		acc.TokenExpiresAt = unixTime(tokens.ExpiresAt)
+		acc.TokenExpiresAt = subhubstore.UnixTime(tokens.ExpiresAt)
 		acc.Status, acc.StatusReason = StatusActive, ""
 	}
 	acc.UpdatedAt = time.Now().UTC()
@@ -190,7 +168,7 @@ func (s *Store) reauthorizeTx(tx *gorm.DB, id int64, in UpsertInput, proxy proxy
 	return &UpsertResult{
 		Account:       toView(*acc, raw, prefix),
 		AccountAPIKey: raw,
-		SessionReset:  switched || acc.ClientOverrides != before || (proxy.set && proxy.url != oldProxy),
+		SessionReset:  switched || acc.ClientOverrides != before || (proxy.Set && proxy.URL != oldProxy),
 
 		KeptExistingTokens: kept,
 	}, nil
@@ -236,12 +214,6 @@ func keyName(account string) string {
 	return string(runes[:min(len(runes), maxKeyName)])
 }
 
-func lockAccount(tx *gorm.DB, id int64) (*Account, error) {
-	var acc Account
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).Take(&acc).Error
-	return &acc, err
-}
-
 // storeError keeps the package's sentinel errors and names the failed operation otherwise.
 func storeError(op string, err error) error {
 	switch {
@@ -251,16 +223,9 @@ func storeError(op string, err error) error {
 		return ErrNotFound
 	case gormpg.IsUniqueViolation(err, "idx_accounts_agent_id"):
 		return fmt.Errorf("%w: agent_id is used by another account", ErrDuplicate)
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidInput), errors.Is(err, ErrDuplicate):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidInput), errors.Is(err, ErrDuplicate),
+		errors.Is(err, subhubstore.ErrCredentialsChanged):
 		return err
 	}
 	return fmt.Errorf("store: %s: %w", op, err)
-}
-
-func unixTime(sec int64) *time.Time {
-	if sec <= 0 {
-		return nil
-	}
-	t := time.Unix(sec, 0).UTC()
-	return &t
 }

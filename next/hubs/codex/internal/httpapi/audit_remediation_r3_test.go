@@ -202,16 +202,17 @@ func TestR3ActiveWSRevocationWSInitFullSeedReauthAndValkeyPTTL(t *testing.T) {
 		t.Fatalf("expected WS close code 1008 (StatusPolicyViolation) on key rotation, got %d (err=%v)", closeCode, wsReadErr)
 	}
 
-	// 3. [BIZ-11 & BIZ-13] Re-auth via OAuth PKCE passing the OLD rotated account_api_key + remote_account_id
+	// 3. [BIZ-11 & BIZ-13] A rotated account_api_key is refused even next to remote_account_id; re-auth via OAuth PKCE with the active one
 	//    and clear_client_identity=true on start -> resets originator & user_agent to "" and returns active newAK!
 	env.upstream.setNextOAuthIdentity("remed@example.com", "org-remed-01", "pro", "at_remed_clear", "rt_remed_clear")
-	stStart, _, startRaw := env.doJSON(t, http.MethodPost, "/api/v1/oauth/codex/start", adminTok, nil, map[string]any{
-		"remote_account_id":     accID,
-		"account_api_key":       ak, // stale rotated key!
-		"clear_client_identity": true,
-	})
+	reauth := map[string]any{"remote_account_id": accID, "account_api_key": ak, "clear_client_identity": true}
+	if st, _, raw := env.doJSON(t, http.MethodPost, "/api/v1/oauth/codex/start", adminTok, nil, reauth); st != http.StatusNotFound || gjson.GetBytes(raw, "error.code").Str != "account_not_found" {
+		t.Fatalf("oauth start with a revoked key + remote_account_id: %d %s", st, raw)
+	}
+	reauth["account_api_key"] = newAK
+	stStart, _, startRaw := env.doJSON(t, http.MethodPost, "/api/v1/oauth/codex/start", adminTok, nil, reauth)
 	if stStart != http.StatusOK {
-		t.Fatalf("oauth start with stale key + remote_account_id: %d %s", stStart, startRaw)
+		t.Fatalf("oauth start with active key + remote_account_id: %d %s", stStart, startRaw)
 	}
 	sessID := gjson.GetBytes(startRaw, "data.session_id").Str
 	authURL, _ := url.Parse(gjson.GetBytes(startRaw, "data.authorize_url").Str)
@@ -317,15 +318,15 @@ func TestR3InternalErrorStructuredLogging(t *testing.T) {
 		t.Fatalf("GET /api/v1/overview: %v", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", resp.StatusCode)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
 	}
 
 	logMu.Lock()
 	logged := logBuf.String()
 	logMu.Unlock()
 	if !strings.Contains(logged, `"msg":"codex-hub internal error"`) || !strings.Contains(logged, `"/api/v1/overview"`) {
-		t.Fatalf("expected 500 internal error log entry with path=/api/v1/overview, got: %s", logged)
+		t.Fatalf("expected an internal error log entry with path=/api/v1/overview, got: %s", logged)
 	}
 }
 

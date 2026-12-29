@@ -17,7 +17,8 @@ import (
 )
 
 const (
-	shutdownTimeout     = 20 * time.Second
+	drainTimeout        = 15 * time.Second // for the calls still running
+	closeTimeout        = 10 * time.Second // for Closers, whatever the calls took
 	leaseReleaseTimeout = 3 * time.Second
 	readHeaderTimeout   = 15 * time.Second
 	idleTimeout         = 120 * time.Second
@@ -80,8 +81,9 @@ type RunOptions struct {
 	Valkey *valkey.Client
 }
 
-// RunServer serves until proc ends or the listener fails, then shuts everything down in order. It returns the
-// listener's error or the reason proc was fenced; a clean stop, even one with shutdown warnings, returns nil. From
+// RunServer serves until proc ends or the listener fails, then shuts everything down in order. After a signal the
+// running calls may finish; a fenced process breaks them off, for another instance may already use the same accounts.
+// It returns the listener's error or the reason proc was fenced; a clean stop, even one with shutdown warnings, returns nil. From
 // this call on it owns everything in opts.
 func RunServer(proc *Process, opts RunOptions) error {
 	log := opts.Logger
@@ -96,7 +98,7 @@ func RunServer(proc *Process, opts RunOptions) error {
 		MaxHeaderBytes:    maxHeaderBytes,
 	}
 	serveErr, fenceErr := serve(proc, srv, opts, log)
-	shutdown(srv, opts, log, serveErr)
+	shutdown(srv, opts, log, cmp.Or(serveErr, fenceErr) == nil)
 	return cmp.Or(serveErr, fenceErr)
 }
 
@@ -116,25 +118,23 @@ func serve(proc *Process, srv *http.Server, opts RunOptions, log *slog.Logger) (
 	case <-proc.Done():
 	}
 	if cause := context.Cause(proc); cause != nil && !errors.Is(cause, context.Canceled) {
-		log.Error(opts.ServiceName+" shutting down due to singleton lease loss", "error", cause.Error())
+		log.Error(opts.ServiceName+" fenced, shutting down at once", "cause", cause.Error())
 		return nil, cause
 	}
 	log.Info(opts.ServiceName + " shutting down on signal")
 	return nil, nil
 }
 
-func shutdown(srv *http.Server, opts RunOptions, log *slog.Logger, serveErr error) {
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
+func shutdown(srv *http.Server, opts RunOptions, log *slog.Logger, drain bool) {
 	var errs []error
 	record := func(name string, err error) {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 		}
 	}
-	if serveErr == nil {
-		record("http", srv.Shutdown(ctx))
-	}
+	record("http", stopHTTP(srv, drain))
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
 	for _, closer := range opts.Closers {
 		record(closer.Name, closer.Close(ctx))
 	}
@@ -152,4 +152,18 @@ func shutdown(srv *http.Server, opts RunOptions, log *slog.Logger, serveErr erro
 		return
 	}
 	log.Info(opts.ServiceName + " shutdown complete")
+}
+
+// stopHTTP closes the listener and all connections, after the running calls have ended when drain is set.
+func stopHTTP(srv *http.Server, drain bool) error {
+	if !drain {
+		return srv.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), drainTimeout)
+	defer cancel()
+	err := srv.Shutdown(ctx)
+	if err == nil {
+		return nil
+	}
+	return errors.Join(fmt.Errorf("calls still running after %s were broken off: %w", drainTimeout, err), srv.Close())
 }

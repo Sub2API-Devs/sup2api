@@ -118,29 +118,21 @@ func (b *StoreAccountBackend) SaveRefreshedCredentials(ctx context.Context, up e
 		}
 	}
 
-	err := b.st.UpdateAccountTokens(ctx, up.AccountID, tok, up.PlanType, subUntil, up.SubscriptionVerifiedAt)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return engine.ErrAccountNotFound
-		}
-		return err
-	}
-
-	_, _ = b.st.TransitionAccountStatus(ctx, up.AccountID, store.StatusActive, "", store.StatusAuthExpired, store.StatusError)
-	return nil
+	return engineError(b.st.SaveRefreshedTokens(ctx, up.AccountID, up.UsedRefreshToken, tok, up.PlanType, subUntil, up.SubscriptionVerifiedAt))
 }
 
 // MarkRefreshRejected records permanent refresh rejection as the auth_expired status of the account.
-func (b *StoreAccountBackend) MarkRefreshRejected(ctx context.Context, accountID int64, reason string) error {
+func (b *StoreAccountBackend) MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error {
 	if b == nil || b.st == nil {
 		return errors.New("httpapi: store backend not configured")
 	}
-	acc, err := b.GetAccount(ctx, accountID)
-	if err != nil {
-		return err
+	return engineError(b.st.MarkRefreshRejected(ctx, accountID, usedRefreshToken, reason))
+}
+
+func engineError(err error) error {
+	if errors.Is(err, store.ErrNotFound) {
+		return engine.ErrAccountNotFound
 	}
-	cleanReason := engine.RedactRuntimeSecrets(reason, acc.ProxyURL, acc.ResolvedCredentials())
-	_, err = b.st.TransitionAccountStatus(ctx, accountID, store.StatusAuthExpired, cleanReason, store.AllAccountStatuses...)
 	return err
 }
 
@@ -165,10 +157,7 @@ func (b *StoreAccountBackend) UpdateQuotaSnapshot(ctx context.Context, accountID
 		q.PlanType = &pt
 	}
 	if err := b.st.UpdateAccountQuota(ctx, accountID, q); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return engine.ErrAccountNotFound
-		}
-		return err
+		return engineError(err)
 	}
 	if snap.ClearAutoLimitReason {
 		_, _ = b.st.TransitionAccountStatus(ctx, accountID, store.StatusActive, "", store.StatusRateLimited)

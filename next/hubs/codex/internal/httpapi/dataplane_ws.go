@@ -253,8 +253,9 @@ func (s *Server) handleDirectWSDialFailure(
 		_ = writeWSErrorAndClose(ctx, downConn, http.StatusServiceUnavailable, "local_bridge_unavailable", "Local transport bridge is unavailable / 本地传输桥暂不可用")
 		return
 	}
-	s.recordDataplaneOutcome(p, acc, 0, nil, nil, dialErr, dataplaneOutcomeFlags{isProbe: isProbe})
-	_ = writeWSErrorAndClose(ctx, downConn, http.StatusBadGateway, "bad_gateway", "Failed to connect to upstream WebSocket / 连接上游 WebSocket 失败")
+	s.recordDataplaneOutcome(p, acc, 0, nil, nil, dialErr, dataplaneOutcomeFlags{isProbe: isProbe, proxyFailed: isProxyFailure(dialErr)})
+	failure := transportFailure(dialErr)
+	_ = writeWSErrorAndClose(ctx, downConn, failure.HTTPStatus, failure.Code, failure.Message)
 }
 
 func (s *Server) acceptDownstreamWS(c *gin.Context) (*websocket.Conn, error) {

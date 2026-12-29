@@ -26,8 +26,21 @@ var (
 // Redactor masks credentials of recognizable shape in free-form text: URL userinfo, tokens issued by the Hub,
 // JWTs, refresh tokens, bearer tokens, password= pairs and secret environment assignments.
 type Redactor struct {
-	hubKeys *regexp.Regexp
-	envs    []envPattern
+	hubKeys  *regexp.Regexp
+	envs     []envPattern
+	patterns []RedactPattern
+}
+
+// RedactPattern replaces what Match finds with Mask.
+type RedactPattern struct {
+	Match *regexp.Regexp
+	Mask  string
+}
+
+// With adds the token shapes of one platform. They apply before the general ones. It returns r.
+func (r *Redactor) With(patterns ...RedactPattern) *Redactor {
+	r.patterns = append(r.patterns, patterns...)
+	return r
 }
 
 type envPattern struct {
@@ -64,6 +77,9 @@ func (r *Redactor) Redact(s string) string {
 	hubKeys := genericHubKeyRE
 	if r != nil {
 		hubKeys = r.hubKeys
+		for _, p := range r.patterns {
+			s = p.Match.ReplaceAllLiteralString(s, p.Mask)
+		}
 	}
 	s = plainUserinfoRE.ReplaceAllString(s, "${1}[redacted]@")
 	s = encodedUserinfoRE.ReplaceAllString(s, "[redacted]@")

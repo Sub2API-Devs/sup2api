@@ -28,10 +28,7 @@ type testAccountRequest struct {
 }
 
 func (s *Server) handleDeleteAccount(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok {
 		return
 	}
@@ -49,10 +46,7 @@ func (s *Server) handleDeleteAccount(c *gin.Context) {
 }
 
 func (s *Server) handleRotateAccountKey(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok {
 		return
 	}
@@ -73,10 +67,7 @@ func (s *Server) handleRotateAccountKey(c *gin.Context) {
 }
 
 func (s *Server) handleRevealAccountKey(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok {
 		return
 	}
@@ -97,9 +88,7 @@ func (s *Server) handleRevealAccountKey(c *gin.Context) {
 
 func (s *Server) handleTestAccount(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok {
 		return
 	}
@@ -108,7 +97,7 @@ func (s *Server) handleTestAccount(c *gin.Context) {
 		return
 	}
 	var req testAccountRequest
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	transport, validTransport := normalizeTestTransport(req.Transport)
@@ -185,6 +174,9 @@ func (s *Server) applyTestAccountOutcome(
 	if !res.OK {
 		callErr = cmp.Or(cleanMsg, formatDataplaneCallError("", res.StatusCode, nil, acc.ProxyURL, creds, callerTok, dataplaneOutcomeFlags{}))
 	}
+	if hubcore.IsClientFaultStatus(res.StatusCode) {
+		callErr = "" // e.g. an unknown model: the test's fault, not the account's
+	}
 	_ = s.store.RecordAccountCallOutcome(ctx, acc.ID, callErr, res.OK, time.Now().UTC())
 
 	if res.OK {
@@ -206,9 +198,7 @@ func (s *Server) applyTestAccountOutcome(
 
 func (s *Server) handleRefreshAccountUsage(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok {
 		return
 	}
@@ -254,10 +244,7 @@ func (s *Server) handleRefreshAccountUsage(c *gin.Context) {
 }
 
 func (s *Server) handleAdminConsumeResetCredit(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok {
 		return
 	}
@@ -265,7 +252,7 @@ func (s *Server) handleAdminConsumeResetCredit(c *gin.Context) {
 		return
 	}
 	var req consumeResetRequest
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	s.consumeResetCreditForAccount(c, id, req.CreditID, req.RedeemRequestID)

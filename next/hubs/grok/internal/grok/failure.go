@@ -172,7 +172,7 @@ func IsAuthFailure(status int, body []byte) bool {
 // Classify translates a failed answer into the standard contract. It never trusts a 403 as it is: only a ban or a
 // demanded verification stays one, because callers disable the account for it.
 func Classify(f Failure) (*hubcore.HubError, Effect) {
-	if hubcore.IsProxyHTML403(f.Status, f.Header.Get("Content-Type"), f.Body) {
+	if hubcore.IsProxyChallenge403(f.Status, f.Header, f.Body) {
 		return hubcore.NewProxyHTML403Error("", 0), EffectNote
 	}
 	e := parseError(f.Body)

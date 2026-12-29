@@ -106,7 +106,7 @@ func (e *Engine) StartDevice(ctx context.Context, o AccountOptions, team bool) (
 	}
 	id := oauthutil.RandomToken(24)
 	state := deviceState{DeviceCode: code.DeviceCode, Interval: interval, ExpiresAt: e.cfg.Now().Add(ttl).Unix(), Options: o}
-	if err := e.saveFlow(ctx, flowDevice, id, state, ttl); err != nil {
+	if err := e.flows.Save(ctx, flowDevice, id, state, ttl); err != nil {
 		return nil, err
 	}
 	return &DeviceStart{
@@ -133,7 +133,7 @@ func (e *Engine) PollDevice(ctx context.Context, sessionID string, o AccountOpti
 	expired := &DevicePoll{Status: DeviceExpired, Message: "The device code expired; start again / 设备码已过期，请重新开始"}
 	var state deviceState
 	var refused *FlowError
-	if err := e.loadFlow(ctx, flowDevice, sessionID, &state); errors.As(err, &refused) && refused.Code == codeSessionExpired {
+	if err := flowState(ctx, e.flows.Load, flowDevice, sessionID, &state); errors.As(err, &refused) && refused.Code == codeSessionExpired {
 		return expired, nil
 	} else if err != nil {
 		return nil, err
@@ -150,7 +150,7 @@ func (e *Engine) PollDevice(ctx context.Context, sessionID string, o AccountOpti
 		return pending, nil
 	}
 	state.LastPollMs = now.UnixMilli()
-	if err := e.saveFlow(ctx, flowDevice, sessionID, state, left); err != nil {
+	if err := e.flows.Save(ctx, flowDevice, sessionID, state, left); err != nil {
 		return nil, err
 	}
 	return e.askDevice(ctx, sessionID, state, left, o.over(state.Options))
@@ -185,7 +185,7 @@ func (e *Engine) askDevice(ctx context.Context, sessionID string, state deviceSt
 	case code == "slow_down", status == http.StatusTooManyRequests:
 		state.Interval = min(state.Interval+slowDownStep, maxPollInterval)
 		pending.Interval = state.Interval
-		return pending, e.saveFlow(ctx, flowDevice, sessionID, state, left)
+		return pending, e.flows.Save(ctx, flowDevice, sessionID, state, left)
 	case code == "expired_token":
 		e.dropFlow(ctx, flowDevice, sessionID)
 		return &DevicePoll{Status: DeviceExpired, Message: "The device code expired; start again / 设备码已过期，请重新开始"}, nil
@@ -246,7 +246,7 @@ func (e *Engine) browserStep(ctx context.Context, x exit, method, target, cookie
 		return flowError(http.StatusBadRequest, "sso_unauthorized", "The SSO cookie is invalid or expired / SSO Cookie 无效或已过期")
 	case resp.StatusCode/100 == 2, redirected && method == http.MethodGet:
 		return nil
-	case hubcore.IsProxyHTML403(resp.StatusCode, resp.Header.Get("Content-Type"), body):
+	case hubcore.IsProxyChallenge403(resp.StatusCode, resp.Header, body):
 		return hubcore.NewProxyHTML403Error("", 0)
 	}
 	return flowError(http.StatusBadGateway, "sso_failed", "xAI refused a step of the web login / xAI 网页登录步骤失败: "+grok.DescribeOAuthError(resp.StatusCode, body))

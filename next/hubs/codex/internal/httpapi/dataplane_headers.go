@@ -10,6 +10,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 // extractDataplaneHeaders splits the request headers into those the simulated client may use and the context the
@@ -20,7 +21,7 @@ func (s *Server) extractDataplaneHeaders(ctx context.Context, h http.Header, p *
 	clean := make(map[string]string, len(h))
 	for k, vals := range h {
 		lower := strings.ToLower(strings.TrimSpace(k))
-		if len(vals) == 0 || lower == "" || hopByHopRequestHeaders[lower] ||
+		if len(vals) == 0 || lower == "" || ownRequestHeaders[lower] || hubcore.IsHopByHopHeader(lower) ||
 			strings.HasPrefix(lower, "x-sub2api-") || strings.HasPrefix(lower, hubPrefix) {
 			continue
 		}

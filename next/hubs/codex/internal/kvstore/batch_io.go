@@ -2,7 +2,6 @@ package kvstore
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -184,11 +183,7 @@ func (s *Store) restageFailedWrites(toSend []pluginsdk.KVItem, sentSeq map[strin
 	}
 }
 
-// WriteBackendOnly writes items directly to Host.KV under per-key shard locks while evicting L1/dirty.
-func (s *Store) WriteBackendOnly(ctx context.Context, items ...pluginsdk.KVItem) error {
-	return s.writeItems(ctx, false, items...)
-}
-
+// writeItems writes to Host.KV; without cacheL1 the L1 copy is evicted instead.
 func (s *Store) writeItems(ctx context.Context, cacheL1 bool, items ...pluginsdk.KVItem) error {
 	if len(items) == 0 {
 		return nil
@@ -285,22 +280,6 @@ func (s *Store) DeleteNow(ctx context.Context, keys ...string) error {
 	return s.deleteBackendChunks(ctx, valid)
 }
 
-// DeleteBackendOnly deletes keys directly from Host.KV under per-key shard locks without touching L1.
-func (s *Store) DeleteBackendOnly(ctx context.Context, keys ...string) error {
-	if len(keys) == 0 || s.host == nil || s.host.KV() == nil {
-		return nil
-	}
-	var valid []string
-	for _, k := range keys {
-		if k != "" {
-			valid = append(valid, k)
-		}
-	}
-	unlock := s.lockKeys(valid)
-	defer unlock()
-	return s.deleteBackendChunks(ctx, valid)
-}
-
 func (s *Store) deleteBackendChunks(ctx context.Context, keys []string) error {
 	var firstErr error
 	for chunk := range slices.Chunk(keys, maxBatchKeys) {
@@ -309,37 +288,4 @@ func (s *Store) deleteBackendChunks(ctx context.Context, keys []string) error {
 		}
 	}
 	return firstErr
-}
-
-// TouchBackendTTL atomically refreshes key's TTL in Host.KV via CAS without clobbering concurrent writes.
-func (s *Store) TouchBackendTTL(ctx context.Context, key string, ttl time.Duration) (bool, error) {
-	if key == "" || s.host == nil || s.host.KV() == nil {
-		return false, nil
-	}
-	curRaw, found, err := s.ReadBackendOnlyWithErr(ctx, key)
-	if err != nil || !found {
-		return false, err
-	}
-	kv := s.host.KV()
-	for range 4 {
-		unlock := s.lockKey(key)
-		res, casErr := pluginsdk.KVCompareAndSwap(ctx, kv, s.namespace, key, pluginsdk.KVCASRequest{
-			ExpectFound: true, Expect: curRaw, Value: curRaw, TTL: ttl,
-		})
-		unlock()
-		if casErr == nil && res.Swapped {
-			return true, nil
-		}
-		if errors.Is(casErr, pluginsdk.ErrKVCASUnsupported) {
-			unlockSet := s.lockKey(key)
-			setErr := kv.Set(ctx, s.namespace, key, curRaw, ttl)
-			unlockSet()
-			return setErr == nil, setErr
-		}
-		if casErr != nil || !res.Found {
-			return false, casErr
-		}
-		curRaw = res.Current
-	}
-	return false, ErrCASExhausted
 }

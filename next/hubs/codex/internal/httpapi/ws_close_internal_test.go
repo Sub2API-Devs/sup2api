@@ -187,7 +187,7 @@ func (t *trackingReadCloser) Close() error {
 func TestBufferRefusalBodyPreservesUnderlyingCloserOver1MiB(t *testing.T) {
 	t.Parallel()
 
-	largePayload := bytes.Repeat([]byte("a"), maxControlBodyBytes+256)
+	largePayload := bytes.Repeat([]byte("a"), maxRefusalBodyBytes+256)
 	tracker := &trackingReadCloser{Reader: bytes.NewReader(largePayload)}
 	res := &engine.UpstreamHTTPResult{
 		StatusCode: http.StatusTooManyRequests,

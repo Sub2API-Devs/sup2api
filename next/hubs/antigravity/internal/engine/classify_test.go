@@ -34,6 +34,10 @@ func TestClassifyFailureEdges(t *testing.T) {
 			in:     engine.FailureInput{Status: 403, ContentType: "text/html", Body: []byte(`<html>ACCOUNT_DISABLED by proxy</html>`)},
 			status: 502, code: hubcore.CodeProxyError, retry: 60,
 		},
+		"JSON challenge naming a ban code": {
+			in:     engine.FailureInput{Status: 403, ContentType: "application/json", Headers: http.Header{"Cf-Mitigated": {"challenge"}}, Body: []byte(`{"error":{"details":[{"reason":"ACCOUNT_DISABLED"}]}}`)},
+			status: 502, code: hubcore.CodeProxyError, retry: 60,
+		},
 		"400 for the location": {
 			in:     engine.FailureInput{Status: 400, Body: []byte(`{"error":{"message":"User location is not supported for the API use."}}`)},
 			status: 502, code: hubcore.CodeProxyError, retry: 1800,

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	utls "github.com/refraction-networking/utls"
 	"golang.org/x/net/proxy"
 )
@@ -48,7 +49,7 @@ func dialThroughProxy(ctx context.Context, proxyRaw, targetAddr string, policy d
 	if err != nil || pu.Host == "" {
 		return nil, newProxyError("PROXY_UNREACHABLE", "invalid proxy URL", proxyRaw, err)
 	}
-	if isCloudMetadataHost(normalizeHost(pu.Hostname())) {
+	if crypto.IsMetadataHost(pu.Hostname()) {
 		return nil, newProxyError("PROXY_UNREACHABLE", "disallowed proxy host", proxyRaw, nil)
 	}
 	dialHost := pu.Host

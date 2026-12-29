@@ -9,7 +9,6 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
@@ -20,30 +19,22 @@ func (s *Store) CreateOrUpdateOAuthAccount(ctx context.Context, in UpsertAccount
 		return nil, fmt.Errorf("%w: access_token or refresh_token is required", ErrInvalidInput)
 	}
 
-	var normProxy, proxyDisplay string
-	var hasNewProxy bool
-	if strings.TrimSpace(in.ProxyURL) != "" && !in.ClearProxy {
-		norm, masked, pErr := crypto.ValidateAndMaskProxyURL(in.ProxyURL)
-		if pErr != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidInput, pErr)
-		}
-		normProxy, proxyDisplay, hasNewProxy = norm, masked, true
+	proxy, err := subhubstore.NewProxyChange(in.ProxyURL, in.ClearProxy)
+	if err != nil {
+		return nil, err
 	}
-
 	var out *AccountWithKey
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		targetID, rErr := s.resolveTargetID(tx, in.AccountID, in.AccountAPIKey)
-		if rErr != nil {
-			return rErr
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		targetID, err := s.ResolveTargetTx(tx, in.AccountID, in.AccountAPIKey)
+		if err != nil {
+			return err
 		}
 		if targetID > 0 {
-			res, uErr := s.reauthorizeAccountTx(tx, targetID, in, hasNewProxy, normProxy, proxyDisplay)
-			out = res
-			return uErr
+			out, err = s.reauthorizeAccountTx(tx, targetID, in, proxy)
+		} else {
+			out, err = s.createAccountTx(tx, in, proxy)
 		}
-		res, cErr := s.createAccountTx(tx, in, normProxy, proxyDisplay)
-		out = res
-		return cErr
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -51,7 +42,7 @@ func (s *Store) CreateOrUpdateOAuthAccount(ctx context.Context, in UpsertAccount
 	return out, nil
 }
 
-func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, proxyDisplay string) (*AccountWithKey, error) {
+func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhubstore.ProxyChange) (*AccountWithKey, error) {
 	now := time.Now().UTC()
 	name := cmp.Or(strings.TrimSpace(in.Name), strings.TrimSpace(in.Email), strings.TrimSpace(in.SubjectID), "antigravity-account")
 	authType := cmp.Or(strings.TrimSpace(in.AuthType), "google_oauth")
@@ -69,8 +60,8 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, p
 			AuthType:       authType,
 			Email:          strings.TrimSpace(in.Email),
 			CredentialsEnc: []byte{},
-			ProxyDisplay:   proxyDisplay,
-			TokenExpiresAt: tokenExpiryTime(in.Tokens.ExpiresAt),
+			ProxyDisplay:   proxy.Display,
+			TokenExpiresAt: subhubstore.UnixTime(in.Tokens.ExpiresAt),
 			Status:         initStatus,
 			StatusReason:   statusReason,
 			CreatedAt:      now,
@@ -91,7 +82,7 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, p
 	if err := tx.Create(&acc).Error; err != nil {
 		return nil, fmt.Errorf("store: create account: %w", err)
 	}
-	if err := s.sealCreatedAccountTx(tx, &acc, in.Tokens, normProxy); err != nil {
+	if err := s.sealCreatedAccountTx(tx, &acc, in.Tokens, proxy); err != nil {
 		return nil, err
 	}
 	keyRow, rawKey, err := s.InsertAccountKeyTx(tx, acc.ID, acc.Name, now)
@@ -105,12 +96,12 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, p
 	}, nil
 }
 
-func (s *Store) sealCreatedAccountTx(tx *gorm.DB, acc *Account, tok TokenPayload, normProxy string) error {
-	credsEnc, err := s.encryptAccountTokens(acc.ID, tok)
+func (s *Store) sealCreatedAccountTx(tx *gorm.DB, acc *Account, tok TokenPayload, proxy subhubstore.ProxyChange) error {
+	credsEnc, err := s.sealTokens(acc.ID, tok)
 	if err != nil {
 		return err
 	}
-	proxyEnc, err := s.EncryptAccountProxy(acc.ID, normProxy)
+	proxyEnc, _, err := s.SealProxy(acc.ID, proxy)
 	if err != nil {
 		return err
 	}
@@ -126,13 +117,7 @@ func (s *Store) sealCreatedAccountTx(tx *gorm.DB, acc *Account, tok TokenPayload
 	return nil
 }
 
-func (s *Store) reauthorizeAccountTx(
-	tx *gorm.DB,
-	targetID int64,
-	in UpsertAccountInput,
-	hasNewProxy bool,
-	normProxy, proxyDisplay string,
-) (*AccountWithKey, error) {
+func (s *Store) reauthorizeAccountTx(tx *gorm.DB, targetID int64, in UpsertAccountInput, proxy subhubstore.ProxyChange) (*AccountWithKey, error) {
 	locked, err := lockAccountTx(tx, targetID)
 	if err != nil {
 		return nil, err
@@ -142,15 +127,17 @@ func (s *Store) reauthorizeAccountTx(
 	sameIdentity := isSameGoogleAccount(&acc, in)
 	switched := isGoogleAccountSwitched(&acc, in)
 	mergedTokens := s.mergeReauthTokens(acc.ID, acc.CredentialsEnc, in.Tokens, sameIdentity)
-	credsEnc, err := s.encryptAccountTokens(acc.ID, mergedTokens)
+	credsEnc, err := s.sealTokens(acc.ID, mergedTokens)
 	if err != nil {
 		return nil, err
 	}
-	proxyChanged, proxyEnc, err := s.resolveReauthProxy(acc, in.ClearProxy, hasNewProxy, normProxy)
-	if err != nil {
-		return nil, err
+	proxyChanged := s.changesProxy(&acc, proxy)
+	if proxy.Set {
+		if acc.ProxyEnc, acc.ProxyDisplay, err = s.SealProxy(acc.ID, proxy); err != nil {
+			return nil, err
+		}
 	}
-	applyReauthFields(&acc, in, credsEnc, mergedTokens, switched, proxyChanged, hasNewProxy, proxyEnc, proxyDisplay)
+	applyReauthFields(&acc, in, credsEnc, mergedTokens, switched, proxyChanged)
 
 	if err := tx.Save(&acc).Error; err != nil {
 		return nil, fmt.Errorf("store: update reauthorized account %d: %w", targetID, err)
@@ -166,26 +153,11 @@ func (s *Store) reauthorizeAccountTx(
 	}, nil
 }
 
-func (s *Store) resolveReauthProxy(acc Account, clearProxy, hasNewProxy bool, normProxy string) (bool, []byte, error) {
-	if clearProxy {
-		return len(acc.ProxyEnc) > 0, nil, nil
-	}
-	if !hasNewProxy {
-		return false, acc.ProxyEnc, nil
-	}
-	prevProxy, _ := s.DecryptAccountProxy(acc.ID, acc.ProxyEnc)
-	enc, err := s.EncryptAccountProxy(acc.ID, normProxy)
-	if err != nil {
-		return false, nil, err
-	}
-	return strings.TrimSpace(prevProxy) != normProxy, enc, nil
-}
-
 func (s *Store) mergeReauthTokens(accountID int64, existingEnc []byte, incoming TokenPayload, sameIdentity bool) TokenPayload {
 	if !sameIdentity || len(existingEnc) == 0 || strings.TrimSpace(incoming.RefreshToken) != "" {
 		return incoming
 	}
-	prev, err := s.decryptAccountTokens(accountID, existingEnc)
+	prev, err := s.openTokens(accountID, existingEnc)
 	if err == nil && strings.TrimSpace(prev.RefreshToken) != "" {
 		incoming.RefreshToken = prev.RefreshToken
 	}
@@ -210,15 +182,7 @@ func isGoogleAccountSwitched(old *Account, in UpsertAccountInput) bool {
 	return oldEmail != "" && newEmail != "" && !strings.EqualFold(oldEmail, newEmail)
 }
 
-func applyReauthFields(
-	acc *Account,
-	in UpsertAccountInput,
-	credsEnc []byte,
-	tok TokenPayload,
-	switched, proxyChanged, hasNewProxy bool,
-	proxyEnc []byte,
-	proxyDisplay string,
-) {
+func applyReauthFields(acc *Account, in UpsertAccountInput, credsEnc []byte, tok TokenPayload, switched, proxyChanged bool) {
 	if switched {
 		acc.QuotaJSON = "{}"
 		acc.WeeklyResetUnix = 0
@@ -238,11 +202,6 @@ func applyReauthFields(
 	if v := strings.TrimSpace(in.AuthType); v != "" {
 		acc.AuthType = v
 	}
-	if in.ClearProxy {
-		acc.ProxyEnc, acc.ProxyDisplay = nil, ""
-	} else if hasNewProxy {
-		acc.ProxyEnc, acc.ProxyDisplay = proxyEnc, proxyDisplay
-	}
 	if strings.TrimSpace(in.EgressJSON) != "" {
 		acc.EgressJSON = in.EgressJSON
 	} else if proxyChanged || switched {
@@ -251,7 +210,7 @@ func applyReauthFields(
 	acc.QuotaJSON = normalizeJSONObjectString(acc.QuotaJSON)
 	acc.EgressJSON = normalizeJSONObjectString(acc.EgressJSON)
 	acc.CredentialsEnc = credsEnc
-	acc.TokenExpiresAt = tokenExpiryTime(tok.ExpiresAt)
+	acc.TokenExpiresAt = subhubstore.UnixTime(tok.ExpiresAt)
 	acc.BanCode = ""
 	acc.AppealURL = ""
 	acc.VerifyURL = strings.TrimSpace(in.VerifyURL)

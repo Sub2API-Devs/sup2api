@@ -158,6 +158,7 @@ func TestErrorContract(t *testing.T) {
 		noted   bool   // recorded as its last error
 	}{
 		{"html 403", answer(403, "<html></html>", "Content-Type", "text/html"), 502, "proxy_error", "active", true},
+		{"challenge 403", answer(403, `{"error":{"code":"account_banned"}}`, "Cf-Mitigated", "challenge"), 502, "proxy_error", "active", true},
 		{"restricted network", answer(403, `{"error":"RESTRICTED_NETWORK"}`), 502, "proxy_error", "active", true},
 		{"json 403", answer(403, `{"error":"Content violates usage guidelines."}`), 400, "content_policy_violation", "active", false},
 		{"bad request", answer(400, `{"error":{"message":"bad field","param":"input"}}`), 400, "invalid_request", "active", false},
@@ -495,6 +496,46 @@ func TestBrotliStream(t *testing.T) {
 	e.xai.on("/v1/responses", answer(200, buf.String(), "Content-Type", "text/event-stream", "Content-Encoding", "br"))
 	if r := e.want(e.do("POST", "/v1/responses", acc.key, responsesBody), 200); string(r.Body) != events || r.Header.Get("Content-Encoding") != "" {
 		t.Errorf("answer = %v %q", r.Header, r.Body)
+	}
+}
+
+// Every event must come out as soon as it was sent, not when the stream ends.
+func TestBrotliIsDecodedAsItArrives(t *testing.T) {
+	e := newEnv(t)
+	acc := e.importAccount(nil)
+	const created = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\"}}\n\n"
+	const completed = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\"}}\n\n"
+	received := make(chan struct{})
+	e.xai.on("/v1/responses", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Encoding", "br")
+		z := brotli.NewWriter(w)
+		_, _ = io.WriteString(z, created)
+		_ = z.Flush()
+		w.(http.Flusher).Flush()
+		select {
+		case <-received:
+		case <-time.After(10 * time.Second):
+			t.Error("the first event did not arrive before the second was sent")
+		}
+		_, _ = io.WriteString(z, completed)
+		_ = z.Close()
+	})
+	req, err := http.NewRequestWithContext(t.Context(), "POST", e.http.URL+"/v1/responses", strings.NewReader(responsesBody))
+	must(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+acc.key)
+	resp, err := http.DefaultClient.Do(req)
+	must(t, err)
+	defer resp.Body.Close()
+	first := make([]byte, len(created))
+	_, err = io.ReadFull(resp.Body, first)
+	must(t, err)
+	close(received)
+	rest, err := io.ReadAll(resp.Body)
+	must(t, err)
+	if string(first) != created || string(rest) != completed {
+		t.Errorf("events = %q, %q", first, rest)
 	}
 }
 

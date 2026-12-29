@@ -5,6 +5,8 @@ import (
 	"math/rand/v2"
 	"sync"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 const (
@@ -21,7 +23,7 @@ type lazyQuota struct {
 	delay    time.Duration
 	ctx      context.Context
 	stop     context.CancelFunc
-	running  tracker
+	running  hubcore.Tracker
 	inFlight sync.Map // account ID -> struct{}
 	attempts sync.Map // account ID -> time.Time of the last query
 }
@@ -62,12 +64,12 @@ func (e *Engine) refreshQuotaLazily(acc AccountRecord) {
 	if _, busy := q.inFlight.LoadOrStore(acc.ID, struct{}{}); busy {
 		return
 	}
-	if !q.running.start() {
+	if !q.running.Start() {
 		q.inFlight.Delete(acc.ID)
 		return
 	}
 	go func() {
-		defer q.running.done()
+		defer q.running.Done()
 		defer q.inFlight.Delete(acc.ID)
 		if q.wait() {
 			e.queryOldQuota(acc.ID)
