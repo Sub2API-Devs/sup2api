@@ -70,11 +70,11 @@ describe('api/hub', () => {
     expect(normalizeAccount(null)).toMatchObject({ id: 0, status: '', quota_used_percent: null })
   })
 
-  it('sends only the filters in use', async () => {
+  it('asks for one page of the filtered list', async () => {
     request.mockResolvedValue({ items: [{ id: 1 }], total: 41, page: 3, page_size: 20 })
-    const page = await fetchAccounts({ page: 3, page_size: 20, search: ' a@b ', status: 'all', plan_type: 'SuperGrok' }, true)
+    const page = await fetchAccounts({ page: 3, page_size: 20, search: 'a@b', status: '', plan_type: 'SuperGrok' }, true)
     expect(request).toHaveBeenCalledWith('/api/v1/accounts', {
-      query: { page: 3, page_size: 20, search: 'a@b', status: undefined, plan_type: 'SuperGrok' },
+      query: { page: 3, page_size: 20, search: 'a@b', status: '', plan_type: 'SuperGrok' },
       silent: true
     })
     expect([page.total, page.items[0].id]).toEqual([41, 1])

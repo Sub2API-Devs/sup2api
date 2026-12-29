@@ -40,7 +40,7 @@ describe('AccountsTable', () => {
     })
     const text = table.text()
     for (const part of [
-      'grok-07', 'user7@example.com', '用户：u-1', '团队：t-1', 'SuperGrok Heavy', '周额度', '82%', '1d 0h',
+      'grok-07', 'user7@example.com', '用户：u-1', '团队：t-1', 'SuperGrok Heavy', '周额度', '已用 81.6%', '1d 0h',
       '$12.50 / $100.00', '$5.00', 'agent-1', 'api.x.ai/v1', 'http://proxy:1', 'gkh_ak_abc', '活跃会话 2', '限流中', '请求过快'
     ]) {
       expect(text, part).toContain(part)

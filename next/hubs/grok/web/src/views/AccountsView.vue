@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, Refresh, Search } from '@element-plus/icons-vue'
-import { AccountKeyResultBox } from '@subhub/web-kit'
+import { AccountKeyResultBox, runPool } from '@subhub/web-kit'
 import { deleteAccount, refreshAccountUsage, testAccount } from '@/api/hub'
 import type { GrokAccount } from '@/api/types'
 import AccountAuthDialog from '@/components/AccountAuthDialog.vue'
@@ -14,7 +14,6 @@ import { copyToClipboard, localizeBilingualMessage, t, useAutoRefreshSubscriptio
 import { createHubStore } from '@/stores/hub'
 import { ACCOUNT_STATUSES, PLAN_TYPES, formatAccountLabel, formatStatusMeta, planTagProps } from '@/utils/format'
 import { DEFAULT_TEST_MODEL } from '@/utils/models'
-import { runPool } from '@/utils/pool'
 
 const REFRESH_CONCURRENCY = 5
 
@@ -23,13 +22,15 @@ const {
   loading,
   stats,
   filters,
+  searchInput,
   accounts,
   total,
   filtered,
   busyMap,
   keyDialog,
-  loadDashboard,
-  applyFilterChange,
+  load,
+  applyFilters,
+  submitSearch,
   withBusy,
   closeKeyDialog,
   revealKey,
@@ -38,7 +39,7 @@ const {
 } = createHubStore()
 
 const statusOptions = computed(() => [
-  { value: 'all', label: t('status.all') },
+  { value: '', label: t('status.all') },
   ...ACCOUNT_STATUSES.map((value) => ({ value, label: formatStatusMeta(value).label }))
 ])
 
@@ -48,17 +49,9 @@ const editDialog = reactive({ visible: false, account: null as GrokAccount | nul
 const testDialog = reactive({ visible: false, account: null as GrokAccount | null })
 const open = (dialog: typeof authDialog, account: GrokAccount | null) => Object.assign(dialog, { visible: true, account })
 
-/** What is being typed. It filters once submitted, so that a refresh meanwhile loads the list that is shown. */
-const searchInput = ref(filters.search)
-
-function applySearch() {
-  filters.search = searchInput.value
-  return applyFilterChange()
-}
-
-onMounted(() => void loadDashboard())
-useAutoRefreshSubscription(loadDashboard)
-const reload = () => loadDashboard(true)
+onMounted(() => void load())
+useAutoRefreshSubscription(load)
+const reload = () => load(true)
 
 /** Runs an action whose failure apiRequest has already shown. */
 async function attempt(task: () => Promise<unknown>): Promise<void> {
@@ -183,17 +176,17 @@ async function handleDelete(row: GrokAccount) {
           clearable
           style="width: 310px"
           data-testid="filter-search"
-          @clear="applySearch"
-          @keyup.enter="applySearch"
+          @clear="submitSearch"
+          @keyup.enter="submitSearch"
         />
-        <el-select v-model="filters.status" style="width: 150px" data-testid="filter-status" @change="applyFilterChange">
+        <el-select v-model="filters.status" style="width: 150px" :empty-values="[null, undefined]" data-testid="filter-status" @change="applyFilters">
           <el-option v-for="opt in statusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
         </el-select>
-        <el-select v-model="filters.plan_type" style="width: 170px" data-testid="filter-plan" @change="applyFilterChange">
-          <el-option :label="t('accounts.allPlans')" value="all" />
+        <el-select v-model="filters.plan_type" style="width: 170px" :empty-values="[null, undefined]" data-testid="filter-plan" @change="applyFilters">
+          <el-option :label="t('accounts.allPlans')" value="" />
           <el-option v-for="plan in PLAN_TYPES" :key="plan" :label="plan" :value="plan" />
         </el-select>
-        <el-button type="primary" plain data-testid="btn-search" @click="applySearch">{{ t('common.search') }}</el-button>
+        <el-button type="primary" plain data-testid="btn-search" @click="submitSearch">{{ t('common.search') }}</el-button>
       </div>
 
       <AccountsTable
@@ -220,8 +213,8 @@ async function handleDelete(row: GrokAccount) {
           :page-sizes="[10, 20, 50, 100]"
           :total="total"
           layout="total, sizes, prev, pager, next"
-          @current-change="() => loadDashboard()"
-          @size-change="applyFilterChange"
+          @current-change="() => load()"
+          @size-change="applyFilters"
         />
       </div>
     </el-card>
@@ -239,6 +232,7 @@ async function handleDelete(row: GrokAccount) {
       :model-value="keyDialog.visible"
       :title="t('accountKey.accountKeyBoxLabel')"
       width="600px"
+      :close-on-click-modal="false"
       @update:model-value="closeKeyDialog"
     >
       <AccountKeyResultBox

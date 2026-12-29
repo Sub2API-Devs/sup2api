@@ -1,35 +1,23 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { HubApiError } from '@subhub/web-kit'
+import { normalizeModels, probeErrorCode, probeStatusCode, useProbeRun, type Probe, type ProbeState, type TagType } from '@subhub/web-kit'
 import { testAccount } from '@/api/hub'
-import type { GrokAccount, TestAccountPayload, TestAccountResult, TestProtocol } from '@/api/types'
+import type { GrokAccount, TestAccountResult, TestProtocol } from '@/api/types'
 import { describeError, localizeBilingualMessage, t } from '@/kit'
-import { formatAccountLabel, formatPlanLabel, formatStatusMeta, planTagType, type ElTagType } from '@/utils/format'
+import { formatAccountLabel, formatPlanLabel, formatStatusMeta, planTagType } from '@/utils/format'
 import { summarizeIdentity } from '@/utils/identity'
 import {
   DEFAULT_TEST_MODEL,
   DEFAULT_TEST_PROMPT,
   GROK_CHAT_MODELS,
   TEST_PROTOCOLS,
-  formatProtocol,
-  normalizeModels
+  formatProtocol
 } from '@/utils/models'
-import { runPool } from '@/utils/pool'
 
 const ACCOUNT_CONCURRENCY = 3
 
-type ProbeState = 'queued' | 'running' | 'success' | 'failed' | 'stopped'
-
-interface Probe {
-  key: string
-  account: GrokAccount
-  model: string
-  state: ProbeState
-  result?: TestAccountResult
-  /** Kept as thrown, so its text follows a language switch. */
-  error?: unknown
-}
+type GrokProbe = Probe<GrokAccount, TestAccountResult>
 
 const props = defineProps<{
   visible: boolean
@@ -47,21 +35,12 @@ const selectedIds = ref<number[]>([])
 const models = ref<string[]>([])
 const protocol = ref<TestProtocol>('responses')
 const prompt = ref('')
-const probes = ref<Probe[]>([])
-const running = ref(false)
-const stopping = ref(false)
-
-/** Answers of a run that was closed or replaced are dropped. */
-let currentRun = 0
+const { probes, running, stopping, count, start, stop, reset } = useProbeRun<GrokAccount, TestAccountResult>({
+  concurrency: ACCOUNT_CONCURRENCY,
+  onCompleted: () => emit('completed')
+})
 
 const activeIds = (): number[] => props.accounts.filter((acc) => acc.status === 'active').map((acc) => acc.id)
-
-function reset() {
-  currentRun += 1
-  running.value = false
-  stopping.value = false
-  probes.value = []
-}
 
 watch(
   () => [props.visible, props.account?.id] as const,
@@ -75,7 +54,6 @@ watch(
   },
   { immediate: true }
 )
-onBeforeUnmount(reset)
 
 const title = computed(() =>
   props.account
@@ -83,9 +61,8 @@ const title = computed(() =>
     : t('modelTest.batchTitle')
 )
 const modelOptions = computed(() => normalizeModels([...GROK_CHAT_MODELS, ...models.value]))
-const count = (state: ProbeState): number => probes.value.filter((p) => p.state === state).length
 
-const STATE_TAGS: Record<ProbeState, ElTagType> = {
+const STATE_TAGS: Record<ProbeState, TagType> = {
   queued: 'info',
   running: 'primary',
   success: 'success',
@@ -100,21 +77,12 @@ const stateLabels = computed<Record<ProbeState, string>>(() => ({
   stopped: t('modelTest.stateStopped')
 }))
 
-const asProbe = (row: unknown): Probe => row as Probe
+const asProbe = (row: unknown): GrokProbe => row as GrokProbe
 
 const optionLabel = (acc: GrokAccount): string =>
   `#${acc.id} ${formatAccountLabel(acc)} (${formatPlanLabel(acc.plan_type)} · ${formatStatusMeta(acc.status).label})`
 
-function statusCode(probe: Probe): string {
-  const code = probe.error instanceof HubApiError ? probe.error.status : probe.result?.status_code
-  return code ? String(code) : '—'
-}
-
-function errorCode(probe: Probe): string {
-  return probe.error instanceof HubApiError ? probe.error.code : (probe.result?.error_code ?? '')
-}
-
-function errorText(probe: Probe): string {
+function errorText(probe: GrokProbe): string {
   if (probe.error !== undefined) return describeError(probe.error, 'modelTest.failedFallback')
   return localizeBilingualMessage(probe.result?.message ?? '') || t('modelTest.failedFallback')
 }
@@ -124,20 +92,6 @@ function tokenText(result?: TestAccountResult): string {
   return t('modelTest.tokens', { input: result.input_tokens ?? 0, output: result.output_tokens ?? 0 })
 }
 
-async function runProbe(probe: Probe, payload: TestAccountPayload, run: number) {
-  probe.state = 'running'
-  try {
-    const result = await testAccount(probe.account.id, { ...payload, model: probe.model }, true)
-    if (run !== currentRun) return
-    probe.result = result
-    probe.state = result.ok ? 'success' : 'failed'
-  } catch (err) {
-    if (run !== currentRun) return
-    probe.error = err
-    probe.state = 'failed'
-  }
-}
-
 async function handleStart() {
   const targets = props.account ? [props.account] : props.accounts.filter((acc) => selectedIds.value.includes(acc.id))
   const names = normalizeModels(models.value)
@@ -145,32 +99,8 @@ async function handleStart() {
     ElMessage.warning(targets.length === 0 ? t('modelTest.accountRequired') : t('modelTest.modelRequired'))
     return
   }
-  reset()
-  const run = currentRun
-  const payload: TestAccountPayload = { protocol: protocol.value, prompt: prompt.value.trim() || undefined }
-  probes.value = targets.flatMap((account) =>
-    names.map((model): Probe => ({ key: `${account.id}:${model}`, account, model, state: 'queued' }))
-  )
-  running.value = true
-  // Accounts run side by side, the models of one account one after another.
-  await runPool(targets, ACCOUNT_CONCURRENCY, async (account) => {
-    for (const probe of probes.value.filter((p) => p.account.id === account.id)) {
-      if (run !== currentRun) return
-      if (probe.state === 'queued') await runProbe(probe, payload, run)
-    }
-  })
-  if (run !== currentRun) return
-  running.value = false
-  stopping.value = false
-  emit('completed')
-}
-
-/** Skips what has not started; requests already on their way finish. */
-function handleStop() {
-  stopping.value = true
-  for (const probe of probes.value) {
-    if (probe.state === 'queued') probe.state = 'stopped'
-  }
+  const payload = { protocol: protocol.value, prompt: prompt.value.trim() || undefined }
+  await start(targets, names, ({ id }, model) => testAccount(id, { ...payload, model }, true))
 }
 </script>
 
@@ -270,7 +200,7 @@ function handleStop() {
           </template>
         </el-table-column>
         <el-table-column :label="t('modelTest.colStatusCode')" width="84">
-          <template #default="{ row }"><span class="cxh-mono">{{ statusCode(asProbe(row)) }}</span></template>
+          <template #default="{ row }"><span class="cxh-mono">{{ probeStatusCode(asProbe(row)) ?? '—' }}</span></template>
         </el-table-column>
         <el-table-column :label="t('modelTest.colLatency')" width="120">
           <template #default="{ row }">
@@ -282,7 +212,7 @@ function handleStop() {
           <template #default="{ row }">
             <div v-if="asProbe(row).state === 'success'" class="cxh-output">{{ asProbe(row).result?.output_text || t('modelTest.noText') }}</div>
             <div v-else-if="asProbe(row).state === 'failed'" class="cxh-output is-error">
-              <code v-if="errorCode(asProbe(row))" class="cxh-mono">[{{ errorCode(asProbe(row)) }}]</code>
+              <code v-if="probeErrorCode(asProbe(row))" class="cxh-mono">[{{ probeErrorCode(asProbe(row)) }}]</code>
               {{ errorText(asProbe(row)) }}
             </div>
             <span v-else class="cxh-muted-text">—</span>
@@ -293,7 +223,7 @@ function handleStop() {
 
     <template #footer>
       <el-button @click="emit('update:visible', false)">{{ t('common.close') }}</el-button>
-      <el-button v-if="running" type="danger" plain :disabled="stopping" data-testid="btn-stop-test" @click="handleStop">
+      <el-button v-if="running" type="danger" plain :disabled="stopping" data-testid="btn-stop-test" @click="stop">
         {{ stopping ? t('modelTest.stopping') : t('modelTest.stopBtn') }}
       </el-button>
       <el-button type="primary" :loading="running" data-testid="btn-start-test" @click="handleStart">{{ t('modelTest.startBtn') }}</el-button>
