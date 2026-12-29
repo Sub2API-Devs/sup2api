@@ -8,8 +8,14 @@ import (
 	"time"
 )
 
-// Provider is the minimum a platform implements to run as a Hub. Everything else is an optional capability
-// interface (capabilities.go), discovered by type assertion.
+// Provider names the platform-specific parts of a Hub. It is an optional domain contract, not a framework: nothing in
+// this module takes a Provider and turns it into a running service, and implementing it is not required.
+//
+// A Hub is composed explicitly in its own module, as next/hubs/codex is: its main and routes put together the
+// packages config, crypto, valkey, kvstore, store, authz, webui and httpapi. One that sends through a local CLI adds
+// clibin and bridge; one that speaks to its upstream in Go leaves both out. Provider, Exchange, TokenRefresher and the
+// capability interfaces (capabilities.go, found by type assertion) give the parts a common shape where that helps;
+// whoever uses one also writes the code that calls it and keeps its promises.
 type Provider interface {
 	Identity() HubIdentity
 	// Migrations holds the *.sql files of the Hub's schema, applied in filename order.

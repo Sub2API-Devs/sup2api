@@ -46,9 +46,10 @@ const (
 //	    websocket_disabled         another account, no penalty
 //	429 account_quota_exhausted    disabled until the quota resets (default 1 hour)
 //	429 model_quota_exhausted      the model alone is blocked in ModelGate
-//	429 otherwise                  cooldown (Retry-After, default 15 seconds)
-//	502 proxy_error                cooldown (default 60 seconds), not the account's failure
-//	5xx otherwise                  cooldown (Retry-After, default 10 seconds)
+//	429 otherwise                  cooldown (Retry-After, default 15 seconds, at most 1 hour)
+//	502 proxy_error                cooldown (Retry-After, default 60 seconds, at most
+//	                               10 minutes), not the account's failure
+//	5xx otherwise                  cooldown (Retry-After, default 10 seconds, at most 10 minutes)
 //
 // Everything but the first line is retried on another account. An error frame
 // inside a stream has no status; its code stands for one.
@@ -95,10 +96,13 @@ type failure struct {
 	err    StandardError
 	status int // the answer's, or for an error frame what its code stands for
 	now    time.Time
+	// partial: the body was cut short, err is what came before the cut.
+	partial bool
 }
 
 func newFailure(in *pluginv1.ClassifyErrorRequest, now time.Time) failure {
-	f := failure{in: in, err: ParseStandardError(in.GetBodyPrefix()), status: int(in.GetStatus()), now: now}
+	f := failure{in: in, status: int(in.GetStatus()), now: now}
+	f.err, f.partial = parseStandardError(in.GetBodyPrefix())
 	// A hub answers 409 when an account's authorization was rejected while
 	// another change of it was in flight.
 	if f.status == 0 || f.status == http.StatusConflict && f.err.Code == CodeUpstreamAuthRejected {
@@ -148,6 +152,16 @@ func (f *failure) retryAfter(def time.Duration) time.Time {
 	return f.now.Add(d)
 }
 
+// retryAfterCapped is retryAfter at most maxDur from now, for cooldowns that
+// are to stay short whatever a proxy on the way answers.
+func (f *failure) retryAfterCapped(def, maxDur time.Duration) time.Time {
+	until := f.retryAfter(def)
+	if limit := f.now.Add(maxDur); until.After(limit) {
+		return limit
+	}
+	return until
+}
+
 // detail is the reason shown on the account row: what happened, then the
 // hub's words.
 func (f *failure) detail(what string) string {
@@ -182,10 +196,10 @@ func (c *Classifier) response(f *failure, v verdict) *pluginv1.ClassifyErrorResp
 	if clientCodeRE.MatchString(f.err.Code) {
 		resp.ClientErrorCode = f.err.Code
 	}
-	if v.toClient && f.err == (StandardError{}) {
-		// Nothing was read from the body: without a type of ours the core
-		// returns it verbatim.
-		resp.ClientErrorType = ""
+	if v.toClient && (f.err == (StandardError{}) || f.partial && f.err.Message == "") {
+		// The message was not read from the body: without a type and a code
+		// of ours the core returns all of it verbatim.
+		resp.ClientErrorType, resp.ClientErrorCode = "", ""
 	}
 	if !v.cooldown.IsZero() {
 		resp.AccountEffect = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
@@ -238,10 +252,38 @@ func (c *Classifier) record(ctx context.Context, f *failure, v verdict) {
 			c.Issues.host.warn(ctx, "save the account issue", "account_id", id, "code", f.err.Code, "error", err.Error())
 		}
 	}
-	model := cmp.Or(f.err.Model, f.in.GetMeta().GetModel())
-	if !v.modelUntil.IsZero() && model != "" && c.ModelGate != nil {
-		c.ModelGate.RecordCooldown(ctx, id, model, v.modelUntil, message)
+	if !v.modelUntil.IsZero() && c.ModelGate != nil {
+		for _, model := range f.limitedModels() {
+			c.ModelGate.RecordCooldown(ctx, id, model, v.modelUntil, message)
+		}
 	}
+}
+
+// limitedModels are the names to block for a per-model limit. The core asks
+// CheckModelAvailability about the model the account maps the client's to, but
+// RequestMeta.Model is the client's. A hub echoes the mapped name; one that
+// names another model means that one as well.
+func (f *failure) limitedModels() []string {
+	named := strings.TrimSpace(f.err.Model)
+	requested := mapAccountModel(f.in.GetAccount(), f.in.GetMeta().GetModel())
+	if named == "" || named == requested {
+		// Not mapped once more: "b" of {"a": "b", "b": "c"} is not "c".
+		return []string{requested}
+	}
+	mapped := mapAccountModel(f.in.GetAccount(), named)
+	if mapped == named {
+		return []string{named}
+	}
+	return []string{mapped, named}
+}
+
+// mapAccountModel is the model the core sends upstream for model on acct.
+func mapAccountModel(acct *pluginv1.Account, model string) string {
+	model = strings.TrimSpace(model)
+	if to := strings.TrimSpace(acct.GetProperties().GetModelMapping()[model]); to != "" {
+		return to
+	}
+	return model
 }
 
 // sanitize keeps the hub out of what clients read, and its keys out of what

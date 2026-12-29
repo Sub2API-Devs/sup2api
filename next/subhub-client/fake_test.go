@@ -186,6 +186,7 @@ type fakeHost struct {
 	requests []*pluginv1.SendPluginRequestRequest
 	states   []*pluginv1.SetAccountAutomaticStateRequest
 	stateErr error
+	status   string // the accounts', after a state was set; "" is active
 	logs     strings.Builder
 }
 
@@ -225,7 +226,7 @@ func (c fakeClient) SendPluginRequest(_ context.Context, in *pluginv1.SendPlugin
 
 func (c fakeClient) SetAccountAutomaticState(_ context.Context, in *pluginv1.SetAccountAutomaticStateRequest, _ ...grpc.CallOption) (*pluginv1.SetAccountAutomaticStateResponse, error) {
 	c.h.states = append(c.h.states, in)
-	return &pluginv1.SetAccountAutomaticStateResponse{Changed: true, Status: "active"}, c.h.stateErr
+	return &pluginv1.SetAccountAutomaticStateResponse{Changed: true, Status: cmp.Or(c.h.status, "active")}, c.h.stateErr
 }
 
 // answer is a hub's answer with a JSON body.

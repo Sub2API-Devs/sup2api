@@ -107,10 +107,12 @@ func (id HubIdentity) HeaderRequestID() string { return id.Header("Request-Id") 
 // HeaderClientProtocol names the header carrying the protocol the downstream client spoke.
 func (id HubIdentity) HeaderClientProtocol() string { return id.Header("Client-Protocol") }
 
-// HeaderSessionFingerprint names the session fingerprint header deployed plugins send.
+// HeaderSessionFingerprint names the short form of the session fingerprint header. The Hub reads it first; the plugins
+// do not send it.
 func (id HubIdentity) HeaderSessionFingerprint() string { return id.Header("Session-FP") }
 
-// HeaderSessionFingerprintLong names the spelled-out alias of HeaderSessionFingerprint, read when the short one is absent.
+// HeaderSessionFingerprintLong names the session fingerprint header the plugins send (subhub-client), read when the
+// short one is absent or empty.
 func (id HubIdentity) HeaderSessionFingerprintLong() string { return id.Header("Session-Fingerprint") }
 
 // HeaderUpstreamModel names the header carrying the model sent upstream.

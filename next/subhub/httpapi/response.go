@@ -28,7 +28,7 @@ func WriteHubError(c *gin.Context, e *hubcore.HubError) {
 	if e.RetryAfterSec > 0 {
 		c.Header("Retry-After", strconv.Itoa(e.RetryAfterSec))
 	}
-	c.JSON(e.HTTPStatus, gin.H{"error": e})
+	c.Data(e.HTTPStatus, "application/json; charset=utf-8", e.Envelope())
 }
 
 // EnsureBilingual appends zhFallback to a message that carries no Chinese half of its own.

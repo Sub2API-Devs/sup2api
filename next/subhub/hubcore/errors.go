@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Standard error.code values. A caller decides what to do from the HTTP status, Retry-After and these codes alone;
@@ -54,10 +55,13 @@ type HubError struct {
 	AppealURL     string `json:"appeal_url,omitempty"` // where a ban can be appealed
 	Code          string `json:"code"`
 	Message       string `json:"message"`
-	Model         string `json:"model,omitempty"`      // the exhausted model of model_quota_exhausted
-	Param         string `json:"param,omitempty"`      // the offending parameter of invalid_request
-	Type          string `json:"type,omitempty"`       // empty for management API errors
-	VerifyURL     string `json:"verify_url,omitempty"` // where the account owner completes verification
+	// Model is the exhausted model of model_quota_exhausted: the value of the request's <Prefix>Upstream-Model
+	// header as it came (without one, the body's model), never the upstream's own name for it. The caller blocks
+	// the model under this name and would go on choosing the account under any other.
+	Model     string `json:"model,omitempty"`
+	Param     string `json:"param,omitempty"`      // the offending parameter of invalid_request
+	Type      string `json:"type,omitempty"`       // empty for management API errors
+	VerifyURL string `json:"verify_url,omitempty"` // where the account owner completes verification
 }
 
 // Error implements error.
@@ -68,10 +72,74 @@ func (e *HubError) Error() string {
 	return fmt.Sprintf("%d %s: %s", e.HTTPStatus, e.Code, e.Message)
 }
 
-// Envelope returns the {"error": {...}} JSON document of e.
+// A caller's core hands its plugin only the first envelopeLimit bytes of an error body, so a longer document would
+// lose the verdict. The fields together may still exceed it, most of all because JSON escapes some bytes as six.
+const (
+	envelopeLimit    = 4 << 10 // exclusive
+	maxMessageBytes  = 1024
+	maxURLBytes      = 2048
+	maxModelBytes    = 256
+	maxParamBytes    = 128
+	maxCodeTypeBytes = 64
+)
+
+// Envelope returns the {"error": {...}} JSON document of e, always shorter than 4096 bytes: a long message is cut,
+// a URL or model too long to be kept whole is left out.
 func (e *HubError) Envelope() []byte {
+	if e == nil {
+		return marshalEnvelope(nil)
+	}
+	b := *e
+	b.Message = clipUTF8(b.Message, maxMessageBytes)
+	b.VerifyURL, b.AppealURL = dropLong(b.VerifyURL, maxURLBytes), dropLong(b.AppealURL, maxURLBytes)
+	b.Model, b.Param = dropLong(b.Model, maxModelBytes), clipUTF8(b.Param, maxParamBytes)
+	b.Code, b.Type = clipUTF8(b.Code, maxCodeTypeBytes), clipUTF8(b.Type, maxCodeTypeBytes)
+	raw := marshalEnvelope(&b)
+	for _, shrink := range []func(){
+		func() { b.Message = clipUTF8(b.Message, maxMessageBytes/4) },
+		b.dropSecondaryURL,
+		func() { b.Message = clipUTF8(b.Message, maxMessageBytes/16) },
+		func() { b.VerifyURL, b.AppealURL = "", "" },
+	} {
+		if len(raw) < envelopeLimit {
+			break
+		}
+		shrink()
+		raw = marshalEnvelope(&b)
+	}
+	return raw
+}
+
+func marshalEnvelope(e *HubError) []byte {
 	raw, _ := json.Marshal(map[string]*HubError{"error": e})
 	return raw
+}
+
+// dropSecondaryURL keeps the URL the code is about.
+func (e *HubError) dropSecondaryURL() {
+	if e.Code == CodeAccountBanned && e.AppealURL != "" {
+		e.VerifyURL = ""
+	} else if e.VerifyURL != "" {
+		e.AppealURL = ""
+	}
+}
+
+func dropLong(s string, limit int) string {
+	if len(s) > limit {
+		return ""
+	}
+	return s
+}
+
+// clipUTF8 cuts s to at most limit bytes without splitting a character.
+func clipUTF8(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
 }
 
 // RetryAfterSeconds converts a wait to whole Retry-After seconds, rounding up; a past or zero wait gives 0.
@@ -112,6 +180,19 @@ func IsProxyHTML403(status int, contentType string, body []byte) bool {
 	isHTML := media == "text/html" || media == "application/xhtml+xml"
 	// Comments or an XML prolog may come before the document element.
 	return isHTML && bytes.HasPrefix(head, []byte("<")) && bytes.Contains(head, []byte("<html"))
+}
+
+// NewModelQuotaExhaustedError is the 429 for a quota used up for one model while the account's others go on.
+// upstreamModel is what HubError.Model asks for; retryAfterSec <= 0 leaves Retry-After out.
+func NewModelQuotaExhaustedError(upstreamModel, message string, retryAfterSec int) *HubError {
+	return &HubError{
+		HTTPStatus:    http.StatusTooManyRequests,
+		RetryAfterSec: max(retryAfterSec, 0),
+		Message:       message,
+		Type:          TypeRateLimit,
+		Code:          CodeModelQuotaExhausted,
+		Model:         strings.TrimSpace(upstreamModel),
+	}
 }
 
 // NewProxyHTML403Error is the corrected answer for IsProxyHTML403: 502 proxy_error. An empty message uses the

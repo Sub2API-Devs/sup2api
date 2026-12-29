@@ -9690,7 +9690,7 @@ sub2api-plugin released-check --plugins <插件目录的上级> --index <index.j
 - `build` 的 `--platforms` 默认只编本机平台，CI 与脚本显式传入；`sub2api-plugin platforms` 每行输出一个商店平台（`linux/amd64`、`linux/arm64`），`build-demo.sh` 与 `deploy/ci/check.sh` 用它取默认的两个平台。
 - 发布：`.github/plugin-release/package-plugin.sh <tag> <outdir> <os/arch>...`（`SHARED_ONLY=1` 只出共享 tar，`SHARED_TAR=<tar>` 用它合包），`plugin-release.yml` 先由一个 job 构建共享 tar，再在 `ubuntu-latest`、`ubuntu-24.04-arm` 上原生编译各平台并合包，`compare` 通过后建 Release，附件是各平台包加 `-shared.tar`（工作流改动以补丁交付，见讨论串 #11）。已发布的 Release 只能追加新平台的附件（`gh release upload` 不带 `--clobber`），共享内容取自它的 `-shared.tar`，然后用 `registry add-artifact` 登记；没有 `-shared.tar` 的 Release（以前发布的）不能追加。
 
-**源码摘要**。`pack`（以及 `dev` 打的包）在包里写 `source.json`：`{"digest":"sha256:<hex>"}`，是 `--dir` 插件目录的源码摘要（`pluginDigest`，不含 overlay；算法沿用原 `TestReleasedPluginsBumped`：`manifest.json`、`pack` 复制的目录、`ui/` 与全部 Go 文件，去掉测试、文档、锁文件、`go.mod`/`go.sum` 与 `testdata`、`node_modules`、`dist`、`runtimes` 等目录，以及自带 `go.mod` 的独立子模块（被插件 `go.mod` 用本地 `replace` 引用、会编进插件的子模块仍计入，如 modelcheck 的 `third_party/lmfpd`），按路径、长度、内容求 SHA-256）。编进插件的目录外源码也计入：插件 `go.mod` 用本地 `replace` 引用的模块及它们再引用的模块（如 `next/subhub-client`，按同样的规则取文件，名字前加 `_replace/<模块>/`），以及 `ui/` 引用的 `next/subhub/plugin-ui`（前缀 `_shared_ui/subhub/plugin-ui/`，测试不算）。`next/sdk` 与 `next/runtime-contract` 是和宿主的契约，不计入。所以改了共用模块，引用它的插件都要升版本，否则 `released-check` 失败。核心不读它，签名覆盖它（与包里其他文件一样）。index.json v2 的版本带可选的 `source_digest`（缺省省略），核心忽略。
+**源码摘要**。`pack`（以及 `dev` 打的包）在包里写 `source.json`：`{"digest":"sha256:<hex>"}`，是 `--dir` 插件目录的源码摘要（`pluginDigest`，不含 overlay；算法沿用原 `TestReleasedPluginsBumped`：`manifest.json`、`pack` 复制的目录、`ui/` 与全部 Go 文件，去掉测试、文档、锁文件、`go.mod`/`go.sum` 与 `testdata`、`node_modules`、`dist`、`runtimes` 等目录，以及自带 `go.mod` 的独立子模块（被插件 `go.mod` 用本地 `replace` 引用、会编进插件的子模块仍计入，如 modelcheck 的 `third_party/lmfpd`），按路径、长度、内容求 SHA-256）。编进插件的目录外源码也计入：插件 `go.mod` 用本地 `replace` 引用的模块及它们再引用的模块（如 `next/subhub-client`，名字前加 `_replace/<模块>/`；除测试、文档、`go.mod`/`go.sum`、锁文件和隐藏文件外，全部普通文件都计入，因为 Go 代码可能 `//go:embed` 任何文件），以及 `ui/` 引用的 `next/subhub/plugin-ui`（前缀 `_shared_ui/subhub/plugin-ui/`，测试不算）。这两类共用源码里有符号链接时直接报错（`node_modules` 等不计入的目录除外）。`next/sdk` 与 `next/runtime-contract` 是和宿主的契约，不计入。所以改了共用模块，引用它的插件都要升版本，否则 `released-check` 失败。核心不读它，签名覆盖它（与包里其他文件一样）。index.json v2 的版本带可选的 `source_digest`（缺省省略），核心忽略。
 
 测试：`tools/sub2api-plugin/registry_test.go`、`registry_check_test.go`、`registry_rules_test.go`、`registry_layout_test.go`、`released_test.go`、`platform_test.go`（按平台打包、`--shared` 与 `compare`、`artifacts`、追加平台、缺 helper 与多平台附件被拒）（假 GitHub 与索引用 httptest，不访问网络）。
 
@@ -12056,7 +12056,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 | 模块 | 内容 | 依赖限制 |
 |---|---|---|
-| `next/subhub` | Hub 服务端底座：`hubcore`（身份、标准错误、`Provider` 接口、令牌续期协调）、`config`、`crypto`、`store`、`valkey`、`kvstore`、`authz`、`httpapi`、`bridge`、`clibin`、`webui` | 包之间的依赖按 `architecture_guard_test.go` 的分层表；对外联网只经 `bridge`（`architecture_egress_test.go`）；不出现任何平台的名字 |
+| `next/subhub` | Hub 服务端底座：`hubcore`（身份、标准错误、可选的 `Provider` 契约、令牌续期协调）、`config`、`crypto`、`store`、`valkey`、`kvstore`、`authz`、`httpapi`、`bridge`、`clibin`、`webui` | 包之间的依赖按 `architecture_guard_test.go` 的分层表；对外联网只经 `bridge`（`architecture_egress_test.go`）；不出现任何平台的名字 |
 | `next/subhub/rust-bridge` | `subhub-bridge-core`：`sub2api-codex-cli` 与 `sub2api-grok-cli` 共用的本地 IPC 服务端（参数、令牌、就绪行、监听、信封、退出） | 不得加入 TLS 或 HTTP 客户端依赖：Cargo 会合并 feature，可能改变上游指纹 |
 | `next/subhub/web-kit` | `@subhub/web-kit`：Hub 管理台的框架、登录页、密钥页、双语与主题 | 按源码经 Vite 别名引用，不发布；已部署管理台的浏览器存储键不能改 |
 | `next/subhub-client` | 薄插件的 Hub 客户端：连接、绑定、事件同步、授权会话、签名、错误裁决、`ModelGate`、`AccountIssueStore` | 只依赖标准库与 `next/sdk` |
@@ -12084,7 +12084,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 {"error": {"code": "account_banned", "type": "account_error", "message": "...", "model": "...", "verify_url": "https://...", "appeal_url": "https://..."}}
 ```
 
-`code`、`message` 必有；`type` 在数据面必有；`model` 只在单模型额度用尽时给出；`verify_url`、`appeal_url` 是验证和申诉页面；参数错误可带 `param`。`hubcore.HubError` 生成它，`subhubclient.Classifier` 按下表裁决：
+`code`、`message` 必有；`type` 在数据面必有；`model` 只在单模型额度用尽时给出，写法见下文“单模型额度用尽”；`verify_url`、`appeal_url` 是验证和申诉页面；参数错误可带 `param`。`hubcore.HubError` 生成它，`subhubclient.Classifier` 按下表裁决：
 
 | 状态与 `error.code` | 对账号的影响 | 请求 |
 |---|---|---|
@@ -12099,31 +12099,40 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 | 426，或 `local_capacity`、`local_ws_capacity`、`websocket_disabled` | 无 | 换号 |
 | 429 `account_quota_exhausted` | 禁用到额度重置，没给时间按 1 小时 | 换号 |
 | 429 `model_quota_exhausted` | 只停用该模型，没给时间按 5 分钟 | 换号 |
-| 429 其他 | 冷却到 `Retry-After`，默认 15 秒 | 换号 |
-| 502 `proxy_error` | 冷却到 `Retry-After`，默认 60 秒，不计为账号失败 | 换号 |
-| 其他 5xx、连不上 Hub | 冷却到 `Retry-After`，默认 10 秒；连不上 Hub 不计为账号失败 | 换号 |
+| 429 其他 | 冷却到 `Retry-After`，默认 15 秒，最长 1 小时 | 换号 |
+| 502 `proxy_error` | 冷却到 `Retry-After`，默认 60 秒，最长 10 分钟，不计为账号失败 | 换号 |
+| 其他 5xx、连不上 Hub | 冷却到 `Retry-After`，默认 10 秒，最长 10 分钟；连不上 Hub 不计为账号失败 | 换号 |
 
-- 恢复时间先看 `Retry-After`（秒数或 HTTP 日期），没有时看错误体的 `resets_at`、`resets_in_seconds`，最长 365 天。禁用都带解除时间，因为核心只接受 366 天内有解除时间的自动禁用。
+- 恢复时间先看 `Retry-After`（秒数或 HTTP 日期），没有时看错误体的 `resets_at`、`resets_in_seconds`，最长 365 天；表里写了“最长”的短冷却按表封顶，代理或上游的异常 `Retry-After` 不会让健康账号长期停用。禁用都带解除时间，因为核心只接受 366 天内有解除时间的自动禁用。
 - 流内错误帧没有状态码，按 `code` 对应的状态处理。
+- **错误体小于 4096 字节**：核心只把错误体的前 4 KiB（`core.ClassifyPrefixBytes`）交给插件。`HubError.Envelope` 保证不超过：`message` 截到 1024 字节，超过 2048 字节的链接不写；转义后仍超长时继续截短 `message`，再去掉与 `code` 无关的链接，最后去掉链接。`httpapi.WriteHubError` 用它写响应，自己拼错误体的 Hub 也要用它。插件遇到被截断的 JSON 时，读取截断之前已完整出现的字段；请求本身的错误（400 等）若 `message` 被截断，仍原样返回完整的错误体。
 - 返回客户端的消息去掉 Hub 的名称和密钥，管理员看到的原因去掉密钥。
 - `CustomClassifier` 让平台先处理自己的错误。`codex` 用它处理 OpenAI 的原生错误，以及唯一的例外：`codex-hub` 自动重置期间的 `X-Codex-Hub-Rate-Limit-Shield`（§177.3 的既有行为）。新的 Hub 不得增加这类响应头。
+
+**单模型额度用尽**（429 `model_quota_exhausted`）：
+
+- `error.model` 必须原样写请求头 `<前缀>Upstream-Model` 的值，没有这个头时写请求体的 `model`。不得写上游内部的模型名：核心按账号映射后的模型名查询 `CheckModelAvailability`，换了名字就查不到冷却，每个请求都会先撞一次 429。用 `hubcore.NewModelQuotaExhaustedError` 生成。
+- 插件把冷却记在账号 `model_mapping` 映射后的模型名上（与核心 `AccountRef.MapModel` 一致，映射表来自 `Account.properties.model_mapping`）。Hub 没写 `error.model` 时用客户端模型映射；写的正是映射后的名字时直接用，不再映射一次；写的是其他名字时，这个名字和它映射后的名字都记。
+- 核心在参数覆盖（`param_override`）之前查询，只看 `model_mapping`。需要改写模型又要按模型预检额度时，用账号的 `model_mapping`，不要用 `param_override` 改 `model`。
 
 **代理的 HTML 403**：上游 API 用 JSON 回答，403 的内容是 HTML 页面时，它来自代理或边缘网关，不是对账号的结论。Hub 用 `hubcore.IsProxyHTML403` 识别（只看 403，按正文开头判断，不只看 `Content-Type`），改报 `502` `proxy_error`，丢弃原页面与响应头，不改账号状态。模型测试接口仍返回 HTTP 200，把 `502` 与 `proxy_error` 写在结果里。JSON 的 403 不变。
 
 ### 179.4 按模型冷却与账号待处理事项
 
 - **`ModelGate`** 按 `(账号 ID, 模型)` 停用单个模型，账号的其他模型照常调度。记录放在进程内存和 `Host.KV`（命名空间 `model_cooldown`，键 `<账号 ID>/<模型>`，TTL 到冷却结束）：本进程立即生效，其他节点最多晚 2 秒。插件的 `CheckModelAvailability` 用 `EvaluateCandidates` 批量回答，读 KV 最多等 300 毫秒；读不到按可用处理，从不访问 Hub。
-- **`AccountIssueStore`** 保存需要账号所有者处理的封禁与验证（`Host.KV` 命名空间 `account_issue`：`code`、`message`、`verify_url`、`appeal_url`、`detected_at_unix`）。只保存 http(s) 链接，界面的 `safeIssueUrl` 只打开不带账号信息的 https 链接。`ClearIssueAndRestore` 按禁用原因的前缀解除自动禁用，成功后删除记录；恢复失败时保留记录，可以重试。
+- **`AccountIssueStore`** 保存需要账号所有者处理的封禁与验证（`Host.KV` 命名空间 `account_issue`：`code`、`message`、`verify_url`、`appeal_url`、`detected_at_unix`）。只保存 http(s) 链接，界面的 `safeIssueUrl` 只打开不带账号信息的 https 链接。记录会过期：封禁 365 天，其余 30 天，与对应的禁用时长相同。`ClearIssueAndRestore` 按禁用原因的前缀解除自动禁用，核心返回账号状态为 `active` 时才删除记录；调用失败，或账号仍因其他原因自动禁用、被管理员禁用时保留记录，可以重试。
 - 账号换了凭证或被删除时，插件清掉它的模型冷却和待处理事项。
 
 ### 179.5 新增一个 Hub
 
-1. 建 `next/hubs/<平台>`：定义 `HubIdentity`（不填 `GatewaySigV1Tag`），实现 `hubcore.Provider` 和需要的可选能力接口，写迁移、`Dockerfile` 和 `web/`。
+1. 建 `next/hubs/<平台>`：定义 `HubIdentity`（不填 `GatewaySigV1Tag`），写迁移、`Dockerfile` 和 `web/`。Hub 自己显式组合底座的包，参照 `next/hubs/codex`：`config`、`crypto`、`valkey`、`kvstore`、`store`、`authz`、`webui`、`httpapi`；经本地 CLI 出站的再加 `clibin` 与 `bridge`，用 Go 直接出站的（如 `antigravity-hub`）不引用这两个包。
+   - `hubcore.Provider`、`Exchange`、`TokenRefresher` 和各能力接口是可选的领域契约，用来统一各部分的写法。底座没有接收 `Provider` 就能跑起来的框架，不实现也可以；用了哪个接口，调用它、兑现它注释里的保证的代码由 Hub 自己写。
 2. 薄插件用 `subhubclient.Identity` 填同样的名称，用 `Classifier`、`Syncer` 等组装。
 3. 把模块加进 `next/go.work`，按 §2 整理依赖。CI 自动检查 `next/hubs/*` 的 Go 模块和 `web/`。
 
 ### 179.6 测试
 
 - `next/subhub`、`next/subhub-client` 的单元与数据库测试；`next/hubs/codex` 的兼容黄金测试。
+- 核心 `internal/app` 的 `TestCodexSubHubModelQuotaFollowsModelMapping`：核心加编译出的薄插件，账号带 `model_mapping` 时单模型冷却只跳过该模型。
 - 核心 `internal/app` 的 `TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E`：两个核心节点加从 `next/hubs/codex` 编译的真实进程。
 - CI：`next-check-hubs.sh` 在工作区模式和 `GOWORK=off` 下检查每个 Hub，`internal/store`、`internal/httpapi` 与 `next/subhub/store` 的数据库测试不允许 SKIP。

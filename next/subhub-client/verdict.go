@@ -27,6 +27,11 @@ const (
 	rateLimitCooldown   = 15 * time.Second
 	proxyCooldown       = time.Minute
 	serverCooldown      = 10 * time.Second
+	// A Retry-After beyond these comes from a broken proxy or upstream: it
+	// must not keep a healthy account out for days.
+	maxRateLimitCooldown = time.Hour
+	maxProxyCooldown     = 10 * time.Minute
+	maxServerCooldown    = 10 * time.Minute
 	// maxFallbackCooldown bounds the cooldown that stands in for a timed
 	// disable.
 	maxFallbackCooldown = 7 * 24 * time.Hour
@@ -150,15 +155,15 @@ func limitVerdict(f *failure) verdict {
 		return verdict{reason: "model quota exhausted on this account / 账号的该模型额度已用尽",
 			local: true, modelUntil: f.retryAfter(modelQuotaDefault)}
 	}
-	return verdict{reason: "upstream rate limit / 上游限流", cooldown: f.retryAfter(rateLimitCooldown)}
+	return verdict{reason: "upstream rate limit / 上游限流", cooldown: f.retryAfterCapped(rateLimitCooldown, maxRateLimitCooldown)}
 }
 
 func serverVerdict(f *failure) verdict {
-	v := verdict{reason: "upstream unavailable / 上游暂时不可用", cooldown: f.retryAfter(serverCooldown)}
+	v := verdict{reason: "upstream unavailable / 上游暂时不可用", cooldown: f.retryAfterCapped(serverCooldown, maxServerCooldown)}
 	switch f.err.Code {
 	case CodeProxyError:
 		v.reason, v.local = "account proxy failed / 账号代理故障", true
-		v.cooldown = f.retryAfter(proxyCooldown)
+		v.cooldown = f.retryAfterCapped(proxyCooldown, maxProxyCooldown)
 	case CodeLocalBridgeUnavailable, CodeUpstreamRefreshTransient:
 		v.local, v.clientMessage = true, serviceUnavailableMessage
 	}

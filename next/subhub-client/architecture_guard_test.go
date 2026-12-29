@@ -29,7 +29,7 @@ var (
 		"google.golang.org/protobuf/",
 	}
 	guardForbiddenImports = map[string]bool{"os/exec": true, "crypto/tls": true}
-	guardPlatformWords    = regexp.MustCompile(`(?i)codex|cxh_|gpt_accounts|chatgpt`)
+	guardPlatformWords    = regexp.MustCompile(`(?i)codex|cxh_|gpt_accounts|chatgpt|openai|grok|gemini|antigravity`)
 	guardVerdictHeader    = regexp.MustCompile(`(?i)^x-.*verdict`)
 )
 
@@ -68,6 +68,10 @@ func TestArchitectureGuardFindsProblems(t *testing.T) {
 		"pgx":           `import _ "github.com/jackc/pgx/v5"`,
 		"casbin":        `import _ "github.com/casbin/casbin/v2"`,
 		"platform":      `const a = "codex"`,
+		"openai":        `const a = "OpenAI"`,
+		"grok":          `const a = "Grok"`,
+		"gemini":        `const a = "gemini"`,
+		"antigravity":   `// Antigravity`,
 		"key prefix":    `const a = "cxh_ak_"`,
 		"header prefix": `const a = "X-Codex-Hub-"`,
 		"verdict":       `const a = "X-SubHub-Verdict"`,

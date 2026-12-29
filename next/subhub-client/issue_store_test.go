@@ -3,6 +3,7 @@ package subhubclient
 import (
 	"errors"
 	"testing"
+	"time"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
@@ -17,6 +18,11 @@ func TestAccountIssueStore(t *testing.T) {
 	for id, issue := range map[int64]AccountIssue{1: ban, 2: unsafe} {
 		if err := s.SaveIssue(t.Context(), id, issue); err != nil {
 			t.Fatal(err)
+		}
+		// The record ends with the disable it explains.
+		want := map[string]time.Duration{CodeAccountBanned: 365 * day, CodeVerificationRequired: 30 * day}[issue.Code]
+		if got := h.kv.ttls[KVAccountIssueNamespace+"\x00"+accountKVKey(id)]; got != want {
+			t.Errorf("%s is kept %v, want %v", issue.Code, got, want)
 		}
 	}
 	if s.SaveIssue(t.Context(), 0, ban) == nil || s.SaveIssue(t.Context(), 1, AccountIssue{}) == nil {
@@ -34,6 +40,17 @@ func TestAccountIssueStore(t *testing.T) {
 		t.Errorf("%d reads, want one batch", n)
 	}
 
+	// Disabled for another reason, or by an administrator: nothing is over yet.
+	for _, h.status = range []string{"auto_disabled", "disabled"} {
+		resp, err := s.ClearIssueAndRestore(t.Context(), 2, ReasonVerificationRequired)
+		if err != nil || resp.GetStatus() != h.status {
+			t.Fatalf("ClearIssueAndRestore = %v, %v", resp, err)
+		}
+		if _, found, err := NewAccountIssueStore(h.fn(), "").GetIssue(t.Context(), 2); !found || err != nil {
+			t.Errorf("%s: the issue is gone (%v)", h.status, err)
+		}
+	}
+	h.status, h.states = "", nil
 	resp, err := s.ClearIssueAndRestore(t.Context(), 2, ReasonVerificationRequired)
 	if err != nil || resp.GetStatus() != "active" || len(h.states) != 1 {
 		t.Fatalf("ClearIssueAndRestore = %v, %v", resp, err)

@@ -77,6 +77,13 @@ func TestPluginDigestHashesSharedModule(t *testing.T) {
 		{"subhub-client/client.go", true},
 		{"subhub-client/internal/new.go", true},
 		{"subhub-client/ui/a.ts", true},
+		{"subhub-client/defaults.json", true},
+		{"subhub-client/internal/schema.sql", true},
+		{"subhub-client/internal/words.txt", true},
+		{"subhub-client/.hidden.json", false},
+		{"subhub-client/ui/package-lock.json", false},
+		{"subhub-client/ui/pnpm-lock.yaml", false},
+		{"subhub-client/testdata/a.json", false},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			f := newSharedFixture(t)
@@ -84,6 +91,41 @@ func TestPluginDigestHashesSharedModule(t *testing.T) {
 			f.write(tc.file, "package edited\n")
 			if got := f.digest(); (got != before) != tc.changes {
 				t.Fatalf("changed = %v, want %v", got != before, tc.changes)
+			}
+		})
+	}
+}
+
+// A build follows links the digest would not.
+func TestPluginDigestRefusesSharedSymlinks(t *testing.T) {
+	for link, refused := range map[string]bool{
+		"subhub-client/linked.go":            true,
+		"subhub-client/internal":             true,
+		"subhub-client/linked.json":          true,
+		"subhub/plugin-ui/src/linked.ts":     true,
+		"subhub-client/node_modules":         false,
+		"subhub/plugin-ui/node_modules":      false,
+		"plugins/demo/internal/linked.go":    false,
+		"subhub-client/testdata/linked.json": false,
+	} {
+		t.Run(link, func(t *testing.T) {
+			f := newSharedUIFixture(t)
+			f.write(demoUIFile, demoUIImport)
+			f.write("elsewhere/a.go", "package a\n")
+			before := f.digest()
+			at := filepath.Join(f.root, filepath.FromSlash(link))
+			if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(f.root, "elsewhere", "a.go"), at); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			got, err := pluginDigest(filepath.Join(f.root, "plugins", "demo"))
+			if refused != (err != nil) || err != nil && !strings.Contains(err.Error(), "symbolic link") {
+				t.Fatalf("err = %v, want refused = %v", err, refused)
+			}
+			if !refused && got != before {
+				t.Fatalf("a link that does not count changed the digest")
 			}
 		})
 	}
