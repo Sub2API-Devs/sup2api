@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
@@ -107,42 +106,6 @@ func (s *Service) supplementIssuesFromSummaries(
 			out[accountKey(id)] = iss
 		}
 	}
-}
-
-func issueFromRemoteSummary(sum AccountSummary, nowUnix int64) (subhubclient.AccountIssue, bool) {
-	verifyURL := cleanIssueURL(sum.VerifyURL)
-	appealURL := cleanIssueURL(sum.AppealURL)
-	st := strings.ToLower(strings.TrimSpace(sum.RemoteStatus))
-	switch {
-	case appealURL != "" || st == "banned" || st == subhubclient.CodeAccountBanned || strings.TrimSpace(sum.BanCode) != "":
-		msg := cmp.Or(strings.TrimSpace(sum.StatusReason), strings.TrimSpace(sum.BanCode))
-		return subhubclient.AccountIssue{
-			Code:           subhubclient.CodeAccountBanned,
-			Message:        msg,
-			VerifyURL:      verifyURL,
-			AppealURL:      appealURL,
-			DetectedAtUnix: cmp.Or(sum.UpdatedAt, nowUnix),
-		}, true
-	case verifyURL != "" || st == subhubclient.CodeVerificationRequired:
-		return subhubclient.AccountIssue{
-			Code:           subhubclient.CodeVerificationRequired,
-			Message:        strings.TrimSpace(sum.StatusReason),
-			VerifyURL:      verifyURL,
-			AppealURL:      appealURL,
-			DetectedAtUnix: cmp.Or(sum.UpdatedAt, nowUnix),
-		}, true
-	default:
-		return subhubclient.AccountIssue{}, false
-	}
-}
-
-func cleanIssueURL(raw string) string {
-	s := strings.TrimSpace(raw)
-	u, err := url.Parse(s)
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return ""
-	}
-	return s
 }
 
 // HandleIssueProbe serves POST /issue/probe: runs a live model probe via
@@ -262,6 +225,9 @@ func (s *Service) handleProbeSuccess(
 	})
 }
 
+// clearAutoDisableOnProbe lifts a verification or ban disable, whichever the
+// account has. The probe skips the hub's quota gate, so it says nothing about a
+// used-up quota, and other reasons are not its business either.
 func (s *Service) clearAutoDisableOnProbe(
 	ctx context.Context,
 	accountID int64,
@@ -271,8 +237,8 @@ func (s *Service) clearAutoDisableOnProbe(
 	if err != nil || strings.TrimSpace(resp.GetStatus()) != "auto_disabled" {
 		return resp, err
 	}
-	for _, candidate := range pluginAutoDisablePrefixes {
-		if candidate == "" || candidate == primaryPrefix {
+	for _, candidate := range issueReasons {
+		if candidate == primaryPrefix {
 			continue
 		}
 		resp, err = s.issues.ClearIssueAndRestore(ctx, accountID, candidate)

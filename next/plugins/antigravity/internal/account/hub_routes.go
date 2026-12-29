@@ -132,13 +132,15 @@ func (s *Service) HandleGetHubSettings(ctx context.Context, req *pluginv1.HTTPRe
 	}), nil
 }
 
-// HandlePutHubSettings validates and writes global settings to PUT <hub>/api/v1/settings.
+// HandlePutHubSettings validates the submitted settings and passes just those
+// on to PUT <hub>/api/v1/settings, which merges them: a field left out keeps the
+// value it has on the hub.
 func (s *Service) HandlePutHubSettings(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	hubBase, hubKey, bad := s.requireAdminCallerAndHub(req)
 	if bad != nil {
 		return bad, nil
 	}
-	validated, err := hubcfg.ParseAndValidateRemoteSettings(req.GetBody())
+	patch, err := hubcfg.ParseRemoteSettingsPatch(req.GetBody())
 	if err != nil {
 		if fe, okFE := pluginsdk.AsFieldErrors(err); okFE {
 			return pluginsdk.FieldErrorResponse("invalid request / 请求参数不正确", fe), nil
@@ -147,15 +149,15 @@ func (s *Service) HandlePutHubSettings(ctx context.Context, req *pluginv1.HTTPRe
 	}
 	pctx, cancel := context.WithTimeout(ctx, remoteSettingsCallTimeout)
 	defer cancel()
-	r, pErr := s.fetchHubJSON(pctx, http.MethodPut, hubBase+subhubclient.HubSettingsPath, hubKey, validated)
+	r, pErr := s.fetchHubJSON(pctx, http.MethodPut, hubBase+subhubclient.HubSettingsPath, hubKey, patch)
 	if failResp := hubFailure(r, pErr, hubKey); failResp != nil {
 		return failResp, nil
 	}
-	eff := validated
-	if data := hubData(r.GetBody()); hubcfg.HasHubSettingsFields(data) {
-		eff = hubcfg.ParseRemoteSettingsFromHubData(data)
+	data := hubData(r.GetBody())
+	if !hubcfg.HasHubSettingsFields(data) {
+		return upstreamError("upstream_error", "the answer has no Antigravity Hub settings; check the service URL / 响应中没有 Antigravity Hub 的设置，请检查服务地址"), nil
 	}
-	cp := hubcfg.CloneRemoteSettings(eff)
+	cp := hubcfg.CloneRemoteSettings(hubcfg.ParseRemoteSettingsFromHubData(data))
 	s.remote.Store(cp)
 	return pluginsdk.DataResponse(HubSettingsRouteResponse{
 		Configured: true,

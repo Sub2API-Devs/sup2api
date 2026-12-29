@@ -86,7 +86,9 @@ func (s *Service) HandleTokenImport(ctx context.Context, req *pluginv1.HTTPReque
 	return pluginsdk.DataResponse(resp), nil
 }
 
-// HandleKeyVerify verifies an existing agh_ak_... account key via subhubclient.VerifyAccountSelf.
+// HandleKeyVerify verifies an existing agh_ak_... account key via
+// subhubclient.VerifyAccountSelf. It only reads: nothing is stored for
+// account_id until the account itself is saved.
 func (s *Service) HandleKeyVerify(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	if req.GetCaller().GetUserId() <= 0 {
 		return pluginsdk.Unauthenticated(), nil
@@ -121,7 +123,6 @@ func (s *Service) HandleKeyVerify(ctx context.Context, req *pluginv1.HTTPRequest
 	view := parseRemoteAccountView(gjson.ParseBytes(self.Data), self.RemoteAccountID)
 	view.Email = cmp.Or(view.Email, self.Email)
 	creds := credentialsFromRemoteView(view, key)
-	s.recordVerifiedAccountSideEffects(ctx, in.AccountID, key, view)
 	return pluginsdk.DataResponse(AuthCredentialsResponse{Credentials: creds, Account: &view}), nil
 }
 
@@ -164,22 +165,8 @@ func (s *Service) finalizeAuthAccountPayload(
 	}
 	view := parseRemoteAccountView(accObj, 0)
 	creds := credentialsFromRemoteView(view, key)
-	s.recordVerifiedAccountSideEffects(ctx, localAccountID, key, view)
+	s.refreshReauthorizedAccount(ctx, localAccountID, key, view)
 	return AuthCredentialsResponse{Credentials: creds, Account: &view}, nil
-}
-
-func (s *Service) recordVerifiedAccountSideEffects(ctx context.Context, localID int64, key string, view RemoteAccountView) {
-	if localID <= 0 {
-		return
-	}
-	s.StoreHubBinding(ctx, localID, view.RemoteAccountID, key)
-	sum := summaryFromRemoteView(view, s.now().Unix())
-	if sum.known() {
-		s.StoreSummary(ctx, localID, sum)
-	}
-	if iss, ok := issueFromRemoteSummary(sum, s.now().Unix()); ok {
-		_ = s.issues.SaveIssue(ctx, localID, iss)
-	}
 }
 
 func (s *Service) postHubAuthWithReauthFallback(
