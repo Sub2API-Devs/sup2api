@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::io::Write;
-use std::net::{IpAddr, SocketAddr};
+use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -10,16 +10,17 @@ use http::{header, HeaderMap, HeaderName, HeaderValue, Method};
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
+use subhub_net_policy::{
+    check_lookup_host, check_resolved_addrs, clean_host, extract_private_proxy_domain_host,
+    is_redirect_target_allowed, validate_url_policy, MAX_REDIRECTS,
+};
 use tokio::net::lookup_host;
 use url::Url;
 
 use crate::account_scope::resolve_account_scope;
 use crate::header_order::finalize_outbound_headers;
 use crate::session_pool::{SessionPool, SessionPoolConfig};
-use crate::tls::{
-    cached_extra_ca, ensure_rustls_crypto_provider, is_blocked_hostname, is_forbidden_ip,
-    validate_url_policy,
-};
+use crate::tls::{cached_extra_ca, ensure_rustls_crypto_provider};
 
 const MAX_POOLED_CLIENTS: usize = 512;
 const ZSTD_MIN_BYTES: usize = 64 * 1024;
@@ -135,114 +136,61 @@ struct GuardedDnsResolver {
     allowed_private_proxy_host: Option<String>,
 }
 
-fn extract_private_proxy_domain_host(
-    proxy_url: Option<&str>,
-    allow_private_proxy: bool,
-) -> Option<String> {
-    if !allow_private_proxy {
-        return None;
+async fn resolve_guarded(host: &str, allow_private: bool) -> io::Result<Vec<SocketAddr>> {
+    if let Some(ip) = check_lookup_host(host, allow_private)? {
+        return Ok(vec![SocketAddr::new(ip, 0)]);
     }
-    let parsed = Url::parse(proxy_url?).ok()?;
-    let host = parsed
-        .host_str()?
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.');
-    if host.is_empty() || host.parse::<IpAddr>().is_ok() {
-        return None;
-    }
-    Some(host.to_ascii_lowercase())
+    let addrs: Vec<_> = lookup_host((host, 0)).await?.collect();
+    check_resolved_addrs(host, &addrs, allow_private)?;
+    Ok(addrs)
 }
 
 impl Resolve for GuardedDnsResolver {
     fn resolve(&self, name: Name) -> Resolving {
-        let host = name
-            .as_str()
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .trim_end_matches('.')
-            .to_string();
-        let host_lower = host.to_ascii_lowercase();
+        let host = clean_host(name.as_str()).to_string();
         let allow_private = self.allow_private_upstream
-            || self.allowed_private_proxy_host.as_deref() == Some(host_lower.as_str());
+            || self
+                .allowed_private_proxy_host
+                .as_deref()
+                .is_some_and(|proxy| host.eq_ignore_ascii_case(proxy));
         Box::pin(async move {
-            if let Ok(ip) = host.parse::<IpAddr>() {
-                if is_forbidden_ip(ip, allow_private) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "private or non-public upstream address is not allowed",
-                    ))
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-                let iter: Addrs = Box::new(std::iter::once(SocketAddr::new(ip, 0)));
-                return Ok(iter);
-            }
-            if !allow_private && is_blocked_hostname(&host_lower) {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "private or non-public upstream address is not allowed",
-                ))
-                    as Box<dyn std::error::Error + Send + Sync>);
-            }
-            let addrs: Vec<_> = lookup_host((host.as_str(), 0)).await?.collect();
-            if addrs.is_empty() {
-                return Err(Box::new(std::io::Error::other(format!(
-                    "resolve {host}: no addresses"
-                ))));
-            }
-            if addrs
-                .iter()
-                .any(|sa| is_forbidden_ip(sa.ip(), allow_private))
-            {
-                return Err(Box::new(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "private or non-public upstream address is not allowed",
-                )));
-            }
-            let iter: Addrs = Box::new(addrs.into_iter());
-            Ok(iter)
+            let addrs = resolve_guarded(&host, allow_private).await?;
+            Ok(Box::new(addrs.into_iter()) as Addrs)
         })
     }
 }
 
-fn build_redirect_policy(follow_redirects: bool, allow_private: bool) -> Policy {
+fn build_redirect_policy(
+    follow_redirects: bool,
+    allow_private: bool,
+    allowed_private_proxy_host: Option<String>,
+) -> Policy {
     if !follow_redirects {
         return Policy::none();
     }
     Policy::custom(move |attempt| {
-        if attempt.previous().len() >= 10 {
+        if attempt.previous().len() >= MAX_REDIRECTS {
             return attempt.error("too many redirects");
         }
-        let u = attempt.url();
-        if !matches!(u.scheme(), "http" | "https") {
-            return attempt.error("unsupported redirect scheme");
-        }
-        if let Err(err) = validate_url_policy(u, allow_private, false) {
-            return attempt.error(err);
+        if let Err(msg) = is_redirect_target_allowed(
+            attempt.url(),
+            allow_private,
+            allowed_private_proxy_host.as_deref(),
+        ) {
+            return attempt.error(msg);
         }
         attempt.follow()
     })
 }
 
-/// Validates proxy URL scheme (`http`, `https`, `socks5`, `socks5h`) and enforces
-/// SSRF policy in memory. `socks5` becomes `socks5h`: the proxy resolves the target, so its
-/// name never reaches the DNS of this host.
+/// Validates a proxy URL. `socks5` becomes `socks5h` (CONTRACTS §180): the proxy resolves
+/// the target, so its name never reaches the DNS of this host.
 pub(crate) fn normalize_proxy_url(
     raw: &str,
     allow_private: bool,
     allow_private_proxy: bool,
 ) -> Result<String, String> {
-    let trimmed = raw.trim();
-    let parsed = Url::parse(trimmed).map_err(|e| format!("invalid proxy URL: {e}"))?;
-    let scheme = match parsed.scheme() {
-        "socks5" | "socks5h" => "socks5h",
-        scheme @ ("http" | "https") => scheme,
-        other => return Err(format!("unsupported proxy scheme {other}")),
-    };
-    let normalized = format!("{scheme}{}", &trimmed[parsed.scheme().len()..]);
-    let final_url = Url::parse(&normalized).map_err(|e| format!("invalid proxy URL: {e}"))?;
-    validate_url_policy(&final_url, allow_private || allow_private_proxy, true)?;
-    Ok(normalized)
+    subhub_net_policy::normalize_proxy_url(raw, allow_private || allow_private_proxy, true)
 }
 
 /// Formats `reqwest::Error` with its full `std::error::Error::source` causal chain,
@@ -334,17 +282,17 @@ impl GrokHttpPool {
 
         ensure_rustls_crypto_provider();
 
+        let allowed_private_proxy_host =
+            extract_private_proxy_domain_host(key.proxy.as_deref(), key.allow_private_proxy);
         let mut builder =
             reqwest::Client::builder()
                 .use_rustls_tls()
                 .redirect(build_redirect_policy(
                     key.follow_redirects,
                     key.allow_private,
+                    allowed_private_proxy_host.clone(),
                 ));
         builder = key.profile.configure(builder, key.http_mode);
-
-        let allowed_private_proxy_host =
-            extract_private_proxy_domain_host(key.proxy.as_deref(), key.allow_private_proxy);
         let resolver = Arc::new(GuardedDnsResolver {
             allow_private_upstream: key.allow_private,
             allowed_private_proxy_host,
@@ -589,7 +537,7 @@ mod tests {
         assert_eq!(pub_v6.len(), 1);
         assert_eq!(
             pub_v6[0].ip(),
-            "2606:4700:4700::1111".parse::<IpAddr>().unwrap()
+            "2606:4700:4700::1111".parse::<std::net::IpAddr>().unwrap()
         );
 
         assert!(resolver.resolve("[::1]".parse().unwrap()).await.is_err());

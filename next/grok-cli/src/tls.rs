@@ -1,6 +1,5 @@
 use std::env;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -10,7 +9,6 @@ use base64::Engine;
 use rustls::crypto::CryptoProvider;
 use rustls::SignatureScheme;
 use rustls_pki_types::CertificateDer;
-use url::Url;
 
 const MAX_EXTRA_CA_BYTES: u64 = 1024 * 1024;
 
@@ -352,145 +350,6 @@ pub fn cached_extra_ca() -> &'static ExtraCaBundle {
     })
 }
 
-/// Returns the IPv4 address inside an IPv4-mapped, IPv4-compatible, NAT64 (`64:ff9b::/96`)
-/// or 6to4 (`2002::/16`) address.
-fn embedded_ipv4(v6: Ipv6Addr) -> Option<Ipv4Addr> {
-    let (high, low) = match v6.segments() {
-        [0x0064, 0xff9b, 0, 0, 0, 0, high, low] => (high, low),
-        [0x2002, high, low, ..] => (high, low),
-        _ => return v6.to_ipv4(),
-    };
-    Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
-}
-
-/// Reports whether `ip` is a cloud instance metadata address, also when it is written as
-/// an IPv6 address that embeds the IPv4 one. These are blocked even when private
-/// addresses are allowed (parity with `codex-cli`).
-pub fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
-    const METADATA_V4: [Ipv4Addr; 2] = [
-        Ipv4Addr::new(169, 254, 169, 254),
-        Ipv4Addr::new(100, 100, 100, 200),
-    ];
-    match ip {
-        IpAddr::V4(v4) => METADATA_V4.contains(&v4),
-        IpAddr::V6(v6) => {
-            embedded_ipv4(v6).is_some_and(|v4| METADATA_V4.contains(&v4))
-                || v6.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
-        }
-    }
-}
-
-/// Reports whether connecting to `ip` is refused under the given policy.
-pub fn is_forbidden_ip(ip: IpAddr, allow_private: bool) -> bool {
-    is_cloud_metadata_ip(ip) || (!allow_private && !is_public_ip(ip))
-}
-
-/// Checks whether an IP address is publicly routable (1:1 parity with Go `netguard`).
-pub fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            if octets[0] == 0
-                || v4.is_private()
-                || v4.is_loopback()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_unspecified()
-                || v4.is_multicast()
-            {
-                return false;
-            }
-            if octets[0] == 100 && (octets[1] & 0b1100_0000) == 0b0100_0000 {
-                return false;
-            }
-            if octets[0] == 192 && octets[1] == 0 && octets[2] == 0 {
-                return false;
-            }
-            if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
-                return false;
-            }
-            octets[0] < 224
-        }
-        IpAddr::V6(v6) => {
-            if let Some(v4) = v6.to_ipv4_mapped() {
-                return is_public_ip(IpAddr::V4(v4));
-            }
-            let s = v6.segments();
-            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
-                return false;
-            }
-            if s[0..6] == [0, 0, 0, 0, 0, 0] {
-                let v4 =
-                    Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
-                return is_public_ip(IpAddr::V4(v4));
-            }
-            if s[0] == 0x0064 && s[1] == 0xff9b && (s[2..6] == [0, 0, 0, 0] || s[2] == 0x0001) {
-                return false;
-            }
-            if s[0] == 0x0100 && s[1..4] == [0, 0, 0] {
-                return false;
-            }
-            if s[0] == 0x2001 && (s[1] == 0x0000 || s[1] == 0x0db8) {
-                return false;
-            }
-            if s[0] == 0x2002 {
-                let v4 =
-                    Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
-                return is_public_ip(IpAddr::V4(v4));
-            }
-            (s[0] & 0xfe00) != 0xfc00 && (s[0] & 0xffc0) != 0xfe80 && (s[0] & 0xffc0) != 0xfec0
-        }
-    }
-}
-
-pub fn is_blocked_hostname(clean_host: &str) -> bool {
-    let lower = clean_host.trim_end_matches('.').to_ascii_lowercase();
-    lower == "localhost" || lower.ends_with(".localhost")
-}
-
-fn effective_url_port(url: &Url) -> Option<u16> {
-    url.port_or_known_default()
-        .or_else(|| matches!(url.scheme(), "socks5" | "socks5h").then_some(1080))
-        .filter(|&p| p > 0)
-}
-
-/// Validates a target or proxy URL in memory with zero DNS / network I/O.
-/// Domain DNS resolution and private-IP rebinding defense are enforced at
-/// connection establishment time by `GuardedDnsResolver`.
-pub fn validate_url_policy(
-    url: &Url,
-    allow_private: bool,
-    allow_userinfo: bool,
-) -> Result<(), String> {
-    if !allow_userinfo && (!url.username().is_empty() || url.password().is_some()) {
-        return Err("invalid URL: embedded credentials are not allowed".to_string());
-    }
-    let Some(host) = url.host_str() else {
-        return Err("target URL has no host".to_string());
-    };
-    let clean_host = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim_end_matches('.');
-    if clean_host.is_empty() {
-        return Err("target URL has empty host".to_string());
-    }
-    if effective_url_port(url).is_none() {
-        return Err("target URL has no valid port".to_string());
-    }
-    if !allow_private && is_blocked_hostname(clean_host) {
-        return Err("private or non-public upstream address is not allowed".to_string());
-    }
-    if clean_host
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| is_forbidden_ip(ip, allow_private))
-    {
-        return Err("private or non-public upstream address is not allowed".to_string());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,35 +436,6 @@ mod tests {
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
             BASE64_STANDARD.encode(&der)
         )
-    }
-
-    #[test]
-    fn public_ip_guard_blocks_private_and_allows_public() {
-        for blocked in [
-            "0.1.2.3",
-            "127.0.0.1",
-            "10.0.0.1",
-            "192.168.1.5",
-            "169.254.169.254",
-            "100.64.0.1",
-            "192.0.0.1",
-            "198.18.0.1",
-            "::1",
-            "64:ff9b::1",
-            "100::1",
-            "2001::1",
-            "2002:7f00:0001::1",
-            "fc00::1",
-            "fec0::1",
-        ] {
-            assert!(
-                !is_public_ip(blocked.parse().unwrap()),
-                "expected {blocked} blocked"
-            );
-        }
-        assert!(is_public_ip("1.1.1.1".parse().unwrap()));
-        assert!(is_blocked_hostname("localhost."));
-        assert!(is_blocked_hostname("sub.localhost"));
     }
 
     #[test]
@@ -716,26 +546,6 @@ mod tests {
             &[0x30, 0x84, 0xff, 0xff, 0xff, 0xff],
         ] {
             assert_eq!(first_der_item(bad), None, "{bad:02x?}");
-        }
-    }
-
-    #[test]
-    fn cloud_metadata_is_blocked_even_when_private_addresses_are_allowed() {
-        for ip in [
-            "169.254.169.254",
-            "100.100.100.200",
-            "::ffff:169.254.169.254",
-            "::169.254.169.254",
-            "fd00:ec2::254",
-            "64:ff9b::a9fe:a9fe",
-            "2002:a9fe:a9fe::1",
-        ] {
-            assert!(is_forbidden_ip(ip.parse().unwrap(), true), "{ip}");
-            assert!(is_forbidden_ip(ip.parse().unwrap(), false), "{ip}");
-        }
-        for ip in ["127.0.0.1", "::1", "10.0.0.1", "192.168.1.5", "fd00::1"] {
-            assert!(!is_forbidden_ip(ip.parse().unwrap(), true), "{ip}");
-            assert!(is_forbidden_ip(ip.parse().unwrap(), false), "{ip}");
         }
     }
 }
