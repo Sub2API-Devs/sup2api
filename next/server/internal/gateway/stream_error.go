@@ -101,12 +101,14 @@ func errorDetail(data []byte) gjson.Result {
 // hubErrorStatus is the HTTP status each code of the hubs' standard error
 // contract (CONTRACTS §179.3) is answered with. An error a hub sends inside a
 // 200 stream has the code and no status, and its type (account_error) names
-// none.
+// none. Same as codeStatus of next/subhub-client, which
+// TestHubErrorStatusMatchesTheThinPlugins compares it with.
 var hubErrorStatus = map[string]int{
 	"invalid_request":            http.StatusBadRequest,
 	"content_policy_violation":   http.StatusBadRequest,
 	"upstream_auth_rejected":     http.StatusUnauthorized,
 	"token_revoked":              http.StatusUnauthorized,
+	"invalid_api_key":            http.StatusUnauthorized,
 	"account_banned":             http.StatusForbidden,
 	"verification_required":      http.StatusForbidden,
 	"account_key_required":       http.StatusForbidden,
@@ -123,5 +125,8 @@ var hubErrorStatus = map[string]int{
 	"upstream_unavailable":       http.StatusServiceUnavailable,
 	"local_bridge_unavailable":   http.StatusServiceUnavailable,
 	"upstream_refresh_transient": http.StatusServiceUnavailable,
+	"account_load_failed":        http.StatusServiceUnavailable,
+	"service_unavailable":        http.StatusServiceUnavailable,
+	"proxy_sync_rejected":        http.StatusServiceUnavailable,
 	"server_is_overloaded":       statusOverloaded,
 }
