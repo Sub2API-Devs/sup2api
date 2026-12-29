@@ -175,16 +175,15 @@ func (kv *memoryKV) deleteMatching(ctx context.Context, match func(key string) b
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), purgeTimeout)
 	defer cancel()
-	var next, deleted atomic.Int64
+	queue := make(chan string, len(keys))
+	for _, key := range keys {
+		queue <- key
+	}
+	close(queue)
+	var deleted atomic.Int64
 	var wg sync.WaitGroup
 	for range min(deleteParallel, len(keys)) {
-		wg.Go(func() {
-			for i := next.Add(1) - 1; i < int64(len(keys)) && ctx.Err() == nil; i = next.Add(1) - 1 {
-				if kv.unpersist(ctx, keys[i]) == nil {
-					deleted.Add(1)
-				}
-			}
-		})
+		wg.Go(func() { kv.unpersistAll(ctx, queue, &deleted) })
 	}
 	// The client of Valkey may notice the end of ctx late, so do not wait for it.
 	finished := make(chan struct{})
@@ -195,6 +194,15 @@ func (kv *memoryKV) deleteMatching(ctx context.Context, match func(key string) b
 	}
 	if left := int64(len(keys)) - deleted.Load(); left > 0 {
 		kv.log.Warn("grok-hub: session state was not deleted from Valkey", "entries", left)
+	}
+}
+
+// unpersistAll deletes the keys of queue from Valkey until ctx ends, and counts them in deleted.
+func (kv *memoryKV) unpersistAll(ctx context.Context, queue <-chan string, deleted *atomic.Int64) {
+	for key := range queue {
+		if ctx.Err() == nil && kv.unpersist(ctx, key) == nil {
+			deleted.Add(1)
+		}
 	}
 }
 
