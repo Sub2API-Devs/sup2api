@@ -1,0 +1,12 @@
+{
+  "name": "@subhub/plugin-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Helpers shared by the console UIs of the Hub plugins. The plugins import the source; it is never published.",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "node ../../web/node_modules/vue-tsc/bin/vue-tsc.js -p tsconfig.json --noEmit",
+    "test": "node --preserve-symlinks --preserve-symlinks-main ../../web/node_modules/vitest/vitest.mjs run --root . --config ../../web/vitest.config.ts"
+  }
+}
