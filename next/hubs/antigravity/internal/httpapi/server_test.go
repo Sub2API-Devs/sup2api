@@ -493,9 +493,9 @@ func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
 		t.Fatalf("GET / expected SPA HTML, got %d %v %s", st, hdr, raw)
 	}
 
-	// 8. Overview shows verification_required=1
+	// 8. Overview shows verification_required=1 and error=0 (no double-counting with verification_required)
 	st, _, raw = doJSON(t, http.MethodGet, env.srv.URL+"/api/v1/overview", env.adminKey, nil, nil)
-	if st != http.StatusOK || !strings.Contains(string(raw), `"verification_required":1`) {
+	if st != http.StatusOK || !strings.Contains(string(raw), `"verification_required":1`) || !strings.Contains(string(raw), `"error":0`) {
 		t.Fatalf("GET /overview unexpected: %d %s", st, raw)
 	}
 

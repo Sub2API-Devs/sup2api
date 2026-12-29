@@ -146,8 +146,34 @@ func TestAccountLifecyclePlanFilterAndCascadeDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetOverviewStats: %v", err)
 	}
-	if stats.TotalAccounts != 3 || stats.BannedAccounts != 1 || stats.VerificationRequired != 1 {
-		t.Fatalf("unexpected overview stats: %+v", stats)
+	if stats.TotalAccounts != 3 || stats.ActiveAccounts != 1 || stats.BannedAccounts != 1 || stats.VerificationRequired != 1 || stats.ErrorAccounts != 0 {
+		t.Fatalf("unexpected overview stats (banned/verification accounts must not double-count in error): %+v", stats)
+	}
+	sumBuckets := stats.ActiveAccounts + stats.VerificationRequired + stats.BannedAccounts + stats.RateLimitedAccounts + stats.AuthExpiredAccounts + stats.ErrorAccounts
+	if sumBuckets != stats.TotalAccounts {
+		t.Fatalf("overview bucket sum %d != total_accounts %d: %+v", sumBuckets, stats.TotalAccounts, stats)
+	}
+
+	// Plain error status (neither banned nor verification_required) increments ErrorAccounts.
+	acc4, err := st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+		Name:         "plain-err",
+		Email:        "err@example.com",
+		Tokens:       store.TokenPayload{AccessToken: "test_at_synth_104"},
+		Status:       store.StatusError,
+		StatusReason: "upstream_502: transient failure",
+	})
+	if err != nil {
+		t.Fatalf("create acc4: %v", err)
+	}
+	statsWithPlainErr, err := st.GetOverviewStats(ctx)
+	if err != nil {
+		t.Fatalf("GetOverviewStats after plain error account: %v", err)
+	}
+	if statsWithPlainErr.TotalAccounts != 4 || statsWithPlainErr.ErrorAccounts != 1 || statsWithPlainErr.BannedAccounts != 1 || statsWithPlainErr.VerificationRequired != 1 || statsWithPlainErr.ActiveAccounts != 1 {
+		t.Fatalf("unexpected overview stats with plain error account: %+v", statsWithPlainErr)
+	}
+	if err := st.DeleteAccount(ctx, acc4.Account.ID); err != nil {
+		t.Fatalf("DeleteAccount acc4: %v", err)
 	}
 
 	if err := st.ClearAccountIssuesAndActivate(ctx, acc1.Account.ID, nil, true); err != nil {
