@@ -108,14 +108,7 @@ func BuildQuotaRequest(
 	if err != nil {
 		return nil, err
 	}
-	return &pluginv1.BuildQuotaRequestResponse{
-		Method: http.MethodGet,
-		Url:    hubBase + subhubclient.HubAccountUsagePath,
-		Headers: map[string]string{
-			"authorization": "Bearer " + c.AccountAPIKey,
-			"accept":        "application/json",
-		},
-	}, nil
+	return subhubclient.UsageRequest(hubBase, c.AccountAPIKey), nil
 }
 
 type usageWindow struct {
@@ -173,52 +166,16 @@ func (u *usageWindow) quotaWindow(now time.Time) (*pluginv1.QuotaWindow, bool) {
 	return w, true
 }
 
-func moreUsedWindow(a, b *pluginv1.QuotaWindow) bool {
-	if a.UtilizationUnknown != b.UtilizationUnknown {
-		return !a.UtilizationUnknown
-	}
-	if a.Utilization != b.Utilization {
-		return a.Utilization > b.Utilization
-	}
-	return a.ResetsAtUnix > b.ResetsAtUnix
-}
-
-func upsertQuotaWindow(out []*pluginv1.QuotaWindow, w *pluginv1.QuotaWindow) []*pluginv1.QuotaWindow {
-	for i, o := range out {
-		if o.Key == w.Key {
-			if moreUsedWindow(w, o) {
-				out[i] = w
-			}
-			return out
-		}
-	}
-	return append(out, w)
-}
-
-func hasQuotaWindowKey(out []*pluginv1.QuotaWindow, key string) bool {
-	for _, w := range out {
-		if w.Key == key {
-			return true
-		}
-	}
-	return false
-}
-
 func (r usageResponse) windows(now time.Time) []*pluginv1.QuotaWindow {
 	var out []*pluginv1.QuotaWindow
 	if r.RateLimit != nil {
 		for _, u := range []*usageWindow{r.RateLimit.PrimaryWindow, r.RateLimit.SecondaryWindow} {
 			if w, ok := u.quotaWindow(now); ok {
-				out = upsertQuotaWindow(out, w)
+				out = append(out, w)
 			}
 		}
 	}
-	for _, key := range usageWindowKeys {
-		if !hasQuotaWindowKey(out, key) {
-			out = append(out, &pluginv1.QuotaWindow{Key: key, UtilizationUnknown: true})
-		}
-	}
-	return out
+	return subhubclient.MergeWindows(out, usageWindowKeys...)
 }
 
 func (r usageResponse) recovered() bool {

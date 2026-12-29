@@ -222,14 +222,12 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 		},
 	}
 	baseHost := h.svc.host()
-	h.svc.hostFn = func() pluginsdk.Host {
-		return &parityListHost{
-			Host: baseHost,
-			accounts: []pluginsdk.AccountSummary{
-				{ID: 501, Name: "Acct 501", Type: TypeOAuth, Status: "active", Enabled: true},
-			},
-		}
-	}
+	h.svc.SetHost(&parityListHost{
+		Host: baseHost,
+		accounts: []pluginsdk.AccountSummary{
+			{ID: 501, Name: "Acct 501", Type: TypeOAuth, Status: "active", Enabled: true},
+		},
+	})
 
 	mu.Lock()
 	capturedReqs = nil
@@ -530,7 +528,8 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 	if snap, _ := svc.loadAccountCredits(ctx, 42); !snap.Usable() {
 		t.Fatal("within 5s, expected the stored credits to stay usable")
 	}
-	restarted := NewService(ServiceConfig{Host: svc.host})
+	restarted := NewService(ServiceConfig{})
+	restarted.SetHost(svc.host())
 	if snap, _ := restarted.loadAccountCredits(ctx, 42); snap.Usable() {
 		t.Fatalf("a new process must read the exhausted snapshot from the KV: %+v", snap)
 	}

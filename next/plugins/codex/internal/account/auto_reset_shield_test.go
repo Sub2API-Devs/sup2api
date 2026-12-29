@@ -60,7 +60,7 @@ func newShieldEnv(t *testing.T, delay time.Duration) (*accountTestHarness, *shie
 			Properties:      &pluginv1.AccountProperties{Status: "active"},
 		},
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return fh }
+	h.svc.SetHost(fh)
 	return h, sc
 }
 

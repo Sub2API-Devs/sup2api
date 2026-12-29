@@ -72,7 +72,7 @@ var codexPolicy = classify.Policy{
 // standard codes of a hub; classifyCodexError adds OpenAI's own and the Credits and
 // automatic-reset protections.
 func (s *Service) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
-	resp := s.classifier.Classify(ctx, standardizeRequest(in), s.now())
+	resp := s.hub.Classifier.Classify(ctx, standardizeRequest(in), s.now())
 	if e := subhubclient.ParseStandardError(in.GetBodyPrefix()); e.Code == "" {
 		withClientCode(resp, e) // some of OpenAI's errors are named by their type alone
 	}

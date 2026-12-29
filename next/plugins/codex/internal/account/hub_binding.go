@@ -29,9 +29,7 @@ func validHubAdminConfig(st *persona.Settings) (hubBase, hubKey string, ok bool)
 // StoreHubBinding updates which codex-hub account accountID is bound to. A failure is logged:
 // every later answer of the hub about the account writes the binding again.
 func (s *Service) StoreHubBinding(ctx context.Context, accountID, remoteID int64, rawAccountKey string) {
-	if _, err := s.bindings.Store(ctx, accountID, remoteID, rawAccountKey); err != nil {
-		s.log().Warn("codex: store hub_binding", "account_id", accountID, "error", err.Error())
-	}
+	s.hub.StoreBinding(ctx, accountID, remoteID, rawAccountKey)
 }
 
 // LoadHubBinding returns the binding of accountID, false when it has none or it cannot be read.
@@ -42,9 +40,5 @@ func (s *Service) LoadHubBinding(ctx context.Context, accountID int64) (subhubcl
 
 // LoadHubBindingsMany returns the bindings of ids in one batch.
 func (s *Service) LoadHubBindingsMany(ctx context.Context, ids []int64) map[int64]subhubclient.HubBinding {
-	out, err := s.bindings.LoadMany(ctx, ids)
-	if err != nil {
-		s.log().Warn("codex: read hub_binding", "accounts", len(ids), "error", err.Error())
-	}
-	return out
+	return s.hub.LoadBindings(ctx, ids)
 }

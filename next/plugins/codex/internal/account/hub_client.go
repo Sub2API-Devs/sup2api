@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"net/http"
 	"strings"
 	"time"
 
@@ -31,13 +30,8 @@ const (
 )
 
 // HubAuthOptions holds common metadata forwarded to codex-hub OAuth and device-code endpoints.
-// AccountID names a saved local sup2api accounts.id (checked against caller scope); RemoteAccountID
-// names an unsaved create-mode draft's remote codex-hub gpt_accounts.id for in-place re-authorization.
 type HubAuthOptions struct {
-	AccountID           int64  `json:"account_id,omitempty"`
-	RemoteAccountID     int64  `json:"remote_account_id,omitempty"`
-	AccountAPIKey       string `json:"account_api_key,omitempty"`
-	ProxyURL            string `json:"proxy_url,omitempty"`
+	subhubclient.AuthTarget
 	Name                string `json:"name,omitempty"`
 	UserAgent           string `json:"user_agent,omitempty"`
 	Originator          string `json:"originator,omitempty"`
@@ -46,85 +40,36 @@ type HubAuthOptions struct {
 	ClearClientIdentity bool   `json:"clear_client_identity,omitempty"`
 }
 
-func (o HubAuthOptions) validateHeaders() *pluginv1.HTTPResponse {
-	for _, item := range []struct{ field, val string }{
-		{"proxy_url", o.ProxyURL},
-		{"name", o.Name},
-		{"user_agent", o.UserAgent},
-		{"originator", o.Originator},
-		{"installation_id", o.InstallationID},
-	} {
-		v := strings.TrimSpace(item.val)
-		if !codexprim.IsValidHeaderValue(v) {
-			return pluginsdk.BadRequest(item.field, "pattern", item.field+" must not contain control characters / "+item.field+" 不能包含控制字符")
-		}
-		if item.field == "installation_id" && v != "" && !codexprim.IsUUIDv4(v) {
-			return pluginsdk.BadRequest("installation_id", "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
-		}
-	}
-	return nil
-}
-
-func (s *Service) requireAdminCallerAndHub(req *pluginv1.HTTPRequest) (hubBase, hubKey string, bad *pluginv1.HTTPResponse) {
-	if req.GetCaller().GetUserId() <= 0 {
-		return "", "", pluginsdk.Unauthenticated()
-	}
-	if s.host() == nil {
-		return "", "", errNotReady()
-	}
-	st := s.settings()
-	normURL, err := persona.NormalizeBaseURL(st.HubBaseURL)
-	if err != nil || normURL == "" {
-		return "", "", flowError("hub_not_configured", "configure Codex Hub service URL in plugin settings first / 请先在 Codex 插件设置中配置 Codex Hub 服务地址")
-	}
-	key := strings.TrimSpace(st.HubAPIKey)
-	if key == "" {
-		return "", "", flowError("hub_key_not_configured", "configure Codex Hub management API key (cxh_adm_...) in plugin settings first / 请先在 Codex 插件设置中配置 Codex Hub 管理密钥（cxh_adm_...）")
-	}
-	return normURL, key, nil
-}
-
-func (s *Service) prepareHubAuthPayload(
+// beginAuth prepares a call that authorizes an account with payload and the identity of opts.
+func (s *Service) beginAuth(
 	ctx context.Context,
 	req *pluginv1.HTTPRequest,
 	opts HubAuthOptions,
-	extra map[string]any,
-	skipMode reauthSkipMode,
-) (map[string]any, bool, *pluginv1.HTTPResponse) {
-	if bad := opts.validateHeaders(); bad != nil {
-		return nil, false, bad
+	payload map[string]any,
+	session subhubclient.AuthSession,
+) (*subhubclient.AuthCall, *pluginv1.HTTPResponse) {
+	for _, item := range []struct{ field, val string }{
+		{"name", opts.Name},
+		{"user_agent", opts.UserAgent},
+		{"originator", opts.Originator},
+		{"installation_id", opts.InstallationID},
+	} {
+		v := strings.TrimSpace(item.val)
+		if !codexprim.IsValidHeaderValue(v) {
+			return nil, pluginsdk.BadRequest(item.field, "pattern", item.field+" must not contain control characters / "+item.field+" 不能包含控制字符")
+		}
+		putTrimmed(payload, item.field, v)
 	}
-	reauthKey, remoteID, autoResolved, bad := s.resolveReauthTarget(ctx, req, opts.AccountAPIKey, opts.AccountID, skipMode)
-	if bad != nil {
-		return nil, false, bad
+	if id := strings.TrimSpace(opts.InstallationID); id != "" && !codexprim.IsUUIDv4(id) {
+		return nil, pluginsdk.BadRequest("installation_id", "pattern", "installation_id must be a valid UUID v4 / installation_id 必须是合法的 UUID v4")
 	}
-	if opts.AccountID <= 0 && opts.RemoteAccountID > 0 && reauthKey == "" && skipMode == reauthSkipNone {
-		return nil, false, pluginsdk.ErrorResponse(
-			http.StatusForbidden,
-			"forbidden",
-			"remote_account_id requires account_id or matching account_api_key / 未保存账号传入 remote_account_id 时必须同时提供对应的明文 account_api_key",
-		)
-	}
-	out := make(map[string]any, 11+len(extra))
-	for k, v := range extra {
-		out[k] = v
-	}
-	putTrimmed(out, "proxy_url", opts.ProxyURL)
-	putTrimmed(out, "name", opts.Name)
-	putTrimmed(out, "user_agent", opts.UserAgent)
-	putTrimmed(out, "originator", opts.Originator)
-	putTrimmed(out, "installation_id", opts.InstallationID)
-	putTrimmed(out, "account_api_key", reauthKey)
 	if opts.PinUserAgentVersion != nil {
-		out["pin_user_agent_version"] = *opts.PinUserAgentVersion
-	}
-	if remoteID > 0 {
-		out["account_id"] = remoteID
+		payload["pin_user_agent_version"] = *opts.PinUserAgentVersion
 	}
 	if opts.ClearClientIdentity {
-		out["clear_client_identity"] = true
+		payload["clear_client_identity"] = true
 	}
-	return out, autoResolved, nil
+	return s.auth.Begin(ctx, req, opts.AuthTarget, payload, session)
 }
 
 func putTrimmed(m map[string]any, key, val string) {
@@ -135,7 +80,7 @@ func putTrimmed(m map[string]any, key, val string) {
 
 // sendHub sends one JSON call to codex-hub.
 func (s *Service) sendHub(ctx context.Context, r subhubclient.Request) (*pluginv1.ExecutionHTTPResponse, error) {
-	return subhubclient.SendJSON(ctx, s.host(), r)
+	return s.hub.Send(ctx, r)
 }
 
 func (s *Service) fetchHubJSON(ctx context.Context, method, urlStr, bearer string, payload any) (*pluginv1.ExecutionHTTPResponse, error) {
@@ -166,7 +111,7 @@ func describeHubFailure(r *pluginv1.ExecutionHTTPResponse, err error, secrets ..
 	return subhubclient.DescribeFailure(persona.HubIdentity, r, err, secrets...)
 }
 
-func (s *Service) credentialsFromHubPayload(data gjson.Result, fallbackKey string) (Credentials, *pluginv1.HTTPResponse) {
+func (s *Service) credentialsFromHubPayload(data gjson.Result) (Credentials, *pluginv1.HTTPResponse) {
 	accObj := data.Get("account")
 	if !accObj.IsObject() {
 		accObj = data
@@ -175,7 +120,6 @@ func (s *Service) credentialsFromHubPayload(data gjson.Result, fallbackKey strin
 		strings.TrimSpace(data.Get("account_api_key").Str),
 		strings.TrimSpace(data.Get("api_key").Str),
 		strings.TrimSpace(accObj.Get("account_api_key").Str),
-		strings.TrimSpace(fallbackKey),
 	)
 	if key == "" {
 		return Credentials{}, upstreamError("upstream_error", "Codex Hub response is missing account_api_key / Codex Hub 响应缺少 account_api_key")

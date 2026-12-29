@@ -120,7 +120,7 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 			},
 		},
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return rh }
+	h.svc.SetHost(rh)
 
 	rList := h.Do("POST", "/reset-credits/list", nil, ResetCreditsRequest{AccountID: 7})
 	if rList.GetStatus() != 200 || rc.lastURL != "https://hub.codex.test/api/v1/account/reset-credits" {

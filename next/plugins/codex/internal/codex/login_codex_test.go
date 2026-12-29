@@ -17,8 +17,8 @@ func TestCodexStartAndExchangeThroughCodexHub(t *testing.T) {
 	p := newTestPlugin(hub.srv.URL)
 	h := startPlugin(t, p)
 
-	p.host = &reauthHost{
-		Host: p.host,
+	p.acct.SetHost(&reauthHost{
+		Host: p.Host(),
 		accounts: map[int64]*pluginv1.Account{
 			21: {
 				Id:              21,
@@ -27,7 +27,7 @@ func TestCodexStartAndExchangeThroughCodexHub(t *testing.T) {
 				CredentialsJson: `{"account_api_key":"cxh_ak_reauth_21","remote_account_id":210}`,
 			},
 		},
-	}
+	})
 
 	hub.on(acctpkg.HubOAuthCodexStartPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		if r.Header.Get("Authorization") != "Bearer "+defaultHubAdminKey {
@@ -38,8 +38,7 @@ func TestCodexStartAndExchangeThroughCodexHub(t *testing.T) {
 	})
 
 	const customInst = "550e8400-e29b-41d4-a716-446655440000"
-	rStart := h.Do("POST", "/auth/codex/start", nil, map[string]any{
-		"proxy_url":             "socks5://user:pass@10.0.0.2:1080",
+	rStart := doWithProxyTicket(t, h, "/auth/codex/start", 1080, map[string]any{
 		"originator":            "codex-tui",
 		"user_agent":            "codex-tui/0.180.0",
 		"installation_id":       customInst,
@@ -50,7 +49,7 @@ func TestCodexStartAndExchangeThroughCodexHub(t *testing.T) {
 		t.Fatalf("codex start = %d %s", rStart.GetStatus(), rStart.GetBody())
 	}
 	startSent := hub.lastBody(acctpkg.HubOAuthCodexStartPath)
-	if gjson.Get(startSent, "proxy_url").Str != "socks5://user:pass@10.0.0.2:1080" ||
+	if gjson.Get(startSent, "proxy_url").Str != "http://127.0.0.1:1080" ||
 		gjson.Get(startSent, "originator").Str != "codex-tui" ||
 		gjson.Get(startSent, "installation_id").Str != customInst ||
 		!gjson.Get(startSent, "clear_client_identity").Bool() ||
@@ -127,34 +126,5 @@ func TestCodexStartAndExchangeThroughCodexHub(t *testing.T) {
 	rNoKey := h.Do("POST", "/auth/codex/start", nil, nil)
 	if rNoKey.GetStatus() != 400 || decodeError(t, rNoKey).Error.Code != "hub_key_not_configured" {
 		t.Fatalf("missing hub_api_key = %d %s", rNoKey.GetStatus(), rNoKey.GetBody())
-	}
-}
-
-func TestParseCallback(t *testing.T) {
-	for _, tc := range []struct {
-		in, code, state, errCode string
-	}{
-		{in: "http://127.0.0.1:1455/auth/callback?code=abc&scope=openid+profile&state=s1", code: "abc", state: "s1"},
-		{in: "  \"http://127.0.0.1:1455/auth/callback?code=abc&amp;state=s1\"\n", code: "abc", state: "s1"},
-		{in: "127.0.0.1:1455/auth/callback?state=s1&code=a%2Fb", code: "a/b", state: "s1"},
-		{in: "?code=abc&state=s1", code: "abc", state: "s1"},
-		{in: "code=abc&state=s1&code=second", code: "abc", state: "s1"},
-		{in: "http://127.0.0.1:1455/auth/callback#code=abc&state=s1", code: "abc", state: "s1"},
-		{in: "http://127.0.0.1:1455/auth/callback?code=abc&state=s1#frag", code: "abc", state: "s1"},
-		{in: "<http://127.0.0.1:1455/auth/callback?error=access_denied&state=s1>", state: "s1", errCode: "access_denied"},
-	} {
-		cb, err := parseCallback(tc.in)
-		if err != nil {
-			t.Errorf("%q: %v", tc.in, err)
-			continue
-		}
-		if cb.Code != tc.code || cb.State != tc.state || cb.Error != tc.errCode {
-			t.Errorf("%q = %+v", tc.in, cb)
-		}
-	}
-	for _, in := range []string{"", "   ", "http://127.0.0.1:1455/auth/callback", "http://127.0.0.1:1455/auth/callback?state=s1", "hello world", "%zz=1"} {
-		if _, err := parseCallback(in); err == nil {
-			t.Errorf("%q: want an error", in)
-		}
 	}
 }

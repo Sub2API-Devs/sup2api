@@ -121,7 +121,7 @@ func TestPolicySyncZeroAuditAndAutomationRoutes(t *testing.T) {
 			},
 		},
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return lh }
+	h.svc.SetHost(lh)
 
 	// Pre-bind hub_binding entries in KV so SyncAccountPolicies resolves remote summaries with 0 Host.Account calls!
 	h.svc.StoreHubBinding(ctx, 11, 1011, "cxh_ak_11")

@@ -11,7 +11,6 @@ import (
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
@@ -202,7 +201,7 @@ func TestSubscriptionSummaryRouteAndHubSummariesBackfill(t *testing.T) {
 	if r := h.DoAs(0, http.MethodPost, "/subscription/summary", nil, map[string]any{"account_ids": []int64{7}}); r.GetStatus() != http.StatusUnauthorized {
 		t.Errorf("no caller = %d", r.GetStatus())
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return nil }
+	h.svc.SetHost(nil)
 	if r, _ := summary(map[string]any{"account_ids": []int64{7}}); r.GetStatus() != http.StatusServiceUnavailable {
 		t.Errorf("no host = %d", r.GetStatus())
 	}
