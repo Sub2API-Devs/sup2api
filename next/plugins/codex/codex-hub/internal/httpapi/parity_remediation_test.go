@@ -69,7 +69,7 @@ func TestParityAccountSelfSettingsSummariesAndUsageHeaders(t *testing.T) {
 		t.Fatalf("PATCH /api/v1/accounts/%d = %d %s", accID, patchSt, patchBody)
 	}
 
-	// 3. PATCH /api/v1/account/self (authenticated via cxh_ak_...): metadata edit, disable (revoking WS), and re-enable!
+	// 3. PATCH /api/v1/account/self (authenticated via cxh_ak_...): metadata edit; a status sent by an older plugin is ignored.
 	selfInst := "550e8400-e29b-41d4-a716-446655440099"
 	selfSt, _, selfRaw := env.doJSON(t, http.MethodPatch, "/api/v1/account/self", ak, nil, map[string]any{
 		"name":                     "self-edited-name",
@@ -85,26 +85,11 @@ func TestParityAccountSelfSettingsSummariesAndUsageHeaders(t *testing.T) {
 		t.Fatalf("PATCH /api/v1/account/self = %d %s", selfSt, selfRaw)
 	}
 
-	// Reject non-active/disabled status on self PATCH
-	badSelfSt, _, _ := env.doJSON(t, http.MethodPatch, "/api/v1/account/self", ak, nil, map[string]any{
-		"status": "rate_limited",
-	})
-	if badSelfSt != http.StatusBadRequest {
-		t.Fatalf("expected 400 for status=rate_limited on self PATCH, got %d", badSelfSt)
-	}
-
-	// Disable via PATCH /api/v1/account/self -> dataplane blocked with 403, then re-enable via PATCH /api/v1/account/self!
-	disSt, _, disRaw := env.doJSON(t, http.MethodPatch, "/api/v1/account/self", ak, nil, map[string]any{"status": "disabled"})
-	if disSt != http.StatusOK || gjson.GetBytes(disRaw, "data.status").Str != store.StatusDisabled {
-		t.Fatalf("self disable = %d %s", disSt, disRaw)
-	}
-	dpDisSt, _, _ := env.doJSON(t, http.MethodPost, "/v1/responses", ak, nil, map[string]any{"model": "gpt-5.4-codex", "input": "hi"})
-	if dpDisSt != http.StatusForbidden {
-		t.Fatalf("disabled account dataplane = %d, want 403", dpDisSt)
-	}
-	enSt, _, enRaw := env.doJSON(t, http.MethodPatch, "/api/v1/account/self", ak, nil, map[string]any{"status": "active"})
-	if enSt != http.StatusOK || gjson.GetBytes(enRaw, "data.status").Str != store.StatusActive {
-		t.Fatalf("self re-enable = %d %s", enSt, enRaw)
+	for _, status := range []string{"disabled", "rate_limited", "active"} {
+		patchSt, _, patchRaw := env.doJSON(t, http.MethodPatch, "/api/v1/account/self", ak, nil, map[string]any{"status": status})
+		if patchSt != http.StatusOK || gjson.GetBytes(patchRaw, "data.status").Str != store.StatusActive {
+			t.Fatalf("self PATCH status=%s = %d %s, want it ignored", status, patchSt, patchRaw)
+		}
 	}
 
 	// 4. GET /api/v1/account/usage returns X-Codex-Hub-* metadata headers (including cleared header on downgrade to free!).
@@ -278,7 +263,7 @@ func TestParityAccountSelfSettingsSummariesAndUsageHeaders(t *testing.T) {
 	}
 }
 
-func TestParityAuthRejected401DeadTokenShortCircuitAndWS429Shield(t *testing.T) {
+func TestParityAuthRejected401LiveRefreshAndWS429Shield(t *testing.T) {
 	env := bootHubTestEnv(t)
 	adminTok := loginTestAdmin(t, env)
 	ctx := context.Background()
@@ -286,7 +271,7 @@ func TestParityAuthRejected401DeadTokenShortCircuitAndWS429Shield(t *testing.T) 
 
 	// 1. Account with expired access_token + invalid_grant on /oauth/token:
 	//    Must return HTTP 401 upstream_auth_rejected (never 502 or 409) and transition to auth_expired,
-	//    then short-circuit subsequent calls with ZERO additional /oauth/token hits!
+	//    then every later call asks /oauth/token again instead of answering from the stored status!
 	expJWT := makeSyntheticJWT("dead@example.com", "org-dead-1", "plus", "2027-08-01T00:00:00Z", "d1", nowUnix-7200, nowUnix-3600)
 	deadAccID, deadAK := importTestAccount(t, env, adminTok, map[string]any{
 		"name":          "dead-token-account",
@@ -320,20 +305,30 @@ func TestParityAuthRejected401DeadTokenShortCircuitAndWS429Shield(t *testing.T) 
 	}
 	awaitParityAccountStatus(t, env, deadAccID, store.StatusAuthExpired)
 
-	// Subsequent HTTP /v1/responses, GET /api/v1/account/usage, pre-init WS, and direct WS MUST short-circuit with 0 /oauth/token hits!
+	// Subsequent HTTP /v1/responses, GET /api/v1/account/usage, pre-init WS, and direct WS each reach /oauth/token again!
+	lastHits := oauthHits.Load()
+	expectLiveRefresh := func(name string) {
+		t.Helper()
+		if hits := oauthHits.Load(); hits <= lastHits {
+			t.Fatalf("%s was answered locally: oauthHits stayed at %d", name, hits)
+		}
+		lastHits = oauthHits.Load()
+	}
 	st2, _, raw2 := env.doJSON(t, http.MethodPost, "/v1/responses", deadAK, nil, map[string]any{
 		"model": "gpt-5.4-codex",
-		"input": "short-circuited call",
+		"input": "second call",
 	})
 	if st2 != http.StatusUnauthorized || gjson.GetBytes(raw2, "error.code").Str != "upstream_auth_rejected" {
-		t.Fatalf("short-circuited POST /v1/responses = %d %s, want 401 upstream_auth_rejected", st2, raw2)
+		t.Fatalf("second POST /v1/responses = %d %s, want 401 upstream_auth_rejected", st2, raw2)
 	}
+	expectLiveRefresh("POST /v1/responses")
 	uSt, _, uRaw := env.doJSON(t, http.MethodGet, "/api/v1/account/usage", deadAK, nil, nil)
 	if uSt != http.StatusUnauthorized || gjson.GetBytes(uRaw, "error.code").Str != "upstream_auth_rejected" {
-		t.Fatalf("short-circuited GET /api/v1/account/usage = %d %s, want 401 upstream_auth_rejected", uSt, uRaw)
+		t.Fatalf("second GET /api/v1/account/usage = %d %s, want 401 upstream_auth_rejected", uSt, uRaw)
 	}
 
 	wsURL := "ws" + strings.TrimPrefix(env.httpSrv.URL, "http") + "/v1/responses"
+	expectLiveRefresh("GET /api/v1/account/usage")
 	wsInit := base64.RawURLEncoding.EncodeToString([]byte(`{"model":"gpt-5.4-codex","first_user_text":"hi"}`))
 	preConn, preResp, preErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
 		HTTPHeader: http.Header{
@@ -343,11 +338,13 @@ func TestParityAuthRejected401DeadTokenShortCircuitAndWS429Shield(t *testing.T) 
 	})
 	if preErr == nil {
 		_ = preConn.CloseNow()
-		t.Fatal("expected pre-init WS dial on auth_expired account to return 401 before upgrade")
+		t.Fatal("expected pre-init WS dial with a refused refresh to return 401 before upgrade")
 	}
 	if preResp == nil || preResp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("pre-init WS status = %+v, want 401", preResp)
 	}
+
+	expectLiveRefresh("pre-init WS")
 
 	// Direct WS (without X-Codex-Hub-WS-Init) upgrades downstream, reads first frame, and emits 401 upstream_auth_rejected error frame!
 	dirConn, _, dirErr := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
@@ -364,9 +361,7 @@ func TestParityAuthRejected401DeadTokenShortCircuitAndWS429Shield(t *testing.T) 
 		t.Fatalf("direct WS auth_rejected frame = (%s, %v), want 401 upstream_auth_rejected", errFrame, rErr)
 	}
 
-	if oauthHits.Load() != 1 {
-		t.Fatalf("dead token hammered /oauth/token! oauthHits = %d, want 1", oauthHits.Load())
-	}
+	expectLiveRefresh("direct WS")
 
 	// 2. WebSocket in-stream codex.rate_limits (7d=100%) + error/response.failed 429 shield & status transition!
 	wsAccID, wsAK := importTestAccount(t, env, adminTok, map[string]any{

@@ -78,7 +78,7 @@ func (b *StoreAccountBackend) ListAccounts(ctx context.Context) ([]engine.Accoun
 	return out, nil
 }
 
-// ListExpiringAccounts returns non-disabled accounts whose access token expires at or before the threshold.
+// ListExpiringAccounts returns accounts due for the background refresh, whose access token expires at or before the threshold.
 func (b *StoreAccountBackend) ListExpiringAccounts(ctx context.Context, before time.Time) ([]engine.AccountRuntimeInfo, error) {
 	if b == nil || b.st == nil {
 		return nil, errors.New("httpapi: store backend not configured")
@@ -130,7 +130,7 @@ func (b *StoreAccountBackend) SaveRefreshedCredentials(ctx context.Context, up e
 	return nil
 }
 
-// MarkRefreshRejected records permanent refresh rejection on the account without overwriting manual disablement.
+// MarkRefreshRejected records permanent refresh rejection as the auth_expired status of the account.
 func (b *StoreAccountBackend) MarkRefreshRejected(ctx context.Context, accountID int64, reason string) error {
 	if b == nil || b.st == nil {
 		return errors.New("httpapi: store backend not configured")
@@ -140,7 +140,7 @@ func (b *StoreAccountBackend) MarkRefreshRejected(ctx context.Context, accountID
 		return err
 	}
 	cleanReason := engine.RedactRuntimeSecrets(reason, acc.ProxyURL, acc.ResolvedCredentials())
-	_, err = b.st.TransitionAccountStatus(ctx, accountID, store.StatusAuthExpired, cleanReason, store.AllNonDisabledStatuses...)
+	_, err = b.st.TransitionAccountStatus(ctx, accountID, store.StatusAuthExpired, cleanReason, store.AllAccountStatuses...)
 	return err
 }
 
@@ -188,7 +188,8 @@ func RuntimeToEngineInfo(rt store.AccountRuntime) engine.AccountRuntimeInfo {
 		expUnix = v.TokenExpiresAt.Unix()
 	}
 	st := strings.ToLower(strings.TrimSpace(v.Status))
-	enabled := st != store.StatusDisabled && st != store.StatusAuthExpired && st != store.StatusError
+	// Only background telemetry and the scheduled refresh read enabled; client calls never do.
+	enabled := st != store.StatusAuthExpired && st != store.StatusError
 
 	return engine.AccountRuntimeInfo{
 		ID:                      v.ID,

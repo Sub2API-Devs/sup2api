@@ -158,15 +158,15 @@ func classifyStatusDegradation(statusCode int, classified *pluginv1.ClassifyErro
 	reason := strings.TrimSpace(classified.GetReason())
 	switch statusCode {
 	case http.StatusUnauthorized:
-		return store.StatusAuthExpired, cmp.Or(reason, "upstream returned HTTP 401"), store.AllNonDisabledStatuses
+		return store.StatusAuthExpired, cmp.Or(reason, "upstream returned HTTP 401"), store.AllAccountStatuses
 	case http.StatusForbidden:
 		if classified == nil || classified.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE {
 			return "", "", nil
 		}
 		if classified.GetClientErrorCode() == "daybreak_red_strong_session_required" {
-			return store.StatusAuthExpired, cmp.Or(reason, "upstream required strong session re-login"), store.AllNonDisabledStatuses
+			return store.StatusAuthExpired, cmp.Or(reason, "upstream required strong session re-login"), store.AllAccountStatuses
 		}
-		return store.StatusError, cmp.Or(reason, "upstream disabled account access (HTTP 403)"), store.AllNonDisabledStatuses
+		return store.StatusError, cmp.Or(reason, "upstream disabled account access (HTTP 403)"), store.AllAccountStatuses
 	case http.StatusTooManyRequests:
 		if classified == nil || classified.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE {
 			return "", "", nil

@@ -246,16 +246,27 @@ func TestPreExecAuthRejectedReactive401TransientAndFreeDowngrade(t *testing.T) {
 	}
 	defer eng.Shutdown(context.Background())
 
-	// 1. BIZ-09: Pre-exec refresh fails with AUTH_REJECTED -> abort immediately before hitting upstream!
+	// 1. BIZ-09: Pre-exec refresh of an expired token fails with AUTH_REJECTED -> abort before hitting upstream!
 	acc1 := AccountRuntimeInfo{
 		ID: 11, AuthType: TypeOAuth, Status: "active",
-		Credentials: AccountCredentials{AccessToken: "at-exp", RefreshToken: "rt-dead", ExpiresAt: now.Add(time.Minute).Unix()},
+		Credentials: AccountCredentials{AccessToken: "at-exp", RefreshToken: "rt-dead", ExpiresAt: now.Add(-time.Minute).Unix()},
 	}
 	mem.Put(acc1)
 	_, err = eng.ExecuteResponsesHTTP(context.Background(), acc1, RelayMeta{}, nil, []byte(`{"model":"gpt-6-sol","input":"hi"}`))
 	if !IsAuthRejected(err) || upstreamHits.Load() != 0 {
 		t.Fatalf("BIZ-09 failed: expected pre-exec AUTH_REJECTED with 0 upstream hits, got err=%v hits=%d", err, upstreamHits.Load())
 	}
+
+	// The same refusal while the token is only inside the early-refresh window never blocks the call.
+	accEarly := acc1
+	accEarly.ID, accEarly.Status = 15, "auth_expired"
+	accEarly.Credentials.AccessToken, accEarly.Credentials.ExpiresAt = freeJWT, now.Add(time.Minute).Unix()
+	mem.Put(accEarly)
+	early, err := eng.ExecuteResponsesHTTP(context.Background(), accEarly, RelayMeta{}, nil, []byte(`{"model":"gpt-6-sol","input":"hi"}`))
+	if err != nil || early.StatusCode != http.StatusOK || upstreamHits.Load() != 1 {
+		t.Fatalf("still valid token must reach upstream after a refused refresh, got res=%+v err=%v hits=%d", early, err, upstreamHits.Load())
+	}
+	early.Close()
 
 	// 2. BIZ-07: Reactive 401 refresh fails transiently while RefreshToken != "" -> returns transient *RefreshError without MarkRefreshRejected!
 	refreshMode.Store("transient")

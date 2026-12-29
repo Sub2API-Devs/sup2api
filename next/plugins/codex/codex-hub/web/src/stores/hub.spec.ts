@@ -78,8 +78,7 @@ describe('stores/hub', () => {
           telemetry_online: 2,
           rate_limited: 1,
           auth_expired: 0,
-          error: 1,
-          disabled: 0
+          error: 1
         }
       })
     )
@@ -94,8 +93,7 @@ describe('stores/hub', () => {
       telemetry_online: 2,
       rate_limited: 1,
       auth_expired: 0,
-      error: 1,
-      disabled: 0
+      error: 1
     })
     expect(store.total.value).toBe(1)
     expect(store.accounts.value).toHaveLength(1)

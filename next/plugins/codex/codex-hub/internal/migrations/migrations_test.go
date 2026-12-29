@@ -14,7 +14,8 @@ func TestEmbeddedMigrationsList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migrations.List: %v", err)
 	}
-	if len(files) < 2 || files[0].Version != "0001_init.sql" || files[1].Version != "0002_account_parity_fields.sql" {
+	if len(files) < 3 || files[0].Version != "0001_init.sql" || files[1].Version != "0002_account_parity_fields.sql" ||
+		files[2].Version != "0003_remove_disabled_account_status.sql" {
 		t.Fatalf("unexpected migrations list: %+v", files)
 	}
 	sql := files[0].SQL

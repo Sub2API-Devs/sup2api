@@ -32,7 +32,8 @@ type refreshWireBody struct {
 }
 
 // EnsureValidToken returns valid credentials for accountID, proactively refreshing via
-// singleflight if the current access_token expires within 5 minutes.
+// singleflight if the current access_token is missing or expires within 5 minutes,
+// whatever the observed account status is.
 func (e *Engine) EnsureValidToken(ctx context.Context, accountID int64) (*AccountCredentials, error) {
 	if e == nil || e.accounts == nil {
 		return nil, errors.New("engine: account backend is not configured")
@@ -42,9 +43,6 @@ func (e *Engine) EnsureValidToken(ctx context.Context, accountID int64) (*Accoun
 		return nil, err
 	}
 	creds := info.ResolvedCredentials()
-	if e.isAuthExpiredWithDeadToken(info.Status, creds) {
-		return nil, newDeadTokenAuthRejectedError(accountID)
-	}
 	exp := effectiveTokenExpiry(creds)
 	if exp > 0 && exp <= e.now().Add(e.ensureWindow).Unix() && creds.RefreshToken != "" {
 		return e.RefreshToken(ctx, accountID, RefreshReasonProactive)
