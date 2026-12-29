@@ -1,0 +1,191 @@
+{
+  "apiVersion": 1,
+  "key": "antigravity",
+  "name": { "en": "Google Antigravity", "zh": "Google Antigravity" },
+  "description": {
+    "en": "Forwards native Gemini /v1beta/models/{model} and /v1/models/{model} (:generateContent, :streamGenerateContent, :countTokens) and core-converted /v1/chat/completions, /v1/responses, and /v1/messages requests to a dedicated antigravity-hub service using per-account API keys (agh_ak_...). Real Google OAuth tokens, residential proxies, single-flight token refresh, and client sessions stay isolated inside antigravity-hub. Only for the account owner's own use with their own Google AI subscription; do not pool several people's accounts or resell access.",
+    "zh": "通过单账号专属密钥（agh_ak_...）将原生 Gemini /v1beta/models/{model} 与 /v1/models/{model}（:generateContent、:streamGenerateContent、:countTokens）以及经核心转换的 /v1/chat/completions、/v1/responses 与 /v1/messages 请求转发至独立的 antigravity-hub 服务。真实 Google OAuth 令牌、住宅代理、单飞令牌刷新与客户端会话统一收敛在 antigravity-hub 内隔离运行。仅用于账号所有者用自己的 Google AI 订阅自用；不得把多人账号做成号池对外出售。"
+  },
+  "version": "0.1.0",
+  "publisher": "sub2api",
+  "icon": "assets/antigravity.svg",
+  "runtime": "grpc",
+  "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
+  "hostCompat": ">=0.3.31 <0.4.0",
+  "hostUICompat": "^4.5",
+
+  "capabilities": [
+    { "id": "platform.adapter.v1" },
+    { "id": "http.routes.v1" },
+    { "id": "app.events.v1" }
+  ],
+
+  "events": {
+    "subscribe": ["account.created", "account.updated", "account.deleted"],
+    "batchSize": 100
+  },
+
+  "accountTypes": [
+    {
+      "id": "antigravity_oauth",
+      "upstreamFields": [],
+      "label": { "en": "Google Antigravity · OAuth", "zh": "Google Antigravity · OAuth" },
+      "description": {
+        "en": "Your own Google AI subscription authorized through antigravity-hub's Google OAuth flow, imported from a refresh token, or bound directly via an existing antigravity-hub account key (agh_ak_...). Own use only; pooling or reselling accounts is not allowed.",
+        "zh": "通过 antigravity-hub 执行 Google OAuth 浏览器登录授权、导入 Refresh Token，或直接绑定 antigravity-hub 已有的单号密钥（agh_ak_...）。仅限自用，不得做成号池或转售。"
+      },
+      "form": { "mode": "native", "component": "AntigravityAuthForm" },
+      "creationGroup": "antigravity",
+      "authMethodLabel": { "en": "OAuth", "zh": "OAuth" },
+      "sensitiveFields": ["account_api_key", "refresh_token", "access_token"],
+      "modelAvailability": true,
+      "quota": {
+        "query": true,
+        "windows": [
+          { "key": "5h", "label": { "en": "5-hour usage", "zh": "5 小时用量" }, "shortLabel": { "en": "5h", "zh": "5 小时" } },
+          { "key": "7d", "label": { "en": "Weekly usage", "zh": "周用量" }, "shortLabel": { "en": "7d", "zh": "7 天" } }
+        ]
+      },
+      "defaultModels": [
+        "gemini-4-carbon",
+        "gemini-4-carbon-high",
+        "gemini-4-argon",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.1-pro-preview",
+        "gemini-3-pro-preview",
+        "gemini-3-flash-preview",
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5"
+      ],
+      "suggestedProtocols": ["openai.chat", "openai.responses", "anthropic.messages"],
+      "platforms": [
+        {
+          "platform": "gemini",
+          "answer": "passthrough",
+          "endpoints": [
+            "generate_content",
+            "stream_generate_content",
+            "count_tokens",
+            "generate_content_v1",
+            "stream_generate_content_v1",
+            "count_tokens_v1"
+          ]
+        }
+      ]
+    }
+  ],
+
+  "userPermissions": [
+    {
+      "key": "antigravity:manage",
+      "risk": "sensitive",
+      "defaults": { "admin": true, "operator": true },
+      "label": { "en": "Manage Google Antigravity accounts", "zh": "管理 Google Antigravity 账号" },
+      "description": {
+        "en": "Run Google OAuth authorizations, import refresh tokens, verify existing antigravity-hub account keys (agh_ak_...), update antigravity-hub settings, and probe accounts after verification to restore scheduling",
+        "zh": "通过 antigravity-hub 执行 Google OAuth 登录授权、导入 Refresh Token、校验已有单号密钥（agh_ak_...）、修改 antigravity-hub 全局设置，以及在完成二次验证后探活恢复账号调度"
+      }
+    },
+    {
+      "key": "antigravity:view",
+      "defaults": { "admin": true, "operator": true },
+      "label": { "en": "View Google Antigravity subscriptions and health", "zh": "查看 Google Antigravity 订阅与健康状态" },
+      "description": {
+        "en": "See the Google AI plan, project ID, egress health report, family group warnings, and verification or appeal links of readable Google Antigravity accounts",
+        "zh": "查看可读的 Google Antigravity 账号的 Google AI 套餐、项目 ID、出口体检结果、家庭组关联预警及二次验证或申诉链接"
+      }
+    }
+  ],
+
+  "routes": [
+    { "method": "POST", "path": "/hub/test", "scope": "admin", "permission": "antigravity:manage" },
+    { "method": "GET", "path": "/hub/settings", "scope": "admin", "permission": "antigravity:view" },
+    { "method": "PUT", "path": "/hub/settings", "scope": "admin", "permission": "antigravity:manage" },
+    { "method": "POST", "path": "/account/remote", "scope": "admin", "permission": "antigravity:view", "accounts": { "action": "read", "from": ["body:account_id"] } },
+    { "method": "POST", "path": "/auth/google/start", "scope": "admin", "permission": "antigravity:manage" },
+    { "method": "POST", "path": "/auth/google/exchange", "scope": "admin", "permission": "antigravity:manage" },
+    { "method": "POST", "path": "/auth/token/import", "scope": "admin", "permission": "antigravity:manage" },
+    { "method": "POST", "path": "/auth/key/verify", "scope": "admin", "permission": "antigravity:manage" },
+    { "method": "POST", "path": "/subscription/summary", "scope": "admin", "permission": "antigravity:view", "accounts": { "action": "read", "from": ["body:account_ids"] } },
+    { "method": "POST", "path": "/issue/summary", "scope": "admin", "permission": "antigravity:view", "accounts": { "action": "read", "from": ["body:account_ids"] } },
+    { "method": "POST", "path": "/issue/probe", "scope": "admin", "permission": "antigravity:manage", "accounts": { "action": "update", "from": ["body:account_id"] } }
+  ],
+
+  "ui": {
+    "slots": [
+      { "slot": "account.list.quota", "component": "AntigravityPlanBadge", "permission": "antigravity:view", "accountTypes": ["antigravity_oauth"] },
+      { "slot": "account.list.quota", "component": "AntigravityIssueBadge", "permission": "antigravity:view", "accountTypes": ["antigravity_oauth"] },
+      { "slot": "account.detail.tabs", "component": "AntigravityAccountTab", "permission": "antigravity:view", "accountTypes": ["antigravity_oauth"] }
+    ],
+    "accountActions": [
+      {
+        "id": "issue-recovery",
+        "label": { "en": "Verification & recovery", "zh": "二次验证与恢复" },
+        "icon": "shield",
+        "permission": "antigravity:manage",
+        "component": "AntigravityIssueModal",
+        "accountTypes": ["antigravity_oauth"]
+      }
+    ],
+    "native": { "entry": "ui/native/entry.js" },
+    "settings": {
+      "mode": "native",
+      "component": "AntigravitySettings",
+      "secrets": [{ "path": "hub_api_key" }],
+      "upstreamFields": ["hub_base_url"]
+    }
+  },
+
+  "resources": { "memoryMB": 128, "cpu": 0.5, "maxThreads": 128, "maxOpenFiles": 4096 },
+
+  "hostPermissions": [
+    {
+      "id": "platform.register",
+      "reason": {
+        "en": "Register the Google Antigravity OAuth account type for the built-in gemini platform",
+        "zh": "为内置 gemini 平台注册 Google Antigravity OAuth 账号类型"
+      }
+    },
+    {
+      "id": "accounts.auto_state",
+      "scope": { "types": "own" },
+      "reason": {
+        "en": "Clear the automatic disable and cooldown set by this plugin once an account passes verification probe or receives new credentials",
+        "zh": "当账号完成二次验证并通过探活或更换新凭证后，解除本插件对该账号设置的自动停用与冷却"
+      }
+    },
+    {
+      "id": "kv",
+      "reason": {
+        "en": "Store per-model quota cooldowns, pending verification or ban issues, authorization sessions, and cached subscription and egress summaries across cluster nodes",
+        "zh": "在集群节点间保存单模型配额冷却、待二次验证或封禁事项、授权会话以及订阅与出口体检摘要缓存"
+      }
+    },
+    {
+      "id": "events",
+      "scope": { "subscribe": ["account.created", "account.updated", "account.deleted"] },
+      "reason": {
+        "en": "Synchronize account creation, name, proxy, and deletion with antigravity-hub and clear stale model cooldowns and issues when credentials change",
+        "zh": "在账号新建、修改名称或代理、删除时同步到 antigravity-hub，并在更换凭证时清理旧的模型冷却与异常事项"
+      }
+    },
+    {
+      "id": "routes.admin",
+      "reason": {
+        "en": "Admin endpoints for antigravity-hub connection tests, remote settings, Google OAuth and refresh token import, key verification, summaries, and verification recovery probes",
+        "zh": "供控制台调用的 antigravity-hub 连通性测试、远端设置、Google OAuth 与 Refresh Token 导入、单号密钥校验、状态摘要及二次验证探活恢复接口"
+      }
+    },
+    {
+      "id": "ui.native",
+      "reason": {
+        "en": "The account form (AntigravityAuthForm), plan and issue badges (AntigravityPlanBadge, AntigravityIssueBadge), verification recovery modal (AntigravityIssueModal), detail tab (AntigravityAccountTab), and plugin settings form (AntigravitySettings)",
+        "zh": "账号授权表单（AntigravityAuthForm）、套餐与异常徽章（AntigravityPlanBadge、AntigravityIssueBadge）、二次验证恢复弹窗（AntigravityIssueModal）、账号详情标签页（AntigravityAccountTab）以及插件设置页面（AntigravitySettings）"
+      }
+    }
+  ]
+}
