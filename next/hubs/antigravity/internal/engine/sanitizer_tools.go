@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"cmp"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -9,7 +8,6 @@ import (
 
 var (
 	reSignatureErr400 = regexp.MustCompile(`(?i)thought_?signature|Corrupted thought|invalid.*signature`)
-	reGemini3Or4      = regexp.MustCompile(`(?i)^gemini-(?:3(?:\.\d+)?|4)\b`)
 )
 
 func normalizeRequestTools(raw any) ([]any, bool) {
@@ -61,21 +59,6 @@ func collectCleanDecls(dst, decls []any, seen map[string]bool) []any {
 	return dst
 }
 
-func cleanJSONSchema(schema map[string]any) map[string]any {
-	out := make(map[string]any, len(schema))
-	for k, v := range schema {
-		if k == "$schema" || k == "additionalProperties" || k == "$defs" || k == "definitions" {
-			continue
-		}
-		if sub, ok := v.(map[string]any); ok {
-			out[k] = cleanJSONSchema(sub)
-		} else {
-			out[k] = v
-		}
-	}
-	return out
-}
-
 func normalizeToolConfig(raw any) map[string]any {
 	tm, _ := raw.(map[string]any)
 	fcc, _ := firstAny(tm, "functionCallingConfig", "function_calling_config").(map[string]any)
@@ -93,25 +76,6 @@ func normalizeToolConfig(raw any) map[string]any {
 		return nil
 	}
 	return map[string]any{"functionCallingConfig": out}
-}
-
-func normalizeGenerationConfig(raw any, model string) map[string]any {
-	gm, _ := raw.(map[string]any)
-	if gm == nil {
-		return nil
-	}
-	out := cloneJSONMap(gm)
-	if reGemini3Or4.MatchString(model) {
-		if tc, ok := firstAny(out, "thinkingConfig", "thinking_config").(map[string]any); ok {
-			delete(out, "thinking_config")
-			lv := strings.ToUpper(strings.TrimSpace(cmp.Or(strField(tc, "thinkingLevel"), strField(tc, "thinking_level"), "HIGH")))
-			if lv != "LOW" && lv != "MEDIUM" && lv != "HIGH" {
-				lv = "HIGH"
-			}
-			out["thinkingConfig"] = map[string]any{"includeThoughts": true, "thinkingLevel": lv}
-		}
-	}
-	return out
 }
 
 // IsSignatureError reports whether an upstream HTTP 400 was caused by a mismatched or corrupted thoughtSignature.

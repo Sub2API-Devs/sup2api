@@ -31,7 +31,7 @@ func (e *Engine) resolveOnboardingProxy(ctx context.Context, accountID int64, ex
 	if explicitProxy != "" {
 		return explicitProxy
 	}
-	if accountID > 0 && e.accounts != nil {
+	if accountID > 0 {
 		if rec, err := e.accounts.GetAccountRecord(ctx, accountID); err == nil && rec != nil {
 			return rec.ProxyURL
 		}
@@ -44,11 +44,7 @@ func (e *Engine) maybeVerifyLoginEgress(ctx context.Context, accountID int64, pr
 	if !settings.VerifyEgressOnLogin {
 		return "", nil
 	}
-	var peers []AccountPeer
-	if e.accounts != nil {
-		peers, _ = e.accounts.ListAccountPeers(ctx)
-	}
-	rep, err := e.CheckProxyEgress(ctx, accountID, proxyURL, peers)
+	rep, err := e.CheckProxyEgress(ctx, accountID, proxyURL)
 	if err != nil {
 		return "", e.toHubError(err, proxyURL)
 	}
@@ -69,19 +65,19 @@ func (e *Engine) maybeVerifyLoginEgress(ctx context.Context, accountID int64, pr
 }
 
 func (e *Engine) finalizeOnboardedAccount(ctx context.Context, args onboardBuildArgs) (*OnboardedAccountData, error) {
-	prof, verifyURL, fatalErr := e.DiscoverGoogleAccount(ctx, args.accountID, args.tokens.AccessToken, args.proxyURL)
+	prof, verify, fatalErr := e.DiscoverGoogleAccount(ctx, args.accountID, args.tokens.AccessToken, args.proxyURL)
 	if fatalErr != nil {
 		return nil, fatalErr
 	}
 	email := cmp.Or(prof.Email, args.hintEmail)
 	status := "active"
 	statusReason := ""
-	if verifyURL != "" {
+	if verify.Required {
 		status = "error"
 		statusReason = "verification_required: Google requires interactive account verification / Google 要求账号完成二次身份验证"
 	}
 	return &OnboardedAccountData{
-		Name:          cmp.Or(args.name, email, prof.SubjectID, "antigravity-account"),
+		Name:          args.name, // the store names a new account after its email and keeps the name of an old one
 		AuthType:      cmp.Or(args.authType, "google_oauth"),
 		Email:         email,
 		SubjectID:     prof.SubjectID,
@@ -93,16 +89,22 @@ func (e *Engine) finalizeOnboardedAccount(ctx context.Context, args onboardBuild
 		ClearProxy:    args.clearProxy,
 		AccountID:     args.accountID,
 		AccountAPIKey: args.accountAPIKey,
-		VerifyURL:     verifyURL,
+		VerifyURL:     verify.URL,
 		Status:        status,
 		StatusReason:  statusReason,
 		EgressJSON:    args.egressJSON,
 	}, nil
 }
 
-// DiscoverGoogleAccount queries userinfo + loadCodeAssist (+ onboardUser when project is empty).
-// When Google responds with 403 VALIDATION_REQUIRED, verifyURL is returned without failing onboarding (§2.2 #11).
-func (e *Engine) DiscoverGoogleAccount(ctx context.Context, accountID int64, accessToken, proxyURL string) (DiscoveredProfile, string, *hubcore.HubError) {
+// Verification says whether Google wants the owner to verify the account first, and where. URL may be unknown.
+type Verification struct {
+	Required bool
+	URL      string
+}
+
+// DiscoverGoogleAccount queries userinfo + loadCodeAssist (+ onboardUser when project is empty). An account waiting
+// for verification is no error: it is stored as such (§2.2 #11).
+func (e *Engine) DiscoverGoogleAccount(ctx context.Context, accountID int64, accessToken, proxyURL string) (DiscoveredProfile, Verification, *hubcore.HubError) {
 	var prof DiscoveredProfile
 	if email, sub := e.fetchGoogleUserInfo(ctx, accountID, accessToken, proxyURL); email != "" || sub != "" {
 		prof.Email = email
@@ -116,12 +118,12 @@ func (e *Engine) DiscoverGoogleAccount(ctx context.Context, accountID int64, acc
 	rawBody, _ := json.Marshal(caBody)
 	resp, err := e.postV1InternalOnce(ctx, AccountRecord{ID: accountID, ProxyURL: proxyURL}, accessToken, "loadCodeAssist", rawBody, false)
 	if err != nil {
-		return prof, "", e.toHubError(err, proxyURL, accessToken)
+		return prof, Verification{}, e.toHubError(err, proxyURL, accessToken)
 	}
 	bodyBytes, rErr := readResponseBodyMaybeGzip(resp, 256*1024)
 	_ = resp.Body.Close()
 	if rErr != nil {
-		return prof, "", nil
+		return prof, Verification{}, nil
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -132,25 +134,25 @@ func (e *Engine) DiscoverGoogleAccount(ctx context.Context, accountID int64, acc
 			Body:        bodyBytes,
 		})
 		if cf.HubErr != nil && cf.HubErr.Code == hubcore.CodeVerificationRequired {
-			return prof, cf.VerifyURL, nil
+			return prof, Verification{Required: true, URL: cf.VerifyURL}, nil
 		}
 		if cf.HubErr != nil && (cf.HubErr.Code == hubcore.CodeAccountBanned || cf.HubErr.Code == hubcore.CodeProxyError || cf.HubErr.Code == hubcore.CodeUpstreamAuthRejected) {
 			cf.HubErr.Message = e.Redact(cf.HubErr.Message, proxyURL, accessToken)
-			return prof, "", cf.HubErr
+			return prof, Verification{}, cf.HubErr
 		}
-		return prof, "", nil
+		return prof, Verification{}, nil
 	}
 
-	tierID, projectID, verifyURL := parseLoadCodeAssistJSON(bodyBytes)
+	tierID, projectID, verify := parseLoadCodeAssistJSON(bodyBytes)
 	if tierID != "" {
 		prof.PlanType = tierID
 		prof.PlanLabel = TierLabelFor(tierID)
 	}
-	if projectID == "" && tierID != "" && verifyURL == "" {
+	if projectID == "" && tierID != "" && !verify.Required {
 		projectID = e.tryOnboardProject(ctx, accountID, accessToken, proxyURL, tierID)
 	}
 	prof.ProjectID = projectID
-	return prof, verifyURL, nil
+	return prof, verify, nil
 }
 
 func (e *Engine) fetchGoogleUserInfo(ctx context.Context, accountID int64, accessToken, proxyURL string) (email, sub string) {
@@ -203,23 +205,27 @@ func (e *Engine) tryOnboardProject(ctx context.Context, accountID int64, accessT
 	return extractCloudProjectField(inner)
 }
 
-func parseLoadCodeAssistJSON(raw []byte) (tierID, projectID, verifyURL string) {
+// parseLoadCodeAssistJSON reads the tier and project of an account. One that has no project and is told to verify
+// itself cannot work yet, even if Google already offers it the free tier.
+func parseLoadCodeAssistJSON(raw []byte) (tierID, projectID string, verify Verification) {
 	var doc map[string]any
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
-		return "", "", ""
+		return "", "", verify
 	}
 	tierID = cmp.Or(readTierID(doc["paidTier"]), readTierID(doc["currentTier"]))
 	projectID = extractCloudProjectField(doc)
-	if tiers, ok := doc["ineligibleTiers"].([]any); ok {
-		for _, item := range tiers {
-			tm, _ := item.(map[string]any)
-			rc := strings.ToUpper(firstString(tm, "reasonCode", "reason_code"))
-			if rc == "VALIDATION_REQUIRED" && tierID == "" {
-				verifyURL = SanitizeHTTPSURL(firstString(tm, "validationUrl", "validation_url", "verify_url"))
-			}
+	tiers, _ := doc["ineligibleTiers"].([]any)
+	if projectID != "" {
+		return tierID, projectID, verify
+	}
+	for _, item := range tiers {
+		tm, _ := item.(map[string]any)
+		link := SanitizeHTTPSURL(firstString(tm, "validationUrl", "validation_url", "verify_url"))
+		if strings.EqualFold(firstString(tm, "reasonCode", "reason_code"), "VALIDATION_REQUIRED") || link != "" {
+			verify = Verification{Required: true, URL: cmp.Or(verify.URL, link)}
 		}
 	}
-	return tierID, projectID, verifyURL
+	return tierID, projectID, verify
 }
 
 func readTierID(v any) string {

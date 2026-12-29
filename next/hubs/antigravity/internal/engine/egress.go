@@ -22,8 +22,8 @@ var (
 	stickySessUserRE  = regexp.MustCompile(`(?i)(?:sessid|session)[-_]`)
 	stickyCCUserRE    = regexp.MustCompile(`(?i)(?:^|[-_])(?:cc|country)[-_]`)
 
-	idcHighRiskRE = regexp.MustCompile(`(?i)SkyQuantum|Ether\s*Web|Latitude(?:\.sh)?|Packethub|Clouvider|G-?Core|Serverius|QuadraNet|FranTech|BuyVM|Stark\s*Industries|Free\s*Cloud|DigitalOcean|Vultr|Choopa|The\s*Constant|Linode|Akamai\s*Connected|Hetzner|OVH|Contabo|M247|Datacamp|CDN77|Zenlayer|HostRoyale|Leaseweb|Psychz|Multacom|ColoCrossing|Cogent\s*(?:Cloud|Communications)|Alibaba|Tencent|Amazon|AWS|Google\s*Cloud|Microsoft\s*Corporation|Oracle|Kamatera|\bHost\b|Hosting|Datacenter|Data\s*Center|Server|VPS|Colocation`)
-	ispLowRiskRE  = regexp.MustCompile(`(?i)AT&T|Comcast|Verizon|Charter|Spectrum|Cox\s*Communications|Frontier|CenturyLink|Qwest|Lumen|T-Mobile|Windstream|Optimum|Altice|Mediacom|EarthLink|Sonic|Bell\s*Canada|Telus|Rogers|Virgin\s*Media|British\s*Telecom|\bBT\b|KDDI|NTT|SoftBank|Chunghwa|Korea\s*Telecom|Singtel|StarHub`)
+	idcHighRiskRE = regexp.MustCompile(`(?i)SkyQuantum|Ether\s*Web|Latitude(?:\.sh)?|Packethub|Clouvider|G-?Core|Serverius|QuadraNet|FranTech|BuyVM|Stark\s*Industries|Free\s*Cloud|DigitalOcean|Vultr|Choopa|The\s*Constant|Linode|Akamai\s*Connected|Hetzner|OVH|Contabo|M247|Datacamp|CDN77|Zenlayer|HostRoyale|Leaseweb|Psychz|Multacom|ColoCrossing|\bCogent\b|\bGTT\b|Level\s*3|\bNTT\s*(?:America|Communications|Global|Ltd|PC)|Hurricane\s*Electric|Cloudflare|Fastly|Alibaba|Tencent|Amazon|AWS|Google\s*Cloud|Microsoft\s*Corporation|Oracle|Kamatera|\bHost\b|Hosting|Datacenter|Data\s*Center|Server|VPS|Colocation`)
+	ispLowRiskRE  = regexp.MustCompile(`(?i)AT&T|Comcast|Verizon|Charter|Spectrum|Cox\s*Communications|Frontier|CenturyLink|Qwest|Lumen|T-Mobile|Windstream|Optimum|Altice|Mediacom|EarthLink|Sonic|Bell\s*Canada|Telus|Rogers|Virgin\s*Media|British\s*Telecom|\bBT\b|KDDI|\bNTT\s*(?:DOCOMO|East|West)|\bOCN\b|SoftBank|Chunghwa|Korea\s*Telecom|Singtel|StarHub`)
 )
 
 // IPv4Subnet24 extracts the /24 CIDR block of an IPv4 literal (e.g. "198.51.100.25" -> "198.51.100.0/24").
@@ -52,40 +52,6 @@ func ClassifyASNOrg(org string) (kind, risk, label string) {
 		return "isp", "low", "Residential ISP / 原生住宅宽带"
 	}
 	return "commercial", "medium", "Commercial Network / 普通商业网络"
-}
-
-// EgressPeerIndex holds precomputed O(1) maps of peer /24 subnets and tainted banned-account IPs.
-type EgressPeerIndex struct {
-	bySubnet24  map[string][]int64
-	taintedByIP map[string]string
-}
-
-// BuildEgressPeerIndex builds an O(1) lookup index across all persisted accounts in the Hub.
-func BuildEgressPeerIndex(peers []AccountPeer) *EgressPeerIndex {
-	idx := &EgressPeerIndex{
-		bySubnet24:  make(map[string][]int64),
-		taintedByIP: make(map[string]string),
-	}
-	for _, p := range peers {
-		rep := ParseStoredEgressJSON(p.EgressJSON)
-		if rep == nil || rep.IP == "" {
-			continue
-		}
-		sub := rep.Subnet24
-		if sub == "" {
-			sub = IPv4Subnet24(rep.IP)
-		}
-		if sub != "" {
-			idx.bySubnet24[sub] = append(idx.bySubnet24[sub], p.ID)
-		}
-		if strings.TrimSpace(p.BanCode) != "" && idx.taintedByIP[rep.IP] == "" {
-			idx.taintedByIP[rep.IP] = fmt.Sprintf("#%d (%s)", p.ID, strings.TrimSpace(p.BanCode))
-		}
-	}
-	for k := range idx.bySubnet24 {
-		slices.Sort(idx.bySubnet24[k])
-	}
-	return idx
 }
 
 // ParseStoredEgressJSON decodes persisted accounts.egress_json; returns nil when never checked.
@@ -121,18 +87,10 @@ func EvaluateEgressReport(base EgressReport, proxyURL string, selfID int64, idx 
 	out.Warnings = []string{}
 	out.TaintedBy = ""
 
-	if idx != nil && out.Subnet24 != "" {
-		for _, pid := range idx.bySubnet24[out.Subnet24] {
-			if pid != selfID {
-				out.SubnetPeers = append(out.SubnetPeers, pid)
-			}
-		}
-	}
-	if idx != nil && out.IP != "" {
-		if tb := idx.taintedByIP[out.IP]; tb != "" && !strings.HasPrefix(tb, fmt.Sprintf("#%d ", selfID)) {
-			out.TaintedBy = tb
-		}
-	}
+	out.SubnetPeers = append(out.SubnetPeers, idx.subnetPeers(out.Subnet24, selfID)...)
+	proxyFP := idx.proxyFPOf(selfID, proxyURL)
+	out.TaintedBy = idx.taintedBy(out.IP, proxyFP, selfID)
+	sharedWith := idx.sharedWith(out.IP, proxyFP, selfID)
 
 	if strings.TrimSpace(proxyURL) != "" {
 		host, isRot, rotWarn := inspectPlainProxyURL(proxyURL)
@@ -162,10 +120,14 @@ func EvaluateEgressReport(base EgressReport, proxyURL string, selfID int64, idx 
 	if out.TaintedBy != "" {
 		out.Warnings = append(out.Warnings, "Egress IP previously used by banned account "+out.TaintedBy+" / 出口 IP 曾被已封禁账号 "+out.TaintedBy+" 使用")
 	}
+	if len(sharedWith) > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("Shares its exit IP or proxy with %s / 与账号 %s 共用同一出口 IP 或代理", formatAccountIDs(sharedWith), formatAccountIDs(sharedWith)))
+	}
 
 	blocked := (settings.BlockDatacenterASN && out.ASNKind == "idc") ||
 		(settings.BlockSameSubnet24 && len(out.SubnetPeers) > 0) ||
-		(settings.BlockTaintedIP && out.TaintedBy != "")
+		(settings.BlockTaintedIP && out.TaintedBy != "") ||
+		(settings.BlockSharedEgress && len(sharedWith) > 0)
 	if blocked {
 		out.Verdict = "blocked"
 	} else if out.ASNKind == "idc" || out.ASNKind == "rotating" || isRotating || len(out.SubnetPeers) > 0 || out.TaintedBy != "" || len(out.Warnings) > 0 {
@@ -190,13 +152,14 @@ func inspectPlainProxyURL(proxyURL string) (host string, isRotating bool, rotati
 	if u.User != nil {
 		user = u.User.Username()
 	}
-	if rotatingGatewayRE.MatchString(host) {
-		hasSticky := pinnedIPUserRE.MatchString(user) || (stickySessUserRE.MatchString(user) && stickyCCUserRE.MatchString(user))
-		if !hasSticky {
-			return host, true, fmt.Sprintf("Rotating proxy gateway %s lacks sticky session (cc + sessid) / 动态轮换网关 %s 未绑定国家与粘性会话", host, host)
-		}
+	if rotatingGatewayRE.MatchString(host) && !hasStickySession(user) {
+		return host, true, fmt.Sprintf("Rotating proxy gateway %s lacks sticky session (cc + sessid) / 动态轮换网关 %s 未绑定国家与粘性会话", host, host)
 	}
 	return host, false, ""
+}
+
+func hasStickySession(proxyUser string) bool {
+	return pinnedIPUserRE.MatchString(proxyUser) || (stickySessUserRE.MatchString(proxyUser) && stickyCCUserRE.MatchString(proxyUser))
 }
 
 func inspectHighRiskProxyHost(host string, highRiskHosts []string) string {
@@ -212,7 +175,7 @@ func inspectHighRiskProxyHost(host string, highRiskHosts []string) string {
 }
 
 // CheckProxyEgress performs a live egress probe against settings.EgressCheckURL through transport.Pool.
-func (e *Engine) CheckProxyEgress(ctx context.Context, accountID int64, proxyURL string, peers []AccountPeer) (*EgressReport, error) {
+func (e *Engine) CheckProxyEgress(ctx context.Context, accountID int64, proxyURL string) (*EgressReport, error) {
 	settings := e.Settings()
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -253,7 +216,6 @@ func (e *Engine) CheckProxyEgress(ctx context.Context, accountID int64, proxyURL
 	if err := json.Unmarshal(body, &payload); err != nil || strings.TrimSpace(payload.IP) == "" {
 		return nil, fmt.Errorf("egress endpoint returned invalid IP JSON / 出口检测服务未返回有效 IP")
 	}
-	idx := BuildEgressPeerIndex(peers)
 	evaluated := EvaluateEgressReport(EgressReport{
 		IP:        strings.TrimSpace(payload.IP),
 		Country:   strings.ToUpper(strings.TrimSpace(payload.Country)),
@@ -262,6 +224,6 @@ func (e *Engine) CheckProxyEgress(ctx context.Context, accountID int64, proxyURL
 		Timezone:  strings.TrimSpace(payload.Timezone),
 		Org:       strings.TrimSpace(payload.Org),
 		CheckedAt: time.Now().UTC().Format(time.RFC3339),
-	}, proxyURL, accountID, idx, settings)
+	}, proxyURL, accountID, e.Peers(ctx).Egress, settings)
 	return &evaluated, nil
 }

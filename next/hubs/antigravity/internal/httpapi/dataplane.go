@@ -171,7 +171,7 @@ func (s *Server) handleStreamGenerateContent(c *gin.Context, in engine.GenerateI
 		}
 		return nil
 	})
-	if err == nil || isClientCanceledErr(reqCtx, err) {
+	if err == nil || errors.Is(reqCtx.Err(), context.Canceled) {
 		return
 	}
 	if !committed {
@@ -213,6 +213,7 @@ func (s *Server) authenticateAndResolveDataplane(c *gin.Context) (*authz.Princip
 	if !ok {
 		return nil, nil, false
 	}
+	generation := s.eng.Generation(targetID) // before the account is read, see there
 	rec, activeKeyID, err := s.backend.GetAccountRecordWithKeyID(ctx, targetID)
 	if err != nil {
 		if errors.Is(err, ErrAccountNotFound) {
@@ -241,6 +242,7 @@ func (s *Server) authenticateAndResolveDataplane(c *gin.Context) (*authz.Princip
 		})
 		return nil, nil, false
 	}
+	rec.Generation = generation
 	return p, rec, true
 }
 
@@ -258,13 +260,12 @@ func (s *Server) authorizeDataplaneAccountID(c *gin.Context, p *authz.Principal)
 	hdrAcc := strings.TrimSpace(c.GetHeader(identity.Identity.HeaderAccountID()))
 	if p.IsAccountKey() {
 		allowed, err := s.enforcer.Enforce(p.Subject(), store.ResourceModels, authz.ActionInvoke)
-		if err != nil || !allowed {
-			hubhttp.WriteHubError(c, &hubcore.HubError{
-				HTTPStatus: http.StatusForbidden,
-				Type:       hubcore.TypeInvalidRequest,
-				Code:       "forbidden",
-				Message:    "Insufficient permissions / 权限不足",
-			})
+		if err != nil {
+			writePolicyUnavailable(c)
+			return 0, false
+		}
+		if !allowed {
+			writeAccountKeyRequired(c)
 			return 0, false
 		}
 		if hdrAcc != "" {
@@ -283,13 +284,12 @@ func (s *Server) authorizeDataplaneAccountID(c *gin.Context, p *authz.Principal)
 	}
 
 	allowed, err := s.enforcer.Enforce(p.Subject(), authz.ResourceAccounts, authz.ActionWrite)
-	if err != nil || !allowed || hdrAcc == "" {
-		hubhttp.WriteHubError(c, &hubcore.HubError{
-			HTTPStatus: http.StatusForbidden,
-			Type:       hubcore.TypeInvalidRequest,
-			Code:       "account_key_required",
-			Message:    "Per-account API key or X-Antigravity-Hub-Account-Id required / 需要单号密钥或指定目标账号 ID",
-		})
+	if err != nil {
+		writePolicyUnavailable(c)
+		return 0, false
+	}
+	if !allowed || hdrAcc == "" {
+		writeAccountKeyRequired(c)
 		return 0, false
 	}
 	parsedID, pErr := strconv.ParseInt(hdrAcc, 10, 64)
@@ -303,6 +303,24 @@ func (s *Server) authorizeDataplaneAccountID(c *gin.Context, p *authz.Principal)
 		return 0, false
 	}
 	return parsedID, true
+}
+
+func writePolicyUnavailable(c *gin.Context) {
+	hubhttp.WriteHubError(c, &hubcore.HubError{
+		HTTPStatus: http.StatusServiceUnavailable,
+		Type:       hubcore.TypeServer,
+		Code:       "service_unavailable",
+		Message:    "Permission check unavailable / 权限校验暂不可用",
+	})
+}
+
+func writeAccountKeyRequired(c *gin.Context) {
+	hubhttp.WriteHubError(c, &hubcore.HubError{
+		HTTPStatus: http.StatusForbidden,
+		Type:       hubcore.TypeInvalidRequest,
+		Code:       "account_key_required",
+		Message:    "Per-account API key or X-Antigravity-Hub-Account-Id required / 需要单号密钥或指定目标账号 ID",
+	})
 }
 
 func (s *Server) writeDataplaneError(c *gin.Context, acc engine.AccountRecord, err error) {
@@ -322,8 +340,4 @@ func (s *Server) asHubError(acc engine.AccountRecord, err error) *hubcore.HubErr
 		Code:       hubcore.CodeUpstreamBadGateway,
 		Message:    s.eng.Redact(err.Error(), acc.ProxyURL, acc.Tokens.AccessToken, acc.Tokens.RefreshToken),
 	}
-}
-
-func isClientCanceledErr(ctx context.Context, err error) bool {
-	return ctx != nil && ctx.Err() != nil && errors.Is(err, context.Canceled)
 }

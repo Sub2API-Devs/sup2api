@@ -5,60 +5,65 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
-// ExtractReasonCode extracts an official Google IneligibleTier / ErrorInfo reasonCode from JSON or raw text.
-func ExtractReasonCode(body []byte) string {
-	if len(body) == 0 {
-		return ""
-	}
+// rePlainReason finds a reason code in a 403 that is not JSON. UNKNOWN is an ordinary word there and left out.
+var rePlainReason = regexp.MustCompile(`\b(?:GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT|PUP_ACCOUNT_RESTRICTED|RESTRICTED_DASHER_USER|UNSUPPORTED_LOCATION|VALIDATION_REQUIRED|RESTRICTED_NETWORK|CONSUMER_SUSPENDED|INELIGIBLE_ACCOUNT|UNSUPPORTED_CLIENT|PROXY_UNREACHABLE|ACCOUNT_DISABLED|SERVICE_DISABLED|UNKNOWN_LOCATION|NON_USER_ACCOUNT|RESTRICTED_AGE|TOS_VIOLATION|DASHER_USER|BYOID_USER)\b`)
+
+// ExtractReasonCode reads Google's reason code from the fields made for it: the reason of an error, of one of its
+// details or of an ineligible tier. Free text is never searched in JSON, for messages quote what the caller sent.
+func ExtractReasonCode(status int, body []byte) string {
 	var parsed any
-	if json.Unmarshal(body, &parsed) == nil && parsed != nil {
-		if code := walkJSONReasonKey(parsed, 0); code != "" {
-			return code
+	if json.Unmarshal(body, &parsed) != nil {
+		if status == http.StatusForbidden {
+			return string(rePlainReason.Find(body))
 		}
-	}
-	text := string(body)
-	for _, code := range orderedReasonCodes {
-		if strings.Contains(text, code) {
-			return code
-		}
-	}
-	return ""
-}
-
-func walkJSONReasonKey(node any, depth int) string {
-	if node == nil || depth > 7 {
 		return ""
 	}
-	switch v := node.(type) {
-	case map[string]any:
-		return walkMapReasonKey(v, depth)
-	case []any:
-		for _, elem := range v {
-			if hit := walkJSONReasonKey(elem, depth+1); hit != "" {
-				return hit
+	if list, ok := parsed.([]any); ok && len(list) > 0 {
+		parsed = list[0]
+	}
+	root, _ := parsed.(map[string]any)
+	for _, node := range []any{root["error"], root["response"], root} {
+		obj, _ := node.(map[string]any)
+		if code := reasonOfError(obj); code != "" {
+			return code
+		}
+	}
+	return ""
+}
+
+func reasonOfError(obj map[string]any) string {
+	if code := knownReason(obj); code != "" {
+		return code
+	}
+	for _, key := range []string{"details", "ineligibleTiers", "errors"} {
+		list, _ := obj[key].([]any)
+		for _, item := range list {
+			detail, _ := item.(map[string]any)
+			if code := knownReason(detail); code != "" {
+				return code
+			}
+			meta, _ := detail["metadata"].(map[string]any)
+			if code := knownReason(meta); code != "" {
+				return code
 			}
 		}
 	}
 	return ""
 }
 
-func walkMapReasonKey(m map[string]any, depth int) string {
-	for _, k := range []string{"reasonCode", "reason_code", "reason"} {
-		if raw, ok := m[k].(string); ok {
-			norm := strings.ToUpper(strings.TrimSpace(raw))
-			if knownReasonSet[norm] {
-				return norm
-			}
-		}
-	}
-	for _, val := range m {
-		if hit := walkJSONReasonKey(val, depth+1); hit != "" {
-			return hit
+func knownReason(obj map[string]any) string {
+	for _, key := range []string{"reasonCode", "reason_code", "reason"} {
+		if code := strings.ToUpper(strings.TrimSpace(strField(obj, key))); knownReasonSet[code] {
+			return code
 		}
 	}
 	return ""
@@ -167,16 +172,21 @@ func ParseRetryAfterHeader(raw string, now time.Time) int {
 	return 0
 }
 
-func parseBodyRetrySeconds(body []byte) int {
-	m := reDurationSec.FindSubmatch(body)
-	if len(m) != 2 {
-		return 0
+// parseBodyRetrySeconds returns the longest wait an error body asks for, as a duration ("42s", "4h32m10s") or as the
+// time of a quota reset.
+func parseBodyRetrySeconds(body []byte, now time.Time) int {
+	longest := 0
+	for _, m := range reRetryDelay.FindAllSubmatch(body, -1) {
+		if d, err := time.ParseDuration(strings.TrimSpace(string(m[1]))); err == nil {
+			longest = max(longest, hubcore.RetryAfterSeconds(d))
+		}
 	}
-	f, err := strconv.ParseFloat(string(m[1]), 64)
-	if err != nil || f <= 0 {
-		return 0
+	for _, m := range reQuotaResetTime.FindAllSubmatch(body, -1) {
+		if at, err := time.Parse(time.RFC3339, strings.TrimSpace(string(m[1]))); err == nil {
+			longest = max(longest, hubcore.RetryAfterSeconds(at.Sub(now)))
+		}
 	}
-	return int(math.Ceil(f))
+	return longest
 }
 
 func extractUpstreamMessage(body []byte) string {
@@ -202,9 +212,15 @@ func containsVerifyPrompt(body []byte) bool {
 	return strings.Contains(lower, "verify your account") || strings.Contains(lower, "verification required")
 }
 
+// clipString cuts s to at most maxBytes without splitting a character, and drops what was not UTF-8 to begin with:
+// PostgreSQL takes neither.
 func clipString(s string, maxBytes int) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "")
 	if len(s) <= maxBytes {
 		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
 	}
 	return s[:maxBytes]
 }

@@ -52,7 +52,7 @@ func (s *Server) handleSelfUsage(c *gin.Context) {
 	s.touchPrincipalKey(p)
 
 	ctx := c.Request.Context()
-	rec, err := s.backend.GetAccountRecord(ctx, p.AccountID)
+	rec, err := s.eng.LoadAccount(ctx, p.AccountID)
 	if err != nil {
 		s.respondControlError(c, err)
 		return

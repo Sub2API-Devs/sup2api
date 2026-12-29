@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -53,6 +54,14 @@ type mockGoogleUpstream struct {
 	quotaSumBody    string
 	egressIP        string
 	egressOrg       string
+	subjectID       string
+	genDocs         []string      // bodies of the generation calls
+	streamRaw       []byte        // sent as the whole stream instead of genStreamFrames
+	streamEncoding  string        // its Content-Encoding
+	refreshStarted  chan struct{} // when set, /token reports a call here and waits for refreshRelease
+	refreshRelease  chan struct{}
+	genStarted      chan struct{} // the same for generation calls
+	genRelease      chan struct{}
 	genCalls        atomic.Int32
 	refreshCalls    atomic.Int32
 }
@@ -68,12 +77,20 @@ func newMockGoogleUpstream(t *testing.T) *mockGoogleUpstream {
 		quotaBody:      `{"buckets":[{"modelId":"gemini-2.5-flash","remainingFraction":0.8,"resetTime":"2026-12-30T00:00:00Z"}]}`,
 		quotaSumBody:   `{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.8,"resetTime":"2026-12-29T20:00:00Z"},{"window":"7d","remainingFraction":0.7,"resetTime":"2027-01-05T12:34:56Z"}]}]}`,
 		egressIP:       "198.51.100.25",
+		subjectID:      "sub-10001",
 		egressOrg:      "AS7922 Comcast Cable Communications, LLC",
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		m.refreshCalls.Add(1)
+		m.mu.Lock()
+		started, release := m.refreshStarted, m.refreshRelease
+		m.mu.Unlock()
+		if started != nil && r.FormValue("grant_type") == "refresh_token" {
+			started <- struct{}{}
+			<-release
+		}
 		rt := r.FormValue("refresh_token")
 		if strings.Contains(rt, "revoked") {
 			w.Header().Set("Content-Type", "application/json")
@@ -86,7 +103,10 @@ func newMockGoogleUpstream(t *testing.T) *mockGoogleUpstream {
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"sub-10001","email":"tester@example.com"}`))
+		m.mu.Lock()
+		sub := m.subjectID
+		m.mu.Unlock()
+		_, _ = fmt.Fprintf(w, `{"id":%q,"email":"tester@example.com"}`, sub)
 	})
 	mux.HandleFunc("/ipinfo", func(w http.ResponseWriter, _ *http.Request) {
 		m.mu.Lock()
@@ -137,17 +157,26 @@ func newMockGoogleUpstream(t *testing.T) *mockGoogleUpstream {
 			return
 		}
 		m.mu.Lock()
+		m.genDocs = append(m.genDocs, string(rawReq))
 		st, ct, body := m.genStatus, m.genContentType, m.genBody
+		started, release := m.genStarted, m.genRelease
 		m.mu.Unlock()
+		if started != nil {
+			started <- struct{}{}
+			<-release
+		}
 		if ct != "" {
 			w.Header().Set("Content-Type", ct)
 		}
 		w.WriteHeader(st)
 		_, _ = w.Write([]byte(body))
 	})
-	mux.HandleFunc("/v1internal:streamGenerateContent", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/v1internal:streamGenerateContent", func(w http.ResponseWriter, r *http.Request) {
 		m.genCalls.Add(1)
+		rawReq, _ := io.ReadAll(r.Body)
 		m.mu.Lock()
+		m.genDocs = append(m.genDocs, string(rawReq))
+		streamRaw, encoding := m.streamRaw, m.streamEncoding
 		st, ct, body, frames := m.genStatus, m.genContentType, m.genBody, slicesClone(m.genStreamFrames)
 		m.mu.Unlock()
 		if st != http.StatusOK {
@@ -159,7 +188,11 @@ func newMockGoogleUpstream(t *testing.T) *mockGoogleUpstream {
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
+		if encoding != "" {
+			w.Header().Set("Content-Encoding", encoding)
+		}
 		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(streamRaw)
 		for _, fr := range frames {
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", fr)
 		}
@@ -195,7 +228,17 @@ func setupTestHubWithCountingBackend(t *testing.T, agyBin string) *testHubEnv {
 }
 
 func setupTestHubWithProxyRewrite(t *testing.T, agyBin string, proxyRewrite func(string) string) *testHubEnv {
+	return setupTestHubWithOptions(t, agyBin, hubOptions{proxyRewrite: proxyRewrite})
+}
+
+type hubOptions struct {
+	proxyRewrite   func(string) string
+	lazyQuotaDelay time.Duration // 0: longer than any test, so that no quota query comes unasked
+}
+
+func setupTestHubWithOptions(t *testing.T, agyBin string, opts hubOptions) *testHubEnv {
 	t.Helper()
+	lazyQuotaDelay := cmp.Or(opts.lazyQuotaDelay, time.Hour)
 	dsn := testpg.URL(t)
 	var rnd [5]byte
 	_, _ = rand.Read(rnd[:])
@@ -247,7 +290,7 @@ func setupTestHubWithProxyRewrite(t *testing.T, agyBin string, proxyRewrite func
 
 	up := newMockGoogleUpstream(t)
 	stateDir := t.TempDir()
-	trPool := transport.NewPool(transport.PoolOptions{AllowPrivate: true, ProxyDialAddrForTest: proxyRewrite})
+	trPool := transport.NewPool(transport.PoolOptions{AllowPrivate: true, ProxyDialAddrForTest: opts.proxyRewrite})
 	acpPool := acp.NewPool(acp.PoolConfig{StateDir: stateDir, IdleTimeout: 2 * time.Minute})
 	baseBackend := httpapi.NewStoreAccountBackend(st)
 	countingBackend := &countingAccountBackend{StoreAccountBackend: baseBackend}
@@ -268,6 +311,7 @@ func setupTestHubWithProxyRewrite(t *testing.T, agyBin string, proxyRewrite func
 		StateDir:        stateDir,
 		AllowPrivate:    true,
 		InitialSettings: initSettings,
+		LazyQuotaDelay:  lazyQuotaDelay,
 	})
 	if err != nil {
 		t.Fatalf("engine.New: %v", err)
@@ -434,6 +478,7 @@ func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
 
 	// 4. Import second account when loadCodeAssist returns 403 VALIDATION_REQUIRED -> saved with verify_url!
 	env.upstream.mu.Lock()
+	env.upstream.subjectID = "sub-10002"
 	env.upstream.loadCAStatus = http.StatusForbidden
 	env.upstream.loadCABody = `{"error":{"message":"Verify your account","details":[{"reasonCode":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/signin/continue?flow=verify"}}]}}`
 	env.upstream.mu.Unlock()
@@ -672,6 +717,7 @@ func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing
 	// Ban acc-2 -> acc-1 non-probe data plane call is blocked pre-flight (429 account_quota_exhausted),
 	// while a gateway-signed probe on acc-1 bypasses pre-flight gate and succeeds!
 	_ = env.st.RecordAccountBanned(ctx, a2.Account.ID, "TOS_VIOLATION", "https://support.google.com/legal", "banned", "banned", false)
+	env.eng.InvalidatePeerCache() // written behind the engine's back
 	beforeCalls := env.upstream.genCalls.Load()
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", a1.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	if st != http.StatusTooManyRequests || !strings.Contains(string(raw), `"account_quota_exhausted"`) || env.upstream.genCalls.Load() != beforeCalls {

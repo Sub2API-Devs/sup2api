@@ -17,7 +17,7 @@ type Config struct {
 	OAuthAuthorizeURL string // ANTIGRAVITY_HUB_OAUTH_AUTHORIZE_URL; empty uses Google OAuth v2 auth endpoint
 	OAuthTokenURL     string // ANTIGRAVITY_HUB_OAUTH_TOKEN_URL; empty uses Google OAuth token endpoint
 	OAuthUserInfoURL  string // ANTIGRAVITY_HUB_OAUTH_USERINFO_URL; empty uses Google userinfo endpoint
-	UpstreamBaseURL   string // ANTIGRAVITY_HUB_UPSTREAM_BASE_URL; optional initial override
+	UpstreamBaseURL   string // ANTIGRAVITY_HUB_UPSTREAM_BASE_URL; only the default of the setting upstream_base_url
 }
 
 // FromEnv loads and validates Config from process environment variables.

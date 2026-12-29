@@ -8,9 +8,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
-	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
@@ -34,7 +32,7 @@ func (s *Store) CreateOrUpdateOAuthAccount(ctx context.Context, in UpsertAccount
 
 	var out *AccountWithKey
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		targetID, rErr := s.resolveUpsertTargetID(tx, in.AccountID, in.AccountAPIKey)
+		targetID, rErr := s.resolveTargetID(tx, in.AccountID, in.AccountAPIKey)
 		if rErr != nil {
 			return rErr
 		}
@@ -51,35 +49,6 @@ func (s *Store) CreateOrUpdateOAuthAccount(ctx context.Context, in UpsertAccount
 		return nil, err
 	}
 	return out, nil
-}
-
-func (s *Store) resolveUpsertTargetID(tx *gorm.DB, accountID int64, rawAccountKey string) (int64, error) {
-	rawAccountKey = strings.TrimSpace(rawAccountKey)
-	if rawAccountKey == "" {
-		return accountID, nil
-	}
-	var keyRow APIKey
-	err := tx.Where("key_hash = ? AND kind = ? AND status = ?", crypto.HashToken(rawAccountKey), crypto.KeyKindAccount, StatusActive).
-		First(&keyRow).Error
-	if err != nil {
-		if gormpg.IsNoRows(err) && accountID > 0 {
-			return accountID, nil
-		}
-		if gormpg.IsNoRows(err) {
-			return 0, ErrNotFound
-		}
-		return 0, err
-	}
-	if keyRow.AccountID == nil || *keyRow.AccountID <= 0 {
-		if accountID > 0 {
-			return accountID, nil
-		}
-		return 0, ErrNotFound
-	}
-	if accountID > 0 && accountID != *keyRow.AccountID {
-		return 0, fmt.Errorf("%w: account_id does not match account_api_key", ErrInvalidInput)
-	}
-	return *keyRow.AccountID, nil
 }
 
 func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, normProxy, proxyDisplay string) (*AccountWithKey, error) {
@@ -164,14 +133,11 @@ func (s *Store) reauthorizeAccountTx(
 	hasNewProxy bool,
 	normProxy, proxyDisplay string,
 ) (*AccountWithKey, error) {
-	var acc Account
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", targetID).First(&acc).Error
+	locked, err := lockAccountTx(tx, targetID)
 	if err != nil {
-		if gormpg.IsNoRows(err) {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("store: lock account %d: %w", targetID, err)
+		return nil, err
 	}
+	acc := *locked
 
 	sameIdentity := isSameGoogleAccount(&acc, in)
 	switched := isGoogleAccountSwitched(&acc, in)

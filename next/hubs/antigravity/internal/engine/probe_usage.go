@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 // ProbeAccount executes a real upstream model probe and auto-clears verification/ban/error states on 200 OK (§2.2 #13).
@@ -52,7 +53,10 @@ func (e *Engine) ProbeAccount(ctx context.Context, acc AccountRecord, model, pro
 
 	profPatch := e.refreshMissingProfile(ctx, acc)
 	planType, planLabel, projectID := mergeDiscoveredMeta(acc, profPatch)
-	_ = e.accounts.ClearIssuesAndActivate(ctx, acc.ID, profPatch, true)
+	e.persist(ctx, acc, "probe success", func(ctx context.Context) error {
+		defer e.InvalidatePeerCache()
+		return e.accounts.ClearIssuesAndActivate(ctx, acc.ID, profPatch, true)
+	})
 	acp.TruncateLogFile(acp.AccountDir(e.stateDir, acc.ID))
 	return ProbeResult{
 		OK:            true,
@@ -79,8 +83,8 @@ func (e *Engine) refreshMissingProfile(ctx context.Context, acc AccountRecord) *
 	if err != nil || tok == "" {
 		return nil
 	}
-	disc, verifyURL, _ := e.DiscoverGoogleAccount(ctx, acc.ID, tok, acc.ProxyURL)
-	if verifyURL != "" {
+	disc, verify, _ := e.DiscoverGoogleAccount(ctx, acc.ID, tok, acc.ProxyURL)
+	if verify.Required {
 		return nil
 	}
 	return &disc
@@ -99,6 +103,9 @@ func mergeDiscoveredMeta(acc AccountRecord, patch *DiscoveredProfile) (planType,
 // QueryUsage fetches live 5h/7d/per-model quota windows, updates accounts.quota_json & weekly_reset_unix, and returns UsageResponse.
 func (e *Engine) QueryUsage(ctx context.Context, acc AccountRecord) (*UsageResponse, *QuotaDTO, error) {
 	settings := e.Settings()
+	if err := checkRequiredProxy(acc, settings); err != nil {
+		return nil, nil, err
+	}
 	rawModelQuota, rawSummary, profPatch, err := e.fetchUpstreamQuotaDocs(ctx, acc, settings)
 	if err != nil {
 		return nil, nil, err
@@ -106,17 +113,34 @@ func (e *Engine) QueryUsage(ctx context.Context, acc AccountRecord) (*UsageRespo
 	prevQuota := ParseStoredQuotaJSON(acc.QuotaJSON)
 	quotaDTO, weeklyUnix := ParseUpstreamQuotaPayloads(rawModelQuota, rawSummary, prevQuota, time.Now().UTC())
 	rawJSON, _ := json.Marshal(quotaDTO)
-	_ = e.accounts.SaveAccountQuota(ctx, acc.ID, string(rawJSON), weeklyUnix, profPatch)
+	e.persist(ctx, acc, "quota", func(ctx context.Context) error {
+		defer e.InvalidatePeerCache()
+		return e.accounts.SaveAccountQuota(ctx, acc.ID, string(rawJSON), weeklyUnix, profPatch)
+	})
+	acc.QuotaJSON, acc.WeeklyResetUnix = string(rawJSON), weeklyUnix
 
 	planType, planLabel, projectID := mergeDiscoveredMeta(acc, profPatch)
-	return &UsageResponse{
+	usage := &UsageResponse{
 		Windows:   quotaDTO.Windows,
 		Models:    quotaDTO.Models,
 		PlanType:  planType,
 		PlanLabel: cmp.Or(planLabel, TierLabelFor(planType)),
 		ProjectID: projectID,
 		FetchedAt: quotaDTO.FetchedAt,
-	}, &quotaDTO, nil
+	}
+	if refusal := e.checkAccountPolicy(ctx, acc, settings); refusal != nil {
+		usage.PreflightBlocked, usage.PreflightReason = true, refusal.Message
+	}
+	return usage, &quotaDTO, nil
+}
+
+// checkAccountPolicy applies the rules that hold for every model: egress policy and family-group protection.
+func (e *Engine) checkAccountPolicy(ctx context.Context, acc AccountRecord, settings HubSettings) *hubcore.HubError {
+	peers := e.Peers(ctx)
+	if err := checkEgressPolicy(acc, settings, peers.Egress); err != nil {
+		return err
+	}
+	return checkBannedFamilyGroup(acc, ParseStoredQuotaJSON(acc.QuotaJSON), settings, peers.Weekly, time.Now())
 }
 
 func (e *Engine) fetchUpstreamQuotaDocs(ctx context.Context, acc AccountRecord, settings HubSettings) ([]byte, []byte, *DiscoveredProfile, error) {
@@ -154,23 +178,19 @@ func (e *Engine) fetchUpstreamQuotaDocs(ctx context.Context, acc AccountRecord, 
 }
 
 func (e *Engine) fetchACPUsageDoc(ctx context.Context, acc AccountRecord, settings HubSettings) ([]byte, []byte, *DiscoveredProfile, error) {
-	tz := e.resolveAccountTimezone(acc)
-	baseRT := strings.TrimSpace(acc.Tokens.RefreshToken)
-	out, home, err := acp.RunUsageCommand(ctx, settings.AgyBin, e.stateDir, acc.ID, acc.ProxyURL, tz, acp.TokenSync{
-		AccessToken:  acc.Tokens.AccessToken,
-		RefreshToken: acc.Tokens.RefreshToken,
-		ExpiresAt:    acc.Tokens.ExpiresAt,
+	var out []byte
+	err := e.withACPRecovery(ctx, &acc, func(tokens acp.TokenSync) error {
+		raw, home, err := acp.RunUsageCommand(ctx, settings.AgyBin, e.stateDir, acc.ID, acc.ProxyURL, e.resolveAccountTimezone(acc), tokens)
+		if home != nil && !isACPAuthFailure(err) {
+			email := ""
+			if err == nil {
+				email = home.DiscoveredEmail
+			}
+			e.persistACPRotatedTokens(ctx, acc, home.RotatedRefresh, email)
+		}
+		out = raw
+		return err
 	})
-	if home != nil && !isACPAuthFailure(err) {
-		rotRT := strings.TrimSpace(home.RotatedRefresh)
-		if rotRT == baseRT {
-			rotRT = ""
-		}
-		needEmail := err == nil && strings.TrimSpace(home.DiscoveredEmail) != "" && strings.TrimSpace(acc.Email) == ""
-		if rotRT != "" || needEmail {
-			_ = e.accounts.SaveRotatedRefreshToken(ctx, acc.ID, rotRT, home.DiscoveredEmail)
-		}
-	}
 	if err != nil {
 		return nil, nil, nil, e.handleACPFailure(ctx, acc, acc.PlanType, err, false)
 	}
@@ -178,9 +198,6 @@ func (e *Engine) fetchACPUsageDoc(ctx context.Context, acc AccountRecord, settin
 }
 
 func isACPAuthFailure(err error) bool {
-	if err == nil {
-		return false
-	}
 	var ae *acp.ACPError
 	return errors.As(err, &ae) && (ae.Status == http.StatusUnauthorized || ae.AuthRevoked)
 }

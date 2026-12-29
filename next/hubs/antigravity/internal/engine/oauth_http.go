@@ -63,7 +63,8 @@ func (e *Engine) refreshGoogleToken(ctx context.Context, accountID int64, proxyU
 	}
 	oauthCode, desc := parseOAuthErrorFields(body)
 	cleanMsg := e.Redact(cmp.Or(desc, fmt.Sprintf("Google OAuth refresh HTTP %d (%s)", status, oauthCode)), proxyURL, refreshToken)
-	isPerm := oauthCode == "invalid_grant" || oauthCode == "unauthorized_client" || oauthCode == "invalid_client" || status == http.StatusUnauthorized
+	// invalid_client and unauthorized_client blame the Hub's own OAuth client, not this account.
+	isPerm := oauthCode == "invalid_grant" || (status == http.StatusUnauthorized && oauthCode != "invalid_client" && oauthCode != "unauthorized_client")
 	if (status == http.StatusBadRequest || status == http.StatusUnauthorized) && isPerm {
 		return AccountTokens{}, &hubcore.RefreshError{
 			Kind:       hubcore.RefreshAuthRejected,
@@ -121,27 +122,30 @@ func (e *Engine) postOAuthTokenForm(ctx context.Context, accountID int64, proxyU
 	}, resp.StatusCode, body, nil
 }
 
-func parseCallbackCodeAndState(raw string) (code, state string, err error) {
+// parseCallbackCodeAndState reads what the operator pasted: the callback URL, its query or the bare code.
+// hasQuery tells the first two, which always carry a state, from the last.
+func parseCallbackCodeAndState(raw string) (code, state string, hasQuery bool, err error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return "", "", &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: hubcore.CodeInvalidRequest, Message: "callback_url or authorization code is required / 请输入回调 URL 或授权码"}
+		return "", "", hasQuery, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: hubcore.CodeInvalidRequest, Message: "callback_url or authorization code is required / 请输入回调 URL 或授权码"}
 	}
-	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") || strings.Contains(trimmed, "code=") {
-		if u, pErr := url.Parse(trimmed); pErr == nil && u.RawQuery != "" {
-			q := u.Query()
-			if errParam := strings.TrimSpace(q.Get("error")); errParam != "" {
-				return "", "", &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "oauth_access_denied", Message: "Google OAuth returned error: " + errParam + " / Google 拒绝了本次授权"}
-			}
-			code = strings.TrimSpace(q.Get("code"))
-			state = strings.TrimSpace(q.Get("state"))
-		}
-	} else {
-		code = trimmed
+	query := trimmed
+	if u, pErr := url.Parse(trimmed); pErr == nil && u.RawQuery != "" {
+		query = u.RawQuery
 	}
+	hasQuery = strings.Contains(trimmed, "://") || strings.Contains(trimmed, "code=") || strings.Contains(trimmed, "error=")
+	if !hasQuery {
+		return trimmed, "", false, nil
+	}
+	q, _ := url.ParseQuery(query)
+	if errParam := strings.TrimSpace(q.Get("error")); errParam != "" {
+		return "", "", hasQuery, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "oauth_access_denied", Message: "Google OAuth returned error: " + clipString(errParam, 200) + " / Google 拒绝了本次授权"}
+	}
+	code, state = strings.TrimSpace(q.Get("code")), strings.TrimSpace(q.Get("state"))
 	if code == "" {
-		return "", "", &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: hubcore.CodeInvalidRequest, Message: "Missing code parameter in callback_url / 回调地址中缺少 code 参数"}
+		return "", "", hasQuery, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: hubcore.CodeInvalidRequest, Message: "Missing code parameter in callback_url / 回调地址中缺少 code 参数"}
 	}
-	return code, state, nil
+	return code, state, hasQuery, nil
 }
 
 func parseOAuthErrorFields(body []byte) (code, desc string) {

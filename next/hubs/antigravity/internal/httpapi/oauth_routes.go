@@ -58,11 +58,11 @@ func (s *Server) handleOAuthGoogleStart(c *gin.Context) {
 	if !bindOptionalJSON(c, &req) {
 		return
 	}
-	targetID := cmp.Or(req.AccountID, req.RemoteAccountID)
-	if targetID > 0 && !s.verifyTargetAccountKeyHash(c, targetID) {
+	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)
+	if !ok {
 		return
 	}
-	if !s.validateOnboardingProxyInput(c, req.ProxyURL, req.ClearProxy, targetID, req.AccountAPIKey) {
+	if !s.validateOnboardingProxyInput(c, req.ProxyURL, req.ClearProxy, targetID) {
 		return
 	}
 	res, err := s.eng.StartGoogleOAuth(c.Request.Context(), engine.OAuthStartInput{
@@ -88,8 +88,8 @@ func (s *Server) handleOAuthGoogleExchange(c *gin.Context) {
 	if !bindRequiredJSON(c, &req) {
 		return
 	}
-	targetID := cmp.Or(req.AccountID, req.RemoteAccountID)
-	if targetID > 0 && !s.verifyTargetAccountKeyHash(c, targetID) {
+	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)
+	if !ok {
 		return
 	}
 	if strings.TrimSpace(req.ProxyURL) != "" {
@@ -126,11 +126,11 @@ func (s *Server) handleImportAccount(c *gin.Context) {
 	if !bindRequiredJSON(c, &req) {
 		return
 	}
-	targetID := cmp.Or(req.AccountID, req.RemoteAccountID)
-	if targetID > 0 && !s.verifyTargetAccountKeyHash(c, targetID) {
+	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)
+	if !ok {
 		return
 	}
-	if !s.validateOnboardingProxyInput(c, req.ProxyURL, req.ClearProxy, targetID, req.AccountAPIKey) {
+	if !s.validateOnboardingProxyInput(c, req.ProxyURL, req.ClearProxy, targetID) {
 		return
 	}
 	onboarded, err := s.eng.ImportAccount(c.Request.Context(), engine.ImportAccountInput{
@@ -151,7 +151,25 @@ func (s *Server) handleImportAccount(c *gin.Context) {
 	s.persistOnboardedAndRespond(c, onboarded)
 }
 
-func (s *Server) validateOnboardingProxyInput(c *gin.Context, proxyURL string, clearProxy bool, accountID int64, accountAPIKey string) bool {
+// resolveOnboardingTarget returns the existing account a request is about, or 0 for a new one. The account may be named
+// by its key alone, and needs its own proxy from the first request on all the same.
+func (s *Server) resolveOnboardingTarget(c *gin.Context, accountID, remoteAccountID int64, accountAPIKey string) (int64, bool) {
+	if accountID > 0 && remoteAccountID > 0 && accountID != remoteAccountID {
+		hubhttp.RespondError(c, http.StatusBadRequest, "account_mismatch", "account_id and remote_account_id differ / account_id 与 remote_account_id 不一致")
+		return 0, false
+	}
+	id, err := s.store.ResolveAccountTarget(c.Request.Context(), cmp.Or(accountID, remoteAccountID), accountAPIKey)
+	if err != nil {
+		s.respondControlError(c, err)
+		return 0, false
+	}
+	if id > 0 && !s.verifyTargetAccountKeyHash(c, id) {
+		return 0, false
+	}
+	return id, true
+}
+
+func (s *Server) validateOnboardingProxyInput(c *gin.Context, proxyURL string, clearProxy bool, accountID int64) bool {
 	trimmed := strings.TrimSpace(proxyURL)
 	if trimmed != "" {
 		if err := crypto.ValidateProxyURLPolicy(trimmed, s.allowPrivateProxy); err != nil {
@@ -160,8 +178,7 @@ func (s *Server) validateOnboardingProxyInput(c *gin.Context, proxyURL string, c
 		}
 		return true
 	}
-	isNew := accountID <= 0 && strings.TrimSpace(accountAPIKey) == ""
-	if s.eng.Settings().RequireProxy && (clearProxy || isNew) {
+	if s.eng.Settings().RequireProxy && (clearProxy || accountID <= 0) {
 		hubhttp.RespondError(c, http.StatusBadRequest, "proxy_required", "Account proxy is required by hub policy / 防封策略要求配置独立代理")
 		return false
 	}
@@ -177,7 +194,7 @@ func (s *Server) persistOnboardedAndRespond(c *gin.Context, data *engine.Onboard
 	if !data.Tokens.ExpiresAt.IsZero() {
 		expUnix = data.Tokens.ExpiresAt.Unix()
 	}
-	saved, err := s.store.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
+	saved, err := s.saveOnboarded(ctx, store.UpsertAccountInput{
 		AccountID:     data.AccountID,
 		AccountAPIKey: data.AccountAPIKey,
 		Name:          data.Name,
@@ -207,10 +224,34 @@ func (s *Server) persistOnboardedAndRespond(c *gin.Context, data *engine.Onboard
 		s.respondControlError(c, err)
 		return
 	}
-	s.eng.OnAccountCredentialsUpdated(saved.Account.ID)
 	dto := s.newDTOEnricher(ctx).toDTO(saved.Account.WithoutAPIKey())
 	hubhttp.RespondData(c, http.StatusOK, gin.H{
 		"account":         dto,
 		"account_api_key": saved.AccountAPIKey,
 	})
+}
+
+// saveOnboarded stores an authorization. A Google account the Hub already has is authorized again instead of added
+// twice: two entries would use up one quota and rotate each other's refresh token.
+func (s *Server) saveOnboarded(ctx context.Context, in store.UpsertAccountInput) (*store.AccountWithKey, error) {
+	s.onboardMu.Lock()
+	defer s.onboardMu.Unlock()
+	if in.AccountID <= 0 {
+		id, err := s.store.FindAccountBySubject(ctx, in.SubjectID)
+		if err != nil {
+			return nil, err
+		}
+		in.AccountID = id
+	}
+	if in.AccountID <= 0 {
+		defer s.eng.InvalidatePeerCache()
+		return s.store.CreateOrUpdateOAuthAccount(ctx, in)
+	}
+	var saved *store.AccountWithKey
+	err := s.eng.ChangeAccount(in.AccountID, engine.CredentialsUpdated, func() (bool, error) {
+		var err error
+		saved, err = s.store.CreateOrUpdateOAuthAccount(ctx, in)
+		return err == nil, err
+	})
+	return saved, err
 }

@@ -195,7 +195,7 @@ func TestCodeBlockProtectedSanitizationAndStreamIdentityStripper(t *testing.T) {
 		},
 	}
 
-	prep := engine.PrepareUpstreamRequest(rawReq, "gemini-2.5-pro", settings, false)
+	prep := engine.PrepareUpstreamRequest(rawReq, "gemini-2.5-pro", settings, false, 1)
 	sysText := prep["systemInstruction"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
 	if strings.Contains(sysText, "drop-me") {
 		t.Fatalf("billing header outside code block should be stripped: %s", sysText)
@@ -293,7 +293,7 @@ func TestParseAndValidateSettingsIgnoresUnknownFields(t *testing.T) {
 	var m map[string]any
 	b, _ := json.Marshal(parsed)
 	_ = json.Unmarshal(b, &m)
-	if len(m) != 24 {
-		t.Fatalf("expected 24 HubSettings JSON fields, got %d", len(m))
+	if len(m) != 25 {
+		t.Fatalf("expected 25 HubSettings JSON fields, got %d", len(m))
 	}
 }

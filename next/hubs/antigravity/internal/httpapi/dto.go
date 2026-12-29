@@ -66,10 +66,10 @@ type dtoEnricher struct {
 }
 
 func (s *Server) newDTOEnricher(ctx context.Context) *dtoEnricher {
-	peers, _ := s.backend.ListAccountPeers(ctx)
+	peers := s.eng.Peers(ctx)
 	return &dtoEnricher{
-		weeklyIdx: engine.BuildWeeklyQuotaIndex(peers),
-		egressIdx: engine.BuildEgressPeerIndex(peers),
+		weeklyIdx: peers.Weekly,
+		egressIdx: peers.Egress,
 		settings:  s.eng.Settings(),
 		eng:       s.eng,
 	}
