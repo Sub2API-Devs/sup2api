@@ -12,6 +12,7 @@ import (
 	"github.com/tidwall/sjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 var probeRateLimitErrorCodes = map[string]bool{
@@ -34,6 +35,9 @@ func buildHTTPFailureProbeResult(
 	creds AccountCredentials,
 ) *TestAccountResult {
 	raw := readProbeResultBytes(res, maxProbeErrorBodyBytes)
+	if hubcore.IsProxyHTML403(res.StatusCode, res.Headers.Get("Content-Type"), raw) {
+		return newProxyHTML403ProbeResult(transport, effModel)
+	}
 	code, msg := extractUpstreamErrorCodeAndText(raw)
 	return &TestAccountResult{
 		OK:              false,
@@ -45,6 +49,19 @@ func buildHTTPFailureProbeResult(
 		ErrorMessage:    clipRedactedProbeError(cmp.Or(msg, fmt.Sprintf("upstream returned HTTP %d", res.StatusCode)), proxyURL, creds),
 		ResponseHeaders: res.Headers,
 		ErrorBody:       clipProbeErrorBody(raw),
+	}
+}
+
+// newProxyHTML403ProbeResult reports the HTML 403 page of a proxy or edge gateway as 502 proxy_error. The page and its
+// headers are dropped: they say nothing about the account.
+func newProxyHTML403ProbeResult(transport, effModel string) *TestAccountResult {
+	proxyErr := hubcore.NewProxyHTML403Error("", 0)
+	return &TestAccountResult{
+		StatusCode:   proxyErr.HTTPStatus,
+		Transport:    transport,
+		Model:        effModel,
+		ErrorCode:    proxyErr.Code,
+		ErrorMessage: proxyErr.Message,
 	}
 }
 
