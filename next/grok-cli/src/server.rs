@@ -10,8 +10,8 @@ use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Frame, Incoming};
 use subhub_bridge_core::{
     decode_meta, encode_resp_meta, error_response, healthz_response, read_bridge_token_from_env,
-    redact_url_userinfo, serve_with_handler, verify_request_token, BoxBody, ServeListenTarget,
-    ServeOptions, HEADER_BRIDGE_RESP,
+    serve_with_handler, verify_request_token, BoxBody, ServeListenTarget, ServeOptions,
+    HEADER_BRIDGE_RESP,
 };
 
 use crate::http_client::{response_headers_vec, GrokHttpPool, HttpRequestSpec, HttpResponseMeta};
@@ -59,13 +59,8 @@ pub(crate) async fn handle_request(
 async fn handle_http_proxy(state: &BridgeState, req: Request<Incoming>) -> Response<BoxBody> {
     match proxy_http_inner(state, req).await {
         Ok(resp) => resp,
-        Err((status, msg)) => upstream_error_response(status, &msg),
+        Err((status, msg)) => error_response(status, &msg),
     }
-}
-
-/// An error chain may quote the proxy URL; its credentials must not leave here.
-fn upstream_error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
-    error_response(status, &redact_url_userinfo(msg))
 }
 
 async fn proxy_http_inner(
@@ -279,14 +274,15 @@ mod tests {
         );
         assert_eq!(captured[3].conv_id, captured[0].conv_id);
     }
+
     #[tokio::test]
     async fn upstream_errors_never_carry_proxy_credentials() {
-        let resp = upstream_error_response(
+        let resp = error_response(
             StatusCode::BAD_GATEWAY,
             "connect failed: proxy socks5h://user:s3cret@10.0.0.1:1080: refused",
         );
         assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
-        let want = "connect failed: proxy socks5h://***@10.0.0.1:1080: refused";
+        let want = "connect failed: proxy socks5h://[redacted]@10.0.0.1:1080: refused";
         assert_eq!(resp.headers()[HEADER_BRIDGE_ERROR], want);
         assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), want);
     }

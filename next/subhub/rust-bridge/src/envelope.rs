@@ -52,8 +52,10 @@ pub fn sanitize_bridge_error_ascii(msg: &str) -> String {
     out
 }
 
+/// An error answer with `msg` in its body and `X-Sub2api-Bridge-Error`. An error chain may
+/// quote the proxy URL; its credentials are redacted here so that they never leave.
 pub fn error_response(status: StatusCode, msg: &str) -> Response<BoxBody> {
-    let clean = sanitize_bridge_error_ascii(msg);
+    let clean = sanitize_bridge_error_ascii(&redact_url_userinfo(msg));
     let err_hv = HeaderValue::from_str(&clean).ok();
     let mut resp = Response::new(full_body(clean));
     *resp.status_mut() = status;
@@ -86,7 +88,7 @@ pub fn encode_resp_meta<T: Serialize>(meta: &T) -> Result<HeaderValue, String> {
     HeaderValue::from_str(&b64).map_err(|e| e.to_string())
 }
 
-/// `msg` with the user info of every `scheme://user:pass@` in it replaced.
+/// `msg` with the user info of every `scheme://user:pass@` in it replaced by `[redacted]`.
 pub fn redact_url_userinfo(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
     let mut rest = msg;
@@ -98,7 +100,7 @@ pub fn redact_url_userinfo(msg: &str) -> String {
             .unwrap_or(tail.len());
         match tail[..authority_end].rfind('@') {
             Some(at) => {
-                out.push_str("***");
+                out.push_str("[redacted]");
                 rest = &tail[at..];
             }
             None => rest = tail,
@@ -178,6 +180,17 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn error_response_never_carries_url_credentials() {
+        let resp = error_response(
+            StatusCode::BAD_GATEWAY,
+            "connect failed: proxy socks5h://user:s3cret@10.0.0.1:1080: refused",
+        );
+        let want = "connect failed: proxy socks5h://[redacted]@10.0.0.1:1080: refused";
+        assert_eq!(resp.headers()[HEADER_BRIDGE_ERROR], want);
+        assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), want);
+    }
+
     #[test]
     fn redacts_every_url_userinfo() {
         for (input, want) in [
@@ -185,11 +198,11 @@ mod tests {
             ("http://1.2.3.4:80/a@b", "http://1.2.3.4:80/a@b"),
             (
                 "dial socks5h://u:p@h:1080: refused",
-                "dial socks5h://***@h:1080: refused",
+                "dial socks5h://[redacted]@h:1080: refused",
             ),
             (
                 "http://u:p@w@h/x https://t@i",
-                "http://***@h/x https://***@i",
+                "http://[redacted]@h/x https://[redacted]@i",
             ),
         ] {
             assert_eq!(redact_url_userinfo(input), want);

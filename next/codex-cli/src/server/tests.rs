@@ -590,7 +590,7 @@ fn redact_url_userinfo_removes_proxy_credentials() {
         ),
         (
             "proxy socks5h://user:p@ss@proxy.test:7000 refused",
-            "proxy socks5h://***@proxy.test:7000 refused",
+            "proxy socks5h://[redacted]@proxy.test:7000 refused",
         ),
         (
             "error sending request for url (https://chatgpt.com/backend-api/codex/responses)",
@@ -598,11 +598,65 @@ fn redact_url_userinfo_removes_proxy_credentials() {
         ),
         (
             "a http://u:p@h:1/x?y=a@b and socks5://v:w@k",
-            "a http://***@h:1/x?y=a@b and socks5://***@k",
+            "a http://[redacted]@h:1/x?y=a@b and socks5://[redacted]@k",
         ),
     ] {
         assert_eq!(redact_url_userinfo(input), want, "{input}");
     }
+}
+
+#[tokio::test]
+async fn bridge_errors_never_carry_proxy_credentials() {
+    let token = "bridge-redact-token-0123456789";
+    let bridge_addr = spawn_test_bridge(token).await;
+    // Refused by the address policy, unsupported, and nothing listening.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_addr = closed.local_addr().unwrap();
+    drop(closed);
+    for proxy in [
+        "http://user:s3cret@169.254.169.254:80".to_string(),
+        "ftp://user:s3cret@1.1.1.1:21".to_string(),
+        format!("http://user:s3cret@{closed_addr}"),
+        format!("socks5h://user:s3cret@{closed_addr}"),
+    ] {
+        let spec = HttpRequestSpec {
+            method: "GET".into(),
+            url: "http://127.0.0.1:1/".into(),
+            proxy: Some(proxy.clone()),
+            allow_private: true,
+            allow_private_proxy: true,
+            ..Default::default()
+        };
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("http://{bridge_addr}/http"))
+            .header(HEADER_BRIDGE_TOKEN, token)
+            .header(
+                HEADER_BRIDGE_META,
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap()),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY, "{proxy}");
+        let header = resp.headers()[HEADER_BRIDGE_ERROR]
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(!header.contains("s3cret"), "{header}");
+        assert_eq!(resp.text().await.unwrap(), header);
+    }
+
+    // Whatever an error quotes, the shared constructor cuts the credentials out.
+    let resp = error_response(
+        StatusCode::BAD_GATEWAY,
+        "connect failed: proxy socks5h://user:s3cret@10.0.0.1:1080: refused",
+    );
+    let want = "connect failed: proxy socks5h://[redacted]@10.0.0.1:1080: refused";
+    assert_eq!(resp.headers()[HEADER_BRIDGE_ERROR], want);
+    assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), want);
 }
 
 #[test]
@@ -1777,10 +1831,10 @@ async fn bridge_http_turn_clients_commit_only_on_clean_sse_and_strip_tls_profile
     // Sequence of upstream SSE responses across keep-alive / reconnected TCP sockets:
     // 1. Clean `response.completed` -> commits turn client!
     // 2. Clean `response.incomplete` (reusing socket #1) -> commits turn client!
-    // 3. Clean `data: [DONE]` (reusing socket #1) -> commits turn client!
-    // 4. Interrupted mid-stream close (reusing socket #1, no terminal event) -> drops turn client!
-    // 5. Next request on same turn_id MUST open fresh socket #2 (`response.failed` -> drops turn client)!
-    // 6. Next request on same turn_id MUST open fresh socket #3 (clean `response.completed`)!
+    // 3. Bare `data: [DONE]` (reusing socket #1) -> no terminal object, drops turn client!
+    // 4. Next request on same turn_id MUST open fresh socket #2 (ends without a terminal event -> drops turn client)!
+    // 5. Next request on same turn_id MUST open fresh socket #3 (`response.failed` -> drops turn client)!
+    // 6. Next request on same turn_id MUST open fresh socket #4 (clean `response.completed`)!
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
             accepted_srv.fetch_add(1, Ordering::SeqCst);
@@ -1892,7 +1946,7 @@ async fn bridge_http_turn_clients_commit_only_on_clean_sse_and_strip_tls_profile
     };
     let meta_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&spec).unwrap());
 
-    for expected_conns in [1usize, 1, 1, 1, 2, 3] {
+    for expected_conns in [1usize, 1, 1, 2, 3, 4] {
         let resp = client
             .post(format!("http://{bridge_addr}/http"))
             .header(HEADER_BRIDGE_TOKEN, token)
