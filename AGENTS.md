@@ -21,8 +21,8 @@
 | `next/gateway` | 节点外壳 `sub2api-gateway`：公网入口、管理本机核心进程（supervisor）、托管升级；另有发布打包工具 `sub2api-release` |
 | `next/runtime-contract` | 外壳与核心的协议，以及核心、网关、SDK 共用的数据库层 `gormpg`（打开连接、组合器、SQL 检查器 `gormpg/sqlcheck`） |
 | `next/sdk` | 插件契约：`proto`/`gen`（gRPC）、`manifest`、`pluginsdk`（插件开发包）、`pgdb`（插件的 GORM 句柄）、`hierarchy`（表里的树：物化路径，核心的用户上级也用它）、`testpg`（测试用 PostgreSQL） |
-| `next/plugins/*` | 官方插件，每个是独立 Go 模块；发布过的版本登记在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135）。其中 `codex` 0.9.8 是瘦身适配插件，请求都交给独立服务 `next/hubs/codex` |
-| `next/hubs/*` | 独立部署的单实例 Hub 服务，每个平台一个独立 Go 模块，各有自己的 PG 与 Valkey 数据。现有 `next/hubs/codex`（`codex-hub`，单客户端反代服务，唯一权威配置源 Remote-SSOT，托管 `sub2api-codex-cli`，CONTRACTS §177.3；开发与审计红线见 `next/plugins/codex/AGENTS.md`）。CI 自动发现这里的新模块和它的 `web/` |
+| `next/plugins/*` | 官方插件，每个是独立 Go 模块；发布过的版本登记在索引仓库 touwaeriol/sup2api-plugin（CONTRACTS §135）。其中 `codex` 0.9.8 与 `antigravity` 0.1.0 是薄适配插件（无 `exec`、`net.direct`），请求分别交给独立服务 `next/hubs/codex` 与 `next/hubs/antigravity` |
+| `next/hubs/*` | 独立部署的单实例 Hub 服务，每个平台一个独立 Go 模块，各有自己的 PG 与 Valkey 数据。现有 `next/hubs/codex`（`codex-hub`，单客户端反代服务，唯一权威配置源 Remote-SSOT，托管 `sub2api-codex-cli`，CONTRACTS §177.3；开发与审计红线见 `next/plugins/codex/AGENTS.md`）与 `next/hubs/antigravity`（`antigravity-hub`，Google Antigravity 双通道 `agy acp` / Go `uTLS` 单实例服务，`:18920`，CONTRACTS §180）。CI 自动发现这里的新模块和它的 `web/` |
 | `next/subhub` | 各 Hub 服务端共用的底座（CONTRACTS §179）：Go 包 `hubcore`、`config`、`crypto`、`store`、`valkey`、`kvstore`、`authz`、`httpapi`、`bridge`、`clibin`、`webui`，不含任何平台的名字和协议。同目录还有 Rust 传输桥的公共库 `rust-bridge`（`subhub-bridge-core`，`codex-cli` 与 `grok-cli` 都依赖它）、Hub 管理台共用的 `web-kit`（`@subhub/web-kit`）、薄插件界面共用的 `plugin-ui`（`@subhub/plugin-ui`），后两者按源码引用、不发布 |
 | `next/subhub-client` | 薄适配插件共用的 Hub 客户端，只依赖标准库和 `next/sdk`：连接、绑定、事件同步、授权会话、网关签名、按标准 HTTP 错误裁决账号、按模型冷却（CONTRACTS §179） |
 | `next/codex-cli` | Codex 官方客户端传输桥与独立 CLI（Rust，`sub2api-codex-cli`，对齐 `codex-rs` rust-v0.180.0：macOS/Windows 身份与自定义 CA 走 `rustls` 0.23.46 + `aws-lc-rs` + `X25519MLKEM768` HTTP/2，Linux 身份走原生静态 OpenSSL HTTP/1.1，支持 zstd；Responses WebSocket 走 `rustls` + `aws-lc-rs` 和官方 fork 的 tungstenite，自实现帧层；由独立服务 `next/hubs/codex` 托管运行，CONTRACTS §143、§157、§162、§172、§177.3） |

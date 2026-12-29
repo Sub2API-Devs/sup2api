@@ -4,8 +4,10 @@ use (
 	./deploy/mock-upstream
 	./e2e
 	./gateway
+	./hubs/antigravity
 	./hubs/codex
 	./plugins/anthropic
+	./plugins/antigravity
 	./plugins/azure-openai
 	./plugins/bedrock
 	./plugins/codex
