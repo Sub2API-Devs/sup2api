@@ -123,24 +123,24 @@ export const en: typeof zh = {
     accountApiKeyInvalid: 'Enter an account key (agh_ak_...) without spaces, not a management key.'
   },
   oauth: {
-    intro: 'Generate a Google sign-in link via antigravity-hub, authorize in your browser, and paste back the localhost callback URL or code.',
+    intro: 'Generate a Google sign-in link via antigravity-hub, authorize in your browser, and paste back the full localhost callback URL (it must contain code and state).',
     generate: 'Generate Google Sign-In Link',
     regenerate: 'Regenerate Link',
     step1: 'Open Google sign-in link in browser',
-    step2: 'Paste callback URL or authorization code',
+    step2: 'Paste the full callback URL',
     linkLabel: 'Google authorization URL',
     copyLink: 'Copy authorization link',
     openLink: 'Open sign-in page',
     redirectNote: 'After signing in, your browser redirects to localhost (which may show connection refused). Copy the full address bar URL and paste it below.',
-    callbackLabel: 'Callback URL or Code',
+    callbackLabel: 'Full callback URL',
     callbackPlaceholder: 'http://localhost:.../?code=...&state=...',
     complete: 'Complete Authorization',
     failed: 'Google OAuth failed',
     unsafeLink: 'Antigravity Hub returned an authorization link that is not a valid HTTPS address. It was not opened; check the Hub service address.',
     shape: {
-      invalid: 'Callback URL or authorization code format is invalid.',
+      invalid: 'The callback URL is invalid. Paste the full address from the address bar.',
       denied: 'The callback URL reports that Google authorization was denied.',
-      no_code: 'No code parameter found in the callback URL.'
+      no_code: 'No code parameter found. Paste the full callback URL with code and state, not the code alone.'
     }
   },
   current: {

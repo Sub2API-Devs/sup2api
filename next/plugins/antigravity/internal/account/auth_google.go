@@ -102,7 +102,7 @@ func (s *Service) HandleGoogleStart(ctx context.Context, req *pluginv1.HTTPReque
 	}), nil
 }
 
-// HandleGoogleExchange exchanges a Google OAuth callback URL or bare code via antigravity-hub.
+// HandleGoogleExchange exchanges a Google OAuth callback URL via antigravity-hub, which requires its code and state.
 func (s *Service) HandleGoogleExchange(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	var in GoogleExchangeRequest
 	if err := decodeOptionalJSON(req, &in); err != nil {
@@ -113,7 +113,7 @@ func (s *Service) HandleGoogleExchange(ctx context.Context, req *pluginv1.HTTPRe
 	if bad != nil {
 		return bad, nil
 	}
-	cb, err := subhubclient.ParseOAuthCallback(in.CallbackURL, true)
+	cb, err := subhubclient.ParseOAuthCallback(in.CallbackURL)
 	if err != nil {
 		return pluginsdk.ErrorResponse(http.StatusBadRequest, "invalid_callback", err.Error()), nil
 	}

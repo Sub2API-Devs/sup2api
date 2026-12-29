@@ -50,12 +50,6 @@ describe('callbackShape', () => {
   ])('%j is %s', (raw, shape) => {
     expect(callbackShape(raw)).toBe(shape)
   })
-
-  it('takes the code alone when the plugin says so', () => {
-    expect(callbackShape('4/0AbCd', { bareCode: true })).toBe('ok')
-    expect(callbackShape('two words', { bareCode: true })).toBe('invalid')
-    expect(callbackShape('http://localhost/cb?error=x', { bareCode: true })).toBe('denied')
-  })
 })
 
 describe('useLatest', () => {

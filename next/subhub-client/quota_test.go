@@ -43,7 +43,6 @@ func TestUsageAndProbeRequests(t *testing.T) {
 func TestParseOAuthCallback(t *testing.T) {
 	for _, tc := range []struct {
 		in, code, state, err string
-		bare                 bool
 	}{
 		{in: "http://127.0.0.1:1455/auth/callback?code=abc&scope=openid+profile&state=s1", code: "abc", state: "s1"},
 		{in: "  \"http://127.0.0.1:1455/auth/callback?code=abc&amp;state=s1\"\n", code: "abc", state: "s1"},
@@ -53,20 +52,16 @@ func TestParseOAuthCallback(t *testing.T) {
 		{in: "http://127.0.0.1:1455/auth/callback#code=abc&state=s1", code: "abc", state: "s1"},
 		{in: "http://127.0.0.1:1455/auth/callback?code=abc&state=s1#frag", code: "abc", state: "s1"},
 		{in: "<http://127.0.0.1:1455/auth/callback?error=access_denied&state=s1>", state: "s1", err: "access_denied"},
-		{in: " 4/0abc-def ", code: "4/0abc-def", bare: true},
 	} {
-		cb, err := ParseOAuthCallback(tc.in, tc.bare)
+		cb, err := ParseOAuthCallback(tc.in)
 		if err != nil || cb.Code != tc.code || cb.State != tc.state || cb.Error != tc.err {
 			t.Errorf("%q = %+v, %v", tc.in, cb, err)
 		}
 	}
 	for _, in := range []string{"", "   ", "http://127.0.0.1:1455/auth/callback", "http://127.0.0.1:1455/auth/callback?state=s1", "hello world", "%zz=1", "4/0abc"} {
-		if _, err := ParseOAuthCallback(in, false); err == nil {
+		if _, err := ParseOAuthCallback(in); err == nil {
 			t.Errorf("%q: want an error", in)
 		}
-	}
-	if _, err := ParseOAuthCallback("hello world", true); err == nil {
-		t.Error("a sentence passed for a code")
 	}
 }
 

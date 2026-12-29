@@ -21,18 +21,13 @@ type OAuthCallback struct {
 var errNoOAuthCode = errors.New("the callback address has no code: paste the whole address of the page the browser ended on / 回调网址中没有 code：请粘贴浏览器最后停留页面的完整地址")
 
 // ParseOAuthCallback reads a pasted callback address, or its query or fragment
-// alone, and with allowBareCode also the code by itself. Without a code and an
-// error of the authorization server it fails.
-func ParseOAuthCallback(raw string, allowBareCode bool) (OAuthCallback, error) {
+// alone. The code by itself is not enough: the state that belongs to it proves
+// which authorization it answers. Without a code and an error of the
+// authorization server it fails.
+func ParseOAuthCallback(raw string) (OAuthCallback, error) {
 	s := strings.ReplaceAll(strings.Trim(raw, "\"'<>` \t\r\n"), "&amp;", "&")
 	if s == "" {
 		return OAuthCallback{}, errors.New("the callback address is empty / 回调网址为空")
-	}
-	if allowBareCode && isBareCode(s) {
-		if strings.ContainsAny(s, " \t\r\n") {
-			return OAuthCallback{}, errors.New("the authorization code must not contain spaces / 授权码不能包含空格")
-		}
-		return OAuthCallback{Code: s}, nil
 	}
 	s, fragment, _ := strings.Cut(s, "#")
 	_, query, found := strings.Cut(s, "?")
@@ -57,15 +52,6 @@ func ParseOAuthCallback(raw string, allowBareCode bool) (OAuthCallback, error) {
 		return cb, errNoOAuthCode
 	}
 	return cb, nil
-}
-
-func isBareCode(s string) bool {
-	for _, mark := range []string{"://", "?", "code=", "error=", "state="} {
-		if strings.Contains(s, mark) {
-			return false
-		}
-	}
-	return !strings.HasPrefix(s, "/")
 }
 
 // Refusal is the answer of a console route for an authorization that failed or
