@@ -35,11 +35,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
 
-// Contract reason prefixes from subhubclient.{ReasonVerificationRequired,ReasonAccountBanned}
+// Contract reason prefixes from subhubclient.{ReasonVerificationRequired,ReasonAccountBanned,ReasonAccountQuota}
 // kept inline so next/server never imports next/subhub-client.
 const (
 	wantReasonVerificationRequired = "Upstream account verification required / 上游账号需要二次验证"
 	wantReasonAccountBanned        = "Upstream account banned / 上游账号已被封禁"
+	wantReasonAccountQuota         = "Upstream account quota exhausted / 上游账号额度已用尽"
 )
 
 type realAgGoogleAccountBehavior struct {
@@ -56,6 +57,9 @@ type realAgGoogleAccountBehavior struct {
 
 	// Per-model fault injection (e.g., "claude-sonnet-5-5-high" -> 429).
 	ModelFaults map[string]realAgModelFault
+
+	// QuotaUsedUp reports an empty 5h window.
+	QuotaUsedUp bool
 }
 
 type realAgModelFault struct {
@@ -170,6 +174,12 @@ func (m *realHubMockGoogle) clearModelFault(tag, model string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.accounts[tag].ModelFaults, model)
+}
+
+func (m *realHubMockGoogle) setQuotaUsedUp(tag string, usedUp bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.accounts[tag].QuotaUsedUp = usedUp
 }
 
 func (m *realHubMockGoogle) callCountFor(tag string) int {
@@ -306,9 +316,13 @@ func (m *realHubMockGoogle) handleRetrieveUserQuotaSummary(w http.ResponseWriter
 	case "acct3":
 		offsetSec = 40
 	}
+	left5h := 0.85
+	if acc.QuotaUsedUp {
+		left5h = 0
+	}
 	reset7d := time.Date(2027, 1, 5, 12, 0, offsetSec, 0, time.UTC).Format(time.RFC3339)
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = fmt.Fprintf(w, `{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.85,"resetTime":"2027-01-01T18:00:00Z"},{"window":"7d","remainingFraction":0.75,"resetTime":%q}]}]}`, reset7d)
+	_, _ = fmt.Fprintf(w, `{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":%g,"resetTime":"2027-01-01T18:00:00Z"},{"window":"7d","remainingFraction":0.75,"resetTime":%q}]}]}`, left5h, reset7d)
 }
 
 func (m *realHubMockGoogle) handleGenerate(w http.ResponseWriter, r *http.Request, stream bool) {
@@ -447,6 +461,11 @@ func (m *realHubMockGoogle) handleGenerate(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// realAgBanEcho is a verdict that only ever appears in what the model or the caller says.
+const realAgBanEcho = "Your account has been disabled due to TOS_VIOLATION"
+
+// fakeAgyRealHubScript appends "<HOME> <HTTPS_PROXY>" to <script>.prompts for every prompt. It answers a prompt that
+// contains "say-ban" with realAgBanEcho.
 const fakeAgyRealHubScript = `#!/bin/sh
 if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then
   printf '{"command":{"data":{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.8,"resetTime":"2027-01-01T20:00:00Z"},{"window":"7d","remainingFraction":0.7,"resetTime":"2027-01-06T00:00:00Z"}]}]}}}\n'
@@ -465,6 +484,10 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
       ;;
     *'"method":"session/prompt"'*)
+      printf '%s %s\n' "$HOME" "$HTTPS_PROXY" >> "$0.prompts"
+      case "$line" in *say-ban*)
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-real-acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"` + realAgBanEcho + `. "}}}}'
+      esac
       printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-real-acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"<identity>You are Antigravity</identity>\nag-real-acp-channel-ok"}}}}'
       printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":6,"thoughtTokens":0}}}\n' "$id"
       ;;
@@ -860,20 +883,32 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		t.Fatalf("GET /p/antigravity/hub/settings did not restore baseline settings: %s", restoredGet.Raw)
 	}
 
-	hubGet := func(path string) (int, gjson.Result) {
+	hubCall := func(method, path, key string, payload any) (int, gjson.Result) {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodGet, realHub.baseURL+path, nil)
+		var body io.Reader
+		if payload != nil {
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequest(method, realHub.baseURL+path, body)
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+realHub.adminKey)
+		req.Header.Set("Authorization", "Bearer "+key)
 		resp, err := node1.cli.Do(req)
 		if err != nil {
-			t.Fatalf("GET realHub %s: %v", path, err)
+			t.Fatalf("%s realHub %s: %v", method, path, err)
 		}
 		defer resp.Body.Close()
 		raw, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, gjson.ParseBytes(raw)
+	}
+	hubGet := func(path string) (int, gjson.Result) {
+		t.Helper()
+		return hubCall(http.MethodGet, path, realHub.adminKey, nil)
 	}
 
 	// Onboard Account #1 via Google OAuth PKCE start + exchange on Node 1.
@@ -942,7 +977,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		t.Fatalf("batch /p/antigravity/subscription/summary mismatch across nodes: %s", subSum.Raw)
 	}
 
-	for _, model := range []string{"gemini-2.5-flash", "claude-sonnet-5-5"} {
+	for _, model := range []string{"gemini-2.5-flash", "gemini-2.5-pro", "claude-sonnet-5-5"} {
 		api1.mustOK(http.MethodPost, "/prices", map[string]any{
 			"model": model, "mode": "expression", "expression": "p*2 + c*10", "note": "ag e2e",
 		})
@@ -1553,5 +1588,322 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			}
 			time.Sleep(30 * time.Millisecond)
 		}
+	})
+
+	// The scenarios below start with both accounts healthy, free of cooldowns and without a proxy, on the uTLS channel.
+	const flashPath, proPath = "/v1beta/models/gemini-2.5-flash", "/v1beta/models/gemini-2.5-pro"
+	answerOf := func(body []byte) string {
+		return gjson.GetBytes(body, "candidates.0.content.parts.0.text").String()
+	}
+	until := func(t *testing.T, what string, ok func() (bool, string)) {
+		t.Helper()
+		last := ""
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(30 * time.Millisecond) {
+			done, state := ok()
+			if done {
+				return
+			}
+			last = state
+		}
+		t.Fatalf("timed out waiting until %s; last: %s", what, last)
+	}
+	resetAccounts := func(t *testing.T) {
+		t.Helper()
+		for _, id := range []int64{acct1ID, acct2ID} {
+			api1.mustOK(http.MethodPost, fmt.Sprintf("/accounts/%d/reset-status", id), nil)
+		}
+	}
+	useHub := func(t *testing.T, settings map[string]any) {
+		t.Helper()
+		api1.mustOK(http.MethodPut, "/p/antigravity/hub/settings", settings)
+	}
+	backToAcct1 := func(t *testing.T) {
+		t.Helper()
+		useHub(t, map[string]any{"upstream_engine": "utls", "require_proxy": false, "block_shared_egress": false})
+		resetAccounts(t)
+		for _, n := range []*codexWireCore{node1, node2} {
+			until(t, "acct1 serves "+n.baseURL, func() (bool, string) {
+				st, _, body := gwCall(n, flashPath+":generateContent", geminiPrompt("back to acct1"), geminiHdrs)
+				return st == http.StatusOK && strings.Contains(answerOf(body), "ag-e2e-acct1-"), fmt.Sprintf("HTTP %d %s", st, body)
+			})
+		}
+	}
+	accountOf := func(t *testing.T, id int64) gjson.Result {
+		t.Helper()
+		return api1.mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d", id), nil)
+	}
+	issueOf := func(t *testing.T, id int64) gjson.Result {
+		t.Helper()
+		return api2.mustOK(http.MethodPost, "/p/antigravity/issue/summary", map[string]any{"account_ids": []int64{id}}).
+			Get(fmt.Sprintf("accounts.%d", id))
+	}
+	assertAcct1Unharmed := func(t *testing.T, after string) {
+		t.Helper()
+		if doc := accountOf(t, acct1ID); doc.Get("status").String() != "active" {
+			t.Fatalf("%s: acct1 is no longer active: %s", after, doc.Raw)
+		}
+		if iss := issueOf(t, acct1ID); iss.Exists() {
+			t.Fatalf("%s: acct1 has an issue: %s", after, iss.Raw)
+		}
+		if _, acc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remote1ID)); acc.Get("data.status").String() != "active" || acc.Get("data.ban_code").String() != "" {
+			t.Fatalf("%s: hub account #1 is not clean: %s", after, acc.Raw)
+		}
+	}
+	agyPrompts := func(t *testing.T) []string {
+		t.Helper()
+		raw, err := os.ReadFile(realHub.fakeAgyBin + ".prompts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	}
+
+	// =========================================================================
+	// 7. Channel in /healthz, agy_bin pinned to the deployment
+	// =========================================================================
+	t.Run("7_HealthzChannelAndPinnedAgyBin", func(t *testing.T) {
+		for _, engine := range []string{"acp", "utls"} {
+			useHub(t, map[string]any{"upstream_engine": engine})
+			st, health := hubGet("/healthz")
+			if st != http.StatusOK || health.Get("effective_engine").String() != engine || !health.Get("agy_available").Bool() {
+				t.Fatalf("/healthz with upstream_engine=%s -> HTTP %d %s", engine, st, health.Raw)
+			}
+		}
+		if st, res := api2.call(http.MethodPut, "/p/antigravity/hub/settings", map[string]any{"agy_bin": "/bin/true"}); st != http.StatusBadRequest {
+			t.Fatalf("PUT agy_bin=/bin/true -> HTTP %d %s", st, res.Raw)
+		}
+		if got := api2.mustOK(http.MethodGet, "/p/antigravity/hub/settings", nil).Get("settings.agy_bin").String(); got != realHub.fakeAgyBin {
+			t.Fatalf("agy_bin = %q, want %q", got, realHub.fakeAgyBin)
+		}
+	})
+
+	// =========================================================================
+	// 8. A verdict quoted by the model or by a 400 never harms the account
+	// =========================================================================
+	t.Run("8_QuotedVerdictsAreNoVerdicts", func(t *testing.T) {
+		backToAcct1(t)
+		quoted, err := json.Marshal(map[string]any{"response": map[string]any{"candidates": []any{map[string]any{
+			"index": 0, "finishReason": "STOP",
+			"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": realAgBanEcho}}},
+		}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mockGoogle.setAccountFault("acct1", http.StatusOK, "application/json", string(quoted), nil)
+		defer mockGoogle.clearAccountFault("acct1")
+		st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("quote a ban"), geminiHdrs)
+		if st != http.StatusOK || !strings.Contains(answerOf(body), realAgBanEcho) {
+			t.Fatalf("quoted ban over utls -> HTTP %d %s", st, body)
+		}
+		assertAcct1Unharmed(t, "ban quoted by the model over utls")
+
+		useHub(t, map[string]any{"upstream_engine": "acp"})
+		for _, action := range []string{":generateContent", ":streamGenerateContent?alt=sse"} {
+			st, _, body = gwCall(node2, flashPath+action, geminiPrompt("say-ban"), geminiHdrs)
+			if st != http.StatusOK || !strings.Contains(string(body), realAgBanEcho) {
+				t.Fatalf("quoted ban over acp %s -> HTTP %d %s", action, st, body)
+			}
+			assertAcct1Unharmed(t, "ban quoted by the model over acp "+action)
+		}
+		if last := agyPrompts(t); !strings.Contains(last[len(last)-1], fmt.Sprintf("/accounts/%d ", remote1ID)) {
+			t.Fatalf("the acp answers did not come from acct1: %q", last)
+		}
+		useHub(t, map[string]any{"upstream_engine": "utls"})
+
+		acct2Before := mockGoogle.callCountFor("acct2")
+		mockGoogle.setAccountFault("acct1", http.StatusBadRequest, "application/json",
+			`{"error":{"code":400,"message":"Invalid prompt: TOS_VIOLATION ACCOUNT_DISABLED","status":"INVALID_ARGUMENT"}}`, nil)
+		st, _, body = gwCall(node1, flashPath+":generateContent", geminiPrompt("TOS_VIOLATION ACCOUNT_DISABLED"), geminiHdrs)
+		if st != http.StatusBadRequest {
+			t.Fatalf("400 that quotes ban codes -> HTTP %d %s", st, body)
+		}
+		if got := mockGoogle.callCountFor("acct2"); got != acct2Before {
+			t.Fatalf("the caller's own 400 was tried on acct2 (%d -> %d calls)", acct2Before, got)
+		}
+		assertAcct1Unharmed(t, "400 that quotes ban codes")
+	})
+
+	// =========================================================================
+	// 9. HTTP 200 streams that start with an error, or never start, are failures
+	// =========================================================================
+	brokenStreams := []struct {
+		name, body string
+		status     int // what the hub makes of it
+	}{
+		{"error first", `data: {"error":{"code":429,"message":"Resource exhausted","details":[{"reason":"RATE_LIMIT_EXCEEDED"}]}}` + "\n\n", http.StatusTooManyRequests},
+		{"empty", "", http.StatusBadGateway},
+	}
+	t.Run("9_BrokenStreamsFailOver", func(t *testing.T) {
+		for _, tc := range brokenStreams {
+			mockGoogle.clearModelFault("acct1", "gemini-2.5-flash")
+			backToAcct1(t)
+			// A quota verdict cools the model down on acct1, so that case uses a model no other scenario needs.
+			model, path := "gemini-2.5-flash", flashPath
+			if tc.status == http.StatusTooManyRequests {
+				model, path = "gemini-2.5-pro", proPath
+			}
+			mockGoogle.setModelFault("acct1", model, realAgModelFault{Status: http.StatusOK, ContentType: "text/event-stream", RawBody: tc.body})
+			before := mockGoogle.callCountFor("acct1")
+			st, _, body := gwCall(node1, path+":streamGenerateContent?alt=sse", geminiPrompt("broken stream"), geminiHdrs)
+			mockGoogle.clearModelFault("acct1", model)
+			if st != http.StatusOK || !strings.Contains(string(body), "ag-e2e-acct2-") || strings.Contains(string(body), `"error"`) {
+				t.Fatalf("%s: no clean failover to acct2: HTTP %d %s", tc.name, st, body)
+			}
+			if mockGoogle.callCountFor("acct1") == before {
+				t.Fatalf("%s: acct1 was never tried", tc.name)
+			}
+			assertAcct1Unharmed(t, tc.name)
+		}
+	})
+
+	// =========================================================================
+	// 10. require_proxy holds for agy, block_shared_egress knows the same account
+	// =========================================================================
+	t.Run("10_ProxyPolicies", func(t *testing.T) {
+		backToAcct1(t)
+		setAcct2Proxy := func(proxyID any, want bool) {
+			t.Helper()
+			api1.mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", acct2ID), map[string]any{"proxy_id": proxyID})
+			until(t, "the hub has acct2's proxy setting", func() (bool, string) {
+				_, acc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remote2ID))
+				return acc.Get("data.has_proxy").Bool() == want, acc.Raw
+			})
+		}
+		before := len(agyPrompts(t))
+		useHub(t, map[string]any{"upstream_engine": "acp", "require_proxy": true})
+		if st, res := hubCall(http.MethodPost, flashPath+":generateContent", ak1, geminiPrompt("no proxy")); st != http.StatusBadGateway || res.Get("error.code").String() != "proxy_error" {
+			t.Fatalf("hub call without the required proxy -> HTTP %d %s", st, res.Raw)
+		}
+		st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("no proxy anywhere"), geminiHdrs)
+		if st != http.StatusBadGateway && st != http.StatusServiceUnavailable {
+			t.Fatalf("no account has the required proxy -> HTTP %d %s", st, body)
+		}
+		if got := agyPrompts(t); len(got) != before {
+			t.Fatalf("agy ran without the required proxy: %q", got[before:])
+		}
+
+		proxyID := api1.mustOK(http.MethodPost, "/proxies", map[string]any{
+			"name": "ag-e2e-required-proxy", "protocol": "http", "host": "127.0.0.1", "port": trackingProxy.port,
+		}).Get("id").Int()
+		setAcct2Proxy(proxyID, true)
+		resetAccounts(t)
+		until(t, "the proxied acct2 answers", func() (bool, string) {
+			st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("proxied acp"), geminiHdrs)
+			return st == http.StatusOK && strings.Contains(answerOf(body), "ag-real-acp-channel-ok"), fmt.Sprintf("HTTP %d %s", st, body)
+		})
+		proxyURL := fmt.Sprintf("http://127.0.0.1:%d", trackingProxy.port)
+		for _, line := range agyPrompts(t)[before:] {
+			if !strings.HasSuffix(line, fmt.Sprintf("/accounts/%d %s", remote2ID, proxyURL)) {
+				t.Fatalf("agy ran for another account or without its proxy: %q", line)
+			}
+		}
+		useHub(t, map[string]any{"upstream_engine": "utls", "require_proxy": false})
+
+		useHub(t, map[string]any{"block_shared_egress": true})
+		importTo := func(tag string) (int, gjson.Result) {
+			return hubCall(http.MethodPost, "/api/v1/accounts/import", realHub.adminKey, map[string]any{"raw_input": "1//0g_real_e2e_rt_" + tag, "proxy_url": proxyURL})
+		}
+		if st, res := importTo("acct2"); st != http.StatusOK || res.Get("data.account.id").Int() != remote2ID || res.Get("data.account_api_key").String() != ak2 {
+			t.Fatalf("acct2 again through its own proxy -> HTTP %d %s", st, res.Raw)
+		}
+		if st, res := importTo("acct1"); st != http.StatusConflict || res.Get("error.code").String() != "proxy_shared" {
+			t.Fatalf("acct1 through acct2's proxy -> HTTP %d %s", st, res.Raw)
+		}
+		useHub(t, map[string]any{"block_shared_egress": false})
+		setAcct2Proxy(nil, false)
+		backToAcct1(t)
+	})
+
+	// =========================================================================
+	// 11. Verifying a key binds nothing; reauthorization and quota recovery lift their own disables
+	// =========================================================================
+	t.Run("11_ThinPluginRecoveryLoops", func(t *testing.T) {
+		bindingOf := func(id int64) string {
+			t.Helper()
+			kv := mr.DB(0)
+			for _, key := range kv.Keys() {
+				if strings.Contains(key, "hub_binding") && strings.HasSuffix(key, fmt.Sprintf(":%d", id)) {
+					value, err := kv.Get(key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return value
+				}
+			}
+			t.Fatalf("account %d has no hub_binding", id)
+			return ""
+		}
+		binding := bindingOf(acct1ID)
+		if gjson.Get(binding, "remote_account_id").Int() != remote1ID {
+			t.Fatalf("acct1 is bound to %s, want hub account %d", binding, remote1ID)
+		}
+		for _, body := range []map[string]any{{"account_api_key": ak2, "account_id": acct1ID}, {"account_api_key": ak2}} {
+			if res := api1.mustOK(http.MethodPost, "/p/antigravity/auth/key/verify", body); res.Get("credentials.remote_account_id").Int() != remote2ID {
+				t.Fatalf("key verify = %s", res.Raw)
+			}
+		}
+		if got := bindingOf(acct1ID); got != binding {
+			t.Fatalf("verifying another key changed acct1's hub_binding from %s to %s", binding, got)
+		}
+
+		disable := func(reason string) {
+			t.Helper()
+			if st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("disable acct1"), geminiHdrs); st != http.StatusOK || !strings.Contains(answerOf(body), "ag-e2e-acct2-") {
+				t.Fatalf("no failover to acct2: HTTP %d %s", st, body)
+			}
+			if doc := accountOf(t, acct1ID); doc.Get("status").String() != "auto_disabled" || !strings.HasPrefix(doc.Get("status_reason").String(), reason) {
+				t.Fatalf("acct1 is not disabled for %q: %s", reason, doc.Raw)
+			}
+		}
+		defer mockGoogle.clearAccountFault("acct1")
+		mockGoogle.setAccountFault("acct1", http.StatusForbidden, "application/json",
+			`{"error":{"code":403,"message":"Verify your account","details":[{"reason":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/v3/signin/continue?flow=reauth"}}]}}`, nil)
+		disable(wantReasonVerificationRequired)
+
+		// Neither broken stream may pass for the success that clears what is known about the account.
+		keepsThroughBrokenStreams := func(field, want string) {
+			t.Helper()
+			for _, tc := range brokenStreams {
+				mockGoogle.setModelFault("acct1", "gemini-2.5-pro", realAgModelFault{Status: http.StatusOK, ContentType: "text/event-stream", RawBody: tc.body})
+				if st, res := hubCall(http.MethodPost, proPath+":streamGenerateContent?alt=sse", ak1, geminiPrompt("broken")); st != tc.status {
+					t.Fatalf("%s stream -> HTTP %d %s, want %d", tc.name, st, res.Raw, tc.status)
+				}
+				if _, acc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remote1ID)); acc.Get("data."+field).String() != want {
+					t.Fatalf("%s stream changed %s: %s", tc.name, field, acc.Raw)
+				}
+			}
+			mockGoogle.clearModelFault("acct1", "gemini-2.5-pro")
+		}
+		keepsThroughBrokenStreams("verify_url", "https://accounts.google.com/v3/signin/continue?flow=reauth")
+		mockGoogle.setAccountFault("acct1", http.StatusForbidden, "application/json",
+			`{"error":{"code":403,"message":"closed","details":[{"reason":"TOS_VIOLATION"}]}}`, nil)
+		if st, res := hubCall(http.MethodPost, flashPath+":generateContent", ak1, geminiPrompt("ban")); st != http.StatusForbidden {
+			t.Fatalf("banned hub call -> HTTP %d %s", st, res.Raw)
+		}
+		keepsThroughBrokenStreams("ban_code", "TOS_VIOLATION")
+
+		mockGoogle.clearAccountFault("acct1")
+		again := api1.mustOK(http.MethodPost, "/p/antigravity/auth/token/import", map[string]any{"account_id": acct1ID, "raw_input": "1//0g_real_e2e_rt_acct1"})
+		if again.Get("credentials.account_api_key").String() != ak1 || again.Get("account.status").String() != "active" {
+			t.Fatalf("reauthorization of acct1 = %s", again.Raw)
+		}
+		assertAcct1Unharmed(t, "reauthorization in place")
+		backToAcct1(t)
+
+		mockGoogle.setAccountFault("acct1", http.StatusTooManyRequests, "application/json",
+			`{"error":{"code":429,"message":"Individual quota reached","details":[{"reason":"ACCOUNT_QUOTA_EXHAUSTED"}]}}`, map[string]string{"Retry-After": "3600"})
+		disable(wantReasonAccountQuota)
+		mockGoogle.clearAccountFault("acct1")
+		for _, step := range []struct {
+			usedUp bool
+			want   string
+		}{{true, "auto_disabled"}, {false, "active"}} {
+			mockGoogle.setQuotaUsedUp("acct1", step.usedUp)
+			quota := api2.mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota?force=true", acct1ID), nil)
+			if doc := accountOf(t, acct1ID); doc.Get("status").String() != step.want {
+				t.Fatalf("after a quota query with the 5h window used up=%v acct1 is %s, want %s (quota %s)", step.usedUp, doc.Get("status"), step.want, quota.Raw)
+			}
+		}
+		backToAcct1(t)
 	})
 }
