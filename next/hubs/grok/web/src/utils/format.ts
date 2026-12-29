@@ -89,7 +89,16 @@ export function quotaColor(percent: number | null): string {
   return p >= 80 ? 'var(--cxh-quota-warn)' : 'var(--cxh-quota-ok)'
 }
 
-/** Opens a sign-in page in a new tab; only web addresses. */
+/** Whether an address the Hub passed on is an HTTPS page, the only kind a sign-in may be opened on. */
+export function isHttpsUrl(url: string): boolean {
+  try {
+    return new URL(url).protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/** Opens a sign-in page in a new tab; only HTTPS addresses. */
 export function openExternal(url: string): void {
-  if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener,noreferrer')
+  if (isHttpsUrl(url)) window.open(url, '_blank', 'noopener,noreferrer')
 }

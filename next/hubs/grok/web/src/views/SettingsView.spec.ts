@@ -22,7 +22,8 @@ const remote = {
   default_base_url: 'https://us-east-1.api.x.ai/v1',
   session_pool_size: 9,
   session_ttl_minutes: 60,
-  proactive_refresh_enabled: false
+  proactive_refresh_enabled: false,
+  request_compression_enabled: false
 }
 const savedBody = {
   client_version: '',
@@ -31,7 +32,8 @@ const savedBody = {
   default_base_url: 'https://us-east-1.api.x.ai/v1',
   session_pool_size: 9,
   session_ttl_minutes: 60,
-  proactive_refresh_enabled: false
+  proactive_refresh_enabled: false,
+  request_compression_enabled: false
 }
 
 function mountView() {
@@ -102,7 +104,8 @@ describe('SettingsView', () => {
         default_base_url: 'https://cli-chat-proxy.grok.com/v1',
         session_pool_size: 4,
         session_ttl_minutes: 240,
-        proactive_refresh_enabled: true
+        proactive_refresh_enabled: true,
+        request_compression_enabled: true
       }
     ])
   })

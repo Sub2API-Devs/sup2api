@@ -33,7 +33,8 @@ const serverSettings = {
   default_base_url: 'https://api.x.ai/v1',
   session_pool_size: 0,
   session_ttl_minutes: 30,
-  proactive_refresh_enabled: false
+  proactive_refresh_enabled: false,
+  request_compression_enabled: false
 }
 
 describe('api/hub', () => {
@@ -143,7 +144,8 @@ describe('api/hub', () => {
         default_base_url: 'https://api.x.ai/v1',
         session_pool_size: 0,
         session_ttl_minutes: 30,
-        proactive_refresh_enabled: false
+        proactive_refresh_enabled: false,
+        request_compression_enabled: false
       },
       fallback: {
         client_version: '1.0.46',

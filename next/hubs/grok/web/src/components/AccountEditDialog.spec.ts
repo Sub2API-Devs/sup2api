@@ -88,6 +88,6 @@ describe('AccountEditDialog', () => {
     await flushPromises()
     expect(byId('btn-save-account').attributes('disabled')).toBeDefined()
     // Element Plus shows form errors with a short delay.
-    await vi.waitFor(() => expect(wrapper.text()).toContain('UUID v4'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('合法的 UUID'))
   })
 })

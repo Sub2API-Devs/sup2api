@@ -39,6 +39,8 @@ const upstreamStatusAlert = computed(() => {
   }
 })
 
+const formatTime = (raw: string | undefined): string => (raw ? host.i18n.formatDateTime(raw) : '-')
+
 async function onProbe() {
   busy.value = true
   failure.value = null
@@ -89,7 +91,7 @@ async function onProbe() {
         {{ host.i18n.formatMoney(data.prepaid_balance_cents / 100, 2) }}
       </SDescItem>
       <SDescItem v-if="data.period_start || data.period_end" :label="t('billing.period')">
-        {{ data.period_start || '-' }} ~ {{ data.period_end || '-' }}
+        {{ formatTime(data.period_start) }} ~ {{ formatTime(data.period_end) }}
       </SDescItem>
     </SDescriptions>
   </div>
