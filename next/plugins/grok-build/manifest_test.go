@@ -20,11 +20,11 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json decode: %v", err)
 	}
-	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.3.4" || m.Runtime != "grpc" {
+	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.0" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
-	// Core 0.3.5: QuotaResult.automatic_state and clear_reason_prefix (CONTRACTS §159.5).
-	if m.HostCompat != ">=0.3.5 <0.4.0" {
+	// Core 0.3.31: what the shared hub client needs of the host (CONTRACTS §177).
+	if m.HostCompat != ">=0.3.31 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -95,21 +95,59 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 		}
 		perms[hp.ID] = hp
 	}
-	for _, id := range []string{"platform.register", "gateway.endpoint", "routes.admin", "kv", "lock", "ui.native", "exec", "net.direct"} {
+	want := []string{"platform.register", "gateway.endpoint", "accounts.auto_state", "kv", "lock", "events", "routes.admin", "ui.native"}
+	for _, id := range want {
 		if _, ok := perms[id]; !ok {
 			t.Errorf("missing host permission %q", id)
 		}
 	}
-	if _, ok := perms["net"]; ok {
-		t.Errorf("platform plugin must not declare plain net: %+v", perms["net"])
+	// No process, no network of its own: everything goes to grok-hub through the host.
+	if len(perms) != len(want) || len(m.ExternalServices) != 0 {
+		t.Errorf("host permissions = %v, external services = %v", perms, m.ExternalServices)
 	}
-	if len(perms) != 8 {
-		t.Errorf("host permissions = %v", perms)
+	if scope := perms["accounts.auto_state"].Scope; len(scope) != 1 || scope["types"] != "own" {
+		t.Errorf("accounts.auto_state scope = %v", scope)
 	}
-	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-grok-cli"}) {
-		t.Errorf("exec scope = %v", perms["exec"].Scope)
+}
+
+// The hub's address is an address of the plugin settings, not of an account,
+// and every secret of an account is masked.
+func TestManifestIsAThinHubPlugin(t *testing.T) {
+	var m manifest.Manifest
+	if err := json.Unmarshal(manifestJSON, &m); err != nil {
+		t.Fatal(err)
 	}
-	if len(perms["net.direct"].Scope) != 0 {
-		t.Errorf("net.direct scope = %v, want none", perms["net.direct"].Scope)
+	st := m.UI.Settings
+	if st == nil || !slices.Equal(st.UpstreamFields, []string{"hub_base_url"}) || len(st.Secrets) != 1 || st.Secrets[0].Path != "hub_api_key" {
+		t.Errorf("ui.settings = %+v", st)
+	}
+	subscribed := []string{"account.created", "account.updated", "account.deleted"}
+	if m.Events == nil || !slices.Equal(m.Events.Subscribe, subscribed) || m.Events.BatchSize != 100 {
+		t.Errorf("events = %+v", m.Events)
+	}
+	for _, at := range m.AccountTypes {
+		if len(at.UpstreamFields)+len(at.SettingsFields)+len(at.GuardedSettings) != 0 || at.Refresh != nil || !at.ModelAvailability {
+			t.Errorf("%s still has upstream, settings or refresh of its own: %+v", at.ID, at)
+		}
+		if !slices.Equal(at.SensitiveFields, []string{"account_api_key", "access_token", "refresh_token", "id_token"}) {
+			t.Errorf("%s sensitiveFields = %v", at.ID, at.SensitiveFields)
+		}
+		for _, pl := range at.Platforms {
+			if pl.Platform == "openai" && !slices.Equal(pl.PassHeaders, []string{"session-id", "x-claude-code-session-id", "x-client-request-id"}) {
+				t.Errorf("%s passHeaders = %v", at.ID, pl.PassHeaders)
+			}
+		}
+	}
+	routes := map[string]manifest.Route{}
+	for _, r := range m.Routes {
+		routes[r.Method+" "+r.Path] = r
+	}
+	for name, action := range map[string]string{"POST /account/remote": "read", "POST /billing/probe": "read", "POST /account/import-legacy": "update"} {
+		if r := routes[name]; r.Accounts == nil || r.Accounts.Action != action || !slices.Equal(r.Accounts.From, []string{"body:account_id"}) {
+			t.Errorf("%s accounts = %+v, want %s", name, r.Accounts, action)
+		}
+	}
+	if len(routes) != 12 {
+		t.Errorf("routes = %d", len(routes))
 	}
 }
