@@ -13,6 +13,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 type sseFailureDetector struct {
@@ -220,7 +221,7 @@ func isEventStreamHeaders(h http.Header) bool {
 func copyUpstreamResponseHeaders(dst, src http.Header) {
 	for k, vals := range src {
 		lower := strings.ToLower(strings.TrimSpace(k))
-		if lower == "" || hopByHopResponseHeaders[lower] {
+		if lower == "" || lower == "content-length" || lower == "set-cookie" || hubcore.IsHopByHopHeader(lower) {
 			continue
 		}
 		for _, v := range vals {
@@ -259,8 +260,8 @@ func bufferRefusalBody(res *engine.UpstreamHTTPResult) []byte {
 		return nil
 	}
 	origBody := res.Body
-	raw, err := io.ReadAll(io.LimitReader(origBody, maxControlBodyBytes+1))
-	if err == nil && len(raw) <= maxControlBodyBytes {
+	raw, err := io.ReadAll(io.LimitReader(origBody, maxRefusalBodyBytes+1))
+	if err == nil && len(raw) <= maxRefusalBodyBytes {
 		_ = origBody.Close()
 		res.Body = nil
 		res.BodyBytes = raw

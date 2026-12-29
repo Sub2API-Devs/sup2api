@@ -5,14 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine"
-	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
@@ -20,8 +18,8 @@ import (
 
 const (
 	streamChunkSize                  = 32 * 1024
-	maxControlBodyBytes              = 1 << 20
 	defaultMultipartMemoryBytes      = 32 << 20
+	maxRefusalBodyBytes              = 1 << 20
 	maxErrorTeeBytes                 = 8 * 1024
 	maxStoredErrorTextLen            = 500
 	maxSSEEventBytes                 = 32 * 1024 * 1024
@@ -29,21 +27,14 @@ const (
 	msgUnsupportedPreviousResponseID = "previous_response_id is not supported on stateless HTTP /v1/responses; send full input history or use WebSocket /v1/responses"
 )
 
-var hopByHopRequestHeaders = map[string]bool{
+// ownRequestHeaders belong to the caller's own connection and login, next to the hop-by-hop headers.
+var ownRequestHeaders = map[string]bool{
 	"authorization":            true,
 	"x-api-key":                true,
 	"cookie":                   true,
 	"user-agent":               true,
 	"accept-encoding":          true,
 	"host":                     true,
-	"connection":               true,
-	"keep-alive":               true,
-	"proxy-authenticate":       true,
-	"proxy-authorization":      true,
-	"te":                       true,
-	"trailer":                  true,
-	"transfer-encoding":        true,
-	"upgrade":                  true,
 	"content-length":           true,
 	"sec-websocket-key":        true,
 	"sec-websocket-version":    true,
@@ -51,119 +42,31 @@ var hopByHopRequestHeaders = map[string]bool{
 	"sec-websocket-protocol":   true,
 }
 
-var hopByHopResponseHeaders = map[string]bool{
-	"connection":          true,
-	"keep-alive":          true,
-	"proxy-authenticate":  true,
-	"proxy-authorization": true,
-	"te":                  true,
-	"trailer":             true,
-	"transfer-encoding":   true,
-	"upgrade":             true,
-	"content-length":      true,
-	"set-cookie":          true,
-}
-
 func (s *Server) registerDataplaneRoutes() {
 	v1 := s.router.Group("/v1")
-	v1.Use(s.dataplaneAuthMiddleware())
+	v1.Use(s.access.Middleware)
 	v1.POST("/responses", s.handleResponsesHTTP)
 	v1.GET("/responses", s.handleResponsesWS)
 	v1.POST("/images/generations", s.handleImagesHTTP)
 	v1.POST("/images/edits", s.handleImagesHTTP)
 }
 
-func (s *Server) dataplaneAuthMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		rawTok := authz.ExtractToken(c)
-		if rawTok == "" {
-			respondOpenAIError(c, http.StatusUnauthorized, "authentication_error", "unauthorized", "Missing authentication token / 缺少鉴权令牌")
-			c.Abort()
-			return
-		}
-		p, status, code, msg := s.authSvc.AuthenticateToken(c.Request.Context(), rawTok)
-		if status != 0 {
-			errType := "authentication_error"
-			if status == http.StatusServiceUnavailable {
-				errType = "server_error"
-			}
-			respondOpenAIError(c, status, errType, code, msg)
-			c.Abort()
-			return
-		}
-		authz.SetPrincipal(c, p)
-		c.Next()
-	}
-}
-
 func (s *Server) resolveDataplaneAccount(c *gin.Context, resource string) (*authz.Principal, *engine.AccountRuntimeInfo, bool) {
-	p, ok := authz.PrincipalFrom(c)
-	if !ok {
-		respondOpenAIError(c, http.StatusUnauthorized, "authentication_error", "unauthorized", "Authentication required / 需要鉴权")
-		return nil, nil, false
-	}
-
-	headerAccRaw := strings.TrimSpace(c.GetHeader(identity.CodexIdentity.HeaderAccountID()))
-	targetAccountID, ok := s.authorizeDataplaneTarget(c, p, resource, headerAccRaw)
+	p, _ := authz.PrincipalFrom(c)
+	id, ok := s.access.Target(c, p, resource)
 	if !ok {
 		return nil, nil, false
 	}
-
-	acc, activeKeyID, err := s.backend.GetAccountWithActiveKey(c.Request.Context(), targetAccountID)
+	acc, activeKeyID, err := s.backend.GetAccountWithActiveKey(c.Request.Context(), id)
+	if errors.Is(err, engine.ErrAccountNotFound) {
+		respondOpenAIError(c, http.StatusNotFound, "invalid_request_error", "account_not_found", "Account not found / 账号不存在")
+		return nil, nil, false
+	}
 	if err != nil {
-		if errors.Is(err, engine.ErrAccountNotFound) {
-			respondOpenAIError(c, http.StatusNotFound, "invalid_request_error", "account_not_found", "Account not found / 账号不存在")
-			return nil, nil, false
-		}
 		respondOpenAIError(c, http.StatusServiceUnavailable, "server_error", "account_load_failed", "Failed to load account / 读取账号失败")
 		return nil, nil, false
 	}
-	if p.IsAccountKey() && (p.APIKeyID <= 0 || activeKeyID <= 0 || p.APIKeyID != activeKeyID) {
-		respondOpenAIError(c, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Invalid or revoked API key / API Key 无效或已吊销")
-		return nil, nil, false
-	}
-	return p, acc, true
-}
-
-func (s *Server) authorizeDataplaneTarget(c *gin.Context, p *authz.Principal, resource, headerAccRaw string) (int64, bool) {
-	if p.IsAccountKey() {
-		return s.authorizeAccountKeyTarget(c, p, resource, headerAccRaw)
-	}
-	allowed, err := s.enforcer.Enforce(p.Subject(), authz.ResourceAccounts, authz.ActionWrite)
-	if err != nil {
-		respondOpenAIError(c, http.StatusServiceUnavailable, "server_error", "service_unavailable", "Authorization check failed / 权限校验失败")
-		return 0, false
-	}
-	if !allowed || headerAccRaw == "" {
-		respondOpenAIError(c, http.StatusForbidden, "permission_error", "account_key_required", "Bound account credentials or target account identifier required / 需要绑定账号凭证或指定目标账号标识")
-		return 0, false
-	}
-	parsedID, parseErr := strconv.ParseInt(headerAccRaw, 10, 64)
-	if parseErr != nil || parsedID <= 0 {
-		respondOpenAIError(c, http.StatusBadRequest, "invalid_request_error", "invalid_account_id", "Invalid target account identifier / 目标账号标识格式无效")
-		return 0, false
-	}
-	return parsedID, true
-}
-
-func (s *Server) authorizeAccountKeyTarget(c *gin.Context, p *authz.Principal, resource, headerAccRaw string) (int64, bool) {
-	allowed, err := s.enforcer.Enforce(p.Subject(), resource, authz.ActionInvoke)
-	if err != nil {
-		respondOpenAIError(c, http.StatusServiceUnavailable, "server_error", "service_unavailable", "Authorization check failed / 权限校验失败")
-		return 0, false
-	}
-	if !allowed {
-		respondOpenAIError(c, http.StatusForbidden, "permission_error", "forbidden", "Insufficient permissions / 权限不足")
-		return 0, false
-	}
-	if headerAccRaw != "" {
-		parsedID, parseErr := strconv.ParseInt(headerAccRaw, 10, 64)
-		if parseErr != nil || parsedID != p.AccountID {
-			respondOpenAIError(c, http.StatusForbidden, "permission_error", "cross_account_denied", "Cross-account access denied / 禁止跨账号调用")
-			return 0, false
-		}
-	}
-	return p.AccountID, true
+	return p, acc, s.access.CheckActiveKey(c, p, activeKeyID)
 }
 
 func normalizeProbeFingerprint(fp string) string {

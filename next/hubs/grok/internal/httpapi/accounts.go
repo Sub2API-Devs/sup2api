@@ -3,7 +3,6 @@ package httpapi
 import (
 	"cmp"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -20,7 +19,6 @@ import (
 const (
 	defaultPageSize = 50
 	maxPageSize     = 500
-	maxSummaryBatch = 1000
 	maxUnixSeconds  = 1_000_000_000_000 // a larger expires_at counts milliseconds
 )
 
@@ -40,7 +38,7 @@ func (s *Server) accountFor(c *gin.Context, v store.AccountView) accountDTO {
 // withAccount loads the account of the path and checks that the caller means this one.
 func (s *Server) withAccount(handler func(*gin.Context, *store.AccountView)) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		id, ok := idParam(c)
+		id, ok := hubhttp.IDParam(c)
 		if !ok {
 			return
 		}
@@ -55,14 +53,6 @@ func (s *Server) withAccount(handler func(*gin.Context, *store.AccountView)) gin
 	}
 }
 
-func positiveQuery(c *gin.Context, name string, fallback int) int {
-	n, err := strconv.Atoi(c.Query(name))
-	if err != nil || n <= 0 {
-		return fallback
-	}
-	return n
-}
-
 func filterQuery(c *gin.Context, name string) string {
 	v := strings.TrimSpace(c.Query(name))
 	if strings.EqualFold(v, "all") {
@@ -73,7 +63,7 @@ func filterQuery(c *gin.Context, name string) string {
 
 func (s *Server) listAccounts(c *gin.Context) {
 	filter := store.ListFilter{
-		Page: positiveQuery(c, "page", 1), PageSize: min(positiveQuery(c, "page_size", defaultPageSize), maxPageSize),
+		Page: hubhttp.PositiveQuery(c, "page", 1), PageSize: min(hubhttp.PositiveQuery(c, "page_size", defaultPageSize), maxPageSize),
 		Search: strings.TrimSpace(c.Query("search")), Status: filterQuery(c, "status"), PlanType: filterQuery(c, "plan_type"),
 	}
 	views, total, err := s.cfg.Store.ListAccounts(c.Request.Context(), filter)
@@ -106,7 +96,7 @@ func (s *Server) importAccount(c *gin.Context) {
 		PrincipalID   string `json:"principal_id"`
 		TeamID        string `json:"team_id"`
 	}
-	if !bindJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	options, ok := s.resolveOptions(c, req.accountOptionsRequest)
@@ -137,49 +127,16 @@ func (s *Server) importAccount(c *gin.Context) {
 }
 
 func (s *Server) accountSummaries(c *gin.Context) {
-	var req struct {
-		AccountIDs     []int64  `json:"account_ids"`
-		AccountAPIKeys []string `json:"account_api_keys"`
-		KeyHashes      []string `json:"key_hashes"`
-	}
-	if !bindJSON(c, &req) {
+	var req hubhttp.SummariesRequest
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
-	keys := append(req.AccountAPIKeys, req.KeyHashes...)
-	if len(keys) > maxSummaryBatch || len(req.AccountIDs) > maxSummaryBatch {
-		hubhttp.RespondError(c, http.StatusBadRequest, "batch_too_large", "At most 1000 accounts per request / 单次最多查询 1000 个账号")
-		return
-	}
-	ctx := c.Request.Context()
-	idByHash, err := s.cfg.Store.ResolveAccountKeys(ctx, keys)
+	found, err := hubhttp.LoadSummaries(c.Request.Context(), s.cfg.Store, req, func(v store.AccountView) int64 { return v.ID })
 	if err != nil {
 		s.respondError(c, err)
 		return
 	}
-	ids := append([]int64{}, req.AccountIDs...)
-	for _, id := range idByHash {
-		ids = append(ids, id)
-	}
-	accounts, err := s.cfg.Store.ListAccountsByIDs(ctx, ids)
-	if err != nil {
-		s.respondError(c, err)
-		return
-	}
-	items, byID, byKey := []accountSummary{}, map[string]accountSummary{}, map[string]accountSummary{}
-	for _, id := range ids {
-		key := strconv.FormatInt(id, 10)
-		account, found := accounts[id]
-		if _, listed := byID[key]; found && !listed {
-			byID[key] = summaryOf(account)
-			items = append(items, byID[key])
-		}
-	}
-	for hash, id := range idByHash {
-		if account, found := accounts[id]; found {
-			byKey[hash] = summaryOf(account)
-		}
-	}
-	hubhttp.RespondData(c, http.StatusOK, gin.H{"items": items, "by_id": byID, "by_key": byKey})
+	hubhttp.RespondSummaries(c, found, summaryOf)
 }
 
 // accountPatch are the fields a PATCH may change. Unknown ones are ignored, among them status: the calling gateway
@@ -199,7 +156,7 @@ type accountPatch struct {
 // applyPatch reads the request and changes the account; it answers the request itself when that fails.
 func (s *Server) applyPatch(c *gin.Context, id int64) (*store.AccountView, bool) {
 	var req accountPatch
-	if !bindJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return nil, false
 	}
 	empty := ""
@@ -312,7 +269,7 @@ func (s *Server) testAccount(c *gin.Context, v *store.AccountView) {
 		Protocol string `json:"protocol"`
 		Prompt   string `json:"prompt"`
 	}
-	if !bindJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	ctx := c.Request.Context()

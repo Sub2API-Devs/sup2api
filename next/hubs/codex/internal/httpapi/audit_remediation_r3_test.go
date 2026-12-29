@@ -318,15 +318,15 @@ func TestR3InternalErrorStructuredLogging(t *testing.T) {
 		t.Fatalf("GET /api/v1/overview: %v", err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", resp.StatusCode)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
 	}
 
 	logMu.Lock()
 	logged := logBuf.String()
 	logMu.Unlock()
 	if !strings.Contains(logged, `"msg":"codex-hub internal error"`) || !strings.Contains(logged, `"/api/v1/overview"`) {
-		t.Fatalf("expected 500 internal error log entry with path=/api/v1/overview, got: %s", logged)
+		t.Fatalf("expected an internal error log entry with path=/api/v1/overview, got: %s", logged)
 	}
 }
 

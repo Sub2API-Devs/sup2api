@@ -16,6 +16,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
 )
 
 // Endpoints allows overriding upstream Google OAuth and Cloud Code URLs for tests and custom environments.
@@ -31,8 +32,7 @@ type Config struct {
 	Transport       *transport.Pool
 	ACP             *acp.Pool
 	Accounts        AccountBackend
-	OAuthSessions   OAuthSessionStore
-	SessionSealer   OAuthSessionSealer
+	OAuthFlows      *valkey.SealedFlowStore
 	Endpoints       Endpoints
 	CLIBin          string
 	StateDir        string
@@ -44,22 +44,20 @@ type Config struct {
 
 // Engine coordinates dual-channel (uTLS / ACP) Gemini execution, OAuth onboarding, quota/family-group protection, and egress checks.
 type Engine struct {
-	transport     *transport.Pool
-	acpPool       *acp.Pool
-	accounts      AccountBackend
-	oauthSessions OAuthSessionStore
-	sealer        OAuthSessionSealer
-	refresher     *hubcore.TokenRefresher
-	redactor      *hubcore.Redactor
-	endpoints     Endpoints
-	stateDir      string
-	allowPrivate  bool
-	log           *slog.Logger
+	transport    *transport.Pool
+	acpPool      *acp.Pool
+	accounts     AccountBackend
+	oauthFlows   *valkey.SealedFlowStore
+	refresher    *hubcore.TokenRefresher
+	redactor     *hubcore.Redactor
+	endpoints    Endpoints
+	stateDir     string
+	allowPrivate bool
+	log          *slog.Logger
 
 	settingsMu        sync.RWMutex
 	settings          HubSettings
 	gzipDisabledHosts sync.Map
-	oauthTakeMu       sync.Mutex
 
 	generations  hubcore.Generations
 	peers        peerCache
@@ -84,20 +82,22 @@ func New(cfg Config) (*Engine, error) {
 		identity.Identity.AdminKeyPrefix,
 		identity.Identity.AccountKeyPrefix,
 		identity.Identity.SessionTokenPrefix(),
-	})
+	}).With(
+		hubcore.RedactPattern{Match: googleRefreshTokenRE, Mask: "[redacted-google-rt]"},
+		hubcore.RedactPattern{Match: googleAccessTokenRE, Mask: "[redacted-google-at]"},
+	)
 
 	eng := &Engine{
-		transport:     cfg.Transport,
-		acpPool:       cfg.ACP,
-		accounts:      cfg.Accounts,
-		oauthSessions: cfg.OAuthSessions,
-		sealer:        cfg.SessionSealer,
-		redactor:      red,
-		endpoints:     cfg.Endpoints,
-		stateDir:      cfg.StateDir,
-		allowPrivate:  cfg.AllowPrivate,
-		log:           log,
-		settings:      baseSettings,
+		transport:    cfg.Transport,
+		acpPool:      cfg.ACP,
+		accounts:     cfg.Accounts,
+		oauthFlows:   cfg.OAuthFlows,
+		redactor:     red,
+		endpoints:    cfg.Endpoints,
+		stateDir:     cfg.StateDir,
+		allowPrivate: cfg.AllowPrivate,
+		log:          log,
+		settings:     baseSettings,
 	}
 
 	eng.lazyQuota.init(cfg.LazyQuotaDelay)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -69,31 +70,41 @@ func (s *Store) ListAccounts(ctx context.Context, f ListFilter) ([]AccountView, 
 	return views, total, err
 }
 
-// ListAccountsByIDs returns the accounts that exist, without their keys.
-func (s *Store) ListAccountsByIDs(ctx context.Context, ids []int64) (map[int64]AccountView, error) {
-	out := make(map[int64]AccountView, len(ids))
+// ListAccountSummariesByIDs returns the accounts that exist, without their keys.
+func (s *Store) ListAccountSummariesByIDs(ctx context.Context, ids []int64) ([]AccountView, error) {
 	if len(ids) == 0 {
-		return out, nil
+		return nil, nil
 	}
 	var rows []Account
-	if err := s.db.WithContext(ctx).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Where("id IN ?", subhubstore.UniqueIDs(ids)).Find(&rows).Error; err != nil {
 		return nil, storeError("list accounts by id", err)
 	}
+	views := make([]AccountView, 0, len(rows))
 	for _, r := range rows {
-		out[r.ID] = toView(r, "", "")
+		views = append(views, toView(r, "", ""))
 	}
-	return out, nil
+	return views, nil
 }
 
-// ResolveAccountKeys maps the hashes of active account keys to their account IDs. Raw keys are hashed first.
-func (s *Store) ResolveAccountKeys(ctx context.Context, keysOrHashes []string) (map[string]int64, error) {
+// ListAccountsByKeyHashes returns the accounts of active account keys by key hash. Raw keys are hashed first.
+func (s *Store) ListAccountsByKeyHashes(ctx context.Context, keysOrHashes []string) (map[string]AccountView, error) {
 	keys, err := s.AccountKeysByHash(ctx, keysOrHashes)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]int64, len(keys))
+	ids := make([]int64, 0, len(keys))
+	for _, key := range keys {
+		ids = append(ids, *key.AccountID)
+	}
+	views, err := s.ListAccountSummariesByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]AccountView, len(keys))
 	for hash, key := range keys {
-		out[hash] = *key.AccountID
+		if i := slices.IndexFunc(views, func(v AccountView) bool { return v.ID == *key.AccountID }); i >= 0 {
+			out[hash] = views[i]
+		}
 	}
 	return out, nil
 }

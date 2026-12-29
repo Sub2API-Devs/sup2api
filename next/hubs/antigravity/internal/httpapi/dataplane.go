@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -48,28 +47,11 @@ func (s *Server) handleV1ModelsDispatch(c *gin.Context) {
 	if !authOK {
 		return
 	}
-	rawBody, err := readBoundedBody(c, s.maxBodyLimit)
-	if err != nil {
-		s.touchPrincipalKey(p)
-		if isMaxBytesError(err) {
-			hubhttp.WriteHubError(c, &hubcore.HubError{
-				HTTPStatus: http.StatusRequestEntityTooLarge,
-				Type:       hubcore.TypeInvalidRequest,
-				Code:       hubcore.CodeInvalidRequest,
-				Message:    "Request body exceeds maximum allowed size / 请求体超出大小上限",
-			})
-			return
-		}
-		hubhttp.WriteHubError(c, &hubcore.HubError{
-			HTTPStatus: http.StatusBadRequest,
-			Type:       hubcore.TypeInvalidRequest,
-			Code:       hubcore.CodeInvalidRequest,
-			Message:    "Failed to read request body / 读取请求体失败",
-		})
+	s.touchPrincipalKey(p)
+	rawBody, ok := hubhttp.ReadBody(c, s.maxBodyLimit)
+	if !ok {
 		return
 	}
-
-	s.touchPrincipalKey(p)
 	if method == "countTokens" {
 		s.handleCountTokens(c, rawBody)
 		return
@@ -185,139 +167,31 @@ func (s *Server) handleStreamGenerateContent(c *gin.Context, in engine.GenerateI
 }
 
 func (s *Server) authenticateAndResolveDataplane(c *gin.Context) (*authz.Principal, *engine.AccountRecord, bool) {
-	rawTok := extractGeminiToken(c)
-	if rawTok == "" {
-		hubhttp.WriteHubError(c, &hubcore.HubError{
-			HTTPStatus: http.StatusUnauthorized,
-			Type:       hubcore.TypeInvalidRequest,
-			Code:       hubcore.CodeInvalidAPIKey,
-			Message:    "Missing authentication token / 缺少鉴权令牌",
-		})
-		return nil, nil, false
-	}
-	ctx := c.Request.Context()
-	p, status, code, msg := s.authSvc.AuthenticateToken(ctx, rawTok)
-	if status != 0 {
-		errType := hubcore.TypeInvalidRequest
-		if status == http.StatusServiceUnavailable {
-			errType = hubcore.TypeServer
-		}
-		hubhttp.WriteHubError(c, &hubcore.HubError{HTTPStatus: status, Type: errType, Code: code, Message: msg})
-		return nil, nil, false
-	}
-
-	targetID, ok := s.authorizeDataplaneAccountID(c, p)
+	p, ok := s.access.Authenticate(c)
 	if !ok {
 		return nil, nil, false
 	}
-	generation := s.eng.Generation(targetID) // before the account is read, see there
-	rec, activeKeyID, err := s.backend.GetAccountRecordWithKeyID(ctx, targetID)
-	if err != nil {
-		if errors.Is(err, ErrAccountNotFound) {
-			hubhttp.WriteHubError(c, &hubcore.HubError{
-				HTTPStatus: http.StatusNotFound,
-				Type:       hubcore.TypeAccount,
-				Code:       hubcore.CodeAccountNotFound,
-				Message:    "Account not found / 账号不存在",
-			})
-			return nil, nil, false
-		}
-		hubhttp.WriteHubError(c, &hubcore.HubError{
-			HTTPStatus: http.StatusServiceUnavailable,
-			Type:       hubcore.TypeServer,
-			Code:       "account_load_failed",
-			Message:    "Failed to load account / 读取账号失败",
-		})
+	id, ok := s.access.Target(c, p, store.ResourceModels)
+	if !ok {
 		return nil, nil, false
 	}
-	if p.IsAccountKey() && (p.APIKeyID <= 0 || activeKeyID <= 0 || p.APIKeyID != activeKeyID) {
-		hubhttp.WriteHubError(c, &hubcore.HubError{
-			HTTPStatus: http.StatusUnauthorized,
-			Type:       hubcore.TypeInvalidRequest,
-			Code:       hubcore.CodeInvalidAPIKey,
-			Message:    "Invalid or revoked API key / API Key 无效或已吊销",
-		})
+	generation := s.eng.Generation(id) // before the account is read, see there
+	rec, activeKeyID, err := s.backend.GetAccountRecordWithKeyID(c.Request.Context(), id)
+	if errors.Is(err, ErrAccountNotFound) {
+		hubhttp.Refuse(c, http.StatusNotFound, hubcore.TypeAccount, hubcore.CodeAccountNotFound, "Account not found / 账号不存在")
+		return nil, nil, false
+	}
+	if err != nil {
+		hubhttp.Refuse(c, http.StatusServiceUnavailable, hubcore.TypeServer, "account_load_failed", "Failed to load account / 读取账号失败")
 		return nil, nil, false
 	}
 	rec.Generation = generation
-	return p, rec, true
+	return p, rec, s.access.CheckActiveKey(c, p, activeKeyID)
 }
 
+// extractGeminiToken also takes the key where the Google clients put it.
 func extractGeminiToken(c *gin.Context) string {
-	if tok := authz.ExtractToken(c); tok != "" {
-		return tok
-	}
-	if googKey := strings.TrimSpace(c.GetHeader("x-goog-api-key")); googKey != "" {
-		return googKey
-	}
-	return ""
-}
-
-func (s *Server) authorizeDataplaneAccountID(c *gin.Context, p *authz.Principal) (int64, bool) {
-	hdrAcc := strings.TrimSpace(c.GetHeader(identity.Identity.HeaderAccountID()))
-	if p.IsAccountKey() {
-		allowed, err := s.enforcer.Enforce(p.Subject(), store.ResourceModels, authz.ActionInvoke)
-		if err != nil {
-			writePolicyUnavailable(c)
-			return 0, false
-		}
-		if !allowed {
-			writeAccountKeyRequired(c)
-			return 0, false
-		}
-		if hdrAcc != "" {
-			parsed, pErr := strconv.ParseInt(hdrAcc, 10, 64)
-			if pErr != nil || parsed != p.AccountID {
-				hubhttp.WriteHubError(c, &hubcore.HubError{
-					HTTPStatus: http.StatusForbidden,
-					Type:       hubcore.TypeInvalidRequest,
-					Code:       "cross_account_denied",
-					Message:    "Cross-account access denied / 禁止跨账号调用",
-				})
-				return 0, false
-			}
-		}
-		return p.AccountID, true
-	}
-
-	allowed, err := s.enforcer.Enforce(p.Subject(), authz.ResourceAccounts, authz.ActionWrite)
-	if err != nil {
-		writePolicyUnavailable(c)
-		return 0, false
-	}
-	if !allowed || hdrAcc == "" {
-		writeAccountKeyRequired(c)
-		return 0, false
-	}
-	parsedID, pErr := strconv.ParseInt(hdrAcc, 10, 64)
-	if pErr != nil || parsedID <= 0 {
-		hubhttp.WriteHubError(c, &hubcore.HubError{
-			HTTPStatus: http.StatusBadRequest,
-			Type:       hubcore.TypeInvalidRequest,
-			Code:       hubcore.CodeInvalidRequest,
-			Message:    "Invalid X-Antigravity-Hub-Account-Id header / 目标账号 ID 格式无效",
-		})
-		return 0, false
-	}
-	return parsedID, true
-}
-
-func writePolicyUnavailable(c *gin.Context) {
-	hubhttp.WriteHubError(c, &hubcore.HubError{
-		HTTPStatus: http.StatusServiceUnavailable,
-		Type:       hubcore.TypeServer,
-		Code:       "service_unavailable",
-		Message:    "Permission check unavailable / 权限校验暂不可用",
-	})
-}
-
-func writeAccountKeyRequired(c *gin.Context) {
-	hubhttp.WriteHubError(c, &hubcore.HubError{
-		HTTPStatus: http.StatusForbidden,
-		Type:       hubcore.TypeInvalidRequest,
-		Code:       "account_key_required",
-		Message:    "Per-account API key or X-Antigravity-Hub-Account-Id required / 需要单号密钥或指定目标账号 ID",
-	})
+	return cmp.Or(authz.ExtractToken(c), strings.TrimSpace(c.GetHeader("x-goog-api-key")))
 }
 
 func (s *Server) writeDataplaneError(c *gin.Context, acc engine.AccountRecord, err error) {

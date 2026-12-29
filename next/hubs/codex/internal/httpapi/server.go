@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	defaultSessionTTL            = 24 * time.Hour
 	defaultAPIKeyCacheTTL        = 5 * time.Minute
 	defaultWSFirstFrameTimeout   = 15 * time.Second
 	defaultMaxDataplaneBodyBytes = int64(config.DefaultMaxBodyMB) << 20
@@ -52,7 +51,7 @@ type Server struct {
 	router              *gin.Engine
 	store               *store.Store
 	valkey              *valkey.Client
-	enforcer            authz.DecisionEnforcer
+	access              *hubhttp.DataplaneAuth
 	authSvc             *authz.Service
 	eng                 *engine.Engine
 	backend             *StoreAccountBackend
@@ -90,7 +89,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	if backend == nil {
 		backend = NewStoreAccountBackend(cfg.Store)
 	}
-	sessTTL := cmp.Or(cfg.SessionTTL, defaultSessionTTL)
+	sessTTL := cmp.Or(cfg.SessionTTL, hubhttp.DefaultSessionTTL)
 	keyTTL := cmp.Or(cfg.APIKeyCacheTTL, defaultAPIKeyCacheTTL)
 	wsFirstFrameTTL := cmp.Or(cfg.WSFirstFrameTimeout, defaultWSFirstFrameTimeout)
 	maxBody := resolveMaxDataplaneBodyBytes(cfg.MaxBodyBytes, cfg.MaxBodyMB)
@@ -121,7 +120,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		router:              r,
 		store:               cfg.Store,
 		valkey:              cfg.Valkey,
-		enforcer:            cfg.Enforcer,
+		access:              &hubhttp.DataplaneAuth{Identity: identity.CodexIdentity, Auth: authSvc, Enforcer: cfg.Enforcer},
 		authSvc:             authSvc,
 		eng:                 cfg.Engine,
 		backend:             backend,
@@ -156,9 +155,6 @@ func makeAuthInternalErrorLogger(log *slog.Logger) func(ctx context.Context, pat
 		}
 	}
 }
-
-// Router returns the underlying Gin engine.
-func (s *Server) Router() *gin.Engine { return s.router }
 
 // Handler returns the http.Handler for net/http or httptest servers.
 func (s *Server) Handler() http.Handler { return hubhttp.AbortableHandler(s.router) }

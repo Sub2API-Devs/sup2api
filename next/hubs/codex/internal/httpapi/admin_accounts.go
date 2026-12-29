@@ -22,7 +22,6 @@ import (
 const (
 	defaultAccountsPageSize = 50
 	maxAccountsPageSize     = 500
-	maxSummaryKeysBatch     = 1000
 )
 
 type accountDTO struct {
@@ -55,10 +54,8 @@ func (s *Server) enrichAccountView(v store.AccountView, p *authz.Principal) acco
 
 func (s *Server) handleListAccounts(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	page := parsePositiveIntQuery(c, "page", 1)
-	pageSize := min(parsePositiveIntQuery(c, "page_size", defaultAccountsPageSize), maxAccountsPageSize)
+	page := hubhttp.PositiveQuery(c, "page", 1)
+	pageSize := min(hubhttp.PositiveQuery(c, "page_size", defaultAccountsPageSize), maxAccountsPageSize)
 	statusFilter := strings.TrimSpace(c.Query("status"))
 	if strings.EqualFold(statusFilter, "all") {
 		statusFilter = ""
@@ -94,10 +91,8 @@ func (s *Server) handleListAccounts(c *gin.Context) {
 
 func (s *Server) handleImportAccount(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req importAccountRequest
-	if !bindRequiredJSON(c, &req) {
+	if !hubhttp.BindRequiredJSON(c, &req) {
 		return
 	}
 	req.AccessToken = strings.TrimSpace(req.AccessToken)
@@ -175,9 +170,7 @@ func (s *Server) handleImportAccount(c *gin.Context) {
 
 func (s *Server) handleGetAccount(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok {
 		return
 	}
@@ -194,15 +187,12 @@ func (s *Server) handleGetAccount(c *gin.Context) {
 
 func (s *Server) handlePatchAccount(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok {
 		return
 	}
-	rawBody, err := readControlBody(c)
-	if err != nil {
-		respondControlReadError(c, err)
+	rawBody, ok := hubhttp.ReadControlBody(c)
+	if !ok {
 		return
 	}
 	patch, ok := s.parseAccountPatchJSON(c, rawBody)

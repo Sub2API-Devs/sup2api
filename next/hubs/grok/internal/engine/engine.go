@@ -48,6 +48,7 @@ type Engine struct {
 	cfg      Config
 	log      *slog.Logger
 	sessions *session.Store
+	flows    *valkey.SealedFlowStore
 	tokens   *hubcore.TokenRefresher
 	settings atomic.Pointer[Settings]
 
@@ -75,7 +76,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	if cfg.SSOPollGap <= 0 {
 		cfg.SSOPollGap = defaultSSOPollGap
 	}
-	e := &Engine{cfg: cfg, log: cfg.Logger, tasks: newTasks()}
+	e := &Engine{cfg: cfg, log: cfg.Logger, tasks: newTasks(), flows: valkey.NewSealedFlowStore(cfg.Valkey, cfg.Store.OAuthSessions())}
 	raw, err := cfg.Store.GetHubSettings(ctx)
 	if err != nil {
 		return nil, err

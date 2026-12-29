@@ -123,19 +123,6 @@ type AccountBackend interface {
 	RecordCallOutcome(ctx context.Context, accountID int64, httpStatus int, callErr string, completed bool) error
 }
 
-// OAuthSessionStore persists encrypted PKCE session blobs in Valkey.
-type OAuthSessionStore interface {
-	SaveOAuthSession(ctx context.Context, flow, sessionID string, sealed []byte, ttl time.Duration) error
-	GetOAuthSession(ctx context.Context, flow, sessionID string) ([]byte, error)
-	DeleteOAuthSession(ctx context.Context, flow, sessionID string) error
-}
-
-// OAuthSessionSealer encrypts and authenticates PKCE session payloads with AAD binding.
-type OAuthSessionSealer interface {
-	Seal(flow, sessionID string, plaintext []byte) ([]byte, error)
-	Unseal(flow, sessionID string, ciphertext []byte) ([]byte, error)
-}
-
 // QuotaWindowDTO represents the 5h or 7d rate-limit window in AccountDTO.quota and /account/usage.
 type QuotaWindowDTO struct {
 	Key         string  `json:"key"`
@@ -234,7 +221,5 @@ func RedactSecrets(redactor *hubcore.Redactor, msg, proxyURL string, secrets ...
 	}
 	s := hubcore.ScrubURLCredentials(msg, proxyURL)
 	s = hubcore.RedactSecrets(s, secrets...)
-	s = googleRefreshTokenRE.ReplaceAllString(s, "[redacted-google-rt]")
-	s = googleAccessTokenRE.ReplaceAllString(s, "[redacted-google-at]")
 	return redactor.Redact(s)
 }

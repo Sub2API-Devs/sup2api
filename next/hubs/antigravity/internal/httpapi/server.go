@@ -1,16 +1,12 @@
 package httpapi
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,10 +26,8 @@ import (
 )
 
 const (
-	defaultSessionTTL            = 24 * time.Hour
 	healthCheckTimeout           = 3 * time.Second
 	defaultAPIKeyCacheTTL        = 5 * time.Minute
-	maxControlBodyBytes          = 2 << 20
 	defaultMaxDataplaneBodyBytes = int64(subhubconfig.DefaultMaxBodyMB) << 20
 )
 
@@ -59,7 +53,7 @@ type Server struct {
 	router            *gin.Engine
 	store             *store.Store
 	valkey            *valkey.Client
-	enforcer          authz.DecisionEnforcer
+	access            *hubhttp.DataplaneAuth
 	authSvc           *authz.Service
 	eng               *engine.Engine
 	backend           *StoreAccountBackend
@@ -69,7 +63,6 @@ type Server struct {
 	log               *slog.Logger
 	gwSig             *hubhttp.GatewaySigVerifier
 	async             *hubhttp.AsyncRunner
-	settingsWriteMu   sync.Mutex // one settings change at a time: check, store, apply
 	onboardMu         sync.Mutex // one new authorization at a time, so that no Google account is added twice
 }
 
@@ -86,7 +79,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	if backend == nil {
 		backend = NewStoreAccountBackend(cfg.Store)
 	}
-	sessTTL := cmp.Or(cfg.SessionTTL, defaultSessionTTL)
+	sessTTL := cmp.Or(cfg.SessionTTL, hubhttp.DefaultSessionTTL)
 	keyTTL := cmp.Or(cfg.APIKeyCacheTTL, defaultAPIKeyCacheTTL)
 	maxBody := cfg.MaxBodyBytes
 	if maxBody <= 0 && cfg.MaxBodyMB > 0 {
@@ -124,7 +117,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 		router:            r,
 		store:             cfg.Store,
 		valkey:            cfg.Valkey,
-		enforcer:          cfg.Enforcer,
+		access:            &hubhttp.DataplaneAuth{Identity: identity.Identity, Auth: authSvc, Enforcer: cfg.Enforcer, Token: extractGeminiToken},
 		authSvc:           authSvc,
 		eng:               cfg.Engine,
 		backend:           backend,
@@ -175,15 +168,8 @@ func (s *Server) handleHealthz(c *gin.Context) {
 	})
 }
 
-func (s *Server) touchPrincipalKey(p *authz.Principal) {
-	if p == nil || p.APIKeyID <= 0 {
-		return
-	}
-	keyID := p.APIKeyID
-	s.async.Go(func(ctx context.Context) {
-		_ = s.store.TouchAPIKey(ctx, keyID, time.Now().UTC())
-	})
-}
+// touchPrincipalKey records in the background that the key of p was used.
+func (s *Server) touchPrincipalKey(p *authz.Principal) { s.async.TouchKey(s.store.BaseStore, p) }
 
 func (s *Server) verifyTargetAccountKeyHash(c *gin.Context, accountID int64) bool {
 	if strings.TrimSpace(c.GetHeader(identity.Identity.HeaderVerifyKeyHash())) == "" {
@@ -237,77 +223,4 @@ func (s *Server) respondControlError(c *gin.Context, err error) {
 		s.log.ErrorContext(c.Request.Context(), "antigravity-hub control error", "error", s.eng.Redact(err.Error(), ""))
 		hubhttp.RespondError(c, http.StatusInternalServerError, "internal_error", "Internal server error / 服务内部错误")
 	}
-}
-
-func readBoundedBody(c *gin.Context, limit int64) ([]byte, error) {
-	if c.Request.Body == nil {
-		return nil, nil
-	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-	return io.ReadAll(c.Request.Body)
-}
-
-func isMaxBytesError(err error) bool {
-	var mbe *http.MaxBytesError
-	return errors.As(err, &mbe)
-}
-
-func bindRequiredJSON(c *gin.Context, dst any) bool {
-	raw, err := readBoundedBody(c, maxControlBodyBytes)
-	if err != nil {
-		if isMaxBytesError(err) {
-			hubhttp.RespondError(c, http.StatusRequestEntityTooLarge, "payload_too_large", "Request body exceeds maximum size / 请求体超出大小上限")
-			return false
-		}
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Failed to read request body / 读取请求体失败")
-		return false
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Request body is required / 请求体不能为空")
-		return false
-	}
-	if err := json.Unmarshal(trimmed, dst); err != nil {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Invalid JSON payload / JSON 格式错误")
-		return false
-	}
-	return true
-}
-
-func bindOptionalJSON(c *gin.Context, dst any) bool {
-	raw, err := readBoundedBody(c, maxControlBodyBytes)
-	if err != nil {
-		if isMaxBytesError(err) {
-			hubhttp.RespondError(c, http.StatusRequestEntityTooLarge, "payload_too_large", "Request body exceeds maximum size / 请求体超出大小上限")
-			return false
-		}
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Failed to read request body / 读取请求体失败")
-		return false
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return true
-	}
-	if err := json.Unmarshal(trimmed, dst); err != nil && !errors.Is(err, io.EOF) {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Invalid JSON payload / JSON 格式错误")
-		return false
-	}
-	return true
-}
-
-func parseIDParam(c *gin.Context, name string) (int64, bool) {
-	id, err := strconv.ParseInt(strings.TrimSpace(c.Param(name)), 10, 64)
-	if err != nil || id <= 0 {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_id", "Invalid numeric ID parameter / ID 参数无效")
-		return 0, false
-	}
-	return id, true
-}
-
-func parsePositiveIntQuery(c *gin.Context, name string, fallback int) int {
-	n, err := strconv.Atoi(strings.TrimSpace(c.Query(name)))
-	if err != nil || n <= 0 {
-		return fallback
-	}
-	return n
 }

@@ -1,19 +1,15 @@
 package httpapi
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/http"
-	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
 )
@@ -24,18 +20,9 @@ type patchAccountRequest struct {
 	ClearProxy *bool   `json:"clear_proxy"`
 }
 
-type accountSummariesRequest struct {
-	AccountIDs     []int64  `json:"account_ids"`
-	AccountAPIKeys []string `json:"account_api_keys"`
-	KeyHashes      []string `json:"key_hashes"`
-}
-
 func (s *Server) handleListAccounts(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	page := parsePositiveIntQuery(c, "page", 1)
-	pageSize := min(parsePositiveIntQuery(c, "page_size", 50), 500)
+	page := hubhttp.PositiveQuery(c, "page", 1)
+	pageSize := min(hubhttp.PositiveQuery(c, "page_size", 50), 500)
 
 	ctx := c.Request.Context()
 	views, total, err := s.store.ListAccounts(ctx, store.ListAccountsFilter{
@@ -63,10 +50,7 @@ func (s *Server) handleListAccounts(c *gin.Context) {
 }
 
 func (s *Server) handleGetAccount(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
@@ -79,10 +63,7 @@ func (s *Server) handleGetAccount(c *gin.Context) {
 }
 
 func (s *Server) handlePatchAccount(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
@@ -92,7 +73,7 @@ func (s *Server) handlePatchAccount(c *gin.Context) {
 func (s *Server) applyAccountPatchRequest(c *gin.Context, accountID int64) {
 	var req patchAccountRequest
 	// bindRequiredJSON uses standard json.Unmarshal, ignoring unknown fields (§2.1 #6).
-	if !bindRequiredJSON(c, &req) {
+	if !hubhttp.BindRequiredJSON(c, &req) {
 		return
 	}
 	patch, ok := s.validateAccountPatch(c, req)
@@ -169,10 +150,7 @@ func (s *Server) validateAccountPatch(c *gin.Context, req patchAccountRequest) (
 }
 
 func (s *Server) handleDeleteAccount(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
@@ -188,10 +166,7 @@ func (s *Server) handleDeleteAccount(c *gin.Context) {
 }
 
 func (s *Server) handleRotateAccountKey(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
@@ -207,10 +182,7 @@ func (s *Server) handleRotateAccountKey(c *gin.Context) {
 }
 
 func (s *Server) handleRevealAccountKey(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	id, ok := parseIDParam(c, "id")
+	id, ok := hubhttp.IDParam(c)
 	if !ok || !s.verifyTargetAccountKeyHash(c, id) {
 		return
 	}
@@ -226,54 +198,16 @@ func (s *Server) handleRevealAccountKey(c *gin.Context) {
 }
 
 func (s *Server) handleAccountSummaries(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
-	var req accountSummariesRequest
-	if !bindOptionalJSON(c, &req) {
+	var req hubhttp.SummariesRequest
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	ctx := c.Request.Context()
-	byIDViews, err := s.store.ListAccountSummariesByIDs(ctx, req.AccountIDs)
+	found, err := hubhttp.LoadSummaries(ctx, s.store, req, func(v store.AccountView) int64 { return v.ID })
 	if err != nil {
 		s.respondControlError(c, err)
 		return
 	}
-	keysAndHashes := make([]string, 0, len(req.AccountAPIKeys)+len(req.KeyHashes))
-	keysAndHashes = append(keysAndHashes, req.AccountAPIKeys...)
-	keysAndHashes = append(keysAndHashes, req.KeyHashes...)
-	byHashViews, err := s.store.ListAccountsByKeyHashes(ctx, keysAndHashes)
-	if err != nil {
-		s.respondControlError(c, err)
-		return
-	}
-
 	enricher := s.newDTOEnricher(ctx)
-	dtoByIDMap := make(map[int64]AccountDTO, len(byIDViews)+len(byHashViews))
-	for _, v := range byIDViews {
-		dtoByIDMap[v.ID] = enricher.toDTO(v.WithoutAPIKey())
-	}
-	byKey := make(map[string]AccountDTO, len(byHashViews))
-	for h, v := range byHashViews {
-		dto, exists := dtoByIDMap[v.ID]
-		if !exists {
-			dto = enricher.toDTO(v.WithoutAPIKey())
-			dtoByIDMap[v.ID] = dto
-		}
-		byKey[h] = dto
-	}
-
-	items := make([]AccountDTO, 0, len(dtoByIDMap))
-	byID := make(map[string]AccountDTO, len(dtoByIDMap))
-	for id, dto := range dtoByIDMap {
-		items = append(items, dto)
-		byID[strconv.FormatInt(id, 10)] = dto
-	}
-	slices.SortFunc(items, func(a, b AccountDTO) int { return cmp.Compare(a.ID, b.ID) })
-
-	hubhttp.RespondData(c, http.StatusOK, gin.H{
-		"items":  items,
-		"by_id":  byID,
-		"by_key": byKey,
-	})
+	hubhttp.RespondSummaries(c, found, func(v store.AccountView) AccountDTO { return enricher.toDTO(v.WithoutAPIKey()) })
 }

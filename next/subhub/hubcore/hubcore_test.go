@@ -266,3 +266,25 @@ func TestWrapConnError(t *testing.T) {
 		t.Error("nil became an error")
 	}
 }
+
+func TestRedactorWithPlatformPatterns(t *testing.T) {
+	r := NewRedactor([]string{"ach_ak_"}).With(
+		RedactPattern{Match: regexp.MustCompile(`1//[0-9A-Za-z_-]{16,}`), Mask: "[refresh]"},
+		RedactPattern{Match: regexp.MustCompile(`\bya29\.[0-9A-Za-z_-]{16,}`), Mask: "[access]"},
+	)
+	in := "a 1//0gAbcdefghijklmnop b ya29.Abcdefghijklmnopq c rt_abcdefgh1234 d Bearer abcdefgh12345678 e ach_ak_0123456789 f"
+	if got, want := r.Redact(in), "a [refresh] b [access] c [redacted-rt] d Bearer [redacted] e [redacted-key] f"; got != want {
+		t.Errorf("Redact = %q\nwant %q", got, want)
+	}
+}
+
+func TestIsHopByHopHeader(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Connection": true, "keep-alive": true, " TE ": true, "Transfer-Encoding": true, "UPGRADE": true, "Proxy-Authorization": true,
+		"Content-Length": false, "Set-Cookie": false, "X-Request-Id": false, "": false,
+	} {
+		if IsHopByHopHeader(name) != want {
+			t.Errorf("%q = %v", name, !want)
+		}
+	}
+}

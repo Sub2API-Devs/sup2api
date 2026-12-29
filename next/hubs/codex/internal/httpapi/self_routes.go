@@ -1,11 +1,7 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -73,15 +69,8 @@ func (s *Server) registerSelfRoutes() {
 	grp.POST("/reset-credits/consume", s.authSvc.RequirePermission(authz.ResourceAccountSelf, authz.ActionWrite), s.handleSelfConsumeResetCredit)
 }
 
-func (s *Server) touchPrincipalKey(p *authz.Principal) {
-	if p == nil || p.APIKeyID <= 0 {
-		return
-	}
-	keyID := p.APIKeyID
-	s.async.Go(func(ctx context.Context) {
-		_ = s.store.TouchAPIKey(ctx, keyID, time.Now().UTC())
-	})
-}
+// touchPrincipalKey records in the background that the key of p was used.
+func (s *Server) touchPrincipalKey(p *authz.Principal) { s.async.TouchKey(s.store.BaseStore, p) }
 
 func (s *Server) handleSelfAccountInfo(c *gin.Context) {
 	p, _ := authz.PrincipalFrom(c)
@@ -206,7 +195,7 @@ func (s *Server) handleSelfConsumeResetCredit(c *gin.Context) {
 	s.touchPrincipalKey(p)
 
 	var req consumeResetRequest
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	s.consumeResetCreditForAccount(c, p.AccountID, req.CreditID, req.RedeemRequestID)
@@ -254,32 +243,4 @@ func (s *Server) resolveConsumedResetAvailable(ctx context.Context, accountID in
 		return view.ResetCreditsAvailable
 	}
 	return 0
-}
-
-func respondControlReadError(c *gin.Context, err error) {
-	if isBodyTooLargeError(err) {
-		hubhttp.RespondError(c, http.StatusRequestEntityTooLarge, "payload_too_large", "Request body exceeds maximum size / 请求体超出大小上限")
-		return
-	}
-	hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Failed to read request body / 读取请求体失败")
-}
-
-func bindOptionalJSON(c *gin.Context, dst any) bool {
-	if c.Request.Body == nil {
-		return true
-	}
-	raw, err := readControlBody(c)
-	if err != nil {
-		respondControlReadError(c, err)
-		return false
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return true
-	}
-	if err := json.Unmarshal(trimmed, dst); err != nil && !errors.Is(err, io.EOF) {
-		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_json", "Invalid JSON payload / JSON 格式错误")
-		return false
-	}
-	return true
 }

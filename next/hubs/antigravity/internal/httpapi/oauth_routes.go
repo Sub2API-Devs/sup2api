@@ -10,7 +10,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
 )
@@ -50,11 +49,8 @@ type importAccountRequest struct {
 }
 
 func (s *Server) handleOAuthGoogleStart(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req oauthStartRequest
-	if !bindOptionalJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)
@@ -80,11 +76,8 @@ func (s *Server) handleOAuthGoogleStart(c *gin.Context) {
 }
 
 func (s *Server) handleOAuthGoogleExchange(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req oauthExchangeRequest
-	if !bindRequiredJSON(c, &req) {
+	if !hubhttp.BindRequiredJSON(c, &req) {
 		return
 	}
 	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)
@@ -118,11 +111,8 @@ func (s *Server) handleOAuthGoogleExchange(c *gin.Context) {
 }
 
 func (s *Server) handleImportAccount(c *gin.Context) {
-	p, _ := authz.PrincipalFrom(c)
-	s.touchPrincipalKey(p)
-
 	var req importAccountRequest
-	if !bindRequiredJSON(c, &req) {
+	if !hubhttp.BindRequiredJSON(c, &req) {
 		return
 	}
 	targetID, ok := s.resolveOnboardingTarget(c, req.AccountID, req.RemoteAccountID, req.AccountAPIKey)

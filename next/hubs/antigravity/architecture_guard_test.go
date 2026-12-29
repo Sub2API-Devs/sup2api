@@ -44,9 +44,9 @@ var module = archtest.Module{
 		"internal/store":      {"crypto", "store"},
 		"internal/transport":  {"crypto", "hubcore"},
 		"internal/acp":        {"hubcore"},
-		"internal/engine":     {"hubcore"},
+		"internal/engine":     {"hubcore", "valkey"},
 		"internal/httpapi":    {"authz", "config", "crypto", "httpapi", "hubcore", "valkey"},
-		"cmd/antigravity-hub": {"authz", "hubmain"},
+		"cmd/antigravity-hub": {"authz", "hubmain", "valkey"},
 	},
 	TestOnly: []string{sharedPrefix + "bridge/bridgetest", sharedPrefix + "archtest"},
 }

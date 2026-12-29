@@ -25,7 +25,7 @@ var module = archtest.Module{
 		"internal/clibin":     {"internal/identity"},
 		"internal/bridge":     {"internal/clibin", "internal/identity"},
 		"internal/store":      {"internal/grok", "internal/identity", "internal/migrations"},
-		"internal/engine":     {"internal/grok", "internal/session", "internal/store"},
+		"internal/engine":     {"internal/grok", "internal/identity", "internal/session", "internal/store"},
 		"internal/httpapi":    {"internal/engine", "internal/grok", "internal/identity", "internal/store", "internal/webui"},
 		// Test support: only _test.go files may import it (see TestOnly).
 		"internal/bridge/bridgetest":         {},

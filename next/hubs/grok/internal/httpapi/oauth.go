@@ -61,7 +61,7 @@ func (s *Server) startPKCE(c *gin.Context) {
 		RedirectURI string `json:"redirect_uri"`
 		Team        bool   `json:"team"`
 	}
-	if !bindJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	options, ok := s.resolveOptions(c, req.accountOptionsRequest)
@@ -84,7 +84,7 @@ func (s *Server) exchangePKCE(c *gin.Context) {
 		Code        string `json:"code"`
 		State       string `json:"state"`
 	}
-	if !bindJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	if strings.TrimSpace(req.CallbackURL) == "" {
@@ -103,7 +103,7 @@ func (s *Server) startDevice(c *gin.Context) {
 		accountOptionsRequest
 		Team bool `json:"team"`
 	}
-	if !bindJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	options, ok := s.resolveOptions(c, req.accountOptionsRequest)
@@ -123,7 +123,7 @@ func (s *Server) pollDevice(c *gin.Context) {
 		accountOptionsRequest
 		SessionID string `json:"session_id"`
 	}
-	if !bindJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	options, ok := s.resolveOptions(c, req.accountOptionsRequest)
@@ -155,7 +155,7 @@ func (s *Server) convertSSO(c *gin.Context) {
 		SSOCookie string `json:"sso_cookie"`
 		Cookie    string `json:"cookie"`
 	}
-	if !bindJSON(c, &req) {
+	if !hubhttp.BindJSON(c, &req) {
 		return
 	}
 	options, ok := s.resolveOptions(c, req.accountOptionsRequest)

@@ -21,11 +21,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
 )
 
-const (
-	sessionTTL     = 24 * time.Hour
-	apiKeyCacheTTL = 5 * time.Minute
-	maxControlBody = 1 << 20
-)
+const apiKeyCacheTTL = 5 * time.Minute
 
 // Config holds what a Server needs. All but Logger and the limits is required.
 type Config struct {
@@ -44,6 +40,7 @@ type Server struct {
 	cfg    Config
 	router *gin.Engine
 	auth   *authz.Service
+	access *hubhttp.DataplaneAuth
 	gwSig  *hubhttp.GatewaySigVerifier
 	async  *hubhttp.AsyncRunner
 	log    *slog.Logger
@@ -77,12 +74,13 @@ func NewServer(cfg Config) (*Server, error) {
 		Cache:          cfg.Valkey,
 		UserChecker:    hubhttp.StoreUserChecker(cfg.Store.BaseStore),
 		Prefixes:       crypto.KeyPrefixesFor(identity.GrokIdentity),
-		SessionSlide:   sessionTTL,
+		SessionSlide:   hubhttp.DefaultSessionTTL,
 		APIKeyCacheTTL: apiKeyCacheTTL,
 		OnInternalError: func(ctx context.Context, path string, err error) {
 			s.log.ErrorContext(ctx, "grok-hub: authentication", "path", path, "error", err.Error())
 		},
 	})
+	s.access = &hubhttp.DataplaneAuth{Identity: identity.GrokIdentity, Auth: s.auth, Enforcer: cfg.Enforcer}
 	router.GET("/healthz", hubhttp.Healthz(cfg.Store, cfg.Valkey, cfg.Engine.BridgeHealthy))
 	s.registerDataplane()
 	s.registerSelf()
@@ -99,10 +97,6 @@ func (s *Server) Shutdown(ctx context.Context) error { return s.async.Shutdown(c
 
 // touchKey records that the caller's API key was used.
 func (s *Server) touchKey(c *gin.Context) {
-	p, ok := authz.PrincipalFrom(c)
-	if !ok || p.APIKeyID <= 0 {
-		return
-	}
-	id := p.APIKeyID
-	s.async.Go(func(ctx context.Context) { _ = s.cfg.Store.TouchAPIKey(ctx, id, time.Now().UTC()) })
+	p, _ := authz.PrincipalFrom(c)
+	s.async.TouchKey(s.cfg.Store.BaseStore, p)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubmain"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
 )
 
 func main() {
@@ -63,11 +64,10 @@ func startAPI(ctx context.Context, rt *hubmain.Runtime, cfg *config.Config, st *
 	accounts := httpapi.NewStoreAccountBackend(st)
 
 	eng, err := engine.New(engine.Config{
-		Transport:     trPool,
-		ACP:           acpPool,
-		Accounts:      accounts,
-		OAuthSessions: rt.Valkey,
-		SessionSealer: st.OAuthSessions(),
+		Transport:  trPool,
+		ACP:        acpPool,
+		Accounts:   accounts,
+		OAuthFlows: valkey.NewSealedFlowStore(rt.Valkey, st.OAuthSessions()),
 		Endpoints: engine.Endpoints{
 			OAuthAuthorizeURL: cfg.OAuthAuthorizeURL,
 			OAuthTokenURL:     cfg.OAuthTokenURL,

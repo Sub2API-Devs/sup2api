@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
@@ -135,11 +136,13 @@ func describeTransport(err error) (*hubcore.HubError, grok.Effect) {
 		Message: "The connection to xAI broke / 与 xAI 的连接中断"}, grok.EffectNote
 }
 
-// redact removes the account's secrets from a text.
+var redactor = hubcore.NewRedactor(identity.GrokIdentity.SecretPrefixes(), identity.GrokIdentity.BridgeTokenEnv)
+
+// redact removes the account's secrets, and whatever else looks like one, from a text.
 func (e *Engine) redact(acc *store.AccountRuntime, text string) string {
 	if acc == nil {
-		return text
+		return redactor.Redact(text)
 	}
 	text = hubcore.RedactSecrets(text, acc.Tokens.AccessToken, acc.Tokens.RefreshToken, acc.Tokens.IDToken, acc.ProxyURL)
-	return hubcore.ScrubURLCredentials(text, acc.ProxyURL)
+	return redactor.Redact(hubcore.ScrubURLCredentials(text, acc.ProxyURL))
 }

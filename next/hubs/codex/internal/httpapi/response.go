@@ -71,6 +71,11 @@ func (s *Server) respondEngineError(c *gin.Context, err error) {
 	if err == nil {
 		return
 	}
+	var hubErr *hubcore.HubError
+	if errors.As(err, &hubErr) {
+		hubhttp.WriteHubError(c, hubErr)
+		return
+	}
 	var refErr *engine.RefreshError
 	if engine.IsAuthRejected(err) && errors.As(err, &refErr) {
 		respondOpenAIError(c, http.StatusUnauthorized, "invalid_request_error", "upstream_auth_rejected", hubhttp.EnsureBilingual(refErr.Message, authRejectedZh))
