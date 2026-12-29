@@ -11,6 +11,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/tidwall/gjson"
+
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 const edgePage = "<!DOCTYPE html><html><head><title>Just a moment...</title></head><body>Access denied</body></html>"
@@ -31,6 +33,7 @@ func TestProxyHTML403IsReportedAsProxyError(t *testing.T) {
 	env.upstream.responsesOverride.Store(&page)
 	env.upstream.wsOverride.Store(&page)
 	env.upstream.usageOverride.Store(&page)
+	env.upstream.imagesOverride.Store(&page)
 
 	const turn = `{"model":"gpt-6.2-sol","input":"hi","stream":true}`
 	checkAnswer := func(name string, status int, header http.Header, body []byte) {
@@ -88,6 +91,21 @@ func TestProxyHTML403IsReportedAsProxyError(t *testing.T) {
 
 	status, header, body = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/accounts/%d/refresh-usage", accID), adminTok, nil, nil)
 	checkAnswer("POST refresh-usage", status, header, body)
+
+	// A model test answers 200 with its verdict in the body, whichever request it sent.
+	for _, probe := range []struct{ transport, model string }{
+		{"http", "gpt-6.2-sol"}, {"ws", "gpt-6.2-sol"}, {"auto", "gpt-6.2-sol"}, {"auto", "gpt-image-2"},
+	} {
+		name := fmt.Sprintf("test %s over %s", probe.model, probe.transport)
+		status, _, body = env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/v1/accounts/%d/test", accID), adminTok, nil,
+			map[string]any{"model": probe.model, "transport": probe.transport})
+		res := gjson.GetBytes(body, "data")
+		if status != http.StatusOK || !res.Get("ok").Exists() || res.Get("ok").Bool() ||
+			res.Get("status_code").Int() != http.StatusBadGateway || res.Get("error_code").Str != "proxy_error" ||
+			res.Get("message").Str != hubcore.NewProxyHTML403Error("", 0).Message || strings.Contains(string(body), "Just a moment") {
+			t.Errorf("%s = %d %s, want 200 with a 502 proxy_error verdict", name, status, body)
+		}
+	}
 
 	view, err := env.st.GetAccountViewByID(ctx, accID)
 	if err != nil || view.Status != "active" {

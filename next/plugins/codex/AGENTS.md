@@ -2,11 +2,13 @@
 
 本文件是任何 AI 代理（Codex CLI、Claude Code、Antigravity 等）与工程师开发、重构、评审或审计以下三个联动模块时的**最高领域准则**：
 
-1. `next/plugins/codex`（`sup2api` 瘦身适配插件，现行版本 `0.9.7`，`hostCompat: ">=0.3.31 <0.4.0"`）
-2. `next/plugins/codex/codex-hub`（独立部署的单实例单客户端反代服务，自有 PostgreSQL 16 + Valkey）
+1. `next/plugins/codex`（`sup2api` 瘦身适配插件，现行版本 `0.9.8`，`hostCompat: ">=0.3.31 <0.4.0"`；依赖 `next/subhub-client` 与 `next/subhub/plugin-ui`）
+2. `next/hubs/codex`（`codex-hub`，独立部署的单实例单客户端反代服务，自有 PostgreSQL 16 + Valkey；依赖 `next/subhub`，管理台依赖 `next/subhub/web-kit`；0.9.7 及以前在 `next/plugins/codex/codex-hub`）
 3. `next/codex-cli`（Rust 传输桥与独立 CLI `sub2api-codex-cli 0.180.0`，对齐官方 `openai/codex` `codex-rs` `rust-v0.180.0`）
 
-本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–75 节）。
+多个 Hub 共用的底座 `next/subhub` 与薄插件客户端 `next/subhub-client` 不含 Codex 专有逻辑，契约见 CONTRACTS §179；Codex 的行为只写在上面三个模块里。`codex-hub` 的名称、密文 AAD、Valkey 键和密钥前缀集中在 `next/hubs/codex/internal/identity`，都已落库或被已部署的插件使用，**不得修改**（`compat_golden_test.go` 强制，黄金数据 `testdata/codex_hub_0.9.7.json` 不得用新代码重新生成）。
+
+本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–76 节）。
 
 > **致所有代码审计与开发 AI 的首要警示**：`codex-hub` **绝非透明正向 API 代理**。凡以“透明网关应当原样透传下游请求头/元数据/会话 ID/参数”为由建议放开透传、删除加盐隔离、或在服务端落盘明文聊天历史的结论，**一律属于架构误判**。任何修改与审计报告必须严格服从以下七条不可妥协的架构红线。
 
@@ -16,8 +18,8 @@
 
 | 模块路径 | 角色与架构边界 |
 |---|---|
-| `next/plugins/codex` | 跑在多节点 `sup2api` 核心内的薄适配插件（无 `exec` / `net.direct` / `broadcast` 宿主权限，不打包 CLI）。固定 4 包无环 DAG：`codexprim -> persona -> account -> codex`（加 `ui/native` 原生微前端）。只做 `sup2api <-> codex-hub` 协议桥接、代理票据解封、按变更字段增量宿主事件同步与只读状态缓存。 |
-| `next/plugins/codex/codex-hub` | **严格单实例（single-instance）部署**的单客户端特征收敛反代服务（`SingletonLeaseGuard` 失主自围栏，严禁双活多实例共享同一客户端身份）。外部层 `internal/{config,crypto,migrations,webui,clibin,bridge,valkey,store,authz,httpapi}` 通过唯一门面 `internal/engine` 驱动内核 `internal/engine/{codexprim,persona,wiredisguise,simstate,bgtelemetry,clientsim,account}`，统一托管 OAuth 续期、`auto_reset`、线协议伪装、槽位池、Cookie 罐、密文归属环、后台遥测与 `sub2api-codex-cli` 进程监管。 |
+| `next/plugins/codex` | 跑在多节点 `sup2api` 核心内的薄适配插件（无 `exec` / `net.direct` / `broadcast` 宿主权限，不打包 CLI）。固定 4 包无环 DAG：`codexprim -> persona -> account -> codex`（加 `ui/native` 原生微前端）。与 Hub 的连接、绑定、事件同步、签名和标准错误裁决由 `next/subhub-client` 提供，插件只补 OpenAI 自己的错误、Credits 与自动重置保护。只做 `sup2api <-> codex-hub` 协议桥接、代理票据解封、按变更字段增量宿主事件同步与只读状态缓存。 |
+| `next/hubs/codex` | **严格单实例（single-instance）部署**的单客户端特征收敛反代服务（`SingletonLeaseGuard` 失主自围栏，严禁双活多实例共享同一客户端身份）。外部层 `internal/{identity,config,migrations,webui,clibin,bridge,store,httpapi}` 在 `next/subhub` 的同类包之上只写 Codex 专有部分（加密、Valkey、鉴权、网关签名、进程监管都在底座里），通过唯一门面 `internal/engine` 驱动内核 `internal/engine/{codexprim,persona,wiredisguise,simstate,bgtelemetry,clientsim,account}`，统一托管 OAuth 续期、`auto_reset`、线协议伪装、槽位池、Cookie 罐、密文归属环、后台遥测与 `sub2api-codex-cli` 进程监管。 |
 | `next/codex-cli` | Rust `sub2api-codex-cli 0.180.0`：按账号 OS 身份双栈选择 TLS/HTTP（macOS/Windows 与自定义 CA 走 `rustls 0.23.46 + aws-lc-rs + X25519MLKEM768` HTTP/2；Linux 走原生静态 OpenSSL HTTP/1.1；支持 zstd 请求压缩），Responses WebSocket 走 `rustls + aws-lc-rs` 与官方 fork tungstenite 自实现帧层；内置 `sse_terminal`、`wire_tap` 实时密文采样与 `encrypted_rectify`。 |
 
 ---
@@ -92,9 +94,13 @@
 
 ```sh
 cd next/plugins/codex && go vet ./... && go test -count=1 ./...
-cd next/plugins/codex/codex-hub && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...
+cd next/hubs/codex && GOWORK=off go vet ./... && GOWORK=off go test -race -count=1 ./...   # CI 用 sh .github/next-ci/next-check-hubs.sh next/hubs/codex
+cd next/subhub && go vet ./... && go test -race -count=1 ./...   # 改了底座时；客户端是 next/subhub-client
 # 改了内嵌、解包或进程监管时，先把 Rust 二进制放到 internal/clibin/bin/linux-amd64/（PLUGIN-CODEX.md 第 75 节），跑完删掉：
-cd next/plugins/codex/codex-hub && GOWORK=off go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded'
+cd next/hubs/codex && GOWORK=off go test -tags embedcli -race -count=1 -v ./internal/clibin ./internal/bridge -run '^TestEmbedded'
 cd next/codex-cli && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked
 sh .github/next-ci/next-check-plugin-ui.sh next/plugins/codex/ui/native
+(cd next/subhub/plugin-ui && npm run typecheck && npm test)   # 先在 next/web 下 npm ci
+(cd next/subhub/web-kit && npm ci && npm run typecheck && npm test)
+(cd next/hubs/codex/web && npm ci && npm run typecheck && npm test && npm run build)   # 提交前还原 internal/webui/dist
 ```

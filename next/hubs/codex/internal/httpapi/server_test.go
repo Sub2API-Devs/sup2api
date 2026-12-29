@@ -75,6 +75,7 @@ type mockOpenAIUpstream struct {
 	wsOverride        atomic.Pointer[http.HandlerFunc]
 	oauthOverride     atomic.Pointer[http.HandlerFunc]
 	usageOverride     atomic.Pointer[http.HandlerFunc]
+	imagesOverride    atomic.Pointer[http.HandlerFunc]
 	deviceOverride    atomic.Pointer[http.HandlerFunc]
 	usagePlanOverride atomic.Value
 }
@@ -407,6 +408,10 @@ func (m *mockOpenAIUpstream) handleCodexResponsesWS(w http.ResponseWriter, r *ht
 }
 
 func (m *mockOpenAIUpstream) handleCodexImages(w http.ResponseWriter, r *http.Request) {
+	if fn := m.imagesOverride.Load(); fn != nil && *fn != nil {
+		(*fn)(w, r)
+		return
+	}
 	body, err := readUpstreamBody(r)
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)

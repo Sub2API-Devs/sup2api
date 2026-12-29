@@ -22,7 +22,7 @@ docker build -f deploy/gateway/Dockerfile --build-arg VERSION=X.Y.Z -t sup2api-g
 
 暂存目录的 `bin/` 仍只放核心二进制 `sub2api`；内置插件 `grok_build` 在 `.s2plugin` 包的 `runtimes/linux-{amd64,arm64}/` 下携带随包 Rust 传输辅助 CLI `sub2api-grok-cli`（CONTRACTS §143、§144；声明了 `exec` `scope.binaries` 的插件包若缺少目标架构二进制或文件为空，`sub2api-plugin pack --require-exec-helpers` 与 `sub2api-release pack` 均直接拒绝打包）。它用 `next/Dockerfile` 的 `grok-cli-bins` 阶段在 `rust:1-trixie` 里构建：多架构发布用 `docker buildx build --platform linux/amd64,linux/arm64 --target grok-cli-bins --output type=local,dest=<目录> -f next/Dockerfile next`，并以 `GROK_CLI_BINS_DIR` 交给 `deploy/docker/build-go.sh`；单架构构建也可导出单个二进制并以 `GROK_CLI_BIN` 传入。`GO_IMAGE` 里没有 cargo，不给这两个变量且本机无 cargo 时 `build-go.sh` 直接失败。构建要能访问 crates.io。`sub2api-grok-cli` 用纯 `rustls`，TLS 静态链接，只动态链接 glibc（`libc`、`libm`、`libgcc_s`），网关镜像（debian trixie-slim）不需要另装 `libssl`，所以不用为它换网关镜像；在别的发行版上构建时注意 glibc 版本不能高于运行镜像。
 
-`codex` 插件不打包 CLI，请求都交给独立服务 `codex-hub`。`codex-hub` 由 `next/plugins/codex/codex-hub/Dockerfile` 构建，产物是内嵌 `sub2api-codex-cli` 的单个二进制，只支持 linux/amd64：镜像用 `docker build -f next/plugins/codex/codex-hub/Dockerfile next/ -t codex-hub:latest`；只要二进制时加 `--target codex-hub-bin --output type=local,dest=<目录>`。`sub2api-codex-cli` 的 OpenSSL 从源码编译，没有缓存时构建较久（`PLUGIN-CODEX.md` 第 75 节）。
+`codex` 插件不打包 CLI，请求都交给独立服务 `codex-hub`。`codex-hub` 由 `next/hubs/codex/Dockerfile` 构建，产物是内嵌 `sub2api-codex-cli` 的单个二进制，只支持 linux/amd64：镜像用 `docker build -f next/hubs/codex/Dockerfile next/ -t codex-hub:latest`；只要二进制时加 `--target codex-hub-bin --output type=local,dest=<目录>`。`sub2api-codex-cli` 的 OpenSSL 从源码编译，没有缓存时构建较久（`PLUGIN-CODEX.md` 第 75 节）。
 
 在可信 Linux 构建机安装 `sub2api-release`（`go build ./gateway/cmd/sub2api-release`），然后打包：
 

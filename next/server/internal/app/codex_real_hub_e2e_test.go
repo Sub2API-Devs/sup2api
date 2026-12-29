@@ -341,7 +341,7 @@ func buildCodexHubPackage(t *testing.T, hubDir, pkg string) string {
 func startRealCodexHubSubprocess(t *testing.T, pgDSN, redisAddr, mockOpenAIURL string) *realCodexHubHandle {
 	t.Helper()
 	_, thisFile, _, _ := goruntime.Caller(0)
-	hubDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "plugins", "codex", "codex-hub"))
+	hubDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "hubs", "codex"))
 
 	// The hub always supervises a helper process. fakecli stands in for the Rust sub2api-codex-cli, so the real
 	// exec, ready banner, Unix socket and bridge protocol run without a Rust toolchain.
