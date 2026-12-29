@@ -182,3 +182,52 @@ func TestSelfRoutes(t *testing.T) {
 		t.Errorf("status after a proxy error = %s", status)
 	}
 }
+
+// The console tells "follows the default" from "set" by empty strings, and refuses settings without their numbers: no
+// zero value may be left out.
+func TestZeroValuesAreSent(t *testing.T) {
+	e := newEnv(t)
+	wantRaw := func(r reply, want map[string]string) {
+		t.Helper()
+		for field, raw := range want {
+			if got := r.get("data." + field).Raw; got != raw {
+				t.Errorf("%s = %q, want %q", field, got, raw)
+			}
+		}
+	}
+	settings := map[string]string{
+		"session_pool_size": `0`, "session_ttl_minutes": `240`, "proactive_refresh_enabled": `false`,
+		"configured_client_version": `""`, "configured_client_identifier": `""`, "configured_user_agent": `"custom"`,
+		"client_version": `"1.0.45"`, "client_identifier": `"grok-shell"`, "user_agent": `"custom"`,
+		"default_client_version": `"1.0.45"`, "default_client_identifier": `"grok-shell"`,
+		"default_user_agent": `"grok-shell/1.0.45 (linux; x86_64)"`, "fallback_user_agent": `"grok-shell/1.0.45 (linux; x86_64)"`,
+		"default_base_url": `"` + e.xai.URL + `/v1"`,
+	}
+	wantRaw(e.want(e.do("PUT", "/api/v1/settings", e.admin, `{"session_pool_size":0,"proactive_refresh_enabled":false,"user_agent":"custom"}`), 200), settings)
+	wantRaw(e.want(e.do("GET", "/api/v1/settings", e.admin, ""), 200), settings)
+
+	// Accounts show their own settings only, never the ones that apply to them.
+	acc := e.importAccount(nil)
+	path := fmt.Sprintf("/api/v1/accounts/%d", acc.id)
+	own := map[string]string{"base_url": `""`, "client_version": `""`, "client_identifier": `""`, "user_agent": `""`, "active_sessions": `0`}
+	wantRaw(e.want(e.do("GET", path, e.admin, ""), 200), own)
+	listed := map[string]string{}
+	for field, raw := range own {
+		listed["items.0."+field] = raw
+	}
+	wantRaw(e.want(e.do("GET", "/api/v1/accounts", e.admin, ""), 200), listed)
+
+	e.xai.on("/v1/responses", answer(500, `{}`))
+	wantRaw(e.want(e.do("POST", path+"/test", e.admin, ``), 200), map[string]string{"ok": `false`, "input_tokens": `0`, "output_text": `""`})
+	e.xai.on("/v1/responses", sse(`{"type":"response.created","response":{"id":"r"}}`)) // a 200 that never finishes
+	wantRaw(e.want(e.do("POST", path+"/test", e.admin, ``), 200), map[string]string{"ok": `false`})
+}
+
+func TestActiveSessionsOfAnAccount(t *testing.T) {
+	e := newEnv(t)
+	acc := e.importAccount(nil)
+	e.want(e.do("POST", "/v1/responses", acc.key, responsesBody), 200)
+	if r := e.do("GET", "/api/v1/accounts", e.admin, ""); r.get("data.items.0.active_sessions").Raw != "1" {
+		t.Errorf("accounts = %s", r.Body)
+	}
+}
