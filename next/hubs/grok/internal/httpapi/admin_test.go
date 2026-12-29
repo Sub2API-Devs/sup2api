@@ -23,7 +23,10 @@ func TestLoginKeysAndSettings(t *testing.T) {
 	if r := e.want(e.do("GET", "/api/v1/admin/me", session, ""), 200); r.get("data.username").String() != "admin" {
 		t.Errorf("me = %s", r.Body)
 	}
-	e.want(e.do("GET", "/api/v1/admin/me", e.admin, ""), 403) // a key is nobody
+	if r := e.want(e.do("GET", "/api/v1/admin/me", e.admin, ""), 200); r.get("data.username").String() != "api-key" || r.get("data.id").Int() != 0 {
+		t.Errorf("me with a key = %s", r.Body)
+	}
+	e.want(e.do("GET", "/api/v1/admin/me", e.importAccount(nil).key, ""), 403)
 
 	created := e.want(e.do("POST", "/api/v1/api-keys", session, `{"name":"second"}`), 201)
 	second := created.get("data.api_key").String()
@@ -39,7 +42,7 @@ func TestLoginKeysAndSettings(t *testing.T) {
 		"client_version": "1.0.45", "configured_client_version": "", "default_client_version": "1.0.45",
 		"client_identifier": "grok-shell", "user_agent": "grok-shell/1.0.45 (linux; x86_64)", "default_user_agent": "grok-shell/1.0.45 (linux; x86_64)",
 		"configured_user_agent": "", "fallback_user_agent": "grok-shell/1.0.45 (linux; x86_64)", "configured_client_identifier": "", "default_client_identifier": "grok-shell",
-		"session_pool_size": "4", "session_ttl_minutes": "240", "proactive_refresh_enabled": "true",
+		"session_pool_size": "4", "session_ttl_minutes": "240", "proactive_refresh_enabled": "true", "request_compression_enabled": "true",
 	} {
 		if v := r.get("data." + path); !v.Exists() || v.String() != want {
 			t.Errorf("setting %s = %q, want %q", path, v.String(), want)
@@ -93,8 +96,18 @@ func TestImportListAndEditAccounts(t *testing.T) {
 		t.Errorf("upsert by login = %s", r.Body)
 	}
 	for _, bad := range []string{`{}`, `{"access_token":"a","base_url":"ftp://x"}`, `{"access_token":"a","agent_id":"x"}`, `{"access_token":"a","proxy_url":"nope"}`,
-		`{"access_token":"a","account_id":1,"remote_account_id":2}`, `{`} {
+		`{"access_token":"a","account_id":1,"remote_account_id":2}`, `{`,
+		`{"access_token":"a","name":"` + strings.Repeat("n", 256) + `"}`, `{"access_token":"a","email":"` + strings.Repeat("e", 256) + `"}`,
+		`{"access_token":"a","user_id":"` + strings.Repeat("u", 256) + `"}`, `{"access_token":"a","team_id":"` + strings.Repeat("t", 256) + `"}`,
+		`{"access_token":"a","principal_type":"` + strings.Repeat("p", 65) + `"}`} {
 		e.want(e.do("POST", "/api/v1/accounts/import", e.admin, bad), 400)
+	}
+
+	e.want(e.do("PATCH", path, e.admin, `{"name":"`+strings.Repeat("n", 256)+`"}`), 400)
+	// The agent of the official client is a UUID v5; case does not matter.
+	r = e.want(e.do("PATCH", path, e.admin, `{"agent_id":"6BA7B812-9DAD-51D1-80B4-00C04FD430C8"}`), 200)
+	if r.get("data.agent_id").String() != "6ba7b812-9dad-51d1-80b4-00c04fd430c8" {
+		t.Errorf("agent = %s", r.Body)
 	}
 
 	// status is an observation: a PATCH cannot set it, and says so by ignoring it.
@@ -196,14 +209,14 @@ func TestZeroValuesAreSent(t *testing.T) {
 		}
 	}
 	settings := map[string]string{
-		"session_pool_size": `0`, "session_ttl_minutes": `240`, "proactive_refresh_enabled": `false`,
+		"session_pool_size": `0`, "session_ttl_minutes": `240`, "proactive_refresh_enabled": `false`, "request_compression_enabled": `false`,
 		"configured_client_version": `""`, "configured_client_identifier": `""`, "configured_user_agent": `"custom"`,
 		"client_version": `"1.0.45"`, "client_identifier": `"grok-shell"`, "user_agent": `"custom"`,
 		"default_client_version": `"1.0.45"`, "default_client_identifier": `"grok-shell"`,
 		"default_user_agent": `"grok-shell/1.0.45 (linux; x86_64)"`, "fallback_user_agent": `"grok-shell/1.0.45 (linux; x86_64)"`,
 		"default_base_url": `"` + e.xai.URL + `/v1"`,
 	}
-	wantRaw(e.want(e.do("PUT", "/api/v1/settings", e.admin, `{"session_pool_size":0,"proactive_refresh_enabled":false,"user_agent":"custom"}`), 200), settings)
+	wantRaw(e.want(e.do("PUT", "/api/v1/settings", e.admin, `{"session_pool_size":0,"proactive_refresh_enabled":false,"request_compression_enabled":false,"user_agent":"custom"}`), 200), settings)
 	wantRaw(e.want(e.do("GET", "/api/v1/settings", e.admin, ""), 200), settings)
 
 	// Accounts show their own settings only, never the ones that apply to them.

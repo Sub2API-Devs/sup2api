@@ -5,7 +5,7 @@ import { cleanup } from '@sub2api/ui/testing'
 import { ApiError, type PluginHost } from '@sub2api/host'
 import GrokBuildAuthForm from './GrokBuildAuthForm.vue'
 import { PROXY_TICKET_HEADER, setHost } from './host'
-import { UUID_V4 } from './settings'
+import { UUID } from './settings'
 
 const AGENT = '550e8400-e29b-41d4-a716-446655440000'
 const KEY = { account_api_key: 'gkh_ak_new', remote_account_id: 12 }
@@ -93,8 +93,13 @@ describe('creating an account', () => {
     const f = open('grok_sso', { modelValue: KEY })
     await f.get('agent-id').setValue('nope')
     expect(f.w.text()).toContain('auth.agentIdInvalid')
+    for (const id of [AGENT, '6ba7b812-9dad-51d1-80b4-00c04fd430c8']) {
+      await f.get('agent-id').setValue(id)
+      expect(f.w.text()).not.toContain('auth.agentIdInvalid')
+    }
     await f.click('agent-id-regenerate')
-    expect(String(f.model().agent_id)).toMatch(UUID_V4)
+    expect(String(f.model().agent_id)).toMatch(UUID)
+    expect(String(f.model().agent_id)[14]).toBe('5')
   })
 
   it('binds an account by its key and refuses a management key', async () => {
@@ -139,6 +144,63 @@ describe('creating an account', () => {
     await f.click('device-start')
     await vi.advanceTimersByTimeAsync(1100)
     expect(f.get('device-error').text()).toBe('denied')
+  })
+})
+
+describe('a device code', () => {
+  const started = { session_id: 'd', user_code: 'AB-CD', verification_uri: 'https://x.ai/device', interval: 1, expires_in: 600 }
+  const away = () => {
+    throw new ApiError(502, { code: 'hub_unreachable', message: 'away / 离线' })
+  }
+  const openDevice = async (poll: () => unknown, start: object = started) => {
+    vi.useFakeTimers()
+    const f = open('grok_device', { modelValue: {} }, { '/auth/device/start': () => start, '/auth/device/poll': poll })
+    await f.click('device-start')
+    return { ...f, polls: () => f.post.mock.calls.filter(([path]) => path === '/auth/device/poll').length }
+  }
+
+  it('survives three outages in a row, not four', async () => {
+    const answers: Array<() => unknown> = [away, away, away, () => ({ status: 'pending' }), away, away, away, away]
+    const f = await openDevice(() => answers.shift()!())
+    await vi.advanceTimersByTimeAsync(7100)
+    expect(f.polls()).toBe(7)
+    expect(f.has('device-error')).toBe(false)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(f.polls()).toBe(8)
+    expect(f.get('device-error').text()).toBe('away')
+  })
+
+  it('gives up at once when it is refused', async () => {
+    const f = await openDevice(() => {
+      throw new ApiError(400, { code: 'session_expired', message: 'gone / 已失效' })
+    })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(f.polls()).toBe(1)
+    expect(f.get('device-error').text()).toBe('gone')
+  })
+
+  it('has one poll on its way at a time', async () => {
+    let answer!: (v: unknown) => void
+    const f = await openDevice(() => new Promise((resolve) => (answer = resolve)))
+    await vi.advanceTimersByTimeAsync(1100)
+    await f.click('device-poll')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(f.polls()).toBe(1)
+    answer({ status: 'done', credentials: KEY })
+    await flushPromises()
+    expect(f.model()).toEqual(KEY)
+  })
+
+  it('links to HTTPS pages only', async () => {
+    const f = await openDevice(() => ({}), { ...started, verification_uri_complete: 'javascript:alert(1)' })
+    expect(f.has('device-url')).toBe(false)
+    expect(f.get('device-error').text()).toBe('auth.unsafeUrl')
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(f.polls()).toBe(0)
+    const o = open('grok_oauth', { modelValue: {} }, { '/auth/oauth/start': () => ({ session_id: 's', authorize_url: 'http://auth.x.ai/a' }) })
+    await o.click('oauth-start')
+    expect(o.has('oauth-open')).toBe(false)
+    expect(o.get('oauth-error').text()).toBe('auth.unsafeUrl')
   })
 })
 

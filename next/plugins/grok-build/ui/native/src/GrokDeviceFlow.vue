@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { SAlert, SButton, SCopyButton, SField, SHint, SLink, SSwitch } from '@sub2api/ui'
 import type { ProxyTicketSource } from '@sub2api/host'
+import { isHttpsUrl, isTransient } from './flow'
 import {
   errorMessage,
   pollDevice,
@@ -32,7 +33,14 @@ const busy = ref(false)
 // Raw failure: localized where it is shown, so it follows a language switch.
 const failure = ref<unknown>(null)
 
+/** How many polls in a row may fail on the way before the flow gives up. */
+const MAX_TRANSIENT_FAILURES = 3
+
 let pollGeneration = 0
+let transientFailures = 0
+/** A poll is on its way: the timer and the button must not send a second one. */
+const pollingBusy = ref(false)
+let latestPoll = 0
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
 
@@ -67,9 +75,13 @@ async function onStart() {
   failure.value = null
   waiting.value = false
   session.value = null
+  transientFailures = 0
+  latestPoll++
+  pollingBusy.value = false
   try {
     const s = await startDevice(props.auth, team.value, props.proxyTicket)
     if (gen !== pollGeneration) return
+    if (!isHttpsUrl(s.verification_uri_complete || s.verification_uri)) throw new Error(t('auth.unsafeUrl'))
     session.value = s
     waiting.value = true
     remainingSec.value = Math.max(0, Number(s.expires_in) || 900)
@@ -95,10 +107,13 @@ async function onStart() {
 }
 
 async function executePoll(gen: number) {
-  if (!session.value || gen !== pollGeneration) return
+  if (!session.value || gen !== pollGeneration || pollingBusy.value) return
+  const poll = ++latestPoll
+  pollingBusy.value = true
   try {
     const res = await pollDevice(props.auth, session.value.session_id, props.proxyTicket)
     if (gen !== pollGeneration) return
+    transientFailures = 0
     if (res.status !== 'pending') {
       stopTimers()
       session.value = null
@@ -112,26 +127,27 @@ async function executePoll(gen: number) {
     schedulePoll(gen, res.interval || session.value.interval || 5)
   } catch (err: unknown) {
     if (gen !== pollGeneration) return
+    if (isTransient(err) && ++transientFailures <= MAX_TRANSIENT_FAILURES) {
+      schedulePoll(gen, session.value?.interval || 5)
+      return
+    }
     stopTimers()
     waiting.value = false
     failure.value = err
     busy.value = false
+  } finally {
+    if (poll === latestPoll) pollingBusy.value = false
   }
 }
 
 async function onManualPoll() {
-  if (!session.value) return
+  if (!session.value || pollingBusy.value) return
   if (pollTimer) {
     clearTimeout(pollTimer)
     pollTimer = null
   }
-  busy.value = true
   failure.value = null
-  try {
-    await executePoll(pollGeneration)
-  } finally {
-    busy.value = false
-  }
+  await executePoll(pollGeneration)
 }
 </script>
 
@@ -183,7 +199,7 @@ async function onManualPoll() {
         </span>
       </SHint>
       <div class="grok-build-row">
-        <SButton type="button" variant="secondary" :loading="busy" data-testid="grok-build-device-poll" @click="onManualPoll">
+        <SButton type="button" variant="secondary" :loading="pollingBusy" data-testid="grok-build-device-poll" @click="onManualPoll">
           {{ t('auth.pollDevice') }}
         </SButton>
       </div>

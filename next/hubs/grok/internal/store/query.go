@@ -115,7 +115,7 @@ func (s *Store) ResolveAccountKeys(ctx context.Context, keysOrHashes []string) (
 }
 
 // PatchAccount applies console edits. The second result says whether the account now looks like another client: its
-// proxy or agent changed.
+// proxy, agent, base URL or client identity changed.
 func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) (*AccountView, bool, error) {
 	proxy := proxyChange{}
 	if patch.ProxyURL != nil {
@@ -138,9 +138,9 @@ func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) 
 		if err != nil {
 			return err
 		}
-		oldAgent := acc.AgentID
+		before := acc.ClientOverrides
 		applyPatch(acc, patch)
-		reset = acc.AgentID != oldAgent || (proxy.set && proxy.url != oldProxy)
+		reset = acc.ClientOverrides != before || (proxy.set && proxy.url != oldProxy)
 		if err := s.seal(acc, tokens, proxy); err != nil {
 			return err
 		}

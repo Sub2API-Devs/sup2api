@@ -11,7 +11,7 @@ import (
 
 const sessionSealPrefix = "enc:v1:"
 
-// SessionSealer encrypts the session state kept in Valkey with the master key: it holds the cookies xAI set. A value
+// SessionSealer encrypts the session state kept in Valkey with the master key: it links callers to conversations. A value
 // is bound to its key.
 type SessionSealer struct{ cipher *crypto.Cipher }
 

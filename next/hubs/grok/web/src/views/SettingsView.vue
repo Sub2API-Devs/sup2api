@@ -130,6 +130,10 @@ async function handleSave() {
           <el-switch v-model="form.proactive_refresh_enabled" :aria-label="t('settings.refreshLabel')" data-testid="proactive-refresh" />
           <div class="cxh-field-hint">{{ t('settings.refreshHint') }}</div>
         </el-form-item>
+        <el-form-item :label="t('settings.compressionLabel')">
+          <el-switch v-model="form.request_compression_enabled" :aria-label="t('settings.compressionLabel')" data-testid="request-compression" />
+          <div class="cxh-field-hint">{{ t('settings.compressionHint') }}</div>
+        </el-form-item>
       </el-card>
     </el-form>
   </div>

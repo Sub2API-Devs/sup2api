@@ -29,13 +29,14 @@ const (
 	hubSSOConvertPath    = "/api/v1/oauth/sso/convert"
 )
 
-// isUUIDv4 reports whether s is a canonical UUID v4.
-func isUUIDv4(s string) bool {
+// isUUID reports whether s is a canonical RFC 9562 UUID. The official client
+// makes an agent_id of version 5; those of earlier releases are of version 4.
+func isUUID(s string) bool {
 	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
 		return false
 	}
 	raw, err := hex.DecodeString(s[0:8] + s[9:13] + s[14:18] + s[19:23] + s[24:36])
-	return err == nil && raw[6]>>4 == 4 && raw[8]&0xc0 == 0x80
+	return err == nil && raw[6]>>4 >= 1 && raw[6]>>4 <= 8 && raw[8]&0xc0 == 0x80
 }
 
 // accountAgentID is the agent_id releases before 0.4.0 used for an account

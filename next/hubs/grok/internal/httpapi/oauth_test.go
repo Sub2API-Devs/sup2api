@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,12 +21,17 @@ func TestPKCE(t *testing.T) {
 		start := e.want(e.do("POST", prefix+"/start", e.admin, `{"name":"from browser","upsert_by_identity":true}`), 200)
 		page, err := url.Parse(start.get("data.authorize_url").String())
 		must(t, err)
-		if page.Path != "/oauth2/authorize" || page.Query().Get("code_challenge_method") != "S256" || start.get("data.redirect_uri").String() != "http://127.0.0.1:56121/callback" {
+		if page.Path != "/oauth2/authorize" || page.Query().Get("code_challenge_method") != "S256" || page.Query().Get("redirect_uri") != start.get("data.redirect_uri").String() {
 			t.Errorf("start = %s", start.Body)
 		}
+		redirect, err := url.Parse(start.get("data.redirect_uri").String())
+		must(t, err)
+		if port, _ := strconv.Atoi(redirect.Port()); redirect.Hostname() != "127.0.0.1" || redirect.Path != "/callback" || port < 49152 || port > 65535 {
+			t.Errorf("redirect_uri = %s", redirect)
+		}
 		exchange := func(state string) reply {
-			return e.do("POST", prefix+"/exchange", e.admin, fmt.Sprintf(`{"session_id":%q,"callback_url":"http://127.0.0.1:56121/callback?code=c-1&state=%s"}`,
-				start.get("data.session_id").String(), state))
+			return e.do("POST", prefix+"/exchange", e.admin, fmt.Sprintf(`{"session_id":%q,"callback_url":"%s?code=c-1&state=%s"}`,
+				start.get("data.session_id").String(), redirect, state))
 		}
 		e.wantManagementError(exchange("forged"), 400, "state_mismatch")
 		e.xai.on("/oauth2/token", tokenAnswer("at-9"))
@@ -33,7 +39,7 @@ func TestPKCE(t *testing.T) {
 		if r.get("data.account.user_id").String() != "user-9" || r.get("data.account.name").String() != "from browser" || r.get("data.account.auth_type").String() != "grok_oauth" {
 			t.Errorf("login = %s", r.Body)
 		}
-		if f := form(t, e.xai.last(t, "/oauth2/token")); f.Get("grant_type") != "authorization_code" || f.Get("code") != "c-1" || f.Get("code_verifier") == "" {
+		if f := form(t, e.xai.last(t, "/oauth2/token")); f.Get("grant_type") != "authorization_code" || f.Get("code") != "c-1" || f.Get("code_verifier") == "" || f.Get("redirect_uri") != redirect.String() {
 			t.Errorf("token request = %v", f)
 		}
 		e.wantManagementError(exchange(page.Query().Get("state")), 400, "session_expired")
@@ -141,6 +147,10 @@ func TestSSOConversionNeverStoresTheCookie(t *testing.T) {
 	}
 	if got := e.xai.last(t, "/oauth2/device/approve"); got.Header.Get("Cookie") != "sso="+cookie+"; sso-rw="+cookie || form(t, got).Get("action") != "allow" {
 		t.Errorf("approval = %v %s", got.Header, got.Body)
+	}
+	// The device code is the client's own request, not the browser's.
+	if h := e.xai.last(t, "/oauth2/device/code").Header; h.Get("Cookie") != "" || strings.Contains(h.Get("User-Agent"), "Mozilla") {
+		t.Errorf("device code request = %v", h)
 	}
 	if got := e.xai.last(t, "/oauth2/token").Header.Get("Cookie"); got != "" {
 		t.Errorf("the token request carries the web cookie")

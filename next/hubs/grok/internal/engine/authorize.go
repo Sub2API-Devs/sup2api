@@ -5,10 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
@@ -80,10 +81,12 @@ func (e *Engine) NormalizeClientFields(o *store.ClientOverrides) error {
 	for _, field := range []*string{&o.AgentID, &o.ClientVersion, &o.ClientIdentifier, &o.UserAgent} {
 		*field = strings.TrimSpace(*field)
 	}
-	if o.AgentID = strings.ToLower(o.AgentID); o.AgentID != "" {
-		if _, version, ok := hubcore.ParseUUIDBytes(o.AgentID); !ok || version != 4 {
-			return flowError(http.StatusBadRequest, "invalid_agent_id", "agent_id must be a UUID v4 / agent_id 必须是有效的 UUID v4")
+	if o.AgentID != "" {
+		id, ok := grok.NormalizeAgentID(o.AgentID)
+		if !ok {
+			return flowError(http.StatusBadRequest, "invalid_agent_id", "agent_id must be a UUID / agent_id 必须是有效的 UUID")
 		}
+		o.AgentID = id
 	}
 	if !(grok.ClientIdentity{Version: o.ClientVersion, Identifier: o.ClientIdentifier, UserAgent: o.UserAgent}).Valid() {
 		return flowError(http.StatusBadRequest, "invalid_header_value", "client fields must not contain control characters / 客户端字段不能包含控制字符")
@@ -93,7 +96,38 @@ func (e *Engine) NormalizeClientFields(o *store.ClientOverrides) error {
 		return flowError(http.StatusBadRequest, "invalid_base_url", err.Error())
 	}
 	o.BaseURL = base
+	return checkLengths(
+		lengthLimit{"client_version", o.ClientVersion, 64}, lengthLimit{"client_identifier", o.ClientIdentifier, 128},
+		lengthLimit{"user_agent", o.UserAgent, 512}, lengthLimit{"base_url", o.BaseURL, 512},
+	)
+}
+
+// lengthLimit is a text that must fit its database column.
+type lengthLimit struct {
+	field, value string
+	max          int // in characters
+}
+
+func checkLengths(limits ...lengthLimit) error {
+	for _, l := range limits {
+		if utf8.RuneCountInString(l.value) > l.max {
+			return flowError(http.StatusBadRequest, "value_too_long", fmt.Sprintf("%s must not be longer than %d characters / %s 不能超过 %d 个字符", l.field, l.max, l.field, l.max))
+		}
+	}
 	return nil
+}
+
+// ValidateName checks the name of an account.
+func ValidateName(name string) error { return checkLengths(lengthLimit{"name", name, 200}) }
+
+func validateLogin(name string, id grok.Identity) error {
+	if err := ValidateName(name); err != nil {
+		return err
+	}
+	return checkLengths(
+		lengthLimit{"email", id.Email, 255}, lengthLimit{"user_id", id.UserID, 128}, lengthLimit{"principal_type", id.PrincipalType, 64},
+		lengthLimit{"principal_id", id.PrincipalID, 255}, lengthLimit{"team_id", id.TeamID, 255},
+	)
 }
 
 // exit is how an authorization reaches xAI: like the account it is for, when there is one.
@@ -130,7 +164,7 @@ func (e *Engine) exitFor(ctx context.Context, o AccountOptions) (exit, error) {
 }
 
 // authPost sends a form of an authorization flow. Nothing of it is remembered.
-func (e *Engine) authPost(ctx context.Context, x exit, path string, headers grok.Headers, form url.Values) (int, []byte, error) {
+func (e *Engine) authPost(ctx context.Context, x exit, path string, headers grok.Headers, form grok.Form) (int, []byte, error) {
 	status, body, err := e.postForm(ctx, nil, x.proxyURL, path, headers, form)
 	if err != nil {
 		return 0, nil, e.unreachable(ctx, x, err)
@@ -234,7 +268,7 @@ func (e *Engine) ExchangePKCE(ctx context.Context, sessionID, callbackURL string
 	if err != nil {
 		return nil, err
 	}
-	status, body, err := e.authPost(ctx, x, "/oauth2/token", grok.TokenHeaders(x.client), state.Authorization.CodeForm(cb.Code))
+	status, body, err := e.authPost(ctx, x, "/oauth2/token", grok.ExchangeHeaders(x.client), state.Authorization.CodeForm(cb.Code))
 	if err != nil {
 		return nil, err
 	}
@@ -257,8 +291,8 @@ func (e *Engine) finishLogin(ctx context.Context, tokenAnswer []byte, authType s
 	return e.SaveLogin(ctx, t, authType, o)
 }
 
-// SaveLogin stores a login as a new account or on an existing one, then asks for its usage once. A failure of that
-// query does not matter: the login itself worked.
+// SaveLogin stores a login as a new account or on an existing one, then asks for its usage once in the
+// background: behind a slow proxy that takes longer than a gateway waits for the login.
 func (e *Engine) SaveLogin(ctx context.Context, t grok.TokenSet, authType string, o AccountOptions) (*store.UpsertResult, error) {
 	return e.saveLogin(ctx, t, authType, o, false)
 }
@@ -270,6 +304,9 @@ func (e *Engine) ImportLogin(ctx context.Context, t grok.TokenSet, authType stri
 }
 
 func (e *Engine) saveLogin(ctx context.Context, t grok.TokenSet, authType string, o AccountOptions, imported bool) (*store.UpsertResult, error) {
+	if err := validateLogin(o.Name, t.Identity); err != nil {
+		return nil, err
+	}
 	res, err := e.cfg.Store.UpsertAccount(ctx, store.UpsertInput{
 		AccountID: o.AccountID, UpsertByIdentity: o.UpsertByIdentity, IsImport: imported, Name: o.Name, AuthType: authType,
 		Email: t.Identity.Email, Profile: profileOf(t.Identity),
@@ -281,23 +318,20 @@ func (e *Engine) saveLogin(ctx context.Context, t grok.TokenSet, authType string
 	}
 	id := res.Account.ID
 	e.AccountChanged(ctx, id, res.SessionReset)
-	if res.KeptExistingTokens {
-		return res, nil // nothing new to ask xAI about
+	if !res.KeptExistingTokens { // else there is nothing new to ask xAI about
+		e.tasks.run(func(ctx context.Context) { e.firstUsageQuery(ctx, id) })
 	}
+	return res, nil
+}
 
-	billingCtx, cancel := context.WithTimeout(ctx, billingAfterLogin)
+func (e *Engine) firstUsageQuery(ctx context.Context, id int64) {
+	ctx, cancel := context.WithTimeout(ctx, billingAfterLogin)
 	defer cancel()
 	acc, err := e.LoadAccount(ctx, id)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		_, err = e.QueryBilling(ctx, acc)
 	}
-	if _, err := e.QueryBilling(billingCtx, acc); err != nil {
+	if err != nil {
 		e.log.Info("grok-hub: first usage query failed", "account_id", id, "error", err.Error())
 	}
-	view, err := e.cfg.Store.GetAccountView(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	res.Account = *view
-	return res, nil
 }

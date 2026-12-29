@@ -40,6 +40,9 @@ type Billing struct {
 	PeriodType        string          `json:"period_type"`
 	PeriodStart       *time.Time      `json:"period_start"`
 	PeriodEnd         *time.Time      `json:"period_end"`
+	// The month's own period says nothing about when a quota resets.
+	MonthlyPeriodStart *time.Time `json:"monthly_period_start,omitempty"`
+	MonthlyPeriodEnd   *time.Time `json:"monthly_period_end,omitempty"`
 	// The same values under the names the accounts use.
 	PlanType            string `json:"plan_type"`
 	MonthlyUsedCents    *int64 `json:"monthly_used_cents"`
@@ -63,17 +66,20 @@ func (a BillingAnswer) config() gjson.Result {
 func (a BillingAnswer) Readable() bool { return a.config().IsObject() }
 
 // MergeBilling combines the current-period and the monthly answer; what both report comes from the first.
+// The period is the first one's alone: a missing one must not turn into the end of the month.
 func MergeBilling(credits, monthly BillingAnswer) Billing {
 	c, m := credits.config(), monthly.config()
 	b := Billing{
-		WeeklyStatusCode:  credits.Status,
-		MonthlyStatusCode: monthly.Status,
-		MonthlyLimitCents: cents(m.Get("monthlyLimit")),
-		UsedCents:         cents(m.Get("used")),
-		PrepaidBalance:    cmp.Or(cents(c.Get("prepaidBalance")), cents(m.Get("prepaidBalance"))),
-		PeriodType:        periodType(c.Get("currentPeriod.type").String()),
-		PeriodStart:       timePtr(c.Get("currentPeriod.start"), m.Get("billingPeriodStart")),
-		PeriodEnd:         timePtr(c.Get("currentPeriod.end"), m.Get("billingPeriodEnd")),
+		WeeklyStatusCode:   credits.Status,
+		MonthlyStatusCode:  monthly.Status,
+		MonthlyLimitCents:  cents(m.Get("monthlyLimit")),
+		UsedCents:          cents(m.Get("used")),
+		PrepaidBalance:     cmp.Or(cents(c.Get("prepaidBalance")), cents(m.Get("prepaidBalance"))),
+		PeriodType:         periodType(c.Get("currentPeriod.type").String()),
+		PeriodStart:        timePtr(c.Get("currentPeriod.start")),
+		PeriodEnd:          timePtr(c.Get("currentPeriod.end")),
+		MonthlyPeriodStart: timePtr(m.Get("billingPeriodStart")),
+		MonthlyPeriodEnd:   timePtr(m.Get("billingPeriodEnd")),
 	}
 	if v, ok := money(c.Get("creditUsagePercent")); ok && v >= 0 {
 		b.UsagePercent = &v
@@ -132,11 +138,9 @@ func cents(v gjson.Result) *int64 {
 	return &n
 }
 
-func timePtr(values ...gjson.Result) *time.Time {
-	for _, v := range values {
-		if t := parseTime(v); !t.IsZero() {
-			return &t
-		}
+func timePtr(v gjson.Result) *time.Time {
+	if t := parseTime(v); !t.IsZero() {
+		return &t
 	}
 	return nil
 }

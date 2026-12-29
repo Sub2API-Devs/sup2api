@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,7 +16,50 @@ import (
 const (
 	maxProdFileLines = 380
 	maxBlockDepth    = 3
+	maxStructFields  = 32
 )
+
+// allowedDirectDeps are the modules go.mod may require directly.
+var allowedDirectDeps = []string{
+	"github.com/Sub2API-Devs/sup2api/next/sdk",
+	"github.com/Sub2API-Devs/sup2api/next/subhub-client",
+	"github.com/tidwall/gjson",
+	"google.golang.org/grpc",
+	"google.golang.org/protobuf",
+}
+
+func TestDirectDependencies(t *testing.T) {
+	raw, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	required, inBlock := 0, false
+	for line := range strings.Lines(string(raw)) {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "require (":
+			inBlock = true
+			continue
+		case line == ")":
+			inBlock = false
+		case strings.HasPrefix(line, "require "):
+			line = strings.TrimPrefix(line, "require ")
+		case !inBlock:
+			continue
+		}
+		name, _, isDep := strings.Cut(line, " ")
+		if !isDep || strings.HasSuffix(line, "// indirect") {
+			continue
+		}
+		required++
+		if !slices.Contains(allowedDirectDeps, name) {
+			t.Errorf("go.mod requires %s directly, allowed are %v", name, allowedDirectDeps)
+		}
+	}
+	if required == 0 {
+		t.Error("no direct dependency found in go.mod")
+	}
+}
 
 // TestArchitectureGuard keeps the plugin thin: small files, flat functions,
 // one internal package.
@@ -64,6 +108,12 @@ func checkProductionFile(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if st, ok := n.(*ast.StructType); ok && st.Fields.NumFields() > maxStructFields {
+			t.Errorf("%s: a struct with %d fields, want at most %d", fset.Position(st.Pos()), st.Fields.NumFields(), maxStructFields)
+		}
+		return true
+	})
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
@@ -114,6 +164,8 @@ func maxBlockNesting(node ast.Node, cur int) int {
 		}
 	}
 	switch s := node.(type) {
+	case *ast.LabeledStmt:
+		return maxBlockNesting(s.Stmt, cur)
 	case *ast.BlockStmt:
 		checkList(s.List, cur)
 	case *ast.FuncLit:
@@ -180,4 +232,15 @@ func maxBlockNesting(node ast.Node, cur int) int {
 		checkExprs(cur, s)
 	}
 	return best
+}
+
+func TestNestingIsCountedBehindLabels(t *testing.T) {
+	const src = "package p\nfunc f() {\nouter:\n\tfor {\n\t\tfor {\n\t\t\tif true {\n\t\t\t\tif true {\n\t\t\t\t\tcontinue outer\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n"
+	file, err := parser.ParseFile(token.NewFileSet(), "f.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if depth := maxBlockNesting(file.Decls[0].(*ast.FuncDecl).Body, 0); depth != 4 {
+		t.Errorf("nesting = %d, want 4", depth)
+	}
 }

@@ -11,8 +11,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/google/uuid"
-
+	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/grok"
 	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 )
@@ -20,6 +19,7 @@ import (
 const (
 	defaultAccountName = "grok-account"
 	defaultAuthType    = "grok_oauth"
+	maxKeyName         = 128
 )
 
 // proxyChange is a validated change of an account's proxy.
@@ -117,7 +117,7 @@ func differs(a, b string) bool { return a != "" && b != "" && a != b }
 func (s *Store) createTx(tx *gorm.DB, in UpsertInput, proxy proxyChange) (*UpsertResult, error) {
 	now := time.Now().UTC()
 	client := in.Client
-	client.AgentID = cmp.Or(client.AgentID, uuid.NewString())
+	client.AgentID = cmp.Or(client.AgentID, grok.NewAgentID())
 	acc := Account{
 		BaseAccount: BaseAccount{
 			Name:           cmp.Or(in.Name, in.Email, in.Profile.UserID, defaultAccountName),
@@ -141,7 +141,7 @@ func (s *Store) createTx(tx *gorm.DB, in UpsertInput, proxy proxyChange) (*Upser
 	if err := tx.Save(&acc).Error; err != nil {
 		return nil, err
 	}
-	key, raw, err := s.InsertAccountKeyTx(tx, acc.ID, acc.Name, now)
+	key, raw, err := s.InsertAccountKeyTx(tx, acc.ID, keyName(acc.Name), now)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +157,7 @@ func (s *Store) reauthorizeTx(tx *gorm.DB, id int64, in UpsertInput, proxy proxy
 	if err != nil {
 		return nil, err
 	}
-	oldAgent := acc.AgentID
+	before := acc.ClientOverrides
 	switched := switchedLogin(acc, in)
 	tokens, kept := in.importedTokens(), false
 	if switched {
@@ -183,14 +183,14 @@ func (s *Store) reauthorizeTx(tx *gorm.DB, id int64, in UpsertInput, proxy proxy
 	if err := tx.Save(acc).Error; err != nil {
 		return nil, err
 	}
-	raw, prefix, err := s.EnsureActiveAccountKeyTx(tx, id, acc.Name, acc.UpdatedAt)
+	raw, prefix, err := s.EnsureActiveAccountKeyTx(tx, id, keyName(acc.Name), acc.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	return &UpsertResult{
 		Account:       toView(*acc, raw, prefix),
 		AccountAPIKey: raw,
-		SessionReset:  switched || acc.AgentID != oldAgent || (proxy.set && proxy.url != oldProxy),
+		SessionReset:  switched || acc.ClientOverrides != before || (proxy.set && proxy.url != oldProxy),
 
 		KeptExistingTokens: kept,
 	}, nil
@@ -217,7 +217,7 @@ func mergeProfile(old, next Profile) Profile {
 }
 
 func mergeOverrides(old, next ClientOverrides, clear bool) ClientOverrides {
-	agent := cmp.Or(next.AgentID, old.AgentID, uuid.NewString())
+	agent := cmp.Or(next.AgentID, old.AgentID, grok.NewAgentID())
 	if clear {
 		return ClientOverrides{AgentID: agent, BaseURL: cmp.Or(next.BaseURL, old.BaseURL)}
 	}
@@ -228,6 +228,12 @@ func mergeOverrides(old, next ClientOverrides, clear bool) ClientOverrides {
 		ClientIdentifier: cmp.Or(next.ClientIdentifier, old.ClientIdentifier),
 		UserAgent:        cmp.Or(next.UserAgent, old.UserAgent),
 	}
+}
+
+// keyName is the name of an account's key, whose column is shorter than that of the account.
+func keyName(account string) string {
+	runes := []rune(account)
+	return string(runes[:min(len(runes), maxKeyName)])
 }
 
 func lockAccount(tx *gorm.DB, id int64) (*Account, error) {

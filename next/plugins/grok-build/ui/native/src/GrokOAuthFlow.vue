@@ -2,6 +2,7 @@
 import { onBeforeUnmount, ref } from 'vue'
 import { SAlert, SButton, SCopyButton, SField, SInput, SLink, SSwitch } from '@sub2api/ui'
 import type { ProxyTicketSource } from '@sub2api/host'
+import { isHttpsUrl } from './flow'
 import {
   exchangeOAuth,
   errorMessage,
@@ -43,6 +44,7 @@ async function onStart() {
   try {
     const res = await startOAuth(props.auth, team.value, props.proxyTicket)
     if (gen !== generation) return
+    if (!isHttpsUrl(res.authorize_url)) throw new Error(t('auth.unsafeUrl'))
     session.value = res
     callbackInput.value = ''
   } catch (err: unknown) {

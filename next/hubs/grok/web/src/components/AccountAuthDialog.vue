@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { AccountKeyResultBox } from '@subhub/web-kit'
 import type { AuthCommonFields, AuthCompleteResult, GrokAccount } from '@/api/types'
 import { t } from '@/kit'
+import { generateAgentUuidV5 } from '@/utils/agentId'
 import type { ImportedProfile } from '@/utils/credentials'
 import { formatAccountLabel, planTagProps } from '@/utils/format'
 import {
@@ -11,7 +12,6 @@ import {
   emptyIdentity,
   isEmptyIdentity,
   pickIdentity,
-  randomUuidV4,
   trimIdentity
 } from '@/utils/identity'
 import AgentIdInput from './AgentIdInput.vue'
@@ -51,7 +51,7 @@ function startRound() {
   Object.assign(form, {
     name: account?.name ?? '',
     proxy_url: '',
-    agent_id: account ? account.agent_id : randomUuidV4(),
+    agent_id: account ? account.agent_id : generateAgentUuidV5(),
     base_url: account?.base_url ?? '',
     identity: account ? pickIdentity(account) : emptyIdentity()
   })

@@ -71,9 +71,9 @@ type deviceCode struct {
 	ExpiresIn               int    `json:"expires_in"`
 }
 
-func (e *Engine) requestDeviceCode(ctx context.Context, x exit, headers grok.Headers, team bool) (deviceCode, error) {
+func (e *Engine) requestDeviceCode(ctx context.Context, x exit, team bool) (deviceCode, error) {
 	var code deviceCode
-	status, body, err := e.authPost(ctx, x, "/oauth2/device/code", headers, grok.DeviceCodeForm(team))
+	status, body, err := e.authPost(ctx, x, "/oauth2/device/code", grok.DeviceHeaders(x.client), grok.DeviceCodeForm(team))
 	if err != nil {
 		return code, err
 	}
@@ -92,7 +92,7 @@ func (e *Engine) StartDevice(ctx context.Context, o AccountOptions, team bool) (
 	if err != nil {
 		return nil, err
 	}
-	code, err := e.requestDeviceCode(ctx, x, grok.DeviceHeaders(x.client), team)
+	code, err := e.requestDeviceCode(ctx, x, team)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +208,8 @@ func (e *Engine) ConvertSSO(ctx context.Context, rawCookie string, o AccountOpti
 	if err := e.browserStep(ctx, x, http.MethodGet, e.cfg.Endpoints.Accounts+"/", cookie, nil); err != nil {
 		return nil, err
 	}
-	code, err := e.requestDeviceCode(ctx, x, grok.SSODeviceHeaders(x.client, cookie), false)
+	// Asked for as the CLI, which has no web login: the cookie stays with the browser steps.
+	code, err := e.requestDeviceCode(ctx, x, false)
 	if err != nil {
 		return nil, err
 	}

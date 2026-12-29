@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from '@/kit'
-import { randomUuidV4 } from '@/utils/identity'
+import { generateAgentUuidV5 } from '@/utils/agentId'
 
 defineProps<{ modelValue: string; placeholder?: string }>()
 const emit = defineEmits<{ (e: 'update:modelValue', val: string): void }>()
@@ -15,7 +15,7 @@ const emit = defineEmits<{ (e: 'update:modelValue', val: string): void }>()
     @update:model-value="(v: string) => emit('update:modelValue', v)"
   >
     <template #append>
-      <el-button data-testid="btn-random-agent-id" @click="emit('update:modelValue', randomUuidV4())">
+      <el-button data-testid="btn-random-agent-id" @click="emit('update:modelValue', generateAgentUuidV5())">
         {{ t('identity.randomBtn') }}
       </el-button>
     </template>

@@ -229,8 +229,10 @@ func submittedFields(form *accountform.Form) (map[string]any, *pluginv1.Validate
 func normalizeAccountFields(fields map[string]any) (field, code, msg string) {
 	if id, ok := fields[agentIDField].(string); ok && id == "" {
 		delete(fields, agentIDField) // an account always has one
-	} else if ok && !isUUIDv4(id) {
-		return agentIDField, "pattern", "agent_id must be a valid UUID v4 / agent_id 必须是合法的 UUID v4"
+	} else if ok && !isUUID(id) {
+		return agentIDField, "pattern", "agent_id must be a valid UUID / agent_id 必须是合法的 UUID"
+	} else if ok {
+		fields[agentIDField] = strings.ToLower(id)
 	}
 	if raw, _ := fields[baseURLField].(string); raw != "" {
 		base, err := apikey.NormalizeBaseURL(raw)

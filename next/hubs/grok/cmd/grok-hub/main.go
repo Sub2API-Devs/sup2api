@@ -116,6 +116,7 @@ func (h *hub) start(ctx context.Context, proc *hubhttp.Process, cfg *config.Conf
 		return none, err
 	}
 
+	compression := &grokbridge.Compression{}
 	br, err := grokbridge.Start(ctx, bridge.Config{
 		CLIBin:            cfg.CLIBin,
 		StateDir:          cfg.StateDir,
@@ -123,13 +124,13 @@ func (h *hub) start(ctx context.Context, proc *hubhttp.Process, cfg *config.Conf
 		AllowPrivateProxy: cfg.AllowPrivateProxy,
 		MaxBodyBytes:      int64(cfg.MaxBodyMB) << 20,
 		Logger:            log,
-	})
+	}, compression)
 	if err != nil {
 		return none, err
 	}
 	h.onShutdown(hubhttp.CloseFunc("bridge", br.Close))
 
-	api, err := h.startAPI(ctx, cfg, st, br, log)
+	api, err := h.startAPI(ctx, cfg, st, br, compression, log)
 	if err != nil {
 		return none, err
 	}
@@ -146,12 +147,12 @@ func (h *hub) start(ctx context.Context, proc *hubhttp.Process, cfg *config.Conf
 }
 
 // startAPI starts the engine and the HTTP API on top of the open store, bridge and Valkey.
-func (h *hub) startAPI(ctx context.Context, cfg *config.Config, st *store.Store, br *bridge.Client, log *slog.Logger) (*httpapi.Server, error) {
+func (h *hub) startAPI(ctx context.Context, cfg *config.Config, st *store.Store, br *bridge.Client, compression *grokbridge.Compression, log *slog.Logger) (*httpapi.Server, error) {
 	enf, err := authz.NewEnforcer(ctx, st)
 	if err != nil {
 		return nil, err
 	}
-	eng, err := engine.New(ctx, engine.Config{Endpoints: cfg.Endpoints, Store: st, Valkey: h.valkey, Bridge: br, Logger: log})
+	eng, err := engine.New(ctx, engine.Config{Endpoints: cfg.Endpoints, Store: st, Valkey: h.valkey, Bridge: br, Logger: log, OnRequestCompression: compression.Enable})
 	if err != nil {
 		return nil, err
 	}

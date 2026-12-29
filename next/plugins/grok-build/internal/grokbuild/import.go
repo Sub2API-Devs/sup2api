@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/tidwall/gjson"
 	"google.golang.org/grpc/codes"
@@ -148,12 +149,22 @@ func (p *Plugin) alreadyImported(ctx context.Context, c Connection, key string) 
 	return pluginsdk.DataResponse(boundAccount{AccountAPIKey: key, RemoteAccountID: self.RemoteAccountID})
 }
 
+// officialDefaults are the values of releases before 0.4.0. They stored them with
+// every account; on the hub they would keep it from following its settings.
+var officialDefaults = map[string]string{
+	baseURLField: "https://cli-chat-proxy.grok.com/v1", "client_version": "1.0.45", "client_identifier": "grok-shell",
+}
+
 // storedAccountFields are the parameters stored with an account before 0.4.0,
-// "" for those it has none of.
+// "" for those it has none of or only the default.
 func storedAccountFields(acc *pluginv1.Account, creds, settings accountform.Object) map[string]any {
 	fields := map[string]any{}
 	for _, k := range remoteAccountFields {
-		fields[k] = cmp.Or(settings.Str(k), creds.Str(k))
+		v := strings.TrimSpace(cmp.Or(settings.Str(k), creds.Str(k)))
+		if def, ok := officialDefaults[k]; ok && strings.EqualFold(strings.TrimRight(v, "/"), def) {
+			v = ""
+		}
+		fields[k] = v
 	}
 	fields[agentIDField] = cmp.Or(creds.Str(agentIDField), settings.Str(agentIDField), accountAgentID(acc.GetId()))
 	return fields

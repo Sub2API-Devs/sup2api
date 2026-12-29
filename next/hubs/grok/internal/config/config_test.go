@@ -44,7 +44,7 @@ func TestEndpointOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := grok.Endpoints{Auth: "http://127.0.0.1:1", Accounts: "http://127.0.0.1:2", CLIBase: "http://127.0.0.1:3/v1", AllowPrivate: true}
+	want := grok.Endpoints{Auth: "http://127.0.0.1:1", Accounts: "http://127.0.0.1:2", CLIBase: "http://127.0.0.1:3/v1", APIBase: grok.OfficialAPIBase, AllowPrivate: true}
 	if cfg.Endpoints != want {
 		t.Fatalf("endpoints = %+v", cfg.Endpoints)
 	}

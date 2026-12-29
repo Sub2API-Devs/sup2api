@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElInput, ElMessage, ElMessageBox } from 'element-plus'
 import { getAuthToken, setAuthSession } from '@/kit'
 import AccountsTable from '@/components/AccountsTable.vue'
 import { makeAccount } from '@/testing/accounts'
@@ -33,7 +33,7 @@ describe('AccountsView', () => {
   })
 
   async function mountView() {
-    const wrapper = shallowMount(AccountsView, { global: { renderStubDefaultSlot: true } })
+    const wrapper = shallowMount(AccountsView, { global: { components: { ElInput }, renderStubDefaultSlot: true } })
     await flushPromises()
     return { wrapper, table: wrapper.getComponent(AccountsTable) }
   }
@@ -48,6 +48,21 @@ describe('AccountsView', () => {
     expect(ElMessage.error).toHaveBeenCalledWith('令牌被拒绝')
     expect(getAuthToken()).toBe('s2h_live')
     expect(requests('GET').length).toBeGreaterThan(before)
+  })
+
+  it('filters by the search text only once it is submitted', async () => {
+    rejected = false
+    const { wrapper, table } = await mountView()
+    const search = wrapper.getComponent(ElInput)
+    const searches = () => requests('GET').filter((url) => url.includes('search='))
+    search.vm.$emit('update:modelValue', 'ops')
+    table.vm.$emit('refresh-usage', account) // reloads the list
+    await flushPromises()
+    expect(searches()).toEqual([])
+    await wrapper.get('[data-testid="btn-search"]').trigger('click')
+    await flushPromises()
+    expect(searches()).toHaveLength(1)
+    expect(searches()[0]).toContain('search=ops')
   })
 
   it('reports the result of a quick test', async () => {
