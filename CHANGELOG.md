@@ -8,15 +8,16 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心 0.3.33（未发布；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：流式回答中途的错误处理账号、网关接受表单上传
+### 核心 0.3.33（2026-12-30 已在 server 环境上线，ec2pool 尚未部署，尚未晋升 main 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：流式回答中途的错误处理账号、网关接受表单上传
 
 - **核心 0.3.32 → 0.3.33**：已在 server 与 ec2pool 上线的 0.3.32 不含以下能力，所以单独升版本。
 - **流式回答中途的错误也会处理账号**（CONTRACTS §69、§138、§179.3）：200 之后才出现的封禁、验证、额度或限流错误，会立即停用或冷却账号，请求记为失败；以前要等下一次请求失败才处理。`codex`、`grok_build`、`antigravity` 三个平台都生效。
 - **协议转换后的错误保留上游原文**：回答还没开始就失败时，插件能读到上游的错误码、验证链接和重置时间，按 Hub 错误码对应的状态处理账号。
 - **网关端点可以接受文件表单**（CONTRACTS §180.7）：插件在清单里声明 `request.multipart` 后，`multipart/form-data` 请求体逐字节交给插件，现在用于 `/grok/v1/stt`。声明它的插件必须把 `hostCompat` 下限设为 `>=0.3.33`，否则清单检查不通过；`grok_build` 0.4.0 因此要求先升级核心。
 - **核心发布构建不再编译 Rust**：去掉 `next/Dockerfile` 的 `grok-cli-bins` 阶段和发布流水线里的 QEMU、buildx 步骤，`build-go.sh` 不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。
+- **server 环境按序上线核验（2026-12-30，北京时间 12:33–12:44）**：源码 `c35f0947ab`（PR #127）。先全量备份 `codex_hub` schema、`sup2api` 主库与 Caddy 生效配置；先升级单二进制 `codex-hub`（sha256 `9a6b4cbf…`，内嵌 `sub2api-codex-cli` `0.180.0`）并新部署 `grok-hub`、`antigravity-hub`（各用独立 schema `grok_hub`、`antigravity_hub`，自动完成迁移），三套 Hub `/healthz` 均返回 `200`；再以清单 `52fa2061…`、计划 `0be3da52…` 做 `rolling-v1` 零中断升级双节点到核心 `0.3.33`，核心内置收敛自动启用 `antigravity 0.1.0`（rollout `#397`）、升级 `codex 0.9.8`（rollout `#398`）与 `grok_build 0.4.0`（rollout `#399`，存量 `grok_*` 账号为 0，无需导入）。双节点对 `codex`、`grok_build`、`antigravity` 的 Hub 连通测试 6/6 `200`（`reachable`、`auth_ok` 均为 `true`）；分组 9 与分组 22 临时密钥 `#227`、`#228`（均已删 `204`）双节点流式与非流式 8/8 `200`、`billed`，账本与余额扣减 `0.00124320` 精确闭合；三套 Hub 与双节点升级后日志 `ERROR 0`、`panic 0`。回退：无核心与插件数据库迁移；`grok_build 0.4.0` 要求核心 `>=0.3.33`，核心回退到 `0.3.32` 前须先把 `grok_build` 降回 `0.3.3`，再用 `core-v0.3.32` 清单建 `rolling-v1` 反向计划；`codex-hub` 从 `backup-pre098/` 恢复，`grok-hub`、`antigravity-hub` 停用后用备份的 Caddyfile 重载 Caddy。备份、摘要与完整步骤见 [OVH 部署记录](next/deploy/gateway/ovh/README.md)。
 
-### antigravity 0.1.0 与独立服务 antigravity-hub（:18920）（未发布；无核心与插件数据库迁移，antigravity-hub 自有模式迁移 0001–0002；内置默认启用，零 exec / net.direct）
+### antigravity 0.1.0 与独立服务 antigravity-hub（:18920）（2026-12-30 已在 server 环境上线，ec2pool 尚未部署，尚未晋升 main 发 Release；无核心与插件数据库迁移，antigravity-hub 自有模式迁移 0001–0002；内置默认启用，零 exec / net.direct）
 
 - **独立单二进制服务 `antigravity-hub`（`next/hubs/antigravity`，默认监听 `:18920`，CONTRACTS §181）**：
   - 基于 `next/subhub` 共用底座构建，自带嵌入式双语亮暗主题管理台（`web/`）与 PostgreSQL 16 独立模式 `antigravity_hub`（行主键绑定 AES-256-GCM 加密存储 Google OAuth 令牌与账号代理，Valkey 默认 DB `1` 维护会话与单实例租约 `antigravity_hub:singleton_lease`），用 `next/hubs/antigravity/Dockerfile`（构建上下文 `next/`）产出单二进制镜像或导出二进制。
@@ -28,7 +29,7 @@
   - 支持 Google OAuth 浏览器授权、Refresh Token / JSON 导入（经代理票据下发外层表单代理）与 `agh_ak_...` 单号密钥直接绑定，本地仅保存 `{"account_api_key", "remote_account_id"}`，账号改名、改代理与删除自动同步到 `antigravity-hub`；单模型 429 仅在 `ModelGate` 按映射后模型名局部冷却，同账号其他模型照常可用。
   - **二次验证与探活恢复闭环**：账号遇到 `403 verification_required` 时自动换号并置为 `auto_disabled`（保留 30 天），控制台账号列表徽章、详情标签页与“二次验证与恢复”弹窗展示 `verify_url`（封禁账号展示 `appeal_url`）；完成验证后点击探活（`POST /api/v1/p/antigravity/issue/probe`）经 `antigravity-hub` 实测通过即自动解除 `auto_disabled`、清理异常记录并恢复调度（手动 `disabled` 的账号不会被探活越权开启）。
 
-### grok-hub（新的独立服务）与 grok_build 0.4.0 薄插件（未发布；无核心与插件数据库迁移，`grok-hub` 用自己的 PostgreSQL 模式 `grok_hub`；插件协议 4、Host API 11 不变，`grok_build` `hostCompat` 改为 `>=0.3.33 <0.4.0`）
+### grok-hub（新的独立服务）与 grok_build 0.4.0 薄插件（2026-12-30 已在 server 环境上线，ec2pool 尚未部署，尚未晋升 main 发 Release；无核心与插件数据库迁移，`grok-hub` 用自己的 PostgreSQL 模式 `grok_hub`；插件协议 4、Host API 11 不变，`grok_build` `hostCompat` 改为 `>=0.3.33 <0.4.0`）
 
 - **⚠️ 升级顺序**（CONTRACTS §180，`PLUGIN-GROK-BUILD.md` 第 4 节）：
   1. 先部署单实例的 `grok-hub`，取得管理密钥 `gkh_adm_...`。`grok-hub` 在内网、局域网或本机地址时，每个 `sup2api` 节点都要设 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`。
@@ -51,7 +52,7 @@
   - 429 带 `Retry-After`，分为账号额度用尽 `account_quota_exhausted`（停用到重置）、单个模型额度用尽 `model_quota_exhausted`（只停该模型）和普通限流 `rate_limited`（短暂冷却）。
 - **账号启停只由 `sup2api` 管理**：`grok-hub` 没有“禁用”状态，显示的账号状态只供参考，不会据此拦截请求或模型测试。
 
-### codex 0.9.8、SubHub 统一抽象底座（next/subhub + next/subhub-client）与 codex-hub 平迁至 next/hubs/codex（未发布；无核心/插件/Hub 数据库迁移，100% 兼容存量 codex-hub 0.9.7 库表、密文 AAD 与 Valkey 键）
+### codex 0.9.8、SubHub 统一抽象底座（next/subhub + next/subhub-client）与 codex-hub 平迁至 next/hubs/codex（2026-12-30 已在 server 环境上线，ec2pool 尚未部署，尚未晋升 main 发 Release；无核心/插件/Hub 数据库迁移，100% 兼容存量 codex-hub 0.9.7 库表、密文 AAD 与 Valkey 键）
 
 - **共用底座**（CONTRACTS §179）：`codex-hub` 的通用部分抽成 `next/subhub`（服务端、Rust 传输桥公共库 `rust-bridge`、管理台 `web-kit`、插件界面助手 `plugin-ui`），插件的 Hub 客户端抽成 `next/subhub-client`，供以后的其他平台 Hub 使用。各 Hub 仍是独立的服务和数据库。
 - **⚠️ 构建路径变化**：`codex-hub` 的源码从 `next/plugins/codex/codex-hub` 移到 `next/hubs/codex`，镜像和二进制改用 `next/hubs/codex/Dockerfile` 构建，构建上下文仍是 `next/`。运行配置、数据和部署方式不变，直接替换即可。
