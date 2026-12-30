@@ -155,7 +155,7 @@ export default {
       max_request_body_mb:
         'Largest body of any gateway request (MB); a larger one gets 413, and one WebSocket message is bounded by it too. It is the only size limit on a single request: endpoints, account groups and plugins cannot set another.',
       max_inflight_body_mb:
-        'Most memory the bodies of all requests in progress may take together on one node (MB), so that several large requests at once cannot exhaust it. 0 is no limit; beyond it a new request gets 503 and may be retried.',
+        'Limits the total bytes of the request bodies in progress at once on one node (MB): HTTP bodies count as they are read, WebSocket by each message read. The memory the process really uses peaks at several times that. 0 is no limit; beyond it a new request gets 503 and may be retried.',
       media_download_max_mb: 'Size cap of one http(s) image or other media file downloaded for a request converted to Gemini (MB).',
       plugin_answer_idle_timeout_ms:
         'A plugin that writes the answer and sends nothing for this long fails the attempt, and the request moves to another account. 0 is no limit: while a plugin hangs, the request keeps its account and key concurrency until the client leaves or the plugin process ends.',

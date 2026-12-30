@@ -25,7 +25,7 @@
 ## 3. 请求
 
 - 接口：只有 `POST /v1/systemone`（官方公开接口除它之外只有模型列表）。
-- 请求体顶层 `model`、`state`、`questions`、`assets`。四种问题类型 `noul`、`choice`、`score`、`box` 都只是请求体内容，网关不解析、不检查，原样转发；题目数量、上下文长度、图片格式与尺寸、32 MiB 的请求体上限都是厂商侧的限制，被拒时错误原样返回。网关自己只有一个请求体上限：网关设置的 `max_request_body_mb`（默认 128 MB）。
+- 请求体顶层 `model`、`state`、`questions`、`assets`。四种问题类型 `noul`、`choice`、`score`、`box` 都只是请求体内容，网关不解析、不检查，原样转发；题目数量、上下文长度、图片格式与尺寸、32 MiB 的请求体上限都是厂商侧的限制，被拒时错误原样返回。网关自己只有一个请求体上限：网关设置的 `max_request_body_mb`（默认 256 MB）。
 - 图片：只能用 JSON 里的 `assets[].data_base64`。官方另有 `multipart/form-data` 上传形式，网关只收 JSON 请求体，这种请求在网关就以 400 拒绝、不调度。
 - 两个请求头由客户端决定带不带，网关放行（平台的 `passHeaders`）、不改值：
   - `TypeSafe-Danger-Zone-Images: true`：请求里有图片或 `box` 问题时必须带，否则 TypeSafe 回 400。

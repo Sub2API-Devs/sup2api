@@ -27,7 +27,7 @@ func serveWithBodyBudget(t *testing.T, env *hubTestEnv) {
 func assertBudgetError(t *testing.T, raw []byte) {
 	t.Helper()
 	e := gjson.GetBytes(raw, "error")
-	if e.Get("message").Str != budgetMessage || e.Get("type").Str != "server_error" || e.Get("code").Str != "service_unavailable" {
+	if e.Get("message").Str != budgetMessage || e.Get("type").Str != "server_error" || e.Get("code").Str != "local_capacity" {
 		t.Fatalf("error = %s", raw)
 	}
 }

@@ -772,6 +772,7 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 	// takes back the binding made for the turn that opened the connection;
 	// later turns have none.
 	e = cl.runAttemptHooks(ctx, s.ref)
+	cl.hookFieldCache = nil // no more hooks: not kept while the turn streams
 	cl.finishSticky(s.present, s.ref.ID, e == nil)
 	if e != nil {
 		return reject(cl, e)

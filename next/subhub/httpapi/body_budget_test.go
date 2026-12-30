@@ -16,7 +16,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/config"
 )
 
-const wantBudgetBody = `{"error":{"code":"service_unavailable","message":"in-flight request body budget exceeded","type":"server_error"}}`
+const wantBudgetBody = `{"error":{"code":"local_capacity","message":"in-flight request body budget exceeded","type":"server_error"}}`
 
 func budgetServer(t *testing.T, cfg *config.Config, handle gin.HandlerFunc) *httptest.Server {
 	t.Helper()

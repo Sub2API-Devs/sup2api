@@ -16,10 +16,11 @@ import (
 // (<PREFIX>_MAX_INFLIGHT_BODY_MB) has no room for. Answer it with BodyBudgetError.
 var ErrBodyBudget = errors.New("in-flight request body budget exceeded")
 
-// BodyBudgetError is the answer to a request refused with ErrBodyBudget.
+// BodyBudgetError is the answer to a request refused with ErrBodyBudget. local_capacity tells the thin plugins that
+// the account is healthy: they try another one and do not cool this one down.
 func BodyBudgetError() *hubcore.HubError {
 	return &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, RetryAfterSec: 1, Type: hubcore.TypeServer,
-		Code: hubcore.CodeServiceUnavailable, Message: ErrBodyBudget.Error()}
+		Code: hubcore.CodeLocalCapacity, Message: ErrBodyBudget.Error()}
 }
 
 type bodyBudgetKey struct{}

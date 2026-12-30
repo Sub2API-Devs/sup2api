@@ -203,6 +203,7 @@ func (s *Server) serveDirectClientWS(
 		return
 	}
 
+	sess.ShapedInitialFrame = nil // sent: not kept for the life of the connection
 	hold.Release()
 
 	s.recordDataplaneOutcome(p, acc, http.StatusOK, sess.HandshakeHeaders, nil, nil, dataplaneOutcomeFlags{isProbe: isProbe, wsHandshakeOnly: true})

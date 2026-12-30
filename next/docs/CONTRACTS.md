@@ -8252,7 +8252,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 ### 111.6 在途请求体总预算（核心 0.3.35，2026-12-30，用户要求“大请求打通并防 OOM”；无迁移）
 
 - **字段**：`gateway` 行的 `max_inflight_body_mb`（`GatewaySettings.MaxInflightBodyMB`），单位 MB，整数，范围 0–65536，**默认 0，不限**，此时不计数，行为与以前相同。超出范围回 400、`max_inflight_body_mb` / `out_of_range`。控制台在“请求体上限”下面一行。
-- **含义**：一个节点上全部在途客户端请求的请求体合计最多占多少字节，每个节点各算各的。只在网关读客户端请求的地方计（`gateway/body_budget.go`），核心与插件之间不检查（§112.16 不变）；按收到的字节算，不含协议转换、桥接会话展开历史后变长的部分，也不是进程内存的上限（一个请求的实际内存是请求体的数倍）。
+- **含义**：限制一个节点上同时在途处理的客户端请求体字节总和，每个节点各算各的：HTTP 按流式读取计入，WebSocket 按读入的单条消息计入。只在网关读客户端请求的地方计（`gateway/body_budget.go`），核心与插件之间不检查（§112.16 不变）；按收到的字节算，不含协议转换、桥接会话展开历史后变长的部分，也不是进程内存的上限：进程实际内存峰值约为请求体的数倍，按机器内存定预算时要留出这个倍数。
 - **HTTP**：按读到的字节逐块占用，请求结束时归还。声明了 `Content-Length` 而余量不够的，一个字节都不读就拒绝；声明的长度超过请求体上限的仍回 413。
 - **WebSocket**：每轮消息在开始处理前占用，这一轮结束（含桥接轮次）时归还。控制消息不计。
 - **超出**：HTTP 回 503 `unavailable`，信息 `gateway in-flight request body budget exceeded`，带 `Retry-After: 1`；WebSocket 回同样内容的错误事件，连接保持。单个请求自己就超过预算时同样拒绝，所以预算应不小于请求体上限。使用记录的 `error_type` 是 `internal`，与其他核心自身的 503 相同。
@@ -12121,7 +12121,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - **启动与停机 `hubmain.Main`**：读配置、日志、Valkey、单实例租约、数据库、监听，停机时按启动的相反顺序关闭。租约丢失时立即断开全部连接。
 - **管理接口 `httpapi.MountConsole`**：登录、身份、概览、密钥、设置与代理测试（§179.7）接口；Hub 用 `API.Allow` 加自己的路由。
 - **数据面鉴权 `httpapi.DataplaneAuth`**：判断调用方能用哪个账号。Hub 自身故障（数据库、权限引擎）一律返回 `503 service_unavailable`，因为 401、403 会让插件停用账号。
-- **请求体上限与在途预算**：`<PREFIX>_MAX_BODY_MB`（MB，正整数）默认 `config.DefaultMaxBodyMB` = 320（此前 256），比核心的默认 256 多 64，留给核心改写后变长的请求。`<PREFIX>_MAX_INFLIGHT_BODY_MB`（MB，≥ 0，默认 0 不限）限制全部数据面请求的请求体合计，由 `hubmain` 用 `httpapi.LimitInflightBodies` 统一挂载，各 Hub 不用自己接；`/api` 下的管理接口不计。HTTP 按读到的字节占用，回答结束时归还；`codex-hub` 的 WebSocket 每一帧从收到占用到发往上游为止（`httpapi.HoldBody`），中断帧不受限。超出回 `503`、`service_unavailable`、`in-flight request body budget exceeded`，HTTP 带 `Retry-After: 1`，WebSocket 是错误事件、连接保持。
+- **请求体上限与在途预算**：`<PREFIX>_MAX_BODY_MB`（MB，正整数）默认 `config.DefaultMaxBodyMB` = 320（此前 256），比核心的默认 256 多 64，留给核心改写后变长的请求。`<PREFIX>_MAX_INFLIGHT_BODY_MB`（MB，≥ 0，默认 0 不限）限制同时在途的数据面请求体字节总和（不是进程内存，实际峰值约为请求体的数倍），由 `hubmain` 用 `httpapi.LimitInflightBodies` 统一挂载，各 Hub 不用自己接；`/api` 下的管理接口不计。HTTP 按读到的字节占用，回答结束时归还；`codex-hub` 的 WebSocket 每一帧从收到占用到发往上游为止（`httpapi.HoldBody`），中断帧不受限。超出回 `503`、`local_capacity`、`in-flight request body budget exceeded`，HTTP 带 `Retry-After: 1`，WebSocket 是错误事件、连接保持；薄插件按本地容量不足处理（§179.3），换号而不冷却账号。**运维提示**：Hub 的预算应大于接入它的各核心节点预算（`max_inflight_body_mb`，§111.6）之和，让超量的请求先在核心被拒绝，而不是到了 Hub 才换号重试。
 - **批量摘要 `httpapi.LoadSummaries`**：一次最多 1000 个账号。
 - **授权会话 `valkey.SealedFlowStore`**：未完成的授权加密后存 Valkey。
 - **令牌续期 `hubcore.TokenRefresher`**：同一账号同时只续期一次；写回时在行锁内核对 `usedRefreshToken`，库里已是别的 `refresh_token` 就放弃（`ErrCredentialsChanged`），重新授权得到的令牌不会被旧续期覆盖；停机时 `Close` 等待进行中的续期落库。
