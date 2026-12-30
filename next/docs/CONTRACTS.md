@@ -12086,7 +12086,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 |---|---|---|---|---|
 | Codex | `codex-hub`（`next/hubs/codex`） | `codex` 0.9.9 | `sub2api-codex-cli` | §177.3 |
 | Grok Build | `grok-hub`（`next/hubs/grok`） | `grok_build` 0.4.1 | `sub2api-grok-cli` | §180 |
-| Google Antigravity | `antigravity-hub`（`next/hubs/antigravity`） | `antigravity` 0.1.0 | `agy acp` + 内置 Go `uTLS` | §181 |
+| Google Antigravity | `antigravity-hub`（`next/hubs/antigravity`） | `antigravity` 0.1.1 | 官方 `agy` CLI 子进程 | §181 |
 
 三个平台都使用 `next/subhub`、`next/subhub-client`、`web-kit` 和 `plugin-ui`（其中 Codex 与 Grok Build 还共用 `rust-bridge` 和 `rust-net-policy`）。
 
@@ -12202,7 +12202,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - `next/subhub/rust-net-policy`、`next/subhub/rust-bridge` 的 `cargo test`。
 - CI：`next-check-hubs.sh` 在工作区模式和 `GOWORK=off` 下检查每个 Hub，`internal/store`、`internal/httpapi` 与 `next/subhub/store` 的数据库测试不允许 SKIP；`rust-release` 用内嵌真实 CLI 的 `codex-hub`、`grok-hub` 跑双节点测试；`hub-docker`（`next-check-hub-docker.sh`）构建每个 Hub 的镜像并启动，检查运行用户、`/healthz`、管理台资源和静态 TLS，是合并的必过项。
 
-### 179.7 代理实测、拒绝保护与强制代理（核心 0.3.34、`codex` 0.9.9、`grok_build` 0.4.1，两个插件的 `hostCompat` 为 `>=0.3.34 <0.4.0`；未发布；无迁移；改契约：`core.PlatformPlugin.TestProxy`、`core.ProxyProber`、可选 RPC `PlatformService.TestProxy`、清单 `accountTypes[].proxyTest`）
+### 179.7 代理实测、拒绝保护与强制代理（核心 0.3.34、`codex` 0.9.9、`grok_build` 0.4.1、`antigravity` 0.1.1，三个插件的 `hostCompat` 为 `>=0.3.34 <0.4.0`；未发布；无迁移；改契约：`core.PlatformPlugin.TestProxy`、`core.ProxyProber`、可选 RPC `PlatformService.TestProxy`、清单 `accountTypes[].proxyTest`）
 
 规则只有两条：账号没有代理就直连；账号有代理，全部请求（含授权、续期、额度、测试）都走它，失败时不回退直连，也不用旧代理。
 
@@ -12238,11 +12238,11 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - `TestProxy` 是可选 RPC，只对声明了的类型调用，所以插件协议 4 与 Host API 11 不变。清单检查要求声明它的插件 `hostCompat` 不低于 `0.3.34`（`hostCompat/incompatible`）。
 - 核心先检查权限再把代理交给插件，插件不必再查。每次调用最多 30 秒。
 - 测试没能执行时插件返回 `FAILED_PRECONDITION`，核心回答 `400 proxy_test_unavailable` 并显示插件给的原因（遮蔽代理密码）。
-- **薄插件**直接用 `subhubclient.Client.TestProxy`：转给 Hub 的 `POST /api/v1/proxies/test`，`via` 为“服务 / 子程序”，如 `codex-hub / sub2api-codex-cli`。没有配置 Hub、Hub 太旧（404、501）、Hub 连不上都属于“没能执行”；Hub 以 `invalid_proxy` 拒绝的地址是结果。`codex` 0.9.9 与 `grok_build` 0.4.1 的全部账号类型都声明了 `proxyTest`。
+- **薄插件**直接用 `subhubclient.Client.TestProxy`：转给 Hub 的 `POST /api/v1/proxies/test`，`via` 为“服务 / 子程序”，如 `codex-hub / sub2api-codex-cli`。没有配置 Hub、Hub 太旧（404、501）、Hub 连不上都属于“没能执行”；Hub 以 `invalid_proxy` 拒绝的地址是结果。`codex` 0.9.9、`grok_build` 0.4.1 与 `antigravity` 0.1.1 的全部账号类型都声明了 `proxyTest`。
 
 “代理”管理页的测试不变，仍由当前网关节点检查通用出网能力。
 
-测试：`account/proxytest_test.go`（两种实现、协议识别、密码遮蔽、权限）、`sdk/manifest/check` 的 `TestProxyTestNeedsHostCompat`、`sdk/pluginsdk` 的 `TestProxyTesterOptional`、`grpcruntime` 的 `TestTestProxy`、`subhub-client` 的 `TestClientTestProxy`，以及 `internal/app` 里两个平台的双节点端到端测试。
+测试：`account/proxytest_test.go`（两种实现、协议识别、密码遮蔽、权限）、`sdk/manifest/check` 的 `TestProxyTestNeedsHostCompat`、`sdk/pluginsdk` 的 `TestProxyTesterOptional`、`grpcruntime` 的 `TestTestProxy`、`subhub-client` 的 `TestClientTestProxy`，以及 `internal/app` 里三个平台的双节点端到端测试。
 
 **`EnsureProxySynced`**：账号处于 `proxy_sync_rejected`（§179.4）时，Hub 上还是旧代理或没有代理，测试、查额度、拉模型会得到没有意义的成功。薄插件在 `BuildTestRequest`、`BuildQuotaRequest`、`BuildModelsRequest` 开头调用它，返回 `FailedPrecondition` 并提示先修复代理。它只读记录，不改账号状态；转发仍由 `CheckProxy` 拦截。
 
@@ -12400,7 +12400,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - **升级顺序**：先升核心 0.3.34 再升插件；`grok-hub` 与插件的先后不限，旧 `grok-hub` 忽略 `include_monthly` 和新设置，代理测试提示先升级。
 - **测试**：`next/hubs/grok/internal/httpapi/proxy_test.go`；`TestRealGrokHubEndToEnd` 的 `proxy test`（核心统一接口 → 插件 `TestProxy` → 真实子程序 → 代理 → 上游）与 `usage`（刷新额度只有 `format=credits`）。
 
-## 181. Antigravity Hub（`:18920`）与 `antigravity` 薄插件 0.1.1（2026-12-30；未发布；无核心与插件数据库迁移，`antigravity-hub` 自有模式迁移 `0001`–`0002`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.31 <0.4.0"`，`hostUICompat: "^4.5"`）
+## 181. Antigravity Hub（`:18920`）与 `antigravity` 薄插件 0.1.1（2026-12-30；未发布；无核心与插件数据库迁移，`antigravity-hub` 自有模式迁移 `0001`–`0002`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.34 <0.4.0"`，`hostUICompat: "^4.5"`）
 
 基于 §179 的 SubHub 共用底座（`next/subhub`、`next/subhub-client`、`@subhub/web-kit`、`@subhub/plugin-ui`），为 Google AI Pro / Ultra（Antigravity）个人订阅自用场景新增独立单实例服务 **`antigravity-hub`**（`next/hubs/antigravity`）与内置薄适配插件 **`antigravity` `0.1.1`**（`next/plugins/antigravity`）。核心不增加任何平台专属逻辑，全部协议转换走核心既有 IR 转换器。
 
@@ -12427,7 +12427,19 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - `require_proxy` 默认 `false`，没有代理的账号直连；设为 `true` 后，没有代理的账号不能登录、转发、探活或查询用量，并且立即结束这些账号正在运行的 `agy` 进程；
   - 账号配了代理时，它的每一条 `agy` 命令（登录、导入、对话、探活、用量）都带 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`，值就是用户配置的 `proxy_url`，**原样注入，不改写协议头**（`http://`、`https://`、`socks5://`、`socks5h://` 都照原样传给 `agy`）；`NO_PROXY` 固定为 `127.0.0.1,localhost`。代理不通就失败，不回退直连，也不用旧代理。数据库里的 `proxy_url` 保持原样；
   - 换代理或清除代理时，立即结束该账号所有在跑的 `agy` 进程，之后的请求只用新配置；
-  - `POST /api/v1/proxies/test`（管理密钥）在一次性临时目录里启动 `agy`，经待测代理访问官方上游，测完删除目录。
+  - `POST /api/v1/proxies/test`（`Console.TestProxy`，共用约定见 §179.7）在一次性临时目录里启动 `agy`，用一份无效凭证经待测代理访问官方上游，测完删除目录。Google 拒绝这份凭证就证明代理可用。请求体可以是 `proxy_url`，也可以只给 `account_id` 测该账号已保存的代理；地址按配置原样交给 `agy`。回答的 `hub` 为 `antigravity-hub`、`helper` 为 `agy`、`target` 为 `https://daily-cloudcode-pa.googleapis.com`：
+
+    | `verdict` | `error_code` | `status_code` | 情况 |
+    |---|---|---|---|
+    | `reachable` | | 200，Google 明确回答 401 时为 401 | Google 作了回答 |
+    | `edge_blocked` | `proxy_challenge_403` | 403 | 返回 HTML 403 页面 |
+    | `edge_blocked` | `unsupported_location` | 403 | Google 不支持出口所在的地区或网络 |
+    | `proxy_error` | `proxy_auth_required` | 407 | 代理要求认证或密码错误 |
+    | `proxy_error` | `proxy_timeout` | | 20 秒内没有回答，或 `agy` 报告超时 |
+    | `proxy_error` | `proxy_connect_failed` | | 其他连不上的情况 |
+    | `invalid_proxy` | `invalid_proxy_url`、`missing_proxy_url` | | 地址不合规，或账号没有代理；不启动 `agy` |
+
+    以上都是 `200`。只有测试没能执行才是错误：账号不存在 `404 not_found`，`agy` 缺失或无法启动 `503 local_bridge_unavailable`。`POST /api/v1/egress/check` 与 `POST /api/v1/accounts/:id/check-egress` 仍以错误码回答不可用的代理，并给出静态出口报告。
 - **账号代次与令牌写回**：换凭证、换代理、删除账号都会提升账号代次（Epoch），旧代次的请求和令牌回写不能再改写账号状态，旧代次的请求也不会发往上游，返回可重试的 `503`；进程池另外记住每个账号的最新凭证版本，更旧的请求不能替换工作进程，也不能写令牌文件，账号变更会先结束该账号所有在跑的 `agy`（工作进程、正在冷启动或正在停止的进程、`/usage` 命令），等它们退出后才放行新代次的请求；令牌写回在行锁内比对 `usedRefreshToken`，库里的 `refresh_token` 已不是这次运行所用的那个就放弃写回。停机时等待进行中的写回落库。
 - **PostgreSQL 是唯一持久化的权威（SSOT），磁盘只在 `agy` 运行时按需写出**：
   - 账号的全部持久状态都在 `antigravity_hub.accounts`：`credentials_enc`（`access_token`、`refresh_token` 等凭证）与 `proxy_enc` 用 AES-256-GCM 加密并绑定行主键，`token_expires_at`、`email`、`project_id`、`plan_type`、`plan_label` 是普通列。**只迁移 PostgreSQL 和 `ANTIGRAVITY_HUB_MASTER_KEY`，新机器的 `state/` 目录完全为空，也能恢复全部账号，不用重新登录**；磁盘上的文件不得成为任何状态的唯一副本；
@@ -12510,7 +12522,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 ### 181.5 `antigravity` 薄插件 0.1.1、6 端点、二次验证恢复闭环与内置清单
 
 - **清单、权限与 6 端点**：
-  - `next/plugins/antigravity/manifest.json`：`key: "antigravity"`，`version: "0.1.1"`，发布者 `sub2api`，`hostCompat: ">=0.3.31 <0.4.0"`，`hostUICompat: "^4.5"`；**不申请** `exec`、`net.direct`、`broadcast`、`fs.data` 或数据库表，仅申请 `platform.register`、`accounts.auto_state`（`own`）、`kv`、`events`（`account.{created,updated,deleted}`）、`routes.admin`、`ui.native`；
+  - `next/plugins/antigravity/manifest.json`：`key: "antigravity"`，`version: "0.1.1"`，发布者 `sub2api`，`hostCompat: ">=0.3.34 <0.4.0"`，`hostUICompat: "^4.5"`；**不申请** `exec`、`net.direct`、`broadcast`、`fs.data` 或数据库表，仅申请 `platform.register`、`accounts.auto_state`（`own`）、`kv`、`events`（`account.{created,updated,deleted}`）、`routes.admin`、`ui.native`；
   - 在核心内置 `gemini` 平台上注册账号类型 `antigravity_oauth`（`answer: "passthrough"`，`modelAvailability: true`，配额窗口 `5h` 与 `7d`），原生声明 `gemini.generate` 与 `gemini.count_tokens` 全部 **6 个端点**：`generate_content`、`stream_generate_content`、`count_tokens`（`/v1beta/models/:model:...`）与 `generate_content_v1`、`stream_generate_content_v1`、`count_tokens_v1`（`/v1/models/:model:...`）；
   - `suggestedProtocols` 声明 `["openai.chat", "openai.responses", "anthropic.messages"]`：管理员在账号上勾选开放后，下游 `/v1/chat/completions`、`/v1/responses`、`/v1/messages` 请求由核心既有 IR 转换器自动转换为 `gemini.generate` 转发，核心零插件名硬编码。
 - **Remote-SSOT、三种接入方式与生命周期同步**：
@@ -12543,7 +12555,8 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   | `strip_billing_headers` | `true` | 去掉下游带来的计费与客户端标识 |
 
   0.1.0 的 `upstream_engine`、`upstream_base_url`、`fallback_project_id`、`client_persona`、`client_version`、`utls_profile`、`utls_http2`、`gzip_request_min_bytes`、`verify_egress_on_login`、`egress_check_url` 已删除。插件按 `agy_bin`、`session_idle_timeout_sec`、`quota_gate_enabled`、`require_proxy` 中任一字段认出 Hub 的设置回答。
-- **代理被拒后的只读拦截（`CheckAccountProxyReady`）**：Hub 拒绝了账号的代理（`proxy_sync_rejected`）时，Hub 上仍是旧代理或没有代理。核心的“测试账号”（`BuildTestRequest`）和用量查询（`BuildQuotaRequest`）因此在构造请求之前就返回 `FailedPrecondition`；读不到这个状态时返回 `Unavailable`，同样不放行。它只读 KV，不调用 `SetAccountAutomaticState`；Hub 接受新代理后自动放行。正常流量仍由 `CheckProxy` 拦截并换号。
+- **代理测试（`PlatformService.TestProxy`）**：清单给 `antigravity_oauth` 声明 `accountTypes[].proxyTest: true`，插件实现 `pluginsdk.ProxyTester`，经 `subhubclient.Client.TestProxy` 转给 Hub 的 `POST /api/v1/proxies/test`，`via` 为 `antigravity-hub / agy`（§179.7）。
+- **代理被拒后的只读拦截（`CheckAccountProxyReady`）**：Hub 拒绝了账号的代理（`proxy_sync_rejected`）时，Hub 上仍是旧代理或没有代理。核心的“测试账号”（`BuildTestRequest`）和用量查询（`BuildQuotaRequest`）因此在构造请求之前就由共用的 `EnsureProxySynced`（§179.7）返回 `FailedPrecondition`，核心的账号测试接口回答 `409`；读不到这个状态时返回 `Unavailable`，同样不放行。它只读 KV，不调用 `SetAccountAutomaticState`；Hub 接受新代理后自动放行。正常流量仍由 `CheckProxy` 拦截并换号。
 - **二次验证与探活恢复闭环（`POST /issue/summary`、`POST /issue/probe`）**：
   - 核心内置 `POST /api/v1/accounts/:id/test` 仅验证模型请求能否返回 200，**绝不自动解除 `auto_disabled`**；
   - 操作入口按 `host.can('antigravity:manage')` 显示，只有核心 `plugin:manage` 的角色看不到。控制台列表徽章（`AntigravityIssueBadge`）、详情标签页（`AntigravityAccountTab`）与行操作弹窗（`ui.accountActions` 的 `AntigravityIssueModal`）通过 `POST /api/v1/p/antigravity/issue/summary` 批量读取 `AccountIssueStore` 及远端摘要中的 `verification_required` / `account_banned` 状态与安全 `https://` `verify_url` / `appeal_url`；
