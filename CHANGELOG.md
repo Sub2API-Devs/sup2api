@@ -20,7 +20,7 @@
 - **代理被 Hub 拒绝时不再误报成功**：账号显示“代理未同步”期间，账号测试、刷新额度和拉取模型直接报错（`EnsureProxySynced`），以前会经旧代理或直连得到成功结果。
 - **授权后改为直连会真正生效**：在新建或编辑弹窗里先经代理授权、保存前改为不用代理时，Hub 上授权用的代理一并清除。只绑定密钥的账号，Hub 上已有的代理保留。
 - **保存账号不再误清 Hub 上的代理**（核心 0.3.34，CONTRACTS §175.5）：`account.updated` 的 `changed_fields` 只在账号的代理真的变了时才含 `proxy_id`；以前没有代理的账号改个名字也会带上它，薄插件随即清除 Hub 上的代理。
-  - ⚠️ 代理只配置在 Hub 上、`sup2api` 里 `proxy_id` 为空的部署（如 `ec2pool`），要把核心 0.3.34 和 `codex` 0.9.9 一起升级。
+  - ⚠️ 代理只配置在 Hub 上、`sup2api` 里 `proxy_id` 为空的部署，要把核心 0.3.34 和 `codex` 0.9.9 一起升级。
 - **新设置 `require_proxy`**（`codex-hub`、`grok-hub`，默认关闭）：开启后没有代理的账号不能连接上游，返回 `400 proxy_required`。
 - **Hub 的 Go 代码禁止在宿主机查 DNS**：`archtest.NoEgress()` 增加这项检查。
 - **`codex-hub` 与 `codex` 0.9.8 → 0.9.9**（`PLUGIN-CODEX.md` 第 77 节）：
