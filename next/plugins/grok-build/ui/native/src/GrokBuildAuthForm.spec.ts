@@ -75,6 +75,7 @@ describe('creating an account', () => {
     expect(f.w.emitted('update:modelValue')).toBeUndefined()
     expect(f.validate()).toBe(false)
     await f.get('client-version').setValue('1.0.99')
+    expect(f.get('sso-notice').text()).toBe('auth.ssoOffByDefault')
     await f.get('sso-input').setValue(' sso=cookie ')
     await f.click('sso-convert')
     expect(f.post).toHaveBeenCalledWith(

@@ -52,6 +52,7 @@ async function onConvert() {
 
 <template>
   <div class="grok-build-stack" data-testid="grok-build-sso-flow">
+    <SAlert tone="warning" dense data-testid="grok-build-sso-notice">{{ t('auth.ssoOffByDefault') }}</SAlert>
     <SAlert v-if="failure" tone="danger" dense data-testid="grok-build-sso-error">
       <span class="grok-build-break">{{ errorMessage(failure, t('actionFailed')) }}</span>
     </SAlert>

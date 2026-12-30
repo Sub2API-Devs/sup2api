@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	Version = "0.4.0"
+	Version = "0.4.1"
 
 	TypeOAuth  = "grok_oauth"
 	TypeDevice = "grok_device"
@@ -83,6 +83,7 @@ func (p *Plugin) registerRoutes() {
 	for path, handler := range map[string]pluginsdk.HandlerFunc{
 		subhubclient.HubTestRoutePath:      p.handleHubTest,
 		subhubclient.IssueSummaryRoutePath: p.handleIssueSummary,
+		subhubclient.ProxyTestRoutePath:    p.hub.HandleProxyTest,
 		"/account/remote":                  p.handleAccountRemote,
 		"/account/import-legacy":           p.handleImportLegacy,
 		"/auth/oauth/start":                p.handleOAuthStart,

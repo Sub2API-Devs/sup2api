@@ -21,7 +21,7 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json decode: %v", err)
 	}
-	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.0" || m.Runtime != "grpc" {
+	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.1" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
 	// Core 0.3.33: the first to take the form of /grok/v1/stt (request.multipart, CONTRACTS §180).
@@ -160,6 +160,9 @@ func TestManifestIsAThinHubPlugin(t *testing.T) {
 		r.Accounts.Action != "read" || !slices.Equal(r.Accounts.From, []string{"body:account_ids"}) {
 		t.Errorf("/issue/summary = %+v, accounts %+v", r, r.Accounts)
 	}
+	if r := routes["POST /proxy/test"]; r.Scope != "admin" || r.Permission != "grok_build:manage" {
+		t.Errorf("/proxy/test = %+v", r)
+	}
 	types := []string{grokbuild.TypeOAuth, grokbuild.TypeDevice, grokbuild.TypeSSO}
 	slots := map[string]manifest.Slot{}
 	for _, s := range m.UI.Slots {
@@ -168,7 +171,7 @@ func TestManifestIsAThinHubPlugin(t *testing.T) {
 	if s := slots["GrokBuildIssueBadge"]; len(m.UI.Slots) != 2 || s.Slot != "account.list.quota" || s.Permission != "grok_build:view" || !slices.Equal(s.AccountTypes, types) {
 		t.Errorf("slots = %+v", m.UI.Slots)
 	}
-	if len(routes) != 13 {
+	if len(routes) != 14 {
 		t.Errorf("routes = %d", len(routes))
 	}
 	if word := regexp.MustCompile(`(?i)遥测|伪装|仿真|模拟|telemetry|disguise|impersonat|spoof|simulat`).Find(manifestJSON); word != nil {

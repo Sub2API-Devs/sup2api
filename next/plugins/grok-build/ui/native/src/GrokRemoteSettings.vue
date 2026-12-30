@@ -77,5 +77,11 @@ const { t } = useGrokBuildHost()
     >
       <SSwitch v-bind="settings.bind('proactive_refresh_enabled')" data-testid="grok-build-settings-proactive-refresh" />
     </SSettingRow>
+    <SSettingRow prop="require_proxy" :label="t('settings.requireProxy')" :description="t('settings.requireProxyHint')">
+      <SSwitch v-bind="settings.bind('require_proxy')" data-testid="grok-build-settings-require-proxy" />
+    </SSettingRow>
+    <SSettingRow prop="web_sso_enabled" :label="t('settings.webSso')" :description="t('settings.webSsoHint')">
+      <SSwitch v-bind="settings.bind('web_sso_enabled')" data-testid="grok-build-settings-web-sso" />
+    </SSettingRow>
   </SSettingsGroup>
 </template>
