@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiKey } from '@/api/types'
-import { isExpired, keyState } from './keyState'
+import { expiryState, isExpired, keyState } from './keyState'
 
 const NOW = new Date('2026-11-10T12:00:00.000Z')
 const at = (offsetMs: number) => new Date(NOW.getTime() + offsetMs).toISOString()
@@ -15,6 +15,13 @@ describe('API key state', () => {
     vi.setSystemTime(NOW)
   })
   afterEach(() => vi.useRealTimers())
+
+  it('warns of an expiry from 7 days before it on', () => {
+    const DAY = 86400_000
+    expect([null, at(7 * DAY + 1), at(7 * DAY), at(1), at(0), PAST].map(expires_at => expiryState(key({ expires_at })))).toEqual([
+      'never', 'later', 'soon', 'soon', 'expired', 'expired'
+    ])
+  })
 
   it('is active for an enabled key that neither expired nor used up its quota', () => {
     expect(keyState(key())).toBe('active')
