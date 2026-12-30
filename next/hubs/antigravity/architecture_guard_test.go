@@ -16,15 +16,16 @@ var module = archtest.Module{
 	SharedPrefix: sharedPrefix,
 	// The layers of this module.
 	Layers: map[string][]string{
-		"internal/identity":   {},
-		"internal/migrations": {},
-		"internal/webui":      {},
-		"internal/config":     {"internal/identity"},
-		"internal/store":      {"internal/identity", "internal/migrations"},
-		"internal/transport":  {"internal/identity"},
-		"internal/acp":        {"internal/identity"},
-		"internal/engine":     {"internal/acp", "internal/identity", "internal/transport"},
-		"internal/httpapi":    {"internal/engine", "internal/identity", "internal/store", "internal/webui"},
+		"internal/identity":    {},
+		"internal/migrations":  {},
+		"internal/webui":       {},
+		"internal/config":      {"internal/identity"},
+		"internal/store":       {"internal/identity", "internal/migrations"},
+		"internal/transport":   {"internal/identity"},
+		"internal/acp":         {"internal/identity"},
+		"internal/acp/agytest": {},
+		"internal/engine":      {"internal/acp", "internal/identity", "internal/transport"},
+		"internal/httpapi":     {"internal/engine", "internal/identity", "internal/store", "internal/webui"},
 		"cmd/antigravity-hub": {
 			"internal/acp",
 			"internal/config",
@@ -48,7 +49,7 @@ var module = archtest.Module{
 		"internal/httpapi":    {"authz", "config", "crypto", "httpapi", "hubcore", "valkey"},
 		"cmd/antigravity-hub": {"authz", "hubmain", "valkey"},
 	},
-	TestOnly: []string{sharedPrefix + "bridge/bridgetest", sharedPrefix + "archtest"},
+	TestOnly: []string{sharedPrefix + "bridge/bridgetest", sharedPrefix + "archtest", modulePrefix + "internal/acp/agytest"},
 }
 
 func TestStructure(t *testing.T) { module.CheckStructure(t) }

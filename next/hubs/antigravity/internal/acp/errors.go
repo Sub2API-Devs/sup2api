@@ -21,9 +21,8 @@ type ACPError struct {
 	ProxyUnreachable bool
 	AuthRevoked      bool
 	ContentBlocked   bool
-	// RotatedRefresh and DiscoveredEmail are what agy wrote to the token file before the turn failed.
-	RotatedRefresh  string
-	DiscoveredEmail string
+	AccountState            // what agy found out before the turn failed
+	RefusedWorker    uint64 // the worker whose credentials Google refused, for TurnInput.RefusedWorker
 
 	cause error
 }

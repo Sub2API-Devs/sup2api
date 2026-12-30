@@ -156,8 +156,7 @@ func TestNewCredentialsLetRunningTurnFinish(t *testing.T) {
 		t.Fatalf("the running turn was interrupted: %v", err)
 	}
 	waitFor(t, "the token file to be restored", func() bool {
-		foreign, _ := readOAuthTokenState(home, "rt-new")
-		return foreign == ""
+		return readDiskToken(home).rotatedFrom("rt-new") == ""
 	})
 	if n := len(p.calls("initialize")); n != 2 {
 		t.Fatalf("want 2 workers, got %d", n)

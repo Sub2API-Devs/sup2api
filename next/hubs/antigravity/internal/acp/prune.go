@@ -93,3 +93,18 @@ func truncateOversizedLog(accDir string, maxBytes int64) {
 	}
 	_ = os.Truncate(logPath, 0)
 }
+
+// pruneStagingDirs deletes what logins and checks of a Hub that was killed have left behind.
+func (p *Pool) pruneStagingDirs(now time.Time) {
+	root := stagingRoot(p.stateDir)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		info, iErr := ent.Info()
+		if iErr == nil && now.Sub(info.ModTime()) > 2*LoginSessionTTL {
+			_ = os.RemoveAll(filepath.Join(root, ent.Name()))
+		}
+	}
+}

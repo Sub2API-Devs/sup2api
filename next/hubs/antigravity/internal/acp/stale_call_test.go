@@ -148,15 +148,19 @@ func TestRetiredTokenOnDiskIsNoRotation(t *testing.T) {
 	}
 }
 
-func TestForceWriteSharesWorkerWithTheNewAccessToken(t *testing.T) {
+// Calls whose access token was refused by the same worker share the one that replaces it.
+func TestForceWriteReplacesTheRefusedWorkerOnce(t *testing.T) {
 	t.Parallel()
 	p := newFakePool(t, PoolConfig{})
-	in := p.input("MODE:echo hi")
+	in := p.input("MODE:logfail Run: attempt 1 failed: HTTP 401 Unauthenticated")
 	in.CredVersion, in.Tokens.AccessToken = 1, "at-1"
-	if _, _, err := p.run(in); err != nil {
-		t.Fatal(err)
+	_, _, err := p.run(in)
+	refused := wantACPError(t, err, 401, "AUTH_EXPIRED")
+	if refused.RefusedWorker == 0 {
+		t.Fatal("the refused worker is not named")
 	}
-	in.Tokens.AccessToken, in.Tokens.ForceWrite = "at-2", true
+	in.Request = textRequest("MODE:echo hi")
+	in.Tokens.AccessToken, in.Tokens.ForceWrite, in.RefusedWorker = "", true, refused.RefusedWorker
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Go(func() {
@@ -168,6 +172,9 @@ func TestForceWriteSharesWorkerWithTheNewAccessToken(t *testing.T) {
 	wg.Wait()
 	if n := len(p.calls("initialize")); n != 2 {
 		t.Fatalf("%d workers started, want 2", n)
+	}
+	if raw := diskToken(t, p); !strings.Contains(raw, "2000-01-01") {
+		t.Fatalf("the refused access token was not expired: %s", raw)
 	}
 }
 
