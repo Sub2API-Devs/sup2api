@@ -60,8 +60,8 @@ func (m *moderation) imageKeys() (keys [][32]byte) {
 // chunk by its own run (runs[i] is chunk i; new-api gate.go settleBlocks):
 // nothing for a run that errored, hit or pass - a hit may stand only
 // because a later stage failed, so the content is moderated again; a hit is
-// stored for the set of segments of the chunk, unless an auditor received a
-// URL image with it (the content can change behind the same address); a pass
+// stored for the set of segments of the chunk, unless it holds a URL image an
+// auditor takes (the content can change behind the same address); a pass
 // (also an overturned one) counts for the chunk's segments unless a whole
 // stage was skipped. A segment is stored as a pass when every chunk holding it
 // passed. A URL image an auditor could have received is never stored as a
@@ -183,24 +183,12 @@ func unreceived(ch *chunk, received func() map[int]bool) map[int]bool {
 	return out
 }
 
-// receivedURLImage reports whether an auditor of run, the run of ch, received
-// a URL image in a call that judged.
-func receivedURLImage(ch *chunk, run *Trace) bool {
-	if !ch.in.HasURLImage {
-		return false
-	}
-	for i := range run.receivedImages() {
-		if i < len(ch.in.Images) && ch.in.Images[i].URL != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// hitKeys is the hit set of a chunk whose run hit (sentKeys): nothing when an
-// auditor received a URL image with it.
+// hitKeys is the hit set of a chunk whose run hit (sentKeys): nothing when it
+// holds a URL image, which it does only in a flow with an auditor that takes
+// one (admit). Whether that auditor received the image is not asked: a hit of
+// another auditor ends its call, so the answer would depend on which was first.
 func (m *moderation) hitKeys(ch *chunk, run *Trace) [][32]byte {
-	if receivedURLImage(ch, run) {
+	if ch.in.HasURLImage {
 		return nil
 	}
 	return m.sentKeys(ch, run)

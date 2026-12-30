@@ -263,7 +263,7 @@ func TestReplayPostTiming(t *testing.T) {
 }
 
 // What is never cached: a hit of a run that errored, a pass with a whole
-// stage skipped, chunks with a URL image an auditor receives. A pass of a stage in which one
+// stage skipped, chunks with a URL image an auditor takes. A pass of a stage in which one
 // auditor skipped while another judged is cached.
 func TestVerdictCacheSkipsErrorsSkippedStagesURLImages(t *testing.T) {
 	mod := newFakeMod(t)

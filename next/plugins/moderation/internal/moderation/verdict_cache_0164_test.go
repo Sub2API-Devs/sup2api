@@ -334,6 +334,36 @@ func TestTextBesideAURLImageIsCached(t *testing.T) {
 	}
 }
 
+// A hit with a URL image in a flow that takes one is not cached, whichever
+// auditor is first: here Jev hits on the text while the OpenAI auditor, which
+// was sent the image, has not answered and is ended by that hit.
+func TestURLImageHitIsNotCachedWhoeverIsFirst(t *testing.T) {
+	next := newFakeMod(t).srv.Config.Handler
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/moderations" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done() // never answered
+	}))
+	t.Cleanup(srv.Close)
+	p, h, _ := startDB(t, map[string]any{"mode": ModeEnforce})
+	urlFlows(t, h, srv.URL)
+	body := systemRequest(t, "", textBlock("MOD-HIT-"+p.cfg.Load().jevDefault.Items[0].Category+" words"), urlImageBlock("https://img.example/a.png"))
+	for i := range 2 {
+		rid := fmt.Sprintf("jev-first-%d", i)
+		req := rawReq(3, rid, protoAnthropic, body)
+		req.Meta.GroupId = groupOpenAIJev
+		if r := mustHook(t, h, req); !denied(r) || replayed(r) {
+			t.Fatalf("request %d = %+v", i, r)
+		}
+		if ev := recordOf(t, h, rid); ev.Replayed || traceOf(t, ev).Cache != nil {
+			t.Fatalf("record %d = %s", i, ev.Trace)
+		}
+	}
+}
+
 // A post job queued on a node that knew nothing of its content sends only what
 // no node has passed by the time it runs.
 func TestPostJobLeavesOutWhatAnotherNodePassed(t *testing.T) {
