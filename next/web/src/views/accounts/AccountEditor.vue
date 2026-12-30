@@ -245,6 +245,7 @@ const { save } = useAccountSave({
   protocols: protocolEdit,
   autoDisable,
   proxyUrlToSend: () => proxy.urlToSend.value,
+  resolveProxy: proxy.resolve,
   collectCredentials,
   showCredentialErrors,
   usageLimit,

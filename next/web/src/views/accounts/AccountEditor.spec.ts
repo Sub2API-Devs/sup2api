@@ -172,6 +172,22 @@ describe('account forwarding and proxy', () => {
     expect(w.get('[data-testid="proxy-probe-result"]').text()).toContain('#42')
   })
 
+  it('saves a pasted proxy of a type with a Hub with the protocol the Hub found, without the probe of this node', async () => {
+    const w = render(savedAccount(), false, { ...accountType, proxy_test: { path: '/p/claude/proxy/test' } } as AccountType)
+    await flushPromises()
+    let works = false
+    mocks.post.mockImplementation(async (path: string) => (path.endsWith('/proxy-ticket') ? { ticket: 't' } : { ok: works, verdict: works ? 'reachable' : 'proxy_error', latency_ms: 1 }))
+    await w.get('[data-testid="proxy-mode"] input[value="url"]').setValue(true)
+    await w.get('[data-testid="proxy-url"]').setValue('h:8443')
+    await w.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.patch).not.toHaveBeenCalled()
+    expect(marked(w)).toContain('connection')
+    works = true
+    await w.get('form').trigger('submit'); await flushPromises()
+    expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ proxy_url: 'socks5://h:8443' }))
+    expect(mocks.post.mock.calls.some(([path]) => String(path).startsWith('/proxies/'))).toBe(false)
+  })
+
   it('keeps a pasted proxy that does not work and lists every protocol tried', async () => {
     const w = render()
     mocks.post.mockResolvedValueOnce({ ok: false, attempts: [{ protocol: 'socks5', ok: false, latency_ms: 1, message: 'refused' }, { protocol: 'http', ok: false, latency_ms: 1, status: 407 }], proxy_created: false })

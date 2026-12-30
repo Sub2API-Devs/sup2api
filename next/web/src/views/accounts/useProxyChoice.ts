@@ -2,6 +2,8 @@
 // paste a URL. "url" sends proxy_url instead of proxy_id; the server parses
 // it, reuses a matching proxy the caller can see or creates one, and answers
 // proxy_created. A pasted one can also be tested and saved first (probe).
+// For a type with a Hub the test runs there instead and only settles the
+// protocol of the pasted one (useHubProxyTest).
 // AccountProxyField renders it; the save, the model fetch and the native
 // form's proxy tickets read the choice from here.
 import { computed, ref, watch, type Ref } from 'vue'
@@ -11,6 +13,7 @@ import type { AccountType, ProxyProbeResult } from '@/api/types'
 import { useProxiesLookup } from '@/composables/lookups'
 import { fieldErrors, notifyError } from '@/utils/errors'
 import { looksLikeProxyURL, parseProxyURL } from '@/utils/proxyUrl'
+import { useHubProxyTest } from './useHubProxyTest'
 
 export type ProxyMode = 'existing' | 'url'
 type T = ReturnType<typeof useI18n>['t']
@@ -78,27 +81,38 @@ export function useProxyChoice(deps: ProxyChoiceDeps) {
   // The choice as the core takes it for an account not saved yet (models/fetch, proxy-ticket): a pasted
   // proxy_url is only parsed and used, nothing is looked up or created (CONTRACTS §21.2); proxy_id null is none.
   const choice = () => (urlToSend.value ? { proxy_url: urlToSend.value } : { proxy_id: basic.proxy_id })
+  const issueTicket = proxyTicket(deps.accountType, edit.set)
+  const hubTest = useHubProxyTest({ accountType: deps.accountType, mode, url, basic, issueTicket, clearErrors: edit.clear })
+  /** Before the choice is sent: a pasted proxy of a type with a Hub needs its protocol. False (with the error shown) when none connects. */
+  async function resolve(): Promise<boolean> {
+    const ok = await hubTest.resolveScheme()
+    if (!ok && !errors.value.proxy_url) edit.set('proxy_url', t('accounts.hubProxyTest.noScheme'))
+    return ok
+  }
   return {
-    mode, url, urlToSend, setMode, reset, choice,
+    mode, url, urlToSend, setMode, reset, choice, hubTest, resolve,
     canPasteUrl: deps.canPasteUrl,
     error: computed(() => (mode.value === 'url' ? errors.value.proxy_url : errors.value.proxy_id)),
     urlHint: computed(() => urlShapeHint(t, url.value)),
-    ticket: proxyTicket(deps.accountType, choice, edit.set),
+    ticket: async () => {
+      await resolve()
+      return issueTicket(choice())
+    },
     ...useProxyProbe({ t, url, mode, basic, setError: edit.set, clearErrors: edit.clear })
   }
 }
 
 /**
  * The native form's `proxyTicket` (CONTRACTS §23.5, §117): a proxy ticket of
- * the current choice, taken by an authorization flow for every call it makes
+ * a choice, the form's current one taken by an authorization flow for every call it makes
  * to its plugin before the account exists. A refused choice is shown under
  * the proxy field too, and the error goes back to the form.
  */
-function proxyTicket(accountType: () => AccountType | null, choice: () => Record<string, unknown>, setError: (field: string, message: string) => void) {
-  return async function ticket(): Promise<string> {
+function proxyTicket(accountType: () => AccountType | null, setError: (field: string, message: string) => void) {
+  return async function ticket(choice: Record<string, unknown>): Promise<string> {
     const at = accountType()!
     try {
-      const r = await api.post<{ ticket: string }>(`/account-types/${encodeURIComponent(at.plugin_key)}/${encodeURIComponent(at.type)}/proxy-ticket`, choice())
+      const r = await api.post<{ ticket: string }>(`/account-types/${encodeURIComponent(at.plugin_key)}/${encodeURIComponent(at.type)}/proxy-ticket`, choice)
       return r.ticket
     } catch (e) {
       const fe = fieldErrors(e)
