@@ -259,8 +259,12 @@ func (s *Service) saveBalance(ctx context.Context, a *row, res *pluginv1.Balance
 // sameBalanceInputs reports whether a balance read of b holds for a: the
 // credentials, settings and proxy it was made with are a's.
 func sameBalanceInputs(a, b *row) bool {
-	sameProxy := a.ProxyID == nil && b.ProxyID == nil || a.ProxyID != nil && b.ProxyID != nil && *a.ProxyID == *b.ProxyID
-	return sameProxy && bytes.Equal(a.CredEnc, b.CredEnc) && bytes.Equal(a.Settings, b.Settings)
+	return sameProxy(a.ProxyID, b.ProxyID) && bytes.Equal(a.CredEnc, b.CredEnc) && bytes.Equal(a.Settings, b.Settings)
+}
+
+// sameProxy reports whether two proxy references, nil for none, are equal.
+func sameProxy(a, b *int64) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 // fillBalance populates the Balance field of views for accounts whose type
