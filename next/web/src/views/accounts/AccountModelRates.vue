@@ -8,7 +8,8 @@ import { useI18n } from 'vue-i18n'
 import { SHint, SSpinner } from '@sub2api/ui'
 import type { AccountRateFigures, AccountRateModels } from '@/api/types'
 import { formatCompact } from '@/utils/format'
-import { FIGURE_COLOR, fetchRateModels } from './accountLimits'
+import { FIGURE_COLOR } from '@/components/limits/limitFigures'
+import { fetchRateModels } from './accountLimits'
 
 const props = defineProps<{ accountId: number }>()
 const { t } = useI18n()
