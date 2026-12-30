@@ -41,8 +41,12 @@ func (c *lossyConn) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// failRemovals fails the next n ZREM pipelines before they reach Redis.
-type failRemovals struct{ n atomic.Int32 }
+// failRemovals fails the next n ZREM pipelines before they reach Redis, once
+// hang (when set) is closed.
+type failRemovals struct {
+	n    atomic.Int32
+	hang chan struct{}
+}
 
 func (f *failRemovals) DialHook(next redis.DialHook) redis.DialHook          { return next }
 func (f *failRemovals) ProcessHook(next redis.ProcessHook) redis.ProcessHook { return next }
@@ -50,6 +54,9 @@ func (f *failRemovals) ProcessPipelineHook(next redis.ProcessPipelineHook) redis
 	return func(ctx context.Context, cmds []redis.Cmder) error {
 		if cmds[0].Name() != "zrem" || f.n.Add(-1) < 0 {
 			return next(ctx, cmds)
+		}
+		if f.hang != nil {
+			<-f.hang
 		}
 		for _, cmd := range cmds {
 			cmd.SetErr(os.ErrDeadlineExceeded)
@@ -149,4 +156,31 @@ func TestFailedAcquireIsRemovedByRefresh(t *testing.T) {
 			requireInUse(t, s, kind, 0)
 		})
 	}
+}
+
+// A Redis that does not answer the removal holds the failed request back only
+// briefly; the removal goes on and is left to the refresh loop when it fails.
+func TestFailedAcquireDoesNotWaitForRedis(t *testing.T) {
+	s, rdb, lose := lossySlots(t)
+	fail := &failRemovals{hang: make(chan struct{})}
+	fail.n.Store(1)
+	rdb.AddHook(fail)
+	lose.Store(retryTries)
+	unreleased := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.unreleased)
+	}
+
+	// The removal hangs until this test ends it: Acquire returning proves the wait is bounded.
+	_, ok, err := s.Acquire(t.Context(), "account", 1, 1, "req")
+	require.Error(t, err)
+	require.False(t, ok)
+	require.Zero(t, unreleased(), "still being removed")
+
+	close(fail.hang)
+	require.Eventually(t, func() bool { return unreleased() == 1 }, 5*time.Second, time.Millisecond)
+	require.NoError(t, s.refresh(t.Context()))
+	require.Zero(t, unreleased())
+	requireInUse(t, s, "account", 0)
 }

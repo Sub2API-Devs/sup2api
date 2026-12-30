@@ -572,7 +572,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 | GET `/platforms`（新，`account:read`） | `[{id, label, builtin, plugin_key, plugin_name, endpoints:[{method, path, protocol, billing}], account_types:[{plugin_key, type, label}]}]`：内置平台 + 已启用插件的平台，以及支持它的已注册账号类型 |
 | GET `/account-types` | 每项新增 `platforms:[{id, label, builtin, available}]`（`available`=该平台当前存在）；去掉 `protocols`；`endpoints` 为这些平台的端点（`native=true`）加可经转换服务的端点（`native=false`），每项含 `platform` |
 | GET `/groups`、`/groups/:id`、`/me/groups` | 新增 `platforms:[id]`：分组内账号的类型所支持的平台（去重、排序），即绑定该分组的 API Key 能访问的平台 |
-| GET `/me/api-keys`、`/api-keys` | 每项新增 `platforms:[id]`（同其分组） |
+| GET `/me/api-keys` | 每项新增 `platforms:[id]`（同其分组） |
 | 插件 `review` | `platforms:[{id, label, endpoints:[{method, path, protocol, billing}]}]`，`account_types:[{id, label, platforms:[id], form_mode}]`；`gateway_endpoints` 由平台端点推出 |
 | 使用记录 | 不变（`platform` = 端点所属平台） |
 
@@ -633,7 +633,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 | 字段 | 说明 |
 |---|---|
 | `id`、`user_id` | |
-| `user_email` | 只在管理员接口 `/api-keys` 返回；`/me/api-keys` 不含此字段 |
+| `user_email` | 不返回：密钥接口只有本人的 `/me/api-keys*`，没有管理员的 `/api-keys`；按名称或 ID 查找密钥用 `GET /lookup/api-keys`（§96） |
 | `name` | 1–100 字符 |
 | `key_prefix` | 明文前 12 个字符（如 `sk-s2a-AbCde`），用于识别 |
 | `group_id`、`group_name` | Key 与分组松耦合：分组删除后 `group_id` 为 `null`、`group_name` 为 `""`，Key 保留，所有者用 PATCH 选新分组即恢复 |
@@ -3509,7 +3509,8 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 60.2 网关
 
-- 认证结果 `core.APIKeyPrincipal.KeyLimits` 携带这三个上限。HTTP、WebSocket 每一轮、资源请求都在请求钩子（§20，如内容审核）之前调用 `admitKey`（与 new-api 先限速后审核一致；只读本地的任务查询不调用），所以被钩子、计费或路由拒绝的请求也计入一次 RPM：先占 `apikey` 类并发槽（`core.KeySlots`，与账号的并发槽同一套 Valkey 有序集合，节点宕机由心跳回收），再在 `apikey` 作用域的窗口里原子地检查并计入一次请求，设了 TPM 上限时同时预占 token（`ratelimit.Minute.Reserve`，§78.3，脚本自己取 Redis `TIME`）。
+- 认证结果 `core.APIKeyPrincipal.KeyLimits` 携带这三个上限。HTTP 请求与 WebSocket 每一轮都在请求钩子（§20，如内容审核）之前调用 `admitKey`（与 new-api 先限速后审核一致），所以被钩子、计费或路由拒绝的请求也计入一次 RPM：先占 `apikey` 类并发槽（`core.KeySlots`，与账号的并发槽同一套 Valkey 有序集合，节点宕机由心跳回收），再在 `apikey` 作用域的窗口里原子地检查并计入一次请求，设了 TPM 上限时同时预占 token（`ratelimit.Minute.Reserve`，§78.3，脚本自己取 Redis `TIME`）。
+- 免计费的 `count_tokens` 和只读本地的任务查询不调用 `admitKey`：不占槽，不计 RPM / TPM。
 - 不设上限的 Key 也计数（槽与窗口），供列表显示当前用量；Valkey 不可用时请求失败（503），与账号限速一致。
 - 超限返回 429（`rate_limited`，消息含 "API key"），并发超限 `Retry-After: 5`，RPM/TPM 超限 `Retry-After` 为最早能放行的秒数（§68.3）；不会选账号、不会请求上游，用量记录的 `error_type` 为 `rate_limited`。
 - TPM 与账号 TPM（§18）相同：准入时预占，响应结束、知道 token 数后由 `countTokens` 同时结算账号与 Key 的预占（§78.3）。
@@ -3518,9 +3519,20 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 `internal/ratelimit.Minute` 是按作用域（`account`、`apikey`）的近 60 秒窗口；`account.Limiter` 是它的 `account` 作用域。Redis 键为 `rl:{作用域}:{id}:{rpmb|tpmb}`（§68.3，2026-11-11 起；此前 2026-11-04 起为 ZSET `rl:{作用域}:{id}:{rpm|tpm}`）。每次改键后，滚动升级期间新旧节点各计各的，这段时间和刚升级的 60 秒内限额偏松；回滚同理。
 
+go-redis 收不到应答时会重发同一次调用，所以准入脚本都是幂等的（核心 0.3.35）：
+
+- **并发槽**（`cluster.Slots`，用于 API Key、WebSocket 连接和任务对账；网关请求占账号槽走 §78.5 的排队脚本，同样幂等）：同一个 `member` 已占着就直接算成功，不会被自己占的槽挡住。各次重发都没有应答时请求失败，并立即删除可能已占下的成员，请求最多为这次删除等 250 毫秒；删除失败的由续期循环重试，直到成员过期。
+- **近 60 秒窗口**（`ratelimit.Minute`，账号与 API Key 共用）：每次准入带一个保留 15 秒的幂等键，重发得到第一次的结果，不重复计 RPM、TPM 和会话。
+
 ### 60.4 控制台
 
-「我的 API Key」列表的「限速」列默认隐藏，可在列设置里打开（2026-11-10 起，见 §92）。它只列设了上限的项，显示「当前 / 上限」和进度条（≥80% 黄、满额红；未计数时当前值为 —，不画进度条）；三项都不限时显示「无限制」标签。三项在新建与编辑 Key 的表单里设置，留空即不限。
+「我的 API Key」列表的「并发 / RPM / TPM」列默认显示（核心 0.3.35；此前是默认隐藏的「限速」列），与账号列表共用三色胶囊组件（`web/src/components/limits/LimitPills.vue`）：
+
+- 没设上限的项显示当前值，为 0 时淡化；设了上限的显示「已用/上限」并按比例填充，≥80% 琥珀色，满额红色，都带描边。没有 `live` 时当前值为 —。
+- 已禁用或已过期的 Key 整组淡化，不显示告警色。悬停或聚焦弹出明细卡片（当前值、上限、占比）。
+- 三项在新建与编辑 Key 的表单里设置，留空即不限。
+
+页面默认每 10 秒自动刷新，不闪烁；编辑窗口打开或有修改在进行时暂停。定时刷新只重取列表。用量汇总要扫使用记录，只在进入页面、手动刷新和关闭用量抽屉时重取；定时刷新最多每 5 分钟带一次，且期间要有 Key 被使用过。
 
 2026-10-26 起 `PATCH /me/api-keys/:id` 还接受 `name`、`allowed_ips`（与 `PUT …/ip-allowlist` 同样规范化）与 `expires_at`（`null` 去掉过期时间），控制台「编辑」用一次 PATCH 保存全部字段（分组未变时不发 `group_id`）。
 
@@ -3529,8 +3541,9 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 - 迁移 0059：`api_keys.quota_limit numeric(20,8)`（美元，0 = 不限）与 `quota_used numeric(20,8)`。已用额度 = 该 Key 用量记录里 `billing_status` 为 `billed` 或 `reserved` 的 `total_cost` 之和：结算、预估入账、对账补扣与退款、手工退款都通过改写这一行的 `total_cost` 或状态完成，所以由 `usage_logs` 上的触发器 `apikey_quota_track`（INSERT 与 UPDATE OF billing_status, total_cost）把差额加到 `quota_used`，所有路径（包括旧核心节点）自动一致。删除旧用量记录不退还额度。迁移时按已有记录回填（锁住 `usage_logs` 到提交，回填与触发器之间不漏账），重跑迁移不再回填。
 - `POST /me/api-keys`、`PATCH /me/api-keys/:id` 接受 `quota_limit`（0–1,000,000,000，最多 8 位小数）；PATCH 的 `reset_quota: true` 把 `quota_used` 清零。Key 视图返回 `quota_limit`、`quota_used`（十进制字符串）。
 - 网关：认证结果带 `core.KeyQuota`；计费端点在 `prepareBilling` 查余额之前检查，`quota_used >= quota_limit` 时返回 402 `key_quota_exhausted`（Anthropic 格式 `billing_error`，OpenAI 格式 `insufficient_quota`，客户端不会重试），用量记录 `error_type` 为 `key_quota_exhausted`，不选账号、不请求上游。免费端点不受限。
-- 额度在请求结算后才增加：同时进行的请求都放行，额度可能被超出这些请求的费用；WebSocket 会话里的每一轮用的是建立会话时读到的已用额度。
-- 控制台「额度」列（2026-11-10 起，见 §92）显示「剩余 / 额度」和剩余量的进度条（剩余不足 20% 黄、用完红）；不限时显示「无限额度」标签；已用金额在悬浮提示里。修改额度和清零已用在编辑窗口，新建表单也可设置额度。
+- 额度在请求结算后才增加：同时进行的请求都放行，额度可能被超出这些请求的费用。WebSocket 每一轮都重新鉴权（`refresh`，§168），用最新的 `KeyLimits` 与 `KeyQuota`：调低上限或额度用尽，下一轮就生效。
+- `quota_used` 不小于 0（核心 0.3.35，无迁移）：清零已用额度之后，再给清零前的账单退款或对账下调，触发器会把 `quota_used` 减成负数，等于多送额度；所以这些路径在同一个事务里把它拉回 0（`usage.floorAPIKeyQuota`）。
+- 控制台「额度与用量」列（核心 0.3.35；此前是显示剩余量的「额度」列）：设了额度时显示「已用 / 总额度」、百分比和随已用增长的进度条（≥80% 琥珀色，用完红色），下面一行是今日用量；不限额度时显示今日与近 30 天用量。没有 `usage:self:read` 时不显示用量，不限额度的显示「无限额度」标签。悬浮卡片列出全部数字；有 `usage:self:read` 时点击打开用量抽屉。修改额度和清零已用在编辑窗口，新建表单也可设置额度。
 
 ## 62. `GET /v1/usage`：API Key 查询自己的余额与用量（2026-10-26，用户要求）
 
@@ -5691,7 +5704,7 @@ node 任务（可工作节点各跑，`RequireWork`）：
 |---|---|---|
 | PG 卡住会拖累 Redis 心跳 | `cluster` registry，两者共用一个 5 秒 ctx | 单节点 PG 卡住 15 秒以上时被其他节点判死，它的槽位被回收。在跑的请求不受影响，槽位会写回，但节点在这段时间显示为下线 |
 | 会话时间只在准入时刷新 | `ratelimit` `admit` | 长流还没结束，会话就已不算持有。账号会话满时，同一会话的下一个请求可能被改绑（`failover`）。new-api 也是这样 |
-| WebSocket 沿用连接建立时的账号和 Key 上限 | `gateway/websocket.go` | 管理员降低上限后，活跃连接仍按旧值放行 |
+| WebSocket 沿用连接建立时的账号上限（API Key 的限速与额度每轮都更新，§61、§168） | `gateway/websocket.go` `reuse` | 管理员降低账号上限后，活跃连接仍按旧值放行；声明了 `modelAvailability` 的账号类型每轮重读账号，不受影响 |
 | 账号详情抽屉的用量不刷新 | `web/src/views/accounts/AccountsView.vue` | 数字停在打开时的值，列表正常刷新 |
 
 ### 78.5 并发控制（参照旧版 sub2api，设计见 `docs/GATEWAY-CONCURRENCY-DESIGN.md`）
@@ -6401,7 +6414,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 
 ### 92.2 密钥列表（控制台 `web/src/views/keys/`）
 
-- 列：名称、状态、额度、分组、密钥、可用模型、IP 限制、用量（需 `usage:self:read`）、限速、创建时间、最近使用、过期时间、操作。限速、创建时间默认隐藏；列设置的表名是 `my-api-keys`。表格工具栏显示接入地址（`window.location.origin`）和复制按钮。
+- 默认列依次是（核心 0.3.35）：名称（设了 IP 白名单时带 `IP ×N` 角标，悬停列出地址）、状态、额度与用量（§61）、并发 / RPM / TPM（§60.4）、账号分组、密钥、最近使用 / 过期、操作。可用模型、IP 限制、创建时间默认隐藏，可在列设置里打开；列设置的表名是 `my-api-keys`。表格工具栏显示接入地址（`window.location.origin`）和复制按钮。
 - 状态徽标由 `keyState()`（`keyState.ts`）推导，顺序是：`status` 不是 `active` → 已禁用；`expires_at` <= 当前时间 → 已过期；`quota_limit > 0` 且 `quota_used >= quota_limit` → 额度用尽；否则已启用。状态筛选只有已启用、已禁用、已过期三项，额度用尽归在已启用里（92.1）。
 - 搜索、状态、分组三个筛选对应 92.1 的 `q`、`status`、`group_id`。搜索框的内容经 `searchQuery()`（`reveal.ts`）处理后才发出：文本里任意位置出现密钥形态的片段（`sk-s2a-` 开头，不区分大小写，如带引号、`Bearer `、`KEY=` 粘贴的）时只发该片段的前 12 个字符，其余文本丢弃；输入框显示的内容不变。分组筛选项取自 `GET /me/groups`，所以已停用或不再对用户开放的分组不在选项里。
 - 密钥列显示掩码（`key_prefix` + `******`），眼睛按钮就地显示完整密钥、复制按钮复制（都调 `POST /me/api-keys/:id/reveal`，每次一条 `apikey.reveal` 审计）；只保存了哈希的旧 Key（`copyable: false`）两个按钮禁用并说明原因。行的 `key_prefix` 变化（重新生成）时丢弃已显示或缓存的明文。眼睛按钮属于 §23.4“一眼就懂的图标”。
@@ -11672,7 +11685,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 **缓存**（`apikey/cache.go`）：
 - 按 `key_hash` 存 `lookupQuery` 读出的整行，有上限的 LRU（65536 条）。缓存的是行，不是结论：过期时间、客户端 IP 白名单、分组状态每个请求照旧判断，`gateway:use` 权限每次照旧问 authz（Casbin 自己的缓存，`authz:changed` 失效）。
 - 保留时间：普通 Key 30 秒；设了额度上限（`quota_limit > 0`）的 Key 2 秒，因为 `quota_used` 随每次记账由触发器累加，记账本身不广播；查无此 Key 的哈希 5 秒（负缓存，挡住反复用不存在的 Key 打库）。读库出错不缓存。
-- 额度用尽立即失效：网关在使用记录上标出 Key 有额度上限（`UsageRecord.KeyCapped`，不入库），结算把它带进 `BillInput.CappedKeyID`。`BillUsage` 记上账（`Applied`）后，结算再按主键读一次这个 Key（`apikey.Service.DropIfExhausted`，`core.APIKeyQuotaWatcher`：`id = ? AND quota_limit > 0 AND quota_used >= quota_limit`），用尽了就 `InvalidateAPIKeys`，下一个请求重读 `quota_used` 并被拒。记账语句 `billUsageSQL` 不变（触发器在语句末尾才累加 `quota_used`，语句自己的 `RETURNING` 看不到），扣费结果不变；没有上限的 Key 不多读。重试补记（`RetryPending`）的行不知道 Key 有没有上限，不做这一步，仍靠 2 秒保留时间。
+- 额度用尽立即失效：网关在使用记录上标出 Key 有额度上限（`UsageRecord.KeyCapped`，不入库），结算把它带进 `BillInput.CappedKeyID`。`BillUsage` 记上账（`Applied`）后，结算再按主键读一次这个 Key（`apikey.Service.DropIfExhausted`，`core.APIKeyQuotaWatcher`：`id = ? AND quota_limit > 0 AND quota_used >= quota_limit`），用尽了就 `InvalidateAPIKeys`，下一个请求重读 `quota_used` 并被拒。记账语句 `billUsageSQL` 不变（触发器在语句末尾才累加 `quota_used`，语句自己的 `RETURNING` 看不到），扣费结果不变；没有上限的 Key 不多读。重试补记（`RetryPending`）和手动补记（`rebill`）的行不知道 Key 有没有上限，对账补扣（`reconcile`）不走 `BillUsage`，这三条路径都不做这一步，仍靠 2 秒保留时间。
 - 读库与 §167 的后台载入一样脱离请求的 context，但有 10 秒时限（`snapshot.LoadTimeout`，`snapshot.Detach`）：PG 连接挂住时，挂起的读取不会越积越多。
 - 防回填：失效让缓存的代次（epoch）加一。读库前记下代次，读回来时代次已变就不写进缓存（结果照样交给发起这次读取的请求）。所以失效与读库并发时，撤销前读到的旧行不会被写回。
 - 同一个哈希、同一代次的并发未命中合并成一次读库（`singleflight`）；读库不随某个请求取消，等待的请求各自按自己的上下文放弃。
