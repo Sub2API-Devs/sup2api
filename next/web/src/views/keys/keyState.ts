@@ -9,6 +9,16 @@ export type KeyState = (typeof KEY_STATES)[number]
 /** Past its expiry, from the instant of expiry on (as the gateway rejects it). */
 export const isExpired = (k: ApiKey) => !!k.expires_at && new Date(k.expires_at).getTime() <= Date.now()
 
+/** How near its expiry a key must be to warn of it. */
+const EXPIRY_WARNING_MS = 7 * 86400_000
+
+/** A key's expiry as the list words it: none set, passed, within 7 days, or later. */
+export function expiryState(k: ApiKey): 'never' | 'expired' | 'soon' | 'later' {
+  if (!k.expires_at) return 'never'
+  if (isExpired(k)) return 'expired'
+  return new Date(k.expires_at).getTime() - Date.now() <= EXPIRY_WARNING_MS ? 'soon' : 'later'
+}
+
 export function keyState(k: ApiKey): KeyState {
   if (k.status !== 'active') return 'disabled'
   if (isExpired(k)) return 'expired'
