@@ -157,6 +157,9 @@ func (e upstreamError) modelQuota() bool {
 	return usedUp && (strings.Contains(msg, "for this model") || strings.Contains(msg, "for model") || strings.Contains(msg, "model's"))
 }
 
+// RestrictedNetwork reports whether an answer refuses the network the call came from.
+func RestrictedNetwork(body []byte) bool { return parseError(body).restrictedNetwork() }
+
 // IsAuthFailure reports whether an answer rejects the access token itself, so that a refresh may help.
 func IsAuthFailure(status int, body []byte) bool {
 	if status == http.StatusUnauthorized {

@@ -159,6 +159,9 @@ func (e *Engine) exitFor(ctx context.Context, o AccountOptions) (exit, error) {
 			own.UserAgent = cmp.Or(own.UserAgent, acc.UserAgent)
 		}
 	}
+	if err := e.checkProxy(proxyURL); err != nil {
+		return exit{}, err
+	}
 	return exit{proxyURL: proxyURL, client: e.clientOf(own)}, nil
 }
 

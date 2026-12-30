@@ -211,6 +211,20 @@ func TestMergeBilling(t *testing.T) {
 	if b.WeeklyStatusCode != 403 || b.UsagePercent != nil || b.Config != nil || !gjson.GetBytes(b.Monthly, "monthlyLimit").Exists() {
 		t.Errorf("one answer only = %+v", b)
 	}
+	b = MergeBilling(credits, BillingAnswer{})
+	raw, _ = json.Marshal(b)
+	if b.UsagePercent == nil || b.PeriodEnd == nil || b.MonthlyLimitCents != nil || b.Plan != "" || gjson.GetBytes(raw, "monthly_status_code").Exists() {
+		t.Errorf("credits alone = %s", raw)
+	}
+	for body, plan := range map[string]string{
+		`{"config":{"monthlyLimit":{"val":15000}}}`:                  "SuperGrok",
+		`{"config":{},"subscription_tier":"SuperGrok Lite"}`:         "SuperGrok Lite",
+		`{"error":"no config here","subscription_tier":"SuperGrok"}`: "",
+	} {
+		if b := MergeBilling(BillingAnswer{200, []byte(body)}, BillingAnswer{}); b.Plan != plan || b.PlanType != plan {
+			t.Errorf("plan of %s = %q", body, b.Plan)
+		}
+	}
 }
 
 func TestReplacedCodesStayInTheMessage(t *testing.T) {

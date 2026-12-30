@@ -39,8 +39,23 @@ type callError struct {
 
 func (e *callError) Unwrap() error { return e.HubError }
 
-// send makes one request. The error is the bridge's. Like the official client, it neither sends nor keeps cookies.
+const codeProxyRequired = "proxy_required"
+
+// checkProxy refuses a call without a proxy when the settings demand one.
+func (e *Engine) checkProxy(proxyURL string) error {
+	if proxyURL != "" || !e.Settings().requireProxy() {
+		return nil
+	}
+	return &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Type: hubcore.TypeInvalidRequest, Code: codeProxyRequired,
+		Message: "proxy is required by hub settings (require_proxy=true) / 当前 Hub 已开启强制代理（require_proxy），禁止无代理直连"}
+}
+
+// send makes one request. The error is the bridge's, or that of checkProxy. Like the official client, it neither sends
+// nor keeps cookies.
 func (e *Engine) send(ctx context.Context, o outbound) (*http.Response, error) {
+	if err := e.checkProxy(o.proxyURL); err != nil {
+		return nil, err
+	}
 	spec := bridge.CallSpec{ProxyURL: o.proxyURL, Method: o.method, URL: o.target, HeaderPairs: o.headers, Body: o.body}
 	if o.account != nil {
 		spec.AccountID, spec.CookieScope = o.account.ID, cookieScopeOf(o.account)
@@ -51,6 +66,10 @@ func (e *Engine) send(ctx context.Context, o outbound) (*http.Response, error) {
 // call sends a request with the account's token. A rejected token is refreshed and the request sent once more. The
 // response is always a 2xx; everything else comes back as a *callError, or as the context's error.
 func (e *Engine) call(ctx context.Context, acc *store.AccountRuntime, build func(token string) outbound) (*http.Response, error) {
+	// Before the token: a refresh that may not be sent would look like an outage of xAI.
+	if err := e.checkProxy(acc.ProxyURL); err != nil {
+		return nil, e.transportError(ctx, acc, err)
+	}
 	token, err := e.validToken(ctx, acc)
 	if err != nil {
 		return nil, e.tokenError(ctx, acc, err)
@@ -125,6 +144,10 @@ func (e *Engine) transportError(ctx context.Context, acc *store.AccountRuntime, 
 // describeTransport tells the Hub's own failure from one on the way to xAI. The answer leaves the address of the proxy
 // out: it reaches the end user.
 func describeTransport(err error) (*hubcore.HubError, grok.Effect) {
+	var refused *hubcore.HubError
+	if errors.As(err, &refused) { // by checkProxy; nothing was sent
+		return refused, grok.EffectNone
+	}
 	if errors.Is(err, bridge.ErrLocalTransport) {
 		return &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: hubcore.CodeLocalBridgeUnavailable,
 			Message: "The Hub's transport is restarting / Hub 传输进程正在恢复，请稍后重试"}, grok.EffectNone

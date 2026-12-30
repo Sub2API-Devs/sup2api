@@ -141,6 +141,9 @@ func (e *Engine) refreshExpiring(ctx context.Context) {
 
 func (e *Engine) refreshOne(ctx context.Context, id int64) {
 	acc, err := e.cfg.Store.GetAccountRuntime(ctx, id)
+	if err == nil && e.checkProxy(acc.ProxyURL) != nil {
+		return // the account waits for a proxy; nothing is wrong with its login
+	}
 	if err != nil || acc.Tokens.RefreshToken == "" || !e.tokens.NeedsRefresh(id, tokenState(acc.Tokens), proactiveWindow+rand.N(proactiveJitter)) {
 		return
 	}

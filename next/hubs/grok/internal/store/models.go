@@ -72,6 +72,8 @@ type BillingUpdate struct {
 	Plan string // empty keeps the old one
 	// CreditsReadable says that the quota window and its period are known. Otherwise the account keeps those it has.
 	CreditsReadable bool
+	// MonthlyReadable says the same of the monthly amounts, which most queries do not ask for.
+	MonthlyReadable bool
 }
 
 // Account is a row of accounts. Its JSON form carries no secrets.
