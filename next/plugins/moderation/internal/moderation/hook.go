@@ -64,7 +64,7 @@ type moderation struct {
 	flow   *liveFlow
 	snap   *snapshot
 	chunks []*chunk
-	plan   *plan // segment hashes and pieces for the verdict cache
+	plan   *plan // segment hashes for the verdict cache
 	// asked: the reading of the last lookup of the verdict cache for this
 	// request; its run stores the verdicts with it (settleVerdicts).
 	asked  reading
@@ -539,7 +539,7 @@ func (p *Plugin) runPost(m *moderation) {
 		}
 		// Nothing is left to send: all has passed, or the rest is images the
 		// flow drops. A request with a replayed hit is counted as that alone.
-		if m.allPassed(cached.passed) || (len(cached.passed) > 0 && !m.leavePassed(cached.passed)) {
+		if !m.leavePassed(cached.passed) {
 			if cached.hit == nil {
 				p.passCached(m)
 			}
