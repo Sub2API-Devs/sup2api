@@ -347,3 +347,22 @@ func TestBalanceAcrossProcess(t *testing.T) {
 		t.Fatalf("unimplemented: %v", err)
 	}
 }
+
+// A proxy test keeps the plugin's reason when it cannot run, and tells the
+// account module when the plugin has none.
+func TestTestProxy(t *testing.T) {
+	e := setupPackage(t, registrytest.DefaultGrants(), registrytest.TestPlugin(t), nil)
+	p := e.load(t, e.runtime(t, nil)).Platform()
+	test := func(typ string) (*pluginv1.TestProxyResponse, error) {
+		return p.TestProxy(t.Context(), &pluginv1.TestProxyRequest{AccountType: typ, Proxy: &pluginv1.AccountProxy{Protocol: "socks5", Host: "h"}})
+	}
+	if out, err := test("apikey"); err != nil || !out.GetOk() || out.GetProxyDisplay() != "socks5://h" {
+		t.Errorf("result: %v %v", out, err)
+	}
+	if _, err := test("none"); status.Code(err) != codes.Unimplemented {
+		t.Errorf("unimplemented: %v", err)
+	}
+	if _, err := test("unset"); core.AsError(err).Code != core.ErrProxyTestUnavailable.Code || core.AsError(err).Message != "set the address first" {
+		t.Errorf("not set up: %v", err)
+	}
+}

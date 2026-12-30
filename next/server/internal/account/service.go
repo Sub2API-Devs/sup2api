@@ -28,11 +28,13 @@ import (
 
 // Deps are the collaborators of the account service.
 type Deps struct {
-	DB           *store.DB
-	Redis        redis.UniversalClient
-	Cipher       *secret.Cipher
-	Registry     core.PluginRegistry
-	Proxies      core.ProxyDirectory
+	DB       *store.DB
+	Redis    redis.UniversalClient
+	Cipher   *secret.Cipher
+	Registry core.PluginRegistry
+	Proxies  core.ProxyDirectory
+	// ProxyProber tests the proxies an account form names (CONTRACTS §179.7).
+	ProxyProber  core.ProxyProber
 	PluginEgress core.PluginEgress
 	// NetworkAccess is the administrator's plugin network access (CONTRACTS
 	// §113): the host of every request a plugin describes and the core sends
@@ -195,6 +197,8 @@ func (s *Service) RegisterRoutes(r *httpapi.Router) {
 	r.PermScoped("POST", "/account-types/:plugin_key/:type/models/fetch", s.fetchTypeModels, perm.AccountCreate).Uses(perm.AccountRelay)
 	// The proxy of an authorization flow before the account exists (CONTRACTS §117).
 	r.PermScoped("POST", "/account-types/:plugin_key/:type/proxy-ticket", s.issueProxyTicket, perm.AccountCreate, perm.AccountUpdate)
+	// The form's proxy tested as the type's requests would use it (CONTRACTS §179.7).
+	r.PermScoped("POST", "/account-types/:plugin_key/:type/proxy/test", s.testProxy, perm.AccountCreate, perm.AccountUpdate, perm.AccountTest)
 	// Plain-text credentials: a step-up proof each time (CONTRACTS §80.2).
 	r.StepUp(core.StepUpCredentialReveal).PermScoped("POST", "/accounts/:id/credentials/reveal", s.reveal, perm.AccountCredentialView)
 	// Subscription quota and balance (CONTRACTS §44, §52).

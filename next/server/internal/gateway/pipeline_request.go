@@ -22,8 +22,15 @@ func (c *call) bodyLimit() int64 { return c.gw.MaxRequestBodyBytes() }
 
 func (c *call) readBody() *gwError {
 	if c.c.Request.Body != nil {
-		body, err := io.ReadAll(http.MaxBytesReader(c.c.Writer, c.c.Request.Body, c.bodyLimit()))
+		src, e := c.budgetedBody()
+		if e != nil {
+			return e
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(c.c.Writer, src, c.bodyLimit()))
 		if err != nil {
+			if errors.Is(err, errBodyBudget) {
+				return bodyBudgetExceeded()
+			}
 			var tooBig *http.MaxBytesError
 			if errors.As(err, &tooBig) {
 				return &gwError{Status: http.StatusRequestEntityTooLarge, Code: "request_too_large",
@@ -36,6 +43,9 @@ func (c *call) readBody() *gwError {
 				Message: "failed to read request body", RecordType: errTypeInvalidRequest}
 		}
 		c.body = body
+	}
+	if c.multipartBody = c.isMultipart(); c.multipartBody {
+		return nil
 	}
 	return c.checkBodyJSON()
 }
@@ -129,7 +139,7 @@ func (c *call) readModel(ctx context.Context) *gwError {
 	case req.ModelParam != "":
 		c.model = strings.TrimSpace(c.params[req.ModelParam])
 	case req.ModelPath != "":
-		c.model = gjson.GetBytes(c.body, req.ModelPath).String()
+		c.model = gjson.GetBytes(c.jsonBody(), req.ModelPath).String()
 	}
 	if (req.ModelParam != "" || req.ModelPath != "") && c.model == "" {
 		return &gwError{Status: http.StatusBadRequest, Code: core.ErrInvalidArgument.Code,
@@ -159,7 +169,7 @@ func (c *call) readStream() {
 	case req.ModelSource == manifest.ModelSourcePlugin:
 		// c.stream was set by resolveModelFromPlugin.
 	case req.StreamPath != "":
-		c.stream = gjson.GetBytes(c.body, req.StreamPath).Bool()
+		c.stream = gjson.GetBytes(c.jsonBody(), req.StreamPath).Bool()
 	}
 }
 

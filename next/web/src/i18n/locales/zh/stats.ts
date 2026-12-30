@@ -69,8 +69,7 @@ export default {
     title: '{name} 的用量',
     days: '{n} 天',
     dailyCost: '每日费用',
-    byModel: '按模型',
-    open: '查看用量'
+    byModel: '按模型'
   },
   cards: {
     requests: '总请求数',

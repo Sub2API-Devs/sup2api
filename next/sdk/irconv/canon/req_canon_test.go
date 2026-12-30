@@ -516,3 +516,161 @@ func TestOpenAICallArguments(t *testing.T) {
 	expectJSON(t, j, map[string]string{"messages.1.tool_calls.0.function.arguments": "{}"})
 	expectLosses(t, lost)
 }
+
+func TestAnthropicSpeedMapping(t *testing.T) {
+	const msgs = `"model":"m","max_tokens":16,"messages":[{"role":"user","content":"hi"}]`
+	const pGemini = "gemini.generate"
+
+	// Single speed values across Responses, Chat and Gemini.
+	for _, tc := range []struct {
+		name     string
+		extra    string
+		openTier string
+		openLost []string
+		gemLost  []string
+	}{
+		{"fast", `"speed":"fast"`, "priority", nil, []string{"other:speed"}},
+		{"standard", `"speed":"standard"`, "", nil, nil},
+		{"null", `"speed":null`, "", nil, nil},
+		{"unknown", `"speed":"turbo"`, "", []string{"other:speed"}, []string{"other:speed"}},
+		{"empty", `"speed":""`, "", []string{"other:speed"}, []string{"other:speed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{` + msgs + `,` + tc.extra + `}`
+			for _, to := range []string{pResponses, pChat} {
+				j, _, lost := mustConvert(t, pAnthropic, to, body, Options{})
+				if tc.openTier == "" {
+					expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
+				} else {
+					expectJSON(t, j, map[string]string{"service_tier": tc.openTier, "!speed": ""})
+				}
+				expectLosses(t, lost, tc.openLost...)
+			}
+			j, _, lost := mustConvert(t, pAnthropic, pGemini, body, Options{})
+			expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
+			expectLosses(t, lost, tc.gemLost...)
+		})
+	}
+
+	// Non-string speed values fail with a RequestError on "speed".
+	for _, bad := range []string{`123`, `true`, `false`, `{}`, `[]`} {
+		for _, to := range []string{pResponses, pChat, pGemini} {
+			_, _, _, err := canonConvert(t, pAnthropic, to, `{`+msgs+`,"speed":`+bad+`}`, Options{})
+			var re *RequestError
+			var ce *conversionError
+			if !errors.As(err, &re) || !errors.As(err, &ce) || ce.path != "speed" {
+				t.Errorf("speed=%s -> %s: err = %v, want RequestError at speed", bad, to, err)
+			}
+		}
+	}
+
+	// anthropic-beta: fast-mode-* header alone never triggers priority.
+	inSide, _ := Builtin(pAnthropic)
+	for _, body := range []string{
+		`{` + msgs + `}`,
+		`{` + msgs + `,"speed":"standard"}`,
+		`{` + msgs + `,"speed":null}`,
+	} {
+		req, parsedLost, err := inSide.Inbound.Parse(context.Background(), ParseInput{
+			Body:    []byte(body),
+			Headers: map[string][]string{"Anthropic-Beta": {"fast-mode-2026-02-01"}},
+		})
+		if err != nil {
+			t.Fatalf("parse %s: %v", body, err)
+		}
+		if req.Service.Tier != nil || len(parsedLost) != 0 {
+			t.Fatalf("beta header without fast speed produced tier=%+v losses=%v", req.Service.Tier, parsedLost)
+		}
+		for _, to := range []string{pResponses, pChat} {
+			outSide, _ := Builtin(to)
+			built, err := outSide.Outbound.Build(context.Background(), req, BuildOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectJSON(t, gjson.ParseBytes(built.Body), map[string]string{"!service_tier": "", "!speed": ""})
+		}
+	}
+
+	// Precedence and key-order independence when both speed and service_tier
+	// are present (both JSON orders and both parser member call orders).
+	for _, tc := range []struct {
+		name     string
+		tier     string
+		speed    string
+		wantTier string
+		openLost []string
+		gemLost  []string
+	}{
+		{"fast over auto", `"auto"`, `"fast"`, "priority", nil, []string{"other:speed"}},
+		{"fast over standard_only", `"standard_only"`, `"fast"`, "priority", nil, []string{"other:speed"}},
+		{"standard keeps auto", `"auto"`, `"standard"`, "auto", nil, []string{"other:service_tier"}},
+		{"standard keeps standard_only", `"standard_only"`, `"standard"`, "default", nil, []string{"other:service_tier"}},
+		{"null keeps standard_only", `"standard_only"`, `null`, "default", nil, []string{"other:service_tier"}},
+		{"unknown speed keeps standard_only", `"standard_only"`, `"turbo"`, "default", []string{"other:speed"}, []string{"other:service_tier", "other:speed"}},
+		{"fast over unknown service_tier", `"unknown"`, `"fast"`, "priority", []string{"other:service_tier"}, []string{"other:service_tier", "other:speed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodies := []string{
+				`{` + msgs + `,"service_tier":` + tc.tier + `,"speed":` + tc.speed + `}`,
+				`{` + msgs + `,"speed":` + tc.speed + `,"service_tier":` + tc.tier + `}`,
+			}
+			for _, body := range bodies {
+				for _, to := range []string{pResponses, pChat} {
+					j, _, lost := mustConvert(t, pAnthropic, to, body, Options{})
+					expectJSON(t, j, map[string]string{"service_tier": tc.wantTier, "!speed": ""})
+					expectLosses(t, lost, tc.openLost...)
+				}
+				j, _, lost := mustConvert(t, pAnthropic, pGemini, body, Options{})
+				expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
+				expectLosses(t, lost, tc.gemLost...)
+			}
+		})
+	}
+
+	// Direct member() invocation in both orders proves independence even
+	// without members()'s alphabetical sort.
+	for _, speedFirst := range []bool{false, true} {
+		for _, tier := range []string{"auto", "standard_only"} {
+			var l losses
+			p := &anthropicParser{c: &Request{Platform: PlatformAnthropic}, l: &l}
+			calls := []struct {
+				k string
+				v any
+			}{{"service_tier", tier}, {"speed", "fast"}}
+			if speedFirst {
+				calls[0], calls[1] = calls[1], calls[0]
+			}
+			for _, call := range calls {
+				if err := p.member(call.k, call.v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if p.c.Service.Tier == nil || p.c.Service.Tier.Value != "priority" || p.c.Service.Tier.Path != "speed" || len(p.c.Ext) != 0 || len(l.list) != 0 {
+				t.Fatalf("speedFirst=%v tier=%s: got tier=%+v ext=%+v losses=%v", speedFirst, tier, p.c.Service.Tier, p.c.Ext, l.list)
+			}
+		}
+	}
+
+	// IR -> Anthropic outbound never emits an invalid service_tier: "priority"
+	// (nor maps OpenAI priority to Anthropic speed).
+	req, _, err := inSide.Inbound.Parse(context.Background(), ParseInput{Body: []byte(`{` + msgs + `,"speed":"fast"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := inSide.Outbound.Build(context.Background(), req, BuildOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectJSON(t, gjson.ParseBytes(built.Body), map[string]string{"!service_tier": "", "!speed": ""})
+	expectLosses(t, lossStrings(built.Losses), "other:speed")
+
+	for _, from := range []string{pChat, pResponses} {
+		in := `{"model":"claude-x","service_tier":"priority","messages":[{"role":"user","content":"hi"}]}`
+		if from == pResponses {
+			in = `{"model":"claude-x","service_tier":"priority","input":"hi"}`
+		}
+		j, _, lost := mustConvert(t, from, pAnthropic, in, Options{})
+		expectJSON(t, j, map[string]string{"!service_tier": "", "!speed": ""})
+		expectLosses(t, lost, "other:service_tier")
+	}
+}
