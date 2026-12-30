@@ -50,30 +50,6 @@ export function parseProxyURL(raw: string): ProxyURLResult {
   }
 }
 
-/** The protocols a proxy pasted without one is tried in, in this order (core proxy.probeProtocols). */
-const PROBE_PROTOCOLS: ProxyProtocol[] = ['socks5', 'http', 'https']
-
-/**
- * The proxy URLs a pasted proxy may mean: the text itself with a scheme;
- * without one "host:port:user:pass", "user:pass@host:port" and "host:port"
- * in each protocol (mirrors core proxy.probeCandidates). Text of another
- * shape is returned as it is for the server to refuse.
- */
-export function proxyURLCandidates(raw: string): string[] {
-  const text = raw.trim()
-  if (!text) return []
-  if (looksLikeProxyURL(text)) return [text]
-  const at = text.lastIndexOf('@')
-  const [host, port, ...rest] = (at >= 0 ? text.slice(at + 1) : text).split(':')
-  const auth = at >= 0 ? text.slice(0, at) : rest.join(':')
-  const shaped = !!host && /^\d+$/.test(port ?? '') && (at >= 0 ? !rest.length : rest.length !== 1)
-  if (!shaped) return [text]
-  const colon = auth.indexOf(':')
-  const [user, pass] = colon < 0 ? [auth, ''] : [auth.slice(0, colon), auth.slice(colon + 1)]
-  const userinfo = auth ? `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@` : ''
-  return PROBE_PROTOCOLS.map((protocol) => `${protocol}://${userinfo}${host}:${port}`)
-}
-
 function decode(s: string): string {
   try {
     return decodeURIComponent(s)

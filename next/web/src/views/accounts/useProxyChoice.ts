@@ -1,19 +1,18 @@
 // The account editor's proxy (CONTRACTS §21.4): pick an existing one, or
 // paste a URL. "url" sends proxy_url instead of proxy_id; the server parses
 // it, reuses a matching proxy the caller can see or creates one, and answers
-// proxy_created. A pasted one can also be tested and saved first (probe).
-// For a type with a Hub the test runs there instead and only settles the
-// protocol of the pasted one (useHubProxyTest).
+// proxy_created. Either one can be tested first, which also settles the
+// protocol of a pasted one without a scheme (useAccountProxyTest).
 // AccountProxyField renders it; the save, the model fetch and the native
 // form's proxy tickets read the choice from here.
 import { computed, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
-import type { AccountType, ProxyProbeResult } from '@/api/types'
-import { useProxiesLookup } from '@/composables/lookups'
-import { fieldErrors, notifyError } from '@/utils/errors'
+import type { AccountType } from '@/api/types'
+import { localizedHalf } from '@/utils/bilingual'
+import { fieldErrors } from '@/utils/errors'
 import { looksLikeProxyURL, parseProxyURL } from '@/utils/proxyUrl'
-import { useHubProxyTest } from './useHubProxyTest'
+import { useAccountProxyTest } from './useAccountProxyTest'
 
 export type ProxyMode = 'existing' | 'url'
 type T = ReturnType<typeof useI18n>['t']
@@ -26,6 +25,8 @@ export interface ProxyChoiceDeps {
   /** Pasting a URL may create a proxy: only with a proxy management key. */
   canPasteUrl: Ref<boolean>
   accountType: () => AccountType | null
+  /** The account being edited; undefined for a new one. */
+  accountId: () => number | undefined
 }
 
 /** Shape hint only (the server validates): '' once the text looks like scheme://host:port. */
@@ -43,8 +44,16 @@ function urlShapeHint(t: T, text: string): string {
 
 /** Sets and clears single field errors of the editor. */
 function fieldErrorEdit(errors: Ref<Record<string, string>>) {
+  const set = (field: string, message: string) => (errors.value = { ...errors.value, [field]: message })
   return {
-    set: (field: string, message: string) => (errors.value = { ...errors.value, [field]: message }),
+    set,
+    /** Shows a server error that names the proxy under its field; whether it did. */
+    refused(e: unknown): boolean {
+      const fe = fieldErrors(e)
+      const field = ['proxy_url', 'proxy_id'].find((k) => fe[k])
+      if (field) set(field, fe[field])
+      return !!field
+    },
     clear(...keys: string[]) {
       if (keys.some((k) => errors.value[k])) errors.value = Object.fromEntries(Object.entries(errors.value).filter(([k]) => !keys.includes(k)))
     }
@@ -81,24 +90,23 @@ export function useProxyChoice(deps: ProxyChoiceDeps) {
   // The choice as the core takes it for an account not saved yet (models/fetch, proxy-ticket): a pasted
   // proxy_url is only parsed and used, nothing is looked up or created (CONTRACTS §21.2); proxy_id null is none.
   const choice = () => (urlToSend.value ? { proxy_url: urlToSend.value } : { proxy_id: basic.proxy_id })
-  const issueTicket = proxyTicket(deps.accountType, edit.set)
-  const hubTest = useHubProxyTest({ accountType: deps.accountType, mode, url, basic, issueTicket, clearErrors: edit.clear })
-  /** Before the choice is sent: a pasted proxy of a type with a Hub needs its protocol. False (with the error shown) when none connects. */
+  const issueTicket = proxyTicket(deps.accountType, edit.refused)
+  const proxyTest = useAccountProxyTest({ accountType: deps.accountType, accountId: deps.accountId, mode, url, basic, showRefused: edit.refused, clearErrors: edit.clear })
+  /** Before the choice is sent: a pasted proxy needs its protocol. False (with the error shown) when none connects. */
   async function resolve(): Promise<boolean> {
-    const ok = await hubTest.resolveScheme()
-    if (!ok && !errors.value.proxy_url) edit.set('proxy_url', t('accounts.hubProxyTest.noScheme'))
+    const ok = await proxyTest.resolveScheme()
+    if (!ok && !errors.value.proxy_url) edit.set('proxy_url', localizedHalf(proxyTest.result.value?.message ?? '') || t('accounts.proxyTest.noScheme'))
     return ok
   }
   return {
-    mode, url, urlToSend, setMode, reset, choice, hubTest, resolve,
+    mode, url, urlToSend, setMode, reset, choice, proxyTest, resolve,
     canPasteUrl: deps.canPasteUrl,
     error: computed(() => (mode.value === 'url' ? errors.value.proxy_url : errors.value.proxy_id)),
     urlHint: computed(() => urlShapeHint(t, url.value)),
     ticket: async () => {
       await resolve()
       return issueTicket(choice())
-    },
-    ...useProxyProbe({ t, url, mode, basic, setError: edit.set, clearErrors: edit.clear })
+    }
   }
 }
 
@@ -108,79 +116,17 @@ export function useProxyChoice(deps: ProxyChoiceDeps) {
  * to its plugin before the account exists. A refused choice is shown under
  * the proxy field too, and the error goes back to the form.
  */
-function proxyTicket(accountType: () => AccountType | null, setError: (field: string, message: string) => void) {
+function proxyTicket(accountType: () => AccountType | null, showRefused: (e: unknown) => boolean) {
   return async function ticket(choice: Record<string, unknown>): Promise<string> {
     const at = accountType()!
     try {
       const r = await api.post<{ ticket: string }>(`/account-types/${encodeURIComponent(at.plugin_key)}/${encodeURIComponent(at.type)}/proxy-ticket`, choice)
       return r.ticket
     } catch (e) {
-      const fe = fieldErrors(e)
-      const field = fe.proxy_url ? 'proxy_url' : fe.proxy_id ? 'proxy_id' : ''
-      if (field) setError(field, fe[field])
+      showRefused(e)
       throw e
     }
   }
 }
 
 export type ProxyChoice = ReturnType<typeof useProxyChoice>
-
-interface ProbeDeps {
-  t: T
-  url: Ref<string>
-  mode: Ref<ProxyMode>
-  basic: { proxy_id: number | null }
-  setError: (field: string, message: string) => void
-  clearErrors: (...keys: string[]) => void
-}
-
-/**
- * POST /proxies/probe {save}: tries the pasted proxy (socks5, http, then https
- * without a scheme), finds or creates the proxy that works and selects it.
- */
-function useProxyProbe(deps: ProbeDeps) {
-  const { url, mode, basic, clearErrors } = deps
-  /** Last successful test of a pasted proxy, shown under the proxy field while it is selected. */
-  const probed = ref<Probed | null>(null)
-  const probing = ref(false)
-  const showProbed = computed(() => !!probed.value && mode.value === 'existing' && basic.proxy_id === probed.value.id)
-
-  async function probe() {
-    const raw = url.value.trim()
-    if (!raw || probing.value) return
-    clearErrors('proxy_url')
-    probed.value = null
-    probing.value = true
-    try {
-      probed.value = await selectProbed(deps, await api.post<ProxyProbeResult>('/proxies/probe', { proxy_url: raw, save: true }))
-    } catch (e) {
-      const fe = fieldErrors(e)
-      if (fe.proxy_url) deps.setError('proxy_url', fe.proxy_url)
-      else notifyError(e)
-    } finally {
-      probing.value = false
-    }
-  }
-  return { probed, probing, showProbed, probe }
-}
-
-interface Probed {
-  protocol: string
-  ip: string
-  id: number
-  created: boolean
-}
-
-/** Selects the proxy a probe found (or created); null with the attempts as the error when none worked. */
-async function selectProbed({ t, url, mode, basic, setError }: ProbeDeps, r: ProxyProbeResult): Promise<Probed | null> {
-  if (!r.ok || !r.proxy_id) {
-    const tried = r.attempts.map((a) => `${a.protocol}: ${a.message || a.status || t('proxies.failed')}`).join('; ')
-    setError('proxy_url', t('proxies.probeFailed', { error: tried }))
-    return null
-  }
-  await useProxiesLookup(true).ready
-  url.value = ''
-  mode.value = 'existing'
-  basic.proxy_id = r.proxy_id
-  return { protocol: (r.protocol || '').toUpperCase(), ip: r.ip || '', id: r.proxy_id, created: r.proxy_created }
-}
