@@ -113,6 +113,7 @@ func (s *wsSession) startBridging(cl *call) {
 	go func() {
 		defer close(r.done)
 		defer cancel()
+		defer cl.bodyHold.release()
 		s.bridgeTurn(ctx, r, cl)
 	}()
 }
