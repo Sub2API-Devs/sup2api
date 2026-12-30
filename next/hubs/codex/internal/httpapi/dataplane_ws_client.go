@@ -37,12 +37,7 @@ func (s *Server) pumpClientToUpstreamWS(
 			_ = sess.Close(websocket.StatusNormalClosure, "")
 			return
 		}
-		toSend, consumedTurn1, shapeErr := []byte(nil), false, holdClientWSFrame(hold, msg)
-		if shapeErr != nil {
-			consumedTurn1 = turn1Pending && gjson.GetBytes(msg, "generate").Type != gjson.False
-		} else {
-			toSend, consumedTurn1, shapeErr = s.maybeShapeClientWSFrame(pumpCtx, acc, meta, turnHeaders, msg, sess.HandshakeLineage, turn1Pending)
-		}
+		toSend, consumedTurn1, shapeErr := s.holdAndShapeClientWSFrame(pumpCtx, hold, acc, meta, turnHeaders, msg, sess.HandshakeLineage, turn1Pending)
 		if consumedTurn1 {
 			turn1Pending = false
 		}
@@ -71,10 +66,20 @@ func (s *Server) pumpClientToUpstreamWS(
 	}
 }
 
-// holdClientWSFrame takes the frame's size from the budget. An interrupt passes without: it ends a turn.
-func holdClientWSFrame(hold *hubhttp.BodyHold, frame []byte) error {
-	if err := hold.Take(len(frame)); err != nil && !isWSInterruptFrame(frame) {
-		return err
+// holdAndShapeClientWSFrame is maybeShapeClientWSFrame for a frame the in-flight
+// body budget has room for. An interrupt passes without: it ends a turn.
+func (s *Server) holdAndShapeClientWSFrame(
+	ctx context.Context,
+	hold *hubhttp.BodyHold,
+	acc engine.AccountRuntimeInfo,
+	meta engine.RelayMeta,
+	turnHeaders map[string]string,
+	msg []byte,
+	handshake *engine.WSHandshakeLineage,
+	turn1Pending bool,
+) ([]byte, bool, error) {
+	if err := hold.Take(len(msg)); err != nil && !isWSInterruptFrame(msg) {
+		return nil, turn1Pending && gjson.GetBytes(msg, "generate").Type != gjson.False, err
 	}
-	return nil
+	return s.maybeShapeClientWSFrame(ctx, acc, meta, turnHeaders, msg, handshake, turn1Pending)
 }

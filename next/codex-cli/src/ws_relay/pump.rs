@@ -184,8 +184,11 @@ where
             code: CloseCode::Size,
             reason: Utf8Bytes::from_static("message too large"),
         }));
-        let reserved = poll_fn(|cx| self.to_local.poll_reserve(cx)).await.is_ok();
-        self.close_mirrored = reserved && self.to_local.send_item(close).is_ok();
+        // The queue stays full when the local side stopped reading.
+        let reserve = poll_fn(|cx| self.to_local.poll_reserve(cx));
+        let reserved = tokio::time::timeout(WRITER_DRAIN_TIMEOUT, reserve).await;
+        self.close_mirrored =
+            matches!(reserved, Ok(Ok(()))) && self.to_local.send_item(close).is_ok();
     }
 }
 

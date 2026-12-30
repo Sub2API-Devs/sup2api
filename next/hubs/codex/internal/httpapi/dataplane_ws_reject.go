@@ -21,10 +21,11 @@ func asRequestParamError(err error) (*engine.RequestParamError, bool) {
 	return paramErr, errors.As(err, &paramErr)
 }
 
-// rejectWSTurn answers a turn refused for one of its parameters (status 400) or for
-// want of in-flight body budget (503) with an error event and leaves the connection open: nothing of the turn was sent or
-// reserved, so the next response.create can run. False for any other error, nil
-// included; writeErr means the client is gone.
+// rejectWSTurn answers a turn refused for one of its parameters (status 400) or
+// for want of in-flight body budget (503) with an error event and leaves the
+// connection open: nothing of the turn was sent or reserved, so the next
+// response.create can run. False for any other error, nil included; writeErr
+// means the client is gone.
 func rejectWSTurn(ctx context.Context, conn *websocket.Conn, err error) (rejected bool, writeErr error) {
 	if errors.Is(err, hubhttp.ErrBodyBudget) {
 		e := hubhttp.BodyBudgetError()
@@ -48,9 +49,10 @@ func rejectWSTurn(ctx context.Context, conn *websocket.Conn, err error) (rejecte
 const wsRefusedTurnsWaitFactor = 4
 
 // openDirectClientWS reads the client's first turn and opens the upstream with
-// it, which hold holds in the in-flight body budget. Turns that are refused are answered one by one until a turn can
-// run, each giving the client the first-frame timeout again within a fixed total.
-// False means the connection has been closed.
+// it; hold is the turn's share of the in-flight body budget. Refused turns are
+// answered one by one until a turn can run, each giving the client the
+// first-frame timeout again within a fixed total. False means the connection has
+// been closed.
 func (s *Server) openDirectClientWS(
 	ctx context.Context,
 	downConn *websocket.Conn,
