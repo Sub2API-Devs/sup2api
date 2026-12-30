@@ -65,10 +65,6 @@ type AccountTypeView struct {
 	// which the console prefills for a new account (a create through the
 	// API sets only what it lists); never null.
 	SuggestedModelProtocols []core.ModelProtocolRule `json:"suggested_model_protocols"`
-	// ProxyTest is where the type's plugin tests a proxy against the
-	// account's real upstream; absent when it has no such route, and the
-	// core's own probe is what there is.
-	ProxyTest *PluginProxyTestView `json:"proxy_test,omitempty"`
 }
 
 // DeclaredProtocol is a protocol an account type declares: an endpoint of
@@ -235,7 +231,6 @@ func typeView(ctx context.Context, g core.Generation, b core.AccountTypeBinding,
 		SelectableProtocols:     selectableProtocols(ctx, g, b.Type, typeProtocols(g, b, conv)),
 		SuggestedProtocols:      append([]string{}, b.Type.SuggestedProtocols...),
 		SuggestedModelProtocols: suggestedModelProtocols(b.Type.SuggestedModelProtocols),
-		ProxyTest:               proxyTestView(b.Plugin),
 	}
 	if b.Plugin.Manifest != nil {
 		v.PluginName = b.Plugin.Manifest.Name
