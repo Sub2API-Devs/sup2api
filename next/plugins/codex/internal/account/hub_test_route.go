@@ -47,10 +47,9 @@ func (s *Service) HandleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) 
 	return s.hub.HandleHubTest(ctx, req, isHubHealth, isHubOverview)
 }
 
-// HandleProxyTest has codex-hub test the proxy of the call's ticket, or the one of a saved account,
-// with its own helper.
-func (s *Service) HandleProxyTest(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	return s.hub.HandleProxyTest(ctx, req)
+// TestProxy has codex-hub test a proxy with its own helper.
+func (s *Service) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return s.hub.TestProxy(ctx, in)
 }
 
 // EnsureProxySynced refuses a test or usage query of an account while codex-hub refuses its proxy.

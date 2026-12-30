@@ -1,82 +1,81 @@
 package subhubclient
 
 import (
-	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 )
 
-func TestHandleProxyTest(t *testing.T) {
+func TestClientTestProxy(t *testing.T) {
 	const (
-		sentProxied = "POST " + HubProxiesTestPath + ` {"proxy_url":"http://u:hidden@p:80"}`
-		blocked     = `{"data":{"ok":false,"verdict":"edge_blocked","helper":"h-cli","status_code":403,"latency_ms":9,` +
+		reachable = `{"data":{"ok":true,"verdict":"reachable","hub":"g-hub","helper":"h-cli","target":"https://up/v1","status_code":401,"latency_ms":9}}`
+		blocked   = `{"data":{"ok":false,"verdict":"edge_blocked","helper":"h-cli","status_code":403,"latency_ms":9,"error_code":"waf",` +
 			`"proxy_display":"http://u:hidden@p:80","message":"via http://u:hidden@p:80, hidden and gkh_adm_1"}}`
 	)
+	proxied := &pluginv1.AccountProxy{Protocol: "socks5", Host: "p", Port: 80, Username: "u", Password: "hidden"}
 	for name, tc := range map[string]struct {
-		user         int64
-		ticket, body string
-		hub          int
-		answer       string
-		status       int
-		code         string
-		sent         string
+		proxy  *pluginv1.AccountProxy
+		hub    int
+		answer string
+		want   *pluginv1.TestProxyResponse
+		code   codes.Code
+		says   string
 	}{
-		"ticket":                 {user: 1, ticket: "proxied", body: `{}`, hub: 200, answer: blocked, status: 200, sent: sentProxied},
-		"ticket, no body":        {user: 1, ticket: "proxied", hub: 200, answer: blocked, status: 200, sent: sentProxied},
-		"ticket before account":  {user: 1, ticket: "proxied", body: `{"account_id":1}`, hub: 200, answer: blocked, status: 200, sent: sentProxied},
-		"ticket of no proxy":     {user: 1, ticket: "direct", body: `{}`, status: 400, code: "missing_proxy_url"},
-		"no proxy, but account":  {user: 1, ticket: "direct", body: `{"account_id":4}`, status: 400, code: "missing_proxy_url"},
-		"nothing":                {user: 1, status: 400, code: "missing_proxy_url"},
-		"bad ticket":             {user: 1, ticket: "forged", status: 400, code: "invalid_proxy_ticket"},
-		"plaintext proxy":        {user: 1, body: `{"proxy_url":"http://u:hidden@p:80"}`, status: 400, code: "proxy_ticket_required"},
-		"ticket in the body":     {user: 1, ticket: "proxied", body: `{"proxy_ticket":"proxied"}`, status: 400, code: "proxy_ticket_required"},
-		"no JSON":                {user: 1, ticket: "proxied", body: `{`, status: 400, code: "invalid_argument"},
-		"account":                {user: 1, body: `{"account_id":4}`, hub: 200, answer: blocked, status: 200, sent: "POST " + HubProxiesTestPath + ` {"proxy_url":"socks5://v:hidden@q:81"}`},
-		"account without proxy":  {user: 1, body: `{"account_id":1}`, status: 400, code: "missing_proxy_url"},
-		"account, broken proxy":  {user: 1, body: `{"account_id":5}`, status: 400, code: "invalid_proxy"},
-		"another user's account": {user: 2, body: `{"account_id":4}`, status: 404, code: "not_found"},
-		"another type":           {user: 1, body: `{"account_id":2}`, status: 404, code: CodeAccountNotFound},
-		"nobody":                 {ticket: "proxied", status: 401, code: "unauthenticated"},
-		"refused by the hub":     {user: 1, ticket: "proxied", hub: 400, answer: errorBody("invalid_proxy", "http://u:hidden@p:80: hidden"), status: 400, code: "invalid_proxy", sent: sentProxied},
-		"not configured":         {user: 1, ticket: "proxied", hub: 501, answer: errorBody("proxy_test_not_configured", "no"), status: 502, code: "proxy_test_not_configured", sent: sentProxied},
-		"older hub":              {user: 1, ticket: "proxied", hub: 404, answer: errorBody("not_found", "route not found"), status: 502, code: "proxy_test_not_supported", sent: sentProxied},
-		"no verdict":             {user: 1, ticket: "proxied", hub: 200, answer: `{"data":{}}`, status: 502, code: "upstream_error", sent: sentProxied},
+		"reachable": {proxy: proxied, hub: 200, answer: reachable, want: &pluginv1.TestProxyResponse{
+			Ok: true, Verdict: "reachable", Via: "g-hub / h-cli", Target: "https://up/v1", StatusCode: 401, LatencyMs: 9}},
+		"blocked": {proxy: proxied, hub: 200, answer: blocked, want: &pluginv1.TestProxyResponse{
+			Verdict: "edge_blocked", Via: "grok-hub / h-cli", StatusCode: 403, LatencyMs: 9, ErrorCode: "waf",
+			ProxyDisplay: "http://***@p:80", Message: "via http://***@p:80, [REDACTED] and [REDACTED]"}},
+		"refused address": {proxy: proxied, hub: 400, answer: errorBody("invalid_proxy", "socks5://u:hidden@p:80: hidden"), want: &pluginv1.TestProxyResponse{
+			Verdict: "invalid_proxy", Via: "grok-hub", ErrorCode: "invalid_proxy", Message: "socks5://***@p:80: [REDACTED]"}},
+		"no proxy":       {code: codes.InvalidArgument, says: "select or enter a proxy"},
+		"broken proxy":   {proxy: &pluginv1.AccountProxy{Protocol: "http"}, code: codes.InvalidArgument, says: "select or enter a proxy"},
+		"not configured": {proxy: proxied, hub: 501, answer: errorBody("proxy_test_not_configured", "no"), code: codes.FailedPrecondition, says: "update it first"},
+		"older hub":      {proxy: proxied, hub: 404, answer: errorBody("not_found", "route not found"), code: codes.FailedPrecondition, says: "update it first"},
+		"rejected key":   {proxy: proxied, hub: 401, answer: errorBody("", "no hidden"), code: codes.FailedPrecondition, says: "no [REDACTED]"},
+		"hub away":       {proxy: proxied, hub: 0, code: codes.FailedPrecondition, says: "cannot reach Grok Hub"},
+		"hub broken":     {proxy: proxied, hub: 500, answer: errorBody("x", "hidden"), code: codes.FailedPrecondition, says: "HTTP 500"},
+		"no verdict":     {proxy: proxied, hub: 200, answer: `{"data":{}}`, code: codes.FailedPrecondition, says: "incomplete"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ct := newClientTest(t, AuthFlow{})
-			ct.h.Host.Accounts[4] = &pluginv1.Account{Id: 4, Type: "known", CredentialsJson: `{}`,
-				Proxy: &pluginv1.AccountProxy{Protocol: "socks5", Host: "q", Port: 81, Username: "v", Password: "hidden"}}
-			ct.h.Host.Accounts[5] = &pluginv1.Account{Id: 5, Type: "known", CredentialsJson: `{}`, Proxy: &pluginv1.AccountProxy{Protocol: "http"}}
 			ct.hub = func(_, _, bearer string, _ map[string]any) (int, string) {
 				if bearer != "gkh_adm_1" {
 					t.Errorf("bearer %q", bearer)
 				}
 				return tc.hub, tc.answer
 			}
-			// post fails the test when the password is in the answer.
-			st, code := ct.post(t, tc.user, ProxyTestRoutePath, tc.ticket, tc.body)
-			if st != tc.status || code != tc.code || strings.Join(ct.calls, "\n") != tc.sent {
-				t.Fatalf("%d %s, sent %q", st, code, ct.calls)
+			out, err := ct.TestProxy(t.Context(), &pluginv1.TestProxyRequest{AccountType: "known", Proxy: tc.proxy})
+			if status.Code(err) != tc.code || !strings.Contains(status.Convert(err).Message(), tc.says) || !proto.Equal(out, tc.want) {
+				t.Errorf("%v, %v", out, err)
 			}
-			if tc.status != 200 {
-				return
+			if all := fmt.Sprint(out, err); strings.Contains(all, "hidden") || strings.Contains(all, "gkh_adm_1") {
+				t.Errorf("a secret is in %s", all)
 			}
-			var out ProxyTestResult
-			if err := json.Unmarshal([]byte(ct.last), &out); err != nil {
-				t.Fatal(err)
+			sent := ""
+			if tc.code != codes.InvalidArgument {
+				sent = "POST " + HubProxiesTestPath + ` {"proxy_url":"socks5://u:hidden@p:80"}`
 			}
-			if out.OK || out.Verdict != "edge_blocked" || out.Helper != "h-cli" || out.Hub != "grok-hub" || out.StatusCode != 403 || out.LatencyMs != 9 {
-				t.Errorf("result %+v", out)
-			}
-			if strings.Contains(ct.last, "gkh_adm_1") {
-				t.Errorf("the management key is in %s", ct.last)
+			if got := strings.Join(ct.calls, "\n"); got != sent {
+				t.Errorf("sent %q", got)
 			}
 		})
+	}
+}
+
+func TestClientTestProxyNeedsTheHub(t *testing.T) {
+	for _, conn := range [][2]string{{"", ""}, {testHub, ""}, {"", "gkh_adm_1"}} {
+		c := NewClient(ClientConfig{Identity: newID, Connection: func() (string, string) { return conn[0], conn[1] }})
+		_, err := c.TestProxy(t.Context(), &pluginv1.TestProxyRequest{Proxy: &pluginv1.AccountProxy{Protocol: "http", Host: "p", Port: 80}})
+		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "Grok Hub is not configured yet") {
+			t.Errorf("%q: %v", conn, err)
+		}
 	}
 }
 

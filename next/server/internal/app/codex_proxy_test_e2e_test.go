@@ -88,41 +88,55 @@ func TestCodexRealHubProxyTestAndNewIdentityTwoNodeE2E(t *testing.T) {
 	newProxy := func(name string, port int) int64 {
 		return api.mustOK(http.MethodPost, "/proxies", map[string]any{"name": name, "protocol": "http", "host": "127.0.0.1", "port": port}).Get("id").Int()
 	}
-	ticket := func(node int, proxyID int64) string {
-		return admins[node].mustOK(http.MethodPost, "/account-types/codex/codex_oauth/proxy-ticket", map[string]any{"proxy_id": proxyID}).Get("ticket").String()
-	}
 	goodProxy := newProxy("exit", exit.port)
 
 	t.Run("proxy test", func(t *testing.T) {
+		const route = "/account-types/codex/codex_oauth/proxy/test"
 		deadPort := gjson.Parse(pickCodexWireAddr(t)[len("127.0.0.1:"):]).Int()
 		deadProxy := newProxy("dead", int(deadPort))
+		pasted := fmt.Sprintf("127.0.0.1:%d:owner:e2e-proxy-secret", exit.port)
+		found := fmt.Sprintf("http://owner:e2e-proxy-secret@127.0.0.1:%d", exit.port)
 		for node, adm := range admins {
-			_, sent := openAI.lastHTTP(usagePath)
-			through := exit.countHost(upstream)
-			got := adm.mustOK(http.MethodPost, "/p/codex/proxy/test", map[string]any{}, "X-Sub2API-Proxy-Ticket", ticket(node, goodProxy))
-			if !got.Get("ok").Bool() || got.Get("verdict").String() != "reachable" || got.Get("hub").String() != "codex-hub" ||
-				got.Get("helper").String() != "sub2api-codex-cli" || got.Get("target").String() != openAI.srv.URL+usagePath || got.Get("status_code").Int() != http.StatusOK {
-				t.Errorf("node %d: %s", node+1, got.Raw)
+			for name, tc := range map[string]struct {
+				choice   map[string]any
+				proxyURL string // answered: the pasted address with its protocol
+			}{
+				"saved":                   {choice: map[string]any{"proxy_id": goodProxy}},
+				"pasted":                  {choice: map[string]any{"proxy_url": found}},
+				"pasted without a scheme": {choice: map[string]any{"proxy_url": pasted}, proxyURL: found},
+			} {
+				_, sent := openAI.lastHTTP(usagePath)
+				through := exit.countHost(upstream)
+				got := adm.mustOK(http.MethodPost, route, tc.choice)
+				if !got.Get("ok").Bool() || got.Get("verdict").String() != "reachable" || got.Get("via").String() != "codex-hub / sub2api-codex-cli" ||
+					got.Get("protocol").String() != "http" || got.Get("proxy_url").String() != tc.proxyURL ||
+					got.Get("target").String() != openAI.srv.URL+usagePath || got.Get("status_code").Int() != http.StatusOK {
+					t.Errorf("node %d, %s: %s", node+1, name, got.Raw)
+				}
+				if tc.proxyURL == "" && strings.Contains(got.Raw, "e2e-proxy-secret") {
+					t.Errorf("node %d, %s: the answer has the password: %s", node+1, name, got.Raw)
+				}
+				req, now := openAI.lastHTTP(usagePath)
+				if now != sent+1 || exit.countHost(upstream) != through+1 {
+					t.Errorf("node %d, %s: %d requests arrived, %d of them through the proxy", node+1, name, now-sent, exit.countHost(upstream)-through)
+				}
+				if req.Headers.Get("Authorization") != "" {
+					t.Errorf("node %d, %s: the proxy test sent a login", node+1, name)
+				}
+				// The official client names no originator to this endpoint.
+				wantLinuxTUI(t, "the proxy test", "codex-tui", req.Headers.Get("User-Agent"))
 			}
-			req, now := openAI.lastHTTP(usagePath)
-			if now != sent+1 || exit.countHost(upstream) != through+1 {
-				t.Errorf("node %d: %d requests arrived, %d of them through the proxy", node+1, now-sent, exit.countHost(upstream)-through)
-			}
-			if req.Headers.Get("Authorization") != "" {
-				t.Errorf("node %d: the proxy test sent a login", node+1)
-			}
-			// The official client names no originator to this endpoint.
-			wantLinuxTUI(t, "the proxy test", "codex-tui", req.Headers.Get("User-Agent"))
 
-			failed := adm.mustOK(http.MethodPost, "/p/codex/proxy/test", map[string]any{}, "X-Sub2API-Proxy-Ticket", ticket(node, deadProxy))
+			_, sent := openAI.lastHTTP(usagePath)
+			failed := adm.mustOK(http.MethodPost, route, map[string]any{"proxy_id": deadProxy})
 			if failed.Get("ok").Bool() || failed.Get("verdict").String() != "proxy_error" {
 				t.Errorf("node %d, a dead proxy: %s", node+1, failed.Raw)
 			}
-			if st, res := adm.call(http.MethodPost, "/p/codex/proxy/test", map[string]any{"proxy_url": "http://127.0.0.1:1"}); st != http.StatusBadRequest {
-				t.Errorf("node %d, a proxy without a ticket: HTTP %d %s", node+1, st, res.Raw)
+			if st, res := adm.call(http.MethodPost, route, map[string]any{}); st != http.StatusBadRequest {
+				t.Errorf("node %d, no proxy: HTTP %d %s", node+1, st, res.Raw)
 			}
-			if _, after := openAI.lastHTTP(usagePath); after != now {
-				t.Errorf("node %d: %d requests left without the proxy", node+1, after-now)
+			if _, after := openAI.lastHTTP(usagePath); after != sent {
+				t.Errorf("node %d: %d requests left without the proxy", node+1, after-sent)
 			}
 		}
 	})

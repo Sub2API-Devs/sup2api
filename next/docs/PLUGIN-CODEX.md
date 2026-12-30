@@ -1760,7 +1760,7 @@ Rust 二进制动态链接构建机的 glibc。要在 Debian Bookworm（glibc 2.
 - 核心：`TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E` 从 `next/hubs/codex` 编译真实的 `codex-hub`，与两个核心节点联测；`TestCodexEndToEndHubAdapter` 检查内置插件版本为 0.9.8；`TestCodexRealHubFaultsTwoNodeE2E` 测代理被拒、断流和线上请求头。`CODEX_E2E_EMBEDDED_HUB_BIN` 指向 `-tags embedcli` 构建的 `codex-hub` 时，改用内嵌的真实 `sub2api-codex-cli`。
 - CI 用 `.github/next-ci/next-check-hubs.sh` 检查全部 `next/hubs/*`，`internal/store`、`internal/httpapi` 不允许 SKIP。
 
-## 77. 0.9.9：代理实测、去掉连接代理前的额外 DNS 查询、新账号默认 Linux CLI 身份（未发布；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"` 与宿主权限不变，无迁移）
+## 77. 0.9.9：代理实测、去掉连接代理前的额外 DNS 查询、新账号默认 Linux CLI 身份（未发布；需核心 ≥0.3.34，`hostCompat: ">=0.3.34 <0.4.0"`，宿主权限不变，无迁移）
 
 共用约定见 CONTRACTS §179.7，这里写 Codex 一侧的变化。
 
@@ -1774,10 +1774,11 @@ Rust 二进制动态链接构建机的 glibc。要在 Debian Bookworm（glibc 2.
 
 ### 77.2 插件 `codex` 0.9.9
 
-- 新路由 `POST /proxy/test`（`codex:manage`），`sup2api` 账号弹窗里已选和新粘贴的代理都由它转给 `codex-hub` 实测。
+- 两种账号类型在清单里声明 `proxyTest: true`，插件实现 `PlatformService.TestProxy`：`sup2api` 账号弹窗里已选和新粘贴的代理，经核心接口 `POST /api/v1/account-types/codex/:type/proxy/test` 交给插件，再由 `codex-hub` 实测。插件没有自己的测试路由，也不需要 `codex:manage` 权限。
 - 账号的代理被 `codex-hub` 拒绝期间，账号测试和刷新额度直接报错，不再经旧代理得到成功结果。
 - 新建或编辑账号时先经代理授权、保存前改为不用代理的，`codex-hub` 上授权用的代理会一并清除；只绑定密钥的账号保留 `codex-hub` 上已有的代理。
 
 ### 77.3 升级与回退
 
-插件和 `codex-hub` 可以按任意顺序升级或回退。旧 `codex-hub` 没有代理测试接口，点“测试代理”会提示先升级。账号弹窗的按钮需要核心 0.3.34。
+- **先升级核心到 0.3.34，再升级插件**；核心要回退到更低版本时，先把插件降回 0.9.8。
+- 插件和 `codex-hub` 可以按任意顺序升级或回退。旧 `codex-hub` 没有代理测试接口，点“测试代理”会提示先升级。

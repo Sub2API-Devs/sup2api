@@ -11,7 +11,7 @@
   "icon": "assets/grok.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.3.33 <0.4.0",
+  "hostCompat": ">=0.3.34 <0.4.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
@@ -127,6 +127,7 @@
       "sensitiveFields": ["account_api_key", "access_token", "refresh_token", "id_token"],
       "settingsFields": [],
       "modelAvailability": true,
+      "proxyTest": true,
       "quota": {
         "query": true,
         "windows": [
@@ -170,6 +171,7 @@
       "sensitiveFields": ["account_api_key", "access_token", "refresh_token", "id_token"],
       "settingsFields": [],
       "modelAvailability": true,
+      "proxyTest": true,
       "quota": {
         "query": true,
         "windows": [
@@ -213,6 +215,7 @@
       "sensitiveFields": ["account_api_key", "access_token", "refresh_token", "id_token"],
       "settingsFields": [],
       "modelAvailability": true,
+      "proxyTest": true,
       "quota": {
         "query": true,
         "windows": [
@@ -268,7 +271,6 @@
 
   "routes": [
     { "method": "POST", "path": "/hub/test", "scope": "admin", "permission": "grok_build:manage" },
-    { "method": "POST", "path": "/proxy/test", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "GET", "path": "/hub/settings", "scope": "admin", "permission": "grok_build:view" },
     { "method": "PUT", "path": "/hub/settings", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "POST", "path": "/account/remote", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "read", "from": ["body:account_id"] } },

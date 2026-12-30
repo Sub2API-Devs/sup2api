@@ -113,6 +113,10 @@ func (p *recPlugin) ParseBalanceResponse(context.Context, *pluginv1.ParseBalance
 	return nil, nil
 }
 
+func (p *recPlugin) TestProxy(context.Context, *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return nil, nil
+}
+
 // recGen is a generation holding exactly one plugin platform.
 type recGen struct {
 	info   core.PluginInfo

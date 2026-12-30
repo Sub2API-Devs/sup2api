@@ -49,7 +49,7 @@ func TestManifestShape(t *testing.T) {
 	// Plugin protocol 4; the thin codex-hub adapter needs ticketless route fetches
 	// via ui.settings.upstreamFields + SendAccountRequest + ReadPluginAccount +
 	// KVCompareAndSwap, core >= 0.3.31.
-	if m.HostCompat != ">=0.3.31 <0.4.0" {
+	if m.HostCompat != ">=0.3.34 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -100,6 +100,9 @@ func TestManifestShape(t *testing.T) {
 		t.Errorf("account type labels must tell the two logins apart: %v %v", m.AccountTypes[0].Label, m.AccountTypes[1].Label)
 	}
 	for _, at := range m.AccountTypes {
+		if !at.ProxyTest {
+			t.Errorf("%s: codex-hub does not test its proxies", at.ID)
+		}
 		if at.Label["en"] != typeLabels[at.ID][0] || at.Label["zh"] != typeLabels[at.ID][1] {
 			t.Errorf("%s label = %v, want %v", at.ID, at.Label, typeLabels[at.ID])
 		}
@@ -214,7 +217,6 @@ func TestManifestShape(t *testing.T) {
 		{http.MethodPut, codex.HubSettingsRoutePath, "codex:manage", nil},
 		{http.MethodGet, codex.DefaultAgentPath, "codex:manage", nil},
 		{http.MethodPost, codex.AccountRemotePath, "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_id"}}},
-		{http.MethodPost, "/proxy/test", "codex:manage", nil},
 		{http.MethodPost, "/auth/device/start", "codex:manage", nil},
 		{http.MethodPost, "/auth/device/poll", "codex:manage", nil},
 		{http.MethodPost, "/auth/codex/start", "codex:manage", nil},

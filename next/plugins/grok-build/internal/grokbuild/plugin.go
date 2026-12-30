@@ -61,6 +61,7 @@ var (
 	_ pluginsdk.ModelResolver            = (*Plugin)(nil)
 	_ pluginsdk.ModelAvailabilityChecker = (*Plugin)(nil)
 	_ pluginsdk.QuotaReader              = (*Plugin)(nil)
+	_ pluginsdk.ProxyTester              = (*Plugin)(nil)
 	_ pluginsdk.SettingsValidator        = (*Plugin)(nil)
 	_ pluginsdk.EventHandler             = (*Plugin)(nil)
 )
@@ -79,11 +80,16 @@ func New(_ []byte) (*Plugin, error) {
 	return p, nil
 }
 
+// TestProxy implements pluginsdk.ProxyTester: grok-hub tests the proxy with its
+// own helper.
+func (p *Plugin) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return p.hub.TestProxy(ctx, in)
+}
+
 func (p *Plugin) registerRoutes() {
 	for path, handler := range map[string]pluginsdk.HandlerFunc{
 		subhubclient.HubTestRoutePath:      p.handleHubTest,
 		subhubclient.IssueSummaryRoutePath: p.handleIssueSummary,
-		subhubclient.ProxyTestRoutePath:    p.hub.HandleProxyTest,
 		"/account/remote":                  p.handleAccountRemote,
 		"/account/import-legacy":           p.handleImportLegacy,
 		"/auth/oauth/start":                p.handleOAuthStart,
