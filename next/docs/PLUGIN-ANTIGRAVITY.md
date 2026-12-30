@@ -77,7 +77,8 @@ docker build -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
 | `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY` | `false` | 允许账号代理使用内网 IP、`localhost` 和不带域名后缀的主机名；云元数据地址始终拒绝 |
 | `ANTIGRAVITY_HUB_ALLOW_PRIVATE` | `false` | 允许内网上游，只用于测试 |
 | `ANTIGRAVITY_HUB_TRUSTED_PROXIES` | `127.0.0.1`、`::1` | 可信反向代理的 IP 或 CIDR |
-| `ANTIGRAVITY_HUB_MAX_BODY_MB` | `256` | 请求体上限（MiB） |
+| `ANTIGRAVITY_HUB_MAX_BODY_MB` | `320` | 请求体上限（MiB） |
+| `ANTIGRAVITY_HUB_MAX_INFLIGHT_BODY_MB` | `0` | 全部在途请求体合计的上限（MiB），`0` 不限；超出回 `503`（CONTRACTS §179.1） |
 | `ANTIGRAVITY_HUB_LOG_LEVEL` | `info` | `debug`、`info`、`warn`、`error` |
 
 ### 2.3 运行

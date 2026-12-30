@@ -127,6 +127,7 @@ export default {
       queue_fallback_max_waiting: 'Max queued',
       queue_fallback_wait_seconds: 'Longest wait',
       max_request_body_mb: 'Request body limit',
+      max_inflight_body_mb: 'In-flight request body budget',
       media_download_max_mb: 'Media download cap',
       plugin_answer_idle_timeout_ms: 'Plugin answer idle limit',
       converter_call_timeout_ms: 'Converter call limit',
@@ -152,7 +153,9 @@ export default {
       platform_hotpath_timeout_ms:
         'Timeout of the per-request platform calls before scheduling that are not hooks: resolving the model, and estimating usage for admission.',
       max_request_body_mb:
-        'Largest body of any gateway request (MB); a larger one gets 413, and one WebSocket message is bounded by it too. It is the only request size limit: endpoints, account groups and plugins cannot set another.',
+        'Largest body of any gateway request (MB); a larger one gets 413, and one WebSocket message is bounded by it too. It is the only size limit on a single request: endpoints, account groups and plugins cannot set another.',
+      max_inflight_body_mb:
+        'Limits the total bytes of the request bodies in progress at once on one node (MB): HTTP bodies count as they are read, WebSocket by each message read. The memory the process really uses peaks at several times that. 0 is no limit; beyond it a new request gets 503 and may be retried.',
       media_download_max_mb: 'Size cap of one http(s) image or other media file downloaded for a request converted to Gemini (MB).',
       plugin_answer_idle_timeout_ms:
         'A plugin that writes the answer and sends nothing for this long fails the attempt, and the request moves to another account. 0 is no limit: while a plugin hangs, the request keeps its account and key concurrency until the client leaves or the plugin process ends.',

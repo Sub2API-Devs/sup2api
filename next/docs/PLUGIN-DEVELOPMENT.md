@@ -341,7 +341,7 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 | 上游只接受流式（`streamOnly`） | **插件配合**：在账号类型路由上声明；核心在交给插件前把流式写进请求体（端点的 `request.streamPath`），插件交回时保持。只对靠请求体字段决定流式的端点生效；Gemini 的 `streamGenerateContent` 由路径决定流式、没有 `streamPath`，写了也不改变行为——只声明这个端点就够了，非流式的 `generateContent` 客户端由核心的形式转换服务（下一行） | 一致 / 不适用 | `streamonly.go`，CONTRACTS §83 |
 | 同一请求的另一种回答形式（形式转换） | 核心统一，插件不用做什么：Gemini 类型只声明 `generate_content` 或 `stream_generate_content` 其中一个端点时（两者清单 `formOf` 配对，同属 `gemini.generate`），另一个端点的请求原样发到声明的那个端点，`meta.upstream_endpoint` 是声明的端点，回答由核心收集成 JSON 或展开成 SSE / 数组分帧，用量照读照计费；账号开了 `gemini.generate` 就两个端点都服务 | 一致 / 不适用 | `core.ServesEndpoint`、`formfit.go`，CONTRACTS §155、§156.5 |
 | 流开头扣住（上游协议 `openai.responses` 的流式回答） | 核心统一，插件不用做什么：扣住到回答开始（第一个 `response.` 开头、又不是 `created` / `in_progress` / `queued` / `metadata` 的事件；`keepalive` 等其他事件一起扣住）再转发，之前的 `error` / `response.failed` 按 HTTP 500 交给插件的 `ClassifyError` 和故障策略 | 只管 HTTP / WebSocket 轮次不扣（照旧在轮次里结束），流内错误事件同样记 WARN | `streamhead.go`，CONTRACTS §138 |
-| 请求体上限（网关设置 `max_request_body_mb`，默认 128 MB） | 核心统一，是唯一的请求大小上限，只管网关读客户端的请求；插件和清单都不能另设，核心与插件之间也不由它推出任何上限 | 一致 / 作为单条消息上限 | `bodyLimit`、`readBody`；CONTRACTS §111 |
+| 请求体上限（网关设置 `max_request_body_mb`，默认 256 MB） | 核心统一，是单个请求唯一的大小上限，只管网关读客户端的请求；插件和清单都不能另设，核心与插件之间也不由它推出任何上限 | 一致 / 作为单条消息上限 | `bodyLimit`、`readBody`；CONTRACTS §111 |
 | 平台调用超时（网关设置 `platform_call_timeout_ms`） | 核心统一，只管不等待形式的 `ClassifyError` 和读断开策略；`Execute` 不计时 | 一致 / 每轮的 `Execute` 同样不计时 | `gateway/settings.go` `platformTimeout`；CONTRACTS §111.4 |
 | 上游整体超时、响应头超时、流式空闲超时（环境变量） | 核心统一，插件不能设超时；`Fetch` 在 `Execute` 里用同样的响应头超时和整体超时 | 一致（`Execute` 没有另外的总时限）/ 握手没有固定时限（随客户端离开结束），每轮受流式空闲超时约束，不读的一方由心跳 ping 结束 | `upstreamTimeouts`、`newIdleBody`；CONTRACTS §112.16 |
 

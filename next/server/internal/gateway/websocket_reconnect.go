@@ -55,7 +55,7 @@ func (s *wsSession) watchUpstream(ctx context.Context, up *websocket.Conn) {
 	ctx, s.upStop = context.WithCancel(ctx)
 	s.upIn, s.upEnded = make(chan wsMessage, 1), ended
 	go s.read(ctx, up, s.upIn, func() { ended.Store(true) })
-	go s.heartbeat(ctx, up)
+	go s.heartbeat(ctx, up, nil)
 }
 
 // upstreamOpen reports whether the session has an upstream connection a

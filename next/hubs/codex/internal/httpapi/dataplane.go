@@ -102,6 +102,9 @@ func (s *Server) handleResponsesHTTP(c *gin.Context) {
 	rawBody, err := s.readDataplaneBody(c)
 	if err != nil {
 		s.touchPrincipalKey(p)
+		if refuseOverBodyBudget(c, err) {
+			return
+		}
 		if isBodyTooLargeError(err) {
 			respondOpenAIError(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Request body exceeds maximum allowed size / 请求体超出大小上限")
 			return
@@ -140,6 +143,9 @@ func (s *Server) handleImagesHTTP(c *gin.Context) {
 	rawBody, err := s.readImagesRequestBody(c)
 	if err != nil {
 		s.touchPrincipalKey(p)
+		if refuseOverBodyBudget(c, err) {
+			return
+		}
 		if isBodyTooLargeError(err) {
 			respondOpenAIError(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Image request exceeds size limit / 图片请求超出大小上限")
 			return
