@@ -227,6 +227,9 @@ func (s *Service) refundAbandoned(c *gin.Context) {
 		if err := markUsageRow(g, id, "free", map[string]any{"total_cost": decimal.Zero, "base_cost": decimal.Zero}, reconcileMarker("refunded")).Error; err != nil {
 			return err
 		}
+		if err := floorAPIKeyQuota(g, row.p.APIKeyID); err != nil {
+			return err
+		}
 		if err = tasksOfUsage(g, id).Updates(map[string]any{"claim_token": "", "lease_until": nil}).Error; err != nil {
 			return err
 		}
@@ -315,8 +318,8 @@ func lockSettlement(ctx context.Context, tx *gorm.DB, usageLogID int64) (*reserv
 	}
 	p := &pending{}
 	st := &reservedRowState{p: p}
-	err := g.Model(&model.UsageLog{}).Select("request_id, user_id, billing_status, total_cost").Where("id = ?", usageLogID).
-		Clauses(store.ForUpdate()).Row().Scan(&p.RequestID, &p.UserID, &st.status, &st.totalCost)
+	err := g.Model(&model.UsageLog{}).Select("request_id, user_id, api_key_id, billing_status, total_cost").Where("id = ?", usageLogID).
+		Clauses(store.ForUpdate()).Row().Scan(&p.RequestID, &p.UserID, &p.APIKeyID, &st.status, &st.totalCost)
 	if store.IsNoRows(err) {
 		return nil, nil, core.ErrNotFound.WithMessage("usage record not found")
 	}

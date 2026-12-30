@@ -500,6 +500,11 @@ func (s *Service) settleReconciled(ctx context.Context, e *settleEntry, row *res
 		}).Error; err != nil {
 			return err
 		}
+		if diff.Sign() < 0 {
+			if err := floorAPIKeyQuota(g, p.APIKeyID); err != nil {
+				return err
+			}
+		}
 		if err := entryRow(g, e.id).Updates(map[string]any{
 			"state": SettleStateSettled, "attempts": gorm.Expr("attempts + 1"), "last_error": "",
 		}).Error; err != nil {
@@ -559,6 +564,9 @@ func (s *Service) refundFailed(ctx context.Context, e *settleEntry, row *reserve
 			"total_cost": 0, "base_cost": 0, "billing_status": StatusFree, "success": false,
 			"error_type": trunc(reason, 50), "error_message": trunc(reason, 1000),
 		}).Error; err != nil {
+			return err
+		}
+		if err := floorAPIKeyQuota(g, p.APIKeyID); err != nil {
 			return err
 		}
 		if err := entryRow(g, e.id).Updates(map[string]any{
