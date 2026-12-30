@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount as vueMount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { ApiError, type PluginHost } from '@sub2api/host'
-import { SECRET_MASK, SSettingsPage, type PluginSettingsForm } from '@sub2api/ui'
+import { SECRET_MASK, SSettingRow, SSettingsPage, type PluginSettingsForm } from '@sub2api/ui'
 import { cleanup, fakeCore, fakeHost } from '@sub2api/ui/testing'
 import { readRemoteSettings } from '@subhub/plugin-ui'
 // The plugin projects resolve no vue-router of their own: the console's.
@@ -10,15 +10,11 @@ import { createMemoryHistory, createRouter, RouterView } from '../../../../../we
 import AntigravitySettings from './AntigravitySettings.vue'
 import { setHost, type HubRemoteSettings, type HubSettingsRouteResponse } from './host'
 import {
-  CLIENT_PERSONAS,
   isValidSessionIdleTimeoutSec,
   isValidSessionRecycleTurns,
   MAX_ACTIVE_SESSIONS_LIMIT,
-  MAX_GZIP_REQUEST_MIN_BYTES,
   normalizeRemoteSettings,
-  REMOTE_SETTINGS_DEFAULTS,
-  UPSTREAM_ENGINES,
-  UTLS_PROFILES
+  REMOTE_SETTINGS_DEFAULTS
 } from './settings'
 
 type M = Record<string, any>
@@ -51,15 +47,6 @@ async function mountInRouter(): Promise<VueWrapper> {
 }
 
 function assertBackendHubContract(s: HubRemoteSettings) {
-  if (!(UPSTREAM_ENGINES as readonly string[]).includes(s.upstream_engine)) {
-    throw new Error(`invalid upstream_engine: ${s.upstream_engine}`)
-  }
-  if (!(CLIENT_PERSONAS as readonly string[]).includes(s.client_persona)) {
-    throw new Error(`invalid client_persona: ${s.client_persona}`)
-  }
-  if (!(UTLS_PROFILES as readonly string[]).includes(s.utls_profile)) {
-    throw new Error(`invalid utls_profile: ${s.utls_profile}`)
-  }
   if (!isValidSessionIdleTimeoutSec(s.session_idle_timeout_sec)) {
     throw new Error(`invalid session_idle_timeout_sec: ${s.session_idle_timeout_sec}`)
   }
@@ -68,9 +55,6 @@ function assertBackendHubContract(s: HubRemoteSettings) {
   }
   if (!isValidSessionRecycleTurns(s.session_recycle_turns)) {
     throw new Error(`invalid session_recycle_turns: ${s.session_recycle_turns}`)
-  }
-  if (!Number.isInteger(s.gzip_request_min_bytes) || s.gzip_request_min_bytes < 0 || s.gzip_request_min_bytes > MAX_GZIP_REQUEST_MIN_BYTES) {
-    throw new Error(`invalid gzip_request_min_bytes: ${s.gzip_request_min_bytes}`)
   }
   if (!Number.isFinite(s.min_remaining_fraction) || s.min_remaining_fraction < 0 || s.min_remaining_fraction > 1) {
     throw new Error(`invalid min_remaining_fraction: ${s.min_remaining_fraction}`)
@@ -162,15 +146,9 @@ describe('AntigravitySettings', () => {
     expect(settings.value()).toEqual(SETTINGS_DEFAULTS)
     expect(remoteLocked(w)).toBe(true)
     expect(input(w, 'hub-base-url').attributes('placeholder')).toBe('http://127.0.0.1:18920')
-
-    const personaValues = w
-      .findAll('[data-testid="antigravity-settings-client-persona"] input')
-      .map((el) => el.attributes('value'))
-    expect(personaValues).toEqual(['cli', 'hub'])
-    const utlsValues = w
-      .findAll('[data-testid="antigravity-settings-utls-profile"] input')
-      .map((el) => el.attributes('value'))
-    expect(utlsValues).toEqual(['golang', 'chrome', 'randomized'])
+    // One row per setting, the two of the connection included.
+    const rows = w.findAllComponents(SSettingRow).map((row) => row.props('prop')).filter(Boolean)
+    expect([...rows].sort()).toEqual(Object.keys(SETTINGS_DEFAULTS).sort())
 
     await input(w, 'hub-base-url').setValue('127.0.0.1:18920')
     await input(w, 'hub-api-key').setValue('agh_adm_secret_1')
@@ -179,22 +157,15 @@ describe('AntigravitySettings', () => {
     expect(remoteLocked(w)).toBe(false)
 
     core.puts.length = 0
-    await w.get('[data-testid="antigravity-settings-upstream-engine"] input[value="utls"]').setValue(true)
-    await w.get('[data-testid="antigravity-settings-client-persona"] input[value="hub"]').setValue(true)
-    await w.get('[data-testid="antigravity-settings-utls-profile"] input[value="randomized"]').setValue(true)
-    await input(w, 'client-version').setValue('1.7.2')
-    await input(w, 'utls-http2').setValue(true)
     await input(w, 'session-idle-timeout').setValue('60')
     await input(w, 'max-active-sessions').setValue('10000')
     await input(w, 'session-recycle-turns').setValue('20')
     await input(w, 'require-proxy').setValue(true)
-    await input(w, 'verify-egress-on-login').setValue(true)
     await input(w, 'block-datacenter-asn').setValue(true)
     await input(w, 'block-same-subnet24').setValue(true)
     await input(w, 'block-tainted-ip').setValue(true)
     await input(w, 'block-shared-egress').setValue(true)
     await input(w, 'min-remaining-fraction').setValue('0.15')
-    await input(w, 'gzip-request-min-bytes').setValue('134217728')
     settings.set('high_risk_proxy_hosts', ['isp.decodo.com'])
 
     expect(await settings.save()).toBe(true)
@@ -206,22 +177,15 @@ describe('AntigravitySettings', () => {
     ])
     expect(hubPuts).toHaveLength(1)
     expect(hubPuts[0]).toEqual({
-      upstream_engine: 'utls',
-      client_persona: 'hub',
-      utls_profile: 'randomized',
-      client_version: '1.7.2',
-      utls_http2: true,
       session_idle_timeout_sec: 60,
       max_active_sessions: 10000,
       session_recycle_turns: 20,
       require_proxy: true,
-      verify_egress_on_login: true,
       block_datacenter_asn: true,
       block_same_subnet24: true,
       block_tainted_ip: true,
       block_shared_egress: true,
       min_remaining_fraction: 0.15,
-      gzip_request_min_bytes: 134217728,
       high_risk_proxy_hosts: ['isp.decodo.com']
     })
   })
@@ -259,7 +223,7 @@ describe('AntigravitySettings', () => {
       onGetHub: () => ({
         configured: true,
         reachable: true,
-        settings: { upstream_engine: 'auto', agy_bin: '/opt/agy' } as HubRemoteSettings
+        settings: { max_active_sessions: 0, agy_bin: '/opt/agy' } as HubRemoteSettings
       })
     })
     const agyBin = input(w, 'agy-bin')
@@ -336,17 +300,6 @@ describe('AntigravitySettings', () => {
       { name: 'https hub_base_url', set: { hub_base_url: 'https://agh.example.com' }, ok: true },
       { name: 'hub_base_url with query rejected', set: { hub_base_url: 'http://127.0.0.1:18920?x=1' }, ok: false },
       { name: 'hub_api_key with space rejected', set: { hub_api_key: 'agh_adm_bad key' }, ok: false },
-      { name: 'upstream_engine invalid enum rejected', set: { upstream_engine: 'bad' }, ok: false },
-      { name: 'client_persona cli ok', set: { client_persona: 'cli' }, ok: true },
-      { name: 'client_persona hub ok', set: { client_persona: 'hub' }, ok: true },
-      { name: 'client_persona ide rejected', set: { client_persona: 'ide' }, ok: false },
-      { name: 'client_persona browser rejected', set: { client_persona: 'browser' }, ok: false },
-      { name: 'utls_profile golang ok', set: { utls_profile: 'golang' }, ok: true },
-      { name: 'utls_profile chrome ok', set: { utls_profile: 'chrome' }, ok: true },
-      { name: 'utls_profile randomized ok', set: { utls_profile: 'randomized' }, ok: true },
-      { name: 'utls_profile firefox rejected', set: { utls_profile: 'firefox' }, ok: false },
-      { name: 'utls_profile safari rejected', set: { utls_profile: 'safari' }, ok: false },
-      { name: 'utls_profile edge rejected', set: { utls_profile: 'edge' }, ok: false },
       { name: 'session_idle_timeout_sec 0 ok', set: { session_idle_timeout_sec: 0 }, ok: true },
       { name: 'session_idle_timeout_sec 60 ok', set: { session_idle_timeout_sec: 60 }, ok: true },
       { name: 'session_idle_timeout_sec 86400 ok', set: { session_idle_timeout_sec: 86400 }, ok: true },
@@ -388,9 +341,6 @@ describe('AntigravitySettings', () => {
       { name: 'max_active_sessions 0 ok', set: { max_active_sessions: 0 }, ok: true },
       { name: 'max_active_sessions 10000 ok', set: { max_active_sessions: 10000 }, ok: true },
       { name: 'max_active_sessions > 10000 rejected', set: { max_active_sessions: 10001 }, ok: false },
-      { name: 'gzip_request_min_bytes 0 ok', set: { gzip_request_min_bytes: 0 }, ok: true },
-      { name: 'gzip_request_min_bytes 134217728 ok', set: { gzip_request_min_bytes: 134217728 }, ok: true },
-      { name: 'gzip_request_min_bytes > 134217728 rejected', set: { gzip_request_min_bytes: 134217729 }, ok: false },
       { name: 'min_remaining_fraction 0.25 ok', set: { min_remaining_fraction: 0.25 }, ok: true },
       { name: 'min_remaining_fraction > 1 rejected', set: { min_remaining_fraction: 1.2 }, ok: false },
       { name: 'min_remaining_fraction NaN rejected', set: { min_remaining_fraction: Number.NaN }, ok: false },

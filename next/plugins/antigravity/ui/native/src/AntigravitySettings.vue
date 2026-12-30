@@ -32,7 +32,7 @@ const { settings, canEditRemote } = form
       address-placeholder="http://127.0.0.1:18920"
     />
     <HubRemoteGroups :ui="hubUi" :form="form">
-      <AntigravitySessionGroup :settings="settings" :can-edit="canEditRemote" />
+      <AntigravitySessionGroup :settings="settings" />
       <AntigravityProtectionGroup :settings="settings" :can-edit="canEditRemote" />
     </HubRemoteGroups>
   </SSettingsPage>

@@ -33,13 +33,14 @@ type fakeKV struct {
 	pluginsdk.KV
 	mu    sync.Mutex
 	items map[string][]byte
+	err   error // of every read
 }
 
 func (k *fakeKV) Get(_ context.Context, ns, key string) ([]byte, bool, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	v, ok := k.items[ns+"/"+key]
-	return v, ok, nil
+	return v, ok, k.err
 }
 
 func (k *fakeKV) Set(_ context.Context, ns, key string, v []byte, _ time.Duration) error {

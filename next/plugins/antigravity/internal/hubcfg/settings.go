@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	MaxGzipRequestMinBytes   = 128 * 1024 * 1024
 	MaxActiveSessionsLimit   = 10000
 	MinSessionIdleTimeoutSec = 60
 	MaxSessionIdleTimeoutSec = 86400
@@ -37,61 +36,41 @@ func DefaultSettings() *Settings {
 // RemoteSettings mirrors antigravity-hub's authoritative global settings
 // (GET / PUT /api/v1/settings).
 type RemoteSettings struct {
-	UpstreamEngine         string   `json:"upstream_engine"`
 	AgyBin                 string   `json:"agy_bin"`
-	UpstreamBaseURL        string   `json:"upstream_base_url"`
-	FallbackProjectID      string   `json:"fallback_project_id"`
-	ClientPersona          string   `json:"client_persona"`
-	ClientVersion          string   `json:"client_version"`
-	UTLSProfile            string   `json:"utls_profile"`
-	UTLSHTTP2              bool     `json:"utls_http2"`
 	SessionIdleTimeoutSec  int      `json:"session_idle_timeout_sec"`
 	MaxActiveSessions      int      `json:"max_active_sessions"`
 	SessionRecycleTurns    int      `json:"session_recycle_turns"`
 	RequireProxy           bool     `json:"require_proxy"`
-	VerifyEgressOnLogin    bool     `json:"verify_egress_on_login"`
 	BlockDatacenterASN     bool     `json:"block_datacenter_asn"`
 	BlockSameSubnet24      bool     `json:"block_same_subnet24"`
 	BlockTaintedIP         bool     `json:"block_tainted_ip"`
 	BlockSharedEgress      bool     `json:"block_shared_egress"`
 	HighRiskProxyHosts     []string `json:"high_risk_proxy_hosts"`
-	EgressCheckURL         string   `json:"egress_check_url"`
 	QuotaGateEnabled       bool     `json:"quota_gate_enabled"`
 	MinRemainingFraction   float64  `json:"min_remaining_fraction"`
 	BlockBannedFamilyGroup bool     `json:"block_banned_family_group"`
 	NormalizeRequests      bool     `json:"normalize_requests"`
 	StripBillingHeaders    bool     `json:"strip_billing_headers"`
-	GzipRequestMinBytes    int      `json:"gzip_request_min_bytes"`
 }
 
 // DefaultRemoteSettings returns the canonical default HubSettings values.
 func DefaultRemoteSettings() RemoteSettings {
 	return RemoteSettings{
-		UpstreamEngine:         "auto",
 		AgyBin:                 "/usr/local/bin/agy",
-		UpstreamBaseURL:        "https://daily-cloudcode-pa.googleapis.com",
-		FallbackProjectID:      "bamboo-precept-lgxtn",
-		ClientPersona:          "cli",
-		ClientVersion:          "1.6.0",
-		UTLSProfile:            "golang",
-		UTLSHTTP2:              false,
 		SessionIdleTimeoutSec:  900,
 		MaxActiveSessions:      0,
 		SessionRecycleTurns:    250,
 		RequireProxy:           false,
-		VerifyEgressOnLogin:    false,
 		BlockDatacenterASN:     false,
 		BlockSameSubnet24:      false,
 		BlockTaintedIP:         false,
 		BlockSharedEgress:      false,
 		HighRiskProxyHosts:     []string{"isp.decodo.com", "accel.ipflygates.com"},
-		EgressCheckURL:         "https://ipinfo.io/json",
 		QuotaGateEnabled:       true,
 		MinRemainingFraction:   0,
 		BlockBannedFamilyGroup: true,
 		NormalizeRequests:      true,
 		StripBillingHeaders:    true,
-		GzipRequestMinBytes:    0,
 	}
 }
 
@@ -174,10 +153,10 @@ func HasHubSettingsFields(data gjson.Result) bool {
 	if !data.IsObject() {
 		return false
 	}
-	return data.Get("upstream_engine").Exists() ||
-		data.Get("client_persona").Exists() ||
+	return data.Get("agy_bin").Exists() ||
 		data.Get("session_idle_timeout_sec").Exists() ||
-		data.Get("quota_gate_enabled").Exists()
+		data.Get("quota_gate_enabled").Exists() ||
+		data.Get("require_proxy").Exists()
 }
 
 // ParseRemoteSettingsFromHubData parses a HubSettings JSON object, filling any
@@ -243,72 +222,14 @@ func ParseAndValidateRemoteSettings(raw []byte) (RemoteSettings, error) {
 }
 
 func normalizeRemoteFields(in RemoteSettings) RemoteSettings {
-	switch strings.ToLower(strings.TrimSpace(in.UpstreamEngine)) {
-	case "", "auto":
-		in.UpstreamEngine = "auto"
-	case "acp":
-		in.UpstreamEngine = "acp"
-	case "utls", "http", "v1internal":
-		in.UpstreamEngine = "utls"
-	default:
-		in.UpstreamEngine = strings.ToLower(strings.TrimSpace(in.UpstreamEngine))
-	}
-	switch strings.ToLower(strings.TrimSpace(in.ClientPersona)) {
-	case "", "cli":
-		in.ClientPersona = "cli"
-	case "hub":
-		in.ClientPersona = "hub"
-	default:
-		in.ClientPersona = strings.ToLower(strings.TrimSpace(in.ClientPersona))
-	}
-	switch strings.ToLower(strings.TrimSpace(in.UTLSProfile)) {
-	case "", "golang":
-		in.UTLSProfile = "golang"
-	case "chrome", "chrome_auto":
-		in.UTLSProfile = "chrome"
-	case "randomized", "random":
-		in.UTLSProfile = "randomized"
-	default:
-		in.UTLSProfile = strings.ToLower(strings.TrimSpace(in.UTLSProfile))
-	}
 	in.AgyBin = strings.TrimSpace(in.AgyBin)
-	in.UpstreamBaseURL = strings.TrimSpace(in.UpstreamBaseURL)
-	in.FallbackProjectID = strings.TrimSpace(in.FallbackProjectID)
-	in.ClientVersion = strings.TrimSpace(in.ClientVersion)
-	in.EgressCheckURL = strings.TrimSpace(in.EgressCheckURL)
 	in.HighRiskProxyHosts = cleanHostList(in.HighRiskProxyHosts)
 	return in
 }
 
 func validateRemoteStrings(fc pluginsdk.FieldErrors, s RemoteSettings) pluginsdk.FieldErrors {
-	for _, item := range []struct{ field, val string }{
-		{"upstream_engine", s.UpstreamEngine},
-		{"agy_bin", s.AgyBin},
-		{"upstream_base_url", s.UpstreamBaseURL},
-		{"fallback_project_id", s.FallbackProjectID},
-		{"client_persona", s.ClientPersona},
-		{"client_version", s.ClientVersion},
-		{"utls_profile", s.UTLSProfile},
-		{"egress_check_url", s.EgressCheckURL},
-	} {
-		if !IsValidHeaderValue(item.val) {
-			fc = fc.Add(item.field, "pattern", item.field+" must not contain control characters / "+item.field+" 不能包含控制字符")
-		}
-	}
-	switch s.UpstreamEngine {
-	case "auto", "acp", "utls":
-	default:
-		fc = fc.Add("upstream_engine", "enum", "upstream_engine must be auto, acp, or utls / upstream_engine 必须为 auto、acp 或 utls")
-	}
-	switch s.ClientPersona {
-	case "cli", "hub":
-	default:
-		fc = fc.Add("client_persona", "enum", "client_persona must be cli or hub / client_persona 必须为 cli 或 hub")
-	}
-	switch s.UTLSProfile {
-	case "golang", "chrome", "randomized":
-	default:
-		fc = fc.Add("utls_profile", "enum", "utls_profile must be golang, chrome, or randomized / utls_profile 必须为 golang、chrome 或 randomized")
+	if !IsValidHeaderValue(s.AgyBin) {
+		fc = fc.Add("agy_bin", "pattern", "agy_bin must not contain control characters / agy_bin 不能包含控制字符")
 	}
 	for _, h := range s.HighRiskProxyHosts {
 		if !IsValidHeaderValue(h) || strings.ContainsAny(h, " \t") {
@@ -331,9 +252,6 @@ func validateRemoteNumbers(fc pluginsdk.FieldErrors, s RemoteSettings) pluginsdk
 	}
 	if math.IsNaN(s.MinRemainingFraction) || math.IsInf(s.MinRemainingFraction, 0) || s.MinRemainingFraction < 0 || s.MinRemainingFraction > 1 {
 		fc = fc.Add("min_remaining_fraction", "range", "min_remaining_fraction must be between 0 and 1 / 最低剩余配额比例必须在 0 到 1 之间")
-	}
-	if s.GzipRequestMinBytes < 0 || s.GzipRequestMinBytes > MaxGzipRequestMinBytes {
-		fc = fc.Add("gzip_request_min_bytes", "range", "gzip_request_min_bytes must be between 0 and 134217728 (128MiB) / 请求压缩阈值必须在 0 到 134217728（128MiB）之间")
 	}
 	return fc
 }
