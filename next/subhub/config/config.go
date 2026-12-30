@@ -20,7 +20,7 @@ const (
 	DefaultPGMaxConns    = 15
 	DefaultAdminUsername = "admin"
 	DefaultLogLevel      = "info"
-	DefaultMaxBodyMB     = 256
+	DefaultMaxBodyMB     = 320 // the core takes 256 by default; what it makes of a request may be longer
 )
 
 var schemaRegex = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
@@ -66,6 +66,7 @@ type Config struct {
 	AllowPrivateProxy    bool
 	TrustedProxies       []string
 	MaxBodyMB            int
+	MaxInflightBodyMB    int // of all data-plane requests together; 0 is no limit
 	IgnoreSingletonLease bool
 
 	identity hubcore.HubIdentity
@@ -146,6 +147,7 @@ func FromLookup(id hubcore.HubIdentity, getenv func(string) string) (*Config, er
 		AllowPrivateProxy:    env.flag("ALLOW_PRIVATE_PROXY"),
 		TrustedProxies:       env.trustedProxies("TRUSTED_PROXIES"),
 		MaxBodyMB:            env.positiveInt("MAX_BODY_MB", DefaultMaxBodyMB),
+		MaxInflightBodyMB:    env.nonNegativeInt("MAX_INFLIGHT_BODY_MB"),
 		IgnoreSingletonLease: env.flag("IGNORE_SINGLETON_LEASE"),
 		identity:             id,
 		getenv:               getenv,
@@ -181,6 +183,19 @@ func (r *envReader) positiveInt(suffix string, fallback int) int {
 	n, err := strconv.Atoi(raw)
 	if err != nil || n <= 0 {
 		r.fail("%s must be a positive integer", r.id.Env(suffix))
+	}
+	return n
+}
+
+// nonNegativeInt reads a number that is 0 when unset.
+func (r *envReader) nonNegativeInt(suffix string) int {
+	raw := r.text(suffix)
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 0 {
+		r.fail("%s must be an integer >= 0", r.id.Env(suffix))
 	}
 	return n
 }

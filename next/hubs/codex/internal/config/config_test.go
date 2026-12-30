@@ -39,8 +39,8 @@ func TestFromLookupDefaultsAndOverrides(t *testing.T) {
 	if cfg.AllowPrivateUpstream {
 		t.Fatal("AllowPrivateUpstream = true, want false")
 	}
-	if cfg.MaxBodyMB != 256 {
-		t.Fatalf("MaxBodyMB = %d, want 256", cfg.MaxBodyMB)
+	if cfg.MaxBodyMB != 320 {
+		t.Fatalf("MaxBodyMB = %d, want 320", cfg.MaxBodyMB)
 	}
 	if cfg.IgnoreSingletonLease {
 		t.Fatal("IgnoreSingletonLease = true, want false")

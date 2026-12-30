@@ -21,11 +21,15 @@ func asRequestParamError(err error) (*engine.RequestParamError, bool) {
 	return paramErr, errors.As(err, &paramErr)
 }
 
-// rejectWSTurn answers a turn refused for one of its parameters with a status 400
-// error event and leaves the connection open: nothing of the turn was sent or
+// rejectWSTurn answers a turn refused for one of its parameters (status 400) or for
+// want of in-flight body budget (503) with an error event and leaves the connection open: nothing of the turn was sent or
 // reserved, so the next response.create can run. False for any other error, nil
 // included; writeErr means the client is gone.
 func rejectWSTurn(ctx context.Context, conn *websocket.Conn, err error) (rejected bool, writeErr error) {
+	if errors.Is(err, hubhttp.ErrBodyBudget) {
+		e := hubhttp.BodyBudgetError()
+		return true, writeWSErrorEvent(ctx, conn, wsErrorEvent{status: e.HTTPStatus, errType: e.Type, code: e.Code, message: e.Message})
+	}
 	paramErr, ok := asRequestParamError(err)
 	if !ok {
 		return false, nil
@@ -44,12 +48,13 @@ func rejectWSTurn(ctx context.Context, conn *websocket.Conn, err error) (rejecte
 const wsRefusedTurnsWaitFactor = 4
 
 // openDirectClientWS reads the client's first turn and opens the upstream with
-// it. Turns refused for a parameter are answered one by one until a turn can
+// it, which hold holds in the in-flight body budget. Turns that are refused are answered one by one until a turn can
 // run, each giving the client the first-frame timeout again within a fixed total.
 // False means the connection has been closed.
 func (s *Server) openDirectClientWS(
 	ctx context.Context,
 	downConn *websocket.Conn,
+	hold *hubhttp.BodyHold,
 	p *authz.Principal,
 	acc engine.AccountRuntimeInfo,
 	meta engine.RelayMeta,
@@ -77,8 +82,10 @@ func (s *Server) openDirectClientWS(
 			_ = writeWSErrorAndClose(ctx, downConn, http.StatusBadRequest, "invalid_frame", hubhttp.EnsureBilingual(frameErr.Error(), "WebSocket 消息帧格式无效"))
 			return nil, nil, nil, false
 		}
-		var err error
-		sess, refusal, err = s.eng.OpenResponsesWS(ctx, acc, meta, cleanHeaders, cleanFrame)
+		err := hold.Take(len(frame))
+		if err == nil {
+			sess, refusal, err = s.eng.OpenResponsesWS(ctx, acc, meta, cleanHeaders, cleanFrame)
+		}
 		if err == nil {
 			return sess, refusal, frame, true
 		}
@@ -87,6 +94,7 @@ func (s *Server) openDirectClientWS(
 			s.handleDirectWSDialFailure(ctx, downConn, p, touchKey, acc, err, isProbe)
 			return nil, nil, nil, false
 		}
+		hold.Release()
 		touchKey()
 		if writeErr != nil {
 			return nil, nil, nil, false
