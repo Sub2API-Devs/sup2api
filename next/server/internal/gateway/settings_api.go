@@ -79,6 +79,7 @@ type gatewaySettingsInput struct {
 	ClaudeMaxTokens    *ClaudeMaxTokensRule `json:"claude_max_tokens"`
 	MediaDownloadMaxMB *int                 `json:"media_download_max_mb"`
 	MaxRequestBodyMB   *int                 `json:"max_request_body_mb"`
+	MaxInflightBodyMB  *int                 `json:"max_inflight_body_mb"` // 0 is no limit
 	// 0 is no limit, the default.
 	PluginAnswerIdleTimeoutMs *int `json:"plugin_answer_idle_timeout_ms"`
 	ConverterCallTimeoutMs    *int `json:"converter_call_timeout_ms"`
@@ -109,6 +110,7 @@ func (in *gatewaySettingsInput) validate(ctx context.Context) []core.FieldError 
 	check("queue_fallback_wait_seconds", in.QueueFallbackWaitSecond, 0, maxQueueWaitSeconds)
 	check("media_download_max_mb", in.MediaDownloadMaxMB, minMediaDownloadMaxMB, maxMediaDownloadMaxMB)
 	check("max_request_body_mb", in.MaxRequestBodyMB, minMaxRequestBodyMB, maxMaxRequestBodyMB)
+	check("max_inflight_body_mb", in.MaxInflightBodyMB, 0, maxMaxInflightBodyMB)
 	// A time limit is 0 (none) or within its range.
 	limit := func(field string, v *int) {
 		if v == nil || *v == 0 || (*v >= minPluginTimeLimitMs && *v <= maxPluginTimeLimitMs) {
@@ -161,6 +163,9 @@ func (in *gatewaySettingsInput) applyTo(v *GatewaySettings) {
 	}
 	if in.MaxRequestBodyMB != nil {
 		v.MaxRequestBodyMB = *in.MaxRequestBodyMB
+	}
+	if in.MaxInflightBodyMB != nil {
+		v.MaxInflightBodyMB = *in.MaxInflightBodyMB
 	}
 	if in.PluginAnswerIdleTimeoutMs != nil {
 		v.PluginAnswerIdleTimeoutMs = *in.PluginAnswerIdleTimeoutMs

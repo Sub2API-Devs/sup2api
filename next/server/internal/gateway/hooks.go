@@ -611,43 +611,10 @@ func applyPatches(body []byte, patches []*pluginv1.BodyPatch) ([]byte, error) {
 	return out, nil
 }
 
-// hookFields builds the granted field values: raw JSON for body paths and
-// plain text for prompt_text.
-func (c *call) hookFields(hb core.HookBinding) map[string]string {
-	fields := make(map[string]string, len(hb.GrantedFields))
-	for _, f := range hb.GrantedFields {
-		if f == fieldPromptText {
-			limit := hb.Hook.MaxPromptBytes
-			if limit <= 0 {
-				limit = defaultMaxPromptBytes
-			}
-			fields[f] = c.promptText(limit)
-			continue
-		}
-		if r := gjson.GetBytes(c.jsonBody(), f); r.Exists() {
-			fields[f] = r.Raw
-		}
-	}
-	return fields
-}
-
-// promptText extracts (once per body version and limit) the prompt text.
-func (c *call) promptText(limit int) string {
-	if c.promptCache == nil {
-		c.promptCache = map[int]string{}
-	}
-	if s, ok := c.promptCache[limit]; ok {
-		return s
-	}
-	s := extractPromptText(c.jsonBody(), c.ep.Request.PromptTextPaths, limit)
-	c.promptCache[limit] = s
-	return s
-}
-
 // setBody replaces the request body and drops values derived from it.
 func (c *call) setBody(b []byte) {
 	c.body = b
-	c.promptCache = nil
+	c.promptCache, c.hookFieldCache = nil, nil
 	// The model a platform plugin derived from the old body may be wrong for
 	// the new one, so the next checkModel asks again (endpoints with
 	// request.modelSource "plugin" only).
