@@ -67,7 +67,7 @@ func TestManifest(t *testing.T) {
 	}
 	// hostCompat >=0.3.23 <0.4.0 and hostUICompat ^4.4: table filter URL sync
 	// via @sub2api/host useList(..., { url }) and useUrlState.
-	if m.Key != "moderation" || m.Version != "0.16.3" || m.HostCompat != ">=0.3.23 <0.4.0" || m.HostUICompat != "^4.4" || m.UI == nil || m.UI.Native == nil ||
+	if m.Key != "moderation" || m.Version != "0.16.4" || m.HostCompat != ">=0.3.23 <0.4.0" || m.HostUICompat != "^4.4" || m.UI == nil || m.UI.Native == nil ||
 		m.UI.Native.Entry != "ui/native/entry.js" || m.Database == nil || model.Prefix != manifest.TablePrefix(m.Key) {
 		t.Fatalf("manifest = %+v", m)
 	}
