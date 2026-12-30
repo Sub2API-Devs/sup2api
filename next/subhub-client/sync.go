@@ -155,6 +155,10 @@ func (s *Syncer) syncAccount(ctx context.Context, e AccountEvent) error {
 		}
 	}
 	patch := s.accountPatch(ctx, acc, e)
+	dropped, err := s.dropAuthProxy(ctx, acc, e, ref.AccountAPIKey, patch)
+	if err != nil {
+		return err
+	}
 	base, adminKey := s.connection()
 	if len(patch) == 0 || base == "" {
 		return nil
@@ -165,6 +169,9 @@ func (s *Syncer) syncAccount(ctx context.Context, e AccountEvent) error {
 	}
 	if err := s.settleProxy(ctx, e.AccountID, patch, res); err != nil {
 		return err
+	}
+	if dropped && res.taken {
+		s.forgetAuthProxy(ctx, e.AccountID, ref.AccountAPIKey)
 	}
 	_, err = s.Bindings.Store(ctx, e.AccountID, res.remoteID, ref.AccountAPIKey)
 	return err
@@ -198,7 +205,9 @@ func (s *Syncer) accountPatch(ctx context.Context, acc *pluginv1.Account, e Acco
 		patch["proxy_url"] = proxyURL
 	case acc.GetProxy() == nil && proxyChanged && e.Type != EventAccountCreated:
 		// Only for an account without a proxy: clearing it for one whose
-		// proxy cannot be read would send its traffic out directly.
+		// proxy cannot be read would send its traffic out directly. A new
+		// account is left to dropAuthProxy: the hub's account may have
+		// been there before, with a proxy of its own.
 		patch["clear_proxy"] = true
 	case acc.GetProxy() != nil && proxyURL == "" && (bound || proxyChanged):
 		s.Host.warn(ctx, "account proxy not sent to the hub: its protocol, host or port is missing", "account_id", e.AccountID)
