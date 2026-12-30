@@ -18,7 +18,9 @@ use mini_moka::sync::Cache;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-pub(crate) use codec::{compress_zstd_for_url, decode_body_bounded, should_compress_zstd};
+pub(crate) use codec::{
+    compress_zstd_body, compress_zstd_for_url, decode_body_bounded, should_compress_zstd,
+};
 pub use codec::{
     format_reqwest_error, has_compressed_content_encoding, read_decoded_body, response_headers_vec,
 };
@@ -188,7 +190,7 @@ fn build_outbound_headers(
     Ok((header_map, has_content_encoding))
 }
 
-fn prepare_outbound_body(
+async fn prepare_outbound_body(
     spec: &HttpRequestSpec,
     method: &Method,
     parsed_url: &Url,
@@ -206,13 +208,13 @@ fn prepare_outbound_body(
     if let Some(reordered) = maybe_reordered {
         if should_compress_zstd(spec, method, parsed_url, false, &reordered) {
             header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-            return Bytes::from(compress_zstd_for_url(parsed_url, &reordered));
+            return compress_zstd_body(parsed_url, Bytes::from(reordered)).await;
         }
         return Bytes::from(reordered);
     }
     if should_compress_zstd(spec, method, parsed_url, has_content_encoding, &body) {
         header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-        return Bytes::from(compress_zstd_for_url(parsed_url, body.as_ref()));
+        return compress_zstd_body(parsed_url, body).await;
     }
     body
 }
@@ -476,7 +478,8 @@ impl CodexHttpPool {
             has_content_encoding,
             &mut header_map,
             body,
-        );
+        )
+        .await;
 
         let custom_ca = cached_custom_ca()?;
         let tls =

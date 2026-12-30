@@ -166,7 +166,9 @@ func (s *Server) serveDirectClientWS(
 		return
 	}
 
-	sess, refusal, firstFrame, opened := s.openDirectClientWS(wsCtx, downConn, p, acc, meta, cleanHeaders, isProbe)
+	hold := hubhttp.HoldBody(wsCtx)
+	defer hold.Release()
+	sess, refusal, firstFrame, opened := s.openDirectClientWS(wsCtx, downConn, hold, p, acc, meta, cleanHeaders, isProbe)
 	if !opened {
 		return
 	}
@@ -200,6 +202,9 @@ func (s *Server) serveDirectClientWS(
 		_ = writeWSErrorAndClose(wsCtx, downConn, http.StatusBadGateway, "upstream_write_failed", "Failed to send initial turn frame / 发送首轮请求帧失败")
 		return
 	}
+
+	sess.ShapedInitialFrame = nil // sent: not kept for the life of the connection
+	hold.Release()
 
 	s.recordDataplaneOutcome(p, acc, http.StatusOK, sess.HandshakeHeaders, nil, nil, dataplaneOutcomeFlags{isProbe: isProbe, wsHandshakeOnly: true})
 	s.pumpResponsesWS(wsCtx, downConn, sess, p, acc, meta, cleanHeaders, false, isProbe)
@@ -314,54 +319,4 @@ func (s *Server) pumpResponsesWS(
 	obsWG.Wait()
 	_ = sess.Close(websocket.StatusNormalClosure, "")
 	_ = downConn.Close(websocket.StatusNormalClosure, "")
-}
-
-func (s *Server) pumpClientToUpstreamWS(
-	pumpCtx context.Context,
-	downConn *websocket.Conn,
-	sess *engine.UpstreamWSSession,
-	acc engine.AccountRuntimeInfo,
-	meta engine.RelayMeta,
-	turnHeaders map[string]string,
-	preInitialized bool,
-) {
-	turn1Pending := preInitialized && sess.HandshakeLineage != nil && !sess.HandshakeLineage.IsPrewarm
-	for {
-		typ, msg, err := downConn.Read(pumpCtx)
-		if err != nil {
-			_ = sess.Close(sanitizeWSCloseCode(websocket.CloseStatus(err)), "")
-			return
-		}
-		if typ != websocket.MessageText {
-			_ = downConn.Close(websocket.StatusUnsupportedData, "binary frames not supported")
-			_ = sess.Close(websocket.StatusNormalClosure, "")
-			return
-		}
-		toSend, consumedTurn1, shapeErr := s.maybeShapeClientWSFrame(pumpCtx, acc, meta, turnHeaders, msg, sess.HandshakeLineage, turn1Pending)
-		if consumedTurn1 {
-			turn1Pending = false
-		}
-		if rejected, writeErr := rejectWSTurn(pumpCtx, downConn, shapeErr); rejected {
-			if writeErr != nil {
-				_ = sess.Close(websocket.StatusNormalClosure, "")
-				return
-			}
-			if consumedTurn1 {
-				// The handshake was made for the refused turn: what follows is a
-				// new turn, maybe of another conversation.
-				delete(turnHeaders, "x-codex-turn-state")
-				sess.DiscardHandshakeTurn(pumpCtx)
-			}
-			continue
-		}
-		if shapeErr != nil {
-			_ = writeWSErrorAndClose(pumpCtx, downConn, http.StatusBadRequest, "invalid_frame", hubhttp.EnsureBilingual(clientErrorText(shapeErr), "WebSocket 消息帧格式无效"))
-			_ = sess.Close(websocket.StatusNormalClosure, "")
-			return
-		}
-		if wErr := sess.WriteTextFrame(pumpCtx, toSend); wErr != nil {
-			_ = downConn.Close(upstreamErrToDownstreamCloseCode(wErr, pumpCtx), "")
-			return
-		}
-	}
 }

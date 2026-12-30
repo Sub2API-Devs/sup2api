@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::io::{Cursor, Read};
 
+use bytes::Bytes;
 use flate2::read::MultiGzDecoder;
 use http::{header, HeaderMap, HeaderName, Method};
 use url::Url;
@@ -200,6 +201,23 @@ pub(crate) fn compress_zstd_for_url(url: &Url, input: &[u8]) -> Vec<u8> {
     } else {
         zstd::stream::encode_all(Cursor::new(input), 3)
             .unwrap_or_else(|_| crate::zstd_frame::encode_zstd_frame(input))
+    }
+}
+
+/// Bodies from this size on are compressed off the async I/O threads.
+const BLOCKING_ZSTD_MIN_BYTES: usize = 256 * 1024;
+
+/// `compress_zstd_for_url` for the send path: the same bytes, without holding up
+/// the other connections of the thread while a large body is compressed.
+pub(crate) async fn compress_zstd_body(url: &Url, body: Bytes) -> Bytes {
+    if body.len() < BLOCKING_ZSTD_MIN_BYTES {
+        return Bytes::from(compress_zstd_for_url(url, &body));
+    }
+    let (task_url, input) = (url.clone(), body.clone());
+    match tokio::task::spawn_blocking(move || compress_zstd_for_url(&task_url, &input)).await {
+        Ok(compressed) => Bytes::from(compressed),
+        // Only a runtime shutting down or a panic in zstd gets here.
+        Err(_) => Bytes::from(compress_zstd_for_url(url, &body)),
     }
 }
 

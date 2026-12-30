@@ -567,7 +567,7 @@ func TestGoldenEnvironment(t *testing.T) {
 		"CODEX_HUB_ADMIN_PASSWORD", "CODEX_HUB_ADMIN_USERNAME", "CODEX_HUB_ALLOW_PRIVATE", "CODEX_HUB_ALLOW_PRIVATE_PROXY",
 		"CODEX_HUB_AUTH_BASE_URL", "CODEX_HUB_BOOTSTRAP_ADMIN_API_KEY", "CODEX_HUB_CHATGPT_BASE_URL", "CODEX_HUB_CLI_BIN",
 		"CODEX_HUB_IGNORE_SINGLETON_LEASE", "CODEX_HUB_LISTEN", "CODEX_HUB_LOG_LEVEL", "CODEX_HUB_MASTER_KEY",
-		"CODEX_HUB_MAX_BODY_MB", "CODEX_HUB_PG_MAX_CONNS", "CODEX_HUB_REDIS_DB", "CODEX_HUB_REDIS_PREFIX", "CODEX_HUB_SCHEMA",
+		"CODEX_HUB_MAX_BODY_MB", "CODEX_HUB_MAX_INFLIGHT_BODY_MB", "CODEX_HUB_PG_MAX_CONNS", "CODEX_HUB_REDIS_DB", "CODEX_HUB_REDIS_PREFIX", "CODEX_HUB_SCHEMA",
 		"CODEX_HUB_STATE_DIR", "CODEX_HUB_TRUSTED_PROXIES", "DATABASE_URL", "REDIS_URL",
 	}
 	required := map[string]string{"DATABASE_URL": "postgres://localhost/db", "REDIS_URL": "redis://localhost", "CODEX_HUB_MASTER_KEY": "k"}
@@ -583,7 +583,7 @@ func TestGoldenEnvironment(t *testing.T) {
 		t.Errorf("variables read = %v\nwant %v", got, want)
 	}
 	if cfg.ListenAddr != ":18900" || cfg.DBSchema != "codex_hub" || cfg.RedisDB != 1 || cfg.RedisPrefix != "cxhub:" ||
-		cfg.PGMaxConns != 15 || cfg.MaxBodyMB != 256 || cfg.AdminUsername != "admin" || cfg.LogLevel != "info" {
+		cfg.PGMaxConns != 15 || cfg.MaxBodyMB != 320 || cfg.AdminUsername != "admin" || cfg.LogLevel != "info" {
 		t.Errorf("defaults = %+v", cfg.Config)
 	}
 

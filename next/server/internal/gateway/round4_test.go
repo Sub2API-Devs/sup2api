@@ -290,7 +290,7 @@ func TestGatewaySettingsValidation(t *testing.T) {
 		PlatformHotpathTimeoutMs: 9000}.normalized()
 	if !reflect.DeepEqual(n, GatewaySettings{MaxAttempts: 10, PlatformCallTimeoutMs: 100, DefaultHookTimeoutMs: 2000,
 		PlatformHotpathTimeoutMs: 2000, ClaudeMaxTokens: ClaudeMaxTokensRule{Models: map[string]int{"default": 8192}}, MediaDownloadMaxMB: 64,
-		MaxRequestBodyMB: 128}) {
+		MaxRequestBodyMB: 256}) {
 		t.Fatalf("normalized %+v", n)
 	}
 	// The queue numbers are the exception: 0 turns a queue off, and a stored
@@ -372,7 +372,7 @@ func TestGatewaySettingsAPI(t *testing.T) {
 	}
 	if store.v == nil || !reflect.DeepEqual(*store.v, GatewaySettings{MaxAttempts: 5, PlatformCallTimeoutMs: 2000, DefaultHookTimeoutMs: 800,
 		PlatformHotpathTimeoutMs: 300, QueueStickyMaxWaiting: 8, QueueStickyWaitSeconds: 120,
-		MediaDownloadMaxMB: 64, MaxRequestBodyMB: 128}) || store.by != 7 {
+		MediaDownloadMaxMB: 64, MaxRequestBodyMB: 256}) || store.by != 7 {
 		t.Fatalf("stored %+v by %d", store.v, store.by)
 	}
 	if _, cached := g.settings.snap.Peek(); cached {
