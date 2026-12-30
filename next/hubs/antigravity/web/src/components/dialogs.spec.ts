@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import { normalizeAccount } from '@/api/hub'
 import { kit } from '@/kit'
-import { HttpFailure, accountDto, egressDto, mockHub } from '@/testing/fixtures'
+import { HttpFailure, accountDto, mockHub } from '@/testing/fixtures'
 import AccountAuthDialog from './AccountAuthDialog.vue'
 import AccountEditDialog from './AccountEditDialog.vue'
 import AccountTestDialog from './AccountTestDialog.vue'
@@ -12,6 +12,17 @@ import AccountTestDialog from './AccountTestDialog.vue'
 enableAutoUnmount(afterEach)
 
 const account = normalizeAccount(accountDto({ id: 7, name: 'ops-7' }))
+const reachable = {
+  ok: true,
+  verdict: 'reachable',
+  hub: 'antigravity-hub',
+  helper: 'agy',
+  target: 'https://daily-cloudcode-pa.googleapis.com',
+  proxy_display: 'socks5://198.51.100.9:1080',
+  status_code: 200,
+  latency_ms: 1321,
+  message: 'official Google Antigravity upstream reachable via agy / 经 agy 实测 Google Antigravity 官方上游可达'
+}
 const VERIFY_URL = 'https://accounts.google.com/signin/continue?plt=x'
 
 async function open(dialog: Component, target: typeof account | null = account) {
@@ -136,42 +147,48 @@ describe('AccountAuthDialog', () => {
     expect(wrapper.find('[data-testid="btn-add-another"]').exists()).toBe(false)
   })
 
-  it('checks a proxy first and forgets the result once the address changes', async () => {
-    const calls = mockHub({
-      'POST /api/v1/proxies/test': {
-        ok: true,
-        status: 'ok',
-        status_code: 200,
-        latency_ms: 1321,
-        egress: egressDto({ ip: '', country: '', region: '', city: '', org: '', asn_kind: 'idc', asn_risk: 'high', subnet_peers: [2] })
-      }
-    })
+  it('tests the typed proxy, else the saved one, and forgets the result once the address changes', async () => {
+    const calls = mockHub({ 'POST /api/v1/proxies/test': reachable })
     const { wrapper, get, click } = await open(AccountAuthDialog)
-    await click('btn-precheck')
-    expect(calls).toHaveLength(0)
-    await get('input-proxy').setValue('http://198.51.100.9:80')
-    await click('btn-precheck')
-    expect(calls[0].body).toEqual({ proxy_url: 'http://198.51.100.9:80', account_id: 7 })
-    expect(get('precheck-report').text()).toContain('耗时 1321 ms')
-    expect(get('precheck-report').text()).toContain('数据中心机房 · 高风险')
-    expect(get('precheck-report').text()).toContain('同 /24 网段：#2')
+    await click('proxy-test-button')
+    await get('input-proxy').setValue(' socks5://198.51.100.9:1080 ')
+    await click('proxy-test-button')
+    expect(calls.map((call) => call.body)).toEqual([{ account_id: 7 }, { proxy_url: 'socks5://198.51.100.9:1080' }])
+    for (const part of ['1321 ms', 'HTTP 200', 'agy', '官方上游可达']) expect(get('proxy-test-result').text()).toContain(part)
     await get('input-proxy').setValue('http://198.51.100.8:80')
-    expect(wrapper.find('[data-testid="precheck-report"]').exists()).toBe(false)
-  })
-})
+    expect(wrapper.find('[data-testid="proxy-test-result"]').exists()).toBe(false)
 
-describe('ProxyField', () => {
-  it('shows no result when the proxy does not work', async () => {
+    await wrapper.get('[data-testid="check-clear-proxy"] input').setValue(true)
+    expect(get('proxy-test-button').attributes('disabled')).toBeDefined()
+  })
+
+  it('has nothing to test for a new account without an address', async () => {
+    const { get } = await open(AccountAuthDialog, null)
+    expect(get('proxy-test-button').attributes('disabled')).toBeDefined()
+    await get('input-proxy').setValue('http://198.51.100.9:80')
+    expect(get('proxy-test-button').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([
+    ['edge_blocked', 403, 'proxy_challenge_403'],
+    ['proxy_error', 407, 'proxy_auth_required']
+  ])('shows a proxy with the verdict %s as not working', async (verdict, status_code, error_code) => {
+    mockHub({ 'POST /api/v1/proxies/test': { ...reachable, ok: false, verdict, status_code, error_code, message: 'It failed / 没有成功' } })
+    const { get, click } = await open(AccountAuthDialog)
+    await click('proxy-test-button')
+    for (const part of [error_code, `HTTP ${status_code}`, '没有成功']) expect(get('proxy-test-result').text()).toContain(part)
+    expect(get('proxy-test-result').classes()).not.toContain('el-alert--success')
+  })
+
+  it('says why a test could not run', async () => {
     mockHub({
       'POST /api/v1/proxies/test': () => {
-        throw new HttpFailure(502, 'proxy_unreachable', 'The proxy did not answer / 代理无法连接')
+        throw new HttpFailure(503, 'local_bridge_unavailable', 'The agy CLI binary is unavailable / 未找到可执行的 agy 程序')
       }
     })
-    const { wrapper, get, click } = await open(AccountAuthDialog)
-    await get('input-proxy').setValue('http://198.51.100.9:80')
-    await click('btn-precheck')
-    expect(wrapper.find('[data-testid="precheck-report"]').exists()).toBe(false)
-    expect(ElMessage.error).toHaveBeenCalled()
+    const { get, click } = await open(AccountAuthDialog)
+    await click('proxy-test-button')
+    expect(get('proxy-test-result').text()).toContain('未找到可执行的 agy 程序')
   })
 })
 
@@ -265,6 +282,19 @@ describe('AccountEditDialog', () => {
     expect(calls).toMatchObject([{ method: 'PATCH', path: '/api/v1/accounts/7' }])
     expect(calls[0].body).toEqual(body)
     expect(wrapper.emitted('saved')).toHaveLength(1)
+  })
+
+  it('tests the proxy that would be in use after saving', async () => {
+    const calls = mockHub({ 'POST /api/v1/proxies/test': reachable })
+    const { wrapper, get, click } = await open(AccountEditDialog)
+    await click('proxy-test-button')
+    await wrapper.get('input[type="radio"][value="replace"]').setValue(true)
+    expect(get('proxy-test-button').attributes('disabled')).toBeDefined()
+    await get('input-proxy').setValue('http://198.51.100.9:80')
+    await click('proxy-test-button')
+    expect(calls.map((call) => call.body)).toEqual([{ account_id: 7 }, { proxy_url: 'http://198.51.100.9:80' }])
+    await wrapper.get('input[type="radio"][value="clear"]').setValue(true)
+    expect(get('proxy-test-button').attributes('disabled')).toBeDefined()
   })
 
   it('sends nothing that was not changed', async () => {

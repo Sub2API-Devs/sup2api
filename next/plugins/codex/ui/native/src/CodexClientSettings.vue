@@ -153,5 +153,8 @@ function onSelectIdentityMode(raw: SelectOption['value']) {
     <SSettingRow prop="encrypted_rectify_enabled" :label="t('settings.encryptedRectifyEnabled')" :description="t('settings.encryptedRectifyEnabledHint')">
       <SSwitch v-bind="settings.bind('encrypted_rectify_enabled')" data-testid="codex-settings-encrypted-rectify-enabled" />
     </SSettingRow>
+    <SSettingRow prop="require_proxy" :label="t('settings.requireProxy')" :description="t('settings.requireProxyHint')">
+      <SSwitch v-bind="settings.bind('require_proxy')" data-testid="codex-settings-require-proxy" />
+    </SSettingRow>
   </SSettingsGroup>
 </template>

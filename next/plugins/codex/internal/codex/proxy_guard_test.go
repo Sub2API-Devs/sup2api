@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/tidwall/gjson"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -56,6 +57,24 @@ func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
 	if err != nil || avail.GetResults()[0].GetReason() != subhubclient.CodeProxySyncRejected {
 		t.Errorf("availability = %v, %v", avail, err)
 	}
+	// Neither a test nor a usage query may go out through the proxy the hub still has, and that is
+	// all: the account is not disabled for it.
+	states := &stateHost{Host: p.Host()}
+	p.acct.SetHost(states)
+	beside := func() (errs []error) {
+		_, testErr := p.BuildTestRequest(t.Context(), &pluginv1.BuildTestRequestRequest{Account: acc})
+		_, quotaErr := p.BuildQuotaRequest(t.Context(), &pluginv1.BuildQuotaRequestRequest{Account: acc})
+		return []error{testErr, quotaErr}
+	}
+	for i, err := range beside() {
+		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "Codex Hub") || strings.Contains(err.Error(), "hidden") {
+			t.Errorf("request %d: %v", i, err)
+		}
+	}
+	if states.changes != 0 {
+		t.Errorf("the account's state was changed %d times", states.changes)
+	}
+	p.acct.SetHost(states.Host)
 	issues := func() string {
 		r := h.Do(http.MethodPost, subhubclient.IssueSummaryRoutePath, nil, map[string]any{"account_ids": []int64{7, 8}})
 		return gjson.GetBytes(r.GetBody(), "data.accounts.7.code").Str
@@ -69,8 +88,39 @@ func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
 	if _, err := p.BuildUpstream(t.Context(), in); err != nil {
 		t.Errorf("still held back: %v", err)
 	}
+	for i, err := range beside() {
+		if err != nil {
+			t.Errorf("request %d still held back: %v", i, err)
+		}
+	}
 	if code := issues(); code != "" {
 		t.Errorf("issue left = %q", code)
+	}
+}
+
+// A proxy test goes to codex-hub, with its scheme as given.
+func TestProxyTestAsksTheHub(t *testing.T) {
+	hub := newFakeHubServer(t)
+	h := startPlugin(t, newTestPlugin(hub.srv.URL))
+	hub.on(subhubclient.HubProxiesTestPath, replyHub(http.StatusOK,
+		`{"data":{"ok":true,"verdict":"reachable","hub":"codex-hub","helper":"sub2api-codex-cli","status_code":401,"latency_ms":12,"proxy_display":"socks5://u:hidden@203.0.113.7:1080"}}`))
+	for _, scheme := range []string{"socks5", "socks5h", "http"} {
+		out, err := h.Platform.TestProxy(t.Context(), &pluginv1.TestProxyRequest{
+			AccountType: TypeOAuth, Proxy: &pluginv1.AccountProxy{Protocol: scheme, Host: "203.0.113.7", Port: 1080, Username: "u", Password: "hidden"},
+		})
+		if err != nil || !out.GetOk() || out.GetVerdict() != "reachable" || out.GetVia() != "codex-hub / sub2api-codex-cli" || strings.Contains(out.String(), "hidden") {
+			t.Errorf("%s = %v, %v", scheme, out, err)
+		}
+		if got := gjson.Get(hub.lastBody(subhubclient.HubProxiesTestPath), "proxy_url").Str; got != scheme+"://u:hidden@203.0.113.7:1080" {
+			t.Errorf("%s: the hub tested %q", scheme, got)
+		}
+	}
+	asked := hub.count(subhubclient.HubProxiesTestPath)
+	if _, err := h.Platform.TestProxy(t.Context(), &pluginv1.TestProxyRequest{AccountType: TypeOAuth}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("no proxy: %v", err)
+	}
+	if n := hub.count(subhubclient.HubProxiesTestPath); n != asked {
+		t.Errorf("the hub was asked %d times more", n-asked)
 	}
 }
 
@@ -90,6 +140,24 @@ func TestAccountRoutesFailClosedWithoutScope(t *testing.T) {
 	if n := hub.count(subhubclient.HubAccountInfoPath); n != 0 {
 		t.Errorf("the hub was asked %d times", n)
 	}
+}
+
+// stateHost counts the changes of account states.
+type stateHost struct {
+	pluginsdk.Host
+	changes int
+}
+
+type stateClient struct {
+	pluginv1.HostServiceClient
+	h *stateHost
+}
+
+func (h *stateHost) Client() pluginv1.HostServiceClient { return stateClient{h.Host.Client(), h} }
+
+func (c stateClient) SetAccountAutomaticState(ctx context.Context, in *pluginv1.SetAccountAutomaticStateRequest, opts ...grpc.CallOption) (*pluginv1.SetAccountAutomaticStateResponse, error) {
+	c.h.changes++
+	return c.HostServiceClient.SetAccountAutomaticState(ctx, in, opts...)
 }
 
 type clientlessHost struct{ pluginsdk.Host }

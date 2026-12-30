@@ -47,6 +47,16 @@ func (s *Service) HandleHubTest(ctx context.Context, req *pluginv1.HTTPRequest) 
 	return s.hub.HandleHubTest(ctx, req, isHubHealth, isHubOverview)
 }
 
+// TestProxy has codex-hub test a proxy with its own helper.
+func (s *Service) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return s.hub.TestProxy(ctx, in)
+}
+
+// EnsureProxySynced refuses a test or usage query of an account while codex-hub refuses its proxy.
+func (s *Service) EnsureProxySynced(ctx context.Context, accountID int64) error {
+	return s.hub.EnsureProxySynced(ctx, accountID)
+}
+
 // HandleIssueSummary answers which accounts are banned, wait for a verification or have a proxy
 // the hub refused.
 func (s *Service) HandleIssueSummary(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {

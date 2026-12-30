@@ -233,16 +233,18 @@ func TestProxyTest(t *testing.T) {
 		reason string
 	}{
 		"http://ok.test:3128":     {},
+		"http://auth:3128":        {502, "PROXY_AUTH_REQUIRED"},
+		"http://slow:3128":        {502, "PROXY_TIMEOUT"},
 		deadProxy:                 {502, "PROXY_UNREACHABLE"},
 		"http://refuse:3128":      {502, "PROXY_UNREACHABLE"},
 		"http://waf:3128":         {403, "WAF_BLOCKED"},
 		"socks5://u:p@region:108": {403, "UNSUPPORTED_LOCATION"},
 		"":                        {400, ""},
 	} {
-		latency, err := p.TestProxy(context.Background(), cli.Bin, proxy)
+		probe, err := p.TestProxy(context.Background(), cli.Bin, proxy)
 		if want.status == 0 {
-			if err != nil || latency < 1 {
-				t.Errorf("%s: %d ms, %v", proxy, latency, err)
+			if err != nil || probe.LatencyMs < 1 || probe.StatusCode != 200 {
+				t.Errorf("%s: %+v, %v", proxy, probe, err)
 			}
 			continue
 		}
@@ -252,7 +254,14 @@ func TestProxyTest(t *testing.T) {
 		}
 	}
 	wantNoStaging(t, p)
+	if probe, err := p.TestProxy(context.Background(), cli.Bin, "http://unauthenticated:3128"); err != nil || probe.StatusCode != 401 {
+		t.Errorf("refused by Google: %+v, %v", probe, err)
+	}
 	_, err := p.TestProxy(context.Background(), "/nonexistent/agy", "http://ok.test:3128")
+	wantACPError(t, err, 503, "")
+	broken := filepath.Join(t.TempDir(), "agy") // there and executable, but its interpreter is not
+	agytest.WriteExecutable(t, broken, "#!/nonexistent/interpreter\n")
+	_, err = p.TestProxy(context.Background(), broken, "http://ok.test:3128")
 	wantACPError(t, err, 503, "")
 	for _, call := range cli.Calls("usage") {
 		if strings.Contains(strings.Join(call.Args, " "), "--settings") || !strings.HasPrefix(call.Home, stagingRoot(p.stateDir)) {

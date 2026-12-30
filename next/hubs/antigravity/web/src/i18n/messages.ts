@@ -104,10 +104,7 @@ const zh = {
     tainted: '该 IP 关联过受限账号：{account}',
     unchecked: '尚未体检',
     checkedAt: '体检于 {time}',
-    checkBtn: '体检',
-    precheckBtn: '检测代理',
-    precheckNeedsProxy: '请先填写代理地址再检测',
-    precheckOk: '代理可用，agy 经它访问 Google 耗时 {ms} ms'
+    checkBtn: '体检'
   },
   auth: {
     createTitle: '新建账号授权',
@@ -328,10 +325,7 @@ const en: typeof zh = {
     tainted: 'IP used by a restricted account: {account}',
     unchecked: 'Not checked yet',
     checkedAt: 'Checked {time}',
-    checkBtn: 'Check',
-    precheckBtn: 'Test proxy',
-    precheckNeedsProxy: 'Enter a proxy address before testing',
-    precheckOk: 'The proxy works: agy reached Google through it in {ms} ms'
+    checkBtn: 'Check'
   },
   auth: {
     createTitle: 'Authorize Account',

@@ -244,3 +244,24 @@ func TestSessionSealer(t *testing.T) {
 		}
 	}
 }
+
+func TestBillingKeepsWhatWasNotAskedFor(t *testing.T) {
+	st := newStore(t)
+	id := save(t, st, login("one")).Account.ID
+	limit, used, percent := int64(15000), int64(1200), 40.0
+	must(t, st.SaveBilling(t.Context(), id, store.BillingUpdate{Plan: "SuperGrok", MonthlyReadable: true,
+		Billing: store.Billing{MonthlyLimitCents: &limit, MonthlyUsedCents: &used}}))
+	must(t, st.SaveBilling(t.Context(), id, store.BillingUpdate{CreditsReadable: true, Billing: store.Billing{QuotaUsedPercent: &percent}}))
+	acc := load(t, st, id)
+	if acc.MonthlyLimitCents == nil || *acc.MonthlyLimitCents != limit || acc.MonthlyUsedCents == nil || *acc.MonthlyUsedCents != used || acc.PlanType != "SuperGrok" {
+		t.Errorf("the monthly bill is lost: %+v", acc.Billing)
+	}
+	if acc.QuotaUsedPercent == nil || *acc.QuotaUsedPercent != percent {
+		t.Errorf("the credits are not saved: %+v", acc.Billing)
+	}
+	// A month that was read and has no amounts any more is no gap.
+	must(t, st.SaveBilling(t.Context(), id, store.BillingUpdate{MonthlyReadable: true}))
+	if acc := load(t, st, id); acc.MonthlyLimitCents != nil || acc.MonthlyUsedCents != nil || acc.QuotaUsedPercent == nil {
+		t.Errorf("after an empty month: %+v", acc.Billing)
+	}
+}

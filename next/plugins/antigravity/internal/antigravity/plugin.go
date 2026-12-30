@@ -90,6 +90,12 @@ func (p *Plugin) BuildQuotaRequest(ctx context.Context, in *pluginv1.BuildQuotaR
 	return acctpkg.BuildQuotaRequest(in, p.Settings())
 }
 
+// TestProxy implements pluginsdk.ProxyTester: antigravity-hub tests the proxy
+// with agy.
+func (p *Plugin) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return p.acct.TestProxy(ctx, in)
+}
+
 // ParseQuotaResponse implements pluginsdk.QuotaReader.
 func (p *Plugin) ParseQuotaResponse(ctx context.Context, in *pluginv1.ParseQuotaResponseRequest) (*pluginv1.QuotaResult, error) {
 	return p.acct.ParseAndCacheQuotaResponse(ctx, in)

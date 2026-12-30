@@ -12,6 +12,7 @@ function deps(credentials: Record<string, unknown> | null): AccountSaveDeps {
     errors: ref({}),
     credErrors: ref({}),
     proxyUrlToSend: () => '',
+    resolveProxy: async () => true,
     collectCredentials: async () => credentials
   } as unknown as AccountSaveDeps
 }

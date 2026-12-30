@@ -11,7 +11,7 @@
   "icon": "assets/antigravity.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.3.31 <0.4.0",
+  "hostCompat": ">=0.3.34 <0.4.0",
   "hostUICompat": "^4.5",
 
   "capabilities": [
@@ -39,6 +39,7 @@
       "authMethodLabel": { "en": "OAuth", "zh": "OAuth" },
       "sensitiveFields": ["account_api_key", "refresh_token", "access_token"],
       "modelAvailability": true,
+      "proxyTest": true,
       "quota": {
         "query": true,
         "windows": [

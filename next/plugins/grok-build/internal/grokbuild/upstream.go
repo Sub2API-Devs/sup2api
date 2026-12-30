@@ -186,8 +186,12 @@ func (p *Plugin) ResolveModel(_ context.Context, in *pluginv1.ResolveModelReques
 }
 
 // hubCall is the address and the key of a request on an account that no client
-// is behind.
-func (p *Plugin) hubCall(acc *pluginv1.Account) (base, key string, err error) {
+// is behind. There is none while grok-hub refuses the account's proxy: the hub
+// would use the previous one.
+func (p *Plugin) hubCall(ctx context.Context, acc *pluginv1.Account) (base, key string, err error) {
+	if err := p.hub.EnsureProxySynced(ctx, acc.GetId()); err != nil {
+		return "", "", err
+	}
 	if key, err = accountKey(acc); err != nil {
 		return "", "", err
 	}
@@ -196,8 +200,8 @@ func (p *Plugin) hubCall(acc *pluginv1.Account) (base, key string, err error) {
 }
 
 // BuildModelsRequest implements pluginsdk.ModelLister (console "fetch models").
-func (p *Plugin) BuildModelsRequest(_ context.Context, in *pluginv1.BuildModelsRequestRequest) (*pluginv1.BuildModelsRequestResponse, error) {
-	base, key, err := p.hubCall(in.GetAccount())
+func (p *Plugin) BuildModelsRequest(ctx context.Context, in *pluginv1.BuildModelsRequestRequest) (*pluginv1.BuildModelsRequestResponse, error) {
+	base, key, err := p.hubCall(ctx, in.GetAccount())
 	if err != nil {
 		return nil, err
 	}
@@ -211,8 +215,8 @@ func (p *Plugin) BuildModelsRequest(_ context.Context, in *pluginv1.BuildModelsR
 // BuildTestRequest implements pluginsdk.Platform: a short prompt over
 // /v1/responses, or over /v1/chat/completions for an account that serves only
 // that.
-func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
-	base, key, err := p.hubCall(in.GetAccount())
+func (p *Plugin) BuildTestRequest(ctx context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
+	base, key, err := p.hubCall(ctx, in.GetAccount())
 	if err != nil {
 		return nil, err
 	}

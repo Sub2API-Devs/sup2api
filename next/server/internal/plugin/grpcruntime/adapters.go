@@ -29,6 +29,7 @@ const (
 	TimeoutHookDefault     = 300 * time.Millisecond
 	TimeoutHookMax         = 30 * time.Second // CONTRACTS §20.1
 	TimeoutHTTP            = 30 * time.Second
+	TimeoutProxyTest       = 30 * time.Second // TestProxy: connects to an upstream through a proxy
 	TimeoutEvents          = 30 * time.Second
 	TimeoutJobDefault      = 60 * time.Second
 	TimeoutRankDefault     = 200 * time.Millisecond // manifest scheduler.rank.timeoutMs = 0
@@ -155,7 +156,7 @@ func (i *Instance) mapErr(err error) error {
 		return core.ErrInvalidArgument.WithMessage(msg).WithCause(err)
 	case codes.NotFound:
 		return core.ErrNotFound.WithMessage(msg).WithCause(err)
-	case codes.AlreadyExists, codes.Aborted:
+	case codes.AlreadyExists, codes.Aborted, codes.FailedPrecondition:
 		return core.ErrConflict.WithMessage(msg).WithCause(err)
 	case codes.PermissionDenied:
 		return core.ErrPermissionDenied.WithMessage(msg).WithCause(err)
@@ -280,6 +281,19 @@ func (a platformAdapter) BuildBalanceRequest(ctx context.Context, in *pluginv1.B
 
 func (a platformAdapter) ParseBalanceResponse(ctx context.Context, in *pluginv1.ParseBalanceResponseRequest) (*pluginv1.ParseBalanceResponseResponse, error) {
 	return invoke(a.i, ctx, classConsole, TimeoutPlatformConsole, platformOf, pluginv1.PlatformServiceClient.ParseBalanceResponse, in)
+}
+
+// TestProxy answers a FAILED_PRECONDITION with an error code of its own instead
+// of mapErr's conflict: it tells the administrator what to set up first.
+func (a platformAdapter) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	rpc := func(c pluginv1.PlatformServiceClient, ctx context.Context, in *pluginv1.TestProxyRequest, opts ...grpc.CallOption) (*pluginv1.TestProxyResponse, error) {
+		out, err := c.TestProxy(ctx, in, opts...)
+		if status.Code(err) == codes.FailedPrecondition {
+			return nil, core.ErrProxyTestUnavailable.WithMessage(status.Convert(err).Message()).WithDetails(map[string]any{"plugin_key": a.i.pkg.Key})
+		}
+		return out, err
+	}
+	return invoke(a.i, ctx, classConsole, TimeoutProxyTest, platformOf, rpc, in)
 }
 
 // BuildRefreshRequest and ParseRefreshResponse run in the account module's

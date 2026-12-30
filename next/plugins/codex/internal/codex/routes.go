@@ -45,6 +45,7 @@ var (
 	_ pluginsdk.ModelAvailabilityChecker  = (*Plugin)(nil)
 	_ pluginsdk.ErrorClassifier           = (*Plugin)(nil)
 	_ pluginsdk.QuotaReader               = (*Plugin)(nil)
+	_ pluginsdk.ProxyTester               = (*Plugin)(nil)
 	_ pluginsdk.HTTP                      = (*Plugin)(nil)
 	_ pluginsdk.EventHandler              = (*Plugin)(nil)
 	_ pluginsdk.Initializer               = (*Plugin)(nil)

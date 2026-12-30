@@ -81,7 +81,13 @@ function handleCompleted(completed: AuthCompleteResult) {
           <el-input v-model="form.name" :placeholder="t('auth.namePlaceholder')" clearable data-testid="input-name" />
         </el-form-item>
         <el-form-item :label="t('auth.proxyLabel')">
-          <ProxyField v-model="form.proxy" :placeholder="proxyPlaceholder" :account-id="account?.id" :disabled="form.clearProxy" />
+          <ProxyField
+            v-model="form.proxy"
+            :placeholder="proxyPlaceholder"
+            :account-id="account?.id"
+            :has-saved-proxy="account?.has_proxy"
+            :clear-proxy="form.clearProxy"
+          />
           <el-checkbox v-if="account?.has_proxy" v-model="form.clearProxy" data-testid="check-clear-proxy">
             {{ t('auth.clearProxy') }}
           </el-checkbox>

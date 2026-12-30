@@ -429,6 +429,59 @@ func TestAccountCreatedPushesNameAndProxyWithoutStatus(t *testing.T) {
 	}
 }
 
+// An account may have its proxy on codex-hub alone. Only an authorization through a proxy that ends
+// in a direct account, or the removal of the proxy the core had, takes the hub's.
+func TestHubKeepsAProxyTheCoreDoesNotKnow(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_keep"
+	h.sdk.Host.Accounts = map[int64]*pluginv1.Account{701: {
+		Id: 701, Name: "Acct 701", Type: TypeDevice, CredentialsJson: `{"account_api_key":"cxh_ak_701","remote_account_id":9701}`,
+		Properties: &pluginv1.AccountProperties{Status: "active"},
+	}}
+	h.sdk.Host.ResolveProxyTicketFunc = func(context.Context, string) (*pluginv1.AccountProxy, error) {
+		return &pluginv1.AccountProxy{Id: 9, Protocol: "socks5h", Host: "198.51.100.10", Port: 1080}, nil
+	}
+	cleared := 0
+	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		switch {
+		case in.GetMethod() == http.MethodPatch && gjson.GetBytes(in.GetBody(), "clear_proxy").Bool():
+			cleared++
+		case strings.HasSuffix(in.GetUrl(), HubOAuthDeviceStartPath):
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"session_id":"s1","user_code":"A-B","verification_url":"https://auth.openai.com/codex/device","interval":5,"expires_in":900}}`)}, nil
+		case strings.HasSuffix(in.GetUrl(), HubOAuthDevicePollPath):
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"status":"done","account":{"id":9701},"account_api_key":"cxh_ak_701"}}`)}, nil
+		}
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"id":9701}}`)}, nil
+	}
+	expect := func(step string, want int) {
+		t.Helper()
+		if cleared != want {
+			t.Fatalf("%s: the hub was told to drop the proxy %d times, want %d", step, cleared, want)
+		}
+	}
+	h.handleEvents(
+		AccountEvent{Type: EventAccountCreated, AccountID: 701},
+		AccountEvent{Type: EventAccountUpdated, AccountID: 701},
+		AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"name", "priority"}},
+		AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"status"}},
+		AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"name", "credentials"}},
+	)
+	expect("saves without an authorization", 0)
+
+	ticket := map[string]string{"X-Sub2API-Proxy-Ticket": "pt"}
+	if r := h.DoHeaders(http.MethodPost, "/auth/device/start", ticket, map[string]any{"account_id": 701}); r.GetStatus() != http.StatusOK {
+		t.Fatalf("start = %d %s", r.GetStatus(), r.GetBody())
+	}
+	expect("authorized, not saved", 0)
+	if r := h.DoHeaders(http.MethodPost, "/auth/device/poll", ticket, map[string]any{"account_id": 701, "session_id": "s1"}); r.GetStatus() != http.StatusOK || !strings.Contains(string(r.GetBody()), `"done"`) {
+		t.Fatalf("poll = %d %s", r.GetStatus(), r.GetBody())
+	}
+	h.handleEvents(AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"name"}})
+	expect("saved direct", 1)
+	h.handleEvents(AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"name"}})
+	expect("saved again", 1)
+}
+
 func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 	h, sc := newShieldEnv(t, 10*time.Millisecond)
 	svc := h.svc

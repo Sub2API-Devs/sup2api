@@ -42,12 +42,6 @@ export interface EgressReport {
   checked_at: string | null
 }
 
-/** The answer of a proxy test that reached Google; a proxy that did not is an error. */
-export interface ProxyTestResult {
-  latency_ms: number
-  egress: EgressReport | null
-}
-
 export interface FamilyGroup {
   reset_at: string | null
   peer_ids: number[]

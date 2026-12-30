@@ -136,7 +136,9 @@ func (s *AsyncSender) SendAccountRequest(ctx context.Context, req *pluginv1.Send
 	if err == nil && resp != nil && req.GetAccountId() > 0 && simstate.IsChatGPTCookieTarget(req.GetUrl(), s.chatgptHost) {
 		if setCookies := codexprim.ExtractSetCookieHeaders(resp.GetHeaders()); len(setCookies) > 0 {
 			proxyFP := "direct"
-			if obsCtx, ok := simstate.ParseObsContext(req.GetHeaders()[ObsHeaderName]); ok && obsCtx.ProxyFP != "" {
+			// The host names another context when the proxy changed after the request was built.
+			rawObs := cmp.Or(resp.GetHeaders()[ObsHeaderName], req.GetHeaders()[ObsHeaderName])
+			if obsCtx, ok := simstate.ParseObsContext(rawObs); ok && obsCtx.ProxyFP != "" {
 				proxyFP = obsCtx.ProxyFP
 			}
 			s.stateMgr.ApplyCookieUpdatesForURL(rctx, req.GetAccountId(), proxyFP, req.GetUrl(), setCookies, s.store.Now())

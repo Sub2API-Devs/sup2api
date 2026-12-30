@@ -1,6 +1,6 @@
 # Grok Build：`grok_build` 插件与独立服务 `grok-hub`
 
-`grok_build`（目录 `next/plugins/grok-build`，发布者 `sub2api`，现为 `0.4.0`，`hostCompat: ">=0.3.33 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `grok-hub`。`grok-hub`（源码 `next/hubs/grok`）负责 xAI Grok Build 订阅账号的授权、令牌保管与续期、会话、转发和额度查询，并内嵌托管传输 CLI `sub2api-grok-cli`（`next/grok-cli`，对齐 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) `1.0.45`）。
+`grok_build`（目录 `next/plugins/grok-build`，发布者 `sub2api`，现为 `0.4.1`，`hostCompat: ">=0.3.34 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `grok-hub`。`grok-hub`（源码 `next/hubs/grok`）负责 xAI Grok Build 订阅账号的授权、令牌保管与续期、会话、转发和额度查询，并内嵌托管传输 CLI `sub2api-grok-cli`（`next/grok-cli`，对齐 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) `1.0.45`）。
 
 第 1–4 节是现行手册，设计约定见 CONTRACTS §180（共用底座见 §179）。第 5–10 节是 0.3.x 的说明，只作演进参考；其中第 8 节的独立 CLI 用法仍然有效。
 
@@ -74,7 +74,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 - 浏览器打开服务地址就是管理台，可以添加、编辑、测试账号，管理密钥和全局设置，支持中英文与亮暗主题。
 - 对话用主密钥加密后保存在 Valkey，重启后保留。每个响应属于谁的记录保留 7 天，请求量大时要给 Valkey 和进程内存留出余量。
 
-## 3. `grok_build` 0.4.0
+## 3. `grok_build` 0.4.x
 
 ### 3.1 连接配置
 
@@ -83,7 +83,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 - **服务地址** `hub_base_url`，如 `http://127.0.0.1:18910`。地址在内网、局域网或本机时，每个 `sup2api` 节点都要设 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`。
 - **管理密钥** `hub_api_key`，即 `gkh_adm_...`，不能填单号密钥。
 
-保存后点“测试连接”。连接成功后，同一页可以修改 `grok-hub` 的全局设置：默认 Base URL、客户端版本号、客户端标识、User-Agent、每账号对话槽位数（默认 4，0–64）、对话空闲时间（默认 240 分钟，5–1440）、提前续期令牌。这些设置保存在 `grok-hub`，插件不留副本。
+保存后点“测试连接”。连接成功后，同一页可以修改 `grok-hub` 的全局设置：默认 Base URL、客户端版本号、客户端标识、User-Agent、每账号对话槽位数（默认 4，0–64）、对话空闲时间（默认 240 分钟，5–1440）、提前续期令牌，以及 0.4.1 起的强制账号代理和允许 Web SSO 转换（都默认关闭）。这些设置保存在 `grok-hub`，插件不留副本。
 
 “压缩对话请求”（`request_compression_enabled`，默认开）只在 `grok-hub` 管理台的全局设置里。它只影响不小于 64 KiB 的对话请求；怀疑压缩引起上游报错时可以关闭，立即生效。
 
@@ -93,11 +93,13 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 |---|---|---|
 | OAuth | `grok_oauth` | 打开 xAI 登录页，把回调地址 `http://127.0.0.1:<端口>/callback?...` 粘贴回来，端口每次随机，以浏览器地址栏为准；会话 30 分钟有效 |
 | 设备码 | `grok_device` | 在浏览器输入验证码确认，页面自动检查结果；会话最长 15 分钟 |
-| Web SSO | `grok_sso` | 粘贴 Grok 网页的 `sso` Cookie，`grok-hub` 用它完成一次授权，不保存 |
+| Web SSO（默认关闭） | `grok_sso` | 先在 `grok-hub` 设置里开启“允许 Web SSO 转换”，再粘贴 Grok 网页的 `sso` Cookie，`grok-hub` 用它完成一次授权，不保存 |
 | 导入令牌 | `import`（仅 `grok-hub` 内） | 在 `grok-hub` 管理台粘贴已有令牌 |
 | 直接绑定密钥 | 以上三种类型都可以 | `grok-hub` 上已有的账号，填它的 `gkh_ak_...` 即可 |
 
 前四种都会在 `grok-hub` 上得到一个账号和一个单号密钥 `gkh_ak_...`。前三种和直接绑定可以在 `sup2api` 的账号表单里完成；用“导入令牌”建的账号，再到 `sup2api` 绑定它的密钥。
+
+Web SSO 不是官方客户端的登录方式，没有开启时返回 `403 sso_disabled`，`grok-hub` 管理台也不显示这个标签页；建议使用 OAuth 或设备码。已有的 Web SSO 账号不受影响。
 
 在 `sup2api` 授权时使用表单里选的代理。OAuth 和设备码可以选择授权 Team 团队工作区。`agent_id` 每个账号唯一，留空由 `grok-hub` 生成 UUID v5，已有的 UUID v4 继续可用；`base_url` 和客户端身份留空则跟随 `grok-hub` 的全局设置。
 
@@ -145,7 +147,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 | `POST /account/remote` | 读取账号在 `grok-hub` 上的参数 |
 | `POST /account/import-legacy` | 导入一个 0.3.x 账号，返回要保存的新凭证 |
 | `POST /issue/summary` | 账号列表的待处理事项徽标：封禁、待验证、代理被拒 |
-| `POST /billing/probe` | 账号详情“额度与套餐”页的查询 |
+| `POST /billing/probe` | 账号详情“额度与套餐”页的查询，包括月账单 |
 
 ### 3.5 错误与账号处理
 
@@ -154,7 +156,8 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 | 看到的错误 | 含义 | 账号 | 怎么办 |
 |---|---|---|---|
 | `502 proxy_error` | 代理连不上，或代理返回拦截页 | 冷却 1 分钟，连续发生逐次延长，最长 30 分钟 | 检查代理 |
-| 徽标显示“代理未同步” | `grok-hub` 不接受账号绑定的代理（如内网地址） | 停止转发，直到换成可用的代理 | 修正或更换代理，保存后自动恢复 |
+| `400 proxy_required` | `grok-hub` 开启了强制账号代理，而账号没有代理，或要清除代理 | 不受影响 | 给账号设置代理，或关闭该设置 |
+| 徽标显示“代理未同步” | `grok-hub` 不接受账号绑定的代理（如内网地址） | 停止转发，测试、刷新额度和拉取模型也会被拒绝，直到换成可用的代理 | 修正或更换代理，保存后自动恢复 |
 | `400 content_policy_violation` | 内容被 xAI 拒绝 | 不受影响 | 调整请求内容 |
 | `401 upstream_auth_rejected` | 登录已失效 | 停用 30 天 | 重新授权，保存后手动启用 |
 | `403 account_banned` | 账号被 xAI 封禁 | 停用 365 天 | 向 xAI 申诉或更换账号 |
@@ -169,15 +172,23 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 
 ### 3.6 额度
 
-- 在账号列表点“刷新用量”查询当前周期的用量，不定时自动查询。窗口按 xAI 的周期类型显示为周、月、日或本期额度。
+- 在账号列表点“刷新用量”查询当前周期的用量，不定时自动查询。每次只请求官方 CLI 也用的 `/v1/billing?format=credits`，月度金额保留上次查到的值。窗口按 xAI 的周期类型显示为周、月、日或本期额度。
 - 额度用尽时，账号停用到额度重置，到时自动恢复。
 - **中途充值**：刷新用量，查到低于 100% 就解除额度用尽的停用（`ACTION_CLEAR`）。管理员手动停用、封禁和授权失效不受影响。
-- 账号详情的“额度与套餐”页显示套餐、月度用量和预付余额，不改变账号状态。
+- 账号详情的“额度与套餐”页显示套餐、月度用量和预付余额，不改变账号状态。只有在这一页点查询，或在 `grok-hub` 管理台点“更多 → 查询月账单”，才会另外请求月账单 `/v1/billing`。
+
+### 3.7 代理
+
+- 账号没有代理就直连；有代理时全部请求都走它，连不上就报错，不会改为直连。
+- **代理协议按配置原样使用**：`socks5://` 与 `socks5h://` 不互相改写。`socks5h://` 由代理解析 xAI 域名，`socks5://` 由 `sub2api-grok-cli` 在本机解析并检查地址；0.4.0 及以前会把 `socks5://` 当成 `socks5h://`，希望继续由代理解析时，请把代理改成 `socks5h://`。
+- **测试代理**：`sup2api` 的账号弹窗和 `grok-hub` 管理台的账号弹窗都有“测试代理”，由 `sub2api-grok-cli` 经该代理访问 xAI，不发送任何令牌。结果分为：可达、出口 IP 被 Cloudflare 或 WAF 拦截、代理不可用、上游异常、地址无效。“代理”管理页的测试只检查当前网关节点的通用出网能力。
+- **强制账号代理** `require_proxy`（默认关闭）：开启后没有代理的账号不能授权、转发或查询额度，也不能清除账号代理或导入没有代理的账号。
+- 测试内网代理需要 `GROK_HUB_ALLOW_PRIVATE_PROXY=true`。
 
 ## 4. 从 0.3.x 升级
 
 1. 部署 `grok-hub`（第 2 节），确认 `/healthz` 返回 200，取得管理密钥。
-2. 把**所有** `sup2api` 节点先升级到核心 0.3.33，再升级到 `grok_build` 0.4.0。升级后，0.3.x 的账号在导入前不转发请求，建议安排在低峰。
+2. 把**所有** `sup2api` 节点先升级到核心 0.3.34（`grok_build` 0.4.0 只要 0.3.33），再升级到 `grok_build` 0.4.1。升级后，0.3.x 的账号在导入前不转发请求，建议安排在低峰。
 3. 在插件设置里填写服务地址和管理密钥，测试连接。0.3.x 的客户端身份、槽位数等旧设置不会自动带过去，需要时在同一页重新填写。
 4. 在设置页点“**一键同步至 Grok Hub**”。它逐个导入旧账号，保存新的单号密钥，并列出失败的账号和原因。也可以编辑单个账号，点“一键导入至 Grok Hub”后保存；不导入直接保存会被拒绝，并提示先一键导入或重新授权。
 5. 对账号做一次模型测试。
@@ -220,7 +231,7 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 
 ---
 
-**以下第 5–10 节是 0.3.x 的说明，不再适用于 0.4.0**（第 8 节的独立 CLI 用法除外）。
+**以下第 5–10 节是 0.3.x 的说明，不再适用于 0.4.x**（第 8 节的独立 CLI 用法除外）。
 
 本插件（目录 `next/plugins/grok-build`，清单键 `grok_build`，版本 `0.3.2`，发布者 `sub2api`，`hostCompat: ">=0.3.5 <0.4.0"`（0.3.2 起用到核心 0.3.5 的 `QuotaResult.automatic_state`，见第 10 节；0.3.0、0.3.1 是 `>=0.3.0 <0.4.0`（插件协议 4）；0.2.x 是 `>=0.2.0 <0.3.0`（插件协议 3，CONTRACTS §112.10）；0.1.2 及之前是 `>=0.1.321 <0.2.0`），CONTRACTS §144）随 `.s2plugin` 包附带并自托管独立 Rust 传输工具 `sub2api-grok-cli`（`next/grok-cli`，通过极高风险宿主权限 `exec` + `net.direct` 与 `sdk/pluginsdk/clibridge` 向核心通用 `clitransport.Router` 注册私有 Unix socket 传输桥——`net.direct` 无 `scope`，与 `exec` 均由持有 `plugin:grant:critical` 权限的用户批准，放开内核 `seccomp` 外部套接字封锁以允许随包 CLI 直接建立外部连接并自动应用核心下发的账号代理，原生支持 `http` / `https` / `socks5` / `socks5h`，核心零 Grok 专属传输代码），在 `sub2api-next` 中完整对齐官方 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) v`1.0.45` 的协议、传输栈、认证与多媒体能力。
 

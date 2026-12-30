@@ -206,7 +206,7 @@ func (s *Server) respondControlError(c *gin.Context, err error) {
 		return
 	}
 	switch {
-	case errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrAccountNotFound):
+	case errors.Is(err, store.ErrNotFound):
 		hubhttp.RespondError(c, http.StatusNotFound, "not_found", "Requested resource not found / 请求的资源不存在")
 	case errors.Is(err, store.ErrInvalidInput):
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_request", hubhttp.EnsureBilingual(s.eng.Redact(err.Error(), ""), "请求参数无效"))

@@ -83,6 +83,16 @@ describe('GrokBuildSettings', () => {
     expect(f.core.puts.at(-1)).toEqual({ ...CONNECTED, hub_api_key: SECRET_MASK })
   })
 
+  it('shows the proxy requirement and web SSO off unless the hub says otherwise', async () => {
+    const f = await open(CONNECTED, { hub: () => ({ configured: true, reachable: true, settings: { ...HUB, require_proxy: true } }) })
+    expect(REMOTE_DEFAULTS).toMatchObject({ require_proxy: false, web_sso_enabled: false })
+    expect(f.settings.get('require_proxy')).toBe(true)
+    expect(f.settings.get('web_sso_enabled')).toBe(false)
+    await f.get('settings-web-sso').setValue(true)
+    expect(await f.settings.save()).toBe(true)
+    expect(f.put).toHaveBeenCalledWith('/hub/settings', { web_sso_enabled: true })
+  })
+
   it('never sends the settings of one hub to another', async () => {
     const f = await open(CONNECTED)
     await f.get('settings-client-version').setValue('9')

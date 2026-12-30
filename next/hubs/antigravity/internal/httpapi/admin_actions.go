@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
 )
@@ -15,7 +17,7 @@ type probeAccountRequest struct {
 	Prompt string `json:"prompt"`
 }
 
-// proxyCheckRequest names a proxy to test. Without proxy_url the account's own one is meant.
+// proxyCheckRequest names a proxy whose exit is to be judged for an account.
 type proxyCheckRequest struct {
 	ProxyURL  string `json:"proxy_url"`
 	AccountID int64  `json:"account_id"`
@@ -112,17 +114,21 @@ func (s *Server) handleAdhocEgressCheck(c *gin.Context) {
 	hubhttp.RespondData(c, http.StatusOK, rep)
 }
 
-func (s *Server) handleProxyTest(c *gin.Context) {
-	req, ok := s.bindProxyCheck(c)
-	if !ok {
-		return
-	}
-	res, err := s.eng.TestProxy(c.Request.Context(), req.AccountID, req.ProxyURL)
+func (s *Server) testProxy(ctx context.Context, in hubhttp.ProxyTestInput) (*hubhttp.ProxyTestResult, error) {
+	res, err := s.eng.TestProxy(ctx, engine.ProxyTestInput{ProxyURL: in.ProxyURL, AccountID: in.AccountID, Validate: s.validateTestedProxy})
 	if err != nil {
-		s.respondControlError(c, err)
-		return
+		return nil, err // ErrAccountNotFound is a store.ErrNotFound, which the console answers with 404
 	}
-	hubhttp.RespondData(c, http.StatusOK, res)
+	out := hubhttp.ProxyTestResult(*res)
+	return &out, nil
+}
+
+func (s *Server) validateTestedProxy(raw string) (proxyURL, display string, err error) {
+	proxyURL, display, err = crypto.ValidateAndMaskProxyURL(raw)
+	if err == nil {
+		err = crypto.ValidateProxyURLPolicy(proxyURL, s.allowPrivateProxy)
+	}
+	return proxyURL, display, err
 }
 
 func (s *Server) bindProxyCheck(c *gin.Context) (req proxyCheckRequest, ok bool) {

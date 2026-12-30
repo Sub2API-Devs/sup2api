@@ -172,6 +172,7 @@ type Settings struct {
 	AutoResetThresholdDir   string  `json:"auto_reset_threshold_dir"`
 	AutoResetDays           float64 `json:"auto_reset_days"`
 	AutoCreditsEnabled      bool    `json:"auto_credits_enabled"`
+	RequireProxy            bool    `json:"require_proxy"`
 }
 
 // DefaultSettings returns a new Settings populated with official defaults.
@@ -201,6 +202,9 @@ func (s *Settings) EffectiveTelemetryEnabled() bool { return s == nil || s.Telem
 func (s *Settings) EffectiveEncryptedRectifyEnabled() bool {
 	return s == nil || s.EncryptedRectifyEnabled
 }
+
+// EffectiveRequireProxy reports whether accounts without a proxy may not connect at all.
+func (s *Settings) EffectiveRequireProxy() bool { return s != nil && s.RequireProxy }
 
 // EffectiveWSMaxConnections returns the effective per-account WebSocket connection cap.
 func (s *Settings) EffectiveWSMaxConnections() int {
@@ -250,6 +254,7 @@ var SettingsRules = fieldcheck.Fields{
 	"auto_reset_threshold_dir":  fieldcheck.String().OneOf("", ThresholdDirGTE, ThresholdDirLTE),
 	"auto_reset_days":           fieldcheck.Number().Range(0, MaxAutoResetDays),
 	"auto_credits_enabled":      fieldcheck.Bool(),
+	"require_proxy":             fieldcheck.Bool(),
 }
 
 // ParseAndValidateSettings canonicalizes alias keys, validates rawJSON against SettingsRules, trims

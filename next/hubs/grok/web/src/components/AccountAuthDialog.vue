@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { AccountKeyResultBox, generateAgentUuidV5 } from '@subhub/web-kit'
+import { AccountKeyResultBox, generateAgentUuidV5, ProxyTestBox } from '@subhub/web-kit'
+import { fetchHubSettings, testProxy } from '@/api/hub'
 import type { AuthCommonFields, AuthCompleteResult, GrokAccount } from '@/api/types'
 import { t } from '@/kit'
 import type { ImportedProfile } from '@/utils/credentials'
@@ -40,13 +41,33 @@ const completed = ref<AuthCompleteResult | null>(null)
 /** Remounts the tabs, so that a new round starts without the last one's codes and tokens. */
 const round = ref(0)
 
+/** Whether the Hub accepts the cookie of a web login. Off until the settings say otherwise. */
+const webSsoEnabled = ref(false)
+
 const form = reactive({ name: '', proxy_url: '', agent_id: '', base_url: '', identity: emptyIdentity() })
+
+function savedTab(): AuthTab {
+  const tab = TAB_OF_AUTH_TYPE[props.reauthAccount?.auth_type ?? ''] ?? 'oauth'
+  return tab === 'sso' && !webSsoEnabled.value ? 'oauth' : tab
+}
+
+async function loadWebSso() {
+  webSsoEnabled.value = false
+  const enabled = await fetchHubSettings(true).then(
+    ({ settings }) => settings.web_sso_enabled,
+    () => false
+  )
+  if (!enabled || !props.visible) return
+  webSsoEnabled.value = true
+  // Only from the tab that stood in for it: the administrator may have picked another one meanwhile.
+  if (activeTab.value === 'oauth') activeTab.value = savedTab()
+}
 
 function startRound() {
   const account = props.reauthAccount
   completed.value = null
   round.value += 1
-  activeTab.value = TAB_OF_AUTH_TYPE[account?.auth_type ?? ''] ?? 'oauth'
+  activeTab.value = savedTab()
   Object.assign(form, {
     name: account?.name ?? '',
     proxy_url: '',
@@ -59,7 +80,10 @@ function startRound() {
 watch(
   () => props.visible,
   (visible) => {
-    if (visible) startRound()
+    if (visible) {
+      void loadWebSso()
+      startRound()
+    }
     // Forgets the plaintext key however the dialog is closed; the rest stays while it fades out.
     else if (completed.value) completed.value = { ...completed.value, account_api_key: '' }
   },
@@ -149,6 +173,12 @@ function handleCompleted(res: AuthCompleteResult) {
               data-testid="auth-proxy"
               clearable
             />
+            <ProxyTestBox
+              :proxy-url="form.proxy_url"
+              :account-id="reauthAccount?.id"
+              :has-saved-proxy="Boolean(reauthAccount?.proxy_display)"
+              :test-fn="testProxy"
+            />
           </el-form-item>
           <el-form-item :label="t('account.agentIdLabel')" :error="errors.agent_id">
             <AgentIdInput
@@ -176,7 +206,7 @@ function handleCompleted(res: AuthCompleteResult) {
         <el-tab-pane :label="t('authDialog.tabDevice')" name="device">
           <AuthDeviceTab :common-fields="commonFields" :active="visible" :disabled="invalid" @completed="handleCompleted" />
         </el-tab-pane>
-        <el-tab-pane :label="t('authDialog.tabSso')" name="sso">
+        <el-tab-pane v-if="webSsoEnabled" :label="t('authDialog.tabSso')" name="sso">
           <AuthSsoTab :common-fields="commonFields" :disabled="invalid" @completed="handleCompleted" />
         </el-tab-pane>
         <el-tab-pane :label="t('authDialog.tabImport')" name="import">

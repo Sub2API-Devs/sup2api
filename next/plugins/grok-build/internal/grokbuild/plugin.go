@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	Version = "0.4.0"
+	Version = "0.4.1"
 
 	TypeOAuth  = "grok_oauth"
 	TypeDevice = "grok_device"
@@ -61,6 +61,7 @@ var (
 	_ pluginsdk.ModelResolver            = (*Plugin)(nil)
 	_ pluginsdk.ModelAvailabilityChecker = (*Plugin)(nil)
 	_ pluginsdk.QuotaReader              = (*Plugin)(nil)
+	_ pluginsdk.ProxyTester              = (*Plugin)(nil)
 	_ pluginsdk.SettingsValidator        = (*Plugin)(nil)
 	_ pluginsdk.EventHandler             = (*Plugin)(nil)
 )
@@ -77,6 +78,12 @@ func New(_ []byte) (*Plugin, error) {
 	p.auth = &subhubclient.AuthFlow{Client: p.hub, Detached: withoutHubAccount}
 	p.registerRoutes()
 	return p, nil
+}
+
+// TestProxy implements pluginsdk.ProxyTester: grok-hub tests the proxy with its
+// own helper.
+func (p *Plugin) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return p.hub.TestProxy(ctx, in)
 }
 
 func (p *Plugin) registerRoutes() {

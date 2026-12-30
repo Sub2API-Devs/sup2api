@@ -82,15 +82,19 @@ func (s *Service) CheckAccountProxyReady(ctx context.Context, acct *pluginv1.Acc
 	if acct.GetId() <= 0 || s.Host() == nil {
 		return nil
 	}
-	// Not ProxyRejected: that one hides a failed read.
-	issue, _, err := s.hub.Issues.GetIssue(ctx, acct.GetId())
-	if issue.Code == subhubclient.CodeProxySyncRejected {
-		return status.Error(codes.FailedPrecondition, "account proxy was rejected by antigravity-hub and is not synced; update or fix the proxy first / 账号代理未通过 antigravity-hub 同步校验，请先修复代理配置")
+	if err := s.hub.EnsureProxySynced(ctx, acct.GetId()); err != nil {
+		return err
 	}
-	if err != nil {
+	// EnsureProxySynced takes a failed read for a proxy in order.
+	if _, _, err := s.hub.Issues.GetIssue(ctx, acct.GetId()); err != nil {
 		return status.Errorf(codes.Unavailable, "check proxy sync state failed: %v / 读取代理同步状态失败", err)
 	}
 	return nil
+}
+
+// TestProxy has antigravity-hub test a proxy with agy.
+func (s *Service) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return s.hub.TestProxy(ctx, in)
 }
 
 func (s *Service) newSummaryCache() *subhubclient.AccountCache[AccountSummary] {

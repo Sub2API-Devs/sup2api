@@ -2,8 +2,8 @@ package agytest
 
 // script is the fake agy. Refresh tokens containing "revoked" are refused, access tokens starting with "stale" are
 // answered with 401, authorization codes starting with "bad" are not accepted and one starting with "hang" is never
-// answered. A proxy on port 1 is dead, and hosts named "waf", "region" and "refuse" stand for exits that do not reach
-// Google.
+// answered. A proxy on port 1 is dead, and hosts named "waf", "region", "refuse", "auth" and "slow" stand for exits
+// that do not reach Google. Behind "unauthenticated" Google answers a proxy test with 401.
 const script = `#!/usr/bin/env python3
 import json, os, sys, threading, time, urllib.parse
 
@@ -57,6 +57,10 @@ def network_error():
         return 'Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp %s:1: connect: connection refused' % host.hostname
     if host.hostname == "refuse":
         return 'Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": no'
+    if host.hostname == "auth":
+        return 'Post "https://oauth2.googleapis.com/token": Proxy Authentication Required'
+    if host.hostname == "slow":
+        return 'Post "https://oauth2.googleapis.com/token": context deadline exceeded (Client.Timeout exceeded while awaiting headers)'
     if host.hostname == "waf":
         return "HTTP 403: <!DOCTYPE html><html><head><title>Access Denied</title></head></html>"
     if host.hostname == "region":
@@ -92,6 +96,8 @@ def usage():
         print(json.dumps({"status": "ERROR", "error": text}))
         sys.exit(1)
     if token().get("refresh_token", "").endswith("antigravity_proxy_probe"):
+        if urllib.parse.urlparse(proxy).hostname == "unauthenticated":
+            fail("rpc error: code = Unauthenticated desc = Request had invalid authentication credentials")
         fail(network_error() or 'Eligibility check failed: Post "https://daily-cloudcode-pa.googleapis.com": oauth2: "invalid_grant" "Bad Request"')
     refused = sign_in()
     if refused:

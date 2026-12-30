@@ -158,11 +158,12 @@ func newEnv(t *testing.T) *env {
 	enforcer, err := authz.NewEnforcer(ctx, e.st)
 	must(t, err)
 	e.eng, err = engine.New(ctx, engine.Config{
-		Endpoints:  grok.Endpoints{Auth: e.xai.URL, Accounts: e.xai.URL + "/web", CLIBase: e.xai.URL + "/v1", AllowPrivate: true},
-		Store:      e.st,
-		Valkey:     vk,
-		Bridge:     bridgetest.NewClient(t),
-		SSOPollGap: time.Millisecond,
+		Endpoints:         grok.Endpoints{Auth: e.xai.URL, Accounts: e.xai.URL + "/web", CLIBase: e.xai.URL + "/v1", AllowPrivate: true},
+		Store:             e.st,
+		Valkey:            vk,
+		Bridge:            bridgetest.NewClient(t),
+		AllowPrivateProxy: true,
+		SSOPollGap:        time.Millisecond,
 	})
 	must(t, err)
 	api, err := httpapi.NewServer(httpapi.Config{Store: e.st, Valkey: vk, Enforcer: enforcer, Engine: e.eng, AllowPrivateProxy: true})
@@ -251,6 +252,15 @@ func (e *env) importAccount(fields map[string]any) account {
 		e.t.Fatalf("import = %s", r.Body)
 	}
 	return acc
+}
+
+// queryMonth asks for the monthly bill too, which gives an account its plan and amounts.
+func (e *env) queryMonth(id int64) {
+	e.t.Helper()
+	acc, err := e.eng.LoadAccount(context.Background(), id)
+	must(e.t, err)
+	_, err = e.eng.QueryBillingWithMonthly(context.Background(), acc, true)
+	must(e.t, err)
 }
 
 func (e *env) status(id int64) (status, lastError string) {

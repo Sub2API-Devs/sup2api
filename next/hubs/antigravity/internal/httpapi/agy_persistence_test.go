@@ -254,7 +254,7 @@ func TestEphemeralDirsCleanedImmediately(t *testing.T) {
 		"import, dead proxy":   {post("/api/v1/accounts/import", map[string]any{"raw_input": importRT, "proxy_url": "http://h.test:1"}), 502},
 		"import, hung up":      {hangUp("session/new", "/api/v1/accounts/import", map[string]any{"raw_input": importRT}), 0},
 		"proxy":                {post("/api/v1/proxies/test", map[string]any{"proxy_url": testProxy}), 200},
-		"proxy, dead":          {post("/api/v1/proxies/test", map[string]any{"proxy_url": "http://h.test:1"}), 502},
+		"proxy, dead":          {post("/api/v1/proxies/test", map[string]any{"proxy_url": "http://h.test:1"}), 200},
 		"proxy, hung up":       {hangUp("usage", "/api/v1/proxies/test", map[string]any{"proxy_url": testProxy}), 0},
 	} {
 		t.Run(name, func(t *testing.T) {

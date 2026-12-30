@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -98,6 +99,7 @@ type fakeHost struct {
 }
 
 func (h *fakeHost) KV() pluginsdk.KV                   { return h.kv }
+func (h *fakeHost) Logger() *slog.Logger               { return slog.New(slog.DiscardHandler) }
 func (h *fakeHost) Client() pluginv1.HostServiceClient { return fakeClient{h: h} }
 
 func (h *fakeHost) Account(_ context.Context, id int64) (*pluginv1.Account, error) {

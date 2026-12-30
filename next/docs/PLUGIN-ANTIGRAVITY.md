@@ -1,6 +1,6 @@
 # Antigravity：`antigravity` 插件与独立服务 `antigravity-hub`
 
-`antigravity`（目录 `next/plugins/antigravity`，发布者 `sub2api`，现为 `0.1.1`，`hostCompat: ">=0.3.31 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `antigravity-hub`。`antigravity-hub`（源码 `next/hubs/antigravity`）负责 Google AI Pro / Ultra 订阅账号的授权、令牌保管、出口检查、配额与转发。**所有发往 Google 的请求都由官方 `agy` 程序完成**，Hub 自己不向外发请求。
+`antigravity`（目录 `next/plugins/antigravity`，发布者 `sub2api`，现为 `0.1.1`，`hostCompat: ">=0.3.34 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `antigravity-hub`。`antigravity-hub`（源码 `next/hubs/antigravity`）负责 Google AI Pro / Ultra 订阅账号的授权、令牌保管、出口检查、配额与转发。**所有发往 Google 的请求都由官方 `agy` 程序完成**，Hub 自己不向外发请求。
 
 仅供账号所有者用自己的订阅自用。本文是部署与运维手册，设计约定见 CONTRACTS §181，共用底座见 §179。
 
@@ -139,7 +139,16 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 
 Hub 不再联网查询出口 IP。`block_shared_egress` 和 `block_tainted_ip` 按代理本身就能判断；**`block_datacenter_asn` 和 `block_same_subnet24` 只对已存有出口报告的账号有效**，新账号和换过代理的账号没有报告，不会被它们拦下。代理是不是住宅线路、网段是否重复，要在购买和分配代理时自己确认。
 
-换代理前可以测试：Hub 的 `POST /api/v1/proxies/test` 用 `agy` 经待测代理访问官方上游，不影响现有账号。
+换代理前可以测试，不影响现有账号，也不保存任何内容。`sup2api` 的账号弹窗和 Hub 管理台的新建、重新授权、编辑弹窗都有“测试代理”按钮：填了新地址就测新地址，没填就测账号已保存的代理。两处都由 `agy` 经该代理访问 Google（Hub 接口 `POST /api/v1/proxies/test`，约定见 CONTRACTS §179.7、§181.2）：
+
+| 结果 | 含义与处理 |
+|---|---|
+| `reachable` | 可用。Google 回答 401 也算，测试本来就不带账号信息 |
+| `edge_blocked` | 代理通，但出口被拦截（`proxy_challenge_403`）或地区不受支持（`unsupported_location`），换出口 |
+| `proxy_error` | 连不上（`proxy_connect_failed`）、超时（`proxy_timeout`）或代理要求认证（`proxy_auth_required`），检查地址和账号密码 |
+| `invalid_proxy` | 地址不合规或账号没有代理，没有发出请求 |
+
+在 `sup2api` 里粘贴不带协议头的地址时，依次按 `socks5`、`http`、`https` 测试。提示“没能执行”时，先检查插件设置里的 Hub 地址和密钥，以及 Hub 里的 `agy` 是否可用。
 
 出口类型：`isp` 住宅宽带、`commercial` 商业网络、`idc` 数据中心、`rotating` 动态轮换代理网关（没有固定国家和会话，每次请求可能换 IP）、`unknown` 未知。`rotating` 不是机房，但同样不适合长期使用，应在代理用户名里固定国家和会话。
 

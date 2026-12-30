@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { updateAccount } from '@/api/hub'
+import { ProxyTestBox } from '@subhub/web-kit'
+import { testProxy, updateAccount } from '@/api/hub'
 import type { HubAccount, UpdateAccountPayload } from '@/api/types'
 import { t } from '@/kit'
 import { accountLabel } from '@/utils/format'
@@ -68,7 +69,13 @@ async function handleSave() {
             v-if="form.mode === 'replace'"
             v-model="form.proxy"
             :placeholder="t('auth.proxyPlaceholder')"
+          />
+          <ProxyTestBox
+            v-else
             :account-id="account.id"
+            :has-saved-proxy="account.has_proxy"
+            :clear-proxy="form.mode === 'clear'"
+            :test-fn="testProxy"
           />
           <div v-if="form.mode !== 'keep'" class="cxh-muted-text">{{ t('edit.changeHint') }}</div>
         </div>

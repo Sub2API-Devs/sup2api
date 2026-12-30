@@ -108,7 +108,7 @@ const saving = tabbed.saving
 
 // ---------------------------------------------------------------- proxy (CONTRACTS §21.4)
 
-const proxy = useProxyChoice({ basic, errors, canPasteUrl: caps.proxyByURL, accountType: () => props.accountType })
+const proxy = useProxyChoice({ basic, errors, canPasteUrl: caps.proxyByURL, accountType: () => props.accountType, accountId: () => props.account?.id })
 
 // ---------------------------------------------------------------- fetch models from the upstream (CONTRACTS §19)
 
@@ -245,6 +245,7 @@ const { save } = useAccountSave({
   protocols: protocolEdit,
   autoDisable,
   proxyUrlToSend: () => proxy.urlToSend.value,
+  resolveProxy: proxy.resolve,
   collectCredentials,
   showCredentialErrors,
   usageLimit,

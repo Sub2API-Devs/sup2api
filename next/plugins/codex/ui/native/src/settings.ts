@@ -31,6 +31,7 @@ export const REMOTE_DEFAULTS: HubRemoteSettings = {
   ws_max_connections: 8,
   telemetry_enabled: true,
   encrypted_rectify_enabled: true,
+  require_proxy: false,
   ...DEFAULT_AUTOMATION
 }
 
@@ -52,6 +53,7 @@ export const REMOTE_SETTINGS_RULES: Rules<CodexSettingsValue> = {
   ws_max_connections: { type: 'integer', min: 1, max: 1024 },
   telemetry_enabled: { type: 'boolean' },
   encrypted_rectify_enabled: { type: 'boolean' },
+  require_proxy: { type: 'boolean' },
   auto_reset_enabled: { type: 'boolean' },
   auto_reset_threshold_dir: { type: 'string', enum: THRESHOLD_DIRS },
   auto_reset_days: { type: 'number', min: 0, max: 7 },

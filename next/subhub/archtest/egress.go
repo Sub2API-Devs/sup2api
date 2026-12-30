@@ -23,6 +23,17 @@ type EgressRules map[string]EgressRule
 // processWide use net/http's shared transport, which honors HTTP_PROXY and dials any host with Go's own fingerprint.
 var processWide = []string{"DefaultClient", "DefaultTransport", "Get", "Head", "Post", "PostForm"}
 
+// Outbound network and DNS belong to the Hub's local bridge. A name looked up here would tell the resolver of this host
+// what the bridge reaches through an account's proxy, and an unconnected packet socket sends anywhere.
+var (
+	netDials   = []string{"Dial", "DialTimeout", "DialTCP", "DialUDP", "DialIP", "DialUnix", "Dialer"}
+	netPackets = []string{"ListenPacket", "ListenUDP", "ListenMulticastUDP", "ListenIP"}
+	netLookups = []string{
+		"LookupHost", "LookupIP", "LookupAddr", "LookupCNAME", "LookupMX", "LookupNS", "LookupSRV", "LookupTXT", "LookupPort",
+		"ResolveIPAddr", "ResolveTCPAddr", "ResolveUDPAddr", "DefaultResolver", "Resolver",
+	}
+)
+
 // NoEgress returns the rules of a module that opens no connection and starts no process of its own.
 func NoEgress() EgressRules {
 	return EgressRules{
@@ -33,7 +44,7 @@ func NoEgress() EgressRules {
 		"os/exec":                               {},
 		"os":                                    {Names: []string{"StartProcess"}},
 		"syscall":                               {Names: []string{"Connect", "ForkExec", "StartProcess", "Exec"}},
-		"net":                                   {Names: []string{"Dial", "DialTimeout", "DialTCP", "DialUDP", "DialIP", "DialUnix", "Dialer"}},
+		"net":                                   {Names: slices.Concat(netDials, netPackets, netLookups)},
 		"golang.org/x/net/http2":                {},
 		"golang.org/x/net/proxy":                {},
 		"golang.org/x/net/websocket":            {},

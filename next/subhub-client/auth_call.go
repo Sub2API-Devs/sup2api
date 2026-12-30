@@ -182,6 +182,7 @@ func (c *AuthCall) Post(ctx context.Context, path string) (*pluginv1.ExecutionHT
 	if bad := MapHTTPFailure(c.flow.Client.cfg.Identity, r, err, c.Secrets...); bad != nil {
 		return nil, bad
 	}
+	c.noteProxy(ctx, r)
 	return r, nil
 }
 

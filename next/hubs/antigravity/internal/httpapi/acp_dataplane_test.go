@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
@@ -48,9 +49,7 @@ done
 
 func TestACPStreamingToolBridgeAndCountTokens(t *testing.T) {
 	binPath := filepath.Join(t.TempDir(), "fake-agy")
-	if err := os.WriteFile(binPath, []byte(fakeAgyHTTPTestScript), 0o755); err != nil {
-		t.Fatalf("write fake-agy: %v", err)
-	}
+	agytest.WriteExecutable(t, binPath, fakeAgyHTTPTestScript)
 
 	env := setupTestHubWithOptions(t, hubOptions{agyBin: binPath})
 	ctx := context.Background()
@@ -190,9 +189,7 @@ var _ engine.AccountBackend = (*countingAccountBackend)(nil)
 
 func TestACPReauthTokenSyncNoReversePollutionAndNoRedundantTokenWrites(t *testing.T) {
 	binPath := filepath.Join(t.TempDir(), "fake-agy-reauth")
-	if err := os.WriteFile(binPath, []byte(fakeAgyReauthTokenScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, binPath, fakeAgyReauthTokenScript)
 	env := setupTestHubWithOptions(t, hubOptions{agyBin: binPath})
 	ctx := context.Background()
 
