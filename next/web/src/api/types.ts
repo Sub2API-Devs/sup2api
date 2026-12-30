@@ -462,15 +462,22 @@ export interface ProxyProbeResult {
   proxy_created: boolean
 }
 
-/** What a Hub's helper process found at the real upstream through a proxy (AccountType.proxy_test). */
-export interface HubProxyTestResult {
+/** `edge_blocked`: the proxy works, the upstream's Cloudflare / WAF turned its exit IP away. */
+export type ProxyTestVerdict = 'reachable' | 'edge_blocked' | 'proxy_error' | 'upstream_error' | 'invalid_proxy'
+
+/** POST /account-types/:plugin_key/:type/proxy/test: from the core's own probe or the type's plugin. */
+export interface AccountProxyTestResult {
   ok: boolean
-  /** `edge_blocked`: the proxy works, the upstream's Cloudflare / WAF turned its exit IP away. */
-  verdict: 'reachable' | 'edge_blocked' | 'proxy_error' | 'upstream_error' | 'invalid_proxy'
-  hub?: string
-  helper?: string
-  target?: string
+  verdict: ProxyTestVerdict
+  protocol?: ProxyProbeAttempt['protocol']
+  /** Returned only when a scheme-less pasted proxy_url connected on a detected protocol. */
+  proxy_url?: string
   proxy_display?: string
+  target?: string
+  /** What ran the test. */
+  via?: string
+  ip?: string
+  location?: ProxyLocation | null
   status_code?: number
   latency_ms: number
   error_code?: string
@@ -553,8 +560,6 @@ export interface AccountType {
   suggested_model_protocols?: ModelProtocolRule[]
   /** What an account of the type may open through a conversion (its extra_protocols): same family, other families, plugin protocols. */
   selectable_protocols?: SelectableProtocol[]
-  /** Where the type's plugin tests a proxy against the real upstream, from its Hub; absent: the core's own probe. */
-  proxy_test?: { path: string; permission?: string }
 }
 
 /** Who writes the answer of a declared protocol: the core relays the upstream's bytes, or the plugin produces it. */
