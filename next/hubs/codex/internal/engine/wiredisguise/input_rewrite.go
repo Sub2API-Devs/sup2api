@@ -76,14 +76,18 @@ func threadItemTimestampMs(ids TurnIdentity, idx int) int64 {
 	return ts
 }
 
-func statelessHistoricalUserTurnID(ids TurnIdentity, uIdx int, src []byte, userItem gjson.Result) string {
-	logicalThr := cmp.Or(ids.LogicalThreadID, ids.ThreadID)
+func logicalThreadID(ids TurnIdentity) string {
+	return cmp.Or(ids.LogicalThreadID, ids.ThreadID)
+}
+
+// statelessHistoricalUserTurnID derives the ID of user turn uIdx; clock is newStatelessTurnClock(ids), shared by the
+// turns of one request in ascending order.
+func statelessHistoricalUserTurnID(ids TurnIdentity, clock *historicalTurnClock, uIdx int, src []byte, userItem gjson.Result) string {
+	logicalThr := logicalThreadID(ids)
 	seed := "uturn:" + strconv.Itoa(uIdx) + ":" + userTurnItemDigest(src, userItem)
 	turnExplicitTs := ids.StatelessTurnTs
-	if !ids.HasClientTurnStartMs {
-		if thrTs, ok := codexprim.ExtractUUIDv7UnixMs(logicalThr); ok && thrTs >= minPlausibleUUIDv7Ms {
-			turnExplicitTs = historicalTurnTimestampMs(ids.Salt, logicalThr, thrTs, ids.WindowNumber, uIdx, ids.NowMs)
-		}
+	if clock != nil {
+		turnExplicitTs = clock.at(uIdx)
 	}
 	cand := SaltedEntityUUIDv7ForCaller(ids.Salt, ids.UserID, ids.ApiKeyID, "turn:"+logicalThr+":"+seed, turnExplicitTs, ids.NowMs)
 	if len(ids.TurnIDMap) > 0 {
@@ -145,11 +149,12 @@ func planInputTurnIDsFromItems(src []byte, items []gjson.Result, ids TurnIdentit
 		return ids.TurnID, nil
 	}
 	turnIDs := make([]string, len(marks))
+	clock := newStatelessTurnClock(ids)
 	for k := 0; k < len(marks)-1; k++ {
 		if k < len(ids.TurnHistory) && strings.TrimSpace(ids.TurnHistory[k]) != "" {
 			turnIDs[k] = strings.TrimSpace(ids.TurnHistory[k])
 		} else {
-			turnIDs[k] = statelessHistoricalUserTurnID(ids, k, src, marks[k].item)
+			turnIDs[k] = statelessHistoricalUserTurnID(ids, clock, k, src, marks[k].item)
 		}
 	}
 	turnIDs[len(marks)-1] = ids.TurnID

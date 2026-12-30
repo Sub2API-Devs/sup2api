@@ -86,7 +86,7 @@ func run[C Config](proc *httpapi.Process, h Hub[C], cfg C, log *slog.Logger) err
 	return httpapi.RunServer(proc, httpapi.RunOptions{
 		ServiceName: h.Identity.ServiceName,
 		Addr:        rt.cfg.ListenAddr,
-		Handler:     service.Handler,
+		Handler:     httpapi.LimitInflightBodies(service.Handler, rt.cfg),
 		Logger:      log,
 		LogAttrs:    append([]any{"schema", rt.cfg.DBSchema}, service.LogAttrs...),
 		Closers:     rt.closers,

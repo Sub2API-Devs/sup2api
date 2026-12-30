@@ -208,3 +208,12 @@ func isBodyTooLargeError(err error) bool {
 	var maxErr *http.MaxBytesError
 	return errors.As(err, &maxErr)
 }
+
+// refuseOverBodyBudget answers a request whose body the in-flight body budget had no room for.
+func refuseOverBodyBudget(c *gin.Context, err error) bool {
+	if !errors.Is(err, hubhttp.ErrBodyBudget) {
+		return false
+	}
+	hubhttp.WriteHubError(c, hubhttp.BodyBudgetError())
+	return true
+}

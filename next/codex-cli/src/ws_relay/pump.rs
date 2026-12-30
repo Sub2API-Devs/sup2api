@@ -27,6 +27,8 @@ pub(crate) struct UpstreamPump<S> {
     read_budget: Option<usize>,
     queued_pongs: usize,
     pub(crate) close_mirrored: bool,
+    /// The local socket failed, not the upstream.
+    local_failed: bool,
 }
 
 impl<S> UpstreamPump<S>
@@ -41,6 +43,7 @@ where
             read_budget: None,
             queued_pongs: 0,
             close_mirrored: false,
+            local_failed: false,
         }
     }
 
@@ -147,20 +150,45 @@ where
         .await
     }
 
+    /// The next local message; `Ok(None)` once the local side closed. A local
+    /// message over a size limit is answered with a 1009 Close before its error.
     pub(crate) async fn next_local<L>(&mut self, local: &mut L) -> Result<Option<Message>, WsError>
     where
         L: Stream<Item = Result<Message, WsError>> + Unpin,
     {
-        poll_fn(|cx| {
+        let item = poll_fn(|cx| {
             if let Poll::Ready(item) = local.poll_next_unpin(cx) {
-                return Poll::Ready(Ok(item.and_then(Result::ok)));
+                return Poll::Ready(Ok(item));
             }
             match self.poll_incoming(cx) {
                 Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
                 _ => Poll::Pending,
             }
         })
-        .await
+        .await?;
+        match item.transpose() {
+            Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => Ok(None),
+            Err(error) => {
+                self.local_failed = true;
+                if matches!(error, WsError::Capacity(_)) {
+                    self.close_local_too_big().await;
+                }
+                Err(error)
+            }
+            received => received,
+        }
+    }
+
+    async fn close_local_too_big(&mut self) {
+        let close = Message::Close(Some(CloseFrame {
+            code: CloseCode::Size,
+            reason: Utf8Bytes::from_static("message too large"),
+        }));
+        // The queue stays full when the local side stopped reading.
+        let reserve = poll_fn(|cx| self.to_local.poll_reserve(cx));
+        let reserved = tokio::time::timeout(WRITER_DRAIN_TIMEOUT, reserve).await;
+        self.close_mirrored =
+            matches!(reserved, Ok(Ok(()))) && self.to_local.send_item(close).is_ok();
     }
 }
 
@@ -193,8 +221,11 @@ where
         let message = match pump.next_local(&mut local_rx).await {
             Ok(Some(m)) => m,
             Ok(None) => break,
-            Err(_) => {
-                upstream_gone = true;
+            Err(error) => {
+                upstream_gone = !pump.local_failed;
+                if pump.local_failed {
+                    eprintln!("sub2api-codex-cli: local websocket error: {error}");
+                }
                 break;
             }
         };

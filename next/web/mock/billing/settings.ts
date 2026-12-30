@@ -62,7 +62,8 @@ const gatewaySettings = {
   platform_call_timeout_ms: 2000,
   default_hook_timeout_ms: 300,
   platform_hotpath_timeout_ms: 300,
-  max_request_body_mb: 128,
+  max_request_body_mb: 256,
+  max_inflight_body_mb: 0,
   claude_max_tokens: { enabled: false, models: { default: 8192 } as Record<string, number> }
 }
 /** The time limits of plugin answers and converter calls: 0 = no limit, else 1000–3600000 ms; a PUT without one keeps it. */
@@ -73,7 +74,8 @@ const GATEWAY_RANGES: Record<Exclude<keyof typeof gatewaySettings, 'claude_max_t
   platform_call_timeout_ms: [100, 30000],
   default_hook_timeout_ms: [50, 2000],
   platform_hotpath_timeout_ms: [50, 2000],
-  max_request_body_mb: [1, 1024]
+  max_request_body_mb: [1, 1024],
+  max_inflight_body_mb: [0, 65536]
 }
 
 const CLAUDE_MAX_TOKENS = { models: 100, nameLength: 200, max: 1048576, overrideBytes: 64 << 10 }
@@ -147,7 +149,8 @@ on('PUT', '/settings/gateway', (req) => {
     platform_call_timeout_ms: b.platform_call_timeout_ms,
     default_hook_timeout_ms: b.default_hook_timeout_ms,
     platform_hotpath_timeout_ms: b.platform_hotpath_timeout_ms,
-    max_request_body_mb: b.max_request_body_mb
+    max_request_body_mb: b.max_request_body_mb,
+    max_inflight_body_mb: b.max_inflight_body_mb
   })
   if (rule) gatewaySettings.claude_max_tokens = rule
   for (const k of timeouts) gatewayTimeouts[k] = b[k]

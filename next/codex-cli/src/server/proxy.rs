@@ -214,7 +214,7 @@ fn spawn_and_ack_ws_upgrade(
         let local = tokio_tungstenite::WebSocketStream::from_raw_socket(
             TokioIo::new(upgraded),
             tungstenite::protocol::Role::Server,
-            None,
+            Some(ws_relay::local_ipc_ws_config()),
         )
         .await;
         ws_relay::run(local, *socket, conn).await;
