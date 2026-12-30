@@ -55,7 +55,9 @@ type call struct {
 	model         string
 	stream        bool
 
-	promptCache map[int]string
+	promptCache    map[int]string
+	hookFieldCache map[string]hookFieldValue // by path, of the current body (hookField)
+	bodyHold       bodyHold                  // the request's share of the in-flight body budget
 	// bodyVersion counts hook body replacements. scanned/scannedBodyVersion
 	// remember the version whose referenced-model check passed, so the
 	// second checkModel can reuse it; doc caches the parsed document of that
@@ -249,6 +251,7 @@ func (c *call) loadSettings(ctx context.Context) *gwError {
 
 func (c *call) run(ctx context.Context) {
 	defer c.closeErrorBodies()
+	defer c.bodyHold.release()
 	// 1. API key.
 	if e := c.authenticate(ctx); e != nil {
 		c.fail(e)

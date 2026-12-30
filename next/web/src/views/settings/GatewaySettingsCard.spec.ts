@@ -22,7 +22,8 @@ const saved = {
   queue_fallback_wait_seconds: 0,
   claude_max_tokens: { enabled: true, models: { default: 16000, 'claude-x': 4096 } },
   media_download_max_mb: 32,
-  max_request_body_mb: 256
+  max_request_body_mb: 256,
+  max_inflight_body_mb: 0
 }
 
 beforeEach(() => {
@@ -150,11 +151,11 @@ describe('request body limit and platform call timeout (forwarding v2 §8.1, §8
     expect(api.put).toHaveBeenCalledWith('/settings/gateway', expect.objectContaining({ max_request_body_mb: 512 }))
   })
 
-  it('falls back to 128 when the server sends none, refuses a fraction and shows the server range error', async () => {
+  it('falls back to 256 when the server sends none, refuses a fraction and shows the server range error', async () => {
     api.get.mockResolvedValue({ ...saved, max_request_body_mb: undefined })
     const w = await render()
     const input = w.get('input[name="max_request_body_mb"]')
-    expect((input.element as HTMLInputElement).value).toBe('128')
+    expect((input.element as HTMLInputElement).value).toBe('256')
 
     await input.setValue('1.5')
     await save(w)
@@ -171,6 +172,25 @@ describe('request body limit and platform call timeout (forwarding v2 §8.1, §8
     )
     await save(w)
     expect(field(w, 'max_request_body_mb').text()).toContain('取值范围为 1 到 1024')
+  })
+
+  it('shows the in-flight budget, 0 when the server sends none, and saves it', async () => {
+    api.get.mockResolvedValue({ ...saved, max_inflight_body_mb: undefined })
+    const w = await render()
+    const input = w.get('input[name="max_inflight_body_mb"]')
+    expect((input.element as HTMLInputElement).value).toBe('0')
+    expect(input.attributes('min')).toBe('0')
+    expect(input.attributes('max')).toBe('65536')
+    const row = field(w, 'max_inflight_body_mb').text()
+    expect(row).toContain('在途请求体总预算')
+    expect(row).toContain('0 表示不限')
+    expect(row).toContain('503')
+
+    await input.setValue('2048')
+    await save(w)
+    expect(api.put).toHaveBeenCalledWith('/settings/gateway', expect.objectContaining({ max_inflight_body_mb: 2048 }))
+    i18n.global.locale.value = 'en'
+    expect(field(await render(), 'max_inflight_body_mb').text()).toContain('In-flight request body budget')
   })
 
   it('describes the platform call timeout as the error classification and disconnect policy calls, in both languages', async () => {

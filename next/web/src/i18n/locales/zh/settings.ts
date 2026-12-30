@@ -126,6 +126,7 @@ export default {
       queue_fallback_max_waiting: '最多排队数',
       queue_fallback_wait_seconds: '最长等待',
       max_request_body_mb: '请求体上限',
+      max_inflight_body_mb: '在途请求体总预算',
       media_download_max_mb: '媒体下载上限',
       plugin_answer_idle_timeout_ms: '插件回答空闲时限',
       converter_call_timeout_ms: '转换调用时限',
@@ -150,7 +151,9 @@ export default {
       default_hook_timeout_ms: 'manifest 未设置超时的钩子使用此值。',
       platform_hotpath_timeout_ms: '每个请求在调度前不属于钩子的平台调用超时：解析模型、为准入估算用量。',
       max_request_body_mb:
-        '每个网关请求的请求体大小上限（MB），超出返回 413；WebSocket 的单条消息也按它限制。这是唯一的请求大小上限，端点、账号分组和插件都不能另设。',
+        '每个网关请求的请求体大小上限（MB），超出返回 413；WebSocket 的单条消息也按它限制。这是单个请求唯一的大小上限，端点、账号分组和插件都不能另设。',
+      max_inflight_body_mb:
+        '每个节点同时处理的请求，请求体合计最多占用多少（MB），用来防止多个大请求同时到达时耗尽内存。0 表示不限；超出时新请求返回 503，客户端可稍后重试。',
       media_download_max_mb: '请求转换到 Gemini 时下载 http(s) 图片等媒体，单个文件的大小上限（MB）。',
       plugin_answer_idle_timeout_ms:
         '负责回答的插件连续这么久没有任何输出，就判这次尝试失败并换号。0 表示不限：插件挂住时，这次请求会一直占着账号和密钥的并发，直到客户端离开或插件进程结束。',
