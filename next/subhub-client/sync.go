@@ -134,7 +134,7 @@ func (s *Syncer) connection() (base, key string) {
 func (s *Syncer) syncAccount(ctx context.Context, e AccountEvent) error {
 	h := s.Host.host()
 	created := e.Type == EventAccountCreated
-	if h == nil || !created && !e.Changed("name", "proxy", "proxy_id", "credentials") {
+	if h == nil || !created && !e.Changed("name", "proxy", "proxy_id", "proxy_url", "credentials") {
 		return nil
 	}
 	acc, err := h.Account(ctx, e.AccountID)
@@ -201,9 +201,10 @@ func (s *Syncer) accountPatch(ctx context.Context, acc *pluginv1.Account, e Acco
 	}
 	proxyURL := FormatAccountProxyURL(acc.GetProxy())
 	switch {
-	case proxyURL != "" && (bound || proxyChanged):
+	case proxyURL != "" && (bound || proxyChanged || e.Changed("proxy_url")):
 		patch["proxy_url"] = proxyURL
 	case acc.GetProxy() == nil && proxyChanged && e.Type != EventAccountCreated:
+		// "proxy_url" alone never clears: it names an address that was given.
 		// Only for an account without a proxy: clearing it for one whose
 		// proxy cannot be read would send its traffic out directly. A new
 		// account is left to dropAuthProxy: the hub's account may have
