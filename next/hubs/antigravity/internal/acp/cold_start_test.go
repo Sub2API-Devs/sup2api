@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 )
 
 // The account changes while a worker of its former credentials still starts, and a /usage command with the new ones
@@ -33,9 +35,7 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN)
 	if strings.Count(script, "SIG_IGN") != 1 || strings.Count(script, "except OSError: pass") != 1 {
 		t.Fatal("the fake agy has changed")
 	}
-	if err := os.WriteFile(p.bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, p.bin, script)
 	old := p.input("MODE:echo hi")
 	old.Tokens.RefreshToken, old.CredVersion = "rt-OLD", 1
 	done := make(chan error, 1)
@@ -84,9 +84,7 @@ func TestAccountChangeWaitsForStoppingWorker(t *testing.T) {
 			p := newFakePool(t, PoolConfig{})
 			script := strings.Replace(fakeAgy, "home = os", "import signal\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nhome = os", 1)
 			script += "\ntime.sleep(60)\n" // outlives its stdin
-			if err := os.WriteFile(p.bin, []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			agytest.WriteExecutable(t, p.bin, script)
 			if _, _, err := p.run(p.input("MODE:echo hi")); err != nil {
 				t.Fatal(err)
 			}
@@ -106,9 +104,7 @@ func TestAccountChangeWaitsForStoppingWorker(t *testing.T) {
 func TestCloseEndsStartsAndUsage(t *testing.T) {
 	t.Parallel()
 	p := newFakePool(t, PoolConfig{})
-	if err := os.WriteFile(p.bin, []byte("#!/bin/sh\n: > \"$HOME/running$1\"\nexec sleep 60\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, p.bin, "#!/bin/sh\n: > \"$HOME/running$1\"\nexec sleep 60\n")
 	errs := make(chan error, 2)
 	go func() { _, _, err := p.run(p.input("hi")); errs <- err }()
 	go func() { _, _, err := p.RunUsageCommand(context.Background(), p.input("")); errs <- err }()

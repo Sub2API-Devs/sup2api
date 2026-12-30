@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
@@ -66,9 +68,7 @@ for line in sys.stdin:
 func newACPTestEngine(t *testing.T) (*Engine, *recordingBackend, string) {
 	t.Helper()
 	stateDir, bin := t.TempDir(), filepath.Join(t.TempDir(), "agy")
-	if err := os.WriteFile(bin, []byte(rotatingAgy), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, bin, rotatingAgy)
 	backend := &recordingBackend{}
 	e, err := New(Config{
 		ACP:      acp.NewPool(acp.PoolConfig{StateDir: stateDir}),
@@ -173,5 +173,27 @@ func TestACPFailureKeepsRotatedTokenAndAppealURL(t *testing.T) {
 				t.Fatalf("error of a ban: %+v", he)
 			}
 		})
+	}
+}
+
+// Whichever of several changes comes last, the pool follows the settings that are in force.
+func TestConcurrentSettingsLeaveThePoolInStep(t *testing.T) {
+	e, _, _ := newACPTestEngine(t)
+	for round := range 200 {
+		var wg sync.WaitGroup
+		for _, raw := range []string{`{"require_proxy":true}`, `{"require_proxy":false}`} {
+			wg.Go(func() {
+				if err := e.UpdateSettings([]byte(raw)); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		_, _, err := e.acpPool.RunUsageCommand(t.Context(), acp.TurnInput{AccountID: 1, AgyBin: "/nonexistent/agy"})
+		var ae *acp.ACPError
+		refused := errors.As(err, &ae) && ae.ProxyUnreachable
+		if want := e.Settings().RequireProxy; refused != want {
+			t.Fatalf("round %d: require_proxy is %v, the pool says %v (%v)", round, want, refused, err)
+		}
 	}
 }

@@ -197,46 +197,14 @@ func (e *Engine) CheckProxyEgress(ctx context.Context, accountID int64, proxyURL
 		rep := BuildStaticEgressReport("", accountID, e.Peers(ctx).Egress, settings)
 		return &rep, nil
 	}
-	res, err := e.TestProxy(ctx, accountID, proxyURL)
-	if err != nil {
-		return nil, err
-	}
-	return &res.Egress, nil
-}
-
-// ProxyTestResult is the payload of POST /api/v1/proxies/test.
-type ProxyTestResult struct {
-	OK         bool         `json:"ok"`
-	Status     string       `json:"status"`
-	StatusCode int          `json:"status_code"`
-	LatencyMs  int64        `json:"latency_ms"`
-	TargetURL  string       `json:"target_url"`
-	Message    string       `json:"message"`
-	Egress     EgressReport `json:"egress"`
-}
-
-// TestProxy sends agy through proxyURL, or through the account's own proxy when that is empty, to Google.
-func (e *Engine) TestProxy(ctx context.Context, accountID int64, proxyURL string) (*ProxyTestResult, error) {
-	proxyURL, err := e.resolveOnboardingProxy(ctx, accountID, strings.TrimSpace(proxyURL), false)
-	if err != nil {
-		return nil, err
-	}
-	if proxyURL == "" {
-		return nil, invalidRequest("proxy_url is required / 请填写代理地址")
-	}
 	if err := e.checkBridge(); err != nil {
 		return nil, err
 	}
-	settings := e.Settings()
-	latency, err := e.acpPool.TestProxy(ctx, settings.AgyBin, proxyURL)
-	if err != nil {
+	if _, err := e.acpPool.TestProxy(ctx, settings.AgyBin, proxyURL); err != nil {
 		return nil, e.proxyTestError(ctx, err, proxyURL)
 	}
-	return &ProxyTestResult{
-		OK: true, Status: "ok", StatusCode: http.StatusOK, LatencyMs: latency, TargetURL: acp.ProxyTestTarget,
-		Message: fmt.Sprintf("agy reached Google through the proxy in %d ms / agy 已经由代理连通 Google，耗时 %d 毫秒", latency, latency),
-		Egress:  BuildStaticEgressReport(proxyURL, accountID, e.Peers(ctx).Egress, settings),
-	}, nil
+	rep := BuildStaticEgressReport(proxyURL, accountID, e.Peers(ctx).Egress, settings)
+	return &rep, nil
 }
 
 func (e *Engine) proxyTestError(ctx context.Context, err error, proxyURL string) *hubcore.HubError {

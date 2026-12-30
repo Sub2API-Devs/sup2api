@@ -7,7 +7,7 @@ import {
   type AccountsQuery,
   type RawRecord
 } from '@subhub/web-kit'
-import { apiRequest } from '@/kit'
+import { apiRequest, kit } from '@/kit'
 import type {
   AccountQuota,
   AuthCommonFields,
@@ -21,7 +21,6 @@ import type {
   OAuthExchangePayload,
   OAuthStartResponse,
   OverviewStats,
-  ProxyTestResult,
   QuotaWindow,
   TestAccountPayload,
   TestAccountResult,
@@ -153,12 +152,8 @@ export async function checkAccountEgress(id: number): Promise<EgressReport | nul
   return normalizeEgress(r.egress)
 }
 
-/** Sends agy through a proxy before it is saved; accountId keeps an account from being reported as its own neighbour. */
-export async function testProxy(proxyUrl: string, accountId?: number): Promise<ProxyTestResult> {
-  const body = accountId ? { proxy_url: proxyUrl, account_id: accountId } : { proxy_url: proxyUrl }
-  const r = asRecord(await apiRequest<unknown>('/api/v1/proxies/test', { method: 'POST', body }))
-  return { latency_ms: num(r.latency_ms), egress: normalizeEgress(r.egress) }
-}
+/** Tests a proxy through agy before it is saved, or the saved one of an account. */
+export const { testProxy } = kit.adminApi
 
 function normalizeAuthResult(raw: unknown): AuthCompleteResult {
   const r = asRecord(raw)

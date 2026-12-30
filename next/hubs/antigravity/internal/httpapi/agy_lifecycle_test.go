@@ -16,6 +16,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
 )
 
@@ -167,53 +168,88 @@ func TestLoginAndImportStoreTheAccount(t *testing.T) {
 	}
 }
 
+// CONTRACTS section 179.7: a proxy that does not work is an answer too.
 func TestProxyTestEndpoint(t *testing.T) {
 	t.Parallel()
 	env := setupTestHub(t)
 	acc := env.addAccount(t, "p", func(in *store.UpsertAccountInput) { in.ProxyURL = testProxy })
-	var ok struct {
-		Data struct {
-			OK        bool   `json:"ok"`
-			Status    string `json:"status"`
-			Code      int    `json:"status_code"`
-			LatencyMs int64  `json:"latency_ms"`
-			TargetURL string `json:"target_url"`
-			Message   string `json:"message"`
-			Egress    struct {
-				Verdict   string `json:"verdict"`
-				ProxyHost string `json:"proxy_host"`
-			} `json:"egress"`
-		} `json:"data"`
-	}
-	// Without an address in the request the account's own proxy is meant.
-	for _, body := range []map[string]any{{"proxy_url": testProxy}, {"account_id": acc.Account.ID}} {
-		st, raw := env.post(t, "/api/v1/proxies/test", body)
-		if err := json.Unmarshal([]byte(raw), &ok); err != nil || st != http.StatusOK {
-			t.Fatalf("test = %d %s", st, raw)
-		}
-		d := ok.Data
-		if !d.OK || d.Status != "ok" || d.Code != 200 || d.LatencyMs < 1 || d.TargetURL != "https://daily-cloudcode-pa.googleapis.com" || d.Message == "" || d.Egress.Verdict == "" || d.Egress.ProxyHost != "proxy.test" {
-			t.Fatalf("answer %s", raw)
-		}
-	}
-	for proxy, want := range map[string]struct {
-		status int
-		code   string
+	direct := env.addAccount(t, "direct", nil)
+	const path = "/api/v1/proxies/test"
+	for name, tc := range map[string]struct {
+		body    map[string]any
+		verdict string
+		status  int
+		code    string
+		proxy   string // agy is given; none means that it does not start
 	}{
-		"":                                 {400, "invalid_request"},
-		"ftp://x.test":                     {400, "invalid_proxy_url"},
-		"http://u:secret-pw@h.test:1":      {502, "proxy_error"},
-		"http://u:secret-pw@waf:80":        {403, "waf_blocked"},
-		"socks5h://u:secret-pw@region:108": {403, "unsupported_location"},
+		"address":         {map[string]any{"proxy_url": testProxy}, "reachable", 200, "", testProxy},
+		"of an account":   {map[string]any{"account_id": acc.Account.ID}, "reachable", 200, "", testProxy},
+		"address first":   {map[string]any{"account_id": acc.Account.ID, "proxy_url": "http://u:secret-pw@h.test:1"}, "proxy_error", 0, "proxy_connect_failed", "http://u:secret-pw@h.test:1"},
+		"socks5 stays":    {map[string]any{"proxy_url": "socks5://u:secret-pw@ok.test:1080"}, "reachable", 200, "", "socks5://u:secret-pw@ok.test:1080"},
+		"401 of Google":   {map[string]any{"proxy_url": "http://unauthenticated:80"}, "reachable", 401, "", "http://unauthenticated:80"},
+		"blocked":         {map[string]any{"proxy_url": "http://u:secret-pw@waf:80"}, "edge_blocked", 403, "proxy_challenge_403", "http://u:secret-pw@waf:80"},
+		"region":          {map[string]any{"proxy_url": "socks5h://u:secret-pw@region:108"}, "edge_blocked", 403, "unsupported_location", "socks5h://u:secret-pw@region:108"},
+		"login":           {map[string]any{"proxy_url": "http://u:secret-pw@auth:80"}, "proxy_error", 407, "proxy_auth_required", "http://u:secret-pw@auth:80"},
+		"slow":            {map[string]any{"proxy_url": "http://u:secret-pw@slow:80"}, "proxy_error", 0, "proxy_timeout", "http://u:secret-pw@slow:80"},
+		"other scheme":    {map[string]any{"proxy_url": "ftp://u:secret-pw@x.test:21"}, "invalid_proxy", 0, "invalid_proxy_url", ""},
+		"metadata":        {map[string]any{"proxy_url": "http://u:secret-pw@169.254.169.254:80"}, "invalid_proxy", 0, "invalid_proxy_url", ""},
+		"without a proxy": {map[string]any{"account_id": direct.Account.ID}, "invalid_proxy", 0, "missing_proxy_url", ""},
 	} {
-		if st, raw := env.post(t, "/api/v1/proxies/test", map[string]any{"proxy_url": proxy}); st != want.status || !strings.Contains(raw, want.code) || strings.Contains(raw, "secret-pw") {
-			t.Errorf("%q = %d %s, want %+v", proxy, st, raw, want)
+		before := len(env.agy.Calls("usage"))
+		st, raw := env.post(t, path, tc.body)
+		var doc struct {
+			Data *engine.ProxyTestResult `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil || st != http.StatusOK || doc.Data == nil {
+			t.Errorf("%s = %d %s", name, st, raw)
+			continue
+		}
+		d := *doc.Data
+		if d.OK != (tc.verdict == "reachable") || d.Verdict != tc.verdict || d.StatusCode != tc.status || d.ErrorCode != tc.code ||
+			d.Hub != "antigravity-hub" || d.Helper != "agy" || d.Target != "https://daily-cloudcode-pa.googleapis.com" ||
+			!strings.Contains(d.Message, " / ") || strings.Contains(raw, "secret-pw") {
+			t.Errorf("%s: %s, want %+v", name, raw, tc)
+		}
+		calls := env.agy.Calls("usage")[before:]
+		if tc.proxy == "" {
+			if len(calls) != 0 {
+				t.Errorf("%s: agy ran %+v", name, calls)
+			}
+			continue
+		}
+		if len(calls) != 1 || calls[0].Proxy != tc.proxy || d.LatencyMs < 1 || d.ProxyDisplay == "" {
+			t.Errorf("%s: agy ran %+v for %s", name, calls, raw)
 		}
 	}
-	if st, _, raw := doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/proxies/test", acc.AccountAPIKey, nil, map[string]any{"proxy_url": testProxy}); st != http.StatusForbidden && st != http.StatusUnauthorized {
+
+	for name, tc := range map[string]struct {
+		body map[string]any
+		st   int
+		code string
+	}{
+		"nothing to test":              {map[string]any{}, 400, "missing_proxy_url"},
+		"unknown account":              {map[string]any{"account_id": 987654}, 404, "not_found"},
+		"unknown account, own address": {map[string]any{"account_id": 987654, "proxy_url": testProxy}, 404, "not_found"},
+	} {
+		if st, raw := env.post(t, path, tc.body); st != tc.st || !strings.Contains(raw, tc.code) {
+			t.Errorf("%s = %d %s", name, st, raw)
+		}
+	}
+	if st, _, raw := doJSON(t, http.MethodPost, env.srv.URL+path, acc.AccountAPIKey, nil, map[string]any{"proxy_url": testProxy}); st != http.StatusForbidden && st != http.StatusUnauthorized {
 		t.Errorf("with an account key = %d %s", st, raw)
 	}
 	env.wantNoStaging(t)
+
+	// Without agy nothing is known about the proxy, and an address that breaks a rule is still one.
+	if err := os.Remove(env.agy.Bin); err != nil {
+		t.Fatal(err)
+	}
+	if st, raw := env.post(t, path, map[string]any{"proxy_url": testProxy}); st != http.StatusServiceUnavailable || !strings.Contains(raw, "local_bridge_unavailable") {
+		t.Errorf("without agy = %d %s", st, raw)
+	}
+	if st, raw := env.post(t, path, map[string]any{"proxy_url": "ftp://x.test:21"}); st != http.StatusOK || !strings.Contains(raw, "invalid_proxy_url") {
+		t.Errorf("a bad address without agy = %d %s", st, raw)
+	}
 }
 
 // Another proxy, or none, ends the running agy and its login at once and leaves nothing of it on disk.

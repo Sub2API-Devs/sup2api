@@ -162,6 +162,23 @@ func TestOnlyGoogleProvesTheProxy(t *testing.T) {
 	}
 }
 
+func TestUnusableProxyReasons(t *testing.T) {
+	for _, tc := range []struct {
+		out    string
+		runErr error
+		reason string
+	}{
+		{`Post "https://oauth2.googleapis.com/token": Proxy Authentication Required`, io.ErrUnexpectedEOF, "PROXY_AUTH_REQUIRED"},
+		{`Post "https://oauth2.googleapis.com/token": Proxy Authorization Required`, io.ErrUnexpectedEOF, "PROXY_AUTH_REQUIRED"},
+		{`proxyconnect tcp: dial tcp 198.51.100.1:80: i/o timeout`, io.ErrUnexpectedEOF, "PROXY_TIMEOUT"},
+		{"", context.DeadlineExceeded, "PROXY_TIMEOUT"},
+		{"proxyconnect tcp: dial tcp 198.51.100.1:80: connect: connection refused", io.ErrUnexpectedEOF, "PROXY_UNREACHABLE"},
+		{`socks connect tcp 198.51.100.1:1080->oauth2.googleapis.com:443: general SOCKS server failure`, io.ErrUnexpectedEOF, "PROXY_UNREACHABLE"},
+	} {
+		wantACPError(t, classifyProxyTest(tc.out, tc.runErr), 502, tc.reason)
+	}
+}
+
 func TestAttachmentsInTheSystemInstruction(t *testing.T) {
 	for _, key := range []string{"systemInstruction", "system_instruction"} {
 		for part, bad := range map[string]string{

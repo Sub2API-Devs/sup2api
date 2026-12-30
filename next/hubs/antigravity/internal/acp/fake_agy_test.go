@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 )
 
 // fakeAgy speaks `agy acp` over stdio. The first "MODE:<name>" in a prompt selects its behavior, and every request is
@@ -142,9 +144,7 @@ func newFakePool(t *testing.T, cfg PoolConfig) *fakePool {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "agy")
-	if err := os.WriteFile(bin, []byte(fakeAgy), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, bin, fakeAgy)
 	cfg.StateDir, cfg.ReapInterval = dir, time.Hour
 	p := NewPool(cfg)
 	t.Cleanup(func() { _ = p.Close(context.Background()) })

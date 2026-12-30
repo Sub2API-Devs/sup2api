@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 )
 
 func encodeVarint(v uint64) []byte {
@@ -151,9 +152,7 @@ for line in sys.stdin:
         sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}) + "\n")
         sys.stdout.flush()
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, bin, script)
 	return bin
 }
 

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -82,13 +83,30 @@ func (c *CLI) Set(change func(*Behavior)) {
 
 func (c *CLI) write(suffix, content string, mode os.FileMode) {
 	c.t.Helper()
-	tmp := c.Bin + suffix + ".tmp"
+	if err := writeFile(c.Bin+suffix, content, mode); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// WriteExecutable puts a program at path that can be started at once, whatever other tests start meanwhile.
+func WriteExecutable(t testing.TB, path, content string) {
+	t.Helper()
+	if err := writeFile(path, content, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeFile replaces path in one step. A process forked while the file is open for writing would inherit it until it
+// has started its own program, and Linux refuses to run a file that is open for writing (ETXTBSY). Forks wait for
+// ForkLock.
+func writeFile(path, content string, mode os.FileMode) error {
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
-		c.t.Fatal(err)
+		return err
 	}
-	if err := os.Rename(tmp, c.Bin+suffix); err != nil {
-		c.t.Fatal(err)
-	}
+	return os.Rename(tmp, path)
 }
 
 // Hold makes the fake stop before it carries out the given kind of call. await returns once a call has got there, and

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 )
 
 func diskToken(t *testing.T, p *fakePool) string {
@@ -113,9 +115,7 @@ func TestAccountAdvancedDuringStart(t *testing.T) {
 func TestAccountChangeEndsRunningUsage(t *testing.T) {
 	t.Parallel()
 	p := newFakePool(t, PoolConfig{})
-	if err := os.WriteFile(p.bin, []byte("#!/bin/sh\n: > \"$HOME/running\"\nexec sleep 60\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, p.bin, "#!/bin/sh\n: > \"$HOME/running\"\nexec sleep 60\n")
 	in := p.input("")
 	in.CredVersion = 1
 	done := make(chan error, 1)
@@ -186,9 +186,7 @@ func TestNoOfferedModelsFailsClosed(t *testing.T) {
 	if script == fakeAgy {
 		t.Fatal("the fake agy has changed")
 	}
-	if err := os.WriteFile(p.bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, p.bin, script)
 	in := p.input("MODE:echo hi")
 	in.Model = "claude-opus-9"
 	_, _, err := p.run(in)

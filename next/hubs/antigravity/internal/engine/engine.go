@@ -41,6 +41,7 @@ type Engine struct {
 
 	settingsMu sync.RWMutex
 	settings   HubSettings
+	updateMu   sync.Mutex // held for a whole UpdateSettings
 
 	generations hubcore.Generations
 	peers       peerCache
@@ -110,6 +111,9 @@ func (e *Engine) ValidateSettings(raw []byte) ([]byte, error) {
 // UpdateSettings atomically applies raw JSON settings and reconfigures the ACP worker pool. Once it returns with
 // require_proxy on, no agy process without a proxy is left.
 func (e *Engine) UpdateSettings(raw []byte) error {
+	// Two at once could leave the pool with the require_proxy of the one and the settings with that of the other.
+	e.updateMu.Lock()
+	defer e.updateMu.Unlock()
 	base := e.Settings()
 	parsed, _, err := ParseAndValidateSettings(base, raw)
 	if err != nil {

@@ -4,13 +4,15 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
 )
 
-var ErrAccountNotFound = errors.New("account not found")
+// ErrAccountNotFound is a store.ErrNotFound.
+var ErrAccountNotFound = fmt.Errorf("account: %w", store.ErrNotFound)
 
 // StoreAccountBackend adapts *store.Store to engine.AccountBackend.
 type StoreAccountBackend struct {

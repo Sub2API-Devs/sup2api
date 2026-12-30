@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 )
 
 func TestTokenSyncPGAuthorityAndNoFalseRotation(t *testing.T) {
@@ -150,9 +151,7 @@ for line in sys.stdin:
         txt = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
         threading.Thread(target=handle_prompt, args=(mid, sid, txt), daemon=True).start()
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, bin, script)
 	return bin
 }
 
