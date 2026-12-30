@@ -113,3 +113,90 @@ func TestReserveAllSurvivesLostAnswer(t *testing.T) {
 		})
 	}
 }
+
+// requireOnceKey checks that the calls so far left one key of the kind,
+// which expires.
+func requireOnceKey(t *testing.T, rdb *redis.Client, kind string) {
+	t.Helper()
+	keys, err := rdb.Keys(t.Context(), SubKey("account", 1, "", kind+":*")).Result()
+	require.NoError(t, err)
+	require.Len(t, keys, 1)
+	ttl, err := rdb.PTTL(t.Context(), keys[0]).Result()
+	require.NoError(t, err)
+	require.Positive(t, ttl)
+	require.LessOrEqual(t, ttl, admissionTTL)
+}
+
+// go-redis repeats a settlement whose answer was lost: the tokens another
+// request reserved in the same segment stay as they are.
+func TestSettleSurvivesLostAnswer(t *testing.T) {
+	for name, tc := range map[string]struct{ actual, want int64 }{
+		"less than reserved": {25, 65}, "more than reserved": {70, 110}, "given back": {0, 40},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, rdb, lose := lossyMinute(t, "account")
+			ctx := t.Context()
+			sets := []Limits{{ID: 1, TPM: 1000}, {ID: 1, Sub: "m:list", TPM: 1000}, {ID: 1, Sub: "md:opus"}}
+			requireTokens := func(want ...int64) {
+				t.Helper()
+				used, err := m.UsageOf(ctx, sets)
+				require.NoError(t, err)
+				for i, n := range want {
+					require.Equal(t, n, used[i].TPM, "set %d", i)
+				}
+			}
+			var hold core.RateHold
+			for range 2 {
+				var ok bool
+				var err error
+				hold, ok, _, err = m.ReserveAll(ctx, sets, Session{}, 40)
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			lose.Store(2)
+			m.Settle(ctx, hold, tc.actual)
+			require.LessOrEqual(t, lose.Load(), int32(0), "every loss happened")
+			requireTokens(tc.want, tc.want, tc.actual)
+			requireOnceKey(t, rdb, "stl")
+
+			m.AddTokens(ctx, 1, 5)
+			requireTokens(tc.want+5, tc.want, tc.actual)
+		})
+	}
+}
+
+// go-redis repeats a release whose answer was lost: it takes one session off
+// and leaves those of other requests in the same segment.
+func TestReleaseSessionSurvivesLostAnswer(t *testing.T) {
+	for name, once := range map[string]bool{"one-off session": true, "remembered session": false} {
+		t.Run(name, func(t *testing.T) {
+			m, rdb, lose := lossyMinute(t, "account")
+			ctx := t.Context()
+			sets := []Limits{{ID: 1, SPM: 5}, {ID: 1, Sub: "m:list", SPM: 5, SPMWindow: 300}}
+			requireSessions := func(want int64) {
+				t.Helper()
+				used, err := m.UsageOf(ctx, sets)
+				require.NoError(t, err)
+				for i := range sets {
+					require.Equal(t, want, used[i].Sessions, "set %d", i)
+				}
+			}
+			var hold core.RateHold
+			for _, key := range []string{"a", "b", "c"} {
+				var ok bool
+				var err error
+				hold, ok, _, err = m.ReserveAll(ctx, sets, Session{Key: key, Once: once}, 0)
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			lose.Store(2)
+			m.ReleaseSession(ctx, sets, Session{Key: "c", Once: once}, hold.At)
+			require.LessOrEqual(t, lose.Load(), int32(0), "every loss happened")
+			requireSessions(2)
+			requireOnceKey(t, rdb, "rel")
+
+			m.ReleaseSession(ctx, sets, Session{Key: "b", Once: once}, hold.At)
+			requireSessions(1)
+		})
+	}
+}
