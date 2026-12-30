@@ -106,13 +106,14 @@ func (g *Gateway) serveWebSocket(ctx context.Context, cl *call) {
 		return
 	}
 	defer release()
-	conn, err := websocket.Accept(cl.c.Writer, cl.c.Request, &websocket.AcceptOptions{CompressionMode: websocket.CompressionContextTakeover})
+	activity := &inboundActivity{}
+	conn, err := websocket.Accept(hijackActivityWriter{ResponseWriter: cl.c.Writer, activity: activity}, cl.c.Request, &websocket.AcceptOptions{CompressionMode: websocket.CompressionContextTakeover})
 	if err != nil {
 		slog.InfoContext(ctx, "gateway: websocket upgrade failed", "request_id", cl.rid, "err", err)
 		return
 	}
 	conn.SetReadLimit(cl.bodyLimit())
-	s := &wsSession{g: g, base: cl, client: conn, id: cl.rid, key: key, ip: ip}
+	s := &wsSession{g: g, base: cl, client: conn, activity: activity, id: cl.rid, key: key, ip: ip}
 	s.run(ctx)
 }
 
@@ -123,6 +124,8 @@ type wsSession struct {
 	g      *Gateway
 	base   *call // the upgrade request: endpoint, headers; its principal is refreshed every turn
 	client *websocket.Conn
+	// activity is when the client last sent anything (heartbeat).
+	activity *inboundActivity
 	// present ends when the client is gone. What a turn only waits for on
 	// the client's behalf (the upstream handshake) ends with it; recording
 	// the turn goes on under the session's context.
@@ -187,7 +190,7 @@ func (s *wsSession) run(ctx context.Context) {
 	s.present = present
 	in := make(chan wsMessage, 1)
 	go s.read(sctx, s.client, in, left)
-	go s.heartbeat(sctx, s.client)
+	go s.heartbeat(sctx, s.client, s.activity)
 	defer func() {
 		if s.up != nil {
 			_ = s.up.CloseNow()
@@ -405,8 +408,10 @@ func (s *wsSession) read(ctx context.Context, conn *websocket.Conn, ch chan<- ws
 // and answered within pingTimeout, closes c; its reader and any write to it
 // then report the error, as for a disconnect. A ping waits for the message
 // being written, so pingTimeout is also how long a peer may take to read the
-// rest of one message.
-func (s *wsSession) heartbeat(ctx context.Context, c *websocket.Conn) {
+// rest of one message. A peer still sending while the ping went unanswered is
+// alive and only busy with a large frame, so it is pinged again; activity
+// knows (nil: only the pong counts).
+func (s *wsSession) heartbeat(ctx context.Context, c *websocket.Conn, activity *inboundActivity) {
 	if s.g.ws.ping <= 0 {
 		return
 	}
@@ -418,9 +423,13 @@ func (s *wsSession) heartbeat(ctx context.Context, c *websocket.Conn) {
 			return
 		case <-t.C:
 		}
+		begun := time.Now()
 		pctx, cancel := context.WithTimeout(ctx, s.g.ws.pingTimeout)
 		err := ping(pctx, c)
 		cancel()
+		if errors.Is(err, context.DeadlineExceeded) && activity.since(begun) {
+			continue
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				_ = c.CloseNow()
@@ -690,6 +699,15 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 		return nil
 	}
 	cl := s.newCall(m.data)
+	handedOff := false // the turn, or its bridge, runs on and releases what it holds
+	defer func() {
+		if !handedOff {
+			cl.bodyHold.release()
+		}
+	}()
+	if e := cl.holdBody(len(m.data)); e != nil {
+		return reject(cl, e)
+	}
 	if e := cl.checkModel(ctx); e != nil {
 		return reject(cl, e)
 	}
@@ -703,6 +721,7 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 		s.mode = s.decideMode(ctx, cl)
 	}
 	if s.mode == wsBridged {
+		handedOff = true
 		s.startBridging(cl)
 		return nil
 	}
@@ -719,7 +738,6 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 	}
 	cl.keyHold = keyHold
 	var releaseAccount func()
-	handedOff := false
 	defer func() {
 		if !handedOff {
 			cl.releaseHolds(ctx)
@@ -761,7 +779,7 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 	// Quota observations of this turn go under the connection's generation
 	// only; a connection opened without one never writes any.
 	cl.quotaPinned, cl.quotaPin = true, s.quotaGeneration
-	t := &wsTurn{cl: cl, lease: cl.slotCtx, release: func() { releaseAccount(); releaseKey() }}
+	t := &wsTurn{cl: cl, lease: cl.slotCtx, release: func() { releaseAccount(); releaseKey(); cl.bodyHold.release() }}
 	if t.lease == nil {
 		t.lease = ctx
 	}
