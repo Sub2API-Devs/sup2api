@@ -4,24 +4,16 @@ use std::net::IpAddr;
 
 use url::Url;
 
-use crate::{clean_host, validate_url_policy};
+use crate::{check_host, clean_host, validate_url_policy, ADDRESS_NOT_ALLOWED};
 
 /// Validates the scheme (`http`, `https`, `socks5`, `socks5h`) and address of a proxy URL
-/// and returns it with a lowercase scheme and otherwise unchanged.
-///
-/// With `upgrade_socks5_to_remote_dns`, `socks5` becomes `socks5h`: the proxy resolves the
-/// target, whose name then never reaches the DNS of this host. The official clients differ
-/// here, so each helper states what it needs.
-pub fn normalize_proxy_url(
-    raw: &str,
-    allow_private: bool,
-    upgrade_socks5_to_remote_dns: bool,
-) -> Result<String, String> {
+/// and returns it with a lowercase scheme and otherwise unchanged. `socks5` and `socks5h`
+/// stay what the user configured: neither is ever turned into the other.
+pub fn normalize_proxy_url(raw: &str, allow_private: bool) -> Result<String, String> {
     let invalid = |e: url::ParseError| format!("invalid proxy URL: {e}");
     let raw = raw.trim();
     let parsed = Url::parse(raw).map_err(invalid)?;
     let scheme = match parsed.scheme() {
-        "socks5" if upgrade_socks5_to_remote_dns => "socks5h",
         scheme @ ("http" | "https" | "socks5" | "socks5h") => scheme,
         other => return Err(format!("unsupported proxy scheme {other}")),
     };
@@ -51,41 +43,48 @@ pub fn extract_private_proxy_domain_host(
     Some(host.to_ascii_lowercase())
 }
 
+/// Reports whether `host` is under a suffix that only private networks resolve.
+fn is_internal_suffix(host: &str) -> bool {
+    let host = clean_host(host).to_ascii_lowercase();
+    host.ends_with(".internal") || host.ends_with(".local")
+}
+
+/// Decides on the target of a proxied request by its name alone, before the proxy is dialed.
+/// Unless private targets are allowed, names of private networks and of the proxy itself are
+/// refused. Addresses the client resolves itself still need `check_resolved_addrs`.
+pub fn check_proxied_target(
+    host: &str,
+    proxy_url: &str,
+    allow_private: bool,
+) -> Result<(), &'static str> {
+    check_host(host, allow_private, false)?;
+    let is_proxy_host = || {
+        extract_private_proxy_domain_host(Some(proxy_url), true)
+            .is_some_and(|proxy| clean_host(host).eq_ignore_ascii_case(&proxy))
+    };
+    if !allow_private && (is_internal_suffix(host) || is_proxy_host()) {
+        return Err(ADDRESS_NOT_ALLOWED);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn socks5_is_kept_or_upgraded_as_asked() {
-        for (raw, kept, upgraded) in [
-            (
-                "socks5://1.1.1.1:1080",
-                "socks5://1.1.1.1:1080",
-                "socks5h://1.1.1.1:1080",
-            ),
+    fn only_the_case_of_the_scheme_is_normalized() {
+        for (raw, want) in [
+            ("socks5://1.1.1.1:1080", "socks5://1.1.1.1:1080"),
             (
                 " SOCKS5://user:p%40ss@1.1.1.1:1080\n",
                 "socks5://user:p%40ss@1.1.1.1:1080",
-                "socks5h://user:p%40ss@1.1.1.1:1080",
             ),
-            (
-                "Socks5h://proxy.test",
-                "socks5h://proxy.test",
-                "socks5h://proxy.test",
-            ),
-            (
-                "HTTP://proxy.test:80",
-                "http://proxy.test:80",
-                "http://proxy.test:80",
-            ),
-            (
-                "https://proxy.test",
-                "https://proxy.test",
-                "https://proxy.test",
-            ),
+            ("Socks5h://proxy.test", "socks5h://proxy.test"),
+            ("HTTP://proxy.test:80", "http://proxy.test:80"),
+            ("HTTPS://proxy.test", "https://proxy.test"),
         ] {
-            assert_eq!(normalize_proxy_url(raw, false, false).unwrap(), kept);
-            assert_eq!(normalize_proxy_url(raw, false, true).unwrap(), upgraded);
+            assert_eq!(normalize_proxy_url(raw, false).unwrap(), want);
         }
     }
 
@@ -108,12 +107,36 @@ mod tests {
             ("socks5h://2852039166:80", true, "not allowed"),
             ("socks5://metadata.google.internal:80", true, "not allowed"),
         ] {
-            for upgrade in [false, true] {
-                let err = normalize_proxy_url(raw, private, upgrade).unwrap_err();
-                assert!(err.contains(want), "{raw}: {err}");
+            let err = normalize_proxy_url(raw, private).unwrap_err();
+            assert!(err.contains(want), "{raw}: {err}");
+        }
+        assert!(normalize_proxy_url("socks5://127.0.0.1:1080", true).is_ok());
+    }
+
+    #[test]
+    fn proxied_targets_are_judged_by_name() {
+        for proxy in [
+            "socks5://warp.example.com:1080",
+            "socks5h://warp.example.com:1080",
+            "http://warp.example.com:8080",
+        ] {
+            let check = |host, private| check_proxied_target(host, proxy, private);
+            assert_eq!(check("chatgpt.com", false), Ok(()));
+            for host in [
+                "valkey",
+                "localhost",
+                "10.0.0.1",
+                "db.internal",
+                "Printer.Local.",
+                "Warp.Example.com.",
+            ] {
+                assert!(check(host, false).is_err(), "{proxy} {host}");
+                assert_eq!(check(host, true), Ok(()), "{proxy} {host}");
+            }
+            for host in ["169.254.169.254", "metadata.google.internal"] {
+                assert!(check(host, true).is_err(), "{proxy} {host}");
             }
         }
-        assert!(normalize_proxy_url("socks5://127.0.0.1:1080", true, false).is_ok());
     }
 
     #[test]

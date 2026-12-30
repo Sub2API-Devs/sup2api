@@ -1760,13 +1760,13 @@ Rust 二进制动态链接构建机的 glibc。要在 Debian Bookworm（glibc 2.
 - 核心：`TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E` 从 `next/hubs/codex` 编译真实的 `codex-hub`，与两个核心节点联测；`TestCodexEndToEndHubAdapter` 检查内置插件版本为 0.9.8；`TestCodexRealHubFaultsTwoNodeE2E` 测代理被拒、断流和线上请求头。`CODEX_E2E_EMBEDDED_HUB_BIN` 指向 `-tags embedcli` 构建的 `codex-hub` 时，改用内嵌的真实 `sub2api-codex-cli`。
 - CI 用 `.github/next-ci/next-check-hubs.sh` 检查全部 `next/hubs/*`，`internal/store`、`internal/httpapi` 不允许 SKIP。
 
-## 77. 0.9.9：代理实测、有代理时零本机 DNS、新账号默认 Linux CLI 身份（未发布；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"` 与宿主权限不变，无迁移）
+## 77. 0.9.9：代理实测、去掉连接代理前的额外 DNS 查询、新账号默认 Linux CLI 身份（未发布；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"` 与宿主权限不变，无迁移）
 
 共用约定见 CONTRACTS §179.7，这里写 Codex 一侧的变化。
 
 ### 77.1 `sub2api-codex-cli` 与 `codex-hub`
 
-- **有代理时不在本机解析上游域名**：以前经代理发 HTTP 或建 WebSocket 之前，会先在宿主机查一次目标域名。现在只按域名做静态检查，`socks5://` 在拨号时按 `socks5h://` 处理，由代理解析（`ATYP=0x03`）。库里的 `proxy_url` 和代理指纹 `ProxyFP` 不变，Cookie 不会因此重置。没有代理的账号仍在本机解析，并检查解析结果。
+- **去掉连接代理前的额外 DNS 查询**：以前经代理发 HTTP 或建 WebSocket 之前，会先在宿主机查一次目标域名；现在这一步只按域名做静态检查。`socks5://` 与 `socks5h://` 严格按用户配置使用，不互相改写：HTTP 走 `socks5h://` 时由代理解析目标域名，走 `socks5://` 时由 `reqwest` 在本机解析并检查地址；WebSocket 用的官方 `tokio-tungstenite` 对两种协议都把域名交给代理。希望宿主机 DNS 看不到上游域名时，请把代理配置成 `socks5h://`。没有代理的账号仍在本机解析，并检查解析结果。
 - **新账号默认 Linux CLI**：新授权或导入的账号没有选择客户端身份、全局设置也没有指定 `user_agent` 或 `originator` 时，写入官方 Linux CLI（`codex-tui`）的 User-Agent，发行版由 `installation_id` 确定，同一账号始终相同；传输走静态 OpenSSL HTTP/1.1。已有账号不变，没有单独设置的继续使用 `MacOS · Desktop`。
 - **后台遥测核对代理**：排队期间账号换了代理时，不带旧代理下得到的 Cookie。
 - **`require_proxy`**（全局设置，默认关闭）：开启后，没有代理的账号不发出任何请求，返回 `400 proxy_required`，不影响账号状态；清除账号代理和导入没有代理的账号也返回这个错误。

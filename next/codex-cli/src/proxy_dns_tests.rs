@@ -1,5 +1,7 @@
-//! A target reached through a proxy must never be looked up on this host. The canary name does
-//! not exist, so a local lookup fails before anything reaches the SOCKS5 listener.
+//! Who resolves the target of a proxied request. We add no lookup of our own and dial the
+//! configured scheme: with `socks5h` the proxy resolves the name, with `socks5` reqwest does,
+//! through `GuardedDnsResolver`. The canary name does not exist, so a local lookup fails
+//! before anything reaches the SOCKS5 listener.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -113,18 +115,40 @@ fn canary_connect() -> SocksConnect {
 }
 
 #[tokio::test]
-async fn http_leaves_the_target_name_to_the_socks5_proxy() {
-    for scheme in ["socks5", "socks5h"] {
-        for tls in ["native", "rustls"] {
-            let (addr, seen) = socks5_recorder().await;
-            let url = format!("https://{CANARY}/backend-api/wham/usage");
-            let err = http_error(&spec(&url, format!("{scheme}://{addr}"), tls)).await;
-            assert!(!err.contains(NOT_ALLOWED), "{scheme} {tls}: {err}");
-            assert_eq!(seen.await.unwrap(), canary_connect(), "{scheme} {tls}");
-        }
+async fn http_leaves_the_target_name_to_the_socks5h_proxy() {
+    for tls in ["native", "rustls"] {
+        let (addr, seen) = socks5_recorder().await;
+        let url = format!("https://{CANARY}/backend-api/wham/usage");
+        let err = http_error(&spec(&url, format!("socks5h://{addr}"), tls)).await;
+        assert!(!err.contains(NOT_ALLOWED), "{tls}: {err}");
+        assert_eq!(seen.await.unwrap(), canary_connect(), "{tls}");
     }
 }
 
+#[tokio::test]
+async fn http_does_not_upgrade_socks5_to_socks5h() {
+    for tls in ["native", "rustls"] {
+        // The name is resolved here, which fails: the proxy never learns it.
+        let (addr, accepted) = counting_listener().await;
+        let url = format!("https://{CANARY}/backend-api/wham/usage");
+        let err = http_error(&spec(&url, format!("socks5://{addr}"), tls)).await;
+        assert!(!err.contains(NOT_ALLOWED), "{tls}: {err}");
+        assert_eq!(accepted.load(Ordering::SeqCst), 0, "{tls}: {err}");
+
+        // The same route does reach the proxy once there is an address to ask for.
+        let (addr, seen) = socks5_recorder().await;
+        http_error(&spec("https://1.1.1.1/", format!("socks5://{addr}"), tls)).await;
+        let want = SocksConnect {
+            command: 1,
+            address_type: 1,
+            address: vec![1, 1, 1, 1],
+            port: 443,
+        };
+        assert_eq!(seen.await.unwrap(), want, "{tls}");
+    }
+}
+
+/// The official tungstenite fork sends the name to the proxy under both schemes.
 #[tokio::test]
 async fn websocket_leaves_the_target_name_to_the_socks5_proxy() {
     for scheme in ["socks5", "socks5h"] {
