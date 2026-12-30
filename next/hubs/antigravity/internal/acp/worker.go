@@ -288,5 +288,5 @@ func (w *worker) stop() {
 }
 
 func cleanSpec(in TurnInput) workerSpec {
-	return workerSpec{agyBin: in.AgyBin, proxyURL: upgradeSOCKS5(in.ProxyURL), timezone: strings.TrimSpace(in.Timezone)}
+	return workerSpec{agyBin: in.AgyBin, proxyURL: strings.TrimSpace(in.ProxyURL), timezone: strings.TrimSpace(in.Timezone)}
 }

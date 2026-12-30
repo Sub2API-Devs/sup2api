@@ -124,7 +124,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 
 ### 3.3 出口
 
-**没配代理的账号直连，配了代理的账号所有请求都走代理。** 代理不通就报错，不会改为直连；`socks5://` 按 `socks5h://` 使用，域名由代理端解析。更换或清除代理、打开 `require_proxy` 时，受影响账号正在运行的 `agy` 立即结束。
+**没配代理的账号直连，配了代理的账号所有请求都走代理。** 代理不通就报错，不会改为直连；配置的 `proxy_url` 原样写入 `agy` 的 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`，Hub 不改写协议头：填 `socks5://` 就传 `socks5://`，填 `socks5h://` 就传 `socks5h://`。更换或清除代理、打开 `require_proxy` 时，受影响账号正在运行的 `agy` 立即结束。
 
 | 设置 | 默认 | 建议 | 说明 |
 |---|---|---|---|

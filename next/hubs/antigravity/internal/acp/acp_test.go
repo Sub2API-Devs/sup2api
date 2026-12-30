@@ -230,7 +230,7 @@ func TestACPPoolStreamingToolBridgeAndEviction(t *testing.T) {
 		t.Fatalf("missing stream items: thought=%v text=%v tool=%v chunks=%+v", sawThought, sawText, sawTool, chunks)
 	}
 
-	// Verify 0700 directory permission and socks5h:// upgrade + TZ env vars.
+	// Verify 0700 directory permission and the env vars: the proxy as configured, and TZ.
 	accDir := acp.AccountDir(tmp, 1)
 	st, err := os.Stat(accDir)
 	if err != nil || st.Mode().Perm() != 0o700 {
@@ -240,7 +240,7 @@ func TestACPPoolStreamingToolBridgeAndEviction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(seenEnv), "socks5h://u:p@198.51.100.10:1080") || !strings.Contains(string(seenEnv), "America/Los_Angeles") {
+	if !strings.Contains(string(seenEnv), "socks5://u:p@198.51.100.10:1080") || strings.Contains(string(seenEnv), "socks5h://") || !strings.Contains(string(seenEnv), "America/Los_Angeles") {
 		t.Fatalf("unexpected subprocess env: %s", string(seenEnv))
 	}
 

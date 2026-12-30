@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -73,12 +74,38 @@ func TestLoginOnATerminal(t *testing.T) {
 	wantNoStaging(t, p)
 	for _, kind := range []string{"login", "acp"} {
 		calls := cli.Calls(kind)
-		if len(calls) != 1 || calls[0].Proxy != "socks5h://user:pw@proxy.test:1080" || calls[0].Home != home || !strings.Contains(strings.Join(calls[0].Args, " "), "--disable-telemetry") {
+		if len(calls) != 1 || calls[0].Proxy != "socks5://user:pw@proxy.test:1080" || calls[0].Home != home || !strings.Contains(strings.Join(calls[0].Args, " "), "--disable-telemetry") {
 			t.Fatalf("%s calls: %+v", kind, calls)
 		}
 	}
 	if _, err := p.CompleteLoginSession(context.Background(), "login-session-1", "code-1"); !errors.Is(err, ErrLoginSessionGone) {
 		t.Fatalf("second exchange: %v", err)
+	}
+}
+
+// The proxy belongs to the user: agy gets it as it was configured, its scheme included.
+func TestProxyReachesAgyVerbatim(t *testing.T) {
+	t.Parallel()
+	for i, proxy := range []string{"http://u:p@h.test:3128", "https://u:p@h.test:3129", "socks5://u:p@h.test:1080", "socks5h://u:p@h.test:1080", "SOCKS5://h.test:1080"} {
+		env := BuildAccountEnv("/home/x", " "+proxy+" ", "", "", StealthProfile{})
+		for _, name := range []string{"HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"} {
+			if !slices.Contains(env, name+"="+proxy) {
+				t.Errorf("%s is not %s", name, proxy)
+			}
+		}
+		p, cli := newOfficialPool(t)
+		in := officialInput(cli, int64(i+1), proxy)
+		if _, err := p.ExecuteTurn(context.Background(), in, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := p.RunUsageCommand(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"acp", "usage"} {
+			if calls := cli.Calls(kind); len(calls) != 1 || calls[0].Proxy != proxy {
+				t.Errorf("%s with %s: %+v", kind, proxy, calls)
+			}
+		}
 	}
 }
 
