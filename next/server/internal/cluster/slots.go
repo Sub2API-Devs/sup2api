@@ -80,7 +80,7 @@ func (s *Slots) AcquireLease(ctx context.Context, kind string, id int64, limit i
 	).Int()
 	if err != nil {
 		// Redis may have added the member before the answer was lost.
-		s.remove(slotID{key, member})
+		s.removeSoon(slotID{key, member})
 		return ctx, func() {}, false, err
 	}
 	if n != 1 {
@@ -129,6 +129,24 @@ func (s *Slots) remove(ids ...slotID) {
 			s.log.Warn("slot release failed, will retry", "key", id.key, "err", err)
 			s.releaseLater(id)
 		}
+	}
+}
+
+// failedRemoveWait bounds how long a failed acquisition waits in removeSoon.
+const failedRemoveWait = 250 * time.Millisecond
+
+// removeSoon is remove for a failed acquisition: a Redis that does not answer
+// must not delay the failure, so the removal then goes on by itself. (go-redis
+// ends a read by its own timeout, not at the context's deadline.)
+func (s *Slots) removeSoon(id slotID) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.remove(id)
+	}()
+	select {
+	case <-done:
+	case <-time.After(failedRemoveWait):
 	}
 }
 
