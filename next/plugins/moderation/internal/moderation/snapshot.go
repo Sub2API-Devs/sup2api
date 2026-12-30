@@ -283,30 +283,26 @@ func (s *snapshot) categoryLabels() map[string]string {
 	return out
 }
 
+// anyAuditor reports whether match holds for an auditor of the flow.
+func (s *snapshot) anyAuditor(f *liveFlow, match func(*liveAuditor) bool) bool {
+	return slices.ContainsFunc(f.Spec.Stages, func(st Stage) bool {
+		return slices.ContainsFunc(st.Auditors, func(id int64) bool {
+			a := s.auditors[id]
+			return a != nil && match(a)
+		})
+	})
+}
+
 // sendsImages reports whether any auditor of the flow sends images; when
 // none does, the request images are not kept while the request waits.
 func (s *snapshot) sendsImages(f *liveFlow) bool {
-	for _, st := range f.Spec.Stages {
-		for _, id := range st.Auditors {
-			if a := s.auditors[id]; a != nil && a.images {
-				return true
-			}
-		}
-	}
-	return false
+	return s.anyAuditor(f, func(a *liveAuditor) bool { return a.images })
 }
 
 // sendsURLImages reports whether any auditor of the flow takes images by URL:
 // only the OpenAI auditor does, the others skip them.
 func (s *snapshot) sendsURLImages(f *liveFlow) bool {
-	for _, st := range f.Spec.Stages {
-		for _, id := range st.Auditors {
-			if a := s.auditors[id]; a != nil && a.images && a.Type == AuditorOpenAI {
-				return true
-			}
-		}
-	}
-	return false
+	return s.anyAuditor(f, func(a *liveAuditor) bool { return a.images && a.Type == AuditorOpenAI })
 }
 
 // mixedImages reports whether the flow has both an auditor that takes images
@@ -316,15 +312,7 @@ func (s *snapshot) sendsURLImages(f *liveFlow) bool {
 // image that is not cached keeps the cached text of its request in the plan
 // (makePlan).
 func (s *snapshot) mixedImages(f *liveFlow) bool {
-	var with, without bool
-	for _, st := range f.Spec.Stages {
-		for _, id := range st.Auditors {
-			if a := s.auditors[id]; a != nil {
-				with, without = with || a.images, without || !a.images
-			}
-		}
-	}
-	return with && without
+	return s.sendsImages(f) && s.anyAuditor(f, func(a *liveAuditor) bool { return !a.images })
 }
 
 // bound reports whether any group or account runs a flow.
