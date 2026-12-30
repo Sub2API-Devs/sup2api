@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
 )
 
 const (
@@ -50,6 +52,9 @@ func (s *Server) readImagesRequestBody(c *gin.Context) ([]byte, error) {
 	if err != nil {
 		if isBodyTooLargeError(err) {
 			return nil, errPayloadTooLarge
+		}
+		if errors.Is(err, hubhttp.ErrBodyBudget) {
+			return nil, err
 		}
 		return nil, errors.New("invalid multipart form payload")
 	}

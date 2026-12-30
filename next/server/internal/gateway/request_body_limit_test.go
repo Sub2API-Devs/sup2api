@@ -12,22 +12,22 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// The request body limit is the gateway setting max_request_body_mb: 128 MB
+// The request body limit is the gateway setting max_request_body_mb: 256 MB
 // by default, 1 to 1024, and an unnormalised or out-of-range stored value
 // still yields a usable limit.
 func TestMaxRequestBodySetting(t *testing.T) {
-	require.Equal(t, 128, defaultGatewaySettings().MaxRequestBodyMB)
-	require.EqualValues(t, 128<<20, defaultGatewaySettings().MaxRequestBodyBytes())
-	require.EqualValues(t, 128<<20, GatewaySettings{}.MaxRequestBodyBytes(), "unset reads as the default")
+	require.Equal(t, 256, defaultGatewaySettings().MaxRequestBodyMB)
+	require.EqualValues(t, 256<<20, defaultGatewaySettings().MaxRequestBodyBytes())
+	require.EqualValues(t, 256<<20, GatewaySettings{}.MaxRequestBodyBytes(), "unset reads as the default")
 	require.EqualValues(t, 3<<20, GatewaySettings{MaxRequestBodyMB: 3}.MaxRequestBodyBytes())
 	require.EqualValues(t, int64(1024)<<20, GatewaySettings{MaxRequestBodyMB: 1024}.MaxRequestBodyBytes())
 
-	for stored, want := range map[int]int{0: 128, -5: 128, 1: 1, 64: 64, 1024: 1024, 4096: 1024} {
+	for stored, want := range map[int]int{0: 256, -5: 256, 1: 1, 64: 64, 1024: 1024, 4096: 1024} {
 		require.Equal(t, want, GatewaySettings{MaxRequestBodyMB: stored}.normalized().MaxRequestBodyMB, "stored %d", stored)
 	}
 
 	i := func(v int) *int { return &v }
-	for _, ok := range []int{1, 128, 1024} {
+	for _, ok := range []int{1, 256, 1024} {
 		require.Empty(t, (&gatewaySettingsInput{MaxRequestBodyMB: i(ok)}).validate(context.Background()), "%d", ok)
 	}
 	for _, bad := range []int{0, -1, 1025} {
@@ -36,9 +36,9 @@ func TestMaxRequestBodySetting(t *testing.T) {
 	}
 	v := defaultGatewaySettings()
 	(&gatewaySettingsInput{}).applyTo(&v)
-	require.Equal(t, 128, v.MaxRequestBodyMB, "absent keeps the value")
-	(&gatewaySettingsInput{MaxRequestBodyMB: i(256)}).applyTo(&v)
-	require.Equal(t, 256, v.MaxRequestBodyMB)
+	require.Equal(t, 256, v.MaxRequestBodyMB, "absent keeps the value")
+	(&gatewaySettingsInput{MaxRequestBodyMB: i(512)}).applyTo(&v)
+	require.Equal(t, 512, v.MaxRequestBodyMB)
 }
 
 // The setting alone decides: it lowers the default and raises it, and the
@@ -47,9 +47,9 @@ func TestRequestBodyLimitIsTheGatewaySetting(t *testing.T) {
 	e := newEnv(t)
 	big := body(testModel, false, "pad", strings.Repeat("x", 1<<20))
 	r := e.messages(big)
-	require.Equal(t, 200, r.status, "the 128 MB default: %s", r.body)
+	require.Equal(t, 200, r.status, "the 256 MB default: %s", r.body)
 	e.record()
-	require.EqualValues(t, 128<<20, e.gw.settings.get(context.Background()).gateway.MaxRequestBodyBytes())
+	require.EqualValues(t, 256<<20, e.gw.settings.get(context.Background()).gateway.MaxRequestBodyBytes())
 
 	e.setSettings(GatewaySettings{MaxRequestBodyMB: 1}, defaultStickySettings())
 	require.EqualValues(t, 1<<20, e.gw.settings.get(context.Background()).gateway.MaxRequestBodyBytes())
@@ -85,10 +85,10 @@ func TestWebSocketMessageLimitIsTheGatewaySetting(t *testing.T) {
 func TestMaxRequestBodySettingSavedAndPropagated(t *testing.T) {
 	ctx := context.Background()
 	e := newDBEnv(t)
-	require.EqualValues(t, 128<<20, e.gw.settings.get(ctx).gateway.MaxRequestBodyBytes())
+	require.EqualValues(t, 256<<20, e.gw.settings.get(ctx).gateway.MaxRequestBodyBytes())
 	code, res := e.api("GET", "/settings/gateway", nil)
 	require.Equal(t, 200, code, res.Raw)
-	require.EqualValues(t, 128, res.Get("data.max_request_body_mb").Int())
+	require.EqualValues(t, 256, res.Get("data.max_request_body_mb").Int())
 
 	require.EqualValues(t, 0, res.Get("data.max_request_body_safe_mb").Int(), "no cap on plugin memory")
 
