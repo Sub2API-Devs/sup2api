@@ -1765,7 +1765,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			}
 			runs := ran()
 			st, res := admins[node].call(http.MethodPost, fmt.Sprintf("/accounts/%d/test", acct1ID), map[string]any{"model": "gemini-2.5-flash"})
-			if st < 400 { // the plugin's FailedPrecondition only gets into the log: the core answers "internal error"
+			if st != http.StatusConflict || !strings.Contains(res.Raw, "Antigravity Hub refused this account's proxy") {
 				t.Errorf("node %d tested the account with the refused proxy: HTTP %d %s", node+1, st, res.Raw)
 			}
 			if quota := quotaOf(node); quota.Get("error").String() == "" {
@@ -1985,17 +1985,17 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		for _, tc := range []struct {
 			name, proxy   string
 			used          func() int
-			status        int
-			code          string
+			verdict       string
+			code          string // of a proxy that does not work
 			generateCode  string // of a call of an account with this proxy
 			generateState int
 		}{
-			{"http", trackingProxyURL, func() int { return trackingProxy.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
-			{"socks5", "socks5://" + socks.addr, func() int { return socks.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
-			{"socks5h", "socks5h://" + socks.addr, func() int { return socks.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
-			{"dead", dead, nil, http.StatusBadGateway, "proxy_error", "proxy_error", http.StatusBadGateway},
-			{"dead socks5", "socks5://" + strings.TrimPrefix(dead, "http://"), nil, http.StatusBadGateway, "proxy_error", "proxy_error", http.StatusBadGateway},
-			{"waf", waf.URL, nil, http.StatusForbidden, "waf_blocked", "proxy_error", http.StatusBadGateway},
+			{"http", trackingProxyURL, func() int { return trackingProxy.countHost(googleHost) }, "reachable", "", "", http.StatusOK},
+			{"socks5", "socks5://" + socks.addr, func() int { return socks.countHost(googleHost) }, "reachable", "", "", http.StatusOK},
+			{"socks5h", "socks5h://" + socks.addr, func() int { return socks.countHost(googleHost) }, "reachable", "", "", http.StatusOK},
+			{"dead", dead, nil, "proxy_error", "proxy_connect_failed", "proxy_error", http.StatusBadGateway},
+			{"dead socks5", "socks5://" + strings.TrimPrefix(dead, "http://"), nil, "proxy_error", "proxy_connect_failed", "proxy_error", http.StatusBadGateway},
+			{"waf", waf.URL, nil, "edge_blocked", "proxy_challenge_403", "proxy_error", http.StatusBadGateway},
 		} {
 			used := func() int {
 				if tc.used == nil {
@@ -2005,7 +2005,10 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			}
 			before := used()
 			st, res := hubCall(http.MethodPost, "/api/v1/proxies/test", realHub.adminKey, map[string]any{"proxy_url": tc.proxy})
-			if st != tc.status || res.Get("data.ok").Bool() != (tc.status == http.StatusOK) || res.Get("error.code").String() != tc.code {
+			data := res.Get("data")
+			if st != http.StatusOK || data.Get("ok").Bool() != (tc.verdict == "reachable") || data.Get("verdict").String() != tc.verdict ||
+				data.Get("error_code").String() != tc.code || data.Get("hub").String() != "antigravity-hub" || data.Get("helper").String() != "agy" ||
+				data.Get("target").String() != "https://daily-cloudcode-pa.googleapis.com" || data.Get("latency_ms").Int() < 1 {
 				t.Errorf("%s: proxies/test -> HTTP %d %s", tc.name, st, res.Raw)
 			}
 			if tc.used != nil && used() == before {
@@ -2037,6 +2040,49 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 				t.Errorf("%s: the proxy harmed the account: %s", tc.name, acc.Raw)
 			}
 		}
+
+		// The account form of the core: the core hands the proxy to the plugin, which has the hub's agy ask Google.
+		saved := api1.mustOK(http.MethodPost, "/proxies", map[string]any{
+			"name": "ag-e2e-tested-proxy", "protocol": "http", "host": "127.0.0.1", "port": trackingProxy.port,
+		}).Get("id").Int()
+		httpOnly := newHTTPOnlyProxy(t, trackingProxy.port)
+		viaSocks := func() int { return socks.countHost(googleHost) }
+		viaTracking := func() int { return trackingProxy.countHost(googleHost) }
+		for _, tc := range []struct {
+			name    string
+			choice  map[string]any
+			verdict string
+			code    string
+			given   string // the address agy ran with last
+			used    func() int
+			found   string // proxy_url of the answer
+		}{
+			{"saved", map[string]any{"proxy_id": saved}, "reachable", "", trackingProxyURL, viaTracking, ""},
+			{"pasted socks5", map[string]any{"proxy_url": "socks5://" + socks.addr}, "reachable", "", "socks5://" + socks.addr, viaSocks, ""},
+			{"socks5 without a scheme", map[string]any{"proxy_url": socks.addr}, "reachable", "", "socks5://" + socks.addr, viaSocks, "socks5://" + socks.addr},
+			{"http without a scheme", map[string]any{"proxy_url": httpOnly}, "reachable", "", "http://" + httpOnly, viaTracking, "http://" + httpOnly},
+			{"waf", map[string]any{"proxy_url": waf.URL}, "edge_blocked", "proxy_challenge_403", waf.URL, nil, ""},
+			{"dead", map[string]any{"proxy_url": dead}, "proxy_error", "proxy_connect_failed", dead, nil, ""},
+		} {
+			for node, api := range []*codexWireAPI{api1, api2} {
+				before := 0
+				if tc.used != nil {
+					before = tc.used()
+				}
+				res := api.mustOK(http.MethodPost, "/account-types/antigravity/antigravity_oauth/proxy/test", tc.choice)
+				if res.Get("ok").Bool() != (tc.verdict == "reachable") || res.Get("verdict").String() != tc.verdict || res.Get("error_code").String() != tc.code ||
+					res.Get("via").String() != "antigravity-hub / agy" || res.Get("proxy_url").String() != tc.found {
+					t.Errorf("node %d, %s: proxy/test -> %s", node+1, tc.name, res.Raw)
+				}
+				if tc.used != nil && tc.used() == before {
+					t.Errorf("node %d, %s: proxy/test did not use the proxy", node+1, tc.name)
+				}
+				if tests := realHub.agyCalls(t, "usage", 0); tests[len(tests)-1].Proxy != tc.given || !strings.Contains(tests[len(tests)-1].Home, "oauth-staging") {
+					t.Errorf("node %d, %s: agy tested the proxy as %+v", node+1, tc.name, tests[len(tests)-1])
+				}
+			}
+		}
+
 		if st, res := hubCall(http.MethodPatch, "/api/v1/account/self", ak2, map[string]any{"clear_proxy": true}); st != http.StatusOK {
 			t.Fatalf("PATCH clear_proxy -> HTTP %d %s", st, res.Raw)
 		}
@@ -2316,6 +2362,43 @@ func closedAddr(t *testing.T) string {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// newHTTPOnlyProxy passes connections on to the HTTP proxy at port and hangs up on SOCKS5 clients, whose greeting a Go
+// server would take for the start of a request line and wait for the rest. It returns its address.
+func newHTTPOnlyProxy(t *testing.T, port int) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	serve := func(conn net.Conn) {
+		defer conn.Close()
+		first := make([]byte, 1)
+		if _, err := io.ReadFull(conn, first); err != nil || first[0] == 5 {
+			return
+		}
+		up, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			return
+		}
+		if _, err := up.Write(first); err != nil {
+			_ = up.Close()
+			return
+		}
+		pipeProxyConns(conn, up)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(conn)
+		}
+	}()
 	return ln.Addr().String()
 }
 
