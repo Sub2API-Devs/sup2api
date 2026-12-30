@@ -40,8 +40,8 @@ import (
 // to the newest hits the segment is part of (segValue). A hit whose whole
 // set is in the request decides before any pass is looked at: otherwise the
 // parts of a hit set, passing one by one in other requests, would turn the
-// hit into a pass. Runs that errored, passes with a skipped stage and chunks
-// with URL images are never stored.
+// hit into a pass. Runs that errored, passes with a skipped stage, a URL image
+// an auditor takes and the hit of its chunk are never stored.
 //
 // Keys carry a scope (snapshot.scopeOf): the clear counter, the flow and the
 // fingerprint of everything that decides the flow's verdicts. Clearing the
