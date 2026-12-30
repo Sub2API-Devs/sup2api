@@ -1184,6 +1184,7 @@ func (c *call) deliver(ctx, xctx context.Context, x *execution, ans *answer) att
 	if res, failed := c.holdConvertedHead(ctx, uctx, x, ans); failed {
 		return res
 	}
+	c.hookFieldCache = nil // no more hooks: not kept while the answer streams
 	if w := x.waited; w != nil {
 		return w.answer(ctx, ans)
 	}

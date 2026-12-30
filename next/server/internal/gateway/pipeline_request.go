@@ -22,8 +22,15 @@ func (c *call) bodyLimit() int64 { return c.gw.MaxRequestBodyBytes() }
 
 func (c *call) readBody() *gwError {
 	if c.c.Request.Body != nil {
-		body, err := io.ReadAll(http.MaxBytesReader(c.c.Writer, c.c.Request.Body, c.bodyLimit()))
+		src, e := c.budgetedBody()
+		if e != nil {
+			return e
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(c.c.Writer, src, c.bodyLimit()))
 		if err != nil {
+			if errors.Is(err, errBodyBudget) {
+				return bodyBudgetExceeded()
+			}
 			var tooBig *http.MaxBytesError
 			if errors.As(err, &tooBig) {
 				return &gwError{Status: http.StatusRequestEntityTooLarge, Code: "request_too_large",
