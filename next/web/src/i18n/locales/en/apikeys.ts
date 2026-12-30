@@ -44,7 +44,7 @@ export default {
       danger: '{n} · cap reached · new requests get 429',
       hint: 'Concurrency is the requests in progress now. RPM / TPM roll over the last 60 seconds (with a TPM cap, running requests are counted by their reservation). Past a cap, requests get 429.'
     },
-    hint: 'Empty or 0 means unlimited. Over a cap, requests get 429 with Retry-After. Tokens count when a response finishes, so large requests running at the same time can pass TPM slightly within a minute.',
+    hint: 'Empty or 0 means unlimited. Over a cap, requests get 429 with Retry-After. With a TPM cap, a request reserves its estimated tokens and settles the actual ones when its response finishes; large requests running at the same time can still pass TPM slightly within a window.',
   },
   quota: {
     unlimited: 'Unlimited',

@@ -1,9 +1,7 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
-	"net"
 	"os"
 	"sync/atomic"
 	"testing"
@@ -12,34 +10,9 @@ import (
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
-
-// lossyConn loses the answers of the next lose scripts that ran: Redis did
-// the work, the client reads a timeout,
-// now and whenever it reads that connection again.
-type lossyConn struct {
-	net.Conn
-	lose         *atomic.Int32
-	script, lost bool
-}
-
-func (c *lossyConn) Write(b []byte) (int, error) {
-	c.script = bytes.Contains(b, []byte("\r\neval"))
-	return c.Conn.Write(b)
-}
-
-func (c *lossyConn) Read(b []byte) (int, error) {
-	if c.lost {
-		return 0, os.ErrDeadlineExceeded
-	}
-	n, err := c.Conn.Read(b)
-	// An error answer (NOSCRIPT) ran nothing: it goes through.
-	if err == nil && c.script && b[0] != '-' && c.lose.Add(-1) >= 0 {
-		c.lost = true
-		return 0, os.ErrDeadlineExceeded
-	}
-	return n, err
-}
 
 // failRemovals fails the next n ZREM pipelines before they reach Redis, once
 // hang (when set) is closed.
@@ -71,18 +44,7 @@ const retryTries = 3
 // the answers of the next lose scripts.
 func lossySlots(t *testing.T) (*Slots, *redis.Client, *atomic.Int32) {
 	t.Helper()
-	mr, lose := miniredis.RunT(t), &atomic.Int32{}
-	rdb := redis.NewClient(&redis.Options{
-		Addr: mr.Addr(), MaxRetries: retryTries - 1, MinRetryBackoff: time.Millisecond, MaxRetryBackoff: time.Millisecond,
-		Dialer: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			return &lossyConn{Conn: conn, lose: lose}, nil
-		},
-	})
-	t.Cleanup(func() { _ = rdb.Close() })
+	rdb, lose := testutil.LossyRedis(t, &redis.Options{Addr: miniredis.RunT(t).Addr(), MaxRetries: retryTries - 1})
 	c := newClock()
 	return NewSlots(rdb, newReg(rdb, c, "node-a", "boot-a"), SlotOptions{Now: c.Now}), rdb, lose
 }
