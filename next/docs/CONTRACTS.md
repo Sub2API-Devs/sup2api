@@ -12375,7 +12375,10 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - 删除账号、更换凭证或代理时，立即结束该账号的 `agy` 进程组，并清除它在磁盘上的状态。
 - **登录与导入**：
   - 登录时在权限 `0700` 的临时目录里，用纯 Go 实现的 PTY 启动 `agy acp --login`，取出它打印的官方授权链接；`exchange` 把回调内容交给同一个进程，换码由 `agy` 完成，Hub 读取令牌文件后加密入库；
-  - 导入 Refresh Token 时，把它写成已过期的令牌文件，再运行 `agy` 的用量命令，由 `agy` 刷新并校验，成功后入库。
+  - 导入 Refresh Token 时，在隔离的临时目录里把它写成已过期的令牌文件，再启动一次 `agy acp` 识别运行（`initialize` + `session/new`）：`agy` 用自己的 OAuth 流程刷新令牌，写出 `id_token_email` 与 `cache/default_project_id.txt`，Hub 再从 `_meta.antigravity.tier` 读取套餐，成功后入库；
+  - **只有 `agy` 从 Google 得到的邮箱才能对应到已有账号**。请求里的 `email` 只是声明，不写进令牌文件：只导入 `access_token` 时 `agy` 得不到邮箱，声明的邮箱只用于显示，不会覆盖同邮箱账号的凭证；
+  - 导入请求没有指定账号和代理、但声明的邮箱属于一个配了代理的账号时，`agy` 从一开始就走该账号的代理。事后 Google 给出的邮箱与声明不符或没有给出，返回 `400` `account_mismatch`，不改任何账号；同一邮箱有多个账号且其中有账号配了代理时，返回 `400` `invalid_request`，要求指定 `account_id` 或 `proxy_url`；
+  - 授权码最长 2048 字节，超出返回 `400` `invalid_request`，不消耗本次授权；`agy` 完成登录或刷新之后，即使客户端已断开，凭证仍会入库。
 - **`agy acp` 账号级隔离进程池（`internal/acp`）**：
   - 每个账号拥有权限为 `0700` 的独立状态目录 `<state_dir>/accounts/<account_id>` 作为子进程 `HOME`，令牌文件权限 `0600`；轮次结束后把 `agy` 刷新的令牌写回数据库，轮次失败、超时或客户端断开时同样写回（授权已被 Google 撤销的除外）；
   - 按已知的出口国家/地区确定性推导 IANA `TZ`，设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`，并在 `agy` 的 `settings.json` 里写 `telemetryEnabled: false`；
@@ -12385,7 +12388,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - **请求与响应清洗（`internal/engine`、`internal/acp`）**：
   - 入站清洗剥离跨系统的 `x-anthropic-billing-header` 等计费注入头（`strip_billing_headers`），归一化工具 schema 与历史轮次（`normalize_requests`）；出站统一剥离 `<identity>...</identity>` 内部系统提示词块；
   - `:countTokens` 在 `antigravity-hub` 进程内按文本与多模态载荷确定性估算返回 `{totalTokens, promptTokensDetails}`，不消耗上游配额；
-  - **附件只支持图片和可解码的文本**：`agy acp` 不接受其他内容，`fileData` URI、PDF、音频、视频等返回 `400` `invalid_request`，不改走 HTTP。
+  - **附件只支持图片和可解码的文本**：`agy acp` 不接受其他内容，`fileData` URI、PDF、音频、视频等返回 `400` `invalid_request`，不改走 HTTP；`systemInstruction` 里的附件同样检查。
 
 - **流式响应的裁决**：
   - 首帧之前就知道结果的失败（首帧是错误、空流）按标准 HTTP 4xx/5xx 返回，不先发 200；
@@ -12398,12 +12401,13 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 - **先认代理页面，再找原因码**：403 的正文是 HTML 时先按代理故障处理，页面里出现 `ACCOUNT_DISABLED` 之类的词不算数。
 - **原因码只从结构化字段取**（`error.details[].reason`、`ineligibleTiers[].reasonCode` 等），不在全文里搜大写词。
+- **`agy` 文本与日志里的 400 先认它自己的状态**（`internal/acp` 的 `leadingErrorStatus`：错误开头的状态，或错误 JSON 的 `code`、`status`）。Google 的 400 会引用请求内容，其中的 `ACCOUNT_DISABLED`、`verify your account`、`invalid_grant`、`403` 等都不算数，只认错误 JSON 自己的 `reason` 字段、`agy` 刷新或换取令牌时的 `invalid_grant`、`User location is not supported` 与内容安全拦截；其余一律是 `400` `invalid_request`，不改账号状态。反过来，真正的 403 引用了 `code 400` 仍按 403 处理。
 - **以 `acp.log` 为证**：模型的回答不参与封禁或验证的判断，提示词诱导模型说出封禁文案不会停用账号；日志只取命中的那一行，同一账号有多轮并发时，命中行必须带本轮的 `sessionId`。未知的 403 归为 `502` `upstream_bad_gateway`，不当成封禁。
 
 1. **代理与出口网络故障 → `502` `proxy_error`（换号短冷却，不改账号状态、绝不误封号）**：
    - 代理连接失败（`PROXY_UNREACHABLE`）、中间代理/WAF 返回 HTML 403 页面（`PROXY_HTML_403`，经 `hubcore.IsProxyHTML403` 识别并丢弃原 HTML）、出口 IP 或地区受限（`RESTRICTED_NETWORK`、`UNSUPPORTED_LOCATION`、`UNKNOWN_LOCATION`）。
 2. **客户端参数与提示词内容安全拦截 → `400`（原样回客户端，不罚账号、不写 `last_error`）**：
-   - 提示词触发安全过滤（`CONTENT_SAFETY`、`PROHIBITED_CONTENT`、`SAFETY` 等）映射为 `400` `content_policy_violation`；其余 4xx（400、404、413、422 等）保留原状态码，`code` 为 `invalid_request`。（特例：携带 `PUP_ACCOUNT_RESTRICTED` 或账号级 Prohibited Use Policy 封禁文本的 400/403 优先按账号封禁处理。）
+   - 提示词触发安全过滤（`CONTENT_SAFETY`、`PROHIBITED_CONTENT`、`SAFETY` 等）映射为 `400` `content_policy_violation`；其余 4xx（400、404、413、422 等）保留原状态码，`code` 为 `invalid_request`。（特例：结构化 `reason` 为 `PUP_ACCOUNT_RESTRICTED` 的 400/403，以及带账号级 Prohibited Use Policy 封禁文本的 403，优先按账号封禁处理；400 里的同样文本不算。）
 3. **OAuth 授权失效 → `401` `upstream_auth_rejected`（换号 + `auto_disabled` 30 天）**：
    - 令牌由 `agy` 自己刷新；`agy` 报告授权被拒（如 `invalid_grant`）时 Hub 标记 `auth_expired` 并返回 `401` `upstream_auth_rejected`。
 4. **账号需二次验证 vs 11 类确凿封禁 → `403`（换号 + `auto_disabled` + 持久化验证/申诉链接）**：
@@ -12422,7 +12426,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - `block_shared_egress`、`block_tainted_ip` 按代理指纹就能判断。**`block_datacenter_asn`、`block_same_subnet24` 要有已存报告里的 IP 与 ASN 才能判断**，没有报告的账号不会被它们拦下；更换代理会清空旧报告；
   - `BuildEgressPeerIndex` 对库内全部账号交叉索引，标记同一 IPv4 `/24` 的其他账号（`subnet_peers`）与被封账号用过的出口（`tainted_by`），结论为 `clean`、`warn` 或 `blocked`。插件的账号详情照常显示这些报告与警告；
   - **`block_shared_egress`**（默认 `false`）：多个账号使用同一个出口 IP 或同一个代理时阻断，登录、导入、换代理时返回 `409` `proxy_shared`。同一 Google 账号沿用自己的代理重新授权不算共用；
-  - **登录、导入、换代理时的出口拒绝都是 4xx**：被 `block_*` 策略拦下返回 `409` `proxy_egress_blocked`，代理连不通返回 `422` `proxy_unreachable`。这里不能用 5xx 或 `429`，否则薄插件会一直重发同一批账号事件；数据面返回 `502` `proxy_error`；
+  - **登录、导入、换代理时的出口拒绝都是 4xx**：被 `block_*` 策略拦下返回 `409` `proxy_egress_blocked`。这里不能用 5xx 或 `429`，否则薄插件会一直重发同一批账号事件；换代理只做静态检查，不验证能否连通。登录、导入时代理连不通，与数据面一样返回 `502` `proxy_error`，这两个接口由管理员直接调用，不经账号事件重发；
   - **`tainted_egress` 表**持久化被封账号用过的出口，删除账号或更换代理后仍然有效，`block_tainted_ip` 以它为准；
   - **四个 `block_*` 开关在数据面生效**：命中的账号在请求发往上游之前就被阻断，不只在登录时检查。
 - **Google One 家庭组同秒周重置防连坐（`WeeklyQuotaIndex`）**：
