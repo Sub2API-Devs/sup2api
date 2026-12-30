@@ -1285,7 +1285,7 @@ func TestPreRunSurvivesPanic(t *testing.T) {
 	hitJob := func(rid string, key byte) *moderation {
 		m := job(rid)
 		m.chunks = []*chunk{{in: &Input{Text: "MOD-HIT-sexual words"}, segs: []int{0}, parts: []chunkPart{{seg: 0, role: RoleUser, text: "MOD-HIT-sexual words"}}}}
-		m.plan = &plan{keys: [][32]byte{{key}}, pieces: []int{1}}
+		m.plan = &plan{keys: [][32]byte{{key}}}
 		if c := p.cache.Load(); c != nil { // as the lookup of the request leaves it (planUncached)
 			m.asked = c.reading(p.now())
 		}
