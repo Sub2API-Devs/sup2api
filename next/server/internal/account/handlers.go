@@ -971,8 +971,11 @@ func setList(set map[string]any, column string, v *[]string) {
 // account.updated event (names only, never values). They are the request
 // fields present, but for the credentials object the console sends with
 // every save: p, it prepared (nil without one), names "credentials" when the
-// secret part changed and "settings" when a settings field of it did.
-func (in *input) changedFields(p *prepared) []string {
+// secret part changed and "settings" when a settings field of it did. The
+// console sends proxy_id with every save too: it is named only when the
+// account got another proxy or lost its own (proxyMoved), a pasted proxy_url
+// included. A plugin that keeps the proxy elsewhere drops it on that word.
+func (in *input) changedFields(p *prepared, proxyMoved bool) []string {
 	out := []string{}
 	set := func(name string, present bool) {
 		if present {
@@ -981,7 +984,7 @@ func (in *input) changedFields(p *prepared) []string {
 	}
 	set("name", in.Name != nil)
 	set("group_ids", in.GroupIDs != nil)
-	set("proxy_id", in.ProxyID.Set)
+	set("proxy_id", proxyMoved)
 	set("proxy_url", in.ProxyURL != nil)
 	set("priority", in.Priority != nil)
 	set("weight", in.Weight != nil)
@@ -1007,6 +1010,11 @@ func (in *input) changedFields(p *prepared) []string {
 	set("credentials", p != nil && p.secretChanged)
 	set("settings", len(in.Settings) > 0 || p != nil && p.settingsChanged)
 	return out
+}
+
+// sameProxy reports whether two proxy references, nil for none, are equal.
+func sameProxy(a, b *int64) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 const (
@@ -1794,7 +1802,6 @@ func (s *Service) update(c *gin.Context) {
 	controls.converge(&in, cur)
 	uid, _ := core.UserID(ctx)
 	setProxy, proxyCreated, usageLimitConverged := in.ProxyID.Set, false, false
-	changed := in.changedFields(p)
 	err = s.d.DB.Tx(ctx, func(tx *gorm.DB) error {
 		locked, err := s.loadRow(ctx, tx, id, scope, true)
 		if err != nil {
@@ -1831,6 +1838,8 @@ func (s *Service) update(c *gin.Context) {
 			}
 			proxyID, setProxy, proxyCreated = &pid, true, created
 		}
+		// Against the locked row, like the groups.
+		changed := in.changedFields(p, setProxy && !sameProxy(proxyID, locked.ProxyID))
 		var settings *string
 		if p != nil {
 			st := string(p.settings)
