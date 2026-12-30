@@ -177,7 +177,11 @@ func TestHookChunksLongContent(t *testing.T) {
 	mod := newFakeMod(t)
 	_, h, _ := startDB(t, map[string]any{"mode": ModeEnforce, "input_max_chars": 256, "input_max_chunks": 8})
 	setupFlow(t, h, mod.srv.URL, []int64{9}, CombineAny, []string{AuditorOpenAI})
-	pad := strings.Repeat("harmless words ", 60) // ~900 chars: 4 chunks
+	var words strings.Builder // ~900 chars, no two chunks alike: 4 chunks
+	for i := range 50 {
+		fmt.Fprintf(&words, "harmless words %02d ", i)
+	}
+	pad := words.String()
 	r := mustHook(t, h, rawReq(3, "", "openai.chat", `{"messages":[{"role":"user","content":"`+pad+`MOD-HIT-sexual tail"}]}`))
 	if !denied(r) || !strings.Contains(r.GetNote(), "chunk=4/4") {
 		t.Fatalf("padded violation = %+v", r)
