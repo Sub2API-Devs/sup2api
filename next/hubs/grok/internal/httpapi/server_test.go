@@ -158,11 +158,12 @@ func newEnv(t *testing.T) *env {
 	enforcer, err := authz.NewEnforcer(ctx, e.st)
 	must(t, err)
 	e.eng, err = engine.New(ctx, engine.Config{
-		Endpoints:  grok.Endpoints{Auth: e.xai.URL, Accounts: e.xai.URL + "/web", CLIBase: e.xai.URL + "/v1", AllowPrivate: true},
-		Store:      e.st,
-		Valkey:     vk,
-		Bridge:     bridgetest.NewClient(t),
-		SSOPollGap: time.Millisecond,
+		Endpoints:         grok.Endpoints{Auth: e.xai.URL, Accounts: e.xai.URL + "/web", CLIBase: e.xai.URL + "/v1", AllowPrivate: true},
+		Store:             e.st,
+		Valkey:            vk,
+		Bridge:            bridgetest.NewClient(t),
+		AllowPrivateProxy: true,
+		SSOPollGap:        time.Millisecond,
 	})
 	must(t, err)
 	api, err := httpapi.NewServer(httpapi.Config{Store: e.st, Valkey: vk, Enforcer: enforcer, Engine: e.eng, AllowPrivateProxy: true})

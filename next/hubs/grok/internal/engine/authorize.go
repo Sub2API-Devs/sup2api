@@ -301,7 +301,11 @@ func (e *Engine) saveLogin(ctx context.Context, t grok.TokenSet, authType string
 		Email: t.Identity.Email, Profile: profileOf(t.Identity),
 		Tokens: store.Tokens{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken, IDToken: t.IDToken, ExpiresAt: t.ExpiresAt},
 		Client: o.overrides(), ClearClientIdentity: o.ClearClientIdentity, ProxyURL: o.ProxyURL, ClearProxy: o.ClearProxy,
+		RequireProxy: e.Settings().requireProxy(),
 	})
+	if errors.Is(err, store.ErrProxyRequired) {
+		return nil, proxyRequired("请先设置账号代理")
+	}
 	if err != nil {
 		return nil, err
 	}
