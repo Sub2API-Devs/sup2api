@@ -412,7 +412,7 @@ func TestProxyURL(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// PATCH: a new address creates and relinks; the audit lists proxy_url.
+	// PATCH: a new address creates and relinks; the audit lists both.
 	own := fmt.Sprintf("/accounts/%d", a1ID)
 	code, out := e.doAs(alice, "PATCH", own, map[string]any{"proxy_url": "http://Proxy.Example:3128"})
 	if code != 200 || data(out)["proxy_created"] != true || int64(data(out)["proxy_id"].(float64)) == p1 || proxies() != 3 {
@@ -422,7 +422,7 @@ func TestProxyURL(t *testing.T) {
 	if rs := e.audits("proxy", p3); actions(rs) != "proxy.create" || rs[0].Detail["account_id"].(float64) != float64(a1ID) {
 		t.Fatalf("patch proxy audit: %v", rs)
 	}
-	if rs := e.audits("account", a1ID); fmt.Sprint(rs[len(rs)-1].Detail["fields"]) != "[proxy_url]" {
+	if rs := e.audits("account", a1ID); fmt.Sprint(rs[len(rs)-1].Detail["fields"]) != "[proxy_id proxy_url]" {
 		t.Fatalf("patch audit: %v", rs)
 	}
 	// Back to the first address: reused.
@@ -819,8 +819,10 @@ func TestInputProxyURL(t *testing.T) {
 	}
 	in = input{}
 	_ = json.Unmarshal([]byte(`{"name":"n","proxy_id":null,"credentials":null,"models":[],"rpm_limit":1}`), &in)
-	if got := fmt.Sprint(in.changedFields(nil)); got != "[name proxy_id models rpm_limit]" {
-		t.Fatalf("changedFields: %s", got)
+	for moved, want := range map[bool]string{false: "[name models rpm_limit]", true: "[name proxy_id models rpm_limit]"} {
+		if got := fmt.Sprint(in.changedFields(nil, moved)); got != want {
+			t.Fatalf("changedFields, proxy moved %v: %s, want %s", moved, got, want)
+		}
 	}
 	in = input{}
 	_ = json.Unmarshal([]byte(`{"credentials":{"api_key":"k"},"proxy_url":"http://h:1"}`), &in)
@@ -830,7 +832,7 @@ func TestInputProxyURL(t *testing.T) {
 		"[proxy_url settings]":             {settingsChanged: true},
 		"[proxy_url credentials settings]": {secretChanged: true, settingsChanged: true},
 	} {
-		if got := fmt.Sprint(in.changedFields(p)); got != want {
+		if got := fmt.Sprint(in.changedFields(p, false)); got != want {
 			t.Fatalf("changedFields creds: %s, want %s", got, want)
 		}
 	}

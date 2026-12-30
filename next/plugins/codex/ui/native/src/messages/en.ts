@@ -102,6 +102,8 @@ export const en: typeof zh = {
     telemetryEnabledHint: 'On (the default), each account keeps its client session online between requests and reports client activity (usage events and metrics) to the upstream in the background. Off, the session is no longer kept online and background reporting stops; essential requests such as token renewal and normal forwarding are not affected.',
     encryptedRectifyEnabled: 'Encrypted Content Rectification',
     encryptedRectifyEnabledHint: 'After a conversation moves to another account, upstream may return 400 because it cannot decrypt earlier encrypted content. When on, the undecryptable content is removed and the request is retried on the same account; removed content cannot be recovered, and the model may forget some earlier content. When off, content is forwarded unchanged and the error is returned to the caller.',
+    requireProxy: 'Require a Proxy',
+    requireProxyHint: 'Off by default: the client of an account without a proxy connects to the upstream directly. When on, every outbound call of an account without a proxy is blocked (forwarding, sign-in, token refresh, usage queries, and tests), and the proxy of an account cannot be removed.',
     automationGroup: 'When Quota Runs Out (Reset Cards & Credits)',
     automationGroupHint: 'Whether an account at 100% usage spends a reset card or continues on credits automatically; can be overridden per account.',
     autoResetEnabled: 'Auto-Use Reset Card',

@@ -15,6 +15,7 @@ func (p *Plugin) registerRoutes() {
 	p.Handle(http.MethodPut, HubSettingsRoutePath, p.acct.HandlePutHubSettings)
 	p.Handle(http.MethodGet, DefaultAgentPath, p.acct.HandleDefaultAgent)
 	p.Handle(http.MethodPost, AccountRemotePath, p.acct.HandleAccountRemote)
+	p.Handle(http.MethodPost, subhubclient.ProxyTestRoutePath, p.acct.HandleProxyTest)
 	p.Handle(http.MethodPost, "/auth/device/start", p.acct.HandleDeviceStart)
 	p.Handle(http.MethodPost, "/auth/device/poll", p.acct.HandleDevicePoll)
 	p.Handle(http.MethodPost, "/auth/codex/start", p.acct.HandleCodexStart)

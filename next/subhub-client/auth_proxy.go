@@ -47,10 +47,14 @@ func (c *AuthCall) authorizedKey(body []byte) string {
 	return key
 }
 
-// dropAuthProxy adds clear_proxy to the patch of an account that was saved
-// without a proxy after it had been authorized through one.
+// dropAuthProxy adds clear_proxy to the patch of an account, new or edited,
+// that was saved without a proxy after it had been authorized through one. An
+// authorization that ends with the same key changes no field of the account, so
+// any update passed on counts. Without the marker of noteProxy the hub keeps
+// its proxy: an account may have one there that the core never knew of.
 func (s *Syncer) dropAuthProxy(ctx context.Context, acc *pluginv1.Account, e AccountEvent, accountKey string, patch map[string]any) (dropped bool, err error) {
-	if e.Type != EventAccountCreated || acc.GetProxy() != nil || accountKey == "" {
+	saved := e.Type == EventAccountCreated || e.Type == EventAccountUpdated
+	if !saved || acc.GetProxy() != nil || accountKey == "" {
 		return false, nil
 	}
 	kv, err := s.Host.kv()

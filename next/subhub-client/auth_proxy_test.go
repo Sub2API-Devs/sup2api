@@ -10,7 +10,8 @@ import (
 )
 
 // The form authorizes an account through a proxy, then its proxy is taken out
-// before it is saved: the hub must not go on with the proxy.
+// before it is saved, as a new account or an edited one: the hub must not go on
+// with the proxy.
 func TestAccountSavedDirectAfterAnAuthorizationThroughAProxy(t *testing.T) {
 	const (
 		patch    = "PATCH /api/v1/accounts/8 "
@@ -20,6 +21,11 @@ func TestAccountSavedDirectAfterAnAuthorizationThroughAProxy(t *testing.T) {
 	)
 	type step struct{ route, ticket, body, answer string }
 	start := step{"/start", "proxied", `{}`, `{"data":{"session_id":"s1"}}`}
+	saves := map[string]*pluginv1.Event{
+		"created":                    event(1, EventAccountCreated, 9),
+		"edited, new key":            event(1, EventAccountUpdated, 9, "name", "credentials"),
+		"authorized again, same key": event(1, EventAccountUpdated, 9, "name"),
+	}
 	for name, tc := range map[string]struct {
 		steps []step
 		proxy *pluginv1.AccountProxy
@@ -36,25 +42,34 @@ func TestAccountSavedDirectAfterAnAuthorizationThroughAProxy(t *testing.T) {
 		"saved with the proxy": {steps: []step{{"/start", "proxied", `{}`, finished}}, proxy: &pluginv1.AccountProxy{Protocol: "http", Host: "p", Port: 80},
 			want: patch + `{"name":"n","proxy_url":"http://p:80"}`},
 	} {
-		t.Run(name, func(t *testing.T) {
-			ct := newClientTest(t, AuthFlow{})
-			for _, s := range tc.steps {
-				ct.hub = always(200, s.answer)
-				if st, code := ct.post(t, 1, s.route, s.ticket, s.body); st != 200 {
-					t.Fatalf("%s: %d %s", s.route, st, code)
+		for how, save := range saves {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				ct := newClientTest(t, AuthFlow{})
+				for _, s := range tc.steps {
+					ct.hub = always(200, s.answer)
+					if st, code := ct.post(t, 1, s.route, s.ticket, s.body); st != 200 {
+						t.Fatalf("%s: %d %s", s.route, st, code)
+					}
 				}
-			}
-			ct.h.Host.Accounts[9] = &pluginv1.Account{Id: 9, Type: "known", Name: "n", Proxy: tc.proxy,
-				CredentialsJson: `{"account_api_key":"gkh_ak_new","remote_account_id":8}`}
-			ct.hub = always(200, `{"data":{"id":8}}`)
-			ct.calls = nil
-			if _, err := ct.Syncer.ProcessEvents(t.Context(), []*pluginv1.Event{event(1, EventAccountCreated, 9)}); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(ct.calls, []string{tc.want}) {
-				t.Errorf("sent %q, want %q", ct.calls, tc.want)
-			}
-		})
+				ct.h.Host.Accounts[9] = &pluginv1.Account{Id: 9, Type: "known", Name: "n", Proxy: tc.proxy,
+					CredentialsJson: `{"account_api_key":"gkh_ak_new","remote_account_id":8}`}
+				ct.hub = always(200, `{"data":{"id":8}}`)
+				ct.calls = nil
+				want := []string{tc.want, direct}
+				if tc.proxy != nil && how == "authorized again, same key" {
+					want[0] = direct // its proxy did not change
+				}
+				// Saved once more, the account is as the hub has it.
+				for id, ev := range []*pluginv1.Event{save, event(2, EventAccountUpdated, 9, "name")} {
+					if _, err := ct.Syncer.ProcessEvents(t.Context(), []*pluginv1.Event{ev}); err != nil {
+						t.Fatal(id, err)
+					}
+				}
+				if !slices.Equal(ct.calls, want) {
+					t.Errorf("sent %q, want %q", ct.calls, want)
+				}
+			})
+		}
 	}
 }
 

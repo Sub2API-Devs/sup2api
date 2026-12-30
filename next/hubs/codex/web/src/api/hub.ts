@@ -227,7 +227,8 @@ export const DEFAULT_HUB_SETTINGS: HubSettings = {
   auto_reset_enabled: false,
   auto_reset_threshold_dir: 'gte',
   auto_reset_days: 3,
-  auto_credits_enabled: false
+  auto_credits_enabled: false,
+  require_proxy: false
 }
 
 const POOL_SETTING_KEYS = [
@@ -274,7 +275,8 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
     auto_reset_enabled: Boolean(r.auto_reset_enabled),
     auto_reset_threshold_dir: r.auto_reset_threshold_dir === 'lte' ? 'lte' : 'gte',
     auto_reset_days: Math.min(7, Math.max(0, num(r.auto_reset_days, DEFAULT_HUB_SETTINGS.auto_reset_days))),
-    auto_credits_enabled: Boolean(r.auto_credits_enabled)
+    auto_credits_enabled: Boolean(r.auto_credits_enabled),
+    require_proxy: Boolean(r.require_proxy)
   }
 
   if (originator.fallback) out.fallback_originator = originator.fallback
@@ -308,7 +310,8 @@ export async function saveHubSettings(settings: HubSettings): Promise<HubSetting
     auto_reset_enabled: settings.auto_reset_enabled,
     auto_reset_threshold_dir: settings.auto_reset_threshold_dir,
     auto_reset_days: settings.auto_reset_days,
-    auto_credits_enabled: settings.auto_credits_enabled
+    auto_credits_enabled: settings.auto_credits_enabled,
+    require_proxy: settings.require_proxy
   }
   for (const key of POOL_SETTING_KEYS) {
     const val = settings[key]

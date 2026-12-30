@@ -156,6 +156,8 @@ export interface HubSettings {
   auto_reset_threshold_dir: ThresholdDir
   auto_reset_days: number
   auto_credits_enabled: boolean
+  /** Accounts without a proxy may not connect at all. */
+  require_proxy: boolean
   session_pool_size?: number
   session_ttl_minutes?: number
   turn_pool_size?: number

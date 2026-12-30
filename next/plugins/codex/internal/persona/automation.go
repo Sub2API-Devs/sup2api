@@ -95,6 +95,7 @@ var remoteOwnedSettingKeys = []string{
 	"auto_reset_threshold_dir",
 	"auto_reset_days",
 	"auto_credits_enabled",
+	"require_proxy",
 }
 
 // HasRemoteOwnedSettingsKeys reports whether rawJSON explicitly includes any

@@ -76,11 +76,13 @@ func startAPI(ctx context.Context, rt *hubmain.Runtime, cfg *config.Config, st *
 		SessionSealer:   st.OAuthSessions(),
 		Locker:          kv,
 		InitialSettings: savedSettings,
+		ProxyPolicy:     httpapi.BuildProxyPolicy(cfg.AllowPrivateProxy),
 		Logger:          rt.Log,
 	})
 	if err != nil {
 		return nil, err
 	}
+	st.SetNewAccountIdentity(eng.NewAccountIdentity)
 	if err := eng.Start(ctx); err != nil {
 		return nil, err
 	}

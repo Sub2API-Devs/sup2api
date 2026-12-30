@@ -1,6 +1,6 @@
 import { computed, ref, shallowRef, type Ref } from 'vue'
 import { useLatest } from '@subhub/plugin-ui'
-import { AUTOMATION_FIELDS, CLIENT_FIELDS, CODEX_FIELDS } from './credentials'
+import { AGENT_FIELDS, AUTOMATION_FIELDS, CLIENT_FIELDS, CODEX_FIELDS } from './credentials'
 import { errorMessage, fetchRemoteAccount, useCodexHost, type RemoteAccountView } from './host'
 import { setSubscription } from './subscription'
 
@@ -43,6 +43,8 @@ export function useCodexRemoteAccount(draft: Ref<Model>, editing: () => boolean,
   const failure = shallowRef<unknown>(null)
   const identityTouched = ref(false)
   const automationTouched = ref(false)
+  /** The operator picked another User-Agent or Originator since the last login; an installation id alone is no choice of these. */
+  const agentTouched = ref(false)
   const latest = useLatest()
 
   async function load(id: number | undefined) {
@@ -79,6 +81,7 @@ export function useCodexRemoteAccount(draft: Ref<Model>, editing: () => boolean,
   function forgetEdits() {
     identityTouched.value = false
     automationTouched.value = false
+    agentTouched.value = false
   }
 
   function overlay(model: Model, identity: boolean, automation: boolean): Model {
@@ -116,6 +119,7 @@ export function useCodexRemoteAccount(draft: Ref<Model>, editing: () => boolean,
     const base = overlay(draft.value, !identityTouched.value, false)
     identityTouched.value = true
     const patched = patch(base)
+    if (AGENT_FIELDS.some((k) => (patched[k] || '') !== (base[k] || ''))) agentTouched.value = true
     if (editing()) {
       if (typeof patched.user_agent !== 'string') patched.user_agent = ''
       if (typeof patched.originator !== 'string') patched.originator = ''
@@ -133,6 +137,7 @@ export function useCodexRemoteAccount(draft: Ref<Model>, editing: () => boolean,
     remote,
     warning: computed(() => (failure.value === null ? '' : errorMessage(failure.value, host.t('settings.remoteUnknownReason')))),
     shown,
+    agentTouched,
     load,
     forgetEdits,
     prune,
