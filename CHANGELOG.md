@@ -20,10 +20,11 @@
 - **新设置 `require_proxy`**（`codex-hub`、`grok-hub`，默认关闭）：开启后没有代理的账号不能连接上游，返回 `400 proxy_required`。
 - **Hub 的 Go 代码禁止在宿主机查 DNS**：`archtest.NoEgress()` 增加这项检查。
 - **`codex-hub` 与 `codex` 0.9.8 → 0.9.9**（`PLUGIN-CODEX.md` 第 77 节）：
-  - 账号有代理时，不再在本机解析上游域名；`socks5://` 在 Rust 拨号层按 `socks5h://` 处理，由代理解析。保存的 `proxy_url` 与 `ProxyFP` 不变，Cookie 不重置。
+  - 账号有代理时，`sub2api-codex-cli` 不再在连接代理前额外在本机查一次上游域名。`socks5://` 与 `socks5h://` 严格按用户配置使用，不把 `socks5://` 改写成 `socks5h://`（CONTRACTS §143.1）。
   - ⚠️ 新授权的账号没有选择客户端身份时，默认使用官方 Linux CLI（`codex-tui`）身份，按 `installation_id` 固定；已有账号保持 `MacOS · Desktop`，不会跳变。
   - 后台遥测发送前核对代理，账号已换代理时不带旧 Cookie。
 - **`grok-hub` 与 `grok_build` 0.4.0 → 0.4.1**（CONTRACTS §180.10）：
+  - ⚠️ `sub2api-grok-cli` 严格按用户配置使用 `socks5://` 与 `socks5h://`，不再把 `socks5://` 改写成 `socks5h://`：配置为 `socks5://` 的账号改为在本机解析 xAI 域名，希望由代理解析时请配置 `socks5h://`。
   - ⚠️ 非官方的 Web SSO 转换默认关闭并隐藏，需要时在 `grok-hub` 设置里开启 `web_sso_enabled`。已有的 Web SSO 账号照常使用。
   - 刷新额度只请求官方 CLI 也用的 `/v1/billing?format=credits`，月度金额保留上次的值。只有在账号详情的额度页或 `grok-hub` 管理台点“查询月账单”时，才另外请求月账单（`?include_monthly=true`）。
 

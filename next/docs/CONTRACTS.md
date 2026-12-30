@@ -10161,7 +10161,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
   - `grpcruntime` 仅允许**同时持有已批准 `exec` 与 `net.direct` 授权**的插件注册 `upstream_transport`，且强制校验地址边界：`network == "unix"` 必须位于该插件进程私有 `runDir` 之内，`network == "tcp"` 必须为本机回环 IP:Port；进程退出或重启时按实例指针精确注销。
   - `clitransport.Router` 仅包含纯粹的本地桥接 HTTP 客户端、账号级 `cookie_scope` 与代理配置透传、声明式 `ZstdCompressionRule` 编码池及响应透明 `gzip`/`zstd` 解压。当账号要求代理而代理不可用（`eg.Proxied && eg.Proxy == nil`）时保持核心原样 fail-closed 拒绝；放开内核 `seccomp` 外部套接字封锁的随包辅助 CLI 直接建立外部连接并自动应用核心随请求下发的账号代理（不经过 `EgressService` 隧道，不写隧道出口日志）。
 - **打包与校验（`sub2api-plugin pack` / `sub2api-release pack`）**：辅助二进制打包在各自 `.s2plugin` 的 `runtimes/<os>-<arch>/` 下（`0755` 权限并纳入 Ed25519 签名），不再随核心 `$OUT/bin/` 分发；`sub2api-plugin pack --require-exec-helpers [--exec-platforms ...]` 与核心发布打包器 `sub2api-release pack`（按归档内 `manifest.json` 通用校验 `exec` `scope.binaries` 在目标 `os/arch` 下存在且非空）在镜像构建与发布流水线中强制校验声明的辅助二进制非空存在。
-- **一等 `socks5h` 代理协议（§15.4、§21.4）**：代理管理接口（`POST`/`PATCH /proxies`）、`core.ParseProxyURL`、控制台代理表单以及 `sub2api-codex-cli`、`sub2api-grok-cli` 原生支持独立的 `socks5h` 协议（`http` / `https` / `socks5` / `socks5h`），配置和存储原样保留 `socks5://` 与 `socks5h://`，不互相改写。**拨号层的例外（`sub2api-grok-cli`，以及 `codex` 0.9.9 同期起的 `sub2api-codex-cli`）**：账号有代理时，目标主机名不在本机解析——只按主机名做静态检查（HTTP 与 WebSocket 相同），`socks5://` 在 Rust 拨号层按 `socks5h://` 处理（`ATYP=0x03`，由代理解析）；库里的 `proxy_url`、由它派生的 `ProxyFP` 和 Cookie 罐都不变。没有代理的直连仍在本机解析，并检查解析出的每个地址。
+- **一等 `socks5h` 代理协议（§15.4、§21.4）**：代理管理接口（`POST`/`PATCH /proxies`）、`core.ParseProxyURL`、控制台代理表单以及 `sub2api-codex-cli`、`sub2api-grok-cli` 原生支持独立的 `socks5h` 协议（`http` / `https` / `socks5` / `socks5h`），配置和存储原样保留 `socks5://` 与 `socks5h://`，不互相改写。两个 CLI 拨号时同样严格按用户配置的协议：`socks5://` 就是 `socks5://`，`socks5h://` 就是 `socks5h://`，只把协议名转成小写，绝不把一种改写成另一种。HTTP 请求走 `socks5h://` 时由代理解析目标域名；走 `socks5://` 时由 `reqwest` 在本机解析，并经 `GuardedDnsResolver` 检查每个地址。Codex 的 WebSocket 用官方 fork 的 `tokio-tungstenite`，它对两种协议都把域名交给代理。账号有代理时，两个 CLI 在连接代理前都只按主机名做静态检查（`subhub-net-policy` 的 `check_proxied_target`：拒绝字面私网地址、单标签名、`.internal`、`.local` 和代理自己的主机名）；`codex` 0.9.9 同期起，`sub2api-codex-cli` 不再在此之前额外在本机查一次目标域名（`ensure_public_resolved_host`）。没有代理的直连仍在本机解析，并检查解析出的每个地址。
 
 ### 143.2 `sub2api-codex-cli` 与 `codex` 0.3.1 线协议对齐及零关联加固（仅 HTTP `openai.responses`，不含 WebSocket）
 
@@ -12019,7 +12019,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 
 `codex` 0.9.9 与同期 `codex-hub` 的变化（`PLUGIN-CODEX.md` 第 77 节）：
 
-- **有代理时不在本机解析上游域名**：见 §143.1。Go 侧同样禁止查 DNS（`archtest.NoEgress()`，§179.1）。
+- **有代理时不再额外查一次上游域名**：`socks5://` 与 `socks5h://` 严格按配置使用，见 §143.1。Go 侧禁止查 DNS（`archtest.NoEgress()`，§179.1）。
 - **新账号默认 Linux CLI 身份**：新授权的账号没有填写 `user_agent` 时，按 `installation_id` 确定性地写入一个官方 Linux CLI（`codex-tui`，x86_64）身份，走静态 OpenSSL HTTP/1.1；已有账号的身份不变，没有单独设置的继续使用 `MacOS · Desktop`。
 - **后台遥测核对代理**：发送前比对排队时的 `ProxyFP` 与账号当前的代理，已换代理的不带旧代理下得到的 Cookie。
 - **`require_proxy`**（Hub 设置，默认 `false`）与 **`POST /api/v1/proxies/test`**：约定见 §179.7。

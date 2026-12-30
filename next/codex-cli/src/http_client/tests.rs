@@ -153,14 +153,14 @@ async fn guarded_dns_resolver_separates_proxy_from_target_ssrf_and_handles_ipv6_
 }
 
 #[test]
-fn upgrades_socks5_to_remote_dns_and_rejects_bad_proxy_schemes() {
+fn keeps_socks5_and_socks5h_as_configured_and_rejects_bad_proxy_schemes() {
     assert_eq!(
         normalize_proxy_url("socks5://user:pass@127.0.0.1:1080", false, true).unwrap(),
-        "socks5h://user:pass@127.0.0.1:1080"
+        "socks5://user:pass@127.0.0.1:1080"
     );
     assert_eq!(
         normalize_proxy_url("SOCKS5://[::1]:1080", false, true).unwrap(),
-        "socks5h://[::1]:1080"
+        "socks5://[::1]:1080"
     );
     assert_eq!(
         normalize_proxy_url("SOCKS5H://user:pass@127.0.0.1:1080", false, true).unwrap(),
@@ -1422,17 +1422,17 @@ async fn tls_selection_pool_scope_default_accept_statsig_and_images_fingerprints
 }
 
 #[test]
-fn socks5_and_socks5h_of_one_proxy_share_the_dialed_url_and_scope() {
+fn socks5_is_never_rewritten_to_socks5h_and_keeps_its_own_scope() {
     let auth_headers = vec![("authorization".to_string(), "Bearer tok-123".to_string())];
     let raw_socks5 = normalize_proxy_url("SOCKS5://user:pass@127.0.0.1:1080", false, true).unwrap();
     let raw_socks5h =
         normalize_proxy_url("SOCKS5H://user:pass@127.0.0.1:1080", false, true).unwrap();
-    assert_eq!(raw_socks5, "socks5h://user:pass@127.0.0.1:1080");
+    assert_eq!(raw_socks5, "socks5://user:pass@127.0.0.1:1080");
     assert_eq!(raw_socks5h, "socks5h://user:pass@127.0.0.1:1080");
 
     let scope_socks5 = resolve_account_scope(None, Some(&raw_socks5), &auth_headers);
     let scope_socks5h = resolve_account_scope(None, Some(&raw_socks5h), &auth_headers);
-    assert_eq!(scope_socks5, scope_socks5h);
+    assert_ne!(scope_socks5, scope_socks5h);
 }
 
 #[tokio::test]
