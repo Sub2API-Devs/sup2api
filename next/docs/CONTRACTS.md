@@ -12357,14 +12357,25 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - 换代理或清除代理时，立即结束该账号所有在跑的 `agy` 进程，之后的请求只用新配置；
   - `POST /api/v1/proxies/test`（管理密钥）在一次性临时目录里启动 `agy`，经待测代理访问官方上游，测完删除目录。
 - **账号代次与令牌写回**：换凭证、换代理、删除账号都会提升账号代次（Epoch），旧代次的请求和令牌回写不能再改写账号状态，旧代次的请求也不会发往上游，返回可重试的 `503`；进程池另外记住每个账号的最新凭证版本，更旧的请求不能替换工作进程，也不能写令牌文件，账号变更会先结束该账号所有在跑的 `agy`（工作进程、正在冷启动或正在停止的进程、`/usage` 命令），等它们退出后才放行新代次的请求；令牌写回在行锁内比对 `usedRefreshToken`，库里的 `refresh_token` 已不是这次运行所用的那个就放弃写回。停机时等待进行中的写回落库。
-- **PostgreSQL 是唯一权威，磁盘只是 `agy` 运行时的工作副本**：
-  - 令牌、到期时间、代理和账号资料都加密存在 `accounts` 表。换机器或重建容器时，只要数据库和主密钥在，状态目录为空也能恢复，不用重新登录；
-  - 运行 `agy` 之前，从库里解密凭证，原子写入 `~/.gemini/antigravity-cli/antigravity-oauth-token`；**续期由 `agy` 自己完成**，Hub 没有续期代码。运行之后，把令牌文件里变化的 `access_token`、`expiry`、`refresh_token`、`id_token_email` 写回数据库，只有 `access_token` 和 `expiry` 变了也写；
-  - 账号资料取自 `agy` 的产出：套餐来自 `session/new` 的 `_meta.antigravity.tier`，项目来自 `~/.gemini/antigravity-cli/cache/default_project_id.txt`，邮箱来自令牌文件。
+- **PostgreSQL 是唯一持久化的权威（SSOT），磁盘只在 `agy` 运行时按需写出**：
+  - 账号的全部持久状态都在 `antigravity_hub.accounts`：`credentials_enc`（`access_token`、`refresh_token` 等凭证）与 `proxy_enc` 用 AES-256-GCM 加密并绑定行主键，`token_expires_at`、`email`、`project_id`、`plan_type`、`plan_label` 是普通列。**只迁移 PostgreSQL 和 `ANTIGRAVITY_HUB_MASTER_KEY`，新机器的 `state/` 目录完全为空，也能恢复全部账号，不用重新登录**；磁盘上的文件不得成为任何状态的唯一副本；
+  - **用前写出**：运行 `agy` 之前，从库里解密凭证，原子写入 `<state_dir>/accounts/<id>/.gemini/antigravity-cli/antigravity-oauth-token`（目录 `0700`，文件 `0600`）；
+  - **用后写回**：续期由 `agy` 自己完成，Hub 没有续期代码。运行之后，下列任何一项有变化，都在行锁内比对 `usedRefreshToken` 后，一次原子写回数据库：
+
+    | `agy` 的产出 | 写回的列 |
+    |---|---|
+    | 令牌文件的 `access_token`、`refresh_token` | `credentials_enc` |
+    | 令牌文件的 `expiry` | `credentials_enc`、`token_expires_at` |
+    | 令牌文件的 `id_token_email` | `email` |
+    | `cache/default_project_id.txt` | `project_id` |
+    | `session/new` 的 `_meta.antigravity.tier` | `plan_type` |
+
+    Google 常常只刷新 `access_token` 和 `expiry`，不轮换 `refresh_token`，这种情况同样要写回；
+  - **用完即删**：登录（`agy acp --login`）、导入 Refresh Token 和 `POST /api/v1/proxies/test` 用的临时目录还不属于任何账号，成功、失败或超时后都立即 `os.RemoveAll`，磁盘上不留无主的明文令牌；
+  - 删除账号、更换凭证或代理时，立即结束该账号的 `agy` 进程组，并清除它在磁盘上的状态。
 - **登录与导入**：
   - 登录时在权限 `0700` 的临时目录里，用纯 Go 实现的 PTY 启动 `agy acp --login`，取出它打印的官方授权链接；`exchange` 把回调内容交给同一个进程，换码由 `agy` 完成，Hub 读取令牌文件后加密入库；
-  - 导入 Refresh Token 时，把它写成已过期的令牌文件，再运行 `agy` 的用量命令，由 `agy` 刷新并校验，成功后入库；
-  - 尚无账号 ID 的临时目录在成功、失败或超时后都立即删除，不留明文令牌。
+  - 导入 Refresh Token 时，把它写成已过期的令牌文件，再运行 `agy` 的用量命令，由 `agy` 刷新并校验，成功后入库。
 - **`agy acp` 账号级隔离进程池（`internal/acp`）**：
   - 每个账号拥有权限为 `0700` 的独立状态目录 `<state_dir>/accounts/<account_id>` 作为子进程 `HOME`，令牌文件权限 `0600`；轮次结束后把 `agy` 刷新的令牌写回数据库，轮次失败、超时或客户端断开时同样写回（授权已被 Google 撤销的除外）；
   - 按已知的出口国家/地区确定性推导 IANA `TZ`，设置 `AGY_CLI_DISABLE_AUTO_UPDATE=1`，并在 `agy` 的 `settings.json` 里写 `telemetryEnabled: false`；

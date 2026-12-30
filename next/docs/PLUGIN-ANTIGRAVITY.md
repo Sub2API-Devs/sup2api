@@ -19,7 +19,15 @@
 
 Hub 显示的 `active`、`rate_limited`、`auth_expired`、`error` 是最近一次上游结果，不会因此拦截请求。会拦截请求的是第 3 节的防封设置。
 
-令牌以数据库为准，状态目录里的文件只是 `agy` 运行时的副本：运行前从库里写出，`agy` 刷新后写回库里。迁移服务器时带上数据库和 `ANTIGRAVITY_HUB_MASTER_KEY` 即可，不用重新登录。
+### 1.1 数据存在哪里
+
+**PostgreSQL 是唯一的持久存储**，磁盘上只有 `agy` 运行时用的临时副本。
+
+- `antigravity_hub.accounts` 保存账号的全部状态：`credentials_enc`（令牌）和 `proxy_enc`（代理）用 AES-256-GCM 加密，另有 `token_expires_at`、`email`、`project_id`、`plan_type`、`plan_label`。
+- **迁移服务器只需要带上 PostgreSQL 数据和 `ANTIGRAVITY_HUB_MASTER_KEY`。** 新机器的 `state/` 目录完全为空也能恢复全部账号，不用重新登录。
+- 运行 `agy` 之前，Hub 把凭证写到 `<state_dir>/accounts/<id>/.gemini/antigravity-cli/antigravity-oauth-token`（目录 `0700`，文件 `0600`）；运行之后，把变化的令牌、到期时间、邮箱、项目和套餐写回数据库。只刷新了 `access_token` 和到期时间、没有更换 `refresh_token` 时也会写回。
+- 登录、导入 Refresh Token 和测试代理使用一次性目录，成功、失败或超时后都立即删除。
+- 删除账号、更换凭证或代理时，立即结束该账号的 `agy` 进程，并清除它的磁盘文件。
 
 ## 2. 部署 `antigravity-hub`
 
@@ -83,7 +91,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 ```
 
 - 只能运行**一个实例**，所有 `sup2api` 节点连接同一个 Hub。
-- 像密钥一样保护 `/app/state` 卷：`agy` 运行时，里面有明文令牌。
+- 像密钥一样保护 `/app/state` 卷：里面有明文令牌。它不需要备份，丢失后会按数据库重新生成（见 1.1）。
 - 停止时留出时间（如 `docker stop -t 30`），让 `agy` 刚刷新的令牌写回数据库，否则可能丢失刚轮换的 `refresh_token`。
 - `GET /healthz`：数据库或 Valkey 不正常，或 `agy` 不能执行时返回 `503`。`agy_available` 表示 `agy` 能否执行，部署后要看一眼。
 - 浏览器打开服务地址就是管理台。
