@@ -21,6 +21,10 @@ const (
 	DefaultAdminUsername = "admin"
 	DefaultLogLevel      = "info"
 	DefaultMaxBodyMB     = 320 // the core takes 256 by default; what it makes of a request may be longer
+
+	// MaxBodyLimitMB is the most MAX_BODY_MB and MAX_INFLIGHT_BODY_MB may be, as in the core: in bytes it is far
+	// from overflowing.
+	MaxBodyLimitMB = 65536
 )
 
 var schemaRegex = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
@@ -146,8 +150,8 @@ func FromLookup(id hubcore.HubIdentity, getenv func(string) string) (*Config, er
 		AllowPrivateUpstream: env.flag("ALLOW_PRIVATE"),
 		AllowPrivateProxy:    env.flag("ALLOW_PRIVATE_PROXY"),
 		TrustedProxies:       env.trustedProxies("TRUSTED_PROXIES"),
-		MaxBodyMB:            env.positiveInt("MAX_BODY_MB", DefaultMaxBodyMB),
-		MaxInflightBodyMB:    env.nonNegativeInt("MAX_INFLIGHT_BODY_MB"),
+		MaxBodyMB:            env.bodyLimit("MAX_BODY_MB", env.positiveInt("MAX_BODY_MB", DefaultMaxBodyMB)),
+		MaxInflightBodyMB:    env.bodyLimit("MAX_INFLIGHT_BODY_MB", env.nonNegativeInt("MAX_INFLIGHT_BODY_MB")),
 		IgnoreSingletonLease: env.flag("IGNORE_SINGLETON_LEASE"),
 		identity:             id,
 		getenv:               getenv,
@@ -198,6 +202,14 @@ func (r *envReader) nonNegativeInt(suffix string) int {
 		r.fail("%s must be an integer >= 0", r.id.Env(suffix))
 	}
 	return n
+}
+
+// bodyLimit checks mb, read from suffix, against MaxBodyLimitMB.
+func (r *envReader) bodyLimit(suffix string, mb int) int {
+	if mb > MaxBodyLimitMB {
+		r.fail("%s must be at most %d", r.id.Env(suffix), MaxBodyLimitMB)
+	}
+	return mb
 }
 
 func (r *envReader) redisDB(suffix string) int {

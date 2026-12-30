@@ -1,6 +1,6 @@
 # Grok Build：`grok_build` 插件与独立服务 `grok-hub`
 
-`grok_build`（目录 `next/plugins/grok-build`，发布者 `sub2api`，现为 `0.4.1`，`hostCompat: ">=0.3.34 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `grok-hub`。`grok-hub`（源码 `next/hubs/grok`）负责 xAI Grok Build 订阅账号的授权、令牌保管与续期、会话、转发和额度查询，并内嵌托管传输 CLI `sub2api-grok-cli`（`next/grok-cli`，对齐 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) `1.0.45`）。
+`grok_build`（目录 `next/plugins/grok-build`，发布者 `sub2api`，现为 `0.4.2`，`hostCompat: ">=0.3.34 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `grok-hub`。`grok-hub`（源码 `next/hubs/grok`）负责 xAI Grok Build 订阅账号的授权、令牌保管与续期、会话、转发和额度查询，并内嵌托管传输 CLI `sub2api-grok-cli`（`next/grok-cli`，对齐 [`xai-org/grok-build`](https://github.com/xai-org/grok-build) `1.0.45`）。
 
 第 1–4 节是现行手册，设计约定见 CONTRACTS §180（共用底座见 §179）。第 5–10 节是 0.3.x 的说明，只作演进参考；其中第 8 节的独立 CLI 用法仍然有效。
 
@@ -189,7 +189,7 @@ Web SSO 不是官方客户端的登录方式，没有开启时返回 `403 sso_di
 ## 4. 从 0.3.x 升级
 
 1. 部署 `grok-hub`（第 2 节），确认 `/healthz` 返回 200，取得管理密钥。
-2. 把**所有** `sup2api` 节点先升级到核心 0.3.34（`grok_build` 0.4.0 只要 0.3.33），再升级到 `grok_build` 0.4.1。升级后，0.3.x 的账号在导入前不转发请求，建议安排在低峰。
+2. 把**所有** `sup2api` 节点先升级到核心 0.3.34（`grok_build` 0.4.0 只要 0.3.33），再升级到 `grok_build` 0.4.2。升级后，0.3.x 的账号在导入前不转发请求，建议安排在低峰。
 3. 在插件设置里填写服务地址和管理密钥，测试连接。0.3.x 的客户端身份、槽位数等旧设置不会自动带过去，需要时在同一页重新填写。
 4. 在设置页点“**一键同步至 Grok Hub**”。它逐个导入旧账号，保存新的单号密钥，并列出失败的账号和原因。也可以编辑单个账号，点“一键导入至 Grok Hub”后保存；不导入直接保存会被拒绝，并提示先一键导入或重新授权。
 5. 对账号做一次模型测试。

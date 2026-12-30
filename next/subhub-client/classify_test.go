@@ -75,6 +75,7 @@ func TestClassifierVerdicts(t *testing.T) {
 		"403 unknown":     {403, `<html>`, nil, want{action: failover}},
 		"426":             {426, ``, nil, want{action: failover, local: true}},
 		"429 capacity":    {429, errorBody(CodeLocalCapacity, "full"), retry("9"), want{action: failover, local: true, message: "full"}},
+		"503 capacity":    {503, errorBody(CodeLocalCapacity, "full"), retry("1"), want{action: failover, local: true, message: "full"}},
 		"503 ws disabled": {503, errorBody(CodeWebSocketDisabled, "off"), nil, want{action: failover, local: true, message: "off"}},
 
 		"429 account":           {429, errorBody(CodeAccountQuotaExhausted, "used up"), retry("7200"), want{action: failover, cooldown: 2 * time.Hour, disableUntil: 2 * time.Hour, message: "used up"}},
@@ -108,6 +109,10 @@ func TestClassifierVerdicts(t *testing.T) {
 		"frame: banned":       {0, `{"response":{"error":{"code":"account_banned"}}}`, nil, want{action: failover, cooldown: 5 * time.Minute, disableFor: 365 * day, clientStatus: 403, message: accountUnavailableMessage}},
 		"frame: load failed":  {0, errorBody(CodeAccountLoadFailed, "db"), nil, want{action: failover, cooldown: 10 * time.Second, local: true, clientStatus: 503, message: serviceUnavailableMessage}},
 		"frame: policy":       {0, errorBody(CodeContentPolicyViolation, "blocked"), nil, want{action: toClient, clientStatus: 400, message: "blocked"}},
+		"frame: capacity":     {0, errorBody(CodeLocalCapacity, "full"), nil, want{action: failover, local: true, clientStatus: 503, message: "full"}},
+		"frame: ws capacity":  {0, errorBody(CodeLocalWSCapacity, "full"), nil, want{action: failover, local: true, clientStatus: 426, message: "full"}},
+		"500 capacity":        {500, errorBody(CodeLocalCapacity, "full"), nil, want{action: failover, local: true, message: "full"}},
+		"502 capacity":        {502, errorBody(CodeLocalCapacity, "full"), nil, want{action: failover, local: true, message: "full"}},
 		"frame: rate limited": {0, errorBody(CodeRateLimited, "slow"), nil, want{action: failover, cooldown: 15 * time.Second, clientStatus: 429, message: "slow"}},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -176,6 +176,16 @@ func TestFromLookupValidationErrors(t *testing.T) {
 			want: "CODEX_HUB_MAX_INFLIGHT_BODY_MB",
 		},
 		{
+			name: "max body mb over the limit",
+			env:  map[string]string{"DATABASE_URL": "postgres://localhost/db", "REDIS_URL": "redis://localhost:6379", "CODEX_HUB_MASTER_KEY": "secret-at-least-16", "CODEX_HUB_MAX_BODY_MB": "65537"},
+			want: "CODEX_HUB_MAX_BODY_MB must be at most 65536",
+		},
+		{
+			name: "max inflight body mb over the limit",
+			env:  map[string]string{"DATABASE_URL": "postgres://localhost/db", "REDIS_URL": "redis://localhost:6379", "CODEX_HUB_MASTER_KEY": "secret-at-least-16", "CODEX_HUB_MAX_INFLIGHT_BODY_MB": "65537"},
+			want: "CODEX_HUB_MAX_INFLIGHT_BODY_MB must be at most 65536",
+		},
+		{
 			name: "bad ignore singleton lease bool",
 			env:  map[string]string{"DATABASE_URL": "postgres://localhost/db", "CODEX_HUB_IGNORE_SINGLETON_LEASE": "notbool", "REDIS_URL": "redis://localhost:6379", "CODEX_HUB_MASTER_KEY": "secret-at-least-16"},
 			want: "CODEX_HUB_IGNORE_SINGLETON_LEASE",
@@ -200,6 +210,20 @@ func TestFromLookupValidationErrors(t *testing.T) {
 				t.Fatalf("err = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestFromLookupAcceptsTheLargestBodyLimits(t *testing.T) {
+	t.Parallel()
+
+	env := map[string]string{"DATABASE_URL": "postgres://localhost/db", "REDIS_URL": "redis://localhost:6379", "CODEX_HUB_MASTER_KEY": "secret-at-least-16",
+		"CODEX_HUB_MAX_BODY_MB": "65536", "CODEX_HUB_MAX_INFLIGHT_BODY_MB": "65536"}
+	cfg, err := config.FromLookup(codexIdentity(), func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxBodyMB != config.MaxBodyLimitMB || cfg.MaxInflightBodyMB != config.MaxBodyLimitMB {
+		t.Fatalf("MaxBodyMB = %d, MaxInflightBodyMB = %d", cfg.MaxBodyMB, cfg.MaxInflightBodyMB)
 	}
 }
 
