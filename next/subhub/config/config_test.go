@@ -40,8 +40,8 @@ func TestFromLookupDefaultsAndOverrides(t *testing.T) {
 	if cfg.AllowPrivateUpstream {
 		t.Fatal("AllowPrivateUpstream = true, want false")
 	}
-	if cfg.MaxBodyMB != 256 {
-		t.Fatalf("MaxBodyMB = %d, want 256", cfg.MaxBodyMB)
+	if cfg.MaxBodyMB != 320 || cfg.MaxInflightBodyMB != 0 {
+		t.Fatalf("MaxBodyMB = %d, MaxInflightBodyMB = %d, want 320 and 0", cfg.MaxBodyMB, cfg.MaxInflightBodyMB)
 	}
 	if cfg.IgnoreSingletonLease {
 		t.Fatal("IgnoreSingletonLease = true, want false")
@@ -72,6 +72,7 @@ func TestFromLookupDefaultsAndOverrides(t *testing.T) {
 		"CODEX_HUB_AUTH_BASE_URL":           "https://auth-override.example.com",
 		"CODEX_HUB_CHATGPT_BASE_URL":        "https://chatgpt-override.example.com",
 		"CODEX_HUB_MAX_BODY_MB":             "512",
+		"CODEX_HUB_MAX_INFLIGHT_BODY_MB":    "2048",
 		"CODEX_HUB_IGNORE_SINGLETON_LEASE":  "true",
 		"CODEX_HUB_ALLOW_PRIVATE_PROXY":     "true",
 		"CODEX_HUB_TRUSTED_PROXIES":         "10.0.0.0/8, 172.16.0.1",
@@ -88,7 +89,7 @@ func TestFromLookupDefaultsAndOverrides(t *testing.T) {
 		cfg2.ExtraEnv("AUTH_BASE_URL") != "https://auth-override.example.com" ||
 		cfg2.ExtraEnv("CHATGPT_BASE_URL") != "https://chatgpt-override.example.com" ||
 		cfg2.CLIBin != "/usr/local/bin/sub2api-codex-cli" ||
-		cfg2.MaxBodyMB != 512 || !cfg2.IgnoreSingletonLease {
+		cfg2.MaxBodyMB != 512 || cfg2.MaxInflightBodyMB != 2048 || !cfg2.IgnoreSingletonLease {
 		t.Fatalf("unexpected custom config: %+v", cfg2)
 	}
 	if lvl := config.ParseLogLevel(cfg2.LogLevel); lvl.String() != "DEBUG" {
@@ -168,6 +169,11 @@ func TestFromLookupValidationErrors(t *testing.T) {
 			name: "bad max body mb",
 			env:  map[string]string{"DATABASE_URL": "postgres://localhost/db", "CODEX_HUB_MAX_BODY_MB": "0", "REDIS_URL": "redis://localhost:6379", "CODEX_HUB_MASTER_KEY": "secret-at-least-16"},
 			want: "CODEX_HUB_MAX_BODY_MB",
+		},
+		{
+			name: "bad max inflight body mb",
+			env:  map[string]string{"DATABASE_URL": "postgres://localhost/db", "CODEX_HUB_MAX_INFLIGHT_BODY_MB": "-1", "REDIS_URL": "redis://localhost:6379", "CODEX_HUB_MASTER_KEY": "secret-at-least-16"},
+			want: "CODEX_HUB_MAX_INFLIGHT_BODY_MB",
 		},
 		{
 			name: "bad ignore singleton lease bool",

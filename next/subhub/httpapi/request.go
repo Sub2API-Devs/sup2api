@@ -41,6 +41,10 @@ func readBody(c *gin.Context, limit int64, failure hubcore.HubError) ([]byte, bo
 	if err == nil {
 		return body, true
 	}
+	if errors.Is(err, ErrBodyBudget) {
+		WriteHubError(c, BodyBudgetError())
+		return nil, false
+	}
 	failure.Message = "Failed to read request body / 读取请求体失败"
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {

@@ -105,6 +105,7 @@ type Gateway struct {
 	rules        *ruleCache
 	hooks        *hookRuntime
 	boundHeaders *boundHeaderTracker
+	bodies       inFlightBodyBudget // client request bodies held now (body_budget.go)
 
 	allowPrivate bool
 	health       func() bool

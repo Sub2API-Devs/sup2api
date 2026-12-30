@@ -1585,3 +1585,18 @@ async fn private_proxy_enforces_public_target_host_and_blocks_cloud_metadata_and
     )
     .is_err());
 }
+
+#[tokio::test]
+async fn large_bodies_compress_to_the_same_bytes_off_the_io_thread() {
+    for url in [
+        "https://chatgpt.com/backend-api/codex/responses",
+        "https://ab.chatgpt.com/otlp/v1/metrics",
+    ] {
+        let url = Url::parse(url).unwrap();
+        for size in [0, 1024, 256 * 1024 - 1, 256 * 1024, 3 << 20] {
+            let body: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let sent = compress_zstd_body(&url, Bytes::from(body.clone())).await;
+            assert_eq!(sent, compress_zstd_for_url(&url, &body), "{url} {size}");
+        }
+    }
+}

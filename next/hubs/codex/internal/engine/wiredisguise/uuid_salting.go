@@ -263,21 +263,6 @@ func historicalWindowTimestampMs(salt, threadID string, thrTs int64, winNum int,
 	return ts
 }
 
-func historicalTurnTimestampMs(salt, threadID string, thrTs int64, winNum, turnIdx int, nowMs int64) int64 {
-	ctxDelta, turnDelta, _ := deterministicCtxAndTurnDeltas(salt, "thr:"+threadID)
-	ts := thrTs + ctxDelta + turnDelta
-	for w := range winNum {
-		ts += deterministicHistoricalGapMs(salt, threadID+":win:"+strconv.Itoa(w))
-	}
-	for u := range turnIdx {
-		ts += deterministicHistoricalGapMs(salt, threadID+":step:"+strconv.Itoa(u))
-	}
-	if nowMs >= minPlausibleUUIDv7Ms && ts > nowMs {
-		ts = max(thrTs, nowMs)
-	}
-	return ts
-}
-
 func saltedUUIDv4(salt string, userID, apiKeyID int64, domain, raw string) string {
 	canon := strings.TrimSpace(raw)
 	if codexprim.IsValidUUID(canon) {
