@@ -49,18 +49,28 @@ func (e egress) choice() ProxyChoice {
 	return ProxyChoice{ProxyID: e.proxyID}
 }
 
-// checkChoice is c as the caller of ctx may use it for an account written
-// under action: a proxy_url (blank is none) needs a proxy write key and
-// must parse (never echoed), a proxy_id must be one the caller may
-// reference (§21.2), and both together conflict.
-func (s *Service) checkChoice(ctx context.Context, c ProxyChoice, action perm.Key) (egress, error) {
+// pasted is the pasted address of c, "" when it is blank; with a proxy_id as
+// well the two conflict.
+func (c ProxyChoice) pasted(ctx context.Context) (string, error) {
 	raw := ""
 	if c.ProxyURL != nil {
 		raw = strings.TrimSpace(*c.ProxyURL)
 	}
 	if raw != "" && c.ProxyID != nil {
-		return egress{}, core.InvalidFields(core.FieldError{Field: "proxy_url", Code: "conflict",
+		return "", core.InvalidFields(core.FieldError{Field: "proxy_url", Code: "conflict",
 			Message: t(ctx, "proxy_url and proxy_id cannot both be given", "proxy_url 与 proxy_id 不能同时给出")})
+	}
+	return raw, nil
+}
+
+// checkChoice is c as the caller of ctx may use it for an account written
+// under action: a proxy_url (blank is none) needs a proxy write key and
+// must parse (never echoed), a proxy_id must be one the caller may
+// reference (§21.2), and both together conflict.
+func (s *Service) checkChoice(ctx context.Context, c ProxyChoice, action perm.Key) (egress, error) {
+	raw, err := c.pasted(ctx)
+	if err != nil {
+		return egress{}, err
 	}
 	if raw != "" {
 		// Reaching a proxy by address takes a proxy write key, as when saving.

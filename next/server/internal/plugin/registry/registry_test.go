@@ -76,6 +76,10 @@ func (stub) ParseBalanceResponse(context.Context, *pluginv1.ParseBalanceResponse
 	return nil, nil
 }
 
+func (stub) TestProxy(context.Context, *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return nil, nil
+}
+
 func (e ext) Package() *registry.Package { return e.pkg }
 func (e ext) Grants() registry.Grants    { return e.grants }
 func (e ext) Platform() core.PlatformPlugin {
