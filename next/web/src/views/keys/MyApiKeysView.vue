@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, listAll, urlInt } from '@sub2api/host'
-import { SAlert, SBulkBar, SButton, SCode, SCopyButton, SDateTime, SEmpty, SInput, SModal, SPageHeader, SPagination, SRowAction, SSelect, SStatusBadge, STable, toast, type TableColumn } from '@sub2api/ui'
+import { SAlert, SAutoRefresh, SBulkBar, SButton, SCode, SCopyButton, SDateTime, SEmpty, SInput, SModal, SPageHeader, SPagination, SRowAction, SSelect, SStatusBadge, STable, toast, type TableColumn } from '@sub2api/ui'
 import type { ApiKey, Group } from '@/api/types'
 import { deleteWithConfirm } from '@/composables/crud'
 import { activeFilterCount, useList } from '@/composables/useList'
@@ -12,6 +12,7 @@ import { useSelection } from '@/composables/useSelection'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/errors'
 import ApiKeyCell from './ApiKeyCell.vue'
+import KeyActivityCell from './KeyActivityCell.vue'
 import KeyEditor from './KeyEditor.vue'
 import KeyGroupCell from './KeyGroupCell.vue'
 import KeyGroupSwitch from './KeyGroupSwitch.vue'
@@ -19,15 +20,15 @@ import KeyLimitsCell from './KeyLimitsCell.vue'
 import KeyListChip from './KeyListChip.vue'
 import KeyModelsCell from './KeyModelsCell.vue'
 import KeyQuotaCell from './KeyQuotaCell.vue'
-import KeyUsageCell from './KeyUsageCell.vue'
 import KeyUsageDrawer from './KeyUsageDrawer.vue'
 import KeyUseGuide from './KeyUseGuide.vue'
 import KeyUseMenu from './KeyUseMenu.vue'
 import { useKeyBulk } from './keyBulk'
 import { gatewayBase } from './keyClients'
 import { groupOptions } from './keyForm'
-import { KEY_STATE_FILTERS, KEY_STATE_TONES, KEY_STATES, isExpired, keyState } from './keyState'
+import { KEY_STATE_FILTERS, KEY_STATE_TONES, KEY_STATES, keyState } from './keyState'
 import { myRate } from './myGroup'
+import { useKeyRefresh } from './keyRefresh'
 import { useKeyUsage } from './keyUsage'
 import { searchQuery } from './reveal'
 
@@ -54,7 +55,12 @@ const platforms = usePlatforms()
 platforms.load()
 const canReadUsage = useAuthStore().has('usage:self:read')
 const usage = useKeyUsage()
-if (canReadUsage) usage.load()
+const { seconds: refreshSeconds, manual: manualRefreshing, loading: tableLoading, refreshAll } = useKeyRefresh({
+  list,
+  loadUsage: canReadUsage ? usage.load : undefined,
+  // A list answered before a change would put the old values back.
+  paused: () => editorOpen.value || updating.value.size > 0 || bulk.running.value
+})
 const base = gatewayBase()
 
 const groups = ref<Group[]>([])
@@ -95,16 +101,14 @@ const columns = computed(() =>
   ([
     { key: 'name', label: t('common.name'), mobile: 'title' },
     { key: 'status', label: t('common.status'), mobile: 'status' },
-    { key: 'quota', label: t('apikeys.quota.title'), mobile: 'meta' },
+    { key: 'quota', label: t('apikeys.quota.column'), mobile: 'meta', mobileSpan: 2 },
+    { key: 'limits', label: t('apikeys.limits.title'), mobile: 'meta', mobileSpan: 2 },
     { key: 'group', label: t('common.group'), mobile: 'meta' },
     { key: 'key_prefix', label: t('apikeys.key'), mobile: 'subtitle' },
-    { key: 'models', label: t('apikeys.models.title'), mobile: 'detail' },
-    { key: 'ips', label: t('apikeys.ipLimit'), mobile: 'detail' },
-    ...(canReadUsage ? [{ key: 'usage', label: t('apikeys.usage.title'), mobile: 'meta', mobileSpan: 2 } satisfies TableColumn] : []),
-    { key: 'limits', label: t('apikeys.limits.title'), mobile: 'detail', defaultHidden: true },
+    { key: 'activity', label: t('apikeys.activity'), mobile: 'meta' },
+    { key: 'models', label: t('apikeys.models.title'), mobile: 'detail', defaultHidden: true },
+    { key: 'ips', label: t('apikeys.ipLimit'), mobile: 'detail', defaultHidden: true },
     { key: 'created_at', label: t('common.createdAt'), mobile: 'detail', defaultHidden: true },
-    { key: 'last_used_at', label: t('apikeys.lastUsed'), mobile: 'meta' },
-    { key: 'expires_at', label: t('apikeys.expiresAt'), mobile: 'meta' },
     { key: 'actions', label: t('common.actions'), align: 'right' }
   ] satisfies TableColumn[]).map((c): TableColumn => ({ ...c, nowrap: true }))
 )
@@ -170,6 +174,10 @@ const moveToGroup = (k: ApiKey, groupId: number) => update(k, { group_id: groupI
 const useKey = ref<ApiKey | null>(null)
 /** The key whose usage drawer is open. */
 const usageKey = ref<ApiKey | null>(null)
+function closeUsage() {
+  usageKey.value = null
+  void refreshAll()
+}
 const editorOpen = ref(false)
 /** The key being edited; null while creating. */
 const editKey = ref<ApiKey | null>(null)
@@ -222,6 +230,7 @@ function remove(k: ApiKey) {
         <SSelect v-model="list.filters.group_id" :options="groupFilterOptions" class="w-36" :aria-label="t('common.group')" data-testid="key-group-filter" />
       </template>
       <template #actions>
+        <SAutoRefresh v-model="refreshSeconds" button :loading="manualRefreshing" @refresh="refreshAll" />
         <SButton variant="primary" icon="plus" data-testid="create-key" @click="openEditor(null)">{{ t('apikeys.create') }}</SButton>
       </template>
     </SPageHeader>
@@ -247,13 +256,14 @@ function remove(k: ApiKey) {
 
     <STable
       v-model:selected="selectionKeys"
+      class="keys-table"
       card
       dense
       selectable
       column-settings-key="my-api-keys"
       :columns="columns"
       :rows="list.items.value"
-      :loading="list.loading.value"
+      :loading="tableLoading"
       :error="list.error.value"
       @retry="list.reload"
     >
@@ -264,30 +274,27 @@ function remove(k: ApiKey) {
           <SCopyButton :text="base" icon-only size="xs" />
         </span>
       </template>
-      <template #cell-name="{ row }"><span class="font-medium text-fg">{{ row.name }}</span></template>
+      <template #cell-name="{ row }">
+        <span class="inline-flex max-w-full items-center gap-1.5">
+          <span class="font-medium text-fg">{{ row.name }}</span>
+          <KeyListChip v-if="row.allowed_ips?.length" :items="row.allowed_ips" :label="t('apikeys.ipBadge', { n: row.allowed_ips.length })" class="shrink-0" data-testid="key-ip-badge" />
+        </span>
+      </template>
       <template #cell-status="{ row }"><SStatusBadge :status="keyState(row)" :labels="stateLabels" :tones="KEY_STATE_TONES" /></template>
-      <template #cell-quota="{ row }"><KeyQuotaCell :api-key="row" /></template>
+      <template #cell-quota="{ row }"><KeyQuotaCell :api-key="row" :usage="canReadUsage ? usage.of(row.id) : undefined" @open="usageKey = row" /></template>
+      <template #cell-limits="{ row }"><KeyLimitsCell :api-key="row" /></template>
       <template #cell-group="{ row, layout }">
         <KeyGroupSwitch :group-id="row.group_id" :options="moveOptions" :disabled="updating.has(row.id)" @change="moveToGroup(row, $event)">
           <KeyGroupCell v-bind="groupCell(row)" :class="{ 'flex-wrap': layout === 'card' }" />
         </KeyGroupSwitch>
       </template>
       <template #cell-key_prefix="{ row }"><ApiKeyCell :api-key="row" /></template>
+      <template #cell-activity="{ row }"><KeyActivityCell :api-key="row" /></template>
       <template #cell-models="{ row }"><KeyModelsCell :group="groupOf(row)" /></template>
       <template #cell-ips="{ row }">
         <KeyListChip :items="row.allowed_ips" :empty-label="t('apikeys.unlimited')" :label="t('apikeys.ipAllowlistShort', row.allowed_ips?.length ?? 0)" data-testid="key-ip-restricted" />
       </template>
-      <template #cell-usage="{ row }">
-        <button type="button" class="-m-1 rounded-md p-1 text-left hover:bg-surface-2" :title="t('stats.key.open')" data-testid="open-key-usage" @click="usageKey = row">
-          <KeyUsageCell :usage="usage.of(row.id)" />
-        </button>
-      </template>
-      <template #cell-limits="{ row }"><KeyLimitsCell :api-key="row" /></template>
       <template #cell-created_at="{ row }"><SDateTime mode="absolute" muted :value="row.created_at" /></template>
-      <template #cell-last_used_at="{ row }"><SDateTime muted :value="row.last_used_at" :empty="t('common.never')" /></template>
-      <template #cell-expires_at="{ row }">
-        <SDateTime mode="absolute" :value="row.expires_at" :empty="t('apikeys.noExpiry')" :muted="!isExpired(row)" :class="{ 'text-red-600 dark:text-red-400': isExpired(row) }" />
-      </template>
       <template #cell-actions="{ row }">
         <div class="flex items-center justify-end gap-0.5">
           <KeyUseMenu :api-key="row" :platforms="platformsOf(row)" @guide="useKey = row" />
@@ -311,7 +318,7 @@ function remove(k: ApiKey) {
 
     <KeyUseGuide :api-key="useKey" :platforms="useKey ? platformsOf(useKey) : null" :served="useKey ? groupOf(useKey)?.served_protocols : null" @close="useKey = null" />
 
-    <KeyUsageDrawer v-if="canReadUsage && usageKey" :api-key="usageKey" @close="usageKey = null" />
+    <KeyUsageDrawer v-if="canReadUsage && usageKey" :api-key="usageKey" @close="closeUsage" />
 
     <SModal :open="!!issued.key" :title="t(issued.rotated ? 'apikeys.rotatedTitle' : 'apikeys.createdTitle')" persistent :closable="false" @update:open="!$event && (issued.key = '')">
       <div class="space-y-4">
@@ -327,3 +334,10 @@ function remove(k: ApiKey) {
     </SModal>
   </div>
 </template>
+
+<style scoped>
+/* The default columns fit a 1680 px screen beside the open sidebar without scrolling. */
+.keys-table :deep(.table-dense :is(th, td)) {
+  padding-inline: 0.5rem;
+}
+</style>

@@ -3,7 +3,7 @@
 import { api } from '@sub2api/host'
 import type { AccountUsage, AccountUsageDetail, AccountUsageFigures, AccountUsageLimit, AccountUsageLimitState, UsageLimitPeriod } from '@/api/types'
 import { browserTZ } from '@/components/stats/stats'
-import { usageLevel } from './usageLevel'
+import { usageLevel } from '@/components/limits/limitFigures'
 
 type Translate = (key: string, named?: Record<string, unknown>) => string
 
