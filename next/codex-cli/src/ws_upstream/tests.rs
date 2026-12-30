@@ -862,6 +862,6 @@ async fn ws_private_proxy_enforces_public_target_host_and_blocks_cloud_metadata(
     assert_eq!(
         proxy_hits.load(Ordering::SeqCst),
         0,
-        "private proxy must not be dialed when WS target host fails public DNS check"
+        "private proxy must not be dialed when the WS target host fails the static check"
     );
 }

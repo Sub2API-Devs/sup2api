@@ -7,7 +7,8 @@ use std::net::SocketAddr;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use subhub_net_policy::{
-    check_host, check_lookup_host, check_resolved_addrs, clean_host, MAX_REDIRECTS,
+    check_host, check_lookup_host, check_resolved_addrs, clean_host, ADDRESS_NOT_ALLOWED,
+    MAX_REDIRECTS,
 };
 pub(crate) use subhub_net_policy::{
     extract_private_proxy_domain_host, is_blocked_hostname, is_cloud_metadata_ip,
@@ -15,14 +16,15 @@ pub(crate) use subhub_net_policy::{
 };
 use tokio::net::lookup_host;
 
-/// Validates a proxy URL, keeping `socks5` and `socks5h` apart as configured
-/// (CONTRACTS §143.1).
+/// Validates a proxy URL and turns `socks5` into `socks5h` for dialing, so the proxy resolves
+/// the target and its name never reaches the DNS of this host (CONTRACTS §143.1). Callers keep
+/// the configured URL: the proxy fingerprint of an account is derived from that one.
 pub(crate) fn normalize_proxy_url(
     raw: &str,
     allow_private: bool,
     allow_private_proxy: bool,
 ) -> Result<String, String> {
-    subhub_net_policy::normalize_proxy_url(raw, allow_private || allow_private_proxy, false)
+    subhub_net_policy::normalize_proxy_url(raw, allow_private || allow_private_proxy, true)
 }
 
 pub(crate) struct GuardedDnsResolver {
@@ -54,17 +56,29 @@ impl Resolve for GuardedDnsResolver {
     }
 }
 
-/// Refuses a target that is not public, for requests a private proxy would resolve and
-/// reach on our behalf.
-pub(crate) async fn ensure_public_resolved_host(host: &str) -> Result<(), String> {
-    if check_host(host, false, false)?.is_some() {
-        return Ok(());
+/// Reports whether `host` is under a suffix that only private networks resolve.
+fn is_internal_suffix(host: &str) -> bool {
+    let host = clean_host(host).to_ascii_lowercase();
+    host.ends_with(".internal") || host.ends_with(".local")
+}
+
+/// Decides on a target that a proxy resolves and reaches on our behalf, without looking it up:
+/// a query here would show the DNS of this host what is requested through the proxy. Unless
+/// private targets are allowed, names of private networks and of the proxy itself are refused.
+pub(crate) fn check_proxied_target(
+    host: &str,
+    proxy: &str,
+    allow_private: bool,
+) -> Result<(), &'static str> {
+    check_host(host, allow_private, false)?;
+    let is_proxy_host = || {
+        extract_private_proxy_domain_host(Some(proxy), true)
+            .is_some_and(|p| clean_host(host).eq_ignore_ascii_case(&p))
+    };
+    if !allow_private && (is_internal_suffix(host) || is_proxy_host()) {
+        return Err(ADDRESS_NOT_ALLOWED);
     }
-    match resolve_guarded(host, false).await {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(e.to_string()),
-        Err(e) => Err(format!("connect failed: {e}")),
-    }
+    Ok(())
 }
 
 pub(crate) fn build_redirect_policy(

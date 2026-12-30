@@ -71,6 +71,11 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhub
 	if in.ClearClientIdentity {
 		originator, userAgent, pinUA = "", "", false
 	}
+	if originator == "" && userAgent == "" && s.newIdentity != nil {
+		if originator, userAgent = s.newIdentity(installID); userAgent != "" {
+			pinUA = false
+		}
+	}
 	name := cmp.Or(strings.TrimSpace(in.Name), strings.TrimSpace(in.Email), strings.TrimSpace(in.ChatGPTAccountID), "codex-account")
 	authType := cmp.Or(strings.TrimSpace(in.AuthType), "codex")
 

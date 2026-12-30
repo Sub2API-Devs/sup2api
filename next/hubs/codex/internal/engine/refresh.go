@@ -170,6 +170,10 @@ func (e *Engine) RunProactiveRefreshPass(ctx context.Context) int {
 		if !acc.IsEnabled() {
 			continue
 		}
+		if e.directForbidden(acc.ProxyURL) {
+			e.log.Debug("codex-hub: proactive refresh skipped, the account has no proxy and require_proxy is on", "account_id", acc.ID)
+			continue
+		}
 		creds := acc.ResolvedCredentials()
 		exp := effectiveTokenExpiry(creds)
 		if creds.RefreshToken == "" || exp <= 0 || exp > threshold || !e.refresher.NeedsRefresh(acc.ID, tokenStateOf(creds), e.refreshWindow) {

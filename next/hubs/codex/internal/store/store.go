@@ -26,6 +26,14 @@ type Options struct {
 type Store struct {
 	*subhubstore.BaseStore
 	db *gorm.DB
+	// newIdentity chooses the client identity of a new account that names none; see SetNewAccountIdentity.
+	newIdentity func(installationID string) (originator, userAgent string)
+}
+
+// SetNewAccountIdentity sets what a new account without a client identity is stored with. Call it before the store is
+// shared.
+func (s *Store) SetNewAccountIdentity(choose func(installationID string) (originator, userAgent string)) {
+	s.newIdentity = choose
 }
 
 // Open parses the PostgreSQL DSN, pins search_path to opts.Schema, and opens a GORM pool.
