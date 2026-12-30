@@ -1,5 +1,5 @@
-// Command antigravity-hub runs the standalone Google AI Pro / Ultra (Antigravity)
-// dual-channel (uTLS / agy ACP) subscription hub and embedded Vue 3 admin console.
+// Command antigravity-hub runs the standalone Google AI Pro / Ultra (Antigravity) subscription hub, which reaches Google
+// only through the official agy CLI, and its embedded Vue 3 admin console.
 package main
 
 import (
@@ -11,7 +11,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubmain"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
@@ -54,35 +53,22 @@ func startAPI(ctx context.Context, rt *hubmain.Runtime, cfg *config.Config, st *
 		return nil, err
 	}
 
-	trPool := transport.NewPool(transport.PoolOptions{
-		AllowPrivate:      cfg.AllowPrivateUpstream,
-		AllowPrivateProxy: cfg.AllowPrivateProxy,
-	})
 	acpPool := acp.NewPool(acp.PoolConfig{
 		StateDir: cfg.StateDir,
 	})
 	accounts := httpapi.NewStoreAccountBackend(st)
 
 	eng, err := engine.New(engine.Config{
-		Transport:  trPool,
-		ACP:        acpPool,
-		Accounts:   accounts,
-		OAuthFlows: valkey.NewSealedFlowStore(rt.Valkey, st.OAuthSessions()),
-		Endpoints: engine.Endpoints{
-			OAuthAuthorizeURL: cfg.OAuthAuthorizeURL,
-			OAuthTokenURL:     cfg.OAuthTokenURL,
-			OAuthUserInfoURL:  cfg.OAuthUserInfoURL,
-			UpstreamBaseURL:   cfg.UpstreamBaseURL,
-		},
+		ACP:             acpPool,
+		Accounts:        accounts,
+		OAuthFlows:      valkey.NewSealedFlowStore(rt.Valkey, st.OAuthSessions()),
 		CLIBin:          cfg.CLIBin,
 		StateDir:        cfg.StateDir,
-		AllowPrivate:    cfg.AllowPrivateUpstream,
 		InitialSettings: savedSettings,
 		Logger:          rt.Log,
 	})
 	if err != nil {
 		_ = acpPool.Close(ctx)
-		_ = trPool.Close(ctx)
 		return nil, err
 	}
 	rt.OnShutdown("engine", eng.Shutdown)

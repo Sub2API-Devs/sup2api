@@ -82,8 +82,7 @@ func TestAccountLifecyclePlanFilterAndCascadeDelete(t *testing.T) {
 			RefreshToken: "test_rt_synth_101",
 			ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		},
-		ProxyURL:   "socks5h://u:p@198.51.100.10:1080",
-		EgressJSON: `{"ip":"198.51.100.25","verdict":"clean"}`,
+		ProxyURL: "socks5h://u:p@198.51.100.10:1080",
 	})
 	if err != nil {
 		t.Fatalf("create acc1: %v", err)
@@ -132,6 +131,9 @@ func TestAccountLifecyclePlanFilterAndCascadeDelete(t *testing.T) {
 	}
 
 	// Verify proxy change clears egress_json.
+	if err := st.UpdateAccountEgressJSON(ctx, acc1.Account.ID, `{"ip":"198.51.100.25","verdict":"clean"}`); err != nil {
+		t.Fatal(err)
+	}
 	newProxy := "http://u:p@198.51.100.11:8080"
 	patched, proxyChanged, err := st.PatchAccount(ctx, acc1.Account.ID, store.AccountPatch{ProxyURL: &newProxy})
 	if err != nil || !proxyChanged || patched.EgressJSON != "{}" {
@@ -199,7 +201,7 @@ func TestAccountLifecyclePlanFilterAndCascadeDelete(t *testing.T) {
 		t.Fatalf("DeleteAccount acc4: %v", err)
 	}
 
-	if err := st.ClearAccountIssuesAndActivate(ctx, acc1.Account.ID, nil, true); err != nil {
+	if err := st.ClearAccountIssuesAndActivate(ctx, acc1.Account.ID, true); err != nil {
 		t.Fatalf("ClearAccountIssuesAndActivate: %v", err)
 	}
 	rt, err := st.GetAccountRuntime(ctx, acc1.Account.ID)

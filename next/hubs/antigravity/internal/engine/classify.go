@@ -65,11 +65,9 @@ var (
 // defaultTOSAppealURL is where a disabled Google account is appealed when the upstream names no page.
 const defaultTOSAppealURL = "https://forms.gle/hGzM9MEUv2azZsrb9"
 
-// FailureInput describes an upstream HTTP response or transport/ACP failure for ClassifyFailure.
+// FailureInput describes a failure agy reported for ClassifyFailure. Body is a Google error document.
 type FailureInput struct {
 	Status           int
-	ContentType      string
-	Headers          http.Header
 	Body             []byte
 	UpstreamModel    string // verbatim X-Antigravity-Hub-Upstream-Model or fallback path model
 	ProxyUnreachable bool
@@ -98,14 +96,6 @@ func ClassifyFailure(in FailureInput) *ClassifiedFailure {
 	now := in.Now
 	if now.IsZero() {
 		now = time.Now()
-	}
-	// A page or challenge of a proxy on the way: nothing written in it is a verdict on the account.
-	fromProxy := hubcore.IsProxyHTML403(in.Status, in.ContentType, in.Body) || hubcore.IsProxyChallenge403(in.Status, in.Headers, in.Body)
-	if in.ExplicitReason == "" && fromProxy {
-		return &ClassifiedFailure{
-			ReasonCode: "PROXY_HTML_403",
-			HubErr:     hubcore.NewProxyHTML403Error("", max(in.RetryAfterHint, 60)),
-		}
 	}
 	reasonCode := cmp.Or(strings.ToUpper(strings.TrimSpace(in.ExplicitReason)), ExtractReasonCode(in.Status, in.Body))
 	if in.ProxyUnreachable || reasonCode == "PROXY_UNREACHABLE" {
@@ -279,9 +269,6 @@ func classifyBadRequest(body []byte) *ClassifiedFailure {
 
 func classifyRateLimit(in FailureInput, now time.Time) *ClassifiedFailure {
 	ra := in.RetryAfterHint
-	if hdrRA := ParseRetryAfterHeader(in.Headers.Get("Retry-After"), now); hdrRA > 0 {
-		ra = hdrRA
-	}
 	if bodyRA := parseBodyRetrySeconds(in.Body, now); bodyRA > ra {
 		ra = bodyRA
 	}

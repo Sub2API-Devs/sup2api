@@ -33,6 +33,7 @@ func (s *Server) registerAdminAndOAuthRoutes() {
 	api.Allow("POST", "/accounts/:id/check-egress", authz.ResourceAccounts, authz.ActionWrite, s.handleCheckAccountEgress)
 
 	api.Allow("POST", "/egress/check", authz.ResourceAccounts, authz.ActionWrite, s.handleAdhocEgressCheck)
+	api.Allow("POST", "/proxies/test", authz.ResourceAccounts, authz.ActionWrite, s.handleProxyTest)
 }
 
 func (s *Server) overview(ctx context.Context) (any, error) {

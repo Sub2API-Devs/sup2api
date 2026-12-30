@@ -46,25 +46,14 @@ while IFS= read -r line; do
 done
 `
 
-func TestDualChannelACPStreamingToolBridgeAndCountTokens(t *testing.T) {
+func TestACPStreamingToolBridgeAndCountTokens(t *testing.T) {
 	binPath := filepath.Join(t.TempDir(), "fake-agy")
 	if err := os.WriteFile(binPath, []byte(fakeAgyHTTPTestScript), 0o755); err != nil {
 		t.Fatalf("write fake-agy: %v", err)
 	}
 
-	env := setupTestHub(t, binPath)
+	env := setupTestHubWithOptions(t, hubOptions{agyBin: binPath})
 	ctx := context.Background()
-
-	// Switch upstream_engine explicitly to "acp" so it drives our fake-agy subprocess via JSON-RPC 2.0.
-	st, _, raw := doJSON(t, http.MethodPut, env.srv.URL+"/api/v1/settings", env.adminKey, nil, map[string]any{
-		"upstream_engine":   "acp",
-		"agy_bin":           binPath,
-		"upstream_base_url": env.upstream.srv.URL,
-		"egress_check_url":  env.upstream.srv.URL + "/ipinfo",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("PUT /settings (acp) failed: %d %s", st, raw)
-	}
 
 	acc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
 		Name:           "acp-worker-acc",
@@ -77,7 +66,7 @@ func TestDualChannelACPStreamingToolBridgeAndCountTokens(t *testing.T) {
 	}
 
 	// 1. Local :countTokens (never touches upstream or ACP)
-	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:countTokens", acc.AccountAPIKey, nil, `{
+	st, _, raw := doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:countTokens", acc.AccountAPIKey, nil, `{
 		"contents":[{"role":"user","parts":[{"text":"Hello Antigravity"},{"inlineData":{"mimeType":"image/png","data":"AAAA"}}]}]
 	}`)
 	if st != http.StatusOK || !strings.Contains(string(raw), `"totalTokens":`) || !strings.Contains(string(raw), `"IMAGE"`) {
@@ -106,7 +95,7 @@ func TestDualChannelACPStreamingToolBridgeAndCountTokens(t *testing.T) {
 		t.Fatalf("ACP /account/usage unexpected: %d %s", st, raw)
 	}
 
-	// 4. Missing agy binary when upstream_engine="acp" -> 503 local_bridge_unavailable & /healthz 503
+	// 4. Missing agy binary -> 503 local_bridge_unavailable & /healthz 503
 	// agy_bin belongs to the deployment: another path is refused, the file itself may still disappear.
 	st, _, raw = doJSON(t, http.MethodPut, env.srv.URL+"/api/v1/settings", env.adminKey, nil, map[string]any{"agy_bin": "/bin/sh"})
 	if st != http.StatusBadRequest || env.eng.Settings().AgyBin != binPath {
@@ -121,7 +110,7 @@ func TestDualChannelACPStreamingToolBridgeAndCountTokens(t *testing.T) {
 	}
 	st, _, raw = doJSON(t, http.MethodGet, env.srv.URL+"/healthz", "", nil, nil)
 	if st != http.StatusServiceUnavailable || !strings.Contains(string(raw), `"bridge_healthy":false`) || !strings.Contains(string(raw), `"agy_available":false`) {
-		t.Fatalf("expected /healthz 503 when upstream_engine=acp lacks binary, got %d %s", st, raw)
+		t.Fatalf("expected /healthz 503 without the binary, got %d %s", st, raw)
 	}
 }
 
@@ -181,12 +170,12 @@ for line in sys.stdin:
 
 type countingAccountBackend struct {
 	*httpapi.StoreAccountBackend
-	saveRotatedCalls atomic.Int32
+	saveStateCalls atomic.Int32
 }
 
-func (c *countingAccountBackend) SaveRotatedRefreshToken(ctx context.Context, accountID int64, baselineRefreshToken, newRefreshToken, discoveredEmail string) error {
-	c.saveRotatedCalls.Add(1)
-	return c.StoreAccountBackend.SaveRotatedRefreshToken(ctx, accountID, baselineRefreshToken, newRefreshToken, discoveredEmail)
+func (c *countingAccountBackend) SaveAccountState(ctx context.Context, accountID int64, usedRefreshToken string, up engine.AccountStateUpdate) error {
+	c.saveStateCalls.Add(1)
+	return c.StoreAccountBackend.SaveAccountState(ctx, accountID, usedRefreshToken, up)
 }
 
 var _ engine.AccountBackend = (*countingAccountBackend)(nil)
@@ -196,20 +185,10 @@ func TestACPReauthTokenSyncNoReversePollutionAndNoRedundantTokenWrites(t *testin
 	if err := os.WriteFile(binPath, []byte(fakeAgyReauthTokenScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	env := setupTestHubWithCountingBackend(t, binPath)
+	env := setupTestHubWithOptions(t, hubOptions{agyBin: binPath})
 	ctx := context.Background()
 
-	st, _, raw := doJSON(t, http.MethodPut, env.srv.URL+"/api/v1/settings", env.adminKey, nil, map[string]any{
-		"upstream_engine":   "acp",
-		"agy_bin":           binPath,
-		"upstream_base_url": env.upstream.srv.URL,
-		"egress_check_url":  env.upstream.srv.URL + "/ipinfo",
-	})
-	if st != http.StatusOK {
-		t.Fatalf("PUT /settings (acp) failed: %d %s", st, raw)
-	}
-
-	// 1. Create account with an old refresh_token and run two ACP turns without rotation -> SaveRotatedRefreshToken MUST NOT fire!
+	// 1. Create account with an old refresh_token and run two ACP turns without rotation -> SaveAccountState MUST NOT fire!
 	acc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
 		Name:           "acp-reauth-acc",
 		Email:          "reauth@example.com",
@@ -219,7 +198,7 @@ func TestACPReauthTokenSyncNoReversePollutionAndNoRedundantTokenWrites(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", acc.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"first"}]}]}`)
+	st, _, raw := doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", acc.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"first"}]}]}`)
 	if st != http.StatusOK || !strings.Contains(string(raw), "SEEN_RT=1//0gOldInitialTokenBeforeReauth") {
 		t.Fatalf("first ACP call unexpected: %d %s", st, raw)
 	}
@@ -227,11 +206,11 @@ func TestACPReauthTokenSyncNoReversePollutionAndNoRedundantTokenWrites(t *testin
 	if st != http.StatusOK {
 		t.Fatalf("second ACP call failed: %d %s", st, raw)
 	}
-	if calls := env.saveRotatedCalls.Load(); calls != 0 {
-		t.Fatalf("expected 0 SaveRotatedRefreshToken writes when token did not rotate, got %d", calls)
+	if calls := env.saveStateCalls.Load(); calls != 0 {
+		t.Fatalf("expected 0 SaveAccountState writes when token did not rotate, got %d", calls)
 	}
 
-	// 2. Re-authorize the same account via /api/v1/accounts/import -> mock /token issues rt_synth_fresh_token_12345.
+	// 2. Re-authorize the same account via /api/v1/accounts/import -> agy keeps the imported token.
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/accounts/import", env.adminKey, nil, map[string]any{
 		"account_id": acc.Account.ID,
 		"raw_input":  "1//0gReauthInputRefreshToken999999",
@@ -245,7 +224,7 @@ func TestACPReauthTokenSyncNoReversePollutionAndNoRedundantTokenWrites(t *testin
 	}
 
 	// 3. Pre-seed a stale token file on disk before usage/generate runs:
-	// PG SSOT must overwrite disk with rt_synth_fresh_token_12345 and NEVER reverse-pollute PG even when usage fails!
+	// PG SSOT must overwrite disk with 1//0gReauthInputRefreshToken999999 and NEVER reverse-pollute PG even when usage fails!
 	tokFile := filepath.Join(accDir, ".gemini", "antigravity-cli", "antigravity-oauth-token")
 	if err := os.MkdirAll(filepath.Dir(tokFile), 0o700); err != nil {
 		t.Fatal(err)
@@ -259,11 +238,11 @@ func TestACPReauthTokenSyncNoReversePollutionAndNoRedundantTokenWrites(t *testin
 		t.Fatal("expected simulated usage command failure")
 	}
 	rtAfterFail, err := env.st.GetAccountRuntime(ctx, acc.Account.ID)
-	if err != nil || rtAfterFail.Tokens.RefreshToken != "rt_synth_fresh_token_12345" {
+	if err != nil || rtAfterFail.Tokens.RefreshToken != "1//0gReauthInputRefreshToken999999" {
 		t.Fatalf("PG refresh_token was corrupted after failed usage call: got %q err=%v", rtAfterFail.Tokens.RefreshToken, err)
 	}
-	if calls := env.saveRotatedCalls.Load(); calls != 0 {
-		t.Fatalf("failed usage call must not trigger SaveRotatedRefreshToken: got %d", calls)
+	if calls := env.saveStateCalls.Load(); calls != 0 {
+		t.Fatalf("failed usage call must not trigger SaveAccountState: got %d", calls)
 	}
 	_ = os.Remove(failFlag)
 
@@ -272,11 +251,11 @@ func TestACPReauthTokenSyncNoReversePollutionAndNoRedundantTokenWrites(t *testin
 		t.Fatalf("refresh-usage after reauth failed (disk token not updated?): %d %s", st, raw)
 	}
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", acc.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"after-reauth"}]}]}`)
-	if st != http.StatusOK || !strings.Contains(string(raw), "SEEN_RT=rt_synth_fresh_token_12345") {
+	if st != http.StatusOK || !strings.Contains(string(raw), "SEEN_RT=1//0gReauthInputRefreshToken999999") {
 		t.Fatalf("expected ACP subprocess after reauth to see new PG token on disk, got %d %s", st, raw)
 	}
-	if calls := env.saveRotatedCalls.Load(); calls != 0 {
-		t.Fatalf("expected 0 SaveRotatedRefreshToken calls before genuine rotation, got %d", calls)
+	if calls := env.saveStateCalls.Load(); calls != 0 {
+		t.Fatalf("expected 0 SaveAccountState calls before genuine rotation, got %d", calls)
 	}
 
 	// 4. Genuine subprocess token rotation MUST still be persisted once to PG.
@@ -284,8 +263,8 @@ func TestACPReauthTokenSyncNoReversePollutionAndNoRedundantTokenWrites(t *testin
 	if st != http.StatusOK {
 		t.Fatalf("ACP rotation turn failed: %d %s", st, raw)
 	}
-	if calls := env.saveRotatedCalls.Load(); calls != 1 {
-		t.Fatalf("expected 1 SaveRotatedRefreshToken call on genuine rotation, got %d", calls)
+	if calls := env.saveStateCalls.Load(); calls != 1 {
+		t.Fatalf("expected 1 SaveAccountState call on genuine rotation, got %d", calls)
 	}
 	rtFinal, err := env.st.GetAccountRuntime(ctx, acc.Account.ID)
 	if err != nil || rtFinal.Tokens.RefreshToken != "1//0gAgyRotatedNewToken777777" {

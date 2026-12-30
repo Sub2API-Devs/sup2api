@@ -1,10 +1,11 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 var (
@@ -80,7 +82,7 @@ func ParseStoredEgressJSON(raw string) *EgressReport {
 func EvaluateEgressReport(base EgressReport, proxyURL string, selfID int64, idx *EgressPeerIndex, settings HubSettings) EgressReport {
 	out := base
 	out.IP = strings.TrimSpace(out.IP)
-	out.Subnet24 = IPv4Subnet24(out.IP)
+	out.Subnet24 = cmp.Or(IPv4Subnet24(out.IP), out.Subnet24)
 	out.Timezone = ResolveIANATimezone(out.Timezone, out.Country, selfID)
 	out.ASNKind, out.ASNRisk, out.ASNLabel = ClassifyASNOrg(out.Org)
 	out.SubnetPeers = []int64{}
@@ -174,56 +176,80 @@ func inspectHighRiskProxyHost(host string, highRiskHosts []string) string {
 	return ""
 }
 
-// CheckProxyEgress performs a live egress probe against settings.EgressCheckURL through transport.Pool.
+// BuildStaticEgressReport judges a proxy by what is known without any connection: its host, its credentials and the
+// other accounts. A host that is an IPv4 address tells the exit's /24, but not the exit itself: one gateway address
+// serves many sticky sessions.
+func BuildStaticEgressReport(proxyURL string, accountID int64, idx *EgressPeerIndex, settings HubSettings) EgressReport {
+	base := EgressReport{CheckedAt: time.Now().UTC().Format(time.RFC3339)}
+	host, _, _ := inspectPlainProxyURL(proxyURL)
+	base.Subnet24 = IPv4Subnet24(host)
+	return EvaluateEgressReport(base, proxyURL, accountID, idx, settings)
+}
+
+// CheckProxyEgress sends agy through proxyURL to Google and judges the proxy statically. Without a proxy there is
+// nothing to test, only require_proxy to respect.
 func (e *Engine) CheckProxyEgress(ctx context.Context, accountID int64, proxyURL string) (*EgressReport, error) {
 	settings := e.Settings()
-	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	resp, err := e.transport.Do(probeCtx, transport.Request{
-		AccountID:    accountID,
-		ProxyURL:     proxyURL,
-		RequireProxy: settings.RequireProxy,
-		Profile:      settings.UTLSProfile,
-		PreferHTTP2:  settings.UTLSHTTP2,
-		Method:       http.MethodGet,
-		URL:          settings.EgressCheckURL,
-		Headers: map[string]string{
-			"Accept":     "application/json",
-			"User-Agent": "curl/8.5.0",
-		},
-	})
+	if strings.TrimSpace(proxyURL) == "" {
+		if err := checkRequiredProxy(proxyURL, settings); err != nil {
+			return nil, err
+		}
+		rep := BuildStaticEgressReport("", accountID, e.Peers(ctx).Egress, settings)
+		return &rep, nil
+	}
+	res, err := e.TestProxy(ctx, accountID, proxyURL)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	return &res.Egress, nil
+}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+// ProxyTestResult is the payload of POST /api/v1/proxies/test.
+type ProxyTestResult struct {
+	OK         bool         `json:"ok"`
+	Status     string       `json:"status"`
+	StatusCode int          `json:"status_code"`
+	LatencyMs  int64        `json:"latency_ms"`
+	TargetURL  string       `json:"target_url"`
+	Message    string       `json:"message"`
+	Egress     EgressReport `json:"egress"`
+}
+
+// TestProxy sends agy through proxyURL, or through the account's own proxy when that is empty, to Google.
+func (e *Engine) TestProxy(ctx context.Context, accountID int64, proxyURL string) (*ProxyTestResult, error) {
+	proxyURL, err := e.resolveOnboardingProxy(ctx, accountID, strings.TrimSpace(proxyURL), false)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("egress check HTTP %d / 出口体检返回 HTTP %d", resp.StatusCode, resp.StatusCode)
+	if proxyURL == "" {
+		return nil, invalidRequest("proxy_url is required / 请填写代理地址")
 	}
-	var payload struct {
-		IP       string `json:"ip"`
-		Country  string `json:"country"`
-		Region   string `json:"region"`
-		City     string `json:"city"`
-		Timezone string `json:"timezone"`
-		Org      string `json:"org"`
+	if err := e.checkBridge(); err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(body, &payload); err != nil || strings.TrimSpace(payload.IP) == "" {
-		return nil, fmt.Errorf("egress endpoint returned invalid IP JSON / 出口检测服务未返回有效 IP")
+	settings := e.Settings()
+	latency, err := e.acpPool.TestProxy(ctx, settings.AgyBin, proxyURL)
+	if err != nil {
+		return nil, e.proxyTestError(ctx, err, proxyURL)
 	}
-	evaluated := EvaluateEgressReport(EgressReport{
-		IP:        strings.TrimSpace(payload.IP),
-		Country:   strings.ToUpper(strings.TrimSpace(payload.Country)),
-		Region:    strings.TrimSpace(payload.Region),
-		City:      strings.TrimSpace(payload.City),
-		Timezone:  strings.TrimSpace(payload.Timezone),
-		Org:       strings.TrimSpace(payload.Org),
-		CheckedAt: time.Now().UTC().Format(time.RFC3339),
-	}, proxyURL, accountID, e.Peers(ctx).Egress, settings)
-	return &evaluated, nil
+	return &ProxyTestResult{
+		OK: true, Status: "ok", StatusCode: http.StatusOK, LatencyMs: latency, TargetURL: acp.ProxyTestTarget,
+		Message: fmt.Sprintf("agy reached Google through the proxy in %d ms / agy 已经由代理连通 Google，耗时 %d 毫秒", latency, latency),
+		Egress:  BuildStaticEgressReport(proxyURL, accountID, e.Peers(ctx).Egress, settings),
+	}, nil
+}
+
+func (e *Engine) proxyTestError(ctx context.Context, err error, proxyURL string) *hubcore.HubError {
+	if he := abandonedCall(ctx, err); he != nil {
+		return he
+	}
+	he := egressRefusal(0, e.Redact(err.Error(), proxyURL))
+	var ae *acp.ACPError
+	if errors.As(err, &ae) {
+		he.Message = e.Redact(ae.Message, proxyURL)
+		if ae.Status == http.StatusForbidden {
+			he.HTTPStatus, he.Code = http.StatusForbidden, strings.ToLower(ae.ReasonCode)
+		}
+	}
+	return he
 }

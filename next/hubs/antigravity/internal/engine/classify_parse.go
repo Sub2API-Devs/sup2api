@@ -2,11 +2,9 @@ package engine
 
 import (
 	"encoding/json"
-	"math"
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -155,21 +153,6 @@ func SanitizeHTTPSURL(raw string) string {
 		return ""
 	}
 	return u.String()
-}
-
-// ParseRetryAfterHeader parses an HTTP Retry-After value (integer seconds or RFC 7231 HTTP-Date).
-func ParseRetryAfterHeader(raw string, now time.Time) int {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return 0
-	}
-	if n, err := strconv.ParseFloat(s, 64); err == nil && n > 0 {
-		return int(math.Ceil(n))
-	}
-	if dt, err := http.ParseTime(s); err == nil && dt.After(now) {
-		return int(math.Ceil(dt.Sub(now).Seconds()))
-	}
-	return 0
 }
 
 // parseBodyRetrySeconds returns the longest wait an error body asks for, as a duration ("42s", "4h32m10s") or as the

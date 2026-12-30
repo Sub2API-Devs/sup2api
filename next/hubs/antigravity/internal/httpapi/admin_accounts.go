@@ -81,7 +81,7 @@ func (s *Server) applyAccountPatchRequest(c *gin.Context, accountID int64) {
 		return
 	}
 	ctx := c.Request.Context()
-	if err := s.checkPatchedProxy(ctx, accountID, &patch); err != nil {
+	if err := s.checkPatchedProxy(ctx, accountID, patch); err != nil {
 		s.respondControlError(c, err)
 		return
 	}
@@ -98,8 +98,8 @@ func (s *Server) applyAccountPatchRequest(c *gin.Context, accountID int64) {
 	hubhttp.RespondData(c, http.StatusOK, dto)
 }
 
-// checkPatchedProxy applies the exit policies to a proxy the account does not have yet, and keeps its exit report.
-func (s *Server) checkPatchedProxy(ctx context.Context, accountID int64, patch *store.AccountPatch) error {
+// checkPatchedProxy applies the exit policies to a proxy the account does not have yet.
+func (s *Server) checkPatchedProxy(ctx context.Context, accountID int64, patch store.AccountPatch) error {
 	if patch.ProxyURL == nil || *patch.ProxyURL == "" {
 		return nil
 	}
@@ -114,8 +114,7 @@ func (s *Server) checkPatchedProxy(ctx context.Context, accountID int64, patch *
 	if next == strings.TrimSpace(acc.ProxyURL) {
 		return nil
 	}
-	patch.EgressJSON, err = s.eng.CheckProxyBinding(ctx, accountID, next)
-	return err
+	return s.eng.CheckProxyBinding(ctx, accountID, next)
 }
 
 func (s *Server) validateAccountPatch(c *gin.Context, req patchAccountRequest) (store.AccountPatch, bool) {

@@ -139,7 +139,7 @@ def new_session(mid, seq):
         fail(mid, b["session_error"] or "Authentication required")
         return
     cache_project()
-    models = [{"value": m} for m in ("gemini-2.5-flash", "gemini-3.8-pro")]
+    models = [{"value": m} for m in ("gemini-2.5-flash", "gemini-2.5-pro")]
     send({"id": mid, "result": {"sessionId": "sess_%d_%04d" % (os.getpid(), seq), "_meta": {"antigravity": {"tier": b["tier"]}},
         "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": models}]}})
 
@@ -154,7 +154,7 @@ def prompt(mid, params):
     if b["prompt_error"] and not b["prompt_error_last"]:
         fail(mid, b["prompt_error"])
         return
-    for piece in b["answer"]:
+    for piece in b["answer"] or []:
         piece = piece.replace("$AT", tok.get("access_token", "")).replace("$RT", tok.get("refresh_token", ""))
         send({"method": "session/update", "params": {"sessionId": params["sessionId"], "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": piece}}}})
     if b["prompt_error"]:

@@ -2,12 +2,7 @@ package engine
 
 import (
 	"encoding/json"
-	"regexp"
 	"strings"
-)
-
-var (
-	reSignatureErr400 = regexp.MustCompile(`(?i)thought_?signature|Corrupted thought|invalid.*signature`)
 )
 
 func normalizeRequestTools(raw any) ([]any, bool) {
@@ -76,56 +71,6 @@ func normalizeToolConfig(raw any) map[string]any {
 		return nil
 	}
 	return map[string]any{"functionCallingConfig": out}
-}
-
-// IsSignatureError reports whether an upstream HTTP 400 was caused by a mismatched or corrupted thoughtSignature.
-func IsSignatureError(status int, body []byte) bool {
-	return status == 400 && reSignatureErr400.Match(body)
-}
-
-// StripForeignThoughtSignatures replaces foreign thoughtSignature fields with DummyThoughtSignature (or strips them for Claude)
-// so a single automatic retry can recover cross-account conversations.
-func StripForeignThoughtSignatures(req map[string]any, model string) (map[string]any, bool) {
-	cloned := cloneJSONMap(req)
-	contents, _ := cloned["contents"].([]any)
-	if len(contents) == 0 {
-		return nil, false
-	}
-	isClaude := strings.HasPrefix(strings.ToLower(strings.TrimSpace(model)), "claude-")
-	changed := false
-	for _, c := range contents {
-		cm, _ := c.(map[string]any)
-		parts, _ := cm["parts"].([]any)
-		cm["parts"] = scrubTurnSignatures(parts, isClaude, &changed)
-	}
-	if !changed {
-		return nil, false
-	}
-	return cloned, true
-}
-
-func scrubTurnSignatures(parts []any, isClaude bool, changed *bool) []any {
-	var kept []any
-	for _, p := range parts {
-		pm, _ := p.(map[string]any)
-		if pm == nil {
-			continue
-		}
-		sig := strField(pm, "thoughtSignature")
-		th, _ := pm["thought"].(bool)
-		if isClaude && (sig != "" || th) {
-			*changed = true
-			delete(pm, "thoughtSignature")
-			if th {
-				continue
-			}
-		} else if !isClaude && sig != "" && sig != DummyThoughtSignature {
-			pm["thoughtSignature"] = DummyThoughtSignature
-			*changed = true
-		}
-		kept = append(kept, pm)
-	}
-	return kept
 }
 
 func asPartsSlice(raw any) []any {

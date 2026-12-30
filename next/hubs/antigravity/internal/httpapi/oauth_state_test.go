@@ -12,7 +12,7 @@ import (
 
 // A code alone does not prove that it answers the authorization it is pasted into.
 func TestExchangeRequiresTheStateAndWorksOnce(t *testing.T) {
-	env := setupTestHub(t, "")
+	env := setupTestHub(t)
 	st, _, raw := doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/oauth/google/start", env.adminKey, nil, map[string]any{})
 	var doc struct {
 		Data struct {
@@ -59,7 +59,7 @@ func TestExchangeRequiresTheStateAndWorksOnce(t *testing.T) {
 }
 
 func TestDataplaneWithoutAKey(t *testing.T) {
-	env := setupTestHub(t, "")
+	env := setupTestHub(t)
 	st, _, raw := doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", "", nil, map[string]any{})
 	if st != http.StatusUnauthorized || !strings.Contains(string(raw), `"unauthorized"`) || !strings.Contains(string(raw), `"authentication_error"`) {
 		t.Errorf("no key = %d %s", st, raw)

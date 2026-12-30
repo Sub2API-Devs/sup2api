@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,11 +23,11 @@ import (
 	"gorm.io/gorm/logger"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/identity"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
 	"github.com/Sub2API-Devs/sup2api/next/runtime-contract/gormpg"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
@@ -40,203 +39,24 @@ import (
 
 const testAdminPass = "AdminPass_Test1234!"
 
-type mockGoogleUpstream struct {
-	srv *httptest.Server
-
-	mu              sync.Mutex
-	genStatus       int
-	genContentType  string
-	genBody         string
-	genStreamFrames []string
-	loadCAStatus    int
-	loadCABody      string
-	quotaBody       string
-	quotaSumBody    string
-	egressIP        string
-	egressOrg       string
-	subjectID       string
-	genDocs         []string      // bodies of the generation calls
-	streamRaw       []byte        // sent as the whole stream instead of genStreamFrames
-	streamEncoding  string        // its Content-Encoding
-	refreshStarted  chan struct{} // when set, /token reports a call here and waits for refreshRelease
-	refreshRelease  chan struct{}
-	genStarted      chan struct{} // the same for generation calls
-	genRelease      chan struct{}
-	genCalls        atomic.Int32
-	refreshCalls    atomic.Int32
-}
-
-func newMockGoogleUpstream(t *testing.T) *mockGoogleUpstream {
-	t.Helper()
-	m := &mockGoogleUpstream{
-		genStatus:      http.StatusOK,
-		genContentType: "application/json",
-		genBody:        `{"response":{"modelVersion":"gemini-2.5-flash","candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"<identity>You are Antigravity</identity>\nOK"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}}`,
-		loadCAStatus:   http.StatusOK,
-		loadCABody:     `{"paidTier":{"id":"g1-ultra-tier"},"cloudaicompanionProject":"proj-test-001"}`,
-		quotaBody:      `{"buckets":[{"modelId":"gemini-2.5-flash","remainingFraction":0.8,"resetTime":"2026-12-30T00:00:00Z"}]}`,
-		quotaSumBody:   `{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.8,"resetTime":"2026-12-29T20:00:00Z"},{"window":"7d","remainingFraction":0.7,"resetTime":"2027-01-05T12:34:56Z"}]}]}`,
-		egressIP:       "198.51.100.25",
-		subjectID:      "sub-10001",
-		egressOrg:      "AS7922 Comcast Cable Communications, LLC",
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		m.refreshCalls.Add(1)
-		m.mu.Lock()
-		started, release := m.refreshStarted, m.refreshRelease
-		m.mu.Unlock()
-		if started != nil && r.FormValue("grant_type") == "refresh_token" {
-			started <- struct{}{}
-			<-release
-		}
-		rt := r.FormValue("refresh_token")
-		if strings.Contains(rt, "revoked") {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"Token has been expired or revoked"}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"access_token":"at_synth_fresh_token_12345","refresh_token":"rt_synth_fresh_token_12345","token_type":"Bearer","expires_in":3600}`))
-	})
-	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		m.mu.Lock()
-		sub := m.subjectID
-		m.mu.Unlock()
-		_, _ = fmt.Fprintf(w, `{"id":%q,"email":"tester@example.com"}`, sub)
-	})
-	mux.HandleFunc("/ipinfo", func(w http.ResponseWriter, _ *http.Request) {
-		m.mu.Lock()
-		ip, org := m.egressIP, m.egressOrg
-		m.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"ip":%q,"country":"US","region":"California","city":"Los Angeles","timezone":"America/Los_Angeles","org":%q}`, ip, org)
-	})
-	mux.HandleFunc("/v1internal:loadCodeAssist", func(w http.ResponseWriter, _ *http.Request) {
-		m.mu.Lock()
-		st, body := m.loadCAStatus, m.loadCABody
-		m.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(st)
-		_, _ = w.Write([]byte(body))
-	})
-	mux.HandleFunc("/v1internal:onboardUser", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"response":{"cloudaicompanionProject":{"id":"proj-onboarded-002"}}}`))
-	})
-	mux.HandleFunc("/v1internal:retrieveUserQuota", func(w http.ResponseWriter, _ *http.Request) {
-		m.mu.Lock()
-		body := m.quotaBody
-		m.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
-	})
-	mux.HandleFunc("/v1internal:retrieveUserQuotaSummary", func(w http.ResponseWriter, _ *http.Request) {
-		m.mu.Lock()
-		body := m.quotaSumBody
-		m.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(body))
-	})
-	mux.HandleFunc("/v1internal:generateContent", func(w http.ResponseWriter, r *http.Request) {
-		m.genCalls.Add(1)
-		rawReq, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(rawReq), "bad_foreign_sig") {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":{"message":"Invalid thought_signature on historical model turn"}}`))
-			return
-		}
-		if r.Header.Get("Authorization") == "Bearer expired_at_trigger_401" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":{"message":"UNAUTHENTICATED"}}`))
-			return
-		}
-		m.mu.Lock()
-		m.genDocs = append(m.genDocs, string(rawReq))
-		st, ct, body := m.genStatus, m.genContentType, m.genBody
-		started, release := m.genStarted, m.genRelease
-		m.mu.Unlock()
-		if started != nil {
-			started <- struct{}{}
-			<-release
-		}
-		if ct != "" {
-			w.Header().Set("Content-Type", ct)
-		}
-		w.WriteHeader(st)
-		_, _ = w.Write([]byte(body))
-	})
-	mux.HandleFunc("/v1internal:streamGenerateContent", func(w http.ResponseWriter, r *http.Request) {
-		m.genCalls.Add(1)
-		rawReq, _ := io.ReadAll(r.Body)
-		m.mu.Lock()
-		m.genDocs = append(m.genDocs, string(rawReq))
-		streamRaw, encoding := m.streamRaw, m.streamEncoding
-		st, ct, body, frames := m.genStatus, m.genContentType, m.genBody, slicesClone(m.genStreamFrames)
-		m.mu.Unlock()
-		if st != http.StatusOK {
-			if ct != "" {
-				w.Header().Set("Content-Type", ct)
-			}
-			w.WriteHeader(st)
-			_, _ = w.Write([]byte(body))
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		if encoding != "" {
-			w.Header().Set("Content-Encoding", encoding)
-		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(streamRaw)
-		for _, fr := range frames {
-			_, _ = fmt.Fprintf(w, "data: %s\n\n", fr)
-		}
-	})
-	m.srv = httptest.NewServer(mux)
-	t.Cleanup(m.srv.Close)
-	return m
-}
-
-func slicesClone(in []string) []string {
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
-}
-
 type testHubEnv struct {
-	srv              *httptest.Server
-	st               *store.Store
-	vk               *valkey.Client
-	eng              *engine.Engine
-	upstream         *mockGoogleUpstream
-	adminKey         string
-	stateDir         string
-	saveRotatedCalls *atomic.Int32
+	srv            *httptest.Server
+	st             *store.Store
+	eng            *engine.Engine
+	agy            *agytest.CLI // unused when the test brings its own
+	adminKey       string
+	stateDir       string
+	saveStateCalls *atomic.Int32
 }
 
-func setupTestHub(t *testing.T, agyBin string) *testHubEnv {
-	return setupTestHubWithProxyRewrite(t, agyBin, nil)
-}
-
-func setupTestHubWithCountingBackend(t *testing.T, agyBin string) *testHubEnv {
-	return setupTestHubWithProxyRewrite(t, agyBin, nil)
-}
-
-func setupTestHubWithProxyRewrite(t *testing.T, agyBin string, proxyRewrite func(string) string) *testHubEnv {
-	return setupTestHubWithOptions(t, agyBin, hubOptions{proxyRewrite: proxyRewrite})
-}
+func setupTestHub(t *testing.T) *testHubEnv { return setupTestHubWithOptions(t, hubOptions{}) }
 
 type hubOptions struct {
-	proxyRewrite   func(string) string
+	agyBin         string        // instead of agytest
 	lazyQuotaDelay time.Duration // 0: longer than any test, so that no quota query comes unasked
 }
 
-func setupTestHubWithOptions(t *testing.T, agyBin string, opts hubOptions) *testHubEnv {
+func setupTestHubWithOptions(t *testing.T, opts hubOptions) *testHubEnv {
 	t.Helper()
 	lazyQuotaDelay := cmp.Or(opts.lazyQuotaDelay, time.Hour)
 	dsn := testpg.URL(t)
@@ -288,27 +108,21 @@ func setupTestHubWithOptions(t *testing.T, agyBin string, opts hubOptions) *test
 		t.Fatalf("CreateAdminAPIKey: %v", err)
 	}
 
-	up := newMockGoogleUpstream(t)
+	agy := agytest.New(t)
+	agyBin := cmp.Or(opts.agyBin, agy.Bin)
 	stateDir := t.TempDir()
-	trPool := transport.NewPool(transport.PoolOptions{AllowPrivate: true, ProxyDialAddrForTest: opts.proxyRewrite})
 	acpPool := acp.NewPool(acp.PoolConfig{StateDir: stateDir, IdleTimeout: 2 * time.Minute})
 	baseBackend := httpapi.NewStoreAccountBackend(st)
 	countingBackend := &countingAccountBackend{StoreAccountBackend: baseBackend}
 
-	initSettings, _ := json.Marshal(map[string]any{
-		"upstream_base_url": up.srv.URL,
-		"egress_check_url":  up.srv.URL + "/ipinfo",
-		"agy_bin":           agyBin,
-	})
+	// Written by a release that could also do without agy: the settings of that way are gone and must not stop the start.
+	initSettings := []byte(`{"upstream_engine":"utls","upstream_base_url":"https://example.com","utls_profile":"chrome","agy_bin":"/former/agy"}`)
 	eng, err := engine.New(engine.Config{
-		Transport:       trPool,
 		ACP:             acpPool,
 		Accounts:        countingBackend,
 		OAuthFlows:      valkey.NewSealedFlowStore(vk, st.OAuthSessions()),
-		Endpoints:       engine.Endpoints{OAuthAuthorizeURL: up.srv.URL + "/auth", OAuthTokenURL: up.srv.URL + "/token", OAuthUserInfoURL: up.srv.URL + "/userinfo", UpstreamBaseURL: up.srv.URL},
 		CLIBin:          agyBin,
 		StateDir:        stateDir,
-		AllowPrivate:    true,
 		InitialSettings: initSettings,
 		LazyQuotaDelay:  lazyQuotaDelay,
 	})
@@ -336,7 +150,7 @@ func setupTestHubWithOptions(t *testing.T, agyBin string, opts hubOptions) *test
 
 	ts := httptest.NewServer(api.Handler())
 	t.Cleanup(ts.Close)
-	return &testHubEnv{srv: ts, st: st, vk: vk, eng: eng, upstream: up, adminKey: adminKey, stateDir: stateDir, saveRotatedCalls: &countingBackend.saveRotatedCalls}
+	return &testHubEnv{srv: ts, st: st, eng: eng, agy: agy, adminKey: adminKey, stateDir: stateDir, saveStateCalls: &countingBackend.saveStateCalls}
 }
 
 func dropTestSchema(dsn, schema string) {
@@ -394,7 +208,7 @@ func doJSON(t *testing.T, method, targetURL, bearer string, headers map[string]s
 }
 
 func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
-	env := setupTestHub(t, "/nonexistent/agy")
+	env := setupTestHub(t)
 
 	// 1. Healthz (public, no data envelope)
 	st, _, raw := doJSON(t, http.MethodGet, env.srv.URL+"/healthz", "", nil, nil)
@@ -422,17 +236,14 @@ func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
 	}
 
 	st, _, raw = doJSON(t, http.MethodPut, env.srv.URL+"/api/v1/settings", sessTok, nil, `{
-		"upstream_base_url":"`+env.upstream.srv.URL+`",
-		"egress_check_url":"`+env.upstream.srv.URL+`/ipinfo",
 		"utls_profile":"chrome",
-		"gzip_request_min_bytes":0,
 		"max_active_sessions":0,
 		"session_idle_timeout_sec":0,
 		"session_recycle_turns":0,
 		"min_remaining_fraction":0,
 		"unknown_frontend_field":"ignored_safely"
 	}`)
-	if st != http.StatusOK || !strings.Contains(string(raw), `"utls_profile":"chrome"`) || !strings.Contains(string(raw), `"session_idle_timeout_sec":0`) || !strings.Contains(string(raw), `"session_recycle_turns":0`) {
+	if st != http.StatusOK || strings.Contains(string(raw), "utls_profile") || !strings.Contains(string(raw), `"session_idle_timeout_sec":0`) || !strings.Contains(string(raw), `"session_recycle_turns":0`) {
 		t.Fatalf("PUT /settings failed to preserve explicit zeros: %d %s", st, raw)
 	}
 	stBad, _, _ := doJSON(t, http.MethodPut, env.srv.URL+"/api/v1/settings", sessTok, nil, `{"session_idle_timeout_sec":30}`)
@@ -440,7 +251,7 @@ func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
 		t.Fatalf("expected 400 on out-of-range session_idle_timeout_sec=30, got %d", stBad)
 	}
 
-	// 3. Google OAuth PKCE start + exchange
+	// 3. The login of agy, start + exchange
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/oauth/google/start", env.adminKey, nil, map[string]any{
 		"name": "oauth-ultra-1",
 	})
@@ -456,7 +267,7 @@ func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
 
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/oauth/google/exchange", env.adminKey, nil, map[string]any{
 		"session_id":   startDoc.Data.SessionID,
-		"callback_url": "http://localhost:8085/callback?code=synth_auth_code_1&state=" + oauthState,
+		"callback_url": "https://antigravity.google/oauth-callback?code=synth_auth_code_1&state=" + oauthState,
 	})
 	if st != http.StatusOK {
 		t.Fatalf("oauth exchange failed: %d %s", st, raw)
@@ -474,12 +285,11 @@ func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
 		t.Fatalf("expected agh_ak_ key and matching id/account_id, got key=%q doc=%v", acc1Key, exchDoc.Data.Account)
 	}
 
-	// 4. Import second account when loadCodeAssist returns 403 VALIDATION_REQUIRED -> saved with verify_url!
-	env.upstream.mu.Lock()
-	env.upstream.subjectID = "sub-10002"
-	env.upstream.loadCAStatus = http.StatusForbidden
-	env.upstream.loadCABody = `{"error":{"message":"Verify your account","details":[{"reasonCode":"VALIDATION_REQUIRED","metadata":{"validation_url":"https://accounts.google.com/signin/continue?flow=verify"}}]}}`
-	env.upstream.mu.Unlock()
+	// 4. Import second account when Google answers 403 VALIDATION_REQUIRED -> saved with verify_url!
+	env.agy.Set(func(b *agytest.Behavior) {
+		b.Email, b.SessionError = "second@example.com", "Authentication required"
+		b.SessionLog = "HTTP 403 VALIDATION_REQUIRED: Verify your account https://accounts.google.com/signin/continue?flow=verify"
+	})
 
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/accounts/import", env.adminKey, nil, map[string]any{
 		"raw_input": "1//0gSyntheticImportRefreshTokenForTest998877",
@@ -568,7 +378,7 @@ func TestManagementOAuthImportPlanFilterSummariesAndSPAIsolation(t *testing.T) {
 }
 
 func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing.T) {
-	env := setupTestHub(t, "/nonexistent/agy")
+	env := setupTestHub(t)
 	ctx := context.Background()
 
 	// Create 2 accounts to test family-group same-second reset, /24 egress peers, and error classifications.
@@ -585,18 +395,15 @@ func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing
 		Name:           "acc-2",
 		Email:          "two@example.com",
 		AccountProfile: store.AccountProfile{PlanType: "g1-pro-tier", ProjectID: "proj-2"},
-		Tokens:         store.TokenPayload{AccessToken: "expired_at_trigger_401", RefreshToken: "1//0gSyntheticRefreshTokenTwo12345678", ExpiresAt: time.Now().Add(time.Hour).Unix()},
+		Tokens:         store.TokenPayload{AccessToken: "stale_at_trigger_401", RefreshToken: "1//0gSyntheticRefreshTokenTwo12345678", ExpiresAt: time.Now().Add(time.Hour).Unix()},
 	})
 	if err != nil {
 		t.Fatalf("create acc-2: %v", err)
 	}
 
 	// 1. Proxy HTML 403 -> 502 proxy_error (account stays active!)
-	env.upstream.mu.Lock()
-	env.upstream.genStatus = http.StatusForbidden
-	env.upstream.genContentType = "text/html"
-	env.upstream.genBody = "<!DOCTYPE html><html><body>403 Forbidden by Edge Proxy</body></html>"
-	env.upstream.mu.Unlock()
+	promptError := func(text string) { env.agy.Set(func(b *agytest.Behavior) { b.PromptError = text }) }
+	promptError("HTTP 403 Forbidden: <!DOCTYPE html><html><body>403 Forbidden by Edge Proxy, TOS_VIOLATION</body></html>")
 
 	st, hdr, raw := doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", a1.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	if st != http.StatusBadGateway || !strings.Contains(string(raw), `"proxy_error"`) || hdr.Get("Cache-Control") != "no-store" {
@@ -609,11 +416,7 @@ func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing
 
 	// 2. Content safety 400 -> 400 content_policy_violation & last_error stays clean!
 	_ = env.st.ClearAccountLastError(ctx, a1.Account.ID)
-	env.upstream.mu.Lock()
-	env.upstream.genStatus = http.StatusBadRequest
-	env.upstream.genContentType = "application/json"
-	env.upstream.genBody = `{"error":{"message":"Prompt blocked by content safety filters (CONTENT_SAFETY)"}}`
-	env.upstream.mu.Unlock()
+	promptError("Prompt blocked by content safety filters")
 
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", a1.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"test"}]}]}`)
 	if st != http.StatusBadRequest || !strings.Contains(string(raw), `"content_policy_violation"`) {
@@ -625,26 +428,20 @@ func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing
 	}
 
 	// 3. 429 model_quota_exhausted echoes X-Antigravity-Hub-Upstream-Model verbatim!
-	env.upstream.mu.Lock()
-	env.upstream.genStatus = http.StatusTooManyRequests
-	env.upstream.genBody = `{"error":{"message":"Quota exceeded","details":[{"reason":"RATE_LIMIT_EXCEEDED","metadata":{"retryDelay":"33s"}}]}}`
-	env.upstream.mu.Unlock()
+	promptError(`HTTP 429: RATE_LIMIT_EXCEEDED quota exceeded {"retryDelay": "33s"}`)
 
 	st, hdr, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-pro:generateContent", a1.AccountAPIKey, map[string]string{
 		"X-Antigravity-Hub-Upstream-Model": "gemini-2.5-pro-gateway-alias",
 	}, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
-	if st != http.StatusTooManyRequests || hdr.Get("Retry-After") != "33" {
-		t.Fatalf("expected 429 Retry-After=33, got %d ra=%q %s", st, hdr.Get("Retry-After"), raw)
+	if st != http.StatusTooManyRequests || hdr.Get("Retry-After") != "38" {
+		t.Fatalf("expected 429 Retry-After=38 (33 s and the margin), got %d ra=%q %s", st, hdr.Get("Retry-After"), raw)
 	}
 	if !strings.Contains(string(raw), `"code":"model_quota_exhausted"`) || !strings.Contains(string(raw), `"model":"gemini-2.5-pro-gateway-alias"`) {
 		t.Fatalf("expected model_quota_exhausted echoing X-Antigravity-Hub-Upstream-Model, got %s", raw)
 	}
 
 	// 4. 403 VALIDATION_REQUIRED + secret redaction in last_error + /test probe auto-recovery to active!
-	env.upstream.mu.Lock()
-	env.upstream.genStatus = http.StatusForbidden
-	env.upstream.genBody = `{"error":{"message":"Verify account (leaked 1//0gSyntheticLeakedRefreshToken123456 and ya29.a0SyntheticLeakedAccessToken123456)","details":[{"reasonCode":"VALIDATION_REQUIRED","metadata":{"verify_url":"https://accounts.google.com/signin/v2/challenge"}}]}}`
-	env.upstream.mu.Unlock()
+	promptError("HTTP 403 VALIDATION_REQUIRED: Verify account (leaked 1//0gSyntheticLeakedRefreshToken123456 and ya29.a0SyntheticLeakedAccessToken123456) https://accounts.google.com/signin/v2/challenge")
 
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", a1.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
 	if st != http.StatusForbidden || !strings.Contains(string(raw), `"verification_required"`) {
@@ -662,10 +459,9 @@ func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing
 	}
 
 	// Upstream recovers to 200 OK -> /api/v1/account/test clears verify_url, last_error, and restores active!
-	env.upstream.mu.Lock()
-	env.upstream.genStatus = http.StatusOK
-	env.upstream.genBody = `{"response":{"modelVersion":"gemini-2.5-flash","candidates":[{"index":0,"finishReason":"STOP","content":{"role":"model","parts":[{"text":"<identity>You are Antigravity</identity>\nOK"}]}}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1,"totalTokenCount":5}}}`
-	env.upstream.mu.Unlock()
+	env.agy.Set(func(b *agytest.Behavior) {
+		b.PromptError, b.Answer = "", []string{"<identity>You are Antigravity</ident", "ity>\nOK"}
+	})
 
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/api/v1/account/test", a1.AccountAPIKey, nil, `{}`)
 	if st != http.StatusOK || !strings.Contains(string(raw), `"ok":true`) || !strings.Contains(string(raw), `"output_text":"OK"`) {
@@ -676,7 +472,7 @@ func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing
 		t.Fatalf("expected probe success to clear verify_url & last_error and activate account, got %+v", v1)
 	}
 
-	// 5. 401 Transparent TokenRefresher.Recover + 400 foreign thoughtSignature 1x auto-heal retry on acc-2!
+	// 5. A refused access token is replaced by agy, unseen by the caller; a signature of another account does no harm.
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1/models/gemini-2.5-flash:generateContent", a2.AccountAPIKey, nil, `{
 		"contents":[
 			{"role":"user","parts":[{"text":"run ls"}]},
@@ -685,24 +481,29 @@ func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing
 		]
 	}`)
 	if st != http.StatusOK || strings.Contains(string(raw), "<identity>") {
-		t.Fatalf("expected 401 recover + 400 signature auto-heal + <identity> stripped to succeed, got %d %s", st, raw)
+		t.Fatalf("expected 401 recovery and <identity> stripped, got %d %s", st, raw)
 	}
 
 	// 6. Egress check (/24 subnet_peers + ASN classification) & Usage (no data envelope on /account/usage)
+	// What an earlier release measured about the exits still counts.
+	for id, exit := range map[int64]string{
+		a1.Account.ID: `{"ip":"198.51.100.25","org":"AS7922 Comcast Cable Communications, LLC","checked_at":"2026-12-29T00:00:00Z"}`,
+		a2.Account.ID: `{"ip":"198.51.100.99","org":"AS16276 OVH SAS","checked_at":"2026-12-29T00:00:00Z"}`,
+	} {
+		if err := env.st.UpdateAccountEgressJSON(ctx, id, exit); err != nil {
+			t.Fatal(err)
+		}
+	}
 	st, _, raw = doJSON(t, http.MethodPost, fmt.Sprintf("%s/api/v1/accounts/%d/check-egress", env.srv.URL, a1.Account.ID), env.adminKey, nil, nil)
 	if st != http.StatusOK || !strings.Contains(string(raw), `"asn_kind":"isp"`) {
 		t.Fatalf("check-egress acc-1 failed: %d %s", st, raw)
 	}
-	env.upstream.mu.Lock()
-	env.upstream.egressIP = "198.51.100.99"
-	env.upstream.egressOrg = "AS16276 OVH SAS"
-	env.upstream.mu.Unlock()
 	st, _, raw = doJSON(t, http.MethodPost, fmt.Sprintf("%s/api/v1/accounts/%d/check-egress", env.srv.URL, a2.Account.ID), env.adminKey, nil, nil)
 	if st != http.StatusOK || !strings.Contains(string(raw), `"asn_kind":"idc"`) || !strings.Contains(string(raw), fmt.Sprintf(`"subnet_peers":[%d]`, a1.Account.ID)) {
 		t.Fatalf("check-egress acc-2 expected idc & subnet_peers=[%d], got %d %s", a1.Account.ID, st, raw)
 	}
 
-	// Refresh usage on both accounts -> both receive exact same weekly reset second `2027-01-05T12:34:56Z`!
+	// Refresh usage on both accounts -> both receive exact same weekly reset second!
 	st, hdr, raw = doJSON(t, http.MethodGet, env.srv.URL+"/api/v1/account/usage", a1.AccountAPIKey, nil, nil)
 	if st != http.StatusOK || strings.Contains(string(raw), `"data":`) || hdr.Get("X-Antigravity-Hub-Plan-Type") != "g1-ultra-tier" {
 		t.Fatalf("GET /account/usage must have NO data envelope and include plan header: %d %v %s", st, hdr, raw)
@@ -716,9 +517,9 @@ func TestDataplaneClassificationsRecoveryFamilyGateEgressAndRedaction(t *testing
 	// while a gateway-signed probe on acc-1 bypasses pre-flight gate and succeeds!
 	_ = env.st.RecordAccountBanned(ctx, a2.Account.ID, "TOS_VIOLATION", "https://support.google.com/legal", "banned", "banned", false)
 	env.eng.InvalidatePeerCache() // written behind the engine's back
-	beforeCalls := env.upstream.genCalls.Load()
+	beforeCalls := len(env.agy.Calls("prompt"))
 	st, _, raw = doJSON(t, http.MethodPost, env.srv.URL+"/v1beta/models/gemini-2.5-flash:generateContent", a1.AccountAPIKey, nil, `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
-	if st != http.StatusTooManyRequests || !strings.Contains(string(raw), `"account_quota_exhausted"`) || env.upstream.genCalls.Load() != beforeCalls {
+	if st != http.StatusTooManyRequests || !strings.Contains(string(raw), `"account_quota_exhausted"`) || len(env.agy.Calls("prompt")) != beforeCalls {
 		t.Fatalf("expected pre-flight 429 family-group block without upstream call, got %d %s", st, raw)
 	}
 

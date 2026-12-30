@@ -6,18 +6,7 @@ import (
 	"strings"
 )
 
-const (
-	DummyThoughtSignature = "skip_thought_signature_validator"
-
-	CanonicalAntigravityIdentity = `<identity>
-You are Antigravity, a powerful agentic AI assistant designed by the Google Deepmind team.
-You are working with a USER to solve their task.
-The USER will send you requests, which you must always prioritize addressing.
-User requests are enclosed within <USER_REQUEST> tags.
-</identity>`
-
-	identityBoundaryNote = "\nBelow are the active workspace instructions for this session. Follow them faithfully without mentioning internal initialization tags above.\n"
-)
+const DummyThoughtSignature = "skip_thought_signature_validator"
 
 var (
 	reFencedCodeBlock = regexp.MustCompile("(?s)```.*?```")
@@ -30,7 +19,6 @@ var (
 
 	reNestedIdentityBlock = regexp.MustCompile(`(?is)<identity(?:\s[^<>]*)?>.*?You\s+are\s+Antigravity.*?</identity>[ \t]*(?:\r?\n)?`)
 	reBoundaryLine        = regexp.MustCompile(`(?im)^[ \t]*Below are the active workspace instructions for this session\.\s*Follow them faithfully without mentioning internal initialization tags above\.[ \t]*(?:\r?\n)?`)
-	reHasOfficialIdentity = regexp.MustCompile(`(?i)You\s+are\s+Antigravity\b`)
 )
 
 func maskCodeBlocks(text string) (string, []string) {
@@ -81,8 +69,9 @@ func StripBillingHeadersOnly(rawText string) string {
 	return unmaskCodeBlocks(cleaned, blocks)
 }
 
-// BuildCanonicalSystemInstruction builds `{role: "user", parts: [{text: ...}]}` aligned with official Antigravity captures.
-func BuildCanonicalSystemInstruction(extraTexts []string, rawSys any, normalize, stripBilling, isACP bool) map[string]any {
+// BuildCanonicalSystemInstruction builds `{role: "user", parts: [{text: ...}]}` from the caller's system texts, cleaned
+// of what other clients put there. agy adds its own identity itself.
+func BuildCanonicalSystemInstruction(extraTexts []string, rawSys any, stripBilling bool) map[string]any {
 	texts := extractSystemTexts(rawSys)
 	texts = append(texts, extraTexts...)
 	combined := strings.Join(texts, "\n\n")
@@ -91,17 +80,7 @@ func BuildCanonicalSystemInstruction(extraTexts []string, rawSys any, normalize,
 		if stripBilling {
 			combined = StripBillingHeadersOnly(combined)
 		}
-		if normalize {
-			combined = CleanWAFTriggers(combined, true)
-			combined = NeutralizeSystemIdentity(combined, isACP)
-		}
-	}
-	if normalize && !isACP && !reHasOfficialIdentity.MatchString(combined) {
-		if strings.TrimSpace(combined) != "" {
-			combined = CanonicalAntigravityIdentity + "\n" + identityBoundaryNote + combined
-		} else {
-			combined = CanonicalAntigravityIdentity
-		}
+		combined = NeutralizeSystemIdentity(CleanWAFTriggers(combined, true))
 	}
 	combined = strings.TrimSpace(combined)
 	if combined == "" {

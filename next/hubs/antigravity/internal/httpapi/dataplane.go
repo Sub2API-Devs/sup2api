@@ -127,7 +127,7 @@ func (s *Server) handleStreamGenerateContent(c *gin.Context, in engine.GenerateI
 	committed := false
 	flusher, _ := c.Writer.(http.Flusher)
 
-	_, err := s.eng.ExecuteStreamGenerate(reqCtx, in, func(frame []byte) error {
+	err := s.eng.ExecuteStreamGenerate(reqCtx, in, func(frame []byte) error {
 		if !committed {
 			committed = true
 			c.Header("Content-Type", "text/event-stream; charset=utf-8")
