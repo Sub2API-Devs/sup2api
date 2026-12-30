@@ -50,7 +50,7 @@ const details = computed(() => {
 </script>
 
 <template>
-  <STooltip variant="card" placement="bottom" class="text-xs tabular-nums" data-testid="key-quota">
+  <STooltip variant="card" placement="bottom" class="align-middle text-xs tabular-nums" data-testid="key-quota">
     <component
       :is="usage ? 'button' : 'span'"
       class="inline-flex rounded text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"

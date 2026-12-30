@@ -338,6 +338,6 @@ function remove(k: ApiKey) {
 <style scoped>
 /* The default columns fit a 1680 px screen beside the open sidebar without scrolling. */
 .keys-table :deep(.table-dense :is(th, td)) {
-  padding-inline: 0.5rem;
+  padding-inline: 0.375rem;
 }
 </style>

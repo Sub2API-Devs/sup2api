@@ -35,7 +35,7 @@ export default {
   expiresInPast: '过期时间必须晚于现在',
   noExpiry: '永不过期',
   expiresOn: '{time} 到期',
-  expiredAt: '{time} 已过期',
+  expiredAt: '{time} 过期',
   activity: '最近使用 / 过期',
   noGroups: '没有可用的账号分组，请联系管理员分配。',
   groupModels: '可用模型',
