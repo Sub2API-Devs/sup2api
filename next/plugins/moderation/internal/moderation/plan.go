@@ -1,146 +1,11 @@
 package moderation
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"slices"
-	"strings"
 	"unicode/utf8"
 )
 
-// What of a request is moderated: its pieces as segments, and the plan of the
-// chunks they are sent in.
-
-// ---------------------------------------------------------------- segments
-
-// segment is one normalized piece: the text the auditors see (labelled
-// with its role unless it is the user's) or one image. A text longer than a
-// chunk is several segments (splitNormalizedText). key identifies it in the
-// verdict cache.
-type segment struct {
-	role  string
-	text  string // normalized, "[role] " label included
-	plain string // normalized, without the label (record detail)
-	runes int
-	img   *Image
-	key   [32]byte
-}
-
-// request is the content of one hooked request, normalized and
-// de-duplicated (CONTRACTS §72.4).
-type request struct {
-	segs    []segment
-	hash    [32]byte // sha256 of every segment key: sampling, text_hash
-	visible int      // visible characters of the text
-	images  int
-	hasURL  bool
-}
-
-// buildRequest normalizes the pieces. Identical segments (the same
-// reminder in every turn) are kept once. A text longer than maxChars
-// (input_max_chars; <= 0: its default), the label included, becomes several
-// segments that each fit a chunk: what is moderated of it is cached at once,
-// also when the request is sampled (makePlan, settleVerdicts).
-func buildRequest(pieces []piece, maxChars int) *request {
-	if maxChars <= 0 {
-		maxChars = DefaultSettings().InputMaxChars
-	}
-	r := &request{}
-	seen := map[[32]byte]bool{}
-	h := sha256.New()
-	add := func(s segment) {
-		if seen[s.key] {
-			return
-		}
-		seen[s.key] = true
-		h.Write(s.key[:])
-		if s.img != nil {
-			r.images++
-			r.hasURL = r.hasURL || s.img.URL != ""
-		} else {
-			r.visible += visibleChars(s.plain)
-		}
-		r.segs = append(r.segs, s)
-	}
-	for _, p := range pieces {
-		if p.img.raw() != "" {
-			img := p.img
-			add(segment{role: p.role, img: &img, key: sha256.Sum256([]byte("i\x00" + img.raw()))})
-			continue
-		}
-		plain := normalizeText([]string{p.text}, 0)
-		if plain == "" {
-			continue
-		}
-		label := ""
-		if p.role != RoleUser {
-			label = "[" + p.role + "] "
-		}
-		for _, part := range splitNormalizedText(plain, max(maxChars-utf8.RuneCountInString(label), 1)) {
-			text := label + part
-			add(segment{role: p.role, text: text, plain: part, runes: utf8.RuneCountInString(text), key: sha256.Sum256([]byte("t\x00" + text))})
-		}
-	}
-	copy(r.hash[:], h.Sum(nil))
-	return r
-}
-
-// maxCutLookback is how far cutEnd looks back for a space, in runes.
-const maxCutLookback = 128
-
-// splitNormalizedText cuts normalized text (single spaces, none at the ends)
-// into parts of at most budget runes (at least 1). The space at a cut is left
-// out. A cut depends only on the text before it, so text added at the end
-// leaves every part but the last as it was.
-func splitNormalizedText(plain string, budget int) []string {
-	if utf8.RuneCountInString(plain) <= budget {
-		return []string{plain}
-	}
-	var parts []string
-	rest := []rune(plain)
-	for len(rest) > budget {
-		end := cutEnd(rest, budget)
-		parts = append(parts, string(rest[:end]))
-		if rest[end] == ' ' {
-			end++
-		}
-		rest = rest[end:]
-	}
-	return append(parts, string(rest))
-}
-
-// cutEnd is where the first part of rs, which is longer than budget, ends: at
-// the last space near the limit, or at the limit when there is none. It looks
-// back one rune at least, so that no part ends with a space.
-func cutEnd(rs []rune, budget int) int {
-	for k := budget; k >= max(budget-min(maxCutLookback, max(budget/8, 1)), 1); k-- {
-		if rs[k] == ' ' {
-			return k
-		}
-	}
-	return budget
-}
-
-// ---------------------------------------------------------------- plan
-
-// chunkPart is one segment (or piece of one) in a chunk, for the record
-// detail; seg is the index of its request segment.
-type chunkPart struct {
-	seg  int
-	role string
-	text string
-	img  *Image
-}
-
-// chunk is what one flow run moderates: up to input_max_chars of text plus
-// the images among it. segs lists the request segments it holds.
-type chunk struct {
-	in    *Input
-	segs  []int
-	parts []chunkPart
-	runes int
-}
+// The plan of the chunks a request is sent in.
 
 // planLimits are the chunking settings (CONTRACTS §72.4). mixed and urlImages
 // are not settings: planUncached sets mixed for a flow in which some auditors
@@ -157,14 +22,13 @@ type planLimits struct {
 }
 
 // plan is the chunks a request is moderated in: the segments not in the
-// pass cache, in request order, packed into chunks of maxChars; a longer
-// segment is split (buildRequest makes none for the same maxChars). Beyond
-// maxChunks the first, the last and evenly spread chunks in between run
-// (sampled). pieces[i] = chunks segment i was cut into (sampled-out ones
-// included): a segment is cached only when every chunk holding it passed.
+// pass cache, in request order, packed into chunks of maxChars. A segment is
+// in one chunk at most: buildRequest, given the same maxChars, cuts a longer
+// text into segments that fit. Beyond maxChunks the first, the last and evenly
+// spread chunks in between run (sampled); a segment of the others is not
+// judged, and so not cached (settleVerdicts).
 type plan struct {
 	chunks []*chunk
-	pieces []int
 	keys   [][32]byte
 	trace  InputTrace
 }
@@ -209,12 +73,11 @@ const maxImageBase64 = 22 << 20
 //   - Cached images are still left out, and a cached HIT is found before any
 //     plan is made (lookupVerdicts): the replay of a whole hit set does not
 //     change.
-//   - The kept text is chunked like text that is not cached, a segment longer
-//     than a chunk is cut into pieces as always. Chunk boundaries come from
-//     the text alone (an image joins the chunk being filled), so with the text
-//     kept the chunks are those of the request with an empty cache; they
-//     differ only in the images they hold (a cached image is left out, and
-//     input_max_images counts the ones that are not cached).
+//   - The kept text is chunked like text that is not cached. Chunk boundaries
+//     come from the text alone (an image joins the chunk being filled), so
+//     with the text kept the chunks are those of the request with an empty
+//     cache; they differ only in the images they hold (a cached image is left
+//     out, and input_max_images counts the ones that are not cached).
 //   - input_max_chunks therefore counts the whole text of such a request, as
 //     with an empty cache: which chunks are sampled (spread) depends on the
 //     request alone and is the same every time, and under input_overflow =
@@ -261,9 +124,8 @@ const maxImageBase64 = 22 << 20
 // chunk, the reviewer has nothing to judge, and the request is refused where
 // with an empty cache it was let through.
 func (r *request) makePlan(lim planLimits, cached func([32]byte) bool) *plan {
-	pl := &plan{pieces: make([]int, len(r.segs)), keys: make([][32]byte, len(r.segs))}
+	pl := &plan{keys: make([][32]byte, len(r.segs))}
 	pl.trace.Segments = len(r.segs)
-	maxChars := max(lim.maxChars, 1)
 	var all []*chunk
 	cur := &chunk{}
 	flush := func() {
@@ -287,29 +149,10 @@ func (r *request) makePlan(lim planLimits, cached func([32]byte) bool) *plan {
 				continue
 			}
 			images++
-			cur.segs = append(cur.segs, i)
-			cur.parts = append(cur.parts, chunkPart{seg: i, role: s.role, img: s.img})
-			pl.pieces[i] = 1
-			continue
-		}
-		if cur.runes > 0 && cur.runes+1+s.runes > maxChars {
+		} else if cur.runes > 0 && cur.runes+1+s.runes > lim.maxChars {
 			flush()
 		}
-		if s.runes <= maxChars {
-			cur.add(i, chunkPart{seg: i, role: s.role, text: s.text}, s.runes)
-			pl.pieces[i] = 1
-			continue
-		}
-		// A segment longer than a chunk: whole chunks of it, the rest shares.
-		rs := []rune(s.text)
-		for start := 0; start < len(rs); start += maxChars {
-			end := min(start+maxChars, len(rs))
-			if cur.runes > 0 {
-				flush()
-			}
-			cur.add(i, chunkPart{seg: i, role: s.role, text: string(rs[start:end])}, end-start)
-			pl.pieces[i]++
-		}
+		cur.add(i, s)
 	}
 	flush()
 	pl.trace.ChunksTotal = len(all)
@@ -378,109 +221,6 @@ func (r *request) sendsImage(lim planLimits, cached func([32]byte) bool) bool {
 		}
 	}
 	return false
-}
-
-func (c *chunk) add(seg int, p chunkPart, runes int) {
-	if c.runes > 0 {
-		c.runes++ // the joining space
-	}
-	c.runes += runes
-	if n := len(c.segs); n == 0 || c.segs[n-1] != seg {
-		c.segs = append(c.segs, seg)
-	}
-	c.parts = append(c.parts, p)
-}
-
-// finish builds the chunk's Input.
-func (c *chunk) finish() {
-	in := &Input{}
-	texts := make([]string, 0, len(c.parts))
-	for _, p := range c.parts {
-		if p.img != nil {
-			in.Images = append(in.Images, *p.img)
-			in.HasURLImage = in.HasURLImage || p.img.URL != ""
-		} else {
-			texts = append(texts, p.text)
-		}
-	}
-	in.Text = strings.Join(texts, " ")
-	h := sha256.New()
-	h.Write([]byte(in.Text))
-	for _, img := range in.Images {
-		sum := sha256.Sum256([]byte(img.raw()))
-		h.Write(sum[:])
-	}
-	copy(in.Hash[:], h.Sum(nil))
-	c.in = in
-}
-
-// detach copies the image data of the chunk so a queued job does not keep
-// the whole hook request alive.
-func (c *chunk) detach() {
-	for i := range c.in.Images {
-		c.in.Images[i].Data = strings.Clone(c.in.Images[i].Data)
-		c.in.Images[i].URL = strings.Clone(c.in.Images[i].URL)
-	}
-	for i := range c.parts {
-		if c.parts[i].img != nil {
-			img := *c.parts[i].img
-			img.Data, img.URL = strings.Clone(img.Data), strings.Clone(img.URL)
-			c.parts[i].img = &img
-		}
-	}
-}
-
-// dropImages removes the images drop reports from the chunk: no auditor of the
-// flow takes them. Their segments stay listed (segs).
-func (c *chunk) dropImages(drop func(*Image) bool) {
-	if len(c.in.Images) == 0 {
-		return
-	}
-	c.parts = slices.DeleteFunc(c.parts, func(p chunkPart) bool { return p.img != nil && drop(p.img) })
-	c.finish()
-}
-
-func anyImage(*Image) bool { return true }
-
-func urlImage(img *Image) bool { return img.URL != "" }
-
-// size is the bytes the chunk holds.
-func (c *chunk) size() int64 {
-	n := int64(len(c.in.Text)) * 2 // the text and its parts
-	for _, img := range c.in.Images {
-		n += int64(len(img.Data) + len(img.URL))
-	}
-	return n
-}
-
-// messages renders the chunk as chat messages (role, text and image_url
-// parts, consecutive parts of a role merged): the input_message of a record
-// (CONTRACTS §72.9).
-func (c *chunk) messages() json.RawMessage {
-	type msg struct {
-		Role    string `json:"role"`
-		Content []any  `json:"content"`
-	}
-	var out []msg
-	for _, p := range c.parts {
-		var part any
-		if p.img != nil {
-			part = map[string]any{"type": "image_url", "image_url": map[string]string{"url": p.img.DataURL()}}
-		} else {
-			text := p.text
-			if p.role != RoleUser {
-				text = strings.TrimPrefix(text, "["+p.role+"] ")
-			}
-			part = map[string]any{"type": "text", "text": text}
-		}
-		if n := len(out); n > 0 && out[n-1].Role == p.role {
-			out[n-1].Content = append(out[n-1].Content, part)
-			continue
-		}
-		out = append(out, msg{Role: p.role, Content: []any{part}})
-	}
-	b, _ := json.Marshal(out)
-	return b
 }
 
 // spread picks k of n indexes: the first, the last and evenly spaced ones in

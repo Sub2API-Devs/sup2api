@@ -2,10 +2,14 @@ package gateway
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 // activityEpoch is what inboundActivity counts from: durations since it are
@@ -62,4 +66,55 @@ func (c *activityConn) Read(p []byte) (int, error) {
 		c.activity.lastReadNano.Store(time.Since(activityEpoch).Nanoseconds())
 	}
 	return n, err
+}
+
+// heartbeat pings c every ping interval until the session ends, on a
+// goroutine of its own: a session loop blocked writing to a peer that stopped
+// reading does not answer for that peer. A ping that fails, or is not written
+// and answered within pingTimeout, closes c; its reader and any write to it
+// then report the error, as for a disconnect. A ping waits for the message
+// being written, so pingTimeout is also how long a peer may take to read the
+// rest of one message. A peer still sending while the ping went unanswered is
+// alive and only busy with a large frame, so it is pinged again; activity
+// knows (nil: only the pong counts).
+func (s *wsSession) heartbeat(ctx context.Context, c *websocket.Conn, activity *inboundActivity) {
+	if s.g.ws.ping <= 0 {
+		return
+	}
+	t := time.NewTicker(s.g.ws.ping)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		begun := time.Now()
+		pctx, cancel := context.WithTimeout(ctx, s.g.ws.pingTimeout)
+		err := ping(pctx, c)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) && activity.since(begun) {
+			continue
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				_ = c.CloseNow()
+			}
+			return
+		}
+	}
+}
+
+// ping pings c and waits for the pong until ctx ends. The library gives a
+// control frame five seconds to be written, the wait for the message being
+// written included: a ping that ran out of them while ctx has time left is
+// sent again, so a peer slowly reading one large message has all of ctx, as
+// one slow to answer has.
+func ping(ctx context.Context, c *websocket.Conn) error {
+	for {
+		err := c.Ping(ctx)
+		if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+	}
 }

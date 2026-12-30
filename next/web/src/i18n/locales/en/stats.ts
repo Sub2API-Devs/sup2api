@@ -69,8 +69,7 @@ export default {
     title: 'Usage of {name}',
     days: '{n} days',
     dailyCost: 'Daily cost',
-    byModel: 'By model',
-    open: 'View usage'
+    byModel: 'By model'
   },
   cards: {
     requests: 'Requests',

@@ -1,6 +1,6 @@
 # Antigravity：`antigravity` 插件与独立服务 `antigravity-hub`
 
-`antigravity`（目录 `next/plugins/antigravity`，发布者 `sub2api`，现为 `0.1.1`，`hostCompat: ">=0.3.34 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `antigravity-hub`。`antigravity-hub`（源码 `next/hubs/antigravity`）负责 Google AI Pro / Ultra 订阅账号的授权、令牌保管、出口检查、配额与转发。**所有发往 Google 的请求都由官方 `agy` 程序完成**，Hub 自己不向外发请求。
+`antigravity`（目录 `next/plugins/antigravity`，发布者 `sub2api`，现为 `0.1.2`，`hostCompat: ">=0.3.34 <0.4.0"`）是薄适配插件：声明账号类型、端点和界面，把请求交给独立部署的 `antigravity-hub`。`antigravity-hub`（源码 `next/hubs/antigravity`）负责 Google AI Pro / Ultra 订阅账号的授权、令牌保管、出口检查、配额与转发。**所有发往 Google 的请求都由官方 `agy` 程序完成**，Hub 自己不向外发请求。
 
 仅供账号所有者用自己的订阅自用。本文是部署与运维手册，设计约定见 CONTRACTS §181，共用底座见 §179。
 
