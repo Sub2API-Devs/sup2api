@@ -598,26 +598,23 @@ func TestRealGrokHubEndToEnd(t *testing.T) {
 	t.Run("account events", e.testAccountEvents)
 }
 
-// testProxyTest tests a proxy from the account form: the console's ticket goes through the plugin to grok-hub, whose
-// helper asks xAI through the proxy.
+// testProxyTest tests a proxy from the account form: the core hands it to the plugin, which has grok-hub's helper ask xAI
+// through it.
 func (e *grokE2E) testProxyTest(t *testing.T) {
-	const route = "/p/grok_build/proxy/test"
+	const route = "/account-types/grok_build/grok_oauth/proxy/test"
 	exit := newRealHubTrackingProxy(t)
 	saved := e.newProxy("test-exit", exit.port)
 	node2 := e.nodes[1].admin()
 	node2.login()
-	ticket := func(api *codexWireAPI, choice map[string]any) string {
-		return api.mustOK(http.MethodPost, "/account-types/grok_build/grok_oauth/proxy-ticket", choice).Get("ticket").String()
-	}
 	xaiHost, hubHost := strings.TrimPrefix(e.xai.srv.URL, "http://"), strings.TrimPrefix(e.hubURL, "http://")
 	for name, choice := range map[string]map[string]any{
 		"saved proxy": {"proxy_id": saved}, "pasted proxy": {"proxy_url": fmt.Sprintf("http://owner:e2e-proxy-secret@127.0.0.1:%d", exit.port)},
 	} {
 		for node, api := range []*codexWireAPI{e.api, node2} {
 			before, carried := e.xai.count(), exit.countHost(xaiHost)
-			res := api.mustOK(http.MethodPost, route, map[string]any{}, "X-Sub2API-Proxy-Ticket", ticket(api, choice))
+			res := api.mustOK(http.MethodPost, route, choice)
 			if !res.Get("ok").Bool() || res.Get("verdict").String() != "reachable" || res.Get("status_code").Int() != http.StatusUnauthorized ||
-				res.Get("hub").String() != "grok-hub" || res.Get("helper").String() != "sub2api-grok-cli" || strings.Contains(res.Raw, "e2e-proxy-secret") {
+				res.Get("via").String() != "grok-hub / sub2api-grok-cli" || strings.Contains(res.Raw, "e2e-proxy-secret") {
 				t.Errorf("node %d, %s: %s", node+1, name, res.Raw)
 			}
 			calls := e.xai.since(before)
@@ -640,7 +637,7 @@ func (e *grokE2E) testProxyTest(t *testing.T) {
 	port := gone.Addr().(*net.TCPAddr).Port
 	_ = gone.Close()
 	before := e.xai.count()
-	dead := e.api.mustOK(http.MethodPost, route, map[string]any{}, "X-Sub2API-Proxy-Ticket", ticket(e.api, map[string]any{"proxy_id": e.newProxy("test-dead", port)}))
+	dead := e.api.mustOK(http.MethodPost, route, map[string]any{"proxy_id": e.newProxy("test-dead", port)})
 	if dead.Get("ok").Bool() || dead.Get("verdict").String() != "proxy_error" || len(e.xai.since(before)) != 0 {
 		t.Errorf("a dead proxy: %s, %d calls of xAI", dead.Raw, len(e.xai.since(before)))
 	}

@@ -12023,6 +12023,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - **新账号默认 Linux CLI 身份**：新授权的账号没有填写 `user_agent` 时，按 `installation_id` 确定性地写入一个官方 Linux CLI（`codex-tui`，x86_64）身份，走静态 OpenSSL HTTP/1.1；已有账号的身份不变，没有单独设置的继续使用 `MacOS · Desktop`。
 - **后台遥测核对代理**：发送前比对排队时的 `ProxyFP` 与账号当前的代理，已换代理的不带旧代理下得到的 Cookie。
 - **`require_proxy`**（Hub 设置，默认 `false`）与 **`POST /api/v1/proxies/test`**：约定见 §179.7。
+- **插件由核心调用 `PlatformService.TestProxy` 测代理**（清单 `proxyTest: true`），`hostCompat` 因此为 `>=0.3.34 <0.4.0`。
 
 - **架构解耦与单实例单客户端收敛定位**：原 `codex` 0.8.x 内置的 `codex-rs` `rust-v0.180.0` 线级协议伪装、双栈 TLS/HTTP2/HTTP1.1/WebSocket 传输桥监管（`sub2api-codex-cli 0.180.0`）、OpenAI OAuth/设备码换令牌与单飞续期、有界会话槽池（`SessionPoolSize`）/ 根轮次池（`TurnPoolSize`）、RFC 6265 Cookie 罐、同号实时密文归属环（`hotEnc` + `cli:enc:<acct>`）、周配额 `auto_reset` 唯一执行及后台 Statsig / OTLP / Analytics 遥测（含 `6h..10h` 非滑动驻留窗口）全部下沉至独立部署的**单实例（single-instance）**单客户端特征收敛反代服务 **`codex-hub`**（源码位于独立 Go 模块 `next/hubs/codex`，使用自有 PostgreSQL 16 行主键绑定 AES-256-GCM AAD 存储上游令牌与账号身份，使用 Valkey 默认 DB 1 持久化 KV、刷新/重置锁与 `SingletonLeaseGuard` 失主自围栏，**严禁多实例双活共享同一客户端身份**；CI `plugins` 任务用 `next-check-hubs.sh` 在真实 PostgreSQL 16 上门禁验证）。
 - **远端唯一权威配置源（Remote-SSOT）与本地极简配置存储**：
@@ -12201,7 +12202,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - `next/subhub/rust-net-policy`、`next/subhub/rust-bridge` 的 `cargo test`。
 - CI：`next-check-hubs.sh` 在工作区模式和 `GOWORK=off` 下检查每个 Hub，`internal/store`、`internal/httpapi` 与 `next/subhub/store` 的数据库测试不允许 SKIP；`rust-release` 用内嵌真实 CLI 的 `codex-hub`、`grok-hub` 跑双节点测试；`hub-docker`（`next-check-hub-docker.sh`）构建每个 Hub 的镜像并启动，检查运行用户、`/healthz`、管理台资源和静态 TLS，是合并的必过项。
 
-### 179.7 代理实测、拒绝保护与强制代理（核心 0.3.34、`codex` 0.9.9、`grok_build` 0.4.1；未发布；无迁移）
+### 179.7 代理实测、拒绝保护与强制代理（核心 0.3.34、`codex` 0.9.9、`grok_build` 0.4.1，两个插件的 `hostCompat` 为 `>=0.3.34 <0.4.0`；未发布；无迁移；改契约：`core.PlatformPlugin.TestProxy`、`core.ProxyProber`、可选 RPC `PlatformService.TestProxy`、清单 `accountTypes[].proxyTest`）
 
 规则只有两条：账号没有代理就直连；账号有代理，全部请求（含授权、续期、额度、测试）都走它，失败时不回退直连，也不用旧代理。
 
@@ -12216,9 +12217,32 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - Hub 实现 `httpapi.Console.TestProxy` 才有这个能力；没有实现时返回 `501 proxy_test_not_configured`。
 - Hub 管理台用 `@subhub/web-kit` 的 `ProxyTestBox`，放在账号新建、编辑弹窗的代理输入框下面。
 
-**薄插件路由 `POST /api/v1/p/<key>/proxy/test`**：清单声明它（`scope: "admin"`、`<key>:manage`），由 `subhubclient.Client.HandleProxyTest` 处理。代理经请求头 `X-Sub2API-Proxy-Ticket` 传递（§117），没有票据时可以用 `account_id` 测已保存账号的代理；请求体带明文 `proxy_url` 返回 `400 proxy_ticket_required`。Hub 太旧、没有这个接口时返回 `502 proxy_test_not_supported`。
+**核心接口 `POST /api/v1/account-types/:plugin_key/:type/proxy/test`**：账号弹窗测代理只用这一个接口，所有账号类型都有。已选的代理和粘贴的代理都能测，不需要代理票据，什么都不保存。
 
-**控制台**：账号类型的插件声明了这个路由时，`GET /account-types` 带 `proxy_test: {path, permission}`，账号弹窗里已选的代理和新粘贴的代理都经“插件 → Hub 子程序”实测。“代理”管理页的测试不变，仍由当前网关节点检查通用出网能力。
+- **权限**：新建账号时要 `account:create` 或 `account:update`（同 §117.1）；带 `account_id` 时，要能对这个账号 `account:update` 或 `account:test`，且它属于该插件，否则 404。
+- **请求体** `{"proxy_id"?, "proxy_url"?, "account_id"?}`：
+  - `proxy_id` 按 `core.ProxyRefScope` 检查，看不到的是 `proxy_id/not_found`；停用的代理也按保存的地址测试。
+  - `proxy_url` 与 `POST /proxies/probe` 规则相同：要能新建代理，内网地址要全部范围的 `proxy:manage`（§43.3）。没有协议头时（`host:port:user:pass`、`user:pass@host:port`、`host:port`）依次按 `socks5`、`http`、`https` 测试。给出的协议不改写，`socks5` 不会变成 `socks5h`。
+  - 两个都给是 `proxy_url/conflict`，都没有是 `proxy_url/required`。
+- **回答**（测试执行了就是 `200`）：`ok`、`verdict`（取值同上表）、`protocol`、`proxy_url`、`proxy_display`、`target`、`via`、`ip`、`location{ip, country_code, timezone}`、`status_code`、`latency_ms`、`error_code`、`message`。
+  - `proxy_url` 只在粘贴的地址没有协议头、并且找到了能连通的协议时给出（`reachable` 和 `edge_blocked` 都算连通），供表单填回。测已保存的代理从不返回它。其余字段不含代理密码。
+  - 三个协议都不通时，返回走得最远的那一次，`message` 列出每个协议的原因。
+
+**默认实现与插件覆盖**：
+
+| 账号类型 | 由谁测 | 测什么 |
+|---|---|---|
+| 没有声明 `proxyTest`，或插件回答 `UNIMPLEMENTED` | 当前网关节点（`core.ProxyProber`，由 `internal/proxy` 实现），`via` 为 `gateway` | 能否出网、出口 IP 与地区；失败为 `proxy_error`、`proxy_connect_failed`。无协议头时三个协议同时测 |
+| 清单 `accountTypes[].proxyTest: true` | 插件的 `PlatformService.TestProxy`（`pluginsdk.ProxyTester`） | 该类型的真实上游 |
+
+- `TestProxy` 是可选 RPC，只对声明了的类型调用，所以插件协议 4 与 Host API 11 不变。清单检查要求声明它的插件 `hostCompat` 不低于 `0.3.34`（`hostCompat/incompatible`）。
+- 核心先检查权限再把代理交给插件，插件不必再查。每次调用最多 30 秒。
+- 测试没能执行时插件返回 `FAILED_PRECONDITION`，核心回答 `400 proxy_test_unavailable` 并显示插件给的原因（遮蔽代理密码）。
+- **薄插件**直接用 `subhubclient.Client.TestProxy`：转给 Hub 的 `POST /api/v1/proxies/test`，`via` 为“服务 / 子程序”，如 `codex-hub / sub2api-codex-cli`。没有配置 Hub、Hub 太旧（404、501）、Hub 连不上都属于“没能执行”；Hub 以 `invalid_proxy` 拒绝的地址是结果。`codex` 0.9.9 与 `grok_build` 0.4.1 的全部账号类型都声明了 `proxyTest`。
+
+“代理”管理页的测试不变，仍由当前网关节点检查通用出网能力。
+
+测试：`account/proxytest_test.go`（两种实现、协议识别、密码遮蔽、权限）、`sdk/manifest/check` 的 `TestProxyTestNeedsHostCompat`、`sdk/pluginsdk` 的 `TestProxyTesterOptional`、`grpcruntime` 的 `TestTestProxy`、`subhub-client` 的 `TestClientTestProxy`，以及 `internal/app` 里两个平台的双节点端到端测试。
 
 **`EnsureProxySynced`**：账号处于 `proxy_sync_rejected`（§179.4）时，Hub 上还是旧代理或没有代理，测试、查额度、拉模型会得到没有意义的成功。薄插件在 `BuildTestRequest`、`BuildQuotaRequest`、`BuildModelsRequest` 开头调用它，返回 `FailedPrecondition` 并提示先修复代理。它只读记录，不改账号状态；转发仍由 `CheckProxy` 拦截。
 
@@ -12324,7 +12348,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 ### 180.7 `grok_build` 薄插件（0.4.0 起）
 
-- **`hostCompat` 为 `>=0.3.33 <0.4.0`**：语音识别的表单上传要用核心 0.3.33 的 `request.multipart`。清单检查（`sdk/manifest/check`）对声明了它却允许更低核心版本的插件报错。
+- **`hostCompat`**：0.4.0 为 `>=0.3.33 <0.4.0`，0.4.1 起为 `>=0.3.34 <0.4.0`（代理测试，§179.7）。语音识别的表单上传要用核心 0.3.33 的 `request.multipart`。清单检查（`sdk/manifest/check`）对声明了它却允许更低核心版本的插件报错。
 
 - **宿主权限**只有 `platform.register`、`gateway.endpoint`、`accounts.auto_state`、`kv`、`lock`、`events`、`routes.admin`、`ui.native`。没有 `exec`、`net.direct`、`externalServices`、账号级 `refresh` 和 `upstreamFields`。
 - **插件设置**只存 `hub_base_url` 和 `hub_api_key`。Hub 的全局设置以 `grok-hub` 为准，经 `GET`、`PUT /hub/settings` 读写；0.3.x 存在插件里的旧设置不会自动推送给 Hub。
@@ -12361,7 +12385,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 - `next/grok-cli`：桥接请求头顺序与压缩。
 - `next/server` 的 `TestRealGrokHubEndToEnd`：双节点到 `grok-hub` 的完整链路，含 `/grok/v1/stt` 表单逐字节透传、流内封禁停用账号、代理被拒后停止转发；`GROK_E2E_EMBEDDED_HUB_BIN` 指向内嵌真实 CLI 的 `grok-hub` 时，另外核对线上请求头顺序与压缩。
 
-### 180.10 `grok_build` 0.4.1 与同期 `grok-hub`（未发布；无迁移，`hostCompat` 与宿主权限不变）
+### 180.10 `grok_build` 0.4.1 与同期 `grok-hub`（未发布；无迁移，`hostCompat` 改为 `>=0.3.34 <0.4.0`，宿主权限不变）
 
 代理测试、`EnsureProxySynced` 和 `clear_proxy` 的共用约定见 §179.7。Grok 自己的部分：
 
@@ -12371,10 +12395,10 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
   - 管理端与单号 `PATCH` 带 `clear_proxy: true` 或空的 `proxy_url` 时返回 `400 proxy_required`，整个请求不生效；
   - 导入和授权保存后的账号没有代理时返回同样的错误并回滚；更新已有代理的账号可以不带 `proxy_url`；
   - 已有的无代理账号可以改名称等其他字段，设置代理后恢复使用。
-- **代理测试**访问账号实际使用的 API 地址下的 `/models`，使用该账号的客户端身份，不带令牌和 Cookie。`GROK_HUB_ALLOW_PRIVATE_PROXY=true` 时可以测内网代理。
+- **代理测试**（三种账号类型都声明 `proxyTest`，插件不再有 `/proxy/test` 路由）访问账号实际使用的 API 地址下的 `/models`，使用该账号的客户端身份，不带令牌和 Cookie。`GROK_HUB_ALLOW_PRIVATE_PROXY=true` 时可以测内网代理。
 - **插件**：`/hub/settings` 增加 `require_proxy`、`web_sso_enabled`；`POST /billing/probe` 在代理被拒时返回 `409 proxy_sync_rejected`，不访问 Hub；Web SSO 授权页提示该方式默认关闭。
-- **升级顺序不限**：旧 `grok-hub` 忽略 `include_monthly` 和新设置，代理测试提示先升级。
-- **测试**：`next/hubs/grok/internal/httpapi/proxy_test.go`；`TestRealGrokHubEndToEnd` 的 `proxy test`（票据 → 插件 → 真实子程序 → 代理 → 上游）与 `usage`（刷新额度只有 `format=credits`）。
+- **升级顺序**：先升核心 0.3.34 再升插件；`grok-hub` 与插件的先后不限，旧 `grok-hub` 忽略 `include_monthly` 和新设置，代理测试提示先升级。
+- **测试**：`next/hubs/grok/internal/httpapi/proxy_test.go`；`TestRealGrokHubEndToEnd` 的 `proxy test`（核心统一接口 → 插件 `TestProxy` → 真实子程序 → 代理 → 上游）与 `usage`（刷新额度只有 `format=credits`）。
 
 ## 181. Antigravity Hub（`:18920`）与 `antigravity` 薄插件 0.1.0（2026-12-29；未发布；无核心与插件数据库迁移，`antigravity-hub` 自有模式迁移 `0001`–`0002`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.31 <0.4.0"`，`hostUICompat: "^4.5"`）
 
