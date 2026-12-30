@@ -114,7 +114,7 @@ var hubErrorStatus = map[string]int{
 	"account_key_required":       http.StatusForbidden,
 	"cross_account_denied":       http.StatusForbidden,
 	"account_not_found":          http.StatusNotFound,
-	"local_capacity":             http.StatusUpgradeRequired,
+	"local_capacity":             http.StatusServiceUnavailable,
 	"local_ws_capacity":          http.StatusUpgradeRequired,
 	"websocket_disabled":         http.StatusUpgradeRequired,
 	"account_quota_exhausted":    http.StatusTooManyRequests,

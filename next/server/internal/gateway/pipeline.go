@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -362,34 +361,6 @@ func (c *call) billAndDispatch(ctx context.Context) {
 	}
 	// 6. Schedule, forward, fail over.
 	c.dispatch(ctx)
-}
-
-// apiKey reads the key from the endpoint's auth headers or query parameter.
-func (c *call) apiKey() string {
-	headers := c.ep.Auth.Headers
-	if len(headers) == 0 && c.ep.Auth.Query == "" {
-		headers = []string{"authorization"}
-	}
-	for _, h := range headers {
-		v := strings.TrimSpace(c.c.GetHeader(h))
-		if v == "" {
-			continue
-		}
-		if strings.EqualFold(h, "authorization") {
-			if len(v) > 7 && strings.EqualFold(v[:7], "bearer ") {
-				v = strings.TrimSpace(v[7:])
-			} else {
-				continue
-			}
-		}
-		if v != "" {
-			return v
-		}
-	}
-	if q := c.ep.Auth.Query; q != "" {
-		return strings.TrimSpace(c.c.Query(q))
-	}
-	return ""
 }
 
 // newRecord starts the usage record at the rate of the key's group, the

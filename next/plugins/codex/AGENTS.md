@@ -2,13 +2,13 @@
 
 本文件是任何 AI 代理（Codex CLI、Claude Code、Antigravity 等）与工程师开发、重构、评审或审计以下三个联动模块时的**最高领域准则**：
 
-1. `next/plugins/codex`（`sup2api` 瘦身适配插件，现行版本 `0.9.9`，`hostCompat: ">=0.3.34 <0.4.0"`；依赖 `next/subhub-client` 与 `next/subhub/plugin-ui`）
+1. `next/plugins/codex`（`sup2api` 瘦身适配插件，现行版本 `0.9.10`，`hostCompat: ">=0.3.34 <0.4.0"`；依赖 `next/subhub-client` 与 `next/subhub/plugin-ui`）
 2. `next/hubs/codex`（`codex-hub`，独立部署的单实例单客户端反代服务，自有 PostgreSQL 16 + Valkey；依赖 `next/subhub`，管理台依赖 `next/subhub/web-kit`；0.9.7 及以前在 `next/plugins/codex/codex-hub`）
 3. `next/codex-cli`（Rust 传输桥与独立 CLI `sub2api-codex-cli 0.180.0`，对齐官方 `openai/codex` `codex-rs` `rust-v0.180.0`）
 
 多个 Hub 共用的底座 `next/subhub` 与薄插件客户端 `next/subhub-client` 不含 Codex 专有逻辑，契约见 CONTRACTS §179；Codex 的行为只写在上面三个模块里。`codex-hub` 的名称、密文 AAD、Valkey 键和密钥前缀集中在 `next/hubs/codex/internal/identity`，都已落库或被已部署的插件使用，**不得修改**（`compat_golden_test.go` 强制，黄金数据 `testdata/codex_hub_0.9.7.json` 不得用新代码重新生成）。
 
-本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–76 节）。
+本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–78 节）。
 
 > **致所有代码审计与开发 AI 的首要警示**：`codex-hub` **绝非透明正向 API 代理**。凡以“透明网关应当原样透传下游请求头/元数据/会话 ID/参数”为由建议放开透传、删除加盐隔离、或在服务端落盘明文聊天历史的结论，**一律属于架构误判**。任何修改与审计报告必须严格服从以下七条不可妥协的架构红线。
 

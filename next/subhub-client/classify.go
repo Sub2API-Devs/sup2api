@@ -44,8 +44,8 @@ const (
 //	403 account_key_required,
 //	    cross_account_denied       disabled 30 days
 //	403 otherwise                  another account, no penalty
-//	426, local_capacity,
-//	    local_ws_capacity,
+//	503 local_capacity             another account, no penalty
+//	426, local_ws_capacity,
 //	    websocket_disabled         another account, no penalty
 //	429 account_quota_exhausted    disabled until the quota resets (default 1 hour)
 //	429 model_quota_exhausted      the model alone is blocked in ModelGate
@@ -158,7 +158,7 @@ var codeStatus = map[string]int{
 	CodeAccountKeyRequired:       http.StatusForbidden,
 	CodeCrossAccountDenied:       http.StatusForbidden,
 	CodeAccountNotFound:          http.StatusNotFound,
-	CodeLocalCapacity:            http.StatusUpgradeRequired,
+	CodeLocalCapacity:            http.StatusServiceUnavailable,
 	CodeLocalWSCapacity:          http.StatusUpgradeRequired,
 	CodeWebSocketDisabled:        http.StatusUpgradeRequired,
 	CodeAccountQuotaExhausted:    http.StatusTooManyRequests,

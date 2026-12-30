@@ -161,6 +161,13 @@ func (m *Minute) keys(l Limits) []string {
 	return []string{SubKey(m.scope, l.ID, l.Sub, Requests), SubKey(m.scope, l.ID, l.Sub, Tokens), counts, members}
 }
 
+// onceKey is the last key of a script that counts: the name of one call of
+// it, the same for all the tries go-redis makes, by which the script knows
+// that an earlier try already ran.
+func (m *Minute) onceKey(id int64, kind string) string {
+	return SubKey(m.scope, id, "", kind+":"+uuid.NewString())
+}
+
 // clock is ARGV[1] of every script: the test clock in ms, 0 for the script's
 // own TIME, which saves asking Redis for it first.
 func (m *Minute) clock() int64 {
@@ -216,7 +223,7 @@ func (m *Minute) ReserveAll(ctx context.Context, sets []Limits, session Session,
 		keys = append(keys, m.keys(l)...)
 		args = append(args, l.RPM, l.TPM, l.SPM, l.sessionMs(), reserve)
 	}
-	keys = append(keys, SubKey(m.scope, hold.Subject, "", "adm:"+uuid.NewString()))
+	keys = append(keys, m.onceKey(hold.Subject, "adm"))
 	res, err := admit.Run(ctx, m.rdb, keys, args...).Int64Slice()
 	if err != nil {
 		return core.RateHold{}, false, 0, err
@@ -237,7 +244,7 @@ func (m *Minute) Settle(ctx context.Context, hold core.RateHold, actual int64) {
 		return
 	}
 	reserved := false
-	keys := make([]string, len(hold.Items))
+	keys := make([]string, len(hold.Items), len(hold.Items)+1)
 	for i, item := range hold.Items {
 		keys[i] = SubKey(m.scope, hold.Subject, item.Sub, Tokens)
 		reserved = reserved || item.Tokens > 0
@@ -245,6 +252,7 @@ func (m *Minute) Settle(ctx context.Context, hold core.RateHold, actual int64) {
 	if !reserved && actual <= 0 {
 		return
 	}
+	keys = append(keys, m.onceKey(hold.Subject, "stl"))
 	args := make([]any, 0, 4+len(hold.Items))
 	args = append(args, m.clock(), rateWindow.Milliseconds(), hold.At.UnixMilli(), max(actual, 0))
 	for _, item := range hold.Items {
@@ -289,13 +297,14 @@ func (m *Minute) ReleaseSession(ctx context.Context, sets []Limits, session Sess
 	if session.Once {
 		once = at.UnixMilli()
 	}
-	keys := make([]string, 0, 2*len(sets))
+	keys := make([]string, 0, 2*len(sets)+1)
 	args := make([]any, 0, 3+len(sets))
 	args = append(args, m.clock(), session.Key, once)
 	for _, l := range sets {
 		keys = append(keys, m.keys(l)[2:]...)
 		args = append(args, l.sessionMs())
 	}
+	keys = append(keys, m.onceKey(sets[0].ID, "rel"))
 	if err := release.Run(ctx, m.rdb, keys, args...).Err(); err != nil {
 		slog.WarnContext(ctx, "ratelimit: release session", "scope", m.scope, "id", sets[0].ID, "err", err)
 	}
