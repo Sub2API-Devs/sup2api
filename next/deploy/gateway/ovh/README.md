@@ -14,13 +14,13 @@
 
 ## 独立 Hub 部署方式（`codex-hub`、`grok-hub`、`antigravity-hub`）
 
-server 本机跑三套单实例 Hub，各自一个 compose 目录，只监听 `127.0.0.1`，由 `caddy` 容器反代到公网域名。三者都连本机同一个 PostgreSQL，但各用独立 schema；都用 Valkey DB `1`，各用自己的键前缀，彼此不共享数据。管理员登录账号与 `codex-hub` 相同，各 Hub 的管理密钥（`cxh_adm_...`、`gkh_adm_...`、`agh_adm_...`）只保存在 Hub 与对应插件设置里，不写进本文。2026-12-30 起三套 Hub 均由 `touwaeriol/sup2api` `c35f0947a` 构建（下面 2026-12-30 核心 0.3.33 部署记录）。
+server 本机跑三套单实例 Hub，各自一个 compose 目录，只监听 `127.0.0.1`，由 `caddy` 容器反代到公网域名。三者都连本机同一个 PostgreSQL，但各用独立 schema；都用 Valkey DB `1`，各用自己的键前缀，彼此不共享数据。管理员登录账号与 `codex-hub` 相同，各 Hub 的管理密钥（`cxh_adm_...`、`gkh_adm_...`、`agh_adm_...`）只保存在 Hub 与对应插件设置里，不写进本文。2026-12-31 起三套 Hub 均由 `touwaeriol/sup2api` `9ba3ce750` 构建（下面 2026-12-31 核心 0.3.35 部署记录）。
 
 | Hub | 目录 | 监听 | 公网域名 | 构建方式 | PG schema | Valkey | 持久卷 | 对应插件 |
 |---|---|---|---|---|---|---|---|---|
-| `codex-hub` | `~/codex-hub` | `127.0.0.1:18900` | `chagpt-backend.prophey.ai` | `next/hubs/codex/Dockerfile --target codex-hub-bin` 导出单二进制（`-tags embedcli`，内嵌 `sub2api-codex-cli` `0.180.0`），放在 `bin/codex-hub` | `codex_hub` | DB `1`，前缀 `cxhub:` | `./state:/var/lib/codex-hub`（`0700`） | `codex` 0.9.8 |
-| `grok-hub` | `~/grok-hub` | `127.0.0.1:18910` | `grok-backend.prophey.ai` | `next/hubs/grok/Dockerfile` 完整运行镜像 `grok-hub:0.3.33`（`-tags embedcli`，内嵌 `sub2api-grok-cli`） | `grok_hub` | DB `1`，前缀 `gkhub:` | `./state:/app/state`（`0700`，属主 `10001:10001`） | `grok_build` 0.4.0 |
-| `antigravity-hub` | `~/antigravity-hub` | `127.0.0.1:18920` | `antigravity-backend.prophey.ai` | `next/hubs/antigravity/Dockerfile` 完整运行镜像 `antigravity-hub:0.3.33`，内置 `/usr/local/bin/agy` `1.6.5` | `antigravity_hub`（自有迁移 `0001`–`0002`） | DB `1`，前缀 `aghub:` | `./state:/app/state`（`0700`，属主 `10001:10001`） | `antigravity` 0.1.0 |
+| `codex-hub` | `~/codex-hub` | `127.0.0.1:18900` | `chagpt-backend.prophey.ai` | `next/hubs/codex/Dockerfile --target codex-hub-bin` 导出单二进制（`-tags embedcli`，内嵌 `sub2api-codex-cli` `0.180.0`），放在 `bin/codex-hub` | `codex_hub` | DB `1`，前缀 `cxhub:` | `./state:/var/lib/codex-hub`（`0700`） | `codex` 0.9.10 |
+| `grok-hub` | `~/grok-hub` | `127.0.0.1:18910` | `grok-backend.prophey.ai` | `next/hubs/grok/Dockerfile` 完整运行镜像 `grok-hub:0.3.35`（`-tags embedcli`，内嵌 `sub2api-grok-cli`） | `grok_hub` | DB `1`，前缀 `gkhub:` | `./state:/app/state`（`0700`，属主 `10001:10001`） | `grok_build` 0.4.2 |
+| `antigravity-hub` | `~/antigravity-hub` | `127.0.0.1:18920` | `antigravity-backend.prophey.ai` | `next/hubs/antigravity/Dockerfile` 完整运行镜像 `antigravity-hub:0.3.35`，内置 `/usr/local/bin/agy` `1.6.6` | `antigravity_hub`（自有迁移 `0001`–`0002`） | DB `1`，前缀 `aghub:` | `./state:/app/state`（`0700`，属主 `10001:10001`） | `antigravity` 0.1.2 |
 
 - `codex-hub`：
   - `.env` 不设 `CODEX_HUB_CLI_BIN`（设了会运行它指向的外部 CLI），设 `CODEX_HUB_STATE_DIR=/var/lib/codex-hub`；`bin/` 只留 `codex-hub`，外部 `sub2api-codex-cli` 已于 2026-12-29 移除（CHANGELOG“codex 0.9.7 与 codex-hub 管理台”一节）。
@@ -30,11 +30,36 @@ server 本机跑三套单实例 Hub，各自一个 compose 目录，只监听 `1
 - 插件连接：在 `sup2api` 插件设置里分别填 `https://chagpt-backend.prophey.ai`、`https://grok-backend.prophey.ai`、`https://antigravity-backend.prophey.ai` 和对应管理密钥；两个节点用 `GET /api/v1/p/<插件>/hub/settings` 与 `POST /api/v1/p/<插件>/hub/test` 核验（`reachable`、`health_ok`、`auth_ok` 均为 `true`）。
 - Caddy：新增或修改 Hub 站点时按本文开头的 Caddy 注意事项，经 `docker cp ... caddy:/tmp/Caddyfile.new`、`caddy validate`、更新宿主 `~/caddy/Caddyfile` 后 `caddy reload --adapter caddyfile --config /tmp/Caddyfile.new`。
 - 回退：
+  - 三套 Hub 回到 0.3.33 构建：`codex-hub` 从 `~/codex-hub/backup-pre0910/` 恢复 `codex-hub.20261230T162158Z` 后重启；`grok-hub`、`antigravity-hub` 把 `compose.yml` 里的镜像改回 `:0.3.33` 后 `docker compose up -d`（均无 Hub 数据库迁移，升级前的 `compose.yml`、`.env` 与三套 schema 备份也在该目录）。
   - `codex-hub` 回到 0.3.32 构建：从 `~/codex-hub/backup-pre098/` 恢复 `codex-hub`、`compose.yml`、`.env` 后重启（无 Hub 数据库迁移）。
   - 回到双二进制：从 `~/codex-hub/backup-pre097/` 恢复旧 `codex-hub`、`sub2api-codex-cli` 和原 `compose.yml`、`.env`（含 `CODEX_HUB_CLI_BIN=/app/bin/sub2api-codex-cli`）。迁移 `0003` 的处理见下面 2026-12-29 核心 0.3.32 部署记录的回退项。
   - 停用 `grok-hub` 或 `antigravity-hub`：在对应目录 `docker compose down`；schema 与 Valkey 前缀独立，不影响其他 Hub。需要撤掉域名时用 `~/rel0333/caddy-backup/Caddyfile.host.20261230T042743Z` 经 `/tmp/Caddyfile.new` 重载 Caddy。
 
 ## 部署记录（新到旧）
+
+2026-12-31 核心 **0.3.35**、三套独立 Hub（**codex-hub** / **grok-hub** / **antigravity-hub**）与 **codex 0.9.10**、**grok_build 0.4.2**、**antigravity 0.1.2**、**moderation 0.16.4**（由核心 0.3.33 直接升级，跳过 0.3.34；ec2pool 同日另行升级，见 [ec2pool 部署记录](../ec2pool/README.md)；无核心、插件与 Hub 数据库迁移，`rolling-v1` 零中断；详见 CHANGELOG“未发布”一节）：
+
+- 代码：`9ba3ce750de84a01332cca9a3efd9078e10cda82`（`develop` PR #135 合并提交，含 PR #132、#133、#134）；worktree `~/sup2api/release-0.3.35`，构建产物在 `~/sup2api-managed/stage/own-0.3.35/`，核验记录在 `~/rel0335/`。
+- 构建产物与 SHA-256：
+  - `codex-hub`（`next/hubs/codex/Dockerfile --target codex-hub-bin`，Debian Bookworm `glibc 2.36`，`-tags embedcli`）`79765c5b91b76c20bcd2e809b2ad46f71d20afb8a42c12b385bede1c2dc635d0`；运行时解包的 `sub2api-codex-cli` `0.180.0` `e3230ec895ecca08f2a2657d65cd72d697701d6adba4235fe57620f5eb01fae6`（静态 TLS 校验通过，无 `libssl`/`libcrypto`/`aws-lc` 动态依赖）。
+  - `grok-hub:0.3.35`（`uid=10001` `grokhub`，`-tags embedcli`）：`/app/grok-hub` `7b19724932e24037dd6ad1eec01178342e83eb3130cc4dfff15d4d4c9b844cb5`；运行时解包的 `sub2api-grok-cli` `1.0.45` `b095a3c0cbab928c8a82feb6e7a905abde87a9e20c11456575d1822b4b6ab33c`（静态 TLS 校验通过）。
+  - `antigravity-hub:0.3.35`（`uid=10001` `antigravityhub`，访问 Google 只经官方 `agy` 子进程）：`/app/antigravity-hub` `7641c30f42dc5432eba44af37cc2c07c4d29d0704062b28fe52d5b0c749892b0`，`/usr/local/bin/agy`（`1.6.6`）`3684c5b1a287ba1e859959dfc8b3e5a395464a5f9e90e18ebcae9c130d75a770`。
+  - `bin/sub2api`（`0.3.35`）`4bdf6de9a9da9a65a7446e05e6315b61ada068193786bc9bbfa175182c55240f`，`bin/sub2api-plugin`（`0.3.35`）`5ade06d4b2c1dcbdfa8f18682a0421d5e518819ee6f62e8edd2388d6307a425c`。
+  - 新打包的 4 个双架构内置插件（密钥 `sup2api-plugins-2026`，`trust.pub` `fcb98208d25f872dedd50c3302fcfa5ffe2c8c317d115dcb69a70af2444f7b08`）：`moderation-0.16.4.s2plugin`（文件 `c5da761bbea5cf4c3b7ca3e1aaea726181dfa5a107c32f855a1bfee8e7305028`，内容摘要 `8e62553a0f8ced06e577aad51acd0942bd0c349abf0c2dfe247a2656e224c5b4`）；`codex-0.9.10.s2plugin`（文件 `9c3a1f901bb8e1363b43cd801598d7a5a063acaea4721f81d0009037498362ec`，内容摘要 `01c1e431b0c584ff3ace8e16960c8405f5c4246eb25bc6591d6dd6b90ef2b8e1`）；`grok_build-0.4.2.s2plugin`（文件 `a24128d78fed619eceee168a86be99546766028c00fc0fe534d77e4a35490488`，内容摘要 `20063c7c029ae4eb9b85aceae22bb00a13d7513bc7d8dda7b6b021f8050715c5`）；`antigravity-0.1.2.s2plugin`（文件 `25c4fa2e217770836880c1b45362ad16f53e7780a6d50d5be8970dd4523bc9f5`，内容摘要 `b92bf2a43b1d27be7af5898122044778f480c922611be93f408ef89d9cada3c0`）。
+  - 其余 9 个内置包（`anthropic 0.6.4`、`dynweight 0.9.3`、`gemini 0.6.2`、`mailer 0.3.1`、`modelcheck 0.3.8`、`newapi 0.3.2`、`openai 0.7.3`、`sub2api 0.3.2`、`typesafe 0.3.1`）及 `install-only.txt`、`trust.pub`、`trust.keyid` 逐字节复用 `own-0.3.33`（`COMPARE-REUSED-9-OK`），并与线上 `public.plugin_versions.package_sha256` 比对一致（`ALL_13_BUILTIN_DB_DIGEST_CHECK_OK`）；`index-main`/`index-develop` `released-check --strict` 全过，13 个内置 `.s2plugin` `verify` 全过。
+  - 清单 **`77a7a301095c7c11359c0e7c3c6377077815009d16c68f4ea06d7b046d46b8e1`**（release `core-v0.3.35`，bundle `e19273a07931e252a6b01cad57854b576ad1bbefcac9eaf1e47dd4950b7f6966`），Host API 11，schema `f94f2c7216fdfa85ac68fbd509ec39cf632e18d41e2a3f6fbb19d4e567d32c64`（138 条）不变。
+- 备份（`0600`，均经 `pg_restore --list` 与 `sha256sum` 校验）：三套 Hub 的 schema（`codex_hub`、`grok_hub`、`antigravity_hub`）`~/codex-hub/backup-pre0910/hubs-pre-0335-20261230T162158Z.dump`（330K，140 条，sha256 `fae60e9d27467fd4d90bf5fd733ea25d1846a809bbe1f0dd92814e5fd312dc4b`），同目录另存旧单二进制 `codex-hub.20261230T162158Z` 与三套 Hub 的 `compose.yml`、`.env`；`sup2api` 主库 `~/sup2api-managed/backups/core-0.3.35-pre/before-0.3.35-20261230T162158Z.dump`（640M，927 条，sha256 `b75b92219d63a21392215f41662a1c5ecd103ac62ddf850e93208d14bfd03792`）。
+- 第一步升级三套 Hub（北京时间 00:31 起）：`~/codex-hub`（`:18900`）原地替换为新单二进制，`~/grok-hub`（`:18910`）与 `~/antigravity-hub`（`:18920`，`agy` 由 `1.6.5` 升到 `1.6.6`）分别升到 `grok-hub:0.3.35`、`antigravity-hub:0.3.35`。三个 HTTPS 域名的 `/healthz` 在 server 本机与 dmit 跨机访问均 `200`，管理员登录、`GET /api/v1/overview`、登出均 `200`；`codex_hub.gpt_accounts` 56/56 `proxy_enc` 聚合摘要 `f9abc31032932f667ac4f3794344fa7c` 零变化。
+- 第二步 `sup2api` 集群切换（北京时间 00:33:02.5–00:39:21.6）：预检 `rolling-v1` 零阻断（expected_revision 707，`blockers: []`），计划 **`0636590e52831750bd711d0ae0643b6e`** 先无损排空并切换从节点 `sup2api-ccp`，再无损排空并切换主节点 `sup2api-1`，本机 `3130`（1542/1542）与公网 `api.prophey.ai`（1210/1210）`/readyz` 全程 `200`，**中断 0 秒**。两节点到达核心 **0.3.35** 后内置收敛依次完成：rollout `#400` 升 **antigravity 0.1.0 → 0.1.2**、`#401` 升 **codex 0.9.8 → 0.9.10**、`#402` 升 **grok_build 0.4.0 → 0.4.2**、`#403` 升 **moderation 0.16.3 → 0.16.4**；两节点 11 个启用插件（含商店插件 `vertex 0.3.2`）全部 `active`、`restarts: 0`。
+- 第三步核验：
+  - 配置不变：`moderation` 全局开关保持管理员 12-27 关闭的原状（`plg_moderation__config_state` 的 `config_version` 前后均为 46）；`gateway`（`max_request_body_mb = 256`）、`environment`（`response_header_timeout_seconds = 600`）等 6 项 `settings` MD5 升级前后一致。
+  - Hub 连通：分别经 `sup2api-1`（`http://127.0.0.1:3130`）与 `sup2api-ccp`（`https://api.prophey.ai`）对 `codex`、`grok_build`、`antigravity` 执行 `GET /api/v1/p/<key>/hub/settings` 与 `POST /api/v1/p/<key>/hub/test`，6 组均 `200`（`health_ok`、`auth_checked`、`auth_ok` 均 `true`）。
+  - 代理测试：`POST /api/v1/account-types/:plugin_key/:type/proxy/test`（`proxy_id=83`，`https`）经 `sub2api-codex-cli`（351 ms）、`sub2api-grok-cli`（233 ms）、`agy`（1310 ms）与核心默认 `gateway`（219 ms）四路均 `200`、`reachable`，协议保持 `https`。
+  - 计费：分组 9（`claude-haiku-5-5` `/v1/messages`，`anthropic@0.6.4`）与分组 22（`gpt-6.3-astra` `/v1/responses`，`codex@0.9.10`）临时密钥 `#233`、`#234`（测完即删 `204`，残留 0）双节点流式与非流式 8/8 `200`、`billed`（使用记录在 `#1816624`–`#1816646` 之间）；`GET /api/v1/me/api-keys` 的 `live` 更新为 `rpm 4 / tpm 88 / concurrency 0` 与 `rpm 4 / tpm 72 / concurrency 0`；窗口内余额差值与已计费 `total_cost` 之和均为 `1.42167202`（其中冒烟 `0.00123120`），精确闭合，`503 billing busy` 0。
+  - 线上流量与日志：升级后真实请求 160/160（100%）成功，`5xx` 0；`codex-hub`、`grok-hub`、`antigravity-hub`、`sup2api-1`、`sup2api-ccp` 五个容器日志 `ERROR 0`、`panic 0`。
+- 回退：
+  - 核心与插件：无数据库迁移。`codex 0.9.10`、`grok_build 0.4.2`、`antigravity 0.1.2` 声明 `hostCompat: ">=0.3.34 <0.4.0"`，核心回退到 `0.3.33` 前必须先用 `POST /api/v1/plugins/<key>/upgrade` 把它们分别切回 `0.9.8`、`0.4.0`、`0.1.0`，再用 `core-v0.3.33` 清单 `52fa206156a5da687b39f9ce0b52837354df992b08df483355af276ec81cfaee` 建 `rolling-v1` 反向计划（零中断）。
+  - 三套 Hub：`codex-hub` 从 `~/codex-hub/backup-pre0910/codex-hub.20261230T162158Z` 恢复后重启；`grok-hub`、`antigravity-hub` 把镜像改回 `:0.3.33` 后 `docker compose up -d`。
 
 2026-12-30 核心 **0.3.33**、三套独立 Hub（**codex-hub** / **grok-hub** / **antigravity-hub**）与 **codex 0.9.8**、**grok_build 0.4.0**、**antigravity 0.1.0**（仅 server 环境；ec2pool 仍为核心 0.3.32 + codex 0.9.7，全程未触碰；无核心与插件数据库迁移，`antigravity-hub` 自有迁移 `0001`–`0002`、`grok-hub` 自动初始化 schema，`rolling-v1` 零中断；详见 CHANGELOG“未发布”一节）：
 

@@ -8,7 +8,7 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### moderation 0.16.4（尚未上线，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动升级；插件协议 4、Host API 11、hostCompat >=0.3.23 <0.4.0 与宿主权限不变）：修复超长文本段缓存死锁及图文混排、后置观察漏缓存
+### moderation 0.16.4（2026-12-31 已随核心版本 0.3.35 在 server 与 ec2pool 两套环境上线，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动升级；插件协议 4、Host API 11、hostCompat >=0.3.23 <0.4.0 与宿主权限不变）：修复超长文本段缓存死锁及图文混排、后置观察漏缓存
 
 审核过并通过的内容不再重复送审。审核规则、题表、提示词和第 2 级复审的上下文都没有改动，每轮变化的内容（时间提醒、计费头等）照常送审；已有的通过缓存继续有效。
 
@@ -21,7 +21,7 @@
   - 流程里有 OpenAI 内容审核时，URL 图片本身仍然每次都审（同一地址的内容可能变化），旁边的文本和 base64 图片审过后写入缓存。
 - **后置观察不再重审其他节点审过的内容**：排队的请求在执行前会再查一次共享缓存，以前只要有一段没审过就整个请求重审，现在只送审没审过的部分，审核记录里也只显示这部分文本。流程里既有收图又有不收图的审核器时，没审过的图片仍和同请求的文本一起送审。
 
-### 核心 0.3.35、codex 0.9.10、grok_build 0.4.2 与 antigravity 0.1.2（未上线；无核心、插件与 Hub 数据库迁移，可走 `rolling-v1` 滚动升级；连同上一节 `moderation` 0.16.4 共 4 个内置插件升补丁版本，其余插件版本不变；插件协议 4、Host API 11 与三个薄插件的 `hostCompat >=0.3.34 <0.4.0` 不变；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新）：大请求默认 256 MB、在途请求体预算与慢速上传、API 密钥列表实时限速与额度展示、限流计数不因重试出错
+### 核心 0.3.35、codex 0.9.10、grok_build 0.4.2 与 antigravity 0.1.2（2026-12-31 已在 server 与 ec2pool 两套环境上线，尚未晋升 main 发 Release；无核心、插件与 Hub 数据库迁移，可走 `rolling-v1` 滚动升级；连同上一节 `moderation` 0.16.4 共 4 个内置插件升补丁版本，其余插件版本不变；插件协议 4、Host API 11 与三个薄插件的 `hostCompat >=0.3.34 <0.4.0` 不变；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新）：大请求默认 256 MB、在途请求体预算与慢速上传、API 密钥列表实时限速与额度展示、限流计数不因重试出错
 
 - **请求体上限默认 256 MB**（此前 128，CONTRACTS §111.1），可配范围仍是 1–1024 MB。⚠️ 保存过网关设置的部署沿用已存的值，需要时在“系统设置 → 网关设置”里改。三套 Hub 的 `<PREFIX>_MAX_BODY_MB` 默认改为 320（此前 256），给核心改写后变长的请求留余量。
 - **新设置“在途请求体总预算”**（`max_inflight_body_mb`，CONTRACTS §111.6）：限制一个节点上全部在途请求的请求体合计，用来防止多个大请求同时到达时耗尽内存（进程实际内存峰值约为请求体的数倍）。默认 0 不限；超出的新请求回 503 并带 `Retry-After: 1`，WebSocket 回错误事件、连接保持。Hub 对应的环境变量是 `<PREFIX>_MAX_INFLIGHT_BODY_MB`（§179.1），应配置得大于核心的预算；可配范围同为 0–65536 MB；Hub 预算满时回 503 `local_capacity`，换号而不冷却账号。
@@ -36,8 +36,14 @@
 - **Valkey 应答丢失时不再多占并发、多计次数**（CONTRACTS §60.3）：客户端自动重发同一次准入时，API 密钥不会被自己刚占的并发槽挡住，账号和密钥的 RPM / TPM 也不会重复计数；响应结束时结算 TPM、换号时释放会话，重发也不会重复扣减；占槽最终失败的，立即清掉可能留下的槽位，以前要等最长 5 分钟过期。
 - **清零已用额度后再退款，不会多出额度**（CONTRACTS §61）：给清零前的账单退款或对账下调时，已用额度最低为 0，以前会变成负数。
 - **`codex` 0.9.9 → 0.9.10、`grok_build` 0.4.1 → 0.4.2、`antigravity` 0.1.1 → 0.1.2**（CONTRACTS §179.3）：三个薄插件共用的客户端 `next/subhub-client` 把 `local_capacity`（Hub 在途请求体预算已满）对应的状态码从 426 改为 503，与 Hub 实际返回的一致；账号仍不受惩罚，请求照常换号。插件内容变了，所以升补丁版本，避免与已部署的 0.3.34 环境里同版本的包摘要冲突。
+- **server 与 ec2pool 两套环境按序上线核验（2026-12-31，北京时间 00:31–00:43）**：源码 `9ba3ce750`（PR #135）。
+  - 两套环境都先全量备份三套 Hub 的 schema 与 `sup2api` 主库，再升级三套独立 Hub（`antigravity-hub` 均内置 `agy 1.6.6`），最后升级核心。9 个未变的内置插件逐字节复用原包，`moderation`、`codex`、`grok_build`、`antigravity` 4 个新包各用本环境的密钥签名。
+  - **server**：清单 `77a7a301…`，计划 `0636590e…`，双节点 `rolling-v1` 零中断（本机与公网 `/readyz` 1542/1542、1210/1210 全 `200`），4 个插件经 rollout `#400`–`#403` 自动升级；`moderation` 开关保持原来的关闭状态。临时密钥 `#233`、`#234`（均已删）双节点流式与非流式 8/8 `200`、`billed`，账本闭合；升级后线上请求 160/160（100%）成功。
+  - **ec2pool**：先把 `sup2api-gw-a` 放宽到内存 `8g`、`4.0` 核、`SUB2API_PLUGIN_MAX_MEMORY_MB=2048`，再以清单 `8ed922cc…`、计划 `4bfbd0f3…` 做 `primary-first-v1`，停服 4.5 秒，4 个插件经 rollout `#103`–`#106` 自动升级。临时密钥 `#120`（已删）双入口流式与非流式 4/4 `200`、`billed`，账本闭合；96/96 账号的 `proxy_enc` 零变化。
+  - 两套环境各自的 `POST …/hub/test` 6/6 `200`、四路 `proxy/test` 4/4 `reachable`，`GET /api/v1/me/api-keys` 的 `live` 实时指标随请求更新，相关容器日志均 `0 ERROR / 0 panic`。
+  - 回退：无核心、插件与 Hub 数据库迁移。`server` 要回到核心 `0.3.33`，须先把 `codex`、`grok_build`、`antigravity` 降回 `0.9.8`、`0.4.0`、`0.1.0`，再用清单 `52fa2061…` 建 `rolling-v1` 反向计划；`ec2pool` 可直接用清单 `801751a6…` 建 `primary-first-v1` 反向计划回到 `0.3.34`。`codex-hub` 从各自的 `backup-pre0910/` 恢复，`grok-hub`、`antigravity-hub` 改回原镜像标签（server `:0.3.33`，ec2pool `:0.3.34`）。备份、摘要与完整步骤见 [OVH 部署记录](next/deploy/gateway/ovh/README.md) 和 [ec2pool 部署记录](next/deploy/gateway/ec2pool/README.md)。
 
-### 核心 0.3.34、codex 0.9.9、grok_build 0.4.1 与 antigravity 0.1.1（2026-12-30 已在 ec2pool 环境上线，server 仍为核心 0.3.33，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新，也无迁移；插件协议 4、Host API 11 与宿主权限不变，三个插件的 `hostCompat` 改为 `>=0.3.34 <0.4.0`）：由 Hub 子程序实测代理、代理全路径生效
+### 核心 0.3.34、codex 0.9.9、grok_build 0.4.1 与 antigravity 0.1.1（2026-12-30 已在 ec2pool 环境上线，server 已于 2026-12-31 直接升至核心 0.3.35，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新，也无迁移；插件协议 4、Host API 11 与宿主权限不变，三个插件的 `hostCompat` 改为 `>=0.3.34 <0.4.0`）：由 Hub 子程序实测代理、代理全路径生效
 
 - **⚠️ 升级顺序**：所有节点先升级到核心 0.3.34，再升级 `codex` 0.9.9、`grok_build` 0.4.1 与 `antigravity` 0.1.1；核心要回退到 0.3.34 以下时，先把三个插件降回 0.9.8、0.4.0 与 0.1.0。
 - **所有账号类型都能在账号弹窗测试代理**（CONTRACTS §179.7）：已选的代理和新粘贴的代理都有同一个“测试代理”按钮，统一用核心接口 `POST /api/v1/account-types/:plugin_key/:type/proxy/test`。

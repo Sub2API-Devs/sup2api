@@ -2,7 +2,7 @@
 
 ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ovh/clicodeplus 集群不共用数据库。同一台机器上还有 sakura-2api、cli-proxy-api、antigravity 和 kin 容器，与 sup2api 无关，操作时不要碰。
 
-## 现状（2026-12-30 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.34；codex 0.9.9、grok_build 0.4.1、antigravity 0.1.1（三个薄插件经纯内网 HTTP 分别对接同机独立单实例 `codex-hub` `:18900`、`grok-hub` `:18910`、`antigravity-hub` `:18920`）、modelcheck 0.3.8、moderation 0.16.3、openai 0.7.3、anthropic 0.6.4、gemini 0.6.2（另预装 dynweight 0.9.3、newapi 0.3.2、sub2api 0.3.2 等 5 个未启用插件）
+## 现状（2026-12-31 起）：ec2pool（32.191.20.99）Caddy 反代至内网 `10.60.1.7:18080`，网关托管单节点，网关 0.1.141、核心 0.3.35；codex 0.9.10、grok_build 0.4.2、antigravity 0.1.2（三个薄插件经纯内网 HTTP 分别对接同机独立单实例 `codex-hub` `:18900`、`grok-hub` `:18910`、`antigravity-hub` `:18920`）、modelcheck 0.3.8、moderation 0.16.4、openai 0.7.3、anthropic 0.6.4、gemini 0.6.2（另预装 dynweight 0.9.3、newapi 0.3.2、sub2api 0.3.2 等 5 个未启用插件）
 
 > 2026-12-17 起 `32.191.20.99` 本机的 `sup2api-gw-a` / `sup2api-pg-1` 已停止，`/etc/caddy/sup2api-customer.caddy` 将 `https://sup2api.32.191.20.99.sslip.io`、`sub2api-customer.sakura-api.com` 反代到内网机器 `10.60.1.7:18080`（经 `ec2pool` 跳板访问 `10.60.1.7`）；签名私钥 `sup2api-ec2pool-2026` 与构建目录 `/opt/sup2api-gw/stage/` 仍在 `ec2pool` 上，运行栈（`sup2api-gw-a`、`codex-hub`、`grok-hub`、`antigravity-hub`、`sup2api-gw-releases`、`sup2api-market-1`、`sup2api-pg-1`、`sup2api-redis-1`）在 `10.60.1.7`。
 >
@@ -10,6 +10,7 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
 
 - 目录 `10.60.1.7:/opt/sup2api-gw`，compose 项目 `sup2api-gw`。
   - `node-a`（容器 `sup2api-gw-a`，主节点，`18080`），镜像 `sup2api-gateway:0.1.141`，状态卷 `sup2api-gw_node-a`（`/var/lib/sub2api`，持久）；`compose.yml` 与 `config/node-a.json`（`core_env`）均配置 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`，放行核心与 `codex`、`grok_build`、`antigravity` 插件访问内网 `http://codex-hub:18900`、`http://grok-hub:18910`、`http://antigravity-hub:18920`。单节点更新走 `primary-first-v1`，会短暂停服几秒。
+    - 资源上限（2026-12-31 起，`compose.yml` 的 `x-node`）：`mem_limit: 8g`、`cpus: "4.0"`、`SUB2API_PLUGIN_MAX_MEMORY_MB=2048`（此前为 `3g`、`1.0`、`1024`）。
   - `releases`（`sup2api-gw-releases`，caddy，`https://sup2api-gw-releases/sup2api` 提供 `publish/sup2api/`）：节点配置的 `release_origin`，离线导入核心清单用。
   - 证书是本机自签的 Ed25519 CA（`certs/`），SAN 为容器名；`config/node-a.json`：`cluster_id` = `sup2api-ec2pool`。
   - `.env`（0600）：同机 `sup2api-pg-1`（PostgreSQL 16）、`sup2api-redis-1`（Valkey 9，DB 0）、`SUB2API_MASTER_KEY` 与引导管理员。
@@ -21,17 +22,42 @@ ec2pool（AWS us-west-2，x86_64）上的 sup2api 是一个独立集群，和 ov
     - 挂载持久状态目录 `./state:/var/lib/codex-hub`（`0700`，容器用户可写，所在文件系统不能是 `noexec`，不要放在 `/tmp` 或 tmpfs），设 `CODEX_HUB_STATE_DIR=/var/lib/codex-hub`。
     - `stop_grace_period: 30s`，停机排空请求最多约 20 秒。
     - 容器镜像 glibc ≥ 2.36（Debian Bookworm 起）。启动日志 `sub2api-codex-cli started` 应显示 `source="embedded"`，`/healthz` 返回 `200`。
+  - 回退到 0.3.34 构建的单二进制：从 `/opt/codex-hub/backup-pre0910/codex-hub.20261230T162205Z` 恢复后重启（无 Hub 数据库迁移）。
   - 回退到双二进制：从 `/opt/codex-hub/backup-pre097/` 换回旧 `codex-hub`、`sub2api-codex-cli`，并恢复 `CODEX_HUB_CLI_BIN` 与 CLI 挂载（原 `compose.yml`、`.env` 在同目录）。迁移 `0003` 与插件回退顺序见下面 2026-12-29 核心 0.3.32 部署记录的回退项。
-- 目录 `10.60.1.7:/opt/grok-hub`，compose 项目 `grok-hub`（容器 `grok-hub`，镜像 `grok-hub:0.3.34`，非 root `uid=10001`，接入 `sup2api_default` 网络）。
+- 目录 `10.60.1.7:/opt/grok-hub`，compose 项目 `grok-hub`（容器 `grok-hub`，镜像 `grok-hub:0.3.35`，非 root `uid=10001`，接入 `sup2api_default` 网络）。
   - 纯内网 HTTP 监听 `127.0.0.1:18910` 与 `10.60.1.7:18910`（不暴露公网端口、不经过 `32.191.20.99` 宿主机 Caddy），`sup2api` 经 `http://grok-hub:18910` 调用。
   - 存储隔离：独立 PG schema `grok_hub`，Valkey `DB 1`（键前缀 `gkhub:`）；持久卷 `./state:/app/state`（`10001:10001`，`0700`）。
   - 单二进制内嵌托管 `sub2api-grok-cli` `1.0.45`。
-- 目录 `10.60.1.7:/opt/antigravity-hub`，compose 项目 `antigravity-hub`（容器 `antigravity-hub`，镜像 `antigravity-hub:0.3.34`，非 root `uid=10001`，接入 `sup2api_default` 网络）。
+- 目录 `10.60.1.7:/opt/antigravity-hub`，compose 项目 `antigravity-hub`（容器 `antigravity-hub`，镜像 `antigravity-hub:0.3.35`，非 root `uid=10001`，接入 `sup2api_default` 网络）。
   - 纯内网 HTTP 监听 `127.0.0.1:18920` 与 `10.60.1.7:18920`（不暴露公网端口、不经过 `32.191.20.99` 宿主机 Caddy），`sup2api` 经 `http://antigravity-hub:18920` 调用。
   - 存储隔离：独立 PG schema `antigravity_hub`，Valkey `DB 1`（键前缀 `aghub:`）；持久卷 `./state:/app/state`（`10001:10001`，`0700`）。
   - 镜像内置官方 `/usr/local/bin/agy` `1.6.6`，访问 Google 只经 `agy` 子进程；`/healthz` 应返回 `agy_available: true`。
 - 入口：`ec2pool`（`32.191.20.99`）宿主机 systemd Caddy 的 `/etc/caddy/sup2api-customer.caddy`（`sub2api-customer.sakura-api.com`、`sup2api.32.191.20.99.nip.io`、`https://sup2api.32.191.20.99.sslip.io`）反代到 `10.60.1.7:18080`。主 Caddyfile 是 `admin off`，`systemctl reload caddy` 会失败，改配置要 `restart`（会断开同一个 Caddy 上其他站点的连接）。
 - 内置插件签名密钥：核心自动读 `builtin/trust.pub`（sha256 `2214b9b910e6ff93bc550ea004c9d75c488146f8eef31f739f83ee7113ca03ad`），本机构建的内置包用 `ec2pool:/opt/sup2api-gw/keys/plugin-sign/sup2api-ec2pool-2026.key` 签名。
+
+## 2026-12-31 核心 0.3.35、三套独立 Hub 与 codex 0.9.10、grok_build 0.4.2、antigravity 0.1.2、moderation 0.16.4 按序升级（含 sup2api-gw-a 内存上限放宽）
+
+- 代码与产物（`ec2pool:/opt/sup2api-gw/stage/own-0.3.35/`，worktree `ec2pool:/opt/sup2api-gw/src0335`）：源码 `9ba3ce750de84a01332cca9a3efd9078e10cda82`（`develop` PR #135 合并提交，含 PR #132 `38fe93de1`、PR #133 `c282159a2`、PR #134 `716a4cd4d`，与 server 集群同一提交）。
+  - 单二进制 `codex-hub` `17aaff74cbf233d192eec29904be98fa23db21e00d855fb187231de17899a4a5`（运行时自动解包 `sub2api-codex-cli` `0.180.0` `36b4cae5b9cd336d032a5a59ca656d858388abeb01abf26c05cecc98b0bbb48b`；本机单独构建，摘要与 server 集群不同）。
+  - `grok-hub:0.3.35` 镜像内 `/app/grok-hub` `7b19724932e24037dd6ad1eec01178342e83eb3130cc4dfff15d4d4c9b844cb5`（自动解包 `sub2api-grok-cli` `1.0.45` `b095a3c0cbab928c8a82feb6e7a905abde87a9e20c11456575d1822b4b6ab33c`）；两个内嵌 CLI 的 `ldd` 静态 TLS 校验均通过。
+  - `antigravity-hub:0.3.35` 镜像内 `/app/antigravity-hub` `7641c30f42dc5432eba44af37cc2c07c4d29d0704062b28fe52d5b0c749892b0`，`/usr/local/bin/agy` `1.6.6` `3684c5b1a287ba1e859959dfc8b3e5a395464a5f9e90e18ebcae9c130d75a770`。
+  - `bin/sub2api` `4bdf6de9a9da9a65a7446e05e6315b61ada068193786bc9bbfa175182c55240f`、`bin/sub2api-plugin` `5ade06d4b2c1dcbdfa8f18682a0421d5e518819ee6f62e8edd2388d6307a425c`，与 server 集群逐字节一致。
+  - 打包（`index-main` 与 `index-develop` `released-check --strict` 全过）并以 `sup2api-ec2pool-2026`（`trust.pub` `2214b9b9…03ad`）签名 4 个双架构插件，内容摘要与 server 集群一致：`moderation-0.16.4.s2plugin`（文件 sha256 `a994c5a0b6a8b24ea92cd5d030bc9913087f7737c08b83866beb2659812d93f4`，内容摘要 `8e62553a0f8ced06e577aad51acd0942bd0c349abf0c2dfe247a2656e224c5b4`）、`codex-0.9.10.s2plugin`（文件 `3a58bcd0c661bede8dbbdadd6f0466550c571f03f235d29bc786784208350bf9`，内容 `01c1e431b0c584ff3ace8e16960c8405f5c4246eb25bc6591d6dd6b90ef2b8e1`）、`grok_build-0.4.2.s2plugin`（文件 `689d38dc7d470cbf13b35e53d4f1fd785851592cd6d8dcaffe38763fc3dd39f4`，内容 `20063c7c029ae4eb9b85aceae22bb00a13d7513bc7d8dda7b6b021f8050715c5`）、`antigravity-0.1.2.s2plugin`（文件 `81319c679300dad09675ce38d9344445d0aaebf79758eb06fbf9982f471aa9d4`，内容 `b92bf2a43b1d27be7af5898122044778f480c922611be93f408ef89d9cada3c0`）。
+  - 其余 9 个内置包（`anthropic 0.6.4`、`dynweight 0.9.3`、`gemini 0.6.2`、`mailer 0.3.1`、`modelcheck 0.3.8`、`newapi 0.3.2`、`openai 0.7.3`、`sub2api 0.3.2`、`typesafe 0.3.1`）及 `install-only.txt`、`trust.pub`、`trust.keyid` 自 `own-0.3.34` 逐字节复用（`COMPARE-REUSED-9-OK`），并与线上 `public.plugin_versions.package_sha256` 比对一致（`EC2POOL_13_BUILTIN_DB_DIGEST_CHECK_OK`）；13 个内置包全部通过 `sub2api-plugin verify`。
+  - 打包清单 **`8ed922ccb369d12bbf19590983e047ee16900afb8ac313805fd0f8c43542b28b`**（release `core-v0.3.35`，bundle `591c0e4f21b1f71f3f82015691a1b8b70e64eb7898ab724c160a7f04770270db`），Host API 11，schema `f94f2c7216fdfa85ac68fbd509ec39cf632e18d41e2a3f6fbb19d4e567d32c64`（138 条迁移）不变。运行机核验归档在 `10.60.1.7:/opt/sup2api-gw/rel0335/`。
+- 升级前备份（`10.60.1.7`，数据库备份 `0600` 并经 `pg_restore --list` 与 `sha256sum` 校验）：
+  - 三套 Hub 的 schema（`codex_hub`、`grok_hub`、`antigravity_hub`）`/opt/codex-hub/backup-pre0910/hubs-pre-0335-20261230T162205Z.dump`（527K，140 条，sha256 `4040ef0993d7d669e50a24648512892c3f4570c78f841cfee5185cf6ec29d0e1`）；同目录备份旧单二进制 `codex-hub.20261230T162205Z`（`68f84264be00ce4ec9259248bb81052d8472cad265260ebbe00fa5c7f5b63350`）与三套 Hub 的 `compose.yml`、`.env`。
+  - `sup2api` 主库 `/opt/sup2api-gw/backups/sup2api-pre-0.3.35-20261230T162205Z.dump`（212M，944 条，sha256 `5ea9b914c23226fec27a10f613602ce5f18e003137bdda1bfbcea2e1f23c288e`）；网关 compose 配置 `/opt/sup2api-gw/compose.yml.bak-20261230-pre-0335`。
+- 按序切换与核验（北京时间 00:31–00:38 / UTC 2026-12-30 16:31–16:38）：
+  1. 先升级三套 Hub：`/healthz` 均 `200`（`bridge_healthy`、`db_healthy`、`valkey_healthy` 均为 `true`；`antigravity-hub` 另有 `agy_available: true`、`effective_engine: "acp"`），管理员登录、`GET /api/v1/overview`、登出全部 `200`；`codex_hub.gpt_accounts` 96/96 `proxy_enc` 聚合摘要 `0966075fffea1f8d78f21ce355ce45c0` 零变化。
+  2. 放宽 `sup2api-gw-a` 的资源上限，防止并发大请求耗尽内存：`/opt/sup2api-gw/compose.yml` 的 `x-node` 改 `cpus: "1.0"` → `"4.0"`、`mem_limit: 3g` → `8g`、`SUB2API_PLUGIN_MAX_MEMORY_MB: "1024"` → `"2048"` 并重建容器，实核 `Mem=8589934592`、`NanoCPUs=4000000000`，宿主机空闲内存 53 GiB 以上。
+  3. 导入清单 `8ed922cc…`，`primary-first-v1` 预检 0 阻断（`expected_revision: 90`），计划 **`4bfbd0f3c1b849681473d7f71b016795`** 将 `node-a` 升至核心 **0.3.35**：停服窗口本机 `18080/readyz`（`00:33:27.8–00:33:32.3`）与公网 `sslip`（`00:33:27.9–00:33:32.4`）均为 **4.5 秒**。内置收敛依次升级 **antigravity 0.1.2**（rollout `#103`）、**codex 0.9.10**（`#104`）、**grok_build 0.4.2**（`#105`）与 **moderation 0.16.4**（`#106`）；8 个启用插件全部 `active`、`restarts: 0`，`GET /api/v1/settings/gateway` 的 `max_request_body_mb` 为默认值 256。
+  4. Hub 与代理核验：本机与公网 `sslip` 对 `codex`、`grok_build`、`antigravity` 执行 `GET …/hub/settings` 与 `POST …/hub/test`，6/6 组全部 `200`（`health_ok`、`auth_checked`、`auth_ok` 均为 `true`）；`POST /api/v1/account-types/:plugin_key/:type/proxy/test`（`proxy_id=87`）经 `sub2api-codex-cli`（781 ms）、`sub2api-grok-cli`（640 ms）、`agy`（3295 ms）与核心默认 `gateway`（639 ms）四路均 `200`、`reachable`，协议保持 `socks5`。
+  5. 计费冒烟：短暂启用 `#105`，分组 1 临时密钥 `#120`（已删 `204`，残留 0）本机与公网流式与非流式 `/v1/responses`（`gpt-6.3-astra`）4/4 `200`、`billed`（`codex@0.9.10`，使用记录 `#842083`–`#842086`，账本 `#1936313`–`#1936316` 与余额差值 `0.00121600` 精确闭合），随后把 `#105` 恢复为 `disabled`；`GET /api/v1/me/api-keys` 的 `live` 由全 0 更新为 `rpm 4 / tpm 72 / concurrency 0`。
+  6. 不变量、日志与边界：升级前后 96 个账号状态分布、4 项 `settings` MD5、100 条额度快照、138 条迁移记录与 96/96 `proxy_enc` 一致；三套 Hub 与 `sup2api-gw-a` 日志 `ERROR 0`、`panic 0`。`/opt/gemini-pool`、`/opt/sup2api/compose.override.yml` 与 `10.60.1.88` 已停的旧容器均未触碰。
+- 回退：
+  - 核心与插件无数据库迁移。4 个升版插件都兼容核心 `0.3.34`，可直接用 `core-v0.3.34` 清单 `801751a6c6d38300f664029ca82f9519a89a9bf099aff9ffbf76ce48a15ce00d` 建 `primary-first-v1` 反向计划；需要时再用 `POST /api/v1/plugins/<key>/upgrade` 把 `codex`、`grok_build`、`antigravity`、`moderation` 切回 `0.9.9`、`0.4.1`、`0.1.1`、`0.16.3`。
+  - `codex-hub` 从 `/opt/codex-hub/backup-pre0910/codex-hub.20261230T162205Z` 恢复旧单二进制并重启；`grok-hub`、`antigravity-hub` 把镜像改回 `:0.3.34` 后 `docker compose up -d`；网关容器的资源上限从 `/opt/sup2api-gw/compose.yml.bak-20261230-pre-0335` 恢复。
 
 ## 2026-12-30 核心 0.3.34、三套独立 Hub（纯子程序版 codex-hub / grok-hub / antigravity-hub）与 codex 0.9.9、grok_build 0.4.1、antigravity 0.1.1 按序升级
 
