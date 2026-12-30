@@ -51,10 +51,8 @@ describe('API key list refresh', () => {
   })
 
   it('refreshes the usage by itself only once it is 5 minutes old and a key was used since', async () => {
+    server.stored = [key({ last_used_at: new Date().toISOString() })]
     await loaded()
-    // The first tick past 5 minutes takes note of the last uses.
-    await pass(6 * MINUTE)
-    mocks.get.mockClear()
     await pass(6 * MINUTE)
     expect(summaryCalls()).toHaveLength(0)
     server.stored = [key({ last_used_at: new Date().toISOString() })]
@@ -63,6 +61,18 @@ describe('API key list refresh', () => {
     server.stored = [key({ last_used_at: new Date().toISOString() })]
     await pass(4 * MINUTE)
     expect(summaryCalls()).toHaveLength(2)
+  })
+
+  it('takes the uses listed by a manual refresh as covered by its usage', async () => {
+    const w = await loaded()
+    server.stored = [key({ last_used_at: new Date().toISOString() })]
+    await click(w, 'auto-refresh-now')
+    expect(summaryCalls()).toHaveLength(2)
+    await pass(6 * MINUTE)
+    expect(summaryCalls()).toHaveLength(2)
+    server.stored = [key({ last_used_at: new Date().toISOString() })]
+    await pass(10 * SECOND)
+    expect(summaryCalls()).toHaveLength(4)
   })
 
   it('loads the list and the usage from the refresh button and when the usage drawer closes', async () => {

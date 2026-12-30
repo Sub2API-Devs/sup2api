@@ -1,10 +1,6 @@
 package ratelimit
 
 import (
-	"bytes"
-	"context"
-	"net"
-	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,55 +9,33 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
-
-// lossyConn loses the answers of the next lose scripts that ran: Redis did
-// the work, the client reads a timeout,
-// now and whenever it reads that connection again.
-type lossyConn struct {
-	net.Conn
-	lose         *atomic.Int32
-	script, lost bool
-}
-
-func (c *lossyConn) Write(b []byte) (int, error) {
-	c.script = bytes.Contains(b, []byte("\r\neval"))
-	return c.Conn.Write(b)
-}
-
-func (c *lossyConn) Read(b []byte) (int, error) {
-	if c.lost {
-		return 0, os.ErrDeadlineExceeded
-	}
-	n, err := c.Conn.Read(b)
-	// An error answer (NOSCRIPT) ran nothing: it goes through.
-	if err == nil && c.script && b[0] != '-' && c.lose.Add(-1) >= 0 {
-		c.lost = true
-		return 0, os.ErrDeadlineExceeded
-	}
-	return n, err
-}
 
 // lossyMinute is a scope whose client loses the answers of the next lose
 // scripts, within the retries of go-redis.
 func lossyMinute(t *testing.T, scope string) (*Minute, *redis.Client, *atomic.Int32) {
 	t.Helper()
 	plain, _ := testRedis(t)
-	lose, server := &atomic.Int32{}, plain.Options()
-	opts := &redis.Options{Addr: server.Addr, Username: server.Username, Password: server.Password, DB: server.DB}
-	opts.MaxRetries, opts.MinRetryBackoff, opts.MaxRetryBackoff = 3, time.Millisecond, time.Millisecond
-	opts.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return &lossyConn{Conn: conn, lose: lose}, nil
-	}
-	rdb := redis.NewClient(opts)
-	t.Cleanup(func() { _ = rdb.Close() })
+	server := plain.Options()
+	rdb, lose := testutil.LossyRedis(t, &redis.Options{
+		Addr: server.Addr, Username: server.Username, Password: server.Password, DB: server.DB, MaxRetries: 3,
+	})
 	m := NewMinute(rdb, scope)
 	m.Now = func() time.Time { return base }
 	return m, rdb, lose
+}
+
+// An admission is remembered until the last try go-redis makes by default,
+// each before it having waited for its answer in vain.
+func TestAdmissionOutlivesRetries(t *testing.T) {
+	rdb := redis.NewClient(&redis.Options{})
+	defer func() { _ = rdb.Close() }()
+	opts := rdb.Options()
+	require.Positive(t, opts.MaxRetries)
+	require.Positive(t, opts.ReadTimeout)
+	retries := time.Duration(opts.MaxRetries)
+	require.Greater(t, admissionTTL, (retries+1)*opts.ReadTimeout+retries*opts.MaxRetryBackoff)
 }
 
 // go-redis repeats an admission whose answer was lost: the only request of
