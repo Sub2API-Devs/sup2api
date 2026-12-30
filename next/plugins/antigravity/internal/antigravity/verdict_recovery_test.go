@@ -12,6 +12,8 @@ import (
 
 	"github.com/tidwall/gjson"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -255,7 +257,7 @@ func TestVerificationRequiredAndProbeRecoveryLoop(t *testing.T) {
 		case "proxy_transient":
 			return http.StatusOK, []byte(`{"data":{"ok":false,"status":"error","status_code":502,"error_code":"proxy_error","message":"SOCKS5 proxy timeout"}}`)
 		default:
-			return http.StatusOK, []byte(`{"data":{"ok":true,"status":"ok","status_code":200,"transport":"utls","model":"gemini-2.5-flash","latency_ms":65,"output_text":"OK","plan_type":"g1-ultra-tier","plan_label":"Google AI Ultra","project_id":"proj-10"}}`)
+			return http.StatusOK, []byte(`{"data":{"ok":true,"status":"ok","status_code":200,"transport":"acp","model":"gemini-2.5-flash","latency_ms":65,"output_text":"OK","plan_type":"g1-ultra-tier","plan_label":"Google AI Ultra","project_id":"proj-10"}}`)
 		}
 	}
 
@@ -496,7 +498,7 @@ func TestAuthFlowsRemoteSettingsAndLifecycleEvents(t *testing.T) {
 	ctx := context.Background()
 
 	var seenStartProxy, seenImportProxy string
-	remoteSettingsJSON := `{"upstream_engine":"auto","agy_bin":"/usr/local/bin/agy","upstream_base_url":"https://daily-cloudcode-pa.googleapis.com","fallback_project_id":"bamboo-precept-lgxtn","client_persona":"cli","client_version":"1.6.0","utls_profile":"chrome","utls_http2":true,"session_idle_timeout_sec":900,"max_active_sessions":16,"session_recycle_turns":250,"require_proxy":true,"verify_egress_on_login":true,"block_datacenter_asn":true,"block_same_subnet24":false,"block_tainted_ip":true,"high_risk_proxy_hosts":["isp.decodo.com","accel.ipflygates.com"],"egress_check_url":"https://ipinfo.io/json","quota_gate_enabled":true,"min_remaining_fraction":0.05,"block_banned_family_group":true,"normalize_requests":true,"strip_billing_headers":true,"gzip_request_min_bytes":0}`
+	remoteSettingsJSON := `{"agy_bin":"/usr/local/bin/agy","session_idle_timeout_sec":900,"max_active_sessions":16,"session_recycle_turns":250,"require_proxy":true,"block_datacenter_asn":true,"block_same_subnet24":false,"block_tainted_ip":true,"block_shared_egress":false,"high_risk_proxy_hosts":["isp.decodo.com","accel.ipflygates.com"],"quota_gate_enabled":true,"min_remaining_fraction":0.05,"block_banned_family_group":true,"normalize_requests":true,"strip_billing_headers":true}`
 
 	env.hubHandler = func(method, path, auth string, _ map[string]string, body []byte) (int32, []byte) {
 		switch {
@@ -526,7 +528,7 @@ func TestAuthFlowsRemoteSettingsAndLifecycleEvents(t *testing.T) {
 		return http.StatusNotFound, []byte(`{"error":{"code":"not_found","message":"unknown"}}`)
 	}
 
-	// 1) /hub/test, GET /hub/settings, PUT /hub/settings (valid non-default enums & invalid enum/gap rejection)
+	// 1) /hub/test, GET /hub/settings, PUT /hub/settings (upper bounds & out-of-range rejection)
 	testConn := env.callAdminRoute(1, http.MethodPost, HubTestPath, nil, map[string]any{})
 	if testConn.GetStatus() != http.StatusOK || !gjson.ParseBytes(testConn.GetBody()).Get("data.auth_ok").Bool() {
 		t.Fatalf("hub/test = %d %s", testConn.GetStatus(), testConn.GetBody())
@@ -535,21 +537,16 @@ func TestAuthFlowsRemoteSettingsAndLifecycleEvents(t *testing.T) {
 	if getSet.GetStatus() != http.StatusOK || !gjson.ParseBytes(getSet.GetBody()).Get("data.reachable").Bool() {
 		t.Fatalf("GET hub/settings = %d %s", getSet.GetStatus(), getSet.GetBody())
 	}
-	hubPersonaJSON := strings.Replace(remoteSettingsJSON, `"client_persona":"cli"`, `"client_persona":"hub"`, 1)
-	hubPersonaJSON = strings.Replace(hubPersonaJSON, `"utls_profile":"chrome"`, `"utls_profile":"randomized"`, 1)
-	hubPersonaJSON = strings.Replace(hubPersonaJSON, `"max_active_sessions":16`, `"max_active_sessions":10000`, 1)
-	hubPersonaJSON = strings.Replace(hubPersonaJSON, `"gzip_request_min_bytes":0`, `"gzip_request_min_bytes":134217728`, 1)
-	putSet := env.callAdminRoute(1, http.MethodPut, HubSettingsRoutePath, nil, json.RawMessage(hubPersonaJSON))
+	changedJSON := strings.Replace(remoteSettingsJSON, `"max_active_sessions":16`, `"max_active_sessions":10000`, 1)
+	changedJSON = strings.Replace(changedJSON, `"session_recycle_turns":250`, `"session_recycle_turns":20`, 1)
+	putSet := env.callAdminRoute(1, http.MethodPut, HubSettingsRoutePath, nil, json.RawMessage(changedJSON))
 	if putSet.GetStatus() != http.StatusOK ||
-		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.client_persona").Str != "hub" ||
-		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.utls_profile").Str != "randomized" ||
 		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.max_active_sessions").Int() != 10000 ||
-		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.gzip_request_min_bytes").Int() != 134217728 {
+		gjson.ParseBytes(putSet.GetBody()).Get("data.settings.session_recycle_turns").Int() != 20 {
 		t.Fatalf("PUT hub/settings = %d %s", putSet.GetStatus(), putSet.GetBody())
 	}
 	for _, badPayload := range []string{
-		`{"client_persona":"ide"}`,
-		`{"utls_profile":"firefox"}`,
+		`{"max_active_sessions":10001}`,
 		`{"session_idle_timeout_sec":30}`,
 		`{"session_recycle_turns":10}`,
 	} {
@@ -777,10 +774,29 @@ func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
 		len(env.sentToHub) != before || strings.Contains(string(probe.GetBody()), "hidden") {
 		t.Errorf("probe = %d %s", probe.GetStatus(), probe.GetBody())
 	}
+	stateCalls := len(env.clearCalls)
+	buildProbes := func() map[string]error {
+		_, testErr := env.plg.BuildTestRequest(t.Context(), &pluginv1.BuildTestRequestRequest{Account: acc, Protocols: []string{ProtocolGenerate}})
+		_, quotaErr := env.plg.BuildQuotaRequest(t.Context(), &pluginv1.BuildQuotaRequestRequest{Account: acc})
+		return map[string]error{"test": testErr, "quota": quotaErr}
+	}
+	for name, err := range buildProbes() {
+		if grpcstatus.Code(err) != codes.FailedPrecondition || strings.Contains(err.Error(), "hidden") {
+			t.Errorf("%s request: %v, want FailedPrecondition", name, err)
+		}
+	}
+	if n := len(env.clearCalls) - stateCalls; n != 0 {
+		t.Errorf("refusing the test and quota requests set the account state %d times", n)
+	}
 	status = http.StatusOK
 	proxyChanged(2)
 	if _, err := env.plg.BuildUpstream(t.Context(), in); err != nil {
 		t.Errorf("still held back: %v", err)
+	}
+	for name, err := range buildProbes() {
+		if err != nil {
+			t.Errorf("%s request still held back: %v", name, err)
+		}
 	}
 }
 

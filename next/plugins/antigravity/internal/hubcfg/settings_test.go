@@ -1,7 +1,11 @@
 package hubcfg
 
 import (
+	"encoding/json"
+	"maps"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,20 +27,27 @@ func TestParseAndValidateRemoteSettingsAlignedWithHubEngine(t *testing.T) {
 			raw:    `{}`,
 			wantOK: true,
 			check: func(t *testing.T, s RemoteSettings) {
-				if s.ClientPersona != "cli" || s.UTLSProfile != "golang" || s.UpstreamEngine != "auto" {
-					t.Fatalf("unexpected defaults: %+v", s)
+				want := RemoteSettings{
+					AgyBin:                 "/usr/local/bin/agy",
+					SessionIdleTimeoutSec:  900,
+					SessionRecycleTurns:    250,
+					HighRiskProxyHosts:     []string{"isp.decodo.com", "accel.ipflygates.com"},
+					QuotaGateEnabled:       true,
+					BlockBannedFamilyGroup: true,
+					NormalizeRequests:      true,
+					StripBillingHeaders:    true,
+				}
+				if !reflect.DeepEqual(s, want) {
+					t.Fatalf("defaults = %+v, want %+v", s, want)
 				}
 			},
 		},
 		{
-			name:   "valid non-default enums and upper bounds",
-			raw:    `{"upstream_engine":"acp","client_persona":"hub","utls_profile":"randomized","max_active_sessions":10000,"gzip_request_min_bytes":134217728,"session_idle_timeout_sec":60,"session_recycle_turns":20,"min_remaining_fraction":1}`,
+			name:   "valid bounds",
+			raw:    `{"max_active_sessions":10000,"session_idle_timeout_sec":60,"session_recycle_turns":20,"min_remaining_fraction":1}`,
 			wantOK: true,
 			check: func(t *testing.T, s RemoteSettings) {
-				if s.UpstreamEngine != "acp" || s.ClientPersona != "hub" || s.UTLSProfile != "randomized" {
-					t.Fatalf("enums = %+v", s)
-				}
-				if s.MaxActiveSessions != 10000 || s.GzipRequestMinBytes != 134217728 ||
+				if s.MaxActiveSessions != 10000 ||
 					s.SessionIdleTimeoutSec != 60 || s.SessionRecycleTurns != 20 || s.MinRemainingFraction != 1 {
 					t.Fatalf("numbers = %+v", s)
 				}
@@ -44,7 +55,7 @@ func TestParseAndValidateRemoteSettingsAlignedWithHubEngine(t *testing.T) {
 		},
 		{
 			name:   "zero disables idle timeout and recycle turns",
-			raw:    `{"session_idle_timeout_sec":0,"session_recycle_turns":0,"max_active_sessions":0,"gzip_request_min_bytes":0,"min_remaining_fraction":0}`,
+			raw:    `{"session_idle_timeout_sec":0,"session_recycle_turns":0,"max_active_sessions":0,"min_remaining_fraction":0}`,
 			wantOK: true,
 		},
 		{
@@ -53,38 +64,26 @@ func TestParseAndValidateRemoteSettingsAlignedWithHubEngine(t *testing.T) {
 			wantOK: true,
 		},
 		{
-			name:   "canonicalizes hub enum aliases",
-			raw:    `{"upstream_engine":"v1internal","utls_profile":"random"}`,
+			name:   "cleans the proxy host list",
+			raw:    `{"high_risk_proxy_hosts":[" ISP.example ","isp.example",""]}`,
 			wantOK: true,
 			check: func(t *testing.T, s RemoteSettings) {
-				if s.UpstreamEngine != "utls" || s.UTLSProfile != "randomized" {
-					t.Fatalf("aliases not normalized: %+v", s)
+				if !slices.Equal(s.HighRiskProxyHosts, []string{"isp.example"}) {
+					t.Fatalf("hosts = %q", s.HighRiskProxyHosts)
 				}
 			},
 		},
 		{
-			name:      "rejects legacy client_persona ide",
-			raw:       `{"client_persona":"ide"}`,
+			name:      "rejects a proxy host with a space",
+			raw:       `{"high_risk_proxy_hosts":["bad host.test"]}`,
 			wantOK:    false,
-			wantField: "client_persona",
+			wantField: "high_risk_proxy_hosts",
 		},
 		{
-			name:      "rejects legacy utls_profile firefox",
-			raw:       `{"utls_profile":"firefox"}`,
+			name:      "rejects control characters in agy_bin",
+			raw:       `{"agy_bin":"/usr/bin/\u0007agy"}`,
 			wantOK:    false,
-			wantField: "utls_profile",
-		},
-		{
-			name:      "rejects legacy utls_profile safari",
-			raw:       `{"utls_profile":"safari"}`,
-			wantOK:    false,
-			wantField: "utls_profile",
-		},
-		{
-			name:      "rejects invalid upstream_engine",
-			raw:       `{"upstream_engine":"unknown"}`,
-			wantOK:    false,
-			wantField: "upstream_engine",
+			wantField: "agy_bin",
 		},
 		{
 			name:      "rejects session_idle_timeout_sec 1..59 gap (1)",
@@ -135,12 +134,6 @@ func TestParseAndValidateRemoteSettingsAlignedWithHubEngine(t *testing.T) {
 			wantField: "max_active_sessions",
 		},
 		{
-			name:      "rejects gzip_request_min_bytes > 134217728",
-			raw:       `{"gzip_request_min_bytes":134217729}`,
-			wantOK:    false,
-			wantField: "gzip_request_min_bytes",
-		},
-		{
 			name:      "rejects min_remaining_fraction > 1",
 			raw:       `{"min_remaining_fraction":1.01}`,
 			wantOK:    false,
@@ -183,7 +176,7 @@ func TestParseAndValidateRemoteSettingsAlignedWithHubEngine(t *testing.T) {
 	}
 }
 
-func TestValidateRemoteNumbersRejectsNaNAndInfAndParseHubDataNormalizesAliases(t *testing.T) {
+func TestValidateRemoteNumbersRejectsNaNAndInf(t *testing.T) {
 	for _, bad := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		s := DefaultRemoteSettings()
 		s.MinRemainingFraction = bad
@@ -192,9 +185,41 @@ func TestValidateRemoteNumbersRejectsNaNAndInfAndParseHubDataNormalizesAliases(t
 			t.Fatalf("validateRemoteNumbers(%v) = %+v, want min_remaining_fraction error", bad, fc)
 		}
 	}
+}
 
-	parsed := ParseRemoteSettingsFromHubData(gjson.Parse(`{"client_persona":" HUB ","utls_profile":"chrome_auto","upstream_engine":"HTTP"}`))
-	if parsed.ClientPersona != "hub" || parsed.UTLSProfile != "chrome" || parsed.UpstreamEngine != "utls" {
-		t.Fatalf("ParseRemoteSettingsFromHubData = %+v", parsed)
+// The settings are a contract with antigravity-hub: exactly these fields.
+func TestRemoteSettingsFields(t *testing.T) {
+	raw, err := json.Marshal(DefaultRemoteSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"agy_bin", "block_banned_family_group", "block_datacenter_asn", "block_same_subnet24", "block_shared_egress",
+		"block_tainted_ip", "high_risk_proxy_hosts", "max_active_sessions", "min_remaining_fraction", "normalize_requests",
+		"quota_gate_enabled", "require_proxy", "session_idle_timeout_sec", "session_recycle_turns", "strip_billing_headers",
+	}
+	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, want) {
+		t.Fatalf("fields = %q, want %q", got, want)
+	}
+}
+
+func TestHasHubSettingsFields(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"agy_bin":"/usr/local/bin/agy"}`: true,
+		`{"session_idle_timeout_sec":0}`:   true,
+		`{"quota_gate_enabled":false}`:     true,
+		`{"require_proxy":false}`:          true,
+		`{"status":"ok"}`:                  false,
+		`{}`:                               false,
+		`[]`:                               false,
+		`"agy_bin"`:                        false,
+	} {
+		if got := HasHubSettingsFields(gjson.Parse(raw)); got != want {
+			t.Errorf("HasHubSettingsFields(%s) = %v, want %v", raw, got, want)
+		}
 	}
 }

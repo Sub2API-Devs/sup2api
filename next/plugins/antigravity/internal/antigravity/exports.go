@@ -10,7 +10,7 @@ import (
 
 const (
 	// Version is the current Antigravity thin plugin semver (manifest.json).
-	Version = "0.1.0"
+	Version = "0.1.1"
 
 	// PlatformID is the built-in core platform this plugin registers for.
 	PlatformID = "gemini"

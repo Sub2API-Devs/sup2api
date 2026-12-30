@@ -3,6 +3,7 @@ package account
 import (
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -81,18 +82,18 @@ func TestProbeLiftsOnlyIssues(t *testing.T) {
 // out, require_proxy above all, keeps its value.
 func TestPutHubSettingsPartial(t *testing.T) {
 	s, h := newFixture(t)
-	remote := map[string]any{"require_proxy": true, "block_shared_egress": true, "upstream_engine": "auto"}
+	remote := map[string]any{"require_proxy": true, "block_shared_egress": true, "max_active_sessions": 0}
 	h.hub = func(c hubCall) (int32, string) {
 		if c.method != http.MethodPut || c.path != "/api/v1/settings" {
 			t.Errorf("unexpected hub call %+v", c)
 		}
 		maps.Copy(remote, c.body)
-		return 200, `{"data":{"upstream_engine":"utls","require_proxy":true,"block_shared_egress":true}}`
+		return 200, `{"data":{"max_active_sessions":16,"require_proxy":true,"block_shared_egress":true}}`
 	}
-	resp, err := s.HandlePutHubSettings(t.Context(), routeRequest(`{"upstream_engine":"HTTP","egress_check_url":" https://ip.test/json ","unknown":1}`))
+	resp, err := s.HandlePutHubSettings(t.Context(), routeRequest(`{"max_active_sessions":16,"high_risk_proxy_hosts":[" ISP.test "],"unknown":1}`))
 	mustOK(t, resp, err)
-	want := map[string]any{"upstream_engine": "utls", "egress_check_url": "https://ip.test/json"}
-	if got := h.calls[0].body; !maps.Equal(got, want) {
+	want := map[string]any{"max_active_sessions": 16.0, "high_risk_proxy_hosts": []any{"isp.test"}}
+	if got := h.calls[0].body; !reflect.DeepEqual(got, want) {
 		t.Fatalf("sent %v, want %v", got, want)
 	}
 	got := gjson.GetBytes(resp.GetBody(), "data.settings")
@@ -101,7 +102,7 @@ func TestPutHubSettingsPartial(t *testing.T) {
 	}
 
 	h.calls = nil
-	for _, body := range []string{`{}`, `[]`, `{"unknown":1}`, `{"require_proxy":null}`, `{"require_proxy":"yes"}`, `{"utls_profile":"firefox"}`} {
+	for _, body := range []string{`{}`, `[]`, `{"unknown":1}`, `{"require_proxy":null}`, `{"require_proxy":"yes"}`, `{"session_recycle_turns":10}`} {
 		resp, err := s.HandlePutHubSettings(t.Context(), routeRequest(body))
 		if err != nil || resp.GetStatus() != http.StatusBadRequest {
 			t.Errorf("PUT %s = %d, %v; want 400", body, resp.GetStatus(), err)

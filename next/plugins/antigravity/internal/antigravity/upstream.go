@@ -62,7 +62,10 @@ func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest)
 }
 
 // BuildTestRequest constructs an ephemeral account probe request to antigravity-hub.
-func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
+func (p *Plugin) BuildTestRequest(ctx context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
+	if err := p.acct.CheckAccountProxyReady(ctx, in.GetAccount()); err != nil {
+		return nil, err
+	}
 	creds, err := acctpkg.AccountCredentials(in.GetAccount())
 	if err != nil {
 		return nil, err
