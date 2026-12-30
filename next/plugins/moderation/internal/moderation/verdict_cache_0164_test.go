@@ -384,6 +384,29 @@ func TestPostJobLeavesOutWhatAnotherNodePassed(t *testing.T) {
 		cached(groupBlind, "more again", body)
 	})
 	t.Run("nothing new", func(t *testing.T) { cached(groupBlind, "history again", history) })
+	t.Run("a hit beside what has passed", func(t *testing.T) {
+		violation := "MOD-HIT-" + p1.cfg.Load().jevDefault.Items[0].Category + " words"
+		send(h1, groupBlind, "hit", systemRequest(t, "", textBlock(violation)))
+		recordOf(t, h1, "hit")
+		written(t, p1)
+		up.take()
+		// Run by hand: the counters are read when the job is over.
+		emptyMemory(p2)
+		flow, _ := p2.snap.Load().flowFor(groupBlind)
+		req := rawReq(3, "hit and history", protoAnthropic, systemRequest(t, system, textBlock(oldText), textBlock(violation)))
+		req.Meta.GroupId = groupBlind
+		m := queuedJob(t, p2, flow.ID, req)
+		answered := p2.stats.cacheHits.Load()
+		p2.runPost(m)
+		if ev := recordOf(t, h2, "hit and history"); ev.Result != ResultHit || !ev.Replayed {
+			t.Fatalf("record = %s replayed %v", ev.Result, ev.Replayed)
+		}
+		up.wantSent(t, "hit and history", 0, nil, nil)
+		// The request is counted as a replay, not as a cached pass too.
+		if n := p2.stats.cacheHits.Load(); n != answered {
+			t.Fatalf("%d cached passes counted beside the replay", n-answered)
+		}
+	})
 	t.Run("only an image nobody takes is new", func(t *testing.T) {
 		cached(groupBlind, "dropped image", systemRequest(t, system, textBlock(oldText), imageBlock(picture)))
 	})

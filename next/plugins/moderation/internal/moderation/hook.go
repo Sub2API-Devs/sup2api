@@ -298,8 +298,8 @@ func (p *Plugin) planUncached(ctx context.Context, m *moderation, req *request) 
 	return nil, allow(notePrefix + "pass (cached)")
 }
 
-// passCached counts a request that the cache answered: everything in it has
-// passed.
+// passCached counts a request that the cache answered: every segment planned
+// for it has passed.
 func (p *Plugin) passCached(m *moderation) {
 	p.stats.cacheHits.Add(1)
 	p.countCacheHit(m, m.rec.UserID, m.rec.GroupID)
@@ -537,12 +537,9 @@ func (p *Plugin) runPost(m *moderation) {
 			}
 			m.setPlan(m.plan)
 		}
-		if m.allPassed(cached.passed) {
-			p.passCached(m)
-			return
-		}
-		if !m.leavePassed(cached.passed) {
-			// What is left holds nothing to send (dropped images).
+		// Nothing is left to send: all has passed, or the rest is images the
+		// flow drops. A request with a replayed hit is counted as that alone.
+		if m.allPassed(cached.passed) || (len(cached.passed) > 0 && !m.leavePassed(cached.passed)) {
 			if cached.hit == nil {
 				p.passCached(m)
 			}

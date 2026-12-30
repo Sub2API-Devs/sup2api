@@ -19,6 +19,7 @@ func TestBuildRequestCutsLongText(t *testing.T) {
 		"words, labelled": {RoleSystem, words, 300, " "},
 		"no space":        {RoleUser, strings.Repeat("字母ab", 400) + "z", 300, ""},
 		"tiny":            {RoleTool, "abcdef", 3, ""}, // the label alone is longer: one rune each
+		"tiny, spaced":    {RoleUser, "a b c d e", 4, " "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var plain []string

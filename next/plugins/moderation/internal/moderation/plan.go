@@ -16,7 +16,8 @@ import (
 
 // segment is one normalized piece: the text the auditors see (labelled
 // with its role unless it is the user's) or one image. A text longer than a
-// chunk is several segments (splitNormalizedText). key identifies it in the verdict cache.
+// chunk is several segments (splitNormalizedText). key identifies it in the
+// verdict cache.
 type segment struct {
 	role  string
 	text  string // normalized, "[role] " label included
@@ -110,9 +111,10 @@ func splitNormalizedText(plain string, budget int) []string {
 }
 
 // cutEnd is where the first part of rs, which is longer than budget, ends: at
-// the last space near the limit, or at the limit when there is none.
+// the last space near the limit, or at the limit when there is none. It looks
+// back one rune at least, so that no part ends with a space.
 func cutEnd(rs []rune, budget int) int {
-	for k := budget; k >= budget-min(maxCutLookback, budget/8); k-- {
+	for k := budget; k >= max(budget-min(maxCutLookback, max(budget/8, 1)), 1); k-- {
 		if rs[k] == ' ' {
 			return k
 		}
@@ -232,11 +234,12 @@ const maxImageBase64 = 22 << 20
 //     longer a way around that rule, because it does not take the text out of
 //     the plan.
 //   - Post timing plans here at enqueue, with what memory knows: an image only
-//     the KV knows as passed counts as uncached and keeps the text. The plan
-//     is not made again at dequeue; there the worker asks the cache (with the
-//     KV) about every segment of the chunks, kept text and images alike, and
-//     runs nothing when all of them have passed (moderation.allPassed) -
-//     otherwise the chunks run as planned, the image with its text.
+//     the KV knows as passed counts as uncached and keeps the text. At
+//     dequeue the worker asks the cache (with the KV) about every segment of
+//     the chunks and leaves the ones that have passed out of them, by the rule
+//     above: while an image to send has not passed, a mixed flow keeps the
+//     text (moderation.leavePassed). With nothing left nothing runs. The
+//     chunks are not packed again, and a sample is not drawn again.
 //
 // What stays (not a matter of the plan): a request that holds ONLY the image
 // has no text for a reviewer, so the hit of the auditor that got the image
