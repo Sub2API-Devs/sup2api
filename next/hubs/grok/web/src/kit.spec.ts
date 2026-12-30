@@ -54,7 +54,7 @@ describe('grok console on web-kit', () => {
       const url = String(input)
       if (url.endsWith('/admin/me')) return json({ id: 1, username: 'root', role: 'admin' })
       if (url.includes('/overview')) return json({ total_accounts: 4 })
-      if (url.includes('/settings')) return json({ session_pool_size: 4, session_ttl_minutes: 240, proactive_refresh_enabled: true, request_compression_enabled: true })
+      if (url.includes('/settings')) return json({ session_pool_size: 4, session_ttl_minutes: 240, proactive_refresh_enabled: true, request_compression_enabled: true, require_proxy: false, web_sso_enabled: false })
       if (url.includes('/api-keys')) return json([])
       return json({ items: [], total: 0 })
     })

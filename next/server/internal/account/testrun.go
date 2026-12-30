@@ -89,6 +89,9 @@ func (s *Service) sendTest(ctx context.Context, bt core.AccountTypeBinding, a *r
 	// is empty; the declaring plugin builds a request for the account type.
 	req, err := bt.Client.BuildTestRequest(ctx, &pluginv1.BuildTestRequestRequest{
 		Account: acct, Model: m.upstream, Protocols: protocols, Endpoints: tp.endpointsOf(protocols)})
+	if ce, ok := failedPrecondition(err); ok {
+		err = ce.WithMessage(inLocale(ctx, ce.Message))
+	}
 	if err != nil {
 		return TestResult{Model: m.upstream, Message: core.AsError(err).Message, ErrorCode: core.AsError(err).Code, ErrorSource: "plugin"}, err
 	}

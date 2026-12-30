@@ -109,6 +109,16 @@ async function handleSave() {
             </div>
             <el-switch v-model="form.encrypted_rectify_enabled" :aria-label="t('settings.rectifyTitle')" />
           </div>
+
+          <div class="cxh-switch-item">
+            <div class="cxh-switch-meta">
+              <div class="cxh-switch-title">{{ t('settings.requireProxyTitle') }}</div>
+              <div class="cxh-switch-desc">
+                {{ t('settings.requireProxyDesc') }}
+              </div>
+            </div>
+            <el-switch v-model="form.require_proxy" :aria-label="t('settings.requireProxyTitle')" />
+          </div>
         </div>
       </el-card>
 

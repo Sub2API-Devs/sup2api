@@ -33,24 +33,27 @@ type LocalHostConfig struct {
 	RefreshOn401 func(ctx context.Context, accountID int64, failedAccessToken string) (*AccountCredentials, error)
 	RefreshQuota func(ctx context.Context, accountID int64) error
 	EnqueueQuota func(accountID int64, snap QuotaSnapshotUpdate)
+	// DirectForbidden reports whether background work must leave an account with this proxy URL alone.
+	DirectForbidden func(proxyURL string) bool
 }
 
 // LocalHost implements pluginsdk.Host natively in memory at 0ms for single-instance codex-hub,
 // with optional Valkey DB 1 write-through/preload for durable runtime namespaces.
 type LocalHost struct {
-	info         pluginsdk.HostInfo
-	log          *slog.Logger
-	clock        func() time.Time
-	kv           *localKV
-	lockTable    *LocalLockTable
-	sdkLocks     pluginsdk.Locks
-	lockCloseFn  func()
-	accounts     AccountBackend
-	bridge       *bridge.Client
-	client       *localHostClient
-	refreshOn401 func(ctx context.Context, accountID int64, failedAccessToken string) (*AccountCredentials, error)
-	refreshQuota func(ctx context.Context, accountID int64) error
-	enqueueQuota func(accountID int64, snap QuotaSnapshotUpdate)
+	info            pluginsdk.HostInfo
+	log             *slog.Logger
+	clock           func() time.Time
+	kv              *localKV
+	lockTable       *LocalLockTable
+	sdkLocks        pluginsdk.Locks
+	lockCloseFn     func()
+	accounts        AccountBackend
+	bridge          *bridge.Client
+	client          *localHostClient
+	refreshOn401    func(ctx context.Context, accountID int64, failedAccessToken string) (*AccountCredentials, error)
+	refreshQuota    func(ctx context.Context, accountID int64) error
+	enqueueQuota    func(accountID int64, snap QuotaSnapshotUpdate)
+	directForbidden func(proxyURL string) bool
 }
 
 // NewLocalHost constructs a LocalHost ready for Preload and Simulator initialization.
@@ -79,17 +82,21 @@ func NewLocalHost(cfg LocalHostConfig) (*LocalHost, error) {
 			HostVersion:    "0.3.21",
 			HostAPIVersion: protocol.HostAPIVersion,
 		},
-		log:          log,
-		clock:        clock,
-		kv:           newLocalKV(clock, cfg.Persistence),
-		lockTable:    lockTable,
-		sdkLocks:     sdkLocks,
-		lockCloseFn:  closeLocks,
-		accounts:     cfg.Accounts,
-		bridge:       cfg.Bridge,
-		refreshOn401: cfg.RefreshOn401,
-		refreshQuota: cfg.RefreshQuota,
-		enqueueQuota: cfg.EnqueueQuota,
+		log:             log,
+		clock:           clock,
+		kv:              newLocalKV(clock, cfg.Persistence),
+		lockTable:       lockTable,
+		sdkLocks:        sdkLocks,
+		lockCloseFn:     closeLocks,
+		accounts:        cfg.Accounts,
+		bridge:          cfg.Bridge,
+		refreshOn401:    cfg.RefreshOn401,
+		refreshQuota:    cfg.RefreshQuota,
+		enqueueQuota:    cfg.EnqueueQuota,
+		directForbidden: cfg.DirectForbidden,
+	}
+	if h.directForbidden == nil {
+		h.directForbidden = func(string) bool { return false }
 	}
 	h.client = &localHostClient{host: h}
 	return h, nil
@@ -231,7 +238,7 @@ func (h *LocalHost) ListAccounts(ctx context.Context, q pluginsdk.AccountQuery) 
 		if filterType != "" && typ != filterType {
 			continue
 		}
-		en := item.IsEnabled()
+		en := item.IsEnabled() && !h.directForbidden(item.ProxyURL)
 		st := resolveHostAccountStatus(item.Status)
 		if !q.IncludeInactive && (!en || st != "active") {
 			continue

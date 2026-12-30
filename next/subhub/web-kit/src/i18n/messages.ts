@@ -136,6 +136,25 @@ const zh = {
     accountKeyTipPrefix: '请复制上方 ',
     accountKeyTipMid: ' 密钥并粘贴至 ',
     accountKeyTipSuffix: ' {platform} 账号凭证。OAuth Token 与代理地址仅加密保存在 {hubName}。',
+  },
+  proxyTest: {
+    button: '测试代理',
+    testing: '正在测试...',
+    noProxy: '请先填写代理地址，或为账号保存代理',
+    hint: '由 {hubName} 经该代理实际访问上游，不会改动账号',
+    reachable: '代理可用：已连通上游',
+    edgeBlocked: '代理已连通，但出口 IP 被 Cloudflare / WAF 质询拦截（HTML {status}）',
+    edgeBlockedAdvice: '该出口 IP 无法正常使用，请更换代理。',
+    proxyError: '代理不可用：无法连接、认证失败（407）、证书异常，或被认证门户页面拦截',
+    upstreamError: '代理已连通，但上游没有返回有效响应',
+    invalidProxy: '代理地址无效',
+    notRun: '代理测试未能执行',
+    helper: '执行程序',
+    target: '上游地址',
+    proxy: '代理',
+    statusCode: '状态码',
+    latency: '耗时',
+    errorCode: '错误码'
   }
 }
 
@@ -275,6 +294,25 @@ const en: BaseMessages = {
     accountKeyTipPrefix: 'Copy the ',
     accountKeyTipMid: ' key above and paste it into your ',
     accountKeyTipSuffix: ' {platform} account credentials. OAuth tokens and proxy addresses are stored encrypted in {hubName} only.',
+  },
+  proxyTest: {
+    button: 'Test Proxy',
+    testing: 'Testing...',
+    noProxy: 'Enter a proxy address, or save one for the account first',
+    hint: '{hubName} reaches the real upstream through this proxy; the account is not changed',
+    reachable: 'Proxy works: the upstream was reached',
+    edgeBlocked: 'The proxy connects, but a Cloudflare / WAF challenge blocks its exit IP (HTML {status})',
+    edgeBlockedAdvice: 'This exit IP cannot be used; choose another proxy.',
+    proxyError: 'Proxy unavailable: unreachable, sign-in refused (407), bad certificate, or a captive portal answered',
+    upstreamError: 'The proxy connects, but the upstream gave no usable answer',
+    invalidProxy: 'Invalid proxy address',
+    notRun: 'The proxy test could not run',
+    helper: 'Run by',
+    target: 'Upstream',
+    proxy: 'Proxy',
+    statusCode: 'Status',
+    latency: 'Latency',
+    errorCode: 'Error code'
   }
 }
 

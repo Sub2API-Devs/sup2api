@@ -48,7 +48,7 @@ func TestSettingsAreNotChangedInPlace(t *testing.T) {
 func TestNullRestoresEveryDefault(t *testing.T) {
 	c := Config{Endpoints: grok.OfficialEndpoints()}
 	set, err := c.parseSettings(Settings{}, []byte(`{"client_version":"9.9.9","client_identifier":"x","user_agent":"ua","default_base_url":"https://api.x.ai/v1",
-		"session_pool_size":7,"session_ttl_minutes":10,"proactive_refresh_enabled":false,"request_compression_enabled":false}`))
+		"session_pool_size":7,"session_ttl_minutes":10,"proactive_refresh_enabled":false,"request_compression_enabled":false,"web_sso_enabled":true,"require_proxy":true}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,8 +59,11 @@ func TestNullRestoresEveryDefault(t *testing.T) {
 	if set.requestCompression() || !(&Settings{}).requestCompression() {
 		t.Error("request compression is on unless it was turned off")
 	}
+	if !set.webSSO() || !set.requireProxy() || (&Settings{}).webSSO() || (&Settings{}).requireProxy() {
+		t.Error("web SSO and the required proxy are off unless they were turned on")
+	}
 	all, err := c.parseSettings(set, []byte(`{"client_version":null,"client_identifier":null,"user_agent":null,"default_base_url":null,
-		"session_pool_size":null,"session_ttl_minutes":null,"proactive_refresh_enabled":null,"request_compression_enabled":null}`))
+		"session_pool_size":null,"session_ttl_minutes":null,"proactive_refresh_enabled":null,"request_compression_enabled":null,"web_sso_enabled":null,"require_proxy":null}`))
 	if err != nil || all != (Settings{}) {
 		t.Errorf("all null = %+v, %v", all, err)
 	}

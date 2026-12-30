@@ -14,7 +14,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
-// Paths of the billing endpoints below an account's base URL.
+// Paths of the billing endpoints below an account's base URL. The official client only asks for the credits.
 const (
 	BillingCreditsPath = "/billing?format=credits"
 	BillingMonthlyPath = "/billing"
@@ -30,7 +30,7 @@ type Billing struct {
 	Config            json.RawMessage `json:"config"`            // xAI's own config object of the current period
 	Monthly           json.RawMessage `json:"billing,omitempty"` // and of the month
 	WeeklyStatusCode  int             `json:"weekly_status_code"`
-	MonthlyStatusCode int             `json:"monthly_status_code"`
+	MonthlyStatusCode int             `json:"monthly_status_code,omitempty"` // absent when the month was not asked for
 	Plan              string          `json:"plan"`
 	UsagePercent      *float64        `json:"usage_percent"`
 	QuotaWindowKey    string          `json:"quota_window_key"`
@@ -62,10 +62,19 @@ func (a BillingAnswer) config() gjson.Result {
 	return gjson.GetBytes(a.Body, "config")
 }
 
+// tier is the name of the subscription, which the official client reads next to the config when it is there.
+func (a BillingAnswer) tier() string {
+	if !a.Readable() {
+		return ""
+	}
+	return strings.TrimSpace(gjson.GetBytes(a.Body, "subscription_tier").String())
+}
+
 // Readable reports whether the answer carries billing data.
 func (a BillingAnswer) Readable() bool { return a.config().IsObject() }
 
-// MergeBilling combines the current-period and the monthly answer; what both report comes from the first.
+// MergeBilling combines the current-period and the monthly answer; what both report comes from the first. The monthly
+// one is the zero BillingAnswer when it was not asked for.
 // The period is the first one's alone: a missing one must not turn into the end of the month.
 func MergeBilling(credits, monthly BillingAnswer) Billing {
 	c, m := credits.config(), monthly.config()
@@ -84,9 +93,11 @@ func MergeBilling(credits, monthly BillingAnswer) Billing {
 	if v, ok := money(c.Get("creditUsagePercent")); ok && v >= 0 {
 		b.UsagePercent = &v
 	}
-	if b.MonthlyLimitCents != nil {
-		b.Plan = plansByMonthlyLimit[*b.MonthlyLimitCents]
+	// The credits may repeat the monthly limit, a field xAI calls deprecated there.
+	if limit := cmp.Or(b.MonthlyLimitCents, cents(c.Get("monthlyLimit"))); limit != nil {
+		b.Plan = plansByMonthlyLimit[*limit]
 	}
+	b.Plan = cmp.Or(b.Plan, credits.tier())
 	if b.PeriodType != "" || b.UsagePercent != nil {
 		b.QuotaWindowKey = cmp.Or(b.PeriodType, "period")
 	}

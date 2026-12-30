@@ -37,6 +37,7 @@ import { parseProxyURL, type ProxySpec } from '@/utils/proxyUrl'
 import { copyText } from '@/utils/clipboard'
 import EntityPicker from '@/components/EntityPicker.vue'
 import UserRef from '@/components/entity/UserRef.vue'
+import ProxyNodeTestResult from './ProxyNodeTestResult.vue'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -274,6 +275,7 @@ function onAction(p: Proxy, key: string) {
         <SSwitch v-model="onlyMine" :label="t('common.onlyMine')" data-testid="only-mine" />
       </template>
     </SPageHeader>
+    <SHint size="xs" class="mb-3" data-testid="proxy-gateway-test-hint">{{ t('proxies.gatewayTestHint') }}</SHint>
 
     <STable card :columns="columns" :rows="list.items.value" :loading="list.loading.value" :error="list.error.value" @retry="list.reload">
       <template #cell-name="{ row }">
@@ -302,18 +304,7 @@ function onAction(p: Proxy, key: string) {
       </template>
       <template #cell-test="{ row }">
         <SSpinner v-if="testing[row.id]" size="sm" />
-        <div v-else-if="results[row.id]" class="text-xs">
-          <SHint v-if="results[row.id].ok" inline size="xs" tone="success" class="inline-flex items-center gap-1">
-            <SIcon name="check" class="h-3.5 w-3.5" />
-            {{ t('proxies.ok') }}
-            <span v-if="results[row.id].latency_ms !== undefined">· {{ results[row.id].latency_ms }} ms</span>
-          </SHint>
-          <SHint v-else inline size="xs" tone="danger" class="inline-flex items-center gap-1">
-            <SIcon name="x" class="h-3.5 w-3.5" />{{ t('proxies.failed') }}
-          </SHint>
-          <SHint v-if="results[row.id].ip" size="xs">{{ t('proxies.exitIp') }}: <SCode inline :text="results[row.id].ip" /></SHint>
-          <SHint v-if="results[row.id].message" size="xs" class="max-w-xs truncate" :title="results[row.id].message">{{ results[row.id].message }}</SHint>
-        </div>
+        <ProxyNodeTestResult v-else-if="results[row.id]" :result="results[row.id]" />
         <SHint v-else inline>—</SHint>
       </template>
       <template #cell-created_by="{ row }"><UserRef :id="row.created_by" :email="row.created_by_email" /></template>

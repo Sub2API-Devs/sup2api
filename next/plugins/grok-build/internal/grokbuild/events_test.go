@@ -9,6 +9,8 @@ import (
 
 	"github.com/tidwall/gjson"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
@@ -232,14 +234,14 @@ func TestBillingProbe(t *testing.T) {
 	h := start(t, nil)
 	h.account(7, thinCreds, `{}`)
 	h.account(8, legacyCreds, `{}`)
-	h.hub.on(usageCall, ok(`{"weekly_status_code":200,"monthly_status_code":200,
+	h.hub.on(usageCall+"?include_monthly=true", ok(`{"weekly_status_code":200,"monthly_status_code":200,
 		"config":{"creditUsagePercent":10,"prepaidBalance":{"val":1250},"currentPeriod":{"type":"weekly","start":"2027-01-13","end":"2027-01-20"}},
 		"billing":{"config":{"monthlyLimit":{"val":15000},"used":{},"billingPeriodEnd":"2027-02-01"}}}`))
 	got := data(t, h.post("/billing/probe", "", map[string]any{"account_id": 7}))
 	wantJSON(t, []byte(got.Raw), `{"weekly_status_code":200,"monthly_status_code":200,"usage_percent":10,"prepaid_balance_cents":1250,"period_type":"weekly","period_start":"2027-01-13","period_end":"2027-01-20","monthly_limit_cents":15000,"used_cents":0,"plan":"SuperGrok"}`)
-	h.hub.on(usageCall, ok(`{"usage_percent":3,"plan_type":"supergrok_heavy","monthly_used_cents":5}`))
+	h.hub.on(usageCall+"?include_monthly=true", ok(`{"usage_percent":3,"plan_type":"supergrok_heavy","monthly_used_cents":5}`))
 	wantJSON(t, []byte(data(t, h.post("/billing/probe", "", map[string]any{"account_id": 7})).Raw), `{"usage_percent":3,"plan":"supergrok_heavy","used_cents":5}`)
-	h.hub.on(usageCall, ok(`{"weekly_status_code":503,"monthly_status_code":200,"billing":{"config":{"used":{"val":5},"billingPeriodStart":"2027-01-01","billingPeriodEnd":"2027-02-01"}}}`))
+	h.hub.on(usageCall+"?include_monthly=true", ok(`{"weekly_status_code":503,"monthly_status_code":200,"billing":{"config":{"used":{"val":5},"billingPeriodStart":"2027-01-01","billingPeriodEnd":"2027-02-01"}}}`))
 	wantJSON(t, []byte(data(t, h.post("/billing/probe", "", map[string]any{"account_id": 7})).Raw), `{"weekly_status_code":503,"monthly_status_code":200,"used_cents":5}`)
 	wantStatus(t, h.post("/billing/probe", "", map[string]any{"account_id": 8}), 400, "account_not_migrated")
 	if gjson.GetBytes(h.post("/billing/probe", "", nil).GetBody(), "error").Raw == "" {
@@ -281,9 +283,34 @@ func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
 	if got := issues(); got.Get("7.code").Str != subhubclient.CodeProxySyncRejected || got.Get("7.message").Str == "" || got.Get("7.detected_at_unix").Int() == 0 || got.Get("8").Exists() {
 		t.Errorf("issues %s", got.Raw)
 	}
+	// Nor what is sent beside the requests: it would go through the previous proxy.
+	beside := func() map[string]error {
+		_, test := h.p.BuildTestRequest(t.Context(), &pluginv1.BuildTestRequestRequest{Account: acc})
+		_, models := h.p.BuildModelsRequest(t.Context(), &pluginv1.BuildModelsRequestRequest{Account: acc})
+		_, quota := h.p.BuildQuotaRequest(t.Context(), &pluginv1.BuildQuotaRequestRequest{Account: acc})
+		return map[string]error{"test": test, "models": models, "quota": quota}
+	}
+	sent := len(h.hub.names())
+	for name, err := range beside() {
+		if status.Code(err) != codes.FailedPrecondition || strings.Contains(err.Error(), "hidden") {
+			t.Errorf("%s with a refused proxy: %v", name, err)
+		}
+	}
+	probe := map[string]any{"account_id": 7}
+	wantStatus(t, h.post("/billing/probe", "", probe), 409, subhubclient.CodeProxySyncRejected)
+	if got := h.hub.names(); len(got) != sent {
+		t.Errorf("sent with a refused proxy: %v", got[sent:])
+	}
 	if _, err := h.events(event(2, subhubclient.EventAccountUpdated, 7, "credentials")); err != nil {
 		t.Fatal(err)
 	}
+	for name, err := range beside() {
+		if err != nil {
+			t.Errorf("%s still held back: %v", name, err)
+		}
+	}
+	h.hub.on(usageCall+"?include_monthly=true", ok(`{"usage_percent":3}`))
+	data(t, h.post("/billing/probe", "", probe))
 	if _, err := h.p.BuildUpstream(t.Context(), in); err != nil {
 		t.Errorf("still held back: %v", err)
 	}

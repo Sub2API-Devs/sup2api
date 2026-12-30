@@ -77,13 +77,15 @@ func (s *Store) ListRefreshCandidates(ctx context.Context, before time.Time) ([]
 }
 
 // SaveBilling saves what a usage query found out. Without the credits of the current period it leaves the quota window
-// alone: a used-up account is paused until that window ends.
+// alone: a used-up account is paused until that window ends. Without the monthly bill it keeps the monthly amounts.
 func (s *Store) SaveBilling(ctx context.Context, id int64, b BillingUpdate) error {
 	updates := map[string]any{
-		"monthly_limit_cents": b.MonthlyLimitCents,
-		"monthly_used_cents":  b.MonthlyUsedCents,
-		"billing_updated_at":  b.BillingUpdatedAt,
-		"updated_at":          time.Now().UTC(),
+		"billing_updated_at": b.BillingUpdatedAt,
+		"updated_at":         time.Now().UTC(),
+	}
+	if b.MonthlyReadable {
+		updates["monthly_limit_cents"] = b.MonthlyLimitCents
+		updates["monthly_used_cents"] = b.MonthlyUsedCents
 	}
 	if b.CreditsReadable {
 		updates["quota_window_key"] = b.QuotaWindowKey

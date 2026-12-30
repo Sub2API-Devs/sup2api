@@ -72,6 +72,8 @@ export interface AccountSaveDeps {
   autoDisable: AutoDisablePolicy
   /** The proxy_url to send instead of proxy_id ('' sends proxy_id). */
   proxyUrlToSend: () => string
+  /** Settles what a pasted proxy leaves open; false (with the error shown) when it cannot. */
+  resolveProxy: () => Promise<boolean>
   /** The plugin form's credentials; null when it refuses them (it shows why). */
   collectCredentials(): Promise<Record<string, unknown> | null>
   showCredentialErrors(cred: Record<string, string>): void

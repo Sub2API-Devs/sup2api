@@ -97,6 +97,7 @@ func TestEmailsMatchWhateverTheirCase(t *testing.T) {
 // Nobody saved the form after the first authorization, so the second one brings the same agent_id.
 func TestAuthorizingTwiceBeforeSaving(t *testing.T) {
 	e := newEnv(t)
+	must(t, e.eng.UpdateSettings(t.Context(), []byte(`{"web_sso_enabled":true}`)))
 	options := `"name":"legacy","agent_id":"` + legacyAgent + `","upsert_by_identity":true`
 	pkce := func() reply {
 		start := e.want(e.do("POST", "/api/v1/oauth/grok/start", e.admin, `{`+options+`}`), 200)

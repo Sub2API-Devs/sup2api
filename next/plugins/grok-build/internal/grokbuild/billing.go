@@ -21,12 +21,18 @@ const (
 	superGrokHeavyLimitCents = 150000.0
 )
 
-// POST /billing/probe is the billing of one account for its detail tab. It
-// does not write the quota snapshot (a refresh of the usage does, quota.go).
+// usageWithMonthlyBill has grok-hub ask xAI for the monthly bill too.
+const usageWithMonthlyBill = subhubclient.HubAccountUsagePath + "?include_monthly=true"
+
+// POST /billing/probe is the billing of one account for its detail tab, with
+// the monthly bill: somebody asked to see it. It does not write the quota snapshot (a refresh of the usage does, quota.go).
 func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 	acc, bad := p.accountOf(ctx, req, manifest.AccountsRead)
 	if bad != nil {
 		return bad, nil
+	}
+	if err := p.hub.EnsureProxySynced(ctx, acc.GetId()); err != nil {
+		return pluginsdk.ErrorResponse(http.StatusConflict, subhubclient.CodeProxySyncRejected, status.Convert(err).Message()), nil
 	}
 	base, err := p.hubAddress()
 	if err != nil {
@@ -37,7 +43,7 @@ func (p *Plugin) handleBillingProbe(ctx context.Context, req *pluginv1.HTTPReque
 		return pluginsdk.ErrorResponse(http.StatusBadRequest, "account_not_migrated", status.Convert(err).Message()), nil
 	}
 	r, err := subhubclient.SendJSON(ctx, p.host(), subhubclient.Request{
-		Method: http.MethodGet, URL: base + subhubclient.HubAccountUsagePath, Bearer: key,
+		Method: http.MethodGet, URL: base + usageWithMonthlyBill, Bearer: key,
 	})
 	if bad := subhubclient.MapHTTPFailure(HubIdentity, r, err, key); bad != nil {
 		return bad, nil

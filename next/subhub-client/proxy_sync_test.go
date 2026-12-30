@@ -32,6 +32,15 @@ func (p *proxySync) event(t *testing.T, fields ...string) error {
 	return err
 }
 
+// last is the last request the hub got.
+func (p *proxySync) last() string {
+	sent := p.h.sent()
+	if len(sent) == 0 {
+		return ""
+	}
+	return sent[len(sent)-1]
+}
+
 func (p *proxySync) code(t *testing.T) string {
 	t.Helper()
 	issue, _, err := NewAccountIssueStore(p.h.fn(), "").GetIssue(t.Context(), 1)
@@ -65,19 +74,54 @@ func TestSyncerTakesAccountWithRefusedProxyOutOfUse(t *testing.T) {
 		}
 	}
 
-	// A change of the name alone settles nothing.
-	p.status = 200
-	if err := p.event(t, "name"); err != nil || p.code(t) != CodeProxySyncRejected {
-		t.Fatalf("after a name change: %q, %v", p.code(t), err)
+	// Saving the account again, without touching the proxy, has it retried:
+	// in vain while the hub still refuses it.
+	const retried = `PATCH /api/v1/accounts/5 {"name":"n","proxy_url":"http://u:pass@p:80"}`
+	if err := p.event(t, "name"); err != nil || p.code(t) != CodeProxySyncRejected || !strings.HasSuffix(p.last(), retried) {
+		t.Fatalf("saved while refused: %q, %v, sent %s", p.code(t), err, p.last())
 	}
-	// The next proxy is taken; the account stays disabled for another reason.
-	p.h.status = "disabled"
-	if err := p.event(t, "proxy"); err != nil || p.code(t) != "" {
-		t.Fatalf("after another proxy: %q, %v", p.code(t), err)
+	// What is no save of an administrator retries nothing.
+	n := len(p.h.requests)
+	for _, fields := range [][]string{nil, {"status"}} {
+		if err := p.event(t, fields...); err != nil || len(p.h.requests) != n {
+			t.Fatalf("%v sent %v, %v", fields, p.h.sent()[n:], err)
+		}
+	}
+	// Taken now; the account stays disabled for another reason.
+	p.status, p.h.status = 200, "disabled"
+	if err := p.event(t, "name"); err != nil || p.code(t) != "" || !strings.HasSuffix(p.last(), retried) {
+		t.Fatalf("saved once the hub is put right: %q, %v, sent %s", p.code(t), err, p.last())
 	}
 	st = p.h.states[len(p.h.states)-1].GetState()
-	if len(p.h.states) != 2 || st.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || st.GetClearReasonPrefix() != ReasonProxySyncRejected {
+	if len(p.h.states) != 3 || st.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || st.GetClearReasonPrefix() != ReasonProxySyncRejected {
 		t.Errorf("states %v", p.h.states)
+	}
+}
+
+// A refused removal of the proxy is retried by a save as well. An account
+// without a proxy whose removal nobody refused keeps the one only the hub knows.
+func TestSyncerRetriesRefusedProxyRemoval(t *testing.T) {
+	const nameOnly = `PATCH /api/v1/accounts/5 {"name":"n"}`
+	p := newProxySync(t)
+	p.h.accounts[1].Proxy = nil
+	p.status = 200
+	if err := p.event(t, "name"); err != nil || !strings.HasSuffix(p.last(), nameOnly) {
+		t.Fatalf("healthy account: %v, sent %s", err, p.last())
+	}
+	p.status = 422
+	if err := p.event(t, "proxy_id"); err != nil || p.code(t) != CodeProxySyncRejected {
+		t.Fatalf("removal: %q, %v", p.code(t), err)
+	}
+	p.status = 200
+	if err := p.event(t, "name"); err != nil || p.code(t) != "" || !strings.HasSuffix(p.last(), `{"clear_proxy":true,"name":"n"}`) {
+		t.Fatalf("saved once the hub is put right: %q, %v, sent %s", p.code(t), err, p.last())
+	}
+	st := p.h.states[len(p.h.states)-1].GetState()
+	if st.GetAction() != pluginv1.AccountAutomaticState_ACTION_CLEAR || st.GetClearReasonPrefix() != ReasonProxySyncRejected {
+		t.Errorf("state %v", st)
+	}
+	if err := p.event(t, "name"); err != nil || !strings.HasSuffix(p.last(), nameOnly) {
+		t.Fatalf("settled account: %v, sent %s", err, p.last())
 	}
 }
 

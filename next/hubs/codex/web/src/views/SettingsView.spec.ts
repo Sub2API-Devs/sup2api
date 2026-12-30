@@ -56,6 +56,22 @@ describe('SettingsView', () => {
     })
   })
 
+  it('requires no proxy unless the operator turns it on', async () => {
+    mockedRequest.mockResolvedValue(serverSettings)
+    const wrapper = mount(SettingsView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    const toggle = wrapper.get('input[role="switch"][aria-label="强制使用代理"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(wrapper.text()).toContain('未配置代理的账号由客户端直接连接上游')
+    await toggle.setValue(true)
+    await wrapper.findAll('.cxh-header-btns button')[1].trigger('click')
+    await flushPromises()
+    expect(mockedRequest).toHaveBeenLastCalledWith('/api/v1/settings', {
+      method: 'PUT',
+      body: expect.objectContaining({ require_proxy: true })
+    })
+  })
+
   it('locks the form while saving', async () => {
     mockedRequest.mockResolvedValueOnce(serverSettings)
     const wrapper = mount(SettingsView, { global: { plugins: [ElementPlus] } })

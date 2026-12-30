@@ -145,6 +145,8 @@ export interface HubRemoteSettings {
   session_pool_size: number
   session_ttl_minutes: number
   proactive_refresh_enabled: boolean
+  require_proxy: boolean
+  web_sso_enabled: boolean
 }
 
 export type HubSettingsResponse = HubSettingsAnswer<HubRemoteSettings>

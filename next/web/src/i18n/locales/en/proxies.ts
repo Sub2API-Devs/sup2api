@@ -1,6 +1,7 @@
 export default {
   title: 'Proxies',
   description: 'Outbound proxies used by accounts to reach upstream providers.',
+  gatewayTestHint: 'Test here checks general outbound connectivity and the exit IP from the current sup2api gateway node. Whether a subscription account (Codex, Grok and others) reaches its official upstream through a proxy is tested in the account dialog with “Test proxy”, by the subprocess of its Hub.',
   create: 'New proxy',
   editTitle: 'Edit proxy {name}',
   protocol: 'Protocol',

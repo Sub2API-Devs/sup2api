@@ -82,8 +82,11 @@ func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest)
 }
 
 // BuildTestRequest builds an ephemeral probe request to codex-hub /v1/responses or /v1/images/generations.
-func (p *Plugin) BuildTestRequest(_ context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
+func (p *Plugin) BuildTestRequest(ctx context.Context, in *pluginv1.BuildTestRequestRequest) (*pluginv1.BuildTestRequestResponse, error) {
 	acc := in.GetAccount()
+	if err := p.acct.EnsureProxySynced(ctx, acc.GetId()); err != nil {
+		return nil, err
+	}
 	creds, err := acctpkg.AccountCredentials(acc)
 	if err != nil {
 		return nil, err

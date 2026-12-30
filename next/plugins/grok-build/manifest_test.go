@@ -21,11 +21,11 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json decode: %v", err)
 	}
-	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.0" || m.Runtime != "grpc" {
+	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.1" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
-	// Core 0.3.33: the first to take the form of /grok/v1/stt (request.multipart, CONTRACTS §180).
-	if m.HostCompat != ">=0.3.33 <0.4.0" {
+	// Core 0.3.34: the first to take accountTypes[].proxyTest (CONTRACTS §179.7).
+	if m.HostCompat != ">=0.3.34 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -52,6 +52,9 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	// Every type queries its credits on a force refresh only (no autoRefresh),
 	// keyed by billing period (quota.go periodWindowKey).
 	for _, at := range m.AccountTypes {
+		if !at.ProxyTest {
+			t.Errorf("%s: grok-hub does not test its proxies", at.ID)
+		}
 		q := at.Quota
 		if q == nil || !q.Query || q.AutoRefresh || len(q.Headers) != 0 || len(q.Events) != 0 {
 			t.Errorf("%s quota = %+v, want query without autoRefresh", at.ID, q)

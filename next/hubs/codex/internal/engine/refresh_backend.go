@@ -130,6 +130,9 @@ func (e *Engine) requestRefresh(ctx context.Context, in hubcore.RefreshInput) (h
 	if !ok {
 		return hubcore.RefreshOutput{}, errors.New("engine: refresh without an account")
 	}
+	if err := e.checkProxyRequired(data.info.ProxyURL); err != nil {
+		return hubcore.RefreshOutput{}, err
+	}
 	agent := data.creds.ResolveAgent(e.Settings())
 	bodyBytes, _ := json.Marshal(refreshWireBody{
 		ClientID:      CodexClientID,

@@ -177,6 +177,12 @@ func (s *Server) applyPatch(c *gin.Context, id int64) (*store.AccountView, bool)
 	if !s.validProxy(c, text(req.ProxyURL)) {
 		return nil, false
 	}
+	if req.ProxyURL != nil && text(req.ProxyURL) == "" {
+		if err := s.cfg.Engine.CheckProxyRemoval(); err != nil {
+			s.respondError(c, err)
+			return nil, false
+		}
+	}
 	if err := engine.ValidateName(text(req.Name)); err != nil {
 		s.respondError(c, err)
 		return nil, false
@@ -295,13 +301,16 @@ func (s *Server) refreshUsage(c *gin.Context, v *store.AccountView) {
 	hubhttp.RespondData(c, http.StatusOK, gin.H{"account": s.accountFor(c, *view), "usage": usage})
 }
 
+// queryUsage asks xAI for the usage. The monthly bill, which the official client never reads, is part of it only when
+// the caller wants to see it.
 func (s *Server) queryUsage(c *gin.Context, id int64) (*grok.Billing, *store.AccountView, error) {
 	ctx := c.Request.Context()
 	acc, err := s.cfg.Engine.LoadAccount(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	usage, err := s.cfg.Engine.QueryBilling(ctx, acc)
+	monthly := c.Query("include_monthly")
+	usage, err := s.cfg.Engine.QueryBillingWithMonthly(ctx, acc, monthly == "true" || monthly == "1")
 	if err != nil {
 		return nil, nil, err
 	}

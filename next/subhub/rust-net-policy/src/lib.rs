@@ -16,7 +16,7 @@ pub use host::{
     check_host, clean_host, is_blocked_hostname, is_metadata_hostname, is_single_label_hostname,
 };
 pub use ip::{is_cloud_metadata_ip, is_forbidden_ip, is_public_ip};
-pub use proxy::{extract_private_proxy_domain_host, normalize_proxy_url};
+pub use proxy::{check_proxied_target, extract_private_proxy_domain_host, normalize_proxy_url};
 pub use target::{is_redirect_target_allowed, validate_url_policy, MAX_REDIRECTS};
 
 /// What every refused address or host is reported as.

@@ -6,23 +6,22 @@ use std::net::SocketAddr;
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
-use subhub_net_policy::{
-    check_host, check_lookup_host, check_resolved_addrs, clean_host, MAX_REDIRECTS,
-};
+use subhub_net_policy::{check_lookup_host, check_resolved_addrs, clean_host, MAX_REDIRECTS};
 pub(crate) use subhub_net_policy::{
-    extract_private_proxy_domain_host, is_blocked_hostname, is_cloud_metadata_ip,
-    is_metadata_hostname, is_public_ip, is_redirect_target_allowed, validate_url_policy,
+    check_proxied_target, extract_private_proxy_domain_host, is_blocked_hostname,
+    is_cloud_metadata_ip, is_metadata_hostname, is_public_ip, is_redirect_target_allowed,
+    validate_url_policy,
 };
 use tokio::net::lookup_host;
 
-/// Validates a proxy URL, keeping `socks5` and `socks5h` apart as configured
-/// (CONTRACTS §143.1).
+/// Validates a proxy URL and lowercases its scheme. `socks5` and `socks5h` are dialed as
+/// configured, never turned into each other (CONTRACTS §143.1).
 pub(crate) fn normalize_proxy_url(
     raw: &str,
     allow_private: bool,
     allow_private_proxy: bool,
 ) -> Result<String, String> {
-    subhub_net_policy::normalize_proxy_url(raw, allow_private || allow_private_proxy, false)
+    subhub_net_policy::normalize_proxy_url(raw, allow_private || allow_private_proxy)
 }
 
 pub(crate) struct GuardedDnsResolver {
@@ -51,19 +50,6 @@ impl Resolve for GuardedDnsResolver {
             let addrs = resolve_guarded(&host, allow_private).await?;
             Ok(Box::new(addrs.into_iter()) as Addrs)
         })
-    }
-}
-
-/// Refuses a target that is not public, for requests a private proxy would resolve and
-/// reach on our behalf.
-pub(crate) async fn ensure_public_resolved_host(host: &str) -> Result<(), String> {
-    if check_host(host, false, false)?.is_some() {
-        return Ok(());
-    }
-    match resolve_guarded(host, false).await {
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(e.to_string()),
-        Err(e) => Err(format!("connect failed: {e}")),
     }
 }
 

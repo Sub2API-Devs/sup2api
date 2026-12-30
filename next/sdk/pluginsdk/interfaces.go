@@ -100,6 +100,16 @@ type CredentialRefresher interface {
 	ParseRefreshResponse(context.Context, *pluginv1.ParseRefreshResponseRequest) (*pluginv1.RefreshResult, error)
 }
 
+// ProxyTester is implemented by account types that test a proxy against their
+// real upstream themselves and declare manifest accountTypes[].proxyTest
+// (CONTRACTS §179.7), e.g. through the service that sends their requests. The
+// host checks who may use the proxy before it asks, and tries the protocols of
+// an address without a scheme one by one. Optional: a Platform without it
+// answers UNIMPLEMENTED and the host tests the proxy from its own node.
+type ProxyTester interface {
+	TestProxy(context.Context, *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error)
+}
+
 // Hook mirrors pluginv1.HookServiceServer ("gateway.hook.v1").
 type Hook interface {
 	OnGatewayRequest(context.Context, *pluginv1.GatewayRequestHookRequest) (*pluginv1.GatewayRequestHookResponse, error)

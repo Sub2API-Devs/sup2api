@@ -53,10 +53,10 @@ const (
 // ---- mock xAI
 
 type xaiCall struct {
-	Path, Token string
-	Header      http.Header
-	Order       []string // header names as they came in
-	Body        []byte   // decoded
+	Path, Query, Token string
+	Header             http.Header
+	Order              []string // header names as they came in
+	Body               []byte   // decoded
 }
 
 type xaiAnswer struct {
@@ -135,7 +135,7 @@ func (x *mockXAI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	call := xaiCall{Path: r.URL.Path, Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), Header: r.Header.Clone(),
+	call := xaiCall{Path: r.URL.Path, Query: r.URL.RawQuery, Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), Header: r.Header.Clone(),
 		Order: r.Context().Value(headConnKey{}).(*headConn).headerNames(), Body: body}
 	x.mu.Lock()
 	x.seq++
@@ -175,6 +175,8 @@ func xaiSuccess(c xaiCall, n int, percent float64) *xaiAnswer {
 	case "/v1/billing":
 		end := time.Now().Add(72 * time.Hour).UTC().Format(time.RFC3339)
 		return &xaiAnswer{body: fmt.Sprintf(`{"config":{"creditUsagePercent":%g,"currentPeriod":{"type":"PERIOD_TYPE_WEEKLY","end":%q},"monthlyLimit":{"val":15000},"used":{"val":100}}}`, percent, end)}
+	case "/v1/models": // nobody but a proxy test asks, which has no login
+		return &xaiAnswer{status: http.StatusUnauthorized, body: `{"error":"no token"}`}
 	case "/v1/responses":
 		done := fmt.Sprintf(`{"id":"resp_%d","object":"response","status":"completed","model":%q,"output":[{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"pong %d","annotations":[]}]}],"usage":{"input_tokens":18,"output_tokens":7,"total_tokens":25}}`, n, name, n)
 		if !stream {
@@ -223,6 +225,18 @@ func (x *mockXAI) since(n int) []xaiCall {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(x.calls[n:]), func(c xaiCall) bool { return c.Path == "/v1/billing" })
+}
+
+// billing returns the queries of the usage calls made with token.
+func (x *mockXAI) billing(token string) (queries []string) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for _, c := range x.calls {
+		if c.Path == "/v1/billing" && c.Token == token {
+			queries = append(queries, c.Query)
+		}
+	}
+	return queries
 }
 
 func (x *mockXAI) count() int {
@@ -579,7 +593,83 @@ func TestRealGrokHubEndToEnd(t *testing.T) {
 	t.Run("media", e.testMedia)
 	t.Run("legacy account", func(t *testing.T) { e.testLegacyAccount(t, legacy) })
 	t.Run("verdicts", e.testVerdicts)
+	t.Run("proxy test", e.testProxyTest)
+	t.Run("usage", e.testUsage)
 	t.Run("account events", e.testAccountEvents)
+}
+
+// testProxyTest tests a proxy from the account form: the core hands it to the plugin, which has grok-hub's helper ask xAI
+// through it.
+func (e *grokE2E) testProxyTest(t *testing.T) {
+	const route = "/account-types/grok_build/grok_oauth/proxy/test"
+	exit := newRealHubTrackingProxy(t)
+	saved := e.newProxy("test-exit", exit.port)
+	node2 := e.nodes[1].admin()
+	node2.login()
+	xaiHost, hubHost := strings.TrimPrefix(e.xai.srv.URL, "http://"), strings.TrimPrefix(e.hubURL, "http://")
+	for name, choice := range map[string]map[string]any{
+		"saved proxy": {"proxy_id": saved}, "pasted proxy": {"proxy_url": fmt.Sprintf("http://owner:e2e-proxy-secret@127.0.0.1:%d", exit.port)},
+	} {
+		for node, api := range []*codexWireAPI{e.api, node2} {
+			before, carried := e.xai.count(), exit.countHost(xaiHost)
+			res := api.mustOK(http.MethodPost, route, choice)
+			if !res.Get("ok").Bool() || res.Get("verdict").String() != "reachable" || res.Get("status_code").Int() != http.StatusUnauthorized ||
+				res.Get("via").String() != "grok-hub / sub2api-grok-cli" || strings.Contains(res.Raw, "e2e-proxy-secret") {
+				t.Errorf("node %d, %s: %s", node+1, name, res.Raw)
+			}
+			calls := e.xai.since(before)
+			if len(calls) != 1 || calls[0].Path != "/v1/models" || calls[0].Token != "" || calls[0].Header.Get("User-Agent") != grokUserAgent {
+				t.Fatalf("node %d, %s: calls of xAI %+v", node+1, name, calls)
+			}
+			if got := exit.countHost(xaiHost) - carried; got != 1 || exit.countHost(hubHost) != 0 {
+				t.Errorf("node %d, %s: the proxy carried %d calls to xAI and %d to grok-hub", node+1, name, got, exit.countHost(hubHost))
+			}
+			if os.Getenv("GROK_E2E_EMBEDDED_HUB_BIN") != "" && calls[0].Header.Get("Accept-Encoding") != "gzip, br, deflate" {
+				t.Errorf("node %d, %s: not sent by the real helper: %v", node+1, name, calls[0].Header)
+			}
+		}
+	}
+
+	gone, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := gone.Addr().(*net.TCPAddr).Port
+	_ = gone.Close()
+	before := e.xai.count()
+	dead := e.api.mustOK(http.MethodPost, route, map[string]any{"proxy_id": e.newProxy("test-dead", port)})
+	if dead.Get("ok").Bool() || dead.Get("verdict").String() != "proxy_error" || len(e.xai.since(before)) != 0 {
+		t.Errorf("a dead proxy: %s, %d calls of xAI", dead.Raw, len(e.xai.since(before)))
+	}
+}
+
+// testUsage: whatever refreshes the quota asks xAI for the credits alone; the billing tab asks for the monthly bill too.
+func (e *grokE2E) testUsage(t *testing.T) {
+	const credits = "format=credits"
+	tn := e.newTenant(t, "usage", nil)
+	refresh := func() {
+		t.Helper()
+		before := len(e.xai.billing(tn.token))
+		snap := e.api.mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota?force=true", tn.account), nil)
+		if snap.Get(`windows.#(key=="weekly").utilization`).String() == "" || len(e.xai.billing(tn.token)) == before {
+			t.Errorf("the refresh did not ask xAI: %s", snap.Raw)
+		}
+	}
+	refresh()
+	if got := e.xai.billing(tn.token); slices.ContainsFunc(got, func(q string) bool { return q != credits }) {
+		t.Errorf("a quota refresh asked for %q", got)
+	}
+	tab := e.api.mustOK(http.MethodPost, "/p/grok_build/billing/probe", map[string]any{"account_id": tn.account})
+	monthly := func() int {
+		return len(slices.DeleteFunc(e.xai.billing(tn.token), func(q string) bool { return q == credits }))
+	}
+	if tab.Get("monthly_limit_cents").Int() != 15000 || monthly() != 1 {
+		t.Errorf("billing tab: %s after %d monthly queries", tab.Raw, monthly())
+	}
+	refresh()
+	if monthly() != 1 {
+		t.Errorf("a refresh after the billing tab asked for the monthly bill: %q", e.xai.billing(tn.token))
+	}
 }
 
 func (e *grokE2E) fund(user int64) {

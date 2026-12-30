@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Connection, Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { AccountKeyResultBox, runPool } from '@subhub/web-kit'
-import { deleteAccount, refreshAccountUsage, testAccount } from '@/api/hub'
+import { deleteAccount, queryMonthlyBill, refreshAccountUsage, testAccount } from '@/api/hub'
 import type { GrokAccount } from '@/api/types'
 import AccountAuthDialog from '@/components/AccountAuthDialog.vue'
 import AccountEditDialog from '@/components/AccountEditDialog.vue'
@@ -107,9 +107,9 @@ async function handleQuickTest(row: GrokAccount) {
   await reload()
 }
 
-async function handleRefreshUsage(row: GrokAccount) {
+async function handleRefreshUsage(row: GrokAccount, query: (id: number) => Promise<void> = refreshAccountUsage) {
   await attempt(async () => {
-    await withBusy('usage', row.id, () => refreshAccountUsage(row.id))
+    await withBusy('usage', row.id, () => query(row.id))
     ElMessage.success(t('accounts.usageRefreshed', { id: row.id }))
   })
   // A failure can change the account's status too, such as a rejected token.
@@ -197,7 +197,8 @@ async function handleDelete(row: GrokAccount) {
         :filtered="filtered"
         @test="handleQuickTest"
         @test-model="(row: GrokAccount) => open(testDialog, row)"
-        @refresh-usage="handleRefreshUsage"
+        @refresh-usage="(row: GrokAccount) => handleRefreshUsage(row)"
+        @monthly-bill="(row: GrokAccount) => handleRefreshUsage(row, queryMonthlyBill)"
         @reauth="(row: GrokAccount) => open(authDialog, row)"
         @copy-key="handleCopyKey"
         @show-key="(row: GrokAccount) => attempt(() => showKey(row))"

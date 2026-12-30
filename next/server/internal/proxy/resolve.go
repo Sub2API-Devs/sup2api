@@ -128,5 +128,5 @@ func (s *Service) HTTPClientFor(_ context.Context, spec Spec) (*http.Client, err
 	if !s.opts.AllowPrivate && netguard.LiteralPrivate(spec.Host) {
 		return nil, core.ErrPermissionDenied.WithMessage("proxy address is private and not allowed")
 	}
-	return &http.Client{Transport: newTransport(specURL(spec), s.opts.AllowPrivate)}, nil
+	return &http.Client{Transport: newTransport(spec.URL(), s.opts.AllowPrivate)}, nil
 }

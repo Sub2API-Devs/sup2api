@@ -63,7 +63,15 @@ func startAPI(ctx context.Context, rt *hubmain.Runtime, cfg *config.Config, st *
 	if err != nil {
 		return nil, err
 	}
-	eng, err := engine.New(ctx, engine.Config{Endpoints: cfg.Endpoints, Store: st, Valkey: rt.Valkey, Bridge: br, Logger: rt.Log, OnRequestCompression: compression.Enable})
+	eng, err := engine.New(ctx, engine.Config{
+		Endpoints:            cfg.Endpoints,
+		Store:                st,
+		Valkey:               rt.Valkey,
+		Bridge:               br,
+		Logger:               rt.Log,
+		AllowPrivateProxy:    cfg.AllowPrivateProxy,
+		OnRequestCompression: compression.Enable,
+	})
 	if err != nil {
 		return nil, err
 	}

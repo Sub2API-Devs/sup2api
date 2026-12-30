@@ -437,6 +437,11 @@ type AccountType struct {
 	// plugin implements BuildRefreshRequest / ParseRefreshResponse to renew
 	// them (CONTRACTS §48). nil: the host never refreshes them.
 	Refresh *AccountRefresh `json:"refresh,omitempty"`
+	// ProxyTest declares that the plugin implements TestProxy: a proxy is
+	// tested against the type's real upstream the plugin's way (CONTRACTS
+	// §179.7). false: the host tests it from its own node. Needs hostCompat
+	// >= 0.3.34.
+	ProxyTest bool `json:"proxyTest,omitempty"`
 }
 
 // CustomUpstream reports whether a caller without account:settings:custom

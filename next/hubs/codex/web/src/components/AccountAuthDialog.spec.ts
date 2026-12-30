@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElDialog, ElMessage } from 'element-plus'
-import { apiRequest } from '@/kit'
+import { apiRequest, kit, testProxy } from '@/kit'
 import type { GptAccount } from '@/api/types'
 import { makeAccount } from '@/testing/accounts'
 import AccountAuthDialog from './AccountAuthDialog.vue'
 
 vi.mock('@/kit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/kit')>()),
-  apiRequest: vi.fn()
+  apiRequest: vi.fn(),
+  testProxy: vi.fn()
 }))
 enableAutoUnmount(afterEach)
 
@@ -18,7 +19,7 @@ const customAccount = makeAccount({ originator: 'custom', user_agent: 'custom/1.
 async function openDialog(reauthAccount: GptAccount | null) {
   const wrapper = mount(AccountAuthDialog, {
     props: { visible: false, reauthAccount },
-    global: { plugins: [ElementPlus], stubs: { teleport: true, transition: true } }
+    global: { plugins: [ElementPlus, kit], stubs: { teleport: true, transition: true } }
   })
   await wrapper.setProps({ visible: true })
   await flushPromises()
@@ -57,6 +58,19 @@ const FLOWS = [
 ] as const
 
 describe('AccountAuthDialog', () => {
+  it('tests the proxy typed in, else the saved one of the account', async () => {
+    vi.mocked(testProxy).mockResolvedValue({ ok: false, verdict: 'proxy_error', latency_ms: 5 })
+    const fresh = await openDialog(null)
+    const button = (dialog: Dialog) => dialog.get('[data-testid="proxy-test-button"]')
+    expect(button(fresh).attributes('disabled')).toBeDefined()
+    await fresh.findAll('.cxh-auth-common-form input')[1].setValue(' http://h:1 ')
+    await button(fresh).trigger('click')
+    expect(testProxy).toHaveBeenLastCalledWith({ proxy_url: 'http://h:1' })
+    const again = await openDialog(makeAccount({ proxy_display: 'http://u***@h:1' }))
+    await button(again).trigger('click')
+    expect(testProxy).toHaveBeenLastCalledWith({ account_id: 7 })
+  })
+
   beforeEach(() => {
     vi.useFakeTimers()
     vi.spyOn(ElMessage, 'success').mockReturnValue(undefined as never)

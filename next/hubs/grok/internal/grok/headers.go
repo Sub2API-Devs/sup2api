@@ -88,10 +88,12 @@ func (c APICall) sampling(cliProxy bool) Headers {
 	return h
 }
 
-// query is what the billing and model list requests send.
+// query is what the billing and model list requests send. A check of the way to xAI has no token.
 func (c APICall) query(cliProxy bool) Headers {
 	var h Headers
-	h.add("authorization", "Bearer "+c.AccessToken)
+	if c.AccessToken != "" {
+		h.add("authorization", "Bearer "+c.AccessToken)
+	}
 	if cliProxy {
 		h.add("x-xai-token-auth", tokenAuth)
 	}

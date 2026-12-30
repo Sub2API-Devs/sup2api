@@ -30,6 +30,10 @@ type Settings struct {
 	ProactiveRefreshEnabled *bool  `json:"proactive_refresh_enabled,omitempty"`
 	// RequestCompressionEnabled is a way out should xAI stop taking compressed requests.
 	RequestCompressionEnabled *bool `json:"request_compression_enabled,omitempty"`
+	// WebSSOEnabled allows ConvertSSO, whose browser steps the official client does not make.
+	WebSSOEnabled *bool `json:"web_sso_enabled,omitempty"`
+	// RequireProxy refuses every call to xAI that has no proxy.
+	RequireProxy *bool `json:"require_proxy,omitempty"`
 }
 
 // SettingsView is the answer of GET /settings: what applies, what was configured, and what would apply otherwise.
@@ -49,6 +53,8 @@ type SettingsView struct {
 	SessionTTLMinutes          int    `json:"session_ttl_minutes"`
 	ProactiveRefreshEnabled    bool   `json:"proactive_refresh_enabled"`
 	RequestCompressionEnabled  bool   `json:"request_compression_enabled"`
+	WebSSOEnabled              bool   `json:"web_sso_enabled"`
+	RequireProxy               bool   `json:"require_proxy"`
 }
 
 // Settings returns the current settings. The result must not be changed.
@@ -69,6 +75,7 @@ func (e *Engine) SettingsView() SettingsView {
 		SessionPoolSize:         s.poolSize(),
 		SessionTTLMinutes:       int(s.sessionTTL() / time.Minute),
 		ProactiveRefreshEnabled: s.proactiveRefresh(), RequestCompressionEnabled: s.requestCompression(),
+		WebSSOEnabled: s.webSSO(), RequireProxy: s.requireProxy(),
 	}
 }
 
@@ -106,7 +113,7 @@ func (c Config) parseSettings(s Settings, patch []byte) (Settings, error) {
 	}
 	// Decoding writes through pointers, and the old settings are still in use.
 	s.SessionPoolSize, s.SessionTTLMinutes, s.ProactiveRefreshEnabled = clone(s.SessionPoolSize), clone(s.SessionTTLMinutes), clone(s.ProactiveRefreshEnabled)
-	s.RequestCompressionEnabled = clone(s.RequestCompressionEnabled)
+	s.RequestCompressionEnabled, s.WebSSOEnabled, s.RequireProxy = clone(s.RequestCompressionEnabled), clone(s.WebSSOEnabled), clone(s.RequireProxy)
 	var given map[string]json.RawMessage
 	if len(patch) > 0 && (json.Unmarshal(patch, &s) != nil || json.Unmarshal(patch, &given) != nil) {
 		return invalid("expected a JSON object with valid field types / 需要字段类型正确的 JSON 对象")
@@ -151,6 +158,8 @@ func (s *Settings) baseURL(ep grok.Endpoints) string { return cmp.Or(s.DefaultBa
 func (s *Settings) poolSize() int                    { return valueOr(s.SessionPoolSize, defaultPoolSize) }
 func (s *Settings) proactiveRefresh() bool           { return valueOr(s.ProactiveRefreshEnabled, true) }
 func (s *Settings) requestCompression() bool         { return valueOr(s.RequestCompressionEnabled, true) }
+func (s *Settings) webSSO() bool                     { return valueOr(s.WebSSOEnabled, false) }
+func (s *Settings) requireProxy() bool               { return valueOr(s.RequireProxy, false) }
 
 func (s *Settings) sessionTTL() time.Duration {
 	return time.Duration(valueOr(s.SessionTTLMinutes, defaultTTLMinutes)) * time.Minute

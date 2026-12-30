@@ -3,7 +3,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { updateAccount } from '@/api/hub'
 import type { AutoMode, GptAccount, ThresholdDir, UpdateAccountPayload } from '@/api/types'
-import { t } from '@/kit'
+import { ProxyTestBox } from '@subhub/web-kit'
+import { t, testProxy } from '@/kit'
 import { formatAccountLabel } from '@/utils/format'
 import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
 import ClientIdentityFields from './ClientIdentityFields.vue'
@@ -142,6 +143,13 @@ async function handleSave() {
             class="cxh-mt-8"
             :placeholder="t('accountEdit.proxyPlaceholder')"
             clearable
+          />
+          <ProxyTestBox
+            :proxy-url="proxyMode === 'replace' ? form.proxy_url : ''"
+            :account-id="proxyMode === 'keep' ? account?.id : undefined"
+            :has-saved-proxy="Boolean(account?.proxy_display)"
+            :clear-proxy="proxyMode === 'clear'"
+            :test-fn="testProxy"
           />
         </div>
       </el-form-item>

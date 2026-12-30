@@ -93,7 +93,7 @@ afterEach(() => {
 })
 
 describe('CodexSettings', () => {
-  it('saves connection-only { hub_base_url, hub_api_key } locally and pushes edited 14 remote settings via PUT /hub/settings', async () => {
+  it('saves connection-only { hub_base_url, hub_api_key } locally and pushes edited 15 remote settings via PUT /hub/settings', async () => {
     const { w, core, settings, hubPuts } = await mountSettingsWithHub({ values: {} })
     expect(w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
     expect(settings.value()).toEqual(SETTINGS_DEFAULTS)
@@ -116,6 +116,7 @@ describe('CodexSettings', () => {
     await input(w, 'ws-max-connections').setValue('4')
     await input(w, 'telemetry-enabled').setValue(false)
     await input(w, 'encrypted-rectify-enabled').setValue(false)
+    await input(w, 'require-proxy').setValue(true)
     await input(w, 'auto-reset-enabled').setValue(true)
     await w.get('[data-testid="codex-settings-auto-reset-dir"] input[value="lte"]').setValue(true)
     await input(w, 'auto-reset-days').setValue('2.5')
@@ -141,6 +142,7 @@ describe('CodexSettings', () => {
         ws_max_connections: 4,
         telemetry_enabled: false,
         encrypted_rectify_enabled: false,
+        require_proxy: true,
         auto_reset_enabled: true,
         auto_reset_threshold_dir: 'lte',
         auto_reset_days: 2.5,
@@ -178,6 +180,7 @@ describe('CodexSettings', () => {
       ws_max_connections: 12,
       telemetry_enabled: false,
       encrypted_rectify_enabled: true,
+      require_proxy: true,
       auto_reset_enabled: true,
       auto_reset_threshold_dir: 'lte',
       auto_reset_days: 1.5,
@@ -519,6 +522,8 @@ describe('CodexSettings', () => {
       'settings.telemetryEnabledHint',
       'settings.encryptedRectifyEnabled',
       'settings.encryptedRectifyEnabledHint',
+      'settings.requireProxy',
+      'settings.requireProxyHint',
       'settings.automationGroup',
       'settings.automationGroupHint',
       'settings.autoResetEnabled',
@@ -672,6 +677,8 @@ describe('CodexSettings rules', () => {
     { name: 'telemetry not a boolean', set: { telemetry_enabled: 'yes' }, ok: false },
     { name: 'encrypted rectify disabled', set: { encrypted_rectify_enabled: false }, ok: true },
     { name: 'encrypted rectify not a boolean', set: { encrypted_rectify_enabled: 'yes' }, ok: false },
+    { name: 'proxy required', set: { require_proxy: true }, ok: true },
+    { name: 'proxy required not a boolean', set: { require_proxy: 'yes' }, ok: false },
     { name: 'auto reset enabled', set: { auto_reset_enabled: true }, ok: true },
     { name: 'auto reset not a boolean', set: { auto_reset_enabled: 'yes' }, ok: false },
     { name: 'auto reset threshold dir gte', set: { auto_reset_threshold_dir: 'gte' }, ok: true },
