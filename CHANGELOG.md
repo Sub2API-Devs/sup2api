@@ -11,7 +11,9 @@
 ### 核心 0.3.34、codex 0.9.9 与 grok_build 0.4.1（未发布；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub` 同步更新，也无迁移；插件协议 4、Host API 11 与宿主权限不变，两个插件的 `hostCompat` 改为 `>=0.3.34 <0.4.0`）：由 Hub 子程序实测代理、代理全路径生效
 
 - **⚠️ 升级顺序**：所有节点先升级到核心 0.3.34，再升级 `codex` 0.9.9 与 `grok_build` 0.4.1；核心要回退时，先把两个插件降回 0.9.8 与 0.4.0。
-- **所有账号类型都能在账号弹窗测试代理**（CONTRACTS §179.7）：已选的代理和新粘贴的代理都行，统一用核心接口 `POST /api/v1/account-types/:plugin_key/:type/proxy/test`。粘贴的地址没有协议头时，由核心依次尝试 `socks5`、`http`、`https`。默认由当前网关节点检查出网能力和出口 IP；插件可以在清单里声明 `accountTypes[].proxyTest`，实现 `PlatformService.TestProxy`，改为实测真实上游。
+- **所有账号类型都能在账号弹窗测试代理**（CONTRACTS §179.7）：已选的代理和新粘贴的代理都有同一个“测试代理”按钮，统一用核心接口 `POST /api/v1/account-types/:plugin_key/:type/proxy/test`。
+  - 没有声明 `proxyTest` 的账号类型，由当前网关节点检查出网能力和出口 IP；插件在清单里声明 `accountTypes[].proxyTest: true` 并实现 `PlatformService.TestProxy` 后，改为实测真实上游。
+  - 粘贴的地址没有协议头时，由核心依次尝试 `socks5`、`http`、`https`，把找到的协议补进输入框，地址留在输入框里。测试不新建代理记录，保存账号时才查找或新建。
 - **Codex 与 Grok 账号的“测试代理”实测官方上游**：账号已选的代理和新粘贴的代理，都经薄插件交给 Hub，由 `sub2api-codex-cli` 或 `sub2api-grok-cli` 经该代理访问官方上游，区分可达、出口 IP 被 Cloudflare/WAF 拦截、代理不可用和上游异常。
   - Hub 新增 `POST /api/v1/proxies/test`（未配置的 Hub 返回 `501`），薄插件经 `PlatformService.TestProxy` 转给它；两套 Hub 管理台的账号弹窗也有这个按钮（`@subhub/web-kit` 的 `ProxyTestBox`）。
   - “代理”管理页的测试不变，仍由当前网关节点检查，并在页面上注明。
