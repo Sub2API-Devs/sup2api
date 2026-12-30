@@ -31,7 +31,8 @@ const DEFAULTS: Required<Omit<GatewaySettings, typeof MAX_TOKENS>> = {
   queue_fallback_max_waiting: 0,
   queue_fallback_wait_seconds: 0,
   media_download_max_mb: 64,
-  max_request_body_mb: 128,
+  max_request_body_mb: 256,
+  max_inflight_body_mb: 0,
   plugin_answer_idle_timeout_ms: 0,
   converter_call_timeout_ms: 0
 }
@@ -50,6 +51,7 @@ const fields: Field[] = [
   { key: 'queue_fallback_max_waiting', queue: 'fallback' },
   { key: 'queue_fallback_wait_seconds', unit: 's', queue: 'fallback' },
   { key: 'max_request_body_mb', unit: 'MB' },
+  { key: 'max_inflight_body_mb', unit: 'MB' },
   { key: 'media_download_max_mb', unit: 'MB' },
   { key: 'plugin_answer_idle_timeout_ms', unit: 'ms', limit: true },
   { key: 'converter_call_timeout_ms', unit: 'ms', limit: true }
