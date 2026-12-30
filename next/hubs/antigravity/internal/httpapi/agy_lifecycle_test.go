@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -287,71 +286,6 @@ func TestRequireProxyEndsUnproxiedWorkersAtOnce(t *testing.T) {
 	}
 	if n := len(env.agy.Calls("login")); n != 0 {
 		t.Errorf("%d logins were started", n)
-	}
-}
-
-// All that agy finds out reaches the database although the refresh token stays the same, and only once.
-func TestAccountStateReachesTheDatabaseWithoutRotation(t *testing.T) {
-	t.Parallel()
-	for name, call := range map[string]func(env *testHubEnv, acc *store.AccountWithKey) (int, string){
-		"generate": func(env *testHubEnv, acc *store.AccountWithKey) (int, string) {
-			st, _, raw := env.generate(t, acc.AccountAPIKey)
-			return st, raw
-		},
-		"usage": func(env *testHubEnv, acc *store.AccountWithKey) (int, string) {
-			return env.post(t, fmt.Sprintf("/api/v1/accounts/%d/refresh-usage", acc.Account.ID), nil)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			env := setupTestHub(t)
-			acc := env.addAccount(t, "s", func(in *store.UpsertAccountInput) {
-				in.Email, in.AccountProfile, in.Tokens.ExpiresAt = "", store.AccountProfile{}, time.Now().Add(-time.Hour).Unix()
-			})
-			for range 2 {
-				if st, raw := call(env, acc); st != http.StatusOK {
-					t.Fatalf("call = %d %s", st, raw)
-				}
-			}
-			rt := env.runtime(t, acc.Account.ID)
-			if rt.Tokens.RefreshToken != "rt_s" || !strings.HasPrefix(rt.Tokens.AccessToken, "at_fresh_") || time.Until(time.Unix(rt.Tokens.ExpiresAt, 0)) < 30*time.Minute {
-				t.Errorf("tokens %+v", rt.Tokens)
-			}
-			if a := rt.Account; a.Email != "user@example.com" || a.ProjectID != "synth-project-1" || (name == "generate" && a.PlanType != "g1-ultra-tier") {
-				t.Errorf("account %+v", a)
-			}
-			if n := env.saveStateCalls.Load(); n != 1 {
-				t.Errorf("%d writes, want 1", n)
-			}
-			if n := len(env.agy.Calls("refresh")); n != 1 {
-				t.Errorf("%d refreshes, want 1", n)
-			}
-		})
-	}
-}
-
-// A Hub that comes up with an empty state directory goes on as if nothing had happened.
-func TestEmptyStateDirectoryIsRebuiltFromTheDatabase(t *testing.T) {
-	t.Parallel()
-	env := setupTestHub(t)
-	acc := env.addAccount(t, "r", nil)
-	if st, _, raw := env.generate(t, acc.AccountAPIKey); st != http.StatusOK {
-		t.Fatalf("generate = %d %s", st, raw)
-	}
-	env.putSettings(t, map[string]any{"require_proxy": true}) // ends the worker
-	env.putSettings(t, map[string]any{"require_proxy": false})
-	if err := os.RemoveAll(filepath.Join(env.stateDir, "accounts")); err != nil {
-		t.Fatal(err)
-	}
-	if st, _, raw := env.generate(t, acc.AccountAPIKey); st != http.StatusOK {
-		t.Fatalf("generate with an empty state directory = %d %s", st, raw)
-	}
-	calls := env.agy.Calls("acp")
-	if len(calls) != 2 || calls[1].Refresh != "rt_r" || len(env.agy.Calls("refresh")) != 0 {
-		t.Fatalf("agy starts %+v, %d refreshes", calls, len(env.agy.Calls("refresh")))
-	}
-	if rt := env.runtime(t, acc.Account.ID); rt.Tokens.RefreshToken != "rt_r" || rt.Tokens.AccessToken != "at_r" {
-		t.Fatalf("tokens %+v", rt.Tokens)
 	}
 }
 

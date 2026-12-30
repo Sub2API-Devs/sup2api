@@ -3,10 +3,13 @@ package engine
 import (
 	"cmp"
 	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 // AccountStateUpdate is what agy brought back about an account that the database does not know yet. Empty fields stay
@@ -21,23 +24,22 @@ type AccountStateUpdate struct {
 	PlanLabel    string
 }
 
-// newAccountState compares what agy left behind with acc. An access token only counts when it outlives the stored one
-// or belongs to a new refresh token.
+// newAccountState compares what agy left behind with acc. The access token and its expiry only count when they outlive
+// the stored ones or belong to a new refresh token. The stored expiry has whole seconds.
 func newAccountState(acc AccountRecord, state acp.AccountState) AccountStateUpdate {
 	var up AccountStateUpdate
 	if state.RotatedRefresh != strings.TrimSpace(acc.Tokens.RefreshToken) {
 		up.RefreshToken = state.RotatedRefresh
 	}
-	if state.AccessToken != acc.Tokens.AccessToken && (up.RefreshToken != "" || state.ExpiresAt.After(acc.Tokens.ExpiresAt)) {
+	newer := up.RefreshToken != "" || state.ExpiresAt.Unix() > acc.Tokens.ExpiresAt.Unix()
+	extended := state.ExpiresAt.After(time.Now()) // or it is the past date the Hub writes for an unknown expiry
+	if state.AccessToken != "" && newer && (state.AccessToken != acc.Tokens.AccessToken || extended) {
 		up.AccessToken, up.ExpiresAt = state.AccessToken, state.ExpiresAt
 	}
-	if up.AccessToken == "" {
-		up.ExpiresAt = time.Time{}
-	}
-	if strings.TrimSpace(acc.Email) == "" {
+	if !strings.EqualFold(state.DiscoveredEmail, strings.TrimSpace(acc.Email)) {
 		up.Email = state.DiscoveredEmail
 	}
-	if acc.ProjectID == "" {
+	if state.ProjectID != acc.ProjectID {
 		up.ProjectID = state.ProjectID
 	}
 	if state.PlanType != "" && state.PlanType != acc.PlanType {
@@ -72,15 +74,16 @@ func (e *Engine) persistAccountState(ctx context.Context, acc *AccountRecord, st
 	acc.apply(up)
 }
 
-// persistFailedTurnState keeps what agy found out before its turn failed, unless Google has revoked the authorization.
+// persistFailedState keeps what agy found out before it failed with err, unless Google has revoked the authorization.
 // The access token of a 401 is the one Google refused.
-func (e *Engine) persistFailedTurnState(ctx context.Context, acc *AccountRecord, ae *acp.ACPError) {
-	if ae.AuthRevoked {
-		return
-	}
-	state := ae.AccountState
-	if ae.Status == 401 {
-		state.AccessToken = ""
+func (e *Engine) persistFailedState(ctx context.Context, acc *AccountRecord, state acp.AccountState, err error) {
+	if ae, ok := errors.AsType[*acp.ACPError](err); ok {
+		if ae.AuthRevoked {
+			return
+		}
+		if ae.Status == http.StatusUnauthorized {
+			state.AccessToken = ""
+		}
 	}
 	e.persistAccountState(ctx, acc, state)
 }
@@ -99,7 +102,11 @@ func (e *Engine) saveLeftCredentials(accountID int64) bool {
 	if up == (AccountStateUpdate{}) {
 		return true
 	}
-	if err := e.accounts.SaveAccountState(ctx, accountID, acc.Tokens.RefreshToken, up); err != nil {
+	err = e.accounts.SaveAccountState(ctx, accountID, acc.Tokens.RefreshToken, up)
+	if errors.Is(err, hubcore.ErrCredentialsChanged) {
+		return true // the database has other credentials by now: those on disk are the former ones
+	}
+	if err != nil {
 		e.log.Warn("antigravity: credentials of the account's directory not saved", "account_id", accountID,
 			"error", e.Redact(err.Error(), acc.ProxyURL, acc.Tokens.RefreshToken, up.RefreshToken, up.AccessToken))
 		return false

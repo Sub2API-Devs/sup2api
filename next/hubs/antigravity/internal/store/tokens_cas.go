@@ -46,9 +46,9 @@ type AccountStateUpdate struct {
 	AccountProfile
 }
 
-// SaveAccountState stores what agy brought back from a run with usedRefreshToken, all of it or nothing. A new access
-// token lifts auth_expired. It fails with hubcore.ErrCredentialsChanged when the account holds another refresh token by
-// now. An older access token never replaces a newer one, and a known email is kept.
+// SaveAccountState stores what agy brought back from a run with usedRefreshToken, all of it or nothing. New tokens
+// lift auth_expired. It fails with hubcore.ErrCredentialsChanged when the account holds another refresh token by
+// now. An older access token never replaces a newer one.
 func (s *Store) SaveAccountState(ctx context.Context, id int64, usedRefreshToken string, up AccountStateUpdate) error {
 	return s.updateIfRefreshToken(ctx, id, usedRefreshToken, func(acc *Account, tok TokenPayload) (map[string]any, error) {
 		updates := map[string]any{}
@@ -58,14 +58,11 @@ func (s *Store) SaveAccountState(ctx context.Context, id int64, usedRefreshToken
 				return nil, err
 			}
 			updates["credentials_enc"], updates["token_expires_at"] = enc, subhubstore.UnixTime(tok.ExpiresAt)
-			if up.AccessToken != "" && acc.Status == StatusAuthExpired {
+			if acc.Status == StatusAuthExpired {
 				updates["status"], updates["status_reason"] = StatusActive, ""
 			}
 		}
-		if email := strings.TrimSpace(up.Email); email != "" && strings.TrimSpace(acc.Email) == "" {
-			updates["email"] = email
-		}
-		for column, value := range map[string]string{"project_id": up.ProjectID, "plan_type": up.PlanType, "plan_label": up.PlanLabel} {
+		for column, value := range map[string]string{"email": up.Email, "project_id": up.ProjectID, "plan_type": up.PlanType, "plan_label": up.PlanLabel} {
 			if value = strings.TrimSpace(value); value != "" {
 				updates[column] = value
 			}
@@ -79,7 +76,7 @@ func mergeNewTokens(tok *TokenPayload, up AccountStateUpdate) (changed bool) {
 	if rotated := strings.TrimSpace(up.RefreshToken); rotated != "" && rotated != tok.RefreshToken {
 		tok.RefreshToken, changed = rotated, true
 	}
-	if up.AccessToken != "" && up.AccessToken != tok.AccessToken && (changed || up.ExpiresAt > tok.ExpiresAt) {
+	if up.AccessToken != "" && (changed || up.ExpiresAt > tok.ExpiresAt) {
 		tok.AccessToken, tok.ExpiresAt, changed = up.AccessToken, up.ExpiresAt, true
 	}
 	return changed

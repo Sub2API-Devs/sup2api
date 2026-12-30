@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -134,8 +133,8 @@ func (e *Engine) fetchUsageDoc(ctx context.Context, acc *AccountRecord, settings
 		out = raw
 		if err == nil {
 			e.persistAccountState(ctx, acc, home.AccountState)
-		} else if home != nil && !isACPAuthRevoked(err) {
-			e.persistAccountState(ctx, acc, acp.AccountState{RotatedRefresh: home.RotatedRefresh})
+		} else if home != nil {
+			e.persistFailedState(ctx, acc, home.AccountState, err)
 		}
 		return err
 	})
@@ -143,11 +142,6 @@ func (e *Engine) fetchUsageDoc(ctx context.Context, acc *AccountRecord, settings
 		return nil, e.handleACPFailure(ctx, *acc, "", err, false)
 	}
 	return out, nil
-}
-
-func isACPAuthRevoked(err error) bool {
-	var ae *acp.ACPError
-	return errors.As(err, &ae) && ae.AuthRevoked
 }
 
 func (e *Engine) resolveAccountTimezone(acc AccountRecord) string {

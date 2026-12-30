@@ -168,7 +168,7 @@ func (e *Engine) withACPRecovery(ctx context.Context, acc *AccountRecord, call f
 	if !errors.As(err, &ae) || errors.As(err, &started) || ae.Status != http.StatusUnauthorized || ae.AuthRevoked || acc.ID <= 0 || acc.Tokens.RefreshToken == "" {
 		return err
 	}
-	e.persistFailedTurnState(ctx, acc, ae)
+	e.persistFailedState(ctx, acc, ae.AccountState, ae)
 	if stored, loadErr := e.accounts.GetAccountRecord(ctx, acc.ID); loadErr == nil && e.isCurrent(*acc) {
 		acc.Tokens = stored.Tokens // a parallel call may have brought a rotated token meanwhile
 	}
@@ -231,7 +231,7 @@ func (e *Engine) handleACPFailure(ctx context.Context, acc AccountRecord, upstre
 	var ae *acp.ACPError
 	hasAE := errors.As(err, &ae)
 	if hasAE {
-		e.persistFailedTurnState(ctx, &acc, ae)
+		e.persistFailedState(ctx, &acc, ae.AccountState, ae)
 	}
 	if he := abandonedCall(ctx, err); he != nil {
 		return he

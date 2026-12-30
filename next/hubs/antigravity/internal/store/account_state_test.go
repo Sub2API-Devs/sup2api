@@ -49,11 +49,11 @@ func TestSaveAccountState(t *testing.T) {
 		t.Fatalf("account %+v", a)
 	}
 
-	// An access token that ends earlier is an older one, and a known email stays.
+	// An access token that ends earlier is an older one. The profile follows Google.
 	if err := st.SaveAccountState(ctx, id, "rt-1", store.AccountStateUpdate{AccessToken: "at-old", ExpiresAt: 2_000_000_001, Email: "b@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := load(); got.Tokens.AccessToken != "at-2" || got.Account.Email != "a@example.com" {
+	if got := load(); got.Tokens.AccessToken != "at-2" || got.Account.Email != "b@example.com" || got.Account.ProjectID != "proj-1" {
 		t.Fatalf("after an older token: %+v", got)
 	}
 	// With a new refresh token its access token counts whenever it ends.

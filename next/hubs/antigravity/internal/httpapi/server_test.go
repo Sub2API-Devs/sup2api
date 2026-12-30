@@ -46,12 +46,14 @@ type testHubEnv struct {
 	agy            *agytest.CLI // unused when the test brings its own
 	adminKey       string
 	stateDir       string
+	schema         string
 	saveStateCalls *atomic.Int32
 }
 
 func setupTestHub(t *testing.T) *testHubEnv { return setupTestHubWithOptions(t, hubOptions{}) }
 
 type hubOptions struct {
+	schema         string        // of another Hub, whose database this one takes over
 	agyBin         string        // instead of agytest
 	lazyQuotaDelay time.Duration // 0: longer than any test, so that no quota query comes unasked
 }
@@ -62,7 +64,7 @@ func setupTestHubWithOptions(t *testing.T, opts hubOptions) *testHubEnv {
 	dsn := testpg.URL(t)
 	var rnd [5]byte
 	_, _ = rand.Read(rnd[:])
-	schema := "aghub_http_" + hex.EncodeToString(rnd[:])
+	schema := cmp.Or(opts.schema, "aghub_http_"+hex.EncodeToString(rnd[:]))
 
 	cipher, err := crypto.NewCipher("test-antigravity-hub-master-key-32bytes!!")
 	if err != nil {
@@ -150,7 +152,7 @@ func setupTestHubWithOptions(t *testing.T, opts hubOptions) *testHubEnv {
 
 	ts := httptest.NewServer(api.Handler())
 	t.Cleanup(ts.Close)
-	return &testHubEnv{srv: ts, st: st, eng: eng, agy: agy, adminKey: adminKey, stateDir: stateDir, saveStateCalls: &countingBackend.saveStateCalls}
+	return &testHubEnv{srv: ts, st: st, eng: eng, agy: agy, adminKey: adminKey, stateDir: stateDir, schema: schema, saveStateCalls: &countingBackend.saveStateCalls}
 }
 
 func dropTestSchema(dsn, schema string) {

@@ -144,7 +144,7 @@ func (p *Pool) wipeHome(slot *accountSlot, accountID int64) {
 }
 
 // LeftCredentials returns what a stopped account's directory still holds beyond refreshToken, the token the caller has
-// stored: a rotation, or a newer access token. It is empty when the file belongs to other credentials.
+// stored: a rotation, a newer access token, the profile. It is empty when the file belongs to other credentials.
 func (p *Pool) LeftCredentials(accountID int64, refreshToken string) AccountState {
 	slot := p.slot(accountID)
 	slot.files.Lock()
@@ -155,7 +155,7 @@ func (p *Pool) LeftCredentials(accountID int64, refreshToken string) AccountStat
 	if disk.refresh == "" || (rotated != "" && !rotatedOnDisk(homeDir, refreshToken)) {
 		return AccountState{}
 	}
-	return AccountState{RotatedRefresh: rotated, AccessToken: disk.access, ExpiresAt: disk.expiry, DiscoveredEmail: disk.email}
+	return AccountState{RotatedRefresh: rotated, AccessToken: disk.access, ExpiresAt: disk.expiry, DiscoveredEmail: disk.email, ProjectID: readCloudProject(homeDir)}
 }
 
 // SetRequireProxy says whether agy may only run through a proxy. Switching it on ends everything that runs without.
