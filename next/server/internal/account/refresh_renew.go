@@ -242,13 +242,13 @@ func (s *Service) callRefresh(ctx context.Context, bt core.AccountTypeBinding, a
 // buildRefresh asks the plugin to describe the refresh request.
 func buildRefresh(ctx context.Context, bt core.AccountTypeBinding, in *pluginv1.BuildRefreshRequestRequest) (_ *pluginv1.BuildRefreshRequestResponse, errType, msg string) {
 	built, err := bt.Client.BuildRefreshRequest(ctx, in)
-	switch status.Code(err) {
-	case codes.Unimplemented:
+	if status.Code(err) == codes.Unimplemented {
 		return nil, store.RefreshTransient, "plugin declares refresh but does not implement BuildRefreshRequest"
-	case codes.FailedPrecondition:
+	}
+	if ce, ok := failedPrecondition(err); ok {
 		// These credentials cannot be renewed at all (no refresh token):
 		// like a refusal, nothing changes until they do.
-		return nil, store.RefreshAuthRejected, status.Convert(err).Message()
+		return nil, store.RefreshAuthRejected, ce.Message
 	}
 	if err == nil && built == nil {
 		err = errors.New("empty response")

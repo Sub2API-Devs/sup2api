@@ -151,6 +151,11 @@ func TestProxyTestByThePlugin(t *testing.T) {
 		StatusCode: 403, LatencyMs: 7, ErrorCode: "waf", Message: "via http://***@h:1 and ****"}, got)
 	require.Len(t, e.asked, 1)
 	in := e.asked[0]
+	leaky := &pluginv1.TestProxyResponse{Verdict: "proxy_error", Via: "hub " + proxyTestPassword, ErrorCode: "refused_" + proxyTestPassword}
+	e.override(map[string]*pluginv1.TestProxyResponse{"http": leaky})
+	got, raw = e.test(e.uid, map[string]any{"proxy_id": e.savedID})
+	require.NotContains(t, raw, proxyTestPassword)
+	require.Equal(t, []string{"hub ****", "refused_****"}, []string{got.Via, got.ErrorCode})
 	require.Equal(t, []any{"apikey", e.accountOfAdmin, e.savedID, proxyTestPassword},
 		[]any{in.GetAccountType(), in.GetAccountId(), in.GetProxy().GetId(), in.GetProxy().GetPassword()})
 
