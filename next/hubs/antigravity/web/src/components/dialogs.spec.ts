@@ -36,7 +36,7 @@ describe('AccountAuthDialog', () => {
   const started = {
     session_id: 'sess-1',
     authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=x',
-    redirect_uri: 'http://localhost:8085/callback',
+    redirect_uri: 'https://antigravity.google/oauth-callback',
     expires_in: 600
   }
   const done = { account: accountDto({ id: 7 }), account_api_key: 'agh_ak_full_key' }
@@ -48,19 +48,19 @@ describe('AccountAuthDialog', () => {
     await get('input-proxy').setValue('socks5h://198.51.100.10:1080')
     await click('btn-oauth-start')
     expect(wrapper.get('a[target="_blank"]').attributes('href')).toBe(started.authorize_url)
-    expect(wrapper.text()).toContain('http://localhost:8085/callback')
+    expect(wrapper.text()).toContain('https://antigravity.google/oauth-callback')
     expect(wrapper.text()).toContain('链接 10 分钟内有效')
 
     expect(get('btn-oauth-finish').attributes('disabled')).toBeDefined()
-    await get('input-callback').setValue('http://localhost:8085/callback?error=access_denied')
+    await get('input-callback').setValue('https://antigravity.google/oauth-callback?error=access_denied')
     expect(get('callback-warning').text()).toContain('授权被拒绝')
-    await get('input-callback').setValue('http://localhost:8085/callback?state=s&code=4/0A')
+    await get('input-callback').setValue('https://antigravity.google/oauth-callback?state=s&code=4/0A')
     await click('btn-oauth-finish')
 
     const common = { name: 'new', proxy_url: 'socks5h://198.51.100.10:1080' }
     expect(calls.map((call) => call.body)).toEqual([
       common,
-      { ...common, session_id: 'sess-1', callback_url: 'http://localhost:8085/callback?state=s&code=4/0A' }
+      { ...common, session_id: 'sess-1', callback_url: 'https://antigravity.google/oauth-callback?state=s&code=4/0A' }
     ])
     expect(get('auth-result').text()).toContain('agh_ak_full_key')
     expect(get('auth-result').text()).toContain('Google AI Ultra')
@@ -137,13 +137,22 @@ describe('AccountAuthDialog', () => {
   })
 
   it('checks a proxy first and forgets the result once the address changes', async () => {
-    const calls = mockHub({ 'POST /api/v1/egress/check': egressDto({ asn_kind: 'idc', asn_risk: 'high', subnet_peers: [2] }) })
+    const calls = mockHub({
+      'POST /api/v1/proxies/test': {
+        ok: true,
+        status: 'ok',
+        status_code: 200,
+        latency_ms: 1321,
+        egress: egressDto({ ip: '', country: '', region: '', city: '', org: '', asn_kind: 'idc', asn_risk: 'high', subnet_peers: [2] })
+      }
+    })
     const { wrapper, get, click } = await open(AccountAuthDialog)
     await click('btn-precheck')
     expect(calls).toHaveLength(0)
     await get('input-proxy').setValue('http://198.51.100.9:80')
     await click('btn-precheck')
     expect(calls[0].body).toEqual({ proxy_url: 'http://198.51.100.9:80', account_id: 7 })
+    expect(get('precheck-report').text()).toContain('耗时 1321 ms')
     expect(get('precheck-report').text()).toContain('数据中心机房 · 高风险')
     expect(get('precheck-report').text()).toContain('同 /24 网段：#2')
     await get('input-proxy').setValue('http://198.51.100.8:80')
@@ -151,9 +160,24 @@ describe('AccountAuthDialog', () => {
   })
 })
 
+describe('ProxyField', () => {
+  it('shows no result when the proxy does not work', async () => {
+    mockHub({
+      'POST /api/v1/proxies/test': () => {
+        throw new HttpFailure(502, 'proxy_unreachable', 'The proxy did not answer / 代理无法连接')
+      }
+    })
+    const { wrapper, get, click } = await open(AccountAuthDialog)
+    await get('input-proxy').setValue('http://198.51.100.9:80')
+    await click('btn-precheck')
+    expect(wrapper.find('[data-testid="precheck-report"]').exists()).toBe(false)
+    expect(ElMessage.error).toHaveBeenCalled()
+  })
+})
+
 describe('AccountTestDialog', () => {
   const PATH = 'POST /api/v1/accounts/7/test'
-  const passed = { ok: true, status: 'ok', status_code: 200, transport: 'utls', model: 'm', response_model: 'gemini-x', latency_ms: 85, output_text: 'OK', input_tokens: 4, output_tokens: 2 }
+  const passed = { ok: true, status: 'ok', status_code: 200, transport: 'acp', model: 'm', response_model: 'gemini-x', latency_ms: 85, output_text: 'OK', input_tokens: 4, output_tokens: 2 }
 
   it('shows latency, transport and reply of a passed test and that notices were cleared', async () => {
     const calls = mockHub({ [PATH]: passed })
@@ -162,14 +186,14 @@ describe('AccountTestDialog', () => {
     expect(calls[0].body).toEqual({ model: 'gemini-2.5-flash', prompt: 'Reply with OK' })
     expect(get('test-ok').text()).toContain('验证与异常提示已清除')
     expect(get('metric-latency').text()).toContain('85 ms')
-    expect(get('metric-transport').text()).toContain('uTLS')
+    expect(get('metric-transport').text()).toContain('ACP')
     expect(get('metric-tokens').text()).toContain('4 / 2')
     expect(get('test-reply').text()).toBe('OK')
     expect(wrapper.emitted('completed')).toHaveLength(1)
   })
 
   it('sends a typed model and prompt', async () => {
-    const calls = mockHub({ [PATH]: { ...passed, transport: 'acp' } })
+    const calls = mockHub({ [PATH]: passed })
     const { wrapper, get, click } = await open(AccountTestDialog)
     const select = wrapper.getComponent(ElSelect)
     expect(select.findAllComponents({ name: 'ElOption' }).map((option) => option.props('value'))).toEqual([
@@ -186,7 +210,7 @@ describe('AccountTestDialog', () => {
 
   it('offers the latest verification page when the account still needs it', async () => {
     mockHub({
-      [PATH]: { ok: false, status: 'error', status_code: 403, transport: 'utls', latency_ms: 40, error_code: 'verification_required', message: 'Verify the account / 请验证账号', verify_url: VERIFY_URL, appeal_url: '' }
+      [PATH]: { ok: false, status: 'error', status_code: 403, transport: 'acp', latency_ms: 40, error_code: 'verification_required', message: 'Verify the account / 请验证账号', verify_url: VERIFY_URL, appeal_url: '' }
     })
     const { wrapper, get, click } = await open(AccountTestDialog)
     await click('btn-run-test')

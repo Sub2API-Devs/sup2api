@@ -31,8 +31,8 @@ const warnings = computed(() =>
 
 <template>
   <div class="agh-egress">
-    <div class="agh-egress-line">
-      <span class="cxh-mono agh-egress-ip">{{ egress.ip || t('egress.noIp') }}</span>
+    <div v-if="egress.ip || place" class="agh-egress-line">
+      <span v-if="egress.ip" class="cxh-mono agh-egress-ip">{{ egress.ip }}</span>
       <span v-if="place" class="agh-egress-note" data-testid="egress-place">{{ place }}</span>
     </div>
     <div class="agh-egress-line">

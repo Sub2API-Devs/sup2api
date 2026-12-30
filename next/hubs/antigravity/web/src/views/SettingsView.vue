@@ -51,40 +51,8 @@ async function handleSave() {
 
     <el-form v-if="form" :disabled="locked" class="agh-sections" @submit.prevent>
       <el-card shadow="never" class="cxh-card" :header="t('settings.secUpstream')">
-        <SettingRow :label="t('settings.engine')" :description="t('settings.engineDesc')">
-          <el-select v-model="form.upstream_engine" :aria-label="t('settings.engine')">
-            <el-option value="auto" :label="t('settings.engineAuto')" />
-            <el-option value="acp" :label="t('settings.engineAcp')" />
-            <el-option value="utls" :label="t('settings.engineUtls')" />
-          </el-select>
-        </SettingRow>
         <SettingRow :label="t('settings.agyBin')" :description="t('settings.agyBinDesc')">
           <el-input :model-value="form.agy_bin" disabled class="cxh-mono" :aria-label="t('settings.agyBin')" />
-        </SettingRow>
-        <SettingRow :label="t('settings.baseUrl')" :description="t('settings.baseUrlDesc')">
-          <el-input v-model.trim="form.upstream_base_url" class="cxh-mono" :aria-label="t('settings.baseUrl')" />
-        </SettingRow>
-        <SettingRow :label="t('settings.fallbackProject')" :description="t('settings.fallbackProjectDesc')">
-          <el-input v-model.trim="form.fallback_project_id" class="cxh-mono" :aria-label="t('settings.fallbackProject')" />
-        </SettingRow>
-        <SettingRow :label="t('settings.persona')" :description="t('settings.personaDesc')">
-          <el-select v-model="form.client_persona" :aria-label="t('settings.persona')">
-            <el-option value="cli" :label="t('settings.personaCli')" />
-            <el-option value="hub" :label="t('settings.personaHub')" />
-          </el-select>
-        </SettingRow>
-        <SettingRow :label="t('settings.clientVersion')" :description="t('settings.clientVersionDesc')">
-          <el-input v-model.trim="form.client_version" class="cxh-mono" :aria-label="t('settings.clientVersion')" />
-        </SettingRow>
-        <SettingRow :label="t('settings.utlsProfile')" :description="t('settings.utlsProfileDesc')">
-          <el-select v-model="form.utls_profile" :aria-label="t('settings.utlsProfile')">
-            <el-option value="golang" label="Go" />
-            <el-option value="chrome" label="Chrome" />
-            <el-option value="randomized" :label="t('settings.profileRandomized')" />
-          </el-select>
-        </SettingRow>
-        <SettingRow :label="t('settings.http2')" :description="t('settings.http2Desc')">
-          <el-switch v-model="form.utls_http2" :aria-label="t('settings.http2')" />
         </SettingRow>
         <SettingRow :label="t('settings.idleTimeout')" :description="t('settings.idleTimeoutDesc')" :error="idleError">
           <el-input-number v-model="form.session_idle_timeout_sec" :min="0" :max="86400" :step="60" :precision="0" value-on-clear="min" :aria-label="t('settings.idleTimeout')" />
@@ -100,9 +68,6 @@ async function handleSave() {
       <el-card shadow="never" class="cxh-card" :header="t('settings.secEgress')">
         <SettingRow :label="t('settings.requireProxy')" :description="t('settings.requireProxyDesc')">
           <el-switch v-model="form.require_proxy" :aria-label="t('settings.requireProxy')" />
-        </SettingRow>
-        <SettingRow :label="t('settings.verifyOnLogin')" :description="t('settings.verifyOnLoginDesc')">
-          <el-switch v-model="form.verify_egress_on_login" :aria-label="t('settings.verifyOnLogin')" />
         </SettingRow>
         <SettingRow :label="t('settings.blockIdc')" :description="t('settings.blockIdcDesc')">
           <el-switch v-model="form.block_datacenter_asn" :aria-label="t('settings.blockIdc')" />
@@ -130,9 +95,6 @@ async function handleSave() {
             <el-option v-for="host in form.high_risk_proxy_hosts" :key="host" :label="host" :value="host" />
           </el-select>
         </SettingRow>
-        <SettingRow :label="t('settings.checkUrl')" :description="t('settings.checkUrlDesc')">
-          <el-input v-model.trim="form.egress_check_url" class="cxh-mono" :aria-label="t('settings.checkUrl')" />
-        </SettingRow>
       </el-card>
 
       <el-card shadow="never" class="cxh-card" :header="t('settings.secQuota')">
@@ -153,9 +115,6 @@ async function handleSave() {
         </SettingRow>
         <SettingRow :label="t('settings.stripBilling')" :description="t('settings.stripBillingDesc')">
           <el-switch v-model="form.strip_billing_headers" :aria-label="t('settings.stripBilling')" />
-        </SettingRow>
-        <SettingRow :label="t('settings.gzipMin')" :description="t('settings.gzipMinDesc')">
-          <el-input-number v-model="form.gzip_request_min_bytes" :min="0" :max="134217728" :step="1024" :precision="0" value-on-clear="min" :aria-label="t('settings.gzipMin')" />
         </SettingRow>
       </el-card>
     </el-form>

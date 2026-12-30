@@ -41,7 +41,7 @@ func IPv4Subnet24(rawIP string) string {
 	return fmt.Sprintf("%d.%d.%d.0/24", ip4[0], ip4[1], ip4[2])
 }
 
-// ClassifyASNOrg categorizes an ipinfo org/ASN string into contract §2.4 enums ("isp"|"commercial"|"idc"|"unknown").
+// ClassifyASNOrg categorizes a network owner (org or ASN name) into contract §2.4 enums ("isp"|"commercial"|"idc"|"unknown").
 func ClassifyASNOrg(org string) (kind, risk, label string) {
 	s := strings.TrimSpace(org)
 	if s == "" {

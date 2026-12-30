@@ -80,7 +80,7 @@ export function formatExactTime(raw: string | null): string {
   return ms ? `${formatDateTime(ms)}:${String(new Date(ms).getSeconds()).padStart(2, '0')}` : '—'
 }
 
-const TRANSPORT_LABELS: Record<string, string> = { utls: 'uTLS', acp: 'ACP' }
+const TRANSPORT_LABELS: Record<string, string> = { acp: 'ACP' }
 
 export function transportLabel(transport: string): string {
   return TRANSPORT_LABELS[transport.toLowerCase()] ?? transport

@@ -21,6 +21,7 @@ import type {
   OAuthExchangePayload,
   OAuthStartResponse,
   OverviewStats,
+  ProxyTestResult,
   QuotaWindow,
   TestAccountPayload,
   TestAccountResult,
@@ -152,10 +153,11 @@ export async function checkAccountEgress(id: number): Promise<EgressReport | nul
   return normalizeEgress(r.egress)
 }
 
-/** Checks a proxy before it is saved; accountId keeps an account from being reported as its own neighbour. */
-export async function checkProxyEgress(proxyUrl: string, accountId?: number): Promise<EgressReport | null> {
+/** Sends agy through a proxy before it is saved; accountId keeps an account from being reported as its own neighbour. */
+export async function testProxy(proxyUrl: string, accountId?: number): Promise<ProxyTestResult> {
   const body = accountId ? { proxy_url: proxyUrl, account_id: accountId } : { proxy_url: proxyUrl }
-  return normalizeEgress(await apiRequest<unknown>('/api/v1/egress/check', { method: 'POST', body }))
+  const r = asRecord(await apiRequest<unknown>('/api/v1/proxies/test', { method: 'POST', body }))
+  return { latency_ms: num(r.latency_ms), egress: normalizeEgress(r.egress) }
 }
 
 function normalizeAuthResult(raw: unknown): AuthCompleteResult {
@@ -205,31 +207,21 @@ export async function testAccount(id: number, payload: TestAccountPayload): Prom
 
 /** One value of each setting's type; the values themselves are never shown or sent. */
 const SETTINGS_SHAPE: HubSettings = {
-  upstream_engine: '',
   agy_bin: '',
-  upstream_base_url: '',
-  fallback_project_id: '',
-  client_persona: '',
-  client_version: '',
-  utls_profile: '',
-  utls_http2: false,
   session_idle_timeout_sec: 0,
   max_active_sessions: 0,
   session_recycle_turns: 0,
   require_proxy: false,
-  verify_egress_on_login: false,
   block_datacenter_asn: false,
   block_same_subnet24: false,
   block_tainted_ip: false,
   block_shared_egress: false,
   high_risk_proxy_hosts: [],
-  egress_check_url: '',
   quota_gate_enabled: false,
   min_remaining_fraction: 0,
   block_banned_family_group: false,
   normalize_requests: false,
-  strip_billing_headers: false,
-  gzip_request_min_bytes: 0
+  strip_billing_headers: false
 }
 
 /**
