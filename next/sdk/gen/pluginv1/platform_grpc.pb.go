@@ -168,6 +168,10 @@ type PlatformServiceClient interface {
 	// states upstream facts only; the host stores and shows them, and never
 	// acts on them (no disabling, no scheduling change, no alert).
 	ParseBalanceResponse(ctx context.Context, in *ParseBalanceResponseRequest, opts ...grpc.CallOption) (*ParseBalanceResponseResponse, error)
+	// Tests whether a candidate proxy can reach the account type's real
+	// upstream, for account types declaring manifest accountTypes[].proxyTest.
+	// Optional: answer UNIMPLEMENTED and the host runs its built-in probe.
+	TestProxy(ctx context.Context, in *TestProxyRequest, opts ...grpc.CallOption) (*TestProxyResponse, error)
 }
 
 type platformServiceClient struct {
@@ -344,6 +348,15 @@ func (c *platformServiceClient) ParseBalanceResponse(ctx context.Context, in *Pa
 	return out, nil
 }
 
+func (c *platformServiceClient) TestProxy(ctx context.Context, in *TestProxyRequest, opts ...grpc.CallOption) (*TestProxyResponse, error) {
+	out := new(TestProxyResponse)
+	err := c.cc.Invoke(ctx, "/sub2api.plugin.v1.PlatformService/TestProxy", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // PlatformServiceServer is the server API for PlatformService service.
 // All implementations must embed UnimplementedPlatformServiceServer
 // for forward compatibility
@@ -494,6 +507,10 @@ type PlatformServiceServer interface {
 	// states upstream facts only; the host stores and shows them, and never
 	// acts on them (no disabling, no scheduling change, no alert).
 	ParseBalanceResponse(context.Context, *ParseBalanceResponseRequest) (*ParseBalanceResponseResponse, error)
+	// Tests whether a candidate proxy can reach the account type's real
+	// upstream, for account types declaring manifest accountTypes[].proxyTest.
+	// Optional: answer UNIMPLEMENTED and the host runs its built-in probe.
+	TestProxy(context.Context, *TestProxyRequest) (*TestProxyResponse, error)
 	mustEmbedUnimplementedPlatformServiceServer()
 }
 
@@ -548,6 +565,9 @@ func (UnimplementedPlatformServiceServer) BuildBalanceRequest(context.Context, *
 }
 func (UnimplementedPlatformServiceServer) ParseBalanceResponse(context.Context, *ParseBalanceResponseRequest) (*ParseBalanceResponseResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ParseBalanceResponse not implemented")
+}
+func (UnimplementedPlatformServiceServer) TestProxy(context.Context, *TestProxyRequest) (*TestProxyResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method TestProxy not implemented")
 }
 func (UnimplementedPlatformServiceServer) mustEmbedUnimplementedPlatformServiceServer() {}
 
@@ -858,6 +878,24 @@ func _PlatformService_ParseBalanceResponse_Handler(srv interface{}, ctx context.
 	return interceptor(ctx, in, info, handler)
 }
 
+func _PlatformService_TestProxy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TestProxyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(PlatformServiceServer).TestProxy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/sub2api.plugin.v1.PlatformService/TestProxy",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(PlatformServiceServer).TestProxy(ctx, req.(*TestProxyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // PlatformService_ServiceDesc is the grpc.ServiceDesc for PlatformService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -924,6 +962,10 @@ var PlatformService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ParseBalanceResponse",
 			Handler:    _PlatformService_ParseBalanceResponse_Handler,
+		},
+		{
+			MethodName: "TestProxy",
+			Handler:    _PlatformService_TestProxy_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
