@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import { useAutoRefresh } from '@sub2api/ui'
 import type { ApiKey } from '@/api/types'
 
@@ -22,19 +22,24 @@ export function useKeyRefresh({ list, loadUsage, paused }: Options) {
   const seconds = ref(10)
   const manual = ref(false)
   let usageAt = 0
-  let usageOf = ''
-  const lastUses = () => list.items.value.map((k) => `${k.id}:${k.last_used_at ?? ''}`).join()
+  /** The latest use of a listed key when the usage was loaded. */
+  let usedAt = 0
+  const lastUse = () => Math.max(0, ...list.items.value.map((k) => Date.parse(k.last_used_at ?? '') || 0))
+  const noteUse = () => {
+    usedAt = lastUse()
+  }
 
   async function refreshUsage() {
     if (!loadUsage) return
     usageAt = Date.now()
-    usageOf = lastUses()
     await loadUsage()
   }
 
   async function tick() {
     await list.reload()
-    if (Date.now() - usageAt >= USAGE_INTERVAL_MS && lastUses() !== usageOf) void refreshUsage()
+    if (Date.now() - usageAt < USAGE_INTERVAL_MS || lastUse() <= usedAt) return
+    noteUse()
+    void refreshUsage()
   }
   const auto = useAutoRefresh(tick, () => seconds.value * 1000, { enabled: () => !paused() })
 
@@ -42,12 +47,14 @@ export function useKeyRefresh({ list, loadUsage, paused }: Options) {
     if (manual.value) return
     manual.value = true
     try {
-      await Promise.all([list.reload(), refreshUsage()])
+      await Promise.all([list.reload().then(noteUse), refreshUsage()])
     } finally {
       manual.value = false
     }
   }
 
+  // The first usage is asked for together with the first list, whose uses it covers.
+  watch(list.items, noteUse, { once: true, flush: 'sync' })
   void refreshUsage()
 
   /** A load to show on the table: refreshes keep the rows as they are, or the table would flash every 10 s. */

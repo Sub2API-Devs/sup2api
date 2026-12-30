@@ -8,8 +8,9 @@ import (
 )
 
 // admissionTTL is how long an admission is remembered: longer than go-redis
-// takes over all the tries of one call.
-const admissionTTL = 15 * time.Second
+// takes over all the tries of one call, about 22 s by default (4 reads timing
+// out after 5 s each and the backoff between them).
+const admissionTTL = time.Minute
 
 // segments is the prelude of every script, whose ARGV[1] is clock. A script
 // reads all it needs before it writes.
