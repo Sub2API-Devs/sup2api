@@ -11910,7 +11910,8 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 控制台每次保存账号都带上掩码后的凭证。此前只要请求里有 `credentials`，`account.updated` 的 `changed_fields` 和审计 `account.update` 的 `fields` 就记 `credentials`，改个名字也会让插件（codex）当成换了凭证。现在：
 
 - 判断只做一次，在 `prepare` 里：还原掩码、插件规范化之后，凭证部分与已存明文按 JSON 语义比较（`sameJSON`：键顺序、空白不算变化，数字按原文比较），结果是 `prepared.secretChanged`；设置部分同样得到 `settingsChanged`。清空额度、写 `credentials_enc`、`changed_fields` 都用它。
-- `credentials`：凭证明文变了才有。`settings`：请求带了 `settings`，或随凭证提交的设置字段（如 `base_url`）变了（此前后者记成 `credentials`）。其余字段名仍表示“请求里带了”，不比较新旧值。
+- `credentials`：凭证明文变了才有。`settings`：请求带了 `settings`，或随凭证提交的设置字段（如 `base_url`）变了（此前后者记成 `credentials`）。除下一条的 `proxy_id` 外，其余字段名仍表示“请求里带了”，不比较新旧值。
+- `proxy_id`（核心 0.3.34 起）：账号最终的 `proxy_id` 与事务里锁定的那一行不同才有，经 `proxy_url` 换代理也算；`proxy_url` 仍表示“请求里带了”。控制台每次保存都带 `proxy_id`，此前没有代理的账号（`proxy_id: null`）改个名字也会记上它，薄插件随即向 Hub 发送 `clear_proxy`，清掉只存在 Hub 上的代理。
 - 凭证没变时不写 `credentials_enc`；凭证、设置、代理都没变时不清余额快照（§52.3）。`refreshSaved`（§48.3 第 5 条）照旧：已到期的凭证保存后立即续期。
 - 插件规范化改了已存的凭证（如 codex 给旧账号补 `installation_id`、把字符串 `expires_at` 改成数字）也算变化：写入的明文确实不同。每个账号最多一次，之后已是规范形式。
 
@@ -12204,7 +12205,7 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 规则只有两条：账号没有代理就直连；账号有代理，全部请求（含授权、续期、额度、测试）都走它，失败时不回退直连，也不用旧代理。
 
-**Hub 接口 `POST /api/v1/proxies/test`**（权限 `accounts` 的 `write`，`viewer` 为 403）：请求体 `{"proxy_url"?, "account_id"?}`，优先测 `proxy_url`，没有时测该账号已保存的代理；两者都没有返回 `400 missing_proxy_url`，账号不存在返回 404。Hub 用自己的传输子程序，不带任何登录信息，经该代理访问官方上游，**从不直连**。测试执行了就是 `200`，代理不可用也是结果：
+**Hub 接口 `POST /api/v1/proxies/test`**（权限 `accounts` 的 `write`，`viewer` 为 403）：请求体 `{"proxy_url"?, "account_id"?}`，优先测 `proxy_url`，没有时测该账号已保存的代理；两个字段都没有返回 `400 missing_proxy_url`，账号不存在返回 404；账号存在但没有代理时是 `200`，`verdict` 为 `invalid_proxy`、`error_code` 为 `missing_proxy_url`。Hub 用自己的传输子程序，不带任何登录信息，经该代理访问官方上游，**从不直连**。测试执行了就是 `200`，代理不可用也是结果：
 
 | 字段 | 含义 |
 |---|---|
@@ -12221,9 +12222,9 @@ Hub 只用三样东西告诉插件失败的含义：HTTP 状态码、标准 `Ret
 
 **`EnsureProxySynced`**：账号处于 `proxy_sync_rejected`（§179.4）时，Hub 上还是旧代理或没有代理，测试、查额度、拉模型会得到没有意义的成功。薄插件在 `BuildTestRequest`、`BuildQuotaRequest`、`BuildModelsRequest` 开头调用它，返回 `FailedPrecondition` 并提示先修复代理。它只读记录，不改账号状态；转发仍由 `CheckProxy` 拦截。
 
-**授权后改为直连**：表单里先经代理授权、保存前又改成不用代理时，Hub 账号上会留下授权用的代理。`AuthFlow` 记下经代理授权的单号密钥（`Host.KV` 命名空间 `subhub_auth_proxied`，2 小时），`account.created` 时账号没有代理且有这个记录，才发送 `clear_proxy: true`。只粘贴密钥绑定的账号没有这个记录，Hub 上已有的代理保留。
+**授权后改为直连**：表单里先经代理授权、保存前又改成不用代理时，Hub 账号上会留下授权用的代理。`AuthFlow` 记下经代理授权的单号密钥（`Host.KV` 命名空间 `subhub_auth_proxied`，2 小时），之后收到 `account.created` 或 `account.updated`（新建和编辑弹窗都算）时，账号没有代理且有这个记录，就发送 `clear_proxy: true`，Hub 接受后删除记录。只粘贴密钥绑定的账号没有这个记录，Hub 上已有的代理保留。编辑已有账号时，核心里的代理真的被去掉（`changed_fields` 含 `proxy_id`，§175.5）也会发送 `clear_proxy`。
 
-**`require_proxy`**（`codex-hub`、`grok-hub` 的 Hub 设置，默认 `false`）：开启后没有代理的账号不发出任何上游请求，返回 `400 proxy_required`，不影响账号状态。`grok-hub` 同时拒绝清除账号代理的 `PATCH`，以及会得到无代理账号的导入（§180.10）。
+**`require_proxy`**（`codex-hub`、`grok-hub` 的 Hub 设置，默认 `false`）：开启后没有代理的账号不发出任何上游请求，返回 `400 proxy_required`，不影响账号状态。两个 Hub 同时拒绝清除账号代理的 `PATCH`，以及会得到无代理账号的导入（Grok 的细节见 §180.10）。
 
 ## 180. 独立单二进制服务 `grok-hub` 与 `grok_build` 0.4.0 薄插件解耦（2026-12-29；未发布；`grok_build` 0.4.0 + `grok-hub`；无核心与插件数据库迁移，`grok-hub` 独立 schema `grok_hub` 迁移 `0001_init.sql`；插件协议 4、Host API 11 不变，`hostCompat: ">=0.3.33 <0.4.0"`）
 
