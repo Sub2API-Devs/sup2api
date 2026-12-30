@@ -19,5 +19,6 @@ export type MessageKey = KitMessageKey<typeof messages.zh>
 
 export const { t, setLocale, localizeBilingualMessage } = kit.preferences
 export const { apiRequest, describeError, getAuthToken, setAuthSession, clearAuthSession, useCurrentUser } = kit.client
+export const { testProxy } = kit.adminApi
 export const { copyToClipboard, maskApiKey } = kit.keyTools
 export const { useAutoRefreshSubscription } = kit.autoRefresh
