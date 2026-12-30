@@ -93,7 +93,7 @@ func TestInboundActivitySince(t *testing.T) {
 	a := &inboundActivity{}
 	begun := time.Now()
 	require.False(t, a.since(begun))
-	a.lastReadNano.Store(begun.UnixNano() + 1)
+	a.lastReadNano.Store(begun.Sub(activityEpoch).Nanoseconds() + 1)
 	require.True(t, a.since(begun))
 	require.False(t, a.since(begun.Add(time.Second)))
 }

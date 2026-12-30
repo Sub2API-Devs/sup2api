@@ -34,7 +34,8 @@ type hookFieldValue struct {
 
 // hookField reads (once per body version) the raw JSON at path. A field may
 // be most of a large body and is asked for by every hook of the request and
-// of each attempt; they all share one copy.
+// of each attempt; they all share one copy,
+// dropped before the answer is relayed (deliver, wsSession.begin).
 func (c *call) hookField(path string) (string, bool) {
 	if v, ok := c.hookFieldCache[path]; ok {
 		return v.raw, v.exists

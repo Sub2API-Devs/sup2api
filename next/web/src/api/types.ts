@@ -1309,7 +1309,7 @@ export interface GatewaySettings {
   media_download_max_mb: number
   /** Largest client request body and WebSocket message, 1–1024 MB (default 256); the only limit on one request. */
   max_request_body_mb: number
-  /** Client request bodies one node holds at once, 0–65536 MB; 0 = no limit (default). A request beyond it gets 503. */
+  /** Total bytes of the client request bodies in progress at once on one node (not process memory), 0–65536 MB; 0 = no limit (default). A request beyond it gets 503. */
   max_inflight_body_mb: number
   /** Longest silence of a plugin writing an answer; 0 = no limit (default), else 1000–3600000 ms. */
   plugin_answer_idle_timeout_ms?: number
