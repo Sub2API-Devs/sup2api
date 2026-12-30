@@ -117,6 +117,18 @@ func (v *validator) accountTypes() {
 		}
 		v.suggestedProtocols(f, at, ownPlatforms)
 	}
+	v.proxyTestHost()
+}
+
+// proxyTestHost requires hostCompat >= 0.3.34 of a plugin declaring
+// accountTypes[].proxyTest (CONTRACTS §179.7): an older core does not know
+// the field.
+func (v *validator) proxyTestHost() {
+	i := slices.IndexFunc(v.m.AccountTypes, func(at manifest.AccountType) bool { return at.ProxyTest })
+	if i >= 0 && !v.hasFieldError("hostCompat") && !hostCompatAtLeast(v.m.HostCompat, minProxyTestHost) {
+		v.add("hostCompat", "incompatible", "accountTypes[%s].proxyTest requires hostCompat >=%s (got %q)",
+			v.m.AccountTypes[i].ID, minProxyTestHost.Original(), v.m.HostCompat)
+	}
 }
 
 // accountPlatform validates one accountTypes[].platforms entry: the platform

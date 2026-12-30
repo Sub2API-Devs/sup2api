@@ -164,6 +164,9 @@ func (s *Service) fetchModels(ctx context.Context, bt core.AccountTypeBinding, a
 			return nil, core.ErrUnsupported.WithMessage(t(ctx,
 				"this account type cannot list models from the upstream", "该账号类型不支持从上游获取模型列表"))
 		}
+		if ce, ok := failedPrecondition(err); ok {
+			return nil, ce.WithMessage(inLocale(ctx, ce.Message))
+		}
 		return nil, err
 	}
 	u, err := url.Parse(mr.GetUrl())
