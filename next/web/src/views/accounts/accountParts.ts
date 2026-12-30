@@ -66,7 +66,7 @@ function connectionPart(d: AccountSaveDeps, t: T): TabbedFormPart {
       const ok = report(d, connectionProblems(d, t))
       credentials = await d.collectCredentials()
       refused.value = credentials === null
-      return ok && !refused.value
+      return ok && !refused.value && (await d.resolveProxy())
     },
     body: () => connectionBody(d, credentials),
     invalid: () => refused.value || Object.keys(d.errors.value).some(isSectionField('connection')) || Object.keys(d.credErrors.value).length > 0,
