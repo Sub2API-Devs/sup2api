@@ -191,10 +191,13 @@ func (s *Syncer) accountRef(acc *pluginv1.Account) AccountRef {
 // accountPatch is what the event changed of the fields the core owns. New
 // credentials may name another account of the hub, which knows neither the name
 // nor the proxy yet: it gets both. They cannot be compared with the binding for
-// that, which other calls may have moved on before the event came.
+// that, which other calls may have moved on before the event came. While the hub
+// refuses the account's proxy any save sends the proxy again: once the hub is
+// put right, saving the account is how the administrator has it retried, and
+// the core names no proxy field then.
 func (s *Syncer) accountPatch(ctx context.Context, acc *pluginv1.Account, e AccountEvent) map[string]any {
 	bound := e.Type == EventAccountCreated || e.Changed("credentials")
-	proxyChanged := e.Changed("proxy", "proxy_id")
+	proxyChanged := e.Changed("proxy", "proxy_id") || s.proxyRejected(ctx, e.AccountID)
 	patch := map[string]any{}
 	if name := strings.TrimSpace(acc.GetName()); name != "" && (bound || e.Changed("name")) {
 		patch["name"] = name
@@ -214,6 +217,16 @@ func (s *Syncer) accountPatch(ctx context.Context, acc *pluginv1.Account, e Acco
 		s.Host.warn(ctx, "account proxy not sent to the hub: its protocol, host or port is missing", "account_id", e.AccountID)
 	}
 	return patch
+}
+
+// proxyRejected reports whether the hub refused the proxy, or its removal, the
+// account was last saved with.
+func (s *Syncer) proxyRejected(ctx context.Context, accountID int64) bool {
+	if s.Issues == nil || accountID <= 0 {
+		return false
+	}
+	issue, ok, err := s.Issues.GetIssue(ctx, accountID)
+	return err == nil && ok && issue.Code == CodeProxySyncRejected
 }
 
 // patchAccount changes the hub's account by its id and, when the hub does not

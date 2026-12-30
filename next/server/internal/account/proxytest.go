@@ -194,8 +194,8 @@ func pluginProxyResult(ref core.ProxyRef, out *pluginv1.TestProxyResponse) Accou
 	}
 	return AccountProxyTestResult{
 		OK: out.GetOk() && verdict == proxyReachable, Verdict: verdict, Protocol: ref.Protocol,
-		ProxyDisplay: cmp.Or(ref.Scrub(out.GetProxyDisplay()), ref.Display()), Target: ref.Scrub(out.GetTarget()), Via: out.GetVia(), IP: out.GetIp(),
-		StatusCode: int(out.GetStatusCode()), LatencyMs: out.GetLatencyMs(), ErrorCode: out.GetErrorCode(), Message: ref.Scrub(out.GetMessage()),
+		ProxyDisplay: cmp.Or(ref.Scrub(out.GetProxyDisplay()), ref.Display()), Target: ref.Scrub(out.GetTarget()), Via: ref.Scrub(out.GetVia()), IP: out.GetIp(),
+		StatusCode: int(out.GetStatusCode()), LatencyMs: out.GetLatencyMs(), ErrorCode: ref.Scrub(out.GetErrorCode()), Message: ref.Scrub(out.GetMessage()),
 	}
 }
 
@@ -230,9 +230,28 @@ func proxyTestError(ctx context.Context, ref core.ProxyRef, err error) error {
 		return core.ErrUnavailable.WithMessage(t(ctx, "the proxy test timed out", "代理测试超时")).WithCause(err)
 	}
 	ce := core.AsError(err)
-	msg := ref.Scrub(ce.Message)
+	return ce.WithMessage(inLocale(ctx, ref.Scrub(ce.Message)))
+}
+
+// inLocale is a plugin's message in the caller's language: plugins write
+// "English / 中文" when they have both.
+func inLocale(ctx context.Context, msg string) string {
 	if en, zh, both := strings.Cut(msg, " / "); both {
-		msg = t(ctx, en, zh)
+		return t(ctx, en, zh)
 	}
-	return ce.WithMessage(msg)
+	return msg
+}
+
+// failedPrecondition is the FAILED_PRECONDITION a plugin answered a call with:
+// what has to be settled first, in the plugin's own words. status.Convert
+// would give the text of the whole error chain instead.
+func failedPrecondition(err error) (*core.Error, bool) {
+	if status.Code(err) != codes.FailedPrecondition {
+		return nil, false
+	}
+	var ce *core.Error
+	if !errors.As(err, &ce) {
+		ce = core.ErrConflict.WithMessage(status.Convert(err).Message()).WithCause(err)
+	}
+	return ce, true
 }

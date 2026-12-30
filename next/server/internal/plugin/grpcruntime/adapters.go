@@ -156,7 +156,7 @@ func (i *Instance) mapErr(err error) error {
 		return core.ErrInvalidArgument.WithMessage(msg).WithCause(err)
 	case codes.NotFound:
 		return core.ErrNotFound.WithMessage(msg).WithCause(err)
-	case codes.AlreadyExists, codes.Aborted:
+	case codes.AlreadyExists, codes.Aborted, codes.FailedPrecondition:
 		return core.ErrConflict.WithMessage(msg).WithCause(err)
 	case codes.PermissionDenied:
 		return core.ErrPermissionDenied.WithMessage(msg).WithCause(err)
@@ -283,8 +283,8 @@ func (a platformAdapter) ParseBalanceResponse(ctx context.Context, in *pluginv1.
 	return invoke(a.i, ctx, classConsole, TimeoutPlatformConsole, platformOf, pluginv1.PlatformServiceClient.ParseBalanceResponse, in)
 }
 
-// TestProxy keeps the reason of a FAILED_PRECONDITION, which mapErr would not
-// show: it tells the administrator what to set up first.
+// TestProxy answers a FAILED_PRECONDITION with an error code of its own instead
+// of mapErr's conflict: it tells the administrator what to set up first.
 func (a platformAdapter) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
 	rpc := func(c pluginv1.PlatformServiceClient, ctx context.Context, in *pluginv1.TestProxyRequest, opts ...grpc.CallOption) (*pluginv1.TestProxyResponse, error) {
 		out, err := c.TestProxy(ctx, in, opts...)
