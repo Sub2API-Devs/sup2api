@@ -14,10 +14,6 @@ const { t } = useAntigravityHost()
       <SSwitch v-bind="settings.bind('require_proxy')" data-testid="antigravity-settings-require-proxy" />
     </SSettingRow>
 
-    <SSettingRow prop="verify_egress_on_login" :label="t('settings.verifyEgressOnLogin')" :description="t('settings.verifyEgressOnLoginHint')">
-      <SSwitch v-bind="settings.bind('verify_egress_on_login')" data-testid="antigravity-settings-verify-egress-on-login" />
-    </SSettingRow>
-
     <SSettingRow prop="block_datacenter_asn" :label="t('settings.blockDatacenterAsn')" :description="t('settings.blockDatacenterAsnHint')">
       <SSwitch v-bind="settings.bind('block_datacenter_asn')" data-testid="antigravity-settings-block-datacenter-asn" />
     </SSettingRow>
@@ -40,15 +36,6 @@ const { t } = useAntigravityHost()
         :disabled="!canEdit"
         :placeholder="t('settings.highRiskProxyHostsPlaceholder')"
         data-testid="antigravity-settings-high-risk-proxy-hosts"
-      />
-    </SSettingRow>
-
-    <SSettingRow prop="egress_check_url" :label="t('settings.egressCheckUrl')" :description="t('settings.egressCheckUrlHint')">
-      <SInput
-        v-bind="settings.bind('egress_check_url')"
-        mono
-        placeholder="https://ipinfo.io/json"
-        data-testid="antigravity-settings-egress-check-url"
       />
     </SSettingRow>
 

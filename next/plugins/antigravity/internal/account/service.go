@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/tidwall/gjson"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
@@ -70,6 +72,29 @@ func (s *Service) Host() pluginsdk.Host { return s.hub.Host() }
 // CheckProxy ends the execution of an account whose proxy the hub refused.
 func (s *Service) CheckProxy(ctx context.Context, in *pluginv1.ExecuteRequest) error {
 	return s.hub.CheckProxy(ctx, in)
+}
+
+// CheckAccountProxyReady refuses a test or usage request of the core for an
+// account whose proxy the hub did not take: the hub would send it through
+// another proxy, or none. Unlike CheckProxy it only reads, so it leaves the
+// account's state alone, and an unreadable state refuses as well.
+func (s *Service) CheckAccountProxyReady(ctx context.Context, acct *pluginv1.Account) error {
+	if acct.GetId() <= 0 || s.Host() == nil {
+		return nil
+	}
+	if err := s.hub.EnsureProxySynced(ctx, acct.GetId()); err != nil {
+		return err
+	}
+	// EnsureProxySynced takes a failed read for a proxy in order.
+	if _, _, err := s.hub.Issues.GetIssue(ctx, acct.GetId()); err != nil {
+		return status.Errorf(codes.Unavailable, "check proxy sync state failed: %v / 读取代理同步状态失败", err)
+	}
+	return nil
+}
+
+// TestProxy has antigravity-hub test a proxy with agy.
+func (s *Service) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return s.hub.TestProxy(ctx, in)
 }
 
 func (s *Service) newSummaryCache() *subhubclient.AccountCache[AccountSummary] {

@@ -1,5 +1,6 @@
 // Package engine coordinates Antigravity OAuth, quota/family-group protection, egress inspection,
-// request/response sanitization, failure classification, and dual-channel (uTLS / ACP) execution.
+// request/response sanitization, failure classification and execution, with the official agy CLI as the only way to
+// Google.
 package engine
 
 import (
@@ -7,20 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"net/url"
 	"strings"
-
-	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
 )
 
 const (
-	DefaultAgyBin            = "/usr/local/bin/agy"
-	DefaultUpstreamBaseURL   = "https://daily-cloudcode-pa.googleapis.com"
-	DefaultFallbackProjectID = "bamboo-precept-lgxtn"
-	DefaultEgressCheckURL    = "https://ipinfo.io/json"
-	DefaultClientVersion     = "1.6.0"
+	DefaultAgyBin = "/usr/local/bin/agy"
 
-	MaxGzipRequestMinBytes   = 128 * 1024 * 1024
 	MaxActiveSessionsLimit   = 10000
 	MinSessionIdleTimeoutSec = 60
 	MaxSessionIdleTimeoutSec = 86400
@@ -33,75 +26,55 @@ var defaultHighRiskProxyHosts = []string{
 	"accel.ipflygates.com",
 }
 
-// HubSettings holds the 25 snake_case runtime settings persisted in hub_settings.
+// HubSettings holds the 15 snake_case runtime settings persisted in hub_settings.
 type HubSettings struct {
-	UpstreamEngine         string   `json:"upstream_engine"`
 	AgyBin                 string   `json:"agy_bin"`
-	UpstreamBaseURL        string   `json:"upstream_base_url"`
-	FallbackProjectID      string   `json:"fallback_project_id"`
-	ClientPersona          string   `json:"client_persona"`
-	ClientVersion          string   `json:"client_version"`
-	UTLSProfile            string   `json:"utls_profile"`
-	UTLSHTTP2              bool     `json:"utls_http2"`
 	SessionIdleTimeoutSec  int      `json:"session_idle_timeout_sec"`
 	MaxActiveSessions      int      `json:"max_active_sessions"`
 	SessionRecycleTurns    int      `json:"session_recycle_turns"`
 	RequireProxy           bool     `json:"require_proxy"`
-	VerifyEgressOnLogin    bool     `json:"verify_egress_on_login"`
 	BlockDatacenterASN     bool     `json:"block_datacenter_asn"`
 	BlockSameSubnet24      bool     `json:"block_same_subnet24"`
 	BlockTaintedIP         bool     `json:"block_tainted_ip"`
 	BlockSharedEgress      bool     `json:"block_shared_egress"`
 	HighRiskProxyHosts     []string `json:"high_risk_proxy_hosts"`
-	EgressCheckURL         string   `json:"egress_check_url"`
 	QuotaGateEnabled       bool     `json:"quota_gate_enabled"`
 	MinRemainingFraction   float64  `json:"min_remaining_fraction"`
 	BlockBannedFamilyGroup bool     `json:"block_banned_family_group"`
 	NormalizeRequests      bool     `json:"normalize_requests"`
 	StripBillingHeaders    bool     `json:"strip_billing_headers"`
-	GzipRequestMinBytes    int      `json:"gzip_request_min_bytes"`
 }
 
-// DefaultSettings returns the contract-locked default HubSettings, honoring optional env overrides.
-func DefaultSettings(cliBin, upstreamBaseURL string) HubSettings {
+// DefaultSettings returns the contract-locked default HubSettings with the agy binary of this deployment.
+func DefaultSettings(cliBin string) HubSettings {
 	hosts := make([]string, len(defaultHighRiskProxyHosts))
 	copy(hosts, defaultHighRiskProxyHosts)
 	return HubSettings{
-		UpstreamEngine:         "auto",
 		AgyBin:                 cmp.Or(strings.TrimSpace(cliBin), DefaultAgyBin),
-		UpstreamBaseURL:        cmp.Or(strings.TrimSpace(upstreamBaseURL), DefaultUpstreamBaseURL),
-		FallbackProjectID:      DefaultFallbackProjectID,
-		ClientPersona:          "cli",
-		ClientVersion:          DefaultClientVersion,
-		UTLSProfile:            "golang",
-		UTLSHTTP2:              false,
 		SessionIdleTimeoutSec:  900,
 		MaxActiveSessions:      0,
 		SessionRecycleTurns:    250,
 		RequireProxy:           false,
-		VerifyEgressOnLogin:    false,
 		BlockDatacenterASN:     false,
 		BlockSameSubnet24:      false,
 		BlockTaintedIP:         false,
 		BlockSharedEgress:      false,
 		HighRiskProxyHosts:     hosts,
-		EgressCheckURL:         DefaultEgressCheckURL,
 		QuotaGateEnabled:       true,
 		MinRemainingFraction:   0,
 		BlockBannedFamilyGroup: true,
 		NormalizeRequests:      true,
 		StripBillingHeaders:    true,
-		GzipRequestMinBytes:    0,
 	}
 }
 
 // ParseAndValidateSettings decodes rawJSON onto base while ignoring unknown JSON fields (§2.4),
-// validates enum and numeric ranges, and returns normalized settings plus canonical JSON bytes.
+// validates numeric ranges, and returns normalized settings plus canonical JSON bytes.
 // agy_bin names a program the Hub runs: it is fixed at the start (base holds it) and cannot be changed here.
-func ParseAndValidateSettings(base HubSettings, rawJSON []byte, allowPrivate bool) (HubSettings, []byte, error) {
+func ParseAndValidateSettings(base HubSettings, rawJSON []byte) (HubSettings, []byte, error) {
 	trimmed := strings.TrimSpace(string(rawJSON))
 	if trimmed == "" || trimmed == "{}" {
-		norm, err := normalizeSettings(base, allowPrivate)
+		norm, err := normalizeSettings(base)
 		if err != nil {
 			return HubSettings{}, nil, err
 		}
@@ -126,7 +99,7 @@ func ParseAndValidateSettings(base HubSettings, rawJSON []byte, allowPrivate boo
 		return HubSettings{}, nil, fmt.Errorf("agy_bin is fixed at startup (ANTIGRAVITY_HUB_CLI_BIN) and cannot be changed / agy_bin 只能由启动环境变量 ANTIGRAVITY_HUB_CLI_BIN 指定，不能在线修改")
 	}
 	next.AgyBin = base.AgyBin
-	norm, err := normalizeSettings(next, allowPrivate)
+	norm, err := normalizeSettings(next)
 	if err != nil {
 		return HubSettings{}, nil, err
 	}
@@ -134,49 +107,8 @@ func ParseAndValidateSettings(base HubSettings, rawJSON []byte, allowPrivate boo
 	return norm, b, err
 }
 
-func normalizeSettings(s HubSettings, allowPrivate bool) (HubSettings, error) {
-	switch strings.ToLower(strings.TrimSpace(s.UpstreamEngine)) {
-	case "", "auto":
-		s.UpstreamEngine = "auto"
-	case "acp":
-		s.UpstreamEngine = "acp"
-	case "utls", "http", "v1internal":
-		s.UpstreamEngine = "utls"
-	default:
-		return s, fmt.Errorf("upstream_engine must be auto, acp, or utls / upstream_engine 必须为 auto、acp 或 utls")
-	}
-
-	switch strings.ToLower(strings.TrimSpace(s.ClientPersona)) {
-	case "", "cli":
-		s.ClientPersona = "cli"
-	case "hub":
-		s.ClientPersona = "hub"
-	default:
-		return s, fmt.Errorf("client_persona must be cli or hub / client_persona 必须为 cli 或 hub")
-	}
-
-	switch strings.ToLower(strings.TrimSpace(s.UTLSProfile)) {
-	case "", "golang", "chrome", "chrome_auto", "randomized", "random":
-		s.UTLSProfile = transport.NormalizeProfile(s.UTLSProfile)
-	default:
-		return s, fmt.Errorf("utls_profile must be golang, chrome, or randomized / utls_profile 必须为 golang、chrome 或 randomized")
-	}
-
+func normalizeSettings(s HubSettings) (HubSettings, error) {
 	s.AgyBin = cmp.Or(strings.TrimSpace(s.AgyBin), DefaultAgyBin)
-	s.UpstreamBaseURL = strings.TrimRight(cmp.Or(strings.TrimSpace(s.UpstreamBaseURL), DefaultUpstreamBaseURL), "/")
-	if _, err := transport.IsAllowedTargetURL(s.UpstreamBaseURL, allowPrivate); err != nil {
-		return s, fmt.Errorf("upstream_base_url is not allowed: %w", err)
-	}
-	s.EgressCheckURL = cmp.Or(strings.TrimSpace(s.EgressCheckURL), DefaultEgressCheckURL)
-	if _, err := transport.IsAllowedTargetURL(s.EgressCheckURL, allowPrivate); err != nil {
-		return s, fmt.Errorf("egress_check_url is not allowed: %w", err)
-	}
-	s.FallbackProjectID = strings.TrimSpace(s.FallbackProjectID)
-	s.ClientVersion = cmp.Or(strings.TrimSpace(s.ClientVersion), DefaultClientVersion)
-
-	if s.GzipRequestMinBytes < 0 || s.GzipRequestMinBytes > MaxGzipRequestMinBytes {
-		return s, fmt.Errorf("gzip_request_min_bytes must be between 0 and %d (128MiB) / gzip_request_min_bytes 必须在 0 到 %d（128MiB）之间", MaxGzipRequestMinBytes, MaxGzipRequestMinBytes)
-	}
 	if s.MaxActiveSessions < 0 || s.MaxActiveSessions > MaxActiveSessionsLimit {
 		return s, fmt.Errorf("max_active_sessions must be between 0 and %d / max_active_sessions 必须在 0 到 %d 之间", MaxActiveSessionsLimit, MaxActiveSessionsLimit)
 	}
@@ -210,18 +142,4 @@ func cleanHostList(raw []string) []string {
 		}
 	}
 	return out
-}
-
-// IsLoopbackMockURL reports whether rawURL targets a local loopback test stub (127.0.0.1, localhost, ::1).
-func IsLoopbackMockURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return false
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "127.0.0.1", "localhost", "::1":
-		return true
-	default:
-		return false
-	}
 }

@@ -7,22 +7,26 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
 )
 
 func TestPersistedSettingsOnStart(t *testing.T) {
 	newEngine := func() *Engine {
-		return &Engine{settings: DefaultSettings("/opt/agy", "https://daily-cloudcode-pa.googleapis.com")}
+		pool := acp.NewPool(acp.PoolConfig{StateDir: t.TempDir()})
+		t.Cleanup(func() { _ = pool.Close(context.Background()) })
+		return &Engine{settings: DefaultSettings("/opt/agy"), acpPool: pool}
 	}
 
 	e := newEngine()
-	if err := e.LoadPersistedSettings([]byte(`{"agy_bin":"/old/agy","require_proxy":true,"upstream_base_url":"https://cloudcode-pa.googleapis.com"}`)); err != nil {
+	if err := e.LoadPersistedSettings([]byte(`{"agy_bin":"/old/agy","require_proxy":true,"upstream_base_url":"https://cloudcode-pa.googleapis.com","upstream_engine":"utls","gzip_request_min_bytes":-5}`)); err != nil {
 		t.Fatal(err)
 	}
-	if s := e.Settings(); s.AgyBin != "/opt/agy" || !s.RequireProxy || s.UpstreamBaseURL != "https://cloudcode-pa.googleapis.com" {
+	if s := e.Settings(); s.AgyBin != "/opt/agy" || !s.RequireProxy {
 		t.Fatalf("settings = %+v", s)
 	}
 	e = newEngine()
-	if err := e.LoadPersistedSettings(nil); err != nil || e.Settings().UpstreamBaseURL != "https://daily-cloudcode-pa.googleapis.com" {
+	if err := e.LoadPersistedSettings(nil); err != nil || e.Settings().RequireProxy || e.Settings().AgyBin != "/opt/agy" {
 		t.Fatalf("without a document: %v, %+v", err, e.Settings())
 	}
 	for _, bad := range []string{`{"require_proxy":`, `[]`, `{"session_recycle_turns":1}`} {
@@ -59,24 +63,6 @@ func TestAbandonedCall(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: %d, want %d", name, got, tc.want)
-		}
-	}
-}
-
-func TestAutoSendsDocumentsThroughUTLS(t *testing.T) {
-	for part, want := range map[string]bool{
-		`{"text":"x"}`: false,
-		`{"inlineData":{"mimeType":"image/png","data":"AA"}}`:         false,
-		`{"inline_data":{"mime_type":"application/pdf","data":"AA"}}`: true,
-		`{"inlineData":{"mimeType":"audio/wav","data":"AA"}}`:         true,
-		`{"fileData":{"fileUri":"gs://b/o"}}`:                         true,
-	} {
-		req, err := decodeGenerateBody([]byte(`{"contents":[{"parts":[` + part + `]}]}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := hasNonImageMedia(req); got != want {
-			t.Errorf("%s: %v, want %v", part, got, want)
 		}
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ var (
 	errRPCLineTooLong   = errors.New("ACP worker sent an oversized line")
 )
 
+var workerSerial atomic.Uint64
+
 // workerSpec identifies what a worker was started with; a different spec needs a new process.
 type workerSpec struct {
 	agyBin   string
@@ -35,6 +38,7 @@ type workerSpec struct {
 }
 
 type worker struct {
+	id        uint64 // rises with every start
 	accountID int64
 	spec      workerSpec
 	home      *AccountHome
@@ -50,8 +54,9 @@ type worker struct {
 	pending map[int64]rpcWaiter
 	turns   map[string]*turnChannel
 
-	creds workerCreds
-	slot  *accountSlot
+	creds    workerCreds
+	slot     *accountSlot
+	planType atomic.Pointer[string] // the subscription agy reported last
 
 	alive       atomic.Bool
 	inFlight    atomic.Int32 // leases held by ExecuteTurn; a leased worker is never stopped for housekeeping
@@ -90,6 +95,7 @@ func startWorker(ctx context.Context, home *AccountHome, spec workerSpec, slot *
 	}
 
 	w := &worker{
+		id:        workerSerial.Add(1),
 		accountID: in.AccountID,
 		spec:      spec,
 		home:      home,
@@ -100,7 +106,7 @@ func startWorker(ctx context.Context, home *AccountHome, spec workerSpec, slot *
 		doneCh:    make(chan struct{}),
 		pending:   make(map[int64]rpcWaiter),
 		turns:     make(map[string]*turnChannel),
-		creds:     newWorkerCreds(in.Tokens.AccessToken, home.BaselineRefresh, in.CredVersion),
+		creds:     newWorkerCreds(home.BaselineRefresh, in.CredVersion),
 		slot:      slot,
 	}
 	w.alive.Store(true)
@@ -120,7 +126,7 @@ func startWorker(ctx context.Context, home *AccountHome, spec workerSpec, slot *
 func (w *worker) initialize(ctx context.Context) error {
 	initCtx, cancel := context.WithTimeout(ctx, rpcInitTimeout)
 	defer cancel()
-	_, err := w.call(initCtx, "", "initialize", map[string]any{
+	reply, err := w.call(initCtx, "", "initialize", map[string]any{
 		"protocolVersion": 1,
 		"clientCapabilities": map[string]any{
 			"fs":       map[string]bool{"readTextFile": false, "writeTextFile": false},
@@ -131,7 +137,22 @@ func (w *worker) initialize(ctx context.Context) error {
 	if err != nil && initCtx.Err() != nil && ctx.Err() == nil {
 		return &ACPError{Status: 504, Message: "ACP worker did not finish its handshake in time"}
 	}
+	w.noteTier(reply)
 	return err
+}
+
+// noteTier remembers the subscription a reply names, if any.
+func (w *worker) noteTier(reply json.RawMessage) {
+	if tier := tierInReply(reply); tier != "" {
+		w.planType.Store(&tier)
+	}
+}
+
+func (w *worker) tier() string {
+	if tier := w.planType.Load(); tier != nil {
+		return *tier
+	}
+	return ""
 }
 
 func (w *worker) touch() { w.lastActive.Store(time.Now().UnixNano()) }
@@ -267,5 +288,5 @@ func (w *worker) stop() {
 }
 
 func cleanSpec(in TurnInput) workerSpec {
-	return workerSpec{agyBin: in.AgyBin, proxyURL: upgradeSOCKS5(in.ProxyURL), timezone: strings.TrimSpace(in.Timezone)}
+	return workerSpec{agyBin: in.AgyBin, proxyURL: strings.TrimSpace(in.ProxyURL), timezone: strings.TrimSpace(in.Timezone)}
 }

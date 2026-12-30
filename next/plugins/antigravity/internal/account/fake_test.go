@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -33,13 +34,14 @@ type fakeKV struct {
 	pluginsdk.KV
 	mu    sync.Mutex
 	items map[string][]byte
+	err   error // of every read
 }
 
 func (k *fakeKV) Get(_ context.Context, ns, key string) ([]byte, bool, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	v, ok := k.items[ns+"/"+key]
-	return v, ok, nil
+	return v, ok, k.err
 }
 
 func (k *fakeKV) Set(_ context.Context, ns, key string, v []byte, _ time.Duration) error {
@@ -97,6 +99,7 @@ type fakeHost struct {
 }
 
 func (h *fakeHost) KV() pluginsdk.KV                   { return h.kv }
+func (h *fakeHost) Logger() *slog.Logger               { return slog.New(slog.DiscardHandler) }
 func (h *fakeHost) Client() pluginv1.HostServiceClient { return fakeClient{h: h} }
 
 func (h *fakeHost) Account(_ context.Context, id int64) (*pluginv1.Account, error) {

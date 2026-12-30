@@ -5,12 +5,15 @@ package antigravity
 import (
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/plugins/antigravity/internal/hubcfg"
+	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	providers "github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/providers/gemini"
 )
 
+var _ pluginsdk.ProxyTester = (*Plugin)(nil)
+
 const (
 	// Version is the current Antigravity thin plugin semver (manifest.json).
-	Version = "0.1.0"
+	Version = "0.1.1"
 
 	// PlatformID is the built-in core platform this plugin registers for.
 	PlatformID = "gemini"

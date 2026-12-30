@@ -12,7 +12,7 @@ import (
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
 )
 
-// PatchAccount updates mutable account fields (name, proxy) and replaces egress_json when the proxy changes.
+// PatchAccount updates mutable account fields (name, proxy) and clears egress_json when the proxy changes.
 func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) (*AccountView, bool, error) {
 	if id <= 0 {
 		return nil, false, ErrNotFound
@@ -35,7 +35,7 @@ func (s *Store) PatchAccount(ctx context.Context, id int64, patch AccountPatch) 
 			return err
 		}
 		if proxyChanged {
-			updates["egress_json"] = normalizeJSONObjectString(patch.EgressJSON)
+			updates["egress_json"] = "{}"
 		}
 		if err := tx.Model(&Account{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return fmt.Errorf("store: patch account %d: %w", id, err)
@@ -107,7 +107,7 @@ func (s *Store) RecordAccountBanned(ctx context.Context, id int64, banCode, appe
 // ClearAccountIssuesAndActivate clears verify_url, appeal_url, ban_code, and last_error, restoring active status.
 // It is for proof that the account works again (a probe, a new authorization). A ban disproved this way also frees
 // the exits remembered for it.
-func (s *Store) ClearAccountIssuesAndActivate(ctx context.Context, id int64, profile *AccountProfilePatch, recordCall bool) error {
+func (s *Store) ClearAccountIssuesAndActivate(ctx context.Context, id int64, recordCall bool) error {
 	now := time.Now().UTC()
 	updates := map[string]any{
 		"status":        StatusActive,
@@ -120,7 +120,6 @@ func (s *Store) ClearAccountIssuesAndActivate(ctx context.Context, id int64, pro
 		"updated_at":    now,
 	}
 	applyCallErrorUpdates(updates, "", recordCall, now)
-	applyProfilePatchMap(updates, profile)
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		acc, err := lockAccountTx(tx, id)
 		if err != nil {
@@ -158,14 +157,13 @@ func (s *Store) RecordDataPlaneSuccess(ctx context.Context, id int64) error {
 	return s.execAccountUpdates(ctx, id, counted)
 }
 
-// UpdateAccountQuotaJSON updates quota_json, weekly_reset_unix, and optional discovered profile fields.
-func (s *Store) UpdateAccountQuotaJSON(ctx context.Context, id int64, quotaJSON string, weeklyResetUnix int64, profile *AccountProfilePatch) error {
+// UpdateAccountQuotaJSON updates quota_json and weekly_reset_unix.
+func (s *Store) UpdateAccountQuotaJSON(ctx context.Context, id int64, quotaJSON string, weeklyResetUnix int64) error {
 	updates := map[string]any{
 		"quota_json":        normalizeJSONObjectString(quotaJSON),
 		"weekly_reset_unix": max(weeklyResetUnix, 0),
 		"updated_at":        time.Now().UTC(),
 	}
-	applyProfilePatchMap(updates, profile)
 	return s.execAccountUpdates(ctx, id, updates)
 }
 
@@ -200,26 +198,5 @@ func applyCallErrorUpdates(updates map[string]any, callErr string, recordCall bo
 	if strings.TrimSpace(callErr) != "" {
 		updates["last_error"] = callErr
 		updates["last_error_at"] = now
-	}
-}
-
-func applyProfilePatchMap(updates map[string]any, p *AccountProfilePatch) {
-	if p == nil {
-		return
-	}
-	if p.Email != nil && strings.TrimSpace(*p.Email) != "" {
-		updates["email"] = strings.TrimSpace(*p.Email)
-	}
-	if p.SubjectID != nil && strings.TrimSpace(*p.SubjectID) != "" {
-		updates["subject_id"] = strings.TrimSpace(*p.SubjectID)
-	}
-	if p.PlanType != nil && strings.TrimSpace(*p.PlanType) != "" {
-		updates["plan_type"] = strings.TrimSpace(*p.PlanType)
-	}
-	if p.PlanLabel != nil && strings.TrimSpace(*p.PlanLabel) != "" {
-		updates["plan_label"] = strings.TrimSpace(*p.PlanLabel)
-	}
-	if p.ProjectID != nil && strings.TrimSpace(*p.ProjectID) != "" {
-		updates["project_id"] = strings.TrimSpace(*p.ProjectID)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 )
 
 func TestSubprocessGroupKillPreventsGrandchildStdoutDeadlock(t *testing.T) {
@@ -59,9 +60,7 @@ for line in sys.stdin:
         sys.stdout.flush()
 time.sleep(60)
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, bin, script)
 
 	pool := acp.NewPool(acp.PoolConfig{
 		StateDir:     tmp,
@@ -125,9 +124,7 @@ func TestGrandchildDiesWithExitedAgy(t *testing.T) {
 	tmp := t.TempDir()
 	bin := filepath.Join(tmp, "agy")
 	script := "#!/bin/sh\nsleep 60 >/dev/null 2>&1 </dev/null &\necho $! > \"$HOME/grandchild.pid\"\nexit 3\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, bin, script)
 	pool := acp.NewPool(acp.PoolConfig{StateDir: tmp, ReapInterval: time.Hour})
 	defer func() { _ = pool.Close(context.Background()) }()
 	if _, err := pool.ExecuteTurn(context.Background(), acp.TurnInput{AccountID: 5, AgyBin: bin}, nil); err == nil {

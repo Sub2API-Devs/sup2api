@@ -8,14 +8,14 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
-### 核心 0.3.34、codex 0.9.9 与 grok_build 0.4.1（未发布；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub` 同步更新，也无迁移；插件协议 4、Host API 11 与宿主权限不变，两个插件的 `hostCompat` 改为 `>=0.3.34 <0.4.0`）：由 Hub 子程序实测代理、代理全路径生效
+### 核心 0.3.34、codex 0.9.9、grok_build 0.4.1 与 antigravity 0.1.1（未发布；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新，也无迁移；插件协议 4、Host API 11 与宿主权限不变，三个插件的 `hostCompat` 改为 `>=0.3.34 <0.4.0`）：由 Hub 子程序实测代理、代理全路径生效
 
-- **⚠️ 升级顺序**：所有节点先升级到核心 0.3.34，再升级 `codex` 0.9.9 与 `grok_build` 0.4.1；核心要回退时，先把两个插件降回 0.9.8 与 0.4.0。
+- **⚠️ 升级顺序**：所有节点先升级到核心 0.3.34，再升级 `codex` 0.9.9、`grok_build` 0.4.1 与 `antigravity` 0.1.1；核心要回退到 0.3.34 以下时，先把三个插件降回 0.9.8、0.4.0 与 0.1.0。
 - **所有账号类型都能在账号弹窗测试代理**（CONTRACTS §179.7）：已选的代理和新粘贴的代理都有同一个“测试代理”按钮，统一用核心接口 `POST /api/v1/account-types/:plugin_key/:type/proxy/test`。
   - 没有声明 `proxyTest` 的账号类型，由当前网关节点检查出网能力和出口 IP；插件在清单里声明 `accountTypes[].proxyTest: true` 并实现 `PlatformService.TestProxy` 后，改为实测真实上游。
   - 粘贴的地址没有协议头时，由核心依次尝试 `socks5`、`http`、`https`，把找到的协议补进输入框，地址留在输入框里。测试不新建代理记录，保存账号时才查找或新建。
-- **Codex 与 Grok 账号的“测试代理”实测官方上游**：账号已选的代理和新粘贴的代理，都经薄插件交给 Hub，由 `sub2api-codex-cli` 或 `sub2api-grok-cli` 经该代理访问官方上游，区分可达、出口 IP 被 Cloudflare/WAF 拦截、代理不可用和上游异常。
-  - Hub 新增 `POST /api/v1/proxies/test`（未配置的 Hub 返回 `501`），薄插件经 `PlatformService.TestProxy` 转给它；两套 Hub 管理台的账号弹窗也有这个按钮（`@subhub/web-kit` 的 `ProxyTestBox`）。
+- **Codex、Grok 与 Antigravity 账号的“测试代理”实测官方上游**：账号已选的代理和新粘贴的代理，都经薄插件交给 Hub，由 `sub2api-codex-cli`、`sub2api-grok-cli` 或官方 `agy` 经该代理访问官方上游，区分可达、出口 IP 被 Cloudflare/WAF 拦截、代理不可用和上游异常。
+  - Hub 新增 `POST /api/v1/proxies/test`（未配置的 Hub 返回 `501`），薄插件经 `PlatformService.TestProxy` 转给它；三套 Hub 管理台的账号弹窗也有这个按钮（`@subhub/web-kit` 的 `ProxyTestBox`）。
   - “代理”管理页的测试不变，仍由当前网关节点检查，并在页面上注明。
 - **代理被 Hub 拒绝时不再误报成功**：账号显示“代理未同步”期间，账号测试、刷新额度和拉取模型直接报错（`EnsureProxySynced`），以前会经旧代理或直连得到成功结果。
 - **授权后改为直连会真正生效**：在新建或编辑弹窗里先经代理授权、保存前改为不用代理时，Hub 上授权用的代理一并清除。只绑定密钥的账号，Hub 上已有的代理保留。
@@ -31,6 +31,12 @@
   - ⚠️ `sub2api-grok-cli` 严格按用户配置使用 `socks5://` 与 `socks5h://`，不再把 `socks5://` 改写成 `socks5h://`：配置为 `socks5://` 的账号改为在本机解析 xAI 域名，希望由代理解析时请配置 `socks5h://`。
   - ⚠️ 非官方的 Web SSO 转换默认关闭并隐藏，需要时在 `grok-hub` 设置里开启 `web_sso_enabled`。已有的 Web SSO 账号照常使用。
   - 刷新额度只请求官方 CLI 也用的 `/v1/billing?format=credits`，月度金额保留上次的值。只有在账号详情的额度页或 `grok-hub` 管理台点“查询月账单”时，才另外请求月账单（`?include_monthly=true`）。
+- **`antigravity-hub` 与 `antigravity` 0.1.0 → 0.1.1**（CONTRACTS §181，`PLUGIN-ANTIGRAVITY.md`）：
+  - ⚠️ **所有发往 Google 的请求都由官方 `/usr/local/bin/agy` 子进程完成**，由 `archtest.NoEgress()` 检查。自写的 Google HTTP、`uTLS` 和 `ipinfo.io` 查询代码全部删除，`uTLS` / `auto` 双通道设置随之取消，Hub 设置收敛为 15 项。`agy` 只接受图片附件，PDF、音频、视频返回 `400 invalid_request`。
+  - **登录与导入也走 `agy`**：浏览器授权由 Hub 在伪终端里运行 `agy acp --login`，导入的 Refresh Token 由 `agy acp` 校验并取得邮箱、项目和套餐。
+  - **PostgreSQL 是唯一的持久存储**：迁移服务器只需数据库和主密钥，`state/` 为空也能恢复全部账号。`agy` 刷新后的令牌、到期时间、邮箱、项目和套餐都写回数据库，没有更换 `refresh_token` 时也写；账号期间换过凭证的，旧结果不会覆盖新凭证。登录、导入和代理测试的临时目录用完立即删除。
+  - ⚠️ **代理按配置原样交给 `agy`**，不把 `socks5://` 改写成 `socks5h://`；希望由代理解析域名时请配置 `socks5h://`。代理不通就报错，不改为直连。开启 `require_proxy`、更换或清除代理时，受影响账号正在运行的 `agy` 立即结束。
+  - 代理被 Hub 拒绝期间，账号测试和刷新额度直接报错，`agy` 不启动，账号状态不变。
 
 ### 核心 0.3.33（2026-12-30 已在 server 环境上线，ec2pool 尚未部署，尚未晋升 main 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：流式回答中途的错误处理账号、网关接受表单上传
 

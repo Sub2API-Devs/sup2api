@@ -72,7 +72,7 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 		p.evictIdleToLimit(limit-1, in.AccountID)
 	}
 
-	runCtx, finish, err := p.beginRun(ctx, slot)
+	runCtx, finish, err := p.beginRun(ctx, slot, in.ProxyURL)
 	if err != nil {
 		return nil, err
 	}
@@ -83,8 +83,9 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 	}
 	w, err := startWorker(runCtx, home, spec, slot, in)
 	p.mu.Lock()
-	changed, closed := slot.removals != removals || slot.outdates(in.CredVersion), p.closed
-	if err == nil && !changed && !closed {
+	changed, closed, ended := slot.removals != removals || slot.outdates(in.CredVersion), p.closed, endedByPool(runCtx)
+	refused := checkRequiredProxy(p.requireProxy, spec.proxyURL) // it may be required since the start began
+	if err == nil && !changed && !closed && refused == nil && ended == nil {
 		w.creds.overlap = overlap
 		p.workers[in.AccountID] = w
 		w.lease()
@@ -100,6 +101,10 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 		return nil, errAccountChanged()
 	case closed:
 		return nil, errPoolClosed()
+	case refused != nil:
+		return nil, refused
+	case ended != nil:
+		return nil, ended
 	}
 	return nil, err
 }

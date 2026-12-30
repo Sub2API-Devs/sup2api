@@ -23,6 +23,18 @@ type rpcErrorObj struct {
 	Data    json.RawMessage `json:"data,omitempty"`
 }
 
+// text returns the message with the data. Data that is a plain string is no quotation and loses its marks.
+func (e *rpcErrorObj) text() string {
+	if len(e.Data) == 0 {
+		return e.Message
+	}
+	var plain string
+	if json.Unmarshal(e.Data, &plain) != nil {
+		plain = string(e.Data)
+	}
+	return e.Message + " " + plain
+}
+
 type rpcWaiter struct {
 	resCh chan rpcEnvelope
 }
@@ -165,11 +177,7 @@ func (w *worker) call(ctx context.Context, sessionID, method string, params any)
 		if resp.Error == nil {
 			return resp.Result, nil
 		}
-		msg := resp.Error.Message
-		if len(resp.Error.Data) > 0 {
-			msg += " " + string(resp.Error.Data)
-		}
-		return nil, classifyFailure(msg, scope)
+		return nil, classifyFailure(resp.Error.text(), scope)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

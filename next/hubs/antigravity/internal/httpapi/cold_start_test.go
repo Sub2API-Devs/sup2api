@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
 )
@@ -40,11 +41,8 @@ func TestDBOverwriteByColdStartAndUsage(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	bin := filepath.Join(t.TempDir(), "agy")
-	if err := os.WriteFile(bin, []byte(fakeAgySlowStartScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env := setupTestHub(t, bin)
-	env.putSettings(t, map[string]any{"upstream_engine": "acp"})
+	agytest.WriteExecutable(t, bin, fakeAgySlowStartScript)
+	env := setupTestHubWithOptions(t, hubOptions{agyBin: bin})
 	acc := env.addAccount(t, "x", func(in *store.UpsertAccountInput) { in.Tokens.RefreshToken = "rt-OLD" })
 	id := acc.Account.ID
 	oldDone := make(chan int, 1)

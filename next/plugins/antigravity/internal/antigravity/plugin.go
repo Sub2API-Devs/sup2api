@@ -83,8 +83,17 @@ func (p *Plugin) ValidateCredentials(ctx context.Context, in *pluginv1.ValidateC
 }
 
 // BuildQuotaRequest implements pluginsdk.QuotaReader.
-func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
+func (p *Plugin) BuildQuotaRequest(ctx context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
+	if err := p.acct.CheckAccountProxyReady(ctx, in.GetAccount()); err != nil {
+		return nil, err
+	}
 	return acctpkg.BuildQuotaRequest(in, p.Settings())
+}
+
+// TestProxy implements pluginsdk.ProxyTester: antigravity-hub tests the proxy
+// with agy.
+func (p *Plugin) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return p.acct.TestProxy(ctx, in)
 }
 
 // ParseQuotaResponse implements pluginsdk.QuotaReader.

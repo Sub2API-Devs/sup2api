@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -21,7 +22,6 @@ type oauthStartRequest struct {
 	AccountID       int64  `json:"account_id"`
 	RemoteAccountID int64  `json:"remote_account_id"`
 	AccountAPIKey   string `json:"account_api_key"`
-	RedirectURI     string `json:"redirect_uri"`
 }
 
 type oauthExchangeRequest struct {
@@ -66,7 +66,6 @@ func (s *Server) handleOAuthGoogleStart(c *gin.Context) {
 		ClearProxy:    req.ClearProxy,
 		AccountID:     targetID,
 		AccountAPIKey: req.AccountAPIKey,
-		RedirectURI:   req.RedirectURI,
 	})
 	if err != nil {
 		s.respondControlError(c, err)
@@ -170,22 +169,24 @@ func (s *Server) validateOnboardingProxyInput(c *gin.Context, proxyURL string, c
 }
 
 func (s *Server) persistOnboardedAndRespond(c *gin.Context, data *engine.OnboardedAccountData) {
-	if data.AccountID > 0 && !s.verifyTargetAccountKeyHash(c, data.AccountID) {
+	// Google has already replaced the former credentials, so these are stored even when the caller has hung up.
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 15*time.Second)
+	defer cancel()
+	if err := s.checkTargetAccountKeyHashErr(saveCtx, c.GetHeader(identity.Identity.HeaderVerifyKeyHash()), data.AccountID); err != nil {
+		s.respondControlError(c, err)
 		return
 	}
-	ctx := c.Request.Context()
 	var expUnix int64
 	if !data.Tokens.ExpiresAt.IsZero() {
 		expUnix = data.Tokens.ExpiresAt.Unix()
 	}
-	saved, err := s.saveOnboarded(ctx, store.UpsertAccountInput{
+	saved, err := s.saveOnboarded(saveCtx, data.EmailVerified, store.UpsertAccountInput{
 		AccountID:     data.AccountID,
 		AccountAPIKey: data.AccountAPIKey,
 		Name:          data.Name,
 		AuthType:      data.AuthType,
 		Email:         data.Email,
 		AccountProfile: store.AccountProfile{
-			SubjectID: data.SubjectID,
 			PlanType:  data.PlanType,
 			PlanLabel: data.PlanLabel,
 			ProjectID: data.ProjectID,
@@ -202,13 +203,12 @@ func (s *Server) persistOnboardedAndRespond(c *gin.Context, data *engine.Onboard
 		VerifyURL:    data.VerifyURL,
 		Status:       data.Status,
 		StatusReason: data.StatusReason,
-		EgressJSON:   data.EgressJSON,
 	})
 	if err != nil {
 		s.respondControlError(c, err)
 		return
 	}
-	dto := s.newDTOEnricher(ctx).toDTO(saved.Account.WithoutAPIKey())
+	dto := s.newDTOEnricher(saveCtx).toDTO(saved.Account.WithoutAPIKey())
 	hubhttp.RespondData(c, http.StatusOK, gin.H{
 		"account":         dto,
 		"account_api_key": saved.AccountAPIKey,
@@ -216,12 +216,19 @@ func (s *Server) persistOnboardedAndRespond(c *gin.Context, data *engine.Onboard
 }
 
 // saveOnboarded stores an authorization. A Google account the Hub already has is authorized again instead of added
-// twice: two entries would use up one quota and rotate each other's refresh token.
-func (s *Server) saveOnboarded(ctx context.Context, in store.UpsertAccountInput) (*store.AccountWithKey, error) {
+// twice: two entries would use up one quota and rotate each other's refresh token. An email that Google did not confirm
+// finds no account, or whoever imports a token could replace the credentials of any.
+func (s *Server) saveOnboarded(ctx context.Context, emailVerified bool, in store.UpsertAccountInput) (*store.AccountWithKey, error) {
 	s.onboardMu.Lock()
 	defer s.onboardMu.Unlock()
 	if in.AccountID <= 0 {
 		id, err := s.store.FindAccountBySubject(ctx, in.SubjectID)
+		if err != nil {
+			return nil, err
+		}
+		if id == 0 && emailVerified {
+			id, err = s.store.FindAccountByEmail(ctx, in.Email)
+		}
 		if err != nil {
 			return nil, err
 		}

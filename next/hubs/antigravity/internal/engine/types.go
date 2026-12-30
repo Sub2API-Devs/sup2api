@@ -89,35 +89,24 @@ type TaintedEgress struct {
 	BanCode         string
 }
 
-// DiscoveredProfile carries optional Google account profile updates.
-type DiscoveredProfile struct {
-	Email     string
-	SubjectID string
-	PlanType  string
-	PlanLabel string
-	ProjectID string
-}
-
 // AccountBackend abstracts store persistence for Engine without importing internal/store.
 type AccountBackend interface {
-	// The conditional token writes return hubcore.ErrCredentialsChanged, see hubcore.TokenBackend.
-	LoadTokens(ctx context.Context, accountID int64) (hubcore.AccountView, hubcore.TokenState, error)
-	SaveRefreshedTokens(ctx context.Context, accountID int64, usedRefreshToken string, next hubcore.TokenState) error
-	MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error
-	SaveRotatedRefreshToken(ctx context.Context, accountID int64, baselineRefreshToken, newRefreshToken, discoveredEmail string) error
+	// SaveAccountState stores what agy brought back, unless the account holds another refresh token than
+	// usedRefreshToken by now: then it returns hubcore.ErrCredentialsChanged.
+	SaveAccountState(ctx context.Context, accountID int64, usedRefreshToken string, up AccountStateUpdate) error
 
 	GetAccountRecord(ctx context.Context, accountID int64) (*AccountRecord, error)
-	// FindAccountBySubject returns the account of a Google subject_id, or 0 when the Hub has none.
-	FindAccountBySubject(ctx context.Context, subjectID string) (int64, error)
+	// FindAccountByEmail returns the only account of a Google address, or 0.
+	FindAccountByEmail(ctx context.Context, email string) (int64, error)
 	ListAccountPeers(ctx context.Context) ([]AccountPeer, error)
 	ListTaintedEgress(ctx context.Context) ([]TaintedEgress, error)
-	SaveAccountQuota(ctx context.Context, accountID int64, quotaJSON string, weeklyResetUnix int64, prof *DiscoveredProfile) error
+	SaveAccountQuota(ctx context.Context, accountID int64, quotaJSON string, weeklyResetUnix int64) error
 	SaveAccountEgress(ctx context.Context, accountID int64, egressJSON string) error
 	RecordVerificationRequired(ctx context.Context, accountID int64, verifyURL, reason, callErr string, recordCall bool) error
 	// RecordAccountBanned also remembers the account's exit IP and static proxy as tainted.
 	RecordAccountBanned(ctx context.Context, accountID int64, banCode, appealURL, reason, callErr string, recordCall bool) error
 	// ClearIssuesAndActivate is for a passed probe; RecordDataPlaneSuccess keeps a ban or a pending verification.
-	ClearIssuesAndActivate(ctx context.Context, accountID int64, prof *DiscoveredProfile, recordCall bool) error
+	ClearIssuesAndActivate(ctx context.Context, accountID int64, recordCall bool) error
 	RecordDataPlaneSuccess(ctx context.Context, accountID int64) error
 	TransitionStatus(ctx context.Context, accountID int64, nextStatus, reason string) error
 	RecordCallOutcome(ctx context.Context, accountID int64, httpStatus int, callErr string, completed bool) error

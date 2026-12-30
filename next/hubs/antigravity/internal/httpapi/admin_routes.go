@@ -15,6 +15,7 @@ func (s *Server) registerAdminAndOAuthRoutes() {
 		Overview:       s.overview,
 		Settings:       func() any { return s.eng.Settings() },
 		UpdateSettings: s.updateSettings,
+		TestProxy:      s.testProxy,
 		RespondError:   s.respondControlError,
 	})
 	api.Allow("POST", "/oauth/google/start", authz.ResourceOAuth, authz.ActionWrite, s.handleOAuthGoogleStart)

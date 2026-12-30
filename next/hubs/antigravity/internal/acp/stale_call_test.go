@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp/agytest"
 )
 
 func diskToken(t *testing.T, p *fakePool) string {
@@ -113,9 +115,7 @@ func TestAccountAdvancedDuringStart(t *testing.T) {
 func TestAccountChangeEndsRunningUsage(t *testing.T) {
 	t.Parallel()
 	p := newFakePool(t, PoolConfig{})
-	if err := os.WriteFile(p.bin, []byte("#!/bin/sh\n: > \"$HOME/running\"\nexec sleep 60\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, p.bin, "#!/bin/sh\n: > \"$HOME/running\"\nexec sleep 60\n")
 	in := p.input("")
 	in.CredVersion = 1
 	done := make(chan error, 1)
@@ -148,15 +148,19 @@ func TestRetiredTokenOnDiskIsNoRotation(t *testing.T) {
 	}
 }
 
-func TestForceWriteSharesWorkerWithTheNewAccessToken(t *testing.T) {
+// Calls whose access token was refused by the same worker share the one that replaces it.
+func TestForceWriteReplacesTheRefusedWorkerOnce(t *testing.T) {
 	t.Parallel()
 	p := newFakePool(t, PoolConfig{})
-	in := p.input("MODE:echo hi")
+	in := p.input("MODE:logfail Run: attempt 1 failed: HTTP 401 Unauthenticated")
 	in.CredVersion, in.Tokens.AccessToken = 1, "at-1"
-	if _, _, err := p.run(in); err != nil {
-		t.Fatal(err)
+	_, _, err := p.run(in)
+	refused := wantACPError(t, err, 401, "AUTH_EXPIRED")
+	if refused.RefusedWorker == 0 {
+		t.Fatal("the refused worker is not named")
 	}
-	in.Tokens.AccessToken, in.Tokens.ForceWrite = "at-2", true
+	in.Request = textRequest("MODE:echo hi")
+	in.Tokens.AccessToken, in.Tokens.ForceWrite, in.RefusedWorker = "", true, refused.RefusedWorker
 	var wg sync.WaitGroup
 	for range 6 {
 		wg.Go(func() {
@@ -169,6 +173,9 @@ func TestForceWriteSharesWorkerWithTheNewAccessToken(t *testing.T) {
 	if n := len(p.calls("initialize")); n != 2 {
 		t.Fatalf("%d workers started, want 2", n)
 	}
+	if raw := diskToken(t, p); !strings.Contains(raw, "2000-01-01") {
+		t.Fatalf("the refused access token was not expired: %s", raw)
+	}
 }
 
 func TestNoOfferedModelsFailsClosed(t *testing.T) {
@@ -179,9 +186,7 @@ func TestNoOfferedModelsFailsClosed(t *testing.T) {
 	if script == fakeAgy {
 		t.Fatal("the fake agy has changed")
 	}
-	if err := os.WriteFile(p.bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	agytest.WriteExecutable(t, p.bin, script)
 	in := p.input("MODE:echo hi")
 	in.Model = "claude-opus-9"
 	_, _, err := p.run(in)

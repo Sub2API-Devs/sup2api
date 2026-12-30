@@ -113,9 +113,9 @@ func CleanWAFTriggers(rawText string, isSystem bool) string {
 	return unmaskCodeBlocks(s, blocks)
 }
 
-// NeutralizeSystemIdentity neutralizes third-party coding agent identity openers outside fenced code blocks. With
-// stripOfficial it also removes Antigravity's own identity, which agy adds itself; without, it keeps the first one.
-func NeutralizeSystemIdentity(rawText string, stripOfficial bool) string {
+// NeutralizeSystemIdentity neutralizes third-party coding agent identity openers outside fenced code blocks, and removes
+// Antigravity's own identity, which agy adds itself.
+func NeutralizeSystemIdentity(rawText string) string {
 	if rawText == "" {
 		return ""
 	}
@@ -124,11 +124,7 @@ func NeutralizeSystemIdentity(rawText string, stripOfficial bool) string {
 		s = re.ReplaceAllStringFunc(s, neutralOpener)
 	}
 	s = applyRewrites(s, identityRewrites)
-	if stripOfficial {
-		s = stripOfficialIdentity(s)
-	} else {
-		s = keepFirstOfficialSentence(s)
-	}
+	s = stripOfficialIdentity(s)
 	s = reMalformedPunct.ReplaceAllString(s, "$1 ")
 	return strings.TrimSpace(unmaskCodeBlocks(s, blocks))
 }
@@ -152,15 +148,4 @@ func stripOfficialIdentity(s string) string {
 	}
 	bare = reBoundaryLine.ReplaceAllString(bare, "")
 	return reMultiBlanks.ReplaceAllString(bare, "\n\n")
-}
-
-func keepFirstOfficialSentence(s string) string {
-	seen := false
-	return reOfficialSentence.ReplaceAllStringFunc(s, func(m string) string {
-		if seen {
-			return ""
-		}
-		seen = true
-		return strings.TrimRight(m, ".,") + "."
-	})
 }

@@ -42,7 +42,7 @@ func TestManifestShape(t *testing.T) {
 		m.Runtime != "grpc" || m.APIVersion != manifest.APIVersion {
 		t.Fatalf("key/version/publisher/runtime = %s %s %s %s", m.Key, m.Version, m.Publisher, m.Runtime)
 	}
-	if m.HostCompat != ">=0.3.31 <0.4.0" || m.HostUICompat != "^4.5" {
+	if m.HostCompat != ">=0.3.34 <0.4.0" || m.HostUICompat != "^4.5" {
 		t.Fatalf("hostCompat = %q hostUICompat = %q", m.HostCompat, m.HostUICompat)
 	}
 	if m.Icon != "assets/antigravity.svg" {
@@ -79,9 +79,9 @@ func TestManifestShape(t *testing.T) {
 	if len(at.UpstreamFields) != 0 || !slices.Equal(at.SensitiveFields, []string{"account_api_key", "refresh_token", "access_token"}) {
 		t.Fatalf("upstreamFields=%v sensitiveFields=%v", at.UpstreamFields, at.SensitiveFields)
 	}
-	if !at.ModelAvailability || at.Quota == nil || !at.Quota.Query || len(at.Quota.Windows) != 2 ||
+	if !at.ModelAvailability || !at.ProxyTest || at.Quota == nil || !at.Quota.Query || len(at.Quota.Windows) != 2 ||
 		at.Quota.Windows[0].Key != "5h" || at.Quota.Windows[1].Key != "7d" {
-		t.Fatalf("modelAvailability=%v quota=%+v", at.ModelAvailability, at.Quota)
+		t.Fatalf("modelAvailability=%v proxyTest=%v quota=%+v", at.ModelAvailability, at.ProxyTest, at.Quota)
 	}
 	wantModels := []string{
 		"gemini-4-carbon",

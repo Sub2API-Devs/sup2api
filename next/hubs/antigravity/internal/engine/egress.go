@@ -1,10 +1,11 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,7 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 var (
@@ -39,7 +41,7 @@ func IPv4Subnet24(rawIP string) string {
 	return fmt.Sprintf("%d.%d.%d.0/24", ip4[0], ip4[1], ip4[2])
 }
 
-// ClassifyASNOrg categorizes an ipinfo org/ASN string into contract §2.4 enums ("isp"|"commercial"|"idc"|"unknown").
+// ClassifyASNOrg categorizes a network owner (org or ASN name) into contract §2.4 enums ("isp"|"commercial"|"idc"|"unknown").
 func ClassifyASNOrg(org string) (kind, risk, label string) {
 	s := strings.TrimSpace(org)
 	if s == "" {
@@ -80,7 +82,7 @@ func ParseStoredEgressJSON(raw string) *EgressReport {
 func EvaluateEgressReport(base EgressReport, proxyURL string, selfID int64, idx *EgressPeerIndex, settings HubSettings) EgressReport {
 	out := base
 	out.IP = strings.TrimSpace(out.IP)
-	out.Subnet24 = IPv4Subnet24(out.IP)
+	out.Subnet24 = cmp.Or(IPv4Subnet24(out.IP), out.Subnet24)
 	out.Timezone = ResolveIANATimezone(out.Timezone, out.Country, selfID)
 	out.ASNKind, out.ASNRisk, out.ASNLabel = ClassifyASNOrg(out.Org)
 	out.SubnetPeers = []int64{}
@@ -174,56 +176,48 @@ func inspectHighRiskProxyHost(host string, highRiskHosts []string) string {
 	return ""
 }
 
-// CheckProxyEgress performs a live egress probe against settings.EgressCheckURL through transport.Pool.
+// BuildStaticEgressReport judges a proxy by what is known without any connection: its host, its credentials and the
+// other accounts. A host that is an IPv4 address tells the exit's /24, but not the exit itself: one gateway address
+// serves many sticky sessions.
+func BuildStaticEgressReport(proxyURL string, accountID int64, idx *EgressPeerIndex, settings HubSettings) EgressReport {
+	base := EgressReport{CheckedAt: time.Now().UTC().Format(time.RFC3339)}
+	host, _, _ := inspectPlainProxyURL(proxyURL)
+	base.Subnet24 = IPv4Subnet24(host)
+	return EvaluateEgressReport(base, proxyURL, accountID, idx, settings)
+}
+
+// CheckProxyEgress sends agy through proxyURL to Google and judges the proxy statically. Without a proxy there is
+// nothing to test, only require_proxy to respect.
 func (e *Engine) CheckProxyEgress(ctx context.Context, accountID int64, proxyURL string) (*EgressReport, error) {
 	settings := e.Settings()
-	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-
-	resp, err := e.transport.Do(probeCtx, transport.Request{
-		AccountID:    accountID,
-		ProxyURL:     proxyURL,
-		RequireProxy: settings.RequireProxy,
-		Profile:      settings.UTLSProfile,
-		PreferHTTP2:  settings.UTLSHTTP2,
-		Method:       http.MethodGet,
-		URL:          settings.EgressCheckURL,
-		Headers: map[string]string{
-			"Accept":     "application/json",
-			"User-Agent": "curl/8.5.0",
-		},
-	})
-	if err != nil {
+	if strings.TrimSpace(proxyURL) == "" {
+		if err := checkRequiredProxy(proxyURL, settings); err != nil {
+			return nil, err
+		}
+		rep := BuildStaticEgressReport("", accountID, e.Peers(ctx).Egress, settings)
+		return &rep, nil
+	}
+	if err := e.checkBridge(); err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	if _, err := e.acpPool.TestProxy(ctx, settings.AgyBin, proxyURL); err != nil {
+		return nil, e.proxyTestError(ctx, err, proxyURL)
+	}
+	rep := BuildStaticEgressReport(proxyURL, accountID, e.Peers(ctx).Egress, settings)
+	return &rep, nil
+}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if err != nil {
-		return nil, err
+func (e *Engine) proxyTestError(ctx context.Context, err error, proxyURL string) *hubcore.HubError {
+	if he := abandonedCall(ctx, err); he != nil {
+		return he
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("egress check HTTP %d / 出口体检返回 HTTP %d", resp.StatusCode, resp.StatusCode)
+	he := egressRefusal(0, e.Redact(err.Error(), proxyURL))
+	var ae *acp.ACPError
+	if errors.As(err, &ae) {
+		he.Message = e.Redact(ae.Message, proxyURL)
+		if ae.Status == http.StatusForbidden {
+			he.HTTPStatus, he.Code = http.StatusForbidden, strings.ToLower(ae.ReasonCode)
+		}
 	}
-	var payload struct {
-		IP       string `json:"ip"`
-		Country  string `json:"country"`
-		Region   string `json:"region"`
-		City     string `json:"city"`
-		Timezone string `json:"timezone"`
-		Org      string `json:"org"`
-	}
-	if err := json.Unmarshal(body, &payload); err != nil || strings.TrimSpace(payload.IP) == "" {
-		return nil, fmt.Errorf("egress endpoint returned invalid IP JSON / 出口检测服务未返回有效 IP")
-	}
-	evaluated := EvaluateEgressReport(EgressReport{
-		IP:        strings.TrimSpace(payload.IP),
-		Country:   strings.ToUpper(strings.TrimSpace(payload.Country)),
-		Region:    strings.TrimSpace(payload.Region),
-		City:      strings.TrimSpace(payload.City),
-		Timezone:  strings.TrimSpace(payload.Timezone),
-		Org:       strings.TrimSpace(payload.Org),
-		CheckedAt: time.Now().UTC().Format(time.RFC3339),
-	}, proxyURL, accountID, e.Peers(ctx).Egress, settings)
-	return &evaluated, nil
+	return he
 }

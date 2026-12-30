@@ -85,13 +85,16 @@ type AccountHome struct {
 	LogFile         string
 	Profile         StealthProfile
 	BaselineRefresh string
-	RotatedRefresh  string
-	DiscoveredEmail string
+	AccountState
 }
 
 // ProfileForAccount derives a deterministic stealth profile from accountID.
 func ProfileForAccount(accountID int64) StealthProfile {
-	sum := sha256.Sum256([]byte("agy-acp-stealth:" + strconv.FormatInt(accountID, 10)))
+	return profileFor(strconv.FormatInt(accountID, 10))
+}
+
+func profileFor(seed string) StealthProfile {
+	sum := sha256.Sum256([]byte("agy-acp-stealth:" + seed))
 	n0 := int(binary.BigEndian.Uint16(sum[0:2]))
 	n1 := int(binary.BigEndian.Uint16(sum[2:4]))
 	n2 := int(binary.BigEndian.Uint16(sum[4:6]))
@@ -111,17 +114,47 @@ func ProfileForAccount(accountID int64) StealthProfile {
 
 // AccountDir returns the 0700 isolated directory path for accountID under stateDir.
 func AccountDir(stateDir string, accountID int64) string {
-	base := strings.TrimSpace(stateDir)
-	if base == "" {
-		base = filepath.Join(os.TempDir(), "antigravity-hub-state")
-	}
-	return filepath.Join(base, "accounts", strconv.FormatInt(accountID, 10))
+	return filepath.Join(stateRoot(stateDir), "accounts", strconv.FormatInt(accountID, 10))
 }
 
-// PrepareAccountHome creates the isolated 0700 account directory, zero-tool agent config, and synced token file.
+func stateRoot(stateDir string) string {
+	if base := strings.TrimSpace(stateDir); base != "" {
+		return base
+	}
+	return filepath.Join(os.TempDir(), "antigravity-hub-state")
+}
+
+// stagingRoot holds the homes of logins and checks, each for one agy run.
+func stagingRoot(stateDir string) string { return filepath.Join(stateRoot(stateDir), "oauth-staging") }
+
+// stagingHome lays out a new home below stagingRoot. The caller calls remove when no process uses it any longer.
+func (p *Pool) stagingHome(name string) (home *AccountHome, remove func(), err error) {
+	dir := filepath.Join(stagingRoot(p.stateDir), name)
+	remove = func() { _ = os.RemoveAll(dir) }
+	home, err = prepareHomeDir(dir, profileFor(name)) // creates it with mode 0700
+	if err != nil {
+		remove()
+		return nil, nil, err
+	}
+	return home, remove, nil
+}
+
+// PrepareAccountHome creates the isolated 0700 account directory, zero-tool agent config, and synced token file. All of
+// it can be built from the database, so an account whose directory is gone just gets a new one.
 func PrepareAccountHome(stateDir string, accountID int64, tok TokenSync) (*AccountHome, error) {
-	homeDir := AccountDir(stateDir, accountID)
-	prof := ProfileForAccount(accountID)
+	home, err := prepareHomeDir(AccountDir(stateDir, accountID), ProfileForAccount(accountID))
+	if err != nil {
+		return nil, err
+	}
+	home.BaselineRefresh, home.DiscoveredEmail, err = syncOAuthTokenFile(home.HomeDir, tok)
+	if err != nil {
+		return nil, err
+	}
+	return home, nil
+}
+
+// prepareHomeDir lays out homeDir as the HOME of an agy process without tools or credentials.
+func prepareHomeDir(homeDir string, prof StealthProfile) (*AccountHome, error) {
 	gemDir := filepath.Join(homeDir, ".gemini")
 	cfgDir := filepath.Join(gemDir, "config")
 	pluginDir := filepath.Join(cfgDir, "plugins", prof.AgentName)
@@ -140,18 +173,12 @@ func PrepareAccountHome(stateDir string, accountID int64, tok TokenSync) (*Accou
 	if err := writeZeroToolAgentFiles(cfgDir, pluginDir, agentsDir, appDir, prof.AgentName); err != nil {
 		return nil, err
 	}
-	baseRT, email, err := syncOAuthTokenFile(homeDir, tok)
-	if err != nil {
-		return nil, err
-	}
 	return &AccountHome{
-		HomeDir:         homeDir,
-		GeminiDir:       gemDir,
-		WorkspaceDir:    wsDir,
-		LogFile:         filepath.Join(gwDir, "acp.log"),
-		Profile:         prof,
-		BaselineRefresh: baseRT,
-		DiscoveredEmail: email,
+		HomeDir:      homeDir,
+		GeminiDir:    gemDir,
+		WorkspaceDir: wsDir,
+		LogFile:      filepath.Join(gwDir, "acp.log"),
+		Profile:      prof,
 	}, nil
 }
 
@@ -173,7 +200,9 @@ func writeZeroToolAgentFiles(cfgDir, pluginDir, agentsDir, appDir, agentName str
 	if err := writeFileAtomic(filepath.Join(agentsDir, agentName+".md"), []byte(agentMD)); err != nil {
 		return err
 	}
-	settings := map[string]string{"toolPermission": "request-review", "agentMode": ""}
+	// agy 1.6 reads telemetryEnabled only from this file: as a --settings key it is an error, and `agy -p` has no
+	// --disable-telemetry. What `agy -p` still reports goes through the account's proxy like everything else.
+	settings := map[string]any{"toolPermission": "request-review", "agentMode": "", "telemetryEnabled": false}
 	return writeJSONAtomic(filepath.Join(appDir, "settings.json"), settings)
 }
 
@@ -235,7 +264,7 @@ func BuildAccountEnv(homeDir, proxyURL, timezone, autoCompactOverride string, pr
 	if prof.Editor != "" {
 		env = append(env, "EDITOR="+prof.Editor)
 	}
-	if cleanProxy := upgradeSOCKS5(proxyURL); cleanProxy != "" {
+	if cleanProxy := strings.TrimSpace(proxyURL); cleanProxy != "" {
 		env = append(env,
 			"HTTPS_PROXY="+cleanProxy,
 			"HTTP_PROXY="+cleanProxy,
@@ -246,12 +275,4 @@ func BuildAccountEnv(homeDir, proxyURL, timezone, autoCompactOverride string, pr
 		)
 	}
 	return env
-}
-
-func upgradeSOCKS5(proxyRaw string) string {
-	trimmed := strings.TrimSpace(proxyRaw)
-	if len(trimmed) >= len("socks5://") && strings.EqualFold(trimmed[:len("socks5://")], "socks5://") {
-		return "socks5h://" + trimmed[len("socks5://"):]
-	}
-	return trimmed
 }

@@ -150,16 +150,6 @@ type UpsertAccountInput struct {
 	VerifyURL    string
 	Status       string
 	StatusReason string
-	EgressJSON   string
-}
-
-// AccountProfilePatch updates optional discovered profile fields.
-type AccountProfilePatch struct {
-	Email     *string
-	SubjectID *string
-	PlanType  *string
-	PlanLabel *string
-	ProjectID *string
 }
 
 // ListAccountsFilter filters and paginates ListAccounts.
@@ -179,8 +169,6 @@ type ListAccountsFilter struct {
 type AccountPatch struct {
 	Name     *string
 	ProxyURL *string // nil = unchanged; "" = clear proxy; non-empty = validate & encrypt
-	// EgressJSON is the exit report of ProxyURL. It replaces the former proxy's; empty leaves the new exit unknown.
-	EgressJSON string
 }
 
 // OverviewStats aggregates dashboard counters across accounts.

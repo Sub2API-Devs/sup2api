@@ -76,7 +76,7 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhub
 		AccountHealthState: AccountHealthState{
 			VerifyURL:  verifyURL,
 			QuotaJSON:  "{}",
-			EgressJSON: normalizeJSONObjectString(in.EgressJSON),
+			EgressJSON: "{}",
 		},
 	}
 	if err := tx.Create(&acc).Error; err != nil {
@@ -164,10 +164,11 @@ func (s *Store) mergeReauthTokens(accountID int64, existingEnc []byte, incoming 
 	return incoming
 }
 
+// isSameGoogleAccount goes by the subject when both sides name one. agy only reports the email.
 func isSameGoogleAccount(old *Account, in UpsertAccountInput) bool {
 	oldSub, newSub := strings.TrimSpace(old.SubjectID), strings.TrimSpace(in.SubjectID)
-	if oldSub != "" || newSub != "" {
-		return oldSub != "" && oldSub == newSub
+	if oldSub != "" && newSub != "" {
+		return oldSub == newSub
 	}
 	oldEmail, newEmail := strings.TrimSpace(old.Email), strings.TrimSpace(in.Email)
 	return oldEmail != "" && strings.EqualFold(oldEmail, newEmail)
@@ -202,9 +203,7 @@ func applyReauthFields(acc *Account, in UpsertAccountInput, credsEnc []byte, tok
 	if v := strings.TrimSpace(in.AuthType); v != "" {
 		acc.AuthType = v
 	}
-	if strings.TrimSpace(in.EgressJSON) != "" {
-		acc.EgressJSON = in.EgressJSON
-	} else if proxyChanged || switched {
+	if proxyChanged || switched {
 		acc.EgressJSON = "{}"
 	}
 	acc.QuotaJSON = normalizeJSONObjectString(acc.QuotaJSON)

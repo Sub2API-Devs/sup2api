@@ -10,7 +10,7 @@ import (
 
 // PrepareUpstreamRequest normalizes an inbound Gemini GenerateContentRequest according to HubSettings. The session ID is
 // rewritten for the account in every case: one ID seen from two accounts would link them.
-func PrepareUpstreamRequest(rawReq map[string]any, model string, settings HubSettings, isACP bool, accountID int64) map[string]any {
+func PrepareUpstreamRequest(rawReq map[string]any, model string, settings HubSettings, accountID int64) map[string]any {
 	if rawReq == nil {
 		rawReq = map[string]any{}
 	}
@@ -49,7 +49,7 @@ func PrepareUpstreamRequest(rawReq map[string]any, model string, settings HubSet
 	hoistThoughtsAndFillSignatures(contents, model)
 
 	rawSys := cmp.Or(rawReq["systemInstruction"], rawReq["system_instruction"])
-	sysInst := BuildCanonicalSystemInstruction(extraSys, rawSys, true, settings.StripBillingHeaders, isACP)
+	sysInst := BuildCanonicalSystemInstruction(extraSys, rawSys, settings.StripBillingHeaders)
 
 	out := map[string]any{"contents": contents}
 	if sysInst != nil {

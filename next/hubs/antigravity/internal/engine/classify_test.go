@@ -30,14 +30,6 @@ func TestClassifyFailureEdges(t *testing.T) {
 			in:     engine.FailureInput{Status: 400, Body: []byte(`{"error":{"message":"no","details":[{"reason":"PUP_ACCOUNT_RESTRICTED"}]}}`)},
 			status: 403, code: hubcore.CodeAccountBanned, next: "error", ban: "PUP_ACCOUNT_RESTRICTED",
 		},
-		"HTML 403 naming a ban code": {
-			in:     engine.FailureInput{Status: 403, ContentType: "text/html", Body: []byte(`<html>ACCOUNT_DISABLED by proxy</html>`)},
-			status: 502, code: hubcore.CodeProxyError, retry: 60,
-		},
-		"JSON challenge naming a ban code": {
-			in:     engine.FailureInput{Status: 403, ContentType: "application/json", Headers: http.Header{"Cf-Mitigated": {"challenge"}}, Body: []byte(`{"error":{"details":[{"reason":"ACCOUNT_DISABLED"}]}}`)},
-			status: 502, code: hubcore.CodeProxyError, retry: 60,
-		},
 		"400 for the location": {
 			in:     engine.FailureInput{Status: 400, Body: []byte(`{"error":{"message":"User location is not supported for the API use."}}`)},
 			status: 502, code: hubcore.CodeProxyError, retry: 1800,
@@ -90,7 +82,7 @@ func TestClassifyFailureAppealAndCharacters(t *testing.T) {
 func TestQuotaGateKeepsFamiliesApart(t *testing.T) {
 	now := time.Now()
 	reset := now.Add(3 * time.Hour).UTC().Format(time.RFC3339)
-	settings := engine.DefaultSettings("", "")
+	settings := engine.DefaultSettings("")
 	settings.QuotaGateEnabled = true
 	acc := engine.AccountRecord{ID: 1, QuotaJSON: `{"fetched_at":"` + now.UTC().Format(time.RFC3339) + `",
 		"windows":[{"key":"5h","used_percent":100,"resets_at":"` + reset + `"}],

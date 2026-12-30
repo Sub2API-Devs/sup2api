@@ -52,7 +52,7 @@ describe('SettingsView', () => {
     mockHub({ 'GET /api/v1/settings': settingsDto() })
     const { wrapper } = await mountView()
     expect(wrapper.findAll('.agh-setting')).toHaveLength(Object.keys(settingsDto()).length)
-    for (const title of ['上游传输与客户端会话', '出口与代理安全检查', '配额与家庭组保护', '请求规范化']) {
+    for (const title of ['agy 会话', '出口与代理安全检查', '配额与家庭组保护', '请求规范化']) {
       expect(wrapper.text()).toContain(title)
     }
   })
@@ -60,18 +60,18 @@ describe('SettingsView', () => {
   it('sends all settings back with the edits, unknown ones included, and shows what the Hub made of them', async () => {
     const calls = mockHub({
       'GET /api/v1/settings': settingsDto({ high_risk_proxy_hosts: null, added_later: { a: 1 } }),
-      'PUT /api/v1/settings': (call: { body: Record<string, unknown> }) => ({ ...call.body, client_version: '9.9.9' })
+      'PUT /api/v1/settings': (call: { body: Record<string, unknown> }) => ({ ...call.body, high_risk_proxy_hosts: ['normalized.example.com'] })
     })
     const { wrapper, click } = await mountView()
-    await wrapper.get('input[aria-label="客户端版本"]').setValue('2.0.0')
+    wrapper.findAllComponents(ElInputNumber)[1].vm.$emit('update:modelValue', 5)
     await wrapper.get('input[aria-label="必须配置代理"]').trigger('change')
     await click('btn-save')
     expect(calls.at(-1)).toMatchObject({ method: 'PUT', path: '/api/v1/settings' })
     expect(calls.at(-1)?.body).toEqual(
-      settingsDto({ high_risk_proxy_hosts: [], added_later: { a: 1 }, client_version: '2.0.0', require_proxy: true })
+      settingsDto({ high_risk_proxy_hosts: [], added_later: { a: 1 }, max_active_sessions: 5, require_proxy: true })
     )
     expect(ElMessage.success).toHaveBeenCalledWith('设置已保存')
-    expect((wrapper.get('input[aria-label="客户端版本"]').element as HTMLInputElement).value).toBe('9.9.9')
+    expect(wrapper.text()).toContain('normalized.example.com')
   })
 
   it('turns the shared exit rule on and shows the agy path without offering to change it', async () => {
@@ -93,10 +93,10 @@ describe('SettingsView', () => {
       }
     })
     const { wrapper, click } = await mountView()
-    const input = wrapper.get('input[aria-label="客户端版本"]')
-    await input.setValue('2.0.0')
+    const input = wrapper.findAllComponents(ElInputNumber)[1]
+    input.vm.$emit('update:modelValue', 5)
     await click('btn-save')
-    expect((input.element as HTMLInputElement).value).toBe('2.0.0')
+    expect(input.props('modelValue')).toBe(5)
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
@@ -119,6 +119,6 @@ describe('SettingsView', () => {
     mockHub({ 'GET /api/v1/settings': settingsDto() })
     const { wrapper, get } = await mountView()
     expect(get('btn-save').attributes('disabled')).toBeDefined()
-    expect(wrapper.get('input[aria-label="客户端版本"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('input[aria-label="必须配置代理"]').attributes('disabled')).toBeDefined()
   })
 })

@@ -6,15 +6,15 @@ import { ACCOUNT_STATUSES, asnMeta, planTag, statusMeta } from './format'
 describe('OAuth callback', () => {
   it.each([
     ['', 'empty'],
-    ['http://localhost:8085/callback?state=s&code=4/0Abc', 'ok'],
+    ['https://antigravity.google/oauth-callback?state=s&code=4/0Abc', 'ok'],
     ['code=4/0Abc&scope=email&state=s', 'ok'],
     ['?code=4%2F0Abc&state=s#', 'ok'],
-    ['http://localhost:8085/callback?code=4/0Abc', 'incomplete'],
+    ['https://antigravity.google/oauth-callback?code=4/0Abc', 'incomplete'],
     ['4/0AbC-d_e', 'incomplete'],
     ['4%2F0AbC', 'incomplete'],
-    ['http://localhost:8085/callback?error=access_denied', 'denied'],
-    ['http://localhost:8085/callback', 'incomplete'],
-    ['http://localhost:8085/callback?state=s', 'incomplete'],
+    ['https://antigravity.google/oauth-callback?error=access_denied', 'denied'],
+    ['https://antigravity.google/oauth-callback', 'incomplete'],
+    ['https://antigravity.google/oauth-callback?state=s', 'incomplete'],
     ['two words', 'incomplete']
   ])('judges "%s" as %s', (raw, state) => {
     expect(checkOAuthCallback(raw)).toBe(state)

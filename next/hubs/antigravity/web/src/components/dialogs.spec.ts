@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Component } from 'vue'
 import { normalizeAccount } from '@/api/hub'
 import { kit } from '@/kit'
-import { HttpFailure, accountDto, egressDto, mockHub } from '@/testing/fixtures'
+import { HttpFailure, accountDto, mockHub } from '@/testing/fixtures'
 import AccountAuthDialog from './AccountAuthDialog.vue'
 import AccountEditDialog from './AccountEditDialog.vue'
 import AccountTestDialog from './AccountTestDialog.vue'
@@ -12,6 +12,17 @@ import AccountTestDialog from './AccountTestDialog.vue'
 enableAutoUnmount(afterEach)
 
 const account = normalizeAccount(accountDto({ id: 7, name: 'ops-7' }))
+const reachable = {
+  ok: true,
+  verdict: 'reachable',
+  hub: 'antigravity-hub',
+  helper: 'agy',
+  target: 'https://daily-cloudcode-pa.googleapis.com',
+  proxy_display: 'socks5://198.51.100.9:1080',
+  status_code: 200,
+  latency_ms: 1321,
+  message: 'official Google Antigravity upstream reachable via agy / 经 agy 实测 Google Antigravity 官方上游可达'
+}
 const VERIFY_URL = 'https://accounts.google.com/signin/continue?plt=x'
 
 async function open(dialog: Component, target: typeof account | null = account) {
@@ -36,7 +47,7 @@ describe('AccountAuthDialog', () => {
   const started = {
     session_id: 'sess-1',
     authorize_url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=x',
-    redirect_uri: 'http://localhost:8085/callback',
+    redirect_uri: 'https://antigravity.google/oauth-callback',
     expires_in: 600
   }
   const done = { account: accountDto({ id: 7 }), account_api_key: 'agh_ak_full_key' }
@@ -48,19 +59,19 @@ describe('AccountAuthDialog', () => {
     await get('input-proxy').setValue('socks5h://198.51.100.10:1080')
     await click('btn-oauth-start')
     expect(wrapper.get('a[target="_blank"]').attributes('href')).toBe(started.authorize_url)
-    expect(wrapper.text()).toContain('http://localhost:8085/callback')
+    expect(wrapper.text()).toContain('https://antigravity.google/oauth-callback')
     expect(wrapper.text()).toContain('链接 10 分钟内有效')
 
     expect(get('btn-oauth-finish').attributes('disabled')).toBeDefined()
-    await get('input-callback').setValue('http://localhost:8085/callback?error=access_denied')
+    await get('input-callback').setValue('https://antigravity.google/oauth-callback?error=access_denied')
     expect(get('callback-warning').text()).toContain('授权被拒绝')
-    await get('input-callback').setValue('http://localhost:8085/callback?state=s&code=4/0A')
+    await get('input-callback').setValue('https://antigravity.google/oauth-callback?state=s&code=4/0A')
     await click('btn-oauth-finish')
 
     const common = { name: 'new', proxy_url: 'socks5h://198.51.100.10:1080' }
     expect(calls.map((call) => call.body)).toEqual([
       common,
-      { ...common, session_id: 'sess-1', callback_url: 'http://localhost:8085/callback?state=s&code=4/0A' }
+      { ...common, session_id: 'sess-1', callback_url: 'https://antigravity.google/oauth-callback?state=s&code=4/0A' }
     ])
     expect(get('auth-result').text()).toContain('agh_ak_full_key')
     expect(get('auth-result').text()).toContain('Google AI Ultra')
@@ -136,24 +147,54 @@ describe('AccountAuthDialog', () => {
     expect(wrapper.find('[data-testid="btn-add-another"]').exists()).toBe(false)
   })
 
-  it('checks a proxy first and forgets the result once the address changes', async () => {
-    const calls = mockHub({ 'POST /api/v1/egress/check': egressDto({ asn_kind: 'idc', asn_risk: 'high', subnet_peers: [2] }) })
+  it('tests the typed proxy, else the saved one, and forgets the result once the address changes', async () => {
+    const calls = mockHub({ 'POST /api/v1/proxies/test': reachable })
     const { wrapper, get, click } = await open(AccountAuthDialog)
-    await click('btn-precheck')
-    expect(calls).toHaveLength(0)
-    await get('input-proxy').setValue('http://198.51.100.9:80')
-    await click('btn-precheck')
-    expect(calls[0].body).toEqual({ proxy_url: 'http://198.51.100.9:80', account_id: 7 })
-    expect(get('precheck-report').text()).toContain('数据中心机房 · 高风险')
-    expect(get('precheck-report').text()).toContain('同 /24 网段：#2')
+    await click('proxy-test-button')
+    await get('input-proxy').setValue(' socks5://198.51.100.9:1080 ')
+    await click('proxy-test-button')
+    expect(calls.map((call) => call.body)).toEqual([{ account_id: 7 }, { proxy_url: 'socks5://198.51.100.9:1080' }])
+    for (const part of ['1321 ms', 'HTTP 200', 'agy', '官方上游可达']) expect(get('proxy-test-result').text()).toContain(part)
     await get('input-proxy').setValue('http://198.51.100.8:80')
-    expect(wrapper.find('[data-testid="precheck-report"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="proxy-test-result"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="check-clear-proxy"] input').setValue(true)
+    expect(get('proxy-test-button').attributes('disabled')).toBeDefined()
+  })
+
+  it('has nothing to test for a new account without an address', async () => {
+    const { get } = await open(AccountAuthDialog, null)
+    expect(get('proxy-test-button').attributes('disabled')).toBeDefined()
+    await get('input-proxy').setValue('http://198.51.100.9:80')
+    expect(get('proxy-test-button').attributes('disabled')).toBeUndefined()
+  })
+
+  it.each([
+    ['edge_blocked', 403, 'proxy_challenge_403'],
+    ['proxy_error', 407, 'proxy_auth_required']
+  ])('shows a proxy with the verdict %s as not working', async (verdict, status_code, error_code) => {
+    mockHub({ 'POST /api/v1/proxies/test': { ...reachable, ok: false, verdict, status_code, error_code, message: 'It failed / 没有成功' } })
+    const { get, click } = await open(AccountAuthDialog)
+    await click('proxy-test-button')
+    for (const part of [error_code, `HTTP ${status_code}`, '没有成功']) expect(get('proxy-test-result').text()).toContain(part)
+    expect(get('proxy-test-result').classes()).not.toContain('el-alert--success')
+  })
+
+  it('says why a test could not run', async () => {
+    mockHub({
+      'POST /api/v1/proxies/test': () => {
+        throw new HttpFailure(503, 'local_bridge_unavailable', 'The agy CLI binary is unavailable / 未找到可执行的 agy 程序')
+      }
+    })
+    const { get, click } = await open(AccountAuthDialog)
+    await click('proxy-test-button')
+    expect(get('proxy-test-result').text()).toContain('未找到可执行的 agy 程序')
   })
 })
 
 describe('AccountTestDialog', () => {
   const PATH = 'POST /api/v1/accounts/7/test'
-  const passed = { ok: true, status: 'ok', status_code: 200, transport: 'utls', model: 'm', response_model: 'gemini-x', latency_ms: 85, output_text: 'OK', input_tokens: 4, output_tokens: 2 }
+  const passed = { ok: true, status: 'ok', status_code: 200, transport: 'acp', model: 'm', response_model: 'gemini-x', latency_ms: 85, output_text: 'OK', input_tokens: 4, output_tokens: 2 }
 
   it('shows latency, transport and reply of a passed test and that notices were cleared', async () => {
     const calls = mockHub({ [PATH]: passed })
@@ -162,14 +203,14 @@ describe('AccountTestDialog', () => {
     expect(calls[0].body).toEqual({ model: 'gemini-2.5-flash', prompt: 'Reply with OK' })
     expect(get('test-ok').text()).toContain('验证与异常提示已清除')
     expect(get('metric-latency').text()).toContain('85 ms')
-    expect(get('metric-transport').text()).toContain('uTLS')
+    expect(get('metric-transport').text()).toContain('ACP')
     expect(get('metric-tokens').text()).toContain('4 / 2')
     expect(get('test-reply').text()).toBe('OK')
     expect(wrapper.emitted('completed')).toHaveLength(1)
   })
 
   it('sends a typed model and prompt', async () => {
-    const calls = mockHub({ [PATH]: { ...passed, transport: 'acp' } })
+    const calls = mockHub({ [PATH]: passed })
     const { wrapper, get, click } = await open(AccountTestDialog)
     const select = wrapper.getComponent(ElSelect)
     expect(select.findAllComponents({ name: 'ElOption' }).map((option) => option.props('value'))).toEqual([
@@ -186,7 +227,7 @@ describe('AccountTestDialog', () => {
 
   it('offers the latest verification page when the account still needs it', async () => {
     mockHub({
-      [PATH]: { ok: false, status: 'error', status_code: 403, transport: 'utls', latency_ms: 40, error_code: 'verification_required', message: 'Verify the account / 请验证账号', verify_url: VERIFY_URL, appeal_url: '' }
+      [PATH]: { ok: false, status: 'error', status_code: 403, transport: 'acp', latency_ms: 40, error_code: 'verification_required', message: 'Verify the account / 请验证账号', verify_url: VERIFY_URL, appeal_url: '' }
     })
     const { wrapper, get, click } = await open(AccountTestDialog)
     await click('btn-run-test')
@@ -241,6 +282,19 @@ describe('AccountEditDialog', () => {
     expect(calls).toMatchObject([{ method: 'PATCH', path: '/api/v1/accounts/7' }])
     expect(calls[0].body).toEqual(body)
     expect(wrapper.emitted('saved')).toHaveLength(1)
+  })
+
+  it('tests the proxy that would be in use after saving', async () => {
+    const calls = mockHub({ 'POST /api/v1/proxies/test': reachable })
+    const { wrapper, get, click } = await open(AccountEditDialog)
+    await click('proxy-test-button')
+    await wrapper.get('input[type="radio"][value="replace"]').setValue(true)
+    expect(get('proxy-test-button').attributes('disabled')).toBeDefined()
+    await get('input-proxy').setValue('http://198.51.100.9:80')
+    await click('proxy-test-button')
+    expect(calls.map((call) => call.body)).toEqual([{ account_id: 7 }, { proxy_url: 'http://198.51.100.9:80' }])
+    await wrapper.get('input[type="radio"][value="clear"]').setValue(true)
+    expect(get('proxy-test-button').attributes('disabled')).toBeDefined()
   })
 
   it('sends nothing that was not changed', async () => {

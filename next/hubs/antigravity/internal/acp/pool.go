@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,8 @@ type TurnInput struct {
 	Request      map[string]any
 	Tokens       TokenSync
 	CredVersion  uint64 // generation of Tokens in the account store; 0 when the caller does not track it
+	// RefusedWorker is the worker a call with ForceWrite wants replaced, from ACPError.RefusedWorker.
+	RefusedWorker uint64
 }
 
 // TurnChunk represents one incremental thought, text, or tool-call part emitted during an ACP turn.
@@ -57,15 +60,14 @@ type UsageStats struct {
 	CachedTokens     int
 }
 
-// TurnResult summarizes a completed ACP turn along with any rotated credentials discovered in `.gemini`.
+// TurnResult summarizes a completed ACP turn along with what agy has found out about the account.
 type TurnResult struct {
 	ResponseID       string
 	ModelVersion     string
 	FinishReason     string
 	ThoughtSignature string
 	Usage            UsageStats
-	RotatedRefresh   string
-	DiscoveredEmail  string
+	AccountState
 }
 
 // Pool manages per-account `agy acp` workers with LRU capacity eviction, 15m idle reaping, and turn recycling.
@@ -79,9 +81,11 @@ type Pool struct {
 	idleTimeout  time.Duration
 	maxActive    int
 	recycleTurns int
+	requireProxy bool // no process may start without a proxy
 	workers      map[int64]*worker
 	draining     map[*worker]func() // out of service but not stopped yet, with what to do once they are
 	slots        map[int64]*accountSlot
+	logins       map[string]*loginSession // waiting for their authorization code
 	closed       bool
 }
 
@@ -96,6 +100,7 @@ func NewPool(cfg PoolConfig) *Pool {
 		workers:      make(map[int64]*worker),
 		draining:     make(map[*worker]func()),
 		slots:        make(map[int64]*accountSlot),
+		logins:       make(map[string]*loginSession),
 		stopCh:       make(chan struct{}),
 	}
 	if cfg.StreamIdleTimeout > 0 {
@@ -116,6 +121,7 @@ func (p *Pool) reapLoop(interval time.Duration) {
 			p.mu.Unlock()
 			p.EvictIdle(ttl, now)
 			p.PruneStateDirs(now, DefaultConversationRetention, DefaultMaxLogBytes)
+			p.pruneStagingDirs(now)
 		case <-p.stopCh:
 			return
 		}
@@ -182,7 +188,7 @@ func (p *Pool) ExecuteTurn(ctx context.Context, in TurnInput, onChunk func(TurnC
 	if err != nil {
 		return nil, p.finishFailedTurn(ctx, w, in, err)
 	}
-	res.RotatedRefresh, res.DiscoveredEmail = w.rotatedCredentials(in.Tokens.RefreshToken)
+	res.AccountState = w.accountState(in.Tokens.RefreshToken)
 	return res, nil
 }
 
@@ -204,7 +210,10 @@ func (p *Pool) finishFailedTurn(ctx context.Context, w *worker, in TurnInput, er
 		p.retireWorker(w)
 	}
 	if !failure.AuthRevoked {
-		failure.RotatedRefresh, failure.DiscoveredEmail = w.rotatedCredentials(in.Tokens.RefreshToken)
+		failure.AccountState = w.accountState(in.Tokens.RefreshToken)
+	}
+	if failure.Status == http.StatusUnauthorized {
+		failure.RefusedWorker = w.id
 	}
 	return failure
 }
@@ -213,6 +222,10 @@ func checkRequiredProxy(required bool, proxyURL string) error {
 	if !required || strings.TrimSpace(proxyURL) != "" {
 		return nil
 	}
+	return errProxyRequired()
+}
+
+func errProxyRequired() *ACPError {
 	return &ACPError{
 		Status:           502,
 		ReasonCode:       "PROXY_UNREACHABLE",

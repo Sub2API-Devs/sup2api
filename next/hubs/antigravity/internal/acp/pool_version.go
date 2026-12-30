@@ -2,9 +2,11 @@ package acp
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"os"
 	"slices"
+	"strings"
 )
 
 // errAccountChanged refuses a call that carries the credentials or the proxy the account had before. Another try
@@ -17,23 +19,27 @@ func errPoolClosed() *ACPError {
 	return &ACPError{Status: 503, Message: "ACP pool is shutting down"}
 }
 
-// accountRun is an agy process that is no worker of the pool: one that still starts, or a /usage command. It can
-// rewrite the account's token file, so it ends before the account's change is complete.
+// accountRun is an agy process that is no worker of the pool: one that still starts, a /usage command, a login or a
+// check. It may rewrite the account's token file, so it ends before the account's change is complete.
 type accountRun struct {
-	cancel context.CancelCauseFunc
-	done   chan struct{} // closed when the process has exited or become a worker
+	proxyURL string
+	cancel   context.CancelCauseFunc
+	done     chan struct{} // closed when the process has exited or become a worker
 }
 
 // beginRun registers a run. Call it before prepareHome, so that no change of the account can slip in between, and
 // finish once the process has exited or become a worker. The context's cause is an ACPError when the pool ended the run.
-func (p *Pool) beginRun(ctx context.Context, slot *accountSlot) (runCtx context.Context, finish func(), err error) {
+func (p *Pool) beginRun(ctx context.Context, slot *accountSlot, proxyURL string) (runCtx context.Context, finish func(), err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
 		return nil, nil, errPoolClosed()
 	}
+	if err := checkRequiredProxy(p.requireProxy, proxyURL); err != nil {
+		return nil, nil, err
+	}
 	runCtx, cancel := context.WithCancelCause(ctx)
-	run := &accountRun{cancel: cancel, done: make(chan struct{})}
+	run := &accountRun{proxyURL: strings.TrimSpace(proxyURL), cancel: cancel, done: make(chan struct{})}
 	slot.runs[run] = struct{}{}
 	return runCtx, func() {
 		p.mu.Lock()
@@ -42,6 +48,15 @@ func (p *Pool) beginRun(ctx context.Context, slot *accountSlot) (runCtx context.
 		close(run.done)
 		cancel(nil)
 	}, nil
+}
+
+// endedByPool returns why the pool ended a run, or nil.
+func endedByPool(runCtx context.Context) error {
+	var why *ACPError
+	if errors.As(context.Cause(runCtx), &why) {
+		return why
+	}
+	return nil
 }
 
 func (s *accountSlot) runsLocked() []*accountRun { return slices.Collect(maps.Keys(s.runs)) }
@@ -126,4 +141,44 @@ func (p *Pool) wipeHome(slot *accountSlot, accountID int64) {
 	slot.files.Lock()
 	defer slot.files.Unlock()
 	_ = os.RemoveAll(AccountDir(p.stateDir, accountID))
+}
+
+// LeftCredentials returns what a stopped account's directory still holds beyond refreshToken, the token the caller has
+// stored: a rotation, a newer access token, the profile. It is empty when the file belongs to other credentials.
+func (p *Pool) LeftCredentials(accountID int64, refreshToken string) AccountState {
+	slot := p.slot(accountID)
+	slot.files.Lock()
+	defer slot.files.Unlock()
+	homeDir := AccountDir(p.stateDir, accountID)
+	disk := readDiskToken(homeDir)
+	rotated := disk.rotatedFrom(refreshToken)
+	if disk.refresh == "" || (rotated != "" && !rotatedOnDisk(homeDir, refreshToken)) {
+		return AccountState{}
+	}
+	return AccountState{RotatedRefresh: rotated, AccessToken: disk.access, ExpiresAt: disk.expiry, DiscoveredEmail: disk.email, ProjectID: readCloudProject(homeDir)}
+}
+
+// SetRequireProxy says whether agy may only run through a proxy. Switching it on ends every process that has none at
+// once, running turns included. The switch and the choice of what ends are one step under Pool.mu, so a process is
+// either seen here or finds the proxy required when it is about to start or to join the workers.
+func (p *Pool) SetRequireProxy(required bool) {
+	p.mu.Lock()
+	p.requireProxy = required
+	if !required {
+		p.mu.Unlock()
+		return
+	}
+	doomed := p.takeWorkersLocked(func(w *worker) bool { return w.spec.proxyURL == "" })
+	var runs []*accountRun
+	for _, slot := range p.slots {
+		for _, run := range slot.runsLocked() {
+			if run.proxyURL == "" {
+				runs = append(runs, run)
+			}
+		}
+	}
+	p.mu.Unlock()
+	cancelRuns(runs, errProxyRequired())
+	stopAll(doomed)
+	awaitRuns(runs)
 }
