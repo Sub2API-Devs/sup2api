@@ -10,7 +10,7 @@ import { t } from '@/kit'
 import { baseUrlError, emptyIdentity, pickIdentity } from '@/utils/identity'
 
 const { loading, loadFailed, saving, loaded, form, locked, reload, submit } = useHubSettings({
-  load: fetchHubSettings,
+  load: () => fetchHubSettings(),
   save: ({ settings }) => saveHubSettings(settings)
 })
 
@@ -105,6 +105,18 @@ async function handleSave() {
         <el-form-item :label="t('settings.compressionLabel')">
           <el-switch v-model="form.settings.request_compression_enabled" :aria-label="t('settings.compressionLabel')" data-testid="request-compression" />
           <div class="cxh-field-hint">{{ t('settings.compressionHint') }}</div>
+        </el-form-item>
+      </el-card>
+
+      <el-card shadow="never" class="cxh-card">
+        <template #header><b>{{ t('settings.accessTitle') }}</b></template>
+        <el-form-item :label="t('settings.requireProxyLabel')">
+          <el-switch v-model="form.settings.require_proxy" :aria-label="t('settings.requireProxyLabel')" data-testid="require-proxy" />
+          <div class="cxh-field-hint">{{ t('settings.requireProxyHint') }}</div>
+        </el-form-item>
+        <el-form-item :label="t('settings.webSsoLabel')">
+          <el-switch v-model="form.settings.web_sso_enabled" :aria-label="t('settings.webSsoLabel')" data-testid="web-sso" />
+          <div class="cxh-field-hint">{{ t('settings.webSsoHint') }}</div>
         </el-form-item>
       </el-card>
     </el-form>

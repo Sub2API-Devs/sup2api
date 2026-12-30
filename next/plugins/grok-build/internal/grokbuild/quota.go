@@ -40,9 +40,11 @@ func periodWindowKey(typ string) string {
 	return "period"
 }
 
-// BuildQuotaRequest implements pluginsdk.QuotaReader.
-func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
-	base, key, err := p.hubCall(in.GetAccount())
+// BuildQuotaRequest implements pluginsdk.QuotaReader. It asks for the credits
+// alone, as the official client does; the monthly bill is only for the billing
+// tab (billing.go).
+func (p *Plugin) BuildQuotaRequest(ctx context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
+	base, key, err := p.hubCall(ctx, in.GetAccount())
 	if err != nil {
 		return nil, err
 	}

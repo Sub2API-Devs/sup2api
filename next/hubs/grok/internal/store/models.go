@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"time"
 
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
@@ -29,6 +30,7 @@ var (
 	ErrUserDisabled       = subhubstore.ErrUserDisabled
 	ErrInvalidInput       = subhubstore.ErrInvalidInput
 	ErrDuplicate          = subhubstore.ErrDuplicate
+	ErrProxyRequired      = errors.New("the account would have no proxy")
 )
 
 type (
@@ -142,6 +144,7 @@ type UpsertInput struct {
 	ClearClientIdentity bool
 	ProxyURL            string // empty keeps the proxy of an existing account
 	ClearProxy          bool
+	RequireProxy        bool // refuses, with ErrProxyRequired, to leave the account without a proxy
 }
 
 // UpsertResult is the saved account with its key.

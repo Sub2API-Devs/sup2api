@@ -6,7 +6,7 @@
     "en": "Serves /v1/responses, /v1/chat/completions, /v1/images/generations, /v1/images/edits and the Grok Imagine video and voice endpoints (/grok/v1/videos/*, /grok/v1/tts, /grok/v1/stt) with xAI Grok Build accounts. Every request goes to your own grok-hub with the account's dedicated key (gkh_ak_...); grok-hub signs accounts in (OAuth PKCE, Device Code, one-time Web SSO conversion), keeps and renews their tokens and talks to xAI. The plugin stores only the account's key and its grok-hub id.",
     "zh": "用 xAI Grok Build 账号提供 /v1/responses、/v1/chat/completions、/v1/images/generations、/v1/images/edits 以及 Grok Imagine 视频与语音接口（/grok/v1/videos/*、/grok/v1/tts、/grok/v1/stt）。所有请求经单号专属密钥（gkh_ak_...）转发至独立部署的 grok-hub，由 grok-hub 负责登录授权（OAuth PKCE、设备码、一次性 Web SSO 转换）、保管与续期令牌并访问 xAI；插件只保存单号密钥和 grok-hub 账号 ID。"
   },
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "sub2api",
   "icon": "assets/grok.svg",
   "runtime": "grpc",
@@ -268,6 +268,7 @@
 
   "routes": [
     { "method": "POST", "path": "/hub/test", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "POST", "path": "/proxy/test", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "GET", "path": "/hub/settings", "scope": "admin", "permission": "grok_build:view" },
     { "method": "PUT", "path": "/hub/settings", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "POST", "path": "/account/remote", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "read", "from": ["body:account_id"] } },
@@ -327,7 +328,7 @@
     },
     {
       "id": "routes.admin",
-      "reason": { "en": "Expose admin routes for the grok-hub connection, account authorization, import, billing queries and issue summaries", "zh": "提供 grok-hub 连接、账号授权、导入、额度查询与待处理事项摘要的管理路由" }
+      "reason": { "en": "Expose admin routes for the grok-hub connection, proxy tests, account authorization, import, billing queries and issue summaries", "zh": "提供 grok-hub 连接、代理测试、账号授权、导入、额度查询与待处理事项摘要的管理路由" }
     },
     {
       "id": "ui.native",

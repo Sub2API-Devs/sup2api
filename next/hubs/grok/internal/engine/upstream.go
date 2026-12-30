@@ -46,8 +46,20 @@ func (e *Engine) checkProxy(proxyURL string) error {
 	if proxyURL != "" || !e.Settings().requireProxy() {
 		return nil
 	}
+	return proxyRequired("禁止无代理直连")
+}
+
+// CheckProxyRemoval refuses to take the proxy of an account away when the settings demand one.
+func (e *Engine) CheckProxyRemoval() error {
+	if !e.Settings().requireProxy() {
+		return nil
+	}
+	return proxyRequired("禁止清除代理直连")
+}
+
+func proxyRequired(zh string) error {
 	return &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Type: hubcore.TypeInvalidRequest, Code: codeProxyRequired,
-		Message: "proxy is required by hub settings (require_proxy=true) / 当前 Hub 已开启强制代理（require_proxy），禁止无代理直连"}
+		Message: "proxy is required by hub settings (require_proxy=true) / 当前 Hub 已开启强制代理（require_proxy），" + zh}
 }
 
 // send makes one request. The error is the bridge's, or that of checkProxy. Like the official client, it neither sends

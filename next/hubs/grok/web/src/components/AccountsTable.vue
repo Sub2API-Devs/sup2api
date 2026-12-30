@@ -17,7 +17,7 @@ const props = defineProps<{
   filtered?: boolean
 }>()
 
-type RowEvent = 'test' | 'test-model' | 'refresh-usage' | 'reauth' | 'copy-key' | 'show-key' | 'rotate-key' | 'edit' | 'delete'
+type RowEvent = 'test' | 'test-model' | 'refresh-usage' | 'monthly-bill' | 'reauth' | 'copy-key' | 'show-key' | 'rotate-key' | 'edit' | 'delete'
 
 const emit = defineEmits<{ (e: RowEvent, row: GrokAccount): void }>()
 
@@ -158,6 +158,7 @@ const shortBaseUrl = (url: string): string => url.replace(/^https?:\/\//, '')
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
+                <el-dropdown-item command="monthly-bill">{{ t('accounts.monthlyBillBtn') }}</el-dropdown-item>
                 <el-dropdown-item command="reauth">{{ t('accounts.reauthBtn') }}</el-dropdown-item>
                 <el-dropdown-item command="edit">{{ t('accounts.editBtn') }}</el-dropdown-item>
                 <el-dropdown-item command="delete" divided class="cxh-danger-item">{{ t('accounts.deleteBtn') }}</el-dropdown-item>

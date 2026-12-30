@@ -49,6 +49,9 @@ func (s *Store) UpsertAccount(ctx context.Context, in UpsertInput) (*UpsertResul
 		} else {
 			out, err = s.createTx(tx, in, proxy)
 		}
+		if err == nil && in.RequireProxy && !out.Account.HasProxy {
+			return ErrProxyRequired
+		}
 		return err
 	})
 	return out, storeError("save account", err)
@@ -224,7 +227,7 @@ func storeError(op string, err error) error {
 	case gormpg.IsUniqueViolation(err, "idx_accounts_agent_id"):
 		return fmt.Errorf("%w: agent_id is used by another account", ErrDuplicate)
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrInvalidInput), errors.Is(err, ErrDuplicate),
-		errors.Is(err, subhubstore.ErrCredentialsChanged):
+		errors.Is(err, ErrProxyRequired), errors.Is(err, subhubstore.ErrCredentialsChanged):
 		return err
 	}
 	return fmt.Errorf("store: %s: %w", op, err)

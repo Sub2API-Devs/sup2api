@@ -1759,3 +1759,25 @@ Rust 二进制动态链接构建机的 glibc。要在 Debian Bookworm（glibc 2.
 - `next/hubs/codex`：`compat_golden_test.go`（存量兼容）、`internal/httpapi/proxy_html403_test.go`（HTML 403 的全部入口）、`broken_stream_test.go`（断流）、`settings_partial_test.go`（部分设置）。
 - 核心：`TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E` 从 `next/hubs/codex` 编译真实的 `codex-hub`，与两个核心节点联测；`TestCodexEndToEndHubAdapter` 检查内置插件版本为 0.9.8；`TestCodexRealHubFaultsTwoNodeE2E` 测代理被拒、断流和线上请求头。`CODEX_E2E_EMBEDDED_HUB_BIN` 指向 `-tags embedcli` 构建的 `codex-hub` 时，改用内嵌的真实 `sub2api-codex-cli`。
 - CI 用 `.github/next-ci/next-check-hubs.sh` 检查全部 `next/hubs/*`，`internal/store`、`internal/httpapi` 不允许 SKIP。
+
+## 77. 0.9.9：代理实测、有代理时零本机 DNS、新账号默认 Linux CLI 身份（未发布；需核心 ≥0.3.31，`hostCompat: ">=0.3.31 <0.4.0"` 与宿主权限不变，无迁移）
+
+共用约定见 CONTRACTS §179.7，这里写 Codex 一侧的变化。
+
+### 77.1 `sub2api-codex-cli` 与 `codex-hub`
+
+- **有代理时不在本机解析上游域名**：以前经代理发 HTTP 或建 WebSocket 之前，会先在宿主机查一次目标域名。现在只按域名做静态检查，`socks5://` 在拨号时按 `socks5h://` 处理，由代理解析（`ATYP=0x03`）。库里的 `proxy_url` 和代理指纹 `ProxyFP` 不变，Cookie 不会因此重置。没有代理的账号仍在本机解析，并检查解析结果。
+- **新账号默认 Linux CLI**：新授权的账号没有选择客户端身份时，写入官方 Linux CLI（`codex-tui`）的 User-Agent，发行版由 `installation_id` 确定，同一账号始终相同；传输走静态 OpenSSL HTTP/1.1。已有账号不变，没有单独设置的继续使用 `MacOS · Desktop`。
+- **后台遥测核对代理**：排队期间账号换了代理时，不带旧代理下得到的 Cookie。
+- **`require_proxy`**（全局设置，默认关闭）：开启后，没有代理的账号不发出任何请求，返回 `400 proxy_required`，不影响账号状态。
+- **`POST /api/v1/proxies/test`**：由 `sub2api-codex-cli` 经待测代理访问 OpenAI 官方端点，不带登录信息，区分官方 JSON 回答、Cloudflare 拦截和代理不可用。管理台的账号弹窗有“测试代理”按钮。
+
+### 77.2 插件 `codex` 0.9.9
+
+- 新路由 `POST /proxy/test`（`codex:manage`），`sup2api` 账号弹窗里已选和新粘贴的代理都由它转给 `codex-hub` 实测。
+- 账号的代理被 `codex-hub` 拒绝期间，账号测试和刷新额度直接报错，不再经旧代理得到成功结果。
+- 先经代理授权、保存前改为不用代理的新账号，`codex-hub` 上授权用的代理会一并清除；只绑定密钥的账号保留 `codex-hub` 上已有的代理。
+
+### 77.3 升级与回退
+
+插件和 `codex-hub` 可以按任意顺序升级或回退。旧 `codex-hub` 没有代理测试接口，点“测试代理”会提示先升级。账号弹窗的按钮需要核心 0.3.34。
