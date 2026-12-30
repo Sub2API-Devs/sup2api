@@ -6,37 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/valkey"
 )
 
 const (
-	DefaultOAuthAuthorizeURL = "https://accounts.google.com/o/oauth2/v2/auth"
-	DefaultOAuthTokenURL     = "https://oauth2.googleapis.com/token"
-	DefaultOAuthUserInfoURL  = "https://www.googleapis.com/oauth2/v2/userinfo"
-	DefaultOAuthRedirectURI  = "http://localhost:8085/callback"
-
-	GoogleOAuthClientID     = "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
-	GoogleOAuthClientSecret = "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"
-	AntigravityIDEType      = "ANTIGRAVITY"
-
-	OAuthFlowGooglePKCE = "google_pkce"
-	OAuthSessionTTL     = 10 * time.Minute
+	oauthFlowAgyLogin = "agy_login"
+	oauthSessionTTL   = acp.LoginSessionTTL
 )
-
-var GoogleOAuthScopes = strings.Join([]string{
-	"https://www.googleapis.com/auth/cloud-platform",
-	"https://www.googleapis.com/auth/userinfo.email",
-	"https://www.googleapis.com/auth/userinfo.profile",
-	"https://www.googleapis.com/auth/cclog",
-	"https://www.googleapis.com/auth/experimentsandconfigs",
-}, " ")
 
 // OAuthStartInput describes POST /api/v1/oauth/google/start.
 type OAuthStartInput struct {
@@ -45,10 +27,9 @@ type OAuthStartInput struct {
 	ClearProxy    bool
 	AccountID     int64
 	AccountAPIKey string
-	RedirectURI   string
 }
 
-// OAuthStartResult is the payload returned by POST /api/v1/oauth/google/start.
+// OAuthStartResult is the payload returned by POST /api/v1/oauth/google/start. The redirect URI is the one agy uses.
 type OAuthStartResult struct {
 	SessionID    string `json:"session_id"`
 	AuthorizeURL string `json:"authorize_url"`
@@ -56,9 +37,10 @@ type OAuthStartResult struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
-type oauthPKCESession struct {
+// oauthSession is what the exchange has to know about its start. The login itself waits in the ACP pool. ProxyURL is
+// the proxy that login runs through.
+type oauthSession struct {
 	State         string `json:"state"`
-	Verifier      string `json:"verifier"`
 	RedirectURI   string `json:"redirect_uri"`
 	Name          string `json:"name,omitempty"`
 	ProxyURL      string `json:"proxy_url,omitempty"`
@@ -92,12 +74,11 @@ type ImportAccountInput struct {
 	AccountAPIKey string
 }
 
-// OnboardedAccountData contains verified credentials, profile, verification status, and optional egress JSON ready for store upsert.
+// OnboardedAccountData contains verified credentials, profile and verification status ready for store upsert.
 type OnboardedAccountData struct {
 	Name          string
 	AuthType      string
 	Email         string
-	SubjectID     string
 	PlanType      string
 	PlanLabel     string
 	ProjectID     string
@@ -109,80 +90,84 @@ type OnboardedAccountData struct {
 	VerifyURL     string
 	Status        string
 	StatusReason  string
-	EgressJSON    string
 }
 
-// StartGoogleOAuth creates a sealed PKCE authorization session in Valkey and returns the Google OAuth URL.
+// StartGoogleOAuth starts the login of the official agy CLI and returns the Google URL it asks for. The process waits for
+// the exchange.
 func (e *Engine) StartGoogleOAuth(ctx context.Context, in OAuthStartInput) (*OAuthStartResult, error) {
 	if e.oauthFlows == nil {
 		return nil, errors.New("oauth session store is not configured")
 	}
-	state, err := randomBase64URL(32)
+	proxyURL, err := e.admitOnboarding(ctx, in.AccountID, in.ProxyURL, in.ClearProxy)
 	if err != nil {
 		return nil, err
 	}
-	verifier, err := randomBase64URL(32)
-	if err != nil {
-		return nil, err
-	}
-	redirectURI := cmp.Or(strings.TrimSpace(in.RedirectURI), DefaultOAuthRedirectURI)
 	sessionID := uuid.NewString()
-
-	sess := oauthPKCESession{
-		State:         state,
-		Verifier:      verifier,
-		RedirectURI:   redirectURI,
+	prompt, err := e.acpPool.StartLoginSession(ctx, acp.LoginInput{
+		SessionID: sessionID,
+		AccountID: in.AccountID,
+		AgyBin:    e.Settings().AgyBin,
+		ProxyURL:  proxyURL,
+	})
+	if err != nil {
+		return nil, e.onboardingError(ctx, err, proxyURL)
+	}
+	err = e.oauthFlows.Save(ctx, oauthFlowAgyLogin, sessionID, oauthSession{
+		State:         prompt.State,
+		RedirectURI:   prompt.RedirectURI,
 		Name:          strings.TrimSpace(in.Name),
-		ProxyURL:      strings.TrimSpace(in.ProxyURL),
+		ProxyURL:      proxyURL,
 		ClearProxy:    in.ClearProxy,
 		AccountID:     in.AccountID,
 		AccountAPIKey: strings.TrimSpace(in.AccountAPIKey),
-	}
-	if err := e.oauthFlows.Save(ctx, OAuthFlowGooglePKCE, sessionID, sess, OAuthSessionTTL); err != nil {
+	}, oauthSessionTTL)
+	if err != nil {
+		e.acpPool.AbortLoginSession(sessionID)
 		return nil, err
-	}
-	authBase := cmp.Or(strings.TrimSpace(e.endpoints.OAuthAuthorizeURL), DefaultOAuthAuthorizeURL)
-	q := url.Values{
-		"client_id":              {GoogleOAuthClientID},
-		"redirect_uri":           {redirectURI},
-		"response_type":          {"code"},
-		"scope":                  {GoogleOAuthScopes},
-		"state":                  {state},
-		"code_challenge":         {pkceChallengeS256(verifier)},
-		"code_challenge_method":  {"S256"},
-		"access_type":            {"offline"},
-		"prompt":                 {"consent"},
-		"include_granted_scopes": {"true"},
 	}
 	return &OAuthStartResult{
 		SessionID:    sessionID,
-		AuthorizeURL: authBase + "?" + q.Encode(),
-		RedirectURI:  redirectURI,
-		ExpiresIn:    int(OAuthSessionTTL.Seconds()),
+		AuthorizeURL: prompt.AuthorizeURL,
+		RedirectURI:  prompt.RedirectURI,
+		ExpiresIn:    int(oauthSessionTTL.Seconds()),
 	}, nil
 }
 
-// ExchangeGoogleOAuth completes PKCE code exchange via the account's proxy and discovers profile/project metadata.
+// ExchangeGoogleOAuth hands the authorization code to the waiting agy, which trades it for tokens through the proxy the
+// login was started with, and reads back what it found out about the account.
 func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput) (*OnboardedAccountData, error) {
 	// What was pasted is read first: a mistake there should not use up the session.
-	code, cbState, err := parseCallbackCodeAndState(in.CallbackURL)
+	code, state, err := parseCallbackCodeAndState(in.CallbackURL)
 	if err != nil {
 		return nil, err
 	}
-	sess, err := e.consumePKCESession(ctx, strings.TrimSpace(in.SessionID))
+	sessionID := strings.TrimSpace(in.SessionID)
+	sess, err := e.consumeOAuthSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if cbState != sess.State {
-		return nil, &hubcore.HubError{
-			HTTPStatus: http.StatusBadRequest,
-			Code:       hubcore.CodeInvalidRequest,
-			Message:    "OAuth callback state mismatch / OAuth 回调 state 不匹配",
-		}
+	defer e.acpPool.AbortLoginSession(sessionID) // whatever stops the exchange below ends the waiting agy too
+	targetID, err := e.checkExchange(ctx, in, sess, state)
+	if err != nil {
+		return nil, err
 	}
+	found, err := e.acpPool.CompleteLoginSession(ctx, sessionID, code)
+	return e.finalizeOnboardedAccount(ctx, onboardBuildArgs{
+		accountID:     targetID,
+		accountAPIKey: cmp.Or(strings.TrimSpace(in.AccountAPIKey), sess.AccountAPIKey),
+		name:          cmp.Or(strings.TrimSpace(in.Name), sess.Name),
+		proxyURL:      sess.ProxyURL,
+		clearProxy:    sess.ClearProxy,
+	}, found, err)
+}
 
+// checkExchange decides whether the exchange belongs to the login that was started, and returns the account it is for.
+func (e *Engine) checkExchange(ctx context.Context, in OAuthExchangeInput, sess *oauthSession, state string) (int64, error) {
+	if state != sess.State {
+		return 0, invalidRequest("OAuth callback state mismatch / OAuth 回调 state 不匹配")
+	}
 	if in.AccountID > 0 && sess.AccountID > 0 && in.AccountID != sess.AccountID {
-		return nil, &hubcore.HubError{
+		return 0, &hubcore.HubError{
 			HTTPStatus: http.StatusBadRequest,
 			Code:       "account_mismatch",
 			Message:    "The authorization was started for another account / 本次授权是为另一个账号发起的",
@@ -190,54 +175,40 @@ func (e *Engine) ExchangeGoogleOAuth(ctx context.Context, in OAuthExchangeInput)
 	}
 	targetID := cmp.Or(in.AccountID, sess.AccountID)
 	if targetID > 0 && in.VerifyTargetAccount != nil {
-		if vErr := in.VerifyTargetAccount(ctx, targetID); vErr != nil {
-			return nil, vErr
+		if err := in.VerifyTargetAccount(ctx, targetID); err != nil {
+			return 0, err
 		}
 	}
-	targetKey := cmp.Or(strings.TrimSpace(in.AccountAPIKey), sess.AccountAPIKey)
-	clearProxy := in.ClearProxy || sess.ClearProxy
-	effProxy := e.resolveOnboardingProxy(ctx, targetID, cmp.Or(strings.TrimSpace(in.ProxyURL), sess.ProxyURL), clearProxy)
-
-	egress, err := e.checkTargetProxyBinding(ctx, targetID, effProxy)
-	if err != nil {
-		return nil, err
+	if proxyURL := strings.TrimSpace(in.ProxyURL); (proxyURL != "" && proxyURL != sess.ProxyURL) || in.ClearProxy != sess.ClearProxy {
+		return 0, invalidRequest("OAuth proxy cannot be changed after start; start a new OAuth session / OAuth 会话启动后不能中途更换代理，请重新发起授权")
 	}
-
-	toks, err := e.exchangeAuthCodeHTTP(ctx, targetID, effProxy, code, sess.Verifier, sess.RedirectURI)
-	if err != nil {
-		return nil, err
+	// The policies may have changed since the start.
+	if err := checkRequiredProxy(sess.ProxyURL, e.Settings()); err != nil {
+		return 0, err
 	}
-	return e.finalizeOnboardedAccount(ctx, onboardBuildArgs{
-		accountID:     targetID,
-		accountAPIKey: targetKey,
-		name:          cmp.Or(strings.TrimSpace(in.Name), sess.Name),
-		authType:      "google_oauth",
-		proxyURL:      effProxy,
-		clearProxy:    clearProxy,
-		egress:        egress,
-		tokens:        toks,
-	})
+	return targetID, e.checkOnboardingProxy(ctx, targetID, sess.ProxyURL)
 }
 
-func (e *Engine) consumePKCESession(ctx context.Context, sessionID string) (*oauthPKCESession, error) {
+func (e *Engine) consumeOAuthSession(ctx context.Context, sessionID string) (*oauthSession, error) {
 	if sessionID == "" {
-		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: hubcore.CodeInvalidRequest, Message: "session_id is required / 缺少 session_id"}
+		return nil, invalidRequest("session_id is required / 缺少 session_id")
 	}
 	if e.oauthFlows == nil {
 		return nil, errors.New("oauth session store is not configured")
 	}
-	var sess oauthPKCESession
-	err := e.oauthFlows.Take(ctx, OAuthFlowGooglePKCE, sessionID, &sess)
+	var sess oauthSession
+	err := e.oauthFlows.Take(ctx, oauthFlowAgyLogin, sessionID, &sess)
 	if errors.Is(err, valkey.ErrNotFound) {
-		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "OAuth session expired or not found / OAuth 会话不存在或已过期"}
+		return nil, oauthSessionGone()
 	}
 	if err != nil {
 		return nil, &hubcore.HubError{HTTPStatus: http.StatusServiceUnavailable, Type: hubcore.TypeServer, Code: hubcore.CodeServiceUnavailable, Message: "Session store unavailable / 会话存储不可用"}
 	}
-	if sess.State == "" || sess.Verifier == "" {
-		return nil, &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "Incomplete OAuth session / OAuth 会话内容不完整"}
-	}
 	return &sess, nil
+}
+
+func oauthSessionGone() *hubcore.HubError {
+	return &hubcore.HubError{HTTPStatus: http.StatusBadRequest, Code: "invalid_oauth_session", Message: "OAuth session expired or not found / OAuth 会话不存在或已过期"}
 }
 
 // ParseRefreshTokenInput extracts refresh_token, optional access_token, and optional email from text or JSON.
@@ -298,36 +269,31 @@ func extractCredFieldsFromMap(m map[string]any) (rt, at, email string) {
 	return rt, at, email
 }
 
-// ImportAccount refreshes an imported refresh_token via the account's proxy and discovers profile/project metadata.
+// ImportAccount lets agy sign in with an imported token through the account's proxy and reads back what it found out.
 func (e *Engine) ImportAccount(ctx context.Context, in ImportAccountInput) (*OnboardedAccountData, error) {
 	rt, at, hintEmail, err := ParseRefreshTokenInput(in.RawInput, in.RefreshToken, in.AccessToken, in.Email)
 	if err != nil {
 		return nil, err
 	}
-	effProxy := e.resolveOnboardingProxy(ctx, in.AccountID, strings.TrimSpace(in.ProxyURL), in.ClearProxy)
-	egress, err := e.checkTargetProxyBinding(ctx, in.AccountID, effProxy)
+	proxyURL, err := e.admitOnboarding(ctx, in.AccountID, in.ProxyURL, in.ClearProxy)
 	if err != nil {
 		return nil, err
 	}
-
-	var toks AccountTokens
-	if rt != "" {
-		toks, err = e.refreshGoogleToken(ctx, in.AccountID, effProxy, rt)
-		if err != nil {
-			return nil, e.toHubError(err, effProxy, rt, at)
-		}
-	} else {
-		toks = AccountTokens{AccessToken: at, TokenType: "Bearer", ExpiresAt: time.Now().UTC().Add(time.Hour)}
-	}
+	settings := e.Settings()
+	found, err := e.acpPool.DiscoverAccount(ctx, acp.DiscoverInput{
+		AccountID:    in.AccountID,
+		AgyBin:       settings.AgyBin,
+		ProxyURL:     proxyURL,
+		RequireProxy: settings.RequireProxy,
+		RefreshToken: rt,
+		AccessToken:  at,
+		HintEmail:    hintEmail,
+	})
 	return e.finalizeOnboardedAccount(ctx, onboardBuildArgs{
 		accountID:     in.AccountID,
 		accountAPIKey: strings.TrimSpace(in.AccountAPIKey),
 		name:          strings.TrimSpace(in.Name),
-		hintEmail:     hintEmail,
-		authType:      "google_oauth",
-		proxyURL:      effProxy,
+		proxyURL:      proxyURL,
 		clearProxy:    in.ClearProxy,
-		egress:        egress,
-		tokens:        toks,
-	})
+	}, found, err)
 }

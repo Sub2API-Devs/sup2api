@@ -19,7 +19,7 @@ func (e *Engine) executeACPGenerate(
 	settings HubSettings,
 ) (*GenerateOutput, error) {
 	var parts []any
-	res, err := e.runACPTurn(ctx, in, prepared, settings, func(added []any) error {
+	res, err := e.runACPTurn(ctx, &in, prepared, settings, func(added []any) error {
 		parts = appendACPParts(parts, added)
 		return nil
 	})
@@ -45,6 +45,7 @@ func (e *Engine) executeACPGenerate(
 			OutputTokens: res.Usage.CandidatesTokens,
 		},
 		Transport: transportACP,
+		Account:   in.Account,
 	}, nil
 }
 
@@ -82,7 +83,7 @@ func (e *Engine) executeACPStream(
 		}
 		return nil
 	}
-	res, err := e.runACPTurn(ctx, in, prepared, settings, func(added []any) error {
+	res, err := e.runACPTurn(ctx, &in, prepared, settings, func(added []any) error {
 		return send(map[string]any{
 			"modelVersion": in.Model,
 			"candidates": []any{map[string]any{
@@ -97,15 +98,16 @@ func (e *Engine) executeACPStream(
 	return send(buildACPGeminiResponse(res, cmp.Or(res.ModelVersion, in.Model), nil))
 }
 
-// runACPTurn runs one turn, passes its sanitized parts to emit, and records the outcome.
+// runACPTurn runs one turn, passes its sanitized parts to emit, and records the outcome. in.Account is updated with
+// what agy found out.
 func (e *Engine) runACPTurn(
 	ctx context.Context,
-	in GenerateInput,
+	in *GenerateInput,
 	prepared map[string]any,
 	settings HubSettings,
 	emit func(parts []any) error,
 ) (*acp.TurnResult, error) {
-	acc := in.Account
+	acc := &in.Account
 	san := newPartSanitizer(e.accountsDir())
 	started := false
 	pass := func(parts []any) error {
@@ -116,17 +118,18 @@ func (e *Engine) runACPTurn(
 		return emit(parts)
 	}
 	var res *acp.TurnResult
-	err := e.withACPRecovery(ctx, &acc, func(tokens acp.TokenSync) error {
+	err := e.withACPRecovery(ctx, acc, func(tokens acp.TokenSync, refusedWorker uint64) error {
 		turn := acp.TurnInput{
-			AccountID:    acc.ID,
-			AgyBin:       settings.AgyBin,
-			ProxyURL:     acc.ProxyURL,
-			RequireProxy: settings.RequireProxy,
-			Timezone:     e.resolveAccountTimezone(acc),
-			Model:        in.Model,
-			Request:      prepared,
-			Tokens:       tokens,
-			CredVersion:  credVersion(acc.Generation),
+			AccountID:     acc.ID,
+			AgyBin:        settings.AgyBin,
+			ProxyURL:      acc.ProxyURL,
+			RequireProxy:  settings.RequireProxy,
+			Timezone:      e.resolveAccountTimezone(*acc),
+			Model:         in.Model,
+			Request:       prepared,
+			Tokens:        tokens,
+			CredVersion:   credVersion(acc.Generation),
+			RefusedWorker: refusedWorker,
 		}
 		var err error
 		res, err = e.acpPool.ExecuteTurn(ctx, turn, func(chunk acp.TurnChunk) error {
@@ -139,13 +142,13 @@ func (e *Engine) runACPTurn(
 		return err
 	})
 	if err == nil {
-		e.persistACPRotatedTokens(ctx, acc, res.RotatedRefresh, res.DiscoveredEmail)
+		e.persistAccountState(ctx, acc, res.AccountState)
 		err = pass(san.flush(nil))
 	}
 	if err != nil {
-		return nil, e.handleACPFailure(ctx, acc, cmp.Or(in.UpstreamModel, in.Model), err, !in.IsProbe)
+		return nil, e.handleACPFailure(ctx, *acc, cmp.Or(in.UpstreamModel, in.Model), err, !in.IsProbe)
 	}
-	e.recordSuccess(ctx, in)
+	e.recordSuccess(ctx, *in)
 	return res, nil
 }
 
@@ -155,27 +158,21 @@ type startedTurnError struct{ err error }
 func (e *startedTurnError) Error() string { return e.err.Error() }
 func (e *startedTurnError) Unwrap() error { return e.err }
 
-// withACPRecovery runs call with the account's tokens. When Google answers 401 for the access token alone, the tokens
-// are refreshed once and call runs again with ForceWrite, which gives it a worker that has the new ones. Parallel calls
-// share that worker. acc is updated.
-func (e *Engine) withACPRecovery(ctx context.Context, acc *AccountRecord, call func(acp.TokenSync) error) error {
-	err := call(tokenSync(acc.Tokens, false))
+// withACPRecovery runs call with the account's tokens. When Google refuses the access token alone, call runs once more
+// with an expired one, which makes agy fetch the next, on another worker than the refused one. Parallel calls share
+// that worker. acc is updated.
+func (e *Engine) withACPRecovery(ctx context.Context, acc *AccountRecord, call func(tokens acp.TokenSync, refusedWorker uint64) error) error {
+	err := call(acp.TokenSync{AccessToken: acc.Tokens.AccessToken, RefreshToken: acc.Tokens.RefreshToken, ExpiresAt: acc.Tokens.ExpiresAt}, 0)
 	var ae *acp.ACPError
 	var started *startedTurnError
-	if !errors.As(err, &ae) || errors.As(err, &started) || ae.Status != http.StatusUnauthorized || ae.AuthRevoked || acc.ID <= 0 {
+	if !errors.As(err, &ae) || errors.As(err, &started) || ae.Status != http.StatusUnauthorized || ae.AuthRevoked || acc.ID <= 0 || acc.Tokens.RefreshToken == "" {
 		return err
 	}
-	e.persistFailedTurnTokens(ctx, *acc, ae) // the refresh below reads the token from the database
-	next, err := e.recoverTokens(ctx, *acc, acc.Tokens.AccessToken)
-	if err != nil {
-		return err
+	e.persistFailedState(ctx, acc, ae.AccountState, ae)
+	if stored, loadErr := e.accounts.GetAccountRecord(ctx, acc.ID); loadErr == nil && e.isCurrent(*acc) {
+		acc.Tokens = stored.Tokens // a parallel call may have brought a rotated token meanwhile
 	}
-	acc.Tokens.AccessToken, acc.Tokens.RefreshToken, acc.Tokens.ExpiresAt = next.AccessToken, next.RefreshToken, next.ExpiresAt
-	return call(tokenSync(acc.Tokens, true))
-}
-
-func tokenSync(t AccountTokens, force bool) acp.TokenSync {
-	return acp.TokenSync{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken, ExpiresAt: t.ExpiresAt, ForceWrite: force}
+	return call(acp.TokenSync{RefreshToken: acc.Tokens.RefreshToken, ForceWrite: true}, ae.RefusedWorker)
 }
 
 func sanitizeACPChunk(san *partSanitizer, chunk acp.TurnChunk) []any {
@@ -230,36 +227,11 @@ func buildACPGeminiResponse(res *acp.TurnResult, modelVer string, parts []any) m
 	}
 }
 
-// persistACPRotatedTokens stores the refresh token agy rotated itself, and the email it found for an account without.
-// The former token may be invalid from then on, so the write does not depend on the caller still being there.
-func (e *Engine) persistACPRotatedTokens(ctx context.Context, acc AccountRecord, rotatedRT, email string) {
-	rotatedRT, email = strings.TrimSpace(rotatedRT), strings.TrimSpace(email)
-	if rotatedRT == strings.TrimSpace(acc.Tokens.RefreshToken) {
-		rotatedRT = ""
-	}
-	if strings.TrimSpace(acc.Email) != "" {
-		email = ""
-	}
-	if rotatedRT == "" && email == "" {
-		return
-	}
-	e.persist(ctx, acc, "rotated token", func(ctx context.Context) error {
-		return e.accounts.SaveRotatedRefreshToken(ctx, acc.ID, acc.Tokens.RefreshToken, rotatedRT, email)
-	})
-}
-
-// persistFailedTurnTokens keeps what agy rotated before its turn failed, unless Google has revoked the authorization.
-func (e *Engine) persistFailedTurnTokens(ctx context.Context, acc AccountRecord, ae *acp.ACPError) {
-	if !ae.AuthRevoked {
-		e.persistACPRotatedTokens(ctx, acc, ae.RotatedRefresh, ae.DiscoveredEmail)
-	}
-}
-
 func (e *Engine) handleACPFailure(ctx context.Context, acc AccountRecord, upstreamModel string, err error, recordCall bool) *hubcore.HubError {
 	var ae *acp.ACPError
 	hasAE := errors.As(err, &ae)
 	if hasAE {
-		e.persistFailedTurnTokens(ctx, acc, ae)
+		e.persistFailedState(ctx, &acc, ae.AccountState, ae)
 	}
 	if he := abandonedCall(ctx, err); he != nil {
 		return he
@@ -267,13 +239,18 @@ func (e *Engine) handleACPFailure(ctx context.Context, acc AccountRecord, upstre
 	if !hasAE {
 		return e.handleTransportFailure(ctx, acc, err, recordCall)
 	}
+	return e.persistClassifiedFailure(ctx, acc, classifyACPError(ae, upstreamModel), recordCall)
+}
+
+// classifyACPError maps an error agy reported to what it means for the caller and the account.
+func classifyACPError(ae *acp.ACPError, upstreamModel string) *ClassifiedFailure {
 	message, explicitReason := cmp.Or(ae.Message, "ACP execution failed"), ae.ReasonCode
 	if ae.ContentBlocked {
 		message = ae.Message + " (CONTENT_SAFETY)"
 		explicitReason = cmp.Or(explicitReason, "CONTENT_SAFETY")
 	}
 	body, _ := json.Marshal(map[string]any{"error": map[string]any{"message": message}})
-	cf := ClassifyFailure(FailureInput{
+	return ClassifyFailure(FailureInput{
 		Status:           cmp.Or(ae.Status, http.StatusBadGateway),
 		Body:             body,
 		UpstreamModel:    upstreamModel,
@@ -283,5 +260,4 @@ func (e *Engine) handleACPFailure(ctx context.Context, acc AccountRecord, upstre
 		ExplicitAppeal:   ae.AppealURL,
 		RetryAfterHint:   ae.RetryAfterSec,
 	})
-	return e.persistClassifiedFailure(ctx, acc, cf, recordCall)
 }

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # =============================================================================
-# Standalone antigravity-hub image (Antigravity dual-channel runtime + Vue 3 console).
+# Standalone antigravity-hub image (Antigravity runtime on the official agy CLI + Vue 3 console).
 # Build context: next/ (sdk, runtime-contract, and the shared Hub core subhub are
 # siblings of this module).
 #

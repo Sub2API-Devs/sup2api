@@ -21,7 +21,6 @@ type oauthStartRequest struct {
 	AccountID       int64  `json:"account_id"`
 	RemoteAccountID int64  `json:"remote_account_id"`
 	AccountAPIKey   string `json:"account_api_key"`
-	RedirectURI     string `json:"redirect_uri"`
 }
 
 type oauthExchangeRequest struct {
@@ -66,7 +65,6 @@ func (s *Server) handleOAuthGoogleStart(c *gin.Context) {
 		ClearProxy:    req.ClearProxy,
 		AccountID:     targetID,
 		AccountAPIKey: req.AccountAPIKey,
-		RedirectURI:   req.RedirectURI,
 	})
 	if err != nil {
 		s.respondControlError(c, err)
@@ -185,7 +183,6 @@ func (s *Server) persistOnboardedAndRespond(c *gin.Context, data *engine.Onboard
 		AuthType:      data.AuthType,
 		Email:         data.Email,
 		AccountProfile: store.AccountProfile{
-			SubjectID: data.SubjectID,
 			PlanType:  data.PlanType,
 			PlanLabel: data.PlanLabel,
 			ProjectID: data.ProjectID,
@@ -202,7 +199,6 @@ func (s *Server) persistOnboardedAndRespond(c *gin.Context, data *engine.Onboard
 		VerifyURL:    data.VerifyURL,
 		Status:       data.Status,
 		StatusReason: data.StatusReason,
-		EgressJSON:   data.EgressJSON,
 	})
 	if err != nil {
 		s.respondControlError(c, err)
@@ -222,6 +218,12 @@ func (s *Server) saveOnboarded(ctx context.Context, in store.UpsertAccountInput)
 	defer s.onboardMu.Unlock()
 	if in.AccountID <= 0 {
 		id, err := s.store.FindAccountBySubject(ctx, in.SubjectID)
+		if err != nil {
+			return nil, err
+		}
+		if id == 0 {
+			id, err = s.store.FindAccountByEmail(ctx, in.Email)
+		}
 		if err != nil {
 			return nil, err
 		}

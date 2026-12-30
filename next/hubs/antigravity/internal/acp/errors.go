@@ -21,9 +21,8 @@ type ACPError struct {
 	ProxyUnreachable bool
 	AuthRevoked      bool
 	ContentBlocked   bool
-	// RotatedRefresh and DiscoveredEmail are what agy wrote to the token file before the turn failed.
-	RotatedRefresh  string
-	DiscoveredEmail string
+	AccountState            // what agy found out before the turn failed
+	RefusedWorker    uint64 // the worker whose credentials Google refused, for TurnInput.RefusedWorker
 
 	cause error
 }
@@ -132,6 +131,9 @@ func classifyText(rawMsg string, scope logScope) *ACPError {
 
 // forbiddenError maps text known to describe a 403. Only a reason that is actually named blames the account.
 func forbiddenError(text string, scope logScope) *ACPError {
+	if reHTMLPage.MatchString(text) { // a page of something on the way: Google answers in JSON
+		return proxyError()
+	}
 	out := &ACPError{Status: 403, ReasonCode: reasonCodeIn(text), Message: clipText(text, 260)}
 	if out.ReasonCode == "" || out.ReasonCode == "UNKNOWN" {
 		out.ReasonCode = reasonFromPhrase(text)

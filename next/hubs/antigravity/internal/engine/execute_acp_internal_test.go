@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/acp"
-	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/transport"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
@@ -22,8 +21,8 @@ type recordingBackend struct {
 	bans    []string // "code url"
 }
 
-func (b *recordingBackend) SaveRotatedRefreshToken(_ context.Context, _ int64, baseline, next, email string) error {
-	b.rotated = append(b.rotated, strings.TrimSpace(baseline+">"+next+" "+email))
+func (b *recordingBackend) SaveAccountState(_ context.Context, _ int64, used string, up AccountStateUpdate) error {
+	b.rotated = append(b.rotated, strings.TrimSpace(used+">"+up.RefreshToken+" "+up.Email))
 	return nil
 }
 
@@ -72,7 +71,7 @@ func newACPTestEngine(t *testing.T) (*Engine, *recordingBackend, string) {
 	}
 	backend := &recordingBackend{}
 	e, err := New(Config{
-		Transport: transport.NewPool(transport.PoolOptions{}), ACP: acp.NewPool(acp.PoolConfig{StateDir: stateDir}),
+		ACP:      acp.NewPool(acp.PoolConfig{StateDir: stateDir}),
 		Accounts: backend, CLIBin: bin, StateDir: stateDir, LazyQuotaDelay: time.Hour,
 	})
 	if err != nil {
@@ -84,7 +83,7 @@ func newACPTestEngine(t *testing.T) (*Engine, *recordingBackend, string) {
 
 func runTestTurn(ctx context.Context, e *Engine, acc AccountRecord, text string, emit func([]any) error) error {
 	request := map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": text}}}}}
-	_, err := e.runACPTurn(ctx, GenerateInput{Account: acc, Model: "gemini-2.5-flash"}, request, e.Settings(), emit)
+	_, err := e.runACPTurn(ctx, &GenerateInput{Account: acc, Model: "gemini-2.5-flash"}, request, e.Settings(), emit)
 	return err
 }
 
@@ -123,7 +122,7 @@ func TestACPTurnCarriesProxyPolicyAndGeneration(t *testing.T) {
 	if err := runTestTurn(context.Background(), e, late, "hi", ignoreParts); !errors.As(err, &he) || he.HTTPStatus != http.StatusServiceUnavailable {
 		t.Fatalf("late turn: %v", err)
 	}
-	if _, _, _, err := e.fetchACPUsageDoc(context.Background(), late, e.Settings()); !errors.As(err, &he) || he.HTTPStatus != http.StatusServiceUnavailable {
+	if _, err := e.fetchUsageDoc(context.Background(), &late, e.Settings()); !errors.As(err, &he) || he.HTTPStatus != http.StatusServiceUnavailable {
 		t.Fatalf("late usage query: %v", err)
 	}
 	if raw, err := os.ReadFile(starts); err != nil || string(raw) != "x" {
@@ -158,9 +157,9 @@ func TestACPFailureKeepsRotatedTokenAndAppealURL(t *testing.T) {
 		rotated string
 		ban     string
 	}{
-		"failed":       {ctx: live, err: &acp.ACPError{Status: 502, RotatedRefresh: "rt-1"}, status: 502, rotated: "rt-0>rt-1"},
-		"canceled":     {ctx: canceled, err: &acp.ACPError{Status: 499, RotatedRefresh: "rt-1", DiscoveredEmail: "a@example.com"}, status: 499, rotated: "rt-0>rt-1 a@example.com"},
-		"revoked":      {ctx: canceled, err: &acp.ACPError{Status: 401, RotatedRefresh: "rt-1", AuthRevoked: true}, status: 499},
+		"failed":       {ctx: live, err: &acp.ACPError{Status: 502, AccountState: acp.AccountState{RotatedRefresh: "rt-1"}}, status: 502, rotated: "rt-0>rt-1"},
+		"canceled":     {ctx: canceled, err: &acp.ACPError{Status: 499, AccountState: acp.AccountState{RotatedRefresh: "rt-1", DiscoveredEmail: "a@example.com"}}, status: 499, rotated: "rt-0>rt-1 a@example.com"},
+		"revoked":      {ctx: canceled, err: &acp.ACPError{Status: 401, AccountState: acp.AccountState{RotatedRefresh: "rt-1"}, AuthRevoked: true}, status: 499},
 		"terms broken": {ctx: live, err: &acp.ACPError{Status: 403, ReasonCode: "TOS_VIOLATION", AppealURL: appeal}, status: 403, ban: "TOS_VIOLATION " + appeal},
 		"disabled":     {ctx: live, err: &acp.ACPError{Status: 403, ReasonCode: "ACCOUNT_DISABLED", AppealURL: appeal}, status: 403, ban: "ACCOUNT_DISABLED " + appeal},
 	} {

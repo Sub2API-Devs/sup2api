@@ -8,7 +8,6 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 var ErrAccountNotFound = errors.New("account not found")
@@ -23,58 +22,18 @@ func NewStoreAccountBackend(st *store.Store) *StoreAccountBackend {
 	return &StoreAccountBackend{st: st}
 }
 
-// LoadTokens returns the account and its tokens for a refresh.
-func (b *StoreAccountBackend) LoadTokens(ctx context.Context, accountID int64) (hubcore.AccountView, hubcore.TokenState, error) {
-	rt, err := b.st.GetAccountRuntime(ctx, accountID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return hubcore.AccountView{}, hubcore.TokenState{}, ErrAccountNotFound
-		}
-		return hubcore.AccountView{}, hubcore.TokenState{}, err
+// SaveAccountState stores what agy brought back from a run with usedRefreshToken.
+func (b *StoreAccountBackend) SaveAccountState(ctx context.Context, accountID int64, usedRefreshToken string, up engine.AccountStateUpdate) error {
+	next := store.AccountStateUpdate{
+		RefreshToken:   up.RefreshToken,
+		AccessToken:    up.AccessToken,
+		Email:          up.Email,
+		AccountProfile: store.AccountProfile{ProjectID: up.ProjectID, PlanType: up.PlanType, PlanLabel: up.PlanLabel},
 	}
-	v := rt.Account
-	var exp time.Time
-	if rt.Tokens.ExpiresAt > 0 {
-		exp = time.Unix(rt.Tokens.ExpiresAt, 0).UTC()
-	} else if v.TokenExpiresAt != nil {
-		exp = v.TokenExpiresAt.UTC()
+	if !up.ExpiresAt.IsZero() {
+		next.ExpiresAt = up.ExpiresAt.Unix()
 	}
-	av := hubcore.AccountView{
-		ID:             v.ID,
-		Name:           v.Name,
-		AuthType:       v.AuthType,
-		Email:          v.Email,
-		SubjectID:      v.SubjectID,
-		PlanType:       v.PlanType,
-		Status:         v.Status,
-		TokenExpiresAt: v.TokenExpiresAt,
-		ProxyURL:       rt.ProxyURL,
-	}
-	ts := hubcore.TokenState{
-		AccessToken:  rt.Tokens.AccessToken,
-		RefreshToken: rt.Tokens.RefreshToken,
-		ExpiresAt:    exp,
-	}
-	return av, ts, nil
-}
-
-// SaveRefreshedTokens stores a refresh made with usedRefreshToken.
-func (b *StoreAccountBackend) SaveRefreshedTokens(ctx context.Context, accountID int64, usedRefreshToken string, next hubcore.TokenState) error {
-	tok := store.TokenPayload{AccessToken: next.AccessToken, RefreshToken: next.RefreshToken}
-	if !next.ExpiresAt.IsZero() {
-		tok.ExpiresAt = next.ExpiresAt.Unix()
-	}
-	return b.st.SaveRefreshedTokens(ctx, accountID, usedRefreshToken, tok)
-}
-
-// MarkRefreshRejected sets auth_expired after the upstream refused usedRefreshToken.
-func (b *StoreAccountBackend) MarkRefreshRejected(ctx context.Context, accountID int64, usedRefreshToken, reason string) error {
-	return b.st.MarkRefreshRejected(ctx, accountID, usedRefreshToken, reason)
-}
-
-// SaveRotatedRefreshToken stores a refresh token agy rotated from baselineRefreshToken, and an email it discovered.
-func (b *StoreAccountBackend) SaveRotatedRefreshToken(ctx context.Context, accountID int64, baselineRefreshToken, newRefreshToken, discoveredEmail string) error {
-	return b.st.SaveRotatedRefreshTokenCAS(ctx, accountID, baselineRefreshToken, newRefreshToken, discoveredEmail)
+	return b.st.SaveAccountState(ctx, accountID, usedRefreshToken, next)
 }
 
 // GetAccountRecord loads decrypted runtime state and active API key ID for accountID.
@@ -95,9 +54,9 @@ func (b *StoreAccountBackend) GetAccountRecordWithKeyID(ctx context.Context, acc
 	return runtimeToRecord(*rt), rt.ActiveAPIKeyID, nil
 }
 
-// FindAccountBySubject returns the account of a Google subject_id, or 0 when there is none.
-func (b *StoreAccountBackend) FindAccountBySubject(ctx context.Context, subjectID string) (int64, error) {
-	return b.st.FindAccountBySubject(ctx, subjectID)
+// FindAccountByEmail returns the only account of a Google address, or 0.
+func (b *StoreAccountBackend) FindAccountByEmail(ctx context.Context, email string) (int64, error) {
+	return b.st.FindAccountByEmail(ctx, email)
 }
 
 // ListAccountPeers returns non-sensitive peer rows for O(1) family-group and subnet24 indexing.
@@ -138,9 +97,9 @@ func (b *StoreAccountBackend) ListTaintedEgress(ctx context.Context) ([]engine.T
 	return out, nil
 }
 
-// SaveAccountQuota persists quota_json, weekly_reset_unix, and optional discovered profile fields.
-func (b *StoreAccountBackend) SaveAccountQuota(ctx context.Context, accountID int64, quotaJSON string, weeklyResetUnix int64, prof *engine.DiscoveredProfile) error {
-	return b.st.UpdateAccountQuotaJSON(ctx, accountID, quotaJSON, weeklyResetUnix, toStoreProfilePatch(prof))
+// SaveAccountQuota persists quota_json and weekly_reset_unix.
+func (b *StoreAccountBackend) SaveAccountQuota(ctx context.Context, accountID int64, quotaJSON string, weeklyResetUnix int64) error {
+	return b.st.UpdateAccountQuotaJSON(ctx, accountID, quotaJSON, weeklyResetUnix)
 }
 
 // SaveAccountEgress persists egress_json on accountID.
@@ -174,8 +133,8 @@ func (b *StoreAccountBackend) RecordAccountBanned(ctx context.Context, accountID
 }
 
 // ClearIssuesAndActivate clears verify_url, appeal_url, ban_code, and last_error, restoring active status.
-func (b *StoreAccountBackend) ClearIssuesAndActivate(ctx context.Context, accountID int64, prof *engine.DiscoveredProfile, recordCall bool) error {
-	return b.st.ClearAccountIssuesAndActivate(ctx, accountID, toStoreProfilePatch(prof), recordCall)
+func (b *StoreAccountBackend) ClearIssuesAndActivate(ctx context.Context, accountID int64, recordCall bool) error {
+	return b.st.ClearAccountIssuesAndActivate(ctx, accountID, recordCall)
 }
 
 // RecordDataPlaneSuccess counts a completed call without lifting a ban or a pending verification.
@@ -229,32 +188,4 @@ func runtimeToRecord(rt store.AccountRuntime) *engine.AccountRecord {
 			ExpiresAt:    exp,
 		},
 	}
-}
-
-func toStoreProfilePatch(p *engine.DiscoveredProfile) *store.AccountProfilePatch {
-	if p == nil {
-		return nil
-	}
-	out := &store.AccountProfilePatch{}
-	if p.Email != "" {
-		e := p.Email
-		out.Email = &e
-	}
-	if p.SubjectID != "" {
-		s := p.SubjectID
-		out.SubjectID = &s
-	}
-	if p.PlanType != "" {
-		pt := p.PlanType
-		out.PlanType = &pt
-	}
-	if p.PlanLabel != "" {
-		pl := p.PlanLabel
-		out.PlanLabel = &pl
-	}
-	if p.ProjectID != "" {
-		pr := p.ProjectID
-		out.ProjectID = &pr
-	}
-	return out
 }

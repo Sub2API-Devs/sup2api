@@ -2,14 +2,10 @@ package httpapi_test
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,94 +15,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 )
 
-func startLocalSOCKS5Forwarder(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen socks5: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-
-	go func() {
-		for {
-			c, aErr := ln.Accept()
-			if aErr != nil {
-				return
-			}
-			go serveLocalSOCKS5Conn(c)
-		}
-	}()
-	return ln.Addr().String()
-}
-
-func serveLocalSOCKS5Conn(c net.Conn) {
-	defer c.Close()
-	hdr := make([]byte, 2)
-	if _, err := io.ReadFull(c, hdr); err != nil {
-		return
-	}
-	methods := make([]byte, int(hdr[1]))
-	if _, err := io.ReadFull(c, methods); err != nil {
-		return
-	}
-	_, _ = c.Write([]byte{0x05, 0x02})
-	authVer := make([]byte, 2)
-	if _, err := io.ReadFull(c, authVer); err != nil {
-		return
-	}
-	uBuf := make([]byte, int(authVer[1]))
-	_, _ = io.ReadFull(c, uBuf)
-	pLen := make([]byte, 1)
-	_, _ = io.ReadFull(c, pLen)
-	pBuf := make([]byte, int(pLen[0]))
-	_, _ = io.ReadFull(c, pBuf)
-	_, _ = c.Write([]byte{0x01, 0x00})
-
-	reqHead := make([]byte, 4)
-	if _, err := io.ReadFull(c, reqHead); err != nil {
-		return
-	}
-	var host string
-	switch reqHead[3] {
-	case 0x01:
-		ip4 := make([]byte, 4)
-		_, _ = io.ReadFull(c, ip4)
-		host = net.IP(ip4).String()
-	case 0x03:
-		dLen := make([]byte, 1)
-		_, _ = io.ReadFull(c, dLen)
-		dom := make([]byte, int(dLen[0]))
-		_, _ = io.ReadFull(c, dom)
-		host = string(dom)
-	case 0x04:
-		ip6 := make([]byte, 16)
-		_, _ = io.ReadFull(c, ip6)
-		host = net.IP(ip6).String()
-	default:
-		return
-	}
-	portBytes := make([]byte, 2)
-	_, _ = io.ReadFull(c, portBytes)
-	port := binary.BigEndian.Uint16(portBytes)
-
-	up, err := net.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
-	if err != nil {
-		return
-	}
-	defer up.Close()
-	_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0})
-	go func() { _, _ = io.Copy(up, c) }()
-	_, _ = io.Copy(c, up)
-}
-
 func TestStickyResidentialProxyEgressCheckAndReadRemainsClean(t *testing.T) {
-	socksAddr := startLocalSOCKS5Forwarder(t)
-	env := setupTestHubWithProxyRewrite(t, "/nonexistent/agy", func(proxyAddr string) string {
-		if proxyAddr == "pr.oxylabs.io:7777" {
-			return socksAddr
-		}
-		return proxyAddr
-	})
+	env := setupTestHub(t)
 	ctx := context.Background()
 
 	stickyAcc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
@@ -164,10 +74,7 @@ func TestStickyResidentialProxyEgressCheckAndReadRemainsClean(t *testing.T) {
 		t.Fatalf("GET /accounts/:id degraded sticky residential proxy: verdict=%q warnings=%v", getDoc.Data.Egress.Verdict, getDoc.Data.Egress.Warnings)
 	}
 
-	// 3. Contrast: non-sticky rotating gateway on another /24 MUST still persist and display warn / lacks sticky session.
-	env.upstream.mu.Lock()
-	env.upstream.egressIP = "203.0.113.44"
-	env.upstream.mu.Unlock()
+	// 3. Contrast: non-sticky rotating gateway MUST still persist and display warn / lacks sticky session.
 	rotAcc, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
 		Name:     "nonsticky-oxylabs-acc",
 		Email:    "rot@example.com",
@@ -188,7 +95,7 @@ func TestStickyResidentialProxyEgressCheckAndReadRemainsClean(t *testing.T) {
 }
 
 func TestOAuthGoogleExchangeSessionAccountIDVerifyKeyHash(t *testing.T) {
-	env := setupTestHub(t, "/nonexistent/agy")
+	env := setupTestHub(t)
 	ctx := context.Background()
 
 	acc1, err := env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{
@@ -262,7 +169,7 @@ func TestOAuthGoogleExchangeSessionAccountIDVerifyKeyHash(t *testing.T) {
 }
 
 func TestListAccountsMutuallyExclusiveStatusFiltersMatchOverview(t *testing.T) {
-	env := setupTestHub(t, "/nonexistent/agy")
+	env := setupTestHub(t)
 	ctx := context.Background()
 
 	_, _ = env.st.CreateOrUpdateOAuthAccount(ctx, store.UpsertAccountInput{

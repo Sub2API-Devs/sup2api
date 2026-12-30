@@ -56,31 +56,21 @@ export const egressDto = (fields: Record<string, unknown> = {}): Record<string, 
 })
 
 export const settingsDto = (fields: Record<string, unknown> = {}): Record<string, unknown> => ({
-  upstream_engine: 'auto',
   agy_bin: '/usr/local/bin/agy',
-  upstream_base_url: 'https://upstream.example.com',
-  fallback_project_id: 'example-project',
-  client_persona: 'cli',
-  client_version: '1.6.0',
-  utls_profile: 'golang',
-  utls_http2: false,
   session_idle_timeout_sec: 900,
   max_active_sessions: 0,
   session_recycle_turns: 250,
   require_proxy: false,
-  verify_egress_on_login: false,
   block_datacenter_asn: false,
   block_same_subnet24: false,
   block_tainted_ip: false,
   block_shared_egress: false,
   high_risk_proxy_hosts: ['proxy.example.com'],
-  egress_check_url: 'https://check.example.com/json',
   quota_gate_enabled: true,
   min_remaining_fraction: 0,
   block_banned_family_group: true,
   normalize_requests: true,
   strip_billing_headers: true,
-  gzip_request_min_bytes: 0,
   ...fields
 })
 

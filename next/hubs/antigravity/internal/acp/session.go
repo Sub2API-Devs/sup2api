@@ -72,6 +72,7 @@ func openConfiguredSession(ctx context.Context, w *worker, rawModel, explicitEff
 	if err != nil {
 		return acpSession{}, err
 	}
+	w.noteTier(raw)
 	var reply struct {
 		SessionID     string         `json:"sessionId"`
 		ConfigOptions []configOption `json:"configOptions"`

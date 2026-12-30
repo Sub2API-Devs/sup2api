@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"os/exec"
 	"strings"
 )
@@ -17,7 +16,7 @@ func (p *Pool) RunUsageCommand(ctx context.Context, in TurnInput) ([]byte, *Acco
 		return nil, nil, err
 	}
 	slot := p.slot(in.AccountID)
-	runCtx, finish, err := p.beginRun(ctx, slot)
+	runCtx, finish, err := p.beginRun(ctx, slot, in.ProxyURL)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -27,33 +26,59 @@ func (p *Pool) RunUsageCommand(ctx context.Context, in TurnInput) ([]byte, *Acco
 		return nil, nil, err
 	}
 	out, err := runUsage(runCtx, home, in)
-	var ended *ACPError
-	if errors.As(context.Cause(runCtx), &ended) {
+	if ended := endedByPool(runCtx); ended != nil {
 		return nil, nil, ended
 	}
 	return out, home, err
 }
 
 func runUsage(ctx context.Context, home *AccountHome, in TurnInput) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, in.AgyBin, "-p", "/usage", "--output-format", "json", "--agent", home.Profile.AgentName)
-	cmd.Dir = home.WorkspaceDir
-	cmd.Env = BuildAccountEnv(home.HomeDir, in.ProxyURL, in.Timezone, "", home.Profile)
-	configureSubprocess(cmd)
-	out, err := cmd.CombinedOutput()
-	rotRT, discEmail := readOAuthTokenState(home.HomeDir, home.BaselineRefresh)
-	home.RotatedRefresh = rotRT
-	if discEmail != "" {
-		home.DiscoveredEmail = discEmail
+	out, err := usageCommand(ctx, in.AgyBin, home, in.ProxyURL, in.Timezone).CombinedOutput()
+	disk := readDiskToken(home.HomeDir)
+	home.RotatedRefresh = disk.rotatedFrom(home.BaselineRefresh)
+	home.DiscoveredEmail = cmp.Or(disk.email, home.DiscoveredEmail)
+	home.AccessToken, home.ExpiresAt, home.ProjectID = disk.access, disk.expiry, readCloudProject(home.HomeDir)
+	doc, failure := parseUsageOutput(out)
+	if failure == "" && (doc || err == nil) {
+		return out, nil
 	}
-	if err != nil && !looksLikeJSONObject(out) {
-		// gw/acp.log belongs to the `agy acp` worker, whose turns may be failing for their own reasons right now.
-		msg := cmp.Or(strings.TrimSpace(string(out)), err.Error())
-		return nil, classifyText(msg, logScope{})
-	}
-	return out, nil
+	// gw/acp.log belongs to the `agy acp` worker, whose turns may be failing for their own reasons right now.
+	return nil, classifyText(cmp.Or(failure, strings.TrimSpace(string(out)), errText(err)), logScope{})
 }
 
-func looksLikeJSONObject(raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' && json.Valid(trimmed)
+// usageCommand builds the one agy command that answers without a model turn. It takes no --settings: agy 1.6 exits
+// with `unknown setting "telemetryEnabled"`, so telemetry is switched off in settings.json.
+func usageCommand(ctx context.Context, agyBin string, home *AccountHome, proxyURL, timezone string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, agyBin, "-p", "/usage", "--output-format", "json", "--agent", home.Profile.AgentName)
+	cmd.Dir = home.WorkspaceDir
+	cmd.Env = BuildAccountEnv(home.HomeDir, proxyURL, timezone, "", home.Profile)
+	configureSubprocess(cmd)
+	return cmd
+}
+
+// parseUsageOutput reports whether out is a JSON document, and the error in it: agy also reports failures as JSON.
+func parseUsageOutput(out []byte) (isDocument bool, failure string) {
+	var doc struct {
+		Status string `json:"status"`
+		Error  any    `json:"error"`
+	}
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &doc) != nil {
+		return false, ""
+	}
+	if !strings.EqualFold(doc.Status, "ERROR") {
+		return true, ""
+	}
+	text, isText := doc.Error.(string)
+	if !isText {
+		text = string(trimmed)
+	}
+	return true, cmp.Or(strings.TrimSpace(text), "agy reported an error without a message")
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

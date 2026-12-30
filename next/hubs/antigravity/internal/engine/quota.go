@@ -38,17 +38,16 @@ func ParseStoredQuotaJSON(raw string) *QuotaDTO {
 	return &q
 }
 
-// ParseUpstreamQuotaPayloads merges retrieveUserQuota (buckets[]) and retrieveUserQuotaSummary / ACP /usage (groups[])
-// into a normalized QuotaDTO and extracts weekly_reset_unix (seconds precision, > 86400).
-func ParseUpstreamQuotaPayloads(rawModelQuota, rawSummary []byte, prevQuota *QuotaDTO, now time.Time) (QuotaDTO, int64) {
+// ParseUsageDoc turns the answer of `agy -p /usage` into a normalized QuotaDTO and extracts weekly_reset_unix (seconds
+// precision, > 86400).
+func ParseUsageDoc(rawUsage []byte, prevQuota *QuotaDTO, now time.Time) (QuotaDTO, int64) {
 	if now.IsZero() {
 		now = time.Now()
 	}
 	modelMap := make(map[string]ModelQuotaDTO)
 	var win5h, win7d *QuotaWindowDTO
 
-	collectQuotaDoc(rawModelQuota, modelMap, &win5h, &win7d)
-	collectQuotaDoc(rawSummary, modelMap, &win5h, &win7d)
+	collectQuotaDoc(rawUsage, modelMap, &win5h, &win7d)
 
 	if win5h == nil || win7d == nil {
 		d5, d7 := deriveWindowsFromModels(modelMap, now)

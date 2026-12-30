@@ -42,6 +42,12 @@ export interface EgressReport {
   checked_at: string | null
 }
 
+/** The answer of a proxy test that reached Google; a proxy that did not is an error. */
+export interface ProxyTestResult {
+  latency_ms: number
+  egress: EgressReport | null
+}
+
 export interface FamilyGroup {
   reset_at: string | null
   peer_ids: number[]
@@ -150,29 +156,19 @@ export interface TestAccountResult {
 }
 
 export interface HubSettings {
-  upstream_engine: string
   agy_bin: string
-  upstream_base_url: string
-  fallback_project_id: string
-  client_persona: string
-  client_version: string
-  utls_profile: string
-  utls_http2: boolean
   session_idle_timeout_sec: number
   max_active_sessions: number
   session_recycle_turns: number
   require_proxy: boolean
-  verify_egress_on_login: boolean
   block_datacenter_asn: boolean
   block_same_subnet24: boolean
   block_tainted_ip: boolean
   block_shared_egress: boolean
   high_risk_proxy_hosts: string[]
-  egress_check_url: string
   quota_gate_enabled: boolean
   min_remaining_fraction: number
   block_banned_family_group: boolean
   normalize_requests: boolean
   strip_billing_headers: boolean
-  gzip_request_min_bytes: number
 }

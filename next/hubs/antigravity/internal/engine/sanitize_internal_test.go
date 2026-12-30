@@ -79,7 +79,7 @@ func prepare(t *testing.T, model, body string) map[string]any {
 	if err := json.Unmarshal([]byte(body), &req); err != nil {
 		t.Fatal(err)
 	}
-	return PrepareUpstreamRequest(req, model, DefaultSettings("", ""), false, 7)
+	return PrepareUpstreamRequest(req, model, DefaultSettings(""), 7)
 }
 
 func asJSON(t *testing.T, v any) string {
@@ -136,12 +136,12 @@ func TestGenerationConfigThinking(t *testing.T) {
 
 func TestSessionIDIsPerAccount(t *testing.T) {
 	req := map[string]any{"sessionId": "client-session"}
-	normal := DefaultSettings("", "")
+	normal := DefaultSettings("")
 	raw := normal
 	raw.NormalizeRequests = false
 	seen := map[any]bool{}
 	for _, id := range []int64{1, 2} {
-		a, b := PrepareUpstreamRequest(req, "m", normal, false, id)["sessionId"], PrepareUpstreamRequest(req, "m", raw, false, id)["sessionId"]
+		a, b := PrepareUpstreamRequest(req, "m", normal, id)["sessionId"], PrepareUpstreamRequest(req, "m", raw, id)["sessionId"]
 		if a != b || a == "client-session" || a == "" {
 			t.Fatalf("account %d: session %v normalized, %v passed through", id, a, b)
 		}
@@ -160,9 +160,9 @@ func TestPromptCleaningSwitches(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"contents":[{"role":"user","parts":[{"text":"`+text+`"}]}]}`), &req); err != nil {
 		t.Fatal(err)
 	}
-	s := DefaultSettings("", "")
+	s := DefaultSettings("")
 	s.StripBillingHeaders = false
-	kept := asJSON(t, PrepareUpstreamRequest(req, "m", s, true, 1))
+	kept := asJSON(t, PrepareUpstreamRequest(req, "m", s, 1))
 	if !strings.Contains(kept, "x-anthropic-billing-header") || strings.Contains(kept, "opencode") {
 		t.Errorf("strip_billing_headers=false: %s", kept)
 	}
@@ -170,24 +170,9 @@ func TestPromptCleaningSwitches(t *testing.T) {
 		t.Errorf("safety rules are lost: %s", kept)
 	}
 	s.StripBillingHeaders, s.NormalizeRequests = true, false
-	stripped := asJSON(t, PrepareUpstreamRequest(req, "m", s, true, 1))
+	stripped := asJSON(t, PrepareUpstreamRequest(req, "m", s, 1))
 	if strings.Contains(stripped, "billing-header") || !strings.Contains(stripped, "tools.opencode.session_move") {
 		t.Errorf("normalize_requests=false: %s", stripped)
-	}
-}
-
-func TestEnvelopeFieldOrderAndUserAgent(t *testing.T) {
-	raw := asJSON(t, wrapV1Internal("p", "models/m", map[string]any{"contents": []any{}}))
-	last := -1
-	for _, key := range []string{`"project"`, `"requestId"`, `"userAgent"`, `"requestType"`, `"model"`, `"request"`} {
-		at := strings.Index(raw, key)
-		if at <= last {
-			t.Fatalf("%s is out of order in %s", key, raw)
-		}
-		last = at
-	}
-	if ua := BuildUserAgent(1, "cli", "1.6.4"); !strings.Contains(ua, "/1.6.4 ") || !strings.Contains(ua, "cl=1051926885") {
-		t.Fatalf("user agent %q", ua)
 	}
 }
 

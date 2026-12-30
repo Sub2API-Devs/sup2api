@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,10 +21,9 @@ func egressRefusal(retryAfterSec int, message string) *hubcore.HubError {
 	}
 }
 
-// checkRequiredProxy refuses an account without a proxy under require_proxy. It comes before the choice of a channel,
-// so that neither can expose the Hub's own address.
-func checkRequiredProxy(acc AccountRecord, settings HubSettings) *hubcore.HubError {
-	if !settings.RequireProxy || strings.TrimSpace(acc.ProxyURL) != "" {
+// checkRequiredProxy refuses to go on without a proxy under require_proxy, which would expose the Hub's own address.
+func checkRequiredProxy(proxyURL string, settings HubSettings) *hubcore.HubError {
+	if !settings.RequireProxy || strings.TrimSpace(proxyURL) != "" {
 		return nil
 	}
 	return egressRefusal(120, "Account proxy is required by hub policy / 防封策略要求账号配置独立代理")
@@ -54,7 +54,7 @@ func checkEgressPolicy(acc AccountRecord, settings HubSettings, idx *EgressPeerI
 		return egressRefusal(600, "Exit belongs to a datacenter network / 出口属于数据中心机房网段，已按策略拦截")
 	}
 	if settings.BlockSameSubnet24 {
-		subnet := IPv4Subnet24(rep.IP)
+		subnet := cmp.Or(IPv4Subnet24(rep.IP), rep.Subnet24)
 		if ids := idx.subnetPeers(subnet, acc.ID); len(ids) > 0 {
 			return egressRefusal(300, fmt.Sprintf("Exit shares subnet %s with account %s / 出口与账号 %s 处于同一 /24 网段 %s，已按策略拦截", subnet, formatAccountIDs(ids), formatAccountIDs(ids), subnet))
 		}
@@ -68,11 +68,16 @@ func isDatacenterExit(rep EgressReport) bool {
 	return rep.ASNKind == "idc" || kind == "idc"
 }
 
-// CheckAccountEgress inspects the account's exit and stores the report.
+// CheckAccountEgress tests the account's proxy and stores the report. What an earlier report knows about the exit, and
+// this one cannot find out, is kept: the policies and the time zone go by it.
 func (e *Engine) CheckAccountEgress(ctx context.Context, acc AccountRecord) (*EgressReport, error) {
 	rep, err := e.CheckProxyEgress(ctx, acc.ID, acc.ProxyURL)
 	if err != nil {
-		return nil, egressRefusal(0, e.Redact(err.Error(), acc.ProxyURL))
+		return nil, err
+	}
+	if known := ParseStoredEgressJSON(acc.EgressJSON); known != nil && known.IP != "" {
+		known.CheckedAt = rep.CheckedAt
+		*rep = EvaluateEgressReport(*known, acc.ProxyURL, acc.ID, e.Peers(ctx).Egress, e.Settings())
 	}
 	raw, err := json.Marshal(rep)
 	if err != nil {
@@ -85,13 +90,26 @@ func (e *Engine) CheckAccountEgress(ctx context.Context, acc AccountRecord) (*Eg
 	return rep, err
 }
 
-// CheckProxyBinding decides whether accountID (0 for a new account) may get proxyURL, and returns the exit report when
-// verify_egress_on_login asked for one.
-func (e *Engine) CheckProxyBinding(ctx context.Context, accountID int64, proxyURL string) (egressJSON string, err error) {
+// CheckProxyBinding decides whether accountID (0 for a new account) may get proxyURL, by what is known without a
+// connection. A refusal is a 4xx: it is about the request, and a 5xx would make the plugin's event queue send the same
+// change over and over.
+func (e *Engine) CheckProxyBinding(ctx context.Context, accountID int64, proxyURL string) error {
 	if err := e.checkSharedProxy(ctx, accountID, proxyURL); err != nil {
-		return "", err
+		return err
 	}
-	return e.maybeVerifyLoginEgress(ctx, accountID, proxyURL)
+	if strings.TrimSpace(proxyURL) == "" {
+		return nil
+	}
+	rep := BuildStaticEgressReport(proxyURL, accountID, e.Peers(ctx).Egress, e.Settings())
+	if rep.Verdict != "blocked" {
+		return nil
+	}
+	return &hubcore.HubError{
+		HTTPStatus: http.StatusConflict,
+		Type:       hubcore.TypeInvalidRequest,
+		Code:       "proxy_egress_blocked",
+		Message:    strings.Join(rep.Warnings, "; "),
+	}
 }
 
 // checkSharedProxy refuses a proxy that accounts other than accountID use, under block_shared_egress.

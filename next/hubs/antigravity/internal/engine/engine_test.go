@@ -2,7 +2,9 @@ package engine_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,16 +14,6 @@ import (
 )
 
 func TestClassifyFailureAllReasonCodesAndTiers(t *testing.T) {
-	// 1) Proxy HTML 403 -> 502 proxy_error (never locks account)
-	html403 := engine.ClassifyFailure(engine.FailureInput{
-		Status:      http.StatusForbidden,
-		ContentType: "text/html; charset=utf-8",
-		Body:        []byte("<!DOCTYPE html><html><body><h1>403 Forbidden - Squid</h1></body></html>"),
-	})
-	if html403.HubErr.HTTPStatus != http.StatusBadGateway || html403.HubErr.Code != hubcore.CodeProxyError || html403.NextStatus != "" {
-		t.Fatalf("proxy HTML 403 misclassified: %+v / %+v", html403, html403.HubErr)
-	}
-
 	// 2) Proxy / location reasonCodes -> 502 proxy_error
 	for _, code := range []string{"PROXY_UNREACHABLE", "RESTRICTED_NETWORK", "UNSUPPORTED_LOCATION", "UNKNOWN_LOCATION"} {
 		cf := engine.ClassifyFailure(engine.FailureInput{
@@ -43,9 +35,8 @@ func TestClassifyFailureAllReasonCodesAndTiers(t *testing.T) {
 			body = `{"error":{"message":"client check","details":[{"reasonCode":"` + code + `"}]}}`
 		}
 		cf := engine.ClassifyFailure(engine.FailureInput{
-			Status:      http.StatusForbidden,
-			ContentType: "application/json",
-			Body:        []byte(body),
+			Status: http.StatusForbidden,
+			Body:   []byte(body),
 		})
 		if cf.HubErr.HTTPStatus != http.StatusBadGateway || cf.HubErr.Code != hubcore.CodeUpstreamBadGateway || cf.HubErr.RetryAfterSec != 60 {
 			t.Fatalf("code=%q expected 502 upstream_bad_gateway ra=60, got %+v", code, cf.HubErr)
@@ -134,7 +125,7 @@ func TestFamilyGroupSameSecondResetAndPreFlightGate(t *testing.T) {
 		t.Fatalf("account #3 differs by 1 second and must not share family_group: %+v", fg3)
 	}
 
-	settings := engine.DefaultSettings("", "")
+	settings := engine.DefaultSettings("")
 	acc1 := engine.AccountRecord{ID: 1, WeeklyResetUnix: sharedUnix}
 
 	// Non-probe data plane call is blocked pre-flight with 429 account_quota_exhausted to prevent collateral ban.
@@ -155,7 +146,7 @@ func TestEgressSubnet24AndASNClassification(t *testing.T) {
 		{ID: 2, BanCode: "TOS_VIOLATION", EgressJSON: `{"ip":"198.51.100.25","checked_at":"2026-12-29T14:00:00Z"}`},
 	}
 	idx := engine.BuildEgressPeerIndex(peers)
-	settings := engine.DefaultSettings("", "")
+	settings := engine.DefaultSettings("")
 
 	rep := engine.EvaluateEgressReport(engine.EgressReport{
 		IP:      "198.51.100.25",
@@ -181,7 +172,7 @@ func TestEgressSubnet24AndASNClassification(t *testing.T) {
 }
 
 func TestCodeBlockProtectedSanitizationAndStreamIdentityStripper(t *testing.T) {
-	settings := engine.DefaultSettings("", "")
+	settings := engine.DefaultSettings("")
 	codeSample := "```http\nx-anthropic-billing-header: keep-me-inside-code\n<identity>You are Antigravity</identity>\n```"
 	rawReq := map[string]any{
 		"systemInstruction": map[string]any{
@@ -195,7 +186,7 @@ func TestCodeBlockProtectedSanitizationAndStreamIdentityStripper(t *testing.T) {
 		},
 	}
 
-	prep := engine.PrepareUpstreamRequest(rawReq, "gemini-2.5-pro", settings, false, 1)
+	prep := engine.PrepareUpstreamRequest(rawReq, "gemini-2.5-pro", settings, 1)
 	sysText := prep["systemInstruction"].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
 	if strings.Contains(sysText, "drop-me") {
 		t.Fatalf("billing header outside code block should be stripped: %s", sysText)
@@ -227,52 +218,49 @@ func TestCodeBlockProtectedSanitizationAndStreamIdentityStripper(t *testing.T) {
 }
 
 func TestParseAndValidateSettingsIgnoresUnknownFields(t *testing.T) {
-	base := engine.DefaultSettings("", "")
-	if base.SessionIdleTimeoutSec != 900 || base.SessionRecycleTurns != 250 || base.MaxActiveSessions != 0 || base.GzipRequestMinBytes != 0 || base.MinRemainingFraction != 0 {
+	base := engine.DefaultSettings("")
+	if base.SessionIdleTimeoutSec != 900 || base.SessionRecycleTurns != 250 || base.MaxActiveSessions != 0 || base.MinRemainingFraction != 0 {
 		t.Fatalf("unexpected DefaultSettings defaults: %+v", base)
 	}
 
-	// Explicit 0s on session_idle_timeout_sec, session_recycle_turns, max_active_sessions, gzip_request_min_bytes,
+	// Explicit 0s on session_idle_timeout_sec, session_recycle_turns, max_active_sessions
 	// and min_remaining_fraction must be preserved verbatim (0 = unlimited / disabled), and unknown fields ignored.
 	parsed, _, err := engine.ParseAndValidateSettings(base, []byte(`{
-		"utls_profile":"chrome",
-		"gzip_request_min_bytes":0,
+		"utls_profile":7,
+		"upstream_engine":"utls",
 		"max_active_sessions":0,
 		"session_idle_timeout_sec":0,
 		"session_recycle_turns":0,
 		"min_remaining_fraction":0,
 		"unknown_future_ui_field":123
-	}`), false)
+	}`))
 	if err != nil {
 		t.Fatalf("ParseAndValidateSettings failed on explicit zeros & unknown field: %v", err)
 	}
-	if parsed.UTLSProfile != "chrome" || parsed.SessionIdleTimeoutSec != 0 || parsed.SessionRecycleTurns != 0 || parsed.MaxActiveSessions != 0 || parsed.GzipRequestMinBytes != 0 {
+	if parsed.SessionIdleTimeoutSec != 0 || parsed.SessionRecycleTurns != 0 || parsed.MaxActiveSessions != 0 {
 		t.Fatalf("expected explicit 0 values preserved, got %+v", parsed)
 	}
 
-	// Upper/lower boundary successes: 128MiB gzip, 10000 max_active_sessions, 60..86400 idle, 20..100000 turns, 1.0 min_remaining_fraction.
+	// Upper/lower boundary successes: 10000 max_active_sessions, 60..86400 idle, 20..100000 turns, 1.0 min_remaining_fraction.
 	edgeOK, _, err := engine.ParseAndValidateSettings(base, []byte(`{
-		"gzip_request_min_bytes":134217728,
 		"max_active_sessions":10000,
 		"session_idle_timeout_sec":60,
 		"session_recycle_turns":20,
 		"min_remaining_fraction":1
-	}`), false)
-	if err != nil || edgeOK.GzipRequestMinBytes != 134217728 || edgeOK.MaxActiveSessions != 10000 || edgeOK.SessionIdleTimeoutSec != 60 || edgeOK.SessionRecycleTurns != 20 || edgeOK.MinRemainingFraction != 1 {
+	}`))
+	if err != nil || edgeOK.MaxActiveSessions != 10000 || edgeOK.SessionIdleTimeoutSec != 60 || edgeOK.SessionRecycleTurns != 20 || edgeOK.MinRemainingFraction != 1 {
 		t.Fatalf("boundary valid values rejected: err=%v parsed=%+v", err, edgeOK)
 	}
 	edgeHighOK, _, err := engine.ParseAndValidateSettings(base, []byte(`{
 		"session_idle_timeout_sec":86400,
 		"session_recycle_turns":100000
-	}`), false)
+	}`))
 	if err != nil || edgeHighOK.SessionIdleTimeoutSec != 86400 || edgeHighOK.SessionRecycleTurns != 100000 {
 		t.Fatalf("upper boundary valid values rejected: err=%v parsed=%+v", err, edgeHighOK)
 	}
 
 	// Out-of-range values must fail validation cleanly.
 	invalidPayloads := []string{
-		`{"gzip_request_min_bytes":-1}`,
-		`{"gzip_request_min_bytes":134217729}`,
 		`{"max_active_sessions":-1}`,
 		`{"max_active_sessions":10001}`,
 		`{"session_idle_timeout_sec":59}`,
@@ -285,7 +273,7 @@ func TestParseAndValidateSettingsIgnoresUnknownFields(t *testing.T) {
 		`{"min_remaining_fraction":1.01}`,
 	}
 	for _, bad := range invalidPayloads {
-		if _, _, bErr := engine.ParseAndValidateSettings(base, []byte(bad), false); bErr == nil {
+		if _, _, bErr := engine.ParseAndValidateSettings(base, []byte(bad)); bErr == nil {
 			t.Fatalf("expected validation error for out-of-range payload %s", bad)
 		}
 	}
@@ -293,7 +281,12 @@ func TestParseAndValidateSettingsIgnoresUnknownFields(t *testing.T) {
 	var m map[string]any
 	b, _ := json.Marshal(parsed)
 	_ = json.Unmarshal(b, &m)
-	if len(m) != 25 {
-		t.Fatalf("expected 25 HubSettings JSON fields, got %d", len(m))
+	want := []string{
+		"agy_bin", "block_banned_family_group", "block_datacenter_asn", "block_same_subnet24", "block_shared_egress",
+		"block_tainted_ip", "high_risk_proxy_hosts", "max_active_sessions", "min_remaining_fraction", "normalize_requests",
+		"quota_gate_enabled", "require_proxy", "session_idle_timeout_sec", "session_recycle_turns", "strip_billing_headers",
+	}
+	if got := slices.Sorted(maps.Keys(m)); !slices.Equal(got, want) {
+		t.Fatalf("HubSettings fields %v, want %v", got, want)
 	}
 }

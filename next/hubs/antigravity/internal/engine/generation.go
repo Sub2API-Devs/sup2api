@@ -69,7 +69,7 @@ func (e *Engine) ChangeAccount(accountID int64, change AccountChange, write func
 	return e.generations.Advance(accountID, write, func(n uint64) { e.forgetAccount(accountID, change, n) })
 }
 
-// OnAccountProxyChanged starts a new generation and drops the connections and the ACP worker of the former proxy.
+// OnAccountProxyChanged starts a new generation and ends everything that runs through the former proxy.
 func (e *Engine) OnAccountProxyChanged(accountID int64) { e.accountChanged(accountID, ProxyChanged) }
 
 // OnAccountCredentialsUpdated starts a new generation and drops everything obtained with the former credentials.
@@ -77,23 +77,27 @@ func (e *Engine) OnAccountCredentialsUpdated(accountID int64) {
 	e.accountChanged(accountID, CredentialsUpdated)
 }
 
-// OnAccountDeleted starts a new generation and removes the account's worker, directory, connections and token state.
+// OnAccountDeleted starts a new generation and removes the account's worker and directory.
 func (e *Engine) OnAccountDeleted(accountID int64) { e.accountChanged(accountID, AccountDeleted) }
 
 func (e *Engine) accountChanged(accountID int64, change AccountChange) {
 	_ = e.ChangeAccount(accountID, change, func() (bool, error) { return true, nil })
 }
 
+// forgetAccount ends every agy process of the account, waiting logins included, and deletes its directory. The next call
+// builds a new one from the database.
 func (e *Engine) forgetAccount(accountID int64, change AccountChange, n uint64) {
 	e.InvalidatePeerCache()
-	e.transport.InvalidateAccount(accountID)
-	if e.acpPool != nil {
-		e.acpPool.AdvanceAccount(accountID, credVersion(n), change != ProxyChanged)
-	}
-	if change != ProxyChanged {
-		e.refresher.Forget(accountID)
+	if change == ProxyChanged {
+		// The credentials stay the account's, and the directory may hold newer ones than the database.
+		e.acpPool.AdvanceAccount(accountID, credVersion(n), false)
+		if !e.saveLeftCredentials(accountID) {
+			return
+		}
+	} else {
 		e.lazyQuota.attempts.Delete(accountID)
 	}
+	e.acpPool.AdvanceAccount(accountID, credVersion(n), true)
 }
 
 func staleAccountError(accountID int64) error {

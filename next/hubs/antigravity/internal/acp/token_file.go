@@ -16,7 +16,7 @@ type TokenSync struct {
 	AccessToken  string
 	RefreshToken string
 	ExpiresAt    time.Time
-	ForceWrite   bool
+	ForceWrite   bool // write the file even if it already holds RefreshToken, to make agy fetch an access token
 }
 
 type acpOAuthFile struct {
@@ -62,7 +62,10 @@ func syncOAuthTokenFile(homeDir string, tok TokenSync) (baselineRefresh, email s
 	inRT := strings.TrimSpace(tok.RefreshToken)
 	inAT := strings.TrimSpace(tok.AccessToken)
 
-	if inRT != "" && fileRT != "" && fileRT != inRT && !tok.ForceWrite && rotatedOnDisk(homeDir, inRT) {
+	if inRT != "" && fileRT != "" && fileRT != inRT && rotatedOnDisk(homeDir, inRT) {
+		if tok.ForceWrite { // it asks for another access token, never for the retired refresh token
+			return inRT, email, writeOAuthTokenDoc(tokPath, inAT, fileRT, email, tok.ExpiresAt)
+		}
 		return inRT, email, nil
 	}
 	needWrite := (inRT != "" && (!hasFile || tok.ForceWrite || fileRT != inRT)) ||
@@ -99,26 +102,34 @@ func writeOAuthTokenDoc(tokPath, accessToken, refreshToken, email string, expire
 	return writeJSONAtomic(tokPath, doc)
 }
 
-// readOAuthTokenState reads .gemini/antigravity-cli/antigravity-oauth-token without modifying disk state. rotatedRefresh
-// is set only when the subprocess rotated the token away from baselineRT.
-func readOAuthTokenState(homeDir, baselineRT string) (rotatedRefresh, email string) {
-	if strings.TrimSpace(homeDir) == "" {
-		return "", ""
-	}
+// tokenState is the content of the token file.
+type tokenState struct {
+	access, refresh, email string
+	expiry                 time.Time
+}
+
+// readDiskToken reads .gemini/antigravity-cli/antigravity-oauth-token. A missing or broken file reads as empty.
+func readDiskToken(homeDir string) tokenState {
 	raw, err := os.ReadFile(oauthTokenPath(homeDir))
-	if err != nil {
-		return "", ""
-	}
 	var doc acpOAuthFile
-	if json.Unmarshal(raw, &doc) != nil {
-		return "", ""
+	if err != nil || json.Unmarshal(raw, &doc) != nil {
+		return tokenState{}
 	}
-	fileRT := strings.TrimSpace(doc.Token.RefreshToken)
-	if fileRT != "" && fileRT != strings.TrimSpace(baselineRT) {
-		rotatedRefresh = fileRT
+	expiry, _ := time.Parse(time.RFC3339, strings.TrimSpace(doc.Token.Expiry))
+	return tokenState{
+		access:  strings.TrimSpace(doc.Token.AccessToken),
+		refresh: strings.TrimSpace(doc.Token.RefreshToken),
+		email:   strings.ToLower(strings.TrimSpace(doc.IDTokenEmail)),
+		expiry:  expiry,
 	}
-	email = strings.ToLower(strings.TrimSpace(doc.IDTokenEmail))
-	return rotatedRefresh, email
+}
+
+// rotatedFrom returns the refresh token on disk when it is another one than baseline.
+func (t tokenState) rotatedFrom(baseline string) string {
+	if t.refresh == strings.TrimSpace(baseline) {
+		return ""
+	}
+	return t.refresh
 }
 
 func writeJSONAtomic(filePath string, val any) error {
@@ -153,7 +164,7 @@ func restoreOAuthToken(homeDir, refreshToken string) {
 	if refreshToken == "" {
 		return
 	}
-	if changed, _ := readOAuthTokenState(homeDir, refreshToken); changed != "" {
+	if readDiskToken(homeDir).rotatedFrom(refreshToken) != "" {
 		_ = writeOAuthTokenDoc(oauthTokenPath(homeDir), "", refreshToken, "", time.Time{})
 	}
 }

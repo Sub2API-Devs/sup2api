@@ -141,7 +141,7 @@ func (s *Server) registerRoutes() {
 	webui.RegisterSPA(s.router)
 }
 
-// handleHealthz is hubhttp.Healthz plus the channel in use, which tells an operator that auto has fallen back to utls.
+// handleHealthz is hubhttp.Healthz plus the channel in use and whether the agy CLI behind it can run.
 func (s *Server) handleHealthz(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), healthCheckTimeout)
 	defer cancel()
