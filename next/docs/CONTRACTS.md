@@ -373,7 +373,7 @@
 |---|---|---|
 | `billing` | `{min_balance, big_cost_warning_usd, max_overdraft_per_user, client_disconnect_policy}`（后两项见 §25.8；`client_disconnect_wait_seconds` 2026-11-14 删除、`missing_price_policy` 2026-11-19 删除（§17.3），已存的值忽略） | `"0"`、`"10"`、`"0"`、`continue` |
 | `sticky` | `{enabled, default_ttl_seconds, keep_on_account_disabled}` | `true`、3600、`false` |
-| `gateway` | `{max_attempts, platform_call_timeout_ms, default_hook_timeout_ms}`；后来加的字段见 §78、§84.1、§88、§111（`max_request_body_mb`，默认 128） | 3、2000、300 |
+| `gateway` | `{max_attempts, platform_call_timeout_ms, default_hook_timeout_ms}`；后来加的字段见 §78、§84.1、§88、§111（`max_request_body_mb`，默认 256；`max_inflight_body_mb`，默认 0） | 3、2000、300 |
 | `auto_disable` | `{enabled, status_codes, keywords}`（§42.2） | `true`、`"401"`、new-api 的 7 条关键词 |
 | `site` | `{name, logo?: {content_type, data, etag}}`：控制台显示的站点名称与 Logo（§171）；`data` 是图片的 base64，`etag` 是 sha256 十六进制的前 16 位 | `""`、无 Logo（控制台显示默认的 sub2api 与 "S" 图标） |
 
@@ -613,7 +613,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 ### 14.4 接口收尾
 
 - **客户端请求 ID**：网关把客户端 `X-Request-Id`（截断到 128 字符）写入 `UsageRecord.ClientRequestID`；`usage_logs.client_request_id`；管理员使用记录列表/详情返回 `client_request_id`，支持 `?client_request_id=` 精确筛选（只比客户端请求 ID）。`?request_id=` 同时匹配我方请求 ID 和客户端请求 ID（`u.request_id = v OR u.client_request_id = v`，核心 0.1.277 起，§95.4；此前只比我方请求 ID）：使用记录列表、汇总、导出都经 `usage/api.go` 的 `parseFilter`，`/usage` 与 `/me/usage` 相同，自助视图仍限定本人。`client_request_id` 不唯一，一个值可以匹配多行；该列没有索引，所以 `request_id` 只在带 `from` 时才加上客户端请求 ID 那一半（按时间范围扫描，与其它无索引筛选相同）；不带 `from` 时只比我方请求 ID（走唯一索引）。控制台的时间范围总会带 `from`。
-- **`GET/PUT /settings/gateway`**（`settings:read` / `settings:manage`，网关负责）：`{max_attempts, platform_call_timeout_ms, default_hook_timeout_ms}`，校验范围 1–10、100–30000、50–2000。发布失败策略后 `max_attempts` 由失败策略接管：写入与当前值不同时 409，相同（GET 的结果原样写回）照常保存（§58）。`max_request_body_mb`（请求体上限，1–1024，默认 128）与“平台调用超时”的含义见 §111。`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`（0 为不限，或 1000–3600000，默认 0）见 §151.5。自动禁用设置是独立接口 `/settings/auto-disable`，见 §42.2。
+- **`GET/PUT /settings/gateway`**（`settings:read` / `settings:manage`，网关负责）：`{max_attempts, platform_call_timeout_ms, default_hook_timeout_ms}`，校验范围 1–10、100–30000、50–2000。发布失败策略后 `max_attempts` 由失败策略接管：写入与当前值不同时 409，相同（GET 的结果原样写回）照常保存（§58）。`max_request_body_mb`（请求体上限，1–1024，默认 256）、`max_inflight_body_mb`（在途请求体总预算，0–65536，默认 0 不限）与“平台调用超时”的含义见 §111。`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`（0 为不限，或 1000–3600000，默认 0）见 §151.5。自动禁用设置是独立接口 `/settings/auto-disable`，见 §42.2。
 - 前端此前提出的缺失接口说明见 §15（按后端现状整理）。
 
 ## 15. 接口细节补充（按 2026-09-25 代码现状）
@@ -7804,7 +7804,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 | 分组 | 类型 | 字段 |
 | --- | --- | --- |
 | `billing` | `BillingSettings` | `min_balance`（十进制字符串，美元）、`big_cost_warning_usd`（十进制字符串）、`pre_consume_tokens`、`output_reserve_tokens`、`max_overdraft_per_user`（十进制字符串，美元，§25.8）、`client_disconnect_policy`（`continue` / `precharge` / `free`，§25.8） |
-| `gateway` | `GatewaySettings` | `max_attempts`、`platform_call_timeout_ms`、`default_hook_timeout_ms`、`platform_hotpath_timeout_ms`、`queue_sticky_max_waiting`、`queue_sticky_wait_seconds`、`queue_fallback_max_waiting`、`queue_fallback_wait_seconds`（§78）、`media_download_max_mb`（§88）、`max_request_body_mb`（§111）、`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`（§151.5）、`claude_max_tokens{enabled, models}`（§84.1，`models` 含 `default`） |
+| `gateway` | `GatewaySettings` | `max_attempts`、`platform_call_timeout_ms`、`default_hook_timeout_ms`、`platform_hotpath_timeout_ms`、`queue_sticky_max_waiting`、`queue_sticky_wait_seconds`、`queue_fallback_max_waiting`、`queue_fallback_wait_seconds`（§78）、`media_download_max_mb`（§88）、`max_request_body_mb`（§111）、`max_inflight_body_mb`（§111.6，不发给插件）、`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`（§151.5）、`claude_max_tokens{enabled, models}`（§84.1，`models` 含 `default`） |
 | `scheduling` | `SchedulingSettings` | `metric`（`sessions` / `rpm` / `tpm` / `concurrency`）、`limit_load`、`model_limits`（§89） |
 | `sticky` | `StickySettings` | `enabled`（false 时核心既不绑定会话也不读绑定）、`default_ttl_seconds`、`keep_on_account_disabled`（§15.5） |
 | `auto_disable` | `AutoDisableSettings` | `enabled`、`status_codes`、`keywords`（§42.2）；发布了故障策略时由策略的账号规则决定，开关看 `failure_policy.account_enabled` |
@@ -8219,14 +8219,14 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 
 ### 111.1 设置
 
-- **字段**：`settings` 表 `gateway` 行的 `max_request_body_mb`（`gateway.GatewaySettings.MaxRequestBodyMB`），单位 MB，整数，默认 128，范围 1–1024。接口仍是 `GET/PUT /settings/gateway`（§14.4）：`PUT` 里不带这个字段就保持原值，超出范围回 400、字段错误 `max_request_body_mb` / `out_of_range`。已存的行里没有这个字段时读作 128，超出范围的值读取时收进范围。
+- **字段**：`settings` 表 `gateway` 行的 `max_request_body_mb`（`gateway.GatewaySettings.MaxRequestBodyMB`），单位 MB，整数，默认 256（核心 0.3.35 起，此前 128），范围 1–1024。接口仍是 `GET/PUT /settings/gateway`（§14.4）：`PUT` 里不带这个字段就保持原值，超出范围回 400、字段错误 `max_request_body_mb` / `out_of_range`。已存的行里没有这个字段时读作默认值；保存过网关设置的行写着当时的值（如 128），升级后不变，要改到 256 须在控制台改。超出范围的值读取时收进范围。
 - **生效**：保存的节点立即丢弃设置缓存并广播 `config:changed`（`settings.gateway`），其他节点收到后丢弃缓存，下一个请求同步重读；没收到广播的节点在设置缓存过了 10 秒后由后台刷新读到新值（§167），刷新完成前的请求仍用旧值。只影响之后到达的请求和之后建立的 WebSocket 连接。
 - **控制台**：系统设置 → 网关设置里的“请求体上限”一行（`GatewaySettingsCard.vue`）。“环境变量”页和分组编辑器里不再有它。
 - **插件**：`GetSettings("gateway")` 的 `protocol.GatewaySettings` 多了 `MaxRequestBodyMB`（§107.2），变更通知沿用 `gateway` 分组。
 
 ### 111.2 它是唯一的请求大小上限
 
-- 网关请求路径上限制客户端请求大小的地方只有两处，都读这个设置（`gateway/pipeline_request.go` 的 `bodyLimit`）：读 HTTP 请求体时的 `http.MaxBytesReader`（超出回 413 `request_too_large`），和 WebSocket 连接的单条消息上限（超出以 1009 关闭连接）。
+- 网关请求路径上限制单个客户端请求大小的地方只有两处，都读这个设置（`gateway/pipeline_request.go` 的 `bodyLimit`）：读 HTTP 请求体时的 `http.MaxBytesReader`（超出回 413 `request_too_large`），和 WebSocket 连接的单条消息上限（超出以 1009 关闭连接）。
 - **删除**：
   - 环境变量 `max_request_body_mb`（§74.3）连同它的全局层、分组层和进程环境变量 `SUB2API_MAX_REQUEST_BODY_MB`；`sdk/protocol` 的常量 `EnvVarMaxRequestBodyMB`、`core.Environment.Bytes` 和变量单位 `mb` 一并删除。带这个键的 `PUT /settings/environment`、分组或账号的 `environment` 现在按未知变量拒绝（400）。启动时仍设置了 `SUB2API_MAX_REQUEST_BODY_MB` 的进程不报错，这个变量不再被读取。
   - 端点清单的 `request.maxBodyBytes`：核心不再读它（字段本身由 `sdk/manifest` 的改动删除，没有清单用过它）。
@@ -8243,7 +8243,7 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 3. 从每个分组的 `groups.environment` 删掉这个键。**分组层的值丢弃**，上限不再有分组层。升级前先查哪些分组设过：`SELECT id, name, environment->'max_request_body_mb' FROM groups WHERE environment ? 'max_request_body_mb'`，确认全局值够用。
 4. `accounts.environment` 里的这个键也删。账号层从不接受它，只有绕过接口写入的行才会有，删除的理由与 3 相同。
 
-必须删的原因：读取时未声明的键被忽略，但保存时会被拒绝，而控制台把整层的值原样回传，所以设过这个变量的实例升级后“环境变量”页和那些分组会保存不了。只在进程环境变量 `SUB2API_MAX_REQUEST_BODY_MB` 里设过上限的实例迁移不到，升级后是默认的 128 MB。
+必须删的原因：读取时未声明的键被忽略，但保存时会被拒绝，而控制台把整层的值原样回传，所以设过这个变量的实例升级后“环境变量”页和那些分组会保存不了。只在进程环境变量 `SUB2API_MAX_REQUEST_BODY_MB` 里设过上限的实例迁移不到，升级后是默认值。
 
 ### 111.4 “平台调用超时”的含义
 
@@ -8260,7 +8260,20 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS extra_protocols text[] NOT NULL DE
 - **节点封顶** `SUB2API_PLUGIN_MAX_MEMORY_MB`：默认 0，不封顶（此前默认 1024）。管理员设了时照旧：没有插件上限的插件用它作上限，插件上限超过它时取它；`PUT /plugins/:key/resources` 仍拒绝超过它的 `memory_mb`。
 - **清单的 `resources.memoryMB`**：不是上限，只是插件自述的需要，安装审查（`review.resources`）和插件详情的 `resources.requested` 里照常展示，可作管理员设置上限时的参考。字段与校验不变（设了封顶时仍不能超过封顶）。`cpu`、`maxThreads`、`maxOpenFiles` 不在本节范围，照旧生效。
 - **与请求体上限无关**：不按请求体上限推下限；改 `max_request_body_mb` 不会让任何插件进程过期或被替换。管理员改了插件上限或封顶后，进程按“资源限制过期”由对账循环平滑替换（与以前相同）。交给插件的请求体不做在途字节准入（`ErrPluginUnavailable` 的 `inflight_bytes` 原因删除）。
-- **给平台插件设上限时**：平台插件持有完整请求体，一个 N 字节的请求在插件里的峰值约 3N 到 4N。每个同时处理的大请求按“3 × 请求体上限 + 64 MB”留量；默认请求体上限 128 MB 时约 450 MB 一个。网关设置里不再有内存警告。
+- **给平台插件设上限时**：平台插件持有完整请求体，一个 N 字节的请求在插件里的峰值约 3N 到 4N。每个同时处理的大请求按“3 × 请求体上限 + 64 MB”留量；默认请求体上限 256 MB 时约 830 MB 一个。网关设置里不再有内存警告。
+
+### 111.6 在途请求体总预算（核心 0.3.35，2026-12-30，用户要求“大请求打通并防 OOM”；无迁移）
+
+- **字段**：`gateway` 行的 `max_inflight_body_mb`（`GatewaySettings.MaxInflightBodyMB`），单位 MB，整数，范围 0–65536，**默认 0，不限**，此时不计数，行为与以前相同。超出范围回 400、`max_inflight_body_mb` / `out_of_range`。控制台在“请求体上限”下面一行。
+- **含义**：限制一个节点上同时在途处理的客户端请求体字节总和，每个节点各算各的：HTTP 按流式读取计入，WebSocket 按读入的单条消息计入。只在网关读客户端请求的地方计（`gateway/body_budget.go`），核心与插件之间不检查（§112.16 不变）；按收到的字节算，不含协议转换、桥接会话展开历史后变长的部分，也不是进程内存的上限：进程实际内存峰值约为请求体的数倍，按机器内存定预算时要留出这个倍数。
+- **HTTP**：按读到的字节逐块占用，请求结束时归还。声明了 `Content-Length` 而余量不够的，一个字节都不读就拒绝；声明的长度超过请求体上限的仍回 413。
+- **WebSocket**：每轮消息在开始处理前占用，这一轮结束（含桥接轮次）时归还。控制消息不计。
+- **超出**：HTTP 回 503 `unavailable`，信息 `gateway in-flight request body budget exceeded`，带 `Retry-After: 1`；WebSocket 回同样内容的错误事件，连接保持。单个请求自己就超过预算时同样拒绝，所以预算应不小于请求体上限。使用记录的 `error_type` 是 `internal`，与其他核心自身的 503 相同。
+- **改设置**：立即对之后的请求生效；已在处理的请求若开始时没有预算，不补计。WebSocket 连接沿用建立时的设置，与请求体上限相同（§111.1）。
+
+### 111.7 客户端慢速上传时的 WebSocket 心跳（核心 0.3.35）
+
+WebSocket 的控制帧不能插在一个数据帧中间（RFC 6455 §5.5）：客户端用单帧发一条很大的消息时，要等整帧发完才能回答 ping。以前 ping 在 30 秒内没有应答就关闭连接，慢网络上的大请求会被切断。现在等待应答期间仍收到客户端字节的，不关闭，下一个间隔再 ping；既没有应答也没有新字节的照旧关闭（`gateway/websocket_activity.go`）。上游连接的心跳不变。
 
 
 ## 112. 平台插件转发 V2：一条请求路径、核心的 HTTP 客户端、事实只在返回值里（2026-11-18，用户要求；当时是插件协议 2、Host API 10，现为协议 4、Host API 11，协议 3 的变化见 112.18，协议 4 的见 §156；迁移 0108（模型名的列，§112.16）、0109（§112.10 的拒绝原因），同批的请求体上限见 §111；设计见 [DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md](DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md)，插件写法见 [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md)）
@@ -8492,11 +8505,12 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 |---|---|
 | 请求体是合法 JSON（合法 UTF-8、没有重复键），嵌套深度 10000（`gateway/jsonscan.go`） | 更深的输入会让进程崩溃 |
 | `max_request_body_mb`（§111） | 管理员配置；只管网关读客户端的 HTTP 请求体和 WebSocket 单条消息 |
+| `max_inflight_body_mb`（§111.6） | 管理员配置，默认 0 不限；同样只管网关读客户端请求的地方，防止多个大请求同时到达时耗尽内存 |
 | 上游的响应头超时、流式空闲超时（未设置时 180 秒）、`relay_timeout_seconds`（环境变量，§74.3） | 管理员配置（插件不能改；能收紧它们的 `UpstreamRequest.options` 已删除） |
 | 平台调用超时（只管 `ClassifyError` 和读断开策略，§111.4）、钩子超时、平台热路径超时（`ResolveModel`、`EstimateUsage`） | 系统设置，管理员配置 |
 | `Monitor`：整个调用 30 秒（每条任务的处理预算）、每次取回 20 秒；后台结算的查询失败次数（`max_poll_failures`）和任务期限 | 后台工作的轮次要结束才能处理下一批；失败次数和期限决定退款 |
 | 事实的提交重试窗口 15 秒（`core.ExecutionFinishTimeout`） | 钱：窗口之后按未上报关闭，不让请求无限挂着 |
-| WebSocket 心跳 ping 30 秒间隔、30 秒应答，排空宽限 30 秒，后续轮次等账号 10 秒，重新鉴权 10 秒 | 发现死掉的对端；节点停机时有界地排空；调度而不是上限 |
+| WebSocket 心跳 ping 30 秒间隔、30 秒应答（客户端仍在发送字节时不算没有应答，§111.7），排空宽限 30 秒，后续轮次等账号 10 秒，重新鉴权 10 秒 | 发现死掉的对端；节点停机时有界地排空；调度而不是上限 |
 | 账号排队：人数和最长等待（`queue_*` 四项，§78.5）；排队者 3 秒没来问就不再算在前面，来问的间隔 100–500 毫秒（2026-12-22） | 人数和等待是管理员配置；3 秒和间隔不拒绝请求，只让崩溃、卡住的排队者不挡别人，并控制 Redis 的负载 |
 | SSRF 规则、中继 / 取回 / `SendAccountRequest` 的主机规则（`manifest.UpstreamHostAllowed`，§112.17）、拒绝 `Host` 和 hop-by-hop 头、不跟随重定向、执行令牌的范围 | 安全 |
 | 任务快照 256 KiB（`protocol.MaxTaskSnapshotBytes`）、清单的计数（`usageStreamEvents` 8 个、`usageRequestFields` 16 条）、KV 自己的规则（单值 64 KiB、一次批量 3 MiB） | 存储格式和清单的规则，不是请求路径的上限 |
@@ -12120,6 +12134,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - **启动与停机 `hubmain.Main`**：读配置、日志、Valkey、单实例租约、数据库、监听，停机时按启动的相反顺序关闭。租约丢失时立即断开全部连接。
 - **管理接口 `httpapi.MountConsole`**：登录、身份、概览、密钥、设置与代理测试（§179.7）接口；Hub 用 `API.Allow` 加自己的路由。
 - **数据面鉴权 `httpapi.DataplaneAuth`**：判断调用方能用哪个账号。Hub 自身故障（数据库、权限引擎）一律返回 `503 service_unavailable`，因为 401、403 会让插件停用账号。
+- **请求体上限与在途预算**：`<PREFIX>_MAX_BODY_MB`（MB，正整数）默认 `config.DefaultMaxBodyMB` = 320（此前 256），比核心的默认 256 多 64，留给核心改写后变长的请求。`<PREFIX>_MAX_INFLIGHT_BODY_MB`（MB，≥ 0，默认 0 不限）限制同时在途的数据面请求体字节总和（不是进程内存，实际峰值约为请求体的数倍），由 `hubmain` 用 `httpapi.LimitInflightBodies` 统一挂载，各 Hub 不用自己接；`/api` 下的管理接口不计。HTTP 按读到的字节占用，回答结束时归还；`codex-hub` 的 WebSocket 每一帧从收到占用到发往上游为止（`httpapi.HoldBody`），中断帧不受限。超出回 `503`、`local_capacity`、`in-flight request body budget exceeded`，HTTP 带 `Retry-After: 1`，WebSocket 是错误事件、连接保持；薄插件按本地容量不足处理（§179.3），换号而不冷却账号。**运维提示**：Hub 的预算应大于接入它的各核心节点预算（`max_inflight_body_mb`，§111.6）之和，让超量的请求先在核心被拒绝，而不是到了 Hub 才换号重试。
 - **批量摘要 `httpapi.LoadSummaries`**：一次最多 1000 个账号。
 - **授权会话 `valkey.SealedFlowStore`**：未完成的授权加密后存 Valkey。
 - **令牌续期 `hubcore.TokenRefresher`**：同一账号同时只续期一次；写回时在行锁内核对 `usedRefreshToken`，库里已是别的 `refresh_token` 就放弃（`ErrCredentialsChanged`），重新授权得到的令牌不会被旧续期覆盖；停机时 `Close` 等待进行中的续期落库。

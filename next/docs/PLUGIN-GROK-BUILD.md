@@ -59,7 +59,8 @@ docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output t
 | `GROK_HUB_ALLOW_PRIVATE_PROXY` | `false` | 允许账号代理使用内网地址 |
 | `GROK_HUB_ALLOW_PRIVATE` | `false` | 允许内网上游并放开 `base_url` 白名单，只用于测试或私有镜像 |
 | `GROK_HUB_TRUSTED_PROXIES` | `127.0.0.1,::1` | 可信反向代理的 IP 或 CIDR；`none` 表示都不信任 |
-| `GROK_HUB_MAX_BODY_MB` | `256` | 请求体上限（MiB） |
+| `GROK_HUB_MAX_BODY_MB` | `320` | 请求体上限（MiB） |
+| `GROK_HUB_MAX_INFLIGHT_BODY_MB` | `0` | 全部在途请求体合计的上限（MiB），`0` 不限；超出回 `503`（CONTRACTS §179.1） |
 | `GROK_HUB_LOG_LEVEL` | `info` | `debug`、`info`、`warn`、`error` |
 | `GROK_HUB_IGNORE_SINGLETON_LEASE` | `false` | 跳过单实例检查，正常不要用 |
 | `GROK_EXTRA_CA_BUNDLE` | 空 | 额外的根证书文件，由 `sub2api-grok-cli` 读取 |

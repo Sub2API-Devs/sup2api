@@ -4,6 +4,8 @@ mod conn_state;
 mod pump;
 
 #[cfg(test)]
+mod local_ipc_tests;
+#[cfg(test)]
 mod tests;
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::Data;
 use tokio_tungstenite::tungstenite::protocol::frame::{Fragment, Frame};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 
 #[cfg(test)]
@@ -29,6 +32,16 @@ pub(crate) const FRAGMENT_SIZE: usize = 1024 * 1024;
 pub(crate) const INTERRUPT_TYPE: &str = "response.interrupt";
 pub(crate) const CANCEL_TYPE: &str = "response.cancel";
 pub(crate) const INTERRUPT_MODE: &str = "discard_partial_items";
+
+/// Config of the loopback socket from the local hub only: no size limit of its
+/// own, since the hub has already bounded each message by its own body limit.
+/// The upstream socket keeps `ws_upstream::websocket_config`.
+pub(crate) fn local_ipc_ws_config() -> WebSocketConfig {
+    let mut config = WebSocketConfig::default();
+    config.max_message_size = None;
+    config.max_frame_size = None;
+    config
+}
 
 /// `responses_websocket.rs` `request_frames`: one Text frame up to 1 MiB,
 /// otherwise Text + Continue fragments of 1 MiB.
