@@ -65,6 +65,19 @@ describe('AccountsView', () => {
     expect(searches()[0]).toContain('search=ops')
   })
 
+  it('asks for the monthly bill only when told to', async () => {
+    rejected = false
+    const { table } = await mountView()
+    table.vm.$emit('refresh-usage', account)
+    await flushPromises()
+    table.vm.$emit('monthly-bill', account)
+    await flushPromises()
+    expect(requests('POST').map((url) => url.replace(/^.*(?=\/api\/)/, ''))).toEqual([
+      '/api/v1/accounts/7/refresh-usage',
+      '/api/v1/accounts/7/refresh-usage?include_monthly=true'
+    ])
+  })
+
   it('reports the result of a quick test', async () => {
     rejected = false
     const { table } = await mountView()

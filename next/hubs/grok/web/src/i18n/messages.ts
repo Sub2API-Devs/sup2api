@@ -81,6 +81,7 @@ const zh = {
     quickTestBtn: '测活',
     testModelBtn: '测模型',
     refreshUsageBtn: '刷新额度',
+    monthlyBillBtn: '查询月账单',
     reauthBtn: '重新授权',
     editBtn: '编辑配置',
     deleteBtn: '删除账号',
@@ -194,7 +195,12 @@ const zh = {
     compressionLabel: '压缩对话请求',
     compressionHint: '开启（默认）后，对话请求体压缩后发往 xAI，节省流量；图片、视频与语音请求始终不压缩。',
     refreshLabel: '后台自动预刷新令牌',
-    refreshHint: '开启（默认）后，令牌到期前在后台自动续期；关闭后只在请求需要时续期。'
+    refreshHint: '开启（默认）后，令牌到期前在后台自动续期；关闭后只在请求需要时续期。',
+    accessTitle: '出站与授权方式',
+    requireProxyLabel: '强制账号代理',
+    requireProxyHint: '开启后，没有代理的账号不能授权、转发或查询额度，已有账号的代理也不能清除。默认关闭：没有代理的账号直接连接。',
+    webSsoLabel: '允许 Web SSO 转换（非官方授权方式）',
+    webSsoHint: '默认关闭，以保持与 Grok CLI 一致的客户端身份。开启后，授权弹窗才显示「Web SSO 转换」；建议使用 OAuth 或设备码授权。'
   },
   modelTest: {
     singleTitle: '模型测活 · #{id} ({name})',
@@ -312,6 +318,7 @@ const en: typeof zh = {
     quickTestBtn: 'Test',
     testModelBtn: 'Models',
     refreshUsageBtn: 'Quota',
+    monthlyBillBtn: 'Query Monthly Bill',
     reauthBtn: 'Re-authorize',
     editBtn: 'Edit',
     deleteBtn: 'Delete',
@@ -425,7 +432,12 @@ const en: typeof zh = {
     compressionLabel: 'Compress Chat Requests',
     compressionHint: 'On (default): the bodies of chat requests go to xAI compressed, which saves traffic. Images, videos and speech are never compressed.',
     refreshLabel: 'Renew Tokens in the Background',
-    refreshHint: 'On (default): tokens are renewed before they expire. Off: they are renewed only when a request needs it.'
+    refreshHint: 'On (default): tokens are renewed before they expire. Off: they are renewed only when a request needs it.',
+    accessTitle: 'Outbound & Authorization',
+    requireProxyLabel: 'Require Account Proxies',
+    requireProxyHint: 'On: an account without a proxy can neither be authorized nor used, and the proxy of an account cannot be removed. Off (default): accounts without a proxy connect directly.',
+    webSsoLabel: 'Allow Web SSO Conversion (unofficial)',
+    webSsoHint: 'Off by default, which keeps the client identity the same as that of the Grok CLI. Only when on does the authorization dialog offer Web SSO; prefer OAuth or a device code.'
   },
   modelTest: {
     singleTitle: 'Model Test · #{id} ({name})',

@@ -34,7 +34,9 @@ const serverSettings = {
   session_pool_size: 0,
   session_ttl_minutes: 30,
   proactive_refresh_enabled: false,
-  request_compression_enabled: false
+  request_compression_enabled: false,
+  require_proxy: true,
+  web_sso_enabled: true
 }
 
 describe('api/hub', () => {
@@ -145,7 +147,9 @@ describe('api/hub', () => {
         session_pool_size: 0,
         session_ttl_minutes: 30,
         proactive_refresh_enabled: false,
-        request_compression_enabled: false
+        request_compression_enabled: false,
+        require_proxy: true,
+        web_sso_enabled: true
       },
       fallback: {
         client_version: '1.0.46',

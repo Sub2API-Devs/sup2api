@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { updateAccount } from '@/api/hub'
+import { ProxyTestBox } from '@subhub/web-kit'
+import { testProxy, updateAccount } from '@/api/hub'
 import type { GrokAccount, UpdateAccountPayload } from '@/api/types'
 import { t } from '@/kit'
 import { formatAccountLabel } from '@/utils/format'
@@ -134,6 +135,14 @@ async function handleSave() {
             :placeholder="t('account.proxyPlaceholder')"
             data-testid="edit-proxy-url"
             clearable
+          />
+          <ProxyTestBox
+            :proxy-url="form.proxyMode === 'replace' ? form.proxy_url : ''"
+            :account-id="account?.id"
+            :has-saved-proxy="form.proxyMode === 'keep' && Boolean(account?.proxy_display)"
+            :clear-proxy="form.proxyMode === 'clear'"
+            :test-fn="testProxy"
+            :disabled="saving"
           />
         </div>
       </el-form-item>

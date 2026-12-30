@@ -143,6 +143,10 @@ export interface HubSettings extends ClientIdentity {
   session_ttl_minutes: number
   proactive_refresh_enabled: boolean
   request_compression_enabled: boolean
+  /** Accounts without a proxy may not connect at all. */
+  require_proxy: boolean
+  /** Whether accounts can be added with the cookie of a web login. */
+  web_sso_enabled: boolean
 }
 
 export interface LoadedHubSettings {

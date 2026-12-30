@@ -23,7 +23,9 @@ const remote = {
   session_pool_size: 9,
   session_ttl_minutes: 60,
   proactive_refresh_enabled: false,
-  request_compression_enabled: false
+  request_compression_enabled: false,
+  require_proxy: true,
+  web_sso_enabled: true
 }
 const savedBody = {
   client_version: '',
@@ -33,7 +35,9 @@ const savedBody = {
   session_pool_size: 9,
   session_ttl_minutes: 60,
   proactive_refresh_enabled: false,
-  request_compression_enabled: false
+  request_compression_enabled: false,
+  require_proxy: true,
+  web_sso_enabled: true
 }
 
 function mountView() {
@@ -105,9 +109,22 @@ describe('SettingsView', () => {
         session_pool_size: 4,
         session_ttl_minutes: 240,
         proactive_refresh_enabled: true,
-        request_compression_enabled: true
+        request_compression_enabled: true,
+        require_proxy: false,
+        web_sso_enabled: false
       }
     ])
+  })
+
+  it('turns the proxy requirement and web SSO on and off', async () => {
+    const { wrapper, click, puts } = mountView()
+    await flushPromises()
+    for (const id of ['require-proxy', 'web-sso']) {
+      const el = wrapper.get(`[data-testid="${id}"]`)
+      await (el.element.tagName === 'INPUT' ? el : el.get('input')).setValue(false)
+    }
+    await click('btn-save-settings')
+    expect(puts()).toEqual([{ ...savedBody, require_proxy: false, web_sso_enabled: false }])
   })
 
   it('is read-only for a viewer', async () => {
