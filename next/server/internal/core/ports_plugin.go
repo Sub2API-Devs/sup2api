@@ -78,6 +78,13 @@ type PlatformPlugin interface {
 	// the type has no balance.
 	BuildBalanceRequest(ctx context.Context, in *pluginv1.BuildBalanceRequestRequest) (*pluginv1.BuildBalanceRequestResponse, error)
 	ParseBalanceResponse(ctx context.Context, in *pluginv1.ParseBalanceResponseRequest) (*pluginv1.ParseBalanceResponseResponse, error)
+	// TestProxy tests a proxy against the account type's real upstream
+	// (CONTRACTS §179.7). Called on the AccountTypeBinding.Client, only for
+	// types declaring manifest proxyTest. Optional for plugins: one without
+	// it answers gRPC Unimplemented and the account module tests the proxy
+	// from this node. A test the plugin could not run is
+	// ErrProxyTestUnavailable with the plugin's reason.
+	TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error)
 }
 
 type HookPlugin interface {

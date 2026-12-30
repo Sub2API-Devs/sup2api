@@ -1,6 +1,7 @@
 export default {
   title: '代理',
   description: '账号访问上游服务时使用的出口代理。',
+  gatewayTestHint: '这里的「测试」由当前 sup2api 网关节点检查代理的通用出网能力和出口 IP。订阅类账号（Codex、Grok 等）能否经代理连通官方上游，请在账号弹窗里点「测试代理」，由对应 Hub 的子程序实测。',
   create: '新建代理',
   editTitle: '编辑代理 {name}',
   protocol: '协议',

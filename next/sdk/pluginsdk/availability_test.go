@@ -35,6 +35,9 @@ func TestAvailabilityWireCompatibility(t *testing.T) {
 		{&pluginv1.BuildQuotaRequestResponse{}, []string{"method", "url", "headers", "body_json"}, []protoreflect.FieldNumber{1, 2, 3, 4}},
 		{&pluginv1.QuotaResult{}, []string{"windows", "error_type", "error_message", "next_check_at_unix"}, []protoreflect.FieldNumber{1, 2, 3, 4}},
 		{&pluginv1.QuotaWindow{}, []string{"key", "utilization", "resets_at_unix", "status", "used", "limit", "utilization_unknown"}, []protoreflect.FieldNumber{1, 2, 3, 4, 5, 6, 7}},
+		{&pluginv1.TestProxyRequest{}, []string{"account_type", "proxy", "account_id"}, []protoreflect.FieldNumber{1, 2, 3}},
+		{&pluginv1.TestProxyResponse{}, []string{"ok", "verdict", "target", "via", "proxy_display", "status_code", "latency_ms", "error_code", "message", "ip"},
+			[]protoreflect.FieldNumber{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}},
 		{&pluginv1.ClassifyErrorResponse{}, []string{"local_failure", "quota"}, []protoreflect.FieldNumber{10, 12}},
 	} {
 		fields := test.message.ProtoReflect().Descriptor().Fields()

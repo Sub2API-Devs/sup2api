@@ -157,6 +157,10 @@ service PlatformService {
   // states upstream facts only; the host stores and shows them, and never
   // acts on them (no disabling, no scheduling change, no alert).
   rpc ParseBalanceResponse(ParseBalanceResponseRequest) returns (ParseBalanceResponseResponse);
+  // Tests whether a candidate proxy can reach the account type's real
+  // upstream, for account types declaring manifest accountTypes[].proxyTest.
+  // Optional: answer UNIMPLEMENTED and the host runs its built-in probe.
+  rpc TestProxy(TestProxyRequest) returns (TestProxyResponse);
 }
 
 message EstimateUsageRequest {
@@ -1026,4 +1030,33 @@ message BalanceResult {
   // console shows "unlimited" instead of an amount. amount_micros and
   // currency are ignored. Only meaningful on success.
   bool unlimited = 5;
+}
+
+// TestProxyRequest names the proxy the console's account form wants tested.
+message TestProxyRequest {
+  string account_type = 1;
+  // Never log it: the password is in clear.
+  AccountProxy proxy = 2;
+  // The saved account the form edits, 0 for a new one.
+  int64 account_id = 3;
+}
+
+// TestProxyResponse is what a test that ran found out. A proxy that does not
+// work is a result too, not an error.
+message TestProxyResponse {
+  bool ok = 1;
+  // "reachable" | "edge_blocked" | "proxy_error" | "upstream_error" | "invalid_proxy"
+  string verdict = 2;
+  // The upstream address the test asked.
+  string target = 3;
+  // What sent the test, for display.
+  string via = 4;
+  // The proxy without its credentials.
+  string proxy_display = 5;
+  int32 status_code = 6;
+  int64 latency_ms = 7;
+  string error_code = 8;
+  string message = 9;
+  // The exit address, when the test learned it.
+  string ip = 10;
 }
