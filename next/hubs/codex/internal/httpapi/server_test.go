@@ -581,6 +581,7 @@ func bootHubTestEnv(t *testing.T) *hubTestEnv {
 		Locker:               vkAdapter,
 		DisableProactiveLoop: true,
 		Clock:                upstream.hubNow,
+		ProxyPolicy:          httpapi.BuildProxyPolicy(true),
 	})
 	if err != nil {
 		_ = st.Close()
@@ -1295,6 +1296,7 @@ func TestAdaptersStartupSettingsSyncAndHealthDegradation(t *testing.T) {
 		Persistence:          httpapi.NewValkeyEngineAdapter(env.vk),
 		OAuthSessions:        httpapi.NewValkeyEngineAdapter(env.vk),
 		DisableProactiveLoop: true,
+		ProxyPolicy:          httpapi.BuildProxyPolicy(true),
 	})
 	if err != nil {
 		t.Fatalf("engine.New 2: %v", err)

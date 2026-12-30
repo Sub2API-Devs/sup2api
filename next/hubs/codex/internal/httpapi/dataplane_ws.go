@@ -232,6 +232,12 @@ func (s *Server) handleDirectWSDialFailure(
 		_ = writeWSErrorWithTypeAndClose(ctx, downConn, http.StatusBadRequest, "invalid_request_error", "invalid_request", hubhttp.EnsureBilingual(st.Message(), "请求参数无效"))
 		return
 	}
+	var hubErr *hubcore.HubError
+	if errors.As(dialErr, &hubErr) && isLocalPreSendError(dialErr) {
+		touchKey()
+		_ = writeWSErrorWithTypeAndClose(ctx, downConn, hubErr.HTTPStatus, hubErr.Type, hubErr.Code, hubErr.Message)
+		return
+	}
 	if engine.IsAuthRejected(dialErr) {
 		s.recordDataplaneOutcome(p, acc, http.StatusUnauthorized, nil, nil, dialErr, dataplaneOutcomeFlags{isProbe: isProbe})
 		msg := engine.RedactRuntimeSecrets(clientErrorText(dialErr), acc.ProxyURL, acc.ResolvedCredentials())

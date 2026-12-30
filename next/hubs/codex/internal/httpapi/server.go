@@ -96,6 +96,7 @@ func NewServer(ctx context.Context, cfg Config) (*Server, error) {
 	wsFirstFrameTTL := cmp.Or(cfg.WSFirstFrameTimeout, defaultWSFirstFrameTimeout)
 	maxBody := resolveMaxDataplaneBodyBytes(cfg.MaxBodyBytes, cfg.MaxBodyMB)
 
+	cfg.Store.SetNewAccountIdentity(cfg.Engine.NewAccountIdentity)
 	if !cfg.SkipSettingsSync {
 		if err := SyncSettingsFromStore(ctx, cfg.Store, cfg.Engine); err != nil {
 			return nil, err
