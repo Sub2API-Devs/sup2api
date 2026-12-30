@@ -37,19 +37,14 @@ const (
 )
 
 type storedDeviceOAuthSession struct {
-	DeviceAuthID        string `json:"device_auth_id"`
-	UserCode            string `json:"user_code"`
-	Interval            int    `json:"interval"`
-	ExpiresAt           int64  `json:"expires_at"`
-	LastPollMs          int64  `json:"last_poll_ms,omitempty"`
-	ProxyURL            string `json:"proxy_url,omitempty"`
-	ClearProxy          bool   `json:"clear_proxy,omitempty"`
-	AccountID           int64  `json:"account_id,omitempty"`
-	AccountAPIKey       string `json:"account_api_key,omitempty"`
-	InstallationID      string `json:"installation_id,omitempty"`
-	UserAgent           string `json:"user_agent,omitempty"`
-	Originator          string `json:"originator,omitempty"`
-	PinUserAgentVersion bool   `json:"pin_user_agent_version,omitempty"`
+	DeviceAuthID string `json:"device_auth_id"`
+	UserCode     string `json:"user_code"`
+	Interval     int    `json:"interval"`
+	ExpiresAt    int64  `json:"expires_at"`
+	LastPollMs   int64  `json:"last_poll_ms,omitempty"`
+	OAuthStartInput
+	// AssignedIdentity marks UserAgent and Originator as chosen by the hub for a new account.
+	AssignedIdentity bool `json:"assigned_identity,omitempty"`
 }
 
 // StartDeviceOAuth requests a new OpenAI device code through bridge + ProxyURL and persists the session.
@@ -57,6 +52,7 @@ func (e *Engine) StartDeviceOAuth(ctx context.Context, in OAuthStartInput) (*Dev
 	if err := validateOAuthStartInput(&in); err != nil {
 		return nil, err
 	}
+	assigned := e.assignNewAccountIdentity(&in)
 	agent := (AccountCredentials{UserAgent: in.UserAgent, Originator: in.Originator, PinUserAgentVersion: in.PinUserAgentVersion}).ResolveAgent(e.Settings())
 	reqBody, _ := json.Marshal(map[string]string{"client_id": CodexClientID})
 	status, body, err := e.postRawAuthEndpoint(ctx, in.ProxyURL, agent, e.ep.Auth+"/api/accounts/deviceauth/usercode", "application/json", reqBody)
@@ -88,18 +84,12 @@ func (e *Engine) StartDeviceOAuth(ctx context.Context, in OAuthStartInput) (*Dev
 
 	interval := parseDevicePollInterval(gjson.GetBytes(body, "interval"))
 	sess := storedDeviceOAuthSession{
-		DeviceAuthID:        deviceAuthID,
-		UserCode:            userCode,
-		Interval:            interval,
-		ExpiresAt:           e.now().Add(deviceOAuthSessionTTL).Unix(),
-		ProxyURL:            in.ProxyURL,
-		ClearProxy:          in.ClearProxy,
-		AccountID:           in.AccountID,
-		AccountAPIKey:       in.AccountAPIKey,
-		InstallationID:      in.InstallationID,
-		UserAgent:           in.UserAgent,
-		Originator:          in.Originator,
-		PinUserAgentVersion: in.PinUserAgentVersion,
+		DeviceAuthID:     deviceAuthID,
+		UserCode:         userCode,
+		Interval:         interval,
+		ExpiresAt:        e.now().Add(deviceOAuthSessionTTL).Unix(),
+		OAuthStartInput:  in,
+		AssignedIdentity: assigned,
 	}
 	sessionID := randomOAuthToken(24)
 	if err := e.saveOAuthSessionJSON(ctx, account.KVDeviceNamespace, sessionID, sess, deviceOAuthSessionTTL); err != nil {
@@ -156,16 +146,19 @@ func (e *Engine) pollDeviceUnderLock(ctx context.Context, sessionID string, in D
 		return nil, err
 	}
 
-	meta := mergeOAuthInputMeta(OAuthStartInput{
-		ProxyURL:            cmp.Or(strings.TrimSpace(in.ProxyURL), sess.ProxyURL),
-		ClearProxy:          in.ClearProxy || sess.ClearProxy,
-		AccountID:           cmp.Or(in.AccountID, sess.AccountID),
-		AccountAPIKey:       cmp.Or(strings.TrimSpace(in.AccountAPIKey), sess.AccountAPIKey),
-		InstallationID:      cmp.Or(strings.TrimSpace(in.InstallationID), sess.InstallationID),
-		UserAgent:           cmp.Or(strings.TrimSpace(in.UserAgent), sess.UserAgent),
-		Originator:          cmp.Or(strings.TrimSpace(in.Originator), sess.Originator),
-		PinUserAgentVersion: in.PinUserAgentVersion || sess.PinUserAgentVersion,
-	})
+	meta := e.resumeOAuthInput(OAuthStartInput{
+		ProxyURL:            in.ProxyURL,
+		ClearProxy:          in.ClearProxy,
+		AccountID:           in.AccountID,
+		AccountAPIKey:       in.AccountAPIKey,
+		InstallationID:      in.InstallationID,
+		UserAgent:           in.UserAgent,
+		Originator:          in.Originator,
+		PinUserAgentVersion: in.PinUserAgentVersion,
+	}, sess.OAuthStartInput, sess.AssignedIdentity)
+	if err := e.checkProxyRequired(meta.ProxyURL); err != nil {
+		return nil, err
+	}
 	agent := (AccountCredentials{UserAgent: meta.UserAgent, Originator: meta.Originator, PinUserAgentVersion: meta.PinUserAgentVersion}).ResolveAgent(e.Settings())
 	pollBody, _ := json.Marshal(map[string]string{
 		"device_auth_id": sess.DeviceAuthID,

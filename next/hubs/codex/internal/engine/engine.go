@@ -42,10 +42,13 @@ type Config struct {
 	EnsureValidWindow        time.Duration
 	KVSweepInterval          time.Duration
 	DisableProactiveLoop     bool
-	AutoResetDelay           *time.Duration
-	UsageRetryDelays         []time.Duration
-	Clock                    func() time.Time
-	Logger                   *slog.Logger
+	// ProxyPolicy checks a proxy URL against the address policy of the hub and returns it normalized and in a form
+	// for display. TestProxy refuses to run without it.
+	ProxyPolicy      func(rawURL string) (normalized, display string, err error)
+	AutoResetDelay   *time.Duration
+	UsageRetryDelays []time.Duration
+	Clock            func() time.Time
+	Logger           *slog.Logger
 }
 
 // Engine is the high-level single-client Codex 0.180.0 wire simulation, OAuth,
@@ -177,15 +180,16 @@ func (e *Engine) Start(ctx context.Context) error {
 	}
 
 	host, err := NewLocalHost(LocalHostConfig{
-		Bridge:       e.bridge,
-		Accounts:     e.accounts,
-		Persistence:  e.persistence,
-		Locker:       e.locker,
-		Clock:        e.now,
-		Logger:       e.log,
-		RefreshOn401: e.refreshAccountOn401,
-		RefreshQuota: e.refreshQuotaByID,
-		EnqueueQuota: e.enqueueQuotaSnapshot,
+		Bridge:          e.bridge,
+		Accounts:        e.accounts,
+		Persistence:     e.persistence,
+		Locker:          e.locker,
+		Clock:           e.now,
+		Logger:          e.log,
+		RefreshOn401:    e.refreshAccountOn401,
+		RefreshQuota:    e.refreshQuotaByID,
+		EnqueueQuota:    e.enqueueQuotaSnapshot,
+		DirectForbidden: e.directForbidden,
 	})
 	if err != nil {
 		return err

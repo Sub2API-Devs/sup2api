@@ -306,8 +306,12 @@ func (e *Engine) ClassifyUpstreamFailure(
 }
 
 // prepareAccountForExecution resolves the credentials of one upstream call. The observed account status
-// never blocks it: only a live refresh failure that leaves no usable access token does.
+// never blocks it: only a live refresh failure that leaves no usable access token does, or a missing proxy
+// when the settings require one.
 func (e *Engine) prepareAccountForExecution(ctx context.Context, acc AccountRuntimeInfo) (AccountRuntimeInfo, error) {
+	if err := e.checkProxyRequired(acc.ProxyURL); err != nil {
+		return AccountRuntimeInfo{}, err
+	}
 	if acc.ID > 0 {
 		e.acctSvc.UpsertAccountSettingsJSON(acc.ID, acc.SettingsJSON())
 	}
