@@ -81,6 +81,12 @@ describe('API key quota cell without a quota', () => {
     expect(w.emitted('open')).toHaveLength(1)
   })
 
+  it('shortens a large count in the cell, not in the hover card', async () => {
+    const w = render({}, { today: row('1', 9999), last30d: row('86.4', 40_210) })
+    expect(lines(w)).toEqual(['今日$1.00·9,999次', '近30天$86.40·40.2K次'])
+    expect(await card(w)).toMatchObject({ '近 30 天': '$86.40 · 40,210 次' })
+  })
+
   it('shows an unused key as $0.00', () => {
     expect(lines(render({}, {}))).toEqual(['今日$0.00·0次', '近30天$0.00·0次'])
   })

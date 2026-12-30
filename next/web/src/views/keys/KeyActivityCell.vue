@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // When a key was last used, over when it expires: red once expired, amber
-// within 7 days (then in relative time). The exact expiry is the hover title.
+// within 7 days (then in relative time). Both exact times are hover titles.
 import { computed } from 'vue'
 import { I18nT, useI18n } from 'vue-i18n'
 import { SDateTime } from '@sub2api/ui'
@@ -22,7 +22,7 @@ const EXPIRY_CLASS = {
 
 <template>
   <div class="whitespace-nowrap text-xs" data-testid="key-activity">
-    <SDateTime muted :value="apiKey.last_used_at" :empty="t('common.never')" class="block" />
+    <SDateTime muted date-only :value="apiKey.last_used_at" :empty="t('common.never')" :title="formatDateTime(apiKey.last_used_at)" class="block" />
     <div :class="EXPIRY_CLASS[expiry]" :data-expiry="expiry">
       <template v-if="expiry === 'never'">{{ t('apikeys.noExpiry') }}</template>
       <I18nT v-else :keypath="expiry === 'expired' ? 'apikeys.expiredAt' : 'apikeys.expiresOn'" scope="global">
