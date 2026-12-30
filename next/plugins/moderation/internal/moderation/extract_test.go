@@ -34,7 +34,7 @@ func extractReq(t *testing.T, protocol, body string) *request {
 	if !ok {
 		t.Fatalf("protocol %s not moderated", protocol)
 	}
-	return buildRequest(pieces)
+	return buildRequest(pieces, DefaultSettings().InputMaxChars)
 }
 
 // allText is every text segment of r, joined.
@@ -221,7 +221,7 @@ func TestPlanChunksLongContent(t *testing.T) {
 	pad := strings.Repeat("harmless ", 1400) // ~12600 runes
 	r := extractReq(t, "anthropic.messages", `{"messages":[{"role":"user","content":"`+pad+`MOD-HIT-tail"}]}`)
 	pl := planOf(r, 12000, 8, 8, nil)
-	if pl.trace.ChunksTotal != 2 || pl.trace.Sampled || pl.pieces[0] != 2 {
+	if len(r.segs) != 2 || pl.trace.ChunksTotal != 2 || pl.trace.Sampled || !slices.Equal(pl.pieces, []int{1, 1}) {
 		t.Fatalf("plan = %+v pieces %v", pl.trace, pl.pieces)
 	}
 	if !strings.Contains(pl.chunks[1].in.Text, "MOD-HIT-tail") || !strings.Contains(pl.chunks[0].in.Text, "harmless") {
