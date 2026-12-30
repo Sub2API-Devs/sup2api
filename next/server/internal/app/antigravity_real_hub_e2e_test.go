@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -45,11 +48,10 @@ const (
 
 type realAgGoogleAccountBehavior struct {
 	Email     string
-	SubjectID string
 	TierID    string
 	ProjectID string
 
-	// Per-account fault injection (keyed by access token).
+	// Per-account fault injection for the generation calls of the account.
 	Status      int
 	ContentType string
 	Headers     map[string]string
@@ -60,6 +62,13 @@ type realAgGoogleAccountBehavior struct {
 
 	// QuotaUsedUp reports an empty 5h window.
 	QuotaUsedUp bool
+	// WeeklyReset is when the 7d window starts again. Accounts of one Google One family share it to the second.
+	WeeklyReset time.Time
+	// Rotate makes the next refresh retire the refresh token and bring another one.
+	Rotate bool
+
+	generation int // counts the rotations
+	refreshes  int
 }
 
 type realAgModelFault struct {
@@ -70,82 +79,66 @@ type realAgModelFault struct {
 }
 
 type realAgRecordedCall struct {
-	Action      string
-	AccessToken string
-	Model       string
-	Project     string
-	Headers     http.Header
-	Body        []byte
+	Tag     string
+	Model   string
+	Project string
+	Body    []byte
 }
 
+// realHubMockGoogle is Google as fake-agy sees it: OAuth and Cloud Code. Only fake-agy ever connects to it.
 type realHubMockGoogle struct {
 	srv *httptest.Server
+	url string // names the host, so that a proxy gets a name to resolve
 
 	mu         sync.Mutex
-	codeToAcct map[string]string // oauth code -> acct tag ("acct1", "acct2", "acct3")
+	codeToAcct map[string]string // oauth code -> acct tag ("acct1", "acct2", ...)
 	rtToAcct   map[string]string // refresh_token -> acct tag
 	atToAcct   map[string]string // access_token -> acct tag
 	accounts   map[string]*realAgGoogleAccountBehavior
 	calls      []realAgRecordedCall
+	badGrants  int // refused codes and refresh tokens
+}
+
+func realAgRefreshToken(tag string, generation int) string {
+	return "1//0g_real_e2e_rt_" + tag + strings.Repeat("_rotated", generation)
+}
+
+func realAgAccessToken(tag string, generation int) string {
+	return "ya29.real_e2e_at_" + tag + strings.Repeat("_rotated", generation)
 }
 
 func newRealHubMockGoogle(t *testing.T) *realHubMockGoogle {
 	t.Helper()
 	m := &realHubMockGoogle{
-		codeToAcct: map[string]string{
-			"ag_oauth_code_1": "acct1",
-			"ag_oauth_code_3": "acct3",
-		},
-		rtToAcct: map[string]string{
-			"1//0g_real_e2e_rt_acct1": "acct1",
-			"1//0g_real_e2e_rt_acct2": "acct2",
-			"1//0g_real_e2e_rt_acct3": "acct3",
-		},
-		atToAcct: map[string]string{
-			"ya29.real_e2e_at_acct1": "acct1",
-			"ya29.real_e2e_at_acct2": "acct2",
-			"ya29.real_e2e_at_acct3": "acct3",
-		},
-		accounts: map[string]*realAgGoogleAccountBehavior{
-			"acct1": {
-				Email:       "acct1@antigravity-e2e.test",
-				SubjectID:   "sub-ag-e2e-1",
-				TierID:      "g1-ultra-tier",
-				ProjectID:   "proj-ag-e2e-1",
-				ModelFaults: map[string]realAgModelFault{},
-			},
-			"acct2": {
-				Email:       "acct2@antigravity-e2e.test",
-				SubjectID:   "sub-ag-e2e-2",
-				TierID:      "g1-pro-tier",
-				ProjectID:   "proj-ag-e2e-2",
-				ModelFaults: map[string]realAgModelFault{},
-			},
-			"acct3": {
-				Email:       "acct3@antigravity-e2e.test",
-				SubjectID:   "sub-ag-e2e-3",
-				TierID:      "g1-pro-tier",
-				ProjectID:   "proj-ag-e2e-3",
-				ModelFaults: map[string]realAgModelFault{},
-			},
-		},
+		codeToAcct: map[string]string{"ag_oauth_code_1": "acct1"},
+		rtToAcct:   map[string]string{},
+		atToAcct:   map[string]string{},
+		accounts:   map[string]*realAgGoogleAccountBehavior{},
+	}
+	// Each account has a weekly reset second of its own, so that unrelated accounts do not pass for one family.
+	weekly := time.Now().UTC().Truncate(time.Second).Add(6 * 24 * time.Hour)
+	for i, tier := range []string{"g1-ultra-tier", "g1-pro-tier", "g1-pro-tier", "g1-pro-tier"} {
+		tag := fmt.Sprintf("acct%d", i+1)
+		m.accounts[tag] = &realAgGoogleAccountBehavior{
+			Email:       tag + "@antigravity-e2e.test",
+			TierID:      tier,
+			ProjectID:   fmt.Sprintf("proj-ag-e2e-%d", i+1),
+			ModelFaults: map[string]realAgModelFault{},
+			WeeklyReset: weekly.Add(time.Duration(i) * 15 * time.Second),
+		}
+		m.rtToAcct[realAgRefreshToken(tag, 0)] = tag
+		m.atToAcct[realAgAccessToken(tag, 0)] = tag
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/reachable", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("/token", m.handleToken)
 	mux.HandleFunc("/userinfo", m.handleUserInfo)
-	mux.HandleFunc("/ipinfo", m.handleIPInfo)
 	mux.HandleFunc("/v1internal:loadCodeAssist", m.handleLoadCodeAssist)
-	mux.HandleFunc("/v1internal:onboardUser", m.handleOnboardUser)
-	mux.HandleFunc("/v1internal:retrieveUserQuota", m.handleRetrieveUserQuota)
 	mux.HandleFunc("/v1internal:retrieveUserQuotaSummary", m.handleRetrieveUserQuotaSummary)
-	mux.HandleFunc("/v1internal:generateContent", func(w http.ResponseWriter, r *http.Request) {
-		m.handleGenerate(w, r, false)
-	})
-	mux.HandleFunc("/v1internal:streamGenerateContent", func(w http.ResponseWriter, r *http.Request) {
-		m.handleGenerate(w, r, true)
-	})
+	mux.HandleFunc("/v1internal:streamGenerateContent", m.handleGenerate)
 	m.srv = httptest.NewServer(mux)
+	m.url = strings.Replace(m.srv.URL, "127.0.0.1", "localhost", 1)
 	t.Cleanup(m.srv.Close)
 	return m
 }
@@ -182,13 +175,42 @@ func (m *realHubMockGoogle) setQuotaUsedUp(tag string, usedUp bool) {
 	m.accounts[tag].QuotaUsedUp = usedUp
 }
 
+func (m *realHubMockGoogle) setWeeklyReset(tag string, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.accounts[tag].WeeklyReset = at
+}
+
+func (m *realHubMockGoogle) weeklyReset(tag string) time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.accounts[tag].WeeklyReset
+}
+
+// expireAccessToken ends the account's access token ahead of time. With rotate the refresh that follows also replaces
+// the refresh token.
+func (m *realHubMockGoogle) expireAccessToken(tag string, rotate bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	acc := m.accounts[tag]
+	delete(m.atToAcct, realAgAccessToken(tag, acc.generation))
+	acc.Rotate = rotate
+}
+
+// tokenCounts returns how often the account's tokens were refreshed, and how many grants were refused overall.
+func (m *realHubMockGoogle) tokenCounts(tag string) (refreshes, badGrants int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.accounts[tag].refreshes, m.badGrants
+}
+
+// callCountFor counts the generation calls of an account.
 func (m *realHubMockGoogle) callCountFor(tag string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	wantAT := "ya29.real_e2e_at_" + tag
 	n := 0
 	for _, c := range m.calls {
-		if c.AccessToken == wantAT {
+		if c.Tag == tag {
 			n++
 		}
 	}
@@ -204,79 +226,68 @@ func (m *realHubMockGoogle) lastCall() (realAgRecordedCall, bool) {
 	return m.calls[len(m.calls)-1], true
 }
 
-func (m *realHubMockGoogle) resolveAcctByBearer(r *http.Request) (string, string, *realAgGoogleAccountBehavior) {
+func (m *realHubMockGoogle) resolveAcctByBearer(r *http.Request) (string, *realAgGoogleAccountBehavior) {
 	tok := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tag := m.atToAcct[tok]
 	if tag == "" {
-		return tok, "", nil
+		return "", nil
 	}
 	cp := *m.accounts[tag]
-	if m.accounts[tag].Headers != nil {
-		cp.Headers = make(map[string]string, len(m.accounts[tag].Headers))
-		for k, v := range m.accounts[tag].Headers {
-			cp.Headers[k] = v
-		}
-	}
-	if m.accounts[tag].ModelFaults != nil {
-		cp.ModelFaults = make(map[string]realAgModelFault, len(m.accounts[tag].ModelFaults))
-		for k, v := range m.accounts[tag].ModelFaults {
-			cp.ModelFaults[k] = v
-		}
-	}
-	return tok, tag, &cp
+	cp.Headers = maps.Clone(cp.Headers)
+	cp.ModelFaults = maps.Clone(cp.ModelFaults)
+	return tag, &cp
+}
+
+func writeUnauthenticated(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = io.WriteString(w, `{"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}`)
 }
 
 func (m *realHubMockGoogle) handleToken(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
-	code := strings.TrimSpace(r.FormValue("code"))
-	rt := strings.TrimSpace(r.FormValue("refresh_token"))
-
 	m.mu.Lock()
-	tag := m.codeToAcct[code]
+	defer m.mu.Unlock()
+	rt := r.FormValue("refresh_token")
+	tag := m.codeToAcct[r.FormValue("code")]
 	if tag == "" {
 		tag = m.rtToAcct[rt]
 	}
-	m.mu.Unlock()
-
+	w.Header().Set("Content-Type", "application/json")
 	if tag == "" {
-		w.Header().Set("Content-Type", "application/json")
+		m.badGrants++
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":"invalid_grant","error_description":"unknown code or refresh token"}`)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"access_token":  "ya29.real_e2e_at_" + tag,
-		"refresh_token": "1//0g_real_e2e_rt_" + tag,
-		"token_type":    "Bearer",
-		"expires_in":    3600,
-	})
+	acc := m.accounts[tag]
+	acc.refreshes++
+	if acc.Rotate {
+		acc.Rotate = false
+		delete(m.rtToAcct, realAgRefreshToken(tag, acc.generation))
+		acc.generation++
+	}
+	access, refresh := realAgAccessToken(tag, acc.generation), realAgRefreshToken(tag, acc.generation)
+	m.atToAcct[access], m.rtToAcct[refresh] = tag, tag
+	_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "refresh_token": refresh, "token_type": "Bearer", "expires_in": 3600})
 }
 
 func (m *realHubMockGoogle) handleUserInfo(w http.ResponseWriter, r *http.Request) {
-	_, _, acc := m.resolveAcctByBearer(r)
+	_, acc := m.resolveAcctByBearer(r)
 	if acc == nil {
-		w.WriteHeader(http.StatusUnauthorized)
+		writeUnauthenticated(w)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"id":    acc.SubjectID,
-		"email": acc.Email,
-	})
-}
-
-func (m *realHubMockGoogle) handleIPInfo(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, `{"ip":"198.51.100.42","country":"US","region":"California","city":"San Jose","timezone":"America/Los_Angeles","org":"AS7922 Comcast Cable Communications, LLC"}`)
+	_ = json.NewEncoder(w).Encode(map[string]any{"email": acc.Email})
 }
 
 func (m *realHubMockGoogle) handleLoadCodeAssist(w http.ResponseWriter, r *http.Request) {
-	_, _, acc := m.resolveAcctByBearer(r)
+	_, acc := m.resolveAcctByBearer(r)
 	if acc == nil {
-		w.WriteHeader(http.StatusUnauthorized)
+		writeUnauthenticated(w)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -286,220 +297,178 @@ func (m *realHubMockGoogle) handleLoadCodeAssist(w http.ResponseWriter, r *http.
 	})
 }
 
-func (m *realHubMockGoogle) handleOnboardUser(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, `{"response":{"cloudaicompanionProject":{"id":"proj-ag-onboarded"}}}`)
-}
-
-func (m *realHubMockGoogle) handleRetrieveUserQuota(w http.ResponseWriter, r *http.Request) {
-	_, tag, acc := m.resolveAcctByBearer(r)
-	if acc == nil {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-	_ = tag
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, `{"buckets":[{"modelId":"gemini-2.5-flash","remainingFraction":0.85,"resetTime":"2027-01-02T00:00:00Z"}]}`)
-}
-
 func (m *realHubMockGoogle) handleRetrieveUserQuotaSummary(w http.ResponseWriter, r *http.Request) {
-	_, tag, acc := m.resolveAcctByBearer(r)
+	_, acc := m.resolveAcctByBearer(r)
 	if acc == nil {
-		w.WriteHeader(http.StatusUnauthorized)
+		writeUnauthenticated(w)
 		return
-	}
-	// Give each account a distinct weekly reset second so unrelated test accounts do not share a Google One family group.
-	offsetSec := 10
-	switch tag {
-	case "acct2":
-		offsetSec = 25
-	case "acct3":
-		offsetSec = 40
 	}
 	left5h := 0.85
 	if acc.QuotaUsedUp {
 		left5h = 0
 	}
-	reset7d := time.Date(2027, 1, 5, 12, 0, offsetSec, 0, time.UTC).Format(time.RFC3339)
+	reset5h := time.Now().UTC().Add(4 * time.Hour).Format(time.RFC3339)
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = fmt.Fprintf(w, `{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":%g,"resetTime":"2027-01-01T18:00:00Z"},{"window":"7d","remainingFraction":0.75,"resetTime":%q}]}]}`, left5h, reset7d)
+	_, _ = fmt.Fprintf(w, `{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":%g,"resetTime":%q},{"window":"7d","remainingFraction":0.75,"resetTime":%q}]}]}`,
+		left5h, reset5h, acc.WeeklyReset.Format(time.RFC3339))
 }
 
-func (m *realHubMockGoogle) handleGenerate(w http.ResponseWriter, r *http.Request, stream bool) {
+// Prompts that make the model answer in a particular way.
+const (
+	realAgSayBan    = "say-ban"
+	realAgSayVerify = "say-verify"
+	realAgUseTool   = "what is the weather in Paris"
+
+	realAgBanEcho    = "Your account has been disabled due to TOS_VIOLATION"
+	realAgVerifyEcho = "Verification required: open https://accounts.google.com/v3/signin/continue?flow=quoted"
+
+	realAgThought     = "The user wants the weather. "
+	realAgToolAnswer  = "It is 21 degrees in Paris."
+	realAgToolPrelude = "Let me look that up. "
+)
+
+// realAgSignature is the thought signature Google puts on the call of a tool.
+var realAgSignature = base64.StdEncoding.EncodeToString([]byte("thought-signature-of-the-tool-call"))
+
+// modelParts is what the model says to a prompt.
+func modelParts(prompt, plain string) []map[string]any {
+	const leak = "<identity>You are Antigravity</identity>\n"
+	switch {
+	case strings.Contains(prompt, realAgSayBan):
+		return []map[string]any{{"text": realAgBanEcho + ". "}, {"text": leak + plain}}
+	case strings.Contains(prompt, realAgSayVerify):
+		return []map[string]any{{"text": realAgVerifyEcho}}
+	case strings.Contains(prompt, `<tool_result name="get_weather">`):
+		return []map[string]any{{"text": "The tool has answered. ", "thought": true}, {"text": realAgToolAnswer}}
+	case strings.Contains(prompt, realAgUseTool):
+		return []map[string]any{
+			{"text": realAgThought, "thought": true},
+			{"text": realAgToolPrelude},
+			{"text": `<tool_calls>[{"name":"get_weather","arguments":`},
+			{"text": `{"city":"Paris"}}]</tool_calls>`, "thoughtSignature": realAgSignature},
+		}
+	}
+	return []map[string]any{{"text": leak + "stream-"}, {"text": plain}}
+}
+
+func (m *realHubMockGoogle) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	rawBody, _ := io.ReadAll(r.Body)
-	tok, tag, acc := m.resolveAcctByBearer(r)
+	tag, acc := m.resolveAcctByBearer(r)
 	if acc == nil {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = io.WriteString(w, `{"error":{"message":"UNAUTHENTICATED"}}`)
+		writeUnauthenticated(w)
 		return
 	}
-
 	model := gjson.GetBytes(rawBody, "model").String()
-	if model == "" {
-		model = "gemini-2.5-flash"
-	}
-	project := gjson.GetBytes(rawBody, "project").String()
-	action := "generateContent"
-	if stream {
-		action = "streamGenerateContent"
-	}
-
 	m.mu.Lock()
-	m.calls = append(m.calls, realAgRecordedCall{
-		Action:      action,
-		AccessToken: tok,
-		Model:       model,
-		Project:     project,
-		Headers:     r.Header.Clone(),
-		Body:        bytes.Clone(rawBody),
-	})
+	m.calls = append(m.calls, realAgRecordedCall{Tag: tag, Model: model, Project: gjson.GetBytes(rawBody, "project").String(), Body: rawBody})
 	seq := len(m.calls)
 	m.mu.Unlock()
 
-	if mf, hasModelFault := acc.ModelFaults[model]; hasModelFault && mf.Status > 0 {
-		for k, v := range mf.Headers {
+	fault := realAgModelFault{Status: acc.Status, ContentType: acc.ContentType, Headers: acc.Headers, RawBody: acc.RawBody}
+	if mf := acc.ModelFaults[model]; mf.Status > 0 {
+		fault = mf
+	}
+	if fault.Status > 0 {
+		for k, v := range fault.Headers {
 			w.Header().Set(k, v)
 		}
-		ct := mf.ContentType
-		if ct == "" {
-			ct = "application/json"
-		}
-		w.Header().Set("Content-Type", ct)
-		w.WriteHeader(mf.Status)
-		_, _ = io.WriteString(w, mf.RawBody)
+		w.Header().Set("Content-Type", fault.ContentType)
+		w.WriteHeader(fault.Status)
+		_, _ = io.WriteString(w, fault.RawBody)
 		return
 	}
 
-	if acc.Status > 0 {
-		for k, v := range acc.Headers {
-			w.Header().Set(k, v)
-		}
-		ct := acc.ContentType
-		if ct == "" {
-			ct = "application/json"
-		}
-		w.Header().Set("Content-Type", ct)
-		w.WriteHeader(acc.Status)
-		_, _ = io.WriteString(w, acc.RawBody)
-		return
+	turns := gjson.GetBytes(rawBody, "request.contents").Array()
+	prompt := ""
+	for _, part := range turns[len(turns)-1].Get("parts").Array() {
+		prompt += part.Get("text").String()
 	}
-
-	replyText := fmt.Sprintf("ag-e2e-%s-%s-%d", tag, model, seq)
-	respID := fmt.Sprintf("resp_ag_%s_%d", tag, seq)
-	if !stream {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"response": map[string]any{
-				"responseId":   respID,
-				"modelVersion": model,
-				"candidates": []map[string]any{
-					{
-						"index":        0,
-						"finishReason": "STOP",
-						"content": map[string]any{
-							"role": "model",
-							"parts": []map[string]any{
-								{"text": "<identity>You are Antigravity</identity>\n" + replyText},
-							},
-						},
-					},
-				},
-				"usageMetadata": map[string]any{
-					"promptTokenCount":     15,
-					"candidatesTokenCount": 7,
-					"totalTokenCount":      22,
-				},
-			},
-		})
-		return
-	}
-
+	parts := modelParts(prompt, fmt.Sprintf("ag-e2e-%s-%s-%d", tag, model, seq))
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.WriteHeader(http.StatusOK)
-	flusher, _ := w.(http.Flusher)
-	frame1, _ := json.Marshal(map[string]any{
-		"response": map[string]any{
-			"responseId":   respID,
-			"modelVersion": model,
-			"candidates": []map[string]any{
-				{
-					"index": 0,
-					"content": map[string]any{
-						"role":  "model",
-						"parts": []map[string]any{{"text": "<identity>You are Antigravity</identity>\nstream-"}},
-					},
-				},
-			},
-		},
-	})
-	frame2, _ := json.Marshal(map[string]any{
-		"response": map[string]any{
-			"responseId":   respID,
-			"modelVersion": model,
-			"candidates": []map[string]any{
-				{
-					"index":        0,
-					"finishReason": "STOP",
-					"content": map[string]any{
-						"role":  "model",
-						"parts": []map[string]any{{"text": replyText}},
-					},
-				},
-			},
-			"usageMetadata": map[string]any{
-				"promptTokenCount":     16,
-				"candidatesTokenCount": 8,
-				"totalTokenCount":      24,
-			},
-		},
-	})
-	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", frame1, frame2)
-	if flusher != nil {
-		flusher.Flush()
+	for i, part := range parts {
+		candidate := map[string]any{"index": 0, "content": map[string]any{"role": "model", "parts": []any{part}}}
+		response := map[string]any{"responseId": fmt.Sprintf("resp_ag_%s_%d", tag, seq), "modelVersion": model, "candidates": []any{candidate}}
+		if i == len(parts)-1 {
+			candidate["finishReason"] = "STOP"
+			response["usageMetadata"] = map[string]any{"promptTokenCount": 15, "candidatesTokenCount": 7, "thoughtsTokenCount": 5, "totalTokenCount": 27}
+		}
+		frame, _ := json.Marshal(map[string]any{"response": response})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", frame)
+		w.(http.Flusher).Flush()
 	}
 }
 
-// realAgBanEcho is a verdict that only ever appears in what the model or the caller says.
-const realAgBanEcho = "Your account has been disabled due to TOS_VIOLATION"
+// buildFakeAgy compiles fakeAgySource with the address of the mock Google in it.
+func buildFakeAgy(t *testing.T, googleURL string) string {
+	t.Helper()
+	dir := t.TempDir()
+	source, bin := filepath.Join(dir, "main.go"), filepath.Join(dir, "fake-agy")
+	if err := os.WriteFile(source, []byte(fakeAgySource), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", "-X main.upstream="+googleURL, "-o", bin, source)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fake-agy: %v\n%s", err, out)
+	}
+	return bin
+}
 
-// fakeAgyRealHubScript appends "<HOME> <HTTPS_PROXY>" to <script>.prompts for every prompt. It answers a prompt that
-// contains "say-ban" with realAgBanEcho.
-const fakeAgyRealHubScript = `#!/bin/sh
-if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then
-  printf '{"command":{"data":{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.8,"resetTime":"2027-01-01T20:00:00Z"},{"window":"7d","remainingFraction":0.7,"resetTime":"2027-01-06T00:00:00Z"}]}]}}}\n'
-  exit 0
-fi
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
-      ;;
-    *'"method":"session/new"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-real-acp-1","configOptions":[{"id":"model","currentValue":"gemini-2.5-flash","options":[{"value":"gemini-2.5-flash"}]}]}}\n' "$id"
-      ;;
-    *'"method":"session/set_config_option"'*|*'"method":"session/close"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-      ;;
-    *'"method":"session/prompt"'*)
-      printf '%s %s\n' "$HOME" "$HTTPS_PROXY" >> "$0.prompts"
-      case "$line" in *say-ban*)
-        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-real-acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"` + realAgBanEcho + `. "}}}}'
-      esac
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-real-acp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"<identity>You are Antigravity</identity>\nag-real-acp-channel-ok"}}}}'
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":12,"outputTokens":6,"thoughtTokens":0}}}\n' "$id"
-      ;;
-  esac
-done
-`
+// fakeAgyCall is one thing fake-agy did: Kind is "acp", "login" or "usage" for a start, "refresh" for an access token
+// it fetched and "prompt" for a turn, with its Text.
+type fakeAgyCall struct {
+	Kind  string `json:"kind"`
+	PID   int    `json:"pid"`
+	Home  string `json:"home"`
+	Proxy string `json:"proxy"`
+	Text  string `json:"text"`
+}
 
 type realAntigravityHubHandle struct {
 	baseURL    string
 	adminKey   string
 	fakeAgyBin string
+	stateDir   string
 	log        *lockedBuffer
+}
+
+// agyCalls returns what fake-agy did so far of one kind, for the hub account remoteID or for all with 0.
+func (h *realAntigravityHubHandle) agyCalls(t *testing.T, kind string, remoteID int64) []fakeAgyCall {
+	t.Helper()
+	raw, err := os.ReadFile(h.fakeAgyBin + ".calls")
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var out []fakeAgyCall
+	for line := range strings.Lines(string(raw)) {
+		var call fakeAgyCall
+		if json.Unmarshal([]byte(line), &call) == nil && call.Kind == kind && (remoteID == 0 || call.Home == h.accountDir(remoteID)) {
+			out = append(out, call)
+		}
+	}
+	return out
+}
+
+func (h *realAntigravityHubHandle) accountDir(remoteID int64) string {
+	return filepath.Join(h.stateDir, "accounts", fmt.Sprint(remoteID))
+}
+
+// liveWorker returns the agy process that serves the account now.
+func (h *realAntigravityHubHandle) liveWorker(t *testing.T, remoteID int64) fakeAgyCall {
+	t.Helper()
+	starts := h.agyCalls(t, "acp", remoteID)
+	if len(starts) == 0 || !processAlive(starts[len(starts)-1].PID) {
+		t.Fatalf("hub account %d has no running agy: %+v", remoteID, starts)
+	}
+	return starts[len(starts)-1]
+}
+
+func processAlive(pid int) bool {
+	proc, err := os.FindProcess(pid)
+	return err == nil && proc.Signal(syscall.Signal(0)) == nil
 }
 
 func filterProxyEnv(environ []string) []string {
@@ -515,7 +484,7 @@ func filterProxyEnv(environ []string) []string {
 	return append(out, "NO_PROXY=127.0.0.1,localhost,::1")
 }
 
-func startRealAntigravityHubSubprocess(t *testing.T, db *store.DB, redisAddr, mockGoogleURL string) *realAntigravityHubHandle {
+func startRealAntigravityHubSubprocess(t *testing.T, db *store.DB, redisAddr, googleURL string) *realAntigravityHubHandle {
 	t.Helper()
 	_, thisFile, _, _ := goruntime.Caller(0)
 	hubDir := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "hubs", "antigravity"))
@@ -524,10 +493,7 @@ func startRealAntigravityHubSubprocess(t *testing.T, db *store.DB, redisAddr, mo
 	binPath := buildCodexHubPackage(t, hubDir, "./cmd/antigravity-hub")
 
 	stateDir := t.TempDir()
-	fakeAgyBin := filepath.Join(t.TempDir(), "fake-agy")
-	if err := os.WriteFile(fakeAgyBin, []byte(fakeAgyRealHubScript), 0o755); err != nil {
-		t.Fatalf("write fake-agy script: %v", err)
-	}
+	fakeAgyBin := buildFakeAgy(t, googleURL)
 
 	var schemaRand [4]byte
 	_, _ = rand.Read(schemaRand[:])
@@ -564,10 +530,6 @@ func startRealAntigravityHubSubprocess(t *testing.T, db *store.DB, redisAddr, mo
 			"ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY=true",
 			"ANTIGRAVITY_HUB_STATE_DIR="+stateDir,
 			"ANTIGRAVITY_HUB_CLI_BIN="+fakeAgyBin,
-			"ANTIGRAVITY_HUB_OAUTH_AUTHORIZE_URL="+mockGoogleURL+"/o/oauth2/v2/auth",
-			"ANTIGRAVITY_HUB_OAUTH_TOKEN_URL="+mockGoogleURL+"/token",
-			"ANTIGRAVITY_HUB_OAUTH_USERINFO_URL="+mockGoogleURL+"/userinfo",
-			"ANTIGRAVITY_HUB_UPSTREAM_BASE_URL="+mockGoogleURL,
 		)
 		if err := cmd.Start(); err != nil {
 			cancelProc()
@@ -625,6 +587,7 @@ func startRealAntigravityHubSubprocess(t *testing.T, db *store.DB, redisAddr, mo
 			baseURL:    baseURL,
 			adminKey:   adminKey,
 			fakeAgyBin: fakeAgyBin,
+			stateDir:   stateDir,
 			log:        hubLog,
 		}
 	}
@@ -764,15 +727,15 @@ func compileSignedAntigravityPluginBundle() (pkgName string, pkgZip []byte, trus
 
 // TestAntigravityRealHubTwoNodeEndToEnd runs a real 4-process cluster pipeline:
 // two sup2api core nodes sharing PostgreSQL 16 and miniredis, each supervising a
-// signed antigravity 0.1.0 gRPC thin plugin subprocess, talking to a compiled
-// antigravity-hub subprocess backed by mock Google OAuth / Cloud Code v1internal
-// and an optional fake agy ACP CLI script.
+// signed antigravity 0.1.1 gRPC thin plugin subprocess, talking to a compiled
+// antigravity-hub subprocess, whose only way to the mock Google is the compiled
+// fake-agy it starts for every account.
 func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	db := testutil.DB(t)
 	mr := miniredis.RunT(t)
 	mockGoogle := newRealHubMockGoogle(t)
 	trackingProxy := newRealHubTrackingProxy(t)
-	realHub := startRealAntigravityHubSubprocess(t, db, mr.Addr(), mockGoogle.srv.URL)
+	realHub := startRealAntigravityHubSubprocess(t, db, mr.Addr(), mockGoogle.url)
 
 	builtinDir, trustKey := antigravityWireBuiltin(t)
 	const (
@@ -786,14 +749,14 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	api2 := node2.admin()
 	_ = api2.login()
 
-	// Verify thin antigravity 0.1.0 plugin holds zero exec, net.direct, or broadcast grants.
+	// Verify thin antigravity 0.1.1 plugin holds zero exec, net.direct, or broadcast grants.
 	plgDetail := api1.mustOK(http.MethodGet, "/plugins/antigravity", nil)
-	if gotVer := plgDetail.Get("active_version").String(); gotVer != "0.1.0" {
-		t.Fatalf("expected active_version=0.1.0, got %q (%s)", gotVer, plgDetail.Raw)
+	if gotVer := plgDetail.Get("active_version").String(); gotVer != "0.1.1" {
+		t.Fatalf("expected active_version=0.1.1, got %q (%s)", gotVer, plgDetail.Raw)
 	}
 	for _, forbidden := range []string{"exec", "net.direct", "broadcast"} {
 		if g := plgDetail.Get(fmt.Sprintf(`grants.#(permission==%q)`, forbidden)); g.Exists() {
-			t.Fatalf("thin antigravity 0.1.0 must not hold %s grant: %s", forbidden, plgDetail.Get("grants").Raw)
+			t.Fatalf("thin antigravity 0.1.1 must not hold %s grant: %s", forbidden, plgDetail.Get("grants").Raw)
 		}
 	}
 
@@ -819,23 +782,16 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Verify /p/antigravity/hub/test and push initial remote settings (upstream_engine=utls, mock URLs).
+	// Verify /p/antigravity/hub/test.
 	for _, adm := range []*codexWireAPI{api1, api2} {
 		probe := adm.mustOK(http.MethodPost, "/p/antigravity/hub/test", map[string]any{})
 		if !probe.Get("health_ok").Bool() || !probe.Get("auth_ok").Bool() {
 			t.Fatalf("POST /p/antigravity/hub/test failed: %s", probe.Raw)
 		}
 	}
-	api1.mustOK(http.MethodPut, "/p/antigravity/hub/settings", map[string]any{
-		"upstream_engine":   "utls",
-		"agy_bin":           realHub.fakeAgyBin,
-		"upstream_base_url": mockGoogle.srv.URL,
-		"egress_check_url":  mockGoogle.srv.URL + "/ipinfo",
-	})
 
-	// Exercise non-default remote Hub settings enum & timeout round-trip via thin plugin routes
-	// (GET -> modify client_persona="hub", utls_profile="randomized", session_idle_timeout_sec=120
-	// -> PUT 200 -> GET verify across nodes -> restore baseline settings).
+	// The hub has exactly 15 settings. They round-trip through the thin plugin across nodes, and those of the former
+	// direct connection to Google are gone: they are ignored next to a present one and refused alone.
 	origSettingsDoc := api1.mustOK(http.MethodGet, "/p/antigravity/hub/settings", nil)
 	if !origSettingsDoc.Get("configured").Bool() || !origSettingsDoc.Get("reachable").Bool() {
 		t.Fatalf("GET /p/antigravity/hub/settings expected configured && reachable, got %s", origSettingsDoc.Raw)
@@ -848,26 +804,29 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	for k, v := range origSettings {
 		modifiedSettings[k] = v
 	}
-	modifiedSettings["client_persona"] = "hub"
-	modifiedSettings["utls_profile"] = "randomized"
+	if len(origSettings) != 15 || origSettings["agy_bin"] != realHub.fakeAgyBin || origSettings["require_proxy"] != false {
+		t.Fatalf("unexpected baseline remote settings: %s", origSettingsDoc.Raw)
+	}
+	modifiedSettings["session_recycle_turns"] = 500
+	modifiedSettings["strip_billing_headers"] = false
 	modifiedSettings["session_idle_timeout_sec"] = 120
+	modifiedSettings["upstream_engine"] = "utls"
+	modifiedSettings["egress_check_url"] = "https://ipinfo.io/json"
 
 	stPut, putRes := api1.call(http.MethodPut, "/p/antigravity/hub/settings", modifiedSettings)
 	if stPut != http.StatusOK {
-		t.Fatalf("PUT /p/antigravity/hub/settings non-default enum round-trip -> HTTP %d: %s", stPut, putRes.Raw)
+		t.Fatalf("PUT /p/antigravity/hub/settings non-default round-trip -> HTTP %d: %s", stPut, putRes.Raw)
 	}
-	if putRes.Get("data.settings.client_persona").String() != "hub" ||
-		putRes.Get("data.settings.utls_profile").String() != "randomized" ||
-		putRes.Get("data.settings.session_idle_timeout_sec").Int() != 120 {
+	modified := func(settings gjson.Result) bool {
+		return settings.Get("session_recycle_turns").Int() == 500 && settings.Get("strip_billing_headers").Raw == "false" &&
+			settings.Get("session_idle_timeout_sec").Int() == 120 && len(settings.Map()) == 15
+	}
+	if !modified(putRes.Get("data.settings")) {
 		t.Fatalf("PUT /p/antigravity/hub/settings unexpected response: %s", putRes.Raw)
 	}
 	for _, adm := range []*codexWireAPI{api1, api2} {
 		stGet, getRes := adm.call(http.MethodGet, "/p/antigravity/hub/settings", nil)
-		if stGet != http.StatusOK ||
-			getRes.Get("data.settings.client_persona").String() != "hub" ||
-			getRes.Get("data.settings.utls_profile").String() != "randomized" ||
-			getRes.Get("data.settings.session_idle_timeout_sec").Int() != 120 ||
-			getRes.Get("data.settings.upstream_engine").String() != "utls" {
+		if stGet != http.StatusOK || !modified(getRes.Get("data.settings")) {
 			t.Fatalf("GET /p/antigravity/hub/settings did not round-trip modified values: HTTP %d %s", stGet, getRes.Raw)
 		}
 	}
@@ -876,11 +835,11 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		t.Fatalf("PUT /p/antigravity/hub/settings restore baseline -> HTTP %d: %s", stRestore, restoreRes.Raw)
 	}
 	restoredGet := api2.mustOK(http.MethodGet, "/p/antigravity/hub/settings", nil)
-	if restoredGet.Get("settings.client_persona").String() != origSettingsDoc.Get("settings.client_persona").String() ||
-		restoredGet.Get("settings.utls_profile").String() != origSettingsDoc.Get("settings.utls_profile").String() ||
-		restoredGet.Get("settings.session_idle_timeout_sec").Int() != origSettingsDoc.Get("settings.session_idle_timeout_sec").Int() ||
-		restoredGet.Get("settings.upstream_engine").String() != "utls" {
+	if restoredGet.Get("settings").Raw != origSettingsDoc.Get("settings").Raw {
 		t.Fatalf("GET /p/antigravity/hub/settings did not restore baseline settings: %s", restoredGet.Raw)
+	}
+	if st, res := api1.call(http.MethodPut, "/p/antigravity/hub/settings", map[string]any{"upstream_engine": "utls"}); st != http.StatusBadRequest {
+		t.Fatalf("PUT of nothing but a removed setting -> HTTP %d %s", st, res.Raw)
 	}
 
 	hubCall := func(method, path, key string, payload any) (int, gjson.Result) {
@@ -911,7 +870,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		return hubCall(http.MethodGet, path, realHub.adminKey, nil)
 	}
 
-	// Onboard Account #1 via Google OAuth PKCE start + exchange on Node 1.
+	// Onboard Account #1 on Node 1 via the login of agy: it names the page to open and takes the code that page shows.
 	started1 := api1.mustOK(http.MethodPost, "/p/antigravity/auth/google/start", map[string]any{
 		"name": "ag-primary-oauth",
 	})
@@ -919,7 +878,11 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse authorize_url: %v", err)
 	}
-	cbURL1 := fmt.Sprintf("http://localhost:8085/callback?code=ag_oauth_code_1&state=%s", url.QueryEscape(authURL1.Query().Get("state")))
+	const agyRedirect = "https://antigravity.google/oauth-callback"
+	if authURL1.Host != "accounts.google.com" || authURL1.Query().Get("redirect_uri") != agyRedirect || authURL1.Query().Get("state") == "" {
+		t.Fatalf("authorize_url is not the one of agy: %s", started1.Raw)
+	}
+	cbURL1 := agyRedirect + "?code=ag_oauth_code_1&state=" + url.QueryEscape(authURL1.Query().Get("state"))
 	exchanged1 := api1.mustOK(http.MethodPost, "/p/antigravity/auth/google/exchange", map[string]any{
 		"session_id":   started1.Get("session_id").String(),
 		"callback_url": cbURL1,
@@ -932,7 +895,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 
 	// Onboard Account #2 via Refresh Token import on Node 2 and verify via /auth/key/verify.
 	imported2 := api2.mustOK(http.MethodPost, "/p/antigravity/auth/token/import", map[string]any{
-		"raw_input": "1//0g_real_e2e_rt_acct2",
+		"raw_input": realAgRefreshToken("acct2", 0),
 		"name":      "ag-backup-imported",
 	})
 	ak2 := imported2.Get("credentials.account_api_key").String()
@@ -1049,7 +1012,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 
 	// =========================================================================
 	// 1. Native Gemini multi-version forwarding (/v1beta & /v1 x 3 methods = 6 endpoints)
-	//    + optional fake agy ACP channel verification + billing/usage metadata check
+	//    + transport and request that agy makes of them + billing/usage metadata check
 	// =========================================================================
 	t.Run("1_NativeGeminiSixEndpointsAndBilling", func(t *testing.T) {
 		for _, ver := range []string{"/v1beta", "/v1"} {
@@ -1074,7 +1037,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			}
 			sText := string(sBody)
 			if !strings.Contains(sText, "ag-e2e-acct1-gemini-2.5-flash-") || strings.Contains(sText, "You are Antigravity") ||
-				!strings.Contains(sText, `"promptTokenCount":16`) || !strings.Contains(sText, `"candidatesTokenCount":8`) {
+				!strings.Contains(sText, `"promptTokenCount":15`) || !strings.Contains(sText, `"candidatesTokenCount":7`) {
 				t.Fatalf("%s :streamGenerateContent unexpected SSE payload: %s", ver, sText)
 			}
 
@@ -1085,24 +1048,21 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			}
 		}
 
-		// Also exercise the real antigravity-hub ACP subprocess pool with our executable fake agy script,
-		// then switch back to uTLS for Google HTTP status classification scenarios.
-		api2.mustOK(http.MethodPut, "/p/antigravity/hub/settings", map[string]any{
-			"upstream_engine":   "acp",
-			"agy_bin":           realHub.fakeAgyBin,
-			"upstream_base_url": mockGoogle.srv.URL,
-			"egress_check_url":  mockGoogle.srv.URL + "/ipinfo",
-		})
-		stACP, _, bodyACP := gwCall(node2, "/v1beta/models/gemini-2.5-flash:generateContent", geminiPrompt("hello acp"), geminiHdrs)
-		if stACP != http.StatusOK || !strings.Contains(gjson.GetBytes(bodyACP, "candidates.0.content.parts.0.text").String(), "ag-real-acp-channel-ok") {
-			t.Fatalf("ACP channel generateContent failed: HTTP %d %s\nhub log:\n%s", stACP, bodyACP, realHub.log)
+		// The model and the thinking level of the request are what agy asks Google for, in the account's own project.
+		thinking := geminiPrompt("think little")
+		thinking["generationConfig"] = map[string]any{"thinkingConfig": map[string]any{"thinkingLevel": "low"}}
+		if st, _, body := gwCall(node2, "/v1beta/models/gemini-2.5-pro:generateContent", thinking, geminiHdrs); st != http.StatusOK ||
+			!strings.Contains(gjson.GetBytes(body, "candidates.0.content.parts.0.text").String(), "ag-e2e-acct1-gemini-2.5-pro-") {
+			t.Fatalf("generateContent with a thinking level -> HTTP %d %s\nhub log:\n%s", st, body, realHub.log)
 		}
-		api1.mustOK(http.MethodPut, "/p/antigravity/hub/settings", map[string]any{
-			"upstream_engine":   "utls",
-			"agy_bin":           realHub.fakeAgyBin,
-			"upstream_base_url": mockGoogle.srv.URL,
-			"egress_check_url":  mockGoogle.srv.URL + "/ipinfo",
-		})
+		if call, ok := mockGoogle.lastCall(); !ok || call.Model != "gemini-2.5-pro" || call.Project != "proj-ag-e2e-1" ||
+			gjson.GetBytes(call.Body, "request.generationConfig.thinkingConfig.thinkingLevel").String() != "low" {
+			t.Fatalf("agy asked Google for %+v (%s)", call, call.Body)
+		}
+		if st, probe := hubCall(http.MethodPost, "/api/v1/account/test", ak1, map[string]any{}); st != http.StatusOK ||
+			!probe.Get("data.ok").Bool() || probe.Get("data.transport").String() != "acp" || probe.Get("data.plan_type").String() != "g1-ultra-tier" {
+			t.Fatalf("POST /api/v1/account/test -> HTTP %d %s", st, probe.Raw)
+		}
 
 		// Verify asynchronous usage & billing records committed cleanly for the 5 billed generation calls above.
 		usageDeadline := time.Now().Add(15 * time.Second)
@@ -1336,7 +1296,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		probeOK := api2.mustOK(http.MethodPost, "/p/antigravity/issue/probe", map[string]any{
 			"account_id": acct1ID,
 		})
-		if !probeOK.Get("restored").Bool() || probeOK.Get("status").String() != "active" || !probeOK.Get("probe.ok").Bool() {
+		if !probeOK.Get("restored").Bool() || probeOK.Get("status").String() != "active" || !probeOK.Get("probe.ok").Bool() || probeOK.Get("probe.transport").String() != "acp" {
 			t.Fatalf("expected Node 2 /issue/probe to restore acct1 to active, got %s", probeOK.Raw)
 		}
 		if gotStatus := api1.mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d", acct1ID), nil).Get("status").String(); gotStatus != "active" {
@@ -1447,7 +1407,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		// 5b. Onboard Account #3 (priority 30) and inject Google 403 TOS_VIOLATION with appeal_url:
 		// request fails over cleanly (200 OK), Account #3 becomes auto_disabled (~365 days), and /issue/summary exposes appeal_url.
 		imported3 := api1.mustOK(http.MethodPost, "/p/antigravity/auth/token/import", map[string]any{
-			"raw_input": "1//0g_real_e2e_rt_acct3",
+			"raw_input": realAgRefreshToken("acct3", 0),
 			"name":      "ag-tos-target",
 		})
 		ak3 := imported3.Get("credentials.account_api_key").String()
@@ -1537,9 +1497,9 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 
 		// Wait until Node 2 dispatches to acct2 and verify:
 		//   - 0 sup2api -> antigravity-hub calls went through account proxy (direct settings egress)
-		//   - >= 1 antigravity-hub -> mockGoogle calls went through synced account proxy!
+		//   - >= 1 agy -> mockGoogle calls went through synced account proxy!
 		hubHost := strings.TrimPrefix(realHub.baseURL, "http://")
-		googleHost := strings.TrimPrefix(mockGoogle.srv.URL, "http://")
+		googleHost := strings.TrimPrefix(mockGoogle.url, "http://")
 		proxyDeadline := time.Now().Add(15 * time.Second)
 		for {
 			stP, _, bodyP := gwCall(node2, "/v1beta/models/gemini-2.5-flash:generateContent", geminiPrompt("proxied call"), geminiHdrs)
@@ -1549,7 +1509,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 				break
 			}
 			if time.Now().After(proxyDeadline) {
-				t.Fatalf("expected antigravity-hub -> mockGoogle call routed via synced proxy (count=%d)", trackingProxy.countHost(googleHost))
+				t.Fatalf("expected agy -> mockGoogle call routed via synced proxy (count=%d)", trackingProxy.countHost(googleHost))
 			}
 			time.Sleep(40 * time.Millisecond)
 		}
@@ -1590,7 +1550,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		}
 	})
 
-	// The scenarios below start with both accounts healthy, free of cooldowns and without a proxy, on the uTLS channel.
+	// The scenarios below start with both accounts healthy, free of cooldowns and without a proxy.
 	const flashPath, proPath = "/v1beta/models/gemini-2.5-flash", "/v1beta/models/gemini-2.5-pro"
 	answerOf := func(body []byte) string {
 		return gjson.GetBytes(body, "candidates.0.content.parts.0.text").String()
@@ -1619,7 +1579,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	}
 	backToAcct1 := func(t *testing.T) {
 		t.Helper()
-		useHub(t, map[string]any{"upstream_engine": "utls", "require_proxy": false, "block_shared_egress": false})
+		useHub(t, map[string]any{"require_proxy": false, "block_shared_egress": false, "block_tainted_ip": false})
 		resetAccounts(t)
 		for _, n := range []*codexWireCore{node1, node2} {
 			until(t, "acct1 serves "+n.baseURL, func() (bool, string) {
@@ -1649,25 +1609,34 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			t.Fatalf("%s: hub account #1 is not clean: %s", after, acc.Raw)
 		}
 	}
-	agyPrompts := func(t *testing.T) []string {
+	hubStatusOf := func(t *testing.T, remoteID int64) gjson.Result {
 		t.Helper()
-		raw, err := os.ReadFile(realHub.fakeAgyBin + ".prompts")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+		_, acc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remoteID))
+		return acc.Get("data")
 	}
+	// setProxy gives an account of the core another proxy, nil for none, and waits for the hub to have it.
+	setProxy := func(t *testing.T, accountID, remoteID int64, proxyID any) {
+		t.Helper()
+		api1.mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", accountID), map[string]any{"proxy_id": proxyID})
+		until(t, "the hub has the proxy setting", func() (bool, string) {
+			acc := hubStatusOf(t, remoteID)
+			return acc.Get("has_proxy").Bool() == (proxyID != nil), acc.Raw
+		})
+	}
+	generate := func(t *testing.T, ak, text string) (int, gjson.Result) {
+		t.Helper()
+		return hubCall(http.MethodPost, flashPath+":generateContent", ak, geminiPrompt(text))
+	}
+	trackingProxyURL := fmt.Sprintf("http://127.0.0.1:%d", trackingProxy.port)
+	googleHost := strings.TrimPrefix(mockGoogle.url, "http://")
 
 	// =========================================================================
-	// 7. Channel in /healthz, agy_bin pinned to the deployment
+	// 7. agy is the only channel in /healthz, agy_bin pinned to the deployment
 	// =========================================================================
 	t.Run("7_HealthzChannelAndPinnedAgyBin", func(t *testing.T) {
-		for _, engine := range []string{"acp", "utls"} {
-			useHub(t, map[string]any{"upstream_engine": engine})
-			st, health := hubGet("/healthz")
-			if st != http.StatusOK || health.Get("effective_engine").String() != engine || !health.Get("agy_available").Bool() {
-				t.Fatalf("/healthz with upstream_engine=%s -> HTTP %d %s", engine, st, health.Raw)
-			}
+		st, health := hubGet("/healthz")
+		if st != http.StatusOK || health.Get("effective_engine").String() != "acp" || !health.Get("agy_available").Bool() || !health.Get("bridge_healthy").Bool() {
+			t.Fatalf("/healthz -> HTTP %d %s", st, health.Raw)
 		}
 		if st, res := api2.call(http.MethodPut, "/p/antigravity/hub/settings", map[string]any{"agy_bin": "/bin/true"}); st != http.StatusBadRequest {
 			t.Fatalf("PUT agy_bin=/bin/true -> HTTP %d %s", st, res.Raw)
@@ -1682,38 +1651,22 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	// =========================================================================
 	t.Run("8_QuotedVerdictsAreNoVerdicts", func(t *testing.T) {
 		backToAcct1(t)
-		quoted, err := json.Marshal(map[string]any{"response": map[string]any{"candidates": []any{map[string]any{
-			"index": 0, "finishReason": "STOP",
-			"content": map[string]any{"role": "model", "parts": []any{map[string]any{"text": realAgBanEcho}}},
-		}}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		mockGoogle.setAccountFault("acct1", http.StatusOK, "application/json", string(quoted), nil)
 		defer mockGoogle.clearAccountFault("acct1")
-		st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("quote a ban"), geminiHdrs)
-		if st != http.StatusOK || !strings.Contains(answerOf(body), realAgBanEcho) {
-			t.Fatalf("quoted ban over utls -> HTTP %d %s", st, body)
-		}
-		assertAcct1Unharmed(t, "ban quoted by the model over utls")
-
-		useHub(t, map[string]any{"upstream_engine": "acp"})
-		for _, action := range []string{":generateContent", ":streamGenerateContent?alt=sse"} {
-			st, _, body = gwCall(node2, flashPath+action, geminiPrompt("say-ban"), geminiHdrs)
-			if st != http.StatusOK || !strings.Contains(string(body), realAgBanEcho) {
-				t.Fatalf("quoted ban over acp %s -> HTTP %d %s", action, st, body)
+		for prompt, want := range map[string]string{realAgSayBan: realAgBanEcho, realAgSayVerify: realAgVerifyEcho} {
+			for _, action := range []string{":generateContent", ":streamGenerateContent?alt=sse"} {
+				before := mockGoogle.callCountFor("acct1")
+				st, _, body := gwCall(node2, flashPath+action, geminiPrompt(prompt), geminiHdrs)
+				if st != http.StatusOK || !strings.Contains(string(body), want) || mockGoogle.callCountFor("acct1") == before {
+					t.Fatalf("%q quoted by %s -> HTTP %d %s", want, action, st, body)
+				}
+				assertAcct1Unharmed(t, "verdict quoted by the model in "+action)
 			}
-			assertAcct1Unharmed(t, "ban quoted by the model over acp "+action)
 		}
-		if last := agyPrompts(t); !strings.Contains(last[len(last)-1], fmt.Sprintf("/accounts/%d ", remote1ID)) {
-			t.Fatalf("the acp answers did not come from acct1: %q", last)
-		}
-		useHub(t, map[string]any{"upstream_engine": "utls"})
 
 		acct2Before := mockGoogle.callCountFor("acct2")
 		mockGoogle.setAccountFault("acct1", http.StatusBadRequest, "application/json",
 			`{"error":{"code":400,"message":"Invalid prompt: TOS_VIOLATION ACCOUNT_DISABLED","status":"INVALID_ARGUMENT"}}`, nil)
-		st, _, body = gwCall(node1, flashPath+":generateContent", geminiPrompt("TOS_VIOLATION ACCOUNT_DISABLED"), geminiHdrs)
+		st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("TOS_VIOLATION ACCOUNT_DISABLED"), geminiHdrs)
 		if st != http.StatusBadRequest {
 			t.Fatalf("400 that quotes ban codes -> HTTP %d %s", st, body)
 		}
@@ -1789,70 +1742,129 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 	// 9c. An account whose proxy the hub refuses is out of use until it has one the hub takes
 	// =========================================================================
 	t.Run("9c_RefusedProxy", func(t *testing.T) {
-		nodes := []*codexWireCore{node1, node2}
+		nodes, admins := []*codexWireCore{node1, node2}, []*codexWireAPI{api1, api2}
+		quotaOf := func(node int) gjson.Result {
+			return admins[node].mustOK(http.MethodGet, fmt.Sprintf("/accounts/%d/quota?force=true", acct1ID), nil)
+		}
+		// With a fresh quota the hub does not ask for it on its own account while the starts of agy are counted.
+		if quota := quotaOf(0); quota.Get("error").String() != "" {
+			t.Fatalf("quota of acct1 = %s", quota.Raw)
+		}
 		ask := func(node int) string {
 			_, _, body := gwCall(nodes[node], flashPath+":generateContent", geminiPrompt("refused proxy"), geminiHdrs)
 			return answerOf(body)
 		}
-		testRejectedProxy(t, []*codexWireAPI{api1, api2}, "antigravity", acct1ID, trackingProxy.port, func(node int) {
+		testRejectedProxy(t, admins, "antigravity", acct1ID, trackingProxy.port, func(node int) {
 			before := mockGoogle.callCountFor("acct1")
 			if got := ask(node); !strings.Contains(got, "ag-e2e-acct2-") || mockGoogle.callCountFor("acct1") != before {
 				t.Errorf("node %d answered %q, %d calls went out for acct1", node+1, got, mockGoogle.callCountFor("acct1")-before)
 			}
+			// Neither a test nor a quota query of the account gets to the hub, which would run them without the new proxy.
+			ran := func() int {
+				return len(realHub.agyCalls(t, "prompt", remote1ID)) + len(realHub.agyCalls(t, "usage", remote1ID)) + len(realHub.agyCalls(t, "acp", remote1ID))
+			}
+			runs := ran()
+			st, res := admins[node].call(http.MethodPost, fmt.Sprintf("/accounts/%d/test", acct1ID), map[string]any{"model": "gemini-2.5-flash"})
+			if st < 400 { // the plugin's FailedPrecondition only gets into the log: the core answers "internal error"
+				t.Errorf("node %d tested the account with the refused proxy: HTTP %d %s", node+1, st, res.Raw)
+			}
+			if quota := quotaOf(node); quota.Get("error").String() == "" {
+				t.Errorf("node %d queried the quota with the refused proxy: %s", node+1, quota.Raw)
+			}
+			if got := ran(); got != runs {
+				t.Errorf("node %d made agy run %d times for the account with the refused proxy", node+1, got-runs)
+			}
+			if doc := accountOf(t, acct1ID); doc.Get("status").String() != "active" {
+				t.Errorf("node %d: the refused proxy disabled the account: %s", node+1, doc.Raw)
+			}
 		}, func(node int) bool { return strings.Contains(ask(node), "ag-e2e-acct1-") })
-		api1.mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", acct1ID), map[string]any{"proxy_id": nil})
-		until(t, "the hub dropped acct1's proxy", func() (bool, string) {
-			_, acc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remote1ID))
-			return !acc.Get("data.has_proxy").Bool(), acc.Raw
-		})
+		if quota := quotaOf(0); quota.Get("error").String() != "" {
+			t.Errorf("the quota query does not work again: %s", quota.Raw)
+		}
+		if res := api1.mustOK(http.MethodPost, fmt.Sprintf("/accounts/%d/test", acct1ID), map[string]any{"model": "gemini-2.5-flash"}); !res.Get("ok").Bool() {
+			t.Errorf("the account test does not work again: %s", res.Raw)
+		}
+		setProxy(t, acct1ID, remote1ID, nil)
 	})
 
 	// =========================================================================
-	// 10. require_proxy holds for agy, block_shared_egress knows the same account
+	// 10. require_proxy and a change of proxy end the agy that runs, block_shared_egress knows the same account
 	// =========================================================================
 	t.Run("10_ProxyPolicies", func(t *testing.T) {
 		backToAcct1(t)
-		setAcct2Proxy := func(proxyID any, want bool) {
-			t.Helper()
-			api1.mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", acct2ID), map[string]any{"proxy_id": proxyID})
-			until(t, "the hub has acct2's proxy setting", func() (bool, string) {
-				_, acc := hubGet(fmt.Sprintf("/api/v1/accounts/%d", remote2ID))
-				return acc.Get("data.has_proxy").Bool() == want, acc.Raw
-			})
+		if st, res := generate(t, ak2, "start agy for acct2"); st != http.StatusOK {
+			t.Fatalf("hub call for acct2 -> HTTP %d %s", st, res.Raw)
 		}
-		before := len(agyPrompts(t))
-		useHub(t, map[string]any{"upstream_engine": "acp", "require_proxy": true})
-		if st, res := hubCall(http.MethodPost, flashPath+":generateContent", ak1, geminiPrompt("no proxy")); st != http.StatusBadGateway || res.Get("error.code").String() != "proxy_error" {
+		bare1, bare2 := realHub.liveWorker(t, remote1ID), realHub.liveWorker(t, remote2ID)
+		if bare1.Proxy != "" || bare2.Proxy != "" {
+			t.Fatalf("agy has a proxy nobody set: %+v %+v", bare1, bare2)
+		}
+		before := len(realHub.agyCalls(t, "prompt", 0))
+		useHub(t, map[string]any{"require_proxy": true})
+		if processAlive(bare1.PID) || processAlive(bare2.PID) {
+			t.Fatal("agy still runs without a proxy after require_proxy was switched on")
+		}
+		if st, res := generate(t, ak1, "no proxy"); st != http.StatusBadGateway || res.Get("error.code").String() != "proxy_error" {
 			t.Fatalf("hub call without the required proxy -> HTTP %d %s", st, res.Raw)
 		}
 		st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("no proxy anywhere"), geminiHdrs)
 		if st != http.StatusBadGateway && st != http.StatusServiceUnavailable {
 			t.Fatalf("no account has the required proxy -> HTTP %d %s", st, body)
 		}
-		if got := agyPrompts(t); len(got) != before {
-			t.Fatalf("agy ran without the required proxy: %q", got[before:])
+		if got := realHub.agyCalls(t, "prompt", 0); len(got) != before {
+			t.Fatalf("agy ran without the required proxy: %+v", got[before:])
 		}
 
 		proxyID := api1.mustOK(http.MethodPost, "/proxies", map[string]any{
 			"name": "ag-e2e-required-proxy", "protocol": "http", "host": "127.0.0.1", "port": trackingProxy.port,
 		}).Get("id").Int()
-		setAcct2Proxy(proxyID, true)
+		setProxy(t, acct2ID, remote2ID, proxyID)
 		resetAccounts(t)
+		proxied := trackingProxy.countHost(googleHost)
 		until(t, "the proxied acct2 answers", func() (bool, string) {
 			st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("proxied acp"), geminiHdrs)
-			return st == http.StatusOK && strings.Contains(answerOf(body), "ag-real-acp-channel-ok"), fmt.Sprintf("HTTP %d %s", st, body)
+			return st == http.StatusOK && strings.Contains(answerOf(body), "ag-e2e-acct2-"), fmt.Sprintf("HTTP %d %s", st, body)
 		})
-		proxyURL := fmt.Sprintf("http://127.0.0.1:%d", trackingProxy.port)
-		for _, line := range agyPrompts(t)[before:] {
-			if !strings.HasSuffix(line, fmt.Sprintf("/accounts/%d %s", remote2ID, proxyURL)) {
-				t.Fatalf("agy ran for another account or without its proxy: %q", line)
+		if trackingProxy.countHost(googleHost) == proxied {
+			t.Fatal("the answer of acct2 did not come through its proxy")
+		}
+		for _, call := range realHub.agyCalls(t, "prompt", 0)[before:] {
+			if call.Home != realHub.accountDir(remote2ID) || call.Proxy != trackingProxyURL {
+				t.Fatalf("agy ran for another account or without its proxy: %+v", call)
 			}
 		}
-		useHub(t, map[string]any{"upstream_engine": "utls", "require_proxy": false})
+		useHub(t, map[string]any{"require_proxy": false})
+
+		// Another proxy, and none, end the agy that runs. The next call goes the new way.
+		secondProxy := newRealHubTrackingProxy(t)
+		secondID := api1.mustOK(http.MethodPost, "/proxies", map[string]any{
+			"name": "ag-e2e-second-proxy", "protocol": "http", "host": "127.0.0.1", "port": secondProxy.port,
+		}).Get("id").Int()
+		for _, change := range []struct {
+			proxyID any
+			want    string
+		}{{secondID, fmt.Sprintf("http://127.0.0.1:%d", secondProxy.port)}, {nil, ""}, {proxyID, trackingProxyURL}} {
+			former := realHub.liveWorker(t, remote2ID)
+			firstCount, secondCount := trackingProxy.countHost(googleHost), secondProxy.countHost(googleHost)
+			api1.mustOK(http.MethodPatch, fmt.Sprintf("/accounts/%d", acct2ID), map[string]any{"proxy_id": change.proxyID})
+			until(t, "the agy with the former proxy is gone", func() (bool, string) {
+				return !processAlive(former.PID), fmt.Sprintf("%+v", former)
+			})
+			if st, res := generate(t, ak2, "after the change"); st != http.StatusOK {
+				t.Fatalf("after the change to proxy %q -> HTTP %d %s", change.want, st, res.Raw)
+			}
+			if now := realHub.liveWorker(t, remote2ID); now.PID == former.PID || now.Proxy != change.want {
+				t.Fatalf("after the change to proxy %q agy runs as %+v", change.want, now)
+			}
+			firstUsed, secondUsed := trackingProxy.countHost(googleHost) > firstCount, secondProxy.countHost(googleHost) > secondCount
+			if firstUsed != (change.want == trackingProxyURL) || secondUsed != (change.proxyID == any(secondID)) {
+				t.Fatalf("after the change to proxy %q: first proxy used=%v, second proxy used=%v", change.want, firstUsed, secondUsed)
+			}
+		}
 
 		useHub(t, map[string]any{"block_shared_egress": true})
 		importTo := func(tag string) (int, gjson.Result) {
-			return hubCall(http.MethodPost, "/api/v1/accounts/import", realHub.adminKey, map[string]any{"raw_input": "1//0g_real_e2e_rt_" + tag, "proxy_url": proxyURL})
+			return hubCall(http.MethodPost, "/api/v1/accounts/import", realHub.adminKey, map[string]any{"raw_input": realAgRefreshToken(tag, 0), "proxy_url": trackingProxyURL})
 		}
 		if st, res := importTo("acct2"); st != http.StatusOK || res.Get("data.account.id").Int() != remote2ID || res.Get("data.account_api_key").String() != ak2 {
 			t.Fatalf("acct2 again through its own proxy -> HTTP %d %s", st, res.Raw)
@@ -1861,7 +1873,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			t.Fatalf("acct1 through acct2's proxy -> HTTP %d %s", st, res.Raw)
 		}
 		useHub(t, map[string]any{"block_shared_egress": false})
-		setAcct2Proxy(nil, false)
+		setProxy(t, acct2ID, remote2ID, nil)
 		backToAcct1(t)
 	})
 
@@ -1934,7 +1946,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		keepsThroughBrokenStreams("ban_code", "TOS_VIOLATION")
 
 		mockGoogle.clearAccountFault("acct1")
-		again := api1.mustOK(http.MethodPost, "/p/antigravity/auth/token/import", map[string]any{"account_id": acct1ID, "raw_input": "1//0g_real_e2e_rt_acct1"})
+		again := api1.mustOK(http.MethodPost, "/p/antigravity/auth/token/import", map[string]any{"account_id": acct1ID, "raw_input": realAgRefreshToken("acct1", 0)})
 		if again.Get("credentials.account_api_key").String() != ak1 || again.Get("account.status").String() != "active" {
 			t.Fatalf("reauthorization of acct1 = %s", again.Raw)
 		}
@@ -1957,4 +1969,1023 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		}
 		backToAcct1(t)
 	})
+	// =========================================================================
+	// 12. POST /api/v1/proxies/test and the calls of an account go through its proxy or nowhere
+	// =========================================================================
+	t.Run("12_ProxiesTestedAndEnforcedThroughAgy", func(t *testing.T) {
+		backToAcct1(t)
+		waf := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "<!DOCTYPE html>\n<html><head><title>Access Denied</title></head>\n<body>403 Forbidden</body></html>")
+		}))
+		t.Cleanup(waf.Close)
+		socks := newSOCKS5Proxy(t)
+		dead := "http://" + closedAddr(t)
+		for _, tc := range []struct {
+			name, proxy   string
+			env           string // HTTPS_PROXY of agy
+			used          func() int
+			status        int
+			code          string
+			generateCode  string // of a call of an account with this proxy
+			generateState int
+		}{
+			{"http", trackingProxyURL, trackingProxyURL, func() int { return trackingProxy.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
+			{"socks5", "socks5://" + socks.addr, "socks5h://" + socks.addr, func() int { return socks.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
+			{"dead", dead, dead, nil, http.StatusBadGateway, "proxy_error", "proxy_error", http.StatusBadGateway},
+			{"dead socks5", "socks5://" + strings.TrimPrefix(dead, "http://"), "socks5h://" + strings.TrimPrefix(dead, "http://"), nil, http.StatusBadGateway, "proxy_error", "proxy_error", http.StatusBadGateway},
+			{"waf", waf.URL, waf.URL, nil, http.StatusForbidden, "waf_blocked", "proxy_error", http.StatusBadGateway},
+		} {
+			used := func() int {
+				if tc.used == nil {
+					return 0
+				}
+				return tc.used()
+			}
+			before := used()
+			st, res := hubCall(http.MethodPost, "/api/v1/proxies/test", realHub.adminKey, map[string]any{"proxy_url": tc.proxy})
+			if st != tc.status || res.Get("data.ok").Bool() != (tc.status == http.StatusOK) || res.Get("error.code").String() != tc.code {
+				t.Errorf("%s: proxies/test -> HTTP %d %s", tc.name, st, res.Raw)
+			}
+			if tc.used != nil && used() == before {
+				t.Errorf("%s: proxies/test did not use the proxy", tc.name)
+			}
+			if tests := realHub.agyCalls(t, "usage", 0); tests[len(tests)-1].Proxy != tc.env || !strings.Contains(tests[len(tests)-1].Home, "oauth-staging") {
+				t.Errorf("%s: agy tested the proxy as %+v", tc.name, tests[len(tests)-1])
+			}
+
+			if st, res := hubCall(http.MethodPatch, "/api/v1/account/self", ak2, map[string]any{"proxy_url": tc.proxy}); st != http.StatusOK {
+				t.Fatalf("%s: PATCH account/self -> HTTP %d %s", tc.name, st, res.Raw)
+			}
+			before = used()
+			answered := mockGoogle.callCountFor("acct2")
+			st, res = generate(t, ak2, "through "+tc.name)
+			if st != tc.generateState || res.Get("error.code").String() != tc.generateCode {
+				t.Errorf("%s: generateContent -> HTTP %d %s", tc.name, st, res.Raw)
+			}
+			if tc.used != nil && used() == before {
+				t.Errorf("%s: generateContent did not use the proxy", tc.name)
+			}
+			if got := mockGoogle.callCountFor("acct2") - answered; (got > 0) != (tc.generateState == http.StatusOK) {
+				t.Errorf("%s: %d calls got to Google", tc.name, got)
+			}
+			if starts := realHub.agyCalls(t, "acp", remote2ID); starts[len(starts)-1].Proxy != tc.env {
+				t.Errorf("%s: agy ran as %+v", tc.name, starts[len(starts)-1])
+			}
+			if acc := hubStatusOf(t, remote2ID); acc.Get("status").String() != "active" || acc.Get("ban_code").String() != "" {
+				t.Errorf("%s: the proxy harmed the account: %s", tc.name, acc.Raw)
+			}
+		}
+		if st, res := hubCall(http.MethodPatch, "/api/v1/account/self", ak2, map[string]any{"clear_proxy": true}); st != http.StatusOK {
+			t.Fatalf("PATCH clear_proxy -> HTTP %d %s", st, res.Raw)
+		}
+		if st, res := generate(t, ak2, "direct again"); st != http.StatusOK {
+			t.Fatalf("after clear_proxy -> HTTP %d %s", st, res.Raw)
+		}
+
+		// A sign-in goes through the proxy too, and is refused like everything else when that leads nowhere.
+		for proxy, want := range map[string]int{trackingProxyURL: http.StatusOK, dead: http.StatusBadGateway} {
+			before := trackingProxy.countHost(googleHost)
+			st, res := hubCall(http.MethodPost, "/api/v1/oauth/google/start", realHub.adminKey, map[string]any{"proxy_url": proxy})
+			if st != want || (trackingProxy.countHost(googleHost) > before) != (want == http.StatusOK) {
+				t.Errorf("sign-in through %s -> HTTP %d %s", proxy, st, res.Raw)
+			}
+			if logins := realHub.agyCalls(t, "login", 0); logins[len(logins)-1].Proxy != proxy {
+				t.Errorf("sign-in through %s ran agy as %+v", proxy, logins[len(logins)-1])
+			}
+			if want == http.StatusOK {
+				if st, res = hubCall(http.MethodPost, "/api/v1/oauth/google/exchange", realHub.adminKey, map[string]any{
+					"session_id":   res.Get("data.session_id").String(),
+					"callback_url": agyRedirect + "?code=not_a_code&state=" + url.QueryEscape(stateOf(res.Get("data.authorize_url").String())),
+				}); st != http.StatusBadRequest || res.Get("error.code").String() != "oauth_exchange_failed" {
+					t.Errorf("exchange of a wrong code -> HTTP %d %s", st, res.Raw)
+				}
+			}
+		}
+		if left, err := os.ReadDir(filepath.Join(realHub.stateDir, "oauth-staging")); len(left) != 0 || (err != nil && !os.IsNotExist(err)) {
+			t.Errorf("sign-ins and tests left %v on disk (%v)", left, err)
+		}
+	})
+
+	// =========================================================================
+	// 13. Attachments agy cannot take are the caller's 400, images reach the model
+	// =========================================================================
+	t.Run("13_UnsupportedMediaIsTheCallersError", func(t *testing.T) {
+		backToAcct1(t)
+		attach := func(part map[string]any) map[string]any {
+			return map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "look at this"}, part}}}}
+		}
+		data := base64.StdEncoding.EncodeToString([]byte("\x00\x01 not really media"))
+		prompts := len(realHub.agyCalls(t, "prompt", 0))
+		for name, part := range map[string]map[string]any{
+			"pdf by URI": {"fileData": map[string]any{"mimeType": "application/pdf", "fileUri": "https://example.com/a.pdf"}},
+			"pdf inline": {"inlineData": map[string]any{"mimeType": "application/pdf", "data": data}},
+			"audio":      {"inlineData": map[string]any{"mimeType": "audio/wav", "data": data}},
+			"video":      {"inlineData": map[string]any{"mimeType": "video/mp4", "data": data}},
+		} {
+			for _, action := range []string{":generateContent", ":streamGenerateContent?alt=sse"} {
+				if st, res := hubCall(http.MethodPost, flashPath+action, ak1, attach(part)); st != http.StatusBadRequest || res.Get("error.code").String() != "invalid_request" {
+					t.Errorf("%s: hub %s -> HTTP %d %s", name, action, st, res.Raw)
+				}
+				if st, _, body := gwCall(pickNode(), flashPath+action, attach(part), geminiHdrs); st != http.StatusBadRequest {
+					t.Errorf("%s: gateway %s -> HTTP %d %s", name, action, st, body)
+				}
+			}
+		}
+		if got := realHub.agyCalls(t, "prompt", 0); len(got) != prompts {
+			t.Errorf("agy got a prompt with an attachment it cannot take: %+v", got[prompts:])
+		}
+		assertAcct1Unharmed(t, "unsupported attachments")
+		if doc := accountOf(t, acct2ID); doc.Get("status").String() != "active" {
+			t.Errorf("acct2 is no longer active: %s", doc.Raw)
+		}
+
+		st, _, body := gwCall(node1, flashPath+":generateContent", attach(map[string]any{"inlineData": map[string]any{"mimeType": "image/png", "data": data}}), geminiHdrs)
+		if st != http.StatusOK || !strings.Contains(answerOf(body), "ag-e2e-acct1-") {
+			t.Fatalf("image -> HTTP %d %s", st, body)
+		}
+		if call, _ := mockGoogle.lastCall(); gjson.GetBytes(call.Body, `request.contents.0.parts.#.inlineData.data|0`).String() != data {
+			t.Fatalf("the image did not get to the model: %s", call.Body)
+		}
+	})
+
+	// =========================================================================
+	// 14. Thoughts, tool calls and their signatures over several turns
+	// =========================================================================
+	t.Run("14_ToolLoopKeepsThoughtsAndSignatures", func(t *testing.T) {
+		backToAcct1(t)
+		partsOf := func(action string, body []byte) (parts []any) {
+			docs := []string{string(body)}
+			if strings.HasPrefix(action, ":stream") {
+				docs = nil
+				for line := range strings.Lines(string(body)) {
+					if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {
+						docs = append(docs, data)
+					}
+				}
+			}
+			for _, doc := range docs {
+				for _, part := range gjson.Get(doc, "candidates.0.content.parts").Array() {
+					parts = append(parts, part.Value())
+				}
+			}
+			return parts
+		}
+		textOf := func(parts []any, thought bool) (text string) {
+			for _, p := range parts {
+				part := p.(map[string]any)
+				if piece, isText := part["text"].(string); isText && (part["thought"] == true) == thought {
+					text += piece
+				}
+			}
+			return text
+		}
+		tools := []any{map[string]any{"functionDeclarations": []any{map[string]any{
+			"name": "get_weather", "description": "Weather of a city",
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}}},
+		}}}}
+		for i, action := range []string{":generateContent", ":streamGenerateContent?alt=sse"} {
+			node := []*codexWireCore{node1, node2}[i]
+			history := []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": realAgUseTool}}}}
+			st, _, body := gwCall(node, flashPath+action, map[string]any{"contents": history, "tools": tools}, geminiHdrs)
+			first := partsOf(action, body)
+			if st != http.StatusOK || textOf(first, true) != realAgThought || textOf(first, false) != realAgToolPrelude {
+				t.Fatalf("%s: first turn -> HTTP %d %s", action, st, body)
+			}
+			var call map[string]any
+			for _, p := range first {
+				if part := p.(map[string]any); part["functionCall"] != nil {
+					call = part
+				}
+			}
+			fn, _ := call["functionCall"].(map[string]any)
+			args, _ := fn["args"].(map[string]any)
+			if fn["name"] != "get_weather" || args["city"] != "Paris" || call["thoughtSignature"] != realAgSignature {
+				t.Fatalf("%s: the call of the tool or its signature is not the model's: %s", action, body)
+			}
+
+			history = append(history,
+				map[string]any{"role": "model", "parts": first},
+				map[string]any{"role": "user", "parts": []any{map[string]any{"functionResponse": map[string]any{
+					"id": fn["id"], "name": "get_weather", "response": map[string]any{"celsius": 21},
+				}}}})
+			st, _, body = gwCall(node, flashPath+action, map[string]any{"contents": history, "tools": tools}, geminiHdrs)
+			second := partsOf(action, body)
+			if st != http.StatusOK || textOf(second, true) != "The tool has answered. " || textOf(second, false) != realAgToolAnswer {
+				t.Fatalf("%s: second turn -> HTTP %d %s", action, st, body)
+			}
+			prompts := realHub.agyCalls(t, "prompt", remote1ID)
+			last := prompts[len(prompts)-1].Text
+			if !strings.Contains(last, realAgUseTool) || !strings.Contains(last, `"city":"Paris"`) || !strings.Contains(last, `{"celsius":21}`) || strings.Contains(last, realAgThought) {
+				t.Fatalf("%s: the history agy got is wrong: %s", action, last)
+			}
+		}
+		assertAcct1Unharmed(t, "tool loops")
+	})
+
+	// =========================================================================
+	// 15. A refresh token agy rotates is stored at once: the state directory can go
+	// =========================================================================
+	t.Run("15_RotatedTokensSurviveTheStateDirectory", func(t *testing.T) {
+		backToAcct1(t)
+		if st, res := generate(t, ak2, "before the rotation"); st != http.StatusOK {
+			t.Fatalf("before the rotation -> HTTP %d %s", st, res.Raw)
+		}
+		refreshes, badGrants := mockGoogle.tokenCounts("acct2")
+		mockGoogle.expireAccessToken("acct2", true)
+		type answer struct {
+			status int
+			body   gjson.Result
+		}
+		answers := make([]answer, 6)
+		var calls sync.WaitGroup
+		for i := range answers {
+			calls.Go(func() {
+				st, res := generate(t, ak2, "during the rotation")
+				answers[i] = answer{st, res}
+			})
+		}
+		calls.Wait()
+		for _, a := range answers {
+			if a.status != http.StatusOK {
+				t.Errorf("during the rotation -> HTTP %d %s", a.status, a.body.Raw)
+			}
+		}
+		if now, bad := mockGoogle.tokenCounts("acct2"); now == refreshes || bad != badGrants {
+			t.Fatalf("%d refreshes, %d refused grants", now-refreshes, bad-badGrants)
+		}
+
+		// Another proxy setting deletes the account's directory. What follows can only come from the database.
+		setProxy(t, acct2ID, remote2ID, api1.mustOK(http.MethodPost, "/proxies", map[string]any{
+			"name": "ag-e2e-rotation-proxy", "protocol": "http", "host": "127.0.0.1", "port": trackingProxy.port,
+		}).Get("id").Int())
+		until(t, "the account's directory is gone", func() (bool, string) {
+			_, err := os.Stat(realHub.accountDir(remote2ID))
+			return os.IsNotExist(err), fmt.Sprint(err)
+		})
+		refreshes, _ = mockGoogle.tokenCounts("acct2")
+		if st, res := generate(t, ak2, "with the stored access token"); st != http.StatusOK {
+			t.Fatalf("with the stored access token -> HTTP %d %s", st, res.Raw)
+		}
+		if now, _ := mockGoogle.tokenCounts("acct2"); now != refreshes {
+			t.Error("the access token was not stored: agy had to fetch another one")
+		}
+		mockGoogle.expireAccessToken("acct2", true)
+		if st, res := generate(t, ak2, "with the stored refresh token"); st != http.StatusOK {
+			t.Fatalf("with the stored refresh token -> HTTP %d %s", st, res.Raw)
+		}
+		if _, bad := mockGoogle.tokenCounts("acct2"); bad != badGrants {
+			t.Errorf("a retired refresh token was used %d times", bad-badGrants)
+		}
+		if acc := hubStatusOf(t, remote2ID); acc.Get("status").String() != "active" || acc.Get("project_id").String() != "proj-ag-e2e-2" || acc.Get("email").String() != "acct2@antigravity-e2e.test" {
+			t.Errorf("hub account after the rotations: %s", acc.Raw)
+		}
+		setProxy(t, acct2ID, remote2ID, nil)
+	})
+
+	// =========================================================================
+	// 16. A banned member protects its family group and taints its proxy
+	// =========================================================================
+	t.Run("16_BannedFamilyMemberAndTaintedProxy", func(t *testing.T) {
+		backToAcct1(t)
+		mockGoogle.setWeeklyReset("acct4", mockGoogle.weeklyReset("acct1"))
+		st, imported := hubCall(http.MethodPost, "/api/v1/accounts/import", realHub.adminKey, map[string]any{
+			"raw_input": realAgRefreshToken("acct4", 0), "proxy_url": trackingProxyURL,
+		})
+		ak4, remote4ID := imported.Get("data.account_api_key").String(), imported.Get("data.account.id").Int()
+		if st != http.StatusOK || ak4 == "" || remote4ID <= 0 {
+			t.Fatalf("import of acct4 -> HTTP %d %s", st, imported.Raw)
+		}
+		for _, ak := range []string{ak1, ak2, ak4} {
+			if st, res := hubCall(http.MethodGet, "/api/v1/account/usage", ak, nil); st != http.StatusOK || res.Get("preflight_blocked").Bool() || len(res.Get("windows").Array()) != 2 {
+				t.Fatalf("usage -> HTTP %d %s", st, res.Raw)
+			}
+		}
+		if st, res := generate(t, ak1, "all of the family in good standing"); st != http.StatusOK {
+			t.Fatalf("family without a ban -> HTTP %d %s", st, res.Raw)
+		}
+
+		mockGoogle.setAccountFault("acct4", http.StatusForbidden, "application/json",
+			`{"error":{"code":403,"message":"closed","details":[{"reason":"ACCOUNT_DISABLED"}]}}`, nil)
+		if st, res := generate(t, ak4, "ban"); st != http.StatusForbidden || res.Get("error.code").String() != "account_banned" {
+			t.Fatalf("ban of acct4 -> HTTP %d %s", st, res.Raw)
+		}
+		prompts := len(realHub.agyCalls(t, "prompt", remote1ID))
+		if st, res := generate(t, ak1, "family of a banned account"); st != http.StatusTooManyRequests || res.Get("error.code").String() != "account_quota_exhausted" {
+			t.Fatalf("family with a ban -> HTTP %d %s", st, res.Raw)
+		}
+		if st, _, body := gwCall(node1, flashPath+":generateContent", geminiPrompt("family of a banned account"), geminiHdrs); st != http.StatusOK || !strings.Contains(answerOf(body), "ag-e2e-acct2-") {
+			t.Fatalf("no failover to acct2, which is not of the family: HTTP %d %s", st, body)
+		}
+		if got := realHub.agyCalls(t, "prompt", remote1ID); len(got) != prompts {
+			t.Fatalf("agy ran for the family of a banned account: %+v", got[prompts:])
+		}
+
+		useHub(t, map[string]any{"block_tainted_ip": true})
+		starts := len(realHub.agyCalls(t, "acp", 0))
+		if st, res := hubCall(http.MethodPost, "/api/v1/accounts/import", realHub.adminKey, map[string]any{
+			"raw_input": realAgRefreshToken("acct3", 0), "proxy_url": trackingProxyURL,
+		}); st != http.StatusConflict || res.Get("error.code").String() != "proxy_egress_blocked" {
+			t.Fatalf("import through the proxy of a banned account -> HTTP %d %s", st, res.Raw)
+		}
+		if got := realHub.agyCalls(t, "acp", 0); len(got) != starts {
+			t.Fatalf("agy signed in through the proxy of a banned account: %+v", got[starts:])
+		}
+		if st, res := hubCall(http.MethodDelete, fmt.Sprintf("/api/v1/accounts/%d", remote4ID), realHub.adminKey, nil); st != http.StatusOK && st != http.StatusNoContent {
+			t.Fatalf("delete acct4 -> HTTP %d %s", st, res.Raw)
+		}
+		backToAcct1(t)
+		assertAcct1Unharmed(t, "the banned member of the family is gone")
+	})
 }
+
+func stateOf(authorizeURL string) string {
+	u, err := url.Parse(authorizeURL)
+	if err != nil {
+		return ""
+	}
+	return u.Query().Get("state")
+}
+
+// closedAddr returns an address nobody listens on.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// socks5Proxy is a SOCKS5 proxy without authentication that remembers the names it was asked to connect to.
+type socks5Proxy struct {
+	addr string
+
+	mu    sync.Mutex
+	hosts []string
+}
+
+func newSOCKS5Proxy(t *testing.T) *socks5Proxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	p := &socks5Proxy{addr: ln.Addr().String()}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go p.serve(conn)
+		}
+	}()
+	return p
+}
+
+// serve only takes host names, as a client that leaves the DNS to the proxy sends them.
+func (p *socks5Proxy) serve(conn net.Conn) {
+	defer conn.Close()
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(conn, head); err != nil || head[0] != 5 {
+		return
+	}
+	if _, err := io.CopyN(io.Discard, conn, int64(head[1])); err != nil {
+		return
+	}
+	_, _ = conn.Write([]byte{5, 0})
+	request := make([]byte, 5) // version, CONNECT, reserved, address type, length of the name
+	if _, err := io.ReadFull(conn, request); err != nil || request[1] != 1 || request[3] != 3 {
+		return
+	}
+	target := make([]byte, int(request[4])+2)
+	if _, err := io.ReadFull(conn, target); err != nil {
+		return
+	}
+	name, port := string(target[:len(target)-2]), int(target[len(target)-2])<<8|int(target[len(target)-1])
+	host := net.JoinHostPort(name, fmt.Sprint(port))
+	p.mu.Lock()
+	p.hosts = append(p.hosts, host)
+	p.mu.Unlock()
+	up, err := net.DialTimeout("tcp", host, 5*time.Second)
+	if err != nil {
+		_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	_, _ = conn.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0})
+	pipeProxyConns(conn, up)
+}
+
+func (p *socks5Proxy) countHost(host string) (n int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, h := range p.hosts {
+		if h == host {
+			n++
+		}
+	}
+	return n
+}
+
+// fakeAgySource is a stand-in for the official agy CLI. It keeps agy's contract with the hub (command lines, login on a
+// terminal, token file, project cache, conversation database, log and ACP) and does what agy does behind it: every
+// request goes to the mock Google, through HTTPS_PROXY whenever that is set.
+const fakeAgySource = `package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// upstream is where Google is. It is set at link time, for the hub passes agy nothing of its own environment.
+var upstream string
+
+var (
+	home      = os.Getenv("HOME")
+	proxy     = os.Getenv("HTTPS_PROXY")
+	geminiDir = filepath.Join(home, ".gemini")
+	cliDir    = filepath.Join(geminiDir, "antigravity-cli")
+	tokenPath = filepath.Join(cliDir, "antigravity-oauth-token")
+	client    = &http.Client{Transport: transport()}
+	logFile   string
+)
+
+type object = map[string]any
+
+func main() {
+	args := os.Args[1:]
+	switch {
+	case len(args) > 1 && args[0] == "-p" && args[1] == "/usage":
+		need(args, "--output-format", "json")
+		need(args, "--agent", "")
+		usage(context.Background())
+	case slices.Contains(args, "--login"):
+		need(args, "--gemini-dir", geminiDir)
+		need(args, "--disable-telemetry", "")
+		login(context.Background())
+	case len(args) > 0 && args[0] == "acp":
+		need(args, "--gemini-dir", geminiDir)
+		need(args, "--agent", "")
+		need(args, "--include-default-customizations=false", "")
+		need(args, "--disable-telemetry", "")
+		logFile = need(args, "--log-file", "")
+		serve()
+	default:
+		die("Usage of agy: unknown flag")
+	}
+}
+
+// need ends agy unless flag is there, followed by want if that is not empty. It returns what follows the flag.
+func need(args []string, flag, want string) string {
+	at := slices.Index(args, flag)
+	next := ""
+	if at >= 0 && at+1 < len(args) {
+		next = args[at+1]
+	}
+	if at < 0 || (want != "" && next != want) {
+		die("Usage of agy: " + flag + " " + want + " is missing in " + strings.Join(args, " "))
+	}
+	return next
+}
+
+func die(text string) {
+	fmt.Fprintln(os.Stderr, text)
+	os.Exit(1)
+}
+
+// transport uses the proxy of the environment and nothing else: NO_PROXY names the loopback address all of this runs on.
+func transport() *http.Transport {
+	tr := &http.Transport{DisableKeepAlives: true}
+	if proxy != "" {
+		address, err := url.Parse(proxy)
+		if err != nil {
+			die(err.Error())
+		}
+		tr.Proxy = http.ProxyURL(address)
+	}
+	return tr
+}
+
+// note appends what agy was asked to do to <agy>.calls.
+func note(kind, text string) {
+	raw, _ := json.Marshal(object{"kind": kind, "pid": os.Getpid(), "home": home, "proxy": proxy, "text": text})
+	appendLine(os.Args[0]+".calls", string(raw))
+}
+
+func appendLine(path, line string) {
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		die(err.Error())
+	}
+	defer f.Close()
+	_, _ = f.WriteString(line + "\n")
+}
+
+// apiError is an error Google, or something on the way, answered with.
+type apiError struct {
+	status int
+	body   string
+	retry  string
+}
+
+func (e *apiError) Error() string {
+	text := fmt.Sprintf("HTTP %d %s: %s", e.status, http.StatusText(e.status), strings.Join(strings.Fields(e.body), " "))
+	if e.retry != "" {
+		text += " Resets in " + e.retry + "s."
+	}
+	return text
+}
+
+func post(ctx context.Context, path, contentType, bearer, body string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upstream+path, strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("User-Agent", "antigravity-cli/fake")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return nil, &apiError{status: resp.StatusCode, body: string(raw), retry: resp.Header.Get("Retry-After")}
+	}
+	return resp.Body, nil
+}
+
+func postJSON(ctx context.Context, path, bearer string, in, out any) error {
+	raw, _ := json.Marshal(in)
+	body, err := post(ctx, path, "application/json", bearer, string(raw))
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	return json.NewDecoder(body).Decode(out)
+}
+
+type tokenFile struct {
+	Token struct {
+		AccessToken  string "json:\"access_token\""
+		TokenType    string "json:\"token_type\""
+		RefreshToken string "json:\"refresh_token\""
+		Expiry       string "json:\"expiry\""
+	} "json:\"token\""
+	AuthMethod   string "json:\"auth_method\""
+	IDTokenEmail string "json:\"id_token_email,omitempty\""
+}
+
+func readToken() (doc tokenFile) {
+	raw, _ := os.ReadFile(tokenPath)
+	_ = json.Unmarshal(raw, &doc)
+	return doc
+}
+
+func replaceFile(path string, raw []byte) {
+	_ = os.MkdirAll(filepath.Dir(path), 0o700)
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".agy-*") // several sessions may replace one file at once
+	if err != nil {
+		die(err.Error())
+	}
+	_, err = tmp.Write(raw)
+	if err := errors.Join(err, tmp.Close(), os.Rename(tmp.Name(), path)); err != nil {
+		die(err.Error())
+	}
+}
+
+// fetchToken trades a code or a refresh token for an access token and writes the token file.
+func fetchToken(ctx context.Context, form url.Values) error {
+	body, err := post(ctx, "/token", "application/x-www-form-urlencoded", "", form.Encode())
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	var got struct {
+		AccessToken  string "json:\"access_token\""
+		RefreshToken string "json:\"refresh_token\""
+		ExpiresIn    int    "json:\"expires_in\""
+	}
+	if err := json.NewDecoder(body).Decode(&got); err != nil {
+		return err
+	}
+	var who struct {
+		Email string "json:\"email\""
+	}
+	if err := postJSON(ctx, "/userinfo", got.AccessToken, object{}, &who); err != nil {
+		return err
+	}
+	doc := tokenFile{AuthMethod: "consumer", IDTokenEmail: who.Email}
+	doc.Token.AccessToken, doc.Token.TokenType, doc.Token.RefreshToken = got.AccessToken, "Bearer", got.RefreshToken
+	if got.RefreshToken == "" {
+		doc.Token.RefreshToken = form.Get("refresh_token")
+	}
+	doc.Token.Expiry = time.Now().Add(time.Duration(got.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
+	raw, _ := json.MarshalIndent(doc, "", "  ")
+	replaceFile(tokenPath, raw)
+	return nil
+}
+
+var signingIn sync.Mutex
+
+// signIn returns the access token on disk, after a refresh when it has expired.
+func signIn(ctx context.Context) (string, error) {
+	signingIn.Lock()
+	defer signingIn.Unlock()
+	doc := readToken()
+	expiry, _ := time.Parse(time.RFC3339, doc.Token.Expiry)
+	if doc.Token.AccessToken != "" && expiry.After(time.Now()) {
+		return doc.Token.AccessToken, nil
+	}
+	note("refresh", "")
+	err := fetchToken(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {doc.Token.RefreshToken}})
+	var refused *apiError
+	switch {
+	case err == nil:
+		return readToken().Token.AccessToken, nil
+	case !errors.As(err, &refused):
+		return "", fmt.Errorf("token refresh failed due to network error: %w", err)
+	case strings.Contains(refused.body, "invalid_grant"):
+		return "", errors.New("token refresh failed: oauth2: \"invalid_grant\" \"Bad Request\"")
+	}
+	return "", fmt.Errorf("token refresh failed: %w", err)
+}
+
+// loadAccount signs in, asks for the subscription and the project, and caches the project.
+func loadAccount(ctx context.Context) (access, tier string, err error) {
+	if access, err = signIn(ctx); err != nil {
+		return "", "", err
+	}
+	var got struct {
+		PaidTier struct {
+			ID string "json:\"id\""
+		} "json:\"paidTier\""
+		Project string "json:\"cloudaicompanionProject\""
+	}
+	if err := postJSON(ctx, "/v1internal:loadCodeAssist", access, object{"metadata": object{"ideType": "ANTIGRAVITY"}}, &got); err != nil {
+		return "", "", err
+	}
+	replaceFile(filepath.Join(cliDir, "cache", "default_project_id.txt"), []byte(got.Project))
+	return access, got.PaidTier.ID, nil
+}
+
+func usage(ctx context.Context) {
+	note("usage", "")
+	access, _, err := loadAccount(ctx)
+	var quota object
+	if err == nil {
+		err = postJSON(ctx, "/v1internal:retrieveUserQuotaSummary", access, object{}, &quota)
+	}
+	out := json.NewEncoder(os.Stdout)
+	out.SetEscapeHTML(false)
+	if err != nil {
+		_ = out.Encode(object{"status": "ERROR", "error": "Eligibility check failed: " + err.Error()})
+		os.Exit(1)
+	}
+	_ = out.Encode(object{"command": object{"name": "usage", "data": quota}})
+}
+
+func login(ctx context.Context) {
+	note("login", "")
+	if st, err := os.Stdin.Stat(); err != nil || st.Mode()&os.ModeCharDevice == 0 {
+		die("agy login needs a terminal")
+	}
+	if body, err := post(ctx, "/reachable", "text/plain", "", ""); err != nil {
+		die("couldn't log in: " + err.Error())
+	} else {
+		body.Close()
+	}
+	var nonce [16]byte
+	_, _ = rand.Read(nonce[:])
+	query := url.Values{
+		"client_id": {"agy"}, "response_type": {"code"}, "access_type": {"offline"}, "state": {hex.EncodeToString(nonce[:])},
+		"redirect_uri": {"https://antigravity.google/oauth-callback"},
+	}
+	fmt.Printf("\x1b[1mOpen this link to log in with Google:\x1b[0m\n\n  https://accounts.google.com/o/oauth2/v2/auth?%s\n\nThen paste the authorization code and press Enter:\n", query.Encode())
+	code, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil {
+		die("couldn't log in: " + err.Error())
+	}
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {strings.TrimSpace(code)}}
+	if err := fetchToken(ctx, form); err != nil {
+		var refused *apiError
+		if errors.As(err, &refused) && strings.Contains(refused.body, "invalid_grant") {
+			die("couldn't log in: token exchange failed: oauth2: \"invalid_grant\" \"Malformed auth code.\"")
+		}
+		die("couldn't log in: " + err.Error())
+	}
+	fmt.Println("Logged in")
+}
+
+// session is one ACP conversation.
+type session struct {
+	id       string
+	model    string
+	level    string
+	contents []any
+	cancel   context.CancelFunc
+}
+
+var models = []string{"gemini-2.5-flash", "gemini-2.5-pro", "claude-sonnet-5-5", "claude-sonnet-5-5-high"}
+var levels = []string{"low", "medium", "high"}
+
+type message struct {
+	ID     json.RawMessage "json:\"id\""
+	Method string          "json:\"method\""
+	Params json.RawMessage "json:\"params\""
+}
+
+type params struct {
+	SessionID string  "json:\"sessionId\""
+	ConfigID  string  "json:\"configId\""
+	Value     string  "json:\"value\""
+	Prompt    []block "json:\"prompt\""
+}
+
+type block struct {
+	Type     string "json:\"type\""
+	Text     string "json:\"text\""
+	MimeType string "json:\"mimeType\""
+	Data     string "json:\"data\""
+}
+
+var sending sync.Mutex
+
+func send(v object) {
+	v["jsonrpc"] = "2.0"
+	raw, _ := json.Marshal(v)
+	sending.Lock()
+	defer sending.Unlock()
+	_, _ = os.Stdout.Write(append(raw, '\n'))
+}
+
+func reply(id json.RawMessage, result any) { send(object{"id": id, "result": result}) }
+
+func refuse(id json.RawMessage, code int, text string) {
+	send(object{"id": id, "error": object{"code": code, "message": text}})
+}
+
+func logError(attempt int, err error) {
+	appendLine(logFile, fmt.Sprintf("E%s %d run.go:42] Run: attempt %d failed: %v", time.Now().Format("0102 15:04:05.000000"), os.Getpid(), attempt, err))
+}
+
+// fail logs why Google refused, which agy's own answer only hints at.
+func fail(id json.RawMessage, err error) {
+	var refused *apiError
+	if !errors.As(err, &refused) {
+		logError(1, err)
+		refuse(id, -32000, "Authentication required")
+		return
+	}
+	logError(1, err)
+	status := map[int]string{400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED", 429: "RESOURCE_EXHAUSTED"}[refused.status]
+	if refused.status == http.StatusTooManyRequests {
+		logError(2, err) // the retries themselves are left out, so that one turn is one request to Google
+	}
+	refuse(id, -32000, fmt.Sprintf("API error: %s (code %d)", status, refused.status))
+}
+
+func serve() {
+	note("acp", "")
+	var mu sync.Mutex
+	sessions := map[string]*session{}
+	in := bufio.NewReader(os.Stdin)
+	for serial := 1; ; {
+		line, err := in.ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		var msg message
+		var p params
+		if json.Unmarshal(line, &msg) != nil || (len(msg.Params) > 0 && json.Unmarshal(msg.Params, &p) != nil) {
+			die("bad message: " + string(line))
+		}
+		mu.Lock()
+		s := sessions[p.SessionID]
+		mu.Unlock()
+		if s == nil && msg.Method != "initialize" && msg.Method != "session/new" {
+			if len(msg.ID) > 0 {
+				refuse(msg.ID, -32602, "unknown session "+p.SessionID)
+			}
+			continue
+		}
+		switch msg.Method {
+		case "initialize":
+			reply(msg.ID, object{"protocolVersion": 1, "_meta": object{"antigravity": object{"tier": true}}})
+		case "session/new":
+			created := &session{id: fmt.Sprintf("sess-%d-%04d", os.Getpid(), serial), model: models[0], level: "medium", cancel: func() {}}
+			serial++
+			go func() {
+				_, tier, err := loadAccount(context.Background())
+				if err != nil {
+					fail(msg.ID, err)
+					return
+				}
+				mu.Lock()
+				sessions[created.id] = created
+				mu.Unlock()
+				reply(msg.ID, object{
+					"sessionId": created.id,
+					"_meta":     object{"antigravity": object{"tier": tier}},
+					"configOptions": []any{
+						option("model", created.model, models),
+						option("thought_level", created.level, levels),
+					},
+				})
+			}()
+		case "session/set_config_option":
+			switch {
+			case p.ConfigID == "model" && slices.Contains(models, p.Value):
+				s.model = p.Value
+			case p.ConfigID == "thought_level" && slices.Contains(levels, p.Value):
+				s.level = p.Value
+			default:
+				refuse(msg.ID, -32602, "no such option: "+p.ConfigID+"="+p.Value)
+				continue
+			}
+			reply(msg.ID, object{})
+		case "session/prompt":
+			ctx, cancel := context.WithCancel(context.Background())
+			s.cancel = cancel
+			go s.prompt(ctx, msg.ID, p.Prompt)
+		case "session/cancel":
+			s.cancel()
+		case "session/close":
+			s.cancel()
+			mu.Lock()
+			delete(sessions, s.id)
+			mu.Unlock()
+			reply(msg.ID, object{})
+		default:
+			refuse(msg.ID, -32601, "unknown method "+msg.Method)
+		}
+	}
+}
+
+func option(id, current string, values []string) object {
+	var options []any
+	for _, v := range values {
+		options = append(options, object{"value": v, "name": v})
+	}
+	return object{"id": id, "type": "select", "currentValue": current, "options": options}
+}
+
+// event is one frame of Google's answer.
+type event struct {
+	Error    json.RawMessage "json:\"error\""
+	Response struct {
+		ResponseID string "json:\"responseId\""
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text      string "json:\"text\""
+					Thought   bool   "json:\"thought\""
+					Signature string "json:\"thoughtSignature\""
+				} "json:\"parts\""
+			} "json:\"content\""
+		} "json:\"candidates\""
+		Usage struct {
+			Prompt     int "json:\"promptTokenCount\""
+			Candidates int "json:\"candidatesTokenCount\""
+			Thoughts   int "json:\"thoughtsTokenCount\""
+		} "json:\"usageMetadata\""
+	} "json:\"response\""
+}
+
+func (s *session) prompt(ctx context.Context, id json.RawMessage, blocks []block) {
+	var parts []any
+	text := ""
+	for _, b := range blocks {
+		if b.Type == "image" {
+			parts = append(parts, object{"inlineData": object{"mimeType": b.MimeType, "data": b.Data}})
+			continue
+		}
+		text += b.Text
+		parts = append(parts, object{"text": b.Text})
+	}
+	note("prompt", text)
+	s.contents = append(s.contents, object{"role": "user", "parts": parts})
+	usage, err := s.generate(ctx)
+	switch {
+	case ctx.Err() != nil:
+		reply(id, object{"stopReason": "cancelled"})
+	case err != nil:
+		fail(id, err)
+	default:
+		reply(id, object{"stopReason": "end_turn", "usage": usage})
+	}
+}
+
+// generate streams one model turn to the hub.
+func (s *session) generate(ctx context.Context) (usage object, err error) {
+	access, err := signIn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	project, _ := os.ReadFile(filepath.Join(cliDir, "cache", "default_project_id.txt"))
+	raw, _ := json.Marshal(object{"model": s.model, "project": string(project), "request": object{
+		"contents":         s.contents,
+		"generationConfig": object{"thinkingConfig": object{"thinkingLevel": s.level}},
+	}})
+	body, err := post(ctx, "/v1internal:streamGenerateContent?alt=sse", "application/json", access, string(raw))
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	answer, signature, responseID := "", "", ""
+	usage = object{}
+	in := bufio.NewReader(body)
+	for {
+		line, readErr := in.ReadString('\n')
+		if data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:"); ok {
+			var ev event
+			if err := json.Unmarshal([]byte(data), &ev); err != nil {
+				return nil, err
+			}
+			if len(ev.Error) > 0 {
+				var failed struct {
+					Code int "json:\"code\""
+				}
+				_ = json.Unmarshal(ev.Error, &failed)
+				return nil, &apiError{status: failed.Code, body: strings.TrimSpace(data)}
+			}
+			responseID = ev.Response.ResponseID
+			for _, c := range ev.Response.Candidates {
+				for _, part := range c.Content.Parts {
+					if part.Signature != "" {
+						signature = part.Signature
+					}
+					kind := "agent_thought_chunk"
+					if !part.Thought {
+						kind = "agent_message_chunk"
+						answer += part.Text
+					}
+					if part.Text != "" {
+						send(object{"method": "session/update", "params": object{"sessionId": s.id, "update": object{
+							"sessionUpdate": kind, "content": object{"type": "text", "text": part.Text},
+						}}})
+					}
+				}
+			}
+			if u := ev.Response.Usage; u.Prompt > 0 {
+				usage = object{"inputTokens": u.Prompt, "outputTokens": u.Candidates + u.Thoughts, "thoughtTokens": u.Thoughts}
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return nil, readErr
+		}
+	}
+	s.contents = append(s.contents, object{"role": "model", "parts": []any{object{"text": answer}}})
+	s.record(signature, responseID)
+	return usage, nil
+}
+
+// record leaves the step in the conversation database, as the bare message of its row.
+func (s *session) record(signature, responseID string) {
+	raw, err := base64.StdEncoding.DecodeString(signature)
+	if err != nil {
+		die(err.Error())
+	}
+	if responseID == "" {
+		return
+	}
+	step := field(6, []byte(responseID))
+	if len(raw) > 0 {
+		step = append(step, field(14, raw)...)
+	}
+	replaceFile(filepath.Join(cliDir, "conversations", s.id+".db"), field(20, step))
+}
+
+func field(number uint64, value []byte) []byte {
+	out := binary.AppendUvarint(nil, number<<3|2)
+	out = binary.AppendUvarint(out, uint64(len(value)))
+	return append(out, bytes.Clone(value)...)
+}
+`
