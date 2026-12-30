@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -12,12 +13,19 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
+// maxAuthCodeBytes is far beyond any code of Google and within what a terminal takes as one line.
+const maxAuthCodeBytes = 2048
+
+const settleTimeout = 15 * time.Second
+
 type onboardBuildArgs struct {
 	accountID     int64
 	accountAPIKey string
 	name          string
 	proxyURL      string
 	clearProxy    bool
+	hintEmail     string         // what an import says about its owner
+	hinted        *AccountRecord // the account of hintEmail, when the sign-in borrowed its proxy
 }
 
 // admitOnboarding settles which proxy agy signs in through, and refuses the sign-in when that proxy may not be used.
@@ -51,6 +59,41 @@ func (e *Engine) resolveOnboardingProxy(ctx context.Context, accountID int64, ex
 	return strings.TrimSpace(rec.ProxyURL), nil
 }
 
+// hintedProxyAccount returns the account an import without a target and a proxy claims to be for, when that account has a
+// proxy: agy must not sign in without it. The claim is settled by settleOwner. nil means that there is none.
+func (e *Engine) hintedProxyAccount(ctx context.Context, in ImportAccountInput, hintEmail string) (*AccountRecord, error) {
+	if in.AccountID > 0 || in.ClearProxy || strings.TrimSpace(in.ProxyURL) != "" || hintEmail == "" {
+		return nil, nil
+	}
+	id, err := e.accounts.FindAccountByEmail(ctx, hintEmail)
+	if err != nil {
+		return nil, err
+	}
+	if id <= 0 {
+		return nil, e.checkAmbiguousHint(ctx, hintEmail)
+	}
+	rec, err := e.accounts.GetAccountRecord(ctx, id)
+	if err != nil || strings.TrimSpace(rec.ProxyURL) == "" {
+		return nil, err
+	}
+	return rec, nil
+}
+
+// checkAmbiguousHint refuses an address that several accounts share when one of them has a proxy: which one to use is
+// not for the Hub to guess, and using none would show its own address.
+func (e *Engine) checkAmbiguousHint(ctx context.Context, email string) error {
+	peers, err := e.accounts.ListAccountPeers(ctx)
+	if err != nil {
+		return err
+	}
+	for _, peer := range peers {
+		if peer.ProxyFP != "" && strings.EqualFold(strings.TrimSpace(peer.Email), email) {
+			return invalidRequest("Several accounts have this email; name account_id or proxy_url / 有多个账号使用该邮箱，请指定 account_id 或 proxy_url")
+		}
+	}
+	return nil
+}
+
 // checkOnboardingProxy checks the proxy before any credentials go to Google through it. When the request names no
 // account, the only account using the proxy is taken for the one that signs in, so that it is not refused for its own
 // exit; bindDiscoveredAccount settles that once Google has named the account.
@@ -70,12 +113,32 @@ func (e *Engine) checkOnboardingProxy(ctx context.Context, accountID int64, prox
 	return e.CheckProxyBinding(ctx, accountID, proxyURL)
 }
 
+// settleOwner decides which account the credentials belong to. Only an email that Google named finds an existing one.
+func (e *Engine) settleOwner(ctx context.Context, args *onboardBuildArgs, verifiedEmail string) error {
+	switch {
+	case args.hinted != nil:
+		if !strings.EqualFold(verifiedEmail, args.hintEmail) {
+			return &hubcore.HubError{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "account_mismatch",
+				Message:    "Imported token does not belong to the hinted account email / 导入令牌的实际邮箱与所填账号邮箱不一致",
+			}
+		}
+		// The account keeps the proxy it has by now.
+		args.accountID, args.proxyURL = args.hinted.ID, ""
+		return nil
+	case args.accountID > 0:
+		return nil
+	case verifiedEmail == "": // a new account, for which the proxy may not be another one's
+		return e.CheckProxyBinding(ctx, 0, args.proxyURL)
+	default:
+		return e.bindDiscoveredAccount(ctx, args, verifiedEmail)
+	}
+}
+
 // bindDiscoveredAccount points args at the account the Hub already has for email, with its proxy when the request
 // brought none, and judges the proxy again for the account it now belongs to.
 func (e *Engine) bindDiscoveredAccount(ctx context.Context, args *onboardBuildArgs, email string) error {
-	if args.accountID > 0 {
-		return nil
-	}
 	existingID, err := e.accounts.FindAccountByEmail(ctx, email)
 	if err != nil {
 		return err
@@ -108,12 +171,16 @@ func (e *Engine) finalizeOnboardedAccount(ctx context.Context, args onboardBuild
 		data.Status, data.VerifyURL = "error", SanitizeHTTPSURL(ae.VerifyURL)
 		data.StatusReason = "verification_required: Google requires interactive account verification / Google 要求账号完成二次身份验证"
 	}
-	if err := e.bindDiscoveredAccount(ctx, &args, found.Email); err != nil {
+	// The authorization code or the former refresh token is used up: a caller that hangs up now must not cost the new one.
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	verifiedEmail := strings.TrimSpace(found.Email)
+	if err := e.settleOwner(saveCtx, &args, verifiedEmail); err != nil {
 		return nil, err
 	}
 	data.Name = args.name // the store names a new account after its email and keeps the name of an old one
 	data.AuthType = "google_oauth"
-	data.Email, data.ProjectID = found.Email, found.ProjectID
+	data.Email, data.EmailVerified, data.ProjectID = cmp.Or(verifiedEmail, args.hintEmail), verifiedEmail != "", found.ProjectID
 	if found.PlanType != "" {
 		data.PlanType, data.PlanLabel = found.PlanType, TierLabelFor(found.PlanType)
 	}
@@ -165,6 +232,9 @@ func parseCallbackCodeAndState(raw string) (code, state string, err error) {
 		}
 	}
 	code, state = strings.TrimSpace(q.Get("code")), strings.TrimSpace(q.Get("state"))
+	if len(code) > maxAuthCodeBytes {
+		return "", "", invalidRequest("The authorization code is too long / 授权码过长")
+	}
 	if code == "" || state == "" || strings.ContainsAny(code, "\r\n\x00\x03\x04\x1b") {
 		return "", "", invalidRequest("Paste the complete callback URL: it must contain code and state / 请粘贴完整的回调地址，其中必须包含 code 和 state")
 	}

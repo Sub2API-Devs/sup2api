@@ -171,6 +171,14 @@ for line in sys.stdin:
 type countingAccountBackend struct {
 	*httpapi.StoreAccountBackend
 	saveStateCalls atomic.Int32
+	onFindByEmail  atomic.Pointer[func()] // runs before the engine looks for the account of an email
+}
+
+func (c *countingAccountBackend) FindAccountByEmail(ctx context.Context, email string) (int64, error) {
+	if hook := c.onFindByEmail.Load(); hook != nil {
+		(*hook)()
+	}
+	return c.StoreAccountBackend.FindAccountByEmail(ctx, email)
 }
 
 func (c *countingAccountBackend) SaveAccountState(ctx context.Context, accountID int64, usedRefreshToken string, up engine.AccountStateUpdate) error {

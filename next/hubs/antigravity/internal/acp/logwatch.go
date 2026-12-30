@@ -106,6 +106,9 @@ func (s logScope) classifyLine(line string) logFinding {
 		return logFinding{}
 	}
 	message := reLogHeader.ReplaceAllString(line, "")
+	if own := classifyOwn400(message, s); own != nil {
+		return own400Finding(own, line)
+	}
 	switch {
 	case reInvalidGrant.MatchString(line):
 		return logFinding{&ACPError{Status: 401, ReasonCode: "AUTH_EXPIRED", Message: clipText(message, 240), AuthRevoked: true}, severityAuth}
@@ -127,6 +130,26 @@ func (s logScope) classifyLine(line string) logFinding {
 		return logFinding{rateLimitError(message, false), severity}
 	case reAttemptFailed.MatchString(line):
 		return logFinding{&ACPError{Status: 502, Message: clipText(message, 240)}, severityTransient}
+	default:
+		return logFinding{}
+	}
+}
+
+// own400Finding weighs a 400. It is the fault of the request unless Google said otherwise, and at most explains agy's
+// error banner.
+func own400Finding(err *ACPError, line string) logFinding {
+	err.Message = clipText(err.Message, 240)
+	switch {
+	case err.ProxyUnreachable:
+		return logFinding{err, severityProxy}
+	case err.AuthRevoked:
+		return logFinding{err, severityAuth}
+	case err.Status == 403:
+		return logFinding{err, severityForbidden}
+	case err.ContentBlocked && reUpstreamError.MatchString(line):
+		return logFinding{err, severityContent}
+	case reAttemptFailed.MatchString(line):
+		return logFinding{err, severityTransient}
 	default:
 		return logFinding{}
 	}

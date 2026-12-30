@@ -16,10 +16,13 @@ const proxyTestTimeout = 20 * time.Second
 const ProxyTestTarget = "https://daily-cloudcode-pa.googleapis.com"
 
 var (
-	reHTMLPage       = regexp.MustCompile(`(?i)<html|<!doctype html`)
-	reHTMLForbidden  = regexp.MustCompile(`(?i)\b403\b|access denied|forbidden`)
-	reRegionRefused  = regexp.MustCompile(`(?i)UNSUPPORTED_LOCATION|RESTRICTED_NETWORK|location is not supported`)
-	reGoogleAnswered = regexp.MustCompile(`(?i)UNAUTHENTICATED|\b401\b|invalid authentication credentials|saved token invalid|invalid_grant|not logged in`)
+	reHTMLPage      = regexp.MustCompile(`(?i)<html|<!doctype html`)
+	reHTMLForbidden = regexp.MustCompile(`(?i)\b403\b|access denied|forbidden`)
+	reRegionRefused = regexp.MustCompile(`(?i)UNSUPPORTED_LOCATION|RESTRICTED_NETWORK|location is not supported`)
+	// A bare 401 may come from the proxy and "not logged in" from agy itself: only what Google alone says counts. The
+	// name of a Google host is in the errors of a dead proxy too, as is `oauth2: cannot fetch token`.
+	reGoogleAnswered = regexp.MustCompile(`(?i)oauth2:\s*\\*"[a-z_]+|invalid authentication credentials|rpc error:.*Unauthenticated` +
+		`|googleapis\.com.*(?:invalid_grant|Unauthenticated)|(?:invalid_grant|Unauthenticated).*googleapis\.com`)
 )
 
 // TestProxy sends agy to Google through proxyURL with credentials that cannot work: Google refusing them proves that

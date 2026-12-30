@@ -84,7 +84,8 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 	w, err := startWorker(runCtx, home, spec, slot, in)
 	p.mu.Lock()
 	changed, closed, ended := slot.removals != removals || slot.outdates(in.CredVersion), p.closed, endedByPool(runCtx)
-	if err == nil && !changed && !closed && ended == nil {
+	refused := checkRequiredProxy(p.requireProxy, spec.proxyURL) // it may be required since the start began
+	if err == nil && !changed && !closed && refused == nil && ended == nil {
 		w.creds.overlap = overlap
 		p.workers[in.AccountID] = w
 		w.lease()
@@ -100,6 +101,8 @@ func (p *Pool) acquireWorker(ctx context.Context, in TurnInput) (*worker, error)
 		return nil, errAccountChanged()
 	case closed:
 		return nil, errPoolClosed()
+	case refused != nil:
+		return nil, refused
 	case ended != nil:
 		return nil, ended
 	}

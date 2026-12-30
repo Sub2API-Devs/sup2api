@@ -20,7 +20,6 @@ type DiscoverInput struct {
 	RequireProxy bool
 	RefreshToken string
 	AccessToken  string
-	HintEmail    string
 }
 
 // DiscoveredAccount is what agy found out about the owner of some credentials, and the credentials as agy left them.
@@ -28,7 +27,7 @@ type DiscoveredAccount struct {
 	RefreshToken string
 	AccessToken  string
 	ExpiresAt    time.Time
-	Email        string
+	Email        string // from Google; empty when agy learned none, as with an access token alone
 	ProjectID    string
 	PlanType     string
 }
@@ -49,7 +48,8 @@ func (p *Pool) DiscoverAccount(ctx context.Context, in DiscoverInput) (*Discover
 	if refresh != "" {
 		access, expiry = "", time.Time{} // expired, so that agy fetches a new one
 	}
-	if err := writeOAuthTokenDoc(oauthTokenPath(home.HomeDir), access, refresh, strings.TrimSpace(in.HintEmail), expiry); err != nil {
+	// No email goes in, so an email that comes out is one agy got from Google.
+	if err := writeOAuthTokenDoc(oauthTokenPath(home.HomeDir), access, refresh, "", expiry); err != nil {
 		return nil, asTurnError(ctx, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, discoverTimeout)

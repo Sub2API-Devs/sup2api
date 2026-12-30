@@ -74,7 +74,7 @@ docker build -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
 | `ANTIGRAVITY_HUB_BOOTSTRAP_ADMIN_API_KEY` | 空 | 启动时写入的管理密钥（`agh_adm_...`）；不设就在管理台创建 |
 | `ANTIGRAVITY_HUB_CLI_BIN` | `/usr/local/bin/agy` | `agy` 的路径，**只能在这里改**，管理台和插件里只读 |
 | `ANTIGRAVITY_HUB_STATE_DIR` | 镜像内 `/app/state` | 每个账号的 `agy` 状态目录，权限 `0700`，里面有明文令牌 |
-| `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY` | `false` | 允许账号代理使用内网地址，包括解析到内网的域名 |
+| `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY` | `false` | 允许账号代理使用内网 IP、`localhost` 和不带域名后缀的主机名；云元数据地址始终拒绝 |
 | `ANTIGRAVITY_HUB_ALLOW_PRIVATE` | `false` | 允许内网上游，只用于测试 |
 | `ANTIGRAVITY_HUB_TRUSTED_PROXIES` | `127.0.0.1`、`::1` | 可信反向代理的 IP 或 CIDR |
 | `ANTIGRAVITY_HUB_MAX_BODY_MB` | `256` | 请求体上限（MiB） |
@@ -124,7 +124,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 
 ### 3.3 出口
 
-**没配代理的账号直连，配了代理的账号所有请求都走代理。** 代理不通就报错，不会改为直连；`socks5://` 按 `socks5h://` 使用，域名由代理端解析。更换或清除代理、打开 `require_proxy` 时，受影响账号正在运行的 `agy` 立即结束。
+**没配代理的账号直连，配了代理的账号所有请求都走代理。** 代理不通就报错，不会改为直连；配置的 `proxy_url` 原样写入 `agy` 的 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`，Hub 不改写协议头：填 `socks5://` 就传 `socks5://`，填 `socks5h://` 就传 `socks5h://`。更换或清除代理、打开 `require_proxy` 时，受影响账号正在运行的 `agy` 立即结束。
 
 | 设置 | 默认 | 建议 | 说明 |
 |---|---|---|---|
@@ -229,7 +229,7 @@ Hub 不再联网查询出口 IP。`block_shared_egress` 和 `block_tainted_ip` �
 | 所有请求 `503 local_bridge_unavailable` | `agy` 不能执行；看 `/healthz` 的 `agy_available` 与 `ANTIGRAVITY_HUB_CLI_BIN` |
 | 带 PDF、音视频或 `fileData` 的请求返回 `400` | `agy` 不支持这类附件，改用图片或文本 |
 | `502 proxy_error` | 账号代理不通、代理返回 HTML 403，或出口地区不受支持。不会停用账号 |
-| 配好的代理被拒绝，账号显示“代理未同步”，测试账号和刷新用量也报错 | 代理是内网地址，或域名解析到内网。确实要用时设 `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY=true` |
+| 配好的代理被拒绝，账号显示“代理未同步”，测试账号和刷新用量也报错 | 代理地址的协议或格式不对，或主机写的是 `localhost`、不带域名后缀的名字，或回环、内网、链路本地 IP。Hub 只检查地址本身：主进程不联网（`NoEgress`），有意不在本机解析代理域名，所以解析到内网的域名不会被拦下。确实要用内网代理时设 `ANTIGRAVITY_HUB_ALLOW_PRIVATE_PROXY=true` |
 | 打开 `block_*` 后账号不能用 | 账号详情里的出口结论与警告 |
 | 用量没满，却返回 `429 account_quota_exhausted` | 家庭组里有账号被封，或同组的周配额已用完；看账号详情的“家庭组关联情况” |
 | 流式回答中途报错后，账号仍在接收请求 | 核心目前不根据 200 之后的错误停用账号，下一次请求失败时才会 |

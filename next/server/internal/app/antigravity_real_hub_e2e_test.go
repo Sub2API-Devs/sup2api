@@ -1984,18 +1984,18 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 		dead := "http://" + closedAddr(t)
 		for _, tc := range []struct {
 			name, proxy   string
-			env           string // HTTPS_PROXY of agy
 			used          func() int
 			status        int
 			code          string
 			generateCode  string // of a call of an account with this proxy
 			generateState int
 		}{
-			{"http", trackingProxyURL, trackingProxyURL, func() int { return trackingProxy.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
-			{"socks5", "socks5://" + socks.addr, "socks5h://" + socks.addr, func() int { return socks.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
-			{"dead", dead, dead, nil, http.StatusBadGateway, "proxy_error", "proxy_error", http.StatusBadGateway},
-			{"dead socks5", "socks5://" + strings.TrimPrefix(dead, "http://"), "socks5h://" + strings.TrimPrefix(dead, "http://"), nil, http.StatusBadGateway, "proxy_error", "proxy_error", http.StatusBadGateway},
-			{"waf", waf.URL, waf.URL, nil, http.StatusForbidden, "waf_blocked", "proxy_error", http.StatusBadGateway},
+			{"http", trackingProxyURL, func() int { return trackingProxy.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
+			{"socks5", "socks5://" + socks.addr, func() int { return socks.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
+			{"socks5h", "socks5h://" + socks.addr, func() int { return socks.countHost(googleHost) }, http.StatusOK, "", "", http.StatusOK},
+			{"dead", dead, nil, http.StatusBadGateway, "proxy_error", "proxy_error", http.StatusBadGateway},
+			{"dead socks5", "socks5://" + strings.TrimPrefix(dead, "http://"), nil, http.StatusBadGateway, "proxy_error", "proxy_error", http.StatusBadGateway},
+			{"waf", waf.URL, nil, http.StatusForbidden, "waf_blocked", "proxy_error", http.StatusBadGateway},
 		} {
 			used := func() int {
 				if tc.used == nil {
@@ -2011,7 +2011,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			if tc.used != nil && used() == before {
 				t.Errorf("%s: proxies/test did not use the proxy", tc.name)
 			}
-			if tests := realHub.agyCalls(t, "usage", 0); tests[len(tests)-1].Proxy != tc.env || !strings.Contains(tests[len(tests)-1].Home, "oauth-staging") {
+			if tests := realHub.agyCalls(t, "usage", 0); tests[len(tests)-1].Proxy != tc.proxy || !strings.Contains(tests[len(tests)-1].Home, "oauth-staging") {
 				t.Errorf("%s: agy tested the proxy as %+v", tc.name, tests[len(tests)-1])
 			}
 
@@ -2030,7 +2030,7 @@ func TestAntigravityRealHubTwoNodeEndToEnd(t *testing.T) {
 			if got := mockGoogle.callCountFor("acct2") - answered; (got > 0) != (tc.generateState == http.StatusOK) {
 				t.Errorf("%s: %d calls got to Google", tc.name, got)
 			}
-			if starts := realHub.agyCalls(t, "acp", remote2ID); starts[len(starts)-1].Proxy != tc.env {
+			if starts := realHub.agyCalls(t, "acp", remote2ID); starts[len(starts)-1].Proxy != tc.proxy {
 				t.Errorf("%s: agy ran as %+v", tc.name, starts[len(starts)-1])
 			}
 			if acc := hubStatusOf(t, remote2ID); acc.Get("status").String() != "active" || acc.Get("ban_code").String() != "" {

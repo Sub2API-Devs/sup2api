@@ -158,19 +158,16 @@ func (p *Pool) LeftCredentials(accountID int64, refreshToken string) AccountStat
 	return AccountState{RotatedRefresh: rotated, AccessToken: disk.access, ExpiresAt: disk.expiry, DiscoveredEmail: disk.email, ProjectID: readCloudProject(homeDir)}
 }
 
-// SetRequireProxy says whether agy may only run through a proxy. Switching it on ends everything that runs without.
+// SetRequireProxy says whether agy may only run through a proxy. Switching it on ends every process that has none at
+// once, running turns included. The switch and the choice of what ends are one step under Pool.mu, so a process is
+// either seen here or finds the proxy required when it is about to start or to join the workers.
 func (p *Pool) SetRequireProxy(required bool) {
 	p.mu.Lock()
 	p.requireProxy = required
-	p.mu.Unlock()
-	if required {
-		p.EvictUnproxied()
+	if !required {
+		p.mu.Unlock()
+		return
 	}
-}
-
-// EvictUnproxied stops every agy process that has no proxy at once, running turns included.
-func (p *Pool) EvictUnproxied() {
-	p.mu.Lock()
 	doomed := p.takeWorkersLocked(func(w *worker) bool { return w.spec.proxyURL == "" })
 	var runs []*accountRun
 	for _, slot := range p.slots {

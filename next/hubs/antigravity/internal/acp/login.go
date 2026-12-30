@@ -195,9 +195,10 @@ func (p *Pool) CompleteLoginSession(ctx context.Context, sessionID, code string)
 
 // exchange types the code and waits until agy has written the token file and exited.
 func (s *loginSession) exchange(ctx context.Context, code string) error {
-	timeout := time.After(loginExchangeTimeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, loginExchangeTimeout, errLoginTimeout())
+	defer cancel()
 	before := s.output.size()
-	if _, err := io.WriteString(s.terminal.input, code+s.terminal.enter); err != nil && !isClosed(s.exited) {
+	if err := s.enter(ctx, code); err != nil {
 		return err
 	}
 	poll := time.NewTicker(100 * time.Millisecond)
@@ -217,11 +218,34 @@ func (s *loginSession) exchange(ctx context.Context, code string) error {
 		select {
 		case <-poll.C:
 		case <-s.exited:
-		case <-timeout:
-			return &ACPError{Status: 504, Message: "agy did not finish the login in time"}
 		case <-ctx.Done():
-			return ctx.Err()
+			return context.Cause(ctx)
 		}
+	}
+}
+
+func errLoginTimeout() *ACPError {
+	return &ACPError{Status: 504, Message: "agy did not finish the login in time"}
+}
+
+// enter types a line. An agy that reads nothing blocks the write until ctx ends; the caller then discards the session,
+// which closes the terminal and with it ends the write.
+func (s *loginSession) enter(ctx context.Context, line string) error {
+	written := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(s.terminal.input, line+s.terminal.enter)
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		if isClosed(s.exited) { // what it printed says more
+			return nil
+		}
+		return err
+	case <-s.exited:
+		return nil
+	case <-ctx.Done():
+		return context.Cause(ctx)
 	}
 }
 

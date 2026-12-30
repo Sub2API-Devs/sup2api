@@ -264,7 +264,7 @@ func BuildAccountEnv(homeDir, proxyURL, timezone, autoCompactOverride string, pr
 	if prof.Editor != "" {
 		env = append(env, "EDITOR="+prof.Editor)
 	}
-	if cleanProxy := upgradeSOCKS5(proxyURL); cleanProxy != "" {
+	if cleanProxy := strings.TrimSpace(proxyURL); cleanProxy != "" {
 		env = append(env,
 			"HTTPS_PROXY="+cleanProxy,
 			"HTTP_PROXY="+cleanProxy,
@@ -275,12 +275,4 @@ func BuildAccountEnv(homeDir, proxyURL, timezone, autoCompactOverride string, pr
 		)
 	}
 	return env
-}
-
-func upgradeSOCKS5(proxyRaw string) string {
-	trimmed := strings.TrimSpace(proxyRaw)
-	if len(trimmed) >= len("socks5://") && strings.EqualFold(trimmed[:len("socks5://")], "socks5://") {
-		return "socks5h://" + trimmed[len("socks5://"):]
-	}
-	return trimmed
 }
