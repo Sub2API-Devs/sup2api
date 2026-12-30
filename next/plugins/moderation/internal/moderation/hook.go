@@ -539,7 +539,7 @@ func (p *Plugin) runPost(m *moderation) {
 		}
 		// Nothing is left to send: all has passed, or the rest is images the
 		// flow drops. A request with a replayed hit is counted as that alone.
-		if m.allPassed(cached.passed) || (len(cached.passed) > 0 && !m.leavePassed(cached.passed)) {
+		if !m.leavePassed(cached.passed) {
 			if cached.hit == nil {
 				p.passCached(m)
 			}

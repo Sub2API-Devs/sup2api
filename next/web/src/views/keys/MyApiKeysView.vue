@@ -138,12 +138,14 @@ const updating = ref(new Set<number>())
  * Puts a key as the server answered into the row the list holds of it now:
  * the row that was acted on may have been replaced by a reload since (a bulk
  * action finishing, the search), and what is written to the old one is never
- * seen. A key the page no longer shows is fetched with the list.
+ * seen. A key the page no longer shows is fetched with the list. A list still
+ * loading may have been read before the change and would put the old values
+ * back: it is asked for again, which drops that answer.
  */
 function refresh(k: ApiKey) {
   const row = list.items.value.find((r) => r.id === k.id)
   if (row) Object.assign(row, k)
-  else list.reload()
+  if (!row || list.loading.value) void list.reload()
   return row
 }
 

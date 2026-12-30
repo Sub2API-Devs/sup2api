@@ -2,7 +2,7 @@
 // colours, shared by every list that shows limits: accounts and API keys.
 import { formatCompact } from '@/utils/format'
 
-export type LimitFigureKey = 'concurrency' | 'rpm' | 'tpm' | 'sessions'
+type LimitFigureKey = 'concurrency' | 'rpm' | 'tpm' | 'sessions'
 
 /** One figure: what is used now (undefined = the counter was not reported) and the cap (0 = none). */
 export interface LimitFigure {
