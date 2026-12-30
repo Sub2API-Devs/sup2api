@@ -1503,16 +1503,14 @@ func wantOfficialCodexRequest(t *testing.T, openAI *realHubMockOpenAI) {
 	if !ok {
 		t.Fatal("no turn reached the upstream")
 	}
-	for name, want := range map[string]string{ // codex-rs 0.180.0 on macOS; the stand-in neither compresses nor accepts zstd
-		"Originator": "Codex Desktop", "Accept": "text/event-stream", "Accept-Encoding": "zstd,gzip", "Content-Encoding": "zstd", "Content-Type": "application/json",
+	for name, want := range map[string]string{ // codex-rs 0.180.0; the stand-in neither compresses nor accepts zstd
+		"Accept": "text/event-stream", "Accept-Encoding": "zstd,gzip", "Content-Encoding": "zstd", "Content-Type": "application/json",
 	} {
 		if got := req.Headers.Get(name); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	if ua := req.Headers.Get("User-Agent"); !strings.HasPrefix(ua, "Codex Desktop/0.180.0 (Mac OS ") {
-		t.Errorf("User-Agent = %q", ua)
-	}
+	wantLinuxTUI(t, "the turn", req.Headers.Get("Originator"), req.Headers.Get("User-Agent"))
 	if id := req.Headers.Get("Session-Id"); len(id) != 36 || id != req.Headers.Get("Thread-Id") {
 		t.Errorf("Session-Id %q, Thread-Id %q", id, req.Headers.Get("Thread-Id"))
 	}

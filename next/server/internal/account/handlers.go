@@ -1012,6 +1012,11 @@ func (in *input) changedFields(p *prepared, proxyMoved bool) []string {
 	return out
 }
 
+// sameProxy reports whether two proxy references, nil for none, are equal.
+func sameProxy(a, b *int64) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
 const (
 	maxModels      = manifest.MaxAccountModels
 	maxRPMLimit    = manifest.MaxAccountRateLimit

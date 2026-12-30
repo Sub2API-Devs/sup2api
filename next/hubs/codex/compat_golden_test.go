@@ -693,6 +693,8 @@ func TestGoldenSettingsAnswersByteForByte(t *testing.T) {
 	hub := startGoldenHub(t, g, http.NotFoundHandler())
 	ctx, admin := t.Context(), g.Deployment.AdminKey
 	for _, tc := range g.Settings {
+		// The only key added since: deployed plugins skip what they do not know in an answer.
+		want := strings.Replace(tc.Answer, `,"session_pool_size":`, `,"require_proxy":false,"session_pool_size":`, 1)
 		// As a row of the deployed database, read at startup.
 		if err := hub.st.SaveHubSettings(ctx, []byte(tc.Submitted)); err != nil {
 			t.Fatal(err)
@@ -700,12 +702,12 @@ func TestGoldenSettingsAnswersByteForByte(t *testing.T) {
 		if err := httpapi.SyncSettingsFromStore(ctx, hub.st, hub.eng); err != nil {
 			t.Fatal(err)
 		}
-		if status, _, body := hub.call(t, http.MethodGet, "/api/v1/settings", admin, ""); status != http.StatusOK || body != tc.Answer {
-			t.Errorf("stored %s\n GET = %d %s\nwant %s", tc.Submitted, status, body, tc.Answer)
+		if status, _, body := hub.call(t, http.MethodGet, "/api/v1/settings", admin, ""); status != http.StatusOK || body != want {
+			t.Errorf("stored %s\n GET = %d %s\nwant %s", tc.Submitted, status, body, want)
 		}
 		// As a submission of the plugin or the console.
-		if status, _, body := hub.call(t, http.MethodPut, "/api/v1/settings", admin, tc.Submitted); status != http.StatusOK || body != tc.Answer {
-			t.Errorf("PUT %s = %d %s\nwant %s", tc.Submitted, status, body, tc.Answer)
+		if status, _, body := hub.call(t, http.MethodPut, "/api/v1/settings", admin, tc.Submitted); status != http.StatusOK || body != want {
+			t.Errorf("PUT %s = %d %s\nwant %s", tc.Submitted, status, body, want)
 		}
 		if stored, err := hub.st.GetHubSettings(ctx); err != nil || string(stored) != tc.Stored {
 			t.Errorf("PUT %s stored %s, %v\nwant %s", tc.Submitted, stored, err, tc.Stored)
