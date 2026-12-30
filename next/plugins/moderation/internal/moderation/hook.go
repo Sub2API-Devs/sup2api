@@ -64,7 +64,7 @@ type moderation struct {
 	flow   *liveFlow
 	snap   *snapshot
 	chunks []*chunk
-	plan   *plan // segment hashes and pieces for the verdict cache
+	plan   *plan // segment hashes for the verdict cache
 	// asked: the reading of the last lookup of the verdict cache for this
 	// request; its run stores the verdicts with it (settleVerdicts).
 	asked  reading
