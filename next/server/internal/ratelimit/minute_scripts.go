@@ -7,10 +7,14 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// admissionTTL is how long an admission is remembered: longer than go-redis
+// admissionTTL is how long an admission, a settlement or a release is
+// remembered, so that repeating it changes nothing: longer than go-redis
 // takes over all the tries of one call, about 22 s by default (4 reads timing
 // out after 5 s each and the backoff between them).
 const admissionTTL = time.Minute
+
+// admissionTTLMs is admissionTTL as the scripts take it.
+var admissionTTLMs = strconv.FormatInt(admissionTTL.Milliseconds(), 10)
 
 // segments is the prelude of every script, whose ARGV[1] is clock. A script
 // reads all it needs before it writes.
@@ -140,21 +144,25 @@ for i=0,sets-1 do
     end
   end
 end
-redis.call('SET',admission,int(now),'PX',` + strconv.FormatInt(admissionTTL.Milliseconds(), 10) + `)
+redis.call('SET',admission,int(now),'PX',` + admissionTTLMs + `)
 return {1,now}`)
 
 // settle replaces reservations by what the request really used. KEYS: the
-// tokens keys. ARGV: clock, rate window ms, the ms the request was admitted
-// at, actual tokens, then per key the tokens reserved there. A reservation
-// still in the window is replaced in its own segment. One that already left
-// (a stream longer than the window) was counted for the whole window, so only
-// what the request used beyond it is added, in the current segment; the same
-// goes for a key with no reservation.
+// tokens keys, then the key of this settlement, which remembers for
+// admissionTTL that it was made: go-redis repeating a call whose answer was
+// lost settles nothing twice. ARGV: clock, rate window ms, the ms the request
+// was admitted at, actual tokens, then per key the tokens reserved there. A
+// reservation still in the window is replaced in its own segment. One that
+// already left (a stream longer than the window) was counted for the whole
+// window, so only what the request used beyond it is added, in the current
+// segment; the same goes for a key with no reservation.
 var settle = redis.NewScript(segments + `
+local settlement=KEYS[#KEYS]
+if redis.call('GET',settlement) then return 1 end
 local cur,_,ttl=span(tonumber(ARGV[2]))
 local at=span(tonumber(ARGV[2]),tonumber(ARGV[3]))
 local actual=tonumber(ARGV[4])
-for i=1,#KEYS do
+for i=1,#KEYS-1 do
   local reserved=tonumber(ARGV[4+i])
   if reserved>0 and at>=cur-SEGMENTS then
     if actual~=reserved then add(KEYS[i],cur,at,actual-reserved,ttl) end
@@ -162,6 +170,7 @@ for i=1,#KEYS do
     add(KEYS[i],cur,cur,actual-reserved,ttl)
   end
 end
+redis.call('SET',settlement,'1','PX',` + admissionTTLMs + `)
 return 1`)
 
 // readWindows returns, per set, the requests, tokens and sessions of its
@@ -182,13 +191,16 @@ return out`)
 // release forgets session in every set: the segment it was last seen in,
 // while inside the window, counts one session less. A remembered session
 // also leaves the members; one counted once was seen in the segment of the
-// ms it was admitted at. KEYS: per set its session counts and members keys.
-// ARGV: clock, session, the ms a session counted once was admitted at (0 =
-// remembered), then per set its session window ms.
+// ms it was admitted at. KEYS: per set its session counts and members keys,
+// then the key of this release, remembered as a settlement's. ARGV: clock,
+// session, the ms a session counted once was admitted at (0 = remembered),
+// then per set its session window ms.
 var release = redis.NewScript(segments + `
+local released=KEYS[#KEYS]
+if redis.call('GET',released) then return 1 end
 local session=ARGV[2]
 local once=tonumber(ARGV[3])
-for i=0,#KEYS/2-1 do
+for i=0,(#KEYS-1)/2-1 do
   local w=tonumber(ARGV[4+i])
   local cur,_,ttl=span(w)
   local seen
@@ -201,4 +213,5 @@ for i=0,#KEYS/2-1 do
   end
   if seen then add(KEYS[2*i+1],cur,seen,-1,ttl) end
 end
+redis.call('SET',released,'1','PX',` + admissionTTLMs + `)
 return 1`)

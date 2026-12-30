@@ -8,18 +8,6 @@ import (
 // Between a run and the verdict cache: what a queued job leaves out because it
 // has passed, and what the runs of a request store.
 
-// allPassed reports whether every segment of the chunks is in passed.
-func (m *moderation) allPassed(passed map[[32]byte]bool) bool {
-	for _, ch := range m.chunks {
-		for _, s := range ch.segs {
-			if !passed[m.plan.keys[s]] {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // leavePassed leaves the segments in passed out of the chunks of a queued job,
 // by the rule of makePlan: in a mixed flow an image that has not passed keeps
 // the text of its request. It reports whether a chunk is left.
@@ -63,8 +51,8 @@ func (m *moderation) imageKeys() (keys [][32]byte) {
 // stored for the set of segments of the chunk, unless it holds a URL image an
 // auditor takes (the content can change behind the same address); a pass
 // (also an overturned one) counts for the chunk's segments unless a whole
-// stage was skipped. A segment is stored as a pass when every chunk holding it
-// passed. A URL image an auditor could have received is never stored as a
+// stage was skipped. A segment no chunk holds (sampled out, makePlan) is not
+// stored. A URL image an auditor could have received is never stored as a
 // pass, for the same reason; the segments beside it are.
 //
 // An image counts only when an auditor received it in a call that judged: one
@@ -119,7 +107,7 @@ func (p *Plugin) settleVerdicts(m *moderation, runs []Trace) {
 	if m.plan == nil || m.cfg.cacheTTL <= 0 {
 		return
 	}
-	passed := map[int]int{}
+	passed := map[int]bool{}
 	var hits []storedHit
 	at := p.now().Unix()
 	for i := range min(len(runs), len(m.chunks)) {
@@ -133,25 +121,25 @@ func (p *Plugin) settleVerdicts(m *moderation, runs []Trace) {
 		case run.judgedUnpassedImage():
 			// Nothing is stored: judged as a whole again the next time.
 		case !run.stageSkipped():
-			countPassed(passed, ch, run)
+			markPassed(passed, ch, run)
 		}
 	}
 	var passes [][32]byte
 	for s, key := range m.plan.keys {
-		if n := passed[s]; n > 0 && n == m.plan.pieces[s] {
+		if passed[s] {
 			passes = append(passes, key)
 		}
 	}
 	p.storeVerdicts(p.scopeNow(m.flow), passes, hits, at, m.cfg.cacheTTL, m.asked)
 }
 
-// countPassed counts the segments of ch, whose run passed, in passed: all but
+// markPassed marks the segments of ch, whose run passed, in passed: all but
 // the images the pass says nothing about (unreceived).
-func countPassed(passed map[int]int, ch *chunk, run *Trace) {
+func markPassed(passed map[int]bool, ch *chunk, run *Trace) {
 	skipped := unreceived(ch, run.passedImages)
 	for _, s := range ch.segs {
 		if !skipped[s] {
-			passed[s]++
+			passed[s] = true
 		}
 	}
 }
@@ -202,11 +190,9 @@ func (m *moderation) hitKeys(ch *chunk, run *Trace) [][32]byte {
 func (m *moderation) sentKeys(ch *chunk, run *Trace) [][32]byte {
 	skipped := unreceived(ch, run.receivedImages)
 	var keys [][32]byte
-	last := -1
 	for _, part := range ch.parts {
-		if part.seg != last && !skipped[part.seg] {
+		if !skipped[part.seg] {
 			keys = append(keys, m.plan.keys[part.seg])
-			last = part.seg
 		}
 	}
 	return keys
