@@ -17,6 +17,7 @@ import (
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 type fakeHubServer struct {
@@ -130,12 +131,12 @@ func TestDeviceFlowAndPollLockThroughCodexHub(t *testing.T) {
 	hub := newFakeHubServer(t)
 	p := newTestPlugin(hub.srv.URL)
 	h := startPlugin(t, p)
-	p.host = &reauthHost{
-		Host: p.host,
+	p.acct.SetHost(&reauthHost{
+		Host: p.Host(),
 		accounts: map[int64]*pluginv1.Account{
 			7: {Id: 7, Platform: "openai", Type: TypeDevice, CredentialsJson: `{"account_api_key":"cxh_ak_prev_7"}`},
 		},
-	}
+	})
 
 	hub.on(acctpkg.HubOAuthDeviceStartPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		if r.Header.Get("Authorization") != "Bearer "+defaultHubAdminKey {
@@ -148,10 +149,7 @@ func TestDeviceFlowAndPollLockThroughCodexHub(t *testing.T) {
 		replyHub(200, `{"data":{"session_id":"hub-dev-1","verification_url":"https://auth.openai.com/codex/device","user_code":"ABCD-1234","interval":5,"expires_in":900}}`)(w, r, body)
 	})
 
-	rStart := h.Do("POST", "/auth/device/start", nil, map[string]any{
-		"proxy_url":  "http://127.0.0.1:8899",
-		"account_id": 7,
-	})
+	rStart := doWithProxyTicket(t, h, "/auth/device/start", 8899, map[string]any{"account_id": 7})
 	if rStart.GetStatus() != 200 {
 		t.Fatalf("device start = %d %s", rStart.GetStatus(), rStart.GetBody())
 	}
@@ -163,7 +161,7 @@ func TestDeviceFlowAndPollLockThroughCodexHub(t *testing.T) {
 
 	// Lock contention returns pending without hitting codex-hub.
 	ctx := context.Background()
-	lockName := pollLockName(start.SessionID)
+	lockName := subhubclient.PollLockName(start.SessionID)
 	if !pluginsdk.ValidLockName(lockName) {
 		t.Fatalf("invalid lock name %q", lockName)
 	}
@@ -231,8 +229,8 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 	p := newTestPlugin(hub.srv.URL)
 	h := startPlugin(t, p)
 
-	p.host = &reauthHost{
-		Host: p.host,
+	p.acct.SetHost(&reauthHost{
+		Host: p.Host(),
 		accounts: map[int64]*pluginv1.Account{
 			15: {
 				Id:              15,
@@ -241,9 +239,9 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 				CredentialsJson: `{"account_api_key":"cxh_ak_stored_15"}`,
 			},
 		},
-	}
+	})
 
-	hub.on(acctpkg.HubAccountInfoPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
+	hub.on(subhubclient.HubAccountInfoPath, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		auth := r.Header.Get("Authorization")
 		if auth != "Bearer cxh_ak_direct_9" && auth != "Bearer cxh_ak_stored_15" {
 			replyHub(401, `{"error":{"code":"invalid_api_key","message":"invalid key"}}`)(w, r, body)
@@ -286,7 +284,7 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 	}
 
 	// 2. Masked "******" on /auth/key/verify is rejected with 400 invalid_argument (never reads Host.Account or discloses stored key!).
-	infoCallsBefore := hub.count(acctpkg.HubAccountInfoPath)
+	infoCallsBefore := hub.count(subhubclient.HubAccountInfoPath)
 	rMasked := h.Do("POST", KeyVerifyPath, nil, map[string]any{
 		"account_api_key": "******",
 		"account_id":      15,
@@ -295,7 +293,7 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 	if rMasked.GetStatus() != 400 || eMasked.Error.Code != "invalid_argument" ||
 		len(eMasked.Error.Details.Fields) != 1 || eMasked.Error.Details.Fields[0].Field != "account_api_key" ||
 		eMasked.Error.Details.Fields[0].Code != "required" || strings.Contains(string(rMasked.GetBody()), "cxh_ak_stored_15") ||
-		hub.count(acctpkg.HubAccountInfoPath) != infoCallsBefore {
+		hub.count(subhubclient.HubAccountInfoPath) != infoCallsBefore {
 		t.Fatalf("masked key verify must be rejected with 400 required without reading stored key: %d %s", rMasked.GetStatus(), rMasked.GetBody())
 	}
 
@@ -307,16 +305,15 @@ func TestDirectKeyVerifyAndReauthForwarding(t *testing.T) {
 		t.Fatalf("bad key verify = %d %s", rBad.GetStatus(), rBad.GetBody())
 	}
 
-	// 4. [Dim5 P2-2] Disabled Hub account on /auth/key/verify returns 403 account_disabled with Hub message instead of invalid_account_key,
+	// 4. A 403 from Hub maps to 400 invalid_account_key like a 401,
 	// and [BIZ-12] successful pre-save /auth/key/verify never writes AccountID-keyed KV caches!
 	if counts := p.loadResetCounts(context.Background(), []int64{15}); len(counts) != 0 {
 		t.Fatalf("expected NO pre-save reset_count KV write on key verify, got %+v", counts)
 	}
-	hub.on(acctpkg.HubAccountInfoPath, replyHub(403, `{"error":{"code":"account_disabled","message":"account #55 is disabled in Codex Hub / 该账号已停用"}}`))
-	rDisabled := h.Do("POST", KeyVerifyPath, nil, map[string]any{"account_api_key": "cxh_ak_direct_9", "account_id": 15})
-	eDis := decodeError(t, rDisabled)
-	if rDisabled.GetStatus() != http.StatusForbidden || eDis.Error.Code != "account_disabled" || !strings.Contains(eDis.Error.Message, "account #55 is disabled") {
-		t.Fatalf("expected 403 account_disabled, got %d %s", rDisabled.GetStatus(), rDisabled.GetBody())
+	hub.on(subhubclient.HubAccountInfoPath, replyHub(403, `{"error":{"code":"forbidden","message":"key scope denied"}}`))
+	rForbidden := h.Do("POST", KeyVerifyPath, nil, map[string]any{"account_api_key": "cxh_ak_direct_9", "account_id": 15})
+	if rForbidden.GetStatus() != http.StatusBadRequest || decodeError(t, rForbidden).Error.Code != "invalid_account_key" {
+		t.Fatalf("403 key verify = %d %s, want 400 invalid_account_key", rForbidden.GetStatus(), rForbidden.GetBody())
 	}
 }
 
@@ -336,13 +333,13 @@ func TestAuthScopeIDORSessionBindingAndStaleReauthRecovery(t *testing.T) {
 			return false, nil, status.Error(codes.PermissionDenied, "denied")
 		}
 	}
-	p.host = &reauthHost{
-		Host: p.host,
+	p.acct.SetHost(&reauthHost{
+		Host: p.Host(),
 		accounts: map[int64]*pluginv1.Account{
 			21: {Id: 21, Platform: "openai", Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_stale_deleted_21","remote_account_id":210}`},
 			22: {Id: 22, Platform: "openai", Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_user2_22"}`},
 		},
-	}
+	})
 
 	// 1. [P0-1] Out-of-scope account_id is rejected BEFORE hitting codex-hub EVEN when unmasked account_api_key is supplied!
 	for _, path := range []string{"/auth/codex/start", "/auth/device/start", KeyVerifyPath} {
@@ -354,7 +351,7 @@ func TestAuthScopeIDORSessionBindingAndStaleReauthRecovery(t *testing.T) {
 			t.Fatalf("%s out-of-scope account_id with unmasked key = %d %s, want 404", path, rDenied.GetStatus(), rDenied.GetBody())
 		}
 	}
-	if hub.count(acctpkg.HubOAuthCodexStartPath) != 0 || hub.count(acctpkg.HubOAuthDeviceStartPath) != 0 || hub.count(acctpkg.HubAccountInfoPath) != 0 {
+	if hub.count(acctpkg.HubOAuthCodexStartPath) != 0 || hub.count(acctpkg.HubOAuthDeviceStartPath) != 0 || hub.count(subhubclient.HubAccountInfoPath) != 0 {
 		t.Fatalf("out-of-scope requests must never reach codex-hub")
 	}
 

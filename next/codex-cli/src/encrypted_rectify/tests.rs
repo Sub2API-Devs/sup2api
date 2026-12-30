@@ -16,6 +16,9 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use serde_json::{json, Value};
+use subhub_bridge_core::{
+    full_body, BoxBody, HEADER_BRIDGE_META, HEADER_BRIDGE_RESP, HEADER_BRIDGE_TOKEN,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -24,10 +27,7 @@ use super::memory::{MAX_DIGESTS_PER_ACCOUNT, MAX_TRACKED_ACCOUNTS};
 use super::strip::{strip_encrypted_content, StripOutcome, StripScope};
 use super::*;
 use crate::http_client::{HttpRequestSpec, HttpResponseMeta};
-use crate::server::{
-    full_body, handle_request, BoxBody, BridgeState, HEADER_BRIDGE_META, HEADER_BRIDGE_RESP,
-    HEADER_BRIDGE_TOKEN,
-};
+use crate::server::{handle_request, BridgeState};
 use crate::wire_tap;
 
 const TEST_BRIDGE_TOKEN: &str = "rectify-test-bridge-token-0123456789";
@@ -2428,8 +2428,10 @@ async fn rectify_preserves_400_set_cookie_strips_predecessor_response_ids_and_em
     let connect_ms = done_ev["connect_ms"].as_u64().unwrap();
     let ttft_ms = done_ev["ttft_ms"].as_u64().unwrap();
     let duration_ms = done_ev["duration_ms"].as_u64().unwrap();
+    // The rejected first attempt alone takes 45ms, so timings of the final attempt
+    // stay that far below the total however slow the machine is.
     assert!(
-        connect_ms < 40 && ttft_ms < 40 && duration_ms >= 40,
+        connect_ms + 40 <= duration_ms && ttft_ms + 40 <= duration_ms,
         "connect_ms ({connect_ms}) and ttft_ms ({ttft_ms}) must reflect final retry attempt while duration_ms ({duration_ms}) spans overall request"
     );
 }

@@ -10,15 +10,16 @@ use http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper_util::rt::TokioIo;
+use subhub_bridge_core::{
+    decode_meta, encode_resp_meta, error_response, full_body, healthz_response,
+    redact_url_userinfo, sanitize_bridge_error_ascii, verify_request_token, BoxBody,
+    HEADER_BRIDGE_RESP, LOCAL_CAPACITY_PREFIX,
+};
 use tokio::sync::OwnedSemaphorePermit;
 use tungstenite::handshake::derive_accept_key;
 
 use super::images_sse::{build_images_sse_response, parse_image_stream_event};
-use super::{
-    build_bridge_request_spec, constant_time_eq, decode_meta, encode_resp_meta, error_response,
-    full_body, redact_url_userinfo, sanitize_bridge_error_ascii, BoxBody, BridgeState,
-    HEADER_BRIDGE_RESP, HEADER_BRIDGE_TOKEN, LOCAL_CAPACITY_PREFIX, MAX_WS_RELAYS,
-};
+use super::{build_bridge_request_spec, BridgeState, MAX_WS_RELAYS};
 use crate::encrypted_rectify;
 use crate::header_order::{take_pair_header_ci, IMAGE_STREAM_HEADER, TLS_PROFILE_HEADER};
 use crate::http_client::{
@@ -69,17 +70,12 @@ pub(crate) async fn handle_request(
     state: Arc<BridgeState>,
     req: Request<Incoming>,
 ) -> Response<BoxBody> {
-    let given = req
-        .headers()
-        .get(HEADER_BRIDGE_TOKEN)
-        .map(HeaderValue::as_bytes)
-        .unwrap_or_default();
-    if !constant_time_eq(given, state.token.as_bytes()) {
+    if !verify_request_token(&req, &state.token) {
         return error_response(StatusCode::UNAUTHORIZED, "unauthorized bridge call");
     }
 
     match (req.method(), req.uri().path()) {
-        (&Method::GET, "/healthz") => Response::new(full_body("ok")),
+        (&Method::GET, "/healthz") => healthz_response(),
         (&Method::POST, "/http") => handle_http_proxy(&state, req).await,
         (&Method::GET, "/ws") => handle_ws_proxy(state, req).await,
         _ => error_response(StatusCode::NOT_FOUND, "unknown bridge endpoint"),
@@ -218,7 +214,7 @@ fn spawn_and_ack_ws_upgrade(
         let local = tokio_tungstenite::WebSocketStream::from_raw_socket(
             TokioIo::new(upgraded),
             tungstenite::protocol::Role::Server,
-            None,
+            Some(ws_relay::local_ipc_ws_config()),
         )
         .await;
         ws_relay::run(local, *socket, conn).await;
@@ -336,12 +332,70 @@ async fn handle_ws_proxy(state: Arc<BridgeState>, mut req: Request<Incoming>) ->
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SseOutcome {
+    Pending,
+    Completed,
+    Failed,
+}
+
+fn is_sse_failure_type(kind: &str) -> bool {
+    ["error", "response.failed"]
+        .iter()
+        .any(|t| kind.trim().eq_ignore_ascii_case(t))
+}
+
+fn is_sse_success_type(kind: &str) -> bool {
+    [
+        "response.completed",
+        "response.incomplete",
+        "response.done",
+        "image_generation.completed",
+        "image_edit.completed",
+    ]
+    .iter()
+    .any(|t| kind.trim().eq_ignore_ascii_case(t))
+}
+
+/// What one SSE event says about the turn, by the rules of `codex-hub`
+/// (`dataplane_stream.go`): only a complete JSON object completes it. The `event:` name
+/// stands in for a `type` the object lacks, never for the object.
+fn classify_sse_event(ev_name: &str, raw_data: &str) -> SseOutcome {
+    if is_sse_failure_type(ev_name) {
+        return SseOutcome::Failed;
+    }
+    let payload = raw_data.trim();
+    if payload.is_empty() {
+        return SseOutcome::Pending;
+    }
+    let data_type = extract_event_type_fast(payload);
+    let kind = data_type
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or(ev_name);
+    // Deltas are most of a stream; only the events that decide are parsed as a whole.
+    let failure = is_sse_failure_type(kind);
+    if !failure && !is_sse_success_type(kind) && !is_sse_success_type(ev_name) {
+        return SseOutcome::Pending;
+    }
+    let complete =
+        payload.starts_with('{') && serde_json::from_str::<serde::de::IgnoredAny>(payload).is_ok();
+    if failure || !complete {
+        return SseOutcome::Failed;
+    }
+    if is_sse_success_type(kind) {
+        SseOutcome::Completed
+    } else {
+        SseOutcome::Pending
+    }
+}
+
+/// Returns the turn's upstream connection for reuse once its stream ended well.
 struct TurnLeaseGate {
     lease: Option<TurnClientLease>,
     decoder: StreamDecoder,
     assembler: wire_tap::SseEventAssembler,
     saw_clean_terminal: bool,
-    saw_done: bool,
     saw_failed: bool,
 }
 
@@ -363,7 +417,6 @@ impl TurnLeaseGate {
             decoder: StreamDecoder::new(ce),
             assembler: wire_tap::SseEventAssembler::default(),
             saw_clean_terminal: false,
-            saw_done: false,
             saw_failed: false,
         })
     }
@@ -384,27 +437,10 @@ impl TurnLeaseGate {
     }
 
     fn on_sse_event(&mut self, ev_name: &str, raw_data: &str) -> bool {
-        let payload = raw_data.trim();
-        if payload.is_empty() {
-            return false;
-        }
-        if payload == "[DONE]" {
-            self.saw_done = true;
-            return false;
-        }
-        let fast_kind = extract_event_type_fast(payload);
-        let ev_trimmed = ev_name.trim();
-        let kind = fast_kind
-            .as_deref()
-            .or_else(|| (!ev_trimmed.is_empty() && ev_trimmed != "message").then_some(ev_trimmed));
-        match kind {
-            Some("response.completed" | "response.done" | "response.incomplete") => {
-                self.saw_clean_terminal = true;
-            }
-            Some("response.failed" | "error") => {
-                self.saw_failed = true;
-            }
-            _ => {}
+        match classify_sse_event(ev_name, raw_data) {
+            SseOutcome::Completed => self.saw_clean_terminal = true,
+            SseOutcome::Failed => self.saw_failed = true,
+            SseOutcome::Pending => {}
         }
         false
     }
@@ -424,7 +460,7 @@ impl TurnLeaseGate {
 
     fn finish_eof(&mut self) {
         self.assembler.flush_eof();
-        self.finish_with((self.saw_clean_terminal || self.saw_done) && !self.saw_failed);
+        self.finish_with(self.saw_clean_terminal && !self.saw_failed);
     }
 
     fn finish_error(&mut self) {
@@ -627,4 +663,50 @@ async fn proxy_http_inner(
     *resp.status_mut() = StatusCode::OK;
     resp.headers_mut().insert(HEADER_BRIDGE_RESP, meta_hv);
     Ok(resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_json_objects_complete_a_turn() {
+        use SseOutcome::{Completed, Failed, Pending};
+        for (name, data, want) in [
+            (
+                "",
+                r#"{"type":"response.completed","response":{}}"#,
+                Completed,
+            ),
+            (
+                "",
+                r#"{"response":{},"type":"response.incomplete"}"#,
+                Completed,
+            ),
+            ("message", r#" {"type":"response.done"} "#, Completed),
+            ("", r#"{"type":"image_generation.completed"}"#, Completed),
+            ("", r#"{"type":"image_edit.completed"}"#, Completed),
+            ("response.completed", r#"{"response":{}}"#, Completed),
+            ("", r#"{"type":"response.failed"}"#, Failed),
+            ("", r#"{"type":"error"}"#, Failed),
+            ("error", "boom", Failed),
+            // Cut off, not JSON, or not an object.
+            ("", r#"{"type":"response.completed","response":{"#, Failed),
+            ("", r#"{"type":"response.completed"} x"#, Failed),
+            ("response.completed", "ok", Failed),
+            ("response.completed", "[1]", Failed),
+            ("response.completed", "[DONE]", Failed),
+            ("", "[DONE]", Pending),
+            ("response.completed", "", Pending),
+            ("", r#"{"type":"response.output_text.delta"}"#, Pending),
+            (
+                "response.completed",
+                r#"{"type":"response.created"}"#,
+                Pending,
+            ),
+            ("", r#"{"delta":"response.completed"}"#, Pending),
+        ] {
+            assert_eq!(classify_sse_event(name, data), want, "{name:?} {data}");
+        }
+    }
 }

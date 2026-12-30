@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { localizedText } from '@sub2api/ui'
-import { HEADER_VALUE } from './settings'
+import { HEADER_VALUE } from '@subhub/plugin-ui'
 import {
   CLI_ORIGINATOR,
   CODEX_CLI_VERSION,

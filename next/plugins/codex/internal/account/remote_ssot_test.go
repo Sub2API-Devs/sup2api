@@ -2,13 +2,17 @@ package account
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
 
+	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
@@ -42,7 +46,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 	//    instead of freezing resolved user_agent!
 	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
-		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), HubSettingsPath) {
+		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath) {
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
 				Body: []byte(`{"data":{
@@ -120,7 +124,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 
 	var putBody gjson.Result
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
-		if in.GetMethod() == http.MethodPut && strings.HasSuffix(in.GetUrl(), HubSettingsPath) {
+		if in.GetMethod() == http.MethodPut && strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath) {
 			putBody = gjson.ParseBytes(in.GetBody())
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
@@ -138,7 +142,8 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 					"auto_reset_enabled": true,
 					"auto_reset_threshold_dir": "gte",
 					"auto_reset_days": 3.5,
-					"auto_credits_enabled": false
+					"auto_credits_enabled": false,
+					"require_proxy": true
 				}}`),
 			}, nil
 		}
@@ -159,6 +164,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 		"auto_reset_threshold_dir":  "gte",
 		"auto_reset_days":           3.5,
 		"auto_credits_enabled":      false,
+		"require_proxy":             true,
 	})
 	if rPutOK.GetStatus() != http.StatusOK {
 		t.Fatalf("PUT /hub/settings = %d %s", rPutOK.GetStatus(), rPutOK.GetBody())
@@ -168,9 +174,115 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 	if !outPut.Reachable || outPut.Settings == nil ||
 		outPut.Settings.Originator != "Codex Desktop" ||
 		putBody.Get("originator").Str != "Codex Desktop" ||
+		!putBody.Get("require_proxy").Bool() || outPut.Settings.RequireProxy == nil || !*outPut.Settings.RequireProxy ||
 		!h.svc.EffectiveRemoteSettings().EffectiveNativeWebSocket() ||
 		h.svc.AutomationDefaults().AutoResetDays != 3.5 {
 		t.Fatalf("PUT /hub/settings state mismatch: resp=%+v putBody=%s", outPut.Settings, putBody.Raw)
+	}
+}
+
+// A setting the request leaves out keeps the value codex-hub has, whichever way it was submitted.
+func TestPartialSettingsKeepTheRest(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_partial"
+	const stored = `{"data":{"configured_user_agent":"ua/1","configured_originator":"orig","session_pool_size":4,"session_ttl_minutes":61,
+		"turn_pool_size":5,"turn_ttl_minutes":31,"native_websocket_enabled":false,"ws_max_connections":7,"telemetry_enabled":false,
+		"encrypted_rectify_enabled":false,"auto_reset_enabled":true,"auto_reset_threshold_dir":"lte","auto_reset_days":2.5,"auto_credits_enabled":true}}`
+	var sent gjson.Result
+	down := false
+	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		switch {
+		case down:
+			return &pluginv1.ExecutionHTTPResponse{Status: 503}, nil
+		case in.GetMethod() == http.MethodPut:
+			sent = gjson.ParseBytes(in.GetBody())
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{}`)}, nil
+		}
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(stored)}, nil
+	}
+	const want = `{"auto_credits_enabled":true,"auto_reset_days":2.5,"auto_reset_enabled":true,"auto_reset_threshold_dir":"lte","encrypted_rectify_enabled":false,` +
+		`"native_websocket":true,"native_websocket_enabled":true,"originator":"orig","session_pool_size":9,"session_ttl_minutes":61,"telemetry_enabled":false,` +
+		`"turn_pool_size":5,"turn_ttl_minutes":31,"user_agent":"ua/1","ws_max_connections":7}`
+	partial := map[string]any{"session_pool_size": 9, "native_websocket": true}
+
+	if r := h.Do(http.MethodPut, HubSettingsRoutePath, nil, partial); r.GetStatus() != http.StatusOK || sent.Raw != want {
+		t.Fatalf("PUT /hub/settings = %d %s\nsent %s\nwant %s", r.GetStatus(), r.GetBody(), sent.Raw, want)
+	}
+	sent = gjson.Result{}
+	raw := []byte(`{"hub_base_url":"` + h.settings.HubBaseURL + `","hub_api_key":"cxh_adm_partial","session_pool_size":9,"native_websocket":true}`)
+	st, _, err := persona.ParseAndValidateSettings(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.ValidateAndPushRemoteSettings(context.Background(), raw, st); err != nil || sent.Raw != want {
+		t.Fatalf("the plugin settings: %v\nsent %s\nwant %s", err, sent.Raw, want)
+	}
+	if eff := h.svc.EffectiveRemoteSettings(); eff.EffectiveTelemetryEnabled() || eff.SessionPoolSize != 9 {
+		t.Errorf("cached settings %+v", eff)
+	}
+
+	// What the hub has is not known: nothing is sent.
+	down, sent = true, gjson.Result{}
+	if r := h.Do(http.MethodPut, HubSettingsRoutePath, nil, partial); r.GetStatus() < 500 || sent.Raw != "" {
+		t.Errorf("hub down: %d %s, sent %s", r.GetStatus(), r.GetBody(), sent.Raw)
+	}
+}
+
+// A codex-hub older than require_proxy refuses fields it does not know: it is not sent one that is
+// off, and one that is on is not left out silently.
+func TestRequireProxyIsSentToAHubThatHasIt(t *testing.T) {
+	const old = `"session_pool_size":4,"telemetry_enabled":true`
+	all := persona.DefaultSettings().HubSettingsPayload()
+	for name, tc := range map[string]struct {
+		hub       string
+		submitted any // nil: left out
+		want      string
+	}{
+		"off, unknown to the hub": {old, false, ""},
+		"on, unknown to the hub":  {old, true, "true"},
+		"left out, unknown":       {old, nil, ""},
+		"off":                     {old + `,"require_proxy":true`, false, "false"},
+		"on":                      {old + `,"require_proxy":false`, true, "true"},
+		"left out":                {old + `,"require_proxy":true`, nil, "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startAccountHarness(t)
+			h.settings.HubAPIKey = "cxh_adm_old"
+			var sent gjson.Result
+			h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+				if in.GetMethod() == http.MethodPut {
+					sent = gjson.ParseBytes(in.GetBody())
+				}
+				return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{` + tc.hub + `}}`)}, nil
+			}
+			shown := h.Do(http.MethodGet, HubSettingsRoutePath, nil, nil)
+			if got := gjson.GetBytes(shown.GetBody(), "data.settings.require_proxy").Exists(); got != strings.Contains(tc.hub, "require_proxy") {
+				t.Errorf("shown %s", shown.GetBody())
+			}
+			body := maps.Clone(all)
+			if tc.submitted != nil {
+				body["require_proxy"] = tc.submitted
+			}
+			for range 2 {
+				if r := h.Do(http.MethodPut, HubSettingsRoutePath, nil, body); r.GetStatus() != http.StatusOK || sent.Get("require_proxy").Raw != tc.want {
+					t.Errorf("%d %s, sent %s", r.GetStatus(), r.GetBody(), sent.Raw)
+				}
+			}
+			raw, _ := json.Marshal(body)
+			st, _, err := persona.ParseAndValidateSettings(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.HubBaseURL, st.HubAPIKey = h.settings.HubBaseURL, h.settings.HubAPIKey
+			for range 2 {
+				if err := h.svc.ValidateAndPushRemoteSettings(t.Context(), raw, st); err != nil || sent.Get("require_proxy").Raw != tc.want {
+					t.Errorf("plugin settings: %v, sent %s", err, sent.Raw)
+				}
+			}
+		})
+	}
+	if _, _, err := persona.ParseAndValidateSettings([]byte(`{"require_proxy":"yes"}`)); err == nil {
+		t.Error("require_proxy takes a string")
 	}
 }
 
@@ -206,7 +318,7 @@ func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 		switch {
 		case in.GetMethod() == http.MethodGet && in.GetUrl() == "https://hub.codex.test/api/v1/accounts/9168":
 			if in.GetHeaders()["Authorization"] != "Bearer cxh_adm_acct_remote" ||
-				in.GetHeaders()[HeaderHubVerifyKeyHash] != hashAccountKey("cxh_ak_secret_168") {
+				in.GetHeaders()[persona.HubIdentity.HeaderVerifyKeyHash()] != subhubclient.NormalizeKeyHash("cxh_ak_secret_168") {
 				return &pluginv1.ExecutionHTTPResponse{Status: 401}, nil
 			}
 			return &pluginv1.ExecutionHTTPResponse{
@@ -318,7 +430,7 @@ func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 	var patchVerifyHashes []string
 	failPatch := false
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
-		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), HubAccountSelfPath) {
+		if in.GetMethod() == http.MethodGet && strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountSelfPath) {
 			if in.GetHeaders()["Authorization"] == "Bearer cxh_ak_push_1" {
 				return &pluginv1.ExecutionHTTPResponse{
 					Status: 200,
@@ -329,7 +441,7 @@ func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 		}
 		if in.GetMethod() == http.MethodPatch {
 			patchURLs = append(patchURLs, in.GetUrl())
-			patchVerifyHashes = append(patchVerifyHashes, in.GetHeaders()[HeaderHubVerifyKeyHash])
+			patchVerifyHashes = append(patchVerifyHashes, in.GetHeaders()[persona.HubIdentity.HeaderVerifyKeyHash()])
 			patches = append(patches, gjson.ParseBytes(in.GetBody()))
 			if failPatch {
 				return &pluginv1.ExecutionHTTPResponse{
@@ -369,7 +481,7 @@ func TestAccountRemoteRouteFallbackAndValidateAndPushCredentials(t *testing.T) {
 			respPush.GetNormalizedCredentialsJson(), respPush.GetNormalizedSettingsJson())
 	}
 	if len(patches) != 1 || patchURLs[0] != "https://hub.codex.test/api/v1/accounts/777" ||
-		patchVerifyHashes[0] != hashAccountKey("cxh_ak_push_1") ||
+		patchVerifyHashes[0] != subhubclient.NormalizeKeyHash("cxh_ak_push_1") ||
 		patches[0].Get("installation_id").Str != "550e8400-e29b-41d4-a716-446655440000" ||
 		patches[0].Get("originator").Str != "Codex CLI" ||
 		!patches[0].Get("pin_user_agent_version").Bool() ||
@@ -468,13 +580,22 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 			SettingsJson:    `{}`,
 			Properties:      &pluginv1.AccountProperties{Status: "active"},
 		},
+		101: {
+			Id:              101,
+			Name:            "Renamed Account 101",
+			Platform:        "openai",
+			Type:            TypeOAuth,
+			CredentialsJson: `{"account_api_key":"cxh_ak_101","remote_account_id":9101}`,
+			SettingsJson:    `{}`,
+			Properties:      &pluginv1.AccountProperties{Status: "active"},
+		},
 	}
 
 	// 1. Pre-save browser modal routes (/auth/key/verify, /auth/codex/exchange, /auth/device/poll)
 	//    MUST NOT write or overwrite hub_binding/<accountID> before the operator saves in sup2api!
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 		switch {
-		case strings.HasSuffix(in.GetUrl(), HubAccountInfoPath):
+		case strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountInfoPath):
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
 				Body:   []byte(`{"data":{"account_id":999,"email":"modal@example.com","plan_type":"pro"}}`),
@@ -538,7 +659,7 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 	var seenVerifyHashes []string
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 		seenCalls = append(seenCalls, in.GetMethod()+" "+in.GetUrl())
-		seenVerifyHashes = append(seenVerifyHashes, in.GetHeaders()[HeaderHubVerifyKeyHash])
+		seenVerifyHashes = append(seenVerifyHashes, in.GetHeaders()[persona.HubIdentity.HeaderVerifyKeyHash()])
 		switch {
 		case in.GetMethod() == http.MethodPatch && in.GetUrl() == "https://hub.codex.test/api/v1/accounts/9101":
 			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"id":9101}}`)}, nil
@@ -555,7 +676,7 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 	}
 
 	batch := []*pluginv1.Event{
-		{Id: 21, Type: EventAccountStatusChanged, PayloadJson: `{"account_id":101,"plugin_key":"codex","status":"disabled"}`},
+		{Id: 21, Type: EventAccountUpdated, PayloadJson: `{"account_id":101,"plugin_key":"codex","changed_fields":["name"]}`},
 		{Id: 22, Type: EventAccountDeleted, PayloadJson: `{"account_id":102,"plugin_key":"codex"}`},
 		{Id: 23, Type: EventAccountDeleted, PayloadJson: `{"account_id":103,"plugin_key":"codex"}`},
 	}
@@ -564,8 +685,8 @@ func TestNoPreSaveHubBindingPollutionAndReliableEventAckSafeDelete(t *testing.T)
 		t.Fatalf("expected partial ack=21 with retryable error on event 22 (503), got acked=%d err=%v", acked, err)
 	}
 	if len(seenCalls) != 2 ||
-		seenVerifyHashes[0] != hashAccountKey("cxh_ak_101") ||
-		seenVerifyHashes[1] != hashAccountKey("cxh_ak_102") {
+		seenVerifyHashes[0] != subhubclient.NormalizeKeyHash("cxh_ak_101") ||
+		seenVerifyHashes[1] != subhubclient.NormalizeKeyHash("cxh_ak_102") {
 		t.Fatalf("expected event 23 skipped and verify-key-hash attached on 21 & 22: calls=%v hashes=%v", seenCalls, seenVerifyHashes)
 	}
 	if bind102, ok := h.svc.LoadHubBinding(ctx, 102); !ok || bind102.RemoteAccountID != 9102 {
@@ -600,7 +721,7 @@ func TestRedactSecretsAndHubSyncProxyURLUserinfoScrubbing(t *testing.T) {
 	raw := "dial http://u_http:pw_http@10.0.0.1:8080, https://u_tls:pw_tls@proxy.test:8443/v1, " +
 		"socks5://u_s5:pw_s5@10.0.0.2:1080, socks5h://u_s5h:p@ss_s5h@10.0.0.3:1080, " +
 		"and http://clean.example.com?email=alice@example.com with tok cxh_ak_top_secret"
-	got := RedactSecrets(raw, "cxh_ak_top_secret")
+	got := subhubclient.RedactSecrets(raw, "cxh_ak_top_secret")
 	for _, want := range []string{
 		"http://***@10.0.0.1:8080",
 		"https://***@proxy.test:8443/v1",
@@ -657,6 +778,59 @@ func TestRedactSecretsAndHubSyncProxyURLUserinfoScrubbing(t *testing.T) {
 	for _, leak := range []string{"px_user_505", "px_secret_pw_505", "cxh_adm_proxy_redact", "cxh_ak_505_secret"} {
 		if strings.Contains(syncErr.Error(), leak) {
 			t.Fatalf("hub_sync error leaked secret %q: %v", leak, syncErr)
+		}
+	}
+}
+
+// Saving the settings form of a hub that follows the built-in identity must not store the resolved
+// originator / user_agent that GET /api/v1/settings reports as the effective values.
+func TestHubSettingsRoundTripKeepsFollowingDefaultIdentity(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
+	const hubAnswer = `{"data":{
+		"originator":"Codex Desktop","default_originator":"Codex Desktop","configured_originator":"",
+		"user_agent":"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown","configured_user_agent":"",
+		"default_user_agent":"Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown","session_pool_size":4}}`
+	var putBody gjson.Result
+	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		if in.GetMethod() == http.MethodPut {
+			putBody = gjson.ParseBytes(in.GetBody())
+		}
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(hubAnswer)}, nil
+	}
+
+	form := map[string]any{}
+	got := h.Do(http.MethodGet, HubSettingsRoutePath, nil, nil)
+	if err := json.Unmarshal([]byte(gjson.GetBytes(got.GetBody(), "data.settings").Raw), &form); err != nil {
+		t.Fatalf("GET /hub/settings = %d %s: %v", got.GetStatus(), got.GetBody(), err)
+	}
+	form["session_pool_size"] = 9
+	if put := h.Do(http.MethodPut, HubSettingsRoutePath, nil, form); put.GetStatus() != http.StatusOK {
+		t.Fatalf("PUT /hub/settings = %d %s", put.GetStatus(), put.GetBody())
+	}
+	for _, k := range []string{"originator", "user_agent"} {
+		if v := putBody.Get(k); !v.Exists() || v.Str != "" {
+			t.Errorf("%s sent to the hub = %s, want an explicit empty string", k, v.Raw)
+		}
+	}
+	if putBody.Get("session_pool_size").Int() != 9 {
+		t.Errorf("body sent to the hub = %s", putBody.Raw)
+	}
+}
+
+// A 200 that is not the hub's settings (a wrong address behind a proxy page) is a failed load: answering
+// reachable with defaults would let the console save them over the real settings.
+func TestHubSettingsRejectsAnswerWithoutSettings(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_super_secret_key"
+	for _, body := range []string{`<html>welcome</html>`, `{"data":{}}`, `{"status":"ok"}`} {
+		h.fetchFn = func(_ context.Context, _ *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(body)}, nil
+		}
+		var out HubSettingsRouteResponse
+		mustData(t, h.Do(http.MethodGet, HubSettingsRoutePath, nil, nil).GetBody(), &out)
+		if !out.Configured || out.Reachable || out.Settings != nil || !strings.Contains(out.Warning, " / ") {
+			t.Errorf("GET /hub/settings over %s = %+v, want unreachable with a bilingual warning", body, out)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,7 +64,7 @@ type moderation struct {
 	flow   *liveFlow
 	snap   *snapshot
 	chunks []*chunk
-	plan   *plan // segment hashes and pieces for the verdict cache
+	plan   *plan // segment hashes for the verdict cache
 	// asked: the reading of the last lookup of the verdict cache for this
 	// request; its run stores the verdicts with it (settleVerdicts).
 	asked  reading
@@ -206,11 +207,13 @@ func (p *Plugin) admit(ctx context.Context, c *config, in *pluginv1.GatewayReque
 	if !moderated {
 		return nil, allowEmpty
 	}
-	req := buildRequest(scopeFilter(flow.scope, pieces))
+	pieces = scopeFilter(flow.scope, pieces)
+	req := buildRequest(pieces, c.limits.maxChars)
 	if len(req.segs) == 0 {
 		return nil, allowEmpty
 	}
-	if req.texts(snap.isSelf) {
+	// Asked of the pieces: a segment may end within a marker (splitNormalizedText).
+	if slices.ContainsFunc(pieces, func(pc piece) bool { return snap.isSelf(pc.text) }) {
 		return nil, allowSelf
 	}
 	if req.images == 0 && req.visible < c.MinChars {
@@ -238,17 +241,19 @@ func (p *Plugin) admit(ctx context.Context, c *config, in *pluginv1.GatewayReque
 	}
 	m.setPlan(pl)
 	m.key = runKey(snap, flow, pl.chunks)
-	if !snap.sendsImages(flow) {
-		for _, ch := range m.chunks {
-			// image_count is already taken. The chunk still lists the
-			// segments of its images (segs): they pass with it, for this
-			// flow has nothing to say about an image - the fingerprint
-			// changes when an auditor that takes images joins it. A hit
-			// names only what was sent (sentKeys).
-			ch.dropImages()
-		}
-	}
+	images, urlImages := snap.sendsImages(flow), snap.sendsURLImages(flow)
 	for _, ch := range m.chunks {
+		// image_count is already taken. The chunk still lists the segments of
+		// the images dropped here (segs): they pass with it, for this flow
+		// has nothing to say about them - the fingerprint changes when an
+		// auditor that takes them joins it. A hit names only what was sent
+		// (sentKeys).
+		switch {
+		case !images:
+			ch.dropImages(anyImage)
+		case !urlImages:
+			ch.dropImages(urlImage)
+		}
 		m.size += ch.size()
 	}
 	return m, nil
@@ -281,7 +286,7 @@ func (p *Plugin) planUncached(ctx context.Context, m *moderation, req *request) 
 		return nil, p.replaySafely(m, req, cached.hit, cached.hitID)
 	}
 	lim := m.cfg.limits
-	lim.mixed = m.snap.mixedImages(m.flow)
+	lim.mixed, lim.urlImages = m.snap.mixedImages(m.flow), m.snap.sendsURLImages(m.flow)
 	pl := req.makePlan(lim, func(h [32]byte) bool { return cached.passed[h] })
 	if len(pl.chunks) > 0 {
 		return pl, nil
@@ -289,9 +294,15 @@ func (p *Plugin) planUncached(ctx context.Context, m *moderation, req *request) 
 	if pl.trace.Cached == 0 {
 		return nil, allowEmpty // only images beyond input_max_images
 	}
+	p.passCached(m)
+	return nil, allow(notePrefix + "pass (cached)")
+}
+
+// passCached counts a request that the cache answered: every segment planned
+// for it has passed.
+func (p *Plugin) passCached(m *moderation) {
 	p.stats.cacheHits.Add(1)
 	p.countCacheHit(m, m.rec.UserID, m.rec.GroupID)
-	return nil, allow(notePrefix + "pass (cached)")
 }
 
 // replayRest reports whether a request with a replayed hit goes on with what
@@ -509,12 +520,13 @@ func (p *Plugin) runPost(m *moderation) {
 		// What the cache learned since the job was queued, now with the KV:
 		// a cached hit is replayed - under hit_replay = new_content the
 		// segments of the hit sets are then left out and the rest goes on
-		// (plan.without) - and nothing runs when every moderated segment
-		// has passed meanwhile (another request with the same
-		// content, or a review). The cache is asked under the clear counter
-		// of now (scopeNow), not of the snapshot the job was queued with:
-		// after a clear the job is answered by what the cache learned since
-		// the clear, or runs. Its verdicts are stored with the reading of
+		// (plan.without) - nothing runs when every moderated segment has
+		// passed meanwhile (another request with the same content, on any
+		// node, or a review), and otherwise only what has not passed runs
+		// (leavePassed). The cache is asked under the clear counter of now
+		// (scopeNow), not of the snapshot the job was queued with: after a
+		// clear the job is answered by what the cache learned since the
+		// clear, or runs. Its verdicts are stored with the reading of
 		// this lookup, so what was reviewed before it, the job saw.
 		cached := p.lookupVerdicts(p.postCtx, p.scopeNow(m.flow), m.plan.keys, true)
 		m.asked = cached.asked
@@ -525,9 +537,12 @@ func (p *Plugin) runPost(m *moderation) {
 			}
 			m.setPlan(m.plan)
 		}
-		if m.allPassed(cached.passed) {
-			p.stats.cacheHits.Add(1)
-			p.countCacheHit(m, m.rec.UserID, m.rec.GroupID)
+		// Nothing is left to send: all has passed, or the rest is images the
+		// flow drops. A request with a replayed hit is counted as that alone.
+		if !m.leavePassed(cached.passed) {
+			if cached.hit == nil {
+				p.passCached(m)
+			}
 			return
 		}
 	}
@@ -542,18 +557,6 @@ func (p *Plugin) runPost(m *moderation) {
 	p.countRun(m, tr)
 	m.counted = true
 	p.finish(m, tr, false)
-}
-
-// allPassed reports whether every segment of the chunks is in passed.
-func (m *moderation) allPassed(passed map[[32]byte]bool) bool {
-	for _, ch := range m.chunks {
-		for _, s := range ch.segs {
-			if !passed[m.plan.keys[s]] {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // run executes the flow of m on every chunk and combines the runs. The
@@ -604,142 +607,6 @@ func (p *Plugin) runChunk(ctx context.Context, m *moderation, in *Input) Trace {
 		}
 		return p.audit(ctx, a, in, prior, m.timing == TimingPre, src)
 	})
-}
-
-// settleVerdicts stores what the runs decided in the verdict cache, each
-// chunk by its own run (runs[i] is chunk i; new-api gate.go settleBlocks):
-// nothing for a chunk with a URL image (its content can change behind the
-// same address) or a run that errored, hit or pass - a hit may stand only
-// because a later stage failed, so the content is moderated again; a hit is
-// stored for the set of segments of the chunk; a pass (also an overturned
-// one) counts for the chunk's segments unless a whole stage was skipped. A
-// segment is stored as a pass when every chunk holding it passed.
-//
-// An image counts only when an auditor received it in a call that judged: one
-// that was skipped - not redrawn in time, too large, undecodable, beyond the
-// request budget, left out of a retry, unusable for the OpenAI auditor - is
-// neither stored as a pass nor part of the hit set. For the set of a hit any
-// judging auditor of the run will do (Trace.receivedImages); for a pass the
-// image must have been received by an auditor that itself passed, in a stage
-// that passed (Trace.passedImages) - not by one that hit while another
-// auditor, which never got the image, passed the text. An image nobody
-// received is moderated again with the next request that holds it, together
-// with the text of that request, although that has passed (makePlan).
-//
-// A chunk whose run ends in a pass while it holds an image that some auditor
-// received and no passing auditor did (Trace.judgedUnpassedImage: the first
-// stage hit because of the image and a text-only reviewer overturned it, or
-// one all / at_least stage whose passing auditors did not get the image)
-// stores no pass for ANY of its segments, the text included (the owner's
-// decision of 2026-11-10): the request is let through, like an audit that
-// reached no conclusion, and it gets that result every time - the same
-// request is not let through first and refused later.
-//
-// Two things make that hold. Nothing is stored here, so the request does not
-// cache its own text. And in a mixed flow (some auditors take images, some do
-// not: snapshot.mixedImages) the plan keeps the text of a request beside an
-// image that is not cached, also text that some OTHER request cached as
-// passed (makePlan, fifth round): were it left out, the image would be alone
-// in its chunk, the auditor that got it would hit again, the reviewer would
-// have nothing to judge and be skipped, and the request that was let through
-// would be refused, counted as a violation and replayed as a hit from then
-// on. So the result of a request does not depend on what other requests
-// cached. The cost: these requests are never answered from the cache, every
-// one of them calls the auditors again, and a request with an image that is
-// not cached sends its text again although it is cached. (new-api refuses
-// them: there an image is a block of its own, which a text-only auditor
-// cannot overturn.) A flow whose auditors all take images does not keep the
-// text: its reviewer gets the image too, and the case that is left there is
-// described at makePlan.
-//
-// The exception that stays: a request that holds ONLY the image. No reviewer
-// has anything to judge there, the hit of the auditor that got the image
-// stands, and {image} is cached as a hit. From then on every request that
-// holds the image is refused by replay, also one that was let through
-// before. That hit was established by a different request.
-//
-// It is called once per run (the shared pre run, the post worker), not per
-// request. It decides what is stored and hands it over (storeVerdicts),
-// under the clear counter of now (scopeNow) and with the reading of the
-// request's lookup (m.asked): the write runs in the background, and leaves
-// alone what a review changed since the request asked the cache (writeRun).
-func (p *Plugin) settleVerdicts(m *moderation, runs []Trace) {
-	if m.plan == nil || m.cfg.cacheTTL <= 0 {
-		return
-	}
-	passed := map[int]int{}
-	var hits []storedHit
-	at := p.now().Unix()
-	for i := range min(len(runs), len(m.chunks)) {
-		run, ch := &runs[i], m.chunks[i]
-		switch {
-		case ch.in.HasURLImage, run.Errored:
-		case run.Final == Hit:
-			if keys := m.sentKeys(ch, run); len(keys) > 0 {
-				hits = append(hits, newStoredHit(m.rec.RequestID, hexKeys(keys), *run, at))
-			}
-		case run.judgedUnpassedImage():
-			// Nothing is stored: judged as a whole again the next time.
-		case !run.stageSkipped():
-			skipped := m.unreceived(ch, run.passedImages)
-			for _, s := range ch.segs {
-				if !skipped[s] {
-					passed[s]++
-				}
-			}
-		}
-	}
-	var passes [][32]byte
-	for s, key := range m.plan.keys {
-		if n := passed[s]; n > 0 && n == m.plan.pieces[s] {
-			passes = append(passes, key)
-		}
-	}
-	p.storeVerdicts(p.scopeNow(m.flow), passes, hits, at, m.cfg.cacheTTL, m.asked)
-}
-
-// unreceived are the request segments of the images of ch that are not among
-// received(), the images of its run that count (Trace.receivedImages for a
-// hit, Trace.passedImages for a pass): nothing was decided about them. The
-// images of a chunk are its image parts, in order. The images a flow without
-// an image auditor dropped (dropImages) are no parts and not among them: such
-// a flow has nothing to say about an image, and they pass with their chunk
-// (admit).
-func (m *moderation) unreceived(ch *chunk, received func() map[int]bool) map[int]bool {
-	var out map[int]bool
-	var got map[int]bool
-	image := 0
-	for _, part := range ch.parts {
-		if part.img == nil {
-			continue
-		}
-		if got == nil {
-			got, out = received(), map[int]bool{}
-		}
-		if !got[image] {
-			out[part.seg] = true
-		}
-		image++
-	}
-	return out
-}
-
-// sentKeys are the hashes of the segments of a chunk the auditors of run,
-// its run, judged, in request order: the segments with a part in it, without
-// the images no auditor received (unreceived). The images a flow without an
-// image auditor dropped (dropImages) are not among them either, so the hit
-// set of the chunk is what was judged and nothing else.
-func (m *moderation) sentKeys(ch *chunk, run *Trace) [][32]byte {
-	skipped := m.unreceived(ch, run.receivedImages)
-	var keys [][32]byte
-	last := -1
-	for _, part := range ch.parts {
-		if part.seg != last && !skipped[part.seg] {
-			keys = append(keys, m.plan.keys[part.seg])
-			last = part.seg
-		}
-	}
-	return keys
 }
 
 // replay decides a request with a cached hit (new-api gate.go replayHit): no
@@ -834,8 +701,8 @@ func (m *moderation) chunkOf(tr Trace) *chunk {
 func (p *Plugin) finish(m *moderation, tr Trace, refused bool) {
 	// A hit names the hit set of its verdict chunk, also when the run errored
 	// and nothing was cached: confirming the record stores it (syncReviewed).
-	if ch := m.chunkOf(tr); m.plan != nil && ch != nil && tr.Final == Hit && !ch.in.HasURLImage {
-		if keys := m.sentKeys(ch, &tr); len(keys) > 0 {
+	if ch := m.chunkOf(tr); m.plan != nil && ch != nil && tr.Final == Hit {
+		if keys := m.hitKeys(ch, &tr); len(keys) > 0 {
 			tr.Cache = &CacheInfo{Key: hitID(keys), Segs: hexKeys(keys), FP: m.flow.fp}
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
@@ -80,8 +81,9 @@ func UsedUpUntil(quotaHeaders []manifest.QuotaHeader, in *pluginv1.ClassifyError
 }
 
 // LiftUsageLimit constructs the AccountAutomaticState clear action scoped to
-// AutoLimitClearPrefix ("Codex ") so usage, spend, and quota limits clear on recovery
-// while administrative disables and 401/403 blocks remain intact.
+// AutoLimitClearPrefix ("Codex ") so usage, spend, and quota limits and rejected authorizations
+// clear once the usage can be read and is recovered, while administrative disables, bans,
+// verifications, and workspace blocks remain intact.
 func LiftUsageLimit() *pluginv1.AccountAutomaticState {
 	return &pluginv1.AccountAutomaticState{
 		Action:            pluginv1.AccountAutomaticState_ACTION_CLEAR,
@@ -106,14 +108,7 @@ func BuildQuotaRequest(
 	if err != nil {
 		return nil, err
 	}
-	return &pluginv1.BuildQuotaRequestResponse{
-		Method: http.MethodGet,
-		Url:    hubBase + HubAccountUsagePath,
-		Headers: map[string]string{
-			"authorization": "Bearer " + c.AccountAPIKey,
-			"accept":        "application/json",
-		},
-	}, nil
+	return subhubclient.UsageRequest(hubBase, c.AccountAPIKey), nil
 }
 
 type usageWindow struct {
@@ -171,52 +166,16 @@ func (u *usageWindow) quotaWindow(now time.Time) (*pluginv1.QuotaWindow, bool) {
 	return w, true
 }
 
-func moreUsedWindow(a, b *pluginv1.QuotaWindow) bool {
-	if a.UtilizationUnknown != b.UtilizationUnknown {
-		return !a.UtilizationUnknown
-	}
-	if a.Utilization != b.Utilization {
-		return a.Utilization > b.Utilization
-	}
-	return a.ResetsAtUnix > b.ResetsAtUnix
-}
-
-func upsertQuotaWindow(out []*pluginv1.QuotaWindow, w *pluginv1.QuotaWindow) []*pluginv1.QuotaWindow {
-	for i, o := range out {
-		if o.Key == w.Key {
-			if moreUsedWindow(w, o) {
-				out[i] = w
-			}
-			return out
-		}
-	}
-	return append(out, w)
-}
-
-func hasQuotaWindowKey(out []*pluginv1.QuotaWindow, key string) bool {
-	for _, w := range out {
-		if w.Key == key {
-			return true
-		}
-	}
-	return false
-}
-
 func (r usageResponse) windows(now time.Time) []*pluginv1.QuotaWindow {
 	var out []*pluginv1.QuotaWindow
 	if r.RateLimit != nil {
 		for _, u := range []*usageWindow{r.RateLimit.PrimaryWindow, r.RateLimit.SecondaryWindow} {
 			if w, ok := u.quotaWindow(now); ok {
-				out = upsertQuotaWindow(out, w)
+				out = append(out, w)
 			}
 		}
 	}
-	for _, key := range usageWindowKeys {
-		if !hasQuotaWindowKey(out, key) {
-			out = append(out, &pluginv1.QuotaWindow{Key: key, UtilizationUnknown: true})
-		}
-	}
-	return out
+	return subhubclient.MergeWindows(out, usageWindowKeys...)
 }
 
 func (r usageResponse) recovered() bool {
@@ -246,7 +205,7 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (
 		return QuotaOutcome{
 			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "cannot reach the usage endpoint / 无法连接用量接口: "+snippetText(in.GetTransportError(), c.AccountAPIKey)),
 		}, nil
-	case st == http.StatusUnauthorized || st == http.StatusForbidden || (st == http.StatusConflict && isQuotaConflictAuthRejected(in.GetBody())):
+	case st == http.StatusUnauthorized || st == http.StatusForbidden || (st == http.StatusConflict && isAuthRejectedCode(in.GetBody())):
 		return QuotaOutcome{
 			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_AUTH_REJECTED, usageStatusMessage(st, in.GetBody(), c.AccountAPIKey)),
 		}, nil
@@ -259,7 +218,7 @@ func ParseQuotaResponse(in *pluginv1.ParseQuotaResponseRequest, now time.Time) (
 	rawBody := unwrapUsageBytes(in.GetBody())
 	var u usageResponse
 	if err := json.Unmarshal(rawBody, &u); err != nil {
-		msg := RedactSecrets(err.Error(), c.AccountAPIKey)
+		msg := subhubclient.RedactSecrets(err.Error(), c.AccountAPIKey)
 		return QuotaOutcome{
 			Result: quotaError(pluginv1.QuotaResult_ERROR_TYPE_TRANSIENT, "unreadable usage response / 无法解析用量响应: "+msg),
 		}, nil
@@ -322,11 +281,6 @@ func (s *Service) ParseAndCacheQuotaResponse(ctx context.Context, in *pluginv1.P
 	s.StoreSubscription(ctx, id, sub)
 	s.recordQuotaWindows(id, out.Result.GetWindows(), now.Unix())
 	return out, nil
-}
-
-func isQuotaConflictAuthRejected(body []byte) bool {
-	code, _ := extractHubError(body)
-	return code == "auth_rejected" || code == "upstream_auth_rejected"
 }
 
 func mergeQuotaSubscription(hdrs map[string]string, observedPlan string, credsSub, cached Subscription, now time.Time) Subscription {

@@ -1,42 +1,43 @@
 package account
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/tidwall/gjson"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/classify"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
-	authCooldown          = 5 * time.Minute
-	serverErrorCooldown   = 10 * time.Second
-	autoResetFailoverCool = 15 * time.Second
-
-	codeCodexUsageLimit   = "usage_limit_reached"
-	codeLocalWSCapacity   = "local_ws_capacity"
-	codeWebSocketDisabled = "websocket_disabled"
-	// HeaderHubRateLimitShield, BodyFieldRateLimitShield, and RateLimitShieldAutoReset
-	// signal that codex-hub is actively consuming an official reset credit for this account.
-	HeaderHubRateLimitShield = "X-Codex-Hub-Rate-Limit-Shield"
-	BodyFieldRateLimitShield = "codex_hub_rate_limit_shield"
-	RateLimitShieldAutoReset = "auto_reset_inflight"
+	codeCodexUsageLimit = "usage_limit_reached"
 
 	// UsageLimitReason is the automatic-disable reason for used-up free quota windows.
 	UsageLimitReason = "Codex usage limit reached"
-	reauthorizeHint  = "; refresh the token or authorize the account again"
 
-	statusOverloaded = 529
+	// These stand for the shared classifier's reasons. They start with AutoLimitClearPrefix, so
+	// that the account comes back once codex-hub reads its usage again, which takes a valid
+	// authorization. Bans and verifications keep the shared reasons: a usage query proves
+	// nothing about them.
+	AuthRejectedReason       = "Codex OAuth token expired or revoked / 上游授权已失效，请重新授权"
+	CredentialRejectedReason = "Codex account credential rejected / 上游拒绝了账号凭证，请重新授权"
+	AccountQuotaReason       = "Codex account quota exhausted / 上游账号额度已用尽"
+	AccountRefusedReason     = "Codex account access refused / 上游拒绝了账号访问"
 )
+
+var liftableReasons = []struct{ shared, codex string }{
+	{subhubclient.ReasonAuthRejected, AuthRejectedReason},
+	{subhubclient.ReasonCredentialRejected, CredentialRejectedReason},
+	{subhubclient.ReasonAccountQuota, AccountQuotaReason},
+}
 
 var wsSessionCodes = []string{
 	"previous_response_not_found",
@@ -44,200 +45,258 @@ var wsSessionCodes = []string{
 	"websocket_message_too_large",
 }
 
-var clientStatuses = map[string]int32{
-	"server_is_overloaded": statusOverloaded,
-}
-
 var clientCodeRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
 
-var basePolicy = classify.Policy{
-	Parse:     parseUpstreamError,
+// hubNameRE matches the hub in a reason: an account row must not read as if the hub itself had
+// to be fixed.
+var hubNameRE = regexp.MustCompile(`(?i)codex[- ]hub`)
+
+// codexPolicy judges what OpenAI answers itself, which codex-hub passes on unchanged.
+var codexPolicy = classify.Policy{
+	Parse: func(body []byte) classify.Error {
+		e := subhubclient.ParseStandardError(body)
+		return classify.Error{Message: e.Message, Type: e.Type, Code: e.Code}
+	},
 	ErrorType: classifyErrorType,
 	Detail:    classify.DetailCodeMessage,
 	Rules: []classify.Rule{
 		{When: classify.CodeIn(wsSessionCodes...), Return: true, Reason: "upstream WebSocket session error (%d)"},
-		{When: classify.Any(classify.Status(http.StatusUpgradeRequired), classify.CodeIn(codeLocalWSCapacity, codeWebSocketDisabled)), Reason: "upstream WebSocket unavailable on this account (%d)"},
 		classify.EdgeBlock(),
-		{When: classify.Status(http.StatusUnauthorized), Effect: classify.Cooldown, Cooldown: authCooldown, Reason: "upstream rejected the access token (%d)" + reauthorizeHint},
 		{When: classify.Status(http.StatusForbidden), Reason: "upstream refused the account (%d), unknown reason / 上游拒绝了账号，原因未知"},
 		{When: classify.Status(http.StatusTooManyRequests), Return: true, Reason: "upstream 429 without a used-up usage window"},
-		classify.ServerErrors(serverErrorCooldown),
+		classify.ServerErrors(10 * time.Second),
 	},
 }
 
-// ClassifyError classifies an upstream HTTP/WebSocket failure as a pure function
-// without per-account automation state.
-func ClassifyError(
-	in *pluginv1.ClassifyErrorRequest,
-	quotaHeaders []manifest.QuotaHeader,
-	now time.Time,
-) (*pluginv1.ClassifyErrorResponse, error) {
-	return classifyWithService(context.Background(), nil, in, quotaHeaders, now)
+// ClassifyError classifies an upstream HTTP/WebSocket failure. The shared classifier knows the
+// standard codes of a hub; classifyCodexError adds OpenAI's own and the Credits and
+// automatic-reset protections.
+func (s *Service) ClassifyError(ctx context.Context, in *pluginv1.ClassifyErrorRequest) (*pluginv1.ClassifyErrorResponse, error) {
+	resp := s.hub.Classifier.Classify(ctx, standardizeRequest(in), s.now())
+	if e := subhubclient.ParseStandardError(in.GetBodyPrefix()); e.Code == "" {
+		withClientCode(resp, e) // some of OpenAI's errors are named by their type alone
+	}
+	resp.Reason = codexReason(resp.GetReason())
+	if st := resp.GetAutomaticState(); st != nil {
+		st.Reason = codexReason(st.GetReason())
+	}
+	return resp, nil
 }
 
-// ClassifyError classifies an upstream HTTP/WebSocket failure with account-aware
-// Credits and automatic-reset anti-disable protections.
-func (s *Service) ClassifyError(
+func codexReason(reason string) string {
+	for _, r := range liftableReasons {
+		if rest, ok := strings.CutPrefix(reason, r.shared); ok {
+			reason = r.codex + rest
+			break
+		}
+	}
+	return hubNameRE.ReplaceAllString(reason, "upstream")
+}
+
+// standardizeRequest brings the two forms of a standard error only codex-hub uses into the
+// standard one: "auth_rejected" with status 409, and a 403 whose code is only in x-error-json.
+func standardizeRequest(in *pluginv1.ClassifyErrorRequest) *pluginv1.ClassifyErrorRequest {
+	switch in.GetStatus() {
+	case http.StatusConflict:
+		if !isAuthRejectedCode(in.GetBodyPrefix()) {
+			return in
+		}
+		_, msg := subhubclient.ExtractError(in.GetBodyPrefix())
+		out := proto.CloneOf(in)
+		out.Status = http.StatusUnauthorized
+		out.BodyPrefix, _ = json.Marshal(map[string]any{
+			"error": map[string]string{"code": subhubclient.CodeUpstreamAuthRejected, "message": msg},
+		})
+		return out
+	case http.StatusForbidden:
+		raw, ok := headerErrorJSON(in)
+		if !ok || subhubclient.ParseStandardError(in.GetBodyPrefix()).Code != "" ||
+			!isHubStandard(http.StatusForbidden, subhubclient.ParseStandardError(raw).Code) {
+			return in
+		}
+		out := proto.CloneOf(in)
+		out.BodyPrefix = raw
+		return out
+	}
+	return in
+}
+
+func isAuthRejectedCode(body []byte) bool {
+	code, _ := subhubclient.ExtractError(body)
+	return code == "auth_rejected" || code == subhubclient.CodeUpstreamAuthRejected
+}
+
+// headerErrorJSON is the error OpenAI's edge puts into a header instead of the body.
+func headerErrorJSON(in *pluginv1.ClassifyErrorRequest) ([]byte, bool) {
+	return decodeBase64ErrorJSON(codexprim.LookupHeaderCI(in.GetHeaders(), errorJSONHeader))
+}
+
+// isHubStandard reports whether the shared classifier judges the status and code. A 403 or 429
+// without one of its codes, and the statuses it does not know, are OpenAI's.
+func isHubStandard(status int32, code string) bool {
+	switch status {
+	case http.StatusForbidden:
+		return code == subhubclient.CodeAccountBanned || code == subhubclient.CodeVerificationRequired ||
+			code == subhubclient.CodeAccountKeyRequired || code == subhubclient.CodeCrossAccountDenied
+	case http.StatusTooManyRequests:
+		return code == subhubclient.CodeAccountQuotaExhausted || code == subhubclient.CodeModelQuotaExhausted ||
+			code == subhubclient.CodeRateLimited
+	case 0, http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusMethodNotAllowed,
+		http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity,
+		http.StatusUpgradeRequired:
+		return true
+	}
+	return status >= 500
+}
+
+func isHubCapacity(status int32, code string) bool {
+	return status == http.StatusUpgradeRequired || code == subhubclient.CodeLocalCapacity ||
+		code == subhubclient.CodeLocalWSCapacity || code == subhubclient.CodeWebSocketDisabled
+}
+
+// classifyCodexError judges the failures the shared classifier does not know; false leaves the
+// failure to it.
+func (s *Service) classifyCodexError(
 	ctx context.Context,
 	in *pluginv1.ClassifyErrorRequest,
-	quotaHeaders []manifest.QuotaHeader,
-) (*pluginv1.ClassifyErrorResponse, error) {
-	return classifyWithService(ctx, s, in, quotaHeaders, s.now())
-}
-
-func classifyWithService(
-	ctx context.Context,
-	s *Service,
-	in *pluginv1.ClassifyErrorRequest,
-	quotaHeaders []manifest.QuotaHeader,
-	now time.Time,
-) (*pluginv1.ClassifyErrorResponse, error) {
-	id := in.GetAccount().GetId()
-	e := parseUpstreamError(in.GetBodyPrefix())
-	if in.GetStatus() > 0 && slices.Contains(wsSessionCodes, e.Code) {
-		return withClientCode(markWSSession(basePolicy.Classify(now, in), in.GetStatus(), e), e), nil
-	}
-	if in.GetStatus() > 0 && (in.GetStatus() == http.StatusUpgradeRequired || e.Code == codeLocalWSCapacity || (in.GetStatus() == http.StatusServiceUnavailable && e.Code == codeWebSocketDisabled)) {
-		return withClientCode(basePolicy.Classify(now, in), e), nil
-	}
-	if rule, code, ok := hubSpecificRule(in, e); ok {
-		resp := withClientCode(basePolicy.With(rule).Classify(now, in), e)
-		if clientCodeRE.MatchString(code) {
-			resp.ClientErrorCode = code
-		}
-		sanitizeHubClassifyResponse(resp, code)
-		return resp, nil
-	}
-	if rule, code, ok := forbiddenRule(in, e); ok {
-		resp := withClientCode(basePolicy.With(rule).Classify(now, in), e)
-		if clientCodeRE.MatchString(code) {
-			resp.ClientErrorCode = code
-		}
-		return resp, nil
-	}
-	if rule, ok := modelNotFoundRule(in, e); ok {
-		return withClientCode(basePolicy.With(rule).Classify(now, in), e), nil
-	}
-	if resp, ok := s.classifyHubRateLimitShield429(in, e, id, now); ok {
-		return resp, nil
-	}
-	if resp, ok := classifyImageRateLimit429(in, e, quotaHeaders, now); ok {
-		return resp, nil
-	}
-
-	l, ok := terminalLimit(in, e, quotaHeaders, now)
-	if !ok {
-		if s != nil && id > 0 && in.GetStatus() == http.StatusTooManyRequests {
-			if s.needsPolicySync([]int64{id}, now) {
-				s.SyncAccountPolicies(ctx)
-			}
-			policy := s.ResolvePolicy(id)
-			if policy.EffectiveAutoCredits && s.hasUsableCreditsFor429(ctx, id, in.GetHeaders()) {
-				return withClientCode(markWSSession(basePolicy.Classify(now, in), in.GetStatus(), e), e), nil
-			}
-		}
-		until, full := UsedUpUntil(quotaHeaders, in, now)
-		if !full {
-			return withClientCode(markWSSession(basePolicy.Classify(now, in), in.GetStatus(), e), e), nil
-		}
-		l = rateLimitWindow{reason: UsageLimitReason, until: until, src: "x-codex window reset"}
-	}
-
-	if s != nil && id > 0 && isCreditsExhausted429(e) {
-		s.MarkCreditsExhausted(ctx, id)
-	}
-	return withClientCode(classifyLimit(in, l, now), e), nil
-}
-
-func isCreditsExhausted429(e classify.Error) bool {
-	return e.Type == codeCodexUsageLimit || e.Code == codeCodexUsageLimit ||
-		e.Type == codeInsufficientQuota || e.Code == "credit_balance_exhausted"
-}
-
-func (s *Service) classifyHubRateLimitShield429(
-	in *pluginv1.ClassifyErrorRequest,
-	e classify.Error,
-	accountID int64,
+	e subhubclient.StandardError,
 	now time.Time,
 ) (*pluginv1.ClassifyErrorResponse, bool) {
-	hdrShield := strings.EqualFold(codexprim.LookupHeaderCI(in.GetHeaders(), HeaderHubRateLimitShield), RateLimitShieldAutoReset)
-	bodyShield := hasBodyAutoResetShield(in.GetBodyPrefix())
-	if !hdrShield && !bodyShield {
+	if isErrorFrame(in, e) {
+		return s.classifyErrorFrame(ctx, in, e, now)
+	}
+	status, id := in.GetStatus(), in.GetAccount().GetId()
+	if status > 0 && slices.Contains(wsSessionCodes, e.Code) {
+		resp := withClientCode(codexPolicy.Classify(now, in), e)
+		resp.LocalFailure = true
+		return resp, true
+	}
+	if isHubCapacity(status, e.Code) {
 		return nil, false
 	}
-	if in.GetStatus() != http.StatusTooManyRequests && !bodyShield {
+	if rule, code, ok := forbiddenRule(in, e); ok {
+		return classifyByRule(in, e, rule, code, now), true
+	}
+	if rule, ok := modelNotFoundRule(in, e); ok {
+		return classifyByRule(in, e, rule, e.Code, now), true
+	}
+	if resp, ok := s.classifyRateLimitShield(in, e, id, now); ok {
+		return resp, true
+	}
+	if isHubStandard(status, e.Code) {
+		if status == http.StatusTooManyRequests && e.Code == subhubclient.CodeAccountQuotaExhausted {
+			s.MarkCreditsExhausted(ctx, id)
+		}
 		return nil, false
 	}
-	rule := classify.Rule{
-		When:     func(*classify.Input) bool { return true },
-		Effect:   classify.Cooldown,
-		Cooldown: autoResetFailoverCool,
-		Reason:   "codex-hub automatic reset in flight; failing over temporarily (%d)",
+	if status == http.StatusTooManyRequests {
+		return s.classifyLimit429(ctx, in, e, id, now), true
 	}
-	resp := withClientCode(basePolicy.With(rule).Classify(now, in), e)
-	if in.GetStatus() == 0 {
-		resp.Action = pluginv1.ClassifyErrorResponse_ACTION_FAILOVER
-		resp.AccountEffect = pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN
-		resp.CooldownUntilUnix = now.Add(autoResetFailoverCool).Unix()
-		resp.Reason = "codex-hub automatic reset in flight; failing over temporarily"
-	}
-	resp.AutomaticState = nil
-	if s != nil && accountID > 0 {
-		s.triggerShieldQuotaRefreshAsync(accountID)
-	}
-	return resp, true
+	return withClientCode(codexPolicy.Classify(now, in), e), true
 }
 
-func hasBodyAutoResetShield(body []byte) bool {
-	if !bytes.Contains(body, []byte(BodyFieldRateLimitShield)) || !gjson.ValidBytes(body) {
-		return false
+// isErrorFrame reports whether in is an error inside an answer that began with a 200 (an SSE
+// "event: error", a response.failed or a WebSocket error), not a failure on the way to the hub.
+// The core reports it with a 500 or 502 of its own when it read the stream to convert or collect
+// it: OpenAI sends none of the errors frameStatus knows with those.
+func isErrorFrame(in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardError) bool {
+	switch in.GetStatus() {
+	case 0:
+		return in.GetTransportError() == "" && len(in.GetBodyPrefix()) > 0
+	case http.StatusInternalServerError, http.StatusBadGateway:
+		return frameStatus(e) != 0
 	}
-	root := gjson.ParseBytes(body)
-	for _, path := range []string{
-		BodyFieldRateLimitShield,
-		"error." + BodyFieldRateLimitShield,
-		"response.error." + BodyFieldRateLimitShield,
-	} {
-		if strings.EqualFold(strings.TrimSpace(root.Get(path).Str), RateLimitShieldAutoReset) {
+	return false
+}
+
+// frameStatus is the status OpenAI answers with when it reports e outside of a stream, 0 for the
+// codes that are not its own.
+func frameStatus(e subhubclient.StandardError) int32 {
+	_, refused := forbiddenRules[e.Code]
+	switch {
+	case slices.Contains(wsSessionCodes, e.Code):
+		return http.StatusBadRequest
+	case isUsageLimit(e):
+		return http.StatusTooManyRequests
+	case refused:
+		return http.StatusForbidden
+	}
+	return 0
+}
+
+func isUsageLimit(e subhubclient.StandardError) bool {
+	for _, code := range []string{e.Code, e.Type} {
+		if code == codeCodexUsageLimit || code == codeUsageNotIncluded || code == codeSpendLimit || terminalQuota429Codes[code] {
 			return true
 		}
 	}
 	return false
 }
 
-func (s *Service) triggerShieldQuotaRefreshAsync(id int64) {
-	if s == nil || id <= 0 || s.host() == nil {
-		return
+// classifyErrorFrame judges OpenAI's own errors in a stream as if they had come with their
+// status. The hub's, and those nobody knows, are the shared classifier's.
+func (s *Service) classifyErrorFrame(ctx context.Context, in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardError, now time.Time) (*pluginv1.ClassifyErrorResponse, bool) {
+	if resp, ok := s.classifyRateLimitShield(in, e, in.GetAccount().GetId(), now); ok {
+		return resp, true
 	}
-	s.shieldMu.Lock()
-	if s.shieldRefreshInflight[id] {
-		s.shieldMu.Unlock()
-		return
+	st := frameStatus(e)
+	if st == 0 {
+		return nil, false
 	}
-	s.shieldRefreshInflight[id] = true
-	s.shieldMu.Unlock()
-
-	if !s.goBackground(func(bctx context.Context) {
-		s.runShieldQuotaRefresh(bctx, id)
-	}) {
-		s.clearShieldRefreshFlight(id)
+	full := proto.CloneOf(in)
+	full.Status = st
+	resp, ok := s.classifyCodexError(ctx, full, e, now)
+	if ok && resp.GetClientStatus() == 0 {
+		resp.ClientStatus = st // the client's own answer began with a 200
 	}
+	return resp, ok
 }
 
-func (s *Service) runShieldQuotaRefresh(ctx context.Context, id int64) {
-	defer s.clearShieldRefreshFlight(id)
-	if !sleepWithCtx(ctx, s.shieldRefreshDelay) {
-		return
+func classifyByRule(in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardError, rule classify.Rule, code string, now time.Time) *pluginv1.ClassifyErrorResponse {
+	resp := withClientCode(codexPolicy.With(rule).Classify(now, in), e)
+	if clientCodeRE.MatchString(code) {
+		resp.ClientErrorCode = code
 	}
-	s.clearObservedWindows(id)
-	_ = s.RefreshUsage(ctx, id)
-	_ = s.restoreAccount(ctx, id)
+	if code == codeForbidden {
+		resp.ClientMessage = "upstream account temporarily unavailable"
+	}
+	resp.AutomaticState = refusedState(rule, resp.GetReason())
+	return resp
 }
 
-func (s *Service) clearShieldRefreshFlight(id int64) {
-	s.shieldMu.Lock()
-	delete(s.shieldRefreshInflight, id)
-	s.shieldMu.Unlock()
+// classifyLimit429 judges OpenAI's own 429s: a used-up window or budget disables the account
+// until it resets, unless Credits still pay for it.
+func (s *Service) classifyLimit429(ctx context.Context, in *pluginv1.ClassifyErrorRequest, e subhubclient.StandardError, id int64, now time.Time) *pluginv1.ClassifyErrorResponse {
+	if resp, ok := classifyImageRateLimit429(in, e, s.quotaHeaders, now); ok {
+		return resp
+	}
+	l, ok := terminalLimit(in, e, s.quotaHeaders, now)
+	if !ok {
+		until, full := UsedUpUntil(s.quotaHeaders, in, now)
+		if !full || s.creditsPayFor429(ctx, in, id, now) {
+			return withClientCode(codexPolicy.Classify(now, in), e)
+		}
+		l = rateLimitWindow{reason: UsageLimitReason, until: until, src: "x-codex window reset"}
+	}
+	if isCreditsExhausted429(e) {
+		s.MarkCreditsExhausted(ctx, id)
+	}
+	return withClientCode(classifyLimit(in, l, now), e)
+}
+
+func (s *Service) creditsPayFor429(ctx context.Context, in *pluginv1.ClassifyErrorRequest, id int64, now time.Time) bool {
+	if id <= 0 {
+		return false
+	}
+	if s.needsPolicySync([]int64{id}, now) {
+		s.SyncAccountPolicies(ctx)
+	}
+	return s.ResolvePolicy(id).EffectiveAutoCredits && s.hasUsableCreditsFor429(ctx, id, in.GetHeaders())
+}
+
+func isCreditsExhausted429(e subhubclient.StandardError) bool {
+	return e.Type == codeCodexUsageLimit || e.Code == codeCodexUsageLimit ||
+		e.Type == codeInsufficientQuota || e.Code == "credit_balance_exhausted"
 }
 
 func parseHeaderBool(v string) (val, ok bool) {
@@ -272,14 +331,7 @@ func (s *Service) hasUsableCreditsFor429(ctx context.Context, id int64, headers 
 	return ok && snap.Usable()
 }
 
-func markWSSession(resp *pluginv1.ClassifyErrorResponse, status int32, e classify.Error) *pluginv1.ClassifyErrorResponse {
-	if status > 0 && slices.Contains(wsSessionCodes, e.Code) {
-		resp.LocalFailure = true
-	}
-	return resp
-}
-
-func withClientCode(resp *pluginv1.ClassifyErrorResponse, e classify.Error) *pluginv1.ClassifyErrorResponse {
+func withClientCode(resp *pluginv1.ClassifyErrorResponse, e subhubclient.StandardError) *pluginv1.ClassifyErrorResponse {
 	code := e.Code
 	if code == "" {
 		switch e.Type {
@@ -290,46 +342,18 @@ func withClientCode(resp *pluginv1.ClassifyErrorResponse, e classify.Error) *plu
 	if clientCodeRE.MatchString(code) {
 		resp.ClientErrorCode = code
 	}
-	if st, ok := clientStatuses[code]; ok {
-		resp.ClientStatus = st
-	}
 	return resp
-}
-
-func parseUpstreamError(body []byte) classify.Error {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return classify.Error{}
-	}
-	e := gjson.GetBytes(body, "error")
-	if !e.Exists() {
-		e = gjson.GetBytes(body, "response.error")
-	}
-	switch {
-	case e.IsObject():
-		return classify.Error{Message: e.Get("message").String(), Type: e.Get("type").String(), Code: e.Get("code").String()}
-	case e.Type == gjson.String:
-		return classify.Error{Message: e.String()}
-	}
-	switch d := gjson.GetBytes(body, "detail"); {
-	case d.Type == gjson.String:
-		return classify.Error{Message: d.String()}
-	case d.IsObject():
-		return classify.Error{Message: d.Get("message").String(), Code: d.Get("code").String()}
-	}
-	return classify.Error{Message: gjson.GetBytes(body, "message").String(), Code: gjson.GetBytes(body, "code").String()}
 }
 
 func classifyErrorType(in *classify.Input) string {
 	switch {
-	case in.Status == http.StatusUnauthorized:
-		return "authentication_error"
 	case in.Status == http.StatusForbidden:
 		return "permission_error"
 	case in.Status == http.StatusTooManyRequests:
 		return "rate_limit_error"
-	case in.Status == 0 || in.Status >= 500:
+	case in.Status >= 500:
 		return "server_error"
-	case in.Error.Type != "" && strings.HasSuffix(in.Error.Type, "_error"):
+	case strings.HasSuffix(in.Error.Type, "_error"):
 		return in.Error.Type
 	default:
 		return "invalid_request_error"

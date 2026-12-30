@@ -20,6 +20,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/textutil"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
@@ -126,7 +127,7 @@ func (s *Service) HandleResetConsume(ctx context.Context, req *pluginv1.HTTPRequ
 	if !ok {
 		return pluginsdk.ErrorResponse(http.StatusConflict, "busy", "a reset of this account is already running; wait for it / 该账号正在使用重置次数，请等待其完成"), nil
 	}
-	defer s.releaseLock(ctx, lock)
+	defer s.hub.Release(ctx, lock)
 
 	outcome, windows, availCount, bad := s.consumeReset(ctx, acc, c, strings.TrimSpace(in.CreditID))
 	if bad != nil {
@@ -202,7 +203,7 @@ func (s *Service) consumeReset(ctx context.Context, acc *pluginv1.Account, c Cre
 	if bad != nil {
 		return "", 0, nil, bad
 	}
-	res := unwrapHubData(r.GetBody())
+	res := hubData(r.GetBody())
 	outCode := cmp.Or(strings.TrimSpace(res.Get("outcome").Str), strings.TrimSpace(res.Get("code").Str))
 	if rca := res.Get("reset_credits_available"); rca.Exists() && rca.Type == gjson.Number {
 		n := int(rca.Int())
@@ -215,7 +216,7 @@ func extractConsumeConflictOutcome(r *pluginv1.ExecutionHTTPResponse) string {
 	if r == nil || r.GetStatus() != http.StatusConflict {
 		return ""
 	}
-	code, _ := extractHubError(r.GetBody())
+	code, _ := subhubclient.ExtractError(r.GetBody())
 	if code == outcomeNothingToReset || code == outcomeNoCredit {
 		return code
 	}
@@ -289,11 +290,11 @@ func hubAccountFailure(r *pluginv1.ExecutionHTTPResponse, secrets ...string) *pl
 	case st == http.StatusUnauthorized || st == http.StatusForbidden:
 		return pluginsdk.ErrorResponse(http.StatusConflict, "auth_rejected", fmt.Sprintf("Codex Hub rejected the account API key (status %d); re-authorize or re-bind the account / Codex Hub 拒绝了账号密钥（状态 %d），请重新授权或绑定密钥", st, st))
 	case st == http.StatusConflict:
-		code, msg := extractHubError(r.GetBody())
-		msg = cmp.Or(RedactSecrets(msg, secrets...), fmt.Sprintf("Codex Hub reported a conflict (status %d) / Codex Hub 返回冲突（状态 %d）", st, st))
+		code, msg := subhubclient.ExtractError(r.GetBody())
+		msg = cmp.Or(subhubclient.RedactSecrets(msg, secrets...), fmt.Sprintf("Codex Hub reported a conflict (status %d) / Codex Hub 返回冲突（状态 %d）", st, st))
 		return pluginsdk.ErrorResponse(http.StatusConflict, cmp.Or(code, "conflict"), msg)
 	case st < 200 || st > 299:
-		return upstreamError("upstream_error", fmt.Sprintf("Codex Hub answered status %d / Codex Hub 返回状态 %d: %s", st, st, snippetText(string(r.GetBody()), secrets...)))
+		return upstreamError("upstream_error", fmt.Sprintf("Codex Hub answered status %d / Codex Hub 返回状态 %d: %s", st, st, hubFailureText(r.GetBody(), secrets...)))
 	}
 	return nil
 }
@@ -304,7 +305,7 @@ func ParseResetCredits(body []byte) (ResetCreditsResponse, error) {
 	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
 		return ResetCreditsResponse{}, errors.New("not a JSON object / 不是 JSON 对象")
 	}
-	res := unwrapHubData(body)
+	res := hubData(body)
 	out := ResetCreditsResponse{Credits: []ResetCredit{}}
 	res.Get("credits").ForEach(func(_, c gjson.Result) bool {
 		granted, _ := parseCreditUnix(c.Get("granted_at"))

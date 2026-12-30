@@ -212,7 +212,7 @@ func (b *boot) buildGroups() {
 // account loops.
 func (b *boot) buildAccounts() error {
 	b.acc = account.New(account.Deps{
-		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, PluginEgress: b.cliTransports, NetworkAccess: b.egress, Events: b.events,
+		DB: b.db, Redis: b.rdb, Cipher: b.cipher, Registry: b.reg, Proxies: b.prx, ProxyProber: b.prx, PluginEgress: b.cliTransports, NetworkAccess: b.egress, Events: b.events,
 		Slots: b.cl.Slots, Queue: b.cl.Queue, Limiter: b.limiter, Stats: b.stats, Bus: b.cl.Bus, AllowPrivateUpstream: b.cfg.AllowPrivateUpstream, Converters: b.convChoices,
 		// Ownership checks and proxy_url resolution (CONTRACTS §21).
 		Authorizer: b.az, Resolver: b.prx, ScopeGrants: b.az,

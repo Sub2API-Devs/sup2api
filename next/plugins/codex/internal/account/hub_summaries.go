@@ -3,7 +3,6 @@ package account
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -11,11 +10,10 @@ import (
 	"time"
 
 	"github.com/tidwall/gjson"
-	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
-	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 type subBatchTarget struct {
@@ -122,10 +120,10 @@ func (s *Service) resolveSummaryTargets(ctx context.Context, ids []int64) []subB
 			continue
 		}
 		creds, _ := ParseCredentials(acc.GetCredentialsJson())
-		rawKey := cleanUnmaskedSecret(creds.AccountAPIKey)
+		rawKey := subhubclient.CleanSecret(creds.AccountAPIKey)
 		var kh string
 		if rawKey != "" {
-			kh = hashAccountKey(rawKey)
+			kh = subhubclient.NormalizeKeyHash(rawKey)
 		}
 		s.StoreHubBinding(ctx, id, creds.RemoteAccountID, rawKey)
 		targets = append(targets, subBatchTarget{
@@ -220,6 +218,9 @@ func applyPoolAndToggleSettingsFromJSON(st *persona.Settings, data gjson.Result)
 	if v := data.Get("encrypted_rectify_enabled"); v.Exists() && v.Type != gjson.Null {
 		st.EncryptedRectifyEnabled = v.Bool()
 	}
+	if v := data.Get("require_proxy"); v.IsBool() {
+		st.RequireProxy = new(v.Bool())
+	}
 }
 
 func applyAutomationSettingsFromJSON(st *persona.Settings, data gjson.Result) {
@@ -263,26 +264,8 @@ func toHubRemoteSettingsView(st *persona.Settings) HubRemoteSettingsView {
 		AutoResetThresholdDir:   cur.EffectiveAutoResetThresholdDir(),
 		AutoResetDays:           cur.EffectiveAutoResetDays(),
 		AutoCreditsEnabled:      cur.EffectiveAutoCreditsEnabled(),
+		RequireProxy:            cur.RequireProxy,
 	}
-}
-
-func formatHubWarning(r *pluginv1.ExecutionHTTPResponse, err error, secrets ...string) string {
-	if err != nil {
-		return RedactSecrets(status.Convert(err).Message(), secrets...)
-	}
-	if r == nil || r.GetStatus() == 0 {
-		tErr := ""
-		if r != nil {
-			tErr = r.GetTransportError()
-		}
-		return "cannot reach Codex Hub / 无法连接 Codex Hub: " + snippetText(tErr, secrets...)
-	}
-	_, msg := extractHubError(r.GetBody())
-	msg = RedactSecrets(msg, secrets...)
-	if msg == "" {
-		msg = snippetText(string(r.GetBody()), secrets...)
-	}
-	return fmt.Sprintf("Codex Hub HTTP %d: %s", r.GetStatus(), msg)
 }
 
 func (s *Service) listAllLocalAccountIDs(ctx context.Context, h pluginsdk.Host) ([]int64, bool) {
@@ -321,12 +304,14 @@ func (s *Service) syncSummaryChunkPolicies(
 	if !hasKeys {
 		return
 	}
-	r, err := s.sendHubJSON(ctx, http.MethodPost, hubBase+HubAccountsSummariesPath, hubKey, reqPayload, true)
-	if err != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
+	r, err := s.sendHub(ctx, subhubclient.Request{
+		Method: http.MethodPost, URL: hubBase + subhubclient.HubAccountsSummariesPath, Bearer: hubKey, Payload: reqPayload, Background: true,
+	})
+	if !hubSucceeded(r, err) {
 		s.preservePreviousPolicies(chunk, exp, fresh)
 		return
 	}
-	data := unwrapHubData(r.GetBody())
+	data := hubData(r.GetBody())
 	byID := data.Get("by_id")
 	byKey := data.Get("by_key")
 	for _, t := range chunk {

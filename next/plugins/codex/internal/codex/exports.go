@@ -11,7 +11,7 @@ import (
 
 const (
 	// Version is the Codex plugin package version (manifest.json "version").
-	Version = "0.9.6"
+	Version = "0.9.10"
 	// OfficialVersion is the official codex-rs release version emulated by codex-hub.
 	OfficialVersion = "0.180.0"
 
@@ -42,6 +42,7 @@ const (
 	HeaderHubWSInit             = "x-codex-hub-ws-init"
 	HeaderHubIsProbe            = "x-codex-hub-is-probe"
 	HeaderHubGatewaySig         = "x-codex-hub-gateway-sig"
+	HeaderHubGatewaySigV2       = "x-codex-hub-gateway-sig-v2"
 
 	// Admin route path constants.
 	HubTestPath            = acctpkg.HubTestPath
@@ -73,6 +74,9 @@ var PassHeaders = []string{
 	"x-client-request-id",
 	"x-codex-routing-hint",
 }
+
+// HubIdentity is what the shared hub client knows codex-hub by.
+var HubIdentity = persona.HubIdentity
 
 // Public type aliases preserved for main.go and integration tests.
 type (

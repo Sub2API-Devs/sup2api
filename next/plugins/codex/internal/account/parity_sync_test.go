@@ -15,6 +15,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 type parityListHost struct {
@@ -133,9 +134,9 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 					}
 				}}`),
 			}, nil
-		case strings.HasSuffix(in.GetUrl(), HubSettingsPath):
+		case strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath):
 			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{}}`)}, nil
-		case strings.HasSuffix(in.GetUrl(), HubAccountsSummariesPath):
+		case strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountsSummariesPath):
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
 				Body: []byte(`{"data":{"by_id":{"77":{
@@ -150,7 +151,7 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 					]
 				}}}}`),
 			}, nil
-		case strings.Contains(in.GetUrl(), HubAccountsPrefix) || strings.HasSuffix(in.GetUrl(), HubAccountSelfPath):
+		case strings.Contains(in.GetUrl(), subhubclient.HubAccountsPrefix) || strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountSelfPath):
 			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"account_id":77}}`)}, nil
 		default:
 			return &pluginv1.ExecutionHTTPResponse{Status: 404, Body: []byte(`{}`)}, nil
@@ -208,7 +209,7 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 		}
 	}
 
-	// 4. Startup Pull (0 PUT/PATCH overwrites!) & Delta-Only OnEvents (created, updated, status_changed, deleted).
+	// 4. Startup Pull (0 PUT/PATCH overwrites!) & Delta-Only OnEvents (created, updated, deleted).
 	h.sdk.Host.Accounts = map[int64]*pluginv1.Account{
 		501: {
 			Id:              501,
@@ -221,14 +222,12 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 		},
 	}
 	baseHost := h.svc.host()
-	h.svc.hostFn = func() pluginsdk.Host {
-		return &parityListHost{
-			Host: baseHost,
-			accounts: []pluginsdk.AccountSummary{
-				{ID: 501, Name: "Acct 501", Type: TypeOAuth, Status: "active", Enabled: true},
-			},
-		}
-	}
+	h.svc.SetHost(&parityListHost{
+		Host: baseHost,
+		accounts: []pluginsdk.AccountSummary{
+			{ID: 501, Name: "Acct 501", Type: TypeOAuth, Status: "active", Enabled: true},
+		},
+	})
 
 	mu.Lock()
 	capturedReqs = nil
@@ -251,11 +250,11 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	capturedPayloads = nil
 	mu.Unlock()
 
-	// EventAccountCreated with Proxy == nil pushes ONLY host-owned {name, status} (no clear_proxy, no identity/automation overwrite)
+	// EventAccountCreated with Proxy == nil pushes ONLY the host-owned name (no status, no clear_proxy, no identity/automation overwrite)
 	// and populates hub_binding remote_account_id=77!
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{
-		{Type: EventAccountCreated, AccountID: 501},
-	})
+	h.handleEvents(
+		AccountEvent{Type: EventAccountCreated, AccountID: 501},
+	)
 	bind, okBind := h.svc.LoadHubBinding(ctx, 501)
 	if !okBind || bind.RemoteAccountID != 77 {
 		t.Fatalf("expected account.created via /account/self to populate hub_binding remote_account_id=77, got %+v", bind)
@@ -263,18 +262,18 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	mu.Lock()
 	var createPatch gjson.Result
 	for i, reqLine := range capturedReqs {
-		if strings.HasSuffix(reqLine, HubAccountSelfPath) {
+		if strings.HasSuffix(reqLine, subhubclient.HubAccountSelfPath) {
 			createPatch = capturedPayloads[i]
 		}
 	}
 	mu.Unlock()
 	if createPatch.Get("name").Str != "Acct 501" ||
-		createPatch.Get("status").Str != "active" ||
+		createPatch.Get("status").Exists() ||
 		createPatch.Get("clear_proxy").Exists() ||
 		createPatch.Get("proxy_url").Exists() ||
 		createPatch.Get("clear_client_identity").Exists() ||
 		createPatch.Get("auto_reset_mode").Exists() {
-		t.Fatalf("account.created must push only host-owned name/status without clear_proxy or remote fields: %s", createPatch.Raw)
+		t.Fatalf("account.created must push only the host-owned name without status, clear_proxy or remote fields: %s", createPatch.Raw)
 	}
 
 	// Cross-month subscription renewal via /subscription/summary (even though creds.Subscription().known() is true!)
@@ -332,35 +331,41 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 		t.Fatal("draft remote_account_id must never write local hub_binding/77")
 	}
 
-	// EventAccountUpdated with non-host-synced fields (e.g., ["priority"]) MUST send 0 PATCH requests to codex-hub!
+	// EventAccountUpdated with non-host-synced fields (["priority"], or ["status"] when an
+	// account is enabled or disabled in sup2api) MUST send 0 PATCH requests to codex-hub!
 	mu.Lock()
 	capturedReqs = nil
 	capturedPayloads = nil
 	mu.Unlock()
 
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{
-		{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"priority", "concurrency"}},
-	})
+	h.handleEvents(
+		AccountEvent{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"priority", "concurrency"}},
+	)
+	for _, st := range []string{"disabled", "auto_disabled", "active"} {
+		h.sdk.Host.Accounts[501].Properties.Status = st
+		h.handleEvents(
+			AccountEvent{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"status"}},
+		)
+	}
 	mu.Lock()
 	if len(capturedReqs) != 0 {
 		mu.Unlock()
-		t.Fatalf("expected 0 Hub requests on changed_fields=[priority,concurrency], got %v", capturedReqs)
+		t.Fatalf("expected 0 Hub requests on changed_fields=[priority,concurrency] and [status], got %v", capturedReqs)
 	}
 	mu.Unlock()
 
-	// Now bind a local proxy on 501 (patching ONLY proxy_url), then clear it (patching ONLY clear_proxy),
-	// plus status_changed(disabled) and DELETE on account.deleted!
+	// Now bind a local proxy on 501 (patching ONLY proxy_url), then clear it with new
+	// credentials (patching clear_proxy and the name a new hub account does not know),
+	// plus DELETE on account.deleted!
 	h.sdk.Host.Accounts[501].Proxy = &pluginv1.AccountProxy{Id: 84, Protocol: "http", Host: "198.51.100.84", Port: 8443}
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{
-		{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"proxy_id"}},
-	})
+	h.handleEvents(
+		AccountEvent{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"proxy_id"}},
+	)
 	h.sdk.Host.Accounts[501].Proxy = nil
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{
-		{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"proxy_id", "credentials"}},
-		{Type: EventAccountStatusChanged, AccountID: 501, Status: "auto_disabled"},
-		{Type: EventAccountStatusChanged, AccountID: 501, Status: "disabled"},
-		{Type: EventAccountDeleted, AccountID: 501},
-	})
+	h.handleEvents(
+		AccountEvent{Type: EventAccountUpdated, AccountID: 501, ChangedFields: []string{"proxy_id", "credentials"}},
+		AccountEvent{Type: EventAccountDeleted, AccountID: 501},
+	)
 	mu.Lock()
 	gotReqs := append([]string(nil), capturedReqs...)
 	gotPayloads := append([]gjson.Result(nil), capturedPayloads...)
@@ -374,13 +379,12 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 			patchPayloads = append(patchPayloads, gotPayloads[i])
 		}
 	}
-	if len(patchReqs) != 4 ||
+	if len(patchReqs) != 3 ||
 		patchReqs[0] != "PATCH https://hub.codex.test/api/v1/accounts/77" ||
 		len(patchPayloads[0].Map()) != 1 || patchPayloads[0].Get("proxy_url").Str != "http://198.51.100.84:8443" ||
 		patchReqs[1] != "PATCH https://hub.codex.test/api/v1/accounts/77" ||
-		len(patchPayloads[1].Map()) != 1 || !patchPayloads[1].Get("clear_proxy").Bool() ||
-		patchReqs[2] != "PATCH https://hub.codex.test/api/v1/accounts/77" || patchPayloads[2].Get("status").Str != "disabled" ||
-		patchReqs[3] != "DELETE https://hub.codex.test/api/v1/accounts/77" {
+		len(patchPayloads[1].Map()) != 2 || patchPayloads[1].Get("name").Str == "" || !patchPayloads[1].Get("clear_proxy").Bool() ||
+		patchReqs[2] != "DELETE https://hub.codex.test/api/v1/accounts/77" {
 		t.Fatalf("unexpected delta OnEvents Hub calls: reqs=%v payloads=%v", patchReqs, patchPayloads)
 	}
 	if _, stillBound := h.svc.LoadHubBinding(ctx, 501); stillBound {
@@ -388,11 +392,100 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	}
 }
 
+// The account status belongs to the core: creating an account pushes its name and proxy only,
+// whatever its initial status is.
+func TestAccountCreatedPushesNameAndProxyWithoutStatus(t *testing.T) {
+	for _, st := range []string{"active", "disabled"} {
+		h := startAccountHarness(t)
+		h.settings.HubAPIKey = "cxh_adm_create"
+		h.sdk.Host.Accounts = map[int64]*pluginv1.Account{
+			601: {
+				Id:              601,
+				Name:            "Acct 601",
+				Type:            TypeOAuth,
+				CredentialsJson: `{"account_api_key":"cxh_ak_601","remote_account_id":9601}`,
+				SettingsJson:    `{}`,
+				Properties:      &pluginv1.AccountProperties{Status: st},
+				Proxy:           &pluginv1.AccountProxy{Id: 84, Protocol: "http", Host: "198.51.100.84", Port: 8443},
+			},
+		}
+		var patches []gjson.Result
+		h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+			if in.GetMethod() == http.MethodPatch {
+				patches = append(patches, gjson.ParseBytes(in.GetBody()))
+			}
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"id":9601}}`)}, nil
+		}
+		acked, err := h.svc.ProcessRawEvents(context.Background(), []*pluginv1.Event{
+			{Id: 31, Type: EventAccountCreated, PayloadJson: `{"account_id":601,"plugin_key":"codex"}`},
+		})
+		if err != nil || acked != 31 {
+			t.Fatalf("%s: acked=%d err=%v", st, acked, err)
+		}
+		if len(patches) != 1 || len(patches[0].Map()) != 2 ||
+			patches[0].Get("name").Str != "Acct 601" || patches[0].Get("proxy_url").Str != "http://198.51.100.84:8443" {
+			t.Fatalf("%s: account.created patches = %v, want exactly name and proxy_url", st, patches)
+		}
+	}
+}
+
+// An account may have its proxy on codex-hub alone. Only an authorization through a proxy that ends
+// in a direct account, or the removal of the proxy the core had, takes the hub's.
+func TestHubKeepsAProxyTheCoreDoesNotKnow(t *testing.T) {
+	h := startAccountHarness(t)
+	h.settings.HubAPIKey = "cxh_adm_keep"
+	h.sdk.Host.Accounts = map[int64]*pluginv1.Account{701: {
+		Id: 701, Name: "Acct 701", Type: TypeDevice, CredentialsJson: `{"account_api_key":"cxh_ak_701","remote_account_id":9701}`,
+		Properties: &pluginv1.AccountProperties{Status: "active"},
+	}}
+	h.sdk.Host.ResolveProxyTicketFunc = func(context.Context, string) (*pluginv1.AccountProxy, error) {
+		return &pluginv1.AccountProxy{Id: 9, Protocol: "socks5h", Host: "198.51.100.10", Port: 1080}, nil
+	}
+	cleared := 0
+	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		switch {
+		case in.GetMethod() == http.MethodPatch && gjson.GetBytes(in.GetBody(), "clear_proxy").Bool():
+			cleared++
+		case strings.HasSuffix(in.GetUrl(), HubOAuthDeviceStartPath):
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"session_id":"s1","user_code":"A-B","verification_url":"https://auth.openai.com/codex/device","interval":5,"expires_in":900}}`)}, nil
+		case strings.HasSuffix(in.GetUrl(), HubOAuthDevicePollPath):
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"status":"done","account":{"id":9701},"account_api_key":"cxh_ak_701"}}`)}, nil
+		}
+		return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"id":9701}}`)}, nil
+	}
+	expect := func(step string, want int) {
+		t.Helper()
+		if cleared != want {
+			t.Fatalf("%s: the hub was told to drop the proxy %d times, want %d", step, cleared, want)
+		}
+	}
+	h.handleEvents(
+		AccountEvent{Type: EventAccountCreated, AccountID: 701},
+		AccountEvent{Type: EventAccountUpdated, AccountID: 701},
+		AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"name", "priority"}},
+		AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"status"}},
+		AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"name", "credentials"}},
+	)
+	expect("saves without an authorization", 0)
+
+	ticket := map[string]string{"X-Sub2API-Proxy-Ticket": "pt"}
+	if r := h.DoHeaders(http.MethodPost, "/auth/device/start", ticket, map[string]any{"account_id": 701}); r.GetStatus() != http.StatusOK {
+		t.Fatalf("start = %d %s", r.GetStatus(), r.GetBody())
+	}
+	expect("authorized, not saved", 0)
+	if r := h.DoHeaders(http.MethodPost, "/auth/device/poll", ticket, map[string]any{"account_id": 701, "session_id": "s1"}); r.GetStatus() != http.StatusOK || !strings.Contains(string(r.GetBody()), `"done"`) {
+		t.Fatalf("poll = %d %s", r.GetStatus(), r.GetBody())
+	}
+	h.handleEvents(AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"name"}})
+	expect("saved direct", 1)
+	h.handleEvents(AccountEvent{Type: EventAccountUpdated, AccountID: 701, ChangedFields: []string{"name"}})
+	expect("saved again", 1)
+}
+
 func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 	h, sc := newShieldEnv(t, 10*time.Millisecond)
 	svc := h.svc
 	ctx := context.Background()
-	qh, _ := QuotaHeadersFromManifest(testManifest)
 	nowUnix := testNow.Unix()
 
 	// 1. 401 upstream_auth_rejected & 409 auth_rejected disable with "Codex " prefix + Quota AUTH_REJECTED.
@@ -406,8 +499,8 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 		body := []byte(`{"error":{"code":"` + tc.code + `","message":"refresh token revoked"}}`)
 		cResp, err := svc.ClassifyError(ctx, &pluginv1.ClassifyErrorRequest{
 			Account: &pluginv1.Account{Id: 42, Type: TypeOAuth}, Status: tc.st, BodyPrefix: body,
-		}, qh)
-		if err != nil || cResp.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_DISABLE ||
+		})
+		if err != nil || cResp.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE ||
 			!strings.HasPrefix(cResp.GetReason(), AutoLimitClearPrefix) ||
 			!strings.Contains(cResp.GetReason(), AuthRejectedReason) {
 			t.Fatalf("status %d %s classify = %+v err=%v", tc.st, tc.code, cResp, err)
@@ -426,7 +519,7 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 		Account:    &pluginv1.Account{Id: 42, Type: TypeOAuth},
 		Status:     http.StatusTooManyRequests,
 		BodyPrefix: wsFrame,
-	}, qh)
+	})
 	if err != nil || wsResp.GetAccountEffect() != pluginv1.ClassifyErrorResponse_ACCOUNT_EFFECT_COOLDOWN ||
 		wsResp.GetAutomaticState() != nil || wsResp.GetCooldownUntilUnix() != nowUnix+15 {
 		t.Fatalf("WS body shield classify mismatch: %+v err=%v", wsResp, err)
@@ -458,7 +551,7 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 		t.Fatalf("expected debounced 1 async RefreshAccountQuota for full7d auto-reset (total 2), got %d", sc.quotaCalls.Load())
 	}
 
-	// 4. ParseAndCacheQuotaResponse X-Codex-Hub-* headers (including cleared subscription) & 5s L1 creditsMemo TTL.
+	// 4. ParseAndCacheQuotaResponse X-Codex-Hub-* headers (including cleared subscription) & the 5s in-process Credits memo.
 	svc.StoreSubscription(ctx, 42, Subscription{Plan: "pro", ActiveUntil: "2026-12-31T00:00:00Z"})
 	_, err = svc.ParseAndCacheQuotaResponse(ctx, &pluginv1.ParseQuotaResponseRequest{
 		Account: &pluginv1.Account{Id: 42, Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_42"}`},
@@ -482,14 +575,15 @@ func TestWSBodyShieldAuthRejectedFull7dUnblockAndL1TTL(t *testing.T) {
 		t.Fatalf("expected free plan to clear ActiveUntil and store ExpiresAt, got %+v", subs42["42"])
 	}
 
-	// Update KV credits directly as another sup2api node would, then advance clock >= 5s to verify L1 expiry!
+	// Update KV credits directly as another sup2api node would: this process trusts what it stored for 5 seconds, a new one reads it.
 	rawExhausted, _ := json.Marshal(CreditsSnapshot{HasCredits: false, UpdatedAt: nowUnix + 2})
 	_ = svc.host().KV().Set(ctx, KVCreditsNamespace, strconv.FormatInt(42, 10), rawExhausted, 0)
 	if snap, _ := svc.loadAccountCredits(ctx, 42); !snap.Usable() {
-		t.Fatal("within 5s L1 TTL, expected warm creditsMemo to stay usable")
+		t.Fatal("within 5s, expected the stored credits to stay usable")
 	}
-	h.now = h.now.Add(6 * time.Second)
-	if snap, _ := svc.loadAccountCredits(ctx, 42); snap.Usable() {
-		t.Fatalf("after 6s (> 5s L1 TTL), expected creditsMemo to reload exhausted snapshot from KV: %+v", snap)
+	restarted := NewService(ServiceConfig{})
+	restarted.SetHost(svc.host())
+	if snap, _ := restarted.loadAccountCredits(ctx, 42); snap.Usable() {
+		t.Fatalf("a new process must read the exhausted snapshot from the KV: %+v", snap)
 	}
 }

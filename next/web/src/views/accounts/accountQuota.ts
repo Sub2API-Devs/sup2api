@@ -7,7 +7,7 @@ import { api } from '@sub2api/host'
 import { useNow } from '@sub2api/ui'
 import type { Account, AccountBalance, CredentialRefreshOutcome, QuotaSnapshot, QuotaWindow } from '@/api/types'
 import { todayQuery } from './accountUsage'
-import { usageLevel, type UsageLevel } from './usageLevel'
+import { usageLevel, type UsageLevel } from '@/components/limits/limitFigures'
 
 /** GET /accounts/:id/quota — `force` makes the server query the upstream now. */
 export function fetchAccountQuota(id: number, force = true): Promise<QuotaSnapshot> {

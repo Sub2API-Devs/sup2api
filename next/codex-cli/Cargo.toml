@@ -50,6 +50,8 @@ rustls-native-certs = "0.8.3"
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+subhub-bridge-core = { path = "../subhub/rust-bridge" }
+subhub-net-policy = { path = "../subhub/rust-net-policy" }
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = "0.26.4"
 tokio-util = "0.7"

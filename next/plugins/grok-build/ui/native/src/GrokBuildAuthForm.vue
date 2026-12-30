@@ -1,33 +1,37 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+// The account form: authorizes an account through Grok Hub or binds one the
+// hub already has. The form submits the hub's key and id, and of the
+// parameters the hub keeps only those that were edited.
+import { computed, reactive, ref, watch } from 'vue'
+import { nativeAccountFormProps, SAlert, SBadge, SButton, SDescItem, SDescriptions } from '@sub2api/ui'
+import { HubAccountIssue } from '@subhub/plugin-ui'
+import GrokAccountParams from './GrokAccountParams.vue'
+import GrokAuthPanel from './GrokAuthPanel.vue'
 import {
-  nativeAccountFormProps,
-  SAlert,
-  SBadge,
-  SButton,
-  SDescItem,
-  SDescriptions,
-  SField,
-  SInput,
-} from '@sub2api/ui'
-import { useGrokBuildHost, type GrokCredentials, type IdentityOverrides } from './host'
-import {
-  applyFormSettings,
-  generateUUIDv4,
-  GROK_IDENTITY_FIELDS,
-  hasAccountToken,
-  isValidAgentId,
-  isValidBaseUrl,
-  isValidHeaderField,
-  mergeAuthorizedCredentials,
-  revertAuthorizedCredentials,
+  changedParams,
+  hasAccountKey,
+  isLegacyAccount,
+  PARAM_FIELDS,
+  paramProblem,
+  paramsOf,
   strOf,
+  submittedModel,
   unclaimedServerErrors,
-  type GrokIdentityField,
+  type ParamField,
 } from './flow'
-import GrokDeviceFlow from './GrokDeviceFlow.vue'
-import GrokOAuthFlow from './GrokOAuthFlow.vue'
-import GrokSsoFlow from './GrokSsoFlow.vue'
+import {
+  accountIssues,
+  errorMessage,
+  fetchRemoteAccount,
+  hubUi,
+  importLegacyAccount,
+  localizeMessage,
+  useGrokBuildHost,
+  type AccountParams,
+  type AuthorizedAccount,
+  type AuthPayload,
+  type RemoteAccount,
+} from './host'
 
 const props = defineProps(nativeAccountFormProps)
 const emit = defineEmits<{ (e: 'update:modelValue', value: Record<string, unknown>): void }>()
@@ -38,197 +42,155 @@ const t = host.t
 const type = computed(() => props.accountType?.type ?? '')
 const editing = computed(() => props.mode === 'edit')
 
-const baseUrlInput = ref(strOf(props.modelValue, 'base_url'))
-const clientVersionInput = ref(strOf(props.modelValue, 'client_version'))
-const clientIdentifierInput = ref(strOf(props.modelValue, 'client_identifier'))
-const userAgentInput = ref(strOf(props.modelValue, 'user_agent'))
-const agentIdInput = ref(strOf(props.modelValue, 'agent_id'))
-
-function initModelWithAgentId(raw: Record<string, unknown> | null | undefined): Record<string, unknown> {
-  const base: Record<string, unknown> = { ...(raw || {}) }
-  baseUrlInput.value = strOf(base, 'base_url')
-  clientVersionInput.value = strOf(base, 'client_version')
-  clientIdentifierInput.value = strOf(base, 'client_identifier')
-  userAgentInput.value = strOf(base, 'user_agent')
-  const curAgent = strOf(base, 'agent_id').trim()
-  if (props.mode === 'create' && !curAgent) {
-    const generated = generateUUIDv4()
-    agentIdInput.value = generated
-    const next = { ...base, agent_id: generated }
-    emit('update:modelValue', next)
-    return next
-  }
-  agentIdInput.value = strOf(base, 'agent_id')
-  return base
-}
-
-const original = ref<Record<string, unknown>>(initModelWithAgentId(props.modelValue))
-const fresh = ref<GrokCredentials | null>(null)
+/** The credentials as they were when the form opened. */
+const original = ref<Record<string, unknown>>({})
+/** The account authorized or bound in this form, not saved yet. */
+const fresh = ref<AuthorizedAccount | null>(null)
 const reauthOpen = ref(false)
-const flowBusy = ref(false)
-const localError = ref('')
+// Another account drops the panel with what was typed in it and the answers it waits for.
+const panelKey = ref(0)
+const needAuth = ref(false)
 
-const currentOverrides = computed<IdentityOverrides>(() => ({
-  client_version: clientVersionInput.value,
-  client_identifier: clientIdentifierInput.value,
-  user_agent: userAgentInput.value,
-  agent_id: agentIdInput.value,
-}))
+const legacy = computed(() => editing.value && isLegacyAccount(original.value) && !fresh.value)
+const bound = computed(() => fresh.value !== null || (editing.value && hasAccountKey(original.value)))
+const showFlow = computed(() => !bound.value || reauthOpen.value)
 
-const hasOriginalToken = computed(() => editing.value && hasAccountToken(original.value))
-const hasToken = computed(() => hasAccountToken(props.modelValue) || Boolean(fresh.value?.access_token))
-const showFlow = computed(() => !fresh.value && (!hasOriginalToken.value || reauthOpen.value))
+// ---- what the hub has of the account
 
-const currentEmail = computed(() => strOf(fresh.value as Record<string, unknown> | null, 'email') || strOf(props.modelValue, 'email'))
-const currentUserId = computed(() => strOf(fresh.value as Record<string, unknown> | null, 'user_id') || strOf(props.modelValue, 'user_id'))
-const currentTeamId = computed(() => strOf(fresh.value as Record<string, unknown> | null, 'team_id') || strOf(props.modelValue, 'team_id'))
+const remote = ref<RemoteAccount | null>(null)
+const remoteState = ref<'none' | 'loading' | 'loaded' | 'failed'>('none')
+const remoteFailure = ref<unknown>(null)
+const baseline = ref<AccountParams>(paramsOf(null))
+const params = reactive<AccountParams>(paramsOf(null))
+const paramsLocked = computed(() => !fresh.value && (remoteState.value === 'loading' || remoteState.value === 'failed'))
+const changed = computed(() => (paramsLocked.value ? {} : changedParams(params, baseline.value)))
+let session = 0
 
-const baseUrlError = computed(() =>
-  (!isValidBaseUrl(baseUrlInput.value) ? t('auth.baseUrlInvalid') : '') || props.errors?.base_url || ''
-)
-
-const agentIdError = computed(() =>
-  (!isValidAgentId(agentIdInput.value) ? t('auth.agentIdInvalid') : '') || props.errors?.agent_id || ''
-)
-
-function headerFieldError(field: GrokIdentityField, val: string): string {
-  if (!isValidHeaderField(val)) return t('auth.headerInvalid')
-  return props.errors?.[field] || ''
+function setBaseline(source: object | null) {
+  baseline.value = paramsOf(source)
+  Object.assign(params, baseline.value)
 }
 
-const unclaimedErrors = computed(() => unclaimedServerErrors(props.errors))
-
-watch(
-  () => [props.account?.id, type.value] as const,
-  () => {
-    original.value = initModelWithAgentId(props.modelValue)
-    fresh.value = null
-    reauthOpen.value = false
-    flowBusy.value = false
-    localError.value = ''
-  }
-)
-
-watch(
-  () => props.modelValue,
-  (v) => {
-    if (fresh.value && !hasAccountToken(v)) {
-      fresh.value = null
-    }
-    if (props.mode === 'create' && v && Object.keys(v).length === 0) {
-      original.value = initModelWithAgentId(v)
+async function loadRemote(id: number) {
+  const mine = session
+  remoteState.value = 'loading'
+  remoteFailure.value = null
+  try {
+    const res = await fetchRemoteAccount(id)
+    if (mine !== session) return
+    if (res.reachable && res.account) {
+      remote.value = res.account
+      setBaseline(res.account)
+      remoteState.value = 'loaded'
       return
     }
-    if (v && 'agent_id' in v && strOf(v, 'agent_id') !== agentIdInput.value) {
-      agentIdInput.value = strOf(v, 'agent_id')
-    }
+    remoteFailure.value = res.warning
+  } catch (e) {
+    if (mine !== session) return
+    remoteFailure.value = e
   }
-)
-
-function syncSettings(patch: Record<string, unknown> = {}) {
-  const base: Record<string, unknown> = { ...(props.modelValue || {}), ...patch }
-  emit('update:modelValue', applyFormSettings(base, baseUrlInput.value, currentOverrides.value, agentIdInput.value))
+  remoteState.value = 'failed'
 }
 
-function onBaseUrlChange(val: unknown) {
-  baseUrlInput.value = String(val ?? '')
-  syncSettings()
-}
-
-function onAgentIdChange(val: unknown) {
-  agentIdInput.value = String(val ?? '')
-  syncSettings()
-}
-
-function regenerateAgentId() {
-  agentIdInput.value = generateUUIDv4()
-  syncSettings()
-}
-
-function onClientVersionChange(val: unknown) {
-  clientVersionInput.value = String(val ?? '')
-  syncSettings()
-}
-
-function onClientIdentifierChange(val: unknown) {
-  clientIdentifierInput.value = String(val ?? '')
-  syncSettings()
-}
-
-function onUserAgentChange(val: unknown) {
-  userAgentInput.value = String(val ?? '')
-  syncSettings()
-}
-
-function onAuthorized(creds: GrokCredentials) {
-  fresh.value = creds
+function open() {
+  session++
+  original.value = { ...props.modelValue }
+  fresh.value = null
   reauthOpen.value = false
-  flowBusy.value = false
-  localError.value = ''
-  const merged = mergeAuthorizedCredentials(
-    props.modelValue,
-    creds,
-    baseUrlInput.value,
-    currentOverrides.value,
-    agentIdInput.value
-  )
-  if (typeof merged.agent_id === 'string') {
-    agentIdInput.value = merged.agent_id
-  }
-  emit('update:modelValue', merged)
+  panelKey.value++
+  needAuth.value = false
+  importing.value = false
+  importFailure.value = null
+  remote.value = null
+  remoteState.value = 'none'
+  remoteFailure.value = null
+  setBaseline(original.value)
+  if (editing.value && props.account?.id && hasAccountKey(original.value)) void loadRemote(props.account.id)
 }
 
-function onFlowBusy(busy: boolean) {
-  flowBusy.value = busy
-  if (busy) localError.value = ''
+// ---- moving an older account to the hub
+
+const importing = ref(false)
+const importFailure = ref<unknown>(null)
+
+async function onImport() {
+  const id = props.account?.id
+  if (!id) return
+  const mine = session
+  importing.value = true
+  importFailure.value = null
+  try {
+    const credentials = await importLegacyAccount(id)
+    if (mine === session) onAuthorized({ credentials })
+  } catch (e) {
+    if (mine === session) importFailure.value = e
+  } finally {
+    if (mine === session) importing.value = false
+  }
 }
 
-function openReauth() {
-  if (fresh.value) {
-    fresh.value = null
-    const origAgent = strOf(original.value, 'agent_id')
-    if (!editing.value || origAgent) {
-      agentIdInput.value = agentIdInput.value || origAgent
-    }
-    emit(
-      'update:modelValue',
-      revertAuthorizedCredentials(original.value, baseUrlInput.value, currentOverrides.value, agentIdInput.value)
-    )
-  }
-  reauthOpen.value = true
-  localError.value = ''
+// ---- the v-model
+
+const publish = () => emit('update:modelValue', submittedModel(original.value, fresh.value?.credentials ?? null, changed.value))
+
+function onParam(field: ParamField, value: string) {
+  params[field] = value
+  publish()
+}
+
+/** Compares the parameters with those of another account, keeping the edits. */
+function rebase(source: object) {
+  const edits = changed.value
+  setBaseline(source)
+  Object.assign(params, edits)
+}
+
+function onAuthorized(account: AuthorizedAccount) {
+  // An answer without the parameters says nothing about them.
+  if (account.account?.agent_id) rebase(account.account)
+  fresh.value = account
+  reauthOpen.value = false
+  needAuth.value = false
+  publish()
 }
 
 function cancelReauth() {
+  const undo = fresh.value !== null
   fresh.value = null
   reauthOpen.value = false
-  flowBusy.value = false
-  localError.value = ''
-  const revertAgent = editing.value ? strOf(original.value, 'agent_id') : agentIdInput.value
-  agentIdInput.value = revertAgent
-  emit(
-    'update:modelValue',
-    revertAuthorizedCredentials(original.value, baseUrlInput.value, currentOverrides.value, revertAgent)
-  )
+  if (!undo) return
+  rebase(remote.value ?? original.value)
+  publish()
 }
 
+watch(() => [props.account?.id, type.value, props.mode] as const, open, { immediate: true })
+watch(
+  () => props.modelValue,
+  (v) => {
+    // The editor emptied the form for the next account.
+    const filled = fresh.value !== null || Object.keys(changed.value).length > 0
+    if (!editing.value && filled && Object.keys(v ?? {}).length === 0) open()
+  }
+)
+
+const authPayload = computed<AuthPayload>(() => ({
+  ...changed.value,
+  ...(editing.value && props.account?.id ? { account_id: props.account.id } : {}),
+  // Authorizing once more before saving is about the same account of the hub.
+  ...fresh.value?.credentials,
+}))
+
+const shown = computed(() => {
+  const from = (key: string) => strOf(fresh.value?.account, key) || (fresh.value ? '' : strOf(remote.value, key) || strOf(original.value, key))
+  const id = fresh.value ? fresh.value.credentials.remote_account_id : original.value.remote_account_id
+  return { id: id ? String(id) : '', email: from('email'), userId: from('user_id'), teamId: from('team_id'), plan: from('plan') }
+})
+
+const serverErrors = computed(() => unclaimedServerErrors(props.errors))
+
 function validate(): boolean {
-  localError.value = ''
-  if (!isValidBaseUrl(baseUrlInput.value)) return false
-  if (!isValidAgentId(agentIdInput.value)) return false
-  const vals: Record<GrokIdentityField, string> = {
-    client_version: clientVersionInput.value,
-    client_identifier: clientIdentifierInput.value,
-    user_agent: userAgentInput.value,
-  }
-  if (!GROK_IDENTITY_FIELDS.every((f) => isValidHeaderField(vals[f]))) {
-    return false
-  }
-  if (!hasToken.value) {
-    localError.value = t('auth.needAuth')
-    return false
-  }
-  return true
+  needAuth.value = !bound.value && !legacy.value
+  return !needAuth.value && PARAM_FIELDS.every((k) => !paramProblem(k, params[k]))
 }
 
 defineExpose({ validate })
@@ -236,155 +198,73 @@ defineExpose({ validate })
 
 <template>
   <div class="grok-build-stack" data-testid="grok-build-auth-form" :data-type="type" :data-mode="mode">
-    <SAlert v-if="localError" tone="danger" dense data-testid="grok-build-validate-error">{{ localError }}</SAlert>
+    <SAlert v-if="needAuth" tone="danger" dense data-testid="grok-build-validate-error">{{ t('auth.needAuth') }}</SAlert>
 
-    <SAlert
-      v-if="unclaimedErrors.length"
-      tone="danger"
-      dense
-      :title="t('auth.serverErrors')"
-      data-testid="grok-build-server-errors"
-    >
+    <SAlert v-if="serverErrors.length" tone="danger" dense :title="t('auth.serverErrors')" data-testid="grok-build-server-errors">
       <ul class="grok-build-list">
-        <li v-for="[field, message] in unclaimedErrors" :key="field">
-          <code v-if="field" class="grok-build-field-code">{{ field }}</code>
-          {{ message }}
-        </li>
+        <li v-for="[field, message] in serverErrors" :key="field">{{ localizeMessage(message) }}</li>
       </ul>
     </SAlert>
 
-    <div v-if="!showFlow && hasToken" class="grok-build-panel" data-testid="grok-build-authorized">
+    <HubAccountIssue
+      v-if="editing && !fresh"
+      :ui="hubUi"
+      :issues="accountIssues"
+      :account-id="account?.id"
+      :allowed="host.can('grok_build:view')"
+    />
+
+    <SAlert v-if="legacy" tone="warning" :title="t('auth.legacyTitle')" data-testid="grok-build-legacy">
+      {{ t('auth.legacyHint') }}
+      <div v-if="importFailure" class="grok-build-break" data-testid="grok-build-import-error">
+        {{ errorMessage(importFailure, t('actionFailed')) }}
+      </div>
+      <template #actions>
+        <SButton type="button" size="sm" variant="primary" :loading="importing" data-testid="grok-build-import" @click="onImport">
+          {{ t('auth.importAction') }}
+        </SButton>
+      </template>
+    </SAlert>
+
+    <div v-if="bound" class="grok-build-panel" data-testid="grok-build-authorized">
       <div class="grok-build-row">
-        <SBadge tone="success">{{ t('auth.authorized') }}</SBadge>
-        <SButton type="button" size="sm" variant="secondary" data-testid="grok-build-reauthorize" @click="openReauth">
+        <SBadge tone="success">{{ t(fresh ? 'auth.authorizedUnsaved' : 'auth.authorized') }}</SBadge>
+        <SButton v-if="!reauthOpen" type="button" size="sm" variant="secondary" data-testid="grok-build-reauthorize" @click="reauthOpen = true">
           {{ t('auth.reauthorize') }}
         </SButton>
         <SButton
-          v-if="fresh && hasOriginalToken"
+          v-if="reauthOpen || (fresh && editing)"
           type="button"
           size="sm"
           variant="ghost"
           data-testid="grok-build-cancel-reauth"
-          @click="cancelReauth"
+          @click="reauthOpen && fresh ? (reauthOpen = false) : cancelReauth()"
         >
-          {{ t('auth.cancelReauth') }}
+          {{ t('auth.cancel') }}
         </SButton>
       </div>
-      <SDescriptions v-if="currentEmail || currentUserId || currentTeamId" dense>
-        <SDescItem v-if="currentEmail" :label="t('auth.email')">{{ currentEmail }}</SDescItem>
-        <SDescItem v-if="currentUserId" :label="t('auth.userId')" mono>{{ currentUserId }}</SDescItem>
-        <SDescItem v-if="currentTeamId" :label="t('auth.teamId')" mono>{{ currentTeamId }}</SDescItem>
+      <SDescriptions dense>
+        <SDescItem v-if="shown.id" :label="t('auth.remoteId')" mono>{{ shown.id }}</SDescItem>
+        <SDescItem v-if="shown.email" :label="t('auth.email')">{{ shown.email }}</SDescItem>
+        <SDescItem v-if="shown.plan" :label="t('billing.plan')">{{ shown.plan }}</SDescItem>
+        <SDescItem v-if="shown.userId" :label="t('auth.userId')" mono>{{ shown.userId }}</SDescItem>
+        <SDescItem v-if="shown.teamId" :label="t('auth.teamId')" mono>{{ shown.teamId }}</SDescItem>
       </SDescriptions>
     </div>
 
-    <div v-else class="grok-build-panel">
-      <div v-if="hasOriginalToken" class="grok-build-row">
-        <SButton type="button" size="sm" variant="ghost" data-testid="grok-build-cancel-reauth" @click="cancelReauth">
-          {{ t('auth.cancelReauth') }}
-        </SButton>
-      </div>
+    <GrokAuthPanel
+      v-if="showFlow"
+      :key="panelKey"
+      :type="type"
+      :account-id="account?.id"
+      :auth="authPayload"
+      :proxy-ticket="proxyTicket"
+      @authorized="onAuthorized"
+    />
 
-      <GrokOAuthFlow
-        v-if="type === 'grok_oauth'"
-        :key="`oauth-${account?.id ?? 'new'}`"
-        :proxy-ticket="proxyTicket"
-        :overrides="currentOverrides"
-        @authorized="onAuthorized"
-        @busy="onFlowBusy"
-      />
-      <GrokDeviceFlow
-        v-else-if="type === 'grok_device'"
-        :key="`device-${account?.id ?? 'new'}`"
-        :proxy-ticket="proxyTicket"
-        :overrides="currentOverrides"
-        @authorized="onAuthorized"
-        @busy="onFlowBusy"
-      />
-      <GrokSsoFlow
-        v-else-if="type === 'grok_sso'"
-        :key="`sso-${account?.id ?? 'new'}`"
-        :proxy-ticket="proxyTicket"
-        :overrides="currentOverrides"
-        @authorized="onAuthorized"
-        @busy="onFlowBusy"
-      />
-    </div>
-
-    <SField :label="t('auth.agentIdLabel')" :hint="t('auth.agentIdHint')" :error="agentIdError">
-      <div class="grok-build-row">
-        <SInput
-          :model-value="agentIdInput"
-          mono
-          class="grok-build-grow"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="550e8400-e29b-41d4-a716-446655440000"
-          data-testid="grok-build-agent-id"
-          @update:model-value="onAgentIdChange"
-        />
-        <SButton
-          type="button"
-          size="sm"
-          variant="secondary"
-          icon="refresh"
-          data-testid="grok-build-agent-id-regenerate"
-          @click="regenerateAgentId"
-        >
-          {{ t('auth.regenerateAgentId') }}
-        </SButton>
-      </div>
-    </SField>
-
-    <SField :label="t('auth.baseUrlLabel')" :hint="t('auth.baseUrlHint')" :error="baseUrlError">
-      <SInput
-        :model-value="baseUrlInput"
-        mono
-        autocomplete="off"
-        placeholder="https://cli-chat-proxy.grok.com/v1"
-        data-testid="grok-build-base-url"
-        @update:model-value="onBaseUrlChange"
-      />
-    </SField>
-
-    <SField
-      :label="t('auth.clientVersionLabel')"
-      :error="headerFieldError('client_version', clientVersionInput)"
-    >
-      <SInput
-        :model-value="clientVersionInput"
-        mono
-        autocomplete="off"
-        placeholder="1.0.45"
-        data-testid="grok-build-client-version"
-        @update:model-value="onClientVersionChange"
-      />
-    </SField>
-    <SField
-      :label="t('auth.clientIdentifierLabel')"
-      :error="headerFieldError('client_identifier', clientIdentifierInput)"
-    >
-      <SInput
-        :model-value="clientIdentifierInput"
-        mono
-        autocomplete="off"
-        placeholder="grok-shell"
-        data-testid="grok-build-client-identifier"
-        @update:model-value="onClientIdentifierChange"
-      />
-    </SField>
-    <SField
-      :label="t('auth.userAgentLabel')"
-      :hint="t('auth.identityOverrideHint')"
-      :error="headerFieldError('user_agent', userAgentInput)"
-    >
-      <SInput
-        :model-value="userAgentInput"
-        mono
-        autocomplete="off"
-        placeholder="grok-shell/1.0.45 (linux; x86_64)"
-        data-testid="grok-build-user-agent"
-        @update:model-value="onUserAgentChange"
-      />
-    </SField>
+    <SAlert v-if="remoteState === 'failed' && !fresh" tone="warning" dense :title="t('auth.remoteFailed')" data-testid="grok-build-remote-warning">
+      <span class="grok-build-break">{{ errorMessage(remoteFailure, t('settings.remoteUnknownReason')) }}</span>
+    </SAlert>
+    <GrokAccountParams :params="params" :errors="errors" :disabled="paramsLocked" @change="onParam" />
   </div>
 </template>

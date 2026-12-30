@@ -1,45 +1,92 @@
-import { definePluginHost, errorMessage as hostErrorMessage, type ProxyTicketSource } from '@sub2api/host'
-import { UUID_V4 } from './settings'
+import { definePluginHost } from '@sub2api/host'
+import {
+  createAccountIssues,
+  createHubUi,
+  postWithProxyTicket,
+  type AccountIssueWire,
+  type DeviceCode,
+  type DevicePoll,
+  type HubConnection,
+  type HubSettingsAnswer,
+  type HubTestAnswer,
+} from '@subhub/plugin-ui'
 
+// The plugin's host handed to register(), and its routes. A failed route is an
+// ApiError with a bilingual "English / 中文" message.
 export const { setHost, useHost: useGrokBuildHost } = definePluginHost('grok_build')
 
 const api = () => useGrokBuildHost().pluginApi
 
-export function formatError(err: unknown, fallback: string): string {
-  const host = useGrokBuildHost()
-  if (host.i18n?.t) {
-    const msg = hostErrorMessage(err, host.i18n.t)
-    if (msg) return msg
-  }
-  if (err instanceof Error && err.message) return err.message
-  return String(err || fallback)
+/** What the shared components of @subhub/plugin-ui need of this plugin. */
+export const hubUi = createHubUi(useGrokBuildHost, 'grok-build')
+export const { localizeMessage, errorMessage } = hubUi
+
+// ------------------------------------------------------------------ accounts
+
+/** What Sup2API stores of an account (Go: boundAccount). */
+export interface GrokCredentials {
+  account_api_key: string
+  remote_account_id?: number
 }
 
-export interface GrokCredentials {
-  access_token?: string
-  refresh_token?: string
-  id_token?: string
-  expires_at?: number
+/** The parameters of an account Grok Hub keeps. */
+export interface AccountParams {
+  agent_id: string
+  base_url: string
+  client_version: string
+  client_identifier: string
+  user_agent: string
+}
+
+/** An account of Grok Hub without its tokens (Go: accountView). */
+export interface RemoteAccount extends Partial<AccountParams> {
+  remote_account_id: number
+  name?: string
   email?: string
   user_id?: string
-  principal_type?: string
-  principal_id?: string
   team_id?: string
-  agent_id?: string
-  base_url?: string
-  client_version?: string
-  client_identifier?: string
-  user_agent?: string
+  plan?: string
+}
+
+/** An authorization that is done; nothing is stored before the form is saved. */
+export interface AuthorizedAccount {
+  credentials: GrokCredentials
+  account?: RemoteAccount
+}
+
+export interface AccountRemoteResponse {
+  migrated: boolean
+  reachable: boolean
+  warning?: string
+  account?: RemoteAccount
+}
+
+export const fetchRemoteAccount = (accountId: number) =>
+  api().post<AccountRemoteResponse>('/account/remote', { account_id: accountId })
+
+/** Hands the tokens stored with an account to Grok Hub; returns what to store instead. */
+export const importLegacyAccount = (accountId: number) =>
+  api().post<GrokCredentials>('/account/import-legacy', { account_id: accountId })
+
+// ------------------------------------------------------------------ authorization
+
+/** What every authorization route takes besides its own fields. */
+export interface AuthPayload extends Partial<AccountParams> {
+  /** The saved account to authorize again. */
+  account_id?: number
+  /** The account an unsaved form was already authorized as. */
+  account_api_key?: string
+  remote_account_id?: number
 }
 
 export interface OAuthStartResponse {
   session_id: string
   authorize_url: string
-  redirect_uri: string
-  expires_in: number
+  redirect_uri?: string
+  expires_in?: number
 }
 
-export interface DeviceStartResponse {
+interface DeviceStartResponse {
   session_id: string
   user_code: string
   verification_uri: string
@@ -48,108 +95,91 @@ export interface DeviceStartResponse {
   expires_in: number
 }
 
-export interface DevicePollResponse {
-  status: 'pending' | 'complete'
+interface DevicePollResponse extends Partial<AuthorizedAccount> {
+  status: 'pending' | 'done' | 'expired' | 'denied'
   interval?: number
-  credentials?: GrokCredentials
+  message?: string
 }
+
+const authorize = <T>(path: string, body: object, ticket?: string) => postWithProxyTicket<T>(api(), path, body, ticket)
+
+export const startOAuth = (auth: AuthPayload, team: boolean, ticket?: string) =>
+  authorize<OAuthStartResponse>('/auth/oauth/start', { ...auth, team }, ticket)
+
+export const exchangeOAuth = (auth: AuthPayload, sessionId: string, callbackUrl: string, ticket?: string) =>
+  authorize<AuthorizedAccount>('/auth/oauth/exchange', { ...auth, session_id: sessionId, callback_url: callbackUrl }, ticket)
+
+export async function startDevice(auth: AuthPayload, team: boolean, ticket?: string): Promise<DeviceCode> {
+  const code = await authorize<DeviceStartResponse>('/auth/device/start', { ...auth, team }, ticket)
+  return { ...code, verification_url: code.verification_uri_complete || code.verification_uri }
+}
+
+export async function pollDevice(auth: AuthPayload, sessionId: string, ticket?: string): Promise<DevicePoll<AuthorizedAccount>> {
+  const { status, interval, message, credentials, account } = await authorize<DevicePollResponse>(
+    '/auth/device/poll',
+    { ...auth, session_id: sessionId },
+    ticket
+  )
+  return {
+    status: status === 'denied' ? 'error' : status,
+    interval,
+    message,
+    ...(credentials ? { result: { credentials, account } } : {}),
+  }
+}
+
+export const convertSSO = (auth: AuthPayload, ssoToken: string, ticket?: string) =>
+  authorize<AuthorizedAccount>('/auth/sso/convert', { ...auth, sso_token: ssoToken.trim() }, ticket)
+
+export const verifyAccountKey = (key: string) =>
+  api().post<AuthorizedAccount>('/auth/key/verify', { account_api_key: key })
+
+// ------------------------------------------------------------------ Grok Hub
+
+/** The global settings of Grok Hub, which alone owns them. */
+export interface HubRemoteSettings {
+  default_base_url: string
+  client_version: string
+  client_identifier: string
+  user_agent: string
+  session_pool_size: number
+  session_ttl_minutes: number
+  proactive_refresh_enabled: boolean
+  require_proxy: boolean
+  web_sso_enabled: boolean
+}
+
+export type HubSettingsResponse = HubSettingsAnswer<HubRemoteSettings>
+
+export const testHubConnection = (connection: HubConnection) => api().post<HubTestAnswer>('/hub/test', connection)
+export const fetchHubSettings = () => api().get<HubSettingsResponse>('/hub/settings')
+/** Changes the given settings only. */
+export const saveHubSettings = (changed: Partial<HubRemoteSettings>) => api().put<HubSettingsResponse>('/hub/settings', changed)
+
+// ------------------------------------------------------------------ billing
 
 export interface BillingProbeResponse {
   plan?: string
   usage_percent?: number
   monthly_limit_cents?: number
   used_cents?: number
-  prepaid_balance?: number
+  prepaid_balance_cents?: number
   on_demand_cap?: number
   on_demand_used?: number
   period_type?: string
   period_start?: string
   period_end?: string
-  weekly_status_code: number
-  monthly_status_code: number
+  weekly_status_code?: number
+  monthly_status_code?: number
 }
 
-export interface IdentityOverrides {
-  client_version?: string
-  client_identifier?: string
-  user_agent?: string
-  agent_id?: string
-}
+export const probeBilling = (accountId: number) =>
+  api().post<BillingProbeResponse>('/billing/probe', { account_id: accountId })
 
-async function ticketOf(source?: ProxyTicketSource): Promise<string | undefined> {
-  if (!source) return undefined
-  const t = await source()
-  return t || undefined
-}
+// ------------------------------------------------------------------ pending issues
 
-function cleanOverrides(ov?: IdentityOverrides): Record<string, string> {
-  if (!ov) return {}
-  const out: Record<string, string> = {}
-  for (const key of ['client_version', 'client_identifier', 'user_agent'] as const) {
-    const val = ov[key]?.trim()
-    if (val) out[key] = val
-  }
-  const agentId = ov.agent_id?.trim()
-  if (agentId && UUID_V4.test(agentId)) {
-    out.agent_id = agentId
-  }
-  return out
-}
+const summarizeIssues = (accountIds: number[]) =>
+  api().post<{ accounts: Record<string, AccountIssueWire> }>('/issue/summary', { account_ids: accountIds })
 
-export async function startOAuth(team = false): Promise<OAuthStartResponse> {
-  return api().post<OAuthStartResponse>('/auth/oauth/start', { team })
-}
-
-export async function exchangeOAuth(
-  sessionId: string,
-  callbackUrl: string,
-  proxyTicket?: ProxyTicketSource,
-  overrides?: IdentityOverrides
-): Promise<{ credentials: GrokCredentials }> {
-  return api().post<{ credentials: GrokCredentials }>('/auth/oauth/exchange', {
-    ...cleanOverrides(overrides),
-    session_id: sessionId,
-    callback_url: callbackUrl.trim(),
-    proxy_ticket: await ticketOf(proxyTicket),
-  })
-}
-
-export async function startDevice(
-  proxyTicket?: ProxyTicketSource,
-  team = false,
-  overrides?: IdentityOverrides
-): Promise<DeviceStartResponse> {
-  return api().post<DeviceStartResponse>('/auth/device/start', {
-    ...cleanOverrides(overrides),
-    team,
-    proxy_ticket: await ticketOf(proxyTicket),
-  })
-}
-
-export async function pollDevice(
-  sessionId: string,
-  proxyTicket?: ProxyTicketSource,
-  overrides?: IdentityOverrides
-): Promise<DevicePollResponse> {
-  return api().post<DevicePollResponse>('/auth/device/poll', {
-    ...cleanOverrides(overrides),
-    session_id: sessionId,
-    proxy_ticket: await ticketOf(proxyTicket),
-  })
-}
-
-export async function convertSSO(
-  ssoToken: string,
-  proxyTicket?: ProxyTicketSource,
-  overrides?: IdentityOverrides
-): Promise<{ credentials: GrokCredentials }> {
-  return api().post<{ credentials: GrokCredentials }>('/auth/sso/convert', {
-    ...cleanOverrides(overrides),
-    sso_token: ssoToken,
-    proxy_ticket: await ticketOf(proxyTicket),
-  })
-}
-
-export async function probeBilling(accountId: number): Promise<BillingProbeResponse> {
-  return api().post<BillingProbeResponse>('/billing/probe', { account_id: accountId })
-}
+/** Bans, verifications and refused proxies of the accounts shown. */
+export const accountIssues = createAccountIssues(summarizeIssues)

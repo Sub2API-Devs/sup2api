@@ -17,6 +17,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 var clientHeaders = map[string]string{
@@ -81,6 +82,10 @@ func startExecuting(t *testing.T, hubBase string) *pluginsdktest.Harness {
 	return startPlugin(t, p)
 }
 
+func testSigV1(accountKey string, isProbe bool) string {
+	return subhubclient.ComputeGatewaySigV1("codex-hub-gw-v1", defaultHubAdminKey, accountKey, isProbe)
+}
+
 func relayed(t *testing.T, h *pluginsdktest.Harness, in *pluginv1.ExecuteRequest) *pluginv1.UpstreamRequest {
 	t.Helper()
 	ex := h.Execute(context.Background(), in)
@@ -101,12 +106,17 @@ func TestExecuteHTTPAndModelOverride(t *testing.T) {
 	if r.GetMethod() != http.MethodPost || r.GetUrl() != defaultHubURL+"/v1/responses" || r.GetUpstreamModel() != "gpt-5.3-codex" {
 		t.Fatalf("request = %s %s model=%s", r.GetMethod(), r.GetUrl(), r.GetUpstreamModel())
 	}
-	wantSig := computeHubGatewaySig(defaultHubAdminKey, "cxh_ak_device_test_key", false)
-	if r.GetHeaders()["authorization"] != "Bearer cxh_ak_device_test_key" ||
-		r.GetHeaders()[HeaderHubGatewaySig] != wantSig ||
-		len(wantSig) != 64 ||
-		len(r.GetHeaders()) != 2 {
-		t.Fatalf("expected authorization + %s as authoritative headers, got %v", HeaderHubGatewaySig, r.GetHeaders())
+	// Both signatures, so that a codex-hub that knows v1 alone keeps working; who calls is
+	// authoritative, and "" removes a probe flag a client or an operator might add.
+	if want := map[string]string{
+		"authorization":       "Bearer cxh_ak_device_test_key",
+		HeaderHubGatewaySig:   testSigV1("cxh_ak_device_test_key", false),
+		HeaderHubGatewaySigV2: subhubclient.ComputeGatewaySigV2("codex-hub-gw-v2", defaultHubAdminKey, "cxh_ak_device_test_key", false, 12, 7),
+		HeaderHubAPIKeyID:     "7",
+		HeaderHubUserID:       "12",
+		HeaderHubIsProbe:      "",
+	}; !maps.Equal(r.GetHeaders(), want) {
+		t.Fatalf("authoritative headers = %v, want %v", r.GetHeaders(), want)
 	}
 	dh := r.GetDefaultHeaders()
 	if dh["content-type"] != "application/json" ||
@@ -116,8 +126,6 @@ func TestExecuteHTTPAndModelOverride(t *testing.T) {
 		dh[HeaderHubSessionFingerprint] != "fp-sticky-01" ||
 		dh[HeaderHubUpstreamModel] != "gpt-5.3-codex" ||
 		dh[HeaderHubEndpoint] != "responses" ||
-		dh[HeaderHubAPIKeyID] != "7" ||
-		dh[HeaderHubUserID] != "12" ||
 		dh["x-codex-turn-state"] != "ts-1" ||
 		dh["session_id"] != "client-session-1" {
 		t.Fatalf("unexpected default headers: %v", dh)
@@ -127,12 +135,12 @@ func TestExecuteHTTPAndModelOverride(t *testing.T) {
 	}
 
 	// Single-hub plugin setting bare IP:Port hub_base_url normalizes to http://...
-	pBare := newTestPlugin("51.81.184.226:18900")
+	pBare := newTestPlugin("198.51.100.10:18900")
 	hBare := startPlugin(t, pBare)
 	inCustom := proto.Clone(in).(*pluginv1.ExecuteRequest)
 	inCustom.Account = account(TypeDevice, `{"account_api_key":"cxh_ak_custom_node"}`)
 	rCustom := relayed(t, hBare, inCustom)
-	if rCustom.GetUrl() != "http://51.81.184.226:18900/v1/responses" ||
+	if rCustom.GetUrl() != "http://198.51.100.10:18900/v1/responses" ||
 		rCustom.GetHeaders()["authorization"] != "Bearer cxh_ak_custom_node" {
 		t.Fatalf("plugin settings hub_base_url bare IP:Port normalization failed: url=%s headers=%v", rCustom.GetUrl(), rCustom.GetHeaders())
 	}
@@ -313,8 +321,9 @@ func TestExecuteImagesAndBuildTestRequest(t *testing.T) {
 		t.Fatalf("images_edits stream mismatch: %s %s %v", editUp.GetUrl(), editUp.GetBody(), editUp.GetDefaultHeaders())
 	}
 
-	wantProbeSig := computeHubGatewaySig(defaultHubAdminKey, "cxh_ak_device_test_key", true)
-	if wantProbeSig == computeHubGatewaySig(defaultHubAdminKey, "cxh_ak_device_test_key", false) {
+	wantProbeSig := testSigV1("cxh_ak_device_test_key", true)
+	wantProbeSigV2 := subhubclient.ComputeGatewaySigV2("codex-hub-gw-v2", defaultHubAdminKey, "cxh_ak_device_test_key", true, 0, 0)
+	if wantProbeSig == testSigV1("cxh_ak_device_test_key", false) {
 		t.Fatal("probe gateway sig must differ from dataplane gateway sig")
 	}
 	chatTest, err := p.BuildTestRequest(context.Background(), &pluginv1.BuildTestRequestRequest{
@@ -324,6 +333,7 @@ func TestExecuteImagesAndBuildTestRequest(t *testing.T) {
 	if err != nil || chatTest.GetUrl() != defaultHubURL+"/v1/responses" ||
 		chatTest.GetHeaders()[HeaderHubIsProbe] != "1" ||
 		chatTest.GetHeaders()[HeaderHubGatewaySig] != wantProbeSig ||
+		chatTest.GetHeaders()[HeaderHubGatewaySigV2] != wantProbeSigV2 ||
 		!gjson.Get(chatTest.GetBodyJson(), "stream").Bool() ||
 		gjson.Get(chatTest.GetBodyJson(), "input").Str != DefaultTestPrompt {
 		t.Fatalf("BuildTestRequest chat mismatch: %+v err=%v", chatTest, err)

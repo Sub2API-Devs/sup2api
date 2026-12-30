@@ -20,7 +20,7 @@ import {
   type CreditsSnapshot,
   type ThresholdDir
 } from './host'
-import { AUTOMATION_FIELDS } from './flow'
+import { AUTOMATION_FIELDS } from './credentials'
 import {
   autoCreditsFormHint,
   automationOf,
@@ -65,7 +65,7 @@ const effectiveCredits = computed<CreditsSnapshot | null>(() => {
 
 async function loadAccountAutomation(id: number | undefined) {
   accountCredits.value = id ? (automationOf(id)?.credits ?? null) : null
-  if (host.can?.('codex:view') !== true) return
+  if (!host.can('codex:view')) return
   if (!id) {
     try {
       const d = await fetchAutomationDefaults()
@@ -177,17 +177,17 @@ function onSelectAutoCreditsMode(raw: SelectOption['value']) {
 </script>
 
 <template>
-  <div class="cx-panel" data-testid="codex-automation">
-    <div class="cx-panel-head cx-panel-head--between">
-      <span class="cx-title">{{ t('automation.panelTitle') }}</span>
-      <SBadge v-if="effectiveCredits" size="xs" tone="gray" class="cx-num" data-testid="codex-auto-credits-snapshot">
+  <div class="codex-panel" data-testid="codex-automation">
+    <div class="codex-between">
+      <span class="codex-title">{{ t('automation.panelTitle') }}</span>
+      <SBadge v-if="effectiveCredits" size="xs" tone="gray" class="codex-num" data-testid="codex-auto-credits-snapshot">
         {{ creditsSnapshotText(t, effectiveCredits) }}
       </SBadge>
     </div>
 
-    <div class="cx-auto-block">
-      <div class="cx-panel-head cx-panel-head--between">
-        <span class="cx-auto-label">{{ t('automation.autoResetTitle') }}</span>
+    <div class="codex-auto-block">
+      <div class="codex-between">
+        <span class="codex-auto-label">{{ t('automation.autoResetTitle') }}</span>
         <SSegmented
           :model-value="effectivePolicy.auto_reset_mode"
           :options="autoModeOptions"
@@ -199,7 +199,7 @@ function onSelectAutoCreditsMode(raw: SelectOption['value']) {
       </div>
 
       <SField v-if="effectivePolicy.auto_reset_mode === 'on'" prop="auto_reset_days" size="sm">
-        <div class="cx-threshold-row">
+        <div class="codex-threshold-row">
           <SSegmented
             :model-value="effectivePolicy.effective_threshold_dir"
             :options="thresholdDirOptions"
@@ -212,7 +212,7 @@ function onSelectAutoCreditsMode(raw: SelectOption['value']) {
             :model-value="autoResetDaysInput"
             type="number"
             size="sm"
-            class="cx-days-input cx-num"
+            class="codex-days-input codex-num"
             :min="0"
             :max="7"
             :step="0.5"
@@ -227,11 +227,11 @@ function onSelectAutoCreditsMode(raw: SelectOption['value']) {
       <SHint size="xs" data-testid="codex-auto-reset-hint">{{ autoResetHintText }}</SHint>
     </div>
 
-    <div class="cx-divider" />
+    <div class="codex-divider" />
 
-    <div class="cx-auto-block">
-      <div class="cx-panel-head cx-panel-head--between">
-        <span class="cx-auto-label">{{ t('automation.autoCreditsTitle') }}</span>
+    <div class="codex-auto-block">
+      <div class="codex-between">
+        <span class="codex-auto-label">{{ t('automation.autoCreditsTitle') }}</span>
         <SSegmented
           :model-value="effectivePolicy.auto_credits_mode"
           :options="autoModeOptions"

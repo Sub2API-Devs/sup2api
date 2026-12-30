@@ -2,18 +2,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { ref } from 'vue'
 import { ApiError, type PluginHost, type RequestOptions } from '@sub2api/host'
+import { PROXY_TICKET_HEADER } from '@subhub/plugin-ui'
 import CodexAuthForm from './CodexAuthForm.vue'
-import { invalidateAutomation } from './automation'
-import { PROXY_TICKET_HEADER, setHost } from './host'
+import { clearAutomation } from './automation'
+import { accountIssues, setHost } from './host'
 import { UUID_V4 } from './settings'
-import { invalidateSubscriptions, setSubscription } from './subscription'
+import { clearSubscriptions, setSubscription } from './subscription'
 
 type Answer = (path: string, body: any, opts?: RequestOptions) => unknown
 let answer: Answer
+const locale = ref('en')
 let calls: Array<{ path: string; body: any; headers?: Record<string, string> }>
+/** What POST /issue/summary answers; it is asked with every bound account and not listed in calls. */
+let issues: Record<string, unknown>
 
 function fakeHost(): PluginHost {
   const post = vi.fn(async (path: string, body?: unknown, opts?: RequestOptions) => {
+    if (path === '/issue/summary') return { accounts: issues }
     calls.push({ path, body, ...(opts?.headers ? { headers: opts.headers } : {}) })
     const r = answer(path, body, opts)
     if (r instanceof Error) throw r
@@ -25,11 +30,12 @@ function fakeHost(): PluginHost {
   return {
     t: (key: string) => key,
     i18n: {
-      locale: ref('en'),
+      locale,
       formatDateTime: (v: unknown) => `T(${Number(v)})`,
       t: (k: string) => k,
       text: (v: unknown) => String(v ?? '')
     },
+    can: () => true,
     pluginApi: { get: notUsed, post, put: notUsed, patch: notUsed, delete: notUsed }
   } as unknown as PluginHost
 }
@@ -91,8 +97,10 @@ const pickAuthMethod = (w: VueWrapper, method: 'hub' | 'key') =>
 
 beforeEach(() => {
   vi.useFakeTimers()
+  locale.value = 'en'
   proxyTicket = vi.fn(async () => 'sealed-ticket')
   calls = []
+  issues = {}
   answer = () => {
     throw new Error('unexpected call')
   }
@@ -102,8 +110,9 @@ beforeEach(() => {
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
-  invalidateAutomation()
-  invalidateSubscriptions()
+  clearAutomation()
+  clearSubscriptions()
+  accountIssues.clear()
   setHost(null)
   vi.useRealTimers()
 })
@@ -250,7 +259,6 @@ describe('CodexAuthForm: orphan Hub account prevention on again() in create mode
       path: '/auth/codex/start',
       body: {
         installation_id: inst,
-        clear_client_identity: true,
         remote_account_id: 22,
         account_api_key: 'cxh_ak_oauth_2'
       }
@@ -265,12 +273,59 @@ describe('CodexAuthForm: orphan Hub account prevention on again() in create mode
         session_id: 'w-2',
         callback_url: `${CALLBACK}?code=c2&state=s`,
         installation_id: inst,
-        clear_client_identity: true,
         remote_account_id: 22,
         account_api_key: 'cxh_ak_oauth_2'
       }
     })
     expect(lastValue(w)).toEqual({ ...secondCreds, installation_id: inst })
+  })
+  it('clears the client identity Codex Hub stored only when the operator picked the default one', async () => {
+    answer = (path) => {
+      if (path === '/account/remote') return { reachable: false, warning: 'down' }
+      if (path === '/auth/codex/start') return { session_id: 'w', authorize_url: 'https://auth.openai.com/a' }
+      if (path === '/auth/codex/exchange') return { credentials: { ...OAUTH_CREDS, user_agent: LINUX_CLI_UA, originator: 'codex-tui' } }
+      throw new Error(`unexpected ${path}`)
+    }
+    proxyTicket.mockResolvedValue('')
+    const start = async (w: VueWrapper) => {
+      await w.get('[data-testid="codex-oauth-start"]').trigger('click')
+      await flushPromises()
+      return calls.at(-1)?.body.clear_client_identity
+    }
+    const finish = async (w: VueWrapper) => {
+      await w.get('[data-testid="codex-oauth-callback"]').setValue(`${CALLBACK}?code=c&state=s`)
+      await w.get('[data-testid="codex-oauth-complete"]').trigger('click')
+      await flushPromises()
+      const sent = calls.at(-1)?.body.clear_client_identity
+      await w.get('[data-testid="codex-again"]').trigger('click')
+      return sent
+    }
+
+    // A new account: the choice made before its first login does not count for the next one.
+    const w = mountForm({ accountType: { type: 'codex_oauth' } })
+    await pickAgentMode(w, 'dedicated')
+    await pickAgentMode(w, 'global')
+    expect(await start(w)).toBe(true)
+    expect(await finish(w)).toBe(true)
+    expect(await start(w)).toBeUndefined()
+    expect(await finish(w)).toBeUndefined()
+    await w.get('[data-testid="codex-installation-id-regenerate"]').trigger('click')
+    expect(await start(w)).toBeUndefined()
+    await finish(w)
+    await pickAgentMode(w, 'dedicated')
+    await pickAgentMode(w, 'global')
+    expect(await start(w)).toBe(true)
+    w.unmount()
+
+    // A saved account whose identity could not be read.
+    const edit = mountForm({ mode: 'edit', account: { id: 7, type: 'codex_oauth' }, accountType: { type: 'codex_oauth' }, modelValue: { account_api_key: '******' } })
+    await flushPromises()
+    await edit.get('[data-testid="codex-reauth"]').trigger('click')
+    expect(await start(edit)).toBeUndefined()
+    await finish(edit)
+    await pickAgentMode(edit, 'dedicated')
+    await pickAgentMode(edit, 'global')
+    expect(await start(edit)).toBe(true)
   })
 })
 
@@ -408,7 +463,7 @@ describe('CodexAuthForm: editing shadow accounts, live subscriptionOf merge & al
     await w.get('[data-testid="codex-reauth"]').trigger('click')
     await w.get('[data-testid="codex-oauth-start"]').trigger('click')
     await flushPromises()
-    const authCalls = calls.filter((c) => c.path !== '/account/remote')
+    const authCalls = calls.filter((c) => c.path.startsWith('/auth/'))
     expect(authCalls[0]).toEqual({
       path: '/auth/codex/start',
       body: {
@@ -670,7 +725,7 @@ describe('CodexAuthForm: quota & credits automation panel', () => {
     })
     await flushPromises()
 
-    expect(calls.map((c) => c.path)).toEqual(['/account/remote', '/automation/summary'])
+    expect(calls.map((c) => c.path)).toEqual(['/account/remote', '/automation/summary', '/issue/summary'])
     expect(w.emitted('update:modelValue')).toBeUndefined()
     expect(w.get('[data-testid="codex-auto-credits-snapshot"]').text()).toContain('185.5')
     expect(w.get('[data-testid="codex-auto-reset-hint"]').text()).toContain('automation.resetHintInheritOn')
@@ -868,6 +923,43 @@ describe('CodexAuthForm: Remote-SSOT live account read via POST /account/remote 
     expect(wOffline.get('[data-testid="codex-remote-warning"]').text()).toContain('Codex Hub upstream unreachable')
   })
 
+  it('shows the pending issue of the account until it is authorized again, and only of the account shown', async () => {
+    issues = {
+      '25': { code: 'account_banned', message: 'banned / 已封禁', appeal_url: 'https://appeal.example.com/a' },
+      '26': { code: 'verification_required', message: '', verify_url: 'javascript:alert(1)' }
+    }
+    answer = (path) => {
+      if (path === '/account/remote') return { reachable: false }
+      if (path === '/auth/key/verify') return { credentials: KEY_CREDS }
+      throw new Error(`unexpected ${path}`)
+    }
+    const w = mountForm({
+      mode: 'edit',
+      account: { id: 25, type: 'codex_oauth' },
+      accountType: { type: 'codex_oauth' },
+      modelValue: { ...MINIMAL_DB_CREDS }
+    })
+    await flushPromises()
+    const alert = () => w.find('[data-testid="codex-issue-alert"]')
+    expect(alert().attributes('data-issue')).toBe('account_banned')
+    expect(alert().text()).toContain('banned')
+    expect(alert().get('a').attributes('href')).toBe('https://appeal.example.com/a')
+
+    await w.setProps({ account: { id: 26, type: 'codex_oauth' } })
+    await flushPromises()
+    expect(alert().attributes('data-issue')).toBe('verification_required')
+    expect(alert().find('a').exists()).toBe(false)
+
+    await w.get('[data-testid="codex-reauth"]').trigger('click')
+    await pickAuthMethod(w, 'key')
+    await w.get('[data-testid="codex-key-input"]').setValue('cxh_ak_bound_3')
+    await w.get('[data-testid="codex-key-verify"]').trigger('click')
+    await flushPromises()
+    expect(alert().exists()).toBe(false)
+    // Nothing is saved yet: the list still shows the issue.
+    expect(accountIssues.of(26)?.code).toBe('verification_required')
+  })
+
   it('strips lingering legacy 0.9.3 DB fields on untouched or partial edit save when codex-hub is reachable', async () => {
     answer = (path) => {
       if (path === '/account/remote') return { reachable: true, account: makeRemoteAccount() }
@@ -915,5 +1007,78 @@ describe('CodexAuthForm: Remote-SSOT live account read via POST /account/remote 
       auto_credits_mode: 'inherit'
     })
     wAutoOnly.unmount()
+  })
+})
+
+describe('CodexAuthForm: errors that stay on screen follow the language', () => {
+  const MESSAGE = 'upstream refused / 上游拒绝: status 500'
+  const fail = () => new ApiError(502, { code: 'upstream_error', message: MESSAGE })
+  async function expectBothLanguages(w: VueWrapper, testid: string) {
+    const text = () => w.get(`[data-testid="${testid}"]`).text()
+    expect(text()).toContain('upstream refused: status 500')
+    expect(text()).not.toContain('上游拒绝')
+    locale.value = 'zh'
+    await flushPromises()
+    expect(text()).toContain('上游拒绝: status 500')
+    expect(text()).not.toContain('upstream refused')
+  }
+
+  it('browser sign-in', async () => {
+    answer = fail
+    const w = mountForm({ accountType: { type: 'codex_oauth' } })
+    await w.get('[data-testid="codex-oauth-start"]').trigger('click')
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-oauth-error')
+  })
+
+  it('device code: the start, a pending notice and a failed poll', async () => {
+    answer = fail
+    const w = mountForm({ accountType: { type: 'codex_device' } })
+    await w.get('[data-testid="codex-device-start"]').trigger('click')
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-device-error')
+
+    locale.value = 'en'
+    let status = 'pending'
+    answer = (path) =>
+      path === '/auth/device/start'
+        ? { session_id: 'd1', user_code: 'ABCD-1234', verification_url: 'https://auth.openai.com/codex/device', interval: 5, expires_in: 900 }
+        : { status, message: MESSAGE }
+    await w.get('[data-testid="codex-device-retry"]').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-device-notice')
+
+    locale.value = 'en'
+    status = 'error'
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-device-error')
+  })
+
+  it('account key verification', async () => {
+    answer = fail
+    const w = mountForm({ accountType: { type: 'codex_oauth' } })
+    await pickAuthMethod(w, 'key')
+    await w.get('[data-testid="codex-key-input"]').setValue('cxh_ak_bad')
+    await w.get('[data-testid="codex-key-verify"]').trigger('click')
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-key-error')
+  })
+
+  it.each<[string, Answer]>([
+    ['answered unreachable', () => ({ reachable: false, warning: MESSAGE })],
+    ['failed', fail]
+  ])('remote account settings: %s', async (_name, remote) => {
+    answer = remote
+    const w = mountForm({
+      mode: 'edit',
+      account: { id: 26, type: 'codex_oauth' },
+      accountType: { type: 'codex_oauth' },
+      modelValue: { account_api_key: '******' }
+    })
+    await flushPromises()
+    await expectBothLanguages(w, 'codex-remote-warning')
   })
 })

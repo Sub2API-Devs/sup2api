@@ -60,7 +60,7 @@ func newShieldEnv(t *testing.T, delay time.Duration) (*accountTestHarness, *shie
 			Properties:      &pluginv1.AccountProperties{Status: "active"},
 		},
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return fh }
+	h.svc.SetHost(fh)
 	return h, sc
 }
 
@@ -68,10 +68,6 @@ func TestHubRateLimitShieldAndCreditsExhaustedAvailability(t *testing.T) {
 	h, sc := newShieldEnv(t, 15*time.Millisecond)
 	svc := h.svc
 	ctx := context.Background()
-	qh, err := QuotaHeadersFromManifest(testManifest)
-	if err != nil {
-		t.Fatal(err)
-	}
 	nowUnix := testNow.Unix()
 	t5h := nowUnix + 2*3600
 	t7d := nowUnix + 5*86400
@@ -107,7 +103,7 @@ func TestHubRateLimitShieldAndCreditsExhaustedAvailability(t *testing.T) {
 					"x-codex-primary-reset-at":       strconv.FormatInt(t7d, 10),
 				},
 				BodyPrefix: []byte(`{"error":{"type":"usage_limit_reached","resets_at":` + strconv.FormatInt(t7d, 10) + `}}`),
-			}, qh)
+			})
 			if cErr != nil {
 				t.Errorf("ClassifyError: %v", cErr)
 				return
@@ -158,7 +154,7 @@ func TestHubRateLimitShieldAndCreditsExhaustedAvailability(t *testing.T) {
 			"x-codex-primary-reset-at":       strconv.FormatInt(t5h, 10),
 		},
 		BodyPrefix: []byte(`{"error":{"code":"rate_limit_exceeded","message":"slow down"}}`),
-	}, qh)
+	})
 	if err != nil || rTransient.GetAction() != pluginv1.ClassifyErrorResponse_ACTION_RETURN_TO_CLIENT || rTransient.GetAutomaticState() != nil {
 		t.Fatalf("transient 429 with usable credits must not auto-disable: %+v err=%v", rTransient, err)
 	}
@@ -168,7 +164,7 @@ func TestHubRateLimitShieldAndCreditsExhaustedAvailability(t *testing.T) {
 		Account:    &pluginv1.Account{Id: 55, Type: TypeOAuth, SettingsJson: `{"auto_credits_mode":"on"}`},
 		Status:     http.StatusTooManyRequests,
 		BodyPrefix: []byte(`{"error":{"type":"usage_limit_reached","resets_at":` + strconv.FormatInt(t5h, 10) + `}}`),
-	}, qh)
+	})
 	if err != nil || rExhausted.GetAutomaticState().GetAction() != pluginv1.AccountAutomaticState_ACTION_DISABLE {
 		t.Fatalf("unshielded usage_limit_reached must auto-disable: %+v err=%v", rExhausted, err)
 	}
@@ -181,11 +177,11 @@ func TestHubRateLimitShieldAndCreditsExhaustedAvailability(t *testing.T) {
 	}
 
 	// Credential update event clears in-memory creditsMemo as well as KV caches!
-	svc.HandleAccountEvents(ctx, []AccountEvent{{
+	h.handleEvents(AccountEvent{
 		Type:          EventAccountUpdated,
 		AccountID:     55,
 		ChangedFields: []string{"credentials"},
-	}})
+	})
 	resAfterCredSwap, _ := svc.CheckModelAvailability(ctx, &pluginv1.CheckModelAvailabilityRequest{
 		NowUnix:    nowUnix,
 		Candidates: []*pluginv1.ModelAvailabilityCandidate{mkCand(55, 100, 70)},
@@ -247,12 +243,12 @@ func TestHandleHubTestRouteAndPrivateIPSSRFHint(t *testing.T) {
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 		switch in.GetUrl() {
 		case "https://hub.codex.test/healthz":
-			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"status":"ok"}`)}, nil
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(hubHealthzBody)}, nil
 		case "https://hub.codex.test/api/v1/overview":
 			if in.GetHeaders()["Authorization"] != "Bearer cxh_adm_saved" {
 				return &pluginv1.ExecutionHTTPResponse{Status: 401, Body: []byte(`{"error":{"code":"unauthorized"}}`)}, nil
 			}
-			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{"total":5,"active":4}}`)}, nil
+			return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(hubOverviewBody)}, nil
 		case "https://hub.codex.test/api/v1/settings":
 			t.Fatalf("/hub/test must be read-only and never call PUT /api/v1/settings")
 			return nil, nil

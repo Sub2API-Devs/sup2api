@@ -3,35 +3,27 @@ package account
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/tidwall/gjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const (
 	defaultDevicePollInterval = 5
 	maxDevicePollInterval     = 60
 	defaultDeviceExpiresIn    = 900
-	devicePollLockTTL         = 50 * time.Second
 
 	pollStatusPending = "pending"
 	pollStatusDone    = "done"
 	pollStatusExpired = "expired"
 	pollStatusError   = "error"
 )
-
-// DeviceStartRequest is the body of POST /auth/device/start.
-type DeviceStartRequest struct {
-	HubAuthOptions
-}
 
 // DeviceStartResponse answers POST /auth/device/start.
 type DeviceStartResponse struct {
@@ -56,12 +48,6 @@ type DevicePollResponse struct {
 	Interval    int          `json:"interval,omitempty"`
 }
 
-// PollLockName returns the hashed cluster lock name for a device-code session.
-func PollLockName(sessionID string) string {
-	sum := sha256.Sum256([]byte(sessionID))
-	return "device_poll:" + hex.EncodeToString(sum[:16])
-}
-
 func parseDeviceInterval(r gjson.Result) int {
 	n := 0
 	switch r.Type {
@@ -78,22 +64,19 @@ func parseDeviceInterval(r gjson.Result) int {
 
 // HandleDeviceStart delegates device-code session creation to codex-hub.
 func (s *Service) HandleDeviceStart(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	hubBase, hubKey, bad := s.requireAdminCallerAndHub(req)
-	if bad != nil {
-		return bad, nil
-	}
-	var in DeviceStartRequest
+	var in HubAuthOptions
 	if err := decodeOptionalJSON(req, &in); err != nil {
 		return errInvalidJSON(), nil
 	}
-	if bad := s.resolveOuterProxyTicket(ctx, req, &in.HubAuthOptions); bad != nil {
-		return bad, nil
-	}
-	r, skipMode, bad := s.postHubAuthStart(ctx, req, hubBase, hubKey, HubOAuthDeviceStartPath, in.HubAuthOptions)
+	call, bad := s.beginAuth(ctx, req, in, map[string]any{}, subhubclient.AuthSession{})
 	if bad != nil {
 		return bad, nil
 	}
-	data := unwrapHubData(r.GetBody())
+	r, bad := call.Post(ctx, HubOAuthDeviceStartPath)
+	if bad != nil {
+		return bad, nil
+	}
+	data := hubData(r.GetBody())
 	sessionID := strings.TrimSpace(data.Get("session_id").Str)
 	verifyURL := strings.TrimSpace(data.Get("verification_url").Str)
 	userCode := cmp.Or(strings.TrimSpace(data.Get("user_code").Str), strings.TrimSpace(data.Get("usercode").Str))
@@ -104,7 +87,7 @@ func (s *Service) HandleDeviceStart(ctx context.Context, req *pluginv1.HTTPReque
 	if expIn <= 0 {
 		expIn = defaultDeviceExpiresIn
 	}
-	if bad := s.storeAuthSession(ctx, authFlowDevice, sessionID, req.GetCaller().GetUserId(), in.AccountID, skipMode, deviceAuthSessionTTL); bad != nil {
+	if bad := call.SaveSession(ctx, req, authFlowDevice, sessionID, subhubclient.DeviceSessionTTL); bad != nil {
 		return bad, nil
 	}
 	return pluginsdk.DataResponse(DeviceStartResponse{
@@ -116,55 +99,32 @@ func (s *Service) HandleDeviceStart(ctx context.Context, req *pluginv1.HTTPReque
 	}), nil
 }
 
-// HandleDevicePoll polls codex-hub once under a per-session cluster lock and maps done credentials.
+// HandleDevicePoll polls codex-hub once for the whole cluster and maps done credentials.
 func (s *Service) HandleDevicePoll(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	hubBase, hubKey, bad := s.requireAdminCallerAndHub(req)
-	if bad != nil {
-		return bad, nil
-	}
 	var in DevicePollRequest
 	if err := decodeOptionalJSON(req, &in); err != nil {
 		return errInvalidJSON(), nil
 	}
 	sessionID := strings.TrimSpace(in.SessionID)
-	if sessionID == "" {
-		return errNoSession(), nil
-	}
-	binding, bad := s.verifyAuthSession(ctx, req, authFlowDevice, sessionID, in.AccountID)
+	session, bad := s.auth.Session(ctx, req, authFlowDevice, sessionID, in.AccountID)
 	if bad != nil {
 		return bad, nil
 	}
-	if bad := s.resolveOuterProxyTicket(ctx, req, &in.HubAuthOptions); bad != nil {
-		return bad, nil
-	}
-	payload, _, bad := s.prepareHubAuthPayload(ctx, req, in.HubAuthOptions, map[string]any{"session_id": sessionID}, binding.skipMode())
+	call, bad := s.beginAuth(ctx, req, in.HubAuthOptions, map[string]any{"session_id": sessionID}, session)
 	if bad != nil {
 		return bad, nil
 	}
-	lock, ok, err := s.host().Locks().TryAcquire(ctx, PollLockName(sessionID), devicePollLockTTL)
-	if err != nil {
-		s.log().Warn("codex: lock the device code session", "error", err.Error())
-		return pluginsdk.Unavailable("lock the session / 锁定会话失败: " + err.Error()), nil
+	r, pending, bad := call.Poll(ctx, HubOAuthDevicePollPath, sessionID)
+	if bad != nil {
+		return bad, nil
 	}
-	if !ok {
+	if pending {
 		return pluginsdk.DataResponse(DevicePollResponse{Status: pollStatusPending}), nil
 	}
-	defer s.releaseLock(ctx, lock)
-
-	r, err := s.fetchHubJSON(ctx, "POST", hubBase+HubOAuthDevicePollPath, hubKey, payload)
-	if err != nil || r.GetStatus() == 0 {
-		return pluginsdk.DataResponse(DevicePollResponse{
-			Status:  pollStatusPending,
-			Message: "cannot reach Codex Hub, retrying / 暂时无法连接 Codex Hub，稍后重试",
-		}), nil
-	}
-	if failResp := mapHubHTTPFailure(r, nil, hubKey, in.ProxyURL); failResp != nil {
-		return failResp, nil
-	}
-	return s.parseHubDevicePollResponse(ctx, sessionID, unwrapHubData(r.GetBody())), nil
+	return s.parseHubDevicePollResponse(ctx, session, hubData(r.GetBody())), nil
 }
 
-func (s *Service) parseHubDevicePollResponse(ctx context.Context, sessionID string, data gjson.Result) *pluginv1.HTTPResponse {
+func (s *Service) parseHubDevicePollResponse(ctx context.Context, session subhubclient.AuthSession, data gjson.Result) *pluginv1.HTTPResponse {
 	st := strings.ToLower(strings.TrimSpace(data.Get("status").Str))
 	msg := strings.TrimSpace(data.Get("message").Str)
 	var interval int
@@ -175,7 +135,7 @@ func (s *Service) parseHubDevicePollResponse(ctx context.Context, sessionID stri
 	case "", pollStatusPending:
 		return pluginsdk.DataResponse(DevicePollResponse{Status: pollStatusPending, Interval: interval, Message: msg})
 	case pollStatusExpired:
-		s.deleteAuthSession(ctx, authFlowDevice, sessionID)
+		s.auth.End(ctx, session)
 		return pluginsdk.DataResponse(DevicePollResponse{
 			Status:  pollStatusExpired,
 			Message: cmp.Or(msg, "the device code expired; start again / 设备码已过期，请重新开始"),
@@ -186,11 +146,11 @@ func (s *Service) parseHubDevicePollResponse(ctx context.Context, sessionID stri
 			Message: cmp.Or(msg, "device code login failed / 设备码登录失败"),
 		})
 	case pollStatusDone:
-		creds, bad := s.credentialsFromHubPayload(data, "")
+		creds, bad := s.credentialsFromHubPayload(data)
 		if bad != nil {
 			return bad
 		}
-		s.deleteAuthSession(ctx, authFlowDevice, sessionID)
+		s.auth.End(ctx, session)
 		return pluginsdk.DataResponse(DevicePollResponse{Status: pollStatusDone, Credentials: &creds})
 	default:
 		return pluginsdk.DataResponse(DevicePollResponse{Status: pollStatusError, Message: "unknown device poll status: " + st})

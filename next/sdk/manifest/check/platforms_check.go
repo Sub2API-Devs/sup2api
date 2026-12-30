@@ -32,6 +32,20 @@ func (v *validator) platforms() {
 				"a plugin may not declare sticky rules: the core and the administrator own sticky sessions")
 		}
 	}
+	v.multipartHost()
+}
+
+// multipartHost requires hostCompat >= 0.3.33 of a plugin declaring
+// request.multipart (CONTRACTS §180). Conflicts asks about the claims of a
+// version that was checked when it was uploaded, so it is not asked there.
+func (v *validator) multipartHost() {
+	declared := slices.ContainsFunc(v.m.Platforms, func(p manifest.Platform) bool {
+		return slices.ContainsFunc(p.Endpoints, func(e manifest.Endpoint) bool { return e.Request.Multipart })
+	})
+	if declared && !v.hasFieldError("hostCompat") && !hostCompatAtLeast(v.m.HostCompat, minMultipartHost) {
+		v.add("hostCompat", "incompatible",
+			"request.multipart requires hostCompat >= %s (got %q)", minMultipartHost.Original(), v.m.HostCompat)
+	}
 }
 
 // platformID validates the id of the platform at f: well formed, not a
@@ -223,6 +237,7 @@ func (v *validator) endpoint(f string, p manifest.Platform, e manifest.Endpoint)
 			v.needCap(f+".request.modelSource", manifest.CapPlatformAdapter)
 		}
 	}
+	v.multipart(f, e)
 	v.queryParams(f, e)
 	v.modelReferences(f, p, e)
 	v.taskEndpoint(f, e)
@@ -306,6 +321,37 @@ func boolCount(bs ...bool) int {
 		}
 	}
 	return n
+}
+
+// multipart validates request.multipart: a body the host does not read is only
+// possible where nothing is declared to be read from it by path and the plugin
+// names the model.
+func (v *validator) multipart(f string, e manifest.Endpoint) {
+	req := e.Request
+	if !req.Multipart {
+		return
+	}
+	f += ".request.multipart"
+	if e.Kind != manifest.EndpointKindProxy || e.WebSocket() {
+		v.add(f, "unsupported", "request.multipart is only for kind %q", manifest.EndpointKindProxy)
+	}
+	if strings.EqualFold(e.Method, "GET") {
+		v.add(f, "unsupported", "a GET endpoint has no multipart body")
+	}
+	if req.ModelSource != manifest.ModelSourcePlugin {
+		v.add(f, "invalid", "request.multipart requires request.modelSource %q: the host reads no model from a multipart body", manifest.ModelSourcePlugin)
+	}
+	for _, read := range []struct {
+		field    string
+		declared bool
+	}{
+		{"modelPath", req.ModelPath != ""}, {"streamPath", req.StreamPath != ""},
+		{"promptTextPaths", len(req.PromptTextPaths) > 0}, {"modelReferences", len(req.ModelReferences) > 0},
+	} {
+		if read.declared {
+			v.add(f, "mutually_exclusive", "request.%s cannot be read from a multipart body", read.field)
+		}
+	}
 }
 
 // queryParamRe is what a declared query parameter name may look like: the

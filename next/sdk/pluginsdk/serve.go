@@ -582,6 +582,13 @@ func (s platformServer) ParseBalanceResponse(ctx context.Context, in *pluginv1.P
 	return nil, status.Error(codes.Unimplemented, "this account type cannot read its balance")
 }
 
+func (s platformServer) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	if p, ok := s.impl.(ProxyTester); ok {
+		return p.TestProxy(ctx, in)
+	}
+	return nil, status.Error(codes.Unimplemented, "this account type does not override proxy testing")
+}
+
 type hookServer struct {
 	pluginv1.UnimplementedHookServiceServer
 	impl Hook

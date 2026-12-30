@@ -1,0 +1,211 @@
+package engine
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/account"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
+)
+
+const (
+	proactiveRefreshPassLockKey = "proactive-refresh-pass"
+	proactiveRefreshPassLockTTL = 90 * time.Second
+)
+
+// EnsureValidToken returns valid credentials for accountID, proactively refreshing via
+// singleflight if the current access_token is missing or expires within 5 minutes,
+// whatever the observed account status is.
+func (e *Engine) EnsureValidToken(ctx context.Context, accountID int64) (*AccountCredentials, error) {
+	if e == nil || e.accounts == nil {
+		return nil, errors.New("engine: account backend is not configured")
+	}
+	info, err := e.accounts.GetAccount(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	creds := info.ResolvedCredentials()
+	if e.refresher.NeedsRefresh(accountID, tokenStateOf(creds), e.ensureWindow) {
+		return e.RefreshToken(ctx, accountID, RefreshReasonProactive)
+	}
+	return &creds, nil
+}
+
+// RefreshToken refreshes accountID's OAuth credentials via POST {AuthBase}/oauth/token
+// through the account's configured proxy, deduplicating concurrent callers per accountID.
+func (e *Engine) RefreshToken(ctx context.Context, accountID int64, reason string) (*AccountCredentials, error) {
+	if e == nil || e.accounts == nil {
+		return nil, errors.New("engine: account backend is not configured")
+	}
+	if accountID <= 0 {
+		return nil, errors.New("engine: accountID must be positive")
+	}
+	if e.bridge == nil {
+		return nil, errors.New("engine: bridge client is not started")
+	}
+	state, err := e.refresher.Refresh(ctx, accountID, hubcore.RefreshReason(normalizeRefreshReason(reason)))
+	if err != nil {
+		return nil, plainRefreshError(err)
+	}
+	data, ok := state.Platform.(refreshData)
+	if !ok {
+		return nil, errors.New("engine: refresh returned no credentials")
+	}
+	return &data.creds, nil
+}
+
+func (e *Engine) refreshAccountOn401(ctx context.Context, accountID int64, failedAccessToken string) (*AccountCredentials, error) {
+	if e == nil || e.accounts == nil || accountID <= 0 {
+		return nil, errors.New("engine: cannot refresh account without backend")
+	}
+	info, err := e.accounts.GetAccount(ctx, accountID)
+	if err != nil {
+		return nil, err
+	}
+	cur := info.ResolvedCredentials()
+	if cur.AccessToken != "" && failedAccessToken != "" && cur.AccessToken != failedAccessToken {
+		return &cur, nil
+	}
+	return e.RefreshToken(ctx, accountID, refreshReasonUnauthorizedRecovery)
+}
+
+func (e *Engine) refreshRuntimeAccountOn401(ctx context.Context, acc *AccountRuntimeInfo, failedAccessToken string) (bool, error) {
+	if acc == nil || acc.ID <= 0 || e.accounts == nil {
+		return false, nil
+	}
+	fresh, err := e.refreshAccountOn401(ctx, acc.ID, failedAccessToken)
+	if err != nil || fresh == nil || fresh.AccessToken == "" || fresh.AccessToken == failedAccessToken {
+		return false, err
+	}
+	acc.Credentials = *fresh
+	acc.Email = cmp.Or(fresh.Email, acc.Email)
+	acc.ChatGPTAccountID = cmp.Or(fresh.ChatGPTAccountID, acc.ChatGPTAccountID)
+	acc.PlanType = cmp.Or(fresh.PlanType, acc.PlanType)
+	acc.SubscriptionActiveUntil = fresh.SubscriptionActiveUntil
+	acc.InstallationID = cmp.Or(fresh.InstallationID, acc.InstallationID)
+	return true, nil
+}
+
+func (e *Engine) shouldRetryAfter401Refresh(ctx context.Context, effAcc *AccountRuntimeInfo, usedToken string) (bool, error) {
+	hasRefresh := effAcc.ResolvedCredentials().RefreshToken != ""
+	refreshed, rErr := e.refreshRuntimeAccountOn401(ctx, effAcc, usedToken)
+	if hasRefresh && IsTransientRefreshError(rErr) {
+		return false, rErr
+	}
+	return refreshed, nil
+}
+
+func mergeCredentialsPatch(base AccountCredentials, patchJSON string, accountID int64) (AccountCredentials, error) {
+	baseBytes, _ := json.Marshal(base)
+	var merged map[string]any
+	_ = json.Unmarshal(baseBytes, &merged)
+	if merged == nil {
+		merged = make(map[string]any)
+	}
+	var patch map[string]any
+	if err := json.Unmarshal([]byte(patchJSON), &patch); err != nil {
+		return AccountCredentials{}, err
+	}
+	for k, v := range patch {
+		if v == nil {
+			delete(merged, k)
+		} else {
+			merged[k] = v
+		}
+	}
+	mergedBytes, _ := json.Marshal(merged)
+	parsed, err := account.ParseCredentials(string(mergedBytes))
+	if err != nil {
+		return AccountCredentials{}, err
+	}
+	if parsed.InstallationID == "" && accountID > 0 {
+		parsed.InstallationID = codexprim.AccountInstallationID(accountID)
+	}
+	return parsed, nil
+}
+
+func (e *Engine) runProactiveRefreshLoop() {
+	ticker := time.NewTicker(e.refreshInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-e.bgCtx.Done():
+			return
+		case <-ticker.C:
+			_ = e.RunProactiveRefreshPass(e.bgCtx)
+		}
+	}
+}
+
+// RunProactiveRefreshPass queries expiring active accounts and refreshes any expiring within ProactiveRefreshWindow (10m).
+func (e *Engine) RunProactiveRefreshPass(ctx context.Context) int {
+	if e == nil || e.accounts == nil {
+		return 0
+	}
+	if e.locker != nil {
+		unlock, ok, err := e.locker.TryLock(ctx, proactiveRefreshPassLockKey, proactiveRefreshPassLockTTL)
+		if err != nil || !ok {
+			return 0
+		}
+		defer unlock(context.WithoutCancel(ctx))
+	}
+	before := e.now().Add(e.refreshWindow)
+	list, err := e.accounts.ListExpiringAccounts(ctx, before)
+	if err != nil {
+		e.log.Warn("codex-hub: list expiring accounts for proactive refresh failed", "error", err.Error())
+		return 0
+	}
+	threshold := before.Unix()
+	refreshed := 0
+	for _, acc := range list {
+		if ctx.Err() != nil {
+			break
+		}
+		if !acc.IsEnabled() {
+			continue
+		}
+		if e.directForbidden(acc.ProxyURL) {
+			e.log.Debug("codex-hub: proactive refresh skipped, the account has no proxy and require_proxy is on", "account_id", acc.ID)
+			continue
+		}
+		creds := acc.ResolvedCredentials()
+		exp := effectiveTokenExpiry(creds)
+		if creds.RefreshToken == "" || exp <= 0 || exp > threshold || !e.refresher.NeedsRefresh(acc.ID, tokenStateOf(creds), e.refreshWindow) {
+			continue
+		}
+		if _, rErr := e.RefreshToken(ctx, acc.ID, RefreshReasonProactive); rErr == nil {
+			refreshed++
+		}
+	}
+	return refreshed
+}
+
+func effectiveTokenExpiry(c AccountCredentials) int64 {
+	if c.ExpiresAt > 0 {
+		return c.ExpiresAt
+	}
+	return account.TokenExpiry(c.AccessToken)
+}
+
+func normalizeRefreshReason(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "proactive", "proactive_expiry", "scheduled", "saved":
+		return RefreshReasonProactive
+	case "401", "unauthorized", "unauthorized_recovery":
+		return refreshReasonUnauthorizedRecovery
+	case "forced":
+		return "forced"
+	default:
+		return strings.TrimSpace(raw)
+	}
+}
+
+func personaTLSProfile(userAgent, originator string) string {
+	return persona.ResolvePersona(userAgent, originator, OfficialVersion).TLSProfile()
+}

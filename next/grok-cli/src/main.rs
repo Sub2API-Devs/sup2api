@@ -1,19 +1,23 @@
+mod account_scope;
 mod auth;
 mod billing;
-mod cookies;
+#[cfg(test)]
+mod client_hello_tests;
 mod env_info;
+mod header_order;
 mod http_client;
 mod local_gateway;
+mod response_body;
 mod server;
 mod session_pool;
 mod tls;
 mod wire;
-mod zstd_frame;
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::json;
@@ -24,7 +28,6 @@ use crate::auth::{
     LoginOptions, StoredAccount, DEFAULT_CALLBACK_PORT, DEFAULT_ISSUER, GROK_CLIENT_ID,
 };
 use crate::billing::fetch_billing;
-use crate::cookies::GrokCookieStore;
 use crate::env_info::{
     build_host_user_agent, detect_arch, detect_os, DEFAULT_CLIENT_IDENTIFIER, GROK_CLI_VERSION,
 };
@@ -32,6 +35,7 @@ use crate::http_client::{GrokHttpPool, HttpRequestSpec};
 use crate::local_gateway::{
     run_account_test, run_direct_responses, run_local_gateway, LocalGatewayConfig,
 };
+use crate::response_body::read_decoded;
 
 const USAGE: &str = "\
 usage: sub2api-grok-cli <subcommand> [options]
@@ -74,9 +78,29 @@ fn take_flag_value(args: &[String], i: &mut usize, flag: &str) -> Result<String,
         .ok_or_else(|| format!("{flag} requires a value"))
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+/// How long exit waits for leftover blocking work. `serve` keeps a read on stdin
+/// pending until the parent closes the pipe, and an unbounded runtime drop would
+/// wait for that read after SIGTERM/SIGINT.
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
+
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(err) => {
+            eprintln!("sub2api-grok-cli: start async runtime: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    let code = runtime.block_on(run_cli(args));
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+    code
+}
+
+async fn run_cli(args: Vec<String>) -> ExitCode {
     let Some(cmd) = args.first().map(String::as_str) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
@@ -196,7 +220,7 @@ impl CommonAccountFlags {
                 (load_account_from_file(&read_path)?, Some(write_path))
             }
         };
-        let pool = Arc::new(GrokHttpPool::new(Arc::new(GrokCookieStore::new())));
+        let pool = Arc::new(GrokHttpPool::new());
         let session = Arc::new(AuthSession::new(
             acc,
             file_path.clone(),
@@ -244,7 +268,7 @@ async fn run_login_cmd(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let pool = Arc::new(GrokHttpPool::new(Arc::new(GrokCookieStore::new())));
+    let pool = Arc::new(GrokHttpPool::new());
     let mut acc = if let Some(key) = api_key {
         let mut a = StoredAccount {
             auth_mode: "api_key".to_string(),
@@ -523,7 +547,7 @@ async fn run_gateway_cmd(args: &[String]) -> Result<(), String> {
 }
 
 async fn run_serve_cmd(args: &[String]) -> Result<(), String> {
-    let target = server::parse_serve_args(args)?;
+    let target = subhub_bridge_core::parse_serve_args(args)?;
     server::run_serve(target).await
 }
 
@@ -559,7 +583,7 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
         i += 1;
     }
     let url = url.ok_or("URL is required")?;
-    let pool = GrokHttpPool::new(Arc::new(GrokCookieStore::new()));
+    let pool = GrokHttpPool::new();
     let spec = HttpRequestSpec {
         method,
         url,
@@ -576,7 +600,7 @@ async fn run_request_cmd(args: &[String]) -> Result<(), String> {
         .execute(&spec, Bytes::from(body.unwrap_or_default()))
         .await?;
     eprintln!("HTTP {}", resp.status().as_u16());
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = read_decoded(resp).await?;
     std::io::stdout()
         .write_all(&bytes)
         .map_err(|e| e.to_string())?;

@@ -8,6 +8,178 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### moderation 0.16.4（2026-12-31 已随核心版本 0.3.35 在 server 与 ec2pool 两套环境上线，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动升级；插件协议 4、Host API 11、hostCompat >=0.3.23 <0.4.0 与宿主权限不变）：修复超长文本段缓存死锁及图文混排、后置观察漏缓存
+
+审核过并通过的内容不再重复送审。审核规则、题表、提示词和第 2 级复审的上下文都没有改动，每轮变化的内容（时间提醒、计费头等）照常送审；已有的通过缓存继续有效。
+
+- **超长文本审过的部分立即进缓存**：单段文本超过 `input_max_chars` × `input_max_chunks`（默认约 96,000 字）时只抽样送审，以前要整段每一块都审过才写缓存，所以永远写不进去，会话后续每一轮都重复调用 8 次。
+  - 超过 `input_max_chars` 的文本改为先切成多个独立子段，尽量在空格处断开，每个子段审过就写入缓存；之后每轮只审还没审过的子段（每轮仍最多 `input_max_chunks` 块），全部审过后不再调用审核器。
+  - 在长文本末尾追加内容时，只重审最后一个子段和新增的部分。同一请求里内容相同的子段只审一次。
+  - 升级后，超过 `input_max_chars` 的旧文本会按子段重新审一遍，之后命中缓存。
+- **带 URL 图片的请求，文本正常进缓存**：以前同一块里只要有 URL 图片，旁边的文本（如很长的系统提示词）就不写缓存。
+  - 流程里没有审核器接收 URL 图片时（只有 OpenAI 内容审核接收），图片不参与审核，原请求再次发送直接命中缓存；命中违规的结果也会缓存和重放。审核记录的图片数（`image_count`）仍按原请求计入这些图片，记录里的原始消息和 `skipped_images` 不再包含它们。
+  - 流程里有 OpenAI 内容审核时，URL 图片本身仍然每次都审（同一地址的内容可能变化），旁边的文本和 base64 图片审过后写入缓存。
+- **后置观察不再重审其他节点审过的内容**：排队的请求在执行前会再查一次共享缓存，以前只要有一段没审过就整个请求重审，现在只送审没审过的部分，审核记录里也只显示这部分文本。流程里既有收图又有不收图的审核器时，没审过的图片仍和同请求的文本一起送审。
+
+### 核心 0.3.35、codex 0.9.10、grok_build 0.4.2 与 antigravity 0.1.2（2026-12-31 已在 server 与 ec2pool 两套环境上线，尚未晋升 main 发 Release；无核心、插件与 Hub 数据库迁移，可走 `rolling-v1` 滚动升级；连同上一节 `moderation` 0.16.4 共 4 个内置插件升补丁版本，其余插件版本不变；插件协议 4、Host API 11 与三个薄插件的 `hostCompat >=0.3.34 <0.4.0` 不变；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新）：大请求默认 256 MB、在途请求体预算与慢速上传、API 密钥列表实时限速与额度展示、限流计数不因重试出错
+
+- **请求体上限默认 256 MB**（此前 128，CONTRACTS §111.1），可配范围仍是 1–1024 MB。⚠️ 保存过网关设置的部署沿用已存的值，需要时在“系统设置 → 网关设置”里改。三套 Hub 的 `<PREFIX>_MAX_BODY_MB` 默认改为 320（此前 256），给核心改写后变长的请求留余量。
+- **新设置“在途请求体总预算”**（`max_inflight_body_mb`，CONTRACTS §111.6）：限制一个节点上全部在途请求的请求体合计，用来防止多个大请求同时到达时耗尽内存（进程实际内存峰值约为请求体的数倍）。默认 0 不限；超出的新请求回 503 并带 `Retry-After: 1`，WebSocket 回错误事件、连接保持。Hub 对应的环境变量是 `<PREFIX>_MAX_INFLIGHT_BODY_MB`（§179.1），应配置得大于核心的预算；可配范围同为 0–65536 MB；Hub 预算满时回 503 `local_capacity`，换号而不冷却账号。
+- **慢速上传的 WebSocket 大消息不再被心跳切断**（§111.7）：客户端正在发送一个大帧时无法回答 ping，现在只要还收到它的字节就不关闭连接。
+- **`sub2api-codex-cli`**：本机与 `codex-hub` 之间的 WebSocket 不再有 16 MiB 单帧、64 MiB 单条消息的限制，大消息能到达上游，上游的 1009 关闭原样传回；本地连接出错不再当成正常关闭。256 KiB 以上的请求体改在工作线程里做 zstd 压缩。发往 OpenAI 的 WebSocket 配置、分片和压缩后的字节都不变。
+- **大请求的重复计算**：同一请求的钩子字段每个请求体版本只提取一次，换号重试不再重复复制；`codex-hub` 推导历史轮次时间戳的哈希次数由轮次数的平方降为线性，得到的 ID 不变。
+- **API 密钥列表默认显示实时用量**（CONTRACTS §60.4、§61、§92.2）：
+  - 新增默认显示的「并发 / RPM / TPM」列，胶囊样式与账号列表相同：没设上限的显示当前值，设了上限的显示「已用/上限」，到 80% 变琥珀色，满额变红，悬停看明细。
+  - 「额度」与「用量」合并成「额度与用量」一列：显示「已用 / 总额度」（以前是剩余额度），进度条随已用增长，并附今日用量；不限额度的密钥显示今日与近 30 天用量。
+  - 设了 IP 白名单的密钥，名称旁显示 `IP ×N` 角标；可用模型、IP 限制和创建时间三列默认隐藏，可在列设置里打开。
+  - 页面默认每 10 秒自动刷新，不闪烁。
+- **Valkey 应答丢失时不再多占并发、多计次数**（CONTRACTS §60.3）：客户端自动重发同一次准入时，API 密钥不会被自己刚占的并发槽挡住，账号和密钥的 RPM / TPM 也不会重复计数；响应结束时结算 TPM、换号时释放会话，重发也不会重复扣减；占槽最终失败的，立即清掉可能留下的槽位，以前要等最长 5 分钟过期。
+- **清零已用额度后再退款，不会多出额度**（CONTRACTS §61）：给清零前的账单退款或对账下调时，已用额度最低为 0，以前会变成负数。
+- **`codex` 0.9.9 → 0.9.10、`grok_build` 0.4.1 → 0.4.2、`antigravity` 0.1.1 → 0.1.2**（CONTRACTS §179.3）：三个薄插件共用的客户端 `next/subhub-client` 把 `local_capacity`（Hub 在途请求体预算已满）对应的状态码从 426 改为 503，与 Hub 实际返回的一致；账号仍不受惩罚，请求照常换号。插件内容变了，所以升补丁版本，避免与已部署的 0.3.34 环境里同版本的包摘要冲突。
+- **server 与 ec2pool 两套环境按序上线核验（2026-12-31，北京时间 00:31–00:43）**：源码 `9ba3ce750`（PR #135）。
+  - 两套环境都先全量备份三套 Hub 的 schema 与 `sup2api` 主库，再升级三套独立 Hub（`antigravity-hub` 均内置 `agy 1.6.6`），最后升级核心。9 个未变的内置插件逐字节复用原包，`moderation`、`codex`、`grok_build`、`antigravity` 4 个新包各用本环境的密钥签名。
+  - **server**：清单 `77a7a301…`，计划 `0636590e…`，双节点 `rolling-v1` 零中断（本机与公网 `/readyz` 1542/1542、1210/1210 全 `200`），4 个插件经 rollout `#400`–`#403` 自动升级；`moderation` 开关保持原来的关闭状态。临时密钥 `#233`、`#234`（均已删）双节点流式与非流式 8/8 `200`、`billed`，账本闭合；升级后线上请求 160/160（100%）成功。
+  - **ec2pool**：先把 `sup2api-gw-a` 放宽到内存 `8g`、`4.0` 核、`SUB2API_PLUGIN_MAX_MEMORY_MB=2048`，再以清单 `8ed922cc…`、计划 `4bfbd0f3…` 做 `primary-first-v1`，停服 4.5 秒，4 个插件经 rollout `#103`–`#106` 自动升级。临时密钥 `#120`（已删）双入口流式与非流式 4/4 `200`、`billed`，账本闭合；96/96 账号的 `proxy_enc` 零变化。
+  - 两套环境各自的 `POST …/hub/test` 6/6 `200`、四路 `proxy/test` 4/4 `reachable`，`GET /api/v1/me/api-keys` 的 `live` 实时指标随请求更新，相关容器日志均 `0 ERROR / 0 panic`。
+  - 回退：无核心、插件与 Hub 数据库迁移。`server` 要回到核心 `0.3.33`，须先把 `codex`、`grok_build`、`antigravity` 降回 `0.9.8`、`0.4.0`、`0.1.0`，再用清单 `52fa2061…` 建 `rolling-v1` 反向计划；`ec2pool` 可直接用清单 `801751a6…` 建 `primary-first-v1` 反向计划回到 `0.3.34`。`codex-hub` 从各自的 `backup-pre0910/` 恢复，`grok-hub`、`antigravity-hub` 改回原镜像标签（server `:0.3.33`，ec2pool `:0.3.34`）。备份、摘要与完整步骤见 [OVH 部署记录](next/deploy/gateway/ovh/README.md) 和 [ec2pool 部署记录](next/deploy/gateway/ec2pool/README.md)。
+
+### 核心 0.3.34、codex 0.9.9、grok_build 0.4.1 与 antigravity 0.1.1（2026-12-30 已在 ec2pool 环境上线，server 已于 2026-12-31 直接升至核心 0.3.35，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub`、`antigravity-hub` 同步更新，也无迁移；插件协议 4、Host API 11 与宿主权限不变，三个插件的 `hostCompat` 改为 `>=0.3.34 <0.4.0`）：由 Hub 子程序实测代理、代理全路径生效
+
+- **⚠️ 升级顺序**：所有节点先升级到核心 0.3.34，再升级 `codex` 0.9.9、`grok_build` 0.4.1 与 `antigravity` 0.1.1；核心要回退到 0.3.34 以下时，先把三个插件降回 0.9.8、0.4.0 与 0.1.0。
+- **所有账号类型都能在账号弹窗测试代理**（CONTRACTS §179.7）：已选的代理和新粘贴的代理都有同一个“测试代理”按钮，统一用核心接口 `POST /api/v1/account-types/:plugin_key/:type/proxy/test`。
+  - 没有声明 `proxyTest` 的账号类型，由当前网关节点检查出网能力和出口 IP；插件在清单里声明 `accountTypes[].proxyTest: true` 并实现 `PlatformService.TestProxy` 后，改为实测真实上游。
+  - 粘贴的地址没有协议头时，由核心依次尝试 `socks5`、`http`、`https`，把找到的协议补进输入框，地址留在输入框里。测试不新建代理记录，保存账号时才查找或新建。
+- **Codex、Grok 与 Antigravity 账号的“测试代理”实测官方上游**：账号已选的代理和新粘贴的代理，都经薄插件交给 Hub，由 `sub2api-codex-cli`、`sub2api-grok-cli` 或官方 `agy` 经该代理访问官方上游，区分可达、出口 IP 被 Cloudflare/WAF 拦截、代理不可用和上游异常。
+  - Hub 新增 `POST /api/v1/proxies/test`（未配置的 Hub 返回 `501`），薄插件经 `PlatformService.TestProxy` 转给它；三套 Hub 管理台的账号弹窗也有这个按钮（`@subhub/web-kit` 的 `ProxyTestBox`）。
+  - “代理”管理页的测试不变，仍由当前网关节点检查，并在页面上注明。
+- **代理被 Hub 拒绝时不再误报成功**：账号显示“代理未同步”期间，账号测试、刷新额度和拉取模型直接报错（`EnsureProxySynced`），以前会经旧代理或直连得到成功结果。
+- **授权后改为直连会真正生效**：在新建或编辑弹窗里先经代理授权、保存前改为不用代理时，Hub 上授权用的代理一并清除。只绑定密钥的账号，Hub 上已有的代理保留。
+- **保存账号不再误清 Hub 上的代理**（核心 0.3.34，CONTRACTS §175.5）：`account.updated` 的 `changed_fields` 只在账号的代理真的变了时才含 `proxy_id`；以前没有代理的账号改个名字也会带上它，薄插件随即清除 Hub 上的代理。
+  - ⚠️ 代理只配置在 Hub 上、`sup2api` 里 `proxy_id` 为空的部署，要把核心 0.3.34 和 `codex` 0.9.9 一起升级。
+- **新设置 `require_proxy`**（`codex-hub`、`grok-hub`，默认关闭）：开启后没有代理的账号不能连接上游，返回 `400 proxy_required`。
+- **Hub 的 Go 代码禁止在宿主机查 DNS**：`archtest.NoEgress()` 增加这项检查。
+- **`codex-hub` 与 `codex` 0.9.8 → 0.9.9**（`PLUGIN-CODEX.md` 第 77 节）：
+  - 账号有代理时，`sub2api-codex-cli` 不再在连接代理前额外在本机查一次上游域名。`socks5://` 与 `socks5h://` 严格按用户配置使用，不把 `socks5://` 改写成 `socks5h://`（CONTRACTS §143.1）。
+  - ⚠️ 新授权的账号没有选择客户端身份时，默认使用官方 Linux CLI（`codex-tui`）身份，按 `installation_id` 固定；已有账号保持 `MacOS · Desktop`，不会跳变。
+  - 后台遥测发送前核对代理，账号已换代理时不带旧 Cookie。
+- **`grok-hub` 与 `grok_build` 0.4.0 → 0.4.1**（CONTRACTS §180.10）：
+  - ⚠️ `sub2api-grok-cli` 严格按用户配置使用 `socks5://` 与 `socks5h://`，不再把 `socks5://` 改写成 `socks5h://`：配置为 `socks5://` 的账号改为在本机解析 xAI 域名，希望由代理解析时请配置 `socks5h://`。
+  - ⚠️ 非官方的 Web SSO 转换默认关闭并隐藏，需要时在 `grok-hub` 设置里开启 `web_sso_enabled`。已有的 Web SSO 账号照常使用。
+  - 刷新额度只请求官方 CLI 也用的 `/v1/billing?format=credits`，月度金额保留上次的值。只有在账号详情的额度页或 `grok-hub` 管理台点“查询月账单”时，才另外请求月账单（`?include_monthly=true`）。
+- **`antigravity-hub` 与 `antigravity` 0.1.0 → 0.1.1**（CONTRACTS §181，`PLUGIN-ANTIGRAVITY.md`）：
+  - ⚠️ **所有发往 Google 的请求都由官方 `/usr/local/bin/agy` 子进程完成**，由 `archtest.NoEgress()` 检查。自写的 Google HTTP、`uTLS` 和 `ipinfo.io` 查询代码全部删除，`uTLS` / `auto` 双通道设置随之取消，Hub 设置收敛为 15 项。`agy` 只接受图片附件，PDF、音频、视频返回 `400 invalid_request`。
+  - **登录与导入也走 `agy`**：浏览器授权由 Hub 在伪终端里运行 `agy acp --login`，导入的 Refresh Token 由 `agy acp` 校验并取得邮箱、项目和套餐。
+  - **PostgreSQL 是唯一的持久存储**：迁移服务器只需数据库和主密钥，`state/` 为空也能恢复全部账号。`agy` 刷新后的令牌、到期时间、邮箱、项目和套餐都写回数据库，没有更换 `refresh_token` 时也写；账号期间换过凭证的，旧结果不会覆盖新凭证。登录、导入和代理测试的临时目录用完立即删除。
+  - ⚠️ **代理按配置原样交给 `agy`**，不把 `socks5://` 改写成 `socks5h://`；希望由代理解析域名时请配置 `socks5h://`。代理不通就报错，不改为直连。开启 `require_proxy`、更换或清除代理时，受影响账号正在运行的 `agy` 立即结束。
+  - 代理被 Hub 拒绝期间，账号测试和刷新额度直接报错，`agy` 不启动，账号状态不变。
+- **ec2pool 环境按序上线核验（2026-12-30，北京时间 19:19–19:28）**：源码 `664df7b1e8`（PR #129、#130）。先全量备份 `codex_hub` schema 与 `sup2api` 主库；先升级单二进制 `codex-hub`（sha256 `68f84264…`，内嵌 `sub2api-codex-cli` `0.180.0`）并新部署纯内网非 root 容器 `grok-hub`（`:18910`，内嵌 `sub2api-grok-cli` `1.0.45`，独立 schema `grok_hub`）与 `antigravity-hub`（`:18920`，内置 `/usr/local/bin/agy` `1.6.6`，独立 schema `antigravity_hub`，`/healthz` 返回 `agy_available: true`），三套 Hub `/healthz` 均返回 `200`；再以清单 `801751a6…`、计划 `c053739d…` 做 `primary-first-v1`（停服约 7.4–7.7 秒）升级单节点到核心 `0.3.34`，核心内置收敛自动启用 `antigravity 0.1.1`（rollout `#100`）、升级 `codex 0.9.9`（rollout `#101`）与 `grok_build 0.4.1`（rollout `#102`）。本机与公网双入口对三个插件的 Hub 连通测试 6/6 `200`；`codex_hub.gpt_accounts` 96/96 账号的 `proxy_enc` 摘要零变化，原样提交 `proxy_id` 得到 `changed_fields: []`，保护生效；统一代理测试接口 `POST /api/v1/account-types/:plugin_key/:type/proxy/test` 经三套 Hub 子程序与核心默认网关四路实测全通；分组 1 临时密钥 `#119`（已删 `204`）双入口流式与非流式 4/4 `200`、`billed`，账本与余额扣减 `0.00118400` 精确闭合；三套 Hub 日志与新版本接管后的网关日志 `ERROR 0`、`panic 0`。回退：无核心与插件数据库迁移；三个插件要求核心 `>=0.3.34`，核心回退到 `0.3.32` 前须先把 `codex` 降回 `0.9.7`、`grok_build` 降回 `0.3.3` 并停用 `antigravity`，再用 `core-v0.3.32` 清单建 `primary-first-v1` 反向计划；`codex-hub` 从 `backup-pre099/` 恢复，`grok-hub`、`antigravity-hub` 用 `docker compose down` 停用。备份、摘要与完整步骤见 [ec2pool 部署记录](next/deploy/gateway/ec2pool/README.md)。
+
+### 核心 0.3.33（2026-12-30 已在 server 环境上线，ec2pool 已随 0.3.34 一并上线，尚未晋升 main 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：流式回答中途的错误处理账号、网关接受表单上传
+
+- **核心 0.3.32 → 0.3.33**：已在 server 与 ec2pool 上线的 0.3.32 不含以下能力，所以单独升版本。
+- **流式回答中途的错误也会处理账号**（CONTRACTS §69、§138、§179.3）：200 之后才出现的封禁、验证、额度或限流错误，会立即停用或冷却账号，请求记为失败；以前要等下一次请求失败才处理。`codex`、`grok_build`、`antigravity` 三个平台都生效。
+- **协议转换后的错误保留上游原文**：回答还没开始就失败时，插件能读到上游的错误码、验证链接和重置时间，按 Hub 错误码对应的状态处理账号。
+- **网关端点可以接受文件表单**（CONTRACTS §180.7）：插件在清单里声明 `request.multipart` 后，`multipart/form-data` 请求体逐字节交给插件，现在用于 `/grok/v1/stt`。声明它的插件必须把 `hostCompat` 下限设为 `>=0.3.33`，否则清单检查不通过；`grok_build` 0.4.0 因此要求先升级核心。
+- **核心发布构建不再编译 Rust**：去掉 `next/Dockerfile` 的 `grok-cli-bins` 阶段和发布流水线里的 QEMU、buildx 步骤，`build-go.sh` 不再读取 `GROK_CLI_BINS_DIR`、`GROK_CLI_BIN`。
+- **server 环境按序上线核验（2026-12-30，北京时间 12:33–12:44）**：源码 `c35f0947ab`（PR #127）。先全量备份 `codex_hub` schema、`sup2api` 主库与 Caddy 生效配置；先升级单二进制 `codex-hub`（sha256 `9a6b4cbf…`，内嵌 `sub2api-codex-cli` `0.180.0`）并新部署 `grok-hub`、`antigravity-hub`（各用独立 schema `grok_hub`、`antigravity_hub`，自动完成迁移），三套 Hub `/healthz` 均返回 `200`；再以清单 `52fa2061…`、计划 `0be3da52…` 做 `rolling-v1` 零中断升级双节点到核心 `0.3.33`，核心内置收敛自动启用 `antigravity 0.1.0`（rollout `#397`）、升级 `codex 0.9.8`（rollout `#398`）与 `grok_build 0.4.0`（rollout `#399`，存量 `grok_*` 账号为 0，无需导入）。双节点对 `codex`、`grok_build`、`antigravity` 的 Hub 连通测试 6/6 `200`（`reachable`、`auth_ok` 均为 `true`）；分组 9 与分组 22 临时密钥 `#227`、`#228`（均已删 `204`）双节点流式与非流式 8/8 `200`、`billed`，账本与余额扣减 `0.00124320` 精确闭合；三套 Hub 与双节点升级后日志 `ERROR 0`、`panic 0`。回退：无核心与插件数据库迁移；`grok_build 0.4.0` 要求核心 `>=0.3.33`，核心回退到 `0.3.32` 前须先把 `grok_build` 降回 `0.3.3`，再用 `core-v0.3.32` 清单建 `rolling-v1` 反向计划；`codex-hub` 从 `backup-pre098/` 恢复，`grok-hub`、`antigravity-hub` 停用后用备份的 Caddyfile 重载 Caddy。备份、摘要与完整步骤见 [OVH 部署记录](next/deploy/gateway/ovh/README.md)。
+
+### antigravity 0.1.0 与独立服务 antigravity-hub（:18920）（2026-12-30 已在 server 环境上线，ec2pool 已随 0.3.34 一并上线，尚未晋升 main 发 Release；无核心与插件数据库迁移，antigravity-hub 自有模式迁移 0001–0002；内置默认启用，零 exec / net.direct）
+
+- **独立单二进制服务 `antigravity-hub`（`next/hubs/antigravity`，默认监听 `:18920`，CONTRACTS §181）**：
+  - 基于 `next/subhub` 共用底座构建，自带嵌入式双语亮暗主题管理台（`web/`）与 PostgreSQL 16 独立模式 `antigravity_hub`（行主键绑定 AES-256-GCM 加密存储 Google OAuth 令牌与账号代理，Valkey 默认 DB `1` 维护会话与单实例租约 `antigravity_hub:singleton_lease`），用 `next/hubs/antigravity/Dockerfile`（构建上下文 `next/`）产出单二进制镜像或导出二进制。
+  - **双通道上游执行（`upstream_engine`: `auto` / `acp` / `utls`）**：支持按账号 `0700` 隔离 `HOME` 目录托管官方 `agy` CLI 的 ACP JSON-RPC 2.0 子进程池（自动拦截本地工具权限请求回复 `cancelled`、`<tool_calls>` 文本工具桥接、会话 protobuf `thoughtSignature` 提取、`socks5h://` 远程 DNS 与按出口地区推导 `TZ`、空闲与轮次回收及 LRU 驱逐），以及内置 Go `uTLS` Cloud Code `v1internal` 连接池（`golang` / `chrome` / `randomized` 指纹、跨模型失效 `thoughtSignature` 400 单次剥离自愈重试、`<identity>` 内部提示词清洗、本地 `:countTokens` 估算）。
+  - **防封分类、出口体检与家庭组防连坐**：将 16+ 类上游错误码映射为标准 HTTP 错误——代理不可达、出口受限与代理 HTML 403 统一转为 `502 proxy_error`（防止把代理拦截误判为封号），提示词安全拦截转为 `400 content_policy_violation`（不罚账号、不写 `last_error`），`VALIDATION_REQUIRED` 转为 `403 verification_required`（带 `verify_url`），11 类封禁/受限码转为 `403 account_banned`（带 `appeal_url`），单模型限额 `429 model_quota_exhausted` 原样回显 `X-Antigravity-Hub-Upstream-Model`；提供代理出口 IPv4 `/24` 同子网聚集、污染 IP 与机房/动态轮换 ASN 体检，以及按 `7d` 配额同秒重置时间戳识别 Google One 家庭组并在关联号封禁时前置拦截非探针流量防连坐。
+- **内置薄适配插件 `antigravity` `0.1.0`（`next/plugins/antigravity`，`hostCompat: ">=0.3.31 <0.4.0"`，`hostUICompat: "^4.5"`）**：
+  - 列入 `next/deploy/docker/build-go.sh` 的 `BUILTIN_PLUGINS` 默认启用（在管理员添加账号前不产生任何动作），不申请 `exec`、`net.direct` 或数据库表；在核心内置 `gemini` 平台注册 `antigravity_oauth` 账号类型（仅限账号所有者自用），原生支持 `/v1beta` 与 `/v1` 的 `:generateContent`、`:streamGenerateContent`、`:countTokens` 共 6 个端点，勾选开放 `openai.chat`、`openai.responses`、`anthropic.messages` 后由核心既有 IR 转换器自动转换互通。
+  - Google OAuth 授权要粘贴带 `code` 和 `state` 的完整回调地址，只贴授权码会被拒绝。
+  - 支持 Google OAuth 浏览器授权、Refresh Token / JSON 导入（经代理票据下发外层表单代理）与 `agh_ak_...` 单号密钥直接绑定，本地仅保存 `{"account_api_key", "remote_account_id"}`，账号改名、改代理与删除自动同步到 `antigravity-hub`；单模型 429 仅在 `ModelGate` 按映射后模型名局部冷却，同账号其他模型照常可用。
+  - **二次验证与探活恢复闭环**：账号遇到 `403 verification_required` 时自动换号并置为 `auto_disabled`（保留 30 天），控制台账号列表徽章、详情标签页与“二次验证与恢复”弹窗展示 `verify_url`（封禁账号展示 `appeal_url`）；完成验证后点击探活（`POST /api/v1/p/antigravity/issue/probe`）经 `antigravity-hub` 实测通过即自动解除 `auto_disabled`、清理异常记录并恢复调度（手动 `disabled` 的账号不会被探活越权开启）。
+
+### grok-hub（新的独立服务）与 grok_build 0.4.0 薄插件（2026-12-30 已在 server 环境上线，ec2pool 已随 0.3.34 一并上线，尚未晋升 main 发 Release；无核心与插件数据库迁移，`grok-hub` 用自己的 PostgreSQL 模式 `grok_hub`；插件协议 4、Host API 11 不变，`grok_build` `hostCompat` 改为 `>=0.3.33 <0.4.0`）
+
+- **⚠️ 升级顺序**（CONTRACTS §180，`PLUGIN-GROK-BUILD.md` 第 4 节）：
+  1. 先部署单实例的 `grok-hub`，取得管理密钥 `gkh_adm_...`。`grok-hub` 在内网、局域网或本机地址时，每个 `sup2api` 节点都要设 `SUB2API_GATEWAY_ALLOW_PRIVATE_UPSTREAM=true`。
+  2. 所有节点先升级到核心 0.3.33，再升级到 `grok_build` 0.4.0，在插件设置里填 `grok-hub` 的服务地址和管理密钥。
+  3. 在插件设置页点“一键同步至 Grok Hub”，或在账号编辑弹窗点“一键导入至 Grok Hub”后保存，把 0.3.x 的账号换成单号密钥 `gkh_ak_...`。
+- **⚠️ 行为变化：没有导入的 0.3.x 账号不再转发请求**，导入后恢复。重复同步不会重复建号，也不会用旧令牌覆盖 `grok-hub` 已续期的令牌。旧账号要用“一键同步”或“一键导入”导入，这样才会带上账号代理；不导入直接保存会提示先一键导入或重新授权。
+- **`grok-hub`**（源码 `next/hubs/grok`，默认端口 `:18910`）：Grok Build 订阅账号的授权、令牌保管与续期、转发、额度查询和管理台都在一个二进制里，内嵌 `sub2api-grok-cli`（linux/amd64）。基于共用底座 `next/subhub`，管理台支持中英文和亮暗主题。用 `next/hubs/grok/Dockerfile` 构建镜像，或加 `--target grok-hub-bin` 只导出二进制。
+- **`grok_build` 0.3.3 → 0.4.0**：
+  - 去掉宿主权限 `exec`、`net.direct` 和随包的 `sub2api-grok-cli`，所有请求经核心发给 `grok-hub`；账号只保存单号密钥和 `grok-hub` 账号 ID。原计划的 0.3.4 不再单独发布，它对 `sub2api-grok-cli` 的改动随 `grok-hub` 提供。
+  - 令牌续期只由 `grok-hub` 执行，插件不再声明 `refresh`，各节点不会同时续期同一个账号。
+  - 除 OAuth、设备码、Web SSO 外，可以直接绑定 `grok-hub` 上已有账号的 `gkh_ak_...` 密钥。
+- **多节点共用同一份会话**：一个账号的对话槽位和连接都在 `grok-hub`，不再是每个节点各一份；对话在 `grok-hub` 重启后保留。CLI 请求与官方客户端一致，不保存也不回传 Cookie。客户端身份固定为 `grok-shell/1.0.45 (linux; x86_64)`，不再随节点的系统和架构变化。
+- **不同调用方不共用对话**：对话槽位按用户和 API Key 隔离，两个用户传同一个 `prompt_cache_key` 也不会落到同一个对话；带 `previous_response_id` 的续轮留在原来的对话里。
+- **传输**：请求头按固定顺序发出（以前顺序随机）；64 KiB 以上的 JSON 请求体由 `sub2api-grok-cli` 用 Zstandard 压缩，响应的 zstd、gzip、br、deflate 都会解码。
+- **语音识别可以上传文件**：`/grok/v1/stt` 接受 `multipart/form-data`，表单原样送到 xAI（需要核心 0.3.33）。
+- **账号列表显示待处理事项**：封禁、待验证和代理被拒有徽标，附验证或申诉链接。
+- **错误更准确，不再误停账号**：
+  - 代理返回 HTML 403 或代理连不上时报 `502 proxy_error`，只短暂冷却并换号；内容审核的 403 改报 `400 content_policy_violation`，原因返回给客户端，不影响账号。
+  - 授权失效报 `401 upstream_auth_rejected`，封禁报 `403 account_banned`，账号会自动停用。重新授权后要在账号列表手动启用。
+  - 429 带 `Retry-After`，分为账号额度用尽 `account_quota_exhausted`（停用到重置）、单个模型额度用尽 `model_quota_exhausted`（只停该模型）和普通限流 `rate_limited`（短暂冷却）。
+- **账号启停只由 `sup2api` 管理**：`grok-hub` 没有“禁用”状态，显示的账号状态只供参考，不会据此拦截请求或模型测试。
+
+### codex 0.9.8、SubHub 统一抽象底座（next/subhub + next/subhub-client）与 codex-hub 平迁至 next/hubs/codex（2026-12-30 已在 server 环境上线，ec2pool 已随 0.3.34 一并上线，尚未晋升 main 发 Release；无核心/插件/Hub 数据库迁移，100% 兼容存量 codex-hub 0.9.7 库表、密文 AAD 与 Valkey 键）
+
+- **共用底座**（CONTRACTS §179）：`codex-hub` 的通用部分抽成 `next/subhub`（服务端、Rust 传输桥公共库 `rust-bridge`、管理台 `web-kit`、插件界面助手 `plugin-ui`），插件的 Hub 客户端抽成 `next/subhub-client`，供以后的其他平台 Hub 使用。各 Hub 仍是独立的服务和数据库。
+- **⚠️ 构建路径变化**：`codex-hub` 的源码从 `next/plugins/codex/codex-hub` 移到 `next/hubs/codex`，镜像和二进制改用 `next/hubs/codex/Dockerfile` 构建，构建上下文仍是 `next/`。运行配置、数据和部署方式不变，直接替换即可。
+- **⚠️ 行为变化：账号失效会真正自动禁用**（`codex` 0.9.7 → **0.9.8**，`hostCompat` 与宿主权限不变，`PLUGIN-CODEX.md` 第 76 节）：
+  - 插件只按标准 HTTP 状态码、`Retry-After` 和标准 JSON 错误判断账号。授权被拒、账号密钥无效或待验证时禁用 30 天，封禁时禁用 365 天。
+  - 换了新凭证后，因旧凭证被禁用的账号自动恢复；授权失效的账号在重新查到正常用量后也会恢复。
+- **单个模型额度用尽只停用该模型**：账号的其他模型继续使用，到重置时间自动恢复，各节点最多 2 秒内一致。账号设了模型映射时同样生效。
+- **异常的 `Retry-After` 不再让账号长期停用**：上游 5xx 最多冷却 10 分钟，代理故障最多 30 分钟，普通限流最多 1 小时。没给恢复时间时，代理故障从 1 分钟、限流从 15 秒起，连续发生才逐次延长。额度用尽仍停用到重置时间。
+- **超长错误不再丢失封禁和验证信息**：`codex-hub` 自己生成的错误控制在 4 KiB 以内（`message` 最多 1024 字节，超过 2048 字节的链接不写）；插件也能从被截断的错误里读出错误码和验证链接。
+- **账号待处理事项**（封禁申诉、验证链接、代理被拒）：账号列表用徽标显示；账号真正恢复可用后才删除，没人处理时会过期（封禁和代理被拒 365 天，验证 30 天）。
+- **代理返回 HTML 403 改报 `502 proxy_error`**：代理或边缘网关的拦截页不再被当成账号被拒，账号状态保持不变，插件只短暂冷却并换号。转发、WebSocket、用量查询和模型测试（HTTP、WebSocket、生图）都一致，响应里不带原 HTML。
+- **`codex-hub` 断流不再像正常结束**：上游没发完就断开时，客户端会收到 `event: error`（`upstream_bad_gateway`）。
+- **Hub 拒绝账号代理时停止转发**：以前 Hub 会继续用旧代理或直连；现在账号停用并显示“代理未同步”，换成可用的代理后自动恢复。因 Hub 管理密钥失效而被拒时，提示里会写明检查管理密钥，修好后重新保存账号代理即可恢复。
+- **修复：只提交部分 `codex-hub` 设置时，其余设置被改回默认值**。现在未提交的设置保持原值。
+- **网关签名升级**：新签名 v2 另外覆盖用户 ID 和 API Key ID。`codex-hub` 同时接受 v1 与 v2，插件同时发送两种，两者可以按任意顺序升级或回退。
+- **`released-check` 计入共用模块**：插件用本地 `replace` 引用的共用模块（如 `next/subhub-client`）和界面引用的 `next/subhub/plugin-ui` 也算进源码摘要，改了它们而没升插件版本时 CI 失败。共用 Go 模块里的非 Go 资源文件也计入；共用源码里出现符号链接时直接报错。
+- **三个 Hub 的重复代码收进共用底座**：启动与停机、管理接口、数据面鉴权、令牌续期、授权会话、结构检查只有一份；两个传输桥共用出站地址规则 `rust-net-policy`；`kvstore` 移回 `next/hubs/codex`。上游请求的指纹、请求头和已存数据都不变。
+- **CI**：`next CI` 检查 `next/subhub`、`next/subhub-client`、`rust-bridge`、`rust-net-policy`、`web-kit`、`plugin-ui`，并自动发现 `next/hubs/*` 的服务和管理台；新增 `hub-docker` 门禁，构建并启动每个 Hub 的镜像；`next/go.work` 纳入新模块后，漏洞扫描也覆盖它们。
+
+### 核心 0.3.32（2026-12-29 已在 server 与 ec2pool 及两套单实例 `codex-hub` 上线，尚未晋升 `main` 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：Anthropic `/v1/messages` `speed: "fast"` 到 OpenAI `service_tier: "priority"` 协议转换映射
+
+- **核心 0.3.31 → 0.3.32**（CONTRACTS §178）：
+  - **Anthropic `speed` 入站协议转换映射**：`sdk/irconv/canon` 解析 Anthropic `/v1/messages` 请求体时将 `"speed": "fast"` 映射为 IR `service_tier` 参数 `"priority"`，转换到所有 OpenAI 协议上游（`openai.chat`、`openai.responses`，含 `codex`、`openai` API Key、`newapi`/`sub2api` 等；`azure_openai` 照旧由插件侧过滤 `service_tier`，`codex-hub` 按模型能力表门控 `"priority"` 并在模型不支持时返回 400 英文错误）时出站写 `"service_tier": "priority"`；`"speed": "standard"` 或 `null` 不产生参数、不记损失，其他字符串记 `other:speed` 损失，非字符串按标量参数错误拒绝，单独携带 `anthropic-beta: fast-mode-*` 头不触发；同时携带 `service_tier`（`auto` / `standard_only`）时 `"speed": "fast"` 优先且与 JSON 键顺序无关；转往 `gemini.generate` 等非 OpenAI 协议按 `other:speed` 记损失，Anthropic 原生直通不经 IR 不受影响；价格表达式 `param()` 在转换前读客户端原始请求体，`/v1/messages` 快速模式加价可配 `param("speed") == "fast"`。
+- **插件打包工具 `released-check` 修复**：计算源码摘要时重新计入插件通过本地 `replace` 编译进来的嵌套模块（如 modelcheck 的 `third_party/lmfpd`），不再把没有改动的插件误报为已改动；`codex-hub` 这类独立模块仍不计入。
+
+### codex 0.9.7 与 codex-hub 管理台（2026-12-29 已在 server 与 ec2pool 及两套单实例 `codex-hub` 上线，尚未晋升 `main` 发 Release；`codex` 插件无迁移，`codex-hub` 含迁移 `0003`，自动把存量 `disabled` 账号恢复为 `active`；不要求升级核心（`hostCompat` `>=0.3.31 <0.4.0` 不变），宿主权限不变）：设置文案改用“会话”表述、管理台设置保存修复、双语与亮暗主题、Fast / Ultra Fast 服务等级校验、账号启停只由 sup2api 管理
+
+- **`codex` 0.9.6 → 0.9.7**（`PLUGIN-CODEX.md` 第 73 节）：
+  - **移除上游 ChatGPT Codex 通道已下线的默认模型**：从 `codex_oauth` 与 `codex_device` 的 `defaultModels` 中移除上游已下线的 `gpt-5.6-terra` 与 `gpt-5.5`（保留 10 个受支持模型：`gpt-6.3-astra`、`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-luna`、`gpt-image-2`），`codex-hub` 管理台测模型预设目录（`OFFICIAL_CHAT_MODELS`）同步移除已下线的 `gpt-5.6-terra`、`gpt-5.5` 与 `gpt-5.4`。
+  - **设置页与说明改用“会话”表述**：插件设置页与插件说明改用“会话”表述，名称与 `codex-hub` 管理台一致（“客户端会话与连接”、“客户端在线会话保持”等），开关说明写明开启后账号在请求之间保持在线会话并在后台向上游上报客户端活动，关闭后立即停止后台上报，令牌续期等必要请求和正常转发不受影响。设置字段名、默认值和行为都不变。
+  - **不再向 `codex-hub` 同步账号状态**：插件不再订阅 `account.status_changed`，新建或修改账号时只同步名称和代理；在 `sup2api` 启用、禁用账号不会向 `codex-hub` 发送请求。
+- **⚠️ 行为变化：`codex-hub` 移除账号“禁用（`disabled`）”状态，不再按账号状态拦截请求**：
+  - 管理台去掉手动选择账号状态和“已禁用”统计，`active` 显示为“正常”；`PATCH` 里的 `status` 被忽略，`GET /api/v1/overview` 不再返回 `disabled`；迁移 `0003` 自动把存量 `disabled` 账号改为 `active`。以前直接在 `codex-hub` 禁用的账号升级后会恢复可用，需要继续停用的请在 `sup2api` 禁用。
+  - 账号处于凭证失效（`auth_expired`）等状态时，请求和测试不再因状态被本地拒绝；令牌到期会先尝试续期，只有没有可用令牌时才返回授权错误；令牌到期前的提前续期被拒时，会话保持不变，到期前也不再重复请求续期。客户端能否使用某个账号统一由 `sup2api` 的账号状态决定。
+  - 在 `sup2api` 处于禁用或凭证失效状态的账号可以随时发起模型测试，直接看到上游的真实结果，不再返回 `account_disabled`。
+  - 请先升级 `codex-hub` 再升级插件：旧版 `codex-hub` 里已禁用的账号，新插件无法再从 `sup2api` 恢复。
+- **⚠️ 行为变化：没有读到 Codex Hub 的配置时，插件设置页不再允许修改这些配置**：以前读取失败时页面显示默认值，保存会用默认值覆盖 Codex Hub 的实际配置。现在读取失败、尚未连接或刚改了服务地址时，这部分设置锁定且不会写入，服务地址和管理密钥仍可修改；保存后重新读取，成功后解锁。更换服务地址时，旧服务的设置不会写到新服务。连接信息已保存但 Codex Hub 没有保存其余设置时，明确提示“连接信息已保存，但远程配置未保存”，不再提示“已保存”。
+- **`codex-hub` 设置保存 400 修复**：把 `GET /api/v1/settings` 的响应改一项后整份 `PUT` 回去，不再因只读字段 `configured_originator` / `configured_user_agent` 返回 400；把 `originator`、`user_agent` 清空（恢复内置默认身份）时，请求里一并带回的 `default_*`、`configured_*` 不会再把旧值写回去。
+- **`codex-hub` 报错写明原因**：授权会话过期、state 不匹配、设备码未启用、上游返回错误、代理填了内网地址等，中文也写明具体原因，不再只显示“授权流程请求失败”“代理地址格式无效”；设备码轮询失败的提示补上中文。
+- **`codex-hub` 管理台双语与亮暗主题**：管理台支持中文、英文切换和亮色、暗色主题。
+- **⚠️ 行为变化：旧模型带 Fast 会从放行变为 400**：`gpt-5`、`gpt-5-*`、`gpt-5.1`–`gpt-5.4`、`o1`/`o3`/`o4`、`gpt-4`、`gpt-3.5` 等官方目录外的旧模型，请求里带 `service_tier: "fast"` 或 `"priority"` 以前会放行，现在返回 HTTP 400。升级前请检查客户端配置和参数覆盖：对这些模型去掉 `service_tier`，或换用支持 Fast 的模型。不带 `service_tier`，或值为 `auto`、`default`、`flex` 的请求不受影响。
+- **`codex-hub` 支持 Ultra Fast，并按模型校验服务等级**（`PLUGIN-CODEX.md` 第 74 节）：
+  - `gpt-6.2-sol`、`gpt-6.2-astra`、`gpt-6-astra`、`gpt-6.1-sol` 这 4 个模型可以使用 `service_tier: "ultrafast"`，其他模型返回 400。账号套餐能否使用由上游判断，本地不拦截。
+  - 模型不支持的等级、未知等级和非字符串的值，一律返回 HTTP 400 和英文错误说明（`param` 为 `service_tier`），不再静默删除后按标准速度执行。这类错误不会停用或冷却账号。
+  - WebSocket 上每一轮单独判断：等级不支持时只拒绝这一轮（返回 `status` 为 400 的 `error` 事件），连接不断开，下一轮可以继续使用。
+- **`codex-hub` WebSocket 握手模型名修复**：握手时还没有首帧、只能从 `x-codex-routing-hint` 取模型的连接，不再把后面的 `;tier=…` 一起当成模型名。
+- **`codex-hub` WebSocket 被拒后的处理更稳妥**：
+  - 首轮被拒后，同一连接上的下一轮按新轮次处理，不再混用被拒那一轮的会话标识；预热帧被拒也不会丢掉模型映射。
+  - 首轮一直没有成功的连接最多等待 1 分钟（默认配置），到时以关闭码 1013 断开并释放账号的 WebSocket 名额；核心会在下一轮重新连接，账号不会被冷却或停用。
+  - 非字符串的 `service_tier` 在连接上游之前就被拒绝；请求体里重复写 `service_tier` 返回 HTTP 400。
+- **⚠️ 部署变化：`codex-hub` 改为单个二进制，自带 `sub2api-codex-cli`**（`PLUGIN-CODEX.md` 第 75 节）：
+  - 发布的 `codex-hub`（仅 linux/amd64，要求 glibc ≥ 2.36）启动时把 `sub2api-codex-cli` 解包到状态目录并校验，不用再单独分发和挂载。升级时从 compose 删除 `CODEX_HUB_CLI_BIN` 和旧 `sub2api-codex-cli` 的挂载，挂载一个可写、允许执行的持久目录并设为 `CODEX_HUB_STATE_DIR`，再设 `stop_grace_period: 30s`。保留旧的 `CODEX_HUB_CLI_BIN` 会继续使用旧文件。
+  - 构建改为只用 `next/plugins/codex/codex-hub/Dockerfile`，产出单二进制镜像；`--target codex-hub-bin` 只导出二进制。`next/Dockerfile` 移除 `codex-cli-bins` 阶段，只保留 `grok_build` 用的 `grok-cli-bins`。
+  - 删除不经 `sub2api-codex-cli` 直接连接 OpenAI 的代码和开关 `CODEX_HUB_ALLOW_DIRECT_FALLBACK`；不再从 `PATH`、`./bin`、`runtimes/` 或 `SUB2API_CODEX_CLI` 查找二进制，找不到时启动失败并说明原因。
+  - `sub2api-codex-cli` 启动后立即反复崩溃时，`/healthz` 现在会返回 503，以前仍显示正常；`/healthz` 不再返回 `bridge_mode`。
+- **`codex-hub` 不再跨轮次发送 `x-codex-turn-state`**：没有会话标识的调用方开始新一轮对话后，该轮的工具调用不再带上前一轮的状态；首轮被本地拒绝后，握手得到的状态也随之清除。
+- **`codex-hub` 授权报错格式修复**：上游错误没有错误码时，提示里不再出现连续冒号（如 `status 500: : …`）。
+- **`codex-hub` 遥测数据竞争修复**：后台遥测读取账号的代理指纹和安装 ID 时加锁，不再与账号信息更新同时读写。
+- **server 环境按序上线核验（2026-12-29，北京时间 16:35–16:45）**：源码 `53d56c2ee8`（PR #121）。先备份 `codex_hub` schema 与 `sup2api` 主库；先升单二进制 `codex-hub`（sha256 `d7c137b6…`，内嵌 `sub2api-codex-cli` `0.180.0`，迁移 `0003` 执行完成），再以清单 `95cc62cb…`、计划 `9a04b466…` 做 `rolling-v1` 零中断升级到核心 `0.3.32` + `codex 0.9.7`。`sup2api` 中禁用的账号 `#162` 模型测试直达上游返回 `200`，双节点冒烟 8/8 `200`、`billed`。回退：核心与插件用 `core-v0.3.31-codex096` 清单建反向计划，`codex-hub` 从 `backup-pre097/` 恢复（两者都回退时先退插件）。备份、摘要与完整步骤见 [OVH 部署记录](next/deploy/gateway/ovh/README.md)。
+- **ec2pool 环境按序上线核验（2026-12-29，北京时间 17:21–17:29）**：源码 `53d56c2ee8`。先备份 `codex_hub` schema 与 `sup2api` 主库；先升单二进制 `codex-hub`（sha256 `d7c137b6…`，迁移 `0003` 将 63 个禁用账号恢复为 `active`），再以清单 `881d8f46…`、计划 `61a0ebc5…` 做 `primary-first-v1`（停服约 7.5 秒，rollout `#99`）升级到核心 `0.3.32` + `codex 0.9.7`。`sup2api` 中禁用的账号 `#2`、`#3` 模型测试穿透到上游，不再报 `account_disabled`；分组 1 临时密钥 `#118`（已删 `204`）4/4 `200`、`billed`。回退：核心与插件用 `core-v0.3.31-codex095` 清单建反向计划，`codex-hub` 从 `backup-pre097/` 恢复（两者都回退时先退插件）。备份、摘要与完整步骤见 [ec2pool 部署记录](next/deploy/gateway/ec2pool/README.md)。
+
 ### 核心 0.3.31 与 codex 0.9.6 / codex-hub（未发布；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11 不变）：插件设置级上游白名单、生命周期直连请求、代理票据解析与外部单客户端反代服务 codex-hub Remote-SSOT 解耦
 
 - **核心 0.3.30 → 0.3.31**（CONTRACTS §157.7、§177.1–§177.2）：
@@ -17,7 +189,7 @@
   - **解耦独立单实例单客户端反代服务 `codex-hub`（`next/plugins/codex/codex-hub`，`0.180.0` 全链路对齐与 Remote-SSOT）**：将官方 `codex-rs` `rust-v0.180.0` 线协议伪装、双栈 `sub2api-codex-cli 0.180.0` 传输桥、OAuth/设备码换码与单飞令牌自动刷新、周配额 `auto_reset` 唯一执行（在途返回 `X-Codex-Hub-Rate-Limit-Shield: auto_reset_inflight` 及 WS 流内 `codex_hub_rate_limit_shield`）、有界会话/根轮次槽池、RFC 6265 Cookie 罐、同账号跨子代理实时密文归属环（`hotEnc` + `cli:enc:<acct>`）及后台 Statsig / OTLP / Analytics 遥测独立为单实例外部服务 `codex-hub`（PostgreSQL 16 行主键绑定 AES-256-GCM AAD 加密 + Valkey 默认 DB 1 持久化 KV 与 `SingletonLeaseGuard` 失主自围栏 + 管理台 Web UI；默认探测模型对齐 `"gpt-6.3-astra"` 且 100% 走原生客户端路径测模型；纳入 `next CI` `plugins` PostgreSQL 16 门禁）。
   - **`codex` 0.9.6 瘦身适配插件、Remote-SSOT、精简凭据、密钥归属强核验与下线模型清理**：移除 `exec`、`net.direct`、`broadcast` 宿主权限、随包 `sub2api-codex-cli` 及账号级 `refresh` / `base_url`；从 `codex_oauth` / `codex_device` `defaultModels` 及 `codex-hub` 控制台测模型预设目录中移除上游 ChatGPT Codex 通道已下线的 `gpt-5.6-sol`（`0.9.6`）；确立 `codex-hub` 为全局 14 项运行参数、客户端身份、代理与单号自动化策略的唯一权威配置源（无启动期反向推送或全量账号 `PATCH` 对账：`Init`/`Configure` 只读拉取 15s TTL `remoteSettings` 与单号策略摘要，提供 `GET`/`PUT /hub/settings`、`POST /account/remote`、`GET /agent/default` 及 `UpstreamWebSocketReporter`）；`sup2api` 本地插件设置仅存 `{"hub_base_url", "hub_api_key"}`，单账号落库收敛为极简绑定 `{"account_api_key", "remote_account_id"}`（`SettingsJson` 归零为 `"{}"`，清单 `sensitiveFields` 同时保留 `access_token`/`refresh_token`/`id_token` 遮蔽未迁移旧行）；`sup2api` 账号可直接绑定 `ProxyID`（`sup2api -> codex-hub` 直连，`/auth/{codex,device}/*` 经 `X-Sub2API-Proxy-Ticket` + `ResolveProxyTicket` 透传表单代理，`account.created` 仅推非空宿主 `name`/`status`/`proxy_url`，`account.updated` 严格仅按 `ChangedFields` 增量同步 `name`/`status`/`proxy`）；任何带 `remote_account_id` 的管理修改/绑定/删除强制经 `GET /api/v1/account/self` 或 `X-Codex-Hub-Verify-Key-Hash` 核验单号密钥归属，且弹窗未点保存前绝不提前改写 `hub_binding`；补齐 `X-Codex-Hub-*` 跨月订阅续期头（15m TTL）、`auto_history` 合并去重、`401 upstream_auth_rejected` 自动禁用、`7d` 满额 `auto_reset` 异步去抖刷配额与 5s L1 缓存 TTL。
   - **HTTP 400 修复、`encrypted_rectify_enabled` 边界统一与单客户端/跨跳安全审计加固**：`codex_output_schema` 无条件保留 `text.format.schema` 全部 JSON Schema 关键字与显式/缺省 `strict: false`；`sub2api-codex-cli` 在 `response.output_item.done` 0ms 增量上报同号子代理密文；HTTP `200 text/event-stream` 按 `32 MiB` 空行分界事件帧校验携带完整合法 JSON 载荷的 `response.completed`/`response.incomplete`（含 `response.done` 与流式生图终态）才判定完成并归还连接租约；无状态 HTTP 直调携带非空 `previous_response_id` 直接返回 `HTTP 400 invalid_request_error`（严禁服务端存明文聊天记录拼接历史，仅原生 WS 与核心 `wsBridge` 支持续接）；客户端参数 `4xx` 不再污染 `gpt_accounts.last_error`；跨号/不可信历史密文的预剥离与 400 重试剥离统一归口受 `encrypted_rectify_enabled` 控制。出站 `analytics_enabled` 100% 由 `codex-hub` 自身 `telemetry_enabled` 唯一决定（禁透传下游值，关闭时保留元数据骨架写 `false`、立即停发 OTLP 且持久化遥测截止水位保证重启/重开零补发，下游 `workspaces`/Git/`traceparent`/私有工具与 MCP 名永久无条件清洗）；经 `X-Codex-Hub-Gateway-Sig` 核验的 `(UserID, APIKeyID)` `CallerScope` 对全部外部会话/线程 ID（含自带合法 UUIDv7）做确定性加盐隔离并在 `ResponseLineage` 校验归属，`x-codex-turn-state` 严格限同一用户轮次内续步并在新轮次清空/屏蔽；`X-Codex-Hub-WS-Init` 硬封顶 `<= 2500B` 且入口即剥离；Valkey 严禁序列化明文 `ProxyURL`（`Persona.ProxyURL` `json:"-"`，仅存 `ProxyFP`）或明文令牌，换绑不同 `ChatGPTAccountID` 全量清理 `thr:meta / thr:rs / thr:init / resp: / cli:enc / cli:ws:`、清空在途轮次记录与发送队列并校验出站 `ChatGPTAccountID` 身份阻断旧事件外发，新增 `next/plugins/codex/AGENTS.md` 固化七大架构红线。
-  - **构建与 CI 流水线瘦身**：核心镜像 `build` 阶段、`build-go.sh`、`package-plugin.sh` 与 `next-release.yml` 移除 `codex` 插件随包 `sub2api-codex-cli` 注入（保留 `--target codex-cli-bins` 供 `codex-hub` 构建与 `rust-check`/`rust-release` 静态 TLS 门禁），`next-ci.yml` 的 `server` 与 `server-race` 不再等待 `rust-release` 串行产物。
+  - **构建与 CI 流水线瘦身**：核心镜像 `build` 阶段、`build-go.sh`、`package-plugin.sh` 与 `next-release.yml` 移除 `codex` 插件随包 `sub2api-codex-cli` 注入，`next/Dockerfile` 一并移除 `codex-cli-bins` 阶段；`codex-hub` 改由 `next/plugins/codex/codex-hub/Dockerfile` 构建单二进制镜像，或用 `--target codex-hub-bin` 导出二进制。CI 由 `rust-check` 与 `rust-release` 校验静态 TLS，`rust-release` 另外验证单二进制内嵌，`next-ci.yml` 的 `server` 与 `server-race` 不再等待 `rust-release` 串行产物。
 
 ### 商店插件补丁版本：用 x/net v0.64.0 重新打包（GO-2026-7051）与 guard 0.5.2 热路径优化（未发布；不随核心内置，核心版本不变）
 
@@ -940,7 +1112,7 @@
 - **codex 0.7.1**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-CODEX §38）：恢复按需查询 `GET /backend-api/wham/usage`（清单 `quota.query`，不加 `autoRefresh`，只在手动刷新和用了重置次数后查）。请求经 `sub2api-codex-cli` 传输桥发出，请求头对齐官方 TUI 0.174.0（带 `x-openai-codex-luna-reserve: 1`、`accept: */*`，无 `originator`，辅助进程按官方顺序重排）。两个窗口按时长映射到与响应头相同的 `5h` / `7d`，这次没报的 `5h` / `7d` 记为未知，不再留下旧的 100%。查询失败（401/403、网络错误）在额度单元格显示原因，不当成新结果，不改调度状态。`POST /reset-credits/consume` 成功（`reset` / `already_redeemed`）后自动再查一次，重置页和账号列表马上看到回落后的用量；应答加 `usage_refreshed`、`usage_error`。
 - **额度回落后自动解除“用满”停用**（CONTRACTS §159.5，PLUGIN-CODEX §38.5）：`AccountAutomaticState` 加 `clear_reason_prefix`（CLEAR 只解除原因匹配的自动停用与冷却），`QuotaResult` 加 `automatic_state`（核心在写完快照后应用其中的 CLEAR，失败查询与 DISABLE 忽略）。codex 在 `wham/usage` 明确显示未用满（`limit_reached=false` 且每个窗口 < 100%）时请核心解除自己因额度用满设置的停用与冷却；管理员停用和其它原因的停用不动，查询失败不动状态。`POST /reset-credits/consume` 成功后先查一次用量，由查询决定是否解除（只重置了 5h、周窗口仍满时不解除），查询失败才发带前缀的 CLEAR；令牌吊销（401）等其它原因的自动停用在用了重置次数后保留（0.7.0 会一并清掉）。`account_restored` 改为账号此刻是否可用，为 false 时重置页提示账号仍处于停用。额度查询的 CLEAR 只删除查询开始前就有的冷却，查询中途新写的冷却保留。占位窗口（只有“未知”）只替换快照里已有的 key，不再给没有 5 小时窗口的账号写入永久的“5h 未知”（CONTRACTS §159.7）。重置页在账号列表传入新额度后改用新值。
 - **codex 全部上游请求经 `sub2api-codex-cli`**（CONTRACTS §159.6，PLUGIN-CODEX §38.6）：逐一盘点 usage、重置次数 list / consume、令牌刷新、设备码登录与换令牌、accounts/check、账号测试、对话 HTTP / WS，都经传输桥发出；重置次数请求头改为官方 `/wham/*` 那几项（去掉 `originator`、`accept: */*`），辅助进程对所有 `/backend-api/wham/*` 按官方顺序排头。核心加固：账号代理不可用时传输桥 fail-closed，不再退回核心 Go 传输。e2e 断言上游收到的每个请求都经辅助进程。
-- **grok_build 0.3.2：额度显示与快照，用满时暂停到本期结束**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-GROK-BUILD §6，CONTRACTS §159.8）：三种账号类型声明 `quota.query`（不加 `autoRefresh`，只在控制台手动刷新时查），查询 `GET <base>/billing?format=credits`，经 `sub2api-grok-cli` 传输桥发出；`creditUsagePercent` 作用量、`currentPeriod.end` 作重置时间，窗口按周期类型命名（`weekly` 周额度、`monthly` 月额度、`daily` 日额度，其它 `period` 本期额度），写进核心额度快照，账号列表显示额度格。402、403 spending-limit、429 余额不足不再只冷却 15 分钟：暂停（插件自动停用 + 同时刻冷却）到本期结束，结束时间依次取错误响应体里的重置时间（`reset_at`、`resets_at`、`period_end`、`currentPeriod.end` 等）、最近一次额度查询或账单页查询记下的 `currentPeriod.end`（晚于现在才用）、`Retry-After`（往往很短，不会压过已知的周期结束时间），都没有才退回 15 分钟冷却；最长 31 天。原因统一以 `Grok usage limit reached` 开头（去掉非法 UTF-8，不超过 1000 字节）。“余额不足”只认明确的码和词，去掉了过宽的 “exhausted your”，普通限流（如 “exhausted your rate limit”）不会再被当成余额用完；`spending_limit` 下划线写法的 403 也不再被当成封禁。发布了故障策略时只执行插件的临时停用，账号不能停用时冷却按策略走。其余周期 key 报占位窗口，按 §159.7 只替换已有的 key，周期类型变了不留旧的 100%，也不多出空格。手动刷新查到 `creditUsagePercent < 100` 时只解除这一类暂停（`clear_reason_prefix`），管理员停用、封禁等其它原因不动，查询失败不动状态。中途充值后在账号列表刷新用量即可恢复，账单页加了说明。账单页的 `/billing/probe` 保持不变（另外记下周期结束时间）。
+- **grok_build 0.3.2：额度显示与快照，用满时暂停到本期结束**（`hostCompat` `>=0.3.5 <0.4.0`，PLUGIN-GROK-BUILD §10，CONTRACTS §159.8）：三种账号类型声明 `quota.query`（不加 `autoRefresh`，只在控制台手动刷新时查），查询 `GET <base>/billing?format=credits`，经 `sub2api-grok-cli` 传输桥发出；`creditUsagePercent` 作用量、`currentPeriod.end` 作重置时间，窗口按周期类型命名（`weekly` 周额度、`monthly` 月额度、`daily` 日额度，其它 `period` 本期额度），写进核心额度快照，账号列表显示额度格。402、403 spending-limit、429 余额不足不再只冷却 15 分钟：暂停（插件自动停用 + 同时刻冷却）到本期结束，结束时间依次取错误响应体里的重置时间（`reset_at`、`resets_at`、`period_end`、`currentPeriod.end` 等）、最近一次额度查询或账单页查询记下的 `currentPeriod.end`（晚于现在才用）、`Retry-After`（往往很短，不会压过已知的周期结束时间），都没有才退回 15 分钟冷却；最长 31 天。原因统一以 `Grok usage limit reached` 开头（去掉非法 UTF-8，不超过 1000 字节）。“余额不足”只认明确的码和词，去掉了过宽的 “exhausted your”，普通限流（如 “exhausted your rate limit”）不会再被当成余额用完；`spending_limit` 下划线写法的 403 也不再被当成封禁。发布了故障策略时只执行插件的临时停用，账号不能停用时冷却按策略走。其余周期 key 报占位窗口，按 §159.7 只替换已有的 key，周期类型变了不留旧的 100%，也不多出空格。手动刷新查到 `creditUsagePercent < 100` 时只解除这一类暂停（`clear_reason_prefix`），管理员停用、封禁等其它原因不动，查询失败不动状态。中途充值后在账号列表刷新用量即可恢复，账单页加了说明。账单页的 `/billing/probe` 保持不变（另外记下周期结束时间）。
 - 部署顺序：先升核心到 0.3.5，再升 codex 0.7.1、grok_build 0.3.2（旧核心不满足 `hostCompat`）。
 
 ### 核心 0.3.4 上 server 集群与 ec2pool：清单的模型协议建议、新建账号默认开放常用协议、codex 0.7.0（develop `8dc41efcf`，PR #31；无迁移；server 双节点 rolling-v1 零中断，ec2pool 单节点 primary-first 约 4.0 秒；网关仍 0.1.141）

@@ -3,21 +3,27 @@
   "key": "grok_build",
   "name": { "en": "xAI (Grok Build)", "zh": "xAI（Grok Build）" },
   "description": {
-    "en": "Serves /v1/responses, /v1/chat/completions, /v1/images/generations, /v1/images/edits and Grok Imagine video/audio endpoints (/grok/v1/videos/*, /grok/v1/tts, /grok/v1/stt) using official xAI Grok Build logins (OAuth PKCE, Device Code, or ephemeral Web SSO conversion). Outbound traffic aligns with official xai-org/grok-build v1.0.45 headers, zstd compression toward cli-chat-proxy.grok.com, and the Rust sub2api-grok-cli rustls HTTP/2 transport.",
-    "zh": "通过官方 xAI Grok Build 登录（OAuth PKCE、设备码或一次性 Web SSO 转换）提供 /v1/responses、/v1/chat/completions、/v1/images/generations、/v1/images/edits 以及 Grok Imagine 视频与语音接口（/grok/v1/videos/*、/grok/v1/tts、/grok/v1/stt）。出站请求完整对齐官方 xai-org/grok-build 1.0.45 请求头、cli-chat-proxy.grok.com 的 zstd 压缩与 Rust sub2api-grok-cli 的 rustls HTTP/2 传输栈。"
+    "en": "Serves /v1/responses, /v1/chat/completions, /v1/images/generations, /v1/images/edits and the Grok Imagine video and voice endpoints (/grok/v1/videos/*, /grok/v1/tts, /grok/v1/stt) with xAI Grok Build accounts. Every request goes to your own grok-hub with the account's dedicated key (gkh_ak_...); grok-hub signs accounts in (OAuth PKCE, Device Code, one-time Web SSO conversion), keeps and renews their tokens and talks to xAI. The plugin stores only the account's key and its grok-hub id.",
+    "zh": "用 xAI Grok Build 账号提供 /v1/responses、/v1/chat/completions、/v1/images/generations、/v1/images/edits 以及 Grok Imagine 视频与语音接口（/grok/v1/videos/*、/grok/v1/tts、/grok/v1/stt）。所有请求经单号专属密钥（gkh_ak_...）转发至独立部署的 grok-hub，由 grok-hub 负责登录授权（OAuth PKCE、设备码、一次性 Web SSO 转换）、保管与续期令牌并访问 xAI；插件只保存单号密钥和 grok-hub 账号 ID。"
   },
-  "version": "0.3.3",
+  "version": "0.4.2",
   "publisher": "sub2api",
   "icon": "assets/grok.svg",
   "runtime": "grpc",
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.3.5 <0.4.0",
+  "hostCompat": ">=0.3.34 <0.4.0",
   "hostUICompat": "^4.0",
 
   "capabilities": [
     { "id": "platform.adapter.v1" },
-    { "id": "http.routes.v1" }
+    { "id": "http.routes.v1" },
+    { "id": "app.events.v1" }
   ],
+
+  "events": {
+    "subscribe": ["account.created", "account.updated", "account.deleted"],
+    "batchSize": 100
+  },
 
   "platforms": [
     {
@@ -99,7 +105,7 @@
           "billing": "usage",
           "billingTypes": ["per_request"],
           "auth": { "headers": ["Authorization"] },
-          "request": { "modelSource": "plugin" },
+          "request": { "modelSource": "plugin", "multipart": true },
           "response": { "nonStream": "json" }
         }
       ]
@@ -109,21 +115,19 @@
   "accountTypes": [
     {
       "id": "grok_oauth",
-      "upstreamFields": ["base_url"],
+      "upstreamFields": [],
       "label": { "en": "Grok Build · OAuth", "zh": "Grok Build · OAuth 登录" },
       "description": {
-        "en": "Your xAI / SuperGrok subscription authorized via official Grok Build OAuth 2.0 PKCE.",
-        "zh": "通过官方 Grok Build OAuth 2.0 PKCE 授权的 xAI / SuperGrok 订阅账号。"
+        "en": "Your xAI / SuperGrok subscription, signed in through grok-hub with Grok Build OAuth 2.0 PKCE.",
+        "zh": "经 grok-hub 以 Grok Build OAuth 2.0 PKCE 授权的 xAI / SuperGrok 订阅账号。"
       },
       "form": { "mode": "native", "component": "GrokBuildAuthForm" },
       "creationGroup": "grok_build",
       "authMethodLabel": { "en": "OAuth", "zh": "OAuth" },
-      "sensitiveFields": ["access_token", "refresh_token", "id_token"],
-      "settingsFields": ["base_url", "client_version", "client_identifier", "user_agent"],
-      "guardedSettings": [
-        { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
-      ],
-      "refresh": {},
+      "sensitiveFields": ["account_api_key", "access_token", "refresh_token", "id_token"],
+      "settingsFields": [],
+      "modelAvailability": true,
+      "proxyTest": true,
       "quota": {
         "query": true,
         "windows": [
@@ -149,27 +153,25 @@
       ],
       "suggestedProtocols": ["anthropic.messages", "gemini.generate"],
       "platforms": [
-        { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
+        { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": ["session-id", "x-claude-code-session-id", "x-client-request-id"] },
         { "platform": "grok_media", "answer": "passthrough" }
       ]
     },
     {
       "id": "grok_device",
-      "upstreamFields": ["base_url"],
+      "upstreamFields": [],
       "label": { "en": "Grok Build · Device Code", "zh": "Grok Build · 设备码" },
       "description": {
-        "en": "Your xAI / SuperGrok subscription authorized via RFC 8628 Device Code login.",
-        "zh": "通过 RFC 8628 设备码登录授权的 xAI / SuperGrok 订阅账号。"
+        "en": "Your xAI / SuperGrok subscription, signed in through grok-hub with an RFC 8628 device code.",
+        "zh": "经 grok-hub 以 RFC 8628 设备码授权的 xAI / SuperGrok 订阅账号。"
       },
       "form": { "mode": "native", "component": "GrokBuildAuthForm" },
       "creationGroup": "grok_build",
       "authMethodLabel": { "en": "Device Code", "zh": "设备码" },
-      "sensitiveFields": ["access_token", "refresh_token", "id_token"],
-      "settingsFields": ["base_url", "client_version", "client_identifier", "user_agent"],
-      "guardedSettings": [
-        { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
-      ],
-      "refresh": {},
+      "sensitiveFields": ["account_api_key", "access_token", "refresh_token", "id_token"],
+      "settingsFields": [],
+      "modelAvailability": true,
+      "proxyTest": true,
       "quota": {
         "query": true,
         "windows": [
@@ -195,27 +197,25 @@
       ],
       "suggestedProtocols": ["anthropic.messages", "gemini.generate"],
       "platforms": [
-        { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
+        { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": ["session-id", "x-claude-code-session-id", "x-client-request-id"] },
         { "platform": "grok_media", "answer": "passthrough" }
       ]
     },
     {
       "id": "grok_sso",
-      "upstreamFields": ["base_url"],
+      "upstreamFields": [],
       "label": { "en": "Grok Build · Web SSO", "zh": "Grok Build · Web SSO 转换" },
       "description": {
-        "en": "Converts a Grok Web SSO cookie once into a Grok Build OAuth token bundle (the SSO cookie is never stored).",
-        "zh": "将 Grok Web SSO Cookie 一次性转换为 Grok Build OAuth 令牌（SSO Cookie 不会落库保存）。"
+        "en": "grok-hub converts a Grok Web SSO cookie once into a Grok Build authorization (the SSO cookie is never stored).",
+        "zh": "由 grok-hub 将 Grok Web SSO Cookie 一次性转换为 Grok Build 授权（SSO Cookie 不会落库保存）。"
       },
       "form": { "mode": "native", "component": "GrokBuildAuthForm" },
       "creationGroup": "grok_build",
       "authMethodLabel": { "en": "Web SSO", "zh": "Web SSO" },
-      "sensitiveFields": ["access_token", "refresh_token", "id_token"],
-      "settingsFields": ["base_url", "client_version", "client_identifier", "user_agent"],
-      "guardedSettings": [
-        { "field": "base_url", "allowed": ["https://cli-chat-proxy.grok.com", "https://api.x.ai", "https://us-east-1.api.x.ai", "https://us-west-2.api.x.ai", "https://eu-west-1.api.x.ai"], "versions": ["/v1"] }
-      ],
-      "refresh": {},
+      "sensitiveFields": ["account_api_key", "access_token", "refresh_token", "id_token"],
+      "settingsFields": [],
+      "modelAvailability": true,
+      "proxyTest": true,
       "quota": {
         "query": true,
         "windows": [
@@ -241,7 +241,7 @@
       ],
       "suggestedProtocols": ["anthropic.messages", "gemini.generate"],
       "platforms": [
-        { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": [] },
+        { "platform": "openai", "answer": "passthrough", "endpoints": ["responses", "chat_completions", "images_generations", "images_edits"], "passHeaders": ["session-id", "x-claude-code-session-id", "x-client-request-id"] },
         { "platform": "grok_media", "answer": "passthrough" }
       ]
     }
@@ -252,29 +252,51 @@
       "key": "grok_build:manage",
       "risk": "sensitive",
       "defaults": { "admin": true, "operator": true },
-      "label": { "en": "Authorize and probe Grok Build accounts", "zh": "授权与查询 Grok Build 账号" },
+      "label": { "en": "Authorize and manage Grok Build accounts", "zh": "授权与管理 Grok Build 账号" },
       "description": {
-        "en": "Run OAuth PKCE, Device Code, Web SSO conversion, and /v1/billing quota probes for Grok Build accounts",
-        "zh": "执行 Grok Build 账号的 OAuth PKCE、设备码、Web SSO 转换与 /v1/billing 额度查询"
+        "en": "Authorize Grok Build accounts through grok-hub (OAuth PKCE, Device Code, Web SSO, account keys), import existing accounts, query their billing and change the grok-hub settings",
+        "zh": "经 grok-hub 授权 Grok Build 账号（OAuth PKCE、设备码、Web SSO、单号密钥）、导入存量账号、查询额度并修改 grok-hub 设置"
+      }
+    },
+    {
+      "key": "grok_build:view",
+      "defaults": { "admin": true, "operator": true },
+      "label": { "en": "View Grok Build accounts and hub settings", "zh": "查看 Grok Build 账号状态与 Hub 设置" },
+      "description": {
+        "en": "Read which accounts need action (a ban, a verification, a proxy grok-hub refused) and the global settings of the connected grok-hub",
+        "zh": "读取账号的待处理事项（封禁、二次验证、代理被 grok-hub 拒绝）摘要，以及所连接 grok-hub 的全局设置"
       }
     }
   ],
 
   "routes": [
+    { "method": "POST", "path": "/hub/test", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "GET", "path": "/hub/settings", "scope": "admin", "permission": "grok_build:view" },
+    { "method": "PUT", "path": "/hub/settings", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "POST", "path": "/account/remote", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "read", "from": ["body:account_id"] } },
+    { "method": "POST", "path": "/account/import-legacy", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "update", "from": ["body:account_id"] } },
     { "method": "POST", "path": "/auth/device/start", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "POST", "path": "/auth/device/poll", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "POST", "path": "/auth/oauth/start", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "POST", "path": "/auth/oauth/exchange", "scope": "admin", "permission": "grok_build:manage" },
     { "method": "POST", "path": "/auth/sso/convert", "scope": "admin", "permission": "grok_build:manage" },
-    { "method": "POST", "path": "/billing/probe", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "read", "from": ["body:account_id"] } }
+    { "method": "POST", "path": "/auth/key/verify", "scope": "admin", "permission": "grok_build:manage" },
+    { "method": "POST", "path": "/billing/probe", "scope": "admin", "permission": "grok_build:manage", "accounts": { "action": "read", "from": ["body:account_id"] } },
+    { "method": "POST", "path": "/issue/summary", "scope": "admin", "permission": "grok_build:view", "accounts": { "action": "read", "from": ["body:account_ids"] } }
   ],
 
   "ui": {
     "slots": [
+      { "slot": "account.list.quota", "component": "GrokBuildIssueBadge", "permission": "grok_build:view", "accountTypes": ["grok_oauth", "grok_device", "grok_sso"] },
       { "slot": "account.detail.tabs", "component": "GrokBuildBillingTab", "permission": "grok_build:manage", "accountTypes": ["grok_oauth", "grok_device", "grok_sso"] }
     ],
     "native": { "entry": "ui/native/entry.js" },
-    "settings": { "mode": "native", "component": "GrokBuildSettings", "secrets": [] }
+    "settings": {
+      "mode": "native",
+      "component": "GrokBuildSettings",
+      "secrets": [{ "path": "hub_api_key" }],
+      "upstreamFields": ["hub_base_url"]
+    }
   },
 
   "resources": { "memoryMB": 128, "cpu": 0.5, "maxThreads": 128, "maxOpenFiles": 4096 },
@@ -289,39 +311,30 @@
       "reason": { "en": "Expose Grok Imagine video and Voice audio endpoints under /grok/v1/*", "zh": "在 /grok/v1/* 下提供 Grok Imagine 视频与语音网关端点" }
     },
     {
-      "id": "routes.admin",
-      "reason": { "en": "Expose admin OAuth, Device Code, Web SSO conversion, and billing probe routes", "zh": "提供管理员 OAuth、设备码、Web SSO 转换与额度查询路由" }
+      "id": "accounts.auto_state",
+      "scope": { "types": "own" },
+      "reason": { "en": "Put a Grok Build account back into use after it was authorized again or its credits recovered", "zh": "Grok Build 账号重新授权或额度恢复后解除自动停用" }
     },
     {
       "id": "kv",
-      "reason": { "en": "Store temporary OAuth PKCE and Device Code authorization sessions, and each account's billing period end", "zh": "临时存储 OAuth PKCE 与设备码授权会话，以及各账号的计费周期结束时间" }
+      "reason": { "en": "Keep pending authorization sessions, the grok-hub id bound to each account, per-model cooldowns and verification or appeal links", "zh": "保存进行中的授权会话、各账号绑定的 grok-hub 账号 ID、单模型冷却及验证或申诉链接" }
     },
     {
       "id": "lock",
       "reason": { "en": "Serialize device code polling per session", "zh": "串行化单会话的设备码轮询" }
     },
     {
+      "id": "events",
+      "scope": { "subscribe": ["account.created", "account.updated", "account.deleted"] },
+      "reason": { "en": "Pass an account's name, proxy and deletion on to grok-hub", "zh": "将账号的名称、代理变更及删除同步到 grok-hub" }
+    },
+    {
+      "id": "routes.admin",
+      "reason": { "en": "Expose admin routes for the grok-hub connection, proxy tests, account authorization, import, billing queries and issue summaries", "zh": "提供 grok-hub 连接、代理测试、账号授权、导入、额度查询与待处理事项摘要的管理路由" }
+    },
+    {
       "id": "ui.native",
-      "reason": { "en": "Render GrokBuildAuthForm, GrokBuildSettings, and GrokBuildBillingTab", "zh": "渲染 GrokBuildAuthForm、GrokBuildSettings 与 GrokBuildBillingTab" }
-    },
-    {
-      "id": "exec",
-      "scope": { "binaries": ["runtimes/{os}-{arch}/sub2api-grok-cli"] },
-      "reason": { "en": "Start the bundled sub2api-grok-cli helper process to align rustls HTTP/2 and zstd transport with official Grok Build", "zh": "启动随包附带的 sub2api-grok-cli 辅助进程，使出站 rustls HTTP/2 与 zstd 传输栈对齐官方 Grok Build" }
-    },
-    {
-      "id": "net.direct",
-      "reason": { "en": "Allow the bundled sub2api-grok-cli helper to open direct outbound connections to xAI and Grok Build authorization, API, and billing endpoints (automatically applying the account's configured proxy) so official rustls TLS and HTTP/2 fingerprints are preserved", "zh": "允许随包附带的 sub2api-grok-cli 辅助进程直接建立发往 xAI 与 Grok Build 授权、接口及账单端点的外部连接（自动应用账号配置的代理），以保持官方 rustls TLS/HTTP2 指纹" }
+      "reason": { "en": "Render the account form (GrokBuildAuthForm), the plugin settings (GrokBuildSettings), the billing tab (GrokBuildBillingTab) and the badge of accounts that need action (GrokBuildIssueBadge)", "zh": "渲染账号表单（GrokBuildAuthForm）、插件设置（GrokBuildSettings）、额度标签页（GrokBuildBillingTab）与账号待处理事项徽标（GrokBuildIssueBadge）" }
     }
-  ],
-
-  "externalServices": [
-    "cli-chat-proxy.grok.com",
-    "api.x.ai",
-    "us-east-1.api.x.ai",
-    "us-west-2.api.x.ai",
-    "eu-west-1.api.x.ai",
-    "auth.x.ai",
-    "accounts.x.ai"
   ]
 }

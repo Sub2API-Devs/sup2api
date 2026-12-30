@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -527,6 +528,14 @@ func TestWebSocketBridgeTurnFailure(t *testing.T) {
 	if r := b.record(); r.Success {
 		t.Fatalf("failed turn record: %+v", r)
 	}
+	// The plugin classified the failure and cooled the only account down, as
+	// it does on a native session; the next turn needs it back.
+	b.accounts.mu.Lock()
+	if !slices.Equal(b.accounts.cooldowns, []int64{21}) {
+		t.Errorf("cooldowns %v", b.accounts.cooldowns)
+	}
+	delete(b.accounts.cooldown, 21)
+	b.accounts.mu.Unlock()
 	c.send(turn("again", resp.Get("id").String()))
 	c.completedTurn()
 	b.record()

@@ -1,5 +1,13 @@
-import { definePluginHost, isApiError } from '@sub2api/host'
-import type { HubAuthPayload } from './flow'
+import { definePluginHost } from '@sub2api/host'
+import {
+  createAccountIssues,
+  createHubUi,
+  postWithProxyTicket,
+  type AccountIssueWire,
+  type DeviceCode,
+  type HubTestAnswer
+} from '@subhub/plugin-ui'
+import type { HubAuthPayload } from './credentials'
 
 // Plugin-scoped host handed to register(); shared by the codex components.
 // All plugin route shapes answer CONTRACTS §3.1: a success is {"data": ...},
@@ -9,13 +17,9 @@ export const { setHost, useHost: useCodexHost } = definePluginHost('codex')
 
 const api = () => useCodexHost().pluginApi
 
-/** Core proxy ticket request header (CONTRACTS §117) resolved by Sup2API Core for plugin routes. */
-export const PROXY_TICKET_HEADER = 'X-Sub2API-Proxy-Ticket'
-
-function withProxyTicket(proxyTicket?: string) {
-  const ticket = (proxyTicket ?? '').trim()
-  return ticket ? { headers: { [PROXY_TICKET_HEADER]: ticket } } : undefined
-}
+/** What the shared components of @subhub/plugin-ui need of this plugin. */
+export const hubUi = createHubUi(useCodexHost, 'codex')
+export const { localizeMessage, errorMessage, localizedError } = hubUi
 
 // ------------------------------------------------------------------ credentials
 
@@ -42,39 +46,18 @@ export interface CodexCredentials {
 
 // ------------------------------------------------------------------ device code (codex_device)
 
-export interface DeviceStart {
-  session_id: string
-  verification_url: string
-  user_code: string
-  /** Seconds between polls. */
-  interval: number
-  /** Seconds the code stays valid. */
-  expires_in: number
-}
-
-export type PollStatus = 'pending' | 'done' | 'expired' | 'error'
-
-export interface DevicePoll {
-  status: PollStatus
+export interface DevicePollResponse {
+  status: 'pending' | 'done' | 'expired' | 'error'
   credentials?: CodexCredentials
   message?: string
   /** The poll interval (seconds) on pending answers. */
   interval?: number
 }
 
-export const startDevice = (auth: HubAuthPayload, proxyTicket?: string) => {
-  const opts = withProxyTicket(proxyTicket)
-  return opts
-    ? api().post<DeviceStart>('/auth/device/start', auth, opts)
-    : api().post<DeviceStart>('/auth/device/start', auth)
-}
-export const pollDevice = (sessionId: string, auth: HubAuthPayload, proxyTicket?: string) => {
-  const opts = withProxyTicket(proxyTicket)
-  const body = { session_id: sessionId, ...auth }
-  return opts
-    ? api().post<DevicePoll>('/auth/device/poll', body, opts)
-    : api().post<DevicePoll>('/auth/device/poll', body)
-}
+export const startDevice = (auth: HubAuthPayload, ticket?: string) =>
+  postWithProxyTicket<DeviceCode>(api(), '/auth/device/start', auth, ticket)
+export const pollDevice = (sessionId: string, auth: HubAuthPayload, ticket?: string) =>
+  postWithProxyTicket<DevicePollResponse>(api(), '/auth/device/poll', { session_id: sessionId, ...auth }, ticket)
 
 // ------------------------------------------------------------------ Sign in with Codex (codex_oauth)
 
@@ -83,28 +66,15 @@ export interface OAuthStart {
   authorize_url: string
 }
 
-export const startOAuth = (auth: HubAuthPayload, proxyTicket?: string) => {
-  const opts = withProxyTicket(proxyTicket)
-  return opts
-    ? api().post<OAuthStart>('/auth/codex/start', auth, opts)
-    : api().post<OAuthStart>('/auth/codex/start', auth)
-}
-export const exchangeOAuth = (
-  sessionId: string,
-  callbackUrl: string,
-  auth: HubAuthPayload,
-  proxyTicket?: string
-) => {
-  const opts = withProxyTicket(proxyTicket)
-  const body = {
-    session_id: sessionId,
-    callback_url: callbackUrl,
-    ...auth
-  }
-  return opts
-    ? api().post<{ credentials: CodexCredentials }>('/auth/codex/exchange', body, opts)
-    : api().post<{ credentials: CodexCredentials }>('/auth/codex/exchange', body)
-}
+export const startOAuth = (auth: HubAuthPayload, ticket?: string) =>
+  postWithProxyTicket<OAuthStart>(api(), '/auth/codex/start', auth, ticket)
+export const exchangeOAuth = (sessionId: string, callbackUrl: string, auth: HubAuthPayload, ticket?: string) =>
+  postWithProxyTicket<{ credentials: CodexCredentials }>(
+    api(),
+    '/auth/codex/exchange',
+    { session_id: sessionId, callback_url: callbackUrl, ...auth },
+    ticket
+  )
 
 // ------------------------------------------------------------------ Direct cxh_ak_... key verification
 
@@ -123,18 +93,7 @@ export interface HubTestRequest {
   hub_api_key?: string
 }
 
-export interface HubTestResponse {
-  normalized_url: string
-  health_ok: boolean
-  auth_checked: boolean
-  auth_ok: boolean
-  total_accounts?: number
-  active_accounts?: number
-  message: string
-}
-
-export const testHubConnection = (payload: HubTestRequest = {}) =>
-  api().post<HubTestResponse>('/hub/test', payload)
+export const testHubConnection = (payload: HubTestRequest = {}) => api().post<HubTestAnswer>('/hub/test', payload)
 
 // ------------------------------------------------------------------ Codex Hub remote SSOT settings & account state
 
@@ -153,13 +112,15 @@ export interface HubRemoteSettings {
   auto_reset_threshold_dir: ThresholdDir
   auto_reset_days: number
   auto_credits_enabled: boolean
+  /** Accounts without a proxy may not connect at all. */
+  require_proxy: boolean
 }
 
 export interface HubSettingsRouteResponse {
   configured: boolean
   reachable: boolean
   warning?: string
-  settings?: HubRemoteSettings
+  settings?: Partial<HubRemoteSettings>
 }
 
 export interface RemoteAccountView {
@@ -188,8 +149,15 @@ export interface AccountRemoteResponse {
 }
 
 export const fetchHubRemoteSettings = () => api().get<HubSettingsRouteResponse>('/hub/settings')
-export const saveHubRemoteSettings = (payload: HubRemoteSettings) =>
-  api().put<HubSettingsRouteResponse>('/hub/settings', payload)
+/**
+ * Changes the given settings only. The route replaces all of them and takes a default for a missing one, so they are
+ * sent with what the hub has at that moment, not with what the form has read earlier.
+ */
+export async function saveHubRemoteSettings(changed: Partial<HubRemoteSettings>): Promise<HubSettingsRouteResponse> {
+  const now = await fetchHubRemoteSettings()
+  if (!now?.reachable || !now.settings) return { configured: now?.configured ?? true, reachable: false, warning: now?.warning }
+  return api().put<HubSettingsRouteResponse>('/hub/settings', { ...now.settings, ...changed })
+}
 export const fetchRemoteAccount = (accountId: number) =>
   api().post<AccountRemoteResponse>('/account/remote', { account_id: accountId })
 
@@ -316,17 +284,10 @@ export const summarizeAutomation = (accountIds: number[], includeHistory = false
     ...(includeHistory ? { include_history: true } : {})
   })
 
-// ------------------------------------------------------------------ helpers
+// ------------------------------------------------------------------ pending issues
 
-/**
- * Human-readable message of a failed call, else `fallback`. An
- * invalid_argument error says which field is wrong in details.fields: its
- * messages are shown rather than the generic "invalid request".
- */
-export function errorMessage(e: unknown, fallback: string): string {
-  if (isApiError(e)) {
-    const fields = Object.values(e.fields).filter(Boolean)
-    if (fields.length) return fields.join('; ')
-  }
-  return e instanceof Error && e.message ? e.message : fallback
-}
+export const summarizeIssues = (accountIds: number[]) =>
+  api().post<{ accounts: Record<string, AccountIssueWire> }>('/issue/summary', { account_ids: accountIds })
+
+/** Bans, verifications and refused proxies of the accounts shown. */
+export const accountIssues = createAccountIssues(summarizeIssues)

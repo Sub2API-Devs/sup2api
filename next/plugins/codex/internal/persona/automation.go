@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/fieldcheck"
@@ -94,6 +95,7 @@ var remoteOwnedSettingKeys = []string{
 	"auto_reset_threshold_dir",
 	"auto_reset_days",
 	"auto_credits_enabled",
+	"require_proxy",
 }
 
 // HasRemoteOwnedSettingsKeys reports whether rawJSON explicitly includes any
@@ -109,6 +111,44 @@ func HasRemoteOwnedSettingsKeys(rawJSON []byte) bool {
 		}
 	}
 	return false
+}
+
+// HasAllRemoteOwnedSettingsKeys reports whether rawJSON names every codex-hub remote-owned
+// global setting, so that sending it changes nothing the caller did not decide.
+func HasAllRemoteOwnedSettingsKeys(rawJSON []byte) bool {
+	m := map[string]json.RawMessage{}
+	if json.Unmarshal(rawJSON, &m) != nil {
+		return false
+	}
+	if ws, ok := m["native_websocket"]; ok { // one setting, two names
+		m["native_websocket_enabled"] = ws
+	}
+	return !slices.ContainsFunc(remoteOwnedSettingKeys, func(k string) bool {
+		_, ok := m[k]
+		return !ok && k != "native_websocket"
+	})
+}
+
+// MergeSettings is current with the fields of submitted, a settings object, in place of its own.
+func MergeSettings(current *Settings, submitted []byte) (*Settings, error) {
+	_, norm, err := ParseAndValidateSettings(submitted)
+	if err != nil {
+		return nil, err
+	}
+	if norm == nil {
+		norm = submitted
+	}
+	merged := current.HubSettingsPayload()
+	delete(merged, "native_websocket")
+	if err := json.Unmarshal(norm, &merged); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(merged)
+	if err != nil {
+		return nil, err
+	}
+	st, _, err := ParseAndValidateSettings(raw)
+	return st, err
 }
 
 // NeedsConnectionOnlyNormalization reports whether rawJSON contains non-connection keys,

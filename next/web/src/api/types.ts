@@ -462,6 +462,28 @@ export interface ProxyProbeResult {
   proxy_created: boolean
 }
 
+/** `edge_blocked`: the proxy works, the upstream's Cloudflare / WAF turned its exit IP away. */
+export type ProxyTestVerdict = 'reachable' | 'edge_blocked' | 'proxy_error' | 'upstream_error' | 'invalid_proxy'
+
+/** POST /account-types/:plugin_key/:type/proxy/test: from the core's own probe or the type's plugin. */
+export interface AccountProxyTestResult {
+  ok: boolean
+  verdict: ProxyTestVerdict
+  protocol?: ProxyProbeAttempt['protocol']
+  /** Returned only when a scheme-less pasted proxy_url connected on a detected protocol. */
+  proxy_url?: string
+  proxy_display?: string
+  target?: string
+  /** What ran the test. */
+  via?: string
+  ip?: string
+  location?: ProxyLocation | null
+  status_code?: number
+  latency_ms: number
+  error_code?: string
+  message?: string
+}
+
 // ------------------------------------------------------------------ accounts
 
 export interface AccountFormRef {
@@ -1285,8 +1307,10 @@ export interface GatewaySettings {
   claude_max_tokens: ClaudeMaxTokensRule
   /** Size cap of one http(s) media file downloaded for Gemini, 1–1024 MB (default 64). */
   media_download_max_mb: number
-  /** Largest client request body and WebSocket message, 1–1024 MB (default 128); the only request size limit. */
+  /** Largest client request body and WebSocket message, 1–1024 MB (default 256); the only limit on one request. */
   max_request_body_mb: number
+  /** Total bytes of the client request bodies in progress at once on one node (not process memory), 0–65536 MB; 0 = no limit (default). A request beyond it gets 503. */
+  max_inflight_body_mb: number
   /** Longest silence of a plugin writing an answer; 0 = no limit (default), else 1000–3600000 ms. */
   plugin_answer_idle_timeout_ms?: number
   /** Timeout of one call to a plugin converter; 0 = no limit (default), else 1000–3600000 ms. */
@@ -1336,7 +1360,8 @@ export const GATEWAY_SETTINGS_RANGES: Record<GatewayNumberSetting, [number, numb
   queue_fallback_max_waiting: [0, 10000],
   queue_fallback_wait_seconds: [0, 600],
   media_download_max_mb: [1, 1024],
-  max_request_body_mb: [1, 1024]
+  max_request_body_mb: [1, 1024],
+  max_inflight_body_mb: [0, 65536]
 }
 
 // ------------------------------------------------------------------ sticky

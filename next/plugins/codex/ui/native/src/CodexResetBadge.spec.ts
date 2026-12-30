@@ -3,7 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
 import { MAX_ACCOUNT_BATCH, type PluginHost } from '@sub2api/host'
 import CodexResetBadge from './CodexResetBadge.vue'
-import { invalidateAutomation, resolveEffectivePolicy } from './automation'
+import { clearAutomation, resolveEffectivePolicy } from './automation'
 import { setHost } from './host'
 import { requestResetCount, resetCount } from './resetCount'
 
@@ -38,7 +38,7 @@ let wrapper: VueWrapper | null = null
 afterEach(() => {
   wrapper?.unmount()
   wrapper = null
-  invalidateAutomation()
+  clearAutomation()
   setHost(null)
 })
 

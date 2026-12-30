@@ -34,14 +34,14 @@ fn check_gateway_auth(cfg: &LocalGatewayConfig, req: &Request<Incoming>) -> bool
             auth.strip_prefix("Bearer ")
                 .or_else(|| auth.strip_prefix("bearer "))
         })
-        .is_some_and(|tok| crate::server::constant_time_eq(tok.trim().as_bytes(), exp_bytes));
+        .is_some_and(|tok| subhub_bridge_core::constant_time_eq(tok.trim().as_bytes(), exp_bytes));
     if bearer_match {
         return true;
     }
     req.headers()
         .get("x-api-key")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ak| crate::server::constant_time_eq(ak.trim().as_bytes(), exp_bytes))
+        .is_some_and(|ak| subhub_bridge_core::constant_time_eq(ak.trim().as_bytes(), exp_bytes))
 }
 
 pub(super) async fn handle_gateway_request(

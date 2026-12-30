@@ -5,8 +5,6 @@
 #   docker build -f next/Dockerfile next/ --build-arg VERSION=0.3.4
 #
 # Stages:
-#   codex-cli - builds sub2api-codex-cli for standalone codex-hub (--target codex-cli-bins)
-#   grok-cli  - builds the Rust CLI transport helper bundled into the grok_build plugin package
 #   uisrc  - collects only the frontend sources (web/, plugins/*/ui/) so the
 #            npm stage is cached independently of Go changes
 #   ui     - builds web/ -> server/web/dist and plugins/*/ui/native -> dist
@@ -25,45 +23,10 @@
 # =============================================================================
 
 ARG NODE_IMAGE=node:24
-ARG RUST_IMAGE=rust:1-trixie
 # Preserve the compiler used by published immutable plugin packages. A toolchain
 # upgrade requires explicit package versioning and artifact verification.
 ARG GO_IMAGE=golang:1.27.5-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c
 ARG RUNTIME_IMAGE=debian:trixie-slim
-
-# -----------------------------------------------------------------------------
-FROM ${RUST_IMAGE} AS codex-cli
-ARG TARGETARCH=amd64
-WORKDIR /src/codex-cli
-# OpenSSL (HTTP, reqwest native-tls-vendored) and aws-lc (the Responses
-# WebSocket's rustls provider, aws-lc-sys with its cc builder) are built from
-# source and linked statically; the rust image has the C toolchain and perl
-# they need, so no libssl-dev here and no libssl in the runtime images. The
-# tungstenite forks are git dependencies (openai-oss-forks, pinned commits).
-COPY codex-cli/Cargo.toml codex-cli/Cargo.lock ./
-COPY codex-cli/src ./src
-RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=sub2api-next-cargo-git,sharing=locked,target=/usr/local/cargo/git \
-    --mount=type=cache,id=sub2api-next-cargo-target-${TARGETARCH},sharing=locked,target=/src/codex-cli/target \
-    cargo build --release --locked \
- && install -Dm0755 target/release/sub2api-codex-cli /out/sub2api-codex-cli
-
-FROM scratch AS codex-cli-bins
-COPY --from=codex-cli /out/sub2api-codex-cli /sub2api-codex-cli
-
-# -----------------------------------------------------------------------------
-FROM ${RUST_IMAGE} AS grok-cli
-ARG TARGETARCH=amd64
-WORKDIR /src/grok-cli
-COPY grok-cli/Cargo.toml grok-cli/Cargo.lock ./
-COPY grok-cli/src ./src
-RUN --mount=type=cache,id=sub2api-next-cargo-reg,sharing=locked,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=sub2api-next-grok-cargo-target-${TARGETARCH},sharing=locked,target=/src/grok-cli/target \
-    cargo build --release --locked \
- && install -Dm0755 target/release/sub2api-grok-cli /out/sub2api-grok-cli
-
-FROM scratch AS grok-cli-bins
-COPY --from=grok-cli /out/sub2api-grok-cli /sub2api-grok-cli
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE} AS uisrc
@@ -81,7 +44,7 @@ RUN --mount=type=cache,id=sub2api-next-npm,target=/root/.npm \
 FROM ${GO_IMAGE} AS build
 ARG TARGETOS=linux
 ARG TARGETARCH=amd64
-ARG VERSION=0.3.31
+ARG VERSION=0.3.35
 ARG GOPROXY=
 ARG REQUIRE_EXISTING_DEV_KEY=0
 ARG BUILD_MAX_PROCS=
@@ -89,16 +52,15 @@ ENV CGO_ENABLED=0 GOFLAGS=-buildvcs=false
 WORKDIR /src
 COPY . .
 COPY --from=ui /out/ /src/
-COPY --from=grok-cli /out/sub2api-grok-cli /tmp/sub2api-grok-cli
 RUN --mount=type=cache,id=sub2api-next-gomod,target=/go/pkg/mod \
     --mount=type=cache,id=sub2api-next-gobuild,target=/root/.cache/go-build \
     --mount=type=cache,id=sub2api-next-devkeys,target=/devkeys \
     if [ -n "${GOPROXY}" ]; then export GOPROXY="${GOPROXY}"; fi && \
-    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" GROK_CLI_BIN=/tmp/sub2api-grok-cli VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
+    TARGETOS="${TARGETOS}" TARGETARCH="${TARGETARCH}" VERSION="${VERSION}" REQUIRE_EXISTING_DEV_KEY="${REQUIRE_EXISTING_DEV_KEY}" BUILD_MAX_PROCS="${BUILD_MAX_PROCS}" sh deploy/docker/build-go.sh /src /out /devkeys
 
 # -----------------------------------------------------------------------------
 FROM ${RUNTIME_IMAGE}
-ARG VERSION=0.3.31
+ARG VERSION=0.3.35
 LABEL org.opencontainers.image.title="sub2api-next" \
       org.opencontainers.image.version="${VERSION}"
 

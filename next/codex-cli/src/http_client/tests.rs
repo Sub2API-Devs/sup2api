@@ -153,7 +153,7 @@ async fn guarded_dns_resolver_separates_proxy_from_target_ssrf_and_handles_ipv6_
 }
 
 #[test]
-fn preserves_socks5_and_socks5h_and_rejects_bad_proxy_schemes() {
+fn keeps_socks5_and_socks5h_as_configured_and_rejects_bad_proxy_schemes() {
     assert_eq!(
         normalize_proxy_url("socks5://user:pass@127.0.0.1:1080", false, true).unwrap(),
         "socks5://user:pass@127.0.0.1:1080"
@@ -885,8 +885,6 @@ async fn bridge_pool_uses_fresh_auth_conns_and_blocks_same_host_private_target()
         err_ip.contains("private or non-public upstream address is not allowed"),
         "{err_ip}"
     );
-    assert!(ensure_public_resolved_host("localhost").await.is_err());
-    assert!(ensure_public_resolved_host("127.0.0.1").await.is_err());
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1424,7 +1422,7 @@ async fn tls_selection_pool_scope_default_accept_statsig_and_images_fingerprints
 }
 
 #[test]
-fn proxy_scheme_is_preserved_verbatim_without_auto_upgrading_socks5_to_socks5h() {
+fn socks5_is_never_rewritten_to_socks5h_and_keeps_its_own_scope() {
     let auth_headers = vec![("authorization".to_string(), "Bearer tok-123".to_string())];
     let raw_socks5 = normalize_proxy_url("SOCKS5://user:pass@127.0.0.1:1080", false, true).unwrap();
     let raw_socks5h =
@@ -1500,7 +1498,7 @@ async fn read_decoded_body_rejects_zstd_and_gzip_bombs_over_64_mib() {
 }
 
 #[tokio::test]
-async fn private_proxy_enforces_public_target_dns_and_blocks_cloud_metadata_and_single_label_redirects(
+async fn private_proxy_enforces_public_target_host_and_blocks_cloud_metadata_and_single_label_redirects(
 ) {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1547,7 +1545,7 @@ async fn private_proxy_enforces_public_target_dns_and_blocks_cloud_metadata_and_
     assert_eq!(
         proxy_hits.load(Ordering::SeqCst),
         0,
-        "private proxy must never be dialed when target host fails public DNS / SSRF guard"
+        "private proxy must never be dialed when the target host fails the static SSRF guard"
     );
 
     // Cloud metadata IPs and hostnames must be blocked EVEN when allow_private & allow_private_proxy are true.
@@ -1586,4 +1584,19 @@ async fn private_proxy_enforces_public_target_dns_and_blocks_cloud_metadata_and_
         None,
     )
     .is_err());
+}
+
+#[tokio::test]
+async fn large_bodies_compress_to_the_same_bytes_off_the_io_thread() {
+    for url in [
+        "https://chatgpt.com/backend-api/codex/responses",
+        "https://ab.chatgpt.com/otlp/v1/metrics",
+    ] {
+        let url = Url::parse(url).unwrap();
+        for size in [0, 1024, 256 * 1024 - 1, 256 * 1024, 3 << 20] {
+            let body: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let sent = compress_zstd_body(&url, Bytes::from(body.clone())).await;
+            assert_eq!(sent, compress_zstd_for_url(&url, &body), "{url} {size}");
+        }
+    }
 }

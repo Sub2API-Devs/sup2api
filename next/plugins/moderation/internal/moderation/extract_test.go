@@ -24,8 +24,15 @@ func hookFields(body string) map[string]string {
 }
 
 // extractReq extracts and normalizes a request body of protocol (at no
-// particular client endpoint).
+// particular client endpoint) for the default input_max_chars.
 func extractReq(t *testing.T, protocol, body string) *request {
+	t.Helper()
+	return extractReqOf(t, protocol, body, DefaultSettings().InputMaxChars)
+}
+
+// extractReqOf is extractReq for maxChars: a plan of the request is made with
+// the same.
+func extractReqOf(t *testing.T, protocol, body string, maxChars int) *request {
 	t.Helper()
 	if !gjson.Valid(body) {
 		t.Fatalf("invalid test body %s", body)
@@ -34,7 +41,7 @@ func extractReq(t *testing.T, protocol, body string) *request {
 	if !ok {
 		t.Fatalf("protocol %s not moderated", protocol)
 	}
-	return buildRequest(pieces)
+	return buildRequest(pieces, maxChars)
 }
 
 // allText is every text segment of r, joined.
@@ -221,8 +228,8 @@ func TestPlanChunksLongContent(t *testing.T) {
 	pad := strings.Repeat("harmless ", 1400) // ~12600 runes
 	r := extractReq(t, "anthropic.messages", `{"messages":[{"role":"user","content":"`+pad+`MOD-HIT-tail"}]}`)
 	pl := planOf(r, 12000, 8, 8, nil)
-	if pl.trace.ChunksTotal != 2 || pl.trace.Sampled || pl.pieces[0] != 2 {
-		t.Fatalf("plan = %+v pieces %v", pl.trace, pl.pieces)
+	if len(r.segs) != 2 || pl.trace.ChunksTotal != 2 || pl.trace.Sampled {
+		t.Fatalf("plan = %+v of %d segments", pl.trace, len(r.segs))
 	}
 	if !strings.Contains(pl.chunks[1].in.Text, "MOD-HIT-tail") || !strings.Contains(pl.chunks[0].in.Text, "harmless") {
 		t.Fatal("the tail must be moderated")
@@ -245,7 +252,7 @@ func TestPlanSamplesBeyondMaxChunks(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		msgs = append(msgs, fmt.Sprintf(`{"role":"user","content":"m%02d %s"}`, i, strings.Repeat("x", 90)))
 	}
-	r := extractReq(t, "openai.chat", `{"messages":[`+strings.Join(msgs, ",")+`]}`)
+	r := extractReqOf(t, "openai.chat", `{"messages":[`+strings.Join(msgs, ",")+`]}`, 100)
 	pl := planOf(r, 100, 4, 8, nil)
 	if pl.trace.ChunksTotal != 20 || pl.trace.Chunks != 4 || !pl.trace.Sampled {
 		t.Fatalf("plan = %+v", pl.trace)
@@ -324,17 +331,17 @@ func TestPlanKeepsCachedTextWithAnUncachedImage(t *testing.T) {
 		t.Fatalf("fully cached = %+v", pl.trace)
 	}
 
-	// A long request: a segment cut into pieces, more chunks than
+	// A long request: a text cut into segments, more chunks than
 	// input_max_chunks, the image in a chunk that is sampled out.
 	var msgs []string
 	for i := 0; i < 20; i++ {
 		msgs = append(msgs, fmt.Sprintf(`{"role":"user","content":"m%02d %s"}`, i, strings.Repeat("x", 90)))
 	}
 	msgs[3] = `{"role":"user","content":[{"type":"text","text":"m03 ` + strings.Repeat("y", 250) + `"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}`
-	long := extractReq(t, "openai.chat", `{"messages":[`+strings.Join(msgs, ",")+`]}`)
+	long := extractReqOf(t, "openai.chat", `{"messages":[`+strings.Join(msgs, ",")+`]}`, 100)
 	cold := planOf(long, 100, 4, 8, nil)
-	if cold.trace.ChunksTotal != 22 || !cold.trace.Sampled || cold.pieces[3] != 3 || cold.trace.Images != 0 {
-		t.Fatalf("cold = %+v pieces %v", cold.trace, cold.pieces)
+	if cold.trace.ChunksTotal != 22 || !cold.trace.Sampled || len(long.segs) != 23 || cold.trace.Images != 0 {
+		t.Fatalf("cold = %+v of %d segments", cold.trace, len(long.segs))
 	}
 	// Whatever text is cached - all of it, or every other segment - the plan
 	// is the cold one: the same chunks are sampled.
@@ -346,8 +353,8 @@ func TestPlanKeepsCachedTextWithAnUncachedImage(t *testing.T) {
 			}
 		}
 		warm := long.makePlan(planLimits{maxChars: 100, maxChunks: 4, maxImages: 8, mixed: true}, func(h [32]byte) bool { return some[h] })
-		if warm.trace != cold.trace || !slices.Equal(warm.pieces, cold.pieces) || len(warm.chunks) != len(cold.chunks) {
-			t.Fatalf("%s: plan = %+v pieces %v, cold %+v pieces %v", name, warm.trace, warm.pieces, cold.trace, cold.pieces)
+		if warm.trace != cold.trace || len(warm.chunks) != len(cold.chunks) {
+			t.Fatalf("%s: plan = %+v, cold %+v", name, warm.trace, cold.trace)
 		}
 		for i := range warm.chunks {
 			if warm.chunks[i].in.Hash != cold.chunks[i].in.Hash {
@@ -357,10 +364,10 @@ func TestPlanKeepsCachedTextWithAnUncachedImage(t *testing.T) {
 	}
 	// With the image cached too, only what is not cached is planned.
 	rest := map[[32]byte]bool{}
-	for _, s := range long.segs[:19] {
+	for _, s := range long.segs[:21] {
 		rest[s.key] = true
 	}
-	if pl := planOf(long, 100, 4, 8, func(h [32]byte) bool { return rest[h] }); pl.trace.ChunksTotal != 2 || pl.trace.Sampled || pl.trace.Cached != 19 {
+	if pl := planOf(long, 100, 4, 8, func(h [32]byte) bool { return rest[h] }); pl.trace.ChunksTotal != 2 || pl.trace.Sampled || pl.trace.Cached != 21 {
 		t.Fatalf("the image cached = %+v", pl.trace)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -49,10 +48,15 @@ type call struct {
 
 	principal *core.APIKeyPrincipal
 	body      []byte
-	model     string
-	stream    bool
+	// multipartBody: body is a multipart/form-data form, passed to the plugin
+	// as it is and never read as JSON (body_state.go).
+	multipartBody bool
+	model         string
+	stream        bool
 
-	promptCache map[int]string
+	promptCache    map[int]string
+	hookFieldCache map[string]hookFieldValue // by path, of the current body (hookField)
+	bodyHold       bodyHold                  // the request's share of the in-flight body budget
 	// bodyVersion counts hook body replacements. scanned/scannedBodyVersion
 	// remember the version whose referenced-model check passed, so the
 	// second checkModel can reuse it; doc caches the parsed document of that
@@ -246,6 +250,7 @@ func (c *call) loadSettings(ctx context.Context) *gwError {
 
 func (c *call) run(ctx context.Context) {
 	defer c.closeErrorBodies()
+	defer c.bodyHold.release()
 	// 1. API key.
 	if e := c.authenticate(ctx); e != nil {
 		c.fail(e)
@@ -356,34 +361,6 @@ func (c *call) billAndDispatch(ctx context.Context) {
 	}
 	// 6. Schedule, forward, fail over.
 	c.dispatch(ctx)
-}
-
-// apiKey reads the key from the endpoint's auth headers or query parameter.
-func (c *call) apiKey() string {
-	headers := c.ep.Auth.Headers
-	if len(headers) == 0 && c.ep.Auth.Query == "" {
-		headers = []string{"authorization"}
-	}
-	for _, h := range headers {
-		v := strings.TrimSpace(c.c.GetHeader(h))
-		if v == "" {
-			continue
-		}
-		if strings.EqualFold(h, "authorization") {
-			if len(v) > 7 && strings.EqualFold(v[:7], "bearer ") {
-				v = strings.TrimSpace(v[7:])
-			} else {
-				continue
-			}
-		}
-		if v != "" {
-			return v
-		}
-	}
-	if q := c.ep.Auth.Query; q != "" {
-		return strings.TrimSpace(c.c.Query(q))
-	}
-	return ""
 }
 
 // newRecord starts the usage record at the rate of the key's group, the

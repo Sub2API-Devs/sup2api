@@ -4,19 +4,15 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/tidwall/gjson"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/codexprim"
-	"github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/persona"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 // AccountRemotePath is the admin route returning an account's live authoritative configuration from codex-hub.
@@ -57,91 +53,42 @@ type AccountRemoteResponse struct {
 // HandleAccountRemote fetches the live account state from codex-hub (preferring admin GET /api/v1/accounts/:id
 // and falling back to GET /api/v1/account/info) while refreshing local binding, subscription, Credits, and policy caches.
 func (s *Service) HandleAccountRemote(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	if req.GetCaller().GetUserId() <= 0 {
-		return pluginsdk.Unauthenticated(), nil
-	}
-	h := s.host()
-	if h == nil {
-		return errNotReady(), nil
+	if bad := s.hub.SignedIn(req); bad != nil {
+		return bad, nil
 	}
 	var in AccountRemoteRequest
 	if err := decodeOptionalJSON(req, &in); err != nil {
 		return errInvalidJSON(), nil
 	}
-	if in.AccountID <= 0 {
-		return pluginsdk.BadRequest("account_id", "required", "account_id is required / 缺少 account_id"), nil
+	acc, bad := s.hub.FetchAccount(ctx, req, manifest.AccountsRead, in.AccountID)
+	if bad != nil {
+		return bad, nil
 	}
-	if denied := s.checkAccountReadScope(ctx, h, req, in.AccountID); denied != nil {
-		return denied, nil
+	hubBase, hubKey := s.hub.Connection()
+	if hubBase == "" {
+		return unreachableRemote("Codex Hub service URL is not configured / 未配置 Codex Hub 服务地址"), nil
 	}
-	acc, err := h.Account(ctx, in.AccountID)
-	if status.Code(err) == codes.NotFound {
-		return pluginsdk.ErrorResponse(http.StatusNotFound, "account_not_found", "no such ChatGPT (Codex) account / 找不到该 ChatGPT（Codex）账号"), nil
-	}
-	if err != nil {
-		return pluginsdk.Unavailable("read the account / 读取账号失败: " + err.Error()), nil
-	}
-	if !KnownAccountType(acc.GetType()) {
-		return pluginsdk.BadRequest("account_id", "account_type", "not a ChatGPT (Codex) account / 不是 ChatGPT（Codex）账号"), nil
-	}
-
 	creds, _ := ParseCredentials(acc.GetCredentialsJson())
-	bind, _ := s.LoadHubBinding(ctx, in.AccountID)
-	remoteID := cmp.Or(creds.RemoteAccountID, bind.RemoteAccountID)
-	acctKey := cleanUnmaskedSecret(creds.AccountAPIKey)
-	st := s.settings()
-	hubBase, urlErr := persona.NormalizeBaseURL(st.HubBaseURL)
-	hubKey := cleanUnmaskedSecret(st.HubAPIKey)
-
-	if urlErr != nil || hubBase == "" {
-		return pluginsdk.DataResponse(AccountRemoteResponse{
-			Reachable: false,
-			Warning:   "Codex Hub service URL is not configured / 未配置 Codex Hub 服务地址",
-		}), nil
+	acctKey := subhubclient.CleanSecret(creds.AccountAPIKey)
+	r, asked, err := s.hub.RemoteAccount(ctx, acc)
+	if !asked {
+		return unreachableRemote("account has no bound Codex Hub key or remote ID / 账号尚未绑定 Codex Hub 密钥或远端 ID"), nil
 	}
-	if acctKey == "" && (remoteID <= 0 || hubKey == "") {
-		return pluginsdk.DataResponse(AccountRemoteResponse{
-			Reachable: false,
-			Warning:   "account has no bound Codex Hub key or remote ID / 账号尚未绑定 Codex Hub 密钥或远端 ID",
-		}), nil
+	if !hubSucceeded(r, err) {
+		return unreachableRemote(describeHubFailure(r, err, hubKey, acctKey)), nil
 	}
-
-	r, fErr := s.fetchLiveAccountFromHub(ctx, hubBase, hubKey, remoteID, acctKey, bind.KeyHash)
-	if fErr != nil || r == nil || r.GetStatus() < 200 || r.GetStatus() > 299 {
-		return pluginsdk.DataResponse(AccountRemoteResponse{
-			Reachable: false,
-			Warning:   formatHubWarning(r, fErr, hubKey, acctKey),
-		}), nil
-	}
-
 	accObj := unwrapHubAccountObject(r.GetBody())
-	view := parseRemoteAccountView(accObj, remoteID, s.now().Unix())
+	view := parseRemoteAccountView(accObj, creds.RemoteAccountID, s.now().Unix())
 	s.cacheRemoteAccountState(ctx, in.AccountID, acctKey, accObj, view)
-	return pluginsdk.DataResponse(AccountRemoteResponse{
-		Reachable: true,
-		Account:   &view,
-	}), nil
+	return pluginsdk.DataResponse(AccountRemoteResponse{Reachable: true, Account: &view}), nil
 }
 
-func (s *Service) fetchLiveAccountFromHub(
-	ctx context.Context,
-	hubBase, hubKey string,
-	remoteID int64,
-	acctKey, bindKeyHash string,
-) (*pluginv1.ExecutionHTTPResponse, error) {
-	if remoteID > 0 && hubKey != "" {
-		urlStr := hubBase + HubAccountsPrefix + strconv.FormatInt(remoteID, 10)
-		r, err := s.fetchHubJSONHeaders(ctx, http.MethodGet, urlStr, hubKey, verifyKeyHashHeaders(acctKey, bindKeyHash), nil)
-		if err == nil && r != nil && r.GetStatus() == http.StatusNotFound && acctKey != "" {
-			return s.fetchHubJSON(ctx, http.MethodGet, hubBase+HubAccountInfoPath, acctKey, nil)
-		}
-		return r, err
-	}
-	return s.fetchHubJSON(ctx, http.MethodGet, hubBase+HubAccountInfoPath, acctKey, nil)
+func unreachableRemote(warning string) *pluginv1.HTTPResponse {
+	return pluginsdk.DataResponse(AccountRemoteResponse{Warning: warning})
 }
 
 func unwrapHubAccountObject(body []byte) gjson.Result {
-	data := unwrapHubData(body)
+	data := hubData(body)
 	if accObj := data.Get("account"); accObj.IsObject() {
 		return accObj
 	}
@@ -249,31 +196,4 @@ func cloneFloat64Ptr(p *float64) *float64 {
 	}
 	v := *p
 	return &v
-}
-
-func cleanUnmaskedSecret(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == MaskedSecret {
-		return ""
-	}
-	return s
-}
-
-func (s *Service) checkAccountReadScope(
-	ctx context.Context,
-	h pluginsdk.Host,
-	req *pluginv1.HTTPRequest,
-	accountID int64,
-) *pluginv1.HTTPResponse {
-	if h == nil || h.Client() == nil {
-		return nil
-	}
-	resp := pluginsdk.RequireAccounts(ctx, h, req, manifest.AccountsRead, accountID)
-	if resp == nil || resp.GetStatus() != http.StatusServiceUnavailable {
-		return resp
-	}
-	if _, err := pluginsdk.ResolveAccountScope(ctx, h, req, manifest.AccountsRead, accountID); status.Code(err) == codes.Unimplemented {
-		return nil
-	}
-	return resp
 }

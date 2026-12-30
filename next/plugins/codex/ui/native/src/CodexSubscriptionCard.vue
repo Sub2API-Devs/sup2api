@@ -26,14 +26,14 @@ watch(
 </script>
 
 <template>
-  <div v-if="allowed" class="cx-panel" data-testid="codex-subscription-card">
-    <div class="cx-panel-head">
-      <span class="cx-title">{{ t('subscription.title') }}</span>
+  <div v-if="allowed" class="codex-panel" data-testid="codex-subscription-card">
+    <div class="codex-row">
+      <span class="codex-title">{{ t('subscription.title') }}</span>
     </div>
     <SDescriptions dense label-width="8rem">
       <SDescItem :label="t('subscription.plan')">
         <SChip v-if="label" size="xs" :tone="planTone(sub?.plan)">{{ label }}</SChip>
-        <SChip v-else-if="ready" size="xs" class="cx-plan-unknown">{{ t('subscription.unknownPlan') }}</SChip>
+        <SChip v-else-if="ready" size="xs" class="codex-plan-unknown">{{ t('subscription.unknownPlan') }}</SChip>
       </SDescItem>
       <SDescItem :label="t('subscription.until')">
         <CodexSubscriptionExpiry v-if="ready" :sub="sub" />

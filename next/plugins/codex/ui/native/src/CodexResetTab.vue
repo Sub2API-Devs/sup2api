@@ -17,6 +17,7 @@ import {
   SStatusBadge,
   type Tone
 } from '@sub2api/ui'
+import { HubAccountIssue } from '@subhub/plugin-ui'
 import {
   automationOf,
   creditsSnapshotText,
@@ -27,7 +28,10 @@ import {
   thresholdRuleText
 } from './automation'
 import {
+  accountIssues,
   errorMessage,
+  hubUi,
+  localizeMessage,
   listResetCredits,
   redeemResetCredit,
   summarizeAutomation,
@@ -51,7 +55,7 @@ const t = host.t
 // says so instead of failing to load.
 const mayUpdate = computed(() => host.permissions.hasAction?.('account:update') === true)
 const canUse = computed(() => mayUpdate.value && host.can('codex:reset'))
-const canViewAutomation = computed(() => host.can?.('codex:view') === true)
+const canViewAutomation = computed(() => host.can('codex:view'))
 
 /** Refusals that spent nothing: shown as a warning with the plugin's message. */
 const REFUSALS = new Set(['nothing_to_reset', 'no_credit'])
@@ -72,7 +76,9 @@ const awaitingUsage = ref(false)
 /** Why the usage could not be refreshed after the reset ('' = no reason given). */
 const usageError = ref('')
 const loading = ref(false)
-const error = ref('')
+// Raw failure: localized where it is shown, so it follows a language switch.
+const error = ref<unknown>(null)
+const errorText = computed(() => (error.value ? errorMessage(error.value, t('reset.loadFailed')) : ''))
 /** The id of the credit being used, '' when idle. */
 const busy = ref('')
 
@@ -111,13 +117,13 @@ async function load() {
   if (!mayUpdate.value) return
   const id = props.account.id
   loading.value = true
-  error.value = ''
+  error.value = null
   try {
     const r = await listResetCredits(id)
     setResetCount(id, r.available_count)
     if (id === props.account.id) data.value = r
   } catch (e) {
-    if (id === props.account.id) error.value = errorMessage(e, t('reset.loadFailed'))
+    if (id === props.account.id) error.value = e
   } finally {
     if (id === props.account.id) loading.value = false
   }
@@ -197,55 +203,56 @@ watch(
 </script>
 
 <template>
-  <div class="cx-reset" data-testid="codex-reset-tab">
+  <div class="codex-reset" data-testid="codex-reset-tab">
+    <HubAccountIssue :ui="hubUi" :issues="accountIssues" :account-id="account.id" :allowed="canViewAutomation" />
     <CodexSubscriptionCard :account-id="account.id" />
 
-    <div v-if="canViewAutomation && autoSummary" class="cx-panel" data-testid="codex-automation-card">
-      <div class="cx-panel-head">
-        <span class="cx-title">{{ t('automation.cardTitle') }}</span>
+    <div v-if="canViewAutomation && autoSummary" class="codex-panel" data-testid="codex-automation-card">
+      <div class="codex-row">
+        <span class="codex-title">{{ t('automation.cardTitle') }}</span>
       </div>
       <SDescriptions dense label-width="9rem">
         <SDescItem :label="t('automation.autoResetTitle')">
-          <span class="cx-auto-status" data-testid="codex-automation-reset-status">
+          <span class="codex-auto-status" data-testid="codex-automation-reset-status">
             <SBadge size="xs" :tone="autoSummary.policy.effective_auto_reset ? 'success' : 'gray'">
               {{ autoSummary.policy.effective_auto_reset ? t('automation.statusEnabled') : t('automation.statusDisabled') }}
             </SBadge>
-            <span v-if="autoSummary.policy.effective_auto_reset" class="cx-num">
+            <span v-if="autoSummary.policy.effective_auto_reset" class="codex-num">
               {{ t('automation.trigger7dRule', { rule: thresholdRuleText(t, autoSummary.policy.effective_threshold_dir, autoSummary.policy.effective_days) }) }}
             </span>
-            <span class="cx-muted">({{ policySourceText(t, autoSummary.policy.auto_reset_mode) }})</span>
+            <span class="codex-muted">({{ policySourceText(t, autoSummary.policy.auto_reset_mode) }})</span>
           </span>
         </SDescItem>
         <SDescItem :label="t('automation.autoCreditsTitle')">
-          <span class="cx-auto-status" data-testid="codex-automation-credits-status">
+          <span class="codex-auto-status" data-testid="codex-automation-credits-status">
             <SBadge size="xs" :tone="autoSummary.policy.effective_auto_credits ? 'info' : 'gray'">
               {{ autoSummary.policy.effective_auto_credits ? t('automation.creditsStatusAllowed') : t('automation.creditsStatusShielded') }}
             </SBadge>
-            <span class="cx-muted">({{ policySourceText(t, autoSummary.policy.auto_credits_mode) }})</span>
+            <span class="codex-muted">({{ policySourceText(t, autoSummary.policy.auto_credits_mode) }})</span>
           </span>
         </SDescItem>
         <SDescItem :label="t('automation.creditsSnapshotLabel')">
-          <span class="cx-num" data-testid="codex-automation-credits-balance">{{ creditsSnapshotText(t, autoSummary.credits) }}</span>
+          <span class="codex-num" data-testid="codex-automation-credits-balance">{{ creditsSnapshotText(t, autoSummary.credits) }}</span>
         </SDescItem>
       </SDescriptions>
     </div>
 
-    <div class="cx-reset-head">
-      <div class="cx-reset-count">
-        <span class="cx-reset-num cx-num" data-testid="codex-reset-count">{{ loading && !data ? '…' : count }}</span>
-        <span class="cx-muted">{{ t('reset.available') }}</span>
+    <div class="codex-reset-head">
+      <div class="codex-reset-count">
+        <span class="codex-reset-num codex-num" data-testid="codex-reset-count">{{ loading && !data ? '…' : count }}</span>
+        <span class="codex-muted">{{ t('reset.available') }}</span>
       </div>
-      <div class="cx-reset-usage">
-        <span v-for="w in usage" :key="w.key" class="cx-reset-window">
-          <span class="cx-muted">{{ t(`reset.window${w.key}`) }}</span>
-          <SBadge size="xs" :tone="w.full ? 'danger' : 'gray'" class="cx-num">{{ w.percent ?? '?' }}%</SBadge>
-          <span v-if="w.resetsAt" class="cx-muted">
+      <div class="codex-reset-usage">
+        <span v-for="w in usage" :key="w.key" class="codex-reset-window">
+          <span class="codex-muted">{{ t(`reset.window${w.key}`) }}</span>
+          <SBadge size="xs" :tone="w.full ? 'danger' : 'gray'" class="codex-num">{{ w.percent ?? '?' }}%</SBadge>
+          <span v-if="w.resetsAt" class="codex-muted">
             {{ t('reset.resetsAt') }} <SDateTime :value="w.resetsAt" mode="absolute" />
           </span>
         </span>
-        <span v-if="!usage.length" class="cx-muted">{{ t('reset.noUsage') }}</span>
-        <span v-else-if="awaitingUsage" class="cx-muted" data-testid="codex-reset-usage-awaiting">{{
-          usageError ? t('reset.usageRefreshFailed', { error: usageError }) : t('reset.usageAwaiting')
+        <span v-if="!usage.length" class="codex-muted">{{ t('reset.noUsage') }}</span>
+        <span v-else-if="awaitingUsage" class="codex-muted" data-testid="codex-reset-usage-awaiting">{{
+          usageError ? t('reset.usageRefreshFailed', { error: localizeMessage(usageError) }) : t('reset.usageAwaiting')
         }}</span>
       </div>
       <SButton
@@ -262,30 +269,30 @@ watch(
     </div>
     <SHint size="xs">{{ t('reset.hint') }}</SHint>
     <SAlert v-if="full && count" tone="warning" dense>{{ t('reset.fullHint') }}</SAlert>
-    <SAlert v-if="error" tone="danger" dense>{{ error }}</SAlert>
+    <SAlert v-if="errorText" tone="danger" dense>{{ errorText }}</SAlert>
     <SAlert v-if="!mayUpdate" tone="info" dense data-testid="codex-reset-needs-update">{{ t('reset.needsUpdate') }}</SAlert>
 
     <SSkeleton v-if="loading && !data" :lines="3" height="2.5rem" />
     <SEmpty v-else-if="mayUpdate && !listed.length && !error" size="sm" icon="inbox" :title="t('reset.emptyTitle')" :text="t('reset.emptyText')" />
-    <ul v-else-if="listed.length" class="cx-reset-list">
+    <ul v-else-if="listed.length" class="codex-reset-list">
       <li
         v-for="c in listed"
         :key="c.id"
-        class="cx-reset-item"
-        :class="{ 'cx-reset-item--spent': c.status !== 'available' }"
+        class="codex-reset-item"
+        :class="{ 'codex-reset-item--spent': c.status !== 'available' }"
         data-testid="codex-reset-credit"
         :data-status="c.status"
       >
-        <div class="cx-grow">
-          <div class="cx-reset-title">
+        <div class="codex-grow">
+          <div class="codex-reset-title">
             {{ c.title || t('reset.defaultTitle') }}
             <SStatusBadge :status="c.status" :labels="statusLabels" :tones="STATUS_TONES" size="xs" />
           </div>
-          <div class="cx-muted cx-reset-desc">{{ c.description || t('reset.defaultDescription') }}</div>
-          <div class="cx-muted cx-reset-meta">
+          <div class="codex-muted codex-reset-desc">{{ c.description || t('reset.defaultDescription') }}</div>
+          <div class="codex-muted codex-reset-meta">
             <span v-if="c.expires_at">{{ t('reset.expires') }} <SDateTime :value="unixMs(c.expires_at)" mode="absolute" /></span>
             <span v-else>{{ t('reset.noExpiry') }}</span>
-            <span v-if="c.granted_at" class="cx-reset-sep">·</span>
+            <span v-if="c.granted_at" class="codex-reset-sep">·</span>
             <span v-if="c.granted_at">{{ t('reset.granted') }} <SDateTime :value="unixMs(c.granted_at)" mode="absolute" date-only /></span>
           </div>
         </div>
@@ -293,27 +300,27 @@ watch(
       </li>
     </ul>
 
-    <div v-if="canViewAutomation && autoSummary" class="cx-panel" data-testid="codex-auto-history">
-      <div class="cx-panel-head cx-panel-head--between">
-        <span class="cx-title">{{ t('automation.historyTitle') }}</span>
-        <span class="cx-muted cx-reset-desc">{{ t('automation.historyHint') }}</span>
+    <div v-if="canViewAutomation && autoSummary" class="codex-panel" data-testid="codex-auto-history">
+      <div class="codex-between">
+        <span class="codex-title">{{ t('automation.historyTitle') }}</span>
+        <span class="codex-muted codex-reset-desc">{{ t('automation.historyHint') }}</span>
       </div>
-      <div v-if="!historyItems.length" class="cx-muted cx-history-empty" data-testid="codex-auto-history-empty">
+      <div v-if="!historyItems.length" class="codex-muted codex-history-empty" data-testid="codex-auto-history-empty">
         {{ t('automation.historyEmpty') }}
       </div>
-      <ul v-else class="cx-reset-list cx-history-list">
+      <ul v-else class="codex-reset-list codex-history-list">
         <li
           v-for="(item, idx) in historyItems"
           :key="`${item.ts}-${item.kind}-${idx}`"
-          class="cx-history-item"
+          class="codex-history-item"
           data-testid="codex-auto-history-item"
           :data-kind="item.kind"
         >
-          <div class="cx-history-head">
+          <div class="codex-history-head">
             <SBadge size="xs" :tone="item.meta.tone">{{ item.meta.label }}</SBadge>
-            <SDateTime :value="item.ts * 1000" mode="absolute" class="cx-muted cx-num cx-reset-desc" />
+            <SDateTime :value="item.ts * 1000" mode="absolute" class="codex-muted codex-num codex-reset-desc" />
           </div>
-          <div v-if="item.meta.summary" class="cx-muted cx-reset-meta cx-num">{{ item.meta.summary }}</div>
+          <div v-if="item.meta.summary" class="codex-muted codex-reset-meta codex-num">{{ item.meta.summary }}</div>
         </li>
       </ul>
     </div>

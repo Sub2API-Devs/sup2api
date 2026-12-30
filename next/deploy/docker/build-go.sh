@@ -19,7 +19,7 @@ set -eu
 SRC=$1
 OUT=$2
 KEYS=$3
-VERSION=${VERSION:-0.3.31}
+VERSION=${VERSION:-0.3.35}
 KEY_ID=${SUB2API_DEV_KEY_ID:-sub2api-dev}
 if [ -n "${BUILD_MAX_PROCS:-}" ]; then
   case "$BUILD_MAX_PROCS" in
@@ -37,15 +37,6 @@ if [ "${REQUIRE_EXISTING_DEV_KEY:-0}" = 1 ]; then
   }
 fi
 mkdir -p "$OUT/bin" "$OUT/market" "$OUT/builtin"
-CALLER_PWD=$(pwd)
-abs_path() {
-  case "$1" in
-    /*) printf '%s\n' "$1" ;;
-    *) printf '%s/%s\n' "$CALLER_PWD" "$1" ;;
-  esac
-}
-[ -n "${GROK_CLI_BINS_DIR:-}" ] && GROK_CLI_BINS_DIR=$(abs_path "$GROK_CLI_BINS_DIR")
-[ -n "${GROK_CLI_BIN:-}" ] && GROK_CLI_BIN=$(abs_path "$GROK_CLI_BIN")
 cd "$SRC"
 echo "==> go version: $(go version)"
 echo "==> building server $VERSION"
@@ -56,37 +47,8 @@ CLI="$OUT/bin/sub2api-plugin"
 (cd tools/sub2api-plugin && go build -trimpath -ldflags "-s -w -X main.Version=$VERSION" -o "$CLI" .)
 [ "${GO_BINARIES_ONLY:-0}" = 1 ] && exit 0
 
-CLI_STAGE=$(mktemp -d 2>/dev/null || mktemp -d -t sub2api-cli)
-trap 'rm -rf "$CLI_STAGE"' EXIT INT TERM
-
-if [ -n "${GROK_CLI_BINS_DIR:-}" ]; then
-  echo "==> using prebuilt sub2api-grok-cli directory $GROK_CLI_BINS_DIR"
-  export GROK_CLI_BINS_DIR
-elif [ -n "${GROK_CLI_BIN:-}" ]; then
-  echo "==> using prebuilt sub2api-grok-cli from $GROK_CLI_BIN"
-  export GROK_CLI_BIN
-elif command -v cargo >/dev/null 2>&1; then
-  echo "==> building grok-cli (sub2api-grok-cli)"
-  (cd grok-cli && cargo build --release --locked)
-  ext=""
-  [ -f grok-cli/target/release/sub2api-grok-cli.exe ] && ext=".exe"
-  cp "grok-cli/target/release/sub2api-grok-cli$ext" "$CLI_STAGE/sub2api-grok-cli$ext"
-  chmod 0755 "$CLI_STAGE/sub2api-grok-cli$ext"
-  GROK_CLI_BIN="$CLI_STAGE/sub2api-grok-cli$ext"
-  export GROK_CLI_BIN
-fi
-
-if [ "${ALLOW_MISSING_CLI_BRIDGES:-0}" != 1 ]; then
-  if [ -z "${GROK_CLI_BINS_DIR:-}" ] && [ -z "${GROK_CLI_BIN:-}" ]; then
-    echo "::error::missing required grok-build plugin CLI helper (set GROK_CLI_BINS_DIR or GROK_CLI_BIN, or install cargo)" >&2
-    exit 1
-  fi
-  export REQUIRE_EXEC_HELPERS=1
-  if [ -z "${EXEC_PLATFORMS:-}" ] && [ -z "${GROK_CLI_BINS_DIR:-}" ]; then
-    EXEC_PLATFORMS="${TARGETOS:-$(go env GOOS)}/${TARGETARCH:-$(go env GOARCH)}"
-    export EXEC_PLATFORMS
-  fi
-fi
+# A plugin whose manifest declares exec helpers must not be packed without them.
+export REQUIRE_EXEC_HELPERS="${REQUIRE_EXEC_HELPERS:-1}"
 export PATH="$OUT/bin:$PATH"
 
 mkdir -p "$KEYS"
@@ -152,10 +114,14 @@ ls -l "$OUT/market"
 # codex adds the ChatGPT subscription account types (Codex device code and
 # Sign in with Codex, docs/PLUGIN-CODEX.md) on the built-in openai platform:
 # enabled at install; it does nothing until an operator authorizes an account.
-# grok-build (key grok_build) adds the xAI Grok Build subscription and API key
-# account types on the built-in openai platform and its grok_media platform
+# grok-build (key grok_build) adds the xAI Grok Build subscription account
+# types on the built-in openai platform and its grok_media platform
 # (docs/PLUGIN-GROK-BUILD.md): enabled at install; it does nothing until an
-# operator adds an account.
+# operator connects a Grok Hub and adds an account.
+# antigravity adds the Google Antigravity OAuth subscription account type on
+# the built-in gemini platform as a thin adapter to antigravity-hub (zero exec
+# or net.direct permissions, CONTRACTS §181): enabled at install; it does
+# nothing until an operator adds an account.
 #
 # mailer is install-only: it provides the "email" notification channel
 # (CONTRACTS §74.4) and does nothing until an operator sets its SMTP server.
@@ -175,7 +141,7 @@ ls -l "$OUT/market"
 #
 # Intentionally NOT built in: relay (a market-only account type), guard (an
 # optional gateway hook).
-BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation codex grok-build}
+BUILTIN_PLUGINS=${BUILTIN_PLUGINS:-anthropic openai gemini moderation codex grok-build antigravity}
 BUILTIN_PLUGINS_INSTALL_ONLY=${BUILTIN_PLUGINS_INSTALL_ONLY:-mailer dynweight modelcheck newapi sub2api typesafe}
 for name in $BUILTIN_PLUGINS_INSTALL_ONLY; do
   case " $BUILTIN_PLUGINS " in

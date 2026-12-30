@@ -60,7 +60,7 @@ func TestPluginOnEventsPartialAckOnRetryableHubFailure(t *testing.T) {
 	p := newTestPlugin(hub.srv.URL)
 	startPlugin(t, p)
 	var logBuf bytes.Buffer
-	p.log = slog.New(slog.NewTextHandler(&logBuf, nil))
+	p.acct.SetHost(loggingHost{Host: p.Host(), log: slog.New(slog.NewTextHandler(&logBuf, nil))})
 	ctx := context.Background()
 
 	p.acct.StoreHubBinding(ctx, 11, 9011, "cxh_ak_11")

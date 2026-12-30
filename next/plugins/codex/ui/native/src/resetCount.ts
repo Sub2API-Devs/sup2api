@@ -1,8 +1,8 @@
 import { summarizeResetCredits } from './host'
-import { createSummaryCache } from './summaryCache'
+import { createSummaryCache } from '@subhub/plugin-ui'
 
 // The reset count each account list row shows (CodexResetBadge), from POST
-// /reset-credits/summary (summaryCache.ts). The detail tab writes the count
+// /reset-credits/summary (createSummaryCache). The detail tab writes the count
 // it reads live (setResetCount).
 
 const counts = createSummaryCache((ids) => summarizeResetCredits(ids))
@@ -16,3 +16,6 @@ export function setResetCount(id: number, n: number) {
 
 /** Asks for an account's count; the ids asked for in the same tick share one request. */
 export const requestResetCount = (id: number) => counts.request(id)
+
+/** Forgets every count. */
+export const clearResetCounts = () => counts.clear()

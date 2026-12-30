@@ -1,27 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import type { PluginHost } from '@sub2api/host'
-import {
-  autoCreditsFormHint,
-  automationAnswered,
-  automationOf,
-  autoResetFormHint,
-  cachedAutomationDefaults,
-  creditsBadgeView,
-  creditsSnapshotText,
-  formatDays,
-  historyEntryMeta,
-  invalidateAutomation,
-  requestAutomation,
-  resetBadgeTitle,
-  resolveEffectivePolicy
-} from './automation'
+import { autoCreditsFormHint, automationAnswered, automationOf, autoResetFormHint, cachedAutomationDefaults, clearAutomation, creditsBadgeView, creditsSnapshotText, formatDays, historyEntryMeta, invalidateAutomation, requestAutomation, resetBadgeTitle, resolveEffectivePolicy } from './automation'
 import { setHost, type AutomationSummary } from './host'
 
 const t = (key: string, params?: Record<string, unknown>) => (params ? `${key}:${JSON.stringify(params)}` : key)
 
 afterEach(() => {
-  invalidateAutomation()
+  clearAutomation()
   setHost(null)
 })
 
@@ -140,6 +126,10 @@ describe('automation formatting helpers', () => {
   })
 
   it('formats history entries and multi-line badge tooltip', () => {
+    setHost({ i18n: { locale: { value: 'zh' } }, t } as unknown as PluginHost)
+    expect(historyEntryMeta(t, { ts: 99, kind: 'reset_failed', detail: 'upstream_error: no answer / 没有响应: status 500' }).summary).toBe(
+      'upstream_error: 没有响应: status 500'
+    )
     expect(historyEntryMeta(t, { ts: 100, kind: 'reset_ok', windows_reset: 2, remaining_days: 4.5, detail: 'rc_1' })).toEqual({
       tone: 'success',
       label: 'automation.historyKindResetOk',
@@ -196,7 +186,7 @@ describe('automation batch summary cache', () => {
     expect(automationAnswered(10)).toBe(false)
     expect(automationAnswered(11)).toBe(true)
 
-    invalidateAutomation()
+    clearAutomation()
     expect(automationAnswered(11)).toBe(false)
     expect(cachedAutomationDefaults().auto_reset_enabled).toBe(false)
   })

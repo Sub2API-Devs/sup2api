@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 
 	"gorm.io/gorm"
 )
@@ -105,6 +108,72 @@ func (s ProxySpec) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, s.Stri
 func (s ProxySpec) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("protocol", s.Protocol), slog.String("host", s.Host), slog.Int("port", s.Port),
 		slog.String("username", s.Username), slog.Bool("password", s.Password != ""))
+}
+
+// Display is the address of the proxy without its credentials.
+func (s ProxySpec) Display() string {
+	return s.Protocol + "://" + net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+}
+
+// URL is the proxy URL of s, credentials included.
+func (s ProxySpec) URL() *url.URL {
+	u := &url.URL{Scheme: s.Protocol, Host: net.JoinHostPort(s.Host, strconv.Itoa(s.Port))}
+	if s.Username != "" || s.Password != "" {
+		u.User = url.UserPassword(s.Username, s.Password)
+	}
+	return u
+}
+
+// minScrubbedPassword is the shortest password Scrub looks for outside of
+// URLs: a shorter one would blank out ordinary text.
+const minScrubbedPassword = 4
+
+var urlUserinfoRE = regexp.MustCompile(`(://)[^/\s]*@`)
+
+// Scrub removes the credentials of every URL in msg, and the password of s
+// wherever it is quoted.
+func (s ProxySpec) Scrub(msg string) string {
+	msg = urlUserinfoRE.ReplaceAllString(msg, "${1}***@")
+	if len(s.Password) < minScrubbedPassword {
+		return msg
+	}
+	for _, form := range []string{s.Password, url.PathEscape(s.Password), url.QueryEscape(s.Password)} {
+		msg = strings.ReplaceAll(msg, form, ProxyPasswordMask)
+	}
+	return msg
+}
+
+// ProxyLocation is where the exit address of a proxy is.
+type ProxyLocation struct {
+	IP          string `json:"ip"`
+	CountryCode string `json:"country_code"`
+	Timezone    string `json:"timezone"`
+}
+
+// ProxyProbe is what this node found out about a proxy. Location is looked up
+// for the first proxy of a probe that works.
+type ProxyProbe struct {
+	OK        bool
+	Status    int
+	LatencyMs int64
+	IP        string
+	Message   string
+	Location  *ProxyLocation
+}
+
+// ProxyProber tests proxies an account form names, from this node and without
+// storing anything (CONTRACTS §179.7). Implemented by proxy.Service.
+type ProxyProber interface {
+	// SavedProxy is proxy id as it is stored, a disabled one too. The caller
+	// has checked that it may be used.
+	SavedProxy(ctx context.Context, id int64) (ProxyRef, error)
+	// PastedProxies parses an address: one proxy when it has a scheme, else
+	// one per protocol it is tried as (socks5, http, https). manage is the
+	// caller's proxy:manage: it must be able to create proxies, and to save
+	// one at a private address when this is one.
+	PastedProxies(ctx context.Context, raw string, manage DataScope) ([]ProxyRef, error)
+	// ProbeProxies tests every proxy at once, answering in their order.
+	ProbeProxies(ctx context.Context, refs []ProxyRef) []ProxyProbe
 }
 
 // ProxyResolver finds or creates the proxy row matching a parsed proxy URL

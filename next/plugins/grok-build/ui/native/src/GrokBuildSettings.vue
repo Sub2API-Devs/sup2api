@@ -1,71 +1,36 @@
 <script setup lang="ts">
-import { SInput, SSettingRow, SSettingsGroup, SSettingsPage, usePluginSettings } from '@sub2api/ui'
-import { useGrokBuildHost } from './host'
-import { SETTINGS_DEFAULTS, SETTINGS_RULES, type GrokBuildSettingsValue } from './settings'
+// Plugin settings (manifest ui.settings.component): the connection to Grok Hub, which Sup2API stores, the import of
+// older accounts, and the settings Grok Hub owns.
+import { SSettingsPage } from '@sub2api/ui'
+import { HubConnectionGroup, HubRemoteGroups, useHubPluginSettings } from '@subhub/plugin-ui'
+import GrokLegacySync from './GrokLegacySync.vue'
+import GrokRemoteSettings from './GrokRemoteSettings.vue'
+import { fetchHubSettings, hubUi, saveHubSettings, testHubConnection, useGrokBuildHost } from './host'
+import { GROK_HUB, REMOTE_DEFAULTS, settingsRules } from './settings'
 
-const host = useGrokBuildHost()
-const t = host.t
-const settings = usePluginSettings<GrokBuildSettingsValue>({
-  pluginKey: host.plugin.key,
-  api: host.api,
-  rules: SETTINGS_RULES,
-  defaults: SETTINGS_DEFAULTS,
+const { t } = useGrokBuildHost()
+const form = useHubPluginSettings({
+  ui: hubUi,
+  remoteDefaults: REMOTE_DEFAULTS,
+  rules: settingsRules(t),
+  fetchRemote: fetchHubSettings,
+  saveRemote: saveHubSettings,
 })
+const { settings, remoteLocked } = form
 </script>
 
 <template>
   <SSettingsPage :settings="settings">
-    <SSettingsGroup>
-      <SSettingRow prop="client_version" :label="t('settings.clientVersion')" :description="t('settings.clientVersionHint')">
-        <SInput
-          v-bind="settings.bind('client_version')"
-          mono
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="1.0.45"
-          data-testid="grok-build-settings-client-version"
-        />
-      </SSettingRow>
-      <SSettingRow prop="client_identifier" :label="t('settings.clientIdentifier')" :description="t('settings.clientIdentifierHint')">
-        <SInput
-          v-bind="settings.bind('client_identifier')"
-          mono
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="grok-shell"
-          data-testid="grok-build-settings-client-identifier"
-        />
-      </SSettingRow>
-      <SSettingRow prop="user_agent" :label="t('settings.userAgent')" :description="t('settings.userAgentHint')">
-        <SInput
-          v-bind="settings.bind('user_agent')"
-          mono
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="grok-shell/1.0.45 (linux; x86_64)"
-          data-testid="grok-build-settings-user-agent"
-        />
-      </SSettingRow>
-      <SSettingRow prop="session_pool_size" :label="t('settings.sessionPoolSize')" :description="t('settings.sessionPoolSizeHint')">
-        <SInput
-          v-bind="settings.bindNumber('session_pool_size')"
-          type="number"
-          :min="0"
-          :max="64"
-          placeholder="4"
-          data-testid="grok-build-settings-session-pool-size"
-        />
-      </SSettingRow>
-      <SSettingRow prop="session_ttl_minutes" :label="t('settings.sessionTtlMinutes')" :description="t('settings.sessionTtlMinutesHint')">
-        <SInput
-          v-bind="settings.bindNumber('session_ttl_minutes')"
-          type="number"
-          :min="5"
-          :max="1440"
-          placeholder="240"
-          data-testid="grok-build-settings-session-ttl-minutes"
-        />
-      </SSettingRow>
-    </SSettingsGroup>
+    <HubConnectionGroup
+      :ui="hubUi"
+      :rules="GROK_HUB"
+      :form="form"
+      :test="testHubConnection"
+      address-placeholder="http://127.0.0.1:18910"
+    />
+    <GrokLegacySync :disabled="remoteLocked" />
+    <HubRemoteGroups :ui="hubUi" :form="form">
+      <GrokRemoteSettings :settings="settings" />
+    </HubRemoteGroups>
   </SSettingsPage>
 </template>

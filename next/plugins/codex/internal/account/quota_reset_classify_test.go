@@ -120,7 +120,7 @@ func TestQuotaAndResetCreditsAndSummary(t *testing.T) {
 			},
 		},
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return rh }
+	h.svc.SetHost(rh)
 
 	rList := h.Do("POST", "/reset-credits/list", nil, ResetCreditsRequest{AccountID: 7})
 	if rList.GetStatus() != 200 || rc.lastURL != "https://hub.codex.test/api/v1/account/reset-credits" {
@@ -214,7 +214,7 @@ func TestClassifyErrorAllCategories(t *testing.T) {
 			name:       "401 codex-hub invalid_api_key disables shadow account",
 			status:     401,
 			body:       `{"error":{"code":"invalid_api_key","message":"revoked cxh_ak"}}`,
-			wantAction: fail, wantEffect: dis, wantCode: "invalid_api_key",
+			wantAction: fail, wantEffect: cool, wantAutoDis: true, wantCode: "invalid_api_key",
 		},
 		{
 			name:       "401 upstream token_expired cools down 5m",
@@ -226,38 +226,32 @@ func TestClassifyErrorAllCategories(t *testing.T) {
 			name:       "404 codex-hub account_not_found fails over and disables shadow account",
 			status:     404,
 			body:       `{"error":{"code":"account_not_found","message":"deleted in hub"}}`,
-			wantAction: fail, wantEffect: dis, wantCode: "account_not_found",
-		},
-		{
-			name:       "403 codex-hub account_disabled fails over with 5m cooldown",
-			status:     403,
-			body:       `{"error":{"code":"account_disabled","message":"disabled in hub"}}`,
-			wantAction: fail, wantEffect: cool, wantCode: "account_disabled",
+			wantAction: fail, wantEffect: cool, wantAutoDis: true, wantCode: "account_not_found",
 		},
 		{
 			name:       "403 codex-hub cross_account_denied disables shadow account",
 			status:     403,
 			body:       `{"error":{"code":"cross_account_denied","message":"wrong account"}}`,
-			wantAction: fail, wantEffect: dis, wantCode: "cross_account_denied",
+			wantAction: fail, wantEffect: cool, wantAutoDis: true, wantCode: "cross_account_denied",
 		},
 		{
 			name:       "503 codex-hub websocket_disabled fails over with 0s cooldown",
 			status:     503,
 			body:       `{"error":{"code":"websocket_disabled","message":"ws disabled"}}`,
-			wantAction: fail, wantEffect: none, wantCode: "websocket_disabled",
+			wantAction: fail, wantEffect: none, wantCode: "websocket_disabled", wantLocal: true,
 		},
 		{
 			name:       "503 codex-hub local_bridge_unavailable fails over with 10s cooldown",
 			status:     503,
 			body:       `{"error":{"code":"local_bridge_unavailable","message":"bridge restarting"}}`,
-			wantAction: fail, wantEffect: cool, wantCode: "local_bridge_unavailable",
+			wantAction: fail, wantEffect: cool, wantCode: "local_bridge_unavailable", wantLocal: true,
 		},
 		{
-			name:       "403 W-16 workspace denied via x-error-json detail.code permanently disables",
+			name:       "403 W-16 workspace denied via x-error-json detail.code disables",
 			status:     403,
 			headers:    map[string]string{"x-error-json": xErr(`{"detail":{"code":"invalid_workspace_selected"}}`)},
 			body:       `{"message":"forbidden"}`,
-			wantAction: fail, wantEffect: dis, wantCode: "invalid_workspace_selected",
+			wantAction: fail, wantEffect: dis, wantCode: "invalid_workspace_selected", wantAutoDis: true,
 		},
 		{
 			name:       "403 request_authorization_denied in body returns to client",

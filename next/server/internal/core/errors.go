@@ -75,7 +75,10 @@ var (
 	ErrRateLimited        = NewError(http.StatusTooManyRequests, "rate_limited", "too many requests")
 	ErrNoAvailableAccount = NewError(http.StatusServiceUnavailable, "no_available_account", "no available account")
 	ErrPluginUnavailable  = NewError(http.StatusServiceUnavailable, "plugin_unavailable", "plugin unavailable")
-	ErrUnavailable        = NewError(http.StatusServiceUnavailable, "unavailable", "service unavailable")
+	// ErrProxyTestUnavailable: the plugin could not have a proxy tested, e.g.
+	// because the service it asks is not configured (CONTRACTS §179.7).
+	ErrProxyTestUnavailable = NewError(http.StatusBadRequest, "proxy_test_unavailable", "the proxy cannot be tested")
+	ErrUnavailable          = NewError(http.StatusServiceUnavailable, "unavailable", "service unavailable")
 	// ErrBillingUnavailable: the billing circuit breaker is open - the
 	// ledger cannot record what requests cost, so none is admitted until
 	// it can again (CONTRACTS §170).

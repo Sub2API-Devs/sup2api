@@ -6,13 +6,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/tidwall/gjson"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 const untilUTC = "2026-12-02T10:30:52Z"
@@ -115,9 +114,9 @@ func TestSubscriptionSummaryRouteAndHubSummariesBackfill(t *testing.T) {
 	rawKey99 := "cxh_ak_bare_99"
 	rawKey100 := "cxh_ak_bare_100"
 	rawKey101 := "cxh_ak_unknown_101"
-	kh99 := hashAccountKey(rawKey99)
-	kh100 := hashAccountKey(rawKey100)
-	kh101 := hashAccountKey(rawKey101)
+	kh99 := subhubclient.NormalizeKeyHash(rawKey99)
+	kh100 := subhubclient.NormalizeKeyHash(rawKey100)
+	kh101 := subhubclient.NormalizeKeyHash(rawKey101)
 	spy.addAccount(99, `{"account_api_key":"`+rawKey99+`"}`)
 	spy.addAccount(100, `{"account_api_key":"`+rawKey100+`"}`)
 	spy.addAccount(101, `{"account_api_key":"`+rawKey101+`"}`)
@@ -174,15 +173,15 @@ func TestSubscriptionSummaryRouteAndHubSummariesBackfill(t *testing.T) {
 	if counts, _ := h.svc.LoadResetCounts(ctx, []int64{99, 100}); counts["99"].AvailableCount != 2 || counts["100"].UpdatedAt != 0 {
 		t.Fatalf("unexpected reset counts from batch summaries: %+v", counts)
 	}
-	// Within 30s negative memo window, 101 does not hammer Hub; after 31s it retries and fills!
+	// Within the 30s negative memo 101 does not hammer the hub; saving the plugin settings ends it.
 	allow101 = true
 	_, _ = summary(map[string]any{"account_ids": []int64{99, 100, 101}})
 	if summaryCalls != 1 {
 		t.Fatalf("expected 30s negative memo to suppress immediate re-fetch, calls=%d", summaryCalls)
 	}
-	h.now = h.now.Add(31 * time.Second)
+	h.svc.ClearSubscriptionNegativeMemos()
 	if _, outRetry := summary(map[string]any{"account_ids": []int64{101}}); summaryCalls != 2 || outRetry.Accounts["101"].Plan != "plus" {
-		t.Fatalf("expected 101 backfilled after 31s negative memo expiry: calls=%d %+v", summaryCalls, outRetry)
+		t.Fatalf("expected 101 backfilled without its negative memo: calls=%d %+v", summaryCalls, outRetry)
 	}
 	if counts, _ := h.svc.LoadResetCounts(ctx, []int64{101}); counts["101"].UpdatedAt == 0 || counts["101"].AvailableCount != 0 {
 		t.Fatalf("expected valid RFC3339 reset_credits_updated_at to cache 0 reset count: %+v", counts)
@@ -202,7 +201,7 @@ func TestSubscriptionSummaryRouteAndHubSummariesBackfill(t *testing.T) {
 	if r := h.DoAs(0, http.MethodPost, "/subscription/summary", nil, map[string]any{"account_ids": []int64{7}}); r.GetStatus() != http.StatusUnauthorized {
 		t.Errorf("no caller = %d", r.GetStatus())
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return nil }
+	h.svc.SetHost(nil)
 	if r, _ := summary(map[string]any{"account_ids": []int64{7}}); r.GetStatus() != http.StatusServiceUnavailable {
 		t.Errorf("no host = %d", r.GetStatus())
 	}

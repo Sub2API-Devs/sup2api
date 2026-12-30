@@ -1,12 +1,12 @@
 import type { StatusTone, Tone } from '@sub2api/ui'
-import { formatUnknownPlanLabel, KNOWN_PLANS, normalizePlanType } from './flow'
+import { formatUnknownPlanLabel, KNOWN_PLANS, normalizePlanType } from './plans'
 import { summarizeSubscriptions, type Subscription } from './host'
-import { createSummaryCache } from './summaryCache'
+import { createSummaryCache } from '@subhub/plugin-ui'
 
 // The ChatGPT plan and billing-period end of the codex accounts
 // (docs/PLUGIN-CODEX.md §54): the list badge (CodexPlanBadge) and the detail
 // card read the plugin's cached snapshots through POST /subscription/summary
-// (summaryCache.ts), never OpenAI. The end is the snapshot of the last token
+// (createSummaryCache), never OpenAI. The end is the snapshot of the last token
 // refresh: a passed end of a paid plan may have renewed already, so it is
 // "to verify", not "expired".
 
@@ -20,8 +20,8 @@ export const subscriptionAnswered = (id: number) => subs.answered(id)
 export const requestSubscription = (id: number) => subs.request(id)
 /** Updates an account's cached subscription snapshot in-memory. */
 export const setSubscription = (id: number, value: Subscription) => subs.set(id, value)
-/** Clears one account's cached subscription snapshot, or the entire cache when `id` is omitted. */
-export const invalidateSubscriptions = (id?: number) => subs.invalidate(id)
+/** Forgets every snapshot. */
+export const clearSubscriptions = () => subs.clear()
 
 const DAY_MS = 86_400_000
 const SOON_DAYS = 7

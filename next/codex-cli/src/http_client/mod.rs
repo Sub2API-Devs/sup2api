@@ -18,7 +18,9 @@ use mini_moka::sync::Cache;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-pub(crate) use codec::{compress_zstd_for_url, decode_body_bounded, should_compress_zstd};
+pub(crate) use codec::{
+    compress_zstd_body, compress_zstd_for_url, decode_body_bounded, should_compress_zstd,
+};
 pub use codec::{
     format_reqwest_error, has_compressed_content_encoding, read_decoded_body, response_headers_vec,
 };
@@ -36,7 +38,7 @@ pub(crate) use crate::header_order::{
 };
 pub(crate) use crate::net_policy::normalize_proxy_url;
 use crate::net_policy::{
-    build_redirect_policy, ensure_public_resolved_host, extract_private_proxy_domain_host,
+    build_redirect_policy, check_proxied_target, extract_private_proxy_domain_host,
     validate_url_policy, GuardedDnsResolver,
 };
 use crate::scope::resolve_http_pool_scope;
@@ -188,7 +190,7 @@ fn build_outbound_headers(
     Ok((header_map, has_content_encoding))
 }
 
-fn prepare_outbound_body(
+async fn prepare_outbound_body(
     spec: &HttpRequestSpec,
     method: &Method,
     parsed_url: &Url,
@@ -206,13 +208,13 @@ fn prepare_outbound_body(
     if let Some(reordered) = maybe_reordered {
         if should_compress_zstd(spec, method, parsed_url, false, &reordered) {
             header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-            return Bytes::from(compress_zstd_for_url(parsed_url, &reordered));
+            return compress_zstd_body(parsed_url, Bytes::from(reordered)).await;
         }
         return Bytes::from(reordered);
     }
     if should_compress_zstd(spec, method, parsed_url, has_content_encoding, &body) {
         header_map.insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-        return Bytes::from(compress_zstd_for_url(parsed_url, body.as_ref()));
+        return compress_zstd_body(parsed_url, body).await;
     }
     body
 }
@@ -243,7 +245,7 @@ fn apply_endpoint_header_order(
     }
 }
 
-async fn validate_target_and_proxy(
+fn validate_target_and_proxy(
     spec: &HttpRequestSpec,
     parsed_url: &Url,
 ) -> Result<Option<String>, String> {
@@ -263,19 +265,10 @@ async fn validate_target_and_proxy(
         )?),
         None => None,
     };
-    if !spec.allow_private {
-        validate_url_policy(parsed_url, false, false)?;
-        if proxy.is_some() {
-            let target_host = parsed_url
-                .host_str()
-                .unwrap_or_default()
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim_end_matches('.');
-            ensure_public_resolved_host(target_host).await?;
-        }
-    } else {
-        validate_url_policy(parsed_url, true, false)?;
+    validate_url_policy(parsed_url, spec.allow_private, false)?;
+    if let Some(proxy) = &proxy {
+        let host = parsed_url.host_str().unwrap_or_default();
+        check_proxied_target(host, proxy, spec.allow_private)?;
     }
     Ok(proxy)
 }
@@ -464,7 +457,7 @@ impl CodexHttpPool {
         obs_proxy_fp: Option<&str>,
     ) -> Result<(reqwest::Response, Option<TurnClientLease>), String> {
         let parsed_url = Url::parse(&spec.url).map_err(|e| format!("invalid URL: {e}"))?;
-        let proxy = validate_target_and_proxy(spec, &parsed_url).await?;
+        let proxy = validate_target_and_proxy(spec, &parsed_url)?;
         let method = Method::from_bytes(spec.method.trim().as_bytes())
             .map_err(|e| format!("invalid HTTP method: {e}"))?;
         let scope = resolve_http_pool_scope(
@@ -485,7 +478,8 @@ impl CodexHttpPool {
             has_content_encoding,
             &mut header_map,
             body,
-        );
+        )
+        .await;
 
         let custom_ca = cached_custom_ca()?;
         let tls =

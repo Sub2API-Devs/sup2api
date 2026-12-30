@@ -10,6 +10,7 @@ import (
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 type listPolicyHost struct {
@@ -80,7 +81,7 @@ func TestValidateAccountSettingsAndNormalization(t *testing.T) {
 		{"non-object", `[]`, ""},
 		{"malformed", `{bad`, ""},
 		{"unknown key", `{"extra_key":true}`, "extra_key"},
-		{"per-account base_url rejected", `{"base_url":"51.81.184.226:18900"}`, "base_url"},
+		{"per-account base_url rejected", `{"base_url":"198.51.100.10:18900"}`, "base_url"},
 		{"bad reset mode", `{"auto_reset_mode":"always"}`, "auto_reset_mode"},
 		{"reset mode non-string", `{"auto_reset_mode":true}`, "auto_reset_mode"},
 		{"bad credits mode", `{"auto_credits_mode":"never"}`, "auto_credits_mode"},
@@ -120,7 +121,7 @@ func TestPolicySyncZeroAuditAndAutomationRoutes(t *testing.T) {
 			},
 		},
 	}
-	h.svc.hostFn = func() pluginsdk.Host { return lh }
+	h.svc.SetHost(lh)
 
 	// Pre-bind hub_binding entries in KV so SyncAccountPolicies resolves remote summaries with 0 Host.Account calls!
 	h.svc.StoreHubBinding(ctx, 11, 1011, "cxh_ak_11")
@@ -131,7 +132,7 @@ func TestPolicySyncZeroAuditAndAutomationRoutes(t *testing.T) {
 	mode11Credits := "on"
 	h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
 		switch {
-		case strings.HasSuffix(in.GetUrl(), HubSettingsPath) && in.GetMethod() == http.MethodGet:
+		case strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath) && in.GetMethod() == http.MethodGet:
 			return &pluginv1.ExecutionHTTPResponse{
 				Status: 200,
 				Body: []byte(`{"data":{
@@ -141,7 +142,7 @@ func TestPolicySyncZeroAuditAndAutomationRoutes(t *testing.T) {
 					"auto_credits_enabled": false
 				}}`),
 			}, nil
-		case strings.HasSuffix(in.GetUrl(), HubAccountsSummariesPath) && in.GetMethod() == http.MethodPost:
+		case strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountsSummariesPath) && in.GetMethod() == http.MethodPost:
 			body := `{"data":{"by_id":{
 				"1011":{"account_id":1011,"auto_reset_mode":"` + mode11Reset + `","auto_credits_mode":"` + mode11Credits + `"},
 				"1012":{"account_id":1012,"auto_reset_mode":"off","auto_reset_threshold_dir":"lte","auto_reset_days":1.5,"auto_credits_mode":"inherit"},
@@ -229,12 +230,12 @@ func TestPolicySyncZeroAuditAndAutomationRoutes(t *testing.T) {
 	// EventAccountUpdated with "settings" refreshes policies from codex-hub; EventAccountDeleted cleans KV & memory.
 	mode11Reset = "off"
 	mode11Credits = "off"
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{{Type: EventAccountUpdated, AccountID: 11, ChangedFields: []string{"settings"}}})
+	h.handleEvents(AccountEvent{Type: EventAccountUpdated, AccountID: 11, ChangedFields: []string{"settings"}})
 	if pol := h.svc.ResolvePolicy(11); pol.EffectiveAutoReset || pol.EffectiveAutoCredits {
 		t.Fatalf("policy not refreshed from codex-hub on account.updated(settings): %+v", pol)
 	}
 
-	h.svc.HandleAccountEvents(ctx, []AccountEvent{{Type: EventAccountDeleted, AccountID: 11}})
+	h.handleEvents(AccountEvent{Type: EventAccountDeleted, AccountID: 11})
 	sumAfterDel := h.Do(http.MethodPost, AutomationSummaryPath, nil, map[string]any{
 		"account_ids":     []int64{11},
 		"include_history": true,

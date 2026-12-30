@@ -49,7 +49,7 @@ func TestManifestShape(t *testing.T) {
 	// Plugin protocol 4; the thin codex-hub adapter needs ticketless route fetches
 	// via ui.settings.upstreamFields + SendAccountRequest + ReadPluginAccount +
 	// KVCompareAndSwap, core >= 0.3.31.
-	if m.HostCompat != ">=0.3.31 <0.4.0" {
+	if m.HostCompat != ">=0.3.34 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -82,7 +82,7 @@ func TestManifestShape(t *testing.T) {
 	if !slices.Equal(caps, wantCaps) {
 		t.Fatalf("capabilities = %v, want %v", caps, wantCaps)
 	}
-	wantEvents := []string{"account.created", "account.updated", "account.status_changed", "account.deleted"}
+	wantEvents := []string{"account.created", "account.updated", "account.deleted"}
 	if m.Events == nil || !slices.Equal(m.Events.Subscribe, wantEvents) {
 		t.Fatalf("events = %+v", m.Events)
 	}
@@ -100,6 +100,9 @@ func TestManifestShape(t *testing.T) {
 		t.Errorf("account type labels must tell the two logins apart: %v %v", m.AccountTypes[0].Label, m.AccountTypes[1].Label)
 	}
 	for _, at := range m.AccountTypes {
+		if !at.ProxyTest {
+			t.Errorf("%s: codex-hub does not test its proxies", at.ID)
+		}
 		if at.Label["en"] != typeLabels[at.ID][0] || at.Label["zh"] != typeLabels[at.ID][1] {
 			t.Errorf("%s label = %v, want %v", at.ID, at.Label, typeLabels[at.ID])
 		}
@@ -223,6 +226,7 @@ func TestManifestShape(t *testing.T) {
 		{http.MethodPost, "/reset-credits/consume", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsUpdate, From: []string{manifest.AccountActionIDs}}},
 		{http.MethodPost, "/reset-credits/summary", "codex:reset", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodPost, "/subscription/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
+		{http.MethodPost, "/issue/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 		{http.MethodGet, "/automation/defaults", "codex:view", nil},
 		{http.MethodPost, "/automation/summary", "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_ids"}}},
 	}
@@ -272,6 +276,7 @@ func TestManifestShape(t *testing.T) {
 	// The plan badge sits before the reset badge in the same quota cell.
 	wantSlots := [][3]string{
 		{"account.list.quota", "CodexPlanBadge", "codex:view"},
+		{"account.list.quota", "CodexIssueBadge", "codex:view"},
 		{"account.list.quota", "CodexResetBadge", "codex:reset"},
 		{"account.detail.tabs", "CodexResetTab", "codex:reset"},
 	}

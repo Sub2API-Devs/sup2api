@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -20,11 +21,11 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if err := dec.Decode(&m); err != nil {
 		t.Fatalf("manifest.json decode: %v", err)
 	}
-	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.3.3" || m.Runtime != "grpc" {
+	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.2" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
-	// Core 0.3.5: QuotaResult.automatic_state and clear_reason_prefix (CONTRACTS §159.5).
-	if m.HostCompat != ">=0.3.5 <0.4.0" {
+	// Core 0.3.34: the first to take accountTypes[].proxyTest (CONTRACTS §179.7).
+	if m.HostCompat != ">=0.3.34 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -51,6 +52,9 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	// Every type queries its credits on a force refresh only (no autoRefresh),
 	// keyed by billing period (quota.go periodWindowKey).
 	for _, at := range m.AccountTypes {
+		if !at.ProxyTest {
+			t.Errorf("%s: grok-hub does not test its proxies", at.ID)
+		}
 		q := at.Quota
 		if q == nil || !q.Query || q.AutoRefresh || len(q.Headers) != 0 || len(q.Events) != 0 {
 			t.Errorf("%s quota = %+v, want query without autoRefresh", at.ID, q)
@@ -75,8 +79,16 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if len(m.Platforms) != 1 || m.Platforms[0].ID != "grok_media" {
 		t.Fatalf("platforms = %+v", m.Platforms)
 	}
-	var sawTTS bool
+	var sawTTS, sawSTT bool
 	for _, ep := range m.Platforms[0].Endpoints {
+		if ep.ID == "audio_stt" {
+			sawSTT = true
+			if ep.Request.ModelSource != "plugin" || !ep.Request.Multipart {
+				t.Errorf("audio_stt request = %+v, want modelSource=plugin and multipart", ep.Request)
+			}
+		} else if ep.Request.Multipart {
+			t.Errorf("%s takes forms", ep.ID)
+		}
 		if ep.ID == "audio_tts" {
 			sawTTS = true
 			if ep.Request.ModelSource != "plugin" || ep.Request.ModelPath != "" {
@@ -84,8 +96,8 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 			}
 		}
 	}
-	if !sawTTS {
-		t.Fatal("missing audio_tts endpoint")
+	if !sawTTS || !sawSTT {
+		t.Fatalf("missing audio endpoints: tts %v, stt %v", sawTTS, sawSTT)
 	}
 
 	perms := map[string]manifest.HostPermission{}
@@ -95,21 +107,74 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 		}
 		perms[hp.ID] = hp
 	}
-	for _, id := range []string{"platform.register", "gateway.endpoint", "routes.admin", "kv", "lock", "ui.native", "exec", "net.direct"} {
+	want := []string{"platform.register", "gateway.endpoint", "accounts.auto_state", "kv", "lock", "events", "routes.admin", "ui.native"}
+	for _, id := range want {
 		if _, ok := perms[id]; !ok {
 			t.Errorf("missing host permission %q", id)
 		}
 	}
-	if _, ok := perms["net"]; ok {
-		t.Errorf("platform plugin must not declare plain net: %+v", perms["net"])
+	// No process, no network of its own: everything goes to grok-hub through the host.
+	if len(perms) != len(want) || len(m.ExternalServices) != 0 {
+		t.Errorf("host permissions = %v, external services = %v", perms, m.ExternalServices)
 	}
-	if len(perms) != 8 {
-		t.Errorf("host permissions = %v", perms)
+	if scope := perms["accounts.auto_state"].Scope; len(scope) != 1 || scope["types"] != "own" {
+		t.Errorf("accounts.auto_state scope = %v", scope)
 	}
-	if bins, ok := check.StringList(perms["exec"].Scope, "binaries"); !ok || !slices.Equal(bins, []string{"runtimes/{os}-{arch}/sub2api-grok-cli"}) {
-		t.Errorf("exec scope = %v", perms["exec"].Scope)
+}
+
+// The hub's address is an address of the plugin settings, not of an account,
+// and every secret of an account is masked.
+func TestManifestIsAThinHubPlugin(t *testing.T) {
+	var m manifest.Manifest
+	if err := json.Unmarshal(manifestJSON, &m); err != nil {
+		t.Fatal(err)
 	}
-	if len(perms["net.direct"].Scope) != 0 {
-		t.Errorf("net.direct scope = %v, want none", perms["net.direct"].Scope)
+	st := m.UI.Settings
+	if st == nil || !slices.Equal(st.UpstreamFields, []string{"hub_base_url"}) || len(st.Secrets) != 1 || st.Secrets[0].Path != "hub_api_key" {
+		t.Errorf("ui.settings = %+v", st)
+	}
+	subscribed := []string{"account.created", "account.updated", "account.deleted"}
+	if m.Events == nil || !slices.Equal(m.Events.Subscribe, subscribed) || m.Events.BatchSize != 100 {
+		t.Errorf("events = %+v", m.Events)
+	}
+	for _, at := range m.AccountTypes {
+		if len(at.UpstreamFields)+len(at.SettingsFields)+len(at.GuardedSettings) != 0 || at.Refresh != nil || !at.ModelAvailability {
+			t.Errorf("%s still has upstream, settings or refresh of its own: %+v", at.ID, at)
+		}
+		if !slices.Equal(at.SensitiveFields, []string{"account_api_key", "access_token", "refresh_token", "id_token"}) {
+			t.Errorf("%s sensitiveFields = %v", at.ID, at.SensitiveFields)
+		}
+		for _, pl := range at.Platforms {
+			if pl.Platform == "openai" && !slices.Equal(pl.PassHeaders, []string{"session-id", "x-claude-code-session-id", "x-client-request-id"}) {
+				t.Errorf("%s passHeaders = %v", at.ID, pl.PassHeaders)
+			}
+		}
+	}
+	routes := map[string]manifest.Route{}
+	for _, r := range m.Routes {
+		routes[r.Method+" "+r.Path] = r
+	}
+	for name, action := range map[string]string{"POST /account/remote": "read", "POST /billing/probe": "read", "POST /account/import-legacy": "update"} {
+		if r := routes[name]; r.Accounts == nil || r.Accounts.Action != action || !slices.Equal(r.Accounts.From, []string{"body:account_id"}) {
+			t.Errorf("%s accounts = %+v, want %s", name, r.Accounts, action)
+		}
+	}
+	if r := routes["POST /issue/summary"]; r.Scope != "admin" || r.Permission != "grok_build:view" || r.Accounts == nil ||
+		r.Accounts.Action != "read" || !slices.Equal(r.Accounts.From, []string{"body:account_ids"}) {
+		t.Errorf("/issue/summary = %+v, accounts %+v", r, r.Accounts)
+	}
+	types := []string{grokbuild.TypeOAuth, grokbuild.TypeDevice, grokbuild.TypeSSO}
+	slots := map[string]manifest.Slot{}
+	for _, s := range m.UI.Slots {
+		slots[s.Component] = s
+	}
+	if s := slots["GrokBuildIssueBadge"]; len(m.UI.Slots) != 2 || s.Slot != "account.list.quota" || s.Permission != "grok_build:view" || !slices.Equal(s.AccountTypes, types) {
+		t.Errorf("slots = %+v", m.UI.Slots)
+	}
+	if len(routes) != 13 {
+		t.Errorf("routes = %d", len(routes))
+	}
+	if word := regexp.MustCompile(`(?i)遥测|伪装|仿真|模拟|telemetry|disguise|impersonat|spoof|simulat`).Find(manifestJSON); word != nil {
+		t.Errorf("the manifest says %q", word)
 	}
 }

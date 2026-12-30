@@ -3,6 +3,7 @@ import type { Tone } from '@sub2api/ui'
 import {
   summarizeAutomation,
   type AccountAutomationPolicy,
+  localizeMessage,
   type AccountAutomationSummary,
   type AutoHistoryEntry,
   type AutomationDefaults,
@@ -11,7 +12,7 @@ import {
   type ThresholdDir
 } from './host'
 import { DEFAULT_AUTOMATION } from './settings'
-import { createSummaryCache } from './summaryCache'
+import { createSummaryCache } from '@subhub/plugin-ui'
 
 // Cached per-account automation summaries (POST /automation/summary) and pure
 // policy resolution / formatting helpers shared by CodexAuthForm,
@@ -51,9 +52,12 @@ export const automationAnswered = (id: number) => summaries.answered(id)
 export const requestAutomation = (id: number) => summaries.request(id)
 export const setAccountAutomation = (id: number, summary: AccountAutomationSummary) => summaries.set(id, summary)
 
-export function invalidateAutomation(id?: number) {
-  summaries.invalidate(id)
-  if (id === undefined) latestDefaults.value = { ...DEFAULT_AUTOMATION }
+export const invalidateAutomation = (id: number) => summaries.invalidate(id)
+
+/** Forgets every summary and the defaults. */
+export function clearAutomation() {
+  summaries.clear()
+  latestDefaults.value = { ...DEFAULT_AUTOMATION }
 }
 
 function normalizeAutoMode(v: unknown): AutoMode {
@@ -219,7 +223,7 @@ export function historyEntryMeta(t: T, entry: AutoHistoryEntry): HistoryEntryMet
     parts.push(t('automation.historyCreditsBalance', { balance: entry.credits_balance.trim() }))
   }
   if (entry.detail?.trim()) {
-    parts.push(entry.detail.trim())
+    parts.push(localizeMessage(entry.detail.trim()))
   } else if (entry.outcome?.trim()) {
     parts.push(entry.outcome.trim())
   }

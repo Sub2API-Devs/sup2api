@@ -31,10 +31,10 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 		t.Errorf("check.Validate %s: %s (%s)", f.Field, f.Message, f.Code)
 	}
 
-	if m.Version != "0.9.6" || Version != "0.9.6" {
-		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.9.6", m.Version, Version)
+	if m.Version != "0.9.10" || Version != "0.9.10" {
+		t.Fatalf("manifest version = %q, plugin Version = %q, want 0.9.10", m.Version, Version)
 	}
-	wantEvents := []string{"account.created", "account.updated", "account.status_changed", "account.deleted"}
+	wantEvents := []string{"account.created", "account.updated", "account.deleted"}
 	if m.Events == nil || !slices.Equal(m.Events.Subscribe, wantEvents) {
 		t.Fatalf("events.subscribe = %+v, want %v", m.Events, wantEvents)
 	}
@@ -71,8 +71,10 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 		if !slices.Equal(at.SensitiveFields, wantSensitive) {
 			t.Errorf("accountType %s sensitiveFields = %v, want %v", at.ID, at.SensitiveFields, wantSensitive)
 		}
-		if slices.Contains(at.DefaultModels, "gpt-5.6-sol") {
-			t.Errorf("accountType %s defaultModels must not contain retired gpt-5.6-sol: %v", at.ID, at.DefaultModels)
+		for _, retired := range []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.5"} {
+			if slices.Contains(at.DefaultModels, retired) {
+				t.Errorf("accountType %s defaultModels must not contain retired %s: %v", at.ID, retired, at.DefaultModels)
+			}
 		}
 		if len(at.Platforms) != 1 || !slices.Equal(at.Platforms[0].PassHeaders, PassHeaders) {
 			t.Errorf("accountType %s passHeaders mismatch: %+v", at.ID, at.Platforms)
@@ -140,7 +142,7 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 			t.Errorf("registered runtime capability %s missing from %v", c, h.Info.GetCapabilities())
 		}
 	}
-	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"hub_base_url":"51.81.184.226:18900","native_websocket_enabled":false}`)}); err != nil {
+	if err := p.Configure(context.Background(), pluginsdk.Config{JSON: json.RawMessage(`{"hub_base_url":"198.51.100.10:18900","native_websocket_enabled":false}`)}); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
 	if p.UpstreamWebSocket() {
@@ -169,12 +171,12 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 		}
 	}
 	normCfg, vErr := p.ValidateSettings(context.Background(), pluginsdk.Config{
-		JSON: json.RawMessage(`{"hub_base_url":" 51.81.184.226:18900/ ","hub_api_key":"cxh_adm_1","session_pool_size":16,"native_websocket_enabled":false}`),
+		JSON: json.RawMessage(`{"hub_base_url":" 198.51.100.10:18900/ ","hub_api_key":"cxh_adm_1","session_pool_size":16,"native_websocket_enabled":false}`),
 	})
 	if vErr != nil {
 		t.Fatalf("ValidateSettings: %v", vErr)
 	}
-	if string(normCfg) != `{"hub_api_key":"cxh_adm_1","hub_base_url":"http://51.81.184.226:18900"}` {
+	if string(normCfg) != `{"hub_api_key":"cxh_adm_1","hub_base_url":"http://198.51.100.10:18900"}` {
 		t.Fatalf("expected connection-only normalized JSON, got norm=%s", normCfg)
 	}
 	if preSize, _ := p.acct.EffectiveRemoteSettings().SessionPoolValues(); preSize == 16 {
@@ -197,7 +199,7 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 	// Subsequent ValidateSettings on the already-allowlisted host pushes synchronously inside ValidateSettings!
 	pushedSettings = nil
 	if _, err := p.ValidateSettings(context.Background(), pluginsdk.Config{
-		JSON: json.RawMessage(`{"hub_base_url":"http://51.81.184.226:18900","hub_api_key":"cxh_adm_1","session_pool_size":24}`),
+		JSON: json.RawMessage(`{"hub_base_url":"http://198.51.100.10:18900","hub_api_key":"cxh_adm_1","session_pool_size":24}`),
 	}); err != nil || len(pushedSettings) == 0 {
 		t.Fatalf("expected synchronous PUT inside ValidateSettings on allowlisted host, err=%v pushed=%s", err, pushedSettings)
 	}
@@ -207,7 +209,7 @@ func TestManifest090CoreValidationAndPermissions(t *testing.T) {
 	if err := h.Configure(cfgMap, nil); err != nil {
 		t.Fatalf("Configure thin connection JSON: %v", err)
 	}
-	if len(gotMethods) != 1 || gotMethods[0] != "GET http://51.81.184.226:18900/api/v1/settings" {
+	if len(gotMethods) != 1 || gotMethods[0] != "GET http://198.51.100.10:18900/api/v1/settings" {
 		t.Fatalf("expected Configure to issue strictly 1 GET /api/v1/settings (0 PUT), got %v", gotMethods)
 	}
 	if p.UpstreamWebSocket() {

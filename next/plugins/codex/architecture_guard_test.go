@@ -15,296 +15,275 @@ import (
 )
 
 const (
-	codexModulePrefix   = "github.com/Sub2API-Devs/sup2api/next/plugins/codex"
-	internalImportRoot  = codexModulePrefix + "/internal/"
-	maxProdGoFileLines  = 380
-	maxStructFlatFields = 32
-	maxFuncBlockNesting = 3
+	guardModule      = "github.com/Sub2API-Devs/sup2api/next/plugins/codex"
+	guardEntry       = "codex" // the one internal package main may import
+	guardFileLines   = 380     // exclusive
+	guardFields      = 32
+	guardNestingMost = 3
 )
 
-// allowedInternalDAG defines the 4 isolated internal packages and their strict
-// acyclic dependency allowlist. Any unexpected internal package or unlisted
-// cross-package import fails the build guard.
-var allowedInternalDAG = map[string][]string{
-	"codexprim": {},
-	"persona":   {"codexprim"},
-	"account":   {"codexprim", "persona"},
-	"codex":     {"codexprim", "persona", "account"},
-}
+var (
+	// guardPackages are the internal packages and what each may import of
+	// the others.
+	guardPackages = map[string][]string{
+		"codexprim": {},
+		"persona":   {"codexprim"},
+		"account":   {"codexprim", "persona"},
+		"codex":     {"codexprim", "persona", "account"},
+	}
+	// guardDeps are the modules go.mod may require directly, and the only
+	// ones production code imports beside the standard library.
+	guardDeps = []string{
+		"github.com/Sub2API-Devs/sup2api/next/sdk",
+		"github.com/Sub2API-Devs/sup2api/next/subhub-client",
+		"github.com/tidwall/gjson",
+		"google.golang.org/grpc",
+		"google.golang.org/protobuf",
+	}
+	// The plugin starts no process and opens no connection of its own: the
+	// core sends its requests.
+	guardForbidden = []string{"os/exec", "crypto/tls", "net"}
+)
 
-func TestArchitectureGuardLineBudgetAndStrictDAG(t *testing.T) {
-	verifyAcyclicAllowlist(t, allowedInternalDAG)
-
+func TestArchitectureGuard(t *testing.T) {
 	entries, err := os.ReadDir("internal")
 	if err != nil {
-		t.Fatalf("read internal/: %v", err)
+		t.Fatal(err)
 	}
-	var gotPkgs []string
 	for _, e := range entries {
-		if !e.IsDir() {
-			t.Errorf("unexpected file directly under internal/: %s", e.Name())
-			continue
-		}
-		gotPkgs = append(gotPkgs, e.Name())
-		if _, ok := allowedInternalDAG[e.Name()]; !ok {
-			t.Errorf("unexpected internal package %q (must be one of the 4 isolated packages)", e.Name())
+		if _, ok := guardPackages[e.Name()]; !ok || !e.IsDir() {
+			t.Errorf("unexpected internal/%s", e.Name())
 		}
 	}
-	if len(gotPkgs) != len(allowedInternalDAG) {
-		t.Errorf("internal/ has %d packages (%v), want %d", len(gotPkgs), gotPkgs, len(allowedInternalDAG))
+	if len(entries) != len(guardPackages) {
+		t.Errorf("internal/ has %d packages, want %d", len(entries), len(guardPackages))
 	}
-
-	fset := token.NewFileSet()
-	checkedFiles := 0
+	if cycle := guardCycle(guardPackages); cycle != "" {
+		t.Errorf("the allowed imports have a cycle at %s", cycle)
+	}
+	checked := 0
 	err = filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && guardSkips(path, d.Name()):
+			return filepath.SkipDir
+		case d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go"):
+			return nil
+		}
+		checked++
+		src, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
-			switch d.Name() {
-			case "node_modules", "ui", "assets", "i18n", "runtimes", "codex-hub":
-				return filepath.SkipDir
-			}
-			if strings.HasPrefix(d.Name(), ".") && d.Name() != "." {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		checkedFiles++
-		rel := filepath.ToSlash(path)
-		src, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		lines := countLines(src)
-		if lines >= maxProdGoFileLines {
-			t.Errorf("%s has %d lines; every production .go file must be < %d lines", rel, lines, maxProdGoFileLines)
-		}
-
-		af, err := parser.ParseFile(fset, path, src, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", rel, err)
-		}
-		ast.Inspect(af, func(n ast.Node) bool {
-			switch x := n.(type) {
-			case *ast.TypeSpec:
-				st, ok := x.Type.(*ast.StructType)
-				if ok && st.Fields != nil && len(st.Fields.List) > maxStructFlatFields {
-					pos := fset.Position(x.Pos())
-					t.Errorf("%s:%d: struct %s has %d flat fields in Fields.List (must be <= %d)", rel, pos.Line, x.Name.Name, len(st.Fields.List), maxStructFlatFields)
-				}
-			case *ast.FuncDecl:
-				if x.Body != nil {
-					if depth := maxBlockNesting(x.Body, 0); depth > maxFuncBlockNesting {
-						pos := fset.Position(x.Pos())
-						t.Errorf("%s:%d: func %s has max block nesting %d (must be <= %d)", rel, pos.Line, x.Name.Name, depth, maxFuncBlockNesting)
-					}
-				}
-			case *ast.FuncLit:
-				if x.Body != nil {
-					if depth := maxBlockNesting(x.Body, 0); depth > maxFuncBlockNesting {
-						pos := fset.Position(x.Pos())
-						t.Errorf("%s:%d: closure has max block nesting %d (must be <= %d)", rel, pos.Line, depth, maxFuncBlockNesting)
-					}
-				}
-			}
-			return true
-		})
-		ownerPkg := ownerInternalPackage(rel)
-		for _, imp := range af.Imports {
-			impPath, err := strconv.Unquote(imp.Path.Value)
-			if err != nil {
-				t.Fatalf("%s: unquote import %s: %v", rel, imp.Path.Value, err)
-			}
-			if impPath == "os/exec" || impPath == "crypto/tls" {
-				t.Errorf("%s imports forbidden package %q", rel, impPath)
-				continue
-			}
-			if !strings.HasPrefix(impPath, codexModulePrefix) {
-				continue
-			}
-			if !strings.HasPrefix(impPath, internalImportRoot) {
-				t.Errorf("%s imports non-internal module package %q", rel, impPath)
-				continue
-			}
-			targetPkg := strings.TrimPrefix(impPath, internalImportRoot)
-			if strings.Contains(targetPkg, "/") {
-				t.Errorf("%s imports nested sub-package %q; internal packages must stay flat", rel, impPath)
-				continue
-			}
-			if ownerPkg == "" {
-				if targetPkg != "codex" {
-					t.Errorf("entrypoint %s imports internal/%s directly; outer commands must only import internal/codex", rel, targetPkg)
-				}
-				continue
-			}
-			if targetPkg == ownerPkg {
-				continue
-			}
-			if !slices.Contains(allowedInternalDAG[ownerPkg], targetPkg) {
-				t.Errorf("%s (internal/%s) has forbidden cross-domain import internal/%s (allowed: %v)", rel, ownerPkg, targetPkg, allowedInternalDAG[ownerPkg])
-			}
+		for _, p := range guardProblems(t, filepath.ToSlash(path), src) {
+			t.Error(p)
 		}
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("walk module: %v", err)
+		t.Fatal(err)
 	}
-	if checkedFiles == 0 {
-		t.Fatal("architecture guard inspected 0 production .go files")
+	if checked == 0 {
+		t.Fatal("no production file checked")
 	}
 }
 
-func ownerInternalPackage(rel string) string {
-	after, ok := strings.CutPrefix(rel, "internal/")
-	if !ok {
+// guardSkips reports whether dir has no production code of this module: what is
+// built elsewhere, hidden directories, and other modules with guards of their own.
+func guardSkips(dir, name string) bool {
+	if dir == "." {
+		return false
+	}
+	if strings.HasPrefix(name, ".") || slices.Contains([]string{"node_modules", "ui", "assets", "i18n", "runtimes"}, name) {
+		return true
+	}
+	return isNestedModule(dir)
+}
+
+// isNestedModule reports whether dir is another Go module below this one.
+func isNestedModule(dir string) bool {
+	if dir == "." {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "go.mod"))
+	return err == nil
+}
+
+// The guard itself must see what it is there for.
+func TestArchitectureGuardFindsProblems(t *testing.T) {
+	const inner = "internal/" + guardEntry + "/x.go"
+	for name, tc := range map[string]struct{ path, src string }{
+		"exec":           {inner, `import _ "os/exec"`},
+		"tls":            {inner, `import _ "crypto/tls"`},
+		"net":            {inner, `import _ "net"`},
+		"gin":            {inner, `import _ "github.com/gin-gonic/gin"`},
+		"utls":           {inner, `import _ "github.com/refraction-networking/utls"`},
+		"module prefix":  {inner, `import _ "google.golang.org/grpcx"`},
+		"unknown":        {inner, `import _ "` + guardModule + `/internal/other"`},
+		"nested package": {inner, `import _ "` + guardModule + `/internal/` + guardEntry + `/sub"`},
+		"outside":        {inner, `import _ "` + guardModule + `/pkg"`},
+		"main":           {"main.go", `import _ "` + guardModule + `/internal/other"`},
+		"upwards":        {"internal/other/x.go", `import _ "` + guardModule + `/internal/` + guardEntry + `"`},
+		"dag":            {"internal/account/x.go", `import _ "` + guardModule + `/internal/` + guardEntry + `"`},
+		"nesting":        {inner, `func f() { for { if true { switch { default: if true { } } } } }`},
+		"label":          {inner, `func f() { a: for { for { for { if true { break a } } } } }`},
+		"closure":        {inner, `var f = func() { for { if true { for { if true { } } } } }`},
+		"else":           {inner, `func f() { for { for { if true { } else { if true { } } } } }`},
+		"struct":         {inner, "type s struct {\n" + strings.Repeat("_ int\n", guardFields+1) + "}"},
+		"struct line":    {inner, "type s struct { " + strings.Repeat("_, ", guardFields) + "_ int }"},
+		"lines":          {inner, strings.Repeat("\n", guardFileLines)},
+	} {
+		if len(guardProblems(t, tc.path, []byte("package p\n"+tc.src+"\n"))) == 0 {
+			t.Errorf("%s: not found", name)
+		}
+	}
+	if p := guardProblems(t, inner, []byte("package p\nimport _ \"google.golang.org/grpc/codes\"\nfunc f() { a: for { for { if true { break a } else if false { } } } }\n")); len(p) != 0 {
+		t.Errorf("found in good code: %q", p)
+	}
+	if guardCycle(map[string][]string{"a": {"b"}, "b": {"a"}}) == "" || guardCycle(map[string][]string{"a": {"b"}}) == "" {
+		t.Error("a cycle or an unknown package of the allowed imports was not found")
+	}
+	if got := guardUnexpectedDeps("module m\n\nrequire github.com/a/b v1.0.0\n\nrequire (\n\tgithub.com/c/d v1.0.0\n\tgithub.com/e/f v1.0.0 // indirect\n)\n"); !slices.Equal(got, []string{"github.com/a/b", "github.com/c/d"}) {
+		t.Errorf("unexpected requirements = %q", got)
+	}
+}
+
+func TestDirectDependencies(t *testing.T) {
+	raw, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range guardUnexpectedDeps(string(raw)) {
+		t.Errorf("go.mod requires %s directly, allowed are %v", m, guardDeps)
+	}
+	if !strings.Contains(string(raw), guardDeps[0]+" v") {
+		t.Error("the requirements of go.mod were not found")
+	}
+}
+
+// guardUnexpectedDeps are the modules a go.mod requires directly and may not.
+func guardUnexpectedDeps(mod string) []string {
+	var out []string
+	for line := range strings.Lines(mod) {
+		f := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))
+		direct := len(f) == 2 && strings.Contains(f[0], ".") && strings.HasPrefix(f[1], "v")
+		if direct && !slices.Contains(guardDeps, f[0]) {
+			out = append(out, f[0])
+		}
+	}
+	return out
+}
+
+// guardCycle is a package that imports itself through others or that is not
+// listed, "" when there is none.
+func guardCycle(dag map[string][]string) string {
+	var visit func(pkg string, path []string) string
+	visit = func(pkg string, path []string) string {
+		deps, ok := dag[pkg]
+		if !ok || slices.Contains(path, pkg) {
+			return pkg
+		}
+		for _, dep := range deps {
+			if bad := visit(dep, append(slices.Clone(path), pkg)); bad != "" {
+				return bad
+			}
+		}
 		return ""
 	}
-	pkg, rest, hasSlash := strings.Cut(after, "/")
-	if !hasSlash || strings.Contains(rest, "/") {
-		return pkg
-	}
-	return pkg
-}
-
-func countLines(src []byte) int {
-	if len(src) == 0 {
-		return 0
-	}
-	n := bytes.Count(src, []byte{'\n'})
-	if src[len(src)-1] != '\n' {
-		n++
-	}
-	return n
-}
-
-func verifyAcyclicAllowlist(t *testing.T, dag map[string][]string) {
-	t.Helper()
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	state := make(map[string]int, len(dag))
-	var visit func(pkg string, stack []string)
-	visit = func(pkg string, stack []string) {
-		switch state[pkg] {
-		case visiting:
-			t.Fatalf("cycle in allowedInternalDAG: %s -> %s", strings.Join(stack, " -> "), pkg)
-		case visited:
-			return
-		}
-		state[pkg] = visiting
-		nextStack := append(stack, pkg)
-		for _, dep := range dag[pkg] {
-			if _, exists := dag[dep]; !exists {
-				t.Fatalf("allowedInternalDAG[%q] references unknown package %q", pkg, dep)
-			}
-			visit(dep, nextStack)
-		}
-		state[pkg] = visited
-	}
 	for pkg := range dag {
-		visit(pkg, nil)
-	}
-}
-
-func maxBlockNesting(node ast.Node, cur int) int {
-	if node == nil {
-		return cur
-	}
-	best := cur
-	checkList := func(list []ast.Stmt, next int) {
-		for _, s := range list {
-			if d := maxBlockNesting(s, next); d > best {
-				best = d
-			}
+		if bad := visit(pkg, nil); bad != "" {
+			return bad
 		}
 	}
-	checkExprs := func(next int, exprs ...ast.Node) {
-		for _, root := range exprs {
-			if root == nil {
-				continue
+	return ""
+}
+
+func guardProblems(t *testing.T, path string, src []byte) []string {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	report := func(n ast.Node, what string) {
+		out = append(out, fset.Position(n.Pos()).String()+": "+what)
+	}
+	if lines := bytes.Count(src, []byte("\n")); lines >= guardFileLines {
+		report(file, "has "+strconv.Itoa(lines)+" lines")
+	}
+	owner := ""
+	if rest, ok := strings.CutPrefix(path, "internal/"); ok {
+		owner, _, _ = strings.Cut(rest, "/")
+	}
+	for _, imp := range file.Imports {
+		if p, _ := strconv.Unquote(imp.Path.Value); !guardImportAllowed(owner, p) {
+			report(imp, "may not import "+p)
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.StructType:
+			if n := x.Fields.NumFields(); n > guardFields {
+				report(x, "struct has "+strconv.Itoa(n)+" fields")
 			}
-			ast.Inspect(root, func(n ast.Node) bool {
-				if fl, ok := n.(*ast.FuncLit); ok {
-					if d := maxBlockNesting(fl, next); d > best {
-						best = d
-					}
+		case *ast.FuncDecl:
+			if x.Body != nil && guardNesting(x.Body) > guardNestingMost {
+				report(x, "func "+x.Name.Name+" is nested too deep")
+			}
+		case *ast.FuncLit:
+			if guardNesting(x.Body) > guardNestingMost {
+				report(x, "closure is nested too deep")
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// guardImportAllowed reports whether the internal package owner, "" for main,
+// may import path.
+func guardImportAllowed(owner, path string) bool {
+	if strings.HasPrefix(path, guardModule+"/") {
+		pkg, ok := strings.CutPrefix(path, guardModule+"/internal/")
+		if owner == "" {
+			return ok && pkg == guardEntry
+		}
+		return ok && slices.Contains(guardPackages[owner], pkg)
+	}
+	if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") {
+		return !slices.Contains(guardForbidden, path)
+	}
+	return slices.ContainsFunc(guardDeps, func(m string) bool { return path == m || strings.HasPrefix(path, m+"/") })
+}
+
+// guardNesting is how many control blocks and closures are inside one another
+// below root, also behind labels. An else-if is as deep as its if.
+func guardNesting(root ast.Node) int {
+	deepest := 0
+	var walk func(n ast.Node, depth int)
+	walk = func(root ast.Node, depth int) {
+		deepest = max(deepest, depth)
+		ast.Inspect(root, func(n ast.Node) bool {
+			if n == nil || n == root {
+				return true
+			}
+			switch x := n.(type) {
+			case *ast.IfStmt:
+				if outer, ok := root.(*ast.IfStmt); ok && outer.Else == x {
+					walk(x, depth)
 					return false
 				}
-				return true
-			})
-		}
-	}
-	switch s := node.(type) {
-	case *ast.BlockStmt:
-		checkList(s.List, cur)
-	case *ast.FuncLit:
-		next := cur + 1
-		if next > best {
-			best = next
-		}
-		if d := maxBlockNesting(s.Body, next); d > best {
-			best = d
-		}
-	case *ast.IfStmt:
-		next := cur + 1
-		if next > best {
-			best = next
-		}
-		checkExprs(cur, s.Init, s.Cond)
-		if d := maxBlockNesting(s.Body, next); d > best {
-			best = d
-		}
-		if _, isElseIf := s.Else.(*ast.IfStmt); isElseIf {
-			if d := maxBlockNesting(s.Else, cur); d > best {
-				best = d
+				walk(x, depth+1)
+				return false
+			case *ast.ForStmt, *ast.RangeStmt, *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt, *ast.FuncLit:
+				walk(n, depth+1)
+				return false
 			}
-		} else if d := maxBlockNesting(s.Else, next); d > best {
-			best = d
-		}
-	case *ast.ForStmt:
-		checkExprs(cur, s.Init, s.Cond, s.Post)
-		if d := maxBlockNesting(s.Body, cur+1); d > best {
-			best = d
-		}
-	case *ast.RangeStmt:
-		checkExprs(cur, s.Key, s.Value, s.X)
-		if d := maxBlockNesting(s.Body, cur+1); d > best {
-			best = d
-		}
-	case *ast.SwitchStmt:
-		checkExprs(cur, s.Init, s.Tag)
-		if s.Body != nil {
-			checkList(s.Body.List, cur+1)
-		}
-	case *ast.TypeSwitchStmt:
-		checkExprs(cur, s.Init, s.Assign)
-		if s.Body != nil {
-			checkList(s.Body.List, cur+1)
-		}
-	case *ast.SelectStmt:
-		if s.Body != nil {
-			checkList(s.Body.List, cur+1)
-		}
-	case *ast.CommClause:
-		if s.Comm != nil {
-			if d := maxBlockNesting(s.Comm, cur); d > best {
-				best = d
-			}
-		}
-		checkList(s.Body, cur)
-	case *ast.CaseClause:
-		for _, e := range s.List {
-			checkExprs(cur, e)
-		}
-		checkList(s.Body, cur)
-	default:
-		checkExprs(cur, s)
+			return true
+		})
 	}
-	return best
+	walk(root, 0)
+	return deepest
 }

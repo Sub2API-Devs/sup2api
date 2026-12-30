@@ -337,6 +337,9 @@ func (s *Service) runQuotaQuery(ctx context.Context, bt core.AccountTypeBinding,
 		slog.DebugContext(ctx, "account: plugin declares quota.query but does not implement it", "plugin", bt.Plugin.Key, "type", a.Type)
 		return nil, nil, errQuotaQueryUnimplemented
 	}
+	if ce, ok := failedPrecondition(err); ok {
+		return nil, nil, queryFailure(false, inLocale(ctx, ce.Message), "quota request refused by the plugin")
+	}
 	if err != nil || built == nil {
 		return nil, nil, errors.New("quota request builder unavailable")
 	}

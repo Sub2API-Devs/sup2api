@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
 	acctpkg "github.com/Sub2API-Devs/sup2api/next/plugins/codex/internal/account"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/pluginsdktest"
-	"google.golang.org/grpc"
+	subhubclient "github.com/Sub2API-Devs/sup2api/next/subhub-client"
 )
 
 type autoIntegrationClient struct {
@@ -33,12 +35,12 @@ func (c *autoIntegrationClient) SendAccountRequest(_ context.Context, in *plugin
 
 func (c *autoIntegrationClient) SendPluginRequest(_ context.Context, in *pluginv1.SendPluginRequestRequest, _ ...grpc.CallOption) (*pluginv1.ExecutionHTTPResponse, error) {
 	switch {
-	case strings.HasSuffix(in.GetUrl(), acctpkg.HubSettingsPath) && in.GetMethod() == http.MethodGet:
+	case strings.HasSuffix(in.GetUrl(), subhubclient.HubSettingsPath) && in.GetMethod() == http.MethodGet:
 		return &pluginv1.ExecutionHTTPResponse{
 			Status: 200,
 			Body:   []byte(`{"data":{"auto_reset_enabled":false,"auto_reset_threshold_dir":"gte","auto_reset_days":3,"auto_credits_enabled":false}}`),
 		}, nil
-	case strings.HasSuffix(in.GetUrl(), acctpkg.HubAccountsSummariesPath) && in.GetMethod() == http.MethodPost:
+	case strings.HasSuffix(in.GetUrl(), subhubclient.HubAccountsSummariesPath) && in.GetMethod() == http.MethodPost:
 		return &pluginv1.ExecutionHTTPResponse{
 			Status: 200,
 			Body: []byte(`{"data":{"by_id":{"188":{
@@ -170,24 +172,27 @@ func TestQuotaAutoResetRoutesAndZeroKVBuildUpstream(t *testing.T) {
 		Properties:      &pluginv1.AccountProperties{Status: "active"},
 	}
 
-	ckv := &rpcCountingKV{KV: p.host.KV()}
-	ic := &autoIntegrationClient{HostServiceClient: p.host.Client()}
-	ih := &autoIntegrationHost{Host: p.host, client: ic, acc: acc, kv: ckv}
-	p.host = ih
+	ckv := &rpcCountingKV{KV: p.Host().KV()}
+	ic := &autoIntegrationClient{HostServiceClient: p.Host().Client()}
+	ih := &autoIntegrationHost{Host: p.Host(), client: ic, acc: acc, kv: ckv}
+	p.acct.SetHost(ih)
 	p.acct.SyncAccountPolicies(ctx)
 
-	// 1. Thin BuildUpstream takes ZERO KV RPCs on every request!
-	ckv.reset()
+	// 1. BuildUpstream asks the KV at most once whether the hub refused the account's proxy, and
+	// remembers it: normally the selection of the account has already asked.
 	execReq := &pluginv1.ExecuteRequest{
 		Account: acc,
 		Meta:    &pluginv1.RequestMeta{Protocol: ProtocolResponses, ClientProtocol: ProtocolChat, ApiKeyId: 9, SessionFingerprint: "sess-a"},
 		Body:    []byte(`{"model":"gpt-6.3-astra","input":"hello"}`),
 	}
-	if _, err := p.BuildUpstream(ctx, execReq); err != nil {
-		t.Fatalf("BuildUpstream: %v", err)
-	}
-	if ckv.total() != 0 {
-		t.Fatalf("expected 0 KV RPCs in thin BuildUpstream, got %d (keys=%v)", ckv.total(), ckv.getKeys)
+	for i, most := range []int64{1, 0} {
+		ckv.reset()
+		if _, err := p.BuildUpstream(ctx, execReq); err != nil {
+			t.Fatalf("BuildUpstream: %v", err)
+		}
+		if int64(ckv.total()) > most {
+			t.Fatalf("request %d: %d KV RPCs, want at most %d (keys=%v)", i, ckv.total(), most, ckv.getKeys)
+		}
 	}
 
 	// 2. ParseQuotaResponse with 7d = 100% (5 days left) and Credits "19.90" updates caches WITHOUT duplicate plugin auto-reset /consume!

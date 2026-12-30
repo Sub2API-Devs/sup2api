@@ -13,7 +13,7 @@ import {
   type SelectOption
 } from '@sub2api/ui'
 import { useCodexHost } from './host'
-import { agentOf, generateUUIDv4 } from './flow'
+import { agentOf, generateUUIDv4 } from './credentials'
 import { type PresetIdentity } from './presets/catalog'
 import { defaultPresetIdentity } from './presets/selector'
 import UserAgentPresetPicker from './UserAgentPresetPicker.vue'
@@ -120,9 +120,9 @@ function regenerateInstallationId() {
 </script>
 
 <template>
-  <div class="cx-panel" data-testid="codex-agent">
-    <div class="cx-panel-head cx-panel-head--between">
-      <span class="cx-title">{{ t('agent.title') }}</span>
+  <div class="codex-panel" data-testid="codex-agent">
+    <div class="codex-between">
+      <span class="codex-title">{{ t('agent.title') }}</span>
       <SSegmented
         :model-value="agentMode"
         :options="agentModeOptions"
@@ -158,11 +158,11 @@ function regenerateInstallationId() {
       :error="installationError || undefined"
       size="sm"
     >
-      <div class="cx-link-row">
+      <div class="codex-row-nowrap">
         <SInput
           :model-value="installationIdValue"
           mono
-          class="cx-grow"
+          class="codex-grow"
           autocomplete="off"
           spellcheck="false"
           placeholder="550e8400-e29b-41d4-a716-446655440000"

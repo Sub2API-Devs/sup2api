@@ -70,7 +70,7 @@ func (c *call) precharge(ctx context.Context, balance decimal.Decimal) error {
 	}
 	var report *pluginv1.UsageReport
 	if pb, exists := c.gen.Platform(c.platform); exists && pb.Client != nil {
-		fields := usageRequestFields(c.ep.UsageRequestFields, c.body)
+		fields := usageRequestFields(c.ep.UsageRequestFields, c.jsonBody())
 		// The local tokenizer counts the prompt up to tokenizer.MaxTextBytes.
 		prompt := c.promptText(tokenizer.MaxTextBytes)
 		in := &pluginv1.EstimateUsageRequest{Meta: c.meta(), Fields: fields, PreConsumeTokens: floor, Prompt: truncateUTF8(prompt, pluginPromptBytes)}

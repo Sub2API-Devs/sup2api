@@ -363,6 +363,36 @@ func TestRenewalKeepsQuota(t *testing.T) {
 	require.Equal(t, float64(2), e.quotaNow(id).Windows["7d"].Utilization, "the sample waiting to be written")
 }
 
+// The console sends proxy_id with every save. The event names it only when the
+// account's proxy is another one afterwards: on that word a hub plugin drops
+// the proxy its hub keeps for the account.
+func TestAccountUpdateNamesOnlyAMovedProxy(t *testing.T) {
+	e := setup(t)
+	var proxies [2]int64
+	for i := range proxies {
+		require.NoError(t, e.db.SQL.QueryRowContext(t.Context(),
+			`INSERT INTO proxies(name,protocol,host,port) VALUES($1,'http','127.0.0.1',$2) RETURNING id`, fmt.Sprintf("p%d", i), 9001+i).Scan(&proxies[i]))
+	}
+	id := e.mkAccountCreds("hubbed", map[string]any{"api_key": goodKey})
+	for _, tc := range []struct {
+		name   string
+		body   map[string]any
+		fields string
+	}{
+		{"none stays none", map[string]any{"name": "renamed", "proxy_id": nil}, `["name"]`},
+		{"assigned", map[string]any{"name": "renamed", "proxy_id": proxies[0]}, `["name", "proxy_id"]`},
+		{"same again", map[string]any{"name": "renamed", "proxy_id": proxies[0]}, `["name"]`},
+		{"same address pasted", map[string]any{"proxy_url": "http://127.0.0.1:9001"}, `["proxy_url"]`},
+		{"another address pasted", map[string]any{"proxy_url": "http://127.0.0.1:9002"}, `["proxy_id", "proxy_url"]`},
+		{"not sent", map[string]any{"name": "again"}, `["name"]`},
+		{"removed", map[string]any{"name": "again", "proxy_id": nil}, `["name", "proxy_id"]`},
+	} {
+		code, out := e.do("PATCH", fmt.Sprintf("/accounts/%d", id), tc.body)
+		require.Equal(t, http.StatusOK, code, "%s: %v", tc.name, out)
+		require.JSONEq(t, tc.fields, e.updateEvent(id), tc.name)
+	}
+}
+
 // updateEvent is the changed_fields of the account's last account.updated
 // event; the last audit entry of the update names the same.
 func (e *env) updateEvent(id int64) string {
@@ -393,7 +423,7 @@ func TestAccountUpdateQuota(t *testing.T) {
 	}{
 		{"renamed, same credentials", map[string]any{"name": "renamed", "credentials": creds(core.SecretMask, base, `{"b":1, "a":"x"}`)}, `["name"]`, false, false},
 		{"settings", map[string]any{"credentials": creds(core.SecretMask, "https://other.example.com", `{"a":"x","b":1}`)}, `["settings"]`, true, false},
-		{"proxy", map[string]any{"proxy_url": "http://127.0.0.1:8899"}, `["proxy_url"]`, true, false},
+		{"proxy", map[string]any{"proxy_url": "http://127.0.0.1:8899"}, `["proxy_id", "proxy_url"]`, true, false},
 		{"other key", map[string]any{"credentials": creds("sk-another-account", base, `{"a":"x","b":1}`)}, `["credentials"]`, true, true},
 		{"other nested value", map[string]any{"credentials": creds(core.SecretMask, base, `{"a":"x","b":2}`)}, `["credentials"]`, true, true},
 	} {

@@ -41,11 +41,11 @@ func (c *call) rateTokens(ctx context.Context) int64 {
 	}
 	prompt, _, err := tokenizer.Count(ctx, c.promptText(tokenizer.MaxTextBytes), "")
 	if err != nil || prompt <= 0 {
-		prompt = int64(len(c.body) / 4)
+		prompt = int64(len(c.jsonBody()) / 4)
 	}
 	output := int64(rateDefaultOutputTokens)
 	for _, path := range rateMaxOutputPaths {
-		if n := gjson.GetBytes(c.body, path).Int(); n > 0 {
+		if n := gjson.GetBytes(c.jsonBody(), path).Int(); n > 0 {
 			output = n
 			break
 		}
