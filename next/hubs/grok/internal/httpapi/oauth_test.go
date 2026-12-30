@@ -127,6 +127,7 @@ func TestDeviceFlow(t *testing.T) {
 func TestSSOConversionNeverStoresTheCookie(t *testing.T) {
 	e := newEnv(t)
 	const cookie = "synthetic-sso-cookie-value"
+	must(t, e.eng.UpdateSettings(t.Context(), []byte(`{"web_sso_enabled":true}`)))
 	e.xai.on("/web/", answer(302, "", "Location", "/web/sign-in"))
 	field := "sso_token"
 	convert := func() reply {

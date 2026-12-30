@@ -253,6 +253,15 @@ func (e *env) importAccount(fields map[string]any) account {
 	return acc
 }
 
+// queryMonth asks for the monthly bill too, which gives an account its plan and amounts.
+func (e *env) queryMonth(id int64) {
+	e.t.Helper()
+	acc, err := e.eng.LoadAccount(context.Background(), id)
+	must(e.t, err)
+	_, err = e.eng.QueryBillingWithMonthly(context.Background(), acc, true)
+	must(e.t, err)
+}
+
 func (e *env) status(id int64) (status, lastError string) {
 	e.t.Helper()
 	v, err := e.st.GetAccountView(context.Background(), id)

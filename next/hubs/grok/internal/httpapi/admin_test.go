@@ -69,6 +69,7 @@ func TestImportListAndEditAccounts(t *testing.T) {
 	agent := "0a4e7d0c-3f0f-4a53-9d5e-0d1b6a4b9c11"
 	acc := e.importAccount(map[string]any{"name": "main", "agent_id": agent, "proxy_url": "", "principal_id": "p-1"})
 	path := fmt.Sprintf("/api/v1/accounts/%d", acc.id)
+	e.queryMonth(acc.id)
 
 	r := e.want(e.do("GET", path, e.admin, ""), 200)
 	for field, want := range map[string]string{
@@ -125,6 +126,7 @@ func TestImportListAndEditAccounts(t *testing.T) {
 	}
 
 	other := e.importAccount(map[string]any{"user_id": "user-2", "email": "second@example.com"})
+	e.queryMonth(other.id)
 	r = e.want(e.do("GET", "/api/v1/accounts?page_size=1&search=example&status=all", e.admin, ""), 200)
 	if r.get("data.total").Int() != 2 || r.get("data.items.#").Int() != 1 || r.get("data.items.0.id").Int() != other.id {
 		t.Errorf("list = %s", r.Body)
@@ -160,6 +162,7 @@ func TestImportListAndEditAccounts(t *testing.T) {
 func TestSelfRoutes(t *testing.T) {
 	e := newEnv(t)
 	acc := e.importAccount(nil)
+	e.queryMonth(acc.id)
 	r := e.want(e.do("GET", "/api/v1/account/self", acc.key, ""), 200)
 	if r.get("data.account_id").Int() != acc.id || r.get("data.plan").String() != "SuperGrok" || strings.Contains(string(r.Body), acc.key) {
 		t.Errorf("self = %s", r.Body)
@@ -173,9 +176,9 @@ func TestSelfRoutes(t *testing.T) {
 
 	r = e.want(e.do("GET", "/api/v1/account/usage", acc.key, ""), 200)
 	for field, want := range map[string]string{
-		"weekly_status_code": "200", "monthly_status_code": "200", "plan": "SuperGrok", "usage_percent": "12.5",
+		"weekly_status_code": "200", "monthly_status_code": "", "plan": "SuperGrok", "usage_percent": "12.5",
 		"monthly_limit_cents": "15000", "used_cents": "1200", "prepaid_balance": "300", "period_type": "weekly",
-		"period_end": "2099-01-08T00:00:00Z", "config.creditUsagePercent": "12.5", "billing.used.val": "1200",
+		"period_end": "2099-01-08T00:00:00Z", "config.creditUsagePercent": "12.5", "billing.used.val": "",
 		"plan_type": "SuperGrok", "quota_window_key": "weekly", "monthly_used_cents": "1200", "prepaid_balance_cents": "300",
 	} {
 		if got := r.get("data." + field).String(); got != want {

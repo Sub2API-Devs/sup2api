@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -11,13 +12,22 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 )
 
-// QueryBilling asks xAI for the usage of an account and saves it. One of the two answers is enough. The error is a
-// *hubcore.HubError to answer with, or the context's error.
+// QueryBilling asks xAI for the usage of an account and saves it. Like the official client it makes one request, for the
+// credits; the monthly amounts are the last known ones. The error is a *hubcore.HubError to answer with, or the
+// context's error.
 func (e *Engine) QueryBilling(ctx context.Context, acc *store.AccountRuntime) (*grok.Billing, error) {
+	return e.QueryBillingWithMonthly(ctx, acc, false)
+}
+
+// QueryBillingWithMonthly is QueryBilling that, with includeMonthly, asks for the monthly bill too. The official client
+// never does, so this is only for somebody who wants to see that bill. One of the two answers is enough.
+func (e *Engine) QueryBillingWithMonthly(ctx context.Context, acc *store.AccountRuntime, includeMonthly bool) (*grok.Billing, error) {
 	var monthly grok.BillingAnswer
 	var monthlyErr error
 	var second sync.WaitGroup
-	second.Go(func() { monthly, monthlyErr = e.billingCall(ctx, acc, grok.BillingMonthlyPath) })
+	if includeMonthly {
+		second.Go(func() { monthly, monthlyErr = e.billingCall(ctx, acc, grok.BillingMonthlyPath) })
+	}
 	credits, err := e.billingCall(ctx, acc, grok.BillingCreditsPath)
 	second.Wait()
 	if err != nil && isFinal(err) {
@@ -28,7 +38,7 @@ func (e *Engine) QueryBilling(ctx context.Context, acc *store.AccountRuntime) (*
 	}
 	b := grok.MergeBilling(credits, monthly)
 	now := e.cfg.Now().UTC()
-	saved := store.BillingUpdate{Plan: b.Plan, CreditsReadable: credits.Readable(), Billing: store.Billing{
+	saved := store.BillingUpdate{Plan: b.Plan, CreditsReadable: credits.Readable(), MonthlyReadable: monthly.Readable(), Billing: store.Billing{
 		QuotaUsedPercent:  b.UsagePercent,
 		MonthlyLimitCents: b.MonthlyLimitCents, MonthlyUsedCents: b.UsedCents, PrepaidBalanceCents: b.PrepaidBalance,
 		PeriodStart: b.PeriodStart, PeriodEnd: b.PeriodEnd, BillingUpdatedAt: &now,
@@ -41,7 +51,18 @@ func (e *Engine) QueryBilling(ctx context.Context, acc *store.AccountRuntime) (*
 	if err != nil {
 		return nil, err
 	}
+	if !monthly.Readable() {
+		fillMonthly(&b, acc)
+	}
 	return &b, nil
+}
+
+// fillMonthly completes an answer without the monthly bill with what is known from an earlier one.
+func fillMonthly(b *grok.Billing, acc *store.AccountRuntime) {
+	b.MonthlyLimitCents = acc.MonthlyLimitCents
+	b.UsedCents, b.MonthlyUsedCents = acc.MonthlyUsedCents, acc.MonthlyUsedCents
+	b.Plan = cmp.Or(b.Plan, acc.PlanType)
+	b.PlanType = b.Plan
 }
 
 func (e *Engine) saveBilling(ctx context.Context, acc *store.AccountRuntime, b grok.Billing, saved store.BillingUpdate) error {
@@ -93,7 +114,7 @@ func (e *Engine) billingFailed(ctx context.Context, acc *store.AccountRuntime, e
 		if errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		// Both endpoints answered 2xx without anything readable.
+		// Every endpoint asked answered 2xx without anything readable.
 		hub, effect := grok.BillingFailure(grok.Failure{Status: http.StatusBadGateway, Header: http.Header{}, Now: e.cfg.Now()})
 		failure = &callError{HubError: hub, effect: effect, detail: "unreadable billing answer"}
 	} else if failure.answer != nil {

@@ -37,6 +37,8 @@ type Config struct {
 	Bridge    *bridge.Client
 	Logger    *slog.Logger
 	Now       func() time.Time
+	// AllowPrivateProxy lets TestProxy try proxies on private addresses, like the setting of the same name elsewhere.
+	AllowPrivateProxy bool
 	// OnRequestCompression receives the setting whether large requests are compressed, at the start and on a change.
 	OnRequestCompression func(enabled bool)
 	// SSOPollGap is the wait between two token requests of a web login conversion (default 2 seconds).
