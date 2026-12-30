@@ -296,6 +296,19 @@ func (s *snapshot) sendsImages(f *liveFlow) bool {
 	return false
 }
 
+// sendsURLImages reports whether any auditor of the flow takes images by URL:
+// only the OpenAI auditor does, the others skip them.
+func (s *snapshot) sendsURLImages(f *liveFlow) bool {
+	for _, st := range f.Spec.Stages {
+		for _, id := range st.Auditors {
+			if a := s.auditors[id]; a != nil && a.images && a.Type == AuditorOpenAI {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // mixedImages reports whether the flow has both an auditor that takes images
 // and one that does not (the OpenAI auditor always takes them, the others by
 // their image switch). There an auditor that never gets an image can pass

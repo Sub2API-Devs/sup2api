@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -418,8 +419,8 @@ func imageFromURL(u string) Image {
 // ---------------------------------------------------------------- segments
 
 // segment is one normalized piece: the text the auditors see (labelled
-// with its role unless it is the user's) or one image. key identifies it in
-// the verdict cache.
+// with its role unless it is the user's) or one image. A text longer than a
+// chunk is several segments (cutText). key identifies it in the verdict cache.
 type segment struct {
 	role  string
 	text  string // normalized, "[role] " label included
@@ -440,29 +441,20 @@ type request struct {
 }
 
 // buildRequest normalizes the pieces. Identical segments (the same
-// reminder in every turn) are kept once.
-func buildRequest(pieces []piece) *request {
+// reminder in every turn) are kept once. A text longer than maxChars
+// (input_max_chars; <= 0: its default), the label included, becomes several
+// segments that each fit a chunk: what is moderated of it is cached at once,
+// also when the request is sampled (makePlan, settleVerdicts).
+func buildRequest(pieces []piece, maxChars int) *request {
+	if maxChars <= 0 {
+		maxChars = DefaultSettings().InputMaxChars
+	}
 	r := &request{}
 	seen := map[[32]byte]bool{}
 	h := sha256.New()
-	for _, p := range pieces {
-		var s segment
-		if p.img.raw() != "" {
-			img := p.img
-			s = segment{role: p.role, img: &img, key: sha256.Sum256([]byte("i\x00" + img.raw()))}
-		} else {
-			plain := normalizeText([]string{p.text}, 0)
-			if plain == "" {
-				continue
-			}
-			text := plain
-			if p.role != RoleUser {
-				text = "[" + p.role + "] " + plain
-			}
-			s = segment{role: p.role, text: text, plain: plain, runes: utf8.RuneCountInString(text), key: sha256.Sum256([]byte("t\x00" + text))}
-		}
+	add := func(s segment) {
 		if seen[s.key] {
-			continue
+			return
 		}
 		seen[s.key] = true
 		h.Write(s.key[:])
@@ -474,18 +466,57 @@ func buildRequest(pieces []piece) *request {
 		}
 		r.segs = append(r.segs, s)
 	}
+	for _, p := range pieces {
+		if p.img.raw() != "" {
+			img := p.img
+			add(segment{role: p.role, img: &img, key: sha256.Sum256([]byte("i\x00" + img.raw()))})
+			continue
+		}
+		plain := normalizeText([]string{p.text}, 0)
+		if plain == "" {
+			continue
+		}
+		label := ""
+		if p.role != RoleUser {
+			label = "[" + p.role + "] "
+		}
+		for _, part := range cutText(plain, max(maxChars-utf8.RuneCountInString(label), 1)) {
+			text := label + part
+			add(segment{role: p.role, text: text, plain: part, runes: utf8.RuneCountInString(text), key: sha256.Sum256([]byte("t\x00" + text))})
+		}
+	}
 	copy(r.hash[:], h.Sum(nil))
 	return r
 }
 
-// texts returns the normalized text segments (self-request check).
-func (r *request) texts(fn func(string) bool) bool {
-	for i := range r.segs {
-		if r.segs[i].img == nil && fn(r.segs[i].text) {
-			return true
-		}
+// maxCutLookback is how far cutText looks back for a space, in runes.
+const maxCutLookback = 128
+
+// cutText cuts normalized text (single spaces, none at the ends) into parts of
+// at most budget runes. It cuts at the last space near the limit, which is
+// left out, or at the limit when there is none. A cut depends only on the text
+// before it, so text added at the end leaves every part but the last as it was.
+func cutText(plain string, budget int) []string {
+	if utf8.RuneCountInString(plain) <= budget {
+		return []string{plain}
 	}
-	return false
+	rs := []rune(plain)
+	lookback := min(maxCutLookback, budget/8)
+	var parts []string
+	start := 0
+	for len(rs)-start > budget {
+		end := start + budget
+		next := end
+		for k := end; k >= end-lookback; k-- {
+			if rs[k] == ' ' {
+				end, next = k, k+1
+				break
+			}
+		}
+		parts = append(parts, string(rs[start:end]))
+		start = next
+	}
+	return append(parts, string(rs[start:]))
 }
 
 // chunkPart is one segment (or piece of one) in a chunk, for the record
@@ -506,23 +537,26 @@ type chunk struct {
 	runes int
 }
 
-// planLimits are the chunking settings (CONTRACTS §72.4). mixed is not a
-// setting: planUncached sets it for a flow in which some auditors take
-// images and some do not (snapshot.mixedImages). Only such a flow keeps the
-// cached text of a request beside an image that is not cached (makePlan).
+// planLimits are the chunking settings (CONTRACTS §72.4). mixed and urlImages
+// are not settings: planUncached sets mixed for a flow in which some auditors
+// take images and some do not (snapshot.mixedImages), and urlImages for one in
+// which an auditor takes images by URL (snapshot.sendsURLImages). Only a mixed
+// flow keeps the cached text of a request beside an image that is not cached
+// and is sent (makePlan).
 type planLimits struct {
 	maxChars  int
 	maxChunks int
 	maxImages int
 	mixed     bool
+	urlImages bool
 }
 
 // plan is the chunks a request is moderated in: the segments not in the
 // pass cache, in request order, packed into chunks of maxChars; a longer
-// segment is split. Beyond maxChunks the first, the last and evenly spread
-// chunks in between run (sampled). pieces[i] = chunks segment i was cut into
-// (sampled-out ones included): a segment is cached only when every chunk
-// holding it passed.
+// segment is split (buildRequest makes none for the same maxChars). Beyond
+// maxChunks the first, the last and evenly spread chunks in between run
+// (sampled). pieces[i] = chunks segment i was cut into (sampled-out ones
+// included): a segment is cached only when every chunk holding it passed.
 type plan struct {
 	chunks []*chunk
 	pieces []int
@@ -564,7 +598,8 @@ const maxImageBase64 = 22 << 20
 //     segment is left out, and with nothing left there is no chunk and the
 //     request is answered "pass (cached)" (planUncached). That includes a
 //     request whose images are all cached as passed, one none of whose
-//     uncached images is sent (input_max_images is 0, they are too large),
+//     uncached images is sent (input_max_images is 0, they are too large, or
+//     they are URL images and no auditor of the flow takes those),
 //     and every request of a flow that is not mixed (below).
 //   - Cached images are still left out, and a cached HIT is found before any
 //     plan is made (lookupVerdicts): the replay of a whole hit set does not
@@ -584,8 +619,9 @@ const maxImageBase64 = 22 << 20
 //     the next request is planned the same way.
 //   - The cost: a request with such an image sends its text again although it
 //     is cached, in every request for as long as the image is not cached as
-//     passed - for good with an image that never is (a URL image, an image no
-//     auditor can take, an image only a hitting auditor received).
+//     passed - for good with an image that never is (a URL image in a flow
+//     with an auditor that takes it, an image no auditor can take, an image
+//     only a hitting auditor received).
 //   - Storing (settleVerdicts) needs nothing new: when a chunk passes, its
 //     kept text is stored as passed again like any other segment; when it
 //     falls under the rule above (Trace.judgedUnpassedImage) nothing is
@@ -724,14 +760,14 @@ func (pl *plan) without(covered map[string]bool) bool {
 
 // sendsImage reports whether makePlan keeps the cached text of r beside an
 // image: the flow is mixed, and an image that is not cached is put into a
-// chunk - it is within the limits (the first of them always is, with
-// input_max_images above 0).
+// chunk and sent - it is within the limits (the first of them always is, with
+// input_max_images above 0), and an auditor takes its kind (lim.urlImages).
 func (r *request) sendsImage(lim planLimits, cached func([32]byte) bool) bool {
 	if !lim.mixed || lim.maxImages <= 0 {
 		return false
 	}
 	for i := range r.segs {
-		if s := &r.segs[i]; s.img != nil && len(s.img.Data) <= maxImageBase64 && !cached(s.key) {
+		if s := &r.segs[i]; s.img != nil && len(s.img.Data) <= maxImageBase64 && (s.img.URL == "" || lim.urlImages) && !cached(s.key) {
 			return true
 		}
 	}
@@ -791,14 +827,19 @@ func (c *chunk) detach() {
 // dropImages removes the images of the chunk (no auditor of the flow takes
 // them).
 func (c *chunk) dropImages() {
-	c.in.Images = nil
-	parts := c.parts[:0]
-	for _, p := range c.parts {
-		if p.img == nil {
-			parts = append(parts, p)
-		}
+	c.in.Images, c.in.HasURLImage = nil, false
+	c.parts = slices.DeleteFunc(c.parts, func(p chunkPart) bool { return p.img != nil })
+}
+
+// dropURLImages removes the URL images of the chunk (the flow sends images,
+// but no auditor of it takes them by URL). As with dropImages their segments
+// stay listed (segs).
+func (c *chunk) dropURLImages() {
+	if !c.in.HasURLImage {
+		return
 	}
-	c.parts = parts
+	c.parts = slices.DeleteFunc(c.parts, func(p chunkPart) bool { return p.img != nil && p.img.URL != "" })
+	c.finish()
 }
 
 // size is the bytes the chunk holds.

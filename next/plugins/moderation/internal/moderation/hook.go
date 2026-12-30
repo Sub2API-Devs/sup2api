@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -206,11 +207,13 @@ func (p *Plugin) admit(ctx context.Context, c *config, in *pluginv1.GatewayReque
 	if !moderated {
 		return nil, allowEmpty
 	}
-	req := buildRequest(scopeFilter(flow.scope, pieces))
+	pieces = scopeFilter(flow.scope, pieces)
+	req := buildRequest(pieces, c.limits.maxChars)
 	if len(req.segs) == 0 {
 		return nil, allowEmpty
 	}
-	if req.texts(snap.isSelf) {
+	// Asked of the pieces: a segment may end within a marker (cutText).
+	if slices.ContainsFunc(pieces, func(pc piece) bool { return snap.isSelf(pc.text) }) {
 		return nil, allowSelf
 	}
 	if req.images == 0 && req.visible < c.MinChars {
@@ -238,17 +241,19 @@ func (p *Plugin) admit(ctx context.Context, c *config, in *pluginv1.GatewayReque
 	}
 	m.setPlan(pl)
 	m.key = runKey(snap, flow, pl.chunks)
-	if !snap.sendsImages(flow) {
-		for _, ch := range m.chunks {
-			// image_count is already taken. The chunk still lists the
-			// segments of its images (segs): they pass with it, for this
-			// flow has nothing to say about an image - the fingerprint
-			// changes when an auditor that takes images joins it. A hit
-			// names only what was sent (sentKeys).
-			ch.dropImages()
-		}
-	}
+	images, urlImages := snap.sendsImages(flow), snap.sendsURLImages(flow)
 	for _, ch := range m.chunks {
+		// image_count is already taken. The chunk still lists the segments of
+		// the images dropped here (segs): they pass with it, for this flow
+		// has nothing to say about them - the fingerprint changes when an
+		// auditor that takes them joins it. A hit names only what was sent
+		// (sentKeys).
+		switch {
+		case !images:
+			ch.dropImages()
+		case !urlImages:
+			ch.dropURLImages()
+		}
 		m.size += ch.size()
 	}
 	return m, nil
@@ -281,7 +286,7 @@ func (p *Plugin) planUncached(ctx context.Context, m *moderation, req *request) 
 		return nil, p.replaySafely(m, req, cached.hit, cached.hitID)
 	}
 	lim := m.cfg.limits
-	lim.mixed = m.snap.mixedImages(m.flow)
+	lim.mixed, lim.urlImages = m.snap.mixedImages(m.flow), m.snap.sendsURLImages(m.flow)
 	pl := req.makePlan(lim, func(h [32]byte) bool { return cached.passed[h] })
 	if len(pl.chunks) > 0 {
 		return pl, nil
@@ -509,12 +514,13 @@ func (p *Plugin) runPost(m *moderation) {
 		// What the cache learned since the job was queued, now with the KV:
 		// a cached hit is replayed - under hit_replay = new_content the
 		// segments of the hit sets are then left out and the rest goes on
-		// (plan.without) - and nothing runs when every moderated segment
-		// has passed meanwhile (another request with the same
-		// content, or a review). The cache is asked under the clear counter
-		// of now (scopeNow), not of the snapshot the job was queued with:
-		// after a clear the job is answered by what the cache learned since
-		// the clear, or runs. Its verdicts are stored with the reading of
+		// (plan.without) - nothing runs when every moderated segment has
+		// passed meanwhile (another request with the same content, on any
+		// node, or a review), and otherwise only what has not passed runs
+		// (leavePassed). The cache is asked under the clear counter of now
+		// (scopeNow), not of the snapshot the job was queued with: after a
+		// clear the job is answered by what the cache learned since the
+		// clear, or runs. Its verdicts are stored with the reading of
 		// this lookup, so what was reviewed before it, the job saw.
 		cached := p.lookupVerdicts(p.postCtx, p.scopeNow(m.flow), m.plan.keys, true)
 		m.asked = cached.asked
@@ -528,6 +534,14 @@ func (p *Plugin) runPost(m *moderation) {
 		if m.allPassed(cached.passed) {
 			p.stats.cacheHits.Add(1)
 			p.countCacheHit(m, m.rec.UserID, m.rec.GroupID)
+			return
+		}
+		if !m.leavePassed(cached.passed) {
+			// What is left holds nothing to send (dropped images).
+			if cached.hit == nil {
+				p.stats.cacheHits.Add(1)
+				p.countCacheHit(m, m.rec.UserID, m.rec.GroupID)
+			}
 			return
 		}
 	}
@@ -554,6 +568,49 @@ func (m *moderation) allPassed(passed map[[32]byte]bool) bool {
 		}
 	}
 	return true
+}
+
+// leavePassed leaves the segments in passed out of the chunks of a queued job,
+// by the rule of makePlan: in a mixed flow an image that has not passed keeps
+// the text of its request. It reports whether a chunk is left.
+func (m *moderation) leavePassed(passed map[[32]byte]bool) bool {
+	keepText := m.snap.mixedImages(m.flow) && m.hasUnpassedImage(passed)
+	images := map[int]bool{}
+	for _, ch := range m.chunks {
+		for _, part := range ch.parts {
+			if part.img != nil {
+				images[part.seg] = true
+			}
+		}
+	}
+	skip := map[string]bool{}
+	for _, ch := range m.chunks {
+		for _, s := range ch.segs {
+			if key := m.plan.keys[s]; passed[key] && (images[s] || !keepText) {
+				skip[hex.EncodeToString(key[:])] = true
+			}
+		}
+	}
+	if len(skip) == 0 {
+		return true
+	}
+	m.plan.trace.Cached += len(skip)
+	left := m.plan.without(skip)
+	m.setPlan(m.plan)
+	return left
+}
+
+// hasUnpassedImage reports whether the chunks hold an image to send that is
+// not in passed.
+func (m *moderation) hasUnpassedImage(passed map[[32]byte]bool) bool {
+	for _, ch := range m.chunks {
+		for _, part := range ch.parts {
+			if part.img != nil && !passed[m.plan.keys[part.seg]] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // run executes the flow of m on every chunk and combines the runs. The
@@ -608,12 +665,14 @@ func (p *Plugin) runChunk(ctx context.Context, m *moderation, in *Input) Trace {
 
 // settleVerdicts stores what the runs decided in the verdict cache, each
 // chunk by its own run (runs[i] is chunk i; new-api gate.go settleBlocks):
-// nothing for a chunk with a URL image (its content can change behind the
-// same address) or a run that errored, hit or pass - a hit may stand only
+// nothing for a run that errored, hit or pass - a hit may stand only
 // because a later stage failed, so the content is moderated again; a hit is
-// stored for the set of segments of the chunk; a pass (also an overturned
-// one) counts for the chunk's segments unless a whole stage was skipped. A
-// segment is stored as a pass when every chunk holding it passed.
+// stored for the set of segments of the chunk, unless an auditor received a
+// URL image with it (the content can change behind the same address); a pass
+// (also an overturned one) counts for the chunk's segments unless a whole
+// stage was skipped. A segment is stored as a pass when every chunk holding it
+// passed. A URL image an auditor could have received is never stored as a
+// pass, for the same reason; the segments beside it are.
 //
 // An image counts only when an auditor received it in a call that judged: one
 // that was skipped - not redrawn in time, too large, undecodable, beyond the
@@ -673,15 +732,18 @@ func (p *Plugin) settleVerdicts(m *moderation, runs []Trace) {
 	for i := range min(len(runs), len(m.chunks)) {
 		run, ch := &runs[i], m.chunks[i]
 		switch {
-		case ch.in.HasURLImage, run.Errored:
+		case run.Errored:
 		case run.Final == Hit:
+			if receivedURLImage(ch, run) {
+				continue
+			}
 			if keys := m.sentKeys(ch, run); len(keys) > 0 {
 				hits = append(hits, newStoredHit(m.rec.RequestID, hexKeys(keys), *run, at))
 			}
 		case run.judgedUnpassedImage():
 			// Nothing is stored: judged as a whole again the next time.
 		case !run.stageSkipped():
-			skipped := m.unreceived(ch, run.passedImages)
+			skipped := unreceived(ch, run.passedImages)
 			for _, s := range ch.segs {
 				if !skipped[s] {
 					passed[s]++
@@ -700,12 +762,13 @@ func (p *Plugin) settleVerdicts(m *moderation, runs []Trace) {
 
 // unreceived are the request segments of the images of ch that are not among
 // received(), the images of its run that count (Trace.receivedImages for a
-// hit, Trace.passedImages for a pass): nothing was decided about them. The
+// hit, Trace.passedImages for a pass): nothing was decided about them. A URL
+// image always is one of them: what was decided about it does not last. The
 // images of a chunk are its image parts, in order. The images a flow without
 // an image auditor dropped (dropImages) are no parts and not among them: such
 // a flow has nothing to say about an image, and they pass with their chunk
 // (admit).
-func (m *moderation) unreceived(ch *chunk, received func() map[int]bool) map[int]bool {
+func unreceived(ch *chunk, received func() map[int]bool) map[int]bool {
 	var out map[int]bool
 	var got map[int]bool
 	image := 0
@@ -716,12 +779,26 @@ func (m *moderation) unreceived(ch *chunk, received func() map[int]bool) map[int
 		if got == nil {
 			got, out = received(), map[int]bool{}
 		}
-		if !got[image] {
+		if !got[image] || part.img.URL != "" {
 			out[part.seg] = true
 		}
 		image++
 	}
 	return out
+}
+
+// receivedURLImage reports whether an auditor of run, the run of ch, received
+// a URL image in a call that judged.
+func receivedURLImage(ch *chunk, run *Trace) bool {
+	if !ch.in.HasURLImage {
+		return false
+	}
+	for i := range run.receivedImages() {
+		if i < len(ch.in.Images) && ch.in.Images[i].URL != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // sentKeys are the hashes of the segments of a chunk the auditors of run,
@@ -730,7 +807,7 @@ func (m *moderation) unreceived(ch *chunk, received func() map[int]bool) map[int
 // image auditor dropped (dropImages) are not among them either, so the hit
 // set of the chunk is what was judged and nothing else.
 func (m *moderation) sentKeys(ch *chunk, run *Trace) [][32]byte {
-	skipped := m.unreceived(ch, run.receivedImages)
+	skipped := unreceived(ch, run.receivedImages)
 	var keys [][32]byte
 	last := -1
 	for _, part := range ch.parts {
@@ -834,7 +911,7 @@ func (m *moderation) chunkOf(tr Trace) *chunk {
 func (p *Plugin) finish(m *moderation, tr Trace, refused bool) {
 	// A hit names the hit set of its verdict chunk, also when the run errored
 	// and nothing was cached: confirming the record stores it (syncReviewed).
-	if ch := m.chunkOf(tr); m.plan != nil && ch != nil && tr.Final == Hit && !ch.in.HasURLImage {
+	if ch := m.chunkOf(tr); m.plan != nil && ch != nil && tr.Final == Hit && !receivedURLImage(ch, &tr) {
 		if keys := m.sentKeys(ch, &tr); len(keys) > 0 {
 			tr.Cache = &CacheInfo{Key: hitID(keys), Segs: hexKeys(keys), FP: m.flow.fp}
 		}
