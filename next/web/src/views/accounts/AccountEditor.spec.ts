@@ -159,46 +159,48 @@ describe('account forwarding and proxy', () => {
     expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ conversion_loss_policy: null }))
   })
 
-  it('tests a pasted proxy for a new account, then selects it', async () => {
-    const w = render()
-    await flushPromises()
-    mocks.post.mockResolvedValueOnce({ ok: true, protocol: 'http', ip: '1.2.3.4', proxy_url: 'http://u___x:p@h:8443', proxy_id: 42, proxy_created: true, attempts: [] })
+  const TEST = '/account-types/claude/apikey/proxy/test'
+  const paste = async (w: ReturnType<typeof render>, text: string) => {
     await w.get('[data-testid="proxy-mode"] input[value="url"]').setValue(true)
-    await w.get('[data-testid="proxy-url"]').setValue('h:8443:u___x:p')
-    await w.get('[data-testid="proxy-url"]').trigger('keydown', { key: 'Enter' })
+    await w.get('[data-testid="proxy-url"]').setValue(text)
+  }
+
+  it('tests the picked proxy of the account being edited', async () => {
+    const w = render(savedAccount())
     await flushPromises()
-    expect(mocks.post).toHaveBeenCalledWith('/proxies/probe', { proxy_url: 'h:8443:u___x:p', save: true })
-    expect(w.getComponent(ProxyPicker).props('modelValue')).toBe(42)
-    expect(w.get('[data-testid="proxy-probe-result"]').text()).toContain('#42')
+    mocks.post.mockResolvedValueOnce({ ok: true, verdict: 'reachable', latency_ms: 5, ip: '1.2.3.4' })
+    await w.get('[data-testid="proxy-test"]').trigger('click')
+    await flushPromises()
+    expect(mocks.post.mock.calls).toEqual([[TEST, { proxy_id: 10, account_id: 1 }]])
+    expect(w.findComponent({ name: 'AccountProxyTestResult' }).props('result')).toMatchObject({ ip: '1.2.3.4' })
   })
 
-  it('saves a pasted proxy of a type with a Hub with the protocol the Hub found, without the probe of this node', async () => {
-    const w = render(savedAccount(), false, { ...accountType, proxy_test: { path: '/p/claude/proxy/test' } } as AccountType)
+  it('tests a pasted proxy for a new account and keeps it in the field with the protocol found', async () => {
+    const w = render()
     await flushPromises()
-    let works = false
-    mocks.post.mockImplementation(async (path: string) => (path.endsWith('/proxy-ticket') ? { ticket: 't' } : { ok: works, verdict: works ? 'reachable' : 'proxy_error', latency_ms: 1 }))
-    await w.get('[data-testid="proxy-mode"] input[value="url"]').setValue(true)
-    await w.get('[data-testid="proxy-url"]').setValue('h:8443')
+    mocks.post.mockResolvedValueOnce({ ok: true, verdict: 'reachable', protocol: 'http', proxy_url: 'http://u___x:p@h:8443', latency_ms: 5 })
+    await paste(w, 'h:8443:u___x:p')
+    await w.get('[data-testid="proxy-url"]').trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(mocks.post.mock.calls).toEqual([[TEST, { proxy_url: 'h:8443:u___x:p' }]])
+    expect((w.get('[data-testid="proxy-url"]').element as HTMLInputElement).value).toBe('http://u___x:p@h:8443')
+  })
+
+  it('settles the protocol of a pasted proxy before the save, which waits for one that connects', async () => {
+    const w = render(savedAccount())
+    await flushPromises()
+    mocks.post.mockResolvedValueOnce({ ok: false, verdict: 'proxy_error', latency_ms: 1, message: 'socks5: refused; http: 407' })
+    await paste(w, 'h:8443')
     await w.get('form').trigger('submit'); await flushPromises()
     expect(mocks.patch).not.toHaveBeenCalled()
     expect(marked(w)).toContain('connection')
-    works = true
+    expect(w.get('[data-testid="proxy-field"]').text()).toContain('socks5: refused; http: 407')
+
+    mocks.post.mockResolvedValueOnce({ ok: true, verdict: 'reachable', proxy_url: 'socks5://h:8443', latency_ms: 1 })
     await w.get('form').trigger('submit'); await flushPromises()
     expect(mocks.patch).toHaveBeenCalledWith('/accounts/1', expect.objectContaining({ proxy_url: 'socks5://h:8443' }))
-    expect(mocks.post.mock.calls.some(([path]) => String(path).startsWith('/proxies/'))).toBe(false)
+    expect(mocks.post.mock.calls).toEqual([[TEST, { proxy_url: 'h:8443', account_id: 1 }], [TEST, { proxy_url: 'h:8443', account_id: 1 }]])
   })
-
-  it('keeps a pasted proxy that does not work and lists every protocol tried', async () => {
-    const w = render()
-    mocks.post.mockResolvedValueOnce({ ok: false, attempts: [{ protocol: 'socks5', ok: false, latency_ms: 1, message: 'refused' }, { protocol: 'http', ok: false, latency_ms: 1, status: 407 }], proxy_created: false })
-    await w.get('[data-testid="proxy-mode"] input[value="url"]').setValue(true)
-    await w.get('[data-testid="proxy-url"]').setValue('h:1:u:p')
-    await w.get('[data-testid="proxy-url"]').trigger('keydown', { key: 'Enter' })
-    await flushPromises()
-    expect(w.find('[data-testid="proxy-url"]').exists()).toBe(true)
-    expect(w.text()).toContain('socks5: refused; http: 407')
-  })
-
 })
 
 // Fetching the models has no time limit (CONTRACTS §19): the user stops it,
