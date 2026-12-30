@@ -162,9 +162,9 @@ func TestDiscoverAccount(t *testing.T) {
 		t.Fatalf("%d refreshes, want 1", n)
 	}
 	account, err = discover(func(in *DiscoverInput) {
-		in.RefreshToken, in.AccessToken, in.HintEmail = "", "at_only", "hint@example.com"
+		in.RefreshToken, in.AccessToken = "", "at_only"
 	})
-	if err != nil || account.RefreshToken != "" || account.AccessToken != "at_only" || account.Email != "hint@example.com" {
+	if err != nil || account.RefreshToken != "" || account.AccessToken != "at_only" || account.Email != "" {
 		t.Fatalf("access token alone: %+v, %v", account, err)
 	}
 

@@ -48,6 +48,7 @@ type testHubEnv struct {
 	stateDir       string
 	schema         string
 	saveStateCalls *atomic.Int32
+	backend        *countingAccountBackend // what the engine uses
 }
 
 func setupTestHub(t *testing.T) *testHubEnv { return setupTestHubWithOptions(t, hubOptions{}) }
@@ -152,7 +153,7 @@ func setupTestHubWithOptions(t *testing.T, opts hubOptions) *testHubEnv {
 
 	ts := httptest.NewServer(api.Handler())
 	t.Cleanup(ts.Close)
-	return &testHubEnv{srv: ts, st: st, eng: eng, agy: agy, adminKey: adminKey, stateDir: stateDir, schema: schema, saveStateCalls: &countingBackend.saveStateCalls}
+	return &testHubEnv{srv: ts, st: st, eng: eng, agy: agy, adminKey: adminKey, stateDir: stateDir, schema: schema, saveStateCalls: &countingBackend.saveStateCalls, backend: countingBackend}
 }
 
 func dropTestSchema(dsn, schema string) {

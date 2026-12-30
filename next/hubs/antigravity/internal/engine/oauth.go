@@ -79,6 +79,7 @@ type OnboardedAccountData struct {
 	Name          string
 	AuthType      string
 	Email         string
+	EmailVerified bool // Google named the address; else it is what the request claims and identifies nobody
 	PlanType      string
 	PlanLabel     string
 	ProjectID     string
@@ -275,19 +276,26 @@ func (e *Engine) ImportAccount(ctx context.Context, in ImportAccountInput) (*Onb
 	if err != nil {
 		return nil, err
 	}
-	proxyURL, err := e.admitOnboarding(ctx, in.AccountID, in.ProxyURL, in.ClearProxy)
+	accountID, proxyURL := in.AccountID, in.ProxyURL
+	hinted, err := e.hintedProxyAccount(ctx, in, hintEmail)
+	if err != nil {
+		return nil, err
+	}
+	if hinted != nil {
+		accountID, proxyURL = hinted.ID, hinted.ProxyURL
+	}
+	proxyURL, err = e.admitOnboarding(ctx, accountID, proxyURL, in.ClearProxy)
 	if err != nil {
 		return nil, err
 	}
 	settings := e.Settings()
 	found, err := e.acpPool.DiscoverAccount(ctx, acp.DiscoverInput{
-		AccountID:    in.AccountID,
+		AccountID:    accountID,
 		AgyBin:       settings.AgyBin,
 		ProxyURL:     proxyURL,
 		RequireProxy: settings.RequireProxy,
 		RefreshToken: rt,
 		AccessToken:  at,
-		HintEmail:    hintEmail,
 	})
 	return e.finalizeOnboardedAccount(ctx, onboardBuildArgs{
 		accountID:     in.AccountID,
@@ -295,5 +303,7 @@ func (e *Engine) ImportAccount(ctx context.Context, in ImportAccountInput) (*Onb
 		name:          strings.TrimSpace(in.Name),
 		proxyURL:      proxyURL,
 		clearProxy:    in.ClearProxy,
+		hintEmail:     hintEmail,
+		hinted:        hinted,
 	}, found, err)
 }

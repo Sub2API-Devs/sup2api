@@ -100,6 +100,9 @@ func classifyFailure(rawMsg string, scope logScope) *ACPError {
 func classifyText(rawMsg string, scope logScope) *ACPError {
 	full := unescapeURLs(strings.TrimSpace(rawMsg))
 	msg, lower := clipText(full, 360), strings.ToLower(full)
+	if own := classifyOwn400(full, scope); own != nil {
+		return own
+	}
 	switch {
 	case containsAny(lower, "flags provided but not defined", "unknown flag", "usage of agy:"):
 		return &ACPError{Status: 502, Message: msg}
@@ -134,10 +137,15 @@ func forbiddenError(text string, scope logScope) *ACPError {
 	if reHTMLPage.MatchString(text) { // a page of something on the way: Google answers in JSON
 		return proxyError()
 	}
-	out := &ACPError{Status: 403, ReasonCode: reasonCodeIn(text), Message: clipText(text, 260)}
-	if out.ReasonCode == "" || out.ReasonCode == "UNKNOWN" {
-		out.ReasonCode = reasonFromPhrase(text)
+	reason := reasonCodeIn(text)
+	if reason == "" || reason == "UNKNOWN" {
+		reason = reasonFromPhrase(text)
 	}
+	return forbiddenFor(reason, text, scope)
+}
+
+func forbiddenFor(reason, text string, scope logScope) *ACPError {
+	out := &ACPError{Status: 403, ReasonCode: reason, Message: clipText(text, 260)}
 	switch out.ReasonCode {
 	case "":
 		out.Status, out.ReasonCode = 502, "UNKNOWN"

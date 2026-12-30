@@ -138,11 +138,11 @@ func decodeBase64(data string) ([]byte, error) {
 	return base64.RawStdEncoding.DecodeString(data)
 }
 
-// InspectUnsupportedACPMedia reports the first attachment in contents that `agy acp` cannot take: file references,
+// InspectUnsupportedACPMedia reports the first attachment in contents or systemInstruction that `agy acp` cannot take: file references,
 // and inline data that is neither an image nor decodable text.
 func InspectUnsupportedACPMedia(req map[string]any) (unsupportedMime string, hasUnsupported bool) {
 	contents, _ := req["contents"].([]any)
-	for _, c := range contents {
+	for _, c := range append([]any{req["systemInstruction"], req["system_instruction"]}, contents...) {
 		turn, _ := c.(map[string]any)
 		parts, _ := turn["parts"].([]any)
 		if mime, bad := unsupportedPart(parts); bad {
