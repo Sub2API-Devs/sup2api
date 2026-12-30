@@ -10,7 +10,7 @@ import { SBadge, SHint, SSpinner, STooltip } from '@sub2api/ui'
 import type { AccountUsage, AccountUsageDetail, AccountUsageFigures } from '@/api/types'
 import { formatCompact, formatDateTime, formatMoney, formatNumber } from '@/utils/format'
 import { fetchAccountUsage, limitLevel, mainCost, usagePeriodLabel } from './accountUsage'
-import { LEVEL_TEXT } from './usageLevel'
+import { LEVEL_TEXT } from '@/components/limits/limitFigures'
 
 const props = defineProps<{ accountId: number; usage: AccountUsage | null | undefined }>()
 const { t } = useI18n()

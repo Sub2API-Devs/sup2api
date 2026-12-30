@@ -1,10 +1,11 @@
 import type { ApiKey, KeyLimits } from '@/api/types'
+import { usageLevel, type LimitFigure } from '@/components/limits/limitFigures'
 
-/** The caps in display order, with their live counter (ApiKey.live). */
+/** The rate caps in the order of the form. */
 export const LIMITS = [
-  { field: 'rpm_limit', live: 'rpm', short: 'apikeys.limits.short.rpm', label: 'apikeys.limits.rpm' },
-  { field: 'tpm_limit', live: 'tpm', short: 'apikeys.limits.short.tpm', label: 'apikeys.limits.tpm' },
-  { field: 'max_concurrency', live: 'concurrency', short: 'apikeys.limits.short.concurrency', label: 'apikeys.limits.concurrency' }
+  { field: 'rpm_limit', label: 'apikeys.limits.rpm' },
+  { field: 'tpm_limit', label: 'apikeys.limits.tpm' },
+  { field: 'max_concurrency', label: 'apikeys.limits.concurrency' }
 ] as const
 
 /** Everything the owner caps: the per-minute limits and the quota in USD. */
@@ -26,10 +27,16 @@ export function capsBody(form: KeyCapsForm): KeyCaps {
   return { rpm_limit: form.rpm_limit || 0, tpm_limit: form.tpm_limit || 0, max_concurrency: form.max_concurrency || 0, quota_limit: form.quota_limit || 0 }
 }
 
-/** The limits a key caps, each with its cap and current use (undefined when not counted); none when it caps nothing. */
-export function cappedRows(k: ApiKey) {
-  return LIMITS.map((l) => ({ ...l, max: k[l.field] ?? 0, used: k.live?.[l.live] })).filter((r) => r.max > 0)
-}
+/**
+ * A key's concurrency, RPM and TPM in list order, capped or not. The server
+ * leaves `live` out when it cannot read the counters: the use is then unknown,
+ * not 0.
+ */
+export const keyFigures = (k: ApiKey): LimitFigure[] => [
+  { key: 'concurrency', used: k.live?.concurrency, limit: k.max_concurrency || 0 },
+  { key: 'rpm', used: k.live?.rpm, limit: k.rpm_limit || 0 },
+  { key: 'tpm', used: k.live?.tpm, limit: k.tpm_limit || 0 }
+]
 
 /**
  * A key's quota: limit 0 = unlimited; used is what its requests were charged
@@ -41,8 +48,11 @@ export function quotaOf(k: ApiKey) {
   return { limit, used, remaining: Math.max(0, limit - used), exhausted: limit > 0 && used >= limit }
 }
 
-/** Bar tone of used against max: warning from 80 %, danger when reached. */
-export const usageTone = (used: number, max: number) => (used >= max ? 'danger' : used >= max * 0.8 ? 'warning' : 'primary')
+/** Whole percent of max in use, rounded down: 100 only once it is reached. */
+export const usedPercent = (used: number, max: number) => `${Math.floor((used / max) * 100 + 1e-9)}%`
 
-/** Bar tone of what is left of max: warning under 20 %, danger when none is left. */
-export const remainTone = (left: number, max: number) => (left <= 0 ? 'danger' : left < max * 0.2 ? 'warning' : 'success')
+/** Bar tone of used against max: warning from 80 %, danger when reached. */
+export function usageTone(used: number, max: number) {
+  const level = usageLevel(used / max)
+  return level === 'ok' ? 'primary' : level
+}

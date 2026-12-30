@@ -7,7 +7,7 @@ import { SChip, STooltip } from '@sub2api/ui'
 // else `label` with the entries listed in its tooltip (IPs, models), which
 // keyboard focus opens too. The #item slot draws an entry (plain monospace
 // text by default), #lead goes before the label.
-const props = defineProps<{ items?: readonly string[] | null; emptyLabel: string; label: string }>()
+const props = defineProps<{ items?: readonly string[] | null; emptyLabel?: string; label: string }>()
 const { t } = useI18n()
 
 /** How many entries the tooltip lists: it takes no pointer, so a longer list could not be scrolled. */
