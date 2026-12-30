@@ -8,6 +8,23 @@
 
 开发完成、尚未上线的改动。发布时改成发布日期的一节，补上提交、实际版本号和发布过程。
 
+### 核心 0.3.34、codex 0.9.9 与 grok_build 0.4.1（未发布；无核心与插件数据库迁移，可滚动；`codex-hub`、`grok-hub` 同步更新，也无迁移；插件协议 4、Host API 11、两个插件的 `hostCompat` 与宿主权限不变）：由 Hub 子程序实测代理、代理全路径生效
+
+- **账号弹窗的“测试代理”改为实测官方上游**（CONTRACTS §179.7）：Codex 与 Grok 账号已选的代理和新粘贴的代理，都经薄插件交给 Hub，由 `sub2api-codex-cli` 或 `sub2api-grok-cli` 经该代理访问官方上游，区分可达、出口 IP 被 Cloudflare/WAF 拦截、代理不可用和上游异常。
+  - Hub 新增 `POST /api/v1/proxies/test`（未配置的 Hub 返回 `501`），薄插件新增 `POST /api/v1/p/<key>/proxy/test`，代理只经 `X-Sub2API-Proxy-Ticket` 传递；两套 Hub 管理台的账号弹窗也有这个按钮（`@subhub/web-kit` 的 `ProxyTestBox`）。
+  - “代理”管理页的测试不变，仍由当前网关节点检查，并在页面上注明。
+- **代理被 Hub 拒绝时不再误报成功**：账号显示“代理未同步”期间，账号测试、刷新额度和拉取模型直接报错（`EnsureProxySynced`），以前会经旧代理或直连得到成功结果。
+- **授权后改为直连会真正生效**：新账号先经代理授权、保存前改为不用代理时，Hub 上授权用的代理一并清除。只绑定密钥的账号，Hub 上已有的代理保留。
+- **新设置 `require_proxy`**（`codex-hub`、`grok-hub`，默认关闭）：开启后没有代理的账号不能连接上游，返回 `400 proxy_required`。
+- **Hub 的 Go 代码禁止在宿主机查 DNS**：`archtest.NoEgress()` 增加这项检查。
+- **`codex-hub` 与 `codex` 0.9.8 → 0.9.9**（`PLUGIN-CODEX.md` 第 77 节）：
+  - 账号有代理时，不再在本机解析上游域名；`socks5://` 在 Rust 拨号层按 `socks5h://` 处理，由代理解析。保存的 `proxy_url` 与 `ProxyFP` 不变，Cookie 不重置。
+  - ⚠️ 新授权的账号没有选择客户端身份时，默认使用官方 Linux CLI（`codex-tui`）身份，按 `installation_id` 固定；已有账号保持 `MacOS · Desktop`，不会跳变。
+  - 后台遥测发送前核对代理，账号已换代理时不带旧 Cookie。
+- **`grok-hub` 与 `grok_build` 0.4.0 → 0.4.1**（CONTRACTS §180.10）：
+  - ⚠️ 非官方的 Web SSO 转换默认关闭并隐藏，需要时在 `grok-hub` 设置里开启 `web_sso_enabled`。已有的 Web SSO 账号照常使用。
+  - 刷新额度只请求官方 CLI 也用的 `/v1/billing?format=credits`，月度金额保留上次的值。只有在账号详情的额度页或 `grok-hub` 管理台点“查询月账单”时，才另外请求月账单（`?include_monthly=true`）。
+
 ### 核心 0.3.33（2026-12-30 已在 server 环境上线，ec2pool 尚未部署，尚未晋升 main 发 Release；无核心数据库迁移，可滚动；界面包 4.6.0、网关仍 0.1.141、插件协议 4、Host API 11、IR 1.1 不变）：流式回答中途的错误处理账号、网关接受表单上传
 
 - **核心 0.3.32 → 0.3.33**：已在 server 与 ec2pool 上线的 0.3.32 不含以下能力，所以单独升版本。
