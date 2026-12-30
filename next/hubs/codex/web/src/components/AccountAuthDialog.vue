@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import type { AuthCommonFields, AuthCompleteResult, GptAccount } from '@/api/types'
-import { AccountKeyResultBox } from '@subhub/web-kit'
-import { t } from '@/kit'
+import { AccountKeyResultBox, ProxyTestBox } from '@subhub/web-kit'
+import { t, testProxy } from '@/kit'
 import { planTagProps } from '@/utils/format'
 import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
 import ClientIdentityFields from './ClientIdentityFields.vue'
@@ -133,6 +133,12 @@ function handleAddAnother() {
                   : t('authDialog.proxyPlaceholder')
               "
               clearable
+            />
+            <ProxyTestBox
+              :proxy-url="form.proxy_url"
+              :account-id="reauthAccount?.id"
+              :has-saved-proxy="Boolean(reauthAccount?.proxy_display)"
+              :test-fn="testProxy"
             />
           </el-form-item>
         </div>

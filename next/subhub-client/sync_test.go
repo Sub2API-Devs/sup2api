@@ -57,6 +57,8 @@ func TestSyncerPatchesWhatChanged(t *testing.T) {
 		"name":                          {testAccount(), event(1, EventAccountUpdated, 1, "Name", "status"), byID + `{"name":"n"}`},
 		"proxy":                         {testAccount(), event(1, EventAccountUpdated, 1, "proxy_id"), byID + `{"proxy_url":"http://u:pass@p:80"}`},
 		"proxy removed":                 {noProxy, event(1, EventAccountUpdated, 1, "proxy"), byID + `{"clear_proxy":true}`},
+		"proxy pasted":                  {testAccount(), event(1, EventAccountUpdated, 1, "proxy_url"), byID + `{"proxy_url":"http://u:pass@p:80"}`},
+		"nothing pasted":                {noProxy, event(1, EventAccountUpdated, 1, "proxy_url"), ""},
 		"proxy unreadable":              {brokenProxy, event(1, EventAccountUpdated, 1, "proxy"), ""},
 		"status":                        {testAccount(), event(1, EventAccountUpdated, 1, "status"), ""},
 		"token renewal":                 {testAccount(), event(1, EventAccountUpdated, 1), ""},
@@ -91,6 +93,44 @@ func TestSyncerPatchesWhatChanged(t *testing.T) {
 				t.Errorf("binding %s", b)
 			}
 		})
+	}
+}
+
+// An account may have its proxy on the hub alone, set there before the core knew
+// the account. No event but the removal of a proxy the core had may take it.
+func TestSyncerKeepsAProxyOnlyTheHubHas(t *testing.T) {
+	h := newFakeHost()
+	h.accounts[1] = testAccount()
+	h.accounts[1].Proxy = nil
+	h.hub = func(*pluginv1.SendPluginRequestRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+		return answer(200, `{"data":{"id":5}}`)
+	}
+	// Another account's authorization went through a proxy.
+	if err := h.kv.Set(t.Context(), KVAuthProxiedNamespace, hashOf("gkh_ak_2"), []byte("1"), authProxiedTTL); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestSyncer(h)
+	events := []*pluginv1.Event{event(1, EventAccountCreated, 1)}
+	for _, fields := range [][]string{{}, {"name"}, {"status"}, {"settings"}, {"proxy_url"}, {"credentials"},
+		{"name", "priority", "schedulable"}, {"name", "credentials", "settings"}} {
+		events = append(events, event(int64(len(events)+1), EventAccountUpdated, 1, fields...))
+	}
+	if acked, err := s.ProcessEvents(t.Context(), events); err != nil || acked != int64(len(events)) {
+		t.Fatalf("acked %d, %v", acked, err)
+	}
+	// Bound to another account of the hub by a pasted key.
+	h.accounts[1].CredentialsJson = `{"account_api_key":"gkh_ak_3","remote_account_id":6}`
+	if err := s.HandleEvent(t.Context(), AccountEvent{Type: EventAccountUpdated, AccountID: 1, ChangedFields: []string{"credentials"}}); err != nil {
+		t.Fatal(err)
+	}
+	got := h.sent()
+	if len(got) != 6 {
+		t.Errorf("sent %q", got)
+	}
+	for _, r := range got {
+		if strings.Contains(r, "proxy") {
+			t.Errorf("sent %s", r)
+		}
 	}
 }
 

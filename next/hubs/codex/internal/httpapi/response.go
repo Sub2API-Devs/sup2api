@@ -133,6 +133,11 @@ func respondDataplaneError(c *gin.Context, err error) {
 		respondOpenAIError(c, http.StatusRequestEntityTooLarge, "invalid_request_error", "payload_too_large", "Request body exceeds maximum allowed size / 请求体超出大小上限")
 		return
 	}
+	var hubErr *hubcore.HubError
+	if errors.As(err, &hubErr) {
+		hubhttp.WriteHubError(c, hubErr)
+		return
+	}
 	if paramErr, ok := asRequestParamError(err); ok {
 		respondOpenAIParamError(c, http.StatusBadRequest, "invalid_request_error", paramErr.Param, paramErr.Code, paramErr.Message)
 		return
@@ -176,11 +181,17 @@ func respondDataplaneError(c *gin.Context, err error) {
 	hubhttp.WriteHubError(c, transportFailure(err))
 }
 
+// isLocalPreSendError reports whether the hub itself refused the call: nothing was sent, so it says nothing about the
+// account.
 func isLocalPreSendError(err error) bool {
 	if err == nil {
 		return false
 	}
 	if isBodyTooLargeError(err) || errors.Is(err, bridge.ErrLocalWSCapacity) || errors.Is(err, bridge.ErrLocalTransport) {
+		return true
+	}
+	var hubErr *hubcore.HubError
+	if errors.As(err, &hubErr) && hubErr.HTTPStatus >= 400 && hubErr.HTTPStatus < 500 {
 		return true
 	}
 	st, ok := status.FromError(err)

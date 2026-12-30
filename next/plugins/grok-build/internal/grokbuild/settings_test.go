@@ -17,7 +17,7 @@ import (
 const (
 	getSettings = "GET /api/v1/settings"
 	putSettings = "PUT /api/v1/settings"
-	hubSettings = `{"default_base_url":"","client_version":"1.0.45","client_identifier":"grok-shell","user_agent":"","session_pool_size":4,"session_ttl_minutes":240,"proactive_refresh_enabled":true,"fallback_user_agent":"x"}`
+	hubSettings = `{"default_base_url":"","client_version":"1.0.45","client_identifier":"grok-shell","user_agent":"","session_pool_size":4,"session_ttl_minutes":240,"proactive_refresh_enabled":true,"require_proxy":true,"web_sso_enabled":false,"fallback_user_agent":"x"}`
 	connection  = `"hub_base_url":"https://hub.grok.test/","hub_api_key":"gkh_adm_test_management_key"`
 )
 
@@ -43,7 +43,7 @@ func TestValidateSettingsStoresTheConnectionAlone(t *testing.T) {
 	}
 	wantJSON(t, out, `{"hub_base_url":"https://hub.grok.test","hub_api_key":"gkh_adm_test_management_key"}`)
 	// What was not submitted keeps the hub's value.
-	wantJSON(t, h.hub.last(putSettings).GetBody(), `{"default_base_url":"","client_version":"1.0.46","client_identifier":"grok-shell","user_agent":"","session_pool_size":0,"session_ttl_minutes":240,"proactive_refresh_enabled":true}`)
+	wantJSON(t, h.hub.last(putSettings).GetBody(), `{"default_base_url":"","client_version":"1.0.46","client_identifier":"grok-shell","user_agent":"","session_pool_size":0,"session_ttl_minutes":240,"proactive_refresh_enabled":true,"require_proxy":true,"web_sso_enabled":false}`)
 }
 
 // grok-hub answers the identity in effect next to the configured one. Changing
@@ -52,7 +52,7 @@ func TestSavingKeepsAnIdentityThatFollowsTheDefaults(t *testing.T) {
 	const answer = `{"default_base_url":"https://api.x.ai/v1","session_pool_size":4,"session_ttl_minutes":240,"proactive_refresh_enabled":true,
 		"client_version":"1.0.45","client_identifier":"grok-shell","user_agent":"grok-shell/1.0.45 (linux; x86_64)",
 		"configured_client_version":"","configured_client_identifier":"","configured_user_agent":%q}`
-	const sent = `{"default_base_url":"https://api.x.ai/v1","client_version":"","client_identifier":"","user_agent":%q,"session_pool_size":8,"session_ttl_minutes":240,"proactive_refresh_enabled":true}`
+	const sent = `{"default_base_url":"https://api.x.ai/v1","client_version":"","client_identifier":"","user_agent":%q,"session_pool_size":8,"session_ttl_minutes":240,"proactive_refresh_enabled":true,"require_proxy":false,"web_sso_enabled":false}`
 	for _, userAgent := range []string{"", "custom/1"} {
 		h := start(t, nil)
 		h.hub.on(getSettings, ok(fmt.Sprintf(answer, userAgent)))

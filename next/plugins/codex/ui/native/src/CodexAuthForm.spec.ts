@@ -259,7 +259,6 @@ describe('CodexAuthForm: orphan Hub account prevention on again() in create mode
       path: '/auth/codex/start',
       body: {
         installation_id: inst,
-        clear_client_identity: true,
         remote_account_id: 22,
         account_api_key: 'cxh_ak_oauth_2'
       }
@@ -274,12 +273,59 @@ describe('CodexAuthForm: orphan Hub account prevention on again() in create mode
         session_id: 'w-2',
         callback_url: `${CALLBACK}?code=c2&state=s`,
         installation_id: inst,
-        clear_client_identity: true,
         remote_account_id: 22,
         account_api_key: 'cxh_ak_oauth_2'
       }
     })
     expect(lastValue(w)).toEqual({ ...secondCreds, installation_id: inst })
+  })
+  it('clears the client identity Codex Hub stored only when the operator picked the default one', async () => {
+    answer = (path) => {
+      if (path === '/account/remote') return { reachable: false, warning: 'down' }
+      if (path === '/auth/codex/start') return { session_id: 'w', authorize_url: 'https://auth.openai.com/a' }
+      if (path === '/auth/codex/exchange') return { credentials: { ...OAUTH_CREDS, user_agent: LINUX_CLI_UA, originator: 'codex-tui' } }
+      throw new Error(`unexpected ${path}`)
+    }
+    proxyTicket.mockResolvedValue('')
+    const start = async (w: VueWrapper) => {
+      await w.get('[data-testid="codex-oauth-start"]').trigger('click')
+      await flushPromises()
+      return calls.at(-1)?.body.clear_client_identity
+    }
+    const finish = async (w: VueWrapper) => {
+      await w.get('[data-testid="codex-oauth-callback"]').setValue(`${CALLBACK}?code=c&state=s`)
+      await w.get('[data-testid="codex-oauth-complete"]').trigger('click')
+      await flushPromises()
+      const sent = calls.at(-1)?.body.clear_client_identity
+      await w.get('[data-testid="codex-again"]').trigger('click')
+      return sent
+    }
+
+    // A new account: the choice made before its first login does not count for the next one.
+    const w = mountForm({ accountType: { type: 'codex_oauth' } })
+    await pickAgentMode(w, 'dedicated')
+    await pickAgentMode(w, 'global')
+    expect(await start(w)).toBe(true)
+    expect(await finish(w)).toBe(true)
+    expect(await start(w)).toBeUndefined()
+    expect(await finish(w)).toBeUndefined()
+    await w.get('[data-testid="codex-installation-id-regenerate"]').trigger('click')
+    expect(await start(w)).toBeUndefined()
+    await finish(w)
+    await pickAgentMode(w, 'dedicated')
+    await pickAgentMode(w, 'global')
+    expect(await start(w)).toBe(true)
+    w.unmount()
+
+    // A saved account whose identity could not be read.
+    const edit = mountForm({ mode: 'edit', account: { id: 7, type: 'codex_oauth' }, accountType: { type: 'codex_oauth' }, modelValue: { account_api_key: '******' } })
+    await flushPromises()
+    await edit.get('[data-testid="codex-reauth"]').trigger('click')
+    expect(await start(edit)).toBeUndefined()
+    await finish(edit)
+    await pickAgentMode(edit, 'dedicated')
+    await pickAgentMode(edit, 'global')
+    expect(await start(edit)).toBe(true)
   })
 })
 

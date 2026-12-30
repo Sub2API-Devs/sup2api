@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/engine"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/grok/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
@@ -16,6 +17,7 @@ func (s *Server) registerAdmin() {
 		Overview:       s.overview,
 		Settings:       func() any { return s.cfg.Engine.SettingsView() },
 		UpdateSettings: s.cfg.Engine.UpdateSettings,
+		TestProxy:      s.testProxy,
 		RespondError:   s.respondError,
 	})
 	allow := api.Allow
@@ -39,6 +41,15 @@ func (s *Server) registerAdmin() {
 	allow("POST", "/accounts/:id/reveal-key", authz.ResourceAccounts, write, s.withAccount(s.revealKey))
 	allow("POST", "/accounts/:id/test", authz.ResourceAccounts, write, s.withAccount(s.testAccount))
 	allow("POST", "/accounts/:id/refresh-usage", authz.ResourceAccounts, write, s.withAccount(s.refreshUsage))
+}
+
+func (s *Server) testProxy(ctx context.Context, in hubhttp.ProxyTestInput) (*hubhttp.ProxyTestResult, error) {
+	res, err := s.cfg.Engine.TestProxy(ctx, engine.ProxyProbeInput{ProxyURL: in.ProxyURL, AccountID: in.AccountID})
+	if err != nil {
+		return nil, err // store.ErrNotFound is the shared one, which the console answers with 404
+	}
+	out := hubhttp.ProxyTestResult(*res)
+	return &out, nil
 }
 
 func (s *Server) overview(ctx context.Context) (any, error) {

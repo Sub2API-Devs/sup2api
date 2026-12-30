@@ -11,7 +11,7 @@ import {
   type DeviceSession,
   type RawRecord
 } from '@subhub/web-kit'
-import { apiRequest } from '@/kit'
+import { apiRequest, kit } from '@/kit'
 import { BUILT_IN_IDENTITY, DEFAULT_BASE_URL } from '@/utils/identity'
 import type {
   AuthCompleteResult,
@@ -32,6 +32,8 @@ import type {
   TestAccountResult,
   UpdateAccountPayload
 } from './types'
+
+export const { testProxy } = kit.adminApi
 
 export function normalizeAccount(raw: unknown): GrokAccount {
   const r = asRecord(raw)
@@ -171,6 +173,11 @@ export async function refreshAccountUsage(id: number, silent = false): Promise<v
   await post(`/api/v1/accounts/${id}/refresh-usage`, undefined, silent)
 }
 
+/** Refreshes the usage together with the monthly bill, which costs a second request and is never part of a refresh. */
+export async function queryMonthlyBill(id: number): Promise<void> {
+  await apiRequest(`/api/v1/accounts/${id}/refresh-usage`, { method: 'POST', query: { include_monthly: true } })
+}
+
 export async function testAccount(
   id: number,
   payload: TestAccountPayload = {},
@@ -201,7 +208,9 @@ export const DEFAULT_HUB_SETTINGS: Readonly<HubSettings> = {
   session_pool_size: 4,
   session_ttl_minutes: 240,
   proactive_refresh_enabled: true,
-  request_compression_enabled: true
+  request_compression_enabled: true,
+  require_proxy: false,
+  web_sso_enabled: false
 }
 
 /**
@@ -213,13 +222,23 @@ function readConfigured(r: RawRecord, key: keyof ClientIdentity): string {
 }
 
 type RawSettings = RawRecord &
-  Pick<HubSettings, 'session_pool_size' | 'session_ttl_minutes' | 'proactive_refresh_enabled' | 'request_compression_enabled'>
+  Pick<
+    HubSettings,
+    | 'session_pool_size'
+    | 'session_ttl_minutes'
+    | 'proactive_refresh_enabled'
+    | 'request_compression_enabled'
+    | 'require_proxy'
+    | 'web_sso_enabled'
+  >
 
 const isSettings = (r: RawRecord): r is RawSettings =>
   typeof r.session_pool_size === 'number' &&
   typeof r.session_ttl_minutes === 'number' &&
   typeof r.proactive_refresh_enabled === 'boolean' &&
-  typeof r.request_compression_enabled === 'boolean'
+  typeof r.request_compression_enabled === 'boolean' &&
+  typeof r.require_proxy === 'boolean' &&
+  typeof r.web_sso_enabled === 'boolean'
 
 export function normalizeHubSettings(raw: unknown): LoadedHubSettings {
   const r = asRecord(raw)
@@ -234,7 +253,9 @@ export function normalizeHubSettings(raw: unknown): LoadedHubSettings {
       session_pool_size: r.session_pool_size,
       session_ttl_minutes: r.session_ttl_minutes,
       proactive_refresh_enabled: r.proactive_refresh_enabled,
-      request_compression_enabled: r.request_compression_enabled
+      request_compression_enabled: r.request_compression_enabled,
+      require_proxy: r.require_proxy,
+      web_sso_enabled: r.web_sso_enabled
     },
     fallback: {
       client_version: str(r.default_client_version) || BUILT_IN_IDENTITY.client_version,
@@ -244,8 +265,8 @@ export function normalizeHubSettings(raw: unknown): LoadedHubSettings {
   }
 }
 
-export async function fetchHubSettings(): Promise<LoadedHubSettings> {
-  return normalizeHubSettings(await apiRequest<unknown>('/api/v1/settings'))
+export async function fetchHubSettings(silent = false): Promise<LoadedHubSettings> {
+  return normalizeHubSettings(await apiRequest<unknown>('/api/v1/settings', { silent }))
 }
 
 /** Saves every setting and returns what the Hub keeps: its answer, or a fresh read when it answers without them. */
@@ -258,7 +279,9 @@ export async function saveHubSettings(settings: HubSettings): Promise<LoadedHubS
     session_pool_size: settings.session_pool_size,
     session_ttl_minutes: settings.session_ttl_minutes,
     proactive_refresh_enabled: settings.proactive_refresh_enabled,
-    request_compression_enabled: settings.request_compression_enabled
+    request_compression_enabled: settings.request_compression_enabled,
+    require_proxy: settings.require_proxy,
+    web_sso_enabled: settings.web_sso_enabled
   }
   const saved = await apiRequest<unknown>('/api/v1/settings', { method: 'PUT', body })
   return isSettings(asRecord(saved)) ? normalizeHubSettings(saved) : fetchHubSettings()

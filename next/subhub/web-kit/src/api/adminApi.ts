@@ -1,8 +1,18 @@
 import type { HubClient } from './createClient'
-import { asList, asRecord, num, str, type RawRecord } from '../utils/parse'
-import type { AdminUser, CreateApiKeyResult, LoginResponse, ManagementApiKey } from './types'
+import { asList, asRecord, num, optionalNum, str, type RawRecord } from '../utils/parse'
+import type {
+  AdminUser,
+  CreateApiKeyResult,
+  LoginResponse,
+  ManagementApiKey,
+  ProxyTestInput,
+  ProxyTestResult,
+  ProxyTestVerdict
+} from './types'
 
-/** The management calls every Hub answers alike: sign-in and management API keys. */
+const PROXY_TEST_VERDICTS: ProxyTestVerdict[] = ['reachable', 'edge_blocked', 'proxy_error', 'upstream_error', 'invalid_proxy']
+
+/** The management calls every Hub answers alike: sign-in, management API keys and the proxy test. */
 export type AdminApi = ReturnType<typeof createAdminApi>
 
 export function createAdminApi({ apiRequest }: Pick<HubClient, 'apiRequest'>) {
@@ -61,12 +71,31 @@ export function createAdminApi({ apiRequest }: Pick<HubClient, 'apiRequest'>) {
     await apiRequest(`/api/v1/api-keys/${id}`, { method: 'DELETE' })
   }
 
+  /** Tests a proxy against the real upstream. A proxy that does not work is a result; only a test that cannot run throws. */
+  async function testProxy(input: ProxyTestInput): Promise<ProxyTestResult> {
+    const r = asRecord(await apiRequest<unknown>('/api/v1/proxies/test', { method: 'POST', body: input, silent: true }))
+    const verdict = PROXY_TEST_VERDICTS.find((v) => v === r.verdict) ?? 'upstream_error'
+    return {
+      ok: r.ok === true && verdict === 'reachable',
+      verdict,
+      hub: str(r.hub),
+      helper: str(r.helper),
+      target: str(r.target),
+      proxy_display: str(r.proxy_display),
+      status_code: optionalNum(r.status_code),
+      latency_ms: num(r.latency_ms),
+      error_code: str(r.error_code),
+      message: str(r.message)
+    }
+  }
+
   return {
     adminLogin,
     adminLogout,
     fetchAdminMe,
     fetchManagementApiKeys,
     createManagementApiKey,
-    deleteManagementApiKey
+    deleteManagementApiKey,
+    testProxy
   }
 }

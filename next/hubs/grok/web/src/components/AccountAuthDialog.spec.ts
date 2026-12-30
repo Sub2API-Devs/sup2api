@@ -20,7 +20,17 @@ const identity = { client_version: '9.9', client_identifier: 'own', user_agent: 
 const saved = makeAccount({ ...identity, agent_id: UUID, auth_type: 'grok_oauth' })
 const issued = { account: { id: 8, email: 'new@example.com' }, account_api_key: 'gkh_ak_issued' }
 
+/** What the Hub answers to GET /settings; web SSO is on so that every way in is there. */
+const hubSettings = {
+  session_pool_size: 4,
+  session_ttl_minutes: 240,
+  proactive_refresh_enabled: true,
+  request_compression_enabled: true,
+  require_proxy: false,
+  web_sso_enabled: true
+}
 const answers: Record<string, unknown> = {
+  '/api/v1/settings': hubSettings,
   '/api/v1/oauth/grok/start': { session_id: 'o1', authorize_url: 'https://auth.x.ai/a', redirect_uri: 'http://127.0.0.1:56121/callback' },
   '/api/v1/oauth/grok/exchange': issued,
   '/api/v1/oauth/device/start': {
@@ -200,6 +210,50 @@ describe('AccountAuthDialog', () => {
     expect(agentId()).toMatch(/^[0-9a-f-]{36}$/)
     expect(agentId()).not.toBe(first)
     expect(dialog.text()).not.toContain('gkh_ak_issued')
+  })
+})
+
+describe('web SSO', () => {
+  const sso = makeAccount({ auth_type: 'grok_sso' })
+  const labels = (dialog: Dialog) => dialog.findAll('.el-tabs__item').map((tab) => tab.text())
+  const active = (dialog: Dialog) => dialog.get('.el-tabs__item.is-active').text()
+  let settings: () => Promise<unknown>
+
+  beforeEach(() => {
+    request.mockReset().mockImplementation(async (path) => (path === '/api/v1/settings' ? settings() : answers[path]))
+  })
+
+  it.each([
+    ['is off', async () => ({ ...hubSettings, web_sso_enabled: false })],
+    ['is unknown', () => Promise.reject(new Error('down'))]
+  ])('is hidden while the setting %s, also for an account added with it', async (_name, answer) => {
+    settings = answer
+    for (const account of [null, sso]) {
+      const dialog = await openDialog(account)
+      expect(labels(dialog)).toHaveLength(3)
+      expect(labels(dialog).join()).not.toContain('SSO')
+      expect(dialog.find('[data-testid="sso-cookie"]').exists()).toBe(false)
+      expect(active(dialog)).toBe(labels(dialog)[0])
+    }
+  })
+
+  it('is offered once the setting allows it, and chosen for an account added with it', async () => {
+    settings = async () => hubSettings
+    const fresh = await openDialog()
+    expect(labels(fresh)).toHaveLength(4)
+    expect(active(fresh)).toBe(labels(fresh)[0])
+    expect(active(await openDialog(sso))).toContain('SSO')
+  })
+
+  it('leaves the tab picked while the settings were loading', async () => {
+    let answer!: (value: unknown) => void
+    settings = () => new Promise((resolve) => (answer = resolve))
+    const dialog = await openDialog(sso)
+    await dialog.findAll('.el-tabs__item')[1].trigger('click')
+    answer(hubSettings)
+    await flushPromises()
+    expect(labels(dialog)).toHaveLength(4)
+    expect(active(dialog)).toBe(labels(dialog)[1])
   })
 })
 

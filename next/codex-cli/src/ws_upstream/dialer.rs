@@ -22,7 +22,7 @@ use url::Url;
 
 use super::{build_rustls_client_config, websocket_config};
 use crate::net_policy::{
-    ensure_public_resolved_host, is_blocked_hostname, is_cloud_metadata_ip, is_metadata_hostname,
+    check_proxied_target, is_blocked_hostname, is_cloud_metadata_ip, is_metadata_hostname,
     is_public_ip,
 };
 
@@ -80,27 +80,8 @@ pub(crate) async fn dial(
             Box::new(connect_happy_eyeballs(addrs, TcpStream::connect).await?)
         }
         Some(raw) => {
-            let clean_target = host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .trim_end_matches('.');
-            if is_metadata_hostname(clean_target)
-                || clean_target
-                    .parse::<IpAddr>()
-                    .is_ok_and(is_cloud_metadata_ip)
-            {
-                return Err(WsError::Io(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "private or non-public upstream address is not allowed",
-                )));
-            }
-            if !allow_private {
-                ensure_public_resolved_host(clean_target)
-                    .await
-                    .map_err(|msg| {
-                        WsError::Io(io::Error::new(io::ErrorKind::PermissionDenied, msg))
-                    })?;
-            }
+            check_proxied_target(&host, raw, allow_private)
+                .map_err(|msg| WsError::Io(io::Error::new(io::ErrorKind::PermissionDenied, msg)))?;
             let endpoint = ProxyEndpoint::parse(raw)?;
             let addrs = resolve_guarded(
                 &endpoint.config.host,

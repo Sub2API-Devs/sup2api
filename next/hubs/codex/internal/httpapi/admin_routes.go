@@ -18,6 +18,7 @@ func (s *Server) registerAdminAndOAuthRoutes() {
 		Overview:       s.overview,
 		Settings:       func() any { return formatSettingsResponse(s.eng.Settings()) },
 		UpdateSettings: s.updateSettings,
+		TestProxy:      s.handleTestProxy,
 		OnKeyDeleted:   s.wsSessions.RevokeAPIKey,
 		RespondError:   s.respondEngineError,
 	})
@@ -65,6 +66,7 @@ func formatSettingsResponse(cur *engine.Settings) gin.H {
 		"auto_reset_threshold_dir":  cur.EffectiveAutoResetThresholdDir(),
 		"auto_reset_days":           cur.EffectiveAutoResetDays(),
 		"auto_credits_enabled":      cur.EffectiveAutoCreditsEnabled(),
+		"require_proxy":             cur.EffectiveRequireProxy(),
 	}
 }
 

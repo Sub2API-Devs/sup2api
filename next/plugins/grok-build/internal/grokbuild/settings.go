@@ -45,6 +45,8 @@ var remoteRules = fieldcheck.Fields{
 	"session_pool_size":         fieldcheck.Integer().Range(0, maxSessionPoolSize),
 	"session_ttl_minutes":       fieldcheck.Integer().Range(minSessionTTLMinutes, maxSessionTTLMinutes),
 	"proactive_refresh_enabled": fieldcheck.Bool(),
+	"require_proxy":             fieldcheck.Bool(),
+	"web_sso_enabled":           fieldcheck.Bool(),
 }
 
 var settingsRules = func() fieldcheck.Fields {

@@ -218,6 +218,9 @@ func applyPoolAndToggleSettingsFromJSON(st *persona.Settings, data gjson.Result)
 	if v := data.Get("encrypted_rectify_enabled"); v.Exists() && v.Type != gjson.Null {
 		st.EncryptedRectifyEnabled = v.Bool()
 	}
+	if v := data.Get("require_proxy"); v.IsBool() {
+		st.RequireProxy = new(v.Bool())
+	}
 }
 
 func applyAutomationSettingsFromJSON(st *persona.Settings, data gjson.Result) {
@@ -261,6 +264,7 @@ func toHubRemoteSettingsView(st *persona.Settings) HubRemoteSettingsView {
 		AutoResetThresholdDir:   cur.EffectiveAutoResetThresholdDir(),
 		AutoResetDays:           cur.EffectiveAutoResetDays(),
 		AutoCreditsEnabled:      cur.EffectiveAutoCreditsEnabled(),
+		RequireProxy:            cur.RequireProxy,
 	}
 }
 

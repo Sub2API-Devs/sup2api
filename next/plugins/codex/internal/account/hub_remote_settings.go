@@ -44,6 +44,7 @@ type HubRemoteSettingsView struct {
 	AutoResetThresholdDir   string  `json:"auto_reset_threshold_dir"`
 	AutoResetDays           float64 `json:"auto_reset_days"`
 	AutoCreditsEnabled      bool    `json:"auto_credits_enabled"`
+	RequireProxy            *bool   `json:"require_proxy,omitempty"` // nil: codex-hub does not have it
 }
 
 // HubSettingsRouteResponse answers GET /hub/settings and PUT /hub/settings.
@@ -112,13 +113,27 @@ func (s *Service) readRemoteSettings(ctx context.Context, hubBase, hubKey string
 // Without this they would be sent as defaults and reset the hub's settings.
 func (s *Service) completeSettings(ctx context.Context, hubBase, hubKey string, raw []byte, st *persona.Settings) (*persona.Settings, error) {
 	if persona.HasAllRemoteOwnedSettingsKeys(raw) {
-		return st, nil
+		known, _ := s.remote.Peek()
+		return withoutUnknownSettings(st, known), nil
 	}
 	current, err := s.readRemoteSettings(ctx, hubBase, hubKey)
 	if err != nil {
 		return nil, err
 	}
-	return persona.MergeSettings(current, raw)
+	merged, err := persona.MergeSettings(current, raw)
+	return withoutUnknownSettings(merged, current), err
+}
+
+// withoutUnknownSettings is st without a require_proxy that is off when codex-hub, whose settings
+// are current, does not have it yet: it would refuse all of them. One that is on is sent, and
+// refused: the hub could not keep to it.
+func withoutUnknownSettings(st, current *persona.Settings) *persona.Settings {
+	if st == nil || current == nil || current.RequireProxy != nil || st.RequireProxy == nil || *st.RequireProxy {
+		return st
+	}
+	out := clonePersonaSettings(st)
+	out.RequireProxy = nil
+	return out
 }
 
 // pushSubmittedSettings sends the settings raw names to codex-hub and returns those now in force.
@@ -233,6 +248,9 @@ func clonePersonaSettings(st *persona.Settings) *persona.Settings {
 	if st.NativeWebSocketEnabled != nil {
 		ws := *st.NativeWebSocketEnabled
 		cp.NativeWebSocketEnabled = &ws
+	}
+	if st.RequireProxy != nil {
+		cp.RequireProxy = new(*st.RequireProxy)
 	}
 	return &cp
 }

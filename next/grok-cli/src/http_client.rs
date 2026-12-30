@@ -11,8 +11,9 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use subhub_net_policy::{
-    check_lookup_host, check_resolved_addrs, clean_host, extract_private_proxy_domain_host,
-    is_redirect_target_allowed, validate_url_policy, MAX_REDIRECTS,
+    check_lookup_host, check_proxied_target, check_resolved_addrs, clean_host,
+    extract_private_proxy_domain_host, is_redirect_target_allowed, validate_url_policy,
+    MAX_REDIRECTS,
 };
 use tokio::net::lookup_host;
 use url::Url;
@@ -188,14 +189,14 @@ fn build_redirect_policy(
     })
 }
 
-/// Validates a proxy URL. `socks5` becomes `socks5h` (CONTRACTS §180): the proxy resolves
-/// the target, so its name never reaches the DNS of this host.
+/// Validates a proxy URL and lowercases its scheme. `socks5` and `socks5h` are dialed as
+/// configured, never turned into each other (CONTRACTS §143.1).
 pub(crate) fn normalize_proxy_url(
     raw: &str,
     allow_private: bool,
     allow_private_proxy: bool,
 ) -> Result<String, String> {
-    subhub_net_policy::normalize_proxy_url(raw, allow_private || allow_private_proxy, true)
+    subhub_net_policy::normalize_proxy_url(raw, allow_private || allow_private_proxy)
 }
 
 /// Formats `reqwest::Error` with its full `std::error::Error::source` causal chain,
@@ -349,6 +350,10 @@ impl GrokHttpPool {
             None => None,
         };
         validate_url_policy(&parsed_url, spec.allow_private, false)?;
+        if let Some(proxy) = &proxy {
+            let host = parsed_url.host_str().unwrap_or_default();
+            check_proxied_target(host, proxy, spec.allow_private)?;
+        }
 
         let method = Method::from_bytes(spec.method.trim().as_bytes())
             .map_err(|e| format!("invalid HTTP method: {e}"))?;
@@ -932,15 +937,79 @@ mod tests {
         }
     }
 
+    /// Returns the error of a request through `scheme`, and what the SOCKS5 proxy was asked to
+    /// connect to: address type and address. `None` if the proxy was not dialed.
+    async fn socks_request(scheme: &str, host: &str) -> (String, Option<(u8, Vec<u8>)>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("{scheme}://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut greeting = [0u8; 3];
+            sock.read_exact(&mut greeting).await.unwrap();
+            sock.write_all(&[5, 0]).await.unwrap();
+            let mut head = [0u8; 4];
+            sock.read_exact(&mut head).await.unwrap();
+            let len = match head[3] {
+                1 => 4,
+                4 => 16,
+                _ => sock.read_u8().await.unwrap() as usize,
+            };
+            let mut address = vec![0u8; len];
+            sock.read_exact(&mut address).await.unwrap();
+            (head[3], address)
+        });
+        let spec = HttpRequestSpec {
+            method: "GET".to_string(),
+            url: format!("https://{host}/v1/models"),
+            proxy: Some(proxy),
+            allow_private_proxy: true,
+            from_bridge: true,
+            ..Default::default()
+        };
+        let err = GrokHttpPool::new()
+            .execute(&spec, Bytes::new())
+            .await
+            .unwrap_err();
+        // A dialed proxy has read the whole request before the client can fail.
+        let dialed = tokio::time::timeout(Duration::from_millis(200), server).await;
+        (err, dialed.ok().map(|seen| seen.unwrap()))
+    }
+
+    #[tokio::test]
+    async fn the_configured_socks_scheme_decides_who_resolves_the_target() {
+        let canary = "zero-dns-canary.invalid";
+        let (_, seen) = socks_request("socks5h", canary).await;
+        assert_eq!(seen, Some((3, canary.as_bytes().to_vec())));
+        // Resolved here, which fails before the proxy is dialed.
+        let (err, seen) = socks_request("socks5", canary).await;
+        assert_eq!(seen, None, "{err}");
+        let (_, seen) = socks_request("socks5", "1.1.1.1").await;
+        assert_eq!(seen, Some((1, vec![1, 1, 1, 1])));
+    }
+
+    #[tokio::test]
+    async fn private_targets_are_refused_before_the_proxy_is_dialed() {
+        for scheme in ["socks5", "socks5h", "http"] {
+            for host in ["10.0.0.1", "valkey", "db.internal", "printer.local"] {
+                let (err, seen) = socks_request(scheme, host).await;
+                assert!(err.contains("not allowed"), "{scheme} {host}: {err}");
+                assert_eq!(seen, None, "{scheme} {host}");
+            }
+        }
+    }
+
     #[test]
-    fn socks5_becomes_socks5h_and_content_length_survives_without_hop_by_hop() {
+    fn socks5_and_socks5h_schemes_are_preserved_as_configured_and_content_length_survives_without_hop_by_hop(
+    ) {
         assert_eq!(
             normalize_proxy_url("socks5://127.0.0.1:1080", false, true).unwrap(),
-            "socks5h://127.0.0.1:1080"
+            "socks5://127.0.0.1:1080"
         );
         assert_eq!(
             normalize_proxy_url("SOCKS5://user:p%40ss@127.0.0.1:1080", false, true).unwrap(),
-            "socks5h://user:p%40ss@127.0.0.1:1080"
+            "socks5://user:p%40ss@127.0.0.1:1080"
         );
         assert_eq!(
             normalize_proxy_url("http://127.0.0.1:8080", false, true).unwrap(),

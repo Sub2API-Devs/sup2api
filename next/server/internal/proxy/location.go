@@ -16,11 +16,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
 )
 
-type Location struct {
-	IP          string `json:"ip"`
-	CountryCode string `json:"country_code"`
-	Timezone    string `json:"timezone"`
-}
+// Location is the location of a proxy's exit address.
+type Location = core.ProxyLocation
 
 func (s *Service) location(c *gin.Context) {
 	id, ok := httpapi.PathID(c, "id")

@@ -31,13 +31,15 @@ type RemoteSettings struct {
 	SessionPoolSize         int    `json:"session_pool_size"`
 	SessionTTLMinutes       int    `json:"session_ttl_minutes"`
 	ProactiveRefreshEnabled bool   `json:"proactive_refresh_enabled"`
+	RequireProxy            bool   `json:"require_proxy"`
+	WebSSOEnabled           bool   `json:"web_sso_enabled"`
 }
 
 func (s RemoteSettings) fields() map[string]any {
 	return map[string]any{
 		"default_base_url": s.DefaultBaseURL, "client_version": s.ClientVersion, "client_identifier": s.ClientIdentifier,
 		"user_agent": s.UserAgent, "session_pool_size": s.SessionPoolSize, "session_ttl_minutes": s.SessionTTLMinutes,
-		"proactive_refresh_enabled": s.ProactiveRefreshEnabled,
+		"proactive_refresh_enabled": s.ProactiveRefreshEnabled, "require_proxy": s.RequireProxy, "web_sso_enabled": s.WebSSOEnabled,
 	}
 }
 

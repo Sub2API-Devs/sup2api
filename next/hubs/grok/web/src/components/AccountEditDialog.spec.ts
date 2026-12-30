@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { ElMessage } from 'element-plus'
-import { updateAccount } from '@/api/hub'
+import { testProxy, updateAccount } from '@/api/hub'
 import { makeAccount } from '@/testing/accounts'
 import { dialogGlobal } from '@/testing/dialogs'
 import AccountEditDialog from './AccountEditDialog.vue'
 
 vi.mock('@/api/hub', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api/hub')>()),
+  testProxy: vi.fn(),
   updateAccount: vi.fn()
 }))
 enableAutoUnmount(afterEach)
@@ -80,6 +81,27 @@ describe('AccountEditDialog', () => {
     expect(ElMessage.warning).toHaveBeenCalled()
     await input('edit-proxy-url').setValue('socks5://p:2')
     expect(await save()).toEqual({ proxy_url: 'socks5://p:2' })
+  })
+
+  it('tests the saved proxy, or the one typed in, but none that is about to go', async () => {
+    vi.mocked(testProxy).mockResolvedValue({ ok: true, verdict: 'reachable', latency_ms: 12, helper: 'cli-1', status_code: 401 })
+    const { byId, input, wrapper } = await openDialog()
+    const tested = async () => {
+      vi.mocked(testProxy).mockClear()
+      await byId('proxy-test-button').trigger('click')
+      await flushPromises()
+      return vi.mocked(testProxy).mock.calls.map(([what]) => what)
+    }
+    expect(await tested()).toEqual([{ account_id: account.id }])
+    expect(byId('proxy-test-result').text()).toContain('cli-1')
+    const modes = byId('edit-proxy-mode').findAll('input')
+    await modes[1].setValue(true)
+    expect(wrapper.find('[data-testid="proxy-test-result"]').exists()).toBe(false)
+    expect(await tested()).toEqual([])
+    await input('edit-proxy-url').setValue(' socks5://p:2 ')
+    expect(await tested()).toEqual([{ proxy_url: 'socks5://p:2' }])
+    await modes[2].setValue(true)
+    expect(await tested()).toEqual([])
   })
 
   it('does not save an invalid agent id', async () => {

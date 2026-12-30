@@ -38,6 +38,7 @@ describe('hub settings normalization and serialization', () => {
       auto_reset_threshold_dir: 'lte',
       auto_reset_days: 4.5,
       auto_credits_enabled: true,
+      require_proxy: true,
       session_pool_size: 48,
       session_ttl_minutes: 720,
       turn_pool_size: 96,
@@ -58,6 +59,7 @@ describe('hub settings normalization and serialization', () => {
       auto_reset_threshold_dir: 'lte',
       auto_reset_days: 4.5,
       auto_credits_enabled: true,
+      require_proxy: true,
       session_pool_size: 48,
       session_ttl_minutes: 720,
       turn_pool_size: 96,
@@ -105,6 +107,7 @@ describe('hub settings normalization and serialization', () => {
       auto_reset_threshold_dir: 'gte',
       auto_reset_days: 3,
       auto_credits_enabled: false,
+      require_proxy: true,
       session_pool_size: 32,
       session_ttl_minutes: 600,
       turn_pool_size: 64,
@@ -153,6 +156,7 @@ describe('hub settings normalization and serialization', () => {
         auto_reset_threshold_dir: 'gte',
         auto_reset_days: 4,
         auto_credits_enabled: false,
+        require_proxy: true,
         session_pool_size: 32,
         session_ttl_minutes: 600,
         turn_pool_size: 64,
@@ -178,7 +182,7 @@ describe('hub settings normalization and serialization', () => {
     const goSource = readFileSync(resolve(process.cwd(), '../internal/engine/persona/agent.go'), 'utf8')
     const rules = /var SettingsRules = fieldcheck\.Fields\{\n([\s\S]*?)\n\}/.exec(goSource)?.[1] ?? ''
     const serverFields = [...rules.matchAll(/^\s*"(\w+)":/gm)].map((m) => m[1]).sort()
-    expect(serverFields).toHaveLength(14)
+    expect(serverFields).toHaveLength(15)
 
     mockedApiRequest.mockResolvedValueOnce({})
     await saveHubSettings({

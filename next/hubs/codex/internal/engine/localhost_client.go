@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
 )
@@ -33,7 +34,12 @@ func (c *localHostClient) SendAccountRequest(
 		return nil, err
 	}
 
+	if c.host.directForbidden(proxyURL) {
+		return &pluginv1.ExecutionHTTPResponse{TransportError: proxyRequiredMessage}, nil
+	}
+
 	headers := cloneStringMap(in.GetHeaders())
+	reboundObs := rebindToLiveProxy(headers, accountProxyFP(proxyURL))
 	authHeader := lookupHeaderCI(headers, "authorization")
 	usedBearer := extractBearerToken(headers)
 	resp, err := c.dispatchAccountHTTP(ctx, accountID, proxyURL, in.GetMethod(), in.GetUrl(), headers, in.GetBody())
@@ -43,9 +49,23 @@ func (c *localHostClient) SendAccountRequest(
 		}, nil
 	}
 	if resp.GetStatus() == http.StatusUnauthorized && accountID > 0 && c.host.refreshOn401 != nil && usedBearer != "" {
-		return c.retrySendAfter401(ctx, accountID, proxyURL, usedBearer, in, headers, resp), nil
+		resp = c.retrySendAfter401(ctx, accountID, proxyURL, usedBearer, in, headers, resp)
 	}
+	setReboundObs(resp, reboundObs)
 	return resp, nil
+}
+
+// setReboundObs tells the sender which observation context replaced the one of its request. The header is internal, so
+// a value from the upstream is dropped.
+func setReboundObs(resp *pluginv1.ExecutionHTTPResponse, obs string) {
+	delete(resp.GetHeaders(), simstate.ObsHeaderName)
+	if obs == "" {
+		return
+	}
+	if resp.Headers == nil {
+		resp.Headers = make(map[string]string, 1)
+	}
+	resp.Headers[simstate.ObsHeaderName] = obs
 }
 
 func (c *localHostClient) resolveAccountProxyURL(ctx context.Context, accountID int64) (string, error) {

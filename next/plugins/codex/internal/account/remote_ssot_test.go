@@ -3,6 +3,7 @@ package account
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -141,7 +142,8 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 					"auto_reset_enabled": true,
 					"auto_reset_threshold_dir": "gte",
 					"auto_reset_days": 3.5,
-					"auto_credits_enabled": false
+					"auto_credits_enabled": false,
+					"require_proxy": true
 				}}`),
 			}, nil
 		}
@@ -162,6 +164,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 		"auto_reset_threshold_dir":  "gte",
 		"auto_reset_days":           3.5,
 		"auto_credits_enabled":      false,
+		"require_proxy":             true,
 	})
 	if rPutOK.GetStatus() != http.StatusOK {
 		t.Fatalf("PUT /hub/settings = %d %s", rPutOK.GetStatus(), rPutOK.GetBody())
@@ -171,6 +174,7 @@ func TestHubSettingsRoutesHostModePreservationAndDegradedMode(t *testing.T) {
 	if !outPut.Reachable || outPut.Settings == nil ||
 		outPut.Settings.Originator != "Codex Desktop" ||
 		putBody.Get("originator").Str != "Codex Desktop" ||
+		!putBody.Get("require_proxy").Bool() || outPut.Settings.RequireProxy == nil || !*outPut.Settings.RequireProxy ||
 		!h.svc.EffectiveRemoteSettings().EffectiveNativeWebSocket() ||
 		h.svc.AutomationDefaults().AutoResetDays != 3.5 {
 		t.Fatalf("PUT /hub/settings state mismatch: resp=%+v putBody=%s", outPut.Settings, putBody.Raw)
@@ -221,6 +225,64 @@ func TestPartialSettingsKeepTheRest(t *testing.T) {
 	down, sent = true, gjson.Result{}
 	if r := h.Do(http.MethodPut, HubSettingsRoutePath, nil, partial); r.GetStatus() < 500 || sent.Raw != "" {
 		t.Errorf("hub down: %d %s, sent %s", r.GetStatus(), r.GetBody(), sent.Raw)
+	}
+}
+
+// A codex-hub older than require_proxy refuses fields it does not know: it is not sent one that is
+// off, and one that is on is not left out silently.
+func TestRequireProxyIsSentToAHubThatHasIt(t *testing.T) {
+	const old = `"session_pool_size":4,"telemetry_enabled":true`
+	all := persona.DefaultSettings().HubSettingsPayload()
+	for name, tc := range map[string]struct {
+		hub       string
+		submitted any // nil: left out
+		want      string
+	}{
+		"off, unknown to the hub": {old, false, ""},
+		"on, unknown to the hub":  {old, true, "true"},
+		"left out, unknown":       {old, nil, ""},
+		"off":                     {old + `,"require_proxy":true`, false, "false"},
+		"on":                      {old + `,"require_proxy":false`, true, "true"},
+		"left out":                {old + `,"require_proxy":true`, nil, "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := startAccountHarness(t)
+			h.settings.HubAPIKey = "cxh_adm_old"
+			var sent gjson.Result
+			h.fetchFn = func(_ context.Context, in *pluginv1.ExecutionHTTPRequest) (*pluginv1.ExecutionHTTPResponse, error) {
+				if in.GetMethod() == http.MethodPut {
+					sent = gjson.ParseBytes(in.GetBody())
+				}
+				return &pluginv1.ExecutionHTTPResponse{Status: 200, Body: []byte(`{"data":{` + tc.hub + `}}`)}, nil
+			}
+			shown := h.Do(http.MethodGet, HubSettingsRoutePath, nil, nil)
+			if got := gjson.GetBytes(shown.GetBody(), "data.settings.require_proxy").Exists(); got != strings.Contains(tc.hub, "require_proxy") {
+				t.Errorf("shown %s", shown.GetBody())
+			}
+			body := maps.Clone(all)
+			if tc.submitted != nil {
+				body["require_proxy"] = tc.submitted
+			}
+			for range 2 {
+				if r := h.Do(http.MethodPut, HubSettingsRoutePath, nil, body); r.GetStatus() != http.StatusOK || sent.Get("require_proxy").Raw != tc.want {
+					t.Errorf("%d %s, sent %s", r.GetStatus(), r.GetBody(), sent.Raw)
+				}
+			}
+			raw, _ := json.Marshal(body)
+			st, _, err := persona.ParseAndValidateSettings(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st.HubBaseURL, st.HubAPIKey = h.settings.HubBaseURL, h.settings.HubAPIKey
+			for range 2 {
+				if err := h.svc.ValidateAndPushRemoteSettings(t.Context(), raw, st); err != nil || sent.Get("require_proxy").Raw != tc.want {
+					t.Errorf("plugin settings: %v, sent %s", err, sent.Raw)
+				}
+			}
+		})
+	}
+	if _, _, err := persona.ParseAndValidateSettings([]byte(`{"require_proxy":"yes"}`)); err == nil {
+		t.Error("require_proxy takes a string")
 	}
 }
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"time"
 
 	subhubstore "github.com/Sub2API-Devs/sup2api/next/subhub/store"
@@ -29,6 +30,7 @@ var (
 	ErrUserDisabled       = subhubstore.ErrUserDisabled
 	ErrInvalidInput       = subhubstore.ErrInvalidInput
 	ErrDuplicate          = subhubstore.ErrDuplicate
+	ErrProxyRequired      = errors.New("the account would have no proxy")
 )
 
 type (
@@ -72,6 +74,8 @@ type BillingUpdate struct {
 	Plan string // empty keeps the old one
 	// CreditsReadable says that the quota window and its period are known. Otherwise the account keeps those it has.
 	CreditsReadable bool
+	// MonthlyReadable says the same of the monthly amounts, which most queries do not ask for.
+	MonthlyReadable bool
 }
 
 // Account is a row of accounts. Its JSON form carries no secrets.
@@ -140,6 +144,7 @@ type UpsertInput struct {
 	ClearClientIdentity bool
 	ProxyURL            string // empty keeps the proxy of an existing account
 	ClearProxy          bool
+	RequireProxy        bool // refuses, with ErrProxyRequired, to leave the account without a proxy
 }
 
 // UpsertResult is the saved account with its key.

@@ -195,8 +195,12 @@ func (e *Engine) askDevice(ctx context.Context, sessionID string, state deviceSt
 }
 
 // ConvertSSO turns the cookie of a grok.com web login into the account's own CLI login: it starts a device
-// authorization and approves it as the browser would. The cookie is used here only and never stored or logged.
+// authorization and approves it as the browser would. The cookie is used here only and never stored or logged. It is
+// off unless the settings allow it: no official client logs in this way.
 func (e *Engine) ConvertSSO(ctx context.Context, rawCookie string, o AccountOptions) (*store.UpsertResult, error) {
+	if !e.Settings().webSSO() {
+		return nil, flowError(http.StatusForbidden, "sso_disabled", "Web SSO conversion is disabled by default; use official OAuth PKCE or Device Code / Web SSO 网页转换默认已关闭，请使用官方 OAuth PKCE 或设备码授权")
+	}
 	cookie := grok.SSOCookie(rawCookie)
 	if cookie == "" {
 		return nil, flowError(http.StatusBadRequest, "missing_sso_token", "A grok.com SSO cookie is required / 请提供 Grok 网页登录的 SSO Cookie")

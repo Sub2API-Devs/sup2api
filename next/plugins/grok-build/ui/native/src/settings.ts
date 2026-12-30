@@ -13,6 +13,8 @@ export const REMOTE_DEFAULTS: HubRemoteSettings = {
   session_pool_size: 4,
   session_ttl_minutes: 240,
   proactive_refresh_enabled: true,
+  require_proxy: false,
+  web_sso_enabled: false,
 }
 
 /** Checks of the connection to Grok Hub and of its keys. */
@@ -35,5 +37,7 @@ export const settingsRules = (t: (key: string) => string): Rules<GrokBuildSettin
     session_pool_size: { type: 'integer', min: 0, max: 64 },
     session_ttl_minutes: { type: 'integer', min: 5, max: 1440 },
     proactive_refresh_enabled: { type: 'boolean' },
+    require_proxy: { type: 'boolean' },
+    web_sso_enabled: { type: 'boolean' },
   }
 }

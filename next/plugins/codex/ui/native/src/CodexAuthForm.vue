@@ -161,12 +161,15 @@ const authPayload = computed(() => {
   const agent = agentOf(model)
   const global = !agent.user_agent.trim() && !agent.originator.trim()
   const id = props.account?.id
+  // "Follow the default" of an account Codex Hub already has clears the identity it stored, that of a new account
+  // included: only for an operator who picked it.
+  const reauthorizing = Boolean(id || created.value?.accountApiKey || created.value?.remoteAccountId)
   return buildHubAuthPayload({
     userAgent: agent.user_agent,
     originator: agent.originator,
     pinUserAgentVersion: global ? undefined : model.pin_user_agent_version === true,
     installationId: textOf(model.installation_id),
-    clearClientIdentity: global,
+    clearClientIdentity: global && (!reauthorizing || remote.agentTouched.value),
     accountId: id,
     remoteAccountId: id ? undefined : created.value?.remoteAccountId,
     accountApiKey: id ? accountKeyOf(draft.value) || accountKeyOf(original.value) : created.value?.accountApiKey
@@ -203,6 +206,7 @@ function onAuthorized(creds: CodexCredentials) {
   fresh.value = creds
   flowBusy.value = false
   localError.value = ''
+  remote.agentTouched.value = false
   if (!props.account?.id) {
     const id = Number(creds.remote_account_id)
     created.value = { remoteAccountId: id > 0 ? id : undefined, accountApiKey: accountKeyOf({ ...creds }) || undefined }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/clientsim"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
+	"github.com/Sub2API-Devs/sup2api/next/subhub/hubcore"
 )
 
 // TestAccount executes a native Codex 0.180.0 client turn probe with default transport ("auto").
@@ -197,6 +198,10 @@ func (e *Engine) probeNativeResponsesHTTP(
 
 func (e *Engine) classifyProbeExecError(acc AccountRuntimeInfo, transport, effModel string, err error) (*TestAccountResult, error) {
 	creds := acc.ResolvedCredentials()
+	var hubErr *hubcore.HubError
+	if errors.As(err, &hubErr) {
+		return nil, err
+	}
 	var rejected *RefreshError
 	if IsAuthRejected(err) && errors.As(err, &rejected) {
 		return &TestAccountResult{

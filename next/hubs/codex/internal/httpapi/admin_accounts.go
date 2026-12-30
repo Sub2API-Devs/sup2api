@@ -108,6 +108,10 @@ func (s *Server) handleImportAccount(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// An account authorized again has its present proxy in commonIn.
+	if !s.allowWithoutProxy(c, commonIn.ProxyURL, msgProxyNotGiven) {
+		return
+	}
 	if commonIn.InstallationID != "" && !engine.IsValidUUIDv4(commonIn.InstallationID) {
 		hubhttp.RespondError(c, http.StatusBadRequest, "invalid_installation_id", "installation_id must be a valid UUID v4 / installation_id 必须是有效的 UUID v4")
 		return
@@ -278,6 +282,9 @@ func (s *Server) parseAccountPatchJSON(c *gin.Context, rawBody []byte) (store.Ac
 }
 
 func (s *Server) validateAccountPatchPayload(c *gin.Context, decoded *decodedAccountPatchPayload) bool {
+	if decoded.ProxyURL != nil && !s.allowWithoutProxy(c, *decoded.ProxyURL, msgProxyNotRemovable) {
+		return false
+	}
 	if decoded.ProxyURL != nil && strings.TrimSpace(*decoded.ProxyURL) != "" {
 		if err := crypto.ValidateProxyURLPolicy(*decoded.ProxyURL, s != nil && s.allowPrivateProxy); err != nil {
 			hubhttp.RespondError(c, http.StatusBadRequest, "invalid_proxy_url", hubhttp.EnsureBilingual(err.Error(), "代理地址格式无效"))
