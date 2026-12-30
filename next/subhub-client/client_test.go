@@ -89,6 +89,7 @@ func newClientTest(t *testing.T, flow AuthFlow) *clientTest {
 		_, bad := ct.FetchAccount(ctx, req, manifest.AccountsRead, in.AccountID)
 		return cmpAnswer(bad, nil), nil
 	})
+	r.Handle("POST", ProxyTestRoutePath, ct.HandleProxyTest)
 	r.Handle("POST", IssueSummaryRoutePath, func(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
 		return ct.HandleIssueSummary(ctx, req, ct.more)
 	})

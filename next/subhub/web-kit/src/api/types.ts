@@ -27,3 +27,25 @@ export interface CreateApiKeyResult {
   api_key: string
   created_at: string
 }
+
+/** What a proxy test found: the upstream answered, its WAF challenged the exit IP, or what else went wrong. */
+export type ProxyTestVerdict = 'reachable' | 'edge_blocked' | 'proxy_error' | 'upstream_error' | 'invalid_proxy'
+
+/** A candidate address, or else the proxy saved for an account. */
+export interface ProxyTestInput {
+  proxy_url?: string
+  account_id?: number
+}
+
+export interface ProxyTestResult {
+  ok: boolean
+  verdict: ProxyTestVerdict
+  hub?: string
+  helper?: string
+  target?: string
+  proxy_display?: string
+  status_code?: number
+  latency_ms: number
+  error_code?: string
+  message?: string
+}

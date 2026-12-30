@@ -20,7 +20,7 @@ import (
 // DefaultSessionTTL is how long an unused console session lasts.
 const DefaultSessionTTL = 24 * time.Hour
 
-// Console is what MountConsole needs. All but SessionTTL and OnKeyDeleted is required.
+// Console is what MountConsole needs. All but SessionTTL, OnKeyDeleted and TestProxy is required.
 type Console struct {
 	Store      *store.BaseStore
 	Valkey     *valkey.Client
@@ -38,6 +38,9 @@ type Console struct {
 	UpdateSettings func(ctx context.Context, raw []byte) error
 	// OnKeyDeleted ends what a deleted management key still has open.
 	OnKeyDeleted func(keyID int64)
+	// TestProxy probes the real upstream through the Hub's own subprocess helper, by a candidate proxy URL or the proxy
+	// of a saved account. Without it POST /api/v1/proxies/test answers 501 proxy_test_not_configured.
+	TestProxy func(ctx context.Context, in ProxyTestInput) (*ProxyTestResult, error)
 	// RespondError answers a request that failed with an error of the Hub or its store.
 	RespondError func(c *gin.Context, err error)
 }
@@ -55,7 +58,7 @@ type API struct {
 }
 
 // MountConsole mounts what the management API of every Hub has: login, the caller's own identity, the overview,
-// management keys and settings. The Hub adds its own routes with Allow.
+// management keys, settings and the proxy test. The Hub adds its own routes with Allow.
 func MountConsole(router *gin.Engine, console Console) *API {
 	console.SessionTTL = cmp.Or(console.SessionTTL, DefaultSessionTTL)
 	a := &API{Console: console, group: router.Group("/api/v1", console.Auth.AuthMiddleware())}
@@ -71,6 +74,7 @@ func MountConsole(router *gin.Engine, console Console) *API {
 	a.Allow(http.MethodDelete, "/api-keys/:id", authz.ResourceAPIKeys, write, a.deleteKey)
 	a.Allow(http.MethodGet, "/settings", authz.ResourceSettings, read, a.getSettings)
 	a.Allow(http.MethodPut, "/settings", authz.ResourceSettings, write, a.putSettings)
+	a.Allow(http.MethodPost, "/proxies/test", authz.ResourceAccounts, write, a.testProxy)
 	return a
 }
 
