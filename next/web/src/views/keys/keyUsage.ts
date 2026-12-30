@@ -15,6 +15,10 @@ export interface KeyUsage {
   last30d?: UsageSummaryRow
 }
 
+/** The periods of a KeyUsage, in display order. */
+export const USAGE_PERIODS = ['today', 'last30d'] as const
+export type UsagePeriod = (typeof USAGE_PERIODS)[number]
+
 const summary = (from: string) => api.get<UsageSummaryRow[]>('/me/usage/summary', { group_by: 'api_key', from })
 const byKey = (rows: UsageSummaryRow[] | null) => new Map((rows || []).map((r) => [r.key, r]))
 

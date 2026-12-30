@@ -1,39 +1,70 @@
-import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { i18n } from '@/i18n'
 import type { ApiKey } from '@/api/types'
 import KeyLimitsCell from './KeyLimitsCell.vue'
 import { capsBody, capsForm } from './keyLimits'
+import { apiKey, openCard, texts } from './testing/cells'
 
-const render = (k: Partial<ApiKey>) => {
+enableAutoUnmount(afterEach)
+beforeEach(() => {
   i18n.global.locale.value = 'zh'
-  return mount(KeyLimitsCell, {
-    props: { apiKey: { id: 1, name: 'k', group_id: 1, key_prefix: 'sk', status: 'active', created_at: '', ...k } as ApiKey },
-    global: { plugins: [i18n] }
-  })
+})
+const render = (k: Partial<ApiKey>) => mount(KeyLimitsCell, { props: { apiKey: apiKey(k) }, global: { plugins: [i18n] }, attachTo: document.body })
+type Cell = ReturnType<typeof render>
+const pills = (w: Cell) => w.findAll('[data-limit]').map(p => [p.attributes('data-limit'), p.text()])
+/** The rows of the hover card, cell by cell. */
+const table = async (w: Cell) => {
+  const card = await openCard(w, '[data-testid="key-limits"]', 'key-limits-detail')
+  return [...card.querySelectorAll('tr')].map(r => texts(r, 'th, td'))
 }
-const line = (w: ReturnType<typeof render>, field: string) => w.get(`[data-limit="${field}"]`).text().replace(/\s+/g, '')
+const PAST = '2020-01-01T00:00:00Z'
 
 describe('API key limits cell', () => {
-  it('lists only the limits the key caps, each as use / cap over a bar', () => {
+  it('shows concurrency, RPM and TPM in that order, the uncapped ones with their live use', () => {
     const w = render({ rpm_limit: 60, tpm_limit: 0, max_concurrency: 2, live: { rpm: 51, tpm: 900, concurrency: 1 } })
-    expect(line(w, 'rpm_limit')).toBe('RPM51/60')
-    expect(line(w, 'max_concurrency')).toBe('并发1/2')
-    expect(w.find('[data-limit="tpm_limit"]').exists()).toBe(false)
-    expect(w.findAll('[role="progressbar"]')).toHaveLength(2)
+    expect(pills(w)).toEqual([['concurrency', '1/2'], ['rpm', '51/60'], ['tpm', '900']])
+    expect(w.get('[data-limit="rpm"]').classes()).toContain('ring-warning-500/60')
   })
 
-  it('shows — and no bar for a use that is not counted', () => {
-    const w = render({ tpm_limit: 200000 })
-    expect(line(w, 'tpm_limit')).toBe('TPM—/200K')
-    expect(w.find('[role="progressbar"]').exists()).toBe(false)
+  it('shows the traffic of a key that caps nothing, and faded zeros while it is idle', () => {
+    expect(pills(render({ live: { rpm: 18, tpm: 42_600, concurrency: 2 } })).map(p => p[1])).toEqual(['2', '18', '42.6K'])
+    const idle = render({ live: { rpm: 0, tpm: 0, concurrency: 0 } })
+    expect(pills(idle).map(p => p[1])).toEqual(['0', '0', '0'])
+    expect(idle.findAll('.opacity-60')).toHaveLength(3)
   })
 
-  it('reads "unlimited" for a key that caps nothing', () => {
-    for (const w of [render({}), render({ rpm_limit: 0, tpm_limit: 0, max_concurrency: 0, live: { rpm: 3, tpm: 40, concurrency: 1 } })]) {
-      expect(w.text()).toBe('无限制')
-      expect(w.find('[data-limit]').exists()).toBe(false)
+  it('shows — and never 0 when the live use was not reported', async () => {
+    const w = render({ tpm_limit: 200_000 })
+    expect(pills(w).map(p => p[1])).toEqual(['—', '—', '—/200K'])
+    expect((await table(w))[3]).toEqual(['TPM', '—', '200,000', '—'])
+  })
+
+  it('mutes a key that is switched off or expired, not one whose quota is used up', () => {
+    const busy = { rpm_limit: 60, live: { rpm: 60, tpm: 0, concurrency: 0 } }
+    for (const k of [{ status: 'disabled' }, { expires_at: PAST }]) {
+      const w = render({ ...busy, ...k })
+      expect(w.find('.opacity-50').exists()).toBe(true)
+      expect(w.html()).not.toContain('danger')
     }
+    const spent = render({ ...busy, quota_limit: '5', quota_used: '5' })
+    expect(spent.find('.opacity-50').exists()).toBe(false)
+    expect(spent.get('[data-limit="rpm"]').classes()).toContain('ring-danger-500/60')
+  })
+
+  it('spells the figures out in the hover card, with what being at the cap means', async () => {
+    const w = render({ rpm_limit: 60, tpm_limit: 200_000, live: { rpm: 60, tpm: 164_000, concurrency: 4 } })
+    expect(await table(w)).toEqual([
+      ['指标', '当前实时', '限制上限', '状态 / 占比'],
+      ['并发', '4', '不限', '—'],
+      ['RPM', '60', '60', '100% · 已达上限 · 新请求返回 429'],
+      ['TPM', '164,000', '200,000', '82% · 接近上限']
+    ])
+    expect(document.querySelector('[data-testid="key-limits-detail"]')!.textContent).toContain('近 60 秒滚动统计')
+  })
+
+  it('gives a muted key its share without the 429 notice: it takes no requests', async () => {
+    expect((await table(render({ status: 'disabled', rpm_limit: 60, live: { rpm: 60, tpm: 0, concurrency: 0 } })))[2]).toEqual(['RPM', '60', '60', '100%'])
   })
 })
 
