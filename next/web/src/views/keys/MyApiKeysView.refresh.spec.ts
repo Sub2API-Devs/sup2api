@@ -98,6 +98,28 @@ describe('API key list refresh', () => {
     expect(mocks.get).not.toHaveBeenCalled()
   })
 
+  it('keeps a change when a list read before it answers after it', async () => {
+    const w = await loaded()
+    const states = () => rowOf(w, 'laptop').get(tid('toggle-key')).text()
+    const enabled = states()
+    const stale = { items: [key()], page: { page: 1, page_size: 20, total: 1 } }
+    let answer = () => {}
+    mocks.list.mockImplementationOnce(() => new Promise(done => (answer = () => done(stale))))
+    await pass(10 * SECOND)
+    expect(mocks.list).toHaveBeenCalledTimes(1)
+
+    server.stored = [key({ status: 'disabled' })]
+    mocks.patch.mockResolvedValueOnce(key({ status: 'disabled' }))
+    await click(rowOf(w, 'laptop'), 'toggle-key')
+    const disabled = states()
+    expect(disabled).not.toBe(enabled)
+    answer()
+    await pass(0)
+    expect(states()).toBe(disabled)
+    // The list was asked for again, and only that answer counts.
+    expect(mocks.list).toHaveBeenCalledTimes(2)
+  })
+
   it('waits while the editor is open or a key is being changed, and stops when switched off', async () => {
     const w = await loaded()
     await click(rowOf(w, 'laptop'), 'edit-key')
