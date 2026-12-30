@@ -1,9 +1,10 @@
 package proxy
 
 import (
-	"net"
+	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +15,11 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/audit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
+
+var _ core.ProxyProber = (*Service)(nil)
 
 // probeProtocols is the order a proxy given without a scheme is tried in:
 // the first protocol that works is the proxy's.
@@ -91,13 +96,66 @@ func probeCandidates(raw string) ([]Spec, error) {
 	return out, nil
 }
 
-// specURL is the proxy URL of spec, credentials included.
-func specURL(spec Spec) *url.URL {
-	u := &url.URL{Scheme: spec.Protocol, Host: net.JoinHostPort(spec.Host, strconv.Itoa(spec.Port))}
-	if spec.Username != "" || spec.Password != "" {
-		u.User = url.UserPassword(spec.Username, spec.Password)
+// SavedProxy implements core.ProxyProber.
+func (s *Service) SavedProxy(ctx context.Context, id int64) (core.ProxyRef, error) {
+	var r row
+	err := scoped(store.G(ctx, s.db.Gorm), id, core.AllScope).Select(connectionColumns + ", p.allow_private").Take(&r).Error
+	if store.IsNoRows(err) {
+		return core.ProxyRef{}, notFound(ctx)
 	}
-	return u
+	if err != nil {
+		return core.ProxyRef{}, err
+	}
+	e, err := s.buildEntry(id, &r)
+	if err != nil {
+		return core.ProxyRef{}, err
+	}
+	e.closeIdle()
+	return e.ref, nil
+}
+
+// PastedProxies implements core.ProxyProber. Probing is how a new proxy is
+// found: it takes the scopes that may create one, and a private address
+// proxy:manage, as when saving one (CONTRACTS §43.3).
+func (s *Service) PastedProxies(ctx context.Context, raw string, manage core.DataScope) ([]core.ProxyRef, error) {
+	specs, err := probeCandidates(raw)
+	if err != nil {
+		return nil, err
+	}
+	allowPrivate, err := s.checkPrivate(ctx, manage, specs[0].Host)
+	if err == nil {
+		err = canCreate(ctx, manage)
+	}
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]core.ProxyRef, len(specs))
+	for i, spec := range specs {
+		refs[i] = core.ProxyRef{AllowPrivate: allowPrivate || s.opts.AllowPrivate, ProxySpec: spec}
+	}
+	return refs, nil
+}
+
+// ProbeProxies implements core.ProxyProber.
+func (s *Service) ProbeProxies(ctx context.Context, refs []core.ProxyRef) []core.ProxyProbe {
+	clients := make([]*http.Client, len(refs))
+	out := make([]core.ProxyProbe, len(refs))
+	var wg sync.WaitGroup
+	for i, ref := range refs {
+		clients[i] = &http.Client{Transport: newTransport(ref.URL(), ref.AllowPrivate)}
+		defer clients[i].CloseIdleConnections()
+		wg.Go(func() {
+			r := s.probe(ctx, clients[i])
+			out[i] = core.ProxyProbe{OK: r.OK, Status: r.Status, LatencyMs: r.LatencyMs, IP: r.IP, Message: r.Message}
+		})
+	}
+	wg.Wait()
+	if i := slices.IndexFunc(out, func(p core.ProxyProbe) bool { return p.OK }); i >= 0 {
+		if location, err := s.lookupLocation(ctx, clients[i]); err == nil {
+			out[i].Location = &location
+		}
+	}
+	return out
 }
 
 // probeURL serves POST /proxies/probe {proxy_url, save?}: tests a pasted
@@ -116,36 +174,13 @@ func (s *Service) probeURL(c *gin.Context) {
 	if !httpapi.BindJSON(c, &in) {
 		return
 	}
-	candidates, err := probeCandidates(in.ProxyURL)
+	scope := s.scopeOf(ctx, perm.ProxyManage)
+	candidates, err := s.PastedProxies(ctx, in.ProxyURL, scope)
 	if err != nil {
 		httpapi.Fail(c, err)
 		return
 	}
-	// A private address needs proxy:manage, as when saving one (§43.3).
-	// Probing is how a new proxy is found: the scopes that may create one.
-	scope, allowPrivate, err := s.privateScope(ctx, candidates[0].Host)
-	if err == nil {
-		err = canCreate(ctx, scope)
-	}
-	if err != nil {
-		httpapi.Fail(c, err)
-		return
-	}
-	clients := make([]*http.Client, len(candidates))
-	for i, spec := range candidates {
-		clients[i] = &http.Client{Transport: newTransport(specURL(spec), allowPrivate || s.opts.AllowPrivate)}
-		defer clients[i].CloseIdleConnections()
-	}
-	tests := make([]TestResult, len(candidates))
-	var wg sync.WaitGroup
-	for i := range candidates {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			tests[i] = s.probe(ctx, clients[i])
-		}(i)
-	}
-	wg.Wait()
+	tests := s.ProbeProxies(ctx, candidates)
 	out := ProbeResult{Attempts: make([]ProbeAttempt, 0, len(candidates))}
 	winner := -1
 	for i, spec := range candidates {
@@ -159,12 +194,9 @@ func (s *Service) probeURL(c *gin.Context) {
 		httpapi.OK(c, out)
 		return
 	}
-	spec := candidates[winner]
-	out.OK, out.Protocol, out.ProxyURL = true, spec.Protocol, specURL(spec).String()
-	out.IP, out.LatencyMs = tests[winner].IP, tests[winner].LatencyMs
-	if location, err := s.lookupLocation(ctx, clients[winner]); err == nil {
-		out.Location = &location
-	}
+	spec, won := candidates[winner].ProxySpec, tests[winner]
+	out.OK, out.Protocol, out.ProxyURL = true, spec.Protocol, spec.URL().String()
+	out.IP, out.LatencyMs, out.Location = won.IP, won.LatencyMs, won.Location
 	if in.Save {
 		uid, _ := core.UserID(ctx)
 		var id int64

@@ -24,8 +24,8 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	if m.Key != "grok_build" || m.Version != grokbuild.Version || grokbuild.Version != "0.4.1" || m.Runtime != "grpc" {
 		t.Fatalf("unexpected manifest identity: key=%s version=%s runtime=%s", m.Key, m.Version, m.Runtime)
 	}
-	// Core 0.3.33: the first to take the form of /grok/v1/stt (request.multipart, CONTRACTS §180).
-	if m.HostCompat != ">=0.3.33 <0.4.0" {
+	// Core 0.3.34: the first to take accountTypes[].proxyTest (CONTRACTS §179.7).
+	if m.HostCompat != ">=0.3.34 <0.4.0" {
 		t.Fatalf("hostCompat = %s", m.HostCompat)
 	}
 	wantRes := manifest.Resources{MemoryMB: 128, CPU: 0.5, MaxThreads: 128, MaxOpenFiles: 4096}
@@ -52,6 +52,9 @@ func TestManifestPassesCoreChecks(t *testing.T) {
 	// Every type queries its credits on a force refresh only (no autoRefresh),
 	// keyed by billing period (quota.go periodWindowKey).
 	for _, at := range m.AccountTypes {
+		if !at.ProxyTest {
+			t.Errorf("%s: grok-hub does not test its proxies", at.ID)
+		}
 		q := at.Quota
 		if q == nil || !q.Query || q.AutoRefresh || len(q.Headers) != 0 || len(q.Events) != 0 {
 			t.Errorf("%s quota = %+v, want query without autoRefresh", at.ID, q)
@@ -160,9 +163,6 @@ func TestManifestIsAThinHubPlugin(t *testing.T) {
 		r.Accounts.Action != "read" || !slices.Equal(r.Accounts.From, []string{"body:account_ids"}) {
 		t.Errorf("/issue/summary = %+v, accounts %+v", r, r.Accounts)
 	}
-	if r := routes["POST /proxy/test"]; r.Scope != "admin" || r.Permission != "grok_build:manage" {
-		t.Errorf("/proxy/test = %+v", r)
-	}
 	types := []string{grokbuild.TypeOAuth, grokbuild.TypeDevice, grokbuild.TypeSSO}
 	slots := map[string]manifest.Slot{}
 	for _, s := range m.UI.Slots {
@@ -171,7 +171,7 @@ func TestManifestIsAThinHubPlugin(t *testing.T) {
 	if s := slots["GrokBuildIssueBadge"]; len(m.UI.Slots) != 2 || s.Slot != "account.list.quota" || s.Permission != "grok_build:view" || !slices.Equal(s.AccountTypes, types) {
 		t.Errorf("slots = %+v", m.UI.Slots)
 	}
-	if len(routes) != 14 {
+	if len(routes) != 13 {
 		t.Errorf("routes = %d", len(routes))
 	}
 	if word := regexp.MustCompile(`(?i)遥测|伪装|仿真|模拟|telemetry|disguise|impersonat|spoof|simulat`).Find(manifestJSON); word != nil {

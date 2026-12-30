@@ -71,6 +71,8 @@ type fakePlatform struct {
 	// balance is the balance query's plugin side (balance_test.go); nil
 	// answers Unimplemented.
 	balance *fakeBalance
+	// proxyTest answers TestProxy; nil answers Unimplemented.
+	proxyTest func(*pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error)
 	// deadline is set when BuildTestRequest or BuildModelsRequest got a
 	// context with a deadline.
 	deadline bool
@@ -234,6 +236,13 @@ func (p *fakePlatform) BuildTestRequest(ctx context.Context, in *pluginv1.BuildT
 	return &pluginv1.BuildTestRequestResponse{Method: "POST", Url: p.testURL,
 		Headers: map[string]string{"x-api-key": key}, BodyJson: fmt.Sprintf(`{"model":%q}`, in.Model),
 		Model: p.testModel, UsageProtocol: p.usageProtocol}, nil
+}
+
+func (p *fakePlatform) TestProxy(_ context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	if p.proxyTest == nil {
+		return nil, status.Error(codes.Unimplemented, "not implemented")
+	}
+	return p.proxyTest(in)
 }
 
 type fakeGen struct {
@@ -804,6 +813,10 @@ func setupWith(t *testing.T, az fakeAuthz) *env {
 
 	e := &env{t: t, db: db, mr: mr, bus: &fakeBus{}, reg: &fakeRegistry{}}
 	e.upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ip" { // what the proxy module's probe asks
+			_, _ = w.Write([]byte(`{"ip":"203.0.113.9"}`))
+			return
+		}
 		if r.Header.Get("x-api-key") != "sk-good-key-123" {
 			w.WriteHeader(401)
 			_, _ = w.Write([]byte(`{"error":"invalid x-api-key"}`))
@@ -823,8 +836,8 @@ func setupWith(t *testing.T, az fakeAuthz) *env {
 	e.uid = e.addUser("admin@x.com")
 	// The real proxy service serves as directory and resolver so proxy_url
 	// tests exercise FindOrCreate / AuditAutoCreate end to end.
-	e.prx = proxy.New(db, cipher, e.bus, proxy.Options{AllowPrivate: true})
-	e.svc = New(Deps{DB: db, Redis: rdb, Cipher: cipher, Registry: e.reg, Proxies: e.prx, Resolver: e.prx, Authorizer: az, ScopeGrants: authz.New(authz.Deps{}),
+	e.prx = proxy.New(db, cipher, e.bus, proxy.Options{AllowPrivate: true, ProbeURL: e.upstream.URL + "/ip", ProbeTimeout: 2 * time.Second})
+	e.svc = New(Deps{DB: db, Redis: rdb, Cipher: cipher, Registry: e.reg, Proxies: e.prx, ProxyProber: e.prx, Resolver: e.prx, Authorizer: az, ScopeGrants: authz.New(authz.Deps{}),
 		Events: dbEvents{}, Slots: fakeSlots{}, Limiter: NewLimiter(rdb), Bus: e.bus, Converters: fakeConverters{}, AllowPrivateUpstream: true})
 	// Run warms the quota mirror, which reads the account types: wait for that
 	// first read so it does not race the types a test adds.

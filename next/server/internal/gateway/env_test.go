@@ -524,6 +524,10 @@ func (p *fakePlatform) ParseBalanceResponse(context.Context, *pluginv1.ParseBala
 	return nil, status.Error(codes.Unimplemented, "no")
 }
 
+func (p *fakePlatform) TestProxy(context.Context, *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "no")
+}
+
 type fakeBalance struct {
 	broke map[int64]bool
 	// disconnect is the client_disconnect_policy. Zero is "precharge", not

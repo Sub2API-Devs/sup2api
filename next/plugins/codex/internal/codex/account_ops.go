@@ -30,6 +30,11 @@ func (p *Plugin) ParseQuotaResponse(ctx context.Context, in *pluginv1.ParseQuota
 	return out.Result, nil
 }
 
+// TestProxy implements pluginsdk.ProxyTester.
+func (p *Plugin) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	return p.acct.TestProxy(ctx, in)
+}
+
 // CheckModelAvailability implements pluginsdk.ModelAvailabilityChecker.
 func (p *Plugin) CheckModelAvailability(ctx context.Context, in *pluginv1.CheckModelAvailabilityRequest) (*pluginv1.CheckModelAvailabilityResponse, error) {
 	return p.acct.CheckModelAvailability(ctx, in)

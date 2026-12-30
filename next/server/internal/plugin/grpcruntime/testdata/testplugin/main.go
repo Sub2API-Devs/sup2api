@@ -289,6 +289,18 @@ func (s *server) ParseBalanceResponse(_ context.Context, in *pluginv1.ParseBalan
 	}}, nil
 }
 
+// TestProxy finds every proxy reachable; for the account type "none" it is not
+// implemented, for "unset" it needs settings first.
+func (s *server) TestProxy(_ context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	switch in.GetAccountType() {
+	case "none":
+		return nil, status.Error(codes.Unimplemented, "test plugin tests no proxy")
+	case "unset":
+		return nil, status.Error(codes.FailedPrecondition, "set the address first")
+	}
+	return &pluginv1.TestProxyResponse{Ok: true, Verdict: "reachable", ProxyDisplay: in.GetProxy().GetProtocol() + "://" + in.GetProxy().GetHost()}, nil
+}
+
 func (s *server) OnGatewayRequest(_ context.Context, in *pluginv1.GatewayRequestHookRequest) (*pluginv1.GatewayRequestHookResponse, error) {
 	if strings.Contains(in.GetFields()["prompt_text"], "bad") {
 		return &pluginv1.GatewayRequestHookResponse{Decision: pluginv1.GatewayRequestHookResponse_DECISION_DENY, DenyStatus: 403, DenyCode: "blocked"}, nil

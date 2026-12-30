@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,31 +14,19 @@ import (
 	"google.golang.org/grpc/status"
 
 	pluginv1 "github.com/Sub2API-Devs/sup2api/next/sdk/gen/pluginv1"
-	"github.com/Sub2API-Devs/sup2api/next/sdk/manifest"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk"
 )
 
 const (
-	// ProxyTestRoutePath is the console route HandleProxyTest serves. The
-	// console tests the proxies of a plugin's accounts there when the
-	// manifest declares it.
-	ProxyTestRoutePath = "/proxy/test"
 	// HubProxiesTestPath is where a hub tests a proxy with its own helper.
 	HubProxiesTestPath = "/api/v1/proxies/test"
 
 	proxyTestTimeout = 25 * time.Second
+
+	// verdictInvalidProxy says that the address breaks a rule and nothing was
+	// sent; a hub also refuses such a test with it as the error code.
+	verdictInvalidProxy = "invalid_proxy"
 )
-
-// ProxyTestRequest is the body of the route HandleProxyTest serves.
-type ProxyTestRequest struct {
-	// AccountID is a saved account whose proxy is tested when the call
-	// carries no proxy ticket.
-	AccountID int64 `json:"account_id,omitempty"`
-
-	// Refused, see AuthTarget.
-	ProxyURL    string `json:"proxy_url,omitempty"`
-	ProxyTicket string `json:"proxy_ticket,omitempty"`
-}
 
 // ProxyTestResult is a hub's answer: what its helper found at the upstream
 // through the proxy. One that does not work is a result as well.
@@ -55,77 +43,65 @@ type ProxyTestResult struct {
 	Message      string `json:"message,omitempty"`
 }
 
-// HandleProxyTest has the hub test the proxy of the call's ticket, or else the
-// one of a saved account, against the real upstream.
-func (c *Client) HandleProxyTest(ctx context.Context, req *pluginv1.HTTPRequest) (*pluginv1.HTTPResponse, error) {
-	if bad := c.SignedIn(req); bad != nil {
-		return bad, nil
+var _ pluginsdk.ProxyTester = (*Client)(nil)
+
+// TestProxy implements pluginsdk.ProxyTester: the hub tests the proxy with its
+// helper against the real upstream. The core has checked who asks. A test that
+// could not run is FailedPrecondition, whose message the console shows.
+func (c *Client) TestProxy(ctx context.Context, in *pluginv1.TestProxyRequest) (*pluginv1.TestProxyResponse, error) {
+	id := c.cfg.Identity
+	base, hubKey := c.Connection()
+	if base == "" || hubKey == "" {
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"%[1]s is not configured yet; set its address and admin key in plugin settings first / 尚未配置 %[1]s 的服务地址和管理密钥，请先在插件设置中完成配置", id.HubDisplayName)
 	}
-	base, hubKey, bad := c.ManagedHub()
-	if bad != nil {
-		return bad, nil
-	}
-	proxyURL, bad := c.proxyToTest(ctx, req)
-	if bad != nil {
-		return bad, nil
+	// Without a proxy the hub would reach the upstream from its own address.
+	proxyURL := FormatAccountProxyURL(in.GetProxy())
+	if proxyURL == "" {
+		return nil, status.Error(codes.InvalidArgument, "select or enter a proxy to test / 请先选择或输入要测试的代理")
 	}
 	ctx, cancel := context.WithTimeout(ctx, proxyTestTimeout)
 	defer cancel()
 	r, err := c.Send(ctx, Request{
 		Method: http.MethodPost, URL: base + HubProxiesTestPath, Bearer: hubKey, Payload: map[string]string{"proxy_url": proxyURL},
 	})
-	id := c.cfg.Identity
-	if err == nil && r.GetStatus() == http.StatusNotFound {
-		return pluginsdk.ErrorResponse(http.StatusBadGateway, "proxy_test_not_supported", fmt.Sprintf(
-			"this version of %[1]s cannot test proxies; update it first / 当前版本的 %[1]s 不支持代理实测，请先升级", id.HubDisplayName)), nil
-	}
 	secrets := append(proxySecrets(proxyURL), hubKey)
-	if bad := MapHTTPFailure(id, r, err, secrets...); bad != nil {
-		return bad, nil
+	if err != nil || !succeeded(r) {
+		return c.proxyTestFailure(r, err, secrets)
 	}
 	var out ProxyTestResult
 	if json.Unmarshal(UnwrapData(r.GetBody()), &out) != nil || out.Verdict == "" {
-		return IncompleteAnswer(id), nil
+		return nil, answerStatus(IncompleteAnswer(id))
 	}
-	out.Hub = cmp.Or(out.Hub, id.ServiceName())
-	out.Message = RedactSecrets(out.Message, secrets...)
-	out.ProxyDisplay = RedactSecrets(out.ProxyDisplay, secrets...)
-	return pluginsdk.DataResponse(out), nil
+	return &pluginv1.TestProxyResponse{
+		Ok: out.OK, Verdict: out.Verdict, Target: out.Target, Via: joinNonEmpty(" / ", cmp.Or(out.Hub, id.ServiceName()), out.Helper),
+		ProxyDisplay: RedactSecrets(out.ProxyDisplay, secrets...), StatusCode: int32(out.StatusCode), LatencyMs: out.LatencyMs,
+		ErrorCode: out.ErrorCode, Message: RedactSecrets(out.Message, secrets...),
+	}, nil
 }
 
-// proxyToTest is the address of the proxy a call names. Without one the hub
-// would reach the upstream from its own address.
-func (c *Client) proxyToTest(ctx context.Context, req *pluginv1.HTTPRequest) (proxyURL string, bad *pluginv1.HTTPResponse) {
-	var in ProxyTestRequest
-	if bad := decodeOptionalJSON(req, &in); bad != nil {
-		return "", bad
+// proxyTestFailure is the answer to a test the hub did not run.
+func (c *Client) proxyTestFailure(r *pluginv1.ExecutionHTTPResponse, err error, secrets []string) (*pluginv1.TestProxyResponse, error) {
+	id := c.cfg.Identity
+	if err == nil && (r.GetStatus() == http.StatusNotFound || r.GetStatus() == http.StatusNotImplemented) {
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"this version of %[1]s cannot test proxies; update it first / 当前版本的 %[1]s 不支持代理实测，请先升级", id.HubDisplayName)
 	}
-	if strings.TrimSpace(in.ProxyURL) != "" || strings.TrimSpace(in.ProxyTicket) != "" {
-		return "", pluginsdk.ErrorResponse(http.StatusBadRequest, "proxy_ticket_required",
-			"send X-Sub2API-Proxy-Ticket header instead of proxy_url / 请通过 X-Sub2API-Proxy-Ticket 请求头传递代理票据")
+	bad := MapHTTPFailure(id, r, err, secrets...)
+	if code, msg := ExtractError(bad.GetBody()); code == verdictInvalidProxy {
+		return &pluginv1.TestProxyResponse{Verdict: verdictInvalidProxy, Via: id.ServiceName(), ErrorCode: code, Message: msg}, nil
 	}
-	switch {
-	case strings.TrimSpace(pluginsdk.Header(req, HeaderProxyTicket)) != "":
-		proxyURL, bad = ResolveProxyTicket(ctx, req)
-	case in.AccountID > 0:
-		proxyURL, bad = c.accountProxyURL(ctx, req, in.AccountID)
-	}
-	if bad == nil && proxyURL == "" {
-		bad = pluginsdk.ErrorResponse(http.StatusBadRequest, "missing_proxy_url", "select or enter a proxy to test / 请先选择或输入要测试的代理")
-	}
-	return proxyURL, bad
+	return nil, answerStatus(bad)
 }
 
-func (c *Client) accountProxyURL(ctx context.Context, req *pluginv1.HTTPRequest, accountID int64) (string, *pluginv1.HTTPResponse) {
-	acc, bad := c.FetchAccount(ctx, req, manifest.AccountsRead, accountID)
-	if bad != nil {
-		return "", bad
-	}
-	proxyURL := FormatAccountProxyURL(acc.GetProxy())
-	if acc.GetProxy() != nil && proxyURL == "" {
-		return "", pluginsdk.ErrorResponse(http.StatusBadRequest, "invalid_proxy", "the proxy of the account is incomplete / 该账号的代理信息不完整")
-	}
-	return proxyURL, nil
+// answerStatus is the message of a console answer as a gRPC error.
+func answerStatus(r *pluginv1.HTTPResponse) error {
+	_, msg := ExtractError(r.GetBody())
+	return status.Error(codes.FailedPrecondition, msg)
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), sep)
 }
 
 // proxySecrets are the forms a proxy's password may be quoted in.

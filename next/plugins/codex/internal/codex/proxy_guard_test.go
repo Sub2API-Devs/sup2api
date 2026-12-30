@@ -98,37 +98,26 @@ func TestRefusedProxyHoldsRequestsBack(t *testing.T) {
 	}
 }
 
-// The console's proxy test goes to codex-hub with the proxy of its ticket, or the saved one.
+// A proxy test goes to codex-hub, with its scheme as given.
 func TestProxyTestAsksTheHub(t *testing.T) {
 	hub := newFakeHubServer(t)
-	p := newTestPlugin(hub.srv.URL)
-	h := startPlugin(t, p)
-	h.Host.Accounts = map[int64]*pluginv1.Account{7: {
-		Id: 7, Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_7"}`,
-		Proxy: &pluginv1.AccountProxy{Protocol: "socks5h", Host: "203.0.113.7", Port: 1080, Username: "u", Password: "hidden"},
-	}, 8: {Id: 8, Type: TypeOAuth, CredentialsJson: `{"account_api_key":"cxh_ak_8"}`}}
+	h := startPlugin(t, newTestPlugin(hub.srv.URL))
 	hub.on(subhubclient.HubProxiesTestPath, replyHub(http.StatusOK,
-		`{"data":{"ok":true,"verdict":"reachable","helper":"sub2api-codex-cli","status_code":401,"latency_ms":12,"proxy_display":"socks5h://u:hidden@203.0.113.7:1080"}}`))
-	reached := func(name, proxyURL string, r *pluginv1.HTTPResponse) {
-		t.Helper()
-		data := gjson.GetBytes(r.GetBody(), "data")
-		if r.GetStatus() != http.StatusOK || !data.Get("ok").Bool() || data.Get("helper").Str != "sub2api-codex-cli" || strings.Contains(data.Raw, "hidden") {
-			t.Errorf("%s = %d %s", name, r.GetStatus(), r.GetBody())
+		`{"data":{"ok":true,"verdict":"reachable","hub":"codex-hub","helper":"sub2api-codex-cli","status_code":401,"latency_ms":12,"proxy_display":"socks5://u:hidden@203.0.113.7:1080"}}`))
+	for _, scheme := range []string{"socks5", "socks5h", "http"} {
+		out, err := h.Platform.TestProxy(t.Context(), &pluginv1.TestProxyRequest{
+			AccountType: TypeOAuth, Proxy: &pluginv1.AccountProxy{Protocol: scheme, Host: "203.0.113.7", Port: 1080, Username: "u", Password: "hidden"},
+		})
+		if err != nil || !out.GetOk() || out.GetVerdict() != "reachable" || out.GetVia() != "codex-hub / sub2api-codex-cli" || strings.Contains(out.String(), "hidden") {
+			t.Errorf("%s = %v, %v", scheme, out, err)
 		}
-		if got := gjson.Get(hub.lastBody(subhubclient.HubProxiesTestPath), "proxy_url").Str; got != proxyURL {
-			t.Errorf("%s: the hub tested %q", name, got)
+		if got := gjson.Get(hub.lastBody(subhubclient.HubProxiesTestPath), "proxy_url").Str; got != scheme+"://u:hidden@203.0.113.7:1080" {
+			t.Errorf("%s: the hub tested %q", scheme, got)
 		}
 	}
-	reached("ticket", "http://127.0.0.1:8899", doWithProxyTicket(t, h, subhubclient.ProxyTestRoutePath, 8899, map[string]any{}))
-	reached("saved", "socks5h://u:hidden@203.0.113.7:1080", h.Do(http.MethodPost, subhubclient.ProxyTestRoutePath, nil, map[string]any{"account_id": 7}))
 	asked := hub.count(subhubclient.HubProxiesTestPath)
-	for name, body := range map[string]map[string]any{"no proxy": {"account_id": 8}, "nothing": {}, "raw address": {"proxy_url": "http://h:1"}} {
-		if r := h.Do(http.MethodPost, subhubclient.ProxyTestRoutePath, nil, body); r.GetStatus() != http.StatusBadRequest {
-			t.Errorf("%s = %d %s", name, r.GetStatus(), r.GetBody())
-		}
-	}
-	if r := h.DoAs(0, http.MethodPost, subhubclient.ProxyTestRoutePath, nil, map[string]any{"account_id": 7}); r.GetStatus() != http.StatusUnauthorized {
-		t.Errorf("nobody signed in = %d", r.GetStatus())
+	if _, err := h.Platform.TestProxy(t.Context(), &pluginv1.TestProxyRequest{AccountType: TypeOAuth}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("no proxy: %v", err)
 	}
 	if n := hub.count(subhubclient.HubProxiesTestPath); n != asked {
 		t.Errorf("the hub was asked %d times more", n-asked)
