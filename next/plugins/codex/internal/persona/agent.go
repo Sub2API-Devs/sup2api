@@ -36,6 +36,8 @@ type Settings struct {
 	AutoResetThresholdDir   string  `json:"auto_reset_threshold_dir"`
 	AutoResetDays           float64 `json:"auto_reset_days"`
 	AutoCreditsEnabled      bool    `json:"auto_credits_enabled"`
+	// RequireProxy is nil for a codex-hub older than the setting, which refuses to be sent it.
+	RequireProxy *bool `json:"require_proxy,omitempty"`
 }
 
 // DefaultSettings returns a new Settings populated with built-in 0.8.15 / 0.9.1 defaults.
@@ -68,6 +70,11 @@ func (s *Settings) EffectiveTelemetryEnabled() bool {
 // EffectiveEncryptedRectifyEnabled reports whether encrypted content rectification is enabled.
 func (s *Settings) EffectiveEncryptedRectifyEnabled() bool {
 	return s == nil || s.EncryptedRectifyEnabled
+}
+
+// EffectiveRequireProxy reports whether accounts without a proxy may not connect at all.
+func (s *Settings) EffectiveRequireProxy() bool {
+	return s != nil && s.RequireProxy != nil && *s.RequireProxy
 }
 
 // EffectiveWSMaxConnections returns the effective per-account WebSocket connection cap.
@@ -120,7 +127,7 @@ func (s *Settings) HubSettingsPayload() map[string]any {
 	sSize, sTTL := cur.SessionPoolValues()
 	tSize, tTTL := cur.TurnPoolValues()
 	wsOn := cur.EffectiveNativeWebSocket()
-	return map[string]any{
+	out := map[string]any{
 		"user_agent":                cur.UserAgent,
 		"originator":                cur.Originator,
 		"session_pool_size":         sSize,
@@ -137,6 +144,10 @@ func (s *Settings) HubSettingsPayload() map[string]any {
 		"auto_reset_days":           cur.EffectiveAutoResetDays(),
 		"auto_credits_enabled":      cur.EffectiveAutoCreditsEnabled(),
 	}
+	if cur.RequireProxy != nil {
+		out["require_proxy"] = *cur.RequireProxy
+	}
+	return out
 }
 
 // SettingsRules defines the server-side fieldcheck schema for Codex 0.9.1 plugin settings.
@@ -158,6 +169,7 @@ var SettingsRules = fieldcheck.Fields{
 	"auto_reset_threshold_dir":  fieldcheck.String().OneOf("", ThresholdDirGTE, ThresholdDirLTE),
 	"auto_reset_days":           fieldcheck.Number().Range(0, MaxAutoResetDays),
 	"auto_credits_enabled":      fieldcheck.Bool(),
+	"require_proxy":             fieldcheck.Bool(),
 }
 
 func migrateLegacy08Settings(m map[string]any) bool {

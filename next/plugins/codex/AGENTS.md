@@ -2,7 +2,7 @@
 
 本文件是任何 AI 代理（Codex CLI、Claude Code、Antigravity 等）与工程师开发、重构、评审或审计以下三个联动模块时的**最高领域准则**：
 
-1. `next/plugins/codex`（`sup2api` 瘦身适配插件，现行版本 `0.9.8`，`hostCompat: ">=0.3.31 <0.4.0"`；依赖 `next/subhub-client` 与 `next/subhub/plugin-ui`）
+1. `next/plugins/codex`（`sup2api` 瘦身适配插件，现行版本 `0.9.9`，`hostCompat: ">=0.3.31 <0.4.0"`；依赖 `next/subhub-client` 与 `next/subhub/plugin-ui`）
 2. `next/hubs/codex`（`codex-hub`，独立部署的单实例单客户端反代服务，自有 PostgreSQL 16 + Valkey；依赖 `next/subhub`，管理台依赖 `next/subhub/web-kit`；0.9.7 及以前在 `next/plugins/codex/codex-hub`）
 3. `next/codex-cli`（Rust 传输桥与独立 CLI `sub2api-codex-cli 0.180.0`，对齐官方 `openai/codex` `codex-rs` `rust-v0.180.0`）
 

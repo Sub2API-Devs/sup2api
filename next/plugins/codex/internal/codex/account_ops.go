@@ -13,7 +13,10 @@ func (p *Plugin) ValidateCredentials(ctx context.Context, in *pluginv1.ValidateC
 }
 
 // BuildQuotaRequest implements pluginsdk.QuotaReader.
-func (p *Plugin) BuildQuotaRequest(_ context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
+func (p *Plugin) BuildQuotaRequest(ctx context.Context, in *pluginv1.BuildQuotaRequestRequest) (*pluginv1.BuildQuotaRequestResponse, error) {
+	if err := p.acct.EnsureProxySynced(ctx, in.GetAccount().GetId()); err != nil {
+		return nil, err
+	}
 	return acctpkg.BuildQuotaRequest(in, p.Settings())
 }
 

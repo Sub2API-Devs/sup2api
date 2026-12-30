@@ -214,6 +214,7 @@ func TestManifestShape(t *testing.T) {
 		{http.MethodPut, codex.HubSettingsRoutePath, "codex:manage", nil},
 		{http.MethodGet, codex.DefaultAgentPath, "codex:manage", nil},
 		{http.MethodPost, codex.AccountRemotePath, "codex:view", &manifest.RouteAccounts{Action: manifest.AccountsRead, From: []string{"body:account_id"}}},
+		{http.MethodPost, "/proxy/test", "codex:manage", nil},
 		{http.MethodPost, "/auth/device/start", "codex:manage", nil},
 		{http.MethodPost, "/auth/device/poll", "codex:manage", nil},
 		{http.MethodPost, "/auth/codex/start", "codex:manage", nil},
