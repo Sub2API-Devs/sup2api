@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -474,7 +473,8 @@ func TestTheQuotaWindowOutlivesAFailedBillingQuery(t *testing.T) {
 	})
 	acc := e.importAccount(nil)
 	weeklyDown.Store(true)
-	e.want(e.do("GET", "/api/v1/account/usage", acc.key, ""), 200)
+	e.want(e.do("GET", "/api/v1/account/usage", acc.key, ""), 503)
+	e.queryMonth(acc.id) // the month alone is readable
 	for _, refusal := range []http.HandlerFunc{answer(402, `{"error":"pay"}`), answer(429, `{"code":"personal-team-blocked:spending-limit","error":"limit"}`)} {
 		e.xai.on("/v1/responses", refusal)
 		r := e.wantError(e.do("POST", "/v1/responses", acc.key, responsesBody), 429, "account_quota_exhausted")
@@ -539,17 +539,14 @@ func TestBrotliIsDecodedAsItArrives(t *testing.T) {
 	}
 }
 
-// The first billing query of a login asks for both answers at once.
-func TestTheFirstBillingQueryIsConcurrent(t *testing.T) {
+// The first billing query of a login makes the one request the official client makes.
+func TestTheFirstBillingQueryIsTheOfficialOne(t *testing.T) {
 	e := newEnv(t)
-	var both sync.WaitGroup
-	both.Add(2)
-	e.xai.on("/v1/billing", func(w http.ResponseWriter, r *http.Request) {
-		both.Done()
-		both.Wait()
-		answer(200, `{"config":{"creditUsagePercent":5}}`)(w, r)
-	})
+	e.xai.on("/v1/billing", answer(200, `{"config":{"creditUsagePercent":5}}`))
 	acc := e.importAccount(nil)
+	if seen := e.xai.seen("/v1/billing"); len(seen) != 1 || seen[0].Path != "/v1/billing?format=credits" {
+		t.Errorf("billing requests = %+v", seen)
+	}
 	if r := e.want(e.do("GET", fmt.Sprintf("/api/v1/accounts/%d", acc.id), e.admin, ""), 200); r.get("data.quota_used_percent").String() != "5" {
 		t.Errorf("account = %s", r.Body)
 	}
