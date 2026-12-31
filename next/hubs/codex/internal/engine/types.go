@@ -163,6 +163,7 @@ type AccountRuntimeInfo struct {
 	AutoResetThresholdDir   string             `json:"auto_reset_threshold_dir,omitempty"`
 	AutoResetDays           *float64           `json:"auto_reset_days,omitempty"`
 	AutoCreditsMode         string             `json:"auto_credits_mode,omitempty"`
+	TelemetryMode           string             `json:"telemetry_mode,omitempty"`
 }
 
 // NormalizeAccountType canonicalizes auth_type values ("oauth", "device", "codex_oauth", "codex_device").
@@ -229,6 +230,9 @@ func (a AccountRuntimeInfo) SettingsJSON() string {
 	}
 	if v := strings.TrimSpace(a.AutoCreditsMode); v != "" {
 		m["auto_credits_mode"] = v
+	}
+	if v := strings.TrimSpace(a.TelemetryMode); v != "" {
+		m["telemetry_mode"] = v
 	}
 	if len(m) == 0 {
 		return "{}"

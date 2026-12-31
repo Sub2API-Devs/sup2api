@@ -67,25 +67,32 @@ func findMediaWrapperTagEnd(s string) int {
 }
 
 func removePathAttrFromTag(tag string) string {
-	for _, needle := range []string{` path="`, ` path='`} {
-		idx := strings.Index(tag, needle)
-		if idx < 0 {
-			continue
-		}
-		q := needle[len(needle)-1]
-		afterVal := idx + len(needle)
-		endQ := strings.IndexByte(tag[afterVal:], q)
-		if endQ < 0 {
-			continue
-		}
-		cleaned := tag[:idx] + tag[afterVal+endQ+1:]
-		if cleaned == "<image >" {
-			return "<image>"
-		}
-		if cleaned == "<audio >" {
-			return "<audio>"
-		}
-		return cleaned
+	out := tag
+	for _, needle := range []string{` path="`, ` path='`, "\tpath=\"", "\tpath='"} {
+		out = stripOnePathAttrNeedle(out, needle)
 	}
-	return tag
+	if out == "<image >" || out == "<image\t>" {
+		return "<image>"
+	}
+	if out == "<audio >" || out == "<audio\t>" {
+		return "<audio>"
+	}
+	return out
+}
+
+func stripOnePathAttrNeedle(tag, needle string) string {
+	q := needle[len(needle)-1]
+	out := tag
+	for {
+		idx := strings.Index(out, needle)
+		if idx < 0 {
+			return out
+		}
+		afterVal := idx + len(needle)
+		endQ := strings.IndexByte(out[afterVal:], q)
+		if endQ < 0 {
+			return out
+		}
+		out = out[:idx] + out[afterVal+endQ+1:]
+	}
 }

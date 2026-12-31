@@ -185,7 +185,7 @@ func (s *AsyncSender) BuildWhamHeaders(
 
 // PostOTLPMetrics sends an OTLP/HTTP JSON payload to Statsig without any OAuth token or ChatGPT cookies.
 func (s *AsyncSender) PostOTLPMetrics(ctx context.Context, accountID int64, p persona.Persona, body []byte) (*pluginv1.ExecutionHTTPResponse, error) {
-	if !s.IsTelemetryEnabled() {
+	if !s.IsTelemetryEnabled() || !s.IsAccountReportingEnabled(accountID) {
 		return nil, context.Canceled
 	}
 	headers := map[string]string{

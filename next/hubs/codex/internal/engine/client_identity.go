@@ -8,15 +8,15 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 )
 
-// NewAccountIdentity returns the client identity to store with a new account that was given none: an official Linux
-// CLI chosen by installationID, or nothing when the hub settings name an identity for such accounts. Accounts that
+// NewAccountIdentity returns the client identity to store with a new account that was given none: an official macOS
+// Desktop chosen by installationID, or nothing when the hub settings name an identity for such accounts. Accounts that
 // already exist without an identity keep resolving to persona.DefaultUserAgent.
 func (e *Engine) NewAccountIdentity(installationID string) (originator, userAgent string) {
 	s := e.Settings()
 	if strings.TrimSpace(s.UserAgent) != "" || strings.TrimSpace(s.Originator) != "" {
 		return "", ""
 	}
-	return persona.DefaultLinuxClientIdentity(installationID)
+	return persona.DefaultMacOSClientIdentity(installationID)
 }
 
 func (in OAuthStartInput) targetsExistingAccount() bool {

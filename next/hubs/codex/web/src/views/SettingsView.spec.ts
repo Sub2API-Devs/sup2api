@@ -86,4 +86,19 @@ describe('SettingsView', () => {
     await flushPromises()
     expect(inputs()).toContain(false)
   })
+
+  it('restores recommended defaults with optional activity reporting off by default', async () => {
+    mockedRequest.mockResolvedValue({ ...serverSettings, telemetry_enabled: true })
+    vi.spyOn(ElMessage, 'info').mockReturnValue(undefined as never)
+    const wrapper = mount(SettingsView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+
+    const keepaliveToggle = () => wrapper.get('input[role="switch"][aria-label="客户端在线会话保持"]')
+    expect(keepaliveToggle().attributes('aria-checked')).toBe('true')
+    expect(wrapper.text()).toContain('默认关闭')
+
+    await wrapper.findAll('.cxh-header-btns button')[0].trigger('click')
+    await flushPromises()
+    expect(keepaliveToggle().attributes('aria-checked')).toBe('false')
+  })
 })

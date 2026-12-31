@@ -103,7 +103,7 @@ func (a *AuthSync) retryFreshOutboundClientAuth(
 
 // PostAnalyticsEvents posts a TrackEventsRequest payload to /backend-api/codex/analytics-events/events.
 func (a *AuthSync) PostAnalyticsEvents(ctx context.Context, accountID int64, auth accountAuthSnapshot, payload []byte) (*pluginv1.ExecutionHTTPResponse, error) {
-	if !a.sender.IsTelemetryEnabled() {
+	if !a.sender.IsAccountReportingEnabled(accountID) {
 		return nil, context.Canceled
 	}
 	enabled, checkOK := a.sender.CheckAccountEnabled(ctx, accountID)

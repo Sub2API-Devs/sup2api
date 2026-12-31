@@ -44,6 +44,7 @@ export interface GptAccount {
   auto_reset_threshold_dir: ThresholdDir | ''
   auto_reset_days: number | null
   auto_credits_mode: AutoMode
+  telemetry_mode: AutoMode
   account_api_key: string
   account_api_key_prefix: string
   total_requests: number
@@ -59,6 +60,7 @@ export interface AuthCommonFields {
   proxy_url?: string
   originator?: string
   user_agent?: string
+  telemetry_mode?: AutoMode
   account_id?: number
   /** Re-authorization only: drop the saved identity; empty fields alone keep it. */
   clear_client_identity?: boolean
@@ -103,6 +105,7 @@ export interface UpdateAccountPayload {
   auto_reset_threshold_dir?: ThresholdDir | ''
   auto_reset_days?: number | null
   auto_credits_mode?: AutoMode
+  telemetry_mode?: AutoMode
 }
 
 export interface RotateKeyResult {

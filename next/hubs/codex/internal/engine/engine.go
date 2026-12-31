@@ -214,6 +214,7 @@ func (e *Engine) Start(ctx context.Context) error {
 		e.host = nil
 		return err
 	}
+	e.syncAccountTelemetryModes(ctx)
 	e.sim.Configure(ctx, e.Settings())
 	e.acctSvc.SyncAccountPolicies(ctx)
 

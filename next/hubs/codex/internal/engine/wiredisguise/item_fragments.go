@@ -80,7 +80,7 @@ func classifyUserTextKindAndMeta(text string) (string, json.RawMessage) {
 	return "user.text", provenanceUserJSON
 }
 
-func classifyForceSaltedMessageParts(item gjson.Result, includeMeta bool) ([]string, []json.RawMessage, bool) {
+func classifyForceSaltedMessageParts(item gjson.Result, includeMeta, allowCustomBase bool) ([]string, []json.RawMessage, bool) {
 	typ := strings.TrimSpace(item.Get("type").Str)
 	if typ != "" && typ != "message" {
 		return nil, nil, false
@@ -90,9 +90,10 @@ func classifyForceSaltedMessageParts(item gjson.Result, includeMeta bool) ([]str
 		k, m := classifyUserContentParts(item.Get("content"), includeMeta)
 		return k, m, true
 	case "developer", "system":
-		allowBase := item.Get("role").Str == "developer" &&
-			item.Get("internal_chat_message_metadata_passthrough.content_item_kinds.0").Str == "model.base_instructions"
-		k, m := classifyDeveloperContentPartsWithBase(item.Get("content"), includeMeta, allowBase)
+		claimsBase := item.Get("role").Str == "developer" &&
+			item.Get("internal_chat_message_metadata_passthrough.content_item_kinds.0").Str == "model.base_instructions" &&
+			item.Get("internal_chat_message_metadata_passthrough.content_item_kinds.#").Int() == 1
+		k, m := classifyDeveloperContentPartsWithBase(item.Get("content"), includeMeta, claimsBase, allowCustomBase)
 		return k, m, true
 	default:
 		return nil, nil, false
@@ -100,12 +101,13 @@ func classifyForceSaltedMessageParts(item gjson.Result, includeMeta bool) ([]str
 }
 
 func classifyDeveloperContentParts(content gjson.Result, includeMeta bool) ([]string, []json.RawMessage) {
-	return classifyDeveloperContentPartsWithBase(content, includeMeta, false)
+	return classifyDeveloperContentPartsWithBase(content, includeMeta, false, false)
 }
 
-func classifyDeveloperContentPartsWithBase(content gjson.Result, includeMeta, allowOfficialBase bool) ([]string, []json.RawMessage) {
+func classifyDeveloperContentPartsWithBase(content gjson.Result, includeMeta, claimsBase, allowCustomBase bool) ([]string, []json.RawMessage) {
+	isSinglePart := content.Type == gjson.String || (content.IsArray() && len(content.Array()) == 1)
 	classifyOne := func(raw string) (string, json.RawMessage) {
-		if allowOfficialBase && isOfficialCodexBaseInstructions(trimLeadingASCIIWhitespace(raw)) {
+		if claimsBase && isSinglePart && (allowCustomBase || isOfficialCodexBaseInstructions(trimLeadingASCIIWhitespace(raw))) {
 			return "model.base_instructions", provenanceHarnessJSON
 		}
 		return classifyDeveloperTextKindAndMeta(raw)

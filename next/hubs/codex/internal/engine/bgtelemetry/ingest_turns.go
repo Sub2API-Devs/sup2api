@@ -61,8 +61,8 @@ func (p *IngestPool) maybeTriggerThreadInitFromObs(ctx context.Context, accountI
 	if isAux || isNonTurnObsRequestKind(obs.RequestKind) {
 		return
 	}
-	auth, per, telemetryOn := p.resolveTurnTelemetryAuth(accountID, rec)
-	if !telemetryOn {
+	auth, per, lifecycleOn := p.resolveTurnLifecycleAuth(accountID, rec)
+	if !lifecycleOn {
 		auth.zero()
 		return
 	}

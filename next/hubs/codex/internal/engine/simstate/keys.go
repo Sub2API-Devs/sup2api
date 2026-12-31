@@ -192,7 +192,7 @@ func ParseAccountKeyWithPrefix(key, prefix string) (int64, bool) {
 }
 
 // IsAuxHelper is the single authoritative predicate identifying internal helper,
-// memory consolidation, probe, or Claude Code PreferBorrow auxiliary requests
+// memory consolidation, probe, or PreferBorrow auxiliary helper requests
 // that must never touch user SessionSlots, main conversation ThreadMeta, or
 // user thread lifecycle events ([P0] F-02).
 func IsAuxHelper(requestKind, threadSource string, preferBorrow, isProbe bool) bool {

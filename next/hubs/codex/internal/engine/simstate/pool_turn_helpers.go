@@ -13,8 +13,9 @@ func (s *AccountPoolState) allocateUserRootTurnAt(
 	rootID := s.mintUserRootTurnID(p, allowPassthrough && !collisionForked, minTsMs, nowMs)
 	if slotIdx >= 0 {
 		s.TurnSlots[slotIdx] = &RootTurnSlot{
-			ID: rootID, OwnerSession: ownerSession, LastTurnID: rootID,
-			CreatedAtMs: nowMs, LastSeenMs: nowMs, ExpiresAtMs: nowMs + ttlMs, LastUsedSeq: curSeq,
+			ID: rootID, OwnerSession: ownerSession, CallerScope: strings.TrimSpace(p.CallerScope),
+			LastTurnID: rootID, CreatedAtMs: nowMs, LastSeenMs: nowMs,
+			ExpiresAtMs: nowMs + ttlMs, LastUsedSeq: curSeq,
 		}
 	}
 	route := RootTurnRoute{SlotIdx: slotIdx, RootTurnID: rootID, TurnID: rootID, ExpiresAtMs: contExp, SeenAtMs: nowMs}
@@ -137,7 +138,7 @@ func (s *AccountPoolState) resolveSubagentRootLineage(
 
 	// When ParentThreadID != "" is specified, prefer borrowing an active RootTurnSlot matching OwnerSession == ParentThreadID.
 	if strings.TrimSpace(p.ParentThreadID) != "" && ownerSession != "" {
-		if matchIdx := s.findLatestOwnerTurnSlot(ownerSession); matchIdx >= 0 {
+		if matchIdx := s.findLatestOwnerTurnSlot(ownerSession, p.CallerScope); matchIdx >= 0 {
 			sl := s.TurnSlots[matchIdx]
 			sl.LastUsedSeq, sl.LastSeenMs = curSeq, max(sl.LastSeenMs, nowMs)
 			if scopedRoot != "" {
@@ -161,8 +162,9 @@ func (s *AccountPoolState) resolveSubagentRootLineage(
 		}
 		s.TurnLastTs = clampTurnLastTs(s.TurnLastTs, UUIDv7TimestampMs(rootID), floor)
 		s.TurnSlots[idx] = &RootTurnSlot{
-			ID: rootID, OwnerSession: ownerSession, LastTurnID: rootID,
-			CreatedAtMs: nowMs, LastSeenMs: nowMs, ExpiresAtMs: nowMs + ttlMs, LastUsedSeq: curSeq,
+			ID: rootID, OwnerSession: ownerSession, CallerScope: strings.TrimSpace(p.CallerScope),
+			LastTurnID: rootID, CreatedAtMs: nowMs, LastSeenMs: nowMs,
+			ExpiresAtMs: nowMs + ttlMs, LastUsedSeq: curSeq,
 		}
 		if scopedRoot != "" {
 			s.RootLineage[scopedRoot] = RootLineageEntry{SlotIdx: idx, RootTurnID: rootID, ExpiresAtMs: contExp, SeenAtMs: nowMs}
@@ -170,9 +172,11 @@ func (s *AccountPoolState) resolveSubagentRootLineage(
 		return idx, rootID, true, true
 	}
 
-	targetIdx := pickBorrowTurnSlot(s.TurnSlots, ownerSession)
+	targetIdx := pickBorrowTurnSlot(s.TurnSlots, ownerSession, p.CallerScope)
 	sl := s.TurnSlots[targetIdx]
-	sl.LastUsedSeq, sl.LastSeenMs = curSeq, max(sl.LastSeenMs, nowMs)
+	if sl.matchesCallerScope(p.CallerScope) {
+		sl.LastUsedSeq, sl.LastSeenMs = curSeq, max(sl.LastSeenMs, nowMs)
+	}
 	if scopedRoot != "" {
 		s.RootLineage[scopedRoot] = RootLineageEntry{SlotIdx: targetIdx, RootTurnID: sl.ID, ExpiresAtMs: contExp, SeenAtMs: nowMs}
 	}
@@ -189,11 +193,12 @@ func (s *AccountPoolState) findTurnSlotByID(rootTurnID string, curSeq uint64) in
 	return -1
 }
 
-func (s *AccountPoolState) findLatestOwnerTurnSlot(ownerSession string) int {
+func (s *AccountPoolState) findLatestOwnerTurnSlot(ownerSession, callerScope string) int {
 	matchIdx := -1
 	var matchSeq uint64
 	for i, sl := range s.TurnSlots {
-		if sl != nil && !sl.IsHelper && strings.EqualFold(sl.OwnerSession, ownerSession) && (matchIdx < 0 || sl.LastUsedSeq >= matchSeq) {
+		if sl != nil && !sl.IsHelper && strings.EqualFold(sl.OwnerSession, ownerSession) &&
+			sl.matchesCallerScope(callerScope) && (matchIdx < 0 || sl.LastUsedSeq >= matchSeq) {
 			matchIdx, matchSeq = i, sl.LastUsedSeq
 		}
 	}
@@ -279,9 +284,9 @@ func (s *AccountPoolState) turnSlotUsesID(candidate string) bool {
 	return s.HelperTurn != nil && strings.EqualFold(s.HelperTurn.ID, candidate)
 }
 
-func pickBorrowTurnSlot(slots []*RootTurnSlot, ownerSession string) int {
-	bestSameIdx, bestUserIdx, bestAnyIdx := -1, -1, 0
-	var bestSameSeq, bestUserSeq, bestAnySeq uint64
+func pickBorrowTurnSlot(slots []*RootTurnSlot, ownerSession, callerScope string) int {
+	bestSameIdx, bestCallerIdx, bestUserIdx, bestAnyIdx := -1, -1, -1, 0
+	var bestSameSeq, bestCallerSeq, bestUserSeq, bestAnySeq uint64
 	hasAny := false
 	for idx, sl := range slots {
 		if sl == nil {
@@ -293,8 +298,12 @@ func pickBorrowTurnSlot(slots []*RootTurnSlot, ownerSession string) int {
 		if sl.IsHelper {
 			continue
 		}
-		if ownerSession != "" && strings.EqualFold(sl.OwnerSession, ownerSession) && (bestSameIdx < 0 || sl.LastUsedSeq < bestSameSeq) {
+		sameCaller := sl.matchesCallerScope(callerScope)
+		if sameCaller && ownerSession != "" && strings.EqualFold(sl.OwnerSession, ownerSession) && (bestSameIdx < 0 || sl.LastUsedSeq < bestSameSeq) {
 			bestSameIdx, bestSameSeq = idx, sl.LastUsedSeq
+		}
+		if sameCaller && (bestCallerIdx < 0 || sl.LastUsedSeq < bestCallerSeq) {
+			bestCallerIdx, bestCallerSeq = idx, sl.LastUsedSeq
 		}
 		if bestUserIdx < 0 || sl.LastUsedSeq < bestUserSeq {
 			bestUserIdx, bestUserSeq = idx, sl.LastUsedSeq
@@ -302,6 +311,9 @@ func pickBorrowTurnSlot(slots []*RootTurnSlot, ownerSession string) int {
 	}
 	if bestSameIdx >= 0 {
 		return bestSameIdx
+	}
+	if bestCallerIdx >= 0 {
+		return bestCallerIdx
 	}
 	if bestUserIdx >= 0 {
 		return bestUserIdx

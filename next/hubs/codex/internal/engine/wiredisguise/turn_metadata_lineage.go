@@ -17,6 +17,7 @@ type turnMetaResolved struct {
 	AutoReviewEnabled  bool
 	HistoryInit        string
 	ForkedFromThreadID string
+	TurnStartedMs      int64
 }
 
 // compactionTurnMetadata matches codex-rs CompactionTurnMetadata 5-key struct order
@@ -29,9 +30,13 @@ type compactionTurnMetadata struct {
 	Strategy       string `json:"strategy"`
 }
 
-func deriveSamplingRequestID(salt, clientSamplingReqID, threadID, turnID string, inputItemCount int, inputTailDigest string) string {
+func deriveSamplingRequestID(
+	salt string, userID, apiKeyID int64,
+	clientSamplingReqID, threadID, turnID string,
+	inputItemCount int, inputTailDigest string,
+) string {
 	if trimmed := strings.ToLower(strings.TrimSpace(clientSamplingReqID)); codexprim.IsValidUUID(trimmed) {
-		return codexprim.DeterministicUUIDv4(salt, "sampling_req_client", trimmed)
+		return codexprim.DeterministicUUIDv4(salt, "sampling_req_client", ScopeOwnerKey(trimmed, userID, apiKeyID))
 	}
 	return codexprim.DeterministicUUIDv4(salt, "sampling_req_step", threadID, turnID, strconv.Itoa(inputItemCount), inputTailDigest)
 }
@@ -42,7 +47,8 @@ func resolveSamplingRequestID(ids TurnIdentity) string {
 		return strings.ToLower(trimmed)
 	}
 	return deriveSamplingRequestID(
-		ids.Salt, ids.ClientSamplingReqID, ids.ThreadID, ids.TurnID, ids.InputItemCount, ids.InputTailDigest,
+		ids.Salt, ids.UserID, ids.ApiKeyID,
+		ids.ClientSamplingReqID, ids.ThreadID, ids.TurnID, ids.InputItemCount, ids.InputTailDigest,
 	)
 }
 

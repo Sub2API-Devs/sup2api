@@ -135,12 +135,17 @@ type SessionRoute struct {
 type RootTurnSlot struct {
 	ID           string `json:"id"`
 	OwnerSession string `json:"owner_session"`
+	CallerScope  string `json:"caller_scope,omitempty"`
 	LastTurnID   string `json:"last_turn_id,omitempty"`
 	CreatedAtMs  int64  `json:"created_at_ms"`
 	LastSeenMs   int64  `json:"seen_ms,omitempty"`
 	ExpiresAtMs  int64  `json:"expires_at_ms"`
 	LastUsedSeq  uint64 `json:"last_used_seq"`
 	IsHelper     bool   `json:"is_helper,omitempty"`
+}
+
+func (sl *RootTurnSlot) matchesCallerScope(callerScope string) bool {
+	return sl != nil && strings.TrimSpace(sl.CallerScope) == strings.TrimSpace(callerScope)
 }
 
 // RootTurnRoute maps an active logical turn key to its resolved root_turn_id and turn_id.

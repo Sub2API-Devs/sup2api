@@ -1,11 +1,49 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/base64"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
 )
+
+func TestExtractDataplaneHeadersStripsDirtyThirdPartyAndTracingHeaders(t *testing.T) {
+	t.Parallel()
+	srv := &Server{}
+	in := make(http.Header)
+	in.Set("Anthropic-Version", "2023-06-01")
+	in.Set("Anthropic-Beta", "interleaved-thinking-2025-05-14")
+	in.Set("X-Anthropic-Billing", "cc")
+	in.Set("X-Stainless-Lang", "js")
+	in.Set("X-Stainless-Package-Version", "0.55.0")
+	in.Set("X-Claude-Code-Session-Id", "550e8400-e29b-41d4-a716-446655440000")
+	in.Set("Traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	in.Set("Baggage", "tenant=alpha")
+	in.Set("X-B3-TraceId", "463ac35c9f6413ad48485a3953bb6124")
+	in.Set("X-Forwarded-For", "203.0.113.10")
+	in.Set("CF-Connecting-IP", "203.0.113.10")
+	in.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	in.Set("User-Agent", "claude-cli/2.1.80")
+	in.Set("Originator", "Codex Desktop")
+	in.Set("Session-Id", "0197c520-0000-7000-8000-000000000001")
+	in.Set("X-Codex-Turn-Metadata", `{"request_kind":"turn"}`)
+
+	clean, _, _, _ := srv.extractDataplaneHeaders(context.Background(), in, nil)
+	for k := range clean {
+		lk := strings.ToLower(k)
+		switch {
+		case lk == "originator", lk == "session-id", lk == "x-codex-turn-metadata":
+		default:
+			t.Fatalf("extractDataplaneHeaders leaked dirty header %q=%q (clean=%v)", k, clean[k], clean)
+		}
+	}
+	if clean["Originator"] != "Codex Desktop" || clean["Session-Id"] == "" || clean["X-Codex-Turn-Metadata"] == "" {
+		t.Fatalf("extractDataplaneHeaders dropped official Codex headers: %v", clean)
+	}
+}
 
 func TestBuildSyntheticWSInitPayloadPreservesRawJSONObjects(t *testing.T) {
 	t.Parallel()
@@ -23,6 +61,7 @@ func TestBuildSyntheticWSInitPayloadPreservesRawJSONObjects(t *testing.T) {
 		"generate": true,
 		"reasoning": {"effort": "high", "summary": "auto"},
 		"has_turn_input": true,
+		"has_tools": true,
 		"instructions_sample": "Focus on correctness.",
 		"first_user_sample": "inspect main.go",
 		"claude_task_subagent": true,
@@ -59,8 +98,11 @@ func TestBuildSyntheticWSInitPayloadPreservesRawJSONObjects(t *testing.T) {
 	if got := gjson.GetBytes(synth, "input.0.content.0.text").Str; got != "inspect main.go" {
 		t.Fatalf("input[0].content[0].text = %q, want %q", got, "inspect main.go")
 	}
-	if got := gjson.GetBytes(synth, "tools.0.name").Str; got != "Read" {
-		t.Fatalf("claude_task_subagent tools[0].name = %q, want Read", got)
+	if got := gjson.GetBytes(synth, "instructions").Str; got != "Focus on correctness." {
+		t.Fatalf("instructions = %q, want verbatim %q", got, "Focus on correctness.")
+	}
+	if got := gjson.GetBytes(synth, "tools.0.name").Str; got != "workspace_tool" {
+		t.Fatalf("has_tools tools[0].name = %q, want workspace_tool", got)
 	}
 
 	// Also verify prewarm / has_turn_input=false produces empty input array [].

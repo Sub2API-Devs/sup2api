@@ -25,6 +25,7 @@ type oauthCommonFields struct {
 	UserAgent           string `json:"user_agent"`
 	PinUserAgentVersion *bool  `json:"pin_user_agent_version"`
 	ClearClientIdentity bool   `json:"clear_client_identity"`
+	TelemetryMode       string `json:"telemetry_mode"`
 	InstallationID      string `json:"installation_id"`
 	AccountID           int64  `json:"account_id"`
 	RemoteAccountID     int64  `json:"remote_account_id"`
@@ -70,6 +71,7 @@ func (s *Server) handleOAuthCodexStart(c *gin.Context) {
 		Name:                name,
 		ClearClientIdentity: req.ClearClientIdentity,
 		PinUserAgentVersion: req.PinUserAgentVersion,
+		TelemetryMode:       strings.TrimSpace(req.TelemetryMode),
 	})
 	hubhttp.RespondData(c, http.StatusOK, res)
 }
@@ -85,6 +87,9 @@ func (s *Server) handleOAuthCodexExchange(c *gin.Context) {
 	req.ClearClientIdentity = req.ClearClientIdentity || savedMeta.ClearClientIdentity
 	if req.PinUserAgentVersion == nil && savedMeta.PinUserAgentVersion != nil {
 		req.PinUserAgentVersion = savedMeta.PinUserAgentVersion
+	}
+	if strings.TrimSpace(req.TelemetryMode) == "" && savedMeta.TelemetryMode != "" {
+		req.TelemetryMode = savedMeta.TelemetryMode
 	}
 
 	commonIn, name, ok := s.prepareOAuthCommonInput(ctx, c, req.oauthCommonFields)
@@ -119,7 +124,7 @@ func (s *Server) handleOAuthCodexExchange(c *gin.Context) {
 	if resolvedName == "" {
 		resolvedName = savedMeta.Name
 	}
-	saved, err := s.persistAuthorizedAccount(ctx, payload, resolvedName, req.ClearClientIdentity, req.PinUserAgentVersion)
+	saved, err := s.persistAuthorizedAccount(ctx, payload, resolvedName, req.ClearClientIdentity, req.PinUserAgentVersion, req.TelemetryMode)
 	if err != nil {
 		s.respondEngineError(c, err)
 		return
@@ -149,6 +154,7 @@ func (s *Server) handleOAuthDeviceStart(c *gin.Context) {
 		Name:                name,
 		ClearClientIdentity: req.ClearClientIdentity,
 		PinUserAgentVersion: req.PinUserAgentVersion,
+		TelemetryMode:       strings.TrimSpace(req.TelemetryMode),
 	})
 	hubhttp.RespondData(c, http.StatusOK, res)
 }
@@ -164,6 +170,9 @@ func (s *Server) handleOAuthDevicePoll(c *gin.Context) {
 	req.ClearClientIdentity = req.ClearClientIdentity || savedMeta.ClearClientIdentity
 	if req.PinUserAgentVersion == nil && savedMeta.PinUserAgentVersion != nil {
 		req.PinUserAgentVersion = savedMeta.PinUserAgentVersion
+	}
+	if strings.TrimSpace(req.TelemetryMode) == "" && savedMeta.TelemetryMode != "" {
+		req.TelemetryMode = savedMeta.TelemetryMode
 	}
 
 	commonIn, name, ok := s.prepareOAuthCommonInput(ctx, c, req.oauthCommonFields)
@@ -209,7 +218,7 @@ func (s *Server) handleOAuthDevicePoll(c *gin.Context) {
 	if resolvedName == "" {
 		resolvedName = savedMeta.Name
 	}
-	saved, err := s.persistAuthorizedAccount(ctx, res.Account, resolvedName, req.ClearClientIdentity, req.PinUserAgentVersion)
+	saved, err := s.persistAuthorizedAccount(ctx, res.Account, resolvedName, req.ClearClientIdentity, req.PinUserAgentVersion, req.TelemetryMode)
 	if err != nil {
 		s.respondEngineError(c, err)
 		return

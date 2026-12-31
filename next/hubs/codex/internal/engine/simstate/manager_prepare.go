@@ -216,7 +216,7 @@ func (m *Manager) batchPrefetchTurnKeys(
 		kCookies: kvstore.AlwaysRevalidate,
 		kPool:    SoftRefreshAge,
 	}
-	if in.TelemetryEnabled && !in.Ephemeral {
+	if !in.Ephemeral {
 		softAges[kState] = SoftRefreshAge
 	}
 	for _, sk := range []string{kWS, kMeta, kReasoning, kAcctEnc} {
@@ -232,7 +232,7 @@ func (m *Manager) batchPrefetchTurnKeys(
 	add(kCookies, TTLCookies)
 	add(kPool, TTLPool)
 	add(kWS, TTLWSLeases)
-	if in.TelemetryEnabled && !in.Ephemeral {
+	if !in.Ephemeral {
 		add(kState, TTLClientState)
 	}
 	for _, kOwner := range ownerKeys {

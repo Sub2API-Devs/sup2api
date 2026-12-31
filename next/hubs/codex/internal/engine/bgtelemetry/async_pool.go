@@ -28,6 +28,7 @@ type AsyncSender struct {
 	shuttingDown       *atomic.Bool
 	telemetryEnabled   *atomic.Bool
 	disabledCutoffNano *atomic.Int64
+	reporting          *reportingPolicy
 	tryWGAdd           func(int) bool
 	wgDone             func()
 	ensureStarted      func()
@@ -62,6 +63,7 @@ type asyncSenderConfig struct {
 	shuttingDown       *atomic.Bool
 	telemetryEnabled   *atomic.Bool
 	disabledCutoffNano *atomic.Int64
+	reporting          *reportingPolicy
 	tryWGAdd           func(int) bool
 	wgDone             func()
 	ensureStarted      func()
@@ -81,6 +83,7 @@ func newAsyncSender(cfg asyncSenderConfig) *AsyncSender {
 		shuttingDown:       cfg.shuttingDown,
 		telemetryEnabled:   cfg.telemetryEnabled,
 		disabledCutoffNano: cfg.disabledCutoffNano,
+		reporting:          cfg.reporting,
 		tryWGAdd:           cfg.tryWGAdd,
 		wgDone:             cfg.wgDone,
 		ensureStarted:      cfg.ensureStarted,
@@ -134,7 +137,8 @@ func (s *AsyncSender) runAsyncHTTPWorker() {
 			if !ok {
 				continue
 			}
-			if !s.shuttingDown.Load() && s.IsTelemetryEnabled() && job.fn != nil {
+			canRun := !s.shuttingDown.Load() && s.IsTelemetryEnabled() && (!job.analytics || s.IsAccountReportingEnabled(acctID))
+			if canRun && job.fn != nil {
 				safeCallCtx(job.fn, s.bgCtx)
 			} else if job.onDrop != nil {
 				safeCallNoArg(job.onDrop)
@@ -206,27 +210,47 @@ func (s *AsyncSender) finishControlTask() {
 }
 
 func (s *AsyncSender) EnqueueHTTP(accountID int64, onDrop func(), fn func(context.Context)) {
-	if fn == nil || s.shuttingDown.Load() || !s.IsTelemetryEnabled() {
+	s.enqueueHTTPWithTag(accountID, false, onDrop, fn)
+}
+
+func (s *AsyncSender) EnqueueAnalyticsHTTP(accountID int64, onDrop func(), fn func(context.Context)) {
+	s.enqueueHTTPWithTag(accountID, true, onDrop, fn)
+}
+
+func (s *AsyncSender) enqueueHTTPWithTag(accountID int64, analytics bool, onDrop func(), fn func(context.Context)) {
+	allowed := func() bool {
+		return !s.shuttingDown.Load() && s.IsTelemetryEnabled() && (!analytics || s.IsAccountReportingEnabled(accountID))
+	}
+	if fn == nil || !allowed() {
 		if onDrop != nil {
 			safeCallNoArg(onDrop)
 		}
 		return
 	}
 	s.ensureStarted()
-	if s.shuttingDown.Load() || !s.IsTelemetryEnabled() {
+	if !allowed() {
 		if onDrop != nil {
 			safeCallNoArg(onDrop)
 		}
 		return
 	}
-	s.httpPool.enqueue(accountID, onDrop, fn)
+	s.httpPool.enqueueWithTag(accountID, analytics, onDrop, fn)
 	if s.shuttingDown.Load() || !s.IsTelemetryEnabled() {
 		s.httpPool.drainAndZero()
+	} else if analytics && !s.IsAccountReportingEnabled(accountID) {
+		s.httpPool.drainAnalyticsMatchingAndZero(func(id int64) bool { return id == accountID })
 	}
 }
 
 func (s *AsyncSender) IsTelemetryEnabled() bool {
 	return s != nil && (s.telemetryEnabled == nil || s.telemetryEnabled.Load())
+}
+
+func (s *AsyncSender) IsAccountReportingEnabled(accountID int64) bool {
+	if !s.IsTelemetryEnabled() {
+		return false
+	}
+	return s.reporting == nil || s.reporting.IsAccountEnabled(accountID)
 }
 
 func (s *AsyncSender) TelemetryDisabledCutoffNano() int64 {
@@ -243,11 +267,34 @@ func (s *AsyncSender) TelemetryDisabledCutoffMs() int64 {
 	return 0
 }
 
+func (s *AsyncSender) AccountTelemetryCutoffNano(accountID int64) int64 {
+	if s == nil {
+		return 0
+	}
+	if s.reporting != nil {
+		return s.reporting.EffectiveCutoffNano(accountID)
+	}
+	return s.TelemetryDisabledCutoffNano()
+}
+
+func (s *AsyncSender) AccountTelemetryCutoffMs(accountID int64) int64 {
+	if ns := s.AccountTelemetryCutoffNano(accountID); ns > 0 {
+		return ns / 1_000_000
+	}
+	return 0
+}
+
 func (s *AsyncSender) DrainAccountAndZero(accountID int64) { s.httpPool.drainAccountAndZero(accountID) }
 func (s *AsyncSender) DrainAndZero()                       { s.httpPool.drainAndZero() }
 func (s *AsyncSender) DrainAllAndZero() {
 	if s != nil && s.httpPool != nil {
 		s.httpPool.drainAndZero()
+	}
+}
+
+func (s *AsyncSender) DrainAnalyticsMatchingAndZero(dropAcct func(int64) bool) {
+	if s != nil && s.httpPool != nil {
+		s.httpPool.drainAnalyticsMatchingAndZero(dropAcct)
 	}
 }
 func (s *AsyncSender) WaitSendersDone() { s.sendMu.Lock(); s.sendMu.Unlock() }

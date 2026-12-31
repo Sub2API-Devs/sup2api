@@ -263,6 +263,29 @@ func TestOfficialCodexRSSourceWireParity(t *testing.T) {
 	if !slices.Equal(wsFieldOrder.keys, gotWSFields) {
 		t.Fatalf("wsFieldOrder.keys mismatch:\ngot:  %v\nwant: %v", wsFieldOrder.keys, gotWSFields)
 	}
+	// 4b. Verify codex-rs 0.180.0 wire facts: no top-level background or instructions field,
+	//     empty workspaces omitted via non_empty_workspaces, and isolated_dynamic_tools omits
+	//     permissions/environment_context with BaseInstructionsProvenance::Custom.
+	if slices.Contains(gotHTTPFields, "background") || slices.Contains(gotHTTPFields, "instructions") {
+		t.Fatalf("0.180.0 ResponsesApiRequest unexpectedly contains background/instructions: %v", gotHTTPFields)
+	}
+	if !strings.Contains(respMetaSrc, "workspaces: non_empty_workspaces(&self.workspaces)") {
+		t.Fatalf("responses_metadata.rs no longer omits empty workspaces via non_empty_workspaces")
+	}
+	tmMgrBytes, err := os.ReadFile(filepath.Join(codexRS, "core", "src", "thread_manager.rs"))
+	if err != nil {
+		t.Fatalf("read core/src/thread_manager.rs: %v", err)
+	}
+	tmMgrSrc := string(tmMgrBytes)
+	for _, needle := range []string{
+		"BaseInstructionsProvenance::Custom",
+		"config.include_permissions_instructions = false;",
+		"config.include_environment_context = false;",
+	} {
+		if !strings.Contains(tmMgrSrc, needle) {
+			t.Fatalf("thread_manager.rs missing 0.180.0 isolated_dynamic_tools invariant %q", needle)
+		}
+	}
 
 	// 5. Context fragment ContentItemKind strings match codex-rs 0.179.0 (including [P2] F-8 4 new fragments).
 	for _, tc := range []struct {
@@ -431,17 +454,17 @@ func TestWireDisguiseEndToEndAndClaudeSubagentIsolation(t *testing.T) {
 	if g1.Get("tool_choice").Str != "auto" || g1.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" {
 		t.Fatalf("expected tool_choice=auto and stream_options sequential_cutoff: %s", out1)
 	}
-	if g1.Get("input.1.content.0.text").Str != "You are an interactive CLI coding agent." {
-		t.Fatalf("Claude Code brand sentence not neutralized: %q", g1.Get("input.1.content.0.text").Str)
+	if g1.Get("input.1.content.0.text").Str != "You are Claude Code, Anthropic's official CLI for Claude." {
+		t.Fatalf("Track 2 isolated_dynamic_tools must preserve top-level instructions verbatim, got %q", g1.Get("input.1.content.0.text").Str)
 	}
-	if _, ver, ok := codexprim.ParseUUIDBytes(strings.TrimPrefix(g1.Get("input.1.id").Str, "msg_")); !ok || ver != 7 {
-		t.Fatalf("promoted custom instructions id = %q, want msg_<uuidv7>", g1.Get("input.1.id").Str)
+	if _, ver, ok := codexprim.ParseUUIDBytes(strings.TrimPrefix(g1.Get("input.1.id").Str, "msg_")); !ok || ver != 5 {
+		t.Fatalf("isolated_dynamic_tools base instructions id = %q, want msg_<uuidv5>", g1.Get("input.1.id").Str)
 	}
 	ptBase := g1.Get("input.1.internal_chat_message_metadata_passthrough")
-	if !ptBase.Get("turn_id").Exists() || !ptBase.Get("create_time").Exists() ||
-		ptBase.Get("content_item_kinds.0").Str != "generic.developer_instructions" ||
-		ptBase.Get("content_item_metadata.0.provenance.type").Str != "developer_instructions" {
-		t.Fatalf("non-Codex custom instructions passthrough mismatch: %s", ptBase.Raw)
+	if ptBase.Get("turn_id").Exists() || ptBase.Get("create_time").Exists() ||
+		ptBase.Get("content_item_kinds.0").Str != "model.base_instructions" ||
+		ptBase.Get("content_item_metadata.0.provenance.type").Str != "harness" {
+		t.Fatalf("isolated_dynamic_tools model.base_instructions passthrough mismatch: %s", ptBase.Raw)
 	}
 	if _, ver, ok := codexprim.ParseUUIDBytes(strings.TrimPrefix(g1.Get("input.2.id").Str, "msg_")); !ok || ver != 7 {
 		t.Fatalf("historical developer item id = %q, want msg_<uuidv7>", g1.Get("input.2.id").Str)
@@ -513,19 +536,21 @@ func TestWireDisguiseEndToEndAndClaudeSubagentIsolation(t *testing.T) {
 		t.Fatalf("ApplyResolvedLineage mismatch: %+v", overridden)
 	}
 
-	// Claude Code parallel Task subagent isolation.
-	ccHeaders := map[string]string{"x-claude-code-session-id": "550e8400-e29b-41d4-a716-446655440000"}
-	ccMain := []byte(`{"model":"gpt-6-sol","tools":[{"type":"function","name":"Bash"},{"type":"function","name":"Task"}],"input":[{"role":"user","content":"coordinate"}]}`)
-	ccSubA := []byte(`{"model":"gpt-6-sol","instructions":"You are a file search specialist for Claude Code.","tools":[{"type":"function","name":"Bash"},{"type":"function","name":"Grep"}],"input":[{"role":"user","content":"subagent A"}]}`)
-	ccSubB := []byte(`{"model":"gpt-6-sol","instructions":"You are a command execution specialist for Claude Code.","tools":[{"type":"function","name":"Bash"},{"type":"function","name":"Read"}],"input":[{"role":"user","content":"subagent B"}]}`)
+	// Official x-codex-parent-thread-id + x-openai-subagent lineage isolation (while x-claude-code-* is ignored).
+	rawParentV7 := "0197c520-0000-7000-8000-000000000055"
+	mainHdrs := map[string]string{"thread-id": rawParentV7, "session-id": rawParentV7}
+	subHdrs := map[string]string{"x-codex-parent-thread-id": rawParentV7, "x-openai-subagent": "collab_spawn"}
+	mainBody := []byte(`{"model":"gpt-6-sol","tools":[{"type":"function","name":"Bash"}],"input":[{"role":"user","content":"coordinate"}]}`)
+	subABody := []byte(`{"model":"gpt-6-sol","instructions":"Subagent A","tools":[{"type":"function","name":"Grep"}],"input":[{"role":"user","content":"subagent A"}]}`)
+	subBBody := []byte(`{"model":"gpt-6-sol","instructions":"Subagent B","tools":[{"type":"function","name":"Read"}],"input":[{"role":"user","content":"subagent B"}]}`)
 
-	hMain, _, _ := shapeTestHTTP(t, 42, 7, "11111111-1111-4111-8111-111111111111", agentTUI, auth, ccHeaders, ccMain, nowMs)
-	hSubA, _, _ := shapeTestHTTP(t, 42, 7, "11111111-1111-4111-8111-111111111111", agentTUI, auth, ccHeaders, ccSubA, nowMs)
-	hSubB, _, _ := shapeTestHTTP(t, 42, 7, "11111111-1111-4111-8111-111111111111", agentTUI, auth, ccHeaders, ccSubB, nowMs)
+	hMain, _, _ := shapeTestHTTP(t, 42, 7, "11111111-1111-4111-8111-111111111111", agentTUI, auth, mainHdrs, mainBody, nowMs)
+	hSubA, _, _ := shapeTestHTTP(t, 42, 7, "11111111-1111-4111-8111-111111111111", agentTUI, auth, subHdrs, subABody, nowMs)
+	hSubB, _, _ := shapeTestHTTP(t, 42, 7, "11111111-1111-4111-8111-111111111111", agentTUI, auth, subHdrs, subBBody, nowMs)
 	parentThr := hMain["thread-id"]
 	if hSubA["x-codex-parent-thread-id"] != parentThr || hSubB["x-codex-parent-thread-id"] != parentThr ||
 		hSubA["session-id"] != parentThr || hSubA["x-openai-subagent"] != "collab_spawn" ||
 		hSubA["thread-id"] == parentThr || hSubA["thread-id"] == hSubB["thread-id"] {
-		t.Fatalf("Claude Code subagent isolation failed: main=%v subA=%v subB=%v", hMain, hSubA, hSubB)
+		t.Fatalf("subagent lineage isolation failed: main=%v subA=%v subB=%v", hMain, hSubA, hSubB)
 	}
 }

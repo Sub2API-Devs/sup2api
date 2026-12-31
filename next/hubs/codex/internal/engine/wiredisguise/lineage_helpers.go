@@ -77,17 +77,11 @@ func deriveThreadAndSessionIDs(
 ) (threadID, sessionID, sessPrefix, rawClientThr string, sessIsPrefixed bool) {
 	sessPrefix, sessRHS := codexprim.SplitPrefixedSessionKey(env.ClientSess)
 	sessIsPrefixed = sessPrefix != ""
-	isClaudeExplicit := isClaudeExplicitExternalKey(env.ExternalSessKey)
 	pckUUID, pckIsV7 := CanonicalUUIDv7At(env.ClientPCK, nowMs)
-	if isClaudeExplicit {
-		pckIsV7 = false
-	}
 
 	convFallback := "body:" + turnSeed
 	convExplicitTs := statelessThrTs
 	switch {
-	case isClaudeExplicit:
-		convFallback, convExplicitTs = env.ExternalSessKey, 0
 	case env.ClientPCK != "":
 		convFallback, convExplicitTs = "pck:"+env.ClientPCK, 0
 		if pfx, _ := codexprim.SplitPrefixedSessionKey(env.ClientPCK); pfx == "" && env.AnchorSeed != "" {
@@ -204,9 +198,6 @@ func derivePromptCacheAndHeaderSession(
 		}
 		return effSessionPrefix, promptCacheKey, headerSessionID
 	}
-	if isClaudeExplicitExternalKey(env.ExternalSessKey) {
-		return effSessionPrefix, promptCacheKey, headerSessionID
-	}
 	if pfx, _ := codexprim.SplitPrefixedSessionKey(env.ClientPCK); pfx != "" {
 		effSessionPrefix = pfx
 		promptCacheKey = resolveSessionOrPrefixedID(salt, env.UserID, apiKeyID, env.ClientPCK, 0, nowMs, forceSalted)
@@ -225,10 +216,6 @@ func derivePromptCacheAndHeaderSession(
 		promptCacheKey = resolveSessionOrPrefixedID(salt, env.UserID, apiKeyID, env.ClientPCK, 0, nowMs, forceSalted)
 	}
 	return effSessionPrefix, promptCacheKey, headerSessionID
-}
-
-func isClaudeExplicitExternalKey(key string) bool {
-	return strings.HasPrefix(key, "cc_sess:") || strings.HasPrefix(key, "cc_sub:")
 }
 
 func isUUIDv7AtLeastThread(candidate, threadID string) bool {
@@ -250,12 +237,14 @@ func recomputeContextWindowID(ids TurnIdentity) string {
 }
 
 func deriveInitialSamplingLineage(
-	salt, threadID, turnID string,
+	salt string,
+	apiKeyID int64,
+	threadID, turnID string,
 	env InboundEnvelope,
 	forceSalted bool,
 	restored *LineageOverride,
 ) (string, []string, bool, bool) {
-	fallbackID := deriveSamplingRequestID(salt, env.ClientSamplingRequestID, threadID, turnID, env.InputItemCount, env.InputTailDigest)
+	fallbackID := deriveSamplingRequestID(salt, env.UserID, apiKeyID, env.ClientSamplingRequestID, threadID, turnID, env.InputItemCount, env.InputTailDigest)
 	if restored != nil {
 		var preds []string
 		if restored.HasPredecessorResponseIDs {

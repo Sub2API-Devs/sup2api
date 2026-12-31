@@ -18,10 +18,10 @@ func (s *AccountPoolState) assignSessionTarget(
 	switch {
 	case p.isAuxHelper():
 		decision.SessionPooled = p.Cfg.SessionPoolSize > 0
-		auxKey := "aux_thr:" + cmp.Or(thrLogical, "helper")
+		auxKey := scopePoolTurnKey(p.CallerScope, "aux_thr:"+cmp.Or(thrLogical, "helper"))
 		var maxThreadTs int64
-		if s.HelperTurn != nil && p.NowMs < s.HelperTurn.ExpiresAtMs {
-			maxThreadTs = max(UUIDv7TimestampMs(s.HelperTurn.ID), minPoolUUIDv7Ms)
+		if helper := s.findActiveHelperTurnForScope(p.CallerScope, p.NowMs); helper != nil {
+			maxThreadTs = max(UUIDv7TimestampMs(helper.ID), minPoolUUIDv7Ms)
 		}
 		var tNew, tReused, tChanged bool
 		decision.ThreadID, tNew, tReused, tChanged = s.resolveNonSlotThreadWithDepth(

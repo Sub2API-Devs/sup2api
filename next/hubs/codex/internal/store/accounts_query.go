@@ -127,6 +127,10 @@ func (s *Store) ListAccounts(ctx context.Context, filter ListAccountsFilter) ([]
 }
 
 func toAccountView(a GPTAccount, rawKey, keyPrefix string) AccountView {
+	autoState := a.AccountAutomationState
+	if strings.TrimSpace(autoState.TelemetryMode) == "" {
+		autoState.TelemetryMode = AutoModeInherit
+	}
 	return AccountView{
 		ID:                      a.ID,
 		Name:                    a.Name,
@@ -146,7 +150,7 @@ func toAccountView(a GPTAccount, rawKey, keyPrefix string) AccountView {
 		Status:                  a.Status,
 		StatusReason:            a.StatusReason,
 		AccountQuotaState:       a.AccountQuotaState,
-		AccountAutomationState:  a.AccountAutomationState,
+		AccountAutomationState:  autoState,
 		TotalRequests:           a.TotalRequests,
 		LastUsedAt:              a.LastUsedAt,
 		LastError:               a.LastError,

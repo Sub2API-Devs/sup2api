@@ -16,6 +16,7 @@ import (
 func TestA6ClientStatePendingFlushPersonaNeverLeaksProxyCredentialsAndPreservesProxyFP(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a6"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
@@ -92,6 +93,7 @@ func TestA6ClientStatePendingFlushPersonaNeverLeaksProxyCredentialsAndPreservesP
 func TestA1AccountRebindPurgesPendingTurnsAndBlocksOldIdentityAnalytics(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a1"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 
 	ctx := context.Background()
@@ -464,6 +466,7 @@ func TestA3IngestRecordsCallerScopeAndBlocksCrossCallerResponseHijack(t *testing
 func TestTelemetryDisableDrainsQueueAndSuppressesPreTogglePendingTurn(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-toggle-cutoff"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 
 	ctx := context.Background()

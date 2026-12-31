@@ -401,19 +401,18 @@ func TestSinglePassInspectInboundFacts(t *testing.T) {
 		t.Fatalf("unexpected ToolOutputs: %+v", env.ToolOutputs)
 	}
 
-	// 2. Claude Code background title helper sharing x-claude-code-session-id -> PreferBorrow = true.
+	// 2. Background title helper sharing a sticky session key -> PreferBorrow = true.
 	auxBody := []byte(`{
 		"model": "gpt-6-luna",
+		"conversation_id": "conv-shared-1",
 		"instructions": "Generate a concise title (at most 5 words) for this conversation.",
 		"input": [{"role": "user", "content": "Help me debug Postgres locks"}]
 	}`)
-	envAux, err := InspectInbound(auxBody, map[string]string{
-		"x-claude-code-session-id": "550e8400-e29b-41d4-a716-446655440000",
-	}, InspectOptions{EmulateClient: true, NowMs: nowMs})
+	envAux, err := InspectInbound(auxBody, nil, InspectOptions{EmulateClient: true, NowMs: nowMs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !envAux.PreferBorrow {
-		t.Fatalf("expected PreferBorrow=true for Claude Code background title helper, got %+v", envAux)
+		t.Fatalf("expected PreferBorrow=true for background title helper sharing conversation_id, got %+v", envAux)
 	}
 }

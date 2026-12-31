@@ -84,7 +84,7 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 
 	// 3. Derive deterministic base TurnIdentity.
 	sb, expSB := wiredisguise.SandboxForUserAgent(agent.UserAgent)
-	telemetryOn := settings.EffectiveTelemetryEnabled()
+	telemetryOn := account.ResolveAccountTelemetryEnabled(settings.EffectiveTelemetryEnabled(), req.Account.GetSettingsJson())
 	ids := wiredisguise.DeriveIdentityWithOptions(
 		accountID, apiKeyID, req.Credentials.InstallationID, sb,
 		telemetryOn, env, nowMs, forceSalted, restored,

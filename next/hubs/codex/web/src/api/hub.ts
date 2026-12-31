@@ -79,6 +79,7 @@ export function normalizeAccount(raw: unknown): GptAccount {
     auto_reset_threshold_dir: normalizeDir(r.auto_reset_threshold_dir),
     auto_reset_days: nullableNum(r.auto_reset_days),
     auto_credits_mode: normalizeAutoMode(r.auto_credits_mode),
+    telemetry_mode: normalizeAutoMode(r.telemetry_mode),
     account_api_key: fullKey,
     account_api_key_prefix: prefix,
     total_requests: num(r.total_requests, 0),
@@ -220,7 +221,7 @@ export async function consumeAccountResetCredit(id: number): Promise<ConsumeRese
 export const DEFAULT_HUB_SETTINGS: HubSettings = {
   originator: '',
   user_agent: '',
-  telemetry_enabled: true,
+  telemetry_enabled: false,
   native_websocket_enabled: true,
   ws_max_connections: 8,
   encrypted_rectify_enabled: true,

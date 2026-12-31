@@ -30,6 +30,8 @@ func (s *Service) HandleBroadcast(_ context.Context, topic string, payload []byt
 		s.handleClientStateBroadcast(msg.Key, msg.Value)
 	case BroadcastEventTelemetryCutoff:
 		s.handleTelemetryCutoffBroadcast(msg.Value)
+	case BroadcastEventAnalyticsCutoff:
+		s.handleAnalyticsCutoffBroadcast(msg.Key, msg.Value)
 	case simstate.BroadcastEventAccountEncSync:
 		if len(msg.Value) == 0 {
 			if acctID, ok := simstate.ParseAccountKeyWithPrefix(msg.Key, simstate.PrefixAccountEncRing); ok {
@@ -57,6 +59,29 @@ func (s *Service) handleTelemetryCutoffBroadcast(rawVal []byte) {
 		s.shards.ClearAll()
 		s.turns.DisableTelemetry()
 		s.sender.DrainAllAndZero()
+	}
+}
+
+func (s *Service) handleAnalyticsCutoffBroadcast(key string, rawVal []byte) {
+	if s == nil || s.reporting == nil {
+		return
+	}
+	parsed, ok := parsePersistedCutoffNano(rawVal)
+	if !ok {
+		return
+	}
+	if key == KeyAnalyticsInheritCutoff {
+		if s.reporting.AdvanceInheritCutoff(parsed) {
+			s.purgeDisabledOptionalTelemetry(func(acctID int64) bool {
+				return !s.IsAccountReportingEnabled(acctID)
+			})
+		}
+		return
+	}
+	if acctID, okAcct := simstate.ParseAccountKeyWithPrefix(key, PrefixAccountTelemetryCutoff); okAcct {
+		if s.reporting.AdvanceAccountCutoff(acctID, parsed) && !s.IsAccountReportingEnabled(acctID) {
+			s.purgeDisabledOptionalTelemetry(func(id int64) bool { return id == acctID })
+		}
 	}
 }
 

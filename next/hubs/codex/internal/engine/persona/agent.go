@@ -184,7 +184,7 @@ func DefaultSettings() *Settings {
 		TurnTTLMinutes:          codexprim.DefaultTurnTTLMinutes,
 		NativeWebSocket:         true,
 		WSMaxConnections:        codexprim.DefaultWSMaxConnections,
-		TelemetryEnabled:        true,
+		TelemetryEnabled:        false,
 		EncryptedRectifyEnabled: true,
 		AutoResetThresholdDir:   ThresholdDirGTE,
 		AutoResetDays:           DefaultAutoResetDays,
@@ -194,8 +194,8 @@ func DefaultSettings() *Settings {
 // EffectiveNativeWebSocket reports whether native Responses WebSocket is enabled.
 func (s *Settings) EffectiveNativeWebSocket() bool { return s == nil || s.NativeWebSocket }
 
-// EffectiveTelemetryEnabled reports whether telemetry and multi-node state sync are enabled.
-func (s *Settings) EffectiveTelemetryEnabled() bool { return s == nil || s.TelemetryEnabled }
+// EffectiveTelemetryEnabled reports whether global optional analytics and OTLP telemetry reporting is enabled by default.
+func (s *Settings) EffectiveTelemetryEnabled() bool { return s != nil && s.TelemetryEnabled }
 
 // EffectiveEncryptedRectifyEnabled reports whether the transport bridge may strip
 // encrypted content the account cannot decrypt and resend the request.

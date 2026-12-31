@@ -55,6 +55,10 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhub
 	if err != nil {
 		return nil, err
 	}
+	telemetryMode, err := normalizeAutoMode(in.TelemetryMode)
+	if err != nil {
+		return nil, err
+	}
 	threshDir, err := normalizeThresholdDir(in.AutoResetThresholdDir)
 	if err != nil {
 		return nil, err
@@ -104,6 +108,7 @@ func (s *Store) createAccountTx(tx *gorm.DB, in UpsertAccountInput, proxy subhub
 			AutoResetThresholdDir: threshDir,
 			AutoResetDays:         in.AutoResetDays,
 			AutoCreditsMode:       autoCreditsMode,
+			TelemetryMode:         telemetryMode,
 		},
 	}
 	if err := tx.Create(&acc).Error; err != nil {
@@ -261,6 +266,11 @@ func applyReauthFields(acc *GPTAccount, in UpsertAccountInput, credsEnc []byte, 
 		acc.InstallationID = v
 	} else if acc.InstallationID == "" {
 		acc.InstallationID = uuid.NewString()
+	}
+	if v := strings.TrimSpace(in.TelemetryMode); v != "" {
+		if mode, err := normalizeAutoMode(v); err == nil {
+			acc.TelemetryMode = mode
+		}
 	}
 	applyReauthClientIdentity(acc, in)
 	acc.CredentialsEnc = credsEnc

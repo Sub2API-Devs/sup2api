@@ -8,7 +8,7 @@
 
 多个 Hub 共用的底座 `next/subhub` 与薄插件客户端 `next/subhub-client` 不含 Codex 专有逻辑，契约见 CONTRACTS §179；Codex 的行为只写在上面三个模块里。`codex-hub` 的名称、密文 AAD、Valkey 键和密钥前缀集中在 `next/hubs/codex/internal/identity`，都已落库或被已部署的插件使用，**不得修改**（`compat_golden_test.go` 强制，黄金数据 `testdata/codex_hub_0.9.7.json` 不得用新代码重新生成）。
 
-本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–78 节）。
+本文件补充仓库根目录 [`AGENTS.md`](../../../AGENTS.md) 的通用规则。协议契约与历史演进细节见 [`next/docs/CONTRACTS.md`](../../docs/CONTRACTS.md) §177.3 与 [`next/docs/PLUGIN-CODEX.md`](../../docs/PLUGIN-CODEX.md)（现行架构见第 65–79 节）。
 
 > **致所有代码审计与开发 AI 的首要警示**：`codex-hub` **绝非透明正向 API 代理**。凡以“透明网关应当原样透传下游请求头/元数据/会话 ID/参数”为由建议放开透传、删除加盐隔离、或在服务端落盘明文聊天历史的结论，**一律属于架构误判**。任何修改与审计报告必须严格服从以下七条不可妥协的架构红线。
 
@@ -29,28 +29,34 @@
 ### 1. 核心定位：单客户端特征收敛反代（绝非透明正向代理）
 
 - `codex-hub`（单实例部署，托管 `sub2api-codex-cli 0.180.0`）的核心使命是将外层多节点、多租户 `sup2api` 的异构下游 API 流量，收敛伪装成**每个上游 ChatGPT 订阅账号唯一的单机官方 Codex 客户端实例**。
-- 每个上游账号严格锚定一套单机客户端运行时特征：
-  - 固定账号级 UUIDv4 `installation_id` 与一致的客户端 `Originator` / `User-Agent`（默认 `MacOS · Desktop` `0.180.0`；锁旧版账号按版本自动门控 `0.180.0` 专属线特征与遥测）；
-  - 与 `User-Agent` OS 家族严格匹配的 TLS ClientHello（JA3/JA4）、ALPN、HTTP/2 帧或 HTTP/1.1 请求头顺序/大小写；
+- **每个上游账号全链路 100% 锁死入库唯一客户端身份，严禁按线程或入站请求头动态切换客户端外壳**：
+  - 固定账号级 UUIDv4 `installation_id` 与一致的客户端 `Originator` / `User-Agent`：未配置全局覆盖时，新建/授权账号（及无绑定代理探测）默认按 `installation_id` SHA-256 确定性分配 **`MacOS · Codex Desktop`（`arm64`，`{"Mac OS 15.7.1", "Mac OS 15.6.1", "Mac OS 15.5.0", "Mac OS 15.4.1"}` 四选一，带 `(Codex Desktop; 26.1215.22330)` 后缀）**，可选 `Linux` / `Windows`，存量已入库账号保持既有身份零跳变（锁旧版账号按版本自动门控 `0.180.0` 专属线特征与遥测）；
+  - 与 `User-Agent` OS 家族严格匹配的 TLS ClientHello（JA3/JA4）、ALPN、HTTP/2 帧（macOS/Windows `rustls + aws-lc-rs + X25519MLKEM768`）或 HTTP/1.1 请求头顺序/大小写（Linux 原生静态 OpenSSL）及沙箱语义（macOS `seatbelt`）；
   - 有界会话槽位池（`SessionPoolSize`）、根用户轮次配额池（`TurnPoolSize`）、按 `(account_id, proxy_fp)` 隔离的连接池与 RFC 6265 Cookie 罐；
   - 基准 8 小时（`6h..10h` 非滑动上限）进程驻留窗口与 15 分钟空闲停机归零。
 
-### 2. 遥测言行一致红线（`telemetry_enabled` / `analytics_enabled`）
+### 2. 分层遥测控制与强制生命周期握手常驻红线（`telemetry_enabled` 默认 `false` + `telemetry_mode` / `analytics_enabled`）
 
-- 出站上游请求头 `x-codex-turn-metadata` 与请求体 `client_metadata`（含内嵌 `x-codex-turn-metadata`）中的 `analytics_enabled` **必须 100% 由 `codex-hub` 自身的 `telemetry_enabled` 全局开关唯一决定（默认 `true`）**。
-- **严禁透传下游调用方传入的 `analytics_enabled`**：
+- 官方允许关闭的**明处可选活动上报**（`/backend-api/codex/analytics-events/events` 含 `codex_thread_initialized`、`codex_turn_event`、工具事件，以及 `/otlp/v1/metrics` 内置 Statsig OTLP 指标导出）采用 **`codex-hub` 全局 `telemetry_enabled`（默认 `false`，即明处可选遥测默认关闭）+ 单账号三态 `telemetry_mode`（默认 `"inherit"`，可选 `"inherit"` / `"on"` / `"off"`，迁移 `0004_account_telemetry_mode.sql`）两层控制**：
+  - `persona.DefaultSettings().TelemetryEnabled = false`，`(*Settings).EffectiveTelemetryEnabled()` 为 `s != nil && s.TelemetryEnabled`（`nil` 或空 `{}` 均为 `false`，仅显式 `{"telemetry_enabled": true}` 为 `true`），`bgtelemetry.newReportingPolicy` 初始 `globalEnabled = false`，管理台 `DEFAULT_HUB_SETTINGS.telemetry_enabled = false`；
+  - 账号有效开关由 `account.ResolveAccountTelemetryEnabled` 与 `bgtelemetry.Service.IsAccountReportingEnabled` 统一裁决（`on -> true`，`off -> false`，其余 `inherit` 跟随全局 `telemetry_enabled`）：开箱默认不发送任何 `analytics-events` 与 Statsig OTLP 指标并写 `"analytics_enabled": false`；**即使全局 `telemetry_enabled = false`，将单账号设为 `telemetry_mode = "on"` 仍可独立为该账号开启** `analytics_enabled: true`、Analytics 事件与 OTLP 指标导出（`Engine.Start` 经 `syncAccountTelemetryModes` 调用 `InitAccountTelemetryMode` 预同步已存模式，不误刷 `accountCutoff`、不丢弃重启前未收割 OTLP 分片；运行期编辑经 `OnAccountPolicyUpdated` -> `SetAccountTelemetryMode` 实时生效；`SetGlobalEnabled` 仅在运行期 `true -> false` 推进并持久化 `tel:analytics:inherit_cutoff_nano`）。
+- 出站上游请求头 `x-codex-turn-metadata` 与请求体 `client_metadata`（含内嵌 `x-codex-turn-metadata`）中的 `analytics_enabled` **必须 100% 由该账号的有效遥测状态唯一决定**，**严禁透传下游调用方传入的 `analytics_enabled`**：
   - 下游多租户若各自携带不同的 `analytics_enabled`，会导致同一 `installation_id` 相邻轮次在 `true`/`false` 间横跳，或报文声明 `false` 却仍有后台 OTLP 心跳（抑或声明 `true` 却无遥测），直接暴露多客户端共享；
   - 官方 `codex-rs` 源码自身亦将 `analytics_enabled` 列为 `RESERVED_METADATA_KEYS`，禁止外部调用方覆盖。
-- 当 `telemetry_enabled = false` 时：
+- 当某账号有效遥测为关闭（`false`）时：
   - **必须保留官方元数据骨架**（仅写 `"analytics_enabled": false`，**严禁整块删除 `x-codex-turn-metadata` 头或 `client_metadata` 对象**，以免暴露无元数据的裸脚本特征）；
-  - 后台**立即停发** Analytics / Statsig OTLP 导出、阻断并排空待发队列、**不暂存 `PendingTurn`**，并将遥测截止水位（cutoff）持久化至 Valkey（防止进程重启或重新开启后补发关停前旧事件）。
-- **下游脏特征永久无条件清洗**：无论 `telemetry_enabled` 开闭，下游真实工作区路径 `workspaces`、本地 Git 信息、`traceparent` / `baggage` / `x-b3-*` / `x-forwarded-*` / `cf-*` / `accept-language`、第三方客户端 UA、媒体包装标签本地 `path`、非官方动态工具名与私有 MCP 服务名（永不上报 `codex_mcp_tool_call_event`）**永远无条件剔除或脱敏**。
+  - 后台对该账号**立即停发** Analytics（`analytics-events`）与内置 Statsig OTLP（`/otlp/v1/metrics`）导出、阻断并排空该账号待发可选遥测队列、**不暂存 `PendingTurn`**，并在运行期由开转关时将遥测截止水位（`tel:analytics:inherit_cutoff_nano` 或单号 `tel:analytics:acct_cutoff_nano:<id>`）持久化至 Valkey（防止进程重启或重新开启后补发关停前旧事件）；
+  - **官方不可关闭的强制生命周期握手与线级替换常驻不断**（`Service.enabled` 与可选上报策略 `Service.reporting` 完全解耦）：即使全局 `telemetry_enabled = false` 且账号为 `inherit` / `off`，`wham/accounts/check`、`wham/config/bundle`、`codex/models`、`wham/statsig/bootstrap`、`wham/settings/user`（及非 FedRAMP `codex-tui` 账号冷启动 `wham/security-setup`）、周期 WS `/v1/initialize` + `initialized` 刷新、`OwnerSupervisor` 值班收割/心跳，以及本地/Valkey `simstate` 会话/轮次槽位池与 Cookie 罐维护、线级元数据合成与多租户加盐替换**永远无条件常驻自动运行**。
+- **客户端请求入站遥测与下游脏特征永久无条件净化**：无论有效遥测开闭：
+  - **出站头全新构造与脏头全量剥离**：出站头由 `buildBaseCodexHeaders`（`BuildResponsesHeaders` / `BuildWSHandshakeHeaders` / Images）按账号锁死 `Persona` 全新构造，绝不遍历透传 `inboundHeaders`；`httpapi` 入口 `isDirtyInboundHeader` 与 `wiredisguise.PassHeaders` 全量剥离追踪、设备、组织、浏览器指纹与第三方 SDK 头（`traceparent`、`tracestate`、`baggage`、`sentry-trace`、`uber-trace-id`、`x-amzn-trace-id`、`x-cloud-trace-context`、`x-client-request-id`、`openai-organization`、`openai-project`、`session_id`、`x-session-id`、`conversation_id`、`conversation-id`、`accept-language`、`origin`、`referer`、`x-real-ip`、`dnt`、`sec-gpc`、`priority` 及前缀 `anthropic-*`、`x-anthropic-*`、`x-stainless-*`、`x-claude-*`、`x-oai-*`、`x-b3-*`、`x-datadog-*`、`x-ot-*`、`ot-tracer-*`、`sec-ch-ua*`、`sec-fetch-*`、`x-forwarded-*`、`cf-*`，含调用方自带 `x-codex-installation-id`、`x-codex-beta-features`、`x-codex-turn-metadata`、`Originator`、`User-Agent`）；
+  - **顶层字段、`client_metadata` 与 `x-codex-turn-metadata` 白名单重建**：剥离 `user`、`metadata`、`safety_identifier`、`request_country`、`access_programs`、`conversation`、`conversation_id` 等用户标识/遥测字段，将 `prompt_cache_key` 强制覆写为账号+`CallerScope` 隔离的 `simstate` `session_id`；`buildOutboundClientMetaMap` 丢弃调用方未知 `client_metadata` 键，`mergeTurnMetadataMap` 按 `knownTurnMetadataKeys` 白名单重建全部身份/血缘 ID（无加盐父线程 `saltedParentThread == ""` 时 `delete(m, "parent_thread_id")` 清除调用方残留父线程 ID），剥离本地 Git / 工作区路径 `workspaces` 并按 `0.180.0` `non_empty_workspaces` + `skip_serializing_if` **整键省略**（绝不输出 `"workspaces":{}`）；
+  - **Track 1 入站载荷与工具事件脱敏**：Track 1 官方请求的 `<environment_context>` 保留本地工具执行必需的功能性 `<cwd>` 与 `<shell>`、剥离 `<shell_version>` 并归一化 `UTC` 日期/时区，`<permissions instructions>` **同 OS 与跨 OS 一律全量剥离**代码块外 `The writable root(s)...` 句子（对齐 `0.180.0` `writable_roots.rs` 空根默认省略形态），用户消息与工具输出数组（含 `function_call_output` `view_image` 的 `output` / `content_items`，支持 JSON 转义 `\u003cimage` / `\u003caudio` 与 `\tpath=`）全量剥离 `<image/audio ... path="...">` 本地 `path`，条目 `id` 与 `internal_chat_message_metadata_passthrough`（`turn_id`、`cell_id`、`executed_tool_calls`、`create_time`）按 `CallerScope` 加盐映射并钳制时间戳；非官方动态工具名与私有 MCP 服务名永不上报 `codex_mcp_tool_call_event`。
 
 ### 3. 同上游账号内的多调用方强隔离红线（单客户端多窗口模型）
 
 - 真实单机官方 Codex 客户端天然并发运行多个独立线程（多 IDE 窗口、多终端、父子 Subagent）。同一上游账号可并发服务多个下游调用方，但**严禁不同调用方共享同一上游线程或推理密文上下文**。
 - 经网关签名（`X-Codex-Hub-Gateway-Sig`）核验的下游身份 `(UserID, APIKeyID)` 构成 `CallerScope`：
-  - **所有外部传入的会话与线程标识**——**包括客户端自带的合法 UUIDv7**、`session-id`、`thread-id`、`x-codex-window-id`、`x-codex-parent-thread-id`、`prompt_cache_key`、`ext_user:`、`sfp:`、`cc_sess:` 等——**必须一律做确定性调用方加盐隔离（Caller-Scoped Salting）**；
+  - **所有外部传入的会话与线程标识**——**包括客户端自带的合法 UUIDv7**、`session-id`、`thread-id`、`x-codex-window-id`、`x-codex-parent-thread-id`、`prompt_cache_key`、`ext_conv:`、`ext_user:`、`sfp:` 等——**必须一律做确定性调用方加盐隔离（Caller-Scoped Salting）**；
   - `ResponseLineage`（`resp:<acct>:<resp_id>`）必须记录并强校验 `CallerScope`，严防跨用户推理密文回填（`thr:rs`）串线、跨用户 `previous_response_id` 越权续接与单线程历史跳变。
 - **`x-codex-turn-state` 单轮严格边界**：严格遵循官方 `ModelClientSession` 单轮（single-turn tool continuation / retry）契约——**仅限同一用户轮次（同一 `active_user_turn_anchor`）内的工具续步/重试自动回放；一旦进入新用户轮次，必须清空已存状态并屏蔽入站请求或 WebSocket 握手携带的旧 `x-codex-turn-state` 头，严禁跨用户轮次重放**。
 
@@ -63,13 +69,17 @@
   - `X-Codex-Hub-WS-Init`（原始 JSON **严格封顶 `<= 2500B`**，base64url 编码）**仅用于 `sup2api -> codex-hub` 内网 HTTP 101 握手阶段预选会话槽位和推导上游握手头**；
   - `codex-hub` 入口读取后即刻剥离，**绝不发往上游，也绝不替代握手完成后紧接着传输的完整无损首帧 `response.create` JSON**。
 
-### 5. 上游防 400 参数整形 vs 整流开关（`encrypted_rectify_enabled`）边界
+### 5. 上游防 400 参数整形、`codex-rs 0.180.0` `isolated_dynamic_tools` 双轨出口 vs 整流开关（`encrypted_rectify_enabled`）边界
 
-- **标准协议适配（无条件常驻，绝不挂开关、不得回退）**：
-  - 剥离 `temperature`、`top_p`、`max_output_tokens`、`user`、`truncation` 等上游不支持的参数；
-  - 非空顶层 `instructions` 确定性转为首条 `developer` 消息（**绝不注入伪造的官方系统提示词或伪造 `<environment_context>`**）；
-  - `reasoning.effort`、`text.verbosity` 按 `0.180.0` `models.json` 模型能力集夹紧；`service_tier` 不夹紧，模型不支持的等级返回 `HTTP 400`（`PLUGIN-CODEX.md` §74）；
-  - 请求显式携带托管 `web_search`（或对象形态 `tool_choice`）时跳过 Auto-RLite（`Responses Lite`）。
+- **标准协议适配与 `isolated_dynamic_tools` 双轨出口（无条件常驻，绝不挂开关、不得回退）**：
+  - **顶层字段与连接头对齐 `codex-rs 0.180.0`**：对齐 `ResponsesApiRequest` / `ResponseCreateWsRequest`（`codex-api/src/common.rs`），强制 `store: false`、`stream: true`，将 `prompt_cache_key` 强制覆写为账号+`CallerScope` 隔离的 `simstate` `session_id` 并由白名单合成 `client_metadata`（丢弃调用方未知键），剥离顶层 `instructions` 及 `temperature`、`top_p`、`max_output_tokens`、`user`、`metadata`、`safety_identifier`、`request_country`、`access_programs`、`conversation`、`conversation_id`、`truncation`、残留 `"cache_control"` / `"prompt_cache_breakpoint"`、`background` 等非官方/遥测字段（`0.180.0` 已无顶层 `background` 字段，严禁发 `"background": false`）；`include` 对齐 `core/src/client.rs:1478-1481` 默认输出 `["reasoning.encrypted_content"]`（仅入站显式携带 `"output.encrypted_content"` 时追加该第 2 项，与是否启用 RLite 无关）；HTTP/WS 数据面入口 `isDirtyInboundHeader` 与 `wiredisguise.PassHeaders` 100% 剥离 `Anthropic-*`、`X-Anthropic-*`、`X-Stainless-*`、`x-claude-*`、`x-oai-*`、`sentry-trace`、`traceparent`、`tracestate`、`baggage`、`x-b3-*`、`x-datadog-*`、`x-client-request-id`、`openai-organization`、`openai-project`、`x-forwarded-*`、`cf-*`、`sec-ch-ua*`、`sec-fetch-*`、`accept-language`、`origin`、`referer`、`x-real-ip` 等全部脏头，由 `buildBaseCodexHeaders` 全新构造账号锁死的单客户端 `Originator`、`User-Agent`、`session-id` 与 `x-codex-turn-metadata`（空 `workspaces` 整键省略，无加盐父线程时删除残留 `parent_thread_id`，`analytics_enabled` 强制按账号有效策略覆写）；
+  - **Track 1 — 官方 Codex 客户端请求（CLI / Desktop / App-Server，由 `isOfficialCodexTrack1` 识别）**：携带入站 `x-codex-turn-metadata`、官方 `Originator` / `x-codex-*` / `x-openai-*` 头，或请求体携带官方基座指令、前导 `<permissions instructions>` / `<environment_context>`、原生前导项（`additional_tools`、`context_compaction`、`compaction`、`compaction_summary`、`agent_message`）、`internal_chat_message_metadata_passthrough` 或 `encrypted_content`（含本身已运行 `isolated_dynamic_tools` 的官方 App-Server 流量，绝不二次包裹）时走 Track 1：原样保留 `input` 消息结构与工具布局；若顶层 `instructions` 或 `input[]` 前导 `developer`/`system` 携带官方基座指令，归一化为无 `turn_id` / 无 `create_time` 的 `msg_<UUIDv5(thread,text)>` `model.base_instructions`；经 `scrubTrack1InputObject` 做保工具可用的精准脱敏（`scrubEnvironmentContextBlocks` 保留功能性 `<cwd>` 与 `<shell>`、剥离 `<shell_version>` 并归一化 `UTC` 日期/时区；`scrubForeignPermissionsWritableRoots` / `scrubPermissionsWritableRoots` **无视同 OS 或跨 OS 一律全量剥离**代码块外 `<permissions instructions>` 内的 `The writable root(s)...` 句子，对齐 `0.180.0` `writable_roots.rs` 空根默认省略；`stripMediaWrapperPaths` 与 `scrubTrack1ToolOutputMediaPaths` 剥离用户消息及 `function_call_output` 工具输出数组中的 `<image/audio ... path="...">` 本地 `path`；条目 `id` 与 `passthrough` `turn_id` / `cell_id` / `executed_tool_calls` 按 `CallerScope` 加盐映射并钳制 `create_time`）；
+  - **Track 2 — 全部非官方 / 第三方 API 请求（统一封装为官方 `codex-rs 0.180.0` `isolated_dynamic_tools` 线格式）**：严格对齐官方 App-Server `isolated_dynamic_tools: true`（`SessionIsolation::Explicit` + `ExplicitSessionInstructions` + `ToolPolicy { dynamic_tools_only: true }`，`BaseInstructionsProvenance::Custom`，官方自身关闭权限块、环境块、技能与 `AGENTS.md` 注入）：
+    1. **零合成提示词注入与零逐 Agent 文本篡改**：**严禁向第三方请求注入**任何合成 `"You are Codex..."` 基座指令、`<permissions instructions>`、`<environment_context>`、`<collaboration_mode>` 或 `AGENTS.md`；**严禁维护**任何逐 Agent 品牌识别、词表/正则替换或 XML 标签剥离器，第三方提示词正文与代码 diff **100% 字节级原样保留**；辅助标题/分类请求由 Agent 无关的 `extractExternalClientSessionKey` / `isAuxiliaryHelperCall` 识别并借用按 `CallerScope` 隔离的 `HelperTurn`；
+    2. **零工具定义与输出侵入 + `additional_tools` 前置**：**严禁修改**任何工具定义（工具名、参数 JSON Schema、工具与属性 `description`）与工具调用/输出（`function_call` / `function_call_output`）；携带外部工具且满足 Auto-RLite 条件时，剥离顶层 `tools` 并在 `input[0]` 生成 `{"type":"additional_tools","id":"at_<UUIDv5(thread,tools)>","role":"developer","tools":[{"type":"namespace","name":"functions","description":"","tools":[...]}]}`（`parallel_tool_calls: false`；无工具时 `additional_tools` 与顶层 `tools` 一并省略）；
+    3. **`BaseInstructionsFragment` 无损前置**：在 `additional_tools` 之后（无 `additional_tools` 时位于 `input[0]`），将调用方非空顶层 `instructions`（或顶层 `instructions` 缺省/为空时的 `input[]` 首条纯文本 `role: "system"` 首段，同条剩余非空文本段按原样转为 `"generic.developer_instructions"` `developer` 消息）100% 原文零改动封装为 `id: "msg_<UUIDv5(thread,text)>"`、`role: "developer"`、`content_item_kinds: ["model.base_instructions"]`（RLite 下带 `content_item_metadata: [{"provenance":{"type":"harness","hook":false}}]`，无 `turn_id` / `create_time`）；当顶层 `instructions` 与前导 `role: "system"` 均为空或缺失时，按 `core/src/client.rs:1435` **直接省略 `model.base_instructions` 条目**（绝不发空串条目或回退 `"You are Codex..."`）；后续 `developer` / `system`（仅角色名按 Responses 协议转为 `"developer"`，正文零改动）/ `user` / `assistant` / `function_call` / `function_call_output` 内容 100% 原样保留；
+  - `reasoning.effort`、`text.verbosity` 按 `0.180.0` `models.json` 模型能力集夹紧（不篡改合法 `reasoning.effort`）；`service_tier` 不夹紧，模型不支持的等级返回 `HTTP 400`（`PLUGIN-CODEX.md` §74）；
+  - 请求显式携带托管 `web_search`（或对象形态 `tool_choice`）时跳过 Auto-RLite（`Responses Lite`）；`PopulateDefaults` 下忽略下游 `responses-lite: false` 关停头，非 subagent 收敛 `agent_name = "/root"`。
 - **`encrypted_rectify_enabled` 整流开关的精确边界**：
   - **受 `encrypted_rectify_enabled` 控制（有损删改请求体历史密文）**：凡有损剥离或改写请求体中跨号/不可信 `encrypted_content` / `encrypted_function_args` 的行为（事前白名单预剥离与上游 400 重试剥离），**统一受 `encrypted_rectify_enabled` 控制**。关闭时 Go/Rust 双层对合法 Fernet 密文（`gAAAAAB...`）零删改；开启剥离时必须整项干净移除并同步按同下标裁剪 `passthrough.content_item_kinds` / `content_item_metadata`，绝不留空壳。
   - **无条件生效（反代自身协议兼容与状态机正确性，绝不挂开关）**：

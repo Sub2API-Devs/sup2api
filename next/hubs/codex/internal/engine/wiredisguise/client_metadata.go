@@ -227,7 +227,11 @@ func mergeClientMetadata(
 	}
 
 	parentResp := firstNonEmpty(extra["parent_response_id"], tmParentResp)
-	cm := buildOutboundClientMetaMap(ids, parentResp, tmRes.BodyJSON, subagent, effRootTurn, turnState, nowMs, ws, prewarm, isGuardian, responsesLite)
+	wsStartMs := nowMs
+	if wsStartMs > 0 && tmRes.TurnStartedMs > wsStartMs {
+		wsStartMs = tmRes.TurnStartedMs
+	}
+	cm := buildOutboundClientMetaMap(ids, parentResp, tmRes.BodyJSON, subagent, effRootTurn, turnState, wsStartMs, ws, prewarm, isGuardian, responsesLite)
 	return mergedMetadata{
 		HeaderTurnMeta:     headerTurnMeta,
 		ClientMetaJSON:     marshalClientMetadata(cm),

@@ -2,7 +2,6 @@ package wiredisguise
 
 import (
 	"cmp"
-	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -127,7 +126,7 @@ func shapeBodyMode(
 
 	canonicalTC := normalizeToolChoice(d, root.Get("tool_choice"))
 	cm := root.Get("client_metadata")
-	tm, _, hasCodexTurnMeta := parseInboundTurnMetadata(cm, inboundHeaders)
+	tm, tmFromHeader, hasCodexTurnMeta := parseInboundTurnMetadata(cm, inboundHeaders)
 	subHint := NormalizeSubagentHeader(firstNonEmpty(cm.Get("x-openai-subagent").Str, codexprim.LookupHeaderCI(inboundHeaders, "x-openai-subagent")))
 	earlyGuardian := detectGuardian(cm, tm, inboundHeaders, subHint)
 	serviceTier, err := ResolveServiceTier(root.Get("service_tier"), model, profile, earlyGuardian || env.IsGuardian)
@@ -137,7 +136,7 @@ func shapeBodyMode(
 	applyServiceTier(d, serviceTier)
 
 	atItem, normTopTools, isRLite, keptTopTools := shapeToolsAndRLite(
-		d, body, root, env, inboundHeaders, ids.ThreadID, canonicalTC, profile, earlyGuardian,
+		d, body, root, env, inboundHeaders, ids.ThreadID, canonicalTC, profile, earlyGuardian, hasCodexTurnMeta,
 	)
 	reasoningEffort, reasoningSummary := sanitizeAndApplyReasoningAndText(
 		d, root, profile, env.PopulateDefaults, isRLite, hasCodexTurnMeta,
@@ -145,6 +144,13 @@ func shapeBodyMode(
 
 	ws := env.WebSocket
 	prewarm := ws && root.Get("generate").Type == gjson.False
+	inField := root.Get("input")
+	prelimGuard, prelimMemgen, prelimKind := resolveBodyPreliminaryFlags(root, tm, tmFromHeader, inboundHeaders, env, earlyGuardian, prewarm)
+	slots := preparePromptSlots(
+		d, body, root, cm, inField, inboundHeaders, env, ids,
+		prewarm, prelimGuard, prelimMemgen, hasCodexTurnMeta, prelimKind,
+		isRLite, profile.SupportsReasoningEffortUpdates,
+	)
 	mergedMeta := mergeClientMetadata(cm, inboundHeaders, ids, model, reasoningEffort, isRLite, nowMs, ws, prewarm)
 	if mergedMeta.IsGuardian {
 		d.Delete("service_tier")
@@ -152,9 +158,7 @@ func shapeBodyMode(
 	}
 	stripAndApplyTransportFields(d, root, ws, env.EmulateClient, env.PopulateDefaults, reasoningSummary)
 
-	inField := root.Get("input")
-	devPrefix := extractBaseInstructionsItem(d, body, root, inField, ids, prewarm, isRLite, profile.SupportsReasoningEffortUpdates)
-	finalInput := rewriteAndBuildFinalInput(body, inField, atItem, devPrefix, ids, prewarm, isRLite, env.EmulateClient, profile)
+	finalInput := rewriteAndBuildFinalInput(body, inField, atItem, slots, ids, prewarm, isRLite, env.EmulateClient, profile)
 	if inField.Exists() {
 		d.Replace(inField, []byte("null"))
 	} else {
@@ -214,6 +218,19 @@ func buildShapedBodyInfo(
 	}
 }
 
+func resolveBodyPreliminaryFlags(
+	root, tm gjson.Result, tmFromHeader bool, inboundHeaders map[string]string,
+	env InboundEnvelope, earlyGuardian, prewarm bool,
+) (isGuardian, memgen bool, reqKind string) {
+	isGuardian = earlyGuardian || env.IsGuardian
+	memgen = env.MemgenRequest || isMemgenTurnRequest(root, inboundHeaders, tm)
+	rawRK := strings.TrimSpace(tm.Get("request_kind").Str)
+	if tmFromHeader && !prewarm && strings.EqualFold(rawRK, "prewarm") {
+		rawRK = ""
+	}
+	return isGuardian, memgen, resolvePreliminaryRequestKind(prewarm, memgen, cmp.Or(env.RequestKind, rawRK))
+}
+
 func shapeToolsAndRLite(
 	d *jsonedit.Doc,
 	body []byte,
@@ -222,7 +239,7 @@ func shapeToolsAndRLite(
 	inboundHeaders map[string]string,
 	threadID, canonicalTC string,
 	profile ModelProfile,
-	earlyGuardian bool,
+	earlyGuardian, hasCodexTurnMeta bool,
 ) (atItem, normTopTools []byte, isRLite, keptTopTools bool) {
 	toolsField := root.Get("tools")
 	effectiveTools := toolsField
@@ -237,8 +254,9 @@ func shapeToolsAndRLite(
 		hasAT = inputHasAdditionalTools(in)
 		hasInputFile = inputHasInputFile(in)
 	}
+	rawLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders) && !(env.PopulateDefaults && env.EmulateClient && !hasCodexTurnMeta)
 	forcedLiteOff := !hasAT && toolsHasHostedWebSearch(effectiveTools)
-	explicitLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders) || forcedLiteOff
+	explicitLiteOff := rawLiteOff || forcedLiteOff
 	explicitLiteOn := !explicitLiteOff && explicitResponsesLiteEnabled(root, inboundHeaders)
 	inferredLite := !explicitLiteOff && (hasAT ||
 		(profile.UseResponsesLite && root.Get("reasoning").IsObject() && strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")))
@@ -297,39 +315,4 @@ func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulat
 		}
 	}
 	applyStreamOptions(d, root, emulateClient, populateDefaults, reasoningSummary)
-}
-
-func extractBaseInstructionsItem(
-	d *jsonedit.Doc,
-	src []byte,
-	root, inField gjson.Result,
-	ids TurnIdentity,
-	prewarm, responsesLite, supportsEffortUpdates bool,
-) []byte {
-	instr := root.Get("instructions")
-	if !instr.Exists() {
-		return nil
-	}
-	d.Delete("instructions")
-	if instr.Type != gjson.String || instr.Str == "" {
-		return nil
-	}
-	cleaned := scrubDeveloperText(instr.Str)
-	if cleaned == "" || (cleaned != instr.Str && strings.TrimSpace(cleaned) == "") {
-		return nil
-	}
-	if isOfficialCodexBaseInstructions(cleaned) {
-		msgID := "msg_" + ThreadContentUUIDv5(ids.ThreadID, []byte(cleaned))
-		ptRaw := marshalMessagePassthroughJSON("", 0, false, []string{"model.base_instructions"}, []json.RawMessage{provenanceHarnessJSON}, responsesLite)
-		return roleMessageItemWithPassthrough("developer", cleaned, msgID, ptRaw)
-	}
-	firstTurnID := resolveFirstInputTurnID(src, inField, ids, prewarm, supportsEffortUpdates)
-	effIDs := ids
-	if ts := uuidV7TimestampMs(firstTurnID); ts >= minPlausibleUUIDv7Ms {
-		effIDs.TurnTimestampMs, effIDs.NowMs = ts, ts
-	}
-	itemTsMs := threadItemTimestampMs(effIDs, 0)
-	msgID := "msg_" + SaltedEntityUUIDv7ForCaller(ids.Salt, ids.UserID, ids.ApiKeyID, "msg_instr:"+bodyDigestSeed([]byte(cleaned)), itemTsMs, ids.NowMs)
-	ptRaw := buildDeveloperTextPassthroughJSON(cleaned, firstTurnID, itemTsMs, responsesLite)
-	return roleMessageItemWithPassthrough("developer", cleaned, msgID, ptRaw)
 }

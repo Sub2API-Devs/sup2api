@@ -68,6 +68,7 @@ function makeAccount(overrides: Partial<GptAccount> & { id: number }): GptAccoun
     auto_reset_threshold_dir: '',
     auto_reset_days: null,
     auto_credits_mode: 'inherit',
+    telemetry_mode: overrides.telemetry_mode ?? 'inherit',
     account_api_key: '',
     account_api_key_prefix: 'cxh_ak_test',
     total_requests: 5,

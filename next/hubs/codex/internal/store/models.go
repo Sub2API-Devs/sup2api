@@ -57,12 +57,13 @@ type AccountQuotaState struct {
 	CreditsBalance        string     `gorm:"column:credits_balance" json:"credits_balance"`
 }
 
-// AccountAutomationState groups per-account automatic reset and Credits fallback settings.
+// AccountAutomationState groups per-account automatic reset, Credits fallback, and telemetry override settings.
 type AccountAutomationState struct {
 	AutoResetMode         string   `gorm:"column:auto_reset_mode" json:"auto_reset_mode"`
 	AutoResetThresholdDir string   `gorm:"column:auto_reset_threshold_dir" json:"auto_reset_threshold_dir"`
 	AutoResetDays         *float64 `gorm:"column:auto_reset_days" json:"auto_reset_days,omitempty"`
 	AutoCreditsMode       string   `gorm:"column:auto_credits_mode" json:"auto_credits_mode"`
+	TelemetryMode         string   `gorm:"column:telemetry_mode" json:"telemetry_mode"`
 }
 
 // GPTAccount represents a row in gpt_accounts: the columns every Hub has and the Codex ones.
@@ -176,6 +177,7 @@ type UpsertAccountInput struct {
 	AutoResetThresholdDir   string
 	AutoResetDays           *float64
 	AutoCreditsMode         string
+	TelemetryMode           string
 }
 
 // ListAccountsFilter filters and paginates ListAccounts.
@@ -205,6 +207,17 @@ type AccountPatch struct {
 	AutoResetDays         *float64
 	ClearAutoResetDays    bool
 	AutoCreditsMode       *string
+	TelemetryMode         *string
+}
+
+// TouchesTransportOrIdentity reports whether p submits any proxy or client identity field.
+func (p AccountPatch) TouchesTransportOrIdentity() bool {
+	return p.ProxyURL != nil ||
+		p.InstallationID != nil ||
+		p.Originator != nil ||
+		p.UserAgent != nil ||
+		p.PinUserAgentVersion != nil ||
+		p.ClearClientIdentity
 }
 
 // QuotaSnapshotUpdate carries partial quota, subscription, reset-credit, and Credits updates.

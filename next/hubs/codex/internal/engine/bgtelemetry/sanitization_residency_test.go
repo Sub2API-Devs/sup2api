@@ -115,6 +115,7 @@ func TestP0_1ForeignToolsAndPrivateMCPSuppressedConsistentWithOTLP(t *testing.T)
 func TestP0_1ForeignToolLoopHoldsPendingAndAggregatesSingleTurnEvent(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	ctx := context.Background()
 	tok := makeJWT(1700000100, 1900000100)
@@ -268,6 +269,7 @@ func TestP0_1ForeignToolLoopHoldsPendingAndAggregatesSingleTurnEvent(t *testing.
 func TestHTTPFallbackFiveMinuteWindowAndProbeAnalyticsClosure(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	ctx := context.Background()
 	tok := makeJWT(1700000100, 1900000100)
@@ -502,6 +504,7 @@ func countResidencyCalls(t *testing.T, reqs []recordedHTTPReq) (procStarts, acct
 func TestP1_7IdleParkWarmResumeWithin8hAndColdRestartAfter8hOrPersonaChange(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	ctx := context.Background()
 	tok := makeJWT(1700000100, 1900000100)
@@ -605,6 +608,7 @@ func TestP1_7IdleParkWarmResumeWithin8hAndColdRestartAfter8hOrPersonaChange(t *t
 func TestP2ThreadInitializedCreatedAtMatchesUUIDv7Timestamp(t *testing.T) {
 	ch := newClusterHarness(t)
 	svc := New(Config{Host: ch.baseHost, Clock: ch.clock, NodeID: "node-a"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 	ctx := context.Background()
 	tok := makeJWT(1700000100, 1900000100)

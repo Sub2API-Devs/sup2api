@@ -318,12 +318,19 @@ func TestParseAndValidateSettings(t *testing.T) {
 		}
 	}
 
+	if DefaultSettings().TelemetryEnabled || (*Settings)(nil).EffectiveTelemetryEnabled() {
+		t.Fatal("expected global optional telemetry to default to false (including on nil *Settings)")
+	}
 	s, norm, err := ParseAndValidateSettings([]byte(`{}`))
 	if err != nil || norm != nil {
 		t.Fatalf("empty settings: err=%v norm=%s", err, norm)
 	}
-	if !s.EffectiveNativeWebSocket() || !s.EffectiveTelemetryEnabled() || s.EffectiveWSMaxConnections() != codexprim.DefaultWSMaxConnections {
+	if !s.EffectiveNativeWebSocket() || s.EffectiveTelemetryEnabled() || s.EffectiveWSMaxConnections() != codexprim.DefaultWSMaxConnections {
 		t.Fatalf("default settings mismatch: %+v", s)
+	}
+	sExplicitOn, _, err := ParseAndValidateSettings([]byte(`{"telemetry_enabled":true}`))
+	if err != nil || !sExplicitOn.EffectiveTelemetryEnabled() {
+		t.Fatalf("explicit telemetry_enabled=true failed: s=%+v err=%v", sExplicitOn, err)
 	}
 
 	sTrim, normTrim, err := ParseAndValidateSettings([]byte(`{"user_agent":"UA/1 (Debian 13.0.0; x86_64) xterm\n","originator":" o\r\n"}`))

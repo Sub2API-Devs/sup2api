@@ -77,7 +77,7 @@ func (e *Engine) TestProxy(ctx context.Context, in ProxyProbeInput) (*ProxyProbe
 		creds = acc.ResolvedCredentials()
 		raw = cmp.Or(raw, strings.TrimSpace(acc.ProxyURL))
 	} else {
-		creds.Originator, creds.UserAgent = persona.DefaultLinuxClientIdentity(proxyProbeSeed)
+		creds.Originator, creds.UserAgent = persona.DefaultMacOSClientIdentity(proxyProbeSeed)
 	}
 
 	res := &ProxyProbeResult{Hub: proxyProbeHub, Helper: proxyProbeHelper}

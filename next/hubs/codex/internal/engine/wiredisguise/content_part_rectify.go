@@ -93,6 +93,9 @@ func sanitizeKeptContentPart(
 	if emulateClient && part.Get("prompt_cache_breakpoint").Exists() {
 		d.Object(part).Delete("prompt_cache_breakpoint")
 	}
+	if emulateClient && part.Get("cache_control").Exists() {
+		d.Object(part).Delete("cache_control")
+	}
 	if deleteEnc {
 		d.Object(part).Delete("encrypted_content")
 	}

@@ -64,10 +64,52 @@ type turnWireMemo struct {
 	UpdatedAtMs int64
 }
 
+type threadToolMemo struct {
+	Exposures   map[string]int
+	UpdatedAtMs int64
+}
+
+func hasNonZeroToolExposures(m map[string]int) bool {
+	for _, v := range m {
+		if v > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *TurnRecordStore) cacheOrInheritThreadToolsLocked(
+	accountID int64, metaThreadID, finalThreadID string, in map[string]int, isWSCont bool, nowMs int64,
+) map[string]int {
+	if hasNonZeroToolExposures(in) {
+		cp := maps.Clone(in)
+		for _, thr := range []string{finalThreadID, metaThreadID} {
+			if thr != "" {
+				s.threadTools[turnMemoKey(accountID, thr)] = threadToolMemo{Exposures: cp, UpdatedAtMs: nowMs}
+			}
+		}
+		return in
+	}
+	if !isWSCont {
+		return in
+	}
+	for _, thr := range []string{finalThreadID, metaThreadID} {
+		if thr == "" {
+			continue
+		}
+		if memo, ok := s.threadTools[turnMemoKey(accountID, thr)]; ok && len(memo.Exposures) > 0 {
+			memo.UpdatedAtMs = max(memo.UpdatedAtMs, nowMs)
+			s.threadTools[turnMemoKey(accountID, thr)] = memo
+			return maps.Clone(memo.Exposures)
+		}
+	}
+	return in
+}
+
 // SyncWireFields updates post-rewrite model, sandbox, approval, history, and tool registration facts.
 func (s *TurnRecordStore) SyncWireFields(
 	in SyncActiveTurnWireInput, metaThreadID, finalThreadID, finalTurnID string,
-) (p persona.Persona, model, sessSrc string, recordTools bool) {
+) (p persona.Persona, model, sessSrc string, exposures map[string]int, recordTools bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ws := activeTurnWireState{
@@ -126,11 +168,20 @@ func (s *TurnRecordStore) SyncWireFields(
 		}
 	}
 	rec.activeTurnWireState.mergeFrom(ws)
-	if len(in.ToolExposures) > 0 && rec.TelemetryEnabled && !rec.IsPrewarm && !rec.AuxHelper && !rec.toolsRegRecorded {
+	isWSCont := in.HasPreviousResponse || rec.HasPreviousResponse
+	if isWSCont {
+		rec.HasPreviousResponse = true
+	}
+	effExposures := in.ToolExposures
+	if !rec.AuxHelper {
+		effExposures = s.cacheOrInheritThreadToolsLocked(in.AccountID, metaThreadID, cmp.Or(finalThreadID, rec.FinalThreadID), in.ToolExposures, isWSCont, nowMs)
+	}
+	if len(effExposures) > 0 && rec.TelemetryEnabled && !rec.IsPrewarm && !rec.AuxHelper && !rec.toolsRegRecorded {
 		rec.toolsRegRecorded = true
 		p = rec.Auth.Persona
 		model = rec.Model
 		sessSrc = persona.ResolveOTLPSessionSourceWithDepth(p, rec.ThreadSource, rec.Subagent, rec.ParentThreadID, rec.IsSubagent, max(rec.SubagentDepth, 1))
+		exposures = effExposures
 		recordTools = true
 	}
 	return
@@ -238,4 +289,54 @@ func (s *TurnRecordStore) LatestSessionContext(accountID int64, fallbackPersona 
 	}
 	s.mu.Unlock()
 	return
+}
+
+// PurgeMismatchedIdentity deletes turn records for accountID bound to an older ChatGPTAccountID.
+func (s *TurnRecordStore) PurgeMismatchedIdentity(accountID int64, activeChatGPTAccountID string) {
+	activeID := strings.TrimSpace(activeChatGPTAccountID)
+	if accountID <= 0 || activeID == "" {
+		return
+	}
+	s.mu.Lock()
+	for k, r := range s.turns {
+		if r == nil || r.AccountID != accountID {
+			continue
+		}
+		recID := strings.TrimSpace(r.Auth.ChatGPTAccountID)
+		if recID != "" && recID != activeID {
+			r.zeroAll()
+			delete(s.turns, k)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// DisableTelemetry clears TelemetryEnabled and zeroes Auth on all active turn records.
+func (s *TurnRecordStore) DisableTelemetry() {
+	s.mu.Lock()
+	for _, r := range s.turns {
+		for cur := r; cur != nil; cur = cur.prev {
+			cur.TelemetryEnabled = false
+			cur.Auth.zero()
+		}
+	}
+	s.mu.Unlock()
+}
+
+// DisableMatchingTelemetry clears optional TelemetryEnabled on active turn records matching dropAcct
+// while retaining Auth for mandatory background lifecycle handshakes.
+func (s *TurnRecordStore) DisableMatchingTelemetry(dropAcct func(int64) bool) {
+	if dropAcct == nil {
+		return
+	}
+	s.mu.Lock()
+	for _, r := range s.turns {
+		if r == nil || !dropAcct(r.AccountID) {
+			continue
+		}
+		for cur := r; cur != nil; cur = cur.prev {
+			cur.TelemetryEnabled = false
+		}
+	}
+	s.mu.Unlock()
 }

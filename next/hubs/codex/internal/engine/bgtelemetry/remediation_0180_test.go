@@ -40,6 +40,7 @@ func TestDim4BP0_1RateLimitedAndCooldownKeepResidencyAndEmitTurnEvent(t *testing
 	ch := newClusterHarness(t)
 	host := &statusOverrideHost{Host: ch.baseHost, enabled: true, status: "active"}
 	svc := New(Config{Host: host, Clock: ch.clock, NodeID: "node-a"})
+	svc.SetAnalyticsReporting(true)
 	defer func() { _ = svc.Shutdown(context.Background()) }()
 
 	ctx := context.Background()

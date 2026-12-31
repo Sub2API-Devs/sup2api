@@ -133,4 +133,14 @@ describe('AccountAuthDialog', () => {
     expect(dialog.find('.cxh-poll-status.is-waiting').exists()).toBe(true)
     expect(polls()).toBeGreaterThan(before + 2)
   })
+
+  it.each(FLOWS)('forwards explicit telemetry_mode override via %s', async (_n, submit, paths) => {
+    const dialog = await openDialog(null)
+    await dialog.get('input[type="radio"][value="off"]').setValue(true)
+    await submit(dialog)
+    await flushPromises()
+    for (const path of paths) {
+      expect(bodyOf(path), path).toMatchObject({ telemetry_mode: 'off' })
+    }
+  })
 })

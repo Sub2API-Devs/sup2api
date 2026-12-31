@@ -214,6 +214,7 @@ func RuntimeToEngineInfo(rt store.AccountRuntime) engine.AccountRuntimeInfo {
 		AutoResetThresholdDir: v.AutoResetThresholdDir,
 		AutoResetDays:         v.AutoResetDays,
 		AutoCreditsMode:       v.AutoCreditsMode,
+		TelemetryMode:         v.TelemetryMode,
 	}
 }
 

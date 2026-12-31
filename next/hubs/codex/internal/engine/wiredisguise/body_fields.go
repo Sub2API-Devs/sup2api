@@ -23,6 +23,7 @@ var unsupportedFields = []string{
 	"safety_identifier",
 	"truncation",
 	"prompt_cache_retention",
+	"cache_control",
 	"stop_sequences",
 	"chat_template_kwargs",
 	"max_tool_calls",

@@ -92,4 +92,11 @@ describe('AccountEditDialog', () => {
     await wrapper.get('input[type="radio"][value="clear"]').setValue(true)
     expect(await save()).toEqual([{ proxy_url: '' }])
   })
+
+  it('sends telemetry_mode only when changed', async () => {
+    const { wrapper, save } = await open()
+    const offRadios = wrapper.findAll('input[type="radio"][value="off"]')
+    await offRadios[0].setValue(true)
+    expect(await save()).toEqual([{ telemetry_mode: 'off' }])
+  })
 })

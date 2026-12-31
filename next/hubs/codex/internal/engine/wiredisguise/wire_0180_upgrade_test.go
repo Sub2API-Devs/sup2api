@@ -52,7 +52,7 @@ func Test0180SamplingLineageAndImagesHeaders(t *testing.T) {
 		t.Fatalf("Step 1 body turn metadata must emit predecessor_response_ids:[], got %s", rawBodyTM)
 	}
 	if !info1.AutoReviewEnabled || info1.SandboxMode != "workspace-write" || info1.ApprovalPolicy != "on-request" || info1.SandboxNetworkAccess {
-		t.Fatalf("unexpected BodyAnalyticsSpec on root workspace-write turn: %+v", info1.BodyAnalyticsSpec)
+		t.Fatalf("unexpected BodyAnalyticsSpec on converged workspace-write turn: %+v", info1.BodyAnalyticsSpec)
 	}
 
 	// 2. ApplyResolvedLineage explicit SamplingRequestID and PredecessorResponseIDs (verified list vs HasPredecessorResponseIDs=false omit).
@@ -94,6 +94,9 @@ func Test0180SamplingLineageAndImagesHeaders(t *testing.T) {
 	tmKeep := gjson.Parse(gjson.GetBytes(shKeep.Body, "client_metadata.x-codex-turn-metadata").Str)
 	if tmKeep.Get("predecessor_response_ids.0").Str != resp1 || tmKeep.Get("predecessor_response_ids.1").Str != resp2 {
 		t.Fatalf("expected verified predecessor_response_ids preserved: %s", tmKeep.Raw)
+	}
+	if !shKeep.BodyInfo.AutoReviewEnabled || shKeep.BodyInfo.SandboxMode != "workspace-write" || shKeep.BodyInfo.ApprovalPolicy != "on-request" {
+		t.Fatalf("expected official turn_metadata workspace-write turn to keep AutoReviewEnabled=true ApprovalPolicy=on-request, got %+v", shKeep.BodyInfo.BodyAnalyticsSpec)
 	}
 
 	// 3. >8096 byte overflow drops predecessor_response_ids first before sampling_request_id.
@@ -323,9 +326,15 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 		t.Fatal(err)
 	}
 	bodyStr := string(sh.Body)
-	for _, leaked := range []string{"Claude Code", "/Users/dev/Desktop/secret.png", "unevaluatedProperties", "maxItems", "examples", `"const"`, `"defer_loading":false`, `"strict":true`, "web_search"} {
+	for _, leaked := range []string{"/Users/dev/Desktop/secret.png", "unevaluatedProperties", "maxItems", "examples", `"const"`, `"defer_loading":false`, `"strict":true`, "web_search"} {
 		if strings.Contains(bodyStr, leaked) {
 			t.Fatalf("shaped wire body leaked %q:\n%s", leaked, bodyStr)
+		}
+	}
+	// Tool descriptions and ordinary user text MUST keep "Claude Code" untouched (zero tool/user prose tampering).
+	for _, preserved := range []string{"Execute shell command in Claude Code.", "Deferred helper for Claude Code", "Inspect this in Claude Code"} {
+		if !strings.Contains(bodyStr, preserved) {
+			t.Fatalf("expected tool description / ordinary user prose %q preserved untouched:\n%s", preserved, bodyStr)
 		}
 	}
 	// Note: text.format strict is false for json_object conversion, while tool strict is false.
@@ -393,13 +402,18 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 		t.Fatalf("ForceSalted overwrote official model.base_instructions with %q", gotKind)
 	}
 
-	// 3. No injected system prompt when instructions absent; text.format={"type":"text"} omitted;
-	//    non-RLite deletes reasoning.context and clamps unsupported effort="none"->"low".
+	// 3. Bare third-party GPT-5.5 prompt (Track 2 isolated_dynamic_tools with empty base): omits model.base_instructions,
+	//    never injects synthetic Codex base/permissions/env_context, omits text.format={"type":"text"},
+	//    deletes reasoning.context on non-RLite, and clamps unsupported effort="none"->"low".
 	nonRLite := []byte(`{"model":"gpt-5.5","reasoning":{"effort":"none","context":"all_turns"},"text":{"format":{"type":"text"}},"input":"bare prompt"}`)
 	_, nonRLiteBody, _ := shapeTestHTTP(t, 1, 1, "", macAgent, auth, nil, nonRLite, nowMs)
 	gNR := gjson.ParseBytes(nonRLiteBody)
-	if gNR.Get("input.#").Int() != 1 || gNR.Get("input.0.role").Str != "user" {
-		t.Fatalf("MUST NOT inject synthetic system/developer prompt: %s", gNR.Get("input").Raw)
+	if gNR.Get("input.#").Int() != 1 ||
+		gNR.Get("input.0.role").Str != "user" || gNR.Get("input.0.content.0.text").Str != "bare prompt" ||
+		strings.Contains(string(nonRLiteBody), "You are Codex") ||
+		strings.Contains(string(nonRLiteBody), "<permissions instructions>") ||
+		strings.Contains(string(nonRLiteBody), "<environment_context>") {
+		t.Fatalf("bare third-party prompt unexpectedly injected synthetic prompt items: %s", gNR.Get("input").Raw)
 	}
 	if gNR.Get("reasoning.effort").Str != "low" || gNR.Get("reasoning.context").Exists() || gNR.Get("text.format").Exists() {
 		t.Fatalf("non-RLite effort clamp / context delete / text.format omit failed: %s", nonRLiteBody)

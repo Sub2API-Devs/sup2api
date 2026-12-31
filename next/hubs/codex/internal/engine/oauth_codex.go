@@ -257,10 +257,8 @@ func (e *Engine) postRawAuthEndpoint(
 		return 0, nil, err
 	}
 	headers := map[string]string{
-		"Content-Type": contentType,
-	}
-	if persona.ResolvePersona(agent.UserAgent, agent.Originator, OfficialVersion).TLSProfile() == "native" {
-		headers[codexprim.InternalTLSProfileHeader] = "native"
+		"Content-Type":                     contentType,
+		codexprim.InternalTLSProfileHeader: persona.ResolvePersona(agent.UserAgent, agent.Originator, OfficialVersion).TLSProfile(),
 	}
 	resp, err := e.bridge.DoHTTP(ctx, bridge.CallSpec{
 		AccountID: 0,

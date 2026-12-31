@@ -3,8 +3,6 @@ package bgtelemetry
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,7 +57,8 @@ type TurnAuthInput struct {
 type PrepareInput struct {
 	simstate.PrepareInput
 	TurnAuthInput
-	ReplaceActiveTurn bool
+	AccountTelemetryMode string
+	ReplaceActiveTurn    bool
 }
 
 // PrepareOutput composes pure simstate.PrepareOutput with resolved telemetry PlanType ([P1-1]).
@@ -90,6 +89,7 @@ type Service struct {
 	shuttingDown       atomic.Bool
 	enabled            atomic.Bool
 	disabledCutoffNano atomic.Int64
+	reporting          *reportingPolicy
 	wgMu               sync.RWMutex
 	wg                 sync.WaitGroup
 	workersOnce        sync.Once
@@ -128,7 +128,9 @@ func New(cfg Config) *Service {
 		stopCh:          make(chan struct{}),
 	}
 	svc.enabled.Store(true)
+	svc.reporting = newReportingPolicy(&svc.enabled, &svc.disabledCutoffNano)
 	svc.loadPersistedDisabledCutoff(bgCtx)
+	svc.loadPersistedReportingCutoffs(bgCtx)
 	tryWGAdd := svc.tryWGAdd
 	wgDone := svc.wg.Done
 	ensureStarted := svc.ensureWorkersStarted
@@ -136,13 +138,15 @@ func New(cfg Config) *Service {
 	svc.shards = NewShardBuffer(store, nodeID)
 	svc.shards.SetTelemetryEnabledRef(&svc.enabled)
 	svc.shards.SetTelemetryCutoffRef(&svc.disabledCutoffNano)
+	svc.shards.setReportingPolicy(svc.reporting)
 	svc.turns = NewTurnRecordStore()
 	svc.sender = newAsyncSender(asyncSenderConfig{
 		host: store.Host(), store: store, stateMgr: stateMgr,
 		chatgptBase: chatgptBase, chatgptHost: chatgptHost, codexAPIPathStyle: codexAPIPathStyle,
 		statsigOTLP: FormatStatsigOTLPURL(cfg.Endpoints.StatsigOTLP),
 		statsigAPI:  FormatStatsigAPIBase(cfg.Endpoints.StatsigAPI, chatgptBase),
-		bgCtx:       bgCtx, shuttingDown: &svc.shuttingDown, telemetryEnabled: &svc.enabled, disabledCutoffNano: &svc.disabledCutoffNano,
+		bgCtx:       bgCtx, shuttingDown: &svc.shuttingDown, telemetryEnabled: &svc.enabled,
+		disabledCutoffNano: &svc.disabledCutoffNano, reporting: svc.reporting,
 		tryWGAdd: tryWGAdd, wgDone: wgDone, ensureStarted: ensureStarted,
 	})
 	svc.auth = newAuthSync(store, svc.shards, svc.turns, svc.sender, officialVer, &svc.shuttingDown, ensureStarted)
@@ -229,43 +233,11 @@ func (s *Service) Store() *kvstore.Store      { return s.store }
 func (s *Service) NodeID() string             { return s.stateMgr.NodeID() }
 func (s *Service) ActiveTurnRecordCount() int { return s.turns.DistinctCount() }
 
-// BackfillReasoningContext splices missing cached reasoning.encrypted_content blocks into rawBody ([P1-3]).
-func (s *Service) BackfillReasoningContext(
-	ctx context.Context, rawBody []byte, accountID int64, logicalThreadID string, backendQueried bool, missingCalls, missingMsgs []string,
-) []byte {
-	return s.stateMgr.BackfillReasoningContext(ctx, rawBody, accountID, logicalThreadID, backendQueried, missingCalls, missingMsgs)
-}
-
-// RotateSessionSlots clears all pooled SessionSlots and slot-backed SessionRoutes
-// for accountID without disturbing cookies or background telemetry heartbeats.
-func (s *Service) RotateSessionSlots(ctx context.Context, accountID int64) {
-	if s == nil || accountID <= 0 {
-		return
-	}
-	s.stateMgr.ClearIdleSessionSlots(ctx, accountID, math.MaxInt64, math.MaxInt64)
-}
-
-// AccountRoutingOverride returns the cached workspace routing override ("us" or "us_cr")
-// from local L1 cli:state:<acct_id> with zero network or Redis blocking on the hot path.
-func (s *Service) AccountRoutingOverride(accountID int64) string {
-	if s == nil || accountID <= 0 {
-		return ""
-	}
-	raw, ok := s.store.PeekL1(simstate.KeyClientState(accountID))
-	if !ok || len(raw) == 0 {
-		return ""
-	}
-	var st ClientState
-	if json.Unmarshal(raw, &st) != nil {
-		return ""
-	}
-	return normalizeAccountRoutingOverride(st.AccountRoutingOverride)
-}
-
 // PrepareRequest resolves runtime state via simstate.Manager and activates background telemetry
 // asynchronously off the request TTFT path ([P1] F-06).
 func (s *Service) PrepareRequest(ctx context.Context, in PrepareInput) (PrepareOutput, error) {
-	if !s.IsTelemetryEnabled() {
+	s.ObserveAccountTelemetryMode(in.AccountID, in.AccountTelemetryMode)
+	if !s.IsTelemetryEnabled() || !s.IsAccountReportingEnabled(in.AccountID) {
 		in.TelemetryEnabled = false
 	}
 	stateOut, err := s.stateMgr.PrepareTurnState(ctx, in.PrepareInput)
@@ -283,6 +255,7 @@ func (s *Service) RecordDispatchedTurn(ctx context.Context, in PrepareInput, out
 	if out == nil || in.AccountID <= 0 || in.Ephemeral || isTestRequestKind(in.RequestKind) {
 		return
 	}
+	s.ObserveAccountTelemetryMode(in.AccountID, in.AccountTelemetryMode)
 	now := s.store.Now()
 	p := resolveTelemetryPersona(in.UserAgent, in.Originator, s.officialVersion, in.PinUserAgentVersion)
 	p.ProxyURL = strings.TrimSpace(in.ProxyURL)
@@ -292,6 +265,8 @@ func (s *Service) RecordDispatchedTurn(ctx context.Context, in PrepareInput, out
 	authSnap.PinUserAgentVersion = in.PinUserAgentVersion
 	s.auth.stampPrefetchedRebindGen(&authSnap, in.AccountID, out.PrefetchedClientState)
 
+	lifecycleOn := s.IsTelemetryEnabled() && !in.Ephemeral
+	reportingOn := lifecycleOn && in.TelemetryEnabled && s.IsAccountReportingEnabled(in.AccountID)
 	pm := out.Meta
 	var rec *activeTurnRecord
 	if in.AccountID > 0 && pm.FinalThreadID != "" {
@@ -313,16 +288,17 @@ func (s *Service) RecordDispatchedTurn(ctx context.Context, in PrepareInput, out
 			Subagent: pm.EffectiveSubagent, MultiAgentTurnKind: pm.MultiAgentTurnKind,
 			IsSubagent: pm.EffectiveIsSubagent, SubagentDepth: pm.SubagentDepth,
 			IsPrewarm: in.IsPrewarm, IsFirstTurn: pm.IsFirstTurn,
-			TelemetryEnabled: s.IsTelemetryEnabled() && in.TelemetryEnabled && !in.Ephemeral,
-			CallerScope:      strings.TrimSpace(in.CallerScope),
-			WireAccessToken:  authSnap.AccessToken, CreatedAtMs: now.UnixMilli(),
+			HasPreviousResponse: in.WebSocket && strings.TrimSpace(in.PreviousResponseID) != "",
+			TelemetryEnabled:    reportingOn,
+			CallerScope:         strings.TrimSpace(in.CallerScope),
+			WireAccessToken:     authSnap.AccessToken, CreatedAtMs: now.UnixMilli(),
 		}
-		if rec.TelemetryEnabled {
+		if lifecycleOn {
 			rec.Auth = authSnap
 		}
 		s.turns.StoreWithMode(rec, in.ReplaceActiveTurn)
 	}
-	if s.IsTelemetryEnabled() && in.TelemetryEnabled && !in.Ephemeral && in.AccountID > 0 && authSnap.AccessToken != "" && !s.shuttingDown.Load() {
+	if lifecycleOn && in.AccountID > 0 && authSnap.AccessToken != "" && !s.shuttingDown.Load() {
 		s.auth.ActivateRequestTelemetry(ctx, in, out, authSnap, rec, now)
 	}
 }
@@ -342,7 +318,7 @@ func (s *Service) TouchAccountOnRequest(
 			AccountID: accountID,
 			PrepareTurnContext: simstate.PrepareTurnContext{
 				ProxyURL:         proxyURL,
-				TelemetryEnabled: true,
+				TelemetryEnabled: s.IsAccountReportingEnabled(accountID),
 				WebSocket:        isWSFrozenCont,
 			},
 		},

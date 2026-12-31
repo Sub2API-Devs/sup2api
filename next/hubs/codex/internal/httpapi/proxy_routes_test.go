@@ -279,7 +279,7 @@ func TestNewAccountsAreLinuxClients(t *testing.T) {
 		"import": call("/api/v1/accounts/import", map[string]any{"access_token": "at_import"}),
 	} {
 		ua := acc.Get("account.user_agent").Str
-		if acc.Get("account.originator").Str != "codex-tui" || !strings.HasPrefix(ua, "codex-tui/0.180.0 (") || strings.Contains(ua, "Mac OS") {
+		if acc.Get("account.originator").Str != "Codex Desktop" || !strings.HasPrefix(ua, "Codex Desktop/0.180.0 (Mac OS ") {
 			t.Errorf("%s: stored %q %q", name, acc.Get("account.originator").Str, ua)
 		}
 		if got := usageUA(acc); got != ua {

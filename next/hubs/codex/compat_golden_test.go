@@ -309,7 +309,7 @@ func TestGoldenDatabaseSchema(t *testing.T) {
 			"created_at credentials_enc credits_balance credits_has_credits credits_unlimited email id installation_id last_error " +
 			"last_error_at last_used_at name originator pin_user_agent_version plan_type proxy_display proxy_enc quota_5h_percent " +
 			"quota_5h_reset_at quota_7d_percent quota_7d_reset_at reset_credits_available reset_credits_updated_at status " +
-			"status_reason subscription_active_until subscription_verified_at token_expires_at total_requests updated_at user_agent",
+			"status_reason subscription_active_until subscription_verified_at telemetry_mode token_expires_at total_requests updated_at user_agent",
 		"hub_settings":      "id settings_json updated_at",
 		"schema_migrations": "applied_at version",
 		"users":             "created_at id password_hash role status updated_at username",
@@ -693,8 +693,11 @@ func TestGoldenSettingsAnswersByteForByte(t *testing.T) {
 	hub := startGoldenHub(t, g, http.NotFoundHandler())
 	ctx, admin := t.Context(), g.Deployment.AdminKey
 	for _, tc := range g.Settings {
-		// The only key added since: deployed plugins skip what they do not know in an answer.
+		// Deliberate post-0.9.7 schema addition (require_proxy) and default flip (telemetry_enabled: false when omitted).
 		want := strings.Replace(tc.Answer, `,"session_pool_size":`, `,"require_proxy":false,"session_pool_size":`, 1)
+		if !strings.Contains(tc.Submitted, `"telemetry_enabled"`) {
+			want = strings.Replace(want, `"telemetry_enabled":true`, `"telemetry_enabled":false`, 1)
+		}
 		// As a row of the deployed database, read at startup.
 		if err := hub.st.SaveHubSettings(ctx, []byte(tc.Submitted)); err != nil {
 			t.Fatal(err)

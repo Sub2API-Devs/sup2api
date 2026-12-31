@@ -126,6 +126,13 @@ func applyAutomationPatch(updates map[string]any, patch AccountPatch) error {
 		}
 		updates["auto_credits_mode"] = mode
 	}
+	if patch.TelemetryMode != nil {
+		mode, err := normalizeAutoMode(*patch.TelemetryMode)
+		if err != nil {
+			return err
+		}
+		updates["telemetry_mode"] = mode
+	}
 	return nil
 }
 

@@ -32,7 +32,7 @@ func rewriteInputPassthrough(
 	idx int,
 	finalItemID, effTurnID string,
 	ids TurnIdentity,
-	responsesLite bool,
+	allowCustomBase, responsesLite bool,
 	mappableCallIDs map[string]bool,
 	rect contentRectifyResult,
 ) {
@@ -48,7 +48,7 @@ func rewriteInputPassthrough(
 		return
 	}
 	if pt.Exists() && pt.IsObject() {
-		sanitizeExistingPassthrough(d, item, pt, idx, finalItemID, effTurnID, ids, responsesLite, mappableCallIDs, rect)
+		sanitizeExistingPassthrough(d, item, pt, idx, finalItemID, effTurnID, ids, allowCustomBase, responsesLite, mappableCallIDs, rect)
 		return
 	}
 	if !isClientAllocatedInputItem(item) {
@@ -88,16 +88,16 @@ type passthroughScanResult struct {
 	invalidKindsOrMeta bool
 }
 
-func scanExistingPassthroughFields(pt gjson.Result, rect contentRectifyResult, nowMs int64, responsesLite, emptyMsgContent bool) passthroughScanResult {
+func scanExistingPassthroughFields(item, pt gjson.Result, rect contentRectifyResult, nowMs int64, allowCustomBase, responsesLite, emptyMsgContent bool) passthroughScanResult {
 	var res passthroughScanResult
 	pt.ForEach(func(k, v gjson.Result) bool {
-		scanOnePassthroughField(&res, k.Str, v, rect, nowMs, responsesLite, emptyMsgContent)
+		scanOnePassthroughField(&res, item, k.Str, v, rect, nowMs, allowCustomBase, responsesLite, emptyMsgContent)
 		return true
 	})
 	return res
 }
 
-func scanOnePassthroughField(res *passthroughScanResult, key string, v gjson.Result, rect contentRectifyResult, nowMs int64, responsesLite, emptyMsgContent bool) {
+func scanOnePassthroughField(res *passthroughScanResult, item gjson.Result, key string, v gjson.Result, rect contentRectifyResult, nowMs int64, allowCustomBase, responsesLite, emptyMsgContent bool) {
 	switch key {
 	case "turn_id", "cell_id":
 		if v.Type == gjson.String && strings.TrimSpace(v.Str) != "" {
@@ -115,7 +115,7 @@ func scanOnePassthroughField(res *passthroughScanResult, key string, v gjson.Res
 			res.clampCreateToNow = true
 		}
 	case "content_item_kinds":
-		if ok, rw := rectifyPassthroughKinds(v, rect); ok {
+		if ok, rw := rectifyPassthroughKinds(item, v, rect, allowCustomBase); ok {
 			res.keptCount++
 			res.rewrittenKinds = rw
 		} else {
@@ -152,18 +152,18 @@ func sanitizeExistingPassthrough(
 	idx int,
 	finalItemID, effTurnID string,
 	ids TurnIdentity,
-	responsesLite bool,
+	allowCustomBase, responsesLite bool,
 	mappableCallIDs map[string]bool,
 	rect contentRectifyResult,
 ) {
 	emptyMsgContent := rect.hasContentParts && rect.finalContentLen == 0
-	scan := scanExistingPassthroughFields(pt, rect, ids.NowMs, responsesLite, emptyMsgContent)
+	scan := scanExistingPassthroughFields(item, pt, rect, ids.NowMs, allowCustomBase, responsesLite, emptyMsgContent)
 
 	var reclassifyKinds []string
 	var reclassifyMetas []json.RawMessage
 	reclassifyMsg := false
 	if ids.ForceSalted || scan.invalidKindsOrMeta {
-		reclassifyKinds, reclassifyMetas, reclassifyMsg = classifyRectifiedForceSaltedParts(item, rect.removedContentIdxs, responsesLite)
+		reclassifyKinds, reclassifyMetas, reclassifyMsg = classifyRectifiedForceSaltedParts(item, rect.removedContentIdxs, responsesLite, allowCustomBase)
 	}
 	stampMissingTurn := !scan.hasTurnKey && effTurnID != "" && itemSupportsReplayTurnPassthrough(item)
 	if scan.keptCount == 0 && !reclassifyMsg && !stampMissingTurn {

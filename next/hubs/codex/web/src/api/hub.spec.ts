@@ -76,12 +76,14 @@ describe('hub settings normalization and serialization', () => {
   })
 
   it('omits optional pool settings when absent or non-finite and falls back to native_websocket boolean', () => {
+    expect(DEFAULT_HUB_SETTINGS.telemetry_enabled).toBe(false)
     const normalized = normalizeHubSettings({
       native_websocket: false,
       session_pool_size: Number.NaN,
       turn_pool_size: Number.POSITIVE_INFINITY
     })
 
+    expect(normalized.telemetry_enabled).toBe(false)
     expect(normalized.native_websocket_enabled).toBe(false)
     expect(normalized.originator).toBe(DEFAULT_HUB_SETTINGS.originator)
     expect('session_pool_size' in normalized).toBe(false)

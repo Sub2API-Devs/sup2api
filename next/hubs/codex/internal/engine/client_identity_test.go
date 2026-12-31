@@ -57,22 +57,22 @@ func pkceLogin(t *testing.T, eng *Engine, script *scriptedBridge, start OAuthSta
 	return authorize.Query().Get("originator"), calls[0], payload
 }
 
-func checkLinuxAccount(t *testing.T, payload *AuthorizedAccountPayload) {
+func checkMacOSAccount(t *testing.T, payload *AuthorizedAccountPayload) {
 	t.Helper()
-	orig, ua := persona.DefaultLinuxClientIdentity(payload.InstallationID)
+	orig, ua := persona.DefaultMacOSClientIdentity(payload.InstallationID)
 	if !codexprim.IsUUIDv4(payload.InstallationID) || payload.Originator != orig || payload.UserAgent != ua || payload.PinUserAgentVersion {
 		t.Fatalf("payload identity = %q %q pinned=%v installation=%q", payload.Originator, payload.UserAgent, payload.PinUserAgentVersion, payload.InstallationID)
 	}
-	if payload.Credentials.UserAgent != ua || payload.Credentials.Originator != orig || personaTLSProfile(ua, orig) != "native" {
+	if payload.Credentials.UserAgent != ua || payload.Credentials.Originator != orig || personaTLSProfile(ua, orig) != "rustls" {
 		t.Fatalf("credentials = %+v", payload.Credentials)
 	}
 }
 
-func TestNewPKCEAccountIsLinuxFromTheFirstRequest(t *testing.T) {
+func TestNewPKCEAccountIsMacOSFromTheFirstRequest(t *testing.T) {
 	eng, script, _ := startLoginEngine(t, `{"telemetry_enabled":false}`)
 	originator, call, payload := pkceLogin(t, eng, script, OAuthStartInput{PinUserAgentVersion: true}, CodexOAuthExchangeInput{})
-	checkLinuxAccount(t, payload)
-	if originator != payload.Originator || call.Header(codexprim.InternalTLSProfileHeader) != "native" {
+	checkMacOSAccount(t, payload)
+	if originator != payload.Originator || call.Header(codexprim.InternalTLSProfileHeader) != "rustls" {
 		t.Fatalf("authorize originator %q, token call headers %v", originator, call.Headers)
 	}
 	// The official client sends no User-Agent with the code exchange.
@@ -82,13 +82,13 @@ func TestNewPKCEAccountIsLinuxFromTheFirstRequest(t *testing.T) {
 
 	const installation = "7d9f3f0e-52a5-4c0c-9a53-0f3f1f0a4b11"
 	_, _, payload = pkceLogin(t, eng, script, OAuthStartInput{InstallationID: installation}, CodexOAuthExchangeInput{})
-	checkLinuxAccount(t, payload)
+	checkMacOSAccount(t, payload)
 	if payload.InstallationID != installation {
 		t.Fatalf("installation id = %q", payload.InstallationID)
 	}
 }
 
-func TestNewDeviceAccountIsLinuxFromTheFirstRequest(t *testing.T) {
+func TestNewDeviceAccountIsMacOSFromTheFirstRequest(t *testing.T) {
 	eng, script, _ := startLoginEngine(t, `{"telemetry_enabled":false}`)
 	started, err := eng.StartDeviceOAuth(context.Background(), OAuthStartInput{})
 	if err != nil {
@@ -98,13 +98,13 @@ func TestNewDeviceAccountIsLinuxFromTheFirstRequest(t *testing.T) {
 	if err != nil || res.Status != DevicePollDone {
 		t.Fatalf("poll = %+v, %v", res, err)
 	}
-	checkLinuxAccount(t, res.Account)
+	checkMacOSAccount(t, res.Account)
 	calls := script.take()
 	if len(calls) != 3 {
 		t.Fatalf("%d calls, want 3", len(calls))
 	}
 	for _, call := range calls {
-		if call.Header(codexprim.InternalTLSProfileHeader) != "native" {
+		if call.Header(codexprim.InternalTLSProfileHeader) != "rustls" {
 			t.Fatalf("%s: headers = %v", call.URL, call.Headers)
 		}
 	}
@@ -123,10 +123,10 @@ func TestLoginKeepsAnIdentityThatWasChosen(t *testing.T) {
 		ua         string // of the account
 	}{
 		"named at the start":    {custom, CodexOAuthExchangeInput{}, "codex-tui", windowsUA},
-		"named at the end":      {OAuthStartInput{}, CodexOAuthExchangeInput{UserAgent: windowsUA}, "codex-tui", windowsUA},
+		"named at the end":      {OAuthStartInput{}, CodexOAuthExchangeInput{UserAgent: windowsUA}, DefaultOriginator, windowsUA},
 		"existing account":      {OAuthStartInput{AccountID: 9}, CodexOAuthExchangeInput{}, DefaultOriginator, ""},
 		"existing account key":  {OAuthStartInput{AccountAPIKey: "cxh_ak_x"}, CodexOAuthExchangeInput{}, DefaultOriginator, ""},
-		"existing named at end": {OAuthStartInput{}, CodexOAuthExchangeInput{AccountID: 9}, "codex-tui", ""},
+		"existing named at end": {OAuthStartInput{}, CodexOAuthExchangeInput{AccountID: 9}, DefaultOriginator, ""},
 	} {
 		originator, _, payload := pkceLogin(t, eng, script, tc.start, tc.finish)
 		if originator != tc.originator || payload.UserAgent != tc.ua || (tc.ua == "" && payload.Originator != "") {

@@ -237,6 +237,10 @@
         {
           "type": "body",
           "path": "metadata.user_id"
+        },
+        {
+          "type": "header",
+          "name": "x-claude-code-session-id"
         }
       ],
       "ttlSeconds": 3600,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import type { AuthCommonFields, AuthCompleteResult, GptAccount } from '@/api/types'
+import type { AuthCommonFields, AuthCompleteResult, AutoMode, GptAccount } from '@/api/types'
 import { AccountKeyResultBox, ProxyTestBox } from '@subhub/web-kit'
 import { t, testProxy } from '@/kit'
 import { planTagProps } from '@/utils/format'
@@ -30,8 +30,15 @@ const form = reactive({
   name: '',
   proxy_url: '',
   originator: '',
-  user_agent: ''
+  user_agent: '',
+  telemetry_mode: 'inherit' as AutoMode
 })
+
+const autoModeOptions = computed<{ value: AutoMode; label: string }[]>(() => [
+  { value: 'inherit', label: t('common.followGlobal') },
+  { value: 'on', label: t('common.on') },
+  { value: 'off', label: t('common.off') }
+])
 
 const isReauth = computed(() => Boolean(props.reauthAccount))
 
@@ -50,6 +57,7 @@ const commonFields = computed<AuthCommonFields>(() => {
   }
   if (form.name.trim()) fields.name = form.name.trim()
   if (form.proxy_url.trim()) fields.proxy_url = form.proxy_url.trim()
+  if (form.telemetry_mode !== 'inherit' || props.reauthAccount) fields.telemetry_mode = form.telemetry_mode
   if (props.reauthAccount) {
     fields.account_id = props.reauthAccount.id
     if (!fields.originator && !fields.user_agent) fields.clear_client_identity = true
@@ -65,12 +73,14 @@ function initForm() {
     form.proxy_url = ''
     form.originator = props.reauthAccount.originator || ''
     form.user_agent = props.reauthAccount.user_agent || ''
+    form.telemetry_mode = props.reauthAccount.telemetry_mode || 'inherit'
     activeTab.value = props.reauthAccount.auth_type?.includes('device') ? 'device' : 'oauth'
   } else {
     form.name = ''
     form.proxy_url = ''
     form.originator = ''
     form.user_agent = ''
+    form.telemetry_mode = 'inherit'
     activeTab.value = 'oauth'
   }
 }
@@ -149,6 +159,14 @@ function handleAddAnother() {
             v-model:user-agent="form.user_agent"
             inherit-from="global"
           />
+        </el-form-item>
+
+        <el-form-item :label="t('settings.sessionKeepaliveTitle')">
+          <el-radio-group v-model="form.telemetry_mode" size="small">
+            <el-radio-button v-for="opt in autoModeOptions" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </el-radio-button>
+          </el-radio-group>
         </el-form-item>
       </el-form>
 

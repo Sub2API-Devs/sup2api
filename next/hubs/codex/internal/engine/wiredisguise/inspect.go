@@ -189,7 +189,7 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 			IsProbe:            isProbe,
 			IsToolContinuation: scan.isToolContinuation,
 			HasHistory:         scan.hasHistoryItems || len(scan.userTurnDigests) > 1 || clientSpec.PreviousResponseID != "",
-			PreferBorrow:       isAuxiliaryHelperCall(opts.ClientProtocol, clientSpec.ExternalSessKey, root, inboundHeaders, rawReqKind, threadSrc),
+			PreferBorrow:       isAuxiliaryHelperCall(hasCodexTM, clientSpec.ExternalSessKey, clientSpec.ClientPCK, root, rawReqKind, threadSrc),
 			EmulateClient:      opts.EmulateClient,
 			PopulateDefaults:   populateDefaults,
 		},
@@ -225,7 +225,7 @@ func inspectModelAndControls(
 	}
 	effort, summary := inspectPreliminaryReasoning(root, profile, populateDefaults, hasCodexTM)
 	_, canonicalTC := NormalizeToolChoiceSpec(root.Get("tool_choice"))
-	explicitLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders)
+	explicitLiteOff := explicitResponsesLiteDisabled(root, inboundHeaders) && !(populateDefaults && opts.EmulateClient && !hasCodexTM)
 	allowLite := !explicitLiteOff && (scan.hasAdditionalTools || !toolsHasHostedWebSearch(root.Get("tools")))
 	inferredLite := allowLite && (scan.hasAdditionalTools ||
 		(profile.UseResponsesLite && root.Get("reasoning").IsObject() && strings.EqualFold(strings.TrimSpace(root.Get("reasoning.context").Str), "all_turns")))
@@ -274,18 +274,13 @@ func inspectClientCorrelation(
 	var externalSessKey, anchorSeed string
 	if clientThr == "" && clientSess == "" {
 		if clientPCK == "" {
-			externalSessKey = extractExternalClientSessionKey(root, inboundHeaders, opts.SessionFingerprint, scan.anchorSeed)
-		} else {
-			externalSessKey = extractClaudeExplicitSessionKey(root, inboundHeaders)
+			externalSessKey = extractExternalClientSessionKey(root, opts.SessionFingerprint, scan.anchorSeed)
 		}
 		if externalSessKey == "" {
 			anchorSeed = scan.anchorSeed
 		}
 	}
 	rawParentThread := firstNonEmpty(cm.Get("x-codex-parent-thread-id").Str, tm.Get("parent_thread_id").Str, codexprim.LookupHeaderCI(inboundHeaders, "x-codex-parent-thread-id"))
-	externalSessKey, rawParentThread, subagent = applyClaudeSubagentCorrelation(
-		root, inboundHeaders, scan.anchorSeed, bodyDigest, externalSessKey, rawParentThread, subagent,
-	)
 	rawClientThrUUID, rawParentUUID, rawForkedUUID, clientOwnerKey := resolveClientOwnerAndLineageUUIDs(
 		tm, externalSessKey, clientThr, clientSess, clientPCK, rawParentThread, opts.UserID, opts.ApiKeyID, opts.NowMs,
 	)

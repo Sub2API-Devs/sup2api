@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"math"
 	"strconv"
 	"strings"
 
@@ -25,6 +26,7 @@ type SyncActiveTurnWireInput struct {
 	RequestKind          string
 	AuxHelper            bool
 	IncrementalTools     bool
+	HasPreviousResponse  bool
 	NumInputImages       int
 	ApprovalPolicy       string
 	SandboxMode          string
@@ -53,15 +55,15 @@ func (s *Service) SyncActiveTurnWire(in SyncActiveTurnWireInput) {
 		return
 	}
 	in.AuxHelper = isAux
-	p, model, sessSrc, recordTools := s.turns.SyncWireFields(in, metaThreadID, cleanFinalThr, cleanFinalTurn)
-	if recordTools && len(in.ToolExposures) > 0 && codexprim.Supports0180WireFeatures(p.AppVersion) {
+	p, model, sessSrc, exposures, recordTools := s.turns.SyncWireFields(in, metaThreadID, cleanFinalThr, cleanFinalTurn)
+	if recordTools && len(exposures) > 0 && codexprim.Supports0180WireFeatures(p.AppVersion) {
 		now := s.store.Now()
 		s.shards.Record(in.AccountID, now, func(sh *OtelMinuteShard) {
 			sh.RecordToolsRegistered(p, map[string]string{
 				"model":             cmp.Or(model, "gpt-5"),
 				"session_source":    cmp.Or(sessSrc, "cli"),
 				"incremental_tools": strconv.FormatBool(in.IncrementalTools),
-			}, in.ToolExposures, now.UnixNano())
+			}, exposures, now.UnixNano())
 		})
 	}
 	if isAux {
@@ -133,6 +135,39 @@ func (s *Service) RecordToolsRegistered(accountID int64, auth TurnAuthInput, mod
 			"incremental_tools": strconv.FormatBool(incrementalTools),
 		}, exposures, now.UnixNano())
 	})
+}
+
+// BackfillReasoningContext splices missing cached reasoning.encrypted_content blocks into rawBody ([P1-3]).
+func (s *Service) BackfillReasoningContext(
+	ctx context.Context, rawBody []byte, accountID int64, logicalThreadID string, backendQueried bool, missingCalls, missingMsgs []string,
+) []byte {
+	return s.stateMgr.BackfillReasoningContext(ctx, rawBody, accountID, logicalThreadID, backendQueried, missingCalls, missingMsgs)
+}
+
+// RotateSessionSlots clears all pooled SessionSlots and slot-backed SessionRoutes
+// for accountID without disturbing cookies or background telemetry heartbeats.
+func (s *Service) RotateSessionSlots(ctx context.Context, accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.stateMgr.ClearIdleSessionSlots(ctx, accountID, math.MaxInt64, math.MaxInt64)
+}
+
+// AccountRoutingOverride returns the cached workspace routing override ("us" or "us_cr")
+// from local L1 cli:state:<acct_id> with zero network or Redis blocking on the hot path.
+func (s *Service) AccountRoutingOverride(accountID int64) string {
+	if s == nil || accountID <= 0 {
+		return ""
+	}
+	raw, ok := s.store.PeekL1(simstate.KeyClientState(accountID))
+	if !ok || len(raw) == 0 {
+		return ""
+	}
+	var st ClientState
+	if json.Unmarshal(raw, &st) != nil {
+		return ""
+	}
+	return normalizeAccountRoutingOverride(st.AccountRoutingOverride)
 }
 
 // LatestSessionChatModel returns the latest active chat session model observed for accountID, or "".

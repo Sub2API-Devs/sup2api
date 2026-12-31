@@ -90,7 +90,7 @@ func (s *Simulator) Init(ctx context.Context, host pluginsdk.Host) error {
 		OnAccountPlanVerified: s.onPlanVerified,
 	})
 	defAgent := (account.Credentials{}).ResolveAgent(s.settings())
-	svc.SetTelemetryEnabled(s.settings().EffectiveTelemetryEnabled())
+	svc.SetAnalyticsReporting(s.settings().EffectiveTelemetryEnabled())
 	svc.OnPluginIdentityConfigured(defAgent.UserAgent, defAgent.Originator)
 	if prev := s.svc.Swap(svc); prev != nil {
 		_ = prev.Shutdown(ctx)
@@ -98,9 +98,9 @@ func (s *Simulator) Init(ctx context.Context, host pluginsdk.Host) error {
 	return nil
 }
 
-// Configure updates the effective plugin client identity and stops active owners
-// immediately when telemetry_enabled is switched off.
-func (s *Simulator) Configure(ctx context.Context, settings *persona.Settings) {
+// Configure updates the effective plugin client identity and global optional analytics/OTLP reporting
+// while keeping mandatory client lifecycle handshakes running.
+func (s *Simulator) Configure(_ context.Context, settings *persona.Settings) {
 	svc := s.svc.Load()
 	if svc == nil {
 		return
@@ -109,12 +109,8 @@ func (s *Simulator) Configure(ctx context.Context, settings *persona.Settings) {
 		settings = s.settings()
 	}
 	defAgent := (account.Credentials{}).ResolveAgent(settings)
-	telemetryOn := settings.EffectiveTelemetryEnabled()
-	svc.SetTelemetryEnabled(telemetryOn)
+	svc.SetAnalyticsReporting(settings.EffectiveTelemetryEnabled())
 	svc.OnPluginIdentityConfigured(defAgent.UserAgent, defAgent.Originator)
-	if !telemetryOn {
-		svc.StopAllOwners(ctx)
-	}
 }
 
 // StopBackground aborts in-flight background telemetry HTTP requests immediately

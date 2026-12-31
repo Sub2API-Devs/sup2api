@@ -78,7 +78,7 @@ func (p *IngestPool) completeTurnTelemetry(
 	effReqKind := cmp.Or(strings.TrimSpace(obs.RequestKind), recString(rec, func(r *activeTurnRecord) string { return r.RequestKind }), meta.LastRequestKind)
 	isMemAux := isMemoryConsolidationTurn(effReqKind, sm.threadSrc, sm.subagent)
 
-	if telemetryOn && !isPrewarm && !isMemAux && !failed {
+	if p.sender.IsTelemetryEnabled() && !isPrewarm && !isMemAux && !failed {
 		p.auth.TouchClientLastActive(ctx, obs.AccountID, nowMs)
 	}
 	if isPrewarm || effTurnID == "" || isMemAux || strings.EqualFold(effReqKind, "probe") || (isAux && failed) {
@@ -141,7 +141,7 @@ func (p *IngestPool) completeTurnTelemetry(
 		return
 	}
 	acctID := obs.AccountID
-	p.sender.EnqueueHTTP(acctID, func() { auth.zero() }, func(sctx context.Context) {
+	p.sender.EnqueueAnalyticsHTTP(acctID, func() { auth.zero() }, func(sctx context.Context) {
 		defer auth.zero()
 		_, _ = p.auth.PostAnalyticsEvents(sctx, acctID, auth, payload)
 	})
