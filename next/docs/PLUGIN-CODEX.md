@@ -1826,8 +1826,8 @@ Rust 二进制动态链接构建机的 glibc。要在 Debian Bookworm（glibc 2.
   2. **`include` 字段**：`0.180.0` `core/src/client.rs:1478-1481` 中 `include` 与是否启用 RLite 无关，默认固定输出 `["reasoning.encrypted_content"]`，仅当实验特性 `output_token_replay`（`default_enabled: false`）启用或入站显式请求 `"output.encrypted_content"` 时追加该第 2 项（`rewriteInclude` 1:1 对齐）；
   3. **空 `workspaces` 整键省略**：`0.180.0` `core/src/responses_metadata.rs` 通过 `non_empty_workspaces` + `#[serde(default, skip_serializing_if = "Option::is_none")]` 序列化 `x-codex-turn-metadata`，无工作区或剥离本地路径后**整键省略 `workspaces`**，而非输出空对象 `"workspaces":{}`。
 
-### 79.4 核心内置会话级 `stickyRules` 出厂默认键源补齐（CONTRACTS §169）
+### 79.4 核心内置会话级 `stickyRules` 出厂默认键源与 `anthropic.messages` `metadata.user_id -> prompt_cache_key` 映射（CONTRACTS §169）
 
-- `next/sdk/platforms/openai.json` 的 `openai-prompt-cache-key` 在保留既有会话级键源基础上，按序补齐官方 Codex 连字符请求头与严格会话级体字段：`body:prompt_cache_key` → `header:session-id` → `header:thread-id` → `header:session_id` → `header:conversation_id` → `header:x-session-id` → `body:conversation_id` → `body:metadata.session_id` → `body:metadata.conversation_id` → `body:metadata.thread_id`（**严禁**纳入 `body:user` 或 `body:metadata.user_id` 等静态用户级字段）。
-- `next/sdk/platforms/anthropic.json` 的 `claude-code-session` 在 `body:metadata.user_id` 之后追加 `header:x-claude-code-session-id` 兜底：已携带 `metadata.user_id` 的请求保持既有粘性哈希值零跳变，未带 `metadata.user_id` 但携带 `x-claude-code-session-id` 的请求同样获得精准会话粘性与转换缓存 key。
+- `next/sdk/platforms/openai.json` 的 `openai-prompt-cache-key` 按序精简保留 5 项会话级键源：`body:prompt_cache_key` → `header:session-id` → `header:session_id` → `header:conversation_id` → `header:x-session-id`（**严禁**纳入 `body:user` 或 `body:metadata.user_id` 等静态用户级字段）。
+- `next/sdk/platforms/anthropic.json` 的 `claude-code-session` 在 `body:metadata.user_id` 之后追加 `header:x-claude-code-session-id` 兜底：已携带 `metadata.user_id` 的请求保持既有粘性哈希值零跳变，未带 `metadata.user_id` 但携带 `x-claude-code-session-id` 的请求同样获得精准会话粘性与转换缓存 key；同时 `next/sdk/irconv/canon` 在 `anthropic.messages` 转换到 `openai.responses` 或 `openai.chat` 且 `Service.CacheKey` 为空时，直接将非空 `metadata.user_id` 映射为 `prompt_cache_key`（超过 64 字符取 64 位小写 SHA-256 hex，粘性规则已写入 `Service.CacheKey` 时保持粘性值优先）。
 - 核心网关启动时 `SyncBuiltinDefaults` 自动将新默认值写入未手动编辑过（`customized = false`）的内置规则；曾手动编辑过的内置规则可在控制台“粘性会话”页点击“恢复默认”生效。`codex` 插件 `0.9.10` 无改动、已发布摘要不变。

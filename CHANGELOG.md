@@ -10,7 +10,7 @@
 
 ### codex-hub 与核心内置平台（未上线；无核心与插件数据库迁移，`codex-hub` 自有模式迁移 0004；`codex` 插件 0.9.10 不变）：默认 macOS Desktop 身份、默认关闭可选活动遥测、`isolated_dynamic_tools` 无损封装与默认粘性会话规则
 
-- **`codex-hub` 与内置平台粘性规则**（`PLUGIN-CODEX.md` 第 79 节，CONTRACTS §169、§177.3）：新授权账号默认客户端身份收敛为 `MacOS · Codex Desktop`（支持创建时按系统选择，存量账号不变）；新增全局默认关闭的可选活动上报开关（`telemetry_enabled: false`）与账号级三态覆盖（`telemetry_mode`，迁移 `0004`），强制生命周期握手常驻解耦；废弃第三方请求按 Agent 品牌/标签清洗与合成提示词注入，统一按官方 `codex-rs 0.180.0` `isolated_dynamic_tools` 线协议无损封装，并加固客户端入站遥测与多租户会话血缘隔离；内置 `openai` / `anthropic` 平台补充默认粘性会话键提取规则（`stickyRules`）。
+- **`codex-hub` 与内置平台粘性规则、协议转换 `prompt_cache_key` 映射**（`PLUGIN-CODEX.md` 第 79 节，CONTRACTS §169、§177.3）：新授权账号默认客户端身份收敛为 `MacOS · Codex Desktop`（支持创建时按系统选择，存量账号不变）；新增全局默认关闭的可选活动上报开关（`telemetry_enabled: false`）与账号级三态覆盖（`telemetry_mode`，迁移 `0004`），强制生命周期握手常驻解耦；废弃第三方请求按 Agent 品牌/标签清洗与合成提示词注入，统一按官方 `codex-rs 0.180.0` `isolated_dynamic_tools` 线协议无损封装，并加固客户端入站遥测与多租户会话血缘隔离；内置 `openai` 平台 `openai-prompt-cache-key` 收敛为 5 项会话级键源（`body:prompt_cache_key`、`header:session-id`、`header:session_id`、`header:conversation_id`、`header:x-session-id`），`anthropic` 平台 `claude-code-session` 在 `body:metadata.user_id` 后补充 `header:x-claude-code-session-id`，且 `anthropic.messages` 转 `openai.responses` / `openai.chat` 在未预置会话缓存 key 时直接将非空 `metadata.user_id` 映射为 `prompt_cache_key`（超过 64 字符写 SHA-256）。
 
 ### moderation 0.16.4（2026-12-31 已随核心版本 0.3.35 在 server 与 ec2pool 两套环境上线，尚未晋升 main 发 Release；无核心与插件数据库迁移，可滚动升级；插件协议 4、Host API 11、hostCompat >=0.3.23 <0.4.0 与宿主权限不变）：修复超长文本段缓存死锁及图文混排、后置观察漏缓存
 

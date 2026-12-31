@@ -306,11 +306,21 @@ func readReasoningEffort(v any, path string) (*Reasoning, error) {
 }
 
 // takeOpenAIParams moves the params OpenAI chat and responses both carry
-// under the same name into out.
+// under the same name into out. When an Anthropic messages request carries no
+// cache key (c.Service.CacheKey is unset or empty), its non-empty
+// metadata.user_id becomes prompt_cache_key.
 func takeOpenAIParams(c *Request, out jobject, names ...string) {
 	for _, name := range names {
 		if p, ok := c.take(name); ok {
 			out[name] = p.Value
+		}
+	}
+	if c.Protocol == ProtocolAnthropic || (c.Protocol == "" && c.Platform == PlatformAnthropic) {
+		if ck, _ := out[ParamCacheKey].(string); strings.TrimSpace(ck) == "" {
+			delete(out, ParamCacheKey)
+			if u, _ := out["user"].(string); strings.TrimSpace(u) != "" {
+				out[ParamCacheKey] = strings.TrimSpace(u)
+			}
 		}
 	}
 	if k, ok := out[ParamCacheKey].(string); ok && len(k) > maxOpenAICacheKey {
@@ -320,8 +330,9 @@ func takeOpenAIParams(c *Request, out jobject, names ...string) {
 }
 
 // maxOpenAICacheKey is the longest prompt_cache_key OpenAI takes. A longer
-// key (a session value of the gateway, SetSessionCacheKey) goes as its
-// SHA-256 in hex, 64 characters: the same key for the same value.
+// key (a session value of the gateway, SetSessionCacheKey, or Anthropic
+// metadata.user_id) goes as its SHA-256 in hex, 64 characters: the same key
+// for the same value.
 const maxOpenAICacheKey = 64
 
 // openAIShared are the params with the same name and meaning in OpenAI chat

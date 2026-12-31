@@ -383,10 +383,6 @@
         },
         {
           "type": "header",
-          "name": "thread-id"
-        },
-        {
-          "type": "header",
           "name": "session_id"
         },
         {
@@ -396,22 +392,6 @@
         {
           "type": "header",
           "name": "x-session-id"
-        },
-        {
-          "type": "body",
-          "path": "conversation_id"
-        },
-        {
-          "type": "body",
-          "path": "metadata.session_id"
-        },
-        {
-          "type": "body",
-          "path": "metadata.conversation_id"
-        },
-        {
-          "type": "body",
-          "path": "metadata.thread_id"
         }
       ],
       "ttlSeconds": 3600,
