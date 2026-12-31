@@ -288,9 +288,9 @@ func TestBlockB4567Track2VerbatimTrack1EnvScrubReasoningAndForceSalted(t *testin
 		t.Fatalf("trailing user message misclassified or altered: %s", g.Get("input.7").Raw)
 	}
 
-	// Track 1 official Codex <environment_context> scrubbing (strips <shell_version>, normalizes UTC date & timezone, preserves <cwd>/<shell>).
+	// Track 1 official Codex <environment_context> scrubbing (strips <shell_version>, normalizes UTC date & Etc/UTC timezone, preserves <cwd>/<shell>).
 	envCtxIn := "<environment_context>\n  <cwd>/repo/project</cwd>\n  <shell>bash</shell>\n  <shell_version>7.4.6</shell_version>\n  <shell_version major=\"5\" />\n  <current_date>2026-12-25</current_date>\n  <current_date_utc>2026-12-24</current_date_utc>\n  <timezone>Asia/Shanghai</timezone>\n  <filesystem>workspace-write</filesystem>\n  <network>enabled</network>\n  <subagents>\n    - explorer\n  </subagents>\n</environment_context>"
-	envCtxWant := "<environment_context>\n  <cwd>/repo/project</cwd>\n  <shell>bash</shell>\n  <current_date>2026-12-24</current_date>\n  <timezone>UTC</timezone>\n  <filesystem>workspace-write</filesystem>\n  <network>enabled</network>\n  <subagents>\n    - explorer\n  </subagents>\n</environment_context>"
+	envCtxWant := "<environment_context>\n  <cwd>/repo/project</cwd>\n  <shell>bash</shell>\n  <current_date>2026-12-24</current_date>\n  <timezone>Etc/UTC</timezone>\n  <filesystem>workspace-write</filesystem>\n  <network>enabled</network>\n  <subagents>\n    - explorer\n  </subagents>\n</environment_context>"
 	track1Req := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":%q},{"role":"user","content":"status"}]}`, envCtxIn))
 	_, _, shT1 := shapeTestWithOptions(t, 77, 3, "489dac31-1e60-4600-a1fa-60a6bfea118e", agent, auth, nil, track1Req, nowMs, false, false, true)
 	gT1 := gjson.ParseBytes(shT1.Body)

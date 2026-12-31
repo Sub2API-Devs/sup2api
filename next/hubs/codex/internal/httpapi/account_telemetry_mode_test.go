@@ -330,6 +330,9 @@ func TestDefaultTelemetryOffMandatoryHandshakesPerAccountOnOverrideAndInboundSan
 			t.Fatalf("outbound request leaked caller telemetry/host artifact %q:\nhdrTM=%s\nbody=%s", leak, hdrTMA, upReqA.Body)
 		}
 	}
+	if !strings.Contains(string(upReqA.Body), "<timezone>Etc/UTC</timezone>") {
+		t.Fatalf("outbound request did not normalize <timezone> to Etc/UTC: %s", upReqA.Body)
+	}
 
 	// Trigger owner tick + advance clock past OTLP interval for Account A (effective OFF):
 	// mandatory lifecycle handshakes MUST run, while analytics-events & OTLP metrics stay at ZERO!

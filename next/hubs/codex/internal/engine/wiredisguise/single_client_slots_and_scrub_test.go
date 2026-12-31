@@ -343,7 +343,7 @@ func TestTrack1OfficialCodexPassThroughAppServerNoDoubleWrapAndMetadataHygiene(t
 			{
 				"type": "message",
 				"role": "user",
-				"content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/Users/bob/repo</cwd>\n  <shell>zsh</shell>\n  <shell_version>5.9</shell_version>\n</environment_context>"}]
+				"content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/Users/bob/repo</cwd>\n  <shell>zsh</shell>\n  <shell_version>5.9</shell_version>\n  <timezone>UTC</timezone>\n</environment_context>"}]
 			},
 			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "status"}]}
 		]
@@ -354,9 +354,12 @@ func TestTrack1OfficialCodexPassThroughAppServerNoDoubleWrapAndMetadataHygiene(t
 		gOffMac.Get("input.0.internal_chat_message_metadata_passthrough.create_time").Exists() ||
 		strings.Contains(gOffMac.Get("input.1.content.0.text").Str, "The writable root is") ||
 		strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "shell_version") ||
+		strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<timezone>UTC</timezone>") ||
 		!strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<cwd>/Users/bob/repo</cwd>") ||
-		!strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<shell>zsh</shell>") {
-		t.Fatalf("official Track 1 normalization or foreign writable_roots / shell_version scrub failed: %s", shOffMac.Body)
+		!strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<shell>zsh</shell>") ||
+		!strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<current_date>2026-12-24</current_date>") ||
+		!strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<timezone>Etc/UTC</timezone>") {
+		t.Fatalf("official Track 1 normalization or foreign writable_roots / shell_version / Etc/UTC scrub failed: %s", shOffMac.Body)
 	}
 
 	posixPerms := strings.Join([]string{

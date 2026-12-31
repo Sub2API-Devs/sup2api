@@ -286,6 +286,14 @@ func TestOfficialCodexRSSourceWireParity(t *testing.T) {
 			t.Fatalf("thread_manager.rs missing 0.180.0 isolated_dynamic_tools invariant %q", needle)
 		}
 	}
+	turnCtxBytes, err := os.ReadFile(filepath.Join(codexRS, "core", "src", "session", "turn_context.rs"))
+	if err != nil {
+		t.Fatalf("read core/src/session/turn_context.rs: %v", err)
+	}
+	localTimeBlock := extractRustBlock(t, string(turnCtxBytes), "fn local_time_context()")
+	if !strings.Contains(localTimeBlock, `"`+canonicalEnvTZ+`".to_string()`) {
+		t.Fatalf("turn_context.rs local_time_context() fallback mismatch for canonicalEnvTZ=%q:\n%s", canonicalEnvTZ, localTimeBlock)
+	}
 
 	// 5. Context fragment ContentItemKind strings match codex-rs 0.179.0 (including [P2] F-8 4 new fragments).
 	for _, tc := range []struct {

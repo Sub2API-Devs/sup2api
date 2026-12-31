@@ -352,12 +352,13 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 	if g.Get("text.format.type").Str != "json_schema" || g.Get("text.format.name").Str != "codex_output_schema" || g.Get("text.format.strict").Bool() {
 		t.Fatalf("json_object -> permissive codex_output_schema mismatch: %s", g.Get("text").Raw)
 	}
-	// Check <cwd>, <shell>, <filesystem> preserved while <timezone/> populated <current_date> + <timezone>UTC</timezone>.
+	// Check <cwd>, <shell>, <filesystem> preserved while <timezone/> populated <current_date> + <timezone>Etc/UTC</timezone>.
 	envText := g.Get("input.2.content.0.text").Str
 	if !strings.Contains(envText, "<cwd>/Users/dev/app</cwd>") || !strings.Contains(envText, "<shell>zsh</shell>") ||
 		!strings.Contains(envText, "<filesystem>workspace-write</filesystem>") ||
 		!strings.Contains(envText, "<current_date>2026-08-15</current_date>") ||
-		!strings.Contains(envText, "<timezone>UTC</timezone>") {
+		!strings.Contains(envText, "<timezone>Etc/UTC</timezone>") ||
+		strings.Contains(envText, "<timezone>UTC</timezone>") {
 		t.Fatalf("env_context scrub/populate mismatch: %s", envText)
 	}
 	// Pooled thread timestamp check: new user message create_time <= oldTurn timestamp!

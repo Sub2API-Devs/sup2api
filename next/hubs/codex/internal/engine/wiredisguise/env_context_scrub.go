@@ -7,7 +7,7 @@ import (
 
 const (
 	envContextClose    = "</environment_context>"
-	canonicalEnvTZ     = "UTC"
+	canonicalEnvTZ     = "Etc/UTC"
 	isoDateValueLength = len("2006-01-02")
 )
 
@@ -43,7 +43,8 @@ func scrubEnvironmentContextBlocks(text string, nowMs int64) string {
 
 // scrubSingleEnvContextBlock preserves only official 0.180.0 child tags (<cwd>, <shell>,
 // <current_date>, <timezone>, <filesystem>, <network>, <subagents>, and multi-env wrappers),
-// stripping <shell_version>/extension tags and normalizing <current_date>/<timezone> to UTC.
+// stripping <shell_version>/extension tags and normalizing <current_date> to UTC YYYY-MM-DD
+// and <timezone> to IANA "Etc/UTC" (codex-rs/core/src/session/turn_context.rs:1079).
 func scrubSingleEnvContextBlock(block string, nowMs int64) string {
 	out := stripEnvContextTag(block, "shell_version")
 	hasCurrentDate := hasEnvContextTag(out, "current_date")
