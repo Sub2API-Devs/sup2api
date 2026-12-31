@@ -156,6 +156,13 @@ func (r *remote) callContext(ctx context.Context, endpointID string) *pluginv1.C
 
 type remoteInbound struct{ r *remote }
 
+// requestTook is the elapsed duration of a timed request call, at least 1ns so
+// sub-tick calls on coarse monotonic clocks (Windows) do not hit Health.note's
+// zero sentinel reserved for untimed reply streams.
+func requestTook(start time.Time) time.Duration {
+	return max(time.Since(start), time.Nanosecond)
+}
+
 // Parse implements Inbound. The plugin's rejection is the request's fault;
 // anything else that fails is the converter's.
 func (in remoteInbound) Parse(ctx context.Context, input ParseInput) (*Request, []Loss, error) {
@@ -170,7 +177,7 @@ func (in remoteInbound) Parse(ctx context.Context, input ParseInput) (*Request, 
 	case err != nil:
 		return nil, nil, r.failed(ctx, SideInbound, "parse", overdue(lctx, err))
 	case out.GetRejectReason() != "":
-		r.Health.note(r.provider(SideInbound), false, time.Since(start))
+		r.Health.note(r.provider(SideInbound), false, requestTook(start))
 		return nil, nil, &RequestError{Cause: errors.New(out.GetRejectReason())}
 	case out.GetRequest() == nil:
 		return nil, nil, r.failed(ctx, SideInbound, "parse", errors.New("neither a request nor a reject reason"))
@@ -179,7 +186,7 @@ func (in remoteInbound) Parse(ctx context.Context, input ParseInput) (*Request, 
 	if err != nil {
 		return nil, nil, r.failed(ctx, SideInbound, "parse", err)
 	}
-	r.Health.note(r.provider(SideInbound), false, time.Since(start))
+	r.Health.note(r.provider(SideInbound), false, requestTook(start))
 	// The request is of the converter's protocol, whatever it wrote.
 	req.Protocol, req.Platform = r.Converter.Protocol, r.platform
 	lost := append(irwire.DecodeLosses(out.GetLosses()), env.Losses...)
@@ -230,12 +237,12 @@ func (out remoteOutbound) Build(ctx context.Context, req *Request, opt BuildOpti
 	var refused *core.Error
 	switch {
 	case errors.As(err, &refused) && refused.Code == core.ErrInvalidArgument.Code:
-		r.Health.note(r.provider(SideOutbound), false, time.Since(start))
+		r.Health.note(r.provider(SideOutbound), false, requestTook(start))
 		return nil, &RequestError{Cause: errors.New(refused.Message)}
 	case err != nil:
 		return nil, r.failed(ctx, SideOutbound, "build", overdue(lctx, err))
 	}
-	r.Health.note(r.provider(SideOutbound), false, time.Since(start))
+	r.Health.note(r.provider(SideOutbound), false, requestTook(start))
 	if built.GetPathSuffix() != "" || len(built.GetHeaders()) > 0 {
 		// The account's plugin builds the upstream request from the body
 		// alone: there is nowhere to hand it a path suffix or headers yet.

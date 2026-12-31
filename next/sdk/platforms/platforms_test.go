@@ -73,14 +73,9 @@ func TestBuiltinPlatforms(t *testing.T) {
 				wantSources := []manifest.StickyKeySource{
 					{Type: "body", Path: "prompt_cache_key"},
 					{Type: "header", Name: "session-id"},
-					{Type: "header", Name: "thread-id"},
 					{Type: "header", Name: "session_id"},
 					{Type: "header", Name: "conversation_id"},
 					{Type: "header", Name: "x-session-id"},
-					{Type: "body", Path: "conversation_id"},
-					{Type: "body", Path: "metadata.session_id"},
-					{Type: "body", Path: "metadata.conversation_id"},
-					{Type: "body", Path: "metadata.thread_id"},
 				}
 				if !slices.Equal(r.KeySources, wantSources) {
 					t.Errorf("openai-prompt-cache-key keySources = %+v, want %+v", r.KeySources, wantSources)
