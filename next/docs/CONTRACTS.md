@@ -12134,6 +12134,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
   - IANA 名要带 `/`，或者是 `UTC`；`Local`、`CST`、`UTC+8` 等返回 400。发给上游时 `UTC` 写成 `Etc/UTC`。
   - 服务器时区在启动时取一次：环境变量 `TZ` → `/etc/localtime` 指向的时区 → `Etc/UTC`。容器没设 `TZ` 时通常是 `Etc/UTC`。
   - 接口字段：设置的 `timezone` 和只读的 `server_timezone`（服务器时区的实际值，提交时忽略）；账号的 `timezone`、`proxy_timezone`（查到的代理时区，空串为未知）和 `effective_timezone`（当前生效值）。`PATCH /api/v1/accounts/:id` 接受 `timezone`，只改它不影响账号的会话。
+  - WebSocket 连接沿用建连时的时区：中途改了账号或全局时区，或者查到了新的代理时区，重连后才生效；日期仍按每次请求的当前时间计算。HTTP 请求从下一个开始生效。
 - **存量账号的时区不变**：迁移 `0005` 把升级前已有的账号写成 `Etc/UTC`，即它们原来发出的值，所以升级不改变发给上游的时区，也不触发查询。之后可以逐个改成其他取值。
 - **查询代理时区**：`codex-hub` 在后台经传输桥、走该账号的代理访问 `https://ipwho.is/`，请求不带账号和客户端身份信息。
   - 启动时、每 10 分钟、账号新建或修改后各跑一遍，只查跟随代理、并且换了代理或还没查到的账号。没有代理不发查询。
