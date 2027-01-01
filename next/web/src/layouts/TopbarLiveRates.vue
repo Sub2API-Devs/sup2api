@@ -6,8 +6,8 @@ export const LIVE_RATES_POLL_MS = 5000
 <script setup lang="ts">
 // The whole site's concurrency, RPM and TPM in the top bar, on every page; the
 // hover card gives the exact figures. Mounted only for holders of
-// usage:all:read (AppTopbar), so nobody else polls. The last figures stay
-// until the next answer; '—' (never 0) stands for counters not read.
+// usage:all:read on a screen of 768px or wider (AppTopbar), so nobody else
+// polls. The last figures stay until the next answer; '—' (never 0) stands for counters not read.
 import { onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
@@ -53,9 +53,9 @@ const formatRate = (v: number | undefined) => (v === undefined || !Number.isFini
 </script>
 
 <template>
-  <STooltip variant="card" placement="bottom" :delay="150" max-width="22rem" class="hidden shrink-0 sm:inline-flex">
+  <STooltip variant="card" placement="bottom" :delay="150" max-width="22rem" class="hidden shrink-0 md:inline-flex">
     <span
-      class="inline-flex h-7 items-center gap-2 whitespace-nowrap rounded-md border border-line bg-surface-2/80 px-2.5 text-xs font-medium tabular-nums text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:bg-dark-800/70"
+      class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-surface-2/80 px-2 text-xs font-medium tabular-nums text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:bg-dark-800/70 lg:gap-2 lg:px-2.5"
       role="group"
       tabindex="0"
       :aria-label="t('nav.liveRates.label')"

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { defineComponent } from 'vue'
+import { defineComponent, h, ref, type Component } from 'vue'
+import { provideViewport } from '@sub2api/ui'
 import { i18n } from '@/i18n'
 import type { Me, RateLive, UsageLive } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
@@ -29,7 +30,7 @@ function setVisibility(v: DocumentVisibilityState) {
 }
 
 const Page = defineComponent({ template: '<div />' })
-async function mountShell(component: typeof AppTopbar | typeof AppLayout, me: Partial<Me>) {
+async function mountShell(component: Component, me: Partial<Me>) {
   const auth = useAuthStore()
   auth.me = { email: 'a@x', roles: [], permissions: [], ...me } as unknown as Me
   auth.balance = '853423.06'
@@ -92,6 +93,30 @@ describe('who sees the live rates', () => {
   it('stops asking once the permission is withdrawn', async () => {
     const { wrapper } = await mountShell(AppTopbar, { permissions: ['usage:all:read'] })
     useAuthStore().me = { email: 'a@x', roles: [], permissions: [] } as unknown as Me
+    await vi.advanceTimersByTimeAsync(LIVE_RATES_POLL_MS * 4)
+    expect(wrapper.find(PILL).exists()).toBe(false)
+    expect(answer).toHaveBeenCalledTimes(1)
+  })
+
+  it('neither mounts nor asks on a phone screen, and reads at once when it widens', async () => {
+    const compact = ref(true)
+    const Shell: Component = {
+      setup() {
+        provideViewport({ compact })
+        return () => h(AppTopbar)
+      }
+    }
+    const { wrapper } = await mountShell(Shell, { permissions: ['usage:all:read'] })
+    await vi.advanceTimersByTimeAsync(LIVE_RATES_POLL_MS * 4)
+    expect(wrapper.find(PILL).exists()).toBe(false)
+    expect(answer).not.toHaveBeenCalled()
+
+    compact.value = false
+    await flushPromises()
+    expect(figures(wrapper)).toEqual(['3', '19', '99.3K'])
+    expect(answer).toHaveBeenCalledTimes(1)
+
+    compact.value = true
     await vi.advanceTimersByTimeAsync(LIVE_RATES_POLL_MS * 4)
     expect(wrapper.find(PILL).exists()).toBe(false)
     expect(answer).toHaveBeenCalledTimes(1)
