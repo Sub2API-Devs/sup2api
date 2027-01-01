@@ -44,13 +44,14 @@ type Settings struct {
 func DefaultSettings() *Settings {
 	wsOn := true
 	return &Settings{
+		UserAgent:               DefaultUserAgent,
+		Originator:              DefaultOriginator,
 		SessionPoolSize:         codexprim.DefaultSessionPoolSize,
 		SessionTTLMinutes:       codexprim.DefaultSessionTTLMinutes,
 		TurnPoolSize:            codexprim.DefaultTurnPoolSize,
 		TurnTTLMinutes:          codexprim.DefaultTurnTTLMinutes,
 		NativeWebSocketEnabled:  &wsOn,
 		WSMaxConnections:        codexprim.DefaultWSMaxConnections,
-		TelemetryEnabled:        true,
 		EncryptedRectifyEnabled: true,
 		AutoResetThresholdDir:   ThresholdDirGTE,
 		AutoResetDays:           DefaultAutoResetDays,
@@ -64,7 +65,7 @@ func (s *Settings) EffectiveNativeWebSocket() bool {
 
 // EffectiveTelemetryEnabled reports whether client telemetry simulation is enabled.
 func (s *Settings) EffectiveTelemetryEnabled() bool {
-	return s == nil || s.TelemetryEnabled
+	return s != nil && s.TelemetryEnabled
 }
 
 // EffectiveEncryptedRectifyEnabled reports whether encrypted content rectification is enabled.
@@ -172,6 +173,19 @@ var SettingsRules = fieldcheck.Fields{
 	"require_proxy":             fieldcheck.Bool(),
 }
 
+// ParseSubmittedSettings is ParseAndValidateSettings for settings an administrator submits: they
+// may leave the client identity out, but not empty it. Stored settings of earlier versions may.
+func ParseSubmittedSettings(rawJSON []byte) (*Settings, json.RawMessage, error) {
+	s, norm, err := ParseAndValidateSettings(rawJSON)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.UserAgent == "" {
+		return nil, nil, fieldcheck.Check(nil).Add("user_agent", "required", "user_agent is required / user_agent 不能为空").Err()
+	}
+	return s, norm, nil
+}
+
 func migrateLegacy08Settings(m map[string]any) bool {
 	legacyWS, ok := m["native_websocket"]
 	if !ok {
@@ -217,6 +231,9 @@ func ParseAndValidateSettings(rawJSON []byte) (*Settings, json.RawMessage, error
 	s := DefaultSettings()
 	if err := decodeSettingsStruct(marshaled, s, invalidJSON); err != nil {
 		return nil, nil, err
+	}
+	if _, named := m["originator"]; !named && m["user_agent"] != nil {
+		s.Originator = "" // follows the User-Agent, not the default one
 	}
 	autoChanged, err := applyAutomationSettings(s, m)
 	if err != nil {

@@ -67,7 +67,7 @@ func (p *Plugin) Configure(ctx context.Context, cfg pluginsdk.Config) error {
 // ValidateSettings validates submitted plugin settings, pushes explicit remote-owned settings
 // to codex-hub when present and configured, and normalizes local DB storage down to connection-only JSON.
 func (p *Plugin) ValidateSettings(ctx context.Context, cfg pluginsdk.Config) (json.RawMessage, error) {
-	s, norm, err := persona.ParseAndValidateSettings(cfg.JSON)
+	s, norm, err := persona.ParseSubmittedSettings(cfg.JSON)
 	if err != nil {
 		return nil, err
 	}

@@ -45,7 +45,7 @@ func TestDefaultAgentProxyTicketCredentialsAndTwoWaySync(t *testing.T) {
 	if defAg.UserAgent != persona.DefaultUserAgent || defAg.Originator != persona.DefaultOriginator {
 		t.Fatalf("default agent = %+v", defAg)
 	}
-	h.settings.UserAgent = "codex-tui/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color (codex-tui; 0.179.0)"
+	h.settings.UserAgent, h.settings.Originator = "codex-tui/0.179.0 (Ubuntu 24.04; x86_64) xterm-256color (codex-tui; 0.179.0)", ""
 	rCustom := h.Do(http.MethodGet, DefaultAgentPath, nil, nil)
 	mustData(t, rCustom.GetBody(), &defAg)
 	if defAg.Originator != "codex-tui" || !strings.Contains(defAg.UserAgent, "0.180.0") {

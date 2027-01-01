@@ -83,8 +83,6 @@ function mountSettingsWithHub(opts: {
 const remoteLocked = (w: VueWrapper) =>
   w.get('[data-testid="codex-settings-remote-groups"]').attributes('disabled') !== undefined
 const input = (w: VueWrapper, id: string) => w.get(`[data-testid="codex-settings-${id}"]`)
-const pickIdentityMode = (w: VueWrapper, mode: 'host' | 'preset') =>
-  w.get(`[data-testid="codex-settings-ua-mode"] input[value="${mode}"]`).setValue(true)
 
 afterEach(() => {
   unmountCustom()
@@ -95,7 +93,7 @@ afterEach(() => {
 describe('CodexSettings', () => {
   it('saves connection-only { hub_base_url, hub_api_key } locally and pushes edited 15 remote settings via PUT /hub/settings', async () => {
     const { w, core, settings, hubPuts } = await mountSettingsWithHub({ values: {} })
-    expect(w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
+    expect(w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(MAC_DESKTOP_UA)
     expect(settings.value()).toEqual(SETTINGS_DEFAULTS)
     expect(settings.dirty.value).toBe(false)
 
@@ -107,14 +105,13 @@ describe('CodexSettings', () => {
     expect(hubPuts).toEqual([])
     expect(remoteLocked(w)).toBe(false)
     core.puts.length = 0
-    await pickIdentityMode(w, 'preset')
     await input(w, 'session-pool-size').setValue('6')
     await input(w, 'session-ttl-minutes').setValue('180')
     await input(w, 'turn-pool-size').setValue('7')
     await input(w, 'turn-ttl-minutes').setValue('15')
     await input(w, 'native-websocket').setValue(false)
     await input(w, 'ws-max-connections').setValue('4')
-    await input(w, 'telemetry-enabled').setValue(false)
+    await input(w, 'telemetry-enabled').setValue(true)
     await input(w, 'encrypted-rectify-enabled').setValue(false)
     await input(w, 'require-proxy').setValue(true)
     await input(w, 'auto-reset-enabled').setValue(true)
@@ -140,7 +137,7 @@ describe('CodexSettings', () => {
         turn_ttl_minutes: 15,
         native_websocket_enabled: false,
         ws_max_connections: 4,
-        telemetry_enabled: false,
+        telemetry_enabled: true,
         encrypted_rectify_enabled: false,
         require_proxy: true,
         auto_reset_enabled: true,
@@ -154,21 +151,9 @@ describe('CodexSettings', () => {
       hub_base_url: '203.0.113.10:18900',
       hub_api_key: 'cxh_adm_secret_token'
     })
-
-    // Switching back to host default clears user_agent and originator and pushes "" to PUT /hub/settings
-    await pickIdentityMode(w, 'host')
-    expect(settings.value().user_agent).toBe('')
-    expect(settings.value().originator).toBe('')
-    expect(await settings.save()).toBe(true)
-    expect(hubPuts).toHaveLength(2)
-    expect(hubPuts[1]).toMatchObject({
-      user_agent: '',
-      originator: '',
-      session_pool_size: 6
-    })
   })
 
-  it('loads live remote settings via GET /hub/settings on open (preset mode vs host mode "") and does NOT call PUT /hub/settings when only connection fields change', async () => {
+  it('loads live remote settings via GET /hub/settings on open and does NOT call PUT /hub/settings when only connection fields change', async () => {
     const existingRemote: HubRemoteSettings = {
       user_agent: LINUX_CLI_UA,
       originator: 'codex-tui',
@@ -208,7 +193,6 @@ describe('CodexSettings', () => {
       hub_api_key: SECRET_MASK,
       ...existingRemote
     })
-    expect(first.w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(false)
     expect(first.w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(LINUX_CLI_UA)
     expect(cachedAutomationDefaults()).toEqual({
       auto_reset_enabled: true,
@@ -224,7 +208,7 @@ describe('CodexSettings', () => {
     unmountCustom()
     cleanup()
 
-    // 2. Re-open when remote codex-hub is in host mode (user_agent: "", originator: "") even if local DB had stale legacy UA
+    // 2. Re-open when remote codex-hub has the default identity even if local DB had stale legacy UA
     const second = await mountSettingsWithHub({
       values: {
         hub_base_url: 'http://127.0.0.1:18900',
@@ -232,13 +216,13 @@ describe('CodexSettings', () => {
         user_agent: 'stale-local-ua/1.0',
         originator: 'stale-orig'
       },
-      remote: { user_agent: '', originator: '', session_pool_size: 10 }
+      remote: { session_pool_size: 10 }
     })
     expect(second.hubGets).toHaveLength(1)
-    expect(second.settings.value().user_agent).toBe('')
-    expect(second.settings.value().originator).toBe('')
+    expect(second.settings.value().user_agent).toBe(MAC_DESKTOP_UA)
+    expect(second.settings.value().originator).toBe('Codex Desktop')
     expect(second.settings.value().session_pool_size).toBe(10)
-    expect(second.w.find('[data-testid="codex-settings-ua-host-hint"]').exists()).toBe(true)
+    expect(second.w.get('[data-testid="codex-settings-ua-preview-ua"]').text()).toBe(MAC_DESKTOP_UA)
   })
 
   it('shows warning banner when GET /hub/settings reports unreachable codex-hub and clears it once fixed', async () => {
@@ -504,8 +488,6 @@ describe('CodexSettings', () => {
       'settings.clientGroupHint',
       'settings.upstreamIdentity',
       'settings.upstreamIdentityHint',
-      'settings.modeHost',
-      'settings.modePreset',
       'settings.sessionPoolSize',
       'settings.sessionPoolSizeHint',
       'settings.sessionTtlMinutes',
@@ -547,7 +529,7 @@ describe('CodexSettings', () => {
     expect(input(w, 'ws-max-connections').attributes('placeholder')).toBe('8')
     expect(input(w, 'auto-reset-days').attributes('placeholder')).toBe('3')
     expect((input(w, 'native-websocket').element as HTMLInputElement).checked).toBe(true)
-    expect((input(w, 'telemetry-enabled').element as HTMLInputElement).checked).toBe(true)
+    expect((input(w, 'telemetry-enabled').element as HTMLInputElement).checked).toBe(false)
     expect((input(w, 'encrypted-rectify-enabled').element as HTMLInputElement).checked).toBe(true)
     expect((input(w, 'auto-reset-enabled').element as HTMLInputElement).checked).toBe(false)
     expect((input(w, 'auto-credits-enabled').element as HTMLInputElement).checked).toBe(false)
@@ -649,6 +631,8 @@ describe('CodexSettings rules', () => {
     { name: 'Linux CLI User-Agent accepted', set: { user_agent: LINUX_CLI_UA, originator: 'codex-tui' }, ok: true },
     { name: 'macOS Desktop User-Agent accepted', set: { user_agent: MAC_DESKTOP_UA, originator: 'Codex Desktop' }, ok: true },
     { name: 'Windows Desktop User-Agent accepted', set: { user_agent: WIN_DESKTOP_UA, originator: 'Codex Desktop' }, ok: true },
+    { name: 'an empty User-Agent', set: { user_agent: '' }, ok: false },
+    { name: 'an empty originator', set: { originator: '' }, ok: true },
     { name: 'a line break in the User-Agent', set: { user_agent: 'a (Ubuntu)\nb' }, ok: false },
     { name: 'a NUL in the originator', set: { originator: 'a\u0000' }, ok: false },
     { name: 'pool size disabled (0)', set: { session_pool_size: 0 }, ok: true },
@@ -673,7 +657,7 @@ describe('CodexSettings rules', () => {
     { name: 'ws connections max (1024)', set: { ws_max_connections: 1024 }, ok: true },
     { name: 'ws connections below 1', set: { ws_max_connections: 0 }, ok: false },
     { name: 'ws connections over 1024', set: { ws_max_connections: 1025 }, ok: false },
-    { name: 'telemetry disabled', set: { telemetry_enabled: false }, ok: true },
+    { name: 'telemetry enabled', set: { telemetry_enabled: true }, ok: true },
     { name: 'telemetry not a boolean', set: { telemetry_enabled: 'yes' }, ok: false },
     { name: 'encrypted rectify disabled', set: { encrypted_rectify_enabled: false }, ok: true },
     { name: 'encrypted rectify not a boolean', set: { encrypted_rectify_enabled: 'yes' }, ok: false },
