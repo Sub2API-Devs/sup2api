@@ -156,7 +156,7 @@ func shapeBodyMode(
 		d.Delete("service_tier")
 		serviceTier = ""
 	}
-	addDelivery := env.PopulateDefaults && !wantsPlainReasoningSummary(body, root, inboundHeaders, env, hasCodexTurnMeta, profile)
+	addDelivery := env.PopulateDefaults && !wantsPlainReasoningSummary(root, inboundHeaders, env, profile)
 	stripAndApplyTransportFields(d, root, ws, env.EmulateClient, addDelivery, reasoningSummary)
 
 	finalInput := rewriteAndBuildFinalInput(body, inField, atItem, slots, ids, prewarm, isRLite, env.EmulateClient, profile)

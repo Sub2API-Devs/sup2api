@@ -12,7 +12,7 @@
 
 - **`/v1/responses` 可以拿到网页搜索的结果和来源**（`PLUGIN-CODEX.md` §5.2）：出站请求顶层 `tools` 仍带托管 `web_search` 工具（含 `web_search_preview` 写法），并且客户在 `include` 里写 `web_search_call.results` 或 `web_search_call.action.sources` 时，`codex-hub` 把写了的值发给上游，结果随 `web_search_call` 原样返回，HTTP 与 WebSocket 相同。以前这两个值会被过滤。官方 CLI 不会发送这两个值，所以只在客户显式请求时放行；没有写的请求，发给上游的内容不变。
 - **下一轮不重复发送搜索结果**：客户把带 `results`、`action.sources` 的 `web_search_call` 放回 `input` 时，`codex-hub` 去掉这两个字段再发给上游，`id`、`status` 和 `action` 的其他字段按原有规则处理。
-- **`/v1/responses` 可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：第三方客户端在 `reasoning.summary` 写了 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；以前补了它，上游就不返回摘要。HTTP 与 WebSocket 相同。官方 Codex 客户端的请求、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实际执行了网页搜索的那一轮，上游不返回 `reasoning` 项，所以没有摘要。
+- **`/v1/responses` 可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：直接使用 Responses 接口（HTTP 或 WebSocket）的第三方客户端在 `reasoning.summary` 写了 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；以前补了它，上游就不返回摘要。多轮对话带回上一轮的回答、密文或压缩历史时同样有效。从 chat、messages、Gemini 接口转换来的请求、官方 Codex 客户端的请求、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实际执行了网页搜索的那一轮，上游不返回 `reasoning` 项，所以没有摘要。
 
 ### 核心 0.3.37（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：控制台顶栏常驻全站实时并发 / RPM / TPM
 

@@ -53,6 +53,19 @@ func TestReasoningSummaryReachesTheCaller(t *testing.T) {
 	}
 	checkSent("HTTP")
 
+	// The plugin names the protocol the client spoke; a converted request keeps sequential_cutoff.
+	for protocol, native := range map[string]bool{
+		"openai.responses": true, "openai.chat": false, "anthropic.messages": false, "gemini.generate": false,
+	} {
+		status, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, map[string]string{"X-Codex-Hub-Client-Protocol": protocol}, `{`+fields+input+`}`)
+		if status != http.StatusOK {
+			t.Fatalf("%s: %d %s", protocol, status, raw)
+		}
+		if body := <-sent; gjson.GetBytes(body, "stream_options").Exists() == native {
+			t.Errorf("%s: upstream got %s", protocol, body)
+		}
+	}
+
 	overWS := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Codex-Turn-State", "ts-of-the-handshake")
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
