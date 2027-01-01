@@ -158,3 +158,55 @@ func TestLayoutWithoutClientEmulation(t *testing.T) {
 		}
 	}
 }
+
+// A continuation carries only what is new, as in the official client: the Hub adds neither tools nor base instructions of
+// its own. Those the caller repeats are sent again, in the form of the first turn.
+func TestContinuationAddsNothing(t *testing.T) {
+	const (
+		system    = "Act as a reviewer."
+		developer = `developer ["generic.developer_instructions"] ` + system
+		base      = `developer ["model.base_instructions"] ` + system
+		output    = `{"type":"function_call_output","call_id":"call_1","output":"done"}`
+		sent      = "function_call_output call_1 done"
+		tools     = `"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{}}}],`
+		repeated  = `"instructions":"` + system + `",`
+	)
+	u := userInput("hi")
+	for _, tc := range []struct {
+		name, fields string
+		want         []string
+	}{
+		{"user message", inputOf(u), []string{"user hi"}},
+		{"tool output", inputOf(output), []string{sent}},
+		{"nothing new", inputOf(), nil},
+		{"system message first", inputOf(textMessage("system", system), u), []string{developer, "user hi"}},
+		{"developer message first", inputOf(textMessage("developer", system), u), []string{developer, "user hi"}},
+		{"only a system message", `"input":` + textMessage("system", system), []string{developer}},
+		{"repeated tools", tools + inputOf(u), []string{"additional_tools", "user hi"}},
+		{"repeated instructions", repeated + inputOf(output, u), []string{base, sent, "user hi"}},
+		{"both repeated, system message first", tools + repeated + inputOf(textMessage("system", system), u), []string{"additional_tools", base, developer, "user hi"}},
+	} {
+		for name, headers := range map[string]map[string]string{"third party": nil, "turn state": {"x-codex-turn-state": "ts"}, "official": {"x-codex-window-id": "w"}} {
+			got := shapeClientTurn(t, ProtocolResponsesWS, true, headers, `{"model":"gpt-6.2-astra","previous_response_id":"resp_1",`+tc.fields+`}`)
+			if items := outline(got.Get("input")); !slices.Equal(items, tc.want) || got.Get("tools").Exists() {
+				t.Errorf("%s (%s): sent %q, want %q; tools %s", tc.name, name, items, tc.want, got.Get("tools").Raw)
+			}
+		}
+	}
+}
+
+// A developer message is never taken for the system prompt, whoever sends it and on whichever frame.
+func TestDeveloperMessageStaysInPlace(t *testing.T) {
+	want := []string{`developer ["generic.developer_instructions"] Act as a reviewer.`, "user hi"}
+	for _, headers := range []map[string]string{nil, {"x-codex-turn-state": "ts"}, {"x-codex-window-id": "w"}} {
+		for _, frame := range []string{"", `,"generate":false`, `,"previous_response_id":"resp_1"`, `,"tool_choice":{"type":"image_generation"}`} {
+			for _, ws := range []bool{false, true} {
+				got := shapeClientTurn(t, nativeProtocol(ws), ws, headers,
+					`{"model":"gpt-6.2-astra",`+inputOf(textMessage("developer", "Act as a reviewer."), userInput("hi"))+frame+`}`)
+				if items := outline(got.Get("input")); !slices.Equal(items, want) {
+					t.Errorf("%v%s (ws=%v): sent %q", headers, frame, ws, items)
+				}
+			}
+		}
+	}
+}

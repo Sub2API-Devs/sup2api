@@ -156,6 +156,11 @@ func TestOfficialLayout(t *testing.T) {
 	}{
 		{name: "turn metadata", headers: map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}},
 		{name: "compaction metadata", metadata: `,"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"compaction\"}"}`},
+		{name: "memory metadata", headers: map[string]string{"x-codex-turn-metadata": `{"request_kind":"memory"}`}},
+		{name: "prewarm metadata", headers: map[string]string{"x-codex-turn-metadata": `{"request_kind":"prewarm"}`}},
+		{name: "thread title metadata", headers: map[string]string{"x-codex-turn-metadata": `{"request_kind":"thread_title"}`}},
+		{name: "metadata of an unknown kind", headers: map[string]string{"x-codex-turn-metadata": `{"request_kind":"new-kind"}`}},
+		{name: "originator", headers: map[string]string{"originator": "codex_exec"}},
 		{name: "window", headers: map[string]string{"x-codex-window-id": "w"}},
 		{name: "guardian", headers: map[string]string{"x-codex-guardian": "reviewer"}},
 		{name: "memory", headers: map[string]string{"x-openai-memgen-request": "true"}},
