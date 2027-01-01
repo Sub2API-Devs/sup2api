@@ -1125,8 +1125,9 @@ func TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E(t *testing.T) {
 		time.Sleep(30 * time.Millisecond)
 	}
 
-	// 3. Multi-turn HTTP (Node 1 -> Node 2) + Native WebSocket (Node 2) convergence onto the
-	//    exact same session-id, x-codex-window-id, Cookie, and x-codex-turn-state!
+	// 3. Multi-turn HTTP (Node 1 -> Node 2) converges onto the exact same session-id, x-codex-window-id,
+	//    Cookie, and x-codex-turn-state; a native WebSocket turn on Node 2 keeps the Cookie and names one
+	//    session of its own.
 	api1.mustOK(http.MethodPost, "/prices", map[string]any{
 		"model": "gpt-5.4", "mode": "expression", "expression": "p*2 + c*10", "note": "real 2node",
 	})
@@ -1244,8 +1245,8 @@ func TestCodexRealHubTwoNodeConvergenceAndLifecycleSyncE2E(t *testing.T) {
 	wsHS := upWS.HandshakeHeaders
 	wsFrame1 := gjson.ParseBytes(upWS.Frames[0])
 	const wantWSFreshTurnState = "ts-real-ws-cgpt-real-2node"
-	// Known limitation: without a prompt_cache_key or Session-Id from the client, HTTP and WebSocket may
-	// derive different sessions. So the WebSocket session is checked on its own, not against sessID and winID.
+	// Known limitation: without a UUIDv7 prompt_cache_key or a Session-Id from the client, HTTP and WebSocket
+	// may derive different sessions. So the WebSocket session is checked on its own, not against sessID and winID.
 	wsSessID := wsHS.Get("Session-Id")
 	wsWinID := wsSessID + ":0"
 	if uuid.Validate(wsSessID) != nil ||
