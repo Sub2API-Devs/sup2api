@@ -7,9 +7,11 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { usePluginStore } from '@/stores/plugins'
 import { mayOpen } from '@/router/guard'
+import { P } from '@/generated/permissions'
 import { setLocale, currentLocale } from '@/i18n'
 import { formatMoney } from '@/utils/format'
 import ChangePasswordDialog from '@/components/ChangePasswordDialog.vue'
+import TopbarLiveRates from './TopbarLiveRates.vue'
 
 const app = useAppStore()
 const auth = useAuthStore()
@@ -20,6 +22,9 @@ const { t } = useI18n()
 const { compact } = useViewport()
 
 const pwdOpen = ref(false)
+
+// The live rates take the room of the email until the screen is wide: the page title must not be squeezed out.
+const showLiveRates = computed(() => auth.has(P.UsageAllRead))
 
 // The page's own title (its page header's); the route's until the page has given one.
 const title = computed(() => app.pageHead?.title || (route.meta.title ? t(route.meta.title as string) : ''))
@@ -93,10 +98,11 @@ async function logout() {
       </div>
     </div>
 
+    <TopbarLiveRates v-if="showLiveRates" />
     <RouterLink
       v-if="auth.balance !== null"
       to="/me/wallet"
-      class="hidden items-center gap-1.5 rounded-md bg-primary-50 px-2.5 py-1 text-sm font-medium text-primary-700 dark:bg-primary-900/20 dark:text-primary-300 sm:flex"
+      class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-50 px-2.5 py-1 text-sm font-medium tabular-nums text-primary-700 dark:bg-primary-900/20 dark:text-primary-300 sm:flex"
     >
       <SIcon name="balance" class="h-4 w-4" />
       {{ t('nav.balance') }} {{ formatMoney(auth.balance, 2) }}
@@ -111,7 +117,7 @@ async function logout() {
           <span class="flex h-7 w-7 items-center justify-center rounded-full bg-primary-100 text-xs font-semibold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">
             {{ initial }}
           </span>
-          <span class="hidden max-w-[12rem] truncate text-sm text-fg md:block">{{ auth.me?.email }}</span>
+          <span class="hidden max-w-[12rem] truncate text-sm text-fg" :class="showLiveRates ? 'xl:block' : 'md:block'" data-testid="topbar-email">{{ auth.me?.email }}</span>
           <SIcon name="chevron-down" class="h-4 w-4 text-fg-subtle" />
         </button>
       </template>
