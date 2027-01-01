@@ -18,14 +18,8 @@ func isOfficialCodexOriginator(orig string) bool {
 		strings.HasPrefix(lower, "codex ")
 }
 
-const turnStateMarker = "x-codex-turn-state"
-
-func hasCodexMarker(cm gjson.Result, inboundHeaders map[string]string, key string) bool {
-	return strings.TrimSpace(cm.Get(key).Str) != "" || codexprim.LookupHeaderCI(inboundHeaders, key) != ""
-}
-
 // hasOfficialCodexHeaderMarkers looks at the headers and the client_metadata keys only an official client sets.
-// turnStateMarker is not one of them: the Hub returns it to every caller and puts the handshake's value into turns.
+// x-codex-turn-state is not one of them: the Hub returns it to every caller and puts the handshake's value into turns.
 func hasOfficialCodexHeaderMarkers(cm gjson.Result, inboundHeaders map[string]string) bool {
 	if isOfficialCodexOriginator(firstNonEmpty(cm.Get("originator").Str, codexprim.LookupHeaderCI(inboundHeaders, "originator"))) {
 		return true
@@ -37,131 +31,22 @@ func hasOfficialCodexHeaderMarkers(cm gjson.Result, inboundHeaders map[string]st
 		"x-openai-subagent",
 		"x-openai-memgen-request",
 	} {
-		if hasCodexMarker(cm, inboundHeaders, key) {
+		if strings.TrimSpace(cm.Get(key).Str) != "" || codexprim.LookupHeaderCI(inboundHeaders, key) != "" {
 			return true
 		}
 	}
 	return false
 }
 
-func isNativeCodexLeadingItem(elem gjson.Result) bool {
-	if !elem.IsObject() {
-		return false
-	}
-	switch strings.TrimSpace(elem.Get("type").Str) {
-	case "additional_tools", "context_compaction", "compaction", "compaction_summary", "agent_message":
-		return true
-	default:
-		return false
-	}
-}
-
-func joinMessageContentText(content gjson.Result) string {
-	if content.Type == gjson.String {
-		return content.Str
-	}
-	if !content.IsArray() {
-		return ""
-	}
-	var texts []string
-	for _, part := range content.Array() {
-		if t := part.Get("text"); t.Type == gjson.String && t.Str != "" {
-			texts = append(texts, t.Str)
-		}
-	}
-	return strings.Join(texts, "\n") // a single text is not copied
-}
-
-func startsWithOfficialPrefixBlock(text string) bool {
-	trimmed := trimLeadingASCIIWhitespace(text)
-	if isOfficialCodexBaseInstructions(trimmed) {
-		return true
-	}
-	if strings.HasPrefix(trimmed, permissionsInstructionsMarker) && strings.Contains(trimmed, permsBlockClose) {
-		return true
-	}
-	return strings.HasPrefix(trimmed, envContextMarker) && strings.Contains(trimmed, envContextClose)
-}
-
-// hasOfficialCodexInputMarkers reports whether the prompt starts the way official codex-rs writes it. Input items that
-// skip accepts are looked past.
-func hasOfficialCodexInputMarkers(root, inField gjson.Result, skip func(gjson.Result) bool) bool {
-	if isOfficialCodexBaseInstructions(root.Get("instructions").Str) {
-		return true
-	}
-	if inField.Type == gjson.String {
-		return startsWithOfficialPrefixBlock(inField.Str)
-	}
-	first, official := true, false
-	inspect := func(_, item gjson.Result) (more bool) {
-		if skip(item) {
-			return true
-		}
-		official, more = inspectLeadingItem(item, first)
-		first = false
-		return more
-	}
-	if inField.IsArray() {
-		inField.ForEach(inspect)
-	} else {
-		inspect(gjson.Result{}, inField)
-	}
-	return official
-}
-
-// inspectLeadingItem judges one item at the head of input; more means that the next item may still tell.
-func inspectLeadingItem(item gjson.Result, first bool) (official, more bool) {
-	if !item.IsObject() {
-		return false, false
-	}
-	if first && isNativeCodexLeadingItem(item) {
-		return true, false
-	}
-	if typ := strings.TrimSpace(item.Get("type").Str); typ != "" && typ != "message" {
-		return false, false
-	}
-	if item.Get("internal_chat_message_metadata_passthrough").IsObject() || item.Get("encrypted_content").Exists() ||
-		startsWithOfficialPrefixBlock(joinMessageContentText(item.Get("content"))) {
-		return true, false
-	}
-	role := item.Get("role").Str
-	return false, role == "developer" || role == "system"
-}
-
-// isOfficialCodexSender reports whether an official client wrote the request; only then may the prompt text be scrubbed.
-// It ignores what any client may hand back from an earlier answer: previous_response_id, the turn state and output items
-// at the head of a trimmed history. isOfficialCodexTrack1 counts those too, but only picks the layout of the request.
-func isOfficialCodexSender(root, cm, inField gjson.Result, inboundHeaders map[string]string, hasCodexTurnMeta bool) bool {
-	return hasCodexTurnMeta || hasOfficialCodexHeaderMarkers(cm, inboundHeaders) ||
-		hasOfficialCodexInputMarkers(root, inField, func(item gjson.Result) bool {
-			return isReturnedOutputItem(item) || isConfigUpdateItem(item)
-		})
-}
-
-func isReturnedOutputItem(item gjson.Result) bool {
-	return item.Get("role").Str == "assistant" || item.Get("encrypted_content").Exists() ||
-		isCompactionReplayItemType(strings.TrimSpace(item.Get("type").Str))
-}
-
-// isOfficialCodexTrack1 picks the layout: message structure and tools stay as sent (Track 1) instead of being wrapped as
-// isolated_dynamic_tools (Track 2). It does not tell who wrote the text, see isOfficialCodexSender.
-func isOfficialCodexTrack1(
-	root, cm, inField gjson.Result,
-	inboundHeaders map[string]string,
-	env InboundEnvelope,
-	prewarm, isGuardian, memgen, hasCodexTurnMeta, supportsEffortUpdates bool,
-	reqKind string,
-) bool {
-	if !env.PopulateDefaults || !env.EmulateClient || prewarm || env.IsProbe || isGuardian || memgen || hasCodexTurnMeta {
-		return true
-	}
-	if (reqKind != "" && reqKind != "turn") || (env.WebSocket && strings.TrimSpace(env.PreviousResponseID) != "") {
-		return true
-	}
-	return hasOfficialCodexHeaderMarkers(cm, inboundHeaders) || hasCodexMarker(cm, inboundHeaders, turnStateMarker) ||
-		hasOfficialCodexInputMarkers(root, inField, func(item gjson.Result) bool {
-			return !supportsEffortUpdates && isConfigUpdateItem(item) // dropped from the outbound input
-		})
+// isOfficialCodexSender reports whether the request comes from an official client, or from the Hub itself (probes). It
+// decides the layout, the <environment_context> normalization and the reasoning summary default: everything else is third
+// party. It goes by the headers and client_metadata, which guardian and memory requests always have. Top-level base
+// instructions are the one exception in the body: older clients identify themselves only by the originator header, which
+// the core does not forward. Input never counts, as anyone may quote an official prompt there.
+func isOfficialCodexSender(root, cm gjson.Result, inboundHeaders map[string]string, env InboundEnvelope, hasCodexTurnMeta bool) bool {
+	return env.IsProbe || env.HasCodexTurnMetadata || hasCodexTurnMeta ||
+		hasOfficialCodexHeaderMarkers(cm, inboundHeaders) ||
+		isOfficialCodexBaseInstructions(root.Get("instructions").Str)
 }
 
 func findLeadingInputOfficialBase(inField gjson.Result, supportsEffortUpdates bool) int {

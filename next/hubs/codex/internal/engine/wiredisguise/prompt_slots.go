@@ -1,7 +1,6 @@
 package wiredisguise
 
 import (
-	"cmp"
 	"encoding/json"
 	"strings"
 
@@ -11,8 +10,7 @@ import (
 )
 
 type preparedPromptSlots struct {
-	track1Official      bool
-	scrubText           bool // official text only: never a third-party prompt, whatever its layout
+	official            bool
 	slot1Base           []byte
 	slot2Dev            []byte
 	consumedLeadCount   int
@@ -35,20 +33,14 @@ func buildBaseInstructionsItem(threadID, baseText string, responsesLite bool) []
 func preparePromptSlots(
 	d *jsonedit.Doc,
 	src []byte,
-	root, cm, inField gjson.Result,
-	inboundHeaders map[string]string,
+	root, inField gjson.Result,
 	env InboundEnvelope,
 	ids TurnIdentity,
-	prewarm, isGuardian, memgen, hasCodexTurnMeta, officialSender bool,
-	reqKind string,
-	responsesLite, supportsEffortUpdates bool,
+	official, prewarm, responsesLite, supportsEffortUpdates bool,
 ) preparedPromptSlots {
-	res := preparedPromptSlots{normalizeLeadBaseAt: -1}
-	if isOfficialCodexTrack1(root, cm, inField, inboundHeaders, env, prewarm, isGuardian, memgen, hasCodexTurnMeta, supportsEffortUpdates, reqKind) {
-		res.track1Official = true
-		// Guardian and memory requests carry an official marker; the Hub itself wrote the probes.
-		res.scrubText = officialSender || env.IsProbe
-		res.slot1Base = extractTrack1TopInstructions(d, root, ids, res.scrubText, responsesLite)
+	res := preparedPromptSlots{official: official, normalizeLeadBaseAt: -1}
+	if official || !env.EmulateClient {
+		res.slot1Base = extractTrack1TopInstructions(d, root, ids, responsesLite)
 		if len(res.slot1Base) == 0 {
 			res.normalizeLeadBaseAt = findLeadingInputOfficialBase(inField, supportsEffortUpdates)
 		}
@@ -66,6 +58,9 @@ func preparePromptSlots(
 		return res
 	}
 
+	if env.WebSocket && env.PreviousResponseID != "" {
+		return res // only the new items: the system prompt went out in an earlier turn
+	}
 	baseText, residualParts, consumed := extractLeadingSystemBaseInstructions(inField, supportsEffortUpdates)
 	res.consumedLeadCount = consumed
 	if baseText != "" {
@@ -78,7 +73,7 @@ func preparePromptSlots(
 	return res
 }
 
-func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, scrubText, responsesLite bool) []byte {
+func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, responsesLite bool) []byte {
 	instr := root.Get("instructions")
 	if !instr.Exists() {
 		return nil
@@ -87,30 +82,31 @@ func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnId
 	if instr.Type != gjson.String || instr.Str == "" {
 		return nil
 	}
-	cleaned := instr.Str
-	if scrubText {
-		cleaned = scrubForeignPermissionsWritableRoots(cleaned, runtimeOSForSandbox(cmp.Or(ids.ExplicitSandbox, ids.effectiveSandbox())))
-	}
-	if cleaned == "" || (cleaned != instr.Str && strings.TrimSpace(cleaned) == "") {
-		return nil
-	}
-	return buildBaseInstructionsItem(ids.ThreadID, cleaned, responsesLite)
+	return buildBaseInstructionsItem(ids.ThreadID, instr.Str, responsesLite)
 }
 
-func extractLeadingSystemBaseInstructions(inField gjson.Result, supportsEffortUpdates bool) (string, []string, int) {
-	var first gjson.Result
+// extractLeadingSystemBaseInstructions takes the system prompt out of input: its first item, or the second when
+// additional_tools come first. consumed counts the items up to and including it.
+func extractLeadingSystemBaseInstructions(inField gjson.Result, supportsEffortUpdates bool) (baseText string, residualParts []string, consumed int) {
 	if inField.IsObject() {
-		first = inField
-	} else if inField.IsArray() {
-		kept, _ := filterConfigurationUpdates(inField.Array(), supportsEffortUpdates)
-		if len(kept) == 0 {
-			return "", nil, 0
-		}
-		first = kept[0]
-	} else {
+		return parseSystemBaseMessage(inField)
+	}
+	if !inField.IsArray() {
 		return "", nil, 0
 	}
-	return parseSystemBaseMessage(first)
+	kept, _ := filterConfigurationUpdates(inField.Array(), supportsEffortUpdates)
+	lead := 0
+	if len(kept) > 0 && isAdditionalToolsItem(kept[0]) {
+		lead = 1
+	}
+	if lead == len(kept) {
+		return "", nil, 0
+	}
+	baseText, residualParts, consumed = parseSystemBaseMessage(kept[lead])
+	if consumed > 0 {
+		consumed += lead
+	}
+	return baseText, residualParts, consumed
 }
 
 func parseSystemBaseMessage(elem gjson.Result) (string, []string, int) {

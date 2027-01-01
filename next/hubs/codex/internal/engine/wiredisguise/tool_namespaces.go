@@ -2,24 +2,12 @@ package wiredisguise
 
 import (
 	"strings"
-	"time"
 
 	"github.com/tidwall/gjson"
 )
 
 func isHostedWebSearchToolType(lowerTyp string) bool {
-	return lowerTyp == "web_search" || lowerTyp == "web_search_preview" || strings.HasPrefix(lowerTyp, "web_search_preview_") ||
-		isDatedWebSearchToolType(lowerTyp)
-}
-
-// isDatedWebSearchToolType matches a dated version such as web_search_2025_08_26.
-func isDatedWebSearchToolType(lowerTyp string) bool {
-	date, ok := strings.CutPrefix(lowerTyp, "web_search_")
-	if !ok {
-		return false
-	}
-	_, err := time.Parse("2006_01_02", date)
-	return err == nil
+	return lowerTyp == "web_search" || lowerTyp == "web_search_preview" || strings.HasPrefix(lowerTyp, "web_search_preview_")
 }
 
 func isHostedBuiltInToolType(lowerTyp string) bool {
