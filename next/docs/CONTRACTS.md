@@ -619,7 +619,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 
 ### 14.4 接口收尾
 
-- **客户端请求 ID**：网关把客户端 `X-Request-Id`（截断到 128 字符）写入 `UsageRecord.ClientRequestID`；`usage_logs.client_request_id`；管理员使用记录列表/详情返回 `client_request_id`，支持 `?client_request_id=` 精确筛选（只比客户端请求 ID）。`?request_id=` 同时匹配我方请求 ID 和客户端请求 ID（`u.request_id = v OR u.client_request_id = v`，核心 0.1.277 起，§95.4；此前只比我方请求 ID）：使用记录列表、汇总、导出都经 `usage/api.go` 的 `parseFilter`，`/usage` 与 `/me/usage` 相同，自助视图仍限定本人。`client_request_id` 不唯一，一个值可以匹配多行；该列没有索引，所以 `request_id` 只在带 `from` 时才加上客户端请求 ID 那一半（按时间范围扫描，与其它无索引筛选相同）；不带 `from` 时只比我方请求 ID（走唯一索引）。控制台的时间范围总会带 `from`。
+- **客户端请求 ID**：网关把客户端 `X-Request-Id`（截断到 128 字符）写入 `UsageRecord.ClientRequestID`；`usage_logs.client_request_id`；管理员使用记录列表/详情返回 `client_request_id`，支持 `?client_request_id=` 精确筛选（只比客户端请求 ID）。`?request_id=` 同时匹配我方请求 ID 和客户端请求 ID（`u.request_id = v OR u.client_request_id = v`，核心 0.1.277 起，§95.4；此前只比我方请求 ID）：使用记录列表、汇总、导出都经 `usage/api_filter.go` 的 `parseFilter`，`/usage` 与 `/me/usage` 相同，自助视图仍限定本人。`client_request_id` 不唯一，一个值可以匹配多行；该列没有索引，所以 `request_id` 只在带 `from` 时才加上客户端请求 ID 那一半（按时间范围扫描，与其它无索引筛选相同）；不带 `from` 时只比我方请求 ID（走唯一索引）。控制台的时间范围总会带 `from`。
 - **`GET/PUT /settings/gateway`**（`settings:read` / `settings:manage`，网关负责）：`{max_attempts, platform_call_timeout_ms, default_hook_timeout_ms}`，校验范围 1–10、100–30000、50–2000。发布失败策略后 `max_attempts` 由失败策略接管：写入与当前值不同时 409，相同（GET 的结果原样写回）照常保存（§58）。`max_request_body_mb`（请求体上限，1–1024，默认 256）、`max_inflight_body_mb`（在途请求体总预算，0–65536，默认 0 不限）与“平台调用超时”的含义见 §111。`plugin_answer_idle_timeout_ms`、`converter_call_timeout_ms`（0 为不限，或 1000–3600000，默认 0）见 §151.5。自动禁用设置是独立接口 `/settings/auto-disable`，见 §42.2。
 - 前端此前提出的缺失接口说明见 §15（按后端现状整理）。
 
@@ -677,10 +677,10 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 | GET `/accounts` | 分页 | `plugin_key`、`type`、`status`、`group_id`（整数）、`q`（名称 ILIKE；纯数字（可带一个前导 `#`）且能解析成 int64 时还匹配账号 ID，与 `/lookup/account` 一致）、`mine`、`created_by`、`owner_id`、`subordinates`（§103.4） | `created_at` 倒序，再 `id` 倒序（§18.3；与调度顺序无关）；`q` 按 ID 精确命中的账号排在最前 | `account/handlers.go` |
 | GET `/proxies` | 分页 | `q`（名称或主机 ILIKE）、`status` | `id` 升序 | `proxy/proxy.go` |
 | GET `/prices` | 分页 | `mode`（`visual`\|`expression`，§131）、`source`（`admin`\|`plugin_default`）、`plugin_key`、`enabled`、`q`（`model` 或 `note` ILIKE） | `model`、`source`、`plugin_key`（NULL 在前）、`id` | `billing/prices.go` |
-| GET `/usage` | 分页 | `user_id`、`api_key_id`、`group_id`、`account_id`（整数）；`model`、`platform`、`billing_status`、`client_request_id`、`account_type`（精确匹配）；`request_id`（我方请求 ID 或客户端请求 ID，精确匹配，§14.4）；`success`；`from`、`to` | `created_at` 倒序，再 `id` 倒序 | `usage/api.go` |
-| GET `/me/usage` | 分页 | 限定当前用户；`api_key_id`、`group_id`、`model`、`platform`、`billing_status`、`request_id`（同上）、`client_request_id`、`success`、`from`、`to`（**不支持** `user_id`、`account_id`、`account_type`） | 同上 | `usage/api.go` |
-| GET `/usage/summary` | 不分页 | 同 `/usage` 的全部筛选参数，加 `group_by=day\|model\|user\|ip`（默认 `day`）；未给 `from` 时默认最近 30 天 | 按 `key` 升序；`ip` 按请求数倒序、最多 100 项 | `usage/api.go` |
-| GET `/me/usage/summary` | 不分页 | 限定当前用户；同 `/me/usage` 的筛选参数，加 `group_by=day\|model\|ip`（`user` 返回 400）；未给 `from` 时默认最近 30 天 | 同上 | `usage/api.go` |
+| GET `/usage` | 分页 | `user_id`、`api_key_id`、`group_id`、`account_id`（整数）；`model`、`platform`、`billing_status`、`client_request_id`、`account_type`（精确匹配）；`request_id`（我方请求 ID 或客户端请求 ID，精确匹配，§14.4）；`success`；`from`、`to` | `created_at` 倒序，再 `id` 倒序 | `usage/api_detail.go` |
+| GET `/me/usage` | 分页 | 限定当前用户；`api_key_id`、`group_id`、`model`、`platform`、`billing_status`、`request_id`（同上）、`client_request_id`、`success`、`from`、`to`（**不支持** `user_id`、`account_id`、`account_type`） | 同上 | `usage/api_detail.go` |
+| GET `/usage/summary` | 不分页 | 同 `/usage` 的全部筛选参数，加 `group_by=day\|model\|user\|ip`（默认 `day`）；未给 `from` 时默认最近 30 天 | 按 `key` 升序；`ip` 按请求数倒序、最多 100 项 | `usage/api_summary.go` |
+| GET `/me/usage/summary` | 不分页 | 限定当前用户；同 `/me/usage` 的筛选参数，加 `group_by=day\|model\|ip`（`user` 返回 400）；未给 `from` 时默认最近 30 天 | 同上 | `usage/api_summary.go` |
 | GET `/ledger` | 分页 | `user_id`（整数）、`kind`（`usage`\|`admin_adjust`\|`plugin_credit`\|`plugin_debit`\|`refund`）、`from`、`to` | `id` 倒序 | `billing/balance.go` |
 | GET `/me/ledger` | 分页 | 限定当前用户；`kind`、`from`、`to` | `id` 倒序 | `billing/balance.go` |
 | GET `/plugins` | 分页 | 无 | `key` 升序 | `plugin/api/plugins.go` |
@@ -3571,7 +3571,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - **全有或全无**：两个脚本都先检查全部维度再写入，维度个数由 `#KEYS` 决定，脚本里没有业务名。任一维度超限时，其他维度不占槽、不计 RPM、不预占 TPM。
 - **429 文案统一**，不透露是哪一级超限：并发超限为 `too many concurrent requests`，`Retry-After: 5`；RPM / TPM 超限为 `rate limit exceeded: too many requests or tokens per minute`，`Retry-After` 取各超限维度等待时间的最大值（向上取整，至少 1 秒），按它重试不会再被另一级拒绝。WebSocket 回同样的错误事件，连接保持。
 - WebSocket 空闲连接不占 `user`、`apikey`、`global` 槽，只在一轮进行中占用；连接数另计（`ws`）。
-- 列表与仪表盘概览（§66.2、§66.6）的 `live` 统一由 `ratelimit.ReadLive` 读取：窗口与并发槽并行读，任一失败记 WARN 并省略 `live`。
+- 列表、仪表盘概览（§66.2、§66.6）与顶栏（`GET /usage/live`，§66.6）的 `live` 统一由 `ratelimit.ReadLive` 读取：窗口与并发槽并行读，任一失败记 WARN 并省略 `live`。
 
 ## 61. API Key 的额度（2026-10-26，用户要求，同样由创建者设置）
 
@@ -3657,7 +3657,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 ## 66. 统计接口：时区、小时粒度、合计行与概览（2026-10-27，用户要求参照 sub2api 重做统计界面）
 
-实现：`usage/api.go`（summarize）、`usage/stats.go`。统计一律现查 `usage_logs`，不写任何日志、不建汇总表。
+实现：`usage/api_summary.go`（summarize）、`usage/stats.go`。统计一律现查 `usage_logs`，不写任何日志、不建汇总表。
 
 ### 66.1 `GET /usage/summary`、`GET /me/usage/summary` 的扩展
 
@@ -3738,6 +3738,18 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - `accounts`（`account:read`）：未删除的账号数；`available` 是 `status='active'` 且可调度；`auto_disabled` 是控制台的"自动禁用"（`auto_disabled`、遗留的 `error`、启用但不可调度），`disabled` 是手动禁用（2026-10-30 起，原 `error` 字段改名）。全部是 COUNT，不受列表分页影响。
 - `live`（核心 0.3.36）：形状同 66.2，是全站合计，取自 `global` 维度（§60.5），不进缓存（66.3）。账号侧概览 `/account-usage/overview` 只覆盖部分账号，不返回 `live`，以免泄露全站流量。
 - 进程内缓存，见 66.3（它扫描全部用户近 30 天的行）。
+
+**`GET /usage/live`（`usage:all:read`，核心 0.3.37）**：全站实时并发、RPM、TPM，供控制台顶栏轮询。实现：`usage/live.go`。
+
+```json
+{"live":{"rpm":42,"tpm":18500,"concurrency":7}}
+```
+
+- `live` 与上面 `GET /usage/overview` 的 `live` 同一来源、同一形状：用 `ratelimit.ReadLive` 读 `global` 维度（§60.5），空闲时三项都是 0。没有参数。
+- 处理函数只读 Valkey，不查 PostgreSQL，也不经过 66.3 的缓存；响应带 `Cache-Control: no-store`。
+- 读不到 Valkey 时仍是 200，省略 `live`（`{"data":{}}`），并记 WARN。
+- 没有 `usage:all:read` 返回 403 `permission_denied`，只有自助权限或账号侧权限（`usage:account:read`）的用户看不到全站流量。
+- 控制台顶栏在余额胶囊左侧常驻「并发 / RPM / TPM」胶囊，只对持有 `usage:all:read` 的用户渲染和轮询；标签页隐藏时暂停，切回时立即刷新。
 
 **`group_by=upstream_model`**：管理员的 `/usage/summary` 可按上游实际模型分组；自助接口返回 400，与 `user` 相同。
 
@@ -7206,7 +7218,7 @@ ORDER BY group_id, segment_id NULLS FIRST, model NULLS FIRST;
 
 ### 98.2 接口：`attempt_trail`
 
-`GET /usage`、`/me/usage`（列表）、`GET /usage/:id`、`/me/usage/:id`（详情）的每条记录多一个字段 `attempt_trail`：对象；只发了一次的请求和本功能之前的旧行为 `null`。列表 SQL 取 `CASE WHEN u.attempts > 1 THEN u.anomalies->>'attempts' END`，服务端解析后按调用者裁剪再输出（`usage/api.go` 的 `shapeTrail` / `trailViewFor`），解析不了的整个丢弃（`null`），不会原样泄出。
+`GET /usage`、`/me/usage`（列表）、`GET /usage/:id`、`/me/usage/:id`（详情）的每条记录多一个字段 `attempt_trail`：对象；只发了一次的请求和本功能之前的旧行为 `null`。列表 SQL 取 `CASE WHEN u.attempts > 1 THEN u.anomalies->>'attempts' END`，服务端解析后按调用者裁剪再输出（`usage/api_redact.go` 的 `shapeTrail` / `trailViewFor`），解析不了的整个丢弃（`null`），不会原样泄出。
 
 | 调用者 | 每步保留 |
 |---|---|
