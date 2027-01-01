@@ -180,7 +180,10 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 说明：
 
-- **不算官方标记的内容**：`x-codex-turn-state`（请求头和 `client_metadata` 里都一样，客户可能把它传回来，上游握手返回时 Hub 也会把它写进首帧的 `client_metadata`）、`previous_response_id`、WebSocket 预热，以及 `input` 里的任何内容（压缩项、`encrypted_content`、照抄的官方提示词）。第三方请求带这些时仍走 Track 2，带完整历史的请求与首轮形式一致。
+- **不算官方标记的内容**：`x-codex-turn-state`（请求头和 `client_metadata` 里都一样，客户可能把它传回来，上游握手返回时 Hub 也会把它写进首帧的 `client_metadata`）、`previous_response_id`、WebSocket 预热，以及 `input` 里的任何内容（压缩项、`encrypted_content`、照抄的官方提示词）。第三方请求带这些时仍走 Track 2。
+- **第三方系统提示词的位置**：没有顶层 `instructions` 时，`system` 消息排在 `input` 最前，或紧跟在开头的 `additional_tools` 后面，才提升为 `model.base_instructions`；带完整历史的请求满足这个条件时，与首轮形式一致。前面还有压缩项或助手消息时，它留在原位，只把角色改为 `developer`。
+- **第三方 `input` 开头的 `developer` 消息一律不提升**，即使内容像官方指令。客户自己已标 `model.base_instructions`、内容又以官方基座指令开头的，标记保留。
+- **官方请求同时有两处官方基座指令时**：顶层 `instructions` 作为基座指令发送；`input` 里那条如果客户端已标 `model.base_instructions`，标记保留。
 - **续接帧例外**：带 `previous_response_id` 的 WebSocket 续接帧只含增量，第一条是 `system` 消息时不提升为 `model.base_instructions`，只把角色改为 `developer`。
 - **已知差别**：客户在续接帧里重复传 `tools` 或 `instructions` 时，Hub 会再加一条 `additional_tools` 或基座指令，官方客户端不会重发。这是原有行为，没有改。
 - **旧版官方客户端**：没有头和元数据标识、顶层 `instructions` 又不是官方基座指令的（例如用了自定义指令），按第三方处理。官方 0.180.0 每个请求都带标识，不受影响。
