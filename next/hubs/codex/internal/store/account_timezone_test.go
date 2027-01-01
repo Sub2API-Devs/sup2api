@@ -23,6 +23,7 @@ func TestMigration0005KeepsExistingAccountsInUTC(t *testing.T) {
 	st := openTestStore(t, nil)
 	ctx, db := context.Background(), st.DB()
 	old := saveTimezoneAccount(t, st, store.UpsertAccountInput{Name: "old", ProxyURL: "http://198.51.100.9:8080"})
+	direct := saveTimezoneAccount(t, st, store.UpsertAccountInput{Name: "old without a proxy"})
 
 	again := func() {
 		t.Helper()
@@ -45,8 +46,10 @@ func TestMigration0005KeepsExistingAccountsInUTC(t *testing.T) {
 		t.Fatal(err)
 	}
 	again()
-	if got := zoneOf(old.ID); got != (store.AccountTimezoneState{Timezone: "Etc/UTC"}) {
-		t.Errorf("existing account = %+v", got)
+	for _, id := range []int64{old.ID, direct.ID} {
+		if got := zoneOf(id); got != (store.AccountTimezoneState{Timezone: "Etc/UTC"}) {
+			t.Errorf("existing account = %+v", got)
+		}
 	}
 
 	fresh := saveTimezoneAccount(t, st, store.UpsertAccountInput{Name: "new"})
@@ -62,9 +65,13 @@ func TestMigration0005KeepsExistingAccountsInUTC(t *testing.T) {
 		t.Errorf("new accounts = %q, %q", fresh.Timezone, byDefault)
 	}
 
+	berlin := "Europe/Berlin"
+	if _, err := st.UpdateAccountFields(ctx, direct.ID, store.AccountPatch{Timezone: &berlin}); err != nil {
+		t.Fatal(err)
+	}
 	again() // a second run changes nothing
-	if a, b := zoneOf(old.ID), zoneOf(fresh.ID); a.Timezone != "Etc/UTC" || b.Timezone != "proxy" {
-		t.Errorf("after a second run: %+v, %+v", a, b)
+	if a, b, c := zoneOf(old.ID), zoneOf(fresh.ID), zoneOf(direct.ID); a.Timezone != "Etc/UTC" || b.Timezone != "proxy" || c.Timezone != berlin {
+		t.Errorf("after a second run: %+v, %+v, %+v", a, b, c)
 	}
 }
 
