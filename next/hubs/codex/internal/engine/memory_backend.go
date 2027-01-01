@@ -168,6 +168,18 @@ func (m *MemoryAccountBackend) UpdateQuotaSnapshot(_ context.Context, accountID 
 	return nil
 }
 
+func (m *MemoryAccountBackend) SaveProxyTimezone(_ context.Context, accountID int64, timezone, proxyFP string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	acc, ok := m.accounts[accountID]
+	if !ok {
+		return ErrAccountNotFound
+	}
+	acc.ProxyTimezone, acc.ProxyTimezoneFP = timezone, proxyFP
+	m.accounts[accountID] = acc
+	return nil
+}
+
 func mergeQuotaSnapshot(prev, next QuotaSnapshotUpdate) QuotaSnapshotUpdate {
 	out := prev
 	if !next.ObservedAt.IsZero() {

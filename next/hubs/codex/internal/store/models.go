@@ -21,6 +21,9 @@ const (
 	AutoModeOn      = "on"
 	AutoModeOff     = "off"
 
+	// TimezoneProxy is the timezone of a new account: that of its proxy.
+	TimezoneProxy = "proxy"
+
 	// ResourceResponses and ResourceImages are the data-plane RBAC resources of codex-hub.
 	ResourceResponses = "responses"
 	ResourceImages    = "images"
@@ -66,6 +69,14 @@ type AccountAutomationState struct {
 	TelemetryMode         string   `gorm:"column:telemetry_mode" json:"telemetry_mode"`
 }
 
+// AccountTimezoneState is the chosen time zone ("proxy", "global" or an IANA name) and the one found for the proxy with
+// the fingerprint ProxyTimezoneFP, "" when unknown.
+type AccountTimezoneState struct {
+	Timezone        string `gorm:"column:timezone" json:"timezone"`
+	ProxyTimezone   string `gorm:"column:proxy_timezone" json:"proxy_timezone"`
+	ProxyTimezoneFP string `gorm:"column:proxy_timezone_fp" json:"-"`
+}
+
 // GPTAccount represents a row in gpt_accounts: the columns every Hub has and the Codex ones.
 type GPTAccount struct {
 	subhubstore.BaseAccount `gorm:"embedded"`
@@ -79,6 +90,7 @@ type GPTAccount struct {
 	PinUserAgentVersion     bool       `gorm:"column:pin_user_agent_version"`
 	AccountQuotaState       `gorm:"embedded"`
 	AccountAutomationState  `gorm:"embedded"`
+	AccountTimezoneState    `gorm:"embedded"`
 }
 
 func (GPTAccount) TableName() string { return "gpt_accounts" }
@@ -121,6 +133,7 @@ type AccountView struct {
 	StatusReason            string     `json:"status_reason"`
 	AccountQuotaState
 	AccountAutomationState
+	AccountTimezoneState
 	TotalRequests       int64      `json:"total_requests"`
 	LastUsedAt          *time.Time `json:"last_used_at,omitempty"`
 	LastError           string     `json:"last_error"`
@@ -208,6 +221,7 @@ type AccountPatch struct {
 	ClearAutoResetDays    bool
 	AutoCreditsMode       *string
 	TelemetryMode         *string
+	Timezone              *string // the caller checks it
 }
 
 // TouchesTransportOrIdentity reports whether p submits any proxy or client identity field.

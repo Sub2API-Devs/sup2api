@@ -97,6 +97,11 @@ func (e *Engine) ValidateSettings(rawJSON []byte) (json.RawMessage, error) {
 	return norm, err
 }
 
+// CheckSubmittedIdentity refuses submitted hub settings that clear the client identity.
+func (e *Engine) CheckSubmittedIdentity(rawJSON []byte) error {
+	return persona.CheckSubmittedIdentity(rawJSON)
+}
+
 // UpdateSettings validates and applies new global persona/telemetry/automation settings live.
 func (e *Engine) UpdateSettings(ctx context.Context, rawJSON []byte) error {
 	s, _, err := persona.ParseAndValidateSettings(rawJSON)
@@ -223,6 +228,7 @@ func (e *Engine) onAccountUpdated(ctx context.Context, accountID int64, resetRun
 		return
 	}
 	e.invalidateCachedUsage(accountID)
+	e.wakeProxyTimezoneLoop()
 	if resetRuntime {
 		e.refresher.Forget(accountID)
 	}

@@ -390,7 +390,7 @@ func TestNormalizeAndParseSettingsConfiguredOriginatorAndUserAgent(t *testing.T)
 		}
 	})
 
-	t.Run("explicit empty originator and user_agent preserved alongside echoed read-only fields", func(t *testing.T) {
+	t.Run("explicit empty originator and user_agent mean the default, not the echoed read-only fields", func(t *testing.T) {
 		raw := []byte(`{
 			"originator":"",
 			"user_agent":"",
@@ -403,7 +403,7 @@ func TestNormalizeAndParseSettingsConfiguredOriginatorAndUserAgent(t *testing.T)
 		if err != nil {
 			t.Fatalf("ParseAndValidateSettings with empty originator: %v", err)
 		}
-		if s.Originator != "" || s.UserAgent != "" {
+		if s.Originator != DefaultOriginator || s.UserAgent != DefaultUserAgent {
 			t.Fatalf("echoed read-only fields overwrote empty canonical fields: %+v", s)
 		}
 		if string(norm) != `{"originator":"","user_agent":""}` {
