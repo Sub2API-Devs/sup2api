@@ -168,7 +168,7 @@ func shapeBodyMode(
 	d.Set("store", []byte("false"))
 	d.Set("stream", []byte("true"))
 	normalizeParallelToolCalls(d, root.Get("parallel_tool_calls"), isRLite)
-	rewriteInclude(d, root.Get("include"))
+	rewriteInclude(d, root.Get("include"), parseBytesReadOnly(normTopTools))
 	d.Set("prompt_cache_key", []byte(strconv.Quote(ids.PromptCacheKey)))
 	d.Set("client_metadata", mergedMeta.ClientMetaJSON)
 
