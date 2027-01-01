@@ -43,8 +43,6 @@ type storedDeviceOAuthSession struct {
 	ExpiresAt    int64  `json:"expires_at"`
 	LastPollMs   int64  `json:"last_poll_ms,omitempty"`
 	OAuthStartInput
-	// AssignedIdentity marks UserAgent and Originator as chosen by the hub for a new account.
-	AssignedIdentity bool `json:"assigned_identity,omitempty"`
 }
 
 // StartDeviceOAuth requests a new OpenAI device code through bridge + ProxyURL and persists the session.
@@ -52,7 +50,6 @@ func (e *Engine) StartDeviceOAuth(ctx context.Context, in OAuthStartInput) (*Dev
 	if err := validateOAuthStartInput(&in); err != nil {
 		return nil, err
 	}
-	assigned := e.assignNewAccountIdentity(&in)
 	agent := (AccountCredentials{UserAgent: in.UserAgent, Originator: in.Originator, PinUserAgentVersion: in.PinUserAgentVersion}).ResolveAgent(e.Settings())
 	reqBody, _ := json.Marshal(map[string]string{"client_id": CodexClientID})
 	status, body, err := e.postRawAuthEndpoint(ctx, in.ProxyURL, agent, e.ep.Auth+"/api/accounts/deviceauth/usercode", "application/json", reqBody)
@@ -84,12 +81,11 @@ func (e *Engine) StartDeviceOAuth(ctx context.Context, in OAuthStartInput) (*Dev
 
 	interval := parseDevicePollInterval(gjson.GetBytes(body, "interval"))
 	sess := storedDeviceOAuthSession{
-		DeviceAuthID:     deviceAuthID,
-		UserCode:         userCode,
-		Interval:         interval,
-		ExpiresAt:        e.now().Add(deviceOAuthSessionTTL).Unix(),
-		OAuthStartInput:  in,
-		AssignedIdentity: assigned,
+		DeviceAuthID:    deviceAuthID,
+		UserCode:        userCode,
+		Interval:        interval,
+		ExpiresAt:       e.now().Add(deviceOAuthSessionTTL).Unix(),
+		OAuthStartInput: in,
 	}
 	sessionID := randomOAuthToken(24)
 	if err := e.saveOAuthSessionJSON(ctx, account.KVDeviceNamespace, sessionID, sess, deviceOAuthSessionTTL); err != nil {
@@ -146,7 +142,7 @@ func (e *Engine) pollDeviceUnderLock(ctx context.Context, sessionID string, in D
 		return nil, err
 	}
 
-	meta := e.resumeOAuthInput(OAuthStartInput{
+	meta := resumeOAuthInput(OAuthStartInput{
 		ProxyURL:            in.ProxyURL,
 		ClearProxy:          in.ClearProxy,
 		AccountID:           in.AccountID,
@@ -155,7 +151,7 @@ func (e *Engine) pollDeviceUnderLock(ctx context.Context, sessionID string, in D
 		UserAgent:           in.UserAgent,
 		Originator:          in.Originator,
 		PinUserAgentVersion: in.PinUserAgentVersion,
-	}, sess.OAuthStartInput, sess.AssignedIdentity)
+	}, sess.OAuthStartInput)
 	if err := e.checkProxyRequired(meta.ProxyURL); err != nil {
 		return nil, err
 	}
@@ -252,6 +248,21 @@ func mergeOAuthInputMeta(in OAuthStartInput) OAuthStartInput {
 	in.UserAgent = strings.TrimSpace(in.UserAgent)
 	in.Originator = strings.TrimSpace(in.Originator)
 	return in
+}
+
+// resumeOAuthInput completes the input of a later login step with what the session was started with.
+func resumeOAuthInput(in, started OAuthStartInput) OAuthStartInput {
+	in = mergeOAuthInputMeta(in)
+	return mergeOAuthInputMeta(OAuthStartInput{
+		ProxyURL:            cmp.Or(in.ProxyURL, started.ProxyURL),
+		ClearProxy:          in.ClearProxy || started.ClearProxy,
+		AccountID:           cmp.Or(in.AccountID, started.AccountID),
+		AccountAPIKey:       cmp.Or(in.AccountAPIKey, started.AccountAPIKey),
+		InstallationID:      cmp.Or(in.InstallationID, started.InstallationID),
+		UserAgent:           cmp.Or(in.UserAgent, started.UserAgent),
+		Originator:          cmp.Or(in.Originator, started.Originator),
+		PinUserAgentVersion: in.PinUserAgentVersion || started.PinUserAgentVersion,
+	})
 }
 
 func describeOAuthErrorBody(status int, body []byte, secrets ...string) string {

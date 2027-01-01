@@ -54,6 +54,9 @@ func (s *Store) buildAccountPatchUpdates(accountID int64, patch AccountPatch) (m
 	if err := applyAutomationPatch(updates, patch); err != nil {
 		return nil, err
 	}
+	if patch.Timezone != nil {
+		updates["timezone"] = *patch.Timezone
+	}
 	return updates, nil
 }
 
@@ -181,6 +184,20 @@ func (s *Store) SaveRefreshedTokens(
 		}
 		return nil
 	})
+}
+
+// SaveProxyTimezone stores the time zone found for the proxy with the fingerprint proxyFP, and nothing else: updated_at
+// keeps telling when the account was edited.
+func (s *Store) SaveProxyTimezone(ctx context.Context, id int64, timezone, proxyFP string) error {
+	res := s.db.WithContext(ctx).Model(&GPTAccount{}).Where("id = ?", id).
+		UpdateColumns(map[string]any{"proxy_timezone": timezone, "proxy_timezone_fp": proxyFP})
+	if res.Error != nil {
+		return fmt.Errorf("store: save proxy time zone of account %d: %w", id, res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // UpdateAccountQuota updates rate-limit window snapshots, reset-credit counts, and Credits balances.

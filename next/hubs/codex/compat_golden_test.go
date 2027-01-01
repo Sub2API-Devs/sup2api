@@ -307,9 +307,9 @@ func TestGoldenDatabaseSchema(t *testing.T) {
 		"casbin_rule": "id ptype v0 v1 v2 v3 v4 v5",
 		"gpt_accounts": "auth_type auto_credits_mode auto_reset_days auto_reset_mode auto_reset_threshold_dir chatgpt_account_id " +
 			"created_at credentials_enc credits_balance credits_has_credits credits_unlimited email id installation_id last_error " +
-			"last_error_at last_used_at name originator pin_user_agent_version plan_type proxy_display proxy_enc quota_5h_percent " +
-			"quota_5h_reset_at quota_7d_percent quota_7d_reset_at reset_credits_available reset_credits_updated_at status " +
-			"status_reason subscription_active_until subscription_verified_at telemetry_mode token_expires_at total_requests updated_at user_agent",
+			"last_error_at last_used_at name originator pin_user_agent_version plan_type proxy_display proxy_enc proxy_timezone proxy_timezone_fp " +
+			"quota_5h_percent quota_5h_reset_at quota_7d_percent quota_7d_reset_at reset_credits_available reset_credits_updated_at status " +
+			"status_reason subscription_active_until subscription_verified_at telemetry_mode timezone token_expires_at total_requests updated_at user_agent",
 		"hub_settings":      "id settings_json updated_at",
 		"schema_migrations": "applied_at version",
 		"users":             "created_at id password_hash role status updated_at username",
@@ -692,9 +692,12 @@ func TestGoldenSettingsAnswersByteForByte(t *testing.T) {
 	g := loadGolden(t)
 	hub := startGoldenHub(t, g, http.NotFoundHandler())
 	ctx, admin := t.Context(), g.Deployment.AdminKey
+	settingsSince097 := strings.NewReplacer(`,"session_pool_size":`, `,"require_proxy":false,"server_timezone":"`+hub.eng.ServerTimezone()+`","session_pool_size":`,
+		`,"turn_pool_size":`, `,"timezone":"server","turn_pool_size":`, `"configured_originator":""`, `"configured_originator":"`+engine.DefaultOriginator+`"`,
+		`"configured_user_agent":""`, `"configured_user_agent":"`+hub.eng.DefaultAgent().UserAgent+`"`)
 	for _, tc := range g.Settings {
-		// Deliberate post-0.9.7 schema addition (require_proxy) and default flip (telemetry_enabled: false when omitted).
-		want := strings.Replace(tc.Answer, `,"session_pool_size":`, `,"require_proxy":false,"session_pool_size":`, 1)
+		// Deliberate since 0.9.7: three additions, the default identity as the configured one, telemetry off by default.
+		want := settingsSince097.Replace(tc.Answer)
 		if !strings.Contains(tc.Submitted, `"telemetry_enabled"`) {
 			want = strings.Replace(want, `"telemetry_enabled":true`, `"telemetry_enabled":false`, 1)
 		}
