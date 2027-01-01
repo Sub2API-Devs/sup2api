@@ -27,9 +27,9 @@
 
 ```sh
 # 镜像
-docker build -f next/hubs/grok/Dockerfile next/ -t grok-hub:latest
+docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/grok/Dockerfile next/ -t grok-hub:latest
 # 只导出单个二进制（宿主机直接运行，要求 glibc 不低于 2.36）
-docker build -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output type=local,dest=out
+docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/grok/Dockerfile next/ --target grok-hub-bin --output type=local,dest=out
 ```
 
 ### 2.2 环境变量

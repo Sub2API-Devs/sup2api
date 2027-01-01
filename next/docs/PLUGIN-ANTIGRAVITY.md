@@ -36,14 +36,14 @@ Hub 显示的 `active`、`rate_limited`、`auth_expired`、`error` 是最近一�
 构建上下文是 `next/`：
 
 ```sh
-docker build -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
+docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest
 ```
 
 - **单容器**：镜像里已装官方 `/usr/local/bin/agy`，不需要另起容器，也不用从宿主机挂载程序。
 - 安装脚本总是取 `agy` 的当前版本。构建日志会打印版本和 SHA-256；要保证重复构建得到同一个版本，用它锁定，对不上时构建失败：
 
   ```sh
-  docker build -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest \
+  docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/antigravity/Dockerfile next/ -t antigravity-hub:latest \
     --build-arg AGY_SHA256=<构建日志里的 sha256>
   ```
 
