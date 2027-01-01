@@ -122,7 +122,7 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 		s.startBridging(cl)
 		return nil
 	}
-	// Each turn is one request of its caller (CONTRACTS §60), capped before
+	// Each turn is one request of its caller (CONTRACTS §60.5), capped before
 	// the hooks run, as on HTTP. An idle session holds nothing.
 	if _, e := cl.admitCaller(ctx); e != nil {
 		return reject(cl, e)

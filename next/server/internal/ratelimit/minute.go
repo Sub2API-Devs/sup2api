@@ -326,7 +326,7 @@ func (m *Minute) ReleaseSession(ctx context.Context, sets []Limits, session Sess
 	}
 	keys = append(keys, m.onceKey(sets[0].Scope, sets[0].ID, "rel"))
 	if err := release.Run(ctx, m.rdb, keys, args...).Err(); err != nil {
-		slog.WarnContext(ctx, "ratelimit: release session", "scope", m.scope, "id", sets[0].ID, "err", err)
+		slog.WarnContext(ctx, "ratelimit: release session", "scope", m.scopeOf(sets[0].Scope), "id", sets[0].ID, "err", err)
 	}
 	// A retry on the same subject must not be refused for its own session.
 	m.forget(sets)

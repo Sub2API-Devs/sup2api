@@ -9,6 +9,10 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
+// errMixedScopes refuses sets whose IDs, the keys of the answer, could name
+// subjects of different scopes.
+var errMixedScopes = errors.New("ratelimit: Reached requires sets of one scope")
+
 // Usage returns the counters of ids.
 func (m *Minute) Usage(ctx context.Context, ids []int64) (map[int64]core.RateUsage, error) {
 	sets := make([]Limits, len(ids))
@@ -45,7 +49,8 @@ func (m *Minute) UsageOf(ctx context.Context, sets []Limits) ([]core.RateUsage, 
 // Reached returns the ids of which a set reached one of its caps for a
 // request with session (Key "" = none). A set at its SPM counts as reached
 // even when it holds the session: that is the session's own question, which
-// ReachedNow asks. Sets without caps are never read.
+// ReachedNow asks. Sets without caps are never read. The answer names subjects
+// by ID alone, so all sets must be of one scope: limits of two are an error.
 func (m *Minute) Reached(ctx context.Context, limits []Limits, session Session) (map[int64]bool, error) {
 	out, atSPM, err := m.reached(ctx, limits, session, m.read)
 	for _, l := range atSPM {
@@ -56,7 +61,7 @@ func (m *Minute) Reached(ctx context.Context, limits []Limits, session Session) 
 
 // ReachedNow is Reached by counters read after the call, which on a Shared
 // copy the callers of the moment still read together, and a set at its SPM
-// passes a session it holds.
+// passes a session it holds. Like Reached it takes the sets of one scope.
 func (m *Minute) ReachedNow(ctx context.Context, limits []Limits, session Session) (map[int64]bool, error) {
 	out, atSPM, err := m.reached(ctx, limits, session, m.readNow)
 	if err != nil {
@@ -80,6 +85,11 @@ func (m *Minute) ReachedNow(ctx context.Context, limits []Limits, session Sessio
 // other sets that are at the SPM session is checked against.
 func (m *Minute) reached(ctx context.Context, limits []Limits, session Session, read func(context.Context, []Limits) ([]counts, error)) (map[int64]bool, []Limits, error) {
 	out := map[int64]bool{}
+	for _, l := range limits {
+		if m.scopeOf(l.Scope) != m.scopeOf(limits[0].Scope) {
+			return out, nil, errMixedScopes
+		}
+	}
 	var capped, atSPM []Limits
 	for _, l := range limits {
 		if l.RPM > 0 || l.TPM > 0 || (session.Key != "" && l.SPM > 0) {

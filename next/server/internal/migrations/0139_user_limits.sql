@@ -1,4 +1,4 @@
--- Caps of a user over all of its API keys together (CONTRACTS §60.1):
+-- Caps of a user over all of its API keys together (CONTRACTS §60.5):
 -- requests and tokens per minute and requests in flight, 0 = unlimited.
 --
 -- users.max_concurrency exists since 0001 with the default 5, and nothing has

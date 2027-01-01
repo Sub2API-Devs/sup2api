@@ -79,7 +79,7 @@ func (c *console) lastAudit(action string) map[string]any {
 }
 
 // An administrator sets a user's caps on POST and PATCH /users (CONTRACTS
-// §60.1): absent is unlimited or kept, 0 lifts, values out of bounds are
+// §60.5): absent is unlimited or kept, 0 lifts, values out of bounds are
 // refused field by field, and each change is audited and drops the user's keys
 // from the authentication caches.
 func TestUserLimitsSetByAdministrator(t *testing.T) {

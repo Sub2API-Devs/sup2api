@@ -10,7 +10,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// What a caller at a cap is told, whosever cap it is (CONTRACTS §60.1).
+// What a caller at a cap is told, whosever cap it is (CONTRACTS §60.5).
 const (
 	msgConcurrency = "too many concurrent requests"
 	msgPerMinute   = "rate limit exceeded: too many requests or tokens per minute"

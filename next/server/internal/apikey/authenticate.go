@@ -37,7 +37,7 @@ type cached struct {
 	AllowedIPs       []string
 	KeyLimits        core.KeyLimits
 	KeyQuota         core.KeyQuota
-	// UserLimits are the owner's caps over all of its keys (§60.1).
+	// UserLimits are the owner's caps over all of its keys (§60.5).
 	UserLimits core.RateLimits
 	// GroupLossPolicy is the group's conversion loss policy (§88).
 	GroupLossPolicy string

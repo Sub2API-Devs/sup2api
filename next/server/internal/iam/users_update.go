@@ -27,7 +27,7 @@ type UpdateUserInput struct {
 	// admitted (CONTRACTS §63.7): null clears it (the billing settings'
 	// default), absent keeps it. Changing it needs balance:adjust.
 	OverdraftLimit httpapi.Nullable[decimal.Decimal] `json:"overdraft_limit"`
-	// The user's caps over all of its API keys (CONTRACTS §60.1): 0 lifts
+	// The user's caps over all of its API keys (CONTRACTS §60.5): 0 lifts
 	// one, nil keeps it.
 	RPMLimit       *int   `json:"rpm_limit"`
 	TPMLimit       *int64 `json:"tpm_limit"`

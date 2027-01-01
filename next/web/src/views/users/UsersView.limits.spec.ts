@@ -39,40 +39,94 @@ async function save(w: VueWrapper) {
 }
 const field = (w: VueWrapper, name: string) => w.get<HTMLInputElement>(`input[data-testid="user-limit-${name}"]`)
 const values = (w: VueWrapper) => ['rpm_limit', 'tpm_limit', 'max_concurrency'].map((f) => field(w, f).element.value)
+const closed = (w: VueWrapper) => ['rpm_limit', 'tpm_limit', 'max_concurrency'].map((f) => field(w, f).element.disabled)
+/** The caps in the body of the last PATCH as sent: undefined members are not. */
+const sentCaps = () => {
+  const { rpm_limit, tpm_limit, max_concurrency } = mocks.patch.mock.calls.at(-1)![1]
+  return JSON.parse(JSON.stringify({ rpm_limit, tpm_limit, max_concurrency }))
+}
 const pills = (w: VueWrapper) => w.findAll('[data-limit]').map((p) => p.text())
 
 beforeEach(() => {
   localStorage.clear()
   i18n.global.locale.value = 'zh'
   mocks.users = [user({ rpm_limit: 60, tpm_limit: 0, max_concurrency: 4, live: { rpm: 48, tpm: 900, concurrency: 1 } })]
-  mocks.detail = null
+  mocks.detail = user({ rpm_limit: 60, tpm_limit: 0, max_concurrency: 4 })
   mocks.list.mockReset().mockImplementation(async () => ({ items: mocks.users, page: { page: 1, page_size: 20, total: mocks.users.length }, paged: true }))
   mocks.get.mockReset().mockImplementation(async (path: string) => (path.startsWith('/users/') ? mocks.detail : []))
   mocks.patch.mockReset().mockResolvedValue({})
 })
 
 describe('editing the rate caps of a user', () => {
-  it('starts from the row, an unlimited cap empty, and sends a cleared one as 0', async () => {
+  it('starts from the detail, an unlimited cap empty, and sends only the caps changed, a cleared one as 0', async () => {
     const w = await render()
     await edit(w)
     expect(values(w)).toEqual(['60', '', '4'])
     expect(field(w, 'tpm_limit').attributes('placeholder')).toBe('不限')
     await field(w, 'rpm_limit').setValue('')
-    await field(w, 'tpm_limit').setValue('200000')
     await save(w)
-    expect(mocks.patch).toHaveBeenCalledWith('/users/6', expect.objectContaining({ rpm_limit: 0, tpm_limit: 200000, max_concurrency: 4 }))
+    expect(sentCaps()).toEqual({ rpm_limit: 0 })
     expect(w.find('[data-testid="modal"]').exists()).toBe(false)
+    await edit(w)
+    await field(w, 'tpm_limit').setValue('200000')
+    await field(w, 'max_concurrency').setValue('4')
+    await save(w)
+    expect(sentCaps()).toEqual({ tpm_limit: 200000 })
   })
 
-  it('takes newer caps from the user detail, but not over a field changed meanwhile', async () => {
+  it('sends no cap when only the name changed', async () => {
+    const w = await render()
+    await edit(w)
+    await w.get('[data-testid="modal"] input').setValue('New name')
+    await save(w)
+    expect(mocks.patch).toHaveBeenCalledWith('/users/6', expect.objectContaining({ display_name: 'New name' }))
+    expect(sentCaps()).toEqual({})
+  })
+
+  it('keeps the caps closed and unsent until the detail is read, whose values win over the row', async () => {
     let answer = (_: unknown) => {}
     mocks.get.mockImplementation((path: string) => (path === '/users/6' ? new Promise((done) => (answer = done)) : Promise.resolve([])))
     const w = await render()
     await edit(w)
-    await field(w, 'rpm_limit').setValue('90')
+    expect(closed(w)).toEqual([true, true, true])
+    await save(w)
+    expect(sentCaps()).toEqual({})
+    await edit(w)
     answer({ id: 6, rpm_limit: 70, tpm_limit: 5000, max_concurrency: 0 })
     await flushPromises()
-    expect(values(w)).toEqual(['90', '5000', ''])
+    expect(closed(w)).toEqual([false, false, false])
+    expect(values(w)).toEqual(['70', '5000', ''])
+    await save(w)
+    expect(sentCaps()).toEqual({})
+  })
+
+  it('sends no cap when the detail cannot be read', async () => {
+    mocks.get.mockImplementation(async (path: string) => {
+      if (path === '/users/6') throw new ApiError(503, { code: 'unavailable', message: 'down' })
+      return []
+    })
+    const w = await render()
+    await edit(w)
+    expect(closed(w)).toEqual([true, true, true])
+    await save(w)
+    expect(mocks.patch).toHaveBeenCalledTimes(1)
+    expect(sentCaps()).toEqual({})
+  })
+
+  it('drops the answer to an earlier opening of the dialog', async () => {
+    const answers: ((d: unknown) => void)[] = []
+    mocks.get.mockImplementation((path: string) => (path === '/users/6' ? new Promise((done) => answers.push(done)) : Promise.resolve([])))
+    const w = await render()
+    await edit(w)
+    w.getComponent(SFormModal).vm.$emit('update:open', false)
+    await flushPromises()
+    await edit(w)
+    answers[1]({ id: 6, rpm_limit: 70, tpm_limit: 0, max_concurrency: 0 })
+    await flushPromises()
+    await field(w, 'rpm_limit').setValue('90')
+    answers[0]({ id: 6, rpm_limit: 60, tpm_limit: 0, max_concurrency: 4 })
+    await flushPromises()
+    expect(values(w)).toEqual(['90', '', ''])
   })
 
   it('refuses a value out of range without a request, and shows the server\'s own field error', async () => {

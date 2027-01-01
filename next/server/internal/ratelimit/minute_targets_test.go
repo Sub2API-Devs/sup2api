@@ -186,3 +186,22 @@ func TestSharedCountsAreByScope(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []core.RateUsage{{}, {RPM: 1}, {}}, used)
 }
+
+// The answer of Reached names subjects by ID alone: sets of two scopes, whose
+// IDs could be the same, are refused instead of mixed up.
+func TestReachedRefusesSetsOfTwoScopes(t *testing.T) {
+	rdb, _ := testRedis(t)
+	m := NewMinute(rdb, core.KeySlots)
+	mixed := []Limits{{ID: 1, RPM: 1}, {Scope: core.UserSlots, ID: 1}}
+	one := []Limits{{ID: 1, RPM: 1}, {Scope: core.KeySlots, ID: 2, RPM: 1}} // "" is the scope of m
+	_, _, err := m.Admit(t.Context(), 1, 1, 0)
+	require.NoError(t, err)
+	for name, reached := range map[string]func(context.Context, []Limits, Session) (map[int64]bool, error){"Reached": m.Reached, "ReachedNow": m.ReachedNow} {
+		out, err := reached(t.Context(), mixed, Session{})
+		require.ErrorIs(t, err, errMixedScopes, name)
+		require.Empty(t, out, name)
+		out, err = reached(t.Context(), one, Session{})
+		require.NoError(t, err, name)
+		require.Equal(t, map[int64]bool{1: true}, out, name)
+	}
+}

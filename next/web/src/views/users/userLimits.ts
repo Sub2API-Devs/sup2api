@@ -25,6 +25,14 @@ export const userLimitsBody = (form: UserLimitsForm): RateLimits => ({
   max_concurrency: form.max_concurrency || 0
 })
 
+/** The caps of form that differ from those read from the server; none when they were never read. */
+export function changedLimits(form: UserLimitsForm, loaded: UserLimitsForm | null): Partial<RateLimits> {
+  if (!loaded) return {}
+  const body = userLimitsBody(form)
+  const was = userLimitsBody(loaded)
+  return Object.fromEntries(USER_LIMITS.filter(({ field }) => body[field] !== was[field]).map(({ field }) => [field, body[field]]))
+}
+
 /** Field errors of values the server would refuse: caps are whole numbers from 0 to their maximum. */
 export function userLimitsErrors(form: UserLimitsForm): Record<string, string> {
   const body = userLimitsBody(form)

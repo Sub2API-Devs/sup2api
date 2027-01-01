@@ -81,7 +81,7 @@ func (c *call) reserveCaller(ctx context.Context, targets []core.RateTarget) *gw
 }
 
 // callerLimited is the 429 of a caller at a cap. It does not say whose cap it
-// was: a key's holder need not know how its owner is limited (CONTRACTS §60.1).
+// was: a key's holder need not know how its owner is limited (CONTRACTS §60.5).
 func callerLimited(msg string, retry time.Duration) *gwError {
 	e := fromCore(core.ErrRateLimited.WithMessage(msg), errTypeRateLimited)
 	e.Headers = http.Header{"Retry-After": {itoa(int64(max((retry+time.Second-1)/time.Second, 1)))}}

@@ -111,7 +111,7 @@ func (e limitsEnv) requireUntouched(scope string, id int64) {
 	}
 }
 
-// The caps of a user hold over its keys together (CONTRACTS §60.1).
+// The caps of a user hold over its keys together (CONTRACTS §60.5).
 func TestUserCapsCoverAllKeys(t *testing.T) {
 	t.Run("requests per minute", func(t *testing.T) {
 		e := newLimitsEnv(t, core.RateLimits{RPM: 2}, core.RateLimits{})
