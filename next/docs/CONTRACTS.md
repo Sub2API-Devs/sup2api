@@ -3747,7 +3747,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 - `live` 与上面 `GET /usage/overview` 的 `live` 同一来源、同一形状：用 `ratelimit.ReadLive` 读 `global` 维度（§60.5），空闲时三项都是 0。没有参数。
 - 处理函数只读 Valkey，不查 PostgreSQL，也不经过 66.3 的缓存；响应带 `Cache-Control: no-store`。
-- 仅实时计数读不到时（如访问密钥调用，或限流计数读取失败）仍是 200，省略 `live`（`data` 为 `{}`），并记 WARN；控制台登录会话本身存于同一个 Valkey（§100.5），整个 Valkey 不可用时会在会话鉴权处先返回 503 `unavailable`（前端顶栏两种情况都显示 `—`）。
+- 仅限流计数读取失败，或 Valkey 不可用但使用访问密钥 `sak_` 调用（不走 Valkey 会话）时，返回 200 并省略 `live`（`data` 为 `{}`，记 WARN）；整个 Valkey 不可用时，控制台登录会话（`s2s_`，存于同一 Valkey，§100.5）会在鉴权处先返回 503 `unavailable`（前端顶栏两种情况均显示 `—`）。
 - 没有 `usage:all:read` 返回 403 `permission_denied`，只有自助权限或账号侧权限（`usage:account:read`）的用户看不到全站流量。
 - 控制台顶栏在余额胶囊左侧常驻「并发 / RPM / TPM」胶囊，只对持有 `usage:all:read` 的用户在桌面/平板视口（≥768px）渲染和轮询（单次请求 10 秒超时），并与全站仪表盘「性能」卡片共用同一份实时数据；窄屏（<768px）不挂载不轮询，标签页在后台时跳过定时刷新、回到前台后补刷错过的刷新（`useAutoRefresh`）。
 

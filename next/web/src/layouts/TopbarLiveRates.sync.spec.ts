@@ -75,7 +75,8 @@ afterEach(() => {
 
 describe('live rates over the real client', () => {
   it('moves the top bar and the throughput card of the dashboard together', async () => {
-    const wrapper = await mountShell(AdminDashboard)
+    const revision = ref(0)
+    const wrapper = await mountShell({ render: () => h(AdminDashboard, { revision: revision.value }) })
     const card = () => wrapper.get('[data-testid="card-throughput"]').text()
     expect(figures(wrapper)).toEqual(['3', '19', '99.3K'])
     for (const text of ['19 RPM', '99.3K TPM', '当前并发 3']) expect(card()).toContain(text)
@@ -85,6 +86,15 @@ describe('live rates over the real client', () => {
     expect(figures(wrapper)).toEqual(['6', '42', '180.0K'])
     for (const text of ['42 RPM', '180.0K TPM', '当前并发 6']) expect(card()).toContain(text)
     expect(overviewAnswer).toHaveBeenCalledTimes(1)
+
+    // The dashboard's refresh button: the top bar follows at once, before its next poll.
+    overviewAnswer.mockImplementation(() => ok({ ...OVERVIEW, live: { concurrency: 8, rpm: 55, tpm: 210_000 } }))
+    revision.value++
+    await flushPromises()
+    expect(overviewAnswer).toHaveBeenCalledTimes(2)
+    expect(liveAnswer).toHaveBeenCalledTimes(2)
+    expect(figures(wrapper)).toEqual(['8', '55', '210.0K'])
+    for (const text of ['55 RPM', '210.0K TPM', '当前并发 8']) expect(card()).toContain(text)
   })
 
   it('keeps the newer figures when a slower overview answers later', async () => {
