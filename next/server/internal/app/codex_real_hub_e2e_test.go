@@ -1510,7 +1510,7 @@ func wantOfficialCodexRequest(t *testing.T, openAI *realHubMockOpenAI) {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	wantLinuxTUI(t, "the turn", req.Headers.Get("Originator"), req.Headers.Get("User-Agent"))
+	wantMacDesktop(t, "the turn", req.Headers.Get("Originator"), req.Headers.Get("User-Agent"))
 	if id := req.Headers.Get("Session-Id"); len(id) != 36 || id != req.Headers.Get("Thread-Id") {
 		t.Errorf("Session-Id %q, Thread-Id %q", id, req.Headers.Get("Thread-Id"))
 	}
