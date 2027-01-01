@@ -42,11 +42,10 @@ func preparePromptSlots(
 	reqKind string,
 	responsesLite, supportsEffortUpdates bool,
 ) preparedPromptSlots {
-	res := preparedPromptSlots{normalizeLeadBaseAt: -1}
+	// Guardian and memory requests are known by official markers; the Hub itself wrote the probes. The layout has no say.
+	res := preparedPromptSlots{normalizeLeadBaseAt: -1, scrubEnvContext: officialSender || env.IsProbe}
 	if isOfficialCodexTrack1(root, cm, inField, inboundHeaders, env, prewarm, isGuardian, memgen, hasCodexTurnMeta, supportsEffortUpdates, reqKind) {
 		res.track1Official = true
-		// Guardian and memory requests are known by official markers; the Hub itself wrote the probes.
-		res.scrubEnvContext = officialSender || env.IsProbe
 		res.slot1Base = extractTrack1TopInstructions(d, root, ids, responsesLite)
 		if len(res.slot1Base) == 0 {
 			res.normalizeLeadBaseAt = findLeadingInputOfficialBase(inField, supportsEffortUpdates)
@@ -54,7 +53,7 @@ func preparePromptSlots(
 		return res
 	}
 
-	// Track 2: Non-official / third-party API request -> uniform codex-rs 0.180.0
+	// Track 2: a third-party request, or an official one only isOfficialCodexSender knows -> uniform codex-rs 0.180.0
 	// isolated_dynamic_tools encapsulation (BaseInstructionsProvenance::Custom, zero text modification).
 	instr := root.Get("instructions")
 	if instr.Exists() {

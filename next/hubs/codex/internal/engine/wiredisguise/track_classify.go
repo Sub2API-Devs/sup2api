@@ -1,6 +1,7 @@
 package wiredisguise
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -137,7 +138,29 @@ func leadingItemsHaveOfficialMarkers(items []gjson.Result) bool {
 // anyone may quote an official prompt there; isOfficialCodexTrack1 looks at it, but only picks the layout.
 func isOfficialCodexSender(root, cm gjson.Result, inboundHeaders map[string]string, hasCodexTurnMeta bool) bool {
 	return hasCodexTurnMeta || hasOfficialCodexHeaderMarkers(cm, inboundHeaders) ||
-		isOfficialCodexBaseInstructions(root.Get("instructions").Str)
+		isOfficialCodexTopInstructions(root.Get("instructions").Str)
+}
+
+// otherOfficialInstructionOpenings are the remaining openings of the base instructions in the openai/codex history, as
+// written there. isOfficialCodexBaseInstructions leaves them out because it also picks the layout, which stays as it is.
+var otherOfficialInstructionOpenings = [...]string{
+	"You are GPT-5.1 running in the Codex CLI, a terminal-based coding assistant.",                                            // since 0.58.0
+	"You are GPT-5.2 running in the Codex CLI, a terminal-based coding assistant.",                                            // since 0.70.0
+	"You are Swiftfox. You are running as a coding agent in the Codex CLI on a user's computer.",                              // 0.35.0 alphas
+	"You are operating as and within the Codex CLI, an open-source, terminal-based agentic coding assistant built by OpenAI.", // 0.13.0 to 0.14.0
+	"Please resolve the user's task by editing and testing the code files in your current code execution session.",            // up to 0.12.0
+	"You are operating as and within the Codex CLI, a terminal-based agentic coding assistant built by OpenAI.",               // TypeScript CLI
+}
+
+// isOfficialCodexTopInstructions reports whether top-level instructions begin like those of any official client version.
+func isOfficialCodexTopInstructions(text string) bool {
+	if isOfficialCodexBaseInstructions(text) {
+		return true
+	}
+	trimmed := trimLeadingASCIIWhitespace(text)
+	return slices.ContainsFunc(otherOfficialInstructionOpenings[:], func(opening string) bool {
+		return strings.HasPrefix(trimmed, opening)
+	})
 }
 
 // isOfficialCodexTrack1 picks the layout: message structure and tools stay as sent (Track 1) instead of being wrapped as

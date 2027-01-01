@@ -147,7 +147,7 @@ func rewriteOneInputObject(
 ) []byte {
 	workSlice := elemSlice
 	if scrubEnvContext {
-		workSlice = scrubTrack1InputObject(elemSlice, scrubNowMs)
+		workSlice = scrubMessageEnvContext(elemSlice, scrubNowMs)
 	}
 	var dropItem bool
 	edited, err := jsonedit.Edit(workSlice, func(sub *jsonedit.Doc) {
