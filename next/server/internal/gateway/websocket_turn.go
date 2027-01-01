@@ -154,7 +154,6 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 		releaseAccount, e = s.reuse(ctx, cl)
 	}
 	if e != nil {
-		cl.releaseCallerSlots()
 		return reject(cl, e)
 	}
 	// The turn goes to the connection's account (CONTRACTS §85). A refusal

@@ -115,7 +115,8 @@ func (s *Service) UpdateUser(ctx context.Context, actorID, id int64, scope core.
 	if v != 0 {
 		s.authz.Committed(ctx, v)
 	}
-	return s.withLive(ctx, u, nil)
+	s.fillLive(ctx, u)
+	return u, nil
 }
 
 // authorizeUpdate makes the checks of UpdateUser before its transaction, in
@@ -369,5 +370,6 @@ func (s *Service) SetUserRoles(ctx context.Context, actorID, id int64, roleKeys 
 		return nil, err
 	}
 	s.authz.Committed(ctx, v)
-	return s.withLive(ctx, u, nil)
+	s.fillLive(ctx, u)
+	return u, nil
 }

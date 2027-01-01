@@ -1,16 +1,16 @@
 // Package ratelimit counts requests, tokens and sessions of a kind of subject
-// (accounts, API keys) over rolling windows, shared by every node through
-// Redis (CONTRACTS §68.3, §71). A window is cut into Segments segments of
-// equal length, numbered by Redis time in milliseconds divided by that
-// length, and each count is a Redis hash of segment → amount. The window
-// ending in segment cur adds up segments cur-Segments to cur: the oldest one
-// counts until it has wholly left, so no window's length of time passes more
-// than a cap, and a check costs the same whatever the traffic. Requests and
-// tokens are counted over 60 seconds, sessions over each set's own window.
-// Tokens are reserved when a request is admitted and replaced by what it
-// really used when it finishes (§78.3). Times come from Redis TIME so nodes
-// with skewed clocks agree on them. Without a Redis client nothing is counted
-// and everything is admitted.
+// (accounts, API keys, users, the whole site) over rolling windows, shared by
+// every node through Redis (CONTRACTS §60, §68.3, §71). A window is cut into
+// Segments segments of equal length, numbered by Redis time in milliseconds
+// divided by that length, and each count is a Redis hash of segment → amount.
+// The window ending in segment cur adds up segments cur-Segments to cur: the
+// oldest one counts until it has wholly left, so no window's length of time
+// passes more than a cap, and a check costs the same whatever the traffic.
+// Requests and tokens are counted over 60 seconds, sessions over each set's
+// own window. Tokens are reserved when a request is admitted and replaced by
+// what it really used when it finishes (§78.3). Times come from Redis TIME so
+// nodes with skewed clocks agree on them. Without a Redis client nothing is
+// counted and everything is admitted.
 package ratelimit
 
 import (
@@ -50,8 +50,9 @@ const (
 
 var _ core.RateWindows = (*Minute)(nil)
 
-// Minute holds the windows of one scope ("account", "apikey", "user"); a set
-// of caps naming another scope is counted there, in the same script.
+// Minute holds the windows of one scope ("account", "apikey", "user",
+// "global"); a set of caps naming another scope is counted there, in the same
+// script.
 type Minute struct {
 	rdb   redis.UniversalClient
 	scope string
@@ -186,11 +187,6 @@ func (m *Minute) clock() int64 {
 // refused request gets the time until it would be admitted.
 func (m *Minute) Admit(ctx context.Context, id int64, rpm int, tpm int64) (ok bool, retry time.Duration, err error) {
 	return m.AdmitAll(ctx, []Limits{{ID: id, RPM: rpm, TPM: tpm}}, Session{})
-}
-
-// Reserve is Admit that also reserves tokens against tpm until Settle.
-func (m *Minute) Reserve(ctx context.Context, id int64, rpm int, tpm, tokens int64) (core.RateHold, bool, time.Duration, error) {
-	return m.ReserveAll(ctx, []Limits{{ID: id, RPM: rpm, TPM: tpm}}, Session{}, tokens)
 }
 
 // AdmitAll is Admit for several sets of caps at once: one request is counted

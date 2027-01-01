@@ -8,13 +8,19 @@ import (
 
 // ============================================================ caller limits (CONTRACTS §60.5)
 
-// The scopes requests are limited by: the Slots kind of their requests in
-// flight (slot:<scope>:<id>) and the scope of their minute windows
-// (rl:<scope>:<id>:…).
+// The scopes requests are counted and limited by: the Slots kind of their
+// requests in flight (slot:<scope>:<id>) and the scope of their minute
+// windows (rl:<scope>:<id>:…).
 const (
 	UserSlots = "user"
 	KeySlots  = "apikey"
+	// GlobalSlots is the whole site, whose one subject is GlobalSubjectID. It
+	// has no caps: it is counted for the dashboard only.
+	GlobalSlots = "global"
 )
+
+// GlobalSubjectID is the only subject of GlobalSlots.
+const GlobalSubjectID int64 = 1
 
 // RateLimits cap one subject, an API key or a user (0 = unlimited): requests
 // and tokens per minute and requests in flight, all counted across the nodes.

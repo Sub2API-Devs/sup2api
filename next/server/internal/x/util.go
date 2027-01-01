@@ -13,6 +13,14 @@ func Itoa64(n int64) string {
 	return strconv.FormatInt(n, 10)
 }
 
+// Deref returns what p points to, or the zero value when p is nil.
+func Deref[T any](p *T) (v T) {
+	if p != nil {
+		v = *p
+	}
+	return v
+}
+
 // Unique keeps the first occurrence of each value, preserving input order.
 func Unique[T comparable](in []T) []T {
 	seen := make(map[T]struct{}, len(in))

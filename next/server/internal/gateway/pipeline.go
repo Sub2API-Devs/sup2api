@@ -266,7 +266,7 @@ func (c *call) run(ctx context.Context) {
 }
 
 // serveRequest serves a read request of an authenticated key: within its
-// caller's caps, after the hooks.
+// caller's caps, before the hooks.
 func (c *call) serveRequest(ctx context.Context) {
 	ctx, e := c.admitCaller(ctx) // 3. The caps of the user and the API key.
 	if e != nil {

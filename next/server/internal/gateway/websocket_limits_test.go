@@ -20,16 +20,16 @@ func newWSLimitsEnv(t *testing.T) (*wsEnv, limitsEnv) {
 }
 
 // A session takes the caller's slots for its turns only; each turn is
-// counted and settled at both levels.
+// counted and settled at every level.
 func TestWebSocketTurnsCountAtEveryLevel(t *testing.T) {
 	e, l := newWSLimitsEnv(t)
-	slots := func() [3]int {
-		return [3]int{l.inFlight(core.UserSlots, testUser), l.inFlight(core.KeySlots, 5), l.inFlight("ws", 5)}
+	slots := func() [4]int {
+		return [4]int{l.inFlight(core.GlobalSlots, core.GlobalSubjectID), l.inFlight(core.UserSlots, testUser), l.inFlight(core.KeySlots, 5), l.inFlight("ws", 5)}
 	}
 	c := e.mustDial()
-	waitFor(t, func() bool { return slots() == [3]int{0, 0, 1} })
+	waitFor(t, func() bool { return slots() == [4]int{0, 0, 0, 1} })
 	first := e.turn(c, "first")
-	waitFor(t, func() bool { return slots() == [3]int{0, 0, 1} })
+	waitFor(t, func() bool { return slots() == [4]int{0, 0, 0, 1} })
 
 	hold := make(chan struct{})
 	e.wsUp.mu.Lock()
@@ -37,16 +37,16 @@ func TestWebSocketTurnsCountAtEveryLevel(t *testing.T) {
 	e.wsUp.mu.Unlock()
 	c.send(create(wsModel, "hold"))
 	c.until("response.created")
-	if got := slots(); got != [3]int{1, 1, 1} {
+	if got := slots(); got != [4]int{1, 1, 1, 1} {
 		t.Fatalf("slots during a turn: %v", got)
 	}
 	close(hold)
 	c.until("response.completed")
 	second := e.record()
-	waitFor(t, func() bool { return slots() == [3]int{0, 0, 1} })
+	waitFor(t, func() bool { return slots() == [4]int{0, 0, 0, 1} })
 
 	used := first.Tokens.Throughput(first.UsageSemantics) + second.Tokens.Throughput(second.UsageSemantics)
-	for scope, id := range map[string]int64{core.UserSlots: testUser, core.KeySlots: 5} {
+	for scope, id := range map[string]int64{core.GlobalSlots: core.GlobalSubjectID, core.UserSlots: testUser, core.KeySlots: 5} {
 		if u := l.usage(scope, id); used == 0 || u.RPM != 2 || u.TPM != used {
 			t.Fatalf("%s: %+v, used %d", scope, u, used)
 		}
@@ -101,7 +101,7 @@ func TestWebSocketBridgedTurnCountsOnceAtEveryLevel(t *testing.T) {
 	b := addBridge(t, l.env)
 	b.addAccount(21, 1, upChat)
 	c := b.dial()
-	levels := map[string]int64{core.UserSlots: testUser, core.KeySlots: 5}
+	levels := map[string]int64{core.GlobalSlots: core.GlobalSubjectID, core.UserSlots: testUser, core.KeySlots: 5}
 	settled := func(rpm, tpm int64) {
 		t.Helper()
 		for scope, id := range levels {
