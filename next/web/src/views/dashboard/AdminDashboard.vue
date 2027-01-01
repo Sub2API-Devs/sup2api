@@ -31,8 +31,8 @@ const liveRates = useLiveRatesStore()
 // Today's figures.
 const overview = ref<UsageOverview | null>(null)
 const overviewError = ref<unknown>(null)
-/** The stamp of the overview shown; null when it could not be read. */
-const overviewStamp = ref<number | null>(null)
+/** The stamp of the overview shown. */
+const overviewStamp = ref(0)
 const loadingOverview = ref(false)
 async function loadOverview() {
   loadingOverview.value = true
@@ -44,7 +44,7 @@ async function loadOverview() {
     overviewStamp.value = stamp
   } catch (e) {
     overviewError.value = e
-    overviewStamp.value = null
+    liveRates.adopt(null, stamp)
   } finally {
     loadingOverview.value = false
   }
