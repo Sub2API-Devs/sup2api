@@ -97,7 +97,7 @@ docker run -d --name antigravity-hub --restart unless-stopped \
 - 只能运行**一个实例**，所有 `sup2api` 节点连接同一个 Hub。
 - 像密钥一样保护 `/app/state` 卷：里面有明文令牌。它不需要备份，丢失后会按数据库重新生成（见 1.1）。
 - 停止时留出时间（如 `docker stop -t 30`），让 `agy` 刚刷新的令牌写回数据库，否则可能丢失刚轮换的 `refresh_token`。
-- `GET /healthz`：数据库或 Valkey 不正常，或 `agy` 不能执行时返回 `503`。`agy_available` 表示 `agy` 能否执行，部署后要看一眼。
+- `GET /healthz`：数据库或 Valkey 不正常，或 `agy` 不能执行时返回 `503`。`agy_available` 表示 `agy` 能否执行，部署后要看一眼；`revision` 是构建时的提交号，没传时为 `unknown`。
 - 浏览器打开服务地址就是管理台。
 
 ## 3. 防封参数（15 项全局设置）

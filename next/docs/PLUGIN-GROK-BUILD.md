@@ -71,7 +71,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/grok/Docker
 
 - 只能运行**一个实例**，不要做多副本。所有 `sup2api` 节点连接同一个 `grok-hub`。
 - 启动时自动建模式并执行迁移 `0001_init.sql`。
-- 健康检查是 `GET /healthz`，数据库、Valkey 或传输 CLI 不正常时返回 503。
+- 健康检查是 `GET /healthz`，数据库、Valkey 或传输 CLI 不正常时返回 503；`revision` 是构建时的提交号，没传时为 `unknown`。
 - 浏览器打开服务地址就是管理台，可以添加、编辑、测试账号，管理密钥和全局设置，支持中英文与亮暗主题。
 - 对话用主密钥加密后保存在 Valkey，重启后保留。每个响应属于谁的记录保留 7 天，请求量大时要给 Valkey 和进程内存留出余量。
 
