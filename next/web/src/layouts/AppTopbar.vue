@@ -23,9 +23,9 @@ const { compact } = useViewport()
 
 const pwdOpen = ref(false)
 
-// Not mounted on a phone, so nothing polls there. Until the screen is wide (xl)
-// the live rates take the room of the email and of the balance's label (its
-// icon and amount stay): the page title must not be squeezed out.
+// Not mounted on a phone, so nothing polls there. The live rates take
+// the room of the balance's label (its icon and amount stay) below xl and of
+// the email below 2xl: the page title must not be squeezed out.
 const showLiveRates = computed(() => !compact.value && auth.has(P.UsageAllRead))
 
 // The page's own title (its page header's); the route's until the page has given one.
@@ -121,7 +121,7 @@ async function logout() {
           <span class="flex h-7 w-7 items-center justify-center rounded-full bg-primary-100 text-xs font-semibold text-primary-700 dark:bg-primary-900/40 dark:text-primary-300">
             {{ initial }}
           </span>
-          <span class="hidden max-w-[12rem] truncate text-sm text-fg" :class="showLiveRates ? 'xl:block' : 'md:block'" data-testid="topbar-email">{{ auth.me?.email }}</span>
+          <span class="hidden max-w-[12rem] truncate text-sm text-fg" :class="showLiveRates ? '2xl:block' : 'md:block'" data-testid="topbar-email">{{ auth.me?.email }}</span>
           <SIcon name="chevron-down" class="h-4 w-4 text-fg-subtle" />
         </button>
       </template>
