@@ -16,6 +16,9 @@ func (s *AccountPoolState) assignSessionTarget(
 ) (pooledParent string) {
 	ttlMs := p.Cfg.SessionTTL.Milliseconds()
 	switch {
+	case p.Held != nil:
+		pooledParent = s.assignHeldSession(p, decision, dirty)
+
 	case p.isAuxHelper():
 		decision.SessionPooled = p.Cfg.SessionPoolSize > 0
 		auxKey := scopePoolTurnKey(p.CallerScope, "aux_thr:"+cmp.Or(thrLogical, "helper"))

@@ -35,6 +35,7 @@ type PoolResolveParams struct {
 	ThreadSource           string
 	CallerScope            string
 	PrevLineage            *ResponseLineage
+	Held                   *HeldThread
 	RestoredParentThreadID string
 	RestoredSubagent       string
 }
@@ -99,7 +100,7 @@ func (p PoolResolveParams) effectiveTurnRouteKey() string {
 }
 
 func (s *AccountPoolState) continuesPrevLineage(p PoolResolveParams) bool {
-	if p.isAuxHelper() || p.PrevLineage == nil || p.PrevLineage.ThreadID == "" {
+	if p.isAuxHelper() || p.PrevLineage == nil || p.PrevLineage.ThreadID == "" || !p.Held.keeps(p.PrevLineage.ThreadID) {
 		return false
 	}
 	if p.IsPrewarm {
@@ -128,12 +129,15 @@ func (s *AccountPoolState) lookupMappedClientTurn(callerScope, rawLower string, 
 // for this request's session and turn without allocating or rotating any slot.
 func (s *AccountPoolState) CanSatisfyFromL1(p PoolResolveParams) bool {
 	thrKey := cmp.Or(p.LogicalThreadID, p.RawClientThreadUUID)
+	if p.Held != nil {
+		return s.sessionThreadUsesID(p.Held.ThreadID) && s.canSatisfyKnownThreadL1(p, p.Held.ThreadID)
+	}
 	// Always check isAuxHelper BEFORE PrevLineage ([P0] F-02).
 	if p.isAuxHelper() {
 		return s.canSatisfyAuxL1(p, thrKey)
 	}
 	if p.PrevLineage != nil && p.PrevLineage.ThreadID != "" {
-		return s.canSatisfyPrevLineageL1(p)
+		return s.canSatisfyKnownThreadL1(p, p.PrevLineage.ThreadID)
 	}
 	if !s.canSatisfySessionRouteL1(p, thrKey) {
 		return false
@@ -169,12 +173,12 @@ func (s *AccountPoolState) canSatisfyAuxL1(p PoolResolveParams, thrKey string) b
 	return true
 }
 
-func (s *AccountPoolState) canSatisfyPrevLineageL1(p PoolResolveParams) bool {
-	if p.ClaimFirstTurn && !s.isThreadFirstTurnClaimed(p.PrevLineage.ThreadID) {
+func (s *AccountPoolState) canSatisfyKnownThreadL1(p PoolResolveParams, threadID string) bool {
+	if p.ClaimFirstTurn && !s.isThreadFirstTurnClaimed(threadID) {
 		return false
 	}
 	isPre := p.IsPrewarm || strings.EqualFold(p.RequestKind, "prewarm")
-	if !s.canSatisfyWindowAndHistoryL1(p.PrevLineage.ThreadID, p.WindowNumber, p.HistoryInit, isPre) {
+	if !s.canSatisfyWindowAndHistoryL1(threadID, p.WindowNumber, p.HistoryInit, isPre) {
 		return false
 	}
 	if s.continuesPrevLineage(p) {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/account"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/bgtelemetry"
+	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/persona"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/simstate"
 	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/wiredisguise"
@@ -33,9 +34,11 @@ type UpstreamInput struct {
 	WebSocket           bool
 	WSFrameOnly         bool
 	ForceSalted         bool
-	RestoredLineage     *wiredisguise.LineageOverride
+	Handshake           *WSHandshakeLineage // of the connection (or refused attempt) the request goes out on; else nil
 	ReplaceActiveTurn   bool
 	OutHandshakeLineage *WSHandshakeLineage
+
+	held *wiredisguise.LineageOverride // what the request keeps of Handshake
 }
 
 // SimulateUpstream shapes one HTTP or WebSocket /responses request in a single
@@ -70,17 +73,19 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 	if env.IsProbe {
 		rawBody = injectDefaultEnvContextIfBareProbe(rawBody, agent.UserAgent)
 	}
-	if (req.ReplaceActiveTurn || (req.WSFrameOnly && env.ClientOwnerKey == "")) && req.RestoredLineage != nil && req.RestoredLineage.Subagent == "" && req.RestoredLineage.ParentThreadID == "" {
-		env.PreferBorrow = false
-	}
+	req.held = heldLineage(req, env)
 
 	// 2. Single merged PrecheckRequest for cross-account failover + WS previous_response_id continuation ([P1-4]).
 	svc := s.svc.Load()
 	active := svc != nil && s.Host() != nil && accountID > 0
 	callerScope := simstate.FormatCallerScope(userID, apiKeyID)
 	forceSalted, restored, onLocalWS, inboundHeaders := precheckAndSanitizeWS(
-		ctx, svc, active, req, accountID, userID, apiKeyID, callerScope, rawBody, inboundHeaders, &env,
+		ctx, svc, active, &req, accountID, userID, apiKeyID, callerScope, rawBody, inboundHeaders, &env,
 	)
+
+	if restored == nil && opensUnnamedConversation(req, env) {
+		restored = &wiredisguise.LineageOverride{ThreadID: codexprim.NewUUIDv7At(nowMs)}
+	}
 
 	// 3. Derive deterministic base TurnIdentity.
 	sb, expSB := wiredisguise.SandboxForUserAgent(agent.UserAgent)
@@ -91,8 +96,8 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 	)
 	ids.TelemetryDisabled = !telemetryOn
 	ids.Originator, ids.ExplicitSandbox = agent.Originator, expSB
-	if (req.ReplaceActiveTurn || (req.WSFrameOnly && env.ClientOwnerKey == "")) && req.RestoredLineage != nil {
-		ids = applyPinnedHandshakeLineage(ids, *req.RestoredLineage, env.IsPrewarm)
+	if pinsWholeLineage(req, env) {
+		ids = applyPinnedHandshakeLineage(ids, *req.held, env.IsPrewarm)
 	}
 
 	// 4-5. Resolve distributed pools/cookies/ObsContext and conditionally backfill missing reasoning ([P1-3]).
@@ -105,7 +110,7 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 		)
 	}
 	if req.OutHandshakeLineage != nil {
-		*req.OutHandshakeLineage = captureWSHandshakeLineage(ids, env.IsPrewarm)
+		*req.OutHandshakeLineage = captureWSHandshakeLineage(ids, env)
 	}
 
 	// 6. Shape body and outbound HTTP/WS headers in a single jsonedit pass.
@@ -139,6 +144,9 @@ func (s *Simulator) SimulateUpstream(ctx context.Context, req UpstreamInput) (*p
 	if active {
 		syncDispatchedTurnFields(svc, accountID, env, ids, shaped.BodyInfo, prepMeta)
 	}
+	if req.held != nil {
+		req.Handshake.names.learn(namesOf(env))
+	}
 	return buildFinalUpstream(req, shaped, targetURL, clientProto, reqModel), nil
 }
 
@@ -158,7 +166,7 @@ func precheckAndSanitizeWS(
 	ctx context.Context,
 	svc *bgtelemetry.Service,
 	active bool,
-	req UpstreamInput,
+	req *UpstreamInput,
 	accountID, userID, apiKeyID int64,
 	callerScope string,
 	rawBody []byte,
@@ -168,7 +176,7 @@ func precheckAndSanitizeWS(
 	forceSalted = req.ForceSalted
 	cleanHeaders = inboundHeaders
 	if !active {
-		return forceSalted, req.RestoredLineage, false, cleanHeaders
+		return forceSalted, req.held, false, cleanHeaders
 	}
 	wsPrev := wsOnlyString(req.WebSocket, env.PreviousResponseID)
 	if wsPrev != "" {
@@ -196,8 +204,11 @@ func precheckAndSanitizeWS(
 	}
 	if prevLin != nil && prevLin.ThreadID != "" {
 		restored = buildRestoredLineage(prevLin, *env)
-	} else if req.RestoredLineage != nil {
-		restored = req.RestoredLineage
+		if req.held != nil && !req.ReplaceActiveTurn && !strings.EqualFold(req.held.ThreadID, prevLin.ThreadID) {
+			req.held = nil // it continues a response of another thread
+		}
+	} else {
+		restored = req.held
 	}
 	return forceSalted, restored, onLocalWS, cleanHeaders
 }
@@ -244,6 +255,7 @@ func (s *Simulator) prepareAndBackfillUpstream(
 		ThreadID:                  prep.PoolDecision.ThreadID,
 		SessionID:                 bareSess,
 		HeaderSessionID:           hdrSess,
+		PromptCacheKey:            heldPromptCacheKey(req.held),
 		MinWindowNumber:           prep.MinWindowNumber,
 		ResetWindowZero:           prep.ResetWindowZero,
 		LockedHistoryInit:         prep.LockedHistoryInit,
@@ -262,10 +274,13 @@ func (s *Simulator) prepareAndBackfillUpstream(
 		HasPredecessorResponseIDs: prep.HasPredecessorResponseIDs,
 		GuardianParentResponseOK:  prep.GuardianParentResponseOK,
 	})
-	if (req.ReplaceActiveTurn || (req.WSFrameOnly && env.ClientOwnerKey == "")) && req.RestoredLineage != nil {
-		ids = applyPinnedHandshakeLineage(ids, *req.RestoredLineage, env.IsPrewarm)
+	if pinsWholeLineage(req, env) {
+		ids = applyPinnedHandshakeLineage(ids, *req.held, env.IsPrewarm)
 	}
 	ids.SuppressInboundTurnState = !env.IsPrewarm && !(prep.Meta.SameTurn || req.ReplaceActiveTurn)
+	if req.Handshake != nil && !req.WSFrameOnly {
+		ids.SuppressInboundTurnState = req.Handshake.turnStateSuppressed // the same request again
+	}
 	if !env.IsPrewarm && !env.IsProbe && !prep.Meta.AuxHelper && env.HasMissingReasoningTargets {
 		if patched := svc.BackfillReasoningContext(
 			ctx, rawBody, accountID, effLogical, prep.ReasoningBackendFetched,

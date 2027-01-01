@@ -256,7 +256,7 @@ func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing
 		t.Fatalf("InspectInbound fork U1: %v", err)
 	}
 	forkForceU1, _, _, _ := precheckAndSanitizeWS(
-		ctx, sim.Service(), true, UpstreamInput{}, 22, 601, 21, simstate.FormatCallerScope(601, 21), forkBody, nil, &forkEnvU1,
+		ctx, sim.Service(), true, &UpstreamInput{}, 22, 601, 21, simstate.FormatCallerScope(601, 21), forkBody, nil, &forkEnvU1,
 	)
 	if !forkForceU1 {
 		t.Fatal("fork cross-account failover missed scoped fork thr:owner for User 601 on Account 22")
@@ -269,7 +269,7 @@ func TestScopedParentForkOwnerLookupWSPendingLeaseAndUserScopedImages(t *testing
 		t.Fatalf("InspectInbound fork U2: %v", err)
 	}
 	forkForceU2, _, _, _ := precheckAndSanitizeWS(
-		ctx, sim.Service(), true, UpstreamInput{}, 22, 602, 22, simstate.FormatCallerScope(602, 22), forkBody, nil, &forkEnvU2,
+		ctx, sim.Service(), true, &UpstreamInput{}, 22, 602, 22, simstate.FormatCallerScope(602, 22), forkBody, nil, &forkEnvU2,
 	)
 	if forkForceU2 {
 		t.Fatal("different user (User 602) falsely collided with User 601's scoped fork thr:owner")

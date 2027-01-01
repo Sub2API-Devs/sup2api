@@ -93,7 +93,7 @@ func TestDim4AP0_1PinnedHandshakeClearsSubagentAndNeverSelfLoopsParentThread(t *
 		t.Fatalf("unexpected root prewarm WSHandshakeLineage: %+v", hsLin)
 	}
 
-	// Dispatch Frame #1 pinned to hsLin.ToLineageOverride(true).
+	// Dispatch Frame #1 on the connection hsLin opened.
 	upFrame1, err := sim.SimulateUpstream(ctx, UpstreamInput{
 		Account:           acc,
 		Credentials:       creds,
@@ -101,7 +101,7 @@ func TestDim4AP0_1PinnedHandshakeClearsSubagentAndNeverSelfLoopsParentThread(t *
 		WebSocket:         true,
 		WSFrameOnly:       true,
 		ReplaceActiveTurn: true,
-		RestoredLineage:   hsLin.ToLineageOverride(true),
+		Handshake:         &hsLin,
 		RawBody:           []byte(`{"type":"response.create","model":"gpt-6.3-astra","input":"hello from frame 1"}`),
 	})
 	if err != nil {
