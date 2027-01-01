@@ -44,7 +44,6 @@ type InboundModelSpec struct {
 // InboundMetaSpec holds turn-metadata classification facts.
 type InboundMetaSpec struct {
 	IsGuardian           bool
-	MemgenRequest        bool
 	RequestKind          string
 	ThreadSource         string
 	Subagent             string
@@ -174,7 +173,6 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 		InboundModelSpec: modelSpec,
 		InboundMetaSpec: InboundMetaSpec{
 			IsGuardian:           isGuardian,
-			MemgenRequest:        isMemgenHeaderFlag(cm, inboundHeaders, reqKind, subagent),
 			RequestKind:          reqKind,
 			ThreadSource:         threadSrc,
 			Subagent:             subagent,
