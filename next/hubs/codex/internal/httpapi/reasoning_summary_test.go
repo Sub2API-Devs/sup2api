@@ -55,12 +55,16 @@ func TestReasoningSummaryReachesTheCaller(t *testing.T) {
 
 	// The protocol the client spoke, which the plugin names, makes no difference; asking for a summary does.
 	for _, protocol := range []string{"openai.responses", "openai.chat", "anthropic.messages", "gemini.generate"} {
-		for body, asked := range map[string]bool{`{` + fields + input + `}`: true, `{"model":"gpt-6.2-astra","stream":true` + input + `}`: false} {
+		for body, asked := range map[string]bool{
+			`{` + fields + input + `}`: true,
+			`{"model":"gpt-6.2-astra","stream":true,"reasoning":{"effort":"high"}` + input + `}`: false,
+			`{"model":"gpt-6.2-astra","stream":true` + input + `}`:                               false,
+		} {
 			status, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, map[string]string{"X-Codex-Hub-Client-Protocol": protocol}, body)
 			if status != http.StatusOK {
 				t.Fatalf("%s: %d %s", protocol, status, raw)
 			}
-			if got := <-sent; gjson.GetBytes(got, "stream_options").Exists() == asked {
+			if got := <-sent; gjson.GetBytes(got, "stream_options").Exists() == asked || gjson.GetBytes(got, "reasoning.summary").Str == "" {
 				t.Errorf("%s (summary asked for: %v): upstream got %s", protocol, asked, got)
 			}
 		}

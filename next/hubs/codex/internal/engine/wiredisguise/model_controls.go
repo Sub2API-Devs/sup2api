@@ -188,8 +188,8 @@ func resolveReasoningObjectSummary(sm gjson.Result, effectiveEffort string, hasC
 	return "", false
 }
 
-// asksForReasoningSummary reports whether the request itself carries a valid reasoning.summary. Unless an official client
-// sent it, no sequential_cutoff is added to such a request: in our tests the upstream returned no summary with it. This is
+// asksForReasoningSummary reports whether the inbound request itself carries a valid reasoning.summary; the one the Hub
+// fills in does not count. Unless an official client sent it, no sequential_cutoff is added to such a request: in our tests the upstream returned no summary with it. This is
 // the wire shape of official codex-rs with features.concurrent_reasoning_summaries=false.
 func asksForReasoningSummary(root gjson.Result) bool {
 	_, omitted, valid := normalizeReasoningSummaryValue(root.Get("reasoning.summary").Str)

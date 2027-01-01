@@ -156,7 +156,8 @@ func TestSequentialCutoffIsNotAddedToReplayedHistory(t *testing.T) {
 	}
 }
 
-// Converters write a summary only for clients that turned thinking on; those see it, the others keep the default.
+// Converters write a summary only for clients that asked for thinking. The summary the Hub fills in for the others is not
+// the client's, so sequential_cutoff still goes with it.
 func TestSequentialCutoffOnConvertedRequests(t *testing.T) {
 	for _, protocol := range []string{ProtocolChat, "anthropic.messages", "gemini.generate"} {
 		for _, ws := range []bool{false, true} {
