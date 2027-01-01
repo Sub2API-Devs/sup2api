@@ -88,12 +88,16 @@ const zh = {
   },
   identity: {
     followGlobalDetail: '使用全局默认客户端身份',
-    followDefault: '跟随默认',
-    followDefaultHint: '未自定义身份：使用内置默认身份，默认版本升级后自动跟随。',
     inheritHint: '当前跟随全局客户端身份，授权、请求转发、测活与配额查询均使用该身份。',
     originatorPlaceholder: '例如 Codex Desktop 或 codex-tui',
     userAgentPlaceholder: '完整的 User-Agent 字符串',
+    originatorOptionalHint: '可以留空，留空时按 User-Agent 推出。',
+    userAgentRequired: '请填写 User-Agent，不能为空',
     presetLabel: '客户端身份预设 ({version})'
+  },
+  timezone: {
+    label: '时区',
+    placeholder: '搜索并选择时区，例如 Asia/Shanghai'
   },
   accountEdit: {
     titleWithAccount: '编辑账号配置 · #{id} ({name})',
@@ -112,6 +116,13 @@ const zh = {
     dirFollowOption: '跟随全局方向',
     daysUnitRange: '天 (0 ~ 7)',
     restoreGlobalDays: '恢复全局天数',
+    currentTimezone: '当前生效：',
+    timezoneProxy: '跟随代理 IP',
+    timezoneFixed: '指定时区',
+    timezoneProxyHint: '查到代理 IP 所在地后，使用当地时区。没配代理或查不到时，固定使用 UTC（Etc/UTC），不会改用全局时区。',
+    timezonePending: '还没查到这个代理 IP 的时区，系统会自动继续查询，查到后即生效。',
+    timezoneGlobalHint: '使用设置页里的全局时区，全局时区修改后自动跟随。',
+    timezoneRequiredWarn: '请选择一个时区，或改选其他方式',
     savedToast: '账号配置已更新'
   },
   authDialog: {
@@ -184,6 +195,8 @@ const zh = {
     retryBtn: '重新加载',
     sec1Title: '1. 默认客户端身份（Codex {version} 预设）',
     sec1Desc: '未单独覆盖身份的账号在发起 OAuth / 设备码授权、Responses 请求、测活、Token 刷新与用量查询时统一使用此身份。',
+    timezoneDesc: '只对时区选了「跟随全局」的账号生效，并且只影响官方 Codex 客户端请求里的时区和日期。',
+    timezoneServer: '服务器时区（{zone}）',
     sec2Title: '2. 客户端会话与连接',
     sessionKeepaliveTitle: '客户端在线会话保持',
     sessionKeepaliveDesc: '默认关闭，不向上游同步后台客户端活动（使用事件与指标），必要会话握手、令牌续期与请求转发自动继续；开启后，账号保持在线会话并在后台向上游同步客户端活动。可在单个账号上覆盖。',
@@ -346,12 +359,16 @@ const en: typeof zh = {
   },
   identity: {
     followGlobalDetail: 'Following global default client identity',
-    followDefault: 'Follow Default',
-    followDefaultHint: 'No custom identity: uses the built-in default and follows it when the default version is upgraded.',
     inheritHint: 'Follows the global client identity for authorization, request forwarding, liveness checks and quota queries.',
     originatorPlaceholder: 'e.g. Codex Desktop or codex-tui',
     userAgentPlaceholder: 'Full User-Agent string',
+    originatorOptionalHint: 'Optional. Left empty, it is derived from the User-Agent.',
+    userAgentRequired: 'Enter a User-Agent; it cannot be empty',
     presetLabel: 'Client Identity Preset ({version})'
+  },
+  timezone: {
+    label: 'Timezone',
+    placeholder: 'Search a timezone, e.g. Asia/Shanghai'
   },
   accountEdit: {
     titleWithAccount: 'Edit Account · #{id} ({name})',
@@ -370,6 +387,13 @@ const en: typeof zh = {
     dirFollowOption: 'Follow Global Direction',
     daysUnitRange: 'days (0 ~ 7)',
     restoreGlobalDays: 'Use Global Days',
+    currentTimezone: 'In effect:',
+    timezoneProxy: 'Follow Proxy IP',
+    timezoneFixed: 'Choose Timezone',
+    timezoneProxyHint: 'Uses the local timezone of the proxy IP once its location is found. Without a proxy, or if the location cannot be found, it is always UTC (Etc/UTC), never the global timezone.',
+    timezonePending: 'The timezone of this proxy IP has not been found yet. The lookup is retried automatically and applies once it succeeds.',
+    timezoneGlobalHint: 'Uses the global timezone from the settings page and follows its changes.',
+    timezoneRequiredWarn: 'Choose a timezone, or pick another option',
     savedToast: 'Account settings updated'
   },
   authDialog: {
@@ -442,6 +466,8 @@ const en: typeof zh = {
     retryBtn: 'Reload',
     sec1Title: '1. Default Client Identity (Codex {version} Presets)',
     sec1Desc: 'Accounts without a custom identity override use this preset across OAuth / device sign-in, Responses requests, liveness checks, token refresh, and quota queries.',
+    timezoneDesc: 'Applies only to accounts whose timezone is set to "Follow Global", and only changes the timezone and date in requests from OpenAI’s own Codex clients.',
+    timezoneServer: 'Server timezone ({zone})',
     sec2Title: '2. Client Sessions & Connections',
     sessionKeepaliveTitle: 'Keep Client Session Online',
     sessionKeepaliveDesc: 'Off by default: background activity reporting (usage events and metrics) is stopped while essential session handshakes, token renewal and normal forwarding continue automatically. When on, each account keeps its client session online and reports client activity to the upstream in the background. Can be overridden per account.',

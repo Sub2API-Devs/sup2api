@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage } from 'element-plus'
 import { apiRequest } from '@/kit'
+import TimezoneSelect from '@/components/TimezoneSelect.vue'
+import { OFFICIAL_CLIENT_PRESETS } from '@/utils/presets'
 import SettingsView from './SettingsView.vue'
 
 vi.mock('@/kit', async (importOriginal) => ({
@@ -14,7 +16,9 @@ const serverSettings = {
   originator: 'Codex Desktop',
   configured_originator: '',
   user_agent: 'Codex Desktop/0.180.0',
-  configured_user_agent: '',
+  configured_user_agent: 'Codex Desktop/0.180.0',
+  timezone: 'server',
+  server_timezone: 'Asia/Tokyo',
   telemetry_enabled: false,
   native_websocket: true,
   ws_max_connections: 32
@@ -100,5 +104,44 @@ describe('SettingsView', () => {
     await wrapper.findAll('.cxh-header-btns button')[0].trigger('click')
     await flushPromises()
     expect(keepaliveToggle().attributes('aria-checked')).toBe('false')
+  })
+
+  it('refuses to save an empty User-Agent until the defaults are restored', async () => {
+    mockedRequest.mockResolvedValue(serverSettings)
+    vi.spyOn(ElMessage, 'info').mockReturnValue(undefined as never)
+    const warning = vi.spyOn(ElMessage, 'warning').mockReturnValue(undefined as never)
+    const wrapper = mount(SettingsView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    const [restore, save] = wrapper.findAll('.cxh-header-btns button')
+
+    await wrapper.findAll('.cxh-custom-inputs input')[1].setValue(' ')
+    await save.trigger('click')
+    expect(warning).toHaveBeenCalledWith('请填写 User-Agent，不能为空')
+    expect(mockedRequest).toHaveBeenCalledTimes(1)
+
+    await restore.trigger('click')
+    expect(wrapper.get('.el-radio-button.is-active').text()).toBe(OFFICIAL_CLIENT_PRESETS[0].label)
+    await save.trigger('click')
+    await flushPromises()
+    const { originator, userAgent } = OFFICIAL_CLIENT_PRESETS[0]
+    expect(mockedRequest).toHaveBeenLastCalledWith('/api/v1/settings', {
+      method: 'PUT',
+      body: expect.objectContaining({ originator, user_agent: userAgent })
+    })
+  })
+
+  it('shows the actual server timezone and saves another choice', async () => {
+    mockedRequest.mockResolvedValue(serverSettings)
+    const wrapper = mount(SettingsView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+    const select = wrapper.getComponent(TimezoneSelect)
+    expect(select.text()).toContain('服务器时区（Asia/Tokyo）')
+
+    select.vm.$emit('update:modelValue', 'Europe/Paris')
+    await wrapper.findAll('.cxh-header-btns button')[1].trigger('click')
+    await flushPromises()
+    const { body } = mockedRequest.mock.lastCall![1] as { body: Record<string, unknown> }
+    expect(body.timezone).toBe('Europe/Paris')
+    expect(body).not.toHaveProperty('server_timezone')
   })
 })

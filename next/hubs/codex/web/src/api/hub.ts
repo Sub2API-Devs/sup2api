@@ -12,6 +12,7 @@ import {
   type RawRecord
 } from '@subhub/web-kit'
 import { apiRequest } from '@/kit'
+import { OFFICIAL_CLIENT_PRESETS } from '@/utils/presets'
 import type {
   AuthCommonFields,
   AuthCompleteResult,
@@ -80,6 +81,9 @@ export function normalizeAccount(raw: unknown): GptAccount {
     auto_reset_days: nullableNum(r.auto_reset_days),
     auto_credits_mode: normalizeAutoMode(r.auto_credits_mode),
     telemetry_mode: normalizeAutoMode(r.telemetry_mode),
+    timezone: str(r.timezone, 'proxy'),
+    proxy_timezone: str(r.proxy_timezone),
+    effective_timezone: str(r.effective_timezone),
     account_api_key: fullKey,
     account_api_key_prefix: prefix,
     total_requests: num(r.total_requests, 0),
@@ -219,8 +223,9 @@ export async function consumeAccountResetCredit(id: number): Promise<ConsumeRese
 }
 
 export const DEFAULT_HUB_SETTINGS: HubSettings = {
-  originator: '',
-  user_agent: '',
+  originator: OFFICIAL_CLIENT_PRESETS[0].originator,
+  user_agent: OFFICIAL_CLIENT_PRESETS[0].userAgent,
+  timezone: 'server',
   telemetry_enabled: false,
   native_websocket_enabled: true,
   ws_max_connections: 8,
@@ -239,17 +244,6 @@ const POOL_SETTING_KEYS = [
   'turn_ttl_minutes'
 ] as const
 
-/**
- * GET returns the effective identity in `originator` / `user_agent` and the saved one in
- * `configured_*`. Editing the saved value keeps an untouched identity following the default.
- */
-function readIdentityField(r: RawRecord, key: 'originator' | 'user_agent') {
-  const effective = str(r[key])
-  const configured = r[`configured_${key}`]
-  if (typeof configured !== 'string') return { value: effective, fallback: '' }
-  return { value: configured, fallback: configured ? '' : effective }
-}
-
 export function normalizeHubSettings(raw: unknown): HubSettings {
   const r = asRecord(raw)
   const wsEnabled =
@@ -259,12 +253,11 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
         ? r.native_websocket
         : DEFAULT_HUB_SETTINGS.native_websocket_enabled
 
-  const originator = readIdentityField(r, 'originator')
-  const userAgent = readIdentityField(r, 'user_agent')
-
   const out: HubSettings = {
-    originator: originator.value,
-    user_agent: userAgent.value,
+    // `configured_*` holds what was saved: an originator left empty stays empty.
+    originator: str(r.configured_originator ?? r.originator),
+    user_agent: str(r.configured_user_agent ?? r.user_agent),
+    timezone: str(r.timezone, DEFAULT_HUB_SETTINGS.timezone),
     telemetry_enabled:
       typeof r.telemetry_enabled === 'boolean' ? r.telemetry_enabled : DEFAULT_HUB_SETTINGS.telemetry_enabled,
     native_websocket_enabled: wsEnabled,
@@ -280,8 +273,7 @@ export function normalizeHubSettings(raw: unknown): HubSettings {
     require_proxy: Boolean(r.require_proxy)
   }
 
-  if (originator.fallback) out.fallback_originator = originator.fallback
-  if (userAgent.fallback) out.fallback_user_agent = userAgent.fallback
+  if (typeof r.server_timezone === 'string') out.server_timezone = r.server_timezone
 
   for (const key of POOL_SETTING_KEYS) {
     const val = r[key]
@@ -304,6 +296,7 @@ export async function saveHubSettings(settings: HubSettings): Promise<HubSetting
   const payload: RawRecord = {
     originator: settings.originator,
     user_agent: settings.user_agent,
+    timezone: settings.timezone,
     telemetry_enabled: settings.telemetry_enabled,
     native_websocket: settings.native_websocket_enabled,
     ws_max_connections: settings.ws_max_connections,
