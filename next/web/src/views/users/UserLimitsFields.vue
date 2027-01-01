@@ -11,7 +11,7 @@ const { t } = useI18n()
 
 <template>
   <div class="space-y-2" data-testid="user-limits-fields">
-    <div class="grid gap-3 sm:grid-cols-3">
+    <div class="grid gap-3 sm:grid-cols-2">
       <SField v-for="l in USER_LIMITS" :key="l.field" :label="t(l.label)" :error="errors?.[l.field]">
         <SInput v-model.number="form[l.field]" type="number" min="0" :placeholder="t('common.unlimited')" :data-testid="`user-limit-${l.field}`" />
       </SField>
