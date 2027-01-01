@@ -141,10 +141,10 @@ const imageToolNoImage = "MOCK-NO-IMAGE"
 
 // imageToolOf returns, for a Responses request body offering the
 // image_generation tool, the tools echo of its final response and the
-// image call item id (the Codex backend's shape, DESIGN-2026-11-18-CODEX-
-// IMAGES 1.2: the request's output_format and action, its own size and
-// quality); image is nil when the body carries imageToolNoImage. tools is
-// nil when the tool is not offered.
+// image call item id (the Codex backend's shape, CONTRACTS §113: the
+// request's output_format and action, its own size and quality); image is
+// nil when the body carries imageToolNoImage. tools is nil when the tool is
+// not offered.
 func imageToolOf(body []byte, id string) (tools []any, image map[string]any) {
 	var req struct {
 		Tools []struct {

@@ -25,7 +25,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
 
-// River settings (TASK-FRAMEWORK-DESIGN §7).
+// River settings (CONTRACTS §77).
 const (
 	taskKind          = "sup2api.task"
 	queueCore         = "core"
@@ -113,7 +113,7 @@ type runOutput struct {
 	Manual     bool   `json:"manual,omitempty"`
 }
 
-// clusterBackend runs cluster tasks through River (TASK-FRAMEWORK-DESIGN §7).
+// clusterBackend runs cluster tasks through River (CONTRACTS §77).
 type clusterBackend struct {
 	log      *slog.Logger
 	db       *store.DB

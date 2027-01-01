@@ -242,7 +242,7 @@ func (s *Slots) Reclaim(ctx context.Context) (int, error) {
 
 // refresh extends the expiry of every slot this process still holds and
 // retries the releases that failed. Accounting never touches a running
-// request (docs/GATEWAY-CONCURRENCY-DESIGN.md §4): on a Redis error the next
+// request (CONTRACTS §78.5): on a Redis error the next
 // round tries again, and a member that is gone (Redis restarted, this node
 // was judged dead) is put back, even if that goes over the limit for a while.
 func (s *Slots) refresh(ctx context.Context) error {

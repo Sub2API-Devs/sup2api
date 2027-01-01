@@ -1,6 +1,6 @@
 # 通用配置项与核心编辑器（第 2 期技术规格）
 
-设计文档：https://claude.ai/artifact/Moff7JVEEQdkcgRAL4KK3k “通用配置项与编辑器”一节。实现完成后并入 CONTRACTS §87。
+> 已并入 CONTRACTS §87；组件与选择器契约持续在此与 CONTRACTS §23、§87、§96 同步维护。
 
 目标：限流、参数覆盖、请求头透传、代理、模型映射等账号通用配置只由核心实现一份界面和执行逻辑；插件只声明默认值、是否显示、是否可改、是否锁定，或在自己的页面引用核心编辑器。
 
@@ -76,7 +76,7 @@ ccgateway 已在 0.1.290 整体删除（最后源码 `317b0c331`），核心里�
 
 | prop | 说明 |
 |---|---|
-| `kind` | `'user' \| 'group' \| 'api_key' \| 'account' \| 'model' \| 'proxy'` |
+| `kind` | `'user' \| 'group' \| 'api_key' \| 'account' \| 'model' \| 'proxy' \| \`pscope:\${string}/\${string}\`` |
 | `v-model:id` | 选中的 id（字符串，`''` = 未选）；model 的 id 就是模型名 |
 | `v-model:text` | 可选。绑定了才有“名称包含 “xxx””一行，值是用户输入的文本；与 id 互斥 |
 | `placeholder` | 占位文字，缺省为实体名（“用户”）。同时是 aria-label；放在带标签的表单项（`SField` / `SSettingRow`）里时不设 aria-label，由表单项的标签命名（否则“探测代理”一栏会被读成“不使用代理”） |
@@ -100,14 +100,15 @@ ccgateway 已在 0.1.290 整体删除（最后源码 `317b0c331`），核心里�
 
 实体只是一段描述（`web/src/components/entity/entities.ts`）：查找路径、图标、名称文案键、id 是否是数字、所需权限、哪些 `scope` 参数指向别的实体。加一种实体 = 后端查找接口加一个 kind + 这里加一项，组件不改。
 
-| kind | 查找路径 | 权限（任一） | `mine` 时 |
+| kind | 查找接口 | 权限 | `mine` 时 |
 |---|---|---|---|
-| user | `users` | `user:read` | 不支持 |
-| group | `groups` | `group:read` | 任何登录用户 |
-| api_key | `api-keys` | `usage:all:read` | `apikey:self:manage` |
-| account | `accounts` | `account:read` / `account:own:read` | 同左 |
-| model | `models` | `price:read` | `apikey:self:manage` |
-| proxy | `proxies` | `proxy:read` / `proxy:own:read` | 同左 |
+| user | `GET /lookup/users` | 持有任意范围的 `user:read`（`hasAction('user:read')`，含 `:team` 范围，CONTRACTS §103.3） | 不支持 |
+| group | `GET /lookup/groups` | `group:read` 或 `account:group:bind`（任一） | 任何登录用户 |
+| api_key | `GET /lookup/api-keys` | `usage:all:read` | `apikey:self:manage` |
+| account | `GET /lookup/accounts` | 持有任意范围的 `account:read`（`hasAction('account:read')`，含 `:own`、`:team`、`:group/<g>`、`:account/<a>`） | 同左 |
+| model | `GET /lookup/models` | `price:read` | `apikey:self:manage` |
+| proxy | `GET /lookup/proxies` | 持有任意范围的 `proxy:read`（`hasAction('proxy:read')`，含 `:own`、`:team`、`:proxy/<id>`） | 同左 |
+| `pscope:<plugin>/<perm>`（`pluginScopeKind(plugin, local)`） | `GET /plugins/:key/scope-options?permission=<perm>` | `role:read` 或 `plugin:read`（任一；ID 为不透明插件范围值 `opaqueIds`，不带 `#id`） | 不支持 |
 
 页面上要把 id 写成文字（筛选标签“分组：cc-低注入 #3”、表格单元格）时用同一份缓存，不要再请求一遍：
 

@@ -4,12 +4,12 @@
 
 ## 工具
 
-- [buf](https://github.com/bufbuild/buf/releases)（本机：`C:\Users\16790\go\bin\buf.exe`，已在 PATH）
-- `protoc-gen-go`、`protoc-gen-go-grpc`，需在 PATH 中：
+- [buf](https://github.com/bufbuild/buf/releases) CLI（需在 `PATH` 中；仓库基准版本为 `buf 1.47.2`）
+- `protoc-gen-go`（`v1.31.0`）、`protoc-gen-go-grpc`（`v1.2.0`），需在 `PATH` 中：
 
 ```bash
-go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
-go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.31.0
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.2.0
 ```
 
 ## 生成
@@ -30,4 +30,4 @@ buf generate
 - `next/sdk/pluginsdk` 中插件侧的可选接口与 `serve.go` 的分发
 - 所有实现这些接口的测试 fake（`go build ./... && go vet ./...` 会把遗漏的全部报出来）
 
-新增方法应当是可选的：插件不实现时返回 `codes.Unimplemented`，核心据此降级，旧插件无需重新构建。
+新增方法应当是可选的：插件不实现时返回 `codes.Unimplemented`，核心据此降级，旧插件无需重新构建。若修改或删除既有 RPC/消息语义、属于不兼容的插件契约变更，必须按 [CONTRACTS.md](CONTRACTS.md) §112.10 同步递增 `next/runtime-contract` 的 `HostAPIVersion`（现为 `11`，`sdk/protocol.HostAPIVersion` 直接引用它）或 `next/sdk/protocol` 的 `ProtocolVersion`（现为 `4`），并更新 `FirstCoreVersion` 与第一方插件的 `hostCompat`。

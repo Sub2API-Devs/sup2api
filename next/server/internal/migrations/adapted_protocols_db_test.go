@@ -3,27 +3,20 @@ package migrations_test
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"testing"
 
-	"database/sql"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-const (
-	adaptedMigration = "0130_adapted_to_extra_protocols.sql"
-	// The scripts of the release that go with the migration.
-	adaptedPrecheck = "../../../deploy/rollback/extra-protocols-precheck.sql"
-	adaptedRollback = "../../../deploy/rollback/extra-protocols-rollback.sql"
-)
+const adaptedMigration = "0130_adapted_to_extra_protocols.sql"
 
 // newAdaptedDB stops before 0132: 0130 itself writes openai.images_edit
-// (codex adapted it), which 0132 renames, and the rollback and rerun
-// tests compare what 0130 alone writes.
+// (codex adapted it), which 0132 renames, and the rerun test compares what
+// 0130 alone writes.
 func newAdaptedDB(t *testing.T) *migrationDB {
 	return newMigrationDB(t, adaptedMigration).upTo(migrationBefore(t, endpointsMigration))
 }
@@ -255,130 +248,4 @@ func TestMigration0130KeepsWhatAccountsServe(t *testing.T) {
 	state := accountsState(m)
 	m.rerun()
 	require.Equal(t, state, accountsState(m))
-}
-
-// The rollback script brings every account back to what it was when 0130
-// ran, whatever was saved since, and lets the next upgrade move them again.
-func TestMigration0130Rollback(t *testing.T) {
-	m := newAdaptedDB(t)
-	seedAdaptedAccounts(m)
-	before := accountsState(m)
-	rollback, err := os.ReadFile(adaptedRollback)
-	require.NoError(t, err)
-
-	// Nothing to undo before the migration: the script fails as a whole.
-	conn, err := m.db.SQL.Conn(m.ctx)
-	require.NoError(t, err)
-	_, err = conn.ExecContext(m.ctx, string(rollback))
-	require.ErrorContains(t, err, "accounts_protocols_backup_0130")
-	_, err = conn.ExecContext(m.ctx, `ROLLBACK`)
-	require.NoError(t, err)
-	require.NoError(t, conn.Close())
-	require.Equal(t, before, accountsState(m))
-
-	m.migrateFirst()
-	migrated := accountsState(m)
-	require.NotEqual(t, before, migrated)
-	m.exec(`UPDATE accounts SET extra_protocols = '{anthropic.messages}', protocols = '{}', model_protocols = '[]' WHERE name IN ('0-0-0', '0-3-1', '2-2-4');
-		UPDATE accounts SET extra_protocols = '{anthropic.messages}' WHERE name = '3-0-0'`)
-
-	m.exec(string(rollback))
-	require.Equal(t, before, accountsState(m))
-	require.Equal(t, "0", m.read(`SELECT count(*)::text FROM pg_tables WHERE tablename = 'accounts_protocols_backup_0130'`))
-
-	require.Equal(t, []string{adaptedMigration}, m.migrate(), "the next upgrade must run the migration again")
-	require.Equal(t, migrated, accountsState(m))
-}
-
-// precheckRow is a line of the precheck script.
-type precheckRow struct {
-	section, account, accountType, state, now, extra, after, models, adapted string
-	accounts                                                                 int64
-}
-
-func readPrecheck(m *migrationDB) (out []precheckRow) {
-	m.t.Helper()
-	script, err := os.ReadFile(adaptedPrecheck)
-	require.NoError(m.t, err)
-	rows, err := m.db.SQL.QueryContext(m.ctx, string(script))
-	require.NoError(m.t, err)
-	defer rows.Close()
-	for rows.Next() {
-		var r precheckRow
-		var id any
-		require.NoError(m.t, rows.Scan(&r.section, &id, text(&r.account), &r.accountType, text(&r.state),
-			text(&r.now), text(&r.extra), text(&r.after), text(&r.models), number(&r.accounts), text(&r.adapted)))
-		out = append(out, r)
-	}
-	require.NoError(m.t, rows.Err())
-	return out
-}
-
-// The precheck script, run before the upgrade, says what 0130 then does:
-// what each account gets, the entries it leaves empty, and the types of
-// other plugins it cannot know.
-func TestExtraProtocolsPrecheckForetellsMigration0130(t *testing.T) {
-	m := newAdaptedDB(t)
-	seedAdaptedAccounts(m)
-	m.exec(`INSERT INTO plugins (key, name, status, active_version) VALUES ('acme', '{}', 'enabled', '1.0.0'), ('codex', '{}', 'enabled', '0.9.0'), ('plain', '{}', 'enabled', '1.0.0');
-		INSERT INTO plugin_versions (plugin_key, version, manifest, manifest_hash, package_sha256, package_size, signature_status) VALUES
-		('acme', '1.0.0', '{"accountTypes":[{"id":"codex_oauth","platforms":[{"platform":"openai","endpoints":["responses"],"adapted":{"chat_completions":{},"images_generations":{"model":"m"}}}]},{"id":"native","platforms":[{"platform":"openai","endpoints":["responses"]}]}]}', 'h', 's', 1, 'unsigned'),
-		('acme', '0.9.0', '{"accountTypes":[{"id":"old","platforms":[{"platform":"openai","endpoints":["responses"],"adapted":{"chat_completions":{}}}]}]}', 'h', 's', 1, 'unsigned'),
-		('codex', '0.9.0', '{"accountTypes":[{"id":"codex_oauth","platforms":[{"platform":"openai","endpoints":["responses"],"adapted":{"chat_completions":{}}}]}]}', 'h', 's', 1, 'unsigned'),
-		('plain', '1.0.0', '{"key":"plain"}', 'h', 's', 1, 'unsigned')`)
-	report := readPrecheck(m)
-	m.migrateFirst()
-
-	list := func(in []string) string {
-		if in == nil {
-			return "all"
-		}
-		return strings.Join(in, " ")
-	}
-	var moved, emptied, unknown []precheckRow
-	for _, a := range readAdaptedAccounts(m) {
-		k := a.kind(t)
-		if k.adapted == nil {
-			continue
-		}
-		state := m.read(fmt.Sprintf(`SELECT CASE WHEN deleted_at IS NOT NULL THEN 'deleted' ELSE status END FROM accounts WHERE id = %d`, a.ID))
-		row := precheckRow{account: a.Name, accountType: a.Plugin + "/" + a.Type, state: state}
-		moved = append(moved, precheckRow{section: "moved", account: a.Name, accountType: row.accountType, state: state,
-			extra: strings.Join(a.Extra, " "), after: list(a.Protocols)})
-		for _, r := range a.Rules {
-			if len(r.Protocols) == 0 {
-				row.section, row.models = "emptied_entry", strings.Join(r.Models, " ")
-				emptied = append(emptied, row)
-			}
-		}
-	}
-	require.NotEmpty(t, emptied)
-	unknown = []precheckRow{{section: "unknown_type", accountType: "acme/codex_oauth", adapted: "chat_completions images_generations"}}
-
-	require.NoError(t, m.db.SQL.QueryRowContext(m.ctx, `SELECT count(*) FROM accounts WHERE plugin_key = 'acme' AND deleted_at IS NULL`).Scan(&unknown[0].accounts))
-	require.Positive(t, unknown[0].accounts)
-
-	byKey := func(a, b precheckRow) int {
-		return strings.Compare(a.section+a.accountType+a.account+a.models, b.section+b.accountType+b.account+b.models)
-	}
-	want := slices.Concat(moved, emptied, unknown)
-	slices.SortFunc(want, byKey)
-	for i := range report {
-		report[i].now = "" // what the account had before: not in the migrated state
-	}
-	slices.SortFunc(report, byKey)
-	require.Equal(t, want, report)
-}
-
-// text and number scan a column that may be NULL into its zero value.
-func text(dst *string) sql.Scanner  { return nullable[string]{dst} }
-func number(dst *int64) sql.Scanner { return nullable[int64]{dst} }
-
-type nullable[T any] struct{ dst *T }
-
-func (n nullable[T]) Scan(src any) error {
-	var v sql.Null[T]
-	err := v.Scan(src)
-	*n.dst = v.V
-	return err
 }

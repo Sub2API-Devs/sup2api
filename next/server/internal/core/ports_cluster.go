@@ -190,7 +190,7 @@ func PublishAccountChange(ctx context.Context, bus Bus, ch AccountChange) error 
 
 // AccountChangeQuota is the kind of an account:changed message that only
 // announces a written quota snapshot: subscribers drop what they keep of the
-// account's quota and nothing else (MODEL-AVAILABILITY-PRECHECK-DESIGN §7).
+// account's quota and nothing else (CONTRACTS §44.7).
 // Older nodes ignore the kind and drop everything, which is only slower.
 const AccountChangeQuota = "quota"
 
@@ -250,7 +250,7 @@ type PickSlots interface {
 // released. Callers must use it for all work admitted by the slot, and release
 // it before another attempt. A Redis failure must not silently admit uncounted
 // work, but a slot lost later never stops the work it admitted: the slot is
-// counted again (docs/GATEWAY-CONCURRENCY-DESIGN.md §4).
+// counted again (CONTRACTS §78.5).
 type LeasedSlots interface {
 	Slots
 	AcquireLease(ctx context.Context, kind string, id int64, limit int, requestID string) (context.Context, func(), bool, error)
@@ -303,7 +303,7 @@ type Admission struct {
 }
 
 // AccountQueue hands out an account's slots in order of arrival, across nodes
-// (docs/GATEWAY-CONCURRENCY-DESIGN.md §3.6).
+// (CONTRACTS §78.5).
 type AccountQueue interface {
 	// Acquire takes the claim's slots, or joins the queue when it may wait.
 	// A claim whose Acquire failed and is not tried again must Leave.

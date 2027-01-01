@@ -2,20 +2,19 @@
 
 The long-running deployment is gateway-managed: since 2026-10-02 every node runs
 `sub2api-gateway` (`next/gateway`) as its public entry, which supervises the
-local core (listening on loopback only) and installs signed core releases with
+local core (listening on loopback only) and installs SHA-256-verified core releases with
 the primary-first or rolling upgrade flow and Redis per-node peer keys described
 in the [multi-node protocol](../docs/MULTINODE-SYNC-PROTOCOL.md). Core and
-gateway releases are built and signed by GitHub Actions; the gateway detects
-them from the configured update source and applies them when an administrator
+gateway releases are built by GitHub Actions with unsigned JSON manifests
+verified by SHA-256 digest (bundled and uploaded `.s2plugin` plugin packages remain
+Ed25519-signed; CONTRACTS §102.10); the gateway detects new releases
+from the configured update source and applies them when an administrator
 clicks "update" in the console (CONTRACTS §102). Publishing releases and
 configuring nodes: [gateway/README.md](gateway/README.md);
 each environment's deployment record: `gateway/<environment>/README.md`.
 One-way releases (migrations that cannot be undone) keep their upgrade and
 rollback runbooks in `rollback/` until the release is live everywhere and
-rollback is no longer possible; then they are deleted. Open now:
-[rollback/protocol-binding-release.md](rollback/protocol-binding-release.md)
-(migration 0106: cross-platform conversion is off until enabled per model on
-an account; export the conversions in use before upgrading).
+rollback is no longer possible; then they are deleted.
 
 `single/` runs the core directly, without the gateway (services `app` and
 `app-2` sharing their own PostgreSQL and Valkey). It is no longer the long-running deployment (see the
@@ -35,6 +34,7 @@ deploy/
 ├── rollback/              # runbooks (and SQL) of a one-way release in progress; absent otherwise
 ├── single/                # compose.yml + deploy.sh of a core-only stack without the gateway
 ├── e2e/                   # isolated two-node stack + Caddy + opt-in Go test runner
+├── loadtest/              # pgbench, k6 and toxiproxy harnesses for billing & full-chain load tests
 ├── docker/                # build and entrypoint scripts used by ../Dockerfile
 ├── mock-upstream/         # mock upstream for every platform plugin, vendor hosts over TLS, forward proxy (standalone Go module, used by e2e)
 └── ci/compose.yml         # Go test runner joined to the sub2api-next-testdb network
@@ -126,6 +126,6 @@ covers the Go modules only, because e2e needs a deployed stack.
 Request bodies the contract leaves open are assumed as follows (adjust in
 `e2e/resources.go` if the modules differ): `POST /roles {key, name, description}`,
 `POST /groups {name, description, visibility, rate_multiplier, model_allowlist}`,
-`POST /me/api-keys {name, group_id}`, per-request price `config {"price": "0.04"}`,
+`POST /me/api-keys {name, group_id}`, model price `POST /model-prices` (`mode: "visual"` or `mode: "expression"`, e.g. `{"model": "...", "mode": "expression", "expression": "p*3 + c*15"}`, CONTRACTS §131.2),
 publisher `POST /publishers {name, trust_level}`, `POST /publishers/:id/keys {key_id, public_key}`,
 plugin detail node states under `nodes[].{node_id,state}`.

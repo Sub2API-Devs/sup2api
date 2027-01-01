@@ -10,7 +10,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// ============================================================ scheduled tasks (TASK-FRAMEWORK-DESIGN §4)
+// ============================================================ scheduled tasks (CONTRACTS §77)
 //
 // Not to be confused with AsyncTasks (ports_tasks.go), the durable identities
 // of plugins' asynchronous upstream tasks.
@@ -157,8 +157,8 @@ func (e *TaskSkippedError) Error() string { return "task: skipped: " + e.Reason 
 func TaskSkipped(reason string) error { return &TaskSkippedError{Reason: reason} }
 
 // PluginTask is one runtime task of a plugin: a cluster task the plugin
-// registers through HostService (TASK-FRAMEWORK-DESIGN §11.2, CONTRACTS
-// §77.8), stored as a scheduled_tasks row with source plugin_runtime.
+// registers through HostService (CONTRACTS §77.8), stored as a
+// scheduled_tasks row with source plugin_runtime.
 type PluginTask struct {
 	ID string
 	// Schedule is "@every <d>", a 5-field cron (UTC) or "" for a task that

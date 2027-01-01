@@ -1,6 +1,6 @@
 # standard：API Key 账号类型的公共库
 
-“账号 = API Key + 基础地址，请求 = 基础地址上按上游协议选的路由，Key 放在请求头里”这一类账号类型，用这个包实现全部平台接口。openai、gemini、relay、azure_openai 四个插件和 anthropic 插件的 `apikey` 类型都是这一类（设计稿 `docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md` 7.3 节）。
+“账号 = API Key + 基础地址，请求 = 基础地址上按上游协议选的路由，Key 放在请求头里”这一类账号类型，用这个包实现全部平台接口。openai、gemini、relay、azure_openai 四个插件和 anthropic 插件的 `apikey` 类型都是这一类（CONTRACTS §112）。
 
 它是链接进插件自己进程的 Go 库，不是运行器，也没有清单字段：插件用 Go 写一个 `Type`（通常从厂商预设出发再改几处），交给 `standard.New`，得到的 `*standard.Platform` 就是 `pluginsdk.Platform`。
 
@@ -60,8 +60,8 @@
   ```
 
   `Set` 原地替换已有的值，没有就加在所在对象的末尾（连同缺的上层对象）；`Delete` 连同一个分隔逗号删掉成员。
-- **非法 JSON、重复键**：核心在调插件之前已经把这两种请求体以 400 拒绝（设计稿 8.1 的结构检查）。库在改写前仍然检查一遍（`jsonedit` 的规则）：要改写的请求体不是合法 JSON，或者 `Set` 路径上的某个键在它所在的对象里出现两次，就返回 `INVALID_ARGUMENT`，什么都不中继（核心按插件不可用换号），而不是发出一个改了一半的请求。路径之外的重复键不归改写管，原样保留；`Delete` 删掉一个路径的每一次出现。路由没有任何改写时，库根本不读请求体。
-- **顺序变化（设计稿 12.5）**：`FilterFields` 和 `Edit` 在插件里，排在核心的改写（`claude_max_tokens`、账号的参数覆盖）之后。运营方在参数覆盖里写了一个被过滤的字段，以后会被删掉。预设都不带过滤字段；目前只有 azure_openai 的两个类型自己写了 `service_tier`、`safety_identifier`。
+- **非法 JSON、重复键**：核心在调插件之前已经把这两种请求体以 400 拒绝（CONTRACTS §112.16 的结构检查）。库在改写前仍然检查一遍（`jsonedit` 的规则）：要改写的请求体不是合法 JSON，或者 `Set` 路径上的某个键在它所在的对象里出现两次，就返回 `INVALID_ARGUMENT`，什么都不中继（核心按插件不可用换号），而不是发出一个改了一半的请求。路径之外的重复键不归改写管，原样保留；`Delete` 删掉一个路径的每一次出现。路由没有任何改写时，库根本不读请求体。
+- **顺序变化（CONTRACTS §112.6）**：`FilterFields` 和 `Edit` 在插件里，排在核心的改写（`claude_max_tokens`、账号的参数覆盖）之后。运营方在参数覆盖里写了一个被过滤的字段，以后会被删掉。预设都不带过滤字段；目前只有 azure_openai 的两个类型自己写了 `service_tier`、`safety_identifier`。
 - **流式标志**：交入时为真，交回时仍为真。库不碰 `stream`。`Request.Stream` 是 `meta.stream` 或请求体的 `"stream"` 为 true（`pluginsdk.RequestStream`）：只流式的账号类型由核心把 `stream: true` 写进请求体，`meta.stream` 却保留客户端的值，openai 的 `IncludeStreamUsage` 看 `Request.Stream`，否则这种请求拿不到用量。
 
 ## 例子一：OpenAI 风格（openai 插件）
@@ -123,7 +123,7 @@ func TestGolden(t *testing.T) {
 
 ### WebSocket 的一轮（`openai.responses_ws`，`platform.websocket.v1`）
 
-清单声明 `platform.websocket.v1` 后，核心对 Responses WebSocket 会话的**每一轮**消息调一次 `Execute`（设计稿 4.8）。插件不用为此写任何代码：预设的 `openai.responses_ws` 路由是 `WebSocket: true`，同一个 `BuildUpstream` 给出
+清单声明 `platform.websocket.v1` 后，核心对 Responses WebSocket 会话的**每一轮**消息调一次 `Execute`（CONTRACTS §112.11）。插件不用为此写任何代码：预设的 `openai.responses_ws` 路由是 `WebSocket: true`，同一个 `BuildUpstream` 给出
 
 | `UpstreamRequest` | 值 |
 |---|---|

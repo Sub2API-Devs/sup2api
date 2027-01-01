@@ -35,8 +35,7 @@ func traceOf(t *testing.T, d map[string]any, key string, into any) {
 // The availability trace is stored in anomalies, is no anomaly for the
 // summary, is hidden from self-service, loses every account id (its own
 // and the failure policy's) for an operator without account:read, and
-// gets account names for one with it (MODEL-AVAILABILITY-PRECHECK-DESIGN
-// §6.1, §6.2).
+// gets account names for one with it (CONTRACTS §44.7, §51.3).
 func TestAvailabilityTraceDetailAndRedaction(t *testing.T) {
 	f := newFixture(t)
 	ctx := t.Context()

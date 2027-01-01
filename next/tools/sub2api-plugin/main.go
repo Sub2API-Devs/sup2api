@@ -57,11 +57,12 @@ Usage:
                         (hold the manifest and the files it references to the installing host's rules, without
                          the build's outputs; warnings, such as a converter of a protocol the plugin does not own,
                          are printed and do not fail it)
-  sub2api-plugin install --server <url> [--approve] [--replace-converter <protocol>:inbound]... [--confirm-builtin]
-                        [--verify-code <code>] <file.s2plugin>
+  sub2api-plugin install --server <url> [--approve] [--grant <host permission>]... [--ack-answer-risk]
+                        [--replace-converter <protocol>:inbound]... [--confirm-builtin] [--verify-code <code>] <file.s2plugin>
                         (have a core review the package and print the review; --approve installs it with consent
-                         to every host permission listed. The version is approved, not enabled. A converter the
-                         package declares of a protocol somebody else converts stays out of effect unless
+                         to every host permission listed, except revoked ones unless --grant names them, and
+                         --ack-answer-risk acknowledges new high risks. The version is approved, not enabled. A
+                         converter the package declares of a protocol somebody else converts stays out of effect unless
                          --replace-converter names it, and replacing a built-in protocol's also takes
                          --confirm-builtin. SUB2API_ACCESS_KEY is the access key (plugin:install and the
                          plugin:grant:* the permissions take); the step-up verification of the install is

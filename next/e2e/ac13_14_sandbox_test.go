@@ -63,7 +63,7 @@ func TestAC13_EgressLogAndStrictNetwork(t *testing.T) {
 }
 
 // AC 14: plugin memory is unlimited unless an administrator limits it
-// (DESIGN-2026-11-18-PLUGIN-FORWARDING-V2 D23): with a per-plugin limit set,
+// (CONTRACTS §111.5): with a per-plugin limit set,
 // an over-allocating test build is restarted with the reason shown; under
 // container memory pressure the plugin (not the core) is killed; a
 // manifest's memoryMB is what the plugin says it needs, not a limit, so

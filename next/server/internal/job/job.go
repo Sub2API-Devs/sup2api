@@ -1,5 +1,5 @@
 // Package job runs plugin background jobs (manifest "jobs") on the scheduled
-// task framework (internal/task, TASK-FRAMEWORK-DESIGN §11) and implements
+// task framework (internal/task, CONTRACTS §77) and implements
 // core.JobTrigger for manual runs from the plugin page.
 //
 // A cluster job (the default scope) is the cluster task plugin.<key>.<id>.

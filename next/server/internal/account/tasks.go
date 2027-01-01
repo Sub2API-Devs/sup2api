@@ -9,7 +9,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// Scheduled tasks of the account module (TASK-FRAMEWORK-DESIGN.md §14.1).
+// Scheduled tasks of the account module (CONTRACTS §77).
 const (
 	AutomaticRecoveryTask = "core.account.automatic_recovery"
 	QuotaMirrorTask       = "core.account.quota_mirror"

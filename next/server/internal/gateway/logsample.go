@@ -6,7 +6,7 @@ import (
 )
 
 // warnSamplerWindow is how often one key may log; warnSamplerKeys bounds the
-// number of keys remembered (MODEL-AVAILABILITY-PRECHECK-DESIGN §6.3).
+// number of keys remembered (CONTRACTS §51.3).
 const (
 	warnSamplerWindow = 60 * time.Second
 	warnSamplerKeys   = 1024

@@ -53,7 +53,7 @@ var periodReference = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // MinPeriod is the shortest gap between two consecutive trigger times: the
 // interval of an Every schedule, the smallest gap among the next 64 trigger
 // times of a cron schedule. Cluster tasks use it as the unique period of
-// their periodic runs (TASK-FRAMEWORK-DESIGN §7.3) and to pick their default
+// their periodic runs (CONTRACTS §77) and to pick their default
 // retry count.
 func MinPeriod(s Schedule) time.Duration {
 	if e, ok := s.(Every); ok {

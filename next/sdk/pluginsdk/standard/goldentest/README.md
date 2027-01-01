@@ -1,6 +1,6 @@
 # goldentest：API Key 平台插件的冻结黄金样例
 
-这里是 openai、anthropic、gemini、relay 四个插件的验收依据，共 1498 条（441、343、371、343），供 `sdk/pluginsdk/standard` 和用它写的插件回放。样例最初录自这四个插件早先的实现，转换成“完整请求进、最终上游请求出”的形式（`docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md` 7.3 节）。
+这里是 openai、anthropic、gemini、relay 四个插件的验收依据，共 1498 条（441、343、371、343），供 `sdk/pluginsdk/standard` 和用它写的插件回放。样例最初录自这四个插件早先的实现，转换成“完整请求进、最终上游请求出”的形式（CONTRACTS §112）。
 
 **样例是冻结的**：不增、不删，`input`、名字、顺序不改。样例与实现不一致时只有两条路：
 
@@ -16,7 +16,7 @@
 | `testdata/golden/<plugin>.json` | 转换后的样例，随包内嵌（`go:embed`），插件模块 import 这个包就能用，不需要相对路径 |
 | `goldentest.go` | 样例的结构、读取、回放 |
 
-位置与设计稿原文（`sdk/pluginsdk/standard/testdata/golden`）差一层目录，原因：样例要被别的模块（`plugins/*`）的测试读到，只能由一个非测试包内嵌后导出，而 `go:embed` 只能内嵌本包目录之下的文件；放进 `standard` 包本身则会把 1.2 MB 的样例链接进每个插件的二进制。
+位置在独立子包而非 `sdk/pluginsdk/standard/testdata/golden`，原因：样例要被别的模块（`plugins/*`）的测试读到，只能由一个非测试包内嵌后导出，而 `go:embed` 只能内嵌本包目录之下的文件；放进 `standard` 包本身则会把 1.2 MB 的样例链接进每个插件的二进制。
 
 ## 样例的结构
 
@@ -78,7 +78,7 @@
 ```
 
 - `headers` 是**权威头**（写在运营方的请求头设置之后）：只有携带凭证的那一个头（openai 是 `authorization`，anthropic 和 relay 是 `x-api-key`，gemini 是 `x-goog-api-key`）。
-- `default_headers` 是**默认头**（写在运营方设置之前，运营方能改）：其余全部，包括转发的客户端请求头。划分见设计稿 4.5 节。
+- `default_headers` 是**默认头**（写在运营方设置之前，运营方能改）：其余全部，包括转发的客户端请求头。划分见 CONTRACTS §112.6。
 - `body` 是最终请求体的原文，**逐字节比较**。WebSocket 路由（`openai.responses_ws`）上它是这一轮的消息，方法是 `GET`，地址是 `ws(s)://`，没有 `content-type`。
 - 请求头的名字不区分大小写；同一个名字以不同大小写出现两次算错。
 
@@ -112,9 +112,9 @@
 |---|---|---|
 | 40 | relay 成功的 `test` | 录制时 `model`、`usage_protocol` 是空的；现在 relay 的账号测试与其他类型一样带上这两项 |
 | 9 | 账号类型不是本插件类型的调用：openai 的 `models` 1 条；gemini 的 `execute` 3 条、`test` 4 条、`models` 1 条 | 录制时这两个插件对别的类型的账号照常作答；现在一律拒绝，消息是 `unsupported account type "oauth"`，与 anthropic、relay 相同。其余 23 条类型不符的样例按录制保留，这 9 条写成现在的回答。核心不会把别的类型的账号交给插件，这类输入在线上不出现 |
-| 20 | 四个文件各 5 条 `validate` 的密钥用例：`inner space key`、`inner tab key`、`too short key`，以及 openai 的 `nine character key`、`wrong prefix key`，其余三个文件的 `too long key`、`non-ascii key` | 密钥只要求是非空字符串，保存去首尾空白后的值（`docs/DESIGN-2026-11-20-KEY-AND-BASE-URL-RULES.md` 5.1）。录制时它们被拒绝 |
-| 2 | anthropic、relay 的 `validate non-string key` | 消息改成“必须是字符串”，不再提已删掉的 8-512 规则（同上 5.4） |
-| 17 | `validate` 的 `base_url settings v1`、`base_url credentials`、`base_url both`、`base_url port prefix`（四个文件），以及 gemini 的 `base_url v1beta` | 基础地址按用户填写的保存，不再去掉版本段；请求时才去掉至多一段（同上 5.2、5.5）。同一设计下 `execute`、`test`、`models` 样例的请求地址都不变 |
+| 20 | 四个文件各 5 条 `validate` 的密钥用例：`inner space key`、`inner tab key`、`too short key`，以及 openai 的 `nine character key`、`wrong prefix key`，其余三个文件的 `too long key`、`non-ascii key` | 密钥只要求是非空字符串，保存去首尾空白后的值（CONTRACTS §127）。录制时它们被拒绝 |
+| 2 | anthropic、relay 的 `validate non-string key` | 消息改成“必须是字符串”，不再提已删掉的 8-512 规则（CONTRACTS §127） |
+| 17 | `validate` 的 `base_url settings v1`、`base_url credentials`、`base_url both`、`base_url port prefix`（四个文件），以及 gemini 的 `base_url v1beta` | 基础地址按用户填写的保存，不再去掉版本段；请求时才去掉至多一段（CONTRACTS §127）。同一规则下 `execute`、`test`、`models` 样例的请求地址都不变 |
 
 ## 怎么用
 

@@ -329,7 +329,7 @@ func (b *boot) startBuiltins() error {
 }
 
 // buildTasks creates the scheduled task service and starts its node backend
-// right away (TASK-FRAMEWORK-DESIGN §5.1): node tasks run as soon as a module
+// right away (CONTRACTS §77): node tasks run as soon as a module
 // registers them; cluster tasks wait for startBackground. It is idempotent.
 func (b *boot) buildTasks() error {
 	if b.tasks != nil {

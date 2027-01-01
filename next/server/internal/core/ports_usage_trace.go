@@ -125,8 +125,8 @@ type UnschedulableAccount struct {
 
 // AvailabilityTrace is what the model availability precheck of one request
 // (one WebSocket turn) decided, recorded when it blocked an account or let
-// one through without a definite answer (MODEL-AVAILABILITY-PRECHECK-DESIGN
-// §6.1). Bounded: at most 20 samples, 16 count keys and 5 guard samples.
+// one through without a definite answer (CONTRACTS §44.7, §51.3).
+// Bounded: at most 20 samples, 16 count keys and 5 guard samples.
 type AvailabilityTrace struct {
 	V          int                  `json:"v"`       // 1
 	Outcome    string               `json:"outcome"` // AvailabilityBlockedAll | AvailabilityPartial | AvailabilityFailOpen | AvailabilityPass

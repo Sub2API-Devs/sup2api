@@ -742,8 +742,8 @@ func TestEnableAndUpgradeRecheckResources(t *testing.T) {
 	}
 }
 
-// An installed package from before code-only forms (DESIGN-2026-11-19-
-// PLUGIN-UI-CODE-ONLY 7.1) keeps working: its settings in mode schema, or
+// An installed package from before code-only forms (CONTRACTS §23, §75.1)
+// keeps working: its settings in mode schema, or
 // native with the schema and no secrets key (moderation's old manifest), are
 // read as nothing saying which settings are secret, so every one is masked;
 // no schema is served, none is checked, and masks keep the stored values.

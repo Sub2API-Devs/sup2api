@@ -12,12 +12,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
-// Protocol binding of an account (DESIGN-2026-11-17-PROTOCOL-BINDING,
-// CONTRACTS §110): protocols lists the inbound protocols its type declares
-// that the account serves (null = all of them), extra_protocols the ones the
-// type does not declare that it serves through a conversion, and
-// model_protocols the protocols a listed model is served on, which come
-// before the two. The scheduler judges them through core.ProtocolRules.
+// Protocol binding of an account (CONTRACTS §110): protocols lists the inbound
+// protocols its type declares that the account serves (null = all of them),
+// extra_protocols the ones the type does not declare that it serves through a
+// conversion, and model_protocols the protocols a listed model is served on,
+// which come before the two. The scheduler judges them through
+// core.ProtocolRules.
 
 // maxModelProtocols bounds the entries of an account's model_protocols.
 const maxModelProtocols = 50

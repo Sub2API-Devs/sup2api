@@ -150,7 +150,7 @@ func (v *validator) uiPages(u *manifest.UI) {
 		}
 		switch pg.Type {
 		case "table", "form":
-			v.add(f+".type", "unsupported", "page type %s is no longer supported: write the page as a native component (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY)", pg.Type)
+			v.add(f+".type", "unsupported", "page type %s is no longer supported: write the page as a native component (CONTRACTS §23, §75.1)", pg.Type)
 		case "iframe":
 			v.needPerm(f, "ui.iframe", "iframe pages")
 			v.needFile(f+".src", pg.Src)

@@ -23,7 +23,7 @@ const (
 
 const (
 	maxTextLen = 2000
-	// Node task state lives in Redis (TASK-FRAMEWORK-DESIGN §8.3).
+	// Node task state lives in Redis (CONTRACTS §77).
 	nodeStateTTL     = 2 * time.Minute
 	nodeStateRefresh = 30 * time.Second
 	nodeRunsKeep     = 100

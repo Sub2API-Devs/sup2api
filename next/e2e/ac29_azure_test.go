@@ -10,7 +10,7 @@ import (
 )
 
 // The market plugin azure_openai and its two account types
-// (docs/DESIGN-2026-11-17-CLOUD-PROVIDERS.md §6).
+// (docs/PLUGIN-CLOUD-PROVIDERS.md, CONTRACTS §109).
 const (
 	AzurePlugin         = "azure_openai"
 	AzureV1Type         = "azure_v1"

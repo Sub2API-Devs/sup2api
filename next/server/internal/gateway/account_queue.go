@@ -65,7 +65,7 @@ func (w waitOutcome) String() string {
 
 // waitForAccount takes ref's slots or, while the queue has room, queues for
 // them until timeout; the queue hands them out in arrival order across nodes
-// (docs/GATEWAY-CONCURRENCY-DESIGN.md §3.6). v is the first answer.
+// (CONTRACTS §78.5). v is the first answer.
 func (c *call) waitForAccount(ctx context.Context, ref *core.AccountRef, claim core.AccountClaim, timeout time.Duration) (func(), core.AdmissionVerdict, waitOutcome) {
 	if claim.IgnoreQueue || timeout <= 0 || !c.queueable() {
 		claim.MaxWaiting = 0
