@@ -14,7 +14,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/ratelimit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
@@ -159,11 +158,11 @@ func (s *Service) fillOverviewLive(ctx context.Context, out *Overview, of overvi
 	if of.scoped {
 		return
 	}
-	windows, scope, id := s.GlobalWindows, core.GlobalSlots, core.GlobalSubjectID
-	if of.self != nil {
-		windows, scope, id = s.UserWindows, core.UserSlots, *of.self
+	if of.self == nil {
+		out.Live = s.globalLive(ctx)
+		return
 	}
-	out.Live = ratelimit.ReadLive(ctx, s.Slots, windows, scope, []int64{id})[id]
+	out.Live = s.readLive(ctx, s.UserWindows, core.UserSlots, *of.self)
 }
 
 // overviewOf is what one overview covers.
