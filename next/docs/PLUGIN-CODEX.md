@@ -175,13 +175,13 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 - 带 `x-codex-turn-metadata`（请求头或 `client_metadata`）；
 - 带官方 `originator`，或请求头、`client_metadata` 里有其他官方标记（`x-codex-window-id`、`x-codex-installation-id`、`x-codex-guardian`、`x-openai-subagent`、`x-openai-memgen-request`）；
-- 顶层 `instructions` 以官方基座指令开头（`isOfficialCodexBaseInstructions`），用来认出只靠 `originator` 表明身份的旧版官方客户端，因为插件不把 `originator` 传给 Hub。开头清单取自官方仓库各版本原文，新增开头须有原文依据；
+- 顶层 `instructions` 以官方基座指令开头（`isOfficialCodexBaseInstructions`），用来认出只靠 `originator` 表明身份的旧版官方客户端，因为插件不把 `originator` 传给 Hub。只认四种开头：`You are Codex`、`You are a coding agent running in the Codex`，以及 GPT-5.1、GPT-5.2 的 `You are GPT-5.x running in the Codex CLI, a terminal-based coding assistant.`；新增开头须有官方仓库原文依据；
 - 探测请求。guardian、记忆请求不另设条件，它们总带上面的标记。
 
 说明：
 
 - **不算官方标记的内容**：`x-codex-turn-state`（请求头和 `client_metadata` 里都一样，客户可能把它传回来，上游握手返回时 Hub 也会把它写进首帧的 `client_metadata`）、`previous_response_id`、WebSocket 预热，以及 `input` 里的任何内容（压缩项、`encrypted_content`、照抄的官方提示词）。第三方请求带这些时仍走 Track 2。
-- **第三方系统提示词的位置**：没有顶层 `instructions` 时，`system` 消息排在 `input` 最前，或紧跟在开头的 `additional_tools` 后面，才提升为 `model.base_instructions`；带完整历史的请求满足这个条件时，与首轮形式一致。前面还有压缩项或助手消息时，它留在原位，只把角色改为 `developer`。
+- **第三方系统提示词的位置**：没有顶层 `instructions` 时，`system` 消息是 `input` 第一条才提升为 `model.base_instructions`；带完整历史的请求满足这个条件时，与首轮形式一致。前面还有其他条目（包括 `additional_tools`）时，它留在原位，只把角色改为 `developer`。
 - **第三方 `input` 开头的 `developer` 消息一律不提升**，即使内容像官方指令。客户自己已标 `model.base_instructions`、内容又以官方基座指令开头的，标记保留。
 - **官方请求同时有两处官方基座指令时**：顶层 `instructions` 作为基座指令发送；`input` 里那条如果客户端已标 `model.base_instructions`，标记保留。
 - **续接帧例外**：带 `previous_response_id` 的 WebSocket 续接帧只含增量，第一条是 `system` 消息时不提升为 `model.base_instructions`，只把角色改为 `developer`。
@@ -194,7 +194,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 |---|---|---|
 | 识别条件（`isOfficialCodexSender`） | 满足上面任一条（已运行 `isolated_dynamic_tools` 的官方 App-Server 请求归入本轨，绝不二次包裹） | 其余全部入站请求（对齐官方 App-Server `isolated_dynamic_tools: true`：`SessionIsolation::Explicit` + `ExplicitSessionInstructions` + `ToolPolicy { dynamic_tools_only: true }`，`BaseInstructionsProvenance::Custom`） |
 | 工具布局 | 保留官方 `input` 消息结构；`input` 已带 `additional_tools` 时原样保留其位置，仍用顶层 `tools` 的旧版请求按右栏同样的 Auto-RLite 条件处理（工具 Schema 仍按 `0.180.0` 15 键规范校验） | 携带外部工具且满足 Auto-RLite 条件时剥离顶层 `tools`，在 `input[0]` 生成 `additional_tools`（`at_<UUIDv5(thread,tools)>`，`functions` 命名空间，`parallel_tool_calls: false`）；无工具时两者一并省略 |
-| 基座指令（`model.base_instructions`） | 非空顶层 `instructions`；没有时，为 `input` 最前（或紧随 `additional_tools`）以官方基座指令开头的 `developer`/`system` 消息。归一化为无 `turn_id` / 无 `create_time` 的 `msg_<UUIDv5(thread,text)>` `model.base_instructions` | 紧随 `additional_tools` 之后（无工具时位于 `input[0]`）：将非空顶层 `instructions`（或缺省/为空时的首条（或紧随 `additional_tools` 的）纯文本 `role: "system"` 首段，续接帧除外；同条剩余非空段转为 `"generic.developer_instructions"` `developer`）100% 原文零改动封装为 `msg_<UUIDv5(thread,text)>` `model.base_instructions`（RLite 带 `provenance: {"type":"harness","hook":false}`，无 `turn_id`/`create_time`）；均为空或缺失时**直接省略该条目** |
+| 基座指令（`model.base_instructions`） | 非空顶层 `instructions`；没有时，为 `input` 最前（或紧随 `additional_tools`）以官方基座指令开头的 `developer`/`system` 消息。归一化为无 `turn_id` / 无 `create_time` 的 `msg_<UUIDv5(thread,text)>` `model.base_instructions` | 紧随 `additional_tools` 之后（无工具时位于 `input[0]`）：将非空顶层 `instructions`（或缺省/为空时的首条纯文本 `role: "system"` 首段，续接帧除外；同条剩余非空段转为 `"generic.developer_instructions"` `developer`）100% 原文零改动封装为 `msg_<UUIDv5(thread,text)>` `model.base_instructions`（RLite 带 `provenance: {"type":"harness","hook":false}`，无 `turn_id`/`create_time`）；均为空或缺失时**直接省略该条目** |
 | 上下文与正文处理 | 只统一 user 消息里 `<environment_context>` 的环境信息：日期改为 UTC `YYYY-MM-DD` `<current_date>`，时区改为 `<timezone>Etc/UTC</timezone>`，去掉 `<shell_version>` 和非官方子标签，保留 `<cwd>`/`<shell>`/`<filesystem>` 等官方子标签。始终执行，与遥测开关无关。**本地路径一律不删**（见上文）。条目 `id` 与 `passthrough` 照常加盐并钳制时间戳 | **零合成提示词注入**（绝不注入 `"You are Codex..."`、`<permissions instructions>`、`<environment_context>`、`AGENTS.md`）、**零第三方品牌词表/正则替换**；后续 `developer`/`system`（仅角色名转为 `"developer"`）、`user`、`assistant`、`function_call`、`function_call_output` 正文与代码 diff 100% 字节级原样保留；辅助标题/分类请求由 Agent 无关的 `isAuxiliaryHelperCall` 借用 `CallerScope` 隔离的 `HelperTurn` |
 
 ### 5.4 `service_tier` 官方模型目录校验
