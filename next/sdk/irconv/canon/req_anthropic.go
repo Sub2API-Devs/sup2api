@@ -733,17 +733,17 @@ func (p *anthropicParser) speed(v any) error {
 // thinking reads the thinking configuration as an effort, keeping an
 // enabled budget for builders taking tokens and a disabled one as
 // reasoningOff; an explicit output_config.effort wins (outputConfig). A
-// display of omitted is a param: a builder that does not ask its upstream to
-// show the thinking has met it.
+// display of omitted or summarized is a param: a builder whose request
+// honors it takes it (takeDisplay).
 func (p *anthropicParser) thinking(v any) error {
 	o, err := jobj(v, "thinking")
 	if err != nil {
 		return err
 	}
-	omitted := o["type"] != "disabled" && o["display"] == "omitted"
-	if omitted {
+	display := o["display"]
+	if o["type"] != "disabled" && (display == "omitted" || display == "summarized") {
 		delete(o, "display")
-		p.c.param("thinking_display", "thinking.display", "omitted")
+		p.c.param("thinking_display", "thinking.display", display)
 	}
 	keepOther(o, "thinking", p.l, "type", "budget_tokens")
 	effort, budget := "", int64(0)
@@ -764,7 +764,7 @@ func (p *anthropicParser) thinking(v any) error {
 	default:
 		return cfail("thinking.type", "expected enabled, adaptive or disabled")
 	}
-	p.shown = !omitted
+	p.shown = display != "omitted"
 	if p.c.Reasoning == nil {
 		p.c.Reasoning = &Reasoning{Path: "thinking", Effort: effort, Budget: budget}
 	}
