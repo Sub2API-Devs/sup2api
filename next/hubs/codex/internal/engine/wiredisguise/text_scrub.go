@@ -51,7 +51,7 @@ func mightNeedTrack1Hygiene(elemSlice []byte) bool {
 
 // scrubTrack1InputObject performs official Codex Track 1 local-path and OS persona
 // hygiene (<environment_context>, media wrapper local path="..." in messages and tool
-// output arrays, and writable_roots in <permissions instructions>). Never called on Track 2.
+// output arrays, and writable_roots in <permissions instructions>). Never called on third-party text.
 func scrubTrack1InputObject(elemSlice []byte, nowMs int64, runtimeOS string) []byte {
 	if !mightNeedTrack1Hygiene(elemSlice) {
 		return elemSlice

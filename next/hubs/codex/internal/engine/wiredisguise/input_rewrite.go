@@ -180,12 +180,14 @@ func isDeveloperOrSystemItem(item gjson.Result) bool {
 	return role == "developer" || role == "system"
 }
 
-func normalizeLeadOfficialBaseItem(elem gjson.Result, threadID, runtimeOS string, responsesLite bool) []byte {
+func normalizeLeadOfficialBaseItem(elem gjson.Result, threadID, runtimeOS string, scrubText, responsesLite bool) []byte {
 	baseText, ok := extractSingleOfficialBaseText(elem)
 	if !ok {
 		return nil
 	}
-	baseText = scrubForeignPermissionsWritableRoots(baseText, runtimeOS)
+	if scrubText {
+		baseText = scrubForeignPermissionsWritableRoots(baseText, runtimeOS)
+	}
 	return buildBaseInstructionsItem(threadID, baseText, responsesLite)
 }
 
@@ -205,7 +207,7 @@ func rewriteAndBuildFinalInput(
 	case !input.Exists() || input.Type == gjson.Null:
 		return joinJSONArray(leadAll)
 	case input.Type == gjson.String:
-		return rewriteStringInput(src, input, leadAll, ids, scrubNowMs, slots.track1Official, prewarm, responsesLite)
+		return rewriteStringInput(src, input, leadAll, ids, scrubNowMs, slots.scrubText, prewarm, responsesLite)
 	case input.IsObject():
 		return rewriteSingleObjectInput(src, input, atItem, slots, leadAll, ids, scrubNowMs, runtimeOS, prewarm, responsesLite, emulateClient, profile)
 	case input.IsArray():
@@ -215,7 +217,7 @@ func rewriteAndBuildFinalInput(
 	}
 }
 
-func rewriteStringInput(src []byte, input gjson.Result, leadItems [][]byte, ids TurnIdentity, scrubNowMs int64, track1Official, prewarm, responsesLite bool) []byte {
+func rewriteStringInput(src []byte, input gjson.Result, leadItems [][]byte, ids TurnIdentity, scrubNowMs int64, scrubText, prewarm, responsesLite bool) []byte {
 	firstTurnID := ids.TurnID
 	if prewarm {
 		firstTurnID = ""
@@ -225,7 +227,7 @@ func rewriteStringInput(src []byte, input gjson.Result, leadItems [][]byte, ids 
 		return joinJSONArray(leadItems)
 	}
 	cleanedText := input.Str
-	if track1Official {
+	if scrubText {
 		cleanedText = scrubTrack1UserText(input.Str, scrubNowMs)
 		if cleanedText != input.Str {
 			rawStrLiteral = marshalJSONNoEscape(cleanedText)
@@ -253,7 +255,7 @@ func rewriteSingleObjectInput(
 		return joinJSONArray(leadAll)
 	}
 	if slots.normalizeLeadBaseAt == 0 {
-		if baseItem := normalizeLeadOfficialBaseItem(input, ids.ThreadID, runtimeOS, responsesLite); len(baseItem) > 0 {
+		if baseItem := normalizeLeadOfficialBaseItem(input, ids.ThreadID, runtimeOS, slots.scrubText, responsesLite); len(baseItem) > 0 {
 			return joinJSONArray(collectNonEmptyItems(atItem, baseItem))
 		}
 	}
@@ -266,7 +268,7 @@ func rewriteSingleObjectInput(
 	}
 	mappableCallIDs := collectMappableCallIDs(input, ids.ForceSalted)
 	allowCustomBase := slots.track1Official && len(slots.slot1Base) == 0
-	editedObj := rewriteOneInputObject(sliceOfResult(src, input), 0, firstTurnID, ids, scrubNowMs, slots.track1Official, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
+	editedObj := rewriteOneInputObject(sliceOfResult(src, input), 0, firstTurnID, ids, scrubNowMs, slots.scrubText, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
 	if len(atItem) == 0 && isAdditionalToolsItem(input) {
 		return joinJSONArray(collectNonEmptyItems(editedObj, slots.slot1Base, slots.slot2Dev))
 	}
@@ -294,7 +296,7 @@ func rewriteArrayInput(
 
 	rewriteAt := func(idx int) []byte {
 		if idx == slots.normalizeLeadBaseAt {
-			if baseItem := normalizeLeadOfficialBaseItem(kept[idx], ids.ThreadID, runtimeOS, responsesLite); len(baseItem) > 0 {
+			if baseItem := normalizeLeadOfficialBaseItem(kept[idx], ids.ThreadID, runtimeOS, slots.scrubText, responsesLite); len(baseItem) > 0 {
 				return baseItem
 			}
 		}
@@ -303,7 +305,7 @@ func rewriteArrayInput(
 			elemTurn = perElemTurnID[idx]
 		}
 		allowCustomBase := slots.track1Official && len(slots.slot1Base) == 0 && (idx == 0 || (idx == 1 && leadHasAT))
-		return rewriteOneInputObject(sliceOfResult(src, kept[idx]), idx, elemTurn, ids, scrubNowMs, slots.track1Official, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
+		return rewriteOneInputObject(sliceOfResult(src, kept[idx]), idx, elemTurn, ids, scrubNowMs, slots.scrubText, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
 	}
 
 	outItems := make([][]byte, 0, len(kept)+3)

@@ -146,9 +146,10 @@ func shapeBodyMode(
 	prewarm := ws && root.Get("generate").Type == gjson.False
 	inField := root.Get("input")
 	prelimGuard, prelimMemgen, prelimKind := resolveBodyPreliminaryFlags(root, tm, tmFromHeader, inboundHeaders, env, earlyGuardian, prewarm)
+	officialSender := isOfficialCodexSender(root, cm, inField, inboundHeaders, hasCodexTurnMeta || env.HasCodexTurnMetadata, profile.SupportsReasoningEffortUpdates)
 	slots := preparePromptSlots(
 		d, body, root, cm, inField, inboundHeaders, env, ids,
-		prewarm, prelimGuard, prelimMemgen, hasCodexTurnMeta, prelimKind,
+		prewarm, prelimGuard, prelimMemgen, hasCodexTurnMeta, officialSender, prelimKind,
 		isRLite, profile.SupportsReasoningEffortUpdates,
 	)
 	mergedMeta := mergeClientMetadata(cm, inboundHeaders, ids, model, reasoningEffort, isRLite, nowMs, ws, prewarm)
@@ -156,7 +157,7 @@ func shapeBodyMode(
 		d.Delete("service_tier")
 		serviceTier = ""
 	}
-	addDelivery := env.PopulateDefaults && !wantsPlainReasoningSummary(root, inboundHeaders, env, profile)
+	addDelivery := env.PopulateDefaults && (officialSender || !asksForReasoningSummary(root))
 	stripAndApplyTransportFields(d, root, ws, env.EmulateClient, addDelivery, reasoningSummary)
 
 	finalInput := rewriteAndBuildFinalInput(body, inField, atItem, slots, ids, prewarm, isRLite, env.EmulateClient, profile)

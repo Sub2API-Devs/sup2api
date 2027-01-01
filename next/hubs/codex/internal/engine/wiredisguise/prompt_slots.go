@@ -12,6 +12,7 @@ import (
 
 type preparedPromptSlots struct {
 	track1Official      bool
+	scrubText           bool // official text only: never a third-party prompt, whatever its layout
 	slot1Base           []byte
 	slot2Dev            []byte
 	consumedLeadCount   int
@@ -38,14 +39,16 @@ func preparePromptSlots(
 	inboundHeaders map[string]string,
 	env InboundEnvelope,
 	ids TurnIdentity,
-	prewarm, isGuardian, memgen, hasCodexTurnMeta bool,
+	prewarm, isGuardian, memgen, hasCodexTurnMeta, officialSender bool,
 	reqKind string,
 	responsesLite, supportsEffortUpdates bool,
 ) preparedPromptSlots {
 	res := preparedPromptSlots{normalizeLeadBaseAt: -1}
 	if isOfficialCodexTrack1(root, cm, inField, inboundHeaders, env, prewarm, isGuardian, memgen, hasCodexTurnMeta, supportsEffortUpdates, reqKind) {
 		res.track1Official = true
-		res.slot1Base = extractTrack1TopInstructions(d, root, ids, responsesLite)
+		// Guardian and memory requests carry an official marker; the Hub itself wrote the probes.
+		res.scrubText = officialSender || env.IsProbe
+		res.slot1Base = extractTrack1TopInstructions(d, root, ids, res.scrubText, responsesLite)
 		if len(res.slot1Base) == 0 {
 			res.normalizeLeadBaseAt = findLeadingInputOfficialBase(inField, supportsEffortUpdates)
 		}
@@ -75,7 +78,7 @@ func preparePromptSlots(
 	return res
 }
 
-func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, responsesLite bool) []byte {
+func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, scrubText, responsesLite bool) []byte {
 	instr := root.Get("instructions")
 	if !instr.Exists() {
 		return nil
@@ -84,8 +87,10 @@ func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnId
 	if instr.Type != gjson.String || instr.Str == "" {
 		return nil
 	}
-	runtimeOS := runtimeOSForSandbox(cmp.Or(ids.ExplicitSandbox, ids.effectiveSandbox()))
-	cleaned := scrubForeignPermissionsWritableRoots(instr.Str, runtimeOS)
+	cleaned := instr.Str
+	if scrubText {
+		cleaned = scrubForeignPermissionsWritableRoots(cleaned, runtimeOSForSandbox(cmp.Or(ids.ExplicitSandbox, ids.effectiveSandbox())))
+	}
 	if cleaned == "" || (cleaned != instr.Str && strings.TrimSpace(cleaned) == "") {
 		return nil
 	}

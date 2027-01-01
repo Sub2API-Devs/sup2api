@@ -53,16 +53,16 @@ func TestReasoningSummaryReachesTheCaller(t *testing.T) {
 	}
 	checkSent("HTTP")
 
-	// The plugin names the protocol the client spoke; a converted request keeps sequential_cutoff.
-	for protocol, native := range map[string]bool{
-		"openai.responses": true, "openai.chat": false, "anthropic.messages": false, "gemini.generate": false,
-	} {
-		status, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, map[string]string{"X-Codex-Hub-Client-Protocol": protocol}, `{`+fields+input+`}`)
-		if status != http.StatusOK {
-			t.Fatalf("%s: %d %s", protocol, status, raw)
-		}
-		if body := <-sent; gjson.GetBytes(body, "stream_options").Exists() == native {
-			t.Errorf("%s: upstream got %s", protocol, body)
+	// The protocol the client spoke, which the plugin names, makes no difference; asking for a summary does.
+	for _, protocol := range []string{"openai.responses", "openai.chat", "anthropic.messages", "gemini.generate"} {
+		for body, asked := range map[string]bool{`{` + fields + input + `}`: true, `{"model":"gpt-6.2-astra","stream":true` + input + `}`: false} {
+			status, _, raw := env.doJSON(t, http.MethodPost, "/v1/responses", ak, map[string]string{"X-Codex-Hub-Client-Protocol": protocol}, body)
+			if status != http.StatusOK {
+				t.Fatalf("%s: %d %s", protocol, status, raw)
+			}
+			if got := <-sent; gjson.GetBytes(got, "stream_options").Exists() == asked {
+				t.Errorf("%s (summary asked for: %v): upstream got %s", protocol, asked, got)
+			}
 		}
 	}
 

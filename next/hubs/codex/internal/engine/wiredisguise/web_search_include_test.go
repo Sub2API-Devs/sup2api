@@ -42,6 +42,8 @@ func TestWebSearchIncludeValues(t *testing.T) {
 		{"unknown values", hosted + `,"include":["message.output_text.logprobs","web_search_call","web_search_call.results","file_search_call.results",1]`, results},
 		{"web_search_preview", `,"tools":[{"type":"web_search_preview"}]` + askedBoth, both},
 		{"dated web_search_preview", `,"tools":[{"type":"web_search_preview_2025_03_11"}]` + askedBoth, both},
+		{"dated web_search", `,"tools":[{"type":"web_search_2025_08_26"}]` + askedBoth, both},
+		{"not a dated web_search", `,"tools":[{"type":"web_search_foo"},{"type":"web_search_2025_13_99"},{"type":"web_search_2025_08_26_x"}]` + askedBoth, base},
 		{"next to a function", `,"tools":[{"type":"function","name":"f","parameters":{"type":"object","properties":{}}},{"type":"web_search"}]` + askedBoth, both},
 		{"no tools", askedBoth, base},
 		{"function named web_search", `,"tools":[{"type":"function","name":"web_search","parameters":{"type":"object","properties":{}}}]` + askedBoth, base},
@@ -75,6 +77,28 @@ func TestWebSearchIncludeValues(t *testing.T) {
 		{"type":"message","role":"user","content":"hi"}]}`)
 	if lite.Get("tools").Exists() || lite.Get("include").Raw != base {
 		t.Errorf("responses lite: tools = %s, include = %s", lite.Get("tools").Raw, lite.Get("include").Raw)
+	}
+}
+
+func TestDatedWebSearchIsTheHostedTool(t *testing.T) {
+	const function = `{"type":"function","name":"f","parameters":{"type":"object","properties":{}}}`
+	for _, ws := range []bool{false, true} {
+		got := shapeWebSearchTurn(t, ws, false, `{"model":"gpt-6.3-astra","input":"news","tool_choice":{"type":"Web_Search_2025_08_26"},`+
+			`"tools":[{"type":"web_search_2025_08_26","search_context_size":"low"},`+function+`]}`)
+		if got.Get("tools.0").Raw != `{"type":"web_search","search_context_size":"low"}` || got.Get("tools.1.name").Str != "f" ||
+			got.Get("tool_choice").Raw != `{"type":"web_search"}` || got.Get("input.0.type").Str != "message" {
+			t.Errorf("ws=%v: sent %s", ws, got.Raw)
+		}
+		// Only a date makes it the hosted tool.
+		got = shapeWebSearchTurn(t, ws, false, `{"model":"gpt-6.3-astra","input":"news","tool_choice":{"type":"web_search_foo"},"tools":[{"type":"web_search_foo"}]}`)
+		if got.Get("tools").Raw != `[{"type":"web_search_foo"}]` || got.Get("tool_choice").Raw != `"auto"` {
+			t.Errorf("web_search_foo (ws=%v): sent %s", ws, got.Raw)
+		}
+		// Responses Lite drops it from additional_tools as it does web_search.
+		got = shapeWebSearchTurn(t, ws, false, `{"model":"gpt-6.3-astra","input":[{"type":"additional_tools","role":"developer","tools":[{"type":"web_search_2025_08_26"},`+function+`]},{"role":"user","content":"hi"}]}`)
+		if got.Get("input.0.tools.#").Int() != 1 || got.Get("input.0.tools.0.type").Str != "namespace" {
+			t.Errorf("additional_tools (ws=%v): sent %s", ws, got.Get("input.0").Raw)
+		}
 	}
 }
 
