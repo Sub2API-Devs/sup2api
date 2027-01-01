@@ -651,8 +651,8 @@ func TestHealthzTellsWhetherAgyCanRun(t *testing.T) {
 		code int
 		doc  map[string]any
 	}{
-		"":                 {200, map[string]any{"status": "ok", "db_healthy": true, "valkey_healthy": true, "bridge_healthy": true, "effective_engine": "acp", "agy_available": true}},
-		"/nonexistent/agy": {503, map[string]any{"status": "unhealthy", "db_healthy": true, "valkey_healthy": true, "bridge_healthy": false, "effective_engine": "acp", "agy_available": false}},
+		"":                 {200, map[string]any{"status": "ok", "db_healthy": true, "valkey_healthy": true, "bridge_healthy": true, "effective_engine": "acp", "agy_available": true, "revision": "unknown"}},
+		"/nonexistent/agy": {503, map[string]any{"status": "unhealthy", "db_healthy": true, "valkey_healthy": true, "bridge_healthy": false, "effective_engine": "acp", "agy_available": false, "revision": "unknown"}},
 	} {
 		env := setupTestHubWithOptions(t, hubOptions{agyBin: bin})
 		st, _, raw := doJSON(t, http.MethodGet, env.srv.URL+"/healthz", "", nil, nil)

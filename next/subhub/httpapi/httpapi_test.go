@@ -291,10 +291,10 @@ func TestHealthz(t *testing.T) {
 		status int
 		body   string
 	}{
-		{pinger{}, pinger{}, nil, 200, `{"bridge_healthy":true,"db_healthy":true,"status":"ok","valkey_healthy":true}`},
-		{down, pinger{}, nil, 503, `{"bridge_healthy":true,"db_healthy":false,"status":"unhealthy","valkey_healthy":true}`},
-		{pinger{}, down, nil, 503, `{"bridge_healthy":true,"db_healthy":true,"status":"unhealthy","valkey_healthy":false}`},
-		{pinger{}, pinger{}, func() bool { return false }, 503, `{"bridge_healthy":false,"db_healthy":true,"status":"unhealthy","valkey_healthy":true}`},
+		{pinger{}, pinger{}, nil, 200, `{"bridge_healthy":true,"db_healthy":true,"revision":"unknown","status":"ok","valkey_healthy":true}`},
+		{down, pinger{}, nil, 503, `{"bridge_healthy":true,"db_healthy":false,"revision":"unknown","status":"unhealthy","valkey_healthy":true}`},
+		{pinger{}, down, nil, 503, `{"bridge_healthy":true,"db_healthy":true,"revision":"unknown","status":"unhealthy","valkey_healthy":false}`},
+		{pinger{}, pinger{}, func() bool { return false }, 503, `{"bridge_healthy":false,"db_healthy":true,"revision":"unknown","status":"unhealthy","valkey_healthy":true}`},
 	} {
 		rec := ginCall(nil, httpapi.Healthz(tc.db, tc.vk, tc.bridge))
 		if rec.Code != tc.status || rec.Body.String() != tc.body {
