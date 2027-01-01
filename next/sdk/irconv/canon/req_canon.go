@@ -179,6 +179,10 @@ type ReplyOptions struct {
 	// LegacyFunctions: a chat client used functions/function_call, so the
 	// reply carries message.function_call instead of tool_calls.
 	LegacyFunctions bool
+	// ReasoningUnrequested: the client gave an effort without asking to see
+	// the reasoning, so a builder whose upstream shows it only on request
+	// does not request it. The effort holds all the same.
+	ReasoningUnrequested bool
 }
 
 // Param is a scalar request member under its neutral name (the OpenAI
