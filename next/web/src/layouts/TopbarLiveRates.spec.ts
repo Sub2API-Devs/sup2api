@@ -74,6 +74,7 @@ describe('who sees the live rates', () => {
     expect(wrapper.find(PILL).exists()).toBe(false)
     expect(wrapper.find('a[href="/me/wallet"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="topbar-email"]').classes()).toContain('md:block')
+    expect(wrapper.get('[data-testid="topbar-balance-label"]').classes()).toEqual([])
     expect(answer).not.toHaveBeenCalled()
   })
 
@@ -85,7 +86,12 @@ describe('who sees the live rates', () => {
     expect(answer).toHaveBeenCalledTimes(1)
     const before = wrapper.get('a[href="/me/wallet"]').element.previousElementSibling
     expect(before?.querySelector(PILL)).toBe(wrapper.get(PILL).element)
-    // The email waits for a wide screen, so the title keeps its room.
+    // The email and the balance's label wait for a wide screen, so the title
+    // keeps its room; the balance is still named.
+    const balance = wrapper.get('a[href="/me/wallet"]')
+    expect(balance.attributes('aria-label')).toMatch(/^余额 \S*853,423\.06$/)
+    expect(balance.text()).toBe(balance.attributes('aria-label'))
+    expect(wrapper.get('[data-testid="topbar-balance-label"]').classes()).toEqual(['hidden', 'xl:inline'])
     expect(wrapper.get('[data-testid="topbar-email"]').classes()).toContain('xl:block')
     expect(figures(wrapper)).toEqual(['3', '19', '99.3K'])
   })
