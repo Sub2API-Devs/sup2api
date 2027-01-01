@@ -1,10 +1,11 @@
 -- Caps of a user over all of its API keys together (CONTRACTS §60.1):
 -- requests and tokens per minute and requests in flight, 0 = unlimited.
 --
--- users.max_concurrency exists since 0001 with the default 5, but nothing
--- ever read it: every user holds a 5 nobody chose. It is cleared once,
--- before the column that marks this migration as done is added, so running
--- the file again keeps what administrators set since.
+-- users.max_concurrency exists since 0001 with the default 5, and nothing has
+-- read it since the limit per user was dropped (2026-10-27): every user holds
+-- a 5 nobody chose, or a value long out of force. It is cleared once, before
+-- the column that marks this migration as done is added, so running the file
+-- again keeps what administrators set since.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM information_schema.columns
