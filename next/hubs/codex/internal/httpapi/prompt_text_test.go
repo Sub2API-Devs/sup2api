@@ -13,6 +13,15 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// allowWSConnections makes room for a test that dials one connection after another: a closed one frees its slot only
+// after the Hub has wound it up.
+func allowWSConnections(t *testing.T, env *hubTestEnv, n int) {
+	t.Helper()
+	if status, _, raw := env.doJSON(t, http.MethodPut, "/api/v1/settings", loginTestAdmin(t, env), nil, map[string]any{"ws_max_connections": n}); status != http.StatusOK {
+		t.Fatalf("settings: %d %s", status, raw)
+	}
+}
+
 // The upstream handshake returns a turn state, which the Hub puts into the following frames. That must not make a
 // third-party caller official: its text goes out as sent and its summary without sequential_cutoff on every turn. The
 // official client's text is still scrubbed, and its summary keeps sequential_cutoff.
@@ -34,6 +43,7 @@ func TestPromptTextOverWebSocketTurns(t *testing.T) {
 
 	env := bootHubTestEnv(t)
 	_, ak := enableTierWS(t, env)
+	allowWSConnections(t, env, 16)
 	sent := make(chan string, 1)
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Codex-Turn-State", "ts-of-the-handshake")

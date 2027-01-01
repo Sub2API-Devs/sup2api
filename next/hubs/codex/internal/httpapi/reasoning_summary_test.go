@@ -28,6 +28,7 @@ func TestReasoningSummaryReachesTheCaller(t *testing.T) {
 	}
 	env := bootHubTestEnv(t)
 	_, ak := enableTierWS(t, env)
+	allowWSConnections(t, env, 16)
 	sent := make(chan []byte, 1)
 	checkSent := func(name string) {
 		t.Helper()
