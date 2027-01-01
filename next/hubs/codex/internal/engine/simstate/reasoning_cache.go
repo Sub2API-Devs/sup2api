@@ -74,7 +74,7 @@ type CachedReasoningItem struct {
 }
 
 // ReasoningBindingEntry is one FIFO entry in ThreadReasoningCache.
-// Legacy Direct field is completely removed (AGENTS.md Rule #2):
+// Legacy Direct field is completely removed (per root AGENTS.md no-legacy-shim rule):
 //   - "msg_hash": Occurrences holds ordered per-step reasoning batches;
 //   - "call_id": PreMsg holds pre-message fallback items and Occurrences[0] holds call_direct items.
 type ReasoningBindingEntry struct {
@@ -91,7 +91,7 @@ func (e ReasoningBindingEntry) callDirectItems() []CachedReasoningItem {
 	return e.Occurrences[0]
 }
 
-// ThreadReasoningCache stores up to 64 (<= 192 KiB) reasoning bindings at thr:rs:<acct>:<logical>.
+// ThreadReasoningCache stores up to 64 (<= 48 KiB) reasoning bindings at thr:rs:<acct>:<logical>.
 type ThreadReasoningCache struct {
 	Entries     []ReasoningBindingEntry `json:"entries"`
 	IDBindings  []ReasoningIDBinding    `json:"id_bindings,omitempty"`
@@ -156,7 +156,7 @@ func SanitizeReasoningItemJSON(rawJSON string) (CachedReasoningItem, bool) {
 	}, true
 }
 
-// MergeObserved appends new reasoning items into ThreadReasoningCache enforcing <= 64 entries and <= 192 KiB.
+// MergeObserved appends new reasoning items into ThreadReasoningCache enforcing <= 64 entries and <= 48 KiB.
 func (c *ThreadReasoningCache) MergeObserved(items []ReasoningObservedItem, nowMs int64) ([]byte, bool) {
 	if len(items) == 0 {
 		return nil, false

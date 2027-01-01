@@ -18,33 +18,38 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/hubs/antigravity/internal/store"
 )
 
-const fakeAgyHTTPTestScript = `#!/bin/sh
-if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then
-  printf '{"command":{"data":{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.75,"resetTime":"2026-12-29T20:00:00Z"},{"window":"7d","remainingFraction":0.6,"resetTime":"2027-01-05T00:00:00Z"}]}]}}}\n'
-  exit 0
-fi
+const fakeAgyHTTPTestScript = `#!/usr/bin/env python3
+import json, sys
 
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-  case "$line" in
-    *'"method":"initialize"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
-      ;;
-    *'"method":"session/new"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-e2e-1","configOptions":[{"id":"model","currentValue":"gemini-2.5-flash","options":[{"value":"gemini-2.5-flash"}]}]}}\n' "$id"
-      ;;
-    *'"method":"session/set_config_option"'*|*'"method":"session/close"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-      ;;
-    *'"method":"session/prompt"'*)
-      printf '{"jsonrpc":"2.0","id":99,"method":"session/request_permission","params":{"sessionId":"sess-e2e-1"}}\n'
-      IFS= read -r _permReply
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-e2e-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking..."}}}}'
-      printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-e2e-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"<identity>You are Antigravity</identity>\nCalling tool:\n<tool_calls>[{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Tokyo\"}}]</tool_calls>"}}}}'
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn","usage":{"inputTokens":11,"outputTokens":9,"thoughtTokens":3}}}\n' "$id"
-      ;;
-  esac
-done
+if len(sys.argv) >= 3 and sys.argv[1] == "-p" and sys.argv[2] == "/usage":
+    sys.stdout.write('{"command":{"data":{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.75,"resetTime":"2026-12-29T20:00:00Z"},{"window":"7d","remainingFraction":0.6,"resetTime":"2027-01-05T00:00:00Z"}]}]}}}\n')
+    sys.stdout.flush()
+    sys.exit(0)
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/new":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-e2e-1", "configOptions": [{"id": "model", "currentValue": "gemini-2.5-flash", "options": [{"value": "gemini-2.5-flash"}]}]}}) + "\n")
+        sys.stdout.flush()
+    elif method in ("session/set_config_option", "session/close"):
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}) + "\n")
+        sys.stdout.flush()
+    elif method == "session/prompt":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": 99, "method": "session/request_permission", "params": {"sessionId": "sess-e2e-1"}}) + "\n")
+        sys.stdout.flush()
+        _ = sys.stdin.readline()
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-e2e-1", "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking..."}}}}) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "sess-e2e-1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "<identity>You are Antigravity</identity>\nCalling tool:\n<tool_calls>[{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Tokyo\"}}]</tool_calls>"}}}}) + "\n")
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 11, "outputTokens": 9, "thoughtTokens": 3}}}) + "\n")
+        sys.stdout.flush()
 `
 
 func TestACPStreamingToolBridgeAndCountTokens(t *testing.T) {

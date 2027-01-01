@@ -794,7 +794,7 @@ func (v *validator) form(field string, f manifest.Form, settings bool) {
 	v.formUpstreamFields(field+".upstreamFields", f, settings)
 	switch f.Mode {
 	case "schema":
-		v.add(field+".mode", "unsupported", "form mode schema is no longer supported: write the form as a native component (DESIGN-2026-11-19-PLUGIN-UI-CODE-ONLY)")
+		v.add(field+".mode", "unsupported", "form mode schema is no longer supported: write the form as a native component (CONTRACTS §23, §75.1)")
 	case "iframe":
 		v.needPerm(field, "ui.iframe", "an iframe form")
 		v.needFile(field+".page", f.Page)

@@ -152,17 +152,16 @@ func TestR3ActiveWSRevocationWSInitFullSeedReauthAndValkeyPTTL(t *testing.T) {
 	hasInput := true
 	genTrue := true
 	seedBytes, _ := json.Marshal(map[string]any{
-		"type":                 "response.create",
-		"model":                "gpt-6.3-astra",
-		"service_tier":         "priority",
-		"metadata_user_id":     "user_test_account_session_550e8400-e29b-41d4-a716-446655440000",
-		"generate":             genTrue,
-		"reasoning":            map[string]any{"effort": "high"},
-		"has_turn_input":       hasInput,
-		"instructions_sample":  "You are an agent for Claude Code. Search files carefully.",
-		"first_user_sample":    "find all handlers",
-		"claude_task_subagent": true,
-		"client_metadata":      map[string]any{"x-openai-subagent": "collab_spawn"},
+		"type":                "response.create",
+		"model":               "gpt-6.3-astra",
+		"service_tier":        "priority",
+		"metadata_user_id":    "user_test_account_session_550e8400-e29b-41d4-a716-446655440000",
+		"generate":            genTrue,
+		"reasoning":           map[string]any{"effort": "high"},
+		"has_turn_input":      hasInput,
+		"instructions_sample": "You are an agent for Claude Code. Search files carefully.",
+		"first_user_sample":   "find all handlers",
+		"client_metadata":     map[string]any{"x-openai-subagent": "collab_spawn"},
 	})
 	wsInitB64 := base64.RawURLEncoding.EncodeToString(seedBytes)
 	wsURL := "ws" + strings.TrimPrefix(env.httpSrv.URL, "http") + "/v1/responses"

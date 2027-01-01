@@ -295,7 +295,7 @@ func TestOfficialCodexRSSourceWireParity(t *testing.T) {
 		t.Fatalf("turn_context.rs local_time_context() fallback mismatch for canonicalEnvTZ=%q:\n%s", canonicalEnvTZ, localTimeBlock)
 	}
 
-	// 5. Context fragment ContentItemKind strings match codex-rs 0.179.0 (including [P2] F-8 4 new fragments).
+	// 5. Context fragment ContentItemKind strings match codex-rs 0.180.0 (including [P2] F-8 4 new fragments).
 	for _, tc := range []struct {
 		relFile  string
 		text     string

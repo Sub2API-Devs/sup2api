@@ -16,8 +16,8 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
 
-// Step-up verification (CONTRACTS §80.2, docs/DESIGN-2026-11-12-AUTHZ-HARDENING.md
-// 期 4): the one implementation of core.StepUpVerifier. A caller verifies
+// Step-up verification (CONTRACTS §80.2): the one implementation of
+// core.StepUpVerifier. A caller verifies
 // once (VerifyStepUp) and gets a proof: five minutes, one use, bound to the
 // user, the session or access key, the scope and the operation. Proofs are
 // flows like the other short steps (§79.1, flow.go): shared by the nodes and

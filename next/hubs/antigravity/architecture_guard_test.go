@@ -252,8 +252,14 @@ func TestOnlyAgyIsStarted(t *testing.T) {
 	fset, starts := token.NewFileSet(), 0
 	for _, root := range []string{"internal", "cmd"} {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			if err != nil {
 				return err
+			}
+			if d.IsDir() && filepath.ToSlash(path) == "internal/acp/agytest" {
+				return filepath.SkipDir
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
 			}
 			file, err := parser.ParseFile(fset, path, nil, 0)
 			if err != nil {

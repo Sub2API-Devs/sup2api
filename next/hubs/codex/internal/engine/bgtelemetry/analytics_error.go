@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// resolveAnalyticsTurnOutcome computes the exact official codex-rs 0.179.0
+// resolveAnalyticsTurnOutcome computes the exact official codex-rs 0.180.0
 // (status, codex_error_kind, turn_error, codex_error_http_status_code) tuple
 // from BridgeWireObservation, implementing BOTH [P1-1] (`response.incomplete`)
 // and [P1-2] (`api_bridge.rs` + `protocol/src/error.rs` triples — ZERO fake `"unauthorized"`!).

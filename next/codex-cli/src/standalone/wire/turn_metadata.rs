@@ -277,11 +277,13 @@ fn apply_turn_lineage_and_start_time(
         map.remove("forked_from_thread_id");
         map.remove("forked_from_ordinal_exclusive");
     } else if let Some(f) = non_empty_trimmed(map.get("forked_from_thread_id")) {
+        map.remove("parent_thread_id");
         map.insert(
             "forked_from_thread_id".to_string(),
             Value::String(salted_entity_uuid_v7(&ids.salt, &f, 0, ids.now_ms)),
         );
     } else {
+        map.remove("parent_thread_id");
         map.remove("forked_from_thread_id");
     }
     if let Some(ord_val) = map.get("forked_from_ordinal_exclusive") {

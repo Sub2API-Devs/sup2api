@@ -68,7 +68,7 @@ func (s *OtelMinuteShard) RecordProcessStart(p persona.Persona, nowNano int64) {
 }
 
 // RecordRemoteModelsHTTPAttempt records `codex.remote_models.http_get_attempt` (`model-provider/src/models_endpoint.rs:500`)
-// with catalog_target="unclassified" ([P0-2]: scope_with_endpoint has 0 production calls in codex-rs 0.179.0).
+// with catalog_target="unclassified" ([P0-2]: scope_with_endpoint has 0 production calls in codex-rs 0.180.0).
 func (s *OtelMinuteShard) RecordRemoteModelsHTTPAttempt(purpose string, nowNano int64) {
 	s.AddCounter("codex.remote_models.http_get_attempt", 1, map[string]string{
 		"purpose":        cmp.Or(strings.TrimSpace(purpose), "maintenance"),

@@ -1,7 +1,7 @@
 package gateway
 
 // Plugin execution, the one path of a gateway request (core
-// ports_execution.go, docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2.md §4).
+// ports_execution.go, CONTRACTS §112).
 // Every attempt calls PlatformService.Execute of the account type's plugin
 // with the whole body as the core rewrote it; the plugin builds the final
 // upstream request and hands it to the client built here

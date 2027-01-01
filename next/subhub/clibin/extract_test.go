@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -39,6 +40,9 @@ func assertExtracted(t *testing.T, bin ExtractedBinary, content string) {
 	if err != nil || string(got) != content {
 		t.Fatalf("extracted %d bytes, want %d (err=%v)", len(got), len(content), err)
 	}
+	if runtime.GOOS == "windows" {
+		return
+	}
 	info, err := os.Lstat(bin.Path)
 	if err != nil || info.Mode() != binaryMode {
 		t.Fatalf("mode = %v, err=%v", info.Mode(), err)
@@ -54,11 +58,16 @@ func assertExtracted(t *testing.T, bin ExtractedBinary, content string) {
 }
 
 func TestResolveStateDir(t *testing.T) {
+	root := filepath.VolumeName(t.TempDir()) + string(filepath.Separator)
+	abs := func(elem ...string) string {
+		return filepath.Join(append([]string{root}, elem...)...)
+	}
+	srvHub, xdgDir, homeU := abs("srv", "hub"), abs("xdg"), abs("home", "u")
 	for _, tc := range []struct{ explicit, xdg, home, want string }{
-		{" /srv/hub ", "/xdg", "/home/u", "/srv/hub"},
-		{"", "/xdg", "/home/u", "/xdg/acme-hub"},
-		{"", "relative", "/home/u", "/home/u/.local/state/acme-hub"},
-		{"", "", "/home/u", "/home/u/.local/state/acme-hub"},
+		{" " + srvHub + " ", xdgDir, homeU, srvHub},
+		{"", xdgDir, homeU, filepath.Join(xdgDir, "acme-hub")},
+		{"", "relative", homeU, filepath.Join(homeU, ".local", "state", "acme-hub")},
+		{"", "", homeU, filepath.Join(homeU, ".local", "state", "acme-hub")},
 		{"", "", "", ""},
 	} {
 		t.Setenv("XDG_STATE_HOME", tc.xdg)
@@ -101,22 +110,29 @@ func TestEnsureContentRepairsAlteredFilesWithoutTouchingTheOldInode(t *testing.T
 	if err := os.WriteFile(outside, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, damage := range map[string]func() error{
-		"truncated": func() error { return os.Truncate(bin.Path, 10) },
-		"altered":   func() error { return os.WriteFile(bin.Path, []byte(strings.ToUpper(content)), 0o755) },
-		"removed":   func() error { return os.Remove(bin.Path) },
-		"mode":      func() error { return os.Chmod(bin.Path, 0o600) },
-		"symlink":   func() error { _ = os.Remove(bin.Path); return os.Symlink(outside, bin.Path) },
-		"open directories": func() error {
-			return errors.Join(os.Chmod(filepath.Dir(bin.Path), 0o777), os.Chmod(filepath.Join(stateDir, "cli"), 0o755))
-		},
+	cases := map[string]func() error{
+		"truncated":  func() error { return os.Truncate(bin.Path, 10) },
+		"altered":    func() error { return os.WriteFile(bin.Path, []byte(strings.ToUpper(content)), 0o755) },
+		"removed":    func() error { return os.Remove(bin.Path) },
 		"whole tree": func() error { return os.RemoveAll(stateDir) },
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		cases["mode"] = func() error { return os.Chmod(bin.Path, 0o600) }
+		cases["symlink"] = func() error { _ = os.Remove(bin.Path); return os.Symlink(outside, bin.Path) }
+		cases["open directories"] = func() error {
+			return errors.Join(os.Chmod(filepath.Dir(bin.Path), 0o777), os.Chmod(filepath.Join(stateDir, "cli"), 0o755))
+		}
+	}
+	for name, damage := range cases {
 		if err := damage(); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		running, _ := os.Open(bin.Path)
-		held, _ := os.Stat(bin.Path)
+		var running *os.File
+		var held os.FileInfo
+		if runtime.GOOS != "windows" {
+			running, _ = os.Open(bin.Path)
+			held, _ = os.Stat(bin.Path)
+		}
 		if _, err := extract(stateDir, content, digest); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -124,7 +140,9 @@ func TestEnsureContentRepairsAlteredFilesWithoutTouchingTheOldInode(t *testing.T
 		if now, _ := os.Stat(bin.Path); running != nil && name != "mode" && name != "open directories" && os.SameFile(held, now) {
 			t.Fatalf("%s: file was rewritten in place", name)
 		}
-		_ = running.Close()
+		if running != nil {
+			_ = running.Close()
+		}
 	}
 	if err := os.WriteFile(filepath.Join(stateDir, "blocked"), nil, 0o600); err != nil {
 		t.Fatal(err)

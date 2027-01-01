@@ -119,7 +119,7 @@ USAGE:
   sub2api-codex-cli test [--model <SLUG>] [--json] [account options]
 
 OPTIONS:
-  -m, --model <SLUG>          Model to test (default: gpt-6-luna)
+  -m, --model <SLUG>          Model to test (default: gpt-6.3-astra)
   --json                      Output structured JSON result including latency and quota window headers
   --auth-file <PATH>          Credentials JSON path
   --profile <NAME>            Profile name

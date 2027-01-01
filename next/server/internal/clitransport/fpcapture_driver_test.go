@@ -21,17 +21,16 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
-// TestFingerprintCandidateDriver sends the relays the codex plugin dumped
-// (TestDumpFingerprintCandidate) through this package's transport bridge to
-// a running sub2api-codex-cli, as the core does: the candidate side of a
-// golden-sample comparison (next/tools/fpcapture/golden/candidate.sh). The
-// connections go in their order: a WebSocket sends each message and reads
-// to its end; one without messages is a handshake the upstream refused
-// (the official client then falls back to HTTP); an https URL is one POST.
-// It is skipped unless FPCAPTURE_DRIVER_RELAY (a dumped JSON file),
-// FPCAPTURE_DRIVER_HELPER (the helper's loopback address) and
-// FPCAPTURE_DRIVER_TOKEN are set; FPCAPTURE_DRIVER_PROXY is the account's
-// proxy URL, if any.
+// TestFingerprintCandidateDriver replays a recorded candidate relay JSON file
+// through this package's transport bridge to a running sub2api-codex-cli, as
+// the core does: the candidate side of a golden-sample comparison
+// (next/tools/fpcapture/golden/candidate.sh). The connections go in their
+// order: a WebSocket sends each message and reads to its end; one without
+// messages is a handshake the upstream refused (the official client then falls
+// back to HTTP); an https URL is one POST. It is skipped unless
+// FPCAPTURE_DRIVER_RELAY (a recorded relay JSON file), FPCAPTURE_DRIVER_HELPER
+// (the helper's loopback address) and FPCAPTURE_DRIVER_TOKEN are set;
+// FPCAPTURE_DRIVER_PROXY is the account's proxy URL, if any.
 func TestFingerprintCandidateDriver(t *testing.T) {
 	file, addr, token := os.Getenv("FPCAPTURE_DRIVER_RELAY"), os.Getenv("FPCAPTURE_DRIVER_HELPER"), os.Getenv("FPCAPTURE_DRIVER_TOKEN")
 	if file == "" || addr == "" || token == "" {
@@ -56,8 +55,7 @@ func TestFingerprintCandidateDriver(t *testing.T) {
 	// upstreams allowed (only the helper's address check, nothing on the wire).
 	router := NewRouter(true)
 	t.Cleanup(func() { _ = router.Close() })
-	// The codex plugin's declaration (plugin.go, clibridge.Config): HTTP zstd
-	// compression is handled directly by sub2api-codex-cli (`Zstd: nil`).
+	// sub2api-codex-cli handles HTTP zstd compression directly (`Zstd: nil`).
 	if _, err := router.Register("codex", &pluginv1.UpstreamTransport{Network: "tcp", Address: addr, Token: token, Websocket: true,
 		Zstd: nil}); err != nil {
 		t.Fatal(err)

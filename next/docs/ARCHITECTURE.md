@@ -1,6 +1,6 @@
 # sub2api-next 架构设计
 
-> 状态：现行，随代码维护（生产运行中，核心 0.1.x）。与代码冲突时以代码为准并改正本文；接口与行为约定以 [CONTRACTS.md](CONTRACTS.md) 为准。§1、§17 记录的是初始版本的范围与实施计划，§18 是决策记录，现状以 §2–§16 为准。
+> 状态：现行，随代码维护（生产运行中，核心 0.3.x）。与代码冲突时以代码为准并改正本文；接口与行为约定以 [CONTRACTS.md](CONTRACTS.md) 为准。§1、§17 记录的是初始版本的范围与实施计划，§18 是决策记录，现状以 §2–§16 为准。
 > 目标：基于"用户 / 角色 / 权限 + 插件"的架构，重写一个全新的服务。旧代码保留，仅作参考。
 
 ---
@@ -43,18 +43,18 @@
 | | 分组 | 分组包含哪些账号、倍率、模型白名单、哪些用户可用 |
 | | 代理 | 增删改查（http / https / socks5 / socks5h），账号可以绑定代理 |
 | | 账号 | 通用账号表；录入时先选择插件定义的账号类型，再由插件提供录入界面；凭证加密存储 |
-| | 计费与余额 | 独立的模型价格页面，支持可视化、表达式两种计费方式（可视化的档位带条件，按次就是按次计的档位；可以给缓存单独定价、按请求头/参数/时段加价），插件提供默认价格，管理员可覆盖；价格试算；用户余额、余额流水（账本）、请求前余额检查、请求后结算、管理员调整余额 |
+| | 计费与余额 | 独立的模型价格页面，支持可视化、表达式两种计费方式（可视化的档位带条件，按次就是按次计的档位；可以给缓存单独定价、按请求头/参数/时段加价），价格归核心所有，由管理员配置或从同步源导入（CONTRACTS §17）；价格试算；用户余额、余额流水（账本）、请求前余额与透支额度检查、请求后单语句记账、管理员调整余额 |
 | | 使用记录 | 每次请求记录用户、Key、分组、账号、模型、token 数、费用、耗时、状态 |
 | 网关 | 转发 | 端点属于平台：核心内置 anthropic、openai、gemini 平台及端点，插件可声明新平台；核心按声明执行通用流水线；流式和非流式；分组内选账号（按账号类型支持的平台）、账号与 API Key 并发控制、失败切换、账号冷却 |
-| | 粘性会话 | 核心提供调度引擎（规则匹配、会话 key、Redis 绑定、成功后切换、失败策略、命中统计）；平台插件提供默认规则，管理员可覆盖和新增；复杂取值可由插件实现扩展点 |
+| | 粘性会话 | 核心提供调度引擎（规则匹配、会话 key、Redis 绑定、成功后切换、失败策略、命中统计）；核心内置平台带默认规则，管理员可覆盖和新增 |
 | | 网关钩子 | 插件可以在请求进入调度之前检查、修改或拒绝请求（用于审核、拦截），支持按协议/模型/分组匹配、超时、失败策略、熔断 |
 | 插件体系 | 运行时 | gRPC 独立进程；上传、授权确认、安装、启用、禁用、升级、卸载；多节点"先准备、再激活"发布 |
-| | 插件能力 | 声明网关端点和协议格式、账号类型和录入界面、粘性会话默认规则、注册用户权限、数据库 schema 和迁移脚本（含数据迁移）、插件接口、菜单和页面、网关钩子、后台任务、事件订阅、默认模型价格 |
+| | 插件能力 | 声明网关端点和协议格式、协议转换器、账号类型和录入界面、注册用户权限、数据库 schema 和迁移脚本（含数据迁移）、插件接口、菜单和页面、网关钩子、后台任务、事件订阅 |
 | | 出口隧道 + 严格模式 | 插件的对外连接经过核心转发并记录；Linux 上用 seccomp 保证无法绕过；默认全部放行，按插件可切换为只去授权的域名；管理员可在“插件联网”里屏蔽域名或只允许列出的域名，同样管核心替插件发出的上游请求、取回和账号请求（CONTRACTS §113） |
 | | 资源限制 | 每个插件的内存、CPU、文件数限制：GOMEMLIMIT + 内存看门狗 + oom_score_adj + nice + rlimit，都不需要特权（cgroup 预留） |
 | | 签名与市场 | Ed25519 发布者签名（手动上传、内置插件）、信任级别、发布者密钥管理与吊销；从插件市场索引（不签名的静态 JSON，由索引登记处的 PR 审核与其中的 sha256 保证可信，信任取自索引里的发布者，CONTRACTS §135、§136）浏览、安装、检查更新 |
 | | 前端扩展 | 沙箱 iframe、**原生微前端**（受信插件把 Vue 组件挂进控制台；2026-11-19 起不再有声明式的 schema 表单与表格页，CONTRACTS §23） |
-| 演示插件 | anthropic | API Key 账号类型 + 默认价格（内置插件）；另有市场插件 relay（中转 Key 账号类型） |
+| 演示插件 | anthropic | API Key 账号类型（内置插件）；另有市场插件 relay（中转 Key 账号类型） |
 | | guard | 网关钩子（关键词拦截）+ 事件订阅 + 后台任务 + 出口访问 + 原生界面 + 资源限制 |
 | 部署 | docker compose | PostgreSQL、Redis、2 个节点、Caddy 负载均衡 |
 
@@ -112,7 +112,7 @@ flowchart LR
 
 要点：
 
-- **节点对等**：任何节点都能处理网关请求和管理请求；只有升级时由配置的主节点协调（`primary-first-v1`：从节点先转发到主节点并停止，主节点停机、迁移、启动，再逐个恢复从节点；不改库的版本可走 `rolling-v1` 逐个节点滚动，见 GATEWAY-MANAGED-UPDATES.md、CONTRACTS §34、§82）
+- **节点对等**：任何节点都能处理网关请求和管理请求；只有升级时由配置的主节点协调（`primary-first-v1`：从节点先转发到主节点并停止，主节点停机、迁移、启动，再逐个恢复从节点；不改库的版本可走 `rolling-v1` 逐个节点滚动，见 CONTRACTS §34、§82、§102）
 - **PostgreSQL 是期望状态和账本的唯一依据**
 - **Redis 保存实时状态**，数据丢失后几秒内自动恢复；余额缓存丢失时回源 PG。本文的"Redis"指任何 Redis 协议的服务，默认部署用 Valkey（Redis 7.2 的分支，协议、命令、Lua 均兼容），Redis 7+ 同样可用；`SUB2API_REDIS_URL` 接受 `redis://`、`rediss://`、`valkey://`、`valkeys://`、`unix://`
 - **插件进程运行在每个节点本地**，通过本机 unix socket 与核心通信，所有对外连接经核心的出口隧道
@@ -124,7 +124,7 @@ flowchart LR
 flowchart TB
   subgraph node["单个节点（Linux 容器）"]
     subgraph core["核心进程 sub2api-next"]
-      http["HTTP 服务（gin）<br/>/api 控制台接口 · /v1 网关 · /plugin-ui 插件静态资源 · 前端页面"]
+      http["HTTP 服务（gin）<br/>/api/v1 控制台接口 · /v1 网关 · /plugin-ui 插件静态资源 · 前端页面"]
 
       subgraph svc["核心业务"]
         iam["身份认证 · RBAC"]
@@ -185,7 +185,7 @@ flowchart LR
     cool["cooldown:account:{id}"]
     bal["balance:{user_id}<br/>余额缓存"]
     locks["lock:*<br/>任务、事件投递、对账、内置插件安装<br/>插件锁 lock:plugin:{key}:*"]
-    bus["广播频道<br/>plugin:events · authz:changed<br/>account:changed · config:changed<br/>apikey:changed"]
+    bus["广播频道<br/>plugin:events · authz:changed<br/>account:changed · config:changed<br/>apikey:changed · iam:user:changed<br/>task:run · task:changed"]
   end
   subgraph pg["PostgreSQL"]
     desired["插件期望状态 · 发布记录（提交点）"]
@@ -227,7 +227,7 @@ flowchart LR
 | `plugin` | 插件包、签名与信任、manifest、授权确认、迁移、注册表、发布、Runtime 抽象、市场索引 | 核心 |
 | `plugin/grpcruntime` | go-plugin 进程管理、HostService、EgressService | 核心 |
 | `plugin/sandbox` | 启动器：Landlock、seccomp、rlimit、oom_score_adj、nice；内存看门狗 | 核心 |
-| anthropic 插件 | `apikey` 账号类型（支持内置平台 anthropic）：`Execute` 构造上游请求（`sdk/pluginsdk/standard`）、错误分类；默认价格 | **插件** |
+| anthropic 插件 | `apikey` 账号类型（支持内置平台 anthropic）：`Execute` 构造上游请求（`sdk/pluginsdk/standard`）、错误分类 | **插件** |
 | guard 插件 | 请求钩子（关键词拦截）、事件订阅（统计）、后台任务（汇总与清理）、对外告警、原生界面 | **插件** |
 
 **划分原则**：核心负责"数据、钱、安全、调度"，以及内置平台（anthropic、openai、gemini）的端点定义——它们是数据文件（`sdk/platforms/*.json`），流水线代码本身不针对任何平台写死逻辑；插件负责"某种账号怎么对接上游"以及"额外的业务逻辑"。平台插件拿到完整请求体，构造最终的上游请求，交给核心的 HTTP 客户端发出（账号代理、SSRF、超时、运营方的请求头设置由核心强制）；用量与任务事实只在插件调用的返回值里（CONTRACTS §112）。插件**永远不能直接改余额**，只能调用受限的账本接口。
@@ -259,7 +259,6 @@ erDiagram
   groups ||--o{ segment_model_rates : rated_in
   proxies ||--o{ accounts : used_by
   plugins ||--o{ accounts : defines_type
-  plugins ||--o{ model_prices : default_price
   users ||--o{ usage_logs : makes
   accounts ||--o{ usage_logs : served_by
   publishers ||--o{ publisher_keys : has
@@ -343,7 +342,6 @@ erDiagram
   accounts {
     bigint id PK
     string plugin_key FK
-    string platform
     string type
     bytea credentials_enc
     jsonb settings
@@ -423,7 +421,8 @@ erDiagram
 | schema | 内容 | 谁来迁移 |
 |---|---|---|
 | `public` | 所有核心表 | 核心启动时执行（advisory lock 保证只执行一次） |
-| `public`，表名带前缀 `plg_<插件key>__` | 插件自己的表，归插件的数据库身份所有 | 核心在发布插件时以插件的身份执行插件包里的迁移脚本（CONTRACTS §130） |
+| `public`，表名带前缀 `plg_<插件 id>__` | 插件自己的表，归插件的数据库身份所有 | 核心在发布插件时以插件的身份执行插件包里的迁移脚本（CONTRACTS §130、§137） |
+| `updater` | 托管升级计划、节点步骤与更新源检测记录（`update_checks`） | 节点外壳 `sub2api-gateway` 启动时执行（CONTRACTS §39、§102） |
 
 ### 4.3 accounts（通用账号表）
 
@@ -446,16 +445,17 @@ erDiagram
 ### 5.1 插件包结构（`.s2plugin`，zip 格式）
 
 ```
-guard-0.1.0.s2plugin
+guard-0.1.0-linux-amd64.s2plugin   # 商店按平台出包（内置包用 --all-platforms，名 <key>-<version>.s2plugin，CONTRACTS §146）
 ├── manifest.json               # 插件元数据
-├── signature.json              # 发布者签名（见第 11 章）
+├── source.json                 # 插件源码摘要（pack 写入，released-check 核对，CONTRACTS §135）
+├── signature.json              # 发布者签名（手动上传与内置包；见第 11 章）
+├── assets/                     # 插件图标等静态资源（可选）
 ├── runtimes/
-│   ├── linux-amd64/plugin      # 生产环境只需要 Linux 版本
-│   └── linux-arm64/plugin
+│   └── linux-amd64/plugin      # 单平台包只带目标平台（内置包可同时带 linux-amd64、linux-arm64）
 ├── ui/
 │   ├── iframe/                 # 沙箱 iframe 页面（可选）
 │   └── native/                 # 原生微前端：entry.js + chunks + css（可选，需要受信）
-├── migrations/                 # 插件 schema 的迁移脚本
+├── migrations/                 # 插件数据库的幂等迁移脚本（可选）
 └── i18n/{zh,en}.json
 ```
 
@@ -470,15 +470,15 @@ guard-0.1.0.s2plugin
   "publisher": "sub2api",                       // 发布者 id，与 signature.json 中的发布者一致；sub2api 只给官方级别的包
   "runtime": "grpc",                            // 预留 "js"
   "entry": { "grpc": { "binaries": "runtimes/{os}-{arch}/plugin" } },
-  "hostCompat": ">=0.1.0 <0.2.0",
-  "hostUICompat": "^1.0",                       // 使用原生微前端时必填
+  "hostCompat": ">=0.3.0 <0.4.0",
+  "hostUICompat": "^4.0",                       // 使用原生微前端时必填
 
   "capabilities": [                             // 插件实现了哪些能力
     { "id": "gateway.hook.v1" }, { "id": "app.events.v1" }, { "id": "app.jobs.v1" },
     { "id": "http.routes.v1" }
   ],
 
-  "platform": { /* 平台插件才有，见 15.1 */ },
+  "accountTypes": [ /* 平台插件声明账号类型，见 6.6 */ ],
 
   "hooks": [ {
     "point": "gateway.request",
@@ -511,7 +511,7 @@ guard-0.1.0.s2plugin
     { "key": "stats:read",   "label": { "zh": "查看拦截统计" } }                     // 不写 defaults 不授予任何角色
   ],
 
-  "routes": [                                   // 挂在 /api/plugins/guard/ 下，核心先鉴权再转发
+  "routes": [                                   // 挂在 /api/v1/p/guard/ 下，核心先鉴权再转发
     { "method": "GET",  "path": "/rules", "scope": "admin", "permission": "rules:read" },
     { "method": "PUT",  "path": "/rules", "scope": "admin", "permission": "rules:manage" },
     { "method": "GET",  "path": "/stats", "scope": "admin", "permission": "stats:read" }
@@ -527,7 +527,7 @@ guard-0.1.0.s2plugin
     "settings": { "mode": "native", "component": "GuardSettings", "secrets": [] }
   },
 
-  "resources": { "memoryMB": 128, "cpu": 0.25, "maxProcs": 64, "maxOpenFiles": 256 },
+  "resources": { "memoryMB": 128, "cpu": 0.25, "maxThreads": 64, "maxOpenFiles": 256 },
 
   "hostPermissions": [
     { "id": "kv" },
@@ -554,19 +554,23 @@ guard-0.1.0.s2plugin
 flowchart LR
   subgraph host["核心"]
     rt["grpcRuntime"]
-    hs["HostService<br/>Log · KVGet/KVSet/KVDelete/KVList · KVGetMany/KVSetMany/KVDeleteMany（CONTRACTS §93） · KVCompareAndSwap（CONTRACTS §166） · GetDSN<br/>AuthzCheck · AccountScopeCheck · LedgerCredit/LedgerDebit · Publish<br/>ListAccounts · GetAccount（CONTRACTS §124）<br/>LockAcquire/LockRenew/LockRelease（CONTRACTS §27.3）<br/>RelayUpstream · ExecuteHTTP（CONTRACTS §112）"]
+    hs["HostService<br/>Log · KVGet/KVSet/KVDelete/KVList · KVGetMany/KVSetMany/KVDeleteMany（§93） · KVCompareAndSwap（§166） · GetDSN<br/>AuthzCheck · AccountScopeCheck · LedgerCredit/LedgerDebit · Publish · Tasks（§77.8）<br/>ListAccounts · GetAccount（§124） · LockAcquire/LockRenew/LockRelease（§27.3）<br/>RelayUpstream · ExecuteHTTP（§112） · SendPluginRequest · ResolveProxyTicket（§177）"]
     eg["EgressService<br/>Dial（双向流）"]
   end
   subgraph plugin["插件进程"]
-    ps["PluginService<br/>GetInfo · Health · Configure · Shutdown"]
-    pf["PlatformService<br/>Execute · Monitor（任务）<br/>ValidateCredentials · ClassifyError · BuildTestRequest<br/>BuildModelsRequest（可选）"]
+    ps["PluginService<br/>GetInfo · InitHost · Health · Configure · ValidateSettings · SettingsChanged · Shutdown"]
+    pf["PlatformService<br/>Execute · ExecuteStream（§151） · Monitor（任务）<br/>ValidateCredentials · ClassifyError · BuildTestRequest<br/>BuildModelsRequest · ResolveModel · CheckModelAvailability（可选）<br/>BuildQuotaRequest/ParseQuotaResponse · BuildRefreshRequest/ParseRefreshResponse<br/>BuildBalanceRequest/ParseBalanceResponse · TestProxy（可选，§179.7）"]
+    cv["ConverterService（可选，§150）<br/>协议与 IR 互转"]
     hk["HookService<br/>OnGatewayRequest"]
-    ap["AppService<br/>RunJob · OnEvents"]
+    ob["ObservationService（可选）<br/>OnObservations"]
+    ap["AppService<br/>RunJob · OnEvents · OnBroadcast"]
     hx["HTTPService<br/>HandleHTTP"]
     sc["SchedulerService（可选）<br/>RankAccounts"]
+    nf["NotificationService（可选）<br/>DeliverNotification"]
+    pgw["PaymentGatewayService（可选，§140）"]
     ms["MigrationService<br/>MigrateData（可选）"]
   end
-  rt --> ps & pf & hk & ap & hx & sc & ms
+  rt --> ps & pf & cv & hk & ob & ap & hx & sc & nf & pgw & ms
   plugin -->|"broker 反向连接"| hs
   plugin -->|"对外连接"| eg
 ```
@@ -660,8 +664,8 @@ stateDiagram-v2
   end note
   note right of uninstalled
     卸载：删除插件注册的权限及其授权、游标、任务记录
-    插件包删除，插件提供的默认价格删除
-    可选：删除插件 schema 和该插件的账号
+    插件包删除
+    可选：删除插件表和该插件的账号
   end note
 ```
 
@@ -784,7 +788,7 @@ sequenceDiagram
   else 放行（或超时后按 failure=open 放行）
     H-->>GW: ALLOW（可能附带修改指令）
   end
-  GW->>R: 余额检查（缓存，未命中回源 PG）→ 不足返回 402
+  GW->>R: 余额与透支额度检查（缓存，未命中回源 PG）→ 不足返回 402
   GW->>R: 查粘性会话绑定（规则命中时，只读一次）
   loop 失败切换（最多 3 次）
     GW->>GW: 绑定的账号可用就直接用；到了限流上限时，stick 规则返回 429（CONTRACTS §18.1）；否则选账号：分组内 · 平台插件已启用 · 启用 · 可调度 · 未冷却 · 未排除<br/>按 priority 降序（数值大的先用），同优先级先原生后转换，再按有效权重加权随机<br/>未命中粘性时 priority/weight 可能先被插件改写，见 6.2
@@ -808,15 +812,15 @@ sequenceDiagram
     GW->>R: 释放账号槽位
   end
   GW->>R: 释放 API Key 槽位
-  GW->>Q: 使用记录 + 待结算
-  Q->>Q: 批量写入使用记录 → 计算费用 → 扣余额写账本（同一事务）→ 写事件 usage.recorded
+  GW->>Q: 使用记录 + 计费任务
+  Q->>Q: 写入使用记录 → 每请求单条自动提交 bill_usage CTE 扣余额写账本（瞬态重试与记账熔断，§165）→ 写事件 usage.recorded
 ```
 
 说明：
 
 - 流式响应一旦开始输出，就不再失败切换
 - 插件在构造请求时出错或不可用时，请求没有发出，换下一个账号、不惩罚账号（发布了故障策略时同样，不执行账号规则，CONTRACTS §58）；所有账号不可用返回 503。`Execute` 不计时（CONTRACTS §112.16）：插件挂住时这次尝试一直等，直到客户端离开或插件进程结束
-- 插件自己解析用量的端点和任务提交用等待形式：插件在 `RelayAndWait` 里等交换结束、读观察，在返回值里给 `usage` 或 `task`（CONTRACTS §112.7）。执行行由网关每 15 秒续期，节点崩溃时恢复扫描在 2 分钟没有续期后把它关成“未上报”、释放预扣
+- 插件自己解析用量的端点和任务提交用等待形式：插件在 `RelayAndWait` 里等交换结束、读观察，在返回值里给 `usage` 或 `task`（CONTRACTS §112.7）。执行行由网关每 15 秒续期，节点崩溃时恢复扫描在 2 分钟没有续期后把它关成“未上报”（异步任务若已登记估算保留则按 CONTRACTS §28 回收）
 - 一次请求上的超时和大小上限只有管理员配置的（请求体上限、上游的响应头 / 整体 / 流式空闲超时、钩子和热路径超时），加上安全与防崩溃的检查；完整列表见 CONTRACTS §112.16
 - 客户端断开时取消上游请求、释放槽位；已产生的用量照常结算
 
@@ -872,7 +876,7 @@ sequenceDiagram
 | 项目 | 设计 |
 |---|---|
 | 路由 | 每个 generation 构建一个内层路由表，挂在核心路由之后；插件启用、禁用、升级时随 generation 原子切换（参考 new-api 的 `plugin-router.go`） |
-| 冲突检查 | 安装和启用时检查：不能占用核心路由（`/api`、`/plugin-ui`、`/health` 等）；插件平台的 id 不能与内置平台或其他插件的平台重复，端点不能与任何其他平台的端点冲突 |
+| 冲突检查 | 安装和启用时检查：不能占用核心路由（`/api/v1`、`/plugin-ui`、`/healthz`、`/readyz` 等）；插件平台的 id 不能与内置平台或其他插件的平台重复，端点不能与任何其他平台的端点冲突 |
 | 协议归属 | 协议由平台的端点定义；账号类型通过 `accountTypes[].platforms` 声明支持哪些平台，从而为这些平台的端点提供服务（见 6.6） |
 | 协议转换 | 核心内置转换器：协议单元和内部 IR 在 SDK 的转换库 `sdk/irconv/canon`（插件经稳定面 `sdk/irconv` 复用同一份实现），核心的 `gateway/convert` 只留注册表、gts1 和过渡转换器（CONVERT-MATRIX §4.1）；端点协议和账号上游协议不同时，端点协议有入站侧、账号上游协议有出站侧就能转换（两侧都经内部 IR，不经第三个协议），没有就只调度原生支持该协议的账号（见 6.6、CONTRACTS §88）。回答走同一条管线：用量在转换之前按账号上游协议的规则读，网关直接驱动上游协议的 Reader 和端点协议的 Writer，第一个内容事件之前的失败可以换号，上游错误按端点的错误格式渲染（CONTRACTS §147）。上游回答不是声明协议的账号类型（清单 `answer: "plugin"`，如 bedrock）由插件经 `ExecuteStream` 把回答写成声明协议，再进同一条管线；核心不解任何厂商分帧（CONTRACTS §151）。转换一律默认关闭：账号类型没有声明的协议（不分是否同平台）要由管理员在账号上开放，对全部模型（`extra_protocols`）或按模型（`model_protocols`）；清单只能建议（`suggestedProtocols`），不能替账号开放（CONTRACTS §83.3、§110）。转换器可以由插件提供（清单 `converters`、`ConverterService`），每个协议每一侧谁生效由所有权和管理员的选择决定（CONVERT-MATRIX §4.2、CONTRACTS §148、§150） |
 | 以后的扩展 | `kind: "custom"`：由插件的 HTTPService 处理，但复用核心的 API Key 鉴权和计费（用于异步任务类接口） |
@@ -898,7 +902,7 @@ sequenceDiagram
   "match": { "protocols": ["anthropic.messages"] },  // 内置规则只按协议匹配，不限模型；还可写 models（通配）、userAgentContains
   "keySources": [                               // 按顺序取第一个非空值
     { "type": "body",   "path": "metadata.user_id" },
-    { "type": "header", "name": "x-session-id" }
+    { "type": "header", "name": "x-claude-code-session-id" }
   ],
   "valueRegex": "",                             // 可选：对取到的值做正则截取
   "ttlSeconds": 3600,
@@ -962,8 +966,8 @@ flowchart LR
 | 平台 | 端点 | 协议 | 错误格式 | 用量口径 |
 |---|---|---|---|---|
 | anthropic | `POST /v1/messages` · `POST /v1/messages/count_tokens`（不计费） | `anthropic.messages` · `anthropic.count_tokens` | anthropic | exclusive |
-| openai | `POST /v1/chat/completions` · `POST /v1/responses` · `POST /v1/embeddings` · `POST /v1/images/generations` · `POST /v1/images/edits`（JSON，CONTRACTS §118） | `openai.chat` · `openai.responses` · `openai.embeddings` · `openai.images`（生图、改图两个端点，CONTRACTS §156） | openai | inclusive |
-| gemini | `POST /v1beta/models/{model}:generateContent` · `POST /v1beta/models/{model}:streamGenerateContent` · `POST /v1beta/models/{model}:countTokens`（不计费） | `gemini.generate`（非流式、流式两个端点，CONTRACTS §156） · `gemini.count_tokens` | gemini | inclusive |
+| openai | `POST /v1/chat/completions` · `POST /v1/responses` · `GET /v1/responses`（WebSocket） · `POST /v1/embeddings` · `POST /v1/images/generations` · `POST /v1/images/edits`（JSON，CONTRACTS §118） | `openai.chat` · `openai.responses` · `openai.responses_ws` · `openai.embeddings` · `openai.images`（生图、改图两个端点，CONTRACTS §156） | openai | inclusive |
+| gemini | `POST /v1beta/models/{model}:{generateContent,streamGenerateContent,countTokens,embedContent,batchEmbedContents}` 及对应的 `/v1/models/{model}:*`（`:countTokens` 不计费） | `gemini.generate`（`v1beta`/`v1` 非流式与流式共四个端点，CONTRACTS §156） · `gemini.count_tokens` · `gemini.embed` · `gemini.batch_embed` | gemini | inclusive |
 
 内置平台同时提供：API Key 读取方式（anthropic：`x-api-key`/`Authorization`；openai：`Authorization: Bearer`；gemini：`x-goog-api-key` 或 `?key=`）、模型与流式标志的位置（gemini 的模型在路径里，流式由端点决定）、转发给插件的请求字段和请求头、用量提取规则、默认粘性规则（`source=builtin`）。
 
@@ -1051,7 +1055,7 @@ CREATE TABLE balance_ledger (
 ```
 
 - **余额的唯一修改入口是账本**：每次变动在同一个事务里插入账本记录并更新 `user_balances`（`SELECT ... FOR UPDATE`），幂等键保证重复提交不会重复扣款
-- 管理员调整余额需要 `balance:adjust`（高危权限，只需权限，无二次验证）
+- 管理员调整余额需要 `balance:adjust`（高危权限；给持有非 `user` 角色的用户调整还需 `balance:adjust:any` 超管专属权限，CONTRACTS §4；该路由不要求二次验证）
 - 插件通过 `HostService.Ledger.Credit/Debit` 变动余额，需要 🔴 权限，受批准的单笔和每日上限约束，并强制幂等键（为以后的支付插件准备）
 
 ### 7.3 模型价格（独立页面）
@@ -1149,10 +1153,10 @@ CREATE TABLE model_price_history (
 #### 匹配与计算
 
 - 匹配：先按请求的账号分组和完整模型 ID 取模型价格，没有就按完整模型 ID 精确匹配全局价（每个模型只有一条）
-- 费用 = 表达式结果 × 倍率。倍率是 Key 所有者在该账号分组调这个模型生效的那一层：用户分组倍率在鉴权时读出，模型倍率和用户分组模型倍率出自价格快照，由 `core.RateLevels.Rate` 选出；预扣和结算用的是同一个数。命中模型价格时执行的是它自己的表达式
+- 费用 = 表达式结果 × 倍率。倍率是 Key 所有者在该账号分组调这个模型生效的那一层：用户分组倍率在鉴权时读出，模型倍率和用户分组模型倍率出自价格快照，由 `core.RateLevels.Rate` 选出；首次记账和重试用的是同一个数。命中模型价格时执行的是它自己的表达式
 - 模型价格和全局价都找不到：拒绝请求（返回 403 `model_price_not_configured`），没有放行途径（CONTRACTS §17.3）
 - 编译结果按 `expr_hash` 缓存；价格变更通过 `config:changed` 广播，各节点立即生效。模型价格、模型倍率、用户分组模型倍率与全局价在同一个价格快照里，同样失效；授权、用户分组倍率和基本倍率随 API Key 鉴权读出，进各节点的鉴权缓存，相关写入提交后经 `apikey:changed` 立即失效（CONTRACTS §168）
-- 价格试算接口 `POST /api/prices/preview`：输入用量样本、请求头、请求参数，返回费用、命中档位、加价规则；页面上的计算器和保存前的预览都用它。它试的是一条全局价；“某个用户在某个账号分组调用某个模型实际付多少”用 `POST /pricing/quote`，它走真实计费的同一条路径（CONTRACTS §97.6）
+- 价格试算接口 `POST /api/v1/prices/preview`：输入用量样本、请求头、请求参数，返回费用、命中档位、加价规则；页面上的计算器和保存前的预览都用它。它试的是一条全局价；“某个用户在某个账号分组调用某个模型实际付多少”用 `POST /api/v1/pricing/quote`，它走真实计费的同一条路径（CONTRACTS §97.6）
 
 #### 保存时校验
 
@@ -1181,22 +1185,22 @@ CREATE TABLE model_price_history (
 
 ```mermaid
 flowchart TD
-  a["请求进入"] --> k["API Key 鉴权<br/>账号分组对所有者的用户分组是否可用<br/>读出基本倍率与用户分组倍率"]
+  a["请求进入"] --> k["API Key 鉴权（节点缓存，apikey:changed 失效）<br/>账号分组对所有者的用户分组是否可用<br/>读出基本倍率、用户分组倍率与用户透支额度"]
   k -- 分组不可用 --> y["返回 403 group_not_allowed"]
   k --> p["标价解析：模型价格 → 全局价<br/>倍率取一层：用户分组×模型 → 用户分组 → 模型倍率 → 基本倍率"]
   p -- 没有标价 --> z["返回 403 model_price_not_configured"]
-  p --> b{"余额缓存 > 最低余额？<br/>（默认 0）"}
-  b -- 否 --> x["返回 402 余额不足"]
-  b -- 是 --> c["转发请求（API Key 并发槽位已在钩子之前取得）"]
+  p --> b{"余额缓存 + 有效透支额度 > 最低余额？<br/>（默认最低余额 0；透支额度受用户 overdraft_limit 与全局 max_overdraft_per_user 约束）"}
+  b -- 否 --> x["返回 402 余额不足（或记账熔断时 503）"]
+  b -- 是 --> c["转发请求（API Key 并发槽位已在钩子之前取得；无同步预扣）"]
   c --> d["请求结束：得到 token 用量"]
-  d --> e["结算任务进入异步队列<br/>标价和倍率随记录冻结"]
+  d --> e["使用记录写入队列，标价和倍率随记录冻结"]
   e --> f["计算费用<br/>执行标价的表达式 × 倍率<br/>记录原价、标价费用、命中的档位和加价规则"]
-  f --> g["同一事务：写使用记录的费用字段<br/>插入账本（幂等键 usage:request_id）<br/>更新余额"]
-  g --> h["刷新 Redis 余额缓存 · 写事件 usage.recorded"]
-  g -- 失败 --> r["重试（指数退避）<br/>多次失败标记 billing_status=failed 并告警"]
+  f --> g["每请求一条自动提交 bill_usage CTE 语句（§63.7、§165）：<br/>插入账本（幂等键 usage:request_id）· 更新 user_balances · 更新 usage_logs.billing_status=billed · 写事件 usage.recorded"]
+  g --> h["刷新 Redis 余额缓存"]
+  g -- 瞬态锁争用或故障 --> r["快速重试 + 后台定时重试（连续失败触发记账熔断保护，§165）；<br/>耗尽后标记 billing_status=failed 供人工重新记账"]
 ```
 
-- **允许短暂透支**：余额检查在请求前，结算在请求后，同一用户的并发请求可能让余额短暂变为负数；API Key 的并发与 TPM 上限（设置时）控制了透支的幅度，余额为负后下一次请求会被拒绝
+- **无同步预扣，受控透支准入**（CONTRACTS §165、§170，迁移 0134、0137）：请求路径不写 `request_precharges`，转发前根据 Redis 余额缓存（未命中回源 PG）、最低余额 `min_balance` 以及用户透支额度（`users.overdraft_limit` 与系统设置 `max_overdraft_per_user`）做准入判定；并发请求可能让余额短暂低于下限，API Key 并发、TPM 上限以及记账熔断器共同控制敞口，超限后下一次请求立即返回 402（或熔断 503）
 - 使用记录新增字段：`total_cost`、`rate_multiplier`、`price_id`、`expr_hash`、`billing_mode`、`matched_tier`、`billing_detail`（JSONB：各变量取值、分项费用、加价规则命中情况）、`billing_status`（pending / billed / failed / free）。2026-11-12 起另有 `base_cost`（原价）；`rate_multiplier` 存的是这次请求生效的那一层倍率；`price_id` 始终指向全局价（模型没有全局价、按账号分组的模型价格计费时为空）
 - **标价与倍率在请求时定下，结算时不再解析**（CONTRACTS §97.3、§97.4）：标价和倍率在转发前解析（倍率只由 `core.RateLevels.Rate` 选出）；两者随使用记录冻结，结算、重试、对账都用冻结的值。WebSocket 每一轮用握手时的 Key 重新鉴权，标价和倍率每一轮重新解析（CONTRACTS §97.3）
 - 被钩子拒绝、上游失败没有用量的请求，`billing_status=free`
@@ -1249,7 +1253,7 @@ sequenceDiagram
 
 ### 8.2 后台任务
 
-上游异步生成任务使用 `endpoint.task` + `Execute` + `TaskSubmissionParser` + `TaskMonitor`（CONTRACTS §28、§112）。插件在 `Execute` 里以等待形式中继提交请求，在返回值里给 `task`，核心原子登记任务、替换预扣；核心按任务认领并调用一次 `Monitor`，插件经 `ExecuteHTTP`（SDK 的 `Fetch`）查询、把结果放在返回值里。核心固定原账号，事务性保存共享快照并结算。下表的 `jobs[]` 用于插件普通定时工作，不用于重复实现上游任务轮询；同一触发点去重也不等于不同触发点和手动执行互斥。两类后台工作共用核心执行器，保留各自触发和持久状态规则；SDK 的 `Scheduler` 只是在线请求的粘性/账号排序策略扩展，不创建后台调度器。
+上游异步生成任务使用 `endpoint.task` + `Execute` + `TaskSubmissionParser` + `TaskMonitor`（CONTRACTS §28、§112）。插件在 `Execute` 里以等待形式中继提交请求，在返回值里给 `task`，核心原子登记任务与估算保留（`pending_settlements`）；核心按任务认领并调用一次 `Monitor`，插件经 `ExecuteHTTP`（SDK 的 `Fetch`）查询、把结果放在返回值里。核心固定原账号，事务性保存共享快照并结算。下表的 `jobs[]` 用于插件普通定时工作，不用于重复实现上游任务轮询；同一触发点去重也不等于不同触发点和手动执行互斥。两类后台工作共用核心执行器，保留各自触发和持久状态规则；SDK 的 `Scheduler` 只是在线请求的粘性/账号排序策略扩展，不创建后台调度器。
 
 | 项目 | 设计 |
 |---|---|
@@ -1378,7 +1382,7 @@ flowchart TD
 
 ### 11.4 开发工具
 
-`sub2api-plugin` 命令行：`keygen`（生成发布者密钥）、`build`（交叉编译 linux/amd64、linux/arm64，`--dev` 额外编译本机平台）、`pack`、`sign`、`verify`、`index`（从索引登记处生成市场索引，`--dev` 用于本地市场）、`registry check|add-version|codeowners|import`（审核登记处的 PR、从 GitHub Release 写版本文件、生成 CODEOWNERS、登记本地包，CONTRACTS §135）。
+`sub2api-plugin` 命令行：`keygen`（生成发布者密钥）、`build`（默认只编译本机平台，`--platforms` 指定交叉编译目标）、`pack`（默认单平台包 `--platform`；商店分步构建用 `--shared-only` 与 `--shared`；内置包与本地市场用 `--all-platforms`；自动执行 `db check` 并写入 `source.json`，CONTRACTS §135、§146）、`platforms`（列出商店平台）、`compare`（核对同一版本的各平台包）、`sign`、`verify`、`index`（从索引登记处生成市场索引 v2，`--dev` 用于本地市场）、`registry check|add-version|add-artifact|codeowners|import`（审核登记处 PR、从 GitHub Release 写版本文件、给已发布版本追加平台、生成 CODEOWNERS、登记本地包，CONTRACTS §135）、`released-check`（核对已登记版本的源码摘要未变）、`manifest`（输出有效清单）、`validate`（不构建就按宿主规则检查清单）、`install`（让核心审查并带批准安装插件包，CONTRACTS §149）、`dev`（本地启动核心并监听重编插件）、`db diff|check`（对照 GORM 模型生成或检查 SQL 迁移）。
 
 ---
 
@@ -1388,9 +1392,9 @@ flowchart TD
 
 Vue 3 + Vite + TypeScript + Pinia + Vue Router + Tailwind。菜单、路由权限、按钮权限全部由后端数据驱动：
 
-- `GET /api/me`：用户信息、权限集合
-- `GET /api/me/menus`：核心菜单 + 已启用插件的菜单（已按权限过滤）。插件菜单可进共享的"插件"区、追加到某个核心区，或放进插件自己声明的区（manifest `ui.sections`，按 `order` 与核心区穿插；CONTRACTS §22）
-- `GET /api/ui/plugins`：已启用插件的前端扩展声明（页面、插槽、原生入口地址）
+- `GET /api/v1/me`：用户信息、权限集合
+- `GET /api/v1/me/menus`：核心菜单 + 已启用插件的菜单（已按权限过滤）。插件菜单可进共享的"插件"区、追加到某个核心区，或放进插件自己声明的区（manifest `ui.sections`，按 `order` 与核心区穿插；CONTRACTS §22）
+- `GET /api/v1/ui/plugins`：已启用插件的前端扩展声明（页面、插槽、原生入口地址）
 
 ### 12.2 插件界面的两种方式
 
@@ -1408,7 +1412,7 @@ flowchart LR
   subgraph host["控制台（核心）"]
     im["import map（nonce）<br/>vue · vue-router · pinia · vue-i18n<br/>@sub2api/ui · @sub2api/host"]
     loader["插件加载器"]
-    slots["挂载点<br/>pages · dashboard.widgets<br/>account.detail.tabs · account.form.widgets<br/>account.list.weight"]
+    slots["挂载点<br/>pages · dashboard.widgets<br/>account.detail.tabs · account.editor.section<br/>account.form.widgets · account.list.weight<br/>account.list.quota · account.list.toolbar<br/>ui.accountActions"]
   end
   subgraph pkg["插件包 ui/native/"]
     entry["entry.js<br/>export register(host) / unregister()"]
@@ -1455,36 +1459,50 @@ flowchart TD
 
 - 权限判断由每个节点的 Casbin enforcer 作出（`SyncedCachedEnforcer`，内存里有 active 权限的授予、超管行，用户的角色在第一次被问到时按需读入、有上限，CONTRACTS §99.3）：`Can` 是 `Enforce`（经决策缓存），用户的授予列表是 `GetImplicitPermissionsForUser`。变更时广播 `authz:changed`，**收回立即生效**：只改某个用户角色或状态的写入只让各节点在内存里换掉这个用户的角色、作废他的决策；改授予、权限状态、角色定义的写入推进策略版本，各节点重新装入授予，保留已读入的用户（CONTRACTS §99.4）
 - 会话只记用户 ID 与 `token_version` 盖章，不带权限（CONTRACTS §100.1）
-- `sensitive` 只是高危标记（角色编辑器提示用）；**已取消二次验证**（2026-10-05 用户决定，CONTRACTS §3.3），任何操作只看登录态和权限
+- `risk`（`low` / `sensitive`🔐 / `critical`👑）区分权限风险等级；2026-10-05 删除了早期 `X-Step-Up-Token` 二次验证（CONTRACTS §3.3），2026-11-13 权限加固针对少数高危接口（目录标 `stepUp`🔑，共 12 个权限）重新引入按 scope 换取短时一次性凭证 `X-Verify-Proof` 的二次验证（登录会话与访问密钥统一适用，CONTRACTS §80.2）
 
 ### 13.3 内置角色与核心权限
 
+六个内置角色开箱即有（`authz/catalog.go` `builtinRoles`，CONTRACTS §4、§103.1）：
+
 | 角色 | 说明 |
 |---|---|
-| `super_admin` | superuser，至少保留一个用户，不能删除 |
-| `admin` | 默认拥有除超管专属权限（CONTRACTS §4 标 👑 的 5 项）以外的全部核心权限，可修改（内置角色只有超级管理员能改） |
-| `user` | 管理自己的 API Key、查看自己的用量和余额流水、调用网关 |
+| `super_admin` | superuser（`casbin_rule` 为 `*`），拥有全部权限（含未来新增权限与 `critical` 插件权限），不可修改、重置或删除 |
+| `admin` | 默认拥有除超管专属权限（标 👑 的 6 项核心权限与 `critical` 插件权限）以外的全部核心权限；默认可分配 `operator`、`supplier`、`supplier_agent`、`user` 及自定义角色 |
+| `operator` | 运维（显式白名单）：日常管理用户、账号分组、用户分组、账号和代理，只读查看模型价格、全站余额、使用记录、集群节点、审计日志，查看与手动运行定时任务，外加 `account:credential:view:own` 与 `user` 默认权限；默认可分配 `supplier`、`user` |
+| `supplier` | 供应商（附加型角色，通常与 `user` 同时持有）：管理归属自己的账号与代理（`account:*:own`、`proxy:*:own`），查看自己的用量与自己账号的使用记录（`usage:account:read:own`） |
+| `supplier_agent` | 代理供应商：拥有 `user` 与 `supplier` 的全部默认权限，并可管理下级用户（`user:{read,create,update}:team`、`role:{read,assign}`）及只读查看下级用户的账号与使用记录（`account:read:team`、`usage:account:read:team`）；默认可分配 `supplier`、`supplier_agent` |
+| `user` | 普通用户：管理自己的 API Key（`apikey:self:manage`）、查看自己的余额和用量（`balance:self:read`、`usage:self:read`）、调用网关（`gateway:use`）、在线充值与使用兑换码（`topup:use`、`redeem:use`） |
+
+除 `super_admin` 外，内置角色的名称、描述、权限与可分配清单均可由满足防提权条件的操作者修改，也可经 `POST /api/v1/roles/:id/reset` 恢复默认。
 
 | 模块 | 权限 |
 |---|---|
-| 用户 | `user:read` `user:create` `user:update` `user:delete` |
-| 角色 | `role:read` `role:define` `role:assign` |
-| API Key | `apikey:self:manage` `apikey:all:read` `apikey:all:manage` |
-| 账号分组 | `group:read` `group:manage` |
-| 用户分组 | `segment:read` `segment:manage`（7.1，CONTRACTS §97.7） |
-| 账号 | `account:read` `account:create` `account:update` `account:delete` `account:test` `account:credential:view`🔐；只作用于自己创建的账号：`account:own:read` `account:own:create` `account:own:update` `account:own:delete` `account:own:test` `account:own:credential:view`🔐；`account:settings:custom`（允许受限设置如 base_url 用官方地址以外的值） |
-| 代理 | `proxy:read` `proxy:manage`；只作用于自己创建的代理：`proxy:own:read` `proxy:own:manage` |
-| 价格 | `price:read` `price:manage` |
-| 余额 | `balance:self:read` `balance:all:read` `balance:adjust`🔐 |
-| 使用记录 | `usage:self:read` `usage:all:read` |
-| 插件 | `plugin:read` `plugin:install`🔐 `plugin:manage` `plugin:uninstall`🔐 `plugin:grant:high` `plugin:grant:critical`🔐 `plugin:egress:read` `plugin:market:read` |
-| 发布者 | `publisher:read` `publisher:manage`🔐 |
-| 集群 | `node:read` |
-| 网关 | `gateway:use` |
+| `user`（用户） | `user:read` `user:create` `user:update`（均可带范围 `:team`，§103） `user:delete`🔐🔑 `user:password:reset`🔐🔑 |
+| `role`（角色） | `role:read` `role:define`🔐 `role:assign`🔐 |
+| `apikey`（API Key） | `apikey:self:manage` |
+| `group`（账号分组） | `group:read` `group:manage`🔐 |
+| `segment`（用户分组） | `segment:read` `segment:manage`（§97.7） |
+| `account`（账号） | `account:read` `account:create` `account:update` `account:delete`🔐 `account:test` `account:credential:view`🔐🔑（均可带范围 `:own`、`:team`、`:group/<g>`、`:group/<g>/account/<a>`、`:account/<a>`；create 不带 id 与 team）；`account:settings:custom` `account:group:bind` `account:relay`🔐 `account:owner:update`🔐 |
+| `proxy`（代理） | `proxy:read` `proxy:manage`🔐🔑（均可带范围 `:own`、`:team`、`:proxy/<id>`） |
+| `price`（模型价格） | `price:read` `price:manage`🔐 |
+| `balance`（余额） | `balance:self:read` `balance:all:read` `balance:adjust`🔐 `balance:adjust:any`🔐👑 |
+| `redeem`（兑换码） | `redeem:use` `redeem:manage`🔐👑 |
+| `topup`（充值/支付） | `topup:use` `topup:order:read` `topup:manage`🔐 |
+| `usage`（使用记录） | `usage:self:read` `usage:all:read` `usage:account:read`🔐（范围同账号） `usage:settle`🔐 |
+| `sticky`（粘性会话） | `sticky:read` `sticky:manage` |
+| `plugin`（插件） | `plugin:read` `plugin:install`🔐🔑 `plugin:manage`🔐 `plugin:uninstall`🔐 `plugin:grant:high`🔐🔑 `plugin:grant:critical`🔐🔑👑 `plugin:grant:db_schema_unconfined`🔐🔑👑 `plugin:egress:read` `plugin:market:read` |
+| `publisher`（发布者） | `publisher:read` `publisher:manage`🔐🔑👑 |
+| `node`（集群） | `node:read` |
+| `audit`（审计） | `audit:read` |
+| `task`（定时任务） | `task:read` `task:run`🔐 `task:manage`🔐 |
+| `gateway`（网关） | `gateway:use` |
+| `settings`（设置） | `settings:read` `settings:manage`🔐🔑 |
+| `system_update`（核心升级） | `system:update:read` `system:update:execute`🔐🔑👑 `system:update:recover`🔐🔑👑 |
 
-🔐 = 敏感（高危）权限，仅作提示；操作时不再要求输入密码（CONTRACTS §3.3）。
+🔐 = 敏感权限（`risk: "sensitive"`）；👑 = 超管专属权限（`risk: "critical"`，不在任何内置角色的默认权限里）；🔑 = 部分高危路由每次执行前要求二次验证 `X-Verify-Proof`（CONTRACTS §4、§80.2）。
 
-**所有权**（CONTRACTS §21）：账号与代理都记录 `created_by`；`*:own:*` 权限只作用于自己创建的资源，同一路由接受全部级或自己级任一 key（`Router.PermAny`），范围条件落在 SQL 里，越权一律 404；`created_by` 为空的历史数据只有全部级可见。所有权只约束控制台 API，不影响网关调度。
+**资源范围与归属**（CONTRACTS §21、§103）：范围写在权限 key 末尾的规范后缀（如 `account:read:own`、`account:read:team`、`account:read:group/12`；旧 `account:own:*` / `proxy:own:*` 已由迁移 0097 改写并删除）。账号按 `owner_id`（可由 `account:owner:update` 变更）、代理按 `created_by` 判定 `:own` 与 `:team`（操作者及 `sdk/hierarchy` 物化路径下的下级用户）；路由用 `r.PermScoped` 注册，范围条件落在 SQL 里，越权一律返回 404。范围只约束控制台 API，不影响网关调度。
 
 ### 13.4 插件权限的生命周期
 
@@ -1507,12 +1525,12 @@ sequenceDiagram
   autonumber
   actor A as 管理员
   participant FE as 前端控制台
-  participant API as 核心 /api
+  participant API as 核心 /api/v1
   participant P as 插件进程
   participant PG as PostgreSQL
 
   A->>FE: 新建账号
-  FE->>API: GET /api/account-types
+  FE->>API: GET /api/v1/account-types
   API-->>FE: 已启用插件声明的账号类型
   A->>FE: 选择"Anthropic / API Key"
   alt form.mode = iframe
@@ -1521,7 +1539,7 @@ sequenceDiagram
     FE->>FE: 渲染插件以 form.component 注册的表单组件（@sub2api/ui 的即时校验）
   end
   A->>FE: 填写并提交（名称、分组、代理、优先级、并发、凭证）
-  FE->>API: POST /api/accounts
+  FE->>API: POST /api/v1/accounts
   API->>API: 权限检查 account:create
   API->>P: ValidateCredentials
   P-->>API: 通过 / 字段错误
@@ -1536,7 +1554,7 @@ sequenceDiagram
 sequenceDiagram
   autonumber
   actor A as 管理员
-  participant API as 核心 /api（任意节点）
+  participant API as 核心 /api/v1（任意节点）
   participant M as 插件市场索引
   participant PG as PostgreSQL
   alt 从市场安装
@@ -1553,7 +1571,7 @@ sequenceDiagram
   API->>API: 包的 sha256 与 consent.package_sha256 不同则 409 package_changed，什么都不写
   API->>API: 再校验一遍，包存入本节点网关的插件包存储（其他节点用到时向它取）
   API->>PG: 写入 plugin_versions、plugins（awaiting_consent）
-  API->>PG: 立即以操作者身份同意：写入授权、注册用户权限、写入默认价格，status=installed
+  API->>PG: 立即以操作者身份同意：写入授权、注册用户权限，status=installed
   Note over API,PG: 同意失败时删掉本次写入的版本行和新建的插件行，返回同意的错误
   A->>API: 启用（升级：逐节点升级）
   API->>API: 进入 5.7 的发布流程
@@ -1571,7 +1589,7 @@ anthropic 平台及其端点、用量规则、默认粘性规则由**核心内�
 
 | 能力 | 内容 |
 |---|---|
-| 账号类型 | `apikey`：支持平台 `anthropic`；字段 `api_key`（敏感）、`base_url`（默认 `https://api.anthropic.com`）、`model_mapping` |
+| 账号类型 | `apikey`：支持平台 `anthropic`；凭证与设置字段 `api_key`（敏感）、`base_url`（默认 `https://api.anthropic.com`；`model_mapping` 等通用配置归核心 `accounts` 表管理，CONTRACTS §18） |
 | 构造请求 | `Execute`（`sdk/pluginsdk/standard` 加 anthropic 预设）：按 `meta.protocol` 选上游路径 `base_url + /v1/messages` 或 `/v1/messages/count_tokens`；`x-api-key` 是权威头，`anthropic-version`（客户端没带时默认 `2023-06-01`）、`anthropic-beta`（透传）是默认头；请求体是核心改写（含模型映射）之后的，原样交回 |
 | 错误分类 | 400 直接返回；401/403 切换并禁用账号；429 切换并冷却到 `retry-after`（默认 60 秒）；529 切换并冷却 30 秒；5xx 切换并冷却 10 秒 |
 | 数据 | 不用数据库、不提供插件接口和用户权限（0.4.0 删除了模型目录，CONTRACTS §129） |
@@ -1624,15 +1642,16 @@ next/
 │   │   └── httpapi/               # gin 路由、handler、中间件
 │   └── web/                       # 嵌入前端构建产物（dist/index.html 是被跟踪的占位文件）
 ├── subhub/                        # 独立 Hub 服务共用的底座（独立 Go module，CONTRACTS §179）
-│   ├── hubcore/                   # HubIdentity、标准错误、Provider 与可选能力接口、令牌续期协调
-│   ├── config/  crypto/  store/  valkey/  kvstore/  authz/  httpapi/  bridge/  clibin/  webui/
+│   ├── hubcore/                   # HubIdentity、标准错误、令牌续期 TokenRefresher、账号代次 Generations
+│   ├── config/  crypto/  store/  valkey/  authz/  httpapi/  bridge/  clibin/  webui/  hubmain/  archtest/
 │   ├── rust-bridge/               # subhub-bridge-core：两个 Rust 传输 CLI 共用的本地 IPC 服务端（独立 Cargo 工程）
+│   ├── rust-net-policy/           # subhub-net-policy：两个 Rust 传输 CLI 共用的出站地址规则（独立 Cargo 工程）
 │   ├── web-kit/                   # @subhub/web-kit：Hub 管理台共用的框架、登录页、密钥页与主题
 │   └── plugin-ui/                 # @subhub/plugin-ui：薄插件原生界面共用的助手
 ├── subhub-client/                 # 薄适配插件共用的 Hub 客户端（独立 Go module，只依赖标准库与 sdk）
 ├── hubs/                          # 独立部署的单实例 Hub 服务，每个是独立 Go module
-│   ├── antigravity/               # antigravity-hub：Google Antigravity 双通道（agy acp / uTLS）单实例服务；web/ 是管理台
-│   ├── codex/                     # codex-hub：Codex 单客户端反代，托管 sub2api-codex-cli；web/ 是管理台
+│   ├── antigravity/               # antigravity-hub：Google Antigravity 单实例服务，纯官方 agy 子进程出站（archtest.NoEgress）；web/ 是管理台
+│   ├── codex/                     # codex-hub：Codex 单客户端反代（含专属 internal/kvstore），托管 sub2api-codex-cli；web/ 是管理台
 │   └── grok/                      # grok-hub：Grok Build 单客户端服务，托管 sub2api-grok-cli；web/ 是管理台
 ├── codex-cli/                     # Codex 官方对齐的 Rust 传输 CLI sub2api-codex-cli（独立 Cargo 工程）
 ├── grok-cli/                      # Grok Build 官方对齐的 Rust 传输 CLI sub2api-grok-cli（独立 Cargo 工程）
@@ -1643,8 +1662,9 @@ next/
 ├── runtime-contract/              # 外壳与核心的协议；gormpg（共用的数据库层与 sqlcheck）、sqlpool、locklease
 ├── sdk/                           # 插件 SDK（独立 Go module，插件只依赖它和 runtime-contract）
 │   ├── proto/sub2api/plugin/v1/*.proto
-│   ├── gen/  manifest/  protocol/  pkgsig/
-│   ├── pluginsdk/                 # Serve()、Host 客户端、出口隧道 Transport/Dialer/Resolver、测试工具
+│   ├── gen/  manifest/  protocol/  pkgsig/  platforms/  irconv/  hierarchy/
+│   ├── awseventstream/  reqsign/  paramoverride/  observation/
+│   ├── pluginsdk/                 # Serve()、Host 客户端、出口隧道 Transport/Dialer/Resolver、standard/goldentest、conformance
 │   │   └── clibridge/             # 获授 exec+net.direct 插件的随包辅助 CLI 监管与 UpstreamTransport 桥接
 │   ├── pgdb/                      # 插件的 GORM 句柄、组合器、TestNoRawSQL/TestNoPgxImports
 │   └── testpg/                    # 测试用 PostgreSQL（TEST_DATABASE_URL 或本机 embedded-postgres）
@@ -1654,11 +1674,12 @@ next/
 │   ├── antigravity/               # 薄适配插件（无 exec、net.direct），请求交给 hubs/antigravity；含 ui/native
 │   ├── codex/                     # 薄适配插件（无 exec、net.direct），请求交给 hubs/codex；含 ui/native
 │   ├── grok-build/                # 薄适配插件（无 exec、net.direct），请求交给 hubs/grok；含 ui/native
-│   ├── dynweight/  guard/  moderation/   # 含 ui/native
-│   └── mailer/  payment/
+│   ├── dynweight/  guard/  moderation/  modelcheck/   # 含 ui/native
+│   └── mailer/
 ├── protocol-codec/                # 早期的协议转换库；next/ 内无人引用，只剩旧版 backend/ 依赖
 ├── tools/
-│   └── sub2api-plugin/            # keygen / build / pack / sign / verify / index / registry / db diff|check / dev
+│   ├── sub2api-plugin/            # keygen / build / pack / platforms / compare / sign / verify / index / registry / released-check / manifest / validate / install / db diff|check / dev
+│   └── fpcapture/                 # TLS / HTTP / WebSocket 指纹抓包与比对工具（只用于测试）
 ├── e2e/                           # 验收测试（需要部署好的 e2e 栈；CI 只编译）
 ├── web/                           # 控制台（Vue 3）
 │   ├── src/
@@ -1667,7 +1688,7 @@ next/
 │       ├── host/                  # @sub2api/host 宿主 API
 │       └── vite-preset/           # 插件前端构建预设
 ├── deploy/                        # 镜像构建脚本（docker/）、网关托管部署（gateway/）、单机栈（single/）、
-│                                  # e2e 栈（e2e/）、mock-upstream、单向发布进行中的发布与回退手册（rollback/，平时没有）
+│                                  # e2e 栈（e2e/）、计费压测（loadtest/）、mock-upstream、单向发布进行中的发布与回退手册（rollback/，平时没有）
 ├── Dockerfile                     # 核心、插件与控制台的镜像构建
 └── docs/
 ```
@@ -1792,7 +1813,7 @@ flowchart LR
 | 7 | 找不到模型价格 | 拒绝请求（2026-11-19 起不能再配置为免费放行，CONTRACTS §17.3） |
 | 8 | 最低余额和透支 | 最低余额 0，允许短暂透支（受 API Key 并发上限约束） |
 | 9 | 旧系统数据 | 本期不导入 |
-| 10 | 敏感操作的二次验证 | ~~本期再次输入密码，以后换成 TOTP~~ 已取消（2026-10-05 用户决定）：只看登录态与 RBAC 权限，CONTRACTS §3.3 |
+| 10 | 敏感操作的二次验证 | ~~本期再次输入密码，以后换成 TOTP~~ 早期 `X-Step-Up-Token` 已于 2026-10-05 取消（CONTRACTS §3.3）；2026-11-13 起少数高危接口按 scope 要求短时一次性 `X-Verify-Proof` 二次验证（CONTRACTS §80.2） |
 | 11 | 前端风格 | 沿用旧项目的 Tailwind 风格，组件重新写 |
 | 12 | 计费代码的来源 | 只参考 new-api 的设计，不复制代码（许可证原因） |
 
@@ -1921,7 +1942,7 @@ flowchart LR
 修改同步来的价格后它变为手动价格；"同步价格"进入同步源页面预览并选择导入
 ```
 
-**编辑**（2026-11-21，设计见 [DESIGN-2026-11-21-BILLING-MODES.md](DESIGN-2026-11-21-BILLING-MODES.md)；左边编辑，右边一栏是校验与试算，宽屏时固定）
+**编辑**（2026-11-21，规则见 CONTRACTS §131；左边编辑，右边一栏是校验与试算，宽屏时固定）
 
 ```
 编辑价格 · claude-sonnet-x                                           [取消] [保存]
@@ -1943,7 +1964,6 @@ flowchart LR
 ```
 
 按次只有一个“美元 / 次”的单价；表达式是源码框加变量、函数说明和点击填入的示例。
-```
 
 ### A.7 余额流水 `[核心]`（从「用户」页的行操作打开，侧边栏不再单列）
 

@@ -82,7 +82,7 @@
 - 文本客户端经 Gemini 出图模型：Responses 客户端拿到 `image_generation_call` 输出项；chat、Anthropic 客户端丢弃图片并记 image 损失（没有标准写法，不用 Markdown data URL 这类非标准做法）。
 - 生图只收 JSON 请求体，multipart 在网关入口回 400；`n` ≠ 1 回 400，不拆成多次上游请求。
 
-> **修订（2026-11-17，用户要求）**：第 9 条里的“所有账号类型都接受转换、没有退出机制”（D3）不再成立。跨平台协议转换默认关闭，要在账号上为具体的模型开启（账号字段 `model_protocols`）；账号还可以用 `protocols` 关掉本平台协议。没开转换的账号在转换之前就被调度过滤，候选账号全部如此时请求返回 404。转换器、等级、调度顺序、丢失策略（第 1–8 条）都不变；同平台转换（chat ↔ Responses）不算协议转换，默认照常。规则见 CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)。本文以下各节保留当时的决定，受影响处另加修订说明。
+> **修订（2026-11-17，用户要求）**：第 9 条里的“所有账号类型都接受转换、没有退出机制”（D3）不再成立。跨平台协议转换默认关闭，要在账号上为具体的模型开启（账号字段 `model_protocols`）；账号还可以用 `protocols` 关掉本平台协议。没开转换的账号在转换之前就被调度过滤，候选账号全部如此时请求返回 404。转换器、等级、调度顺序、丢失策略（第 1–8 条）都不变；同平台转换（chat ↔ Responses）不算协议转换，默认照常。规则见 CONTRACTS §110。本文以下各节保留当时的决定，受影响处另加修订说明。
 
 本规格定下的实现方式：
 
@@ -94,7 +94,7 @@
 
 ## 1. 现状
 
-> 本节是第 3 期开工时（2026-11-09）的现状，存档不改。之后的变化：手写的 chat → responses 已删除（#26 P3b），WebSocket 客户端可经 HTTP 逐轮转换（#26 B1，§3.5），计数端点可互转（#26 B3，§8）。
+> 本节是第 3 期开工时（2026-11-09）的历史基线快照，仅供理解演进背景，其中提到的 `volcengine`、`custom`、`SamePlatformConversions` 等均已删除（CONTRACTS §83.3、§106、§128）；现行架构见 §2–§10。之后的变化：手写的 chat → responses 已删除（#26 P3b），WebSocket 客户端可经 HTTP 逐轮转换（#26 B1，§3.5），计数端点可互转（#26 B3，§8）。
 
 ### 1.1 代码
 
@@ -151,11 +151,20 @@ type Loss struct {
 type MediaFetcher func(ctx context.Context, url string) (mime, b64 string, err error)
 
 type Options struct {
-	Ctx    context.Context
-	Model  string       // 客户端模型（c.model，Gemini 取自路径）
-	Stream bool         // 客户端是否流式（c.stream）
-	Fetch  MediaFetcher // 网关提供；nil 时遇到需要下载的 URL 返回 RequestError
-	ClaudeDefaultMaxTokens func(model string) int // 网关设置（D5）
+	Ctx                      context.Context
+	Model                    string            // 客户端模型（Gemini 取自路径）
+	UpstreamModel            string            // 经账号 model_mapping 映射后的上游模型（空则取 Model）
+	Headers                  http.Header       // 客户端请求头（插件转换器按其清单 passHeaders 可见）
+	ClientEndpoint           string            // 入站端点 id
+	UpstreamEndpoint         string            // 上游端点 id（CONTRACTS §156）
+	ConversionOptions        map[string]string // 账号类型声明的转换选项（manifest conversionOptions）
+	Fetch                    MediaFetcher      // 下载媒体 URL；nil 时需下载的媒体记损失丢弃
+	ClaudeDefaultMaxTokens   func(model string) int // 网关 claude_max_tokens 规则（D5）
+	AdaptModel               string            // 账号类型 conversionOptions["model"] 指定的对话模型（CONTRACTS §121.3）
+	SignatureBinding         string            // Gemini 账号的 gts1 签名绑定（§9.10）
+	NoSignatureReplay        bool              // Gemini 拒绝签名后的不重放重试标志
+	SessionKey               string            // 粘性规则提取到的会话值，客户端未给时作为缓存键（CONTRACTS §169）
+	InputEstimate            func(ctx context.Context, req *Request) int64 // 流式首帧输入 token 估算（不用于计费）
 }
 
 type Converter interface {
@@ -164,12 +173,22 @@ type Converter interface {
 	Grade() Grade
 	// Prepare 转换一个请求，返回绑定本请求的转换器（注册表里的实例无状态、可并发）。
 	Prepare(body []byte, opt Options) (Converter, []byte, error)
-	Response(body []byte) ([]byte, error) // 只在绑定后的转换器上调用
-	NewStream() StreamConverter           // 同上；每次调用独立状态
+	Response(body []byte) ([]byte, error) // 只在绑定后的转换器上调用（过渡转换器路径）
+	NewStream() StreamConverter           // 同上；每次调用独立状态（过渡转换器路径）
+}
+
+type StreamConverter interface {
+	Event(ev Event) ([]Event, error)
+	Flush() ([]Event, error)
+}
+
+// Replier：经 IR 的绑定后转换器（pairConverter）实现，供网关回答管线直接驱动上游 Reader 与客户端 Writer（CONTRACTS §147）。
+type Replier interface {
+	Reply(ctx context.Context, stream bool, status int) (Reader, Writer, error)
 }
 
 // LossReporter：绑定后的转换器实现。Prepare 之后返回请求侧损失；
-// Response / 流 Flush 之后再追加响应侧损失（Path 以 "response." 开头）。排序、去重。
+// Response / 流 Flush（或 Writer.Close）之后再追加响应侧损失（Path 以 "response." 开头）。排序、去重。
 type LossReporter interface{ Losses() []Loss }
 
 ```
@@ -438,7 +457,7 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
   - `openai.responses_ws → openai.responses`（good，`wsPassthrough`，§3.5）：WebSocket 一轮经 HTTP Responses 的传输直通。它实现 `Lossless()`，在同一优先级内排在任何同等级的转换之前（`Registry.Conversion` 的 `Rank = 0`），不是待迁移的过渡实现。
   - `openai.chat → openai.responses` 的手写 `chatResponses` 已在 #26 P3b 删除，这一对由两侧组装。
   - 过渡转换器替换完成后删掉对应的 `Unit` 即可。
-- `Resolve(from, to)` 返回网关驱动的 `Converter`：过渡转换器，或把两侧合成一个的 `pairConverter`（`pair.go`，过渡用，网关改为直接驱动两侧后删除）。
+- `Resolve(from, to)` 返回网关驱动的 `Converter`：过渡转换器，或把两侧合成一个并实现 `Replier` 供网关直接驱动两侧的 `pairConverter`（`pair.go`，CONTRACTS §147）。
 - 两跳组合（`compose.go`、`HopReporter`、`Loss.Hop`、`terminal`）已删除：`gemini.* → anthropic.messages` 原来经 `openai.responses` 两跳（discouraged），现在直连（fair），Responses 没有的成员（`stopSequences`、`topK`）不再丢，回复的 `responseId` 不再带中间协议加的 `resp_` 前缀，损失路径都是客户端请求里的路径。
 - chat builder 的输出上限字段按客户端平台选：OpenAI 客户端写 `max_completion_tokens`，其他写 `max_tokens`。
 
@@ -447,9 +466,10 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 | 包 | 内容 | 稳定性 |
 |---|---|---|
 | `next/sdk/irconv` | 给插件的 API，参数是线格式类型（`irv1`）：四个接口 `Inbound`、`Outbound`、`Reader`、`Writer` 及 `Context`、`WriteOpen`、`BuildOptions`、`Built`、`ReadOpen`、`WriteHead`；`BuiltinInbound(p)`、`BuiltinOutbound(p)`（内置协议的两侧，内部经 `irwire` 换成进程内形式）；`Protocols()`；错误 `*Reject`（请求不合法）、`*UpstreamError`；`LibraryVersion` | 稳定面，只做加法 |
-| `next/sdk/irconv/canon` | 内部 IR 与五个内置协议的两侧（上文各文件）、`SignatureCodec` 接口、`Builtins()` | 不稳定，随核心改；插件不要导入 |
+| `next/sdk/irconv/irtest` | 给插件转换器与一致性套件共用的流事件校验与辅助工具（如 `CheckStream`） | 稳定面，只做加法 |
+| `next/sdk/irconv/canon` | 内部 IR 与十个内置协议（`gemini.embed` 与 `openai.images` 仅有入站侧，其余八个含两侧）、`SignatureCodec` 接口、`Builtins()` | 不稳定，随核心改；插件不要导入 |
 | `next/sdk/irconv/irwire` | 内部形式 ↔ 线格式（§3.3） | 稳定面 |
-| `server/internal/gateway/convert` | 注册表（`registry.go`、`unit.go`）、过渡用的 `pairConverter`（`pair.go`）、gts1（`gts1/`、`gts1_codec.go`、`gts1_strip.go`）、过渡转换器（`openai_images_responses.go`，及它用的 `legacy.go`） | 核心内部 |
+| `server/internal/gateway/convert` | 注册表与单元（`registry.go`、`unit.go`）、所有权与选择（`choice.go`）、实现 `Replier` 的 `pairConverter`（`pair.go`）、插件转换器客户端（`remote.go`、`remote_reply.go`）、WebSocket 单元（`responses_ws.go`）、健康/提示/边界（`health.go`、`hints.go`、`limit.go`）、gts1（`gts1/`、`gts1_codec.go`、`gts1_strip.go`）、过渡转换器（`openai_images_responses.go` 及 `legacy.go`） | 核心内部 |
 
 - **依赖白名单**：`sdk/irconv/...` 只依赖标准库、gjson、sjson、protobuf 和本模块的 `sdk/gen/*`，不依赖 `sdk/pluginsdk`、`sdk/awseventstream`。`irconv/deps_test.go` 的 `TestDependencies` 用 `go list -deps` 断言，随 SDK 模块的检查在 CI 里跑；要加依赖先改这张名单。
 - **两套接口**：`canon.Inbound` 等在内部形式上（`*canon.Request`、`[]canon.Delta`），核心直接用，不过 proto；`irconv.Inbound` 等在线格式上，是插件转换器实现的接口，名字和方法一一对应。`irconv` 里函数名因此不能再叫 `Inbound`，内置协议的两侧用 `BuiltinInbound`、`BuiltinOutbound` 取。`irconv/builtin_test.go` 对每个录制样例比较两条路径：请求体按 JSON 值相同，回复字节相同。
@@ -547,9 +567,9 @@ IR 有两层。内部形式是 `sdk/irconv/canon` 的 `Request`、`Msg`/`Block`/
 
 ### 5.3 其他
 
-- 账号类型接口 `GET /account-types`：`endpoints[]` 新增 `grade`（native/good/fair/discouraged/local）和 `via`（经过的协议，恒为客户端协议与上游协议两项）。
-- `sdk/manifest/check/corefloor.go`：`SamePlatformConversions` 加 `{"openai.responses", "openai.chat"}`，新常量 `ConvertMatrixFirstCore`（本期核心版本）用于该项的 hostCompat 下限；`convert` 包测试保证两边一致。
-- `forward.go` / `resource_response.go` / `streamonly.go` 只换成调用绑定后的转换器（字段名不变，`rt.conv`）。响应完成后把 `Losses(rt.conv)` 的响应侧部分并入使用记录。
+- 账号类型接口 `GET /account-types`：`endpoints[]` 返回 `grade`（native/good/fair/discouraged/local）和 `via`（经过的协议，恒为客户端协议与上游协议两项）。
+- 网关统一回答管线（`gateway/reply_pipeline.go`，CONTRACTS §147）：经 IR 的转换通过 `Replier.Reply` 直接驱动上游 `Reader` 与客户端 `Writer`（不经 IR 的过渡转换器走 `Response` / `NewStream`）；响应完成后把 `Losses(rt.conv)` 的响应侧部分并入使用记录。
+- 插件协议 3 起不再区分同平台与跨平台转换（原 `SamePlatformConversions` 已移除）：账号类型未声明的协议一律属于转换，按账号的 `extra_protocols` / `model_protocols` 判定（CONTRACTS §83.3、§110）。
 
 ## 6. 丢失策略与转换设置：存储、接口、控制台
 
@@ -666,7 +686,7 @@ NULL 表示继承：账号 NULL → 分组；分组 NULL → `allow`。三列都
 | 流式 | `stream` + `stream_options.include_usage` | `stream` | `stream` | 端点决定（§5.1） |
 | 用户标识 | `user` / `safety_identifier` | 同 | `metadata.user_id` | 丢 other |
 | 并行工具 | `parallel_tool_calls` | 同 | `tool_choice.disable_parallel_tool_use` | false 丢 other |
-| 服务层级 | `service_tier` | 同 | `service_tier`（`auto`↔`auto`，`default`↔`standard_only`，其他丢 other） | 丢 other |
+| 服务层级 | `service_tier` | 同 | `service_tier`（`auto`↔`auto`，`default`↔`standard_only`，其他丢 other）；入站请求体 `speed: "fast"` 单向映射为 OpenAI `service_tier: "priority"`（与 `service_tier` 并存时优先；`"standard"`/`null` 无操作；其他字符串丢 `other:speed`；非字符串返回 `RequestError`；OpenAI `"priority"` 转回 Anthropic 记 `other:service_tier`，CONTRACTS §178） | 丢 other（入站 `speed: "fast"` 记 `other:speed`） |
 | 缓存（D7） | `prompt_cache_key`、`prompt_cache_retention`、部件 `prompt_cache_breakpoint` | 同 | 块上 `cache_control` | `cachedContent` 不可能 |
 | 存储与状态 | `store` | `store`；`previous_response_id`、`conversation`、`background:true`、`prompt` 不可能；`truncation` 丢 other | — | — |
 | 安全 | — | — | — | `safetySettings` 丢 other；转到 Gemini 不加任何 safetySettings |
@@ -962,22 +982,13 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 - 设置：`claude_max_tokens`（2026-11-14 前为 `claude_default_max_tokens`）、`media_download_max_mb` 读写与校验；账号/分组字段读写与校验、`/account-types` 的 grade/via、使用记录筛选；迁移测试。
 - `go test -race` 全量（容器内）；web 单测与截图（账号编辑器、分组表单、网关设置、使用记录详情）。
 
-## 11. 分工（4 个可并行子任务）
+## 11. 施工分工（已完成归档）
 
-**第 0 步（T1 负责人，半天，单独提交）**：只放类型与签名，其余子任务以它为基准并行：`convert/convert.go`（Grade、Loss、Options、MediaFetcher、Converter、LossReporter、HopReporter、Registry.Resolve 签名与 PairInfo）、`convert/ir.go`（§3.1 全部类型与 Reader/Writer 接口）、`convert/pair.go`（pairConverter 骨架）。T2 在第 0 步之后独占 `ir.go`、`pair.go`。
-
-| 子任务 | 内容 | 拥有的文件（只有拥有者改；别人需要时提给拥有者） |
-|---|---|---|
-| **T1 框架、调度、存储、设置、控制台、文档** | 接口与注册表实现、组合、路由等级与流式相容、priority 内按等级排序、惰性转换与策略判定、拒绝错误、使用记录、迁移、账号/分组/账号类型接口、网关设置两项、corefloor、控制台、CONTRACTS §88、ARCHITECTURE 6.6；最后把注册表切到新转换器并删除 `openai_anthropic.go` 的接入 | `server/internal/gateway/convert/{convert,prepared,compose,registry_test,compose_test}.go`；`server/internal/gateway/{routing,dispatch,forward,resource_response,streamonly,settings,sticky_api}.go`、新文件 `gateway/{convert_policy,convert_routing_test,convert_policy_test}.go`、`gateway/accounttypes_test.go`（fakeConv）、`gateway/strict_conversion_admission_test.go`；`server/internal/core/{ports_identity,ports_billing}.go`；`server/internal/account/{directory,handlers,types}.go`；`server/internal/group/group.go`；`server/internal/apikey/apikey.go`；`server/internal/usage/{settler,api,reconcile}.go`；`server/internal/migrations/0093_conversion_loss_policy.sql`；`sdk/manifest/check/corefloor.go`；`web/src/views/accounts/AccountEditor.vue`、`web/src/views/groups/GroupsView.vue`、`web/src/views/settings/GatewaySettingsCard.vue`、`web/src/views/usage/{UsageTable,UsageDetail,UsageFilters,usageFilters,usage}.*`、`web/src/api/types.ts`、`web/src/i18n/locales/{zh,en}/{accounts,groups,settings,usage}.ts`；`next/docs/{CONTRACTS,ARCHITECTURE}.md` |
-| **T2 响应侧 IR 与测试框架** | 4 个 reader、4 个 writer（JSON + SSE）、通用对转换器、黄金样例驱动与覆盖检查、fuzz、录制工具 | `convert/{ir,pair,read,write}.go`（第 0 步之后）、`convert/read_{chat,responses,anthropic,gemini}.go`、`convert/write_{chat,responses,anthropic,gemini}.go` 及其 `_test.go`、`convert/{pair_test,read_test,write_test,golden_test,golden_coverage_test,fuzz_test}.go`、`convert/testdata/{recorded,fixtures,ir}/`、`next/server/cmd/convert-record/` |
-| **T3 OpenAI/Anthropic 请求侧** | chat/responses → anthropic 重写（含 max_tokens 缺省、thinking 规则）、anthropic → chat、anthropic → responses、responses → chat、chat → responses 的损失类别与 `reasoning_content` 输出；内置注册表清单；对应黄金样例；本期末删除 `convert/openai_anthropic.go` 与 `next/protocol-codec`（含 `go.work`、`server/go.mod` 引用；先把 strict 用例移植成样例） | `convert/req_openai_anthropic.go`、`convert/req_anthropic_chat.go`、`convert/req_anthropic_responses.go`、`convert/req_responses_chat.go`、`convert/openai_chat_responses.go`、`convert/openai_chat_responses_test.go`、`convert/builtins.go`（内置清单，T4 往里加 gemini 项时提给 T3）、`convert/testdata/golden/{openai.chat~anthropic.messages,openai.responses~anthropic.messages,anthropic.messages~openai.chat,anthropic.messages~openai.responses,openai.responses~openai.chat,openai.chat~openai.responses}/`；删除 `convert/openai_anthropic.go`、`next/protocol-codec/`、`next/go.work` 与 `server/go.mod` 中的引用 |
-| **T4 Gemini 请求侧、媒体下载、count_tokens** | chat/responses → gemini（两个上游协议）、gemini（两个客户端协议）→ chat/responses、推理档位、schema 互转、thoughtSignature 旁路值、markdown 内联图片拆分；`MediaFetcher` 实现；count_tokens local 路由的估算与响应（T1 留的接缝：`gateway/routing.go` 的包变量 `localCount func(c *call, ctx context.Context, rt *typeRoute) attemptResult`，为 nil 时不规划 local 路由；`gateway/convert_policy.go` 的 `mediaFetcher func(c *call) convert.MediaFetcher`，每个请求调用一次、结果供该请求所有转换共用，为 nil 时 `Options.Fetch` 为 nil；下载上限取 `c.gw.mediaDownloadMaxBytes()`；两个包变量由 T4 的文件在 `init()` 里赋值，或日后改为直接调用）；Gemini 与组合对黄金样例 | `convert/req_chat_gemini.go`、`convert/req_responses_gemini.go`、`convert/req_gemini_chat.go`、`convert/req_gemini_responses.go`、`convert/gemini_{thinking,schema}.go` 及测试、`gateway/convert_media.go`、`gateway/convert_media_test.go`、`gateway/count_local.go`、`gateway/count_local_test.go`、`convert/testdata/golden/` 下所有含 `gemini.` 的目录与 `anthropic.messages~gemini.*`、`gemini.*~anthropic.messages` |
-
-依赖与顺序：第 0 步后四路并行。T3/T4 的请求侧与请求样例不依赖 T2；响应样例在 T2 的 reader/writer 合入后补。T1 的“注册表切换”在 T3 完成 anthropic 重写后做；count_tokens 的端到端在 T1 路由钩子与 T4 估算都合入后测。每个子任务末尾按编码规范自审，合入前 `go test -race` 全量与 web 单测。
+第 3 期并行开发期（T1–T4）的任务拆分已全部合入并由 §4 的双侧 IR 架构取代；`next/protocol-codec` 在 `next/` 内已无模块引用，仅因根目录冻结旧版 `backend/` 的 `replace` 依赖而保留（见文首定案）。
 
 ## 12. 风险
 
-1. **端点暴露面扩大（已定，D3）**：几乎每个分组都会服务四家协议的全部文本端点（只有 codex 账号的分组开始回答 `/v1/messages` 和 Gemini 端点，Claude 账号开始回答 Gemini 端点），没有退出机制；费用与上游风控（当时的 ccgateway 等订阅类上游，后来都已删除）都要观察。**修订（2026-11-17）**：这条风险由协议绑定收回，跨平台转换默认关闭，分组只回答成员账号开放的协议，转换要在账号上按模型开启（CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)）。升级到带协议绑定的版本后，存量的转换流量在配置之前返回 404。
+1. **端点暴露面扩大（已定，D3）**：几乎每个分组都会服务四家协议的全部文本端点（只有 codex 账号的分组开始回答 `/v1/messages` 和 Gemini 端点，Claude 账号开始回答 Gemini 端点），没有退出机制；费用与上游风控（当时的 ccgateway 等订阅类上游，后来都已删除）都要观察。**修订（2026-11-17）**：这条风险由协议绑定收回，跨平台转换默认关闭，分组只回答成员账号开放的协议，转换要在账号上按模型开启（CONTRACTS §110）。升级到带协议绑定的版本后，存量的转换流量在配置之前返回 404。
 2. **同 priority 下的分布变化**：同一优先级内原生账号先被用满，转换账号才接流量；需要转换账号分担时管理员要调优先级或权重（D2）。
 3. **推理与签名**：推理状态不跨协议（§3.2），推理模型跨轮次会丢失上下文、质量下降；Anthropic 工具循环靠关 thinking 兜住；对话从转换路由换到原生账号时，客户端带回的无签名 thinking 可能被原生上游 400，只能靠粘性会话避免（与 new-api 相同）。必须用 `-live` 实测 Gemini 3 旁路签名。
 4. **严格转为宽松（已定，D1）**：原来 400 的 chat → anthropic 请求会以有损方式成功；需要原行为的账号/分组设成 strict。
@@ -987,7 +998,7 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 8. **Gemini schema**：直接用 `parametersJsonSchema`/`responseJsonSchema`，Gemini 1.5/2.0 等旧模型可能不支持（备选：清洗为 OpenAPI 子集 `parameters`，有损 other）。
 9. **性能**：转换提前到挑选阶段，按顺序惰性进行；组合对做两次。大请求（多 MB base64 图片）在多次回退时 CPU 增加。
 10. **缓存与费用（D7）**：OpenAI 客户端走 Anthropic 上游没有提示缓存，输入成本明显上升。
-11. **只有 chat 的 OpenAI 兼容站点**：openai 的 API Key 类型声明全部 openai 端点为原生，responses 请求不会走 responses → chat（设计已知，账号级关协议不在本期）。**修订（2026-11-17）**：账号级关协议已实现。这类账号把“本平台协议”（2026-12-04 起称“声明协议”）设成只开放 `openai.chat`（`protocols: ["openai.chat"]`），responses 请求就不会再调度到它（跳过原因 `protocol_closed`），由组内其他账号服务，都不提供时返回 404；它不会因此改走 responses → chat，要这种转换仍得用子集不含 responses 的账号类型（CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)）。
+11. **只有 chat 的 OpenAI 兼容站点**：openai 的 API Key 类型声明全部 openai 端点为原生，responses 请求不会走 responses → chat（设计已知，账号级关协议不在本期）。**修订（2026-11-17）**：账号级关协议已实现。这类账号把“本平台协议”（2026-12-04 起称“声明协议”）设成只开放 `openai.chat`（`protocols: ["openai.chat"]`），responses 请求就不会再调度到它（跳过原因 `protocol_closed`），由组内其他账号服务，都不提供时返回 404；它不会因此改走 responses → chat，要这种转换仍得用子集不含 responses 的账号类型（CONTRACTS §110）。
 12. **第 2 期并行**：`AccountEditor.vue`、`GroupsView.vue`、`GatewaySettingsCard.vue` 可能与第 2 期冲突，合并时手工合并；迁移号与节号按 0093、§88。
 
 ## 13. 已定决策（用户 2026-11-09）
@@ -1004,7 +1015,7 @@ testdata/ir/<upstream protocol>/<case>.{json,sse}.txt   reader 输出的 IR 快�
 | D8 | 推理签名跨协议、换到原生上游 | 参考 new-api | 不做任何信封或清理：OpenAI 推理 → Claude thinking 块不带 signature（`internal/oai_chat/to_claude_messages_resp.go` 342–363、461–466）；Claude signature 不传给 OpenAI 客户端（`internal/claude_messages/to_oai_chat_resp.go` 88–90），`redacted_thinking` 记“continuation_state_lost”诊断（`internal/toolconv/response.go` 214–220）；请求转换不搬运别家推理历史；原生 Claude 渠道不清理请求；对话靠渠道亲和留在同一渠道（`service/channel_affinity.go`）；Gemini 转换的 model 轮次第一个 functionCall（或文本）部件写旁路签名 `context_engineering_is_the_way_to_go`，默认开启（`internal/shared/gemini/request.go` 64–95、`setting/model_setting/gemini.go` 53） | §3.2：推理只传文本；签名与加密推理记响应侧 reasoning 损失；请求侧丢弃别家推理；不生成信封（现有 `sup2api-anthropic-thinking-v1:` 停用）；原生路由不清理，靠粘性；Gemini 旁路签名改用 `skip_thought_signature_validator`（Vertex 文档只写这个值）；另加 Anthropic 工具循环关 thinking 规则防 400 |
 | D9 | count_tokens 兜底与响应头 | 参考 new-api；不加任意响应头 | `/v1/messages/count_tokens` 照常选渠道（`router/relay-router.go` 106）；选中非 Anthropic 渠道回 404 不估算，Anthropic 渠道按 `claude_count_tokens_mode` 转发上游 / 转发指定渠道 / 本地估算，不占速率、不记用量、失败不重试（`relay/claude_count_tokens.go` 35–60）；本地估算 `service.CountRequestToken`（`service/token_counter.go` 59–170）：tokenizer 计 system、role、文本、tool_use 名与入参、tool_result 文本、工具定义（`relaykit/dto/claude.go` 288–418），图片按 `tokenkit/image.go` 规则（非流式默认不下载，按 1024×1024），文件 4096、音频 256、视频 8192；响应只有 `{"input_tokens": N}`，无额外头；Gemini `:countTokens` 一律 404（`router/relay-router.go` 222–229） | §8：照常挑账号，选中账号的路由决定转发还是本地估算（原生计数账号不可用时自然落到 local 路由的账号）；估算口径与媒体常数照 new-api；响应只有 `input_tokens` / `totalTokens`，不加响应头；与 new-api 的差别：按已批准的设计对没有计数端点的类型估算而不是 404，保留原生 Gemini 计数，不做按账号的计数模式 |
 
-**D3 的修订（2026-11-17，用户要求“协议转换默认不支持，需要显式开启”）**：跨平台协议转换改为默认关闭、在账号上按模型显式开启；“同 new-api”不再适用（new-api 仍是隐式转换）。同平台转换（chat ↔ Responses）不算协议转换，默认照常，可以在账号上关闭。账号类型、插件、分组层面仍然没有开关。存量账号不回填，升级后依赖转换的请求返回 404，直到在账号上配置。规则见 CONTRACTS §110、[DESIGN-2026-11-17-PROTOCOL-BINDING.md](DESIGN-2026-11-17-PROTOCOL-BINDING.md)；D1、D2、D4–D9 不变。
+**D3 的修订（2026-11-17，用户要求“协议转换默认不支持，需要显式开启”）**：跨平台协议转换改为默认关闭、在账号上按模型显式开启；“同 new-api”不再适用（new-api 仍是隐式转换）。同平台转换（chat ↔ Responses）不算协议转换，默认照常，可以在账号上关闭。账号类型、插件、分组层面仍然没有开关。存量账号不回填，升级后依赖转换的请求返回 404，直到在账号上配置。规则见 CONTRACTS §110；D1、D2、D4–D9 不变。
 
 **再修订（2026-12-04，讨论串 #25）**：不再区分同平台与跨平台。账号类型没有声明的协议一律是转换，默认关闭，在账号上开放：对全部模型用 `extra_protocols`，按模型用 `model_protocols`；同平台转换（chat ↔ Responses）不再默认照常。存量账号由迁移 0130 保持原样（CONTRACTS §83.3、§110）。
 

@@ -19,7 +19,7 @@ import (
 // with every incompatible change of the plugin contract, so that a binary
 // built for another protocol is refused when its process starts; hostCompat
 // alone cannot do that for packages published before the change. Protocol 2
-// is the single Execute path (docs/DESIGN-2026-11-18-PLUGIN-FORWARDING-V2).
+// is the single Execute path (CONTRACTS §112).
 // Protocol 3 makes a plugin answerable for the answers of the protocols it
 // declares (manifest answer, PlatformService.ExecuteStream) and adds plugin
 // converters (ConverterService, sub2api.ir.v1). Protocol 4 gives one

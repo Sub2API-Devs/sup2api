@@ -49,12 +49,13 @@ func BuildEgressPeerIndex(peers []AccountPeer, tainted ...TaintedEgress) *Egress
 }
 
 func (idx *EgressPeerIndex) addPeer(p AccountPeer) {
-	ip := ""
+	ip, sub := "", ""
 	if rep := ParseStoredEgressJSON(p.EgressJSON); rep != nil {
 		ip = rep.IP
-		if sub := cmp.Or(rep.Subnet24, IPv4Subnet24(ip)); sub != "" {
-			idx.bySubnet24[sub] = append(idx.bySubnet24[sub], p.ID)
-		}
+		sub = cmp.Or(rep.Subnet24, IPv4Subnet24(ip))
+	}
+	if sub = cmp.Or(sub, IPv4Subnet24(proxyFPHost(p.ProxyFP))); sub != "" {
+		idx.bySubnet24[sub] = append(idx.bySubnet24[sub], p.ID)
 	}
 	if ip != "" {
 		idx.byIP[ip] = append(idx.byIP[ip], p.ID)
@@ -66,6 +67,14 @@ func (idx *EgressPeerIndex) addPeer(p AccountPeer) {
 	if ban := strings.TrimSpace(p.BanCode); ban != "" {
 		idx.addTaint(ip, p.ProxyFP, taintMark{accountID: p.ID, banCode: ban})
 	}
+}
+
+func proxyFPHost(proxyFP string) string {
+	hostPort, _, _ := strings.Cut(proxyFP, "#")
+	if i := strings.LastIndexByte(hostPort, ':'); i > 0 {
+		return hostPort[:i]
+	}
+	return ""
 }
 
 func (idx *EgressPeerIndex) addTaint(ip, proxyFP string, mark taintMark) {

@@ -8,7 +8,7 @@ import (
 )
 
 // The tools-used header of Claude Code 2.1.318 (x-claude-code-sandy-plover,
-// SESSION-MEMORY-TOOLS-USED-DESIGN.md §8) may carry up to 8192 bytes. The
+// CONTRACTS §112.6) may carry up to 8192 bytes. The
 // core accepts it inbound (net/http's default 1 MiB header limit; the
 // server sets no MaxHeaderBytes) and hands it to the plugin through
 // passHeaders byte for byte: no length limit, no trimming, no re-encoding.

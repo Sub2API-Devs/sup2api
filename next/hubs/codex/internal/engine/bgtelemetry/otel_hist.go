@@ -31,7 +31,7 @@ const (
 )
 
 // statsigDisabledMetrics is the exact 11-metric blocklist from
-// codex-rs/otel/src/metrics/config.rs:STATSIG_DISABLED_METRICS (rust-v0.179.0).
+// codex-rs/otel/src/metrics/config.rs:STATSIG_DISABLED_METRICS (rust-v0.180.0).
 var statsigDisabledMetrics = map[string]bool{
 	"codex.api_request":                                   true,
 	"codex.api_request.duration_ms":                       true,

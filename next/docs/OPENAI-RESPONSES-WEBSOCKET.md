@@ -1,23 +1,23 @@
 # OpenAI Responses WebSocket 模式
 
-日期：2026-10-02。状态：设计与实现同轮完成，验收见 [验证记录](audits/2026-10-02/MULTINODE-VALIDATION.md) 第 14 节。
+日期：2026-10-02（初版落地，后续随核心 `0.3.x` 与 `codex` / `codex-hub` 演进）。权威契约见 [CONTRACTS.md](CONTRACTS.md) §83.6、§142、§154.3、§172。
 
-旧版 sub2api 支持 Codex 等客户端使用的 Responses WebSocket 模式（`GET /v1/responses` 升级为 WebSocket，客户端逐轮发送 `response.create`，服务端逐条推送 Responses 事件）。next 之前没有任何 WebSocket 接口，核心与插件路由都会丢弃 `Upgrade` 头。本文把这一模式移植到 next：核心提供通用的 WebSocket 端点类型，openai 插件为其 API Key 账号构造上游 WebSocket 请求。
+旧版 sub2api 支持 Codex 等客户端使用的 Responses WebSocket 模式（`GET /v1/responses` 升级为 WebSocket，客户端逐轮发送 `response.create`，服务端逐条推送 Responses 事件）。next 最初没有任何 WebSocket 接口，核心与插件路由都会丢弃 `Upgrade` 头。本文记录 next 的通用 WebSocket 端点机制：核心提供通用的 WebSocket 端点类型（含无原生 WS 上游时的 HTTP 桥接转换），`openai` 插件为其 API Key 账号构造上游 WebSocket 请求，`codex` 薄适配插件（`0.9.10` + 独立服务 `codex-hub`）为其 ChatGPT 订阅账号提供原生 `openai.responses_ws` 会话转发（CONTRACTS §172）。
 
 ## 1. 范围
 
-移植的是协议本身和计费、调度语义，不照搬旧版实现。旧版约 3.5 万行（含测试）大量处理 ChatGPT OAuth/Codex 账号、连接池与预热、`store` 恢复、HTTP 桥接回退、会话抢占等。next 的 openai 插件只有 API Key 账号，这些机制不在本次范围：
+初版移植的是协议本身和计费、调度语义，不照搬旧版约 3.5 万行实现；ChatGPT OAuth/Codex 账号的原生 WebSocket 与 HTTP 桥接回退已在后续版本补齐：
 
-| 旧版机制 | 本次 |
+| 旧版机制 | next 现状 |
 |---|---|
 | 客户端 `GET /v1/responses` 升级，逐轮 `response.create` | 支持 |
 | 上游 `wss://<base>/v1/responses`，`OpenAI-Beta: responses_websockets=2026-02-06` | 支持（API Key 账号） |
 | 每个客户端连接固定一条上游连接、一个账号（`previous_response_id` 依赖同一连接） | 支持 |
 | 每轮独立计费、使用记录、限额 | 支持 |
-| 首条消息超时 30 s、轮间空闲 300 s、每个 API Key 最多 64 条连接 | 2026-11-18 起每个 API Key 的连接数不设上限（此前 64）；2026-11-08 起不设空闲超时，会话保持到客户端断开，双向每 30 s 发 ping 保活，ping 30 s 无响应视为断开 |
+| 首条消息超时 30 s、轮间空闲 300 s、每个 API Key 最多 64 条连接 | 2026-11-18 起每个 API Key 的连接数不设上限（此前 64）；2026-11-08 起不设空闲超时，会话保持到客户端断开，双向每 30 s 发 ping 保活，ping 30 s 无响应视为断开（慢速上传大帧期间收到客户端字节则不切断，CONTRACTS §111.7） |
 | 建连失败按插件分类换号 | 支持 |
-| ChatGPT OAuth / Codex 账号、`x-codex-*` 头处理 | 不移植：next 尚无此账号类型 |
-| 上游连接池、预热、`generate=false` | 不移植 |
+| ChatGPT OAuth / Codex 账号、`x-codex-*` 头处理 | 初版未纳入；现由 `codex`（`0.9.10` 薄适配插件）+ 独立服务 `codex-hub`（托管 `sub2api-codex-cli`）完整支持原生 `openai.responses_ws`（插件设置 `native_websocket_enabled` 可开关，`codex-hub` 返回 `426`/`503 local_capacity` 时无惩罚换号或回退 HTTP 桥，见 CONTRACTS §172、[PLUGIN-CODEX.md](PLUGIN-CODEX.md)） |
+| 上游连接池、预热、`generate=false` | 核心层不设连接池；`codex-hub` 按账号维护 `ws_max_connections` 与首轮超时回收 |
 | 连接中断后的 `previous_response_id` 恢复、HTTP 桥接回退 | 不移植：上游断线时核心保留客户端连接，下一轮新建上游连接（2026-11-28 起，CONTRACTS §142；此前关闭客户端连接），由客户端决定是否重发 |
 | 不带 `/v1` 的 `/responses` 别名 | 不移植：next 的内置端点都带 `/v1` |
 
@@ -34,7 +34,7 @@
 
 - `Endpoint.Kind` 增加 `"websocket"`（原先只允许 `"proxy"`）。WebSocket 端点必须是 `GET`；`response.stream` 必须为 `"websocket"`，不能有 `response.nonStream`、`request.streamPath`、`request.stream`、`usageSource: "plugin"`、`task`；`request.modelPath` 必填，表示每条客户端消息里模型的位置；按轮计费，`billing: "usage"` 时必须有非空的 `usage.sse` 规则（规则按消息的 `type` 匹配，与 SSE 无 `event:` 行时相同）。
 - 新能力 `platform.websocket.v1`，需要同时声明 `platform.adapter.v1`。
-- 内置 openai 平台的粘性规则 `openai-prompt-cache-key` 加入 `openai.responses_ws`，按首轮的 `prompt_cache_key` 选择账号。
+- 内置 openai 平台的粘性规则 `openai-prompt-cache-key` 包含 `openai.responses_ws`，按 5 项会话级 `keySources`（`body:prompt_cache_key`、`header:session-id`、`header:session_id`、`header:conversation_id`、`header:x-session-id`）提取首轮粘性会话键选择账号（CONTRACTS §15.5、§169）。
 
 ## 4. 会话流程
 
@@ -55,12 +55,12 @@
 
 ## 5. 多节点与排空
 
-- 会话固定在建立它的节点上。外壳转发、节点密钥轮换、Redis 短断、CPU 保护对已建立会话的影响已由第 13 节的外壳测试覆盖：已建立的会话不迁移、不中断，新会话按当前路由分配。核心层同样不因 Redis 短断关闭连接：并发位续期出错或丢失都不影响进行中的一轮（CONTRACTS §78.5）。一轮内上游静默超过流式空闲超时（默认 180 秒）时以 1013 关闭。首轮账号全满时不排队，直接返回错误。
+- 会话固定在建立它的节点上。外壳转发、节点密钥轮换、Redis 短断、CPU 保护对已建立会话的影响见 [多节点同步规约](MULTINODE-SYNC-PROTOCOL.md) 第 4.4、5.1 节：已建立的会话不迁移、不中断，新会话按当前路由分配。核心层同样不因 Redis 短断关闭连接：并发位续期出错或丢失都不影响进行中的一轮（CONTRACTS §78.5）。一轮内上游静默超过流式空闲超时（默认 180 秒）时以 1013 关闭。首轮账号全满时不排队，直接返回错误。
 - 节点排空（升级、准入撤销、关停）时，核心停止接受新会话；空闲会话立即以 1012（Service Restart）关闭；进行中的一轮最多再给 30 s，之后关闭。客户端重连后由外壳路由到仍在服务的节点。`http.Server.Shutdown` 不跟踪已升级的连接，所以会话自己观察排空信号，处理器返回后核心的请求屏障才能完成。
 
 ## 6. 计费与记录
 
-每轮一条使用记录与一次扣费，与 HTTP 流式请求相同：价格按本轮模型，`inclusive` 语义，缓存读取 token 单独计价。客户端在上游开始应答之后中途断开的一轮记为客户端取消（499），按预扣的估算计费（WebSocket 不续读，按 `precharge` 处理，CONTRACTS §25.8）；上游应答完却没给出用量的一轮记零费用的“未上报”记录（`usage_unreported`）并记 ERROR。插件的 `Execute` 每轮只构造请求、不等待地中继并返回 `host_usage`；WebSocket 端点不能由插件解析用量，用量按核心的声明式规则读取，由结算服务扣费。
+每轮一条使用记录与一次扣费，与 HTTP 流式请求相同：价格按本轮模型，`inclusive` 语义，缓存读取 token 单独计价。客户端在上游开始应答之后中途断开的一轮记为客户端取消（499），按准入估算计费（WebSocket 不续读，沿用 `client_disconnect_policy` 枚举名 `"precharge"` 处理；注：`#50` 与迁移 `0137` 已取消预扣表与预扣流水，此处仅按准入估算的输入 + 最大输出记入单条 `bill_usage` 结算语句，见 CONTRACTS §25.8、§165、§170）；上游应答完却没给出用量的一轮记零费用的“未上报”记录（`usage_unreported`）并记 ERROR。插件的 `Execute` 每轮只构造请求、不等待地中继并返回 `host_usage`；WebSocket 端点不能由插件解析用量，用量按核心的声明式规则读取，由结算服务扣费。
 
 ## 7. 验收
 

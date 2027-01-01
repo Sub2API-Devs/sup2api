@@ -64,7 +64,6 @@ func TestBuildSyntheticWSInitPayloadPreservesRawJSONObjects(t *testing.T) {
 		"has_tools": true,
 		"instructions_sample": "Focus on correctness.",
 		"first_user_sample": "inspect main.go",
-		"claude_task_subagent": true,
 		"client_metadata": {"x-codex-turn-metadata": "{\"turn_id\":\"t1\"}", "ide": "vscode"}
 	}`
 	encoded := base64.RawURLEncoding.EncodeToString([]byte(rawSeed))

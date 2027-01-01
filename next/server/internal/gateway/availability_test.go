@@ -181,8 +181,8 @@ func TestAvailabilityHardFilterBeforeStickyAndRank(t *testing.T) {
 	}
 }
 
-// Only a definite UNAVAILABLE blocks (MODEL-AVAILABILITY-PRECHECK-DESIGN
-// §5.1): every check that cannot be made lets the request through, says why
+// Only a definite UNAVAILABLE blocks (CONTRACTS §44.7, §51.3): every check
+// that cannot be made lets the request through, says why
 // in the usage record, and the precheck never answers 503.
 func TestAvailabilityPluginFailuresFailOpen(t *testing.T) {
 	for _, tc := range []struct{ kind, reason string }{

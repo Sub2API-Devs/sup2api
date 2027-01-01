@@ -242,9 +242,9 @@ func TestRequireProxySetting(t *testing.T) {
 	}
 }
 
-// Every way to add an account stores an official Linux CLI, and the login already comes from it. Accounts stored
+// Every way to add an account stores an official MacOS Codex Desktop identity by default, and accounts stored
 // without an identity go on as the MacOS Desktop client.
-func TestNewAccountsAreLinuxClients(t *testing.T) {
+func TestNewAccountsAreMacOSDesktopClients(t *testing.T) {
 	env := bootHubTestEnv(t)
 	admin := loginTestAdmin(t, env)
 	call := func(path string, body map[string]any) gjson.Result {

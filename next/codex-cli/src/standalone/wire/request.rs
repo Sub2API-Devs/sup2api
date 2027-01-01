@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use super::client_metadata::merge_client_metadata;
 use super::identity::{derive_turn_identity, thread_content_uuid_v5};
 use super::sanitize::{
-    extract_message_input_text, is_valid_encrypted_content_include_item, normalize_service_tier,
+    extract_message_input_text, is_valid_encrypted_content_include_item, resolve_service_tier,
     rewrite_input_element, role_message_item, sanitize_reasoning_value,
     sanitize_text_controls_value,
 };
@@ -25,21 +25,6 @@ fn sanitize_top_level_optional_fields(obj: &mut Map<String, Value>) {
         .is_some_and(|v| !v.is_object())
     {
         obj.remove("prompt_cache_options");
-    }
-    if obj
-        .get("access_programs")
-        .is_some_and(|v| !v.is_null() && !v.is_object())
-    {
-        obj.remove("access_programs");
-    }
-    if let Some(rc) = obj.get("request_country") {
-        let valid_rc = rc.is_null()
-            || rc
-                .as_str()
-                .is_some_and(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_uppercase()));
-        if !valid_rc {
-            obj.remove("request_country");
-        }
     }
     for &field in UNSUPPORTED_FIELDS {
         obj.remove(field);
@@ -241,7 +226,7 @@ pub fn build_codex_responses_request(
         .to_string();
     obj.insert("model".to_string(), Value::String(model.clone()));
 
-    let mut service_tier = normalize_service_tier(obj.remove("service_tier")).unwrap_or_default();
+    let raw_service_tier = obj.remove("service_tier");
     sanitize_top_level_optional_fields(&mut obj);
 
     let has_codex_tm = obj
@@ -279,9 +264,7 @@ pub fn build_codex_responses_request(
         &sanitized.effort,
         inferred_lite,
     );
-    if merged.is_guardian {
-        service_tier = "";
-    }
+    let service_tier = resolve_service_tier(raw_service_tier, &model, merged.is_guardian)?;
     if !service_tier.is_empty() {
         obj.insert(
             "service_tier".to_string(),

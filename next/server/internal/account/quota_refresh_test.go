@@ -432,7 +432,7 @@ func TestQuotaUnknownValidationKeepsLegacyScalars(t *testing.T) {
 }
 
 // TestQuotaSourceGenerationAndReadFailures (rewritten for the quota mirror,
-// MODEL-AVAILABILITY-PRECHECK-DESIGN §8): a write straight to the database is
+// CONTRACTS §44.7): a write straight to the database is
 // read once announced; observations under any other generation change
 // nothing; a cancelled read of an id the mirror does not hold reports it
 // missing; a bad row is skipped without failing the others.

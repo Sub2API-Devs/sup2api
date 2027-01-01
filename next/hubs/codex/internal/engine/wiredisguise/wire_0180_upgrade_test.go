@@ -224,7 +224,7 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 	auth := HeaderAuthInput{AccessToken: "at", ChatGPTAccountID: "acct"}
 
 	// 1. Pooled thread newer than client turn (threadTs > turnTs) NEVER inverts create_time > turnTs;
-	//    replay items receive {"turn_id": ...}; <image path="..."> stripped; Claude Code scrubbed in tools[].description;
+	//    replay items receive {"turn_id": ...}; <image path="..."> stripped; tool descriptions and user prose preserved untouched;
 	//    ForceSalted preserves model.base_instructions on official Codex base prompt;
 	//    tool_schema enforces strict:false, omits defer_loading:false, converts const->enum, defaults array items, filters keywords;
 	//    ToolExposures & NumInputImages populated; unknown model clones profGPT63; text.format & include normalized.

@@ -13,7 +13,7 @@ type AccountModelAvailabilityPlugin interface {
 type AccountQuotaSource interface {
 	AccountQuotaSnapshots(context.Context, []int64) (map[int64]*pluginv1.AccountQuotaSnapshot, error)
 	// AccountQuotaView is the request-path read of the model availability
-	// precheck (MODEL-AVAILABILITY-PRECHECK-DESIGN §4.3): it says which
+	// precheck (CONTRACTS §44.7): it says which
 	// snapshots are stale and which could not be read in time, instead of
 	// failing the whole read.
 	AccountQuotaView(context.Context, []int64) (QuotaView, error)

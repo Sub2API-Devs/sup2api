@@ -45,7 +45,7 @@ type Deps struct {
 	Pricer      core.Pricer
 	Balance     core.BalanceGate
 	Slots       core.PickSlots
-	// Queue hands out the accounts' slots (docs/GATEWAY-CONCURRENCY-DESIGN.md §3.6).
+	// Queue hands out the accounts' slots (CONTRACTS §78.5).
 	Queue    core.PickQueue
 	Accounts core.AccountDirectory
 	// NetworkAccess is the administrator's plugin network access (CONTRACTS

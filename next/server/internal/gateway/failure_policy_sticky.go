@@ -13,7 +13,7 @@ import (
 
 // A binding is written once its account has admitted the request (pickAttempt),
 // never after the request: concurrent requests of a new session must see it
-// (docs/audits/2026-11-04-sticky-load-tier.md §3), and go to an account that
+// (CONTRACTS §18.2, §78.5), and go to an account that
 // takes the session. Claiming and releasing compare accounts, not values, so
 // requests of one session never lose a race to each other.
 // stickyAccountLua reads a binding's account: "<id>", or a rolling update's

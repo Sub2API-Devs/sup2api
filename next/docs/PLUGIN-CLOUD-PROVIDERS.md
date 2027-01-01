@@ -1,18 +1,18 @@
 # 云厂商账号怎么填：Azure OpenAI、Vertex AI、AWS Bedrock，以及 OpenAI 的组织 / 项目
 
-> 状态：2026-11-17 按分支 `feat/cloud-providers` 的代码写成，2026-11-18 按转发 V2（CONTRACTS §112）改写，2026-12-04 按插件协议 3 和账号的“额外开放协议”（讨论串 #25，CONTRACTS §110、§152）更新，**未发布**。三家都没有用真实云账号验证过，只对官方文档、黄金样例和模拟上游测试过；没验证的事项见 [DESIGN-2026-11-17-CLOUD-PROVIDERS.md](DESIGN-2026-11-17-CLOUD-PROVIDERS.md) 第 12 节。
-> 给管理员看的填表说明。设计、与设计的差异见上面的设计文档（第 16 节），契约见 CONTRACTS §109。
+> 状态：现行（插件协议 4，`hostCompat: ">=0.3.0 <0.4.0"`，`hostUICompat: "^4.0"`）。三家云厂商均对官方文档、黄金样例和模拟上游验证过，尚未用真实云账号联调；上线前必查事项见下文第 6 节。
+> 给管理员看的填表说明。契约见 [CONTRACTS.md](CONTRACTS.md) §109、§110、§112、§152。
 
 ## 1. 总览
 
 | 上游 | 插件（键） | 版本 | 最低核心版本 | 服务的平台 | 来源 |
 |---|---|---|---|---|---|
-| OpenAI 组织 / 项目 | `openai` | 0.6.0 | 0.2.0 | openai | 内置 |
-| Azure OpenAI | `azure_openai` | 0.2.0 | 0.2.0 | openai | 市场，自己安装 |
-| Vertex AI（Gemini） | `vertex` | 0.2.0 | 0.2.0 | gemini | 市场，自己安装 |
-| AWS Bedrock | `bedrock` | 0.2.0 | 0.2.0 | anthropic | 市场，自己安装 |
+| OpenAI 组织 / 项目 | `openai` | 0.7.3 | 0.3.0 | openai | 内置 |
+| Azure OpenAI | `azure_openai` | 0.3.2 | 0.3.0 | openai | 市场，自己安装 |
+| Vertex AI（Gemini） | `vertex` | 0.3.2 | 0.3.0 | gemini | 市场，自己安装 |
+| AWS Bedrock | `bedrock` | 0.3.2 | 0.3.0 | anthropic | 市场，自己安装 |
 
-四个插件都是插件协议 3 的代码插件（`hostCompat` `>=0.2.0 <0.3.0`），要和核心、其余第一方插件一起升级；按旧插件协议构建的包装不上新核心（CONTRACTS §112.10）。
+四个插件都是插件协议 4 的代码插件（`hostCompat` `>=0.3.0 <0.4.0`），要和核心、其余第一方插件一起升级；按旧插件协议构建的包装不上新核心（CONTRACTS §112.10、§156.4）。
 
 - 三个新插件装好并启用后，在“新建账号”里各显示为一项，进去后用“鉴权方式”切换具体的账号类型。
 - 客户端用别的平台的协议访问时由核心转换（CONVERT-MATRIX），但**账号类型没有声明的协议默认不开**（CONTRACTS §110），不分是否同一平台：要在账号编辑页“协议与模型 › 额外开放协议”里勾上对应的协议（只想对个别模型开，用“模型的协议限定”），否则这类请求返回 404。例如 Azure 经典类型声明了 Chat Completions 和 Embeddings，没有声明 Responses，要接 `/v1/responses` 也得勾上。
@@ -36,7 +36,7 @@
 
 ## 3. Azure OpenAI
 
-需要核心 0.2.0 或更高（插件的 `hostCompat` 是 `>=0.2.0 <0.3.0`）。
+需要核心 0.3.0 或更高（插件的 `hostCompat` 是 `>=0.3.0 <0.4.0`）。
 
 ### 3.1 选哪种类型
 
@@ -153,7 +153,7 @@ Vertex 上的 Gemini 模型名和 Gemini Developer API 相同（例如 `gemini-2
 
 ## 5. AWS Bedrock
 
-需要核心 0.2.0 或更高（插件的 `hostCompat` 是 `>=0.2.0 <0.3.0`）。SigV4 签名由插件自己做；回答也由插件负责（清单 `answer: "plugin"`）：流式回答的二进制事件流（AWS event stream）由插件解成 Anthropic SSE 后交回核心，核心不解帧，用量从插件交回的回答里按 anthropic 的规则读取。
+需要核心 0.3.0 或更高（插件的 `hostCompat` 是 `>=0.3.0 <0.4.0`）。SigV4 签名由插件自己做；回答也由插件负责（清单 `answer: "plugin"`）：流式回答的二进制事件流（AWS event stream）由插件解成 Anthropic SSE 后交回核心，核心不解帧，用量从插件交回的回答里按 anthropic 的规则读取。
 
 只服务 anthropic 平台，客户端接口只有 `/v1/messages`；插件按最终发给 Bedrock 的模型 ID 选上游接口（CONTRACTS §152）：
 
@@ -218,8 +218,8 @@ IAM 权限：Access Key、临时凭证对应的身份要能调用 `bedrock:Invok
    | `claude-haiku-4-5`、`claude-haiku-4-5-20251001` | `anthropic.claude-haiku-4-5-20251001-v1:0` |
    | `claude-opus-4-5` | `anthropic.claude-opus-4-5-20251101-v1:0` |
    | `claude-opus-4-6` | `anthropic.claude-opus-4-6-v1` |
-   | `claude-opus-4-8` | `anthropic.claude-opus-4-8` |
-   | `claude-sonnet-5` | `anthropic.claude-sonnet-5` |
+   | `claude-opus-4-7`、`claude-opus-4-8` | `anthropic.claude-opus-4-7`、`anthropic.claude-opus-4-8` |
+   | `claude-sonnet-4-6`、`claude-sonnet-5` | `anthropic.claude-sonnet-4-6`、`anthropic.claude-sonnet-5` |
    | `claude-fable-5-2` | `anthropic.claude-fable-5-2` |
    | `claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5` | `anthropic.claude-opus-5-5`、`anthropic.claude-sonnet-5-5`、`anthropic.claude-haiku-5-5` |
    | `claude-opus-4-1` | `us.anthropic.claude-opus-4-1-20250805-v1:0`（唯一带前缀的一条，见 5.2） |
@@ -269,7 +269,7 @@ IAM 权限：Access Key、临时凭证对应的身份要能调用 `bedrock:Invok
 
 ## 6. 还没验证的事（上线前必读）
 
-没有任何真实云账号参与过测试。完整清单在设计文档第 12 节，最要紧的几条：
+没有任何真实云账号参与过测试。上线接入真实云账号前需逐项核对以下事项：
 
 1. 三家的请求地址、签名、令牌换取、错误码都只对照过文档和模拟上游，第一次接真实账号时要逐项看使用记录和账号状态。
 2. Azure 的验收测试（`next/e2e/ac29_azure_test.go`）只对模拟上游跑过：它随整套 e2e 在 e2e 栈上运行并通过，没有接过真实的 Azure。

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -212,13 +213,13 @@ func TestAccountEnvironmentIsPrivate(t *testing.T) {
 	for _, name := range []string{"TMPDIR", "TMP", "TEMP", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"} {
 		found := false
 		for _, kv := range env {
-			found = found || strings.HasPrefix(kv, name+"="+home.HomeDir+"/")
+			found = found || strings.HasPrefix(kv, name+"="+home.HomeDir+string(filepath.Separator))
 		}
 		if !found {
 			t.Errorf("%s does not point into the account directory", name)
 		}
 	}
-	if st, err := os.Stat(filepath.Join(home.HomeDir, "tmp")); err != nil || st.Mode().Perm() != 0o700 {
+	if st, err := os.Stat(filepath.Join(home.HomeDir, "tmp")); err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o700) {
 		t.Fatalf("tmp: %v %v", st, err)
 	}
 	path := filepath.Join(home.HomeDir, "f.json")
@@ -233,7 +234,7 @@ func TestAccountEnvironmentIsPrivate(t *testing.T) {
 	wg.Wait()
 	st, err := os.Stat(path)
 	leftovers, _ := filepath.Glob(filepath.Join(home.HomeDir, ".tmp-*"))
-	if err != nil || st.Mode().Perm() != 0o600 || len(leftovers) != 0 {
+	if err != nil || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o600) || len(leftovers) != 0 {
 		t.Fatalf("atomic write: %v %v %v", st, err, leftovers)
 	}
 }
