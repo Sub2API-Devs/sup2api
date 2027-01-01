@@ -17,7 +17,8 @@
     - Messages：`thinking: {"type": "disabled"}` 同时带 `output_config.effort`；
     - Messages：只写 `output_config.effort`，没写 `thinking`；
     - Gemini：给了 `thinkingLevel` 或非 0 的 `thinkingBudget`，但 `includeThoughts` 为 `false` 或没写。
-- **第三方请求的正文不再被清理**（`PLUGIN-CODEX.md` §5.3）：以前第三方请求在 WebSocket 续接（带 `previous_response_id`）、WebSocket 预热、带回 `x-codex-turn-state`、历史以压缩项开头，或照抄官方提示词开头（如 “You are Codex…”）时，正文里的 `<environment_context>`、权限块中的可写目录句子，以及 `<image>`、`<audio>` 标签的本地路径会被删改。现在只清理请求头或元数据里带官方标识的 Codex 客户端请求，不再看正文判断，第三方正文逐字不变。没带任何官方标识的旧版官方客户端会被当成第三方，正文不清理；官方 0.180.0 每个请求都带标识，不受影响。
+- **第三方请求的正文逐字不变**（`PLUGIN-CODEX.md` §5.3）：以前第三方请求在 WebSocket 续接（带 `previous_response_id`）、WebSocket 预热、带回 `x-codex-turn-state`、历史以压缩项开头，或照抄官方提示词开头（如 “You are Codex…”）时，正文里的 `<environment_context>`、权限块中的可写目录句子，以及 `<image>`、`<audio>` 标签的本地路径会被删改，现在都不再改动。是不是官方客户端只看请求头和元数据里的官方标识，不再看正文；没带任何标识的旧版官方客户端会被当成第三方，官方 0.180.0 每个请求都带标识，不受影响。
+- **官方 Codex 客户端的本地路径也不再删除**（`PLUGIN-CODEX.md` §5.3）：`<image>`、`<audio>` 标签的路径和权限块中的可写目录句子原样发给上游，与官方客户端发出的内容一致，模型也能知道文件位置和可写目录。只统一 `<environment_context>` 里的日期和时区，并去掉 `<shell_version>` 和非官方子标签，与遥测开关无关。⚠️ 多人共用一个账号时，上游会看到各人的真实路径。
 - **一个 WebSocket 对话只占一个会话槽**（`PLUGIN-CODEX.md` §6）：首帧和后续帧沿用握手的会话槽，`prompt_cache_key` 始终等于 `session-id`。⚠️ 升级后，部分不带 UUIDv7 会话标识的第三方 WebSocket 对话会换一次会话号，有一次缓存未命中；官方客户端和 HTTP 请求不受影响。
 - **可以确认正在运行的是哪次构建**（`PLUGIN-CODEX.md` §2.1）：构建镜像时传 `--build-arg REVISION=$(git rev-parse HEAD)`，启动日志、`/healthz` 的 `revision` 字段和镜像标签都会显示这个提交号；没传时前两处为 `unknown`，镜像标签为空。`grok-hub` 与 `antigravity-hub` 下次发布时自然带上，不用单独更新。
 
