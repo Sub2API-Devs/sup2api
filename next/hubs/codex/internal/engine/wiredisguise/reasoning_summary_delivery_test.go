@@ -12,9 +12,16 @@ import (
 
 func shapeClientTurn(t *testing.T, protocol string, ws bool, headers map[string]string, body string) gjson.Result {
 	t.Helper()
+	return shapeClientTurnWithOptions(t, InspectOptions{ClientProtocol: protocol, ApiKeyID: 3, WebSocket: ws}, headers, headers, body)
+}
+
+// shapeClientTurnWithOptions takes the headers twice: a WebSocket continuation is shaped without some it was inspected with.
+func shapeClientTurnWithOptions(t *testing.T, opts InspectOptions, inspected, headers map[string]string, body string) gjson.Result {
+	t.Helper()
 	nowMs := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
 	agent := persona.ResolveAgent("", "", false, "", "")
-	env, err := InspectInbound([]byte(body), headers, InspectOptions{ClientProtocol: protocol, ApiKeyID: 3, WebSocket: ws, EmulateClient: true, NowMs: nowMs})
+	opts.EmulateClient, opts.NowMs = true, nowMs
+	env, err := InspectInbound([]byte(body), inspected, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +70,7 @@ func TestSequentialCutoffIsNotAddedToAnExplicitSummary(t *testing.T) {
 		{"detailed", user + `,"reasoning":{"summary":" Detailed "}`, nil, "detailed", ""},
 		{"effort none", user + `,"reasoning":{"effort":"none","summary":"concise"}`, nil, "concise", ""},
 		{"turn state header", user + `,"reasoning":{"summary":"auto"}`, headers{"X-Codex-Turn-State": "ts"}, "auto", ""},
+		{"turn state in the body", user + `,"reasoning":{"summary":"auto"},"client_metadata":{"x-codex-turn-state":"ts"}`, nil, "auto", ""},
 		{"stream_options null", user + `,"reasoning":{"summary":"auto"},"stream_options":null`, nil, "auto", ""},
 		{"another client's headers", user + `,"reasoning":{"summary":"auto"}`, headers{"originator": "opencode", "session-id": "s"}, "auto", ""},
 
@@ -79,7 +87,6 @@ func TestSequentialCutoffIsNotAddedToAnExplicitSummary(t *testing.T) {
 		{"turn metadata in the body", user + `,"reasoning":{"summary":"auto"},"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\"}"}`, nil, "auto", added},
 		{"official originator", user + `,"reasoning":{"summary":"detailed"}`, headers{"originator": "codex_cli_rs"}, "detailed", added},
 		{"window id header", user + `,"reasoning":{"summary":"auto"}`, headers{"x-codex-window-id": "w"}, "auto", added},
-		{"turn state in the body", user + `,"reasoning":{"summary":"auto"},"client_metadata":{"x-codex-turn-state":"ts"}`, nil, "auto", added},
 		{"official base instructions", baseInput + `,"reasoning":{"summary":"auto"}`, nil, "auto", added},
 	} {
 		for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol"} {
@@ -149,13 +156,20 @@ func TestSequentialCutoffIsNotAddedToReplayedHistory(t *testing.T) {
 	}
 }
 
-// Converters ask for a summary on their own, whatever the client sent.
-func TestSequentialCutoffStaysOnConvertedRequests(t *testing.T) {
-	for _, protocol := range []string{ProtocolChat, "anthropic.messages", "gemini.generate", "someone.else", ""} {
+// Converters write a summary only for clients that asked for thinking. The summary the Hub fills in for the others is not
+// the client's, so sequential_cutoff still goes with it.
+func TestSequentialCutoffOnConvertedRequests(t *testing.T) {
+	for _, protocol := range []string{ProtocolChat, "anthropic.messages", "gemini.generate"} {
 		for _, ws := range []bool{false, true} {
-			got := shapeClientTurn(t, protocol, ws, nil, `{"model":"gpt-6.2-astra","reasoning":{"effort":"high","summary":"auto"},"input":"hi"}`)
-			if got.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" {
-				t.Errorf("%q (ws=%v): stream_options = %s", protocol, ws, got.Get("stream_options").Raw)
+			for reasoning, want := range map[string]string{
+				`,"reasoning":{"effort":"high","summary":"auto"}`: "",
+				`,"reasoning":{"effort":"high"}`:                  `{"reasoning_summary_delivery":"sequential_cutoff"}`,
+				"":                                                `{"reasoning_summary_delivery":"sequential_cutoff"}`,
+			} {
+				got := shapeClientTurn(t, protocol, ws, nil, `{"model":"gpt-6.2-astra","input":"hi"`+reasoning+`}`)
+				if got.Get("stream_options").Raw != want || got.Get("reasoning.summary").Str != "auto" {
+					t.Errorf("%s (ws=%v%s): stream_options = %s, reasoning = %s", protocol, ws, reasoning, got.Get("stream_options").Raw, got.Get("reasoning").Raw)
+				}
 			}
 		}
 	}

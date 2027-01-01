@@ -142,12 +142,12 @@ func rewriteOneInputObject(
 	effTurnID string,
 	ids TurnIdentity,
 	scrubNowMs int64,
-	track1Official, allowCustomBase, responsesLite, emulateClient bool,
+	scrubText, allowCustomBase, responsesLite, emulateClient bool,
 	profile ModelProfile,
 	mappableCallIDs map[string]bool,
 ) []byte {
 	workSlice := elemSlice
-	if track1Official {
+	if scrubText {
 		runtimeOS := runtimeOSForSandbox(cmp.Or(ids.ExplicitSandbox, ids.effectiveSandbox()))
 		workSlice = scrubTrack1InputObject(elemSlice, scrubNowMs, runtimeOS)
 	}
