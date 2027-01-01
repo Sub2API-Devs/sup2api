@@ -55,6 +55,7 @@ type InboundMetaSpec struct {
 
 // InboundClientSpec holds client session, thread, turn, and lineage identifiers.
 type InboundClientSpec struct {
+	ClientProtocol              string
 	UserID                      int64
 	ClientPCK                   string
 	ExternalSessKey             string
@@ -154,6 +155,7 @@ func InspectInbound(rawBody []byte, inboundHeaders map[string]string, opts Inspe
 	bodyDigest := bodyDigestSeed(rawBody)
 
 	clientSpec, subagent := inspectClientCorrelation(root, cm, tm, tmFromHeader, inboundHeaders, opts, scan, bodyDigest, subagent)
+	clientSpec.ClientProtocol = opts.ClientProtocol
 	reqKind := resolvePreliminaryRequestKind(prewarm, isMemgen, rawReqKind)
 	threadSrc := resolvePreliminaryThreadSource(tm, rawReqKind, subagent, clientSpec.RawParentThread, isGuardian)
 	historyInit := "new"
