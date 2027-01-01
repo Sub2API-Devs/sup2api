@@ -162,10 +162,11 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 - **推理摘要与 `stream_options`**：
   - 默认：`reasoning.summary` 有值（含 Hub 补的 `auto`）而客户没传 `stream_options`（或为 `null`）时，补 `{"reasoning_summary_delivery":"sequential_cutoff"}`。
   - 例外：客户请求里的 `reasoning.summary` 是有效值（`auto` / `concise` / `detailed`），且不是官方请求时，不补。这与官方关闭 `features.concurrent_reasoning_summaries` 后的形态一致。例外不区分客户端协议，HTTP 与 WebSocket 相同；从 Chat、Messages、Gemini 转换来的请求同样适用：`summary: "auto"` 由核心的协议转换器按客户的思考或 effort 参数写入（`next/sdk/irconv/canon/req_responses.go`）。只更新了 `codex-hub`、核心还没到 0.3.37 时，客户端关了思考或没要求返回思考、但带了 effort 类参数，转换器也会写，所以可能收到思考内容（三种情况见 `CHANGELOG.md`）；核心 0.3.37 起由协议转换器修正。
-  - 官方请求：只看请求头和元数据。带 `x-codex-turn-metadata`（请求头或 `client_metadata`），或 `isOfficialCodexSender` 为真，即带官方 `originator`，或请求头、`client_metadata` 里有其他官方标记。
+  - 官方请求：带 `x-codex-turn-metadata`（请求头或 `client_metadata`），或 `isOfficialCodexSender` 为真。后者指带官方 `originator`，请求头、`client_metadata` 里有其他官方标记，或顶层 `instructions` 以官方基座指令开头（`isOfficialCodexBaseInstructions`）。最后一项用来认出只靠 `originator` 表明身份的旧版官方客户端，因为插件不把 `originator` 传给 Hub。
     - `x-codex-turn-state` 在请求头和 `client_metadata` 里都不算：客户可能把它传回来，上游握手返回时 Hub 也会把它写进首帧的 `client_metadata`。
-    - 正文内容和 `previous_response_id` 一律不算：第三方照抄 “You are Codex…”、`<permissions instructions>`、`<environment_context>`，或历史带压缩项、密文，都不会被当成官方。因此不得改用会看正文的 `isOfficialCodexTrack1` 判断。
-    - 后果：没带任何官方标识的旧版官方客户端会被当成第三方，正文不清理，显式写了 `summary` 时也不补 `sequential_cutoff`。官方 0.180.0 每个请求都带标识，不受影响。
+    - 请求体只看顶层 `instructions`，`input` 里的内容和 `previous_response_id` 一律不算：第三方在消息里照抄 “You are Codex…”、`<permissions instructions>`、`<environment_context>`，或历史带压缩项、密文，都不会被当成官方。因此不得改用会看 `input` 的 `isOfficialCodexTrack1` 判断。
+    - 后果一：既没有头和元数据标识、顶层 `instructions` 又不是官方基座指令的旧版官方客户端（例如用了自定义指令），按第三方处理：环境信息不统一，显式写了 `summary` 时也不补 `sequential_cutoff`。官方 0.180.0 每个请求都带标识，不受影响。
+    - 后果二：第三方把官方基座指令照抄进顶层 `instructions`，会按官方处理：只有环境信息里的日期、时区等会被统一（§5.3），显式要摘要时需要自己传 `"stream_options": {}`；路径和其他文字不动。
   - 实测依据（2027-01-01，HTTP，`effort: medium`、`summary: detailed`、不带工具）：带 `sequential_cutoff` 的 3 条（`gpt-6.2-astra` 2 条、`gpt-6.2-sol` 1 条）有 `reasoning` 项但 `summary` 为空；不带的 3 条（模型分布相同）都返回了摘要。样本少，不能当成上游的固定规则。
   - 实测执行了网页搜索的那一轮没有返回 `reasoning` 项，也就没有摘要：同日 15 条全部如此（`gpt-6.2-astra` 11 条、`gpt-6.2-sol` 3 条、`gpt-6.3-astra` 1 条，含不带 `sequential_cutoff` 的）；带搜索工具但没有触发搜索的 1 条正常返回摘要。
 - **`client_metadata` 与 `x-codex-turn-metadata` 重建**：丢弃未知 `client_metadata` 键（HTTP 自动过滤 `ws_request_header_*` / `x-codex-ws-*`），由 `sub2api-codex-cli` 在出站前按 Rust `HashMap` 随机键序序列化；`mergeTurnMetadataMap` 按 `knownTurnMetadataKeys` 重建加盐身份与血缘 ID，无加盐父线程时 `delete(m, "parent_thread_id")`，无 `forked_from_thread_id` 时将 `fork` 类 `history_initialization` 回退为 `"new"`，剥离本地路径后**整键省略 `workspaces`**（不输出 `"workspaces":{}`），按账号 OS 对齐 `sandbox` / `sandbox_mode`，单调钳制 `turn_started_at_unix_ms >= UUIDv7(turn_id/thread_id)`，非 subagent 收敛 `agent_name = "/root"`，按账号有效遥测状态强制写 `analytics_enabled`。`turn` 请求体（非请求头/预热/压缩/记忆/生图）写入 `CallerScope` 隔离的步级 `sampling_request_id` 与同轮已校验 `predecessor_response_ids`（超 `8096` 字节上限时依次先裁 `predecessor_response_ids` 再裁 `sampling_request_id`）。
@@ -176,8 +177,8 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 布局和正文清理由两个判断分别决定：
 
-- **消息布局看 Track 1**（`isOfficialCodexTrack1`，会看正文）：决定工具、基座指令和消息结构怎样排列。
-- **正文清理看是不是真官方请求**：只看请求头和元数据，条件同 §5.2 的“官方请求”，另加 guardian、记忆、探测请求；正文内容一律不算。第三方请求即使因续接、预热、回传 `x-codex-turn-state`、历史以压缩项开头或照抄官方提示词而用了 Track 1 的布局，正文也逐字不变。
+- **消息布局看 Track 1**（`isOfficialCodexTrack1`，会看 `input`）：决定工具、基座指令和消息结构怎样排列。
+- **正文清理看是不是真官方请求**：条件同 §5.2 的“官方请求”（请求头、元数据和顶层 `instructions`），另加 guardian、记忆、探测请求；`input` 里的内容一律不算。第三方请求即使因续接、预热、回传 `x-codex-turn-state`、历史以压缩项开头或在消息里照抄官方提示词而用了 Track 1 的布局，正文也逐字不变。
 - **本地路径原样发给上游，官方请求也一样**（2027-01-01 用户决定）：消息和工具输出里 `<image>`、`<audio>` 标签的 `path`，以及 `<permissions instructions>` 里的 `The writable root(s)...` 句子都不删除。理由是与官方客户端发出的内容一致，模型也需要知道文件位置和可写目录。代价是多人共用一个账号时，上游会看到各人的真实路径。元数据里的 `workspaces` 仍整键省略（§5.2）。
 
 | 维度 | Track 1：官方 Codex 客户端（CLI / Desktop / App-Server），以及下列条件命中的第三方请求 | Track 2：其余非官方 / 第三方 API 请求（`isolated_dynamic_tools`） |
