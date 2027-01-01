@@ -26,6 +26,11 @@ func (s *Service) allLive(c *gin.Context) {
 // globalLive is the whole site's use of the last minute and now, nil when
 // it cannot be read.
 func (s *Service) globalLive(ctx context.Context) *core.LiveLimits {
-	id := core.GlobalSubjectID
-	return ratelimit.ReadLive(ctx, s.Slots, s.GlobalWindows, core.GlobalSlots, []int64{id})[id]
+	return s.readLive(ctx, s.GlobalWindows, core.GlobalSlots, core.GlobalSubjectID)
+}
+
+// readLive is the live use of the one subject id of scope, nil when it
+// cannot be read.
+func (s *Service) readLive(ctx context.Context, windows core.RateWindows, scope string, id int64) *core.LiveLimits {
+	return ratelimit.ReadLive(ctx, s.Slots, windows, scope, []int64{id})[id]
 }

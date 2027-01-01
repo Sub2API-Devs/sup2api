@@ -14,7 +14,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/account"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
-	"github.com/Sub2API-Devs/sup2api/next/server/internal/ratelimit"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
 )
@@ -163,8 +162,7 @@ func (s *Service) fillOverviewLive(ctx context.Context, out *Overview, of overvi
 		out.Live = s.globalLive(ctx)
 		return
 	}
-	id := *of.self
-	out.Live = ratelimit.ReadLive(ctx, s.Slots, s.UserWindows, core.UserSlots, []int64{id})[id]
+	out.Live = s.readLive(ctx, s.UserWindows, core.UserSlots, *of.self)
 }
 
 // overviewOf is what one overview covers.

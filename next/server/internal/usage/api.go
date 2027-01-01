@@ -123,19 +123,19 @@ type Detail struct {
 
 // RegisterRoutes mounts the usage console API.
 func (s *Service) RegisterRoutes(r *httpapi.Router) {
-	r.Perm("GET", "/me/usage", "usage:self:read", s.myUsage)
-	r.Perm("GET", "/me/usage/summary", "usage:self:read", s.mySummary)
-	r.Perm("GET", "/me/usage/overview", "usage:self:read", s.myOverview)
-	r.Perm("GET", "/me/usage/realtime", "usage:self:read", s.myRealtime)
-	r.Perm("GET", "/me/usage/:id", "usage:self:read", s.myUsageDetail)
-	r.Perm("GET", "/usage", "usage:all:read", s.allUsage)
-	r.Perm("GET", "/usage/summary", "usage:all:read", s.summary)
-	r.Perm("GET", "/usage/overview", "usage:all:read", s.allOverview)
-	r.Perm("GET", "/usage/live", "usage:all:read", s.allLive)
-	r.Perm("GET", "/usage/realtime", "usage:all:read", s.allRealtime)
-	r.Perm("GET", "/usage/export", "usage:all:read", s.allExport)
-	r.Perm("GET", "/me/usage/export", "usage:self:read", s.myExport)
-	r.Perm("GET", "/usage/:id", "usage:all:read", s.usageDetail)
+	r.Perm("GET", "/me/usage", perm.UsageSelfRead, s.myUsage)
+	r.Perm("GET", "/me/usage/summary", perm.UsageSelfRead, s.mySummary)
+	r.Perm("GET", "/me/usage/overview", perm.UsageSelfRead, s.myOverview)
+	r.Perm("GET", "/me/usage/realtime", perm.UsageSelfRead, s.myRealtime)
+	r.Perm("GET", "/me/usage/:id", perm.UsageSelfRead, s.myUsageDetail)
+	r.Perm("GET", "/usage", perm.UsageAllRead, s.allUsage)
+	r.Perm("GET", "/usage/summary", perm.UsageAllRead, s.summary)
+	r.Perm("GET", "/usage/overview", perm.UsageAllRead, s.allOverview)
+	r.Perm("GET", "/usage/live", perm.UsageAllRead, s.allLive)
+	r.Perm("GET", "/usage/realtime", perm.UsageAllRead, s.allRealtime)
+	r.Perm("GET", "/usage/export", perm.UsageAllRead, s.allExport)
+	r.Perm("GET", "/me/usage/export", perm.UsageSelfRead, s.myExport)
+	r.Perm("GET", "/usage/:id", perm.UsageAllRead, s.usageDetail)
 	// The account side (CONTRACTS §103.5): the records of the accounts in
 	// the caller's usage:account:read scope, allowlisted fields only.
 	r.PermScoped("GET", "/account-usage", s.accountUsage, perm.UsageAccountRead)
@@ -146,11 +146,11 @@ func (s *Service) RegisterRoutes(r *httpapi.Router) {
 	r.PermScoped("GET", "/account-usage/:id", s.accountUsageDetail, perm.UsageAccountRead)
 	// The manual way out of the abandon policy (§25.4). Both move money, so
 	// they get their own permission rather than riding on usage:all:read.
-	r.Perm("POST", "/usage/:id/reconcile", "usage:settle", s.retryReconcile)
-	r.Perm("POST", "/usage/:id/refund", "usage:settle", s.refundAbandoned)
-	r.Perm("POST", "/usage/:id/rebill", "usage:settle", s.rebill)
-	r.Perm("GET", "/settings/reconcile", "settings:read", s.getReconcileSettings)
-	r.Perm("PUT", "/settings/reconcile", "settings:manage", s.putReconcileSettings)
+	r.Perm("POST", "/usage/:id/reconcile", perm.UsageSettle, s.retryReconcile)
+	r.Perm("POST", "/usage/:id/refund", perm.UsageSettle, s.refundAbandoned)
+	r.Perm("POST", "/usage/:id/rebill", perm.UsageSettle, s.rebill)
+	r.Perm("GET", "/settings/reconcile", perm.SettingsRead, s.getReconcileSettings)
+	r.Perm("PUT", "/settings/reconcile", perm.SettingsManage, s.putReconcileSettings)
 }
 
 const recordColumns = `u.id, u.request_id, u.client_request_id, u.created_at, u.user_id, COALESCE(us.email, ''), u.api_key_id,
