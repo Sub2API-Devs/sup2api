@@ -144,3 +144,8 @@ export interface UsageOverview {
   /** Operator view with account:read. */
   accounts?: AccountCounts
 }
+
+/** GET /usage/live: the whole site's use now; `live` is absent when the counters cannot be read. */
+export interface UsageLive {
+  live?: RateLive
+}

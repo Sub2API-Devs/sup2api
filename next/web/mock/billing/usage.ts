@@ -67,6 +67,8 @@ on('GET', '/usage/overview', (req) => {
   const active = new Set(usageRows.filter((u) => zoned(u.created_at, tz).day === today).map((u) => u.user_id)).size
   return { ...o, users: { total: 4, new_today: 1, active_today: active }, accounts: { total: 6, available: 4, auto_disabled: 1, disabled: 1 } }
 })
+// GET /usage/live: the site's counters alone, polled by the top bar.
+on('GET', '/usage/live', () => ({ live: { rpm: 19, tpm: 99300, concurrency: 3 } }))
 on('GET', '/usage/realtime', (req) => realtimeOf(usageRows, req.query))
 on('GET', '/me/usage/realtime', (req) => realtimeOf(usageRows.filter((u) => u.user_id === 1), req.query))
 on('GET', '/usage/export', (req) => usageCSV(usageRows, req.query, 'all'))
