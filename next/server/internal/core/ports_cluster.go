@@ -230,7 +230,7 @@ type BusReconnects interface {
 // Slots is the distributed concurrency limiter. Members are prefixed with
 // the boot id so slots of dead nodes can be reclaimed safely.
 type Slots interface {
-	// Acquire takes one slot of kind ("account"|"apikey"|"ws") for id if fewer than
+	// Acquire takes one slot of kind ("account"|UserSlots|KeySlots|"ws") for id if fewer than
 	// limit are held (limit <= 0 = unlimited). release is idempotent.
 	Acquire(ctx context.Context, kind string, id int64, limit int, requestID string) (release func(), ok bool, err error)
 	InUse(ctx context.Context, kind string, id int64) (int, error)
@@ -254,6 +254,17 @@ type PickSlots interface {
 type LeasedSlots interface {
 	Slots
 	AcquireLease(ctx context.Context, kind string, id int64, limit int, requestID string) (context.Context, func(), bool, error)
+	// AcquireLeases is AcquireLease of every target at once: all of their
+	// slots are taken, or none when one of them is at its limit.
+	AcquireLeases(ctx context.Context, targets []SlotTarget, requestID string) (context.Context, func(), bool, error)
+}
+
+// SlotTarget is one slot of AcquireLeases: of kind for ID, if fewer than
+// Limit are held (<= 0 = unlimited).
+type SlotTarget struct {
+	Kind  string
+	ID    int64
+	Limit int
 }
 
 // AcquireSlot keeps simple test limiters compatible while production uses
@@ -264,6 +275,29 @@ func AcquireSlot(ctx context.Context, slots Slots, kind string, id int64, limit 
 	}
 	release, ok, err := slots.Acquire(ctx, kind, id, limit, requestID)
 	return ctx, release, ok, err
+}
+
+// AcquireSlots is AcquireSlot of every target at once. A simple test limiter
+// takes them one by one and gives back those taken when one is refused.
+func AcquireSlots(ctx context.Context, slots Slots, targets []SlotTarget, requestID string) (context.Context, func(), bool, error) {
+	if leased, ok := slots.(LeasedSlots); ok {
+		return leased.AcquireLeases(ctx, targets, requestID)
+	}
+	var taken []func()
+	release := func() {
+		for _, r := range taken {
+			r()
+		}
+	}
+	for _, t := range targets {
+		r, ok, err := slots.Acquire(ctx, t.Kind, t.ID, t.Limit, requestID)
+		if err != nil || !ok {
+			release()
+			return ctx, func() {}, false, err
+		}
+		taken = append(taken, r)
+	}
+	return ctx, release, true, nil
 }
 
 // SlotSpec is one concurrency slot a request takes on an account.

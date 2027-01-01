@@ -27,6 +27,11 @@ type UpdateUserInput struct {
 	// admitted (CONTRACTS §63.7): null clears it (the billing settings'
 	// default), absent keeps it. Changing it needs balance:adjust.
 	OverdraftLimit httpapi.Nullable[decimal.Decimal] `json:"overdraft_limit"`
+	// The user's caps over all of its API keys (CONTRACTS §60.5): 0 lifts
+	// one, nil keeps it.
+	RPMLimit       *int   `json:"rpm_limit"`
+	TPMLimit       *int64 `json:"tpm_limit"`
+	MaxConcurrency *int   `json:"max_concurrency"`
 }
 
 // consumeSelfChange spends the step-up proof a change of one's own sign-in
@@ -46,7 +51,7 @@ var errSelfDisable = core.ErrConflict.WithMessage("you cannot disable or delete 
 
 // validateUpdate normalizes the partial update in place (email casing,
 // display-name trimming) and collects field errors in response order.
-func validateUpdate(in UpdateUserInput) (email string, fields []core.FieldError) {
+func validateUpdate(ctx context.Context, in UpdateUserInput) (email string, fields []core.FieldError) {
 	if in.Email != nil {
 		email, fields = normalizeEmail(*in.Email)
 	}
@@ -72,13 +77,13 @@ func validateUpdate(in UpdateUserInput) (email string, fields []core.FieldError)
 			fields = append(fields, *f)
 		}
 	}
-	return email, fields
+	return email, append(fields, in.limits().Check(ctx)...)
 }
 
 // UpdateUser applies a partial update to a user in scope (the actor's of
 // user:update, core.UserRows); one out of it is not found.
 func (s *Service) UpdateUser(ctx context.Context, actorID, id int64, scope core.DataScope, in UpdateUserInput) (*User, error) {
-	email, fields := validateUpdate(in)
+	email, fields := validateUpdate(ctx, in)
 	if len(fields) > 0 {
 		return nil, core.InvalidFields(fields...)
 	}
@@ -99,7 +104,8 @@ func (s *Service) UpdateUser(ctx context.Context, actorID, id int64, scope core.
 	if err != nil {
 		return nil, err
 	}
-	// Authenticating the user's keys reads the status and the overdraft limit.
+	// Authenticating the user's keys reads the status, the overdraft
+	// limit and the caps.
 	core.InvalidateAPIKeys(ctx, s.Keys, core.APIKeyChange{UserIDs: []int64{id}})
 	if hash != nil || (in.Status != nil && *in.Status == StatusDisabled) {
 		s.sessionsEnded(ctx, id) // applyUpdateTx ended every session
@@ -109,7 +115,7 @@ func (s *Service) UpdateUser(ctx context.Context, actorID, id int64, scope core.
 	if v != 0 {
 		s.authz.Committed(ctx, v)
 	}
-	return u, nil
+	return s.withLive(ctx, u, nil)
 }
 
 // authorizeUpdate makes the checks of UpdateUser before its transaction, in
@@ -295,7 +301,7 @@ func (s *Service) recordUserUpdated(ctx context.Context, tx *gorm.DB, actorID, i
 }
 
 // updateAuditDetail is what the audit of an update records: which fields it
-// changed, and the status it set.
+// changed, and the status, overdraft limit and caps it set.
 func updateAuditDetail(in UpdateUserInput) map[string]any {
 	detail := map[string]any{}
 	if in.Email != nil {
@@ -313,6 +319,7 @@ func updateAuditDetail(in UpdateUserInput) map[string]any {
 	if in.OverdraftLimit.Set {
 		detail["overdraft_limit"] = in.OverdraftLimit.Ptr()
 	}
+	in.setLimits(detail)
 	return detail
 }
 
@@ -327,6 +334,7 @@ func userChanges(in UpdateUserInput, email string, hash []byte) map[string]any {
 	if o := in.OverdraftLimit; o.Set {
 		set["overdraft_limit"] = gorm.Expr("?::numeric", o.Ptr())
 	}
+	in.setLimits(set)
 	return set
 }
 
@@ -361,5 +369,5 @@ func (s *Service) SetUserRoles(ctx context.Context, actorID, id int64, roleKeys 
 		return nil, err
 	}
 	s.authz.Committed(ctx, v)
-	return u, nil
+	return s.withLive(ctx, u, nil)
 }
