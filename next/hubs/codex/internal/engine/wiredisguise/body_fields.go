@@ -85,15 +85,18 @@ func normalizeToolChoice(d *jsonedit.Doc, tc gjson.Result) string {
 
 // rewriteInclude restricts include[] to official codex-rs 0.180.0 client.rs:1478-1481
 // (["reasoning.encrypted_content"], plus "output.encrypted_content" only if requested).
-func rewriteInclude(d *jsonedit.Doc, inc gjson.Result) {
+// The official CLI never sends the two web_search_call values: each is forwarded only when
+// the caller asks for it and outboundTools still carries a hosted web_search tool.
+func rewriteInclude(d *jsonedit.Doc, inc, outboundTools gjson.Result) {
+	optional := []string{"output.encrypted_content"}
+	if toolsHasHostedWebSearch(outboundTools) {
+		optional = append(optional, "web_search_call.results", "web_search_call.action.sources")
+	}
 	kept := []string{"reasoning.encrypted_content"}
-	if inc.IsArray() {
-		inc.ForEach(func(_, elem gjson.Result) bool {
-			if elem.Type == gjson.String && strings.TrimSpace(elem.Str) == "output.encrypted_content" && !slices.Contains(kept, "output.encrypted_content") {
-				kept = append(kept, "output.encrypted_content")
-			}
-			return true
-		})
+	for _, value := range optional {
+		if includeRequests(inc, value) {
+			kept = append(kept, value)
+		}
 	}
 	encoded, _ := json.Marshal(kept)
 	if inc.Exists() {
@@ -101,6 +104,12 @@ func rewriteInclude(d *jsonedit.Doc, inc gjson.Result) {
 	} else {
 		d.Set("include", encoded)
 	}
+}
+
+func includeRequests(inc gjson.Result, value string) bool {
+	return inc.IsArray() && slices.ContainsFunc(inc.Array(), func(elem gjson.Result) bool {
+		return elem.Type == gjson.String && strings.TrimSpace(elem.Str) == value
+	})
 }
 
 func normalizeParallelToolCalls(d *jsonedit.Doc, ptc gjson.Result, isRLite bool) {
