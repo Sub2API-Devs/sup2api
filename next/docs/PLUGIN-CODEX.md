@@ -33,7 +33,7 @@ cd ../hubs/codex && GOWORK=off CGO_ENABLED=0 go build -tags embedcli \
 docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Dockerfile next/ -t codex-hub:latest
 ```
 
-- **构建标识 `revision`**：`REVISION` 写进二进制（`next/subhub/hubcore.Revision`）和镜像标签 `org.opencontainers.image.revision`，启动日志的 `codex-hub listening` 行和 `GET /healthz` 都有 `revision` 字段，没传时为 `unknown`。`codex-hub` 没有单独的版本号，更新后用它确认新代码已生效：`curl -s http://127.0.0.1:18900/healthz` 返回的 `revision` 应等于构建时的提交号。
+- **构建标识 `revision`**：`REVISION` 写进二进制（`next/subhub/hubcore.Revision`）和镜像标签 `org.opencontainers.image.revision`，启动日志的 `codex-hub listening` 行和 `GET /healthz` 都有 `revision` 字段。没传时这两处为 `unknown`，镜像标签为空字符串。`codex-hub` 没有单独的版本号，更新后用它确认新代码已生效：`curl -s http://127.0.0.1:18900/healthz` 返回的 `revision` 应等于构建时的提交号。
 
 - **glibc 基线**：Rust 二进制动态链接构建机 `glibc`。目标宿主机或容器为 Debian Bookworm（`glibc 2.36`）时，须在 Bookworm 环境或使用 `next/hubs/codex/Dockerfile`（`--target codex-hub-bin`）构建，避免在高版本 `glibc` 机器直编后报 `GLIBC_2.39 not found`。
 - **解包与进程监管（`internal/clibin`、`internal/bridge`）**：启动时流式校验并原子解包至 `$CODEX_HUB_STATE_DIR/cli/<version>/`（先写 `.tmp-*`、`chmod 0755`、`fsync` 后 `rename`，目录权限收紧为 `0700`，新子进程就绪后清理旧版本目录与 >10 分钟残留临时文件）。启动遇 `ETXTBSY` 自动重试最多 3 次（间隔 20ms）；不使用 `Pdeathsig`（避免 Go 线程回收误杀子进程），子进程通过 `stdin` EOF 感知父进程退出。未带 `-tags embedcli` 构建时须显式配置 `CODEX_HUB_CLI_BIN`。
@@ -161,7 +161,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
   - **不得改成原样透传**：官方客户端从不发送其他值，每多放行一个就多一处可识别的差异，所以只在客户显式请求时放行确有需要的值。
 - **推理摘要与 `stream_options`**：
   - 默认：`reasoning.summary` 有值（含 Hub 补的 `auto`）而客户没传 `stream_options`（或为 `null`）时，补 `{"reasoning_summary_delivery":"sequential_cutoff"}`。
-  - 例外：客户请求里的 `reasoning.summary` 是有效值（`auto` / `concise` / `detailed`），且不是官方请求时，不补。这与官方关闭 `features.concurrent_reasoning_summaries` 后的形态一致。例外不区分客户端协议，HTTP 与 WebSocket 相同；从 Chat、Messages、Gemini 转换来的请求同样适用：客户带了思考或 effort 参数（effort 不为 `none`）时，转换器写 `summary: "auto"`（`next/sdk/irconv/canon/req_responses.go`）。客户端关了思考或没要求返回思考、但带了 effort 类参数时也会写，所以可能收到思考内容；具体情况见 `CHANGELOG.md`，由转换器修正。
+  - 例外：客户请求里的 `reasoning.summary` 是有效值（`auto` / `concise` / `detailed`），且不是官方请求时，不补。这与官方关闭 `features.concurrent_reasoning_summaries` 后的形态一致。例外不区分客户端协议，HTTP 与 WebSocket 相同；从 Chat、Messages、Gemini 转换来的请求同样适用：`summary: "auto"` 由核心的协议转换器按客户的思考或 effort 参数写入（`next/sdk/irconv/canon/req_responses.go`）。只更新了 `codex-hub`、核心还没到 0.3.37 时，客户端关了思考或没要求返回思考、但带了 effort 类参数，转换器也会写，所以可能收到思考内容（三种情况见 `CHANGELOG.md`）；核心 0.3.37 起由协议转换器修正。
   - 官方请求：带 `x-codex-turn-metadata`，或 `isOfficialCodexSender` 为真。客户可能回传的上游内容不算官方标记：`x-codex-turn-state`（请求头和 `client_metadata` 里都一样；上游握手返回时 Hub 也会把它写进首帧的 `client_metadata`）、`previous_response_id`、历史开头的 assistant 消息、带 `encrypted_content` 的项和 compaction 类项。因此不得改用 `isOfficialCodexTrack1` 判断。
   - 实测依据（2027-01-01，HTTP，`effort: medium`、`summary: detailed`、不带工具）：带 `sequential_cutoff` 的 3 条（`gpt-6.2-astra` 2 条、`gpt-6.2-sol` 1 条）有 `reasoning` 项但 `summary` 为空；不带的 3 条（模型分布相同）都返回了摘要。样本少，不能当成上游的固定规则。
   - 实测执行了网页搜索的那一轮没有返回 `reasoning` 项，也就没有摘要：同日 15 条全部如此（`gpt-6.2-astra` 11 条、`gpt-6.2-sol` 3 条、`gpt-6.3-astra` 1 条，含不带 `sequential_cutoff` 的）；带搜索工具但没有触发搜索的 1 条正常返回摘要。
