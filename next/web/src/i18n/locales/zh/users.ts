@@ -82,6 +82,12 @@ export default {
   overdraftFollowGlobal: '跟随全局默认',
   overdraftInvalid: '请输入不小于 0 的数字，最多 8 位小数，或留空',
   ownerHint: '他属于哪个用户：该用户及其上级能按“自己及下级”的权限管理他。留空表示不属于任何人。',
+  limits: {
+    column: '并发 / RPM / TPM',
+    hint: '该用户名下所有 API Key 共享这组总上限，留空或填 0 表示不限。',
+    invalid: '请输入 0 到 {max} 之间的整数，或留空',
+    detailHint: '该用户名下所有 API Key 合计：并发为当前进行中的请求数，RPM / TPM 为近 60 秒滚动统计，超出上限返回 429。'
+  },
   onlyDirect: '仅直属',
   ownerErrors: {
     self: '不能属于自己',

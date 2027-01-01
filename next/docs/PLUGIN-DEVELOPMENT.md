@@ -93,7 +93,7 @@ func (p *Plugin) BuildUpstream(ctx context.Context, in *pluginv1.ExecuteRequest)
 "platforms": [{ "platform": "openai", "passHeaders": ["x-codex-turn-state", "..."], "accountBoundHeaders": ["x-codex-turn-state"] }]
 ```
 
-发送时自下而上：插件的默认头 → 透传（账号 `header_passthrough`、`header_override` 的透传键、粘性规则，只补没有的）→ `header_override` 与 `param_override` 的设值和删除 → 插件的权威头 → 没有 Content-Type 时补 `application/json`（CONTRACTS §86.5）。WebSocket 握手同样分层（`websocket.go` `dial` 调同一个 `layerHeaders`）：插件的默认头 → `header_override` 与 `param_override` 的设值和删除（来自第一轮消息的改写）→ 插件的权威头（空值删除），**不套透传**，也不补 Content-Type；插件给的传输层的头（`upgrade`、`sec-websocket-*`、`content-type`、`content-length` 等，`handshakeOwned`）被跳过。
+发送时自下而上：插件的默认头 → 透传（账号 `header_passthrough`、`header_override` 的透传键、粘性规则，只补没有的）→ `header_override` 与 `param_override` 的设值和删除 → 插件的权威头 → 没有 Content-Type 时补 `application/json`（CONTRACTS §86.5）。WebSocket 握手同样分层（`websocket_upstream.go` `dial` 调同一个 `layerHeaders`）：插件的默认头 → `header_override` 与 `param_override` 的设值和删除（来自第一轮消息的改写）→ 插件的权威头（空值删除），**不套透传**，也不补 Content-Type；插件给的传输层的头（`upgrade`、`sec-websocket-*`、`content-type`、`content-length` 等，`handshakeOwned`）被跳过。
 
 放哪一类：
 
@@ -337,7 +337,7 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 | 设置 | 归属 | HTTP / WebSocket | 说明与位置 |
 |---|---|---|---|
 | 协议转换、账号参数覆盖（请求体）、Claude 默认 max_tokens 内置覆盖、强制流式 | 核心统一，在交给插件**之前**执行；插件拿到的是改写完的请求体 | 一致 / 每轮 | `upstreamBody`、`rewriteBody`；CONTRACTS §84、§84.1、§88。插件在其后的改写（过滤字段、厂商清洗）可以改掉覆盖的结果，见第 3 节的顺序变化 |
-| 账号参数覆盖（请求头）、请求头覆盖 `header_override`、请求头透传 | 核心统一；**插件配合**：按 2.3 把头分成权威头和默认头 | 默认头可被覆盖设值或删除，透传只补没有的；权威头不受影响，空值的权威头删掉同名头 / 握手按同样的层次套默认头、`header_override` 与 `param_override` 的请求头部分、权威头（空值删除），透传不生效（有意如此，`websocket.go` `dial`）；请求头覆盖是参数覆盖的初始请求头状态，和第一轮消息的改写一起执行：改写失败（或已存的请求头覆盖编译不过）时这次尝试结束、不握手，`return_error` 按它的设置回给客户端或换号，其余换号，都不罚账号 | `upstreamRequest`；CONTRACTS §84、§86.5、§108 |
+| 账号参数覆盖（请求头）、请求头覆盖 `header_override`、请求头透传 | 核心统一；**插件配合**：按 2.3 把头分成权威头和默认头 | 默认头可被覆盖设值或删除，透传只补没有的；权威头不受影响，空值的权威头删掉同名头 / 握手按同样的层次套默认头、`header_override` 与 `param_override` 的请求头部分、权威头（空值删除），透传不生效（有意如此，`websocket_upstream.go` `dial`）；请求头覆盖是参数覆盖的初始请求头状态，和第一轮消息的改写一起执行：改写失败（或已存的请求头覆盖编译不过）时这次尝试结束、不握手，`return_error` 按它的设置回给客户端或换号，其余换号，都不罚账号 | `upstreamRequest`；CONTRACTS §84、§86.5、§108 |
 | 上游只接受流式（`streamOnly`） | **插件配合**：在账号类型路由上声明；核心在交给插件前把流式写进请求体（端点的 `request.streamPath`），插件交回时保持。只对靠请求体字段决定流式的端点生效；Gemini 的 `streamGenerateContent` 由路径决定流式、没有 `streamPath`，写了也不改变行为——只声明这个端点就够了，非流式的 `generateContent` 客户端由核心的形式转换服务（下一行） | 一致 / 不适用 | `streamonly.go`，CONTRACTS §83 |
 | 同一请求的另一种回答形式（形式转换） | 核心统一，插件不用做什么：Gemini 类型只声明 `generate_content` 或 `stream_generate_content` 其中一个端点时（两者清单 `formOf` 配对，同属 `gemini.generate`），另一个端点的请求原样发到声明的那个端点，`meta.upstream_endpoint` 是声明的端点，回答由核心收集成 JSON 或展开成 SSE / 数组分帧，用量照读照计费；账号开了 `gemini.generate` 就两个端点都服务 | 一致 / 不适用 | `core.ServesEndpoint`、`formfit.go`，CONTRACTS §155、§156.5 |
 | 流开头扣住（上游协议 `openai.responses` 的流式回答） | 核心统一，插件不用做什么：扣住到回答开始（第一个 `response.` 开头、又不是 `created` / `in_progress` / `queued` / `metadata` 的事件；`keepalive` 等其他事件一起扣住）再转发，之前的 `error` / `response.failed` 按 HTTP 500 交给插件的 `ClassifyError` 和故障策略 | 只管 HTTP / WebSocket 轮次不扣（照旧在轮次里结束），流内错误事件同样记 WARN | `streamhead.go`，CONTRACTS §138 |
@@ -350,10 +350,10 @@ if relay.Wait || !proto.Equal(ex.Response, pluginsdk.ReportHostUsage()) { ... }
 
 | 设置 | 归属 | HTTP / WebSocket | 说明与位置 |
 |---|---|---|---|
-| 优先级、权重、调度策略、均衡负载 | 核心统一；插件可选实现 `RankAccounts` | 一致 / 首轮调度，后续轮复用连接 | `dispatch.go` |
+| 优先级、权重、调度策略、均衡负载 | 核心统一；插件可选实现 `RankAccounts` | 一致 / 首轮调度，后续轮复用连接 | `dispatch_pick.go` |
 | 账号的协议绑定：声明协议（`protocols`）、额外开放协议（`extra_protocols`）、模型的协议限定（`model_protocols`） | 核心统一，在调度时过滤账号，早于转换和插件的 `Execute`；插件什么都不用做，清单里也没有对应的声明 | 一致 / 首轮调度时判断；后续轮换成该账号在这个协议下不提供的模型返回 400，要新建连接 | `sched_trace.go` `ineligibleReason`；CONTRACTS §110。账号能配哪些协议来自账号类型的 `platforms[].endpoints`：类型声明的协议默认开放；没声明的协议（不分是否同平台）要经转换、默认关闭，由账号的“额外开放协议”或模型的协议限定开放 |
 | 粘性会话 | 核心统一（规则按协议匹配，内置规则不设模型和 UA） | 一致 / 首轮 | `stampSticky`；CONTRACTS §15.5 |
-| 最大并发、RPM、TPM、会话数限制、Key 限额、用量限制 | 核心统一；`Fetch` 算在同一次执行里，不另占 | 一致 / 每轮重新准入和占槽 | `acquireAccount`、`admitRate`、`admitKey` |
+| 最大并发、RPM、TPM、会话数限制、Key 限额、用量限制 | 核心统一；`Fetch` 算在同一次执行里，不另占 | 一致 / 每轮重新准入和占槽 | `acquireAccount`、`admitAccountRate`、`admitCaller` |
 | 账号代理、SSRF | 核心统一：中继和取回都经账号代理，插件不能选也不能关；经代理的账号由代理解析上游域名，核心不在本机解析，只拒绝字面量的私网地址和 localhost | 一致 / 握手经账号代理，检查相同 | `send`、`fetch.go`、`ssrf.go`、`netguard.CheckHostVia` |
 | CPU 保护 | 核心之前，由节点网关处理 | 与传输无关 | `next/gateway` |
 | 提示词审核 | 审核插件以钩子实现，平台插件不用做什么 | 一致 / 每轮 | `runHooks`、`runAttemptHooks` |

@@ -8,6 +8,15 @@
 
 记录已合入 `develop`（部分或全部生产环境已先行灰度上线核验、待晋升 `main` 打 tag 发 GitHub Release）或尚未上线的改动。晋升 `main` 发正式 Release 时改成对应发布日期的一节。
 
+### 核心 0.3.36（未发布；含核心数据库迁移 0139，多节点升级走 primary-first-v1；插件协议 4、Host API 11 不变，插件与 Hub 不用更新）：用户级并发 / RPM / TPM 限流与声明式多维统一限流统计层
+
+- **管理员可以给用户设并发、RPM、TPM 上限**（CONTRACTS §60.5）：在新建、编辑用户时填写，留空或 0 为不限。上限约束该用户名下全部 API 密钥的合计，与每个密钥自己的上限同时生效；对所有角色一视同仁，包括管理员和超级管理员的密钥。修改后立即生效，WebSocket 会话从下一轮开始按新上限执行，不用重连。
+- **用户列表显示实时用量**：新增「并发 / RPM / TPM」，每 10 秒自动刷新。用户在个人资料页能看到自己的上限和当前用量，设了上限时仪表盘也显示；只读，不能自己改。
+- **仪表盘「性能」卡片改为实时数据**（CONTRACTS §60.5、§66.2、§66.6）：显示近 1 分钟的 RPM、TPM 和当前并发，不再是近 5 分钟的平均值。全站仪表盘显示全站合计，个人仪表盘显示本人名下全部密钥的合计。每次刷新都读最新计数，不受仪表盘统计缓存影响；读不到实时计数时仍显示近 5 分钟平均值。
+- **超限提示改为统一文案**：不再写明是 API 密钥超限。并发超限为 `too many concurrent requests`，RPM / TPM 超限为 `rate limit exceeded: too many requests or tokens per minute`，状态码仍是 429 `rate_limited`。用户和密钥同时超限时，`Retry-After` 取较长的一个。⚠️ 按旧文案里的 “API key” 字样匹配错误的客户端需要调整。
+- **被拒的请求不占用另一级的额度**：用户与密钥两级要么都计入，要么都不计入。
+- **迁移 0139**：新增 `users.rpm_limit`、`users.tpm_limit`；`users.max_concurrency` 重新启用，默认值由 5 改为 0。这一列从 2026-10-27 起不再生效，但存量用户大多还留着默认的 5，迁移会先把它们全部清为 0，升级后不会有人突然被限并发。
+
 ### codex-hub 与核心内置平台（2027-01-01 已在 server 环境上线（ec2pool 尚未升级），尚未晋升 main 发 Release；无核心与插件数据库迁移，可走 `rolling-v1` 滚动升级，`codex-hub` 自有模式迁移 0004；`codex` 插件 0.9.10 与其余内置插件版本不变）：默认 macOS Desktop 身份、可选活动遥测默认关闭、`isolated_dynamic_tools` 无损封装与默认粘性会话规则
 
 - **`codex-hub` 默认 `MacOS · Codex Desktop` 身份**（`PLUGIN-CODEX.md` 第 4 节，CONTRACTS §177.3）：每个上游账号全链路锁死入库的唯一客户端身份，不按线程或入站请求头切换外壳；未配置全局覆盖时，新建或授权账号（及无绑定代理测试）默认按 `installation_id` 确定性分配 `MacOS · Codex Desktop`（`arm64`，`Mac OS 15.4.1`–`15.7.1` 四套预设之一，走 `rustls` HTTP/2），创建时仍可显式选择 `Linux` 或 `Windows` 预设，存量账号既有身份不变。

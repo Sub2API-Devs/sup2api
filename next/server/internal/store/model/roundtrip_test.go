@@ -33,8 +33,8 @@ func TestUserRoundTrip(t *testing.T) {
 	require.NoError(t, g.Create(&u).Error)
 	require.NotZero(t, u.ID)
 	require.Equal(t, ptr("active"), u.Status)
-	require.Equal(t, ptr(5), u.MaxConcurrency)
-	require.NotZero(t, u.SegmentID) // default_segment_id()
+	require.Zero(t, u.MaxConcurrency) // 0139: unlimited
+	require.NotZero(t, u.SegmentID)   // default_segment_id()
 	require.WithinDuration(t, time.Now(), u.CreatedAt, time.Minute)
 	require.Equal(t, u.CreatedAt, u.UpdatedAt)
 	require.Nil(t, u.LastLoginAt)
@@ -53,11 +53,10 @@ func TestUserRoundTrip(t *testing.T) {
 
 	// A nil pointer takes the default; a pointer to the zero value writes
 	// it, even where the default is not zero.
-	z := model.User{Email: "z@example.com", PasswordHash: "h", MaxConcurrency: ptr(0), Status: ptr("")}
+	z := model.User{Email: "z@example.com", PasswordHash: "h", Status: ptr("")}
 	require.NoError(t, g.Create(&z).Error)
 	var zr model.User
 	require.NoError(t, g.First(&zr, z.ID).Error)
-	require.Equal(t, ptr(0), zr.MaxConcurrency)
 	require.Equal(t, ptr(""), zr.Status)
 }
 

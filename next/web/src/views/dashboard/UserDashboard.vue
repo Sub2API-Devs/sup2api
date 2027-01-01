@@ -9,13 +9,17 @@ import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
 import { SFilterBar, SAlert, SButton, SDateRange, SEmpty, SGrid, SIcon, SSegmented, SSkeleton, SStatCard, rangeBounds, type RangeKey } from '@sub2api/ui'
 import type { AccountCounts, UsageLog, UsageOverview } from '@/api/types'
+import AccountRateLimitsCard from '@/components/limits/AccountRateLimitsCard.vue'
+import { rateLimited } from '@/components/limits/limitFigures'
 import PluginSlot from '@/components/plugin/PluginSlot.vue'
 import UsageCharts from '@/components/stats/UsageCharts.vue'
 import { autoGranularity, browserTZ, formatMs, formatTokens, hitRate, hourAllowed, num, rowTokens, type Granularity } from '@/components/stats/stats'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
+import { useRefreshMe } from '@/composables/useRefreshMe'
 import { ACCOUNT_ACTIONS } from '@/composables/useScope'
 import AccountStatusCard from './AccountStatusCard.vue'
+import { throughputFigures } from './throughput'
 import { lt } from '@/i18n'
 import { errorMessage } from '@/utils/errors'
 import { formatDateTime, formatMoney, formatNumber } from '@/utils/format'
@@ -84,12 +88,11 @@ const cards = computed(() => {
     read: num(today?.cache_read_tokens),
     write: num(today?.cache_creation_tokens),
     hit: h == null ? '—' : (h * 100).toFixed(1) + '%',
-    rpm: num(o?.last_5m.requests) / 5,
-    tpm: num(o?.last_5m.tokens) / 5,
     firstToken: num(today?.first_token_ms_avg),
     latency: num(today?.latency_ms_avg)
   }
 })
+const throughput = computed(() => throughputFigures(overview.value, t))
 
 // The charts' range: last 7 days by default, automatic granularity.
 const range = ref<RangeKey>('7d')
@@ -129,12 +132,14 @@ const quick = computed(() => {
   return list
 })
 
+const refreshMe = useRefreshMe()
 const chartsRevision = ref(0)
 function reload() {
   loadOverview()
   loadAccounts()
   loadRecent()
   auth.refreshBalance()
+  void refreshMe()
   chartsRevision.value++
 }
 watch(() => props.revision, reload)
@@ -148,6 +153,7 @@ watch(() => loadingOverview.value || loadingRecent.value || loadingAccounts.valu
       {{ t('stats.loadFailed', { msg: errorMessage(overviewError) }) }}
       <template #actions><SButton size="sm" icon="refresh" @click="loadOverview">{{ t('stats.retry') }}</SButton></template>
     </SAlert>
+    <AccountRateLimitsCard v-if="rateLimited(auth.me)" data-testid="dashboard-rate-limits" />
     <SGrid variant="stats" :cols="2" :xl-cols="4" data-testid="user-dashboard-cards">
       <SStatCard
         v-if="auth.balance !== null"
@@ -199,10 +205,12 @@ watch(() => loadingOverview.value || loadingRecent.value || loadingAccounts.valu
         <SStatCard :label="t('dashboard.user.hitRate')" :value="cards.hit" :sub="t('dashboard.user.hitRateSub')" icon="check" tone="success" :loading="loadingOverview && !overview" />
         <SStatCard
           :label="t('dashboard.user.performance')"
-          :value="t('dashboard.user.rpm', { n: formatNumber(cards.rpm, 1) })"
-          :sub="t('dashboard.user.tpm', { n: formatTokens(cards.tpm) })"
+          :value="throughput.value"
+          :sub="throughput.sub"
+          :sub2="throughput.sub2"
           icon="cpu"
           tone="accent"
+          data-testid="card-throughput"
           :loading="loadingOverview && !overview"
         />
         <SStatCard

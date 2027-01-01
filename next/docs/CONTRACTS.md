@@ -139,7 +139,7 @@
 |---|---|---|
 | POST `/auth/login` | - | `{email, password}` → `{access_token, expires_in, user}`（`access_token` 是会话令牌，`expires_in` 是空闲超时的秒数，§100）；`user` 是 `/users` 列表项的形状（§15.2），但不带 `balance` 和 `segment`（用户分组，§97.6） |
 | POST `/auth/logout` | auth（只限会话） | 无请求体；结束调用者自己的会话，立即生效（§100.4） |
-| GET `/me` | auth | `{id, email, display_name, roles:[key], permissions:[key], superuser, authz_version}`。`authz_version` 是读取 `permissions` 时的 authz 版本。控制台 API 每个通过认证的响应（含 403，含插件 admin/user 路由 `/api/v1/p/:key/*`）带响应头 `X-Authz-Version`：本节点已知的最新 authz 版本（`core.AuthzVersioner`，不查库；角色、授权、权限目录的变更，以及创建、删除用户和改用户状态都会推进它；登出、撤销会话、改密码走 `iam:user:changed`，不推进）。头是认证那一刻的版本，变更请求自身的响应不反映该变更。头的值大于手里 `/me` 的 `authz_version` 时权限可能已变，应重新取 `/me`；头可能短暂落后或领先于取 `/me` 的节点（广播未到、多节点），所以同一个头值至多触发一次重取：记 `seen = max(me.authz_version, 上次触发重取的头值)`，只在头大于 `seen` 时重取。401 与插件代理路由不带这个头 |
+| GET `/me` | auth | `{id, email, display_name, roles:[key], permissions:[key], superuser, authz_version, rpm_limit, tpm_limit, max_concurrency, live?}`。后四项是本人的用户级限速与当前用量（§60.5），只读：PUT `/me` 仍只改 `display_name`。`authz_version` 是读取 `permissions` 时的 authz 版本。控制台 API 每个通过认证的响应（含 403，含插件 admin/user 路由 `/api/v1/p/:key/*`）带响应头 `X-Authz-Version`：本节点已知的最新 authz 版本（`core.AuthzVersioner`，不查库；角色、授权、权限目录的变更，以及创建、删除用户和改用户状态都会推进它；登出、撤销会话、改密码走 `iam:user:changed`，不推进）。头是认证那一刻的版本，变更请求自身的响应不反映该变更。头的值大于手里 `/me` 的 `authz_version` 时权限可能已变，应重新取 `/me`；头可能短暂落后或领先于取 `/me` 的节点（广播未到、多节点），所以同一个头值至多触发一次重取：记 `seen = max(me.authz_version, 上次触发重取的头值)`，只在头大于 `seen` 时重取。401 与插件代理路由不带这个头 |
 | GET `/me/assignable-roles` | auth | 可分配角色：`[{key, name:{en,zh}, builtin, grantable, missing:[key], missing_assignable:[key], missing_assign_custom}]`，只含调用者可分配清单内的角色（超管为全部），不含 `super_admin`，内置在前；`grantable=false` 表示角色所含权限或可分配角色超出调用者，`missing*` 同 403 的 details（前端置灰提示）；不列默认角色 `user` 对无角色用户的豁免；访问密钥下为 `[]`（§80） |
 | GET `/me/menus` | auth | 侧边栏：`[{section, label:{en,zh}, items:[{id, label, icon, path, plugin_key?}]}]`；section 为 `overview/gateway/security/finance/users/plugins/system/me` 或插件自己的区 `<插件key>:<id>`（核心菜单按权限过滤，加上插件菜单；§22） |
 | PUT `/me/password` | `self:security` | `{new_password}`，二次验证 `self.password.change`（密码 + 第二因素，§80.2；2026-11-13 起不再收 `old_password`，新密码先校验再消耗 proof） |
@@ -149,8 +149,8 @@
 | 方法 路径 | 权限 |
 |---|---|
 | GET `/users`（`?q=&status=&role=&segment=`） | `user:read`；`segment` 是用户分组 id 或 `personal`（§97.6） |
-| POST `/users` `{email, display_name, password, role_keys[], segment_id?}` | `user:create`；授予的 role_keys 按 PUT `/users/:id/roles` 的分配规则检查（默认角色 `user` 免可分配清单，仍须是操作者持有权限的子集）；指定非默认角色另需 `role:assign`；带 `segment_id`（命名用户分组）另需 `segment:manage`，不带时进默认用户分组（§97.6） |
-| GET/PATCH `/users/:id` | `user:read` / `user:update`；更新须目标是操作者可管理的用户（可管理目标，§43.6），本人也按此判断（admin、operator 改自己走 `/me/*`）；修改他人密码需 `user:password:reset`🔐；修改影响认证的字段（密码、status、禁用）会递增 `token_version` 使旧 token 失效；详情与 PATCH 带 `overdraft_limit`（透支上限，十进制字符串或 null，null 表示跟随全局，§25.8、§165） |
+| POST `/users` `{email, display_name, password, role_keys[], segment_id?, owner_id?, rpm_limit?, tpm_limit?, max_concurrency?}` | `user:create`；授予的 role_keys 按 PUT `/users/:id/roles` 的分配规则检查（默认角色 `user` 免可分配清单，仍须是操作者持有权限的子集）；指定非默认角色另需 `role:assign`；带 `segment_id`（命名用户分组）另需 `segment:manage`，不带时进默认用户分组（§97.6）；三个限速默认 0 = 不限（§60.5） |
+| GET/PATCH `/users/:id` | `user:read` / `user:update`；更新须目标是操作者可管理的用户（可管理目标，§43.6），本人也按此判断（admin、operator 改自己走 `/me/*`）；修改他人密码需 `user:password:reset`🔐；修改影响认证的字段（密码、status、禁用）会递增 `token_version` 使旧 token 失效；详情与 PATCH 带 `overdraft_limit`（透支上限，十进制字符串或 null，null 表示跟随全局，§25.8、§165）和 `rpm_limit`、`tpm_limit`、`max_concurrency`（用户级限速，PATCH 不给或给 null 不变、给 0 清除，只需 `user:update`，§60.5） |
 | DELETE `/users/:id` | `user:delete`；目标须是操作者可管理的用户（可管理目标，§43.6）；不能删除自己（安全约束） |
 | PUT `/users/:id/roles` `{role_keys[]}` | `role:assign`；新增和撤销的角色都必须在操作者的可分配清单内（否则 403 `details.role`）；新增角色所含权限与可分配角色必须在操作者之内（给自己分配也一样，否则 403 `details.missing`/`missing_assignable`）；`super_admin` 任何人都不能经此授予或撤销（403，只能移交）；有变化时记一条 `user.roles` 审计 `{added, removed}`（§43.6） |
 | POST `/system/super-admin/transfer` `{target_user_id}` → 204 | 仅超级管理员本人（会话，或带 `self:security` 的访问密钥）；二次验证 `superadmin.transfer`（密码 + 一种第二因素，都没配只验密码，§80.2；2026-11-13 起取代请求体里的 `current_password`、`code`），非超管 403；目标须为未删除、启用中的其他用户（否则 400 `details.fields[{field:"target_user_id", code:"self"\|"not_found"\|"inactive"}]`）。同一事务内：目标获得 `super_admin`，原持有者全部降为 `admin`，双方全部会话立即失效（§43.2，需重新登录）；记一条 `superadmin.transfer` 审计 `{from:[id], to, via:"console"}`（§43.6） |
@@ -361,6 +361,8 @@
 | `rl:account:{id}:spmb:{秒}`、`rl:account:{id}:m:{key}:spmb:{秒}`、`rl:account:{id}:md:{model}:spmb:{秒}` | HASH 账号 / 模型列表 / 客户端模型在 `{秒}`（该层的 `spm_window_seconds`，按模型的跟随账号）周期内的会话分段计数：field = 段号（Redis 毫秒时间 ÷ (周期 ÷ 20)），value = 最后出现在该段的会话数（含不记成员的 `req:` 会话）；TTL = 周期 + 一段（§71） | A |
 | `rl:account:{id}:spms:{秒}`、`rl:account:{id}:m:{key}:spms:{秒}`、`rl:account:{id}:md:{model}:spms:{秒}` | ZSET 同一周期内出现过的粘性会话：member = 粘性会话键（WebSocket 连接没有粘性键时为 `conn:{首轮请求 ID}`，§71.2），score = 最后出现的段号；每次写入删除 score < 当前段 − 20 的成员，TTL 同上。`req:{请求 ID}` 不写入。周期是 key 名的一部分，改周期即换新计数。2026-11-11 前是 ZSET `…:spm`（score = 毫秒时间），不再读写 | A |
 | `rl:apikey:{id}:rpmb`、`rl:apikey:{id}:tpmb` | HASH API Key 近 60 秒窗口的分段计数，格式同账号（§60.3、§68.3）；API Key 没有会话上限 | A |
+| `rl:user:{id}:rpmb`、`rl:user:{id}:tpmb` | HASH 用户（名下全部 API Key 合计）近 60 秒窗口的分段计数，格式同上（§60.5） | A |
+| `rl:global:1:rpmb`、`rl:global:1:tpmb` | HASH 全站近 60 秒窗口的分段计数，格式同上；只统计，不设上限（§60.5） | A |
 | `slot:account-model:{key}:{id}` | ZSET 账号某个模型列表的并发槽位，格式同 `slot:{kind}:{id}`（§68.2） | D |
 | `queue:account:{id}` | HASH 账号的排队者：field = `{boot_id}:{请求 ID}:{随机}`（与它拿到的槽位成员相同），value = JSON `{num, seen, caps}`（号、最近来问的 Redis 毫秒时间、它模型的有上限槽位键和上限）；只由占位脚本写入（入队和占位是同一步），3 秒没来问的行作废，键在最后一次写入 3 秒后过期（§78.5） | D |
 | `queue:accounts` | ZSET 有人排队的账号：member = 账号 id，score = 最近有排队者来问的 Redis 毫秒时间；每次写入和读取时删掉 3 秒前的，最后一人离队时移除，键在最后一次写入 3 秒后过期（§78.5） | D |
@@ -631,7 +633,7 @@ compose 里的 `mock-upstream` 服务模拟 Anthropic `/v1/messages` 与 `/v1/me
 - 布尔查询参数：`/usage` 的 `success` 按 Go `strconv.ParseBool`（`true/false/1/0/t/f`）；`/prices` 的 `enabled` 仅 `true` 或 `1` 视为真，其他任意非空值视为假。
 - 创建成功返回 201 `{data}`，删除成功返回 204 无响应体。
 
-### 15.1 API Key（`apikey/apikey.go`、`authenticate.go`、`keys_write.go`、`platforms.go`）
+### 15.1 API Key（`apikey/apikey.go`、`authenticate.go`、`keys_list.go`、`keys_write.go`、`keys_update.go`、`keys_secret.go`、`platforms.go`）
 
 响应对象 `APIKey`：
 
@@ -693,7 +695,7 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 - `/usage/summary` 每项：`{key, user_email?, requests, success, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, prompt_tokens, total_cost}`；`group_by=day` 时 `key` 为 UTC 日期 `YYYY-MM-DD`，`user` 时为用户 id 字符串并带 `user_email`；`ip` 时为调用 IP（没记录到 IP 的请求归入空串）并带该 IP 最近一次请求的时间 `last_at`；`cache_creation_tokens` 为 5 分钟与 1 小时缓存写入之和。`prompt_tokens` 按各请求保存的 usage semantics 归一化：inclusive 使用原始输入，exclusive 将输入、缓存读和两类缓存写入相加，再汇总；缓存命中率为 `cache_read_tokens / prompt_tokens`。历史记录若有缓存用量但缺少 semantics，所在汇总项的 `prompt_tokens` 返回 `null`，界面显示“—”，不按客户端协议猜测。新免费记录也保存 semantics，但不额外保存定价请求头或参数。
 - `/ledger`、`/me/ledger` 列表项：`{id, user_id, user_email?, user_name?, delta, balance_after, kind, ref_type, ref_id, idempotency_key, operator_id, plugin_key, note, created_at}`（金额为字符串）。
 - `/prices` 列表项：`{id, model, mode, config, expression, expr_version, expr_hash, source, plugin_key, enabled, note, updated_by, updated_at}`；`analysis` 只在详情返回。
-- `/users` 列表项：`{id, email, display_name, status, roles:[key], segment:{id, kind, name, user_id?}, balance?, last_login_at, created_at, updated_at}`；`balance` 只对有 `balance:all:read` 的调用者返回。`segment` 是用户所在的用户分组（§97.6 的 `SegmentRef`，个人专属的 `name` 是用户邮箱）；原来的 `group_ids`（逐个分配给用户的分组）已随 `user_groups` 授权一起取消。2026-10-27 起不再有用户级最大并发：请求与响应都没有 `max_concurrency`（旧客户端发来会被忽略），网关只按 API Key（§60）与账号限制并发；`users.max_concurrency` 列保留但不读写，留给滚动升级期间的旧核心，之后的迁移再删除。
+- `/users` 列表项：`{id, email, display_name, status, roles:[key], segment:{id, kind, name, user_id?}, balance?, rpm_limit, tpm_limit, max_concurrency, live?, last_login_at, created_at, updated_at}`；`balance` 只对有 `balance:all:read` 的调用者返回。`segment` 是用户所在的用户分组（§97.6 的 `SegmentRef`，个人专属的 `name` 是用户邮箱）；原来的 `group_ids`（逐个分配给用户的分组）已随 `user_groups` 授权一起取消。`rpm_limit`、`tpm_limit`、`max_concurrency`、`live` 是用户级限速与当前用量（§60.5，核心 0.3.36），没有 `balance:all:read` 也返回；2026-10-27 到 0.3.35 之间没有用户级限制。
 
 ### 15.3 GET `/nodes`（`node:read`，`plugin/api/ops.go`；状态 JSON 见 `plugin/rollout/types.go`、`plugin/rollout/reconcile.go`）
 
@@ -1736,7 +1738,7 @@ message RankedAccount {
 - 响应里 `priority` 和 `weight` 都是**最终值而不是增量**：proto3 没有 presence，`0` 不是"未设置"，所以列出来的账号必须两个都带；只想改其中一个就把另一个按收到的值原样带回。
 - **只需列出要改写的账号**；没列出的保持账号自身的值。`accounts` 为**空数组**是合法应答，含义是"本次什么都不改"（等价于不实现）：不算故障、不记警告、也不打断后面的插件，最终效果与回退一致。与之相对，**整个响应对象为空（nil）**属于应答非法，按 §24.3 第 3 条 fail open 处理。
 - `weight = 0` 表示本次请求不使用该账号（该账号退出本次候选，但不是冷却、不改状态、不发事件）。同一优先级的候选全被置 0 时，流量落到下一级；所有候选都是 0 时按 §24.3 第 3 条回退。插件想要 new-api 那样"同优先级权重全 0 时平均分配"，自己把这些账号的 `weight` 回成 1 即可，核心不替插件改写 0。
-  - **权重 0 即彻底不选**（2026-11-07 用户决定，取代 2026-10-31 的"层内后备"）：被置 0 的账号在本次请求里完全不参与挑选，不论它所在层里其他账号有没有正权重。结果每个请求只算一次、供失败切换复用（§24.3 第 2 条），所以同层正权重账号失败被排除、限流窗口用尽或并发槽位满之后，请求直接落到下一层，不会回头试被置 0 的账号。同层全 0 时的均分由插件负责（动态权重 §74.5 "一层全为 0 时每个都回 1"），核心不做层内后备。实现：`dispatch.go` `pick`。
+  - **权重 0 即彻底不选**（2026-11-07 用户决定，取代 2026-10-31 的"层内后备"）：被置 0 的账号在本次请求里完全不参与挑选，不论它所在层里其他账号有没有正权重。结果每个请求只算一次、供失败切换复用（§24.3 第 2 条），所以同层正权重账号失败被排除、限流窗口用尽或并发槽位满之后，请求直接落到下一层，不会回头试被置 0 的账号。同层全 0 时的均分由插件负责（动态权重 §74.5 "一层全为 0 时每个都回 1"），核心不做层内后备。实现：`dispatch_pick.go` `pick`。
 
 ### 24.3 调用时机与边界
 
@@ -1747,7 +1749,7 @@ message RankedAccount {
 5. **核心的每一道闸门插件都绕不过**：并发槽位、限流窗口（RPM/TPM/TPD/SPM）、冷却、账号是否支持该端点与该模型，全部仍由核心把关，都在拿到改写值之后照常执行。
 6. **取值钳制**：`priority` 限 0–1000000，`weight` 限 0–1000（`0` 是排除，不是"非法"；被排除的账号本次请求彻底不选，失败切换时也不作为同层后备，见 §24.2，2026-11-07 用户决定）；超出范围钳到边界并记警告，不整体作废这次结果。
 7. 改写只影响本次请求的排序，**不写库**：账号上的 `priority` / `weight` 不变，控制台、`GET /accounts` 看到的仍是管理员配置的值。
-8. **限流判定与权重 0 的先后**（权重 0 改为彻底不选后的实现细节，`dispatch.go`）：限流器查询本身不变——`pickInOrder` 仍在改写前通过 `exhausted()` 对全部带限额的候选查一次 `Exhausted`；变的是**计入**：`rankedPool` 候选循环里权重 0 的跳过先于 `exhausted` 判定，被置 0 且限流的账号不再把本次挑选标为 limited。这个差别**观察不到错误码变化**（2026-11-08 核实）：改写生效的前提是至少有一个正权重且可用的账号（全部被置 0 时 `rankOverrides` fail open、丢弃改写，第 3 条），首轮 `pick` 里那个账号要么进池、要么因限流记入 `limited`、要么 busy；之后 `last` 已非 nil，`busy` 不再参与错误码。所以“唯一候选被置 0 且限流”实际走账号自身权重 → 429 `rate_limited`。粘性绑定的账号由 `pickBound` 单独查一次 `exhausted`，与改写无关。测试在 `rank_tier_test.go`：`TestRankZeroWeightSkippedWhenWeightedLimited`（正权重账号限流 → 跳层）、`TestRankZeroWeightSoleCandidateLimitedIsRateLimited`（唯一候选被置 0 且限流 → fail open 后 429，不打上游、无 SchedDecisions）、`TestRankZeroWeightNeverPickedAcrossRequests`（同层被置 0 的账号连续多次无故障请求都不被选）、`TestRankTierAllZeroFallsToNextTier`（第 1 层全被置 0 → 落到第 2 层）。
+8. **限流判定与权重 0 的先后**（权重 0 改为彻底不选后的实现细节，`dispatch_pick.go`）：限流器查询本身不变——`pickInOrder` 仍在改写前通过 `exhausted()` 对全部带限额的候选查一次 `Exhausted`；变的是**计入**：`rankedPool` 候选循环里权重 0 的跳过先于 `exhausted` 判定，被置 0 且限流的账号不再把本次挑选标为 limited。这个差别**观察不到错误码变化**（2026-11-08 核实）：改写生效的前提是至少有一个正权重且可用的账号（全部被置 0 时 `rankOverrides` fail open、丢弃改写，第 3 条），首轮 `pick` 里那个账号要么进池、要么因限流记入 `limited`、要么 busy；之后 `last` 已非 nil，`busy` 不再参与错误码。所以“唯一候选被置 0 且限流”实际走账号自身权重 → 429 `rate_limited`。粘性绑定的账号由 `pickBound` 单独查一次 `exhausted`，与改写无关。测试在 `rank_tier_test.go`：`TestRankZeroWeightSkippedWhenWeightedLimited`（正权重账号限流 → 跳层）、`TestRankZeroWeightSoleCandidateLimitedIsRateLimited`（唯一候选被置 0 且限流 → fail open 后 429，不打上游、无 SchedDecisions）、`TestRankZeroWeightNeverPickedAcrossRequests`（同层被置 0 的账号连续多次无故障请求都不被选）、`TestRankTierAllZeroFallsToNextTier`（第 1 层全被置 0 → 落到第 2 层）。
 
 
 ### 24.4 能力与权限
@@ -2354,11 +2356,11 @@ Linux 上 `go test -v ./...`（`next/server`）共 **599 个 `=== RUN`，只有 
 
 - **估算与已报告用量的合并改为分侧取值**，取代上一段的「每项取较大值」：输入侧四项（`input`、`cache_read`、`cache_creation`、`cache_creation_1h`）只要响应报告过任意一项就整体采用响应的数，否则整体采用估算；输出取两者较大值。原因：估算把整段提示算作输入，响应把同一段提示的缓存部分算在缓存项下，逐项取较大值在输入不含缓存的协议（Anthropic）上把提示计了两遍。实现 `gateway/pipeline_submit.go` 的 `canceledTokens`。
 - **`continue` 不另设等待上限**（2026-11-14 用户决定：与请求本身的超时保持一致，不单独配置）：续读只受这次上游交换原有的超时约束，即环境变量 `relay_timeout_seconds`（上游整体超时）和 `streaming_idle_timeout_seconds`（流式空闲超时，§74.3），与客户端还在时相同（`relay_timeout_seconds` 未设置即不限，这时非流式响应读正文没有上限，流式只受空闲超时约束）；到时上游被取消，按 `precharge` 处理。原设置 `client_disconnect_wait_seconds`（5–1800，默认 120）删除，接口不再返回、PUT 不再接受，已存的值留在行里但不读；滚动期间旧核心仍按它等待。读取期间请求不退出，账号与 API Key 的并发名额照常占用。
-- **上游请求的 context 不再派生自客户端请求**（`gateway/dispatch.go` 的 `send`）：由 `gateway/disconnect.go` 的 `upstreamDrain` 在客户端 context 结束时取消它，`continue` 且 `forward` 正在转发成功响应时不取消，读到结束或被上游超时取消。
-- **`continue` 只覆盖由核心 `forward()` 中继的响应**（`forwardSSE`、`forwardJSON`、`forwardJSONConverted`），以及流式专用上游（§83）给非流式客户端拼 JSON 之前收流的那一段（`collectStreamOnly`：2xx 的 SSE 已经开始读就算上游已应答，`continue` 读完再交给 `forward()`，其余策略按 `precharge` 处理）。`task.submit`、资源与额度流、WebSocket 不续读，按 `precharge` 处理。转发 V2（§112）起每个请求都经插件的 `Execute`：不等待的中继由核心在 `Execute` 返回后发出、`forward()` 中继和记用量，与上面相同；等待形式（插件解析用量的端点）同样续读，续读结束后插件才拿到观察、返回事实。等待形式下插件放弃这次中继调用（被终止、进程退出）不算客户端断开：客户端 context 只取自请求本身，插件的调用结束时网关以 `errExecutionAborted` 取消上游，记为上游中断；非流式应答先写进暂存（`spool.go`），暂存写失败（临时文件建不了或写不进；暂存不限大小，§112.16）记为内部错误，同样不算客户端断开。插件自己结算的部分不受影响：`Reservation` 只出现在 `task.submit`（仍不续读），`Replacement` 由 `settleCanceled` 原样保留。实现：`gateway/dispatch.go` 的 `watchClient(ctx, ucancel, !c.ep.TaskSubmit())`。
+- **上游请求的 context 不再派生自客户端请求**（`gateway/dispatch_send.go` 的 `send`）：由 `gateway/disconnect.go` 的 `upstreamDrain` 在客户端 context 结束时取消它，`continue` 且 `forward` 正在转发成功响应时不取消，读到结束或被上游超时取消。
+- **`continue` 只覆盖由核心 `forward()` 中继的响应**（`forwardSSE`、`forwardJSON`、`forwardJSONConverted`），以及流式专用上游（§83）给非流式客户端拼 JSON 之前收流的那一段（`collectStreamOnly`：2xx 的 SSE 已经开始读就算上游已应答，`continue` 读完再交给 `forward()`，其余策略按 `precharge` 处理）。`task.submit`、资源与额度流、WebSocket 不续读，按 `precharge` 处理。转发 V2（§112）起每个请求都经插件的 `Execute`：不等待的中继由核心在 `Execute` 返回后发出、`forward()` 中继和记用量，与上面相同；等待形式（插件解析用量的端点）同样续读，续读结束后插件才拿到观察、返回事实。等待形式下插件放弃这次中继调用（被终止、进程退出）不算客户端断开：客户端 context 只取自请求本身，插件的调用结束时网关以 `errExecutionAborted` 取消上游，记为上游中断；非流式应答先写进暂存（`spool.go`），暂存写失败（临时文件建不了或写不进；暂存不限大小，§112.16）记为内部错误，同样不算客户端断开。插件自己结算的部分不受影响：`Reservation` 只出现在 `task.submit`（仍不续读），`Replacement` 由 `settleCanceled` 原样保留。实现：`gateway/dispatch_send.go` 的 `watchClient(ctx, ucancel, !c.ep.TaskSubmit())`。
 - 旧的 `billing` 行没有这个字段，读出默认值，**所以升级后既有部署即按 `continue` 运行**；存储值不在取值集合内时策略取默认值。设置读取失败时网关按 `precharge` 处理。
 - **什么算「读完」**：有输出因客户端已离开而被丢弃，且上游正常结束、没有以流内错误事件收尾。客户端收完最后一个字节才断开的请求没有丢输出，照常记为成功。关停不再等待在途请求时调用 `Gateway.AbandonReads()`（`app/phases_http.go` 的 `cancelRequests`），续读立即中止，按 `precharge` 处理。
-- **终止用量送达后才断开的请求算已服务**（核心 0.1.301）：流里的终止用量事件已经转发给客户端（转发时客户端还在、此前没有丢过输出；“还在”在每次写之前判定，三种策略相同：写之后、`serve` 之前才断开的算已服务，写之前已断开的不算，哪怕这次写成功了——`precharge`、`free` 下上游在断开时已被取消，从缓冲读出的事件没有送到），之后客户端在上游关流前断开的请求，记为成功（状态码取上游的），按上游报告的用量计费，三种策略都不适用，也不再续读（`continue` 下同样立即取消上游）；之后上游流空闲超时同样记成功，账号统计不计为取消（`pipeline.go` 的 `statsCanceled`）。不等待与等待两种中继形式的 HTTP 请求都适用（判定在 `forward()`，`upstreamDrain.serve`/`served`）。**终止用量事件**由 manifest 的 usage 规则判定，不按协议写死（`usagerules.Acc.Final`）：`usage.sse` 里**指名事件**（`event` 非空）且映射了 `output_tokens` 的规则命中、并且该事件里输出数存在且不为 null。输出数只有应答结束时才知道，所以声明它的具名事件就是最终用量：Anthropic `message_delta`（`message_start` 只报输入侧，不映射输出，不算）、OpenAI Responses（HTTP 流）`response.completed` / `response.incomplete`。规则匹配任意事件（`"event": ""`）的协议（OpenAI Chat Completions 末尾的 usage chunk、Gemini 每个 chunk 的 `usageMetadata`）没有可判定的终止事件（Gemini 与部分 OpenAI 兼容上游每个 chunk 都带累计用量），仍以读到上游结束为准；非流式 JSON 读完才提取用量，同样不变。终止用量事件之前断开的，行为不变。WebSocket 轮次本来就在终止事件写给客户端后结束（`websocket.go` 的 `observe`），客户端之后断开不影响已结束的轮次，无需改动。测试：`gateway/disconnect_test.go`（终止用量后断开记成功，含转换路由与插件执行的 Responses `response.completed`；之前断开仍是 499 加估算补齐；插件执行路径两种情况；插件放弃转发不算断开）、`usagerules/final_test.go`。
+- **终止用量送达后才断开的请求算已服务**（核心 0.1.301）：流里的终止用量事件已经转发给客户端（转发时客户端还在、此前没有丢过输出；“还在”在每次写之前判定，三种策略相同：写之后、`serve` 之前才断开的算已服务，写之前已断开的不算，哪怕这次写成功了——`precharge`、`free` 下上游在断开时已被取消，从缓冲读出的事件没有送到），之后客户端在上游关流前断开的请求，记为成功（状态码取上游的），按上游报告的用量计费，三种策略都不适用，也不再续读（`continue` 下同样立即取消上游）；之后上游流空闲超时同样记成功，账号统计不计为取消（`pipeline.go` 的 `statsCanceled`）。不等待与等待两种中继形式的 HTTP 请求都适用（判定在 `forward()`，`upstreamDrain.serve`/`served`）。**终止用量事件**由 manifest 的 usage 规则判定，不按协议写死（`usagerules.Acc.Final`）：`usage.sse` 里**指名事件**（`event` 非空）且映射了 `output_tokens` 的规则命中、并且该事件里输出数存在且不为 null。输出数只有应答结束时才知道，所以声明它的具名事件就是最终用量：Anthropic `message_delta`（`message_start` 只报输入侧，不映射输出，不算）、OpenAI Responses（HTTP 流）`response.completed` / `response.incomplete`。规则匹配任意事件（`"event": ""`）的协议（OpenAI Chat Completions 末尾的 usage chunk、Gemini 每个 chunk 的 `usageMetadata`）没有可判定的终止事件（Gemini 与部分 OpenAI 兼容上游每个 chunk 都带累计用量），仍以读到上游结束为准；非流式 JSON 读完才提取用量，同样不变。终止用量事件之前断开的，行为不变。WebSocket 轮次本来就在终止事件写给客户端后结束（`websocket_observe.go` 的 `observe`），客户端之后断开不影响已结束的轮次，无需改动。测试：`gateway/disconnect_test.go`（终止用量后断开记成功，含转换路由与插件执行的 Responses `response.completed`；之前断开仍是 499 加估算补齐；插件执行路径两种情况；插件放弃转发不算断开）、`usagerules/final_test.go`。
 - 策略经 `core.ClientDisconnectSource.ClientDisconnectPolicy` 读取，`billing.Service` 实现；网关拿不到时按 `precharge` 处理。网关包的测试环境同样默认 `precharge`，只有针对 `continue` 的用例显式开启。
 - 测试：`gateway/disconnect_test.go`（三种策略、续读被上游整体超时结束、续读中关停的端到端，`canceledTokens`）、`e2e/ac26_client_disconnect_test.go`（整机验收）、`gateway/precharge_cancel_test.go`（判定）、`billing/settings_disconnect_test.go`（设置读写与校验）。
 
@@ -2378,7 +2380,7 @@ Linux 上 `go test -v ./...`（`next/server`）共 **599 个 `=== RUN`，只有 
 - **为什么对所有请求做，而不是只对有钩子的请求**：协议转换路径（`convert`，encoding/json 取最后一个）和插件里用 gjson 读字段的地方（取第一个）同样会对同一个请求体读出不同的值；检查本身很便宜。实测（i5-13600KF，`gateway/jsonscan_test.go` 基准）：40 MB（30 MB base64 图片 + 800 条消息）请求 5 ms、960 B 分配，约为原有 gjson 校验（37 ms）的 1/7；最坏形状（5.5 MB 全是小对象和短字符串）7 ms（约 760 MB/s）。
 - **过深嵌套**：同一次扫描里，容器嵌套超过 10000 层（与 encoding/json 相同）时回答 400 `request body is nested too deeply`。原因：gjson 的校验是递归的，约 11 MB 的 `[` 就能让 goroutine 栈超过 1 GB 上限，这是**整个进程退出**的 fatal error，不是能 recover 的 panic（2026-10-31 用 gjson v1.19.0 实测）；任何持有 API Key 的人在默认 128 MB（原 32 MB）的请求体上限内都能做到。所以扫描在 gjson 校验之前执行。插件补丁的 `value_json` 同样先扫描。
 - **顺序**：UTF-8 检查 → 结构扫描（过深则拒绝）→ gjson 校验（不合法则 `request body is not valid JSON`）→ 重复键。不合法的 JSON 报"不是合法 JSON"，不报重复键。
-- **实现**：`gateway/jsonscan.go` `scanJSONShape`（单遍，不解码；字符串用 `bytes.IndexByte` 跳过；每个对象 16 个键以内用切片比较，超过换 map），`pipeline_request.go` `checkBodyJSON`，`websocket.go` `begin`，`hooks.go` `applyPatches`。
+- **实现**：`gateway/jsonscan.go` `scanJSONShape`（单遍，不解码；字符串用 `bytes.IndexByte` 跳过；每个对象 16 个键以内用切片比较，超过换 map），`pipeline_request.go` `checkBodyJSON`，`websocket_turn.go` `begin`，`hooks.go` `applyPatches`。
 - **没有覆盖的**：上游返回的 JSON（`usagerules`、`forward.go` 的 SSE 数据）也用 gjson 校验，深度问题理论上存在，但来源是上游，不在本节范围。
 
 ### 26.8 内建插件分两种：安装并启用 / 只安装（2026-09-30）
@@ -2724,7 +2726,7 @@ SDK 提供 `pluginsdk.TaskNotFound(reason)`、`pluginsdk.PollFailure(reason)` �
 
 **清单。** `Endpoint.Kind` 新增 `websocket`：必须 `GET`、`response.stream` 为 `websocket`、无 `response.nonStream`/`request.stream`/`request.streamPath`/`modelParam`/`modelSource`/`usageSource: plugin`/`task`，模型只从每条消息的 `request.modelPath` 读；`billing: usage` 时需要非空 `usage.sse`，规则按消息 `type` 匹配。新能力 `platform.websocket.v1`（需 `platform.adapter.v1`）表示插件的 `Execute` 能为本平台 WebSocket 协议的每一轮给出 `GET ws(s)://…` 握手和这一轮的消息（§83.6、§112.2）；SDK 在清单声明它时上报该能力。内置 openai 平台新增端点 `GET /v1/responses`，协议 `openai.responses_ws`，用量规则读取 `response.completed`/`response.incomplete`/`response.failed`，粘性规则 `openai-prompt-cache-key` 也匹配该协议。openai 插件 0.3.0 声明该能力，握手带 `OpenAI-Beta: responses_websockets=2026-02-06`（客户端自带版本时保留）。
 
-**会话。** 升级前完成鉴权与连接计数（Redis 并发位 `ws:<key id>`；每个 API Key 的会话数不设上限，转发 V2 收尾起，§112.16；此前集群范围 64 条，第 65 条 429）；排空中的节点不接受新会话。每条能开始一轮的客户端消息（格式检查通过的 `response.create`）在开始之前用握手时的 API Key 与客户端地址重新鉴权一次（与握手同一路径，单次最多 10 s；读本节点的鉴权缓存，命中时不查库，Key、所有者、分组的变更提交后缓存立即失效，下一轮就按新状态判断，§168），这一轮按新的 principal 运行（2026-11-12 权限加固 M4）：401/403（密钥被撤销、禁用、过期，用户被禁用，IP 不在白名单）→ 发 `error` 事件并以 **1008** 关闭，客户端不应重连；首轮之后密钥换了分组 → 409 `api_key_group_changed` 并以 **1012** 关闭，客户端应重连；其他鉴权错误（存储暂不可用、超时）只让这一轮失败，会话保留。在这一步被拒的轮次不写使用记录；格式不对的消息直接 400，不触发鉴权；进行中的一轮不被打断，空闲会话不定时复检。每条 `response.create` 是一轮：新请求 ID、模型白名单、钩子、价格与余额、API Key 并发位与限速；首轮按 HTTP 规则调度账号并建立上游连接，握手失败交给插件分类并换号（解除会话粘在失败账号上的绑定）；发布了失败策略（§69）时握手失败与 HTTP 尝试一样由策略决定原账号重试、换号和出口约束：协议升级不算已提交的响应（`retryBlocked` 对 WebSocket 不报 `response_committed`，因为只有握手那一轮会经过失败规划），尝试循环同样经 `policyCandidates` 选候选（`dispatch.go` 与 `websocket.go` 共用 `failOver`）；后续轮次复用同一账号与连接，账号并发位或限额最多等 10 s。每轮消息在钩子与模型映射之后交给插件的 `Execute`，插件交回这一轮的最终消息（首轮的那次调用同时给出握手，§83.6）。只路由到声明了 `platform.websocket.v1` 的插件的原生账号类型，不做协议转换。每轮一条使用记录（`protocol=openai.responses_ws`、`stream=true`）与一次结算，轮次结束即释放 API Key 与账号并发位。带 HTTP 状态的上游 `error` 事件交给插件分类以冷却或禁用账号，连接保持。会话不设空闲超时（2026-11-08 起；此前首条消息 30 s 以 1008、轮间空闲 300 s 以 1000 关闭），保持到客户端断开；核心每 30 s 向客户端与上游各发 ping，30 s 无 pong 即关闭该连接；上游断开只丢掉上游连接，客户端连接保留，下一轮重新调度、建连（2026-11-28 起，§142；此前以 1011 关闭客户端连接）。节点排空时空闲会话立即以 1012 关闭，进行中的一轮最多再等 30 s；核心经 `gateway.Deps.Draining` 观察请求闸门，因为 `http.Server.Shutdown` 不跟踪已升级连接。
+**会话。** 升级前完成鉴权与连接计数（Redis 并发位 `ws:<key id>`；每个 API Key 的会话数不设上限，转发 V2 收尾起，§112.16；此前集群范围 64 条，第 65 条 429）；排空中的节点不接受新会话。每条能开始一轮的客户端消息（格式检查通过的 `response.create`）在开始之前用握手时的 API Key 与客户端地址重新鉴权一次（与握手同一路径，单次最多 10 s；读本节点的鉴权缓存，命中时不查库，Key、所有者、分组的变更提交后缓存立即失效，下一轮就按新状态判断，§168），这一轮按新的 principal 运行（2026-11-12 权限加固 M4）：401/403（密钥被撤销、禁用、过期，用户被禁用，IP 不在白名单）→ 发 `error` 事件并以 **1008** 关闭，客户端不应重连；首轮之后密钥换了分组 → 409 `api_key_group_changed` 并以 **1012** 关闭，客户端应重连；其他鉴权错误（存储暂不可用、超时）只让这一轮失败，会话保留。在这一步被拒的轮次不写使用记录；格式不对的消息直接 400，不触发鉴权；进行中的一轮不被打断，空闲会话不定时复检。每条 `response.create` 是一轮：新请求 ID、模型白名单、钩子、价格与余额、API Key 并发位与限速；首轮按 HTTP 规则调度账号并建立上游连接，握手失败交给插件分类并换号（解除会话粘在失败账号上的绑定）；发布了失败策略（§69）时握手失败与 HTTP 尝试一样由策略决定原账号重试、换号和出口约束：协议升级不算已提交的响应（`retryBlocked` 对 WebSocket 不报 `response_committed`，因为只有握手那一轮会经过失败规划），尝试循环同样经 `policyCandidates` 选候选（`dispatch.go` 与 `websocket_upstream.go` 共用 `failOver`）；后续轮次复用同一账号与连接，账号并发位或限额最多等 10 s。每轮消息在钩子与模型映射之后交给插件的 `Execute`，插件交回这一轮的最终消息（首轮的那次调用同时给出握手，§83.6）。只路由到声明了 `platform.websocket.v1` 的插件的原生账号类型，不做协议转换。每轮一条使用记录（`protocol=openai.responses_ws`、`stream=true`）与一次结算，轮次结束即释放 API Key 与账号并发位。带 HTTP 状态的上游 `error` 事件交给插件分类以冷却或禁用账号，连接保持。会话不设空闲超时（2026-11-08 起；此前首条消息 30 s 以 1008、轮间空闲 300 s 以 1000 关闭），保持到客户端断开；核心每 30 s 向客户端与上游各发 ping，30 s 无 pong 即关闭该连接；上游断开只丢掉上游连接，客户端连接保留，下一轮重新调度、建连（2026-11-28 起，§142；此前以 1011 关闭客户端连接）。节点排空时空闲会话立即以 1012 关闭，进行中的一轮最多再等 30 s；核心经 `gateway.Deps.Draining` 观察请求闸门，因为 `http.Server.Shutdown` 不跟踪已升级连接。
 
 > **2026-12-05 更新（讨论串 #26，§154.3、CONVERT-MATRIX §3.5）**：没有 WebSocket 上游的账号类型（插件没有 `platform.websocket.v1` 能力）现在经 **HTTP 桥**服务这个端点：每条 `response.create` 当成一次流式 HTTP 请求（可转换到 chat、Anthropic、Gemini，到 HTTP Responses 是传输直通），回答的 SSE 事件逐条发回；连接内的历史由核心保存，`previous_response_id` 只续接本连接的上一轮。会话的模式由第一轮决定，有可用的原生 WebSocket 账号时仍走本节的原生中继。
 
@@ -3514,15 +3516,15 @@ GET `/groups/:id/models`（`group:read`）返回所有未删除成员账号的�
 
 ### 60.2 网关
 
-- 认证结果 `core.APIKeyPrincipal.KeyLimits` 携带这三个上限。HTTP 请求与 WebSocket 每一轮都在请求钩子（§20，如内容审核）之前调用 `admitKey`（与 new-api 先限速后审核一致），所以被钩子、计费或路由拒绝的请求也计入一次 RPM：先占 `apikey` 类并发槽（`core.KeySlots`，与账号的并发槽同一套 Valkey 有序集合，节点宕机由心跳回收），再在 `apikey` 作用域的窗口里原子地检查并计入一次请求，设了 TPM 上限时同时预占 token（`ratelimit.Minute.Reserve`，§78.3，脚本自己取 Redis `TIME`）。
-- 免计费的 `count_tokens` 和只读本地的任务查询不调用 `admitKey`：不占槽，不计 RPM / TPM。
+- 认证结果 `core.APIKeyPrincipal.KeyLimits` 携带这三个上限（用户级的在 `UserLimits`，§60.5）。HTTP 请求与 WebSocket 每一轮都在请求钩子（§20，如内容审核）之前调用 `admitCaller`（与 new-api 先限速后审核一致），所以被钩子、计费或路由拒绝的请求也计入一次 RPM：先占 `apikey` 类并发槽（`core.KeySlots`，与账号的并发槽同一套 Valkey 有序集合，节点宕机由心跳回收），再在 `apikey` 作用域的窗口里原子地检查并计入一次请求，设了 TPM 上限时同时预占 token（`ratelimit.Minute.ReserveTargets`，§78.3，脚本自己取 Redis `TIME`）。
+- 免计费的 `count_tokens` 和只读本地的任务查询由 `admitCaller` 直接放行：不占槽，不计 RPM / TPM。
 - 不设上限的 Key 也计数（槽与窗口），供列表显示当前用量；Valkey 不可用时请求失败（503），与账号限速一致。
-- 超限返回 429（`rate_limited`，消息含 "API key"），并发超限 `Retry-After: 5`，RPM/TPM 超限 `Retry-After` 为最早能放行的秒数（§68.3）；不会选账号、不会请求上游，用量记录的 `error_type` 为 `rate_limited`。
-- TPM 与账号 TPM（§18）相同：准入时预占，响应结束、知道 token 数后由 `countTokens` 同时结算账号与 Key 的预占（§78.3）。
+- 超限返回 429（`rate_limited`，消息不说明是哪一级的上限，§60.5），并发超限 `Retry-After: 5`，RPM/TPM 超限 `Retry-After` 为最早能放行的秒数（§68.3）；不会选账号、不会请求上游，用量记录的 `error_type` 为 `rate_limited`。
+- TPM 与账号 TPM（§18）相同：准入时预占，响应结束、知道 token 数后由 `settleRates` 并行结算入口各维度与账号的预占（§78.3）。
 
 ### 60.3 共享实现
 
-`internal/ratelimit.Minute` 是按作用域（`account`、`apikey`）的近 60 秒窗口；`account.Limiter` 是它的 `account` 作用域。Redis 键为 `rl:{作用域}:{id}:{rpmb|tpmb}`（§68.3，2026-11-11 起；此前 2026-11-04 起为 ZSET `rl:{作用域}:{id}:{rpm|tpm}`）。每次改键后，滚动升级期间新旧节点各计各的，这段时间和刚升级的 60 秒内限额偏松；回滚同理。
+`internal/ratelimit.Minute` 是按作用域（`account`、`apikey`、`user`、`global`）的近 60 秒窗口；`account.Limiter` 是它的 `account` 作用域。Redis 键为 `rl:{作用域}:{id}:{rpmb|tpmb}`（§68.3，2026-11-11 起；此前 2026-11-04 起为 ZSET `rl:{作用域}:{id}:{rpm|tpm}`）。每次改键后，滚动升级期间新旧节点各计各的，这段时间和刚升级的 60 秒内限额偏松；回滚同理。
 
 go-redis 收不到应答时会重发同一次调用，所以准入、结算和释放的脚本都是幂等的（核心 0.3.35）：
 
@@ -3543,6 +3545,33 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 页面默认每 10 秒自动刷新，不闪烁；编辑窗口打开或有修改在进行时暂停。定时刷新只重取列表。用量汇总要扫使用记录，只在进入页面、手动刷新和关闭用量抽屉时重取；定时刷新最多每 5 分钟带一次，且期间要有 Key 被使用过。
 
 2026-10-26 起 `PATCH /me/api-keys/:id` 还接受 `name`、`allowed_ips`（与 `PUT …/ip-allowlist` 同样规范化）与 `expires_at`（`null` 去掉过期时间），控制台「编辑」用一次 PATCH 保存全部字段（分组未变时不发 `group_id`）。
+
+### 60.5 用户级限速与声明式多维限流（核心 0.3.36；核心迁移 0139，按 primary-first-v1 升级）
+
+**用户级限速**由管理员设在用户上，约束该用户名下全部 API Key 的合计；与每个 Key 自己的上限（60.1）同时生效。对所有角色一视同仁，管理员和超管的 Key 也不例外。
+
+- 迁移 0139：`users.rpm_limit int`、`tpm_limit bigint` 新增，`max_concurrency` 重新启用，都是 `NOT NULL DEFAULT 0`，0 = 不限，检查约束 `users_limits_chk` 保证非负。`max_concurrency` 自 0001 起默认 5，2026-10-27 起没有代码读它，所以迁移先把全部存量值清为 0；以 `rpm_limit` 列是否存在判断是否首次执行，重跑不会覆盖管理员之后设的值。
+- `POST /users`、`PATCH /users/:id` 接受这三个字段，范围与 60.1 相同（共用 `core.RateLimits.Check`），越界为 `invalid_fields`，逐字段列出。PATCH 不给或给 null 不变，给 0 清除；权限与 `display_name` 相同（`user:update`，目标须可管理）。审计 `user.create` 记非零值，`user.update` 记请求里给出的值。
+- `GET /users`、`GET /segments/:id/members`、`GET /users/:id`、上面两个写接口、`PUT /users/:id/roles` 和 `GET`/`PUT /me` 都返回这三个字段与 `live`（口径同 60.1，读不到时省略）。用户在 `/me` 上只能看，不能改。
+- 上限随 Key 的鉴权行一起读出（`lookupColumns`，热路径不多查一次库），PATCH 提交后按用户广播 `apikey:changed`（§168）：HTTP 的下一个请求、WebSocket 的下一轮立即按新值执行，不用重连。
+
+**入口维度是一张声明表**（`gateway/rate_dimensions.go` 的 `CallerDimensions`）：每项给出作用域和“请求算在谁头上、上限是多少”，现有 `user`（`core.UserSlots`）、`apikey`（`core.KeySlots`）和只统计的 `global`（`core.GlobalSlots`）三项。`Resolve` 只看鉴权主体 `APIKeyPrincipal`，返回整型 ID：增减从它可得的整型 ID 维度（如 `user`、`apikey` 及后续 `group`、`segment`、`owner`）只改这张表，准入、回滚、结算都不用动；字符串或请求上下文维度（如客户端 IP）引入时再扩展 `Resolve` 的入参与键类型。没设上限的维度也计数，供列表显示。
+
+**`global` 是全站统计维度**：主体固定为 `core.GlobalSubjectID`（1），上限恒为 0，所以不会拒绝请求，也没有设置项。它与另两项在同一次脚本里计数（`slot:global:1`、`rl:global:1:rpmb|tpmb`），不多一次 Valkey 往返；豁免也相同（`*.count_tokens` 与任务查询不计，被其他维度拒绝的请求不计）。全站仪表盘从它读实时用量（§66.6）。
+
+统一协调器 `rateTracker`（`gateway/rate_tracker.go`）是唯一的入口和出口，HTTP 与 WebSocket 每一轮共用：
+
+| 步骤 | 做什么 |
+|---|---|
+| `admitCaller` | 一次脚本占全部维度的并发槽（`LeasedSlots.AcquireLeases`），再一次脚本在全部维度的窗口里计入请求并预占 token（`RateWindows.ReserveTargets`）。窗口拒绝或出错时立即释放刚占的槽 |
+| `admitAccountRate` / `releaseAccountHold` | 选号时账号维度的准入与换号退回（§18、§78.3） |
+| `settleRates` | 知道 token 数后并行结算入口各维度（一次脚本）和成交账号 |
+| `closeRates` | 兜底：释放还占着的槽，退回还没结算的预占；可重复调用 |
+
+- **全有或全无**：两个脚本都先检查全部维度再写入，维度个数由 `#KEYS` 决定，脚本里没有业务名。任一维度超限时，其他维度不占槽、不计 RPM、不预占 TPM。
+- **429 文案统一**，不透露是哪一级超限：并发超限为 `too many concurrent requests`，`Retry-After: 5`；RPM / TPM 超限为 `rate limit exceeded: too many requests or tokens per minute`，`Retry-After` 取各超限维度等待时间的最大值（向上取整，至少 1 秒），按它重试不会再被另一级拒绝。WebSocket 回同样的错误事件，连接保持。
+- WebSocket 空闲连接不占 `user`、`apikey`、`global` 槽，只在一轮进行中占用；连接数另计（`ws`）。
+- 列表与仪表盘概览（§66.2、§66.6）的 `live` 统一由 `ratelimit.ReadLive` 读取：窗口与并发槽并行读，任一失败记 WARN 并省略 `live`。
 
 ## 61. API Key 的额度（2026-10-26，用户要求，同样由创建者设置）
 
@@ -3649,11 +3678,13 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 {"tz":"Asia/Shanghai",
  "today":{…},"yesterday":{…},"last_30d":{…},
  "last_5m":{"requests":60,"tokens":241000},
+ "live":{"rpm":14,"tpm":52000,"concurrency":3},
  "api_keys":{"total":3,"active":2}}
 ```
 
 - `today`/`yesterday`/`last_30d` 是同一形状：`requests, success, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens（含 1 小时写）, prompt_tokens（语义未知的历史行在内时为 null）, total_cost, standard_cost, latency_ms_avg, first_token_ms_avg`，口径同 66.1。
-- 窗口：今天、昨天是 `tz` 的日历日；`last_30d` 是今天加前 29 个日历日（与控制台的「近 30 天」一致）；`last_5m` 是最近 5 分钟，界面除以 5 得 RPM / TPM。一次扫描调用者近 30 天的行。
+- 窗口：今天、昨天是 `tz` 的日历日；`last_30d` 是今天加前 29 个日历日（与控制台的「近 30 天」一致）；`last_5m` 是最近 5 分钟，没有 `live` 时界面除以 5 得 RPM / TPM。一次扫描调用者近 30 天的行。
+- `live`（核心 0.3.36）：调用者名下全部 Key 合计的近 1 分钟请求数、token 数与在途并发，取自限流的 `user` 维度（§60.5），不查库；读不到 Valkey 时省略。「性能」卡片优先显示它，没有时显示 `last_5m` 的平均值。
 - `api_keys`：未删除的 Key 数；`active` 另要求 `status='active'` 且未过期。
 - 不含余额：控制台从 `GET /me/balance` 取（顶栏已在取）。
 
@@ -3675,7 +3706,8 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - `GET /usage/overview`：按「时区 + 两个权限」缓存。15 秒内直接返回；15 到 30 秒返回旧值并在后台刷新；超过 30 秒等待重新查询。
 - `GET /usage/summary`：按完整查询串缓存 30 秒。默认范围的 `from` 是本地零点、`to` 为空，所以相同页面能命中；`1h`、`24h` 的 `from` 每次都变，等于不缓存。
 - 同一个键同时只查一次，错误不缓存，单个缓存最多 256 项。刷新按钮也读缓存，所以最多可能晚 30 秒。
-- 每个节点各有一份缓存，不同节点的数字可能差几十秒。旧版的卡片缓存放在 Redis，这里没有用，因为用量模块没有 Redis 依赖。
+- 每个节点各有一份缓存，不同节点的数字可能差几十秒。旧版的卡片缓存放在 Redis，这里没有用。
+- 概览的 `live` 不进缓存：每次请求在取得概览之后现读 Valkey（`Service.fillOverviewLive`），命中缓存（`hit`）时也是当前值。
 - 不缓存：`/me/usage/*`（只查自己的行，旧版也不缓存）和 `/usage/realtime`（§66.7）。
 
 ### 66.4 菜单（`authz/menus.go`）
@@ -3704,6 +3736,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 - `users`（`user:read`）：未删除的用户数；`new_today` 是 `tz` 今天注册的；`active_today` 是今天有使用记录的不同用户数。
 - `accounts`（`account:read`）：未删除的账号数；`available` 是 `status='active'` 且可调度；`auto_disabled` 是控制台的"自动禁用"（`auto_disabled`、遗留的 `error`、启用但不可调度），`disabled` 是手动禁用（2026-10-30 起，原 `error` 字段改名）。全部是 COUNT，不受列表分页影响。
+- `live`（核心 0.3.36）：形状同 66.2，是全站合计，取自 `global` 维度（§60.5），不进缓存（66.3）。账号侧概览 `/account-usage/overview` 只覆盖部分账号，不返回 `live`，以免泄露全站流量。
 - 进程内缓存，见 66.3（它扫描全部用户近 30 天的行）。
 
 **`group_by=upstream_model`**：管理员的 `/usage/summary` 可按上游实际模型分组；自助接口返回 400，与 `user` 相同。
@@ -3897,7 +3930,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
   - 客户端先断开的流不调用插件，不影响账号。`/count_tokens` 一类计数请求只记录，不改账号。
   - 实现：`server/internal/gateway/stream_error.go`，测试 `stream_error_test.go`。
 - 没有故障策略时（旧路径）：带解除时间的 `automatic_state` 现在也按"禁用到解除时间"执行（以前只当作冷却），没有解除时间的仍是冷却，永久禁用仍只由管理员规则决定（§42）。
-- 实现：`gateway/dispatch.go` 的 `pluginAutoDisable`、`applyPluginAccountState`；`core.AccountDirectory.AutoDisableUntil`（`account/directory.go`，走 `ApplyAccountAutomaticState`）。
+- 实现：`gateway/dispatch_classify.go` 的 `pluginAutoDisable`、`applyPluginAccountState`；`core.AccountDirectory.AutoDisableUntil`（`account/directory.go`，走 `ApplyAccountAutomaticState`）。
 - 默认重试规则同日改为两条（`defaultRetryRules`，用户要求），线上已发布的策略也手工改成同样两条：`http-transient` = 上游 408、500–599；`rate-limit` = 上游 429 且包含关键词 `exceed your account's rate limit`（当时还有 CCGateway 引擎的 `gateway concurrency limit reached`，0.1.290 随 CCGateway 删除，规则名改为 `Account quota (429)`，迁移 0102 同步改已发布的策略，§101.5）。其他 429（如 long context）不匹配任何规则，直接返回客户端，换号也不会有不同结果。代价：上游若改了额度满的提示文字，这种 429 不换号，但账号仍按响应头禁用，下一个请求会选别的账号。
 - 重试规则可单独关闭“原账号重试”（2026-11-04，用户要求；`no_same_account_retry`，默认缺省即开启，只对统一计划 schema ≥ 2 的重试规则有效，禁用规则和旧版 v1 规则上会被清除）。开启时按 `retries_per_account` 重试；关闭时该规则命中的错误不在原账号重试，直接进入计划的下一步（换号），没开切换账号时不再重试。已安排原账号重试，但轮到时它没有位置（并发满、限流已满、准入拒绝）或不再可调度（冷却、停用）时，同样直接进入下一步，不再等它；该次事件的 `action` 改记为实际执行的动作。不能换号（没开切换账号，或请求带 `previous_response_id`）时，返回原账号此前的上游错误，不改成 429，事件记 `no_eligible_account`（2026-12-23）。`max_retries` 仍是总上限。
 
@@ -5716,7 +5749,7 @@ node 任务（可工作节点各跑，`RequireWork`）：
 |---|---|---|
 | PG 卡住会拖累 Redis 心跳 | `cluster` registry，两者共用一个 5 秒 ctx | 单节点 PG 卡住 15 秒以上时被其他节点判死，它的槽位被回收。在跑的请求不受影响，槽位会写回，但节点在这段时间显示为下线 |
 | 会话时间只在准入时刷新 | `ratelimit` `admit` | 长流还没结束，会话就已不算持有。账号会话满时，同一会话的下一个请求可能被改绑（`failover`）。new-api 也是这样 |
-| WebSocket 沿用连接建立时的账号上限（API Key 的限速与额度每轮都更新，§61、§168） | `gateway/websocket.go` `reuse` | 管理员降低账号上限后，活跃连接仍按旧值放行；声明了 `modelAvailability` 的账号类型每轮重读账号，不受影响 |
+| WebSocket 沿用连接建立时的账号上限（API Key 的限速与额度每轮都更新，§61、§168） | `gateway/websocket_upstream.go` `reuse` | 管理员降低账号上限后，活跃连接仍按旧值放行；声明了 `modelAvailability` 的账号类型每轮重读账号，不受影响 |
 | 账号详情抽屉的用量不刷新 | `web/src/views/accounts/AccountsView.vue` | 数字停在打开时的值，列表正常刷新 |
 
 ### 78.5 并发控制（参照旧版 sub2api）
@@ -6030,7 +6063,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 
 - **调用时机**：
   - HTTP：每次尝试选定账号、通过账号限速之后，发出请求之前（`gateway/dispatch.go`），换账号的每次尝试都调用。
-  - WebSocket：每条 `response.create` 在连接建立或复用之后、发给上游之前调用（`gateway/websocket.go`）。第一条消息在调用前已经完成了与上游的握手。
+  - WebSocket：每条 `response.create` 在连接建立或复用之后、发给上游之前调用（`gateway/websocket_turn.go`）。第一条消息在调用前已经完成了与上游的握手。
 - **调用方式**：与 `gateway.request` 同一个 RPC（`HookService.OnGatewayRequest`），同样的 `match`、`needs`、`order`、`timeoutMs`、`failure`、熔断和统计（`HookStats` 列出两个点的钩子）。
   - `meta.account_id`（`RequestMeta` 新字段 15）是这次尝试的账号，`meta.environment` 含账号层。
   - `fields` 取自客户端请求体，即 `gateway.request` 钩子打补丁之后的结果，不是账号的模型映射或参数覆盖（§84）之后发往上游的内容。
@@ -6230,7 +6263,7 @@ PATCH `/users/:id` 只有改密码、邮箱时要 proof；PUT `/me/password` 先
 ### 89.6 实现位置
 
 - 设置与接口：`server/internal/gateway/balance_settings.go`，路由 `sticky_api.go` `RegisterRoutes`，快照 `settings.go`
-- 计算：`server/internal/gateway/balance.go`（`readBalance`、`tierWeights`、`trafficWeights`、`loadedWeight`），接入 `dispatch.go` `pick` / `orderPool`
+- 计算：`server/internal/gateway/balance.go`（`readBalance`、`tierWeights`、`trafficWeights`、`loadedWeight`），接入 `dispatch_pick.go` `pick` / `orderPool`
 - 读数：`core.AccountLimiter.ModelUsage`（`account/limiter.go`），`core.AccountRef.ModelLimitIndex`（`core/ports_identity.go`）
 - 前端：`web/src/views/settings/SchedulingPolicyView.vue`、`LoadBalanceSettingsCard.vue`
 
@@ -6422,7 +6455,7 @@ codex 插件要给 `codex_device` 账号加一个详情标签页、一个行操�
 - 参与前缀匹配的 `q` 比入库的 `key_prefix`（前 12 个字符，`displayPrefix`）长时，前缀匹配只取它的前 12 个字符，名称匹配仍用完整的 `q`。所以粘贴完整密钥能找到对应的那一行（旧的仅哈希 Key 也一样）；12 个字符之后写错的密钥同样会找到它，前缀不同的找不到。别人的 Key、已删除的 Key 搜不到。
 - 控制台在发请求前就把密钥形态的输入截成前 12 个字符（见 92.2 的 `searchQuery()`），完整密钥的明文不进查询串；服务端的截断是给其他调用方兜底。
 - 没有迁移，也没有新索引：所有筛选都叠加在“当前用户、未删除”这个条件上，它有现成的部分索引 `api_keys_user_idx`，筛选只需在一个用户的 Key 上做。
-- 实现位置：`server/internal/apikey/apikey.go`（`listMine`、`mineFilter`、`searchedPrefix`、`keyStatusFilters`），测试 `apikey_test.go` `TestListMineFilters`。
+- 实现位置：`server/internal/apikey/keys_list.go`（`listMine`、`mineFilter`、`searchedPrefix`、`keyStatusFilters`），测试 `apikey_test.go` `TestListMineFilters`。
 
 ### 92.2 密钥列表（控制台 `web/src/views/keys/`）
 
@@ -6838,7 +6871,7 @@ DDL 以迁移文件为准（`0095_segments.sql`、`0096_usage_base_cost.sql`、`
 - `Source` 为空就是全局价，常量 `core.PriceSourceGlobal`（`global`）只用在给人看的接口里；冻结到使用记录时省略（97.4）。`ID` 始终取全局价的，`usage_logs.price_id` 一直指向全局价那一行；模型没有全局价时 `ID` 为 0，`price_id` 为 `NULL`。`Model` 是请求的模型。命中模型价格的记录 `usage_logs.expr_hash` 是模型价格表达式的哈希，在 `model_price_history` 里查得到。`VideoOnly`、`PerRequest` 取生效表达式的（`billing.traitsOf`）。
 - `PriceRule.Scale` 只为 0124 之前冻结、还没结算完的记录保留（兼容代码，删除条件见 97.4）：`Resolve` 不再设它；结算时由 `usage` 的 `frozenRule.rate`（倍率 × `scale`，没有 `scale` 就是倍率本身）应用，`frozenRule.applied` 据此区分标价费用与原价。
 - 插件的只读报价 `PriceModelUsage`（`billing/usage_quote.go`）仍按全局价、倍率 1。`POST /prices/preview` 的 `group_id` 只取账号分组基本倍率。
-- WebSocket 每一轮（`response.create`）开始之前用握手时的 API Key 重新鉴权（`gateway/websocket.go` 的 `refresh`，§35），标价和倍率每一轮重新解析：连接期间改了授权或倍率，下一轮就生效；授权被撤销时这一轮 403 并关闭连接。
+- WebSocket 每一轮（`response.create`）开始之前用握手时的 API Key 重新鉴权（`gateway/websocket_turn.go` 的 `refresh`，§35），标价和倍率每一轮重新解析：连接期间改了授权或倍率，下一轮就生效；授权被撤销时这一轮 403 并关闭连接。
 
 ### 97.4 冻结与重试
 
@@ -7169,7 +7202,7 @@ ORDER BY group_id, segment_id NULLS FIRST, model NULLS FIRST;
 | `next` | 这次之后核心做了什么：`same`（同一账号再试）或 `switch`（换了账号）；最后一步省略。按**下一次实际选中的账号是否同一个**回填，不论是失败策略的同号重试还是普通故障转移决定的 |
 | `omitted` | 超过 10 步（`max_attempts` 上限 10，失败策略 `max_retries ≤ 9`）后未列出的尝试数；超出时第 10 步仍有 `next` |
 
-- **一步 = 一次 `attempts` 计数**：与 `c.rec.Attempts` 同步，在 `gateway/dispatch.go` 的尝试循环和 `gateway/websocket.go` 的 `connect`（首轮握手）里，每次尝试结束、`planFailure` 之前记（`gateway/attempt_trail.go` 的 `noteAttempt`；`ms` 因而不含退避等待），提交记录时（`submit`）整理成 `rec.AttemptTrail`。被限流、并发满、排队而没有发出的账号不算尝试，只在 `anomalies.scheduling` 里（§24.6）。插件内部自己的重试不在范围内。WebSocket 后续轮次复用连接，`attempts = 1`，不写。
+- **一步 = 一次 `attempts` 计数**：与 `c.rec.Attempts` 同步，在 `gateway/dispatch.go` 的尝试循环和 `gateway/websocket_upstream.go` 的 `connect`（首轮握手）里，每次尝试结束、`planFailure` 之前记（`gateway/attempt_trail.go` 的 `noteAttempt`；`ms` 因而不含退避等待），提交记录时（`submit`）整理成 `rec.AttemptTrail`。被限流、并发满、排队而没有发出的账号不算尝试，只在 `anomalies.scheduling` 里（§24.6）。插件内部自己的重试不在范围内。WebSocket 后续轮次复用连接，`attempts = 1`，不写。
 
 ### 98.2 接口：`attempt_trail`
 
@@ -7743,7 +7776,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 
 - 起因（ec2pool 测试实例实测）：Sign in with ChatGPT（`chatgpt_siwc`）的 Responses API 对 `stream:true` 返回 SSE 正文，但 `Content-Type` 是 `application/json`。转发按 `Content-Type` 选路，于是走了 JSON 分支：整段缓冲到结束才发给客户端，JSON 用量规则读不到 SSE，`input/output_tokens`、`first_token_ms` 全为 0，计费状态 `free`。
 - 规则：客户端请求是流式的（`c.stream`，或 `streamOnly` 强制流式），上游 2xx 应答的 `Content-Type` 不是 `text/event-stream` 时，网关看正文开头（跳过 UTF-8 BOM 与空白，最多 16 字节）：以 SSE 字段 `data:`、`event:`、`id:`、`retry:` 或注释 `:` 开头就把应答当作 `text/event-stream`，之后的 SSE 转发、用量规则、`streamOnly` 收集、执行路径的缓冲判断都照常。JSON 正文不会以这些开头，所以判断不会误伤；看过的字节留在正文里，只等上游本来就要发的字节。非流式请求、错误应答不做嗅探。
-- 实现：`server/internal/gateway/forward.go` 的 `sniffEventStream`，在 `dispatch.go` 收到 2xx 后调用一次。
+- 实现：`server/internal/gateway/forward.go` 的 `sniffEventStream`，在 `dispatch_send.go` 收到 2xx 后调用一次。
 
 ### 104.2 OpenAI 端点不带 `/v1`
 
@@ -7884,7 +7917,7 @@ type Error string                           // ErrSelf, ErrCycle, ErrTooDeep, Er
 
 - 请求头分层（§84、§86.5、§112.4）：插件的默认头 → 透传（只补没有的：账号 §81 规则、**本字段的透传键**、粘性规则）→ **本字段的设值和 `{unset}`** → 账号参数覆盖（§84）的设置和删除 → 插件的权威头 → 没有 Content-Type 时补默认值。
 - 参数覆盖以本字段解析出的结果为初始请求头状态（同 new-api）：条件可读 `header_override.<名>`，`set_header` 的 `keep_origin` 不覆盖它设的头，`copy_header`、`pass_headers`、`sync_fields` 的 `header:` 源先取它的值再取客户端的，参数覆盖可以再改、再删它设的头。
-- WebSocket 握手同样应用设值和删除，透传键不生效（同 §81）。首轮的请求头覆盖和请求体改写在调用 `Execute` 之前一起完成（`gateway/dispatch.go` 的 `upstreamBody`，握手和首条消息都来自这一次 `Execute`，§112.2）：解析或改写失败时与 HTTP 相同，这个账号换号（`return_error` 带 `skip_retry` 时把错误回给客户端），不发起握手，不冷却账号（转发 V2 起；此前两者分开解析，改写失败由这一轮报告、握手仍带请求头覆盖的决定）。
+- WebSocket 握手同样应用设值和删除，透传键不生效（同 §81）。首轮的请求头覆盖和请求体改写在调用 `Execute` 之前一起完成（`gateway/dispatch_attempt.go` 的 `upstreamBody`，握手和首条消息都来自这一次 `Execute`，§112.2）：解析或改写失败时与 HTTP 相同，这个账号换号（`return_error` 带 `skip_retry` 时把错误回给客户端），不发起握手，不冷却账号（转发 V2 起；此前两者分开解析，改写失败由这一轮报告、握手仍带请求头覆盖的决定）。
 - 预览 `POST /accounts/param-override/preview` 可带 `header_override`，结果的 `set_headers`、`delete_headers` 包含它的决定。
 
 ### 108.3 通用配置项与控制台
@@ -8306,7 +8339,7 @@ WebSocket 的控制帧不能插在一个数据帧中间（RFC 6455 §5.5）：�
 
 ### 112.2 `PlatformService.Execute`：唯一的请求路径
 
-每次尝试（一个账号一次，换号后从头构造）核心调账号类型所属插件的 `Execute`，WebSocket 会话每一轮消息调一次。（协议 3：账号类型对该端点声明 `answer: "plugin"` 时，这次尝试改调 `ExecuteStream`，请求一侧的规则与本小节相同，112.18。）核心在调用之前做完协议转换（`internal/gateway/convert`）、账号模型映射、引用模型映射、强制流式（§83）、`claude_max_tokens`（§84.1）和账号参数覆盖的请求体部分（§84），以及模型可用性预检。两处覆盖改动了请求体时（`gateway/dispatch.go` 的 `upstreamBody`），核心在结果上**再强制一次流式**（覆盖不能把只流式上游的 `stream` 改回假）。2026-11-21 起不再按用量规则检查请求体能否计量（原来的 `meterable` 已删，§120.4）：覆盖加了账号计不了的操作也照常发出，不换号。插件交回的请求体同样不检查（§112.5）。
+每次尝试（一个账号一次，换号后从头构造）核心调账号类型所属插件的 `Execute`，WebSocket 会话每一轮消息调一次。（协议 3：账号类型对该端点声明 `answer: "plugin"` 时，这次尝试改调 `ExecuteStream`，请求一侧的规则与本小节相同，112.18。）核心在调用之前做完协议转换（`internal/gateway/convert`）、账号模型映射、引用模型映射、强制流式（§83）、`claude_max_tokens`（§84.1）和账号参数覆盖的请求体部分（§84），以及模型可用性预检。两处覆盖改动了请求体时（`gateway/dispatch_attempt.go` 的 `upstreamBody`），核心在结果上**再强制一次流式**（覆盖不能把只流式上游的 `stream` 改回假）。2026-11-21 起不再按用量规则检查请求体能否计量（原来的 `meterable` 已删，§120.4）：覆盖加了账号计不了的操作也照常发出，不换号。插件交回的请求体同样不检查（§112.5）。
 
 `ExecuteRequest`（字段 1 `request` 删除并 `reserved`）：
 
@@ -8528,7 +8561,7 @@ SDK 名 `pluginsdk.Fetch`。一个有界、非流式的请求，回答交还插�
 | 任务快照 256 KiB（`protocol.MaxTaskSnapshotBytes`）、清单的计数（`usageStreamEvents` 8 个、`usageRequestFields` 16 条）、KV 自己的规则（单值 64 KiB、一次批量 3 MiB） | 存储格式和清单的规则，不是请求路径的上限 |
 | 一种 token 的计数 0 到 1e12（`core.MaxUsageTokens`，`core.ValidTokenCount` 一处检查：预估、插件上报、附加用量规则、`PriceUsage`、Anthropic 尝试计数）；一条记录的附加项加替换项最多 128 条（`usagerules.MaxAdditionalItems`，结算时 `billing/additional.go` 再查一次） | 钱：超出的读数不是能计价的用量（计价不溢出），按无效用量处理 |
 | 准入估算（余额闸门的 `Precharge`）15 秒（`gateway/precharge.go`） | 钱：准入要读余额（缓存未命中时读数据库，#50 之前是一次账本写入的预扣），数据库挂住时请求以错误结束，不无限等着；不是对上游或插件的时限 |
-| 插件要求按期限停用账号时写库 2 秒（`gateway/dispatch.go` 的 `AutoDisableUntil`） | 不拒绝请求：只限这次写入，写不进记 WARN、账号这次不停用，请求照常走失败处理 |
+| 插件要求按期限停用账号时写库 2 秒（`gateway/dispatch_classify.go` 的 `AutoDisableUntil`） | 不拒绝请求：只限这次写入，写不进记 WARN、账号这次不停用，请求照常走失败处理 |
 | 协议转换下载请求里的媒体 URL（转 Gemini 内联数据）每个文件 60 秒（`gateway/convert_media.go` 的 `mediaDownloadTimeout`，大小由 `media_download_max_mb` 管） | 核心替客户端去取一个由客户端指定的外部地址，不是上游交换；下载失败只让需要它的转换用不了 |
 | 上游 401 后的立即续期（§141.2）：等账号续期锁不另设期限（只随客户端离开结束，锁的有效期 1 分钟是持锁方死掉时的自然上限），续期本身用续期已有的时限（插件调用与上游请求 30 秒，加保存 15 秒，`account/refresh.go` 的 `renewalContext`）；每个请求每个账号一次 | 不是新的请求上限：续期的时限与锁是 §48 续期本来的规则，请求只是等它做完 |
 | 核心 Redis 客户端的读写超时 5 秒、超时和断连自动重试 3 次（go-redis 默认值，`cluster.OpenRedis`；可用 Redis URL 的 `read_timeout`、`write_timeout`、`max_retries` 改） | 不是请求上的写死时限，是存储客户端自己的出错：Redis 卡住（连着但不应答）时约 20 秒报错；连不上时每次重试还要重新拨号（每次最多 5 秒、拨 5 次，URL 的 `dial_timeout` 可改），端口拒绝连接约 2 秒报错，网络丢包最长约 100 秒。读粘性绑定也以此为上界（§15.5）。codex 辅助进程的共享状态没有自己的时限（§157.9），这就是它事实上的上界。不开 `ContextTimeoutEnabled`（会让“CAS 已生效、调用方却以为失败”变多）；管理员配置的响应头超时不要短于“Redis 超时 × 重试次数”（讨论串 #83 S3） |
@@ -9029,7 +9062,7 @@ ALTER TABLE usage_logs
 ### 121.4 模型：客户端模型在工具里
 
 - `convert.ModelLocator`（可选接口，`ModelPath() string`）：转换器把客户端模型放在上游端点 `modelPath` 以外的地方时实现它。生图转换器返回 `tools.0.model`；`addRoute` 在转换路由上用它作 `typeRoute.modelPath`，账号模型映射（`upstreamBody`）因此写进工具，顶层驱动模型不被覆盖。其他转换器不实现，行为不变。
-- 上游模型（所有者 2026-11-19：“上游返回什么就是什么”）：`upstream_model` 记上游应答回显的生图模型（Codex 后端为 `gpt-image-2-codex`）。`convert.ResponseModelLocator`（可选接口，`ResponseModelPaths() (json, sse string)`）说应答里这个模型在哪：生图转换器返回 `tools.0.model`、`response.tools.0.model`。`addRoute` 在转换路由上把上游端点用量规则里 `model` 的路径换成这两个（只换这一项，其余规则与覆盖链不变，规则复制后改，不动平台的），并标记路由 `echoModel`：读到的回显模型覆盖网关按账号映射写的上游模型（`forward`；回显与客户端请求的模型同名时也记回显）。codex 插件在 `meta.client_protocol` 为 `openai.images` 时不上报上游模型（`UpstreamRequest.upstream_model` 为空），否则请求体顶层的驱动模型会覆盖回显（`dispatch.go` 的 `send`）。应答没有回显时按既有规则落下：账号映射过客户端模型时是映射后的名字，没映射时为空。回显模型只进使用记录与统计，不进任何取价路径（121.6）。
+- 上游模型（所有者 2026-11-19：“上游返回什么就是什么”）：`upstream_model` 记上游应答回显的生图模型（Codex 后端为 `gpt-image-2-codex`）。`convert.ResponseModelLocator`（可选接口，`ResponseModelPaths() (json, sse string)`）说应答里这个模型在哪：生图转换器返回 `tools.0.model`、`response.tools.0.model`。`addRoute` 在转换路由上把上游端点用量规则里 `model` 的路径换成这两个（只换这一项，其余规则与覆盖链不变，规则复制后改，不动平台的），并标记路由 `echoModel`：读到的回显模型覆盖网关按账号映射写的上游模型（`forward`；回显与客户端请求的模型同名时也记回显）。codex 插件在 `meta.client_protocol` 为 `openai.images` 时不上报上游模型（`UpstreamRequest.upstream_model` 为空），否则请求体顶层的驱动模型会覆盖回显（`dispatch_send.go` 的 `send`）。应答没有回显时按既有规则落下：账号映射过客户端模型时是映射后的名字，没映射时为空。回显模型只进使用记录与统计，不进任何取价路径（121.6）。
 
 ### 121.5 用量：上游 Responses 端点自己的规则
 
@@ -9859,7 +9892,7 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 
 ### 138.4 实现与测试
 
-`server/internal/gateway/streamhead.go`（`holdStreamHead`、`readStreamHead`，与 §83 共用的 `streamFailure`、`failStream`、`errorEventFailure`）、`sse_reader.go`（`sseReader`：逐个读事件，可留住读过的字节；§83 的 `readStreamOnly` 也改用它），接入点在 `dispatch.go` 的 `collectStreamOnly` 之后。测试 `streamhead_test.go`（测试上游在错误前照真实上游发 `response.in_progress`、`keepalive`、`response.metadata`，错误事件用真实的形状）：开头报错换号后客户端只看到成功的回答、只有一个账号时回 500 和错误体、`response.failed` 带 429 也回 500、开头就结束按传输错误、扣住的开头逐字节转发、开头之后的 `error` 与 `response.failed` 仍在流里、经适配的 Chat Completions 同样回 500、没有输出直接 `response.completed` 的流放行、不先宣布就发 delta 的流放行并逐字节转发、开头的无名错误块回 500、回答一开始就放行（不等后面的流，`io.Pipe`）、`sseReader` 的边界；`usagerules/stream_error_test.go`：原始错误事件被复制留住。扣住阶段的读缓冲是 4 KiB（`headBufferSize`，只是缓冲，超长的行照样整行读）。
+`server/internal/gateway/streamhead.go`（`holdStreamHead`、`readStreamHead`，与 §83 共用的 `streamFailure`、`failStream`、`errorEventFailure`）、`sse_reader.go`（`sseReader`：逐个读事件，可留住读过的字节；§83 的 `readStreamOnly` 也改用它），接入点在 `dispatch_send.go` 的 `collectStreamOnly` 之后。测试 `streamhead_test.go`（测试上游在错误前照真实上游发 `response.in_progress`、`keepalive`、`response.metadata`，错误事件用真实的形状）：开头报错换号后客户端只看到成功的回答、只有一个账号时回 500 和错误体、`response.failed` 带 429 也回 500、开头就结束按传输错误、扣住的开头逐字节转发、开头之后的 `error` 与 `response.failed` 仍在流里、经适配的 Chat Completions 同样回 500、没有输出直接 `response.completed` 的流放行、不先宣布就发 delta 的流放行并逐字节转发、开头的无名错误块回 500、回答一开始就放行（不等后面的流，`io.Pipe`）、`sseReader` 的边界；`usagerules/stream_error_test.go`：原始错误事件被复制留住。扣住阶段的读缓冲是 4 KiB（`headBufferSize`，只是缓冲，超长的行照样整行读）。
 
 ### 138.5 转换路由（Gemini 上游）扣到首个内容（2026-12-02，讨论串 #14 / #21 用户定“MALFORMED_FUNCTION_CALL 等异常和空回复按可重试处理，还没写出内容时换号；promptFeedback 拦截不重试，按 refusal”；无迁移；插件协议、Host API、清单不变）
 
@@ -9876,7 +9909,7 @@ ChatGPT（Codex）上游常先回 200，发出 `response.created`、`response.in
 - 写出内容之后的失败照旧（§14 / CONVERT-MATRIX §9.5）：Anthropic 客户端收到 `api_error` 错误事件、没有 `message_stop`，使用记录记失败，不换号。
 - promptFeedback 拦截与安全类结束原因不是失败：转换器写出 `refusal`（无内容时补一句说明文字），算内容，不扣、不重试。
 - 上限：扣住没有写死的时间或大小上限（§112.16），只受管理员配置的流式空闲超时和上游整体超时约束。
-- 实现：`server/internal/gateway/convert_head.go`（`holdConvertedHead`、`readConvertedHead`、`holdConvertedJSON`、`failedAnswer`），接入点在 `dispatch.go` 的 `holdStreamHead` 之后；`convert.HeadReporter`（`convert.go`），`writerBase` 记录是否写出内容（`write.go`），`pairStream`、`composedStream` 实现它。测试 `convert_head_test.go`（真实转换器 + 两个 Gemini 账号：MALFORMED_FUNCTION_CALL 与空回复在流式、非流式下换号成功；写出内容后不重试；推理之后的失败不重试；两个账号都失败时回 502 的 Anthropic 错误；空流与流内 429 的分类）、`convert/head_test.go`。
+- 实现：`server/internal/gateway/convert_head.go`（`holdConvertedHead`、`readConvertedHead`、`holdConvertedJSON`、`failedAnswer`），接入点在 `dispatch_send.go` 的 `holdStreamHead` 之后；`convert.HeadReporter`（`convert.go`），`writerBase` 记录是否写出内容（`write.go`），`pairStream`、`composedStream` 实现它。测试 `convert_head_test.go`（真实转换器 + 两个 Gemini 账号：MALFORMED_FUNCTION_CALL 与空回复在流式、非流式下换号成功；写出内容后不重试；推理之后的失败不重试；两个账号都失败时回 502 的 Anthropic 错误；空流与流内 429 的分类）、`convert/head_test.go`。
 
 ## 139. 插件的 `client_status` 是上游错误回答的回复状态（2026-11-25，所有者要求 codex 把 `server_is_overloaded` 回成 529；无迁移；插件协议、Host API 不变）
 
@@ -10294,7 +10327,7 @@ Anthropic Messages 客户端经 Gemini 账号时，历史里的 gts1 签名回�
 
 ### 147.1 `answer` 与六段
 
-`answer{Status, Header, Body, Source}` 是“账号类型声明协议 Q 的回答”：Q 的 SSE 或 JSON 字节。`Source` 为 `answerPassthrough`（上游发来的）或 `answerPlugin`（账号插件写的，经 `ExecuteStream`，§151），只用于日志和审计，不改变管线。`dispatch.go` 在拿到 2xx 上游回答后用 `passthroughAnswer` 包成 `answer`，之后的函数都只认它，不再认 `*http.Response`。
+`answer{Status, Header, Body, Source}` 是“账号类型声明协议 Q 的回答”：Q 的 SSE 或 JSON 字节。`Source` 为 `answerPassthrough`（上游发来的）或 `answerPlugin`（账号插件写的，经 `ExecuteStream`，§151），只用于日志和审计，不改变管线。`dispatch_send.go` 在拿到 2xx 上游回答后用 `passthroughAnswer` 包成 `answer`，之后的函数都只认它，不再认 `*http.Response`。
 
 | 段 | 做什么 | 位置 |
 |---|---|---|
@@ -10795,7 +10828,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - **使用记录**：每轮一条，`protocol = openai.responses_ws`、`upstream_protocol` = 实际上游协议、`conversion.hops = ["openai.responses_ws", <上游>]`。
 - **不做**：任何协议 → `openai.responses_ws` 上游；HTTP 客户端 → WebSocket 上游。声明 WebSocket 的类型都同时声明 HTTP Responses，没有只能走 WebSocket 的上游。插件转换器也不能声明 WebSocket 协议（154.7）。
 
-### 154.4 计数：原生 → 转换计数 → 本地估算（`gateway/routing.go`、`dispatch.go`、`count_local.go`，CONVERT-MATRIX §8、§9.13）
+### 154.4 计数：原生 → 转换计数 → 本地估算（`gateway/routing.go`、`dispatch_attempt.go`、`count_local.go`，CONVERT-MATRIX §8、§9.13）
 
 - **路由顺序**：每个类型一条路由，取第一种能建的：原生计数端点；经转换到类型声明的另一个计数协议（`anthropic.count_tokens` ↔ `gemini.count_tokens`，fair）；能服务同族生成协议时的本地估算（`local`）。`core.convertible` 不再排除计数端点，能否配对由注册表按任务判断。
 - **`cross` 规则**：转换计数路由的 `cross` 看类型是否声明了同族生成协议（`call.crossesTo` → `core.CrossProtocol`），不是有转换器就算，与 local 路由、账号模块 `typeProtocols` 一致。计数协议仍不单独开放，跟随同族生成协议（§110.2）。例：声明 `gemini.generate` 与 `anthropic.count_tokens`、没声明 `gemini.count_tokens` 的类型（newapi），Gemini 计数请求经转换发往 Anthropic 计数端点，服务 Gemini 的账号都可用，不会 404。
@@ -11735,7 +11768,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 - 绕过这些服务直接改库（运维 SQL、测试夹具）的，要自己调用 `InvalidateAPIKeys`，或等保留时间过去。
 - 删掉了从未被写入的 Redis 键 `apikey:{sha256}` 的清理代码（§7 的那一行同时删除），`apikey.New`、`group.New` 不再接收 Redis 客户端。
 
-**WebSocket**：握手鉴权一次；之后每轮的重新鉴权（`gateway/websocket.go` 的 `refresh`）读同一个缓存，命中时不查库。失效到来后，下一轮重新读库，按现有规则拒绝（401/403 以 1008 关闭，换了分组以 1012 关闭）。网关代码没有变化。
+**WebSocket**：握手鉴权一次；之后每轮的重新鉴权（`gateway/websocket_turn.go` 的 `refresh`）读同一个缓存，命中时不查库。失效到来后，下一轮重新读库，按现有规则拒绝（401/403 以 1008 关闭，换了分组以 1012 关闭）。网关代码没有变化。
 
 **测试**：`apikey/cache_test.go`（`TestDropIfExhausted` 用尽立即失效、未用尽不失效，`TestCacheReadDetachedButBounded` 读库脱离请求但有时限，命中不查库、未广播的写入到期后生效、额度 Key 2 秒、撤销禁用与停用用户立即拒绝且只失效该用户、跨节点广播与重连、代次防回填、负缓存与新建、singleflight、WebSocket 多轮只读一次且失效后下一轮被拒、LRU 淘汰）；`iam/users_apikeys_test.go`、`segment/keys_test.go`、`group/group_test.go`（各写入点失效）。
 

@@ -105,7 +105,7 @@
   - `openai_chat_responses.go`：chat → responses，宽松（§83.2），1900 行，手写 SSE 转换。
 - `protocol-codec`（包 `apicompat`，2026-10 为 ccgateway 引入）：`AnthropicToResponses`、`AnthropicToChatCompletionsRequest`、`ResponsesToChatCompletionsRequest`、`ChatCompletionsToResponses`、各自的响应与流状态机。除 `strict` 引用 `AnthropicToResponsesResponse` / `ResponsesToChatCompletions` 外**没有任何调用方**。带 codex/DeepSeek 特化（强制 `parallel_tool_calls`、`verbosity: medium`、按模型名丢 `temperature`、namespace/tool_search、推理缓存），并且静默丢字段——§83.2 已因此决定不复用。
 - 路由 `gateway/routing.go`：`planRoutes` 先加原生路由，再对每个账号类型 `addConvertedRoute`：按 `b.Type.Platforms` 顺序、平台端点顺序找**第一个**能转换的端点（“first match”），不看质量。转换在 `attempt` 里懒执行（`typeRoute.upstreamBody`），`RequestError` 直接 `attemptReturn`（已计 1 次尝试，不再试别的类型，见 `strict_conversion_admission_test.go`）；其他转换错误 `attemptFailover`，之后 `usable()` 跳过同类型账号。
-- 调度 `dispatch.go` `pick`：所有路由类型的账号混在一起按 priority → 加权随机，原生和转换不分先后（§12 写的“原生优先”只体现在列表顺序）。
+- 调度 `dispatch_pick.go` `pick`：所有路由类型的账号混在一起按 priority → 加权随机，原生和转换不分先后（§12 写的“原生优先”只体现在列表顺序）。
 - 使用记录：`usage_logs.protocol`（客户端）、`upstream_protocol`、`anomalies`（扁平字符串 JSON，含 `failure_policy`、`availability` 两个 trace）。没有转换相关字段。
 - count_tokens：`anthropic.count_tokens`、`gemini.count_tokens` 两个端点（billing free）；`tokenCounting()` 时不占并发、RPM/TPM、额度，不写粘性。没有本地估算路径；不支持计数端点的类型不服务它。`internal/tokenizer`（tiktoken o200k/cl100k，`Count(ctx, text, enc)`）已用于预扣估算（`prompt_count.go`、`extractPromptText`）。
 - 设置：网关设置行 `gateway`（`gateway/settings.go` `GatewaySettings`，`GET/PUT /settings/gateway`，控制台 `GatewaySettingsCard.vue`）。SSRF 检查在 `internal/netguard`（`gateway/ssrf.go` 调用）。

@@ -1,21 +1,19 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { api } from '@sub2api/host'
 import { fetchAllPages, fetchFirstPage } from '@/composables/lookups'
 import {
+  SAutoRefresh,
   SStatusBadge,
   SDateTime,
   SBadge,
   SBulkBar,
   SButton,
-  SChoiceCards,
   SDropdown,
-  SField,
   SHint,
   SInput,
-  SFormModal,
   SPageHeader,
   SPagination,
   SSelect,
@@ -23,20 +21,19 @@ import {
   STable,
   confirm,
   toast,
-  type ChoiceOption,
   type MenuAction,
   type TableColumn
 } from '@sub2api/ui'
 import type { Role, User } from '@/api/types'
 import { deleteWithConfirm, useStatusOptions } from '@/composables/crud'
 import { activeFilterCount, filterFlag, useList } from '@/composables/useList'
+import { useListRefresh } from '@/composables/useListRefresh'
 import { useSelection } from '@/composables/useSelection'
-import { DEFAULT_ROLE, SUPPLIER_ROLE, isPlainUser, useAssignableRoles, withSupplierUser } from '@/composables/useAssignableRoles'
+import { isPlainUser, useAssignableRoles } from '@/composables/useAssignableRoles'
 import { useScope } from '@/composables/useScope'
 import { useAuthStore } from '@/stores/auth'
 import { lt } from '@/i18n'
 import { notifyError } from '@/utils/errors'
-import { applyFormError } from '@/utils/formErrors'
 import { formatMoney } from '@/utils/format'
 import EntityPicker from '@/components/EntityPicker.vue'
 import UserRef from '@/components/entity/UserRef.vue'
@@ -45,10 +42,12 @@ import AdjustBalanceModal from '@/views/ledger/AdjustBalanceModal.vue'
 import ResetPasswordDialog from './ResetPasswordDialog.vue'
 import TransferSuperAdminDialog from './TransferSuperAdminDialog.vue'
 import UserCreateDialog from './UserCreateDialog.vue'
+import UserEditModal from './UserEditModal.vue'
+import UserLimitsCell from './UserLimitsCell.vue'
 import UserPricingDrawer from './UserPricingDrawer.vue'
+import UserRolesModal from './UserRolesModal.vue'
 import UserSegmentMoveDialog from './UserSegmentMoveDialog.vue'
 import { segmentFilterOptions, useNamedSegments } from './userSegments'
-import { OWNER_ERRORS } from './userOwner'
 import { useScopeLabels } from '@/components/permission/scopeLabels'
 import { P, type PermRef } from '@/generated/permissions'
 
@@ -111,17 +110,16 @@ const columns = computed<TableColumn[]>(() => {
   ]
   if (showBalance.value) cols.push({ key: 'balance', label: t('users.balance'), align: 'right', mobile: 'meta' })
   cols.push(
+    { key: 'limits', label: t('users.limits.column'), mobile: 'meta', mobileSpan: 2, nowrap: true },
     { key: 'status', label: t('common.status'), mobile: 'status' },
-    { key: 'last_login_at', label: t('users.lastLogin'), mobile: 'meta' },
-    { key: 'created_at', label: t('common.createdAt') },
+    { key: 'last_login_at', label: t('users.lastLogin'), mobile: 'meta', defaultHidden: true },
+    { key: 'created_at', label: t('common.createdAt'), defaultHidden: true },
     { key: 'actions', label: t('common.actions'), align: 'right' }
   )
   return cols
 })
 
 const statusFilterOptions = useStatusOptions(true)
-const statusOptions = useStatusOptions()
-
 
 const roleOptions = computed(() => [
   { value: '', label: t('users.allRoles') },
@@ -212,124 +210,21 @@ function openCreate() {
 
 const editUser = ref<User | null>(null)
 const editOpen = ref(false)
-const saving = ref(false)
-const editErrors = ref<Record<string, string>>({})
-const editForm = reactive({ display_name: '', status: 'active', owner_id: '', overdraft_limit: '' })
-/** The overdraft limit read from the user detail (the list does not carry it); null until read, and then not sent. */
-const editOverdraft = ref<string | null>(null)
-// Naming the owner takes user:update over every user; a team holder's users stay under it.
-const canSetOwner = computed(() => auth.has(P.UserUpdate))
-// A non-negative decimal with at most 8 decimals (CONTRACTS §165).
-const OVERDRAFT = /^\d+(\.\d{1,8})?$/
 
 function openEdit(u: User) {
   editUser.value = u
-  Object.assign(editForm, { display_name: u.display_name, status: u.status, owner_id: u.owner_id ? String(u.owner_id) : '' })
-  editErrors.value = {}
   editOpen.value = true
-  loadOverdraft(u.id)
-}
-
-async function loadOverdraft(id: number) {
-  editOverdraft.value = null
-  editForm.overdraft_limit = ''
-  try {
-    const d = await api.get<User>(`/users/${id}`)
-    if (editUser.value?.id !== id) return
-    editOverdraft.value = d?.overdraft_limit == null ? '' : String(d.overdraft_limit)
-    editForm.overdraft_limit = editOverdraft.value
-  } catch (e) {
-    notifyError(e)
-  }
-}
-
-/** The overdraft limit to send: undefined when unread or unchanged, null to follow the global default; an invalid value sets the field error. */
-function overdraftBody(): string | null | undefined {
-  const v = editForm.overdraft_limit.trim()
-  if (editOverdraft.value === null || v === editOverdraft.value) return undefined
-  if (v === '') return null
-  if (!OVERDRAFT.test(v)) editErrors.value = { ...editErrors.value, overdraft_limit: t('users.overdraftInvalid') }
-  return v
-}
-
-async function submitEdit() {
-  if (!editUser.value) return
-  saving.value = true
-  editErrors.value = {}
-  // Sent only when changed; 0 takes the owner away.
-  const owner = Number(editForm.owner_id) || 0
-  const overdraft = overdraftBody()
-  if (editErrors.value.overdraft_limit) {
-    saving.value = false
-    return
-  }
-  try {
-    await api.patch(`/users/${editUser.value.id}`, {
-      display_name: editForm.display_name.trim(),
-      status: editForm.status,
-      owner_id: canSetOwner.value && owner !== (editUser.value.owner_id ?? 0) ? owner : undefined,
-      overdraft_limit: overdraft
-    })
-    toast(t('common.updated'), 'success')
-    editOpen.value = false
-    list.reload()
-  } catch (e) {
-    applyFormError(e, editErrors, OWNER_ERRORS)
-  } finally {
-    saving.value = false
-  }
 }
 
 // ------------------------------------------------------------------ roles
 
 const rolesOpen = ref(false)
 const rolesUser = ref<User | null>(null)
-const rolesSel = ref<ChoiceOption['value'][]>([])
-
-// The managed roles, plus the roles the user holds that are not: those stay
-// checked and locked and go back unchanged (the server checks the difference).
-// A managed role the caller may not grant can be kept but not added.
-const roleChoices = computed<ChoiceOption[]>(() => {
-  const held = rolesUser.value?.roles || []
-  const locked = held.filter((k) => !managed.get(k))
-  return [
-    ...managed.roles.value.map((r) => ({
-      value: r.key,
-      label: lt(r.name) || r.key,
-      description: r.grantable ? undefined : t('users.roleNotGrantable', { keys: [...(r.missing || []), ...(r.missing_assignable || [])].join(', ') || r.key }),
-      disabled: !r.grantable && !held.includes(r.key)
-    })),
-    ...locked.map((k) => ({ value: k, label: roleName(k), description: t('users.roleLocked'), disabled: true }))
-  ]
-})
 
 function openRoles(u: User) {
   rolesUser.value = u
-  rolesSel.value = [...(u.roles || [])]
   loadRoles()
-  void managed.load()
   rolesOpen.value = true
-}
-
-/** Checking supplier checks the default role with it, as when creating a user. */
-function setRolesSel(v: ChoiceOption['value'][]) {
-  const added = v.includes(SUPPLIER_ROLE) && !rolesSel.value.includes(SUPPLIER_ROLE)
-  rolesSel.value = added ? withSupplierUser(v.map(String), managed.assignable(DEFAULT_ROLE)) : v
-}
-
-async function submitRoles() {
-  if (!rolesUser.value) return
-  saving.value = true
-  try {
-    await api.put(`/users/${rolesUser.value.id}/roles`, { role_keys: rolesSel.value.map(String) })
-    toast(t('common.updated'), 'success')
-    rolesOpen.value = false
-    list.reload()
-  } catch (e) {
-    notifyError(e)
-  } finally {
-    saving.value = false
-  }
 }
 
 // ------------------------------------------------------------------ groups and pricing
@@ -363,6 +258,12 @@ function openPassword(u: User) {
   passwordOpen.value = true
 }
 
+// ------------------------------------------------------------------ live refresh
+
+/** An open dialog holds the timer: each works on the row it was opened from. */
+const dialogs = [createOpen, editOpen, rolesOpen, pricingOpen, balanceOpen, passwordOpen, transferOpen, moveOpen]
+const { seconds: refreshSeconds, manual: manualRefreshing, loading: tableLoading, refreshAll } = useListRefresh({ list, paused: () => dialogs.some((d) => d.value) })
+
 // ------------------------------------------------------------------ delete
 
 function remove(u: User) {
@@ -374,6 +275,7 @@ function remove(u: User) {
   <div>
     <SPageHeader :title="t('users.title')" :description="t('users.description')" :filters-active-count="activeFilterCount(list.filters)">
       <template #actions>
+        <SAutoRefresh v-model="refreshSeconds" button :loading="manualRefreshing" @refresh="refreshAll" />
         <SButton v-if="auth.hasAction(P.UserCreate)" variant="primary" icon="plus" @click="openCreate">{{ t('users.create') }}</SButton>
       </template>
       <template #filters-primary>
@@ -403,7 +305,19 @@ function remove(u: User) {
       <SButton size="sm" variant="primary" data-testid="user-bulk-move" @click="moveOpen = true">{{ t('users.move.action') }}</SButton>
     </SBulkBar>
 
-    <STable v-model:selected="selectionKeys" card :selectable="canManageSegments" :columns="columns" :rows="list.items.value" :loading="list.loading.value" :error="list.error.value" @retry="list.reload">
+    <STable
+      v-model:selected="selectionKeys"
+      class="users-table"
+      card
+      dense
+      column-settings-key="users"
+      :selectable="canManageSegments"
+      :columns="columns"
+      :rows="list.items.value"
+      :loading="tableLoading"
+      :error="list.error.value"
+      @retry="list.reload"
+    >
       <template #cell-email="{ row }">
         <span class="font-medium text-fg">{{ row.email }}</span>
         <SBadge v-if="isSuper(row)" tone="accent" size="xs" class="ms-2" data-testid="super-admin-badge">{{ t('users.superAdminBadge') }}</SBadge>
@@ -421,6 +335,7 @@ function remove(u: User) {
       <template #cell-balance="{ row }">
         <span class="font-mono">{{ formatMoney(row.balance) }}</span>
       </template>
+      <template #cell-limits="{ row }"><UserLimitsCell :user="row" /></template>
       <template #cell-status="{ row }">
         <SStatusBadge :status="row.status" />
       </template>
@@ -441,42 +356,9 @@ function remove(u: User) {
     <!-- create -->
     <UserCreateDialog v-model:open="createOpen" :roles="roles" @created="list.reload()" />
 
-    <!-- edit -->
-    <SFormModal v-model:open="editOpen" :title="t('users.editTitle', { name: editUser?.email || '' })" :loading="saving" @submit="submitEdit">
-        <SField :label="t('users.displayName')" :error="editErrors.display_name">
-          <SInput v-model="editForm.display_name" />
-        </SField>
-        <SField :label="t('common.status')" :error="editErrors.status">
-          <SSelect v-model="editForm.status" :options="statusOptions" />
-        </SField>
-        <SField v-if="canSetOwner" :label="t('users.owner')" :hint="t('users.ownerHint')" :error="editErrors.owner_id">
-          <EntityPicker v-model:id="editForm.owner_id" kind="user" :exclude="editUser ? [editUser.id] : []" data-testid="user-edit-owner" />
-        </SField>
-        <SField :label="t('users.overdraftLimit')" :hint="t('users.overdraftLimitHint')" :error="editErrors.overdraft_limit">
-          <SInput
-            v-model="editForm.overdraft_limit"
-            mono
-            inputmode="decimal"
-            :suffix="t('common.usd')"
-            :placeholder="t('users.overdraftFollowGlobal')"
-            :disabled="editOverdraft === null"
-            data-testid="user-edit-overdraft"
-          />
-        </SField>
-    </SFormModal>
-
-    <!-- roles -->
-    <SFormModal v-model:open="rolesOpen" :title="t('users.assignRolesTitle', { name: rolesUser?.email || '' })" :loading="saving" :enter-submit="false" @submit="submitRoles">
-      <SChoiceCards v-if="roleChoices.length" :model-value="rolesSel" multiple :cols="1" :options="roleChoices" :aria-label="t('users.roles')" data-testid="user-roles-choices" @update:model-value="setRolesSel($event as ChoiceOption['value'][])">
-        <template v-for="o in roleChoices" :key="o.value" #[`option-${o.value}`]>
-          <span class="mt-1 flex items-center gap-2">
-            <SHint inline size="xs" class="font-mono">{{ o.value }}</SHint>
-            <SBadge v-if="roles.find((r) => r.key === o.value)?.superuser" size="xs" tone="accent">{{ t('users.superuser') }}</SBadge>
-          </span>
-        </template>
-      </SChoiceCards>
-      <SHint v-else>{{ t('users.noManagedRoles') }}</SHint>
-    </SFormModal>
+    <!-- edit, roles -->
+    <UserEditModal v-model:open="editOpen" :user="editUser" @saved="list.reload()" />
+    <UserRolesModal v-model:open="rolesOpen" :user="rolesUser" :roles="roles" :role-name="roleName" @saved="list.reload()" />
 
     <!-- move to a user group -->
     <UserSegmentMoveDialog v-if="canManageSegments" v-model:open="moveOpen" :users="selection.rows.value" @done="onMoved" />
@@ -492,3 +374,10 @@ function remove(u: User) {
     <AdjustBalanceModal v-model:open="balanceOpen" :user-id="balanceUser?.id ?? null" :current-balance="balanceUser?.balance" @done="list.reload()" />
   </div>
 </template>
+
+<style scoped>
+/* The default columns fit a 1680 px screen beside the open sidebar without scrolling. */
+.users-table :deep(.table-dense :is(th, td)) {
+  padding-inline: 0.375rem;
+}
+</style>
