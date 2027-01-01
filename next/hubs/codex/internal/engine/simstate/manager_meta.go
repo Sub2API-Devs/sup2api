@@ -163,7 +163,7 @@ func syncPreparedPendingTurn(in PrepareInput, meta *ThreadMeta, pm *PreparedMeta
 }
 
 func applyMetaContinuationRestore(in PrepareInput, meta *ThreadMeta, pm *PreparedMeta, out *PrepareOutput) {
-	if !in.IsPrewarm && in.IsToolContinuation && in.SynthesizedTurnUUID && meta.LastTurnID != "" {
+	if !in.IsPrewarm && in.IsToolContinuation && in.SynthesizedTurnUUID && meta.LastTurnID != "" && in.Held.keeps(meta.LastFinalThreadID) {
 		pm.FinalTurnID = meta.LastTurnID
 		out.PoolDecision.TurnID = meta.LastTurnID
 		out.PoolDecision.RootTurnID = cmp.Or(meta.LastRootTurnID, meta.LastTurnID)

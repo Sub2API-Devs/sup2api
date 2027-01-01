@@ -248,6 +248,7 @@ func buildPrepareInput(
 				ForceSalted:                 forceSalted,
 				OwnerPrechecked:             true,
 				CallerScope:                 callerScope,
+				Held:                        heldThread(req.held),
 			},
 		},
 		TurnAuthInput:        buildTurnAuthInput(req.Account, req.Credentials, agent, ids.InstallationID),
