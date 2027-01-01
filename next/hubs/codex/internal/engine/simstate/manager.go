@@ -53,7 +53,6 @@ type PrepareTurnContext struct {
 	HasClientPredecessorRespIDs bool
 	RawGuardianParentRespID     string
 	CallerScope                 string `json:"caller_scope,omitempty"`
-	Held                        *HeldThread
 }
 
 // PrepareInput supplies pure distributed runtime-state inputs to Manager.PrepareTurnState.

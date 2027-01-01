@@ -73,6 +73,15 @@ func NormalizePlanType(s string) string { return codexprim.NormalizePlanType(s) 
 // AccountInstallationID derives a per-process salted UUIDv4 fallback installation ID for id.
 func AccountInstallationID(id int64) string { return codexprim.AccountInstallationID(id) }
 
+func resolveWSFrameLineageOverride(handshake *WSHandshakeLineage, matchTurn1 bool) *wiredisguise.LineageOverride {
+	ov := handshake.ToLineageOverride(matchTurn1)
+	if ov != nil && !matchTurn1 && ov.WindowID == "" && handshake != nil && handshake.WindowID != "" {
+		ov.WindowNumber = handshake.WindowNumber
+		ov.WindowID = handshake.WindowID
+	}
+	return ov
+}
+
 // DistributedLocker provides optional Valkey-backed distributed mutual exclusion across instances.
 type DistributedLocker interface {
 	TryLock(ctx context.Context, name string, ttl time.Duration) (unlock func(context.Context), ok bool, err error)

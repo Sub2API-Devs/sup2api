@@ -30,14 +30,11 @@ type WSHandshakeLineage struct {
 	ParentTurnID    string
 	Subagent        string
 	IsPrewarm       bool
-
-	names               conversationNames
-	turnStateSuppressed bool
 }
 
 // ToLineageOverride converts WSHandshakeLineage into a wiredisguise.LineageOverride.
-// When includeTurn is false (Frame #2+ or prewarm handshake), the thread, session,
-// prompt_cache_key and window are kept and subsequent turns derive fresh turn_id values.
+// When includeTurn is false (Frame #2+ or prewarm handshake), only thread/session
+// affinity is preserved so subsequent turns derive fresh turn_id values.
 func (l *WSHandshakeLineage) ToLineageOverride(includeTurn bool) *wiredisguise.LineageOverride {
 	if l == nil || strings.TrimSpace(l.ThreadID) == "" {
 		return nil
@@ -47,14 +44,14 @@ func (l *WSHandshakeLineage) ToLineageOverride(includeTurn bool) *wiredisguise.L
 		ThreadID:        strings.TrimSpace(l.ThreadID),
 		SessionID:       strings.TrimSpace(l.SessionID),
 		HeaderSessionID: strings.TrimSpace(l.HeaderSessionID),
-		PromptCacheKey:  strings.TrimSpace(l.PromptCacheKey),
-		WindowNumber:    l.WindowNumber,
-		WindowID:        strings.TrimSpace(l.WindowID),
-		ParentThreadID:  strings.TrimSpace(l.ParentThreadID),
-		Subagent:        strings.TrimSpace(l.Subagent),
 	}
 	if includeTurn {
+		ov.PromptCacheKey = strings.TrimSpace(l.PromptCacheKey)
+		ov.WindowNumber = l.WindowNumber
+		ov.WindowID = strings.TrimSpace(l.WindowID)
 		ov.ContextWindowID = strings.TrimSpace(l.ContextWindowID)
+		ov.ParentThreadID = strings.TrimSpace(l.ParentThreadID)
+		ov.Subagent = strings.TrimSpace(l.Subagent)
 		if !l.IsPrewarm {
 			ov.TurnID = strings.TrimSpace(l.TurnID)
 			ov.RootTurnID = strings.TrimSpace(l.RootTurnID)
@@ -77,7 +74,7 @@ func applyPinnedHandshakeLineage(ids wiredisguise.TurnIdentity, ov wiredisguise.
 	if s := strings.TrimSpace(ov.HeaderSessionID); s != "" {
 		ids.HeaderSessionID = s
 	}
-	if s := strings.TrimSpace(ov.PromptCacheKey); s != "" {
+	if s := strings.TrimSpace(ov.PromptCacheKey); s != "" && ids.PromptCacheKey == "" {
 		ids.PromptCacheKey = s
 	}
 	if ov.WindowID != "" {
@@ -118,9 +115,9 @@ func applyPinnedHandshakeLineage(ids wiredisguise.TurnIdentity, ov wiredisguise.
 	return ids
 }
 
-func captureWSHandshakeLineage(ids wiredisguise.TurnIdentity, env wiredisguise.InboundEnvelope) WSHandshakeLineage {
+func captureWSHandshakeLineage(ids wiredisguise.TurnIdentity, isPrewarm bool) WSHandshakeLineage {
 	turnID, rootTurn, parentTurn := ids.TurnID, ids.SaltedRootTurn, ids.SaltedParentTurn
-	if env.IsPrewarm {
+	if isPrewarm {
 		turnID, rootTurn, parentTurn = "", "", ""
 	}
 	return WSHandshakeLineage{
@@ -137,10 +134,7 @@ func captureWSHandshakeLineage(ids wiredisguise.TurnIdentity, env wiredisguise.I
 		ParentThreadID:  ids.SaltedParentThread,
 		ParentTurnID:    parentTurn,
 		Subagent:        ids.Subagent,
-		IsPrewarm:       env.IsPrewarm,
-
-		names:               namesOf(env),
-		turnStateSuppressed: ids.SuppressInboundTurnState,
+		IsPrewarm:       isPrewarm,
 	}
 }
 

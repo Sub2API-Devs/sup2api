@@ -163,7 +163,6 @@ func buildPoolResolveParams(
 		ThreadSource:          strings.TrimSpace(in.ThreadSource),
 		CallerScope:           strings.TrimSpace(in.CallerScope),
 		PrevLineage:           prevTurn,
-		Held:                  in.Held,
 	}
 }
 
@@ -266,7 +265,7 @@ func (m *Manager) restoreContinuationFromPrefetchedMeta(
 		return prevTurn, "", ""
 	}
 	var preMeta ThreadMeta
-	if json.Unmarshal(rawPreMeta, &preMeta) != nil || preMeta.LastIsPrewarm || preMeta.LastTurnID == "" || !in.Held.keeps(preMeta.LastFinalThreadID) {
+	if json.Unmarshal(rawPreMeta, &preMeta) != nil || preMeta.LastIsPrewarm || preMeta.LastTurnID == "" {
 		return prevTurn, "", ""
 	}
 	turnMatches := in.SynthesizedTurnUUID ||
