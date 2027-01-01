@@ -1,4 +1,4 @@
-import type { UsageOverview } from '@/api/types'
+import type { RateLive, UsageOverview } from '@/api/types'
 import { formatTokens, num } from '@/components/stats/stats'
 import { formatNumber } from '@/utils/format'
 
@@ -13,10 +13,10 @@ export interface ThroughputFigures {
 
 /**
  * Throughput of an overview: the last minute and the requests in flight when
- * the server has them live, else the average of the last 5 minutes.
+ * they are live (the overview's counters unless given newer ones), else the
+ * average of the last 5 minutes.
  */
-export function throughputFigures(overview: UsageOverview | null, t: Translate): ThroughputFigures {
-  const live = overview?.live
+export function throughputFigures(overview: UsageOverview | null, t: Translate, live: RateLive | null | undefined = overview?.live): ThroughputFigures {
   if (live) {
     return {
       value: t('dashboard.user.rpm', { n: formatNumber(live.rpm) }),

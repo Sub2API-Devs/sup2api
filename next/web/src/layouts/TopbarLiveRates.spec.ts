@@ -7,9 +7,10 @@ import { provideViewport } from '@sub2api/ui'
 import { i18n } from '@/i18n'
 import type { Me, RateLive, UsageLive } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
+import { LIVE_RATES_POLL_MS, LIVE_RATES_TIMEOUT_MS } from '@/stores/liveRates'
 import AppLayout from './AppLayout.vue'
 import AppTopbar from './AppTopbar.vue'
-import TopbarLiveRates, { LIVE_RATES_POLL_MS } from './TopbarLiveRates.vue'
+import TopbarLiveRates from './TopbarLiveRates.vue'
 
 const api = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('@sub2api/host', async (original) => ({ ...(await original<object>()), api }))
@@ -17,7 +18,7 @@ vi.mock('@/stores/plugins', () => ({ usePluginStore: () => ({ refresh: () => Pro
 enableAutoUnmount(afterEach)
 
 const LIVE: RateLive = { concurrency: 3, rpm: 19, tpm: 99300 }
-const HINT = '全站实时：当前在途并发 · 近 1 分钟请求 / Token 速率'
+const HINT = 'TPM 统计近 1 分钟内结束的请求的非缓存输入 + 输出，不含进行中的请求和缓存 Token。'
 const PILL = '[data-testid="topbar-live-rates"]'
 
 /** What GET /usage/live answers next; every other path answers nothing. */
@@ -92,7 +93,7 @@ describe('who sees the live rates', () => {
     expect(balance.attributes('aria-label')).toMatch(/^余额 \S*853,423\.06$/)
     expect(balance.text()).toBe(balance.attributes('aria-label'))
     expect(wrapper.get('[data-testid="topbar-balance-label"]').classes()).toEqual(['hidden', 'xl:inline'])
-    expect(wrapper.get('[data-testid="topbar-email"]').classes()).toContain('xl:block')
+    expect(wrapper.get('[data-testid="topbar-email"]').classes()).toContain('2xl:block')
     expect(figures(wrapper)).toEqual(['3', '19', '99.3K'])
   })
 
@@ -150,7 +151,7 @@ describe('figures', () => {
     await vi.advanceTimersByTimeAsync(150)
     expect(detail()!.textContent).toContain('Site live throughput')
     expect(detail()!.textContent).toContain('Requests / min (RPM)')
-    expect(detail()!.textContent).toContain('Site-wide live: in-flight concurrency · last-minute request / token rate')
+    expect(detail()!.textContent).toContain('TPM counts uncached input + output tokens of requests finished in the last minute, excluding in-flight requests and cached tokens.')
   })
 
   it('shows a quiet site as 0', async () => {
@@ -179,6 +180,7 @@ describe('polling', () => {
   it('reads every 5 s, never two at once, and keeps the last figures meanwhile', async () => {
     expect(LIVE_RATES_POLL_MS).toBe(5000)
     const wrapper = await mountPill()
+    expect(api.get).toHaveBeenCalledWith('/usage/live', undefined, { timeoutMs: LIVE_RATES_TIMEOUT_MS })
     let release: (v: UsageLive) => void = () => {}
     answer.mockImplementationOnce(() => new Promise((r) => (release = r)))
     await vi.advanceTimersByTimeAsync(4999)
@@ -195,14 +197,13 @@ describe('polling', () => {
     expect(answer).toHaveBeenCalledTimes(3)
   })
 
-  it('asks nothing while the page is hidden and at once when it is shown again', async () => {
+  it('skips the reads due while the page is hidden and makes one up when it is shown again', async () => {
     const wrapper = await mountPill()
     await vi.advanceTimersByTimeAsync(1000)
     setVisibility('hidden')
-    await flushPromises()
-    expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(30_000)
     expect(answer).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
     expect(figures(wrapper)).toEqual(['3', '19', '99.3K'])
     setVisibility('visible')
     await flushPromises()
@@ -211,19 +212,26 @@ describe('polling', () => {
     expect(answer).toHaveBeenCalledTimes(3)
   })
 
-  it('does not start on a hidden page, nor go on after a read that ends hidden', async () => {
+  it('asks nothing extra after a glance away that missed no read', async () => {
+    await mountPill()
+    await vi.advanceTimersByTimeAsync(1000)
+    setVisibility('hidden')
+    await vi.advanceTimersByTimeAsync(3000)
+    setVisibility('visible')
+    await flushPromises()
+    expect(answer).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(answer).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads once on a page opened hidden, then waits until it is shown', async () => {
     visibility = 'hidden'
     await mountPill()
     await vi.advanceTimersByTimeAsync(30_000)
-    expect(answer).not.toHaveBeenCalled()
-    let release: (v: UsageLive) => void = () => {}
-    answer.mockImplementationOnce(() => new Promise((r) => (release = r)))
+    expect(answer).toHaveBeenCalledTimes(1)
     setVisibility('visible')
     await flushPromises()
-    setVisibility('hidden')
-    release({ live: LIVE })
-    await vi.advanceTimersByTimeAsync(30_000)
-    expect(answer).toHaveBeenCalledTimes(1)
+    expect(answer).toHaveBeenCalledTimes(2)
   })
 
   it('stops with the component', async () => {
