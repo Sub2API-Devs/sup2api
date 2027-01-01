@@ -2,6 +2,8 @@ package canon
 
 import (
 	"encoding/json"
+	"maps"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +30,8 @@ func TestReasoningVisibility(t *testing.T) {
 		{"enabled with effort", "anthropic.messages", anthropic + `"thinking":{"type":"enabled","budget_tokens":5000},"output_config":{"effort":"high"}}`, "high", "high", true},
 		{"adaptive", "anthropic.messages", anthropic + `"thinking":{"type":"adaptive"}}`, "medium", "medium", true},
 		{"adaptive with effort", "anthropic.messages", anthropic + `"thinking":{"type":"adaptive"},"output_config":{"effort":"max"}}`, "xhigh", "high", true},
+		{"enabled, display omitted", "anthropic.messages", anthropic + `"thinking":{"type":"enabled","budget_tokens":5000,"display":"omitted"}}`, "medium", "medium", false},
+		{"adaptive, display omitted", "anthropic.messages", anthropic + `"thinking":{"type":"adaptive","display":"omitted"},"output_config":{"effort":"high"}}`, "high", "high", false},
 		{"level alone", "gemini.generate", gemini + `{"thinkingLevel":"HIGH"}}}`, "high", "", false},
 		{"level, thoughts off", "gemini.generate", gemini + `{"thinkingLevel":"LOW","includeThoughts":false}}}`, "low", "", false},
 		{"budget alone", "gemini.generate", gemini + `{"thinkingBudget":8192}}}`, "medium", "", false},
@@ -85,23 +89,60 @@ func convertedMember(t *testing.T, client, upstream, body, member string) string
 	return jsonOf(t, o[member])
 }
 
+// TestThinkingDisplay: only an omitted display hides the thinking; what an
+// upstream is not told of the display stays a loss.
+func TestThinkingDisplay(t *testing.T) {
+	const loss = "other:thinking.display"
+	for _, c := range []struct {
+		upstream, thinking, shown string // shown: the member asking to see the thinking
+		losses                    []string
+	}{
+		{"openai.responses", `{"type":"adaptive","display":"omitted"}`, "", nil},
+		{"openai.responses", `{"type":"adaptive","display":"summarized"}`, `"summary":"auto"`, []string{loss}},
+		{"openai.responses", `{"type":"disabled","display":"omitted"}`, "", []string{loss}},
+		{"gemini.generate", `{"type":"enabled","budget_tokens":5000,"display":"omitted"}`, "", nil},
+		{"gemini.generate", `{"type":"enabled","budget_tokens":5000,"display":"summarized"}`, `"includeThoughts":true`, []string{loss}},
+		{"openai.chat", `{"type":"adaptive","display":"omitted"}`, "", []string{loss}},
+	} {
+		conv, _ := Default().Resolve("anthropic.messages", c.upstream)
+		bound, out, err := conv.Prepare([]byte(`{"model":"m","max_tokens":32000,"messages":[{"role":"user","content":"hi"}],"thinking":`+c.thinking+`}`), Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked := strings.Contains(string(out), `"summary"`) || strings.Contains(string(out), `"includeThoughts"`)
+		if asked != (c.shown != "") || !strings.Contains(string(out), c.shown) {
+			t.Errorf("%s, thinking %s: %s", c.upstream, c.thinking, out)
+		}
+		var lost []string
+		for _, l := range Losses(bound) {
+			lost = append(lost, string(l.Category)+":"+l.Path)
+		}
+		expectLosses(t, lost, c.losses...)
+	}
+}
+
 // TestAnthropicReasoningOrder: thinking and output_config say the same
 // whichever is read first.
 func TestAnthropicReasoningOrder(t *testing.T) {
-	for typ, unrequested := range map[string]bool{"enabled": false, "adaptive": false, "disabled": true} {
-		in := jobject{
-			"thinking":      jobject{"type": typ, "budget_tokens": json.Number("5000")},
-			"output_config": jobject{"effort": "high"},
-		}
+	for _, c := range []struct {
+		thinking    jobject
+		unrequested bool
+	}{
+		{jobject{"type": "enabled", "budget_tokens": json.Number("5000")}, false},
+		{jobject{"type": "adaptive"}, false},
+		{jobject{"type": "adaptive", "display": "omitted"}, true},
+		{jobject{"type": "disabled"}, true},
+	} {
 		for _, order := range [][]string{{"thinking", "output_config"}, {"output_config", "thinking"}} {
+			in := jobject{"thinking": maps.Clone(c.thinking), "output_config": jobject{"effort": "high"}}
 			p := &anthropicParser{c: &Request{}, l: &losses{}}
 			for _, k := range order {
 				if err := p.member(k, in[k]); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if got := p.reasoningUnrequested(); got != unrequested || p.c.Reasoning.Effort != "high" {
-				t.Errorf("%s, %v: unrequested %v, effort %q", typ, order, got, p.c.Reasoning.Effort)
+			if got := p.reasoningUnrequested(); got != c.unrequested || p.c.Reasoning.Effort != "high" {
+				t.Errorf("%v, %v: unrequested %v, effort %q", c.thinking, order, got, p.c.Reasoning.Effort)
 			}
 		}
 	}
