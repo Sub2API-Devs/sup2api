@@ -15,7 +15,7 @@ import (
 
 // The upstream handshake returns a turn state, which the Hub puts into the following frames. That must not make a
 // third-party caller official: its text goes out as sent and its summary without sequential_cutoff on every turn. The
-// official client's text is still scrubbed.
+// official client's text is still scrubbed, and its summary keeps sequential_cutoff.
 func TestPromptTextOverWebSocketTurns(t *testing.T) {
 	const (
 		local = "Notes: <environment_context>\n  <cwd>/srv</cwd>\n  <shell_version>5.9-local</shell_version>\n  <current_date>2020-02-03</current_date>\n" +
@@ -105,11 +105,27 @@ func TestPromptTextOverWebSocketTurns(t *testing.T) {
 		}
 	}
 
-	official := map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}
+	// The same handshake leaves the official client official, from its first frame on.
+	official := map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`, "x-codex-window-id": "w"}
 	turn := `,"input":[` + user(media) + `]}`
-	for i, raw := range run("", official, head+`,"generate":false`+turn, head+turn, toolOutput(media), head+continued+turn) {
-		if strings.Contains(raw, "/Users/bob") || !strings.Contains(raw, "<audio>") {
-			t.Errorf("official client, frame %d: upstream got %s", i, raw)
+	for _, tc := range []struct {
+		name, seed string
+		frames     []string
+	}{
+		{"handshake without a turn", "", []string{head + turn, toolOutput(media), head + continued + turn}},
+		{"handshake for the first turn", head + turn, []string{head + turn, toolOutput(media), head + continued + turn}},
+		{"prewarm first", head + turn, []string{head + `,"generate":false` + turn, head + turn}},
+	} {
+		for i, raw := range run(tc.seed, official, tc.frames...) {
+			if strings.Contains(raw, "/Users/bob") || !strings.Contains(raw, "<audio>") {
+				t.Errorf("official client, %s, frame %d: text not scrubbed: %s", tc.name, i, raw)
+			}
+			if gjson.Get(raw, "stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" || gjson.Get(raw, "reasoning.summary").Str != "detailed" {
+				t.Errorf("official client, %s, frame %d: upstream got %s", tc.name, i, raw)
+			}
+			if tc.frames[i] == head+turn && gjson.Get(raw, "client_metadata.x-codex-turn-state").Str != "ts-of-the-handshake" {
+				t.Errorf("official client, %s: the first turn has no turn state: %s", tc.name, raw)
+			}
 		}
 	}
 }
