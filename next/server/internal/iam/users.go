@@ -52,10 +52,8 @@ type User struct {
 	OverdraftLimit *decimal.Decimal `json:"overdraft_limit"`
 	// The user's caps over all of its API keys together, 0 = unlimited, and
 	// their current use, left out when it cannot be read (CONTRACTS §60.5).
-	RPMLimit       int              `json:"rpm_limit"`
-	TPMLimit       int64            `json:"tpm_limit"`
-	MaxConcurrency int              `json:"max_concurrency"`
-	Live           *core.LiveLimits `json:"live,omitempty"`
+	core.RateLimits
+	Live *core.LiveLimits `json:"live,omitempty"`
 }
 
 // userColumns are what scanUser reads, from usersFrom. They are read by
@@ -85,7 +83,7 @@ func scanUser(row store.RowScanner) (*User, error) {
 	var balance string
 	err := row.Scan(&u.ID, &u.Email, &u.DisplayName, &u.Status, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt, &u.OwnerID, &u.OwnerEmail,
 		(*store.Strings)(&u.Roles), &u.Segment.ID, &u.Segment.Kind, &u.Segment.Name, &u.Segment.UserID, &balance, &u.OverdraftLimit,
-		&u.RPMLimit, &u.TPMLimit, &u.MaxConcurrency)
+		&u.RPM, &u.TPM, &u.Concurrency)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +94,11 @@ func scanUser(row store.RowScanner) (*User, error) {
 // GetUser returns a non-deleted user or ErrNotFound.
 func (s *Service) GetUser(ctx context.Context, id int64) (*User, error) {
 	u, err := s.getUser(ctx, s.db.Gorm, id)
-	return s.withLive(ctx, u, err)
+	if err != nil {
+		return nil, err
+	}
+	s.fillLive(ctx, u)
+	return u, nil
 }
 
 func (s *Service) getUser(ctx context.Context, q *gorm.DB, id int64) (*User, error) {

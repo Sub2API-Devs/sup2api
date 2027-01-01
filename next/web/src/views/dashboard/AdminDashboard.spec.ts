@@ -49,6 +49,20 @@ describe('operator dashboard', () => {
     expect(full.get('[data-testid="card-accounts"]').text()).toContain('4/6')
   })
 
+  it('shows the throughput of the last minute live, or of the last 5 without the counters', async () => {
+    const card = async (answer: object) => {
+      get.mockResolvedValue(answer)
+      const w = render()
+      await flushPromises()
+      return w.get('[data-testid="card-throughput"]').text()
+    }
+    const live = await card({ ...overview, live: { rpm: 1234, tpm: 56_700, concurrency: 8 } })
+    for (const text of ['1,234 RPM', '56.7K TPM · 近 1 分钟', '当前并发 8']) expect(live).toContain(text)
+    const average = await card(overview)
+    for (const text of ['2 RPM', '100 TPM · 近 5 分钟']) expect(average).toContain(text)
+    expect(average).not.toContain('当前并发')
+  })
+
   it('ranks the top 10 users and opens their records with the range', async () => {
     get.mockResolvedValue(overview)
     const w = render()

@@ -17,6 +17,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store/model"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/x"
 )
 
 // updateMine edits the owner's key: its name, expiry and IP allowlist, its
@@ -175,14 +176,7 @@ func (u *keyUpdate) normalize(ctx context.Context) error {
 		return core.InvalidFields(core.FieldError{Field: "status", Code: "invalid",
 			Message: t(ctx, "status must be active or disabled", "状态只能是 active 或 disabled")})
 	}
-	return validCaps(ctx, core.KeyLimits{RPM: deref(u.RPM), TPM: deref(u.TPM), Concurrency: deref(u.Concurrency)}, deref(u.QuotaLimit))
-}
-
-func deref[T any](p *T) (v T) {
-	if p != nil {
-		v = *p
-	}
-	return v
+	return validCaps(ctx, core.KeyLimits{RPM: x.Deref(u.RPM), TPM: x.Deref(u.TPM), Concurrency: x.Deref(u.Concurrency)}, x.Deref(u.QuotaLimit))
 }
 
 // maxQuota bounds a key's quota in USD (numeric(20,8) holds 12 integer digits).

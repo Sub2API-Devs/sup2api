@@ -27,6 +27,8 @@ export default {
     performance: '性能',
     rpm: '{n} RPM',
     tpm: '{n} TPM · 近 5 分钟',
+    liveTpm: '{n} TPM · 近 1 分钟',
+    liveConcurrency: '当前并发 {n}',
     response: '平均响应',
     firstTokenLabel: '首 token 平均',
     duration: '总耗时 {t}',
