@@ -1,6 +1,6 @@
 # ChatGPT（Codex）：`codex` 插件、`codex-hub` 与 `sub2api-codex-cli`
 
-本文档是现行 `codex` 薄适配插件（`0.9.10`）、独立单实例单客户端反代服务 `codex-hub`（`next/hubs/codex`）与官方对齐传输桥 `sub2api-codex-cli`（`next/codex-cli`，基线 `openai/codex` `codex-rs` `rust-v0.180.0`）的架构与协议权威参考。
+本文档是现行 `codex` 薄适配插件（`0.9.11`）、独立单实例单客户端反代服务 `codex-hub`（`next/hubs/codex`）与官方对齐传输桥 `sub2api-codex-cli`（`next/codex-cli`，基线 `openai/codex` `codex-rs` `rust-v0.180.0`）的架构与协议权威参考。
 七条不可妥协的开发与审计红线见 [`next/plugins/codex/AGENTS.md`](../plugins/codex/AGENTS.md)，核心契约见 [`CONTRACTS.md`](CONTRACTS.md) §83、§141–§143、§157、§172、§177.3、§179；早期逐版本历史记录（原旧版分节归档）见仓库根目录 [`CHANGELOG.md`](../../CHANGELOG.md)。
 
 ## 1. 架构定位与模块边界
@@ -9,7 +9,7 @@
 
 | 模块 | 运行位置与职责边界 |
 |---|---|
-| `next/plugins/codex`（`0.9.10`） | 跑在多节点 `sup2api` 核心内的薄适配插件（`hostCompat: ">=0.3.34 <0.4.0"`，`hostUICompat: "^4.0"`），无 `exec`、`net.direct`、`net`、`broadcast` 宿主权限，不随包分发 CLI。生产代码为 4 包无环 DAG（`codexprim -> persona -> account -> codex`）加 `ui/native` 原生微前端，复用 `next/subhub-client` 与 `next/subhub/plugin-ui`，负责协议桥接、网关双签名、代理票据解封、按变更字段增量同步及只读订阅/重置缓存。 |
+| `next/plugins/codex`（`0.9.11`） | 跑在多节点 `sup2api` 核心内的薄适配插件（`hostCompat: ">=0.3.34 <0.4.0"`，`hostUICompat: "^4.0"`），无 `exec`、`net.direct`、`net`、`broadcast` 宿主权限，不随包分发 CLI。生产代码为 4 包无环 DAG（`codexprim -> persona -> account -> codex`）加 `ui/native` 原生微前端，复用 `next/subhub-client` 与 `next/subhub/plugin-ui`，负责协议桥接、网关双签名、代理票据解封、按变更字段增量同步及只读订阅/重置缓存。 |
 | `next/hubs/codex`（`codex-hub`） | 独立部署的**严格单实例（single-instance）**单客户端反代服务（默认监听 `:18900`），自有 PostgreSQL 16（默认 schema `codex_hub`）与 Valkey（默认 DB `1`，前缀 `cxhub:`）。基于 `next/subhub` 与 `@subhub/web-kit`，由 `SingletonLeaseGuard`（租约键 `codex_hub:singleton_lease`）执行失主自围栏退出，作为**唯一权威配置与凭据源（Remote-SSOT）**统一托管加密 OAuth 令牌、单飞续期、`auto_reset`、线协议伪装（`wiredisguise`）、槽位池与密文环（`simstate`）、后台握手与分层遥测（`bgtelemetry`）及 `sub2api-codex-cli` 进程监管。 |
 | `next/codex-cli`（`sub2api-codex-cli` `0.180.0`） | Rust 官方传输桥与独立 CLI（依赖 `next/subhub/rust-bridge` 与 `next/subhub/rust-net-policy`）：按账号 OS 身份双栈选择 TLS/HTTP，负责 zstd 请求压缩、Responses WebSocket 官方 fork `tungstenite` 帧层、32 MiB SSE 终态帧门控、`wire_tap` 实时观测与 HTTP 400 `encrypted_rectify` 重流。 |
 
@@ -41,7 +41,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 ### 2.2 环境变量、单实例约束与数据库迁移
 
-`DATABASE_URL` 与 `REDIS_URL` 不带前缀，其余变量统一以 `CODEX_HUB_` 开头（`internal/identity` 与 `next/subhub/config`）：
+`DATABASE_URL`、`REDIS_URL` 与系统变量 `TZ` 不带前缀，其余变量统一以 `CODEX_HUB_` 开头（`internal/identity` 与 `next/subhub/config`）：
 
 | 环境变量 | 必填 / 默认值 | 说明 |
 |---|---|---|
@@ -61,13 +61,14 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 | `CODEX_HUB_ALLOW_PRIVATE` / `CODEX_HUB_ALLOW_PRIVATE_PROXY` | `false` / `false` | 仅测试/内网环境放行私网目标上游或私网代理地址 |
 | `CODEX_HUB_AUTH_BASE_URL` / `CODEX_HUB_CHATGPT_BASE_URL` | 官方地址 | 覆盖 `https://auth.openai.com` 与 `https://chatgpt.com`（仅联测/沙箱用） |
 | `CODEX_HUB_IGNORE_SINGLETON_LEASE` | `false` | 仅开发调试跳过单实例租约围栏，生产严禁开启 |
+| `TZ` | 空（取 `/etc/localtime`，再没有用 `Etc/UTC`） | 服务器时区，填 IANA 名，如 `Asia/Shanghai`；启动时读一次，无效值忽略。只影响时区选“跟随全局”、而全局时区又是 `server` 的账号（§4.4） |
 
-- **PG 迁移与存量兼容**：`internal/migrations` 包含 `0001_init.sql`、`0002_account_parity_fields.sql`、`0003_remove_disabled_account_status.sql`、`0004_account_telemetry_mode.sql`。`internal/identity.CodexIdentity` 中的表名（`gpt_accounts`）、AAD 命名空间（`codex_hub`）、密钥前缀（`cxh_adm_`、`cxh_ak_`）、请求头前缀（`X-Codex-Hub-`）及签名标签由 `compat_golden_test.go` 对照 `testdata/codex_hub_0.9.7.json` 锁死，严禁修改。
-- **`codex-hub` 对外接口与 15 项远端全局设置**：
+- **PG 迁移与存量兼容**：`internal/migrations` 包含 `0001_init.sql`、`0002_account_parity_fields.sql`、`0003_remove_disabled_account_status.sql`、`0004_account_telemetry_mode.sql`、`0005_account_timezone.sql`，启动时自动执行。`0005` 给 `gpt_accounts` 加时区三列，已有账号写成 `Etc/UTC`（§4.4）。`internal/identity.CodexIdentity` 中的表名（`gpt_accounts`）、AAD 命名空间（`codex_hub`）、密钥前缀（`cxh_adm_`、`cxh_ak_`）、请求头前缀（`X-Codex-Hub-`）及签名标签由 `compat_golden_test.go` 对照 `testdata/codex_hub_0.9.7.json` 锁死，严禁修改。
+- **`codex-hub` 对外接口与 16 项远端全局设置**：
   - **管理端接口（`Authorization: Bearer cxh_adm_...` 或管理台 `s2h_` 会话）**：
-    - `GET / PUT /api/v1/settings`：读取或部分更新 15 项远端运行设置——`user_agent` / `originator`（及回显 `configured_*`、`default_*`）、`session_pool_size`（`0..64`，默认 `4`）、`session_ttl_minutes`（`5..1440`，默认 `240`）、`turn_pool_size`（`0..128`，默认 `5`）、`turn_ttl_minutes`（`1..1440`，默认 `10`）、`native_websocket`（别名 `native_websocket_enabled`，默认 `true`）、`ws_max_connections`（`1..1024`，默认 `8`）、`telemetry_enabled`（默认 `false`）、`encrypted_rectify_enabled`（默认 `true`）、`require_proxy`（默认 `false`）、`auto_reset_enabled`（默认 `false`）、`auto_reset_threshold_dir`（`"gte"|"lte"`，默认 `"gte"`）、`auto_reset_days`（`0..7`，默认 `3`）、`auto_credits_enabled`（默认 `false`）；
+    - `GET / PUT /api/v1/settings`：读取或部分更新 16 项远端运行设置——`user_agent`（必填，默认 `MacOS · Codex Desktop`，提交空值返回 400）/ `originator`（可空，空时由 `user_agent` 推出；两项另有回显 `configured_*`、`default_*`）、`timezone`（`server` 或 IANA 名，默认 `server`；另返回只读的 `server_timezone`，见 §4.4）、`session_pool_size`（`0..64`，默认 `4`）、`session_ttl_minutes`（`5..1440`，默认 `240`）、`turn_pool_size`（`0..128`，默认 `5`）、`turn_ttl_minutes`（`1..1440`，默认 `10`）、`native_websocket`（别名 `native_websocket_enabled`，默认 `true`）、`ws_max_connections`（`1..1024`，默认 `8`）、`telemetry_enabled`（默认 `false`）、`encrypted_rectify_enabled`（默认 `true`）、`require_proxy`（默认 `false`）、`auto_reset_enabled`（默认 `false`）、`auto_reset_threshold_dir`（`"gte"|"lte"`，默认 `"gte"`）、`auto_reset_days`（`0..7`，默认 `3`）、`auto_credits_enabled`（默认 `false`）；
     - `POST /api/v1/oauth/codex/{start,exchange}`、`POST /api/v1/oauth/device/{start,poll}`、`POST /api/v1/accounts/import`：PKCE / 设备码授权与凭据导入；
-    - `GET /api/v1/overview`、`GET / PATCH / DELETE /api/v1/accounts/:id`、`POST /api/v1/accounts/summaries`、`POST /api/v1/accounts/:id/{test,refresh-usage,rotate-key}`、`POST /api/v1/proxies/test`：账号管理（支持 `X-Codex-Hub-Verify-Key-Hash` 归属校验与单号 `telemetry_mode` 配置）、原生链路模型测试与代理探测。
+    - `GET /api/v1/overview`、`GET / PATCH / DELETE /api/v1/accounts/:id`、`POST /api/v1/accounts/summaries`、`POST /api/v1/accounts/:id/{test,refresh-usage,rotate-key}`、`POST /api/v1/proxies/test`：账号管理（支持 `X-Codex-Hub-Verify-Key-Hash` 归属校验，单号可设 `telemetry_mode` 与 `timezone`）、原生链路模型测试与代理探测。
   - **单账号数据面与自省接口（`Authorization: Bearer cxh_ak_...`）**：
     - 数据面：`POST /v1/responses`（HTTP SSE）、`GET /v1/responses`（原生 WebSocket Upgrade）、`POST /v1/images/{generations,edits}`；
     - 自省与重置：`GET / PATCH /api/v1/account/self`、`GET /api/v1/account/{info,usage,reset-credits}`、`POST /api/v1/account/reset-credits/consume`。
@@ -78,7 +79,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 - **`codex-hub -> OpenAI` 代理与 DNS 防泄漏**：账号绑定的住宅代理（支持 `http`、`https`、`socks5`、`socks5h`）同步至 `codex-hub` 由 `sub2api-codex-cli` 访问 OpenAI。经代理发包前只做目标域名静态白名单与 IMDS/非公网字面量检查，**不在宿主机预先发起额外 DNS 查询**；`socks5://` 与 `socks5h://` 严格按配置执行不互改（HTTP 走 `socks5h://` 及 WebSocket 走 `socks5`/`socks5h` 时均由远端代理解析目标域名，防止宿主机 DNS 暴露上游域名）。
 - **强制代理与代理实测**：`codex-hub` 全局设置 `require_proxy = true`（默认 `false`）时，无代理账号拒绝发包、清除代理或无代理导入均返回 `400 proxy_required`（不污染账号状态）。`POST /api/v1/proxies/test`（及 `sup2api` 侧 `PlatformService.TestProxy` -> `POST /api/v1/account-types/codex/:type/proxy/test`）经 `sub2api-codex-cli` 无登录态探测官方端点，区分正常 JSON 应答、Cloudflare 拦截与代理不可达。
 
-## 3. 薄适配插件 `codex`（`0.9.10`）控制面与授权同步
+## 3. 薄适配插件 `codex`（`0.9.11`）控制面与授权同步
 
 ### 3.1 账号类型、默认模型与流式契约
 
@@ -104,12 +105,12 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 | 权限 | 管理路由 | 用途与安全边界 |
 |---|---|---|
-| `codex:manage` | `POST /hub/test`、`PUT /hub/settings`、`GET /agent/default`、`POST /auth/codex/{start,exchange}`、`POST /auth/device/{start,poll}`、`POST /auth/key/verify` | Hub 连通性探测（禁同主机 `https->http` 降级重放且无写副作用）、推送 15 项远端运行设置、读取生效默认 UA/Originator、发起/完成 OAuth 与设备码会话（支持 `X-Sub2API-Proxy-Ticket` 经 `ResolveProxyTicket` 解封表单代理；会话绑定发起者 `UserID` 与 `account_id`，`account_id > 0` 强制 `checkAccountUpdateScope` 防 IDOR；旧单号密钥在 Hub 侧 `404` 时自动签发新键自愈）、校验粘贴的明文 `cxh_ak_...`（拒绝掩码 `"******"`） |
+| `codex:manage` | `POST /hub/test`、`PUT /hub/settings`、`GET /agent/default`、`POST /auth/codex/{start,exchange}`、`POST /auth/device/{start,poll}`、`POST /auth/key/verify` | Hub 连通性探测（禁同主机 `https->http` 降级重放且无写副作用）、推送 15 项远端运行设置（不含 `timezone`）、读取生效默认 UA/Originator、发起/完成 OAuth 与设备码会话（支持 `X-Sub2API-Proxy-Ticket` 经 `ResolveProxyTicket` 解封表单代理；会话绑定发起者 `UserID` 与 `account_id`，`account_id > 0` 强制 `checkAccountUpdateScope` 防 IDOR；旧单号密钥在 Hub 侧 `404` 时自动签发新键自愈）、校验粘贴的明文 `cxh_ak_...`（拒绝掩码 `"******"`） |
 | `codex:reset` | `POST /reset-credits/list`、`POST /reset-credits/consume`、`POST /reset-credits/summary` | 查询可用官方重置卡明细、单账号手动消耗 1 次重置卡（行操作 `reset-credit`，90s 锁互斥，原样透传 `409` `auth_rejected`/`busy`/`nothing_to_reset`/`no_credit`）、批量读取本地 KV 重置次数缓存（`<= 500` 个账号） |
 | `codex:view` | `GET /hub/settings`、`POST /account/remote`、`POST /subscription/summary`、`POST /issue/summary`、`GET /automation/defaults`、`POST /automation/summary` | 只读拉取远端设置（不可达时降级 `200 {"configured":true,"reachable":false,"warning":...}` 锁定远程表单防误覆写）、读取单账号远端视图（管理密钥优先，回退单号密钥 `/api/v1/account/info`）、批量读取套餐到期/异常徽标/自动化生效策略与合并去重后的最近 10 条 `auto_history` |
 
 - **Remote-SSOT、单号密钥归属核验与账号启停边界**：
-  - `sup2api` 启动与 `Configure` **只读拉取** `GET /api/v1/settings`（5 秒缓存）与 `POST /api/v1/accounts/summaries`，绝不反向推送覆写 `codex-hub`。`/api/v1/settings` 支持部分字段 `PUT`；`GET` 返回的 `configured_originator` / `configured_user_agent` 为管理员显式配置值（空串表示跟随默认），插件与管理台统一按 `configured_*` 回显。
+  - `sup2api` 启动与 `Configure` **只读拉取** `GET /api/v1/settings`（5 秒缓存）与 `POST /api/v1/accounts/summaries`，绝不反向推送覆写 `codex-hub`。`/api/v1/settings` 支持部分字段 `PUT`；`GET` 返回的 `configured_originator` / `configured_user_agent` 为已保存的值（没有保存身份时，`configured_user_agent` 是内置默认；`configured_originator` 为空串表示由 UA 推出），插件与管理台统一按 `configured_*` 回显。
   - `sup2api` 本地插件设置仅存 `{"hub_base_url", "hub_api_key"}`；单账号 `CredentialsJson` 仅存 `{"account_api_key", "remote_account_id"}`（`SettingsJson` 恒为 `"{}"`；`sensitiveFields` 仍保留 `["account_api_key", "access_token", "refresh_token", "id_token"]` 遮蔽未重新保存的 `0.8.x` 存量行）。
   - 凡携带 `remote_account_id` 的修改、绑定或删除，必须经 `GET /api/v1/account/self` 或请求头 `X-Codex-Hub-Verify-Key-Hash: <sha256(account_api_key)>` 强制核验归属；新建/编辑弹窗在最终点击“保存”前**绝不提前改写 `hub_binding/<account_id>`**（先经代理预授权、保存前改为无代理的自动清除临时授权代理）。
   - 清单仅订阅 `account.created`、`account.updated`、`account.deleted`：`account.updated` **严格仅按 `ev.ChangedFields` 增量同步宿主 `name` 与 `proxy`**（只改 `status`/`priority`/`concurrency` 时发 **0** 次 `PATCH`）。**账号启停只归 `sup2api` 调度决定**：`codex-hub` 无 `disabled` 状态（迁移 `0003`），`auth_expired`、`rate_limited`、`error` 仅为观测状态，不拦截请求或模型测试。
@@ -118,8 +119,8 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 ### 4.1 唯一固定客户端身份与默认预设
 
-- **全链路单号单客户端锁死**：每个上游账号在入库时固化专属随机 UUIDv4 `installation_id`（自动淘汰历史弱确定性回退值）及唯一客户端 `Originator` / `User-Agent`，全生命周期（OAuth 刷新、`/wham/*`、HTTP/WS `/responses`、生图、后台遥测）严格由同一 `Persona` 单源派生，**严禁按线程或入站请求头动态切换客户端外壳**。
-- **新建默认 `MacOS · Codex Desktop`（`arm64`）**：未配置全局 `user_agent` / `originator` 覆盖且新建/授权账号（及无绑定代理探测）未显式指定预设时，`persona.DefaultMacOSClientIdentity(installationID)` 按 `installation_id` SHA-256 在 `{"Mac OS 15.7.1", "Mac OS 15.6.1", "Mac OS 15.5.0", "Mac OS 15.4.1"}`（`arm64`）4 个官方桌面预设中确定性分配，固定 `Originator = "Codex Desktop"`、带 `(Codex Desktop; 26.1215.22330)` 后缀（`/wham/*` 对应无客户端后缀的桌面 UA，沙箱语义为 `seatbelt`）。
+- **全链路单号单客户端锁死**：每个上游账号在入库时固化专属随机 UUIDv4 `installation_id`（自动淘汰历史弱确定性回退值），并使用唯一的客户端 `Originator` / `User-Agent`（账号自己选的，没有选时为全局身份），全生命周期（OAuth 刷新、`/wham/*`、HTTP/WS `/responses`、生图、后台遥测）严格由同一 `Persona` 单源派生，**严禁按线程或入站请求头动态切换客户端外壳**。
+- **全局身份必填，新账号默认跟随它**：全局 `user_agent` / `originator` 默认是 `MacOS · Codex Desktop`：`Codex Desktop/0.180.0 (Mac OS 15.7.1; arm64) unknown (Codex Desktop; 26.1215.22330)`，`Originator` 为 `Codex Desktop`（`/wham/*` 用无客户端后缀的桌面 UA，沙箱语义为 `seatbelt`）。新建、授权账号没有选身份时存空，即跟随全局；不指定账号的代理测试也用全局身份。空值怎样处理、哪些提交会被拒绝，见 [`CONTRACTS.md`](CONTRACTS.md) §177.3“全局身份必填”。
 - **多平台预设与旧版门控**：管理台与插件表单提供 `MacOS · Desktop`、`MacOS · CLI`、`Linux · CLI`、`Windows · Desktop`、`Windows · CLI` 5 套官方预设（终端列表严格对齐 `codex-rs/terminal-detection`）。存量已入库账号保持既有身份零跳变；显式锁定旧版本号（`pin_user_agent_version` 且 `< 0.180.0`）的账号经 `Supports0180WireFeatures` 自动关闭 `0.180.0` 专属线字段与新遥测事件，防止跨代际特征撕裂。
 
 ### 4.2 双栈 TLS、`TurnClientLease` 与 SSE 终态完成门控
@@ -141,6 +142,17 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
   [otel]
   metrics_exporter = "none"
   ```
+
+### 4.4 账号时区
+
+官方客户端会在正文里写明本机的时区和日期。`codex-hub` 把官方请求里的这两个值统一成账号自己的时区（§5.3），第三方请求的正文不动。
+
+- **账号**：在 Hub 管理台「编辑账号」里选“跟随代理 IP”（新账号默认）、“跟随全局”或“指定时区”，并显示当前生效值。升级前已有的账号是指定的 `Etc/UTC`，与升级前发出的相同。
+- **全局**：在 Hub 管理台「设置」里选“服务器时区”（显示实际值）或指定时区，只对“跟随全局”的账号生效。
+- **跟随代理**：没配代理或查不到时固定用 `Etc/UTC`。代理时区由 `codex-hub` 在后台走该账号的代理查询 `ipwho.is`，不带账号信息，查到后存下。
+- `sup2api` 插件页不提供时区设置。
+
+取值、接口字段和查询规则的完整约定见 [`CONTRACTS.md`](CONTRACTS.md) §177.3。
 
 ## 5. 出站 `codex-rs 0.180.0` 线协议、双轨出口与核心粘性规则
 
@@ -195,7 +207,7 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 | 识别条件（`isOfficialCodexSender`） | 满足上面任一条（已运行 `isolated_dynamic_tools` 的官方 App-Server 请求归入本轨，绝不二次包裹） | 其余全部入站请求（对齐官方 App-Server `isolated_dynamic_tools: true`：`SessionIsolation::Explicit` + `ExplicitSessionInstructions` + `ToolPolicy { dynamic_tools_only: true }`，`BaseInstructionsProvenance::Custom`） |
 | 工具布局 | 保留官方 `input` 消息结构；`input` 已带 `additional_tools` 时原样保留其位置，仍用顶层 `tools` 的旧版请求按右栏同样的 Auto-RLite 条件处理（工具 Schema 仍按 `0.180.0` 15 键规范校验） | 携带外部工具且满足 Auto-RLite 条件时剥离顶层 `tools`，在 `input[0]` 生成 `additional_tools`（`at_<UUIDv5(thread,tools)>`，`functions` 命名空间，`parallel_tool_calls: false`）；无工具时两者一并省略 |
 | 基座指令（`model.base_instructions`） | 非空顶层 `instructions`；没有时，为 `input` 最前（或紧随 `additional_tools`）以官方基座指令开头的 `developer`/`system` 消息。归一化为无 `turn_id` / 无 `create_time` 的 `msg_<UUIDv5(thread,text)>` `model.base_instructions` | 紧随 `additional_tools` 之后（无工具时位于 `input[0]`）：将非空顶层 `instructions`（或缺省/为空时的首条纯文本 `role: "system"` 首段，续接帧除外；同条剩余非空段转为 `"generic.developer_instructions"` `developer`）100% 原文零改动封装为 `msg_<UUIDv5(thread,text)>` `model.base_instructions`（RLite 带 `provenance: {"type":"harness","hook":false}`，无 `turn_id`/`create_time`）；均为空或缺失时**直接省略该条目** |
-| 上下文与正文处理 | 只统一 user 消息里 `<environment_context>` 的环境信息：日期改为 UTC `YYYY-MM-DD` `<current_date>`，时区改为 `<timezone>Etc/UTC</timezone>`，去掉 `<shell_version>` 和非官方子标签，保留 `<cwd>`/`<shell>`/`<filesystem>` 等官方子标签。始终执行，与遥测开关无关。**本地路径一律不删**（见上文）。条目 `id` 与 `passthrough` 照常加盐并钳制时间戳 | **零合成提示词注入**（绝不注入 `"You are Codex..."`、`<permissions instructions>`、`<environment_context>`、`AGENTS.md`）、**零第三方品牌词表/正则替换**；后续 `developer`/`system`（仅角色名转为 `"developer"`）、`user`、`assistant`、`function_call`、`function_call_output` 正文与代码 diff 100% 字节级原样保留；辅助标题/分类请求由 Agent 无关的 `isAuxiliaryHelperCall` 借用 `CallerScope` 隔离的 `HelperTurn` |
+| 上下文与正文处理 | 只统一 user 消息里 `<environment_context>` 的环境信息：`<timezone>` 改为账号时区的 IANA 名（§4.4），`<current_date>` 改为同一时区的当天日期 `YYYY-MM-DD`，与官方 `codex-rs/core/src/session/turn_context.rs:1074` `local_time_context()` 一致；去掉 `<shell_version>` 和非官方子标签，保留 `<cwd>`/`<shell>`/`<filesystem>` 等官方子标签。始终执行，与遥测开关无关。**本地路径一律不删**（见上文）。条目 `id` 与 `passthrough` 照常加盐并钳制时间戳 | **零合成提示词注入**（绝不注入 `"You are Codex..."`、`<permissions instructions>`、`<environment_context>`、`AGENTS.md`）、**零第三方品牌词表/正则替换**；后续 `developer`/`system`（仅角色名转为 `"developer"`）、`user`、`assistant`、`function_call`、`function_call_output` 正文与代码 diff 100% 字节级原样保留；辅助标题/分类请求由 Agent 无关的 `isAuxiliaryHelperCall` 借用 `CallerScope` 隔离的 `HelperTurn` |
 
 ### 5.4 `service_tier` 官方模型目录校验
 
@@ -315,7 +327,14 @@ docker build --build-arg REVISION=$(git rev-parse HEAD) -f next/hubs/codex/Docke
 
 ## 9. 升级兼容与验证门禁
 
-- **版本与独立滚动升级**：`codex` `0.9.10` 要求核心 `>= 0.3.34`（先升核心再升插件）。`codex` 插件与 `codex-hub` 之间通过 v1/v2 双网关签名、部分字段 `PUT /api/v1/settings` 补全及 `compat_golden_test.go` 保持双向兼容，可按任意顺序独立升级或回退。修改 `next/plugins/codex`（及 `next/subhub-client`、`next/subhub/plugin-ui`）任何计入 `source_digest` 的生产文件前必须升插件版本号，确保 `sub2api-plugin released-check --strict` 通过。
+- **版本与升级顺序**：`codex` `0.9.11` 要求核心 `>= 0.3.34`。从 `0.9.10` 升级时先升 `codex-hub`（启动时自动执行迁移 `0005`），再升插件；插件没有数据库迁移。插件 `0.9.10` 配新 Hub 可用，只是在插件设置页选“跟随默认”保存会得到 400。双方的签名与接口兼容由 v1/v2 双网关签名、部分字段 `PUT /api/v1/settings` 补全和 `compat_golden_test.go` 保证。
+- **回退 `codex-hub`**：可以直接换回没有 `0005` 的旧版，新增的时区列不影响它。例外是全局设置里存过 `timezone`：在 Hub 管理台保存一次设置就会写入，哪怕值是 `server`。旧版不认识这个字段，会拒绝启动，所以换回旧版前先停掉新版，在 Hub 的数据库和 schema（默认 `codex_hub`）里执行：
+
+  ```sql
+  UPDATE hub_settings SET settings_json = settings_json - 'timezone';
+  ```
+
+- **改插件要升版本号**：修改 `next/plugins/codex`（及 `next/subhub-client`、`next/subhub/plugin-ui`）任何计入 `source_digest` 的生产文件前必须升插件版本号，确保 `sub2api-plugin released-check --strict` 通过。
 - **交付验证门禁（真实 PostgreSQL 16 + Valkey，严禁 `SUB2API_TESTPG=off`，确认 0 SKIP）**：
 
 ```sh

@@ -2,7 +2,7 @@
 
 日期：2026-10-02（初版落地，后续随核心 `0.3.x` 与 `codex` / `codex-hub` 演进）。权威契约见 [CONTRACTS.md](CONTRACTS.md) §83.6、§142、§154.3、§172。
 
-旧版 sub2api 支持 Codex 等客户端使用的 Responses WebSocket 模式（`GET /v1/responses` 升级为 WebSocket，客户端逐轮发送 `response.create`，服务端逐条推送 Responses 事件）。next 最初没有任何 WebSocket 接口，核心与插件路由都会丢弃 `Upgrade` 头。本文记录 next 的通用 WebSocket 端点机制：核心提供通用的 WebSocket 端点类型（含无原生 WS 上游时的 HTTP 桥接转换），`openai` 插件为其 API Key 账号构造上游 WebSocket 请求，`codex` 薄适配插件（`0.9.10` + 独立服务 `codex-hub`）为其 ChatGPT 订阅账号提供原生 `openai.responses_ws` 会话转发（CONTRACTS §172）。
+旧版 sub2api 支持 Codex 等客户端使用的 Responses WebSocket 模式（`GET /v1/responses` 升级为 WebSocket，客户端逐轮发送 `response.create`，服务端逐条推送 Responses 事件）。next 最初没有任何 WebSocket 接口，核心与插件路由都会丢弃 `Upgrade` 头。本文记录 next 的通用 WebSocket 端点机制：核心提供通用的 WebSocket 端点类型（含无原生 WS 上游时的 HTTP 桥接转换），`openai` 插件为其 API Key 账号构造上游 WebSocket 请求，`codex` 薄适配插件（`0.9.11` + 独立服务 `codex-hub`）为其 ChatGPT 订阅账号提供原生 `openai.responses_ws` 会话转发（CONTRACTS §172）。
 
 ## 1. 范围
 
@@ -16,7 +16,7 @@
 | 每轮独立计费、使用记录、限额 | 支持 |
 | 首条消息超时 30 s、轮间空闲 300 s、每个 API Key 最多 64 条连接 | 2026-11-18 起每个 API Key 的连接数不设上限（此前 64）；2026-11-08 起不设空闲超时，会话保持到客户端断开，双向每 30 s 发 ping 保活，ping 30 s 无响应视为断开（慢速上传大帧期间收到客户端字节则不切断，CONTRACTS §111.7） |
 | 建连失败按插件分类换号 | 支持 |
-| ChatGPT OAuth / Codex 账号、`x-codex-*` 头处理 | 初版未纳入；现由 `codex`（`0.9.10` 薄适配插件）+ 独立服务 `codex-hub`（托管 `sub2api-codex-cli`）完整支持原生 `openai.responses_ws`（插件设置 `native_websocket_enabled` 可开关，`codex-hub` 返回 `426`/`503 local_capacity` 时无惩罚换号或回退 HTTP 桥，见 CONTRACTS §172、[PLUGIN-CODEX.md](PLUGIN-CODEX.md)） |
+| ChatGPT OAuth / Codex 账号、`x-codex-*` 头处理 | 初版未纳入；现由 `codex`（`0.9.11` 薄适配插件）+ 独立服务 `codex-hub`（托管 `sub2api-codex-cli`）完整支持原生 `openai.responses_ws`（插件设置 `native_websocket_enabled` 可开关，`codex-hub` 返回 `426`/`503 local_capacity` 时无惩罚换号或回退 HTTP 桥，见 CONTRACTS §172、[PLUGIN-CODEX.md](PLUGIN-CODEX.md)） |
 | 上游连接池、预热、`generate=false` | 核心层不设连接池；`codex-hub` 按账号维护 `ws_max_connections` 与首轮超时回收 |
 | 连接中断后的 `previous_response_id` 恢复、HTTP 桥接回退 | 不移植：上游断线时核心保留客户端连接，下一轮新建上游连接（2026-11-28 起，CONTRACTS §142；此前关闭客户端连接），由客户端决定是否重发 |
 | 不带 `/v1` 的 `/responses` 别名 | 不移植：next 的内置端点都带 `/v1` |
