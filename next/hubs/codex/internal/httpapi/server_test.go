@@ -37,7 +37,6 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pgdb/pgdbtool"
 	"github.com/Sub2API-Devs/sup2api/next/sdk/testpg"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/authz"
-	"github.com/Sub2API-Devs/sup2api/next/subhub/bridge"
 	subhubconfig "github.com/Sub2API-Devs/sup2api/next/subhub/config"
 	"github.com/Sub2API-Devs/sup2api/next/subhub/crypto"
 	hubhttp "github.com/Sub2API-Devs/sup2api/next/subhub/httpapi"
@@ -528,7 +527,6 @@ type hubTestEnv struct {
 	mr       *miniredis.Miniredis
 	enf      *authz.Enforcer
 	eng      *engine.Engine
-	bridge   *bridge.Client
 	apiSrv   *httpapi.Server
 	httpSrv  *httptest.Server
 }
@@ -593,13 +591,12 @@ func bootHubTestEnv(t *testing.T) *hubTestEnv {
 	backend := httpapi.NewStoreAccountBackend(st)
 	vkAdapter := httpapi.NewValkeyEngineAdapter(vk)
 
-	br := bridgetest.NewClient(t)
 	eng, err := engine.New(engine.Config{
 		Endpoints: engine.Endpoints{
 			Auth:    upstream.srv.URL,
 			ChatGPT: upstream.srv.URL,
 		},
-		Bridge:               br,
+		Bridge:               bridgetest.NewClient(t),
 		Accounts:             backend,
 		Persistence:          vkAdapter,
 		OAuthSessions:        vkAdapter,
@@ -666,7 +663,6 @@ func bootHubTestEnv(t *testing.T) *hubTestEnv {
 		mr:       mr,
 		enf:      enf,
 		eng:      eng,
-		bridge:   br,
 		apiSrv:   apiSrv,
 		httpSrv:  httpSrv,
 	}

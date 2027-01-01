@@ -8,7 +8,7 @@
 
 记录已合入 `develop`（部分或全部生产环境已先行灰度上线核验、待晋升 `main` 打 tag 发 GitHub Release）或尚未上线的改动。晋升 `main` 发正式 Release 时改成对应发布日期的一节。
 
-### codex-hub（未发布；无数据库迁移，只需更新 `codex-hub`；核心、全部插件与 `sub2api-codex-cli` 版本不变）：客户显式请求时返回网页搜索结果和推理摘要，第三方正文不再被清理，WebSocket 会话标识统一
+### codex-hub（未发布；无数据库迁移，只需更新 `codex-hub`；核心、全部插件与 `sub2api-codex-cli` 版本不变）：客户显式请求时返回网页搜索结果和推理摘要，第三方正文不再被清理
 
 - **`/v1/responses` 可以拿到网页搜索的结果和来源**（`PLUGIN-CODEX.md` §5.2）：出站请求顶层 `tools` 仍带托管 `web_search` 工具（含 `web_search_preview` 写法），并且客户在 `include` 里写 `web_search_call.results` 或 `web_search_call.action.sources` 时，`codex-hub` 把写了的值发给上游，结果随 `web_search_call` 原样返回，HTTP 与 WebSocket 相同。以前这两个值会被过滤。官方 CLI 不会发送这两个值，所以只在客户显式请求时放行；没有写的请求，发给上游的内容不因此改变，只有历史里带搜索结果的除外（见下一条）。
 - **下一轮不重复发送搜索结果**：客户把带 `results`、`action.sources` 的 `web_search_call` 放回 `input` 时，`codex-hub` 去掉这两个字段再发给上游，`id`、`status` 和 `action` 的其他字段按原有规则处理。
@@ -20,7 +20,6 @@
 - **第三方请求的正文逐字不变**（`PLUGIN-CODEX.md` §5.3）：以前第三方请求在 WebSocket 续接（带 `previous_response_id`）、WebSocket 预热、带回 `x-codex-turn-state`、历史以压缩项开头，或消息里照抄官方提示词开头（如 “You are Codex…”）时，正文里的 `<environment_context>`、权限块中的可写目录句子，以及 `<image>`、`<audio>` 标签的本地路径会被删改，现在都不再改动。这些请求也统一按第三方方式发送；带完整历史、且 `system` 消息是 `input` 第一条的请求，系统提示词的位置与首轮一致；`system` 前面还有其他条目时留在原位，只把角色改为 `developer`，WebSocket 续接帧（只含增量）里的 `system` 消息也只改角色。是不是官方客户端看请求头和元数据里的官方标识，以及顶层 `instructions` 是否以官方基座指令开头（含 GPT-5.1、GPT-5.2），不再看 `input`。两者都没有的旧版官方客户端（例如用了自定义指令）按第三方处理，官方 0.180.0 每个请求都带标识，不受影响。⚠️ 第三方把官方基座指令照抄进顶层 `instructions` 时按官方处理：按官方形式发送，环境信息里的日期、时区等会被统一，路径和其他文字不动；要推理摘要需要自己传 `"stream_options": {}`。
 - **官方 Codex 客户端的本地路径也不再删除**（`PLUGIN-CODEX.md` §5.3）：`<image>`、`<audio>` 标签的路径和权限块中的可写目录句子原样发给上游，与官方客户端发出的内容一致，模型也能知道文件位置和可写目录。只统一 `<environment_context>` 里的日期和时区，并去掉 `<shell_version>` 和非官方子标签，与遥测开关无关。⚠️ 多人共用一个账号时，上游会看到各人的真实路径。
 - **旧版官方基座指令放在 `input` 最前时也按基座指令发送**（`PLUGIN-CODEX.md` §5.3）：官方请求里 GPT-5.1、GPT-5.2 的指令现在同样标为 `model.base_instructions`；正在进行的这类会话升级后可能有一次缓存未命中。
-- **一个 WebSocket 对话只占一个会话槽**（`PLUGIN-CODEX.md` §6）：首帧和后续帧沿用握手的会话槽，`prompt_cache_key` 等于 `session-id`；帧里明确指明了别的线程或会话时，按它自己的会话走。⚠️ 升级后，部分不带 UUIDv7 会话标识的第三方 WebSocket 对话会换一次会话号，有一次缓存未命中；官方客户端和 HTTP 请求不受影响。另外，先发预热、又不带任何会话标识的第三方客户端，每次重连都是新会话，会有一次缓存未命中。
 - **可以确认正在运行的是哪次构建**（`PLUGIN-CODEX.md` §2.1）：构建镜像时传 `--build-arg REVISION=$(git rev-parse HEAD)`，启动日志、`/healthz` 的 `revision` 字段和镜像标签都会显示这个提交号；没传时前两处为 `unknown`，镜像标签为空。`grok-hub` 与 `antigravity-hub` 下次发布时自然带上，不用单独更新。
 
 ### 核心 0.3.37（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：控制台顶栏常驻全站实时并发 / RPM / TPM
