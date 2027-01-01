@@ -159,11 +159,12 @@ func (s *Service) fillOverviewLive(ctx context.Context, out *Overview, of overvi
 	if of.scoped {
 		return
 	}
-	windows, scope, id := s.GlobalWindows, core.GlobalSlots, core.GlobalSubjectID
-	if of.self != nil {
-		windows, scope, id = s.UserWindows, core.UserSlots, *of.self
+	if of.self == nil {
+		out.Live = s.globalLive(ctx)
+		return
 	}
-	out.Live = ratelimit.ReadLive(ctx, s.Slots, windows, scope, []int64{id})[id]
+	id := *of.self
+	out.Live = ratelimit.ReadLive(ctx, s.Slots, s.UserWindows, core.UserSlots, []int64{id})[id]
 }
 
 // overviewOf is what one overview covers.
