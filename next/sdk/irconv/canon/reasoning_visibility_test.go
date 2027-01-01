@@ -89,35 +89,51 @@ func convertedMember(t *testing.T, client, upstream, body, member string) string
 	return jsonOf(t, o[member])
 }
 
-// TestThinkingDisplay: only an omitted display hides the thinking; what an
-// upstream is not told of the display stays a loss.
+// TestThinkingDisplay: only an omitted display hides the thinking. A display
+// the built request honors is no loss: omitted when it does not ask for the
+// thinking, summarized when it does. Any other stays one.
 func TestThinkingDisplay(t *testing.T) {
-	const loss = "other:thinking.display"
+	const (
+		loss = "other:thinking.display"
+		none = `,"output_config":{"effort":"none"}`
+	)
 	for _, c := range []struct {
-		upstream, thinking, shown string // shown: the member asking to see the thinking
+		upstream, model, thinking string // thinking: its value, and members after it
+		shown                     string // the member asking to see the thinking
 		losses                    []string
 	}{
-		{"openai.responses", `{"type":"adaptive","display":"omitted"}`, "", nil},
-		{"openai.responses", `{"type":"adaptive","display":"summarized"}`, `"summary":"auto"`, []string{loss}},
-		{"openai.responses", `{"type":"disabled","display":"omitted"}`, "", []string{loss}},
-		{"gemini.generate", `{"type":"enabled","budget_tokens":5000,"display":"omitted"}`, "", nil},
-		{"gemini.generate", `{"type":"enabled","budget_tokens":5000,"display":"summarized"}`, `"includeThoughts":true`, []string{loss}},
-		{"openai.chat", `{"type":"adaptive","display":"omitted"}`, "", []string{loss}},
+		{"openai.responses", "m", `{"type":"adaptive","display":"omitted"}`, "", nil},
+		{"openai.responses", "m", `{"type":"adaptive","display":"omitted"}` + none, "", nil},
+		{"openai.responses", "m", `{"type":"adaptive","display":"summarized"}`, `"summary":"auto"`, nil},
+		{"openai.responses", "m", `{"type":"adaptive","display":"summarized"}` + none, "", []string{loss}},
+		{"openai.responses", "m", `{"type":"adaptive","display":"updates"}`, `"summary":"auto"`, []string{loss}},
+		{"openai.responses", "m", `{"type":"adaptive","display":1}`, `"summary":"auto"`, []string{loss}},
+		{"openai.responses", "m", `{"type":"disabled","display":"omitted"}`, "", []string{loss}},
+		{"openai.responses", "m", `{"type":"disabled","display":"summarized"}`, "", []string{loss}},
+		{"gemini.generate", "m", `{"type":"enabled","budget_tokens":5000,"display":"omitted"}`, "", nil},
+		{"gemini.generate", "gemini-2.0-flash", `{"type":"adaptive","display":"omitted"}`, "", []string{"reasoning:thinking"}},
+		{"gemini.generate", "m", `{"type":"enabled","budget_tokens":5000,"display":"summarized"}`, `"includeThoughts":true`, nil},
+		{"gemini.generate", "gemini-3-flash-preview", `{"type":"adaptive","display":"summarized"}`, `"includeThoughts":true`, nil},
+		{"gemini.generate", "gemini-2.0-flash", `{"type":"adaptive","display":"summarized"}`, "", []string{loss, "reasoning:thinking"}},
+		{"gemini.generate", "m", `{"type":"adaptive","display":"summarized"}` + none, "", []string{loss}},
+		{"gemini.generate", "m", `{"type":"adaptive","display":"updates"}`, `"includeThoughts":true`, []string{loss}},
+		{"openai.chat", "m", `{"type":"adaptive","display":"omitted"}`, "", []string{loss}},
+		{"openai.chat", "m", `{"type":"adaptive","display":"summarized"}`, "", []string{loss}},
 	} {
 		conv, _ := Default().Resolve("anthropic.messages", c.upstream)
-		bound, out, err := conv.Prepare([]byte(`{"model":"m","max_tokens":32000,"messages":[{"role":"user","content":"hi"}],"thinking":`+c.thinking+`}`), Options{})
+		bound, out, err := conv.Prepare([]byte(`{"model":"`+c.model+`","max_tokens":32000,"messages":[{"role":"user","content":"hi"}],"thinking":`+c.thinking+`}`), Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		asked := strings.Contains(string(out), `"summary"`) || strings.Contains(string(out), `"includeThoughts"`)
 		if asked != (c.shown != "") || !strings.Contains(string(out), c.shown) {
-			t.Errorf("%s, thinking %s: %s", c.upstream, c.thinking, out)
+			t.Errorf("%s %s, thinking %s: %s", c.upstream, c.model, c.thinking, out)
 		}
 		var lost []string
 		for _, l := range Losses(bound) {
 			lost = append(lost, string(l.Category)+":"+l.Path)
 		}
-		expectLosses(t, lost, c.losses...)
+		t.Run(c.upstream+" "+c.model+" "+c.thinking, func(t *testing.T) { expectLosses(t, lost, c.losses...) })
 	}
 }
 

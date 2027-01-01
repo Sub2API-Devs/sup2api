@@ -276,6 +276,15 @@ func (c *Request) take(name string) (Param, bool) {
 	return Param{}, false
 }
 
+// takeDisplay takes the client's thinking display (omitted, summarized) when
+// the built request honors it: asked says whether the request asks the
+// upstream to show the thinking.
+func (c *Request) takeDisplay(asked bool) {
+	if asked || c.Reply.ReasoningUnrequested {
+		c.take("thinking_display")
+	}
+}
+
 // SetSessionCacheKey makes the gateway's session value (what the matched
 // sticky rule took from the request) the request's cache key, unless the
 // client gave one. The builder of each protocol writes it as that protocol

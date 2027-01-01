@@ -527,9 +527,10 @@ func (b *geminiBuilder) generationConfig() (jobject, error) {
 	// A client asking for reasoning or its summary sees the thoughts, one
 	// giving an effort alone does not.
 	_, summary := c.take("reasoning_summary")
-	c.take("thinking_display") // omitted: met by not including the thoughts
 	visible := summary || (c.Reasoning != nil && !c.Reply.ReasoningUnrequested)
-	if t := geminiThinking(b.model(), c.Reasoning, c.ReasoningOff, visible, b.l); t != nil {
+	t := geminiThinking(b.model(), c.Reasoning, c.ReasoningOff, visible, b.l)
+	c.takeDisplay(t["includeThoughts"] != nil)
+	if t != nil {
 		gc["thinkingConfig"] = t
 	}
 	return gc, nil
