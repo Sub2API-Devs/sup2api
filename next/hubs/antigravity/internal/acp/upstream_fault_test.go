@@ -200,6 +200,12 @@ func TestAttachmentsInTheSystemInstruction(t *testing.T) {
 	}
 }
 
+func TestLoginThroughAnUnreachableProxy(t *testing.T) {
+	const printed = `Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:42900: connect: connection refused`
+	s := &loginSession{output: &loginOutput{raw: []byte(printed)}}
+	wantACPError(t, s.failure(0, ""), 502, "PROXY_UNREACHABLE")
+}
+
 // Nobody reads what is typed: the exchange ends with its context and the write with the terminal.
 func TestTypingToAWedgedLogin(t *testing.T) {
 	t.Parallel()
