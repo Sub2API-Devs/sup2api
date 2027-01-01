@@ -16,7 +16,7 @@ const headerRule = { type: 'string', pattern: HEADER_VALUE, message: () => t('ag
 const form = useHubPluginSettings({
   ui: hubUi,
   remoteDefaults: REMOTE_DEFAULTS,
-  rules: { ...REMOTE_SETTINGS_RULES, ...CODEX_HUB.connection(t), user_agent: headerRule, originator: headerRule },
+  rules: { ...REMOTE_SETTINGS_RULES, ...CODEX_HUB.connection(t), user_agent: [{ required: true }, headerRule], originator: headerRule },
   fetchRemote: fetchHubRemoteSettings,
   saveRemote: saveHubRemoteSettings,
   onRemote: setAutomationDefaults

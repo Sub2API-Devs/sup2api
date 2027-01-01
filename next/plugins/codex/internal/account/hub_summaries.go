@@ -179,10 +179,13 @@ func parseRemoteSettingsFromHubData(data gjson.Result) *persona.Settings {
 	} else if ua := data.Get("user_agent"); ua.Exists() {
 		st.UserAgent = strings.TrimSpace(ua.String())
 	}
+	// Hubs before the identity became required answer "" and send the built-in one.
+	st.UserAgent = cmp.Or(st.UserAgent, persona.DefaultUserAgent)
+	// An empty originator follows the User-Agent.
 	if co := data.Get("configured_originator"); co.Exists() {
 		st.Originator = strings.TrimSpace(co.String())
-	} else if orig := data.Get("originator"); orig.Exists() {
-		st.Originator = strings.TrimSpace(orig.String())
+	} else {
+		st.Originator = strings.TrimSpace(data.Get("originator").String())
 	}
 	applyPoolAndToggleSettingsFromJSON(st, data)
 	applyAutomationSettingsFromJSON(st, data)
