@@ -11,10 +11,14 @@ type CallerDimension struct {
 }
 
 // CallerDimensions are the levels every request is counted and capped at
-// before its hooks run (rate_tracker.go, CONTRACTS §60). A level more is a
+// before its hooks run (rate_tracker.go, CONTRACTS §60.5). A level more is a
 // line more here: its slots and minute windows are taken, given back and
-// settled with the others, in the same scripts. A subject without caps
-// is counted too, so the console shows its current use.
+// settled with the others, in the same scripts. Resolve sees the
+// authenticated key only and a subject is an integer ID, so this covers levels
+// the principal carries or can carry (user, apikey, later group, segment or
+// owner); one named by a string or by the request, such as the client IP,
+// first needs more input to Resolve and another kind of ID. A subject without
+// caps is counted too, so the console shows its current use.
 var CallerDimensions = []CallerDimension{
 	{Scope: core.UserSlots, Resolve: func(p *core.APIKeyPrincipal) (int64, core.RateLimits, bool) {
 		return p.UserID, p.UserLimits, p.UserID > 0

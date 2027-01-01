@@ -51,7 +51,7 @@ type User struct {
 	// balance:all:read, like Balance.
 	OverdraftLimit *decimal.Decimal `json:"overdraft_limit"`
 	// The user's caps over all of its API keys together, 0 = unlimited, and
-	// their current use, left out when it cannot be read (CONTRACTS §60.1).
+	// their current use, left out when it cannot be read (CONTRACTS §60.5).
 	RPMLimit       int              `json:"rpm_limit"`
 	TPMLimit       int64            `json:"tpm_limit"`
 	MaxConcurrency int              `json:"max_concurrency"`

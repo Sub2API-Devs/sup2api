@@ -92,3 +92,54 @@ func TestWebSocketTurnUsesFreshUserLimits(t *testing.T) {
 		t.Fatalf("session did not keep its upstream connection: %v", keys)
 	}
 }
+
+// A turn bridged to HTTP is admitted by the request it becomes and nowhere
+// else: it counts once at every level with the tokens it used, and one over
+// the user's cap is refused with an error event, its slots given back.
+func TestWebSocketBridgedTurnCountsOnceAtEveryLevel(t *testing.T) {
+	l := newLimitsEnv(t, core.RateLimits{RPM: 2, TPM: 1_000_000, Concurrency: 1}, core.RateLimits{})
+	b := addBridge(t, l.env)
+	b.addAccount(21, 1, upChat)
+	c := b.dial()
+	levels := map[string]int64{core.UserSlots: testUser, core.KeySlots: 5}
+	settled := func(rpm, tpm int64) {
+		t.Helper()
+		for scope, id := range levels {
+			waitFor(t, func() bool { return l.inFlight(scope, id) == 0 })
+			if u := l.usage(scope, id); tpm == 0 || u.RPM != rpm || u.TPM != tpm {
+				t.Fatalf("%s: %+v, want %d requests, %d tokens", scope, u, rpm, tpm)
+			}
+		}
+	}
+
+	var used int64
+	prev := ""
+	for n := int64(1); n <= 2; n++ {
+		c.send(turn("hello", prev))
+		_, resp := c.completedTurn()
+		prev = resp.Get("id").String()
+		r := b.record()
+		used += r.Tokens.Throughput(r.UsageSemantics)
+		settled(n, used)
+	}
+
+	c.send(turn("over", prev))
+	ev := c.until("error")
+	if last := ev[len(ev)-1]; last.Get("status").Int() != 429 || last.Get("error.code").String() != core.ErrRateLimited.Code || last.Get("error.message").String() != msgPerMinute {
+		t.Fatalf("turn over the user's cap: %v", ev)
+	}
+	if r := b.record(); r.ErrorType != errTypeRateLimited {
+		t.Fatalf("record: %+v", r)
+	}
+	settled(2, used)
+	if n := len(b.bup.requests(upChat)); n != 2 {
+		t.Fatalf("upstream requests: %d", n)
+	}
+
+	l.limit(core.RateLimits{RPM: 3, Concurrency: 1}, core.RateLimits{}) // the session goes on
+	c.send(turn("again", prev))
+	c.completedTurn()
+	if r := b.record(); !r.Success {
+		t.Fatalf("turn under the raised cap: %+v", r)
+	}
+}

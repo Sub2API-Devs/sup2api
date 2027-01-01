@@ -193,7 +193,7 @@ func (c *call) pickAttempt(ctx context.Context, excluded map[int64]bool) (*core.
 	}
 }
 
-// admitPicked is admitRate for an account just picked, whose slots go back
+// admitPicked is admitAccountRate for an account just picked, whose slots go back
 // unless it admits the request.
 func (c *call) admitPicked(ref *core.AccountRef, release func()) (admitted bool, gwe *gwError) {
 	defer func() {

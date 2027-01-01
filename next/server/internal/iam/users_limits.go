@@ -8,7 +8,7 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 )
 
-// The caps of a user over all of its API keys together (CONTRACTS §60.1).
+// The caps of a user over all of its API keys together (CONTRACTS §60.5).
 
 func (in *CreateUserInput) limits() core.RateLimits {
 	return core.RateLimits{RPM: in.RPMLimit, TPM: in.TPMLimit, Concurrency: in.MaxConcurrency}

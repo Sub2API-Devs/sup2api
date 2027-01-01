@@ -13,7 +13,7 @@ import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/errors'
 import { applyFormError } from '@/utils/formErrors'
 import UserLimitsFields from './UserLimitsFields.vue'
-import { USER_LIMITS, userLimitsBody, userLimitsErrors, userLimitsForm } from './userLimits'
+import { changedLimits, userLimitsErrors, userLimitsForm, type UserLimitsForm } from './userLimits'
 import { OWNER_ERRORS } from './userOwner'
 
 const open = defineModel<boolean>('open', { required: true })
@@ -27,6 +27,10 @@ const saving = ref(false)
 const errors = ref<Record<string, string>>({})
 const form = reactive({ display_name: '', status: 'active', owner_id: '', overdraft_limit: '' })
 const limits = ref(userLimitsForm())
+/** The caps read from the user detail; null until read, and then not sent: the list row may be older than the server. */
+const loadedCaps = ref<UserLimitsForm | null>(null)
+/** Numbers the openings of the dialog: an answer to an earlier one is dropped. */
+let opening = 0
 /** The overdraft limit read from the user detail (the list does not carry it); null until read, and then not sent. */
 const readOverdraft = ref<string | null>(null)
 // Naming the owner takes user:update over every user; a team holder's users stay under it.
@@ -40,22 +44,20 @@ watch(open, (v) => {
   Object.assign(form, { display_name: u.display_name, status: u.status, owner_id: u.owner_id ? String(u.owner_id) : '', overdraft_limit: '' })
   limits.value = userLimitsForm(u)
   readOverdraft.value = null
+  loadedCaps.value = null
   errors.value = {}
-  void loadDetail(u)
+  void loadDetail(u, ++opening)
 })
 
-/** Fills in what the list row lacks or has an older value of; caps changed by hand meanwhile stay. */
-async function loadDetail(u: User) {
-  const listed = userLimitsForm(u)
+/** Fills in what the list row lacks or has an older value of, and opens those fields. */
+async function loadDetail(u: User, n: number) {
   try {
     const d = await api.get<User>(`/users/${u.id}`)
-    if (!open.value || props.user?.id !== u.id) return
+    if (!open.value || n !== opening) return
     form.overdraft_limit = readOverdraft.value = d?.overdraft_limit == null ? '' : String(d.overdraft_limit)
     if (!d) return
-    const latest = userLimitsForm(d)
-    for (const { field } of USER_LIMITS) {
-      if (d[field] !== undefined && limits.value[field] === listed[field]) limits.value[field] = latest[field]
-    }
+    loadedCaps.value = userLimitsForm(d)
+    limits.value = userLimitsForm(d)
   } catch (e) {
     notifyError(e)
   }
@@ -84,7 +86,7 @@ async function submit() {
       status: form.status,
       owner_id: canSetOwner.value && owner !== (u.owner_id ?? 0) ? owner : undefined,
       overdraft_limit: overdraft,
-      ...userLimitsBody(limits.value)
+      ...changedLimits(limits.value, loadedCaps.value)
     })
     toast(t('common.updated'), 'success')
     open.value = false
@@ -119,6 +121,6 @@ async function submit() {
         data-testid="user-edit-overdraft"
       />
     </SField>
-    <UserLimitsFields v-model="limits" :errors="errors" />
+    <UserLimitsFields v-model="limits" :errors="errors" :disabled="loadedCaps === null" />
   </SFormModal>
 </template>

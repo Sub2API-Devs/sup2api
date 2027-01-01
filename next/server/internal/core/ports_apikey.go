@@ -44,7 +44,7 @@ type APIKeyPrincipal struct {
 	KeyLimits RateLimits
 	KeyQuota  KeyQuota
 	// UserLimits are the caps an administrator set on the key's owner, over
-	// all of its keys together (CONTRACTS §60.1).
+	// all of its keys together (CONTRACTS §60.5).
 	UserLimits RateLimits
 	Group      GroupInfo
 	// OverdraftLimit is the owner's users.overdraft_limit, nil for the

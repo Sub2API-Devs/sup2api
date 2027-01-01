@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// ============================================================ caller limits (CONTRACTS §60)
+// ============================================================ caller limits (CONTRACTS §60.5)
 
 // The scopes requests are limited by: the Slots kind of their requests in
 // flight (slot:<scope>:<id>) and the scope of their minute windows

@@ -1737,7 +1737,7 @@ message RankedAccount {
 - 响应里 `priority` 和 `weight` 都是**最终值而不是增量**：proto3 没有 presence，`0` 不是"未设置"，所以列出来的账号必须两个都带；只想改其中一个就把另一个按收到的值原样带回。
 - **只需列出要改写的账号**；没列出的保持账号自身的值。`accounts` 为**空数组**是合法应答，含义是"本次什么都不改"（等价于不实现）：不算故障、不记警告、也不打断后面的插件，最终效果与回退一致。与之相对，**整个响应对象为空（nil）**属于应答非法，按 §24.3 第 3 条 fail open 处理。
 - `weight = 0` 表示本次请求不使用该账号（该账号退出本次候选，但不是冷却、不改状态、不发事件）。同一优先级的候选全被置 0 时，流量落到下一级；所有候选都是 0 时按 §24.3 第 3 条回退。插件想要 new-api 那样"同优先级权重全 0 时平均分配"，自己把这些账号的 `weight` 回成 1 即可，核心不替插件改写 0。
-  - **权重 0 即彻底不选**（2026-11-07 用户决定，取代 2026-10-31 的"层内后备"）：被置 0 的账号在本次请求里完全不参与挑选，不论它所在层里其他账号有没有正权重。结果每个请求只算一次、供失败切换复用（§24.3 第 2 条），所以同层正权重账号失败被排除、限流窗口用尽或并发槽位满之后，请求直接落到下一层，不会回头试被置 0 的账号。同层全 0 时的均分由插件负责（动态权重 §74.5 "一层全为 0 时每个都回 1"），核心不做层内后备。实现：`dispatch.go` `pick`。
+  - **权重 0 即彻底不选**（2026-11-07 用户决定，取代 2026-10-31 的"层内后备"）：被置 0 的账号在本次请求里完全不参与挑选，不论它所在层里其他账号有没有正权重。结果每个请求只算一次、供失败切换复用（§24.3 第 2 条），所以同层正权重账号失败被排除、限流窗口用尽或并发槽位满之后，请求直接落到下一层，不会回头试被置 0 的账号。同层全 0 时的均分由插件负责（动态权重 §74.5 "一层全为 0 时每个都回 1"），核心不做层内后备。实现：`dispatch_pick.go` `pick`。
 
 ### 24.3 调用时机与边界
 
@@ -2356,7 +2356,7 @@ Linux 上 `go test -v ./...`（`next/server`）共 **599 个 `=== RUN`，只有 
 - **估算与已报告用量的合并改为分侧取值**，取代上一段的「每项取较大值」：输入侧四项（`input`、`cache_read`、`cache_creation`、`cache_creation_1h`）只要响应报告过任意一项就整体采用响应的数，否则整体采用估算；输出取两者较大值。原因：估算把整段提示算作输入，响应把同一段提示的缓存部分算在缓存项下，逐项取较大值在输入不含缓存的协议（Anthropic）上把提示计了两遍。实现 `gateway/pipeline_submit.go` 的 `canceledTokens`。
 - **`continue` 不另设等待上限**（2026-11-14 用户决定：与请求本身的超时保持一致，不单独配置）：续读只受这次上游交换原有的超时约束，即环境变量 `relay_timeout_seconds`（上游整体超时）和 `streaming_idle_timeout_seconds`（流式空闲超时，§74.3），与客户端还在时相同（`relay_timeout_seconds` 未设置即不限，这时非流式响应读正文没有上限，流式只受空闲超时约束）；到时上游被取消，按 `precharge` 处理。原设置 `client_disconnect_wait_seconds`（5–1800，默认 120）删除，接口不再返回、PUT 不再接受，已存的值留在行里但不读；滚动期间旧核心仍按它等待。读取期间请求不退出，账号与 API Key 的并发名额照常占用。
 - **上游请求的 context 不再派生自客户端请求**（`gateway/dispatch_send.go` 的 `send`）：由 `gateway/disconnect.go` 的 `upstreamDrain` 在客户端 context 结束时取消它，`continue` 且 `forward` 正在转发成功响应时不取消，读到结束或被上游超时取消。
-- **`continue` 只覆盖由核心 `forward()` 中继的响应**（`forwardSSE`、`forwardJSON`、`forwardJSONConverted`），以及流式专用上游（§83）给非流式客户端拼 JSON 之前收流的那一段（`collectStreamOnly`：2xx 的 SSE 已经开始读就算上游已应答，`continue` 读完再交给 `forward()`，其余策略按 `precharge` 处理）。`task.submit`、资源与额度流、WebSocket 不续读，按 `precharge` 处理。转发 V2（§112）起每个请求都经插件的 `Execute`：不等待的中继由核心在 `Execute` 返回后发出、`forward()` 中继和记用量，与上面相同；等待形式（插件解析用量的端点）同样续读，续读结束后插件才拿到观察、返回事实。等待形式下插件放弃这次中继调用（被终止、进程退出）不算客户端断开：客户端 context 只取自请求本身，插件的调用结束时网关以 `errExecutionAborted` 取消上游，记为上游中断；非流式应答先写进暂存（`spool.go`），暂存写失败（临时文件建不了或写不进；暂存不限大小，§112.16）记为内部错误，同样不算客户端断开。插件自己结算的部分不受影响：`Reservation` 只出现在 `task.submit`（仍不续读），`Replacement` 由 `settleCanceled` 原样保留。实现：`gateway/dispatch.go` 的 `watchClient(ctx, ucancel, !c.ep.TaskSubmit())`。
+- **`continue` 只覆盖由核心 `forward()` 中继的响应**（`forwardSSE`、`forwardJSON`、`forwardJSONConverted`），以及流式专用上游（§83）给非流式客户端拼 JSON 之前收流的那一段（`collectStreamOnly`：2xx 的 SSE 已经开始读就算上游已应答，`continue` 读完再交给 `forward()`，其余策略按 `precharge` 处理）。`task.submit`、资源与额度流、WebSocket 不续读，按 `precharge` 处理。转发 V2（§112）起每个请求都经插件的 `Execute`：不等待的中继由核心在 `Execute` 返回后发出、`forward()` 中继和记用量，与上面相同；等待形式（插件解析用量的端点）同样续读，续读结束后插件才拿到观察、返回事实。等待形式下插件放弃这次中继调用（被终止、进程退出）不算客户端断开：客户端 context 只取自请求本身，插件的调用结束时网关以 `errExecutionAborted` 取消上游，记为上游中断；非流式应答先写进暂存（`spool.go`），暂存写失败（临时文件建不了或写不进；暂存不限大小，§112.16）记为内部错误，同样不算客户端断开。插件自己结算的部分不受影响：`Reservation` 只出现在 `task.submit`（仍不续读），`Replacement` 由 `settleCanceled` 原样保留。实现：`gateway/dispatch_send.go` 的 `watchClient(ctx, ucancel, !c.ep.TaskSubmit())`。
 - 旧的 `billing` 行没有这个字段，读出默认值，**所以升级后既有部署即按 `continue` 运行**；存储值不在取值集合内时策略取默认值。设置读取失败时网关按 `precharge` 处理。
 - **什么算「读完」**：有输出因客户端已离开而被丢弃，且上游正常结束、没有以流内错误事件收尾。客户端收完最后一个字节才断开的请求没有丢输出，照常记为成功。关停不再等待在途请求时调用 `Gateway.AbandonReads()`（`app/phases_http.go` 的 `cancelRequests`），续读立即中止，按 `precharge` 处理。
 - **终止用量送达后才断开的请求算已服务**（核心 0.1.301）：流里的终止用量事件已经转发给客户端（转发时客户端还在、此前没有丢过输出；“还在”在每次写之前判定，三种策略相同：写之后、`serve` 之前才断开的算已服务，写之前已断开的不算，哪怕这次写成功了——`precharge`、`free` 下上游在断开时已被取消，从缓冲读出的事件没有送到），之后客户端在上游关流前断开的请求，记为成功（状态码取上游的），按上游报告的用量计费，三种策略都不适用，也不再续读（`continue` 下同样立即取消上游）；之后上游流空闲超时同样记成功，账号统计不计为取消（`pipeline.go` 的 `statsCanceled`）。不等待与等待两种中继形式的 HTTP 请求都适用（判定在 `forward()`，`upstreamDrain.serve`/`served`）。**终止用量事件**由 manifest 的 usage 规则判定，不按协议写死（`usagerules.Acc.Final`）：`usage.sse` 里**指名事件**（`event` 非空）且映射了 `output_tokens` 的规则命中、并且该事件里输出数存在且不为 null。输出数只有应答结束时才知道，所以声明它的具名事件就是最终用量：Anthropic `message_delta`（`message_start` 只报输入侧，不映射输出，不算）、OpenAI Responses（HTTP 流）`response.completed` / `response.incomplete`。规则匹配任意事件（`"event": ""`）的协议（OpenAI Chat Completions 末尾的 usage chunk、Gemini 每个 chunk 的 `usageMetadata`）没有可判定的终止事件（Gemini 与部分 OpenAI 兼容上游每个 chunk 都带累计用量），仍以读到上游结束为准；非流式 JSON 读完才提取用量，同样不变。终止用量事件之前断开的，行为不变。WebSocket 轮次本来就在终止事件写给客户端后结束（`websocket_observe.go` 的 `observe`），客户端之后断开不影响已结束的轮次，无需改动。测试：`gateway/disconnect_test.go`（终止用量后断开记成功，含转换路由与插件执行的 Responses `response.completed`；之前断开仍是 499 加估算补齐；插件执行路径两种情况；插件放弃转发不算断开）、`usagerules/final_test.go`。
@@ -3554,7 +3554,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 - `GET /users`、`GET /segments/:id/members`、`GET /users/:id`、上面两个写接口、`PUT /users/:id/roles` 和 `GET`/`PUT /me` 都返回这三个字段与 `live`（口径同 60.1，读不到时省略）。用户在 `/me` 上只能看，不能改。
 - 上限随 Key 的鉴权行一起读出（`lookupColumns`，热路径不多查一次库），PATCH 提交后按用户广播 `apikey:changed`（§168）：HTTP 的下一个请求、WebSocket 的下一轮立即按新值执行，不用重连。
 
-**入口维度是一张声明表**（`gateway/rate_dimensions.go` 的 `CallerDimensions`）：每项给出作用域和“请求算在谁头上、上限是多少”，现有 `user`（`core.UserSlots`）和 `apikey`（`core.KeySlots`）两项。增减一个维度只改这张表，准入、回滚、结算都不用动。没设上限的维度也计数，供列表显示。
+**入口维度是一张声明表**（`gateway/rate_dimensions.go` 的 `CallerDimensions`）：每项给出作用域和“请求算在谁头上、上限是多少”，现有 `user`（`core.UserSlots`）和 `apikey`（`core.KeySlots`）两项。`Resolve` 只看鉴权主体 `APIKeyPrincipal`，返回整型 ID：增减从它可得的整型 ID 维度（如 `user`、`apikey` 及后续 `group`、`segment`、`owner`）只改这张表，准入、回滚、结算都不用动；字符串或请求上下文维度（如客户端 IP）引入时再扩展 `Resolve` 的入参与键类型。没设上限的维度也计数，供列表显示。
 
 统一协调器 `rateTracker`（`gateway/rate_tracker.go`）是唯一的入口和出口，HTTP 与 WebSocket 每一轮共用：
 
@@ -9055,7 +9055,7 @@ ALTER TABLE usage_logs
 ### 121.4 模型：客户端模型在工具里
 
 - `convert.ModelLocator`（可选接口，`ModelPath() string`）：转换器把客户端模型放在上游端点 `modelPath` 以外的地方时实现它。生图转换器返回 `tools.0.model`；`addRoute` 在转换路由上用它作 `typeRoute.modelPath`，账号模型映射（`upstreamBody`）因此写进工具，顶层驱动模型不被覆盖。其他转换器不实现，行为不变。
-- 上游模型（所有者 2026-11-19：“上游返回什么就是什么”）：`upstream_model` 记上游应答回显的生图模型（Codex 后端为 `gpt-image-2-codex`）。`convert.ResponseModelLocator`（可选接口，`ResponseModelPaths() (json, sse string)`）说应答里这个模型在哪：生图转换器返回 `tools.0.model`、`response.tools.0.model`。`addRoute` 在转换路由上把上游端点用量规则里 `model` 的路径换成这两个（只换这一项，其余规则与覆盖链不变，规则复制后改，不动平台的），并标记路由 `echoModel`：读到的回显模型覆盖网关按账号映射写的上游模型（`forward`；回显与客户端请求的模型同名时也记回显）。codex 插件在 `meta.client_protocol` 为 `openai.images` 时不上报上游模型（`UpstreamRequest.upstream_model` 为空），否则请求体顶层的驱动模型会覆盖回显（`dispatch.go` 的 `send`）。应答没有回显时按既有规则落下：账号映射过客户端模型时是映射后的名字，没映射时为空。回显模型只进使用记录与统计，不进任何取价路径（121.6）。
+- 上游模型（所有者 2026-11-19：“上游返回什么就是什么”）：`upstream_model` 记上游应答回显的生图模型（Codex 后端为 `gpt-image-2-codex`）。`convert.ResponseModelLocator`（可选接口，`ResponseModelPaths() (json, sse string)`）说应答里这个模型在哪：生图转换器返回 `tools.0.model`、`response.tools.0.model`。`addRoute` 在转换路由上把上游端点用量规则里 `model` 的路径换成这两个（只换这一项，其余规则与覆盖链不变，规则复制后改，不动平台的），并标记路由 `echoModel`：读到的回显模型覆盖网关按账号映射写的上游模型（`forward`；回显与客户端请求的模型同名时也记回显）。codex 插件在 `meta.client_protocol` 为 `openai.images` 时不上报上游模型（`UpstreamRequest.upstream_model` 为空），否则请求体顶层的驱动模型会覆盖回显（`dispatch_send.go` 的 `send`）。应答没有回显时按既有规则落下：账号映射过客户端模型时是映射后的名字，没映射时为空。回显模型只进使用记录与统计，不进任何取价路径（121.6）。
 
 ### 121.5 用量：上游 Responses 端点自己的规则
 
@@ -10821,7 +10821,7 @@ Converse 的 `inputTokens` **不含**缓存读写（AWS 用户指南 “Prompt c
 - **使用记录**：每轮一条，`protocol = openai.responses_ws`、`upstream_protocol` = 实际上游协议、`conversion.hops = ["openai.responses_ws", <上游>]`。
 - **不做**：任何协议 → `openai.responses_ws` 上游；HTTP 客户端 → WebSocket 上游。声明 WebSocket 的类型都同时声明 HTTP Responses，没有只能走 WebSocket 的上游。插件转换器也不能声明 WebSocket 协议（154.7）。
 
-### 154.4 计数：原生 → 转换计数 → 本地估算（`gateway/routing.go`、`dispatch.go`、`count_local.go`，CONVERT-MATRIX §8、§9.13）
+### 154.4 计数：原生 → 转换计数 → 本地估算（`gateway/routing.go`、`dispatch_attempt.go`、`count_local.go`，CONVERT-MATRIX §8、§9.13）
 
 - **路由顺序**：每个类型一条路由，取第一种能建的：原生计数端点；经转换到类型声明的另一个计数协议（`anthropic.count_tokens` ↔ `gemini.count_tokens`，fair）；能服务同族生成协议时的本地估算（`local`）。`core.convertible` 不再排除计数端点，能否配对由注册表按任务判断。
 - **`cross` 规则**：转换计数路由的 `cross` 看类型是否声明了同族生成协议（`call.crossesTo` → `core.CrossProtocol`），不是有转换器就算，与 local 路由、账号模块 `typeProtocols` 一致。计数协议仍不单独开放，跟随同族生成协议（§110.2）。例：声明 `gemini.generate` 与 `anthropic.count_tokens`、没声明 `gemini.count_tokens` 的类型（newapi），Gemini 计数请求经转换发往 Anthropic 计数端点，服务 Gemini 的账号都可用，不会 404。

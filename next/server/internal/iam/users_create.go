@@ -28,7 +28,7 @@ type CreateUserInput struct {
 	// creator of users for its team only, which is the owner (CONTRACTS
 	// §103.3, core.OwnerGuard).
 	OwnerID *int64 `json:"owner_id"`
-	// The user's caps over all of its API keys, 0 = unlimited (CONTRACTS §60.1).
+	// The user's caps over all of its API keys, 0 = unlimited (CONTRACTS §60.5).
 	RPMLimit       int   `json:"rpm_limit"`
 	TPMLimit       int64 `json:"tpm_limit"`
 	MaxConcurrency int   `json:"max_concurrency"`
