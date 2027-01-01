@@ -107,7 +107,7 @@ func TestProxyTimezoneLookupRequest(t *testing.T) {
 		t.Fatalf("%d calls", len(calls))
 	}
 	call := calls[0]
-	if call.Method != http.MethodGet || call.URL != "https://ipwho.is/?fields=success,ip,timezone.id" || call.Proxy != zoneProxyA || !call.Ephemeral || call.FollowRedirects {
+	if call.Method != http.MethodGet || call.URL != "https://ipwho.is/?fields=success,timezone.id" || call.Proxy != zoneProxyA || !call.Ephemeral || call.FollowRedirects {
 		t.Errorf("call = %+v", call)
 	}
 	if len(call.Headers) != 1 || call.Header("accept") == "" {
