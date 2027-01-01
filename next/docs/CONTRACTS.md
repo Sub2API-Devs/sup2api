@@ -12195,7 +12195,7 @@ var ErrKVCASUnsupported = errors.New("pluginsdk: KV compare-and-swap is not supp
 底座提供的公共实现，各 Hub 不再各写一份：
 
 - **启动与停机 `hubmain.Main`**：读配置、日志、Valkey、单实例租约、数据库、监听，停机时按启动的相反顺序关闭。租约丢失时立即断开全部连接。
-- **构建标识 `hubcore.Revision`**：三个 Hub 的 `Dockerfile` 都接受构建参数 `REVISION`（提交号），写进二进制和镜像标签 `org.opencontainers.image.revision`。启动日志的 `<服务名> listening` 行和 `GET /healthz` 都有 `revision` 字段，没传时为 `unknown`。用法见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) §2.1。
+- **构建标识 `hubcore.Revision`**：三个 Hub 的 `Dockerfile` 都接受构建参数 `REVISION`（提交号），写进二进制和镜像标签 `org.opencontainers.image.revision`。启动日志的 `<服务名> listening` 行和 `GET /healthz` 都有 `revision` 字段。没传时这两处为 `unknown`，镜像标签为空字符串。用法见 [PLUGIN-CODEX.md](PLUGIN-CODEX.md) §2.1。
 - **管理接口 `httpapi.MountConsole`**：登录、身份、概览、密钥、设置与代理测试（§179.7）接口；Hub 用 `API.Allow` 加自己的路由。
 - **数据面鉴权 `httpapi.DataplaneAuth`**：判断调用方能用哪个账号。Hub 自身故障（数据库、权限引擎）一律返回 `503 service_unavailable`，因为 401、403 会让插件停用账号。
 - **请求体上限与在途预算**：`<PREFIX>_MAX_BODY_MB`（MB，1–65536）默认 `config.DefaultMaxBodyMB` = 320（此前 256），比核心的默认 256 多 64，留给核心改写后变长的请求。`<PREFIX>_MAX_INFLIGHT_BODY_MB`（MB，0–65536，默认 0 不限；上界与核心的 `max_inflight_body_mb` 一致）限制同时在途的数据面请求体字节总和（不是进程内存，实际峰值约为请求体的数倍），由 `hubmain` 用 `httpapi.LimitInflightBodies` 统一挂载，各 Hub 不用自己接；`/api` 下的管理接口不计。HTTP 按读到的字节占用，回答结束时归还；`codex-hub` 的 WebSocket 每一帧从收到占用到发往上游为止（`httpapi.HoldBody`），中断帧不受限。超出回 `503`、`local_capacity`、`in-flight request body budget exceeded`，HTTP 带 `Retry-After: 1`，WebSocket 是错误事件、连接保持；薄插件按本地容量不足处理（§179.3），换号而不冷却账号。**运维提示**：Hub 的预算应大于接入它的各核心节点预算（`max_inflight_body_mb`，§111.6）之和，让超量的请求先在核心被拒绝，而不是到了 Hub 才换号重试。

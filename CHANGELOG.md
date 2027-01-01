@@ -13,13 +13,13 @@
 - **`/v1/responses` 可以拿到网页搜索的结果和来源**（`PLUGIN-CODEX.md` §5.2）：出站请求顶层 `tools` 仍带托管 `web_search` 工具（含 `web_search_preview` 和带日期的写法，如 `web_search_2025_08_26`，发给上游时统一为 `web_search`），并且客户在 `include` 里写 `web_search_call.results` 或 `web_search_call.action.sources` 时，`codex-hub` 把写了的值发给上游，结果随 `web_search_call` 原样返回，HTTP 与 WebSocket 相同。以前这两个值会被过滤。官方 CLI 不会发送这两个值，所以只在客户显式请求时放行；没有写的请求，发给上游的内容不因此改变，只有历史里带搜索结果的除外（见下一条）。
 - **下一轮不重复发送搜索结果**：客户把带 `results`、`action.sources` 的 `web_search_call` 放回 `input` 时，`codex-hub` 去掉这两个字段再发给上游，`id`、`status` 和 `action` 的其他字段按原有规则处理。
 - **第三方客户端可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：请求里的 `reasoning.summary` 是 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；实测补了它就没有返回摘要（2027-01-01，`gpt-6.2-astra` 与 `gpt-6.2-sol`，带与不带各 3 条）。HTTP 与 WebSocket 相同，多轮对话带回上一轮的回答、密文、压缩历史或 `x-codex-turn-state` 时同样有效。从 Chat、Messages、Gemini 接口转换来的请求，客户带了思考或 effort 参数时也一样。官方 Codex 客户端的请求、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实测执行了网页搜索的那一轮没有返回 `reasoning` 项，也就没有摘要（15 条全部如此）。
-  - ⚠️ **已知限制**：客户端关了思考或没要求返回思考、但带了 effort 类参数时，可能收到思考内容，因为协议转换器这时也会请求摘要。转换器会另行修正，在那之前有三种情况：
+  - ⚠️ **已知限制（只更新了 `codex-hub`、核心还没到 0.3.37 时存在）**：客户端关了思考或没要求返回思考、但带了 effort 类参数时，可能收到思考内容，因为旧核心的协议转换器这时也会请求摘要。核心 0.3.37 起由协议转换器修正。有三种情况：
     - Messages：`thinking: {"type": "disabled"}` 同时带 `output_config.effort`；
     - Messages：只写 `output_config.effort`，没写 `thinking`；
     - Gemini：给了 `thinkingLevel` 或非 0 的 `thinkingBudget`，但 `includeThoughts` 为 `false` 或没写。
 - **第三方请求的正文不再被清理**（`PLUGIN-CODEX.md` §5.3）：以前第三方请求在 WebSocket 续接（带 `previous_response_id`）、WebSocket 预热、带回 `x-codex-turn-state` 或历史以压缩项开头时，正文里的 `<environment_context>`、权限块中的可写目录句子，以及 `<image>`、`<audio>` 标签的本地路径会被删改。现在只清理官方 Codex 客户端的请求，第三方正文逐字不变。
 - **一个 WebSocket 对话只占一个会话槽**（`PLUGIN-CODEX.md` §6）：首帧和后续帧沿用握手的会话槽，`prompt_cache_key` 始终等于 `session-id`。⚠️ 升级后，部分不带 UUIDv7 会话标识的第三方 WebSocket 对话会换一次会话号，有一次缓存未命中；官方客户端和 HTTP 请求不受影响。
-- **可以确认正在运行的是哪次构建**（`PLUGIN-CODEX.md` §2.1）：构建镜像时传 `--build-arg REVISION=$(git rev-parse HEAD)`，启动日志、`/healthz` 的 `revision` 字段和镜像标签都会显示这个提交号，没传时为 `unknown`。`grok-hub` 与 `antigravity-hub` 下次发布时自然带上，不用单独更新。
+- **可以确认正在运行的是哪次构建**（`PLUGIN-CODEX.md` §2.1）：构建镜像时传 `--build-arg REVISION=$(git rev-parse HEAD)`，启动日志、`/healthz` 的 `revision` 字段和镜像标签都会显示这个提交号；没传时前两处为 `unknown`，镜像标签为空。`grok-hub` 与 `antigravity-hub` 下次发布时自然带上，不用单独更新。
 
 ### 核心 0.3.37（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：控制台顶栏常驻全站实时并发 / RPM / TPM
 
