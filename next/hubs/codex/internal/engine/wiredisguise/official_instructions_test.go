@@ -135,6 +135,15 @@ func TestOfficialLeadingBaseInstructions(t *testing.T) {
 	}
 }
 
+// The id is worked out with another tool, Python's uuid5(uuid5(NAMESPACE_OID, thread), content).
+func TestThreadContentUUIDv5(t *testing.T) {
+	const thread, content = "01990a2b-3c4d-7e5f-8a6b-7c8d9e0f1a2b", "You are Codex, 你好，世界 — café 🚀\n"
+	const want = "8e7f6528-d3da-5e5a-9562-ec5802dae03d"
+	if got := ThreadContentUUIDv5(thread, []byte(content)); got != want {
+		t.Errorf("ThreadContentUUIDv5 = %s, want %s", got, want)
+	}
+}
+
 // Apart from that, messages of official clients keep their place and kind: no system prompt is taken out of input.
 func TestOfficialLayout(t *testing.T) {
 	const (
