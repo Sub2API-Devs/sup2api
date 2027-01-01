@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	proxyTimezoneURL         = "https://ipwho.is/?fields=success,ip,timezone.id"
+	proxyTimezoneURL         = "https://ipwho.is/?fields=success,timezone.id"
 	proxyTimezoneInterval    = 10 * time.Minute
 	proxyTimezoneTimeout     = 15 * time.Second
 	proxyTimezoneConcurrency = 8
