@@ -38,9 +38,12 @@ func preparePromptSlots(
 	ids TurnIdentity,
 	official, prewarm, responsesLite, supportsEffortUpdates bool,
 ) preparedPromptSlots {
-	res := preparedPromptSlots{official: official, normalizeLeadBaseAt: -1}
+	res := preparedPromptSlots{
+		official:            official,
+		slot1Base:           takeTopInstructions(d, root, ids, responsesLite),
+		normalizeLeadBaseAt: -1,
+	}
 	if official || !env.EmulateClient {
-		res.slot1Base = extractTrack1TopInstructions(d, root, ids, responsesLite)
 		if len(res.slot1Base) == 0 {
 			res.normalizeLeadBaseAt = findLeadingInputOfficialBase(inField, supportsEffortUpdates)
 		}
@@ -49,15 +52,9 @@ func preparePromptSlots(
 
 	// Track 2: Non-official / third-party API request -> uniform codex-rs 0.180.0
 	// isolated_dynamic_tools encapsulation (BaseInstructionsProvenance::Custom, zero text modification).
-	instr := root.Get("instructions")
-	if instr.Exists() {
-		d.Delete("instructions")
-	}
-	if instr.Type == gjson.String && instr.Str != "" {
-		res.slot1Base = buildBaseInstructionsItem(ids.ThreadID, instr.Str, responsesLite)
+	if len(res.slot1Base) > 0 {
 		return res
 	}
-
 	if env.WebSocket && env.PreviousResponseID != "" {
 		return res // only the new items: the system prompt went out in an earlier turn
 	}
@@ -73,7 +70,8 @@ func preparePromptSlots(
 	return res
 }
 
-func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, responsesLite bool) []byte {
+// takeTopInstructions moves the top-level instructions into a base instructions message.
+func takeTopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnIdentity, responsesLite bool) []byte {
 	instr := root.Get("instructions")
 	if !instr.Exists() {
 		return nil

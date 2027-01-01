@@ -43,8 +43,8 @@ func hasOfficialCodexHeaderMarkers(cm gjson.Result, inboundHeaders map[string]st
 // party. It goes by the headers and client_metadata, which guardian and memory requests always have. Top-level base
 // instructions are the one exception in the body: older clients identify themselves only by the originator header, which
 // the core does not forward. Input never counts, as anyone may quote an official prompt there.
-func isOfficialCodexSender(root, cm gjson.Result, inboundHeaders map[string]string, env InboundEnvelope, hasCodexTurnMeta bool) bool {
-	return env.IsProbe || env.HasCodexTurnMetadata || hasCodexTurnMeta ||
+func isOfficialCodexSender(root, cm gjson.Result, inboundHeaders map[string]string, env InboundEnvelope) bool {
+	return env.IsProbe || env.HasCodexTurnMetadata ||
 		hasOfficialCodexHeaderMarkers(cm, inboundHeaders) ||
 		isOfficialCodexBaseInstructions(root.Get("instructions").Str)
 }

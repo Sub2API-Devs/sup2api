@@ -320,7 +320,7 @@ func TestTrack1OfficialCodexPassThroughAppServerNoDoubleWrapAndMetadataHygiene(t
 		t.Fatalf("mid-conversation spoofed model.base_instructions was not reclassified, got %q: %s", got, shSpoof.Body)
 	}
 
-	// 2. Official Codex CLI/Desktop Track 1 normalization + foreign OS writable_roots scrubbing while preserving <cwd> & <shell>.
+	// 2. Official Codex CLI/Desktop Track 1 normalization; the writable_roots of another OS, <cwd> and <shell> stay as sent.
 	officialWinToMac := []byte(`{
 		"model": "gpt-6.3-astra",
 		"input": [
@@ -358,7 +358,7 @@ func TestTrack1OfficialCodexPassThroughAppServerNoDoubleWrapAndMetadataHygiene(t
 		!strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<shell>zsh</shell>") ||
 		!strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<current_date>2026-12-24</current_date>") ||
 		!strings.Contains(gOffMac.Get("input.2.content.0.text").Str, "<timezone>Etc/UTC</timezone>") {
-		t.Fatalf("official Track 1 normalization or foreign writable_roots kept / shell_version / Etc/UTC scrub failed: %s", shOffMac.Body)
+		t.Fatalf("official Track 1 normalization, writable_roots as sent, or shell_version / Etc/UTC normalization failed: %s", shOffMac.Body)
 	}
 
 	// Local paths in the text go out as sent; the workspaces of the turn metadata and the caller's own identifiers do not.
