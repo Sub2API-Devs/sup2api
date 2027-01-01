@@ -51,13 +51,13 @@ func TestNoEstimateWithoutATPMCap(t *testing.T) {
 func TestCutStreamWithoutUsageCountsThePrompt(t *testing.T) {
 	lim := newFakeLimiter()
 	c := &call{g: &Gateway{d: Deps{Limiter: lim}}, rec: &core.UsageRecord{}}
-	c.accountHold = &core.RateHold{Subject: 3, Items: []core.RateHoldItem{{Tokens: 100}}}
+	c.rates.account = &core.RateHold{Subject: 3, Items: []core.RateHoldItem{{Tokens: 100}}}
 	c.rateEstimate.prompt = 40
-	c.countTokens(context.Background(), 3)
+	c.settleRates(context.Background(), 3)
 	if got := strings.Join(lim.settled, ","); got != "3:40" {
 		t.Fatalf("settled %s", got)
 	}
-	if c.accountHold != nil {
+	if c.rates.account != nil {
 		t.Fatal("hold kept after settling")
 	}
 }

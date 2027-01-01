@@ -8,6 +8,13 @@ export default {
     roles: '角色',
     language: '语言'
   },
+  rateLimits: {
+    title: '账户限流配额',
+    hint: '由管理员配置，对您名下所有 API Key 汇总生效',
+    concurrency: '最大并发',
+    rpm: '每分钟请求 (RPM)',
+    tpm: '每分钟 Token (TPM)'
+  },
   password: {
     title: '登录密码',
     description: '改密码后，其他设备需要重新登录。'

@@ -8,10 +8,10 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SChip, SProgress, STooltip } from '@sub2api/ui'
 import type { ApiKey } from '@/api/types'
-import { LEVEL_TEXT, usageLevel } from '@/components/limits/limitFigures'
+import { LEVEL_TEXT, usageLevel, usedPercent } from '@/components/limits/limitFigures'
 import { formatMoney, formatNumber } from '@/utils/format'
 import KeyUsageCell from './KeyUsageCell.vue'
-import { quotaOf, usageTone, usedPercent } from './keyLimits'
+import { quotaOf, usageTone } from './keyLimits'
 import { USAGE_PERIODS, type KeyUsage } from './keyUsage'
 
 const props = defineProps<{ apiKey: ApiKey; usage?: KeyUsage }>()

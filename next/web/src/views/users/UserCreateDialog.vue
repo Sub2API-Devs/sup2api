@@ -5,6 +5,7 @@ import { api } from '@sub2api/host'
 import { SCheckbox, SField, SFormModal, SInput, toast } from '@sub2api/ui'
 import type { Role } from '@/api/types'
 import EntityPicker from '@/components/EntityPicker.vue'
+import { rateLimited } from '@/components/limits/limitFigures'
 import SegmentSelect from '@/components/pricing/SegmentSelect.vue'
 import { P } from '@/generated/permissions'
 import { lt } from '@/i18n'
@@ -12,6 +13,8 @@ import { useAuthStore } from '@/stores/auth'
 import { useAssignableRoles, withSupplierUser, DEFAULT_ROLE, SUPPLIER_ROLE } from '@/composables/useAssignableRoles'
 import { useScope } from '@/composables/useScope'
 import { applyFormError } from '@/utils/formErrors'
+import UserLimitsFields from './UserLimitsFields.vue'
+import { userLimitsBody, userLimitsErrors, userLimitsForm } from './userLimits'
 import { OWNER_ERRORS } from './userOwner'
 import { useNamedSegments } from './userSegments'
 
@@ -36,6 +39,7 @@ const canSetOwner = computed(() => auth.has(P.UserCreate))
 const creating = ref(false)
 const errors = ref<Record<string, string>>({})
 const form = reactive({ email: '', display_name: '', password: '', role_keys: [] as string[], segment_id: null as number | null, owner_id: '' })
+const limits = ref(userLimitsForm())
 
 /**
  * The roles a new user starts with, sent explicitly: the default role where
@@ -53,6 +57,7 @@ watch(
   async (v) => {
     if (!v) return
     Object.assign(form, { email: '', display_name: '', password: '', role_keys: [], segment_id: defaultSegmentId.value, owner_id: '' })
+    limits.value = userLimitsForm()
     errors.value = {}
     await managed.load()
     form.role_keys = startingRoles()
@@ -78,8 +83,14 @@ function toggleRole(key: string) {
   form.role_keys = key === SUPPLIER_ROLE ? withSupplierUser(keys, managed.defaultWithin()) : keys
 }
 
+/** The caps to send: none when all are left unlimited. */
+const setLimits = () => {
+  const body = userLimitsBody(limits.value)
+  return rateLimited(body) ? body : {}
+}
+
 async function submit() {
-  errors.value = {}
+  errors.value = userLimitsErrors(limits.value)
   if (!form.email.trim()) errors.value.email = t('common.required')
   if (form.password.length < 8) errors.value.password = t('users.passwordTooShort')
   if (Object.keys(errors.value).length) return
@@ -91,7 +102,8 @@ async function submit() {
       password: form.password,
       role_keys: form.role_keys,
       segment_id: canPlace.value ? (form.segment_id ?? undefined) : undefined,
-      owner_id: canSetOwner.value && form.owner_id ? Number(form.owner_id) : undefined
+      owner_id: canSetOwner.value && form.owner_id ? Number(form.owner_id) : undefined,
+      ...setLimits()
     })
     toast(t('common.created'), 'success')
     emit('update:open', false)
@@ -134,5 +146,6 @@ async function submit() {
     <SField v-if="canSetOwner" :label="t('users.owner')" :hint="t('users.ownerHint')" :error="errors.owner_id">
       <EntityPicker v-model:id="form.owner_id" kind="user" data-testid="user-create-owner" />
     </SField>
+    <UserLimitsFields v-model="limits" :errors="errors" />
   </SFormModal>
 </template>

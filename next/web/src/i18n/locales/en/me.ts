@@ -8,6 +8,13 @@ export default {
     roles: 'Roles',
     language: 'Language'
   },
+  rateLimits: {
+    title: 'Account rate limits',
+    hint: 'Set by an administrator; they apply to all of your API keys together',
+    concurrency: 'Max concurrency',
+    rpm: 'Requests / min (RPM)',
+    tpm: 'Tokens / min (TPM)'
+  },
   password: {
     title: 'Password',
     description: 'Changing it signs out your other devices.'

@@ -6,6 +6,8 @@ import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
 import { SBadge, SButton, SCard, SField, SInput, SPageHeader, SSegmented, toast } from '@sub2api/ui'
 import ChangePasswordDialog from '@/components/ChangePasswordDialog.vue'
+import AccountRateLimitsCard from '@/components/limits/AccountRateLimitsCard.vue'
+import { useRefreshMe } from '@/composables/useRefreshMe'
 import { currentLocale, setLocale, type Locale } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
 import type { Me } from '@/api/types'
@@ -17,6 +19,7 @@ import TwoFactorCard from './TwoFactorCard.vue'
 
 const { t } = useI18n()
 const auth = useAuthStore()
+void useRefreshMe()()
 
 const displayName = ref(auth.me?.display_name || '')
 watch(() => auth.me?.display_name, (v) => (displayName.value = v || ''))
@@ -58,6 +61,7 @@ const pwdOpen = ref(false)
         </div>
       </form>
     </SCard>
+    <AccountRateLimitsCard data-testid="profile-rate-limits" />
     <SCard :title="t('me.password.title')" :subtitle="t('me.password.description')" :padded="false">
       <template #actions><SButton size="sm" icon="lock" data-testid="profile-password" @click="pwdOpen = true">{{ t('nav.changePassword') }}</SButton></template>
     </SCard>
