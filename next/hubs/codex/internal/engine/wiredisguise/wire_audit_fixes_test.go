@@ -57,13 +57,21 @@ func TestF1PersistentDisabledAndExplicitReasoningSummary(t *testing.T) {
 		{`{"model":"gpt-6.3-astra","reasoning":{"effort":"none","summary":"concise"},"input":"hi"}`, "none", "concise"},
 		{`{"model":"codex-auto-review","reasoning":{"effort":"none","summary":"auto"},"input":"hi"}`, "none", "auto"},
 	} {
-		_, body, info := shapeTestHTTP(t, 1, 1, "", agent, auth, nil, []byte(tc.body), nowMs)
-		g := gjson.ParseBytes(body)
-		if g.Get("reasoning.effort").Str != tc.wantEffort ||
-			g.Get("reasoning.summary").Str != tc.wantSummary ||
-			g.Get("stream_options.reasoning_summary_delivery").Str != "sequential_cutoff" ||
-			info.ReasoningSummary != tc.wantSummary {
-			t.Fatalf("[F-1] explicit summary wiped on %s:\nout=%s", tc.body, body)
+		// Official requests also keep sequential_cutoff; other callers get the summary they asked for without it.
+		for _, official := range []bool{true, false} {
+			var headers map[string]string
+			if official {
+				headers = map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}
+			}
+			_, body, info := shapeTestHTTP(t, 1, 1, "", agent, auth, headers, []byte(tc.body), nowMs)
+			g := gjson.ParseBytes(body)
+			if g.Get("reasoning.effort").Str != tc.wantEffort ||
+				g.Get("reasoning.summary").Str != tc.wantSummary ||
+				(g.Get("stream_options.reasoning_summary_delivery").Str == "sequential_cutoff") != official ||
+				g.Get("stream_options").Exists() != official ||
+				info.ReasoningSummary != tc.wantSummary {
+				t.Fatalf("[F-1] explicit summary on %s (official=%v):\nout=%s", tc.body, official, body)
+			}
 		}
 	}
 

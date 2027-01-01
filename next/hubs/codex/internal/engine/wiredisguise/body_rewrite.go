@@ -156,7 +156,8 @@ func shapeBodyMode(
 		d.Delete("service_tier")
 		serviceTier = ""
 	}
-	stripAndApplyTransportFields(d, root, ws, env.EmulateClient, env.PopulateDefaults, reasoningSummary)
+	addDelivery := env.PopulateDefaults && !wantsPlainReasoningSummary(body, root, inboundHeaders, env, hasCodexTurnMeta, profile)
+	stripAndApplyTransportFields(d, root, ws, env.EmulateClient, addDelivery, reasoningSummary)
 
 	finalInput := rewriteAndBuildFinalInput(body, inField, atItem, slots, ids, prewarm, isRLite, env.EmulateClient, profile)
 	if inField.Exists() {
@@ -299,7 +300,7 @@ func maybeEnableAutoRLite(
 	return builtAT, true
 }
 
-func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulateClient, populateDefaults bool, reasoningSummary string) {
+func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulateClient, addDelivery bool, reasoningSummary string) {
 	for _, f := range unsupportedFields {
 		if !ws || !wsKeptFields[f] {
 			d.Delete(f)
@@ -314,5 +315,5 @@ func stripAndApplyTransportFields(d *jsonedit.Doc, root gjson.Result, ws, emulat
 			d.Delete("generate")
 		}
 	}
-	applyStreamOptions(d, root, emulateClient, populateDefaults, reasoningSummary)
+	applyStreamOptions(d, root, emulateClient, addDelivery, reasoningSummary)
 }

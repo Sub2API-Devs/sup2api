@@ -188,16 +188,34 @@ func resolveReasoningObjectSummary(sm gjson.Result, effectiveEffort string, hasC
 	return "", false
 }
 
-func applyStreamOptions(d *jsonedit.Doc, root gjson.Result, emulateClient, populateDefaults bool, reasoningSummary string) {
+// wantsPlainReasoningSummary reports whether a caller without official Codex markers asked for a valid
+// reasoning.summary. The upstream returns no summary under sequential_cutoff, so none is added for it; this is the
+// wire shape of official codex-rs with features.concurrent_reasoning_summaries=false.
+// isOfficialCodexTrack1 does not fit here: it also takes any WebSocket frame with previous_response_id as official.
+func wantsPlainReasoningSummary(
+	body []byte, root gjson.Result, inboundHeaders map[string]string,
+	env InboundEnvelope, hasCodexTurnMeta bool, profile ModelProfile,
+) bool {
+	_, omitted, valid := normalizeReasoningSummaryValue(root.Get("reasoning.summary").Str)
+	if !valid || omitted || hasCodexTurnMeta || env.HasCodexTurnMetadata {
+		return false
+	}
+	// On WebSocket frames the x-codex-turn-state header is the one the hub got from the upstream handshake.
+	headers := SanitizeStaleWSInboundHeaders(inboundHeaders, env.WebSocket, body, true)
+	return !hasOfficialCodexHeaderMarkers(root.Get("client_metadata"), headers) &&
+		!hasOfficialCodexInputMarkers(root, root.Get("input"), profile.SupportsReasoningEffortUpdates)
+}
+
+func applyStreamOptions(d *jsonedit.Doc, root gjson.Result, emulateClient, addDelivery bool, reasoningSummary string) {
 	so := root.Get("stream_options")
 	if !so.Exists() {
-		if populateDefaults && reasoningSummary != "" {
+		if addDelivery && reasoningSummary != "" {
 			d.Set("stream_options", []byte(`{"reasoning_summary_delivery":"sequential_cutoff"}`))
 		}
 		return
 	}
 	if so.Type == gjson.Null {
-		if populateDefaults && reasoningSummary != "" {
+		if addDelivery && reasoningSummary != "" {
 			d.Set("stream_options", []byte(`{"reasoning_summary_delivery":"sequential_cutoff"}`))
 		} else {
 			d.Delete("stream_options")
