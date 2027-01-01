@@ -14,6 +14,10 @@
 - **下一轮不重复发送搜索结果**：客户把带 `results`、`action.sources` 的 `web_search_call` 放回 `input` 时，`codex-hub` 去掉这两个字段再发给上游，`id`、`status` 和 `action` 的其他字段按原有规则处理。
 - **`/v1/responses` 可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：直接使用 Responses 接口（HTTP 或 WebSocket）的第三方客户端在 `reasoning.summary` 写了 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；以前补了它，上游就不返回摘要。多轮对话带回上一轮的回答、密文或压缩历史时同样有效。从 chat、messages、Gemini 接口转换来的请求、官方 Codex 客户端的请求、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实际执行了网页搜索的那一轮，上游不返回 `reasoning` 项，所以没有摘要。
 
+### antigravity-hub（未发布；无数据库迁移，只需更新 `antigravity-hub`；核心与 `antigravity` 插件版本不变）：代理端口含 429 时不再误报
+
+- **代理连不上时按代理错误返回**：代理或上游地址的端口里含 429（如 14290、42991）且代理连不上时，以前会误报授权失败或限流，现在返回代理错误（502）。⚠️ 更新 `antigravity-hub` 后才生效，这次更新 `server` 不包含它。
+
 ### 核心 0.3.37（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：控制台顶栏常驻全站实时并发 / RPM / TPM
 
 - **顶栏显示全站实时用量**（CONTRACTS §66.6）：余额左侧常驻「并发 / RPM / TPM」，任何页面都能看到，与全站仪表盘「性能」卡片共用同一份实时数据，同屏时两处数字同步变化；实时读取失败时两处都显示 `—`，恢复后自动更新。刚打开或刷新仪表盘时，如果概览没带实时计数，卡片先显示近 5 分钟平均值。只有能看全站使用记录（`usage:all:read`）的管理员可见，普通用户和没有这项权限的子管理员看不到。手机窄屏（<768px）不显示也不刷新；标签页切到后台时暂停定时刷新，切回前台后补刷恢复。
