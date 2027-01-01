@@ -65,10 +65,10 @@ func TestSQLUserWrites(t *testing.T) {
 	segment := int64(3)
 	snap(t, map[string]func(*gorm.DB) *gorm.DB{
 		"insert": func(db *gorm.DB) *gorm.DB {
-			return read(insertUser(db, "a@example.com", "Ann", "$2a$hash", &segment))
+			return read(insertUser(db, "a@example.com", "Ann", "$2a$hash", &segment, core.RateLimits{RPM: 60, TPM: 100000, Concurrency: 2}))
 		},
 		"insert_default_segment": func(db *gorm.DB) *gorm.DB {
-			return read(insertUser(db, "a@example.com", "", "$2a$hash", nil))
+			return read(insertUser(db, "a@example.com", "", "$2a$hash", nil, core.RateLimits{}))
 		},
 		"update_all": func(db *gorm.DB) *gorm.DB {
 			return updateUser(db, 7, userChanges(UpdateUserInput{DisplayName: &name, Status: &status}, "b@example.com", []byte("$2a$new")))

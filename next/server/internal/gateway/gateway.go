@@ -58,8 +58,9 @@ type Deps struct {
 	// Limiter enforces per-account rpm/tpm limits (CONTRACTS §18);
 	// nil = no limits.
 	Limiter core.PickLimiter
-	// KeyWindows counts and caps the API keys' requests and tokens per
-	// minute (CONTRACTS §60); nil = not counted.
+	// KeyWindows counts and caps the requests and tokens per minute of the
+	// callers, at every level of CallerDimensions: of the users as well as
+	// of their API keys (CONTRACTS §60); nil = not counted.
 	KeyWindows core.RateWindows
 	// KeyUsage answers GET /v1/usage (CONTRACTS §62); nil = 404.
 	KeyUsage core.KeyUsageReporter
@@ -125,6 +126,8 @@ type Gateway struct {
 	randFloat func() float64
 	// ws holds the WebSocket session limits (websocket.go).
 	ws wsLimits
+	// callers are the levels the callers are limited by (rate_dimensions.go).
+	callers []CallerDimension
 	// renewInterval replaces core.ExecutionRenewInterval in tests (waited.go).
 	renewInterval time.Duration
 
@@ -181,6 +184,7 @@ func New(d Deps) *Gateway {
 		headerWait: defaultHeaderWait,
 		randFloat:  rand.Float64,
 		ws:         defaultWSLimits(),
+		callers:    CallerDimensions,
 		stop:       make(chan struct{}),
 	}
 	g.readsAbandoned, g.abandonReads = context.WithCancel(context.Background())

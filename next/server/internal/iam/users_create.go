@@ -28,6 +28,10 @@ type CreateUserInput struct {
 	// creator of users for its team only, which is the owner (CONTRACTS
 	// §103.3, core.OwnerGuard).
 	OwnerID *int64 `json:"owner_id"`
+	// The user's caps over all of its API keys, 0 = unlimited (CONTRACTS §60.1).
+	RPMLimit       int   `json:"rpm_limit"`
+	TPMLimit       int64 `json:"tpm_limit"`
+	MaxConcurrency int   `json:"max_concurrency"`
 }
 
 // IsDefaultRoles reports whether keys is empty or exactly the default role.
@@ -57,11 +61,11 @@ func (s *Service) CreateUser(ctx context.Context, actorID int64, in CreateUserIn
 		return nil, err
 	}
 	s.authz.Committed(ctx, v)
-	return u, nil
+	return s.withLive(ctx, u, nil)
 }
 
 func (s *Service) createUserTx(ctx context.Context, tx *gorm.DB, actorID int64, in CreateUserInput) (*User, int64, error) {
-	email, fields := validateCreate(&in)
+	email, fields := validateCreate(ctx, &in)
 	if len(fields) > 0 {
 		return nil, 0, core.InvalidFields(fields...)
 	}
@@ -85,7 +89,7 @@ func (s *Service) createUserTx(ctx context.Context, tx *gorm.DB, actorID int64, 
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := s.recordUserCreated(ctx, tx, actorID, id, email, roles); err != nil {
+	if err := s.recordUserCreated(ctx, tx, actorID, id, email, roles, in.limits()); err != nil {
 		return nil, 0, err
 	}
 	u, err := s.getUser(ctx, tx, id)
@@ -94,7 +98,7 @@ func (s *Service) createUserTx(ctx context.Context, tx *gorm.DB, actorID int64, 
 
 // validateCreate normalizes the new user in place (display-name trimming)
 // and returns its normalized email with the field errors in response order.
-func validateCreate(in *CreateUserInput) (email string, fields []core.FieldError) {
+func validateCreate(ctx context.Context, in *CreateUserInput) (email string, fields []core.FieldError) {
 	email, fields = normalizeEmail(in.Email)
 	if f := validatePassword("password", in.Password); f != nil {
 		fields = append(fields, *f)
@@ -106,7 +110,7 @@ func validateCreate(in *CreateUserInput) (email string, fields []core.FieldError
 	if f := validateOwner(in.OwnerID); f != nil {
 		fields = append(fields, *f)
 	}
-	return email, fields
+	return email, append(fields, in.limits().Check(ctx)...)
 }
 
 // insertNewUser hashes the password and inserts the user (insertUser),
@@ -117,7 +121,7 @@ func (s *Service) insertNewUser(ctx context.Context, tx *gorm.DB, email string, 
 		return 0, err
 	}
 	var id int64
-	err = insertUser(store.G(ctx, tx), email, in.DisplayName, string(hash), in.SegmentID).Row().Scan(&id)
+	err = insertUser(store.G(ctx, tx), email, in.DisplayName, string(hash), in.SegmentID, in.limits()).Row().Scan(&id)
 	if store.IsUniqueViolation(err, "") {
 		return 0, emailTaken()
 	}
@@ -125,7 +129,7 @@ func (s *Service) insertNewUser(ctx context.Context, tx *gorm.DB, email string, 
 }
 
 // recordUserCreated emits user.created and audits the creation (SEC-M5).
-func (s *Service) recordUserCreated(ctx context.Context, tx *gorm.DB, actorID, id int64, email string, roles []string) error {
+func (s *Service) recordUserCreated(ctx context.Context, tx *gorm.DB, actorID, id int64, email string, roles []string, limits core.RateLimits) error {
 	if err := s.emit(ctx, tx, "user.created", id, email, StatusActive); err != nil {
 		return err
 	}
@@ -133,14 +137,16 @@ func (s *Service) recordUserCreated(ctx context.Context, tx *gorm.DB, actorID, i
 		"email": email,
 		"roles": roles,
 	}
+	auditLimits(detail, limits)
 	return auditUser(ctx, tx, actorID, "user.create", id, detail)
 }
 
 // insertUser creates a user in segmentID, or the default segment when nil,
-// without an owner (core.OwnerGuard gives it one), and returns its id.
-func insertUser(db *gorm.DB, email, displayName, passwordHash string, segmentID *int64) *gorm.DB {
-	row := store.OneRow(db).Select("?, ?, ?, COALESCE(?, default_segment_id())", email, displayName, passwordHash, segmentID)
-	return gormpg.InsertSelectReturning(db, model.User{}.TableName(), []string{"email", "display_name", "password_hash", "segment_id"}, row,
+// under the caps l, without an owner (core.OwnerGuard gives it one), and returns its id.
+func insertUser(db *gorm.DB, email, displayName, passwordHash string, segmentID *int64, l core.RateLimits) *gorm.DB {
+	row := store.OneRow(db).Select("?, ?, ?, COALESCE(?, default_segment_id()), ?::int, ?::bigint, ?::int",
+		email, displayName, passwordHash, segmentID, l.RPM, l.TPM, l.Concurrency)
+	return gormpg.InsertSelectReturning(db, model.User{}.TableName(), []string{"email", "display_name", "password_hash", "segment_id", "rpm_limit", "tpm_limit", "max_concurrency"}, row,
 		clause.Returning{Columns: []clause.Column{{Name: "id"}}})
 }
 

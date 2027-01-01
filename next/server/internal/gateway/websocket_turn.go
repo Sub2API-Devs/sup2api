@@ -122,26 +122,18 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 		s.startBridging(cl)
 		return nil
 	}
-	p := cl.principal
-	// Each turn is one request of the API key (CONTRACTS §60), capped
-	// before the hooks run, as on HTTP.
-	tokens := int64(0)
-	if p.KeyLimits.TPM > 0 {
-		tokens = cl.rateTokens(ctx)
+	// Each turn is one request of its caller (CONTRACTS §60), capped before
+	// the hooks run, as on HTTP. An idle session holds nothing.
+	if _, e := cl.admitCaller(ctx); e != nil {
+		return reject(cl, e)
 	}
-	_, releaseKey, keyHold, ke := s.g.admitKey(ctx, p, cl.rid, tokens)
-	if ke != nil {
-		return reject(cl, ke)
-	}
-	cl.keyHold = keyHold
 	var releaseAccount func()
 	defer func() {
 		if !handedOff {
-			cl.releaseHolds(ctx)
+			cl.closeRates(ctx)
 			if releaseAccount != nil {
 				releaseAccount()
 			}
-			releaseKey()
 		}
 	}()
 	cl.sessionFP = cl.sessionFingerprint(ctx)
@@ -162,7 +154,7 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 		releaseAccount, e = s.reuse(ctx, cl)
 	}
 	if e != nil {
-		releaseKey()
+		cl.releaseCallerSlots()
 		return reject(cl, e)
 	}
 	// The turn goes to the connection's account (CONTRACTS §85). A refusal
@@ -177,7 +169,7 @@ func (s *wsSession) begin(ctx context.Context, m wsMessage) *wsTurn {
 	// Quota observations of this turn go under the connection's generation
 	// only; a connection opened without one never writes any.
 	cl.quotaPinned, cl.quotaPin = true, s.quotaGeneration
-	t := &wsTurn{cl: cl, lease: cl.slotCtx, release: func() { releaseAccount(); releaseKey(); cl.bodyHold.release() }}
+	t := &wsTurn{cl: cl, lease: cl.slotCtx, release: func() { releaseAccount(); cl.releaseCallerSlots(); cl.bodyHold.release() }}
 	if t.lease == nil {
 		t.lease = ctx
 	}

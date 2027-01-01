@@ -51,6 +51,10 @@ type Deps struct {
 	// SessionRedis keeps the sessions and the flows (tokenstore.NewClient
 	// on Redis's server); Redis when nil.
 	SessionRedis redis.Cmdable
+	// UserWindows (of scope core.UserSlots) and Slots tell the users' current
+	// use of their caps (User.Live). Optional: without them it is left out.
+	UserWindows core.RateWindows
+	Slots       core.Slots
 }
 
 // Service is the iam module.
@@ -64,6 +68,9 @@ type Service struct {
 	bus    core.Bus
 	cipher *secret.Cipher
 	cost   int
+
+	userWindows core.RateWindows
+	slots       core.Slots
 
 	limiter *loginLimiter
 
@@ -105,7 +112,7 @@ func New(d Deps) *Service {
 		d.BcryptCost = bcrypt.DefaultCost
 	}
 	s := &Service{db: d.DB, rdb: d.Redis, cfg: d.Config, events: d.Events, authz: d.Authz, owners: d.Owners, bus: d.Bus, cipher: d.Cipher, cost: d.BcryptCost, status: map[int64]statusEntry{},
-		limiter: newLoginLimiter(d.Redis)}
+		userWindows: d.UserWindows, slots: d.Slots, limiter: newLoginLimiter(d.Redis)}
 	s.dummyHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing"), s.cost)
 	if d.Redis != nil {
 		var o tokenstore.Options

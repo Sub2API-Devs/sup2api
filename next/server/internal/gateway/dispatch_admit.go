@@ -76,22 +76,3 @@ func skipReason(v core.AdmissionVerdict) string {
 	}
 	return core.SchedConcurrencyFull
 }
-
-// admitRate asks the limiter to admit one request of the call's model and
-// session on ref, reserving its estimated tokens where a TPM cap applies, and
-// keeps the hold its tokens settle against.
-func (c *call) admitRate(ref *core.AccountRef) (bool, error) {
-	if c.g.d.Limiter == nil || c.tokenCounting() {
-		return true, nil
-	}
-	c.releaseAccountHold(c.slotCtx)
-	tokens := int64(0)
-	if l := ref.ModelLimitFor(c.model); ref.TPMLimit > 0 || (l != nil && l.TPMLimit > 0) {
-		tokens = c.rateTokens(c.slotCtx)
-	}
-	hold, ok, err := c.g.d.Limiter.Reserve(c.slotCtx, *ref, c.model, c.session, tokens)
-	if ok && err == nil {
-		c.accountHold, c.sessionAt = &hold, hold.At
-	}
-	return ok, err
-}

@@ -187,11 +187,11 @@ type APIKey struct {
 	// The owner's caps and, when the service counts them, the current use.
 	core.KeyLimits
 	core.KeyQuota
-	Live       *KeyLive   `json:"live,omitempty"`
-	Status     string     `json:"status"`
-	ExpiresAt  *time.Time `json:"expires_at"`
-	LastUsedAt *time.Time `json:"last_used_at"`
-	CreatedAt  time.Time  `json:"created_at"`
+	Live       *core.LiveLimits `json:"live,omitempty"`
+	Status     string           `json:"status"`
+	ExpiresAt  *time.Time       `json:"expires_at"`
+	LastUsedAt *time.Time       `json:"last_used_at"`
+	CreatedAt  time.Time        `json:"created_at"`
 	// Key is plaintext, returned only by create and explicit authorized reveal.
 	Key string `json:"key,omitempty"`
 }

@@ -10,13 +10,19 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 )
 
+// What a caller at a cap is told, whosever cap it is (CONTRACTS §60.1).
+const (
+	msgConcurrency = "too many concurrent requests"
+	msgPerMinute   = "rate limit exceeded: too many requests or tokens per minute"
+)
+
 // The caps an API key's owner sets (CONTRACTS §60) refuse the request with a
 // 429 and Retry-After before any account is chosen.
 func TestAPIKeyCaps(t *testing.T) {
-	limited := func(t *testing.T, e *env, r result, retry string) {
+	limited := func(t *testing.T, e *env, r result, msg, retry string) {
 		t.Helper()
-		if r.status != 429 || r.json().Get("error.type").String() != "rate_limit_error" || !strings.Contains(r.json().Get("error.message").String(), "API key") {
-			t.Fatalf("want the key's 429: %d %s", r.status, r.body)
+		if r.status != 429 || r.json().Get("error.type").String() != "rate_limit_error" || r.json().Get("error.message").String() != msg {
+			t.Fatalf("want the caller's 429 %q: %d %s", msg, r.status, r.body)
 		}
 		if got := r.header.Get("Retry-After"); retry != "" && got != retry || got == "" {
 			t.Fatalf("Retry-After %q, want %q", got, retry)
@@ -35,7 +41,7 @@ func TestAPIKeyCaps(t *testing.T) {
 	t.Run("concurrency", func(t *testing.T) {
 		e := setup(t, core.KeyLimits{Concurrency: 1})
 		e.slots.inUse[core.KeySlots+":5"] = 1
-		limited(t, e, e.messages(body(testModel, false)), "5")
+		limited(t, e, e.messages(body(testModel, false)), msgConcurrency, "5")
 		if len(e.up.keys()) != 0 {
 			t.Fatal("a refused request reached an upstream")
 		}
@@ -54,7 +60,7 @@ func TestAPIKeyCaps(t *testing.T) {
 			t.Fatalf("first: %d %s", r.status, r.body)
 		}
 		e.record()
-		limited(t, e, e.messages(body(testModel, false)), "63") // the first request's segment (12:00:15-18) leaves the window at 12:01:18
+		limited(t, e, e.messages(body(testModel, false)), msgPerMinute, "63") // the first request's segment (12:00:15-18) leaves the window at 12:01:18
 		if n := len(e.up.keys()); n != 1 {
 			t.Fatalf("upstream calls %d", n)
 		}
@@ -67,7 +73,7 @@ func TestAPIKeyCaps(t *testing.T) {
 			t.Fatalf("first: %d %s", r.status, r.body)
 		}
 		e.record()
-		limited(t, e, e.messages(body(testModel, false)), "")
+		limited(t, e, e.messages(body(testModel, false)), msgPerMinute, "")
 	})
 	// The caps run before the hooks, and a hook's deny still frees the slot.
 	t.Run("before hooks", func(t *testing.T) {
@@ -75,7 +81,7 @@ func TestAPIKeyCaps(t *testing.T) {
 		h := &fakeHook{fn: denyIf("forbidden")}
 		e.addHook(guardHook(300, "open"), []string{"prompt_text"}, h)
 		e.slots.inUse[core.KeySlots+":5"] = 1
-		limited(t, e, e.messages(promptBody("please say forbidden", false)), "5")
+		limited(t, e, e.messages(promptBody("please say forbidden", false)), msgConcurrency, "5")
 		if h.count() != 0 {
 			t.Fatal("a capped request reached a hook")
 		}

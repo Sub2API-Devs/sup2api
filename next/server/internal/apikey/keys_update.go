@@ -195,16 +195,7 @@ func validCaps(ctx context.Context, l core.KeyLimits, quota decimal.Decimal) err
 		bad = append(bad, core.FieldError{Field: "quota_limit", Code: "invalid",
 			Message: t(ctx, "must be between 0 (unlimited) and 1000000000 USD with at most 8 decimals", "须在 0（不限）到 1000000000 美元之间，最多 8 位小数")})
 	}
-	for _, c := range []struct {
-		field  string
-		v, max int64
-	}{{"rpm_limit", int64(l.RPM), maxRPM}, {"tpm_limit", l.TPM, maxTPM}, {"max_concurrency", int64(l.Concurrency), maxConcurrency}} {
-		if c.v < 0 || c.v > c.max {
-			n := strconv.FormatInt(c.max, 10)
-			bad = append(bad, core.FieldError{Field: c.field, Code: "invalid",
-				Message: t(ctx, "must be between 0 (unlimited) and "+n, "须在 0（不限）到 "+n+" 之间")})
-		}
-	}
+	bad = append(bad, l.Check(ctx)...)
 	if len(bad) > 0 {
 		return core.InvalidFields(bad...)
 	}

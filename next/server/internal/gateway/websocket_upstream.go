@@ -262,7 +262,7 @@ func (s *wsSession) reuse(ctx context.Context, cl *call) (func(), *gwError) {
 		ok := adm.Verdict == core.AdmissionGranted
 		if ok {
 			pendingRelease = release
-			admitted, err := cl.admitRate(s.ref)
+			admitted, err := cl.admitAccountRate(s.ref)
 			if failed = err; err != nil || !admitted {
 				release()
 				ok = false

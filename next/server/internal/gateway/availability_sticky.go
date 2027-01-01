@@ -201,7 +201,7 @@ func (c *call) admitPicked(ref *core.AccountRef, release func()) (admitted bool,
 			release()
 		}
 	}()
-	admitted, err := c.admitRate(ref)
+	admitted, err := c.admitAccountRate(ref)
 	if err != nil {
 		return false, c.admissionFailed(err)
 	}
