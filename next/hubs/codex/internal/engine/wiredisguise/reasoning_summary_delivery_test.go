@@ -87,7 +87,7 @@ func TestSequentialCutoffIsNotAddedToAnExplicitSummary(t *testing.T) {
 		{"turn metadata in the body", user + `,"reasoning":{"summary":"auto"},"client_metadata":{"x-codex-turn-metadata":"{\"request_kind\":\"turn\"}"}`, nil, "auto", added},
 		{"official originator", user + `,"reasoning":{"summary":"detailed"}`, headers{"originator": "codex_cli_rs"}, "detailed", added},
 		{"window id header", user + `,"reasoning":{"summary":"auto"}`, headers{"x-codex-window-id": "w"}, "auto", added},
-		{"official base instructions", baseInput + `,"reasoning":{"summary":"auto"}`, nil, "auto", added},
+		{"copied base instructions", baseInput + `,"reasoning":{"summary":"auto"}`, nil, "auto", ""},
 	} {
 		for _, model := range []string{"gpt-6.2-astra", "gpt-6.2-sol"} {
 			for _, tools := range []string{"", `,"tools":[{"type":"web_search"}]`} {
@@ -102,7 +102,7 @@ func TestSequentialCutoffIsNotAddedToAnExplicitSummary(t *testing.T) {
 	}
 }
 
-// What the upstream returned does not tell who sends it back.
+// Neither what the upstream returned nor an official-looking prompt tells who sends it.
 func TestSequentialCutoffIsNotAddedToReplayedHistory(t *testing.T) {
 	const (
 		user       = `{"type":"message","role":"user","content":[{"type":"input_text","text":"go on"}]}`
@@ -133,11 +133,11 @@ func TestSequentialCutoffIsNotAddedToReplayedHistory(t *testing.T) {
 		{"context_compaction first", `{"type":"context_compaction"},` + user, nil, false},
 		{"only an assistant message", assistant, nil, false},
 
-		{"base instructions after a compaction", compaction + "," + base + "," + user, nil, true},
-		{"permissions after an assistant message", assistant + "," + perms + "," + user, nil, true},
-		{"environment context after a compaction", compaction + "," + envContext + "," + user, nil, true},
-		{"additional_tools", tools + "," + user, nil, true},
-		{"own message with passthrough", ownMeta, nil, true},
+		{"base instructions after a compaction", compaction + "," + base + "," + user, nil, false},
+		{"permissions after an assistant message", assistant + "," + perms + "," + user, nil, false},
+		{"environment context after a compaction", compaction + "," + envContext + "," + user, nil, false},
+		{"additional_tools", tools + "," + user, nil, false},
+		{"own message with passthrough", ownMeta, nil, false},
 		{"turn metadata", assistant + "," + user, map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}, true},
 	} {
 		for _, ws := range []bool{false, true} {

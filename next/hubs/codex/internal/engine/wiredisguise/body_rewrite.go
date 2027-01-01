@@ -146,7 +146,7 @@ func shapeBodyMode(
 	prewarm := ws && root.Get("generate").Type == gjson.False
 	inField := root.Get("input")
 	prelimGuard, prelimMemgen, prelimKind := resolveBodyPreliminaryFlags(root, tm, tmFromHeader, inboundHeaders, env, earlyGuardian, prewarm)
-	officialSender := isOfficialCodexSender(root, cm, inField, inboundHeaders, hasCodexTurnMeta || env.HasCodexTurnMetadata)
+	officialSender := isOfficialCodexSender(cm, inboundHeaders, hasCodexTurnMeta || env.HasCodexTurnMetadata)
 	slots := preparePromptSlots(
 		d, body, root, cm, inField, inboundHeaders, env, ids,
 		prewarm, prelimGuard, prelimMemgen, hasCodexTurnMeta, officialSender, prelimKind,

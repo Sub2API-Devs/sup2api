@@ -287,7 +287,8 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 		]
 	}`)
 
-	env, err := InspectInbound(req, nil, InspectOptions{
+	official := map[string]string{"originator": "codex_cli_rs"}
+	env, err := InspectInbound(req, official, InspectOptions{
 		ClientProtocol:     ProtocolChat,
 		SessionFingerprint: "apikey-fp-1",
 		ApiKeyID:           9,
@@ -321,7 +322,7 @@ func Test0180ScrubbingReplayPassthroughPooledTimestampsAndControls(t *testing.T)
 		HasPredecessorResponseIDs: true,
 		PredecessorResponseIDs:    []string{},
 	})
-	sh, err := ShapeRequest(req, env, ids, macAgent, ShapeOptions{Auth: auth, NowMs: nowMs})
+	sh, err := ShapeRequest(req, env, ids, macAgent, ShapeOptions{InboundHeaders: official, Auth: auth, NowMs: nowMs})
 	if err != nil {
 		t.Fatal(err)
 	}

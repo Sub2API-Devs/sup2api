@@ -145,57 +145,70 @@ func TestOfficialTextIsStillScrubbed(t *testing.T) {
 	}
 }
 
-// Each case has one thing that tells the official client; the scrub and sequential_cutoff both depend on it.
+// Each case has one marker that tells the official client; the scrub and sequential_cutoff both depend on it.
 func TestOfficialSenderMarkers(t *testing.T) {
-	type headers = map[string]string
-	const (
-		base   = `You are Codex, based on GPT-5.`
-		media  = `<image path=\"/Users/bob/a.png\">`
-		user   = `{"type":"message","role":"user","content":[{"type":"input_text","text":"see ` + media + `"}]}`
-		dev    = `{"type":"message","role":"developer","content":[{"type":"input_text","text":"` + base + `"}]}`
-		update = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
-	)
-	enc := "gAAAAAB" + codexprim.ShortSHA256Hex("a", 32) + codexprim.ShortSHA256Hex("b", 32) + codexprim.ShortSHA256Hex("c", 32)
-	reasoning := `{"type":"reasoning","summary":[],"encrypted_content":"` + enc + `"}`
-	type markerCase struct {
-		name, model, fields string
-		headers             headers
-		official            bool
-	}
-	cases := []markerCase{
-		{name: "nothing", fields: `"input":[` + user + `]`},
-		{name: "string input", fields: `"input":"<environment_context><cwd>/srv</cwd></environment_context> ` + media + `"`, official: true},
-		{name: "string input with a base prompt", fields: `"input":"` + base + ` ` + media + `"`, official: true},
-		{name: "top-level base instructions", fields: `"instructions":"` + base + `","input":[` + user + `]`, official: true},
-		{name: "configuration_update first", model: "gpt-6-sol", fields: `"input":[` + update + `,` + dev + `,` + user + `]`, official: true},
-		// The turn state gives these two the layout whose text may be scrubbed.
-		{name: "configuration_update the model takes", fields: `"client_metadata":{"x-codex-turn-state":"ts"},"input":[` + update + `,` + update + `,` + dev + `,` + user + `]`, official: true},
-		{name: "encrypted item first", fields: `"client_metadata":{"x-codex-turn-state":"ts"},"input":[` + reasoning + `,` + dev + `,` + user + `]`, official: true},
-		// The layout rewrites this item as the base prompt, still without touching its text.
-		{name: "only an encrypted item with a base prompt", fields: `"input":[{"type":"message","role":"developer","encrypted_content":"` + enc + `",` +
-			`"content":[{"type":"input_text","text":"` + base + ` <permissions instructions>The writable root is /Users/bob.</permissions instructions>"}]}]`},
-	}
-	for _, key := range []string{"x-codex-guardian", "x-openai-subagent", "x-codex-window-id", "x-codex-installation-id", "originator"} {
-		value := map[string]string{"x-codex-guardian": "reviewer", "x-openai-subagent": "review", "originator": "codex_cli_rs"}[key]
-		if value == "" {
-			value = "v"
+	const input = `"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"see <image path=\"/Users/bob/a.png\">"}]}]`
+	for key, value := range map[string]string{
+		"x-codex-turn-metadata": "{}", "x-codex-guardian": "reviewer", "x-openai-subagent": "review",
+		"x-codex-window-id": "w", "x-codex-installation-id": "i", "originator": "codex_cli_rs",
+	} {
+		for _, inBody := range []bool{false, true} {
+			headers, metadata := map[string]string{key: value}, ""
+			if inBody {
+				headers, metadata = nil, `,"client_metadata":{"`+key+`":"`+value+`"}`
+			}
+			for _, ws := range []bool{false, true} {
+				got := shapeClientTurn(t, nativeProtocol(ws), ws, headers, `{"model":"gpt-6.2-astra","reasoning":{"summary":"auto"},`+input+metadata+`}`)
+				if len(officialLeftovers(got)) > 0 || !got.Get("stream_options").Exists() {
+					t.Errorf("%s (in client_metadata: %v, ws=%v): sent %s", key, inBody, ws, got.Raw)
+				}
+			}
 		}
-		cases = append(cases,
-			markerCase{name: key + " header", fields: `"input":[` + user + `]`, headers: headers{key: value}, official: true},
-			markerCase{name: key + " in client_metadata", fields: `"client_metadata":{"` + key + `":"` + value + `"},"input":[` + user + `]`, official: true})
 	}
-	for _, tc := range cases {
-		for _, ws := range []bool{false, true} {
-			model := tc.model
-			if model == "" {
-				model = "gpt-6.2-astra"
-			}
-			got := shapeClientTurn(t, nativeProtocol(ws), ws, tc.headers, `{"model":"`+model+`","reasoning":{"summary":"auto"},`+tc.fields+`}`)
-			if scrubbed := len(officialLeftovers(got)) == 0; scrubbed != tc.official {
-				t.Errorf("%s (ws=%v): scrubbed = %v: %s", tc.name, ws, scrubbed, got.Get("input").Raw)
-			}
-			if added := got.Get("stream_options").Exists(); added != tc.official {
-				t.Errorf("%s (ws=%v): stream_options = %s", tc.name, ws, got.Get("stream_options").Raw)
+}
+
+// A prompt that looks official is still the caller's own: without official headers or metadata it goes out as sent.
+func TestCopiedOfficialPromptIsNotOfficial(t *testing.T) {
+	const (
+		base   = "You are Codex, based on GPT-5.\n"
+		update = `{"type":"configuration_update","reasoning":{"effort":"high"}},`
+	)
+	env := localText[strings.Index(localText, "<environment_context>"):]
+	permissions := localText[strings.Index(localText, "<permissions"):]
+	message := func(role, text, extra string) string {
+		return `{"type":"message","role":"` + role + `","content":[{"type":"input_text","text":` + strconv.Quote(text) + `}]` + extra + `}`
+	}
+	enc := "gAAAAAB" + codexprim.ShortSHA256Hex("a", 32) + codexprim.ShortSHA256Hex("b", 32) + codexprim.ShortSHA256Hex("c", 32)
+	plain := message("user", localText, "")
+	for _, tc := range []struct{ name, fields string }{
+		{"top-level base instructions", `"instructions":` + strconv.Quote(base+localText) + `,"input":[` + plain + `]`},
+		{"string input with a base prompt", `"input":` + strconv.Quote(base+localText)},
+		{"string input with an environment block", `"input":` + strconv.Quote(env)},
+		{"string input with a permissions block", `"input":` + strconv.Quote(permissions)},
+		{"base prompt in a developer message", `"input":[` + message("developer", base+localText, "") + `,` + plain + `]`},
+		{"base prompt in an only message", `"input":` + message("developer", base+localText, "")},
+		{"permissions block", `"input":[` + message("developer", permissions, "") + `,` + plain + `]`},
+		{"environment block", `"input":[` + message("user", env, "") + `,` + plain + `]`},
+		{"passthrough on a message", `"input":[` + message("user", localText, `,"internal_chat_message_metadata_passthrough":{"turn_id":"0197c520-0000-7000-8000-000000000001"}`) + `]`},
+		{"additional_tools", `"input":[{"type":"additional_tools","role":"developer","tools":[]},` + message("developer", base+localText, "") + `,` + plain + `]`},
+		{"configuration_update first", `"input":[` + update + message("developer", base+localText, "") + `,` + plain + `]`},
+		{"encrypted base prompt", `"input":[` + message("developer", base+localText, `,"encrypted_content":"`+enc+`"`) + `]`},
+	} {
+		for _, model := range []string{"gpt-6.2-astra", "gpt-6-sol"} { // with and without configuration_update support
+			for _, ws := range []bool{false, true} {
+				body := `{"model":"` + model + `","reasoning":{"summary":"auto"},` + tc.fields + `}`
+				got := shapeClientTurn(t, nativeProtocol(ws), ws, nil, body)
+				want := 0
+				for _, text := range []string{localText, base + localText, env, permissions} {
+					n := countText(gjson.Parse(body), text)
+					want += n
+					if sent := countText(got.Get("input"), text); sent != n {
+						t.Errorf("%s (%s, ws=%v): %d of %d texts unchanged: %s", tc.name, model, ws, sent, n, got.Get("input").Raw)
+					}
+				}
+				if want == 0 || got.Get("stream_options").Exists() {
+					t.Errorf("%s (%s, ws=%v): %d texts, stream_options = %s", tc.name, model, ws, want, got.Get("stream_options").Raw)
+				}
 			}
 		}
 	}

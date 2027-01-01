@@ -46,7 +46,7 @@ func preparePromptSlots(
 	res := preparedPromptSlots{normalizeLeadBaseAt: -1}
 	if isOfficialCodexTrack1(root, cm, inField, inboundHeaders, env, prewarm, isGuardian, memgen, hasCodexTurnMeta, supportsEffortUpdates, reqKind) {
 		res.track1Official = true
-		// Guardian and memory requests carry an official marker; the Hub itself wrote the probes.
+		// Guardian and memory requests are known by official markers; the Hub itself wrote the probes.
 		res.scrubText = officialSender || env.IsProbe
 		res.slot1Base = extractTrack1TopInstructions(d, root, ids, res.scrubText, responsesLite)
 		if len(res.slot1Base) == 0 {

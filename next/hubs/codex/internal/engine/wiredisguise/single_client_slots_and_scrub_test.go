@@ -348,7 +348,7 @@ func TestTrack1OfficialCodexPassThroughAppServerNoDoubleWrapAndMetadataHygiene(t
 			{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "status"}]}
 		]
 	}`)
-	_, _, shOffMac := shapeTestWithOptions(t, 9, 1, "", macAgent, auth, nil, officialWinToMac, day1Noon, false, false, true)
+	_, _, shOffMac := shapeTestWithOptions(t, 9, 1, "", macAgent, auth, map[string]string{"originator": "codex_cli_rs"}, officialWinToMac, day1Noon, false, false, true)
 	gOffMac := gjson.ParseBytes(shOffMac.Body)
 	if gOffMac.Get("input.0.internal_chat_message_metadata_passthrough.turn_id").Exists() ||
 		gOffMac.Get("input.0.internal_chat_message_metadata_passthrough.create_time").Exists() ||

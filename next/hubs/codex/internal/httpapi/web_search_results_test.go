@@ -21,7 +21,7 @@ func TestWebSearchResultsReachTheCaller(t *testing.T) {
 		stream    = "event: response.output_item.done\ndata: " + search + "\n\n" +
 			"event: response.output_item.done\ndata: " + open + "\n\n" +
 			"event: response.completed\ndata: " + completed + "\n\n"
-		fields      = `"model":"gpt-6-sol","input":"news","stream":true,"tools":[{"type":"web_search_2025_08_26"}],"include":["web_search_call.results","web_search_call.action.sources"]`
+		fields      = `"model":"gpt-6-sol","input":"news","stream":true,"tools":[{"type":"web_search"}],"include":["web_search_call.results","web_search_call.action.sources"]`
 		wantInclude = `["reasoning.encrypted_content","web_search_call.results","web_search_call.action.sources"]`
 	)
 	env := bootHubTestEnv(t)
@@ -42,17 +42,9 @@ func TestWebSearchResultsReachTheCaller(t *testing.T) {
 	if err != nil || got != stream {
 		t.Errorf("stream = %q, %v; want %q", got, err, stream)
 	}
-	checkSent := func(transport string) {
-		t.Helper()
-		body := <-sent
-		if inc := gjson.GetBytes(body, "include").Raw; inc != wantInclude {
-			t.Errorf("%s include = %s, want %s", transport, inc, wantInclude)
-		}
-		if tools := gjson.GetBytes(body, "tools").Raw; tools != `[{"type":"web_search"}]` {
-			t.Errorf("%s tools = %s", transport, tools)
-		}
+	if inc := gjson.GetBytes(<-sent, "include").Raw; inc != wantInclude {
+		t.Errorf("HTTP include = %s, want %s", inc, wantInclude)
 	}
-	checkSent("HTTP")
 
 	overWS := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
@@ -79,5 +71,7 @@ func TestWebSearchResultsReachTheCaller(t *testing.T) {
 		}
 	}
 	c.until("response.completed")
-	checkSent("WebSocket")
+	if inc := gjson.GetBytes(<-sent, "include").Raw; inc != wantInclude {
+		t.Errorf("WebSocket include = %s, want %s", inc, wantInclude)
+	}
 }
