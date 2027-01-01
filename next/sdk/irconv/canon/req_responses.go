@@ -521,9 +521,10 @@ func (b *responsesBuilder) params(out jobject) {
 	if len(text) > 0 {
 		out["text"] = text
 	}
+	c.take("thinking_display") // omitted: met by asking for no summary
 	if r := c.Reasoning; r != nil {
 		reasoning := jobject{"effort": r.Effort}
-		if r.Effort != "none" {
+		if r.Effort != "none" && !c.Reply.ReasoningUnrequested {
 			// Thinking is visible to the client: ask for summaries.
 			reasoning["summary"] = "auto"
 		}
