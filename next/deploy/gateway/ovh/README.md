@@ -14,11 +14,11 @@
 
 ## 独立 Hub 部署方式（`codex-hub`、`grok-hub`、`antigravity-hub`）
 
-server 本机跑三套单实例 Hub，各自一个 compose 目录，只监听 `127.0.0.1`，由 `caddy` 容器反代到公网域名。三者都连本机同一个 PostgreSQL，但各用独立 schema；都用 Valkey DB `1`，各用自己的键前缀，彼此不共享数据。管理员登录账号与 `codex-hub` 相同，各 Hub 的管理密钥（`cxh_adm_...`、`gkh_adm_...`、`agh_adm_...`）只保存在 Hub 与对应插件设置里，不写进本文。`grok-hub`、`antigravity-hub` 由 `touwaeriol/sup2api` `9ba3ce750` 构建，`codex-hub` 由 `160138c9b6` 构建（见下面部署记录）。
+server 本机跑三套单实例 Hub，各自一个 compose 目录，只监听 `127.0.0.1`，由 `caddy` 容器反代到公网域名。三者都连本机同一个 PostgreSQL，但各用独立 schema；都用 Valkey DB `1`，各用自己的键前缀，彼此不共享数据。管理员登录账号与 `codex-hub` 相同，各 Hub 的管理密钥（`cxh_adm_...`、`gkh_adm_...`、`agh_adm_...`）只保存在 Hub 与对应插件设置里，不写进本文。`grok-hub`、`antigravity-hub` 由 `touwaeriol/sup2api` `9ba3ce750` 构建，`codex-hub` 由 `de0819d9e` 构建（见下面部署记录）。
 
 | Hub | 目录 | 监听 | 公网域名 | 构建方式 | PG schema | Valkey | 持久卷 | 对应插件 |
 |---|---|---|---|---|---|---|---|---|
-| `codex-hub` | `~/codex-hub` | `127.0.0.1:18900` | `chagpt-backend.prophey.ai` | `next/hubs/codex/Dockerfile --target codex-hub-bin` 导出单二进制（`-tags embedcli`，内嵌 `sub2api-codex-cli` `0.180.0`），放在 `bin/codex-hub` | `codex_hub`（自有迁移 `0001`–`0004`） | DB `1`，前缀 `cxhub:` | `./state:/var/lib/codex-hub`（`0700`） | `codex` 0.9.10 |
+| `codex-hub` | `~/codex-hub` | `127.0.0.1:18900` | `chagpt-backend.prophey.ai` | `next/hubs/codex/Dockerfile --target codex-hub-bin` 导出单二进制（`-tags embedcli`，内嵌 `sub2api-codex-cli` `0.180.0`），放在 `bin/codex-hub` | `codex_hub`（自有迁移 `0001`–`0005`） | DB `1`，前缀 `cxhub:` | `./state:/var/lib/codex-hub`（`0700`） | `codex` 0.9.11 |
 | `grok-hub` | `~/grok-hub` | `127.0.0.1:18910` | `grok-backend.prophey.ai` | `next/hubs/grok/Dockerfile` 完整运行镜像 `grok-hub:0.3.35`（`-tags embedcli`，内嵌 `sub2api-grok-cli`） | `grok_hub` | DB `1`，前缀 `gkhub:` | `./state:/app/state`（`0700`，属主 `10001:10001`） | `grok_build` 0.4.2 |
 | `antigravity-hub` | `~/antigravity-hub` | `127.0.0.1:18920` | `antigravity-backend.prophey.ai` | `next/hubs/antigravity/Dockerfile` 完整运行镜像 `antigravity-hub:0.3.35`，内置 `/usr/local/bin/agy` `1.6.6` | `antigravity_hub`（自有迁移 `0001`–`0002`） | DB `1`，前缀 `aghub:` | `./state:/app/state`（`0700`，属主 `10001:10001`） | `antigravity` 0.1.2 |
 
@@ -30,6 +30,7 @@ server 本机跑三套单实例 Hub，各自一个 compose 目录，只监听 `1
 - 插件连接：在 `sup2api` 插件设置里分别填 `https://chagpt-backend.prophey.ai`、`https://grok-backend.prophey.ai`、`https://antigravity-backend.prophey.ai` 和对应管理密钥；两个节点用 `GET /api/v1/p/<插件>/hub/settings` 与 `POST /api/v1/p/<插件>/hub/test` 核验（`reachable`、`health_ok`、`auth_ok` 均为 `true`）。
 - Caddy：新增或修改 Hub 站点时按本文开头的 Caddy 注意事项，经 `docker cp ... caddy:/tmp/Caddyfile.new`、`caddy validate`、更新宿主 `~/caddy/Caddyfile` 后 `caddy reload --adapter caddyfile --config /tmp/Caddyfile.new`。
 - 回退：
+  - `codex-hub` 回到迁移 `0005` 前的构建（`160138c9b6`）：`~/rel0337/hub_up.sh rollback`，从 `~/codex-hub/backup-pre0005/` 恢复。如果在 Hub 管理台保存过全局设置，先执行 `UPDATE codex_hub.hub_settings SET settings_json = settings_json - 'timezone';`，否则旧版拒绝启动；迁移 `0005` 加的列不用删。
   - `codex-hub` 回到 0.3.35 首版构建（`9ba3ce750`，迁移 `0004` 前）：从 `~/codex-hub/backup-pre0004/` 恢复 `codex-hub.20261231T193200Z` 后 `docker compose up -d --force-recreate`（迁移 `0004` 仅新增带默认值的 `telemetry_mode` 列，旧二进制直接向后兼容；如需连同 `codex_hub` schema 一并回退，用该目录 `codex-hub-pre-0004-20261231T193200Z.dump` 恢复）。
   - 三套 Hub 回到 0.3.33 构建：`codex-hub` 从 `~/codex-hub/backup-pre0910/` 恢复 `codex-hub.20261230T162158Z` 后重启；`grok-hub`、`antigravity-hub` 把 `compose.yml` 里的镜像改回 `:0.3.33` 后 `docker compose up -d`（`grok_hub`、`antigravity_hub` 无迁移，`codex_hub` 的迁移 `0004` 新增带默认值列对 `0.3.33` 旧二进制同样向后兼容；升级前的 `compose.yml`、`.env` 与三套 schema 备份也在 `backup-pre0910/`）。
   - `codex-hub` 回到 0.3.32 构建：从 `~/codex-hub/backup-pre098/` 恢复 `codex-hub`、`compose.yml`、`.env` 后重启（无其他 Hub 表结构冲突）。
@@ -37,6 +38,28 @@ server 本机跑三套单实例 Hub，各自一个 compose 目录，只监听 `1
   - 停用 `grok-hub` 或 `antigravity-hub`：在对应目录 `docker compose down`；schema 与 Valkey 前缀独立，不影响其他 Hub。需要撤掉域名时用 `~/rel0333/caddy-backup/Caddyfile.host.20261230T042743Z` 经 `/tmp/Caddyfile.new` 重载 Caddy。
 
 ## 部署记录（新到旧）
+
+2027-01-01（UTC 23:19–23:30，北京时间 01-02 07:19–07:30）**codex-hub**（迁移 `0005_account_timezone.sql`）、核心 **0.3.37** 与 **codex 0.9.11**（#153；仅 `server` 双节点集群和 `server` 上的 `codex-hub`，`ec2pool`、`main`、插件商店登记、`grok-hub`、`antigravity-hub`、`new-api` 未动；无核心与插件数据库迁移，`rolling-v1`；详见 CHANGELOG“未发布”一节）：
+
+- 代码：`de0819d9ebe7a4b0faa843546de3d27a0bad36b5`（`develop`，含 PR #141–#146）；worktree `~/sup2api/release-0.3.37`，构建目录 `~/sup2api-managed/stage/own-0.3.37/`；核验记录在 `~/rel0337/`（`build.sh`、`backup.sh`、`hub_up.sh`、`observe.py`、`smoke.py`、`q.sh`）。
+- 构建产物与 SHA-256：
+  - `codex-hub` `9dae942bae1b828ed097a2568f4162d3f4b40217990f50c6de33d91d1eb2d94d`；内嵌 `sub2api-codex-cli` `0.180.0` `7807b97c840507d50c53ebb65663f2c75d6b48379a7acc1a97b7d50c0df77ec6`。
+  - `bin/sub2api` `d7e8d10a7410c84518814db551fc5478f2c8bb9ef0841522e2abd12f6503d824`，`bin/sub2api-plugin` `e1a5bcdae7f6a23f9642f8649ed0362734c834a4b2b92cf17dc717f0b36fb199`。
+  - `codex-0.9.11.s2plugin` 文件 `0a6e4f226440c202f99b057e9d53ee3c316c53f9fa25611d675099b09968877d`，内容摘要 `8901bf435babb332c7c57bb82ba755382740e3a903a39d6070c33b6f99c7fb7a`；其余 12 个内置包直接用 `own-0.3.36` 的原包；13/13 验签通过，信任公钥不变。
+  - 清单 **`b722c6a5c76663043dd0b6f898cbc2fc4b6d026d46838607c174ab7e387f1718`**（bundle `e57df57ccd3ddce89c3ba81f0afa6579c5ab91f750ddcb6c12d9e33e9266b33a`），核心 schema `283f3072…4672`（139 条迁移）不变。
+- 备份（`0600`，`pg_restore --list` 通过）：主库 `~/sup2api-managed/backups/core-0.3.37-pre/before-0.3.37-20270101T231914Z.dump`（549,346,458 字节，sha256 `8fde00145c1512a33473a91d747bf523c8fb994a5ec59c23177a16a6ffacec5f`）；Hub `~/codex-hub/backup-pre0005/codex-hub-pre-0005-20270101T231914Z.dump`（sha256 `a8d55edf3b4db38cc1a66595868ad505ec040b5d66b3ad6b6c36d10edddb4ac9`），同目录有旧二进制（`e4b5c061…e73`）、`compose.yml`、`.env`。
+- 第一步升级 `codex-hub`（UTC 23:22:07–23:22:24）：替换二进制并重建容器，迁移 `0005_account_timezone.sql` 自动执行，实测中断 **16.4 秒**，期间 13 个客户请求返回 502；`/healthz` 显示提交号。
+- 第二步 `sup2api` 集群切换（UTC 23:23:30–23:26:03）：计划 **`99c990788609c278b1aa3291fada8347`**，`rolling-v1`，本机 `3130`（637/637）与公网（631/631）探测全 `200`，**中断 0 秒**；`codex` 随后在两个节点自动切到 0.9.11。
+- 第三步核验：
+  - Hub：41 个账号的身份聚合摘要更新前后都是 `769b6cb594f682e479cee648f47c89d0`；时区全部写成 `Etc/UTC`；没有发出 `ipwho.is` 查询。
+  - 主库与插件：6 项设置摘要、moderation `config_version = 46`、239 条模型价格、58 个 Codex 账号的配置摘要都没变；两节点 11 个启用插件全部 `active`、`restarts: 0`；三套 Hub 连通测试通过；`GET /api/v1/usage/live` 正常。
+  - 实测：共 30 个请求，费用约 0.55，29 个成功，4 把临时密钥（`#248`–`#251`）已删。HTTP 流式与非流式、WebSocket、从节点的搜索都拿到 `results` 和 `action.sources`（每次 16–18 条），`open_page` 也有结果，带着搜索结果进入下一轮正常。
+  - 思考摘要：`gpt-6.2-astra`、`gpt-6.2-sol`、`gpt-6.3-astra` 都返回，约 25–30 个字符；Chat 返回 `reasoning_content`，Messages 返回 `thinking`。一道很简单的题多数没有摘要（不带 `stream_options` 的 5 次都没有，显式传 `{}` 的 2 次里 1 次有）；实际搜索过的请求也没有摘要，与 #151 一致。
+  - 1 个失败：WebSocket 第二轮 503 `guard_identity_changed`。连接在 `codex` 插件换版本时建立，插件版本变化会让额度快照换代，这条连接的下一轮按原有规则被拒；重连后正常，之后两条连接共 5 轮全部成功。
+  - 日志：从节点有“store the hub binding”“write the account cache”取消警告，更新前就有（2026-12-30 每小时数千条），只影响可用性预检的耗时，预检失败时放行，请求正常；建议以后单独查。
+- 回退：
+  - `codex-hub`：`~/rel0337/hub_up.sh rollback`（备份在 `~/codex-hub/backup-pre0005/`）。如果在 Hub 管理台保存过全局设置，先执行 `UPDATE codex_hub.hub_settings SET settings_json = settings_json - 'timezone';`，否则旧版拒绝启动；列不用删。
+  - 核心与插件：无数据库迁移，用清单 `a38bd862b02764cc7cd05c44edc2088386fc2c98b45d359645d97490cba27d77` 建 `rolling-v1` 反向计划；`codex` 需要时先切回 0.9.10。
 
 2027-01-01（北京时间 03:32–04:46，UTC 2026-12-31 19:32–20:46）**codex-hub**（迁移 `0004_account_telemetry_mode.sql`、默认 `MacOS · Codex Desktop`、可选遥测全局默认 `false`、`isolated_dynamic_tools` 双轨收敛与 `Etc/UTC` 脱敏）、核心 **0.3.35** 增量更新（`core-v0.3.35-a0b5bad0e5`：`anthropic.messages` → `openai.responses`/`openai.chat` 空 `CacheKey` 时 `metadata.user_id` 映射 `prompt_cache_key`，内置 `openai-prompt-cache-key` 收敛为 5 项 `keySources`、`claude-code-session` 补齐 `x-claude-code-session-id`）及 21 个误停用 Codex 账号恢复（仅 server 环境，ec2pool 未触碰；无核心与插件数据库迁移，13 个内置插件包逐字节复用，`rolling-v1` 零中断；详见 CHANGELOG“未发布”一节）：
 

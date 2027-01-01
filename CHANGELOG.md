@@ -8,7 +8,7 @@
 
 记录已合入 `develop`（部分或全部生产环境已先行灰度上线核验、待晋升 `main` 打 tag 发 GitHub Release）或尚未上线的改动。晋升 `main` 发正式 Release 时改成对应发布日期的一节。
 
-### codex-hub 与 codex 0.9.11（未发布；先升 `codex-hub`，自动执行自有迁移 0005，再升插件；无核心与插件数据库迁移；核心、其余插件与 `sub2api-codex-cli` 版本不变）：全局客户端身份必填，账号可以设置时区
+### codex-hub 与 codex 0.9.11（2027-01-01 23:22–23:26 UTC 已在 server 环境上线（ec2pool 尚未升级），尚未晋升 main 发 Release；先升 `codex-hub`，自动执行自有迁移 0005，再升插件；无核心与插件数据库迁移；核心、其余插件与 `sub2api-codex-cli` 版本不变）：全局客户端身份必填，账号可以设置时区
 
 - **全局客户端身份必须填写**（CONTRACTS §177.3）：Hub 管理台和插件设置页不再有“跟随默认”，默认选中 `MacOS · Desktop`，提交空的 User-Agent 返回 400。以前没填过的，升级后仍按内置的 macOS Desktop 发送，与升级前相同，不用处理。
 - **新账号没有选身份时跟随全局**：不再从四个 macOS 版本里挑一个存进账号。已存了身份的账号不变。
@@ -20,12 +20,12 @@
 - **升级**：插件 0.9.10 配新 Hub 可用，只是选“跟随默认”保存会得到 400，所以升完 Hub 后尽快升插件。
 - ⚠️ **回退**：`codex-hub` 可以换回旧版，新增的列不影响它。但在 Hub 管理台保存过设置后，旧版会因为不认识 `timezone` 拒绝启动，换回前先在 Hub 的数据库和 schema 里执行 `UPDATE hub_settings SET settings_json = settings_json - 'timezone';`（`PLUGIN-CODEX.md` §9）。
 
-### codex-hub（未发布；这项改动本身无数据库迁移，只需更新 `codex-hub`；核心、全部插件与 `sub2api-codex-cli` 版本不变）：客户显式请求时返回网页搜索结果和推理摘要，第三方正文不再被清理
+### codex-hub（2027-01-01 23:22–23:26 UTC 已在 server 环境上线（ec2pool 尚未升级），尚未晋升 main 发 Release；这项改动本身无数据库迁移，只需更新 `codex-hub`；核心、全部插件与 `sub2api-codex-cli` 版本不变）：客户显式请求时返回网页搜索结果和推理摘要，第三方正文不再被清理
 
 - **`/v1/responses` 可以拿到网页搜索的结果和来源**（`PLUGIN-CODEX.md` §5.2）：出站请求顶层 `tools` 仍带托管 `web_search` 工具（含 `web_search_preview` 写法），并且客户在 `include` 里写 `web_search_call.results` 或 `web_search_call.action.sources` 时，`codex-hub` 把写了的值发给上游，结果随 `web_search_call` 原样返回，HTTP 与 WebSocket 相同。以前这两个值会被过滤。官方 CLI 不会发送这两个值，所以只在客户显式请求时放行；没有写的请求，发给上游的内容不因此改变，只有历史里带搜索结果的除外（见下一条）。
 - **下一轮不重复发送搜索结果**：客户把带 `results`、`action.sources` 的 `web_search_call` 放回 `input` 时，`codex-hub` 去掉这两个字段再发给上游，`id`、`status` 和 `action` 的其他字段按原有规则处理。
 - **第三方客户端可以拿到推理摘要**（`PLUGIN-CODEX.md` §5.2）：请求里的 `reasoning.summary` 是 `auto`、`concise` 或 `detailed`，又没传 `stream_options` 时，`codex-hub` 不再自动补 `sequential_cutoff`；实测补了它就没有返回摘要（2027-01-01，`gpt-6.2-astra` 与 `gpt-6.2-sol`，带与不带各 3 条）。HTTP 与 WebSocket 相同，多轮对话带回上一轮的回答、密文、压缩历史或 `x-codex-turn-state` 时同样有效。从 Chat 接口转换来的请求带了 effort 参数，或从 Messages、Gemini 接口转换来的请求要求返回思考内容时，也一样；Gemini 请求还要给出档位（`thinkingLevel`）或非 0 预算（`thinkingBudget`），只写 `includeThoughts: true` 不会带上 `summary`。官方 Codex 客户端的请求（判断方法见下文）、没写 `summary` 的请求和自己传了 `stream_options` 的请求不变。实测执行了网页搜索的那一轮没有返回 `reasoning` 项，也就没有摘要（15 条全部如此）。
-  - ⚠️ **已知限制（只更新了 `codex-hub`、核心还没到 0.3.37 时存在）**：客户端关了思考、没要求返回思考或要求不返回，但带了思考或 effort 类参数时，可能收到思考内容，因为旧核心的协议转换器这时也会请求摘要。核心 0.3.37 起由协议转换器修正。有四种情况：
+  - ⚠️ **已知限制（只更新了 `codex-hub`、核心还没到 0.3.37 时存在）**：客户端关了思考、没要求返回思考或要求不返回，但带了思考或 effort 类参数时，可能收到思考内容，因为旧核心的协议转换器这时也会请求摘要。核心 0.3.37 起由协议转换器修正；`server` 已升到 0.3.37，不受影响。有四种情况：
     - Messages：`thinking: {"type": "disabled"}` 同时带 `output_config.effort`；
     - Messages：只写 `output_config.effort`，没写 `thinking`；
     - Messages：开了 `thinking`（`enabled` / `adaptive`），但写了 `display: "omitted"`；
@@ -39,7 +39,7 @@
 
 - **代理连不上时按代理错误返回**：代理或上游地址的端口里含 429（如 14290、42991）且代理连不上时，以前会误报授权失败或限流，现在返回代理错误（502）。⚠️ 更新 `antigravity-hub` 后才生效，这次更新 `server` 不包含它。
 
-### 核心 0.3.37（未发布；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：控制台顶栏常驻全站实时并发 / RPM / TPM
+### 核心 0.3.37（2027-01-01 23:22–23:26 UTC 已在 server 环境上线（ec2pool 尚未升级），尚未晋升 main 发 Release；无核心与插件数据库迁移，多节点升级可走 rolling-v1；插件协议 4、Host API 11 与全部内置插件版本不变）：控制台顶栏常驻全站实时并发 / RPM / TPM
 
 - **顶栏显示全站实时用量**（CONTRACTS §66.6）：余额左侧常驻「并发 / RPM / TPM」，任何页面都能看到，与全站仪表盘「性能」卡片共用同一份实时数据，同屏时两处数字同步变化；实时读取失败时两处都显示 `—`，恢复后自动更新。刚打开或刷新仪表盘时，如果概览没带实时计数，卡片先显示近 5 分钟平均值。只有能看全站使用记录（`usage:all:read`）的管理员可见，普通用户和没有这项权限的子管理员看不到。手机窄屏（<768px）不显示也不刷新；标签页切到后台时暂停定时刷新，切回前台后补刷恢复。
 - **新增接口 `GET /api/v1/usage/live`**（`usage:all:read`）：返回 `{"live":{"rpm","tpm","concurrency"}}`。只读 Valkey 里的实时计数，不查使用记录，频繁刷新不增加数据库统计负担；访问密钥可正常读取。计数读取失败时返回 200 并省略 `live`；整个 Valkey 不可用时，控制台登录会话先在鉴权处返回 503，访问密钥仍得到省略 `live` 的 200（顶栏均显示 `—`）。
