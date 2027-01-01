@@ -23,8 +23,8 @@ const { compact } = useViewport()
 
 const pwdOpen = ref(false)
 
-// The live rates take the room of the email until the screen is wide: the page title must not be squeezed out.
-const showLiveRates = computed(() => auth.has(P.UsageAllRead))
+// Not mounted on a phone, so nothing polls there. The live rates take the room of the email until the screen is wide: the page title must not be squeezed out.
+const showLiveRates = computed(() => !compact.value && auth.has(P.UsageAllRead))
 
 // The page's own title (its page header's); the route's until the page has given one.
 const title = computed(() => app.pageHead?.title || (route.meta.title ? t(route.meta.title as string) : ''))
