@@ -159,6 +159,17 @@ describe('operator dashboard', () => {
     expectNext(card())
   })
 
+  it('shows no figures before the first overview answers', async () => {
+    let answer: (o: object) => void = () => {}
+    const { card } = await open(new Promise<object>((r) => (answer = r)))
+    expect(card()).toContain('— TPM')
+    expect(card()).not.toContain('近 5 分钟')
+    expect(card()).not.toContain('0')
+    answer(overview)
+    await flushPromises()
+    for (const text of ['2 RPM', '100 TPM · 近 5 分钟']) expect(card()).toContain(text)
+  })
+
   it('shows no throughput when neither the overview nor the counters were read', async () => {
     get.mockRejectedValue(new Error('503'))
     const w = render()
