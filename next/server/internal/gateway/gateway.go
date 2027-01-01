@@ -59,8 +59,9 @@ type Deps struct {
 	// nil = no limits.
 	Limiter core.PickLimiter
 	// KeyWindows counts and caps the requests and tokens per minute of the
-	// callers, at every level of CallerDimensions: of the users as well as
-	// of their API keys (CONTRACTS §60); nil = not counted.
+	// callers, at every level of CallerDimensions: of the users, of their
+	// API keys and of the whole site, which is counted only (CONTRACTS §60);
+	// nil = not counted.
 	KeyWindows core.RateWindows
 	// KeyUsage answers GET /v1/usage (CONTRACTS §62); nil = 404.
 	KeyUsage core.KeyUsageReporter
