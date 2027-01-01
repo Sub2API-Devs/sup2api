@@ -155,8 +155,8 @@ func TestPipelineBillingErrorThenRetry(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
 	f.ledger.fail.Store(billTries)
-	// The scan at start runs beside the pool and would retry the failed row
-	// too: no retry until the first failure is checked.
+	// The scan at start may find the row still pending between the pool's tries
+	// and take one of the injected failures: no retry until the first failure is checked.
 	var retry atomic.Bool
 	opts := f.svc.opts
 	opts.CanRetry = retry.Load
