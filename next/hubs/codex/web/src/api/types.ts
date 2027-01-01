@@ -45,6 +45,11 @@ export interface GptAccount {
   auto_reset_days: number | null
   auto_credits_mode: AutoMode
   telemetry_mode: AutoMode
+  /** 'proxy', 'global' or an IANA name. */
+  timezone: string
+  /** Timezone found for the proxy IP; empty while unknown. */
+  proxy_timezone: string
+  effective_timezone: string
   account_api_key: string
   account_api_key_prefix: string
   total_requests: number
@@ -106,6 +111,7 @@ export interface UpdateAccountPayload {
   auto_reset_days?: number | null
   auto_credits_mode?: AutoMode
   telemetry_mode?: AutoMode
+  timezone?: string
 }
 
 export interface RotateKeyResult {
@@ -145,12 +151,13 @@ export interface ConsumeResetResult {
 }
 
 export interface HubSettings {
-  /** Identity the user configured; empty follows the built-in default. */
+  /** Empty: derived from the User-Agent. */
   originator: string
   user_agent: string
-  /** Display only: values in effect while the matching field above is empty. */
-  fallback_originator?: string
-  fallback_user_agent?: string
+  /** 'server' or an IANA name. */
+  timezone: string
+  /** Display only: the timezone 'server' stands for. */
+  server_timezone?: string
   telemetry_enabled: boolean
   native_websocket_enabled: boolean
   ws_max_connections: number

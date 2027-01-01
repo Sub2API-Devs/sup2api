@@ -76,6 +76,9 @@ function makeAccount(overrides: Partial<GptAccount> & { id: number }): GptAccoun
     last_error: '',
     last_error_at: null,
     created_at: '',
+    timezone: 'proxy',
+    proxy_timezone: '',
+    effective_timezone: 'Etc/UTC',
     updated_at: ''
   }
 }

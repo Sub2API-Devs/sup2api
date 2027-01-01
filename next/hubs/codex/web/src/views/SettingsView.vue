@@ -7,6 +7,7 @@ import { DEFAULT_HUB_SETTINGS, fetchHubSettings, saveHubSettings } from '@/api/h
 import { t } from '@/kit'
 import { CODEX_OFFICIAL_VERSION } from '@/utils/presets'
 import ClientIdentityFields from '@/components/ClientIdentityFields.vue'
+import TimezoneSelect from '@/components/TimezoneSelect.vue'
 
 const { loading, loadFailed, saving, form, locked, reload, submit } = useHubSettings({
   load: fetchHubSettings,
@@ -25,6 +26,10 @@ function handleRestoreDefaults() {
 }
 
 async function handleSave() {
+  if (form.value && !form.value.user_agent.trim()) {
+    ElMessage.warning(t('identity.userAgentRequired'))
+    return
+  }
   if (await submit()) ElMessage.success(t('settings.savedToast'))
 }
 </script>
@@ -63,10 +68,15 @@ async function handleSave() {
         <ClientIdentityFields
           v-model:originator="form.originator"
           v-model:user-agent="form.user_agent"
-          inherit-from="default"
-          :fallback-originator="form.fallback_originator"
-          :fallback-user-agent="form.fallback_user_agent"
+          required
         />
+        <div class="cxh-timezone-row">
+          <div class="cxh-switch-title">{{ t('timezone.label') }}</div>
+          <div class="cxh-switch-desc">{{ t('settings.timezoneDesc') }}</div>
+          <TimezoneSelect v-model="form.timezone">
+            <el-option :label="t('settings.timezoneServer', { zone: form.server_timezone ?? '' })" value="server" />
+          </TimezoneSelect>
+        </div>
       </el-card>
 
       <el-card shadow="never" class="cxh-card">
@@ -191,6 +201,12 @@ async function handleSave() {
 .cxh-switch-item:last-child { border-bottom: none; padding-bottom: 0; }
 .cxh-switch-title { font-size: 14px; font-weight: 600; color: var(--cxh-text); }
 .cxh-switch-desc { margin-top: 4px; font-size: 12.5px; color: var(--cxh-muted); line-height: 1.55; }
+.cxh-timezone-row {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--cxh-border-soft);
+}
+.cxh-timezone-row .cxh-switch-desc { margin-bottom: 10px; }
 .cxh-sub-field {
   display: flex;
   align-items: center;

@@ -5,34 +5,28 @@ import ElementPlus from 'element-plus'
 import { OFFICIAL_CLIENT_PRESETS } from '@/utils/presets'
 import ClientIdentityFields from './ClientIdentityFields.vue'
 
-const mountFields = (props: { originator: string; userAgent: string }) =>
-  mount(ClientIdentityFields, {
-    props: {
-      ...props,
-      inheritFrom: 'default',
-      fallbackOriginator: 'Codex Desktop',
-      fallbackUserAgent: 'Codex Desktop/0.180.0 (default)'
-    },
-    global: { plugins: [ElementPlus] }
-  })
+const mountFields = (props: { originator: string; userAgent: string; required?: boolean }) =>
+  mount(ClientIdentityFields, { props, global: { plugins: [ElementPlus] } })
 
 describe('ClientIdentityFields', () => {
-  it('shows the effective identity for display only while following the default', () => {
-    const wrapper = mountFields({ originator: '', userAgent: '' })
-    expect(wrapper.get('.el-radio-button.is-active').text()).toBe('跟随默认')
-    expect(wrapper.get('.cxh-ua-code').text()).toBe('Codex Desktop/0.180.0 (default)')
-    expect(wrapper.emitted()).not.toHaveProperty('update:originator')
-    expect(wrapper.emitted()).not.toHaveProperty('update:userAgent')
+  it('offers to follow the global identity unless an identity is required', () => {
+    const labels = (required: boolean) =>
+      mountFields({ originator: '', userAgent: '', required })
+        .findAll('.el-radio-button')
+        .map((button) => button.text())
+    const presets = OFFICIAL_CLIENT_PRESETS.map((preset) => preset.label)
+    expect(labels(false)).toEqual(['跟随全局', ...presets, '自定义'])
+    expect(labels(true)).toEqual([...presets, '自定义'])
   })
 
-  it.each(['default', 'global'] as const)(
-    'keeps an explicit custom choice while following the %s identity until values change elsewhere',
-    async (inheritFrom) => {
+  it.each([true, false])(
+    'keeps an explicit custom choice (required: %s) until values change elsewhere',
+    async (required) => {
       const identity = reactive({ originator: '', userAgent: '' })
       const Host = defineComponent(() => () =>
         h(ClientIdentityFields, {
           ...identity,
-          inheritFrom,
+          required,
           'onUpdate:originator': (val: string) => (identity.originator = val),
           'onUpdate:userAgent': (val: string) => (identity.userAgent = val)
         })
@@ -59,10 +53,12 @@ describe('ClientIdentityFields', () => {
     }
   )
 
-  it('offers the effective value as placeholder of a field left empty', () => {
-    const wrapper = mountFields({ originator: '', userAgent: 'custom-agent/1.0' })
-    const inputs = wrapper.findAll<HTMLInputElement>('.cxh-custom-inputs input')
-    expect(inputs.map((input) => input.element.value)).toEqual(['', 'custom-agent/1.0'])
-    expect(inputs[0].attributes('placeholder')).toBe('Codex Desktop')
+  it('asks for the User-Agent of a required identity, but not for the originator', async () => {
+    const wrapper = mountFields({ originator: '', userAgent: 'custom-agent/1.0', required: true })
+    expect(wrapper.text()).toContain('留空时按 User-Agent 推出')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    await wrapper.findAll('.cxh-custom-inputs input')[1].setValue('  ')
+    await wrapper.setProps({ userAgent: '  ' })
+    expect(wrapper.get('[role="alert"]').text()).toBe('请填写 User-Agent，不能为空')
   })
 })

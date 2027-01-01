@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElInputNumber, ElMessage } from 'element-plus'
 import * as hub from '@/api/hub'
+import type { GptAccount } from '@/api/types'
 import { kit, testProxy } from '@/kit'
 import { makeAccount } from '@/testing/accounts'
 import AccountEditDialog from './AccountEditDialog.vue'
+import TimezoneSelect from './TimezoneSelect.vue'
 
 vi.mock('@/kit', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/kit')>()),
@@ -29,9 +31,9 @@ describe('AccountEditDialog', () => {
     update = vi.spyOn(hub, 'updateAccount').mockResolvedValue(account)
   })
 
-  async function open() {
+  async function open(fields: Partial<GptAccount> = {}) {
     const wrapper = mount(AccountEditDialog, {
-      props: { visible: true, account },
+      props: { visible: true, account: { ...account, ...fields } },
       global: { plugins: [ElementPlus, kit], stubs: { teleport: true, transition: true, ElSelect: true } }
     })
     await flushPromises()
@@ -98,5 +100,48 @@ describe('AccountEditDialog', () => {
     const offRadios = wrapper.findAll('input[type="radio"][value="off"]')
     await offRadios[0].setValue(true)
     expect(await save()).toEqual([{ telemetry_mode: 'off' }])
+  })
+
+  const timezoneMode = (value: string) => `.cxh-timezone-fields input[type="radio"][value="${value}"]`
+
+  it.each([
+    ['proxy', 'global'],
+    ['Asia/Tokyo', 'proxy']
+  ])('shows the timezone setting %s and sends a change to %s only', async (timezone, next) => {
+    const { wrapper, save } = await open({ timezone, effective_timezone: 'Asia/Tokyo' })
+    const mode = timezone === 'proxy' ? 'proxy' : 'fixed'
+    expect(wrapper.get<HTMLInputElement>(timezoneMode(mode)).element.checked).toBe(true)
+    expect(wrapper.get('.cxh-timezone-current').text()).toContain('Asia/Tokyo')
+    await wrapper.get(timezoneMode(next)).setValue(true)
+    expect(await save()).toEqual([{ timezone: next }])
+  })
+
+  it('shows an account from before the setting existed as fixed to UTC and leaves it so', async () => {
+    const { wrapper, save } = await open({ timezone: 'Etc/UTC', proxy_timezone: '', effective_timezone: 'Etc/UTC' })
+    expect(wrapper.get<HTMLInputElement>(timezoneMode('fixed')).element.checked).toBe(true)
+    expect(wrapper.getComponent(TimezoneSelect).props('modelValue')).toBe('Etc/UTC')
+    expect(wrapper.find('[data-testid="timezone-pending"]').exists()).toBe(false)
+    expect(await save()).toEqual([])
+  })
+
+  it('saves a fixed timezone only once one is chosen', async () => {
+    const warning = vi.spyOn(ElMessage, 'warning').mockReturnValue(undefined as never)
+    const { wrapper, save } = await open({ timezone: 'global' })
+    await wrapper.get(timezoneMode('fixed')).setValue(true)
+    expect(await save()).toEqual([])
+    expect(warning).toHaveBeenCalledWith('请选择一个时区，或改选其他方式')
+    expect(wrapper.emitted('saved')).toBeUndefined()
+    wrapper.getComponent(TimezoneSelect).vm.$emit('update:modelValue', 'Europe/Paris')
+    expect(await save()).toEqual([{ timezone: 'Europe/Paris' }])
+  })
+
+  it.each([
+    ['a proxy not looked up yet', { proxy_timezone: '' }, true],
+    ['a proxy with a known timezone', { proxy_timezone: 'Asia/Tokyo' }, false],
+    ['no proxy', { proxy_display: '', proxy_timezone: '' }, false]
+  ])('tells whether the lookup is pending for %s', async (_name, fields, pending) => {
+    const { wrapper } = await open(fields)
+    expect(wrapper.text()).toContain('固定使用 UTC（Etc/UTC），不会改用全局时区')
+    expect(wrapper.find('[data-testid="timezone-pending"]').exists()).toBe(pending)
   })
 })
