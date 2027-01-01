@@ -10,16 +10,12 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 )
 
-// officialInstructionOpenings are the openings of the base instructions in the openai/codex history, as written there,
-// except for "You are Codex", which goes on in several ways.
+// officialInstructionOpenings are the openings of the official base instructions, except for "You are Codex", which goes on
+// in several ways.
 var officialInstructionOpenings = [...]string{
-	"You are a coding agent running in the Codex",                                                                             // since 0.15.0
-	"You are GPT-5.1 running in the Codex CLI, a terminal-based coding assistant.",                                            // since 0.58.0
-	"You are GPT-5.2 running in the Codex CLI, a terminal-based coding assistant.",                                            // since 0.70.0
-	"You are Swiftfox. You are running as a coding agent in the Codex CLI on a user's computer.",                              // 0.35.0 alphas
-	"You are operating as and within the Codex CLI, an open-source, terminal-based agentic coding assistant built by OpenAI.", // 0.13.0 to 0.14.0
-	"Please resolve the user's task by editing and testing the code files in your current code execution session.",            // up to 0.12.0
-	"You are operating as and within the Codex CLI, a terminal-based agentic coding assistant built by OpenAI.",               // TypeScript CLI
+	"You are a coding agent running in the Codex",
+	"You are GPT-5.1 running in the Codex CLI, a terminal-based coding assistant.",
+	"You are GPT-5.2 running in the Codex CLI, a terminal-based coding assistant.",
 }
 
 // isOfficialCodexBaseInstructions reports whether text begins with an official

@@ -8,14 +8,10 @@ import (
 	"testing"
 )
 
-// officialOpenings are the first lines of every base prompt in the openai/codex history.
+// officialOpenings are the first lines of the official base prompts.
 var officialOpenings = []string{
 	"You are GPT-5.1 running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.",
 	"You are GPT-5.2 running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.",
-	"You are Swiftfox. You are running as a coding agent in the Codex CLI on a user's computer.\n\n## Overall",
-	"You are operating as and within the Codex CLI, an open-source, terminal-based agentic coding assistant built by OpenAI. It wraps OpenAI models",
-	"You are operating as and within the Codex CLI, a terminal-based agentic coding assistant built by OpenAI. It wraps OpenAI models",
-	"Please resolve the user's task by editing and testing the code files in your current code execution session.\nYou are a deployed coding agent.",
 	"You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open source project led by OpenAI.",
 	"You are Codex, based on GPT-5. You are running as a coding agent in the Codex CLI on a user's computer.",
 	"You are Codex, a coding agent based on GPT-5. You and the user share the same workspace",
@@ -54,9 +50,6 @@ func TestSimilarOpeningsAreNotOfficial(t *testing.T) {
 		"You are GPT-5.1 running in my editor, a terminal-based coding assistant.",
 		"You are GPT-5.3 running in the Codex CLI, a terminal-based coding assistant.",
 		"You are GPT-5.2",
-		"You are Swiftfox, a helpful assistant.",
-		"You are operating as and within the Acme CLI, a terminal-based agentic coding assistant built by OpenAI.",
-		"Please resolve the user's task by editing the files.",
 		"You are Codexter, a coding agent.",
 		"You are a coding agent running in the Acme CLI.",
 		"you are gpt-5.1 running in the codex cli, a terminal-based coding assistant.",

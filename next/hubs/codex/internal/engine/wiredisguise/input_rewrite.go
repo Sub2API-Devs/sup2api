@@ -262,7 +262,7 @@ func rewriteSingleObjectInput(
 		firstTurnID = ""
 	}
 	mappableCallIDs := collectMappableCallIDs(input, ids.ForceSalted)
-	allowCustomBase := (slots.official || !emulateClient) && len(slots.slot1Base) == 0
+	allowCustomBase := slots.official && len(slots.slot1Base) == 0
 	editedObj := rewriteOneInputObject(sliceOfResult(src, input), 0, firstTurnID, ids, scrubNowMs, slots.official, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
 	if len(atItem) == 0 && isAdditionalToolsItem(input) {
 		return joinJSONArray(collectNonEmptyItems(editedObj, slots.slot1Base, slots.slot2Dev))
@@ -298,7 +298,7 @@ func rewriteArrayInput(
 		if idx < len(perElemTurnID) {
 			elemTurn = perElemTurnID[idx]
 		}
-		allowCustomBase := (slots.official || !emulateClient) && len(slots.slot1Base) == 0 && (idx == 0 || (idx == 1 && leadHasAT))
+		allowCustomBase := slots.official && len(slots.slot1Base) == 0 && (idx == 0 || (idx == 1 && leadHasAT))
 		return rewriteOneInputObject(sliceOfResult(src, kept[idx]), idx, elemTurn, ids, scrubNowMs, slots.official, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
 	}
 
