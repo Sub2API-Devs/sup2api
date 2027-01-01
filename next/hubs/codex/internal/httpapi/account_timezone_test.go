@@ -8,17 +8,14 @@ import (
 	"testing"
 
 	"github.com/tidwall/gjson"
-
-	"github.com/Sub2API-Devs/sup2api/next/hubs/codex/internal/engine/codexprim"
 )
 
 func TestTimezoneSettingsAndAccounts(t *testing.T) {
 	env := bootHubTestEnv(t)
 	admin := loginTestAdmin(t, env)
 	ctx := context.Background()
-	const proxyURL = "http://198.51.100.9:8080"
 	direct, directKey := importTestAccount(t, env, admin, map[string]any{"name": "direct"})
-	proxied, _ := importTestAccount(t, env, admin, map[string]any{"name": "proxied", "proxy_url": proxyURL})
+	proxied, _ := importTestAccount(t, env, admin, map[string]any{"name": "proxied", "proxy_url": "http://198.51.100.9:8080"})
 
 	// zones reads an account from its own route and from the list, which must agree.
 	zones := func(id int64) string {
@@ -63,7 +60,7 @@ func TestTimezoneSettingsAndAccounts(t *testing.T) {
 		}
 	}
 
-	if err := env.st.SaveProxyTimezone(ctx, proxied, "America/New_York", codexprim.ProxyFingerprint(proxyURL)); err != nil {
+	if err := env.st.SaveProxyTimezone(ctx, proxied, "America/New_York", "0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	expect("found", proxied, `["proxy","America/New_York","America/New_York"]`)

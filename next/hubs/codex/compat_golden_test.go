@@ -692,12 +692,9 @@ func TestGoldenSettingsAnswersByteForByte(t *testing.T) {
 	g := loadGolden(t)
 	hub := startGoldenHub(t, g, http.NotFoundHandler())
 	ctx, admin := t.Context(), g.Deployment.AdminKey
-	settingsSince097 := strings.NewReplacer(`,"session_pool_size":`, `,"require_proxy":false,"server_timezone":"`+hub.eng.ServerTimezone()+`","session_pool_size":`,
-		`,"turn_pool_size":`, `,"timezone":"server","turn_pool_size":`, `"configured_originator":""`, `"configured_originator":"`+engine.DefaultOriginator+`"`,
-		`"configured_user_agent":""`, `"configured_user_agent":"`+hub.eng.DefaultAgent().UserAgent+`"`)
 	for _, tc := range g.Settings {
-		// Deliberate since 0.9.7: three additions, the default identity as the configured one, telemetry off by default.
-		want := settingsSince097.Replace(tc.Answer)
+		// Deliberate since 0.9.7: see settingsSince097, and telemetry is off by default.
+		want := settingsSince097(hub.eng).Replace(tc.Answer)
 		if !strings.Contains(tc.Submitted, `"telemetry_enabled"`) {
 			want = strings.Replace(want, `"telemetry_enabled":true`, `"telemetry_enabled":false`, 1)
 		}
