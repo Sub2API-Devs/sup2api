@@ -12,9 +12,14 @@ import (
 
 func shapeWebSearchTurn(t *testing.T, ws, forceSalted bool, body string) gjson.Result {
 	t.Helper()
+	return shapeWebSearchTurnWithHeaders(t, ws, forceSalted, nil, body)
+}
+
+func shapeWebSearchTurnWithHeaders(t *testing.T, ws, forceSalted bool, headers map[string]string, body string) gjson.Result {
+	t.Helper()
 	nowMs := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
 	_, _, shaped := shapeTestWithOptions(t, 7, 3, "", persona.ResolveAgent("", "", false, "", ""),
-		HeaderAuthInput{AccessToken: "at", ChatGPTAccountID: "acct"}, nil, []byte(body), nowMs, ws, forceSalted, true)
+		HeaderAuthInput{AccessToken: "at", ChatGPTAccountID: "acct"}, headers, []byte(body), nowMs, ws, forceSalted, true)
 	return gjson.ParseBytes(shaped.Body)
 }
 
@@ -43,6 +48,7 @@ func TestWebSearchIncludeValues(t *testing.T) {
 		{"not asked for", hosted, base},
 		{"only the official value", hosted + `,"include":["reasoning.encrypted_content"]`, base},
 		{"output.encrypted_content only", hosted + `,"include":["output.encrypted_content"]`, `["reasoning.encrypted_content","output.encrypted_content"]`},
+		{"tools is no array", `,"tools":{"type":"web_search"}` + askedBoth, base},
 		{"include is no array", hosted + `,"include":"web_search_call.results"`, base},
 	} {
 		for _, ws := range []bool{false, true} {
@@ -50,6 +56,16 @@ func TestWebSearchIncludeValues(t *testing.T) {
 			if got.Get("include").Raw != tc.want {
 				t.Errorf("%s (ws=%v): include = %s, want %s", tc.name, ws, got.Get("include").Raw, tc.want)
 			}
+		}
+	}
+
+	for name, field := range map[string]string{
+		"previous_response_id": `"previous_response_id":"resp_1"`,
+		"generate":             `"generate":false`,
+	} {
+		got := shapeWebSearchTurn(t, true, false, `{"type":"response.create","model":"gpt-6.3-astra","input":"more",`+field+hosted+askedBoth+`}`)
+		if sent := `"` + name + `":` + got.Get(name).Raw; sent != field || got.Get("include").Raw != both {
+			t.Errorf("WebSocket frame with %s: sent %s, include = %s", field, sent, got.Get("include").Raw)
 		}
 	}
 
@@ -77,6 +93,12 @@ func TestWebSearchCallReplayDropsResultsAndSources(t *testing.T) {
 		{"without them", // bytes stay as sent, spacing included
 			`{"id": "ws_4", "type": "web_search_call",  "status": "completed", "action": {"type": "search", "query": "sources"}`,
 			`{"id": "ws_4", "type": "web_search_call",  "status": "completed", "action": {"type": "search", "query": "sources"}`},
+		{"string action",
+			`{"id":"ws_6","type":"web_search_call","status":"completed","action":"search","results":[{"snippet":"` + page + `"}]`,
+			`{"id":"ws_6","type":"web_search_call","status":"completed","action":"search"`},
+		{"null action",
+			`{"id":"ws_7","type":"web_search_call","status":"completed","action":null,"results":[{"snippet":"` + page + `"}]`,
+			`{"id":"ws_7","type":"web_search_call","status":"completed","action":null`},
 		{"without an action",
 			`{"id":"ws_5","type":"web_search_call","status":"completed"`,
 			`{"id":"ws_5","type":"web_search_call","status":"completed"`},
@@ -99,5 +121,21 @@ func TestWebSearchCallReplayDropsResultsAndSources(t *testing.T) {
 		`{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"go","sources":[]},"results":[]},{"role":"user","content":"next"}]}`).Get("input.1")
 	if salted.Get("id").Exists() || salted.Get("results").Exists() || salted.Get("action").Raw != `{"type":"search","query":"go"}` {
 		t.Errorf("replay on another account: %s", salted.Raw)
+	}
+
+	// Requests of the official client take the other rewrite path (Track 1).
+	official := map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}
+	body := `{"model":"gpt-6.3-astra","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"first"}]},` +
+		`{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"go","sources":[{"url":"https://go.dev"}]},"results":[{"snippet":"` + page + `"}]},` +
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"next"}]}]}`
+	if env, err := InspectInbound([]byte(body), official, InspectOptions{EmulateClient: true}); err != nil || !env.HasCodexTurnMetadata {
+		t.Fatalf("not taken for an official request: %v", err)
+	}
+	for _, ws := range []bool{false, true} {
+		item := shapeWebSearchTurnWithHeaders(t, ws, false, official, body).Get("input.1")
+		if item.Get("id").Str != "ws_1" || item.Get("status").Str != "completed" || item.Get("results").Exists() ||
+			item.Get("action").Raw != `{"type":"search","query":"go"}` {
+			t.Errorf("official client (ws=%v): replayed %s", ws, item.Raw)
+		}
 	}
 }
