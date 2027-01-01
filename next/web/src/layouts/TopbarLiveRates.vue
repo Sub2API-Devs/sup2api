@@ -7,8 +7,9 @@ export const LIVE_RATES_POLL_MS = 5000
 // The whole site's concurrency, RPM and TPM in the top bar, on every page; the
 // hover card gives the exact figures. Mounted only for holders of
 // usage:all:read on a screen of 768px or wider (AppTopbar), so nobody else
-// polls. The last figures stay until the next answer; '—' (never 0) stands for counters not read.
-import { onScopeDispose, ref, watch } from 'vue'
+// polls. The last figures stay until the next answer; '—' (never 0) stands for
+// counters not read.
+import { onMounted, onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@sub2api/host'
 import { SIcon, STooltip, useAutoRefresh } from '@sub2api/ui'
@@ -26,7 +27,10 @@ const FIGURES = [
 ] as const
 
 const live = ref<RateLive | null>(null)
-/** An answer (or a failure) has arrived: no figures then means they are unavailable, not on their way. */
+/**
+ * An answer (or a failure) has arrived: no figures then means they are
+ * unavailable, not on their way.
+ */
 const loaded = ref(false)
 
 async function load() {
@@ -40,28 +44,32 @@ async function load() {
 }
 
 // A hidden page drops the timer at once; one shown again reads at once.
-const pageVisible = () => document.visibilityState !== 'hidden'
+const pageVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
 const visible = ref(pageVisible())
 const onVisibility = () => (visible.value = pageVisible())
-document.addEventListener('visibilitychange', onVisibility)
-onScopeDispose(() => document.removeEventListener('visibilitychange', onVisibility))
+onMounted(() => {
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+})
+onScopeDispose(() => {
+  if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
+})
 
 const { refresh } = useAutoRefresh(load, LIVE_RATES_POLL_MS, { enabled: visible })
 watch(visible, (v) => v && void refresh(), { immediate: true })
 
-const formatRate = (v: number | undefined) => (v === undefined || !Number.isFinite(v) ? '—' : formatTokens(v))
+const formatRate = (v: number | undefined) => (v === undefined ? '—' : formatTokens(v))
 </script>
 
 <template>
-  <STooltip variant="card" placement="bottom" :delay="150" max-width="22rem" class="hidden shrink-0 md:inline-flex">
+  <STooltip variant="card" placement="bottom" :delay="150" max-width="22rem" class="shrink-0">
     <span
-      class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-surface-2/80 px-2 text-xs font-medium tabular-nums text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:bg-dark-800/70 lg:gap-2 lg:px-2.5"
+      class="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-line bg-surface-2/80 px-2 text-xs font-medium tabular-nums text-fg focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:bg-dark-800/70 xl:gap-2 xl:px-2.5"
       role="group"
       tabindex="0"
       :aria-label="t('nav.liveRates.label')"
       data-testid="topbar-live-rates"
     >
-      <SIcon name="cpu" class="h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+      <SIcon name="cpu" class="hidden h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400 xl:block" />
       <template v-for="(f, i) in FIGURES" :key="f.key">
         <span v-if="i" class="h-3 w-px bg-line" aria-hidden="true" />
         <span class="inline-flex items-center gap-1">

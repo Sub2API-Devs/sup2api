@@ -23,7 +23,9 @@ const { compact } = useViewport()
 
 const pwdOpen = ref(false)
 
-// Not mounted on a phone, so nothing polls there. The live rates take the room of the email until the screen is wide: the page title must not be squeezed out.
+// Not mounted on a phone, so nothing polls there. Until the screen is wide (xl)
+// the live rates take the room of the email and of the balance's label (its
+// icon and amount stay): the page title must not be squeezed out.
 const showLiveRates = computed(() => !compact.value && auth.has(P.UsageAllRead))
 
 // The page's own title (its page header's); the route's until the page has given one.
@@ -102,10 +104,12 @@ async function logout() {
     <RouterLink
       v-if="auth.balance !== null"
       to="/me/wallet"
+      :aria-label="`${t('nav.balance')} ${formatMoney(auth.balance, 2)}`"
       class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-primary-50 px-2.5 py-1 text-sm font-medium tabular-nums text-primary-700 dark:bg-primary-900/20 dark:text-primary-300 sm:flex"
     >
       <SIcon name="balance" class="h-4 w-4" />
-      {{ t('nav.balance') }} {{ formatMoney(auth.balance, 2) }}
+      <!-- One flex item, so the label keeps a plain space before the amount. -->
+      <span><span :class="{ 'hidden xl:inline': showLiveRates }" data-testid="topbar-balance-label">{{ t('nav.balance') }}</span> {{ formatMoney(auth.balance, 2) }}</span>
     </RouterLink>
 
     <SButton v-if="!compact" variant="ghost" size="sm" icon="globe" :title="t('common.language')" :aria-label="t('common.language')" @click="toggleLocale">{{ currentLocale() === 'zh' ? '中' : 'EN' }}</SButton>

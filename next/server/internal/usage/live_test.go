@@ -7,11 +7,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/authz"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/core"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/httpapi"
+	"github.com/Sub2API-Devs/sup2api/next/server/internal/perm"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/store"
 	"github.com/Sub2API-Devs/sup2api/next/server/internal/testutil"
 )
@@ -27,17 +27,11 @@ func newAuthz(t *testing.T, db *store.DB) *authz.Service {
 	return az
 }
 
-// addRoleUser adds a user holding roles, assigned through az.
-func addRoleUser(t *testing.T, db *store.DB, az *authz.Service, email string, roles ...string) int64 {
+// addRoleUser adds a user holding roles.
+func addRoleUser(t *testing.T, db *store.DB, email string, roles ...string) int64 {
 	t.Helper()
 	id := testutil.InsertUser(t, db, email)
-	var version int64
-	require.NoError(t, db.Tx(t.Context(), func(tx *gorm.DB) error {
-		var err error
-		version, err = az.SetUserRoles(t.Context(), tx, 0, id, roles)
-		return err
-	}))
-	az.Committed(t.Context(), version)
+	testutil.AssignRoles(t, db, id, roles...)
 	return id
 }
 
@@ -88,8 +82,9 @@ func TestLivePermissions(t *testing.T) {
 	f := newLiveFixture(t)
 	az := newAuthz(t, f.db)
 	h := liveConsole(t, f.svc, az)
-	addRole(t, az, "traffic_reader", "usage:all:read")
-	addRole(t, az, "helpdesk", "user:read", "account:read", "usage:account:read", "balance:all:read")
+	addRole(t, az, "traffic_reader", string(perm.UsageAllRead))
+	addRole(t, az, "helpdesk", string(perm.UserRead), string(perm.AccountRead),
+		string(perm.UsageAccountRead), string(perm.BalanceAllRead))
 	f.use(f.user, 40)
 	f.use(f.other, 300)
 
@@ -104,7 +99,7 @@ func TestLivePermissions(t *testing.T) {
 		{"plain user", authz.RoleUser, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			user := addRoleUser(t, f.db, az, tc.role+"@example.com", tc.role)
+			user := addRoleUser(t, f.db, tc.role+"@example.com", tc.role)
 			w := getLive(t, h, user)
 			if tc.status == 200 {
 				requireLive(t, w, site)
@@ -129,7 +124,7 @@ func TestLiveReadsNoDatabase(t *testing.T) {
 	db, statements := testutil.Traced(f.db)
 	az := newAuthz(t, db)
 	h := liveConsole(t, &Service{Slots: f.svc.Slots, GlobalWindows: f.svc.GlobalWindows}, az)
-	admin := addRoleUser(t, f.db, az, "root@example.com", authz.RoleSuperAdmin)
+	admin := addRoleUser(t, f.db, "root@example.com", authz.RoleSuperAdmin)
 
 	statements.Take()
 	requireLive(t, getLive(t, h, admin), `{"data":{"live":{"rpm":0,"tpm":0,"concurrency":0}}}`)

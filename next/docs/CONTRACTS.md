@@ -677,8 +677,8 @@ POST `/me/api-keys/:id/rotate` 强制匹配当前登录用户 ID，不设管理�
 | GET `/accounts` | 分页 | `plugin_key`、`type`、`status`、`group_id`（整数）、`q`（名称 ILIKE；纯数字（可带一个前导 `#`）且能解析成 int64 时还匹配账号 ID，与 `/lookup/account` 一致）、`mine`、`created_by`、`owner_id`、`subordinates`（§103.4） | `created_at` 倒序，再 `id` 倒序（§18.3；与调度顺序无关）；`q` 按 ID 精确命中的账号排在最前 | `account/handlers.go` |
 | GET `/proxies` | 分页 | `q`（名称或主机 ILIKE）、`status` | `id` 升序 | `proxy/proxy.go` |
 | GET `/prices` | 分页 | `mode`（`visual`\|`expression`，§131）、`source`（`admin`\|`plugin_default`）、`plugin_key`、`enabled`、`q`（`model` 或 `note` ILIKE） | `model`、`source`、`plugin_key`（NULL 在前）、`id` | `billing/prices.go` |
-| GET `/usage` | 分页 | `user_id`、`api_key_id`、`group_id`、`account_id`（整数）；`model`、`platform`、`billing_status`、`client_request_id`、`account_type`（精确匹配）；`request_id`（我方请求 ID 或客户端请求 ID，精确匹配，§14.4）；`success`；`from`、`to` | `created_at` 倒序，再 `id` 倒序 | `usage/api_detail.go` |
-| GET `/me/usage` | 分页 | 限定当前用户；`api_key_id`、`group_id`、`model`、`platform`、`billing_status`、`request_id`（同上）、`client_request_id`、`success`、`from`、`to`（**不支持** `user_id`、`account_id`、`account_type`） | 同上 | `usage/api_detail.go` |
+| GET `/usage` | 分页 | `user_id`、`api_key_id`、`group_id`、`account_id`（整数）；`model`、`platform`、`billing_status`、`client_request_id`、`account_type`（精确匹配）；`request_id`（我方请求 ID 或客户端请求 ID，精确匹配，§14.4）；`success`；`from`、`to` | `created_at` 倒序，再 `id` 倒序 | `usage/api_records.go` |
+| GET `/me/usage` | 分页 | 限定当前用户；`api_key_id`、`group_id`、`model`、`platform`、`billing_status`、`request_id`（同上）、`client_request_id`、`success`、`from`、`to`（**不支持** `user_id`、`account_id`、`account_type`） | 同上 | `usage/api_records.go` |
 | GET `/usage/summary` | 不分页 | 同 `/usage` 的全部筛选参数，加 `group_by=day\|model\|user\|ip`（默认 `day`）；未给 `from` 时默认最近 30 天 | 按 `key` 升序；`ip` 按请求数倒序、最多 100 项 | `usage/api_summary.go` |
 | GET `/me/usage/summary` | 不分页 | 限定当前用户；同 `/me/usage` 的筛选参数，加 `group_by=day\|model\|ip`（`user` 返回 400）；未给 `from` 时默认最近 30 天 | 同上 | `usage/api_summary.go` |
 | GET `/ledger` | 分页 | `user_id`（整数）、`kind`（`usage`\|`admin_adjust`\|`plugin_credit`\|`plugin_debit`\|`refund`）、`from`、`to` | `id` 倒序 | `billing/balance.go` |
@@ -3747,7 +3747,7 @@ go-redis 收不到应答时会重发同一次调用，所以准入、结算和�
 
 - `live` 与上面 `GET /usage/overview` 的 `live` 同一来源、同一形状：用 `ratelimit.ReadLive` 读 `global` 维度（§60.5），空闲时三项都是 0。没有参数。
 - 处理函数只读 Valkey，不查 PostgreSQL，也不经过 66.3 的缓存；响应带 `Cache-Control: no-store`。
-- 读不到 Valkey 时仍是 200，省略 `live`（`{"data":{}}`），并记 WARN。
+- 读不到 Valkey 时仍是 200，省略 `live`（`data` 为 `{}`），并记 WARN。
 - 没有 `usage:all:read` 返回 403 `permission_denied`，只有自助权限或账号侧权限（`usage:account:read`）的用户看不到全站流量。
 - 控制台顶栏在余额胶囊左侧常驻「并发 / RPM / TPM」胶囊，只对持有 `usage:all:read` 的用户在桌面/平板视口（≥768px）渲染和轮询；窄屏不挂载，标签页切到后台时暂停，两者都不轮询，恢复时立即刷新。
 
