@@ -131,22 +131,16 @@ func inspectLeadingItem(item gjson.Result, first bool) (official, more bool) {
 // isOfficialCodexSender reports whether an official client wrote the request; only then may the prompt text be scrubbed.
 // It ignores what any client may hand back from an earlier answer: previous_response_id, the turn state and output items
 // at the head of a trimmed history. isOfficialCodexTrack1 counts those too, but only picks the layout of the request.
-func isOfficialCodexSender(root, cm, inField gjson.Result, inboundHeaders map[string]string, hasCodexTurnMeta, supportsEffortUpdates bool) bool {
+func isOfficialCodexSender(root, cm, inField gjson.Result, inboundHeaders map[string]string, hasCodexTurnMeta bool) bool {
 	return hasCodexTurnMeta || hasOfficialCodexHeaderMarkers(cm, inboundHeaders) ||
 		hasOfficialCodexInputMarkers(root, inField, func(item gjson.Result) bool {
-			return isReturnedOutputItem(item) || isDroppedConfigUpdate(item, supportsEffortUpdates)
+			return isReturnedOutputItem(item) || isConfigUpdateItem(item)
 		})
 }
 
 func isReturnedOutputItem(item gjson.Result) bool {
 	return item.Get("role").Str == "assistant" || item.Get("encrypted_content").Exists() ||
 		isCompactionReplayItemType(strings.TrimSpace(item.Get("type").Str))
-}
-
-// isDroppedConfigUpdate matches the leading items filterConfigurationUpdates drops for models without effort updates.
-// With them the last one of a run is kept and ends the scan as any other non-message item does.
-func isDroppedConfigUpdate(item gjson.Result, supportsEffortUpdates bool) bool {
-	return !supportsEffortUpdates && isConfigUpdateItem(item)
 }
 
 // isOfficialCodexTrack1 picks the layout: message structure and tools stay as sent (Track 1) instead of being wrapped as
@@ -166,7 +160,7 @@ func isOfficialCodexTrack1(
 	}
 	return hasOfficialCodexHeaderMarkers(cm, inboundHeaders) || hasCodexMarker(cm, inboundHeaders, turnStateMarker) ||
 		hasOfficialCodexInputMarkers(root, inField, func(item gjson.Result) bool {
-			return isDroppedConfigUpdate(item, supportsEffortUpdates)
+			return !supportsEffortUpdates && isConfigUpdateItem(item) // dropped from the outbound input
 		})
 }
 

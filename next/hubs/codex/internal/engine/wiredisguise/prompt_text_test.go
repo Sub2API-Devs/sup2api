@@ -167,10 +167,13 @@ func TestOfficialSenderMarkers(t *testing.T) {
 		{name: "string input", fields: `"input":"<environment_context><cwd>/srv</cwd></environment_context> ` + media + `"`, official: true},
 		{name: "string input with a base prompt", fields: `"input":"` + base + ` ` + media + `"`, official: true},
 		{name: "top-level base instructions", fields: `"instructions":"` + base + `","input":[` + user + `]`, official: true},
-		{name: "configuration_update first", model: "gpt-6-sol", fields: `"input":[` + update + `,` + update + `,` + dev + `,` + user + `]`, official: true},
-		{name: "configuration_update the model takes", model: "gpt-6.2-astra", fields: `"input":[` + update + `,` + dev + `,` + user + `]`},
-		// Counting reasoning as the first item would end the scan.
+		{name: "configuration_update first", model: "gpt-6-sol", fields: `"input":[` + update + `,` + dev + `,` + user + `]`, official: true},
+		// The turn state gives these two the layout whose text may be scrubbed.
+		{name: "configuration_update the model takes", fields: `"client_metadata":{"x-codex-turn-state":"ts"},"input":[` + update + `,` + update + `,` + dev + `,` + user + `]`, official: true},
 		{name: "encrypted item first", fields: `"client_metadata":{"x-codex-turn-state":"ts"},"input":[` + reasoning + `,` + dev + `,` + user + `]`, official: true},
+		// The layout rewrites this item as the base prompt, still without touching its text.
+		{name: "only an encrypted item with a base prompt", fields: `"input":[{"type":"message","role":"developer","encrypted_content":"` + enc + `",` +
+			`"content":[{"type":"input_text","text":"` + base + ` <permissions instructions>The writable root is /Users/bob.</permissions instructions>"}]}]`},
 	}
 	for _, key := range []string{"x-codex-guardian", "x-openai-subagent", "x-codex-window-id", "x-codex-installation-id", "originator"} {
 		value := map[string]string{"x-codex-guardian": "reviewer", "x-openai-subagent": "review", "originator": "codex_cli_rs"}[key]
