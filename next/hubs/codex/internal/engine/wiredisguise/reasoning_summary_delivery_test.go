@@ -12,7 +12,7 @@ import (
 
 func shapeClientTurn(t *testing.T, protocol string, ws bool, headers map[string]string, body string) gjson.Result {
 	t.Helper()
-	return shapeClientTurnWithOptions(t, InspectOptions{ClientProtocol: protocol, ApiKeyID: 3, WebSocket: ws}, headers, headers, body)
+	return shapeClientTurnWithOptions(t, InspectOptions{EmulateClient: true, ClientProtocol: protocol, ApiKeyID: 3, WebSocket: ws}, headers, headers, body)
 }
 
 // shapeClientTurnWithOptions takes the headers twice: a WebSocket continuation is shaped without some it was inspected with.
@@ -20,7 +20,7 @@ func shapeClientTurnWithOptions(t *testing.T, opts InspectOptions, inspected, he
 	t.Helper()
 	nowMs := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
 	agent := persona.ResolveAgent("", "", false, "", "")
-	opts.EmulateClient, opts.NowMs = true, nowMs
+	opts.NowMs = nowMs
 	env, err := InspectInbound([]byte(body), inspected, opts)
 	if err != nil {
 		t.Fatal(err)

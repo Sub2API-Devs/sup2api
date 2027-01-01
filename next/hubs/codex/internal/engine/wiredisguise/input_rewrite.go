@@ -203,7 +203,7 @@ func rewriteAndBuildFinalInput(
 	case !input.Exists() || input.Type == gjson.Null:
 		return joinJSONArray(leadAll)
 	case input.Type == gjson.String:
-		return rewriteStringInput(src, input, leadAll, ids, scrubNowMs, slots.scrubEnvContext, prewarm, responsesLite)
+		return rewriteStringInput(src, input, leadAll, ids, scrubNowMs, slots.official, prewarm, responsesLite)
 	case input.IsObject():
 		return rewriteSingleObjectInput(src, input, atItem, slots, leadAll, ids, scrubNowMs, prewarm, responsesLite, emulateClient, profile)
 	case input.IsArray():
@@ -262,8 +262,8 @@ func rewriteSingleObjectInput(
 		firstTurnID = ""
 	}
 	mappableCallIDs := collectMappableCallIDs(input, ids.ForceSalted)
-	allowCustomBase := slots.track1Official && len(slots.slot1Base) == 0
-	editedObj := rewriteOneInputObject(sliceOfResult(src, input), 0, firstTurnID, ids, scrubNowMs, slots.scrubEnvContext, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
+	allowCustomBase := (slots.official || !emulateClient) && len(slots.slot1Base) == 0
+	editedObj := rewriteOneInputObject(sliceOfResult(src, input), 0, firstTurnID, ids, scrubNowMs, slots.official, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
 	if len(atItem) == 0 && isAdditionalToolsItem(input) {
 		return joinJSONArray(collectNonEmptyItems(editedObj, slots.slot1Base, slots.slot2Dev))
 	}
@@ -298,8 +298,8 @@ func rewriteArrayInput(
 		if idx < len(perElemTurnID) {
 			elemTurn = perElemTurnID[idx]
 		}
-		allowCustomBase := slots.track1Official && len(slots.slot1Base) == 0 && (idx == 0 || (idx == 1 && leadHasAT))
-		return rewriteOneInputObject(sliceOfResult(src, kept[idx]), idx, elemTurn, ids, scrubNowMs, slots.scrubEnvContext, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
+		allowCustomBase := (slots.official || !emulateClient) && len(slots.slot1Base) == 0 && (idx == 0 || (idx == 1 && leadHasAT))
+		return rewriteOneInputObject(sliceOfResult(src, kept[idx]), idx, elemTurn, ids, scrubNowMs, slots.official, allowCustomBase, responsesLite, emulateClient, profile, mappableCallIDs)
 	}
 
 	outItems := make([][]byte, 0, len(kept)+3)

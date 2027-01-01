@@ -10,12 +10,26 @@ import (
 	"github.com/Sub2API-Devs/sup2api/next/sdk/pluginsdk/jsonedit"
 )
 
+// officialInstructionOpenings are the openings of the base instructions in the openai/codex history, as written there,
+// except for "You are Codex", which goes on in several ways.
+var officialInstructionOpenings = [...]string{
+	"You are a coding agent running in the Codex",                                                                             // since 0.15.0
+	"You are GPT-5.1 running in the Codex CLI, a terminal-based coding assistant.",                                            // since 0.58.0
+	"You are GPT-5.2 running in the Codex CLI, a terminal-based coding assistant.",                                            // since 0.70.0
+	"You are Swiftfox. You are running as a coding agent in the Codex CLI on a user's computer.",                              // 0.35.0 alphas
+	"You are operating as and within the Codex CLI, an open-source, terminal-based agentic coding assistant built by OpenAI.", // 0.13.0 to 0.14.0
+	"Please resolve the user's task by editing and testing the code files in your current code execution session.",            // up to 0.12.0
+	"You are operating as and within the Codex CLI, a terminal-based agentic coding assistant built by OpenAI.",               // TypeScript CLI
+}
+
 // isOfficialCodexBaseInstructions reports whether text begins with an official
 // built-in Codex base prompt template rather than custom instructions.
 func isOfficialCodexBaseInstructions(text string) bool {
 	trimmed := trimLeadingASCIIWhitespace(text)
-	if strings.HasPrefix(trimmed, "You are a coding agent running in the Codex") {
-		return true
+	for _, opening := range officialInstructionOpenings {
+		if strings.HasPrefix(trimmed, opening) {
+			return true
+		}
 	}
 	rest, ok := strings.CutPrefix(trimmed, "You are Codex")
 	if !ok {

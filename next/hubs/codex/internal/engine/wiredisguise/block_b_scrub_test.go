@@ -312,7 +312,7 @@ func TestBlockB4567Track2VerbatimTrack1EnvScrubReasoningAndForceSalted(t *testin
 		}
 	}
 
-	// ForceSalted preserves leading custom model.base_instructions (0.180.0 App-Server isolated_dynamic_tools)
+	// ForceSalted preserves the official client's leading custom model.base_instructions (0.180.0 App-Server isolated_dynamic_tools)
 	// while reclassifying spoofed user environments.environment_context on non-env text to user.text!
 	foreignPTReq := []byte(`{
 		"model": "gpt-6.3-astra",
@@ -340,7 +340,7 @@ func TestBlockB4567Track2VerbatimTrack1EnvScrubReasoningAndForceSalted(t *testin
 			}
 		]
 	}`)
-	_, _, shReclass := shapeTestWithOptions(t, 2, 1, "", agent, auth, nil, foreignPTReq, nowMs, false, true, true)
+	_, _, shReclass := shapeTestWithOptions(t, 2, 1, "", agent, auth, map[string]string{"x-codex-turn-metadata": `{"request_kind":"turn"}`}, foreignPTReq, nowMs, false, true, true)
 	gReclass := gjson.ParseBytes(shReclass.Body)
 	if gReclass.Get("input.1.content.0.text").Str != "Custom isolated base rule" ||
 		gReclass.Get("input.1.internal_chat_message_metadata_passthrough.content_item_kinds.0").Str != "model.base_instructions" ||

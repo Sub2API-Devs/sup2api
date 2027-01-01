@@ -14,7 +14,6 @@ const (
 	currentTimeReminderMarker     = "<current_time_reminder>"
 	currentTimeUnavailableMarker  = "<current_time_unavailable>"
 	permissionsInstructionsMarker = "<permissions instructions>"
-	permsBlockClose               = "</permissions instructions>"
 	collaborationModeMarker       = "<collaboration_mode>"
 	turnAbortedMarker             = "<turn_aborted>"
 	skillMarker                   = "<skill>"

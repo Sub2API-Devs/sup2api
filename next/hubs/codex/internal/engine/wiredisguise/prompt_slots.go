@@ -10,8 +10,7 @@ import (
 )
 
 type preparedPromptSlots struct {
-	track1Official      bool
-	scrubEnvContext     bool // official requests only: never a third-party prompt, whatever its layout
+	official            bool
 	slot1Base           []byte
 	slot2Dev            []byte
 	consumedLeadCount   int
@@ -34,18 +33,13 @@ func buildBaseInstructionsItem(threadID, baseText string, responsesLite bool) []
 func preparePromptSlots(
 	d *jsonedit.Doc,
 	src []byte,
-	root, cm, inField gjson.Result,
-	inboundHeaders map[string]string,
+	root, inField gjson.Result,
 	env InboundEnvelope,
 	ids TurnIdentity,
-	prewarm, isGuardian, memgen, hasCodexTurnMeta, officialSender bool,
-	reqKind string,
-	responsesLite, supportsEffortUpdates bool,
+	official, prewarm, responsesLite, supportsEffortUpdates bool,
 ) preparedPromptSlots {
-	// Guardian and memory requests are known by official markers; the Hub itself wrote the probes. The layout has no say.
-	res := preparedPromptSlots{normalizeLeadBaseAt: -1, scrubEnvContext: officialSender || env.IsProbe}
-	if isOfficialCodexTrack1(root, cm, inField, inboundHeaders, env, prewarm, isGuardian, memgen, hasCodexTurnMeta, supportsEffortUpdates, reqKind) {
-		res.track1Official = true
+	res := preparedPromptSlots{official: official, normalizeLeadBaseAt: -1}
+	if official || !env.EmulateClient {
 		res.slot1Base = extractTrack1TopInstructions(d, root, ids, responsesLite)
 		if len(res.slot1Base) == 0 {
 			res.normalizeLeadBaseAt = findLeadingInputOfficialBase(inField, supportsEffortUpdates)
@@ -53,7 +47,7 @@ func preparePromptSlots(
 		return res
 	}
 
-	// Track 2: a third-party request, or an official one only isOfficialCodexSender knows -> uniform codex-rs 0.180.0
+	// Track 2: Non-official / third-party API request -> uniform codex-rs 0.180.0
 	// isolated_dynamic_tools encapsulation (BaseInstructionsProvenance::Custom, zero text modification).
 	instr := root.Get("instructions")
 	if instr.Exists() {
@@ -64,6 +58,9 @@ func preparePromptSlots(
 		return res
 	}
 
+	if env.WebSocket && env.PreviousResponseID != "" {
+		return res // only the new items: the system prompt went out in an earlier turn
+	}
 	baseText, residualParts, consumed := extractLeadingSystemBaseInstructions(inField, supportsEffortUpdates)
 	res.consumedLeadCount = consumed
 	if baseText != "" {
@@ -88,20 +85,28 @@ func extractTrack1TopInstructions(d *jsonedit.Doc, root gjson.Result, ids TurnId
 	return buildBaseInstructionsItem(ids.ThreadID, instr.Str, responsesLite)
 }
 
-func extractLeadingSystemBaseInstructions(inField gjson.Result, supportsEffortUpdates bool) (string, []string, int) {
-	var first gjson.Result
+// extractLeadingSystemBaseInstructions takes the system prompt out of input: its first item, or the second when
+// additional_tools come first. consumed counts the items up to and including it.
+func extractLeadingSystemBaseInstructions(inField gjson.Result, supportsEffortUpdates bool) (baseText string, residualParts []string, consumed int) {
 	if inField.IsObject() {
-		first = inField
-	} else if inField.IsArray() {
-		kept, _ := filterConfigurationUpdates(inField.Array(), supportsEffortUpdates)
-		if len(kept) == 0 {
-			return "", nil, 0
-		}
-		first = kept[0]
-	} else {
+		return parseSystemBaseMessage(inField)
+	}
+	if !inField.IsArray() {
 		return "", nil, 0
 	}
-	return parseSystemBaseMessage(first)
+	kept, _ := filterConfigurationUpdates(inField.Array(), supportsEffortUpdates)
+	lead := 0
+	if len(kept) > 0 && isAdditionalToolsItem(kept[0]) {
+		lead = 1
+	}
+	if lead == len(kept) {
+		return "", nil, 0
+	}
+	baseText, residualParts, consumed = parseSystemBaseMessage(kept[lead])
+	if consumed > 0 {
+		consumed += lead
+	}
+	return baseText, residualParts, consumed
 }
 
 func parseSystemBaseMessage(elem gjson.Result) (string, []string, int) {

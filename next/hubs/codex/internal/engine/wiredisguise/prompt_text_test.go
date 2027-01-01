@@ -167,7 +167,7 @@ func TestOfficialEnvironmentContextIsNormalized(t *testing.T) {
 	} {
 		body := `{"model":"gpt-6.2-astra","input":` + input + tc.fields + `}`
 		shaped := SanitizeStaleWSInboundHeaders(tc.headers, tc.ws, []byte(body), strings.Contains(tc.fields, continued))
-		got := shapeClientTurnWithOptions(t, InspectOptions{ApiKeyID: 3, WebSocket: tc.ws, SessionFingerprint: tc.session}, tc.headers, shaped, body)
+		got := shapeClientTurnWithOptions(t, InspectOptions{EmulateClient: true, ApiKeyID: 3, WebSocket: tc.ws, SessionFingerprint: tc.session}, tc.headers, shaped, body)
 		if !environmentNormalized(got) {
 			t.Errorf("%s: sent %s", tc.name, got.Get("input").Raw)
 		}
@@ -191,21 +191,6 @@ func TestOfficialSenderMarkers(t *testing.T) {
 				if !environmentNormalized(got) || !got.Get("stream_options").Exists() {
 					t.Errorf("%s (in client_metadata: %v, ws=%v): sent %s", key, inBody, ws, got.Raw)
 				}
-			}
-		}
-	}
-}
-
-// An older official client whose originator header was lost on the way is known by its top-level base instructions alone.
-func TestTopLevelBaseInstructionsAreOfficial(t *testing.T) {
-	input := `"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":` + strconv.Quote(localText) + `}]}]`
-	for _, base := range []string{"You are Codex, based on GPT-5.\n" + localText, "You are a coding agent running in the Codex CLI."} {
-		for _, ws := range []bool{false, true} {
-			got := shapeClientTurn(t, nativeProtocol(ws), ws, nil,
-				`{"model":"gpt-6.2-astra","reasoning":{"summary":"auto"},"instructions":`+strconv.Quote(base)+`,`+input+`}`)
-			if !environmentNormalized(got) || countText(got.Get("input"), base) != 1 ||
-				got.Get("stream_options").Raw != `{"reasoning_summary_delivery":"sequential_cutoff"}` {
-				t.Errorf("%.30q (ws=%v): sent %s", base, ws, got.Raw)
 			}
 		}
 	}
